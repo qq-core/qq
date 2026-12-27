@@ -6,10 +6,12 @@
 /// `*_timeout` / `*_deadline` variants expose caller-selected budgets capping peer idle stalls.
 /// Pure safe `.qq`: zero `trust`, zero `uses mem`, automatic resource cleanup.
 
-import std/bytes: read_u16_be,read_u24_be
+import std/bytes: read_u24_be
 import std/crypto;import std/ed25519;import std/net;import std/rand
 import std/str;import std/time;import std/_tls_cert;import std/_tls_stream;import std/_tls_trust
-import std/_tls_client;import std/_tls_suite;import std/_tls_verify;import std/_tls_x509;import std/tls;import std/tls_hs;import std/tls13;import std/x25519
+import std/_tls_client;import std/_tls_pinned as pinned;import std/_tls_suite;import std/_tls_verify
+import std/_tls_x509
+import std/tls;import std/tls_hs;import std/tls13;import std/x25519
 
 const HS_NEW_SESSION_TICKET byte=0x04
 const HS_CERTIFICATE byte=0x0b
@@ -20,9 +22,8 @@ const ALERT_FATAL byte=2
 const ALERT_CLOSE_NOTIFY byte=0
 const ALERT_USER_CANCELED byte=90
 const CERT_VERIFY_INPUT_BYTES=130
-const _CERT_HS_BYTES=45;const _EE_CERT_BYTES=51;const _CV_HS_BYTES=72
+const _EE_CERT_BYTES=51
 const _ALERT_WIRE=24;const _REC_PT_CAP=16624;const _MAX_HS_BYTES=1_048_576
-const _CV_CTX="TLS 1.3, server CertificateVerify"
 const _AUTH_NONE byte=0;const _AUTH_PIN byte=1;const _AUTH_WEBPKI byte=2
 /// Default absolute budget (ms) for TLS handshake phases and full `dial`/`accept` handshakes.
 const DEFAULT_HANDSHAKE_TIMEOUT_MS=10_000
@@ -31,47 +32,7 @@ const DEFAULT_RECORD_TIMEOUT_MS=30_000
 
 /// Builds RFC 8446 §4.4.3 server `CertificateVerify` input for SHA-256 or SHA-384 suites.
 /// The input is 98 bytes plus the suite transcript hash length.
-cert_verify_input(tr_hash str,out []byte)!badlen:
- if tr_hash.len!=32&&tr_hash.len!=48||out.len!=98+tr_hash.len: fail badlen
- for i..64: out[i]=0x20
- for i..33: out[64+i]=_CV_CTX[i]
- out[97]=0
- for i..tr_hash.len: out[98+i]=tr_hash[i]
-
-// Encodes an RFC 8446 §4.4.2 `Certificate` handshake carrying a raw 32-byte Ed25519 public key.
-_encode_cert(pk str,out []byte)!badlen:
- if pk.len!=ed25519.PK_BYTES||out.len!=_CERT_HS_BYTES: fail badlen
- out[0]=HS_CERTIFICATE;out[1]=0;out[2]=0;out[3]=41
- out[4]=0;out[5]=0;out[6]=0;out[7]=37
- out[8]=0;out[9]=0;out[10]=32
- for i..32: out[11+i]=pk[i]
- out[43]=0;out[44]=0
-
-// Parses an RFC 8446 §4.4.2 `Certificate` handshake and returns its 32-byte Ed25519 public key.
-_parse_cert_pk(msg str) str!badcert: tls_hs.parse_cert_pk(msg) else badcert
-
-// Signs `tr_hash` per RFC 8446 §4.4.3 and encodes a 72-byte Ed25519 `CertificateVerify` handshake.
-_encode_cert_verify(seed,pk,tr_hash str,out []byte)!badlen:
- if seed.len!=ed25519.SEED_BYTES||pk.len!=ed25519.PK_BYTES||tr_hash.len!=32&&tr_hash.len!=48||out.len!=_CV_HS_BYTES: fail badlen
- inp byte[146];cert_verify_input(tr_hash,inp[..98+tr_hash.len])?
- sd byte[32];kb byte[32];sig byte[64]
- for i..32 {sd[i]=seed[i];kb[i]=pk[i]}
- ed25519.sign(sd[..],kb[..],inp[..98+tr_hash.len],sig[..])?
- for i..32: sd[i]=0
- out[0]=HS_CERT_VERIFY;out[1]=0;out[2]=0;out[3]=68
- out[4]=((SIG_ED25519 as uint)>>8)&255;out[5]=(SIG_ED25519 as uint)&255
- out[6]=0;out[7]=ed25519.SIG_BYTES as byte
- for i..64: out[8+i]=sig[i]
-
-// Verifies an RFC 8446 §4.4.3 Ed25519 `CertificateVerify` handshake against `pinned_pk`.
-_verify_cert_verify(msg,pinned_pk,tr_hash str)!badcert:
- if pinned_pk.len!=ed25519.PK_BYTES||tr_hash.len!=32&&tr_hash.len!=48: fail badcert
- if msg.len!=_CV_HS_BYTES||msg[0]!=HS_CERT_VERIFY||read_u24_be(msg,1)!=68: fail badcert
- if read_u16_be(msg,4)!=(SIG_ED25519 as uint)||read_u16_be(msg,6)!=ed25519.SIG_BYTES: fail badcert
- inp byte[146];cert_verify_input(tr_hash,inp[..98+tr_hash.len]) catch {_: fail badcert}
- pkb byte[32];sigb byte[64]
- for i..32 {pkb[i]=pinned_pk[i]};for i..64 {sigb[i]=msg[8+i]}
- if !ed25519.verify(pkb[..],inp[..98+tr_hash.len],sigb[..]): fail badcert
+cert_verify_input(tr_hash str,out []byte)!badlen: pinned.cert_verify_input(tr_hash,out)?
 
 /// Client-side in-flight TLS 1.3 handshake state (owned). Scope exit auto-destroys `tr`.
 struct ClientHandshake:
@@ -91,7 +52,9 @@ struct TlsStream:
 /// Borrow the transport descriptor for readiness waits. A closed transport returns -1.
 TlsStream.fd() int: if closed||!conn.open: -1 else: conn.fd
 /// Poll up to timeout_ms for buffered plaintext, EOF or TCP readiness. A record may still need more input.
-TlsStream.read_ready(timeout_ms int=0) bool!net uses net { !closed else net;peer_eof||roff<rbuf.len||conn.poll_events(net.POLL_IN,timeout_ms)?!=0}
+TlsStream.read_ready(timeout_ms int=0) bool!net uses net:
+ !closed else net
+ peer_eof||roff<rbuf.len||conn.poll_events(net.POLL_IN,timeout_ms)?!=0
 // Pending bytes, hangups and poll failures retire an idle HTTP connection.
 pkg TlsStream.idle() bool uses net: !(read_ready() !net: return false)
 /// Encrypts `data` into `<= 16384`-byte `TLSCiphertext` records and writes all before `deadline_ns`.
@@ -99,13 +62,16 @@ TlsStream.write_all_deadline(data str,deadline_ns uint)!net|badlen|seqovf|closed
  if closed: fail closed
  _tls_stream.write_all_deadline(&conn,&tx,data,deadline_ns)?
 /// Encrypts and writes all application data under the default 30-second total deadline.
-TlsStream.write_all(data str)!net|badlen|seqovf|closed uses io alloc net: write_all_deadline(data,net.deadline_after(DEFAULT_RECORD_TIMEOUT_MS)?)?
+TlsStream.write_all(data str)!net|badlen|seqovf|closed uses io alloc net:
+ write_all_deadline(data,net.deadline_after(DEFAULT_RECORD_TIMEOUT_MS)?)?
 /// Encrypts and writes all application data within one operation-wide deadline.
-TlsStream.write_all_timeout(data str,timeout_ms int)!net|badlen|seqovf|closed uses io alloc net: write_all_deadline(data,net.deadline_after(timeout_ms)?)?
+TlsStream.write_all_timeout(data str,timeout_ms int)!net|badlen|seqovf|closed uses io alloc net:
+ write_all_deadline(data,net.deadline_after(timeout_ms)?)?
 
 /// Reads one encrypted TLS 1.3 record before absolute monotonic `deadline_ns`, skips
 /// `NewSessionTicket`, handles `close_notify` EOF, and appends plaintext to `out`.
-TlsStream.read_record_deadline(out *str.Buf,deadline_ns uint) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
+TlsStream.read_record_deadline(out *str.Buf,
+ deadline_ns uint) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
  if closed: fail closed
  if roff<rbuf.len:
   rem=rbuf.len-roff;out.push(rbuf.as_str()[roff..]);rbuf.clear();roff=0;return rem
@@ -114,11 +80,13 @@ TlsStream.read_record_deadline(out *str.Buf,deadline_ns uint) uint!net|eof|badre
 TlsStream.read_record(out *str.Buf) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
  read_record_deadline(out,net.deadline_after(DEFAULT_RECORD_TIMEOUT_MS)?)?
 /// Reads one encrypted record within one operation-wide deadline.
-TlsStream.read_record_timeout(out *str.Buf,timeout_ms int) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
+TlsStream.read_record_timeout(out *str.Buf,
+ timeout_ms int) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
  read_record_deadline(out,net.deadline_after(timeout_ms)?)?
 
 /// Buffered plaintext read before absolute monotonic `deadline_ns` (returns `0` on `close_notify` EOF or empty `buf`).
-TlsStream.read_deadline(buf []byte,deadline_ns uint) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
+TlsStream.read_deadline(buf []byte,
+ deadline_ns uint) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
  read_resumable(buf,deadline_ns,false) !timeout: fail net
 pkg TlsStream.read_resumable(buf bytes,dl uint,
  keep_idle bool=true) uint!net|timeout|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
@@ -135,7 +103,8 @@ pkg TlsStream.try_wire_write(data str) uint!net|wouldblock uses io: conn.try_wri
 pkg TlsStream.accept_wire(wire *str.Buf) bool!badrec|badtag|badlen|seqovf|badtls uses alloc:
  _reader.accept(&rx,wire.as_str(),&peer_eof,&rbuf)?
 pkg TlsStream.seal_update(wire bytes) uint!badrec|badlen|seqovf uses alloc: _tls_stream.seal_update(&tx,wire)?
-pkg TlsStream.seal_application(data str,wire bytes) (uint,uint)!badlen|seqovf uses alloc: _tls_stream.seal_application(&tx,data,wire)?
+pkg TlsStream.seal_application(data str,wire bytes) (uint,uint)!badlen|seqovf uses alloc:
+ _tls_stream.seal_application(&tx,data,wire)?
 pkg TlsStream.queue_close(out *str.Buf)!badlen|seqovf uses alloc:
  wire byte[_ALERT_WIRE]
  n=_tls_stream.seal_close(&tx,wire[..])?
@@ -145,10 +114,12 @@ pkg TlsStream.queue_close(out *str.Buf)!badlen|seqovf uses alloc:
 TlsStream.read(buf []byte) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
  read_deadline(buf,net.deadline_after(DEFAULT_RECORD_TIMEOUT_MS)?)?
 /// Reads buffered plaintext within one record deadline.
-TlsStream.read_timeout(buf []byte,timeout_ms int) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
+TlsStream.read_timeout(buf []byte,
+ timeout_ms int) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
  read_deadline(buf,net.deadline_after(timeout_ms)?)?
 
-/// Closes the underlying TCP socket, wipes traffic keys, and releases read buffer (idempotent). Scope exit invokes it automatically.
+/// Closes the underlying TCP socket, wipes traffic keys, and releases read buffer (idempotent). Scope exit invokes it
+/// automatically.
 TlsStream.close() uses io alloc {tx.clear();rx.clear();conn.close();rbuf.close();roff=0;closed=true}
 
 /// Sends an encrypted TLS 1.3 `close_notify` before `deadline_ns`, then closes TCP.
@@ -161,9 +132,12 @@ TlsStream.shutdown_deadline(deadline_ns uint) uses io alloc net:
 /// Sends an encrypted TLS 1.3 `close_notify` under the default deadline, then closes TCP.
 TlsStream.shutdown() uses io alloc net: shutdown_deadline(net.deadline_after(DEFAULT_HANDSHAKE_TIMEOUT_MS) catch {_: 0})
 /// Sends `close_notify` within `timeout_ms`, then closes TCP even when the write fails.
-TlsStream.shutdown_timeout(timeout_ms int)!net uses io alloc net {dl=net.deadline_after(timeout_ms) !net {close();fail net};shutdown_deadline(dl)}
+TlsStream.shutdown_timeout(timeout_ms int)!net uses io alloc net:
+ dl=net.deadline_after(timeout_ms) !net {close();fail net}
+ shutdown_deadline(dl)
 
-_client_start_deadline(conn *net.TcpStream,sni str,group half,dl uint,webpki bool=false) ClientHandshake!net|badtls|badlen|rand uses io alloc net:
+_client_start_deadline(conn *net.TcpStream,sni str,group half,dl uint,
+ webpki bool=false) ClientHandshake!net|badtls|badlen|rand uses io alloc net:
  if group!=tls13.GROUP_X25519_MLKEM768&&group!=tls13.GROUP_X25519: fail badtls
  hs=ClientHandshake{=group sid_len=32 tr=tls13.transcript_new() leaf_spki=str.buf_new()}
  dk byte[2432];defer crypto.ct_zero_slice(dk[..])
@@ -181,7 +155,8 @@ _client_start_deadline(conn *net.TcpStream,sni str,group half,dl uint,webpki boo
 client_start(conn *net.TcpStream,sni str,group half) ClientHandshake!net|badtls|badlen|rand uses io alloc net:
  _client_start_deadline(conn,sni,group,net.deadline_after(DEFAULT_HANDSHAKE_TIMEOUT_MS)?)?
 /// Sends a TLS 1.3 `ClientHello` within one handshake-phase deadline.
-client_start_timeout(conn *net.TcpStream,sni str,group half,timeout_ms int) ClientHandshake!net|badtls|badlen|rand uses io alloc net:
+client_start_timeout(conn *net.TcpStream,sni str,group half,
+ timeout_ms int) ClientHandshake!net|badtls|badlen|rand uses io alloc net:
  _client_start_deadline(conn,sni,group,net.deadline_after(timeout_ms)?)?
 
 _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,auth _ClientAuth<R>,dl uint,
@@ -193,7 +168,8 @@ _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,auth _ClientAu
  sh_buf=str.buf_new();sid_copy byte[32];sid_len=hs.sid_len as uint
  if sid_len>32: fail badtls
  for i..sid_len: sid_copy[i]=hs.sid[i]
- cipher,group,retried=_tls_client.read_server_hello(&conn,&sh_buf,&hs.tr,dl,hs.group,sid_copy[..sid_len] as str,&hs.dk,allow_retry)?
+ cipher,group,retried=_tls_client.read_server_hello(&conn,&sh_buf,&hs.tr,dl,hs.group,
+  sid_copy[..sid_len] as str,&hs.dk,allow_retry)?
  sh_hs=sh_buf.as_str();ss byte[64];defer crypto.ct_zero_slice(ss[..])
  ss_len=_tls_client.server_secret(sh_hs,group,&hs.dk,&ss)?;crypto.ct_zero_slice(hs.dk[..])
  hs.tr.update(sh_hs);suite=_tls_suite.new(cipher)?;defer suite.clear()
@@ -222,19 +198,21 @@ _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,auth _ClientAu
    elif stage==1:
     if mt!=HS_CERTIFICATE: fail badcert
     if auth.mode==_AUTH_PIN:
-     cpk=_parse_cert_pk(msg)?;if !crypto.ct_eq_str(cpk,auth.pinned): fail badcert
+     cpk=pinned.parse_cert_pk(msg)?;if !crypto.ct_eq_str(cpk,auth.pinned): fail badcert
     else: _tls_client.verify_chain(auth.roots,msg,&hs.leaf_spki)?
     hs.tr.update(msg);stage=2
    elif stage==2:
     if mt!=HS_CERT_VERIFY: fail badcert
     cv_hash_len=suite.hash_bytes();tr_cert byte[48];suite.hash_transcript(&hs.tr,tr_cert[..cv_hash_len])?
-    if auth.mode==_AUTH_PIN: _verify_cert_verify(msg,auth.pinned,tr_cert[..cv_hash_len] as str)?
-    elif !_tls_verify.verify_certificate_verify_spki(hs.leaf_spki.as_str(),msg,tr_cert[..cv_hash_len] as str): fail badcert
+    if auth.mode==_AUTH_PIN: pinned.verify_cert_verify(msg,auth.pinned,tr_cert[..cv_hash_len] as str)?
+    elif !_tls_verify.verify_certificate_verify_spki(hs.leaf_spki.as_str(),msg,tr_cert[..cv_hash_len] as str):
+     fail badcert
     hs.tr.update(msg);stage=3
    elif stage==3:
     hash_len=suite.hash_bytes()
     if mt!=tls13.HS_FINISHED||ml!=hash_len: fail badtls
-    tr_pre byte[48];suite.hash_transcript(&hs.tr,tr_pre[..hash_len])?;exp_sf byte[48];defer crypto.ct_zero_slice(exp_sf[..])
+    tr_pre byte[48];suite.hash_transcript(&hs.tr,tr_pre[..hash_len])?;exp_sf byte[48]
+    defer crypto.ct_zero_slice(exp_sf[..])
     suite.finished(true,tr_pre[..hash_len] as str,exp_sf[..hash_len])?
     if !crypto.ct_eq_str(exp_sf[..hash_len] as str,msg[4..]): fail badfin
     hs.tr.update(msg);stage=4
@@ -249,21 +227,25 @@ _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,auth _ClientAu
  _tls_client.finish(&conn,&suite,&hs_w,&hs.tr,tr_sf[..hash_len],requested,!retried,dl)?
  TlsStream{=conn tx=app_w.clone() rx=app_r.clone() rbuf=str.buf_new() roff=0 =group closed=false peer_eof=false}
 /// Completes the client handshake under the default 10-second handshake-phase deadline.
-client_finish(conn net.TcpStream,hs *ClientHandshake,server_pk str) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf uses io alloc net:
+client_finish(conn net.TcpStream,hs *ClientHandshake,
+ server_pk str) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf uses io alloc net:
  client_finish_timeout(conn,hs,server_pk,DEFAULT_HANDSHAKE_TIMEOUT_MS)?
 /// Completes the client handshake within one handshake-phase deadline.
-client_finish_timeout(conn net.TcpStream,hs *ClientHandshake,server_pk str,timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf uses io alloc net:
+client_finish_timeout(conn net.TcpStream,hs *ClientHandshake,server_pk str,
+ timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf uses io alloc net:
  if server_pk.len!=0&&server_pk.len!=ed25519.PK_BYTES: fail badlen
  mode=if server_pk.len==0: _AUTH_NONE else: _AUTH_PIN
  auth=_ClientAuth<_tls_client.PemRoots>{=mode pinned=server_pk}
  _client_finish_deadline(conn,hs,auth,net.deadline_after(timeout_ms)?) !rand {fail badtls}
 
 /// Completes a TLS handshake after validating the server chain against a caller PEM bundle.
-client_finish_webpki(conn net.TcpStream,hs *ClientHandshake,host str,now int,bundle str) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf uses io alloc net:
+client_finish_webpki(conn net.TcpStream,hs *ClientHandshake,host str,now int,
+ bundle str) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf uses io alloc net:
  auth=_ClientAuth<_tls_client.PemRoots>{mode=_AUTH_WEBPKI roots=_tls_client.pem_roots(host,bundle,now)}
  _client_finish_deadline(conn,hs,auth,net.deadline_after(DEFAULT_HANDSHAKE_TIMEOUT_MS)?) !rand {fail badtls}
 
-_server_start_deadline(conn *net.TcpStream,server_seed,server_pk str,want_group half,dl uint) ServerHandshake!net|eof|badtls|badrec|badlen|seqovf|rand uses io alloc net:
+_server_start_deadline(conn *net.TcpStream,server_seed,server_pk str,want_group half,
+ dl uint) ServerHandshake!net|eof|badtls|badrec|badlen|seqovf|rand uses io alloc net:
  auth=server_seed.len>0||server_pk.len>0
  if auth&&(server_seed.len!=ed25519.SEED_BYTES||server_pk.len!=ed25519.PK_BYTES): fail badlen
  if !(want_group in 0,tls13.GROUP_X25519_MLKEM768,tls13.GROUP_X25519): fail badtls
@@ -290,20 +272,24 @@ _server_start_deadline(conn *net.TcpStream,server_seed,server_pk str,want_group 
  hs.tr.update(ch_hs);hs.tr.update(sh_rec.as_str()[5..])
  tr_ch_sh byte[32];hs.tr.hash(tr_ch_sh[..])?;_server_derive_handshake(&hs,ss[..ss_len] as str,tr_ch_sh[..] as str)?
  for i..64: ss[i]=0
- hs_w=tls13.traffic_state(hs.ks.server_hs_secret[..] as str)?;hs.hs_r=tls13.traffic_state(hs.ks.client_hs_secret[..] as str)?
+ hs_w=tls13.traffic_state(hs.ks.server_hs_secret[..] as str)?
+ hs.hs_r=tls13.traffic_state(hs.ks.client_hs_secret[..] as str)?
  flight=str.buf_with_cap(sh_rec.len+262);flight.push(sh_rec.as_str())
  if sid.len>0: flight.push(_tls_stream.COMPAT_CCS)
  ee_hs byte[6]=[tls13.HS_ENC_EXTENSIONS,0,0,2,0,0];hs.tr.update(ee_hs[..] as str)
  if auth:
-  cert_hs byte[_CERT_HS_BYTES];_encode_cert(server_pk,cert_hs[..])?;hs.tr.update(cert_hs[..] as str)
-  ee_cert byte[_EE_CERT_BYTES];for i..6 {ee_cert[i]=ee_hs[i]};for i.._CERT_HS_BYTES {ee_cert[6+i]=cert_hs[i]}
+  cert_hs byte[pinned.CERT_HS_BYTES];pinned.encode_cert(server_pk,cert_hs[..])?;hs.tr.update(cert_hs[..] as str)
+  ee_cert byte[_EE_CERT_BYTES];for i..6 {ee_cert[i]=ee_hs[i]};for i..pinned.CERT_HS_BYTES {ee_cert[6+i]=cert_hs[i]}
   _tls_stream.push_enc(&hs_w,tls13.CT_HANDSHAKE,ee_cert[..],&flight)?
   tr_cert byte[32];hs.tr.hash(tr_cert[..])?
-  cv_hs byte[_CV_HS_BYTES];_encode_cert_verify(server_seed,server_pk,tr_cert[..] as str,cv_hs[..])?;hs.tr.update(cv_hs[..] as str)
+  cv_hs byte[pinned.CV_HS_BYTES];pinned.encode_cert_verify(server_seed,server_pk,tr_cert[..] as str,cv_hs[..])?
+  hs.tr.update(cv_hs[..] as str)
   _tls_stream.push_enc(&hs_w,tls13.CT_HANDSHAKE,cv_hs[..],&flight)?
  else: _tls_stream.push_enc(&hs_w,tls13.CT_HANDSHAKE,ee_hs[..],&flight)?
- tr_pre byte[32];hs.tr.hash(tr_pre[..])?;sf_vd byte[32];defer crypto.ct_zero_slice(sf_vd[..]);tls13.finished_verify(hs.ks.server_hs_secret[..] as str,tr_pre[..] as str,sf_vd[..])?
- sf_hs byte[36];defer crypto.ct_zero_slice(sf_hs[..]);sf_hs[0]=tls13.HS_FINISHED;sf_hs[3]=tls13.HASH_BYTES as byte;for i..32 {sf_hs[4+i]=sf_vd[i]}
+ tr_pre byte[32];hs.tr.hash(tr_pre[..])?;sf_vd byte[32];defer crypto.ct_zero_slice(sf_vd[..])
+ tls13.finished_verify(hs.ks.server_hs_secret[..] as str,tr_pre[..] as str,sf_vd[..])?
+ sf_hs byte[36];defer crypto.ct_zero_slice(sf_hs[..]);sf_hs[0]=tls13.HS_FINISHED;sf_hs[3]=tls13.HASH_BYTES as byte
+ for i..32 {sf_hs[4+i]=sf_vd[i]}
  hs.tr.update(sf_hs[..] as str);_tls_stream.push_enc(&hs_w,tls13.CT_HANDSHAKE,sf_hs[..],&flight)?
  tr_sf byte[32];hs.tr.hash(tr_sf[..])?;_server_derive_master(&hs,tr_sf[..] as str)?
  hs.app_w=tls13.traffic_state(hs.ks.server_app_secret[..] as str)?
@@ -312,13 +298,16 @@ _server_start_deadline(conn *net.TcpStream,server_seed,server_pk str,want_group 
 _server_derive_handshake(hs *ServerHandshake,ss,tr str)!badlen uses alloc: hs.ks.derive_handshake(ss,tr)?
 _server_derive_master(hs *ServerHandshake,tr str)!badlen uses alloc: hs.ks.derive_master(tr)?
 /// Reads `ClientHello` and sends the server flight under the default 10-second handshake-phase deadline.
-server_start(conn *net.TcpStream,server_seed,server_pk str,want_group half) ServerHandshake!net|eof|badtls|badrec|badlen|seqovf|rand uses io alloc net:
+server_start(conn *net.TcpStream,server_seed,server_pk str,
+ want_group half) ServerHandshake!net|eof|badtls|badrec|badlen|seqovf|rand uses io alloc net:
  _server_start_deadline(conn,server_seed,server_pk,want_group,net.deadline_after(DEFAULT_HANDSHAKE_TIMEOUT_MS)?)?
 /// Reads `ClientHello` and sends the server flight within one handshake-phase deadline.
-server_start_timeout(conn *net.TcpStream,server_seed,server_pk str,want_group half,timeout_ms int) ServerHandshake!net|eof|badtls|badrec|badlen|seqovf|rand uses io alloc net:
+server_start_timeout(conn *net.TcpStream,server_seed,server_pk str,want_group half,
+ timeout_ms int) ServerHandshake!net|eof|badtls|badrec|badlen|seqovf|rand uses io alloc net:
  _server_start_deadline(conn,server_seed,server_pk,want_group,net.deadline_after(timeout_ms)?)?
 
-_server_finish_deadline(conn net.TcpStream,hs *ServerHandshake,dl uint) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf uses io alloc net:
+_server_finish_deadline(conn net.TcpStream,hs *ServerHandshake,
+ dl uint) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf uses io alloc net:
  defer {hs.hs_r.clear();hs.ks.clear();hs.app_w.clear();hs.app_r.clear()}
  rec=str.buf_new();hs_buf=str.buf_new();recs=0;pt byte[_REC_PT_CAP]
  while hs_buf.len<36:
@@ -332,26 +321,31 @@ _server_finish_deadline(conn net.TcpStream,hs *ServerHandshake,dl uint) TlsStrea
   hs_buf.push(pt[..pn] as str)
  cf=hs_buf.as_str()
  if cf.len!=36||cf[0]!=tls13.HS_FINISHED||cf[1]!=0||cf[2]!=0||cf[3]!=(tls13.HASH_BYTES as byte): fail badtls
- tr_sf byte[32];hs.tr.hash(tr_sf[..])?;exp_cf byte[32];tls13.finished_verify(hs.ks.client_hs_secret[..] as str,tr_sf[..] as str,exp_cf[..])?
+ tr_sf byte[32];hs.tr.hash(tr_sf[..])?;exp_cf byte[32]
+ tls13.finished_verify(hs.ks.client_hs_secret[..] as str,tr_sf[..] as str,exp_cf[..])?
  if !crypto.ct_eq_str(exp_cf[..] as str,cf[4..36]): fail badfin
  hs.tr.update(cf)
  tx=hs.app_w.clone();rx=hs.app_r.clone()
  TlsStream{=conn =tx =rx rbuf=str.buf_new() roff=0 group=hs.group closed=false peer_eof=false}
 /// Completes the server handshake under the default 10-second handshake-phase deadline.
-server_finish(conn net.TcpStream,hs *ServerHandshake) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf uses io alloc net:
+server_finish(conn net.TcpStream,
+ hs *ServerHandshake) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf uses io alloc net:
  _server_finish_deadline(conn,hs,net.deadline_after(DEFAULT_HANDSHAKE_TIMEOUT_MS)?)?
 /// Completes the server handshake within one handshake-phase deadline.
-server_finish_timeout(conn net.TcpStream,hs *ServerHandshake,timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf uses io alloc net:
+server_finish_timeout(conn net.TcpStream,hs *ServerHandshake,
+ timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf uses io alloc net:
  _server_finish_deadline(conn,hs,net.deadline_after(timeout_ms)?)?
 
-_dial_group_deadline(host str,port uint,server_pk,sni str,group half,dl uint) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+_dial_group_deadline(host str,port uint,server_pk,sni str,group half,
+ dl uint) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
  rm=net.deadline_remaining(dl);rm>0 else net
  conn=net.connect_timeout(host,port,rm)?;hs=_client_start_deadline(&conn,sni,group,dl)?
  mode=if server_pk.len==0: _AUTH_NONE else: _AUTH_PIN
  auth=_ClientAuth<_tls_client.PemRoots>{=mode pinned=server_pk}
  _client_finish_deadline(conn,&hs,auth,dl)?
 
-/// Connects with WebPKI authentication under one absolute network deadline. macOS SecTrust may outlast it if the OS policy service stalls.
+/// Connects with WebPKI authentication under one absolute network deadline. macOS SecTrust may outlast it if the OS
+/// policy service stalls.
 pkg dial_webpki_deadline(host str,port uint,bundle_path str,deadline_ns uint,
  connect_ip str="") TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
  if connect_ip.len>0&&!_tls_x509.is_ip_host(connect_ip): fail net
@@ -374,79 +368,78 @@ pkg dial_webpki_deadline(host str,port uint,bundle_path str,deadline_ns uint,
 
 /// Connects with TLS 1.3 WebPKI validation using system trust, a PEM CA bundle or an OpenSSL hash directory.
 /// Use `connect_ip` for a pre-resolved address. SNI and certificate checks always use `host`.
-dial_webpki(host str,port uint,bundle_path str="",connect_ip str="") TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+dial_webpki(host str,port uint,bundle_path str="",
+ connect_ip str="") TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
  dial_webpki_deadline(host,port,bundle_path,net.deadline_after(DEFAULT_HANDSHAKE_TIMEOUT_MS)?,connect_ip)?
 
 /// Connects with TLS 1.3 WebPKI validation and a caller-selected total deadline.
 /// The optional numeric `connect_ip` changes only the TCP destination.
-dial_webpki_timeout(host str,port uint,bundle_path str,timeout_ms int,connect_ip str="") TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+dial_webpki_timeout(host str,port uint,bundle_path str,timeout_ms int,
+ connect_ip str="") TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
  dial_webpki_deadline(host,port,bundle_path,net.deadline_after(timeout_ms)?,connect_ip)?
 /// Connects and completes TLS within the default 10-second total connect-and-handshake deadline.
-dial_group(host str,port uint,server_pk,sni str,group half) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+dial_group(host str,port uint,server_pk,sni str,
+ group half) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
  _dial_group_deadline(host,port,server_pk,sni,group,net.deadline_after(DEFAULT_HANDSHAKE_TIMEOUT_MS)?)?
 /// Connects and completes TLS within one total connect-and-handshake deadline.
-dial_group_timeout(host str,port uint,server_pk,sni str,group half,timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+dial_group_timeout(host str,port uint,server_pk,sni str,group half,
+ timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
  _dial_group_deadline(host,port,server_pk,sni,group,net.deadline_after(timeout_ms)?)?
 /// Connects with post-quantum `X25519MLKEM768` + Ed25519 server key pinning (`server_pk` = 32 B, or `""` unauth).
-dial_pq(host str,port uint,server_pk,sni str) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+dial_pq(host str,port uint,server_pk,
+ sni str) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
  dial_group(host,port,server_pk,sni,tls13.GROUP_X25519_MLKEM768)?
 /// Post-quantum dial with one total connect-and-handshake deadline.
-dial_pq_timeout(host str,port uint,server_pk,sni str,timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+dial_pq_timeout(host str,port uint,server_pk,sni str,
+ timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
  dial_group_timeout(host,port,server_pk,sni,tls13.GROUP_X25519_MLKEM768,timeout_ms)?
 /// Connects with classical `X25519` + Ed25519 server key pinning (`server_pk` = 32 B, or `""` unauth).
-dial_x25519(host str,port uint,server_pk,sni str) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+dial_x25519(host str,port uint,server_pk,
+ sni str) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
  dial_group(host,port,server_pk,sni,tls13.GROUP_X25519)?
 /// Classical dial with one total connect-and-handshake deadline.
-dial_x25519_timeout(host str,port uint,server_pk,sni str,timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
+dial_x25519_timeout(host str,port uint,server_pk,sni str,
+ timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses net io alloc:
  dial_group_timeout(host,port,server_pk,sni,tls13.GROUP_X25519,timeout_ms)?
 
-_accept_group_deadline(conn net.TcpStream,server_seed,server_pk str,group half,dl uint) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
+_accept_group_deadline(conn net.TcpStream,server_seed,server_pk str,group half,
+ dl uint) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
  hs=_server_start_deadline(&conn,server_seed,server_pk,group,dl)?
  _server_finish_deadline(conn,&hs,dl)?
-/// Accepts a TLS 1.3 handshake on `conn` enforcing `group` (`0` = PQ preferred else X25519) under the default 10-second handshake budget.
-accept_group(conn net.TcpStream,server_seed,server_pk str,group half) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
+/// Accepts a TLS 1.3 handshake on `conn` enforcing `group` (`0` = PQ preferred else X25519) under the default 10-second
+/// handshake budget.
+accept_group(conn net.TcpStream,server_seed,server_pk str,
+ group half) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
  _accept_group_deadline(conn,server_seed,server_pk,group,net.deadline_after(DEFAULT_HANDSHAKE_TIMEOUT_MS)?)?
-/// Accepts a TLS 1.3 handshake within one absolute `timeout_ms` budget across ClientHello, server flight, and Client Finished.
-accept_group_timeout(conn net.TcpStream,server_seed,server_pk str,group half,timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
+/// Accepts a TLS 1.3 handshake within one absolute `timeout_ms` budget across ClientHello, server flight, and Client
+/// Finished.
+accept_group_timeout(conn net.TcpStream,server_seed,server_pk str,group half,
+ timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
  _accept_group_deadline(conn,server_seed,server_pk,group,net.deadline_after(timeout_ms)?)?
 /// Accepts a post-quantum `X25519MLKEM768` authenticated TLS 1.3 connection.
-accept_pq(conn net.TcpStream,server_seed,server_pk str) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
+accept_pq(conn net.TcpStream,server_seed,
+ server_pk str) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
  accept_group(conn,server_seed,server_pk,tls13.GROUP_X25519_MLKEM768)?
 /// Accepts post-quantum TLS within one total handshake deadline.
-accept_pq_timeout(conn net.TcpStream,server_seed,server_pk str,timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
+accept_pq_timeout(conn net.TcpStream,server_seed,server_pk str,
+ timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
  accept_group_timeout(conn,server_seed,server_pk,tls13.GROUP_X25519_MLKEM768,timeout_ms)?
 /// Accepts a classical `X25519` authenticated TLS 1.3 connection.
-accept_x25519(conn net.TcpStream,server_seed,server_pk str) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
+accept_x25519(conn net.TcpStream,server_seed,
+ server_pk str) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
  accept_group(conn,server_seed,server_pk,tls13.GROUP_X25519)?
 /// Accepts classical TLS within one total handshake deadline.
-accept_x25519_timeout(conn net.TcpStream,server_seed,server_pk str,timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
+accept_x25519_timeout(conn net.TcpStream,server_seed,server_pk str,
+ timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
  accept_group_timeout(conn,server_seed,server_pk,tls13.GROUP_X25519,timeout_ms)?
 /// Accepts an authenticated TLS 1.3 connection (prefers `X25519MLKEM768`, falls back to `X25519`).
-accept(conn net.TcpStream,server_seed,server_pk str) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
+accept(conn net.TcpStream,server_seed,
+ server_pk str) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
  accept_group(conn,server_seed,server_pk,0)?
 /// Accepts preferred-group TLS within one total handshake deadline.
-accept_timeout(conn net.TcpStream,server_seed,server_pk str,timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
+accept_timeout(conn net.TcpStream,server_seed,server_pk str,
+ timeout_ms int) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf|rand uses io alloc net:
  accept_group_timeout(conn,server_seed,server_pk,0,timeout_ms)?
-test "tls_net RFC 8446 §4.4.3 CertificateVerify framing and tamper rejection":
- seed byte[32];pk byte[32];ed25519.keygen(seed[..],pk[..])?
- h byte[32];for i..32 {h[i]=(i*9+5) as byte}
- inp byte[130];cert_verify_input(h[..] as str,inp[..])?
- for i..64: assert(inp[i]==0x20)
- assert(inp[64..97] as str=="TLS 1.3, server CertificateVerify"&&inp[97]==0&&inp[98..130] as str==h[..] as str)
- cert byte[_CERT_HS_BYTES];_encode_cert(pk[..] as str,cert[..])?
- assert(tls.parse_cert_list(cert[..] as str,true)?==1&&_parse_cert_pk(cert[..] as str)?==pk[..] as str)
- cv byte[_CV_HS_BYTES];_encode_cert_verify(seed[..] as str,pk[..] as str,h[..] as str,cv[..])?
- assert(cv[0]==HS_CERT_VERIFY&&read_u24_be(cv[..] as str,1)==68&&read_u16_be(cv[..] as str,4)==(SIG_ED25519 as uint)&&read_u16_be(cv[..] as str,6)==64)
- _verify_cert_verify(cv[..] as str,pk[..] as str,h[..] as str)?
- h384 byte[48];for i..48 {h384[i]=i as byte};cv384 byte[_CV_HS_BYTES]
- _encode_cert_verify(seed[..] as str,pk[..] as str,h384[..] as str,cv384[..])?;_verify_cert_verify(cv384[..] as str,pk[..] as str,h384[..] as str)?
- bad_pk byte[32];for i..32 {bad_pk[i]=pk[i]};bad_pk[0]^=1
- got_pk=false;_verify_cert_verify(cv[..] as str,bad_pk[..] as str,h[..] as str) !badcert: got_pk=true
- cv[20]^=0x80;got_sig=false;_verify_cert_verify(cv[..] as str,pk[..] as str,h[..] as str) !badcert: got_sig=true
- cv[20]^=0x80;cv[5]=0x08;got_alg=false;_verify_cert_verify(cv[..] as str,pk[..] as str,h[..] as str) !badcert: got_alg=true
- got_bl=false;cert_verify_input(h[..31] as str,inp[..]) !badlen: got_bl=true
- assert(got_pk&&got_sig&&got_alg&&got_bl)
-
 test "tls_net loopback TCP PQ X25519MLKEM768 >20KiB chunks, NST skip, and close_notify":
  ln=net.listen("127.0.0.1",0)?;port=ln.port()?
  seed byte[32];pk byte[32];ed25519.keygen(seed[..],pk[..])?
