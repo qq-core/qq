@@ -1,4 +1,4 @@
-"""Replay a completed spread pilot without importing its runner."""
+"""Replay a completed spread or hot pilot without importing its runner."""
 
 import csv
 import argparse
@@ -36,7 +36,9 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-def workload(round_index):
+def workload(round_index, profile):
+    if profile == "hot":
+        return [(1 + 13 * round_index % 64, 1 + (37 * round_index + 7) % 64, 19 + 47 * round_index % 997)]
     return [(10 + (13 * i + 5 * round_index) % 54,
              10 + (17 * i + 37 * round_index + 7) % 54,
              100 + (13 * i + 47 * round_index) % 900)
@@ -82,7 +84,7 @@ def expected_bytes(tasks, hits, requests):
     require(len(tasks) == len(hits) and sum(hits) == requests, "pair frequencies")
     total = 0
     for (account, region, units), count in zip(tasks, hits):
-        require(count > 0, "empty pair")
+        require(type(count) is int and count > 0, "invalid pair count")
         fixed = len(f'{{"account":{account},"region":{region},"account_units":0,"region_units":0}}') - 2
         total += count * fixed + digit_sum(23, units, count) + digit_sum(89, units, count)
     return total
@@ -132,7 +134,8 @@ def replay_csv(path, row, tasks):
     require(row["after_first_wave"] == after, (path, "wave count"))
     require(row["startup_fraction"] == 1 - after / len(starts), (path, "startup fraction"))
     require(row["after_last_dial"] == sum(t >= last_dial for t in starts), (path, "dial count"))
-    require(row["avg_inflight"] == math.fsum(durations) / span, (path, "in flight"))
+    active = math.fsum(durations) / span
+    require(row["avg_inflight"] == active and 0 < active <= row["connections"] + 0.001, (path, "in flight"))
     durations.sort()
     expected_quantiles = {key: durations[rank * row["requests"] // 10000] * 1e6
                           for key, rank in PERCENTILES.items()}
@@ -155,7 +158,7 @@ def verify_qq_receipt(build, manifest):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("build", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--oha", default="oha", help="the exact oha executable used for the run")
@@ -163,6 +166,7 @@ def main():
     parser.add_argument("--load-cpus", type=int, nargs="+", default=[30, 31])
     parser.add_argument("--build-cpus", type=int, nargs="+", default=[28, 29])
     parser.add_argument("--rounds", type=int, default=9)
+    parser.add_argument("--profile", choices=("spread", "hot"), default="spread")
     args = parser.parse_args()
     build, out = args.build, args.out
     workers = list(range(1, len(args.server_cpus) + 1))
@@ -171,7 +175,7 @@ def main():
     settings = read(out / "settings.json")
     manifest = read(build / "build.json")
     complete = read(out / "complete.json")
-    require(settings["profile"] == "spread" and settings["rounds"] == args.rounds >= 9, "settings")
+    require(settings["profile"] == args.profile and settings["rounds"] == args.rounds >= 9, "settings")
     require(settings["smoke"] is False and settings["requests"] >= 100_000, "full batches")
     require(settings["connections"] == CONNECTIONS and settings["workers"] == workers, "grid")
     require(settings["build"] == digest(build / "build.json"), "manifest hash")
@@ -201,8 +205,10 @@ def main():
     controls = read(out / "controls.json")
     require(set(controls) == {f"{name}-{n}" for name in names for n in workers}, "controls")
     require(len(set(controls.values())) == 1, "control values")
-    payloads = [bodies(workload(i)) for i in range(settings["rounds"])]
-    for index, payload in enumerate(payloads):
+    rounds = [workload(i, args.profile) for i in range(settings["rounds"])]
+    require(len(settings["inputs"]) == len(rounds), "input count")
+    for index, tasks in enumerate(rounds):
+        payload = bodies(tasks)
         path = out / f"bodies-{index:02d}.jsonl"
         require(path.read_bytes() == payload and sha256(payload).hexdigest() == settings["inputs"][index],
                 (path, "input"))
@@ -222,7 +228,7 @@ def main():
         for field in ("vmhwm_kib", "peak_kib", "end_kib"):
             reading = row[field]
             require(reading is None or (type(reading) is int and reading > 0), (index, field))
-        replay_csv(out / f"{index:04d}.csv.gz", row, workload(iteration))
+        replay_csv(out / f"{index:04d}.csv.gz", row, rounds[iteration])
         if (index + 1) % per_round == 0:
             print(index + 1, "of", len(records), "independently replayed", flush=True)
     require({path.name for path in out.glob("*.csv.gz")} == {f"{i:04d}.csv.gz" for i in range(len(records))},
