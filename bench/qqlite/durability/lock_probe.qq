@@ -1,0 +1,87 @@
+/// Drive Linux byte locks through a pipe and contend on separate handles.
+import _locks as lock
+import std/bytes
+import std/fs
+import std/io
+import std/par
+import std/time
+
+_next(reply str) byte!io uses io:
+ io.write_stdout(reply) !write: fail io
+ cmd byte[1]
+ n=io.read_stdin_bytes(cmd[..]) !read: fail io
+ n==1 else io
+ cmd[0]
+
+_step(f *fs.File,cmd byte) str!io|busy uses io:
+ match cmd:
+  's': lock.shared(f)?
+  'r': lock.reserve(f)?
+  'x': lock.exclusive(f)?
+  'd': lock.downgrade(f)?
+  'u': lock.unlock(f)?
+  'w': return if lock.reserved(f)?: "1" else: "0"
+  'c':
+   peer=fs.open_rw("data") !open: fail io
+   lock.reserved(&peer)? else io
+   peer.close()
+  _: fail io
+ "."
+
+_database()!io|busy uses io:
+ f=fs.open_rw("data") !open: fail io
+ lock.shared(&f)?
+ cmd=_next(".")?
+ while cmd!='q':
+  reply=_step(&f,cmd) !busy: "b" !io: fail io
+  cmd=_next(reply)?
+
+_memory()!io uses io:
+ f=fs.open_rw("data-shm") !open: fail io
+ cmd=_next(".")?
+ while cmd!='q':
+  slot=(cmd&15) as uint
+  slot<=lock.DMS-lock.WRITE else io
+  reply="."
+  if cmd>=80: lock.release(&f,lock.WRITE+slot,1)?
+  else: lock.take(&f,lock.WRITE+slot,1,cmd>=64) !busy: reply="b" !io: fail io
+  cmd=_next(reply)?
+
+_increment(wal bool)!io|busy uses io:
+ f=fs.open_rw(if wal: "counter-shm" else: "counter") !open: fail io
+ if wal: lock.take(&f,lock.WRITE,1,true)?
+ else:
+  lock.shared(&f)?
+  lock.reserve(&f)?
+  lock.exclusive(&f)?
+ buf byte[8]
+ f.pread_exact(buf[..],0) !_: fail io
+ bytes.write_u64_le(buf[..],0,bytes.read_u64_le(buf[..],0)+1)
+ f.pwrite_all(buf,0) !write: fail io
+
+_worker(wal bool) bool uses io sync:
+ count=0
+ start=time.now()
+ while count<128:
+  _increment(wal) !busy {
+   if start.elapsed().as_ms()>10000: return false
+   time.sleep_us(50)
+   continue
+  } !io: return false
+  count++
+ true
+
+_contend(wal bool) bool uses io sync alloc:
+ a=par.go(_worker,wal) !thread: return false
+ b=par.go(_worker,wal) !thread: return false
+ c=par.go(_worker,wal) !thread: return false
+ _worker(wal)&&a.join()&&b.join()&&c.join()
+
+main() int uses io alloc sync:
+ if args_len()!=2: return 1
+ match arg(1):
+  "db": _database() !busy: return 5 !io: return 7
+  "shm": _memory() !_: return 8
+  "contend": if !_contend(false)||!_contend(true): return 9
+  _: return 2
+ 0

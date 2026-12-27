@@ -1,0 +1,9 @@
+/// Recover a temporary SQLite fixture or increment its user_version in rollback mode.
+import _journal_file as journal
+import std/os
+
+main() int uses alloc io:
+ bump=os.argc()==3&&os.argv(2)=="bump"
+ if !bump&&os.argc()!=2: return 2
+ _=journal.run(os.argv(1),bump) !corrupt: return 3 !busy: return 4 !io: return 5 !unsupported: return 6
+ 0

@@ -1,0 +1,54 @@
+/// SQLite byte locks on independent open file descriptions.
+import std/fs
+
+const _PENDING=0x4000_0000
+const _RESERVED=_PENDING+1
+const _SHARED=_PENDING+2
+const _SPAN=510
+
+// First eight lock bytes in the WAL index, followed by the dead-man switch.
+pkg const WRITE=120
+pkg const CHECKPOINT=121
+pkg const RECOVER=122
+pkg const READER=123
+pkg const DMS=128
+
+// std/fs_at.ofd_lock is package-private. Check the OFD capability first.
+// Process locks would vanish on any close of the same inode.
+_range(f *fs.File,op int,off,n uint) bool!io uses io:
+ f.open&&f.fd>=0&&n>0&&n<=0x7fff_ffff_ffff_ffff&&off<=0x7fff_ffff_ffff_ffff-n else io
+ sys_fs_lock_range(0,16,0,1)==1 else io
+ status=sys_fs_lock_range(f.fd,op,off,n)
+ status in 0,1 else io
+ status==1
+
+pkg take(f *fs.File,off,n uint,write bool)!io|busy uses io:
+ if _range(f,if write: 18 else: 17,off,n)?: fail busy
+
+pkg release(f *fs.File,off,n uint)!io uses io:
+ if _range(f,19,off,n)?: fail io
+
+// Enter through the pending byte so a waiting writer can drain current readers.
+pkg shared(f *fs.File)!io|busy uses io:
+ take(f,_PENDING,1,false)?
+ blocked=_range(f,17,_SHARED,_SPAN) !io:
+  release(f,_PENDING,1)?
+  fail io
+ release(f,_PENDING,1)?
+ !blocked else busy
+
+// Reserve only after acquiring a shared lock.
+pkg reserve(f *fs.File)!io|busy uses io: take(f,_RESERVED,1,true)?
+pkg reserved(f *fs.File) bool!io uses io: _range(f,21,_RESERVED,1)?
+
+// Recovery upgrades from shared directly. A blocked upgrade keeps pending
+// until the caller retries or drops all locks.
+pkg exclusive(f *fs.File)!io|busy uses io:
+ take(f,_PENDING,1,true)?
+ take(f,_SHARED,_SPAN,true)?
+
+pkg downgrade(f *fs.File)!io|busy uses io:
+ take(f,_SHARED,_SPAN,false)?
+ release(f,_PENDING,2)?
+
+pkg unlock(f *fs.File)!io uses io: release(f,_PENDING,2+_SPAN)?

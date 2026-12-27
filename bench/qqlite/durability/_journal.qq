@@ -1,0 +1,160 @@
+/// SQLite rollback journal records for a single, existing rollback-mode database.
+import std/bytes
+import std/fs
+import std/str
+import std/vec
+
+type Err=io|busy|corrupt|unsupported
+
+const _MAGIC="\xd9\xd5\x05\xf9\x20\xa1\x63\xd7"
+const _LIMIT=1<<30
+
+_power(n,minimum uint) bool: minimum<=n&&n<=65536&&(n&(n-1))==0
+
+// The header may describe a committed shrink whose final file truncation was interrupted.
+// Only an absent or stale count lets the physical file length determine the page count.
+pkg layout(header str,length uint) (uint,uint)!Err:
+ header.len>=100&&header[..16]=="SQLite format 3\x00"&&header[21..24]=="\x40\x20\x20" else corrupt
+ size=bytes.read_u16_be(header,16)
+ if size==1: size=65536
+ _power(size,512)&&length>=size&&size-header[20]>=480 else corrupt
+ header[18]==1&&header[19]==1&&length<=_LIMIT else unsupported
+ n=bytes.read_u32_be(header,28)
+ if n!=0&&bytes.read_u32_be(header,24)==bytes.read_u32_be(header,92):
+  n<=length/size else corrupt
+  return (size,n*size)
+ length%size==0 else corrupt
+ (size,length)
+
+// SQLite samples one byte every 200 bytes from the end of the page.
+_checksum(page str,seed uint) uint:
+ pos=page.len
+ while pos>200:
+  pos-=200
+  seed+=page[pos] as uint
+ seed&0xffff_ffff
+
+// Cover every page in the first sector before writing page one.
+pkg encode(prefix str,physical,seed,sector uint) Buf!Err uses alloc:
+ size,logical=layout(prefix,physical)?
+ _power(sector,32)&&seed<=0xffff_ffff else corrupt
+ prefix.len>=size&&prefix.len<=logical&&prefix.len%size==0 else corrupt
+ prefix.len>=sector||prefix.len==logical else corrupt
+ count=prefix.len/size
+ out=str.repeat("\x00",sector)
+ out.reserve(prefix.len+8*count)
+ _=bytes.copy_slice(out[..8],_MAGIC)
+ bytes.write_u32_be(out[..],8,count)
+ bytes.write_u32_be(out[..],12,seed)
+ bytes.write_u32_be(out[..],16,(physical+size-1)/size)
+ bytes.write_u32_be(out[..],20,sector)
+ bytes.write_u32_be(out[..],24,size)
+ word byte[4]
+ for i..count:
+  page=prefix[i*size..(i+1)*size]
+  bytes.write_u32_be(word[..],0,i+1)
+  out.push(word)
+  out.push(page)
+  bytes.write_u32_be(word[..],0,_checksum(page,seed))
+  out.push(word)
+ out
+
+struct _Entry: off,seed uint
+struct _Plan:
+ size,sector uint
+ pages Vec<_Entry>
+ records uint
+
+_read(file *fs.File,dst bytes,pos uint)!io uses io:
+ file.pread_exact(dst,pos) !_: fail io
+
+_intact(record str,seed uint) bool:
+ end=record.len-4
+ _checksum(record[4..end],seed)==bytes.read_u32_be(record,end)
+
+// Preflight each sector-aligned header and every announced record before changing the database.
+// A PERSIST spill may leave unrelated bytes after its last published segment.
+_Plan._scan(log *fs.File,length uint,scratch bytes)!Err uses io:
+ stride=size+8
+ pos=0
+ while pos+8<=length:
+  _read(log,scratch[..8],pos)?
+  if scratch[..8] as str!=_MAGIC:
+   pos>0 else corrupt
+   if scratch[0]!=0&&length-pos>=28:
+    // A damaged published header is different from an inactive spill or arbitrary padding.
+    _read(log,scratch[..28],pos)?
+    if bytes.read_u32_be(scratch,16)==pages.len&&bytes.read_u32_be(scratch,20)==sector:
+     bytes.read_u32_be(scratch,24)!=size else corrupt
+   break
+  length-pos>=sector else corrupt
+  _read(log,scratch[..28],pos)?
+  count=bytes.read_u32_be(scratch,8)
+  seed=bytes.read_u32_be(scratch,12)
+  bytes.read_u32_be(scratch,16)==pages.len else corrupt
+  bytes.read_u32_be(scratch,20)==sector&&bytes.read_u32_be(scratch,24)==size else corrupt
+  pos+=sector
+  if count==0xffff_ffff:
+   pos==sector&&(length-pos)%stride==0 else corrupt
+   count=(length-pos)/stride
+  count<=(length-pos)/stride&&count<=pages.len-records else corrupt
+  for _..count:
+   _read(log,scratch,pos)?
+   pg=bytes.read_u32_be(scratch,0)
+   pg>0&&pg<=pages.len&&pages[pg-1].off==0 else corrupt
+   _intact(scratch as str,seed) else corrupt
+   pages[pg-1]=_Entry{pos seed}
+   pos+=stride
+  records+=count
+  if pos==length: return
+  // A reduced count must not hide another correctly seeded page.
+  if length-pos>=stride:
+   _read(log,scratch,pos)?
+   pg=bytes.read_u32_be(scratch,0)
+   if pg>0&&pg<=pages.len&&_intact(scratch as str,seed): fail corrupt
+  pos=(pos+sector-1)/sector*sector
+ // A super-journal needs a commit decision across every participating database.
+ _read(log,scratch[..8],length-8)?
+ scratch[..8] as str!=_MAGIC else unsupported
+
+_Plan._check(db,log *fs.File,scratch bytes,length uint)!Err uses io:
+ complete=length/size
+ if pages[0].off!=0: _read(log,scratch[..100],pages[0].off+4)?
+ else:
+  complete>0 else corrupt
+  _read(db,scratch[..100],0)?
+ // SQLite rounds up the physical count. A partial final page outside the
+ // saved logical image can survive as-is, but a missing page must be logged.
+ actual,logical=layout(scratch[..100] as str,size*pages.len)?
+ actual==size else corrupt
+ if complete+1==pages.len&&length%size!=0&&logical<=complete*size: complete++
+ for i in complete..pages.len: pages[i].off!=0 else corrupt
+
+// Reread under the same exclusive lock. An I/O error leaves the journal hot for a retry.
+pkg restore(db,log *fs.File,length uint) uint!Err uses alloc io:
+ length>=28 else corrupt
+ length<=2*_LIMIT else unsupported
+ h byte[28]
+ _read(log,h[..],0)?
+ h[..8] as str==_MAGIC else corrupt
+ count=bytes.read_u32_be(h[..],16)
+ sector=bytes.read_u32_be(h[..],20)
+ size=bytes.read_u32_be(h[..],24)
+ _power(sector,32)&&_power(size,512) else corrupt
+ count>0&&count<=_LIMIT/size else unsupported
+ existing=db.size()?
+ existing<=_LIMIT else unsupported
+ length>=sector&&count<=(existing+size-1)/size+length/(size+8) else corrupt
+ plan=_Plan{=size =sector pages=vec.filled(count,_Entry{})}
+ scratch=vec.zeros<byte>(size+8)
+ plan._scan(log,length,scratch[..])?
+ plan._check(db,log,scratch[..],existing)?
+ log.sync()?
+ for i..count:
+  entry=plan.pages[i]
+  if entry.off==0: continue
+  _read(log,scratch[..],entry.off)?
+  bytes.read_u32_be(scratch[..],0)==i+1&&_intact(scratch[..] as str,entry.seed) else corrupt
+  db.pwrite_all(scratch[4..size+4] as str,i*size) !write: fail io
+ if existing>count*size: db.truncate(count*size)?
+ plan.records

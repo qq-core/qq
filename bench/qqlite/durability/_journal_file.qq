@@ -1,0 +1,79 @@
+/// Linux rollback transactions for isolated fixture files on a local filesystem.
+import _journal as jr
+import _locks as locks
+import std/bytes
+import std/fs
+import std/rand
+import std/vec
+
+// A durable replacement of the journal publishes the header and preimages together.
+// Never replace the database inode holding the locks.
+_bump(db *fs.File,path str)!jr.Err uses alloc io:
+ physical=db.size()?
+ physical>=100 else corrupt
+ h byte[100]
+ db.pread_exact(h[..],0) !_: fail io
+ size,length=jr.layout(h[..] as str,physical)?
+ sector=4096
+ n=size
+ n max=sector
+ n min=length
+ prefix=vec.zeros<byte>(n)
+ db.pread_exact(prefix[..],0) !_: fail io
+ seed byte[4]
+ rand.fill_random(seed[..]) !rand: fail io
+ old=jr.encode(prefix[..] as str,physical,bytes.read_u32_be(seed[..],0),sector)?
+ fs.write_atomic(path,old.as_str(),true) !_: fail io
+ change=bytes.read_u32_be(h[..],24)+1
+ version=bytes.read_u32_be(h[..],60)+1
+ bytes.write_u32_be(prefix[..],24,change)
+ // Updating version-valid-for makes the header page count authoritative again.
+ bytes.write_u32_be(prefix[..],28,length/size)
+ bytes.write_u32_be(prefix[..],60,version)
+ bytes.write_u32_be(prefix[..],92,change)
+ db.pwrite_all(prefix[..size] as str,0) !write: fail io
+
+_hot(log *fs.File) bool!jr.Err uses io:
+ log.link_count()?==1 else unsupported
+ if log.size()?==0: return false
+ first byte[1]
+ log.pread_exact(first[..],0) !_: fail io
+ first[0]!=0
+
+// The caller owns the database and sidecar names. A failure before journal truncation
+// leaves the original preimages available to both SQLite and the next recovery attempt.
+pkg run(path str,bump bool) uint!jr.Err uses alloc io:
+ fs.is_file(path) else io
+ db=fs.open_rw(path) !open: fail io
+ db.link_count()?==1 else unsupported
+ locks.shared(&db)?
+ log_path=f"{path}-journal"
+ wal_path=f"{path}-wal"
+ fs.path_kind(wal_path)==fs.PK_MISSING else unsupported
+ kind=fs.path_kind(log_path)
+ kind in fs.PK_MISSING,fs.PK_FILE else unsupported
+ // Inactive TRUNCATE and PERSIST files need no recovery or exclusive lock.
+ // Never take RESERVED over a hot journal. SQLite readers would ignore it.
+ if kind==fs.PK_FILE:
+  prior=fs.open(log_path) !open: fail busy
+  if _hot(&prior)?:
+   !bump else busy
+  elif !bump: return 0
+ elif !bump: return 0
+ if locks.reserved(&db)?: fail busy
+ if bump: locks.reserve(&db)?
+ locks.exclusive(&db)?
+ if bump: _bump(&db,log_path)?
+ elif fs.path_kind(log_path)==fs.PK_MISSING: return 0
+ log=fs.open_rw(log_path) !open: fail io
+ count=0
+ if !bump:
+  if !_hot(&log)?: return 0
+  length=log.size()?
+  count=jr.restore(&db,&log,length)?
+ db.sync()?
+ log.truncate(0)?
+ log.sync()?
+ log.close_checked() !write: fail io
+ db.close_checked() !write: fail io
+ count
