@@ -10,10 +10,12 @@ import re
 import sys
 import tempfile
 
+from direct_host import direct_runner
 from torture_output import compiler_env, run_cmd
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOK = ROOT / "docs/book"
+CI_TARGET = "x86_64-linux"
 FENCE = re.compile(r"([ >\t]*(?:(?:[-+*]|[0-9]+[.)])[ \t]+)?)(`{3,}|~{3,})(.*)")
 MODE = re.compile(r"qq\s+(run(?:\s+playground)?|test|check|expect-error:\s+(E[0-9]{3}))")
 
@@ -60,6 +62,9 @@ def listings(page: Path):
 def verify(qq: str, directory: Path, mode: str, expected: str | None, source: str):
     (directory / "main.qq").write_text(source, encoding="utf-8")
     cmd = [qq, "check" if expected else mode]
+    # Avoid a separate C compilation per listing on the Linux CI host.
+    if mode in ("run", "test") and direct_runner(CI_TARGET, ROOT) == ():
+        cmd.extend(("-t", CI_TARGET))
     if mode != "run":
         cmd.append("--json")
     cmd.append("main.qq")
