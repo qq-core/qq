@@ -1,34 +1,35 @@
 /// A direct borrow of an inline standard buffer can survive mutation of its sibling.
 /// Return a one-based field number. Zero means that the root must stay borrowed.
-import ast.*; import tys.*; import safety_state.*
+import ast.*;import tys.*;import safety_state.*
+pub import safety_backing: backing,table,has_indexed_views
 
 pkg direct_param(sc *SCtx,st *State,v uint) uint:
- if v>=st.flags.len || (st.flags[v]&(FL_PAL|FL_ALIAS|FL_EDGED))!=0: return NO
+ if v>=st.flags.len||(st.flags[v]&(FL_PAL|FL_ALIAS|FL_EDGED))!=0: return NO
  if safety_rows.param_bit(sc,v)!=0: v else: NO
 
-param_root(sc *SCtx, st *State, id uint) uint:
- sm=sc.sm; ei=sm.einfo[id]
- if ei.rk!=RK_LOCAL || ei.ty==NO || !sm.is_ptr(ei.ty): return NO
+param_root(sc *SCtx,st *State,id uint) uint:
+ sm=sc.sm;ei=sm.einfo[id]
+ if ei.rk!=RK_LOCAL||ei.ty==NO||!sm.is_ptr(ei.ty): return NO
  direct_param(sc,st,ei.r1)
 
 // Keep the outer slot only. Two paths in the same branch still conflict.
-slot(sc *SCtx, st *State, id uint, rows bool=false) (uint,uint):
+slot(sc *SCtx,st *State,id uint,rows bool=false) (uint,uint):
  sm=sc.sm
- if id==NO || id>=sm.einfo.len: return (NO,0)
+ if id==NO||id>=sm.einfo.len: return (NO,0)
  ei=sm.einfo[id]
  if ei.ty==NO: return (NO,0)
- if safety_cursor.number(sm,id) && safety_cursor.self_field(sm,id):
+ if safety_cursor.number(sm,id)&&safety_cursor.self_field(sm,id):
   v=direct_param(sc,st,sc.self_vid)
   if v!=NO: return (v,ei.r2+1)
  if ei.rk!=RK_FIELD: return (NO,0)
- cur=sm.ctx.exprs[id].a; field=ei.r2+1
- base=sm.einfo[cur]; nested=base.rk==RK_FIELD
+ cur=sm.ctx.exprs[id].a;field=ei.r2+1
+ base=sm.einfo[cur];nested=base.rk==RK_FIELD
  while base.rk==RK_FIELD:
-  if base.ty==NO || sm.tys[base.ty].kind!=K_STRUCT: return (NO,0)
-  field=base.r2+1; cur=sm.ctx.exprs[cur].a; base=sm.einfo[cur]
- if base.rk!=RK_LOCAL || base.r1>=st.flags.len || (st.flags[base.r1]&FL_EDGED)!=0 || base.ty==NO: return (NO,0)
- if nested && (st.param_views!=0 || retained_param(st,base.r1)): return (NO,0)
- if !nested && ei.r3!=0 && safety_cursor.number(sm,id): return (base.r1,field)
+  if base.ty==NO||sm.tys[base.ty].kind!=K_STRUCT: return (NO,0)
+  field=base.r2+1;cur=sm.ctx.exprs[cur].a;base=sm.einfo[cur]
+ if base.rk!=RK_LOCAL||base.r1>=st.flags.len||(st.flags[base.r1]&FL_EDGED)!=0||base.ty==NO: return (NO,0)
+ if nested&&(st.param_views!=0||retained_param(st,base.r1)): return (NO,0)
+ if !nested&&ei.r3!=0&&safety_cursor.number(sm,id): return (base.r1,field)
  if !scalar_storage(sm,ei.ty,rows): return (NO,0)
  top=base.ty
  if sm.is_ptr(top):
@@ -41,45 +42,45 @@ slot(sc *SCtx, st *State, id uint, rows bool=false) (uint,uint):
 
 // Iteration can copy a numeric record. Projection cleanup still requires a scalar.
 scalar_storage(sm *Sema,ty uint,rows bool=false) bool:
- if ty==NO || sm.tys[ty].kind!=K_STRUCT: return false
+ if ty==NO||sm.tys[ty].kind!=K_STRUCT: return false
  numeric_element(sm,sm.vec_buf_elem(ty),rows)
 
 pkg numeric_element(sm *Sema,elem uint,rows bool) bool:
- if elem==NO || elem==T_ERR: return false
- (sm.tys[elem].kind in K_INT,K_BOOL,K_FLOAT) || (rows && flat_record(sm,elem,false))
+ if elem==NO||elem==T_ERR: return false
+ (sm.tys[elem].kind in K_INT,K_BOOL,K_FLOAT)||(rows&&flat_record(sm,elem,false))
 
 _allocation_view(e BEdge,src,n uint) bool:
- e.own==src && e.field!=0 && e.field!=safety_cursor.VIEW && !safety_rows.param_vec(e.field) && e.src<n
+ e.own==src&&e.field!=0&&e.field!=safety_cursor.VIEW&&!safety_rows.param_vec(e.field)&&e.src<n
 
 // A move to a fresh local preserves the allocation. Leave all other borrows
 // attached to the source so consume_place invalidates them.
 move_views(sc *SCtx,st *State,id,dst,ty uint):
  ei=sc.sm.einfo[id]
- if ei.rk!=RK_LOCAL || ei.ty!=ty || dst>=st.flags.len: return
+ if ei.rk!=RK_LOCAL||ei.ty!=ty||dst>=st.flags.len: return
  for i..st.borrows.len:
   e=st.borrows[i]
   if _allocation_view(e,ei.r1,st.flags.len): st.borrows[i].own=dst
 
 _move_local(sc *SCtx,st *State,v uint) bool:
- v<sc.is_param.len && sc.is_param[v]==0 && v<st.live.len && st.live[v]!=0 && (st.flags[v]&FL_EDGED)==0
+ v<sc.is_param.len&&sc.is_param[v]==0&&v<st.live.len&&st.live[v]!=0&&(st.flags[v]&FL_EDGED)==0
 
 _single_view(st *State,v,src uint) bool:
- if v<st.inv_own.len && st.inv_own[v].own!=NO: return false
+ if v<st.inv_own.len&&st.inv_own[v].own!=NO: return false
  e=sole_borrow(st,v) else return false
  e.own==src
 
 // Hold only views of the incoming allocation across both invalidations.
 // Addresses into the old binding and views with multiple origins stay put.
 assign_views(sc *SCtx,st *State,id,target uint,fresh bool,moved *Vec<BEdge>) uses alloc:
- sm=sc.sm; src=sm.einfo[id]; dst=sm.einfo[target]
- if fresh { move_views(sc,st,id,dst.r1,dst.ty); return }
- if src.rk!=RK_LOCAL || src.ty!=dst.ty || src.r1==dst.r1 || sm.ctx.exprs[id].kind!=EK_IDENT: return
- if !_move_local(sc,st,src.r1) || !_move_local(sc,st,dst.r1): return
- if st.live[src.r1]!=drop_live.LV_LIVE || !isolated_storage(sm,src.ty): return
+ sm=sc.sm;src=sm.einfo[id];dst=sm.einfo[target]
+ if fresh {move_views(sc,st,id,dst.r1,dst.ty);return}
+ if src.rk!=RK_LOCAL||src.ty!=dst.ty||src.r1==dst.r1||sm.ctx.exprs[id].kind!=EK_IDENT: return
+ if !_move_local(sc,st,src.r1)||!_move_local(sc,st,dst.r1): return
+ if st.live[src.r1]!=drop_live.LV_LIVE||!isolated_storage(sm,src.ty): return
  w=0
  for i..st.borrows.len:
   e=st.borrows[i]
-  if _allocation_view(e,src.r1,st.flags.len) && _single_view(st,e.src,src.r1):
+  if _allocation_view(e,src.r1,st.flags.len)&&_single_view(st,e.src,src.r1):
    e.own=dst.r1
    moved.push(e)
   else:
@@ -88,21 +89,21 @@ assign_views(sc *SCtx,st *State,id,target uint,fresh bool,moved *Vec<BEdge>) use
  st.borrows.truncate(w)
 
 borrow(sc *SCtx,st *State,val,own uint) uint uses alloc:
- sm=sc.sm; ex=sm.ctx.exprs[val]; id=NO
+ sm=sc.sm;ex=sm.ctx.exprs[val];id=NO
  // A subslice, byte-view cast, or unchanged descriptor carries the same field.
  // A later argument could rebind the source before we look up its field.
  while true:
   if ex.kind==EK_SLICE:
    t=sm.einfo[ex.a].ty
-   if t==NO || !sm.is_slice_like(t): break
+   if t==NO||!sm.is_slice_like(t): break
    val=ex.a
   elif ex.kind==EK_CAST:
-   t=sm.einfo[val].ty; it=sm.einfo[ex.b].ty
-   if t==NO || it==NO || !sm.is_slice_like(t) || !sm.is_slice_like(it): break
+   t=sm.einfo[val].ty;it=sm.einfo[ex.b].ty
+   if t==NO||it==NO||!sm.is_slice_like(t)||!sm.is_slice_like(it): break
    val=ex.b
-  elif ex.kind==EK_CALL && ex.ival==1:
-   ci=sm.einfo[ex.a]; t=sm.einfo[val].ty
-   if t==NO || !sm.is_slice_like(t) || ci.rk!=RK_FN || sm.fns[ci.r1].recv!=NO || sm.fns[ci.r1].par_n!=1: break
+  elif ex.kind==EK_CALL&&ex.ival==1:
+   ci=sm.einfo[ex.a];t=sm.einfo[val].ty
+   if t==NO||!sm.is_slice_like(t)||ci.rk!=RK_FN||sm.fns[ci.r1].recv!=NO||sm.fns[ci.r1].par_n!=1: break
    arg=safety_util.forwarded_arg(sm,val)
    if arg==NO: break
    val=arg
@@ -110,49 +111,49 @@ borrow(sc *SCtx,st *State,val,own uint) uint uses alloc:
   ex=sm.ctx.exprs[val]
  // A branch can keep the parameter owner without a single field projection.
  ty=sm.einfo[val].ty
- if ty!=NO && sm.is_ptr(ty) && flat_record(sm,sm.tys[ty].a): st.param_roots|=safety_rows.param_bit(sc,own)
+ if ty!=NO&&sm.is_ptr(ty)&&flat_record(sm,sm.tys[ty].a): st.param_roots|=safety_rows.param_bit(sc,own)
  src=safety_projection.view_source(sc,val)
  // Copying a token's string field keeps the checked cursor view.
- field=ex.kind==EK_FIELD && ty==T_STR && sm.einfo[ex.a].rk==RK_LOCAL && cursor_row(sm,sm.einfo[ex.a].ty)
+ field=ex.kind==EK_FIELD&&ty==T_STR&&sm.einfo[ex.a].rk==RK_LOCAL&&cursor_row(sm,sm.einfo[ex.a].ty)
  if field: src=sm.einfo[ex.a].r1
  if src!=NO:
   for i..st.borrows.len:
    e=st.borrows[i]
-   if e.src==src && e.own==own && (!field || e.field==safety_cursor.VIEW): return e.field
+   if e.src==src&&e.own==own&&(!field||e.field==safety_cursor.VIEW): return e.field
   return 0
  if ex.kind in EK_STRUCT,EK_ARRAY:
-  budget=32; id=safety_field_return.storage_source(sc,val,ty,&budget)
+  budget=32;id=safety_field_return.storage_source(sc,val,ty,&budget)
   if id==NO: return 0
  elif ex.kind==EK_CALL: id=safety_cursor.storage_view(sm,sc.sum,val)
  source=if id==NO: val else: id
  if sm.ctx.exprs[source].kind==EK_CALL:
   f=safety_field_return.returned_view_slot(sc,st,source,own)
   if f!=0: return f
- if id==NO && safety_cursor.view(sc,val,own): return safety_cursor.VIEW
+ if id==NO&&safety_cursor.view(sc,val,own): return safety_cursor.VIEW
  if ex.kind==EK_ADDROF:
   root,f=safety_rows.borrow(sc,st,ex.a)
-  if root==NO || root!=own: return 0
+  if root==NO||root!=own: return 0
   st.param_roots|=safety_rows.param_bit(sc,root)
   return f
  if ex.kind==EK_SLICE: id=ex.a
  if id==NO: return 0
- if own==sc.self_vid && safety_cursor.self_field(sm,id) && scalar_storage(sm,sm.einfo[id].ty): return sm.einfo[id].r2+1
- if sm.einfo[id].rk==RK_LOCAL && sm.einfo[id].r1==own && scalar_storage(sm,sm.einfo[id].ty): return NO
+ if own==sc.self_vid&&safety_cursor.self_field(sm,id)&&scalar_storage(sm,sm.einfo[id].ty): return sm.einfo[id].r2+1
+ if sm.einfo[id].rk==RK_LOCAL&&sm.einfo[id].r1==own&&scalar_storage(sm,sm.einfo[id].ty): return NO
  root,n=slot(sc,st,id)
  if root==own: n else: 0
 
 // A direct standard storage field is independent of borrows in the other
 // fields of its literal. This fact is local to the binding, never its copies.
-_independent_storage(sc *SCtx, st *State, id uint) bool:
- sm=sc.sm; ei=sm.einfo[id]; ty=ei.ty
- if ty==NO || sm.tys[ty].kind!=K_STRUCT: return false
+_independent_storage(sc *SCtx,st *State,id uint) bool:
+ sm=sc.sm;ei=sm.einfo[id];ty=ei.ty
+ if ty==NO||sm.tys[ty].kind!=K_STRUCT: return false
  elem=sm.vec_buf_elem(ty)
- if elem==NO || elem==T_ERR || !(sm.tys[elem].kind in K_INT,K_BOOL,K_FLOAT,K_STR): return false
+ if elem==NO||elem==T_ERR||!(sm.tys[elem].kind in K_INT,K_BOOL,K_FLOAT,K_STR): return false
  if ei.rk==RK_LOCAL:
   v=ei.r1
-  if v>=st.flags.len || v>=sc.is_param.len || sc.is_param[v]!=0: return false
+  if v>=st.flags.len||v>=sc.is_param.len||sc.is_param[v]!=0: return false
   if (st.flags[v] & (FL_MOVED|FL_ALIAS|FL_PAL|FL_EDGED))!=FL_MOVED: return false
-  for i..st.borrows.len { if st.borrows[i].own==v: return false }
+  for i..st.borrows.len {if st.borrows[i].own==v: return false}
   return true
  ex=sm.ctx.exprs[id]
  if ex.kind!=EK_CALL: return false
@@ -163,20 +164,20 @@ _independent_storage(sc *SCtx, st *State, id uint) bool:
 storage_constructor(sm *Sema,ty,fid uint) bool:
  f=sm.fns[fid]
  if f.module!=sm.structs[sm.tys[ty].a].module: return false
- f.name=="buf_new" || f.name=="buf_with_cap" || str.starts_with(f.name,"new$") || str.starts_with(f.name,"with_cap$")
+ f.name=="buf_new"||f.name=="buf_with_cap"||str.starts_with(f.name,"new$")||str.starts_with(f.name,"with_cap$")
 
-bind_storage(sc *SCtx, st *State, vid,val uint) uses alloc:
- sm=sc.sm; ex=sm.ctx.exprs[val]; ty=sm.einfo[val].ty
- if ex.kind!=EK_STRUCT || ty==NO || sm.tys[ty].kind!=K_STRUCT: return
- sid=sm.tys[ty].a; si=sm.structs[sid]; mask=0
+bind_storage(sc *SCtx,st *State,vid,val uint) uses alloc:
+ sm=sc.sm;ex=sm.ctx.exprs[val];ty=sm.einfo[val].ty
+ if ex.kind!=EK_STRUCT||ty==NO||sm.tys[ty].kind!=K_STRUCT: return
+ sid=sm.tys[ty].a;si=sm.structs[sid];mask=0
  for i..ex.c:
   f=sm.ctx.lfields[ex.b+i]
   k=if f.has_name: sm.field_idx(sid,f.name) else: i
-  if k<64 && k<si.f_n && sm.sfields[si.f_s+k].ty==sm.einfo[f.val].ty && _independent_storage(sc,st,f.val): mask|=1<<k
+  if k<64&&k<si.f_n&&sm.sfields[si.f_s+k].ty==sm.einfo[f.val].ty&&_independent_storage(sc,st,f.val): mask|=1<<k
  if mask!=0: st.independent.push(Storage{vid mask})
 
-storage_info(st *State, vid uint) Storage:
- for i..st.independent.len { if st.independent[i].vid==vid: return st.independent[i] }
+storage_info(st *State,vid uint) Storage:
+ for i..st.independent.len {if st.independent[i].vid==vid: return st.independent[i]}
  Storage{}
 
 pkg sole_borrow(st *State,v uint) ?BEdge:
@@ -192,43 +193,43 @@ pkg sole_borrow(st *State,v uint) ?BEdge:
  found
 
 separate_storage(st *State,l,r uint,isolated bool) bool:
- if l==NO || st.independent.len<2: return false
- a=storage_info(st,l); b=storage_info(st,r)
- if a.mask==0 || b.mask==0 || (a.mask & b.mask)!=0: return false
- if isolated && (!a.isolated || !b.isolated): return false
+ if l==NO||st.independent.len<2: return false
+ a=storage_info(st,l);b=storage_info(st,r)
+ if a.mask==0||b.mask==0||(a.mask & b.mask)!=0: return false
+ if isolated&&(!a.isolated||!b.isolated): return false
  x=sole_borrow(st,l) else return false
  y=sole_borrow(st,r) else return false
  x.own==y.own
 
-forget_storage(st *State, vid uint):
+forget_storage(st *State,vid uint):
  for i..st.independent.len:
-  if st.independent[i].vid==vid { _=st.independent.swap_remove(i); return }
+  if st.independent[i].vid==vid {_=st.independent.swap_remove(i);return}
 
 merge_storage(dst,src *State) bool:
- changed=(src.param_views & ~dst.param_views)!=0 || (src.param_roots & ~dst.param_roots)!=0
- if changed { dst.param_views|=src.param_views; dst.param_roots|=src.param_roots }
+ changed=(src.param_views & ~dst.param_views)!=0||(src.param_roots & ~dst.param_roots)!=0
+ if changed {dst.param_views|=src.param_views;dst.param_roots|=src.param_roots}
  i=dst.independent.len
  while i>0:
-  i--; item=dst.independent[i]; other=storage_info(src,item.vid)
-  mask=item.mask & other.mask; isolated=item.isolated && other.isolated
-  if mask==item.mask && isolated==item.isolated: continue
+  i--;item=dst.independent[i];other=storage_info(src,item.vid)
+  mask=item.mask & other.mask;isolated=item.isolated&&other.isolated
+  if mask==item.mask&&isolated==item.isolated: continue
   changed=true
   if mask==0: _=dst.independent.swap_remove(i)
   else: dst.independent[i]=Storage{item.vid mask isolated}
  changed
 
-independent_receiver(sc *SCtx, st *State, id uint) bool:
- if st.independent.len==0 || id==NO || id>=sc.sm.einfo.len: return false
- sm=sc.sm; ei=sm.einfo[id]
- if ei.rk!=RK_FIELD || ei.r3!=0 || ei.r2>=64: return false
+independent_receiver(sc *SCtx,st *State,id uint) bool:
+ if st.independent.len==0||id==NO||id>=sc.sm.einfo.len: return false
+ sm=sc.sm;ei=sm.einfo[id]
+ if ei.rk!=RK_FIELD||ei.r3!=0||ei.r2>=64: return false
  base=sm.einfo[sm.ctx.exprs[id].a]
- base.rk==RK_LOCAL && base.ty!=NO && sm.tys[base.ty].kind==K_STRUCT && (storage_info(st,base.r1).mask&(1<<ei.r2))!=0
+ base.rk==RK_LOCAL&&base.ty!=NO&&sm.tys[base.ty].kind==K_STRUCT&&(storage_info(st,base.r1).mask&(1<<ei.r2))!=0
 
 // A move transfers the references in a local vector without making its storage external.
 move_retained(sc *SCtx,st *State,vid,val uint):
- sm=sc.sm; ei=sm.einfo[val]; src=ei.r1
- if ei.rk!=RK_LOCAL || src>=st.flags.len || (st.flags[src]&(FL_STORED|FL_PAL))!=FL_STORED: return
- if (src<sc.is_param.len && sc.is_param[src]!=0) || sm.is_ptr(ei.ty) || sm.vec_buf_elem(ei.ty)==NO: return
+ sm=sc.sm;ei=sm.einfo[val];src=ei.r1
+ if ei.rk!=RK_LOCAL||src>=st.flags.len||(st.flags[src]&(FL_STORED|FL_PAL))!=FL_STORED: return
+ if (src<sc.is_param.len&&sc.is_param[src]!=0)||sm.is_ptr(ei.ty)||sm.vec_buf_elem(ei.ty)==NO: return
  st.flags[vid]=(st.flags[vid]&~FL_PAL)|FL_STORED
 
 retained_param(st *State,v uint) bool:
@@ -237,10 +238,10 @@ retained_param(st *State,v uint) bool:
  if (st.flags[v]&FL_EDGED)!=0:
   for i..st.borrows.len:
    e=st.borrows[i]
-   if e.src==v && e.own<st.flags.len && (st.flags[e.own]&FL_STORED)!=0: return true
+   if e.src==v&&e.own<st.flags.len&&(st.flags[e.own]&FL_STORED)!=0: return true
  false
 
-pkg cursor_row(sm *Sema,elem uint) bool: elem!=NO && sm.tys[elem].kind==K_STRUCT && cursor_struct(sm,sm.tys[elem].a)
+pkg cursor_row(sm *Sema,elem uint) bool: elem!=NO&&sm.tys[elem].kind==K_STRUCT&&cursor_struct(sm,sm.tys[elem].a)
 
 pkg cursor_struct(sm *Sema,sid uint) bool:
  si=sm.structs[sid]
@@ -248,8 +249,8 @@ pkg cursor_struct(sm *Sema,sid uint) bool:
   ft=sm.sfields[si.f_s+i].ty
   if ft==NO: return false
   t=sm.tys[ft]
-  if (t.kind in K_INT,K_BOOL,K_FLOAT) || ft==T_STR || (sm.is_const_slice(ft) && t.a==T_U8): continue
-  if t.kind==K_ENUM && !sm.enums[t.a].is_tagged: continue
+  if (t.kind in K_INT,K_BOOL,K_FLOAT)||ft==T_STR||(sm.is_const_slice(ft)&&t.a==T_U8): continue
+  if t.kind==K_ENUM&&!sm.enums[t.a].is_tagged: continue
   return false
  true
 
@@ -257,7 +258,7 @@ pkg flat_record(sm *Sema,elem uint,strings bool=true) bool: flat_fields(sm,elem,
 
 // Count the strings while ruling out fields with inline or mutable storage.
 pkg flat_fields(sm *Sema,elem uint,strings,plain_enums bool) ?uint:
- if elem==NO || sm.tys[elem].kind!=K_STRUCT: return none
+ if elem==NO||sm.tys[elem].kind!=K_STRUCT: return none
  si=sm.structs[sm.tys[elem].a]
  count=0
  for i..si.f_n:
@@ -265,8 +266,8 @@ pkg flat_fields(sm *Sema,elem uint,strings,plain_enums bool) ?uint:
   if ft==NO: return none
   t=sm.tys[ft]
   if t.kind in K_INT,K_BOOL,K_FLOAT: continue
-  if strings && ft==T_STR { count++; continue }
-  if plain_enums && t.kind==K_ENUM && !sm.enums[t.a].is_tagged: continue
+  if strings&&ft==T_STR {count++;continue}
+  if plain_enums&&t.kind==K_ENUM&&!sm.enums[t.a].is_tagged: continue
   return none
  count
 
@@ -274,27 +275,27 @@ pkg flat_fields(sm *Sema,elem uint,strings,plain_enums bool) ?uint:
 store_table(sm *Sema,id uint) uint:
  while true:
   ex=sm.ctx.exprs[id]
-  if ex.kind!=EK_FIELD && ex.kind!=EK_INDEX: return NO
-  id=ex.a; ty=sm.einfo[id].ty
+  if ex.kind!=EK_FIELD&&ex.kind!=EK_INDEX: return NO
+  id=ex.a;ty=sm.einfo[id].ty
   if ty==NO: return NO
   k=sm.tys[ty].kind
-  if ex.kind==EK_INDEX && k==K_SLICE: return safety_alias.store_base(sm.ctx,id)
+  if ex.kind==EK_INDEX&&k==K_SLICE: return safety_alias.store_base(sm.ctx,id)
   if (if ex.kind==EK_FIELD: k!=K_STRUCT else: k!=K_ARRAY): return NO
  NO
 
-copied_row(sm *Sema,t uint) bool: t==T_STR || flat_record(sm,t)
+copied_row(sm *Sema,t uint) bool: t==T_STR||flat_record(sm,t)
 
 // A copied row keeps the owners of the string data. Its former storage slot is independent.
 trim_tables(out *Vec<uint>,start uint):
  w=start
  for i in start..out.len:
-  if (out[i]&ROW_TABLE)==0 { out[w]=out[i]; w++ }
+  if (out[i]&ROW_TABLE)==0 {out[w]=out[i];w++}
  out.truncate(w)
 
 index_owners(sc *SCtx,base uint,st *State,out *OwnPair) uses alloc:
  // (*v)[i] and v[i] copy the same element from a direct vector parameter.
- sm=sc.sm; ex=sm.ctx.exprs[base]
- if ex.kind==EK_DEREF && param_root(sc,st,ex.a)!=NO:
+ sm=sc.sm;ex=sm.ctx.exprs[base]
+ if ex.kind==EK_DEREF&&param_root(sc,st,ex.a)!=NO:
   elem=sm.vec_buf_elem(sm.einfo[base].ty)
   if copied_row(sm,elem): base=ex.a
  if index_owns(sm,base):
@@ -302,82 +303,49 @@ index_owners(sc *SCtx,base uint,st *State,out *OwnPair) uses alloc:
   else: safety_borrow.collect_place_owners(sc,base,st,&out.a)
  safety_borrow.collect_owners(sc,base,st,out)
 
-index_owns(sm *Sema, id uint) bool:
+index_owns(sm *Sema,id uint) bool:
  ei=sm.einfo[id]
- if ei.rk!=RK_FIELD && ei.rk!=RK_SELF_FIELD: return false
+ if ei.rk!=RK_FIELD&&ei.rk!=RK_SELF_FIELD: return false
  sm.vec_buf_elem(ei.ty)!=NO
-
-backing(sm *Sema,id uint) bool:
- if id==NO: return false
- cur=id
- ei=sm.einfo[cur]
- if ei.rk!=RK_FIELD && ei.rk!=RK_SELF_FIELD: return false
- if sm.vec_buf_elem(ei.ty)!=T_U8:
-  if ei.ty==NO || sm.tys[ei.ty].kind!=K_STRUCT || sm.vec_buf_elem(ei.ty)!=NO: return false
-  if !_storage(sm,sm.tys[ei.ty].a): return false
- while sm.einfo[cur].rk==RK_FIELD:
-  if has_indexed_views(sm,sm.einfo[cur].r1): return true
-  cur=sm.ctx.exprs[cur].a
- sm.einfo[cur].rk==RK_SELF_FIELD && has_indexed_views(sm,sm.einfo[cur].r1)
-
-table(sm *Sema,id uint) bool:
- ty=sm.einfo[id].ty
- if ty==NO: return false
- sid=sm.struct_of(ty)
- sid!=NO && has_indexed_views(sm,sid) && _storage(sm,sid)
-
-_storage(sm *Sema,sid uint) bool:
- budget=64
- _storage_walk(sm,sid,&budget)
-
-// A repeated field graph can be exponentially large. Assume storage on exhaustion.
-_storage_walk(sm *Sema,sid uint,budget *uint) bool:
- if *budget==0: return true
- *budget-=1
- si=sm.structs[sid]
- for i..si.f_n:
-  t=sm.sfields[si.f_s+i].ty; elem=sm.vec_buf_elem(t)
-  if elem==T_U8 || (elem==NO && t!=NO && sm.tys[t].kind==K_STRUCT && _storage_walk(sm,sm.tys[t].a,budget)): return true
- false
 
 // A mutating helper can write through a record pointer stored by its caller.
 invalidate_incoming(sc *SCtx,st *State,id,key,fi,ln,col uint) uses alloc mem io:
- sm=sc.sm; ei=sm.einfo[id]; v=ei.r1
- if st.borrows.len==0 || ei.rk!=RK_LOCAL || v>=st.flags.len || (st.flags[v]&FL_STORED)==0 || sc.fid>=sm.fns.len: return
+ sm=sc.sm;ei=sm.einfo[id];v=ei.r1
+ if st.borrows.len==0||ei.rk!=RK_LOCAL||v>=st.flags.len||(st.flags[v]&FL_STORED)==0||sc.fid>=sm.fns.len: return
  f=sm.fns[sc.fid]
- if v>=f.par_n || ei.ty==NO: return
+ if v>=f.par_n||ei.ty==NO: return
  elem=sm.vec_buf_elem(ei.ty)
- if elem==NO || sm.tys[elem].kind!=K_STRUCT: return
+ if elem==NO||sm.tys[elem].kind!=K_STRUCT: return
  si=sm.structs[sm.tys[elem].a]
  for pi..f.par_n:
   t=sm.fparams[f.par_s+pi].ty
-  if t==NO || !sm.is_ptr(t): continue
+  if t==NO||!sm.is_ptr(t): continue
   for i..si.f_n:
    u=sm.sfields[si.f_s+i].ty
-   if u!=NO && sm.is_ptr(u) && !sm.tys[u].flag && sm.tys[u].a==sm.tys[t].a:
-    if storage_parameter(sm,t) && sc.sum.is_owning_ty(sm,sm.tys[t].a): invalidate_owner(sc,st,pi,NO,key,fi,ln,col)
+   if u!=NO&&sm.is_ptr(u)&&!sm.tys[u].flag&&sm.tys[u].a==sm.tys[t].a:
+    if storage_parameter(sm,t)&&sc.sum.is_owning_ty(sm,sm.tys[t].a): invalidate_owner(sc,st,pi,NO,key,fi,ln,col)
     break
 
 isolated_storage(sm *Sema,ty uint,rows bool=false,arrays bool=false) bool:
  budget=32
  isolated(sm,ty,&budget,rows,arrays)
-storage_parameter(sm *Sema,ty uint) bool: ty!=NO && sm.is_ptr(ty) && isolated_storage(sm,sm.tys[ty].a)
+storage_parameter(sm *Sema,ty uint) bool: ty!=NO&&sm.is_ptr(ty)&&isolated_storage(sm,sm.tys[ty].a)
 
 drop_retained(sc *SCtx,st *State,v,fi,ln,col uint) uses alloc:
  safety_rows.invalidate(sc,st,v,fi,ln,col)
- if v>=st.flags.len || (st.flags[v]&FL_STORED)==0: return
+ if v>=st.flags.len||(st.flags[v]&FL_STORED)==0: return
  for i..st.borrows.len:
-  e=st.borrows[i]; if e.src!=v: continue
+  e=st.borrows[i];if e.src!=v: continue
   for j..st.borrows.len:
    a=st.borrows[j]
-   if a.src!=v && a.own==e.own: _=state_set_inv(st,a.src,invalidated(v,fi,ln,col),true)
+   if a.src!=v&&a.own==e.own: _=state_set_inv(st,a.src,invalidated(v,fi,ln,col),true)
 
 // Exclude embedded pointers and views, even when the fields have different addresses.
 pkg isolated(sm *Sema,ty uint,budget *uint,rows,arrays bool) bool:
- if ty==NO || *budget==0: return false
+ if ty==NO||*budget==0: return false
  *budget-=1
  t=sm.tys[ty]
- if arrays && t.kind==K_ARRAY: return numeric_element(sm,t.a,rows)
+ if arrays&&t.kind==K_ARRAY: return numeric_element(sm,t.a,rows)
  if t.kind!=K_STRUCT: return t.kind in K_INT,K_BOOL,K_FLOAT
  if sm.vec_buf_elem(ty)!=NO: return scalar_storage(sm,ty,rows)
  isolated_fields(sm,t.a,budget,rows,arrays)
@@ -389,67 +357,59 @@ pkg isolated_fields(sm *Sema,sid uint,budget *uint,rows,arrays bool) bool:
  true
 
 bind_param_alias(sc *SCtx,st *State,vid,val uint) uses alloc:
- sm=sc.sm; ei=sm.einfo[val]; root=ei.r1
+ sm=sc.sm;ei=sm.einfo[val];root=ei.r1
  if sm.ctx.exprs[val].kind==EK_ADDROF:
-  id=sm.ctx.exprs[val].a; field=sm.einfo[id]
-  if field.rk!=RK_FIELD || field.r2>=64: return
+  id=sm.ctx.exprs[val].a;field=sm.einfo[id]
+  if field.rk!=RK_FIELD||field.r2>=64: return
   base=sm.einfo[sm.ctx.exprs[id].a]
-  if base.rk!=RK_LOCAL || base.r1==vid: return
+  if base.rk!=RK_LOCAL||base.r1==vid: return
   n=0
   for i..st.borrows.len:
    e=st.borrows[i]
    if e.src==base.r1: return
-   if e.src==vid { if e.own!=base.r1: return; n++ }
+   if e.src==vid {if e.own!=base.r1: return;n++}
   // For a direct pointer the mask marks the field it names. A join intersects these proofs.
   if n==1:
    st.independent.push(Storage{vid 1<<field.r2 isolated_storage(sm,field.ty)})
   return
- if ei.rk!=RK_LOCAL || root==vid || root>=sc.is_param.len || sc.is_param[root]==0: return
- if root>=st.flags.len || (st.flags[root]&FL_EDGED)!=0: return
+ if ei.rk!=RK_LOCAL||root==vid||root>=sc.is_param.len||sc.is_param[root]==0: return
+ if root>=st.flags.len||(st.flags[root]&FL_EDGED)!=0: return
  inn=sm.tys[ei.ty].a
- if inn==NO || sm.tys[inn].kind!=K_STRUCT: return
+ if inn==NO||sm.tys[inn].kind!=K_STRUCT: return
  if has_indexed_views(sm,sm.tys[inn].a): state_add_borrow(st,vid,root)
-
-has_indexed_views(sm *Sema,sid uint) bool:
- if sid>=sm.structs.len: return false
- si=sm.structs[sid]
- for i..si.f_n:
-  elem=sm.vec_buf_elem(sm.sfields[si.f_s+i].ty)
-  if elem<sm.ty_flags.len && (sm.ty_flags[elem]&1)!=0: return true
- false
 
 // An indexed copy can outlive the vector allocation. Keep the aggregate alive
 // for its strings, and track ordinary mutations for mutable or nested payloads.
 index_strong(sc *SCtx,id uint) bool:
- sm=sc.sm; ei=sm.einfo[id]; elem=sm.vec_buf_elem(ei.ty)
+ sm=sc.sm;ei=sm.einfo[id];elem=sm.vec_buf_elem(ei.ty)
  // A pointer taken from arena storage depends on its lifetime, not on other allocations.
- if sm.is_ptr(elem) && ei.r1<sc.sum.is_ar.len && sc.sum.is_ar[ei.r1]!=0: return false
+ if sm.is_ptr(elem)&&ei.r1<sc.sum.is_ar.len&&sc.sum.is_ar[ei.r1]!=0: return false
  !copied_row(sm,elem)
 
 invalidate_storage(sc *SCtx,st *State,id,fi,ln,col uint) uses alloc:
- sm=sc.sm; ei=sm.einfo[id]
+ sm=sc.sm;ei=sm.einfo[id]
  if !table(sm,id): return
- if ei.rk==RK_LOCAL && sm.tys[ei.ty].kind==K_STRUCT: invalidate_arena_owner(st,ei.r1,fi,ln,col)
+ if ei.rk==RK_LOCAL&&sm.tys[ei.ty].kind==K_STRUCT: invalidate_arena_owner(st,ei.r1,fi,ln,col)
  else: invalidate_target_arena(sc,st,id,fi,ln,col)
 
 return_view(sm *Sema,id,av uint) bool:
  ty=sm.einfo[id].ty
  if !copied_row(sm,ty): return false
  at=sm.einfo[av].ty
- if at==NO || !sm.is_ptr(at): return false
+ if at==NO||!sm.is_ptr(at): return false
  sid=sm.struct_of(at)
- sid!=NO && has_indexed_views(sm,sid)
+ sid!=NO&&has_indexed_views(sm,sid)
 
 // Track writes through an element separately from mutations of the vector.
 record_vector(sm *Sema,ty uint) bool:
  if ty==NO: return false
  e=sm.vec_buf_elem(ty)
- e!=NO && sm.tys[e].kind==K_STRUCT
+ e!=NO&&sm.tys[e].kind==K_STRUCT
 
 mutates_storage(sm *Sema,id uint) bool:
  if id==NO: return false
  ei=sm.einfo[id]
- if ei.rk==RK_LOCAL: return ei.ty!=NO && sm.is_ptr(ei.ty) && sm.vec_buf_elem(ei.ty)==T_U8
+ if ei.rk==RK_LOCAL: return ei.ty!=NO&&sm.is_ptr(ei.ty)&&sm.vec_buf_elem(ei.ty)==T_U8
  backing(sm,id)
 
 // Carry byte storage through a pointer argument, or an owned field of
@@ -458,39 +418,39 @@ transfers_storage(sm *Sema,id uint) bool:
  ex=sm.ctx.exprs[id]
  if ex.kind!=EK_ADDROF: return true
  ei=sm.einfo[ex.a]
- if (ei.rk==RK_FIELD || ei.rk==RK_SELF_FIELD) && sm.vec_buf_elem(ei.ty)==T_U8: return backing(sm,ex.a)
+ if (ei.rk==RK_FIELD||ei.rk==RK_SELF_FIELD)&&sm.vec_buf_elem(ei.ty)==T_U8: return backing(sm,ex.a)
  true
 
-simple_call(sm *Sema, id uint) bool:
- ex = sm.ctx.exprs[id]
- if ex.kind != EK_CALL || fstr.expr_may_exit(sm.ctx, ex.a): return false
+simple_call(sm *Sema,id uint) bool:
+ ex=sm.ctx.exprs[id]
+ if ex.kind!=EK_CALL||fstr.expr_may_exit(sm.ctx,ex.a): return false
  for i..ex.ival:
-  arg = sm.ctx.cargs[ex.d + i]
-  if !arg.is_def && fstr.expr_may_exit(sm.ctx, arg.val): return false
+  arg=sm.ctx.cargs[ex.d+i]
+  if !arg.is_def&&fstr.expr_may_exit(sm.ctx,arg.val): return false
  true
 
 // Return a standard allocation directly or via a local with simple pushes.
 // An early return in any argument could otherwise bypass construction.
-fresh_storage(sm *Sema, fid, ty uint) bool:
- f = &sm.fns[fid]; start = f.body_s; n = f.body_n
- if f.ret != ty: return false
- if storage_constructor(sm, ty, fid): return true
- if n == 0: return false
- last = sm.ctx.stmts[sm.ctx.ids[start + n - 1]]
- if !(last.kind in SK_EXPR,SK_RETURN) || last.a == NO: return false
- init = if n == 1: safety_util.getter_result(sm, fid) else: safety_util.local_init(sm, sm.ctx.ids[start], last.a)
- if init == NO || sm.einfo[init].ty != ty || !simple_call(sm, init): return false
- ctor = sm.einfo[sm.ctx.exprs[init].a]
- if ctor.rk != RK_FN || !storage_constructor(sm, ty, ctor.r1): return false
- if n == 1: return true
- sid = sm.tys[ty].a
+fresh_storage(sm *Sema,fid,ty uint) bool:
+ f=&sm.fns[fid];start=f.body_s;n=f.body_n
+ if f.ret!=ty: return false
+ if storage_constructor(sm,ty,fid): return true
+ if n==0: return false
+ last=sm.ctx.stmts[sm.ctx.ids[start+n - 1]]
+ if !(last.kind in SK_EXPR,SK_RETURN)||last.a==NO: return false
+ init=if n==1: safety_util.getter_result(sm,fid) else: safety_util.local_init(sm,sm.ctx.ids[start],last.a)
+ if init==NO||sm.einfo[init].ty!=ty||!simple_call(sm,init): return false
+ ctor=sm.einfo[sm.ctx.exprs[init].a]
+ if ctor.rk!=RK_FN||!storage_constructor(sm,ty,ctor.r1): return false
+ if n==1: return true
+ sid=sm.tys[ty].a
  for i in 1..n - 1:
-  st = sm.ctx.stmts[sm.ctx.ids[start + i]]
-  if st.kind != SK_EXPR || !simple_call(sm, st.a): return false
-  callee = sm.ctx.exprs[st.a].a; ci = sm.einfo[callee]
-  if ci.rk != RK_METHOD || sm.ctx.exprs[callee].kind != EK_FIELD: return false
-  m = &sm.fns[ci.r1]; obj = sm.einfo[sm.ctx.exprs[callee].a]
-  if m.module != sm.structs[sid].module || m.recv != sid || m.ret != T_VOID: return false
-  if !(m.name in "push","push_byte","push_u64") && !str.starts_with(m.name,"push$"): return false
-  if obj.rk != RK_LOCAL || obj.r1 != sm.einfo[last.a].r1: return false
+  st=sm.ctx.stmts[sm.ctx.ids[start+i]]
+  if st.kind!=SK_EXPR||!simple_call(sm,st.a): return false
+  callee=sm.ctx.exprs[st.a].a;ci=sm.einfo[callee]
+  if ci.rk!=RK_METHOD||sm.ctx.exprs[callee].kind!=EK_FIELD: return false
+  m=&sm.fns[ci.r1];obj=sm.einfo[sm.ctx.exprs[callee].a]
+  if m.module!=sm.structs[sid].module||m.recv!=sid||m.ret!=T_VOID: return false
+  if !(m.name in "push","push_byte","push_u64")&&!str.starts_with(m.name,"push$"): return false
+  if obj.rk!=RK_LOCAL||obj.r1!=sm.einfo[last.a].r1: return false
  true

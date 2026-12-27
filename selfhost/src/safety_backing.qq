@@ -1,0 +1,43 @@
+/// Detect indexed views and the record storage they can borrow.
+import ast.*;import tys.*
+
+backing(sm *Sema,id uint) bool:
+ if id==NO: return false
+ cur=id
+ ei=sm.einfo[cur]
+ if ei.rk!=RK_FIELD&&ei.rk!=RK_SELF_FIELD: return false
+ if sm.vec_buf_elem(ei.ty)!=T_U8:
+  if ei.ty==NO||sm.tys[ei.ty].kind!=K_STRUCT||sm.vec_buf_elem(ei.ty)!=NO: return false
+  if !_storage(sm,sm.tys[ei.ty].a): return false
+ while sm.einfo[cur].rk==RK_FIELD:
+  if has_indexed_views(sm,sm.einfo[cur].r1): return true
+  cur=sm.ctx.exprs[cur].a
+ sm.einfo[cur].rk==RK_SELF_FIELD&&has_indexed_views(sm,sm.einfo[cur].r1)
+
+table(sm *Sema,id uint) bool:
+ ty=sm.einfo[id].ty
+ if ty==NO: return false
+ sid=sm.struct_of(ty)
+ sid!=NO&&has_indexed_views(sm,sid)&&_storage(sm,sid)
+
+_storage(sm *Sema,sid uint) bool:
+ budget=64
+ _storage_walk(sm,sid,&budget)
+
+// A repeated field graph can be exponentially large. Assume storage on exhaustion.
+_storage_walk(sm *Sema,sid uint,budget *uint) bool:
+ if *budget==0: return true
+ *budget-=1
+ si=sm.structs[sid]
+ for i..si.f_n:
+  t=sm.sfields[si.f_s+i].ty;elem=sm.vec_buf_elem(t)
+  if elem==T_U8||(elem==NO&&t!=NO&&sm.tys[t].kind==K_STRUCT&&_storage_walk(sm,sm.tys[t].a,budget)): return true
+ false
+
+has_indexed_views(sm *Sema,sid uint) bool:
+ if sid>=sm.structs.len: return false
+ si=sm.structs[sid]
+ for i..si.f_n:
+  elem=sm.vec_buf_elem(sm.sfields[si.f_s+i].ty)
+  if elem<sm.ty_flags.len&&(sm.ty_flags[elem]&1)!=0: return true
+ false
