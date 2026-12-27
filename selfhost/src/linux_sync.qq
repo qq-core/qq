@@ -1,0 +1,21 @@
+/// Shared Linux mutex and condition variable runtime selection.
+pkg struct Slots: mu_new,mu_free,lock,unlock,cv_new,cv_free,wait,signal,broadcast,timeout byte
+
+_publish(use id const *Slots,used uint,rpos *Vec<uint>,p,free_pos,lp,up uint):
+ if (used&(1<<mu_new))!=0: rpos[mu_new]=p
+ if (used&(1<<cv_new))!=0: rpos[cv_new]=p
+ if (used&(1<<mu_free))!=0: rpos[mu_free]=free_pos
+ if (used&(1<<cv_free))!=0: rpos[cv_free]=free_pos
+ if (used&(1<<lock))!=0: rpos[lock]=lp
+ if (used&(1<<unlock))!=0: rpos[unlock]=up
+
+pkg emit<T>(e *T,used uint,rpos *Vec<uint>,alloc_pos,free_pos,trap_pos uint,timed bool,use id const *Slots) uses alloc:
+ p=if (used&((1<<mu_new)|(1<<cv_new)))!=0: e.create(alloc_pos) else: 0
+ waiting=(used&(1<<wait))!=0
+ lp=if (used&(1<<lock))!=0||waiting||timed: e.lock() else: 0
+ up=if (used&(1<<unlock))!=0||waiting||timed: e.unlock() else: 0
+ _publish(id,used,rpos,p,free_pos,lp,up)
+ if waiting: rpos[wait]=e.wait(lp,up)
+ if timed: rpos[timeout]=e.wait_timeout(lp,up,trap_pos)
+ if (used&(1<<signal))!=0: rpos[signal]=e.wake(1)
+ if (used&(1<<broadcast))!=0: rpos[broadcast]=e.wake(0x7fffffff)

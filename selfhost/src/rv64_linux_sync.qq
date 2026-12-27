@@ -24,8 +24,10 @@ _futex_sys(a *Asm, uaddr_r, op, val_r uint, val_imm bool) uses alloc:
  a.li(A3, 0); a.li(A4, 0); a.li(A5, 0)
  _ecall(a, _SYS_FUTEX)
 
+struct _Sync: a *Asm
+
 /// Allocates a 16-byte zero-initialized mutex or condvar state word (traps OOM via `alloc_pos`).
-_emit_sync_new(a *Asm, alloc_pos uint) uint uses alloc:
+_Sync.create(alloc_pos uint) uint uses alloc:
  p = a.pos()
  a.addi(SP, SP, -16); a.sd(RA, SP, 8)
  a.li(A0, 16); a.call_pos(alloc_pos)
@@ -34,7 +36,7 @@ _emit_sync_new(a *Asm, alloc_pos uint) uint uses alloc:
  p
 
 /// 3-state futex mutex lock (0=unlocked, 1=locked uncontended, 2=locked contended) using RV64A.
-_emit_mu_lock(a *Asm) uint uses alloc:
+_Sync.lock() uint uses alloc:
  p = a.pos()
  j_null = a.b_fwd(BR_EQ, A0, ZERO)
  a.mv(T1, A0); a.li(T0, 1)
@@ -53,7 +55,7 @@ _emit_mu_lock(a *Asm) uint uses alloc:
  p
 
 /// 3-state futex mutex unlock: atomic `amoswap.w.aqrl 0`; wakes 1 waiter iff previous state was 2.
-_emit_mu_unlock(a *Asm) uint uses alloc:
+_Sync.unlock() uint uses alloc:
  p = a.pos()
  j_null = a.b_fwd(BR_EQ, A0, ZERO)
  a.mv(T1, A0)
@@ -64,7 +66,7 @@ _emit_mu_unlock(a *Asm) uint uses alloc:
  p
 
 /// Generation-counter condvar wait: acquire-loads `*cv`, unlocks `mu`, `FUTEX_WAIT_PRIVATE`, re-locks `mu`.
-_emit_cv_wait(a *Asm, mu_lock_pos, mu_unlock_pos uint) uint uses alloc:
+_Sync.wait(mu_lock_pos,mu_unlock_pos uint) uint uses alloc:
  p = a.pos()
  j_n0 = a.b_fwd(BR_EQ, A0, ZERO); j_n1 = a.b_fwd(BR_EQ, A1, ZERO)
  a.addi(SP, SP, -32); a.sd(RA, SP, 24); a.sd(S1, SP, 16); a.sd(S2, SP, 8); a.sd(S3, SP, 0)
@@ -78,7 +80,7 @@ _emit_cv_wait(a *Asm, mu_lock_pos, mu_unlock_pos uint) uint uses alloc:
  p
 
 /// Timed generation-counter wait. The timeout is relative milliseconds and false means ETIMEDOUT.
-_emit_cv_wait_timeout(a *Asm, mu_lock_pos, mu_unlock_pos, trap_pos uint) uint uses alloc:
+_Sync.wait_timeout(mu_lock_pos,mu_unlock_pos,trap_pos uint) uint uses alloc:
  p = a.pos()
  a.addi(SP, SP, -64); a.sd(RA, SP, 56); a.sd(S1, SP, 48); a.sd(S2, SP, 40); a.sd(S3, SP, 32); a.sd(S4, SP, 24)
  a.mv(S1, A0); a.mv(S2, A1); a.mv(S4, A2); j_n0 = a.b_fwd(BR_EQ, S1, ZERO); j_n1 = a.b_fwd(BR_EQ, S2, ZERO)
@@ -99,7 +101,7 @@ _emit_cv_wait_timeout(a *Asm, mu_lock_pos, mu_unlock_pos, trap_pos uint) uint us
  p
 
 /// Condvar wake (`cnt = 1` for signal, `0x7fffffff` for broadcast): atomic `amoadd.w.aqrl 1` + `FUTEX_WAKE_PRIVATE`.
-_emit_cv_wake(a *Asm, cnt uint) uint uses alloc:
+_Sync.wake(cnt uint) uint uses alloc:
  p = a.pos()
  j_null = a.b_fwd(BR_EQ, A0, ZERO)
  a.mv(T1, A0); a.li(T0, 1)
@@ -191,20 +193,8 @@ _emit_sleep_ns(a *Asm) uint uses alloc:
 /// Emits used zero-libc Linux RISC-V 64 threading & sync runtime thunks into `rpos`.
 emit_sync(a *Asm,used uint,rpos *Vec<uint>,alloc_pos,free_pos,trap_pos uint,
  need_cv_wait_timeout,signals bool) uses alloc mem:
- need_new = has_rt(used, RT_MU_NEW) || has_rt(used, RT_CV_NEW)
- new_pos = if need_new: _emit_sync_new(a, alloc_pos) else: 0
- if has_rt(used, RT_MU_NEW): rpos[RT_MU_NEW] = new_pos
- if has_rt(used, RT_CV_NEW): rpos[RT_CV_NEW] = new_pos
- if has_rt(used, RT_MU_FREE): rpos[RT_MU_FREE] = free_pos
- if has_rt(used, RT_CV_FREE): rpos[RT_CV_FREE] = free_pos
- mlock = if has_rt(used, RT_MU_LOCK) || has_rt(used, RT_CV_WAIT) || need_cv_wait_timeout: _emit_mu_lock(a) else: 0
- munlock = if has_rt(used, RT_MU_UNLOCK) || has_rt(used, RT_CV_WAIT) || need_cv_wait_timeout: _emit_mu_unlock(a) else: 0
- if has_rt(used, RT_MU_LOCK): rpos[RT_MU_LOCK] = mlock
- if has_rt(used, RT_MU_UNLOCK): rpos[RT_MU_UNLOCK] = munlock
- if has_rt(used, RT_CV_WAIT): rpos[RT_CV_WAIT] = _emit_cv_wait(a, mlock, munlock)
- if need_cv_wait_timeout: rpos[RT_CV_WAIT_TIMEOUT] = _emit_cv_wait_timeout(a, mlock, munlock, trap_pos)
- if has_rt(used, RT_CV_SIG): rpos[RT_CV_SIG] = _emit_cv_wake(a, 1)
- if has_rt(used, RT_CV_BCAST): rpos[RT_CV_BCAST] = _emit_cv_wake(a, 0x7fffffff)
+ ids=linux_sync.Slots{RT_MU_NEW,RT_MU_FREE,RT_MU_LOCK,RT_MU_UNLOCK,RT_CV_NEW,RT_CV_FREE,RT_CV_WAIT,RT_CV_SIG,RT_CV_BCAST,RT_CV_WAIT_TIMEOUT}
+ linux_sync.emit(&_Sync{a},used,rpos,alloc_pos,free_pos,trap_pos,need_cv_wait_timeout,&ids)
  if has_rt(used,RT_TH_SPAWN): rpos[RT_TH_SPAWN]=_emit_th_spawn(a,signals)
  if has_rt(used, RT_TH_JOIN): rpos[RT_TH_JOIN] = _emit_th_join(a)
  if has_rt(used, RT_SLEEP_NS): rpos[RT_SLEEP_NS] = _emit_sleep_ns(a)
