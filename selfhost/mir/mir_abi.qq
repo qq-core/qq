@@ -1,11 +1,11 @@
 /// Typed leaf entry for targets with eight register arguments, one
 /// machine word per source parameter and a 16-byte stack alignment.
 import tys;import mir_diagnostics;import trap_table;import std/map
-import ast;import mir_ir.*;import mir_entry;import mir_flow;import mir_native;import mir_alloc
+import ast;import mir_ir.*;import mir_entry;import mir_flow;import mir_native;import mir_alloc;import mir_option
 
 pkg struct Entry:
  active,retry,data,pair,ready bool
- ptr,bound uint
+ ptr,bound,result_bits uint
  preload ?uint
  first,record_slot uint
  args Vec<mir_entry.Argument>
@@ -117,9 +117,9 @@ struct Body: start,fixes uint,calls,traps,bare bool
 mark<G>(g const *G) Body:
  Body{start=g.a.words.len fixes=g.a.fixups.len traps=g.has_trap bare=g.a.bt.bare}
 
-pkg prior<G>(g const *G,fid uint,b Body,call,trap uint) ?Body:
+pkg prior<G>(g const *G,fid uint,b Body,call,trap uint,option bool=false) ?Body:
  if !g.release||g.unchecked||g.is_raw||g.a.overflow||g.a.bt.active||g.a.bt.symbols: return none
- if b.start>=g.a.words.len||b.fixes>g.a.fixups.len||!mir_flow.eligible(g.sm,fid): return none
+ if b.start>=g.a.words.len||b.fixes>g.a.fixups.len||!mir_flow.eligible(g.sm,fid,option=option): return none
  if g.sm.fns[fid].is_mono: return none
  for i in b.fixes..g.a.fixups.len:
   f=g.a.fixups[i]
@@ -128,22 +128,46 @@ pkg prior<G>(g const *G,fid uint,b Body,call,trap uint) ?Body:
   elif f.kind!=trap: return none
  b
 
-pkg struct Target: first,pool,limit,regs uint
+pkg struct Target: first,pool,limit,regs uint,indirect bool
+
+_result_bits(sm const *tys.Sema,fid uint) uint:
+ if fid>=sm.fns.len: return 0
+ ret=sm.fns[fid].ret
+ if ret>=sm.tys.len: return 0
+ payload=mir_option.payload(sm,ret)
+ if payload==0: 0 else: 8*sm.ty_size(payload)
 
 pkg leaf<G,T>(gen *G,fid,regs uint,cpu T,abi Target) bool uses alloc:
  if !gen.release||gen.unchecked||gen.a.bt.active||gen.a.bt.symbols||gen.a.overflow||regs>abi.regs: return false
- m,p,args=mir_flow.plan_entry(gen.sm,fid,regs,gen.a.bt.compact) else return false
- abi.regs=regs
- _emit(gen,cpu,abi,m,p,args,none)
+ bits=_result_bits(gen.sm,fid)
+ if abi.indirect&&bits!=0: abi.regs--
+ if regs<abi.regs: abi.regs=regs
+ m,p,args=mir_flow.plan_entry(gen.sm,fid,abi.regs,gen.a.bt.compact,option=bits!=0) else return false
+ _emit(gen,cpu,abi,m,p,args,none,bits)
 
 pkg select<G,T>(gen *G,fid uint,cpu T,abi Target,b Body,call,trap uint) bool uses alloc:
- old=prior(gen,fid,b,call,trap) else return false
- m,p,args=mir_flow.plan_entry(gen.sm,fid,abi.regs,gen.a.bt.compact,&gen.elid) else return false
- _emit(gen,cpu,abi,m,p,args,old)
+ bits=_result_bits(gen.sm,fid)
+ old=prior(gen,fid,b,call,trap,option=bits!=0) else return false
+ if bits==0:
+  m,p,args=mir_flow.plan_entry(gen.sm,fid,abi.regs,gen.a.bt.compact,&gen.elid) else return false
+  return _emit(gen,cpu,abi,m,p,args,old,0)
+ abi.regs-=(abi.indirect as uint)
+ sites=gen.a.bt.compact||gen.elid.len!=0
+ m,p,args=mir_flow.plan_entry(gen.sm,fid,abi.regs,sites,option=true) else return false
+ for t in m.traps:
+  id=t.node>>1
+  if (t.node&1)==0&&id<gen.elid.len&&gen.elid[id]&&m.code[t.inst].proof==CHECKED: return false
+ _emit(gen,cpu,abi,m,p,args,old,bits)
 
-_emit<G,T>(gen *G,cpu T,abi Target,m Mir,p mir_alloc.Plan,args Vec<mir_entry.Argument>,old ?Body) bool uses alloc:
+_emit<G,T>(gen *G,cpu T,abi Target,m Mir,p mir_alloc.Plan,args Vec<mir_entry.Argument>,old ?Body,
+ bits uint) bool uses alloc:
  cpu.a.bt.compact=gen.a.bt.compact
- cpu.entry=Entry{active=true first=abi.first =args}
+ cpu.entry=Entry{active=true first=abi.first result_bits=bits =args}
+ // A hidden result pointer must stay live through all branches.
+ // Shift source slots before binding the register and stack inputs.
+ if bits!=0&&abi.indirect:
+  abi.pool&=~(1<<abi.first)
+  for i..cpu.entry.args.len: cpu.entry.args[i].slot++
  use g=mir_native.Function<T>{=cpu external=true}
  if !g.cpu.entry.bind(&m,&p,abi.pool,abi.limit,abi.regs): return false
  if !_body(&g,gen.sm,&m,&p):

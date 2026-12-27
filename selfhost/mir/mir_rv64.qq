@@ -115,10 +115,11 @@ Emit.argument(i,ty,dst uint) uint uses alloc:
  ABSENT
 Emit.begin_body() uses alloc: mir_abi.begin(self)
 Emit.output(x uint) uses alloc:
- if entry.active: a.mv(A0,x)
- else: a.sd(x,A0,0)
+ if !entry.active||entry.result_bits!=0: a.sd(x,A0,0)
+ else: a.mv(A0,x)
 Emit.status(code uint) uses alloc:
  if !entry.active: a.li(A0,code)
+ elif code==DONE&&entry.result_bits!=0: a.sd(ZERO,A0,8)
 Emit.field(dst,src,width,off uint) uses alloc:
  if width==1: a.lbu(dst,src,off as int)
  else: a.ld(dst,src,off as int)
@@ -129,7 +130,7 @@ Emit.finish(regs uint) bool uses alloc:
 Emit.assembly(out *str.Buf) uses alloc: mir_native.words(out,a.words[..])
 
 _new() Emit uses alloc: Emit{a=asm_new(true,128)}
-_abi() mir_abi.Target: mir_abi.Target{A0,(255<<A0)|(15<<T3),2048,12}
+_abi() mir_abi.Target: mir_abi.Target{A0,(255<<A0)|(15<<T3),2048,12,true}
 
 // Append a checked leaf and its runtime fixups only on success.
 typed<G>(g *G,fid uint,regs uint=12) bool uses alloc:

@@ -1,0 +1,59 @@
+import ast;import chk;import lex;import prs;import tys;import std/map;import std/vec
+import a64_asm as arm;import a64_gen;import rv_common as rv
+import mir_a64;import mir_abi;import mir_rv64
+
+struct Native<T>: sm const *tys.Sema,a T,release,unchecked,has_trap,is_raw bool,err str,elid Vec<bool>
+
+_semantic(ctx *ast.Ctx,src str) tys.Sema uses alloc mem io:
+ ctx.files.push(ast.File{path="input.qq" =src})
+ tokens=lex.lex_vec(ctx,0,src)
+ _=prs.parse_module(ctx,"input",0,tokens)
+ sm=chk.check(ctx)
+ assert(ctx.errs==0)
+ sm
+
+// A result pointer shifts the last record onto the RV64 stack. There
+// is no shift on AArch64, where x1 carries the separate presence byte.
+test "small native optional results keep their ABI and declined checks":
+ src=r"struct Fields: base uint,enabled bool
+choose(s str,i,a,b,c,d,e uint,f Fields,z uint) ?half:
+ if !f.enabled: return none
+ ((s[i] as uint)+a+b+c+d+e+f.base+z) as half
+ordered(p *uint) ?half:
+ n=*p
+ *p=n+1
+ n as half
+"
+ use ctx=ast.ctx_new()
+ sm=_semantic(&ctx,src)
+ _option(&sm)
+
+_option(sm *tys.Sema) uses alloc:
+ a=a64_gen.AGen{=sm ro_map=map.str_new() release=true}
+ r=Native<rv.Asm>{=sm release=true a=rv.Asm{rv64=true}}
+ a.a.nop();r.a.nop()
+ old_a=mir_abi.mark(&a);old_r=mir_abi.mark(&r)
+ for _..96 {a.a.nop();r.a.nop()}
+ a.elid=vec.zeros<bool>(sm.ctx.exprs.len);r.elid=vec.zeros<bool>(sm.ctx.exprs.len)
+ for i,e in sm.ctx.exprs:
+  if e.kind==ast.EK_INDEX {a.elid[i]=true;r.elid[i]=true}
+ na=a.a.words.len;nr=r.a.words.len
+ assert(!mir_a64.select(&a,0,old_a,0)&&!mir_rv64.select(&r,0,old_r))
+ assert(a.a.words.len==na&&r.a.words.len==nr)
+ assert(!mir_a64.typed(&a,1)&&!mir_rv64.typed(&r,1))
+ assert(a.a.words.len==na&&r.a.words.len==nr)
+ assert(!a.has_trap&&!r.has_trap&&a.a.fixups.len==0&&r.a.fixups.len==0)
+ a.elid.clear();r.elid.clear()
+ assert(mir_a64.select(&a,0,old_a,0)&&mir_rv64.select(&r,0,old_r))
+ assert(a.a.words.len<na&&r.a.words.len<nr)
+ assert(a.a.words[0]==arm.NOP&&r.a.words[0]==rv.NOP&&a.has_trap&&r.has_trap)
+ assert(a.a.fixups.len==1&&r.a.fixups.len==1)
+ // The result pointer and the second word of the object use a0.
+ rr=rv.Asm{rv64=true};rr.sd(rv.ZERO,rv.A0,8)
+ aa=arm.Asm{};aa.lsr_imm(1,arm.X0,16);aa.and_imm(arm.X0,arm.X0,1,0,15)
+ assert(_option_word(r.a.words[..],rr.words[0]))
+ assert(_option_word(a.a.words[..],aa.words[0])&&_option_word(a.a.words[..],aa.words[1]))
+
+_option_word(words const []word,match_word word) bool:
+ for w in words: if w==match_word: return true
+ false

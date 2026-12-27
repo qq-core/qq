@@ -4,6 +4,7 @@ import ast;import a64_asm.*;import a64_scalar;import mir_ir.*;import mir_native;
 import mir_abi;import mir_native_cost;import a64_opt9: br_tgt9
 
 ARGS=1;VIEWS=2;COUNT=3;TMP=16
+RESULT_TAG=1
 struct Emit: a Asm,frame,base,zeroed,zero_end uint,entry mir_abi.Entry
 Emit.close() uses alloc {a.close();entry.close()}
 Emit.reg(i uint) uint: if entry.active: entry.home[i] else: i+4
@@ -147,6 +148,9 @@ Emit.output(x uint) uses alloc:
  else: a.str_uoff(x,X0,8,0)
 Emit.status(code uint) uses alloc:
  if !entry.active: a.movz(X0,code,0)
+ elif code==DONE&&entry.result_bits!=0:
+  bits(RESULT_TAG,X0,entry.result_bits,false)
+  bits(X0,X0,entry.result_bits,true)
 Emit.field(dst,src,width,off uint) uses alloc: a.ldr_uoff(dst,src,width,off)
 Emit.trap(code uint) uses alloc:
  if code<256 {a.movz(X0,code,0);code=0}
@@ -157,7 +161,7 @@ Emit.finish(regs uint) bool uses alloc:
 Emit.assembly(out *str.Buf) uses alloc: mir_native.words(out,a.words[..])
 
 _new() Emit uses alloc: Emit{a=asm_with_cap(128)}
-_abi() mir_abi.Target: mir_abi.Target{X0,(1<<X15)-1,32768,15}
+_abi() mir_abi.Target: mir_abi.Target{X0,(1<<X15)-1,32768,15,false}
 
 // Append a checked leaf and its runtime fixups only on success.
 typed<G>(g *G,fid uint,regs uint=15) bool uses alloc:
