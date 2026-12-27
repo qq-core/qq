@@ -136,29 +136,30 @@ def cargo_release_env(base=None):
     return child, {"cargo_environment": {"unset": list(_CARGO_ENV_UNSET)}, "cargo_incremental": "0"}
 
 
-def compile_one(work, name, args, cwd, artifact=None):
+def go_release_env(base=None):
+    """Ignore local build flags and workspace configuration for Go references."""
+    settings = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
+    return dict(os.environ if base is None else base, **settings), {"go_environment": settings}
+
+
+def compile_one(work, name, args, cwd, artifact=None, *, env=None):
     exe = work / "bin" / name
     if artifact is None:
         args = [*args, "-o", exe]
-    cargo_release = Path(args[0]).name == "cargo" and "--release" in args
-    build_env = None
-    if cargo_release:
-        build_env, profile = cargo_release_env()
+    profile = {}
+    if Path(args[0]).name == "cargo" and "--release" in args:
+        env, profile = cargo_release_env(env)
     print(f"Building {name}", flush=True)
     start = time.monotonic_ns()
-    run(args, cwd=cwd, env=build_env)
+    run(args, cwd=cwd, env=env)
     elapsed = time.monotonic_ns() - start
     if artifact:
         shutil.copyfile(artifact, exe)
         exe.chmod(0o755)
     original = digest(exe)
     run(["strip", "--strip-all", exe])
-    result = dict(argv=list(map(str, args)), cwd=str(cwd), compile_ns=elapsed,
-                  built_sha256=original, sha256=digest(exe), bytes=exe.stat().st_size,
-                  source=name)
-    if cargo_release:
-        result.update(profile)
-    return result
+    return dict(argv=list(map(str, args)), cwd=str(cwd), compile_ns=elapsed,
+                built_sha256=original, sha256=digest(exe), bytes=exe.stat().st_size, source=name, **profile)
 
 
 def receipt(work, program, version):

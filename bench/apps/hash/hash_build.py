@@ -16,7 +16,7 @@ from hash_report import digest
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO / "bench"))
-from apps.flagship import cargo_release, cargo_release_env, linked_libraries
+from apps.flagship import cargo_release, cargo_release_env, go_release_env, linked_libraries
 
 ROOT_CHECKS = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks", "disproved")
 GRAPH_COUNTS = ("reachable_trust_count", "reachable_extern_count")
@@ -122,7 +122,12 @@ def host_info(programs):
         if name not in needed:
             continue
         try:
-            versions[name] = execute(command, timeout=10).splitlines()[0]
+            if name == "go":
+                child, _ = go_release_env()
+                version = execute(command, timeout=10, cwd=HERE, env=child)
+            else:
+                version = execute(command, timeout=10)
+            versions[name] = version.splitlines()[0]
         except (OSError, RuntimeError, subprocess.TimeoutExpired):
             versions[name] = "unavailable"
         path = shutil.which(name)
@@ -152,6 +157,7 @@ def build_all(work, qq, programs):
     env["QQ_CACHE"] = str(work / "cache" / "qq")
     env["GOCACHE"] = str(work / "cache" / "go")
     env["GOMAXPROCS"] = "2"
+    go_env, go_profile = go_release_env(env)
     env["ZIG_LOCAL_CACHE_DIR"] = str(work / "cache" / "zig")
     env["ZIG_GLOBAL_CACHE_DIR"] = str(work / "cache" / "zig-global")
     manifest = HERE / "rust/Cargo.toml"
@@ -169,14 +175,19 @@ def build_all(work, qq, programs):
                   "--release", "-o", out / "blood"],
     }
     if "rust" in programs:
-        rust_env, profile = cargo_release_env(env)
+        rust_env, rust_profile = cargo_release_env(env)
         execute(["cargo", "fetch", "--locked", "--manifest-path", manifest], env=rust_env)
         commands["rust"] = [*cargo_release(manifest, target), "--config", 'build.rustflags=["-C", "target-cpu=native"]']
     metadata = {}
     for name in programs:
         cmd = commands[name]
+        child, profile = env, {}
+        if name == "go":
+            child, profile = go_env, go_profile
+        elif name == "rust":
+            child, profile = rust_env, rust_profile
         start = time.perf_counter_ns()
-        execute(cmd, cwd=HERE, timeout=600, env=rust_env if name == "rust" else env)
+        execute(cmd, cwd=HERE, timeout=600, env=child)
         build_ns = time.perf_counter_ns() - start
         if name == "rust":
             shutil.copy2(target / "release/qhash", out / name)
@@ -188,11 +199,9 @@ def build_all(work, qq, programs):
         metadata[name] = {"command": shlex.join(portable), "build_ns": build_ns,
                           "sha256": digest(out / name), "bytes": (out / name).stat().st_size,
                           "stripped_sha256": digest(stripped), "stripped_bytes": stripped.stat().st_size,
-                          "runtime_libraries": runtime_libraries(out / name)}
+                          "runtime_libraries": runtime_libraries(out / name), **profile}
         if name == "qq":
             metadata[name]["receipt_sha256"] = digest(work / "qq.json")
-        if name == "rust":
-            metadata[name].update(profile)
         print(f"built {name} {(metadata[name]['build_ns'] / 1e6):.1f} ms", flush=True)
     execute(["clang", "-std=c11", "-O2", HERE / "timer.c", "-o", work / "timer"])
     return metadata

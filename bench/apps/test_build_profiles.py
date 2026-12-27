@@ -1,4 +1,4 @@
-"""Check reference build commands without installed Rust tools or a network."""
+"""Check reference build commands without installed toolchains or a network."""
 import os
 from pathlib import Path
 import sys
@@ -11,6 +11,36 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE / "hash"), str(HERE / "http")]
 from apps.hash import hash_build
 from apps.http import build
+
+
+class GoReleaseTest(unittest.TestCase):
+    def test_hash_build_and_version_ignore_local_go_configuration(self):
+        overrides = {"GOFLAGS": "-gcflags=all=-N", "GOENV": "local-config", "GOWORK": "local-workspace",
+                     "GOTOOLCHAIN": "go1.27.5"}
+
+        def execute(cmd, **kwargs):
+            if cmd[:2] == ["go", "build"]:
+                cmd[cmd.index("-o") + 1].write_bytes(b"go")
+            elif cmd[0] == "strip" and len(cmd) > 2:
+                cmd[-2].write_bytes(b"stripped")
+            return "test go version"
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, overrides), patch.object(
+                hash_build, "execute", side_effect=execute) as run, patch.object(
+                hash_build, "runtime_libraries", return_value={}):
+            record = hash_build.build_all(Path(tmp), "qq", ["go"])["go"]
+            host = hash_build.host_info(["go"])
+            calls = [call for call in run.call_args_list if call.args[0][0] == "go"]
+            self.assertEqual([call.args[0][1] for call in calls], ["build", "version"])
+            self.assertEqual(host["versions"]["go"], "test go version")
+            settings = {"GOFLAGS": "", "GOENV": "off", "GOWORK": "off"}
+            self.assertEqual(record["go_environment"], settings)
+            for call in calls:
+                child = call.kwargs["env"]
+                self.assertEqual(call.kwargs["cwd"], hash_build.HERE)
+                self.assertEqual({key: child[key] for key in settings}, settings)
+                self.assertEqual(child["GOTOOLCHAIN"], overrides["GOTOOLCHAIN"])
+            self.assertEqual({key: os.environ[key] for key in overrides}, overrides)
 
 
 class ReleaseProfileTest(unittest.TestCase):

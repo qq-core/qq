@@ -9,8 +9,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(ROOT / "bench"))
-from apps.flagship import (APPS, build_qq, cargo_release, compile_one, digest, source_revision, source_sizes,
-                           source_snapshot)
+from apps.flagship import (APPS, build_qq, cargo_release, compile_one, digest, go_release_env, source_revision,
+                           source_sizes, source_snapshot)
 from measure import require_tools, run
 from checks import BYTE, REPO
 
@@ -56,8 +56,7 @@ def build_all(work, qq, header):
         out = work / file
         out.parent.mkdir(exist_ok=True)
         shutil.copyfile(HERE / file, out)
-    os.environ.update(GOWORK="off", GOCACHE=str(work / "gocache"), GOMAXPROCS="2",
-                      CARGO_INCREMENTAL="0", RUSTC_WRAPPER="", BLOOD_JOBS="2",
+    os.environ.update(CARGO_INCREMENTAL="0", RUSTC_WRAPPER="", BLOOD_JOBS="2",
                       ZIG_LOCAL_CACHE_DIR=str(work / "zig-local"), ZIG_GLOBAL_CACHE_DIR=str(work / "zig-global"))
     run(["cargo", "fetch", "--locked"], cwd=work / "rust")
     blood = ["blood", "--db", work / "blood-db"]
@@ -76,7 +75,8 @@ def build_all(work, qq, header):
     programs["rust"] = compile_one(work, "rust", rust, work / "rust", work / "target/release/search")
     go = ["go", "build", "-trimpath", "-buildvcs=false", "-p", "2", "-o", work / "go-search",
           HERE / "go/search.go"]
-    programs["go"] = compile_one(work, "go", go, work, work / "go-search")
+    go_env, profile = go_release_env(dict(os.environ, GOCACHE=str(work / "gocache"), GOMAXPROCS="2"))
+    programs["go"] = dict(compile_one(work, "go", go, work, work / "go-search", env=go_env), **profile)
     programs["zig"] = compile_zig(work, header, lib)
     args = [blood[0], "--frozen", *blood[1:], "build", "--release", "--opt", "3"]
     programs["blood"] = compile_one(work, "blood", args, blood_dir)
@@ -101,8 +101,9 @@ def build(work, qq, header, vs_rg=False):
     revision = source_revision()
     hashes = snapshot(vs_rg)
     compiler_hash = digest(qq)
+    go_env, _ = go_release_env()
     versions = {tool: run([tool, "version" if tool in ("go", "zig") else "--version"],
-                          cwd=work).stdout.strip() for tool in tools}
+                          cwd=work, env=go_env if tool == "go" else None).stdout.strip() for tool in tools}
     versions["qq"] = run([qq, "--version"], cwd=work).stdout.strip()
     if vs_rg:
         programs, receipt, safety = build_qq(work, qq, HERE / "search.qq")
