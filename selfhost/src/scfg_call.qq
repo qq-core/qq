@@ -3,7 +3,7 @@ import scfg_reach; import ast.*; import tys.*; import scfg_ir.*; import scfg_sta
 import scfg_close_effects;import scfg_call_loans;import scfg_byte_sink
 import scfg_alias.*; import scfg_ops.*; import scfg_call_util.*
 import scfg_drop_mut; import scfg_reserved; import scfg_captured_close; import scfg_assign.*; import safety_flags; import safety_util; import std/vec; import scfg_capture; import scfg_slot_load
-import scfg_store_order
+import scfg_store_order;import scfg_sum_match
 
 _is_owning_ty(sm *Sema, ty uint) bool: ty!=NO && ty<sm.ty_flags.len && (sm.ty_flags[ty] & safety_flags.OWN)!=0
 _is_view_ty(sm *Sema, ty uint) bool: ty!=NO && ty<sm.ty_flags.len && (sm.ty_flags[ty] & safety_flags.ESCAPE)!=0
@@ -403,6 +403,11 @@ pkg transfer_call(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, 
      if !a_own && !a_vw: continue
      if pi>=63 && emit && st.trust_depth==0 && !owns_ret && a_vw: _check_forward(cfg,st,cfg.values[arg_s+i],op.span,out)
      d_k=if sf.ret_a && !sf.ret_b: 3 as byte else: 0 as byte
+     // Keep the aggregate loan alongside the selected payload.
+     ctor=sm.einfo[ex0.a]
+     if ctor.rk==RK_ENUM_VAL&&sm.is_ptr(sm.einfo[ae].ty):
+      field=scfg_sum_match.payload_slot(sm,ctor.r1,ctor.r2,pi)
+      prop_slot_to_dst(cfg,st,compose_field_key(dk,field),cfg.values[arg_s+i],op.span,d_k,false,true)
      if vo==SC_VEC_FROM && pi==0: copy_elements(st, dk, place_key(cfg, cfg.values[arg_s+i]))
      elif pi==0 && cs.ret_p0_fmask!=0 && (cs.ret_p0_fmask & (1<<63))==0 && efid!=NO && param_precise(sm, cfg, st, cfg.values[arg_s+i], ae):
       param_returned(cfg, st, dk, cfg.values[arg_s+i], cs.ret_p0_fmask, d_k, op.span)

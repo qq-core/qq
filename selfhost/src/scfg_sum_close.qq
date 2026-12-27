@@ -198,7 +198,9 @@ pkg close_path_effect(w *SumWalk, eid uint, source, invoked SumMask, arg uint, d
  sm=w.sm; closed=Closed{}
  if eid>=sm.einfo.len: return closed
  ty=sm.einfo[eid].ty
- if ty>=sm.tys.len || sm.tys[ty].kind!=K_PTR: return closed
+ k=sm.ctx.exprs[eid].kind;ptr=ty<sm.tys.len&&sm.tys[ty].kind==K_PTR
+ // An inline owner closes in place when selected through a caller's pointer.
+ if !ptr&&(k!=EK_FIELD||!is_owns_ty(sm,ty)): return closed
  // An alias or a projected field cannot prove that the whole receiver closed.
  if definite&&(source.b&1)!=0&&is_receiver_ident(w,eid): closed.low=1
  callback=0
@@ -208,14 +210,22 @@ pkg close_path_effect(w *SumWalk, eid uint, source, invoked SumMask, arg uint, d
  while src=slots.next(&w.origins):
   slot=src.slot; f=sm.fns[w.fid]
   if slot==0 || slot>f.par_n || (src.flags & SLOT_ARENA)!=0: continue
-  path=store_path(w,eid,slot)
+  formal=sm.fparams[f.par_s+slot-1].ty;path=store_path(w,eid,slot)
+  if !ptr&&(!sm.is_ptr(formal)||path==0): continue
   if path==0 && definite:
    if slot<63: closed.low|=1<<slot
    else:
     one=param_source(&w.origins,slot)
     closed.high=join_sources(&w.origins,closed.high,one)
+  if path==NO&&ptr&&source.payload!=0&&sm.enum_of(formal)!=NO:
+   fields=source.payload as uint
+   while fields!=0:
+    _add(w,ScfgClosePath{=slot path=ctz(fields)+1 =callback =arg})
+    fields&=fields-1
+   continue
   if path==NO:
-   if sm.ctx.exprs[eid].kind!=EK_IDENT || sm.fparams[f.par_s+slot-1].ty!=ty: continue
+   // A joined pointer can select any incoming owner without closing all of them.
+   if formal!=ty||!(k in EK_IDENT,EK_IF,EK_MATCH,EK_TRUST,EK_COALESCE,EK_CATCH): continue
    path=0
   _add(w,ScfgClosePath{=slot path callback arg})
  closed

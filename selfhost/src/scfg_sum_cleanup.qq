@@ -7,7 +7,9 @@ _record_assign_store(w *SumWalk,lhs,rhs uint) uses alloc:
  r=expr_masks(w,rhs);gbit=global_root_bit(sm,lhs)
  w.cur.glob_mut|=gbit
  if ei.rk==RK_LOCAL:
-  scfg_nested.bind_mask(w,ei.r1,r)
+  // Only an unconditional store replaces all prior pointer choices.
+  if w.depth==1&&ei.r1>=sm.fns[w.fid].par_n&&ei.r1<w.loc.len&&sm.is_ptr(ei.ty): w.loc[ei.r1]=r
+  else: scfg_nested.bind_mask(w,ei.r1,r)
   return
  store_ty=is_view_ty(sm,sm.einfo[rhs].ty)
  if gbit!=0&&store_ty: mark_effect(w,r,SLOT_GLOBAL)
@@ -65,6 +67,9 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
    ve=if k==SK_DECL: st.b else: st.a
    if ve!=NO:
     si=sm.sinfo[sid];m=payload_masks(w,ve,si.var_ty)
+    if k==SK_USE&&si.extra!=NO&&sm.is_ptr(si.var_ty):
+     if is_direct_param(w,ve): mark_effect(w,m,SLOT_CLOSE|SLOT_MUTATE,ve)
+     close_path(w,ve,m,SumMask{},0,true)
     scfg_nested.bind_mask(w,si.var_id,m)
   elif k==SK_ASSIGN: _record_assign_store(w,st.a,st.c)
   elif k==SK_INCDEC:

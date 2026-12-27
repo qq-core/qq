@@ -10,6 +10,8 @@ pub(super) mod stability;
 pub(super) struct Closed { low: u64, high: Sources }
 
 impl Closed {
+    pub(super) fn receiver(&mut self) { self.low |= 1; }
+
     pub(super) fn accumulate(&mut self, other: Self, origins: &mut Origins) {
         self.low |= other.low;
         self.high = origins.join(self.high, other.high);
@@ -111,22 +113,36 @@ impl Walk<'_> {
     pub(super) fn close_path_effect(&mut self, id: ExprId, source: Mask, invoked: Mask, arg: u32, definite: bool) -> Closed {
         let ty = self.c.ty_of(id);
         let mut closed = Closed::default();
-        if !matches!(self.c.types.get(ty), Ty::Ptr { .. }) { return closed; }
+        let expr = self.c.program.arena.get_expr(id).0;
+        let pointer = matches!(self.c.types.get(ty), Ty::Ptr { .. });
+        // An inline owner closes in place when selected through a caller's pointer.
+        if !(pointer || matches!(expr, Expr::Field { .. }) && self.facts.owns(ty)) { return closed; }
         // An alias or a projected field cannot prove that the whole receiver closed.
-        if definite && source.0 & 1 != 0 && self.receiver_ident(id) { closed.low = 1; }
+        if definite && source.0 & 1 != 0 && self.receiver_ident(id) { closed.receiver(); }
         let callback = if invoked.0.is_power_of_two() && invoked.0 < 1 << 63 { invoked.0.trailing_zeros() } else { 0 };
         let mut wide = None;
         for (slot, arena) in self.origins.slots(source.0, source.1, source.5) {
             if arena || slot == 0 || slot as usize > self.sig.params.len() { continue; }
+            let formal = self.sig.params[slot as usize - 1].1;
             let mut path = self.store_path(id, slot);
+            if !pointer && (!matches!(self.c.types.get(formal), Ty::Ptr { .. }) || path == 0) { continue; }
             if path == 0 && definite {
                 if slot < 63 { closed.low |= 1 << slot; }
                 else { wide = Some(slot); }
             }
+            if path == super::super::ir::SC_NO && pointer && source.9 != 0 && self.c.types.enum_id_of(formal).is_some() {
+                let mut fields = source.9;
+                while fields != 0 {
+                    let path = fields.trailing_zeros() + 1;
+                    add(self.sum, self.fid, ClosePath { slot, path, callback, arg });
+                    fields &= fields - 1;
+                }
+                continue;
+            }
             if path == super::super::ir::SC_NO {
-                // A local returned pointer may still designate the incoming owner.
-                if !matches!(self.c.program.arena.get_expr(id).0, Expr::Ident(_))
-                    || self.sig.params[slot as usize - 1].1 != ty { continue; }
+                // A joined pointer can select any incoming owner without closing all of them.
+                if formal != ty || !matches!(expr, Expr::Ident(_) | Expr::IfExpr { .. } | Expr::MatchExpr { .. }
+                    | Expr::Trust { .. } | Expr::Coalesce { .. } | Expr::Catch { .. }) { continue; }
                 path = 0;
             }
             add(self.sum, self.fid, ClosePath { slot, path, callback, arg });

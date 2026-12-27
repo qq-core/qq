@@ -7,11 +7,12 @@ pkg struct SumMask:
  b, a, sf, sa, p0f uint
  high, lambdas, globals SlotRange
  interior bool
+ payload u32
 
 pkg sum_join(w *SumWalk, x, y SumMask) SumMask uses alloc:
  // Every receiver source must come through a SyncCell pointer, even across aliases and branches.
  inside=(x.interior||y.interior)&&(x.interior||(x.b&1)==0)&&(y.interior||(y.b&1)==0)
- SumMask{b=x.b|y.b a=x.a|y.a sf=x.sf|y.sf sa=x.sa|y.sa p0f=x.p0f|y.p0f interior=inside
+ SumMask{b=x.b|y.b a=x.a|y.a sf=x.sf|y.sf sa=x.sa|y.sa p0f=x.p0f|y.p0f interior=inside payload=x.payload|y.payload
   high=join_sources(&w.origins,x.high,y.high) lambdas=join_sources(&w.origins,x.lambdas,y.lambdas)
   globals=join_sources(&w.origins,x.globals,y.globals)}
 

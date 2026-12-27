@@ -53,6 +53,11 @@ _adjacent_ctor(w *SumWalk,scrut,previous uint) uint:
   if sm.ctx.exprs[id].kind!=EK_IDENT||sm.einfo[id].rk!=RK_LOCAL||!sm.is_ptr(sm.einfo[id].ty): return NO
  ctor
 
+// Keep tags distinct and fold overflow into the final store-path component.
+pkg payload_slot(sm *Sema,enid,tag,field uint) uint:
+ for i..tag: field+=sm.evars[sm.enums[enid].v_s+i].f_n
+ if field<31: field else: 30
+
 _bind(w *SumWalk,scrut uint,arm MatchArm,input SumMask,alt uint,values const *Vec<SumMask>):
  sm=w.sm
  if arm.p_n==0||arm.p_s>=sm.pinfo.len||scrut>=sm.einfo.len: return
@@ -64,7 +69,14 @@ _bind(w *SumWalk,scrut uint,arm MatchArm,input SumMask,alt uint,values const *Ve
    field=patterns.bind_index(sm,arm.p_s,alt,i)
    if field<values.len: w.loc[pb.var_id]=values[field]
   else:
-   w.loc[pb.var_id]=if borrowed||is_view_ty(sm,pb.ty): input else: SumMask{}
+   origin=if borrowed||is_view_ty(sm,pb.ty): input else: SumMask{}
+   if sm.is_ptr(pb.ty):
+    origin.payload=0
+    enid=sm.enum_of(sm.einfo[scrut].ty)
+    for j..arm.p_n:
+     pid=arm.p_s+j;field=patterns.bind_index(sm,arm.p_s,pid,i)
+     if field!=NO&&enid!=NO: origin.payload|=(1<<payload_slot(sm,enid,sm.pinfo[pid].vid,field)) as u32
+   w.loc[pb.var_id]=origin
 
 pkg scan(w *SumWalk,scrut,start,n,ty,previous uint) SumMask uses alloc:
  sm=w.sm;local=_adjacent_ctor(w,scrut,previous);ctor=if local==NO: scrut else: local

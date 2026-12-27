@@ -5,6 +5,24 @@ use crate::check::patterns::{binding_layout, bindings};
 use crate::check::safety_util::match_is_exhaustive;
 use crate::types::EnumInfo;
 
+// Different tags can have unrelated pointers at the same field index.
+// Fold the long tail into the final representable store-path component.
+pub(in crate::check::scfg) fn payload_slot(en: &EnumInfo, tag: usize, field: usize) -> u32 {
+    let prefix: usize = en.variants.iter().take(tag).map(|v| v.fields.len()).sum();
+    (prefix + field).min(30) as u32
+}
+
+fn payload_fields(pat: &Pattern, en: &EnumInfo, name: &str) -> u32 {
+    match pat {
+        Pattern::Or(ps) => ps.iter().fold(0, |bits, p| bits | payload_fields(p, en, name)),
+        Pattern::Variant { name: tag, binds, .. } => {
+            let Some(tag) = en.variant_index(tag) else { return 0 };
+            binds.iter().position(|b| b == name).map_or(0, |field| 1 << payload_slot(en, tag, field))
+        }
+        _ => 0,
+    }
+}
+
 struct Constructor<'a> {
     info: &'a EnumInfo,
     variant: usize,
@@ -113,8 +131,8 @@ impl Walk<'_> {
             if let Some((eid, borrowed)) = possible {
                 let info = &c.types.enums[eid.0 as usize];
                 bindings(&arm.pat, info, &mut |_, name, ty| {
-                    // An opaque value retains possible origins, without proving a particular field.
-                    let origin = if borrowed || self.facts.escape(ty) { input } else { EMPTY };
+                    let mut origin = if borrowed || self.facts.escape(ty) { input } else { EMPTY };
+                    if matches!(c.types.get(ty), Ty::Ptr { .. }) { origin.9 = payload_fields(&arm.pat, info, name); }
                     self.locals.push((name.to_owned(), origin, false));
                 });
             }

@@ -316,6 +316,12 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                         }
                     }
                     let kind = if slot.ret_a && !slot.ret_b { 3 } else { 0 };
+                    // Keep the aggregate loan as well as the field selected by a pattern.
+                    if let Some(ExprRes::EnumConstruct(en, tag) | ExprRes::EnumVal(en, tag)) = super::super::summary::resolved_call(c, op.origin_expr)
+                        && matches!(c.types.get(c.ty_of(arg.expr)), Ty::Ptr { .. }) {
+                        let field = super::super::summary_ast::payload_slot(&c.types.enums[en.0 as usize], *tag as usize, pi);
+                        prop_slot(cfg, st, compose_field(dk, field.into()), arg_place(i), op.span, kind, false, true);
+                    }
                     if vec == VecOp::From && pi == 0 {
                         projection::copy_elements(st, dk, place_key(cfg, arg_place(i)), true);
                     } else if pi == 0 && cs.ret_p0_fmask != 0 && cs.ret_p0_fmask & (1 << 63) == 0

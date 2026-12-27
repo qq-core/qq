@@ -185,7 +185,8 @@ impl Walk<'_> {
         let mut recv = EMPTY;
         // A computed receiver can have a type without its own name resolution.
         if let Expr::Field { base, .. } = ce
-            && ((matches!(c.program.arena.get_expr(*base).0, Expr::Deref(_) | Expr::AddrOf(_) | Expr::Call { .. } | Expr::Try(_) | Expr::Catch { .. })
+            && ((matches!(c.program.arena.get_expr(*base).0, Expr::Deref(_) | Expr::AddrOf(_) | Expr::Call { .. } | Expr::Try(_)
+                | Expr::Catch { .. } | Expr::IfExpr { .. } | Expr::MatchExpr { .. } | Expr::Trust { .. } | Expr::Coalesce { .. })
                 && c.ty_of(*base) != c.types.error)
                 || !matches!(c.expr_res.get(base), None | Some(ExprRes::Fn(..) | ExprRes::FnVal(..)
                     | ExprRes::MethodCall { .. } | ExprRes::Builtin(..) | ExprRes::ExternFn(..)
@@ -236,7 +237,7 @@ impl Walk<'_> {
             };
             if let Some(a) = arg {
                 if argument.0 & 1 != 0 && !self.inline_drop(id, a.expr) { self.close_borrow(argument, a.expr); }
-                if matches!(c.program.arena.get_expr(a.expr).0, Expr::Field { .. }) {
+                if argument.9 != 0 || matches!(c.program.arena.get_expr(a.expr).0, Expr::Field { .. }) {
                     self.close_path(a.expr, argument, EMPTY, 0, false);
                 }
             } else if let Some(id) = recv_expr {
@@ -246,6 +247,7 @@ impl Walk<'_> {
             let target = if recv_param { recv_expr } else { arg.map(|a| a.expr) };
             let replaced = target.is_some_and(|base| self.replaces(base, next));
             self.mark_at(m, if replaced { MUTATE } else { CLOSE | MUTATE }, target, false);
+            if implicit_receiver { self.close.current.receiver(); }
             if !replaced && let Some(base) = recv_expr { self.close_path(base, recv, EMPTY, 0, true); }
             return EMPTY;
         }
@@ -296,6 +298,7 @@ impl Walk<'_> {
         if cs.close_p & 1 != 0 {
             if recv_param { self.mark_at(recv, CLOSE, recv_expr, false); }
             if let Some(base) = recv_expr { pending = self.close_path_effect(base, recv, EMPTY, 0, cs.must_close & 1 != 0); }
+            else if implicit_receiver && cs.must_close & 1 != 0 { pending.receiver(); }
             self.mark_at(recv, MUTATE, recv_expr, false);
             self.cur.glob_mut |= recv_global;
             if rm & 1 != 0 {

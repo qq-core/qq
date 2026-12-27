@@ -145,7 +145,14 @@ impl Walk<'_> {
         let global = self.global_root(lhs) != 0;
         self.cur.glob_mut |= self.global_root(lhs);
         let res = self.c.expr_res.get(&lhs).cloned();
-        if let Some(ExprRes::Local(name)) = res.clone() { self.bind(name, r, true); return; }
+        if let Some(ExprRes::Local(name)) = res.clone() {
+            // Replace a copied pointer only when control must reach the store.
+            if self.depth == 1 && matches!(self.c.types.get(self.c.ty_of(lhs)), Ty::Ptr { .. })
+                && !self.locals.parameter(&name) && let Some(local) = self.locals.binding(&name) {
+                *self.locals.mask_mut(local) = r;
+            } else { self.bind(name, r, true); }
+            return;
+        }
         let store_ty = self.view(rhs);
         if global && store_ty { self.mark(r, GLOBAL); }
         if matches!(res, Some(ExprRes::Global(..))) { return; }

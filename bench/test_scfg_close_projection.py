@@ -116,6 +116,7 @@ f(n uint):
         yield name, base + f" {action}\n _=n\n", ()
     yield "receiver", base + " q=&h; (*q).close()\n _=h.p\n", (("E123", 7),)
     yield from replacements()
+    yield from payload_summary_cases()
     # The selected owner loses its view. The sibling remains usable.
     pair = """struct Owner: n uint
 Owner.close(): n=0
@@ -239,6 +240,7 @@ rebind(a,b,c *Item):
     for case, expected in (
         ("defer_pointer_rebind", (("E123", 7), ("E123", 13), ("E123", 19))),
         ("defer_pointer_scope", ()),
+        ("w106_match_destructor_summary", tuple(("E123", line) for line in (8, 9, 13, 14))),
         ("slot_defer_rebind", (("E123", 15),)),
         ("defer_pointer_field_valid", ()),
         ("with_cleanup_replace", ()),
@@ -321,6 +323,36 @@ def check(binary: Path, source_path: Path, columns: bool = False) -> tuple[tuple
             row = (error["code"], error["line"])
             local.append((*row, error["col"]) if columns else row)
     return tuple(sorted(local))
+
+
+def payload_summary_cases():
+    owner = """struct Item: n uint
+Item.close(): n=0
+struct Pair: a,b Item
+enum E: One(*Item,*Item), Two(*Item,*Item), Empty
+"""
+    for name, rebind, expected in (("overwrite", "q=b", ()), ("join", "if flag: q=b", (("E123", 12),))):
+        yield "use_alias_" + name, owner + f"""finish(a,b *Item,flag bool):
+ q=a
+ {rebind}
+ use x=q
+f(flag bool):
+ p=Pair{{Item{{1}} Item{{2}}}}
+ finish(&p.a,&p.b,flag)
+ _=p.a.n
+""", expected
+    for mode, ty, action, arg in (("drop", "E", "drop_val(x)", "e"), ("use", "*E", "use q=x", "&e")):
+        helper = f"finish(e {ty}): match e {{ One(x,_) | Two(_,x): {action}, _: return }}"
+        for tag, selected in (("One", "a"), ("Two", "b")):
+            for field in ("a", "b"):
+                code = owner + f"""{helper}
+f():
+ p=Pair{{Item{{1}} Item{{2}}}}
+ e=E.{tag}(&p.a,&p.b)
+ finish({arg})
+ _=p.{field}.n
+"""
+                yield f"payload_{mode}_{tag}_{field}", code, (("E123", 10),) if field == selected else ()
 
 
 def replacements():
