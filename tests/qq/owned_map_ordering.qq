@@ -1,5 +1,6 @@
 import std/owned_map
 import std/str
+import std/vec
 
 mut _drops=0 as uint
 
@@ -43,3 +44,46 @@ test "OwnedStrMap preserves live and incoming key bytes through pool compaction"
  for i in 48..64:
   use key=f"very long route for pool entry {i}"
   assert((m.get(key.as_str())??0)==i)
+
+test "OwnedStrMap with owning values (Buf, Vec, nested map)":
+ bm=owned_map.new<str.Buf>()
+ bm.set("a",str.buf_from("one"));bm.set("a",str.buf_from("two"))
+ bm.get_or_put("a",str.buf_from("unused")).push("!")
+ bm.get_or_put("b",str.buf_from("beta")).push("_2")
+ assert(bm.len()==2)
+ if p=bm.get_ref("a"): assert(p.as_str()=="two!") else: assert(false)
+ if p=bm.get_ref("b"): assert(p.as_str()=="beta_2") else: assert(false)
+ assert(bm.remove("a")&&!bm.has("a"));bm.clear();assert(bm.is_empty())
+ gm=owned_map.new<vec.Vec<uint>>();kb=str.buf_new()
+ for i..30 {kb.clear();kb.push("g");kb.push_u64(i%5);gm.get_or_put(kb.as_str(),vec.new<uint>()).push(i)}
+ assert(gm.len()==5)
+ nm=owned_map.new<owned_map.OwnedStrMap<uint>>()
+ nm.get_or_put("outer",owned_map.new<uint>()).set("inner",123)
+ if sub=nm.get_ref("outer"): assert((sub.get("inner") ??0)==123) else: assert(false)
+
+test "OwnedStrMap into_iter, into_entries, and clone":
+ m=owned_map.new<uint>()
+ m.set("a",10);m.set("",20);m.set("b",30);m.set("very_long_key_beyond_16_bytes",40)
+ c=m.clone()
+ m.set("a",99);m.set("c",50)
+ assert(c.len()==4&&(c.get("a") ??0)==10&&(c.get("") ??0)==20&&(c.get("b") ??0)==30&&
+  (c.get("very_long_key_beyond_16_bytes") ??0)==40&&!c.has("c"))
+ es=c.into_entries()
+ assert(c.is_empty()&&es.len==4)
+ sum=0
+ for p in es.into_iter(): sum+=p.0.len+p.1
+ assert(sum==1+10+0+20+1+30+29+40)
+ bm=owned_map.new<str.Buf>()
+ bm.set("k1",str.buf_from("v1"));bm.set("k2",str.buf_from("v2"));bm.set("k3",str.buf_from("v3"))
+ cnt=0
+ for k,v in bm.into_iter() {assert(k.len==2&&v.len==2);cnt++}
+ assert(cnt==3&&bm.is_empty())
+ bm.set("x",str.buf_from("1"));bm.set("y",str.buf_from("2"));bm.set("z",str.buf_from("3"))
+ for k,v in bm.into_iter() {_=k;_=v;break}
+ assert(bm.is_empty())
+ b=str.buf_from("borrowed")
+ views=owned_map.new<str>()
+ views.set("key_from_the_pool",b.as_str())
+ seen=0
+ for k,v in views.into_iter() {assert(k.as_str()=="key_from_the_pool"&&v=="borrowed");seen++}
+ assert(seen==1&&views.is_empty())
