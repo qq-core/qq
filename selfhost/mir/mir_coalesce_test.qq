@@ -163,6 +163,12 @@ test "a cheaper supplied fanout schedule cannot regress when the other arm impro
   for k..i: _=m.param(NUM)
   m.blocks[j].term=Exit{kind=RET value=m.blocks[j].first+i-1}
  p=allocate(&m,6) else {assert(false);return}
+ old=allocate(&m,6) else {assert(false);return}
+ candidate=allocate(&m,6) else {assert(false);return}
+ assert(mir_coalesce.coalesce(&m,&candidate,~0))
+ _check(&m,&old,&candidate,~0)
+ assert(candidate.tails[0].yes.end==3)
+ for bit in [0,1]: _compare(&m,&old,&candidate,[10,11,12,13,14,bit])
  p.moves.clear()
  // Reuse the first destination as a temporary after the fanout.
  p.moves.push(Move{src=0 dst=2})
@@ -174,7 +180,52 @@ test "a cheaper supplied fanout schedule cannot regress when the other arm impro
  p.tails[0].yes=Route{end=3}
  p.tails[0].no=Route{first=3 end=6}
  assert(mir_coalesce.coalesce(&m,&p,7))
- assert(p.tails[0].yes.end<=3)
+ assert(p.tails[0].yes.end==3&&p.moves.len==3)
  for j..2:
   got=run(&m,&p,[10,11,12,13,14,j],[],2)
   assert(got.status==DONE&&got.value==(if j==0: 13 else: 10))
+
+test "a repeated incoming value can change which parameter keeps its home":
+ m=Mir{result=NUM}
+ _=m.start()
+ a=m.param(NUM);b=m.param(NUM);flag=m.param(BIT)
+ yes=m.edge(1,[a,a]);no=m.edge(1,[b,a])
+ m.blocks[0].term=Exit{kind=BRANCH value=flag =yes =no}
+ _=m.start()
+ x=m.param(NUM);y=m.param(NUM)
+ diff=m.add(Inst{op=ast.BO_SUB ty=NUM x=x y=y})
+ m.blocks[1].term=Exit{kind=RET value=diff}
+ for regs in [0,3]:
+  old=allocate(&m,regs) else {assert(false);return}
+  p=allocate(&m,regs) else {assert(false);return}
+  assert(mir_coalesce.coalesce(&m,&p))
+  _check(&m,&old,&p)
+  assert(old.moves.len==4&&p.moves.len==1&&p.tails[0].yes.end==1)
+  for bit..2: _compare(&m,&old,&p,[~0,11,bit])
+
+_fixed(args const []uint,cost uint) uses alloc:
+ m=Mir{result=NUM}
+ _=m.start()
+ n=args.len
+ for i..n: _=m.param(NUM)
+ yes=m.edge(1,args)
+ m.blocks[0].term=Exit{kind=JUMP =yes}
+ _=m.start()
+ for i..n: _=m.param(NUM)
+ v=n
+ for i in 1..n: v=m.add(Inst{op=ast.BO_SUB ty=NUM x=v y=n+i})
+ m.blocks[1].term=Exit{kind=RET value=v}
+ old=allocate(&m,1) else {assert(false);return}
+ p=allocate(&m,1) else {assert(false);return}
+ assert(mir_coalesce.coalesce(&m,&p,~0))
+ _check(&m,&old,&p,~0)
+ assert(p.moves.len==4&&_ops(&p,p.tails[0].yes)==cost)
+ values=[11,22,33,44,55]
+ _compare(&m,&old,&p,values[..n])
+
+test "fixed locations still allow a cheaper cycle break":
+ _fixed([1,2,0],4)
+ // Keep an earlier register copy and prefer the cycle break that
+ // removes a stack-to-stack copy even when another slot sorts first.
+ _fixed([1,2,1,1],6)
+ _fixed([4,1,4,2,2],6)

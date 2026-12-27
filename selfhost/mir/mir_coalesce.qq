@@ -8,19 +8,13 @@ import std/vec
 
 struct _Node:
  head,seen uint
+ renamed bool
  // Index by new name. Zero denotes an unchanged name.
  origin byte[64]
 
 // A stack-to-stack copy takes two native operations. The temporary
 // lives in a scratch register, including when no general registers remain.
 struct _Cost: moves,ops uint
-
-_cost(moves const []Move,regs,n uint) _Cost:
- ops=moves.len
- if regs<n:
-  for v in moves:
-   if v.src>=regs&&v.src<n&&v.dst>=regs&&v.dst<n: ops++
- _Cost{moves=moves.len =ops}
 
 struct _Arc:
  src,dst,first,end uint
@@ -33,6 +27,7 @@ struct _Graph:
  pairs,trial Vec<Move>
  region,touched Vec<uint>
  epoch,budget,regs uint
+ cycle bool
 
 _Graph.close() uses alloc:
  nodes.close();arcs.close();pairs.close();trial.close()
@@ -43,16 +38,19 @@ _Graph.close() uses alloc:
 // implicit identity, even on an edge with no scheduled moves.
 _Graph.link(m const *Mir,p const *Plan,i uint,e Edge,r Route) uses alloc:
  j=e.target
- cost=_cost(p.moves[r.first..r.end],regs,regs+p.slots)
+ n=regs+p.slots
+ cost=_Cost{moves=r.end-r.first ops=r.end-r.first}
  a=_Arc{src=i dst=j first=pairs.len =cost left=nodes[i].head right=nodes[j].head}
- at uint[65]
+ at byte[65]
  for k in r.first..r.end:
   v=p.moves[k]
-  at[v.dst]=if at[v.src]==0: v.src+1 else: at[v.src]
+  if v.src>=regs&&v.src<n&&v.dst>=regs&&v.dst<n: a.cost.ops++
+  at[v.dst]=if at[v.src]==0: (v.src+1) as byte else: at[v.src]
+ if at[n]!=0: cycle=true
  base=m.blocks[j].first
  for k..e.count:
   dst=p.steps[base+k].dst
-  pairs.push(Move{=dst src=if at[dst]==0: dst else: at[dst]-1})
+  pairs.push(Move{=dst src=if at[dst]==0: dst else: (at[dst] as uint)-1})
  a.end=pairs.len
  arcs.push(a)
  nodes[i].head=arcs.len;nodes[j].head=arcs.len
@@ -71,8 +69,8 @@ _swap(x,a,b uint) uint: if x==a: b elif x==b: a else: x
 
 // Count and emit with the same scheduler. The two masks track unfinished
 // destinations and sources with readers. Fanout needs a count as well.
-_schedule(out *Vec<Move>,pairs const []Move,regs,temp,a,b uint) uses alloc:
- source byte[64];reads byte[64]
+_schedule(out *Vec<Move>,pairs const []Move,regs,temp,a,b uint) _Cost uses alloc:
+ source byte[64];reads byte[64];copy byte[64]
  pending=0;used=0;stack=0
  for v in pairs:
   dst=_swap(v.dst,a,b)
@@ -80,22 +78,55 @@ _schedule(out *Vec<Move>,pairs const []Move,regs,temp,a,b uint) uses alloc:
   source[dst]=v.src as byte;reads[v.src]++
   pending|=1<<dst;used|=1<<v.src
   if dst>=regs&&v.src>=regs: stack|=1<<dst
- saved=ABSENT
+ // Exchanges only need the cost. Independent copies need no scheduling.
+ emit=a==b
+ moves=popcnt(pending)
+ if !emit&&pending&used==0: return _Cost{=moves ops=moves+popcnt(stack)}
+ saved=ABSENT;replacement=temp;spare=0;preferred=0
  while pending!=0:
   ready=pending & ~used
   if ready==0:
-   // Every remaining component is a cycle. Saving one destination
-   // makes it writable and redirects its sole outstanding read.
-   // Prefer to break a stack-to-stack copy when one remains.
-   slow=stack&pending
-   saved=if slow==0: ctz(pending) else: source[ctz(slow)] as uint
+   // Only disjoint cycles remain. A finished fanout destination
+   // can hold the saved value without an extra copy to the temporary.
+   available=spare&pending
+   if available!=0:
+    // Each cycle has one reader per value. Prefer to replace a
+    // stack-to-stack copy, independently of the location numbers.
+    if saved==ABSENT:
+     slow=stack&pending
+     while slow!=0:
+      x=source[ctz(slow)] as uint
+      if (copy[x] as uint)<regs: preferred|=1<<x
+      slow&=slow-1
+    saved=ctz(if available&preferred!=0: available&preferred else: available)
+    replacement=copy[saved] as uint
+   else:
+    slow=stack&pending
+    saved=if slow==0: ctz(pending) else: source[ctz(slow)] as uint
+    replacement=temp
+    moves++
+    if emit: out.push(Move{src=saved dst=temp})
    ready=1<<saved
-   out.push(Move{src=saved dst=temp})
   dst=ctz(ready);src=source[dst] as uint
-  out.push(Move{=dst src=if src==saved: temp else: src})
+  if src==saved&&(replacement==temp||replacement<regs): stack&=~(1<<dst)
+  if emit: out.push(Move{=dst src=if src==saved: replacement else: src})
   pending&=~(1<<dst)
   reads[src]--
   if reads[src]==0: used&=~(1<<src)
+  // Keep a register copy even if a later reader needs a spill.
+  elif dst<regs||(src>=regs&&spare&(1<<src)==0):
+   spare|=1<<src;copy[src]=dst as byte
+ _Cost{=moves ops=moves+popcnt(stack)}
+
+// If both destinations take the same value, exchanging their names
+// only changes which one gets the value for free.
+_tied(pairs const []Move,a,b uint) bool:
+ found=false
+ for v in pairs:
+  if v.src in a,b&&v.dst in a,b:
+   if v.src!=v.dst: return false
+   found=true
+ found
 
 // Follow just the identities involving either name, in both directions.
 // Reaching entry would change the ABI. Reaching the other endpoint
@@ -119,12 +150,9 @@ _Graph.collect(root,other,a,b uint) bool uses alloc:
    budget-=work
    arcs[k].seen=epoch;touched.push(k)
    if nodes[j].seen==epoch: continue
-   for h in e.first..e.end:
-    v=pairs[h]
-    if v.src!=v.dst||!(v.src in a,b): continue
-    if j==0||j==other: return false
-    nodes[j].seen=epoch;region.push(j)
-    break
+   if !_tied(pairs[e.first..e.end],a,b): continue
+   if j==0||j==other: return false
+   nodes[j].seen=epoch;region.push(j)
  true
 
 _Graph.exchange(root,other,a,b,temp uint) bool uses alloc:
@@ -136,15 +164,14 @@ _Graph.exchange(root,other,a,b,temp uint) bool uses alloc:
   if nodes[e.src].seen!=nodes[e.dst].seen:
    // Exchanging the source names instead yields the same schedule
    // length up to renaming. Only crossing edges can change cost.
-   trial.clear()
-   _schedule(&trial,pairs[e.first..e.end],regs,temp,a,b)
-   cost=_cost(trial[..],regs,temp)
+   cost=_schedule(&trial,pairs[e.first..e.end],regs,temp,a,b)
    if cost.moves>e.cost.moves||cost.ops>e.cost.ops: return false
    if cost.moves<e.cost.moves: better=true
   arcs[k].trial=cost
  if !better: return false
  for t..region.len:
   i=region[t]
+  nodes[i].renamed=true
   x=nodes[i].origin[a];y=nodes[i].origin[b]
   nodes[i].origin[a]=if y==0: (b+1) as byte else: y
   nodes[i].origin[b]=if x==0: (a+1) as byte else: x
@@ -175,35 +202,38 @@ _Graph.improve(fixed,n uint) bool uses alloc:
 // An independent allocator can break a cycle with a spare fanout
 // destination. Check the cost of every final route before publishing
 // any assignments, including routes outside the improved region.
-_Graph.routes(n uint) bool uses alloc:
- trial.clear()
+_Graph.routes(n uint,better bool) bool uses alloc:
  for i..arcs.len:
   e=arcs[i]
   if e.dst==0: break
   first=trial.len
-  _schedule(&trial,pairs[e.first..e.end],regs,n,0,0)
-  cost=_cost(trial[first..],regs,n)
+  if e.cost.moves==0:
+   arcs[i].first=first;arcs[i].end=first
+   continue
+  cost=_schedule(&trial,pairs[e.first..e.end],regs,n,0,0)
   if cost.moves>e.cost.moves||cost.ops>e.cost.ops: return false
+  if cost.moves<e.cost.moves||cost.ops<e.cost.ops: better=true
   arcs[i].first=first;arcs[i].end=trial.len
- true
+ better
 
 _Graph.rename(m const *Mir,p *Plan,n uint) uses alloc:
  p.moves.clear()
  p.moves.extend_slice(trial[..])
  edge=0
  for i,b in m.blocks:
-  name uint[64]
-  for j..n:
-   old=nodes[i].origin[j]
-   name[if old==0: j else: (old as uint)-1]=j
-  for id in b.first..b.end:
-   s=p.steps[id];k=arity(m.code[id].op)
-   s.dst=name[s.dst]
-   if k>0: s.x=name[s.x]
-   if k>1: s.y=name[s.y]
-   if s.save!=ABSENT: s.save=name[s.save]
-   p.steps[id]=s
-  if b.term.kind!=JUMP: p.tails[i].value=name[p.tails[i].value]
+  if nodes[i].renamed:
+   name uint[64]
+   for j..n:
+    old=nodes[i].origin[j]
+    name[if old==0: j else: (old as uint)-1]=j
+   for id in b.first..b.end:
+    s=p.steps[id];k=arity(m.code[id].op)
+    s.dst=name[s.dst]
+    if k>0: s.x=name[s.x]
+    if k>1: s.y=name[s.y]
+    if s.save!=ABSENT: s.save=name[s.save]
+    p.steps[id]=s
+   if b.term.kind!=JUMP: p.tails[i].value=name[p.tails[i].value]
   for arm..edges(b.term):
    e=arcs[edge];edge++
    r=Route{first=e.first end=e.end}
@@ -219,7 +249,9 @@ pkg coalesce(m const *Mir,p *Plan,fixed uint=0,home uint=ABSENT) bool uses alloc
  if !mir_locations.valid(m,p): return false
  n=p.regs+p.slots
  if p.moves.len==0||n>64||(p.regs<2&&p.slots<2): return true
- use g=_Graph{regs=p.regs nodes=vec.filled<_Node>(m.blocks.len,_Node{}) pairs=vec.with_cap<Move>(m.args.len)}
+ blocks=m.blocks.len
+ use g=_Graph{regs=p.regs nodes=vec.filled<_Node>(blocks,_Node{})
+  pairs=vec.with_cap<Move>(m.args.len+(if home<p.regs: blocks else: 0)) arcs=vec.with_cap<_Arc>(blocks*2)}
  for i,b in m.blocks:
   if b.term.kind!=RET: g.link(m,p,i,b.term.yes,p.tails[i].yes)
   if b.term.kind==BRANCH: g.link(m,p,i,b.term.no,p.tails[i].no)
@@ -227,6 +259,9 @@ pkg coalesce(m const *Mir,p *Plan,fixed uint=0,home uint=ABSENT) bool uses alloc
   for i,b in m.blocks:
    if b.term.kind==RET: g.result(i,p.tails[i].value,home)
  g.budget=(g.arcs.len+g.pairs.len)*32
- if !g.improve(fixed,n)||!g.routes(n): return true
+ changed=g.improve(fixed,n)
+ if !changed&&!g.cycle: return true
+ g.trial.reserve(p.moves.len)
+ if !g.routes(n,changed): return true
  g.rename(m,p,n)
  mir_locations.valid(m,p)
