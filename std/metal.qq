@@ -1,12 +1,12 @@
 /// Pure-qq Apple Silicon Metal GPU instanced-SDF renderer (`std/gfx.SdfRect` 1:1).
 /// Loads Objective-C, Foundation and Metal dynamically via package-internal bridge helpers.
 
+import std/_dylib
 import std/bytes
 import std/gfx
 import std/str
 import std/vec
 
-const _RTLD_LAZY i32 = 1
 const _FMT_RGBA8 uint = 70
 const _TEX_USAGE uint = 5 // MTLTextureUsageShaderRead (1) | MTLTextureUsageRenderTarget (4)
 const _STOR_SHARED uint = 0
@@ -31,9 +31,6 @@ struct MetalCtx:
 
 pkg struct MtlRegion: ox, oy, oz, w, h, d uint
 
-extern "dlopen" _dlopen(path const *byte, mode i32) *byte uses io
-extern "dlsym" _dlsym(handle *byte, sym const *byte) *byte uses io
-
 struct _Fn0: f fn() uint
 struct _Fn1: f fn(uint) uint
 struct _FnPop: f fn(uint)
@@ -54,9 +51,9 @@ struct _Rt:
 mut _rt _Rt
 
 /// Opens a library at a NUL-terminated path with lazy symbol binding.
-pkg dlopen(path str) *byte uses io mem: _dlopen(path.ptr, _RTLD_LAZY)
+pkg dlopen(path str) *byte uses io mem: _dylib.open(path)
 /// Looks up a NUL-terminated symbol name in an open library.
-pkg dlsym(handle *byte, sym str) *byte uses io mem: _dlsym(handle, sym.ptr)
+pkg dlsym(handle *byte,sym str) *byte uses io mem: _dylib.symbol(handle,sym)
 /// Registers a NUL-terminated selector name after `objc_ensure()` succeeds.
 pkg sel(name str) uint uses mem state { p = _rt.p_sel; load(&p as const *_Fn1).f(name.ptr as uint) }
 /// Looks up an Objective-C class by NUL-terminated name after `objc_ensure()` succeeds.

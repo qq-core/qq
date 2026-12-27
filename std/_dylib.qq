@@ -1,0 +1,23 @@
+/// Process-lifetime library handles for the SDK. Paths and symbol names include a trailing NUL.
+import std/str
+
+const _RTLD_LAZY i32=1
+
+extern "LoadLibraryA" _win_library_open(path const *byte) *byte uses io
+extern "GetProcAddress" _win_library_symbol(handle *byte,name const *byte) *byte uses io
+extern "dlopen" _sys_library_open(path const *byte,mode i32) *byte uses io
+extern "dlsym" _sys_library_symbol(handle *byte,name const *byte) *byte uses io
+
+_terminated(s str) bool: s.len>1&&(str.index_of_byte(s,0)??s.len)==s.len-1
+
+// Use absolute paths. Windows rejects POSIX roots before calling the loader.
+pkg open(path str) *byte uses io mem:
+ if path.len<3||!_terminated(path): return 0 as *byte
+ if path[0]!='/':
+  drive=path[0]|32
+  if path.len<5||drive<'a'||drive>'z'||path[1]!=':'||!(path[2] in '/','\\'): return 0 as *byte
+ _sys_library_open(path.ptr,_RTLD_LAZY)
+
+pkg symbol(handle *byte,name str) *byte uses io mem:
+ if handle as uint==0||!_terminated(name): return 0 as *byte
+ _sys_library_symbol(handle,name.ptr)

@@ -256,3 +256,14 @@ pkg signatures(g *CGen) uses alloc mem:
   else:
    for j..pn { if j > 0: w(g, ", "); _direct_ty(g,g.sm.tids[ps+j]) }
   w(g, ") QQ_SYM("); w_cstr(g,g.sm.externs[i].link); w(g, ");\n")
+ // Keep the generated C portable across target hosts.
+ for i..g.sm.externs.len:
+  if win=ffi_ty.sdk_loader(g.sm,g.sm.externs[i]):
+   w(g,"#ifdef _WIN32\n")
+   if g.sm.externs[win].par_n==1:
+    w(g,"static inline uint8_t *qq_load_");wu(g,i)
+    w(g,"(const uint8_t *p,int32_t mode){(void)mode;return *p=='/'?0:qqx_");wu(g,win);w(g,"(p);}\n")
+    w(g,"#define qqx_");wu(g,i);w(g," qq_load_");wu(g,i)
+   else:
+    w(g,"#define qqx_");wu(g,i);w(g," qqx_");wu(g,win)
+   w(g,"\n#endif\n")

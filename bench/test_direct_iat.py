@@ -268,6 +268,23 @@ main() int uses mem:
     imports = compile_case("explicit", ["--release", "-lshlwapi", "-lkernel32", "-lcustom"], b"")
     assert imports == {"kernel32.dll": ["ExitProcess"], "custom.dll": ["BCryptcustom", "WSAcustom"]}, imports
 
+    # The SDK bridge and a user's identical declaration need different providers.
+    source.write_text(r'''import std/metal
+extern "LoadLibraryA" _win_library_open(path const *byte) *byte uses io
+extern "GetProcAddress" _win_library_symbol(handle *byte,name const *byte) *byte uses io
+extern "dlopen" _sys_library_open(path const *byte,mode i32) *byte uses io
+extern "dlsym" _sys_library_symbol(handle *byte,name const *byte) *byte uses io
+main() int uses io state mem:
+ if metal.available(): return 1
+ h=_sys_library_open("input\0".ptr,123)
+ ((_sys_library_symbol(h,"sym\0".ptr) as uint)!=789) as int
+''')
+    res = subprocess.run([*build, "-o", out, source], cwd=directory, env=settings, capture_output=True, timeout=30)
+    assert res.returncode and not out.exists() and b"dlopen" in res.stderr, res.stderr
+    imports = compile_case("mixed", ["--release", "-lcustom"], b"")
+    assert {"LoadLibraryA", "GetProcAddress"} <= set(imports["kernel32.dll"]), imports
+    assert set(imports["custom.dll"]) == {"dlopen", "dlsym"}, imports
+
     # The session extension belongs to SQLite itself. A loadable extension has a separate entry point.
     runner = None
     source.write_text("extern sqlite3changegroup_new(out *uint) i32\n"

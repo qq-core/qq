@@ -84,7 +84,17 @@ pkg emit(g *XGen,ex ast.Expr,ei ExprInfo,xid,dst uint) uses alloc mem:
  if hidden!=0: fp_addr(g,RCX,tmp)
  regs=if args.len<4-hidden: args.len else: 4-hidden
  for i..regs: _reg(g,args[i],i+hidden)
+ provider=ffi_ty.sdk_loader(g.sm,xe)??xid
+ // Only the SDK's drive-qualified path reaches LoadLibraryA. RCX already holds its sole argument.
+ guard=provider!=xid&&g.sm.externs[provider].par_n==1
+ done=0
+ if guard:
+  g.a.xor32(RAX,RAX)
+  g.a.load(R11,RCX,0,1)
+  g.a.cmp_i(R11,'/')
+  done=g.a.jcc_rel32(CC_E)
  site=g.a.call_rip()
- g.a.add_fix(FX_EXT,site,xid)
+ g.a.add_fix(FX_EXT,site,provider)
+ if guard: g.a.patch_here(done)
  if extra!=0: g.a.add_i(RSP,extra as int)
  _result(g,xe.ret,dst,tmp,size,hidden)

@@ -168,3 +168,27 @@ pkg check_externs(sm *Sema) uses alloc mem io:
     err_code(sm.ctx,"E116",ex.file,p.line,p.col,pool.join3(&sm.ctx.sp,"extern parameter '",p.name,"' is not FFI-safe"))
   if abi._bad(sm,ex.ret,true,partial):
    err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"extern return type is not FFI-safe")
+
+// Only a matched SDK pair can change ABI. User declarations keep their exact link names.
+_loader_sig(sm const *Sema,e ExtInfo,open,win bool) bool:
+ if !e.is_priv||!e.has_link||e.eff!=EFF_IO||e.req_n!=0||e.ens_n!=0: return false
+ if e.par_n!=(if open&&win: 1 else: 2): return false
+ out=sm.tys[e.ret]
+ if out.kind!=K_PTR||out.flag||out.a!=T_U8: return false
+ path=sm.tys[sm.tids[if open: e.par_s else: e.par_s+1]]
+ if path.kind!=K_PTR||!path.flag||path.a!=T_U8: return false
+ if open: win||sm.tids[e.par_s+1]==T_I32 else: sm.tids[e.par_s]==e.ret
+
+pkg sdk_loader(sm const *Sema,e ExtInfo) ?uint:
+ open=e.name=="_sys_library_open"&&e.link=="dlopen"
+ if !open&&(e.name!="_sys_library_symbol"||e.link!="dlsym"): return none
+ if !safety_util.is_std_mod(sm.ctx,e.module)||sm.ctx.files[e.file].sdk_name!="std/_dylib.qq": return none
+ if !_loader_sig(sm,e,open,false): return none
+ for i..sm.externs.len:
+  w=sm.externs[i]
+  if w.module!=e.module: continue
+  if open:
+   if w.name!="_win_library_open"||w.link!="LoadLibraryA": continue
+  elif w.name!="_win_library_symbol"||w.link!="GetProcAddress": continue
+  if _loader_sig(sm,w,open,true): return i
+ none
