@@ -1,0 +1,66 @@
+import std/str
+import std/template: ctx_new,compile,error_new,ErrorKind,render_html,render_html_into,render_text
+
+test "template context-aware HTML escaping, unquoted attrs, and RCDATA":
+ c=ctx_new()
+ c.set("x","a&b<c>d\"e'f");c.set("uq","a b\tc\nd\re\x0cf\0g=h`i/j\"k'l<m>n&o")
+ c.set("brk","</title><script>alert(1)</script>");c.set("tbrk","</textarea><img onerror=1>")
+ c.set("cls","ok");c.set("empty","");c.set_int("n",42);c.set_bool("ok",true)
+ want_uq="a&#32;b&#9;c&#10;d&#13;e&#12;f&#xfffd;g&#61;h&#96;i&#47;j&quot;k&#39;l&lt;m&gt;n&amp;o"
+ w1=f"<div data-v={want_uq} class=ok data-n=42 data-b=true></div>"
+ escaped="a&amp;b&lt;c&gt;d&quot;e&#39;f"
+ title=f"<p title=\"{escaped}\" data-s='{escaped}'>{escaped}</p>"
+ rcdata=str.buf_from("<title>&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt;</title>")
+ rcdata.push("<textarea>&lt;/textarea&gt;&lt;img onerror=1&gt;</textarea>")
+ w2=f"<div data-v=pre title=a\"{want_uq}\"><input value=\"{escaped}\"><link class=\"ok\"></div>"
+ for row in [
+  ["<p title=\"{{ x }}\" data-s='{{ x }}'>{{ x }}</p>",title.as_str()],
+  ["<div data-v={{ uq }} class={{ cls }} data-n={{ n }} data-b={{ ok }}></div>",w1.as_str()],
+  ["<div data-v=pre{{ empty }} title=a\"{{ uq }}\"><input value=\"{{ x }}\"><link class=\"{{ cls }}\"></div>",
+   w2.as_str()],
+  ["<title>{{ brk }}</title><textarea>{{ tbrk }}</textarea>",rcdata.as_str()],
+  ["<!-->{{ cls }}<!--->{{ cls }}<!-- a --!>{{ cls }}<script><!--<script></script></script>{{ cls }}",
+   "<!-->ok<!--->ok<!-- a --!>ok<script><!--<script></script></script>ok"]
+ ]:
+  h=render_html(row[0],&c)?;assert(h.as_str()==row[1])
+
+test "template HTML context fail-closed rejection, streaming prefix, raw tracking, and rollback":
+ c=ctx_new();c.set("x","1");c.set("empty","");c.set_int("n",7)
+ c.set("open","<script>");c.set("trusted","var a=1;")
+ for bad in [
+  "<img onerror=\"{{ x }}\">","<img ONCLICK={{ x }}>","<div class=\"a\"onerror=\"{{ x }}\">",
+  "<script>{{ x }}</script>","<script>{{ n }}</script>","<script><!--<script></script>{{ x }}</script>",
+  "<<script>{{ x }}</script>","<style>a{color:{{ x }}}</style>","<iframe>{{ x }}</iframe>",
+  "<noscript>{{ x }}</noscript>","<xmp>{{ x }}</xmp>","<noembed>{{ x }}</noembed>",
+  "<noframes>{{ x }}</noframes>","<plaintext></plaintext>{{ x }}","<a href=\"{{ x }}\">",
+  "<div style=\"{{ x }}\">","<div {{ x }}=1>","<{{ x }}>","</{{ x }}>","<!-- {{ x }} -->",
+  "<!DOCTYPE {{ x }}>","<iframe srcdoc=\"{{ x }}\">","<iframe sandbox=\"{{ x }}\">",
+  "<svg><animate attributeName=href values={{ x }}></svg>","<svg><a xlink:href=\"{{ x }}\"></a></svg>",
+  "<base target=\"{{ x }}\">","<link rel=\"{{ x }}\">","<link as=\"{{ x }}\">",
+  "<object data=\"{{ x }}\">","<param value=\"{{ x }}\">","<meta content=\"{{ x }}\">",
+  "<meta http-equiv=\"{{ x }}\">","<embed code=\"{{ x }}\">","<embed type=\"{{ x }}\">",
+  "<applet code=\"{{ x }}\">","<div data-x={{ empty }} onerror=1>","<div data-x={{ missing }} class=a>",
+  "<title></tit{{ x }}></title>","</div title=\"{{ x }}\">","{{ raw open }}{{ x }}"
+ ]:
+  failed=false;_=render_html(bad,&c) !bad_tmpl {failed=true};assert(failed)
+ for pfx in ["<script>","<img onerror=\""]:
+  out=str.buf_new();out.push(pfx);failed=false
+  render_html_into("ok{{ x }}",&c,&out) !bad_tmpl {failed=true};assert(failed&&out.as_str()==pfx)
+ out=str.buf_new();out.push("keep:");failed=false
+ render_html_into("<div>ok</div><script>{{ x }}</script>",&c,&out) !bad_tmpl {failed=true}
+ assert(failed&&out.as_str()=="keep:")
+ ok_raw=render_html("<script>{{ raw trusted }}</script><p>{{ x }}</p>",&c)?
+ assert(ok_raw.as_str()=="<script>var a=1;</script><p>1</p>")
+ tx=render_text("<script>{{ x }}</script><img onerror=\"{{ x }}\">",&c)?
+ assert(tx.as_str()=="<script>1</script><img onerror=\"1\">")
+
+test "template output cap bounds escaped values and preserves prefixes":
+ c=ctx_new();x=str.repeat("&",50);x.push("xxxxxx");c.set("x",x.as_str());t=compile("{{ x }}")?
+ out=Buf{};c.set_max_output(256);t.render_html_into(&c,&out)?;assert(out.len==256&&out.cap<=256)
+ x=str.repeat("&",50);x.push("xx");c.set("x",x.as_str())
+ out=str.buf_from("keep");c.set_max_output(252);t.render_html_into(&c,&out)?
+ assert(out.len==256&&out.as_str()[..4]=="keep"&&out.cap<=256)
+ x=str.repeat("&",2048);c.set("x",x.as_str())
+ out=str.buf_from("keep");c.set_max_output(8188);err=error_new();failed=false
+ t.render_html_into(&c,&out,&err) !bad_tmpl {failed=true}
+ assert(failed&&err.kind==ErrorKind.limit&&out.as_str()=="keep"&&out.cap<=8192)
