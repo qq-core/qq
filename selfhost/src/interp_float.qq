@@ -109,7 +109,15 @@ _format_g15(b uint,out []byte) uint:
  len
 
 pkg fmt_g15(v f64,out []byte) str req out.len>=64:
- n=_format_g15(math.f64_bits(v),out)
+ bits=math.f64_bits(v); exp=(bits>>52)&2047
+ // Exact integers below 10^15 need no rounding or exponent notation.
+ if exp-1023<50:
+  shift=1075-exp; m=(bits&0x000f_ffff_ffff_ffff)|(1<<52); whole=m>>shift
+  if whole<1_000_000_000_000_000&&(whole<<shift)==m:
+   n=str.fmt_u64(whole,out).len; start=out.len-n
+   if bits>>63!=0 { start--; out[start]='-' }
+   return out[start..] as str
+ n=_format_g15(bits,out)
  out[..n] as str
 
 test "interpreter print_f rounds exact binary values":
@@ -120,3 +128,12 @@ test "interpreter print_f rounds exact binary values":
  assert(fmt_g15(math.f64_from_bits(0x7f2215003616f58e),out)=="2.48000711351373e+304")
  assert(fmt_g15(math.f64_from_bits(0xe8f9e702150d1052),out)=="-4.84057293520582e+197")
  assert(fmt_g15(math.f64_from_bits(0x7f7a4abaab001212),out)=="1.15392547842839e+306")
+
+test "interpreter print_f keeps the general format boundary":
+ out byte[64]
+ assert(fmt_g15(999_999_999_999_999.0,out)=="999999999999999")
+ assert(fmt_g15(-999_999_999_999_999.0,out)=="-999999999999999")
+ assert(fmt_g15(999_999_999_999_999.875,out)=="1e+15")
+ assert(fmt_g15(-1_000_000_000_000_000.0,out)=="-1e+15")
+ assert(fmt_g15(1.00000000000001,out)=="1.00000000000001")
+ assert(fmt_g15(-0.0,out)=="-0")
