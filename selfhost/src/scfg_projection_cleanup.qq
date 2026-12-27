@@ -1,0 +1,39 @@
+/// Keep a projected temporary alive through the bounds and its consuming read.
+import ast.*;import tys.*;import drop_fresh
+
+_scope(sm *Sema,facts const *drop_fresh.Facts,sites *map.U64Map,id,base uint) uses alloc mem:
+ root=view_coerce.slice_read_root(sm,base)
+ if root==NO: return
+ if i=sites.get(root):
+  storage=sm.vec_buf_elem(sm.einfo[root].ty)!=NO
+  if drop_fresh.fresh_base(sm,facts,root,storage): sm.drops.pend_drops[i].scope=(id+1) as word
+
+// Only the final consumer ends the borrow. Inner slices and stored views
+// must never create independent cleanup blocks.
+pkg collect(sm *Sema,facts const *drop_fresh.Facts) uses alloc mem:
+ if sm.drops.pend_drops.len==0: return
+ use sites=map.u64_new()
+ for i..sm.drops.pend_drops.len:
+  p=sm.drops.pend_drops[i]
+  if drop_plan.pending_cf(sm,p.eid)!=NO: sites.set(p.eid,i)
+ if sites.len==0: return
+ for id..sm.einfo.len:
+  info=sm.einfo[id]
+  if info.ty==NO||info.ty==T_ERR||id>=sm.ctx.exprs.len: continue
+  e=sm.ctx.exprs[id]
+  if e.kind==EK_FIELD&&info.rk==RK_SLICE_LEN:
+   _scope(sm,facts,&sites,id,e.a)
+  elif (e.kind==EK_INDEX||(e.kind==EK_FIELD&&info.rk==RK_FIELD))&&drop_snapshot.independent_scalar(sm,info.ty):
+   base=if e.kind==EK_INDEX: e.a else: view_coerce.field_root(sm,id)
+   _scope(sm,facts,&sites,id,base)
+  elif e.kind==EK_BINARY&&(e.a in BO_EQ,BO_NE)&&info.ty==T_BOOL:
+   if e.b>=sm.einfo.len||e.c>=sm.einfo.len: continue
+   if !view_coerce.is_byte_cmp_ty(sm,sm.einfo[e.b].ty)&&!view_coerce.is_byte_cmp_ty(sm,sm.einfo[e.c].ty): continue
+   for side..2:
+    if p=drop_compare.placement(sm,facts,id,side):
+     if !p.scoped: continue
+     if i=sites.get(p.owner): sm.drops.pend_drops[i].scope=(id+1) as word
+ for sid..sm.ctx.stmts.len:
+  s=sm.ctx.stmts[sid]
+  if s.kind!=SK_ASSIGN||sm.ctx.exprs[s.a].kind!=EK_IDENT||sm.ctx.exprs[s.a].s!="_": continue
+  if s.c<sm.einfo.len&&sm.ctx.exprs[s.c].kind==EK_SLICE: _scope(sm,facts,&sites,s.c,s.c)

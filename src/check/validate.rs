@@ -26,7 +26,9 @@ impl Checker<'_> {
             if init.is_none() {
                 if self.check_nonnull_ty(ty) { self.emit_nonnull(span, "global", &name, ty); }
                 else if self.ty_has_no_empty(module, ty, &mut Vec::new()) {
-                    self.diags.error("E105", span, format!("global '{name}' of type '{}' needs an initialized resource handle. Create the value in a function and pass it where needed", self.types.display(ty)));
+                    self.diags.error("E105", span, format!(
+                        "global '{name}' of type '{}' needs an initialized resource handle. Create the value in a function and pass it where needed",
+                        self.types.display(ty)));
                 }
             }
             if let Some(id) = init {
@@ -174,6 +176,7 @@ impl Checker<'_> {
                     let store = matches!(op, AssignOp::Set | AssignOp::QQ) && !matches!(place, Expr::Ident(n) if n == "_");
                     let dest = store.then_some(ty);
                     if let Expr::Ident(name) = place {
+                        if name == "_" && matches!(arena.get_expr(*value).0, Expr::Slice { .. }) { self.projection_read(arena, *value, vc); }
                         let inferred = *op == AssignOp::Set && store && self.is_local_expr(*target) && !vc.policy.bound(name);
                         let rhs_live = if inferred { self.validation_binding_value(arena, *value, vc, ty) }
                             else { self.validation_expr(arena, *value, vc, dest) };
@@ -208,7 +211,10 @@ impl Checker<'_> {
                         }
                     }
                 }
-                Stmt::Expr(id) => live = self.validation_expr(arena, *id, vc, tail),
+                Stmt::Expr(id) => {
+                    if tail.is_none() && matches!(arena.get_expr(*id).0, Expr::Slice { .. }) { self.projection_read(arena, *id, vc); }
+                    live = self.validation_expr(arena, *id, vc, tail);
+                }
                 Stmt::IncDec { target, .. } => { live = self.validation_expr(arena, *target, vc, None); self.const_check_write(arena, *target, &vc.facts.constants, &vc.policy); }
                 Stmt::With(id) => {
                     let readonly = self.const_rooted(arena, *id, &vc.facts.constants, &vc.policy) || !self.is_ty(*id, |t| matches!(t, Ty::Ptr { .. }));

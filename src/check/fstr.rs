@@ -28,6 +28,12 @@ pub(super) fn may_exit(a: &Arena, id: ExprId) -> bool {
     }
 }
 
+// Allow one optional or error tag. Only scalar results are independent by type.
+pub(super) fn independent_result(types: &crate::types::TypeArena, f: &super::FnSig) -> bool {
+    let ty = if f.fallible { f.ret } else { types.unwrap_opt(f.ret).unwrap_or(f.ret) };
+    f.ret == types.void || matches!(types.get(ty), Ty::Bool | Ty::Int { .. } | Ty::Float { .. })
+}
+
 impl<'a> Checker<'a> {
     // Guard only freshly constructed temporaries. Existing owners, including
     // those passed by address, keep their lexical cleanup and are never armed here.
@@ -54,13 +60,8 @@ impl<'a> Checker<'a> {
         for (i, arg) in call.args[..call.args.len() - 1].iter().enumerate() { guard(arg.value, i + 1); }
     }
 
-    // Allow one optional or error tag. Only scalar results are independent by type.
-    fn view_result(&self, f: &super::FnSig) -> TyId {
-        if f.fallible { f.ret } else { self.types.unwrap_opt(f.ret).unwrap_or(f.ret) }
-    }
-
     pub(super) fn independent_result(&self, f: &super::FnSig) -> bool {
-        f.ret == self.types.void || matches!(self.types.get(self.view_result(f)), Ty::Bool | Ty::Int { .. } | Ty::Float { .. })
+        independent_result(&self.types, f)
     }
 
     // A direct, synchronous call may view a formatted literal until dispatch
@@ -155,14 +156,14 @@ impl<'a> Checker<'a> {
     pub(super) fn finish_format_views(&mut self) -> super::fx::FxMap<ExprId, bool> {
         let mut views = super::fx::FxMap::default();
         for (arg, fid) in self.format_views.take().unwrap_or_default() {
-            if self.independent_result(&self.fns[fid.0 as usize]) {
-                views.insert(arg, self.raw_view_escape(fid));
-            }
+            // Keep the transitive raw effect for every direct formatting conversion.
+            // The call site supplies the result type and the selected parameter.
+            views.insert(arg, self.raw_view_escape(fid));
         }
         views
     }
 
-    fn raw_view_escape(&mut self, fid: FnId) -> bool {
+    pub(super) fn raw_view_escape(&mut self, fid: FnId) -> bool {
         // A raw helper can retain an address outside the typed store model.
         // Follow reference-taking callees, stopping at audited read-only stdlib helpers.
         let mut todo = vec![fid.0 as usize];

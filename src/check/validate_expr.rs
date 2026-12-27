@@ -31,6 +31,7 @@ impl Checker<'_> {
             let owning_bind = inferred && !vc.dead && ty == self.expr_ty[id.0 as usize] && vc.facts.is_move(ty);
             self.const_check_value(arena, id, (ty != NO_TY).then_some(ty), &vc.facts.constants, &vc.policy, owning_bind);
         }
+        if matches!(expr, Expr::Field { .. } | Expr::Index { .. }) { self.projection_read(arena, id, vc); }
         match expr {
             Expr::Call { callee, args, .. } => self.validation_call(arena, id, *callee, args, vc),
             Expr::StructLit { fields, .. } => {
@@ -55,7 +56,7 @@ impl Checker<'_> {
                     && let Some(frame) = vc.scoped.as_deref_mut() && !frame.producers.is_empty() {
                     for right in [false, true] {
                         if let Some(temp) = self.comparison_temp(arena, id, right, vc.facts) {
-                            frame.note(temp.owner, temp.saved_left, &self.expr_ty);
+                            self.arm_projection(frame, temp.owner, true, temp.saved_left);
                         }
                     }
                 }
@@ -90,6 +91,9 @@ impl Checker<'_> {
                 live || skipped
             }
             Expr::InList { val, items } => {
+                if vc.scoped.is_some() && self.is_byte_cmp_ty(self.expr_ty[val.0 as usize]) {
+                    for arg in std::iter::once(val).chain(items) { self.projection_argument(arena, *arg, vc, None); }
+                }
                 let mut live = self.validation_expr(arena, *val, vc, None); let mut skipped = false;
                 for (i, &e) in items.iter().enumerate() {
                     if i >= 1 { skipped |= live; }
@@ -147,6 +151,7 @@ impl Checker<'_> {
         let ord = self.call_arg_order.get(&id).cloned();
         for (ai, arg) in args.iter().enumerate() {
             let pi = ord.as_ref().and_then(|order| order.get(ai).copied()).unwrap_or(ai);
+            if live && vc.scoped.is_some() { self.projection_argument(arena, arg.value, vc, Some((id, callee, pi))); }
             let target = if builtin || vc.policy.skip_checks || vc.policy.fn_has_mem { None }
                 else { self.const_arg_target(callee, ai, pi, res.as_ref(), &vc.facts.constants) };
             live = self.validation_operand(arena, arg.value, vc, target, live);

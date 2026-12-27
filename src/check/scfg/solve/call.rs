@@ -134,7 +134,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
         && matches!(c.types.get(c.ty_of(*callee)), Ty::Closure { .. } | Ty::FnPtr { .. }) {
         check_read(cfg, st, op.src, op.span, true, out);
     }
-    if emit_it { loans::arguments(c, cfg, st, sum, op, out); }
+    if emit_it { loans::arguments(c, cfg, st, facts, sum, op, out); }
     let callee = direct_call_id(c, op.origin_expr);
     if emit_it && st.trust == 0 && let Some(m) = reserved::conflict(c, cfg, st, op, callee) {
         // Each call is replayed once. Keep separate reservations on the same line.

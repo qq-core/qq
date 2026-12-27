@@ -214,6 +214,12 @@ impl Checker<'_> {
         found
     }
 
+    // A projected buffer needs the whole fresh record until its consumer finishes.
+    pub(super) fn view_parts(&self, arena: &Arena, id: ExprId) -> (ExprId, ExprId) {
+        let source = self.slice_source(arena, id);
+        (source, if source == id { source } else { self.field_root(arena, source) })
+    }
+
     // A scalar read through (value as ?T)? borrows the original T.
     // Check freshness there, keeping cleanup on the successful unwrap.
     pub(super) fn lifted_source(&self, arena: &Arena, mut base: ExprId) -> ExprId {

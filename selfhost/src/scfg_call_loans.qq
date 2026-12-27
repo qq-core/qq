@@ -1,7 +1,7 @@
 /// Check loans while evaluating the arguments of a single call.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*
 import scfg_sum_util.*; import scfg_alias.*; import scfg_ops.*
-import std/vec; import scfg_assign
+import std/vec;import scfg_assign;import scfg_format
 
 pkg inline_storage(sm *Sema, ty uint, depth uint = 0) bool:
  if ty==NO || ty>=sm.tys.len: return false
@@ -87,39 +87,29 @@ _sibling(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, pid uint, ro
   return false
  false
 
-_format_escape(cfg const *Scfg, st const *ScfgState, op ScfgOp, id,key uint, out *Vec<ScfgDiag>) uses alloc:
- i=st.current_op; site=op.span
- while i>0:
-  i--
-  if cfg.ops[i].kind==SC_CALL && cfg.ops[i].origin_expr==id { site=cfg.ops[i].span; break }
- for d in *out: if d.kind==SC_DIAG_FORMAT && d.primary==site: return
- out.push(ScfgDiag{kind=SC_DIAG_FORMAT as byte fn_id=cfg.fn_id place=key primary=site origin=site invalidation=site})
-
-// Check typed stores in argument order, before temporary cleanup runs in reverse.
-_retained(sm *Sema, sum const *ScfgSum, eid,i uint) bool:
- slot=safety_util.arg_to_param(sm,eid,i)+1
- if slot_facts(sum,call_summary(sm,sum,eid),slot).glob_p: return true
- fid=resolved_callee_fid(sm,eid)
- if fid<sum.store_n.len:
-  start=sum.store_s[fid]
-  for j in start..start+sum.store_n[fid]:
-   if sum.stores[j].src_slot==slot: return true
- false
-
 pkg arguments(sm *Sema, cfg const *Scfg, st const *ScfgState, sum const *ScfgSum, op ScfgOp, out *Vec<ScfgDiag>) uses alloc:
  if st.trust_depth!=0 || op.target==0: return
  use rows=vec.new<ScfgDiag>()
  at=NO; count=0
- if sm.drops.cutover && op.origin_expr<sm.ctx.exprs.len:
+ if op.origin_expr<sm.ctx.exprs.len:
   call=sm.ctx.exprs[op.origin_expr]
-  if call.kind==EK_CALL { at=call.d; count=call.ival }
+  if call.kind==EK_CALL:
+   if sm.drops.cutover {at=call.d;count=call.ival}
+   key=place_key(cfg,op.place)
+   if key_root_kind(key)==SC_ROOT_TEMP:
+    for i..call.ival:
+     if !fstr.borrowed_format(sm,sm.ctx.cargs[call.d+i].val): continue
+     if scfg_format.borrowed_arg(sm,cfg.fn_id,sum,op):
+      out.push(ScfgDiag{kind=SC_DIAG_FORMAT_BORROW as byte fn_id=cfg.fn_id place=key primary=op.span origin=op.span invalidation=op.span})
+     break
  for i..op.target:
   if op.aux+i>=cfg.values.len: break
   pid=cfg.values[op.aux+i]
   if i<count:
    id=sm.ctx.cargs[at+i].val
-   if sm.ctx.exprs[id].kind==EK_FSTR && (sm.einfo[id].r4==2 || (sm.einfo[id].r4==1 && _retained(sm,sum,op.origin_expr,i))):
-    _format_escape(cfg,st,op,id,place_key(cfg,pid),out)
+   kind=scfg_format.view_kind(sm,id)
+   if kind!=0&&scfg_format.retained(sm,sum,op.origin_expr,i,id):
+    scfg_format.escape(cfg,st,op,id,place_key(cfg,pid),kind,out)
   if i+1==op.target { check_read(sm,cfg,st,pid,op.span,true,out); break }
   check_read(sm,cfg,st,pid,op.span,true,&rows)
   for j..rows.len:
@@ -129,8 +119,8 @@ pkg arguments(sm *Sema, cfg const *Scfg, st const *ScfgState, sum const *ScfgSum
   rows.clear()
 
 pkg escape(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, src,key uint, origin ScfgSpan, out *Vec<ScfgDiag>) uses alloc:
- if sm.drops.cutover && src<sm.einfo.len && sm.ctx.exprs[src].kind==EK_FSTR && (sm.einfo[src].r4 in 1,2):
-  _format_escape(cfg,st,op,src,key,out)
+ kind=if sm.drops.cutover: scfg_format.view_kind(sm,src) else: 0 as byte
+ if kind!=0: scfg_format.escape(cfg,st,op,src,key,kind,out)
  else: emit_diag(out, SC_DIAG_ESCAPE as byte, cfg.fn_id, key, op.span, origin, op.span)
 
 // A read after the temporary expires can repeat the escape at the same binding.
@@ -139,10 +129,10 @@ pkg format_reports(rows *Vec<ScfgDiag>):
  n=0; first=NO
  for i..rows.len:
   d=rows[i]
-  if d.kind==SC_DIAG_FORMAT && first==NO: first=i
+  if scfg_format.formatted(d.kind)&&first==NO: first=i
   if d.kind==SC_DIAG_ESCAPE && first<n:
    seen=false
-   for j in first..n { if rows[j].kind==SC_DIAG_FORMAT && rows[j].primary==d.origin { seen=true; break } }
+   for j in first..n {if scfg_format.formatted(rows[j].kind)&&rows[j].primary==d.origin {seen=true;break}}
    if seen: continue
   if i!=n: rows[n]=d
   n++

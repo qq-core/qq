@@ -28,7 +28,7 @@ Collector.close() uses alloc: remaining.close()
 
 pkg for_producers(facts const *drop_fresh.Facts,producers const []drop_plan.PendDrop) Collector uses alloc:
  c=Collector{=facts remaining=map.u64_new()}
- for p in producers: c.remaining.set(p.eid,0)
+ for p in producers: c.remaining.set(p.eid,p.scope as uint)
  c
 
 pkg add_comparison(sm *Sema,c *Collector,id uint) uses alloc mem:
@@ -39,4 +39,8 @@ pkg add_comparison(sm *Sema,c *Collector,id uint) uses alloc mem:
     c.bytes_used=_add_hidden(sm,c.bytes_used,sm.einfo[p.owner].ty,drop_emit.saved_compare_left(sm,id,p.owner))
 
 pkg finish_collected(sm *Sema,fi,locals uint,c const *Collector) uses alloc mem io:
- finish_total(sm,fi,safety_util.sat_add_sz(locals,c.bytes_used))
+ total=safety_util.sat_add_sz(locals,c.bytes_used)
+ it=c.remaining.iter()
+ while it.next() as row:
+  if row.1!=0: total=_add_hidden(sm,total,sm.einfo[row.0].ty,NO)
+ finish_total(sm,fi,total)

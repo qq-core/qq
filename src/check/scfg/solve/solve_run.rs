@@ -368,7 +368,8 @@ pub(crate) fn diag_code(kind: u8) -> &'static str {
         | DIAG_FIELD_MOVE | DIAG_CONST_PAYLOAD | DIAG_ENUM_PAYLOAD | DIAG_ITER_MOVE
         | DIAG_BIND_INTERIOR | DIAG_GLOBAL_MOVE | DIAG_CAPTURE_CLOSE | DIAG_OWNED_CLOSE
         | DIAG_CAPTURE_ELEMENT | DIAG_CAPTURE_MOVE | DIAG_BORROW_CLEANUP | DIAG_MANAGED_CLOSE => "E123",
-        DIAG_DEFER_WRITE | captured_close::DIAG_AMBIGUOUS_CLOSE => "E123",
+        DIAG_DEFER_WRITE | captured_close::DIAG_AMBIGUOUS_CLOSE | DIAG_FORMAT_BORROW => "E123",
+        DIAG_FORMAT_RESULT => "E116",
         DIAG_CLEANUP_MUT | 3..=7 => "E130",
         8 | DIAG_OWNED_CAPTURE | DIAG_UNLOCKED_BORROW | DIAG_ERASED_INVOKE
         | DIAG_ERASED_CLEANUP => "E122",
@@ -403,6 +404,8 @@ pub(crate) fn diag_msg(kind: u8) -> &'static str {
         7 => "self-borrowing view stored through alias into its owner",
         8 => "returned view escapes local or temporary storage",
         DIAG_FORMAT => crate::check::fstr::FORMAT_ESCAPE,
+        DIAG_FORMAT_RESULT => crate::check::fstr::FORMAT_MISMATCH,
+        DIAG_FORMAT_BORROW => "bind the formatted buffer before borrowing it as an argument",
         DIAG_UNLOCKED_BORROW => "view escapes the SharedLock callback while its lock is released",
         DIAG_OWNED_CAPTURE => "owned closure cannot capture borrowed or arena-backed value",
         DIAG_ERASED_INVOKE | DIAG_ERASED_CLEANUP => retention_message(kind == DIAG_ERASED_CLEANUP),

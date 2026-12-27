@@ -1,7 +1,7 @@
 //! Find cleanup calls before resolving closure effect bounds.
 //! At a join the owner may still be live even if another path transferred it.
 use super::*;
-use crate::check::{fx::FxMap, implicit::Owner, safety_util::match_is_exhaustive};
+use crate::check::{fx::FxMap, implicit::{Binding, LIVE, Owner}, safety_util::match_is_exhaustive};
 use crate::span::FileId;
 use crate::types::ErrSet;
 
@@ -20,7 +20,7 @@ fn site(o: ScfgOp) -> Span { Span { file: FileId(o.span.file), start: o.span.sta
 // Preserve the binding position or temporary producer across close resolution.
 pub(in crate::check) struct Cleanup {
     pub owner: Owner,
-    pub param: Option<usize>,
+    pub binding: Option<Binding>,
     pub producer: Option<ExprId>,
 }
 
@@ -270,6 +270,7 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
     }
     if owners.iter().all(Option::is_none) && !cfg.ops.iter().any(|o| o.kind == SC_DROP && o.subkind == 2
         || o.kind == SC_MOVE || o.kind == SC_EXIT && o.subkind == SC_BRANCH && o.flags == SC_PROPAGATE) { return; }
+    let mut sites = vec![None; size];
     let mut writes = vec![0; size];
     writes[..n].fill(1);
     let mut operands = Operands::new(cfg);
@@ -277,9 +278,14 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
         operands.plan(c, cfg, op);
         // Loop and pattern bindings can be borrowed payloads. Managed declarations
         // already recorded their explicit cleanup during type checking.
-        if op.kind == SC_DROP && op.subkind == 0 && let Some(i) = slot(op.place)
-            && !matches!(c.program.arena.stmts.get(op.aux as usize), Some((Stmt::Assign { .. } | Stmt::DeclVar { .. }, _))) {
-            owners[i] = None;
+        if op.kind == SC_DROP && op.subkind == 0 && let Some(i) = slot(op.place) {
+            match c.program.arena.stmts.get(op.aux as usize) {
+                Some((Stmt::Assign { .. } | Stmt::DeclVar { value: Some(_), .. }, _)) => {
+                    if op.flags == 0 && owners[i].is_some_and(|owner| owner.ty.0 == op.target) { sites[i] = Some(StmtId(op.aux)); }
+                }
+                Some((Stmt::DeclVar { .. }, _)) => {}
+                _ => owners[i] = None,
+            }
         }
         // An owned optional payload has its own type and cleanup site, even without a declaration.
         if op.kind == SC_MOVE && op.flags == SC_BIND_PAYLOAD && let Some(i) = slot(op.dst) {
@@ -305,6 +311,26 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
             let source = slot(op.src);
             copied[op.dst as usize] = source;
             targets[op.dst as usize] = source.and_then(target);
+        }
+        // A may-live exit suffices for effects, but an unconditional destructor
+        // needs an initialized local with no transfer or close on any path.
+        let mut invalidate = |pid: u32| {
+            if let Some(p) = cfg.places.get(pid as usize) && p.root_kind == SC_ROOT_LOCAL { sites[p.root as usize] = None; }
+        };
+        match op.kind {
+            SC_MOVE => {
+                invalidate(op.src);
+                if slot(op.dst).and_then(|i| owners[i]).is_none_or(|owner| owner.span != site(op)) { invalidate(op.dst); }
+            }
+            SC_CLOSE | SC_CALL | SC_UNINIT | SC_SWAP => invalidate(op.place),
+            SC_BORROW if op.origin_expr == SC_NO || !matches!(c.program.arena.get_expr(ExprId(op.origin_expr)).0, Expr::Slice { .. }) => invalidate(op.place),
+            SC_COPY if op.flags != 0 => invalidate(op.place),
+            SC_COPY | SC_EXIT if op.src != SC_NO && op.place == SC_NO
+                && (op.kind == SC_COPY || op.subkind == SC_RETURN)
+                && facts.owns(if op.origin_expr == SC_NO { f.ret } else { c.ty_of(ExprId(op.origin_expr)) }) => {
+                if let Some(i) = copied[op.src as usize] { sites[i] = None; }
+            }
+            _ => {}
         }
         let close = match op.kind {
             SC_CLOSE => slot(op.place).map(|i| target(i).unwrap_or(i)),
@@ -353,7 +379,7 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
                         let index = seen.entry(id).or_insert_with(|| {
                             out.push(Cleanup {
                                 owner: Owner::new(f.id, c.program.arena.get_expr(id).1, c.ty_of(id)),
-                                param: None, producer: root.is_none().then_some(id),
+                                binding: None, producer: root.is_none().then_some(id),
                             });
                             out.len() - 1
                         });
@@ -405,7 +431,12 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
             let i = base + pending.trailing_zeros() as usize;
             let mut owner = owners[i].unwrap();
             if exits & (1 << (i - base)) != 0 { owner.trusted &= scope[i]; }
-            out.push(Cleanup { owner, param: (i < n).then_some(i), producer: None });
+            let binding = if i < n { Some(Binding::Param(f.id, i)) }
+                else if let Some(sid) = sites[i] && replaced & (1 << (i - base)) == 0 {
+                    owner.exits = LIVE;
+                    Some(Binding::Local(sid, 0))
+                } else { None };
+            out.push(Cleanup { owner, binding, producer: None });
             pending &= pending - 1;
         }
     }

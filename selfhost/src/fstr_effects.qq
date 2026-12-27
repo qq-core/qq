@@ -3,15 +3,17 @@ import ast.*;import tys.*;import std/vec
 
 pkg struct View: id,fid uint
 
-// Record only direct scalar calls. A typed store can still reject a view
-// even when the call graph has no opaque memory access.
+SCALAR=1;SCALAR_RAW=2;RESULT=3;RESULT_RAW=4
+
+// Keep the result category for typed retention checks after summaries converge.
 pkg finish(fc *chk.FnCtx) uses alloc mem:
  for i..fc.format_views.len:
   v=fc.format_views[i]
   f=fc.sm.fns[v.fid]
+  raw=may_retain(fc,v.fid)
   if fstr.independent_result(fc.sm,f.ret,f.fallible):
-   raw=may_retain(fc,v.fid)
-   fc.sm.einfo[v.id].r4=if raw: 2 else: 1
+   fc.sm.einfo[v.id].r4=if raw: SCALAR_RAW else: SCALAR
+  else: fc.sm.einfo[v.id].r4=if raw: RESULT_RAW else: RESULT
 
 pkg may_retain(fc *chk.FnCtx,fid uint) bool uses alloc mem:
  sm=fc.sm;todo=&fc.format_todo

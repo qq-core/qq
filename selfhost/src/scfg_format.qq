@@ -1,0 +1,59 @@
+/// Retention and cleanup of formatted arguments during call dispatch.
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*
+import scfg_sum_util.*;import scfg_call_util;import fstr_effects;import std/vec
+
+pkg message(kind byte) str:
+ match kind:
+  SC_DIAG_FORMAT: fstr.FORMAT_ESCAPE
+  SC_DIAG_FORMAT_RESULT: fstr.FORMAT_MISMATCH
+  _: "bind the formatted buffer before borrowing it as an argument"
+
+pkg view_kind(sm *Sema,id uint) byte:
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_FSTR: return 0
+ match sm.einfo[id].r4:
+  fstr_effects.SCALAR,fstr_effects.SCALAR_RAW: SC_DIAG_FORMAT as byte
+  fstr_effects.RESULT,fstr_effects.RESULT_RAW: SC_DIAG_FORMAT_RESULT as byte
+  _: 0 as byte
+
+pkg escape(cfg const *Scfg,st const *ScfgState,op ScfgOp,id,key uint,kind byte,out *Vec<ScfgDiag>) uses alloc:
+ i=st.current_op;site=op.span
+ while i>0:
+  i--
+  if cfg.ops[i].kind==SC_CALL&&cfg.ops[i].origin_expr==id {site=cfg.ops[i].span;break}
+ for d in *out: if d.kind==kind&&d.primary==site: return
+ out.push(ScfgDiag{kind=kind fn_id=cfg.fn_id place=key primary=site origin=site invalidation=site})
+
+// Check typed stores in argument order, before temporary cleanup runs in reverse.
+pkg retained(sm *Sema,sum const *ScfgSum,eid,i,id uint) bool:
+ marker=sm.einfo[id].r4
+ if marker in fstr_effects.SCALAR_RAW,fstr_effects.RESULT_RAW: return true
+ slot=safety_util.arg_to_param(sm,eid,i)+1
+ effect=slot_facts(sum,call_summary(sm,sum,eid),slot)
+ if effect.glob_p||(marker==fstr_effects.RESULT&&(effect.ret_b||effect.ret_a||effect.mut_p||effect.close_p)): return true
+ fid=resolved_callee_fid(sm,eid)
+ if fid<sum.store_n.len:
+  start=sum.store_s[fid]
+  for j in start..start+sum.store_n[fid]:
+   if sum.stores[j].src_slot==slot: return true
+ false
+
+// A temporary receiver and a borrowed formatted buffer share the call's cleanup.
+// Only a read-only borrow with no sibling ownership transfer can use that plan.
+pkg borrowed_arg(sm *Sema,fn_id uint,sum const *ScfgSum,op ScfgOp) bool:
+ eid=op.origin_expr;call=sm.ctx.exprs[eid]
+ method=sm.einfo[call.a]
+ if method.rk!=RK_METHOD||method.r2!=0: return false
+ recv=scfg_call_util.call_receiver_expr(sm,op)
+ if recv>=sm.einfo.len||!is_owns_ty(sm,sm.einfo[recv].ty)||scfg_alias.expr_place_key(sm,fn_id,recv)!=NO: return false
+ f=sm.fns[method.r1]
+ if !fstr.independent_result(sm,f.ret,f.fallible): return false
+ effects=call_summary(sm,sum,eid)
+ for i..call.ival:
+  id=sm.ctx.cargs[call.d+i].val
+  if fstr.borrowed_format(sm,id):
+   effect=slot_facts(sum,effects,safety_util.arg_to_param(sm,eid,i)+1)
+   if effect.mut_p||effect.scalar_mut||effect.close_p||effect.glob_p: return true
+  elif is_owns_ty(sm,sm.einfo[id].ty): return true
+ false
+
+pkg formatted(kind byte) bool: kind in SC_DIAG_FORMAT,SC_DIAG_FORMAT_RESULT

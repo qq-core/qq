@@ -58,12 +58,6 @@ impl Checker<'_> {
         root
     }
 
-    // A projected buffer needs the whole fresh record until its consumer finishes.
-    pub(super) fn view_parts(&self, arena: &Arena, id: ExprId) -> (ExprId, ExprId) {
-        let source = self.slice_source(arena, id);
-        (source, if source == id { source } else { self.field_root(arena, source) })
-    }
-
     // Comparisons hold the left view across the right operand. Membership
     // holds the subject across all items, releasing each item before the next.
     pub(super) fn byte_cleanup(&self, arena: &Arena, id: ExprId) -> Option<ExprId> {
@@ -201,8 +195,8 @@ impl Checker<'_> {
             Expr::Index { base, .. } if self.is_ty(root, |t| matches!(t, Ty::Struct(_))) => base,
             _ => root,
         };
-        let source = self.slice_source(arena, view);
-        (source != view).then(|| self.field_root(arena, source))
+        let (source, owner) = self.view_parts(arena, view);
+        (source != view).then_some(owner)
     }
 
     // Keep the owner through all slice bounds and the final independent read.
@@ -350,7 +344,8 @@ impl Checker<'_> {
         Some((sent, froot))
     }
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn check_cmp_view(&mut self, arena: &Arena, id: ExprId, lhs: ExprId, (sent, froot): (VarId, Option<VarId>), report: bool, unpin: bool, sc: &mut SCtx, st: &mut State) {
+    pub(super) fn check_cmp_view(&mut self, arena: &Arena, id: ExprId, lhs: ExprId, (sent, froot): (VarId, Option<VarId>), report: bool, unpin: bool,
+                                 sc: &mut SCtx, st: &mut State) {
         if report && !st.diverged && let Some(Invalidation { reported, mutation, .. }) = st.invalidated.get(&sent).copied() {
             let msg = format!("compared view invalidated by mutation of '{}'", sc.name_of(reported));
             let view = (!self.is_str_buf_ty(self.expr_ty[lhs.0 as usize]) && self.is_local_expr(lhs)).then(|| match arena.get_expr(lhs).0 {

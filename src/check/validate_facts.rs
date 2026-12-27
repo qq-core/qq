@@ -145,11 +145,11 @@ impl Checker<'_> {
                 CutoverInputs::Ready(facts) => break facts,
                 CutoverInputs::Resolve(owners) => owners,
             };
-            for scfg::drop_effects::Cleanup { mut owner, param, producer } in owners {
+            for scfg::drop_effects::Cleanup { mut owner, binding, producer } in owners {
                 owner.method = self.lookup_close_fn(arena, owner.ty, owner.span, true);
                 if owner.method.is_some() && let Some(id) = producer { frames.entry(owner.caller).or_default().producers.insert(id); }
                 let plan = &mut self.drops.implicit;
-                if let Some(i) = param { plan.by_site.insert(implicit::Binding::Param(owner.caller, i), plan.owners.len()); }
+                if let Some(site) = binding { plan.by_site.insert(site, plan.owners.len()); }
                 plan.owners.push(owner);
             }
             if self.fn_bodies.len() > end {

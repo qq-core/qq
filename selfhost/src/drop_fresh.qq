@@ -11,8 +11,11 @@ pkg struct Facts:
 pkg ordinary(sc *safety_state.SCtx) Facts:
  Facts{head=sc.fc.eff_head[..] edges=sc.fc.eff_edges[..] legacy=sc.sum}
 
-pkg cutover(fc *chk.FnCtx,sum const *scfg_sum_util.ScfgSum) Facts:
- Facts{head=fc.eff_head[..] edges=fc.eff_edges[..] scfg=sum}
+pkg cutover(fc *chk.FnCtx,sum const *scfg_sum_util.ScfgSum) Facts uses alloc mem:
+ sm=fc.sm
+ facts=Facts{head=fc.eff_head[..] edges=fc.eff_edges[..] scfg=sum}
+ scfg_projection_cleanup.collect(sm,&facts)
+ facts
 
 pkg owns_ty(sm *Sema,facts const *Facts,ty uint) bool:
  if sum=facts.legacy: return sum.is_owning_ty(sm,ty)
