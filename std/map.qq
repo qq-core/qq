@@ -440,8 +440,8 @@ Map<K,V>.remove(key K) bool:
  idx=_find(key); if idx==U64_MAX: return false
  g=idx>>3; sh=(idx&7)<<3; w=trust { ctrl[g] }
  if K.has_close { trust { &slots[idx].key }.drop_live() }; if V.has_close { trust { &slots[idx].val }.drop_live() }
- if swar_empty(w)!=0 { trust { ctrl[g]=w&(~(0xff<<sh)) }; fill-- } else: trust { ctrl[g]=(w&(~(0xff<<sh)))|(1<<sh) }
- len--; true
+ v=w&(~(0xff<<sh));p=trust {&ctrl[g]};if swar_empty(w)!=0 {*p=v;fill--} else: *p=v|(1<<sh)
+ len--;true
 Map<K,V>._drop_live():
  if (K.has_close||V.has_close)&&len>0: map_iter.drop_remaining(ctrl,slots,cap>>3,0,0)
 /// Drops all live entries while retaining allocated capacity.
