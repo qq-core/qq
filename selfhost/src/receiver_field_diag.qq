@@ -1,4 +1,4 @@
-/// Attribute an assignment mismatch to an implicitly selected receiver field.
+/// Attribute an assignment mismatch to an implicitly selected field.
 import ast.*;import chk.*;import tys.*
 
 _diag_matches(sm *Sema,i,fi,ln,col uint) bool:
@@ -9,8 +9,11 @@ pkg hint(fc *FnCtx,id,fi,ln,col,first uint) uses alloc mem io:
  sm=fc.sm
  if !fc.report||id==NO||first>=sm.ctx.diags.len: return
  ei=sm.einfo[id]
- if ei.rk!=RK_SELF_FIELD||ei.r1>=sm.structs.len: return
- sf=sm.structs[ei.r1]
+ if !(ei.rk in RK_SELF_FIELD,RK_WITH_FIELD)||sm.ctx.exprs[id].kind!=EK_IDENT: return
+ self_field=ei.rk==RK_SELF_FIELD
+ sid=if self_field: ei.r1 else: ei.r4
+ if sid>=sm.structs.len: return
+ sf=sm.structs[sid]
  if ei.r2>=sf.f_n: return
  use field_buf=str.buf_from(sm.sfields[sf.f_s+ei.r2].name)
  field=field_buf.as_str()
@@ -18,8 +21,8 @@ pkg hint(fc *FnCtx,id,fi,ln,col,first uint) uses alloc mem io:
   if !_diag_matches(sm,i,fi,ln,col): continue
   use old_buf=str.buf_from(sm.ctx.diags[i].msg)
   old=old_buf.as_str()
-  msg=pool.join2(&sm.ctx.sp,old," (name '")
-  msg=pool.join2(&sm.ctx.sp,msg,field)
-  msg=pool.join3(&sm.ctx.sp,msg,"' resolves to receiver field 'self.",field)
-  msg=pool.join2(&sm.ctx.sp,msg,"'. Declare a local with an explicit type or use a different name)")
+  origin=if self_field: pool.join3(&sm.ctx.sp,"receiver field 'self.",field,"'") else: "a field introduced by 'with'"
+  msg=pool.join3(&sm.ctx.sp,old," (name '",field)
+  msg=pool.join3(&sm.ctx.sp,msg,"' resolves to ",origin)
+  msg=pool.join2(&sm.ctx.sp,msg,". Declare a local with an explicit type or use a different name)")
   sm.ctx.diags[i].msg=msg

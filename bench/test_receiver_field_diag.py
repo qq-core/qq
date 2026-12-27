@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check implicit receiver-field assignment diagnostics in both compilers."""
+"""Check implicit field assignment diagnostics in both compilers."""
 
 import argparse
 import json
@@ -11,7 +11,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 HINT = "name 'flags' resolves to receiver field 'self.flags'"
 MISMATCH = "type mismatch: expected 'uint', got 'str'"
-IMPLICIT_MISMATCH = f"{MISMATCH} ({HINT}. Declare a local with an explicit type or use a different name)"
+LOCAL_HINT = "Declare a local with an explicit type or use a different name"
+IMPLICIT_MISMATCH = f"{MISMATCH} ({HINT}. {LOCAL_HINT})"
+WITH_MISMATCH = f"{MISMATCH} (name 'flags' resolves to a field introduced by 'with'. {LOCAL_HINT})"
 COALESCE = "coalescing assignment '??=' requires an optional target"
 
 CASES = {
@@ -57,6 +59,31 @@ main():
  s = S{0}
  s.set()
 """,
+    "with_bad": """struct S: flags uint
+set(s *S):
+ with s
+ flags = "bad"
+main():
+ s = S{0}
+ set(&s)
+""",
+    "with_typed_local": """struct S: flags uint
+check(s *S) bool:
+ with s
+ flags str = "local"
+ flags == "local" && s.flags == 7
+main() uint:
+ s = S{7}
+ if check(&s): 0 else: 1
+""",
+    "with_explicit_field": """struct S: flags uint
+set(s *S):
+ with s
+ s.flags = "bad"
+main():
+ s = S{0}
+ set(&s)
+""",
 }
 
 EXPECTED = {
@@ -66,6 +93,9 @@ EXPECTED = {
     "explicit_field": (MISMATCH,),
     "bad_coalesce_target": (COALESCE,),
     "bad_coalesce_target_and_value": (COALESCE, IMPLICIT_MISMATCH),
+    "with_bad": (WITH_MISMATCH,),
+    "with_typed_local": (),
+    "with_explicit_field": (MISMATCH,),
 }
 
 
@@ -111,7 +141,8 @@ def main():
                 ):
                     failures.append(f"{name} JSON parity failed for {flags}")
                 data = payload(candidate)
-                expected = [("E116", 3, 2, message) for message in EXPECTED[name]]
+                line = 4 if name.startswith("with_") else 3
+                expected = [("E116", line, 2, message) for message in EXPECTED[name]]
                 errors = [(d["code"], d["line"], d["col"], d["msg"]) for d in data.get("errors", [])]
                 if candidate.returncode != bool(expected) or data["ok"] != (not expected) or errors != expected:
                     failures.append(f"{name} unexpected diagnostics for {flags}: {candidate.stdout}")
