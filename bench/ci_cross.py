@@ -448,7 +448,12 @@ def _verify_native_dir(bin_dir: Path, *, ext: str, label: str) -> int:
 
     trap = exec_bin("trap_oob", expect_zero=False, timeout=15.0)
     combined = (trap.stderr + "\n" + trap.stdout).strip()
-    if trap.returncode <= 0 or not re.fullmatch(r"qq trap (?:0x)?0*5", combined, re.IGNORECASE):
+    expected_trap = (
+        r"qq trap 0x05 \(bounds\) at trap_oob\.qq:6"
+        if ext == ""
+        else r"qq trap (?:0x)?0*5(?: \(bounds\) at trap_oob\.qq:6)?"
+    )
+    if trap.returncode <= 0 or not re.fullmatch(expected_trap, combined, re.IGNORECASE):
         raise AssertionError(f"{label}/trap_oob: expected bounds trap 5, got rc={trap.returncode} {combined!r}")
     print(f"  PASS  {label}/trap_oob: {combined}")
     check_stdout("backend_interactions", "backend-interactions:ok\n")
