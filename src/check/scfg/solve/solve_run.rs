@@ -233,17 +233,20 @@ fn borrows_slot(c: &Checked, cfg: &Scfg, facts: &Facts, op: ScfgOp) -> bool {
     let Some(p) = cfg.places.get(op.place as usize).filter(|p| p.root_kind == SC_ROOT_LOCAL) else { return false; };
     if op.kind == SC_BORROW { return true; }
     if !c.expr_ty.get(&ExprId(op.origin_expr)).is_some_and(|&ty| matches!(c.types.get(ty), Ty::Ptr { .. })) { return false; }
-    if op.flags != 0 || p.projection_len != 1
-        || !cfg.projections.get(p.projection_start as usize).is_some_and(|pr| pr.kind == SC_PROJ_FIELD) { return true; }
-    let id = ExprId(op.origin_expr);
-    // Reading an ordinary field of an inline record copies the pointer value.
-    if matches!(c.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
-        && let Expr::Field { base, .. } = *c.program.arena.get_expr(id).0
-        && matches!(c.expr_res.get(&base), Some(ExprRes::Local(_))) {
+    if op.flags != 0 || op.subkind != 0 || p.projection_len == 0 { return true; }
+    let Some(path) = cfg.projections.get(p.projection_start as usize..)
+        .and_then(|steps| steps.get(..p.projection_len as usize)) else { return true; };
+    // Ordinary inline fields copy the pointer value without borrowing its slot.
+    let mut id = ExprId(op.origin_expr);
+    for step in path.iter().rev() {
+        if step.kind != SC_PROJ_FIELD || step.origin_expr != id.0
+            || !matches!(c.expr_res.get(&id), Some(ExprRes::FieldAccess(..))) { return true; }
+        let Expr::Field { base, .. } = *c.program.arena.get_expr(id).0 else { return true; };
         let ty = c.ty_of(base);
-        return !matches!(c.types.get(ty), Ty::Struct(_)) || facts.owns(ty);
+        if !matches!(c.types.get(ty), Ty::Struct(_)) || facts.owns(ty) { return true; }
+        id = base;
     }
-    true
+    !matches!((c.program.arena.get_expr(id).0, c.expr_res.get(&id)), (Expr::Ident(_), Some(ExprRes::Local(_))))
 }
 impl Live {
     fn new(c: &Checked, cfg: &Scfg, facts: &Facts, blocks: &[Vec<usize>], order: &[usize]) -> Self {

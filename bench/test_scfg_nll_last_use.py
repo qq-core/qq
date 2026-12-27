@@ -21,11 +21,42 @@ def cases():
     # expire after the last use of the record on that branch.
     pointers = ",".join(f"f{i} const *uint" for i in range(30))
     values = ",".join(["s"] * 30)
-    head = f"struct Row: tag uint,{pointers}\nf(s const *uint,q bool) uint:\n n=0\n"
-    body = f" if q {{ r=Row{{1,{values}}}; n+=r.tag }}\n" * 140
-    yield "dead_pointer_fields", head + body + " n\n", []
+    row = f"struct Row: tag uint,{pointers}\n"
+    func = "f(s const *uint,q bool) uint:\n n=0\n"
+    init = f"Row{{1,{values}}}"
+    body = f" if q {{ r={init}; n+=r.tag }}\n" * 140
+    yield "dead_pointer_fields", row + func + body + " n\n", []
     body = body.replace("n+=r.tag", "p=r.f0; n+=*p")
-    yield "copied_pointer_fields", head + body + " n\n", []
+    yield "copied_pointer_fields", row + func + body + " n\n", []
+    wraps = "struct Inner: row Row\nstruct Outer: inner Inner\n"
+    nested = f" if q {{ r=Outer{{Inner{{{init}}}}}; p=r.inner.row.f0; n+=*p }}\n" * 140
+    yield "copied_nested_pointer_fields", row + wraps + func + nested + " n\n", []
+
+    # A copy from an inline field does not shorten an actual slot borrow.
+    owner = """struct Owner: n uint
+Owner.close(): n=0
+Owner.view() const *uint: &n
+struct Row: p const *uint
+"""
+    inline = owner + """struct Wrap: row Row
+f(q bool) uint:
+ a=Owner{1}; r=Wrap{Row{a.view()}}
+"""
+    yield "live_copied_nested_pointer", inline + """ p=r.row.p
+ if q: a.close()
+ *p
+""", [("E130", 10, 3)]
+    yield "nested_pointer_slot", inline + """ _=r.row.p; slot=&r.row.p
+ if q: a.close()
+ **slot
+""", [("E130", 10, 3)]
+    yield "pointer_through_pointer", owner + """struct Wrap: row *Row
+f(q bool) uint:
+ a=Owner{1}; row=Row{a.view()}; r=Wrap{&row}
+ p=r.row.p
+ if q: a.close()
+ *p
+""", [("E130", 10, 3)]
 
     # A literal checks its operands after they have all been evaluated.
     for shape, declarations, operand, init in (

@@ -1,64 +1,71 @@
 /// Backward liveness for named slots at Safety CFG block exits.
-import ast.*; import tys.*; import scfg_ir.*; import scfg_alias; import std/vec
+import ast.*;import tys.*;import scfg_ir.*;import scfg_alias;import std/vec
 
 pkg struct Live:
  width uint
  outgoing,borrowed Vec<uint>
 
-Live.close() uses alloc { outgoing.close(); borrowed.close() }
+Live.close() uses alloc {outgoing.close();borrowed.close()}
 
-_mark(row *Vec<uint>, offset, width, key uint):
+_mark(row *Vec<uint>,offset,width,key uint):
  if key_root_kind(key)!=SC_ROOT_LOCAL: return
  id=key & 0x00ffffff
  if (id>>6)<width: row[offset+(id>>6)]|=1<<(id&63)
 
-_transfer(sm *Sema, cfg const *Scfg, op ScfgOp, before,defs *Vec<uint>, off,width uint):
- if op.dst<cfg.places.len && cfg.places[op.dst].root_kind==SC_ROOT_LOCAL:
+_transfer(sm *Sema,cfg const *Scfg,op ScfgOp,before,defs *Vec<uint>,off,width uint):
+ if op.dst<cfg.places.len&&cfg.places[op.dst].root_kind==SC_ROOT_LOCAL:
   p=cfg.places[op.dst]
-  if op.kind==SC_ASSIGN && op.subkind<=1 && op.src!=NO && p.projection_n==0:
-   j=off+(p.root>>6); mask=1<<(p.root&63); defs[j]|=mask; before[j]&=~mask
+  if op.kind==SC_ASSIGN&&op.subkind<=1&&op.src!=NO&&p.projection_n==0:
+   j=off+(p.root>>6);mask=1<<(p.root&63);defs[j]|=mask;before[j]&=~mask
   else: _mark(before,off,width,root_key(cfg,op.dst))
  _mark(before,off,width,root_key(cfg,op.src))
  if op.place!=op.dst: _mark(before,off,width,root_key(cfg,op.place))
- if (op.kind==SC_CALL || (op.kind==SC_UNINIT && op.subkind==SC_UNINIT_WRITE)) && op.aux<cfg.values.len:
+ if (op.kind==SC_CALL||(op.kind==SC_UNINIT&&op.subkind==SC_UNINIT_WRITE))&&op.aux<cfg.values.len:
   for i..op.target:
    if i>=cfg.values.len-op.aux: break
    _mark(before,off,width,root_key(cfg,cfg.values[op.aux+i]))
  if op.kind==SC_CALL:
   if op.subkind==5: _mark(before,off,width,root_key(cfg,op.aux))
-  if op.origin_expr<sm.ctx.exprs.len && sm.ctx.exprs[op.origin_expr].kind==EK_CALL:
+  if op.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[op.origin_expr].kind==EK_CALL:
    ex=sm.ctx.exprs[op.origin_expr]
    for i..op.target:
     if i>=ex.ival: break
     _mark(before,off,width,scfg_alias.expr_place_key(sm,cfg.fn_id,sm.ctx.cargs[ex.d+i].val))
 
-_borrows_slot(sm *Sema, cfg const *Scfg, op ScfgOp) bool:
- if !(op.kind in SC_BORROW,SC_COPY) || op.place>=cfg.places.len: return false
+_borrows_slot(sm *Sema,cfg const *Scfg,op ScfgOp) bool:
+ if !(op.kind in SC_BORROW,SC_COPY)||op.place>=cfg.places.len: return false
  p=cfg.places[op.place]
  if p.root_kind!=SC_ROOT_LOCAL: return false
  if op.kind==SC_BORROW: return true
- if op.origin_expr>=sm.einfo.len || op.origin_expr>=sm.ctx.exprs.len: return false
- ty=sm.einfo[op.origin_expr].ty
- if ty>=sm.tys.len || sm.tys[ty].kind!=K_PTR: return false
- if op.flags!=0 || p.projection_n!=1 || p.projection_s>=cfg.projections.len || cfg.projections[p.projection_s].kind!=SC_PROJ_FIELD: return true
- // Reading an ordinary field of an inline record copies the pointer value.
- ex=sm.ctx.exprs[op.origin_expr]
- if ex.kind!=EK_FIELD || sm.einfo[op.origin_expr].rk!=RK_FIELD || ex.a>=sm.einfo.len: return true
- base=sm.einfo[ex.a]
- base.rk!=RK_LOCAL || base.ty>=sm.tys.len || sm.tys[base.ty].kind!=K_STRUCT || is_owns_ty(sm,base.ty)
+ eid=op.origin_expr
+ if eid>=sm.einfo.len||eid>=sm.ctx.exprs.len: return false
+ ty=sm.einfo[eid].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return false
+ if op.flags!=0||op.subkind!=0||p.projection_n==0: return true
+ if p.projection_s>=cfg.projections.len||p.projection_n>cfg.projections.len-p.projection_s: return true
+ // Ordinary inline fields copy the pointer value without borrowing its slot.
+ for i..p.projection_n:
+  pr=cfg.projections[p.projection_s+p.projection_n-1-i]
+  if pr.kind!=SC_PROJ_FIELD||pr.origin_expr!=eid: return true
+  ex=sm.ctx.exprs[eid]
+  if ex.kind!=EK_FIELD||sm.einfo[eid].rk!=RK_FIELD||ex.a>=sm.einfo.len||ex.a>=sm.ctx.exprs.len: return true
+  ty=sm.einfo[ex.a].ty
+  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||is_owns_ty(sm,ty): return true
+  eid=ex.a
+ sm.ctx.exprs[eid].kind!=EK_IDENT||sm.einfo[eid].rk!=RK_LOCAL
 
-pkg edges(sm *Sema, cfg const *Scfg, starts,ids,order const *Vec<uint>) Live uses alloc:
- nb=cfg.blocks.len; width=0
+pkg edges(sm *Sema,cfg const *Scfg,starts,ids,order const *Vec<uint>) Live uses alloc:
+ nb=cfg.blocks.len;width=0
  if order.len>=2:
   for p in cfg.places:
-   if p.root_kind==SC_ROOT_LOCAL && (p.root>>6)+1>width: width=(p.root>>6)+1
- if width==0 || width>cfg.ops.len*4/nb: return Live{outgoing=vec.new<uint>() borrowed=vec.new<uint>()}
- use incoming=vec.zeros<uint>(width*nb); use killed=vec.zeros<uint>(width*nb)
- outgoing=vec.zeros<uint>(width*nb); borrowed=vec.zeros<uint>(width)
+   if p.root_kind==SC_ROOT_LOCAL&&(p.root>>6)+1>width: width=(p.root>>6)+1
+ if width==0||width>cfg.ops.len*4/nb: return Live{outgoing=vec.new<uint>() borrowed=vec.new<uint>()}
+ use incoming=vec.zeros<uint>(width*nb);use killed=vec.zeros<uint>(width*nb)
+ outgoing=vec.zeros<uint>(width*nb);borrowed=vec.zeros<uint>(width)
  for b in *order:
-  off=b*width; i=starts[b+1]
+  off=b*width;i=starts[b+1]
   while i>starts[b]:
-   i--; op=cfg.ops[ids[i]]
+   i--;op=cfg.ops[ids[i]]
    if _borrows_slot(sm,cfg,op): _mark(&borrowed,0,width,root_key(cfg,op.place))
    _transfer(sm,cfg,op,&incoming,&killed,off,width)
  changed=true
@@ -68,17 +75,17 @@ pkg edges(sm *Sema, cfg const *Scfg, starts,ids,order const *Vec<uint>) Live use
    end=cfg.blocks[b].terminator_op
    if end>=cfg.ops.len: continue
    op=cfg.ops[end]
-   if op.kind!=SC_EXIT || op.subkind!=SC_BRANCH: continue
+   if op.kind!=SC_EXIT||op.subkind!=SC_BRANCH: continue
    for t in [op.target,op.target2]:
     if t>=nb: continue
     for k..width:
-     i=b*width+k; outgoing[i]|=incoming[t*width+k]; live=outgoing[i]&(~killed[i])
+     i=b*width+k;outgoing[i]|=incoming[t*width+k];live=outgoing[i]&(~killed[i])
      if (live&(~incoming[i]))!=0: changed=true
      incoming[i]|=live
  Live{=width outgoing=outgoing borrowed=borrowed}
 
 // A borrowed slot can be read indirectly through an alias.
 pkg Live.dead(block,key uint) bool:
- if width==0 || key_root_kind(key)!=SC_ROOT_LOCAL: return false
- id=key & 0x00ffffff; i=id>>6
- i<width && ((outgoing[block*width+i]|borrowed[i])&(1<<(id&63)))==0
+ if width==0||key_root_kind(key)!=SC_ROOT_LOCAL: return false
+ id=key & 0x00ffffff;i=id>>6
+ i<width&&((outgoing[block*width+i]|borrowed[i])&(1<<(id&63)))==0
