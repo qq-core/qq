@@ -25,112 +25,120 @@ struct Settings:
  audio Audio
 
 struct Parity:
- total_px, within3_px, exact_px, max_diff, sum_diff uint
+ total_px,within3_px,exact_px,max_diff,sum_diff uint
 
-type DemoErr = no_device | no_queue | shader_err | pipeline_err | alloc_err | bad_size | badpng | crc | deflate | oom | badsize
+type DemoErr=no_device|no_queue|shader_err|pipeline_err|alloc_err|bad_size|badpng|crc|deflate|oom|badsize
 
 default_settings() Settings:
  Settings{volume=0.75 fps=61 gain=0.5 offset=-4 dark_mode=true title="qq-metal" audio=Audio{mute=true channels=2}}
 
-render_dashboard(u *ui.Ui, cfg *Settings, inp ui.Input, fw, fh f32) (f32, f32) uses alloc:
- u.begin_frame(inp, fw, fh)
+render_dashboard(u *ui.Ui,cfg *Settings,inp ui.Input,fw,fh f32) (f32,f32) uses alloc:
+ u.begin_frame(inp,fw,fh)
  u.begin_panel("Settings")
- _ = u.edit<Settings>(cfg)
- u.begin_row(6.0, 0.0)
- _ = u.button("Apply")
- ax, ay, aw, ah = u.last_rect()
- _ = u.button("Reset")
+ _=u.edit<Settings>(cfg)
+ u.begin_row(6.0,0.0)
+ _=u.button("Apply")
+ ax,ay,aw,ah=u.last_rect()
+ _=u.button("Reset")
  u.end_row()
  u.end_panel()
  u.end_frame()
- (ax + aw * 0.5, ay + ah * 0.5)
+ (ax+aw * 0.5,ay+ah * 0.5)
 
-_abs_diff(a, b byte) uint: if a >= b: (a - b) as uint else: (b - a) as uint
+_abs_diff(a,b byte) uint: if a>=b: (a - b) as uint else: (b - a) as uint
 
-compare_rgba(gpu, cpu const []byte) Parity:
- assert(gpu.len == cpu.len && (gpu.len & 3) == 0)
- n_px = gpu.len >> 2
- w3 = 0; ex = 0; mx = 0; sm = 0
+compare_rgba(gpu,cpu const []byte) Parity:
+ assert(gpu.len==cpu.len&&(gpu.len & 3)==0)
+ n_px=gpu.len>>2
+ w3=0;ex=0;mx=0;sm=0
  for p..n_px:
-  o = p * 4
-  d0 = _abs_diff(gpu[o], cpu[o]); d1 = _abs_diff(gpu[o + 1], cpu[o + 1])
-  d2 = _abs_diff(gpu[o + 2], cpu[o + 2]); d3 = _abs_diff(gpu[o + 3], cpu[o + 3])
-  pm = d0; pm max= d1; pm max= d2; pm max= d3
-  if pm == 0: ex++
-  if pm <= 3: w3++
-  mx max= pm
-  sm += d0 + d1 + d2 + d3
+  o=p * 4
+  d0=_abs_diff(gpu[o],cpu[o]);d1=_abs_diff(gpu[o+1],cpu[o+1])
+  d2=_abs_diff(gpu[o+2],cpu[o+2]);d3=_abs_diff(gpu[o+3],cpu[o+3])
+  pm=d0;pm max=d1;pm max=d2;pm max=d3
+  if pm==0: ex++
+  if pm <=3: w3++
+  mx max=pm
+  sm+=d0+d1+d2+d3
  Parity{total_px=n_px within3_px=w3 exact_px=ex max_diff=mx sum_diff=sm}
 
-_bench_gpu(ctx *metal.MetalCtx, dl const *gfx.DrawList, bg word, px []byte) uint!DemoErr uses alloc io:
- for _..3: ctx.render_dl(dl, bg, px)?
- samples uint[15]
- for r..15:
-  t0 = os.now_ns()
-  ctx.render_dl(dl, bg, px)?
-  samples[r] = os.now_ns() - t0
- sort.insertion(samples)
- samples[7]
-
-_bench_cpu(fb *gfx.Framebuffer, dl const *gfx.DrawList, bg word) uint uses io:
- fb.clear(bg); fb.rasterize(dl)
+_bench_cpu(fb *gfx.Framebuffer,dl const *gfx.DrawList,bg word) uint uses io:
+ fb.clear(bg);fb.rasterize(dl)
  samples uint[9]
  for r..9:
-  t0 = os.now_ns()
+  t0=os.now_ns()
   fb.clear(bg)
   fb.rasterize(dl)
-  samples[r] = os.now_ns() - t0
+  samples[r]=os.now_ns() - t0
  sort.insertion(samples)
  samples[4]
 
 _verify_png(fb *gfx.Framebuffer) uint!DemoErr uses alloc:
- w = fb.w; h = fb.h; rgba = fb.as_bytes()
- enc = str.buf_new()
- png.encode_rgba(w, h, rgba, &enc)?
- dec = png.decode(enc[..])?
- assert(dec.w == w && dec.h == h && bytes.eq(dec.as_bytes(), rgba))
+ w=fb.w;h=fb.h;rgba=fb.as_bytes()
+ enc=str.buf_new()
+ png.encode_rgba(w,h,rgba,&enc)?
+ dec=png.decode(enc[..])?
+ assert(dec.w==w&&dec.h==h&&bytes.eq(dec.as_bytes(),rgba))
  enc.len
 
 run_metal_showcase() !DemoErr uses alloc io state:
- assert(gfx.SdfRect.size == 64)
- cfg = default_settings()
- u320 = ui.new(512)
- ax, ay = render_dashboard(&u320, &cfg, ui.input_new(), 320.0, 240.0)
- _, _ = render_dashboard(&u320, &cfg, ui.input_new(mx = ax, my = ay), 320.0, 240.0)
- n_rects = u320.rect_count()
- bg = u320.theme.bg
+ assert(gfx.SdfRect.size==64)
+ cfg=default_settings()
+ u320=ui.new(512)
+ ax,ay=render_dashboard(&u320,&cfg,ui.input_new(),320.0,240.0)
+ _,_=render_dashboard(&u320,&cfg,ui.input_new(mx=ax,my=ay),320.0,240.0)
+ n_rects=u320.rect_count()
+ bg=u320.theme.bg
 
  // 1) Real Apple Silicon Metal GPU render + warm benchmark at 320x240.
- ctx320 = metal.init(320, 240)?
- dev = ctx320.device_name()
+ ctx320=metal.init(320,240)?
+ dev=ctx320.device_name()
  assert(dev.len > 0)
- px320 = gfx.fb_new(ctx320.w, ctx320.h)
- gpu320_ns = _bench_gpu(&ctx320, u320.draw_list(), bg, px320.as_bytes())?
+ px320=gfx.fb_new(ctx320.w,ctx320.h)
+ dl320=u320.draw_list()
+ rgba320=px320.as_bytes()
+ for _..3: ctx320.render_dl(dl320,bg,rgba320)?
+ gpu320_samples uint[15]
+ for r..15:
+  t0=os.now_ns()
+  ctx320.render_dl(dl320,bg,rgba320)?
+  gpu320_samples[r]=os.now_ns() - t0
+ sort.insertion(gpu320_samples)
+ gpu320_ns=gpu320_samples[7]
 
  // 2) CPU Q8 analytical SDF render + pixel-parity comparison at 320x240.
- fb = gfx.fb_new(320, 240)
- cpu320_ns = _bench_cpu(&fb, u320.draw_list(), bg)
- par = compare_rgba(px320.as_bytes(), fb.as_bytes())
- assert(par.within3_px * 100 >= par.total_px * 99)
+ fb=gfx.fb_new(320,240)
+ cpu320_ns=_bench_cpu(&fb,u320.draw_list(),bg)
+ par=compare_rgba(px320.as_bytes(),fb.as_bytes())
+ assert(par.within3_px * 100>=par.total_px * 99)
 
  // 3) Lossless PNG encode + decode round-trip of the GPU-rendered 320x240 frame.
- png_bytes = _verify_png(&px320) !_: 0
+ png_bytes=_verify_png(&px320) !_: 0
  assert(png_bytes > 64)
 
  // 4) Real Apple Silicon Metal GPU render + warm benchmark at 1280x800.
- u1280 = ui.new(512)
- _, _ = render_dashboard(&u1280, &cfg, ui.input_new(), 1280.0, 800.0)
- ctx1280 = metal.init(1280, 800)?
- px1280 = gfx.fb_new(ctx1280.w, ctx1280.h)
- gpu1280_ns = _bench_gpu(&ctx1280, u1280.draw_list(), bg, px1280.as_bytes())?
- assert(px1280.as_bytes()[3] == 255)
+ u1280=ui.new(512)
+ _,_=render_dashboard(&u1280,&cfg,ui.input_new(),1280.0,800.0)
+ ctx1280=metal.init(1280,800)?
+ px1280=gfx.fb_new(ctx1280.w,ctx1280.h)
+ dl1280=u1280.draw_list()
+ rgba1280=px1280.as_bytes()
+ for _..3: ctx1280.render_dl(dl1280,bg,rgba1280)?
+ gpu1280_samples uint[15]
+ for r..15:
+  t0=os.now_ns()
+  ctx1280.render_dl(dl1280,bg,rgba1280)?
+  gpu1280_samples[r]=os.now_ns() - t0
+ sort.insertion(gpu1280_samples)
+ gpu1280_ns=gpu1280_samples[7]
+ assert(px1280.as_bytes()[3]==255)
 
  // Print structured report.
- pct_x100 = (par.within3_px * 10000 + par.total_px / 2) / par.total_px
- exact_x100 = (par.exact_px * 10000 + par.total_px / 2) / par.total_px
- ch_cnt = par.total_px * 4
- mean_x1000 = (par.sum_diff * 1000 + ch_cnt / 2) / ch_cnt
- out = str.buf_with_cap(256)
+ pct_x100=(par.within3_px * 10000+par.total_px/2)/par.total_px
+ exact_x100=(par.exact_px * 10000+par.total_px/2)/par.total_px
+ ch_cnt=par.total_px * 4
+ mean_x1000=(par.sum_diff * 1000+ch_cnt/2)/ch_cnt
+ out=str.buf_with_cap(256)
  out.push(f"METAL_UI_OK gpu=\"{dev}\" rects={n_rects}")
  out.push(f" gpu_320x240_us={gpu320_ns / 1000} gpu_1280x800_us={gpu1280_ns / 1000} cpu_320x240_us={cpu320_ns / 1000}")
  out.push(f" parity_le3={pct_x100 / 100}.{pct_x100 % 100:02}% exact={exact_x100 / 100}.{exact_x100 % 100:02}%")
@@ -139,28 +147,28 @@ run_metal_showcase() !DemoErr uses alloc io state:
  io.println(out)
 
 main() int uses alloc io state:
- run_metal_showcase() !_ { eputs("metal_ui: demo failed"); return 1 }
+ run_metal_showcase() !_ {eputs("metal_ui: demo failed");return 1}
  0
 
 test "metal_ui reflected dashboard png roundtrip and Metal parity when available":
- assert(gfx.SdfRect.size == 64)
- cfg = default_settings()
- u = ui.new(512)
- ax, ay = render_dashboard(&u, &cfg, ui.input_new(), 320.0, 240.0)
- _, _ = render_dashboard(&u, &cfg, ui.input_new(mx = ax, my = ay), 320.0, 240.0)
- assert(u.rect_count() >= 100)
- fb = gfx.fb_new(320, 240)
+ assert(gfx.SdfRect.size==64)
+ cfg=default_settings()
+ u=ui.new(512)
+ ax,ay=render_dashboard(&u,&cfg,ui.input_new(),320.0,240.0)
+ _,_=render_dashboard(&u,&cfg,ui.input_new(mx=ax,my=ay),320.0,240.0)
+ assert(u.rect_count()>=100)
+ fb=gfx.fb_new(320,240)
  fb.clear(u.theme.bg)
  fb.rasterize(u.draw_list())
  if !metal.available():
   assert(_verify_png(&fb)? > 64)
   return
- ctx = metal.init(320, 240)?
- dev = ctx.device_name()
+ ctx=metal.init(320,240)?
+ dev=ctx.device_name()
  assert(dev.len > 0)
- px = gfx.fb_new(ctx.w, ctx.h)
- ctx.render_dl(u.draw_list(), u.theme.bg, px.as_bytes())?
- par = compare_rgba(px.as_bytes(), fb.as_bytes())
- assert(par.within3_px * 100 >= par.total_px * 99 && par.max_diff <= 4)
- png_len = _verify_png(&px) !_: 0
+ px=gfx.fb_new(ctx.w,ctx.h)
+ ctx.render_dl(u.draw_list(),u.theme.bg,px.as_bytes())?
+ par=compare_rgba(px.as_bytes(),fb.as_bytes())
+ assert(par.within3_px * 100>=par.total_px * 99&&par.max_diff <=4)
+ png_len=_verify_png(&px) !_: 0
  assert(png_len > 64)
