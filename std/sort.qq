@@ -49,6 +49,7 @@ is_sorted<T>(s const []T) bool:
    a=s[j-1]; b=s[j]
    if a<b||a==b&&a!=0: continue
    if a>b||sort_core.float_key(a)>sort_core.float_key(b): return false
+ elif T.kind=="str": for i in 1..s.len { if sort_core.cmp_str(s[i-1],s[i])>0: return false }
  else: for i in 1..s.len { if s[i-1]>s[i]: return false }
  true
 
@@ -63,7 +64,13 @@ bsearch<T>(s const []T,key T) ?uint:
   if i<s.len&&sort_core.float_key(s[i])==sort_core.float_key(key): return i
   return none
  lo=0; hi=s.len
- while lo<hi { mid=lo+((hi-lo)>>1); v=s[mid]; if v==key: return mid elif v<key: lo=mid+1 else: hi=mid }
+ while lo<hi:
+  mid=lo+((hi-lo)>>1)
+  if T.kind=="str":
+   c=sort_core.cmp_str(s[mid],key)
+   if c==0: return mid elif c<0: lo=mid+1 else: hi=mid
+  else:
+   v=s[mid]; if v==key: return mid elif v<key: lo=mid+1 else: hi=mid
  none
 /// First index in sorted `s` at or above `key`, or `s.len`. Floats use IEEE 754 total order.
 lower_bound<T>(s const []T,key T) uint:
@@ -74,8 +81,10 @@ lower_bound<T>(s const []T,key T) uint:
  while n>1:
   h=n>>1; mid=lo+h; n-=h
   if T.is_float: lo+=h&(0-(s[mid]<key) as uint)
+  elif T.kind=="str": lo=if sort_core.cmp_str(s[mid],key)<0: mid else: lo
   else: lo=if s[mid]<key: mid else: lo
- lo+((s[lo]<key) as uint)
+ if T.kind=="str": lo+((sort_core.cmp_str(s[lo],key)<0) as uint)
+ else: lo+((s[lo]<key) as uint)
 /// First index in sorted `s` above `key`, or `s.len`. Floats use IEEE 754 total order.
 upper_bound<T>(s const []T,key T) uint:
  n=s.len; if n==0: return 0
@@ -85,8 +94,10 @@ upper_bound<T>(s const []T,key T) uint:
  while n>1:
   h=n>>1; mid=lo+h; n-=h
   if T.is_float: lo+=h&(0-(!(key<s[mid])) as uint)
+  elif T.kind=="str": lo=if sort_core.cmp_str(key,s[mid])<0: lo else: mid
   else: lo=if key<s[mid]: lo else: mid
- lo+((!(key<s[lo])) as uint)
+ if T.kind=="str": lo+((sort_core.cmp_str(key,s[lo])>=0) as uint)
+ else: lo+((!(key<s[lo])) as uint)
 
 _float_bound<T>(s const []T,key T,upper bool) uint:
  k=sort_core.float_key(key); lo=0; hi=s.len
@@ -106,6 +117,8 @@ cmp_str(a,b str) int: sort_core.cmp_str(a,b)
 sort_str(s []str): sort_core.sort_by(s,sort_core.cmp_str)
 
 _cmp_desc(a,b int) int: if a>b: -1 elif a<b: 1 else: 0
+
+enum _SortColor: Red, Green, Blue
 
 test "sort u64 adversarial sizes and patterns":
  arr uint[12] = [42,7,19,0,99,7,3,18,1,55,12,8]
@@ -209,3 +222,23 @@ test "sort i64, sort_by, sort_str, bsearch, lower/upper_bound, and killer inputs
  ss str[72]
  for i..ss.len: ss[i]=order[i*5%order.len]
  sort_str(ss[..]); for i..ss.len: assert(ss[i]==order[i/6])
+
+test "plain enum ordering stays on direct comparisons":
+ colors _SortColor[3]=[_SortColor.Red,_SortColor.Green,_SortColor.Blue]
+ assert(is_sorted(colors[..])&&((bsearch(colors[..],_SortColor.Green)??99)==1))
+ assert(lower_bound(colors[..],_SortColor.Green)==1&&upper_bound(colors[..],_SortColor.Green)==2)
+ colors[0]=_SortColor.Blue; colors[1]=_SortColor.Red; colors[2]=_SortColor.Green
+ insertion(colors[..]); assert(is_sorted(colors[..])&&colors[0]==_SortColor.Red&&colors[2]==_SortColor.Blue)
+
+
+test "string slice sorting and binary searches use byte order":
+ names str[8]=["","a","aa","b","b","z","é","雪"]
+ assert(is_sorted(names[..]))
+ assert(lower_bound(names[..],"b")==3&&upper_bound(names[..],"b")==5)
+ assert((bsearch(names[..],"é") ??99)==6)
+ assert((bsearch(names[..],"missing") ??99)==99)
+ names[3]="aa\0"
+ assert(is_sorted(names[..])&&lower_bound(names[..],"b")==4)
+ scrambled str[5]=["z","b","a","b","aa"]
+ insertion(scrambled[..])
+ assert(is_sorted(scrambled[..])&&lower_bound(scrambled[..],"b")==2&&upper_bound(scrambled[..],"b")==4)

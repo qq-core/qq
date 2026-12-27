@@ -79,10 +79,17 @@ pkg insertion<T>(s []T):
    while j>0&&float_key(s[j-1])>k { s[j]=s[j-1]; j-- }
    s[j]=v
   return
- for i in 1..s.len:
-  v=s[i]; j=i
-  while j>0&&s[j-1]>v { s[j]=s[j-1]; j-- }
-  s[j]=v
+ elif T.kind=="str":
+  for i in 1..s.len:
+   v=s[i]; j=i
+   while j>0&&cmp_str(s[j-1],v)>0 { s[j]=s[j-1]; j-- }
+   s[j]=v
+  return
+ else:
+  for i in 1..s.len:
+   v=s[i]; j=i
+   while j>0&&s[j-1]>v { s[j]=s[j-1]; j-- }
+   s[j]=v
 
 _insertion<T>(s []T,cmp fn(T,T) int,partial bool) bool:
  budget=s.len // Partial insertion needs an ordered first third and permits at most n shifts.
