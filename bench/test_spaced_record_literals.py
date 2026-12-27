@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check record literal spacing and the existing parses of ambiguous braces."""
+"""Check spaced record constructors and statement boundaries."""
 
 import argparse
 import json
@@ -72,53 +72,56 @@ main() uint uses alloc:
 )
 
 CONTROLS = (
-    ("braced_statements", """struct Node: a uint
+    ("braced_statements", """struct Node: a ?uint
 struct Box: a uint
 struct Mark: a uint
-pick(Node Node) Node { return Node { a: 99 } }
-pick_next(Node Node) Node {
+pick(Node Node) ?Node { return Node { none } }
+pick_next(Node Node) ?Node {
  return Node
- { a: 99 }
+ { none }
 }
 continued(Node Node) Node {
  x =
-  Node { a: 63 }
+  Node .{ a: (x.a ?? 0)+49 }
 }
-tail(Box uint) Box { x = Box { a: 29 } }
-update(p *uint, Mark uint) Box uses mem { *p = Mark { a: 36 } }
+tail(Box uint) Box { x = Box .{ a: 29 } }
+update(p *uint, Mark uint) Box uses mem { *p = Mark .{ a: 36 } }
 miss() Node!oops: fail oops
-inline(Node Node) Node { return miss() !oops: Node { a: 99 } }
-keyword(Node Node) Node { return miss() catch oops: Node { a: 99 } }
+inline(Node Node) ?Node { return miss() !oops: Node { none } }
+keyword(Node Node) ?Node { return miss() catch oops: Node { none } }
+field(n ?Node) uint:
+ node = n else return 0
+ node.a ?? 0
 main() uint uses mem:
- if pick(Node{34}).a!=34 || pick_next(Node{35}).a!=35: return 1
- if continued(Node{14}).a!=63 || tail(3).a!=29: return 2
+ if field(pick(Node{34}))!=34 || field(pick_next(Node{35}))!=35: return 1
+ if field(continued(Node{14}))!=63 || tail(3).a!=29: return 2
  saved = 0
  result = update(&saved, 4)
  if saved!=4 || result.a!=36: return 3
- if inline(Node{44}).a!=44 || keyword(Node{45}).a!=45: return 4
+ if field(inline(Node{44}))!=44 || field(keyword(Node{45}))!=45: return 4
  0
 """, 0),
     ("optional_separators", """struct Node: a uint
 struct Pair: l, r Node
 consume(amount uint, n Node) uint: amount+n.a
 call_fn(read Fn() uint, n Node) uint: read()+n.a
-rest(Value Node) (uint,Node,Node): (1, Value { a: 43 })
+rest(Value Node) (uint,Node,Node): (1, Value .{ a: 43 })
 miss() uint!oops: fail oops
 main() uint:
  Amount = 12
  Flag = true
- if consume(Amount { a: 13 })!=25: return 1
- if consume(if Flag: Amount else: Amount { a: 41 })!=53: return 2
- if call_fn(||: Amount { a: 42 })!=54: return 3
+ if consume(Amount .{ a: 13 })!=25: return 1
+ if consume(if Flag: Amount else: Amount .{ a: 41 })!=53: return 2
+ if call_fn(||: Amount .{ a: 42 })!=54: return 3
  Value = Node{12}
- items Node[2] = [Value { a: 18 }]
+ items Node[2] = [Value .{ a: 18 }]
  if items[0].a!=12 || items[1].a!=18: return 4
- p = Pair{Value { a: 19 }}
+ p = Pair{Value .{ a: 19 }}
  if p.l.a!=12 || p.r.a!=19: return 5
  one, l, r = rest(Node{7})
  if one!=1 || l.a!=7 || r.a!=43: return 6
- if consume(miss() !oops: Amount { a: 49 })!=61: return 7
- if consume(miss() catch oops: Amount { a: 50 })!=62: return 8
+ if consume(miss() !oops: Amount .{ a: 49 })!=61: return 7
+ if consume(miss() catch oops: Amount .{ a: 50 })!=62: return 8
  0
 """, 0),
     ("headers", """enum Mode: on, off

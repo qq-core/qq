@@ -43,7 +43,7 @@ KEEP_COLON = (
 
 GOOD = FALLIBLE + """struct Pair: x,y uint
 struct One: a uint
-Wrap.single() uint: {(0)}
+Wrap.single() uint: .{(0)}
 struct Wrap<uint>: item uint
 wrap(w Wrap<One>) One: w.single()
 member(x uint) bool { return x in 1,2 }
