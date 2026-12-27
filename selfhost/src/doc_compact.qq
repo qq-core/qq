@@ -202,6 +202,17 @@ _names(ctx const *Ctx,entries const []doc_exports.Entry,shown *Vec<bool>,budget 
   body.push_byte('\n')
  omitted
 
+_lookup_footer(body *Buf,module,selector str,is_std bool) uses alloc:
+ if is_std:
+  body.push("qq doc ")
+  body.push(module)
+  body.push_byte('.')
+  body.push(selector)
+  body.push(" or ")
+ body.push("qq doc --compact --all ")
+ body.push(module)
+ body.push_byte('\n')
+
 pkg card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
  m=sm.ctx.mods[mi]
  if out.len>0: out.push_byte('\n')
@@ -215,9 +226,8 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
  fits,abbreviated=_signatures(sm,entries[..],show_all,&body)
  if fits:
   if abbreviated:
-   body.push("Full type declarations via qq doc --compact --all ")
-   body.push(if m.is_std: out.as_str()[label..label_end] else: "<file>")
-   body.push_byte('\n')
+   body.push("Full type declarations via ")
+   _lookup_footer(&body,if m.is_std: out.as_str()[label..label_end] else: "<file>","<type>",m.is_std)
   out.push(body.as_str())
   return
  body.clear()
@@ -230,13 +240,7 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
  if omitted>0:
   body.push_byte('+');body.push_u64(omitted);body.push(" more. ")
  elif !m.is_std: body.push(if preview>0: "All signatures via " else: "Signatures via ")
- if m.is_std:
-  body.push("qq doc ")
-  body.push(module)
-  body.push(".<symbol> or ")
- body.push("qq doc --compact --all ")
- body.push(module)
- body.push_byte('\n')
+ _lookup_footer(&body,module,"<symbol>",m.is_std)
  out.push(body.as_str())
 
 option(st,n uint) ?uint uses io:

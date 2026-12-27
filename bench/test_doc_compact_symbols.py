@@ -157,14 +157,20 @@ struct Slot<T>: value T
     # The oversized type must leave the callable signature visible.
     (local / "wide_iface.qq").write_text(signature + "\ncount(s str) uint: s.len\n", encoding="utf-8")
     limited = run(compiler, local, "doc", "--compact", "std/wide_iface")
-    assert limited.returncode == 0 and not limited.stderr, limited
-    assert limited.stdout == (
+    expected = (
         "std/wide_iface\n  iface Wide\n  count(s str) uint\n"
-        "Full type declarations via qq doc --compact --all std/wide_iface\n"
-    ), limited
+        "Full type declarations via qq doc std/wide_iface.<type> or qq doc --compact --all std/wide_iface\n"
+    )
+    if (limited.returncode, limited.stderr, limited.stdout) != (0, "", expected):
+        raise AssertionError(limited)
+    lookup = limited.stdout.splitlines()[-1].partition(" or ")[0].split()[-1].replace("<type>", "Wide")
+    exact = run(compiler, local, "doc", lookup)
+    if exact.returncode or exact.stderr or exact.stdout.splitlines()[:1] != [f"Signature: {signature}"]:
+        raise AssertionError(exact)
     whole = run(compiler, local, "doc", "--compact", "--all", "std/wide_iface")
-    assert whole.returncode == 0 and not whole.stderr, whole
-    assert whole.stdout == f"std/wide_iface\n  {signature}\n  count(s str) uint\n", whole
+    expected = f"std/wide_iface\n  {signature}\n  count(s str) uint\n"
+    if (whole.returncode, whole.stderr, whole.stdout) != (0, "", expected):
+        raise AssertionError(whole)
 
 
 if __name__ == '__main__':
