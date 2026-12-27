@@ -3,6 +3,7 @@ import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_s
 import scfg_alias.*; import scfg_split.*; import scfg_storage.*; import scfg_ops.*
 import scfg_assign; import std/vec; import scfg_capture; import scfg_reach
 import scfg_ptr_index; import scfg_ptr_index.*
+import scfg_optional_address
 
 _is_slice_or_str_expr(sm *Sema, eid uint) bool:
  eid!=NO && eid<sm.einfo.len && sm.einfo[eid].ty!=NO && sm.einfo[eid].ty<sm.tys.len && (sm.tys[sm.einfo[eid].ty].kind in K_STR,K_BYTES,K_SLICE)
@@ -158,6 +159,7 @@ pkg transfer_borrow(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum
  ptr_proj=false
  if has_ex && sm.ctx.exprs[op.origin_expr].kind==EK_ADDROF:
   ae0=sm.ctx.exprs[op.origin_expr].a
+  if emit&&st.trust_depth==0: scfg_optional_address.check(sm,cfg,st,op,ae0,out)
   if ae0<sm.ctx.exprs.len:
    if sm.ctx.exprs[ae0].kind==EK_FIELD: ptr_proj=_pointer_field(sm, ae0)
    elif sm.ctx.exprs[ae0].kind==EK_IDENT && ae0<sm.einfo.len && sm.einfo[ae0].rk==RK_WITH_FIELD: ptr_proj=true

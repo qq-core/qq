@@ -86,6 +86,8 @@ struct Scfg:
  stmt_seen Vec<byte>
  failed bool
 
+SC_DIAG_TEMP_OWNER_ADDRESS=61
+
 /// Use numeric kinds so diagnostics carry only locations and value data.
 SC_DIAG_CLOSED=1; SC_DIAG_MOVED=2; SC_DIAG_VIEW_CLOSED=3; SC_DIAG_VIEW_MOVED=4
 SC_DIAG_VIEW_MUT=5; SC_DIAG_SELF_BORROW=6; SC_DIAG_SELF_ALIAS=7

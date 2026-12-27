@@ -14,6 +14,7 @@ diag_code(kind byte) str:
   SC_DIAG_CLEANUP_MUT,SC_DIAG_VIEW_CLOSED,SC_DIAG_VIEW_MOVED,SC_DIAG_VIEW_MUT,SC_DIAG_SELF_BORROW,SC_DIAG_SELF_ALIAS: "E130"
   SC_DIAG_ALIAS_MUT,SC_DIAG_RESERVED_CALL: "E132"
   SC_DIAG_NON_SEND,SC_DIAG_CELL_VIEW: "E134"
+  SC_DIAG_TEMP_OWNER_ADDRESS: "E123"
   _: "E122"
 diag_msg(kind byte) str:
  match kind:
@@ -55,6 +56,7 @@ diag_msg(kind byte) str:
   SC_DIAG_CONST_PAYLOAD: "cannot move or mutate a borrowed owning payload"
   SC_DIAG_ENUM_PAYLOAD: "cannot move or mutate an owning payload through an enum pointer"
   SC_DIAG_TEMP_RECEIVER: "bind the temporary receiver before calling a mutating method"
+  SC_DIAG_TEMP_OWNER_ADDRESS: "cannot take address of a temporary owner (bind it first)"
   _: "safety CFG violation"
 SC_DEP_TABLE=4; SC_DEP_EMBEDDED_TABLE=5; SC_FLAG_CARRIED=8
 

@@ -42,3 +42,5 @@ pub(super) fn emit_view_read(cfg: &Scfg, st: &State, key: u64, loan: Dep, mut d:
             && key == place_key(cfg, read.src) && read.span == d.primary && !failed_guard(cfg, earlier, key, &d, out));
     emit_grouped(out, d, exact);
 }
+
+pub(super) fn emit_exact(out: &mut Vec<Diag>, d: Diag) { emit_grouped(out, d, true); }

@@ -1,0 +1,35 @@
+/// Check the address of a value created by an owning optional conversion.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_state.*
+import scfg_sum_util.*
+import scfg_alias
+import std/vec
+
+_owning_conversion(sm *Sema,id uint) bool:
+ while id<sm.ctx.exprs.len&&id<sm.einfo.len:
+  ex=sm.ctx.exprs[id]
+  if ex.kind==EK_TRY {id=ex.a;continue}
+  if ex.kind!=EK_CAST||ex.b>=sm.einfo.len: return false
+  source=sm.einfo[ex.b].ty;target=sm.einfo[id].ty
+  if source>=sm.tys.len||target>=sm.tys.len: return false
+  if target==source {id=ex.b;continue}
+  while sm.is_opt(target):
+   target=sm.unwrap_opt(target)
+   if target==source: return is_owns_ty(sm,source)
+  return false
+ false
+
+// A direct explicit close consumes this address immediately in the same block.
+_directly_closed(sm *Sema,cfg const *Scfg,at uint,borrow ScfgOp) bool:
+ if at>=cfg.ops.len: return false
+ close=cfg.ops[at]
+ if close.kind!=SC_CLOSE||close.block!=borrow.block||close.origin_expr>=sm.ctx.exprs.len: return false
+ call=sm.ctx.exprs[close.origin_expr]
+ call.kind==EK_CALL&&call.ival==1&&sm.ctx.cargs[call.d].val==borrow.origin_expr
+
+pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,inner uint,out *Vec<ScfgDiag>) uses alloc:
+ if _owning_conversion(sm,inner)&&!_directly_closed(sm,cfg,st.current_op,op):
+  scfg_alias.emit_diag(out,SC_DIAG_TEMP_OWNER_ADDRESS,cfg.fn_id,place_key(cfg,op.place),op.span,
+   ScfgSpan{},ScfgSpan{},true)

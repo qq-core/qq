@@ -1533,6 +1533,21 @@ scalar_addr() uses state:
  _=p
 """, selfhost_strict=True),
 
+    Case("named_optional_owning_address_allowed", "temporal", "check", "pass", """struct Item: n uint
+Item.close(): n=0
+observe(p *?Item): _=p
+named():
+ slot ?Item = Item{3}
+ observe(&slot)
+direct_close():
+ item=Item{3}
+ drop_val(&(item as ?Item))
+trusted():
+ item=Item{3}
+ trust:
+  _=&(item as ?Item)
+""", selfhost_strict=True),
+
     Case("tuple_swap_invalidates_field_borrow_e130", "temporal", "check", "err:E130", """import std/str
 struct PairBuf:
  a str.Buf

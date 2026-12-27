@@ -18,7 +18,7 @@ fn with_field_address_tracks_the_pointer_target_field() {
     let _ = add_dep(&mut st, Dep { place: place_key(&cfg, pointer), target, kind: 2, address: true, ..Dep::default() });
     let mut operation = op(SC_BORROW).data(result, pointer, projected).flag(true);
     operation.origin_expr = addr.0;
-    borrow(&c, &cfg, &mut st, &Summary::default(), operation, false, &mut vec![]);
+    borrow(&c, &cfg, &mut st, &Summary::default(), &Facts::new(&c), operation, false, &mut vec![]);
     assert!(st.deps.iter().any(|d| d.place == place_key(&cfg, result) && d.target == compose_field(target, 1)));
 }
 
@@ -37,7 +37,7 @@ fn reborrowed_temporary_keeps_its_arena_backing() {
     let read = ScfgSpan { line: 9, ..ScfgSpan::default() };
     let mut st = State::default();
     let _ = add_dep(&mut st, Dep { place: source_key, target: arena_key, origin, kind: 3, ..Dep::default() });
-    borrow(&c, &cfg, &mut st, &Summary::default(),
+    borrow(&c, &cfg, &mut st, &Summary::default(), &Facts::new(&c),
         op(SC_BORROW).data(result, source, source), false, &mut vec![]);
     assert!(st.deps.iter().any(|d| d.place == result_key && d.target == arena_key && d.origin == origin && d.kind == 3));
     st.inval(arena_key, invalidation, true);

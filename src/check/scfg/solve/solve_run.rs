@@ -405,6 +405,7 @@ pub(crate) fn diag_code(kind: u8) -> &'static str {
         | DIAG_ERASED_CLEANUP => "E122",
         DIAG_ALIAS_MUT | DIAG_RESERVED_CALL => "E132",
         DIAG_NON_SEND | DIAG_CELL_VIEW => "E134",
+        projection::address::DIAG_TEMP_OWNER_ADDRESS => "E123",
         _ => "E122",
     }
 }
@@ -457,6 +458,7 @@ pub(crate) fn diag_msg(kind: u8) -> &'static str {
         DIAG_CONST_PAYLOAD => "cannot move or mutate a borrowed owning payload",
         DIAG_ENUM_PAYLOAD => "cannot move or mutate an owning payload through an enum pointer",
         DIAG_TEMP_RECEIVER => "bind the temporary receiver before calling a mutating method",
+        projection::address::DIAG_TEMP_OWNER_ADDRESS => "cannot take address of a temporary owner (bind it first)",
         DIAG_RESERVED_CALL => "cannot move a value while its address is needed for a closure call",
         DIAG_ALIAS_MUT => "cannot borrow value as mutable while also borrowed in the same call",
         _ => "safety CFG violation",

@@ -438,7 +438,7 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
                 }
             }
         }
-        SC_BORROW => projection::borrow(c, cfg, st, sum, op, emit_it, out),
+        SC_BORROW => projection::borrow(c, cfg, st, sum, facts, op, emit_it, out),
         SC_SWAP => {
             check_read(cfg, st, op.src, op.span, emit_it, out);
             check_read(cfg, st, op.place, op.span, emit_it, out);

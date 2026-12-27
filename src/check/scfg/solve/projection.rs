@@ -172,9 +172,15 @@ pub(super) fn copy_elements(st: &mut State, dst: u64, src: u64, through_slice: b
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn borrow(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
+pub(super) fn borrow(
+    c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, facts: &Facts,
+    op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>,
+) {
     check_read(cfg, st, op.place, op.span, emit_it, out);
     let expression = c.program.arena.exprs.get(op.origin_expr as usize).map(|(expr, _)| expr);
+    if emit_it && st.trust == 0 && let Some(Expr::AddrOf(inner)) = expression {
+        address::check(c, cfg, st, facts, op, *inner, out);
+    }
     if emit_it && st.trust == 0 && let Some(Expr::Slice { base, start, end }) = expression
         && start.iter().chain(end).any(|idx| alias::index_alias(c, cfg, st, sum, op.place, *base, *idx)) {
         emit(out, diag(DIAG_ALIAS_MUT, cfg, place_key(cfg, op.place), op.span, op.span, op.span));
@@ -358,6 +364,8 @@ pub(super) fn drop_value(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary,
         st.end_lifetime(k, op.span);
     }
 }
+
+pub(super) mod address;
 
 #[cfg(test)]
 mod tests;
