@@ -90,6 +90,14 @@ def stage_result_file(dir_fd, name, data):
 
 
 def publish_result_files(dir_fd, files):
+    for name, _ in files:
+        try:
+            existing = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(existing.st_mode):
+            raise ValueError(f"result path is not a regular file: {name}")
+
     staged = []
     backups = {}
     published = []

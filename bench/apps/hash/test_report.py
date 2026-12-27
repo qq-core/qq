@@ -242,6 +242,27 @@ class ReportTest(unittest.TestCase):
                               capture_output=True, text=True, timeout=2)
         self.assertEqual(done.returncode, 0, done.stderr)
 
+    def test_write_rejects_directories_named_as_result_or_receipt(self):
+        report = dict(variant="small", workers=1, samples=[])
+        names = (self.result.name, self.receipt.name)
+        for name, other_name in (names, names[::-1]):
+            with self.subTest(name=name), tempfile.TemporaryDirectory(dir=self.args.work) as tmp:
+                work = Path(tmp)
+                directory = work / "results"
+                blocked = directory / name
+                blocked.mkdir(parents=True)
+                marker = blocked / "keep"
+                marker.write_bytes(b"directory contents")
+                other = directory / other_name
+                other.write_bytes(b"previous file")
+                with self.assertRaisesRegex(ValueError, "result path is not a regular file") as error:
+                    run.hash_report.write_report(work, report)
+                self.assertIn(name, str(error.exception))
+                self.assertEqual(marker.read_bytes(), b"directory contents")
+                self.assertEqual(list(blocked.iterdir()), [marker])
+                self.assertEqual(other.read_bytes(), b"previous file")
+                self.assertCountEqual(directory.iterdir(), [blocked, other])
+
     def test_report_rejects_fixture_mode_and_mtime_changes(self):
         run.measure(self.args)
         original_mode = self.entry.stat().st_mode & 0o777
