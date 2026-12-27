@@ -35,19 +35,40 @@ Field.tag<T>() T!missing|badtype:
 /// Unknown keys are skipped. The whole object must be valid, even after all requested keys have been found.
 /// Pass `unique=true` to reject repeated requested keys with `badtype`, for instance when dispatching events by tag.
 read<T>(src str,unique bool=false) T!badjson|badtype:
+ _read<T,bool>(src,unique,false)?
+
+/// Reads one decoded JSON key per field in declaration order. Keys may be empty or contain punctuation.
+/// For `struct Event: kind,id Field`, use `read_as<Event>(src,["type","user-id"])`.
+/// A wrong key count or duplicate mapping fails with `badtype`. Input duplicates follow the same rule as `read`.
+read_as<T>(src str,keys const []str,unique bool=false) T!badjson|badtype:
+ if keys.len!=T.field_count: fail badtype
+ for i,name in keys:
+  for j..i:
+   if keys[j]==name: fail badtype
+ _read<T,const []str>(src,unique,keys)?
+
+_read<T,K>(src str,unique bool,keys K) T!badjson|badtype:
  if T.kind!="struct"||T.has_close: comptime_error("json_view.read requires a struct of json_view.Field members")
  out T
  it=json.obj_iter(src)
  while it.next() as pair:
   key=pair.0
   first=if key.len>0: key[0] else: 0
-  for f in T.fields:
+  for i,f in T.fields:
    if f.type.type_id!=Field.type_id: comptime_error("each json_view.read member must be a json_view.Field")
-   // Only a longer spelling with the same first byte or a leading escape can match an identifier.
-   if key==f.name||key.len>f.name.len&&(first=='\\'||first==f.name[0])&&json.key_eq(key,f.name):
+   // A wire name can contain literal backslashes. Compare decoded keys even when the raw bytes are equal.
+   found=(if K.kind=="slice": _matches(key,keys[i],first)
+    else: key==f.name||key.len>f.name.len&&(first=='\\'||first==f.name[0])&&json.key_eq(key,f.name))
+   if found:
     slot=f.ptr(&out)
     if slot._raw.len==0: slot._raw=pair.1
     elif unique: fail badtype
     break
  if !it.ok(): fail badjson
  out
+
+// JSON escaping can only increase byte length. A leading escape may encode any first byte.
+_matches(key,name str,first byte) bool:
+ if name.len==0: return key.len==0
+ if key.len<name.len||first!='\\'&&first!=name[0]: return false
+ json.key_eq(key,name)

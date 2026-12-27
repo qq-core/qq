@@ -21,12 +21,14 @@ EXPECTED = Counter({
     (SOURCES[0], "null, empty strings, zero and missing keys stay distinct"): 1,
     (SOURCES[0], "unique checks projected keys after unescaping and skips unrelated duplicates"): 1,
     (SOURCES[0], "borrowed values survive a helper call and count the outer object towards the depth limit"): 1,
+    (SOURCES[0], "wire names distinguish a decoded key from a literal escape and allow empty keys"): 1,
+    (SOURCES[0], "wire name count and uniqueness are checked even on an empty object"): 1,
     (SOURCES[1], "PATCH keeps omissions, clears nulls and replaces optional owners only on success"): 1,
     (SOURCES[1], "optional and required nullable fields distinguish absence and bad values"): 1,
     (SOURCES[1], "a discriminator selects one payload type even when the payload comes first"): 1,
 })
 
-PROGRAM = r"""import std/json_view: Field,read,required,optional,raw
+PROGRAM = r"""import std/json_view: Field,read,read_as,required,optional,raw
 import std/str
 extern mark(phase uint) uses mem
 
@@ -35,6 +37,8 @@ struct Record: op,t,d,s Field
 
 probe(doc str) uint! uses panic mem:
  r=read<Record>(doc,unique=true)?
+ mapped=read_as<Record>(doc,["op","t","d","s"],unique=true)?
+ assert(required(mapped.d)?.ptr==required(r.d)?.ptr)
  assert(r.t.tag<Kind>()?==Kind.ready)
  assert(r.s.is_null()&&optional(r.s)==none&&(raw(r.s)??"")=="null")
  data=required(r.d)?
@@ -99,7 +103,7 @@ def allocations(compiler: Path, path: Path) -> None:
     result.check_returncode()
     if result.stdout != "observed\n":
         raise ValueError(f"{compiler.name} did not finish the allocation probe")
-    print(f"PASS {compiler.name} C11 borrowed payload and zero allocator calls in 10000 projections")
+    print(f"PASS {compiler.name} C11 borrowed payload and zero allocator calls in 10000 pairs of projections")
 
 
 def main() -> None:

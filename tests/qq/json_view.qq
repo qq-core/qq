@@ -1,6 +1,6 @@
 import std/json
 import std/str
-import std/json_view: Field,read,raw,required,optional
+import std/json_view: Field,read,read_as,raw,required,optional
 
 struct Event: op,t,s,d Field
 
@@ -57,3 +57,26 @@ test "borrowed values survive a helper call and count the outer object towards t
    deep=false
    _=_payload(doc.as_str()) !badjson {deep=true} !_ {assert(false)}
    assert(deep)
+
+struct Interaction: kind,user,empty,literal Field
+
+_wire_payload(src str) str!:
+ e=read_as<Interaction>(src,["type","user-id","","\\u0061"],unique=true)?
+ required(e.user)?
+
+test "wire names distinguish a decoded key from a literal escape and allow empty keys":
+ doc="{\"\\u0061\":1,\"type\":null,\"\":0,\"\\\\u0061\":2,\"t\\u0079pe\":3}"
+ e=read_as<Interaction>(doc,["type","user-id","","\\u0061"])?
+ assert(e.kind.is_null()&&raw(e.user)==none&&required(e.empty)?=="0"&&required(e.literal)?=="2")
+ assert(_wire_payload("{\"user\\u002did\":[1, 2]}")?=="[1, 2]")
+ failed=0
+ _=_wire_payload(doc) !badtype {failed++} !_ {assert(false)}
+ _=_wire_payload("{\"user-id\":1}[]") !badjson {failed++} !_ {assert(false)}
+ assert(failed==2)
+
+test "wire name count and uniqueness are checked even on an empty object":
+ failed=0
+ _=read_as<Interaction>("{}",["a","b","c"]) !badtype {failed++} !_ {assert(false)}
+ _=read_as<Interaction>("{}",["a","b","c","d","e"]) !badtype {failed++} !_ {assert(false)}
+ _=read_as<Interaction>("{}",["a","","b",""]) !badtype {failed++} !_ {assert(false)}
+ assert(failed==3)
