@@ -351,4 +351,24 @@ size(s str) uint uses alloc:
   }
   const wildcard = read('import std/str.*\nget(s str) uint uses alloc:\n use b=buf_from(s)\n b.len\n', style)
   assert.ok(!wildcard.paused && !wildcard.mixed, wildcard.text)
+
+  if (style !== 3) {
+    const source = `// Return after registering a callback 🪴
+probe() uint uses io:
+ defer print_u(4)
+ use values=[7,8]
+ return values[0]
+`
+    for (const eol of ['\n', '\r\n']) {
+      const input = source.replaceAll('\n', eol)
+      const { sites, ...view } = read(input, style)
+      assert.ok(!view.paused && !view.mixed, view.text)
+      assert.deepEqual(preview(input, style), view)
+      assert.match(view.text, style === 1 ? /^ +values = \[7, 8\]$/m : /^ +const values = \[7, 8\]$/m)
+      const start = input.indexOf('values=')
+      const hits = sites.filter(site => site.start === start)
+      assert.equal(hits.length, 1, view.text)
+      assert.equal(view.lines[view.text.slice(0, hits[0].at).split('\n').length - 1], input.slice(0, start).split('\n').length)
+    }
+  }
 }

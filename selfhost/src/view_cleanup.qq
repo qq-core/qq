@@ -147,6 +147,10 @@ _plain(use v *View,id uint) bool:
   e=exprs[id]
   if e.kind==EK_STR: return true
   if _scalar_expression(tree,e): return !length
+  if e.kind==EK_ARRAY&&lang!=GO&&!length&&e.b>0:
+   // An owning element would need its own cleanup.
+   for i..e.b: if !_scalar_expression(tree,exprs[ids[e.a+i]]): return false
+   return true
   if e.kind==EK_FIELD&&e.s=="len"&&!length {length=true;id=e.a;continue}
   if e.kind==EK_CAST: return _plain_type(v,e.a,length)
   if e.kind!=EK_IDENT: return false
