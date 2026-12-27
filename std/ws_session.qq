@@ -1,0 +1,225 @@
+/// Incremental RFC 6455 sessions after the HTTP upgrade. Feed wire bytes and drain pending output.
+import std/bytes
+import std/rand
+import std/str
+import std/ws
+import std/ws: WsErr
+
+type SessionErr=WsErr|closed|wouldblock|rand
+const _CHUNK=16_384
+
+/// One complete message or control frame. The payload belongs to the event.
+struct Event: opcode byte,payload str.Buf
+
+Event.close() uses alloc: payload.close()
+Event.close_code() ?half:
+ if opcode!=ws.OP_CLOSE||payload.len<2: return none
+ bytes.read_u16_be(payload[..],0) as half
+
+/// Holds one incoming message, one outgoing message and bounded control replies.
+struct Session:
+ _role byte
+ _prefix byte[14]
+ _used,_offset,_size uint
+ _parts ws.Reassembler
+ _body,_out,_reply str.Buf
+ _stride,_start,_written,_replied,_pong_at uint
+ _data_turn,_sent_close,_got_close,_failed bool
+
+/// Set the local role and the maximum message size in bytes. Control frames have their own 125-byte limit.
+session(role byte,max_len uint=16_777_216) Session!badmask|toolarge:
+ role==ws.ROLE_CLIENT||role==ws.ROLE_SERVER else badmask
+ max_len<=0x7fff_ffff else toolarge
+ Session{_role=role _parts=ws.reassembler(max_len)}
+
+/// Release storage. Use start_close to begin an orderly close on the wire.
+Session.close() uses alloc:
+ _parts.close();_body.close();_out.close();_reply.close()
+ _failed=true;_used=0;_offset=0;_data_turn=false
+ _start=0;_written=0;_replied=0;_pong_at=0
+
+/// Keep reading during short writes so two peers can drain each other's send buffers.
+Session.wants_read() bool: _role!=ws.ROLE_ANY&&!_failed&&!_got_close
+pkg Session.has_rejection() bool: _failed&&_sent_close&&pending().len>0
+Session.closing() bool: _sent_close||!wants_read()
+Session.finished() bool: _sent_close&&_got_close&&_out.len==0&&_reply.len==0&&!_failed
+
+// Once a frame has started, finish it before inserting a pong or a close.
+Session._end() uint: if _out.len-_start<_stride: _out.len else: _start+_stride
+Session._reply_first() bool: _reply.len>0&&_written==0&&!_data_turn
+Session._reply_end() uint: if _pong_at!=0: _pong_at else: _reply.len
+
+/// Borrow the next wire prefix until the next change to the session. Empty means nothing is queued.
+Session.pending() str:
+ if _reply_first(): return _reply.as_str()[_replied.._reply_end()]
+ _out.as_str()[_start+_written.._end()]
+
+/// Acknowledge only bytes actually written. A short write preserves the rest of the frame.
+Session.advance(n uint)!badlen:
+ n<=pending().len else badlen
+ if _reply_first():
+  _replied+=n
+  if _replied==_reply_end():
+   // A stream of pings must still leave a turn for each queued fragment.
+   _reply.drain_prefix(_replied)
+   _replied=0;_pong_at=0;_data_turn=_out.len!=0
+  return
+ _written+=n
+ end=_end()
+ if _start+_written==end:
+  _start=end;_written=0;_data_turn=false
+  if _start==_out.len {_start=0;_out.clear()}
+
+Session._drop_unsent():
+ _data_turn=false
+ if _written==0 {_out.clear();_start=0}
+ else: _out.truncate(_end())
+
+Session._mask() byte[4]!rand uses io:
+ key byte[4]
+ if _role==ws.ROLE_CLIENT: rand.fill_random(key[..])?
+ key
+
+Session._available()!closed|wouldblock:
+ !closing() else closed
+ _out.len==0 else wouldblock
+
+Session._message(n uint)!closed|wouldblock|toolarge:
+ _available()?
+ n<=_parts.max_len else toolarge
+
+Session._encode(op byte,data const []byte)!rand uses alloc io:
+ // A fragment needs at most four header bytes and a four-byte masking key.
+ if data.len>_CHUNK: _out.reserve(data.len+8*((data.len-1)/_CHUNK+1))
+ pos=0
+ while true:
+  last=data.len-pos<=_CHUNK
+  end=if last: data.len else: pos+_CHUNK
+  key=_mask() !rand {_out.clear();fail rand}
+  ws.encode_frame(last,op,data[pos..end],_role==ws.ROLE_CLIENT,key,&_out)
+  if pos==0: _stride=_out.len
+  if last: break
+  pos=end;op=ws.OP_CONT
+
+/// Queue one message. Each fragment carries at most 16 KiB and clients mask each frame separately.
+Session.send_text(text str)!closed|wouldblock|toolarge|badtext|rand uses alloc io:
+ // encode_frame validates a single text frame. Check across fragment boundaries here.
+ _message(text.len)?
+ if text.len>_CHUNK: str.is_utf8(text) else badtext
+ _encode(ws.OP_TEXT,text)?
+ _out.len!=0 else badtext
+Session.send_binary(data const []byte)!closed|wouldblock|toolarge|rand uses alloc io:
+ _message(data.len)?
+ _encode(ws.OP_BIN,data)?
+
+Session.ping(data const []byte)!closed|wouldblock|badctrl|rand uses alloc io:
+ _available()?
+ data.len<=125 else badctrl
+ key=_mask()?
+ ws.encode_frame(true,ws.OP_PING,data,_role==ws.ROLE_CLIENT,key,&_out)
+ _stride=_out.len
+
+/// Stop new messages, queue a close and keep reading until the peer responds.
+Session.start_close(code half=1000,reason str="")!closed|wouldblock|badctrl|rand uses alloc io:
+ _available()?
+ reason.len<=123 else badctrl
+ key=_mask()?
+ ws.build_close(code,reason,_role==ws.ROLE_CLIENT,key,&_out)
+ _out.len!=0 else badctrl
+ _stride=_out.len;_sent_close=true
+
+// RFC 6455 §5.5.2 allows the latest ping to replace an unsent pong.
+// A close also cancels unsent pongs. Finish any frame already on the wire.
+Session._keep_started_pong():
+ if _replied<=_pong_at: _reply.truncate(_pong_at)
+ _reply.drain_prefix(_replied)
+ _replied=0;_pong_at=_reply.len
+
+Session._answer(op byte,data const []byte)!rand uses alloc io:
+ key=_mask()?
+ ws.encode_frame(true,op,data,_role==ws.ROLE_CLIENT,key,&_reply)
+
+Session._reject(code half) uses alloc io:
+ _failed=true
+ _keep_started_pong()
+ if _sent_close: return
+ _drop_unsent()
+ key=_mask() !rand: return
+ ws.build_close(code,"",_role==ws.ROLE_CLIENT,key,&_reply)
+ _sent_close=true
+
+// A complete header is at most 14 bytes. Check the aggregate limit before buffering a body.
+Session._begin(data const []byte)!WsErr:
+ cap=if _parts.max_len<125: 125 else: _parts.max_len
+ pos,n=ws.frame_header(data,cap,_role) !incomplete {return}
+ op=data[0]&15
+ if op<8:
+  (op==ws.OP_CONT)==_parts.active else badframe
+  n<=_parts.max_len-_parts.buf.len else toolarge
+ _offset=pos;_size=n
+
+Session._event(fr ws.Frame) ?Event!WsErr|rand uses alloc io:
+ op=fr.opcode
+ if op in ws.OP_PING,ws.OP_CLOSE: _keep_started_pong()
+ if op==ws.OP_PING: _answer(ws.OP_PONG,fr.payload[..])?
+ if op==ws.OP_CLOSE:
+  _got_close=true
+  if !_sent_close:
+   _drop_unsent()
+   // Status 1010 can only appear on the client side of the handshake.
+   if _role==ws.ROLE_SERVER&&fr.payload.len>=2&&bytes.read_u16_be(fr.payload[..],0)==1010:
+    _answer(op,"")?
+   else: _answer(op,fr.payload[..])?
+   _sent_close=true
+ if op>=8||(!_parts.active&&fr.fin): return Event{opcode=op payload=fr.take_payload()}
+ pair=_parts.push_owned(fr)? else return none
+ kind,body=pair
+ Event{opcode=kind payload=body}
+
+Session._complete(header const []byte,body str.Buf) ?Event!WsErr|rand uses alloc io:
+ fr=ws.finish_frame(header,_offset,body)?
+ _offset=0
+ _event(fr)?
+
+Session._step(src const []byte) (uint,?Event)!WsErr|rand uses alloc io:
+ pos=0
+ if _offset==0:
+  if _used==0:
+   _begin(src)?
+   if _offset!=0&&src.len-_offset>=_size:
+    end=_offset+_size
+    return (end,_complete(src,str.buf_from(src[_offset..end] as str))?)
+   keep=if _offset==0: src.len else: _offset
+   for i..keep: _prefix[i]=src[i]
+  else:
+   n=if src.len<14-_used: src.len else: 14-_used
+   for i..n: _prefix[_used+i]=src[i]
+   prefix=_prefix
+   _begin(prefix[.._used+n])?
+  if _offset==0 {_used+=src.len;return (src.len,none)}
+  pos=_offset-_used
+  _used=0
+ need=_size-_body.len
+ take=if src.len-pos<need: src.len-pos else: need
+ _body.push_bytes(src[pos..pos+take])
+ if take<need: return (pos+take,none)
+ header=_prefix
+ body=_body.take()
+ (pos+take,_complete(header,body)?)
+
+/// Consume at most one frame. Keep any unconsumed suffix for the next call.
+/// A ping or peer close queues its reply. A newer ping may replace a pong until its first byte is written.
+/// Protocol errors end input. Flush the pending close before dropping the transport.
+Session.feed(src const []byte) (uint,?Event)!SessionErr uses alloc io:
+ wants_read() else closed
+ _step(src) catch {
+  badtext: {_reject(1007);fail badtext}
+  toolarge: {_reject(1009);fail toolarge}
+  badmask: {_reject(1002);fail badmask}
+  badopcode: {_reject(1002);fail badopcode}
+  badrsv: {_reject(1002);fail badrsv}
+  badlen: {_reject(1002);fail badlen}
+  badctrl: {_reject(1002);fail badctrl}
+  rand: {_failed=true;fail rand}
+  _: {_reject(1002);fail badframe}
+ }

@@ -1,0 +1,258 @@
+import std/ws
+import std/ws_session as sessions
+import std/str
+import std/bytes
+
+test "WebSocket preserves split UTF-8 across an interleaved ping and a coalesced continuation":
+ use s=sessions.session(ws.ROLE_CLIENT,4)?
+ wire="\x01\x02\xf0\x9f\x89\x05hello\x80\x02\x98\x80"
+ for i..4:
+  n,partial=s.feed(wire[i..i+1])?
+  assert(n==1&&partial==none)
+ used,control=s.feed(wire[4..])?
+ ping=control else trap()
+ assert(used==7&&ping.opcode==ws.OP_PING&&ping.payload.as_str()=="hello")
+ assert(s.wants_read())
+ pong,plen=ws.decode_client_frame(s.pending())?
+ assert(pong.opcode==ws.OP_PONG&&pong.payload.as_str()=="hello"&&plen==11)
+ s.advance(1)?
+ assert(s.pending().len==10&&s.wants_read())
+ s.advance(10)?
+ assert(s.wants_read())
+ tail,done=s.feed(wire[4+used..])?
+ message=done else trap()
+ assert(tail==4&&message.opcode==ws.OP_TEXT&&message.payload.as_str()=="\xf0\x9f\x98\x80")
+
+test "WebSocket close finishes only after the reply has drained":
+ use c=sessions.session(ws.ROLE_CLIENT)?
+ use s=sessions.session(ws.ROLE_SERVER)?
+ c.start_close(1000,"bye")?
+ used,request=s.feed(c.pending())?
+ sent=request else trap()
+ assert(sent.close_code()==1000&&sent.payload.as_str()[2..]=="bye")
+ c.advance(used)?
+ assert(c.closing()&&s.closing()&&!c.finished()&&!s.finished())
+ n,response=c.feed(s.pending())?
+ reply=response else trap()
+ assert(reply.close_code()==1000&&c.finished()&&!s.finished())
+ s.advance(n-1)?
+ assert(!s.finished())
+ s.advance(1)?
+ assert(s.finished()&&!s.wants_read())
+
+test "WebSocket short writes finish a fragment then prioritize a pong":
+ use client=sessions.session(ws.ROLE_CLIENT)?
+ use server=sessions.session(ws.ROLE_SERVER)?
+ text=str.buf_from(str.repeat("x",16_383))
+ text.push("\xf0\x9f\x98\x80!")
+ client.send_text(text.as_str())?
+ head,part=server.feed(client.pending()[..3])?
+ assert(head==3&&part==none)
+ client.advance(head)?
+ server.ping("check")?
+ np,p=client.feed(server.pending())?
+ ping=p else trap()
+ assert(ping.opcode==ws.OP_PING)
+ server.advance(np)?
+ left,fragment=server.feed(client.pending())?
+ assert(fragment==none&&head+left==16_384+8)
+ client.advance(left)?
+ used,ctrl=server.feed(client.pending())?
+ pong=ctrl else trap()
+ assert(pong.opcode==ws.OP_PONG&&pong.payload.as_str()=="check")
+ client.advance(used)?
+ tail,event=server.feed(client.pending())?
+ msg=event else trap()
+ assert(msg.opcode==ws.OP_TEXT&&msg.payload.as_str()==text.as_str())
+ client.advance(tail)?
+ assert(client.pending().len==0)
+
+test "WebSocket handles a split 64-bit length, a split mask and a trailing frame":
+ use s=sessions.session(ws.ROLE_SERVER,65_536)?
+ mask byte[4]=[0x37,0xfa,0x21,0x3d]
+ wire=str.buf_new()
+ data=str.repeat("ab",32_768)
+ ws.encode_frame(true,ws.OP_BIN,data,true,mask,&wire)
+ ws.encode_frame(true,ws.OP_TEXT,"",true,mask,&wire)
+ first,prefix=s.feed(wire[..9])?
+ second,key=s.feed(wire[9..13])?
+ assert(first==9&&second==4&&prefix==none&&key==none)
+ used,message=s.feed(wire[13..])?
+ packet=message else trap()
+ assert(used==65_537&&packet.opcode==ws.OP_BIN&&packet.payload.as_str()==data)
+ tail,last=s.feed(wire[13+used..])?
+ empty=last else trap()
+ assert(tail==6&&empty.opcode==ws.OP_TEXT&&empty.payload.len==0)
+
+test "WebSocket peer close drops unsent data and never echoes a client-only status":
+ use client=sessions.session(ws.ROLE_CLIENT)?
+ use server=sessions.session(ws.ROLE_SERVER)?
+ server.send_binary("unsent")?
+ client.start_close(1010,"extension")?
+ n,request=server.feed(client.pending())?
+ status=request else trap()
+ assert(status.close_code()==1010&&server.pending()=="\x88\x00")
+ client.advance(n)?
+ n2,response=client.feed(server.pending())?
+ empty=response else trap()
+ assert(empty.close_code()==none&&client.finished())
+ server.advance(n2)?
+ assert(server.finished())
+
+test "WebSocket simultaneous close sends exactly one frame each":
+ use a=sessions.session(ws.ROLE_CLIENT)?
+ use b=sessions.session(ws.ROLE_SERVER)?
+ a.start_close(1000)?
+ b.start_close(1001)?
+ n,ar=a.feed(b.pending())?
+ m,br=b.feed(a.pending())?
+ from_b=ar else trap()
+ from_a=br else trap()
+ assert(from_b.close_code()==1001&&from_a.close_code()==1000)
+ b.advance(n)?
+ a.advance(m)?
+ assert(a.finished()&&b.finished())
+
+_rejected(wire str,code uint,initial str="")!badmask|toolarge|badlen uses alloc io:
+ use s=sessions.session(ws.ROLE_CLIENT,4)?
+ if initial.len>0:
+  n,part=s.feed(initial) !_: trap()
+  assert(n==initial.len&&part==none)
+ hit=false
+ _=s.feed(wire) !_ {hit=true;(0,none)}
+ assert(hit&&s.closing()&&!s.finished()&&!s.wants_read())
+ frame,count=ws.decode_client_frame(s.pending()) !_: trap()
+ assert(frame.opcode==ws.OP_CLOSE&&bytes.read_u16_be(frame.payload[..],0)==code)
+ s.advance(count)?
+ closed=false
+ _=s.feed("\x81\x00") !closed {closed=true;(0,none)} !_: trap()
+ assert(closed&&s.pending().len==0)
+
+test "WebSocket rejects bad headers, sequences and total lengths before the body arrives":
+ _rejected("\x81\x80",1002)?
+ _rejected("\x80\x00",1002)?
+ _rejected("\x89\x7e",1002)?
+ _rejected("\x82\x7e\x00\x7d",1002)?
+ _rejected("\x82\x7f\x7f\xff\xff\xff\xff\xff\xff\xff",1009)?
+ _rejected("\x80\x02",1009,"\x02\x03abc")?
+ _rejected("\x81\x01",1002,"\x01\x01a")?
+ _rejected("\x80\x01z",1007,"\x01\x02\xf0\x9f")?
+
+test "WebSocket requires a local role and preserves the queue during backpressure":
+ empty sessions.Session
+ assert(empty.closing()&&!empty.wants_read())
+ rejected=false
+ _=empty.feed("\x89\x00") !closed {rejected=true;(0,none)} !_: trap()
+ assert(rejected&&empty.pending().len==0)
+ use s=sessions.session(ws.ROLE_SERVER)?
+ s.send_text("ok")?
+ busy=false
+ invalid=str.repeat("\xff",16_385)
+ s.send_text(invalid.as_str()) !wouldblock {busy=true} !_: trap()
+ assert(busy&&s.pending()=="\x81\x02ok")
+ bad=false
+ s.advance(5) !badlen {bad=true}
+ assert(bad&&s.pending()=="\x81\x02ok")
+ s.advance(4)?
+ bad=false
+ s.send_text("\xff") !badtext {bad=true} !_: trap()
+ assert(bad&&s.pending().len==0)
+
+test "WebSocket drains only the started fragment before replying to a close":
+ use c=sessions.session(ws.ROLE_CLIENT)?
+ use s=sessions.session(ws.ROLE_SERVER)?
+ use body=str.repeat("x",20_000)
+ s.send_binary(body.as_str())?
+ first,head=c.feed(s.pending()[..127])?
+ assert(first==127&&head==none)
+ s.advance(first)?
+ c.start_close(1000,"stop")?
+ used,request=s.feed(c.pending())?
+ close=request else trap()
+ assert(close.close_code()==1000&&close.payload.as_str()[2..]=="stop")
+ c.advance(used)?
+ left,part=c.feed(s.pending())?
+ assert(first+left==16_384+4&&part==none)
+ s.advance(left)?
+ count,event=c.feed(s.pending())?
+ reply=event else trap()
+ assert(reply.close_code()==1000&&reply.payload.as_str()[2..]=="stop")
+ s.advance(count)?
+ assert(s.pending().len==0&&s.finished()&&c.finished())
+
+test "WebSocket keeps reading during short writes and coalesces only unstarted pongs":
+ use s=sessions.session(ws.ROLE_CLIENT)?
+ use data=str.repeat("z",20_000)
+ s.send_binary(data[..])?
+ s.advance(3)?
+ left=s.pending().len
+ for ping in ["a","b"]:
+  wire=str.buf_from("\x89\x01")
+  wire.push(ping)
+  used,ev=s.feed(wire[..])?
+  assert(used==3&&ev!=none&&s.wants_read()&&s.pending().len==left)
+ n,part=s.feed("\x02\x01x")?
+ assert(n==3&&part==none)
+ s.advance(left)?
+ first=str.buf_from(s.pending())
+ s.advance(2)?
+ for _..128:
+  m,ev=s.feed("\x89\x01c")?
+  assert(m==3&&ev!=none&&s.pending().len==first.len-2)
+ last,ev=s.feed("\x89\x01d")?
+ assert(last==3&&ev!=none)
+ first.truncate(2)
+ first.push(s.pending())
+ before,count=ws.decode_client_frame(first[..])?
+ assert(count==first.len)
+ s.advance(first.len-2)?
+ more,used=ws.decode_client_frame(s.pending())?
+ assert(more.opcode==ws.OP_CONT&&more.fin&&more.payload.len==20_000-16_384)
+ s.advance(used)?
+ after,size=ws.decode_client_frame(s.pending())?
+ assert(before.opcode==ws.OP_PONG&&before.payload.as_str()=="b")
+ assert(after.opcode==ws.OP_PONG&&after.payload.as_str()=="d"&&size==7)
+ s.advance(size)?
+ done,msg=s.feed("\x80\x01y")?
+ event=msg else trap()
+ assert(done==3&&event.opcode==ws.OP_BIN&&event.payload.as_str()=="xy")
+
+test "WebSocket sustained pings leave a turn for every data fragment":
+ use s=sessions.session(ws.ROLE_CLIENT)?
+ use data=str.repeat("x",32_770)
+ for i..6:
+  n,ev=s.feed("\x89\x01p")?
+  assert(n==3&&ev!=none)
+  if i==0: s.send_binary(data[..])?
+  frame,k=ws.decode_client_frame(s.pending())?
+  if i%2==0: assert(frame.opcode==ws.OP_PONG&&frame.payload.as_str()=="p")
+  else:
+   assert(frame.opcode==(if i==1: ws.OP_BIN else: ws.OP_CONT))
+   assert(frame.fin==(i==5)&&frame.payload.len==(if i==5: 2 else: 16_384))
+  s.advance(k)?
+ tail,used=ws.decode_client_frame(s.pending())?
+ assert(tail.opcode==ws.OP_PONG)
+ s.advance(used)?
+ assert(s.pending().len==0)
+
+test "WebSocket close discards an unsent pong but finishes a started one":
+ for prefix..5:
+  use s=sessions.session(ws.ROLE_SERVER)?
+  s.start_close()?
+  s.advance(prefix)?
+  _=s.feed("\x89\x81\x00\x00\x00\x00a")?
+  _=s.feed("\x88\x82\x00\x00\x00\x00\x03\xe8")?
+  assert(s.pending()=="\x88\x02\x03\xe8"[prefix..])
+  s.advance(4-prefix)?
+  assert(s.finished()&&s.pending().len==0)
+ use s=sessions.session(ws.ROLE_SERVER)?
+ _=s.feed("\x89\x81\x00\x00\x00\x00a")?
+ s.advance(1)?
+ s.start_close()?
+ _=s.feed("\x89\x81\x00\x00\x00\x00b")?
+ _=s.feed("\x88\x82\x00\x00\x00\x00\x03\xe8")?
+ assert(s.pending()=="\x01a")
+ s.advance(2)?
+ assert(s.pending()=="\x88\x02\x03\xe8")
+ s.advance(4)?
+ assert(s.finished()&&s.pending().len==0)

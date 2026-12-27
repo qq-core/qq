@@ -1,500 +1,493 @@
 /// Pure-qq RFC 6455 WebSocket handshake (RFC 3174 SHA-1 + Base64) and framing codec.
 
-import std/bytes
-import std/crypto
-import std/str
-import std/ws_wire
-const OP_CONT byte = 0
-const OP_TEXT byte = 1
-const OP_BIN byte = 2
-const OP_CLOSE byte = 8
-const OP_PING byte = 9
-const OP_PONG byte = 10
+import std/bytes;import std/crypto;import std/str;import std/ws_wire
+const OP_CONT byte=0
+const OP_TEXT byte=1
+const OP_BIN byte=2
+const OP_CLOSE byte=8
+const OP_PING byte=9
+const OP_PONG byte=10
 
-const ROLE_ANY byte = 0
-const ROLE_SERVER byte = 1
-const ROLE_CLIENT byte = 2
+const ROLE_ANY byte=0
+const ROLE_SERVER byte=1
+const ROLE_CLIENT byte=2
 
-type WsErr = incomplete | badframe | badopcode | badrsv | badlen | badctrl | toolarge | badtext | badmask
+type WsErr=incomplete|badframe|badopcode|badrsv|badlen|badctrl|toolarge|badtext|badmask
 
 /// Decoded RFC 6455 WebSocket frame (payload is already unmasked when `masked == true`).
-struct Frame:
- fin bool
- opcode byte
- masked bool
- mask byte[4]
- payload str.Buf
+struct Frame: fin bool,opcode byte,masked bool,mask byte[4],payload str.Buf
 
 /// Releases the decoded WebSocket payload buffer.
 Frame.close() uses alloc: payload.close()
+pkg Frame.take_payload() str.Buf: payload.take()
 
 /// Stateful RFC 6455 fragmented message reassembler with incremental UTF-8 validation.
-struct Reassembler:
- active bool
- opcode byte
- max_len uint
- buf str.Buf
+struct Reassembler: active bool,opcode byte,max_len uint,buf str.Buf
 
 /// Creates a message reassembler capping total reassembled message length at `max_len`.
-reassembler(max_len uint = 16_777_216) Reassembler: Reassembler{=max_len buf=str.buf_new()}
+reassembler(max_len uint=16_777_216) Reassembler: Reassembler{=max_len buf=str.buf_new()}
 
 /// Releases internal reassembly buffer storage.
-Reassembler.close() uses alloc { buf.close(); active = false; opcode = 0 }
+Reassembler.close() uses alloc {buf.close();active=false;opcode=0}
 
-Reassembler._reset() { active = false; opcode = 0; buf.clear() }
+Reassembler._reset() {active=false;opcode=0;buf.clear()}
 
 /// Feeds one decoded data frame (`OP_TEXT`, `OP_BIN`, or `OP_CONT`) into the reassembler.
-Reassembler.push(fr const *Frame) ?(byte, str.Buf)!WsErr uses alloc:
- if !_valid_opcode(fr.opcode) { _reset(); fail badframe }
- if fr.opcode >= 8:
-  if !fr.fin || fr.payload.len > 125 || (fr.opcode == OP_CLOSE && !_valid_close_payload(fr.payload[..], fr.masked)) { _reset(); fail badctrl }
+Reassembler.push(fr const *Frame) ?(byte,str.Buf)!WsErr uses alloc:
+ if !_valid_opcode(fr.opcode) {_reset();fail badframe}
+ if fr.opcode>=8:
+  if !fr.fin||fr.payload.len > 125||(fr.opcode==OP_CLOSE&&!_valid_close_payload(fr.payload[..],fr.masked)) {_reset();fail badctrl}
   return none
- if (fr.opcode == OP_CONT) != active { _reset(); fail badframe }
- if fr.payload.len > max_len - buf.len { _reset(); fail toolarge }
+ if (fr.opcode==OP_CONT)!=active {_reset();fail badframe}
+ if fr.payload.len > max_len - buf.len {_reset();fail toolarge}
  if !active:
   if fr.fin:
-   if fr.opcode == OP_TEXT && !str.is_utf8(fr.payload.as_str()): fail badtext
-   out = str.buf_with_cap(fr.payload.len); out.push(fr.payload.as_str())
-   return (fr.opcode, out)
-  active = true; opcode = fr.opcode
- prev = buf.len
+   if fr.opcode==OP_TEXT&&!str.is_utf8(fr.payload.as_str()): fail badtext
+   return (fr.opcode,str.buf_from(fr.payload.as_str()))
+  active=true;opcode=fr.opcode
+ prev=buf.len
  buf.push(fr.payload.as_str())
- if opcode == OP_TEXT && !ws_wire.valid_text(buf.as_str(), prev, fr.fin) { _reset(); fail badtext }
+ if opcode==OP_TEXT&&!ws_wire.valid_text(buf.as_str(),prev,fr.fin) {_reset();fail badtext}
  if !fr.fin: return none
- op = opcode; active = false; opcode = 0
- out = buf.take(); (op, out)
+ op=opcode;active=false;opcode=0
+ out=buf.take();(op,out)
 
 /// Consumes a decoded frame, reusing its payload for complete messages.
-Reassembler.push_owned(fr Frame) ?(byte, str.Buf)!WsErr uses alloc:
- if !_valid_opcode(fr.opcode) { _reset(); fail badframe }
- if !active && fr.fin && (fr.opcode in OP_TEXT, OP_BIN) && fr.payload.len <= max_len - buf.len:
-  if fr.opcode == OP_TEXT && !str.is_utf8(fr.payload.as_str()): fail badtext
-  return (fr.opcode, fr.payload.take())
+Reassembler.push_owned(fr Frame) ?(byte,str.Buf)!WsErr uses alloc:
+ if !active&&fr.fin&&(fr.opcode in OP_TEXT,OP_BIN)&&fr.payload.len <=max_len - buf.len:
+  if fr.opcode==OP_TEXT&&!str.is_utf8(fr.payload.as_str()): fail badtext
+  return (fr.opcode,fr.take_payload())
  push(&fr)?
 
 /// Computes RFC 6455 §1.3 `Sec-WebSocket-Accept = Base64(SHA1(client_key + GUID))`.
 /// Appends nothing unless the key encodes 16 bytes as Base64 after trimming spaces and tabs.
-accept_key(client_key str, out *str.Buf) uses alloc:
- if key = ws_wire.received_key(client_key): ws_wire.append_accept(key, out)
+accept_key(client_key str,out *str.Buf) uses alloc:
+ if key=ws_wire.received_key(client_key): ws_wire.append_accept(key,out)
 
 /// Builds an RFC 6455 §4.1 HTTP/1.1 client WebSocket Upgrade request into `out`.
 /// An empty path or a query alone gets a leading slash. Invalid hosts, resources or keys append nothing.
-client_handshake_req(host, path, key str, out *str.Buf) uses alloc:
- if !ws_wire.valid_resource(host, path) || !ws_wire.valid_ws_key(key): return
- out.reserve(128 + host.len + path.len + key.len)
+client_handshake_req(host,path,key str,out *str.Buf) uses alloc:
+ if !ws_wire.valid_resource(host,path)||!ws_wire.valid_ws_key(key): return
+ out.reserve(128+host.len+path.len+key.len)
  out.push("GET ")
- if path.len == 0 || path[0] == '?': out.push_byte('/')
- out.push(path); out.push(" HTTP/1.1\r\n")
- out.push("Host: "); out.push(host); out.push("\r\n")
+ if path.len==0||path[0]=='?': out.push_byte('/')
+ out.push(path);out.push(" HTTP/1.1\r\n")
+ out.push("Host: ");out.push(host);out.push("\r\n")
  out.push("Upgrade: websocket\r\nConnection: Upgrade\r\n")
- out.push("Sec-WebSocket-Key: "); out.push(key); out.push("\r\n")
+ out.push("Sec-WebSocket-Key: ");out.push(key);out.push("\r\n")
  out.push("Sec-WebSocket-Version: 13\r\n\r\n")
 
 /// Builds an RFC 6455 §4.2.2 HTTP/1.1 101 Switching Protocols response into `out`.
 /// Appends nothing unless the key encodes 16 bytes as Base64 after trimming spaces and tabs.
-server_handshake_resp(client_key str, out *str.Buf) uses alloc:
- key = ws_wire.received_key(client_key) else return
+server_handshake_resp(client_key str,out *str.Buf) uses alloc:
+ key=ws_wire.received_key(client_key) else return
  out.reserve(140)
  out.push("HTTP/1.1 101 Switching Protocols\r\n")
  out.push("Upgrade: websocket\r\nConnection: Upgrade\r\n")
  out.push("Sec-WebSocket-Accept: ")
- ws_wire.append_accept(key, out)
+ ws_wire.append_accept(key,out)
  out.push("\r\n\r\n")
 
 /// Compares `Sec-WebSocket-Accept` in constant time after trimming surrounding spaces and tabs.
-verify_accept(client_key, server_accept str) bool uses alloc:
- if server_accept.len > 28: server_accept = ws_wire.field_value(server_accept)
- if server_accept.len != 28: return false
- key = ws_wire.received_key(client_key) else return false
- want = str.buf_with_cap(28)
- ws_wire.append_accept(key, &want)
- crypto.ct_eq_str(want.as_str(), server_accept)
+verify_accept(client_key,server_accept str) bool uses alloc: ws_wire.verify_accept(client_key,server_accept)
 
 /// Checks the parsed status and combined required fields in an RFC 6455 server response.
-verify_server_handshake(key str, status uint, connection, upgrade, accept str) bool uses alloc:
- status == 101 && ws_wire.has_connection_upgrade(connection) && ws_wire.has_websocket_upgrade(upgrade) && verify_accept(key, accept)
+verify_server_handshake(key str,status uint,connection,upgrade,accept str) bool uses alloc:
+ status==101&&ws_wire.has_connection_upgrade(connection)&&ws_wire.has_websocket_upgrade(upgrade)&&verify_accept(key,accept)
 
 /// Fast in-place RFC 6455 §5.3 XOR masking (8 bytes/iter via LE u64 words).
-mask_bytes(buf []byte, mask byte[4]):
- n = buf.len
+mask_bytes(buf []byte,mask byte[4]):
+ n=buf.len
  if n < 8:
-  for i..n: buf[i] ^= mask[i & 3]
+  for i..n: buf[i]^=mask[i & 3]
   return
- m32 = bytes.read_u32_le(mask, 0)
- if m32 == 0: return
- m64 = m32 | (m32 << 32)
- _mask_words(buf, m64)
+ m32=bytes.read_u32_le(mask,0)
+ if m32==0: return
+ m64=m32|(m32 <<32)
+ _mask_words(buf,m64)
 
-_mask_words(buf []byte, m64 uint):
- for k..(buf.len / 8):
-  i = k * 8
+_mask_words(buf []byte,m64 uint):
+ for k..(buf.len/8):
+  i=k * 8
   // This guard lets direct backends combine the checked byte accesses into word operations.
-  if i > buf.len || buf.len - i < 8: break
-  v = ((buf[i] as uint)|((buf[i+1] as uint)<<8)|((buf[i+2] as uint)<<16)|((buf[i+3] as uint)<<24)|((buf[i+4] as uint)<<32)|((buf[i+5] as uint)<<40)|((buf[i+6] as uint)<<48)|((buf[i+7] as uint)<<56)) ^ m64
-  buf[i] = v as byte; buf[i + 1] = (v >> 8) as byte; buf[i + 2] = (v >> 16) as byte; buf[i + 3] = (v >> 24) as byte
-  buf[i + 4] = (v >> 32) as byte; buf[i + 5] = (v >> 40) as byte; buf[i + 6] = (v >> 48) as byte; buf[i + 7] = (v >> 56) as byte
- rem = buf.len & 7
- if rem != 0:
+  if i > buf.len||buf.len - i < 8: break
+  v=((buf[i] as uint)|((buf[i+1] as uint)<<8)|((buf[i+2] as uint)<<16)|((buf[i+3] as uint)<<24)|
+   ((buf[i+4] as uint)<<32)|((buf[i+5] as uint)<<40)|((buf[i+6] as uint)<<48)|((buf[i+7] as uint)<<56))^m64
+  buf[i]=v as byte;buf[i+1]=(v>>8) as byte;buf[i+2]=(v>>16) as byte;buf[i+3]=(v>>24) as byte
+  buf[i+4]=(v>>32) as byte;buf[i+5]=(v>>40) as byte;buf[i+6]=(v>>48) as byte;buf[i+7]=(v>>56) as byte
+ rem=buf.len & 7
+ if rem!=0:
   // Keep the low bytes of the last word unchanged where it overlaps the previous word.
-  i = buf.len - 8
-  bytes.write_u64_le(buf, i, bytes.read_u64_le(buf, i) ^ (m64 << ((8 - rem) * 8)))
+  i=buf.len - 8
+  bytes.write_u64_le(buf,i,bytes.read_u64_le(buf,i)^(m64 <<((8 - rem) * 8)))
 
 // Align long appends to an 8-byte boundary while keeping the mask in phase.
-_mask_payload(buf []byte, mask byte[4], start uint):
- if buf.len < 128 || (start & 7) == 0:
-  mask_bytes(buf, mask)
+_mask_payload(buf []byte,mask byte[4],start uint):
+ if buf.len < 128||(start & 7)==0:
+  mask_bytes(buf,mask)
   return
- lead = 8 - (start & 7)
- for i..lead: buf[i] ^= mask[i & 3]
+ lead=8 - (start & 7)
+ for i..lead: buf[i]^=mask[i & 3]
  rotated byte[4]
- for i..4: rotated[i] = mask[(lead + i) & 3]
- mask_bytes(buf[lead..], rotated)
+ for i..4: rotated[i]=mask[(lead+i) & 3]
+ mask_bytes(buf[lead..],rotated)
 
 /// Encodes a valid RFC 6455 frame into `out` (supports 7-bit, 16-bit, and 64-bit lengths).
 /// Appends nothing for an invalid opcode, control frame, close payload, or text payload.
-encode_frame(fin bool, opcode byte, payload const []byte, masked bool, mask byte[4], out *str.Buf) uses alloc:
- plen = payload.len
- if !_valid_opcode(opcode) || (opcode >= 8 && (!fin || plen > 125)): return
- if opcode == OP_CLOSE && !_valid_close_payload(payload, masked): return
- if opcode == OP_TEXT && !ws_wire.valid_text(payload as str, 0, fin): return
- b0 = opcode | ((fin as byte) << 7)
- if out.cap - out.len < plen + 14:
-  hlen = if plen < 126: 2 elif plen <= 65535: 4 else: 10
-  out.reserve(plen + hlen + 4 * (masked as uint))
- mbit = (masked as byte) << 7
+encode_frame(fin bool,opcode byte,payload const []byte,masked bool,mask byte[4],out *str.Buf) uses alloc:
+ plen=payload.len
+ if !_valid_opcode(opcode)||(opcode>=8&&(!fin||plen > 125)): return
+ if opcode==OP_CLOSE&&!_valid_close_payload(payload,masked): return
+ if opcode==OP_TEXT&&!ws_wire.valid_text(payload as str,0,fin): return
+ b0=opcode|((fin as byte) <<7)
+ if out.cap - out.len < plen+14:
+  hlen=if plen < 126: 2 elif plen <=65535: 4 else: 10
+  out.reserve(plen+hlen+4 * (masked as uint))
+ mbit=(masked as byte) <<7
  out.push_byte(b0)
- if plen < 126: out.push_byte(mbit | (plen as byte))
- elif plen <= 65535:
-  out.push_byte(mbit | 126)
-  bytes.push_u16_be(out, plen)
+ if plen < 126: out.push_byte(mbit|(plen as byte))
+ elif plen <=65535:
+  out.push_byte(mbit|126)
+  bytes.push_u16_be(out,plen)
  else:
-  out.push_byte(mbit | 127)
-  bytes.push_u64_be(out, plen)
+  out.push_byte(mbit|127)
+  bytes.push_u64_be(out,plen)
  if masked: out.push(mask)
  if plen > 0:
-  pstart = out.len
+  pstart=out.len
   out.push(payload)
-  if masked: _mask_payload(out[pstart..], mask, pstart)
+  if masked: _mask_payload(out[pstart..],mask,pstart)
 
 /// Encodes an unmasked RFC 6455 server frame without a writable payload or mask argument.
-encode_server_frame(fin bool, opcode byte, payload const []byte, out *str.Buf) uses alloc:
+encode_server_frame(fin bool,opcode byte,payload const []byte,out *str.Buf) uses alloc:
  mask byte[4]
- encode_frame(fin, opcode, payload, false, mask, out)
+ encode_frame(fin,opcode,payload,false,mask,out)
 
-_valid_opcode(op byte) bool:
- op <= 2 || (op >= 8 && op <= 10)
+_valid_opcode(op byte) bool: op<=OP_BIN||op>=OP_CLOSE&&op<=OP_PONG
 
-_valid_close_code(code uint, client bool = true) bool:
- (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1009) || (client && code == 1010) || (code >= 1011 && code <= 1014) || (code >= 3000 && code <= 4999)
+_valid_close_code(code uint,client bool=true) bool:
+ (code>=1000&&code <=1003)||(code>=1007&&code <=1009)||(client&&code==1010)||(code>=1011&&code <=1014)||(code>=3000&&code <=4999)
 
-_valid_close_payload(payload const []byte, client bool = true) bool:
- if payload.len == 1: return false
- if payload.len >= 2:
-  if !_valid_close_code(bytes.read_u16_be(payload, 0), client) || !str.is_utf8(payload[2..] as str): return false
- true
+_valid_close_payload(payload const []byte,client bool=true) bool:
+ if payload.len<2: return payload.len==0
+ _valid_close_code(bytes.read_u16_be(payload,0),client)&&str.is_utf8(payload[2..] as str)
 
-/// Decodes one RFC 6455 frame without changing `data`. Returns `(frame, bytes_consumed)`.
-/// Rejects RSV bits, reserved opcodes, non-minimal/MSB lengths, bad control frames, `> max_len`,
-/// and role masking violations (`ROLE_SERVER` requires masked client frames, `ROLE_CLIENT` requires unmasked server frames).
-decode_frame(data const []byte, max_len uint = 16_777_216, role byte = ROLE_ANY) (Frame, uint)!WsErr uses alloc:
- if data.len < 2: fail incomplete
- b0 = data[0]; b1 = data[1]
- if (b0 & 0x70) != 0: fail badrsv
- fin = (b0 & 0x80) != 0
- opcode = b0 & 0x0f
- if !_valid_opcode(opcode): fail badopcode
- is_ctrl = opcode >= 8
- if is_ctrl && !fin: fail badctrl
- masked = (b1 & 0x80) != 0
- if role > ROLE_CLIENT || (role == ROLE_SERVER && !masked) || (role == ROLE_CLIENT && masked): fail badmask
- len7 = (b1 & 0x7f) as uint
- // These control lengths are invalid even before the mask or extended length arrives.
- if is_ctrl && (len7 > 125 || (opcode == OP_CLOSE && len7 == 1)): fail badctrl
- pos uint = 2
- plen = len7
- if len7 == 126:
-  if data.len - pos < 2: fail incomplete
-  plen = bytes.read_u16_be(data, pos)
-  pos += 2
-  if plen < 126: fail badlen
- elif len7 == 127:
-  if data.len - pos < 8: fail incomplete
-  plen = bytes.read_u64_be(data, pos)
-  pos += 8
-  if (plen >> 63) != 0 || plen < 65536: fail badlen
- if plen > max_len: fail toolarge
- m0 byte = 0; m1 byte = 0; m2 byte = 0; m3 byte = 0
- if masked:
-  if data.len - pos < 4: fail incomplete
-  ms = data[pos..pos + 4]
-  if ms.len < 4: fail incomplete
-  m0 = ms[0]; m1 = ms[1]; m2 = ms[2]; m3 = ms[3]
-  pos += 4
- if data.len - pos < plen: fail incomplete
- payload = str.buf_with_cap(plen)
- fr = Frame{=fin =opcode =masked =payload}
- fr.mask[0] = m0; fr.mask[1] = m1; fr.mask[2] = m2; fr.mask[3] = m3
- if plen > 0:
-  fr.payload.push(data[pos..pos + plen] as str)
-  if masked: mask_bytes(fr.payload[..], fr.mask)
- if opcode == OP_CLOSE && !_valid_close_payload(fr.payload[..], masked): fail badctrl
- if opcode == OP_TEXT && fin && !str.is_utf8(fr.payload.as_str()): fail badtext
- (fr, pos + plen)
+// Validate the advertised length and role before buffering any payload.
+_matches(role,b1 byte) bool: role==ROLE_ANY||role==(if b1>=128: ROLE_SERVER else: ROLE_CLIENT)
+pkg frame_header(data const []byte,max_len uint,role byte) (uint,uint)!WsErr {p=0;n=_header(data,max_len,role,&p)?;(p,n)}
+_header(data const []byte,max_len uint,role byte,offset *uint) uint!WsErr:
+ if data.len<2: fail incomplete
+ b0=data[0];b1=data[1]
+ (b0&0x70)==0 else badrsv
+ opcode=b0&15
+ _valid_opcode(opcode) else badopcode
+ opcode<8||b0>=128 else badctrl
+ _matches(role,b1) else badmask
+ n=(b1&0x7f) as uint
+ if opcode>=8&&(n>125||(opcode==OP_CLOSE&&n==1)): fail badctrl
+ pos=2
+ if n==126:
+  if data.len<4: fail incomplete
+  n=bytes.read_u16_be(data,2);pos=4
+  n>=126 else badlen
+ elif n==127:
+  if data.len<10: fail incomplete
+  n=bytes.read_u64_be(data,2);pos=10
+  (n>>63)==0&&n>=65536 else badlen
+ n<=max_len else toolarge
+ if b1>=128: pos+=4
+ data.len>=pos else incomplete
+ *offset=pos;n
+
+pkg finish_frame(data const []byte,pos uint,payload str.Buf) Frame!badctrl|badtext uses alloc:
+ fr=Frame{fin=data[0]>=128 opcode=data[0]&15 masked=data[1]>=128 =payload}
+ if fr.masked: fr._apply_mask(data,pos)
+ fr._validate()?;fr
+Frame._apply_mask(data const []byte,pos uint):
+ mask=[data[pos-4],data[pos-3],data[pos-2],data[pos-1]]
+ if payload.len!=0: mask_bytes(payload[..],mask)
+Frame._validate()!badctrl|badtext:
+ if opcode==OP_CLOSE&&!_valid_close_payload(payload[..],masked): fail badctrl
+ if opcode==OP_TEXT&&fin&&!str.is_utf8(payload.as_str()): fail badtext
+
+/// Decode one frame without changing the input. The local role determines the masking rule.
+decode_frame(data const []byte,max_len uint=16_777_216,role byte=ROLE_ANY) (Frame,uint)!WsErr uses alloc:
+ data.len>=2 else incomplete
+ n=(data[1]&127) as uint;pos=2
+ // Short data frames have just the base header and an optional mask.
+ if (data[0]&127)<=OP_BIN&&n<126:
+  _matches(role,data[1]) else badmask
+  n<=max_len else toolarge
+  if data[1]>=128: pos+=4
+ else: n=_header(data,max_len,role,&pos)?
+ end=pos+n;data.len>=end else incomplete
+ fr=Frame{fin=data[0]>=128 opcode=data[0]&15 masked=data[1]>=128 payload=if n==0: str.Buf{} else: str.buf_with_cap(n)}
+ if n!=0: fr.payload.push(data[pos..end])
+ if fr.masked: fr._apply_mask(data,pos)
+ if fr.opcode in OP_TEXT,OP_CLOSE: fr._validate()?
+ (fr,end)
 
 /// Decodes a client->server frame, requiring `masked == true` per RFC 6455 §5.1.
-decode_client_frame(data const []byte, max_len uint = 16_777_216) (Frame, uint)!WsErr uses alloc: decode_frame(data, max_len, ROLE_SERVER)?
+decode_client_frame(data const []byte,max_len uint=16_777_216) (Frame,uint)!WsErr uses alloc: decode_frame(data,max_len,ROLE_SERVER)?
 
 /// Decodes a server->client frame, requiring `masked == false` per RFC 6455 §5.1.
-decode_server_frame(data const []byte, max_len uint = 16_777_216) (Frame, uint)!WsErr uses alloc: decode_frame(data, max_len, ROLE_CLIENT)?
+decode_server_frame(data const []byte,max_len uint=16_777_216) (Frame,uint)!WsErr uses alloc: decode_frame(data,max_len,ROLE_CLIENT)?
 
 /// Encodes an RFC 6455 §5.5.1 Close frame with a valid status code and UTF-8 reason, capped at 123B without splitting UTF-8.
 /// Appends nothing if the status code is invalid or `reason` is not valid UTF-8.
-build_close(code half, reason str, masked bool, mask byte[4], out *str.Buf) uses alloc:
- if !_valid_close_code(code as uint, masked) || !str.is_utf8(reason): return
- rlen = if reason.len > 123: 123 else: reason.len
+build_close(code half,reason str,masked bool,mask byte[4],out *str.Buf) uses alloc:
+ if !_valid_close_code(code as uint,masked)||!str.is_utf8(reason): return
+ rlen=if reason.len > 123: 123 else: reason.len
  if rlen < reason.len:
-  while rlen > 0 && rlen < reason.len && (reason[rlen] & 0xc0) == 0x80: rlen--
- if rlen > 123: rlen = 123
- if rlen > reason.len: rlen = reason.len
+  while rlen > 0&&rlen < reason.len&&(reason[rlen] & 0xc0)==0x80: rlen--
  body byte[125]
- body[0] = (code >> 8) as byte
- body[1] = (code & 0xff) as byte
- for i..rlen: body[2 + i] = reason[i]
- encode_frame(true, OP_CLOSE, body[..2 + rlen], masked, mask, out)
+ bytes.write_u16_be(body,0,code as uint)
+ for i..rlen: body[2+i]=reason[i]
+ encode_frame(true,OP_CLOSE,body[..2+rlen],masked,mask,out)
 
 /// Encodes an RFC 6455 §5.5.3 Pong frame echoing `ping_payload` (capped at 125B).
-build_pong(ping_payload const []byte, masked bool, mask byte[4], out *str.Buf) uses alloc:
- plen = if ping_payload.len > 125: 125 else: ping_payload.len
- encode_frame(true, OP_PONG, ping_payload[..plen], masked, mask, out)
+build_pong(ping_payload const []byte,masked bool,mask byte[4],out *str.Buf) uses alloc:
+ plen=if ping_payload.len > 125: 125 else: ping_payload.len
+ encode_frame(true,OP_PONG,ping_payload[..plen],masked,mask,out)
 
-_ws_err(d []byte, lim uint = 16_777_216, role byte = ROLE_ANY) uint uses alloc:
- _ = decode_frame(d, lim, role) !incomplete: return 1 !badframe: return 2 !badopcode: return 3 !badrsv: return 4 !badlen: return 5 !badctrl: return 6 !toolarge: return 7 !badtext: return 8 !badmask: return 9
+_ws_err(d []byte,lim uint=16_777_216,role byte=ROLE_ANY) uint uses alloc:
+ _=decode_frame(d,lim,role) catch {
+  incomplete: return 1
+  badframe: return 2
+  badopcode: return 3
+  badrsv: return 4
+  badlen: return 5
+  badctrl: return 6
+  toolarge: return 7
+  badtext: return 8
+  badmask: return 9
+ }
  0
 
-_sha1_eq(msg, want str) bool uses alloc:
+_sha1_eq(msg,want str) bool uses alloc:
  dig byte[20]
- ws_wire.sha1(msg, dig[..])
- hx = crypto.hex_encode_str(dig[..] as str)
- hx.as_str() == want
+ ws_wire.sha1(msg,dig[..])
+ hx=crypto.hex_encode_str(dig[..] as str)
+ hx.as_str()==want
 
-_rt_frame(fin bool, op byte, plen uint, masked bool, m byte[4]) bool uses alloc:
- src = str.buf_with_cap(plen)
- for i..plen: src.push_byte(if op == OP_TEXT: ('a' + (i % 26)) as byte else: ((i * 73 + 19) & 255) as byte)
- hlen = if plen < 126: 2 elif plen <= 65535: 4 else: 10
- need = 1 + hlen + plen + 4 * (masked as uint)
- wire = str.buf_with_cap(need)
- before = wire.cap
+_rt_frame(fin bool,op byte,plen uint,masked bool,m byte[4]) bool uses alloc:
+ src=str.buf_with_cap(plen)
+ for i..plen: src.push_byte(if op==OP_TEXT: ('a'+(i%26)) as byte else: ((i * 73+19) & 255) as byte)
+ hlen=if plen < 126: 2 elif plen <=65535: 4 else: 10
+ need=1+hlen+plen+4 * (masked as uint)
+ wire=str.buf_with_cap(need)
+ before=wire.cap
  wire.push_byte(0x7f)
- encode_frame(fin, op, src[..], masked, m, &wire)
- if wire.len != need || wire.cap != before || wire[0] != 0x7f: return false
- fr, used = decode_frame(wire[1..]) !_: return false
- if used + 1 != wire.len || fr.fin != fin || fr.opcode != op || fr.masked != masked: return false
- if fr.payload.as_str() != src.as_str(): return false
- !masked || (fr.mask[0] == m[0] && fr.mask[1] == m[1] && fr.mask[2] == m[2] && fr.mask[3] == m[3])
+ encode_frame(fin,op,src[..],masked,m,&wire)
+ if wire.len!=need||wire.cap!=before||wire[0]!=0x7f: return false
+ fr,used=decode_frame(wire[1..]) !_: return false
+ if used+1!=wire.len||fr.fin!=fin||fr.opcode!=op||fr.masked!=masked: return false
+ if fr.payload.as_str()!=src.as_str(): return false
+ !masked||(fr.mask[0]==m[0]&&fr.mask[1]==m[1]&&fr.mask[2]==m[2]&&fr.mask[3]==m[3])
 
 test "ws rfc6455 handshake, framing, masking, and adversarial checks":
  // 1. RFC 3174 SHA-1 NIST vectors (0B, "abc", 55B, 56B, 64B, 65B boundaries).
- assert(_sha1_eq("", "da39a3ee5e6b4b0d3255bfef95601890afd80709"))
- assert(_sha1_eq("abc", "a9993e364706816aba3e25717850c26c9cd0d89d"))
- assert(_sha1_eq("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", "84983e441c3bd26ebaae4aa1f95129e5e54670f1"))
- aa = str.repeat("a", 65)
- assert(_sha1_eq(aa.as_str()[..55], "c1c8bbdc22796e28c0e15163d20899b65621d65a"))
- assert(_sha1_eq(aa.as_str()[..56], "c2db330f6083854c99d4b5bfb6e8f29f201be699"))
- assert(_sha1_eq(aa.as_str()[..64], "0098ba824b5c16427bd7a1122a5a442a25ec644d"))
- assert(_sha1_eq(aa.as_str(), "11655326c708d70319be2610e8a57d9a5b959d3b"))
+ assert(_sha1_eq("","da39a3ee5e6b4b0d3255bfef95601890afd80709"))
+ assert(_sha1_eq("abc","a9993e364706816aba3e25717850c26c9cd0d89d"))
+ assert(_sha1_eq("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq","84983e441c3bd26ebaae4aa1f95129e5e54670f1"))
+ aa=str.repeat("a",65)
+ assert(_sha1_eq(aa.as_str()[..55],"c1c8bbdc22796e28c0e15163d20899b65621d65a"))
+ assert(_sha1_eq(aa.as_str()[..56],"c2db330f6083854c99d4b5bfb6e8f29f201be699"))
+ assert(_sha1_eq(aa.as_str()[..64],"0098ba824b5c16427bd7a1122a5a442a25ec644d"))
+ assert(_sha1_eq(aa.as_str(),"11655326c708d70319be2610e8a57d9a5b959d3b"))
  // 2. RFC 6455 §1.3 exact handshake vector + req/resp/verify.
- key = "dGhlIHNhbXBsZSBub25jZQ=="
- acc = str.buf_new()
- accept_key(key, &acc)
- assert(acc.as_str() == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
- assert(verify_accept(key, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="))
- assert(!verify_accept(key, "s3pPLMBiTxaQ9kYGzzhZRbK+xOp="))
- assert(!verify_accept(key, "short"))
+ key="dGhlIHNhbXBsZSBub25jZQ=="
+ acc=str.buf_new()
+ accept_key(key,&acc)
+ assert(acc.as_str()=="s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+ assert(verify_accept(key,"s3pPLMBiTxaQ9kYGzzhZRbK+xOo="))
+ assert(!verify_accept(key,"s3pPLMBiTxaQ9kYGzzhZRbK+xOp="))
+ assert(!verify_accept(key,"short"))
  // Accept HTTP field whitespace without stripping line breaks or interior bytes.
- padded = " \tdGhlIHNhbXBsZSBub25jZQ==\t "
- assert(verify_accept(padded, "\t s3pPLMBiTxaQ9kYGzzhZRbK+xOo= \t"))
- assert(!verify_accept(key, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"))
- assert(!verify_accept("dGhlIHNhbXBs ZSBub25jZQ==", acc.as_str()))
- req = str.buf_new()
- client_handshake_req("server.example.com", "/chat", key, &req)
- assert(str.starts_with(req.as_str(), "GET /chat HTTP/1.1\r\nHost: server.example.com\r\n"))
- assert(str.contains(req.as_str(), "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"))
- slash = str.buf_from("prefix")
- query = str.buf_from("prefix")
- client_handshake_req("[::1]:8080", "/?room=a%23b?c", key, &slash)
- client_handshake_req("[::1]:8080", "?room=a%23b?c", key, &query)
- assert(str.starts_with(slash, "prefixGET /?room=a%23b?c HTTP/1.1\r\n") && slash == query)
- resp = str.buf_new()
- server_handshake_resp(padded, &resp)
- assert(str.starts_with(resp.as_str(), "HTTP/1.1 101 Switching Protocols\r\n"))
- assert(str.contains(resp.as_str(), "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"))
+ padded=" \tdGhlIHNhbXBsZSBub25jZQ==\t "
+ assert(verify_accept(padded,"\t s3pPLMBiTxaQ9kYGzzhZRbK+xOo= \t"))
+ assert(!verify_accept(key,"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"))
+ assert(!verify_accept("dGhlIHNhbXBs ZSBub25jZQ==",acc.as_str()))
+ req=str.buf_new()
+ client_handshake_req("server.example.com","/chat",key,&req)
+ assert(str.starts_with(req.as_str(),"GET /chat HTTP/1.1\r\nHost: server.example.com\r\n"))
+ assert(str.contains(req.as_str(),"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"))
+ slash=str.buf_from("prefix")
+ query=str.buf_from("prefix")
+ client_handshake_req("[::1]:8080","/?room=a%23b?c",key,&slash)
+ client_handshake_req("[::1]:8080","?room=a%23b?c",key,&query)
+ assert(str.starts_with(slash,"prefixGET /?room=a%23b?c HTTP/1.1\r\n")&&slash==query)
+ resp=str.buf_new()
+ server_handshake_resp(padded,&resp)
+ assert(str.starts_with(resp.as_str(),"HTTP/1.1 101 Switching Protocols\r\n"))
+ assert(str.contains(resp.as_str(),"Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"))
  // 3. Framing roundtrips: 0B, 125B, 126B, 1000B, 65536B (masked & unmasked).
- m byte[4] = [0x37, 0xfa, 0x21, 0x3d]
- z byte[4] = [0, 0, 0, 0]
- server = str.buf_new(); encode_server_frame(true, OP_TEXT, "hello", &server)
- assert(server.as_str() == "\x81\x05hello")
- for plen in [0, 1, 7, 8, 9, 125, 126, 1000, 65536]:
-  assert(_rt_frame(true, OP_BIN, plen, false, z))
-  assert(_rt_frame(true, OP_TEXT, plen, true, m))
- assert(_rt_frame(false, OP_CONT, 37, true, m))
+ m byte[4]=[0x37,0xfa,0x21,0x3d]
+ z byte[4]=[0,0,0,0]
+ server=str.buf_new();encode_server_frame(true,OP_TEXT,"hello",&server)
+ assert(server.as_str()=="\x81\x05hello")
+ for plen in [0,1,7,8,9,125,126,1000,65536]:
+  assert(_rt_frame(true,OP_BIN,plen,false,z))
+  assert(_rt_frame(true,OP_TEXT,plen,true,m))
+ assert(_rt_frame(false,OP_CONT,37,true,m))
  // A round trip alone cannot detect the same mask offset error in both directions.
  for size in 8..24:
-  wire = str.repeat("x", size + 2)
-  mask_bytes(wire[1..size + 1], m)
-  assert(wire[0] == 'x' && wire[size + 1] == 'x')
-  for i..size: assert(wire[i + 1] == ('x' ^ m[i & 3]))
+  wire=str.repeat("x",size+2)
+  mask_bytes(wire[1..size+1],m)
+  assert(wire[0]=='x'&&wire[size+1]=='x')
+  for i..size: assert(wire[i+1]==('x'^m[i & 3]))
  // Check the mask phase for every start offset of a frame appended to a batch.
- source = str.repeat("x", 129)
+ source=str.repeat("x",129)
  for prefix..8:
-  wire = str.repeat("p", prefix)
-  encode_frame(true, OP_BIN, source[..], true, m, &wire)
-  for i..source.len: assert(wire[prefix + 8 + i] == ('x' ^ m[i & 3]))
+  wire=str.repeat("p",prefix)
+  encode_frame(true,OP_BIN,source[..],true,m,&wire)
+  for i..source.len: assert(wire[prefix+8+i]==('x'^m[i & 3]))
  // RFC 6455 §5.7 exact masked "Hello" wire vector: 81 85 37 fa 21 3d 7f 9f 4d 51 58.
- rfc_hello byte[11] = [0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58]
- wh = str.buf_new()
- hello_b byte[5] = ['H', 'e', 'l', 'l', 'o']
- encode_frame(true, OP_TEXT, hello_b[..], true, m, &wh)
- assert(bytes.eq(wh[..], rfc_hello[..]))
- fh, uh = decode_frame(rfc_hello[..])?
- assert(uh == 11 && fh.fin && fh.opcode == OP_TEXT && fh.masked && fh.payload.as_str() == "Hello")
+ rfc_hello byte[11]=[0x81,0x85,0x37,0xfa,0x21,0x3d,0x7f,0x9f,0x4d,0x51,0x58]
+ wh=str.buf_new()
+ hello_b byte[5]=['H','e','l','l','o']
+ encode_frame(true,OP_TEXT,hello_b[..],true,m,&wh)
+ assert(bytes.eq(wh[..],rfc_hello[..]))
+ fh,uh=decode_frame(rfc_hello[..])?
+ assert(uh==11&&fh.fin&&fh.opcode==OP_TEXT&&fh.masked&&fh.payload.as_str()=="Hello")
  // 4. Control frames: close & pong + back-to-back multi-frame stream.
- ctrl = str.buf_new()
- build_close(1000, "normal", true, m, &ctrl)
- build_pong(hello_b[..], false, z, &ctrl)
- fc, uc = decode_frame(ctrl[..])?
- assert(fc.fin && fc.opcode == OP_CLOSE && fc.payload.len == 8 && bytes.read_u16_be(fc.payload[..], 0) == 1000 && fc.payload.as_str()[2..] == "normal")
- fp, up = decode_frame(ctrl[uc..])?
- assert(uc + up == ctrl.len && fp.fin && fp.opcode == OP_PONG && !fp.masked && fp.payload.as_str() == "Hello")
+ ctrl=str.buf_new()
+ build_close(1000,"normal",true,m,&ctrl)
+ build_pong(hello_b[..],false,z,&ctrl)
+ fc,uc=decode_frame(ctrl[..])?
+ assert(fc.fin&&fc.opcode==OP_CLOSE&&fc.payload.len==8&&bytes.read_u16_be(fc.payload[..],0)==1000&&fc.payload.as_str()[2..]=="normal")
+ fp,up=decode_frame(ctrl[uc..])?
+ assert(uc+up==ctrl.len&&fp.fin&&fp.opcode==OP_PONG&&!fp.masked&&fp.payload.as_str()=="Hello")
  // Long close reason (>123B) caps cleanly to 125B control frame.
- long_r = str.repeat("x", 200)
- lc = str.buf_new(); build_close(1001, long_r.as_str(), false, z, &lc)
- flc, _ = decode_frame(lc[..])?; assert(flc.payload.len == 125)
+ long_r=str.repeat("x",200)
+ lc=str.buf_new();build_close(1001,long_r.as_str(),false,z,&lc)
+ flc,_=decode_frame(lc[..])?;assert(flc.payload.len==125)
  // 5. Adversarial malformed frames.
- assert(_ws_err(rfc_hello[..0]) == 1 && _ws_err(rfc_hello[..1]) == 1 && _ws_err(rfc_hello[..5]) == 1 && _ws_err(rfc_hello[..10]) == 1)
+ assert(_ws_err(rfc_hello[..0])==1&&_ws_err(rfc_hello[..1])==1&&_ws_err(rfc_hello[..5])==1&&_ws_err(rfc_hello[..10])==1)
  // RSV1, RSV2, RSV3 set.
- rsv1 byte[2] = [0xc1, 0x00]; rsv2 byte[2] = [0xa1, 0x00]; rsv3 byte[2] = [0x91, 0x00]
- assert(_ws_err(rsv1[..]) == 4 && _ws_err(rsv2[..]) == 4 && _ws_err(rsv3[..]) == 4)
+ rsv1 byte[2]=[0xc1,0x00];rsv2 byte[2]=[0xa1,0x00];rsv3 byte[2]=[0x91,0x00]
+ assert(_ws_err(rsv1[..])==4&&_ws_err(rsv2[..])==4&&_ws_err(rsv3[..])==4)
  // Reserved opcodes 3..7 and 11..15.
- for rop in [3, 4, 5, 6, 7, 11, 12, 13, 14, 15]:
-  bo byte[2] = [(0x80 | rop) as byte, 0]
-  assert(_ws_err(bo[..]) == 3)
+ for rop in [3,4,5,6,7,11,12,13,14,15]:
+  bo byte[2]=[(0x80|rop) as byte,0]
+  assert(_ws_err(bo[..])==3)
  // Fragmented control frames (CLOSE/PING/PONG with fin=0).
- for cop in [8, 9, 10]:
-  fc0 byte[2] = [cop as byte, 0]
-  assert(_ws_err(fc0[..]) == 6)
-  fc0[0] |= 0x80
-  fc0[1] = 125
-  assert(_ws_err(fc0[..]) == 1)
-  for n in [126, 127, 254, 255]:
-   fc0[1] = n as byte
-   assert(_ws_err(fc0[..]) == 6)
+ for cop in [8,9,10]:
+  fc0 byte[2]=[cop as byte,0]
+  assert(_ws_err(fc0[..])==6)
+  fc0[0]|=0x80
+  fc0[1]=125
+  assert(_ws_err(fc0[..])==1)
+  for n in [126,127,254,255]:
+   fc0[1]=n as byte
+   assert(_ws_err(fc0[..])==6)
  // Non-minimal 16-bit (<126) & 64-bit (<65536) encodings + MSB set on 64-bit length.
- nm16 byte[4] = [0x82, 126, 0, 125]
- nm64 byte[10] = [0x82, 127, 0, 0, 0, 0, 0, 0, 0xff, 0xff]
- msb64 byte[10] = [0x82, 127, 0x80, 0, 0, 0, 0, 0, 0, 1]
- assert(_ws_err(nm16[..]) == 5 && _ws_err(nm64[..]) == 5 && _ws_err(msb64[..]) == 5)
+ nm16 byte[4]=[0x82,126,0,125]
+ nm64 byte[10]=[0x82,127,0,0,0,0,0,0,0xff,0xff]
+ msb64 byte[10]=[0x82,127,0x80,0,0,0,0,0,0,1]
+ assert(_ws_err(nm16[..])==5&&_ws_err(nm64[..])==5&&_ws_err(msb64[..])==5)
  // Truncated extended length headers & max_len exceeded.
- assert(_ws_err(nm16[..3]) == 1 && _ws_err(nm64[..9]) == 1)
- assert(_ws_err(rfc_hello[..], 4) == 7)
+ assert(_ws_err(nm16[..3])==1&&_ws_err(nm64[..9])==1)
+ assert(_ws_err(rfc_hello[..],4)==7)
  // Close frame validation: 1B payload, invalid status code, invalid UTF-8 reason, CRLF injection, UTF-8 truncation.
- c1b byte[3] = [0x88, 0x01, 0x41]
- cbad byte[6] = [0x88, 0x04, 0x03, 0xed, 0x41, 0x42]
- cbadu byte[6] = [0x88, 0x04, 0x03, 0xe8, 0xff, 0xfe]
- bad_text byte[4] = [0x81, 0x02, 0xc3, 0x28]
- assert(_ws_err(c1b[..2]) == 6 && _ws_err(c1b[..]) == 6 && _ws_err(cbad[..]) == 6 && _ws_err(cbadu[..]) == 6 && _ws_err(bad_text[..]) == 8)
- inj = str.buf_new(); client_handshake_req("a.com\r\nX: 1", "/ws", key, &inj); assert(inj.len == 0)
- bad_req = str.buf_new(); client_handshake_req("server.example.com", "/chat", "short", &bad_req); assert(bad_req.len == 0)
- u_r = str.repeat("é", 70); ub = str.buf_new(); build_close(1000, u_r.as_str(), false, z, &ub)
- fu, _ = decode_frame(ub[..])?; assert(fu.payload.len == 124 && str.is_utf8(fu.payload.as_str()[2..]))
+ c1b byte[3]=[0x88,0x01,0x41]
+ cbad byte[6]=[0x88,0x04,0x03,0xed,0x41,0x42]
+ cbadu byte[6]=[0x88,0x04,0x03,0xe8,0xff,0xfe]
+ bad_text byte[4]=[0x81,0x02,0xc3,0x28]
+ assert(_ws_err(c1b[..2])==6&&_ws_err(c1b[..])==6&&_ws_err(cbad[..])==6&&_ws_err(cbadu[..])==6&&_ws_err(bad_text[..])==8)
+ inj=str.buf_new();client_handshake_req("a.com\r\nX: 1","/ws",key,&inj);assert(inj.len==0)
+ bad_req=str.buf_new();client_handshake_req("server.example.com","/chat","short",&bad_req);assert(bad_req.len==0)
+ u_r=str.repeat("é",70);ub=str.buf_new();build_close(1000,u_r.as_str(),false,z,&ub)
+ fu,_=decode_frame(ub[..])?;assert(fu.payload.len==124&&str.is_utf8(fu.payload.as_str()[2..]))
 
 test "ws encoder rejects invalid opcodes, control payloads, close codes, and text":
- z byte[4] = [0, 0, 0, 0]
- out = str.buf_from("prefix")
- encode_frame(true, 3, "", false, z, &out)
- encode_frame(false, OP_PING, "x", false, z, &out)
- encode_frame(true, OP_PING, str.repeat("x", 126), false, z, &out)
- encode_frame(true, OP_CLOSE, "\x03\xed", false, z, &out)
- encode_frame(true, OP_TEXT, "\xff", false, z, &out)
- assert(out.as_str() == "prefix")
+ z byte[4]=[0,0,0,0]
+ out=str.buf_from("prefix")
+ encode_frame(true,3,"",false,z,&out)
+ encode_frame(false,OP_PING,"x",false,z,&out)
+ encode_frame(true,OP_PING,str.repeat("x",126),false,z,&out)
+ encode_frame(true,OP_CLOSE,"\x03\xed",false,z,&out)
+ encode_frame(true,OP_TEXT,"\xff",false,z,&out)
+ assert(out.as_str()=="prefix")
 
 test "ws close status registry roundtrip":
- z byte[4] = [0, 0, 0, 0]
- for status in [1012, 1013, 1014]:
-  cw = str.buf_new(); build_close(status as half, "registered", false, z, &cw)
-  fcw, _ = decode_frame(cw[..])?
-  assert(bytes.read_u16_be(fcw.payload[..], 0) == status)
+ z byte[4]=[0,0,0,0]
+ for status in [1012,1013,1014]:
+  cw=str.buf_new();build_close(status as half,"registered",false,z,&cw)
+  fcw,_=decode_frame(cw[..])?
+  assert(bytes.read_u16_be(fcw.payload[..],0)==status)
 
 test "ws close builder rejects invalid status and UTF-8":
- z byte[4] = [0, 0, 0, 0]
- for status in [1004, 1005, 1006, 1015, 2000, 5000]:
-  invalid = str.buf_new(); build_close(status as half, "", false, z, &invalid); assert(invalid.len == 0)
- bad_reason byte[2] = [0xc3, 0x28]
- invalid = str.buf_new(); build_close(1000, bad_reason[..] as str, false, z, &invalid); assert(invalid.len == 0)
+ z byte[4]=[0,0,0,0]
+ for status in [1004,1005,1006,1015,2000,5000]:
+  invalid=str.buf_new();build_close(status as half,"",false,z,&invalid);assert(invalid.len==0)
+ bad_reason byte[2]=[0xc3,0x28]
+ invalid=str.buf_new();build_close(1000,bad_reason[..] as str,false,z,&invalid);assert(invalid.len==0)
 
 test "ws fragment UTF-8, Host/Key validation, and role masking":
- key = "dGhlIHNhbXBsZSBub25jZQ=="
+ key="dGhlIHNhbXBsZSBub25jZQ=="
  // #76: strict Host validation in client_handshake_req.
- for bad_h in ["", "a/b", "evil@host", "host#f", "host?q", "a\\b", ":80", ":", "a.com:0", "a.com:65536", "a%00b", "a%2fb"]:
-  ob = str.buf_new(); client_handshake_req(bad_h, "/ws", key, &ob); assert(ob.len == 0)
- empty_port = str.buf_new(); client_handshake_req("a.com:", "/ws", key, &empty_port); assert(empty_port.len > 0)
- ok_h = str.buf_new(); client_handshake_req("[::1]:8080", "/ws", key, &ok_h); assert(ok_h.len > 0)
+ for bad_h in ["","a/b","evil@host","host#f","host?q","a\\b",":80",":","a.com:0","a.com:65536","a%00b","a%2fb"]:
+  ob=str.buf_new();client_handshake_req(bad_h,"/ws",key,&ob);assert(ob.len==0)
+ empty_port=str.buf_new();client_handshake_req("a.com:","/ws",key,&empty_port);assert(empty_port.len > 0)
+ ok_h=str.buf_new();client_handshake_req("[::1]:8080","/ws",key,&ok_h);assert(ok_h.len > 0)
  // #77: accept_key, server_handshake_resp, and verify_accept validate Sec-WebSocket-Key.
- for bad_k in ["", "short", "not-base64-24-bytes!!!!!", "AAAAAAAAAAAAAAAAAAAAAA=A", "AAAAAAAAAAAAAAAAAAAAAB==", "AAAAAAAAAAAAAAAAAAAA_Q=="]:
-  ka = str.buf_new(); accept_key(bad_k, &ka); assert(ka.len == 0)
-  sr = str.buf_new(); server_handshake_resp(bad_k, &sr); assert(sr.len == 0)
-  assert(!verify_accept(bad_k, ""))
+ for bad_k in ["","short","not-base64-24-bytes!!!!!","AAAAAAAAAAAAAAAAAAAAAA=A","AAAAAAAAAAAAAAAAAAAAAB==","AAAAAAAAAAAAAAAAAAAA_Q=="]:
+  ka=str.buf_new();accept_key(bad_k,&ka);assert(ka.len==0)
+  sr=str.buf_new();server_handshake_resp(bad_k,&sr);assert(sr.len==0)
+  assert(!verify_accept(bad_k,""))
  // #80: role masking enforcement (client->server masked, server->client unmasked).
- m byte[4] = [1, 2, 3, 4]; z byte[4] = [0, 0, 0, 0]
- wm = str.buf_new(); encode_frame(true, OP_TEXT, "hi", true, m, &wm)
- wu = str.buf_new(); encode_frame(true, OP_TEXT, "hi", false, z, &wu)
- assert(_ws_err(wu[..], 1024, ROLE_SERVER) == 9 && _ws_err(wm[..], 1024, ROLE_CLIENT) == 9 && _ws_err(wu[..], 1024, 3) == 9 && _ws_err(wm[..], 1024, 255) == 9)
- fm, _ = decode_client_frame(wm.as_str())?; fu, _ = decode_server_frame(wu.as_str())?
- assert(fm.payload.as_str() == "hi" && fu.payload.as_str() == "hi")
+ m byte[4]=[1,2,3,4];z byte[4]=[0,0,0,0]
+ wm=str.buf_new();encode_frame(true,OP_TEXT,"hi",true,m,&wm)
+ wu=str.buf_new();encode_frame(true,OP_TEXT,"hi",false,z,&wu)
+ assert(_ws_err(wu[..],1024,ROLE_SERVER)==9&&_ws_err(wm[..],1024,ROLE_CLIENT)==9&&_ws_err(wu[..],1024,3)==9&&_ws_err(wm[..],1024,255)==9)
+ fm,_=decode_client_frame(wm.as_str())?;fu,_=decode_server_frame(wu.as_str())?
+ assert(fm.payload.as_str()=="hi"&&fu.payload.as_str()=="hi")
  // #75: fragmented OP_TEXT + OP_CONT UTF-8 validation (split multi-byte ok, invalid rejected).
- rx = reassembler(1024); f1 = str.buf_new(); f2 = str.buf_new()
- encode_frame(false, OP_TEXT, "\xf0\x9f", false, z, &f1); encode_frame(true, OP_CONT, "\x98\x80", false, z, &f2)
- df1, _ = decode_frame(f1[..])?; df2, _ = decode_frame(f2[..])?
- assert(rx.push(&df1)? == none)
- op, msg = rx.push(&df2)? else trap(); assert(op == OP_TEXT && msg.as_str() == "\xf0\x9f\x98\x80")
+ rx=reassembler(1024);f1=str.buf_new();f2=str.buf_new()
+ encode_frame(false,OP_TEXT,"\xf0\x9f",false,z,&f1);encode_frame(true,OP_CONT,"\x98\x80",false,z,&f2)
+ df1,_=decode_frame(f1[..])?;df2,_=decode_frame(f2[..])?
+ assert(rx.push(&df1)? ==none)
+ op,msg=rx.push(&df2)? else trap();assert(op==OP_TEXT&&msg.as_str()=="\xf0\x9f\x98\x80")
  // Invalid UTF-8 split across OP_TEXT + OP_CONT fails badtext.
- b1 = str.buf_new(); b2 = str.buf_new()
- encode_frame(false, OP_TEXT, "\xc3", false, z, &b1); encode_frame(true, OP_CONT, "\x28", false, z, &b2)
- db1, _ = decode_frame(b1[..])?; db2, _ = decode_frame(b2[..])?
- assert(rx.push(&db1)? == none)
- got_bt = false; _ = rx.push(&db2) !badtext { got_bt = true; none } !_: none
+ b1=str.buf_new();b2=str.buf_new()
+ encode_frame(false,OP_TEXT,"\xc3",false,z,&b1);encode_frame(true,OP_CONT,"\x28",false,z,&b2)
+ db1,_=decode_frame(b1[..])?;db2,_=decode_frame(b2[..])?
+ assert(rx.push(&db1)? ==none)
+ got_bt=false;_=rx.push(&db2) !badtext {got_bt=true;none} !_: none
  assert(got_bt)
  // Truncated UTF-8 at fin=true fails badtext, and stray OP_CONT fails badframe.
- t1 = str.buf_new(); encode_frame(false, OP_TEXT, "\xe2\x82", false, z, &t1)
- t2 = str.buf_new(); encode_frame(true, OP_CONT, "", false, z, &t2)
- dt1, _ = decode_frame(t1[..])?; dt2, _ = decode_frame(t2[..])?
- assert(rx.push(&dt1)? == none)
- got_bt = false; _ = rx.push(&dt2) !badtext { got_bt = true; none } !_: none
- got_bf = false; _ = rx.push(&dt2) !badframe { got_bf = true; none } !_: none
- assert(got_bt && got_bf)
+ t1=str.buf_new();encode_frame(false,OP_TEXT,"\xe2\x82",false,z,&t1)
+ t2=str.buf_new();encode_frame(true,OP_CONT,"",false,z,&t2)
+ dt1,_=decode_frame(t1[..])?;dt2,_=decode_frame(t2[..])?
+ assert(rx.push(&dt1)? ==none)
+ got_bt=false;_=rx.push(&dt2) !badtext {got_bt=true;none} !_: none
+ got_bf=false;_=rx.push(&dt2) !badframe {got_bf=true;none} !_: none
+ assert(got_bt&&got_bf)
 
 test "ws split text survives empty continuations and interleaved control frames":
- text = "xé水🚀"
- rx = reassembler(text.len)
- ping = Frame{fin = true, opcode = OP_PING}
- empty = Frame{opcode = OP_CONT}
+ text="xé水🚀"
+ rx=reassembler(text.len)
+ ping=Frame{fin=true,opcode=OP_PING}
+ empty=Frame{opcode=OP_CONT}
  for i..text.len:
-  part = Frame{opcode = (if i == 0: OP_TEXT else: OP_CONT), payload = str.buf_from(text[i..i + 1])}
-  assert(rx.push(&part)? == none)
-  assert(rx.push(&ping)? == none && rx.push(&empty)? == none)
- end = Frame{fin = true, opcode = OP_CONT}
- op, msg = rx.push(&end)? else trap()
- assert(op == OP_TEXT && msg.as_str() == text)
+  part=Frame{opcode=(if i==0: OP_TEXT else: OP_CONT),payload=str.buf_from(text[i..i+1])}
+  assert(rx.push(&part)? ==none)
+  assert(rx.push(&ping)? ==none&&rx.push(&empty)? ==none)
+ end=Frame{fin=true,opcode=OP_CONT}
+ op,msg=rx.push(&end)? else trap()
+ assert(op==OP_TEXT&&msg.as_str()==text)
 
 test "ws push_owned keeps complete payload storage and validates text across both push modes":
- rx = reassembler(4)
- f = Frame{fin = true, opcode = OP_BIN, payload = str.buf_with_cap(32)}
+ rx=reassembler(4)
+ f=Frame{fin=true,opcode=OP_BIN,payload=str.buf_with_cap(32)}
  f.payload.push("data")
- kind, body = rx.push_owned(f)? else trap()
- assert(kind == OP_BIN && body.cap == 32)
- bad = false
- _ = rx.push_owned(Frame{fin = true, opcode = OP_TEXT, payload = str.buf_from("\xff")}) !badtext { bad = true; none } !_: none
+ kind,body=rx.push_owned(f)? else trap()
+ assert(kind==OP_BIN&&body.cap==32)
+ bad=false
+ _=rx.push_owned(Frame{fin=true,opcode=OP_TEXT,payload=str.buf_from("\xff")}) !badtext {bad=true;none} !_: none
  assert(bad)
- assert(rx.push_owned(Frame{opcode = OP_TEXT, payload = str.buf_from("\xf0\x9f")})? == none)
- last = Frame{fin = true, opcode = OP_CONT, payload = str.buf_from("\x98\x80")}
- op, text = rx.push(&last)? else trap()
- assert(op == OP_TEXT && text.as_str() == "\xf0\x9f\x98\x80" && body.as_str() == "data")
+ assert(rx.push_owned(Frame{opcode=OP_TEXT,payload=str.buf_from("\xf0\x9f")})? ==none)
+ last=Frame{fin=true,opcode=OP_CONT,payload=str.buf_from("\x98\x80")}
+ op,text=rx.push(&last)? else trap()
+ assert(op==OP_TEXT&&text.as_str()=="\xf0\x9f\x98\x80"&&body.as_str()=="data")

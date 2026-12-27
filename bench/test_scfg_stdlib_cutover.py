@@ -19,6 +19,7 @@ PENDING = {
     **dict.fromkeys((
         "_http_head", "cookies", "h2", "h2_hdr", "http", "http_frame", "http_host", "http_wire", "ws", "ws_wire",
     ), HTTP),
+    "ws_session": FS,
     **dict.fromkeys(("_sync_pool_wait_test", "channel", "context", "par"), {"par": {"E122": 1}}),
     **dict.fromkeys(("_mock_hooks", "mock"), MOCK),
     **dict.fromkeys(("owned_map", "owned_set"), VEC),
