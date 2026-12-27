@@ -8,6 +8,7 @@ _KERNEL=0
 _BCRYPT=1
 _WINSOCK=2
 _CRT=3
+_NOT_CALLABLE=ast.NO-2
 
 struct Dll: stem str,names Vec<str>,tab,off uint
 struct Slot: dll,index uint
@@ -71,9 +72,11 @@ Providers.resolve(n str) uint:
   return legacy
  if ucrt: return _CRT
  if custom!=ast.NO: return custom
+ if named==_CRT&&pe_crt_exports.ucrt_data(n): return _NOT_CALLABLE
+ if named!=ast.NO&&named==legacy&&pe_crt_exports.legacy_data(n): return _NOT_CALLABLE
  named
 
-Plan._bind(a *Asm,sm const *tys.Sema,p Providers,slots *Vec<Slot>) ?uint:
+Plan._bind(a *Asm,sm *tys.Sema,p Providers,slots *Vec<Slot>):
  use seen=map.str_new()
  // Store the extern ID until the DLL and its ordinal in our table are known.
  for i..a.fixes.len:
@@ -91,10 +94,12 @@ Plan._bind(a *Asm,sm const *tys.Sema,p Providers,slots *Vec<Slot>) ?uint:
   if slots[i].dll!=ast.NO: continue
   n=sm.externs[slots[i].index].link
   d=p.resolve(n)
-  if d>=dlls.len: return slots[i].index
+  if d>=dlls.len:
+   if d==_NOT_CALLABLE: err=pool.join3(&sm.ctx.sp,"Windows data export '",n,"' is not callable")
+   else: err=pool.join3(&sm.ctx.sp,"cannot select a Windows DLL for '",n,"', specify one provider with -l")
+   return
   slots[i]=Slot{d,dlls[d].names.len}
   dlls[d].names.push(n)
- none
 
 Plan._layout() !overflow:
  for d..dlls.len:
@@ -147,11 +152,8 @@ _plan(a *Asm,sm *tys.Sema,link ?const *pkg_link.Direct,k32,bc,ws *Vec<str>) Plan
    if im.err.len>0: return im
  use slots=vec.new<Slot>()
  if sm.externs.len>0:
-  if xid=im._bind(a,sm,p,&slots):
-   im.close()
-   name=sm.externs[xid].link
-   err=pool.join3(&sm.ctx.sp,"cannot select a Windows DLL for '",name,"', specify one provider with -l")
-   return Plan{=err}
+  im._bind(a,sm,p,&slots)
+  if im.err.len>0: return im
  im._layout() !_: {im.err="Windows import table exceeds 32-bit RVAs";return im}
  if slots.len>0||im.dlls[_BCRYPT].names.len>0||im.dlls[_WINSOCK].names.len>0: im._flatten(a,slots[..])
  im

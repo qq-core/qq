@@ -1,4 +1,4 @@
-"""Check that SQLite's data exports cannot satisfy PE function imports."""
+"""Check that known DLL data exports cannot satisfy PE32+ function calls."""
 import argparse
 from hashlib import sha256
 import json
@@ -26,6 +26,7 @@ main() int uses mem:
 def check(qq, cwd):
     source, image, receipt = (cwd / n for n in ("main.qq", "app.exe", "receipt.json"))
     source.write_text(SOURCE, encoding="ascii")
+    (cwd / "empty").mkdir()
     tools = {"PATH": str(cwd / "empty"), "QQ_STD": str(ROOT / "std"), "QQ_HOME": str(cwd / "home")}
     build = [qq, "build", "-t", TARGET, "--verify-output", "--receipt", receipt, "-o", image, source]
     for sqlite, flags in (("sqlite3", ["-lsqlite3", "-lcompanion"]),
@@ -45,9 +46,24 @@ def check(qq, cwd):
         assert any(f"cannot select a Windows DLL for '{name}'".encode() in res.stderr for name in DATA), res.stderr
 
 
+    for lib, symbol in (("ucrt", "_wctype"), ("UCRTBASE.DLL", "_mbcasemap"),
+                        ("msvcrt", "__argc"), ("MSVCRT.DLL", "_iob")):
+        source.write_text(f"extern {symbol}() i32\nmain() int uses mem: {symbol}() as int\n", encoding="ascii")
+        message = f"Windows data export '{symbol}' is not callable".encode()
+        for mode in ([], ["--release"]):
+            res = subprocess.run([*build, *mode, "-l" + lib], capture_output=True, timeout=30, cwd=cwd, env=tools)
+            assert res.returncode and message in res.stderr, res.stderr
+            assert not image.exists() and not receipt.exists(), res
+
+    # A different DLL can export a function with the same name.
+    source.write_text("extern _wctype() i32\nmain() int uses mem: _wctype() as int\n", encoding="ascii")
+    subprocess.run([*build, "-lucrt", "-lcompanion"], check=True, timeout=30, cwd=cwd, env=tools)
+    assert _pe_imports(image) == {"kernel32.dll": ["ExitProcess"], "companion.dll": ["_wctype"]}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", required=True, type=Path)
     with tempfile.TemporaryDirectory(prefix="qq-pe-sqlite-") as tmp:
         check(parser.parse_args().qq.resolve(), Path(tmp).resolve())
-    print("PE SQLite provider selection passed.")
+    print("PE function and data provider selection passed.")

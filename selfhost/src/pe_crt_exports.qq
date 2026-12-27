@@ -5,6 +5,18 @@
 pkg ucrt(n str) bool: pe_exports.has(_UCRT,n)
 pkg legacy(n str) bool: pe_exports.has(_MSVCRT,n)
 
+// These named data exports are present in the Win64 Microsoft or Wine DLLs.
+pkg ucrt_data(n str) bool: n in "__dcrt_initial_narrow_environment","_mbcasemap","_wctype"
+pkg legacy_data(n str) bool: pe_exports.has(_MSVCRT_DATA,n)
+
+_MSVCRT_DATA=r"
+??_7__non_rtti_object@@6B@ ??_7bad_cast@@6B@ ??_7bad_typeid@@6B@ ??_7exception@@6B@ _HUGE __argc __argv
+__badioinfo __initenv __lc_codepage __lc_collate_cp __lc_handle __mb_cur_max __pioinfo __setlc_active
+__unguarded_readlc_active __wargv __winitenv _acmdln _aexit_rtn _commode _ctype _daylight _dstbias _environ
+_fileinfo _fmode _iob _mbcasemap _mbctype _osplatform _osver _pctype _pgmptr _pwctype _sys_errlist _sys_nerr
+_timezone _tzname _wcmdln _wctype _wenviron _winmajor _winminor _winver _wpgmptr
+"
+
 _UCRT=r"
 _Cbuild _Cmulcc _Cmulcr _CreateFrameInfo _CxxThrowException _Exit _FCbuild _FCmulcc _FCmulcr _FindAndUnlinkFrame
 _GetImageBase _GetThrowImageBase _Getdays _Getmonths _Gettnames _IsExceptionObjectToBeDestroyed _LCbuild
