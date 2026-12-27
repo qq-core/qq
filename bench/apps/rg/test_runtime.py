@@ -36,7 +36,8 @@ class RuntimeTest(unittest.TestCase):
                     f"linux-vdso.so.1 (0x1)\nlibexample.so => ./{library.name} (0x2)\n{loader} (0x3)\n", "")
 
             settings = dict(LD_BIND_NOW="", RUST_MIN_STACK="2097152")
-            with patch("apps.flagship.subprocess.run", side_effect=resolve), patch.dict(os.environ, settings):
+            with (patch("apps.flagship.subprocess.run", side_effect=resolve),
+                  patch.dict(os.environ, settings, clear=True)):
                 runtime = runtime_identity(work, info)
                 libs = runtime["libraries"]
                 self.assertEqual([lib["path"] for lib in libs["qq"]], [str(library), str(loader)])
@@ -51,7 +52,11 @@ class RuntimeTest(unittest.TestCase):
                            samples=samples, vmhwm_kib=dict.fromkeys(programs))
                 case.write_text(json.dumps(row) + "\n")
                 self.assertEqual(read_rounds(case, row["cohort"], programs, pages), [row])
-                for key, value in (("LD_BIND_NOW", "1"), ("RUST_MIN_STACK", "33554432")):
+                old = dict(runtime, settings_sha256="98c8aec014622d1e315261e90a419719b63ddf393fc1deb0ed38244b996a65d9")
+                with self.assertRaisesRegex(ValueError, "Inconsistent measurement"):
+                    read_rounds(case, dict(cohort, runtime=old), programs, pages)
+                for key, value in (("LD_BIND_NOW", "1"), ("RUST_MIN_STACK", "33554432"),
+                                   ("MALLOC_MMAP_THRESHOLD_", "4096"), ("MALLOC_ARENA_MAX", "1")):
                     with self.subTest(key=key), patch.dict(os.environ, {key: value}):
                         tuned = runtime_identity(work, info)
                         self.assertEqual(tuned["libraries"], libs)

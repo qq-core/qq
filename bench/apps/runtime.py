@@ -1,4 +1,4 @@
-"""Linux library and loader settings records for benchmark cohorts."""
+"""Linux libraries and runtime settings for benchmark cohorts."""
 from hashlib import sha256
 import json
 import os
@@ -10,17 +10,20 @@ from .flagship import linked_libraries
 
 _LOADER_VARIABLES = ("GLIBC_TUNABLES", "LD_AUDIT", "LD_BIND_NOW", "LD_DYNAMIC_WEAK",
                      "LD_HWCAP_MASK", "LD_LIBRARY_PATH", "LD_PRELOAD")
+_ALLOCATOR_VARIABLES = ("MALLOC_ARENA_MAX", "MALLOC_ARENA_TEST", "MALLOC_CHECK_", "MALLOC_MMAP_MAX_",
+                        "MALLOC_MMAP_THRESHOLD_", "MALLOC_PERTURB_", "MALLOC_TOP_PAD_", "MALLOC_TRIM_THRESHOLD_")
 
 
 def settings_fingerprint(*, extra_variables=(), env=None):
     """Record selected settings without storing their values."""
     launch = os.environ if env is None else env
-    settings = json.dumps({key: launch.get(key) for key in (*_LOADER_VARIABLES, *extra_variables)})
-    return sha256(settings.encode()).hexdigest()
+    # Include unset allocator settings so older cohorts cannot be mistaken for verified defaults.
+    settings = {key: launch.get(key) for key in (*_LOADER_VARIABLES, *_ALLOCATOR_VARIABLES, *extra_variables)}
+    return sha256(json.dumps(settings).encode()).hexdigest()
 
 
 def capture_runtime(programs, *, cwd=None, extra_variables=(), env=None):
-    """Record Linux dependencies resolved by ldd and selected launch settings."""
+    """Record Linux dependencies resolved by ldd and selected runtime settings."""
     launch = os.environ if env is None else env
     libraries = {name: linked_libraries(binary, cwd=cwd, env=launch) for name, binary in programs.items()}
     return dict(libraries=libraries, settings_sha256=settings_fingerprint(extra_variables=extra_variables, env=launch))
