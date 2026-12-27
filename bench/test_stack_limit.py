@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from direct_host import unique_fields
+
 
 WORKERS = """leaf(n uint):
  buf byte[96]
@@ -40,15 +42,26 @@ def check(compiler, case, limit, expected, *flags):
         [compiler, "check", "--json", "--no-cache", *flags, "--stack-limit", str(limit), case],
         capture_output=True, text=True, timeout=30,
     )
-    assert result.returncode == int(expected is not None), (compiler, case, result)
-    report = json.loads(result.stdout)
+    rejected = expected is not None
+    if result.returncode != int(rejected) or result.stderr:
+        raise RuntimeError(f"Unexpected stack check command result {result}")
+    report = json.loads(result.stdout, object_pairs_hook=unique_fields)
+    if not isinstance(report, dict) or report.get("ok") is not (not rejected):
+        raise RuntimeError(f"Unexpected stack check status from {result.args!r} with {report!r}")
+    errors = report.get("errors", [])
     if expected is None:
-        assert report["ok"], report
+        if errors != []:
+            raise RuntimeError(f"Unexpected stack check diagnostics from {result.args!r} with {errors!r}")
         return
-    error, = report["errors"]
     line, message = expected
-    assert (error["code"], error["line"]) == ("E136", line), error
-    assert message in error["msg"], error
+    if isinstance(errors, list) and len(errors) == 1 and isinstance(errors[0], dict):
+        error = errors[0]
+        detail = error.get("msg")
+        if (error.get("level") == "error" and error.get("code") == "E136"
+                and type(error.get("line")) is int and error["line"] == line
+                and isinstance(detail, str) and message in detail):
+            return
+    raise RuntimeError(f"Expected one matching E136 from {result.args!r} with {errors!r}")
 
 
 def run(stage0, selfhost):
