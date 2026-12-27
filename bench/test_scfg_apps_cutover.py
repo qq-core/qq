@@ -12,18 +12,12 @@ from safety_cfg_cutover import check_report, function_coverage, global_coverage,
 ROOT = Path(__file__).resolve().parents[1]
 
 # Remove each entry as its imported module or caller becomes clean. Other files must pass.
-VEC = {"vec": {"E130": 1}}
 FS = {"fs": {"E122": 1}, "fs_ops": {"E122": 2}, "fs_walk": {"E122": 2}}
-URL = {"url": {"E132": 1}}
-HTTP = {**FS, **URL}
-TOML = {"toml": {"E130": 22}}
-SERDE = {"serde": {"E123": 1, "E130": 2}}
-BUFIO = {"bufio": {"E130": 4, "E132": 2}}
 CSV = {"csv": {"E130": 1}}
 APPS = {
     "hash/hash": {},
-    "http/http": {**HTTP, **VEC},
-    "data/data": {**TOML, **VEC, **BUFIO, **CSV},
+    "http/http": FS,
+    "data/data": CSV,
     "rg/search": {},
 }
 
