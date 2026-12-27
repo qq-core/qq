@@ -438,7 +438,7 @@ emit_e112(fc *chk.FnCtx, id uint, caught bool) uses alloc mem io:
  info=sm.einfo[id]
  reason=if caught: "Adding '?' would bypass the outer handler"
  elif fc.in_defer: "A 'defer' block cannot propagate errors"
- else: ""
+ else: err_payload.propagation_refusal(sm,fc.fn_id,info.err_s,info.err_n)
  msg="unhandled fallible expression (use '?' or 'catch')"
  if info.err_n>0:
   tags=Buf{}

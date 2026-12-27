@@ -10,6 +10,12 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TIP = "propagate with '?' or handle with 'catch'"
+HANDLE = "Use 'catch' here. The caller's declared error set does not cover every tag and payload type"
+DECLARED_CALLERS = (
+    ("other", "read() catch { bad: 0 }", False),
+    ("bad(byte)", "read() catch { bad: 0 }", False),
+    ("bad(uint)", "read()?", True),
+)
 CASES = (
     (
         "typed",
@@ -68,9 +74,9 @@ CASES = (
 )
 
 
-def run(exe, case, settings):
-    result = subprocess.run(
-        [exe, "check", "--json", str(case)],
+def check(exe, case, settings, *flags):
+    return subprocess.run(
+        [exe, "check", "--json", *flags, str(case)],
         cwd=case.parent,
         env=settings,
         check=False,
@@ -78,11 +84,37 @@ def run(exe, case, settings):
         capture_output=True,
         timeout=20,
     )
+
+
+def run(exe, case, settings, *flags):
+    result = check(exe, case, settings, *flags)
     assert result.returncode == 1 and not result.stderr, (exe, result)
     row = json.loads(result.stdout)
     assert not row["ok"] and len(row["errors"]) == 1, (exe, row)
     error, = row["errors"]
+    if "--fix" in flags:
+        assert bool(row.get("edits")) == bool(error.get("fix")), (exe, row)
     return error["code"], error["line"], error["msg"], error.get("fix")
+
+
+def check_declared_caller(exe, path, settings, flags):
+    for allowed, repair, has_fix in DECLARED_CALLERS:
+        header = f"read() uint!bad(uint): fail bad(7)\naction() uint!{allowed}: "
+        source = header + "read()\n"
+        path.write_text(source, encoding="utf-8")
+        msg = f"unhandled error(s) 'bad(uint)': {TIP}" if has_fix else f"unhandled error(s) 'bad(uint)'. {HANDLE}"
+        code, line, actual, fix = run(exe, path, settings, *flags, "--fix", "--dry-run")
+        assert (code, line, actual) == ("E112", 2, msg), (exe, allowed, actual)
+        assert bool(fix) == has_fix, (exe, allowed, fix)
+        if fix:
+            lo, hi = fix["p"]
+            assert source[lo:hi] == fix["old"] and fix["new"] == repair, (exe, allowed, fix)
+            source = source[:lo] + fix["new"] + source[hi:]
+        else:
+            source = header + repair + "\n"
+        path.write_text(source, encoding="utf-8")
+        result = check(exe, path, settings, *flags)
+        assert result.returncode == 0 and not result.stderr, (exe, allowed, result)
 
 
 def main() -> None:
@@ -111,7 +143,11 @@ def main() -> None:
                 assert bool(fix) == has_fix, (exe, name, fix)
                 if fix:
                     assert fix["new"] == fix["old"] + "?", (exe, name, fix)
-    print(f"PASS {len(CASES)} payload-aware E112 cases in both compilers")
+        path = root / "declared_caller.qq"
+        for flags in ((), ("--safety-cfg-cutover",)):
+            for exe in compilers:
+                check_declared_caller(exe, path, settings, flags)
+    print(f"PASS {len(CASES) + len(DECLARED_CALLERS)} payload-aware E112 cases in both compilers")
 
 
 if __name__ == "__main__":

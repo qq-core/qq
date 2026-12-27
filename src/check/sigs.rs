@@ -400,7 +400,14 @@ impl Checker<'_> {
         let Some(errs) = self.expr_err.get(&id) else { return };
         let reason = if caught { "Adding '?' would bypass the outer handler" }
             else if ctx.in_defer { "A 'defer' block cannot propagate errors" }
-            else { "" };
+            else if let Some(allowed) = ctx.fn_id.and_then(|fid| self.fns[fid.0 as usize].errs_explicit.as_ref())
+                && errs.iter().any(|tag| allowed.member(tag).is_none_or(|(expected, _)| {
+                    let actual = errs.payload(tag);
+                    actual != expected && ![actual, expected].contains(&Some(self.types.error))
+                }))
+            {
+                "The caller's declared error set does not cover every tag and payload type"
+            } else { "" };
         let msg = if errs.is_empty() {
             if reason.is_empty() { "unhandled fallible expression (use '?' or 'catch')".into() } else { "unhandled error".into() }
         } else {
