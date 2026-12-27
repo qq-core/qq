@@ -11,16 +11,23 @@ function treeSitterCli() {
   )
 }
 
-function run(parser, command, args, maxBuffer = 8 * 1024 * 1024) {
+function run(parser, command, args) {
   return spawnSync(parser.cli, [command, '--lib-path', parser.library,
     '--lang-name', 'qq', ...args], {
     cwd: parser.root,
     encoding: 'utf8',
-    maxBuffer,
+    maxBuffer: 8 * 1024 * 1024,
   })
 }
 
-function withParser(root, callback) {
+function output(result) {
+  if (result.error) throw result.error
+  if (result.status !== 0) throw new Error(result.stdout + result.stderr)
+  return result.stdout
+}
+
+function withParser(callback) {
+  const root = path.resolve(__dirname, '..')
   const cli = treeSitterCli()
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'tree-sitter-qq-'))
   const suffix = process.platform === 'win32' ? '.dll' :
@@ -33,18 +40,17 @@ function withParser(root, callback) {
       encoding: 'utf8',
       maxBuffer: 8 * 1024 * 1024,
     })
-    if (build.error) throw build.error
-    if (build.status !== 0) {
-      throw new Error(`${build.stderr || ''}${build.stdout || ''}`)
-    }
-    return callback(parser)
+    output(build)
+    return callback(parser, path.join(temp, 'input.qq'))
   } finally {
     fs.rmSync(temp, { recursive: true, force: true })
   }
 }
 
-module.exports = { parse: (parser, files, maxBuffer) =>
-  run(parser, 'parse', files, maxBuffer),
-query: (parser, queryPath, files, maxBuffer) =>
-  run(parser, 'query', [queryPath, ...files], maxBuffer),
-withParser }
+module.exports = {
+  withParser,
+  output,
+  corpus: parser => run(parser, 'test', []),
+  parse: (parser, files) => run(parser, 'parse', files),
+  query: (parser, queryPath, files) => run(parser, 'query', [queryPath, ...files]),
+}

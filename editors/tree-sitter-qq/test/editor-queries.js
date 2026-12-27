@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
-const { parse, query } = require('./parser-cli')
+const { parse, query, output } = require('./parser-cli')
 
 module.exports = function checkEditorQueries(parser, file) {
   fs.writeFileSync(file, [
@@ -23,11 +23,6 @@ module.exports = function checkEditorQueries(parser, file) {
     '',
   ].join('\n'))
 
-  function output(result) {
-    if (result.error) throw result.error
-    assert.equal(result.status, 0, result.stderr || result.stdout)
-    return result.stdout
-  }
   output(parse(parser, [file]))
 
   function captures(name) {
