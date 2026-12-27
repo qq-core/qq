@@ -10,6 +10,10 @@ import std/rand
 import std/str
 
 pkg ok_path(s str) bool: s.len>0&&str.index_of_byte(s,0)==none
+pkg ok_child_name(name str) bool:
+ if name.len==0||name.len>255||name in ".","..": return false
+ for i..name.len: if name[i]=='/'||name[i]=='\\'||name[i]==0: return false
+ true
 pkg trim_slash(p str) str {e=p.len;while e>1&&p[e-1]=='/': e--;p[..e]}
 pkg mode_with_exec(mode uint) uint: (mode&0o7777)|((mode&0o444)>>2)
 

@@ -9,26 +9,25 @@ import std/vec
 
 /// Buffered byte/line reader over an owned `fs.File`, stdin, or borrowed `str`/`const []byte`.
 struct Reader:
- _file vec.Vec<fs.File>
+ _file fs.File
  _src str
  _buf vec.Vec<byte>
  _pos, _end uint
- _stdin, _eof bool
+ _from_file, _stdin, _eof bool
 
 /// Creates a buffered reader taking ownership of `f` with buffer size `cap` (default 8192).
 reader_file(f fs.File, cap uint = 8192) Reader uses alloc:
  c = if cap == 0: 8192 else: cap
- fv = vec.with_cap<fs.File>(1); fv.push(f)
- Reader{_file=fv _src="" _buf=vec.zeros<byte>(c)}
+ Reader{_file=f _buf=vec.zeros<byte>(c) _from_file=true}
 
 /// Creates a buffered reader over stdin (fd 0) with buffer size `cap` (default 8192). Does not close fd 0.
 reader_stdin(cap uint = 8192) Reader uses alloc:
  c = if cap == 0: 8192 else: cap
- Reader{_file=vec.new<fs.File>() _src="" _buf=vec.zeros<byte>(c) _stdin=true}
+ Reader{_file=fs.closed_file() _src="" _buf=vec.zeros<byte>(c) _stdin=true}
 
 /// Creates a zero-allocation buffered reader borrowing `s`.
 reader_str(s str) Reader:
- Reader{_file=vec.new<fs.File>() _src=s _buf=vec.new<byte>() _end=s.len _eof=(s.len == 0)}
+ Reader{_file=fs.closed_file() _src=s _buf=vec.new<byte>() _end=s.len _eof=(s.len == 0)}
 
 /// Creates a zero-allocation buffered reader borrowing `b`.
 reader_bytes(b const []byte) Reader: reader_str(b)
@@ -37,22 +36,28 @@ reader_bytes(b const []byte) Reader: reader_str(b)
 Reader.buffered() uint: _end - _pos
 
 /// Returns true iff all input has been consumed and EOF was reached.
-Reader.eof() bool: (_eof || (_file.len == 0 && !_stdin)) && _pos == _end
+Reader.eof() bool: (_eof || !_has_stream()) && _pos == _end
 
 /// Closes the underlying file (if owned) and releases the read buffer. Leaves stdin open.
 Reader.close() uses io alloc:
- _file.close(); _buf.close(); _src = ""; _pos = 0; _end = 0; _stdin = false; _eof = true
+ _file.close(); _buf.close(); _src = ""; _pos = 0; _end = 0; _from_file = false; _stdin = false; _eof = true
 
-Reader._has_stream() bool: _file.len > 0 || _stdin
+Reader._has_stream() bool: _from_file || _stdin
 Reader._buffer() str: if _has_stream(): _buf[.._end] as str else: _src
 
+Reader._stream_fd() uint!read:
+ if _stdin: return 0
+ _file.open && _file.fd >= 0 else read
+ _file.fd as uint
+
 Reader._read_stream(dst bytes) uint!read uses io:
- if _stdin: io.read_stdin_bytes(dst)? else: _file[0].read(dst)?
+ if _stdin: io.read_stdin_bytes(dst)? else: _file.read(dst)?
 
 Reader._refill() uint!read uses io:
  if !_has_stream() || _eof: return 0
  _pos = 0; _end = 0
- _end = if _stdin: io.read_stdin_bytes(_buf[..])? else: _file[0].read(_buf[..])?
+ fd = _stream_fd()?
+ _end = io.read_bytes_fd(fd, _buf[..])?
  _eof = _end == 0
  _end
 
@@ -141,10 +146,7 @@ Reader.read_exact_into(n uint, out *str.Buf)!read|eof uses io alloc:
   if _pos == _end:
    // Read whole refills into available capacity. Keep read-ahead for the tail.
    if rem >= _buf.len && _buf.len > 0 && !_eof && rem <= out.cap - out.len && _has_stream():
-    fd = 0
-    if !_stdin:
-     if !_file[0].open || _file[0].fd < 0 { out.truncate(start); fail read }
-     fd = _file[0].fd as uint
+    fd = _stream_fd() !read { out.truncate(start); fail read }
     count = rem - rem % _buf.len
     end = out.len + count
     got = io.fill_fd(fd, out, end) !read { out.truncate(start); fail read }
@@ -175,30 +177,29 @@ Reader.skip_until(delim byte) uint!read uses io:
 
 /// Buffered writer targeting an owned `fs.File`, stdout, or an in-memory `str.Buf`.
 struct Writer:
- _file vec.Vec<fs.File>
+ _file fs.File
  _buf str.Buf
  _cap, _written uint
- _stdout bool
+ _from_file, _stdout bool
 
 /// Creates a buffered writer taking ownership of `f` with buffer capacity `cap` (default 8192).
 writer_file(f fs.File, cap uint = 8192) Writer uses alloc:
  c = if cap == 0: 8192 else: cap
- fv = vec.with_cap<fs.File>(1); fv.push(f)
- Writer{_file=fv _buf=str.buf_with_cap(c) _cap=c}
+ Writer{_file=f _buf=str.buf_with_cap(c) _cap=c _from_file=true}
 
 /// Creates a buffered writer targeting stdout (fd 1) with buffer capacity `cap` (default 8192). Does not close fd 1.
 writer_stdout(cap uint = 8192) Writer uses alloc:
  c = if cap == 0: 8192 else: cap
- Writer{_file=vec.new<fs.File>() _buf=str.buf_with_cap(c) _cap=c _stdout=true}
+ Writer{_file=fs.closed_file() _buf=str.buf_with_cap(c) _cap=c _stdout=true}
 
 /// Creates an in-memory buffered writer backed by `str.Buf`.
 writer_buf(cap uint = 4096) Writer uses alloc:
- Writer{_file=vec.new<fs.File>() _buf=str.buf_with_cap(cap)}
+ Writer{_file=fs.closed_file() _buf=str.buf_with_cap(cap)}
 
-Writer._has_sink() bool: _file.len > 0 || _stdout
+Writer._has_sink() bool: _from_file || _stdout
 
 Writer._write_sink(data const []byte) uint!write uses io:
- if _stdout: io.write_stdout_bytes(data)? else: _file[0].write(data)?
+ if _stdout: io.write_stdout_bytes(data)? else: _file.write(data)?
 
 /// Flushes buffered bytes to the underlying file or stdout (no-op for in-memory writers).
 /// On error only the unwritten suffix remains buffered for retry.
@@ -251,7 +252,7 @@ Writer.close() uses io alloc:
  flush() !write: _ = 0
  _file.close()
  _buf.close()
- _stdout = false
+ _from_file = false; _stdout = false
 
 test "bufio in-memory Reader and Writer edge cases":
  r0 = reader_str("")
@@ -306,7 +307,7 @@ test "bufio in-memory Reader and Writer edge cases":
  wb.write_line("hello")?; wb.write_str("wo")?; wb.write_byte('r')?; tail byte[2] = ['l','d']; wb.write(tail[..])?
  wb.flush()?
  assert(wb.view() == "hello\nworld" && wb.written() == 11 && wb.buffered() == 11)
- bad = writer_file(fs.File{fd=-1}, 8)
+ bad = writer_file(fs.closed_file(), 8)
  bad.write_str("retry")?
  failed = false
  bad.flush() !write: failed = true
@@ -320,9 +321,10 @@ test "bufio fs.File round-trip with tiny 3-byte refill, split CRLF, and zero-all
   wf = writer_file(fs.create(p)?, 4)
   wf.write_str("ab\r\ncde\r\n")?
   wf.write_line("0123456789")?
-  wf.write_str("no_nl_tail")?
-  wf.flush()?
-  assert(wf.buffered() == 0 && wf.written() == 30)
+  wf.write_str("no_nl_")?
+  wf.write_str("tail")?
+  // The next reader checks that scope exit flushes the remaining four bytes.
+  assert(wf.buffered() == 4 && wf.written() == 30)
  // Tiny 3-byte buffer forces `\r\n` split across refill boundary (`"ab\r"` | `"\ncd"` | `"e\r\n"`).
  if true:
   rf = reader_file(fs.open(p)?, 3)
