@@ -63,7 +63,7 @@ Asm._rec(s uint, k, r1, r2, sz byte, aux int) uses alloc:
  rec_end = code.len
 
 Asm.pos() uint: code.len
-Asm.u8(v uint) uses alloc { if code.len >= code.cap { code.reserve(1) }; trust { code.ptr[code.len] = (v & 0xff) as byte; code.len++ } }
+Asm.u8(v uint) uses alloc: code.push_byte(v as byte)
 Asm.u32(v uint) uses alloc { if code.len + 4 > code.cap { code.reserve(4) }; trust { p = code.ptr; n = code.len; p[n] = (v & 0xff) as byte; p[n + 1] = ((v >> 8) & 0xff) as byte; p[n + 2] = ((v >> 16) & 0xff) as byte; p[n + 3] = ((v >> 24) & 0xff) as byte; code.len = n + 4 } }
 Asm.u64(v uint) uses alloc { u32(v); u32(v >> 32) }
 Asm.rel32_slot() uint uses alloc { p = code.len; u32(0); p }
@@ -348,7 +348,7 @@ Asm.call_pos(target uint) uses alloc:
  p = call_rel32(); _= patch_rel32(p, target)
 
 // --- Post-emit XInsn sizing, emission, and register/flag metadata ---
-_b_u8(b *Buf, v uint) uses alloc { if b.len >= b.cap { b.reserve(1) }; trust { b.ptr[b.len] = (v & 0xff) as byte; b.len++ } }
+_b_u8(b *Buf,v uint) uses alloc: b.push_byte(v as byte)
 _b_u32(b *Buf, v uint) uses alloc { if b.len + 4 > b.cap { b.reserve(4) }; trust { p = b.ptr; n = b.len; p[n] = (v & 0xff) as byte; p[n + 1] = ((v >> 8) & 0xff) as byte; p[n + 2] = ((v >> 16) & 0xff) as byte; p[n + 3] = ((v >> 24) & 0xff) as byte; b.len = n + 4 } }
 _b_rex(b *Buf, w bool, r, x, bb uint, force bool) uses alloc:
  v = (if w: 8 else: 0) | (((r >> 3) & 1) << 2) | (((x >> 3) & 1) << 1) | ((bb >> 3) & 1)
