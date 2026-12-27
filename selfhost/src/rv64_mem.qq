@@ -170,38 +170,31 @@ _emit_idx_base(g *RGen, eid uint) (uint, int) uses alloc mem:
  if chk { if bty.kind == K_ARRAY: g.a.li(T1, bty.b) else: ld_w_fp(g, T1, ls); trap_if(g, BR_GEU, A0, T1, 5) }
  ld_w_fp(g, T0, bs); emit_scale_add(&g.a, A0, T0, esz); return (A0, 0)
 
-try_load_lval_to(g *RGen, eid, ty, rd uint) bool uses alloc mem:
- if !is_scalar(g.sm, ty): return false
- ex = g.sm.ctx.exprs[eid]; ei = g.sm.einfo[eid]
- if can_simple(g, eid, ty): return try_emit_simple(g, eid, rd)
- if ex.kind == EK_FIELD && ei.rk == RK_FIELD && drop_temp.field_pending(g.sm, ex.a).1 == NO:
-  br, off = emit_field_base(g, eid); sz = g.sm.ty_size(ty)
-  if sz == 0: g.a.li(rd, 0) else: g.a.load_sz(rd, br, off, sz, g.sm.is_signed(ty))
-  return true
- if ex.kind == EK_INDEX && !ex.flag && drop_plan.pending_cf(g.sm, ex.a) == NO:
-  br, off = emit_idx_base(g, eid); sz = g.sm.ty_size(ty)
-  if sz == 0: g.a.li(rd, 0) else: g.a.load_sz(rd, br, off, sz, g.sm.is_signed(ty))
-  return true
- false
+_has_base(sm *Sema,id uint) bool:
+ e=sm.ctx.exprs[id]
+ if e.kind==EK_FIELD: return sm.einfo[id].rk==RK_FIELD&&drop_temp.field_pending(sm,e.a).1==NO
+ e.kind==EK_INDEX&&!e.flag&&drop_plan.pending_cf(sm,e.a)==NO
 
-is_pure_lval_addr(g *RGen, eid uint) bool:
- sm = g.sm; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]
- if ex.kind == EK_FIELD && ei.rk == RK_FIELD && drop_temp.field_pending(sm, ex.a).1 == NO:
-  return is_call_free(sm, ex.a) && !has_blk_expr(sm, ex.a)
- if ex.kind == EK_INDEX && !ex.flag && drop_plan.pending_cf(sm, ex.a) == NO:
-  bt = sm.einfo[ex.a].ty; bty = sm.tys[bt]
-  if bty.kind == K_PTR && sm.vec_buf_elem(bt) == NO: return is_call_free(sm, ex.a) && is_call_free(sm, ex.b) && !has_blk_expr(sm, ex.a) && !has_blk_expr(sm, ex.b)
-  if bty.kind == K_ARRAY && (g.unchecked || is_elid(g, eid) || bk_util.idx_const_ok(sm, ex.b, bty.b)):
-   return is_call_free(sm, ex.a) && is_call_free(sm, ex.b) && !has_blk_expr(sm, ex.a) && !has_blk_expr(sm, ex.b)
- false
+pkg emit_lval_base(g *RGen,id uint) (uint,int) uses alloc mem:
+ if g.sm.ctx.exprs[id].kind==EK_FIELD: emit_field_base(g,id) else: emit_idx_base(g,id)
 
-is_simple_lval_addr(g *RGen, eid uint) bool:
- sm = g.sm; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]
- if ex.kind == EK_FIELD && ei.rk == RK_FIELD && drop_temp.field_pending(sm, ex.a).1 == NO:
-  return is_call_free(sm, ex.a) && !has_blk_expr(sm, ex.a)
- if ex.kind == EK_INDEX && !ex.flag && drop_plan.pending_cf(sm, ex.a) == NO:
-  return is_call_free(sm, ex.a) && is_call_free(sm, ex.b) && !has_blk_expr(sm, ex.a) && !has_blk_expr(sm, ex.b)
- false
+try_load_lval_to(g *RGen,eid,ty,rd uint) bool uses alloc mem:
+ if !is_scalar(g.sm,ty): return false
+ if can_simple(g,eid,ty): return try_emit_simple(g,eid,rd)
+ if !_has_base(g.sm,eid): return false
+ br,off=emit_lval_base(g,eid);sz=g.sm.ty_size(ty)
+ if sz==0: g.a.li(rd,0) else: g.a.load_sz(rd,br,off,sz,g.sm.is_signed(ty))
+ true
+
+// A simple address can still trap. Only the second result allows the RHS to run first.
+pkg lval_addr(g *RGen,id uint) (bool,bool):
+ sm=g.sm;e=sm.ctx.exprs[id]
+ if !_has_base(sm,id)||!is_call_free(sm,e.a)||has_blk_expr(sm,e.a): return (false,false)
+ if e.kind==EK_FIELD: return (true,true)
+ if !is_call_free(sm,e.b)||has_blk_expr(sm,e.b): return (false,false)
+ bt=sm.einfo[e.a].ty;t=sm.tys[bt]
+ if t.kind==K_PTR&&sm.vec_buf_elem(bt)==NO: return (true,true)
+ (true,t.kind==K_ARRAY&&(g.unchecked||is_elid(g,id)||bk_util.idx_const_ok(sm,e.b,t.b)))
 
 // --- 2. Direct RV64FD FP expression trees (FT0..FT7, zero GPR ping-pong) ---
 _fp_const(sm *Sema, eid, tty uint) (bool, uint):
@@ -295,10 +288,8 @@ emit_fp_tree(g *RGen, eid, tty, fd uint) uses alloc mem:
   off = sm.sfields[sm.structs[ei.r1].f_s + ei.r2].off
   br = if g.self_reg != 0: g.self_reg else { ld_self(g, T0); T0 }
   fld_sz(&g.a, edbl, fd, br, off as int)
- elif ex.kind == EK_FIELD && ei.rk == RK_FIELD:
-  br, off = emit_field_base(g, eid); fld_sz(&g.a, edbl, fd, br, off)
- elif ex.kind == EK_INDEX && !ex.flag:
-  br, off = emit_idx_base(g, eid); fld_sz(&g.a, edbl, fd, br, off)
+ elif (ex.kind==EK_FIELD&&ei.rk==RK_FIELD)||(ex.kind==EK_INDEX&&!ex.flag):
+  br,off=emit_lval_base(g,eid);fld_sz(&g.a,edbl,fd,br,off)
  elif ex.kind == EK_UNARY && ex.a == UO_NEG { emit_fp_tree(g, ex.b, et, fd); fsgnj_n(&g.a, edbl, fd, fd) }
  elif ex.kind == EK_CAST { emit_fp_tree(g, ex.b, et, fd) }
  elif ex.kind == EK_BINARY:
