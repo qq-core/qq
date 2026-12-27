@@ -1,8 +1,29 @@
-use crate::ast::{ExprId, StmtId};
+use crate::ast::{Arena, Expr, ExprId, StmtId, visit::Visit};
 use crate::mir::lower::{LoopTarget, Lowerer, TailDest, Val};
 use crate::mir::{BlockId, Inst, MBinOp, TRAP_INV, Term};
 use crate::types::TyId;
 use std::collections::HashMap;
+
+// In indexed loops, `_` is readable. Avoid loading discarded elements.
+struct LoopRead<'a> {
+    arena: &'a Arena,
+    locals: Vec<&'a str>,
+    found: bool,
+}
+
+impl<'a> Visit<'a> for LoopRead<'a> {
+    fn arena(&self) -> &'a Arena { self.arena }
+    fn locals(&mut self) -> &mut Vec<&'a str> { &mut self.locals }
+    fn assign(&mut self, _: &'a str) {}
+
+    fn expr(&mut self, id: ExprId) {
+        if self.found || self.locals.contains(&"_") { return; }
+        match self.arena.get_expr(id).0 {
+            Expr::Ident(n) if n == "_" => self.found = true,
+            e => self.children(e),
+        }
+    }
+}
 
 impl Lowerer<'_> {
     fn emit_invs(&mut self, invs: &[ExprId]) {
@@ -139,11 +160,18 @@ impl Lowerer<'_> {
         self.branch(cond, body_bb, exit_bb);
 
         self.lower_loop_body(body_bb, step_bb, exit_bb, invs, filter, body, |s| {
-            if let Some(iv) = idx_var && iv != "_" {
+            let read = (idx_var == Some("_") || var == "_") && {
+                let mut scan = LoopRead { arena: &s.c.program.arena, locals: Vec::new(), found: false };
+                if let Some(f) = filter { scan.expr(f); }
+                if !s.release { scan.list(invs); }
+                scan.block(body);
+                scan.found
+            };
+            if let Some(iv) = idx_var && (iv != "_" || read && var != "_") {
                 let iloc = s.bind_var_shadow(iv, s.c.types.u64_);
                 s.write_var(iloc, Val::Scalar(idx), s.c.types.u64_);
             }
-            if var != "_" {
+            if var != "_" || read {
                 let eaddr = s.elem_addr(base_ptr, idx, elem_sz);
                 let ev = s.read_addr(eaddr, elem_ty);
                 let vloc = s.bind_var_shadow(var, elem_ty);

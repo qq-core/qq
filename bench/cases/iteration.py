@@ -255,6 +255,17 @@ main() int:
  for p..72: s+=total((p*5)%18,(p*7+1)%29,(p/3)%8)
  if s==135_313_340_180: 0 else: 1
 """, profiles=ALL_RT_INTERP_PROFILES),
+    Case("iteration_underscore", "arith", "run", "pass", """struct Item: n uint
+main():
+ rows=[Item{5},Item{6},Item{7}]
+ total=0
+ for _,item in rows if _>0: total+=item.n
+ for i,_ in rows:
+  _=42
+  total+=i+_.n
+ assert(total==34)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
     Case("iteration_indexed_owner", "temporal", "run", "pass", """import std/str
 import std/vec
 mut trace=0
