@@ -2,24 +2,24 @@
 import pool.*
 
 has_drive(p str) bool:
- p.len>=2 && p[1]==':' && (('a'<=p[0]<='z')||('A'<=p[0]<='Z'))
+ p.len>=2&&p[1]==':'&&(('a'<=p[0]<='z')||('A'<=p[0]<='Z'))
 
 // The Windows runtime returns absolute real paths with forward slashes.
 volume(p str) uint:
- if p.len>=3 && has_drive(p) && p[2]=='/': return 2
+ if p.len>=3&&has_drive(p)&&p[2]=='/': return 2
  if !str.starts_with(p,"//"): return 0
  i=2
- while i<p.len && p[i]!='/': i++
- if i==2 || i==p.len: return 0
- i++; share=i
- while i<p.len && p[i]!='/': i++
+ while i<p.len&&p[i]!='/': i++
+ if i==2||i==p.len: return 0
+ i++;share=i
+ while i<p.len&&p[i]!='/': i++
  if i>share: i else: 0
 
 pkg is_absolute(p str) bool:
  (p.len>0&&p[0]=='/')||volume(p)>0||(has_drive(p)&&p.len>=3&&p[2]=='\\')||(p.len>=2&&p[0]=='\\'&&p[1]=='\\')
 
 _ambiguous(p str) bool:
- has_drive(p) || str.starts_with(p,"//") || str.contains(p,"\\")
+ has_drive(p)||str.starts_with(p,"//")||str.contains(p,"\\")
 
 on_windows() bool uses io alloc mem:
  cwd=os.cwd() !_: return false
@@ -33,17 +33,17 @@ windows(files const *Vec<str>) bool uses io alloc mem:
 logical(sp *Pool,p str,win bool) str uses alloc mem:
  if !win: return norm_path(sp,p)
  s=p
- if str.contains(p,"\\") { b=str.replace_all(p,"\\","/"); s=sp.take(&b) }
+ if str.contains(p,"\\") {b=str.replace_all(p,"\\","/");s=sp.take(&b)}
  n=volume(s)
  // D:foo is relative to drive D's current directory, which may differ from cwd.
- if n==0 && has_drive(s):
+ if n==0&&has_drive(s):
   tail=norm_path(sp,s[2..])
   if tail==".": return join2(sp,s[..2],".")
   return join3(sp,s[..2],"./",tail)
  if n==0: return norm_path(sp,s)
  if n==s.len: return sp.dup(s)
  tail=norm_path(sp,s[n..])
- if n>2 && tail=="/": return sp.dup(s[..n])
+ if n>2&&tail=="/": return sp.dup(s[..n])
  join2(sp,s[..n],tail)
 
 standard_dir(sp *Pool,p str) str uses io alloc mem:
@@ -53,7 +53,7 @@ _exe_hit(sp *Pool,cand str,known_file bool=false) str uses io alloc mem:
  // realpath both validates the path and resolves a final symlink. Keep the
  // regular-file check for argv(0) values that name a directory.
  ec=fs.real_path(cand) !_: return ""
- if !known_file && !fs.is_file(ec.as_str()): return ""
+ if !known_file&&!fs.is_file(ec.as_str()): return ""
  sp.dup(ec.as_str())
 
 /// Resolve argv[0] to a canonical executable path using kernel /proc/self/exe first, then explicit paths.
@@ -64,35 +64,35 @@ resolve_exe(sp *Pool,a0 str) str uses io alloc mem:
   if pe.len>0: return pe
  if a0.len==0: return ""
  slash=str.contains(a0,"/")
- if slash || str.contains(a0,"\\"):
+ if slash||str.contains(a0,"\\"):
   ec=pkg_cache.canon(sp,a0)
   // A backslash alone only separates paths on Windows. Unix real paths start with a single '/'.
-  if ec.len>0 && (slash || ec[0]!='/' || str.starts_with(ec,"//")): return ec
+  if ec.len>0&&(slash||ec[0]!='/'||str.starts_with(ec,"//")): return ec
   return ""
  ""
 
 /// Resolve a Windows build tool strictly from absolute PATH directories outside CWD.
-resolve_win_tool(sp *Pool, tool str) str uses io alloc mem:
+resolve_win_tool(sp *Pool,tool str) str uses io alloc mem:
  if tool.len==0: return ""
  path_env=os.env_or("PATH","")
  cwd=pkg_cache.canon(sp,".")
- if path_env.len==0 || cwd.len==0: return ""
- has_ext=tool.len>=4 && str.eq_ignore_ascii(tool[tool.len-4..],".exe")
+ if path_env.len==0||cwd.len==0: return ""
+ has_ext=tool.len>=4&&str.eq_ignore_ascii(tool[tool.len-4..],".exe")
  exe=if has_ext: tool else: join2(sp,tool,".exe")
  i=0
  while i<path_env.len:
   st=i
-  while i<path_env.len && path_env[i]!=';': i++
+  while i<path_env.len&&path_env[i]!=';': i++
   ent=str.trim(path_env[st..i])
   if i<path_env.len: i++
-  if ent.len>=2 && ent[0]=='"' && ent[ent.len-1]=='"': ent=ent[1..ent.len-1]
+  if ent.len>=2&&ent[0]=='"'&&ent[ent.len-1]=='"': ent=ent[1..ent.len-1]
   if ent.len==0: continue
   norm=logical(sp,ent,true)
   if volume(norm)==0: continue
   cdir=pkg_cache.canon(sp,norm)
-  if cdir.len==0 || str.eq_ignore_ascii(cdir,cwd): continue
+  if cdir.len==0||str.eq_ignore_ascii(cdir,cwd): continue
   hit=_exe_hit(sp,pkg_cache.join_raw(sp,cdir,exe))
-  if hit.len>0 && !str.eq_ignore_ascii(parent(hit,true),cwd): return hit
+  if hit.len>0&&!str.eq_ignore_ascii(parent(hit,true),cwd): return hit
  ""
 
 // Retain the caller's spelling in diagnostics, edit records and query identities.
@@ -100,7 +100,7 @@ input(sp *Pool,p str,win bool) str uses alloc:
  if win: sp.dup(p) else: norm_path(sp,p)
 
 // A backslash in a POSIX source name is part of the label.
-pkg trap_basename(p str, win bool) str:
+pkg trap_basename(p str,win bool) str:
  if win: c_hdr.path_base(p) else: pool.path_base(p)
 
 // Regular files with distinct lowercase module names need no realpath calls.
@@ -111,7 +111,7 @@ may_repeat(files const *Vec<str>) bool uses io alloc mem:
  names=map.str_with_cap(files.len)
  for f in *files:
   leaf=path_base(f)
-  if leaf.len<4 || !str.ends_with(leaf,".qq"): return true
+  if leaf.len<4||!str.ends_with(leaf,".qq"): return true
   for b in leaf[..leaf.len-3]:
    if !('a'<=b<='z'||b=='_'||str.is_digit(b)): return true
   names.set(leaf,1)
@@ -128,10 +128,10 @@ duplicate(sp *Pool,seen *map.StrMap,path str) bool uses io alloc mem:
 // Keep the complete path under the resolved SDK, including nested modules.
 pkg sdk_name(sp *Pool,cur const *load.QMod,root str,sdk bool) str uses alloc:
  if !sdk:
-  if !cur.in_std && cur.pkg_idx==ast.NO && str.starts_with(cur.path,"std/"): return join2(sp,"./",cur.path)
+  if !cur.in_std&&cur.pkg_idx==ast.NO&&str.starts_with(cur.path,"std/"): return join2(sp,"./",cur.path)
   return ""
  canon=cur.canon
- if root.len==0 || canon.len<=root.len: return ""
+ if root.len==0||canon.len<=root.len: return ""
  at=root.len
  if canon[at]=='/': at++
  join2(sp,"std/",canon[at..])
@@ -154,19 +154,19 @@ pkg diagnostic(ctx const *ast.Ctx,fi uint,literal ?const *map.StrMap) str:
 
 // Requested files keep their names. SDK shorthand is resolved only for read-only queries.
 pkg literals(sp *Pool,ctx const *ast.Ctx,given,files const *Vec<str>) map.StrMap uses io alloc mem:
- if ctx.diags.len>0 || ctx.warnings.len>0:
-  n=files.len; n min=ctx.files.len
+ if ctx.diags.len>0||ctx.warnings.len>0:
+  n=files.len;n min=ctx.files.len
   for i..n:
    if ctx.files[i].sdk_name.len>0: return roots(sp,if given.len==0: files else: given)
  map.str_new()
 
 // Display SDK paths without changing file identity for queries and edits.
 pkg json_file(out *Buf,ctx const *ast.Ctx,fi uint,sdk bool=false) uses alloc:
- if ctx.files[fi].sdk_name.len>0 { sigs.push_jstr(out,diagnostic(ctx,fi,none)); return }
+ if ctx.files[fi].sdk_name.len>0 {sigs.push_jstr(out,diagnostic(ctx,fi,none));return}
  p=ctx.files[fi].path
- if !sdk && fi<ctx.mods.len && ctx.mods[fi].file==fi: sdk=ctx.mods[fi].is_std || ctx.mods[fi].sdk_fallback
- if !sdk { sigs.push_jstr(out,p); return }
- out.push("\"std/"); sigs.push_json_esc(out,path_base(p)); out.push_byte('"')
+ if !sdk&&fi<ctx.mods.len&&ctx.mods[fi].file==fi: sdk=ctx.mods[fi].is_std||ctx.mods[fi].sdk_fallback
+ if !sdk {sigs.push_jstr(out,p);return}
+ out.push("\"std/");sigs.push_json_esc(out,path_base(p));out.push_byte('"')
 
 // Report filters must match the exact names stored on loaded files.
 roots(sp *Pool,files const *Vec<str>) map.StrMap uses io alloc mem:
@@ -178,46 +178,47 @@ roots(sp *Pool,files const *Vec<str>) map.StrMap uses io alloc mem:
 parent(p str,win bool) str:
  d=str.path_dir(p)
  if win:
-  if p.len==3 && has_drive(p) && p[2]=='.': return p
+  if p.len==3&&has_drive(p)&&p[2]=='.': return p
   n=volume(p)
-  if n==2 && d.len==2: return p[..3]
-  if n>2 && d.len<n: return p[..n]
+  if n==2&&d.len==2: return p[..3]
+  if n>2&&d.len<n: return p[..n]
  d
 
 directory(sp *Pool,p str,win bool) str uses alloc mem:
  if win: parent(logical(sp,p,true),true) else: norm_path(sp,str.path_dir(p))
 
 _suffix(path,root str) str:
- if root=="." && path!=".": return path
+ if root=="."&&path!=".": return path
  str.strip_prefix(path[root.len..],"/")
 
 // A checked manifest can stop the canonical walk only if its source spelling agrees.
 project_scope(mf load.Manifest,root,src str) (str,str):
- if !mf.found || !pkg_cache.path_within(src,root): return ("","")
- if mf.root!="." && !pkg_cache.path_within(mf.src_dir,mf.root): return ("","")
+ if !mf.found||!pkg_cache.path_within(src,root): return ("","")
+ if mf.root!="."&&!pkg_cache.path_within(mf.src_dir,mf.root): return ("","")
  if _suffix(mf.src_dir,mf.root)!=_suffix(src,root): return ("","")
  (root,src)
 
 // One manifest lookup per canonical directory. A nested manifest masks its parent
 // even for files outside its own source tree. SDK and lock roots are separate.
-struct Origin: dir,root str, lock uint, sdk bool, id word
+struct Origin: dir,root str,lock uint,sdk bool,id word
 
 origin(sp *Pool,dirs *Vec<Origin>,dir,stop str,sdk bool,lock uint=ast.NO,project_src str="") word uses io alloc mem:
- for d in *dirs: if d.dir==dir && d.lock==lock && d.sdk==sdk: return d.id
+ for d in *dirs: if d.dir==dir&&d.lock==lock&&d.sdk==sdk: return d.id
  mf=load.discover_manifest(sp,dir,volume(dir)!=0,stop)
- root=dir; id=(dirs.len+1) as word
+ root=dir;id=(dirs.len+1) as word
  if mf.err.len>0: id=ast.NO as word
- elif mf.found || (!sdk && project_src.len>0):
+ elif mf.found||(!sdk&&project_src.len>0):
   src=if mf.found: mf.src_dir else: project_src
   if pkg_cache.path_within(dir,src): root=src
  elif stop.len>0: root=stop
  if id!=ast.NO:
   for d in *dirs:
-   if d.root==root && d.lock==lock && d.sdk==sdk { id=d.id; break }
+   if d.root==root&&d.lock==lock&&d.sdk==sdk {id=d.id;break}
  dirs.push(Origin{dir root lock sdk id})
  id
 
-_origins(ctx const *ast.Ctx,sp *Pool,q const *Vec<load.QMod>,seen const *map.StrMap,trusted str,test_root bool) Vec<word> uses io alloc mem:
+_origins(ctx const *ast.Ctx,sp *Pool,q const *Vec<load.QMod>,seen const *map.StrMap,
+ trusted str,test_root bool) Vec<word> uses io alloc mem:
  ids=vec.zeros<word>(ctx.mods.len)
  dirs=vec.new<Origin>()
  for j,item in *q:
@@ -233,12 +234,14 @@ _origins(ctx const *ast.Ctx,sp *Pool,q const *Vec<load.QMod>,seen const *map.Str
  ids
 
 // A nearby manifest can change pkg visibility even when all the source is unchanged.
-pkg same_origins(ctx const *ast.Ctx,sp *Pool,q const *Vec<load.QMod>,seen const *map.StrMap,trusted str) bool uses io alloc mem:
+pkg same_origins(ctx const *ast.Ctx,sp *Pool,q const *Vec<load.QMod>,seen const *map.StrMap,
+ trusted str) bool uses io alloc mem:
  ids=_origins(ctx,sp,q,seen,trusted,false)
  for i..ids.len: if ctx.mods[i].origin!=ids[i]: return false
  true
 
-assign_origins(ctx *ast.Ctx,sp *Pool,q const *Vec<load.QMod>,seen const *map.StrMap,trusted str,plan *query_cache.Plan,test_root bool=false) uses io alloc mem:
+assign_origins(ctx *ast.Ctx,sp *Pool,q const *Vec<load.QMod>,seen const *map.StrMap,
+ trusted str,plan *query_cache.Plan,test_root bool=false) uses io alloc mem:
  active=false
  for i..ctx.mods.len: if ctx.mods[i].has_pkg {active=true;break}
  if !active&&!plan.scoped: return
@@ -247,22 +250,24 @@ assign_origins(ctx *ast.Ctx,sp *Pool,q const *Vec<load.QMod>,seen const *map.Str
  for i..ids.len:
   if ctx.mods[i].origin!=ids[i] {ctx.mods[i].origin=ids[i];plan.changed=true}
 
-run_static_ar(sp *Pool, is_mac, is_win bool, link_out str, objects const []str) int uses io alloc mem:
- if objects.len == 0: return -1
+run_static_ar(sp *Pool,is_mac,is_win bool,link_out str,objects const []str) int uses io alloc mem:
+ if objects.len==0: return -1
  if is_mac:
-  use ar_av = vec.with_cap<str>(5 + objects.len)
-  ar_av.push("libtool"); ar_av.push("-static"); ar_av.push("-D"); ar_av.push("-o"); ar_av.push(link_out)
+  use ar_av=vec.with_cap<str>(5+objects.len)
+  ar_av.push("libtool");ar_av.push("-static");ar_av.push("-D");ar_av.push("-o");ar_av.push(link_out)
   ar_av.extend_slice(objects)
   return os.exec(ar_av.as_slice())
- rw = on_windows()
- ar = if rw: resolve_win_tool(sp, "ar") else: "ar"
- use ar_av = vec.with_cap<str>(3 + objects.len)
- ar_av.push(ar); ar_av.push("rcsD"); ar_av.push(link_out)
+ rw=on_windows()
+ ar=if rw: resolve_win_tool(sp,"ar") else: "ar"
+ use ar_av=vec.with_cap<str>(3+objects.len)
+ ar_av.push(ar);ar_av.push("rcsD");ar_av.push(link_out)
  ar_av.extend_slice(objects)
- rc = if ar.len > 0: os.exec(ar_av.as_slice()) else: -1
- if (is_win || rw) && rc == -1 { ar_av[0] = if rw: resolve_win_tool(sp, "llvm-ar") else: "llvm-ar"; rc = if ar_av[0].len > 0: os.exec(ar_av.as_slice()) else: -1 }
- if rc > 0 { ar_av[1] = "rcs"; rc = os.exec(ar_av.as_slice()) }
- if (is_win || rw) && rc == -1: io.eprintln("qq build: -t staticlib requires ar or llvm-ar on PATH outside current directory")
+ rc=if ar.len > 0: os.exec(ar_av.as_slice()) else: -1
+ if (is_win||rw)&&rc==-1:
+  ar_av[0]=if rw: resolve_win_tool(sp,"llvm-ar") else: "llvm-ar"
+  rc=if ar_av[0].len > 0: os.exec(ar_av.as_slice()) else: -1
+ if rc > 0 {ar_av[1]="rcs";rc=os.exec(ar_av.as_slice())}
+ if (is_win||rw)&&rc==-1: io.eprintln("qq build: -t staticlib requires ar or llvm-ar on PATH outside current directory")
  rc
 
 pkg linux_machine() uint uses io alloc mem:
@@ -270,57 +275,57 @@ pkg linux_machine() uint uses io alloc mem:
  defer f.close()
  hdr byte[20]
  f.read_exact(hdr[..]) !_: return 0
- if hdr[0]!=0x7f || hdr[1]!='E' || hdr[2]!='L' || hdr[3]!='F' || hdr[5]!=1: return 0
- (hdr[18] as uint) | ((hdr[19] as uint) << 8)
+ if hdr[0]!=0x7f||hdr[1]!='E'||hdr[2]!='L'||hdr[3]!='F'||hdr[5]!=1: return 0
+ (hdr[18] as uint)|((hdr[19] as uint) <<8)
 
 /// Return an explicit `qemu-*` user-mode emulator for cross-arch Linux ELF targets when needed.
-linux_cross_runner(sp *Pool, tgt str, mac, win bool) str uses io alloc mem:
- if mac || win: return ""
+linux_cross_runner(sp *Pool,tgt str,mac,win bool) str uses io alloc mem:
+ if mac||win: return ""
  host=linux_machine()
  if host==0: return ""
- tool=""; alt=""
- if tgt=="aarch64-linux" && host!=elf64.EM_AARCH64 { tool="qemu-aarch64"; alt="qemu-aarch64-static" }
- elif (tgt in "x86_64-linux","x64-linux") && host!=elf64.EM_X86_64 { tool="qemu-x86_64"; alt="qemu-x86_64-static" }
+ tool="";alt=""
+ if tgt=="aarch64-linux"&&host!=elf64.EM_AARCH64 {tool="qemu-aarch64";alt="qemu-aarch64-static"}
+ elif (tgt in "x86_64-linux","x64-linux")&&host!=elf64.EM_X86_64 {tool="qemu-x86_64";alt="qemu-x86_64-static"}
  elif (tgt in "riscv64-linux","rv64-linux")&&host!=rv64_rt.EM_RISCV:
   tool="qemu-riscv64";alt="qemu-riscv64-static"
  else: return ""
  path=os.env_or("PATH","")
- for cand in [tool, alt]:
+ for cand in [tool,alt]:
   i=0
   while i<path.len:
    st=i
-   while i<path.len && path[i]!=':': i++
+   while i<path.len&&path[i]!=':': i++
    dir=path[st..i]
    if i<path.len: i++
-   if dir.len==0 || dir[0]!='/': continue
+   if dir.len==0||dir[0]!='/': continue
    p=pkg_cache.join_raw(sp,dir,cand)
    info=fs.stat(p) !_: continue
-   if (info.mode&0o170000)==0o100000 && (info.mode&0o111)!=0: return p
+   if (info.mode&0o170000)==0o100000&&(info.mode&0o111)!=0: return p
  ""
 
 _parse_sdk_version(text str) str:
- i = 0
+ i=0
  while i < text.len:
-  st = i
-  while i < text.len && text[i] != '\n': i++
-  line = str.trim(text[st..i])
+  st=i
+  while i < text.len&&text[i]!='\n': i++
+  line=str.trim(text[st..i])
   if i < text.len: i++
-  if !str.starts_with(line, "const _SDK_VERSION"): continue
-  if eq = str.index_of_byte(line, '='):
-   val = str.trim(line[eq + 1..])
-   if val.len >= 2 && val[0] == '"' && val[val.len - 1] == '"': return val[1..val.len - 1]
+  if !str.starts_with(line,"const _SDK_VERSION"): continue
+  if eq=str.index_of_byte(line,'='):
+   val=str.trim(line[eq+1..])
+   if val.len>=2&&val[0]=='"'&&val[val.len - 1]=='"': return val[1..val.len - 1]
  ""
 
 /// Reject an explicit mismatched `_sdk.qq` version marker while keeping minimal test stubs valid.
-check_sdk_version(sp *Pool, sdir str) str uses io alloc mem:
- if sdir.len == 0: return ""
- marker = pkg_cache.join_raw(sp, sdir, "_sdk.qq")
- if fs.path_kind(marker) != fs.PK_FILE: return ""
- text = fs.read_all(marker) !_: return ""
- ver = _parse_sdk_version(text.as_str())
- want = cli_aux.qq_version()
- if ver.len == 0 || ver == want: return ""
- b = f"qq: incompatible stdlib in '{sdir}' (SDK version '{ver}', compiler version '{want}'), update QQ_STD or reinstall qq"
+check_sdk_version(sp *Pool,sdir str) str uses io alloc mem:
+ if sdir.len==0: return ""
+ marker=pkg_cache.join_raw(sp,sdir,"_sdk.qq")
+ if fs.path_kind(marker)!=fs.PK_FILE: return ""
+ text=fs.read_all(marker) !_: return ""
+ ver=_parse_sdk_version(text.as_str())
+ cli=cli_aux.qq_version()
+ if ver.len==0||ver==cli: return ""
+ b=f"qq: incompatible stdlib in '{sdir}' (SDK version '{ver}', compiler version '{cli}'), update QQ_STD or reinstall qq"
  sp.take(&b)
 
 test "source path absolute detection keeps drive and UNC roots":
