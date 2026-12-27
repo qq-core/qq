@@ -17,9 +17,12 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO / "bench"))
 from apps.flagship import cargo_release, cargo_release_env, go_release_env, linked_libraries
+from apps.runtime import settings_fingerprint
 
 ROOT_CHECKS = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks", "disproved")
 GRAPH_COUNTS = ("reachable_trust_count", "reachable_extern_count")
+OPENSSL_VARIABLES = ("OPENSSL_armcap", "OPENSSL_ia32cap", "OPENSSL_CONF", "OPENSSL_CONF_INCLUDE", "OPENSSL_MODULES")
+GO_RUNTIME_VARIABLES = ("GODEBUG", "GOGC", "GOMEMLIMIT")
 
 
 def qq_command(compiler, repo, work):
@@ -59,7 +62,8 @@ def source_snapshot():
              "hash.zig", "hash.blood", "package.blood", "fixtures.py", "run.py", "hash_report.py",
              "hash_build.py", "timer.c", "README.md")
     paths = [HERE / name for name in names] + sorted((REPO / "std").rglob("*.qq"))
-    paths.extend(REPO / "bench" / name for name in ("apps/flagship.py", "measure.py", "agent_cost/compare_langs.py"))
+    inputs = ("apps/flagship.py", "apps/runtime.py", "measure.py", "agent_cost/compare_langs.py")
+    paths.extend(REPO / "bench" / name for name in inputs)
     return {str(path.relative_to(REPO)): digest(path) for path in paths}
 
 
@@ -109,6 +113,8 @@ def online_cpus():
 
 
 def host_info(programs):
+    variables = (*OPENSSL_VARIABLES, *GO_RUNTIME_VARIABLES) if "go" in programs else OPENSSL_VARIABLES
+    settings = settings_fingerprint(extra_variables=variables)
     versions = {"python": sys.version.splitlines()[0]}
     tools = {}
     needed = {"clang", "strip"}
@@ -141,7 +147,7 @@ def host_info(programs):
         cpu_model = "unavailable"
     return {"system": platform.platform(), "machine": platform.machine(),
             "processor": platform.processor(), "cpu_model": cpu_model,
-            "versions": versions, "tools": tools}
+            "versions": versions, "tools": tools, "runtime_settings_sha256": settings}
 
 
 def runtime_libraries(binary):

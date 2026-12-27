@@ -12,12 +12,18 @@ _LOADER_VARIABLES = ("GLIBC_TUNABLES", "LD_AUDIT", "LD_BIND_NOW", "LD_DYNAMIC_WE
                      "LD_HWCAP_MASK", "LD_LIBRARY_PATH", "LD_PRELOAD")
 
 
+def settings_fingerprint(*, extra_variables=(), env=None):
+    """Record selected settings without storing their values."""
+    launch = os.environ if env is None else env
+    settings = json.dumps({key: launch.get(key) for key in (*_LOADER_VARIABLES, *extra_variables)})
+    return sha256(settings.encode()).hexdigest()
+
+
 def capture_runtime(programs, *, cwd=None, extra_variables=(), env=None):
     """Record Linux dependencies resolved by ldd and selected launch settings."""
     launch = os.environ if env is None else env
     libraries = {name: linked_libraries(binary, cwd=cwd, env=launch) for name, binary in programs.items()}
-    settings = json.dumps({key: launch.get(key) for key in (*_LOADER_VARIABLES, *extra_variables)})
-    return dict(libraries=libraries, settings_sha256=sha256(settings.encode()).hexdigest())
+    return dict(libraries=libraries, settings_sha256=settings_fingerprint(extra_variables=extra_variables, env=launch))
 
 
 def validate_runtime(runtime, programs):

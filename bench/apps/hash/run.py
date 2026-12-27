@@ -190,9 +190,12 @@ def prepared_state(work, *, live_runtime):
     raw = (work / "prepared.json").read_bytes()
     info = json.loads(raw)
     host_cpus = info.get("host_cpus")
+    host = info.get("host")
+    settings = host.get("runtime_settings_sha256") if isinstance(host, dict) else None
     if (not isinstance(host_cpus, list) or not host_cpus or
             any(type(cpu) is not int or cpu < 0 for cpu in host_cpus) or
-            host_cpus != sorted(set(host_cpus)) or not isinstance(info.get("host"), dict)):
+            host_cpus != sorted(set(host_cpus)) or
+            not isinstance(settings, str) or not re.fullmatch(r"[0-9a-f]{64}", settings)):
         raise ValueError("prepared host metadata is invalid")
     return info, {"group": info.get("group", "full"),
                   "prepared_sha256": hashlib.sha256(raw).hexdigest(), "sources": info["sources"],
@@ -238,6 +241,8 @@ def measure(args):
             not set(effective_cpus) <= set(info.get("host_cpus", []))):
         raise ValueError("effective CPUs disagree with prepared host")
     measurement_host = host_info(GROUPS[state["group"]])
+    if measurement_host["runtime_settings_sha256"] != info["host"]["runtime_settings_sha256"]:
+        raise ValueError("runtime settings changed after prepare")
     if measurement_host != info["host"]:
         raise ValueError("measurement host differs from prepared host")
     expected = verified_reference(work, info, variant)

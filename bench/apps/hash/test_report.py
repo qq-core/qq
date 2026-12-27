@@ -77,7 +77,7 @@ class ReportTest(unittest.TestCase):
         binaries["qq"].update(command=shlex.join(command), bytes=2, receipt_sha256=run.digest(self.build_receipt))
         safety = dict.fromkeys(run.ROOT_CHECKS + run.GRAPH_COUNTS, 0)
         safety["reachable_trust_count"] = 8
-        host = dict(cpu_model="test", system="test")
+        host = dict(cpu_model="test", system="test", runtime_settings_sha256="0" * 64)
         fixture = dict(files=1, input_bytes=1, manifest_sha256=run.digest(ref),
                        tree_sha256=run.tree_fingerprint(self.entry.parent))
         self.info = dict(base="test", host=host, sources={}, binaries=binaries, timer_sha256=run.digest(self.timer),
@@ -297,10 +297,10 @@ class ReportTest(unittest.TestCase):
                     run.report(self.args)
         self.result.write_bytes(original)
 
-    def test_measure_rejects_host_change_since_prepare(self):
-        changed = {"cpu_model": "different host", "system": "different host"}
+    def test_measure_rejects_runtime_change_since_prepare(self):
+        changed = dict(self.info["host"], runtime_settings_sha256="a" * 64)
         with patch.object(run, "host_info", return_value=changed), self.assertRaisesRegex(
-                ValueError, "measurement host differs"):
+                ValueError, "runtime settings changed"):
             run.measure(self.args)
 
     def test_report_rejects_symlinked_results_directory(self):
