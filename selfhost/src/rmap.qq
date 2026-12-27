@@ -52,24 +52,24 @@ _add_ref(sp *Pool,f2m const *Vec<uint>,bl const []uint,abloom uint,known *map.St
   if km=known.get(nm): target=km
  if target!=NO: _push_edge(mi,target,words,bits,src_v,dst_v)
 
-_scan_te(ctx *Ctx,tid uint,out *Vec<str>):
+_scan_te(ctx const *Ctx,tid uint,out *Vec<uint>):
  if tid==NO: return
  te=ctx.tys[tid]
  k=te.kind
- if k==TE_QUAL: out.push(te.s)
+ if k==TE_QUAL: out.push(tid)
  elif k==TE_GENERIC:
-  if te.s.len > 0: out.push(te.s)
+  if te.s.len > 0: out.push(tid)
   for i..te.b: _scan_te(ctx,ctx.ids[te.a+i],out)
  elif k in TE_PTR,TE_SLICE,TE_OPT:
   _scan_te(ctx,te.a,out)
  elif k==TE_ARRAY:
   _scan_te(ctx,te.a,out)
-  if te.c==0&&te.flag&&te.s2.len > 0&&!(te.s2 in "size","align","len"): out.push(te.s)
+  if te.c==0&&te.flag&&te.s2.len > 0&&!(te.s2 in "size","align","len"): out.push(tid)
  elif k in TE_FNPTR,TE_CLOSURE,TE_TUPLE:
   for i..te.b: _scan_te(ctx,ctx.ids[te.a+i],out)
   if (k in TE_FNPTR,TE_CLOSURE)&&te.c!=NO: _scan_te(ctx,te.c,out)
 
-_scan_decl(ctx *Ctx,dl Decl,out *Vec<str>):
+_scan_decl(ctx const *Ctx,dl Decl,out *Vec<uint>):
  k=dl.kind
  if (k in DK_CONST,DK_GLOBAL)&&dl.ty!=NO: _scan_te(ctx,dl.ty,out)
  elif k==DK_STRUCT:
@@ -86,7 +86,7 @@ _scan_decl(ctx *Ctx,dl Decl,out *Vec<str>):
   for i..fd.par_n: _scan_te(ctx,ctx.params[fd.par_s+i].ty,out)
   if fd.ret!=NO: _scan_te(ctx,fd.ret,out)
 
-_sort_dedup_by_name(ctx *Ctx,dst *Vec<uint>,st uint,n uint) uint:
+_sort_dedup_by_name(ctx const *Ctx,dst *Vec<uint>,st uint,n uint) uint:
  if n <=1: return n
  i=1
  while i < n:
@@ -105,7 +105,7 @@ _sort_dedup_by_name(ctx *Ctx,dst *Vec<uint>,st uint,n uint) uint:
    w++
  w
 
-_build_edges(ctx *Ctx) Edges:
+_build_edges(ctx const *Ctx) Edges:
  nm=ctx.mods.len
  esp=pool_new()
  known=map.str_new()
@@ -121,7 +121,7 @@ _build_edges(ctx *Ctx) Edges:
  dst_v=vec.with_cap<uint>(nm * 8)
  words=if nm <=512: (nm+63)/64 else: 0
  bits=vec.zeros<uint>(nm * words)
- tmp=vec.with_cap<str>(16)
+ tmp=vec.with_cap<uint>(16)
  for mi..nm:
   m=&ctx.mods[mi];m_file=m.file;m_ds=m.decl_s;m_dn=m.decl_n;m_is=m.imp_s;m_in=m.imp_n
   for ii..m_in:
@@ -133,7 +133,9 @@ _build_edges(ctx *Ctx) Edges:
     if al.len>0&&al!=ctx.mods[km].name {amap.set(key_mi(&esp,mi,al),km);_bloom_add(bl,al);abloom|=1 <<(al[0]&63)}
   tmp.clear()
   for di..m_dn: _scan_decl(ctx,ctx.decls[m_ds+di],&tmp)
-  for t in tmp: _add_ref(&esp,&f2m,bl,abloom,&known,&amap,m_file,t,words,&bits,&src_v,&dst_v)
+  for ti in tmp:
+   t=ctx.tys[ti].s
+   _add_ref(&esp,&f2m,bl,abloom,&known,&amap,m_file,t,words,&bits,&src_v,&dst_v)
  for ei..ctx.exprs.len:
   ex=&ctx.exprs[ei];k=ex.kind
   if k==EK_FIELD:
@@ -141,16 +143,22 @@ _build_edges(ctx *Ctx) Edges:
    if be.kind==EK_IDENT: _add_ref(&esp,&f2m,bl,abloom,&known,&amap,ex.file,be.s,words,&bits,&src_v,&dst_v)
   elif k==EK_CAST||(k==EK_STRUCT&&ex.a!=NO):
    ef=ex.file;ea=ex.a;tmp.clear();_scan_te(ctx,ea,&tmp)
-   for t in tmp: _add_ref(&esp,&f2m,bl,abloom,&known,&amap,ef,t,words,&bits,&src_v,&dst_v)
+   for ti in tmp:
+    t=ctx.tys[ti].s
+    _add_ref(&esp,&f2m,bl,abloom,&known,&amap,ef,t,words,&bits,&src_v,&dst_v)
   elif k==EK_CALL&&ex.c > 0:
    ef=ex.file;eb=ex.b;ec=ex.c;tmp.clear()
    for ci..ec: _scan_te(ctx,ctx.ids[eb+ci],&tmp)
-   for t in tmp: _add_ref(&esp,&f2m,bl,abloom,&known,&amap,ef,t,words,&bits,&src_v,&dst_v)
+   for ti in tmp:
+    t=ctx.tys[ti].s
+    _add_ref(&esp,&f2m,bl,abloom,&known,&amap,ef,t,words,&bits,&src_v,&dst_v)
  for si..ctx.stmts.len:
   st=&ctx.stmts[si]
   if st.kind==SK_DECL&&st.a!=NO:
    sf=st.file;sa=st.a;tmp.clear();_scan_te(ctx,sa,&tmp)
-   for t in tmp: _add_ref(&esp,&f2m,bl,abloom,&known,&amap,sf,t,words,&bits,&src_v,&dst_v)
+   for ti in tmp:
+    t=ctx.tys[ti].s
+    _add_ref(&esp,&f2m,bl,abloom,&known,&amap,sf,t,words,&bits,&src_v,&dst_v)
  // Bucket edges by source module (CSR).
  cnt=vec.zeros<uint>(nm)
  off=vec.zeros<uint>(nm)
