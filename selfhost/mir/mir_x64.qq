@@ -2,6 +2,12 @@
 /// After argument placement rsi holds the read-only view table.
 import ast;import x64_asm.*;import mir_ir.*;import mir_native;import x64_scalar;import std/str
 
+checked_index_node(m const *Mir,inst uint) ?uint:
+ if inst>=m.code.len: return none
+ v=m.code[inst]
+ if v.op!=INDEX||v.proof!=CHECKED: return none
+ m.trap_node(inst)
+
 struct Emit: a Asm,frame,descriptor uint
 Emit.close() uses alloc: a.close()
 Emit.reg(i uint) uint:

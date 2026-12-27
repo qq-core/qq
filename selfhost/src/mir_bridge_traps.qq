@@ -1,0 +1,104 @@
+/// Keep the checked operation and its displayed direct trap key together.
+import mir/mir_native;import mir/mir_flow;import mir/mir_x64;import mir/mir_ir.*;import std/map;import x64_asm.*
+
+_ORIGIN=~0 // Temporary metadata removed before linking.
+
+pkg struct Site: fix,node uint
+
+_status(key uint) uint:
+ code=key&255
+ if code==mir_flow.trap_code(BOUNDS): BOUNDS
+ elif code==mir_flow.trap_code(DIV_ZERO): DIV_ZERO
+ else: DONE
+
+pkg note(a *Asm,p,eid,callee,node uint) uses alloc:
+ if callee!=ast.NO: return
+ if node!=ast.NO: a.add_fix(_ORIGIN,p,node)
+ elif eid!=ast.NO: a.add_fix(_ORIGIN,p,eid<<1)
+
+// The local optimizer relocates or removes both entries together.
+// Strip the markers before folding or linking the direct code.
+pkg take_sites(fixes *Vec<Fix>,first uint,sites *Vec<Site>) uses alloc:
+ w=first
+ for r in first..fixes.len:
+  f=fixes[r]
+  if f.kind==_ORIGIN:
+   if w>first&&fixes[w-1].kind==FX_TRAP&&fixes[w-1].off==f.off: sites.push(Site{fix=w-1 node=f.a})
+  else:
+   if w!=r: fixes[w]=f
+   w++
+ fixes.truncate(w)
+
+_checked(m const *Mir,inst,status uint) bool:
+ if inst>=m.code.len: return false
+ v=m.code[inst]
+ v.proof==CHECKED&&can_trap(v.op)&&(v.op==INDEX)==(status==BOUNDS)
+
+// A source proof can remove a bounds check from the direct body.
+// Require the origin of each emitted check when that proof table is present.
+pkg keeps_bounds(m const *Mir,inst uint,elid const *Vec<bool>) bool:
+ if elid.len==0: return true
+ node=mir_x64.checked_index_node(m,inst) else return false
+ id=node>>1
+ (node&1)==0&&id<elid.len&&!elid[id]
+
+pkg struct Checks:
+ left map.U64Map
+ at Vec<uint>
+ keys,counts uint[3]
+ mixed,unknown uint
+Checks.close() uses alloc {left.close();at.close()}
+
+pkg inspect(old const []Fix,compact bool,sites const []Site,first uint,m const *Mir) Checks uses alloc:
+ c=Checks{left=map.u64_new_fast()}
+ for f in old:
+  if f.kind!=FX_TRAP: continue
+  status=_status(f.a)
+  if status==DONE||(!compact&&f.a>=256): continue
+  if c.counts[status]!=0&&c.keys[status]!=f.a: c.mixed|=1<<status
+  c.keys[status]=f.a;c.counts[status]++
+ if c.mixed==0: return c
+ use origins=map.u64_new_fast()
+ j=0
+ for i,f in old:
+  if f.kind!=FX_TRAP: continue
+  status=_status(f.a);bit=1<<status
+  if (c.mixed&bit)==0: continue
+  c.left.set(f.a,(c.left.get(f.a)??0)+1)
+  while j<sites.len&&sites[j].fix<first+i: j++
+  if j==sites.len||sites[j].fix!=first+i {c.unknown|=bit;continue}
+  node=sites[j].node
+  if (origins.get(node)??f.a)!=f.a: c.unknown|=bit
+  else: origins.set(node,f.a)
+ c.at=vec.zeros<uint>(m.code.len)
+ for t in m.traps:
+  if t.inst>=c.at.len {c.unknown=c.mixed;return c}
+  c.at[t.inst]=origins.get(t.node)??0
+ c
+
+// A sole diagnostic for a reason covers combined direct checks too.
+// Multiple locations require an origin for each direct check.
+pkg key(c const *Checks,m const *Mir,t mir_native.Patch) ?uint:
+ status=t.label
+ if c.counts[status]==0: return none
+ bit=1<<status
+ if (c.mixed&bit)==0: return c.keys[status]
+ if (c.unknown&bit)!=0||!_checked(m,t.inst,status): return none
+ k=c.at[t.inst]
+ if _status(k)==status: k else: none
+
+// Keep the number of surviving branches within the direct layout even
+// when optimization removed one or more entries from the candidate.
+pkg contains(c *Checks,fixes const []Fix) bool uses alloc:
+ for f in fixes:
+  if f.kind!=FX_TRAP: return false
+  status=_status(f.a)
+  if status==DONE: return false
+  if (c.mixed&(1<<status))==0:
+   if c.keys[status]!=f.a||c.counts[status]==0: return false
+   c.counts[status]--
+  else:
+   n=c.left.get(f.a)??0
+   if n==0: return false
+   c.left.set(f.a,n-1)
+ true

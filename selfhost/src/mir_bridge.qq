@@ -40,20 +40,8 @@ _scalar(body,replacement str) bool:
 pkg struct Body: fid uint,code Buf,fixes Vec<Fix>
 Body.close() uses alloc {code.close();fixes.close()}
 
-// A proof at a direct call site may have removed even the last check
-// in the program. Never add checks back or pull in new runtime stubs.
-_checks(old,next const []Fix) bool:
- if next.len==0: return true
- if next.len>old.len: return false
- remaining uint[256]
- for f in old: if f.kind==FX_TRAP: remaining[f.a&255]++
- for f in next:
-  code=f.a&255
-  if remaining[code]==0: return false
-  remaining[code]--
- true
-
-pkg select(sm const *tys.Sema,fid uint,body str,fixes const []Fix,compact bool) ?Body uses alloc:
+pkg select(sm const *tys.Sema,fid uint,body str,fixes const []Fix,compact bool,
+ sites const []mir_bridge_traps.Site,first uint,elid const *Vec<bool>) ?Body uses alloc:
  if !mir_flow.eligible(sm,fid,mir_x64_emit.MAX_LOCALS,option=true): return none
  option=sm.is_opt(sm.fns[fid].ret)
  calls=false
@@ -61,7 +49,7 @@ pkg select(sm const *tys.Sema,fid uint,body str,fixes const []Fix,compact bool) 
   if fix.kind==FX_FN||(fix.kind==FX_FNADDR&&mir_bridge_calls.literal_body(sm,fix.a)): calls=true
   elif fix.kind!=FX_TRAP: return none
  regs=mir_x64_emit.REGS-(option as uint)
- m,p,args=mir_flow.plan_entry(sm,fid,regs,option=option) else return none
+ m,p,args=mir_flow.plan_entry(sm,fid,regs,compact||elid.len!=0,option=option) else return none
  if calls&&!mir_flow.inline_ok(&m): return none
  use fnc=mir_native.Function<mir_x64_emit.Cpu>{external=true}
  fnc.cpu.inputs=args.take()
@@ -70,7 +58,9 @@ pkg select(sm const *tys.Sema,fid uint,body str,fixes const []Fix,compact bool) 
  // Keep the existing loop homes. Fewer edge copies can cost a descriptor reload on each iteration.
  if !mir_flow.emit_bound(&fnc,&m,&p,mir_x64_pack.Selector{},mir_x64_emit.Words{},coalesce_loops=false): return none
  use traps=fnc.traps.take()
+ // A call can hide another occurrence of a locally inlined check.
+ if compact&&calls&&traps.len!=0: return none
  a=&fnc.cpu.core.a
- if !mir_x64_emit.relocate(a,traps[..],fixes,compact): return none
- if a.code.len>body.len||!_checks(fixes,a.fixes[..])||!_scalar(body,a.code.as_str()): return none
+ if !mir_x64_emit.relocate(a,traps[..],&m,fixes,compact,sites,first,elid): return none
+ if a.code.len>body.len||!_scalar(body,a.code.as_str()): return none
  Body{=fid code=a.code.take() fixes=a.fixes.take()}

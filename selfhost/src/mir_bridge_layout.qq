@@ -25,13 +25,17 @@ _install(g *x64_gen.XGen,a *Asm,pos *Vec<uint>,init uint) uses alloc:
 pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count *uint) bool uses alloc mem:
  if g.debug||g.unchecked||g.a.overflow||g.err.len!=0: return false
  use bodies=vec.new<Body>()
- n=ends.len
+ n=ends.len;site=0
  for i..n:
   start=g.fn_pos[i]
   if start==ends[i]: continue
   text=g.a.code.as_str()[start..ends[i]]
-  if b=mir_bridge.select(g.sm,i,text,g.a.fixes[starts[i]..stops[i]],g.compact): bodies.push(b)
-  elif t=mir_x64_transfer.select(g.sm,i,text.len,g.a.fixes[starts[i]..stops[i]]): bodies.push(t)
+  first=site
+  while site<g.mir_sites.len&&g.mir_sites[site].fix<stops[i]: site++
+  fixes=g.a.fixes[starts[i]..stops[i]]
+  if b=mir_bridge.select(g.sm,i,text,fixes,g.compact,
+   g.mir_sites[first..site],starts[i],&g.elid): bodies.push(b)
+  elif t=mir_x64_transfer.select(g.sm,i,text.len,fixes): bodies.push(t)
  if bodies.len==0: return false
 
  use a=Asm{code=str.buf_with_cap(g.a.pos()) fixes=vec.with_cap<Fix>(g.a.fixes.len)}

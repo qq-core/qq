@@ -259,12 +259,12 @@ _emit_assign(g *XGen, sid uint, st Stmt, si tys.StmtInfo):
    x64_expr.emit_val(g, st.c, 0); st_loc(g, RAX, si.var_id, si.var_ty)
   elif g.sm.ctx.exprs[st.c].kind != EK_CATCH || !x64_ctrl.try_emit_fresh_catch(g, st.c, si.var_id): x64_expr.emit_val(g, st.c, g.loc_off[si.var_id])
   return
- tt = g.sm.einfo[st.a].ty
- ra = if st.b == AO_SET: drop_plan.rep_act(g.sm, sid, 0) else: drop_plan.RepAct{lid=NO}
+ tt=g.sm.einfo[st.a].ty;ra=if st.b==AO_SET: drop_plan.rep_act(g.sm,sid,0) else: drop_plan.RepAct{lid=NO}
  if ra.lid != NO && ra.kind != drop_plan.REP_ADDR { x64_call.emit_rep_assign(g, ra, st.c, tt); return }
- if ra.lid == NO && drop_plan.expr_acts(g.sm, st.c).1 == 0 && !drop_plan.has_temp(g.sm, st.c) && (x64_opt.try_local_assign(g, st, tt) || x64_sroa.try_agg_local_assign(g, st, tt) || x64_opt.try_field_store(g, st, tt) || x64_opt.try_idx_store(g, st, tt)): return
- x64_expr.emit_addr(g, st.a)
- aslot = alloc_tmp(g, 8, 8); st64_fp(g, RAX, aslot)
+ if ra.lid==NO&&drop_plan.expr_acts(g.sm,st.c).1==0&&!drop_plan.has_temp(g.sm,st.c):
+  if x64_opt.try_local_assign(g,st,tt,sid)||x64_sroa.try_agg_local_assign(g,st,tt): return
+  if x64_opt.try_field_store(g,st,tt)||x64_opt.try_idx_store(g,st,tt): return
+ x64_expr.emit_addr(g,st.a);aslot=alloc_tmp(g,8,8);st64_fp(g,RAX,aslot)
  if st.b == AO_SET:
   if is_scalar(g.sm, tt):
    x64_expr.emit_coerce(g, st.c, tt, 0); ld64_fp(g, R10, aslot); st_scalar(g, RAX, R10, tt)

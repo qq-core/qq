@@ -276,7 +276,7 @@ _emit_val(g *XGen, eid, dst uint) uses alloc mem:
    g.a.xor_(RAX, RCX)
   else { g.a.neg(RAX); norm_reg(g, RAX, it) }
   return
- if k == EK_BINARY { _emit_bin(g, ex, ei.ty); return }
+ if k==EK_BINARY {_emit_bin(g,eid,ex,ei.ty);return}
  if k == EK_CHAINED { x64_ctrl.emit_chained(g, ex); return }
  if k == EK_IN { x64_ctrl.emit_in(g, ex); return }
  if k == EK_CAST:
@@ -365,7 +365,7 @@ _emit_array(g *XGen, ex Expr, ty, dst uint):
  g.clean.len = cb; if dst != 0 && d != dst { emit_copy_fp(g, dst, d, esz * aty.b); d = dst }; fp_addr(g, RAX, d)
 
 /// Inputs: lhs in `RAX`, rhs in `RCX`. Output: `RAX`.
-emit_bin_op(g *XGen, op, ty uint) uses alloc:
+emit_bin_op(g *XGen,op,ty uint,node uint=NO) uses alloc:
  t = g.sm.tys[ty]
  if t.kind == tys.K_FLOAT:
   dbl = t.a == 64
@@ -394,13 +394,13 @@ emit_bin_op(g *XGen, op, ty uint) uses alloc:
   elif op == BO_SHR:
    if t.kind == tys.K_INT && t.flag: g.a.sar(RAX) else: g.a.shr(RAX)
   elif op == BO_DIV || op == BO_REM:
-   g.a.test_(RCX, RCX); trap_if(g, CC_E, 0x10)
+   g.a.test_(RCX,RCX);trap_if(g,CC_E,0x10,node=node)
    rem = op == BO_REM
    if t.kind == tys.K_INT && t.flag: x64_call.emit_sdiv_checked(&g.a, rem)
    else { g.a.mov_ri64(RDX, 0); g.a.div(RCX); if rem: g.a.mov_rr(RAX, RDX) }
  norm_reg(g, RAX, ty)
 
-_emit_bin(g *XGen, ex Expr, ty uint):
+_emit_bin(g *XGen,eid uint,ex Expr,ty uint):
  op = ex.a
  if op == BO_LAND || op == BO_LOR:
   b0 = g.brs.len
@@ -427,9 +427,9 @@ _emit_bin(g *XGen, ex Expr, ty uint):
   return
  cty = if is_cmp(op): g.sm.unify(lt, rt) else: ty
  ft = if lt != rt && g.sm.is_float(cty): cty else: NO
- if ft == NO && x64_opt.try_bin_opt(g, op, ex.b, ex.c, cty): return
+ if ft==NO&&x64_opt.try_bin_opt(g,op,ex.b,ex.c,cty,eid<<1): return
  emit_coerce(g, ex.b, ft, 0)
  ls = alloc_tmp(g, 8, 8); st64_fp(g, RAX, ls)
  emit_coerce(g, ex.c, ft, 0)
  g.a.mov_rr(RCX, RAX); ld64_fp(g, RAX, ls)
- emit_bin_op(g, op, cty)
+ emit_bin_op(g,op,cty,eid<<1)

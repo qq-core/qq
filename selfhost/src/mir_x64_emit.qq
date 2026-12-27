@@ -1,6 +1,6 @@
 /// System V leaf ABI for a checked native MIR plan. The standalone
 /// encoder shares its integer selectors and scratch register contract.
-import mir/mir_alloc;import mir/mir_entry;import mir/mir_flow
+import mir/mir_alloc;import mir/mir_entry
 import mir/mir_native;import mir/mir_x64;import mir/mir_ir.*;import x64_asm.*
 
 REGS=11
@@ -114,38 +114,26 @@ Cpu.finish(regs uint) bool uses alloc:
  core.a.ret_()
  !core.a.overflow
 
-// Compact trap keys carry the original file and line. A second site
-// with the same reason, or a call, makes attribution ambiguous.
-_key(old const []Fix,code uint,compact bool) ?uint:
- if !compact: return code
- key=0
- for f in old:
-  if f.kind!=FX_TRAP: return none
-  if (f.a&255)!=code: continue
-  if key!=0&&f.a!=key: return none
-  key=f.a
- if key==0: none else: key
-
-// The native emitter records conditional trap displacements in instruction
-// order. Mark them as external before relaxing local branches.
-pkg relocate(a *Asm,traps const []mir_native.Patch,old const []Fix,compact bool) bool uses alloc:
- keys uint[3]
+// Mark external trap branches before shortening local branches.
+pkg relocate(a *Asm,traps const []mir_native.Patch,m const *Mir,old const []Fix,compact bool,
+ sites const []mir_bridge_traps.Site,first uint,elid const *Vec<bool>) bool uses alloc:
+ if traps.len==0 {x64_icf.opt_fn(a,0);return !a.overflow&&a.fixes.len==0}
+ use checks=mir_bridge_traps.inspect(old,compact,sites,first,m)
  i=0
  for t in traps:
   if !(t.label in BOUNDS,DIV_ZERO): return false
+  if t.label==BOUNDS&&!mir_bridge_traps.keeps_bounds(m,t.inst,elid): return false
   cc=if t.label==BOUNDS: CC_AE else: CC_E
   while i<a.ins.len&&(a.ins[i].off as uint)+2<t.off: i++
   if i>=a.ins.len: return false
   v=a.ins[i]
   if v.kind!=XI_JCC32||(v.off as uint)+2!=t.off||v.r1!=cc: return false
+  key=mir_bridge_traps.key(&checks,m,t) else return false
   a.ins[i].kind=XI_JTRAP
-  if keys[t.label]==0:
-   key=_key(old,mir_flow.trap_code(t.label),compact) else return false
-   keys[t.label]=key
-  a.add_fix(FX_TRAP,t.off,keys[t.label])
+  a.add_fix(FX_TRAP,t.off,key)
   i++
  x64_icf.opt_fn(a,0)
- !a.overflow
+ !a.overflow&&mir_bridge_traps.contains(&checks,a.fixes[..])
 
 // Ordered accesses use the same deferred spill as ordinary scalar steps.
 struct Words{}
