@@ -62,10 +62,62 @@ def wide_closes():
         yield Case("wide_" + name, "ownership", "check", "err:E123" if expected else "pass", program), expected
 
 
+def owned_callbacks(fixtures):
+    close = fixtures["owned_fn_callback_close_capture"]
+    retain = fixtures["owned_fn_callback_retain_capture"]
+
+    def captured(line, col):
+        return "E123", (line, col), None, None, "cannot close a captured owner inside an owned closure"
+
+    def saved(line):
+        return ("E122", (line, 4), (line, 4), (line, 4),
+                "method may store a reference to the local receiver in a global (use a global receiver or copy the data)")
+
+    yield close, [captured(7, 52)]
+    yield variant(close, "owned_alias", [("k(1,&m)", "h=k; h(1,&m)")], "err:E123"), [captured(7, 57)]
+    yield variant(close, "owned_ptr_alias", [("k(1,&m)", "p=&m; k(1,p)")], "err:E123"), [
+        ("E123", (7, 58), None, None, "cannot manually close element borrowed from 'self'"),
+    ]
+    yield variant(close, "owned_mutable_input", [("p.close(); ", "")], "err:E123"), [captured(7, 52)]
+    yield retain, [saved(9)]
+    yield variant(retain, "owned_const_closure", [
+        ("saved=p; ", ""), ("fn(const *Mark<uint>) uint", "Fn(const *Mark<uint>) uint uses state"),
+    ]), []
+    yield variant(retain, "owned_const_reader", [("saved=p; ", ""), ("k(&m)", "p=&m; k(p)")]), []
+    yield variant(close, "owned_named", [
+        ("|k Fn", "|b uint,k Fn"), ("f(end)", "f(k=end,b=2)"),
+    ], "err:E123"), [captured(7, 59)]
+    thin = variant(close, "owned_thin", [
+        ("Fn(uint,*Mark<uint>) uint uses state", "fn(uint,*Mark<uint>) uint"),
+    ], "err:E123")
+    yield thin, [captured(7, 41)]
+    yield variant(thin, "owned_thin_alias", [("k(1,&m)", "h=k; h(1,&m)")], "err:E123"), [captured(7, 46)]
+    yield variant(thin, "owned_pointer", [("k(1,&m)", "p=&m; k(1,p)")], "err:E123"), [
+        ("E123", (7, 47), None, None, "cannot manually close element borrowed from 'self'"),
+    ]
+    yield variant(thin, "owned_unrelated", [
+        ("p.close(); ", ""), ("k(1,&m)", "x=Mark<uint>{m.x}; p=&x; k(1,p)"),
+    ]), []
+    yield variant(thin, "owned_ambiguous", [
+        ("p.close(); ", ""), ("k(1,&m)", "x=Mark<uint>{1}; y=Mark<uint>{2}; p=if m.x==3: &x else: &y; k(1,p)"),
+    ], "err:E123"), [("E123", (7, 101), None, None, "ambiguous cleanup target, close each owner in its own branch")]
+
+    # A close never erases an independent escape through the same call.
+    global_target = ("end(n", "mut saved ?*Mark<uint>=none\nend(n")
+    yield variant(close, "owned_retained", [
+        global_target, ("p.close(); n", "saved=p; p.close(); n"),
+    ], "err:E122"), [saved(9), captured(8, 52)]
+    yield variant(close, "owned_retained_sibling", [
+        global_target, (" f=move", " other=Mark<uint>{4}\n f=move"), ("k(1,&m)", "saved=&other; k(1,&m)"),
+    ], "err:E122"), [saved(10), captured(9, 66)]
+
+
 def samples():
     yield from wide_closes()
     prefix = "ownership_callback_"
-    fixtures = {c.name[len(prefix):]: c for c in build_cases() if c.name.startswith(prefix)}
+    all_cases = {c.name: c for c in build_cases()}
+    yield from owned_callbacks(all_cases)
+    fixtures = {k[len(prefix):]: c for k, c in all_cases.items() if k.startswith(prefix)}
     yield fixtures["identity_append"], []
     yield fixtures["identity_finish"], [conditional(14, "b"), closed(15, "b")]
     for kind in ("field", "pointer"):

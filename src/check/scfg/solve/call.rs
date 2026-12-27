@@ -173,7 +173,9 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
     let args = actual_args(c, op.origin_expr);
     let arg_place = |i: usize| cfg.values.get(op.aux as usize + i).copied().unwrap_or(SC_NO);
     if emit_it && st.trust == 0 {
-        if cs.glob_p & 1 != 0 && op.place != SC_NO && let Some(id) = recv.filter(|id| !namespace_expr(c, *id)) {
+        if callee.is_none() { captured_close::callback(c, cfg, st, facts, op, out); }
+        if cs.glob_p & 1 != 0 && op.place != SC_NO && let Some(id) = recv.filter(|id| !namespace_expr(c, *id))
+            && !captured_close::nonpublishing_callback(c, facts, sum, op) {
             receiver::global_receiver(c, cfg, st, op, id, out);
         }
         assign::check_slots(c, cfg, st, op, out);

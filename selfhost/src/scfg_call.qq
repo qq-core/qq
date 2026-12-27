@@ -313,7 +313,8 @@ pkg transfer_call(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, 
   if swap: cs.mut_p0_fmask=1
  has_call=eid!=NO && eid<sm.ctx.exprs.len && sm.ctx.exprs[eid].kind==EK_CALL
  if has_call && emit && st.trust_depth==0:
-  if (cs.glob_p&1)!=0 && op.place!=NO && recv_e!=NO && !_is_namespace_expr(sm,recv_e):
+  if efid==NO: scfg_captured_close.callback(sm,cfg,st,op,out)
+  if (cs.glob_p&1)!=0 && op.place!=NO && recv_e!=NO && !_is_namespace_expr(sm,recv_e) && !scfg_captured_close.nonpublishing_callback(sm,sum,op,efid):
    scfg_call_loans.global_receiver(sm,cfg,st,op,recv_e,scfg_reach.has_ptr_base(sm,recv_e),out)
   ex0=sm.ctx.exprs[eid]
   for i..arg_n:

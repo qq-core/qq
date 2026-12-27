@@ -20,7 +20,7 @@ pub(super) mod store;
 mod tests;
 
 mod matched;
-pub(super) use matched::payload_slot;
+pub(super) use matched::{adjacent_initializer, payload_slot};
 
 pub(super) fn cell_write(c: &Checked, sig: &FnSig) -> Option<(bool, TyId)> {
     let sid = sig.recv?;

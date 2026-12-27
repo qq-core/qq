@@ -1,6 +1,7 @@
 /// Explicit closes of captures and selected owners, including aliases and helper calls.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*
 import scfg_alias;import scfg_assign;import owned;import std/vec;import pool
+import scfg_sum_util.*; import safety_flags; import safety_util; import scfg_sum_match
 
 pkg subject(sm *Sema,op ScfgOp) uint:
  if op.origin_expr>=sm.ctx.exprs.len: return NO
@@ -97,7 +98,7 @@ _ambiguous(sm *Sema,cfg const *Scfg,st const *ScfgState,pid,id uint) bool uses a
  false
 
 pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,pid,id uint,span ScfgSpan,emit bool,
- out *Vec<ScfgDiag>) bool uses alloc:
+ out *Vec<ScfgDiag>,receiver_only bool=false) bool uses alloc:
  if id==NO||cfg.is_global||cfg.fn_id>=sm.fns.len: return false
  receiver=(SC_ROOT_PARAM as uint)<<56
  key=_binding(sm,cfg,id);element=false
@@ -114,11 +115,85 @@ pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,pid,id uint,span ScfgSpan
    root=key_root_only(d.target);i=root & 0x00ffffff
    if root==receiver:
     if !owned.is_invoke(sm,cfg.fn_id): continue
-   elif i<SC_CAPTURE_BASE||i-SC_CAPTURE_BASE>=sm.fns[cfg.fn_id].cap_n: continue
-   key=root;element=st.trust_depth==0&&key_root_kind(place)!=SC_ROOT_TEMP&&key!=d.target;break
+   elif receiver_only||i<SC_CAPTURE_BASE||i-SC_CAPTURE_BASE>=sm.fns[cfg.fn_id].cap_n: continue
+   key=root;element=st.trust_depth==0&&key!=d.target&&(receiver_only||key_root_kind(place)!=SC_ROOT_TEMP);break
   if key==NO&&emit&&ty<sm.tys.len&&_ambiguous(sm,cfg,st,pid,id):
    scfg_alias.emit_diag(out,SC_DIAG_AMBIGUOUS_CLOSE,cfg.fn_id,place_key(cfg,pid),span,ScfgSpan{},ScfgSpan{})
  if key==NO: return false
  kind=if element: SC_DIAG_CAPTURE_ELEMENT elif key==receiver: SC_DIAG_OWNED_CLOSE else: SC_DIAG_CAPTURE_CLOSE
  if emit: scfg_alias.emit_diag(out,kind as byte,cfg.fn_id,key,span,ScfgSpan{},ScfgSpan{})
+ true
+
+// Check the callback formal too. A mutable capture address may be passed as const.
+_local_callback(sm *Sema,fid,eid uint) uint:
+ if !owned.is_invoke(sm,fid)||sm.fns[fid].erased_helper||eid>=sm.ctx.exprs.len: return NO
+ ex=sm.ctx.exprs[eid]
+ if ex.kind!=EK_CALL||ex.a>=sm.einfo.len: return NO
+ cb=sm.einfo[ex.a]
+ if cb.rk!=RK_LOCAL||cb.ty>=sm.tys.len||!(sm.tys[cb.ty].kind in K_FNPTR,K_CLOSURE): return NO
+ cb.r1
+
+_owner_arg(sm *Sema,fid,eid,ae,pi uint,mutable bool) bool:
+ if ae>=sm.ctx.exprs.len: return false
+ ex=sm.ctx.exprs[ae]
+ ty=call_param_ty(sm,eid,pi)
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR||(mutable&&sm.tys[ty].flag): return false
+ inner=sm.tys[ty].a
+ if inner>=sm.ty_flags.len||(sm.ty_flags[inner]&safety_flags.OWN)==0: return false
+ if ex.kind==EK_IDENT: return sm.einfo[ae].rk==RK_LOCAL&&sm.einfo[ae].ty==ty
+ if ex.kind!=EK_ADDROF||ex.a>=sm.einfo.len: return false
+ field=sm.einfo[ex.a]
+ field.rk==RK_SELF_FIELD&&field.r1==sm.fns[fid].recv&&inner==field.ty
+
+pkg callback(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDiag>) uses alloc:
+ eid=op.origin_expr
+ if cfg.is_global||cfg.fn_id>=sm.fns.len||_local_callback(sm,cfg.fn_id,eid)==NO: return
+ ex=sm.ctx.exprs[eid]
+ for i..ex.ival:
+  if i>=op.target||op.aux+i>=cfg.values.len: break
+  ae=sm.ctx.cargs[ex.d+i].val
+  if _owner_arg(sm,cfg.fn_id,eid,ae,safety_util.arg_to_param(sm,eid,i),true):
+   _=check(sm,cfg,st,cfg.values[op.aux+i],ae,op.span,true,out,true)
+
+// Refine an open receiver escape only for a single callback with no other path to a global.
+pkg nonpublishing_callback(sm *Sema,sum const *ScfgSum,op ScfgOp,fid uint) bool:
+ if !sum.converged||fid>=sm.fns.len||fid!=resolved_callee_fid(sm,op.origin_expr): return false
+ f=sm.fns[fid]
+ if f.recv==NO||f.has_trust||f.has_arena_trust||f.fallible||!is_scalar_ty(sm,f.ret): return false
+ if f.body_n==0||f.body_n>2||f.req_n!=0||f.ens_n!=0: return false
+ prev=if f.body_n==2: sm.ctx.ids[f.body_s] else: NO
+ st=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-1]]
+ if !(st.kind in SK_EXPR,SK_RETURN)||_local_callback(sm,fid,st.a)==NO: return false
+ ex=sm.ctx.exprs[op.origin_expr];inner=sm.ctx.exprs[st.a]
+ alias=scfg_sum_match.adjacent_initializer(sm,inner.a,prev)
+ val=if alias!=NO: alias else: inner.a
+ info=sm.einfo[val];param=info.r1
+ if info.rk!=RK_LOCAL||info.ty>=sm.tys.len||sm.tys[info.ty].kind!=K_CLOSURE: return false
+ if param>=f.par_n||sum.invoke_args[fid].len!=1: return false
+ edge=sum.invoke_args[fid][0];slot=edge.callback_arg
+ if edge.source_slot!=0||edge.callback_slot!=param+1||slot==0||(edge.callback_path!=0&&alias==NO): return false
+ target=NO
+ for i..ex.ival:
+  if safety_util.arg_to_param(sm,op.origin_expr,i)!=param: continue
+  cb=sm.einfo[sm.ctx.cargs[ex.d+i].val]
+  // A function passed as Fn also has a thunk with a hidden environment.
+  if cb.rk!=RK_CLOSURE||cb.r4!=0: return false
+  target=cb.r1;break
+ if target>=sm.fns.len||slot>inner.ival: return false
+ callee=sm.fns[target]
+ if callee.recv!=NO||callee.fallible||callee.has_trust||callee.has_arena_trust: return false
+ if callee.par_n!=inner.ival+1||!is_scalar_ty(sm,callee.ret): return false
+ found=false
+ for i..inner.ival:
+  ae=sm.ctx.cargs[inner.d+i].val;pi=safety_util.arg_to_param(sm,st.a,i)
+  if pi==slot-1:
+   if prev!=NO&&alias==NO: ae=scfg_sum_match.adjacent_initializer(sm,ae,prev)
+   if found||ae==NO||sm.ctx.exprs[ae].kind!=EK_ADDROF||!_owner_arg(sm,fid,st.a,ae,pi,false): return false
+   if sm.fparams[callee.par_s+slot].ty!=call_param_ty(sm,st.a,pi): return false
+   found=true
+  elif !(sm.ctx.exprs[ae].kind in EK_INT,EK_BOOL): return false
+ s=sum.fns[target];effect=slot_facts(sum,s,slot+1)
+ if !found||effect.glob_p||s.glob_all||s.invoke_p!=0: return false
+ start=sum.store_s[target]
+ for i in start..start+sum.store_n[target]: if sum.stores[i].src_slot==slot+1: return false
  true

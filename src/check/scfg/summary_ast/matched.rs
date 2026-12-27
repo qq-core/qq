@@ -76,7 +76,7 @@ fn matching_arm<'a>(ctor: &Constructor<'_>, arms: &'a [MatchArm]) -> Option<Opti
     Some(None)
 }
 
-fn adjacent_initializer(c: &Checked, scrut: ExprId, previous: StmtId) -> Option<ExprId> {
+pub(in crate::check::scfg) fn adjacent_initializer(c: &Checked, scrut: ExprId, previous: StmtId) -> Option<ExprId> {
     let Expr::Ident(_) = c.program.arena.get_expr(scrut).0 else { return None };
     let ExprRes::Local(scrut_name) = c.expr_res.get(&scrut)? else { return None };
     let value = match c.program.arena.get_stmt(previous).0 {

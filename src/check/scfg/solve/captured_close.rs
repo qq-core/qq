@@ -50,7 +50,7 @@ pub(super) fn message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
     })
 }
 
-fn target(c: &Checked, cfg: &Scfg, st: &State, pid: u32, id: ExprId) -> Option<(u8, u64)> {
+fn target(c: &Checked, cfg: &Scfg, st: &State, pid: u32, id: ExprId, receiver_only: bool) -> Option<(u8, u64)> {
     let receiver = (SC_ROOT_PARAM as u64) << 56;
     if let Some(key) = binding(c, cfg, id) {
         return Some((if key == receiver { DIAG_OWNED_CLOSE } else { DIAG_CAPTURE_CLOSE }, key));
@@ -69,10 +69,10 @@ fn target(c: &Checked, cfg: &Scfg, st: &State, pid: u32, id: ExprId) -> Option<(
             if f.recv.and_then(|s| c.types.owned_invoke(s)) != Some(f.id) { continue; }
             DIAG_OWNED_CLOSE
         } else {
-            if name(c, cfg, key).is_none() { continue; }
+            if receiver_only || name(c, cfg, key).is_none() { continue; }
             DIAG_CAPTURE_CLOSE
         };
-        let element = st.trust == 0 && root_kind(place) != SC_ROOT_TEMP && key != d.target;
+        let element = st.trust == 0 && key != d.target && (receiver_only || root_kind(place) != SC_ROOT_TEMP);
         return Some((if element { DIAG_CAPTURE_ELEMENT } else { kind }, key));
     }
     None
@@ -151,7 +151,7 @@ fn ambiguous(c: &Checked, cfg: &Scfg, st: &State, pid: u32, id: ExprId) -> bool 
 pub(super) fn check(c: &Checked, cfg: &Scfg, st: &State, pid: u32, id: Option<ExprId>, span: ScfgSpan,
                     emit_it: bool, out: &mut Vec<Diag>) -> bool {
     let Some(id) = id else { return false };
-    if let Some((kind, key)) = target(c, cfg, st, pid, id) {
+    if let Some((kind, key)) = target(c, cfg, st, pid, id, false) {
         if emit_it { emit(out, diag(kind, cfg, key, span, ScfgSpan::default(), ScfgSpan::default())); }
         return true;
     }
@@ -159,4 +159,96 @@ pub(super) fn check(c: &Checked, cfg: &Scfg, st: &State, pid: u32, id: Option<Ex
         emit(out, diag(DIAG_AMBIGUOUS_CLOSE, cfg, place_key(cfg, pid), span, ScfgSpan::default(), ScfgSpan::default()));
     }
     false
+}
+
+// An owned closure cannot lend a capture for a callback to close. Check the
+// callback's formal too, since a mutable address can be passed as const.
+fn local_callback(c: &Checked, f: &crate::check::FnSig, call: ExprId) -> Option<ExprId> {
+    let sid = f.recv?;
+    if c.types.owned_invoke(sid) != Some(f.id) || c.types.structs[sid.0 as usize].erased_signature.is_some() { return None; }
+    let Expr::Call { callee, .. } = c.program.arena.get_expr(call).0 else { return None };
+    let ExprRes::Local(_) = c.expr_res.get(callee)? else { return None };
+    matches!(c.types.get(c.ty_of(*callee)), Ty::FnPtr { .. } | Ty::Closure { .. }).then_some(*callee)
+}
+
+fn owner_arg(c: &Checked, facts: &Facts, f: &crate::check::FnSig, call: ExprId, arg: super::super::args::ActualArg, mutable: bool) -> bool {
+    let Some(ty) = super::super::args::parameter_ty(c, call.0, arg.param) else { return false };
+    let Ty::Ptr { is_const, inner } = c.types.get(ty) else { return false };
+    if (mutable && *is_const) || !facts.owns(*inner) { return false; }
+    match c.program.arena.get_expr(arg.expr).0 {
+        Expr::AddrOf(field) => c.ty_of(*field) == *inner
+            && matches!(c.expr_res.get(field), Some(ExprRes::SelfField(sid, _)) if Some(*sid) == f.recv),
+        Expr::Ident(_) => c.ty_of(arg.expr) == ty && matches!(c.expr_res.get(&arg.expr), Some(ExprRes::Local(_))),
+        _ => false,
+    }
+}
+
+pub(super) fn callback(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, op: ScfgOp, out: &mut Vec<Diag>) {
+    let Some(f) = cfg.function(c) else { return };
+    let call = ExprId(op.origin_expr);
+    if f.recv.is_none() || op.origin_expr == SC_NO || local_callback(c, f, call).is_none() { return; }
+    for (i, arg) in super::super::args::actual_args(c, call.0).take(op.target as usize).enumerate() {
+        if !owner_arg(c, facts, f, call, arg, true) { continue; }
+        let Some(&pid) = cfg.values.get(op.aux as usize + i) else { break };
+        if let Some((kind, key)) = target(c, cfg, st, pid, arg.expr, true)
+            && key == (SC_ROOT_PARAM as u64) << 56 {
+            emit(out, diag(kind, cfg, key, op.span, ScfgSpan::default(), ScfgSpan::default()));
+        } else if ambiguous(c, cfg, st, pid, arg.expr) {
+            emit(out, diag(DIAG_AMBIGUOUS_CLOSE, cfg, place_key(cfg, pid), op.span, ScfgSpan::default(), ScfgSpan::default()));
+        }
+    }
+}
+
+// An open callback contributes a possible receiver escape. Only refine that
+// report for a single invocation with no other way to publish the receiver.
+pub(super) fn nonpublishing_callback(c: &Checked, facts: &Facts, sum: &Summary, op: ScfgOp) -> bool {
+    use super::super::{args::actual_args, summary::direct_call_id};
+    use super::super::summary_ast::adjacent_initializer;
+    use crate::ast::Stmt;
+    let Some(fid) = direct_call_id(c, op.origin_expr).map(|id| id as usize) else { return false };
+    let f = &c.fns[fid];
+    if !sum.converged || f.recv.is_none() || f.has_trust || f.has_arena_trust || f.fallible || !is_scalar_ty(c, f.ret) { return false; }
+    let Some((id, _, reqs, ens, body)) = c.fn_bodies.get(fid) else { return false };
+    let Some((stmt, prefix)) = body.split_last() else { return false };
+    if *id != f.id || !reqs.is_empty() || !ens.is_empty() || prefix.len() > 1 { return false; }
+    let (Stmt::Expr(call) | Stmt::Return(Some(call))) = c.program.arena.get_stmt(*stmt).0 else { return false };
+    let Some(callee) = local_callback(c, f, *call) else { return false };
+    let init = |e| prefix.first().and_then(|&stmt| adjacent_initializer(c, e, stmt));
+    let alias = init(callee);
+    let cb = alias.unwrap_or(callee);
+    let Some(ExprRes::Local(name)) = c.expr_res.get(&cb) else { return false };
+    let Some(param) = f.param_index(name) else { return false };
+    if !matches!(c.types.get(c.ty_of(cb)), Ty::Closure { .. }) { return false; }
+    let [edge] = sum.invoke_args[fid].as_slice() else { return false };
+    if edge.source_slot != 0 || edge.callback_slot as usize != param + 1 || edge.callback_arg == 0
+        || (edge.callback_path != 0 && alias.is_none()) { return false; }
+    let Some(arg) = actual_args(c, op.origin_expr).find(|a| a.param == Some(param)) else { return false };
+    // A function passed as Fn also has a thunk with a hidden environment.
+    let Some(ExprRes::Closure { thunk: target, captures, .. }) = c.expr_res.get(&arg.expr) else { return false };
+    if !captures.is_empty() { return false; }
+    let i = target.0 as usize;
+    let callee = &c.fns[i];
+    let args = actual_args(c, call.0);
+    if callee.recv.is_some() || callee.fallible || callee.has_trust || callee.has_arena_trust
+        || callee.params.len() != args.len() + 1 || !is_scalar_ty(c, callee.ret) { return false; }
+    let slot = edge.callback_arg as usize;
+    if slot > args.len() { return false; }
+    let mut found = false;
+    for mut a in args {
+        if a.param == Some(slot - 1) {
+            if !prefix.is_empty() && alias.is_none() {
+                let Some(address) = init(a.expr) else { return false };
+                a.expr = address;
+            }
+            if found || !matches!(c.program.arena.get_expr(a.expr).0, Expr::AddrOf(_))
+                || !owner_arg(c, facts, f, *call, a, false)
+                || super::super::args::parameter_ty(c, call.0, a.param) != Some(callee.params[slot].1) { return false; }
+            found = true;
+        } else if !matches!(c.program.arena.get_expr(a.expr).0, Expr::Int(_) | Expr::Bool(_)) { return false; }
+    }
+    let s = sum.fns[i];
+    let effect = sum.slot_facts(s, slot + 1);
+    if !found || effect.glob_p || s.glob_all || s.invoke_p != 0 { return false; }
+    let start = sum.stores.partition_point(|e| e.fid < target.0);
+    !sum.stores[start..].iter().take_while(|e| e.fid == target.0).any(|e| e.src_slot as usize == slot + 1)
 }

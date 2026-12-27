@@ -29,6 +29,14 @@ pkg owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
   for op in cfg.ops:
    if op.kind==SC_COPY && op.src==op.place && place_key(cfg,op.src)==d.place && op.origin_expr<sm.einfo.len && sm.einfo[op.origin_expr].rk==RK_LOCAL:
     return safety_names.borrowed_cleanup_msg(sm,sm.ctx.exprs[op.origin_expr].s)
+ if k==SC_DIAG_ESCAPE&&d.primary==d.origin&&d.primary==d.invalidation&&key_root_kind(d.place)==SC_ROOT_LOCAL:
+  for op in cfg.ops:
+   if op.kind!=SC_CALL||op.span!=d.primary||op.place==NO||place_key(cfg,op.place)!=d.place: continue
+   ce=call_callee_expr(sm,op.origin_expr)
+   if ce>=sm.ctx.exprs.len||sm.ctx.exprs[ce].kind!=EK_FIELD: continue
+   recv=sm.einfo[sm.ctx.exprs[ce].a]
+   if recv.rk==RK_LOCAL&&recv.ty<sm.tys.len&&sm.tys[recv.ty].kind==K_STRUCT:
+    return "method may store a reference to the local receiver in a global (use a global receiver or copy the data)"
  if k==SC_DIAG_VIEW_MUT && key_root_kind(d.place)==SC_ROOT_GLOBAL && (d.place & 0x00ffffff)<sm.globals.len:
   glob=sm.globals[d.place & 0x00ffffff].name
   for op in cfg.ops:

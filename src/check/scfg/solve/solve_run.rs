@@ -15,6 +15,12 @@ pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String>
             }
         }
     }
+    if d.kind == DIAG_ESCAPE && d.primary == d.origin && d.primary == d.invalidation && root_kind(d.place) == SC_ROOT_LOCAL
+        && cfg.ops.iter().any(|o| o.kind == SC_CALL && o.span == d.primary && o.place != SC_NO && place_key(cfg, o.place) == d.place
+            && call::receiver(c, *o).is_some_and(|id| matches!(c.expr_res.get(&id), Some(ExprRes::Local(_)))
+                && matches!(c.types.get(c.ty_of(id)), Ty::Struct(_)))) {
+        return Some("method may store a reference to the local receiver in a global (use a global receiver or copy the data)".into());
+    }
     if d.kind == DIAG_NON_SEND { return send_field_message(c, cfg, d); }
     if d.kind == DIAG_VIEW_MUT && root_kind(d.place) == SC_ROOT_GLOBAL {
         let global = &c.globals.get((d.place & 0x00ff_ffff) as usize)?.name;

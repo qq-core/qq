@@ -34,17 +34,22 @@ arg_field(sm *Sema,scrut,i uint) uint:
  if ei.ord_s==0: return i
  sm.tids[ei.ord_s+ei.ord_n+i]
 
-// The preceding assignment cannot change distinct local pointer values.
-_adjacent_ctor(w *SumWalk,scrut,previous uint) uint:
+pkg adjacent_initializer(sm *Sema,scrut,previous uint) uint:
  if previous==NO: return NO
- sm=w.sm;st=sm.ctx.stmts[previous];si=sm.einfo[scrut]
- if si.rk!=RK_LOCAL||sm.ctx.exprs[scrut].kind!=EK_IDENT||scfg_ir.is_move_ty(sm,si.ty): return NO
+ st=sm.ctx.stmts[previous];si=sm.einfo[scrut]
+ if si.rk!=RK_LOCAL||sm.ctx.exprs[scrut].kind!=EK_IDENT: return NO
  ctor=NO
  if st.kind==SK_ASSIGN&&st.b==AO_SET&&sm.ctx.exprs[st.a].kind==EK_IDENT:
   target=sm.einfo[st.a]
   if target.rk==RK_LOCAL&&target.r1==si.r1: ctor=st.c
  elif st.kind==SK_DECL&&sm.sinfo[previous].var_id==si.r1: ctor=st.b
  if ctor==NO||sm.einfo[ctor].ty!=si.ty: return NO
+ ctor
+
+// The preceding assignment cannot change distinct local pointer values.
+_adjacent_ctor(w *SumWalk,scrut,previous uint) uint:
+ sm=w.sm;ctor=adjacent_initializer(sm,scrut,previous)
+ if ctor==NO||scfg_ir.is_move_ty(sm,sm.einfo[scrut].ty): return NO
  ex=sm.ctx.exprs[ctor]
  if ex.kind in EK_IDENT,EK_DOTIDENT,EK_FIELD: return ctor
  if ex.kind!=EK_CALL: return NO
