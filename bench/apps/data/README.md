@@ -59,7 +59,7 @@ Success writes compact JSON, LF, an HTML table and LF. The first line gives the 
 
 | Program | Parsers | Service index |
 | --- | --- | --- |
-| qq | `std/toml`, `std/csv`, `std/json` | `std/owned_map` with an eight-byte key |
+| qq | `std/toml`, `std/csv`, `std/json` | `std/map.U64Map` |
 | C17 | tomlc17, local CSV reader, yyjson | Linear probing and the SipHash reference implementation |
 | Rust | toml, csv-core, serde_json | `HashMap<u64, usize>` with `RandomState` |
 | Go | go-toml/v2, local CSV reader, segmentio/encoding/json with jsontext checks for extra colons or Unicode escapes | Linear probing and fixed-width SipHash |
