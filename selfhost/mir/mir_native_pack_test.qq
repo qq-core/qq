@@ -1,0 +1,45 @@
+import ast;import chk;import lex;import prs;import tys
+import mir_a64;import mir_rv64;import a64_asm as arm;import rv_common as rv
+
+struct Arm: sm const *tys.Sema,a arm.Asm,release,unchecked,has_trap bool
+Arm.close() uses alloc: a.close()
+struct Rv: sm const *tys.Sema,a rv.Asm,release,unchecked,has_trap bool
+Rv.close() uses alloc {a.words.close();a.fixups.close()}
+
+_pack(sm const *tys.Sema,fid,width uint):
+ for regs in [0,1,12]:
+  use a=Arm{sm=sm release=true}
+  use r=Rv{sm=sm release=true a=rv.Asm{rv64=true}}
+  assert(mir_a64.typed(&a,fid,regs)&&mir_rv64.typed(&r,fid,regs))
+  assert(!a.has_trap&&!r.has_trap&&a.a.fixups.len==0&&r.a.fixups.len==0)
+  loads,swapped=(0,0)
+  for w in a.a.words:
+   if width==2&&(w&0xffe0fc00)==0x78606800: loads++
+   if width==8&&w==0xf9400200: loads++
+   if w==0xdac00c00: swapped++
+  assert(loads==1&&swapped==(width==8) as uint)
+  bytes,addresses=(0,0)
+  for w in r.a.words:
+   if ((w>>15)&31)==rv.T0&&(w&0x707f)==0x4003: bytes++
+   if (w&0xfe007fff)==((rv.T0<<7)|0x33): addresses++
+  assert(bytes==width&&addresses==1)
+
+test "typed native guarded packs keep byte order and unaligned access":
+ src=r"pack2(s str,left,right,on uint) uint:
+ i=if on!=0: left else: right
+ if i>s.len||s.len-i<2: return 7
+ (s[i] as uint)|((s[i+1] as uint)<<8)
+
+pack8(s str,i uint) uint:
+ if i>s.len||s.len-i<265: return 7
+ (((s[i+257] as uint)<<56)|((s[i+258] as uint)<<48)|((s[i+259] as uint)<<40)|((s[i+260] as uint)<<32)|
+  ((s[i+261] as uint)<<24)|((s[i+262] as uint)<<16)|((s[i+263] as uint)<<8)|(s[i+264] as uint))
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="pack.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"pack",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ _pack(&sm,0,2)
+ _pack(&sm,1,8)

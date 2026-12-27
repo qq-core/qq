@@ -1,7 +1,7 @@
 /// RV64IM leaves reserve t0 through t2 for spilled operands and
 /// addressing. Typed entries can bind all eight argument registers.
 import ast;import rv_common.*;import rv_int;import mir_ir.*;import mir_native;import std/str
-import mir_abi;import mir_native_cost;import rv64_asm: imm_b,imm_j,is_j
+import mir_abi;import mir_combine;import mir_native_cost;import rv64_asm: imm_b,imm_j,is_j
 
 struct Emit: a Asm,frame,base uint,entry mir_abi.Entry
 Emit.close() uses alloc {a.words.close();a.fixups.close();entry.close()}
@@ -99,6 +99,23 @@ Emit.data() uint uses alloc:
  a.ld(T0,base,0);T0
 Emit.index_byte(dst,y uint) uses alloc:
  r=data();a.add(T0,r,y);a.lbu(dst,T0,0)
+
+// A byte view makes no alignment guarantee. Share the base and use
+// byte loads on implementations that do not support misaligned loads.
+Emit.pack(src,index uint,w mir_combine.Read) uint uses alloc:
+ view(src)
+ ptr=data()
+ a.add(T0,ptr,index)
+ off=w.offset
+ if off>2048-w.width:
+  a.li(T1,off);a.add(T0,T0,T1);off=0
+ dst=if entry.result_bits==0: A0 else: T1
+ for i..w.width:
+  lane=if w.big: i else: w.width-i-1
+  if i==0: a.lbu(dst,T0,(off+lane) as int)
+  else:
+   a.slli(dst,dst,8);a.lbu(T2,T0,(off+lane) as int);a.or_(dst,dst,T2)
+ dst
 
 Emit.start(regs,slots,count uint) bool uses alloc:
  // The positive restore must fit in a signed 12-bit immediate.

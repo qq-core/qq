@@ -1,7 +1,7 @@
 /// AAPCS64 leaves reserve x16 and x17 for spilled operands. Typed
 /// entries use x15 for residue and bounds checks, standalone entries x1.
 import ast;import a64_asm.*;import a64_scalar;import mir_ir.*;import mir_native;import std/str
-import mir_abi;import mir_native_cost;import a64_opt9: br_tgt9
+import mir_abi;import mir_combine;import mir_native_cost;import a64_opt9: br_tgt9
 
 ARGS=1;VIEWS=2;COUNT=3;TMP=16
 RESULT_TAG=1
@@ -130,6 +130,23 @@ Emit.data() uint uses alloc:
  TMP
 Emit.index_byte(dst,y uint) uses alloc:
  r=data();a.ldr_reg(dst,r,y,1)
+
+Emit.pack(src,index uint,w mir_combine.Read) uint uses alloc:
+ view(src)
+ ptr=data()
+ if w.offset==0: a.ldr_reg_u(X0,ptr,index,w.width)
+ else:
+  a.add(TMP,ptr,index)
+  if w.offset%w.width==0&&w.offset/w.width<4096: a.ldr_uoff(X0,TMP,w.width,w.offset)
+  elif w.offset<256: a.ldur_w(X0,TMP,w.width,w.offset as int)
+  else:
+   a.add_sub_const(TMP,TMP,w.offset,aux(),false)
+   a.ldr_uoff(X0,TMP,w.width,0)
+ if w.big:
+  if w.width==2: a.rev16(X0,X0)
+  elif w.width==4: a.rev32(X0,X0)
+  else: a.rev64(X0,X0)
+ X0
 
 Emit.start(regs,slots,count uint) bool uses alloc:
  if regs>(if entry.active: 15 else: 12)||slots>480||count>4096: return false

@@ -2,6 +2,7 @@
 /// machine word per source parameter and a 16-byte stack alignment.
 import tys;import mir_diagnostics;import trap_table;import std/map
 import ast;import mir_ir.*;import mir_entry;import mir_flow;import mir_native;import mir_alloc;import mir_option
+import mir_combine
 
 pkg struct Entry:
  active,retry,data,pair,ready bool
@@ -76,16 +77,26 @@ pkg argument<T>(cpu *T,i,ty,dst uint) uses alloc:
  elif arg.off!=ast.NO: cpu.field(dst,src,if ty==BIT: 1 else: 8,arg.off)
  elif dst!=src: cpu.copy(dst,src)
 
+struct Pack{}
+Pack.terminal<T>(g *mir_native.Function<T>,m const *Mir,p const *mir_alloc.Plan,b Block) bool uses alloc:
+ if g.held!=ABSENT: return false
+ w=mir_combine.read(m,b) else return false
+ view=g.read(p.steps[w.view].dst,g.cpu.tmp(0))
+ index=g.read(p.steps[w.index].dst,g.cpu.tmp(1))
+ result=g.cpu.pack(view,index,w)
+ g.output(result)
+ true
+
 // Share stubs only for checks with the same runtime identity. A compact
 // key also identifies the original source file and line.
 _body<T>(g *mir_native.Function<T>,sm const *tys.Sema,m const *Mir,p *mir_alloc.Plan,first bool) bool uses alloc:
  g.cpu.entry.ready=false;g.cpu.entry.record_slot=0
  if !first||p.moves.len==0:
-  if !mir_flow.emit(g,m,p): return false
+  if !mir_flow.emit_selected(g,m,p,Pack{}): return false
  else:
   home=ABSENT
   for i..p.regs: if g.cpu.entry.home[i]==g.cpu.entry.first {home=i;break}
-  if !mir_flow.emit_entry(g,m,p,home): return false
+  if !mir_flow.emit_bound(g,m,p,Pack{},mir_flow.Scalar{},home): return false
  // Keep one stub per reason inline. Repeated inlined calls can
  // interleave several sites with the same reason.
  keys uint[3]
