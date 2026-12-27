@@ -165,6 +165,27 @@ get(flag,second bool,s str) uint uses alloc:
     else assert.match(trusted.text, /\/\* trust \*\/ \{\s+using [\s\S]+\[x, y\] = \[n, 2\]/)
   }
 
+  if (style === 2) {
+    const input = `next() uint!oops: 9
+main()!oops uses io:
+ a=[1,2]
+ print_u(8)
+ (a as []uint)[0]=trust { next()? }
+ a[1]=trust { next()? }
+ print_u(a[0]+a[1])
+`
+    const { sites, ...view } = read(input, style)
+    assert.deepEqual(preview(input, style), view)
+    assert.match(view.text, /print_u\(8\)\n  \/\* trust \*\/ ;\(a as number\[\]\)\[0\] = next\(\)/)
+    assert.ok(view.text.includes('/* trust */ a[1] = next()'))
+    for (const token of ['a as', 'a[1]', 'next()?']) {
+      const site = sites.find(s => s.start === input.indexOf(token))
+      assert.ok(site, token)
+      const row = view.text.slice(0, site.at).split('\n').length - 1
+      assert.equal(view.lines[row], input.slice(0, site.start).split('\n').length)
+    }
+  }
+
   // A local binding can hide the function or module needed to acquire it.
   for (const input of [
     'import std/fs as disk\nload(path str) uses io:\n use disk=disk.open(path) !open: return\n',
