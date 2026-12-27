@@ -340,7 +340,7 @@ impl Checker<'_> {
 
     pub(super) fn value_error(&mut self, ctx: &FnCtx, span: Span) -> TyId {
         if !ctx.report { return self.types.void; }
-        self.diags.error("E116", span, "expression must produce a value");
+        self.report_void_value(span);
         self.types.error
     }
 

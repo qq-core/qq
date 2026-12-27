@@ -264,7 +264,12 @@ impl Checker<'_> {
         self.emit_result_error(site, at, msg, reason);
     }
 
-    fn emit_result_error(&mut self, site: Span, at: Span, msg: String, reason: &str) {
+    pub(super) fn report_void_value(&mut self, span: Span) {
+        let inst = self.cur_inst_span.filter(|at| at.file != span.file).unwrap_or(span);
+        self.emit_result_error(span, inst, "expression must produce a value", "generic function instantiated here");
+    }
+
+    fn emit_result_error(&mut self, site: Span, at: Span, msg: impl Into<String>, reason: &str) {
         self.diags.error("E116", site, msg);
         if (site.file, site.start) != (at.file, at.start) {
             self.diags.items.last_mut().unwrap().origin = Some(crate::span::EffectOrigin {

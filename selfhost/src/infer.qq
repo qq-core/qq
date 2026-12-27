@@ -210,8 +210,7 @@ projection(fc *FnCtx, t uint) uint:
 value_error(fc *FnCtx, id uint) uint uses alloc mem io:
  if !fc.report: return T_VOID
  if fc.in_fp { fc.need_rep=true; return T_VOID }
- e=fc.sm.ctx.exprs[id]
- err_code(fc.sm.ctx,"E116",e.file,e.line,e.col,"expression must produce a value")
+ result_diag.void_value(fc.sm,id)
  T_ERR
 
 _pending(fc *FnCtx, ex *Expr) uint:

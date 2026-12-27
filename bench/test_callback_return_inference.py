@@ -55,11 +55,11 @@ leaf(): Item{41}
 """
 
 
-def invoke(exe, source, *args):
+def invoke(exe, source, *args, sdk=ROOT / "std"):
     return subprocess.run(
         [exe, *args, source.name],
         cwd=source.parent,
-        env=dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1"),
+        env=dict(os.environ, QQ_STD=str(sdk), QQ_NO_CACHE="1"),
         capture_output=True,
         text=True,
         timeout=30,
@@ -73,6 +73,65 @@ def check(exe, source, errors=()):
     assert result.returncode == bool(errors) and report["ok"] == (not errors), result
     assert tuple((row["line"], row["code"]) for row in report.get("errors", ())) == errors, report
     return report
+
+
+WITH_MUT = """import std/par
+struct State: n uint
+main() uses alloc sync:
+ use state = par.shared_lock(State{0})
+ state.with_mut(|p| { p.n += 1 })
+"""
+MIXED_RESULTS = """empty() {}
+mixed<R>(f Fn() R) uint:
+ value=f()
+ unrelated=empty()
+ 0
+run<R>(f Fn() R) uint: mixed(f)
+"""
+
+
+def value_errors(compilers, source, mode, sdk):
+    a, b = [invoke(exe, source, "check", *mode, "--json", sdk=sdk) for exe in compilers]
+    assert (a.returncode, a.stdout, a.stderr) == (b.returncode, b.stdout, b.stderr), (a, b)
+    assert a.returncode == 1 and not a.stderr, a
+    return json.loads(a.stdout)["errors"]
+
+
+def generic_value_attribution(compilers, source):
+    message = "expression must produce a value"
+    origin = {"file": source.name, "line": 5, "col": 2, "reason": "generic function instantiated here", "chain": []}
+    source.write_text(WITH_MUT, encoding="utf-8")
+    for mode in ((), ("--safety-cfg-cutover",)):
+        row, = value_errors(compilers, source, mode, ROOT / "std")
+        assert (row["file"], row["code"], row["msg"], row["origin"]) == ("std/par.qq", "E116", message, origin), row
+        line = (ROOT / row["file"]).read_text(encoding="utf-8").splitlines()[row["line"] - 1]
+        assert "".join(line[row["col"] - 1:].split()).startswith("f(&p.val)"), row
+        for exe in compilers:
+            plain = invoke(exe, source, "check", *mode)
+            assert plain.returncode == 1 and f":{row['line']}:{row['col']}: error[E116]: {message}" in plain.stderr, plain
+            assert f"{source.name}:5:2: note: {origin['reason']}" in plain.stderr, plain
+            compact = invoke(exe, source, "check", *mode, "--compact")
+            assert compact.returncode == 1 and not compact.stderr, compact
+            assert f"{row['file']}:{row['line']}:{row['col']} E116 {message}" in compact.stdout, compact
+            assert f"(origin at {source.name}:5:2" in compact.stdout, compact
+    for repaired in (WITH_MUT.replace(".with_mut(", ".mutate("), WITH_MUT.replace("p.n += 1 }", "p.n += 1; p.n }")):
+        source.write_text(repaired, encoding="utf-8")
+        for mode in ((), ("--safety-cfg-cutover",)):
+            for exe in compilers:
+                result = invoke(exe, source, "check", *mode, "--json")
+                assert result.returncode == 0 and json.loads(result.stdout)["ok"] is True, result
+
+    sdk = source.parent / "sdk"
+    sdk.mkdir()
+    (sdk / "value_probe.qq").write_text(MIXED_RESULTS, encoding="utf-8")
+    # Returning a value fixes the callback-dependent error only.
+    for callback, sites in (("{}", [(3, 8), (4, 12)]), ("uint: 1", [(4, 12)])):
+        source.write_text(f"import std/value_probe\ncallback() {callback}\nmain() uint: value_probe.run(callback)\n", encoding="utf-8")
+        call = dict(origin, line=3, col=14)
+        for mode in ((), ("--safety-cfg-cutover",)):
+            rows = value_errors(compilers, source, mode, sdk)
+            assert [(row["line"], row["col"]) for row in rows] == sites, rows
+            assert all((row["file"], row["code"], row["msg"], row["origin"]) == ("std/value_probe.qq", "E116", message, call) for row in rows), rows
 
 
 def main():
@@ -96,6 +155,7 @@ def main():
             source.write_text(NOT_CALLABLE, encoding="utf-8")
             report = check(exe, source, ((3, "E110"),))
             assert "cannot call value of type 'void'" in report["errors"][0]["msg"], report
+        generic_value_attribution((args.qqc.resolve(), args.qq.resolve()), source)
         # Stage 0 separately instantiates read<uint> before the callback settles.
         source.write_text(GENERIC_TAIL, encoding="utf-8")
         check(args.qq.resolve(), source)

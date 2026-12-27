@@ -10,6 +10,12 @@ _hint(kind _GapKind, owned bool) str:
   .match_case: "add a result for the remaining match cases"
   .value: if owned: "end this branch with a value" else: "add a final value or return one explicitly"
 
+pkg void_value(sm *Sema, id uint) uses alloc mem io:
+ e=sm.ctx.exprs[id]
+ at=SourceLoc{e.file e.line e.col}
+ inst=if sm.cur_inst_line!=0 && sm.cur_inst_file!=at.file: SourceLoc{sm.cur_inst_file sm.cur_inst_line sm.cur_inst_col} else: at
+ _emit(sm,at,inst,"expression must produce a value","generic function instantiated here")
+
 _block_gap(sm *Sema, fallback SourceLoc, start, n uint, value bool) _Gap uses alloc:
  if n==0: return _Gap{fallback kind=.value}
  st=sm.ctx.stmts[sm.ctx.ids[start+n-1]]
