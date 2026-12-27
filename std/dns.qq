@@ -181,6 +181,7 @@ _encode_rrs(rrs const *Vec<Record>,out *Buf,start uint,wire bytes,allow_opt bool
   out.push(r.rdata.as_str())
 
 /// Appends up to 65,535 bytes and validates EDNS option framing. On error, `out` keeps its original contents.
+/// An EDNS UDP payload size below 512 bytes is encoded as 512.
 /// Rebuild decoded compressed name fields before encoding. Their pointers refer to the source packet.
 encode_message_into(msg const *Message,out *Buf)!bad_name uses alloc:
  saved=out.len
@@ -204,7 +205,7 @@ _encode_message(msg const *Message,out *Buf,saved uint)!bad_name uses alloc:
  _encode_rrs(&msg.additionals,out,saved,wire,true)?
 
 /// Encodes a full RFC 1035 / EDNS0 DNS wire message into a fresh `Buf`.
-/// Follows the same RDATA rules as `encode_message_into`.
+/// Follows the same EDNS and RDATA rules as `encode_message_into`.
 encode_message(msg const *Message) Buf!bad_name uses alloc:
  out=str.buf_with_cap(128)
  encode_message_into(msg,&out)?
@@ -244,6 +245,7 @@ _decode_rrs(pkt const []byte,off *uint,cnt uint,out *Vec<Record>,
 /// Decodes up to 2,048 questions and records from a DNS message of at most 65,535 bytes.
 /// `max_name_bytes` counts escaped question and owner names across all sections.
 /// It defaults to 20 times the packet size. Exceeding the budget returns `bad_dns`.
+/// An EDNS UDP payload size below 512 bytes is read as 512.
 decode(pkt const []byte,max_name_bytes ?uint=none) Message!bad_dns uses alloc:
  12<=pkt.len<=_MAX_WIRE else bad_dns
  hdr=Header{
