@@ -16,6 +16,26 @@ CASES: dict[str, tuple[str, ...]] = {
                                '$."a.b"[#-1]', '$.d', '$."a.b"[0]', '$.absent')""",
         r"""SELECT json_extract('{"\u0061":0,"a":2}', '$.a'), json_extract('{"a":2}', '$."\u0061"')""",
     ),
+    "json.fullkey.each": (
+        r"""SELECT key,fullkey,path FROM json_each('{"x0":1,"_x":2,"a_b":3,"x_":4,"0x":5,"":6}') ORDER BY id""",
+    ),
+    "json.fullkey.tree": (
+        r"""SELECT hex(key),fullkey,path FROM json_tree('{"a_b":[{"é":1,"\"":2,"a\u0000b":3}]}') ORDER BY id""",
+    ),
+    "jsonb.fullkey.each": (
+        r"""SELECT key,fullkey,path FROM jsonb_each(jsonb('{"a_b":{"c_d":1,"A9":2}}'),'$.a_b') ORDER BY id""",
+    ),
+    "jsonb.fullkey.tree": (
+        r"""SELECT hex(key),fullkey,path FROM jsonb_tree(jsonb_object('a'||char(0)||'_b',1,'k_1',jsonb('[2]')))
+           ORDER BY id""",
+    ),
+    "json.fullkey.json5": (
+        r"""SELECT hex(key),fullkey,path FROM json_tree('{''\x41'':{''a\''b'':1},''q"u'':2}') ORDER BY id""",
+    ),
+    "jsonb.fullkey.raw": (
+        """SELECT hex(key),hex(fullkey),hex(path) FROM jsonb_tree(x'5c3a61006201') ORDER BY id""",
+        """SELECT hex(key),hex(fullkey),hex(path) FROM jsonb_each(x'5c3a61225c01') ORDER BY id""",
+    ),
     "json.escape": (
         r"""SELECT json_extract('"a\u0000b"','$'), json_extract('"\uD83D\uDE80"','$'),
                    json(' { "k" : "a\/b\u0041" } ')""",
