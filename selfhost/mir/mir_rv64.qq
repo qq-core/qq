@@ -19,8 +19,16 @@ Emit.jump() uint uses alloc: a.j_fwd()
 Emit.if_zero(r uint) uint uses alloc: a.b_fwd(BR_EQ,r,ZERO)
 Emit.patch(off,target uint) bool:
  d=(target as int)-(off as int)
- if d< -262144||d>=262144: return false
- a.words[off]=enc_j(ZERO,d*4) as word
+ w=a.words[off] as uint
+ if (w&127)==0x63:
+  if d< -1024||d>=1024:
+   entry.retry=a.short_br
+   a.short_br=false
+   return false
+  a.words[off]=enc_b((w>>12)&7,(w>>15)&31,(w>>20)&31,d*4) as word
+ else:
+  if w!=NOP as uint||d< -262144||d>=262144: return false
+  a.words[off]=enc_j(ZERO,d*4) as word
  true
 
 Emit.unless(op,x,y uint) uint uses alloc:
@@ -76,5 +84,5 @@ _new() Emit uses alloc: Emit{a=asm_new(true,128)}
 // Append a checked leaf and its runtime fixups only on success.
 typed<G>(g *G,fid uint,regs uint=12) bool uses alloc:
  if !g.a.rv64||regs>12: return false
- mir_abi.leaf(g,fid,regs,Emit{a=Asm{rv64=true}},A0,(255<<A0)|(15<<T3),2048)
+ mir_abi.leaf(g,fid,regs,Emit{a=Asm{rv64=true short_br=true}},A0,(255<<A0)|(15<<T3),2048)
 main() int uses io alloc mem: mir_native.driver<Emit>(8,_new)

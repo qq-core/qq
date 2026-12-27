@@ -3,7 +3,7 @@
 import ast;import mir_ir.*;import mir_entry;import mir_flow;import mir_native;import mir_alloc
 
 pkg struct Entry:
- active bool
+ active,retry bool
  first uint
  args Vec<mir_entry.Argument>
  home uint[15]
@@ -50,12 +50,8 @@ pkg argument<T>(cpu *T,i,ty,dst uint) uses alloc:
 
 // Merge each failure kind into one local stub. Only its runtime fixup
 // needs rebasing when the completed leaf is published to the caller.
-pkg leaf<G,T>(gen *G,fid,regs uint,cpu T,first,pool,limit uint) bool uses alloc:
- if !gen.release||gen.unchecked||gen.a.bt.active||gen.a.overflow: return false
- m,p,args=mir_flow.plan_entry(gen.sm,fid,regs) else return false
- cpu.entry=Entry{active=true =first =args}
- use g=mir_native.Function<T>{=cpu external=true}
- if !g.cpu.entry.bind(&m,&p,pool,limit)||!mir_flow.emit(&g,&m,&p): return false
+_body<T>(g *mir_native.Function<T>,m const *Mir,p const *mir_alloc.Plan) bool uses alloc:
+ if !mir_flow.emit(g,m,p): return false
  stubs=[ABSENT,ABSENT,ABSENT]
  for i..g.traps.len:
   f=g.traps[i]
@@ -65,7 +61,21 @@ pkg leaf<G,T>(gen *G,fid,regs uint,cpu T,first,pool,limit uint) bool uses alloc:
    stubs[f.label]=g.cpu.pos()
    g.cpu.trap(code)
   if !g.cpu.patch(f.off,stubs[f.label]): return false
- if g.cpu.a.overflow: return false
+ !g.cpu.a.overflow
+
+pkg leaf<G,T>(gen *G,fid,regs uint,cpu T,first,pool,limit uint) bool uses alloc:
+ if !gen.release||gen.unchecked||gen.a.bt.active||gen.a.overflow: return false
+ m,p,args=mir_flow.plan_entry(gen.sm,fid,regs) else return false
+ cpu.entry=Entry{active=true =first =args}
+ use g=mir_native.Function<T>{=cpu external=true}
+ if !g.cpu.entry.bind(&m,&p,pool,limit): return false
+ if !_body(&g,&m,&p):
+  // Only an out-of-range short branch requests one new encoding.
+  // Retain the verified plan and bindings, discard the private emission.
+  if !g.cpu.entry.retry: return false
+  g.cpu.a.words.clear();g.cpu.a.fixups.clear()
+  g.fix.clear();g.traps.clear();g.used=0
+  if !_body(&g,&m,&p): return false
  out=&gen.a
  base=out.pos()
  out.words.extend_slice(g.cpu.a.words[..])

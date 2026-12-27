@@ -80,3 +80,22 @@ get(s str,i uint) uint: s[i] as uint
  n=sec.len
  assert(!mir_wasm.typed(&sec,&sm,1,ast.NO+1)&&sec.len==n)
  assert(mir_wasm.typed(&sec,&sm,1,0)&&sec.len>2*n)
+
+test "RV64 retries a distant trap without publishing its short branch":
+ use src=str.buf_new()
+ src.push("near(x,d uint) uint: x/d\nfar(x,d,z uint) uint:\n q=x/d\n")
+ for i..256: src.push(" q+=z;q^=d;q+=z;q^=d\n")
+ src.push(" q\n")
+ use ctx=ast.ctx_new()
+ sm=_checked(&ctx,src.as_str())
+ for id..2:
+  r=Native<rv.Asm>{sm=&sm release=true a=rv.Asm{rv64=true}}
+  r.a.nop()
+  assert(mir_rv64.typed(&r,id)&&r.has_trap&&r.a.fixups.len==1)
+  f=r.a.fixups[0]
+  assert(f.kind==rv.FX_TRAP&&f.a==16&&f.idx+2==r.a.words.len)
+  if id==0:
+   assert(f.idx<1025&&r.a.words[1]==rv.enc_b(rv.BR_EQ,rv.A1,rv.ZERO,((f.idx-1)*4) as int) as word)
+  else:
+   assert(f.idx>=1026&&r.a.words[1]==rv.enc_b(rv.BR_NE,rv.A1,rv.ZERO,8) as word)
+   assert(r.a.words[2]==rv.enc_j(rv.ZERO,((f.idx-2)*4) as int) as word)
