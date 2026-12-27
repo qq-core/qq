@@ -475,15 +475,24 @@ impl Checker<'_> {
 
     pub(super) fn check_freestanding(&mut self) {
         if !self.freestanding { return; }
+        let mut hits = Vec::new();
         for f in &self.fns {
             if self.drops.helpers.contains_key(&f.id) || self.erased.generated.contains(&f.id) { continue; }
             let eff = if f.is_test { f.inferred_effects } else { f.effective_effects() };
             let bad = Effects(eff.0 & FS_FORBID.0);
-            if !bad.is_empty() {
-                self.diags.error("E135", f.span, format!("function '{}' uses disallowed effect(s) '{}' in --freestanding mode", f.display_name(&self.types), bad.format()));
+            let calls_extern = self.fn_calls_extern.contains(&f.id);
+            if !bad.is_empty() || calls_extern {
+                hits.push((f.span, f.display_name(&self.types), bad, calls_extern));
             }
-            if self.fn_calls_extern.contains(&f.id) {
-                self.diags.error("E135", f.span, format!("function '{}' calls 'extern' function, which is disallowed in --freestanding mode", f.display_name(&self.types)));
+        }
+        // Cleanup can instantiate methods in a different order in each checker.
+        hits.sort_unstable_by(|a, b| (a.0.file, a.0.start, &a.1, a.2.0, a.3).cmp(&(b.0.file, b.0.start, &b.1, b.2.0, b.3)));
+        for (span, name, bad, calls_extern) in hits {
+            if !bad.is_empty() {
+                self.diags.error("E135", span, format!("function '{name}' uses disallowed effect(s) '{}' in --freestanding mode", bad.format()));
+            }
+            if calls_extern {
+                self.diags.error("E135", span, format!("function '{name}' calls 'extern' function, which is disallowed in --freestanding mode"));
             }
         }
     }
