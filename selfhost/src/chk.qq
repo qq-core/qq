@@ -30,7 +30,7 @@ struct FnCtx:
  withs Vec<WithVar>
  next_lid, glob_lid, last_glob, inf_ret, empty_return, probe_fid, pending_recursive_call uint
  has_inf, has_callbacks, value_return, flow_failed, indirect_close, global_close bool; inf_ret_af byte
- raised Vec<str>; raised_types Vec<err_payload.Raised>
+ raised Vec<str>; raised_types Vec<err_payload.Raised>; error_closes Vec<Vec<uint>>
  eff, decl_eff, type_eff, loop_d uint
  sole_write bool; catch_tag str
  report, in_fp, old_sil, need_rep, loop_break, in_defer, in_ens, in_trust, has_trust, has_arena_trust, called_extern, in_inf_ret_tail, discard_tail, in_probe, warn_leaks bool
@@ -159,6 +159,7 @@ resolve_drops(fc *FnCtx, from, end uint, ui=0, pi=0, rep0=0) uses alloc mem io:
  for fi in from..end:
   if !drop_plan.fn_has_drops(sm, fi): continue
   cfs.clear(); fc.fn_id = fi; ls = sm.drops.fn_loc_s[fi]
+  if fi<fc.error_closes.len: cfs.extend_slice(fc.error_closes[fi][..])
   for lid..sm.drops.fn_loc_n[fi]:
    ld = sm.drops.loc_drops[ls + lid]
    if ld.kind != drop_plan.DROP_NONE || ld.has_rep:
@@ -337,8 +338,7 @@ pkg check_fn(fc *FnCtx, fid uint) bool:
   if pr.default_error: default_error = true
   if pr.origin!=0: closure.bind_param(fc, pr.origin)
   if pr.use_fields { sid = sm.source_record(pr.ty); if sid != NO: fc.withs.push(WithVar{=lid sid is_ptr=sm.is_ptr(pr.ty)}) }
- // Keep the hidden result pointer after all source parameters.
- if err_runtime.typed_fn(sm,f): fc.next_lid++
+ err_payload.begin(fc,f)
  if default_error:
   if fc.in_fp: fc.need_rep = true
   else: coll.validate_fn_defaults(sm, fid, true)
@@ -354,9 +354,7 @@ pkg check_fn(fc *FnCtx, fid uint) bool:
  safety_chk.check_fn_tail(fc, fid, tail, before)
  _check_ens(fc,f.ens_s,f.ens_n,sm.fns[fid].ret)
  sm.fns[fid].inf_eff = fc.eff | fc.type_eff; sm.fns[fid].type_eff = fc.type_eff & (~(fc.eff|f.decl_eff))
- if err_payload.finish(fc,fid):
-  chg=true
-  if fc.in_fp && err_runtime.typed_fn(sm,sm.fns[fid])!=err_runtime.typed_fn(sm,f): fc.need_rep=true
+ if err_payload.finish(fc,fid): chg=true
  if fc.has_trust && !sm.fns.ptr[fid].has_trust: sm.fns.ptr[fid].has_trust = true
  sm.fns.ptr[fid].has_arena_trust = fc.has_arena_trust; sm.fns.ptr[fid].sole_write = fc.sole_write; sm.fns.ptr[fid].nlocals = fc.next_lid; sm.fns.ptr[fid].ret_lid = fc.ret_lid
  sm.mono_depth = prev_md; sm.restore_inst(prev_inst); chg

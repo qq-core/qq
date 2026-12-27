@@ -53,11 +53,95 @@ main() uint uses state:
  0
 """
 
+# A narrow relay handles the wide tags locally. A second call must leave the bound row intact.
+MIXED = """struct Row: a uint,mark byte,b,c uint
+enum Issue: Plain,Found(Row)
+type Bad=missing|field(Row)|item(Issue)|path(str)|small(byte)|signed(i16)|fraction(f32)
+mut seen=0
+leaf(n uint) uint!Bad uses state:
+ defer seen+=1
+ if n==0: fail missing
+ n!=1 else fail field(Row{1,2,3,4})
+ if n==2: fail item(Issue.Found(Row{9,8,7,6}))
+ if n==3: fail path("wide")
+ if n==4: fail small(251)
+ if n==5: fail signed(-1023)
+ if n==6: fail fraction(3.25)
+ 50
+code(r Row) uint: ((r.a*10+r.mark)*10+r.b)*10+r.c
+pick(v Issue) uint: match v {.Found(r): code(r),.Plain: 0}
+relay(n uint) uint!small(byte)|signed(i16)|fraction(f32) uses state:
+ leaf(n) catch {
+  missing: 10
+  field(r): {
+   q=leaf(2) catch {item(v): pick(v),_: 0}
+   code(r)+q
+  }
+  item(v): pick(v)
+  path(s): if s=="wide": 4 else: 0
+ }?
+main() uses state:
+ expect=[10,11110,9876,4,251,1023,325,50]
+ for i..expect.len:
+  n=relay(i) catch {
+   small(v): v
+   signed(v): (-v) as uint
+   fraction(v): (v*100) as uint
+  }
+  assert(n==expect[i])
+ assert(seen==9)
+"""
+
+# Record cleanup order through a move, an arm defer, a wildcard and discarded calls.
+OWNED = """import std/str
+import std/vec
+mut log=0
+struct Item: id uint
+Item.close() uses state: log=log*10+id
+type Parse=eof|bad(Item)|msg(str.Buf)|nums(vec.Vec<uint>)
+read(n uint) uint!Parse uses alloc:
+ if n==0: fail eof
+ if n==1: fail bad(Item{n})
+ if n==2: fail msg(str.buf_from("details"))
+ if n==3: fail nums(vec.from<uint>([5,6,7]))
+ n!=4 else fail bad(Item{4})
+ n
+relay(n uint) uint!msg(str.Buf)|data(vec.Vec<uint>)|moved(Item) uses alloc state:
+ read(n) catch {
+  eof: 0
+  bad(t): {
+   if t.id==4: fail moved(t)
+   defer: log=log*10+7
+   t.id
+  }
+  nums(xs): fail data(xs)
+ }?
+main() uses alloc state:
+ for i..6:
+  n=relay(i) catch {
+   moved(t): {assert(log==71);t.id}
+   msg(b): {assert(b.as_str()=="details");2}
+   data(v): {assert(v.len==3&&v[2]==7);v.len}
+  }
+  assert(n==i)
+ assert(log==714)
+ a=read(1) catch {bad: log,_: 0}
+ b=read(4) catch _ as tag: {assert(tag=="bad");log}
+ assert(a==7141&&b==71414)
+ _=read(1)
+ _=read(2) !_: 0
+ _=read(3)
+ assert(log==714141)
+"""
+
 EXAMPLES = """/// ```qq test
+/// import std/str
+/// detail() uint!msg(str.Buf) uses alloc: fail msg(str.buf_from("note"))
 /// read(n uint) uint!bad(uint): fail bad(n)
 /// test "typed example":
 ///  seen=read(43) catch bad(v): v
-///  assert(seen==43)
+///  length=detail() catch msg(b): b.len
+///  assert(seen==43&&length==4)
 /// ```
 read(n uint) uint!bad(uint): fail bad(n)
 test "typed value":
@@ -85,6 +169,30 @@ def verify(source, compilers):
         check(compiler, source, "run", "-t", "native")
         check(compiler, source, "run", "-t", "native", "--release")
 
+    for program in (MIXED, OWNED):
+        source.write_text(program)
+        for compiler in compilers:
+            strict = ["--strict-borrows"] if compiler == compilers[1] else []
+            check(compiler, source, "run", "-t", "interp", "--warn-leaks", *strict)
+            check(compiler, source, "run", "-t", "native", "--release", "--warn-leaks")
+
+    # Contracts and an early failure operand each create their own short-lived owner.
+    source.write_text("""mut trace=0
+struct Row: n uint
+Row.close() uses state: trace=trace*10+n
+leaf(n uint) uint!bad(Row): fail bad(Row{n})
+relay(stop bool) uint!field(uint) uses state req (leaf(1) catch bad(r): r.n)==1 ens (leaf(3) catch bad(r): r.n)==3:
+ if stop: fail field(leaf(2) catch bad(r): r.n)
+ 0
+main() uses state:
+ a=relay(true) catch field(v): v
+ b=relay(false) catch field(v): v
+ assert(a==2&&b==0&&trace==1213)
+""")
+    for compiler in compilers:
+        check(compiler, source, "run", "-t", "interp", "--warn-leaks")
+        check(compiler, source, "run", "-t", "native", "--warn-leaks")
+
     # Two 64-bit masks are at capacity before lowering. The call gains a
     # parameter and the caller gains a local after frame retention analysis.
     params = ",".join(f"a{i}" for i in range(64))
@@ -107,6 +215,16 @@ def verify(source, compilers):
     for compiler in compilers:
         check(compiler, source, "check", "--stack-limit", "32", error="48 bytes")
         check(compiler, source, "check", "--stack-limit", "48")
+
+    # Repeated tags with one concrete payload type share a stack slot.
+    source.write_text("""struct Row: a,b,c,d uint
+read() uint!field(Row)|other(Row): fail field(Row{1,2,3,4})
+main() uint: read() catch {field(r)|other(r): r.d-4}
+""")
+    for compiler in compilers:
+        check(compiler, source, "check", "--stack-limit", "112", error="128 bytes")
+        check(compiler, source, "check", "--stack-limit", "128")
+        check(compiler, source, "run", "-t", "interp")
 
 
 if __name__ == "__main__":

@@ -173,6 +173,15 @@ def stack_edges(case, compilers):
             assert (error["code"], error["line"], error["col"]) == ("E136", 1, 1), error
             assert "recursion cycle 'walk -> walk'" in error["msg"], error
 
+    # The close method is reachable only when the error is discarded.
+    prefix = ("struct M: id uint\nM.close(): recur()\nread() uint!bad(M)|eof: fail bad(M{0})\n")
+    for expr in ("read()", "read() catch _: 0", "read() catch eof: 0"):
+        case.write_text(prefix + f"recur(): _={expr}\nmain(): recur()\n")
+        for compiler in compilers:
+            report = run(compiler, "check", "--json", "--stack-limit", "256", case, status=1)
+            error, = json.loads(report)["errors"]
+            assert error["code"] == "E136" and "recursion cycle" in error["msg"], error
+
 
 def check(*compilers):
     with tempfile.TemporaryDirectory(prefix="qq_errors_") as root:
@@ -205,24 +214,32 @@ def check(*compilers):
         case.write_text("type E=bad(peer.Code)\nonly_fn() uint!bad(peer.Code): 0\n")
         for compiler in compilers:
             run(compiler, "check", case)
-        guard_cases = [
-            "import std/str\nf() uint!bad(str.Buf) uses alloc: fail bad(str.buf_from(\"copy\"))\n"
-            "main() uint uses alloc: f() catch bad(b): b.len\n",
+        # An unused template has no ABI. Instantiate one with an owner and infer another from a failure.
+        case.write_text("""import std/str
+type State=bad(uint)|missing-bad
+_dead<T>(x T) uint!bad(T): 7
+!_unused<T>(x T) uint: fail bad(x)
+relay<T>(x T) uint!bad(T): fail bad(x)
+!infer<T>(x T) uint: fail bad(x)
+main() uses alloc:
+ n=relay(str.buf_from("copy")) catch bad(b): b.len
+ assert(n==4)
+test "inferred payload":
+ n=infer<byte>(42) catch bad(b): b as uint
+ assert(n==42)
+""")
+        for compiler in compilers:
+            run(compiler, "run", "-t", "interp", "--warn-leaks", case)
+            report = json.loads(run(compiler, "test", "-t", "interp", "--json", case))
+            assert (report["total"], report["passed"]) == (1, 1), report
+        for src in (
             "f() uint!bad(uint): fail bad(42)\nmut n=f() catch bad(v): v\nmain() uint uses state: n\n",
             "main() uint!bad(uint): fail bad(42)\n",
-            "_dead<T>(x T) uint!bad(T): 7\nmain() uint: 7\ntest \"t\": assert(true)\n",
-            "!_dead<T>(x T) uint: fail bad(x)\nmain() uint: 7\ntest \"t\": assert(true)\n",
-            "type State=bad(uint)|missing-bad\nmain() uint: 7\ntest \"t\": assert(true)\n",
-        ]
-        for src in guard_cases:
+        ):
             case.write_text(src)
             for compiler in compilers:
                 run(compiler, "check", case)
-                p = subprocess.run([compiler, "run", "-t", "interp", case], text=True, capture_output=True, timeout=20)
-                assert p.returncode == 1 and "typed error payloads are not yet supported in codegen/run" in (p.stdout + p.stderr), (compiler, src, p.returncode, p.stdout, p.stderr)
-                if 'test "' in src:
-                    t = subprocess.run([compiler, "test", "-t", "interp", case], text=True, capture_output=True, timeout=20)
-                    assert t.returncode == 1 and "typed error payloads are not yet supported in codegen/run" in (t.stdout + t.stderr), (compiler, src, t.returncode, t.stdout, t.stderr)
+                run(compiler, "run", "-t", "interp", case, status=1)
         nominal_conflicts(case, compilers)
         for code, line, src in INVALID:
             case.write_text(src + "\n")

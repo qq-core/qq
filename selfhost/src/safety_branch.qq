@@ -23,7 +23,9 @@ pkg safety_if(sc *SCtx, id uint, st *State, dest byte) bool uses alloc mem io:
   if !has_b && sc.cleanups.len == 0 && !sc.dl.active:
    if th_n == 1:
     th_sid = ctx.ids[th_s]; s0 = &ctx.stmts[th_sid]; sk = s0.kind
-    if sk == SK_FAIL || (sk == SK_RETURN && s0.a == NO) { if sk == SK_RETURN && sc.warn_leaks { warn_unclosed_range(sc, st, 0, sc.owned.len) }; return false }
+    if (sk in SK_FAIL,SK_RETURN)&&s0.a==NO:
+     if sk==SK_RETURN&&sc.warn_leaks: warn_unclosed_range(sc,st,0,sc.owned.len)
+     return false
     if sk == SK_RETURN { ra = s0.a; if safety_expr.is_pure_ret_expr(sc, ra, 0) { if ctx.exprs[ra].kind > EK_NONE { _=safety_expr.safety_expr(sc, ra, st, drop_live.DEST_RET) }; if sc.warn_leaks { warn_unclosed_range(sc, st, 0, sc.owned.len) }; return false } }
     if sk == SK_BREAK { safety_defer.loop_edge(sc, true, st); return false }
     if sk == SK_CONT { safety_defer.loop_edge(sc, false, st); return false }

@@ -3,21 +3,28 @@
 import ast.*
 import tys.*
 
-pkg signature(sm *Sema,fid,ptr uint) uses alloc:
+// Only indices are needed while rewriting the expression and drop tables.
+pkg struct Frame: par_n,err_s,err_n,nlocals uint
+
+pkg signature(sm *Sema,fid uint) uses alloc mem:
  f=sm.fns[fid]
  start=sm.fparams.len
  for i..f.par_n:
   p=sm.fparams[f.par_s+i]
   sm.fparams.push(p)
- sm.fparams.push(FnParam{name="$error" ty=ptr def_e=NO})
+ for i..f.err_n:
+  t=err_runtime.slot_type(sm,f,i)
+  if t==NO: continue
+  ptr=sm.mk_ptr(false,t)
+  sm.fparams.push(FnParam{name="$error" ty=ptr def_e=NO})
  sm.fns[fid].par_s=start
- sm.fns[fid].par_n++
+ sm.fns[fid].par_n=sm.fparams.len-start
 
-_local(sm *Sema,slot,value uint) uint uses alloc:
- info=StmtInfo{var_id=slot var2_id=NO var_ty=T_U64 extra=NO}
+_local(sm *Sema,slot,t,value uint) uint uses alloc:
+ info=StmtInfo{var_id=slot var2_id=NO var_ty=t extra=NO}
  typed.stmt(sm,Stmt{kind=SK_DECL a=NO b=value},info)
 
-_prepend(ctx *Ctx,item,s,n uint) uint uses alloc:
+pkg prepend(ctx *Ctx,item,s,n uint) uint uses alloc:
  start=ctx.ids.len
  ctx.ids.push(item)
  for i..n:
@@ -25,14 +32,17 @@ _prepend(ctx *Ctx,item,s,n uint) uint uses alloc:
   ctx.ids.push(sid)
  start
 
-_incoming(sm *Sema,f FnInfo,ptr uint) uint uses alloc:
- typed.local(sm,f.par_n,ptr,"$error")
+_incoming(sm *Sema,f Frame,t uint) uint uses alloc mem:
+ ordinal=err_payload.ordinal(sm,f.err_s,f.err_n,t)
+ if ordinal==0: return NO
+ ptr=sm.mk_ptr(false,t)
+ typed.local(sm,f.par_n+ordinal-1,ptr,"$error")
 
-_fail(sm *Sema,f FnInfo,ptr,sid uint) uses alloc:
+_fail(sm *Sema,f Frame,sid uint) uses alloc mem:
  ctx=sm.ctx
  st=ctx.stmts[sid]
  value=if st.kind==SK_FAIL: st.a else: st.c
- dst=_incoming(sm,f,ptr)
+ dst=_incoming(sm,f,sm.einfo[value].ty)
  write=typed.builtin(sm,BI_STORE,"store",[dst,value])
  store=typed.expr_stmt(sm,write)
  fail_stmt=mk_s(SK_FAIL,st.file,st.line,st.col)
@@ -53,81 +63,101 @@ _fail(sm *Sema,f FnInfo,ptr,sid uint) uses alloc:
   sm.if_ty.push(T_VOID)
  ctx.stmts[sid]=block
 
-_call(sm *Sema,f FnInfo,ptr,id,slot uint,relay bool) uses alloc:
+// A nested call cannot overwrite a bound value. Each handler captures its
+// local before executing the body, so scratch storage can be reused by type.
+pkg destination(sm *Sema,f Frame,slots *Vec<uint>,t uint,relay bool) uint uses alloc mem:
+ if relay:
+  p=_incoming(sm,f,t)
+  if p!=NO: return p
+ index=slots.len
+ for i..slots.len: if slots[i]==t {index=i;break}
+ if index==slots.len: slots.push(t)
+ local=typed.local(sm,f.nlocals+index,t,"$payload")
+ ptr=sm.mk_ptr(false,t)
+ sm.add_typed_expr(Expr{kind=EK_ADDROF a=local},ExprInfo{ty=ptr iface_impl=NO})
+
+_call(sm *Sema,f Frame,slots *Vec<uint>,id uint,relay bool) uses alloc mem:
  ctx=sm.ctx
  ex=ctx.exprs[id]
  ei=sm.einfo[id]
- arg=NO
- if relay: arg=_incoming(sm,f,ptr)
- else:
-  local=typed.local(sm,slot,T_U64,"$payload")
-  arg=sm.add_typed_expr(Expr{kind=EK_ADDROF a=local},ExprInfo{ty=ptr iface_impl=NO})
+ callee=sm.fns[sm.einfo[ex.a].r1]
  start=ctx.cargs.len
  for i..ex.ival:
   a=ctx.cargs[ex.d+i]
   ctx.cargs.push(a)
- ctx.cargs.push(CallArg{val=arg})
+ for i..callee.err_n:
+  t=err_runtime.slot_type(sm,callee,i)
+  if t==NO: continue
+  arg=destination(sm,f,slots,t,relay)
+  ctx.cargs.push(CallArg{val=arg})
+ count=ctx.cargs.len-start
  ctx.exprs[id].d=start
- ctx.exprs[id].ival++
+ ctx.exprs[id].ival=count
  if ei.ord_s!=0:
   sm.einfo[id].ord_s=sm.tids.len
   for j..2:
    for i..ei.ord_n:
     index=sm.tids[ei.ord_s+j*ei.ord_n+i]
     sm.tids.push(index)
-   sm.tids.push(ei.ord_n)
- elif ex.ival>=64:
-  // The extra argument can cross the inline argument mask boundary.
-  order=coll.arg_order(sm,ex.ival+1,ex.ival+1)
+   for i..count-ex.ival: sm.tids.push(ex.ival+i)
+ elif count>64:
+  // The hidden arguments can cross the inline argument mask boundary.
+  order=coll.arg_order(sm,count,count)
   sm.einfo[id].ord_s=order
- sm.einfo[id].ord_n=ex.ival+1
+ sm.einfo[id].ord_n=count
 
-_handler(sm *Sema,f FnInfo,ptr,id,slot uint,relay bool) uses alloc:
+_handler(sm *Sema,f Frame,slots *Vec<uint>,id uint,relay bool) uses alloc mem:
  ctx=sm.ctx
  ex=ctx.exprs[id]
  for i..ex.c:
   ai=ex.b+i
   arm=ctx.carms[ai]
   if !arm.is_payload||arm.bind.len==0: continue
-  value=NO
-  if relay:
-   p=_incoming(sm,f,ptr)
-   value=sm.add_typed_expr(Expr{kind=EK_DEREF a=p},ExprInfo{ty=T_U64 iface_impl=NO})
-  else: value=typed.local(sm,slot,T_U64,"$payload")
-  // Capture before a nested call can reuse the scratch word.
-  bind=_local(sm,sm.carm_var[ai],value)
-  block=_prepend(ctx,bind,arm.b_s,arm.b_n)
+  t=err_runtime.arm_type(sm,sm.einfo[ex.a],arm)
+  p=destination(sm,f,slots,t,relay)
+  value=sm.add_typed_expr(Expr{kind=EK_DEREF a=p},ExprInfo{ty=t iface_impl=NO})
+  bind=_local(sm,sm.carm_var[ai],t,value)
+  block=prepend(ctx,bind,arm.b_s,arm.b_n)
   ctx.carms[ai].b_s=block
   ctx.carms[ai].b_n++
   ctx.carms[ai].bind=""
   ctx.carms[ai].is_payload=false
   sm.carm_var[ai]=NO
 
-// C frame masks belong to the checked locals. This word is appended later
-// and must already be in scope when the first precondition is evaluated.
+// These locals are appended after frame retention analysis and must be in
+// scope even when the first typed call runs in a precondition.
 pkg scratch(sm const *Sema,fid,lid uint) bool:
  f=&sm.fns[fid]
- if f.body_n==0: return false
- sid=sm.ctx.ids[f.body_s]
- st=&sm.ctx.stmts[sid]
- st.kind==SK_DECL&&st.s=="$payload"&&sm.sinfo[sid].var_id==lid
+ for i..f.body_n:
+  sid=sm.ctx.ids[f.body_s+i]
+  st=&sm.ctx.stmts[sid]
+  if st.kind!=SK_DECL||st.s!="$payload": return false
+  if sm.sinfo[sid].var_id==lid: return true
+ false
 
-pkg body(sm *Sema,fid,ptr uint,sites const *err_runtime.Sites) uses alloc:
- f=sm.fns[fid]
- slot=NO
- for sid in sites.failures: _fail(sm,f,ptr,sid)
- for id in sites.calls:
-  relay=sites.forward[id]!=0
-  if !relay&&slot==NO:
-   slot=f.nlocals
-   zero=typed.integer(sm,0,T_U64)
-   decl=_local(sm,slot,zero)
-   sm.ctx.stmts[decl].s="$payload"
-   start=_prepend(sm.ctx,decl,f.body_s,f.body_n)
-   sm.fns[fid].body_s=start
-   sm.fns[fid].body_n++
-   sm.fns[fid].nlocals++
-  _call(sm,f,ptr,id,slot,relay)
+pkg body(sm *Sema,fid uint,sites const *err_runtime.Sites) uses alloc mem:
+ fninfo=sm.fns[fid]
+ f=Frame{fninfo.par_n,fninfo.err_s,fninfo.err_n,fninfo.nlocals}
+ for sid in sites.failures: _fail(sm,f,sid)
+ if sites.calls.len==0: return
+ use slots=vec.new<uint>()
+ for id in sites.calls: _call(sm,f,&slots,id,(sites.flow[id]&err_runtime.FORWARD)!=0)
  for id in sites.handlers:
   root=err_runtime.source(sm,id)
-  _handler(sm,f,ptr,id,slot,sites.forward[root]!=0)
+  relay=(sites.flow[root]&err_runtime.FORWARD)!=0
+  err_cleanup.partition(sm,f,&slots,id,relay)
+  _handler(sm,f,&slots,id,relay)
+ for id in sites.calls: if sites.flow[id]==0: err_cleanup.ignored(sm,f,&slots,id)
+ for id in sites.handlers: if sites.flow[id]==0: err_cleanup.ignored(sm,f,&slots,id)
+ if slots.len==0: return
+ start=sm.ctx.ids.len
+ for i..slots.len:
+  decl=_local(sm,f.nlocals+i,slots[i],NO)
+  sm.ctx.stmts[decl].s="$payload"
+  sm.ctx.ids.push(decl)
+ for i..sm.fns[fid].body_n:
+  sid=sm.ctx.ids[sm.fns[fid].body_s+i]
+  sm.ctx.ids.push(sid)
+ sm.fns[fid].body_s=start
+ sm.fns[fid].body_n+=slots.len
+ sm.fns[fid].nlocals+=slots.len

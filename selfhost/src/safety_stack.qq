@@ -163,7 +163,11 @@ _scan_expr(sm *Sema, id uint, sc *SlScan, cpool *Vec<uint>) uses alloc mem:
   cei = sm.einfo[ex.a]; rk = cei.rk
   if rk == RK_FN || rk == RK_METHOD:
    _add_callee(sc, cpool, cei.r1)
-   if err_runtime.typed_fn(sm,sm.fns[cei.r1]): _add_slot(sm,&sc.cur,T_U64)
+   if sm.err_schema.len!=0:
+    called=sm.fns[cei.r1]
+    for i..called.err_n:
+     t=err_runtime.slot_type(sm,called,i)
+     if t!=NO: _add_slot(sm,&sc.cur,t)
   elif rk == RK_IFACE_CALL { if sc.ind_ex == NO { sc.ind_ex = id } }
   elif rk == RK_ENUM_VAL:
    et = sm.einfo[id].ty
@@ -187,7 +191,9 @@ _scan_expr(sm *Sema, id uint, sc *SlScan, cpool *Vec<uint>) uses alloc mem:
   _add_nonscalar(sm, id, &sc.cur); _scan_expr(sm, ex.a, sc, cpool)
   for i..ex.c:
    ca = ctx.carms[ex.b + i]
-   if ca.is_payload && ca.bind.len!=0: _add_slot(sm,&sc.cur,T_U64)
+   if ca.is_payload && ca.bind.len!=0:
+    t=err_runtime.arm_type(sm,sm.einfo[ex.a],ca)
+    if t!=NO: _add_slot(sm,&sc.cur,t)
    _scan_stmts(sm, ca.b_s, ca.b_n, sc, cpool)
  elif k == EK_TRUST { _add_nonscalar(sm, id, &sc.cur); _scan_stmts(sm, ex.a, ex.b, sc, cpool) }
  elif k == EK_NONE: _add_nonscalar(sm, id, &sc.cur)
@@ -271,7 +277,7 @@ _scan_fn(sm *Sema, rows *Vec<Cost>, fi uint, cpool *Vec<uint>, addr, seen *Vec<b
  for pi..f.par_n:
   pt = sm.fparams[f.par_s + pi].ty
   if pt != NO && (!_is_scalar(sm, pt) || sbase + pi >= 8 || sc.addr[pi] != 0): _add_slot(sm, &cur, pt)
- if sbase+f.par_n>=8 && err_runtime.typed_fn(sm,f): _add_slot(sm,&cur,T_U64)
+ for i..err_runtime.reserved(sm,f): if sbase+f.par_n+i>=8: _add_slot(sm,&cur,T_U64)
  rows[fi] = Cost{frame=_sat_align(cur, 16) alloc_sites=sc.alloc_sites realloc_sites=sc.realloc_sites indirect=sc.ind_ex!=NO state=1}
  sc.ind_ex
 

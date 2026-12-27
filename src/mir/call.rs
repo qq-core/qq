@@ -2,7 +2,7 @@ use crate::ast::{CallArg, Expr, ExprId};
 use crate::check::{Builtin, ExprRes};
 use crate::mir::fstr::PushFStrSpec;
 use crate::mir::lower::{Lowerer, Val};
-use crate::mir::payload::CallError;
+use crate::mir::payload::{CallError, ErrorFlow};
 use crate::mir::{CallSig, Inst, Local, MBinOp, MUnOp, RuntimeFn, TRAP_ASSERT, TRAP_USER, Term, fn_is_fallible};
 use crate::types::{EnumId, ExternId, FnId, IfaceId, Ty, TyId};
 
@@ -21,7 +21,7 @@ impl Lowerer<'_> {
         callee: ExprId,
         args: &[CallArg],
         ret_ty: TyId,
-        catch_err: bool,
+        flow: ErrorFlow,
     ) -> (Val, Option<CallError>) {
         let c = self.c;
         // Direct calls resolve here. In make()(x), the inner call's resolution
@@ -35,11 +35,12 @@ impl Lowerer<'_> {
             Some(ExprRes::Fn(fid)) => {
                 let s = &c.fns[fid.0 as usize];
                 let recv = (s.recv.is_some() || s.recv_enum.is_some()).then_some(self.self_local).flatten();
-                return self.lower_user_call(call_id, *fid, recv, args, catch_err);
+                return self.lower_user_call(call_id, *fid, recv, args, flow);
             }
             Some(ExprRes::MethodCall { recv, func }) => {
                 let rp = self.lower_recv_ptr(*recv);
-                return if self.terminated { (Val::Void, None) } else { self.lower_user_call(call_id, *func, Some(rp), args, catch_err) };
+                if self.terminated { return (Val::Void, None); }
+                return self.lower_user_call(call_id, *func, Some(rp), args, flow);
             }
             Some(ExprRes::PushFStr { recv, buf_sid, buf_new, push_buf, close_fn, parts, need_alias_check, .. }) => {
                 if let Some(a0) = args.first() && let Expr::FStr(fparts) = c.program.arena.get_expr(a0.value).0 {
@@ -447,23 +448,22 @@ impl Lowerer<'_> {
     }
 
     fn lower_user_call(
-        &mut self, call_id: ExprId, fid: FnId, recv: Option<Local>, args: &[CallArg], catch_err: bool,
+        &mut self, call_id: ExprId, fid: FnId, recv: Option<Local>, args: &[CallArg], flow: ErrorFlow,
     ) -> (Val, Option<CallError>) {
         let c = self.c;
         let csig = &c.fns[fid.0 as usize];
-        let typed = csig.errs.has_payloads();
-        let mut call_args = Vec::with_capacity(csig.params.len() + usize::from(recv.is_some()) + usize::from(typed));
+        let payload_types = csig.errs.payload_types();
+        let mut call_args = Vec::with_capacity(csig.params.len() + usize::from(recv.is_some()) + payload_types.len());
         let sret = self.alloc_sret(csig.ret, &mut call_args);
         call_args.extend(recv);
         if !self.lower_ordered_args(call_id, args, |i| csig.params[i].1, csig.params.len(), &csig.defaults, &mut call_args) {
             return (Val::Void, None);
         }
-        let payload = typed.then(|| self.new_payload_slot());
-        call_args.extend(payload);
+        let payload = self.payload_slots(payload_types, &mut call_args, flow);
         let dst = (csig.ret != self.c.types.void && sret.is_none()).then(|| self.new_local());
         let err = fn_is_fallible(csig).then(|| self.new_local());
         self.emit(Inst::Call { dst, err, func: fid, args: call_args });
-        (call_result(sret, dst), err.filter(|_| catch_err).map(|tag| CallError { tag, payload }))
+        (call_result(sret, dst), err.filter(|_| flow != ErrorFlow::Ignore).map(|tag| CallError { tag, payload }))
     }
 
     pub(super) fn index_elem_ty(&self, bt: TyId) -> TyId { self.c.vec_buf_elem(bt).map(|x| x.2).or_else(|| self.c.types.elem_ty(bt)).unwrap_or(self.c.types.u8_) }

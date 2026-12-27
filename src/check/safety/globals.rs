@@ -191,6 +191,7 @@ impl GlobWalk<'_, '_> {
     }
 
     fn expr(&mut self, id: ExprId) -> u64 {
+        for &f in self.ck.drops.implicit.discards(id) { self.mut_g |= self.gs.fn_mut_mask(f); }
         if let Some(ExprRes::Global(gid)) = self.ck.expr_res.get(&id) { return global_bit(gid.0); }
         match self.arena.get_expr(id).0 {
             Expr::Ident(n) if self.ck.is_local_expr(id) => self.loc.get(n).copied().unwrap_or(0),

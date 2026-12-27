@@ -117,7 +117,7 @@ pub(super) struct Lowerer<'a> {
     pub(super) terminated: bool,
     pub(super) params: Vec<Local>,
     pub(super) sret_local: Option<Local>,
-    pub(super) payload_dst: Option<Local>,
+    pub(super) payload_dst: Vec<(TyId, Local)>,
     pub(super) invalid_payload: bool,
     none_exit: Option<BlockId>,
     pub(super) self_local: Option<Local>,
@@ -150,7 +150,7 @@ impl<'a> Lowerer<'a> {
             locals: 0, frame_size: 0, frame_overflow: false,
             blocks: vec![BasicBlock { id: BlockId(0), insts: Vec::new(), term: Term::Unreachable }],
             cur: BlockId(0), terminated: false, params: Vec::new(), sret_local: None, none_exit: None,
-            payload_dst: None, invalid_payload: false, self_local: None,
+            payload_dst: Vec::new(), invalid_payload: false, self_local: None,
             drop_flags: HashMap::new(),
             addr_taken, scopes: vec![HashMap::new()], cleanups: Vec::new(), pending_cleanups: Vec::new(),
             in_cleanup: false, cleanup_base: 0, cleanup_end: 0, loops: Vec::new(), fallible: fn_is_fallible(sig),
@@ -385,7 +385,7 @@ fn lower_fn(ctx: &LowerCtx<'_>, sig: &FnSig, reqs: &[ExprId], ens: &[ExprId], bo
         l.bind_param(pname, p, *pty);
         l.bind_drop(crate::check::implicit::Binding::Param(sig.id, i), l.lookup_var(pname).unwrap());
     }
-    if sig.errs.has_payloads() { l.payload_dst = Some(l.push_param()); }
+    l.payload_dst = sig.errs.payload_types().into_iter().map(|ty| (ty, l.push_param())).collect();
     if !(l.release && l.unchecked) {
         for &r in reqs {
             let cond = l.lower_cond(r);

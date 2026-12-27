@@ -4,17 +4,38 @@ import tys.*
 import chk: FnCtx
 import ty_text
 
-pkg struct ErrMember: slot,ty uint, origin SourceLoc
+pkg struct ErrMember: slot,ty uint,origin SourceLoc,ordinal uint
 pkg struct Raised: tag str, ty uint, origin SourceLoc
 pkg struct Set: tags const []str, items const []Raised
 
-_lookup(sm const *Sema,slot uint) ?ErrMember:
- lo=0; hi=sm.err_schema.len
+_lower_bound(sm const *Sema,slot uint) uint:
+ lo=0;hi=sm.err_schema.len
  while lo<hi:
-  mid=lo+(hi-lo)/2; item=sm.err_schema[mid]
-  if item.slot==slot: return item
-  if item.slot<slot: lo=mid+1 else: hi=mid
+  mid=lo+(hi-lo)/2
+  key=sm.err_schema[mid].slot
+  if key==slot: return mid
+  if key<slot: lo=mid+1 else: hi=mid
+ lo
+
+_lookup(sm const *Sema,slot uint) ?ErrMember:
+ if sm.err_schema.len==0: return none
+ i=_lower_bound(sm,slot)
+ if i<sm.err_schema.len&&sm.err_schema[i].slot==slot: return sm.err_schema[i]
  none
+
+pkg slot_type(sm const *Sema,slot uint) uint:
+ i=_lower_bound(sm,slot)
+ if i==sm.err_schema.len: return NO
+ item=&sm.err_schema[i]
+ if item.slot==slot&&item.ordinal!=0: item.ty else: NO
+
+pkg ordinal(sm const *Sema,start,n,t uint) uint:
+ first=_lower_bound(sm,start)
+ for i in first..sm.err_schema.len:
+  item=&sm.err_schema[i]
+  if item.slot>=start+n: break
+  if item.ty==t: return item.ordinal
+ 0
 
 pkg ty(sm const *Sema,slot uint) uint:
  if item=_lookup(sm,slot): item.ty else: NO
@@ -117,10 +138,21 @@ _merge(sm *Sema,items *Vec<Raised>,tag str,t uint,at SourceLoc,report bool=true)
  elif items[idx].ty==T_ERR&&t!=T_ERR: items[idx]=Raised{tag t at}
  elif report: _conflict(sm,items[idx],t,at)
 
+// Only the first tag of each payload type gets a one-based parameter number.
+// Bare tags, repeated types and expression-only residuals leave it at zero.
 _attach(sm *Sema,s,n uint,items const []Raised):
+ if items.len==0||(sm.ctx.err_tys.len==0&&!sm.ctx.has_fail_payload): return
+ first=sm.err_schema.len
+ count=0
  for i..n:
   idx=_find(items,sm.strs[s+i])
-  if idx!=NO: sm.err_schema.push(ErrMember{s+i items[idx].ty items[idx].origin})
+  if idx==NO: continue
+  item=ErrMember{s+i items[idx].ty items[idx].origin}
+  if item.ty!=NO:
+   seen=false
+   for j in first..sm.err_schema.len: if sm.err_schema[j].ty==item.ty {seen=true;break}
+   if !seen {count++;item.ordinal=count}
+  sm.err_schema.push(item)
 
 pkg validate_aliases(sm *Sema,mi,ea,en,es,sn uint,at SourceLoc) uses alloc mem io:
  use seen=Vec<str>{}
@@ -294,6 +326,8 @@ pkg fail_value(fc *FnCtx,st Stmt) uses alloc mem io:
   _raise(fc,st.s,T_ERR,loc)
   return
  if fc.report&&t!=T_ERR:
+  // Remember cleanup even when every handler binds the value.
+  _=drop_plan.has_close(fc,t)
   e=sm.ctx.exprs[id]
   literal=t==T_STR&&(e.kind==EK_STR||sm.einfo[id].rk==RK_CONST_STR)
   if !literal&&!safety_util.is_send_ty0(sm,t):
@@ -332,6 +366,11 @@ _missing(fc *FnCtx, fid uint) bool uses alloc mem io:
  else: err_code(sm.ctx,"E104",f.file,f.line,f.col,msg)
  true
 
+// Reserve the destination parameters before assigning local variable IDs.
+pkg begin(fc *FnCtx,f FnInfo):
+ if fc.fn_id<fc.error_closes.len: fc.error_closes[fc.fn_id].clear()
+ fc.next_lid+=err_runtime.reserved(fc.sm,f)
+
 pkg finish(fc *FnCtx,fid uint) bool uses alloc mem io:
  sm=fc.sm; f=sm.fns[fid]
  if fc.raised.len>1: pool.sort_strs(&fc.raised)
@@ -350,16 +389,31 @@ pkg finish(fc *FnCtx,fid uint) bool uses alloc mem io:
  for tag in fc.raised: sm.strs.push(tag)
  _attach(sm,start,fc.raised.len,fc.raised_types[..])
  sm.fns[fid].err_s=start; sm.fns[fid].err_n=fc.raised.len
+ if fc.in_fp&&err_runtime.reserved(sm,sm.fns[fid])!=err_runtime.reserved(sm,f): fc.need_rep=true
  true
 
 pkg propagate(fc *FnCtx,ii ExprInfo,e Expr) uses alloc mem io:
  for j..ii.err_n:
   _raise(fc,fc.sm.strs[ii.err_s+j],ty(fc.sm,ii.err_s+j),SourceLoc{e.file e.line e.col})
 
+// A condition can bind a payload even if the body has no owner locals.
+pkg contract_drops(sc *safety_state.SCtx,st *safety_state.State,f FnInfo) uses alloc mem io:
+ for i..f.req_n+f.ens_n:
+  slot=if i<f.req_n: f.req_s+i else: f.ens_s+i-f.req_n
+  id=sc.sm.ctx.ids[slot]
+  branch=safety_defer.state_take_clone(sc,st)
+  _=safety_expr.safety_expr(sc,id,&branch,drop_live.DEST_READ)
+  safety_defer.state_put(sc,branch)
+
 pkg discard(fc *FnCtx,t uint,e Expr) uses alloc mem io:
  if t==NO||t==T_ERR: return
  cf=drop_plan.lookup_close_fn(fc,t,e.file,e.line,e.col)
- if cf!=NO: tuple_chk.apply_close(fc,cf,e.file,e.line,e.col,false)
+ if cf==NO: return
+ tuple_chk.apply_close(fc,cf,e.file,e.line,e.col,false)
+ // Unlike a bound payload, a discarded owner has no local in the drop plan.
+ if fc.report&&!fc.in_probe&&fc.fn_id!=NO:
+  while fc.error_closes.len<=fc.fn_id: fc.error_closes.push(Vec<uint>{})
+  safety_util.push_u_uniq(&fc.error_closes[fc.fn_id],cf)
 
 pkg discard_all(fc *FnCtx,ii ExprInfo,e Expr) uses alloc mem io:
  if fc.sm.err_schema.len==0: return

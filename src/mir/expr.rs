@@ -1,7 +1,7 @@
 use crate::ast::{BinOp, CatchArm, Expr, ExprId, UnOp};
 use crate::check::ExprRes;
 use crate::mir::lower::{Lowerer, TailDest, Val, VarLoc};
-use crate::mir::payload::CallError;
+use crate::mir::payload::{CallError, ErrorFlow};
 use crate::mir::{Inst, Local, MBinOp, MUnOp, Term};
 use crate::types::{Layout, StructId, Ty, TyId, hash_err_tag};
 
@@ -17,35 +17,36 @@ impl Lowerer<'_> {
         }
     }
 
-    pub(super) fn lower_expr(&mut self, id: ExprId) -> Val { self.lower_expr_inner(id, false, false).0 }
+    pub(super) fn lower_expr(&mut self, id: ExprId) -> Val { self.lower_expr_inner(id, ErrorFlow::Ignore, false).0 }
     pub(super) fn lower_expr_discard(&mut self, id: ExprId) {
-        let _ = self.lower_expr_inner(id, false, true);
+        let (_, err) = self.lower_expr_inner(id, ErrorFlow::Catch, true);
+        if !self.terminated && let Some(error) = err { self.discard_payload(id, &error, &[]); }
     }
 
-    fn lower_expr_inner(&mut self, id: ExprId, catch_err: bool, discard: bool) -> (Val, Option<CallError>) {
+    fn lower_expr_inner(&mut self, id: ExprId, flow: ErrorFlow, discard: bool) -> (Val, Option<CallError>) {
         if self.terminated { return (Val::Void, None); }
         let (e, span) = self.c.program.arena.get_expr(id);
-        self.at(span, |l| l.lower_expr_at(id, e, catch_err, discard))
+        self.at(span, |l| l.lower_expr_at(id, e, flow, discard))
     }
 
-    fn lower_expr_at(&mut self, id: ExprId, e: &Expr, catch_err: bool, discard: bool) -> (Val, Option<CallError>) {
+    fn lower_expr_at(&mut self, id: ExprId, e: &Expr, flow: ErrorFlow, discard: bool) -> (Val, Option<CallError>) {
         let c = self.c;
         let ty = c.ty_of(id);
         let base = self.cleanups.len();
         let (mut val, err) = if let Expr::Call { callee, args, .. } = e {
-            self.lower_call(id, *callee, args, ty, catch_err || discard)
+            self.lower_call(id, *callee, args, ty, flow)
         } else if let Some(res) = c.expr_res.get(&id) && let Some(val) = self.lower_expr_res(res, e, ty) {
             (val, None)
         } else if let Expr::Catch { inner, arms, propagate } = e {
-            self.lower_catch(*inner, arms, *propagate, ty, catch_err || discard, discard)
+            self.lower_catch(id, *inner, arms, *propagate, flow, discard)
         } else if let Expr::Try(inner) = e {
             let opt_try = matches!(c.expr_res.get(&id), Some(ExprRes::OptTry));
-            let (v, err) = self.lower_expr_inner(*inner, true, discard && !opt_try);
+            let (v, err) = self.lower_expr_inner(*inner, ErrorFlow::Forward, discard && !opt_try);
             if !self.terminated && let Some(error) = err {
                 let (ok_bb, err_bb) = (self.new_block(), self.new_block());
                 self.branch(error.tag, err_bb, ok_bb);
                 self.switch_to(err_bb);
-                self.propagate_error(error);
+                self.emit_return_err(error.tag);
                 self.switch_to(ok_bb);
             }
             if !self.terminated && opt_try && let Ty::Opt(inner_ty) = *c.types.get(c.ty_of(*inner)) {
@@ -57,7 +58,7 @@ impl Lowerer<'_> {
                 self.switch_to(none_bb);
                 if self.sig.is_test {
                     let el = self.const_u64(u64::from(hash_err_tag("none")));
-                    self.emit_return_err(el, None);
+                    self.emit_return_err(el);
                 } else {
                     self.emit_opt_return(None);
                 }
@@ -85,7 +86,7 @@ impl Lowerer<'_> {
                 _ => {}
             }
         }
-        if !self.terminated { self.apply_owner_changes(id, val, err.map(|e| e.tag)); }
+        if !self.terminated { self.apply_owner_changes(id, val, err.as_ref().map(|e| e.tag)); }
         if !discard && !self.terminated && let Some(&vt_idx) = c.expr_iface_box.get(&id) && !c.types.is_opt(ty) {
             match val {
                 Val::Scalar(p) => return (self.box_iface(p, vt_idx), err),
@@ -386,15 +387,19 @@ impl Lowerer<'_> {
     }
 
     fn lower_catch(
-        &mut self, inner: ExprId, arms: &[CatchArm], propagate: bool, ty: TyId, catch_err: bool, discard: bool,
+        &mut self, id: ExprId, inner: ExprId, arms: &[CatchArm], propagate: bool, flow: ErrorFlow, discard: bool,
     ) -> (Val, Option<CallError>) {
-        let (iv, err_opt) = self.lower_expr_inner(inner, true, discard);
+        let has_wild = arms.iter().any(|a| a.tags.is_empty());
+        let forwards = flow == ErrorFlow::Forward || (propagate && !has_wild && !self.payload_dst.is_empty()
+            && self.c.expr_err.get(&inner).is_some_and(|set| set.iter().any(|tag|
+                set.payload(tag).is_some() && !arms.iter().any(|a| a.tags.contains(tag)))));
+        let target = if forwards { ErrorFlow::Forward } else { ErrorFlow::Catch };
+        let (iv, err_opt) = self.lower_expr_inner(inner, target, discard);
         if self.terminated { return (Val::Void, None); }
         let Some(error) = err_opt else { return (iv, None) };
         let el = error.tag;
-        let (res_var, dest) = self.alloc_expr_dest(ty, discard);
-        let has_wild = arms.iter().any(|a| a.tags.is_empty());
-        let out_err = (!has_wild && !propagate && catch_err).then(|| {
+        let (res_var, dest) = self.alloc_expr_dest(self.c.ty_of(id), discard);
+        let out_err = (!has_wild && !propagate && flow != ErrorFlow::Ignore).then(|| {
             let z = self.const_u64(0);
             self.copy_local(z)
         });
@@ -406,15 +411,10 @@ impl Lowerer<'_> {
 
         let mut rem: Vec<String> = self.c.expr_err.get(&inner).map(|s| s.iter().cloned().collect()).unwrap_or_default();
         let mut cur_err = err_bb;
-        for arm in arms {
+        for (ai, arm) in arms.iter().enumerate() {
             self.switch_to(cur_err);
             let (arm_bb, next_bb) = (self.new_block(), self.new_block());
-            let mut hit = None;
-            for tag in &arm.tags {
-                let tc = self.const_u64(u64::from(hash_err_tag(tag)));
-                let eq = self.bin(MBinOp::Eq, el, tc);
-                hit = Some(hit.map_or(eq, |prev| self.bin(MBinOp::Or, prev, eq)));
-            }
+            let hit = self.tag_hit(el, arm.tags.iter());
             if let Some(cond) = hit { self.branch(cond, arm_bb, next_bb); } else { self.jump(arm_bb); }
             self.switch_to(arm_bb);
             let cands: Vec<String> = if arm.bind.is_some() && !arm.is_payload {
@@ -422,24 +422,22 @@ impl Lowerer<'_> {
                 else if !rem.is_empty() { rem.clone() }
                 else { self.c.types.err_tags.values().cloned().collect() }
             } else { Vec::new() };
+            if !arm.is_payload {
+                self.discard_payload(inner, &error, if arm.tags.is_empty() { &rem } else { &arm.tags });
+            }
             if arm.tags.is_empty() { rem.clear(); } else { rem.retain(|t| !arm.tags.contains(t)); }
+            let cd = self.cleanups.len();
             if let Some(b) = &arm.bind {
                 self.scopes.push(std::collections::HashMap::new());
                 if arm.is_payload {
-                    let ty = self.c.types.u64_;
-                    let loc = self.bind_var_shadow(b, ty);
-                    if let Some(src) = error.payload {
-                        let value = self.load_scalar(src, ty, false);
-                        self.write_var(loc, Val::Scalar(value), ty);
-                    } else {
-                        self.invalid_payload = true;
-                    }
+                    let ty = arm.tags.first().and_then(|tag| self.c.expr_err.get(&inner)?.payload(tag));
+                    self.bind_payload((id, ai), b, ty, &error);
                 } else {
                     self.bind_catch_tag(b, el, &cands);
                 }
             }
             self.lower_tail(&arm.body, dest);
-            if arm.bind.is_some() { self.scopes.pop(); }
+            if arm.bind.is_some() { self.finish_scope(cd); }
             self.jump(join_bb);
             cur_err = next_bb;
             if arm.tags.is_empty() { break; }
@@ -452,7 +450,7 @@ impl Lowerer<'_> {
             if let Some(rv) = res_var { self.zero_var(rv); }
             self.jump(join_bb);
         } else {
-            self.propagate_error(error);
+            self.emit_return_err(error.tag);
         }
         self.switch_to(join_bb);
         (res_var.map_or(Val::Void, |rv| self.read_var(rv)), out_err.map(|tag| CallError { tag, ..error }))

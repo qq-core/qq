@@ -1,17 +1,20 @@
-/// Validate typed error boundaries before exposing a new argument to any backend.
+/// Validate typed error boundaries before adding internal result pointers.
 import ast.*
 import tys.*
 
+pkg const CONSUMED=1 as byte
+pkg const FORWARD=2 as byte
+
 pkg struct Sites:
  calls,handlers,failures Vec<uint>
- forward Vec<byte>
+ flow Vec<byte>
  invalid bool
 
 pkg Sites.close() uses alloc:
  calls.close()
  handlers.close()
  failures.close()
- forward.close()
+ flow.close()
 
 _has(sm const *Sema,start,n uint) bool:
  for i..n: if err_payload.ty(sm,start+i)!=NO: return true
@@ -20,46 +23,27 @@ _has(sm const *Sema,start,n uint) bool:
 pkg typed_fn(sm const *Sema,f FnInfo) bool:
  f.err_n!=0&&sm.err_schema.len!=0&&_has(sm,f.err_s,f.err_n)
 
-// Check the syntax as well as the surviving error set. Subtraction and
-// uninstantiated declarations can hide unsupported payloads from the latter.
-_members(sm const *Sema,src,n,dst,m uint) (uint,bool):
- count=0
- for i..n:
-  if err_syntax.ty(sm.ctx,src+i)==NO: continue
-  if err_payload.named(sm,dst,m,sm.ctx.strs[src+i])!=T_U64: return (0,false)
-  count++
- (count,true)
+pkg slot_type(sm const *Sema,f FnInfo,i uint) uint:
+ err_payload.slot_type(sm,f.err_s+i)
 
-_schema(sm *Sema) bool uses alloc mem:
- count=0
- for mi..sm.ctx.mods.len:
-  mod=sm.ctx.mods[mi]
-  for i..mod.decl_n:
-   d=sm.ctx.decls[mod.decl_s+i]
-   if d.kind!=DK_ERRALIAS: continue
-   aid=sm.ealias_map.get(pool.key_mi(&sm.ctx.sp,mi,d.name)) ??NO
-   if aid==NO: return false
-   al=sm.ealiases[aid]
-   n,ok=_members(sm,d.a,d.b,al.s,al.n)
-   if !ok: return false
-   count+=n
+pkg reserved(sm const *Sema,f FnInfo) uint:
+ if sm.err_schema.len==0: return 0
+ n=0
+ for i..f.err_n: if slot_type(sm,f,i)!=NO: n++
+ n
+
+pkg arm_type(sm const *Sema,inner ExprInfo,a CatchArm) uint:
+ if a.tag_n==0: return NO
+ err_payload.named(sm,inner.err_s,inner.err_n,sm.ctx.strs[a.tag_s])
+
+// Only checked functions have a calling convention. A removed tag or an
+// uninstantiated template needs neither a destination nor a runtime check.
+_schema(sm const *Sema) bool:
  for fid..sm.fns.len:
   f=sm.fns[fid]
-  if f.decl!=0&&!f.is_mono:
-   fd=sm.ctx.fndecls[(f.decl as uint)-1]
-   n,ok=_members(sm,fd.ea_s,fd.ea_n,f.err_s,f.err_n)
-   if !ok: return false
-   count+=n
   if !typed_fn(sm,f): continue
-  if fid==sm.main_fn||f.is_test||f.decl==0||f.is_mono||f.cap_n!=0: return false
-  if !f.fallible||f.par_n>=f.nlocals: return false
-  for j..f.err_n:
-   ty=err_payload.ty(sm,f.err_s+j)
-   if ty!=NO&&ty!=T_U64: return false
- if count!=sm.ctx.err_tys.len: return false
- for st in sm.ctx.stmts:
-  id=_value(st)
-  if id!=NO&&(id>=sm.einfo.len||sm.einfo[id].ty!=T_U64): return false
+  if fid==sm.main_fn||f.is_test||f.cap_n!=0: return false
+  if !f.fallible||f.par_n+reserved(sm,f)>f.nlocals: return false
  true
 
 _value(st Stmt) uint:
@@ -67,8 +51,11 @@ _value(st Stmt) uint:
 
 pkg Sites.statement(sm const *Sema,fid,sid uint) uses alloc:
  st=sm.ctx.stmts[sid]
- if _value(st)==NO: return
- if fid==NO||err_payload.named(sm,sm.fns[fid].err_s,sm.fns[fid].err_n,st.s)!=T_U64: invalid=true
+ value=_value(st)
+ if value==NO: return
+ if fid==NO||value>=sm.einfo.len {invalid=true;return}
+ f=sm.fns[fid]
+ if err_payload.named(sm,f.err_s,f.err_n,st.s)!=sm.einfo[value].ty: invalid=true
  failures.push(sid)
 
 pkg source(sm const *Sema,id uint) uint:
@@ -94,6 +81,7 @@ pkg Sites.expression(sm const *Sema,fid,id uint) uses alloc:
  if fid==NO||call.kind!=EK_CALL {invalid=true;return}
  cal=sm.einfo[call.a]
  if !(cal.rk in RK_FN,RK_METHOD)||!typed_fn(sm,sm.fns[cal.r1]) {invalid=true;return}
+ flow[ex.a]|=CONSUMED
  if ex.kind==EK_CATCH: handlers.push(id)
  if ex.kind==EK_CATCH&&(!ex.flag||info.r3==0): return
  // Only forward storage when a typed member survives every handled tag.
@@ -105,8 +93,8 @@ pkg Sites.expression(sm const *Sema,fid,id uint) uses alloc:
    for i..ex.c: if sm.ctx.catch_has(sm.ctx.carms[ex.b+i],tag) {caught=true;break}
   if caught: continue
   f=sm.fns[fid]
-  if err_payload.named(sm,f.err_s,f.err_n,tag)!=T_U64 {invalid=true;return}
-  forward[root]=1
+  if err_payload.named(sm,f.err_s,f.err_n,tag)!=err_payload.ty(sm,inner.err_s+j) {invalid=true;return}
+  flow[root]|=FORWARD
 
 pkg prepare_issue(sm *Sema) ?str uses alloc mem io:
  if err_payload.has_unsupported_callable_types(sm):
@@ -120,8 +108,7 @@ _prepare_payloads(sm *Sema) bool uses alloc mem:
  if sm.library_mode||!_schema(sm): return false
  use empty=reach.Reach{}
  use todo=vec.new<uint>()
- use sites=Sites{forward=vec.zeros<byte>(sm.einfo.len)}
- ptr=sm.mk_ptr(false,T_U64)
+ use sites=Sites{flow=vec.zeros<byte>(sm.einfo.len)}
  // Visit globals first. They have no caller frame for a typed result.
  for i..sm.globals.len+sm.fns.len:
   sites.calls.clear()
@@ -137,6 +124,6 @@ _prepare_payloads(sm *Sema) bool uses alloc mem:
   w.current=fid+1
   reach.walk_fn(&w,fid)
   if sites.invalid: return false
-  err_lower.body(sm,fid,ptr,&sites)
- for fid..sm.fns.len: if typed_fn(sm,sm.fns[fid]): err_lower.signature(sm,fid,ptr)
+  err_lower.body(sm,fid,&sites)
+ for fid..sm.fns.len: if typed_fn(sm,sm.fns[fid]): err_lower.signature(sm,fid)
  true

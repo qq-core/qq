@@ -85,6 +85,7 @@ pub(crate) enum FieldUse { Copy, Receiver }
 pub(crate) struct Plans {
     pub owners: Vec<Owner>,
     pub(super) catch_types: FxMap<Arm, TyId>,
+    pub(super) discarded: FxMap<ExprId, Vec<FnId>>,
     pub temps: FxMap<ExprId, (FnId, Temp)>,
     pub field_uses: FxMap<ExprId, FieldUse>,
     pub frame_slots: FxMap<FnId, Vec<TyId>>,
@@ -118,6 +119,11 @@ pub(super) struct Locals {
 }
 
 impl Plans {
+    // Discarded failures close at the call or catch, without a local binding.
+    pub(super) fn discards(&self, id: ExprId) -> &[FnId] {
+        self.discarded.get(&id).map_or(&[], Vec::as_slice)
+    }
+
     pub fn copied_field(&self, id: ExprId) -> bool { matches!(self.field_uses.get(&id), Some(FieldUse::Copy)) }
 
     pub(super) fn ret_local(&self, sc: &SCtx, name: &str, id: ExprId, aggregate: ExprId, out: &mut Vec<VarId>) {
@@ -400,6 +406,18 @@ impl Checker<'_> {
         sc.auto.conditional = old;
     }
 
+    // A contract has its own temporary lifetimes, even when the body never
+    // handles an error. Its bindings belong to the same function frame.
+    pub(super) fn contract_drops(
+        &mut self, arena: &Arena, bi: usize, sum: &SafetySummaries, sc: &mut SCtx, st: &State,
+    ) {
+        if !arena.has_payload_type && arena.fail_payloads.is_empty() { return; }
+        let (_, _, reqs, ens, _) = &self.fn_bodies[bi];
+        for id in reqs.iter().chain(ens).copied().collect::<Vec<_>>() {
+            self.safety_expr(arena, id, sum, sc, &mut st.clone(), Dest::Read);
+        }
+    }
+
     // A first call to a generic close method can itself create new owners.
     // Only process newly appended bodies; never charge a pure ownership transfer.
     pub(super) fn complete_drops(&mut self, arena: &mut Arena, ctx: &mut super::fx::FnCtx) {
@@ -421,7 +439,12 @@ impl Checker<'_> {
         if (indirect || drop_state) && !self.drops.implicit.owners.is_empty() && e130_only {
             self.diags.items.retain(|d| d.level != crate::span::Level::Error || d.code != "E130");
             let sum = self.compute_summaries(arena);
-            self.drops.implicit = Plans { catch_types: std::mem::take(&mut self.drops.implicit.catch_types), ..Plans::default() };
+            let plans = &mut self.drops.implicit;
+            *plans = Plans {
+                catch_types: std::mem::take(&mut plans.catch_types),
+                discarded: std::mem::take(&mut plans.discarded),
+                ..Plans::default()
+            };
             let warn_leaks = std::mem::take(&mut self.warn_leaks); // The first pass reported each projection.
             self.check_safety(arena, 0, sum);
             self.warn_leaks = warn_leaks;

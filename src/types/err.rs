@@ -41,6 +41,15 @@ impl ErrSet {
     pub fn new() -> Self { Self::default() }
     pub fn is_empty(&self) -> bool { self.0.is_empty() }
     pub fn has_payloads(&self) -> bool { self.0.values().any(|(ty, _)| ty.is_some()) }
+    // Tags with the same layout may still be different types. Keep the first
+    // occurrence of each concrete type in tag order for the internal call ABI.
+    pub(crate) fn payload_types(&self) -> Vec<TyId> {
+        let mut result = Vec::new();
+        for &ty in self.0.values().filter_map(|(ty, _)| ty.as_ref()) {
+            if !result.contains(&ty) { result.push(ty); }
+        }
+        result
+    }
     pub fn contains(&self, tag: &str) -> bool { self.0.contains_key(tag) }
     pub fn iter(&self) -> Keys<'_, String, (Option<TyId>, Span)> { self.0.keys() }
     pub fn payload(&self, tag: &str) -> Option<TyId> { self.0.get(tag)?.0 }

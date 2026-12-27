@@ -211,7 +211,7 @@ impl Checker<'_> {
                 let mut fl = u8::from(self.const_arr_exprs.contains(inner)) | (u8::from(self.packed_arr_exprs.contains(inner)) << 1);
                 for (ai, arm) in arms.iter().enumerate() {
                     let bind_ty = self.catch_ty(arm, &rem, span, ctx.report);
-                    if !arm.is_payload { self.discard_errors(arena, ctx, &rem, Some(arm), span); }
+                    if !arm.is_payload { self.discard_errors(arena, ctx, &rem, Some(arm), id); }
                     else if ctx.report { self.drops.implicit.catch_types.insert((id, ai), bind_ty); }
                     if arm.tags.is_empty() { rem.clear(); unknown = false; }
                     for tag in &arm.tags { self.register_tag_checked(tag, span, ctx.report); rem.remove(tag); }
@@ -282,7 +282,7 @@ impl Checker<'_> {
         if mode & (MODE_ALLOW_ERR | MODE_DISCARD) == MODE_DISCARD && self.expr_has_err[id.0 as usize]
             && let Some(errs) = self.expr_err.get(&id).cloned()
         {
-            self.discard_errors(arena, ctx, &errs, None, span);
+            self.discard_errors(arena, ctx, &errs, None, id);
         }
         if ctx.report && mode & (MODE_ALLOW_ERR | MODE_DISCARD) == 0 && self.expr_has_err[id.0 as usize]
         { self.emit_e112(e, span, id, ctx, mode & MODE_CAUGHT != 0); }

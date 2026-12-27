@@ -1,0 +1,88 @@
+/// Dispose only the payload initialized by the selected error tag.
+import ast.*
+import tys.*
+
+_owner(sm *Sema,member uint) uint:
+ t=err_payload.ty(sm,member)
+ if t!=NO&&drop_plan.call_of(&sm.drops,t)!=NO: t else: NO
+
+_has_owner(sm *Sema,ei ExprInfo) bool:
+ for i..ei.err_n: if _owner(sm,ei.err_s+i)!=NO: return true
+ false
+
+_matches(ctx *Ctx,first,ai uint,tag str) bool:
+ if !ctx.catch_has(ctx.carms[ai],tag): return false
+ if ctx.carms[ai].tag_n==0:
+  for j in first..ai: if ctx.catch_has(ctx.carms[j],tag): return false
+ true
+
+_copy(sm *Sema,ai uint,arm CatchArm) uses alloc:
+ v=sm.carm_var[ai]
+ es=sm.carm_es[ai]
+ en=sm.carm_en[ai]
+ sm.ctx.carms.push(arm)
+ sm.carm_var.push(v)
+ sm.carm_es.push(es)
+ sm.carm_en.push(en)
+
+_drop(sm *Sema,f err_lower.Frame,slots *Vec<uint>,arm CatchArm,t uint,relay bool) CatchArm uses alloc mem:
+ if t==NO: return arm
+ p=err_lower.destination(sm,f,slots,t,relay)
+ sid=typed.drop(sm,p,drop_plan.call_of(&sm.drops,t))
+ arm.b_s=err_lower.prepend(sm.ctx,sid,arm.b_s,arm.b_n)
+ arm.b_n++
+ arm
+
+// A grouped or wildcard handler may cover bare errors and several different
+// owners. Share a single arm for every set of tags using the same slot.
+pkg partition(sm *Sema,f err_lower.Frame,slots *Vec<uint>,id uint,relay bool) uses alloc mem:
+ ctx=sm.ctx
+ ex=ctx.exprs[id]
+ inner=sm.einfo[ex.a]
+ if !_has_owner(sm,inner): return
+ use types=vec.new<uint>()
+ start=ctx.carms.len
+ for i..ex.c:
+  ai=ex.b+i
+  arm=ctx.carms[ai]
+  if arm.is_payload {_copy(sm,ai,arm);continue}
+  types.clear()
+  for j..inner.err_n:
+   if !_matches(ctx,ex.b,ai,sm.strs[inner.err_s+j]): continue
+   safety_util.push_u_uniq(&types,_owner(sm,inner.err_s+j))
+  if types.len==0 {_copy(sm,ai,arm);continue}
+  for k,t in types:
+   group=arm
+   if types.len>1&&!(arm.tag_n==0&&k+1==types.len):
+    group.tag_s=ctx.strs.len
+    for j..inner.err_n:
+     tag=sm.strs[inner.err_s+j]
+     if _matches(ctx,ex.b,ai,tag)&&_owner(sm,inner.err_s+j)==t: ctx.strs.push(tag)
+    group.tag_n=ctx.strs.len-group.tag_s
+   group=_drop(sm,f,slots,group,t,relay)
+   _copy(sm,ai,group)
+ ctx.exprs[id].b=start
+ ctx.exprs[id].c=ctx.carms.len-start
+
+// The success temporary belongs to the fallible expression. Leave its guard
+// on that expression when wrapping an ignored result in a synthetic catch.
+pkg ignored(sm *Sema,f err_lower.Frame,slots *Vec<uint>,id uint) uses alloc mem:
+ info=sm.einfo[id]
+ if !info.fallible||!_has_owner(sm,info): return
+ ctx=sm.ctx
+ ex=ctx.exprs[id]
+ child=sm.add_typed_expr(ex,info)
+ if act=sm.drops.pend_map.get(id):
+  sm.drops.set_pending(child,act)
+  _=sm.drops.pend_map.remove(id)
+ if acts=sm.drops.expr_act_map.get(id):
+  sm.drops.set_expr_acts(child,acts)
+  _=sm.drops.expr_act_map.remove(id)
+ first=ctx.carms.len
+ ctx.carms.push(CatchArm{})
+ sm.carm_var.push(NO)
+ sm.carm_es.push(0)
+ sm.carm_en.push(0)
+ ctx.exprs[id]=Expr{kind=EK_CATCH a=child b=first c=1 file=ex.file line=ex.line col=ex.col}
+ sm.einfo[id]=ExprInfo{ty=info.ty r4=1 iface_impl=NO}
+ partition(sm,f,slots,id,false)

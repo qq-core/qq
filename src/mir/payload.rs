@@ -1,64 +1,40 @@
-//! Keep one caller-owned payload word per direct call. The tag alone selects the arm.
-use crate::ast::{Decl, StmtId};
-use crate::check::Checked;
-use crate::mir::lower::{Lowerer, Val};
+//! A direct call receives one typed destination per distinct error payload.
+use crate::ast::{ExprId, StmtId};
+use crate::check::{Checked, implicit::{Arm, Binding}};
+use crate::mir::lower::{Lowerer, Val, VarLoc};
 use crate::mir::{Inst, Local, MBinOp, MirFn};
-use crate::types::{FnId, hash_err_tag};
-use std::collections::HashMap;
+use crate::types::{FnId, TyId, hash_err_tag};
 
 pub(super) const UNSUPPORTED: &str = "typed error payloads are not yet supported in codegen/run";
 
-#[derive(Clone, Copy)]
+// Only a propagating call may write through the caller's error destinations.
+// A handler in a defer needs separate storage while a failure is in flight.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ErrorFlow { Ignore, Catch, Forward }
+
 pub(super) struct CallError {
     pub(super) tag: Local,
-    pub(super) payload: Option<Local>,
+    pub(super) payload: Vec<(TyId, Local)>,
 }
 
-// Report whether call sites also need payload validation.
+fn address(slots: &[(TyId, Local)], ty: TyId) -> Option<Local> {
+    slots.iter().find(|s| s.0 == ty).map(|s| s.1)
+}
+
+// Only supported closed callable signatures use the ordinary tag ABI.
 pub(super) fn check_runtime_types(c: &Checked) -> Result<bool, String> {
     let payloads = c.has_err_payloads();
     if c.unsupported_callable {
-        let issue = if payloads { UNSUPPORTED } else { "open, empty or unresolved callback error sets are not yet supported in codegen/run" };
+        let issue = if payloads { UNSUPPORTED } else {
+            "open, empty or unresolved callback error sets are not yet supported in codegen/run"
+        };
         return Err(issue.into());
     }
     if !payloads { return Ok(false); }
-    let arena = &c.program.arena;
-    if c.library_mode || arena.fail_payloads.values().any(|&e| c.ty_of(e) != c.types.u64_) {
+    // The loader invokes tests and library exports without implicit arguments.
+    if c.library_mode || c.fns.iter().any(|f| f.is_test && f.errs.has_payloads()) {
         return Err(UNSUPPORTED.into());
     }
-    let mut functions = HashMap::new();
-    for f in &c.fns {
-        if !f.errs.has_payloads() { continue; }
-        if f.is_test || f.is_mono { return Err(UNSUPPORTED.into()); }
-        functions.insert((f.span.file, f.span.start), &f.errs);
-    }
-    for set in functions.values().copied().chain(c.err_aliases.values()) {
-        if set.iter().any(|tag| set.payload(tag).is_some_and(|t| t != c.types.u64_)) {
-            return Err(UNSUPPORTED.into());
-        }
-    }
-    // Resolve each explicit member in its own declaration. A duplicate can share
-    // a checked tag, while a removed member or unused generic can have no type.
-    let mut declared = false;
-    for (mi, module) in c.program.modules.iter().enumerate() {
-        for decl in &module.decls {
-            let (syntax, resolved) = match decl {
-                Decl::Fn(f) => {
-                    let Some(set) = &f.err_set else { continue };
-                    (set, functions.get(&(f.span.file, f.span.start)).copied())
-                }
-                Decl::ErrAlias { name, expr, .. } => (expr, c.err_aliases.get(&(mi, name.clone()))),
-                _ => continue,
-            };
-            for &(i, _, _) in &syntax.payloads {
-                declared = true;
-                if resolved.and_then(|set| set.payload(&syntax.add[i])) != Some(c.types.u64_) {
-                    return Err(UNSUPPORTED.into());
-                }
-            }
-        }
-    }
-    if arena.has_payload_type && !declared { return Err(UNSUPPORTED.into()); }
     Ok(true)
 }
 
@@ -82,22 +58,73 @@ pub(super) fn check_targets(c: &Checked, fns: &[MirFn], main: Option<FnId>, init
 }
 
 impl Lowerer<'_> {
-    pub(super) fn new_payload_slot(&mut self) -> Local {
-        let slot = self.alloc_slot_ty(self.c.types.u64_);
-        self.stack_addr(slot)
+    pub(super) fn payload_slots(
+        &mut self, types: Vec<TyId>, args: &mut Vec<Local>, flow: ErrorFlow,
+    ) -> Vec<(TyId, Local)> {
+        let mut slots = Vec::with_capacity(types.len());
+        for ty in types {
+            let addr = if flow == ErrorFlow::Forward && let Some(dst) = address(&self.payload_dst, ty) {
+                dst
+            } else {
+                let off = self.alloc_slot_ty(ty);
+                self.stack_addr(off)
+            };
+            slots.push((ty, addr));
+            args.push(addr);
+        }
+        slots
     }
 
     pub(super) fn emit_fail(&mut self, sid: StmtId, tag: &str) {
-        let payload = self.c.program.arena.fail_payloads.get(&sid).and_then(|&e| self.lower_scalar_ok(e));
-        if self.terminated { return; }
+        if let Some(&e) = self.c.program.arena.fail_payloads.get(&sid) {
+            let ty = self.c.ty_of(e);
+            let Some(dst) = address(&self.payload_dst, ty) else { self.invalid_payload = true; return };
+            let Some(value) = self.lower_expr_ok(e) else { return };
+            self.store_val(dst, value, ty);
+        }
         let tag = self.const_u64(u64::from(hash_err_tag(tag)));
-        self.emit_return_err(tag, payload);
+        self.emit_return_err(tag);
     }
 
-    pub(super) fn propagate_error(&mut self, error: CallError) {
-        // A partial catch may leave only bare tags in the enclosing function.
-        let payload = self.payload_dst.and(error.payload).map(|src| self.load_scalar(src, self.c.types.u64_, false));
-        self.emit_return_err(error.tag, payload);
+    pub(super) fn bind_payload(&mut self, key: Arm, name: &str, ty: Option<TyId>, error: &CallError) {
+        if let Some(ty) = ty && let Some(src) = address(&error.payload, ty) {
+            let loc = self.bind_var_shadow(name, ty);
+            let value = self.read_addr(src, ty);
+            self.write_var(loc, value, ty);
+            self.bind_drop(Binding::Catch(key), loc);
+        } else {
+            self.invalid_payload = true;
+        }
+    }
+
+    pub(super) fn tag_hit<'a>(&mut self, el: Local, tags: impl Iterator<Item = &'a String>) -> Option<Local> {
+        let mut hit = None;
+        for tag in tags {
+            let tc = self.const_u64(u64::from(hash_err_tag(tag)));
+            let eq = self.bin(MBinOp::Eq, el, tc);
+            hit = Some(hit.map_or(eq, |prev| self.bin(MBinOp::Or, prev, eq)));
+        }
+        hit
+    }
+
+    // Tags of the same type share a slot. Only the active tag initialized it.
+    pub(super) fn discard_payload(&mut self, id: ExprId, error: &CallError, tags: &[String]) {
+        if error.payload.is_empty() { return; }
+        let Some(set) = self.c.expr_err.get(&id) else { return };
+        for &(ty, addr) in &error.payload {
+            let Some(method) = self.c.drops.call(ty) else { continue };
+            let owns = |t: &String| set.payload(t) == Some(ty);
+            let flag = if !tags.is_empty() && tags.iter().all(owns) {
+                None
+            } else if tags.is_empty() && !set.is_empty() && set.iter().all(owns) {
+                Some(error.tag)
+            } else {
+                let hits = set.iter().filter(|t| owns(t) && (tags.is_empty() || tags.contains(t)));
+                let Some(hit) = self.tag_hit(error.tag, hits) else { continue };
+                Some(hit)
+            };
+            self.run_drop(VarLoc::AddrRef(addr, ty), false, method, flag, false);
+        }
     }
 
     pub(super) fn bind_catch_tag(&mut self, name: &str, el: Local, cands: &[String]) {

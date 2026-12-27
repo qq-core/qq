@@ -225,6 +225,7 @@ impl Walk<'_, '_> {
     }
 
     fn walk_expr(&mut self, id: ExprId) {
+        for &method in self.c.drops.implicit.discards(id) { self.mark_fn(method); }
         if let Some(&(method, _)) = self.c.drops.implicit.temps.get(&id) {
             self.mark_fn(method);
         }

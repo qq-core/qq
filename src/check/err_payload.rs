@@ -191,12 +191,19 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn discard_errors(&mut self, arena: &Arena, ctx: &mut FnCtx, errs: &ErrSet, arm: Option<&CatchArm>, span: Span) {
+    pub(super) fn discard_errors(
+        &mut self, arena: &Arena, ctx: &mut FnCtx, errs: &ErrSet, arm: Option<&CatchArm>, id: ExprId,
+    ) {
+        let span = arena.get_expr(id).1;
         for tag in errs {
             if arm.is_some_and(|a| !a.tags.is_empty() && !a.tags.contains(tag)) { continue; }
             if let Some(ty) = errs.payload(tag) && ty != self.types.error
                 && let Some(fid) = self.lookup_close_fn(arena, ty, span, ctx.report)
             {
+                if ctx.report {
+                    let methods = self.drops.implicit.discarded.entry(id).or_default();
+                    if !methods.contains(&fid) { methods.push(fid); }
+                }
                 self.apply_close(ctx, fid, span, false);
             }
         }

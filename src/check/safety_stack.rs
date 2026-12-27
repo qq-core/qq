@@ -73,7 +73,8 @@ impl Checker<'_> {
             for (slot, (pn, pt, _)) in (receiver..).zip(sig.params.iter()) {
                 if *pt != NO_TY && (!self.types.is_scalar(*pt) || slot >= 8 || info[fi].addr_taken.contains(pn)) { self.add_stack_slot(&mut cur, *pt); }
             }
-            if sig.errs.has_payloads() && sig.params.len() + receiver >= 8 { self.add_stack_slot(&mut cur, self.types.u64_); }
+            let registers = 8usize.saturating_sub(receiver + sig.params.len());
+            for _ in sig.errs.payload_types().iter().skip(registers) { self.add_stack_slot(&mut cur, self.types.u64_); }
             frames[fi] = align_up(cur, 16);
         }
         let mut roots: Vec<FnId> = self.fns.iter()
@@ -337,6 +338,7 @@ impl Checker<'_> {
 
     fn scan_expr_stack(&self, arena: &Arena, id: ExprId, out: &mut FnInfo) {
         let (e, span) = arena.get_expr(id);
+        out.callees.extend_from_slice(self.drops.implicit.discards(id));
         if matches!(self.expr_res.get(&id), Some(ExprRes::ConstStr(_))) { out.cur = align_up(out.cur, 8).saturating_add(16); return; }
         match e {
             Expr::AddrOf(inner) => {
@@ -356,7 +358,7 @@ impl Checker<'_> {
                     Some(ExprRes::Builtin(Builtin::DropVal(Some(f)))) if out.seen_c.insert(*f) => out.callees.push(*f),
                     Some(ExprRes::Fn(f) | ExprRes::MethodCall { func: f, .. }) => {
                         if out.seen_c.insert(*f) { out.callees.push(*f); }
-                        if self.fns[f.0 as usize].errs.has_payloads() { self.add_stack_slot(&mut out.cur, self.types.u64_); }
+                        for ty in self.fns[f.0 as usize].errs.payload_types() { self.add_stack_slot(&mut out.cur, ty); }
                         self.scan_default_args_stack(arena, id, *f, args, out);
                     }
                     Some(ExprRes::PushFStr { buf_sid, buf_new, push_buf, close_fn, parts, need_alias_check, .. }) => {
@@ -369,10 +371,7 @@ impl Checker<'_> {
                         }
                     }
                     Some(ExprRes::IfaceCall { .. }) => { out.indirect.get_or_insert(span); }
-                    Some(ExprRes::EnumConstruct(..)) => {
-                        let et = self.expr_ty[id.0 as usize];
-                        if et != NO_TY && !self.types.is_scalar(et) { self.add_stack_slot(&mut out.cur, et); }
-                    }
+                    Some(ExprRes::EnumConstruct(..)) => self.add_nonscalar_expr(id, &mut out.cur),
                     Some(ExprRes::Builtin(_) | ExprRes::ExternFn(_) | ExprRes::TypeSize(_) | ExprRes::TypeAlign(_)) => {}
                     _ => if self.expr_ty[callee.0 as usize] != NO_TY && matches!(self.types.get(self.expr_ty[callee.0 as usize]), Ty::FnPtr { .. } | Ty::Closure { .. }) {
                         out.indirect.get_or_insert(span);
@@ -396,8 +395,9 @@ impl Checker<'_> {
             Expr::Catch { inner, arms, .. } => {
                 self.add_nonscalar_expr(id, &mut out.cur);
                 self.scan_expr_stack(arena, *inner, out);
-                for a in arms {
-                    if a.is_payload && a.bind.is_some() { self.add_stack_slot(&mut out.cur, self.types.u64_); }
+                for (ai, a) in arms.iter().enumerate() {
+                    let payload = self.drops.implicit.catch_types.get(&(id, ai));
+                    if let Some(&ty) = payload { self.add_stack_slot(&mut out.cur, ty); }
                     self.scan_block_stack(arena, &a.body, out);
                 }
             }
