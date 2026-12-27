@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from pkg_why_live_fixture import check_live_routes
 from seed_fixture import seed_copy
 from test_pkg_mvs import ROOT, V, Project, manifest, package, run
 
@@ -130,6 +131,9 @@ def why_transitive_unlocked_target(p):
     sections.remove(removed)
     p.lock.write_text("[[pkg]]\n".join(sections))
     command(p, "sync", "--locked", cwd=ws, fail="not_locked:local_leaf")
+    for tool in tools:
+        for cwd in member, ws:
+            command(p, "why", "local_leaf", cwd=cwd, fail="not_locked:local_leaf", tool=tool)
     for path in p.registry, p.cache, bridge, leaf:
         path.rename(path.with_name(path.name + "-offline"))
     for tool in tools:
@@ -469,13 +473,18 @@ def cache_pinned(p):
         command(p, "sync", fail=f"symlink:{alias}")
 
 
+def why_live_routes(p):
+    check_live_routes(p, command)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
     cases = (empty_vendor, why, why_unlocked_target, why_transitive_unlocked_target, why_stale_dev_route,
-             why_stale_local_route, vendor, shared_pin, aliases, workspace_output, cache_output, cache_pinned)
+             why_stale_local_route, why_live_routes, vendor, shared_pin, aliases,
+             workspace_output, cache_output, cache_pinned)
     for case in cases:
         with tempfile.TemporaryDirectory(prefix="qq-vendor-") as d:
             case(Project(Path(d).resolve(), args.qq.resolve(), args.qqc.resolve()))

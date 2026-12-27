@@ -2,12 +2,23 @@
 
 import pkg_cache; import pkg_lock.*; import pkg_manifest.*; import pkg_resolve; import pkg_workspace; import pool.*; import std/map
 
-struct WhyNode: idx, parent uint
+struct WhyNode: idx, parent uint; live bool
 
-_enqueue(unseen *map.StrMap, nodes *Vec<WhyNode>, name str, parent uint) uses alloc:
- if idx = unseen.get(name):
-  _ = unseen.remove(name)
-  nodes.push(WhyNode{idx parent})
+struct WhyWalk:
+ indices map.StrMap
+ nodes Vec<WhyNode>
+ seen Vec<byte>
+ stale Vec<uint>
+
+WhyWalk.close() uses alloc:
+ indices.close(); nodes.close(); seen.close(); stale.close()
+
+// A stale live route and a usable recorded route can reach the same pin.
+WhyWalk.enqueue(idx,parent uint,live bool=false) uses alloc:
+ bit byte=if live: 1 else: 2
+ if (seen[idx]&bit)!=0: return
+ seen[idx]|=bit
+ nodes.push(WhyNode{idx parent live})
 
 pkg snapshot_matches(sp *Pool, root, dir str, pin const *LockedPkg, dep Dep) bool uses io alloc mem:
  if dep.kind == SPEC_PATH:
@@ -34,67 +45,82 @@ pkg empty_lock(sp *Pool,root str,err *str) bool uses io alloc mem:
   if !_empty_project(sp,pkg_cache.join_raw(sp,root,member),err): return false
  true
 
-// The lock supplies further edges even when checkouts and registries are offline.
-_seed(sp *Pool,root,dir,target str,pins const *Vec<LockedPkg>,unseen *map.StrMap,nodes *Vec<WhyNode>,
- stale *Vec<uint>,err *str) bool uses io alloc mem:
- deps = vec.new<Dep>(); dev = vec.new<Dep>()
+_seed(sp *Pool,root,dir,target str,pins const *Vec<LockedPkg>,walk *WhyWalk,err *str) bool uses io alloc mem:
+ use deps=vec.new<Dep>(); use dev=vec.new<Dep>()
  if !read_deps(sp, dir, &deps, err, dev_deps=&dev): return false
  deps.extend_slice(dev[..])
- blocked = map.str_new()
+ use blocked=map.str_new()
  for dep in deps:
-  if idx = unseen.get(dep.name):
-   if idx==ast.NO { *err=join2(sp,"not_locked:",target);return false}
+  if idx = walk.indices.get(dep.name):
+   if idx==pins.len { *err=join2(sp,"not_locked:",target);return false}
    if !snapshot_matches(sp, root, dir, &pins[idx], dep) && blocked.get(dep.name) == none:
-    blocked.set(dep.name, 1); stale.push(idx)
+    blocked.set(dep.name, 1); walk.stale.push(idx)
  // The queried pin must satisfy any direct requirement in this member.
- target_stale = blocked.get(target) != none
+ if blocked.get(target)!=none: return true
  for dep in deps:
-  if !target_stale && blocked.get(dep.name) == none: _enqueue(unseen, nodes, dep.name, ast.NO)
+  if blocked.get(dep.name)!=none: continue
+  if idx=walk.indices.get(dep.name): walk.enqueue(idx,ast.NO,dep.kind==SPEC_PATH)
  true
 
-_find(pins const *Vec<LockedPkg>, unseen *map.StrMap, nodes *Vec<WhyNode>, target uint) uint uses alloc:
+_find(root str,pins const *Vec<LockedPkg>,walk *WhyWalk,target uint,missing_edge str="") uint uses io alloc mem:
  cursor = 0
- while cursor < nodes.len:
-  idx = nodes[cursor].idx
+ while cursor < walk.nodes.len:
+  idx = walk.nodes[cursor].idx
   if idx == target: return cursor
-  for child in pins[idx].deps: _enqueue(unseen, nodes, child, cursor)
+  live=walk.nodes[cursor].live
+  if live:
+   use scratch=pool_new()
+   issue=""
+   if pkg_resolve.selected_dir(&scratch,root,pins,idx,true,&issue).len==0:
+    if !str.starts_with(issue,"missing:"):
+     // The live declaration confirms the recorded edge to a missing row.
+     if missing_edge.len>0&&issue==missing_edge: walk.enqueue(target,cursor)
+     else: walk.stale.push(idx)
+     cursor++
+     continue
+    // With the checkout absent, the remaining route comes from the lock.
+    live=false
+  for child in pins[idx].deps:
+   if n=walk.indices.get(child):
+    walk.enqueue(n,cursor,live&&n<pins.len&&str.starts_with(pins[n].source,"path:"))
   cursor++
  ast.NO
 
 /// Returns the shortest declared dependency chain from the selected project.
 /// At the workspace root every member contributes direct dependencies.
 pkg why_path(sp *Pool, root, project, name str, pkgs const *Vec<LockedPkg>, out *Vec<str>, err *str) bool uses io alloc mem:
- target = find_pkg(pkgs, name)
- unseen=map.str_with_cap(pkgs.len)
- for i..pkgs.len: unseen.set(pkgs[i].name,i)
+ use walk=WhyWalk{indices=map.str_with_cap(pkgs.len+1) nodes=vec.new<WhyNode>()
+  seen=vec.zeros<byte>(pkgs.len+1) stale=vec.new<uint>()}
+ for i..pkgs.len: walk.indices.set(pkgs[i].name,i)
+ target=walk.indices.get(name) ?? pkgs.len
  // Only the queried name can enter the walk without a pin.
- if target==ast.NO: unseen.set(name,ast.NO)
- nodes = vec.new<WhyNode>(); stale = vec.new<uint>()
- if !_seed(sp,root,project,name,pkgs,&unseen,&nodes,&stale,err): return false
+ if target==pkgs.len: walk.indices.set(name,target)
+ if !_seed(sp,root,project,name,pkgs,&walk,err): return false
  if root == project:
-  members = vec.new<str>()
+  use members=vec.new<str>()
   if !pkg_workspace.read_members(sp, root, &members, err): return false
   for member in members:
    dir = pkg_cache.join_raw(sp, root, member)
-   if !_seed(sp,root,dir,name,pkgs,&unseen,&nodes,&stale,err): return false
- cursor = _find(pkgs, &unseen, &nodes, target)
- if target==ast.NO:
+   if !_seed(sp,root,dir,name,pkgs,&walk,err): return false
+ missing_edge=if target==pkgs.len: join2(sp,"lock_missing_dep:",name) else: ""
+ cursor = _find(root,pkgs,&walk,target,missing_edge)
+ if target==pkgs.len:
   reason=if cursor==ast.NO: "not_found:" else: "not_locked:"
   *err=join2(sp,reason,name)
   return false
  if cursor != ast.NO:
   while cursor != ast.NO:
-   out.push(sp.dup(pkgs[nodes[cursor].idx].name))
-   cursor = nodes[cursor].parent
+   out.push(sp.dup(pkgs[walk.nodes[cursor].idx].name))
+   cursor = walk.nodes[cursor].parent
   out.reverse()
   return true
- // Diagnose a stale root only when no current root reaches the target.
- nodes.clear()
- for idx in stale: _enqueue(&unseen, &nodes, pkgs[idx].name, ast.NO)
- cursor = _find(pkgs, &unseen, &nodes, target)
+ // Recorded routes already walked could not reach the target.
+ walk.nodes.clear()
+ for i..walk.stale.len: walk.enqueue(walk.stale[i],ast.NO)
+ cursor = _find(root,pkgs,&walk,target)
  if cursor != ast.NO:
-  while nodes[cursor].parent != ast.NO: cursor = nodes[cursor].parent
-  *err = join2(sp, "drift:", pkgs[nodes[cursor].idx].name)
+  while walk.nodes[cursor].parent!=ast.NO: cursor=walk.nodes[cursor].parent
+  *err=join2(sp,"drift:",pkgs[walk.nodes[cursor].idx].name)
   return false
  *err = join2(sp, "unreachable:", name)
  false
