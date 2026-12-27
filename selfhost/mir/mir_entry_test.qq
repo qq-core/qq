@@ -1,5 +1,5 @@
 import ast;import lex;import tok;import prs;import chk;import mir_ir.*
-import mir_lower;import mir_owner;import mir_opt;import mir_alloc;import mir_run;import std/vec
+import mir_entry;import mir_lower;import mir_owner;import mir_opt;import mir_alloc;import mir_run;import std/vec
 
 test "entry fields follow parameter order through branches loops and calls":
  src=r"struct Pair: x uint, chosen bool, n uint, unused uint
@@ -48,6 +48,14 @@ fold(seed uint,a Pair,flip bool,b Pair) uint:
      got=mir_run.run(g,&p,[init,5,a,x,mask,flip,13,b,8,init^5],[],128)
      assert(got.status==DONE&&got.value==want)
 
+ for width in [0,1,4,8]:
+  typed,p,kept=mir_opt.optimize_entry_and_allocate(&m,width,vec.from(args[..])) else {assert(false);return}
+  assert(typed.blocks[0].params==8&&kept.len==8)
+  for i,a in kept:
+   assert(a.slot==[0,1,1,1,2,3,3,3][i]&&a.off==[ast.NO,0,8,16,ast.NO,0,8,16][i])
+  got=mir_run.run(&typed,&p,[1,5,1,2,1,13,1,8],[],128)
+  assert(got.status==DONE&&got.value==14)
+
 test "entry lowering declines writes addresses whole records and implicit cleanup":
  src=r"struct Pair: n uint
 struct Owner: n uint
@@ -74,3 +82,51 @@ close_on_exit(v Owner) uint: v.n
   assert(mir_lower.lower_entry(&sm,id)==none)
   seen++
  assert(seen==5)
+
+test "only typed entries shrink after redundant arms collapse":
+ use m=Mir{result=NUM}
+ _=m.start();a=m.param(NUM);b=m.param(NUM);c=m.param(NUM)
+ _=m.param(BIT);_=m.param(TEXT)
+ limit=m.lit(1);pred=m.add(Inst{op=ast.BO_LT ty=BIT x=a y=limit})
+ yes=m.edge(1,[b,a]);no=m.edge(1,[b,c])
+ m.blocks[0].term=Exit{kind=BRANCH value=pred =yes =no}
+ _=m.start();result=m.param(NUM);_=m.param(NUM)
+ m.blocks[1].term=Exit{kind=RET value=result}
+ use args=vec.from<mir_entry.Argument>([
+  mir_entry.Argument{slot=0 off=ast.NO},mir_entry.Argument{slot=1 off=16},mir_entry.Argument{slot=1 off=32},
+  mir_entry.Argument{slot=2 off=ast.NO},mir_entry.Argument{slot=4 off=ast.NO},
+ ])
+ for width in [0,1,8]:
+  raw,raw_plan=mir_opt.optimize_and_allocate(&m,width) else {assert(false);return}
+  assert(raw.blocks[0].params==5)
+  assert(mir_run.run(&raw,&raw_plan,[1,42,7,0,0],["ok"],8).value==42)
+  assert(mir_run.run(&raw,&raw_plan,[1,42,7,2,0],["ok"],8).status==BAD)
+  assert(mir_run.run(&raw,&raw_plan,[1,42,7,0,1],["ok"],8).status==BAD)
+  assert(mir_run.run(&raw,&raw_plan,[1,42,7,0],["ok"],8).status==BAD)
+  opt,p,kept=mir_opt.optimize_entry_and_allocate(&m,width,vec.from(args[..])) else {assert(false);return}
+  assert(opt.blocks[0].params==1&&kept.len==1&&kept[0].slot==1&&kept[0].off==16)
+  got=mir_run.run(&opt,&p,[42],[],8)
+  assert(got.status==DONE&&got.value==42)
+ assert(mir_opt.optimize_entry_and_allocate(&m,1,vec.new<mir_entry.Argument>())==none)
+
+test "typed entries keep operands of unused checked operations":
+ use m=Mir{result=NUM}
+ _=m.start();_=m.param(BIT);s=m.param(TEXT);i=m.param(NUM);dead=m.param(NUM);d=m.param(NUM)
+ _=m.add(Inst{op=INDEX ty=NUM x=s y=i})
+ value=m.lit(73);_=m.add(Inst{op=ast.BO_DIV ty=NUM x=value y=d})
+ m.blocks[0].term=Exit{kind=RET =value}
+ for width in [0,1,8]:
+  args=vec.new<mir_entry.Argument>()
+  for i..5: args.push(mir_entry.Argument{slot=i off=ast.NO})
+  opt,p,kept=mir_opt.optimize_entry_and_allocate(&m,width,args) else {assert(false);return}
+  assert(opt.blocks[0].params==3&&kept.len==3)
+  for i,a in kept: assert(a.slot==[1,2,4][i]&&a.off==ast.NO)
+  assert(mir_run.run(&opt,&p,[0,1,0],["x"],8).status==BOUNDS)
+  assert(mir_run.run(&opt,&p,[0,0,0],["x"],8).status==DIV_ZERO)
+  got=mir_run.run(&opt,&p,[0,0,1],["x"],8)
+  assert(got.status==DONE&&got.value==73)
+ m.code[dead].ty=PORT
+ assert(mir_opt.optimize(&m)!=none)
+ args=vec.new<mir_entry.Argument>()
+ for i..5: args.push(mir_entry.Argument{slot=i off=ast.NO})
+ assert(mir_opt.optimize_entry_and_allocate(&m,1,args)==none)

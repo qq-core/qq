@@ -1,6 +1,7 @@
 /// Local value numbering, sparse liveness through edge arguments and
 /// check elimination. Both inputs and outputs pass the same verifier.
 import mir_alloc; import mir_forward; import mir_constants; import ast.*; import mir_ir.*; import mir_replay.*; import std/vec; import std/map
+import mir_entry
 
 _same(a,b Inst) bool: a.op==b.op && a.ty==b.ty && a.x==b.x && a.y==b.y
 
@@ -43,12 +44,13 @@ _mark(work *Vec<uint>,live *Vec<bool>,id uint) uses alloc:
 
 // Inverse use lists for block parameters. A dead parameter cycle with
 // no observable use is removed even when it spans several back edges.
-_live(m const *Mir) Vec<bool> uses alloc:
+_live(m const *Mir,keep_entry bool) Vec<bool> uses alloc:
  live=vec.zeros<bool>(m.code.len)
  use work=vec.new<uint>()
  use head=vec.zeros<uint>(m.code.len)
  use prev=vec.zeros<uint>(m.args.len)
- for i..m.blocks[0].params: live[i]=true
+ if keep_entry:
+  for i..m.blocks[0].params: live[i]=true
  for b in m.blocks:
   t=b.term
   if t.kind!=JUMP: _mark(&work,&live,t.value)
@@ -214,23 +216,36 @@ _prove(m *Mir) uses alloc:
    m.code[id].proof=v.proof
   advance(&rs,v)
 
-_compact(m const *Mir) Mir uses alloc:
- use needed=_live(m)
+// The map is in entry order. Keep the source slot and byte offset intact.
+_compact_entry(args *Vec<mir_entry.Argument>,live const []bool):
+ n=0
+ for i..args.len:
+  if live[i] { args[n]=args[i]; n++ }
+ args.truncate(n)
+
+_compact(m const *Mir,entry ?*Vec<mir_entry.Argument>) Mir uses alloc:
+ use needed=_live(m,entry==none)
+ if args=entry: _compact_entry(args,needed[..])
  use paths=mir_forward.paths(m,needed[..])
  out=_rewrite(m,needed[..],&paths)
  if !paths.collapsed: return out
  // A redundant comparison may disappear. Its operands still have their
  // own effect and trap obligations, even when both arms agree.
- use live=_live(&out)
+ use live=_live(&out,entry==none)
+ if args=entry: _compact_entry(args,live[..])
  use again=mir_forward.paths(&out,live[..])
  _rewrite(&out,live[..],&again)
 
-_propose(m const *Mir) ?Mir uses alloc:
+_propose(m const *Mir,entry ?*Vec<mir_entry.Argument>=none) ?Mir uses alloc:
  input=verify(m) else return none
+ if args=entry:
+  if args.len!=input.body.blocks[0].params: return none
+  for i..args.len:
+   if !(input.body.code[i].ty in NUM,BIT,TEXT): return none
  use empty=vec.new<bool>()
  use paths=mir_forward.Paths{}
  use folded=_rewrite(input.body,empty[..],&paths)
- out=_compact(&folded)
+ out=_compact(&folded,entry)
  _prove(&out)
  out
 
@@ -239,8 +254,20 @@ optimize(m const *Mir) ?Mir uses alloc:
  if checked=verify(&out): return out
  none
 
-pkg optimize_and_allocate(m const *Mir,regs uint) ?(Mir,mir_alloc.Plan) uses alloc:
- out=_propose(m) else return none
+_allocate(m const *Mir,regs uint,entry ?*Vec<mir_entry.Argument>) ?(Mir,mir_alloc.Plan) uses alloc:
+ out=_propose(m,entry) else return none
  // The allocator replays the optimized body before scanning it.
  p=mir_alloc.allocate(&out,regs) else return none
  (out,p)
+
+pkg optimize_and_allocate(m const *Mir,regs uint) ?(Mir,mir_alloc.Plan) uses alloc:
+ _allocate(m,regs,none)
+
+// Consume the checked slot and field map from mir_lower.lower_entry.
+// Typed callers keep the source ABI and bind only surviving values.
+pkg optimize_entry_and_allocate(m const *Mir,regs uint,
+ args Vec<mir_entry.Argument>) ?(Mir,mir_alloc.Plan,Vec<mir_entry.Argument>) uses alloc:
+ entry=args
+ out,p=_allocate(m,regs,&entry) else return none
+ if entry.len!=out.blocks[0].params: return none
+ (out,p,entry)
