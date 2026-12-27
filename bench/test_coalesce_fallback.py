@@ -211,6 +211,39 @@ braced(n ?uint) uint!bad(uint): add(n ?? { fail bad(add(3,4)) },1)
 handle(n ?uint) uint: read(n) !bad(value): value
 handle_braced(n ?uint) uint: braced(n) !bad(value): value
 """
+LITERAL_NONE = """import std/str
+struct Box<T>: value T
+empty<T>() Box<T>: Box<T>{}
+record() ?Box<str>: none ?? empty()
+blank() ?str: none ?? none
+empty_inner() ? ?uint: none ?? none
+choose_outer(flag bool) ?uint: none ?? (if flag: none else: 17)
+choose_inner(flag bool) ? ?uint: none ?? (if flag: none else: 17)
+keep_outer(v ? ?uint) ? ?uint: none ?? v
+step(n *uint,v ?uint) ?uint:
+ *n+=1
+ v
+choose(n *uint,v ?uint) ?uint: none ?? step(n,v)
+owned(v ?str.Buf) ?str.Buf uses alloc: none ?? v
+leave() ?uint: none ?? return 41
+main() uint uses alloc panic:
+ assert(blank()==none && leave()==41)
+ item=record() ?? return 1
+ assert(item.value.len==0)
+ a=empty_inner() ?? return 2
+ b=choose_inner(true) ?? return 3
+ c=choose_inner(false) ?? return 4
+ assert(a==none && b==none && c==17)
+ assert(choose_outer(true)==none && choose_outer(false)==17)
+ assert(keep_outer(none)==none)
+ n=0
+ assert(choose(&n,none)==none && n==1)
+ assert(choose(&n,17)==17 && n==2)
+ assert(owned(none)==none)
+ use text=owned(str.buf_from("ready")) ?? return 5
+ assert(text.len==5)
+ 0
+"""
 VEC_GET = """import std/vec
 get(xs const *vec.Vec<uint>, i,d uint) uint: xs.get(i) ?? d
 main() uses alloc panic:
@@ -395,7 +428,7 @@ def main() -> None:
         root = Path(raw)
         check_non_optional_left((args.qqc.resolve(), args.qq.resolve()), root)
         programs = []
-        for name, text in (("runtime", RUNTIME), ("braced", BRACED)):
+        for name, text in (("runtime", RUNTIME), ("braced", BRACED), ("literal_none", LITERAL_NONE)):
             program = root / f"{name}.qq"
             program.write_text(text, encoding="utf-8")
             programs.append(program)

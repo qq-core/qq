@@ -3,17 +3,26 @@ use crate::check::safety_util::std_short_name;
 
 impl Checker<'_> {
     pub(super) fn check_coalesce(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, (lhs, rhs): (ExprId, ExprId), expected: Option<TyId>, (mode, peer): (u8, u8)) -> TyId {
-        let ty = if matches!(arena.get_expr(lhs).0, Expr::None) && expected.is_none() {
+        let literal_none = matches!(arena.get_expr(lhs).0, Expr::None);
+        let ty = if literal_none && expected.is_none() {
             let fallback = self.check_expr_inner(arena, ctx, rhs, None, mode);
             let optional = self.types.opt(fallback);
             self.check_expr(arena, ctx, lhs, Some(optional));
             fallback
         } else {
-            let hint = expected.map(|t| if self.types.is_opt(t) { t } else { self.types.opt(t) });
+            let expected_payload = expected.and_then(|ty| self.types.unwrap_opt(ty));
+            let mut hint = expected.map(|ty| if expected_payload.is_some() { ty } else { self.types.opt(ty) });
+            let fallback = if literal_none && let (Some(opt), Some(payload)) = (expected, expected_payload) {
+                // Keep the payload context for generic calls and nested optional literals.
+                let rhs_hint = if matches!(arena.get_expr(rhs).0, Expr::None) && !self.types.is_opt(payload) { opt } else { payload };
+                let fallback = self.check_expr_inner(arena, ctx, rhs, Some(rhs_hint), mode);
+                if fallback == opt { hint = Some(self.types.opt(opt)); }
+                Some(fallback)
+            } else { None };
             let left = self.check_expr_inner(arena, ctx, lhs, hint, peer);
             let inner = self.types.unwrap_opt(left);
             let ty = inner.unwrap_or(left);
-            let fallback = self.check_expr_inner(arena, ctx, rhs, Some(ty), mode);
+            let fallback = fallback.unwrap_or_else(|| self.check_expr_inner(arena, ctx, rhs, Some(ty), mode));
             if ctx.report && inner.is_none() {
                 if left != self.types.error && left != NO_TY {
                     let hint = self.vec_get_hint(arena, lhs, left);

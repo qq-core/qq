@@ -19,15 +19,25 @@ _vec_get_hint(sm *Sema,e Expr,ty uint) str:
 
 pkg check(fc *FnCtx,ex Expr,exp,mode,peer uint) uint uses alloc mem io:
  sm=fc.sm;ctx=sm.ctx
- if ctx.exprs[ex.a].kind==EK_NONE&&exp==NO:
+ literal_none=ctx.exprs[ex.a].kind==EK_NONE
+ if literal_none&&exp==NO:
   fallback=cexpr.check_expr_m(fc,ex.b,NO,mode)
   want=sm.mk_opt(fallback)
   _=cexpr.check_expr(fc,ex.a,want)
   return fallback
- hint=if exp==NO: NO elif sm.is_opt(exp): exp else: sm.mk_opt(exp)
+ optional_context=exp!=NO&&sm.is_opt(exp)
+ hint=if exp==NO||optional_context: exp else: sm.mk_opt(exp)
+ contextual=literal_none&&optional_context
+ fallback=NO
+ if contextual:
+  payload=sm.unwrap_opt(exp)
+  // Keep the payload context for generic calls and nested optional literals.
+  rhs_hint=if ctx.exprs[ex.b].kind==EK_NONE&&!sm.is_opt(payload): exp else: payload
+  fallback=cexpr.check_expr_m(fc,ex.b,rhs_hint,mode)
+  if fallback==exp: hint=sm.mk_opt(exp)
  left=cexpr.check_expr_m(fc,ex.a,hint,peer)
  inner=sm.unwrap_opt(left)
- fallback=cexpr.check_expr_m(fc,ex.b,inner,mode)
+ if !contextual: fallback=cexpr.check_expr_m(fc,ex.b,inner,mode)
  has_payload=sm.is_opt(left)
  if fc.report&&!has_payload:
   if left!=T_ERR&&left!=NO:
