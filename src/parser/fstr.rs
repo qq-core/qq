@@ -299,8 +299,11 @@ impl<'a> Parser<'a> {
                         sub.format_tail = Some((tail, base + source.len() - tail.len()));
                     }
                     let eid = sub.parse_expr();
-                    if !matches!(sub.cur().kind, TokKind::Eof | TokKind::Newline) {
-                        sub.diags.error("E010", start, "unexpected trailing tokens in f-string interpolation");
+                    while !sub.pending_eq() && matches!(sub.cur().kind, TokKind::Newline | TokKind::Indent | TokKind::Dedent) {
+                        sub.bump();
+                    }
+                    if !sub.at(&TokKind::Eof) {
+                        sub.diags.error("E010", sub.cur().span, "unexpected trailing tokens in f-string interpolation");
                     }
                     parts.push(FPart::Expr(eid, if sub.format_tail.is_some() { spec } else { 0 }));
                 }

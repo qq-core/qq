@@ -129,8 +129,8 @@ parse_fstr(p *prs.Parser,ln,col uint) uint uses alloc mem io:
     stoks[j].start+=base+es
    sub=prs.Parser{ctx=p.ctx sc=p.sc file=p.file toks=stoks.as_slice() depth=p.depth+1 =fmt_at fmt_tail=tail spaced_record=true}
    eid = pexpr.parse_expr(&sub)
-   ck = sub.cur().kind
-   if ck != TK_EOF && ck != TK_NL: err_code(p.ctx, "E010", p.file, ln, col, "unexpected trailing tokens in f-string interpolation")
+   while sub.peek_kind(0) in TK_NL,TK_INDENT,TK_DEDENT: sub.pos++
+   if !sub.at(TK_EOF): sub.perr("unexpected trailing tokens in f-string interpolation","E010")
    p.sc.ids.push(eid); p.sc.strs.push(if sub.fmt_tail.len > 0: spec else: "")
    continue
   if b!='{' && b!='}' && (b!='\\' || i+1==n) { i++; continue }
