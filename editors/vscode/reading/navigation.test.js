@@ -6,10 +6,19 @@ class Position {
   constructor(line, character) {
     Object.assign(this, { line, character })
   }
+  translate(line, character) {
+    return new Position(this.line + line, this.character + character)
+  }
 }
 
-const vscode = { Position, EndOfLine: { LF: 1, CRLF: 2 } }
-function loadMapping() {
+class Range {
+  constructor(start, end) {
+    Object.assign(this, { start, end })
+  }
+}
+
+const vscode = { Position, Range, ThemeColor: class {}, EndOfLine: { LF: 1, CRLF: 2 } }
+function loadNavigation() {
   const modules = ['./navigation', './views'].map(name => require.resolve(name))
   const cached = modules.map(id => require.cache[id])
   const load = Module._load
@@ -18,7 +27,7 @@ function loadMapping() {
   }
   try {
     for (const id of modules) delete require.cache[id]
-    return require('./navigation').mapped
+    return require('./navigation')
   } finally {
     Module._load = load
     modules.forEach((id, i) => {
@@ -27,7 +36,7 @@ function loadMapping() {
     })
   }
 }
-const mapped = loadMapping()
+const { mapped, connect } = loadNavigation()
 
 function document(text) {
   const lines = text.split(/\r?\n/)
@@ -92,6 +101,50 @@ main() int:
       const check = panes(code, projection, crlf)
       check(true, viewRow, rendered[viewRow].indexOf('('), sourceRow)
       check(false, sourceRow, origin[sourceRow].indexOf('('), viewRow)
+    }
+  })
+
+  if (read) test('both panes highlight the full span of a multiline raw literal', () => {
+    const code = 'message() str: r"start 🌲\nreader end"\n'
+    for (const style of [1, 2, 3]) {
+      const projection = read(code, style)
+      assert.ok(!projection.paused && !projection.mixed, projection.text)
+      const literal = projection.sites.find(s => s.sourceValue === 'r"start 🌲\nreader end"')
+      assert.ok(literal, projection.text)
+      for (const crlf of [false, true]) {
+        const source = document(crlf ? code.replace(/\n/g, '\r\n') : code)
+        const view = document(projection.text)
+        const r = { code, view: projection }
+        const subscription = () => ({ dispose() {} })
+        const marks = new Map()
+        let fire
+        const editor = (doc, active) => ({
+          document: doc, selection: { active }, visibleRanges: [{ contains: () => true }],
+          setDecorations: (kind, ranges) => { if (!kind.isWholeLine) marks.set(doc, ranges) }
+        })
+        const srcEditor = editor(source, new Position(1, 4))
+        const viewEditor = editor(view, view.positionAt(literal.at + literal.value.indexOf('end')))
+        vscode.window = {
+          visibleTextEditors: [srcEditor, viewEditor], activeTextEditor: viewEditor,
+          createTextEditorDecorationType: opts => opts,
+          onDidChangeActiveTextEditor: subscription, onDidChangeVisibleTextEditors: subscription,
+          onDidChangeTextEditorVisibleRanges: subscription,
+          onDidChangeTextEditorSelection: cb => { fire = cb; return subscription() }
+        }
+        vscode.workspace = { onDidChangeTextDocument: subscription }
+        try {
+          connect({}, [], () => true, () => ({ source, view, r }))
+          fire({ textEditor: viewEditor })
+          assert.deepEqual(marks.get(source), [new Range(new Position(0, 15), new Position(1, 11))])
+          vscode.window.activeTextEditor = srcEditor
+          fire({ textEditor: srcEditor })
+          assert.deepEqual(marks.get(view), [new Range(view.positionAt(literal.at),
+            view.positionAt(literal.at + literal.value.length))])
+        } finally {
+          delete vscode.window
+          delete vscode.workspace
+        }
+      }
     }
   })
 

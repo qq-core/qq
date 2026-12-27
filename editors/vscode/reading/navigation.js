@@ -129,9 +129,10 @@ function connect(views, subs, update, current) {
     if (!p) return
     const { from, peer, source, view, r } = p
     const { site, point } = mapped(r, source, view, ed.selection.active, from)
-    const range = site
-      ? new v.Range(point, point.translate(0, (from ? sourceWord(site) : site.value).length))
-      : select(point)
+    let range = select(point)
+    if (site) {
+      range = from ? new v.Range(point, sourcePosition(r, site.start + sourceWord(site).length)) : viewRange(view, site)
+    }
     peer.setDecorations(lineMark, [range])
     peer.setDecorations(wordMark, site ? [range] : [])
     if (move && !peer.visibleRanges.some(r => r.contains(range))) {
