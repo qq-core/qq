@@ -2,7 +2,7 @@
 """Paired behavioral checks for standalone initialization, const and frame validation.
 
 Both compiler paths use default check mode. Selected initialization, const,
-global, and comparison frame cases also require matching SCFG-only diagnostics.
+global, and frame cases also require matching SCFG-only diagnostics.
 """
 from __future__ import annotations
 
@@ -46,6 +46,8 @@ CUTOVER_VALIDATION_CASES = {
     "a5_c8_const_ro_ok",
     "validation_nonnull_global_resource",
     "state_global_init_rejected",
+    "validation_frame_at_limit",
+    "validation_frame_over_limit",
 }
 
 
