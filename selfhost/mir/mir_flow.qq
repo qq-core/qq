@@ -87,7 +87,7 @@ plan(sm const *tys.Sema,fid,regs uint) ?(Mir,Plan) uses alloc:
 
 // Limit the entry expansion before allocating a graph. Each projected
 // field adds one local, including at every control-flow join.
-eligible(sm const *tys.Sema,fid uint,limit uint=128,option bool=false) bool:
+eligible(sm const *tys.Sema,fid uint,limit uint=mir_bridge_fields.ENTRY_LIMIT,option bool=false) bool:
  if fid>=sm.fns.len: return false
  f=sm.fns[fid]
  if f.decl==0||f.is_test||f.body_n==0||test_hooks.is_thread(&f): return false

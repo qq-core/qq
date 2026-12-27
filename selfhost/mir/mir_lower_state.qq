@@ -34,6 +34,7 @@ pkg Walk.arguments(sm const *tys.Sema,f tys.FnInfo,args ?*Vec<mir_entry.Argument
    if port||sm.elem_ty(param.ty)!=tys.T_U64||sm.is_const_ptr(param.ty): return false
    port=true;t=PORT
   if t==0&&mir_lower_unsigned.width(param.ty)!=0 {t=NUM;narrow=true}
+  if t==0&&sm.is_ptr(param.ty)&&args!=none: fields.reads.collect(sm,f)
   if !self.argument(sm,i,param.ty,t,args): return false
  // Keep entry parameters contiguous before masking unused argument bits.
  if narrow:

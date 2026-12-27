@@ -2,7 +2,7 @@
 import ast;import mir_flow;import mir_ir.*;import mir_alloc.*;import std/str
 import tys;import mir_entry;import mir_diagnostics;import cgen_release_traps;import cgen;import std/vec
 
-struct Binding: index uint,field str
+struct Binding: index uint,field str,indirect bool
 struct Emit:
  out str.Buf
  latch,entry,split uint
@@ -81,7 +81,9 @@ Emit.argument(i,ty,dst uint) uses alloc:
   v=bindings[i]
   if ty==TEXT: out.push(f"r[{dst}]={v.index};\n")
   elif v.field.len==0: out.push(f"r[{dst}]=qqv_{v.index};\n")
-  else: out.push(f"r[{dst}]=qqv_{v.index}.qqm_{v.field};\n")
+  else:
+   op=if v.indirect: "->" else: "."
+   out.push(f"r[{dst}]=qqv_{v.index}{op}qqm_{v.field};\n")
   return
  if ty==BIT: out.push(f"if(a[{i}]>1)return {BAD};\n")
  elif ty==TEXT: out.push(f"if(a[{i}]>=count)return {BAD};\n")
@@ -109,8 +111,8 @@ Emit.append(buf *str.Buf,fid uint) uses alloc:
   buf.push(src[entry..split])
  if !direct: buf.push("}\n")
 
-// C receives records by value. Resolve declared names from checked
-// offsets instead of reinterpreting a struct through a byte pointer.
+// Resolve checked offsets to member names on both value and pointer
+// parameters. C handles the record layout and the indirection.
 // A dense view table keeps strings and byte slices interchangeable
 // across edge copies without casting between their C struct types.
 Emit.bind(sm const *tys.Sema,fid uint,m const *Mir,args const []mir_entry.Argument) bool uses alloc:
@@ -125,7 +127,10 @@ Emit.bind(sm const *tys.Sema,fid uint,m const *Mir,args const []mir_entry.Argume
   elif a.off!=ast.NO:
    if i==0||args[i-1].slot!=a.slot: field=0
    ty=sm.fparams[sm.fns[fid].par_s+a.slot].ty
-   record=sm.structs[sm.tys[ty].a]
+   sid=sm.struct_of(ty)
+   if sid==ast.NO: return false
+   b.indirect=sm.is_ptr(ty)
+   record=sm.structs[sid]
    while field<record.f_n&&sm.sfields[record.f_s+field].off!=a.off: field++
    if field==record.f_n: return false
    b.field=sm.sfields[record.f_s+field].name;field++

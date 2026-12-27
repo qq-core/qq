@@ -10,32 +10,53 @@ pkg scalar_type(sm const *Sema,t uint) byte:
  if t==T_STR||(sm.is_const_slice(t)&&sm.elem_ty(t)==T_U8): return TEXT
  0
 
-pkg struct Fields: first Vec<uint>
-Fields.close() uses alloc: first.close()
+pkg struct Fields: first Vec<uint>,reads mir_bridge_fields.Reads
+Fields.close() uses alloc {first.close();reads.close()}
 
 // Each field gets a private local so ordinary edge moves carry its value.
 // The original local stays absent. Whole record operations must decline.
 pkg Fields.bind(sm const *Sema,m *Mir,locals *Vec<uint>,slot,t uint,args *Vec<Argument>) bool uses alloc:
- ty=sm.tys[t]
- if ty.kind!=K_STRUCT: return false
- r=sm.structs[ty.a]
- if r.is_packed||r.is_opaque||r.invoke_plus_one!=0||r.f_n==0: return false
+ sid=sm.source_record(t)
+ if sid==NO: return false
+ r=sm.structs[sid]
+ if r.is_packed||r.is_opaque||r.f_n==0: return false
  first.grow_fill(slot+1,ABSENT)
  first[slot]=locals.len
+ if sm.is_ptr(t):
+  for item in reads.items:
+   if item.slot!=slot: continue
+   i=item.index
+   if i>=r.f_n||locals.len>=mir_bridge_fields.ENTRY_LIMIT: return false
+   f=sm.sfields[r.f_s+i]
+   if !(f.ty in T_U64,T_BOOL)||f.off==NO: return false
+   if i!=0&&sm.sfields[r.f_s+i-1].off==f.off: return false
+   if i+1<r.f_n&&sm.sfields[r.f_s+i+1].off==f.off: return false
+   locals.push(m.param(scalar_type(sm,f.ty)))
+   args.push(Argument{=slot off=f.off})
+  return true
+ if reads.ready&&locals.len+r.f_n>mir_bridge_fields.ENTRY_LIMIT: return false
  for i..r.f_n:
   f=sm.sfields[r.f_s+i]
   // Offset alone cannot identify a member after a zero-sized field.
   if i!=0&&sm.sfields[r.f_s+i-1].off==f.off: return false
   if !(f.ty in T_U64,T_BOOL) {locals.push(ABSENT);continue}
-  locals.push(m.param(if f.ty==T_U64: NUM else: BIT))
+  locals.push(m.param(scalar_type(sm,f.ty)))
   args.push(Argument{=slot off=f.off})
  true
 
 pkg Fields.read(sm const *Sema,ex Expr,info ExprInfo,locals const []uint) uint:
  root=sm.einfo[ex.a]
- if root.rk!=RK_LOCAL||info.r3!=0||root.r1>=first.len: return ABSENT
+ if root.rk!=RK_LOCAL||root.r1>=first.len: return ABSENT
  start=first[root.r1]
  if start==ABSENT||sm.ctx.exprs[ex.a].kind!=EK_IDENT: return ABSENT
- if sm.tys[root.ty].kind!=K_STRUCT||sm.tys[root.ty].a!=info.r1: return ABSENT
- if info.r2>=sm.structs[info.r1].f_n||start+info.r2>=locals.len: return ABSENT
+ if info.r1>=sm.structs.len||sm.source_record(root.ty)!=info.r1||info.r3!=sm.is_ptr(root.ty) as uint: return ABSENT
+ if info.r2>=sm.structs[info.r1].f_n: return ABSENT
+ if info.r3!=0:
+  for item in reads.items:
+   if item.slot!=root.r1: continue
+   if start>=locals.len: return ABSENT
+   if item.index==info.r2: return locals[start]
+   start++
+  return ABSENT
+ if start+info.r2>=locals.len: return ABSENT
  locals[start+info.r2]

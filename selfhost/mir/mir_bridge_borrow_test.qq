@@ -1,0 +1,55 @@
+import ast;import lex;import prs;import chk;import mir_lower;import mir_ir.*
+import mir_opt;import mir_alloc;import mir_run
+
+test "borrowed field inputs precede block values and only include unconditional reads":
+ src=r"struct Data: tag str, ok bool, b byte, x uint, y uint, d byte[3], z uint
+struct Shared: zero byte[0], x uint
+mix(a const *Data,b *Data,t uint) uint:
+ r=a.z+(b.y<<2)+a.x+b.x
+ flag=a.ok
+ if flag: return r
+ r^a.x/t
+untouched(a *Data,n uint) uint: 17*n
+late(a,b *Data,k uint) uint {n=a.x;if k>9: return b.x;n}
+short(a *Data,k uint) bool: k!=0&&a.ok
+after(a *Data,k uint) uint: 1/k+a.x
+index(s str,k uint,a *Data) uint: (s[k] as uint)+a.x
+write(a,b *Data) uint {prior=a.x;b.x++;prior^a.x}
+alias(a *Data) uint: *(&a.x)
+rebind(a,b *Data) uint {a=b;a.x}
+zero(q *Shared) uint: q.x
+branch(a *Data) bool: a.ok||a.x==0
+later(a *Data,k uint) uint {n=1;n/=k;n+a.x}
+loop(a *Data) uint:
+ n=0
+ for i in a.x..a.y: n+=i+a.x
+ n
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="fields.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"fields",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(sm.ctx.errs==0&&sm.fns.len==13)
+ for i in 2..12: assert(mir_lower.lower_entry(&sm,i)==none)
+ loop,limits=mir_lower.lower_entry(&sm,12) else {assert(false);return}
+ defer {loop.close();limits.close()}
+ assert(limits.len==2&&limits[0].off==24&&limits[1].off==32)
+ use scan=mir_alloc.allocate(&loop,1) else {assert(false);return}
+ assert(mir_run.run(&loop,&scan,[2,7],[],64).value==30)
+ unused,left=mir_lower.lower_entry(&sm,1) else {assert(false);return}
+ defer {unused.close();left.close()}
+ assert(left.len==1&&left[0].slot==1&&left[0].off==ast.NO)
+ m,args=mir_lower.lower_entry(&sm,0,locations=true) else {assert(false);return}
+ defer {m.close();args.close()}
+ assert(args.len==6&&m.blocks[0].params==6&&m.traps.len==1)
+ for i,a in args: assert(a.slot==[0,0,0,1,1,2][i]&&a.off==[16,24,48,24,32,ast.NO][i])
+ use o=mir_opt.optimize(&m) else {assert(false);return}
+ for g in [&m,&o]:
+  for width in [0,1,2,8]:
+   use p=mir_alloc.allocate(g,width) else {assert(false);return}
+   for flag..2:
+    for t..7:
+     got=mir_run.run(g,&p,[flag,37,~0,7,13,t],[],64)
+     if flag==0&&t==0: assert(got.status==DIV_ZERO)
+     else: assert(got.status==DONE&&got.value==(if flag==1: 95 else: 95^(37/t)))
