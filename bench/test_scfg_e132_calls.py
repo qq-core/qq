@@ -254,7 +254,8 @@ f(w *Walk,d Decl) uses alloc:
 """
     yield "receiver_field_input", seed, False
     addr = seed.replace("names Vec<str>", "names Vec<str>, dst *uint").replace("w.scope.n=d.n", "*w.scope.dst=d.n")
-    yield "receiver_field_prior_address", addr.replace(" clear(w)", " w.scope.dst=&d.n"), (2, ("E130", 10))
+    prior = addr.replace(" clear(w)", " w.scope.dst=&d.n")
+    yield "receiver_field_prior_address", prior, [("E122", 13, 2), ("E130", 14, 10), ("E132", 14, 2)]
     ptr = addr.replace("flag byte", "flag byte, dst *uint").replace(" add(d.name)", " add(d.name)\n dst=d.dst")
     yield "receiver_field_input_pointer", ptr.replace("*w.scope.dst=d.n", "*w.scope.dst=*d.dst"), True
     projected = """struct Src: data byte[2]
