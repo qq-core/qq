@@ -234,12 +234,12 @@ bad() uses alloc:
 """, "undeclared effect(s): alloc"),
     _check("invoke_inferred_cleanup", "E105", _DROP + """bad() (OwnedFn() uint) uses alloc:
  move || { m=Mark<uint>{3}; m.x }
-""", "OwnedFn invocation performs undeclared effect(s): state",
+""", "OwnedFn invocation performs undeclared effect(s): state (permits no enforced effects)",
         ":5:12: note: implicit cleanup calling 'Mark.close' requires state"),
     _check("factory_cleanup", "E105", _DROP + """bad() (OwnedFn() uint) uses alloc:
  m=Mark<uint>{3}
  move || { m.x }
-""", "OwnedFn cleanup performs undeclared effect(s): state",
+""", "OwnedFn cleanup performs undeclared effect(s): state (permits only alloc)",
         ":3:1: note: calling 'Mark.close' requires state"),
     _check("invoke_retention", "E122", _LEAK + """bad() (OwnedFn() uses state) uses alloc:
  x=1

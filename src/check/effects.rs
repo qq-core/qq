@@ -281,8 +281,13 @@ pub(super) struct CallbackArgument {
     allowed: Effects,
 }
 
+pub(super) fn enforced_effect_limit(allowed: Effects) -> String {
+    let allowed = Effects(allowed.0 & Effects::ENFORCED.0);
+    if allowed.is_empty() { "no enforced effects".into() } else { format!("only {}", allowed.format()) }
+}
+
 fn callback_miss_message(miss: Effects, allowed: Effects) -> String {
-    let limit = if allowed.is_empty() { "no enforced effects".into() } else { format!("only {}", allowed.format()) };
+    let limit = enforced_effect_limit(allowed);
     format!("closure performs undeclared effect(s): {} (callback permits {limit})", miss.format())
 }
 

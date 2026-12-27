@@ -303,7 +303,9 @@ impl Checker<'_> {
                 span: f.span, reason: format!("function signature requires {}", declared.format()), chain: Vec::new(),
             })
         });
-        self.diags.error("E105", span, format!("{label} performs undeclared effect(s): {}", missing.format()));
+        let limit = super::effects::enforced_effect_limit(allowed);
+        let msg = format!("{label} performs undeclared effect(s): {} (permits {limit})", missing.format());
+        self.diags.error("E105", span, msg);
         self.diags.items.last_mut().unwrap().origin = origin;
     }
 

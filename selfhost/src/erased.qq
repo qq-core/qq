@@ -213,7 +213,8 @@ _effects(fc *chk.FnCtx, id, fid, allowed uint, label str) uses alloc mem io:
  if extra==0: return
  ex=sm.ctx.exprs[id]
  missing=safety_util.fmt_eff(&sm.ctx.sp,extra)
- msg=f"{label} performs undeclared effect(s): {missing}"
+ limit=callback_diag.enforced_effect_limit(sm.ctx,allowed)
+ msg=f"{label} performs undeclared effect(s): {missing} (permits {limit})"
  orig=eff_blame.blame_fn_effect(fc,fid,extra)
  f=&sm.fns[fid]
  declared=f.decl_eff & extra

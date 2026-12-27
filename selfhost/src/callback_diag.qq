@@ -7,9 +7,12 @@ struct Argument: expr,fid,allowed,early,diag uint
 miss_prefix(ctx *Ctx,miss uint) str uses alloc mem:
  pool.join3(&ctx.sp,"closure performs undeclared effect(s): ",safety_util.fmt_eff(&ctx.sp,miss)," (callback permits ")
 
+pkg enforced_effect_limit(ctx *Ctx,allowed uint) str uses alloc mem:
+ enforced=allowed & EFF_ENF
+ if enforced==0: "no enforced effects" else: pool.join2(&ctx.sp,"only ",safety_util.fmt_eff(&ctx.sp,enforced))
+
 miss_message(ctx *Ctx,prefix str,allowed uint) str uses alloc mem:
- limit=if allowed==0: "no enforced effects" else: pool.join2(&ctx.sp,"only ",safety_util.fmt_eff(&ctx.sp,allowed))
- pool.join3(&ctx.sp,prefix,limit,")")
+ pool.join3(&ctx.sp,prefix,enforced_effect_limit(ctx,allowed),")")
 
 check_argument(fc *FnCtx,id,from,to,callee,index uint) bool uses alloc mem io:
  sm=fc.sm;ctx=sm.ctx
