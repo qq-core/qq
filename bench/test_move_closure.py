@@ -79,6 +79,12 @@ bad() uses alloc:
  _=f(b)
  _=b.len
 """),
+    ("borrowed_box_capture", "E122", "owned closure cannot capture borrowed or arena-backed value", """import std/box
+main() uses alloc panic:
+ b=box.new("view")
+ f=move || { b.get().len }
+ _=f()
+"""),
     ("malformed", "E010", "expected a type", 'test "missing type": f=move |p *| { p }\n'),
     ("missing_pointee", "E010", "expected a type", 'test "missing type": f=move |p const ***, q uint| { p }\n'),
     ("missing_element", "E010", "expected a type", 'test "missing type": f=move |p ?[]| { p }\n'),
@@ -106,7 +112,10 @@ main() uint:
      'test "wide lambda": f=|' + ','.join(f'x{i}' for i in range(16)) + ',x0 uint| x0\n'),
     ("malformed_duplicate_parameter", "E011", "expected type name", 'test "malformed closure": f=|n,n:| n\n'),
 )
-VALID = '''struct Flag: move bool
+VALID = '''import std/box
+import std/str
+
+struct Flag: move bool
 Flag.read(rhs bool) bool: move || rhs
 read(use p Flag,rhs bool) bool: move || rhs
 logic(move, rhs bool) bool: move || rhs
@@ -159,6 +168,22 @@ test "typed pointer closure parameter":
  f=move |p *uint| { *p+=1 }
  f(&n)
  assert(n==5)
+
+struct CapturedNode: id uint, next ?box.Box<CapturedNode>
+
+test "move closures capture Boxes with owned payloads":
+ scalar=box.new(42)
+ concrete=move || { scalar.get() }
+ assert(concrete()==42 && concrete()==42)
+
+ payload=box.new(str.buf_from("one"))
+ erased OwnedFn() bool uses alloc=move || { payload.as_ref().as_str()=="one" }
+ assert(erased() && erased())
+
+ leaf=box.new(CapturedNode{id=1})
+ root=box.new(CapturedNode{id=2 next=leaf})
+ recursive=move || { root.as_ref().id }
+ assert(recursive()==2 && recursive()==2)
 '''
 
 

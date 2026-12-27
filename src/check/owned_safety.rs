@@ -104,7 +104,10 @@ pub(super) fn capture_value(types: &TypeArena, m: ModMeta<'_>, ty: TyId, seen: &
         Ty::Struct(s) => {
             if types.structs[s.0 as usize].erased_signature.is_some() { return true; }
             if super::safety::thread::is_uninit_struct(types, m, s) { return false; }
-            if let Some((_, _, elem)) = vec_buf_elem_with(types, ty, |i| &m[i].name, |i| m[i].is_std) {
+            let elem = vec_buf_elem_with(types, ty, |i| &m[i].name, |i| m[i].is_std)
+                .map(|(_, _, elem)| elem)
+                .or_else(|| super::safety::thread::box_elem(types, m, ty));
+            if let Some(elem) = elem {
                 return capture_value(types, m, elem, seen);
             }
             if let Some(("Shared" | "SharedLock" | "OneShot" | "Chan", [elem])) = send_container_args(types, m, ty) {

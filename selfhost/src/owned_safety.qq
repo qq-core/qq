@@ -23,7 +23,7 @@ _capture_value(sm *Sema, ty uint, seen *Vec<uint>) bool uses alloc:
  if t.kind == K_STRUCT:
   if erased.signature(sm,ty)!=NO: return true
   if safety_flags.is_uninit_struct(sm,t.a): return false
-  elem = sm.vec_buf_elem(ty)
+  elem = sm.vec_buf_elem(ty); if elem == NO: elem = safety_flags.box_elem(sm,ty)
   if elem != NO: return _capture_value(sm, elem, seen)
   si = sm.structs[t.a]
   if si.orig_n == 1 && (si.orig_name in "Shared", "SharedLock", "OneShot", "Chan") && lambda.is_send_container(sm, ty):
