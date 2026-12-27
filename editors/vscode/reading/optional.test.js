@@ -67,9 +67,121 @@ step(input uint) uint:
   }
 }
 
+function checkWhilePayload(read, style) {
+  const fixture = `// Keep the next value and the outer cursor separate 🍃
+step(items []uint,at *uint) ?uint:
+ index=*at
+ *at+=1
+ items?[index]
+collect(items []uint) uint:
+ cursor uint=0
+ total uint=0
+ while cursor=step(items,
+  &cursor):
+  if cursor==0: continue
+  total+=cursor
+ total*10+cursor
+buckets() uses alloc:
+ bag Vec<uint>[2]
+ while slot=bag[0].pop():
+  if slot==4: break
+unused(input ?uint):
+ while ignored=input: break
+direct() uses alloc:
+ bag Vec<uint>
+ while value=bag.pop(): break
+`
+  const rowAt = (text, at) => text.slice(0, at).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const { text, lines, mixed, paused, sites } = read(source, style)
+    assert.ok(!mixed && !paused, text)
+    if (style === 3) {
+      assert.match(text, /for \{\s+(\w+) := step\(\s*items,\s*&cursor,\s*\)\s+if \1 == nil \{\s+break\s+\}\s+cursor := \*\1/)
+      assert.match(text, /if cursor == 0 \{\s+continue[\s\S]*total \+= cursor/)
+      assert.match(text, /(\w+) := bag\[0\]\.pop\(\)\s+if \1 == nil \{\s+break\s+\}\s+slot := \*\1/)
+      assert.match(text, /ignored := \*qq_option\d+\s+_ = ignored/)
+      assert.match(text, /(\w+) := bag\.pop\(\)\s+if \1 == nil \{\s+break\s+\}\s+value := \*\1/)
+      for (const token of ['cursor=step', 'slot=bag', 'ignored=input', 'value=bag']) {
+        const start = source.indexOf(token)
+        const hits = sites.filter(site => site.start === start)
+        assert.equal(hits.length, 1, text)
+        const [site] = hits
+        assert.equal(site.sourceValue, token.split('=')[0])
+        assert.match(site.value, /^qq_option\d+$/)
+        assert.equal(lines[rowAt(text, site.at) - 1], rowAt(source, start))
+      }
+    }
+  }
+  if (style === 3) {
+    const shadow = read('bad(nil uint,input ?uint):\n while item=input: break\n', style)
+    assert.ok(shadow.mixed && !shadow.paused, shadow.text)
+    assert.match(shadow.text, /qq \| +while item=input/)
+    const unproved = read('import local: Vec\nread(items Vec<uint>[2]):\n while item=items[0].pop(): take(item)\n', style)
+    assert.ok(!unproved.mixed && !unproved.paused, unproved.text)
+    assert.match(unproved.text, /item := items\[0\]\.pop\(\)/)
+    assert.doesNotMatch(unproved.text, /qq_option/)
+    const generic = read(`struct Box:
+ items Vec<uint>[1]
+ values Vec<?uint>
+struct Small: value uint
+Small.pop() uint: value
+struct Other:
+ items Small[1]
+ values uint[1]
+read<Box>(box Box) uint:
+ while item=box.items[0].pop(): return item
+ 0
+read_iter<Box>(box Box) uint:
+ total=0
+ for bag in box.items:
+  while item=bag.pop():
+   total+=item
+   break
+ for input in box.values:
+  while item=input:
+   total+=item
+   break
+ total
+read_generic<uint>(bag Vec<uint>[2]):
+ while item=bag[0].pop(): take(item)
+main() uint: read<Other>(Other{[Small{3}],[4]})+read_iter<Other>(Other{[Small{3}],[4]})
+`, style)
+    assert.ok(!generic.mixed && !generic.paused, generic.text)
+    assert.match(generic.text, /item := box\.items\[0\]\.pop\(\)/)
+    assert.match(generic.text, /item := bag\.pop\(\)/)
+    assert.match(generic.text, /item := input/)
+    assert.match(generic.text, /item := bag\[0\]\.pop\(\)/)
+    assert.doesNotMatch(generic.text, /qq_option/)
+    const withAlias = `// A compass 🧭
+import sibling as qq_option4_
+format(input ?uint, qq_value4 uint) uses alloc io:
+ while item=input:
+  puts(f"{qq_option4.value()}")
+  puts(f"{qq_option4_.add(qq_value4)}")
+  break
+`
+    for (const eol of ['\n', '\r\n']) {
+      const source = withAlias.replaceAll('\n', eol)
+      const { text, lines, mixed, paused, sites } = read(source, style)
+      assert.ok(!mixed && !paused, text)
+      assert.match(text, /qq_option4__ := input/)
+      assert.match(text, /\bqq_option4\.value\(\)/)
+      assert.match(text, /\bqq_option4_\.add\(qq_value4\)/)
+      const start = source.indexOf('item=input')
+      const hits = sites.filter(site => site.start === start)
+      assert.equal(hits.length, 1, text)
+      const [site] = hits
+      assert.equal(site.value, 'qq_option4__')
+      assert.equal(lines[rowAt(text, site.at) - 1], 4)
+    }
+  }
+}
+
 module.exports = function checkOptionals(read, style) {
   require('./optional-tuple.test')(read, style)
   checkGuardPayload(read, style)
+  checkWhilePayload(read, style)
   const source = `pick(x ?uint) ?uint: x
 fallback() uint: 7
 choose(previous uint, value ?uint) uint:

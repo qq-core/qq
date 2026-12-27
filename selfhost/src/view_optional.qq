@@ -68,8 +68,23 @@ pkg reassign(use v *View,st Stmt,b IfData) uses alloc:
  if !exits: v.end_block()
  if !named {names.truncate(mark);destination=saved}
 
+// Other loop and callback bindings can carry inferred types. Confirm a local
+// declaration without an initializer or the current function parameter token.
+_declared(ctx const *Ctx,fn_id uint,b Binding) bool:
+ with ctx
+ if b.has_initial: return false
+ if b.initial==NO: return true
+ if fn_id>=fndecls.len: return false
+ f=fndecls[fn_id]
+ start=suggest.name_start(ctx,Expr{s=b.name}) else return false
+ for i..f.par_n:
+  p=params[f.par_s+i]
+  if p.ty!=b.ty||p.name!=b.name: continue
+  if at=suggest.name_start(ctx,Expr{s=p.name}): return at==start
+ false
+
 // A binding's inferred type may refer to a type parameter in another scope.
-_guard_input(use v *View,id uint) bool:
+_guard_input(use v *View,id uint,declared bool=false) bool:
  with tree
  e=exprs[id]
  if e.kind==EK_CALL:
@@ -81,8 +96,43 @@ _guard_input(use v *View,id uint) bool:
  indexed=e.kind==EK_INDEX&&e.flag
  if indexed: e=exprs[e.a]
  if e.kind!=EK_IDENT: return false
- if item=v.binding(e.s): return !item.has_initial&&(!indexed||item.ty<tys.len&&tys[item.ty].kind==TE_SLICE)
+ if item=v.binding(e.s):
+  if item.has_initial||declared&&!_declared(tree,current_fn,item): return false
+  return !indexed||item.ty<tys.len&&tys[item.ty].kind==TE_SLICE
  false
+
+// A declared vector or its indexed element has a type in the current scope.
+// Field and call types can name parameters from a different declaration.
+_vec_pop(use v *View,id uint) uint:
+ with tree
+ e=exprs[id]
+ if e.kind!=EK_CALL||e.c!=0||tree.explicit_args(&e)!=0: return NO
+ callee=exprs[e.a]
+ if callee.kind!=EK_FIELD||callee.s!="pop"||view_names.declaration(v,e)!=NO: return NO
+ base=exprs[callee.a]
+ indexed=base.kind==EK_INDEX
+ if indexed:
+  if base.flag: return NO
+  base=exprs[base.a]
+ if base.kind!=EK_IDENT: return NO
+ b=v.binding(base.s) else return NO
+ ty=b.ty
+ if ty>=tys.len||!_declared(tree,current_fn,b): return NO
+ if indexed:
+  if !(tys[ty].kind in TE_ARRAY,TE_SLICE): return NO
+  ty=tys[ty].a
+  if ty>=tys.len: return NO
+ t=tys[ty]
+ if t.kind!=TE_GENERIC||t.s.len==0&&view_names.type_parameter(v,t.s2): return NO
+ elem=view_names.go_vec_type_element(tree,ty,write=true)
+ if _scalar(v,elem): elem else: NO
+
+// Expand only a known optional. A condition binding can also test a bare scalar.
+pkg loop_payload(use v *View,id uint) uint:
+ if view_scope.implicit(v): return NO
+ ty=if _guard_input(v,id,declared=true): _payload(v,id) else: _vec_pop(v,id)
+ if ty==NO||view_names.type_parameter(v,tree.tys[ty].s): return NO
+ ty
 
 // Evaluate the optional before the new name enters scope.
 pkg let_else(use v *View,st Stmt,b IfData) uses alloc:
@@ -122,9 +172,13 @@ _payload(use v *View,id uint) uint:
  if !checked:
   if tys[ty].kind!=TE_OPT: return NO
   ty=tys[ty].a
+ if _scalar(v,ty): ty else: NO
+
+_scalar(use v *View,ty uint) bool:
+ with tree
+ if ty>=tys.len: return false
  t=tys[ty]
- if t.kind!=TE_NAMED||!pool.is_scalar_name(t.s)||t.s in "void","bytes"||!v.available(t.s): return NO
- ty
+ t.kind==TE_NAMED&&pool.is_scalar_name(t.s)&&!(t.s in "void","bytes")&&v.available(t.s)
 
 _go_type(use v *View,ty uint) uses alloc:
  if ty==NO: v.put("auto")

@@ -202,6 +202,28 @@ _prepare_exit(use v *View,id,kind uint,signal str="") uses alloc:
  v.end_block();v.line(seen)
  replacement=Replacement{=id =slot optional=true}
 
+// Reevaluate the optional at the start of each iteration. Its payload
+// becomes the loop binding only after the presence check succeeds.
+_while_bound(use v *View,s Stmt) bool uses alloc:
+ ty=view_optional.loop_payload(v,s.a)
+ if ty==NO: return false
+ if s.s=="nil"||!v.available("nil",true)||view_names.type_parameter(v,"nil") {raw=true;return true}
+ at=suggest.name_start(tree,Expr{s=s.s}) else return false
+ if s.line<idx.offs.len&&at>=idx.offs[s.line]: return false
+ name=_generated(v,"qq_option",s.line)
+ v.put("for");v.begin();v.line(seen)
+ view_place.missing(v,s.a,name,source=s.s)
+ v.line(seen);v.put("break");v.end_block()
+ mark=names.len
+ if s.s!="_":
+  v.line(seen);view_scope.synthetic(v,s.s);v.put(" := *");v.put(name)
+  v.line(seen);v.put("_ = ");view_scope.synthetic(v,s.s)
+  names.push(Binding{name=s.s =ty})
+ view_block.emit_invariants(v,s)
+ view_block.emit_body(v,s.b,s.c)
+ names.truncate(mark);v.end_block()
+ true
+
 _while_exit(use v *View,s Stmt,id uint,kind uint) uses alloc:
  with tree
  skip=_generated(v,"qq_skip",s.line)
@@ -260,6 +282,7 @@ render(use v *View,s Stmt) uses alloc:
   if id!=NO:
    kind=_exit_kind(v,id);_while_exit(v,s,id,kind)
    replacement=saved;return
+  if lang==GO&&s.flag&&_while_bound(v,s) {replacement=saved;return}
   cond=exprs[s.a]
   if lang!=PY&&s.flag:
    v.put(if lang==JS: "while (true)" else: "for");v.begin();v.line(seen)
