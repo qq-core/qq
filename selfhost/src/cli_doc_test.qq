@@ -60,10 +60,12 @@ Report.result(path,name str,ok bool,detail str="") uses io alloc:
   if detail.len>0 { line.push("  ["); line.push(detail); line.push_byte(']') }
   io.println(line.as_str())
 
-Report.issue(path str,at doc_test_source.Position,msg str) uses alloc io:
- use line=str.buf_with_cap(path.len+msg.len+24)
+Report.issue(path str,at doc_test_source.Position,msg str,suffix str="") uses alloc io:
+ use line=str.buf_with_cap(path.len+msg.len+suffix.len+24)
  _location(&line,diag_columns.DisplayLoc{=path line=at.line col=at.col})
- line.push(": error: "); line.push(msg); io.eprintln(line.as_str())
+ line.push(": error: "); line.push(msg)
+ if suffix.len>0: line.push(suffix)
+ io.eprintln(line.as_str())
  result(path,"<doc>",false)
 
 _select(sm *tys.Sema,filter str,cases *Vec<uint>) bool uses alloc:
@@ -91,8 +93,8 @@ _example(rep *Report,og Origin,fl const *main.Flags) uses alloc mem io sync net:
  if sm.ctx.errs>0:
   rep.result(og.path,"<check>",false)
   return
- if !err_runtime.prepare(&sm):
-  rep.issue(og.path,og.block.opening,"typed error payloads are not yet supported in documentation tests")
+ if issue=err_runtime.prepare_issue(&sm):
+  rep.issue(og.path,og.block.opening,issue," are not yet supported in documentation tests")
   return
  use cases=vec.new<uint>()
  if !_select(&sm,fl.filter,&cases):
