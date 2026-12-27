@@ -34,16 +34,15 @@ pkg cmp_key<K>(a,b K) int:
 
 _cmp_i32(a,b i32) int: (a>b) as int-(a<b) as int
 
-// The caller owns n live float slots on the heap. Reuse them for equal-width signed keys.
-pkg sort_float<T,I>(a *T,n uint) uses mem:
- if !T.is_float||!I.is_signed: comptime_error("sort_float requires a float and a signed key")
- keys=a as *I
- for i..n: keys[i]=_flip(bitcast<T,I>(a[i]))
- if I.size==8: sort_radix.sort64(keys,n)
- else: sort_by(keys[..n],_cmp_i32)
- for i..n:
-  key=(a as *I)[i]
-  a[i]=bitcast<I,T>(_flip(key))
+_flip_keys<I>(keys []I):
+ for i..keys.len {x=keys[i];keys[i]=_flip(x)}
+
+pkg sort_float<T,I>(s []T):
+ keys=slot.float_keys<T,I>(s)
+ _flip_keys(keys)
+ if I.size==8: sort_radix.slice64(keys)
+ else: sort_by(keys,_cmp_i32)
+ _flip_keys(keys)
 
 _heap_by<T>(s []T,cmp fn(T,T) int):
  m=s.len; if m<=1: return

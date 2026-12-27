@@ -34,6 +34,26 @@ CASES = {
   assert(v[i]==original[src])
 """,
 }
+# Raw encodings range over every scalar bit pattern. A write through the
+# key view must reach the same slot and preserve every other slot.
+FLOAT_KEYS = """import _core_unsafe as slot
+import _bit_repr: bitcast
+extern nondet_uint() uint uses mem
+main() uses mem panic:
+ lo=nondet_uint()%5; hi=nondet_uint()%5
+ if hi<lo: return
+ i=nondet_uint()%4; j=nondet_uint()%4
+ x=nondet_uint() as {key}; y=nondet_uint() as {key}
+ a {fp}[4]
+ a[i]=bitcast<{key},{fp}>(x)
+ keys=slot.float_keys<{fp},{key}>(a[lo..hi])
+ assert(keys.len==hi-lo)
+ if lo<=i&&i<hi:
+  assert(keys[i-lo]==x)
+  keys[i-lo]=y
+  assert(bitcast<{fp},{key}>(a[i])==y)
+ if j!=i: assert(bitcast<{fp},{key}>(a[j])==0)
+"""
 # The prefix has moved out. Only the suffix still owns live objects.
 # A base-eight trace distinguishes every order for at most seven owners.
 RETIRE = """import _core_unsafe as slot
@@ -154,7 +174,7 @@ def check(folder, qq, flags, name, source):
     # independently and require the unwinding assertion for every loop.
     unwind = "26" if name == "arena" else "18"
     # SAT avoids long array reasoning for symbolic permutations and heap copies.
-    solver = () if name in ("reverse", "rotate", "owner_rotate") else ("--z3",)
+    solver = () if name in ("reverse", "rotate", "owner_rotate", "keys_f32", "keys_f64") else ("--z3",)
     data = json.loads(run("cbmc", "model.c", "--unwind", unwind, "--unwinding-assertions",
                           "--memory-leak-check", "--bounds-check", "--pointer-check", "--pointer-overflow-check",
                           "--div-by-zero-check", "--signed-overflow-check", *solver, "--json-ui"))
@@ -176,11 +196,14 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq_slot_proof_") as work:
         folder = Path(work)
         shutil.copyfile(Path(std_path()) / "_core_unsafe.qq", folder / "_core_unsafe.qq")
+        shutil.copyfile(Path(std_path()) / "_bit_repr.qq", folder / "_bit_repr.qq")
         # The model replaces the single reason-only reporter with a CBMC assertion.
         seed = seed_copy(folder, args.qqc.resolve())
         for compiler, flags in ((seed, ()), (args.qq.resolve(), ("--strip-traps",))):
             for name, body in CASES.items():
                 check(folder, compiler, flags, name, SOURCE + body)
+            for fp, key in (("f32", "i32"), ("f64", "int")):
+                check(folder, compiler, flags, f"keys_{fp}", FLOAT_KEYS.format(fp=fp, key=key))
             check(folder, compiler, flags, "retire", RETIRE)
             check(folder, compiler, flags, "owner_rotate", OWNER_ROTATE)
             check(folder, compiler, flags, "arena", ARENA)

@@ -120,3 +120,10 @@ pkg retire<T>(s **T,start,n uint) uses alloc:
  if T.has_close: drop_range(*s,start,n)
  if T.size!=0: dispose(s)
  else: assert((*s as uint)==0)
+
+// Float encodings and same-width signed keys admit every bit pattern.
+// Keep the slice length and exclusive access through the key view.
+pkg float_keys<T,I>(values []T) []I:
+ if !T.is_float||!I.is_int||!I.is_signed||T.size!=I.size||T.align<I.align:
+  comptime_error("float sort needs a signed key of the same width and compatible alignment")
+ trust {(values.ptr as *I)[..values.len]}

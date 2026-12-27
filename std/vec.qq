@@ -246,9 +246,8 @@ Vec<T>.sort():
  elif T.kind=="str": sort.sort_by(self[..],sort.cmp_str)
  elif T.is_float:
   if len<=8 { sort.insertion(self[..]); return }
-  trust:
-   if T.size==8: sort.sort_float<T,int>(ptr,len)
-   else: sort.sort_float<T,i32>(ptr,len)
+  if T.size==8: sort.sort_float<T,int>(self[..])
+  else: sort.sort_float<T,i32>(self[..])
  elif T.is_int: sort_by(|a,b| if *a<*b: -1 elif *a>*b: 1 else: 0)
  elif T.kind=="bool": sort_by_key(|p| *p)
  else: comptime_error("Vec.sort requires a str, integer, float, or bool element type")
