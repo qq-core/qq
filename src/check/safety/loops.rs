@@ -300,10 +300,11 @@ impl Checker<'_> {
                 edges.cont = ls.clone();
                 edges.has_cont = true;
             }
-            for &iv in lp.invs { self.safety_expr(arena, iv, sum, sc, &mut ls, Dest::Read); }
-            // Body defers precede the postcondition. The binding outlives both.
+            // A transfer from either invariant must see the binding cleanup.
+            // Body defers run before the postcondition, with the binding still live.
             let binding = !lp.invs.is_empty() && !sc.auto.bindings.is_empty();
             if binding { sc.cleanups.push(std::mem::take(&mut sc.auto.bindings)); }
+            for &iv in lp.invs { self.safety_expr(arena, iv, sum, sc, &mut ls, Dest::Read); }
             edges.cleanup_depth = sc.cleanups.len();
             sc.loops.push(edges);
             self.safety_block(arena, lp.body, sum, sc, &mut ls, Dest::Statement);

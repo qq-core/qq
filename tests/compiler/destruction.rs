@@ -1,4 +1,4 @@
-use crate::common::{assert_error, check_src_json, compile_src, run_all_backends};
+use crate::common::{assert_error, check_src_json, compile_src, compile_src_opts, run_all_backends};
 use qq::check::CheckOpts;
 
 const LEAF: &str = "\
@@ -221,4 +221,47 @@ main() uint uses state:
 ");
     let (_, _, prog) = compile_src(&src).unwrap();
     run_all_backends("discard_cleanup", &prog, 3251243, None);
+}
+
+#[test]
+fn binding_invariant_cleanup_follows_each_exit() {
+    let body = "\
+mark(n uint) uses state: trace=trace*10+n
+get(active bool) ?Leaf: if active: Leaf{3} else: none
+
+probe(mode uint) Leaf!stopped uses state:
+ trace=0
+ ran=false
+ defer mark(8)
+ while item=get(!ran) inv ({invariant} else { item.n==3 }):
+  defer mark(2)
+  ran=true
+  if mode==4: fail stopped
+  continue
+ fail stopped
+
+check(mode uint) uint uses state:
+ result=probe(mode) !stopped: return trace
+ before=trace
+ result.close()
+ before*1000+trace
+
+main() uint uses state:
+ want uint[5]=[{oracle}]
+ for mode,value in want:
+  got=check(mode)
+  if got!=value: return 100000*mode+got
+ 0
+";
+    let returned = "(mode==0&&!ran)||(mode==1&&ran) { return item }";
+    let failed = "(mode==2&&!ran)||(mode==3&&ran)||(mode==4&&ran) { fail stopped }";
+    for (first, second) in [(returned, failed), (failed, returned)] {
+        let invariant = format!("if {first} elif {second}");
+        let src = format!("{LEAF}{}", body.replace("{invariant}", &invariant));
+        for (release, oracle) in [(false, "8083,28283,38,238,238"), (true, "238,238,238,238,238")] {
+            let src = src.replace("{oracle}", oracle);
+            let (_, _, prog) = compile_src_opts(&src, CheckOpts::default(), release, false).unwrap();
+            run_all_backends("binding_invariant_cleanup", &prog, 0, None);
+        }
+    }
 }
