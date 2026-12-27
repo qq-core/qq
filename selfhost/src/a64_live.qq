@@ -228,7 +228,7 @@ _scan_e(g *AGen, sc *_Scan, id, depth uint) uses alloc mem:
       inl_v = true; inl_r = true; sc.keep_esp5 = true
     inl_ro = g.sroa.len > 0 && (inl_f || inl_t) && a64_chk.inl_ro_ok(g.sm, fid)
    if !is_bi && !inl_f && !inl_v:
-    if ci.rk==RK_FN&&a64_utf8.item(g,ex,ci.r1)!=NO: inl_r=true
+    if ci.rk==RK_FN&&a64_intrinsic.item(g,ex,ci.r1)!=NO: inl_r=true
     post_c = a64_opt15.can_post_call(g, id, ex, ei, ci); if !post_c: g.sc_cpts.push(sc.pt)
     if !sc.in_sib && !inl_t { sc.has_nc = true; sc.not_leaf = true; if fn_has_sret(g.sm, ei.ty, ei.fallible) || ex.ival > 7: sc.needs_fp = true }
    if depth > 0 && g.cur_fn != NO:

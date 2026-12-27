@@ -1,0 +1,35 @@
+/// AArch64 calls to explicitly tagged SDK operations.
+import a64_gen.*;import tys.*
+
+_eligible(g *AGen,fid uint) bool: g.release&&!g.is_raw&&g.sm.fns[fid].intrinsic==.utf8_valid
+
+// Liveness and emission must agree on which loop items have a stable view snapshot.
+pkg item(g *AGen,ex ast.Expr,fid uint) uint:
+ if ex.ival!=1||!_eligible(g,fid): return ast.NO
+ sm=g.sm;id=sm.ctx.cargs[ex.d].val;ei=sm.einfo[id]
+ if sm.ctx.exprs[id].kind!=ast.EK_IDENT||ei.rk!=RK_LOCAL||ei.ty!=T_STR||!a64_sroa.view_item(g,ei.r1): return ast.NO
+ ei.r1
+
+// The shared checker occupies the first function slot after the interface tables.
+_emit(g *AGen,p,n uint,tail bool):
+ g.need_utf8=true
+ a64_neon.utf8(&g.a,p,n,g.sm.fns.len+g.sm.iimpls.len,tail)
+
+pkg try_inline(g *AGen,ex ast.Expr,fid uint) bool:
+ lid=item(g,ex,fid);if lid==ast.NO: return false
+ p=g.loc_reg[g.sp_ptr[lid]];n=g.loc_reg[g.sp_len[lid]]
+ if p==0||n==0: return false
+ _emit(g,p,n,false)
+ true
+
+pkg try_emit(g *AGen,fid uint) bool:
+ if !_eligible(g,fid): return false
+ g.a.ldp_off(1,2,0,0)
+ _emit(g,1,2,true)
+ true
+
+pkg emit_helpers(g *AGen):
+ if !g.need_utf8: return
+ ro=intern_ro(g,a64_neon.UTF8_TABLES[..] as str)
+ g.fn_pos.push(g.a.pos())
+ a64_neon.utf8_slow(&g.a,ro)
