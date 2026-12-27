@@ -61,8 +61,13 @@ def build_all(work, qq, header):
                       ZIG_LOCAL_CACHE_DIR=str(work / "zig-local"), ZIG_GLOBAL_CACHE_DIR=str(work / "zig-global"))
     run(["cargo", "fetch", "--locked"], cwd=work / "rust")
     blood = ["blood", "--db", work / "blood-db"]
-    # Resolve the locked regex package before the release build.
-    run([*blood, "check"], cwd=work / "blood")
+    blood_dir = work / "blood"
+    lock = blood_dir / "package.lock"
+    locked = lock.read_bytes()
+    run([blood[0], "pkg", "fetch"], cwd=blood_dir)
+    if lock.read_bytes() != locked:
+        raise ValueError("Blood package fetch changed package.lock")
+    run([*blood, "check"], cwd=blood_dir)
     programs, receipt, safety = build_qq(work, qq, HERE / "search.qq")
     c = ["clang", "-std=c17", "-pthread", "-O3", "-DNDEBUG", "-flto=thin", "-fuse-ld=lld",
          "-I", header.parent, HERE / "search.c", lib]
@@ -74,7 +79,7 @@ def build_all(work, qq, header):
     programs["go"] = compile_one(work, "go", go, work, work / "go-search")
     programs["zig"] = compile_zig(work, header, lib)
     args = [blood[0], "--frozen", *blood[1:], "build", "--release", "--opt", "3"]
-    programs["blood"] = compile_one(work, "blood", args, work / "blood")
+    programs["blood"] = compile_one(work, "blood", args, blood_dir)
     deps = dict(header_sha256=digest(header), pcre2=dict(path=str(lib), sha256=digest(lib)))
     return programs, receipt, safety, copies, deps
 
