@@ -74,6 +74,16 @@ pkg bad_host_pct(hi, lo byte) bool:
 // Stops at the first byte outside the valid reg-name prefix.
 pkg reg_name_end(h str) uint:
  i=0
+ // Scan ordinary DNS spelling in words. The scalar loop handles all other bytes.
+ high=0x8080_8080_8080_8080
+ while h.len-i>=8:
+  w=bytes.read_u64_le(h,i);z=w|high;x=z|0x2020_2020_2020_2020
+  alpha=(x-0x6161_6161_6161_6161)^(x-0x7b7b_7b7b_7b7b_7b7b)
+  digit=(z-0x3030_3030_3030_3030)^(z-0x3a3a_3a3a_3a3a_3a3a)
+  dot_dash=(z-0x2d2d_2d2d_2d2d_2d2d)^(z-0x2f2f_2f2f_2f2f_2f2f)
+  m=(~(alpha|digit|dot_dash)|w)&high
+  if m!=0 {i+=ctz(m)>>3;break}
+  i+=8
  while i<h.len:
   c=h[i]
   if _CLS[c as uint]<='A': i++
@@ -150,15 +160,7 @@ parse_target(s str) (Url,str)!badurl:
   if !valid_ip_literal(host): fail badurl
   k++
  else:
-  while k<n:
-   c=s[k]
-   if _CLS[c as uint]<='A': k++
-   elif c=='%':
-    if n-k<3: fail badurl
-    hi=_CLS[s[k+1] as uint]-'0'; lo=_CLS[s[k+2] as uint]-'0'
-    if (hi|lo)>15||bad_host_pct(hi,lo): fail badurl
-    k+=3
-   else: break
+  k=i+reg_name_end(s[i..])
   if k==i: fail badurl
   host=s[i..k]
  if k<n&&s[k]==':':

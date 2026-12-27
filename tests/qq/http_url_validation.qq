@@ -26,6 +26,19 @@ test "Host authority and URL host percent-escape validation":
   assert(_parse_req_err(raw_h.as_str(), 64) == 1)
  u = url.parse("http://a%41b.example/")?; assert(u.host == "a%41b.example")
 
+test "URL and HTTP Host preserve registered names across word boundaries":
+ for h in ["Ab-09.x", "Ab-09.xy", "Ab-09.xyZ", "Ab-09.xyCd-18.zw", "Ab-09.xyCd-18.zw%41_~+"]:
+  raw = f"https://{h}/items?q#note"
+  u, target = url.parse_target(raw)?
+  assert(u.host == h && u.port == 443 && u.path == "/items" && u.query == "q" && target == "/items?q")
+  req = f"GET / HTTP/1.1\r\nHost: {h}:443\r\n\r\n"
+  assert(_parse_req_err(req, 0) == 0)
+ for tail in ["\xb0", "%", "%4", "%4g"]:
+  h = f"Ab-09.xyCd-18.z{tail}"
+  raw = f"https://{h}/items"
+  req = f"GET / HTTP/1.1\r\nHost: {h}\r\n\r\n"
+  assert(_bad_url(raw) && _parse_req_err(req, 0) == 1)
+
 test "URL empty and zero-padded ports normalize to the scheme default":
  a = url.parse("http://EXAMPLE.com:/%7esmith/home.html")?
  b = url.parse("http://example.com:00000080/")?
