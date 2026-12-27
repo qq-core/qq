@@ -320,9 +320,12 @@ _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bo
  _index_comments(&v,tokens)
  if ctx.lfields.len>0: v.record_ends=view_record.index(ctx,&v.idx,tokens)
  v.track_sites=!plain&&!lines_only
- v.place_slot=view_names.local(&v,tokens,"slot")
- v.place_rhs=view_names.local(&v,tokens,"rhs")
- v.variant_ns=view_names.local(&v,tokens,"variant")
+ slot_name=view_names.local(&v,tokens,"slot")
+ v.place_slot=slot_name
+ rhs_name=view_names.local(&v,tokens,"rhs")
+ v.place_rhs=rhs_name
+ variant_name=view_names.local(&v,tokens,"variant")
+ v.variant_ns=variant_name
  for d in ctx.decls: if d.kind==DK_GLOBAL: v.globals.push(d.name)
  if lang==JS:
   v.writes=_next_writes(ctx)
