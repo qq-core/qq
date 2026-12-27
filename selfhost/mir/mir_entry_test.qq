@@ -132,7 +132,6 @@ test "typed entries keep operands of unused checked operations":
  for i..5: args.push(mir_entry.Argument{slot=i off=ast.NO})
  assert(mir_opt.optimize_entry_and_allocate(&m,1,args)==none)
 
-
 test "checked trap origins survive inlining and retain the first identical operation":
  src=r"import origin_div.*
 run(s str,i,j,n,d,e uint) uint:
@@ -166,7 +165,7 @@ run(s str,i,j,n,d,e uint) uint:
   assert(kept.len==6)
   sites=0 as uint
   for id,v in opt.code:
-   if !can_trap(v.op) || v.proof!=CHECKED:
+   if !can_trap(v.op)||v.proof!=CHECKED:
     assert(mir_diagnostics.trap_location(&sm,&opt,id)==none)
     continue
    file,line=mir_diagnostics.trap_location(&sm,&opt,id) else {assert(false);return}
@@ -174,8 +173,8 @@ run(s str,i,j,n,d,e uint) uint:
    lines=[3,7,5,7,9,1,10]
    ops=[INDEX,INDEX,ast.BO_DIV,ast.BO_DIV,ast.BO_DIV,ast.BO_REM,ast.BO_REM]
    for i,op in ops:
-    if v.op==op && line==lines[i] && file==(if i==5: 0 else: 1): bit=1<<i
-   assert(bit!=0 && sites&bit==0)
+    if v.op==op&&line==lines[i]&&file==(if i==5: 0 else: 1): bit=1<<i
+   assert(bit!=0&&sites&bit==0)
    sites|=bit
   assert(sites==127&&opt.traps.len==7)
   assert(mir_run.run(&opt,&p,[0,0,1,0,2,3],["ab"],128).value==96)
