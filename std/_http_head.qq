@@ -1,10 +1,13 @@
 /// Shared HTTP/1.1 field parsing and request expectations.
 import std/bytes
 import std/http
+import std/http_host
 import std/http_wire
 import std/str
 import std/vec
 
+pkg const MAX_BYTES uint=65536
+pkg const MAX_FIELDS uint=256
 pkg const CONTINUE_RESPONSE="HTTP/1.1 100 Continue\r\n\r\n"
 
 pkg field(s str,end uint,pos *uint) ?http.Header:
@@ -17,6 +20,46 @@ pkg field(s str,end uint,pos *uint) ?http.Header:
  *pos=if ve==end: end else: ve+2
  while ve > vs&&(s[ve - 1]==' '||s[ve - 1]=='\t'): ve--
  http.Header{name_off=i,name_len=col - i,val_off=vs,val_len=ve - vs}
+
+// Check extra fields for a response (0), request (1) or ordered request (2).
+// Zero means invalid. Bits mark valid (1), chunked (2), Host (4), Connection (8), Content-Length (16) and Upgrade (32).
+pkg check_extra_hdrs(eh str,mode,body_len uint,want_len bool,
+ authority str="",connect bool=false,def_port uint=0) uint:
+ if eh.len==0: return 1
+ if eh.len > MAX_BYTES: return 0
+ i=0;fl=1;hcnt=0;conn_upgrade=false
+ while i < eh.len:
+  hcnt++
+  if hcnt > MAX_FIELDS: return 0
+  h=field(eh,eh.len,&i) else return 0
+  if !(h.name_len in 4,7,10,14,17): continue
+  nm=eh[h.name_off..h.name_off+h.name_len];vl=eh[h.val_off..h.val_off+h.val_len]
+  if nm.len==14&&str.eq_ignore_ascii(nm,"content-length"):
+   if mode!=2||(fl & 16)!=0: return 0
+   cv=http_wire.decimal(vl) else return 0
+   if cv!=body_len: return 0
+   fl|=16
+  elif nm.len==10&&str.eq_ignore_ascii(nm,"connection"):
+   if mode!=2||(fl & 8)!=0||!http_host.valid_connection(vl): return 0
+   conn_upgrade=http_host.has_upgrade(vl)
+   fl|=8
+  elif nm.len==7&&str.eq_ignore_ascii(nm,"upgrade"):
+   if !http_host.valid_upgrade(vl): return 0
+   fl|=32
+  elif nm.len==4&&str.eq_ignore_ascii(nm,"host"):
+   if mode==1: return 0
+   if mode==2:
+    if (fl & 4)!=0||!http_host.matches_target(vl,authority,connect,def_port): return 0
+    fl|=4
+  elif nm.len==17&&str.eq_ignore_ascii(nm,"transfer-encoding"):
+   if mode!=0||(fl & 2)!=0||!str.eq_ignore_ascii(vl,"chunked"): return 0
+   fl|=2
+ if (fl & 32)!=0&&(fl & 8)!=0&&!conn_upgrade: return 0
+ // Count the fields the writer still needs to add.
+ if mode!=0&&(fl & 4)==0: hcnt++
+ if (fl & 8)==0: hcnt++
+ if want_len&&(fl & 18)==0: hcnt++
+ if hcnt > MAX_FIELDS: 0 else: fl
 
 _continue_member(value str) bool:
  start=0;i=0;quoted=false
