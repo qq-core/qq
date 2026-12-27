@@ -2,8 +2,7 @@
 import ast.*
 import view_expr.*
 
-// A Python ExitStack keeps interleaved uses and callbacks in reverse registration order.
-// A JavaScript using declaration starts a new group of deferred callbacks.
+// Both stacks dispose interleaved resources and callbacks in reverse registration order.
 _stack(use v *View,stack *uint,id uint):
  if *stack!=NO: return
  *stack=source_names.len
@@ -164,9 +163,10 @@ pkg resource(use v *View,stack *uint,id,start,count uint,fn_body,written bool) u
   v.begin()
   if count==0 {v.line(seen);v.put("pass")}
  elif lang==JS:
-  *stack=NO
-  v.put("using ");_use_name(v,st,held);v.put(" = ")
+  v.put(if *stack==NO: "using " else: "const ");_use_name(v,st,held);v.put(" = ")
+  if *stack!=NO {v.put(source_names[*stack]);v.put(".use(")}
   if held!=NO: v.put(source_names[held]) else: v.expr(st.a)
+  if *stack!=NO: v.put(")")
  else:
   if held==NO {view_try.resource(v,st);v.line(seen)}
   // Go defer lasts until the function returns, even inside a loop.

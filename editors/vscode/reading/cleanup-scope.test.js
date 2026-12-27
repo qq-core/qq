@@ -52,8 +52,51 @@ resources(size fn(uint) Handle,n uint,s str) uint uses alloc:
   }
 }
 
+function checkInterleavedJavaScript(read, preview) {
+  const fixture = `// Labels follow the caller 🏮
+struct Handle: n uint
+Handle.close() uses io: print_u(n)
+make(n uint) Handle: Handle{n}
+probe(flag bool) uint uses io:
+ use outer=make(1)
+ defer print_u(2)
+ use scalar=7
+ if flag:
+  use inner=make(3)
+  defer print_u(4)
+  use fresh=make(5)
+  return outer.n+inner.n+fresh.n
+ use late=make(6)
+ defer print_u(7)
+ late.n+scalar
+`
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const { sites, ...view } = read(source, 2)
+    const {text, lines} = view
+    assert.ok(!view.paused && !view.mixed, text)
+    assert.deepEqual(preview(source, 2), view)
+    const stacks = [...text.matchAll(/using (\w+) = new DisposableStack\(\)/g)].map(match => match[1])
+    assert.equal(stacks.length, 2, text)
+    const [outer, inner] = stacks
+    for (const expected of [
+      'using outer = make(1)', 'using inner = make(3)', 'const scalar = 7',
+      `const fresh = ${inner}.use(make(5))`, `const late = ${outer}.use(make(6))`,
+      `${outer}.defer(() => {\n    print_u(7)`,
+    ]) assert.ok(text.includes(expected), text)
+    for (const { index, 1: name } of source.matchAll(/use (\w+)=/g)) {
+      const hits = sites.filter(site => site.start === index + 4)
+      assert.equal(hits.length, 1, text)
+      assert.equal(hits[0].sourceValue ?? hits[0].value, name)
+      const row = text.slice(0, hits[0].at).split('\n').length - 1
+      assert.equal(lines[row], source.slice(0, index).split('\n').length, name)
+    }
+  }
+}
+
 module.exports = function checkCleanupScope(read, preview, style) {
   checkLocalScalarCalls(read, preview, style)
+  if (style === 2) checkInterleavedJavaScript(read, preview)
   if (style === 3) {
     // The failure arm still sees the incoming handle. Register only the successful one.
     const guarded = `struct Handle: n uint
@@ -128,6 +171,9 @@ run(n uint) uint uses io:
     const {sites, ...view} = read(input, style)
     assert.ok(!view.paused && !view.mixed, view.text)
     assert.deepEqual(preview(input, style), view)
+    if (style === 2) {
+      assert.match(view.text, /using (\w+) = new DisposableStack\(\)\s+\1\.defer\(\(\) => \{\s+print_u\(8\)[\s\S]+const guarded = \1\.use\(qq_resource\d+\)/)
+    }
     for (const name of ['first', 'guarded']) {
       const start = input.indexOf(`use ${name}=`) + 4
       const links = sites.filter(site => (site.sourceValue ?? site.value) === name && site.start === start)
