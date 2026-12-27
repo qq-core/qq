@@ -1,0 +1,66 @@
+-- nvim --headless --clean -l editors/nvim/test/indent.lua
+local api = vim.api
+vim.opt.runtimepath:prepend(vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h:h'))
+vim.cmd('filetype plugin indent on')
+vim.cmd('runtime ftdetect/qq.lua')
+require('qq').setup({ lsp = false, dap = false, treesitter = false })
+vim.cmd.edit(vim.fn.fnameescape(vim.fn.tempname() .. '.qq'))
+assert(vim.bo.filetype == 'qq' and vim.bo.shiftwidth == 1 and vim.bo.expandtab)
+
+local function check(expected)
+  local actual = api.nvim_buf_get_lines(0, 0, -1, false)
+  assert(vim.deep_equal(actual, expected), 'expected ' .. vim.inspect(expected) .. ', got ' .. vim.inspect(actual))
+end
+
+-- Exercise indentkeys as well as indentexpr. Quoted slashes, brackets and
+-- keywords must not change how the next real branch or delimiter lines up.
+local function type_lines(expected)
+  api.nvim_buf_set_lines(0, 0, -1, false, { '' })
+  local keys = table.concat(vim.tbl_map(vim.trim, expected), '<CR>')
+  api.nvim_feedkeys(vim.keycode('i' .. keys .. '<Esc>'), 'nx', false)
+  check(expected)
+end
+
+type_lines({
+  'main():',
+  ' if ready: // choose',
+  '  puts("if")',
+  ' elif other:',
+  '  put( // ]',
+  [[   "http://example", '}']],
+  '  )',
+  ' else:',
+  '  data = [',
+  '   1, 2',
+  '  ]',
+})
+type_lines({ 'value() uint:', ' n :=', '  if ok: 2', '  elif slow: 1', '  else: 0' })
+vim.bo.shiftwidth = 4
+type_lines({ 'main() {', '    if ok {', '        puts("a")', '    } else {', '        puts("b")', '    }', '}' })
+vim.bo.shiftwidth = 1
+
+-- Empty structs, split signatures and raw literals defeat a rule that just
+-- adds one space after a colon. Explicit nested dedents carry meaning.
+local source = {
+  'struct Empty:',
+  'show(first uint,',
+  ' second uint) uses io:',
+  ' if first>0:',
+  '  if second>0: puts("yes")',
+  ' else:',
+  '  puts(r"abc',
+  '   ): //',
+  '")',
+  ' puts("done")',
+}
+local function reindent(lines)
+  api.nvim_buf_set_lines(0, 0, -1, false, lines)
+  vim.cmd('silent normal! gg=G')
+  check(lines)
+end
+reindent(source)
+for _, file in ipairs(arg) do reindent(vim.fn.readfile(file)) end
+
+vim.bo.filetype = 'text'
+assert(vim.fn.exists(':QqRun') == 0 and not vim.bo.indentexpr:find('qq'))
+print('qq indentation passed')

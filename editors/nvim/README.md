@@ -1,0 +1,76 @@
+# qq for Neovim
+
+[Install qq](https://qq-lang.com/install/) on your PATH. Open a `.qq` file in Neovim 0.11 or later. You get one-space indentation, file commands and `qq lsp`.
+
+## Install
+
+For lazy.nvim, point this spec at your checkout.
+
+```lua
+{ dir = vim.fn.expand('~/src/qq/editors/nvim'), name = 'qq', lazy = false }
+```
+
+For `vim.pack` on Neovim 0.12 or later, load the plugin from the qq repository.
+
+```lua
+vim.pack.add({ 'https://github.com/qq-core/qq' }, {
+  load = function(plugin)
+    vim.opt.runtimepath:prepend(plugin.path .. '/editors/nvim')
+    vim.cmd('runtime ftdetect/qq.lua')
+  end,
+})
+```
+
+No setup call is required. To pick a different executable or manage the language server yourself, set options before opening a file.
+
+```lua
+require('qq').setup({ cmd = '/opt/qq/bin/qq', lsp = false })
+```
+
+Set `dap` or `treesitter` to `false` to turn either off.
+
+## Try it
+
+Open [examples/latency/main.qq](../../examples/latency/main.qq). Press `K` on `summarize` for hover, `grr` for references or `grn` to rename it.
+
+Use `Ctrl-X Ctrl-O` in insert mode for completion and `:lua vim.lsp.buf.definition()` to jump to a definition.
+
+| Command | Result |
+| --- | --- |
+| `:QqRun --demo /checkout` | Run the file in a terminal and pass the two arguments to the program. |
+| `:QqTest [filter]` | Run the tests in the file. A filter matches part of a test name. |
+| `:QqCheck` | Put diagnostics in the window's location list. |
+| `:QqFmt` | Format the buffer without writing it. |
+| `:QqView [python\|js\|go]` | Open a read-only split. Python is the default. Press `q` to close it. |
+
+Save before running a command. With `qq lsp` attached, `:QqFmt` works on unsaved edits too.
+
+## Debugging
+
+Install [nvim-dap](https://github.com/mfussenegger/nvim-dap) and use a compiler with `qq dap`. Your existing adapter and launch settings take precedence.
+
+Set a breakpoint with `:lua require('dap').toggle_breakpoint()`, then run `:lua require('dap').continue()`.
+
+## Highlighting and folding
+
+Build the [Tree-sitter parser](../tree-sitter-qq/) from the same checkout with the Tree-sitter CLI and a C compiler. On Linux or macOS, run this from the repository root.
+
+```sh
+cd editors/tree-sitter-qq
+tree-sitter generate
+mkdir -p ~/.config/nvim/parser
+tree-sitter build -o ~/.config/nvim/parser/qq.so
+```
+
+For a custom configuration directory, replace `~/.config/nvim` with the path from `:echo stdpath('config')`.
+
+Reopen the file for highlighting. To fold blocks, use `:setlocal foldmethod=expr foldexpr=v:lua.vim.treesitter.foldexpr()`.
+
+## Tests
+
+From the repository root, run these with `qq` on PATH. The indentation test also accepts a list of files to check that reindenting them keeps the source intact.
+
+```sh
+nvim --headless --clean -l editors/nvim/test/indent.lua
+nvim --headless --clean -l editors/nvim/test/lsp.lua
+```
