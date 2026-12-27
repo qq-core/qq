@@ -139,7 +139,7 @@ shared_lock<T>(v T) SharedLock<T> uses alloc sync: trust {b=alloc(ArcLockBox<T>.
 /// Add a handle to the same value and mutex. Cloning a closed handle panics.
 SharedLock<T>.clone() SharedLock<T> uses sync {assert((p as uint)!=0);prev=p.rc.inc()
  assert(prev<0x7fff_ffff_ffff_ffff);SharedLock<T>{=p}}
-/// Lock the shared value until the returned guard closes. A closed handle panics.
+/// Lock even through a `const` handle. A closed handle panics. Closing the guard unlocks without waking waiters.
 SharedLock<T>.lock() LockGuard<T> uses sync {assert((p as uint)!=0);p.mu.lock();LockGuard<T>{mu=&p.mu ptr=&p.val}}
 /// Read a copy under the shared lock. For owning values, use `as_mut()` on a named guard.
 SharedLock<T>.get() T uses sync {assert((p as uint)!=0);p.mu.lock();out=p.val;p.mu.unlock();out}
@@ -156,7 +156,7 @@ SharedLock<T>.with<R>(f Fn(const *T) R uses alloc sync) R uses alloc sync:
 SharedLock<T>.with_mut<R>(f Fn(*T) R uses alloc) R uses alloc sync:
  assert((p as uint)!=0)
  p.mu.lock();out=f(&p.val);p.cv.wake_all_if_live();p.mu.unlock();out
-/// Lock the shared value, run `f(&val)` while holding the lock, and unlock.
+/// Run `f` under the lock and wake waiters. To move in an owned value, use a named `lock()` guard and `as_mut()`.
 SharedLock<T>.mutate(f Fn(*T) uses alloc) uses alloc sync {assert((p as uint)!=0);p.mu.lock()
  f(&p.val);p.cv.wake_all_if_live();p.mu.unlock()}
 /// Wait while `ready` remains true. Shared mutations wake all waiters.
@@ -169,7 +169,7 @@ pkg SharedLock<T>.wait_signal(ready Fn() bool uses alloc sync) uses alloc sync:
  assert((p as uint)!=0);p.mu.lock()
  while (ready)() {p.cv.ensure();p.cv.wait(&p.mu)}
  p.mu.unlock()
-/// Wake all condition waiters without changing the shared value.
+/// Wake all condition waiters without changing the value. Release any `lock()` guard first.
 SharedLock<T>.wake_all() uses sync:
  assert((p as uint)!=0)
  p.mu.lock();p.cv.wake_all_if_live();p.mu.unlock()
