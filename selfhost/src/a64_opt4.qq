@@ -2,7 +2,7 @@
 /// folded field addressing/loads/stores, pair field `ldp`/`stp`,
 /// and zero-temp `str` equality & aggregate assignment.
 
-import a64_gen.*; import a64_asm.*; import a64_opt15; import a64_reg.*; import ast.*
+import a64_gen.*;import a64_asm.*;import a64_opt15;import a64_reg.*;import ast.*;import a64_scalar
 
 /// Emits a compact SP-relative prologue (omitting FP/LR when `leaf_mask & 8192` is set for pure leaves).
 begin_compact_frame(g *AGen) uses alloc:
@@ -83,12 +83,10 @@ patch_pos_frame_ex(g *AGen, p uint, can_del bool) uses alloc mem:
   else: _patch_sp_adj(g, ep, fsz, false)
  g.ep_patches.clear()
 
-_alu64_enc(op uint) uint: if op == BO_ADD: 0x8b000000 elif op == BO_SUB: 0xcb000000 elif op == BO_AND: 0x8a000000 elif op == BO_OR: 0xaa000000 elif op == BO_XOR: 0xca000000 else: 0
-
 /// Fuses a trailing 64-bit `lsr/asr/lsl/ror X0, Rn, #k` (emitted since `p1`) with `rd = ra <op> X0`
 /// into a single shifted-register ALU instruction `op rd, ra, Rn, sh #k`.
 try_fuse_shift(a *Asm, op, rd, ra, p1 uint) bool:
- enc = _alu64_enc(op)
+ enc=a64_scalar.shifted_enc(op)
  if enc == 0 || rd >= 31 || ra == 0 || ra >= 31 || a.words.len <= p1 || a.no_retarget >= a.words.len: return false
  idx = a.words.len - 1
  w = a.words[idx] as uint

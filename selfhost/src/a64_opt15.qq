@@ -3,7 +3,7 @@
 /// - Pure no-op void inlining helper
 /// - Statement-level branchless `csel` if-conversion for `if`/`elif`/`else` chains
 
-import a64_asm.*; import a64_gen.*; import a64_reg.*; import ast.*; import tys.*
+import a64_asm.*;import a64_gen.*;import a64_reg.*;import ast.*;import tys.*;import a64_scalar
 
 struct DirectStore: ok bool, off, pty, sz uint
 
@@ -249,7 +249,7 @@ _parse_cs_arm(g *AGen, sid, xr_want, tt_want uint, short bool) _CsArm:
   if (op == BO_SHR || op == BO_SHL) && (ao in AO_SET,AO_ADD,AO_SUB,AO_AND,AO_OR,AO_XOR):
    sr = pinned_read(g, re.b); sk = small_imm(sm, re.c)
    if sr != 0 && sm.einfo[re.b].ty == tt && sk < 64 { res.is_sh = true; res.sh_op = op; res.sh_r = sr; res.sh_k = sk; return res }
-  if (ao == AO_SET || (short && (ao in AO_ADD, AO_SUB))) && a64_peep.rr_op(op) != 0:
+  if (ao==AO_SET||(short&&(ao in AO_ADD,AO_SUB)))&&a64_scalar.register_enc(op)!=0:
    lr, neg = _cs_operand(g, re.b)
    if neg && (ao == AO_SET || !(op in BO_ADD, BO_SUB, BO_MUL)): return _CsArm{}
    if lr != 0 && sm.einfo[re.b].ty == tt:
@@ -265,7 +265,7 @@ _parse_cs_arm(g *AGen, sid, xr_want, tt_want uint, short bool) _CsArm:
 
 _emit_cs_arm(g *AGen, a *_CsArm, dst uint) uint uses alloc:
  if a.is_inc { if a.inc_up: g.a.add_imm(dst, a.xr, 1) else: g.a.sub_imm(dst, a.xr, 1); return dst }
- sg = g.sm.tys[a.tt].flag; enc = a64_peep.rr_op(ao_to_bo(a.ao))
+ sg=g.sm.tys[a.tt].flag;enc=a64_scalar.register_enc(ao_to_bo(a.ao))
  if a.ao == AO_SHL || a.ao == AO_SHR:
   if a.ao == AO_SHL: g.a.lsl_imm(dst, a.xr, a.rhs_c) elif sg: g.a.asr_imm(dst, a.xr, a.rhs_c) else: g.a.lsr_imm(dst, a.xr, a.rhs_c)
   return dst
@@ -284,7 +284,7 @@ _emit_cs_arm(g *AGen, a *_CsArm, dst uint) uint uses alloc:
    if a.b_op == BO_ADD: g.a.add_imm(dst, left, a.rhs_c) else: g.a.sub_imm(dst, left, a.rhs_c)
   else:
    rr = if a.has_c: load_imm64(g, 17, a.rhs_c) else: a.rhs_r
-   g.a.rrr(a64_peep.rr_op(a.b_op), dst, left, rr)
+   g.a.rrr(a64_scalar.register_enc(a.b_op),dst,left,rr)
   if a.ao != AO_SET: g.a.rrr(enc, dst, a.xr, dst)
   return dst
  if a.ao == AO_SET:
@@ -341,7 +341,7 @@ pkg try_emit_if_csel15(g *AGen, if_id uint) bool uses alloc mem:
   r_res = dst
  if factor != 0:
   if ao == AO_ADD: g.a.madd(xr, factor, r_res, xr) else: g.a.msub(xr, factor, r_res, xr)
- elif delta: g.a.rrr(a64_peep.rr_op(ao_to_bo(ao)), xr, xr, r_res)
+ elif delta: g.a.rrr(a64_scalar.register_enc(ao_to_bo(ao)),xr,xr,r_res)
  true
 
 /// Inlines `index_of_byte(...) ?? fallback` in expression position when `g.esp == 0`.

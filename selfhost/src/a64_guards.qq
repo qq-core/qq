@@ -1,6 +1,6 @@
 /// Pre-prologue shrink-wrapping of leading trap-free early-return guards for direct AArch64.
 
-import a64_gen.*; import ast.*; import tys.*
+import a64_gen.*;import ast.*;import tys.*;import a64_scalar
 
 _pre_uoff(sm *Sema, ty, off uint) bool { sz = sm.ty_size(ty); (sz == 1 || sz == 2 || sz == 4 || sz == 8) && off <= sz * 4095 && (off & (sz - 1)) == 0 }
 
@@ -49,7 +49,8 @@ _pre_val_ok(sm *Sema, f FnInfo, id uint, blid *uint[2], nb, d uint) bool:
   op = ex.a; ct = sm.tys[et]
   if ct.kind != K_INT || ct.a != 64: return false
   if op == BO_SHL || op == BO_SHR: return a64_reg.small_imm(sm, ex.c) < 64 && _pre_val_ok(sm, f, ex.b, blid, nb, d + 1)
-  if op == BO_ADD || op == BO_SUB || op == BO_AND || op == BO_OR || op == BO_XOR: return _pre_val_ok(sm, f, ex.b, blid, nb, d + 1) && _pre_val_ok(sm, f, ex.c, blid, nb, d + 1)
+  if a64_scalar.shifted_enc(op)!=0:
+   return _pre_val_ok(sm,f,ex.b,blid,nb,d+1)&&_pre_val_ok(sm,f,ex.c,blid,nb,d+1)
  false
 
 _pre_cond_ok(sm *Sema, f FnInfo, id uint, blid *uint[2], nb, d uint) bool:
@@ -125,8 +126,7 @@ _pre_eval(g *AGen, f FnInfo, id uint, blid *uint[2], nb, rd uint) uint uses allo
  imm = a64_reg.small_imm(sm, ex.c)
  if (op == BO_ADD || op == BO_SUB) && imm <= 0xfff { if op == BO_ADD: g.a.add_imm(rd, ra, imm) else: g.a.sub_imm(rd, ra, imm); return rd }
  rb = _pre_eval(g, f, ex.c, blid, nb, rd + 1)
- enc = if op == BO_ADD: 0x8b000000 elif op == BO_SUB: 0xcb000000 elif op == BO_AND: 0x8a000000 elif op == BO_OR: 0xaa000000 else: 0xca000000
- g.a.rrr(enc, rd, ra, rb); rd
+ g.a.rrr(a64_scalar.shifted_enc(op),rd,ra,rb);rd
 
 _pre_br(g *AGen, f FnInfo, id uint, blid *uint[2], nb uint, on_true bool) uses alloc mem:
  sm = g.sm; eid = _pre_unwrap(sm, id); ex = sm.ctx.exprs[eid]; k = ex.kind
