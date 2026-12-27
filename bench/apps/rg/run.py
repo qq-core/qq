@@ -301,6 +301,11 @@ def report(args):
             or cohort["host"]["pagesize"] != cache_pages["page_size"]):
         raise ValueError("Incompatible measurements")
     check_runtime(cohort.get("runtime"), info)
+    coverage = read_coverage(work, info, cohort)
+    selected_tiers = dict.fromkeys(mode for mode, _, _ in selected)
+    missing = [mode for mode in selected_tiers if mode not in coverage]
+    if missing:
+        raise ValueError(f"Missing measured full-tree coverage for {', '.join(missing)}. Run measure for those tiers.")
     results = []
     lines = []
     for mode, k, cache in selected:
@@ -324,9 +329,8 @@ def report(args):
                          f"IQR {q3-q1:7.2f}  wait4 {peak} KiB ({len(rss)}/{len(data)})  "
                          f"separate VmHWM {vmhwm} KiB")
     labels = ["-".join(case) for case in selected]
-    coverage = read_coverage(work, info, cohort)
     out = dict(cohort=cohort, cases=labels, results=results, cache_pages=cache_pages,
-               full_tree_coverage={mode: coverage[mode] for mode, _, _ in selected if mode in coverage},
+               full_tree_coverage={mode: coverage[mode] for mode in selected_tiers},
                residency="Fractions cover the full tree. Each tier sets its own cache limit.",
                vmhwm="One untimed run per case without cache control")
     suffix = ""

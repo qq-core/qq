@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from run import BLOCK, TIERS, order, read_rounds, report, runtime_identity
+from run import BLOCK, TIERS, order, read_rounds, report, runtime_identity, write_rows
 
 
 class RuntimeTest(unittest.TestCase):
@@ -72,7 +72,7 @@ class RuntimeTest(unittest.TestCase):
             library = dict(name="libexample.so", path="/original-host/libexample.so", sha256="a" * 64, bytes=80)
             runtime = dict(settings_sha256="b" * 64, libraries={"qq": [library], "rg": [], "sample": []})
             cohort = dict(runtime=runtime, prepared_sha256=sha256(prepared).hexdigest(),
-                          host={"pagesize": 4096}, rounds=dict.fromkeys(TIERS, BLOCK))
+                          host={"pagesize": 4096, "cpus": [12, 13]}, rounds=dict.fromkeys(TIERS, BLOCK))
             rows = []
             for index in range(BLOCK):
                 samples = [dict(name=name, ns=1000000, peak_kib=800, involuntary_switches=0,
@@ -81,6 +81,8 @@ class RuntimeTest(unittest.TestCase):
                            samples=samples, vmhwm_kib=dict.fromkeys(programs, 900))
                 rows.append(json.dumps(row))
             (work / "runs/byte-literal-warm.jsonl").write_text("\n".join(rows) + "\n")
+            coverage = {"byte": dict(programs=list(programs), workers=2)}
+            write_rows(work / "runs/coverage.json", [dict(cohort=cohort, tiers=coverage)])
             args = SimpleNamespace(work=work, tier="byte", query="literal", cache="warm")
             with patch("run.verify") as verify, patch("run.runtime_identity", side_effect=AssertionError(
                     "offline report queried the live loader")), redirect_stdout(io.StringIO()):
