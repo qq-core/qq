@@ -123,6 +123,10 @@ validate(use docs *lsp.Docs,at uint,plan *refactor.Plan) bool uses io alloc mem:
  found.replacement.push(plan.replacement.as_str())
  scratch=Buf{}
  lsp_refs.render(&next,target,"{\"context\":{\"includeDeclaration\":true}}",false,&scratch,&found)
+ if found.problem.len>0:
+  plan.problem=found.problem
+  plan.problem_path.push(found.problem_path.as_str())
+  return false
  if !plan.matches(&found) {plan.problem="rename changes symbol binding or captures existing references";return false}
  for i..next.entries.len:
   if i==current: continue
@@ -174,7 +178,10 @@ reply(use docs *lsp.Docs,id_raw,params str,prepare bool) uses io alloc mem:
   p=json.parser(raw)
   if !p.parse_str(&nb) {lsp_wire.send_err(id_raw,-32602,"missing newName");return}
   edits=refactor.Plan{}
-  if !build_plan(docs,off,nb.as_str(),&edits) {lsp_wire.send_err(id_raw,-32803,edits.problem);return}
+  if !build_plan(docs,off,nb.as_str(),&edits):
+   use msg=edits.problem_text()
+   lsp_wire.send_err(id_raw,-32803,msg.as_str())
+   return
   workspace(&edits,&entries,&out)
   if !closed_sources(&edits,&entries):
    lsp_wire.send_err(id_raw,-32803,"a closed file changed on disk or cannot be read. Reload it before renaming")

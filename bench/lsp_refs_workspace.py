@@ -6,9 +6,9 @@ import tempfile
 from pathlib import Path
 
 if __package__:
-    from .lsp_session import ROOT, _apply_rename_plan, _rename, _rename_workspace, span
+    from .lsp_harness import ROOT, _apply_rename_plan, _rename, _rename_workspace, report, span
 else:
-    from lsp_session import ROOT, _apply_rename_plan, _rename, _rename_workspace, span
+    from lsp_harness import ROOT, _apply_rename_plan, _rename, _rename_workspace, report, span
 
 
 def references(client, uri, line=0, column=0):
@@ -103,6 +103,59 @@ def check_rename(qq, cache):
         assert not client.edit("Open", private, 7, h)
         plan = _rename(client, private, "qty", "amount", uri=h)
         assert _apply_rename_plan(plan, {h: private}, {h: 7}) == {h: private.replace("qty", "amount")}
+
+
+def check_rename_discovery(qq, cache):
+    helper = "lookup() uint: 2\n"
+    caller = "import helper\nf() uint: helper.lookup()\n"
+    files = {
+        "qq.toml": 'name="example"\nentry="src/main.qq"\n',
+        "src/helper.qq": helper, "src/closed.qq": caller,
+        "src/main.qq": "main(): _=0\n",
+    }
+    cap = 1 << 20
+    with _rename_workspace(qq, cache, files) as (root, client):
+        uri = (root / "src/helper.qq").as_uri()
+        assert not client.edit("Open", helper, 7, uri)
+        generated = root / "target" / "large generated.qq"
+        generated.parent.mkdir()
+        generated.write_text(caller, encoding="utf-8")
+
+        def rename(name="replacement"):
+            return _rename(client, helper, "lookup", name, uri)
+
+        # Generated directories may contain callers. Keep them in the plan.
+        assert {change["textDocument"]["uri"] for change in rename()["result"]["documentChanges"]} == {
+            uri, (root / "src/closed.qq").as_uri(), generated.as_uri(),
+        }
+
+        def blocked(path, reason):
+            reply = rename()
+            assert reply.get("error") == {"code": -32803, "message": f"{reason} ({path.as_posix()})"}, reply
+
+        file_limit = "source exceeds the 1 MiB file limit"
+        generated.write_bytes(b"//" + b"x" * (cap - 1))
+        blocked(generated, file_limit)
+
+        # CLI discovery starts in the manifest source directory.
+        oversized = root / "src" / generated.name
+        generated.rename(oversized)
+        reply = report(qq, root, "rename", "src/helper.qq", "0", "replacement", "--write", code=1)
+        assert reply == {"ok": False, "err": f"{file_limit} ({oversized.as_posix()})"}, reply
+        oversized.unlink()
+
+        # The original fits. The proposed edit crosses the cap during recheck.
+        padding = "//" + "x" * (cap - len(caller) - 2)
+        generated.write_text(caller + padding, encoding="utf-8")
+        assert "result" in rename("update")
+        blocked(generated, file_limit)
+        generated.unlink()
+
+        # No single file crosses the cap. The total first fails at the last file.
+        for i in range(9):
+            last = root / f"other{i}.qq"
+            last.write_bytes(b"//" + b"x" * 950_000)
+        blocked(last, "workspace exceeds the 8 MiB source limit")
 
 
 def stale_closed_rename(qq, cache):
@@ -420,6 +473,7 @@ if __name__ == "__main__":
         check_references(args.qq.resolve(), cache)
         check_prefix_budget_matrix(args.qq.resolve(), cache)
         check_rename(args.qq.resolve(), cache)
+        check_rename_discovery(args.qq.resolve(), cache)
         stale_closed_rename(args.qq.resolve(), cache)
         check_indirect_rename(args.qq.resolve(), cache)
         check_closed_generic_references(args.qq.resolve(), cache)

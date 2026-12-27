@@ -278,7 +278,10 @@ _validate(use docs *lsp.Docs,original,owner,start,helper uint,name str,plan *ref
  refs=refactor.Plan{};refs.replacement.push(name)
  sink=Buf{}
  lsp_refs.render(&next,target,"{\"context\":{\"includeDeclaration\":true}}",false,&sink,&refs)
- if refs.problem.len>0 {plan.problem=refs.problem;return false}
+ if refs.problem.len>0:
+  plan.problem=refs.problem
+  plan.problem_path.push(refs.problem_path.as_str())
+  return false
  if refs.files.len!=1||refs.files[0].marks.len!=2:
   plan.problem="helper name captures existing workspace references";return false
  call_seen=false;decl_seen=false

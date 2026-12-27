@@ -64,7 +64,9 @@ _execute(file str,at,end uint,name str,extract,as_json,write bool) int uses io a
   return 1
  plan=refactor.Plan{}
  ok=if extract: refactor_extract.build(&docs,at,end,name,&plan) else: lsp_rename.build_plan(&docs,at,name,&plan)
- if !ok: return _error(plan.problem,as_json)
+ if !ok:
+  use msg=plan.problem_text()
+  return _error(msg.as_str(),as_json)
  if write:
   edits=vec.new<load.Edit>()
   plan.staged(&edits)

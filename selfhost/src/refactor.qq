@@ -9,11 +9,17 @@ struct File:
 
 struct Plan:
  files Vec<File>
- replacement Buf
+ replacement,problem_path Buf
  problem str
 
 Plan.close() uses alloc mem:
- files.close();replacement.close()
+ files.close();replacement.close();problem_path.close()
+
+pkg Plan.problem_text() Buf uses alloc:
+ use out=str.buf_from(problem)
+ if problem_path.len>0:
+  out.push(" (");out.push(problem_path.as_str());out.push_byte(')')
+ out.take()
 
 _key(path,uri str) str: if path.len>0: path else: uri
 

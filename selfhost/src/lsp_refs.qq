@@ -227,9 +227,12 @@ Query.more(sm *tys.Sema,loc lsp_def.Location,entries const *Vec<lsp_workspace.Do
   if edits==none&&scope.direct: scan.word=name
   paths=vec.new<Buf>()
   problem=""
-  if !scan.files(sm.ctx,entries,roots,win,&paths,&problem):
+  use blocked=Buf{}
+  if !scan.files(sm.ctx,entries,roots,win,&paths,&problem,if p=edits: &blocked else: none):
    incomplete=true
-   if p=edits: p.problem=problem
+   if p=edits:
+    p.problem=problem
+    p.problem_path.push(blocked.as_str())
    return
   for fi..paths.len:
    _root(paths[fi].as_str(),entries,edits)

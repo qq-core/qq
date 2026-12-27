@@ -63,28 +63,39 @@ struct Dir: path Buf,depth uint
 // Rename still validates every root, including indirect generic callers.
 struct Scan: word str,references,paths_only bool,scanned,selected uint
 
-Scan._accept(size uint,text str) ?bool:
+Scan._accept(size uint,text str,problem *str) ?bool:
  limit=load_overlay.EDITOR_MAX_TOTAL_BYTES
- if size>load_overlay.EDITOR_MAX_FILE_BYTES||size>(if word.len==0: limit else: limit*16)-scanned: return none
+ if size>load_overlay.EDITOR_MAX_FILE_BYTES:
+  *problem="source exceeds the 1 MiB file limit"
+  return none
+ if size>(if word.len==0: limit else: limit*16)-scanned:
+  *problem=if word.len==0: "workspace exceeds the 8 MiB source limit" else: "workspace exceeds the reference search limit"
+  return none
  scanned+=size
  if word.len>0&&!sym.has_name(text,word): return false
- if size>limit-selected: return none
+ if size>limit-selected:
+  *problem="workspace exceeds the 8 MiB source limit"
+  return none
  selected+=size
  true
 
-Scan._candidate(path str,entries const *Vec<lsp_workspace.Document>) ?bool uses alloc mem io:
+Scan._candidate(path str,entries const *Vec<lsp_workspace.Document>,problem *str) ?bool uses alloc mem io:
  i=entries.len
  while i>0:
   i--
-  if entries[i].path==path: return _accept(entries[i].text.len,entries[i].text)
+  if entries[i].path==path: return _accept(entries[i].text.len,entries[i].text,problem)
  if word.len==0:
-  size=fs.size(path) !_: return none
-  return _accept(size,"")
- text=fs.read_limit(path,load_overlay.EDITOR_MAX_FILE_BYTES) !_: return none
- _accept(text.len,text.as_str())
+  size=fs.size(path) !_:
+   *problem="cannot read workspace source"
+   return none
+  return _accept(size,"",problem)
+ text=fs.read_limit(path,load_overlay.EDITOR_MAX_FILE_BYTES) catch:
+  limit: { *problem="source exceeds the 1 MiB file limit"; return none }
+  _: { *problem="cannot read workspace source"; return none }
+ _accept(text.len,text.as_str(),problem)
 
 Scan.files(ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,
- workspace const *Vec<Buf>,win bool,out *Vec<Buf>,problem *str) bool uses alloc mem io:
+ workspace const *Vec<Buf>,win bool,out *Vec<Buf>,problem *str,blocked ?*Buf=none) bool uses alloc mem io:
  dirs=vec.new<Dir>()
  if workspace.len>0:
   for i..workspace.len: dirs.push(Dir{str.buf_from(workspace[i].as_str()) 0})
@@ -122,8 +133,9 @@ Scan.files(ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,
     if count>load_overlay.EDITOR_MAX_MODULES*16:
      *problem="workspace discovery exceeds the editor analysis limit";return false
     if !paths_only:
-     keep=_candidate(file.as_str(),entries) else {
-      *problem="workspace source is unreadable or exceeds the editor analysis limit";return false
+     keep=_candidate(file.as_str(),entries,problem) else {
+      if b=blocked: b.push(file.as_str())
+      return false
      }
      if !keep: continue
     out.push(str.buf_from(file.as_str()))
