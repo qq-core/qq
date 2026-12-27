@@ -3,11 +3,11 @@
 import std/str
 
 // Keep the pointer and length together. A zero-length write flushes the stream.
-_write(fd uint,data str) int uses io: trust {write_fd(fd,data.ptr,data.len)}
+pkg write_span(fd uint,data str) int uses io: trust {write_fd(fd,data.ptr,data.len)}
 
 pkg write_some_fd(fd uint,data str) uint!write uses io:
  if data.len==0: return 0
- n=_write(fd,data)
+ n=write_span(fd,data)
  n>0&&(n as uint)<=data.len else write
  n as uint
 
@@ -40,19 +40,22 @@ eprint(s str) uses io: _=_write_all(2,s)
 eprintln(s str) uses io: eputs(s)
 
 /// Flushes buffered stdout (for C11 stdio interop).
-flush() uses io: _=_write(1,"")
+flush() uses io: _=write_span(1,"")
 
 /// Flushes buffered stderr (for C11 stdio interop).
-eflush() uses io: _=_write(2,"")
+eflush() uses io: _=write_span(2,"")
 
 pkg proc_exit(code uint) uses io: exit(code)
 
 /// Reads up to `buf.len` bytes from stdin (`0` indicates EOF).
 read_stdin_bytes(buf bytes) uint!read uses io: read_bytes_fd(0, buf)?
 
+// Preserve signed results so streams can distinguish would-block from EOF.
+pkg read_span(fd uint,buf bytes) int uses io: trust {read_fd(fd,buf.ptr,buf.len)}
+
 pkg read_bytes_fd(fd uint, buf bytes) uint!read uses io:
  if buf.len == 0: return 0
- r = trust { read_fd(fd, buf.ptr, buf.len) }
+ r=read_span(fd,buf)
  r >= 0 && (r as uint) <= buf.len else read
  r as uint
 
