@@ -311,3 +311,56 @@ caught(use v *View,st Stmt,e Expr) bool uses alloc:
   return false
  _render(v,st,e)
  true
+
+_return_catch_width(use v *View,e Expr) uint:
+ with tree
+ call=exprs[e.a]
+ if call.kind!=EK_CALL||exprs[call.a].kind!=EK_IDENT||e.c==0: return 0
+ di=view_names.declaration(v,call)
+ if di==NO: return 0
+ f=fndecls[di];want=tys[return_ty]
+ if !f.fallible||f.recv.len>0||f.tp_n>0||f.ret>=tys.len: return 0
+ got=tys[f.ret]
+ if got.kind!=TE_TUPLE||got.b!=want.b||want.b<2: return 0
+ for i..want.b:
+  from_type=tys[ids[got.a+i]];to_type=tys[ids[want.a+i]]
+  if from_type.kind!=TE_NAMED||to_type.kind!=TE_NAMED||from_type.s!=to_type.s||view_names.type_parameter(v,to_type.s): return 0
+ wildcard=false
+ for i..e.c:
+  arm=carms[e.b+i]
+  if arm.b_n!=1||arm.bind=="nil"||arm.bind.len>0&&(arm.bind==fields_of||receiver.len>0&&arm.bind=="self"): return 0
+  if arm.tag_n==0 {if i+1!=e.c: return 0;wildcard=true}
+  st=stmts[ids[arm.b_s]]
+  if !(st.kind in SK_EXPR,SK_RETURN)||st.a==NO: return 0
+  value=exprs[st.a]
+  if value.kind!=EK_STRUCT||value.a!=NO||!value.flag||value.c!=want.b: return 0
+ if !wildcard&&(!e.flag||!go_fallible)&&!_exhaustive(v,e): return 0
+ want.b
+
+_return_names(use v *View,start,count uint) uses alloc:
+ for i..count:
+  if i>0: v.put(", ")
+  v.put(names[start+i].name)
+
+_return_caught(use v *View,e Expr) uses alloc:
+ with tree
+ count=_return_catch_width(v,e)
+ if count==0||!v.available("nil",true)||view_names.type_parameter(v,"nil") {raw=true;return}
+ start=names.len
+ for i..count: names.push(Binding{name=view_names.generated(v,"result",i+1) ty=NO})
+ _return_names(v,start,count);v.put(", ");v.put(go_err);v.put(" := ");v.expr(e.a)
+ if !v.known(go_err): names.push(Binding{name=go_err ty=NO})
+ for i..e.c:
+  arm=carms[e.b+i];bind=if arm.bind=="_": "" else: arm.bind
+  _=view_catch.header(v,arm,i,bind,exited=true)
+  if bind.len>0 {v.line(seen);view_catch.binding(v,arm,bind)}
+  view_block.emit_body(v,arm.b_s,arm.b_n,true,bind)
+  v.end_block()
+ if e.flag&&go_fallible&&carms[e.b+e.c-1].tag_n>0: view_try.guard(v)
+ v.line(seen);v.put("return ");_return_names(v,start,count)
+ if go_fallible: v.put(", nil")
+
+// A local tuple signature supplies the individual Go return slots.
+pkg caught_tail(use v *View,e Expr,lhs uint,ret bool) uses alloc:
+ if lang==GO&&ret&&return_ty<tree.tys.len&&tree.tys[return_ty].kind==TE_TUPLE: return _return_caught(v,e)
+ view_catch.render(v,e,lhs,false,ret)

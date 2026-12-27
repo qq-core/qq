@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 
 module.exports = function checkOptionalTuple(read, style) {
+  caughtReturn(read, style)
   const source = `pick(n uint) ?(uint,bool):
  if n==0: return none
  (n,true)
@@ -118,4 +119,77 @@ count() uint:
 `
     assert.match(read(payload, style).text, /code := qq\.errorPayload\(err\)/)
   }
+}
+
+function caughtReturn(read, style) {
+  const fixture = `read_pair(n uint, calls *uint) (uint,bool)!bad(uint)|late:
+ *calls+=1
+ if n==0: fail bad(7)
+ if n==1: fail late
+ (n,n>2)
+recover(result1,err,n uint,calls *uint) (uint,bool)!late:
+ return read_pair(
+  n,
+  calls
+ ) catch {
+  bad(extra): (result1+extra+err,false)
+ }?
+tail(n uint,calls *uint) (uint,bool):
+ read_pair(n,calls) catch {
+  bad(extra): (extra,false)
+  // Use the backup for the other error 🍃
+  _: (n,true)
+ }
+single(n uint) (uint,uint)!bad:
+ if n==0: fail bad
+ (n,n+1)
+inline(n uint) (uint,uint):
+ return single(n) !bad: (11,12)
+`
+  const row = (text, at) => text.slice(0, at).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const { text, lines, sites, mixed, paused } = read(source, style)
+    assert.ok(!mixed && !paused, text)
+    for (const token of ['read_pair(' + eol, 'calls' + eol + ' )', 'bad(extra): (result1',
+      'extra): (result1', 'result1+extra', 'false)', '11,12']) {
+      const start = source.indexOf(token)
+      assert.ok(start >= 0 && sites.some(s => s.start === start &&
+        lines[row(text, s.at) - 1] === row(source, start)), token + '\n' + text)
+    }
+    const backup = text.indexOf('Use the backup')
+    assert.ok(backup >= 0, text)
+    assert.equal(lines[row(text, backup) - 1], row(source, source.indexOf('Use the backup')))
+    if (style !== 3) continue
+    assert.match(text, /result1_, result2, err1 := read_pair\(\s+n,\s+calls,\s+\)/)
+    assert.match(text, /return result1 \+ extra \+ err, false, nil\s+\}\s+if err1 != nil \{\s+return 0, false, err1\s+\}\s+return result1_, result2, nil/)
+    assert.match(text, /if err1 != nil \{\s+return n, true\s+\}\s+return result1_, result2/)
+    assert.match(text, /result1_, result2, err1 := single\(n\)[\s\S]+return 11, 12\s+\}\s+return result1_, result2/)
+    assert.ok(!sites.some(site => site.value === 'result1_' || site.value === 'result2'))
+  }
+  if (style !== 3) return
+  const computed = read(fixture.replace('!bad: (11,12)', '!bad: backup(n)') +
+    'backup(n uint) (uint,uint): (0,n)\n', style)
+  assert.ok(computed.mixed && !computed.paused, computed.text)
+  assert.match(computed.text, /qq \| .*return single\(n\) !bad: backup\(n\)/)
+  const unresolved = read('import external\n' + fixture.replace('return single(n)', 'return external.single(n)'), style)
+  assert.ok(unresolved.mixed && !unresolved.paused, unresolved.text)
+  assert.match(unresolved.text, /qq \| .*return external\.single\(n\) !bad/)
+  const alias = `type Read = bad | late
+read_pair(n uint) (uint,bool)!Read:
+ if n==0: fail bad
+ if n==1: fail late
+ (n,true)
+recover(n uint) (uint,bool):
+ read_pair(n) !bad: (6,false) !late: (7,false)
+`
+  const unknownCoverage = read(alias, style)
+  assert.ok(unknownCoverage.mixed && !unknownCoverage.paused, unknownCoverage.text)
+  assert.match(unknownCoverage.text, /qq \| .*read_pair\(n\) !bad: \(6,false\) !late: \(7,false\)/)
+  const aliasArm = read(alias.replace('!bad: (6,false) !late: (7,false)', '!Read: (6,false)'), style)
+  assert.ok(aliasArm.mixed && !aliasArm.paused, aliasArm.text)
+  assert.match(aliasArm.text, /qq \| .*read_pair\(n\) !Read: \(6,false\)/)
+  const wildcard = read(alias.replace('!bad: (6,false) !late: (7,false)', 'catch { bad: (6,false), _: (7,false) }'), style)
+  assert.ok(!wildcard.mixed && !wildcard.paused, wildcard.text)
+  assert.match(wildcard.text, /if err != nil \{\s+return 7, false\s+\}\s+return result1, result2/)
 }
