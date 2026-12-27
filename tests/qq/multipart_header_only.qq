@@ -1,0 +1,29 @@
+import std/multipart
+
+const CT str="multipart/form-data; boundary=x"
+
+test "multipart accepts an empty final part with or without a body section":
+ for gap in ["\r\n","\r\n\r\n"]:
+  for tail in ["","\r\n"," \t"," \t\r\n"]:
+   body=f"--x \t\r\nContent-Disposition: form-data; name=a\r\n{gap}--x--{tail}"
+   r=multipart.reader(body,CT)?
+   part=r.next()? else trap()
+   assert(part.name=="a"&&part.data==""&&r.next()?==none)
+
+test "multipart preserves the part after a header-only quoted boundary field":
+ ct="multipart/form-data; boundary=\"a\\:b\""
+ for gap in ["\r\n","\r\n\r\n"]:
+  body=f"--a:b\r\nContent-Disposition: form-data; name=a\r\n{gap}--a:b \t\r\nContent-Disposition: form-data; name=b\r\n\r\nv\r\n--a:b--"
+  r=multipart.reader(body,ct)?
+  a=r.next()? else trap()
+  assert(a.name=="a"&&a.data=="")
+  b=r.next()? else trap()
+  assert(b.name=="b"&&b.data=="v"&&r.next()?==none)
+
+test "multipart keeps non-delimiter prefixes at the start of part data":
+ ct="multipart/form-data; boundary=\"a\\:b\""
+ data="--a:b-\r\n--a:b \tx\r\n--a\\:b\r\nv"
+ body=f"--a:b\r\nContent-Disposition: form-data; name=a\r\n\r\n{data}\r\n--a:b-- \t\r\n"
+ r=multipart.reader(body,ct)?
+ part=r.next()? else trap()
+ assert(part.name=="a"&&part.data==data&&r.next()?==none)

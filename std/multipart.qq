@@ -135,6 +135,12 @@ Reader.next() ?Part!badmultipart:
  part=Part{}
  start=_headers(s,&part) else badmultipart
  i=start
+ // The CRLF after the headers can belong to an immediate delimiter.
+ if i<s.len&&s[i]=='-':
+  if _delim(s[i..],_boundary,_decoded_len)? as rest:
+   next_pos=_body.len-rest.len;_pos=next_pos
+   part.data=""
+   return part
  while str.find(s[i..],"\r\n--") as off:
   i+=off+2
   if _delim(s[i..],_boundary,_decoded_len)? as rest:
