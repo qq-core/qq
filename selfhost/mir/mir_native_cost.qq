@@ -1,7 +1,9 @@
 import std/vec
+import rv_common: A0,A7,FP,SP,BR_EQ,BR_NE,BR_LTU,BR_GEU,RET_W
+import rv64_asm: imm_i,imm_s,is_mv,is_j,gpr_rw
 
 struct Loop: head,last uint
-struct Loops: first Loop;second ?Loop
+struct Loops: first Loop;second ?Loop;ambiguous bool
 struct Range: lo,hi uint
 struct Code: words const []word;exits const []byte
 Code.terminal(i uint) bool: i<exits.len&&exits[i]!=0
@@ -22,8 +24,8 @@ Range.join(b Range) Range:
  if b.hi==0: return Range{lo,hi}
  Range{if lo<b.lo: lo else: b.lo,if hi>b.hi: hi else: b.hi}
 
-// Several branches can return to the same header. A second disjoint
-// loop may be the remainder of an unrolled loop.
+// Several branches can return to the same header. Two headers can
+// also have interleaved addresses after branch layout.
 _loops<A>(arch const *A,code Code) ?Loops:
  first=Loop{code.words.len,code.words.len};second ?Loop=none
  for i,w in code.words:
@@ -32,13 +34,12 @@ _loops<A>(arch const *A,code Code) ?Loops:
   if t<0||(t as uint)>i: continue
   j=t as uint
   if code.terminal(j): continue
-  if b=second:
-   if j!=b.head: return none
+  if first.head==code.words.len||first.head==j: first=Loop{j,i}
+  elif b=second:
+   if j!=b.head: return Loops{=first =second ambiguous=true}
    second=Loop{j,i}
-  elif first.head==code.words.len||first.head==j: first=Loop{j,i}
-  elif j>first.last: second=Loop{j,i}
-  else: return none
- if first.head==code.words.len: none else: Loops{first,second}
+  else: second=Loop{j,i}
+ if first.head==code.words.len: none else: Loops{=first =second}
 
 // Removing the edges that return to the header leaves forward edges.
 // Visit them in reverse order to bound returning paths. An entry into
@@ -69,20 +70,202 @@ _range<A>(arch const *A,code Code,loop Loop,paths *Vec<Range>) ?Range uses alloc
   if j>loop.head&&j<=loop.last&&paths[loop.last-j].hi!=0: return none
  r
 
-// A shorter function can do more work on each trip. Compare the
-// returning paths of two single loops and preserve a proven second
-// ordinary loop because the amount of work per pass may differ.
-pkg permits<A,F>(arch const *A,ordinary,candidate const []word,prior,next const []F,
- base,trap,width uint) bool uses alloc:
+// A shorter function can do more work on each trip. Keep ordinary
+// code when MIR has distinct returning headers whose trip counts
+// and costs cannot be paired. Several latches may share one header.
+_permits<A,F,C>(arch const *A,ordinary,candidate const []word,prior,next const []F,
+ base,trap,width uint,pairs C) bool uses alloc:
  use e=_exits(candidate.len,0,trap,width,next)
  new=Code{candidate,e[..]}
  next_loops=_loops(arch,new) else return true
- if next_loops.second!=none: return true
+ if next_loops.ambiguous: return false
  use q=_exits(ordinary.len,base,trap,width,prior)
  old=Code{ordinary,q[..]}
- old_loops=_loops(arch,old) else return true
+ old_loops=_loops(arch,old) else return next_loops.second==none
+ if b=next_loops.second:
+  a=old_loops.second else return false
+  if old_loops.ambiguous||prior.len!=0||next.len!=0: return false
+  return pairs.compare(arch,ordinary,candidate,old_loops.first,a,next_loops.first,b)
+ if old_loops.ambiguous: return true
+ if b=old_loops.second:
+  if b.head<=old_loops.first.last: return true
  use paths=vec.new<Range>()
  new_cost=_range(arch,new,next_loops.first,&paths) else return true
  old_cost=_range(arch,old,old_loops.first,&paths) else return true
  if second=old_loops.second: return _range(arch,old,second,&paths)==none
  new_cost.hi<=old_cost.lo
+
+struct NoPairs {}
+NoPairs.compare<A>(_arch const *A,_old,_new const []word,_a,_b,_c,_d Loop) bool: false
+
+pkg permits<A,F>(arch const *A,ordinary,candidate const []word,prior,next const []F,
+ base,trap,width uint) bool uses alloc:
+ _permits(arch,ordinary,candidate,prior,next,base,trap,width,NoPairs{})
+
+pkg permits_rv64<A,F>(arch const *A,ordinary,candidate const []word,prior,next const []F,
+ base,trap uint) bool uses alloc:
+ _permits(arch,ordinary,candidate,prior,next,base,trap,2,Rv64Pairs{})
+
+// RV64 returning paths can be compared across two argument-bounded loops.
+ZERO=1;ARG=2
+struct Spill: base uint,off int,origin byte
+struct Body: start,end uint
+struct Walk: pc,fixed uint,origin [32]byte,spill Spill,first,second Body
+struct Trips: even,odd Range
+struct Phase: bound byte,trips Trips,entry uint
+struct Cost: first,second Phase,fixed uint
+
+_op(w uint) uint: w&127
+_f3(w uint) uint: (w>>12)&7
+_src(w uint) uint: (w>>15)&31
+_rhs(w uint) uint: (w>>20)&31
+_dst(w uint) uint: (w>>7)&31
+
+_plain(w uint) bool: _op(w) in 0x03,0x13,0x1b,0x23,0x33,0x37,0x3b
+Body.has(i uint) bool: i>=start&&i<end
+Body.overlaps(b Body) bool: start<b.end&&b.start<end
+Trips.step() Trips: Trips{even.step(),odd.step()}
+Trips.join(b Trips) Trips: Trips{even.join(b.even),odd.join(b.odd)}
+
+// A single full-width stack slot can carry the bound into a rotated body.
+// An intervening store or change to its address register kills the fact.
+Walk.track(w uint):
+ s=_src(w);f=_f3(w);op=_op(w);d=_dst(w)
+ if op==0x23:
+  spill=if f==3&&s in FP,SP: Spill{s,imm_s(w),origin[_rhs(w)]} else: Spill{}
+  return
+ if d==0: return
+ o=if is_mv(w): origin[s] elif op==0x03&&f==3&&s==spill.base&&imm_i(w)==spill.off: spill.origin else: 0
+ origin[d]=o
+ if d==spill.base: spill=Spill{}
+
+Walk.clear_at(i uint) bool: !first.has(i)&&!second.has(i)
+Walk.advance<A>(arch const *A,w,end uint) bool:
+ if is_j(w):
+  j=arch.branch_target(w,pc)
+  if j<0||(j as uint)<=pc||(j as uint)>end: return false
+  pc=j as uint
+ elif _plain(w):
+  track(w);pc++
+ else: return false
+ fixed++
+ true
+
+Walk.seek<A>(arch const *A,words const []word,end uint) bool:
+ while pc<end&&clear_at(pc):
+  if !advance(arch,words[pc] as uint,end): return false
+ pc==end&&clear_at(pc)
+
+Walk.guard<A>(arch const *A,words const []word) bool:
+ while pc<words.len&&clear_at(pc):
+  w=words[pc] as uint
+  if _op(w)==0x63: return true
+  if !advance(arch,w,words.len-1): return false
+ false
+
+// On odd trips an ANDI with an odd mask sets a nonzero result. Refine
+// only paths that execute the ANDI as well as the following branch.
+_odd_branch<A>(arch const *A,w,b,i,idx uint) ?uint:
+ if _op(w)!=0x13||_f3(w)!=7||_src(w)!=idx||(imm_i(w)&1)==0: return none
+ d=_dst(w);x=_src(b);y=_rhs(b);f=_f3(b)
+ if _op(b)!=0x63||!(f in BR_EQ,BR_NE)||d==0||!((x==d&&y==0)||(y==d&&x==0)): return none
+ if f==BR_EQ: i+2 else: arch.branch_target(b,i+1) as uint
+
+// Every path through the body must reach the same unit increment.
+_body<A>(arch const *A,words const []word,start,end,idx,bound uint,paths *Vec<Trips>) ?(Trips,uint) uses alloc:
+ up=words[end] as uint
+ if !(_op(up)==0x13&&_f3(up)==0&&_dst(up)==idx&&_src(up)==idx&&imm_i(up)==1): return none
+ writes=1<<idx
+ paths.clear();paths.reserve(end-start+1);paths.push(Trips{Range{2,2},Range{2,2}})
+ i=end
+ while i>start:
+  i--
+  w=words[i] as uint;op=_op(w)
+  r=paths[end-i-1]
+  if is_j(w)||op==0x63:
+   if op==0x63&&_f3(w) in 2,3: return none
+   j=arch.branch_target(w,i)
+   if j<0||(j as uint)<=i||(j as uint)>end: return none
+   other=paths[end-(j as uint)]
+   r=if is_j(w): other else: r.join(other)
+  elif _plain(w):
+   _,mask=gpr_rw(w)
+   if (mask&((1<<idx)|(1<<bound)))!=0: return none
+   writes|=mask
+   if i+1<end:
+    if j=_odd_branch(arch,w,words[i+1] as uint,i,idx): r.odd=paths[end-j].odd.step()
+  else: return none
+  paths.push(r.step())
+ (paths[paths.len-1],writes)
+
+_match(words const []word,loop Loop,pc,exit uint) bool:
+ if loop.last<=loop.head||loop.last+1>=words.len: return false
+ if is_j(words[loop.last] as uint): pc==loop.head else: pc<loop.head&&exit==loop.last+1
+
+Walk.phase<A>(arch const *A,words const []word,loop Loop,exit uint,paths *Vec<Trips>) ?Phase uses alloc:
+ latch=words[loop.last] as uint;top=is_j(latch)
+ guard=words[pc] as uint;idx=_src(guard);r=_rhs(guard);bound=origin[r]
+ if idx==0||origin[idx]!=ZERO||bound<ARG: return none
+ fixed++
+ start=pc+1;after=exit;pre=0;take=Walk{}
+ if top&&_f3(guard)==BR_LTU:
+  start=exit;after=pc+1
+ elif _f3(guard)!=BR_GEU: return none
+ if !top:
+  if _op(latch)!=0x63||_f3(latch)!=BR_LTU||_src(latch)!=idx: return none
+  start=loop.head;r=_rhs(latch)
+  take=Walk{pc=pc+1 =origin =spill =first =second}
+  if !take.seek(arch,words,start)||take.origin[idx]!=ZERO||take.origin[r]!=bound: return none
+  pre=take.fixed
+ if start<=pc||start>=loop.last: return none
+ body=Body{start,loop.last+1}
+ if body.has(after)||body.overlaps(first)||body.overlaps(second): return none
+ if arch.branch_target(latch,loop.last)!=(loop.head as int): return none
+ trips,writes=_body(arch,words,start,loop.last-1,idx,r,paths) else return none
+ for n..32:
+  if (writes&(1<<n))!=0||(!top&&origin[n]!=take.origin[n]): origin[n]=0
+ spill=Spill{}
+ pc=after
+ if first.end==0: first=body else: second=body
+ Phase{bound,if top: trips.step() else: trips,pre}
+
+// Walk the loop exits in execution order. A rotated body starts at
+// its branch target, while a header-tested body can lie beyond the
+// second guard in the final layout.
+_cost<A>(arch const *A,words const []word,a,b Loop,paths *Vec<Trips>) ?Cost uses alloc:
+ if words.len==0||words[words.len-1]!=RET_W: return none
+ walk=Walk{};walk.origin[0]=ZERO
+ for r in A0..A7+1: walk.origin[r]=(r-A0+ARG) as byte
+ if !walk.guard(arch,words): return none
+ p=arch.branch_target(words[walk.pc] as uint,walk.pc)
+ if p<0||(p as uint)<=walk.pc||(p as uint)>=words.len: return none
+ exit=p as uint
+ one=_match(words,a,walk.pc,exit);two=_match(words,b,walk.pc,exit)
+ if one==two: return none
+ first=walk.phase(arch,words,if one: a else: b,exit,paths) else return none
+ if !walk.guard(arch,words): return none
+ q=arch.branch_target(words[walk.pc] as uint,walk.pc)
+ if q<0||(q as uint)<=walk.pc||(q as uint)>=words.len: return none
+ other=if one: b else: a
+ if !_match(words,other,walk.pc,q as uint): return none
+ second=walk.phase(arch,words,other,q as uint,paths) else return none
+ if !walk.seek(arch,words,words.len-1): return none
+ Cost{first,second,walk.fixed+1}
+
+// Charge a possible unpaired even trip to the fixed-cost savings.
+_extra(a,b Phase) ?uint:
+ if a.bound!=b.bound: return none
+ if b.trips.even.hi+b.trips.odd.hi>a.trips.even.lo+a.trips.odd.lo: return none
+ if b.trips.even.hi>a.trips.even.lo: b.trips.even.hi-a.trips.even.lo else: 0
+
+// For normally returning compiler-emitted leaves, each strict unsigned
+// guard permits exactly its ABI argument's value in trips without wrapping.
+struct Rv64Pairs {}
+Rv64Pairs.compare<A>(arch const *A,ordinary,candidate const []word,
+ first,second,next_first,next_second Loop) bool uses alloc:
+ use paths=vec.new<Trips>()
+ a=_cost(arch,ordinary,first,second,&paths) else return false
+ b=_cost(arch,candidate,next_first,next_second,&paths) else return false
+ i=_extra(a.first,b.first) else return false
+ j=_extra(a.second,b.second) else return false
+ b.fixed+b.first.entry+b.second.entry+i+j<=a.fixed

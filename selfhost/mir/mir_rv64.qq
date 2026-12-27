@@ -155,7 +155,7 @@ Emit.scalar(words const []word) bool:
  true
 
 Emit.loop_ok(words const []word,fixes const []Fixup,base uint) bool uses alloc:
- mir_native_cost.permits(self,words,a.words[..],fixes,a.fixups[..],base,FX_TRAP,2)
+ mir_native_cost.permits_rv64(self,words,a.words[..],fixes,a.fixups[..],base,FX_TRAP)
 
 select<G>(g *G,fid uint,body mir_abi.Body) bool uses alloc:
  if !g.a.rv64||g.err.len!=0: return false
