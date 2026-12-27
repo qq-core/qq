@@ -192,11 +192,14 @@ def run(*cmd, status=0):
     return out
 
 
+def case_names(path):
+    return re.findall(r'^test "([^"]+)"', (ROOT / path).read_text(), re.M)
+
+
 def tests(compiler, target, files):
     out = run(compiler, "test", "--json", "--release", "--warn-leaks", "-t", target, *files)
     report = json.loads(out)
-    expected = Counter((path, name) for path in files for name in
-                       re.findall(r'^test "([^"]+)"', (ROOT / path).read_text(), re.M))
+    expected = Counter((path, name) for path in files for name in case_names(path))
     cases = report["cases"]
     seen = Counter((case["file"], case["name"]) for case in cases)
     if (seen != expected or set(files) != {path for path, _ in seen}
