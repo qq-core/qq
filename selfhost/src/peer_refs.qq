@@ -11,7 +11,8 @@ struct Walk:
  names,fields,methods Vec<str>
  in_const,in_lambda,structs_ready bool
  first,fn_idx,globals,local_start,recv_s,recv_n uint
- decl_s,decl_n,field_start uint
+ md peer_field_types.ModuleRanges
+ field_start uint
  tags Vec<_Binding>
  sites,field_tags Vec<byte>
  unknown_fields,values bool
@@ -20,6 +21,14 @@ Walk.close() uses alloc { structs.close(); names.close(); fields.close(); method
 // Indexing an SDK Vec or Buf uses its stored length, even through a pointer.
 // A generic parameter could also refer to either container.
 FREE=0; BOUND=1; RAW_PTR=2; UNCERTAIN=3; LOCAL_TYPE=4; LOCAL_PTR=5
+
+_type_parameter(w const *Walk,name str) bool:
+ with w
+ if fn_idx==NO: return false
+ f=ctx.fndecls[fn_idx]
+ for i..f.tp_n: if ctx.strs[f.tp_s+i]==name: return true
+ for i..recv_n: if ctx.strs[recv_s+i]==name: return true
+ false
 
 Walk._tag(ty uint) byte uses mem:
  if ty==NO: return BOUND
@@ -31,10 +40,7 @@ Walk._tag(ty uint) byte uses mem:
    return if ptr: LOCAL_PTR else: LOCAL_TYPE
  if !ptr: return BOUND
  if (t.kind==TE_NAMED && t.s=="Buf") || (t.kind==TE_QUAL && t.s2=="Buf") || (t.kind==TE_GENERIC && t.s2=="Vec"): return BOUND
- if t.kind==TE_NAMED && fn_idx!=NO:
-  f=ctx.fndecls[fn_idx]
-  for i..f.tp_n: if ctx.strs[f.tp_s+i]==t.s: return BOUND
-  for i..recv_n: if ctx.strs[recv_s+i]==t.s: return BOUND
+ if t.kind==TE_NAMED&&_type_parameter(self,t.s): return BOUND
  RAW_PTR
 
 Walk._site(ex Expr) byte uses mem:
@@ -104,19 +110,27 @@ Walk._hide_fields():
  if sites.len==0: return
  fields.clear(); field_tags.clear(); unknown_fields=true
 
-Walk._fields(name str,hide bool=false) uses alloc mem:
+Walk._field_tag(formal,n,actual,ty uint) byte uses mem:
+ arg=if n==0: NO else: peer_field_types.argument(ctx,formal,n,actual,ty)
+ if arg!=NO:
+  t=ctx.tys[arg]
+  if !(t.kind==TE_NAMED&&_type_parameter(self,t.s))&&peer_field_types.sdk_container(ctx,md,t): return BOUND
+ _tag(ty)
+
+Walk._fields(name str,hide bool=false,arg_s uint=0,arg_n uint=0) uses alloc mem:
  if !structs_ready:
   structs_ready=true
-  for i in decl_s..decl_s+decl_n:
+  for i in md.decl_s..md.decl_s+md.decl_n:
    d=ctx.decls[i]
    if d.kind==DK_STRUCT && structs.get(d.name)==none: structs.set(d.name,i)
  if di=structs.get(name):
   d=ctx.decls[di]
+  n=if arg_n==d.b: arg_n else: 0
   for j..d.d:
    field=ctx.fields[d.c+j]
    if !_pending(field.name): continue
    fields.push(field.name)
-   if sites.len>0: field_tags.push(_tag(field.ty))
+   if sites.len>0: field_tags.push(_field_tag(d.a,n,arg_s,field.ty))
  elif hide: _hide_fields()
 
 Walk._open(ty uint,hide bool=false) uses alloc mem:
@@ -124,7 +138,7 @@ Walk._open(ty uint,hide bool=false) uses alloc mem:
  t=ctx.tys[ty]
  if t.kind==TE_PTR: t=ctx.tys[t.a]
  if t.kind==TE_NAMED: _fields(t.s,hide)
- elif t.kind==TE_GENERIC && t.s.len==0: _fields(t.s2,hide)
+ elif t.kind==TE_GENERIC&&t.s.len==0: _fields(t.s2,hide,t.a,t.b)
  elif hide: _hide_fields()
 
 Walk._literal(id uint) uint:
@@ -301,7 +315,7 @@ Walk._fn(ps,pn,ret,rs,rn,es,en,bs,bn uint) uses alloc mem:
  _list(es,en)
 
 Walk._scan(m Mod) uses alloc mem:
- decl_s=m.decl_s; decl_n=m.decl_n
+ md=peer_field_types.ModuleRanges{m.decl_s m.decl_n m.imp_s m.imp_n}
  // Constant evaluation recognizes a local array's length before a module member.
  for i..m.decl_n:
   d=ctx.decls[m.decl_s+i]

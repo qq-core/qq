@@ -1,0 +1,46 @@
+/// Resolve an opened field's pointee when it names a parameter of the record.
+import ast.*
+
+pkg struct ModuleRanges: decl_s,decl_n,imp_s,imp_n uint
+
+pkg argument(ctx const *Ctx,formal,n,actual,field uint) uint:
+ ty=ctx.tys[field]
+ if ty.kind!=TE_PTR: return NO
+ inner=ctx.tys[ty.a]
+ if inner.kind!=TE_NAMED: return NO
+ for i..n: if ctx.strs[formal+i]==inner.s: return ctx.ids[actual+i]
+ NO
+
+_from_sdk(ctx const *Ctx,imp Import,path str) bool:
+ str.strip_suffix(imp.path,".qq")==path&&(imp.target==NO||(imp.target<ctx.mods.len&&ctx.mods[imp.target].is_std))
+
+// A standalone package scan has no resolved targets. The std/ paths are
+// reserved for SDK imports in mounted packages.
+pkg sdk_container(ctx const *Ctx,md ModuleRanges,te TyExpr) bool:
+ name=if te.kind==TE_NAMED: te.s else: te.s2
+ owner=if te.kind==TE_NAMED: "" else: te.s
+ path=""
+ if te.kind==TE_GENERIC&&name=="Vec"&&te.b==1: path="std/vec"
+ elif te.kind in TE_NAMED,TE_QUAL&&name=="Buf": path="std/str"
+ else: return false
+ if owner.len>0:
+  found=false
+  for i..md.imp_n:
+   imp=ctx.imports[md.imp_s+i]
+   if import_alias(imp)!=owner: continue
+   if !_from_sdk(ctx,imp,path): return false
+   found=true
+  return found
+ for i..md.decl_n:
+  d=ctx.decls[md.decl_s+i]
+  if (d.kind in DK_STRUCT,DK_ENUM,DK_IFACE)&&d.name==name: return false
+ // Selective imports outrank wildcards. The prelude applies in their absence.
+ selected=false;valid=true;prelude=true
+ for i..md.imp_n:
+  imp=ctx.imports[md.imp_s+i]
+  if imp.kind==IK_ALL: prelude=prelude&&_from_sdk(ctx,imp,path)
+  elif imp.kind==IK_LIST:
+   for j..imp.item_n:
+    if ctx.imp_items[imp.item_s+j].name!=name: continue
+    selected=true;valid=valid&&_from_sdk(ctx,imp,path)
+ if selected: valid else: prelude

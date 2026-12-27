@@ -67,7 +67,8 @@ impl Rule {
         let cap = NAMES.iter().find(|(bit, _)| *bit == v.bit).unwrap().1;
         let grant = NAMES.iter().filter(|(b, _)| (self.allow | v.bit) & b != 0)
             .map(|(_, s)| format!("\"{s}\"")).collect::<Vec<_>>().join(", ");
-        format!("unsafe_policy: dependency '{name}' uses disallowed capability '{cap}' in '{}' ({}:{line}). Add under [allow-unsafe] in qq.toml: {name} = [{grant}]", v.symbol, file.display())
+        format!("unsafe_policy: dependency '{name}' uses disallowed capability '{cap}' in '{}' ({}:{line}). \
+                 Add under [allow-unsafe] in qq.toml: {name} = [{grant}]", v.symbol, file.display())
     }
 
     fn report(&self, v: Violation, sm: &SourceMap, diags: &mut DiagBag) {
@@ -112,7 +113,7 @@ impl Rule {
                 }
             }
         }
-        let mut scope = Scope::new(arena, module);
+        let mut scope = Scope::new(arena, module, sdk.modules);
         if needs(MEM) || needs(MMIO) { scope.collect(); }
         for (index, expr, span) in nodes(&arena.exprs, module.file) {
             let binding = || scope.sites.get(&ExprId(index as u32)).copied().unwrap_or(Binding::Free);
