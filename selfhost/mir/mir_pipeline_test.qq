@@ -182,3 +182,39 @@ test "one branch cannot pay for a new spill before the condition":
     r=run(&o,&p,[a,11,n],[],256)
     want=if a==7: 77*n elif n&1==1: a+11 else: 0
     assert(r.status==DONE&&r.value==want)
+
+test "eliminating every edge move permits reuse across a loop":
+ use m=_lower(r"f(a,d,n uint,cold,take bool) uint:
+ if cold:
+  first=a/d
+  if take: return first
+  return (a/d)^first
+ mask=(~0)>>(d&63)
+ total=a^mask
+ for i..n&31:
+  total+=(i^a)/((~0)>>(d&63))
+ total
+")
+ o,p=mir_opt.optimize_and_allocate(&m,9) else {assert(false);return}
+ assert(mir_locations.valid(&o,&p)&&p.slots==0&&p.moves.len==0&&_count(&o,BO_SHR)==1)
+ for d in [0,1,63,64]:
+  r=run(&o,&p,[17,d,7,0,0],[],256)
+  mask=(~0)>>(d&63);want=17^mask
+  for i..7: want+=(i^17)/mask
+  assert(r.status==DONE&&r.value==want)
+  c=run(&o,&p,[17,d,7,1,1],[],256)
+  if d==0: assert(c.status==DIV_ZERO)
+  else: assert(c.status==DONE&&c.value==17/d)
+
+test "partial reuse must not keep the final invariant product inside the loop":
+ use m=_lower(r"f(a,b,n uint) uint:
+ s=a^((a+b)*(a^(b<<13)))
+ for i..n:
+  x=a*((a+b)*(a^(b<<13)))
+  s+=x^i
+ s
+")
+ o,p=mir_opt.optimize_and_allocate(&m,11) else {assert(false);return}
+ assert(o.blocks.len==4&&mir_locations.valid(&o,&p))
+ body=o.blocks[2]
+ for i in body.first..body.end: assert(o.code[i].op!=BO_MUL)

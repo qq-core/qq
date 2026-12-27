@@ -44,9 +44,11 @@ pkg work(m const *Mir) uint:
  b=m.blocks[m.blocks.len-2]
  b.end-b.first-b.params
 
+pkg eligible(m const *Mir) bool:
+ m.blocks.len==4&&m.blocks[1].term.kind==BRANCH&&m.blocks[2].term.kind==JUMP&&work(m)>=4
+
 pkg transform(src const *Mir) ?Mir uses alloc:
- if src.blocks.len!=4||src.blocks[1].term.kind!=BRANCH||src.blocks[2].term.kind!=JUMP: return none
- if work(src)<4: return none
+ if !eligible(src): return none
  use lifted=mir_licm.transform(src) else return none
  m const *Mir=&lifted
  if m.blocks.len!=4: return none

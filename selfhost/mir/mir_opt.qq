@@ -362,7 +362,11 @@ _advance(m const *Mir,p const *mir_alloc.Plan,regs uint,
  q=mir_alloc.allocate(&candidate,regs) else return none
  if q.slots>p.slots||q.regs>p.regs: return none
  if pass==_LICM&&q.moves.len!=0&&!mir_coalesce.coalesce(&candidate,&q): return none
- if q.moves.len>p.moves.len: return none
+ if q.moves.len>p.moves.len:
+  // Partial reuse can leave an invariant inside an otherwise rotatable loop.
+  if pass!=_GVN||q.regs>=p.regs||q.slots!=0||mir_rotate.eligible(m): return none
+  // With no spills or moves left, even a fully coalesced base cannot do better.
+  if !mir_coalesce.coalesce(&candidate,&q)||q.moves.len!=0: return none
  if q.slots!=0:
   if _stack_traffic(&candidate,&q)>_stack_traffic(m,p): return none
   if pass==_GVN:
