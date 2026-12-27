@@ -105,7 +105,7 @@ def check_help(qq, work, *, seed=False):
 def check_tooling_forwarding(pure, seed, root, run):
     for code, hints in (
         ("E122", ("return owned data", "Call the target directly", "'Fn' closure")),
-        ("E123", ("'drop_val(&self.field)' then assign 'self.field = next'", "'drop_val(p)' then assign '*p'")),
+        ("E123", ("'.take()'", "'mem.replace(p, next)' from 'std/mem'", "live slot")),
     ):
         args = ("explain", code, "--json")
         explanation = run(pure, *args)
@@ -113,7 +113,9 @@ def check_tooling_forwarding(pure, seed, root, run):
         assert run(seed, *args) == explanation
         report = json.loads(explanation[1])
         assert report["code"] == code and report["level"] == "error", report
-        assert all(hint in report["action"] for hint in hints), report
+        action = report["action"]
+        if not all(hint in action for hint in hints) or (code == "E123" and "drop_val(" in action):
+            raise AssertionError(report)
 
     empty_path = dict(os.environ, PATH=str(root / "missing tools"))
     doctor = run(pure, "doctor", "--json", env=empty_path)
