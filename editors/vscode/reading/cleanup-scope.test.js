@@ -5,10 +5,14 @@ function checkLocalScalarCalls(read, preview, style) {
 struct Handle: n uint
 Handle.close() {}
 size(n uint) uint: n+1
-checked(n uint) uint!empty:
+count(): 42
+negative(): -7
+keep(n uint): n
+cast_count(n uint): n as int
+checked(n uint) !empty:
  if n==0: fail empty
  n
-make_handle(n uint) Handle: Handle{n}
+make_handle(n uint): Handle{n}
 keep_type<str>(x str) str: x
 plain_calls(flag bool,x uint) uint:
  if flag:
@@ -19,13 +23,21 @@ plain_calls(flag bool,x uint) uint:
  0
 propagated(n uint) uint!empty:
  use third=checked(n)?
- third
+ use copied=keep(third)
+ use fourth=checked(copied)?
+ use inferred_count=count()
+ fourth+inferred_count
+neg() int:
+ use value=negative()
+ use converted=cast_count(1)
+ value+converted
 label() str: "abc"
 label_length<str>(x str) uint:
  use text=label()
  text.len
 resources(size fn(uint) Handle,n uint,s str) uint uses alloc:
- use shadow=size(n)
+ use scalar=keep(n)
+ use shadow=size(scalar)
  use owned=make_handle(n)
  use generic=keep_type(Handle{5})
  use imported=words.buf_from(s)
@@ -40,11 +52,16 @@ resources(size fn(uint) Handle,n uint,s str) uint uses alloc:
   assert.match(plain, [/first = size\(x\)/, /let first = size\(x\)/, /first := size\(x\)/][style - 1])
   assert.match(plain, [/except empty:/, /err\.tag === "empty"/, /err\.Error\(\) == "empty"/][style - 1])
   assert.match(plain, [/third = checked\(n\)/, /const third = checked\(n\)/, /third, err := checked\(n\)/][style - 1])
+  assert.match(plain, [/fourth = checked\(copied\)/, /const fourth = checked\(copied\)/, /fourth, err := checked\(copied\)/][style - 1])
+  assert.match(plain, [/copied = keep\(third\)/, /const copied = keep\(third\)/, /copied := keep\(third\)/][style - 1])
+  assert.match(plain, [/inferred_count = count\(\)/, /const inferred_count = count\(\)/, /inferred_count := count\(\)/][style - 1])
+  assert.match(plain, [/value = negative\(\)/, /const value = negative\(\)/, /value := negative\(\)/][style - 1])
+  assert.match(plain, [/converted = cast_count\(1\)/, /const converted = cast_count\(1\)/, /converted := cast_count\(1\)/][style - 1])
   assert.match(plain, [/text = label\(\)/, /const text = label\(\)/, /text := label\(\)/][style - 1])
   const owned = text.slice(text.indexOf('resources'))
   const cleanup = [/closing\(/g, /using (?:shadow|owned|generic|imported) =/g, /defer \w+\.close\(\)/g]
   assert.equal(owned.match(cleanup[style - 1])?.length, 4, owned)
-  for (const name of ['first', 'second', 'third', 'text']) {
+  for (const name of ['first', 'second', 'third', 'fourth', 'copied', 'inferred_count', 'scalar', 'value', 'converted', 'text']) {
     const start = source.indexOf(`use ${name}=`) + 4
     const hits = sites.filter(s => s.start === start)
     assert.equal(hits.length, 1, name)

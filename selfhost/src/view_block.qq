@@ -393,7 +393,7 @@ _block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,fn_
  with tree
  if count==0&&tuple!=none {raw=true;return}
  mark=names.len;scope=view_scope.State{}
- cleanup=NO;level=depth
+ cleanup=view_cleanup.State{stack=NO};level=depth
  tasks=py_tasks.len;defer py_tasks.truncate(tasks)
  if bind.len>0: names.push(Binding{name=bind ty=NO})
  if count==0&&lang==PY {v.line(seen);v.put("pass")}

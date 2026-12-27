@@ -2,6 +2,9 @@
 import ast.*
 import view_expr.*
 
+struct ScalarResult: callee uint,plain bool
+struct State: stack uint,scalar [4]ScalarResult
+
 // Both stacks dispose interleaved resources and callbacks in reverse registration order.
 _stack(use v *View,stack *uint,id uint):
  if *stack!=NO: return
@@ -78,16 +81,60 @@ _plain_type(use v *View,id uint,length bool,check_params bool=true) bool:
  for item in imp_items: if item.name==t.s: return false
  true
 
+// Bound the work to prove a fallible callee result.
+_short_result(body str,rows uint) bool:
+ size=body.len
+ if size>512+rows: return false
+ // Count either line ending as one byte near the limit.
+ if size>512:
+  for i in 1..body.len: if body[i]=='\n'&&body[i-1]=='\r': size--
+ size<=512
+
+// Resolve only a result that is independent of the caller's bindings.
+_inferred_scalar(use v *View,di uint) bool:
+ with tree
+ f=&fndecls[di]
+ if f.fallible:
+  if f.body_n==0||f.par_n==0: return false
+  last=stmts[ids[f.body_s+f.body_n-1]].line
+  if f.line==0||last<f.line||last>idx.nlines||last-f.line>16: return false
+  start=idx.offs[f.line-1]
+  end=if last<idx.offs.len: idx.offs[last] else: src.len
+  if !_short_result(src[start..end],last-f.line+1): return false
+  return _plain_type(v,view_fn_result.inferred(tree,*f),false,check_params=false)
+ if f.body_n!=1: return false
+ st=&stmts[ids[f.body_s]]
+ if !(st.kind in SK_EXPR,SK_RETURN)||st.a==NO: return false
+ if view_lit.constant(tree,st.a): return true
+ e=&exprs[st.a]
+ if e.kind==EK_UNARY&&e.a==UO_NEG: return exprs[e.b].kind in EK_INT,EK_FLOAT
+ // A cast can wrap an expression with an inferred error contract.
+ if e.kind==EK_CAST&&(exprs[e.b].kind==EK_IDENT||view_lit.constant(tree,e.b)):
+  return _plain_type(v,e.a,false,check_params=false)
+ if e.kind==EK_IDENT:
+  n=f.par_n;n min=16
+  for i..n:
+   p=&params[f.par_s+i]
+   if p.name==e.s: return _plain_type(v,p.ty,false,check_params=false)
+ false
+
 // Resolve the call where it appears. An earlier initializer can see a different callee.
-_plain_call(use v *View,e Expr) bool:
+_plain_call(use v *View,e Expr,cleanup *State) bool:
  with tree
  call=if e.kind in EK_TRY,EK_CATCH: exprs[e.a] else: e
  if call.kind!=EK_CALL||exprs[call.a].kind!=EK_IDENT: return false
  di=view_names.declaration(v,call)
  if di==NO: return false
- f=fndecls[di]
+ f=&fndecls[di]
+ if f.recv.len>0||f.tp_n>0||f.rtp_n>0: return false
  // The caller's type parameters cannot shadow a return type declared in the callee.
- f.recv.len==0&&f.tp_n==0&&f.rtp_n==0&&_plain_type(v,f.ret,false,check_params=false)
+ if f.ret!=NO: return _plain_type(v,f.ret,false,check_params=false)
+ // Cache only the result proof. Resolve the name in the current scope first.
+ key=di+1;entry=&cleanup.scalar[di%cleanup.scalar.len]
+ if entry.callee!=key:
+  scalar=_inferred_scalar(v,di)
+  entry.callee=key;entry.plain=scalar
+ entry.plain
 
 _plain(use v *View,id uint) bool:
  with tree
@@ -130,7 +177,7 @@ _value(use v *View,st Stmt,written bool,held uint=NO) uses alloc:
  if !v.available("len",true)||view_names.type_parameter(v,"len"): v.put("qq.")
  v.expr(st.a);v.put(")")
 
-pkg resource(use v *View,stack *uint,id,start,count uint,fn_body,written bool) uses alloc:
+pkg resource(use v *View,cleanup *State,id,start,count uint,fn_body,written bool) uses alloc:
  with tree
  st=stmts[id]
  // Python would overwrite the outer binding. A JS initializer would read an
@@ -144,10 +191,11 @@ pkg resource(use v *View,stack *uint,id,start,count uint,fn_body,written bool) u
  // A field on an imported or generic record might be a handle or a count.
  e=exprs[st.a]
  if e.kind==EK_FIELD&&e.s=="len"&&view_length.resolve(v,e)>=tys.len {raw=true;return}
- plain=_plain_call(v,e)
+ plain=_plain_call(v,e,cleanup)
  held=_acquire(v,id)
  if held!=NO&&(!plain||lang==JS): v.line(seen)
  if plain: return _value(v,st,written,held)
+ stack=&cleanup.stack
  if lang==PY:
   if *stack==NO&&has_cleanup(tree,start,count): _stack(v,stack,id)
   if *stack!=NO:
@@ -175,8 +223,8 @@ pkg resource(use v *View,stack *uint,id,start,count uint,fn_body,written bool) u
   _unlinked(v,st.s);v.put(".close()")
   if !fn_body: v.put(" })")
 
-pkg deferred(use v *View,stack *uint,id uint,fn_body bool) uses alloc:
- st=tree.stmts[id]
+pkg deferred(use v *View,cleanup *State,id uint,fn_body bool) uses alloc:
+ st=tree.stmts[id];stack=&cleanup.stack
  if lang!=GO: _stack(v,stack,id)
  if lang==PY:
   v.put("@");v.put(source_names[*stack]);v.put(".callback");v.line(seen)
