@@ -55,8 +55,9 @@ pkg Walk.open() bool {b=self.here();m.blocks[b].term.kind==0}
 
 // Snapshots select only bindings in the enclosing scope. Branch-local
 // bindings never flow to siblings or survive an exit from the scope.
-pkg Walk.enter(saved const []uint) uint uses alloc:
+pkg Walk.enter(saved const []uint,pending uint=ABSENT) uint uses alloc:
  b=m.start()
+ self.resolve(pending,b)
  for i,id in saved:
   if id==ABSENT: locals[i]=ABSENT
   else:
@@ -70,11 +71,12 @@ Walk.link(saved const []uint,target uint=0) Edge uses alloc:
   if id!=ABSENT: m.args.push(locals[i])
  Edge{=target =first count=m.args.len-first}
 
-pkg Walk.jump(saved const []uint,target uint=0,result uint=ABSENT) uint uses alloc:
+// Return the first arm as an edge link, just as fork does for a branch.
+pkg Walk.jump(saved const []uint,target uint,result uint=ABSENT) uint uses alloc:
  b=self.here();e=self.link(saved,target)
  if result!=ABSENT {m.args.push(result);e.count++}
  m.blocks[b].term=Exit{kind=JUMP yes=e}
- b
+ b*2
 
 // Thread pending edges through their target fields until the destination
 // opens. The low bit selects the arm. A jump has only the first arm.
@@ -104,7 +106,7 @@ pkg Walk.return_value(value uint) bool uses alloc:
  if returns.active:
   use caller=vec.from(locals[..base])
   at=self.jump(caller[..],returns.target,value)
-  returns.target=at*2
+  returns.target=at
  else:
   if owner.ty!=0: mir_owner.finish(m,&locals,[])
   b=self.here();m.blocks[b].term=Exit{kind=RET =value}
@@ -114,27 +116,25 @@ pkg Walk.return_value(value uint) bool uses alloc:
 pkg Walk.return_none() bool uses alloc:
  use caller=vec.from(locals[..base])
  at=self.jump(caller[..],returns.missing)
- returns.missing=at*2
+ returns.missing=at
  true
 
 pkg Walk.resume(at uint) uses alloc:
  use caller=vec.from(locals[..])
- join=self.enter(caller[..])
- self.resolve(at,join)
+ _=self.enter(caller[..],at)
 
 pkg Walk.call_result(value,target uint) uint uses alloc:
  if value==ABSENT||target==ABSENT: return value
  use caller=vec.from(locals[..])
- at=self.jump(caller[..],target,value)*2
- join=self.enter(caller[..])
- self.resolve(at,join)
+ at=self.jump(caller[..],target,value)
+ _=self.enter(caller[..],at)
  m.param(m.code[value].ty)
 
 pkg Walk.leave_loop(c *Cycle,stop bool) uses alloc:
  if owner.ty!=0: mir_owner.finish(m,&locals,c.saved)
  at=self.jump(c.saved,if stop: c.stop else: c.skip)
- if stop: c.stop=at*2
- else: c.skip=at*2
+ if stop: c.stop=at
+ else: c.skip=at
 
 // An if arm and a loop break both transfer their surviving locals.
 // Mixed live and cleared predecessors need an adapter on each live edge.
@@ -142,8 +142,7 @@ pkg Walk.leave_loop(c *Cycle,stop bool) uses alloc:
 pkg join_edges(w *Walk,saved const []uint,exits uint) bool uses alloc:
  if exits==ABSENT: return true
  if w.owner.ty==0:
-  join=w.enter(saved)
-  w.resolve(exits,join)
+  _=w.enter(saved,exits)
   return true
  use shape=vec.from(saved)
  if !mir_owner.unify(w.m,exits,&shape): return false
@@ -164,11 +163,10 @@ pkg join_edges(w *Walk,saved const []uint,exits uint) bool uses alloc:
     if x!=ABSENT&&w.m.code[x].ty!=w.m.code[w.locals[i]].ty:
      tag=w.m.add(Inst{op=ARM ty=PENDING x=w.locals[i]})
      w.locals[i]=tag
-   pending=w.jump(saved,pending)*2
+   pending=w.jump(saved,pending)
   else:
    _=w.redirect(exits,pending)
    pending=exits
   exits=edge.target
- join=w.enter(shape[..])
- w.resolve(pending,join)
+ _=w.enter(shape[..],pending)
  true

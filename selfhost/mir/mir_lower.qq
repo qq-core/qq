@@ -33,18 +33,15 @@ _choose(sm const *Sema,w *Walk,condition,yes,no uint) uint uses alloc:
  use saved=vec.from(w.locals[..])
  taken=ABSENT;missed=ABSENT
  if !_condition(sm,w,saved[..],condition,&taken,&missed): return ABSENT
- w.resolve(taken,w.m.blocks.len)
- _=w.enter(saved[..])
+ _=w.enter(saved[..],taken)
  a=if yes==NO: w.m.lit(1,BIT) else: _expr(sm,w,yes)
  if a==ABSENT: return ABSENT
- first=w.jump(saved[..],0,a)
- w.resolve(missed,w.m.blocks.len)
- _=w.enter(saved[..])
+ first=w.jump(saved[..],ABSENT,a)
+ _=w.enter(saved[..],missed)
  b=if no==NO: w.m.lit(0,BIT) else: _expr(sm,w,no)
  if b==ABSENT: return ABSENT
  _=w.jump(saved[..],w.m.blocks.len,b)
- join=w.enter(saved[..])
- w.m.blocks[first].term.yes.target=join
+ _=w.enter(saved[..],first)
  ty=w.m.code[a].ty
  w.m.param(ty)
 
@@ -84,10 +81,8 @@ _match(sm const *Sema,w *Walk,scrut,s,n uint) uint uses alloc:
     if cond==ABSENT: return ABSENT
     w.fork(cond,scope,live[..],&taken,&missed)
     if j+1!=arm.p_n:
-     w.resolve(missed,w.m.blocks.len);missed=ABSENT
-     _=w.enter(live[..])
-   w.resolve(taken,w.m.blocks.len)
-   _=w.enter(scope)
+     _=w.enter(live[..],missed);missed=ABSENT
+   _=w.enter(scope,taken)
   w.locals.truncate(top)
   st=sm.ctx.stmts[sm.ctx.ids[arm.b_s]]
   if st.kind==SK_RETURN: return ABSENT
@@ -95,13 +90,11 @@ _match(sm const *Sema,w *Walk,scrut,s,n uint) uint uses alloc:
   if y==ABSENT: return ABSENT
   if i==0: ty=w.m.code[y].ty
   if w.m.code[y].ty!=ty: return ABSENT
-  exits=w.jump(scope,exits,y)*2
+  exits=w.jump(scope,exits,y)
   if !last:
    w.locals.push(ABSENT)
-   w.resolve(missed,w.m.blocks.len)
-   _=w.enter(live[..])
- join=w.enter(scope)
- w.resolve(exits,join)
+   _=w.enter(live[..],missed)
+ _=w.enter(scope,exits)
  w.m.param(ty)
 
 _call(sm const *Sema,w *Walk,ex Expr,info ExprInfo) uint uses alloc:
@@ -222,8 +215,7 @@ _compare_list(sm const *Sema,w *Walk,saved const []uint,ex Expr,taken,missed *ui
    else:
     w.locals[pos]=right
     w.fork(cmp,next_scope[..],saved,&next,missed)
-   w.resolve(next,w.m.blocks.len)
-   _=w.enter(next_scope[..])
+   _=w.enter(next_scope[..],next)
  true
 
 // Branch directly to the selected continuation. Only a value context
@@ -238,8 +230,7 @@ _condition(sm const *Sema,w *Walk,saved const []uint,id uint,taken,missed *uint)
   if ex.a==BO_LAND:
    if !_condition(sm,w,saved,ex.b,&next,missed): return false
   elif !_condition(sm,w,saved,ex.b,taken,&next): return false
-  w.resolve(next,w.m.blocks.len)
-  _=w.enter(saved)
+  _=w.enter(saved,next)
   return _condition(sm,w,saved,ex.c,taken,missed)
  v=_expr(sm,w,id)
  if v==ABSENT: return false
@@ -257,14 +248,12 @@ _guard(sm const *Sema,w *Walk,c *Cycle,id,kind,rhs uint) bool uses alloc:
  use saved=vec.from(w.locals[..])
  taken=ABSENT;missed=ABSENT
  if !_condition(sm,w,saved[..],id,&taken,&missed): return false
- w.resolve(missed,w.m.blocks.len)
- _=w.enter(saved[..])
+ _=w.enter(saved[..],missed)
  if kind==GK_RETURN:
   if !_ret(sm,w,rhs): return false
  elif kind in GK_BREAK,GK_CONT: w.leave_loop(c,kind==GK_BREAK)
  else: return false
- w.resolve(taken,w.m.blocks.len)
- _=w.enter(saved[..])
+ _=w.enter(saved[..],taken)
  true
 
 _if(sm const *Sema,w *Walk,c *Cycle,d IfData,tail bool) bool uses alloc:
@@ -272,21 +261,19 @@ _if(sm const *Sema,w *Walk,c *Cycle,d IfData,tail bool) bool uses alloc:
  use saved=vec.from(w.locals[..])
  taken=ABSENT;missed=ABSENT
  if !_condition(sm,w,saved[..],d.cond,&taken,&missed): return false
- w.resolve(taken,w.m.blocks.len)
- _=w.enter(saved[..])
+ _=w.enter(saved[..],taken)
  if !_stmts(sm,w,c,d.th_s,d.th_n,tail): return false
  more=d.el_n!=0||d.eb_n!=0
  exits=if more: ABSENT else: missed
  if w.open():
   if w.owner.ty!=0: mir_owner.finish(w.m,&w.locals,saved[..])
-  exits=w.jump(saved[..],exits)*2
+  exits=w.jump(saved[..],exits)
  if more:
-  w.resolve(missed,w.m.blocks.len)
-  _=w.enter(saved[..])
+  _=w.enter(saved[..],missed)
   if !_otherwise(sm,w,c,d,tail): return false
   if w.open():
    if w.owner.ty!=0: mir_owner.finish(w.m,&w.locals,saved[..])
-   exits=w.jump(saved[..],exits)*2
+   exits=w.jump(saved[..],exits)
  join_edges(w,saved[..],exits)
 
 _otherwise(sm const *Sema,w *Walk,c *Cycle,d IfData,tail bool) bool uses alloc:
@@ -307,15 +294,13 @@ _select_owner(sm const *Sema,w *Walk,sid,id uint) bool uses alloc:
  use saved=vec.from(w.locals[..])
  taken=ABSENT;missed=ABSENT
  if !_condition(sm,w,saved[..],d.cond,&taken,&missed): return false
- w.resolve(taken,w.m.blocks.len)
- _=w.enter(saved[..])
+ _=w.enter(saved[..],taken)
  if !mir_owner.assign(sm,w.owner,w.m,&w.locals,sid,a.a): return false
  use left=vec.from(w.locals[..])
- yes=w.jump(left[..],ABSENT)*2
- w.resolve(missed,w.m.blocks.len)
- _=w.enter(saved[..])
+ yes=w.jump(left[..],ABSENT)
+ _=w.enter(saved[..],missed)
  if !mir_owner.assign(sm,w.owner,w.m,&w.locals,sid,b.a): return false
- no=w.jump(left[..],yes)*2
+ no=w.jump(left[..],yes)
  join_edges(w,left[..],no)
 
 // Reserve a private slot for the range limit. It is evaluated exactly
@@ -341,8 +326,7 @@ _loop(sm const *Sema,w *Walk,st Stmt,si StmtInfo) bool uses alloc:
    cond=_bin(w,if st.flag: BO_LE else: BO_LT,w.locals[iv],w.locals[top])
    w.branch(cond,saved[..],&taken,&c.stop)
   elif !_condition(sm,w,saved[..],st.a,&taken,&c.stop): return false
-  w.resolve(taken,w.m.blocks.len)
-  _=w.enter(c.saved)
+  _=w.enter(c.saved,taken)
  if counted&&st.filter!=NO&&!_guard(sm,w,&c,st.filter,GK_CONT,NO): return false
  s=if counted: st.c else: st.b
  n=if counted: st.d else: st.c
@@ -351,8 +335,7 @@ _loop(sm const *Sema,w *Walk,st Stmt,si StmtInfo) bool uses alloc:
  if c.skip!=ABSENT:
   if counted:
    if w.open(): _=w.jump(c.saved,w.m.blocks.len)
-   step=w.enter(c.saved)
-   w.resolve(c.skip,step)
+   _=w.enter(c.saved,c.skip)
   else: w.resolve(c.skip,head)
  if w.open():
   if counted:
@@ -362,8 +345,7 @@ _loop(sm const *Sema,w *Walk,st Stmt,si StmtInfo) bool uses alloc:
     more=_bin(w,BO_LT,w.locals[iv],w.locals[top])
     taken=ABSENT
     w.branch(more,saved[..],&taken,&c.stop)
-    w.resolve(taken,w.m.blocks.len)
-    _=w.enter(c.saved)
+    _=w.enter(c.saved,taken)
    one=w.m.lit(1)
    next=_bin(w,BO_ADD,w.locals[iv],one)
    w.locals[iv]=next
