@@ -63,7 +63,7 @@ pub(super) fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid
 // Accept only the address of a single record with the exact callback parameter type.
 pub(super) fn record_arg(c: &Checked, id: ExprId, ty: TyId) -> Option<(ExprId, StructId)> {
     let Ty::Closure { params, .. } = c.types.get(ty) else { return None };
-    let [param] = params.as_slice() else { return None };
+    let [param] = &params[..] else { return None };
     let Ty::Ptr { is_const: true, inner } = *c.types.get(*param) else { return None };
     let Ty::Struct(sid) = *c.types.get(inner) else { return None };
     let addr = match *c.program.arena.get_expr(id).0 {

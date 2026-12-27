@@ -138,7 +138,7 @@ pub(super) fn collect_read_records(c: &Checked, sum: &mut Summary, thunks: &[(Fn
     if thunks.is_empty() { return; }
     for (i, ty) in c.types.tys.iter().enumerate() {
         let Ty::Closure { params, ret, effects, .. } = ty else { continue };
-        let [arg] = params.as_slice() else { continue };
+        let [arg] = &params[..] else { continue };
         if *ret != c.types.void || effects.0 & (Effects::MEM.0 | Effects::STATE.0) != 0
             || sum.fnptr[i].glob_p != 0 { continue; }
         let Ty::Ptr { inner, is_const: true } = *c.types.get(*arg) else { continue };
