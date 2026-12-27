@@ -44,6 +44,7 @@ test "optional and required nullable fields distinguish absence and bad values":
  assert(failed==2)
 
 enum Kind: message,ack
+enum PrefixTag: longer,x
 struct Envelope: kind,data Field
 struct Message: id uint,body str
 enum Event: message(Message),ack(uint)
@@ -59,10 +60,18 @@ test "a discriminator selects one payload type even when the payload comes first
  match x:
   .message(m): assert(m.id==7&&m.body=="hi")
   .ack(_): assert(false)
- y=_event("{\"kind\":\"ack\",\"data\":4}")?
- match y:
-  .ack(i): assert(i==4)
-  .message(_): assert(false)
+ for doc in ["{\"kind\":\"ack\",\"data\":4}","{\"kind\":\"\\u0061ck\",\"data\":4}",
+  "{\"kind\":\"\\u0061\\u0063\\u006b\",\"data\":4}"]:
+  y=_event(doc)?
+  match y:
+   .ack(i): assert(i==4)
+   .message(_): assert(false)
+ e=read<Envelope>("{\"kind\":\"\\u0078\"}")?
+ assert(e.kind.tag<PrefixTag>()?==PrefixTag.x)
+ empty=read<Envelope>("{\"kind\":\"\"}")?
+ invalid=false
+ _=empty.kind.tag<PrefixTag>() !badtype {invalid=true} !_ {assert(false)}
+ assert(invalid)
  for s in ["{\"kind\":\"ack\"}","{\"data\":4}"]:
   absent=false
   _=_event(s) !missing {absent=true} !_ {assert(false)}

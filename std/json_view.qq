@@ -27,7 +27,8 @@ Field.tag<T>() T!missing|badtype:
  if s.len<2||s[0]!='"'||s[s.len-1]!='"': fail badtype
  label=s[1..s.len-1]
  for v in T.variants:
-  if json.key_eq(label,v.name): return v.value
+  if label==v.name: return v.value
+  if label.len>v.name.len&&(label[0]=='\\'||label[0]==v.name[0])&&json.key_eq(label,v.name): return v.value
  fail badtype
 
 /// Reads a struct of `Field` members in one pass. The first matching key wins, including escaped spellings.
