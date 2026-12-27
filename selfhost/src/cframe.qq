@@ -143,6 +143,7 @@ pkg emit_main(g *CGen, entry uint, is_test bool) uses alloc mem:
  if proc: w(g, "struct sigaction sa={0},old;sa.sa_handler=qq_pipe;sigemptyset(&sa.sa_mask);sa.sa_flags=SA_RESTART;\nif(!sigaction(SIGPIPE,&sa,&old)&&old.sa_handler==SIG_IGN)signal(SIGPIPE,SIG_IGN);\n")
  else: w(g, "signal(SIGPIPE,SIG_IGN);\n")
  w(g, "#endif\n")
+ if has(g, BI_READ_FD): w(g,"#ifdef _WIN32\nqq_enable_binary_stdin();\n#endif\n")
  if g.trace { diff_trace.c_emit_main(g, entry, is_test); return }
  if !is_test:
   f=g.sm.fns[entry]

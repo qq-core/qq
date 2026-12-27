@@ -1,0 +1,17 @@
+import cgen.*
+
+/// Read redirected stdin as bytes and keep the existing console mode.
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <windows.h>
+static inline void qq_enable_binary_stdin(void) {
+ HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+ if (!input || input == INVALID_HANDLE_VALUE) return;
+ DWORD type = GetFileType(input);
+ if (type == FILE_TYPE_DISK || type == FILE_TYPE_PIPE)
+  (void)_setmode(0, _O_BINARY);
+}
+#endif
+")

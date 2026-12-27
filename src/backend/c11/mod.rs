@@ -152,6 +152,7 @@ fn emit_main_start(s: &mut String, u: &Used, args: bool) {
         s.push_str(" signal(SIGPIPE, SIG_IGN);\n");
     }
     s.push_str("#endif\n");
+    if u.has(RuntimeFn::ReadFd) { s.push_str("#ifdef _WIN32\n qq_enable_binary_stdin();\n#endif\n"); }
 }
 
 pub fn emit_c(prog: &MirProgram, entry: Option<FnId>, report_mode: bool) -> String {
@@ -314,6 +315,9 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
     }
     if prog.globals_size > 0 && u.globals {
         let _ = writeln!(s, "static _Alignas(16) uint8_t qq_globals[{}];", prog.globals_size);
+    }
+    if driver != Driver::Library && u.has(ReadFd) {
+        s.push_str(embedded_runtime(include_str!("../../../selfhost/src/cgen_stdin.qq")));
     }
     extern_abi::emit(s, prog, u);
 }

@@ -90,6 +90,20 @@ fn interp_and_emitters_smoke_poll_fds() {
 }
 
 #[test]
+fn c11_binary_stdin_is_executable_only() {
+    let src = "main() int uses io:\n data byte[1]\n trust { read_fd(0, &data[0], 1) }\n";
+    let (_, _, mir) = compile_src(src).unwrap();
+    let unit = c11::emit_c(&mir, None, false);
+    assert!(unit.contains("qq_read_fd") && !unit.contains("qq_enable_binary_stdin"));
+    let entry = mir.main_fn.unwrap();
+    for app in [c11::emit_c(&mir, Some(entry), false), c11::emit_test_driver_c(&mir, &[entry])] {
+        let helper = app.find("void qq_enable_binary_stdin(void)").unwrap();
+        let main = app.find("int main(").unwrap();
+        assert!(helper < app.find(" qq_f0(").unwrap() && app[main..].contains("qq_enable_binary_stdin();"));
+    }
+}
+
+#[test]
 fn const_arrays_all_backends() {
     let src = "\
 const N = 4

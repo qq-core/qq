@@ -69,6 +69,7 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
  w(g, "#if defined(__GNUC__) || defined(__clang__)\n#define QQ_PACKED __attribute__((packed))\n#define QQ_COLD __attribute__((cold))\n#define QQ_MALLOC __attribute__((malloc))\n#define QQ_UNLIKELY(x) __builtin_expect(!!(x), 0)\n#else\n#define QQ_PACKED\n#define QQ_COLD\n#define QQ_MALLOC\n#define QQ_UNLIKELY(x) (x)\n#endif\n")
  w(g, "typedef struct { uint8_t *ptr; uint64_t len; } qqt_str;\n")
  w(g, "#if defined(__APPLE__)\n#define QQ_SYM(s) __asm__(\"_\" s)\n#else\n#define QQ_SYM(s) __asm__(s)\n#endif\n")
+ if !library && has(g, BI_READ_FD): cgen_stdin.emit(g)
 
 pkg emit_write_fd(g *CGen, library bool) uses alloc mem:
  w(g, "static int64_t qq_write_fd(uint64_t fd,const uint8_t *p,uint64_t n){if(fd>INT32_MAX)return -1;if(fd==1)fflush(stdout);else if(fd==2)fflush(stderr);if(!n)return 0;ssize_t r;\n")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that both C11 compilers preserve raw file bytes on Windows."""
+"""Check raw Windows C11 file and redirected stdin bytes on both compilers."""
 from __future__ import annotations
 
 import argparse
@@ -12,13 +12,19 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 PAYLOAD = b"A\r\nB\x1aC\x00D"
 PROGRAM = r'''import std/fs
+import std/io
 
 const PAYLOAD = "A\r\nB\x1aC\x00D"
 main() int!open|read|write uses io alloc:
- if arg(1)=="read":
+ mode=arg(1)
+ if mode=="stdin"||mode=="stdin-eof":
+  use data=io.read_stdin() !read: return 8
+  want=if mode=="stdin-eof": "" else: PAYLOAD
+  return if data.as_str()==want: 0 else: 7
+ if mode=="read":
   data=fs.read_all("raw.in")?
   return if data.as_str()==PAYLOAD: 0 else: 7
- if arg(1)=="append":
+ if mode=="append":
   f=fs.open_append("raw.out")?
   f.write_all(PAYLOAD)?
  else:
@@ -27,8 +33,10 @@ main() int!open|read|write uses io alloc:
 '''
 
 
-def run(argv, tmp, settings):
-    return subprocess.run(argv, cwd=tmp, env=settings, capture_output=True, timeout=60)
+def run(argv, tmp, settings, **streams):
+    if "input" not in streams:
+        streams.setdefault("stdin", subprocess.DEVNULL)
+    return subprocess.run(argv, cwd=tmp, env=settings, capture_output=True, timeout=60, **streams)
 
 
 def build(argv, tmp, settings):
@@ -50,6 +58,25 @@ def check_binary(argv, tmp, settings):
         want = (b"prefix" if mode == "append" else b"") + PAYLOAD
         if result.returncode or raw_out.read_bytes() != want:
             failures.append((mode, result.returncode, result.stderr, raw_out.read_bytes(), want))
+    return failures
+
+
+def check_stdin(argv, tmp, settings):
+    raw = tmp / "stdin.in"
+    raw.write_bytes(PAYLOAD)
+    failures = []
+
+    def check(label, mode, status=0, **streams):
+        result = run([*argv, mode], tmp, settings, **streams)
+        if result.returncode != status or result.stdout or result.stderr:
+            failures.append((label, result.returncode, result.stdout, result.stderr, status))
+
+    check("stdin pipe", "stdin", input=PAYLOAD)
+    check("stdin EOF", "stdin-eof", input=b"")
+    with raw.open("rb") as source:
+        check("stdin file", "stdin", stdin=source)
+    with raw.open("wb") as source:
+        check("stdin read error", "stdin", status=8, stdin=source)
     return failures
 
 
@@ -82,10 +109,11 @@ def main():
         for name, compiler in (("Stage 0", args.stage0), ("Selfhost", args.selfhost)):
             build([compiler.resolve(), "build", "--release", "-t", "c11", "-o", generated, source], tmp, env)
             build([cc, "-std=c11", "-O2", generated, "-o", binary], tmp, env)
-            if problems := check_binary([*runner, binary], tmp, env):
+            argv = [*runner, binary]
+            if problems := check_binary(argv, tmp, env) + check_stdin(argv, tmp, env):
                 failures[name] = problems
             else:
-                print(f"PASS {name} C11 file read, truncate/write and append preserve bytes")
+                print(f"PASS {name} C11 files and redirected stdin preserve bytes")
         if failures:
             raise AssertionError(failures)
 
