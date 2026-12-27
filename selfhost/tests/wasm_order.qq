@@ -15,3 +15,12 @@ test "Local groups compete for the last short Wasm index":
   assert(out.as_str()=="\x02\x01\x7f\x02\x7e")
   assert(ins[0].a==0 && ins[3].a==np)
   assert(ins[1].a!=ins[2].a && ins[1].a>=edge && ins[2].a>=edge)
+
+test "A block type index can end in the call opcode":
+ // Type 2048 is 80 10 in signed LEB128. Only the following call should move.
+ body="\x00\x02\x80\x10\x10\x01\x0b\x0b"
+ use ids=vec.new<uint>()
+ for i in [0,2,1]: ids.push(i)
+ use out=str.buf_new()
+ rewrite_calls(body.ptr,0,body.len,&ids,&out)
+ assert(out.as_str()=="\x00\x02\x80\x10\x10\x02\x0b\x0b")

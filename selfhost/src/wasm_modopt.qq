@@ -25,27 +25,8 @@ intern_type(m *ModIR, pts []byte, rts []byte) uint uses alloc:
 
 // Return the type prefix referenced directly by instructions. Function indices are remapped separately.
 _scan_body_calls(p const *byte, s, e uint, out *Vec<uint>) uint uses alloc mem:
- pin = 0; pos = s; ng = r_uleb(p, &pos, e)
- for _g..ng { _= r_uleb(p, &pos, e); pos++ }
- while pos < e:
-  op = trust { p[pos] as uint }; pos++
-  if op == UNREACHABLE || op == 0x01 || op == ELSE || op == END || op == RET || op == DROP || op == SELECT || (op >= 0x45 && op <= 0xc4): continue
-  elif op == BLOCK || op == LOOP || op == IF:
-   ty = r_sleb(p, &pos, e)
-   if ty >= 0: pin max= (ty as uint) + 1
-  elif op == MEM_SIZE || op == MEM_GROW { pos++ }
-  elif op == CALL { out.push(r_uleb(p, &pos, e)) }
-  elif op == BR || op == BR_IF || (op >= LGET && op <= GSET) { _= r_uleb(p, &pos, e) }
-  elif op == BR_TABLE { cnt = r_uleb(p, &pos, e); for _i..(cnt + 1): _= r_uleb(p, &pos, e) }
-  elif op == CALL_IND { pin max= r_uleb(p, &pos, e) + 1; pos++ }
-  elif op >= 0x28 && op <= 0x3e { _= r_uleb(p, &pos, e); _= r_uleb(p, &pos, e) }
-  elif op == I32_CONST || op == I64_CONST { trust { while pos < e && (p[pos] & 0x80) != 0 { pos++ } }; if pos < e: pos++ }
-  elif op == 0x43 { pos += 4 }
-  elif op == 0x44 { pos += 8 }
-  elif op == 0xfd { if read_simd(p, &pos, e).op == DEL: return ast.NO }
-  elif op == 0xfc { sub = r_uleb(p, &pos, e); if sub == 0x0a: pos += 2 elif sub == 0x0b: pos += 1 elif sub > 7: return ast.NO }
-  else: return ast.NO
- pin
+ pos=s;op,pin,_=next_site(p,&pos,e,out)
+ if op==ast.NO: ast.NO else: pin
 
 /// Reorders/compacts defined functions according to `order[new_f] = old_f` (`order.len == new_n`).
 apply_fn_order(m *ModIR, order *Vec<uint>) uses alloc mem:
@@ -380,37 +361,19 @@ pass_global_consts(m *ModIR) bool uses alloc mem:
  budget = 124 - m.n_globs
  hcap = 4096; hmask = hcap - 1
  use hval = vec.zeros<uint>(hcap); use hcnt = vec.zeros<uint>(hcap); use hkind = vec.zeros<byte>(hcap); use hsl = vec.zeros<byte>(hcap)
- use bstk = vec.with_cap<byte>(32)
- bp = m.bbuf.ptr as const *byte
+ bp=m.bbuf.ptr as const *byte
  for f..cur_n:
-  pos = m.bs[f]; e = m.be[f]; ng = r_uleb(bp, &pos, e)
-  for _g..ng { _= r_uleb(bp, &pos, e); pos++ }
-  bstk.clear(); ld = 0
-  while pos < e:
-   op = trust { bp[pos] as uint }; pos++
-   if op == END { if bstk.len > 0 { if bstk[bstk.len - 1] == (LOOP as byte) && ld > 0: ld--; bstk.len-- }; continue }
-   if op == UNREACHABLE || op == 0x01 || op == ELSE || op == RET || op == DROP || op == SELECT || (op >= 0x45 && op <= 0xc4): continue
-   elif op == BLOCK || op == LOOP || op == IF { bstk.push(op as byte); if op == LOOP: ld++; pos++ }
-   elif op == MEM_SIZE || op == MEM_GROW { pos++ }
-   elif op == BR || op == BR_IF || op == CALL || (op >= LGET && op <= GSET) { _= r_uleb(bp, &pos, e) }
-   elif op == BR_TABLE { cnt = r_uleb(bp, &pos, e); for _i..(cnt + 1): _= r_uleb(bp, &pos, e) }
-   elif op == CALL_IND { _= r_uleb(bp, &pos, e); pos++ }
-   elif op >= 0x28 && op <= 0x3e { _= r_uleb(bp, &pos, e); _= r_uleb(bp, &pos, e) }
-   elif op == I32_CONST || op == I64_CONST:
-    p0 = pos; v = r_sleb(bp, &pos, e) as uint; sl = pos - p0
-    if ld == 0 && sl >= 3:
-     kd = (if op == I64_CONST: 2 else: 1) as byte
-     kv = if op == I64_CONST: v else: ((v as i32) as int) as uint
-     h = ((kv ^ (kd as uint)) * 0x9e3779b97f4a7c15) ^ (kv >> 32); s = h & hmask
-     for _p..16:
-      if hkind[s] == 0 { hkind[s] = kd; hval[s] = kv; hcnt[s] = 1; hsl[s] = sl as byte; break }
-      if hkind[s] == kd && hval[s] == kv { hcnt[s] += 1; break }
-      s = (s + 1) & hmask
-   elif op == 0x43 { pos += 4 }
-   elif op == 0x44 { pos += 8 }
-   elif op == 0xfd: _ = read_simd(bp, &pos, e)
-   elif op == 0xfc { sub = r_uleb(bp, &pos, e); if sub == 0x0a: pos += 2 elif sub == 0x0b: pos += 1 }
-   else: break
+  e=m.be[f];pos=body_start(bp,m.bs[f],e)
+  while pos<e:
+   op,kv,at=next_site(bp,&pos,e)
+   if op==ast.NO: return false
+   if op==END: break
+   kd=(if op==I64_CONST: 2 else: 1) as byte
+   s=(((kv^(kd as uint))*0x9e3779b97f4a7c15)^(kv>>32))&hmask
+   for _..16:
+    if hkind[s]==0 {hkind[s]=kd;hval[s]=kv;hcnt[s]=1;hsl[s]=(pos-at-1) as byte;break}
+    if hkind[s]==kd&&hval[s]==kv {hcnt[s]+=1;break}
+    s=(s+1)&hmask
  use gmap = vec.filled<uint>(hcap, ast.NO)
  added = 0
  for _step..budget:
@@ -424,35 +387,21 @@ pass_global_consts(m *ModIR) bool uses alloc mem:
   m.new_g_vt.push(if hkind[bi] == 2: I64 as byte else: I32 as byte); m.new_g_val.push(hval[bi]); added++
  if added == 0: return false
  use nbuf = str.buf_with_cap(m.bbuf.len); use nbs = vec.with_cap<uint>(cur_n); use nbe = vec.with_cap<uint>(cur_n)
- bp2 = m.bbuf.ptr as const *byte
+ bp2=m.bbuf.ptr as const *byte
  for f..cur_n:
-  s0 = nbuf.len; pos = m.bs[f]; e = m.be[f]; run_s = pos; ng = r_uleb(bp2, &pos, e)
-  for _g..ng { _= r_uleb(bp2, &pos, e); pos++ }
-  bstk.clear(); ld = 0
-  while pos < e:
-   op_p = pos; op = trust { bp2[pos] as uint }; pos++
-   if op == END { if bstk.len > 0 { if bstk[bstk.len - 1] == (LOOP as byte) && ld > 0: ld--; bstk.len-- }; continue }
-   if op == UNREACHABLE || op == 0x01 || op == ELSE || op == RET || op == DROP || op == SELECT || (op >= 0x45 && op <= 0xc4): continue
-   elif op == BLOCK || op == LOOP || op == IF { bstk.push(op as byte); if op == LOOP: ld++; pos++ }
-   elif op == MEM_SIZE || op == MEM_GROW { pos++ }
-   elif op == BR || op == BR_IF || op == CALL || (op >= LGET && op <= GSET) { _= r_uleb(bp2, &pos, e) }
-   elif op == BR_TABLE { cnt = r_uleb(bp2, &pos, e); for _i..(cnt + 1): _= r_uleb(bp2, &pos, e) }
-   elif op == CALL_IND { _= r_uleb(bp2, &pos, e); pos++ }
-   elif op >= 0x28 && op <= 0x3e { _= r_uleb(bp2, &pos, e); _= r_uleb(bp2, &pos, e) }
-   elif op == I32_CONST || op == I64_CONST:
-    p0 = pos; v = r_sleb(bp2, &pos, e) as uint
-    if ld == 0 && pos - p0 >= 3:
-     kd = (if op == I64_CONST: 2 else: 1) as byte
-     kv = if op == I64_CONST: v else: ((v as i32) as int) as uint
-     h = ((kv ^ (kd as uint)) * 0x9e3779b97f4a7c15) ^ (kv >> 32); s = h & hmask; gid = ast.NO
-     for _p..16 { if hkind[s] == 0: break; if hkind[s] == kd && hval[s] == kv { gid = gmap[s]; break }; s = (s + 1) & hmask }
-     if gid != ast.NO { buf_copy(&nbuf, bp2, run_s, op_p); gget(&nbuf, gid); run_s = pos }
-   elif op == 0x43 { pos += 4 }
-   elif op == 0x44 { pos += 8 }
-   elif op == 0xfd: _ = read_simd(bp2, &pos, e)
-   elif op == 0xfc { sub = r_uleb(bp2, &pos, e); if sub == 0x0a: pos += 2 elif sub == 0x0b: pos += 1 }
-   else: break
-  buf_copy(&nbuf, bp2, run_s, e); nbs.push(s0); nbe.push(nbuf.len)
+  s0=nbuf.len;run_s=m.bs[f];e=m.be[f];pos=body_start(bp2,run_s,e)
+  while pos<e:
+   op,kv,at=next_site(bp2,&pos,e)
+   if op==END||op==ast.NO: break
+   kd=(if op==I64_CONST: 2 else: 1) as byte
+   s=(((kv^(kd as uint))*0x9e3779b97f4a7c15)^(kv>>32))&hmask
+   for _..16:
+    if hkind[s]==0: break
+    if hkind[s]==kd&&hval[s]==kv:
+     if gmap[s]!=ast.NO {buf_copy(&nbuf,bp2,run_s,at);gget(&nbuf,gmap[s]);run_s=pos}
+     break
+    s=(s+1)&hmask
+  buf_copy(&nbuf,bp2,run_s,e);nbs.push(s0);nbe.push(nbuf.len)
  m.bbuf.clear(); m.bbuf.push(nbuf.as_str())
  m.bs.clear(); m.bs.extend_slice(nbs[..]); m.be.clear(); m.be.extend_slice(nbe[..])
  m.globs_ch = true; m.changed = true; true

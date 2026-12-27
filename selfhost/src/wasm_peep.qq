@@ -375,6 +375,8 @@ decode_body(p const *byte,s,e uint,ins *Vec<WInsn>,bt *Vec<uint>) bool uses allo
   elif op==BLOCK||op==LOOP||op==IF||op==MEM_SIZE||op==MEM_GROW:
    if pos>=e: return false
    a=trust {p[pos] as uint};pos++
+   // The local passes model only single-byte value types and empty blocks.
+   if (op in BLOCK,LOOP,IF)&&!(64<=a<128): return false
    ins.push(WInsn{op=op as byte a=a b=0})
   elif op==BR||op==BR_IF||op==CALL||(op>=LGET&&op <=GSET) {ins.push(WInsn{op=op as byte a=r_uleb(p,&pos,e) b=0})}
   elif op==BR_TABLE:
@@ -427,25 +429,50 @@ encode_insns(out *Buf,ins *Vec<WInsn>,bt *Vec<uint>) uses alloc mem:
    out.push_byte(0xfc);uleb(out,w.a)
    if w.a==0x0a {out.push_byte(0);out.push_byte(0)} elif w.a==0x0b {out.push_byte(0)}
 
-rewrite_calls(p const *byte,s,e uint,remap *Vec<uint>,out *Buf) uses alloc mem:
+pkg body_start(p const *byte,s,e uint) uint uses mem:
  pos=s;ng=r_uleb(p,&pos,e)
- for _g..ng {_=r_uleb(p,&pos,e);pos++}
- rp=remap.ptr;rn=remap.len;run_s=s
- while pos < e:
-  op=trust {p[pos] as uint};pos++
-  if op==UNREACHABLE||op==0x01||op==ELSE||op==END||op==RET||op==DROP||op==SELECT||(op>=0x45&&op <=0xc4): continue
-  elif op==BLOCK||op==LOOP||op==IF||op==MEM_SIZE||op==MEM_GROW {pos++}
+ for _..ng {if pos>=e: return e;_=r_uleb(p,&pos,e);pos++}
+ pos
+
+// Collect or remap direct calls, or stop at the next cold integer worth pooling.
+// Cold scans resume outside loops. Remapping returns the start of the final untouched span.
+pkg next_site(p const *byte,pos *uint,e uint,indices ?*Vec<uint>=none,out ?*Buf=none) (uint,uint,uint) uses alloc mem:
+ depth=0;pin=0;run_s=*pos;i=run_s;cold=indices==none
+ if !cold: i=body_start(p,i,e)
+ while i<e:
+  at=i;op=trust {p[i] as uint};i++
+  if 0x45<=op<=0xc4||(op in UNREACHABLE,0x01,ELSE,RET,DROP,SELECT): continue
+  if LGET<=op<=GSET||(op in I32_CONST,I64_CONST,BR,BR_IF,MEM_SIZE,MEM_GROW):
+   if cold&&depth==0&&(op==I32_CONST||op==I64_CONST):
+    v=r_sleb(p,&i,e)
+    if i-at>=4 {*pos=i;return (op,if op==I32_CONST: ((v as i32) as int) as uint else: v as uint,at)}
+   else: trust {while i<e {b=p[i];i++;if b<128: break}}
+  elif op==END {if depth>0: depth--}
+  elif op in BLOCK,LOOP,IF:
+   if i<e&&trust {(p[i]&0xc0)==0x40}: i++
+   else {ty=r_sleb(p,&i,e);if ty>=0: pin max=(ty as uint)+1}
+   if op==LOOP||depth>0: depth++
   elif op==CALL:
-   a0=pos;a=r_uleb(p,&pos,e)
-   if a < rn {na=trust {rp[a]};if na!=a {buf_copy(out,p,run_s,a0);uleb(out,na);run_s=pos}}
-  elif op==BR||op==BR_IF||(op>=LGET&&op <=GSET) {_=r_uleb(p,&pos,e)}
-  elif op==BR_TABLE {cnt=r_uleb(p,&pos,e);for _i..(cnt+1): _=r_uleb(p,&pos,e)}
-  elif op==CALL_IND {_=r_uleb(p,&pos,e);pos++}
-  elif op>=0x28&&op <=0x3e {_=r_uleb(p,&pos,e);_=r_uleb(p,&pos,e)}
-  elif op==I32_CONST||op==I64_CONST {trust {while pos < e&&(p[pos] & 0x80)!=0 {pos++}};if pos < e: pos++}
-  elif op==0x43 {pos+=4}
-  elif op==0x44 {pos+=8}
-  elif op==0xfd: _=read_simd(p,&pos,e)
-  elif op==0xfc {sub=r_uleb(p,&pos,e);if sub==0x0a: pos+=2 elif sub==0x0b: pos+=1}
-  else {buf_copy(out,p,run_s,e);return}
+   a=r_uleb(p,&i,e)
+   if ids=indices:
+    if dst=out:
+     if a<ids.len&&ids[a]!=a {buf_copy(dst,p,run_s,at+1);uleb(dst,ids[a]);run_s=i}
+    else: ids.push(a)
+  elif op==CALL_IND {pin max=r_uleb(p,&i,e)+1;_=r_uleb(p,&i,e)}
+  elif op==BR_TABLE:
+   n=r_uleb(p,&i,e)
+   if n>=e-i: return (ast.NO,0,run_s)
+   for _..(n+1): _=r_uleb(p,&i,e)
+  elif 0x28<=op<=0x3e {_=r_uleb(p,&i,e);_=r_uleb(p,&i,e)}
+  elif op==0x43: i+=4
+  elif op==0x44: i+=8
+  elif op==0xfd {if read_simd(p,&i,e).op==DEL: return (ast.NO,0,run_s)}
+  elif op==0xfc:
+   sub=r_uleb(p,&i,e)
+   if sub==0x0a: i+=2 elif sub==0x0b: i+=1 elif sub>7: return (ast.NO,0,run_s)
+  else: return (ast.NO,0,run_s)
+ (END,pin,run_s)
+
+rewrite_calls(p const *byte,s,e uint,remap *Vec<uint>,out *Buf) uses alloc mem:
+ pos=s;_,_,run_s=next_site(p,&pos,e,remap,out)
  buf_copy(out,p,run_s,e)
