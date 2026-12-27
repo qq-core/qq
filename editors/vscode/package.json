@@ -2,7 +2,7 @@
   "name": "qq",
   "displayName": "qq",
   "description": "Edit, read, run and test qq programs with the compiler’s built-in language server.",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "publisher": "a1eksis",
   "icon": "media/icon.png",
   "galleryBanner": { "color": "#153d37", "theme": "dark" },
