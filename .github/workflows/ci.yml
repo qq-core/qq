@@ -449,6 +449,7 @@ jobs:
             "$work/wasmtime.tar.xz" | sha256sum --check
           tar --extract --xz --file "$work/wasmtime.tar.xz" --directory "$work" \
             --strip-components=1 "$dist/wasmtime"
+          python3 -B bench/test_backend_parity.py --wasmtime "$work/wasmtime"
           python3 -B bench/wasm_wasi.py --qq ./bin/qq --wasmtime "$work/wasmtime"
           python3 -B bench/test_optional_void_backends.py --qq ./bin/qq --wasmtime "$work/wasmtime" -t wasm32-wasi
           python3 -B bench/test_mir_nonx64.py --qq ./bin/qq --wasmtime "$work/wasmtime"

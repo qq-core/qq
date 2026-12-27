@@ -1,0 +1,76 @@
+import std/math
+
+// One argument count selects each path without recompiling the program.
+mut trace=0
+struct Owner: tag uint,arr uint[2]
+
+Owner.close() uses state:
+ trace=trace*10+tag
+ arr[0]=0
+ arr[1]=0
+
+make(tag uint) Owner: Owner{tag,[11,17]}
+
+index(n uint) uint!missing uses state:
+ trace=trace*10+2
+ if n==2: fail missing
+ n-1
+
+project(n uint) uint!missing uses state:
+ use outer=make(5)
+ defer: trace=trace*10+4
+ value=make(3).arr[index(n)?]
+ trace=trace*10+1
+ value+outer.arr[1]
+
+recover(n uint) uint uses state:
+ project(n) !missing:
+  trace=trace*10+6
+  31
+
+maybe(n uint) ?uint:
+ if n==1: return none
+ 7
+
+extend(n uint) ?uint: maybe(n)?+1
+
+sum(xs const []uint,f Fn(uint) uint) uint:
+ total=0
+ for x in xs: total+=f(x)
+ total
+
+// A bad index precedes a zero divisor when both fail.
+mix(s str,k,d,x uint) uint: ((x^(s[k] as uint))<<k)/d
+
+numbers(n uint) uses io:
+ min int=-9223372036854775807-1
+ divisor=-(n as int)
+ print_i(min/divisor)
+ print_i(min%divisor)
+ print_u(0xffff_ffff_ffff_ffff+n)
+ print_i((-8 as int)>>(64+n))
+ zero=(n-n) as f64
+ nan=zero/zero
+ print_u(math.f64_bits(-zero))
+ print_u((1.0/zero) as uint)
+ print_i(nan as int)
+ assert(nan!=nan&&!(nan<zero)&&!(nan>=zero))
+
+main() int uses io state panic:
+ n=args_len()
+ xs=[2,3,5,7]
+ if n==3: assert(n!=3)
+ if n==4: return xs[n] as int
+ if n==5: return (100/(n-5)) as int
+ if n==6: return xs[n-3..n-4].len as int
+ if n==7: return (100%(n-7)) as int
+ if n==8: trap()
+ if n>=9: return mix("abc",n-7,n>>4,n) as int
+ v=recover(n)
+ print_u(v)
+ print_u(trace)
+ offset=extend(n) ??13
+ print_u(sum(xs[n..],|x|x*v+offset))
+ print_u(mix("abc",n,n+1,v))
+ numbers(n)
+ 47
