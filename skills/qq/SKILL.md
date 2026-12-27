@@ -11,9 +11,9 @@ Check `qq --version` and use the project SDK. Start at the requested file or `qq
 
 - Import modules at file scope. `import std/fs` and `use f=fs.open(path)?` open a file and close it at scope exit. Functions start with their name, not `fn`. Write `add(x,y uint) uint: x+y`. Effects follow the result. Use `rc int=0` for signed exit codes.
 - `byte`, `half`, `word` and `uint` are unsigned. `int` is signed. `T[N]` is an array, `[]T` a writable slice and `const []T` a read-only slice. `str` is a read-only byte view and can be passed directly to `const []byte` parameters. Byte literals include `'a'`, `'\\'` and `'\n'`.
-- Indent one space after `:` or use braces. Write `v=if ok: a else: b` for a value and `if ok { ... }` for a branch. Use `if true:` to give a local owner a shorter scope. Unwrap with `x=opt else return 0`. Write `Pt{1,2}` for a record literal or `p Pt=.{1,2}` when the type is known. `while i<n:` and `for x in xs:` loop. For owned closures, write `move || { ... }` or indent after `move ||:`.
+- After `:` write one statement or indent one space. Use `if ok { ... }` for several inline statements and `if true:` for a shorter scope. `v=if ok: a else: b` yields a value. `x=opt else return 0` unwraps. Use `Pt{1,2}` for a record literal or `p Pt=.{1,2}`. Only loops such as `for x in xs:` take `break` and `continue`. Use `move || { ... }` or indent after `move ||:`.
 - Chain branches with `elif`. Use `pub import parse: decode` to re-export a public name. At statement start, `use name = value` declares an ownership binding.
-- Local types follow the name as in `mask byte[4] = [...]`. Constants use `const X:uint = 1`. Declare a zeroed fixed array as `rbuf byte[16384]`. Array literals list elements explicitly.
+- File-scope constants use `const X:uint=1`. Local types follow the name. `rbuf byte[16384]` is a zeroed array. List each array element.
 - Use `opt ?? v` on `none`. Exit with `opt ?? return v`, `opt ?? fail tag`, `opt ?? break` or `opt ?? continue`. Put setup before a direct exit in `opt ?? { ... }`. Inside braces, including closures and handlers, nest `if ok { ... }` and `while ok { ... }`.
 - Define `enum E: a b(uint)`. `==` and `!=` compare values of the same fieldless enum. Use `match` for enums with payloads. `a|b` needs identical bindings. `?T` holds a value or `none`. `opt==none` checks absence without moving the payload. Unwrap with `if x=opt:` or `opt?`.
 - Declare errors with `type E=a|b` and return `R!E`. Raise with `fail tag`. Propagate with `return f()?` or final `f()?` even when sets match. Handle any tag with `!_: ...`. E112 marks an unhandled call. Handle `read() uint!bad(uint): fail bad(3)` with `read() !bad(n): n`. Executables support `uint` payloads on direct calls to non-generic functions with all arguments supplied. Use bare tags for other runtime cases.
@@ -21,7 +21,7 @@ Check `qq --version` and use the project SDK. Start at the requested file or `qq
 
 ## Ownership and effects
 
-- `s str=buf` borrows a `Buf`. `s=buf` moves it. Finish using a view before changing its owner. A method can borrow the whole record until its last view use.
+- `s str=buf` borrows a `Buf`. `s=buf` moves it. Finish using views before changing their owner. A method can borrow the whole record until its last view use. Records drop owned fields unless they define `close()`.
 - For E123 through a `*T` parameter, close or drop the old value before replacing it, or mutate in place. Use `Buf.take()` or `Vec.take()` to transfer storage. To return owning fields from local records, write `return (row.name.take(), row.items.take())`. Through a pointer, clear before reusing with `.clear()` and `.push()`. Read vectors with `.as_const_slice()`.
 - E130 and E132 describe borrow conflicts. Run `qq ownership NAME --full --json FILE` for their binding details.
 - Public callers declare effects such as `uses io alloc`. Raw pointer arithmetic and loads need `mem` or `trust`. `trust` masks only `mem`.
