@@ -183,13 +183,13 @@ _over(dst, src, inv uint) uint:
  y = ((x + ((x >> 8) & _LANES)) >> 8) & _LANES
  (y | (y >> 24)) & 0xffff_ffff
 
-_blend(buf []byte, o uint, color word):
- a = (color >> 24) as uint
- if a == 0: return
- assert(o <= buf.len && buf.len - o >= 4)
- trust:
-  c = if a == 255: color as uint else: _over(bytes.r_u32_le(buf.ptr, o), _source(color, a), 255 - a)
-  bytes.w_u32_le(buf.ptr, o, c)
+_blend(buf []byte,o uint,color word):
+ a=(color>>24) as uint;if a==0: return
+ assert(o <=buf.len&&buf.len - o>=4)
+ c=if a==255: color as uint else:
+  p=(buf[o] as uint)|((buf[o+1] as uint) <<8)|((buf[o+2] as uint) <<16)|((buf[o+3] as uint) <<24)
+  _over(p,_source(color,a),255 - a)
+ buf[o]=c as byte;buf[o+1]=(c>>8) as byte;buf[o+2]=(c>>16) as byte;buf[o+3]=(c>>24) as byte
 
 /// Deterministic RGBA8 software SDF framebuffer (`w * h * 4` bytes).
 struct Framebuffer:
