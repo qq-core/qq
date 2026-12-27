@@ -288,13 +288,23 @@ impl Scan<'_> {
                 }
             }
             Expr::StructLit { fields, .. } => {
-                for f in fields {
-                    self.expr(f.value, false, depth);
+                let record = match *self.c.types.get(self.c.ty_of(id)) {
+                    Ty::Struct(sid) => Some(&self.c.types.structs[sid.0 as usize]),
+                    _ => None,
+                };
+                for (i, f) in fields.iter().enumerate() {
+                    let field = record.and_then(|r| {
+                        let index = f.name.as_ref().map_or(Some(i), |name| r.field_index(name))?;
+                        r.fields.get(index)
+                    });
+                    self.expr(f.value, field.is_some_and(|v| scalar(self.c, v.ty)), depth);
                 }
             }
             Expr::ArrayLit(items) => {
+                let copied = matches!(*self.c.types.get(self.c.ty_of(id)),
+                    Ty::Array { inner, .. } | Ty::Slice { inner, .. } if scalar(self.c, inner));
                 for &value in items {
-                    self.expr(value, false, depth);
+                    self.expr(value, copied, depth);
                 }
             }
             Expr::FStr(parts) => {

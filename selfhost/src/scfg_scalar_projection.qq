@@ -1,5 +1,5 @@
 /// Positive facts for by-value record formals used only through scalar reads.
-import ast.*;import tys.*;import std/vec
+import ast.*;import tys.*;import std/vec;import scfg_ir
 
 _BLOCKED=0 as byte
 _UNREAD=1 as byte
@@ -117,10 +117,14 @@ _expr(w *Scan,eid uint,observe bool,depth uint) uses alloc:
    if !copied&&forward&&pi<e.ival&&_forward(w,id,ce.r1,pi): continue
    _expr(w,id,copied,next)
  elif k==EK_STRUCT:
-  for i..e.c: _expr(w,sm.ctx.lfields[e.b+i].val,false,next)
- elif k in EK_ARRAY,EK_FSTR:
-  n=if k==EK_ARRAY: e.b else: e.c
-  for i..n: _expr(w,sm.ctx.ids[e.a+i],false,next)
+  for i..e.c:
+   field=sm.ctx.lfields[e.b+i]
+   _expr(w,field.val,_scalar(sm,scfg_ir.struct_field(sm,ei.ty,field,i)),next)
+ elif k==EK_ARRAY:
+  copied=_scalar(sm,scfg_ir.array_elem(sm,ei.ty))
+  for i..e.b: _expr(w,sm.ctx.ids[e.a+i],copied,next)
+ elif k==EK_FSTR:
+  for i..e.c: _expr(w,sm.ctx.ids[e.a+i],false,next)
  elif k==EK_IF: _branches(w,e.a,observed,next)
  elif k==EK_MATCH: _match_arms(w,e.a,e.b,e.c,observed,next)
  else: w.unsupported=true

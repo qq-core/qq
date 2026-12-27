@@ -62,11 +62,15 @@ _read_block(sm *Sema,s,n,d uint,budget *uint) bool:
  *budget-=n
  ctx=sm.ctx
  for i..n:
-  st=ctx.stmts[ctx.ids[s+i]]
+  sid=ctx.ids[s+i];st=ctx.stmts[sid]
   if st.kind in SK_EXPR,SK_RETURN:
    if !read_expr(sm,st.a,d+1,budget): return false
   elif st.kind==SK_WITH:
    if !_read_binding(sm,st.a,d+1,budget): return false
+  elif st.kind==SK_DECL:
+   if st.b==NO||sid>=sm.sinfo.len: return false
+   ty=sm.sinfo[sid].var_ty
+   if ty>=sm.tys.len||is_move_ty(sm,ty)||is_owns_ty(sm,ty)||!_read_binding(sm,st.b,d+1,budget): return false
   elif st.kind==SK_ASSIGN:
    if sm.einfo[st.a].rk!=RK_LOCAL||ctx.exprs[st.a].kind!=EK_IDENT: return false
    if !_read_binding(sm,st.c,d+1,budget): return false

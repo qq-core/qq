@@ -255,6 +255,7 @@ f() uint:
     make = "make(dst bytes) Meta:\n dst[0]=66\n Meta{9}\n"
     yield "projection_other_call", meta + make + operand + values + " stamp(dst,r,make(dst).tag)\n", True
 
+    yield from scalar_aggregates()
     yield from scalar_branches()
     yield from with_read()
     view = """struct Row: data const []byte,n uint
@@ -275,6 +276,29 @@ f(r *Row) uint:
     yield "view_field_mutable", view.replace("const []byte", "bytes") + " see(r,r.data)\n", True
     third = view.replace("v const []byte", "v const []byte,other *Row").replace("r.n+", "r.n+other.n+")
     yield "view_field_third", third + " see(r,r.data,r)\n", True
+
+
+def scalar_aggregates():
+    setup = """struct Row: s str,n uint
+struct Count: s str,n uint
+put(dst bytes,r Row) uint:
+ if dst.len==0: return 0
+ dst[0]=65
+"""
+    caller = """f(dst bytes,n uint) uint:
+ a=Row{dst[..] as str,n}
+ put(dst,a)
+"""
+    for name, expr, read, conflict in (
+        ("named", 'Count{n=r.n s=""}', "t.n", False),
+        ("array", "[r.n]", "t[0]", False),
+        ("nested", '[Count{"",r.n+1}]', "t[0].n", False),
+        ("field_view", "Count{r.s,r.n}", "t.s.len", True),
+        ("field_length", 'Count{"",r.s.len}', "t.n", True),
+        ("array_view", "[r.s]", "t[0].len", True),
+        ("array_pointer", "[&r.n]", "*t[0]", True),
+    ):
+        yield "aggregate_" + name, setup + f" t={expr}\n {read}\n" + caller, conflict
 
 
 def scalar_branches():
@@ -328,3 +352,25 @@ read(use v *View,name str) bool:
 """
     yield "with_copy", copy + caller, False
     yield "with_borrow", copy.replace("with tree", "with &tree") + caller, False
+    yield from typed_reads()
+
+
+def typed_reads():
+    setup = """import std/vec
+struct Row: name str
+struct View: rows Vec<Row>,names Vec<str>
+change(v *View) *Row { v.rows[0].name=""; &v.rows[0] }
+see(v *View,name str) bool:
+"""
+    caller = """ f.name==name
+outer(v *View) bool:
+ see(v,v.names[0])
+"""
+    for name, binding, conflict in (
+        ("const", "f const *Row=&v.rows[0]", False),
+        ("mutable", "f *Row=&v.rows[0]", False),
+        ("initializer", "f *Row=change(v)", True),
+        ("write", 'f *Row=&v.rows[0]; f.name=""', True),
+        ("defer", 'f *Row=&v.rows[0]; defer { f.name="" }', True),
+    ):
+        yield "typed_read_" + name, setup + " " + binding + "\n" + caller, conflict

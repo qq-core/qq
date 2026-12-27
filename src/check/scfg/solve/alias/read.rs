@@ -70,6 +70,9 @@ fn read_block(
     body.iter().all(|&s| match c.program.arena.get_stmt(s).0 {
         Stmt::Expr(e) | Stmt::Return(Some(e)) => expr(c, facts, *e, n, budget, false),
         Stmt::With(e) => read_binding(c, facts, *e, n, budget),
+        Stmt::DeclVar { value: Some(e), .. } => c.stmt_var_ty.get(&s).is_some_and(|&ty| {
+            !facts.moves(ty) && !facts.owns(ty) && read_binding(c, facts, *e, n, budget)
+        }),
         Stmt::Assign { target, value, .. } => {
             matches!(c.expr_res.get(target), Some(ExprRes::Local(_)))
                 && matches!(c.program.arena.get_expr(*target).0, Expr::Ident(_))

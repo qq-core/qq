@@ -254,7 +254,7 @@ pkg param_index(sm *Sema,fid uint,ca CallArg,index uint) uint:
  for i in 0..f.par_n { if sm.fparams[f.par_s+i].name==ca.name: return i }
  NO
 
-pkg struct_field(sm *Sema,ty uint,lf LitField,index uint) uint:
+pkg struct_field(sm const *Sema,ty uint,lf LitField,index uint) uint:
  if ty>=sm.tys.len || sm.tys[ty].kind!=K_STRUCT: return NO
  st=sm.structs[sm.tys[ty].a]
  if lf.has_name:
@@ -272,7 +272,7 @@ pkg struct_field_idx(sm *Sema,ty uint,lf LitField,index uint) uint:
 pkg is_move_ty(sm *Sema, ty uint) bool:
  if ty<sm.non_copy.len: sm.non_copy[ty]!=0 else: is_owns_ty(sm,ty)
 
-pkg array_elem(sm *Sema,ty uint) uint:
+pkg array_elem(sm const *Sema,ty uint) uint:
  if ty<sm.tys.len && sm.tys[ty].kind in K_ARRAY,K_SLICE: sm.tys[ty].a else: NO
 
 // Only Vec and Buf have a checked storage pointer whose copies stay tied to the owner.
