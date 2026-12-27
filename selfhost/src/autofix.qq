@@ -17,8 +17,8 @@ _replace(fp,expected,data str) bool:
  scratch byte[4096]
  if expected==data: return fs.path_kind(fp)==fs.PK_FILE&&cli_aux.file_same(fp,expected,scratch[..])
  mode=_write_mode(fp) else return false
- if !cli_aux.file_same(fp,expected,scratch[..]): return false
- fs.write_atomic_ex(fp,data,mode,false) !_: return false
+ if mode==0 || !cli_aux.file_same(fp,expected,scratch[..]): return false
+ cli_atomic.publish(fp,data,mode) !_: return false
  true
 
 // Roll back matching proposals and retain every failed restoration index.

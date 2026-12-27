@@ -1,0 +1,19 @@
+/// Publish staged source bytes with the requested mode where supported.
+import pool.*
+
+_open_stage(path str,resolve_parent bool) fs.AtomicFile!open|io uses io alloc mem:
+ stage=fs.atomic_file(path) !open {
+  // Resolve only the parent when an existing symlink or dot-dot blocks the descriptor walk.
+  if !resolve_parent||!fs.dir_ops_supported(): fail open
+  use sp=pool_new()
+  dir=pkg_cache.canon(&sp,str.path_dir(path))
+  if dir.len==0: fail open
+  return fs.atomic_file(pkg_cache.join_raw(&sp,dir,path_base(path)))?
+ } !io: fail io
+ stage
+
+pkg publish(path,data str,mode uint,resolve_parent bool=false)!open|write|io uses io alloc mem:
+ use stage=_open_stage(path,resolve_parent)?
+ stage.write_all(data)?
+ stage.set_mode(mode) !unsupported {} !io: fail io
+ stage.commit()?

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tempfile
 
@@ -27,8 +28,9 @@ def check(qq, cwd):
     std = Path(os.environ.get("QQ_STD") or ROOT / "std").resolve()
     settings = dict(os.environ, QQ_NO_CACHE="1", QQ_STD=str(std))
 
-    def run(*args, code=0):
-        result = subprocess.run([qq, "lint", *args], cwd=cwd, env=settings, capture_output=True, timeout=20)
+    def run(*args, code=0, umask=-1):
+        result = subprocess.run([qq, "lint", *args], cwd=cwd, env=settings,
+                                capture_output=True, timeout=20, umask=umask)
         assert result.returncode == code, result
         if "--json" not in args:
             return result.stdout + result.stderr
@@ -69,6 +71,25 @@ def check(qq, cwd):
     assert done["fixed"] == 2 and raw.read_bytes() == preview == clean
     run("--fix", raw.name)
     assert raw.read_bytes() == clean
+
+    if os.name == "posix":
+        folder = cwd / "repair"
+        folder.mkdir()
+        source = folder / "layout.qq"
+        original = b"main() uint: 7  "
+        source.write_bytes(original)
+        source.chmod(0o751)
+        (folder / "link.qq").symlink_to(source.name)
+        (cwd / "alias").symlink_to(folder.name, target_is_directory=True)
+        for name, message in (("repair/link.qq", "symlinked module rejected"),
+                              ("alias/layout.qq", "lint fix aborted")):
+            blocked = run("--fix", "--json", name, code=1, umask=0o077)
+            assert any(message in d["msg"] for d in blocked["errors"]), blocked
+            assert source.read_bytes() == original and stat.S_IMODE(source.stat().st_mode) == 0o751
+        done = run("--fix", "--json", "./repair/layout.qq", umask=0o077)
+        assert done == {"ok": True, "fixed": 2} and source.read_bytes() == b"main() uint: 7\n"
+        mode = stat.S_IMODE(source.stat().st_mode)
+        assert mode == 0o751, f"repair changed mode 0751 to {mode:04o} under umask 0077"
 
     # A raw string inside an interpolation belongs to one outer f-string token.
     nested = b'main() uses alloc:\n _=f"good {r"a  \nb"}"'
