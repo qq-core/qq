@@ -1,0 +1,151 @@
+# From source to executable
+
+A request arrives for `/orders?after=42`. The router only needs `/orders`. How does the compiler know it can give you that part of the string without copying the bytes?
+
+Let's follow one request through the compiler. Save Listing 1 as `route.qq`.
+
+```qq run playground
+import std/str
+
+route(target str) str:
+ if end=str.index_of_byte(target,'?'): return target[..end]
+ target
+
+main() uses io:
+ puts(route("/orders?after=42"))
+ puts(route("/health"))
+```
+
+*Listing 1. Return the part of a request before the query.*
+
+```sh
+qq check route.qq
+qq run route.qq
+```
+
+The first command succeeds quietly. The second prints `/orders` and `/health` on separate lines. Both commands need to work out what the program means. Only the second needs to run it.
+
+On Linux, `qq run` normally goes through C11 and Clang. The diagram follows the direct x86-64 Linux build we'll try at the end of this chapter.
+
+```svg diagram
+<svg viewBox="0 0 438 344">
+  <title>How route.qq becomes a Linux executable</title>
+  <desc>The loader parses route.qq and its imports. Checking establishes where the result comes from. The backend lowers operations, emits instructions and links the executable.</desc>
+  <rect class="node" x="4" y="4" width="164" height="46" rx="7"/>
+  <text class="label" x="86" y="33" text-anchor="middle">Load and parse</text>
+  <text class="note" x="186" y="33">route.qq and std/str.qq</text>
+  <path class="edge" d="M 86 51 V 73 M 80 67 L 86 73 L 92 67"/>
+  <rect class="accent" x="4" y="77" width="164" height="46" rx="7"/>
+  <text class="label" x="86" y="106" text-anchor="middle">Check</text>
+  <text class="note" x="186" y="106">The result borrows target</text>
+  <path class="edge" d="M 86 124 V 146 M 80 140 L 86 146 L 92 140"/>
+  <rect class="node" x="4" y="150" width="164" height="46" rx="7"/>
+  <text class="label" x="86" y="179" text-anchor="middle">Lower</text>
+  <text class="note" x="186" y="179">Branch on the search result</text>
+  <path class="edge" d="M 86 197 V 219 M 80 213 L 86 219 L 92 213"/>
+  <rect class="node" x="4" y="223" width="164" height="46" rx="7"/>
+  <text class="label" x="86" y="252" text-anchor="middle">Emit</text>
+  <text class="note" x="186" y="252">Instructions and string data</text>
+  <path class="edge" d="M 86 270 V 292 M 80 286 L 86 292 L 92 286"/>
+  <rect class="accent" x="4" y="296" width="164" height="44" rx="7"/>
+  <text class="label" x="86" y="324" text-anchor="middle">Link</text>
+  <text class="note" x="186" y="324">A runnable ELF file</text>
+</svg>
+```
+
+## Read one file at a time
+
+The [loader](../../selfhost/src/load.qq) starts with `route.qq`. The [lexer](../../selfhost/src/lex.qq) turns its bytes into tokens and records where each one came from. The question mark in `'?'` is a byte literal. The question mark in `"/orders?after=42"` is part of a string.
+
+Indentation has tokens too. The lexer keeps a stack of indentation levels. It pushes a level at the start of the body of `route` and pops it before `main`. A dedent has to land on an earlier level.
+
+The [parser](../../selfhost/src/prs.qq) builds an abstract syntax tree from those tokens. It can tell that `target[..end]` is a slice and that the last `target` is outside the `if`. It doesn't yet know the type of `end`.
+
+Parsing also reveals the import. The loader resolves `std/str` to [str.qq](../../std/str.qq) in the standard library and queues that file. It keeps track of files it has seen so two modules can import the same file without declaring everything twice.
+
+## Check both returns
+
+The [checker](../../selfhost/src/chk.qq) registers declarations before it checks function bodies. It can now look up `str.index_of_byte`. The result is a `?uint`. On success the `if` binds `end` to the enclosed `uint`. It's a byte offset, so the slice ends just before the question mark. On failure the last expression returns the whole string.
+
+Both paths return a `str`. Both borrow their bytes from `target`. You can ask the compiler how it arrived at the second answer.
+
+```sh
+qq ownership route --full route.qq
+```
+
+Look for `return_owning=false` and `return_from=[target]`. The first tells you the result doesn't own storage. The second tells the caller which argument must stay valid. The [ownership checker](../../selfhost/src/safety.qq) tracks moves and borrows along control flow and uses summaries like this at calls. It also works out which owned values still need closing on each way out.
+
+## Try changing the bytes
+
+What happens if the bytes belong to a buffer that can grow? Save Listing 2 separately as `invalid.qq` and run `qq check invalid.qq`.
+
+```qq expect-error: E130
+import std/str
+
+main() uses io alloc:
+ target=str.buf_from("/orders")
+ path=target.as_str()
+ target.push("?after=42")
+ puts(path)
+```
+
+*Listing 2. Keep a view across an append. This won't compile.*
+
+```text
+invalid.qq:7:7: error[E130]: use of 'path' invalidated by mutation of 'target'
+invalid.qq:6:2: note: borrow invalidated here
+invalid.qq:5:2: note: view declared here
+```
+
+Read the three lines backwards. You borrowed the bytes on line 5. On line 6, `push` might have to move them to a larger allocation. Line 7 would then read from the old address. You don't have to wait for the buffer to outgrow its capacity to find out.
+
+If you want to print the original path, move its last use before the append.
+
+```qq run
+import std/str
+
+main() uses io alloc:
+ target=str.buf_from("/orders")
+ path=target.as_str()
+ puts(path)
+ target.push("?after=42")
+```
+
+*Listing 3. Finish reading the path while the view is valid.*
+
+This prints `/orders`. The name `path` is still in scope at the append, but you no longer read through it.
+
+Notice the change in effects too. Creating a growable buffer needs `alloc`. In Listing 1, searching and slicing need no I/O. Calling `puts` is why `main` declares `uses io`. The checker includes calls made by implicit cleanup when it checks the effects a function needs.
+
+## Turn the checked program into instructions
+
+Lowering makes the work behind an expression explicit. For `route`, think of a test for a present offset followed by two possible returns. On success the string keeps its starting address and gets a shorter length. On failure it keeps both fields. Neither path needs a new buffer.
+
+The self-hosted compiler can emit code straight from the checked tree. An optional path in the x86-64 Linux backend tries a static single assignment (SSA) intermediate representation for selected functions. Each instruction gets its own result number. A block of instructions can take parameters, supplied by the branches that lead to it.
+
+Imagine sharing one return block between our two paths. It needs a length. One branch could pass `end` and the other `target.len`. The block uses its length parameter without having to ask which branch ran. If a function can't be lowered this way, the backend can keep the code it generated directly. The command below uses the checked tree.
+
+## Find the link step
+
+On x86-64 Linux, let's build Listing 1 and keep the executable.
+
+```sh
+qq build --release -t x86_64-linux --timings -o route route.qq
+./route
+```
+
+The [driver](../../selfhost/src/main.qq) reports `load`, `check`, `emit` and the total time. Loading includes parsing imports. Emission here includes linking.
+
+The [x86-64 backend](../../selfhost/src/x64_gen.qq) starts from reachable functions. It can write a call before it knows the address of the callee. It records the spot to patch, lays out code and data, then fills in the distance from the call to its destination. It does much the same for references to the two string literals.
+
+The executable's entry point runs startup code and hands control to the program. By the time `puts` sees the first string, the length is seven. The query is still in the file. It's just outside the view.
+
+## Rules
+
+- A successful `qq check` doesn't require a link step.
+- For a borrowed result, follow `return_from` back to the argument whose bytes you need.
+- Read `emit` timings in light of the target. They can include a linker or a whole C compilation.
+
+## Summary
+
+You followed one slice from a pair of brackets to a pointer and a length. Now we'll give the compiler a larger input, its own source, and see how to check the result.
