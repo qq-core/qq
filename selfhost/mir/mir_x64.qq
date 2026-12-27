@@ -1,6 +1,6 @@
 /// System V x86-64 scalar instructions using the production encoder.
 /// After argument placement rsi holds the read-only view table.
-import ast; import x64_asm.*; import mir_ir.*; import mir_native; import std/str
+import ast; import x64_asm.*; import mir_ir.*; import mir_native; import x64_scalar; import std/str
 
 struct Emit: a Asm, frame uint
 Emit.close() uses alloc: a.close()
@@ -18,8 +18,7 @@ Emit.patch(off,target uint) bool: a.patch_rel32(off,target)
 Emit.literal(dst,n uint) uses alloc: a.mov_ri64(dst,n)
 
 Emit.compare(op,x,y uint) uint uses alloc:
- codes=[CC_E,CC_NE,CC_B,CC_BE,CC_A,CC_AE]
- a.cmp(x,y); codes[op-ast.BO_EQ]
+ a.cmp(x,y); x64_scalar.int_cc(op,false)
 Emit.unless(op,x,y uint) uint uses alloc { cc=compare(op,x,y); a.jcc_rel32(cc^1) }
 
 Emit.bits(dst,x,n uint,low bool) uses alloc:
@@ -44,14 +43,7 @@ Emit.binary_op(op,dst,x,y uint) uint uses alloc:
    if op==ast.BO_SUB: dst=RAX
    else { t=x; x=y; y=t }
   a.mov_rr(dst,x)
-  match op:
-   ast.BO_ADD: a.add(dst,y)
-   ast.BO_SUB: a.sub(dst,y)
-   ast.BO_MUL: a.imul(dst,y)
-   ast.BO_AND: a.and_(dst,y)
-   ast.BO_OR: a.or_(dst,y)
-   ast.BO_XOR: a.xor_(dst,y)
-   _: return ABSENT
+  if !x64_scalar.alu(&a,op,dst,y): return ABSENT
  dst
 
 Emit.view(x uint) uses alloc { a.mov_rr(RAX,x); a.shl_i(RAX,4); a.add(RAX,RSI) }

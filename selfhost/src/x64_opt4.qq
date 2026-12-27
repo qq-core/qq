@@ -1,7 +1,7 @@
 /// Direct x86-64 Phase 4 scalar optimizations:
 /// 1) Inline `std/vec.Vec<T>` (`get`, `set`, `push`, `pop`, `at`) and `std/str.Buf.push_byte`
 
-import ast.*; import tys.*; import x64_asm.*; import x64_gen.*; import x64_reg.*; import x64_opt.*
+import ast.*; import tys.*; import x64_asm.*; import x64_gen.*; import x64_reg.*; import x64_opt.*; import x64_scalar
 
 _is_cs_reg(w bool, r uint) bool: r == RBX || (r >= R12 && r <= R15) || (w && (r == RDI || r == RSI))
 
@@ -335,12 +335,7 @@ pkg emit_alu_reg(g *XGen, op, dst, src, ty uint) uses alloc:
  if ty == T_U32 && op != BO_MUL:
   ag = if op == BO_ADD: ALU_ADD elif op == BO_SUB: ALU_SUB elif op == BO_AND: ALU_AND elif op == BO_OR: ALU_OR else: ALU_XOR
   g.a.alu32_rr(ag, dst, src); return
- if op == BO_ADD: g.a.add(dst, src)
- elif op == BO_SUB: g.a.sub(dst, src)
- elif op == BO_MUL: g.a.imul(dst, src)
- elif op == BO_AND: g.a.and_(dst, src)
- elif op == BO_OR: g.a.or_(dst, src)
- elif op == BO_XOR: g.a.xor_(dst, src)
+ _= x64_scalar.alu(&g.a, op, dst, src)
  norm_reg(g, dst, ty)
 
 _peel_safe_cast(sm *Sema, eid uint) uint:

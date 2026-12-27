@@ -1,7 +1,7 @@
 /// x86-64 peephole & codegen optimizations: immediate ALU/shifts, const mul strength reduction,
 /// magic-number unsigned/signed div & rem, fused compare+jcc, SIB indexed load/store, and direct local assigns.
-
-import ast.*; import tys.*; import x64_asm.*; import x64_gen.*; import x64_reg.*; import x64_stack_idx; import x64_narrow_logic; import x64_mul_add; import x64_narrow_div
+import ast.*; import tys.*; import x64_asm.*; import x64_gen.*; import x64_reg.*; import x64_scalar
+import x64_stack_idx; import x64_narrow_logic; import x64_mul_add; import x64_narrow_div
 fits_i32(v uint) bool: v <= 0x7fffffff || v >= 0xffffffff80000000
 const_u64(sm *Sema, eid uint) bk_util.OptU: bk_util.const_u64(sm, eid)
 
@@ -22,7 +22,7 @@ is_trap_free(sm *Sema, id uint) bool:
  if k == EK_INT || k == EK_CHAR || k == EK_BOOL || k == EK_FLOAT { return true } elif k == EK_IDENT { rk = sm.einfo[id].rk; return rk == RK_LOCAL || rk == RK_SELF || rk == RK_GLOBAL || rk == RK_CONST || (rk == RK_ENUM_VAL && !sm.enums[sm.einfo[id].r1].is_tagged) }
  if k == EK_UNARY || (k == EK_CAST && is_scalar(sm, sm.einfo[id].ty)): return is_trap_free(sm, ex.b)
  k == EK_BINARY && ex.a != BO_DIV && ex.a != BO_REM && ex.a != BO_LAND && ex.a != BO_LOR && !sm.is_str_like(sm.einfo[ex.b].ty) && is_trap_free(sm, ex.b) && is_trap_free(sm, ex.c)
-int_cc(op uint, sg bool) uint: if op == BO_EQ: CC_E elif op == BO_NE: CC_NE elif op == BO_LT: (if sg: CC_L else: CC_B) elif op == BO_LE: (if sg: CC_LE else: CC_BE) elif op == BO_GT: (if sg: CC_G else: CC_A) else: (if sg: CC_GE else: CC_AE)
+int_cc(op uint, sg bool) uint: x64_scalar.int_cc(op, sg)
 swap_cmp(op uint) uint: if op == BO_LT: BO_GT elif op == BO_LE: BO_GE elif op == BO_GT: BO_LT elif op == BO_GE: BO_LE else: op
 _lhs_reg(g *XGen, eid uint) uint { pr = pinned_read(g, eid); if pr != 0: return pr; x64_expr.emit_val(g, eid, 0); RAX }
 _emit_vf(g *XGen, eid uint) uses alloc mem { if can_simple(g.sm, eid, g.sm.einfo[eid].ty) { _= try_emit_simple(g, eid, RAX) } else: x64_expr.emit_val(g, eid, 0) }
@@ -81,7 +81,7 @@ _emit_sdiv_const(g *XGen, lhs, du, cty uint, is_rem bool) bool:
  if is_rem { _emit_mul_q(g, R10, RDX, ad); g.a.mov_rr(RAX, n_reg); g.a.sub(RAX, R10) } elif neg_d { g.a.mov_rr(RAX, RDX); g.a.neg(RAX) } else: g.a.mov_rr(RAX, RDX)
  true
 
-_emit_alu_rr(g *XGen, op, dst, src uint) { if op == BO_ADD: g.a.add(dst, src) elif op == BO_SUB: g.a.sub(dst, src) elif op == BO_MUL: g.a.imul(dst, src) elif op == BO_AND: g.a.and_(dst, src) elif op == BO_OR: g.a.or_(dst, src) elif op == BO_XOR: g.a.xor_(dst, src) }
+_emit_alu_rr(g *XGen, op, dst, src uint) { _= x64_scalar.alu(&g.a, op, dst, src) }
 _emit_alu_ri(g *XGen, op, dst uint, v int) { if op == BO_ADD: g.a.add_i(dst, v) elif op == BO_SUB: g.a.sub_i(dst, v) elif op == BO_AND: g.a.and_i(dst, v) elif op == BO_OR: g.a.or_i(dst, v) elif op == BO_XOR: g.a.xor_i(dst, v) }
 
 _peel_rcx(sm *Sema, eid uint) uint:

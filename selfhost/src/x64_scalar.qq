@@ -1,0 +1,23 @@
+/// Integer condition codes and register arithmetic shared by x64 code generators.
+import ast.*; import x64_asm.*
+
+int_cc(op uint, signed bool) uint:
+    match op:
+        BO_EQ: CC_E
+        BO_NE: CC_NE
+        BO_LT: if signed: CC_L else: CC_B
+        BO_LE: if signed: CC_LE else: CC_BE
+        BO_GT: if signed: CC_G else: CC_A
+        _: if signed: CC_GE else: CC_AE
+
+alu(a *Asm, op, dst, src uint) bool uses alloc:
+    if op == BO_MUL { a.imul(dst, src); return true }
+    code = match op:
+        BO_ADD: ALU_ADD
+        BO_SUB: ALU_SUB
+        BO_AND: ALU_AND
+        BO_OR: ALU_OR
+        BO_XOR: ALU_XOR
+        _: return false
+    a.alu_rr(code, dst, src)
+    true

@@ -1,7 +1,7 @@
 /// x86-64 expression, lvalue, coercion, cast, and binary-op emission.
 /// Primary value in `RAX`; fallible error tag in `RDX`; scratch `RCX, R8, R9, R10, R11`.
 
-import ast.*; import x64_asm.*; import x64_gen.*
+import ast.*; import x64_asm.*; import x64_gen.*; import x64_scalar
 _is_addr(g *XGen, eid uint) bool:
  ex = g.sm.ctx.exprs[eid]; k = ex.kind; ei = g.sm.einfo[eid]
  if k == EK_CAST && ei.ty == g.sm.einfo[ex.b].ty: return _is_addr(g, ex.b)
@@ -388,28 +388,16 @@ emit_bin_op(g *XGen, op, ty uint) uses alloc:
  if is_cmp(op):
   g.a.cmp(RAX, RCX)
   sg = t.kind == tys.K_INT && t.flag
-  cc = match op:
-   BO_EQ: CC_E
-   BO_NE: CC_NE
-   BO_LT: if sg: CC_L else: CC_B
-   BO_LE: if sg: CC_LE else: CC_BE
-   BO_GT: if sg: CC_G else: CC_A
-   _: if sg: CC_GE else: CC_AE
-  g.a.setcc(cc, RAX); g.a.movzx8(RAX, RAX); return
- if op == BO_ADD: g.a.add(RAX, RCX)
- elif op == BO_SUB: g.a.sub(RAX, RCX)
- elif op == BO_MUL: g.a.imul(RAX, RCX)
- elif op == BO_AND: g.a.and_(RAX, RCX)
- elif op == BO_OR: g.a.or_(RAX, RCX)
- elif op == BO_XOR: g.a.xor_(RAX, RCX)
- elif op == BO_SHL: g.a.shl(RAX)
- elif op == BO_SHR:
-  if t.kind == tys.K_INT && t.flag: g.a.sar(RAX) else: g.a.shr(RAX)
- elif op == BO_DIV || op == BO_REM:
-  g.a.test_(RCX, RCX); trap_if(g, CC_E, 0x10)
-  rem = op == BO_REM
-  if t.kind == tys.K_INT && t.flag: x64_call.emit_sdiv_checked(&g.a, rem)
-  else { g.a.mov_ri64(RDX, 0); g.a.div(RCX); if rem: g.a.mov_rr(RAX, RDX) }
+  g.a.setcc(x64_scalar.int_cc(op, sg), RAX); g.a.movzx8(RAX, RAX); return
+ if !x64_scalar.alu(&g.a, op, RAX, RCX):
+  if op == BO_SHL: g.a.shl(RAX)
+  elif op == BO_SHR:
+   if t.kind == tys.K_INT && t.flag: g.a.sar(RAX) else: g.a.shr(RAX)
+  elif op == BO_DIV || op == BO_REM:
+   g.a.test_(RCX, RCX); trap_if(g, CC_E, 0x10)
+   rem = op == BO_REM
+   if t.kind == tys.K_INT && t.flag: x64_call.emit_sdiv_checked(&g.a, rem)
+   else { g.a.mov_ri64(RDX, 0); g.a.div(RCX); if rem: g.a.mov_rr(RAX, RDX) }
  norm_reg(g, RAX, ty)
 
 _emit_bin(g *XGen, ex Expr, ty uint):
