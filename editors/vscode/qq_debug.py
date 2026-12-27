@@ -1,0 +1,166 @@
+"""Decode the C11 layouts in cgen_types.qq for both native debuggers."""
+
+import codecs
+import json
+
+TYPES = r"^qq(t_str|(s|sl|o|e)_[0-9]+)$"
+# An interrupted assignment may leave any of these lengths uninitialised.
+MAX_BYTES = 1024
+MAX_CHILDREN = 256
+MAX_SLOTS = 65536
+SCALARS = {
+    "uint8_t": "byte",
+    "uint16_t": "half",
+    "uint32_t": "word",
+    "uint64_t": "uint",
+    "int8_t": "i8",
+    "int16_t": "i16",
+    "int32_t": "i32",
+    "int64_t": "int",
+    "float": "f32",
+    "double": "f64",
+    "_Bool": "bool",
+    "bool": "bool",
+    "qqt_str": "str",
+}
+
+
+class Display:
+    def __init__(self, summary, count=0, child=None, indexed=False):
+        self.summary = summary
+        self.count = count
+        self.child = child
+        self.indexed = indexed
+
+
+def _text(value, limit=MAX_BYTES):
+    length = int(value["len"])
+    data = value["ptr"].read(min(length, limit)) if length else b""
+    # str and byte slices have the same DWARF type. Keep binary data intact.
+    try:
+        text = codecs.getincrementaldecoder("utf-8")().decode(data, final=length <= limit)
+        result = json.dumps(text, ensure_ascii=False)
+    except UnicodeDecodeError:
+        result = repr(data)
+    return result + ("…" if length > limit else "")
+
+
+def _preview(value):
+    kind = SCALARS.get(value.type)
+    if kind == "str":
+        return _text(value, 96)
+    if kind == "bool":
+        return "true" if int(value) else "false"
+    if kind in ("f32", "f64"):
+        return value.float_text()
+    if kind:
+        return str(int(value))
+    return "…"
+
+
+def _sequence(ptr, length, cap=None):
+    element = SCALARS.get(ptr.element, "…")
+    label = f"[]{element}" if cap is None else f"Vec<{element}>"
+    if cap is not None and element == "byte":
+        # str.Buf and Vec<byte> have identical fields in native debug info.
+        label = "Buf/Vec<byte>"
+    if (length and not int(ptr)) or (cap is not None and length > cap):
+        return Display(f"{label} (invalid length or pointer)")
+    count = min(length, MAX_CHILDREN)
+    suffix = f", cap {cap}" if cap is not None else ""
+    if count < length:
+        suffix += f", showing {count}"
+    return Display(f"{label} (len {length}{suffix})", count, lambda i: (f"[{i}]", ptr[i]), True)
+
+
+def _map(value, storage):
+    length = int(value["qqm_len"])
+    cap = int(value["qqm_cap"])
+    ctrl = value["qqm_ctrl"]
+    slots = value[storage]
+    label = {"qqm_slots": "Map", "qqm_ents": "StrMap", "qqm_kv": "U64Map"}[storage]
+    if length > cap or (length and not (int(ctrl) and int(slots))):
+        return Display(f"{label} (invalid length or pointer)")
+    live = []
+    limit = min(length, MAX_CHILDREN)
+    if limit:
+        # A high control bit marks a live entry. Never read a tombstone.
+        for i, tag in enumerate(ctrl.read(min(cap, MAX_SLOTS))):
+            if tag & 0x80:
+                live.append(i)
+                if len(live) == limit:
+                    break
+
+    def child(index):
+        i = live[index]
+        if storage == "qqm_kv":
+            key, val = slots[i * 2], slots[i * 2 + 1]
+        else:
+            slot = slots[i]
+            key, val = slot["qqm_key"], slot["qqm_val"]
+            if storage == "qqm_slots":
+                key, val = key["qqm__val"], val["qqm__val"]
+        return f"[{_preview(key)}]", val
+
+    suffix = f", showing {len(live)}" if len(live) < length else ""
+    return Display(f"{label} (len {length}, cap {cap}{suffix})", len(live), child)
+
+
+def _optional(value):
+    ok = int(value["ok"])
+    if not ok:
+        return Display("none")
+    if ok != 1:
+        return Display(f"invalid optional flag {ok}")
+    if "v" not in value.fields():
+        return Display("some()")
+    payload = value["v"]
+    return Display(f"some({_preview(payload)})", 1, lambda i: ("value", payload))
+
+
+def _enum(value):
+    # The generated union keeps ordinals, not source names. Unit variants
+    # have a tag but no union member. Never show an inactive payload.
+    tag = int(value["tag"])
+    variant = f"v{tag}"
+    label = f"variant #{tag}"
+    if variant not in value.fields():
+        return Display(label)
+    payload = value[variant]
+    fields = [name for name in payload.fields() if name and name.startswith("f")]
+    preview = [_preview(payload[name]) for name in fields[:4]]
+    if len(fields) > 4:
+        preview.append("…")
+    return Display(f"{label}({', '.join(preview)})", len(fields), lambda i: (f"[{i}]", payload[fields[i]]), True)
+
+
+def display(value):
+    if value.type == "qqt_str":
+        return Display(_text(value))
+    if value.type.startswith("qqsl_"):
+        return _sequence(value["ptr"], int(value["len"]))
+    if value.type.startswith("qqo_"):
+        return _optional(value)
+    if value.type.startswith("qqe_"):
+        return _enum(value)
+    fields = value.fields()
+    # Record names are erased. Require the exact storage fields and types
+    # before interpreting a record as a standard library container.
+    sized = "qqm_len" in fields and "qqm_cap" in fields and value["qqm_len"].type == value["qqm_cap"].type == "uint64_t"
+    if sized and fields == ["qqm_ptr", "qqm_len", "qqm_cap"] and value["qqm_ptr"].element:
+        return _sequence(value["qqm_ptr"], int(value["qqm_len"]), int(value["qqm_cap"]))
+    if (
+        sized
+        and len(fields) == 8
+        and fields[0] == "qqm_ctrl"
+        and fields[1] in ("qqm_slots", "qqm_ents", "qqm_kv")
+        and fields[2:] == ["qqm_len", "qqm_cap", "qqm_fill", "qqm_seed", "qqm_k1", "qqm_keyed"]
+        and value["qqm_ctrl"].element == "uint64_t"
+        and value[fields[1]].element
+    ):
+        return _map(value, fields[1])
+    names = [name for name in fields if name and name.startswith("qqm_")]
+    summary = ", ".join(name[4:] for name in names[:4])
+    if len(names) > 4:
+        summary += ", …"
+    return Display("{" + summary + "}", len(names), lambda i: (names[i][4:], value[names[i]]))
