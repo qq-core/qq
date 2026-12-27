@@ -9,8 +9,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
-from verify_output import check_receipt_schema
+from direct_host import direct_runner, unique_fields
+from verify_receipts import build_probe, check_receipt_schema, replay_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64-linux"
@@ -114,25 +114,37 @@ def main() -> int:
         print(f"SKIP {TARGET} runner is unavailable")
         return 0
 
+    compiler = args.qq.resolve()
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
+    counts = {"dev": 0, "release": 0}
     with tempfile.TemporaryDirectory(prefix="qq_rv64_callee_restore_") as tmp:
         work = Path(tmp)
+        probe = build_probe(compiler, ROOT, work, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
         source, binary, plain = work / "restore.qq", work / "restore", work / "plain"
-        for program, mode, expected in cases():
+        for index, (program, mode, expected) in enumerate(cases(), 1):
             source.write_text(program, encoding="utf-8")
             flags = [mode] if mode else []
-            build = [args.qq.resolve(), "build", *flags, "-t", TARGET, source]
+            profile = "release" if mode == "--release" else "dev"
+            label = f"{TARGET} case {index} {profile}"
+            build = [compiler, "build", *flags, "-t", TARGET, source]
             subprocess.run([*build, "-o", plain], cwd=ROOT, env=settings, check=True, timeout=60)
             receipt = subprocess.check_output(
                 [*build, "--verify-output", "--receipt", "-", "-o", binary], cwd=ROOT, env=settings, timeout=60,
             )
-            proof = json.loads(receipt)
+            proof = json.loads(receipt, object_pairs_hook=unique_fields)
             check_receipt_schema(proof, binary, TARGET, True)
-            assert proof["release"] is (mode == "--release"), proof
-            assert binary.read_bytes() == plain.read_bytes(), "--verify-output changed the RV64 artifact"
-            result = subprocess.run([*runner, binary], capture_output=True, check=True, timeout=15)
-            assert (result.stdout, result.stderr) == (expected, b""), (program, mode, result)
-    print("PASS verified RV64 early return, float spills, masked offsets and incoming pointers")
+            if proof["release"] is not (profile == "release"):
+                raise ValueError(f"{label} has the wrong receipt profile")
+            if binary.read_bytes() != plain.read_bytes():
+                raise ValueError(f"{label}: --verify-output changed the RV64 artifact")
+            replay_counts(probe, TARGET, binary, proof)
+            result = subprocess.run([*runner, binary], capture_output=True, timeout=15)
+            actual = result.returncode, result.stdout, result.stderr
+            want = 0, expected, b""
+            if actual != want:
+                raise ValueError(f"{label} expected {want!r}, got {actual!r}")
+            counts[profile] += 1
+    print(f"PASS RV64 frame restore with {counts['dev']} dev and {counts['release']} release verifier replays")
     return 0
 
 
