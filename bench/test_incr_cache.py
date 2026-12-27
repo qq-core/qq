@@ -164,8 +164,26 @@ class Suite:
         slot, = Path(p.config["QQ_CACHE_DIR"]).rglob("*.ok")
         os.utime(slot, ns=(0, 0))
         assert check() == cold and slot.stat().st_mtime_ns == 0
+        if self.exe == host:
+            checks = Path(p.config["QQ_CACHE_DIR"])
+
+            def graphs():
+                return {path: path.read_bytes() for path in checks.rglob("*.graph")}
+
+            pin = p.pin.read_bytes()
+            initial = graphs()
+            assert len(initial) == 1
+            # Only the grant changes. Both modes still allow the same source.
+            edit(p.doc, 'calc=["mem"]', 'calc=["all"]')
+            assert check() == p.run("check", "--no-cache", tool=self.exe) == cold
+            widened = graphs()
+            assert len(widened) == 2 and initial.items() <= widened.items()
+            edit(p.doc, 'calc=["all"]', 'calc=["mem"]')
+            assert check() == cold and graphs() == widened and p.pin.read_bytes() == pin
+
         edit(p.doc, 'calc=["mem"]', 'xalc=["mem"]')
-        check("E105", "mem", "[allow-unsafe]")
+        denied = ("E105", "mem", "[allow-unsafe]")
+        assert check(*denied) == p.run("check", "--no-cache", fail=denied, tool=self.exe)
         edit(p.doc, 'xalc=["mem"]', 'calc=["mem"]')
         notice = next((p.cache / "sha256").iterdir()) / "NOTICE"
         edit(notice, "original", "modified")
