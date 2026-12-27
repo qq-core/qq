@@ -16,7 +16,9 @@ place(use v *View,id uint) uses alloc:
 
 bind_to(use v *View,lhs uint,fresh bool,written bool=false) uses alloc:
  if fresh&&lang==JS: v.put(if written: "let " else: "const ")
+ mark=sites.len;first=lines.len;offset=row_start
  place(v,lhs);v.put(if fresh&&lang==GO: " := " else: " = ")
+ if track_sites&&sites.len>mark&&first>0: view_sites.assignment_rows(v,lhs,mark,first,offset)
 
 direct(use v *View,st Stmt) bool:
  with tree

@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 
 module.exports = function checkInline(read, preview, style) {
+  checkAssignmentLinks(read, preview, style)
   const scoped = `probe(base,extra,bias uint) uint:
  value=trust { // header
   // operand
@@ -59,5 +60,95 @@ _sort(v *Vec<Item>) uses io:
   for (const unknown of ['|a,b| { str.cmp(a.name,b.name) }', '|a,b| (str.cmp(a.name,b.name))']) {
     const block = read(source.replace(fragment, unknown), style)
     assert.ok(block.mixed && block.text.includes('// qq |  v.sort_by(' + unknown + ')'), block.text)
+  }
+}
+
+function checkAssignmentLinks(read, preview, style) {
+  const fixture = `// 🐈 Keep the inline field link on the source assignment
+struct Cfg: d uint
+field(use cfg *Cfg,far bool) uint:
+ d=if far:
+  11
+ else:
+  22
+ d
+inline(use cfg *Cfg,near bool) uint:
+ d=if near: 33
+ else: 44
+ d
+choose(ok bool,first,second uint) uint:
+ chosen=if ok:
+  first
+ else:
+  second
+ chosen
+by_key(key,first,second uint) uint:
+ matched=match key:
+  0: first
+  _: second
+ matched
+nested(first,second bool,a,b,c uint) uint:
+ selected=if first:
+  if second:
+   a
+  else:
+   b
+ else:
+  c
+ selected
+existing(ok bool,first,second uint) uint:
+ prior uint=1
+ prior=if ok:
+  first
+ else:
+  second
+ prior
+indexed(items []uint,i uint,ok bool) uint:
+ items[i]=if ok:
+  7
+ else:
+  8
+ items[i]
+`
+  for (const source of [fixture, fixture.replaceAll('\n', '\r\n')]) {
+    const { sites, ...view } = read(source, style)
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(preview(source, style), view)
+    const row = (s, at) => s.slice(0, at).split('\n').length
+    const declaration = Number(style !== 1)
+    const targets = [
+      ['d=if far', 0], ['d=if near', 1], ['chosen=', declaration],
+      ['matched=', declaration], ['selected=', declaration], ['prior=if', 0], ['items[i]=', 0]
+    ]
+    for (const [name, count] of targets) {
+      const from = source.indexOf(name)
+      const hits = sites.filter(s => s.start === from || name === 'items[i]=' && s.start === from + 6)
+      assert.equal(hits.length, count, name)
+      for (const s of hits) assert.equal(view.lines[row(view.text, s.at) - 1], row(source, s.start), name)
+    }
+    const shown = view.text.split('\n')
+    for (const s of sites) {
+      const line = shown[row(view.text, s.at) - 1]
+      assert.ok(s.value !== 'cfg' || !line.includes('cfg.d ='), line)
+    }
+    for (const token of ['33', '44', 'chosen', 'matched', 'selected', 'prior']) {
+      const from = source.lastIndexOf(token)
+      const hit = sites.find(s => s.start === from)
+      assert.ok(hit, token)
+      assert.equal(view.lines[row(view.text, hit.at) - 1], row(source, from), token)
+    }
+  }
+
+  if (style === 3) {
+    const source = `import std/regex
+pick(fixed bool,pattern str) uint:
+ re=if fixed: regex.Regex{} else: regex.compile(pattern) !_: return 2
+ re.pfx_len
+`
+    const view = read(source, style)
+    const at = view.text.indexOf('var re regex.Regex')
+    assert.ok(at >= 0, view.text)
+    const from = source.indexOf('regex.Regex')
+    assert.ok(view.sites.some(s => s.start === from && s.at === at + 'var re '.length), view.text)
   }
 }

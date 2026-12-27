@@ -10,6 +10,37 @@ pkg word(use v *View,name,spelling str) uses alloc:
   if start=suggest.name_start(tree,Expr{s=name}): sites.push(Site{out.len start name.len spelling.len})
  out.push(spelling)
 
+_on_row(use v *View,source,row uint) bool:
+ if row==0||row>idx.offs.len: return false
+ source>=idx.offs[row-1]&&(row==idx.offs.len||source<idx.offs[row])
+
+// Branch lowering can repeat a destination after its original row.
+pkg assignment_rows(use v *View,lhs,mark,first,offset uint):
+ e=tree.exprs[lhs]
+ if e.kind==EK_IDENT:
+  // An implicit receiver has no source token on this expression.
+  site=sites[sites.len-1]
+  kept=mark
+  if source=suggest.name_start(tree,e):
+   if site.source==source&&_on_row(v,source,lines[lines.len-1]):
+    sites[kept]=site;kept++
+  sites.truncate(kept);return
+ retain_rows(v,mark,first,offset)
+
+pkg retain_rows(use v *View,mark,first,offset uint):
+ if sites.len==mark||first==0: return
+ at=offset;row=first;kept=mark
+ for i in mark..sites.len:
+  site=sites[i]
+  if lines.len>first:
+   while at<site.view {
+    if out[at]=='\n': row++
+    at++
+   }
+  if !_on_row(v,site.source,lines[row-1]): continue
+  sites[kept]=site;kept++
+ sites.truncate(kept)
+
 _write(buf *Buf,s const *Site) uses alloc:
  buf.push_byte('[');buf.push_u64(s.view);buf.push_byte(',')
  buf.push_u64(s.source);buf.push_byte(',');buf.push_u64(s.size)

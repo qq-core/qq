@@ -187,6 +187,9 @@ pkg inferred_type(use v *View,f FnDecl,id uint) uses alloc:
  if !infer_block_value(v,f.body_s,f.body_n-1,id): v.put("auto")
 
 branch_type(use v *View,e Expr) uses alloc:
+ // An inferred annotation may refer to a type on another source row.
+ mark=sites.len;first=lines.len;offset=row_start
+ defer view_sites.retain_rows(v,mark,first,offset)
  with tree
  if e.kind==EK_IF:
   b=ifs[e.a]
