@@ -279,6 +279,30 @@ _walk_e(w *Walk,id,d uint,callee bool=false) _Paths uses alloc mem io:
   if r=w.sites: paths.exits=safety_util.expr_exits(r.fc.sm,id,false)
  paths
 
+// Membership stops at the first match. A chain stops at the first failed
+// comparison. Only the latter carries the right operand into the next test.
+_compare_list(w *Walk,ex const *Expr,d uint) _Paths uses alloc mem io:
+ ctx const *Ctx=w.sm.ctx
+ member=ex.kind==EK_IN
+ left=if member: ex.a else: ctx.ids[ex.a]
+ if _walk_e(w,left,d+1).exits: return _Paths{exits=true}
+ count=if member: ex.c else: ex.d
+ truth ?bool=none
+ if w.sites!=none: truth=!member
+ for i..count:
+  right=ctx.ids[if member: ex.b+i else: ex.a+i+1]
+  if _walk_e(w,right,d+1).exits:
+   // An unknown previous test can skip this exit.
+   if i!=0&&truth==none: return _Paths{truth=member}
+   return _Paths{exits=true}
+  if r=w.sites:
+   op=if member: BO_EQ else: ctx.ids[ex.c+i]
+   cmp=scfg_ir.guard_comparison(r.fc.sm,left,op,right,narrow=true)
+   truth=scfg_lower_util.logical_truth(truth,cmp,!member)
+   if b=truth: if b==member: break
+  if !member: left=right
+ _Paths{=truth}
+
 _operands(w *Walk,id,d uint) _Paths uses alloc mem io:
  sm=w.sm;ctx const *Ctx=sm.ctx;ex=&ctx.exprs[id];k=ex.kind
  if k==EK_IF: return _walk_if(w,ex.a,d+1)
@@ -300,6 +324,8 @@ _operands(w *Walk,id,d uint) _Paths uses alloc mem io:
    if right.exits: return _Paths{truth=!on}
    return _Paths{truth=scfg_lower_util.logical_truth(left.truth,right.truth,on)}
   if _walk_e(w,ex.c,d+1).exits: return _Paths{exits=true}
+  if ex.a>=BO_EQ&&ex.a<=BO_GE:
+   if r=w.sites: return _Paths{truth=scfg_ir.guard_constant(r.fc.sm,id)}
  elif k in EK_INDEX,EK_COALESCE:
   if _walk_e(w,ex.a,d+1).exits: return _Paths{exits=true}
   if _walk_e(w,ex.b,d+1).exits&&k==EK_INDEX: return _Paths{exits=true}
@@ -313,11 +339,9 @@ _operands(w *Walk,id,d uint) _Paths uses alloc mem io:
    ca=ctx.cargs[ex.d+i]
    if ca.is_def: if r=w.sites {r.default_arg(ex.a,ca.val);continue}
    if _walk_e(w,ca.val,d+1).exits: return _Paths{exits=true}
- elif k in EK_CHAINED,EK_ARRAY:
-  for i..ex.b:
-   if _walk_e(w,ctx.ids[ex.a+i],d+1).exits:
-    if k==EK_ARRAY||i<2: return _Paths{exits=true}
-    return _Paths{truth=false}
+ elif k in EK_CHAINED,EK_IN: return _compare_list(w,ex,d)
+ elif k==EK_ARRAY:
+  for i..ex.b: if _walk_e(w,ctx.ids[ex.a+i],d+1).exits: return _Paths{exits=true}
  elif k==EK_FSTR:
   // Each push follows its interpolation. An early exit can still close the buffer.
   ei=if id < sm.einfo.len: sm.einfo[id] else: ExprInfo{r1=NO r2=NO}
@@ -327,12 +351,6 @@ _operands(w *Walk,id,d uint) _Paths uses alloc mem io:
    if part.exits {w.mark_fn(ei.r2);return part}
    if i < ei.ord_n: w.mark_fn(sm.tids[ei.ord_s+i])
   for i in ex.c..ei.ord_n: w.mark_fn(sm.tids[ei.ord_s+i])
- elif k==EK_IN:
-  if _walk_e(w,ex.a,d+1).exits: return _Paths{exits=true}
-  for i..ex.c:
-   if _walk_e(w,ctx.ids[ex.b+i],d+1).exits:
-    if i==0: return _Paths{exits=true}
-    return _Paths{truth=true}
  elif k==EK_STRUCT:
   for i..ex.c: if _walk_e(w,ctx.lfields[ex.b+i].val,d+1).exits: return _Paths{exits=true}
  elif k==EK_CATCH:
