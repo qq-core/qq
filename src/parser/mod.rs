@@ -65,7 +65,7 @@ pub struct Parser<'a> {
     pub(super) in_list_item: bool,
     pub(super) spaced_record: bool,
     pub(super) in_brace: bool, // permits semicolons, including in inline value arms
-    pub(super) brace_depth: u32,
+    pub(super) brace_depth: u32, statement_line: expr_layout::StatementLine,
     pub(super) brace_close: Vec<u32>,
     scalar_receivers: Vec<(&'a str, &'a str)>,
     pub(super) pending_gt: bool,
@@ -268,7 +268,7 @@ impl Parser<'_> {
     ) -> Vec<T> {
         let (mut items, prev_brace, prev_iif, prev_ve) = (Vec::new(), self.in_brace, self.in_inline_if(), self.val_end());
         let prev_catch = self.no_inline_catch;
-        let prev_record = self.spaced_record;
+        let (prev_record, statement_line) = (self.spaced_record, self.statement_line);
         if opts.require_delim && !matches!(self.cur().kind, TokKind::Colon | TokKind::LBrace) { self.recover_bool_words(); }
         if self.eat(&TokKind::LBrace) {
             self.brace_depth += 1;
@@ -278,10 +278,11 @@ impl Parser<'_> {
                 self.skip_nl_and_docs();
                 if opts.allow_comma && self.eat(&TokKind::Comma) { continue; }
                 if matches!(self.cur().kind, TokKind::RBrace | TokKind::Eof) { break; }
+                if !opts.allow_comma { self.statement_line = expr_layout::StatementLine::new(self.pos); }
                 self.push_framed_item(opts, &mut items, &mut parse_item, false);
             }
             self.in_brace = prev_brace; self.no_inline_catch = prev_catch; self.set_in_inline_if(prev_iif); self.set_val_end(prev_ve);
-            self.spaced_record = prev_record;
+            self.spaced_record = prev_record; self.statement_line = statement_line;
             self.brace_depth -= 1;
             self.expect(&TokKind::RBrace, "`}`");
             return items;

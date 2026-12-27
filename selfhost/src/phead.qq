@@ -109,6 +109,18 @@ after_brace(p *Parser,open uint) ?uint uses alloc:
 pkg spaced_product(p *Parser,star uint) bool:
  p.toks[star].kind==TK_STAR && star+1<p.toks.len && p.toks[star+1].ws && p.toks[star+1].kind!=TK_CONST
 
+// The call around a block can hide its statement newlines. Keep continuation inside inner delimiters.
+pkg statement_line(p *Parser) bool:
+ pos=p.pos; sl=&p.statement_line
+ if sl.start==0 || pos<=sl.start || p.toks[pos-1].ends_on_line(p.toks[pos]): return false
+ if sl.scanned>pos: { sl.scanned=sl.start; sl.depth=0 }
+ for i in sl.scanned..pos:
+  k=p.toks[i].kind
+  if k in TK_LPAREN,TK_LBRACK,TK_QLBRACK,TK_LBRACE: sl.depth++
+  elif sl.depth>0 && (k in TK_RPAREN,TK_RBRACK,TK_RBRACE): sl.depth--
+ sl.scanned=pos
+ sl.depth==0
+
 // A block consumes its dedent. Only a top-level update starts a new
 // statement, since a product can include named call arguments.
 pkg deref_update(p *Parser) bool:

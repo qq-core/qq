@@ -50,7 +50,7 @@ _parse_body(p *Parser, mode uint, vb, ib bool, scalar uint=NO) Span uses alloc m
  im = p.sc.ids.len; started = mode == 0; tl = p.toks.len
  if phead.at_brace_block(p,false): phead.remove_block_colon(p)
  fr = p.open_frame(1, "expected indented block", vb, ib); fk = fr.kind
- sr=p.spaced_record
+ sr=p.spaced_record; sl=p.statement_line
  p.spaced_record=fk==2||(fk==3&&(mode==1||sr))
  if fk == 2 || fk == 1:
   while true:
@@ -59,6 +59,7 @@ _parse_body(p *Parser, mode uint, vb, ib bool, scalar uint=NO) Span uses alloc m
     k = p.peek_kind(0)
     if k == TK_EOF || (if fk == 2: k == TK_DEDENT else: k == TK_RBRACE): break
    bef = p.pos
+   if fk==1: p.statement_line=StatementLine{start=bef scanned=bef}
    if started { s1 = parse_stmt(p); p.sc.ids.push(s1) }
    elif mode == 1 && p.at_clause_kw("req", true) { p.pos++; e1 = pexpr.parse_expr(p); p.sc.ids2.push(e1) }
    elif mode == 1 && p.at_clause_kw("ens", true) { p.pos++; e2 = pexpr.parse_expr(p); p.sc.ids3.push(e2) }
@@ -86,6 +87,7 @@ _parse_body(p *Parser, mode uint, vb, ib bool, scalar uint=NO) Span uses alloc m
   p.frame_step(&fr, mode == 1)
  p.close_frame(fr); p.in_arg = pc; p.stop_as = pa; p.depth--
  p.spaced_record=sr
+ if fk==1: p.statement_line=sl
  if p.sc.ids.len == im: return Span{}
  p.commit_ids(im)
 

@@ -64,7 +64,7 @@ impl Parser<'_> {
                 lhs = self.expr(Expr::Binary { op, lhs, rhs }, start); continue;
             }
             let Some(op) = self.peek_binop().filter(|o| o.prec() >= min_prec) else { break };
-            if op == BinOp::Mul && self.deref_update() { break; }
+            if op == BinOp::Mul && (self.leading_deref_statement() || self.deref_update()) { break; }
             if !self.step_chain(&mut steps) { break; }
             self.bump();
             let start = self.arena.get_expr(lhs).1;

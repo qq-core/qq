@@ -1,5 +1,5 @@
 use crate::ast::ExprId;
-use crate::lexer::TokKind;
+use crate::lexer::{TokKind, Token};
 
 use super::Parser;
 
@@ -7,7 +7,38 @@ pub(super) fn coalesce_exit_kind(kind: &TokKind) -> bool {
     matches!(kind, TokKind::Return | TokKind::Fail | TokKind::Break | TokKind::Continue)
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct StatementLine {
+    start: usize,
+    scanned_end: usize,
+    depth: usize,
+}
+
+impl StatementLine {
+    pub(super) fn new(start: usize) -> Self { Self { start, scanned_end: start, depth: 0 } }
+
+    fn at_base(&mut self, tokens: &[Token], pos: usize) -> bool {
+        if self.scanned_end > pos { *self = Self::new(self.start); }
+        for token in &tokens[self.scanned_end..pos] {
+            match token.kind {
+                TokKind::LParen | TokKind::LBrack | TokKind::QLBrack | TokKind::LBrace => self.depth += 1,
+                TokKind::RParen | TokKind::RBrack | TokKind::RBrace => self.depth = self.depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        self.scanned_end = pos;
+        self.depth == 0
+    }
+}
+
 impl Parser<'_> {
+    // A call can suppress the newline inside a braced body even though its
+    // next statement starts there. Nested expressions keep their layout.
+    pub(super) fn leading_deref_statement(&mut self) -> bool {
+        self.statement_line.start != 0 && self.pos > self.statement_line.start && self.cur().nl_before
+            && self.statement_line.at_base(self.tokens, self.pos)
+    }
+
     // A reserved exit at brace level selects a block. An inline arm can
     // already use the same exit inside an anonymous record field.
     pub(super) fn at_coalesce_exit_block(&mut self) -> bool {

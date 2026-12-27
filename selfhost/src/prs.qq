@@ -40,9 +40,9 @@ commit<T>(dst *Vec<T>, src *Vec<T>, m uint) Span uses alloc:
 struct Parser:
  ctx *Ctx
  sc *Scratch
- file uint
+ file, pos, body_end, body_colon uint
  toks []Tok
- pos, body_end, body_colon uint
+ statement_line StatementLine
  no_icatch,in_inline_arm,stop_as,in_arg,in_list_item,in_brace,in_inline_if,pending_gt,pending_eq,depth_hit,spaced_record bool
  val_end, tdepth, depth, fmt_at, brace_depth uint
  fmt_tail str
@@ -50,7 +50,7 @@ struct Parser:
  scalar_receivers Vec<ScalarParam>
 
 struct ScalarParam: recv, name uint
-
+struct StatementLine: start, scanned, depth uint
 struct Span: s, n uint
 
 parse_module(ctx *Ctx, name str, file uint, toks Vec<Tok>) uint uses alloc mem io:
