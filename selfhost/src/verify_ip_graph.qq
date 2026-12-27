@@ -1,0 +1,326 @@
+/// Collect call edges, order strongly connected components and select function summaries.
+import ast.*
+import tys.*
+import verify_smt: umin,v_top,v_empty
+import verify_contract: con_mark_req_edge
+import verify_fields: is_sl_ty
+import verify_ip.*
+import verify: Ver
+
+_has_sl_par(sm *Sema,start,n uint) bool:
+ m=umin(n,MAX_IP_PAR)
+ for i..m:
+  if is_sl_ty(sm,sm.fparams[start+i].ty): return true
+ false
+
+_has_ip_par(sm *Sema,f FnInfo) bool:
+ m=umin(f.par_n,MAX_IP_PAR)
+ for i..m:
+  pt=sm.fparams[f.par_s+i].ty
+  if verify_ip.is_ip_val(sm,pt)||is_sl_ty(sm,pt): return true
+ false
+
+_is_file_priv(sm *Sema,f FnInfo) bool: pool.is_priv(f.name)||(f.recv!=NO&&pool.is_priv(sm.recv_name(f.recv)))
+_mark_top(ip *IpState,fid uint) {if fid < ip.flags.len: ip.flags[fid]|=IP_TOP}
+
+_add_edge(ip *IpState,seen *Vec<uint>,caller,callee,stamp uint) uses alloc:
+ if callee>=ip.flags.len: return
+ if caller==callee: ip.flags[caller]|=IP_CYCLE
+ if seen[callee]==stamp: return
+ seen[callee]=stamp
+ ei=ip.cg_to.len
+ ip.cg_to.push(callee)
+ ip.cg_next.push(ip.cg_head[caller])
+ ip.cg_head[caller]=ei
+
+_scan_if(sc *IpScan,if_id uint) uses alloc:
+ d=&sc.ctx.ifs[if_id];c0=d.cond;ts=d.th_s;tn=d.th_n;els=d.el_s;eln=d.el_n;es=d.eb_s;en=d.eb_n
+ if c0!=NO: _scan_e(sc,c0)
+ if tn > 0: _scan_blk(sc,ts,tn)
+ for i..eln:
+  el=&sc.ctx.elifs[els+i]
+  ec0=el.cond;bs0=el.b_s;bn0=el.b_n
+  if ec0!=NO: _scan_e(sc,ec0)
+  if bn0 > 0: _scan_blk(sc,bs0,bn0)
+ if en > 0: _scan_blk(sc,es,en)
+
+_scan_e(sc *IpScan,id uint) uses alloc:
+ caller=sc.caller;cur=id
+ while cur!=NO:
+  ex=&sc.ctx.exprs[cur];k=ex.kind
+  if k <=EK_NONE||k==EK_DOTIDENT: return
+  if k==EK_IDENT:
+   ei=&sc.sm.einfo[cur]
+   if ei.rk in RK_FNVAL,RK_CLOSURE,RK_FN,RK_METHOD: _mark_top(sc.ip,ei.r1)
+   return
+  if k in EK_UNARY,EK_CAST {cur=ex.b;continue}
+  if k in EK_DEREF,EK_ADDROF,EK_TRY {cur=ex.a;continue}
+  if k==EK_FIELD:
+   ea=ex.a;ei=&sc.sm.einfo[cur]
+   if ei.rk in RK_FNVAL,RK_CLOSURE,RK_FN,RK_METHOD: _mark_top(sc.ip,ei.r1)
+   cur=ea
+   continue
+  if k==EK_BINARY:
+   ea=ex.a;eb=ex.b;ec=ex.c
+   if caller!=NO&&(ea in BO_DIV,BO_REM):
+    ty=&sc.sm.tys[sc.sm.einfo[cur].ty]
+    if ty.kind==K_INT:
+     ce=&sc.ctx.exprs[ec]
+     if sc.ip.want_obs||ce.kind!=EK_INT||ce.ival==0||ty.flag:
+      sc.ip.flags[caller]|=IP_HAS_CHK|IP_NEED_ARG
+      sc.stmt_chk=true
+   if eb!=NO: _scan_e(sc,eb)
+   cur=ec;continue
+  if k==EK_INDEX:
+   ea=ex.a;eb=ex.b
+   if caller!=NO&&!sc.ip.div_only&&!ex.flag:
+    bt=sc.sm.einfo[ea].ty;bty=&sc.sm.tys[bt]
+    if bty.kind==K_ARRAY&&(sc.ip.want_obs||!(sc.ctx.exprs[eb].kind==EK_INT&&
+     sc.ctx.exprs[eb].ival < bty.b&&!sc.sm.is_signed(sc.sm.einfo[eb].ty))):
+     sc.ip.flags[caller]|=IP_HAS_CHK|IP_NEED_ARG
+     sc.stmt_chk=true
+    elif bt>=T_STR&&is_sl_ty(sc.sm,bt):
+     sc.ip.flags[caller]|=IP_HAS_CHK
+     sc.stmt_chk=true
+     if sc.ctx.exprs[ea].kind==EK_STR||sc.sm.einfo[ea].rk==RK_CONST_STR: sc.ip.flags[caller]|=IP_NEED_ARG
+   if ea!=NO: _scan_e(sc,ea)
+   cur=eb;continue
+  if k==EK_CALL:
+   ea=ex.a;ed=ex.d;eiv=ex.ival;is_pf=false;cei=&sc.sm.einfo[cur];crk0=cei.rk
+   if crk0==RK_BUILTIN&&cei.r1==BI_DROP_VAL: _mark_top(sc.ip,cei.r2)
+   elif crk0==RK_PUSH_FSTR {is_pf=true;r3=cei.r3;_mark_top(sc.ip,cei.r2);_mark_top(sc.ip,r3)}
+   ci=&sc.sm.einfo[ea];crk=ci.rk;cr1=ci.r1
+   if caller!=NO&&sc.ip.want_obs&&crk==RK_BUILTIN&&cr1==BI_ASSERT:
+    sc.ip.flags[caller]|=IP_HAS_CHK|IP_NEED_ARG
+    sc.stmt_chk=true
+   if crk==RK_FN||crk==RK_METHOD:
+    if is_pf||sc.top_only||cr1>=sc.ip.flags.len||eiv!=sc.sm.fns[cr1].par_n: _mark_top(sc.ip,cr1)
+    else:
+     sc.ip.call_cnt[cr1]++
+     if caller!=NO: _add_edge(sc.ip,sc.seen,caller,cr1,sc.stamp)
+     if caller!=NO&&sc.sm.fns[cr1].req_n > 0:
+      con_mark_req_edge(sc.con,caller)
+      if sc.ip.want_obs:
+       sc.ip.flags[caller]|=IP_HAS_CHK
+       sc.stmt_chk=true
+    if crk==RK_METHOD&&sc.ctx.exprs[ea].kind==EK_FIELD {_scan_e(sc,sc.ctx.exprs[ea].a)}
+   else: _scan_e(sc,ea)
+   if is_pf {ot=sc.top_only;sc.top_only=true;_scan_e(sc,sc.sm.einfo[cur].r1);sc.top_only=ot}
+   for i..eiv: _scan_e(sc,sc.ctx.cargs[ed+i].val)
+   return
+  if k==EK_SLICE:
+   ea=ex.a;eb=ex.b;ec=ex.c
+   if caller!=NO&&!sc.ip.div_only&&!sc.ip.want_obs&&(eb!=NO||ec!=NO):
+    bt=sc.sm.einfo[ea].ty;bk=sc.sm.tys[bt].kind
+    if bk==K_ARRAY:
+     sc.ip.flags[caller]|=IP_HAS_CHK|IP_NEED_ARG
+     sc.stmt_chk=true
+    elif bt>=T_STR&&is_sl_ty(sc.sm,bt):
+     sc.ip.flags[caller]|=IP_HAS_CHK
+     sc.stmt_chk=true
+     if sc.ctx.exprs[ea].kind==EK_STR||sc.sm.einfo[ea].rk==RK_CONST_STR: sc.ip.flags[caller]|=IP_NEED_ARG
+   if ea!=NO: _scan_e(sc,ea)
+   if eb!=NO: _scan_e(sc,eb)
+   cur=ec;continue
+  if k==EK_COALESCE {ea=ex.a;eb=ex.b;if ea!=NO {_scan_e(sc,ea)};cur=eb;continue}
+  if k in EK_LAMBDA,EK_GENERIC_REF:
+   ei=&sc.sm.einfo[cur]
+   if ei.rk in RK_FNVAL,RK_CLOSURE,RK_FN,RK_METHOD: _mark_top(sc.ip,ei.r1)
+   return
+  ea=ex.a;eb=ex.b;ec=ex.c
+  if k==EK_FSTR:
+   ei2=&sc.sm.einfo[cur];start=ei2.ord_s;n=ei2.ord_n
+   _mark_top(sc.ip,ei2.r1)
+   for i..n: _mark_top(sc.ip,sc.sm.tids[start+i])
+   for i..ec: _scan_e(sc,sc.ctx.ids[ea+i])
+   return
+  if k in EK_CHAINED,EK_ARRAY {for i..eb: _scan_e(sc,sc.ctx.ids[ea+i]);return}
+  if k==EK_IN {_scan_e(sc,ea);for i..ec: _scan_e(sc,sc.ctx.ids[eb+i]);return}
+  if k==EK_STRUCT {for i..ec: _scan_e(sc,sc.ctx.lfields[eb+i].val);return}
+  if k==EK_IF {_scan_if(sc,ea);return}
+  if k==EK_MATCH:
+   _scan_e(sc,ea)
+   for j..ec:
+    ar=&sc.ctx.arms[eb+j];as0=ar.b_s;an0=ar.b_n
+    if an0 > 0: _scan_blk(sc,as0,an0)
+   return
+  if k==EK_TRUST {_scan_blk(sc,ea,eb);return}
+  if k==EK_CATCH:
+   _scan_e(sc,ea)
+   for i..ec:
+    ca=&sc.ctx.carms[eb+i];cs0=ca.b_s;cn0=ca.b_n
+    if cn0 > 0: _scan_blk(sc,cs0,cn0)
+   return
+  return
+
+_scan_blk(sc *IpScan,s,n uint) uses alloc:
+ caller=sc.caller
+ if caller!=NO: sc.ip.fn_stmts[caller]+=n
+ for i..n:
+  sid=sc.ctx.ids[s+i];st=&sc.ctx.stmts[sid];k=st.kind
+  if k in SK_EXPR,SK_RETURN,SK_WITH,SK_INCDEC {sa=st.a;if sa!=NO: _scan_e(sc,sa)}
+  elif k==SK_DECL {sb=st.b;if sb!=NO: _scan_e(sc,sb)}
+  elif k==SK_ASSIGN:
+   sa=st.a;sb=st.b;sc0=st.c
+   if caller!=NO&&(sb in AO_DIV,AO_REM):
+    sc.ip.flags[caller]|=IP_HAS_CHK|IP_NEED_ARG
+    sc.stmt_chk=true
+   _scan_e(sc,sa)
+   _scan_e(sc,sc0)
+  elif k==SK_IF {_scan_if(sc,st.a)}
+  elif k==SK_GUARD {sa=st.a;sc0=st.c;_scan_e(sc,sa);_scan_e(sc,sc0)}
+  elif k==SK_USE {_scan_e(sc,st.a);if sid < sc.sm.sinfo.len: _mark_top(sc.ip,sc.sm.sinfo[sid].extra)}
+  elif k==SK_UNPACK {_scan_e(sc,st.c)}
+  elif k==SK_MATCH:
+   sa=st.a;sb=st.b;sc0=st.c
+   _scan_e(sc,sa)
+   for j..sc0:
+    ar=&sc.ctx.arms[sb+j];as0=ar.b_s;an0=ar.b_n
+    if an0 > 0: _scan_blk(sc,as0,an0)
+  elif k==SK_WHILE:
+   sa=st.a;sb=st.b;sc0=st.c;se=st.e;sf=st.f
+   if sf > 0:
+    if caller!=NO&&sc.ip.want_obs:
+     sc.ip.flags[caller]|=IP_HAS_CHK|IP_NEED_ARG
+     sc.stmt_chk=true
+    ot=sc.top_only
+    sc.top_only=true
+    for q..sf: _scan_e(sc,sc.ctx.ids[se+q])
+    sc.top_only=ot
+   _scan_e(sc,sa)
+   _scan_blk(sc,sb,sc0)
+  elif k in SK_FOR_RANGE,SK_FOR_ITER:
+   sa=st.a;sb=st.b;sc0=st.c;sd=st.d;se=st.e;sf=st.f;sflt=st.filter
+   if sf > 0:
+    if caller!=NO&&sc.ip.want_obs:
+     sc.ip.flags[caller]|=IP_HAS_CHK|IP_NEED_ARG
+     sc.stmt_chk=true
+    ot=sc.top_only
+    sc.top_only=true
+    for q..sf: _scan_e(sc,sc.ctx.ids[se+q])
+    sc.top_only=ot
+   _scan_e(sc,sa)
+   _scan_e(sc,sb)
+   if k==SK_FOR_RANGE: _scan_e(sc,sflt as uint)
+   _scan_blk(sc,sc0,sd)
+  elif k==SK_TRUST {_scan_blk(sc,st.a,st.b)}
+  elif k==SK_DEFER:
+   sa=st.a;sb=st.b
+   ot=sc.top_only
+   sc.top_only=true
+   _scan_blk(sc,sa,sb)
+   sc.top_only=ot
+
+_tarjan_scc(ip *IpState,nf uint) uses alloc:
+ use disc=vec.zeros<uint>(nf);use low=vec.zeros<uint>(nf);use on_st=vec.zeros<byte>(nf)
+ use st=vec.with_cap<uint>(64);use du=vec.with_cap<uint>(64);use de=vec.with_cap<uint>(64)
+ ip.scc_order.reserve(nf);ip.scc_start.reserve(nf+1);timer=0
+ for root..nf:
+  if (ip.flags[root] & IP_ACTIVE)==0||disc[root]!=0: continue
+  timer++;disc[root]=timer;low[root]=timer;st.push(root);on_st[root]=1
+  du.push(root);de.push(ip.cg_head[root])
+  while du.len > 0:
+   top=du.len - 1;u=du[top];ei=de[top]
+   if ei!=NO:
+    de[top]=ip.cg_next[ei];w=ip.cg_to[ei]
+    if (ip.flags[w] & IP_ACTIVE)==0: continue
+    if disc[w]==0:
+     timer++
+     disc[w]=timer;low[w]=timer
+     st.push(w);on_st[w]=1
+     du.push(w);de.push(ip.cg_head[w])
+    elif on_st[w]!=0&&disc[w] < low[u]: low[u]=disc[w]
+   else:
+    _=du.pop();_=de.pop()
+    if low[u]==disc[u]:
+     s0=ip.scc_order.len;ip.scc_start.push(s0)
+     while true {x=st.pop() ??0;on_st[x]=0;ip.scc_order.push(x);if x==u: break}
+     if ip.scc_order.len - s0 > 1 {for k in s0..ip.scc_order.len: ip.flags[ip.scc_order[k]]|=IP_CYCLE}
+    if du.len > 0 {p=du[du.len - 1];if low[u] < low[p]: low[p]=low[u]}
+ ip.scc_start.push(ip.scc_order.len)
+
+pkg init(v *Ver,fn_live *Vec<bool>,no_tests bool,roots ?const *Vec<uint>) uses alloc:
+ sm=v.sm;nf=sm.fns.len;ow=v.want_obs;ot=v.track_elid
+ v.ip.flags.grow_fill(nf,0);v.ip.ent_idx.grow_fill(nf,NO);v.ip.ret_idx.grow_fill(nf,NO)
+ v.ip.call_cnt.grow_fill(nf,0);v.ip.fn_stmts.grow_fill(nf,0);v.ip.last_chk.grow_fill(nf,0)
+ v.ip.cg_head.grow_fill(nf,NO);v.ip.cg_to.reserve(nf * 4);v.ip.cg_next.reserve(nf * 4)
+ hl=fn_live.len>=nf;has_live_test=false
+ for fid..nf:
+  act=if hl: fn_live[fid] else: (!drop_plan.is_helper(sm,fid)&&!(no_tests&&sm.fns[fid].is_test))
+  if act {v.ip.flags[fid]=IP_ACTIVE;if sm.fns[fid].is_test: has_live_test=true} else: v.ip.flags[fid]=IP_TOP
+ if entries=roots:
+  for fid in *entries: _mark_top(&v.ip,fid)
+ cw=sm.main_fn!=NO||(hl&&has_live_test)
+ for fid..nf:
+  if (v.ip.flags[fid] & IP_ACTIVE)==0: continue
+  f=sm.fns[fid]
+  if (ow||ot)&&(f.req_n > 0||f.ens_n > 0): v.ip.flags[fid]|=IP_HAS_CHK|IP_NEED_ARG
+  if (fid==sm.main_fn||f.is_test||(f.recv==NO&&f.name=="main")||f.cap_n > 0||
+   f.par_n==0||(!cw&&!_is_file_priv(sm,f))||!_has_ip_par(sm,f)):
+   v.ip.flags[fid]|=IP_TOP
+ for ii..sm.iimpls.len {imp=sm.iimpls[ii];for k..imp.fids_n: _mark_top(&v.ip,sm.tids[imp.fids_s+k])}
+ for fid..nf:
+  if (v.ip.flags[fid] & IP_ACTIVE)!=0&&fid < sm.drops.fn_cf_n.len:
+   cs=sm.drops.fn_cf_s[fid]
+   for k..sm.drops.fn_cf_n[fid]: _mark_top(&v.ip,sm.drops.fn_cfs[cs+k])
+
+pkg scan(sc *IpScan) uses alloc:
+ nf=sc.sm.fns.len
+ for gi..sc.sm.globals.len: _scan_e(sc,sc.sm.globals[gi].val)
+ for fid..nf:
+  if (sc.ip.flags[fid] & IP_ACTIVE)==0: continue
+  f=sc.sm.fns[fid];sc.caller=fid;sc.stamp=fid+1;sc.top_only=true
+  for q..f.req_n: _scan_e(sc,sc.ctx.ids[f.req_s+q])
+  for q..f.ens_n: _scan_e(sc,sc.ctx.ids[f.ens_s+q])
+  sc.top_only=false;lc=0
+  for bi..f.body_n {sc.stmt_chk=false;_scan_blk(sc,f.body_s+bi,1);if sc.stmt_chk: lc=bi+1}
+  sc.ip.last_chk[fid]=lc
+ _tarjan_scc(sc.ip,nf)
+
+_register_ret(v *Ver,fid,ret uint) uses alloc:
+ v.ip.flags[fid]|=IP_DO_RET
+ v.ip.ret_idx[fid]=v.ip.rets.len
+ v.ip.rets.push(IpRet{is_sl=is_sl_ty(v.sm,ret) val=v_top() rlen=v_top()})
+
+pkg schedule(v *Ver,chk_cal *Vec<byte>,nscc uint) uses alloc:
+ ci=nscc
+ while ci > 0:
+  ci--
+  for k in v.ip.scc_start[ci]..v.ip.scc_start[ci+1]:
+   u=v.ip.scc_order[k]
+   if (v.ip.flags[u] & IP_HAS_CHK)!=0||(chk_cal[u]!=0&&v.ip.fn_stmts[u] <=12):
+    ei=v.ip.cg_head[u]
+    while ei!=NO {chk_cal[v.ip.cg_to[ei]]=1;ei=v.ip.cg_next[ei]}
+ for s..nscc:
+  s0=v.ip.scc_start[s];s1=v.ip.scc_start[s+1]
+  if s1 - s0 > 1:
+   for k in s0..s1:
+    u=v.ip.scc_order[k]
+    v.ip.flags[u]|=IP_TOP
+    fu=v.sm.fns[u]
+    if (fu.ens_n > 0&&fu.ret_lid!=NO&&v.ip.call_cnt[u] > 0&&
+     (verify_ip.is_ip_val(v.sm,fu.ret)||is_sl_ty(v.sm,fu.ret))):
+     _register_ret(v,u,fu.ret)
+   continue
+  fid=v.ip.scc_order[s0];f=v.sm.fns[fid]
+  if v.ip.call_cnt[fid] > (if f.req_n > 0: 64 else: 16): v.ip.flags[fid]|=IP_TOP
+  if (v.ip.call_cnt[fid] > 0&&(verify_ip.is_ip_val(v.sm,f.ret)||is_sl_ty(v.sm,f.ret))&&
+   ((f.ens_n > 0&&f.ret_lid!=NO)||(chk_cal[fid]!=0&&v.ip.fn_stmts[fid] > 0&&
+   v.ip.fn_stmts[fid] <=12&&f.nlocals <=16&&f.ret!=T_BOOL))):
+   _register_ret(v,fid,f.ret)
+  if (v.ip.flags[fid] & IP_TOP)!=0||v.ip.call_cnt[fid]==0: continue
+  scc_use=((v.ip.flags[fid] & IP_NEED_ARG)!=0||
+   (_has_sl_par(v.sm,f.par_s,f.par_n)&&(v.ip.flags[fid] & (IP_HAS_CHK|IP_DO_RET))!=0))
+  if !scc_use&&v.ip.fn_stmts[fid] <=12:
+   ei=v.ip.cg_head[fid]
+   while ei!=NO:
+    if (v.ip.flags[v.ip.cg_to[ei]] & IP_ELIG)!=0 {scc_use=true;break}
+    ei=v.ip.cg_next[ei]
+  if scc_use:
+   v.ip.flags[fid]|=IP_ELIG
+   v.ip.ent_idx[fid]=v.ip.ents.len
+   np=umin(f.par_n,MAX_IP_PAR)
+   off=v.ip.pvals.len
+   v.ip.pvals.grow_fill(off+np,v_empty())
+   v.ip.plens.grow_fill(off+np,v_empty())
+   v.ip.ents.push(IpEntry{par_off=off np=np})
