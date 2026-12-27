@@ -16,6 +16,7 @@ struct Docs:
  li sigs.LineIdx
  idents Vec<uint>
  parsed,analyzed,win,related_info bool
+ completion_kinds lsp_complete.Kinds
  reply Buf
 
 // A virtual root stores its text in ctx.sp. The loader owns every other file.
@@ -336,7 +337,7 @@ Docs.navigate(id_raw,params,method str) uses io alloc mem:
  if col==NO {lsp_wire.send_res(id_raw,miss);return}
  at=li.offs[ln]+col
  if complete:
-  out=lsp_complete.comp(&sm,0,at,&li,&analysis.comments)
+  out=lsp_complete.comp(&sm,0,at,&li,&analysis.comments,completion_kinds)
   lsp_wire.send_res(id_raw,out.as_str())
  elif method=="textDocument/signatureHelp":
   out=lsp_sig.help(&sm,0,at,&li,&analysis.comments)
@@ -431,6 +432,7 @@ run_lsp() int uses io alloc mem:
     tb.push(",\"referencesProvider\":true,\"documentHighlightProvider\":true")
     tb.push(",\"inlayHintProvider\":true,\"workspaceSymbolProvider\":true")
     symbols=lsp_symbols.options(params)
+    docs.completion_kinds=lsp_complete.supported_kinds(params)
     tb.push(",\"workspace\":{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":true}}")
     docs.folders_explicit=lsp_rename_graph.roots(params,&docs.roots,docs.win)
     docs.related_info=lsp_actions.supports_related(params)

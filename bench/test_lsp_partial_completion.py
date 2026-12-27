@@ -64,13 +64,37 @@ def check(qq, root):
             assert actual == wanted and len(items) == len(wanted), (imports, tail, actual, wanted, items)
 
 
+def check_completion_kinds(qq, root):
+    uri = 'untitled:completion-kinds.qq'
+    source = ('const ProbeLimit=7\nstruct ProbeRecord: size uint\n'
+              'type ProbeError = skipped\nmain() uint: ProbeLimit\n')
+    labels = ('ProbeLimit', 'ProbeRecord', 'ProbeError')
+    for selected, kinds in ((None, (6, 7, 7)), ([], (6, 7, 7)), ([21], (21, 7, 7)),
+                            ([22], (6, 22, 7)), ([25], (6, 7, 25)), ([21, 22, 25], (21, 22, 25))):
+        completion = {} if selected is None else {'completionItemKind': {'valueSet': selected}}
+        caps = {'textDocument': {'completion': completion}}
+        with server(qq, root, capabilities=caps) as client:
+            diags = client.edit('Open', source, 1, uri)
+            if diags:
+                raise AssertionError(diags)
+            items = client.at('completion', 3, units('main() uint: Probe'), uri)
+            actual = {item['label']: item['kind'] for item in items}
+            wanted = dict(zip(labels, kinds))
+            if actual != wanted or len(items) != len(wanted):
+                raise AssertionError((selected, actual, wanted))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--qq', type=Path, default=ROOT / 'bin/qq')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='qq-lsp-partial-') as directory:
-        check(args.qq.resolve(), Path(directory))
+        root = Path(directory)
+        binary = args.qq.resolve()
+        check(binary, root)
+        check_completion_kinds(binary, root)
     print('Completion retains parsed import precedence through unfinished calls')
+    print('Completion kinds match client capabilities')
 
 
 if __name__ == '__main__':

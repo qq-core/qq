@@ -2,12 +2,34 @@
 import ast.*
 import tys.*
 
+struct Kinds: constants,records,type_parameters bool
+
+supported_kinds(params str) Kinds:
+ caps=json.obj_get(params,"capabilities") ??""
+ text=json.obj_get(caps,"textDocument") ??""
+ completion=json.obj_get(text,"completion") ??""
+ items=json.obj_get(completion,"completionItemKind") ??""
+ values=json.arr_iter(json.obj_get(items,"valueSet") ??"")
+ kinds=Kinds{}
+ while values.next() as value:
+  if value=="21": kinds.constants=true
+  elif value=="22": kinds.records=true
+  elif value=="25": kinds.type_parameters=true
+ kinds
+
+// Without a value set, clients support Text through Reference.
+Kinds.for_client(kind uint) uint:
+ if kind==21&&!constants: return 6
+ if (kind==22&&!records)||(kind==25&&!type_parameters): return 7
+ kind
+
 struct Cursor:
  root,key uint
  prefix,probe str
  shadow,exact bool
  binding,binding_kind uint
  out *Buf
+ kinds Kinds
  lines const *sigs.LineIdx
  comments *doc_comments.Cache
  seen map.StrMap
@@ -20,7 +42,7 @@ Cursor._begin_item(name str,kind uint) bool uses alloc mem:
  out.push("{\"label\":")
  json.push_str(out,name)
  out.push(",\"kind\":")
- out.push_u64(kind)
+ out.push_u64(kinds.for_client(kind))
  true
 
 Cursor._add(name str,kind uint,bid uint=0) uses alloc mem:
@@ -437,11 +459,11 @@ Cursor._fill(sm *Sema,off uint) uses alloc mem io:
  if prefix.len>0:
   for bid in 1..BI_COUNT: _add(lsp_builtins.info(bid).name,3,bid)
 
-comp(sm *Sema,root,off uint,lines const *sigs.LineIdx,comments *doc_comments.Cache) Buf uses alloc mem io:
+comp(sm *Sema,root,off uint,lines const *sigs.LineIdx,comments *doc_comments.Cache,kinds Kinds) Buf uses alloc mem io:
  out=str.buf_new()
  out.push_byte('[')
  if root<sm.ctx.mods.len:
-  c=Cursor{root key=NO lines=lines comments=comments out=&out seen=map.str_new()}
+  c=Cursor{root key=NO lines=lines comments=comments out=&out kinds=kinds seen=map.str_new()}
   c._fill(sm,off)
  out.push_byte(']')
  out
