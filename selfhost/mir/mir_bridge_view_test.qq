@@ -1,0 +1,45 @@
+import ast;import lex;import prs;import chk;import mir_lower;import mir_ir.*
+import mir_opt;import mir_alloc;import mir_run
+
+test "record view addresses survive field pruning and edge copies":
+ src=r"struct Record: id uint, label str, blob const []byte, flag bool
+pick(a Record,b const *Record,i uint) uint:
+ text=b.label
+ data=b.blob
+ s=a.label
+ if a.flag: s=text
+ n=s.len+data.len
+ n+(s[i] as uint)+(data[i] as uint)
+length(a *Record) uint: a.blob.len+a.label.len
+first(a *Record,i uint) uint: a.blob[i] as uint
+late(a *Record,b bool) uint: if b: a.label.len else: 0
+after(a *Record,k uint) uint: (a.blob[k] as uint)+a.label.len
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="views.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"views",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(sm.ctx.errs==0&&sm.fns.len==5)
+ for i in [3,4]: assert(mir_lower.lower_entry(&sm,i)==none)
+ for i in [1,2]:
+  m,args=mir_lower.lower_entry(&sm,i) else {assert(false);return}
+  defer {m.close();args.close()}
+  assert(args.len==2&&m.code[0].ty==TEXT)
+  if i==1: assert(args[0].off==8&&args[1].off==24&&m.code[1].ty==TEXT)
+  else: assert(args[0].off==24&&args[1].slot==1&&args[1].off==ast.NO)
+ raw,inputs=mir_lower.lower_entry(&sm,0,locations=true) else {assert(false);return}
+ defer {raw.close();inputs.close()}
+ assert(inputs.len==7&&raw.traps.len==2)
+ for width in [0,1,2,8]:
+  m,p,a=mir_opt.optimize_entry_and_allocate(&raw,width,vec.from(inputs[..])) else {assert(false);return}
+  defer {m.close();p.close();a.close()}
+  assert(a.len==5)
+  for i,v in a: assert(v.slot==[0,0,1,1,2][i]&&v.off==[8,40,8,24,ast.NO][i])
+  for flag..2:
+   for i..4:
+    got=mir_run.run(&m,&p,[0,flag,1,2,i],["q","xy!","\x00\xff"],64)
+    if i>flag: assert(got.status==BOUNDS)
+    else:
+     expected=if flag==0: 3+('q' as uint) elif i==0: 5+('x' as uint) else: 5+('y' as uint)+255
+     assert(got.status==DONE&&got.value==expected)

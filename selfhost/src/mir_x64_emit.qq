@@ -86,7 +86,8 @@ Cpu.argument(i,ty,dst uint) uint uses alloc:
  src=dst
  if arg.slot>=_VOLATILE: core.a.load(dst,RSP,(stack+(arg.slot-_VOLATILE)*8) as int,8)
  else: src=x64_rt_linux.arg_reg(false,arg.slot)
- if arg.off!=ast.NO: core.a.load(dst,src,arg.off as int,if ty==BIT: 1 else: 8)
+ if arg.off!=ast.NO&&ty==TEXT: core.a.lea(dst,src,arg.off as int)
+ elif arg.off!=ast.NO: core.a.load(dst,src,arg.off as int,if ty==BIT: 1 else: 8)
  else: core.a.mov_rr(dst,src)
  if ty==BIT:
   core.a.test_(dst,dst);core.a.setcc(CC_NE,dst);core.a.movzx8(dst,dst)

@@ -120,6 +120,8 @@ Emit.output(x uint) uses alloc:
 Emit.status(code uint) uses alloc:
  if !entry.active: a.li(A0,code)
  elif code==DONE&&entry.result_bits!=0: a.sd(ZERO,A0,8)
+Emit.descriptor(dst,src,off uint) uses alloc:
+ if off!=0||dst!=src: a.addi(dst,src,off as int)
 Emit.field(dst,src,width,off uint) uses alloc:
  if width==1: a.lbu(dst,src,off as int)
  else: a.ld(dst,src,off as int)

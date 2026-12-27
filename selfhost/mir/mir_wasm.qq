@@ -174,7 +174,9 @@ Emit.argument(i,ty,dst uint) uses alloc:
   a=args[i]
   if first+dst==a.slot&&a.off==ast.NO: return
   w.lget(&b,a.slot)
-  if a.off!=ast.NO:
+  if a.off!=ast.NO&&ty==TEXT:
+   if a.off!=0 {w.i64c(&b,a.off);w.op(&b,w.I64_ADD)}
+  elif a.off!=ast.NO:
    w.op(&b,w.I32_WRAP)
    if ty==BIT: w.mem_op(&b,w.I64_LD8_U,0,a.off)
    else: w.mem_op(&b,w.I64_LD,3,a.off)

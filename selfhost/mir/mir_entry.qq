@@ -28,10 +28,11 @@ pkg Fields.bind(sm const *Sema,m *Mir,locals *Vec<uint>,slot,t uint,args *Vec<Ar
    i=item.index
    if i>=r.f_n||locals.len>=mir_bridge_fields.ENTRY_LIMIT: return false
    f=sm.sfields[r.f_s+i]
-   if !(f.ty in T_U64,T_BOOL)||f.off==NO: return false
+   ty=scalar_type(sm,f.ty)
+   if ty==0||f.off==NO: return false
    if i!=0&&sm.sfields[r.f_s+i-1].off==f.off: return false
    if i+1<r.f_n&&sm.sfields[r.f_s+i+1].off==f.off: return false
-   locals.push(m.param(scalar_type(sm,f.ty)))
+   locals.push(m.param(ty))
    args.push(Argument{=slot off=f.off})
   return true
  if reads.ready&&locals.len+r.f_n>mir_bridge_fields.ENTRY_LIMIT: return false
@@ -39,8 +40,9 @@ pkg Fields.bind(sm const *Sema,m *Mir,locals *Vec<uint>,slot,t uint,args *Vec<Ar
   f=sm.sfields[r.f_s+i]
   // Offset alone cannot identify a member after a zero-sized field.
   if i!=0&&sm.sfields[r.f_s+i-1].off==f.off: return false
-  if !(f.ty in T_U64,T_BOOL) {locals.push(ABSENT);continue}
-  locals.push(m.param(scalar_type(sm,f.ty)))
+  ty=scalar_type(sm,f.ty)
+  if ty==0 {locals.push(ABSENT);continue}
+  locals.push(m.param(ty))
   args.push(Argument{=slot off=f.off})
  true
 

@@ -27,6 +27,7 @@ Reads.expr(sm const *Sema,id uint) bool uses alloc:
  if e.kind==EK_FIELD:
   info=sm.einfo[id]
   if info.rk==RK_CONST: return true
+  if info.rk==RK_SLICE_LEN&&info.r1==NO: return self.expr(sm,e.a)
   if info.rk!=RK_FIELD||sm.ctx.exprs[e.a].kind!=EK_IDENT: return false
   root=sm.einfo[e.a]
   if root.rk!=RK_LOCAL: return false
@@ -36,7 +37,9 @@ Reads.expr(sm const *Sema,id uint) bool uses alloc:
  if e.kind==EK_BINARY:
   if !self.expr(sm,e.b)||!mir_ir.binary(e.a): return false
   return self.expr(sm,e.c)&&!mir_ir.can_trap(e.a)
- if e.kind==EK_IF: _=self.expr(sm,sm.ctx.ifs[e.a].cond)
+ if e.kind==EK_INDEX:
+  if self.expr(sm,e.a): _=self.expr(sm,e.b)
+ elif e.kind==EK_IF: _=self.expr(sm,sm.ctx.ifs[e.a].cond)
  elif e.kind==EK_IN: _=self.expr(sm,e.a)
  elif e.kind==EK_CHAINED&&e.b!=0: _=self.expr(sm,sm.ctx.ids[e.a])
  false

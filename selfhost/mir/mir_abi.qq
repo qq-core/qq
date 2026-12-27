@@ -25,7 +25,7 @@ Entry.bind(m const *Mir,p const *mir_alloc.Plan,pool,limit,budget uint) bool:
   i--
   arg=args[i]
   if arg.off!=ast.NO:
-   if arg.off>=limit||((m.code[i].ty==BIT)&&arg.off>=4096): return false
+   if arg.off>=limit||((m.code[i].ty in BIT,TEXT)&&arg.off>=4096): return false
    if m.code[i].ty==NUM&&arg.off%8!=0: return false
   if arg.slot>=8:
    if frame(p.slots)+(arg.slot-8)*8>=limit: return false
@@ -71,7 +71,9 @@ pkg argument<T>(cpu *T,i,ty,dst uint) uses alloc:
   if cpu.entry.record_slot!=arg.slot:
    cpu.reload(src,off)
    cpu.entry.record_slot=arg.slot
- if arg.off!=ast.NO: cpu.field(dst,src,if ty==BIT: 1 else: 8,arg.off)
+ // A view is passed by address. Loading its first word would lose its length.
+ if arg.off!=ast.NO&&ty==TEXT: cpu.descriptor(dst,src,arg.off)
+ elif arg.off!=ast.NO: cpu.field(dst,src,if ty==BIT: 1 else: 8,arg.off)
  elif dst!=src: cpu.copy(dst,src)
 
 // Share stubs only for checks with the same runtime identity. A compact

@@ -3,6 +3,12 @@ import ast;import mir_flow;import mir_ir.*;import mir_alloc.*;import std/str
 import tys;import mir_entry;import mir_diagnostics;import cgen_release_traps;import cgen;import std/vec
 
 struct Binding: index uint,field str,indirect bool
+Binding.source(out *str.Buf) uses alloc:
+ out.push(f"qqv_{index}")
+ if field.len!=0:
+  op=if indirect: "->" else: "."
+  out.push(f"{op}qqm_{field}")
+
 struct Emit:
  out str.Buf
  latch,entry,split uint
@@ -78,12 +84,9 @@ Emit.start(m const *Mir,p const *Plan,order const *mir_flow.Layout) bool uses al
  true
 Emit.argument(i,ty,dst uint) uses alloc:
  if direct:
-  v=bindings[i]
-  if ty==TEXT: out.push(f"r[{dst}]={v.index};\n")
-  elif v.field.len==0: out.push(f"r[{dst}]=qqv_{v.index};\n")
-  else:
-   op=if v.indirect: "->" else: "."
-   out.push(f"r[{dst}]=qqv_{v.index}{op}qqm_{v.field};\n")
+  idx=bindings[i].index
+  if ty==TEXT: out.push(f"r[{dst}]={idx};\n")
+  else {out.push(f"r[{dst}]=");bindings[i].source(&out);out.push(";\n")}
   return
  if ty==BIT: out.push(f"if(a[{i}]>1)return {BAD};\n")
  elif ty==TEXT: out.push(f"if(a[{i}]>=count)return {BAD};\n")
@@ -120,11 +123,7 @@ Emit.bind(sm const *tys.Sema,fid uint,m const *Mir,args const []mir_entry.Argume
  field=0
  for i,a in args:
   b=Binding{index=a.slot}
-  if m.code[i].ty==TEXT:
-   if views==0: out.push("const struct {const uint8_t *data;uint64_t len;} text[]={\n")
-   out.push(f"{{qqv_{a.slot}.ptr,qqv_{a.slot}.len}},\n")
-   b.index=views;views++
-  elif a.off!=ast.NO:
+  if a.off!=ast.NO:
    if i==0||args[i-1].slot!=a.slot: field=0
    ty=sm.fparams[sm.fns[fid].par_s+a.slot].ty
    sid=sm.struct_of(ty)
@@ -134,6 +133,10 @@ Emit.bind(sm const *tys.Sema,fid uint,m const *Mir,args const []mir_entry.Argume
    while field<record.f_n&&sm.sfields[record.f_s+field].off!=a.off: field++
    if field==record.f_n: return false
    b.field=sm.sfields[record.f_s+field].name;field++
+  if m.code[i].ty==TEXT:
+   if views==0: out.push("const struct {const uint8_t *data;uint64_t len;} text[]={\n")
+   out.push("{");b.source(&out);out.push(".ptr,");b.source(&out);out.push(".len},\n")
+   b.index=views;views++
   bindings.push(b)
  if views!=0: out.push("};\n")
  true

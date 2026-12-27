@@ -151,6 +151,8 @@ Emit.status(code uint) uses alloc:
  elif code==DONE&&entry.result_bits!=0:
   bits(RESULT_TAG,X0,entry.result_bits,false)
   bits(X0,X0,entry.result_bits,true)
+Emit.descriptor(dst,src,off uint) uses alloc:
+ if off!=0||dst!=src: a.add_imm(dst,src,off)
 Emit.field(dst,src,width,off uint) uses alloc: a.ldr_uoff(dst,src,width,off)
 Emit.trap(code uint) uses alloc:
  if code<256 {a.movz(X0,code,0);code=0}

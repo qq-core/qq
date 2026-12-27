@@ -2,7 +2,7 @@ import ast;import lex;import prs;import chk;import mir_lower;import mir_ir.*
 import mir_opt;import mir_alloc;import mir_run
 
 test "field slots stay aligned across skipped siblings and repeated record parameters":
- src=r"struct Split: label str, pick bool, extra byte, low uint, gap byte[5], high uint
+ src=r"struct Split: label byte[16], pick bool, extra byte, low uint, gap byte[5], high uint
 struct Shared: empty byte[0], value uint
 sum(a Split,seed uint,b Split,n uint) uint:
  y=seed
@@ -11,7 +11,7 @@ sum(a Split,seed uint,b Split,n uint) uint:
   else: y+=a.high+b.low*i
  if b.pick: return y
  y^b.high
-text(a Split) uint: a.label.len
+array(a Split) uint: a.label[0] as uint
 ambiguous(a Shared) uint: a.value
 "
  use ctx=ast.ctx_new()
