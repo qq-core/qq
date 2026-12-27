@@ -6,11 +6,11 @@ import std/sync
 import std/net
 import std/_reactor as reactor
 
-READY=0; PENDING_IO=1; PENDING_TIMER=2; DONE=3
+READY=0;PENDING_IO=1;PENDING_TIMER=2;DONE=3
 const _UMAX=0xffff_ffff_ffff_ffff
 const _IO_MASK=net.POLL_IN|net.POLL_OUT
 
-struct Step: state uint, fd int, events,wake_ns uint
+struct Step: state uint,fd int,events,wake_ns uint
 
 Step._valid_io() bool: fd>=0&&(events&_IO_MASK)!=0
 
@@ -20,18 +20,24 @@ PENDING_IO_TIMER=4
 ready() Step: Step{state=READY fd=-1}
 /// Finish the task so the runtime stops polling it.
 done() Step: Step{state=DONE fd=-1}
+/// Wake on any requested direction. Combine net.POLL_IN and net.POLL_OUT with |.
+/// A negative descriptor or a mask without either direction ends the task.
+wait_io(fd int,events uint) Step: Step{=fd state=PENDING_IO events=events&_IO_MASK}
+/// Wake on any requested direction or at an absolute clock_ns() deadline, whichever comes first.
+/// As with wait_io, a negative descriptor or a mask without either direction ends the task.
+wait_io_until(fd int,events,deadline_ns uint) Step: Step{=fd state=PENDING_IO_TIMER events=events&_IO_MASK wake_ns=deadline_ns}
 /// Request one poll when fd is readable or the absolute `clock_ns()` deadline elapses.
 /// A negative descriptor ends the task.
-wait_read_until(fd int,deadline_ns uint) Step: Step{=fd state=PENDING_IO_TIMER events=net.POLL_IN wake_ns=deadline_ns}
+wait_read_until(fd int,deadline_ns uint) Step: wait_io_until(fd,net.POLL_IN,deadline_ns)
 /// Request one poll when fd is writable or the absolute `clock_ns()` deadline elapses.
 /// A negative descriptor ends the task.
-wait_write_until(fd int,deadline_ns uint) Step: Step{=fd state=PENDING_IO_TIMER events=net.POLL_OUT wake_ns=deadline_ns}
+wait_write_until(fd int,deadline_ns uint) Step: wait_io_until(fd,net.POLL_OUT,deadline_ns)
 /// Request a poll when fd is readable. A negative descriptor ends the task.
-wait_read(fd int) Step: Step{=fd state=PENDING_IO events=net.POLL_IN}
+wait_read(fd int) Step: wait_io(fd,net.POLL_IN)
 /// Request a poll when fd is writable. A negative descriptor ends the task.
-wait_write(fd int) Step: Step{=fd state=PENDING_IO events=net.POLL_OUT}
+wait_write(fd int) Step: wait_io(fd,net.POLL_OUT)
 /// Request a poll after ns nanoseconds, saturating the deadline on overflow.
-wait_ns(ns uint) Step uses io { now=clock_ns(); Step{state=PENDING_TIMER fd=-1 wake_ns=(if ns>_UMAX-now: _UMAX else: now+ns)} }
+wait_ns(ns uint) Step uses io {now=clock_ns();Step{state=PENDING_TIMER fd=-1 wake_ns=(if ns>_UMAX-now: _UMAX else: now+ns)}}
 
 /// Nonblocking wakeup handle. Wake requests can coalesce.
 struct Waker: rx,tx net.TcpStream
@@ -56,37 +62,37 @@ Waker.drain() uses io sync:
  if rx.open: reactor.drain_wake(rx.fd,!tx.open)
 
 /// Close the writing end first, closing a shared eventfd only once.
-Waker.close() uses io { tx.close(); rx.close() }
+Waker.close() uses io {tx.close();rx.close()}
 
 // One counter increment at runtime creation keeps cancellation handles local even after moving a runtime.
 mut _origins sync.Atomic=sync.atomic(1)
 
 // A waiting slot owns its task. The link is a heap index or a free list index.
 // Both heaps break ties by slot to preserve poll order across cancellations.
-struct _Slot<T>: step Step, link,gen uint, task cell.Cell<?T>
+struct _Slot<T>: step Step,link,gen uint,task cell.Cell<?T>
 
 _before<T>(slots *vec.Vec<_Slot<T>>,a,b uint) bool:
- x=(*slots)[a].step.wake_ns; y=(*slots)[b].step.wake_ns
+ x=(*slots)[a].step.wake_ns;y=(*slots)[b].step.wake_ns
  x<y||(x==y&&a<b)
 
 _place<T>(heap *vec.Vec<uint>,slots *vec.Vec<_Slot<T>>,i,id uint):
- (*heap)[i]=id; (*slots)[id].link=i
+ (*heap)[i]=id;(*slots)[id].link=i
 
 // Four children per level keep both insertion and arbitrary removal logarithmic.
 _rise<T>(heap *vec.Vec<uint>,slots *vec.Vec<_Slot<T>>,i,id uint):
  at=i
  while at>0:
-  parent=(at-1)>>2; p=(*heap)[parent]
+  parent=(at-1)>>2;p=(*heap)[parent]
   if !_before(slots,id,p): break
-  _place(heap,slots,at,p); at=parent
+  _place(heap,slots,at,p);at=parent
  _place(heap,slots,at,id)
 
 _push<T>(heap *vec.Vec<uint>,slots *vec.Vec<_Slot<T>>,id uint) uses alloc:
- heap.push(id); _rise(heap,slots,heap.len-1,id)
+ heap.push(id);_rise(heap,slots,heap.len-1,id)
 
 _remove<T>(heap *vec.Vec<uint>,slots *vec.Vec<_Slot<T>>,id uint):
  at=(*slots)[id].link
- last=heap.pop() else { assert(false); return }
+ last=heap.pop() else {assert(false);return}
  if at==heap.len: return
  if at!=0&&_before(slots,last,(*heap)[(at-1)>>2]):
   _rise(heap,slots,at,last)
@@ -94,13 +100,13 @@ _remove<T>(heap *vec.Vec<uint>,slots *vec.Vec<_Slot<T>>,id uint):
  while true:
   first=at*4+1
   if first>=heap.len: break
-  best=first; j=first+1
+  best=first;j=first+1
   while j<first+4&&j<heap.len:
    if _before(slots,(*heap)[j],(*heap)[best]): best=j
    j++
   child=(*heap)[best]
   if !_before(slots,child,last): break
-  _place(heap,slots,at,child); at=best
+  _place(heap,slots,at,child);at=best
  _place(heap,slots,at,last)
 
 /// Runtime for owned tasks with a `poll(turn async.Turn<T>) async.Step` method.
@@ -111,7 +117,7 @@ struct Runtime<T>:
  _ready,_timers vec.Vec<uint>
  _origin,_gen,_free,_active,_turn uint
 /// Scheduling handle borrowed for one call to a task's `poll` method.
-struct Turn<T>: _rt *Runtime<T>, _id TaskId
+struct Turn<T>: _rt *Runtime<T>,_id TaskId
 /// A task handle local to the runtime that scheduled it.
 struct TaskId: _origin,_slot,_gen uint
 
@@ -121,10 +127,10 @@ runtime<T>() Runtime<T> uses alloc sync: Runtime<T>{_poller=reactor.queue() _ori
 /// Move a task into this runtime. A handle expires when its task stops.
 Runtime<T>.spawn(task T) TaskId uses alloc:
  id=if _free==_UMAX: _slots.len else: _free
- _gen++; assert(_gen!=0)
+ _gen++;assert(_gen!=0)
  slot=_Slot<T>{step=ready() gen=_gen task=cell.new<?T>(task)}
  if id==_slots.len: _slots.push(slot)
- else { _free=_slots[id].link; _slots.set(id,slot) }
+ else {_free=_slots[id].link;_slots.set(id,slot)}
  _active++
  _enqueue(id)
  TaskId{=_origin _slot=id =_gen}
@@ -167,7 +173,7 @@ Runtime<T>.active_count() uint: _active
 
 // Poll an owned task outside its slot. The callback can grow the vector or replace this slot.
 Runtime<T>._poll_one(id,gen uint,owned ?T) uses alloc io net sync:
- task=owned else { assert(false); return }
+ task=owned else {assert(false);return}
  ns=task.poll(Turn<T>{_rt=self _id=TaskId{=_origin _slot=id _gen=gen}})
  if _slots[id].gen!=gen: return
  state=ns.state
@@ -184,18 +190,18 @@ Runtime<T>._poll_one(id,gen uint,owned ?T) uses alloc io net sync:
    _push(&_timers,&_slots,id)
 
 Runtime<T>._wake()!net uses alloc io net sync:
- timeout int=if _ready.len!=0:0 else:-1
+ timeout int=if _ready.len!=0: 0 else:-1
  if _timers.len!=0&&timeout<0:
   due=_slots[_timers[0]].step.wake_ns
   now=clock_ns()
   if due<=now: timeout=0
   else:
    ms=((due-now-1)/1_000_000)+1
-   timeout=(if ms>0x7fff_ffff:0x7fff_ffff else:ms) as int
+   timeout=(if ms>0x7fff_ffff: 0x7fff_ffff else: ms) as int
  // Poll again on the next turn if the target capped this wait before the deadline.
  n=_poller.wait(timeout,true)?
  for i..n:
-  id=_poller.ready(i); _poller.remove(id)
+  id=_poller.ready(i);_poller.remove(id)
   if _timers.len!=0&&_slots[id].step.state==PENDING_IO_TIMER: _remove(&_timers,&_slots,id)
   _enqueue(id)
  if _timers.len!=0:
@@ -211,7 +217,7 @@ Runtime<T>._wake()!net uses alloc io net sync:
 /// A shutdown signal returns control with outstanding tasks still owned by the runtime.
 Runtime<T>.run()!net uses alloc io net sync:
  while _active>0:
-  through=_turn; _turn++
+  through=_turn;_turn++
   while _ready.len!=0:
    id=_ready[0]
    if _slots[id].step.wake_ns!=through: break
@@ -223,14 +229,14 @@ Runtime<T>.run()!net uses alloc io net sync:
   if _active==0: break
   _wake()?
   if _poller.interrupted(): return
- _poller.clear(); _slots.clear(); _free=_UMAX; _turn=0
+ _poller.clear();_slots.clear();_free=_UMAX;_turn=0
 
 /// Drop all pending tasks and close the poller without polling again.
 Runtime<T>.close() uses alloc io:
- _active=0; _free=_UMAX; _turn=0
- _ready.close(); _timers.close(); _slots.close(); _poller.close()
+ _active=0;_free=_UMAX;_turn=0
+ _ready.close();_timers.close();_slots.close();_poller.close()
 
 test "closed wakeups and timer saturation":
  wc=Waker{rx=net.TcpStream{fd=-1} tx=net.TcpStream{fd=-1}}
- assert(!wc.wake()); wc.drain()
- sat=wait_ns(_UMAX); assert(sat.state==PENDING_TIMER&&sat.wake_ns==_UMAX)
+ assert(!wc.wake());wc.drain()
+ sat=wait_ns(_UMAX);assert(sat.state==PENDING_TIMER&&sat.wake_ns==_UMAX)
