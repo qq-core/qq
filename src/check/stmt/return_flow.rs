@@ -3,10 +3,8 @@ use super::*;
 impl Checker<'_> {
     pub(super) fn return_operand_exits(&self, arena: &Arena, id: ExprId) -> bool {
         match arena.get_expr(id).0 {
-            Expr::Call { .. } => matches!(
-                self.expr_res.get(&id),
-                Some(ExprRes::Builtin(Builtin::Trap | Builtin::Rt(RuntimeFn::Exit)))
-            ),
+            Expr::Call { .. } => matches!(self.expr_res.get(&id), Some(ExprRes::Builtin(_)))
+                && self.is_div_call(arena, id),
             Expr::IfExpr { then_body, elifs, else_body, .. } => {
                 self.return_if_exits(arena, then_body, elifs, else_body)
             }

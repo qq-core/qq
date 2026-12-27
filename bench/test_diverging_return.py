@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise return expressions that terminate through exit or trap."""
+"""Exercise return expressions that exit, trap or fail an assertion."""
 
 import argparse
 import json
@@ -55,7 +55,10 @@ DIAGNOSTICS = (
     ("returning", "wait(): return\nf() uint: return wait()\n", "E116", "got 'void'"),
     ("shadowed", "trap() {}\nf() uint: return trap()\n", "E116", "got 'void'"),
     ("local", "f() uint:\n exit = || {}\n return exit()\n", "E116", "got 'void'"),
-    ("assertion", "f() uint uses panic: return assert(false)\n", "E116", "got 'void'"),
+    ("assertion", "f(b bool) uint uses panic: return assert(b)\n", "E116", "got 'void'"),
+    ("assert-true", "f() uint uses panic: return assert(true)\n", "E116", "got 'void'"),
+    ("assert-shadowed", "f() uint:\n assert = |b bool| {}\n return assert(false)\n", "E116", "got 'void'"),
+    ("comptime-error", 'f() uint: return comptime_error("unavailable here")\n', "E116", "unavailable here"),
     ("effect", "f() uint: return exit(17)\n", "E105", "undeclared effect(s): io"),
     ("argument", 'f() uint uses io: return exit("bad")\n', "E116", "argument 1 of 'exit'"),
     ("if-shadowed", "f(b bool) uint uses panic: return if b { trap = || {}; trap() } else { trap() }\n", "E116", "got 'void'"),
@@ -71,6 +74,13 @@ read(stop bool) ?Pair uses panic:
 main() uint uses panic:
  _=read(true)
  99
+"""
+ASSERT_RETURN = """struct Record: a, b, c uint
+read(stop bool) Record uses io:
+ defer print_u(99)
+ if stop: return assert(false)
+ Record{3, 4, 5}
+main() uint uses io: read(true).a
 """
 
 
@@ -98,14 +108,18 @@ def main() -> None:
                 for target in targets:
                     result = run(exe, source, "run", "-t", target)
                     assert (result.returncode, result.stdout, result.stderr) == (code, "", ""), (exe, name, target, result)
-        source = root / "trap-return.qq"
-        source.write_text(TRAP_RETURN, encoding="utf-8")
-        for exe in compilers:
-            targets = ("interp", "native", "c11") if exe == args.qqc.resolve() else ("interp", "native")
-            for target in targets:
-                result = run(exe, source, "run", "-t", target)
-                trapped = result.stderr.startswith("qq trap ") or (result.stderr.startswith("qqc [") and "]: trapped with code 0x" in result.stderr)
-                assert result.returncode == 1 and result.stdout == "" and trapped, (exe, target, result)
+        for name, text in (("trap-return", TRAP_RETURN), ("assert-return", ASSERT_RETURN)):
+            source = root / f"{name}.qq"
+            source.write_text(text, encoding="utf-8")
+            for exe in compilers:
+                targets = ("interp", "native", "c11") if exe == args.qqc.resolve() else ("interp", "native")
+                for target in targets:
+                    result = run(exe, source, "run", "-t", target)
+                    trapped = result.stderr.startswith("qq trap ") or (result.stderr.startswith("qqc [") and "]: trapped with code 0x" in result.stderr)
+                    assert (result.returncode, result.stdout, trapped) == (1, "", True), (exe, name, target, result)
+                    if name == "assert-return":
+                        assert_error = {"0x01", "0x1"}.intersection(result.stderr.split()) or result.stderr.startswith("qq trap 1 (assert)")
+                        assert assert_error, (exe, name, target, result)
         for name, text, code, message in DIAGNOSTICS:
             source = root / f"{name}.qq"
             source.write_text(text, encoding="utf-8")
@@ -114,7 +128,7 @@ def main() -> None:
                 row = json.loads(result.stdout)
                 assert result.returncode == 1 and not row["ok"], (exe, name, result)
                 assert [(err["code"], message in err["msg"]) for err in row["errors"]] == [(code, True)], (exe, name, row)
-    print("PASS direct and structured exit or trap returns in both compilers")
+    print("PASS diverging returns in both compilers")
 
 
 if __name__ == "__main__":
