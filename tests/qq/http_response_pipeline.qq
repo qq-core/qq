@@ -1,0 +1,24 @@
+import std/http
+import std/net
+import std/str
+
+test "HTTP response unfolding preserves interim and pipelined boundaries":
+ sv=http.serve_listen("127.0.0.1",0)?
+ cli=net.connect("127.0.0.1",sv.port()?)?
+ peer=sv.accept()?
+ wire=str.buf_from("HTTP/1.1 103 Early Hints\r\nX-Pad: ")
+ pad=str.repeat("p",2047 - wire.len)
+ wire.push(pad.as_str())
+ wire.push("\r\n keep\r\nLink: </base.css>\r\n ; rel=preload\r\n\r\n")
+ wire.push("HTTP/1.1 200 OK\r\nX-Note: alpha\r\n beta\r\nContent-Length: 1\r\n\r\nx")
+ wire.push("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\ny\r\n0\r\nX-Note: tail\r\n\r\n")
+ wire.push("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nz")
+ _=peer.write_str(wire.as_str())?
+ conn=http.conn_new(cli)
+ first=conn.read_resp(1,false,5000)?
+ second=conn.read_resp(1,false,5000)?
+ third=conn.read_resp(1,false,5000)?
+ assert(first.header("X-Note")=="alpha beta"&&first.header("Link")==none&&first.body()=="x")
+ assert(second.status==200&&second.body()=="y")
+ assert(third.status==200&&third.body()=="z"&&conn.buffered()==0)
+ conn.close();peer.close();sv.close()

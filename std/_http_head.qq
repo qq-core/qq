@@ -1,4 +1,5 @@
 /// Shared HTTP/1.1 field parsing and request expectations.
+import std/bytes
 import std/http
 import std/http_wire
 import std/str
@@ -37,6 +38,31 @@ pkg expects_continue(raw str,target_end uint,fields const *vec.Vec<http.Header>)
   if !str.eq_ignore_ascii(raw[h.name_off..h.name_off+6],"expect"): continue
   if _continue_member(raw[h.val_off..h.val_off+h.val_len]): return true
  false
+
+_compact_response(raw *str.Buf,end,first uint) uint:
+ read=first;write=first
+ while read < end:
+  if end-read>=3&&raw[read]=='\r'&&raw[read+1]=='\n'&&raw[read+2] in ' ','\t':
+   raw[write]=' ';write++;read+=3
+   while read < end&&raw[read] in ' ','\t': read++
+  else:
+   raw[write]=raw[read];write++;read++
+ tail=raw.len - end
+ bytes.copy_within(raw[..],write,end,tail)
+ raw.truncate(write+tail)
+ write
+
+pkg unfold_response(raw *str.Buf,end uint) uint:
+ if end > raw.len: return end
+ s=raw.as_str()[..end]
+ space=str.find(s,"\r\n ") ??end
+ lim=if space < end: space+2 else: end
+ tab=str.find(s[..lim],"\r\n\t") ??end
+ first=if space < tab: space else: tab
+ if first==end: return end
+ status=str.find(s[..first+2],"\r\n") else return end
+ if status==first: return end
+ _compact_response(raw,end,first)
 
 test "Continue is a bare list member outside quoted expectation values":
  assert(_continue_member("other=\"zero,one\", , 100-CoNtInUe\t"))
