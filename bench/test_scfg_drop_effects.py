@@ -67,6 +67,36 @@ def fixtures():
         yield shared[name]
     yield from (c for name, c in shared.items() if name.startswith(("closure_alias_", "closure_generic_")))
 
+    temp = """struct Job: n uint
+Job.close() uses io: print_u(n)
+quiet_make() Job: Job{1}
+make() Job uses io:
+ print_u(1)
+ Job{1}
+write() uses io: print_u(2)
+"""
+    yield Case("temporary_call_origins", "cap", "check", "err:E105", temp + """same_expression():
+ _ = make()
+later_expression():
+ _ = quiet_make()
+ write()
+cleanup_only():
+ _ = quiet_make()
+move_result() Job:
+ make()
+""", min_count=4, must_contain=(
+        ":9:6: note: calling 'make' requires io",
+        ":12:2: note: calling 'write' requires io",
+        ":14:6: note: implicit cleanup calling 'Job.close' requires io",
+        ":16:2: note: calling 'make' requires io",
+    ))
+    yield Case("temporary_global_origins", "cap", "check", "err:E105", temp + """mut projected = quiet_make().n
+mut invoked = make().n
+""", min_count=2, must_contain=(
+        ":8:17: note: implicit cleanup calling 'Job.close' requires io",
+        ":9:15: note: calling 'make' requires io",
+    ))
+
     prefix = """struct Owner: n uint
 Owner.close() uses io: print_u(n)
 """

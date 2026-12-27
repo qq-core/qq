@@ -27,6 +27,7 @@ struct BlameScan<'a, 'b> {
     recv_mem: Option<ExprId>,
     eff_name: &'static str,
     plain: bool,
+    global_init: bool,
     first_call: Option<&'a Cell<Option<(Span, FnId)>>>,
 }
 
@@ -119,7 +120,8 @@ impl Checker<'_> {
         let bit = first_missing_bit(eff);
         let eff_name = bit.names().first().copied().unwrap_or("mem");
         let first_call = Cell::default();
-        let scan = BlameScan { ck: self, arena, from_mod, bit, recv_mem: None, eff_name, plain: false, first_call: Some(&first_call) };
+        let scan = BlameScan { ck: self, arena, from_mod, bit, recv_mem: None, eff_name,
+            plain: false, global_init: true, first_call: Some(&first_call) };
         if let Some((span, reason)) = scan.expr(init, false) {
             return Some(EffectOrigin { span, reason, chain: Vec::new() });
         }
@@ -132,7 +134,8 @@ impl Checker<'_> {
     }
 
     pub(super) fn blame_std_recv_in_expr(&self, arena: &Arena, from_mod: usize, init: ExprId, recv: ExprId) -> Option<EffectOrigin> {
-        let scan = BlameScan { ck: self, arena, from_mod, bit: Effects::MEM, recv_mem: Some(recv), eff_name: "mem", plain: false, first_call: None };
+        let scan = BlameScan { ck: self, arena, from_mod, bit: Effects::MEM, recv_mem: Some(recv),
+            eff_name: "mem", plain: false, global_init: false, first_call: None };
         scan.expr(init, false).map(|(span, reason)| EffectOrigin { span, reason, chain: Vec::new() })
     }
 
@@ -146,7 +149,7 @@ impl Checker<'_> {
         let from_mod = self.fns[fi].module;
         let eff_name = bit.names().first().copied().unwrap_or("mem");
         let scan = BlameScan { ck: self, arena, from_mod, bit, eff_name, recv_mem: self.std_recv_mem_sites.get(&fi).copied(),
-            plain: self.plain_effect(fi, bit), first_call: Some(first_call) };
+            plain: self.plain_effect(fi, bit), global_init: false, first_call: Some(first_call) };
         for &r in &body.2 { if let Some(hit) = scan.expr(r, false) { return Some(hit); } }
         if let Some(hit) = scan.stmts(&body.4, false) { return Some(hit); }
         for &e in &body.3 { if let Some(hit) = scan.expr(e, false) { return Some(hit); } }
@@ -272,10 +275,9 @@ impl BlameScan<'_, '_> {
 
     fn expr(&self, id: ExprId, in_trust: bool) -> Option<(Span, String)> {
         let (e, span) = self.arena.get_expr(id);
-        if self.first_call.is_some() && let Some(&(cf, _)) = self.ck.drops.implicit.temps.get(&id)
-            && let Some(hit) = self.cleanup(cf, in_trust, span, "implicit cleanup") {
-            return Some(hit);
-        }
+        // Function temporaries are already recorded as owners and checked after the body.
+        if self.global_init && let Some(&(cf, _)) = self.ck.drops.implicit.temps.get(&id)
+            && let Some(hit) = self.cleanup(cf, in_trust, span, "implicit cleanup") { return Some(hit); }
         if self.bit == Effects::ALLOC && self.ck.erased.sites.contains(&id) {
             return Some((span, "boxing 'OwnedFn' closure requires alloc".into()));
         }
