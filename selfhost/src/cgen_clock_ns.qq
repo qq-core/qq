@@ -34,7 +34,11 @@ static inline int qq_read_clock_ns(uint64_t *ns) {
 static inline int qq_read_clock_ns(uint64_t *ns) {
  struct timespec t;
  if(clock_gettime(CLOCK_MONOTONIC,&t)!=0) return -1;
- *ns=(uint64_t)t.tv_sec*1000000000ULL+(uint64_t)t.tv_nsec;
+ if(t.tv_sec<0 || t.tv_nsec<0 || t.tv_nsec>=1000000000L) return -1;
+ const uint64_t unit=1000000000ULL;
+ uint64_t seconds=(uint64_t)t.tv_sec, nanos=(uint64_t)t.tv_nsec;
+ if(seconds>UINT64_MAX/unit || (seconds==UINT64_MAX/unit && nanos>UINT64_MAX%unit)) return -1;
+ *ns=seconds*unit+nanos;
  return 0;
 }
 #endif

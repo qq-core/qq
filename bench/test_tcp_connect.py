@@ -50,7 +50,8 @@ C_CHECK = r'''
 #include <assert.h>
 
 #ifdef QQ_WRAP_SOCKET_CALLS
-enum { LIVE, DEADLINE, READY, EMPTY };
+enum { LIVE, DEADLINE, READY, EMPTY, CLOCK_SAMPLE, CLOCK_FAIL };
+static struct timespec clock_sample;
 static int fake, connections, closed, polls, freed, socket_errors;
 static short readiness;
 static uint64_t now_ms=1000;
@@ -92,6 +93,8 @@ void __wrap_freeaddrinfo(struct addrinfo *it){
 }
 int __wrap_clock_gettime(clockid_t id,struct timespec *out){
  if(!fake || id!=CLOCK_MONOTONIC)return __real_clock_gettime(id,out);
+ if(fake==CLOCK_FAIL){errno=EIO;return -1;}
+ if(fake==CLOCK_SAMPLE){*out=clock_sample;return 0;}
  *out=(struct timespec){(time_t)(now_ms/1000),(long)(now_ms%1000)*1000000};
  return 0;
 }
@@ -142,10 +145,37 @@ int __wrap_getsockname(int fd,struct sockaddr *addr,socklen_t *len){
  assert(*len>=sizeof(struct sockaddr_storage));
  return __real_getsockname(fd,addr,len);
 }
+static void clock_case(time_t sec,long nsec,int status,uint64_t expected){
+ fake=CLOCK_SAMPLE;
+ clock_sample=(struct timespec){.tv_sec=sec,.tv_nsec=nsec};
+ uint64_t ns=23;
+ assert(qq_read_clock_ns(&ns)==status && ns==expected);
+}
+static void clock_bounds(void){
+ clock_case(0,0,0,0);
+ clock_case(1,999999999L,0,1999999999ULL);
+ clock_case(-5,123,-1,23);
+ clock_case(10,-1,-1,23);
+ clock_case(10,1000000000L,-1,23);
+ if(sizeof(time_t)>=8){
+  clock_case((time_t)9223372036LL,854775807L,0,INT64_MAX);
+  clock_case((time_t)9223372036LL,854775808L,0,(uint64_t)INT64_MAX+1);
+  clock_case((time_t)18446744073LL,709551615L,0,UINT64_MAX);
+  clock_case((time_t)18446744073LL,709551616L,-1,23);
+  clock_case((time_t)18446744074LL,0,-1,23);
+ }
+ fake=CLOCK_FAIL;
+ uint64_t ns=23;
+ assert(qq_read_clock_ns(&ns)==-1 && ns==23);
+}
 #endif
 
 int main(int argc,char **argv){
 #ifdef QQ_WRAP_SOCKET_CALLS
+ if(argc==2&&!strcmp(argv[1],"clock")){
+  clock_bounds();
+  return 0;
+ }
  if(argc==2&&!strcmp(argv[1],"deadline")){
   fake=DEADLINE;
   int64_t fd=(int64_t)qq_tcp_conn((uint64_t)(uintptr_t)"localhost",9,54321,0,50);
@@ -367,10 +397,10 @@ def test_c11_hooks(compiler, cc, directory, have_ipv6):
         with bind_loopback(family, listen=True) as listener:
             run([probe, host, str(listener.getsockname()[1])])
     if flags:
-        for mode in ("empty", "readiness", "deadline"):
+        for mode in ("empty", "readiness", "deadline", "clock"):
             run([probe, mode])
     print(f"PASS {compiler} C11 descriptor flags and port lookup"
-          + (" plus empty host, readiness and deadline under EINTR" if flags else ""), flush=True)
+          + (" plus empty host, readiness, deadline under EINTR and clock bounds" if flags else ""), flush=True)
 
 
 def main():
