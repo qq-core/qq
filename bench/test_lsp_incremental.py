@@ -6,7 +6,9 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 
-if __package__:
+if not __debug__:
+    raise SystemExit("LSP tests require Python assertions")
+elif __package__:
     from .lsp_session import Client, ROOT, span, stdio_process, units
 else:
     from lsp_session import Client, ROOT, span, stdio_process, units
@@ -339,7 +341,6 @@ def check_hints_symbols(qq, root):
         assert not c.edit("Close", uri=rootless_uri)
 
 
-
 def check_workspace_folders(qq, root):
     folders, paths = {}, {}
     for key in "abc":
@@ -431,33 +432,33 @@ def check_workspace_symbol_budgets(qq, root):
     for i in range(1001):
         (scope / f"f{i:04}.qq").write_text("f() uint: 0\n", encoding="utf-8")
     late = scope / "zz_late.qq"
-    late.write_text("late_target() uint: 1\n", encoding="utf-8")
+    late.write_text("struct LateTarget: value uint\n", encoding="utf-8")
 
-    with server(qq, root, rootUri=scope.as_uri()) as c:
-        def search(query):
-            reply = c.request_raw("workspace/symbol", {"query": query})
-            assert "result" in reply, reply
-            return [(s["name"], s["location"]) for s in reply["result"]]
+    def search(c, query, expected):
+        reply = c.request_raw("workspace/symbol", {"query": query})
+        assert [(s["name"], s["kind"], s["location"]) for s in reply["result"]] == expected, reply
 
-        expected = [("late_target", {"uri": late.as_uri(), "range": span(0, 0, 11)})]
-        assert search("LATE_TARGET") == expected
+    location = {"uri": late.as_uri(), "range": span(0, 7, 17)}
+    caps = {"textDocument": {"documentSymbol": {"symbolKind": {"valueSet": [23]}}}}
+    with server(qq, root, rootUri=scope.as_uri(), capabilities=caps) as c:
+        expected = [("LateTarget", 5, location)]
+        search(c, "LATETARGET", expected)
         for i in range(9):
             (scope / f"large{i}.qq").write_text("//CaseBox " + "x" * 950_000, encoding="utf-8")
-        assert search("LATE_TARGET") == expected
+        search(c, "LATETARGET", expected)
 
         generic = scope / "unsaved.qq"
         source = "// 🦘\nstruct CaseBox<T>: item T\nCaseBox<T>.resolve() T: item\n"
         assert not c.edit("Open", source, 1, generic.as_uri())
-        method = search("BOX.RES")
-        assert method == [("CaseBox.resolve", {"uri": generic.as_uri(), "range": span(2, 11, 18)})], method
-
+        search(c, "BOX.RES", [("CaseBox.resolve", 6, {"uri": generic.as_uri(), "range": span(2, 11, 18)})])
         for query in ("", "XXX"):
             limited = c.request_raw("workspace/symbol", {"query": query})
             assert limited.get("error", {}).get("code") == -32803, limited
         assert not c.edit("Close", uri=generic.as_uri())
-        assert search("BOX.RES") == []
-
-
+        search(c, "BOX.RES", [])
+    with server(qq, root, rootUri=scope.as_uri(),
+                capabilities={"workspace": {"symbol": {"symbolKind": {"valueSet": [5, 23]}}}}) as c:
+        search(c, "LATETARGET", [("LateTarget", 23, location)])
 
 def check_signal_builtins(c, root):
     uri = (root / "signal_builtin_calls.qq").as_uri()
@@ -495,6 +496,5 @@ def run(qq):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
-    args = parser.parse_args()
-    run(args.qq.resolve())
+    run(parser.parse_args().qq.resolve())
     print("LSP incremental, inlay and workspace symbol checks passed")

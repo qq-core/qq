@@ -1,7 +1,16 @@
 /// Document outline from the same declarations used by the checker.
 import ast.*
 
-struct Options: tree,extended bool
+struct Options: tree,extended,workspace_struct bool
+
+_workspace_struct(caps str) bool:
+ workspace=json.obj_get(caps,"workspace") ??""
+ symbols=json.obj_get(workspace,"symbol") ??""
+ kinds=json.obj_get(symbols,"symbolKind") ??""
+ values=json.arr_iter(json.obj_get(kinds,"valueSet") ??"")
+ while values.next() as value:
+  if value=="23": return true
+ false
 
 options(params str) Options:
  caps=json.obj_get(params,"capabilities") ??""
@@ -9,7 +18,7 @@ options(params str) Options:
  syms=json.obj_get(text,"documentSymbol") ??""
  kinds=json.obj_get(syms,"symbolKind") ??""
  Options{tree=(json.obj_get(syms,"hierarchicalDocumentSymbolSupport") ??"")=="true"
-  extended=json.obj_get(kinds,"valueSet")!=none}
+  extended=json.obj_get(kinds,"valueSet")!=none workspace_struct=_workspace_struct(caps)}
 
 // LSP SymbolKind. Older clients only know 1 (File) through 18 (Array).
 _kind(k uint,method,extended bool) uint:
@@ -167,7 +176,7 @@ _contains(src,query str) bool:
  false
 
 /// Append flat workspace symbol results from one parsed source file.
-pkg workspace(out *Buf,c *Ctx,src,uri,query str,lines const *sigs.LineIdx,limit uint) uses alloc:
+pkg workspace(out *Buf,c *Ctx,src,uri,query str,lines const *sigs.LineIdx,limit uint,extended bool) uses alloc:
  if c.mods.len==0: return
  m=c.mods[0]
  s=Source{text=src =lines}
@@ -187,7 +196,7 @@ pkg workspace(out *Buf,c *Ctx,src,uri,query str,lines const *sigs.LineIdx,limit 
   p,q=_select(src,d.name,lo,hi,false)
   if out.len>1: out.push_byte(',')
   out.push("{\"name\":");json.push_str(out,name)
-  out.push(",\"kind\":");out.push_u64(_kind(d.kind,recv.len>0,true))
+  out.push(",\"kind\":");out.push_u64(_kind(d.kind,recv.len>0,extended))
   if json_uri.len==0: json.push_str(&json_uri,uri)
   out.push(",\"location\":{\"uri\":");out.push(json_uri.as_str())
   out.push(",\"range\":");s.range(out,p,q,true);out.push("}}")

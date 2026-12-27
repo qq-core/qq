@@ -371,7 +371,7 @@ Docs.inlay(params str) Buf uses io alloc mem:
  if !_select(params)||!checked(current): return str.buf_from("[]")
  lsp_inlay.hints(&sm,0,params,&li,&analysis.inlay)
 
-Docs.workspace_symbols(query str,problem *str) Buf uses io alloc mem:
+Docs.workspace_symbols(query str,extended bool,problem *str) Buf uses io alloc mem:
  if roots.len==0:
   if folders_explicit: return str.buf_from("[]")
   // Infer a project from a local document even if a virtual document opened first.
@@ -385,7 +385,7 @@ Docs.workspace_symbols(query str,problem *str) Buf uses io alloc mem:
   if sm.ctx.files.len==0:
    *problem="cannot discover the project source directory"
    return Buf{}
- lsp_workspace_symbols.search(sm.ctx,&entries,&roots,win,query,problem)
+ lsp_workspace_symbols.search(sm.ctx,&entries,&roots,win,query,extended,problem)
 
 enum _Phase: starting,running,stopping
 
@@ -452,7 +452,7 @@ run_lsp() int uses io alloc mem:
    elif m=="workspace/symbol":
     _=_get_str(params,"query",&tb)
     problem=""
-    out=docs.workspace_symbols(tb.as_str(),&problem)
+    out=docs.workspace_symbols(tb.as_str(),symbols.workspace_struct,&problem)
     if problem.len>0: lsp_wire.send_err(id_raw,-32803,problem)
     else: lsp_wire.send_res(id_raw,out.as_str())
    else: lsp_wire.send_err(id_raw,-32601,"method not found")

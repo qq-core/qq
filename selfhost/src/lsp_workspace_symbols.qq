@@ -34,7 +34,7 @@ _inside(path str,scope const *Vec<Buf>) bool:
   if pkg_cache.path_within(path,scope[i].as_str()): return true
  false
 
-_append(out *Buf,source,path,doc_uri,query str,win bool) uses alloc mem io:
+_append(out *Buf,source,path,doc_uri,query str,win,extended bool) uses alloc mem io:
  local=ctx_new();defer local.close()
  local.quiet=true
  local.files.push(File{path=local.sp.dup(path) src=source})
@@ -49,7 +49,7 @@ _append(out *Buf,source,path,doc_uri,query str,win bool) uses alloc mem io:
  else: _=lsp_uri.encode(path,&uri,win)
  if uri.len==0: return
  lines=sigs.build_lines(source)
- lsp_symbols.workspace(out,&local,source,uri.as_str(),query,&lines,_OUTPUT_BYTES)
+ lsp_symbols.workspace(out,&local,source,uri.as_str(),query,&lines,_OUTPUT_BYTES,extended)
  lines.close()
 
 _limit(problem *str) Buf:
@@ -57,7 +57,7 @@ _limit(problem *str) Buf:
  Buf{}
 
 pkg search(ctx const *Ctx,entries const *Vec<Document>,roots const *Vec<Buf>,
- win bool,query str,problem *str) Buf uses alloc mem io:
+ win bool,query str,extended bool,problem *str) Buf uses alloc mem io:
  scan=lsp_rename_graph.Scan{references=true paths_only=true}
  use paths=vec.new<Buf>()
  if !scan.files(ctx,entries,roots,win,&paths,problem): return Buf{}
@@ -109,6 +109,6 @@ pkg search(ctx const *Ctx,entries const *Vec<Document>,roots const *Vec<Buf>,
   parse_left-=source.len
   if out.len>=_OUTPUT_BYTES: continue
   doc_uri=if di==NO: "" else: entries[di].uri
-  _append(&out,source,path,doc_uri,query,win)
+  _append(&out,source,path,doc_uri,query,win,extended)
  out.push_byte(']')
  out.take()
