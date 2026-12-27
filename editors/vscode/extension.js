@@ -31,6 +31,7 @@ function activate(context) {
   }
 
   require('./reading').activate(context)
+  require('./debug').activate(context, executable)
   const { LanguageClient } = require('vscode-languageclient/node')
   const outputChannel = vscode.window.createOutputChannel('qq', { log: true })
   let requestedPath

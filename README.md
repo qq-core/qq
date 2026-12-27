@@ -53,6 +53,8 @@ The [qq-data benchmark](bench/apps/data/) streams seven million synthetic reques
 
 [Try qq in your browser](https://qq-lang.com/play/) or [install qq](https://qq-lang.com/install/) on macOS, Linux or Windows. You get the compiler, standard library and language server together.
 
+[Set a breakpoint in VS Code](editors/vscode/README.md#debug-a-file-or-test) and press F5. Other editors can run [`qq dap`](docs/debugging.md) over stdio.
+
 If you already have Rust 2024 and Cargo, you can run the tests and the full example from the repository root. The bootstrap compiler has no external crates.
 
 ```sh

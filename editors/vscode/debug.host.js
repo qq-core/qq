@@ -1,0 +1,110 @@
+// Run from bench/test_vscode_debug.py in an isolated extension host.
+const assert = require('node:assert/strict')
+const vscode = require('vscode')
+const { commands, debug, window, workspace } = vscode
+
+function deferred() {
+  let resolve
+  const promise = new Promise(done => { resolve = done })
+  return { promise, resolve }
+}
+
+async function until(event, signal) {
+  let timer
+  try {
+    return await Promise.race([
+      signal.promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Timed out waiting for ' + event)), 45000)
+      })
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function launch(doc, command) {
+  const breakpoint = deferred()
+  const step = deferred()
+  const ended = deferred()
+  const closed = deferred()
+  let session, exitCode, failure
+  const tracker = debug.registerDebugAdapterTrackerFactory('qq', {
+    createDebugAdapterTracker(current) {
+      session = current
+      return {
+        onExit(code) { closed.resolve(code) },
+        onDidSendMessage(message) {
+          if (message.success === false) failure = message.message ?? message.command
+          if (message.event === 'stopped') {
+            if (message.body.reason === 'step') step.resolve(message.body)
+            else breakpoint.resolve(message.body)
+          }
+          if (message.event === 'exited') exitCode = message.body.exitCode
+        }
+      }
+    }
+  })
+  const sub = debug.onDidTerminateDebugSession(s => {
+    if (s !== session) return
+    breakpoint.resolve()
+    step.resolve()
+    ended.resolve()
+  })
+  try {
+    const editor = await window.showTextDocument(doc)
+    editor.selection = new vscode.Selection(12, 0, 12, 0)
+    if (command === 'workbench.action.debug.start') {
+      // Trigger VS Code's F5 command with no launch.json.
+      void commands.executeCommand(command).then(undefined, error => {
+        failure = error.message
+        breakpoint.resolve()
+      })
+    } else {
+      assert.equal(await commands.executeCommand(command), true)
+    }
+    const stop = await until('source breakpoint', breakpoint)
+    assert.equal(stop?.reason, 'breakpoint', failure)
+    const threadId = stop.threadId
+    const frames = await session.customRequest('stackTrace', { threadId })
+    const top = frames.stackFrames[0]
+    assert.equal(top.line, 3)
+    assert.equal(top.source.path, doc.fileName)
+    const { scopes } = await session.customRequest('scopes', { frameId: top.id })
+    const values = []
+    for (const scope of scopes) {
+      if (!/^(locals|arguments)$/i.test(scope.name)) continue
+      const result = await session.customRequest('variables', { variablesReference: scope.variablesReference })
+      values.push(...result.variables.map(v => v.value))
+    }
+    assert.ok(values.includes('12'), JSON.stringify(values))
+    const expected = command === 'qq.debugTest' ? '"test"' : '"program"'
+    assert.ok(values.includes(expected), JSON.stringify(values))
+    await session.customRequest('next', { threadId })
+    assert.equal((await until('step', step))?.reason, 'step', failure)
+    await session.customRequest('continue', { threadId })
+    await until('session end', ended)
+    assert.equal(exitCode, 0, failure)
+    assert.equal(await until('adapter shutdown', closed), 0)
+    console.log('PASS', vscode.version, command)
+  } finally {
+    tracker.dispose()
+    sub.dispose()
+    if (session && debug.activeDebugSession === session) await debug.stopDebugging(session)
+  }
+}
+
+async function run() {
+  const folder = workspace.workspaceFolders[0]
+  const doc = await workspace.openTextDocument(vscode.Uri.joinPath(folder.uri, 'program.qq'))
+  await window.showTextDocument(doc)
+  assert.equal(doc.languageId, 'qq')
+  await vscode.extensions.getExtension('a1eksis.qq').activate()
+  const location = new vscode.Location(doc.uri, new vscode.Position(2, 0))
+  debug.addBreakpoints([new vscode.SourceBreakpoint(location)])
+  for (const command of ['workbench.action.debug.start', 'qq.debugFile', 'qq.debugTest']) {
+    await launch(doc, command)
+  }
+}
+
+module.exports = { run }

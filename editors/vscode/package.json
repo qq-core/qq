@@ -62,6 +62,27 @@
       },
       "[qq-py][qq-js][qq-go]": { "editor.wordWrap": "on" }
     },
+    "breakpoints": [{ "language": "qq" }],
+    "debuggers": [{
+      "type": "qq",
+      "label": "qq",
+      "languages": ["qq"],
+      "configurationAttributes": {
+        "launch": {
+          "properties": {
+            "program": { "type": "string", "description": "Path to a qq source file.", "default": "${file}" },
+            "args": { "type": "array", "items": { "type": "string" }, "description": "Arguments for the program." },
+            "cwd": { "type": "string", "description": "Working directory for the program." },
+            "stopOnEntry": { "type": "boolean", "default": false, "description": "Pause when the program starts." },
+            "test": { "type": "string", "description": "Debug just the test with this name." },
+            "adapter": { "type": "string", "enum": ["auto", "lldb", "gdb"], "default": "auto", "description": "Use lldb-dap or GDB with DAP support." }
+          }
+        }
+      },
+      "initialConfigurations": [
+        { "type": "qq", "request": "launch", "name": "Debug qq File", "program": "${file}" }
+      ]
+    }],
     "configuration": {
       "title": "qq",
       "properties": {
@@ -77,6 +98,8 @@
     },
     "commands": [
       { "command": "qq.restartServer", "category": "qq", "title": "Restart Language Server", "enablement": "isWorkspaceTrusted" },
+      { "command": "qq.debugFile", "category": "qq", "title": "Debug File", "enablement": "isWorkspaceTrusted && editorLangId == qq && resourceScheme == file" },
+      { "command": "qq.debugTest", "category": "qq", "title": "Debug Test", "enablement": "isWorkspaceTrusted && editorLangId == qq && resourceScheme == file" },
       { "command": "qq.runFile", "category": "qq", "title": "Run File", "icon": "$(play)", "enablement": "isWorkspaceTrusted && editorLangId == qq && resourceScheme == file" },
       { "command": "qq.testFile", "category": "qq", "title": "Test File", "icon": "$(beaker)", "enablement": "isWorkspaceTrusted && editorLangId == qq && resourceScheme == file" },
       { "command": "qq.readAs", "category": "qq", "title": "Read As…", "enablement": "isWorkspaceTrusted && (editorLangId == qq && resourceScheme == file || resourceScheme == qq-read)" },
@@ -85,6 +108,10 @@
       { "command": "qq.toggleReading", "category": "qq", "title": "Toggle Reading Beside", "enablement": "isWorkspaceTrusted && (editorLangId == qq && resourceScheme == file || resourceScheme == qq-read)" }
     ],
     "menus": {
+      "editor/context": [
+        { "command": "qq.debugFile", "when": "isWorkspaceTrusted && editorLangId == qq && resourceScheme == file", "group": "debug@1" },
+        { "command": "qq.debugTest", "when": "isWorkspaceTrusted && editorLangId == qq && resourceScheme == file", "group": "debug@2" }
+      ],
       "editor/title": [
         { "command": "qq.runFile", "when": "editorLangId == qq && resourceScheme == file", "group": "navigation@1" },
         { "command": "qq.testFile", "when": "editorLangId == qq && resourceScheme == file", "group": "navigation@2" }
@@ -101,5 +128,5 @@
   },
   "devDependencies": { "@vercel/ncc": "0.45.1" },
   "dependencies": { "vscode-languageclient": "12.0.0" },
-  "activationEvents": ["onLanguage:qq", "onFileSystem:qq-read"]
+  "activationEvents": ["onLanguage:qq", "onFileSystem:qq-read", "onDebugResolve:qq"]
 }

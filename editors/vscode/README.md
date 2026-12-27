@@ -30,6 +30,18 @@ For a quick fix, type `main(): puts("hello")` in a new qq buffer. Use Quick Fix 
 
 Press F2 on a symbol to rename it. The server checks bindings and affected source files before returning versioned edits, including references in closed local files. Use VS Code's rename preview to review the changes. Some structural interface, generic member and implicit runtime names require a manual rename. String-based lookups remain unchanged. See the [refactoring contract](../../STABILITY.md#editor-refactoring-evolving) for scope and resource limits.
 
+## Debug a file or test
+
+On a POSIX host, install Clang and either `lldb-dap` or GDB with DAP support. Check your compiler with `qq help dap`. You don’t need a second VS Code extension.
+
+In `examples/latency`, set a breakpoint on `r=Report{}` in `report.qq`. Open `main.qq` and press F5 or run **qq: Debug File**. Press F10 to step over a line.
+
+To stop there from a test, put the cursor inside `test "nearest ranks and the slow tail"` in `main.qq` and run **qq: Debug Test**. Only that test runs.
+
+Add `recent.len` to Watch. The program shows `4096`. The first call in the test shows `25`.
+
+The extension saves the file and starts `qq dap`. See [debugger setup](https://github.com/qq-core/qq/blob/main/docs/debugging.md) for launch options.
+
 ## Read beside the source
 
 Click the book in the status bar or run **qq: Read As…**. Pick Python, JavaScript with types, or Go. The right pane follows you across `.qq` files. Scroll either side or press F12 on a call to jump to the qq definition. With unsaved edits, choose **Compare changes** to review the saved and current versions in the same style.

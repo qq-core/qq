@@ -44,6 +44,7 @@ function fixture() {
       commands: { registerCommand(name, callback) { if (name === 'qq.restartServer') restart = callback } }
     },
     './reading': { activate() {} },
+    './debug': { activate() {} },
     'vscode-languageclient/node': { LanguageClient }
   }
   const extension = { exports: {} }

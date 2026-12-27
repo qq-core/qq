@@ -1,0 +1,98 @@
+const path = require('node:path')
+const vscode = require('vscode')
+
+function activeSource() {
+  const doc = vscode.window.activeTextEditor?.document
+  if (doc?.languageId === 'qq' && doc.uri.scheme === 'file') return doc
+}
+
+function launch(doc) {
+  return { type: 'qq', request: 'launch', name: 'Debug ' + path.basename(doc.fileName), program: doc.fileName }
+}
+
+async function testAtCursor(doc) {
+  const cursor = vscode.window.activeTextEditor.selection.active
+  // The language server knows where each declaration ends, including multiline tests.
+  const symbols = await vscode.commands.executeCommand('vscode.executeDocumentSymbolProvider', doc.uri)
+  const tests = (symbols ?? []).filter(symbol => symbol.name.startsWith('test "'))
+    .map(symbol => ({ label: symbol.name, range: symbol.range ?? symbol.location.range }))
+  const current = tests.find(test => test.range.contains(cursor))
+  const selected = current ?? (tests.length === 1 ? tests[0] : undefined)
+  if (tests.length) {
+    const test = selected ?? await vscode.window.showQuickPick(tests, { placeHolder: 'Choose a test to debug' })
+    if (test) return { name: 'Debug ' + test.label, testLine: test.range.start.line + 1 }
+    return
+  }
+  // An exact test name also works before the language server has started.
+  const test = await vscode.window.showInputBox({ prompt: 'Test name without quotes' })
+  if (test !== undefined) return { name: 'Debug ' + test, test }
+}
+
+async function start(test) {
+  const doc = activeSource()
+  if (!vscode.workspace.isTrusted || !doc || (doc.isDirty && !await doc.save())) return
+  const config = launch(doc)
+  if (test) {
+    const selection = await testAtCursor(doc)
+    if (!selection) return
+    Object.assign(config, selection)
+  }
+  return vscode.debug.startDebugging(vscode.workspace.getWorkspaceFolder(doc.uri), config)
+}
+
+const provider = {
+  async resolveDebugConfiguration(_folder, config) {
+    if (!vscode.workspace.isTrusted) return
+    if (config.type && config.request !== 'launch') return
+    if (config.program) return config
+    const doc = activeSource()
+    if (!doc) {
+      vscode.window.showErrorMessage('Open a qq file or set program in launch.json.')
+      return
+    }
+    return { ...launch(doc), ...config }
+  },
+
+  async resolveDebugConfigurationWithSubstitutedVariables(folder, config) {
+    if (!vscode.workspace.isTrusted) return
+    const root = folder?.uri.fsPath ?? (activeSource() && path.dirname(activeSource().fileName))
+    const { program, args, cwd, adapter } = config
+    if (typeof program !== 'string' || !program.endsWith('.qq') ||
+        (cwd !== undefined && typeof cwd !== 'string') ||
+        (args !== undefined && (!Array.isArray(args) || args.some(a => typeof a !== 'string'))) ||
+        (adapter !== undefined && !['auto', 'lldb', 'gdb'].includes(adapter))) {
+      vscode.window.showErrorMessage('Check the qq program, cwd, args and adapter in launch.json.')
+      return
+    }
+    if (!root && (!path.isAbsolute(program) || (cwd && !path.isAbsolute(cwd)))) {
+      vscode.window.showErrorMessage('Use an absolute path when debugging without a workspace.')
+      return
+    }
+    const source = path.resolve(root ?? '', program)
+    const doc = vscode.workspace.textDocuments.find(d => d.uri.scheme === 'file' && d.fileName === source)
+    if (doc?.isDirty && !await doc.save()) return
+    const base = root ?? path.dirname(source)
+    return { ...config, program: source, cwd: path.resolve(base, cwd || '.') }
+  }
+}
+
+function activate(context, executable) {
+  const factory = {
+    createDebugAdapterDescriptor(session) {
+      if (!vscode.workspace.isTrusted) return
+      const { adapter = 'auto', cwd } = session.configuration
+      // The compiler owns the build, temporary executable and native debugger lifetime.
+      return new vscode.DebugAdapterExecutable(executable(), [
+        'dap', '--adapter', adapter, '--formatters', context.extensionPath
+      ], { cwd })
+    }
+  }
+  context.subscriptions.push(
+    vscode.debug.registerDebugConfigurationProvider('qq', provider),
+    vscode.debug.registerDebugAdapterDescriptorFactory('qq', factory),
+    vscode.commands.registerCommand('qq.debugFile', () => start(false)),
+    vscode.commands.registerCommand('qq.debugTest', () => start(true))
+  )
+}
+
+module.exports = { activate }
