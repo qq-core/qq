@@ -240,24 +240,31 @@ struct Pat:
  neg2, incl, dot, is_bool bool
  b_s, b_n uint
 
-// Bias signed endpoints into unsigned order before clipping to the scrutinee domain.
-// Returns (low bits, inclusive span, mode). Mode 0 is empty, 1 tests x-low <= span, 2 is full.
+// Clip pattern literals that extend past the scrutinee domain.
 Pat.range_bounds(signed bool) (uint,uint,uint):
  bias=if signed: 1<<63 else: 0
  limit=~bias
  if (!neg && ival>limit) || (neg2 && ival2>bias): return (0,0,0)
- lo=if !neg: bias+ival elif ival>bias: 0 else: bias-ival
- hi=~0
+ lo=if !neg: ival elif ival>bias: bias else: 0-ival
  // An exclusive upper bound above the domain still includes its last value.
- if neg2 || ival2<=limit:
-  hi=if neg2: bias-ival2 else: bias+ival2
-  if !incl:
-   if hi==0: return (0,0,0)
-   hi--
- if lo>hi: return (0,0,0)
+ finite=neg2 || ival2<=limit
+ hi=if !finite: limit elif neg2: 0-ival2 else: ival2
+ mode=interval_bounds(&lo,&hi,false,finite&&!incl,signed)
+ if mode==1: (lo,hi,1) else: (0,0,if mode==2: 2 else: 0)
+
+const INTERVAL_DECLINED=3
+
+// Store the low bits and inclusive span for a nonempty interval.
+// Mode 0 is empty, 1 is partial and 2 is full. Strict extremes decline.
+interval_bounds(low,high *uint,open_low,open_high,signed bool) uint:
+ bias=(signed as uint)<<63
+ lo=*low^bias; hi=*high^bias
+ if open_low { if lo==~0: return INTERVAL_DECLINED; lo++ }
+ if open_high { if hi==0: return INTERVAL_DECLINED; hi-- }
+ if lo>hi: return 0
  span=hi-lo
- if span==~0: return (0,0,2)
- (lo^bias,span,1)
+ *low=lo^bias; *high=span
+ if span==~0: 2 else: 1
 
 struct MatchArm:
  p_s, p_n, b_s, b_n, line, col uint

@@ -175,9 +175,12 @@ _try_br_chained(g *AGen, ex Expr, on_true bool) bool uses alloc mem:
    if sm.tys[sm.einfo[v0].ty].kind == tys.K_INT && sm.tys[sm.einfo[v1].ty].kind == tys.K_INT && sm.tys[sm.einfo[v2].ty].kind == tys.K_INT:
     lo = a64_reg.small_imm(sm, v0); hi = a64_reg.small_imm(sm, v2)
     if lo <= 0xfff && hi <= 0xfff:
-     if op0 == BO_LT: lo++
-     if op1 == BO_LT { if hi == 0 { return false }; hi-- }
-     if lo <= hi && lo <= 0xfff && hi - lo <= 0xfff { vr = a64_reg.pinned_read(g, v1); if vr == 0 { a64_expr.emit_val(g, v1, 0) }; if lo == 0 { g.a.cmp_imm(vr, hi) } else { g.a.sub_imm(16, vr, lo); g.a.cmp_imm(16, hi - lo) }; g.brs.push((g.a.reserve() << 10) | ((if on_true: CC_LS else: CC_HI) << 5)); return true }
+     mode = interval_bounds(&lo, &hi, op0 == BO_LT, op1 == BO_LT, false)
+     if mode == INTERVAL_DECLINED: return false
+     if mode != 0:
+      vr = a64_reg.pinned_read(g, v1); if vr == 0: a64_expr.emit_val(g, v1, 0)
+      if lo == 0: g.a.cmp_imm(vr, hi) else { g.a.sub_imm(16, vr, lo); g.a.cmp_imm(16, hi) }
+      g.brs.push((g.a.reserve() << 10) | ((if on_true: CC_LS else: CC_HI) << 5)); return true
  for j..(ex.d + 1) { tj = sm.einfo[sm.ctx.ids[ex.a + j]].ty; if !is_scalar(sm, tj) || sm.is_float(tj): return false }
  sk = g.brs.len; v0 = sm.ctx.ids[ex.a]; pt = sm.einfo[v0].ty; pv_r = a64_reg.pinned_read(g, v0); ps = 0
  if pv_r == 0 { a64_expr.emit_val(g, v0, 0); ps = alloc_tmp(g, 8); st64_fp(g, 0, ps) }

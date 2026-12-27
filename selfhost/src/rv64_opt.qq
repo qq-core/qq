@@ -290,16 +290,11 @@ _emit_br_cmp(g *RGen, op, lb, rc_id uint, on_true bool, brs *Vec<uint>) bool use
   rv64_expr.emit_val(g, rc_id, 0); brs.push(_emit_br_single(g, op, sg, on_true, lr, A0)); return true
  false
 
-_try_br_range(g *RGen, xr, ty, op1, c1, op2, c2 uint, on_true bool, brs *Vec<uint>) bool uses alloc:
- sg = g.sm.is_signed(ty)
- if !(op1 in BO_LE,BO_LT) || !(op2 in BO_LE,BO_LT): return false
- if op1 == BO_LT && (if sg: (c1 as int) == 0x7fffffffffffffff else: c1 == 0xffffffffffffffff): return false
- if op2 == BO_LT && (if sg: (c2 as int) == (-0x7fffffffffffffff - 1) else: c2 == 0): return false
- lo = if op1 == BO_LT: c1 + 1 else: c1; hi = if op2 == BO_LT: c2 - 1 else: c2
- empty = if sg: (lo as int) > (hi as int) else: lo > hi
- if empty { if !on_true: brs.push(g.a.j_fwd()); return true }
- span = hi - lo
- if span == 0xffffffffffffffff { if on_true: brs.push(g.a.j_fwd()); return true }
+_try_br_range(g *RGen, xr, ty, lo, span uint, open_lo, open_hi, on_true bool, brs *Vec<uint>) bool uses alloc:
+ mode = interval_bounds(&lo, &span, open_lo, open_hi, g.sm.is_signed(ty))
+ if mode == INTERVAL_DECLINED: return false
+ if mode == 0 { if !on_true: brs.push(g.a.j_fwd()); return true }
+ if mode == 2 { if on_true: brs.push(g.a.j_fwd()); return true }
  if !fits12(0 - (lo as int)): return false
  tr = if lo == 0: xr else { g.a.addi(T0, xr, 0 - (lo as int)); T0 }
  if span == 0: brs.push(g.a.b_fwd(if on_true: BR_EQ else: BR_NE, tr, ZERO))
@@ -318,8 +313,10 @@ _try_and_range(g *RGen, ea, eb uint, on_true bool, brs *Vec<uint>) bool uses all
  ra = pinned_read(g, va); if ra == 0 || ra != pinned_read(g, vb): return false
  ta = sm.unify(sm.einfo[xa.b].ty, sm.einfo[xa.c].ty); tb = sm.unify(sm.einfo[xb.b].ty, sm.einfo[xb.c].ty)
  if ta != tb || sm.is_float(ta): return false
- if (opa in BO_GE,BO_GT) && (opb in BO_LE,BO_LT): return _try_br_range(g, ra, ta, swap_cmp(opa), ca.v, opb, cb.v, on_true, brs)
- if (opb in BO_GE,BO_GT) && (opa in BO_LE,BO_LT): return _try_br_range(g, ra, ta, swap_cmp(opb), cb.v, opa, ca.v, on_true, brs)
+ if (opa in BO_GE,BO_GT) && (opb in BO_LE,BO_LT):
+  return _try_br_range(g, ra, ta, ca.v, cb.v, opa == BO_GT, opb == BO_LT, on_true, brs)
+ if (opb in BO_GE,BO_GT) && (opa in BO_LE,BO_LT):
+  return _try_br_range(g, ra, ta, cb.v, ca.v, opb == BO_GT, opa == BO_LT, on_true, brs)
  false
 
 emit_br_list(g *RGen, cond uint, on_true bool, brs *Vec<uint>) uses alloc mem:
@@ -348,8 +345,10 @@ emit_br_list(g *RGen, cond uint, on_true bool, brs *Vec<uint>) uses alloc mem:
    op1 = sm.ctx.ids[ex.c]; op2 = sm.ctx.ids[ex.c + 1]; u1 = sm.unify(t0, t1); u2 = sm.unify(t1, t2)
    c0 = const_u64(sm, v0); c2 = const_u64(sm, v2)
    if c0.ok && c2.ok && u1 == u2:
-    if (op1 in BO_LE,BO_LT) && (op2 in BO_LE,BO_LT) && _try_br_range(g, xr, u1, op1, c0.v, op2, c2.v, on_true, brs): return
-    if (op1 in BO_GE,BO_GT) && (op2 in BO_GE,BO_GT) && _try_br_range(g, xr, u1, swap_cmp(op2), c2.v, swap_cmp(op1), c0.v, on_true, brs): return
+    if (op1 in BO_LE,BO_LT) && (op2 in BO_LE,BO_LT):
+     if _try_br_range(g, xr, u1, c0.v, c2.v, op1 == BO_LT, op2 == BO_LT, on_true, brs): return
+    if (op1 in BO_GE,BO_GT) && (op2 in BO_GE,BO_GT):
+     if _try_br_range(g, xr, u1, c2.v, c0.v, op2 == BO_GT, op1 == BO_GT, on_true, brs): return
    if !on_true && _emit_br_cmp(g, op1, v0, v1, false, brs) && _emit_br_cmp(g, op2, v1, v2, false, brs): return
  pr = pinned_read(g, cond)
  if pr != 0: brs.push(g.a.b_fwd(if on_true: BR_NE else: BR_EQ, pr, ZERO))
