@@ -1,7 +1,7 @@
-/// Exact SDK documentation for one or more symbols.
+/// Exact SDK symbols and mixed documentation requests.
 import ast.*; import cli_aux.*; import doc.*; import doc_receiver; import validate_facts; import doc_record; import err_payload; import pool.*; import sigs.*
 
-struct Selector: arg, recv, symbol str, root uint
+struct Selector: arg,recv,symbol str,root uint,page bool
 struct Selected: decl, member uint
 
 is_query(a str) bool:
@@ -78,13 +78,13 @@ _symbol_name(sp *Pool,raw str) str uses alloc mem:
  if stack.len!=0||segment==0||return_type: return ""
  sp.dup(out.as_str())
 
-_module(sm *tys.Sema, sp *Pool, path str) uint uses io alloc mem:
+_module(sm *tys.Sema,sp *Pool,path str) uint uses io alloc mem:
  // The loader keeps one spelling when several roots resolve to the same file.
  for canonical in [false,true]:
   key=if canonical: pkg_cache.canon(sp,path) else: path
   if key.len==0: continue
   for mi,m in sm.ctx.mods:
-   if !m.is_std || m.file>=sm.ctx.files.len: continue
+   if m.file>=sm.ctx.files.len: continue
    file=sm.ctx.files[m.file].path
    if canonical: file=pkg_cache.canon(sp,file)
    if file==key: return mi
@@ -152,35 +152,45 @@ _select(sm *tys.Sema, q Selector, mi uint) ?Selected uses io alloc:
  _report_missing(sm,q,mi)
  none
 
-_run_batch(sp *Pool,args const []str) int uses io alloc mem:
+_print_rootless(arg str,heading bool) bool uses io alloc:
+ bid=doc_builtin.id(arg)
+ if bid==0:
+  io.eprintln(f"qq doc: public symbol not found: {arg}")
+  return false
+ if heading: io.println(arg)
+ doc_builtin.print_doc(bid)
+ true
+
+_run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses io alloc mem:
  use files=vec.new<str>()
  use queries=vec.with_cap<Selector>(args.len)
  use roots=map.str_with_cap(args.len)
  wants_receivers=false
- for a in args:
-  if doc_builtin.is_target(a):
-   queries.push(Selector{arg=a root=NO})
-   continue
-  modpath,raw=str.split_once(a,".") else return 2
-  symbol=_symbol_name(sp,raw)
-  if symbol.len==0:
-   io.eprintln(f"qq doc: public symbol not found: {a}")
-   return 2
-  recv=""
-  if pair=str.split_once(symbol,"."):
-   if pair.0.len>0 { recv=pair.0; symbol=pair.1 }
-  if recv.len>0: wants_receivers=true
+ for i,a in args:
+  modpath=a;recv="";symbol=""
+  if exact[i]:
+   if doc_builtin.is_target(a):
+    queries.push(Selector{arg=a root=NO})
+    continue
+   modpath,raw=str.split_once(a,".") else return 2
+   symbol=_symbol_name(sp,raw)
+   if symbol.len==0:
+    queries.push(Selector{arg=a root=NO})
+    continue
+   if pair=str.split_once(symbol,"."):
+    if pair.0.len>0 {recv=pair.0;symbol=pair.1}
+   if recv.len>0: wants_receivers=true
   root=files.len
   if seen=roots.get(modpath): root=seen
-  else { roots.set(modpath,root); files.push(modpath) }
-  queries.push(Selector{arg=a recv symbol root})
+  else {roots.set(modpath,root);files.push(modpath)}
+  queries.push(Selector{arg=a recv symbol root page=!exact[i]})
+ heading=queries.len>1
+ status int=0
  if files.len==0:
-  for q in queries:
-   if queries.len>1: io.println(q.arg)
-   doc_builtin.print_doc(doc_builtin.id(q.arg))
-  return 0
+  for q in queries: if !_print_rootless(q.arg,heading): status=2
+  return status
  if !resolve_cli_files(sp,&files): return 2
- ctx=ctx_new(); defer close_ctx_srcs(&ctx)
+ ctx=ctx_new();defer close_ctx_srcs(&ctx)
  if !cli_sdk_hint.load_docs(sp,&ctx,&files): return 1
  sm=tys.sema_new(&ctx)
  base=chk.Baseline{sum=safety_flow.empty_sum()}
@@ -190,20 +200,29 @@ _run_batch(sp *Pool,args const []str) int uses io alloc mem:
  win=source_path.windows(&files)
  use modules=vec.with_cap<uint>(files.len)
  for f in files: modules.push(_module(&sm,sp,source_path.input(sp,f,win)))
- use selected=vec.with_cap<Selected>(queries.len)
- for q in queries:
-  if q.root==NO {selected.push(Selected{});continue}
-  hit=_select(&sm,q,modules[q.root]) else return 2
-  selected.push(hit)
- use comments=doc_comments.Cache{}
+ use comments=doc_comments.Cache{};use page=Buf{};use shown=map.u64_new()
  use facts=if base.valid: validate_facts.from_legacy(&sm,&base.sum) else: validate_facts.ValidationFacts{}
- for i,hit in selected:
-  q=queries[i]
-  if queries.len>1: io.println(q.arg)
-  if q.root==NO: doc_builtin.print_doc(doc_builtin.id(q.arg))
-  elif hit.member==NO: _render(&sm,modules[q.root],hit.decl,&facts,&comments)
+ for q in queries:
+  if q.root==NO:
+   if !_print_rootless(q.arg,heading): status=2
+   continue
+  mi=modules[q.root]
+  if q.page:
+   if mi>=sm.ctx.mods.len:
+    io.eprintln(f"qq doc: module not found: {q.arg}");status=2;continue
+   if shown.has(mi): continue
+   shown.set(mi,1)
+   page.clear()
+   if compact: doc_compact.card(&sm,mi,false,&page)
+   else: doc_pages.requested_module(&sm,mi,&comments,&page)
+   io.println(page.as_str())
+   continue
+  if mi<sm.ctx.mods.len&&!sm.ctx.mods[mi].is_std: mi=NO
+  hit=_select(&sm,q,mi) else {status=2;continue}
+  if heading: io.println(q.arg)
+  if hit.member==NO: _render(&sm,mi,hit.decl,&facts,&comments)
   else: _render_member(sm.ctx,hit,&comments)
- 0
+ status
 
 _signature(sm *tys.Sema,mi,id uint,sb *Buf) uses alloc mem:
  ctx=sm.ctx;fd=ctx.fndecls[id];inferred=""
@@ -338,15 +357,14 @@ run(st,n uint) ?int uses io alloc mem:
   args.push(a)
  run_args(args[..])
 
-/// Look up exact SDK symbols among positional arguments.
+/// Share one checked snapshot for exact symbols and any requested pages.
 pkg run_args(args const []str,compact bool=false) ?int uses io alloc mem:
- use sp=pool_new()
- count=0
+ use sp=pool_new();use exact=vec.with_cap<bool>(args.len)
+ has_symbol=false
  single=args.len==1&&!compact
  for a in args:
-  if is_query_arg(&sp,a,single): count++
- if count==0: return none
- if count!=args.len:
-  io.eprintln("qq doc: use separate commands for symbol lookups and module or file documentation")
-  return 2
- _run_batch(&sp,args)
+  query=is_query_arg(&sp,a,single)
+  exact.push(query)
+  has_symbol=has_symbol||query
+ if !has_symbol: return none
+ _run_batch(&sp,args,exact[..],compact)

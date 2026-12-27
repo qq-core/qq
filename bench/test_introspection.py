@@ -122,12 +122,16 @@ def check(qq: Path, std: Path) -> None:
     assert batch.stdout == "".join(f"{query}\n{row.stdout}" for query, row in zip(queries, singles)), batch
     bad = "std/json_builder.Obj.member_does_not_exist"
     missing = run(qq, std, "doc", queries[0], bad)
-    assert missing.returncode == 2 and not missing.stdout, missing
+    assert missing.returncode == 2 and missing.stdout == f"{queries[0]}\n{singles[0].stdout}", missing
     assert f"public symbol not found: {bad}" in missing.stderr, missing
-    for mixed in ((queries[0], "std/json_builder.qq"), ("std/json_builder.qq", queries[0])):
+    file = "std/json_builder.qq"
+    page = run(qq, std, "doc", "--no-deps", file)
+    assert page.returncode == 0 and not page.stderr, page
+    rows = {queries[0]: f"{queries[0]}\n{singles[0].stdout}", file: page.stdout + "\n"}
+    for mixed in ((queries[0], file), (file, queries[0])):
         result = run(qq, std, "doc", *mixed)
-        assert result.returncode == 2 and not result.stdout, result
-        assert "use separate commands" in result.stderr, result
+        assert result.returncode == 0 and not result.stderr, result
+        assert result.stdout == "".join(rows[query] for query in mixed), result
 
     for shown, canonical in (
         ("std/vec.new<T>", "std/vec.new"),

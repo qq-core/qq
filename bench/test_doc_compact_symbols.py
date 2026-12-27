@@ -28,16 +28,36 @@ def check(qq, qqc, sdk, root):
                 compact = run(compiler, sdk, 'doc', *symbols[:pos], '--compact', *symbols[pos:])
                 assert plain.returncode == compact.returncode == 0, (compiler, plain, compact)
                 assert plain.stdout == compact.stdout and not compact.stderr and 'Signature:' in compact.stdout, compact
-        plain = run(compiler, sdk, 'doc', queries[0], missing)
-        compact = run(compiler, sdk, 'doc', queries[0], missing, '--compact')
-        assert plain.returncode == compact.returncode == 2 and not compact.stdout, compact
-        assert plain.stderr == compact.stderr and missing in compact.stderr, compact
-        module, symbol = 'std/json_builder', 'std/owned_map.OwnedStrMap.set'
+        builtin = 'builtin/assert'
+        malformed = 'std/regex.Regex<>.find_from'
+        hits = queries[0], builtin, queries[1], queries[0]
+        expected = run(compiler, sdk, 'doc', *hits)
+        assert expected.returncode == 0 and not expected.stderr, expected
+        batch = (missing, hits[0], hits[1], malformed, *hits[2:])
+        diagnostics = ''.join(f'qq doc: public symbol not found: {name}\n' for name in (missing, malformed))
         for flags in ((), ('--compact',)):
-            for args in ((module, symbol), (symbol, module)):
+            partial = run(compiler, sdk, 'doc', *flags, *batch)
+            assert (partial.returncode, partial.stdout, partial.stderr) == (2, expected.stdout, diagnostics), partial
+            misses = run(compiler, sdk, 'doc', *flags, missing, malformed)
+            assert (misses.returncode, misses.stdout, misses.stderr) == (2, '', diagnostics), misses
+            rootless = run(compiler, sdk, 'doc', *flags, malformed, builtin)
+            card = run(compiler, sdk, 'doc', builtin).stdout
+            assert (rootless.returncode, rootless.stdout) == (2, f'{builtin}\n{card}'), rootless
+            assert rootless.stderr == f'qq doc: public symbol not found: {malformed}\n', rootless
+        module, symbol = 'std/regex', queries[0]
+        dc = run(compiler, sdk, 'doc', symbol)
+        assert dc.returncode == 0 and not dc.stderr, dc
+        for flags in ((), ('--compact',)):
+            page = run(compiler, sdk, 'doc', *(flags or ('--no-deps',)), module)
+            assert page.returncode == 0 and not page.stderr, page
+            rows = {module: page.stdout + '\n', symbol: f'{symbol}\n{dc.stdout}'}
+            for args in ((module, symbol), (symbol, module), (module, missing, symbol, module + ".qq")):
                 mixed = run(compiler, sdk, 'doc', *flags, *args)
-                assert mixed.returncode == 2 and not mixed.stdout, mixed
-                assert 'separate commands for symbol lookups and module or file documentation' in mixed.stderr, mixed
+                expected = ''.join(rows[a] for a in args if a in rows)
+                assert mixed.returncode == (2 if missing in args else 0), mixed
+                assert mixed.stdout == expected, mixed
+                err = f'qq doc: public symbol not found: {missing}\n' if missing in args else ''
+                assert mixed.stderr == err, mixed
         for args in (('--all', queries[0]), (queries[0], '--all')):
             invalid = run(compiler, sdk, 'doc', '--compact', *args)
             assert invalid.returncode == 2 and not invalid.stdout and 'expands module cards' in invalid.stderr, invalid
@@ -52,8 +72,10 @@ def check(qq, qqc, sdk, root):
         assert exact.returncode == 0 and 'Signature: literal() uint' in exact.stdout, exact
         full_literal = run(compiler, local, 'doc', '--compact', '--all', 'std/route.literal')
         assert full_literal.returncode == 0 and 'literal_marker' in full_literal.stdout, full_literal
-        mixed = run(compiler, local, 'doc', '--compact', 'std/route.literal', 'std/route.another')
-        assert mixed.returncode == 2 and not mixed.stdout and 'use separate commands' in mixed.stderr, mixed
+        for flags in ((), ('--compact',)):
+            mixed = run(compiler, local, 'doc', *flags, 'std/route.literal', 'std/route.another')
+            assert mixed.returncode == 0 and not mixed.stderr, mixed
+            assert mixed.stdout.index('literal_marker(') < mixed.stdout.index('Signature: another() uint'), mixed
         output = run(compiler, local, 'doc', 'route.qq', '-o', '--compact', cwd=local)
         assert output.returncode == 0 and 'literal()' in (local / '--compact').read_text(), output
         (local / '--compact').unlink()

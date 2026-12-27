@@ -87,7 +87,7 @@ def check(qq, qqc, root):
                             '_PrivateOutcome.Ok', 'Restricted.Visible', 'Outcome.Missing'):
                 query = prefix + missing
                 result = run(compiler, sdk, 'doc', *flags, *queries, query)
-                assert result.returncode == 2 and not result.stdout, (compiler, result)
+                assert result.returncode == 2 and result.stdout == expected, (compiler, result)
                 assert result.stderr == f'qq doc: public symbol not found: {query}\n', result
 
 

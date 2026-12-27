@@ -10,13 +10,14 @@ import tempfile
 
 
 def check(qq, std, root):
-    def run(*args, sdk=std, status=0):
+    def run(*args, sdk=std, status=0, partial=False):
         result = subprocess.run(
             [qq, *args], cwd=root, env=dict(os.environ, QQ_STD=str(sdk)),
             capture_output=True, text=True, timeout=20,
         )
         assert result.returncode == status, (args, result)
-        assert not (result.stderr if status == 0 else result.stdout), (args, result)
+        if not partial:
+            assert not (result.stderr if status == 0 else result.stdout), (args, result)
         return result
 
     fd = 'std/net.TcpStream.fd'
@@ -58,10 +59,13 @@ state() uint: 7
         assert card.startswith('Signature: ' + signature + '\n'), card
         assert note in card if note else 'Documentation:' not in card, card
 
+    device = 'std/fields.Device.state'
+    device_card = run('doc', device, sdk=sdk).stdout
     for symbol in ('Frame.package_only', 'Frame._scratch', '_PrivateOwner.value',
                    'PackageOwner.value', 'Outer.payload', 'Outer.inner.payload'):
         name = 'std/fields.' + symbol
-        miss = run('doc', 'std/fields.Device.state', name, sdk=sdk, status=2)
+        miss = run('doc', device, name, sdk=sdk, status=2, partial=True)
+        assert miss.stdout == f'{device}\n{device_card}', miss
         assert miss.stderr == f'qq doc: public symbol not found: {name}\n', miss
 
     net = sdk / 'net.qq'

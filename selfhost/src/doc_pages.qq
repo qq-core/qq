@@ -25,62 +25,74 @@ _push_heading(sig str,sb *Buf):
  for _i..ticks: sb.push_byte('`')
  sb.push_byte('\n')
 
+struct _Writer: li LineIdx,tmp,notes Buf
+_Writer.close() uses alloc {li.close();tmp.close();notes.close()}
+
+_Writer._module(sm *tys.Sema,mi uint,include_reexports,as_html bool,fragment str,
+ comments *doc_comments.Cache,sb *Buf) uses alloc mem io:
+ m=sm.ctx.mods[mi];need_gap=false
+ has_src=m.file < sm.ctx.files.len
+ src=if has_src: sm.ctx.files[m.file].src else: ""
+ build_lines_into(src,&li)
+ first_ln=if m.decl_n > 0: sm.ctx.decls[m.decl_s].line else: 0
+ if as_html:
+  notes.clear()
+  if has_src: _=_emit_mod_doc(src,&li,first_ln,&notes)
+  doc_html.section(sb,fragment,m.name,m.is_std,notes.as_str())
+ else:
+  if sb.len > 0: sb.push_byte('\n')
+  sb.push("# ")
+  for b in m.name:
+   if b in '\\','`': sb.push_byte('\\')
+   sb.push_byte(b)
+  sb.push_byte('\n')
+  if has_src&&_emit_mod_doc(src,&li,first_ln,sb): need_gap=true
+ use entries=doc_exports.entries(sm,mi,include_reexports=include_reexports)
+ file=m.file
+ for e in entries.iter_ref():
+  dl=sm.ctx.decls[e.decl]
+  tmp.clear()
+  ok=if dl.kind==DK_FN: doc.fmt_fn_decl(sm,e.owner,dl,&tmp)
+  else: fmt_decl_sig_to(sm,e.owner,dl,true,true,&tmp)
+  if !ok: continue
+  if dl.file!=file:
+   file=dl.file
+   src=if file<sm.ctx.files.len: sm.ctx.files[file].src else: ""
+   build_lines_into(src,&li)
+  if as_html:
+   notes.clear()
+   if file<sm.ctx.files.len: _=doc.emit_doc_above(src,&li,comments.at(file),dl.line,dl.col,&notes)
+   doc_html.item(sb,fragment,e.recv,dl.name,tmp.as_str(),notes.as_str())
+   continue
+  if need_gap {sb.push_byte('\n');need_gap=false}
+  _push_heading(tmp.as_str(),sb)
+  if file<sm.ctx.files.len&&doc.emit_doc_above(src,&li,comments.at(file),dl.line,dl.col,sb): need_gap=true
+ if as_html: sb.push("</section>\n")
+
+pkg requested_module(sm *tys.Sema,mi uint,comments *doc_comments.Cache,sb *Buf) uses alloc mem io:
+ use writer=_Writer{}
+ writer._module(sm,mi,true,false,"",comments,sb)
+
 pkg format(sm *tys.Sema,no_deps,no_std bool,root_files *Vec<str>,as_html bool) Buf uses alloc mem io:
  use dsp=pool.pool_new()
  use roots=if no_deps||as_html: source_path.roots(&dsp,root_files) else: map.str_new()
  use links=doc_html.module_paths(as_html)
  doc_base=if as_html: links.base(&dsp,sm.ctx.files[..],&roots) else: ""
  est=sm.fns.len * 80+sm.structs.len * 96+256
- sb=str.buf_with_cap(est);use tmp=str.buf_with_cap(128);need_gap=false
- use notes=Buf{};any_module=false
- use li=LineIdx{};use comments=doc_comments.Cache{}
+ sb=str.buf_with_cap(est);any_module=false
+ use writer=_Writer{tmp=str.buf_with_cap(128)};use comments=doc_comments.Cache{}
  if as_html: doc_html.begin(&sb)
  for mi..sm.ctx.mods.len:
   m=sm.ctx.mods[mi]
   if no_std&&is_std_mod(m): continue
-  if no_deps&&!(m.file < sm.ctx.files.len&&roots.has(sm.ctx.files[m.file].path)): continue
-  has_src=m.file < sm.ctx.files.len
-  src=if has_src: sm.ctx.files[m.file].src else: ""
+  has_src=m.file<sm.ctx.files.len
+  if no_deps&&!(has_src&&roots.has(sm.ctx.files[m.file].path)): continue
   use fragment=if as_html:
    path=if has_src: sm.ctx.files[m.file].path else: ""
    sdk=if has_src: sm.ctx.files[m.file].sdk_name else: ""
    links.fragment(&dsp,doc_base,path,sdk,m.name)
   else: Buf{}
-  build_lines_into(src,&li)
-  first_ln=if m.decl_n > 0: sm.ctx.decls[m.decl_s].line else: 0
-  if as_html:
-   any_module=true
-   notes.clear()
-   if has_src: _=_emit_mod_doc(src,&li,first_ln,&notes)
-   doc_html.section(&sb,fragment.as_str(),m.name,m.is_std,notes.as_str())
-  else:
-   if sb.len > 0 {sb.push_byte('\n');need_gap=false}
-   sb.push("# ")
-   for b in m.name:
-    if b in '\\','`': sb.push_byte('\\')
-    sb.push_byte(b)
-   sb.push_byte('\n')
-   if has_src&&_emit_mod_doc(src,&li,first_ln,&sb): need_gap=true
-  use entries=doc_exports.entries(sm,mi,include_reexports=no_deps)
-  file=m.file
-  for e in entries.iter_ref():
-   dl=sm.ctx.decls[e.decl]
-   tmp.clear()
-   ok=if dl.kind==DK_FN: doc.fmt_fn_decl(sm,e.owner,dl,&tmp)
-   else: fmt_decl_sig_to(sm,e.owner,dl,true,true,&tmp)
-   if !ok: continue
-   if dl.file!=file:
-    file=dl.file
-    src=if file<sm.ctx.files.len: sm.ctx.files[file].src else: ""
-    build_lines_into(src,&li)
-   if as_html:
-    notes.clear()
-    if file<sm.ctx.files.len: _=doc.emit_doc_above(src,&li,comments.at(file),dl.line,dl.col,&notes)
-    doc_html.item(&sb,fragment.as_str(),e.recv,dl.name,tmp.as_str(),notes.as_str())
-    continue
-   if need_gap {sb.push_byte('\n');need_gap=false}
-   _push_heading(tmp.as_str(),&sb)
-   if file<sm.ctx.files.len&&doc.emit_doc_above(src,&li,comments.at(file),dl.line,dl.col,&sb): need_gap=true
-  if as_html: sb.push("</section>\n")
+  writer._module(sm,mi,no_deps,as_html,fragment.as_str(),&comments,&sb)
+  any_module=true
  if as_html: doc_html.finish(&sb,any_module)
  sb

@@ -11,12 +11,12 @@ import tempfile
 
 
 def check(qq, std, root):
-    def miss(*args, sdk=std, hint=None, code=2):
+    def miss(*args, sdk=std, hint=None, code=2, stdout=''):
         proc = subprocess.run(
             [qq, *args], cwd=root, env=dict(os.environ, QQ_STD=str(sdk)),
             capture_output=True, text=True, timeout=20,
         )
-        assert proc.returncode == code and not proc.stdout, (args, proc)
+        assert proc.returncode == code and proc.stdout == stdout, (args, proc)
         lines = [line for line in proc.stderr.splitlines() if 'Did you mean ' in line]
         assert lines == ([] if hint is None else [hint]) or (
             args[0] == 'guide' and hint is not None and len(lines) == 1 and hint in lines[0]
@@ -27,8 +27,15 @@ def check(qq, std, root):
     miss('doc', 'std/sync.Chan.sned', hint='Did you mean std/sync.Chan.send?')
     miss('doc', 'std/sync.Cahn.send', hint='Did you mean std/sync.Chan.send?')
     miss('doc', '--compact', 'std/regex.Match.strat', hint='Did you mean std/regex.Match.start?')
-    miss('doc', 'std/fs.write_atomic', 'std/sync.Chan.sned', hint='Did you mean std/sync.Chan.send?')
-    miss('doc', 'std/jsno.parse', hint='Did you mean std/json?', code=1)
+    hit = 'std/fs.write_atomic'
+    card = subprocess.run(
+        [qq, 'doc', hit], cwd=root, env=dict(os.environ, QQ_STD=str(std)),
+        capture_output=True, text=True, timeout=20, check=True,
+    ).stdout
+    miss('doc', hit, 'std/sync.Chan.sned', hint='Did you mean std/sync.Chan.send?', stdout=f'{hit}\n{card}')
+    missing_root = 'std/jsno.parse'
+    unavailable = miss('doc', missing_root, hint='Did you mean std/json?', code=1)
+    assert miss('doc', hit, missing_root, hint='Did you mean std/json?', code=1) == unavailable
     assert 'qq doc --compact <mod>' in miss('guide', 'std', 'jsno', hint='Did you mean std/json?')
     miss('guide', 'std', 'std/uncode.qq', hint='Did you mean std/unicode?')
     for arg, module in [('glob', 'glob'), ('std/tls_net.qq', 'tls_net')]:

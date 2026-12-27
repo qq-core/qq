@@ -183,7 +183,7 @@ _names(ctx const *Ctx,entries const []doc_exports.Entry,shown *Vec<bool>,budget 
   body.push_byte('\n')
  omitted
 
-_card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
+pkg card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
  m=sm.ctx.mods[mi]
  if out.len>0: out.push_byte('\n')
  label=out.len
@@ -253,6 +253,6 @@ run(st,n,flag uint) int uses io alloc mem:
  out=Buf{}
  for mi..ctx.mods.len:
   m=ctx.mods[mi]
-  if m.file<ctx.files.len&&roots.has(ctx.files[m.file].path): _card(&sm,mi,show_all,&out)
+  if m.file<ctx.files.len&&roots.has(ctx.files[m.file].path): card(&sm,mi,show_all,&out)
  io.print(out.as_str())
  0
