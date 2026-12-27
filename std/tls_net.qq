@@ -88,11 +88,12 @@ ServerHandshake.close() uses alloc { tr.close(); ks.clear(); hs_r.clear(); app_w
 struct TlsStream:
  conn net.TcpStream; tx, rx tls13.TrafficState; rbuf str.Buf; roff uint
  group half; closed, peer_eof bool
-// HTTP never pipelines on an idle TLS connection. Pending bytes or a hangup retire it.
-pkg TlsStream.idle() bool uses net:
- if closed||peer_eof||roff<rbuf.len: return false
- events=conn.poll_events(net.POLL_IN,0) !net: return false
- events==0
+/// Borrow the transport descriptor for readiness waits. A closed transport returns -1.
+TlsStream.fd() int: if closed||!conn.open: -1 else: conn.fd
+/// Buffered plaintext, EOF or TCP readiness. A partial record can still require more input.
+TlsStream.read_ready() bool!net uses net { !closed else net; peer_eof||roff<rbuf.len||conn.poll_events(net.POLL_IN,0)?!=0 }
+// Pending bytes, hangups and poll failures retire an idle HTTP connection.
+pkg TlsStream.idle() bool uses net: !(read_ready() !net: return false)
 /// Encrypts `data` into `<= 16384`-byte `TLSCiphertext` records and writes all before `deadline_ns`.
 TlsStream.write_all_deadline(data str,deadline_ns uint)!net|badlen|seqovf|closed uses io alloc net:
  if closed: fail closed

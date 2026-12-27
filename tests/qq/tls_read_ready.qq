@@ -1,0 +1,31 @@
+import std/net
+import std/tls13
+import std/tls_net
+
+test "TLS readiness survives a drained socket between two WebSocket frames":
+ use ln=net.listen("127.0.0.1",0)?
+ c=net.connect("127.0.0.1",ln.port()?)?
+ s=ln.accept()?
+ fd=c.fd
+ ch=tls_net.client_start(&c,"localhost",tls13.GROUP_X25519)?
+ sh=tls_net.server_start(&s,"","",tls13.GROUP_X25519)?
+ cli=tls_net.client_finish(c,&ch,"")?
+ srv=tls_net.server_finish(s,&sh)?
+ assert(cli.fd()==fd&&!cli.read_ready()?)
+ use poller=net.poller()
+ poller.add(cli.fd(),net.POLL_IN)
+ // The text frame and empty ping arrive in a single TLS record.
+ srv.write_all("\x81\x02hi\x89\x00")?
+ assert(poller.wait(1000)?==1&&cli.read_ready()?)
+ buf byte[4]
+ assert(cli.read_timeout(buf[..],1000)?==4&&buf[..] as str=="\x81\x02hi")
+ assert(poller.wait(0)?==0&&cli.read_ready()?)
+ assert(cli.read_timeout(buf[..],1000)?==2&&buf[..2] as str=="\x89\x00")
+ assert(!cli.read_ready()?)
+ srv.shutdown()
+ assert(poller.wait(1000)?==1&&cli.read_ready()?)
+ assert(cli.read_timeout(buf[..],1000)?==0&&cli.read_ready()?&&cli.fd()==fd)
+ local=tls_net.TlsStream{conn=net.TcpStream{fd=-1} closed=true peer_eof=true}
+ closed=false
+ _=local.read_ready() !net {closed=true;false}
+ assert(closed&&local.fd()==-1)
