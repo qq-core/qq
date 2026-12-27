@@ -61,6 +61,45 @@ run():
     yield "summary_wide", write + "run(b *Row):\n p=&b.n\n b.reset()\n _=*p\n", [("E130", 6, 5)]
 
 
+    # The first formal's mask can select a wide inline field without a store path.
+    for field in (30, 31, 62, 63):
+        code = f"""import std/vec
+struct Row: owner *uint, {padding(field - 1)} uint, values vec.Vec<uint>
+push(p *Row) uses alloc: p.values.push(1)
+build(owner *uint) Row uses alloc:
+ row=Row{{=owner values=vec.new<uint>()}}
+ push(&row)
+ row
+"""
+        yield f"param0_write_{field}", code, [("E130", 4, 1)] if field == 63 else []
+
+    owners = f"""import std/str
+struct Row: other str, {padding(30)} uint, first str
+pick(r const *Row) str: r.first
+wrap(r const *Row) str: pick(r)
+read() uint uses alloc:
+ a=str.buf_from("alpha")
+ b=str.buf_from("beta")
+ row=Row{{other=b.as_str() first=a.as_str()}}
+ view=wrap(&row)
+"""
+    for name, expected in (("a", [("E130", 11, 2)]), ("b", [])):
+        yield f"param0_return_{name}", owners + f" {name}.clear()\n view.len\n", expected
+
+    # A write to the selected field still invalidates an older view of that field.
+    for field, expected in (("first", [("E130", 8, 2)]), ("other", [])):
+        code = f"""import std/str
+struct Row: {padding(31)} uint, first,other str.Buf
+push(p *Row) uses alloc: p.{field}.push("!")
+read() uint uses alloc:
+ row=Row{{first=str.buf_from("hello") other=str.buf_new()}}
+ view=row.first.as_str()
+ push(&row)
+ view.len
+"""
+        yield f"param0_view_{field}", code, expected
+
+
 def mixed_siblings():
     head = """struct Row: text str, ok bool, p *uint
 Row.read() uint: *p

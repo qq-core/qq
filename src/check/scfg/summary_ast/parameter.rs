@@ -49,24 +49,23 @@ impl Walk<'_> {
         self.cur.mut_p0_fmask |= self.param0_fields(id).unwrap_or(1 << 63);
     }
 
-    pub(super) fn param0_fields(&self, id: ExprId) -> Option<u64> {
-        let (fields, len) = super::store::decode_path(self.store_path(id, 1))?;
-        (len > 0 && self.inline_param0_path(id)).then(|| 1 << fields[0].min(63))
-    }
-
-    fn inline_param0_path(&self, mut id: ExprId) -> bool {
+    // Only the first inline field is needed. Retained stores encode the full path separately.
+    pub(super) fn param0_fields(&self, mut id: ExprId) -> Option<u64> {
         for _ in 0..16 {
             match self.c.program.arena.get_expr(id).0 {
                 Expr::Field { base, .. } => {
-                    if matches!(self.c.types.get(self.c.ty_of(*base)), Ty::Ptr { .. }) { return self.param0_ident(*base); }
+                    let Some(ExprRes::FieldAccess(_, field) | ExprRes::SelfField(_, field)) = self.c.expr_res.get(&id) else { return None };
+                    if matches!(self.c.types.get(self.c.ty_of(*base)), Ty::Ptr { .. }) {
+                        return (*field < 63 && self.param0_ident(*base)).then(|| 1 << field);
+                    }
                     id = *base;
                 }
                 Expr::AddrOf(base) => id = *base,
                 Expr::Cast { inner, .. } if self.c.ty_of(id) == self.c.ty_of(*inner) => id = *inner,
-                _ => return false,
+                _ => return None,
             }
         }
-        false
+        None
     }
 
     pub(super) fn param0_address(&self, id: ExprId) -> u64 {

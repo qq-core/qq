@@ -282,23 +282,24 @@ pkg record_invoke_args(w *SumWalk, callback SumMask, callback_expr, callback_arg
     w.sum.invoke_args[w.fid].push(edge)
     w.changed=true
 
-_inline_param0_path(w *SumWalk, eid uint) bool:
+// Only the first inline field is needed. Retained stores encode the full path separately.
+pkg param0_fields(w *SumWalk, eid uint) uint:
  sm=w.sm; cur=eid
  for _..16:
-  if cur==NO || cur>=sm.ctx.exprs.len: return false
+  if cur>=sm.ctx.exprs.len || cur>=sm.einfo.len: return 0
   ex=sm.ctx.exprs[cur]; k=ex.kind
   if k==EK_FIELD:
-   if ex.a<sm.einfo.len && sm.einfo[ex.a].ty<sm.tys.len && sm.tys[sm.einfo[ex.a].ty].kind==K_PTR:
-    return is_param0_ident(w, ex.a)
+   ei=sm.einfo[cur]
+   if !(ei.rk in RK_FIELD,RK_SELF_FIELD) || ex.a>=sm.einfo.len: return 0
+   ty=sm.einfo[ex.a].ty
+   if ty>=sm.tys.len: return 0
+   if sm.tys[ty].kind==K_PTR:
+    return if ei.r2<63 && is_param0_ident(w,ex.a): slot_bit(ei.r2) else: 0
    cur=ex.a; continue
   if k==EK_ADDROF { cur=ex.a; continue }
-  if k==EK_CAST && cur<sm.einfo.len && ex.b<sm.einfo.len && sm.einfo[cur].ty==sm.einfo[ex.b].ty { cur=ex.b; continue }
-  return false
- false
-
-pkg param0_fields(w *SumWalk, eid uint) uint:
- pb=decode_path(store_path(w, eid, 1))
- if pb.ok && pb.len>0 && _inline_param0_path(w,eid): slot_bit(pb.fields[0]) else: 0
+  if k==EK_CAST && ex.b<sm.einfo.len && sm.einfo[cur].ty==sm.einfo[ex.b].ty { cur=ex.b; continue }
+  return 0
+ 0
 
 pkg param0_receiver(w *SumWalk, m SumMask, eid, fields, anchor uint) SumMask:
  if (m.b&2)!=0 && anchor==0 && is_param0_ident(w,eid) && scfg_string_fields.selected(w.sm,w.sm.einfo[eid].ty,fields): m.p0f=fields
