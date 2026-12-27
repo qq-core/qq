@@ -38,8 +38,11 @@ _typed_message(sm *Sema, ty uint, prefix, suffix str) str uses alloc mem:
 
 ThreadIssue.message(sm *Sema) str uses alloc mem:
  if container!=NO:
-  prefix=trust { pool.join3(&sm.ctx.sp,"'",sm.structs[container].orig_name,"<") }
-  return _typed_message(sm,ty,prefix,">' requires a Send element type")
+  name=sm.structs[container].orig_name
+  prefix=trust { pool.join3(&sm.ctx.sp,"'",name,"<") }
+  suffix=if name=="Future": ">' requires a Send result type" else: ">' requires a Send element type"
+  msg=send_field_message(sm,ty,prefix,suffix)
+  return if msg.len==0: _typed_message(sm,ty,prefix,suffix) else: msg
  if !shared: return _typed_message(sm,ty,prefix,suffix)
  use b=str.buf_from("'")
  b.push(owned.diagnostic_type(sm,ty))

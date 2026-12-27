@@ -9,6 +9,14 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERIC = "non-Send value transferred across thread boundary"
+RESULT = """import std/par
+struct Topic: title str
+struct Payload: topic Topic
+make(n uint) Payload: Payload{Topic{"hello"}}
+main() uses alloc sync:
+ _=par.go(make,0) !thread:return
+"""
+RESULT_MESSAGE = "'Future<Payload>' requires a Send result type. Field 'topic.title' has type 'str'."
 
 
 def worker_message(ty, field, leaf):
@@ -76,6 +84,8 @@ work(input Input) Output: Output{n=input.topic.len}
 submit(input Input) uses alloc state sync:
  _=par.go(work,input) !thread: return
 """, (8, 4, GENERIC)
+    yield "cutover_future_result", RESULT, (6, 4, RESULT_MESSAGE)
+    yield "cutover_future_copy", RESULT.replace("title str", "title uint").replace('Topic{"hello"}', "Topic{0}"), None
     yield "cutover_cleanup", """import std/par
 mut count uint=0
 struct Job: n uint
@@ -153,6 +163,14 @@ def main():
                     compact = check(cli, path, env, "--compact")
                     assert compact.returncode == 1 and compact.stdout == f"{path.name}:{line}:4 E134 {message}\n", (
                         cli, name, compact)
+        path = Path(td) / "future_result.qq"
+        path.write_text(RESULT, encoding="utf-8")
+        row = {"level": "error", "code": "E134", "file": path.name, "line": 6, "col": 4, "msg": RESULT_MESSAGE}
+        for cli in clis:
+            result = check(cli, path, env, "--json")
+            assert result.returncode == 1 and json.loads(result.stdout) == {"ok": False, "errors": [row]}, result
+            compact = check(cli, path, env, "--compact")
+            assert compact.returncode == 1 and compact.stdout == f"{path.name}:6:4 E134 {RESULT_MESSAGE}\n", compact
         check_cutover(clis, Path(td), env)
     print("PASS ordinary and cutover Send field diagnostics in Stage 0 and Selfhost")
 

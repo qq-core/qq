@@ -86,7 +86,10 @@ impl Checker<'_> {
         let sync_error = || ThreadIssue::Sync { ty, fields: Vec::new() };
         if let Some((name, args)) = send_container_args(&self.types, mm, ty) {
             if let Some(&bad) = args.iter().find(|&&t| !is_send_ty(&self.types, mm, t, &mut Vec::new())) {
-                return Some(ThreadIssue::Text(format!("'{name}<{}>' requires a Send element type", self.diagnostic_type(bad))));
+                let kind = if name == "Future" { "result" } else { "element" };
+                let mut msg = format!("'{name}<{}>' requires a Send {kind} type", self.diagnostic_type(bad));
+                self.append_send_field(bad, &mut msg);
+                return Some(ThreadIssue::Text(msg));
             }
             if shared && !matches!(name, "Shared" | "SharedLock" | "OneShot" | "SyncCell" | "Chan") { return Some(sync_error()); }
             // SharedLock, OneShot and Chan serialize access. SyncCell is an audited Sync boundary.

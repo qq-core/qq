@@ -103,7 +103,7 @@ pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String>
 }
 
 fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
-    use crate::check::{owned::diagnostic_type, safety::thread::append_send_field, safety_util::std_short_name};
+    use crate::check::{owned::diagnostic_type, safety::thread::append_send_field, safety_util::{is_send_ty, std_short_name}};
 
     let span = d.primary;
     if d.place != 0 || !span.has_end || span.end <= span.start { return None; }
@@ -114,17 +114,20 @@ fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
     let ExprRes::Fn(fid) = c.expr_res.get(callee)? else { return None };
     let f = c.fns.get(fid.0 as usize)?;
     let modules = &c.program.modules;
-    let (prefix, suffix) = match (std_short_name(modules, f.module)?, f.name.split('$').next()?) {
-        ("par", "go_void") => ("'par.go_void' requires a Send type argument, got '", "'"),
-        ("sync", "chan") => ("'Chan<", ">' requires a Send element type"),
-        _ => return None,
-    };
     // A materialized default can originate in a different module than its caller.
     if modules.iter().find(|m| m.file.0 == span.file)?.is_std { return None; }
-    // With one substitution these rules check structural Send before any other requirement.
     let substs = c.thread_substs.get(fid)?;
-    if substs.len() != 1 { return None; }
-    let &ty = substs.values().next()?;
+    let (prefix, suffix, ty) = match (std_short_name(modules, f.module)?, f.name.split('$').next()?, substs.len()) {
+        ("par", "go_void", 1) => ("'par.go_void' requires a Send type argument, got '", "'", *substs.values().next()?),
+        ("sync", "chan", 1) => ("'Chan<", ">' requires a Send element type", *substs.values().next()?),
+        ("par", "go", 2) => {
+            let (&arg, &ret) = (substs.get("A")?, substs.get("R")?);
+            // Leave competing argument and result failures to the general diagnostic.
+            if arg == c.types.error || arg.0 == SC_NO || !is_send_ty(&c.types, modules, arg, &mut Vec::new()) { return None; }
+            ("'Future<", ">' requires a Send result type", ret)
+        }
+        _ => return None,
+    };
     if ty == c.types.error || ty.0 == SC_NO { return None; }
     let mut msg = format!("{prefix}{}{suffix}", diagnostic_type(&c.types, ty));
     append_send_field(&c.types, modules, ty, &mut msg).then_some(msg)

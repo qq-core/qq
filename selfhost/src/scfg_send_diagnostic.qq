@@ -19,13 +19,21 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  callee=sm.einfo[ex.a]
  if callee.rk!=RK_FN || callee.r1>=sm.fns.len: return ""
  f=sm.fns[callee.r1]
- // With one substitution these rules check structural Send before any other requirement.
- if f.sub_n!=1: return ""
- ty=sm.substs[f.sub_s].ty
- if ty==NO || ty==T_ERR: return ""
  module=safety_util.std_short_name(sm.ctx,f.module)
  name=f.name
  if p=str.index_of_byte(name,'$'): name=name[..p]
+ if module=="par" && name=="go" && f.sub_n==2:
+  arg,ret=(NO,NO)
+  for i..f.sub_n:
+   sub=sm.substs[f.sub_s+i]
+   if sub.name=="A": arg=sub.ty
+   elif sub.name=="R": ret=sub.ty
+  // Leave competing argument and result failures to the general diagnostic.
+  if arg in NO,T_ERR || ret in NO,T_ERR || !safety_util.is_send_ty0(sm,arg): return ""
+  return safety_thread.send_field_message(sm,ret,"'Future<",">' requires a Send result type")
+ if f.sub_n!=1: return ""
+ ty=sm.substs[f.sub_s].ty
+ if ty==NO || ty==T_ERR: return ""
  if module=="par" && name=="go_void": return safety_thread.send_field_message(sm,ty,"'par.go_void' requires a Send type argument, got '","'")
  if module=="sync" && name=="chan": return safety_thread.send_field_message(sm,ty,"'Chan<",">' requires a Send element type")
  ""
