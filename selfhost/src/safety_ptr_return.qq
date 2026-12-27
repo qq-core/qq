@@ -1,0 +1,89 @@
+/// Follow return paths and map factory parameters to the caller's arguments.
+import ast.*;import safety_pointer.*;import safety_state.*;import tys.*
+
+pkg tail(sc *SCtx,st *State,s,n,call,off uint,out *Vec<PtrPath>) bool uses alloc:
+ if n==0||(call!=NO&&n!=1): return false
+ ctx=sc.sm.ctx;stmt=ctx.stmts[ctx.ids[s+n-1]]
+ if stmt.kind==SK_IF: return branches(sc,st,stmt.a,call,off,out)
+ if !(stmt.kind in SK_EXPR,SK_RETURN)||stmt.a==NO: return false
+ collect_inputs(sc,st,stmt.a,call,off,out)
+
+pkg branches(sc *SCtx,st *State,id,call,off uint,out *Vec<PtrPath>) bool uses alloc:
+ d=sc.sm.ctx.ifs[id]
+ ok=tail(sc,st,d.th_s,d.th_n,call,off,out)
+ if !tail(sc,st,d.eb_s,d.eb_n,call,off,out): ok=false
+ for i..d.el_n:
+  el=sc.sm.ctx.elifs[d.el_s+i]
+  if !tail(sc,st,el.b_s,el.b_n,call,off,out): ok=false
+ ok
+
+// A getter can return &p.field or a pointer stored in a field.
+_getter(sc *SCtx,st *State,call,val uint,out *Vec<PtrPath>) bool uses alloc:
+ sm=sc.sm;ex=sm.ctx.exprs[val];take=ex.kind==EK_ADDROF
+ field=if take: ex.a else: val
+ if sm.einfo[field].rk!=RK_FIELD: return false
+ path=pointer_path(sm,field);root=sm.einfo[path.base]
+ if root.rk!=RK_LOCAL||root.ty==NO: return false
+ ptr=sm.is_ptr(root.ty);ce=sm.ctx.exprs[call]
+ if take&&!ptr: return false
+ for i..ce.ival:
+  if safety_util.arg_to_param(sm,call,i)!=root.r1: continue
+  arg=sm.ctx.cargs[ce.d+i].val;use input=vec.new<PtrPath>()
+  _=collect_inputs(sc,st,arg,NO,if ptr: PTR_ADDRESS else: 0,&input)
+  for j..input.len:
+   p=input[j]
+   if take:
+    pos=p.off-PTR_ADDRESS+path.off
+    via=Projection{pos safety_borrow.project_path(sc,field,path.base,p.via.pid)}
+    out.push(PtrPath{p.base PTR_ADDRESS+pos via})
+   elif ptr:
+    for k..st.pointers.len:
+     e=st.pointers[k]
+     if e.src==p.base&&e.field==p.off-PTR_ADDRESS+path.off: out.push(PtrPath{e.own PTR_ADDRESS+e.via.off e.via})
+   elif p.off==path.off: out.push(PtrPath{p.base PTR_ADDRESS+p.via.off p.via})
+  return true
+ false
+
+pkg call_inputs(sc *SCtx,st *State,id,off uint,out *Vec<PtrPath>) bool uses alloc:
+ sm=sc.sm;ex=sm.ctx.exprs[id];ty=sm.einfo[id].ty
+ ci=sm.einfo[ex.a]
+ if ci.rk!=RK_FN&&ci.rk!=RK_METHOD: return false
+ fm=sc.sum.ret_b[ci.r1]
+ if fm==0&&ex.ival<64: return true
+ // Resolve direct factory returns by parameter before falling back to the borrow mask.
+ use refs=vec.new<PtrPath>()
+ if ci.rk==RK_FN:
+  if off>=PTR_ADDRESS:
+   v=safety_util.getter_result(sm,ci.r1)
+   if v!=NO&&_getter(sc,st,id,v,out): return true
+  if single_body(sm,ci.r1)!=NO:
+   if tail(sc,st,sm.fns[ci.r1].body_s,1,id,off,&refs) {resolve(sc,st,&refs,out);return true}
+   refs.clear()
+ for i..ex.ival:
+  slot=safety_util.arg_to_param(sm,id,i)
+  if slot<63&&(fm&(1<<(slot+1)))==0: continue
+  arg=sm.ctx.cargs[ex.d+i].val;at=sm.einfo[arg].ty
+  if at==ty: refs.push(PtrPath{arg off Projection{}})
+  elif sm.tys[ty].kind==K_STRUCT&&at!=NO&&sm.is_ptr(at):
+   si=sm.structs[sm.tys[ty].a]
+   for j..si.f_n:
+    f=sm.sfields[si.f_s+j]
+    if f.ty==at: refs.push(PtrPath{arg off+f.off Projection{}})
+ resolve(sc,st,&refs,out)
+ true
+
+// Evaluate each argument once even when the callee repeats it across fields or branches.
+pkg resolve(sc *SCtx,st *State,refs,out *Vec<PtrPath>) uses alloc:
+ for i..refs.len:
+  p=refs[i];seen=false
+  for j..i {if refs[j].base==p.base {seen=true;break}}
+  if seen: continue
+  if p.off>=PTR_ADDRESS {_=collect_inputs(sc,st,p.base,NO,p.off,out);continue}
+  start=out.len
+  _=collect_inputs(sc,st,p.base,NO,0,out)
+  end=out.len
+  for j in start..end:
+   v=out[j];out[j].off+=p.off
+   for k in i+1..refs.len:
+    r=refs[k]
+    if r.base==p.base&&r.off!=p.off: out.push(PtrPath{v.base r.off+v.off v.via})

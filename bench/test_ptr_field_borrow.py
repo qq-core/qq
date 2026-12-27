@@ -1056,6 +1056,18 @@ main() uses alloc io:
 """,
         (),
     ),
+    Case(
+        "array_factory",
+        # Two statements make the caller use the return mask instead of the literal.
+        """struct Item: value uint
+pair(a,b *Item) [2]*Item:
+ left=a
+ [left,b]
+read(a,b *Item) uint uses panic:
+ values=pair(a,b)
+ values[1].value
+""",
+    ),
 )
 
 RUNTIME_POSITIVE = """import box
