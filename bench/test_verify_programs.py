@@ -116,6 +116,10 @@ def programs(tmp):
         if kind == "app":
             folder.mkdir()
         yield kind, source, targets, app_samples(folder, source) if kind == "app" else ()
+    folder = tmp / "fs_wide_seek"
+    folder.mkdir()
+    (folder / "wide-seek-input").write_bytes(b"abcdefghijk")
+    yield "std", "bench/fs_wide_seek.qq", (*NATIVE, WASI), (Sample((), cwd=folder),)
     for suite in (cases_serde_containers, cases_core_data_gfx_ui, cases_parsers, cases_h2_hpack_ws,
                   cases_png_gzip_tar, cases_text_formats_w2, cases_wave3, cases_fs_path_time):
         cases = suite()

@@ -1,0 +1,25 @@
+import std/fs
+
+HIGH=0x1_0000_0005
+
+_reject(f *fs.File,delta,origin int,cursor uint) !io uses io:
+ rejected=false
+ _=f.seek(delta,origin) !io {rejected=true;0}
+ assert(rejected)
+ assert(f.seek(0,fs.SEEK_CUR)? ==cursor)
+
+main() !open|write|io|read uses io:
+ f=fs.open("wide-seek-input")?
+ assert(f.seek(HIGH,fs.SEEK_SET)? ==HIGH)
+ assert(f.seek(-2,fs.SEEK_CUR)? ==HIGH - 2)
+ _reject(&f,0x7fff_ffff_ffff_ffff,fs.SEEK_CUR,HIGH - 2)?
+ _reject(&f,-12,fs.SEEK_END,HIGH - 2)?
+ _reject(&f,0,0x1_0000_0001,HIGH - 2)?
+ // The low 32 bits point inside the file, so truncating HIGH would read "fg".
+ buf byte[2]=['.','.']
+ assert(f.pread(buf[..],HIGH)? ==0&&(buf[..] as str)=="..")
+ assert(f.pread(buf[..],5)? ==2&&(buf[..] as str)=="fg")
+ assert(f.seek(0,fs.SEEK_CUR)? ==HIGH - 2)
+ assert(f.size()? ==11)
+ assert(f.seek(HIGH - 11,fs.SEEK_END)? ==HIGH)
+ f.close_checked()?

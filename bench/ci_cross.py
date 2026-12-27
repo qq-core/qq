@@ -326,6 +326,7 @@ def cmd_build(qq_path: Path, out_dir: Path) -> int:
                 target_programs = [
                     *programs,
                     ("fs_mkdir_all_paths", ROOT / "tests/qq/fs_mkdir_all_paths.qq"),
+                    ("fs_wide_seek", ROOT / "bench/fs_wide_seek.qq"),
                     ("kv_recovery", kv_src),
                     ("read_eof", read_eof_src),
                 ]
@@ -418,12 +419,13 @@ def _verify_native_dir(bin_dir: Path, *, ext: str, label: str) -> int:
         print(f"error: binary directory not found: {bin_dir}", file=sys.stderr)
         return 2
 
-    def exec_bin(name: str, *, expect_zero: bool = True, timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
+    def exec_bin(name: str, *, expect_zero: bool = True, timeout: float = 30.0,
+                 cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
         p = bin_dir / f"{name}{ext}"
         if not p.is_file():
             raise AssertionError(f"{label}: missing binary {p}")
         _ensure_exec(p)
-        r = _run([str(p)], cwd=bin_dir, timeout=timeout)
+        r = _run([str(p)], cwd=cwd or bin_dir, timeout=timeout)
         if expect_zero and r.returncode != 0:
             raise AssertionError(
                 f"{label}/{name}: expected rc=0, got rc={r.returncode}\n"
@@ -431,8 +433,8 @@ def _verify_native_dir(bin_dir: Path, *, ext: str, label: str) -> int:
             )
         return r
 
-    def check_stdout(name: str, expected: str, timeout: float = 30.0) -> None:
-        got = exec_bin(name, timeout=timeout).stdout
+    def check_stdout(name: str, expected: str, timeout: float = 30.0, *, cwd: Path | None = None) -> None:
+        got = exec_bin(name, timeout=timeout, cwd=cwd).stdout
         if got != expected:
             raise AssertionError(f"{label}/{name}: got stdout={got!r}, expected {expected!r}")
         print(f"  PASS  {label}/{name}: {got.strip()!r}")
@@ -459,6 +461,10 @@ def _verify_native_dir(bin_dir: Path, *, ext: str, label: str) -> int:
     check_stdout("backend_interactions", "backend-interactions:ok\n")
     if ext == ".exe":
         check_stdout("fs_mkdir_all_paths", "")
+        with tempfile.TemporaryDirectory(prefix="qq_fs_wide_seek_") as directory:
+            cwd = Path(directory)
+            (cwd / "wide-seek-input").write_bytes(b"abcdefghijk")
+            check_stdout("fs_wide_seek", "", cwd=cwd)
 
     print(f"OK: all {label} native execution checks passed!")
     return 0
