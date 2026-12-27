@@ -196,7 +196,8 @@ impl<'a> Walker<'a> {
             let v = &self.locals[i];
             let moved = self.cfg.places.get(skip as usize).zip(self.cfg.places.get(v.place as usize))
                 .is_some_and(|(a, b)| a.root_kind == b.root_kind && a.root == b.root);
-            if !moved && self.facts.owns(v.ty) {
+            let indirect = v.managed && matches!(self.c.types.get(v.ty), Ty::Ptr { .. }) && self.c.stmt_close.contains_key(&v.stmt);
+            if indirect || !moved && self.facts.owns(v.ty) {
                 let drop = op(SC_DROP).data(SC_NO, SC_NO, v.place).aux(v.stmt.0).targets(v.ty.0, 0);
                 self.point(origin, span, drop.flag(v.managed));
             }
@@ -307,7 +308,8 @@ impl<'a> Walker<'a> {
 
     fn declare(&mut self, sid: StmtId, name: &'a str, value: Option<ExprId>, managed: bool) -> u32 {
         let ty = self.var_ty(sid);
-        let moved = managed || self.facts.moves(ty);
+        // A use binding snapshots a pointer. Only the selected owner is closed on exit.
+        let moved = self.facts.moves(ty);
         let val = value.map_or(SC_NO, |e| self.input(e, moved));
         let mut p = self.bind(name);
         // A declaration without an initializer can acquire an owner later.

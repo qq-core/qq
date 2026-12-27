@@ -1,5 +1,5 @@
 /// Keep the pointer selected by a deferred close stable until cleanup.
-import ast.*;import tys.*;import scfg_ir.*
+import ast.*;import tys.*;import scfg_ir.*;import scfg_lower_util.*;import scfg_sum_util.*
 
 _replaces_slot(sm *Sema,cfg const *Scfg,write,slot ScfgPlace,end uint) bool:
  if write.root_kind!=slot.root_kind||write.root!=slot.root: return false
@@ -40,23 +40,45 @@ _pin(sm *Sema,cfg const *Scfg,slot ScfgPlace,operand uint) uint:
   break
  NO
 
+_pin_writes(sm *Sema,cfg *Scfg,start,body,place,operand uint):
+ if place>=cfg.places.len: return
+ slot=cfg.places[place]
+ if slot.root_kind==SC_ROOT_TEMP: return
+ end=_pin(sm,cfg,slot,operand)
+ if end==NO: return
+ for j in start..body-1:
+  store=cfg.ops[j]
+  if !(store.kind in SC_ASSIGN,SC_MOVE)||store.dst!=store.place||store.target2!=0||store.dst>=cfg.places.len: continue
+  if _replaces_slot(sm,cfg,cfg.places[store.dst],slot,end):
+   // A store's second target is the one-based cleanup marker for the diagnostic.
+   cfg.ops[j].target2=body
+
 // Cleanup resolves the original lexical bindings, including locals declared inside the defer.
-pkg check_writes(sm *Sema,cfg *Scfg,start,body uint):
+pkg check_writes(w *LowerWalk,start,body uint) uses alloc:
+ sm=w.sm;cfg=w.cfg
  if cfg.failed||body<=start+1: return
  for i in body..cfg.ops.len:
   op=cfg.ops[i]
-  if op.kind!=SC_CLOSE||op.place>=cfg.places.len: continue
-  slot=cfg.places[op.place]
-  if slot.root_kind==SC_ROOT_TEMP||op.origin_expr>=sm.ctx.exprs.len: continue
+  if !(op.kind in SC_CLOSE,SC_CALL)||op.origin_expr>=sm.ctx.exprs.len: continue
   call=sm.ctx.exprs[op.origin_expr]
   if call.kind!=EK_CALL: continue
   ce=sm.ctx.exprs[call.a]
-  operand=if ce.kind==EK_FIELD: ce.a elif call.ival>0: sm.ctx.cargs[call.d].val else: NO
-  end=_pin(sm,cfg,slot,operand)
-  if end==NO: continue
-  for j in start..body-1:
-   store=cfg.ops[j]
-   if !(store.kind in SC_ASSIGN,SC_MOVE)||store.dst!=store.place||store.target2!=0||store.dst>=cfg.places.len: continue
-   if _replaces_slot(sm,cfg,cfg.places[store.dst],slot,end):
-    // A store's second target is the one-based cleanup marker for the diagnostic.
-    cfg.ops[j].target2=body
+  if op.kind==SC_CLOSE:
+   operand=if ce.kind==EK_FIELD: ce.a elif call.ival>0: sm.ctx.cargs[call.d].val else: NO
+   _pin_writes(sm,cfg,start,body,op.place,operand)
+   continue
+  if sum=w.defer_sum:
+   fid=resolved_callee_fid(sm,op.origin_expr)
+   if fid>=sum.fns.len: continue
+   if ce.kind==EK_FIELD&&slot_must_close(sum,fid,0): _pin_writes(sm,cfg,start,body,op.place,ce.a)
+   for j..call.ival:
+    arg=sm.ctx.cargs[call.d+j];pi=param_index(sm,fid,arg,j)
+    if pi==NO||!slot_must_close(sum,fid,pi+1): continue
+    id=arg.val
+    while id<sm.ctx.exprs.len:
+     e=sm.ctx.exprs[id]
+     if e.kind==EK_CAST: id=e.b
+     elif e.kind==EK_ADDROF: id=e.a
+     else: break
+    place=lower_place(w,id)
+    _pin_writes(sm,cfg,start,body,place,id)

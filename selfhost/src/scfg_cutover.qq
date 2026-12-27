@@ -265,7 +265,7 @@ run(sm *Sema) CutoverReport uses alloc mem io:
    if declared: rep.file_coverage[file].bodies_empty++
    continue
   rep.fns_eligible++
-  cfg=lower_fn(sm, fid)
+  cfg=lower_fn(sm,fid,&sum)
   if cfg.failed:
    rep.fns_failed++
    msg=pool.join3(&sm.ctx.sp, "Safety CFG lowering failed for '", safety_util.fn_disp(sm, f), "'")

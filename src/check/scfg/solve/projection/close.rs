@@ -79,6 +79,37 @@ fn selected(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, subject: ExprId) ->
     assign::selection(c, cfg, &st.deps, op.place, true, ptr && !addressed)
 }
 
+fn close_selected(cfg: &Scfg, st: &mut State, op: ScfgOp, mask: u64, (keys, definite): (&[u64], bool),
+        emit_it: bool, out: &mut Vec<Diag>) {
+    let tk = place_key(cfg, op.place);
+    let mut extra = Vec::new();
+    for &key in keys {
+        if key != tk && root_kind(key) != SC_ROOT_TEMP {
+            if definite && report_managed(cfg, st, key, op.span, emit_it, out) { record_close(st, key, op.span, true); }
+            else { mark_closed(cfg, st, key, op.span, emit_it, out); }
+            if definite && key == root_only(key) && root_kind(key) == SC_ROOT_LOCAL { st.vacate(key); }
+        }
+        if mask != 0 && let Some(owner) = drop_mut::targets(cfg, st, key, mask, &mut extra) && emit_it {
+            emit(out, diag(DIAG_BORROW_CLEANUP, cfg, owner, op.span, ScfgSpan::default(), ScfgSpan::default()));
+        }
+    }
+    for key in extra { mark_closed(cfg, st, key, op.span, emit_it, out); }
+}
+
+// Resolve the copied binding at cleanup, even if its initializer now names a different owner.
+pub(super) fn managed_pointer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
+    let Some(fid) = c.stmt_close.get(&crate::ast::StmtId(op.aux)) else { return };
+    let effects = sum.fns[fid.0 as usize];
+    drop_mut::writes(st, effects.glob_mut);
+    if let Some((keys, first, definite)) = assign::selection(c, cfg, &st.deps, op.place, true, true) {
+        close_selected(cfg, st, op, effects.close_borrow, (&keys[first..], definite), emit_it, out);
+    } else {
+        let key = place_key(cfg, op.place);
+        let deps = st.deps.clone();
+        close_alias_chain(cfg, st, &deps, key, key, key, key, op.span, emit_it, out);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, mask: u64, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
     let subject = target_subject(c, op);
@@ -96,18 +127,7 @@ pub(super) fn run(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, mask: 
     let prior_closes = st.closed.len();
     let selection = subject.filter(|_| !owned && !has_index).and_then(|id| selected(c, cfg, st, op, id));
     if let Some((keys, first, definite)) = &selection {
-        let mut extra = Vec::new();
-        for &key in &keys[*first..] {
-            if key != tk && root_kind(key) != SC_ROOT_TEMP {
-                if *definite && report_managed(cfg, st, key, op.span, emit_it, out) { record_close(st, key, op.span, true); }
-                else { mark_closed(cfg, st, key, op.span, emit_it, out); }
-                if *definite && key == root_only(key) && root_kind(key) == SC_ROOT_LOCAL { st.vacate(key); }
-            }
-            if mask != 0 && let Some(owner) = drop_mut::targets(cfg, st, key, mask, &mut extra) && emit_it {
-                emit(out, diag(DIAG_BORROW_CLEANUP, cfg, owner, op.span, ScfgSpan::default(), ScfgSpan::default()));
-            }
-        }
-        for key in extra { mark_closed(cfg, st, key, op.span, emit_it, out); }
+        close_selected(cfg, st, op, mask, (&keys[*first..], *definite), emit_it, out);
         if root_kind(trk) == SC_ROOT_TEMP { return; }
     }
     if tk != u64::MAX && root_kind(trk) != SC_ROOT_TEMP && !has_index {

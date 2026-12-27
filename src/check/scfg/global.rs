@@ -5,11 +5,21 @@ impl<'a> Walker<'a> {
     pub(super) fn new(c: &'a Checked, sm: &'a SourceMap, facts: &'a Facts, sig: Option<&'a FnSig>,
             source_span: Span, ret: TyId, cfg: Scfg) -> Self {
         Self {
-            c, sm, facts, sig, source_span, ret, cfg, block: 0, depth: 0,
+            c, sm, facts, sig, source_span, ret, cfg, block: 0, depth: 0, defer_sum: None,
             next_temp: c.program.arena.exprs.len() as u32,
             borrowed_payloads: Vec::new(), defers: Vec::new(), loops: Vec::new(), locals: Vec::new(), bindings: Vec::new(),
             generations: vec![0; sig.map_or(0, |f| f.params.len())], temp_drops: Vec::new(), temp_base: 0,
         }
+    }
+
+    // Cleanup planning runs before summaries. The solver can also pin deferred helper arguments.
+    pub(super) fn function(c: &'a Checked, sm: &'a SourceMap, facts: &'a Facts, sig: &'a FnSig,
+            body: &'a [StmtId], sum: Option<&'a summary::Summary>) -> Scfg {
+        let mut w = Self::new(c, sm, facts, Some(sig), sig.span, sig.ret, Scfg::new(sig.id.0));
+        w.defer_sum = sum;
+        if let Some(&ty) = c.drops.helpers.get(&sig.id) { w.cleanup_body(ty); }
+        else { w.body(body); }
+        w.cfg
     }
 
     pub(super) fn params(&self) -> &'a [(String, TyId, bool)] {

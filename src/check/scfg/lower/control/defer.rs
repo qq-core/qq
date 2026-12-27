@@ -36,28 +36,51 @@ impl Walker<'_> {
         (matches!(self.expr(operand), Expr::Ident(_)) && pointer(operand)).then_some(first)
     }
 
-    // Cleanup resolves the original lexical bindings, including locals declared inside the defer.
+    fn pin_writes(&mut self, start: usize, marker: usize, place: u32, operand: ExprId) {
+        let Some(&slot) = self.cfg.places.get(place as usize) else { return };
+        if slot.root_kind == SC_ROOT_TEMP { return; }
+        let Some(end) = self.pinned_prefix(slot, operand) else { return };
+        for j in start..marker {
+            let op = self.cfg.ops[j];
+            if !matches!(op.kind, SC_ASSIGN | SC_MOVE) || op.dst != op.place || op.target2 != 0 { continue; }
+            if let Some(&write) = self.cfg.places.get(op.dst as usize)
+                && self.replaces_slot(write, slot, end) {
+                // A store's second target is the one-based cleanup marker for the diagnostic.
+                self.cfg.ops[j].target2 = marker as u32 + 1;
+            }
+        }
+    }
+
+    // Read the binding recorded inside the deferred body, before its locals went out of scope.
+    fn argument_place(&mut self, id: ExprId) -> Option<u32> {
+        if let Some(&p) = self.cfg.expr_places.get(&id.0) { return Some(p); }
+        let Expr::Index { base, idx, .. } = *self.expr(id) else { return None };
+        let p = self.argument_place(base)?;
+        Some(self.project(p, SC_PROJ_INDEX, idx.0, id))
+    }
+
     pub(super) fn defer_writes(&mut self, start: usize, marker: usize) {
         if start == marker || self.cfg.failed { return; }
         for i in marker + 1..self.cfg.ops.len() {
-            let close = self.cfg.ops[i];
-            if close.kind != SC_CLOSE || close.origin_expr == SC_NO { continue; }
-            let Some(&slot) = self.cfg.places.get(close.place as usize) else { continue };
-            if slot.root_kind == SC_ROOT_TEMP { continue; }
-            let Expr::Call { callee, ref args, .. } = *self.expr(ExprId(close.origin_expr)) else { continue };
-            let operand = match *self.expr(callee) {
-                Expr::Field { base, .. } => base,
-                _ => match args.first() { Some(arg) => arg.value, None => continue },
-            };
-            let Some(end) = self.pinned_prefix(slot, operand) else { continue };
-            for j in start..marker {
-                let op = self.cfg.ops[j];
-                if !matches!(op.kind, SC_ASSIGN | SC_MOVE) || op.dst != op.place || op.target2 != 0 { continue; }
-                if let Some(&write) = self.cfg.places.get(op.dst as usize)
-                    && self.replaces_slot(write, slot, end) {
-                    // A store's second target is the one-based cleanup marker for the diagnostic.
-                    self.cfg.ops[j].target2 = marker as u32 + 1;
+            let op = self.cfg.ops[i];
+            if !matches!(op.kind, SC_CLOSE | SC_CALL) || op.origin_expr == SC_NO { continue; }
+            let Expr::Call { callee, ref args, .. } = *self.expr(ExprId(op.origin_expr)) else { continue };
+            let receiver = match *self.expr(callee) { Expr::Field { base, .. } => Some(base), _ => None };
+            if op.kind == SC_CLOSE {
+                if let Some(id) = receiver.or_else(|| args.first().map(|a| a.value)) {
+                    self.pin_writes(start, marker, op.place, id);
                 }
+                continue;
+            }
+            let Some(sum) = self.defer_sum else { continue };
+            let Some(fid) = summary::direct_call_id(self.c, op.origin_expr) else { continue };
+            if let Some(id) = receiver && sum.must_close(fid, 0) { self.pin_writes(start, marker, op.place, id); }
+            for arg in args::actual_args(self.c, op.origin_expr) {
+                let Some(pi) = arg.param else { continue };
+                if !sum.must_close(fid, pi as u32 + 1) { continue; }
+                let mut id = arg.expr;
+                while let Expr::Cast { inner, .. } | Expr::AddrOf(inner) = *self.expr(id) { id = inner; }
+                if let Some(place) = self.argument_place(id) { self.pin_writes(start, marker, place, id); }
             }
         }
     }

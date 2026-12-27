@@ -124,7 +124,7 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, retur
    p_dst=cfg.places[op.dst]
    dst_own=p_dst.projection_n>0 && cfg.projections[p_dst.projection_s].kind==SC_PROJ_FIELD && (op.flags==SC_VIEW_STORE || _is_view_expr(sm, op.origin_expr))
    check_self_borrow(sm, cfg, st, dk, sk, dst_own, op.span, emit, out)
-   if dk==NO: return
+   if dk==NO||(op.target2!=0&&st.trust_depth==0&&p_dst.projection_n==0&&op.origin_expr<sm.einfo.len&&sm.is_ptr(sm.einfo[op.origin_expr].ty)): return
    if key_root_kind(drk)!=SC_ROOT_TEMP || p_dst.projection_n>0:
     is_fld=p_dst.projection_n>0 && cfg.projections[p_dst.projection_s].kind==SC_PROJ_FIELD
     inv_key=if is_fld: dk else: drk
@@ -287,6 +287,7 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, retur
         scfg_call_loans.escape(sm,cfg,st,op,op.aux,k,d.origin,out); break
      // A slot vacant on every incoming path has no value to drop.
      if op.subkind!=0 || !st.is_vacant(k):
+      if op.subkind==0&&op.flags!=0&&sm.is_ptr(op.target): scfg_close_effects.managed_pointer(sm,cfg,st,sum,op,emit,out)
       if op.src==NO: st.mark_closed(k,op.span)
       st.end_lifetime(k, op.span)
   SC_UNINIT:

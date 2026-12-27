@@ -174,13 +174,13 @@ shadow_run(sm *Sema, roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
   if mi==NO: continue
   grp=_is_replay_group(sm.ctx.mods[mi].name)
   rep.fns_total++
-  a=lower_fn(sm, fid)
+  a=lower_fn(sm,fid,&sum)
   if a.failed:
    rep.fns_failed++; rep.ok=false; a.close(); continue
   rep.fns_lowered++
   rep.blocks_total+=a.blocks.len
   rep.ops_total+=a.ops.len
-  b=lower_fn(sm, fid)
+  b=lower_fn(sm,fid,&sum)
   same=!b.failed && _digest(&a)==_digest(&b) && a.blocks.len==b.blocks.len
   if !same { rep.replay_ok=false; rep.ok=false }
   else {

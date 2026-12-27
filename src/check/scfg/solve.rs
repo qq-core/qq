@@ -307,6 +307,8 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
             if emit_it && dst_owner { assign::check_owner(c, st, cfg, dk, sk, false, op.span, out); }
             if dk == u64::MAX { return; }
             let projected = cfg.places.get(op.dst as usize).is_some_and(|p| p.projection_len > 0);
+            // A rejected pointer rebind must not redirect deferred cleanup to a later local.
+            if op.target2 != 0 && st.trust == 0 && !projected && expr_ty(c, op.origin_expr).is_some_and(|ty| matches!(c.types.get(ty), Ty::Ptr { .. })) { return; }
             if root_kind(drk) != SC_ROOT_TEMP || projected {
                 let field = cfg.places.get(op.dst as usize).is_some_and(|p| p.projection_len > 0 && cfg.projections.get(p.projection_start as usize).is_some_and(|q| q.kind == SC_PROJ_FIELD));
                 let inv_key = if field { dk } else { drk };
@@ -450,7 +452,7 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
             if op.src != SC_NO { check_read(cfg, st, op.src, op.span, emit_it, out); }
             drop_mut::apply(c, cfg, st, sum, facts, op, emit_it.then_some(out));
             if emit_it && st.trust == 0 { call::close_effects::cleanup(c, cfg, st, sum, op, out); }
-            projection::drop_value(c, cfg, st, op, emit_it, out);
+            projection::drop_value(c, cfg, st, sum, op, emit_it, out);
         }
         SC_UNINIT => uninit::transfer(c, cfg, st, op, emit_it, out),
         SC_CHECK_SEND => if emit_it && st.trust == 0 && let Some(kind) = send::diagnose(c, facts, op) {

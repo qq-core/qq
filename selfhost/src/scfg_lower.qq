@@ -214,9 +214,8 @@ _cleanup(w *LowerWalk,dm,lm,origin,file,line,col uint,skip_p uint=NO,pop bool=tr
   drop_locals(w,d.locals,end,origin,file,line,col,skip_p);end=d.locals
   if d.stmt==NO {record_op(w,SC_TRUST,SC_TRUST_EXIT,origin,file,line,col,0,NO,NO,NO,0,0,0,0);continue}
   stmt_op(w,SC_DROP,1,d.stmt,NO,NO,NO,d.s,d.n,0,0)
-  saved_l=w.locals.len; body=w.cfg.ops.len
-  _stmts(w,d.s,d.n)
-  scfg_defer.check_writes(w.sm,w.cfg,d.start,body)
+  saved_l=w.locals.len;body=w.cfg.ops.len;_stmts(w,d.s,d.n)
+  scfg_defer.check_writes(w,d.start,body)
   if w.defers.len>i: w.defers.truncate(i)
   if w.locals.len>saved_l: w.locals.truncate(saved_l)
  if !pop:
@@ -373,17 +372,18 @@ _stmt(w *LowerWalk, sid uint, dst_out uint=NO, eid uint=NO, take bool=false, ret
  base=w.temp_base; w.temp_base=w.temp_drops.len
  match k:
   SK_EXPR: _= _expr(w,st.a)
-  SK_DECL:
-   moving=is_move_ty(w.sm,si.var_ty); v=if st.b==NO: NO else: _expr(w,st.b,moving)
+  SK_DECL,SK_USE:
+   managed=st.kind==SK_USE;value=if managed: st.a else: st.b
+   moving=is_move_ty(w.sm,si.var_ty);v=if value==NO: NO else: _expr(w,value,moving)
    if si.var_id!=NO:
     p=mk_root(w,SC_ROOT_LOCAL,si.var_id,0); ty=si.var_ty
-    w.locals.push(LocalEntry{place=p ty=ty stmt=sid})
+    w.locals.push(LocalEntry{place=p ty=ty stmt=sid =managed})
     if v!=NO:
-     if view_target(w.sm,st.b,ty):
-      source=bind_temp(w,st.b,v); p=next_generation(w,p,source,false)
+     if !managed&&view_target(w.sm,value,ty):
+      source=bind_temp(w,value,v);p=next_generation(w,p,source,false)
       stmt_op(w,SC_BORROW,0,sid,p,v,source,0,0,0,1)
      else:
-      source=if moving: source_place(w,st.b,v) else: v; p=next_generation(w,p,source,moving)
+      source=if moving: source_place(w,value,v) else: v;p=next_generation(w,p,source,moving)
       if moving: keep_temp=v
       stmt_op(w,if moving: SC_MOVE else: SC_COPY,0,sid,p,source,binding_place(p,moving),0,0,0,0)
     else: empty_binding(w,sid,ty,p)
@@ -416,13 +416,6 @@ _stmt(w *LowerWalk, sid uint, dst_out uint=NO, eid uint=NO, take bool=false, ret
    dst=if si.var_id!=NO: mk_root(w,SC_ROOT_LOCAL,si.var_id,0) else: NO
    if dst!=NO: w.locals.push(LocalEntry{place=dst ty=si.var_ty stmt=sid})
    stmt_op(w,SC_BORROW,2,sid,dst,v,place,0,0,0,0)
-  SK_USE:
-   v=_expr(w,st.a,true)
-   if si.var_id!=NO:
-    p=mk_root(w,SC_ROOT_LOCAL,si.var_id,0); w.locals.push(LocalEntry{place=p ty=si.var_ty stmt=sid managed=true})
-    source=source_place(w,st.a,v); p=next_generation(w,p,source,true); keep_temp=v
-    stmt_op(w,SC_MOVE,0,sid,p,source,p,0,0,0,0)
-    if check_send_decl(w.sm,si.var_ty): stmt_op(w,SC_CHECK_SEND,2,sid,NO,p,NO,si.var_ty,0,0,0)
   SK_TRUST:
    stmt_op(w,SC_TRUST,SC_TRUST_ENTER,sid,NO,NO,NO,st.a,st.b,0,0)
    dm=trust_boundary(w);_tail_copy(w,st.a,st.b,dst_out,eid,take,returning);w.defers.truncate(dm)
@@ -470,12 +463,12 @@ pkg lower_expr(w *LowerWalk, eid uint) uint uses alloc mem io: _expr(w,eid)
 pkg cleanup_scope(w *LowerWalk, skip_p uint=NO) uses alloc mem io:
  sp=w.source; _cleanup(w,0,0,NO,sp.file,sp.line,sp.col,skip_p)
 
-lower_fn(sm *Sema, fid uint) Scfg uses alloc mem io:
+lower_fn(sm *Sema,fid uint,sum ?const *ScfgSum=none) Scfg uses alloc mem io:
  cfg=scfg_ir.new()
  if fid>=sm.fns.len { cfg.failed=true; return cfg }
  cfg.fn_id=fid; f=sm.fns[fid]
  use lines=sigs.build_lines(source_text(sm,f.file))
- w=new_walk(sm,&cfg,f.ret,ScfgSpan{file=f.file line=f.line col=f.col},&lines,drop_plan.is_helper(sm,fid))
+ w=new_walk(sm,&cfg,f.ret,ScfgSpan{file=f.file line=f.line col=f.col},&lines,drop_plan.is_helper(sm,fid));w.defer_sum=sum
  for pi..f.par_n { pt=sm.fparams[f.par_s+pi].ty; if check_send_decl(sm, pt): record_op(&w,SC_CHECK_SEND,2,NO,f.file,f.line,f.col,0,NO,NO,NO,pt,0,0,0) }
  if check_send_decl(sm, f.ret): record_op(&w,SC_CHECK_SEND,2,NO,f.file,f.line,f.col,0,NO,NO,NO,f.ret,0,0,0)
  ret_v=NO

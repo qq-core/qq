@@ -1,4 +1,4 @@
-use super::{Facts, Scfg, lower_fn, lower_global};
+use super::{Facts, Scfg, Walker, lower_global};
 use super::solve::{diag_code, diag_msg, solve_cfg, Diag};
 use super::summary::{build_summaries, selected_erased_findings};
 use crate::check::fx::FxSet;
@@ -132,13 +132,13 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, roots: &[PathBuf]) -> Report {
         let module = &c.program.modules[sig.module];
         let grp = group(&module.name);
         report.fns_total += 1;
-        let mut cfg = lower_fn(c, sm, &facts, sig, body);
+        let mut cfg = Walker::function(c, sm, &facts, sig, body, Some(&sums));
         if cfg.failed {
             report.fns_failed += 1;
             report.ok = false;
             continue;
         }
-        let replay = lower_fn(c, sm, &facts, sig, body);
+        let replay = Walker::function(c, sm, &facts, sig, body, Some(&sums));
         let same = !cfg.failed
             && !replay.failed
             && cfg_digest(&cfg) == cfg_digest(&replay)

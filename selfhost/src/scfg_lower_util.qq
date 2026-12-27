@@ -22,6 +22,7 @@ pkg struct LowerWalk:
  temp_drops Vec<TempDrop>
  temp_base uint
  in_helper bool
+ defer_sum ?const *scfg_sum_util.ScfgSum
 
 pkg source_text(sm *Sema, file uint) str: if file<sm.ctx.files.len: sm.ctx.files[file].src else: ""
 
@@ -487,8 +488,9 @@ pkg drop_locals(w *LowerWalk,mark,end,origin,file,line,col,skip_p uint,pop bool=
  i=end
  while i>mark:
   i--; v=w.locals[i]
-  if skip_p!=NO && skip_p<w.cfg.places.len && v.place<w.cfg.places.len:
+  indirect=v.managed&&w.sm.is_ptr(v.ty)&&w.sm.sinfo[v.stmt].extra!=NO
+  if !indirect&&skip_p!=NO&&skip_p<w.cfg.places.len&&v.place<w.cfg.places.len:
    sp=w.cfg.places[skip_p]; vp=w.cfg.places[v.place]
    if sp.root_kind==vp.root_kind && sp.root==vp.root: continue
-  if is_owns_ty(w.sm,v.ty): record_op(w,SC_DROP,0,origin,file,line,col,0,NO,NO,v.place,v.stmt,v.ty,0,if v.managed: 1 else: 0)
+  if indirect||is_owns_ty(w.sm,v.ty): record_op(w,SC_DROP,0,origin,file,line,col,0,NO,NO,v.place,v.stmt,v.ty,0,if v.managed: 1 else: 0)
  if pop: w.locals.truncate(mark)

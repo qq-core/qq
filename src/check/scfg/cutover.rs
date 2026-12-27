@@ -2,7 +2,7 @@
 use super::ir::{SC_BRANCH, SC_CALL, SC_CHECK_SEND, SC_COPY, SC_EXIT, SC_GUARD, SC_NO, SC_TAKE_FIELD, SC_TAKE_PLACE, Scfg, ScfgSpan};
 use super::solve::{DIAG_CELL_VIEW, DIAG_FIELD_MOVE, DIAG_PLACE_MOVE, Diag, SolveRes, diag_code, diag_msg, place_key};
 use super::summary::{build_summaries, direct_call_id};
-use super::{Facts, lower_fn, lower_global};
+use super::{Facts, Walker, lower_global};
 use crate::ast::{Decl, Expr, ExprId};
 use crate::check::{Checked, FnSig, fx::FxSet, safety::thread::{cell_generic_elem, is_cell_mod}};
 use crate::span::{DiagBag, FileId, SourceMap, Span, json_esc};
@@ -261,7 +261,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
             continue;
         }
         rep.fns_eligible += 1;
-        let mut cfg = lower_fn(c, sm, &facts, sig, body);
+        let mut cfg = Walker::function(c, sm, &facts, sig, body, Some(&sums));
         if cfg.failed {
             rep.fns_failed += 1;
             diags.error("E122", sig.span, format!("Safety CFG lowering failed for '{}'", sig.display_name(&c.types)));

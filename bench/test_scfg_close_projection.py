@@ -234,6 +234,7 @@ rebind(a,b,c *Item):
     ):
         code = pointer + f" defer {cleanup}\n p=b\n"
         yield "defer_" + name, code, (("E123", 6),) if pinned else ()
+    yield from deferred_snapshot_cases()
     fixtures = {c.name: c.code for c in build_cases()}
     for case, expected in (
         ("defer_pointer_rebind", (("E123", 7), ("E123", 13), ("E123", 19))),
@@ -246,6 +247,36 @@ rebind(a,b,c *Item):
         ("mutability_shared_lock_released", (("E130", 6),)),
     ):
         yield case, fixtures[case], expected
+
+
+def deferred_snapshot_cases():
+    item = """struct Item: n uint
+Item.close(): n=0
+"""
+    helper = item + """Item.finish(): self.close()
+pair(other,target *Item): target.close()
+f(a,b,c *Item):
+ p=a
+"""
+    for name, cleanup, pinned in (
+        ("receiver", "p.finish()", True),
+        ("named", "pair(target=p,other=c)", True),
+        ("sibling", "pair(target=c,other=p)", False),
+        ("shadow", "{ p *Item=c; p.finish() }", False),
+    ):
+        yield "helper_" + name, helper + f" defer {cleanup}\n p=b\n", (("E123", 8),) if pinned else ()
+    # A use binding snapshots its pointer. Later writes select a different owner.
+    snapshot = item + """f():
+ a=Item{1}
+ b=Item{2}
+ q=&a
+ while true:
+  use p=q
+  q=&b
+  break
+"""
+    for read, expected in (("q", ()), ("a", (("E123", 11),))):
+        yield "snapshot_" + read, snapshot + f" _={read}.n\n", expected
 
 
 def managed_cases():

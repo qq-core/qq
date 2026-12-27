@@ -130,6 +130,7 @@ struct Walker<'a> {
     c: &'a Checked,
     sm: &'a SourceMap,
     facts: &'a Facts,
+    defer_sum: Option<&'a summary::Summary>,
     sig: Option<&'a FnSig>,
     source_span: Span,
     ret: TyId,
@@ -493,8 +494,5 @@ impl Walker<'_> {
 }
 
 pub(super) fn lower_fn(c: &Checked, sm: &SourceMap, facts: &Facts, sig: &FnSig, body: &[StmtId]) -> Scfg {
-    let mut w = Walker::new(c, sm, facts, Some(sig), sig.span, sig.ret, Scfg::new(sig.id.0));
-    if let Some(&ty) = c.drops.helpers.get(&sig.id) { w.cleanup_body(ty); }
-    else { w.body(body); }
-    w.cfg
+    Walker::function(c, sm, facts, sig, body, None)
 }

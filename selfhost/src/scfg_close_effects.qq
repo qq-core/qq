@@ -178,6 +178,34 @@ _close_alias_chain(sm *Sema, cfg const *Scfg, st *ScfgState, start, receiver, ro
    else: _mark_closed(cfg,st,d.target,sp,emit,out)
    if !safety_util.has_u(&frontier,d.target): frontier.push(d.target)
 
+_close_selected(cfg const *Scfg,st *ScfgState,op ScfgOp,mask uint,keys const *Vec<uint>,first uint,definite,emit bool,out *Vec<ScfgDiag>) uses alloc:
+ tk=place_key(cfg,op.place)
+ use extra=vec.new<uint>()
+ for i in first..keys.len:
+  key=keys[i]
+  if key!=tk&&key_root_kind(key)!=SC_ROOT_TEMP:
+   if definite&&_report_managed(cfg,st,key,op.span,emit,out): _record_close(st,key,op.span,true)
+   else: _mark_closed(cfg,st,key,op.span,emit,out)
+   if definite&&key==key_root_only(key)&&key_root_kind(key)==SC_ROOT_LOCAL: st.vacate(key)
+  if mask!=0:
+   owner=scfg_drop_mut.targets(cfg,st,key,mask,&extra)
+   if emit&&owner!=NO: emit_diag(out,SC_DIAG_BORROW_CLEANUP as byte,cfg.fn_id,owner,op.span,ScfgSpan{},ScfgSpan{})
+ for k in extra: _mark_closed(cfg,st,k,op.span,emit,out)
+
+// Resolve the copied binding at cleanup, even if its initializer now names a different owner.
+pkg managed_pointer(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op ScfgOp,emit bool,out *Vec<ScfgDiag>) uses alloc:
+ fid=sm.sinfo[op.aux].extra
+ if fid>=sum.fns.len: return
+ effects=sum.fns[fid]
+ scfg_drop_mut.writes(st,effects.glob_mut)
+ use keys=vec.new<uint>()
+ definite=false
+ first=scfg_assign.selection(sm,cfg,&st.deps,op.place,&keys,&definite,true,true)
+ if first!=NO: _close_selected(cfg,st,op,effects.close_borrow,&keys,first,definite,emit,out)
+ else:
+  key=place_key(cfg,op.place)
+  _close_alias_chain(sm,cfg,st,key,key,key,key,op.span,emit,out)
+
 pkg transfer_close(sm *Sema, cfg const *Scfg, st *ScfgState, mask uint, op ScfgOp, emit bool, out *Vec<ScfgDiag>) uses alloc:
  subject=scfg_captured_close.subject(sm,op)
  if scfg_captured_close.check(sm,cfg,st,op.place,subject,op.span,emit,out): return
@@ -198,17 +226,7 @@ pkg transfer_close(sm *Sema, cfg const *Scfg, st *ScfgState, mask uint, op ScfgO
  definite=false
  first=if owned || has_idx: NO else: scfg_assign.close_targets(sm,cfg,st,op,subject,&keys,&definite)
  if first!=NO:
-  use extra=vec.new<uint>()
-  for i in first..keys.len:
-   key=keys[i]
-   if key!=tk && key_root_kind(key)!=SC_ROOT_TEMP:
-    if definite && _report_managed(cfg,st,key,op.span,emit,out): _record_close(st,key,op.span,true)
-    else: _mark_closed(cfg,st,key,op.span,emit,out)
-    if definite && key==key_root_only(key) && key_root_kind(key)==SC_ROOT_LOCAL: st.vacate(key)
-   if mask!=0:
-    owner=scfg_drop_mut.targets(cfg,st,key,mask,&extra)
-    if emit && owner!=NO: emit_diag(out,SC_DIAG_BORROW_CLEANUP as byte,cfg.fn_id,owner,op.span,ScfgSpan{},ScfgSpan{})
-  for k in extra: _mark_closed(cfg,st,k,op.span,emit,out)
+  _close_selected(cfg,st,op,mask,&keys,first,definite,emit,out)
   if key_root_kind(trk)==SC_ROOT_TEMP: return
  if tk!=NO && key_root_kind(trk)!=SC_ROOT_TEMP && !has_idx:
   reported=ps_n==0 && _report_managed(cfg,st,tk,op.span,emit,out)
