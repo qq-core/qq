@@ -6,7 +6,26 @@ pkg at_record_suffix(p *Parser) bool:
  if p.at_tight(TK_LBRACE): return true
  p.spaced_record&&p.pos > 0&&p.at(TK_LBRACE)&&p.toks[p.pos - 1].ends_on_line(p.cur())
 
-pkg parse_catch_block(p *Parser) Span:
+pkg empty_parentheses(p *Parser,handler bool=false) uint:
+ t=p.bump();p.bump()
+ msg=if handler:
+  "empty parentheses do not yield a value. Use '{}' if discarding the call result, or provide a fallback value"
+ else: "expected an expression inside '()'"
+ err_code(p.ctx,"E010",p.file,t.line,t.col,msg)
+ if handler: NO else: add_e(p.ctx,mk_e(EK_INT,p.file,t.line,t.col))
+
+pkg recover_empty_handler(p *Parser,open uint=0,chained bool=false) bool:
+ if p.peek_kind(open)!=TK_LPAREN||p.peek_kind(open+1)!=TK_RPAREN: return false
+ k=p.peek_kind(open+2)
+ ends=if k==TK_BANG&&chained: at_catch_tags(p,open+3)
+ else: k in TK_NL,TK_EOF,TK_DEDENT,TK_SEMI,TK_COMMA,TK_RBRACE,TK_RPAREN,TK_RBRACK
+ if !ends: return false
+ if open!=0: p.bump()
+ _=empty_parentheses(p,true)
+ true
+
+pkg parse_catch_block(p *Parser,chained bool=false) Span:
+ if p.at(TK_COLON)&&recover_empty_handler(p,1,chained): return Span{}
  if p.at(TK_COLON)&&p.peek_kind(1)==TK_LBRACE: p.bump()
  pstmt.parse_block(p)
 

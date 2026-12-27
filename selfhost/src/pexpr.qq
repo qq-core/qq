@@ -80,7 +80,8 @@ _parse_catch_arms(p *Parser) Span:
   elif p.at(TK_COLON) && p.peek_kind(1)==TK_NL: pstmt.parse_block(p)
   else:
    if colon!=NO: _=p.eat(TK_COLON)
-   if p.at(TK_LBRACE) { p.in_brace = true; pstmt.parse_block(p) }
+   if phead.recover_empty_handler(p): Span{}
+   elif p.at(TK_LBRACE) {p.in_brace=true;pstmt.parse_block(p)}
    else { one = pstmt.parse_stmt(p); p.one_id(one) }
   arm.b_s=bd.s; arm.b_n=bd.n; p.sc.carms.push(arm)
   p.in_arg = pc; p.stop_as = pa; p.in_brace = pb; p.val_end = pv
@@ -391,7 +392,7 @@ _parse_icatch(p *Parser, inn uint, ln uint, col uint) (uint, bool):
   p.bump(); arm=phead.catch_arm(p) else break; outer=p.in_inline_arm
   p.in_inline_arm = true; p.no_icatch = true; indented = p.at(TK_COLON) && p.peek_kind(1) == TK_NL && p.peek_kind(2) == TK_INDENT
   if outer && !p.in_arg && p.nested_empty_arm_has_sibling(0): p.perr("nested braced error handlers require ':' before '{ ... }' (use '!tag: { ... }')", "E010")
-  bd=if p.pos==p.fmt_at: fstr.parse_tail(p) else: phead.parse_catch_block(p);p.no_icatch=false;p.in_inline_arm=outer
+  bd=if p.pos==p.fmt_at: fstr.parse_tail(p) else: phead.parse_catch_block(p,true);p.no_icatch=false;p.in_inline_arm=outer
   arm.b_s=bd.s; arm.b_n=bd.n; p.sc.carms.push(arm)
   if !p.at(TK_BANG) || !phead.at_catch_tags(p,1): break
  ap = commit<CatchArm>(&p.ctx.carms, &p.sc.carms, am)
@@ -400,8 +401,8 @@ _parse_icatch(p *Parser, inn uint, ln uint, col uint) (uint, bool):
 _parse_primary_slow(p *Parser, k, ln, col uint) uint:
  match k:
   TK_LPAREN:
-   pc = _try_paren_cast(p, ln, col)
-   if pc != NO: return pc
+   parsed=if p.peek_kind(1)==TK_RPAREN: phead.empty_parentheses(p) else: _try_paren_cast(p,ln,col)
+   if parsed!=NO: return parsed
    p.pos++;sf=p.enter_sub(false,true)
    first_ln=p.cur_line(); first_col=p.cur_col(); inn=pstmt.parse_bound_value(p)
    if p.eat(TK_COMMA):

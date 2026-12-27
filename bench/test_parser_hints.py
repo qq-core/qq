@@ -99,6 +99,45 @@ def inline_branch_recovery(exe: Path, source: Path) -> None:
     assert rc == 0 and row["ok"], (exe, row)
 
 
+def empty_parentheses(compilers, source):
+    heading = "read() uint!bad: fail bad\nmain() uint:\n"
+    handler = "empty parentheses do not yield a value. Use '{}' if discarding the call result, or provide a fallback value"
+    expression = "expected an expression inside '()'"
+    for body, expected in (
+        (" _=read() !bad: ()\n 0\n", [(3, 17, handler)]),
+        (" n=read() !bad: ()\n n\n", [(3, 17, handler)]),
+        (" _=read() catch {bad: ()}\n 0\n", [(3, 23, handler)]),
+        (" n=read() catch bad: ()\n n\n", [(3, 22, handler)]),
+        (" _=read() !bad: () !other: ()\n 0\n", [(3, 17, handler), (3, 28, handler)]),
+        (" _=read() !bad: () + 7\n 0\n", [(3, 17, expression)]),
+        (" _=(())\n _=( )\n 0\n", [(3, 5, expression), (4, 4, expression)]),
+    ):
+        source.write_text(heading + body, encoding="utf-8")
+        results = [run(exe, source) for exe in compilers]
+        assert results[0] == results[1], results
+        rc, row = results[0]
+        assert rc == 1 and not row["ok"], row
+        assert diagnostic_signature(row) == [("E010", ln, col, msg) for ln, col, msg in expected], row
+    for body in (" _=read() !bad: {}\n 0\n", " n=read() !bad: (7)\n n\n"):
+        source.write_text(heading + body, encoding="utf-8")
+        for exe in compilers:
+            assert run(exe, source) == (0, {"ok": True}), (exe, body)
+
+
+def string_newline_hints(compilers, source):
+    cases = (
+        ('main() uses alloc:\n _="alpha\nbeta"\n', "unescaped newline in string literal, use '\\n' for a line break"),
+        ('main() uses alloc:\n _=f"alpha {1}\nbeta"\n', "unescaped newline in f-string literal, use '\\n' for a line break"),
+    )
+    for body, message in cases:
+        source.write_text(body, encoding="utf-8")
+        results = [run(exe, source) for exe in compilers]
+        assert results[0] == results[1], results
+        rc, row = results[0]
+        assert rc == 1 and not row["ok"], row
+        assert row["errors"][0]["code"] == "E003" and row["errors"][0]["msg"] == message, row
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -112,6 +151,8 @@ def main() -> None:
         alias_src = root / "main.qq"
         alias_src.write_text(ALIASES, encoding="utf-8")
         compilers = (args.qqc.resolve(), args.qq.resolve())
+        empty_parentheses(compilers, root / "empty-parens.qq")
+        string_newline_hints(compilers, root / "string-newline.qq")
         for exe in compilers:
             inline_branch_recovery(exe, root / "inline.qq")
         for exe in compilers:

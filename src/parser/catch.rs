@@ -179,7 +179,32 @@ impl Parser<'_> {
         Some(arm)
     }
 
-    fn parse_catch_block(&mut self) -> Vec<StmtId> {
+    pub(super) fn empty_parentheses(&mut self, handler: bool) -> Span {
+        let span = self.bump().span;
+        self.bump();
+        let msg = if handler {
+            "empty parentheses do not yield a value. Use '{}' if discarding the call result, or provide a fallback value"
+        } else { "expected an expression inside '()'" };
+        self.diags.error("E010", span, msg);
+        span
+    }
+
+    fn recover_empty_handler(&mut self, open: usize, chained: bool) -> bool {
+        if self.peek(open).kind != TokKind::LParen || self.peek(open + 1).kind != TokKind::RParen { return false; }
+        let ends = match self.peek(open + 2).kind {
+            TokKind::Newline | TokKind::Eof | TokKind::Dedent | TokKind::Semi | TokKind::Comma
+                | TokKind::RBrace | TokKind::RParen | TokKind::RBrack => true,
+            TokKind::Bang if chained => self.catch_head(open + 3, true),
+            _ => false,
+        };
+        if !ends { return false; }
+        if open != 0 { self.bump(); }
+        self.empty_parentheses(true);
+        true
+    }
+
+    fn parse_catch_block(&mut self, chained: bool) -> Vec<StmtId> {
+        if self.at(&TokKind::Colon) && self.recover_empty_handler(1, chained) { return Vec::new(); }
         if self.at(&TokKind::Colon) && self.peek(1).kind == TokKind::LBrace { self.bump(); }
         self.parse_block()
     }
@@ -206,7 +231,7 @@ impl Parser<'_> {
         if self.at(&TokKind::LBrace) || self.at(&TokKind::Colon) && self.peek(1).kind == TokKind::Newline {
             return self.parse_framed(super::MATCH_OPTS, |p| {
                 let mut arm = p.catch_arm()?;
-                arm.body = p.parse_catch_block();
+                arm.body = p.parse_catch_block(false);
                 Some(arm)
             });
         }
@@ -225,6 +250,7 @@ impl Parser<'_> {
         arm.body = self.with_flags(false, false, |p| {
             if p.at(&TokKind::Colon) && p.peek(1).kind == TokKind::Newline { return p.parse_block(); }
             if colon.is_some() { p.bump(); }
+            if p.recover_empty_handler(0, false) { return Vec::new(); }
             if p.at(&TokKind::LBrace) { p.with_brace(Self::parse_block) } else { vec![p.parse_stmt()] }
         });
         self.set_val_end(pv);
@@ -257,7 +283,7 @@ impl Parser<'_> {
             }
             self.no_inline_catch = true;
             indented = self.at(&TokKind::Colon) && self.peek(1).kind == TokKind::Newline && self.peek(2).kind == TokKind::Indent;
-            arm.body = self.format_body().unwrap_or_else(|| self.parse_catch_block());
+            arm.body = self.format_body().unwrap_or_else(|| self.parse_catch_block(true));
             self.no_inline_catch = false;
             self.in_inline_arm = outer;
             arms.push(arm);

@@ -419,7 +419,7 @@ Lexer.lex_fstr() uses alloc mem io:
  i=end
  if closed: push(TK_FSTR,st,i,0,src[st+2..i-1])
  else:
-  err_at(st,"E003",if i<src.len: "unescaped newline in f-string literal" else: "unterminated f-string literal")
+  err_at(st,"E003",if i<src.len: "unescaped newline in f-string literal, use '\\n' for a line break" else: "unterminated f-string literal")
   push(TK_FSTR,st,i,0,"")
  line=ln; lstart=ls
 
@@ -440,12 +440,12 @@ Lexer.lex_str(j uint, sb *Buf) uses alloc mem io:
   while i < n:
    c = s[i]
    if c == '"' { i++; closed = true; break }
-   elif c == '\n' || c == '\r' { err_at(st, "E003", "unescaped newline in string literal"); closed = true; break }
+   elif c == '\n' || c == '\r' { err_at(st, "E003", "unescaped newline in string literal, use '\\n' for a line break"); closed = true; break }
    elif c == '\\' { i++; if at_eol(): break; sb.push_byte(lex_esc(st)) }
    else { sb.push_byte(c); i++ }
   if !closed: err_at(st, "E003", "unterminated string literal")
   tx = ctx.sp.dup(sb.as_str()); push(TK_STR, st, i, 0, tx); return
- err_at(st, "E003", if j < n: "unescaped newline in string literal" else: "unterminated string literal")
+ err_at(st, "E003", if j < n: "unescaped newline in string literal, use '\\n' for a line break" else: "unterminated string literal")
  push(TK_STR, st, j, 0, s[bst..j])
 
 Lexer.lex_char() uses alloc mem io:

@@ -383,6 +383,10 @@ impl Parser<'_> {
             }
             TokKind::Pipe | TokKind::OrOr => self.parse_lambda(start, false),
             TokKind::LParen => {
+                if self.peek(1).kind == TokKind::RParen {
+                    let span = self.empty_parentheses(false);
+                    return self.arena.expr(Expr::Int(0), span);
+                }
                 if let Some(cast) = self.try_parse_paren_cast(start) { return cast; }
                 self.bump();
                 let first = self.with_delim(false, false, |p| p.with_spaced_record(true, Self::parse_bound_value));

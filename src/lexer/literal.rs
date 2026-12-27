@@ -26,7 +26,7 @@ impl Lexer<'_> {
                     break raw;
                 }
                 if matches!(b, b'\n' | b'\r') {
-                    self.err("E003", start, "unescaped newline in f-string literal");
+                    self.err("E003", start, "unescaped newline in f-string literal, use '\\n' for a line break");
                     break Vec::new();
                 }
                 if (b == b'\\' && self.i + 1 < self.bytes.len())
@@ -80,7 +80,7 @@ impl Lexer<'_> {
                     return self.push_tok(TokKind::Str(buf), start, self.i);
                 }
                 b'\n' | b'\r' => {
-                    error = "unescaped newline in string literal";
+                    error = "unescaped newline in string literal, use '\\n' for a line break";
                     break;
                 }
                 b'\\' => {
