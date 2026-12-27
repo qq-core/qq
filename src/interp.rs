@@ -8,6 +8,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::time::Instant;
 
+mod atomics;
 mod fs_ops;
 mod proc_cap;
 mod fs_at;
@@ -468,24 +469,6 @@ impl<'a> Vm<'a> {
             PollFds => { self.require_os()?; self.rt_poll_fds(arg(0), arg(1), arg(2), arg(3), arg(4)) }
             AsmU32 | ThreadSpawn | ThreadJoin | CondWait => self.trap(0x1f),
         }
-    }
-
-    fn rt_atomic(&mut self, func: RuntimeFn, ptr: u64, v1: u64, v2: u64) -> Option<u64> {
-        let off = self.tr(addr_to_off(ptr, 8), 0x20)?;
-        self.check_live(off, 8)?;
-        let cur = self.read_u64_at(off);
-        let (ret, next) = match func {
-            RuntimeFn::AtomicLoad => return Some(cur),
-            RuntimeFn::AtomicStore => (0, v1),
-            RuntimeFn::AtomicAdd => (cur, cur.wrapping_add(v1)),
-            RuntimeFn::AtomicSub => (cur, cur.wrapping_sub(v1)),
-            RuntimeFn::AtomicXchg => (cur, v1),
-            RuntimeFn::AtomicCas => (cur, if cur == v1 { v2 } else { cur }),
-            _ => unreachable!(),
-        };
-        self.check_write(off, 8)?;
-        self.mem[off..off + 8].copy_from_slice(&next.to_le_bytes());
-        Some(ret)
     }
 }
 
