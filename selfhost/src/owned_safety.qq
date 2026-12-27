@@ -1,6 +1,9 @@
 /// A moved environment must be self-contained at construction and reusable after each call.
 import ast.*; import safety_state.*; import tys.*
 
+CAPTURE_MOVE_PREFIX="cannot move captured owning variable '"
+CAPTURE_MOVE_TAIL="' out of closure (create the value inside the closure or transfer ownership where it is defined)"
+
 // Values passed through an erased call may own storage but cannot borrow it.
 pkg owned_value(sm *Sema,ty uint) bool uses alloc:
  if ty==NO: return false

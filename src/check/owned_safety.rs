@@ -7,6 +7,10 @@ use super::safety_sum::SafetySummaries;
 use super::safety_util::ModMeta;
 use super::*;
 
+pub(super) fn captured_move_msg(name: &str) -> String {
+    format!("cannot move captured owning variable '{name}' out of closure (create the value inside the closure or transfer ownership where it is defined)")
+}
+
 impl Checker<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn reserve_callback(&mut self, arena: &Arena, id: ExprId, dispatch: Option<&ExprRes>, args: &[CallArg],

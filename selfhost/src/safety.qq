@@ -210,7 +210,7 @@ consume_place(sc *SCtx, site uint, st *State, ret_field bool=false) uses alloc m
    if st.arena.len > 0: invalidate_arena_owner(st, v, fi, ln, col)
  elif rk == tys.RK_GLOBAL: emit_e123(sc, id, fi, ln, col, "cannot move a global owning value, borrow with '&' instead")
  elif k == EK_IDENT && rk == tys.RK_CAPTURE:
-  msg = f"cannot move captured owning variable '{ex.s}' out of closure"
+  msg = f"{owned_safety.CAPTURE_MOVE_PREFIX}{ex.s}{owned_safety.CAPTURE_MOVE_TAIL}"
   emit_e123(sc, id, fi, ln, col, sm.ctx.sp.take(&msg))
  elif (k == EK_IDENT && (rk == tys.RK_SELF_FIELD || rk == tys.RK_WITH_FIELD)) || (k == EK_FIELD && rk != tys.RK_ENUM_VAL): emit_e123(sc, id, fi, ln, col, "cannot move owning field out of struct. Use '.take()' if available or borrow with '&'")
  elif k == EK_INDEX || k == EK_DEREF: emit_e123(sc, id, fi, ln, col, "cannot move owning value out of indexed/dereferenced place; borrow with '&' instead")

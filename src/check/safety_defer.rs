@@ -322,7 +322,7 @@ impl Checker<'_> {
                 self.invalidate_arena_owner(st, v, None, Some(sp));
             },
             Expr::Ident(n) if matches!(self.expr_res.get(&id), Some(ExprRes::Capture(..))) => {
-                self.emit_e123(sc, id, sp, format!("cannot move captured owning variable '{n}' out of closure"));
+                self.emit_e123(sc, id, sp, super::owned_safety::captured_move_msg(n));
             }
             _ if matches!(self.expr_res.get(&id), Some(ExprRes::Global(_))) => self.emit_e123(sc, id, sp, "cannot move a global owning value, borrow with '&' instead".into()),
             Expr::Ident(_) if matches!(self.expr_res.get(&id), Some(ExprRes::SelfField(..) | ExprRes::WithField(..))) =>

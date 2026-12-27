@@ -27,6 +27,8 @@ def borrowed(name):
 
 
 def cases():
+    borrowed_move = ("cannot move captured owning variable 'o' out of closure "
+                     "(create the value inside the closure or transfer ownership where it is defined)")
     for prefix, literal in (("borrowed", "||"), ("owned", "move ||")):
         def case(name, init, body, *messages, call="c()"):
             source = HEADER + f"run() uses alloc:\n {init}\n c={literal} {{ {body} }}\n {call}\n"
@@ -41,8 +43,7 @@ def cases():
         yield case("helper", record, "@retire(&r.inner); _=r.inner.n", field)
         yield case("deref", owner, "p=&o; @(*p).close()", captured if literal == "||" else
                    "cannot manually close element borrowed from 'self'")
-        yield case("by_value", owner, "finish(@o)", "cannot move captured owning variable 'o' out of closure"
-                   if literal == "||" else "cannot move owning field out of struct. Use '.take()' if available or borrow with '&'")
+        yield case("by_value", owner, "finish(@o)", borrowed_move if literal == "||" else "cannot move owning field out of struct. Use '.take()' if available or borrow with '&'")
         yield case("drop", owner, "@drop_val(&o)", captured)
         yield case("alias", owner, "p=&o; @p.close()", captured if literal == "||" else
                    "cannot manually close element borrowed from 'self'")

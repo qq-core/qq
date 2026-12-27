@@ -299,7 +299,8 @@ f() uses alloc:
  use b2 = c()
  _ = b2.len
 """,
-        must_contain=("cannot move captured owning variable 'b'",), selfhost_strict=True,
+        must_contain=("cannot move captured owning variable 'b' out of closure "
+                      "(create the value inside the closure or transfer ownership where it is defined)",), selfhost_strict=True,
     ),
     Case(
         "w74_drop_val_self_double_e123_err", "temporal", "check", "err:E123",

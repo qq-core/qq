@@ -29,7 +29,7 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  n="self"
  if i>=SC_CAPTURE_BASE && cfg.fn_id<sm.fns.len && i-SC_CAPTURE_BASE<sm.fns[cfg.fn_id].cap_n:
   n=sm.caps[sm.fns[cfg.fn_id].cap_s+i-SC_CAPTURE_BASE].name
- if d.kind==SC_DIAG_CAPTURE_MOVE: return pool.join3(&sm.ctx.sp,"cannot move captured owning variable '",n,"' out of closure")
+ if d.kind==SC_DIAG_CAPTURE_MOVE: return pool.join3(&sm.ctx.sp,owned_safety.CAPTURE_MOVE_PREFIX,n,owned_safety.CAPTURE_MOVE_TAIL)
  if d.kind==SC_DIAG_CAPTURE_ELEMENT: return pool.join3(&sm.ctx.sp,"cannot manually close element borrowed from '",n,"'")
  pool.join3(&sm.ctx.sp,"cannot close captured variable '",n,"' inside closure")
 
