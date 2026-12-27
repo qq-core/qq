@@ -245,6 +245,14 @@ impl Origins {
         Sources(start, self.0.len() as u32)
     }
 
+    pub fn exclude(&mut self, src: Sources, slot: u32) -> Sources {
+        let Some(i) = self.get(src).iter().position(|s| s.0 == slot) else { return src };
+        let i = src.0 + i as u32;
+        let left = if i == src.0 { NONE } else { Sources(src.0, i) };
+        let right = if i + 1 == src.1 { NONE } else { Sources(i + 1, src.1) };
+        self.join(left, right)
+    }
+
     pub fn intersect(&mut self, mut x: Sources, mut y: Sources) -> Sources {
         if x == y { return x; }
         let start = self.0.len() as u32;

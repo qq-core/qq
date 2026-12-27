@@ -2,6 +2,7 @@
 import scfg_inputs; import ast.*; import tys.*; import scfg_lower.*; import scfg_ir.*; import scfg_state.*; import scfg_solve.*; import scfg_sum_util.*; import scfg_sum.*; import scfg_sum_close.*
 import scfg_close_effects; import scfg_captured_close; import scfg_global; import sigs; import pool; import source_path; import std/vec; import std/str; import std/os; import std/io
 import scfg_send_diagnostic
+import scfg_replacement
 
 SHADOW_FINDING_LIMIT = 1024
 
@@ -73,6 +74,7 @@ pkg owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
     msg=f"cannot reassign '{name}' while managed by 'defer'"
     return sm.ctx.sp.take(&msg)
   return diag_msg(k)
+ if k==SC_DIAG_REPLACE: return scfg_replacement.message(sm,cfg,d)
  if k in SC_DIAG_CONDITIONAL_CLOSE,SC_DIAG_CLEANUP_MUT,SC_DIAG_MANAGED_CLOSE: return scfg_close_effects.message(sm,cfg,d)
  if k==SC_DIAG_DBL_CLOSE:
   for o in cfg.ops { if o.kind==SC_CALL && o.span==d.primary: return scfg_close_effects.message(sm,cfg,d) }

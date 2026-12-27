@@ -245,10 +245,10 @@ impl Walk<'_> {
                 if recv.0 & 1 != 0 && cs.close_borrow != 0 { self.cur.close_borrow |= recv.2; }
             }
             let target = if recv_param { recv_expr } else { arg.map(|a| a.expr) };
-            let replaced = target.is_some_and(|base| self.replaces(base, next));
-            self.mark_at(m, if replaced { MUTATE } else { CLOSE | MUTATE }, target, false);
+            let local = target.is_some_and(|base| self.replaces(base, next) || self.pending_close(base, m));
+            self.mark_at(m, if local { MUTATE } else { CLOSE | MUTATE }, target, false);
             if implicit_receiver { self.close.current.receiver(); }
-            if !replaced && let Some(base) = recv_expr { self.close_path(base, recv, EMPTY, 0, true); }
+            if !local && let Some(base) = recv_expr { self.close_path(base, recv, EMPTY, 0, true); }
             return EMPTY;
         }
         let builtin = resolved_call(self.c, id.0);

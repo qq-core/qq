@@ -1,0 +1,208 @@
+/// Projected replacement needs a writable owner or an exact empty slot.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_state.*
+import scfg_alias
+import scfg_assign
+import scfg_drop_mut
+import scfg_solve
+import owned
+import std/vec
+
+LIVE=1
+EMPTY=2
+MIXED=3
+
+_member(sm *Sema,cfg const *Scfg,pid uint) uint:
+ p=cfg.places[pid]
+ if p.projection_n!=1: return NO
+ pr=cfg.projections[p.projection_s]
+ if pr.kind==SC_PROJ_FIELD: return pr.value
+ if pr.kind==SC_PROJ_INDEX&&pr.value<sm.ctx.exprs.len:
+  e=sm.ctx.exprs[pr.value]
+  if e.kind==EK_INT: return e.ival
+ NO
+
+_event(sm *Sema,cfg const *Scfg,op ScfgOp,root,field uint) uint:
+ if op.kind==SC_SWAP&&(root_key(cfg,op.src)==root||root_key(cfg,op.place)==root): return LIVE
+ closing=op.kind==SC_CLOSE
+ pid=if closing: op.place else: op.dst
+ if root_key(cfg,pid)!=root: return 0
+ if op.kind==SC_UNINIT&&op.flags!=0: return EMPTY
+ if !closing&&!(op.kind in SC_ASSIGN,SC_MOVE,SC_COPY,SC_BORROW): return 0
+ if cfg.places[pid].projection_n==0: return LIVE
+ slot=_member(sm,cfg,pid)
+ if slot==NO||field==NO: return MIXED
+ if slot!=field: return 0
+ if closing: EMPTY else: LIVE
+
+// Only bare declarations and possible field closes need this proof.
+// Walk back to the last event for this slot on each incoming path.
+_prior(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp) uint uses alloc:
+ root=root_key(cfg,op.dst)
+ field=_member(sm,cfg,op.dst)
+ use state=vec.zeros<uint>(cfg.blocks.len)
+ state[cfg.entry]=LIVE
+ for i..cfg.ops.len:
+  step=cfg.ops[i];b=step.block
+  if i+1==st.current_op&&state[b]!=0: return state[b]
+  next=_event(sm,cfg,step,root,field)
+  if next!=0: state[b]=next
+ // A constant guard can leave one arm unreachable.
+ use incoming=vec.with_cap<Vec<uint>>(cfg.blocks.len)
+ for _..cfg.blocks.len: incoming.push(vec.new<uint>())
+ use order=scfg_solve.postorder(cfg)
+ for b in order:
+  term=cfg.blocks[b].terminator_op
+  if term>=cfg.ops.len: continue
+  step=cfg.ops[term]
+  if step.kind!=SC_EXIT||step.subkind!=SC_BRANCH: continue
+  if step.target<incoming.len: incoming[step.target].push(b)
+  if step.target2!=step.target&&step.target2<incoming.len: incoming[step.target2].push(b)
+ result=0
+ use work=vec.from(incoming[op.block].as_const_slice())
+ incoming[op.block].clear()
+ while b=work.pop():
+  result|=state[b]
+  if result==MIXED: break
+  if state[b]==0:
+   for prev in incoming[b]: work.push(prev)
+   incoming[b].clear()
+ result
+
+pkg frame_owner(sm *Sema,cfg const *Scfg,root uint) bool:
+ if key_root_kind(root)==SC_ROOT_LOCAL: return true
+ i=root&0x00ffffff
+ if key_root_kind(root)!=SC_ROOT_PARAM||i==0||i>param_count(sm,cfg.fn_id): return false
+ ty=sm.fparams[sm.fns[cfg.fn_id].par_s+i-1].ty
+ ty<sm.tys.len&&!(sm.tys[ty].kind in K_PTR,K_SLICE)
+
+// An alias can rebind an addressed pointer. Borrowing a field or
+// taking a with snapshot leaves the pointer itself stable.
+pkg exposed(cfg const *Scfg,op ScfgOp,root uint) bool:
+ op.kind==SC_BORROW&&op.subkind!=2&&root_key(cfg,op.place)==root&&cfg.places[op.place].projection_n==0
+
+_with_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,root uint) bool:
+ for o in cfg.ops:
+  if o.kind!=SC_BORROW||o.subkind!=2||root_key(cfg,o.dst)!=root: continue
+  if o.origin_expr>=sm.ctx.exprs.len: return false
+  k=sm.ctx.exprs[o.origin_expr].kind
+  if k==EK_ADDROF: return true
+  return k==EK_IDENT&&scfg_drop_mut.replacement_slot(sm,cfg,st,root_key(cfg,o.place),op.target)
+ false
+
+// Indices share a key with the aggregate. Check each typed base.
+_owner(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp) bool uses alloc:
+ p=cfg.places[op.dst]
+ root=root_key(cfg,op.dst)
+ active=frame_owner(sm,cfg,root)
+ for i..p.projection_n:
+  pr=cfg.projections[p.projection_s+i]
+  id=pr.origin_expr
+  if id>=sm.einfo.len: return false
+  e=sm.ctx.exprs[id]
+  if e.kind==EK_FIELD:
+   ty=sm.einfo[e.a].ty
+   if ty>=sm.tys.len: return false
+   t=sm.tys[ty]
+   if t.kind==K_PTR:
+    if i!=0||p.root_kind!=SC_ROOT_LOCAL||!scfg_drop_mut.replacement_slot(sm,cfg,st,root,op.target): return false
+    for d in st.deps:
+     if d.place==root&&(d.flags & 1)!=0&&st.find_closed(compose_field_key(d.target,pr.value))!=NO: return false
+    t=sm.tys[t.a]
+   if t.kind!=K_STRUCT||sm.structs[t.a].is_packed: return false
+  elif e.kind==EK_INDEX:
+   ty=sm.einfo[e.a].ty
+   if ty>=sm.tys.len: return false
+   if sm.tys[ty].kind!=K_ARRAY&&(sm.tys[ty].kind!=K_STRUCT||sm.vec_buf_elem(ty)==NO): return false
+  elif e.kind==EK_DEREF&&i==0&&p.root_kind==SC_ROOT_LOCAL: active=scfg_drop_mut.replacement_slot(sm,cfg,st,root,op.target)
+  elif e.kind==EK_IDENT&&i==0:
+   info=sm.einfo[id]
+   if info.rk==RK_SELF_FIELD:
+    active=cfg.fn_id!=NO&&owned.invoke(sm,info.r1)==cfg.fn_id
+    continue
+   if info.rk!=RK_WITH_FIELD||info.r4>=sm.structs.len||sm.structs[info.r4].is_packed: return false
+   if p.root_kind==SC_ROOT_PARAM: continue
+   if !_with_slot(sm,cfg,st,op,root): return false
+   use keys=vec.new<uint>()
+   definite=false
+   first=scfg_assign.selection(sm,cfg,&st.deps,op.dst,&keys,&definite)
+   active=first!=NO&&definite&&keys.len==first+1&&frame_owner(sm,cfg,key_root_only(keys[first]))
+  else: return false
+ active
+
+pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDiag>) uses alloc:
+ if op.dst>=cfg.places.len: return
+ p=cfg.places[op.dst]
+ if p.projection_n==0: return
+ root=root_key(cfg,op.dst);key=place_key(cfg,op.dst)
+ field=p.projection_n==1&&cfg.projections[p.projection_s].kind==SC_PROJ_FIELD
+ closed=if field: st.find_closed(key) else: NO
+ origin=if closed==NO: op.span else: st.closed[closed].span
+ valid=_owner(sm,cfg,st,op)
+ if valid&&p.root_kind==SC_ROOT_LOCAL:
+  for raw in cfg.ops:
+   if raw.kind!=SC_UNINIT||raw.flags==0||root_key(cfg,raw.dst)!=root: continue
+   prior=_prior(sm,cfg,st,op)
+   if prior==EMPTY: return
+   if prior!=LIVE {origin=raw.span;valid=false}
+   break
+ if closed!=NO:
+  stable=true
+  if st.is_addressed(root):
+   for o in cfg.ops:
+    if exposed(cfg,o,root) {stable=false;break}
+  if stable&&_prior(sm,cfg,st,op)==EMPTY: return
+  for o in cfg.ops:
+   if o.kind==SC_DROP&&o.subkind==0&&o.flags!=0&&root_key(cfg,o.place)==root: valid=false
+ if valid&&(!field||p.root_kind!=SC_ROOT_LOCAL)&&sm.ty_size(op.target)==0: valid=false
+ if !valid: scfg_alias.emit_diag(out,SC_DIAG_REPLACE as byte,cfg.fn_id,key,op.span,origin,op.span)
+
+// Only suggest dropping an addressable parameter or a direct, unpacked field.
+_drop_arg(sm *Sema,cfg const *Scfg,p ScfgPlace) str uses alloc mem:
+ if p.root_kind!=SC_ROOT_PARAM||p.projection_n!=1: return ""
+ id=cfg.projections[p.projection_s].origin_expr
+ if id>=sm.einfo.len: return ""
+ e=sm.ctx.exprs[id];info=sm.einfo[id]
+ if e.kind==EK_IDENT&&info.rk==RK_SELF_FIELD&&!sm.structs[info.r1].is_packed:
+  a=f"&{e.s}"
+  return sm.ctx.sp.take(&a)
+ if !(e.kind in EK_DEREF,EK_FIELD)||e.a>=sm.ctx.exprs.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return ""
+ name=sm.ctx.exprs[e.a].s
+ if e.kind==EK_DEREF: return name
+ if info.rk!=RK_FIELD||sm.structs[info.r1].is_packed: return ""
+ arg=f"&{name}.{e.s}"
+ sm.ctx.sp.take(&arg)
+
+pkg message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
+ for i..cfg.ops.len:
+  op=cfg.ops[i]
+  if op.span!=d.primary: continue
+  if op.kind==SC_BORROW&&op.subkind==2: return "cannot use 'with' on an owning value (use 'with(&...)' to borrow it)"
+  if op.kind!=SC_MOVE||op.target==0||op.target>=sm.tys.len||op.dst>=cfg.places.len: continue
+  p=cfg.places[op.dst]
+  root=root_key(cfg,op.dst)
+  key=if p.projection_n==1&&cfg.projections[p.projection_s].kind==SC_PROJ_DEREF: root else: place_key(cfg,op.dst)
+  if key!=d.place: continue
+  if d.origin!=op.span:
+   for o in cfg.ops:
+    if o.kind==SC_UNINIT&&o.span==d.origin&&root_key(cfg,o.dst)==root:
+     return "this slot may be uninitialized (initialize it on every path before replacing it)"
+  if sm.ty_size(op.target)==0: return "cannot replace zero-sized owning storage through an address"
+  deferred=false
+  for j in i+1..cfg.ops.len:
+   step=cfg.ops[j]
+   if step.kind==SC_DROP&&step.subkind==1: deferred=step.span.start<op.span.start
+   if deferred&&step.kind==SC_CLOSE&&step.span.start<op.span.start&&place_key(cfg,step.place)==key:
+    return "cannot drop the old value automatically (cleanup is deferred, mutate in place)"
+  if d.origin!=op.span: return "cannot drop the old value automatically (make cleanup consistent on every path before assigning)"
+  for j..i:
+   o=cfg.ops[j]
+   if o.kind==SC_SWAP&&(root_key(cfg,o.place)==root||root_key(cfg,o.src)==root): return diag_msg(d.kind)
+   if root_key(cfg,o.dst)==root&&cfg.places[o.dst].projection_n==0: return diag_msg(d.kind)
+  arg=_drop_arg(sm,cfg,p)
+  if arg.len==0: return diag_msg(d.kind)
+  msg=f"cannot drop the old value automatically (prepare the replacement, then call 'drop_val({arg})' before assigning)"
+  return sm.ctx.sp.take(&msg)
+ diag_msg(d.kind)

@@ -2,9 +2,14 @@
 import ast.*;import tys.*;import scfg_ir.*;import scfg_sum_util.*;import scfg_sum_path.*
 import scfg_sum.*;import scfg_sum_close.*;import scfg_slots.*;import scfg_nested;import scfg_sum_match
 
-_record_assign_store(w *SumWalk,lhs,rhs uint) uses alloc:
+_record_assign_store(w *SumWalk,lhs,rhs uint,lazy bool) uses alloc:
  sm=w.sm;ex=sm.ctx.exprs[lhs];ei=sm.einfo[lhs]
+ // The address can exit before the value runs. Only ??= can skip the store itself.
+ l=if ei.rk in RK_LOCAL,RK_GLOBAL: SumMask{} else: expr_masks(w,lhs)
+ skipped=w.closed
  r=expr_masks(w,rhs);gbit=global_root_bit(sm,lhs)
+ restore_pointee(w,lhs)
+ if lazy: w.closed=common_closes(w,skipped)
  w.cur.glob_mut|=gbit
  if ei.rk==RK_LOCAL:
   // Only an unconditional store replaces all prior pointer choices.
@@ -14,7 +19,7 @@ _record_assign_store(w *SumWalk,lhs,rhs uint) uses alloc:
  store_ty=is_view_ty(sm,sm.einfo[rhs].ty)
  if gbit!=0&&store_ty: mark_effect(w,r,SLOT_GLOBAL)
  if ei.rk==RK_GLOBAL: return
- l=expr_masks(w,lhs);lu=l.b|l.a
+ lu=l.b|l.a
  is_fld=ex.kind==EK_FIELD||ei.rk==RK_SELF_FIELD
  is_vf=is_fld&&ei.ty<sm.tys.len&&(sm.tys[ei.ty].kind in K_STR,K_BYTES,K_SLICE,K_PTR)
  non_own=false
@@ -71,7 +76,7 @@ pkg stmts_scan(w *SumWalk,s,n,res_ty uint,filter uint=NO) SumMask uses alloc:
      if is_direct_param(w,ve): mark_effect(w,m,SLOT_CLOSE|SLOT_MUTATE,ve)
      close_path(w,ve,m,SumMask{},0,true)
     scfg_nested.bind_mask(w,si.var_id,m)
-  elif k==SK_ASSIGN: _record_assign_store(w,st.a,st.c)
+  elif k==SK_ASSIGN: _record_assign_store(w,st.a,st.c,st.b==AO_QQ)
   elif k==SK_INCDEC:
    ei0=sm.einfo[st.a]
    if ei0.rk==RK_LOCAL&&(is_scalar_ty(sm,ei0.ty)||(ei0.ty<sm.tys.len&&sm.tys[ei0.ty].kind==K_PTR)): continue

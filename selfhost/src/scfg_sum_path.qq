@@ -35,8 +35,8 @@ pkg interior_result(sm *Sema,fid,eid uint,val SumMask) SumMask:
 pkg sum_self() SumMask: SumMask{b=1 sf=1<<63 sa=1<<63}
 
 pkg struct Closed:
- low uint
- high SlotRange
+ low,pending uint
+ high,pending_high SlotRange
 
 pkg struct SumWalk:
  const_validation bool

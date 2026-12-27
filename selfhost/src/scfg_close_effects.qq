@@ -1,5 +1,6 @@
 /// Project receiver and helper closes onto storage, then check affected cleanup reads.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*
+import scfg_replacement
 import scfg_storage.*; import scfg_drop_mut; import scfg_assign; import scfg_captured_close
 import scfg_alias.*; import closure; import safety_util; import drop_plan; import std/vec
 
@@ -76,6 +77,15 @@ pkg close_slot(cfg const *Scfg, st *ScfgState, key uint, sp ScfgSpan, emit bool,
  reported=_report_managed(cfg,st,key,sp,emit,out)
  _record_close(st,key,sp,reported)
 
+// The caller can disarm a field only if the helper closed it on every path.
+_conditional_field(sm *Sema,cfg const *Scfg,expr,path,key uint) bool:
+ if path!=0||key_field_tag(key)==0||expr>=sm.ctx.exprs.len: return false
+ arg=sm.ctx.exprs[expr]
+ if arg.kind!=EK_ADDROF||sm.ctx.exprs[arg.a].kind!=EK_FIELD||expr_place_key(sm,cfg.fn_id,expr)!=key: return false
+ root=key_root_only(key)
+ if key_root_kind(root)==SC_ROOT_LOCAL: return _drop(cfg,root)!=NO
+ scfg_replacement.frame_owner(sm,cfg,root)
+
 pkg apply(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op ScfgOp, edge ScfgClosePath, pid, expr uint, emit bool, out *Vec<ScfgDiag>) uses alloc:
  if !_selected(sm,cfg,sum,op,edge): return
  use targets=vec.new<uint>()
@@ -84,14 +94,20 @@ pkg apply(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op ScfgO
   reported=_report_managed(cfg,st,key,op.span,emit,out)
   if !reported && emit && st.trust_depth==0:
    i=st.find_closed(key)
-   if i!=NO:
-    if st.closed[i].span!=op.span: emit_diag(out,SC_DIAG_DBL_CLOSE as byte,cfg.fn_id,key,op.span,ScfgSpan{},st.closed[i].span)
-   elif key_root_kind(key)==SC_ROOT_LOCAL && key==key_root_only(key):
+   if i!=NO&&st.closed[i].span!=op.span:
+    emit_diag(out,SC_DIAG_DBL_CLOSE as byte,cfg.fn_id,key,op.span,ScfgSpan{},st.closed[i].span)
+   elif _conditional_field(sm,cfg,expr,edge.path,key):
+    emit_diag(out,SC_DIAG_CONDITIONAL_CLOSE as byte,cfg.fn_id,key,op.span,ScfgSpan{},op.span)
+   elif (i==NO||edge.slot==0)&&key_root_kind(key)==SC_ROOT_LOCAL&&key==key_root_only(key):
     di=_drop(cfg,key)
     if di!=NO && cfg.ops[di].flags==0: emit_diag(out,SC_DIAG_CONDITIONAL_CLOSE as byte,cfg.fn_id,key,op.span,ScfgSpan{},op.span)
   _record_close(st,key,op.span,reported)
 
 pkg owner_name(sm *Sema,cfg const *Scfg,owner uint) str:
+ if key_root_kind(owner)==SC_ROOT_PARAM:
+  n=owner&0x00ffffff
+  if n==0||n>param_count(sm,cfg.fn_id): return ""
+  return sm.fparams[sm.fns[cfg.fn_id].par_s+n-1].name
  i=_drop(cfg,owner)
  if i==NO || cfg.ops[i].aux>=sm.ctx.stmts.len: return ""
  s=sm.ctx.stmts[cfg.ops[i].aux]
@@ -100,6 +116,7 @@ pkg owner_name(sm *Sema,cfg const *Scfg,owner uint) str:
  ""
 
 pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
+ if d.kind==SC_DIAG_CONDITIONAL_CLOSE&&key_field_tag(d.place)!=0: return "helper may leave an owning field only conditionally closed"
  owner=owner_name(sm,cfg,d.place)
  if owner.len==0: return diag_msg(d.kind)
  if d.kind==SC_DIAG_MANAGED_CLOSE:

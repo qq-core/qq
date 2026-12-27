@@ -68,6 +68,7 @@ pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String>
         }
         return Some(format!("cannot reassign '{name}' while managed by 'defer'"));
     }
+    if d.kind == drop_mut::DIAG_REPLACE { return drop_mut::replacement::message(c, cfg, d); }
     if matches!(d.kind, DIAG_CONDITIONAL_CLOSE | DIAG_CLEANUP_MUT | DIAG_MANAGED_CLOSE)
         || (d.kind == DIAG_DBL_CLOSE && cfg.ops.iter().any(|o| o.kind == SC_CALL && o.span == d.primary)) {
         return close_effects::message(c, cfg, d);
@@ -276,7 +277,7 @@ pub(crate) fn solve_cfg(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &Facts) -
 }
 
 // Iterative depth-first traversal avoids recursive calls for deep branches.
-fn postorder(cfg: &Scfg) -> Vec<usize> {
+pub(super) fn postorder(cfg: &Scfg) -> Vec<usize> {
     let n = cfg.blocks.len();
     if n == 1 { return vec![cfg.entry as usize]; }
     let mut order = Vec::with_capacity(n);
@@ -349,6 +350,8 @@ pub(crate) fn solve_with_inputs(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &
         for &i in &by_block[b] {
             let op = cfg.ops[i];
             if op.kind == SC_BORROW && op.subkind == 3 && op.aux == 0 { inputs.collect(c, cfg, &st, &returned, i); }
+            if st.trust == 0 && op.kind == SC_BORROW && op.subkind == 2 { drop_mut::replacement::with_owner(c, cfg, facts, op, &mut res.diags); }
+            if op.kind == SC_EXIT && op.subkind == SC_RETURN { drop_mut::replacement::parameters(c, cfg, &st, facts, op, &mut res.diags); }
             transfer(c, cfg, &mut st, sum, &mut returned, op, i as u32, facts, true, &mut res.diags);
         }
         res.saturated |= st.saturated;

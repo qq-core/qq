@@ -1,7 +1,7 @@
 /// Forward monotone worklist dataflow solver for the 12-op Safety CFG IR.
 import scfg_liveness;import scfg_close_effects;import scfg_capture;import scfg_drop_mut;import scfg_inputs
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
-import scfg_temps;import scfg_alias.*;import scfg_split.*;import scfg_storage.*;import scfg_ops.*;import scfg_proj.*;import scfg_call.*
+import scfg_partial;import scfg_temps;import scfg_alias.*;import scfg_split.*;import scfg_storage.*;import scfg_ops.*;import scfg_proj.*;import scfg_call.*
 import scfg_return_globals; import safety_flags; import safety_util; import scfg_temp_receiver; import std/vec
 import owned; import owned_safety; import erased; import scfg_assign; import scfg_call_util; import scfg_call_loans
 
@@ -341,7 +341,7 @@ solve_cfg(sm *Sema, cfg const *Scfg, sum const *ScfgSum) ScfgSolveRes uses alloc
  solve_with_inputs(sm,cfg,sum,&inputs)
 
 // Iterative depth-first traversal avoids recursive calls for deep branches.
-_postorder(cfg const *Scfg) Vec<uint> uses alloc:
+pkg postorder(cfg const *Scfg) Vec<uint> uses alloc:
  n=cfg.blocks.len
  order=vec.with_cap<uint>(n)
  if n==1 { order.push(cfg.entry); return order }
@@ -375,7 +375,7 @@ pkg solve_with_inputs(sm *Sema, cfg const *Scfg, sum const *ScfgSum, inputs *scf
  entries[cfg.entry].reached=true
  inputs.seed(cfg,&entries[cfg.entry])
  use returned=scfg_capture.Returned{rows=vec.new<Vec<ScfgBinding>>()}
- in_q=vec.zeros<byte>(nb); wl=_postorder(cfg)
+ in_q=vec.zeros<byte>(nb);wl=postorder(cfg)
  use live=scfg_liveness.edges(sm,cfg,&idx.op_starts,&idx.op_ids,&wl)
  in_q[cfg.entry]=1; pending=1
  max_iters=if nb<8: 256 else: nb*32
@@ -414,10 +414,10 @@ pkg solve_with_inputs(sm *Sema, cfg const *Scfg, sum const *ScfgSum, inputs *scf
   for b..nb:
    if !entries[b].reached: continue
    st=entries[b].clone()
-   s0=idx.op_starts[b]; s1=idx.op_starts[b+1]
-   for k in s0..s1:
+   for k in idx.op_starts[b]..idx.op_starts[b+1]:
     i=idx.op_ids[k]; op=cfg.ops[i]
     if op.kind==SC_BORROW && op.subkind==3 && op.aux==0: inputs.collect(sm,cfg,&st,&returned,i)
+    if op.kind==SC_EXIT&&op.subkind==SC_RETURN: scfg_partial.parameters(sm,cfg,&st,op,&res.diags)
     _transfer_op(sm, cfg, &st, sum, &returned, i, true, &res.diags)
    if st.saturated: res.saturated=true
    st.close()

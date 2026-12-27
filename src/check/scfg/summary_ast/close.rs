@@ -7,7 +7,11 @@ use crate::types::FnId;
 pub(super) mod stability;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Closed { low: u64, high: Sources }
+pub(super) struct Closed {
+    low: u64, high: Sources,
+    // Direct closes can be undone by replacing the same owner before exit.
+    pending: u64, pending_high: Sources,
+}
 
 impl Closed {
     pub(super) fn receiver(&mut self) { self.low |= 1; }
@@ -15,10 +19,15 @@ impl Closed {
     pub(super) fn accumulate(&mut self, other: Self, origins: &mut Origins) {
         self.low |= other.low;
         self.high = origins.join(self.high, other.high);
+        self.pending |= other.pending;
+        self.pending_high = origins.join(self.pending_high, other.pending_high);
     }
 
     pub(super) fn intersect(self, other: Self, origins: &mut Origins) -> Self {
-        Self { low: self.low & other.low, high: origins.intersect(self.high, other.high) }
+        Self {
+            low: self.low & other.low, high: origins.intersect(self.high, other.high),
+            pending: self.pending | other.pending, pending_high: origins.join(self.pending_high, other.pending_high),
+        }
     }
 }
 
@@ -73,8 +82,53 @@ impl Walk<'_> {
         if let Some(locals) = locals { self.locals.restore(locals); }
     }
 
+    // Keep a direct close local to the current path until the function exits.
+    // Other sources and projected pointers still record their possible effects immediately.
+    pub(super) fn pending_close(&mut self, base: ExprId, source: Mask) -> bool {
+        if !matches!(self.c.program.arena.get_expr(base).0, Expr::Ident(_)) { return false; }
+        let Ty::Ptr { inner, .. } = *self.c.types.get(self.c.ty_of(base)) else { return false };
+        if !self.facts.owns(inner) { return false; }
+        {
+            let mut slots = self.origins.slots(source.0, source.1, source.5);
+            let Some((slot, false)) = slots.next() else { return false };
+            if slots.next().is_some() || slot as usize > self.sig.params.len() || self.store_path(base, slot) != 0 { return false; }
+        }
+        let low = source.0 & !(1 << 63);
+        let effect = Closed { low, high: source.5, pending: low, pending_high: source.5 };
+        self.close.current.accumulate(effect, &mut self.origins);
+        true
+    }
+
+    pub(super) fn restore_pointee(&mut self, target: ExprId) {
+        if self.close.current == Closed::default() { return; }
+        let Expr::Deref(base) = *self.c.program.arena.get_expr(target).0 else { return };
+        let Some(ExprRes::Local(name)) = self.c.expr_res.get(&base) else { return };
+        if !self.direct_param(base) || !self.facts.owns(self.c.ty_of(target)) { return; }
+        let slot = if self.receiver_ident(base) { 0 }
+            else if let Some(i) = self.sig.params.iter().position(|p| p.0 == *name) { i + 1 }
+            else { return };
+        // A replacement carrying loans has its own caller-side invalidation.
+        if (slot != 0 && !stability::stable(self, slot))
+            || !crate::check::safety_util::is_send_ty(&self.c.types, &self.c.program.modules, self.c.ty_of(target), &mut Vec::new()) { return; }
+        let current = &mut self.close.current;
+        if slot < 63 {
+            current.low &= !(1 << slot);
+            current.pending &= !(1 << slot);
+        } else {
+            current.high = self.origins.exclude(current.high, slot as u32);
+            current.pending_high = self.origins.exclude(current.pending_high, slot as u32);
+        }
+    }
+
     pub(super) fn finish_closes(&mut self) {
         let closed = self.close.at_exit(&mut self.origins);
+        let bits = closed.pending | if closed.pending_high == NONE { 0 } else { 1 << 63 };
+        if bits != 0 {
+            self.mark_bits(Mask { 0: bits, 5: closed.pending_high, ..EMPTY }, CLOSE);
+            for (slot, _) in self.origins.slots(bits, 0, closed.pending_high) {
+                add(self.sum, self.fid, ClosePath { slot, path: 0, callback: 0, arg: 0 });
+            }
+        }
         let mut low = closed.low;
         while low != 0 {
             let slot = low.trailing_zeros();
@@ -268,7 +322,7 @@ impl Walk<'_> {
             // An unchecked build can reach the body without running the requirement.
             if requirement_shape(self.c, req) { self.expr(req); }
             else { self.close.exit(&mut self.origins); }
-            self.close.current = Closed::default();
+            self.close.current = self.close.current.intersect(Closed::default(), &mut self.origins);
         }
     }
 
@@ -284,7 +338,7 @@ impl Walk<'_> {
         let left = self.expr(lhs);
         let skipped = self.close.current;
         let right = self.expr(rhs);
-        if optional_rhs { self.close.current = skipped; }
+        if optional_rhs { self.close.current = skipped.intersect(self.close.current, &mut self.origins); }
         join(left, right, &mut self.origins)
     }
 

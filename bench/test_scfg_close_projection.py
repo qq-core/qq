@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from cases import build_cases
+from scfg_replacement_cases import restore_cases
 from safety_cfg_parity import CASES as SHADOW_CASES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -331,16 +332,17 @@ Item.close(): n=0
 struct Pair: a,b Item
 enum E: One(*Item,*Item), Two(*Item,*Item), Empty
 """
-    for name, rebind, expected in (("overwrite", "q=b", ()), ("join", "if flag: q=b", (("E123", 12),))):
-        yield "use_alias_" + name, owner + f"""finish(a,b *Item,flag bool):
+    # Isolate the surviving alias from the independent cleanup of an owned pair.
+    for name, rebind, joined in (("overwrite", "q=b", False), ("join", "if flag: q=b", True)):
+        helper = owner + f"""finish(a,b *Item,flag bool):
  q=a
  {rebind}
  use x=q
-f(flag bool):
- p=Pair{{Item{{1}} Item{{2}}}}
- finish(&p.a,&p.b,flag)
- _=p.a.n
-""", expected
+"""
+        body = " finish(&p.a,&p.b,flag)\n _=p.a.n\n"
+        yield "use_alias_" + name, helper + "f(p *Pair,flag bool):\n" + body, (("E123", 11),) if joined else ()
+        local = helper + "f(flag bool):\n p=Pair{Item{1} Item{2}}\n" + body
+        yield "use_alias_owned_" + name, local, (("E123", 11), ("E123", 12)) if joined else (("E123", 11),)
     for mode, ty, action, arg in (("drop", "E", "drop_val(x)", "e"), ("use", "*E", "use q=x", "&e")):
         helper = f"finish(e {ty}): match e {{ One(x,_) | Two(_,x): {action}, _: return }}"
         for tag, selected in (("One", "a"), ("Two", "b")):
@@ -379,6 +381,8 @@ f(other *Item) uint:
 """, ()
     yield "receiver_address", owner + "Item.finish(q *Item) { r=&self; *r=q; self.close() }\n", (("E114", 3),)
 
+    yield from restore_cases(owner)
+
     # A field operand may exit before the store, leaving the pointee closed.
     literal = owner + """maybe(flag bool) ?uint: if flag: 3 else: none
 reset(p *Item,flag bool) ?bool { p.close(); *p=Item{3}; true }
@@ -388,7 +392,7 @@ f(flag bool) uint:
  x.n
 """
     yield "literal", literal, ()
-    yield "literal_exit", literal.replace("Item{3}", "Item{maybe(flag)?}"), (("E123", 8),)
+    yield "literal_exit", literal.replace("Item{3}", "Item{maybe(flag)?}"), (("E123", 7), ("E123", 8))
     alias = literal.replace("p.close(); *p", "q=p; p.close(); *q")
     yield "literal_alias", alias, (("E123", 4), ("E123", 8), ("E130", 4))
 
@@ -419,7 +423,7 @@ read() uint uses alloc:
     yield "matched_owner", matched, ()
     yield "replaced_view", update.replace(" replace(&t", " v=t.pool.as_str()\n replace(&t").replace(" t.pool.len", " v.len"), (("E130", 11),)
     partial = update.replace("if flag { t.close(); *t=staged }", "t.close(); if flag: *t=staged")
-    yield "conditional_write", partial, (("E123", 10),)
+    yield "conditional_write", partial, (("E123", 9), ("E123", 10))
     other = update.replace("read(flag", " if !flag: t.close()\nread(flag")
     yield "independent_close", other, (("E123", 10), ("E123", 11))
     drop = """import std/str
@@ -435,7 +439,7 @@ read(flag bool) uint uses alloc:
 """
     yield "drop_replaced", drop, ()
     after = drop.replace(" if flag: fail bad\n", "").replace(" *dst=next", " if flag: fail bad\n *dst=next")
-    yield "drop_early_exit", after, (("E123", 9), ("E123", 10))
+    yield "drop_early_exit", after, (("E123", 9), ("E123", 9), ("E123", 10))
     yield "prior_exit", """import std/str
 struct Table: pool str.Buf
 Table.close() uses alloc: pool.close()

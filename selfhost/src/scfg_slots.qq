@@ -89,6 +89,14 @@ pkg join_sources(origins *Vec<SlotSource>, x,y SlotRange) SlotRange uses alloc:
   origins.push(SlotSource{=slot flags})
  SlotRange{=start end=origins.len}
 
+pkg exclude_slot(origins *Vec<SlotSource>,src SlotRange,slot uint) SlotRange uses alloc:
+ for i in src.start..src.end:
+  if (*origins)[i].slot!=slot: continue
+  left=if i==src.start: SlotRange{} else: SlotRange{src.start i}
+  right=if i+1==src.end: SlotRange{} else: SlotRange{i+1 src.end}
+  return join_sources(origins,left,right)
+ src
+
 pkg intersect_sources(origins *Vec<SlotSource>, x,y SlotRange) SlotRange uses alloc:
  if x==y: return x
  start=origins.len

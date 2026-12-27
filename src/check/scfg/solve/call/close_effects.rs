@@ -89,6 +89,19 @@ fn targets(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, edge: ClosePath) -> 
     targets
 }
 
+// The caller can disarm a field only if the helper closed it on every path.
+fn conditional_field(c: &Checked, cfg: &Scfg, op: ScfgOp, edge: ClosePath, key: u64) -> bool {
+    if edge.path != 0 || field_tag(key) == 0 { return false; }
+    let Some(arg) = slot(c, cfg, op, edge.slot).1 else { return false };
+    let Expr::AddrOf(field) = c.program.arena.get_expr(arg).0 else { return false };
+    if !matches!(c.program.arena.get_expr(*field).0, Expr::Field { .. }) || expr_key(c, cfg, arg, 0) != key { return false; }
+    let root = root_only(key);
+    if root_kind(root) == SC_ROOT_LOCAL {
+        return cfg.ops.iter().any(|o| o.kind == SC_DROP && o.subkind == 0 && root_key(cfg, o.place) == root);
+    }
+    drop_mut::replacement::frame_owner(c, cfg, root)
+}
+
 pub(super) fn apply(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
     let Some(fid) = direct_call_id(c, op.origin_expr) else { return };
     let Some(edges) = sum.close_paths.get(fid as usize) else { return };
@@ -98,12 +111,12 @@ pub(super) fn apply(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: 
         for key in targets(c, cfg, st, op, edge) {
             let reported = report_managed(cfg, st, key, op.span, emit_it, out);
             if !reported && emit_it && st.trust == 0 {
-                if let Some(i) = event(&st.closed, key) {
-                    if st.closed[i].span != op.span {
-                        emit(out, diag(DIAG_DBL_CLOSE, cfg, key, op.span, ScfgSpan::default(), st.closed[i].span));
-                    }
-                } else if root_kind(key) == SC_ROOT_LOCAL && key == root_only(key) && cfg.ops.iter().any(|step|
-                    step.kind == SC_DROP && step.subkind == 0 && step.flags == 0 && root_key(cfg, step.place) == key) {
+                let previous = event(&st.closed, key).map(|i| st.closed[i].span);
+                if let Some(span) = previous.filter(|&span| span != op.span) {
+                    emit(out, diag(DIAG_DBL_CLOSE, cfg, key, op.span, ScfgSpan::default(), span));
+                } else if conditional_field(c, cfg, op, edge, key)
+                    || ((previous.is_none() || edge.slot == 0) && root_kind(key) == SC_ROOT_LOCAL && key == root_only(key)
+                        && cfg.ops.iter().any(|step| step.kind == SC_DROP && step.subkind == 0 && step.flags == 0 && root_key(cfg, step.place) == key)) {
                     emit(out, diag(DIAG_CONDITIONAL_CLOSE, cfg, key, op.span, ScfgSpan::default(), op.span));
                 }
             }
@@ -117,6 +130,10 @@ fn declaration(cfg: &Scfg, owner: u64) -> Option<ScfgSpan> {
 }
 
 pub(in crate::check::scfg::solve) fn name<'a>(c: &'a Checked, cfg: &Scfg, owner: u64) -> Option<&'a str> {
+    if root_kind(owner) == SC_ROOT_PARAM {
+        let i = (owner & 0x00ff_ffff) as usize;
+        return Some(&cfg.function(c)?.params.get(i.checked_sub(1)?)?.0);
+    }
     let drop = cfg.ops.iter().find(|o| o.kind == SC_DROP && o.subkind == 0 && root_key(cfg, o.place) == owner)?;
     match &c.program.arena.stmts.get(drop.aux as usize)?.0 {
         Stmt::DeclVar { name, .. } | Stmt::UseBind { name, .. } => Some(name),
@@ -128,6 +145,9 @@ pub(in crate::check::scfg::solve) fn name<'a>(c: &'a Checked, cfg: &Scfg, owner:
 }
 
 pub(in crate::check::scfg::solve) fn message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
+    if d.kind == DIAG_CONDITIONAL_CLOSE && field_tag(d.place) != 0 {
+        return Some("helper may leave an owning field only conditionally closed".into());
+    }
     let owner = name(c, cfg, d.place)?;
     if d.kind == DIAG_MANAGED_CLOSE { return Some(format!("cannot manually close 'use' variable '{owner}' (closed automatically at scope exit)")); }
     if d.kind == DIAG_CONDITIONAL_CLOSE { return Some(format!("helper may leave '{owner}' only conditionally closed")); }

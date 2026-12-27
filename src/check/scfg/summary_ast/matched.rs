@@ -141,9 +141,11 @@ impl Walk<'_> {
             let closed = self.close.current;
             common = Some(common.map_or(closed, |prior| prior.intersect(closed, &mut self.origins)));
         }
-        // An uncovered case reaches the join with only the scrutinee's effects.
-        self.close.current = common.filter(|&closed| closed != entry
-            && match_is_exhaustive(&c.types, c.ty_of(scrut), arms)).unwrap_or(entry);
+        // An uncovered case can skip both a close and a replacement.
+        self.close.current = common.unwrap_or(entry);
+        if self.close.current != entry && !match_is_exhaustive(&c.types, c.ty_of(scrut), arms) {
+            self.close.current = entry.intersect(self.close.current, &mut self.origins);
+        }
         out
     }
 

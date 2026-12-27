@@ -349,8 +349,8 @@ impl Walk<'_> {
                     EMPTY
                 }
                 Stmt::DeclVar { ref name, .. } => { self.locals.push((name.clone(), EMPTY, false)); EMPTY },
-                Stmt::Assign { target, value, .. } => {
-                    self.assign(target, value);
+                Stmt::Assign { target, value, op } => {
+                    self.assign(target, value, op == crate::ast::AssignOp::QQ);
                     EMPTY
                 }
                 // A local scalar or pointer step changes only the copied value.
@@ -425,7 +425,7 @@ impl Walk<'_> {
             };
             match st {
                 Stmt::Return(_) | Stmt::Fail(_) => self.close.exit(&mut self.origins),
-                Stmt::While { .. } | Stmt::ForIter { .. } | Stmt::ForRange { .. } => self.close.current = before,
+                Stmt::While { .. } | Stmt::ForIter { .. } | Stmt::ForRange { .. } => self.close.current = before.intersect(self.close.current, &mut self.origins),
                 _ => {}
             }
         }

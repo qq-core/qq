@@ -140,11 +140,16 @@ impl Walk<'_> {
             && self.c.types.structs[sid.0 as usize].fields.iter()
                 .any(|f| matches!(self.c.types.get(f.ty), Ty::Ptr { .. }))
     }
-    pub(super) fn assign(&mut self, lhs: ExprId, rhs: ExprId) {
-        let r = self.expr(rhs);
-        let global = self.global_root(lhs) != 0;
-        self.cur.glob_mut |= self.global_root(lhs);
+    pub(super) fn assign(&mut self, lhs: ExprId, rhs: ExprId, lazy: bool) {
+        // The address can exit before the value runs. Only ??= can skip the store itself.
         let res = self.c.expr_res.get(&lhs).cloned();
+        let l = if matches!(res, Some(ExprRes::Local(_) | ExprRes::Global(..))) { EMPTY } else { self.expr(lhs) };
+        let skipped = self.close.current;
+        let r = self.expr(rhs);
+        self.restore_pointee(lhs);
+        if lazy { self.close.current = skipped.intersect(self.close.current, &mut self.origins); }
+        let global = self.global_root(lhs);
+        self.cur.glob_mut |= global;
         if let Some(ExprRes::Local(name)) = res.clone() {
             // Replace a copied pointer only when control must reach the store.
             if self.depth == 1 && matches!(self.c.types.get(self.c.ty_of(lhs)), Ty::Ptr { .. })
@@ -154,9 +159,8 @@ impl Walk<'_> {
             return;
         }
         let store_ty = self.view(rhs);
-        if global && store_ty { self.mark(r, GLOBAL); }
+        if global != 0 && store_ty { self.mark(r, GLOBAL); }
         if matches!(res, Some(ExprRes::Global(..))) { return; }
-        let l = self.expr(lhs);
         let lu = l.0 | l.1;
         let expr = self.c.program.arena.get_expr(lhs).0;
         let field = matches!(expr, Expr::Field { .. }) || matches!(res, Some(ExprRes::SelfField(..)));

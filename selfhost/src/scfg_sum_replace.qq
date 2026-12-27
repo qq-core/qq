@@ -93,6 +93,6 @@ _replaces(w *SumWalk, base,next_pos,next_n uint) bool uses alloc:
  false
 
 pkg record(w *SumWalk, m SumMask, target,next_pos,next_n uint, recv SumMask, base uint) uses alloc:
- replaced=_replaces(w,target,next_pos,next_n)
- mark_effect(w,m,if replaced: SLOT_MUTATE else: SLOT_CLOSE | SLOT_MUTATE,target)
- if !replaced: scfg_sum_close.close_path(w,base,recv,SumMask{},0,true)
+ local=_replaces(w,target,next_pos,next_n)||scfg_sum_close.pending_close(w,target,m)
+ mark_effect(w,m,if local: SLOT_MUTATE else: SLOT_CLOSE|SLOT_MUTATE,target)
+ if !local: scfg_sum_close.close_path(w,base,recv,SumMask{},0,true)

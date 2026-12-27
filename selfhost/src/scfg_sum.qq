@@ -76,7 +76,8 @@ _expr_value(w *SumWalk,eid,next_pos,next_n uint) SumMask uses alloc:
   return val
  if k==EK_BINARY || k==EK_COALESCE:
   left=_expr_masks(w, if k==EK_BINARY: ex.b else: ex.a); skipped=w.closed
-  right=_expr_masks(w, if k==EK_BINARY: ex.c else: ex.b); if k==EK_COALESCE || (ex.a in BO_LAND,BO_LOR) { w.closed=skipped }
+  right=_expr_masks(w,if k==EK_BINARY: ex.c else: ex.b)
+  if k==EK_COALESCE||(ex.a in BO_LAND,BO_LOR): w.closed=common_closes(w,skipped)
   // Keep possible uint addresses and unknown origins when computing a displacement.
   if k==EK_BINARY && (ex.a in BO_ADD,BO_SUB) && ex.b<sm.einfo.len && ex.c<sm.einfo.len:
    lt=sm.einfo[ex.b].ty; rt=sm.einfo[ex.c].ty
@@ -373,7 +374,10 @@ build_summaries(sm *Sema, const_validation bool=false) ScfgSum uses alloc mem:
     if pi<f.par_n { m=param_mask(&w,pi+1); w.loc.push(m) }
     else: w.loc.push(SumMask{})
    scfg_drop_mut.effects(&w)
-   for i..f.req_n { eid=sm.ctx.ids[f.req_s+i]; if requirement_supported(&w,eid) { _=_expr_masks(&w,eid) }; w.closed=Closed{} }
+   for i..f.req_n:
+    eid=sm.ctx.ids[f.req_s+i]
+    if requirement_supported(&w,eid): _=_expr_masks(&w,eid)
+    w.closed=common_closes(&w,Closed{})
    tm=_stmts_scan(&w, f.body_s, f.body_n, f.ret)
    if is_close_fn(f): scfg_drop_mut.finish_close(&w,f)
    finish_closes(&w)

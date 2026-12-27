@@ -74,6 +74,20 @@ _confirmed(cfg const *Scfg,at ScfgSpan) bool:
   if o.kind==SC_CLOSE&&o.span==at: return true
  false
 
+// By-value parameters have an implicit cleanup without a local SC_DROP.
+pkg parameters(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDiag>) uses alloc mem:
+ if st.trust_depth!=0||st.closed.len==0||cfg.fn_id>=sm.fns.len: return
+ f=sm.fns[cfg.fn_id]
+ for e in st.closed:
+  root=key_root_only(e.place)
+  if key_root_kind(root)!=SC_ROOT_PARAM||key_field_tag(e.place)==0||st.is_vacant(root): continue
+  if st.find_moved(root)!=NO||st.find_closed(root)!=NO||root_key(cfg,op.src)==root: continue
+  i=root&0x00ffffff
+  if i==0||i>f.par_n: continue
+  ty=sm.fparams[f.par_s+i-1].ty
+  if !_drops_field(sm,ty,e.place)||!_confirmed(cfg,e.span)||_reported(out,root,e.span,op): continue
+  scfg_alias.emit_diag(out,SC_DIAG_DBL_CLOSE as byte,cfg.fn_id,root,op.span,op.span,e.span)
+
 pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDiag>) uses alloc mem:
  if (st.closed.len==0&&st.partial_closed.len==0)||(op.kind==SC_DROP&&op.subkind!=0): return
  moving=op.kind==SC_MOVE

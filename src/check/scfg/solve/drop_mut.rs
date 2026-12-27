@@ -1,4 +1,5 @@
 //! Writes to globals and closes through borrowed fields during cleanup.
+pub(super) mod replacement;
 use super::*;
 use crate::check::fx::FxMap;
 use crate::types::{FnId, TyId};
@@ -108,8 +109,7 @@ fn replacement_slot(c: &Checked, cfg: &Scfg, st: &State, mut key: u64, ty: TyId)
                 return false;
             }
             let swap = op.kind == SC_SWAP && (root_key(cfg, op.src) == key || root_key(cfg, op.place) == key);
-            let exposed = !closed && op.kind == SC_BORROW && root_key(cfg, op.place) == key
-                && cfg.places[op.place as usize].projection_len == 0;
+            let exposed = replacement::exposed(cfg, *op, key);
             if !swap && !exposed && (root_key(cfg, op.dst) != key || cfg.places[op.dst as usize].projection_len != 0) { continue; }
             if i >= end { later = true; continue; }
             if swap || exposed { return false; }
@@ -151,7 +151,10 @@ fn replacement_slot(c: &Checked, cfg: &Scfg, st: &State, mut key: u64, ty: TyId)
 // A pointer expression can carry the address of an owner without proving
 // a drop slot. Expire views of every possible destination before the move.
 fn indirect_store(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, out: Option<&mut Vec<Diag>>) {
-    if !single_deref(cfg, op.dst) { return; }
+    if !single_deref(cfg, op.dst) {
+        if st.trust == 0 && let Some(out) = out { replacement::check(c, cfg, st, op, out); }
+        return;
+    }
     let root = root_key(cfg, op.dst);
     let temp = root_kind(root) == SC_ROOT_TEMP;
     if st.trust == 0 && let Some(out) = out

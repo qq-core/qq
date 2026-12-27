@@ -102,6 +102,7 @@ pkg scan(w *SumWalk,scrut,start,n,ty,previous uint) SumMask uses alloc:
   value=scfg_sum.scan_match_body(w,arm.b_s,arm.b_n,ty)
   out=sum_join(w,out,value)
   common=if i==0: w.closed else: scfg_sum_close.common_closes(w,common)
- // An uncovered case keeps only the scrutinee's effects.
- w.closed=if common!=entry&&safety_util.match_is_exhaustive(sm,sm.einfo[scrut].ty,start,n): common else: entry
+ // An uncovered case can skip both a close and a replacement.
+ w.closed=common
+ if common!=entry&&!safety_util.match_is_exhaustive(sm,sm.einfo[scrut].ty,start,n): w.closed=scfg_sum_close.common_closes(w,entry)
  out
