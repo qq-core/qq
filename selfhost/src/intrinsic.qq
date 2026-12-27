@@ -1,0 +1,45 @@
+/// An SDK function can offer an instruction sequence and a portable body.
+import ast.*;import prs.*;import tok.*;import tys.*
+
+pkg parse(p *Parser) Intrinsic uses alloc mem io:
+ at=p.bump();p.bump()
+ if p.at(TK_LPAREN)&&p.peek_kind(1)==TK_IDENT&&p.peek_kind(2)==TK_RPAREN:
+  tag=_tag(p.peek(1).text)
+  if tag!=.ordinary:
+   p.bump();p.bump();p.bump()
+   while p.eat(TK_NL) {}
+   return tag
+ err_code(p.ctx,"E012",p.file,at.line,at.col,"expected '@intrinsic(crc32_ieee)' or '@intrinsic(utf8_valid)'")
+ .ordinary
+
+_tag(name str) Intrinsic:
+ if name=="crc32_ieee": return .crc32_ieee
+ if name=="utf8_valid": return .utf8_valid
+ .ordinary
+
+// Reject unused generic declarations too, before monomorphization.
+pkg bind(p *Parser,d *Decl,tag Intrinsic,pos uint) uses alloc mem io:
+ at=p.toks[pos]
+ if d.kind==DK_FN:
+  fd=&p.ctx.fndecls[d.a]
+  if fd.recv.len==0&&fd.tp_n==0:
+   fd.intrinsic=tag;fd.line=at.line;fd.col=at.col
+   d.line=at.line;d.col=at.col
+   return
+ err_code(p.ctx,"E012",p.file,at.line,at.col,"'@intrinsic' requires a non-generic free function")
+
+// Check the declared result before return inference.
+pkg signature(sm *Sema,fd const *FnDecl,mi,ps,rt uint) Intrinsic uses alloc mem io:
+ msg="'@intrinsic' is reserved for standard library functions"
+ if safety_util.is_std_mod(sm.ctx,mi):
+  defaults=false
+  for i..fd.par_n: if sm.fparams[ps+i].has_def {defaults=true;break}
+  msg="'@intrinsic' functions cannot have errors, defaults, contracts or effects"
+  if !fd.fallible&&!fd.has_err&&!defaults&&fd.req_n==0&&fd.ens_n==0&&fd.eff_n==0:
+   crc=fd.intrinsic==.crc32_ieee
+   if fd.par_n==(if crc: 2 else: 1)&&rt==(if crc: T_U64 else: T_BOOL):
+    first=&sm.fparams[ps];last=&sm.fparams[ps+fd.par_n-1]
+    if !first.use_fields&&!last.use_fields&&last.ty==T_STR&&(!crc||first.ty==T_U64): return fd.intrinsic
+   msg=if crc: "'@intrinsic(crc32_ieee)' requires '(uint, str) uint'" else: "'@intrinsic(utf8_valid)' requires '(str) bool'"
+ err_code(sm.ctx,"E012",fd.file,fd.line,fd.col,msg)
+ .ordinary

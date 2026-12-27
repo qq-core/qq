@@ -226,6 +226,10 @@ impl Checker<'_> {
         for (fid, ..) in &self.fn_bodies {
             let fi = fid.0 as usize;
             let f = &self.fns[fi];
+            if f.intrinsic.is_some() && (f.inferred_effects.0 & Effects::ENFORCED.0 != 0 || self.fn_calls_extern.contains(fid) || !f.errs.is_empty()) {
+                self.diags.error("E012", f.span, "'@intrinsic' requires a pure, infallible body without extern calls");
+                continue;
+            }
             if f.is_private || f.is_test { continue; }
             let missing = Effects(used(fi).diff(f.declared_effects).0 & Effects::ENFORCED.0);
             if !missing.is_empty() {

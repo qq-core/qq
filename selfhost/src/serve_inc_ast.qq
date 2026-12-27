@@ -183,7 +183,7 @@ same_decl_non_body(a, b const *Ctx, da, db Decl) bool:
    _same_expr_ids(a, b, ea.req_s, ea.req_n, eb.req_s, eb.req_n) && _same_expr_ids(a, b, ea.ens_s, ea.ens_n, eb.ens_s, eb.ens_n)
   DK_FN:
    fa = &a.fndecls[da.a]; fb = &b.fndecls[db.a]
-   if fa.name != fb.name || fa.recv != fb.recv || fa.is_pkg != fb.is_pkg || fa.fallible != fb.fallible || fa.has_err != fb.has_err: return false
+   if fa.name!=fb.name||fa.recv!=fb.recv||fa.is_pkg!=fb.is_pkg||fa.fallible!=fb.fallible||fa.has_err!=fb.has_err||fa.intrinsic!=fb.intrinsic: return false
    if !_same_strs(a, b, fa.rtp_s, fa.rtp_n, fb.rtp_s, fb.rtp_n) || !_same_strs(a, b, fa.tp_s, fa.tp_n, fb.tp_s, fb.tp_n): return false
    if !_same_params(a, b, fa.par_s, fa.par_n, fb.par_s, fb.par_n) || !same_ty(a, b, fa.ret, fb.ret): return false
    if !_same_error_set(a, b, fa.ea_s, fa.ea_n, fb.ea_s, fb.ea_n) || !_same_strs(a, b, fa.es_s, fa.es_n, fb.es_s, fb.es_n) || !_same_strs(a, b, fa.eff_s, fa.eff_n, fb.eff_s, fb.eff_n): return false

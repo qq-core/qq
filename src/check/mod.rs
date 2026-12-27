@@ -194,6 +194,7 @@ pub struct CheckOpts {
 #[derive(Debug, Clone)]
 pub struct FnSig {
     pub id: FnId,
+    pub intrinsic: Option<Intrinsic>,
     pub module: usize,
     pub recv: Option<StructId>,
     pub recv_enum: Option<EnumId>,
@@ -216,6 +217,31 @@ pub struct FnSig {
     pub sole_write: bool,
     pub doc: String,
     pub span: Span,
+}
+
+impl collect::Checker<'_> {
+    fn check_intrinsic(&mut self, sig: &mut FnSig, decl: &FnDecl, tag: Intrinsic) {
+        let t = &self.types;
+        let (valid, expected) = match tag {
+            Intrinsic::Crc32Ieee => (
+                sig.ret == t.u64_ && matches!(sig.params.as_slice(), [(_, c, false), (_, s, false)] if *c == t.u64_ && *s == t.str_),
+                "'@intrinsic(crc32_ieee)' requires '(uint, str) uint'",
+            ),
+            Intrinsic::Utf8Valid => (
+                sig.ret == t.bool_ && matches!(sig.params.as_slice(), [(_, s, false)] if *s == t.str_),
+                "'@intrinsic(utf8_valid)' requires '(str) bool'",
+            ),
+        };
+        if !self.modules[sig.module].is_std {
+            self.diags.error("E012", decl.span, "'@intrinsic' is reserved for standard library functions");
+        } else if sig.fallible || !sig.defaults.is_empty() || !decl.reqs.is_empty() || !decl.ens.is_empty() || !decl.effects.is_empty() {
+            self.diags.error("E012", decl.span, "'@intrinsic' functions cannot have errors, defaults, contracts or effects");
+        } else if !valid {
+            self.diags.error("E012", decl.span, expected);
+        } else {
+            sig.intrinsic = Some(tag);
+        }
+    }
 }
 
 impl FnSig {

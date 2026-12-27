@@ -274,6 +274,9 @@ _check_global(fc *FnCtx, gi uint, rep bool) uint:
  t
 pkg report_miss_eff(fc *FnCtx, fid uint) uses alloc mem io:
  f = &fc.sm.fns[fid]
+ if f.intrinsic!=.ordinary&&(f.inf_eff&EFF_ENF!=0||f.calls_extern||f.err_n!=0):
+  err_code(fc.sm.ctx,"E012",f.file,f.line,f.col,"'@intrinsic' requires a pure, infallible body without extern calls")
+  return
  if f.is_priv: closure.report_effects(fc, fid)
  elif !f.is_test: eff_blame.emit_fn_miss(fc, fid)
 pkg check_fn(fc *FnCtx, fid uint) bool:

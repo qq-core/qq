@@ -188,6 +188,7 @@ pub struct Param {
 #[derive(Debug, Clone)]
 pub struct FnDecl {
     pub is_pkg: bool,
+    pub intrinsic: Option<crate::types::Intrinsic>,
     pub recv: Option<String>,
     pub recv_type_params: Vec<String>,
     pub name: String,

@@ -357,9 +357,11 @@ build_fn(sm *Sema, mi uint, recv uint, nm str, fdid uint, ss uint, sn uint, is_m
   ens_ = clone.clone_exprs(sm.ctx, fd.ens_s, fd.ens_n)
   bds = clone.clone_stmts(sm.ctx, fd.body_s, fd.body_n)
  shared = fd.is_pkg || (fd.recv.len>0 && sm.ctx.mods[mi].pkg_item(sm.ctx,fd.recv))
+ tag=fd.intrinsic
+ if tag!=.ordinary: tag=intrinsic.signature(sm,&fd,mi,ps,rt)
  fid = sm.fns.len
  sm.fns.push(FnInfo{=
-  module=mi file=fd.file line=fd.line col=fd.col decl=(fdid+1) as word recv name=nm
+  module=mi file=fd.file line=fd.line col=fd.col decl=(fdid+1) as word intrinsic=tag recv name=nm
   par_s=ps par_n=fd.par_n ret=rt ret_inf=rinf fallible=fd.fallible || fd.has_err
   has_err_exp=fd.has_err exp_e_s=ees exp_e_n=een err_s=ees err_n=een
   decl_eff=deff is_priv=shared || pool.is_priv(fd.name) is_mono

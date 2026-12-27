@@ -62,7 +62,7 @@ impl Checker<'_> {
                                  params: Vec<(String, TyId, bool)>, ret: Option<TyId>) -> FnId {
         let id = FnId(self.fns.len() as u32);
         self.fns.push(FnSig {
-            id, module: ctx.module, recv: None, recv_enum: None, name, params, defaults: Vec::new(),
+            id, module: ctx.module, intrinsic: None, recv: None, recv_enum: None, name, params, defaults: Vec::new(),
             ret: ret.unwrap_or(self.types.void), ret_inferred: ret.is_none(),
             fallible: false, errs_explicit: None, errs: ErrSet::new(),
             declared_effects: Effects::EMPTY, inferred_effects: Effects::EMPTY,

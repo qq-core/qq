@@ -32,6 +32,10 @@ parse_mod(p *Parser,name str) uint uses alloc mem io:
     p.bump()
     p.bump()
     while p.eat(TK_NL): {}
+   tag=Intrinsic.ordinary
+   if !attr&&p.at(TK_AT)&&p.peek_kind(1)==TK_IDENT&&p.peek(1).text=="intrinsic":
+    tag=intrinsic.parse(p)
+    if tag==.ordinary {_recover_decl(p);p.skip_nl();continue}
    pkg=_eat_pkg(p)
    if attr && !p.at(TK_ENUM) && !(p.at(TK_PUB) && p.peek_kind(1)==TK_ENUM):
     at=p.toks[at_pos]
@@ -41,6 +45,7 @@ parse_mod(p *Parser,name str) uint uses alloc mem io:
     continue
    d=_parse_decl(p)
    if d.kind!=0:
+    if tag!=.ordinary: intrinsic.bind(p,&d,tag,at_pos)
     if attr:
      d.flag=true
      d.line=p.toks[at_pos].line
@@ -456,7 +461,8 @@ _parse_fn(p *Parser, ln, col uint, fall bool) Decl:
  ftp = _parse_tparams(p)
  rcv = ""; rtp = Span{}; nm = first; tp = ftp
  if p.eat(TK_DOT):
-  rcv = first; rtp = ftp
+  // An empty receiver denotes a free function, even during parser recovery.
+  rcv=if first.len==0: "." else: first;rtp=ftp
   nm = p.expect_member_id("method name")
   tp = _parse_tparams(p)
  ps = _parse_params(p, true)

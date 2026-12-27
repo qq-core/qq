@@ -202,7 +202,7 @@ impl Checker<'_> {
         let module = self.fns[calls[0].0 as usize].module;
         let ptr = self.types.ptr(false, ty);
         self.fns.push(FnSig {
-            id, module, recv: None, recv_enum: None, name: format!("__drop${}", ty.0),
+            id, module, intrinsic: None, recv: None, recv_enum: None, name: format!("__drop${}", ty.0),
             params: vec![("value".into(), ptr, false)], defaults: vec![None],
             ret: self.types.void, ret_inferred: false, fallible: false, errs_explicit: None,
             errs: ErrSet::new(), declared_effects: Effects::EMPTY, inferred_effects: Effects::EMPTY,

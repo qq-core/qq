@@ -398,7 +398,7 @@ impl Checker<'_> {
                     Decl::Test { name, body, span } => {
                         let id = FnId(self.fns.len() as u32);
                         self.fns.push(FnSig {
-                            id, module: mi, recv: None, recv_enum: None, name: name.clone(), params: Vec::new(), defaults: Vec::new(),
+                            id, module: mi, intrinsic: None, recv: None, recv_enum: None, name: name.clone(), params: Vec::new(), defaults: Vec::new(),
                             ret: self.types.void, ret_inferred: false, fallible: true, errs_explicit: None,
                             errs: ErrSet::new(), declared_effects: Effects::ALL, inferred_effects: Effects::EMPTY,
                             is_test: true, is_private: true, is_mono: false, has_trust: false, has_arena_trust: false, trust_blocks: 0, sole_write: false, doc: String::new(), span: *span,
@@ -415,7 +415,8 @@ impl Checker<'_> {
         if let Some(rn) = &f.recv { self.register_method_decl(arena, mi, rn, f); return; }
         if !f.type_params.is_empty() { self.generic_fns[mi].insert(f.name.clone(), f.clone()); return; }
         let id = FnId(self.fns.len() as u32);
-        let sig = self.build_fn_sig(arena, id, mi, None, f.name.clone(), f, None);
+        let mut sig = self.build_fn_sig(arena, id, mi, None, f.name.clone(), f, None);
+        if let Some(tag) = f.intrinsic { self.check_intrinsic(&mut sig, f, tag); }
         self.fn_map[mi].insert(f.name.clone(), id);
         self.fns.push(sig);
         self.fn_bodies.push((id, mi, f.reqs.clone(), f.ens.clone(), f.body.clone()));

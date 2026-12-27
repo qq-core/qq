@@ -4,6 +4,7 @@ use super::Parser;
 use crate::ast::{Arena, Decl, ImportDecl, ImportItems, Module};
 use crate::lexer::{TokKind, Token};
 use crate::span::{DiagBag, FileId, Fix, Span};
+use crate::types::Intrinsic;
 
 pub fn parse_module(name: String, file: FileId, tokens: &[Token], arena: &mut Arena, diags: &mut DiagBag) -> Module {
     let first_diag = diags.items.len();
@@ -53,6 +54,10 @@ pub fn parse_module(name: String, file: FileId, tokens: &[Token], arena: &mut Ar
                 while p.eat(&TokKind::Newline) {}
                 Some(at)
             } else { None };
+            let intrinsic = if attr.is_none() && p.at(&TokKind::At) && matches!(&p.peek(1).kind, TokKind::Ident(s) if s == "intrinsic") {
+                let Some(tag) = p.parse_intrinsic() else { p.recover_decl(); p.skip_nl(); continue; };
+                Some(tag)
+            } else { None };
             let pkg = p.eat_pkg();
             if let Some(at) = attr && !p.at(&TokKind::Enum) && !(p.at(&TokKind::Pub) && matches!(p.peek(1).kind, TokKind::Enum)) {
                 p.diags.error("E012", at, "'@non_exhaustive' must precede an enum declaration");
@@ -61,6 +66,14 @@ pub fn parse_module(name: String, file: FileId, tokens: &[Token], arena: &mut Ar
                 if let (Some(at), Decl::Enum { non_exhaustive, span, .. }) = (attr, &mut d) {
                     *non_exhaustive = true;
                     span.start = at.start;
+                }
+                if let Some((at, tag)) = intrinsic {
+                    if let Decl::Fn(f) = &mut d && f.recv.is_none() && f.type_params.is_empty() {
+                        f.intrinsic = Some(tag);
+                        f.span.start = at.start;
+                    } else {
+                        p.diags.error("E012", at, "'@intrinsic' requires a non-generic free function");
+                    }
                 }
                 if pkg {
                     match &mut d {
@@ -92,6 +105,24 @@ pub fn parse_module(name: String, file: FileId, tokens: &[Token], arena: &mut Ar
 }
 
 impl Parser<'_> {
+    fn parse_intrinsic(&mut self) -> Option<(Span, Intrinsic)> {
+        let at = self.bump().span;
+        self.bump();
+        let tag = match (&self.cur().kind, &self.peek(1).kind, &self.peek(2).kind) {
+            (TokKind::LParen, TokKind::Ident(s), TokKind::RParen) if s == "crc32_ieee" => Intrinsic::Crc32Ieee,
+            (TokKind::LParen, TokKind::Ident(s), TokKind::RParen) if s == "utf8_valid" => Intrinsic::Utf8Valid,
+            _ => {
+                self.diags.error("E012", at, "expected '@intrinsic(crc32_ieee)' or '@intrinsic(utf8_valid)'");
+                return None;
+            }
+        };
+        self.bump();
+        self.bump();
+        self.bump();
+        while self.eat(&TokKind::Newline) {}
+        Some((at, tag))
+    }
+
     // Precompute matching '}' index + 1 lazily so nested brace lookaheads stay O(1).
     pub(super) fn build_brace_close(&mut self) {
         self.brace_close.resize(self.tokens.len(), 0);

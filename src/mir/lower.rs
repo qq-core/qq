@@ -221,7 +221,7 @@ impl<'a> Lowerer<'a> {
         }
         let is_std_capture = crate::backend::c11::is_std_os_capture_sig(self.c, self.sig);
         Ok(MirFn {
-            id: self.sig.id, source: self.sig.id, name, params: self.params, fallible: self.fallible,
+            id: self.sig.id, source: self.sig.id, intrinsic: self.sig.intrinsic, name, params: self.params, fallible: self.fallible,
             returns_val, has_sret: self.sret_local.is_some(), is_std_capture, sret_size: if self.sret_local.is_some() { self.c.types.layout(self.sig.ret).size as u32 } else { 0 }, frame_size: fs as u32, locals: self.locals, blocks: self.blocks,
         })
     }
@@ -316,7 +316,7 @@ pub(crate) fn try_lower_traced(checked: &Checked, release: bool, unchecked: bool
 fn lower_init_fn(ctx: &LowerCtx<'_>, id: FnId, rodata: &mut RodataPool) -> Result<MirFn, String> {
     let checked = ctx.c;
     let sig = FnSig {
-        id, module: 0, recv: None, recv_enum: None, name: "__qq_init".into(), params: Vec::new(), defaults: Vec::new(),
+        id, module: 0, intrinsic: None, recv: None, recv_enum: None, name: "__qq_init".into(), params: Vec::new(), defaults: Vec::new(),
         ret: checked.types.void, ret_inferred: false, fallible: false, errs_explicit: None,
         errs: ErrSet::new(), declared_effects: Effects::EMPTY, inferred_effects: Effects::EMPTY,
         is_test: false, is_private: false, is_mono: false, has_trust: false, has_arena_trust: false, trust_blocks: 0, sole_write: false, doc: String::new(), span: Span::default(),

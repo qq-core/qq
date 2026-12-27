@@ -363,7 +363,7 @@ impl Parser<'_> {
             self.parse_fn_body(&mut reqs, &mut ens, has_ret, first.is_some() && self.at(&TokKind::Colon))
         };
         FnDecl {
-            is_pkg: false,
+            is_pkg: false, intrinsic: None,
             recv, recv_type_params, name, type_params, fallible, params, ret,
             err_set, header_ends, effects, reqs, ens, body, doc, span: self.span_from(start),
         }

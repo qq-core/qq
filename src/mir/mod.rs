@@ -334,6 +334,7 @@ pub struct MirFn {
     pub id: FnId,
     /// A host entry wrapper has its own MIR id and its original source signature.
     pub(crate) source: FnId,
+    pub intrinsic: Option<crate::types::Intrinsic>,
     pub name: String,
     pub params: Vec<Local>,
     pub fallible: bool,
