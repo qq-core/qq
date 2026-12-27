@@ -13,6 +13,7 @@ import ctypes
 from hashlib import sha256
 import json
 import mmap
+import multiprocessing
 import os
 from pathlib import Path
 import random
@@ -29,7 +30,8 @@ from common import SQLITE_ID, arguments, measure, positive, setup
 
 MAX_WORDS = 1 << 24  # Same bound as the two int64 vectors in sql.c.
 SETTINGS = ("PRAGMA synchronous=FULL", "PRAGMA cache_size=-2048", "PRAGMA wal_autocheckpoint=1000")
-COMMITTED = "UPDATE t SET amount=amount+13 WHERE id=1"
+DELTA = 13
+COMMITTED = f"UPDATE t SET amount=amount+{DELTA} WHERE id=1"
 PENDING = "UPDATE t SET amount=amount+19 WHERE id=1"
 POINT = "SELECT id,bucket,amount FROM t WHERE id=?1"
 CASES = {
@@ -172,13 +174,37 @@ def writer(path, library):
             check(lib.sqlite3_close(handle))
 
 
+def verify_wal(data, stride):
+    magic, version = struct.unpack_from(">II", data)
+    if magic not in (0x377f0682, 0x377f0683) or version != 3007000:
+        raise ValueError("unexpected WAL header")
+    pair = struct.Struct(">II" if magic & 1 else "<II")
+    a = b = 0
+
+    def update(chunk):
+        nonlocal a, b
+        for x, y in pair.iter_unpack(chunk):
+            a = (a + x + b) & 0xffffffff
+            b = (b + y + a) & 0xffffffff
+
+    update(data[:24])
+    if (a, b) != struct.unpack_from(">II", data, 24):
+        raise ValueError("wrong WAL header checksum")
+    for pos in range(32, len(data), stride):
+        update(data[pos:pos + 8])
+        update(data[pos + 24:pos + stride])
+        if (a, b) != struct.unpack_from(">II", data, pos + 16):
+            raise ValueError("wrong WAL frame checksum")
+
+
 def wal_frames(wal, page, spill):
     data = wal.read_bytes()
     stride = 24 + page
     if len(data) != 32 + stride * (2 if spill else 1) or int.from_bytes(data[8:12], "big") != page:
         raise ValueError("unexpected WAL length or page size")
+    verify_wal(data, stride)
     leaf, commit = struct.unpack_from(">II", data, 32)
-    if not leaf or not commit or data[40:48] != data[16:24]:
+    if not 0 < leaf <= commit or data[40:48] != data[16:24]:
         raise ValueError("missing committed WAL frame")
     if spill:
         offset = 32 + stride
@@ -189,6 +215,63 @@ def wal_frames(wal, page, spill):
     return data
 
 
+def read_snapshot(path, channel):
+    with channel:
+        with closing(sqlite3.connect(path, timeout=0)) as db:
+            configure(db)
+            db.execute("BEGIN")
+            before = db.execute(POINT, {"1": 1}).fetchall()
+            channel.send(before)
+            try:
+                channel.recv()
+            except EOFError:
+                return
+            held = db.execute(POINT, {"1": 1}).fetchall()
+            db.rollback()
+            latest = db.execute(POINT, {"1": 1}).fetchall()
+        channel.send((held, latest))
+
+
+@contextmanager
+def pinned_reader(path, pin):
+    if not pin:
+        yield None
+        return
+    # A separate process keeps its locks independent of the writer and its SQLite library.
+    context = multiprocessing.get_context("spawn")
+    parent, child = context.Pipe()
+    reader = context.Process(target=read_snapshot, args=(path, child))
+    reader.start()
+    child.close()
+    try:
+        if not parent.poll(15):
+            raise ValueError("snapshot reader did not start")
+        before = parent.recv()
+
+        def verify():
+            parent.send(True)
+            if not parent.poll(15):
+                raise ValueError("snapshot reader did not finish")
+            held, latest = parent.recv()
+            if any(type(v) is not int for rows in (before, held, latest) for row in rows for v in row):
+                raise ValueError("expected integer snapshot values")
+            if len(before) != 1 or held != before:
+                raise ValueError("the pinned reader lost its original snapshot")
+            key, bucket, amount = before[0]
+            if latest != [(key, bucket, amount + DELTA)]:
+                raise ValueError("the fresh snapshot differs from the committed update")
+
+        yield verify
+    finally:
+        parent.close()
+        reader.join(15)
+        if reader.is_alive():
+            reader.terminate()
+            reader.join()
+    if reader.exitcode:
+        raise ValueError(f"snapshot reader returned {reader.exitcode}")
+
+
 @contextmanager
 def active_writer(path, enabled, args):
     if not enabled:
@@ -196,16 +279,19 @@ def active_writer(path, enabled, args):
         return
     # Keep this descriptor open until SQLite releases the writer's POSIX locks.
     # Its last-close checkpoint could otherwise hide a read that modified the main image.
-    with path.open("rb") as image, writer(path, args.wal_spill):
+    with path.open("rb") as image, pinned_reader(path, args.wal_pin) as verify, writer(path, args.wal_spill):
         original = image.read()
         wal = Path(str(path) + "-wal")
+        identity = wal.stat()
         before = wal_frames(wal, args.page, args.wal_spill)
         yield
         image.seek(0)
         if not os.path.samestat(os.fstat(image.fileno()), path.stat()) or image.read() != original:
             raise ValueError("the main database changed during the WAL read")
-        if wal.read_bytes() != before:
+        if not os.path.samestat(identity, wal.stat()) or wal.read_bytes() != before:
             raise ValueError("the WAL changed during the read")
+        if verify:
+            verify()
 
 
 def cache_state(path, cold):
@@ -319,6 +405,8 @@ def main():
     parser.add_argument("--seed", type=int, default=13091)
     parser.add_argument("--read-write", action="store_true",
                         help="open reads and reopens with SQLITE_OPEN_READWRITE, keeping the same statements")
+    parser.add_argument("--wal-pin", action="store_true",
+                        help="hold a SQLite reader on the old snapshot throughout the active writer case")
     parser.add_argument("--wal-spill", type=Path, metavar="LIBSQLITE3",
                         help="flush an uncommitted frame in the wal case with the reference SQLite shared library")
     parser.add_argument("--exact-files", action="store_true",
@@ -332,9 +420,10 @@ def main():
     if not sys.platform.startswith("linux") and ("cold" in selected or "warm" in selected):
         parser.error("cold and warm runs require Linux mincore, select other cases with --case")
     programs, report = setup(args)
-    if args.wal_spill and "wal" not in selected:
-        parser.error("--wal-spill needs the wal case")
+    if (args.wal_pin or args.wal_spill) and "wal" not in selected:
+        parser.error("--wal-pin and --wal-spill need the wal case")
     if "wal" in selected:
+        report["wal_pinned_reader"] = args.wal_pin
         report["wal_uncommitted_frames"] = int(bool(args.wal_spill))
         if args.wal_spill:
             report["wal_writer_sha256"] = sha256(args.wal_spill.read_bytes()).hexdigest()
