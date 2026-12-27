@@ -77,8 +77,16 @@ node_runner_traced(wasm_path str, is_test bool) Buf uses alloc mem:
  sb.push(wasm_node.TEXT_CODECS)
  wasm_node.push_file_state(&sb)
  sb.push("const trStack=[],trChunks=[]; let trCnt=0,trCurFn=0,trCurLine=0;\n")
- sb.push("function trPush(w0,ln,v){if(!trPath||trCnt>=262144)return;trCnt++;const b=Buffer.allocUnsafe(16);b.writeUInt32LE(w0>>>0,0);b.writeUInt32LE(ln>>>0,4);b.writeBigUInt64LE(BigInt.asUintN(64,v),8);trChunks.push(b);}\n")
- sb.push("function trFlush(){if(trPath)fs.writeFileSync(trPath,Buffer.concat(trChunks));}\n")
+ // Commit a record only after writing all 16 bytes.
+ sb.push("function trPush(w0,ln,v){\n")
+ sb.push(" if(!trPath||trCnt>=262144)return;\n")
+ sb.push(" const i=trCnt>>>8,o=(trCnt&255)*16;\n")
+ sb.push(" const b=trChunks[i]??=Buffer.allocUnsafe(4096);\n")
+ sb.push(" b.writeUInt32LE(w0>>>0,o);b.writeUInt32LE(ln>>>0,o+4);b.writeBigUInt64LE(BigInt.asUintN(64,v),o+8);\n")
+ sb.push(" trCnt++;\n")
+ sb.push("}\n")
+ // Copy only the initialized record prefix of the last block.
+ sb.push("function trFlush(){if(trPath)fs.writeFileSync(trPath,Buffer.concat(trChunks,trCnt*16));}\n")
  sb.push("function trLine(l){trCurLine=l>>>0;}\n")
  sb.push("function trEv(w0,l,v){\n")
  sb.push(" const k=(w0>>>24)&0xff,f=w0&0xffffff,ln=l>>>0;\n")
