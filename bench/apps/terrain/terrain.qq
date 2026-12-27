@@ -36,7 +36,7 @@ main() int uses io alloc:
  for y..height:
   src=8+y*width
   dst=(y+1)*stride+1
-  _=bytes.copy_slice(grid[dst..],data[src..src+width])
+  for x..width: grid[dst+x]=data[src+x]
  cost=distances(grid[..],stride)
  // Pack rows in place. Every destination starts before its source.
  for y..height: mem.copy_within(cost[..],y*width,(y+1)*stride+1,width)
