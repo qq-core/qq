@@ -1,8 +1,8 @@
-/// System V transfers use the first six argument registers. Calls with
-/// continuations preserve the nonvolatile homes before the first move.
+/// System V terminal transfers reuse the incoming argument homes.
+/// Calls with continuations preserve their nonvolatile homes.
 import mir/mir_transfer;import mir/mir_sequence;import x64_asm.*;import mir_bridge: Body
 
-import ast;import mir/mir_alloc;import mir/mir_x64;import mir/mir_ir: ABSENT
+import ast;import mir/mir_alloc;import mir/mir_locations;import mir/mir_x64;import mir/mir_ir: ABSENT
 
 struct Out: core mir_x64.Emit,kept uint
 Out.close() uses alloc: core.close()
@@ -51,16 +51,54 @@ Out.transfer(fid uint) uses alloc:
  pos=core.a.rel32_slot()
  core.a.add_fix(FX_FN,pos,fid)
 
+Out.finish(fid,size uint) ?Body uses alloc:
+ if core.a.overflow||core.a.code.len>size: return none
+ Body{=fid code=core.a.code.take() fixes=core.a.fixes.take()}
+
+_stack_off(i uint) int: ((i-5)*8) as int
+_stack_reg(i uint) uint: if i<6: x64_rt_linux.arg_reg(false,i) else: R11
+
+// R11 holds the allocator's cycle cell. Stack-to-stack moves use R10.
+Out.stack_copy(mv mir_alloc.Move,incoming uint) uses alloc:
+ from_stack=mv.src>=6&&mv.src<incoming
+ to_stack=mv.dst>=6&&mv.dst<incoming
+ if from_stack:
+  r=if to_stack: R10 else: _stack_reg(mv.dst)
+  core.a.load(r,RSP,_stack_off(mv.src),8)
+  if to_stack: core.a.store(RSP,_stack_off(mv.dst),r,8)
+ elif to_stack: core.a.store(RSP,_stack_off(mv.dst),_stack_reg(mv.src),8)
+ else: core.copy(_stack_reg(mv.dst),_stack_reg(mv.src))
+
+// The callee must fit above the original return address. With only
+// parameters in the first block, the plan has a single edge to emit.
+_stack(sm const *tys.Sema,fid,size,target uint) ?Body uses alloc:
+ use m=mir_bridge_tail.lower(sm,fid,target,64) else return none
+ b=m.blocks[0]
+ n=b.params
+ if n<=6||b.end!=n||m.blocks[1].params>n: return none
+ use p=mir_alloc.allocate(&m,n,transfer=true) else return none
+ if p.regs!=n||p.slots!=0||!mir_locations.valid(&m,&p,transfer=true): return none
+ if !mir_bridge_tail.matches(sm,&m,target,fid): return none
+ use out=Out{}
+ for mv in p.moves: out.stack_copy(mv,n)
+ out.transfer(target)
+ out.finish(fid,size)
+
 pkg select(sm const *tys.Sema,fid,size uint,fixes const []Fix) ?Body uses alloc:
- if fixes.len==0||fixes[0].kind!=FX_FN||fixes.len!=sm.fns[fid].body_n: return none
+ f=sm.fns[fid]
+ if fixes.len==0||fixes[0].kind!=FX_FN||fixes.len!=f.body_n: return none
  use out=Out{}
  if fixes.len==1:
-  if !mir_transfer.select(&out,sm,fid,fixes[0].a,6,1): return none
+  target=fixes[0].a
+  args=f.par_n+(f.recv!=ast.NO) as uint
+  if args>6: return _stack(sm,fid,size,target)
+  if !mir_transfer.select(&out,sm,fid,target,6,1):
+   // Six explicit words can still have a hidden result slot.
+   return if args==6: _stack(sm,fid,size,target) else: none
  else:
   use targets=vec.with_cap<uint>(fixes.len)
   for fx in fixes:
    if fx.kind!=FX_FN: return none
    targets.push(fx.a)
   if !mir_sequence.select(&out,sm,fid,targets[..],6,5): return none
- if out.core.a.code.len>size: return none
- Body{=fid code=out.core.a.code.take() fixes=out.core.a.fixes.take()}
+ out.finish(fid,size)
