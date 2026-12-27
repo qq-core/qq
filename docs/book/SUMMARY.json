@@ -5,7 +5,11 @@
       "title": "The language",
       "chapters": [
         "getting-started",
-        "syntax-and-types"
+        "syntax-and-types",
+        "structs-enums-interfaces",
+        "optionals-and-errors",
+        "effects-and-capabilities",
+        "closures-and-modules"
       ]
     }
   ]

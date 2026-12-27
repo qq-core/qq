@@ -110,6 +110,53 @@ Integer `+`, `-` and `*` wrap. The checked functions return `none` on overflow. 
 
 Integer division and remainder by zero trap. So does indexing outside an array. Those checks stay on in a normal `--release` build. The compiler can leave out a check it proves unnecessary.
 
+### Take a byte from a larger number
+
+Two bytes arrive in one integer. You can isolate the low byte with a mask, then shift right to get the next one.
+
+```qq test
+low_byte(n uint) byte: n&0xff
+
+test "two bytes of a reading":
+ n uint=0x1234
+ assert(low_byte(n)==0x34)
+ assert(low_byte(n>>8)==0x12)
+ assert(low_byte(n) in (0x12,0x34))
+```
+
+*Listing 1.2e. Extracting bytes with a mask and a shift*
+
+The mask leaves at most eight bits, so qq accepts the result as a `byte`. A plain `uint` could be too large. The last line checks membership in a list of values. The parentheses keep the commas inside the argument to `assert`.
+
+## Start partway through an array
+
+Let's find the position of the highest reading. When two readings tie, keep the first. A caller can ask to start further along the array.
+
+```qq test
+peak_from(xs const []uint,start uint=0) uint req start<xs.len ens start<=ret<xs.len:
+ best=start
+ for i in start+1..xs.len inv start<=best<i:
+  if xs[i]>xs[best]: best=i
+ best
+
+test "keep the first maximum in the search":
+ xs=[9,5,7,7]
+ assert(peak_from(xs)==0)
+ assert(peak_from(start=1 xs=xs)==2)
+```
+
+*Listing 1.2f. Finding the first maximum from a chosen index*
+
+The first call uses the default `start=0`. The second names the arguments and skips the 9. The two sevens tie. Only a larger value changes `best`, so the result is 2. Named arguments bind by name and evaluate in the order you wrote them.
+
+Read the conditions around the loop as three promises.
+
+- `req` gives the caller a precondition. There must be a reading at `start`.
+- `inv` gives the loop an invariant. At the start of each iteration, `best` belongs to the part we've searched.
+- `ens` gives the function a postcondition. The result `ret` must be an index in the requested range.
+
+A failed check traps. By default, qq checks these conditions at run time unless it proves a check redundant. A normal `--release` build omits loop invariant checks and keeps unproved preconditions and postconditions. If empty input is routine, use an optional result instead of requiring the caller to supply a reading.
+
 ## Arrays own their elements, slices borrow them
 
 ```qq test
@@ -125,7 +172,7 @@ test "the middle pair is a window into the array":
  assert(readings[..0].len==0)
 ```
 
-*Listing 1.2e. Changing the array through a slice*
+*Listing 1.2g. Changing the array through a slice*
 
 `uint[4]` holds four integers inline. Assigning this array of integers to `copy` copies them. `readings[1..3]` gives `raise_first` a slice starting at index 1 and ending just before index 3. The first element of the slice is the second element of the array.
 
@@ -157,7 +204,7 @@ reset(readings const []uint):
  readings[0]=0
 ```
 
-*Listing 1.2f. Trying to write through a read-only view*
+*Listing 1.2h. Trying to write through a read-only view*
 
 ```text
 main.qq:2:2: error[E114]: cannot mutate through 'const' pointer or immutable target
@@ -177,7 +224,7 @@ test "only the first reading changes":
  assert(x[0]==0 && x[1]==21)
 ```
 
-*Listing 1.2g. Asking for a writable slice*
+*Listing 1.2i. Asking for a writable slice*
 
 For a single element, `*uint` points to writable storage and `const *uint` lets you read it. `&x` takes the address of `x` and `*p` reads through `p`. A slice carries the length you need to check an index. A pointer to one element doesn't.
 
@@ -199,7 +246,7 @@ test "a byte offset is not a character count":
  assert("é".len==2 && "é"[0]==0xc3)
 ```
 
-*Listing 1.2h. Reading and changing bytes*
+*Listing 1.2j. Reading and changing bytes*
 
 Use `s?[i]` when an index might be missing. It yields `?byte` here, so an empty input simply fails the comparison with `'A'`. `str` and `const []byte` can supply one another. Neither gives the caller permission to change the bytes.
 
@@ -213,9 +260,9 @@ main() uses alloc io:
  puts(view)
 ```
 
-*Listing 1.2i. Borrowing a formatted line*
+*Listing 1.2k. Borrowing a formatted line*
 
-The output is `limit 0020`. Finish using `view` before you change `line`. Without the `str` annotation, `view=line` would move the buffer. For a growing sequence of other types use `Vec<T>`. Writing `xs Vec<uint>=[1,2]` selects a vector. Without that type, `xs=[1,2]` makes a fixed array.
+The output is `limit 0020`. Finish using `view` before you change `line`. Without the `str` annotation, `view=line` would move the buffer. For a growing sequence of other types use `Vec<T>`. Writing `xs Vec<uint>=[1,2]` selects a vector and needs `alloc` for its storage. Without that type, `xs=[1,2]` makes a fixed array.
 
 ## How big is an optional?
 
@@ -230,7 +277,7 @@ main() uses io:
  print_u(size_of<?str>())
 ```
 
-*Listing 1.2j. Measuring optional values*
+*Listing 1.2l. Measuring optional values*
 
 With qq 0.8.21 on 64-bit Linux this prints `8`, `16` and `24`. Even the optional pointer takes more space than its payload. These are layout observations for this compiler. Choose an explicit byte format for data you save to disk.
 
@@ -240,4 +287,4 @@ With qq 0.8.21 on 64-bit Linux this prints `8`, `16` and `24`. Even the optional
 - Use `const []T` for reading and `[]T` when changes should reach the caller.
 - Check arithmetic that determines a length. Use `?[i]` if a missing element is an ordinary result.
 
-So far we've passed one array around. When each reading has a value, a unit and a time, you'll want to give those fields a name. The [type reference](../../SPEC.md#types) covers both individual values and the types you can build from them.
+So far we've passed one array around. Next we'll [keep a value and a sensor name together](structs-enums-interfaces.md). The [type reference](../../SPEC.md#types) covers both individual values and the types you can build from them.
