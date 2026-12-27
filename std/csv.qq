@@ -246,7 +246,10 @@ Reader._next_field<R>(scratch *str.Buf) ?R!badquote uses alloc:
    if m==0 {i+=8;continue}
    lane=ctz(m)>>3;i+=lane;c=(x>>(lane<<3)) as byte
   else: c=src[i]
-  if c==d {pos=i+1;trailing=true;return _field_result<R>(Field{val=src[st..i] end_row=false},plain)}
+  if c==d:
+   pos=i+1;trailing=true
+   return if R.kind=="tuple": _field_result<R>(Field{val=src[st..i] end_row=false},plain)
+   else: Field{val=src[st..i] end_row=false}
   if c<='"':
    if c=='\n' {pos=i+1;trailing=false;return _field_result<R>(Field{val=src[st..i] end_row=true},plain)}
    if c=='\r'&&i+1<n&&src[i+1]=='\n' {pos=i+2;trailing=false;return _field_result<R>(
