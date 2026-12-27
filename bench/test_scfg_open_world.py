@@ -83,6 +83,28 @@ check() int:
  x half=1
  compare(&x,|a,b| (*a as int)-(*b as int))
 """
+    for name, helper, expected in (
+        ("text_value", "text.len as int", ()),
+        ("text_byte", "text[0] as int", ()),
+        ("text_address", "(&text[0]) as int", ("E122",)),
+        ("text_pointer", "trust { text.ptr as int }", ("E122",)),
+    ):
+        yield name, True, expected, f"""mut counter uint
+struct Item: n uint
+cmp_str(text,other str) int: {helper}
+Item.measure(cb Fn(const *uint) int): _=cb(&n)
+Item.label(s str): measure(|p| cmp_str(s,"a")+(*p as int))
+read():
+ item=Item{{3}}
+ item.label("hello")
+"""
+    yield "text_sibling_conversion", True, ("E122",), """mut count uint
+struct Row: data byte[1]
+walk(visit Fn(const *Row) bool) bool { row=Row{[65]}; visit(&row) }
+measure(s str) uint: s.len
+bits(s str) uint: (&s[0]) as uint
+read(tag str) uint { saved=0; _=walk(|r| { defer { saved=bits(r.data) }; measure(tag)>0 }); saved }
+"""
     yield "captured_limit", True, (), walk + "read(limit uint) bool: walk(|s| s.len<=limit)\n"
     yield "captured_comparator", True, (), """mut count=0
 struct Entry: off,len uint

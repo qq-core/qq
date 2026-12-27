@@ -14,6 +14,35 @@ pkg readonly_param(sm *Sema,pt uint) bool:
  if !(pt_t.kind in K_PTR,K_SLICE)||!pt_t.flag: return false
  !ext_mut(sm,pt)&&!ext_mut(sm,pt_t.a)
 
+// Check the body before summaries converge. Even a scalar can encode an address.
+_text_operand(sm *Sema,id,depth uint) bool:
+ if depth==0||id>=sm.ctx.exprs.len||id>=sm.einfo.len: return false
+ info=sm.einfo[id]
+ if info.ty!=T_STR&&!is_scalar_ty(sm,info.ty): return false
+ e=sm.ctx.exprs[id];d=depth-1
+ if e.kind==EK_IDENT: return info.rk==RK_LOCAL
+ if e.kind in EK_INT,EK_BOOL,EK_CHAR,EK_STR: return true
+ if e.kind==EK_FIELD: return e.s=="len"&&sm.einfo[e.a].ty==T_STR&&_text_operand(sm,e.a,d)
+ if e.kind==EK_INDEX: return sm.einfo[e.a].ty==T_STR&&_text_operand(sm,e.a,d)&&_text_operand(sm,e.b,d)
+ if e.kind==EK_BINARY: return _text_operand(sm,e.b,d)&&_text_operand(sm,e.c,d)
+ if e.kind in EK_UNARY,EK_CAST: return is_scalar_ty(sm,sm.einfo[e.b].ty)&&_text_operand(sm,e.b,d)
+ false
+
+_text_reader(sm *Sema,f FnInfo) bool:
+ if f.recv!=NO||f.fallible||!is_scalar_ty(sm,f.ret)||safety_util.fn_eff(f)!=0||f.req_n!=0||f.ens_n!=0: return false
+ text=0
+ for i..f.par_n:
+  ty=sm.fparams[f.par_s+i].ty
+  if ty==T_STR: text++
+  elif !is_scalar_ty(sm,ty): return false
+ if text==0: return false
+ // The standard sort comparator reads the same bytes as str.cmp with word loads.
+ if f.name=="cmp_str"&&safety_util.std_short_name(sm.ctx,f.module)=="_sort_core":
+  return f.par_n==2&&text==2&&f.ret==T_I64
+ if f.has_trust||f.has_arena_trust||f.body_n!=1: return false
+ st=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
+ st.kind==SK_EXPR&&_text_operand(sm,st.a,24)
+
 _independent(sm *Sema,ty uint) bool uses alloc:
  ty!=NO&&ty!=T_ERR&&safety_util.is_send_ty0(sm,ty)
 
@@ -82,15 +111,17 @@ _capture_use(sm *Sema,sum ?const *ScfgSum,id,depth uint,forward bool=false) bool
   if !_independent(sm,clos_ret(t)): return false
   for i..t.b: if !_independent(sm,sm.tids[t.a+i]): return false
  elif !_capture_use(sm,sum,e.a,d): return false
- // A helper can encode a pointer as a scalar even without a store edge.
- // Only known text copies and comparisons may consume a borrowed argument.
  text=false
  n=sm.ctx.explicit_args(&e)
  if ce.rk in RK_FN,RK_METHOD:
   f=sm.fns[ce.r1]
   if f.par_n!=n: return false
-  known=if f.recv==NO: f.name in "cmp","buf_from" else: f.name in "push","as_str"
-  text=known&&safety_util.std_short_name(sm.ctx,f.module)=="str"
+  known=if f.recv==NO: f.name in "cmp","buf_from" else: f.name in "push","push_byte","as_str"
+  text=known&&safety_util.std_short_name(sm.ctx,f.module)=="str"||_text_reader(sm,f)
+  // An inline array can supply borrowed storage to a text or slice parameter.
+  if !text:
+   if f.has_trust||f.has_arena_trust||safety_util.fn_eff(f)!=0: return false
+   for i..f.par_n: if !_independent(sm,sm.fparams[f.par_s+i].ty): return false
   if !text&&f.recv!=NO:
    if sm.ctx.exprs[e.a].kind!=EK_FIELD: return false
    recv=sm.ctx.exprs[e.a].a
@@ -98,6 +129,7 @@ _capture_use(sm *Sema,sum ?const *ScfgSum,id,depth uint,forward bool=false) bool
    if !_independent(sm,sm.einfo[recv].ty):
     facts=sum else return false
     if !_read_method(sm,facts,ce.r1,recv): return false
+ elif ce.rk!=RK_CAPTURE&&!(ce.rk==RK_BUILTIN&&ce.r1==BI_ASSERT): return false
  for i..n:
   v=sm.ctx.cargs[e.d+i].val
   if !_capture_use(sm,sum,v,d)||!text&&!_independent(sm,sm.einfo[v].ty): return false

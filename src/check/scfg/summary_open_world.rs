@@ -116,6 +116,39 @@ fn independent_value(c: &Checked, ty: TyId) -> bool {
         && (scalar(c, ty) || safety_util::is_send_ty(&c.types, &c.program.modules, ty, &mut Vec::new()))
 }
 
+// A scalar result alone does not rule out an encoded address. Inspect only
+// value expressions in the checked body, before call summaries have converged.
+fn text_operand(c: &Checked, id: ExprId, depth: u8) -> bool {
+    let ty = c.ty_of(id);
+    if depth == 0 || ty != c.types.str_ && !scalar(c, ty) { return false; }
+    let read = |e| text_operand(c, e, depth - 1);
+    match c.program.arena.get_expr(id).0 {
+        Expr::Ident(_) => matches!(c.expr_res.get(&id), Some(ExprRes::Local(_))),
+        Expr::Int(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Str(_) => true,
+        Expr::Field { base, name } => name == "len" && c.ty_of(*base) == c.types.str_ && read(*base),
+        Expr::Index { base, idx, .. } => c.ty_of(*base) == c.types.str_ && read(*base) && read(*idx),
+        Expr::Binary { lhs, rhs, .. } => read(*lhs) && read(*rhs),
+        Expr::Unary { inner, .. } | Expr::Cast { inner, .. } => scalar(c, c.ty_of(*inner)) && read(*inner),
+        _ => false,
+    }
+}
+
+fn text_reader(c: &Checked, fid: FnId) -> bool {
+    let f = &c.fns[fid.0 as usize];
+    if f.recv.is_some() || f.recv_enum.is_some() || f.fallible || !scalar(c, f.ret)
+        || f.effective_effects().0 != 0 || !f.params.iter().any(|p| p.1 == c.types.str_)
+        || f.params.iter().any(|p| p.1 != c.types.str_ && !scalar(c, p.1)) { return false; }
+    let Some((id, _, reqs, ensures, body)) = c.fn_bodies.get(fid.0 as usize) else { return false };
+    if *id != fid || !reqs.is_empty() || !ensures.is_empty() { return false; }
+    // The standard sort comparator reads the same bytes as str.cmp with word loads.
+    if f.name == "cmp_str" && safety_util::std_short_name(&c.program.modules, f.module) == Some("_sort_core") {
+        return f.params.len() == 2 && f.params.iter().all(|p| p.1 == c.types.str_) && f.ret == c.types.i64_;
+    }
+    if f.has_trust || f.has_arena_trust || body.len() != 1 { return false; }
+    let crate::ast::Stmt::Expr(e) = *c.program.arena.get_stmt(body[0]).0 else { return false };
+    text_operand(c, e, 24)
+}
+
 fn scalar(c: &Checked, ty: TyId) -> bool {
     matches!(c.types.get(ty), Ty::Bool | Ty::Int { .. } | Ty::Float { .. })
 }
@@ -213,21 +246,25 @@ fn capture_use(c: &Checked, record: Option<&Summary>, id: ExprId, depth: u8, for
                 if effects.0 & (Effects::MEM.0 | Effects::STATE.0) != 0 || !independent_value(c, *ret)
                     || params.iter().any(|&p| !independent_value(c, p)) { return false; }
             } else if !read(*callee) { return false; }
-            // A helper can encode a pointer as a scalar even without a store edge.
-            // Only known text copies and comparisons may consume a borrowed argument.
             let mut text = false;
             if let Some(ExprRes::Fn(fid) | ExprRes::MethodCall { func: fid, .. }) = c.expr_res.get(callee) {
                 let f = &c.fns[fid.0 as usize];
                 if f.params.len() != args.len() { return false; }
-                text = matches!((f.recv, f.name.as_str()), (None, "cmp" | "buf_from") | (Some(_), "push" | "as_str"))
-                    && safety_util::std_short_name(&c.program.modules, f.module) == Some("str");
+                text = matches!((f.recv, f.name.as_str()),
+                    (None, "cmp" | "buf_from") | (Some(_), "push" | "push_byte" | "as_str"))
+                    && safety_util::std_short_name(&c.program.modules, f.module) == Some("str")
+                    || text_reader(c, *fid);
+                // An inline array can supply borrowed storage to a text or slice parameter.
+                if !text && (f.has_trust || f.has_arena_trust || f.effective_effects().0 != 0
+                    || f.params.iter().any(|p| !independent_value(c, p.1))) { return false; }
                 if !text && f.recv.is_some() {
                     let Expr::Field { base, .. } = *c.program.arena.get_expr(*callee).0 else { return false };
                     if !matches!(c.program.arena.get_expr(base).0, Expr::Ident(_))
                         || !independent_value(c, c.ty_of(base))
                         && !record.is_some_and(|sum| read_method(c, sum, *fid, base)) { return false; }
                 }
-            }
+            } else if !matches!(resolved_call(c, id.0),
+                Some(ExprRes::Capture(..) | ExprRes::Builtin(Builtin::Assert))) { return false; }
             args.iter().all(|a| read(a.value) && (text || independent_value(c, c.ty_of(a.value))))
         }
         _ => false,
