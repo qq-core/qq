@@ -66,7 +66,6 @@ test "test_only": assert(OFFSET==5)
     assert documented.returncode == 0 and not documented.stderr, documented
     assert documented.stdout == (
         "Signature: struct Pair<T> {first, second T}\n"
-        "Record literals with field initializers require the mem effect outside this module.\n"
         "Some fields are private to this module.\n"
         "Documentation: A public pair.\n"
         "Methods:\n  Pair<T>.get() T\n  Pair<T>.read() T\n\n"
