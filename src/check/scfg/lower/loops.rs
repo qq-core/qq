@@ -6,16 +6,31 @@ impl<'a> Walker<'a> {
         for &id in invs { self.condition(id); }
     }
 
+    // Only use exact, nontrapping arithmetic to prune the already lowered range edge.
+    fn range_bound(&self, id: ExprId, depth: u8) -> Option<u64> {
+        if self.c.ty_of(id) != self.c.types.u64_ { return None; }
+        match (self.expr(id), self.c.expr_res.get(&id)) {
+            (Expr::Int(n), _) | (Expr::Ident(_), Some(ExprRes::Const(n))) => Some(*n),
+            (Expr::Binary { op, lhs, rhs }, _) if depth != 0
+                && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem) => {
+                let a = self.range_bound(*lhs, depth - 1)?;
+                let b = self.range_bound(*rhs, depth - 1)?;
+                match op {
+                    BinOp::Add => a.checked_add(b),
+                    BinOp::Sub => a.checked_sub(b),
+                    BinOp::Mul => a.checked_mul(b),
+                    BinOp::Div => a.checked_div(b),
+                    BinOp::Rem => a.checked_rem(b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn empty_range(&self, sid: StmtId) -> bool {
         let Stmt::ForRange { start, end, inclusive, .. } = *self.stmt_ref(sid).0 else { return false };
-        let bound = |id| {
-            if self.c.ty_of(id) != self.c.types.u64_ { return None; }
-            match (self.expr(id), self.c.expr_res.get(&id)) {
-                (Expr::Int(n), _) | (Expr::Ident(_), Some(ExprRes::Const(n))) => Some(*n),
-                _ => None,
-            }
-        };
-        let (Some(lo), Some(hi)) = (bound(start), bound(end)) else { return false };
+        let (Some(lo), Some(hi)) = (self.range_bound(start, 8), self.range_bound(end, 8)) else { return false };
         lo > hi || (lo == hi && !inclusive)
     }
 

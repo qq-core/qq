@@ -4,12 +4,22 @@ import tys.*
 import scfg_ir.*
 import scfg_lower_util.*
 
-pkg range_bound(sm *Sema,id uint) ?uint:
+// Only use exact, nontrapping arithmetic to prune the already lowered range edge.
+pkg range_bound(sm *Sema,id uint,depth uint=8) ?uint:
  if id>=sm.einfo.len||sm.einfo[id].ty!=T_U64: return none
  e=sm.ctx.exprs[id]
  if e.kind==EK_INT: return e.ival
  if e.kind==EK_IDENT&&sm.einfo[id].rk==RK_CONST: return sm.einfo[id].r1
- none
+ if depth==0||e.kind!=EK_BINARY||e.a<BO_ADD||e.a>BO_REM: return none
+ a=range_bound(sm,e.b,depth - 1) else return none
+ b=range_bound(sm,e.c,depth - 1) else return none
+ max=0xffff_ffff_ffff_ffff
+ match e.a:
+  BO_ADD: if b<=max - a: a+b else: none
+  BO_SUB: if b<=a: a - b else: none
+  BO_MUL: if b==0||a<=max/b: a*b else: none
+  BO_DIV: if b!=0: a/b else: none
+  _: if b!=0: a%b else: none
 
 pkg empty_range(sm *Sema,sid uint) ?bool:
  st=sm.ctx.stmts[sid]

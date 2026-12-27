@@ -133,6 +133,9 @@ check() uses state:
         ("one_inclusive", "for i..=0 inv Temp{1}.n==1: break", stale),
         ("empty_inclusive", "for i in 1..=0 inv Temp{1}.n==1: break", []),
         ("descending", "for i in 2..1 if true inv Temp{1}.n==1: break", []),
+        ("computed_empty", "for i..(1 - 1) if true inv Temp{1}.n==1: break", []),
+        ("computed_descending", "for i in (6/2)..=(2*1) inv Temp{1}.n==1: break", []),
+        ("computed_one_inclusive", "for i..=(2%2) inv Temp{1}.n==1: break", stale),
         # Renew the loan after entry to isolate the post-check.
         ("continue", "for i..=0 inv Temp{1}.n==1 { p=&g; continue }", stale),
         ("break", "for i..=0 inv Temp{1}.n==1 { p=&g; break }", []),
