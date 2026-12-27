@@ -111,12 +111,13 @@ push_loc_p(ctx *Ctx, sb *Buf, fi, mod_fi, ln uint, show bool, pref str) uses all
   sb.push_byte(' '); sb.push(p)
  sb.push_byte(':'); sb.push_u64(ln)
 
-push_mod_hdr_p(ctx *Ctx, m Mod, lines bool, pref str, sb *Buf) uses alloc:
+push_mod_hdr_p(ctx *Ctx,m Mod,lines bool,pref str,sb *Buf,show_reexports bool=true) uses alloc:
  if lines && m.file < ctx.files.len:
   p = ctx.files[m.file].path
   if pref.len > 0 && str.starts_with(p, pref): p = p[pref.len..]
   sb.push(p); sb.push_byte('\n')
  else { sb.push(m.name); sb.push(".qq\n") }
+ if show_reexports: sigs_reexports.push(ctx,m,SigsOpts{=lines},sb)
 
 lookup_fn_id(sm *Sema,mi uint,fd FnDecl) uint uses alloc mem:
  if fd.rtp_n!=0||fd.tp_n!=0: return NO

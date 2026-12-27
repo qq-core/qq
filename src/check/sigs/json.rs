@@ -1,4 +1,4 @@
-use super::{SigsOpts, fmt_type_expr, show_mod};
+use super::{SigsOpts, declared_reexports, fmt_type_expr, show_mod};
 use crate::ast::{Arena, Decl, FieldDecl, FnDecl, TypeExpr};
 use crate::check::Checked;
 use crate::span::json_esc;
@@ -148,7 +148,16 @@ impl Checked {
             fns.sort_by_key(|(offset, _)| *offset);
             let fns = fns.into_iter().map(|(_, f)| f).collect();
             out.push_str(&format!("{{{}", json_kv("name", &m.name)));
-            for (k, v) in [("consts", consts), ("globals", globals), ("err_aliases", aliases), ("enums", enums), ("structs", structs), ("ifaces", ifaces), ("externs", externs), ("fns", fns)] {
+            let reexports = declared_reexports(m).map(|(imp, items)| {
+                let path = json_kv("path", &imp.path);
+                let items = json_str_arr(items.iter().map(|(name, _)| name.as_str()));
+                format!("{{{path},\"items\":{items}}}")
+            }).collect();
+            for (k, v) in [
+                ("consts", consts), ("globals", globals), ("err_aliases", aliases),
+                ("enums", enums), ("structs", structs), ("ifaces", ifaces), ("externs", externs), ("fns", fns),
+                ("reexports", reexports),
+            ] {
                 if !v.is_empty() { out.push_str(&format!(",\"{k}\":[{}]", v.join(","))); }
             }
             out.push('}');

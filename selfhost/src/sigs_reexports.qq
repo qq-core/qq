@@ -1,0 +1,27 @@
+/// Shared signature output for declared public imports.
+
+import ast.*
+
+pkg push(ctx *Ctx,m Mod,opts sigs.SigsOpts,sb *Buf) uses alloc:
+ opened=false
+ for i in m.imp_s..m.imp_s+m.imp_n:
+  imp=ctx.imports[i]
+  if !imp.reexport||imp.kind!=IK_LIST: continue
+  if opts.json:
+   sigs.j_open(sb,&opened,"reexports")
+   sb.push("{\"path\":")
+   sigs.push_jstr(sb,imp.path)
+   sb.push(",\"items\":[")
+  else:
+   sb.push("pub import ")
+   doc.push_str_lit(imp.path,sb,false)
+   sb.push(": ")
+  for j..imp.item_n:
+   if j>0: sb.push(if opts.json: "," else: ", ")
+   item=ctx.imp_items[imp.item_s+j]
+   if opts.json: sigs.push_jstr(sb,item.name) else: sb.push(item.name)
+  if opts.json: sb.push("]}")
+  else:
+   sigs.push_loc_p(ctx,sb,m.file,m.file,imp.line,opts.lines,"")
+   sb.push_byte('\n')
+ if opened: sb.push_byte(']')

@@ -14,6 +14,17 @@ impl Checked {
         for (mi, m) in self.program.modules.iter().enumerate() {
             if !show_mod(opts, mi) { continue; }
             out.push_str(&format!("{}.qq\n", m.name));
+            for (imp, items) in declared_reexports(m) {
+                out.push_str("pub import ");
+                out.push_str(&super::defaults::fmt_literal(imp.path.as_bytes(), '"'));
+                out.push_str(": ");
+                for (i, (name, _)) in items.iter().enumerate() {
+                    if i != 0 { out.push_str(", "); }
+                    out.push_str(name);
+                }
+                if let Some(line) = source_line(opts, sm, imp.span) { out.push_str(&format!(":{line}")); }
+                out.push('\n');
+            }
             for d in &m.decls {
                 if let Some(line) = self.fmt_decl_sig(mi, d, opts, sm) {
                     push_line_prefix(&mut out, opts, sm, decl_span(d)); out.push_str(&line); out.push('\n');
@@ -184,6 +195,13 @@ impl Checked {
     }
 }
 
+fn declared_reexports(m: &Module) -> impl Iterator<Item = (&ImportDecl, &[(String, Span)])> {
+    m.imports.iter().filter_map(|imp| {
+        if imp.reexport && let ImportItems::List(items) = &imp.items { Some((imp, items.as_slice())) }
+        else { None }
+    })
+}
+
 fn show_mod(opts: &SigsOpts, mi: usize) -> bool { opts.only_modules.as_ref().is_none_or(|ms| ms.contains(&mi)) }
 fn show_member(opts: &SigsOpts, name: &str) -> bool { !opts.only_pub || !name.starts_with('_') }
 #[derive(Default)]
@@ -237,9 +255,13 @@ fn fmt_names<'a>(items: impl Iterator<Item = Named<'a>>, keep_uint: bool, params
 }
 
 fn push_line_prefix(out: &mut String, opts: &SigsOpts, sm: Option<&SourceMap>, span: Span) {
-    if opts.lines && let Some(sm) = sm && (span.file.0 as usize) < sm.files.len() {
-        out.push_str(&format!("L{} ", sm.get(span.file).line_col(span.start).0));
-    }
+    if let Some(line) = source_line(opts, sm, span) { out.push_str(&format!("L{line} ")); }
+}
+
+fn source_line(opts: &SigsOpts, sm: Option<&SourceMap>, span: Span) -> Option<usize> {
+    if !opts.lines { return None; }
+    let file = sm?.files.get(span.file.0 as usize)?;
+    Some(file.line_col(span.start).0)
 }
 
 fn append_contracts(out: &mut String, arena: &Arena, reqs: &[ExprId], ens: &[ExprId], sm: Option<&SourceMap>) {

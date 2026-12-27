@@ -273,7 +273,7 @@ pub(super) fn fmt_default_expr(arena: &Arena, id: ExprId, sm: Option<&SourceMap>
 }
 
 // Match signature display in qq. Preserve valid UTF-8, escape other bytes individually.
-fn fmt_literal(bytes: &[u8], quote: char) -> String {
+pub(super) fn fmt_literal(bytes: &[u8], quote: char) -> String {
     let mut s = String::with_capacity(bytes.len() + 2);
     s.push(quote);
     let text = std::str::from_utf8(bytes);

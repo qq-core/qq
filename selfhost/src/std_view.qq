@@ -355,7 +355,7 @@ format_std_modules(ctx *Ctx, as_json, show_all bool) Buf uses alloc mem io:
  for mi..ctx.mods.len:
   m = ctx.mods[mi]
   if mi > 0: sb.push_byte('\n')
-  push_mod_hdr_p(ctx, m, true, pref, &sb)
+  push_mod_hdr_p(ctx,m,true,pref,&sb,false)
   has_src = m.file < ctx.files.len
   src = if has_src: ctx.files[m.file].src else: ""
   use li = build_lines(src); use comments = doc_comments.Index{}

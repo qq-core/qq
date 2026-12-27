@@ -451,6 +451,7 @@ _fmt_ast_json(ctx *Ctx, opts SigsOpts, sb *Buf, linked ?const *find.ErrAliases):
     if idx=templates.get(fd.recv) { rec=ctx.decls[idx]; fd.rtp_s=rec.a; fd.rtp_n=rec.b }
    j_open(sb,&sf,"fns"); j_fn(ctx,fd,opts,sb,&tmp,if fd.tp_n>0||fd.rtp_n>0: &locals else: aliases)
   if sf: sb.push_byte(']')
+  sigs_reexports.push(ctx,m,opts,sb)
   sb.push_byte('}')
  sb.push("]}\n")
 
