@@ -133,7 +133,7 @@ _local_type(use v *View,e Expr) uint:
  if lang==GO&&e.kind in EK_TRY,EK_CATCH: return view_names.expr_type(v,e.a)
  if e.kind==EK_CALL&&(lang==GO||receiver.len>0):
   di=view_names.declaration(v,e)
-  if di!=NO: return fndecls[di].ret
+  if di!=NO: return if lang==PY: view_format.local_result(v,e,di) else: fndecls[di].ret
  v.bound_type(e)
 _binding(v *View,name str,id,elem uint) Binding:
  kind=view_loop.iteration(v,id);ty=_local_type(v,v.tree.exprs[id])

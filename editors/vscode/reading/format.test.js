@@ -46,6 +46,7 @@ _plain(value uint) str.Buf uses alloc:
 `
   for (const eol of ['\n', '\r\n']) {
     checkProjection(source.replaceAll('\n', eol), read, preview, style)
+    checkBooleanResults(read, preview, style, eol)
     if (style !== 2) checkSignedConstants(read, preview, style, eol)
     checkWideLiterals(read, preview, style, eol)
   }
@@ -116,6 +117,80 @@ function checkProjection(source, read, preview, style) {
     const raw = read('_next() uint!read: 1\nf(n uint) bool!read:\n _=f"{n}"\n 0<_next()?<3\n', style)
     assert.ok(raw.mixed, raw.text)
     assert.doesNotMatch(raw.text, /import "fmt"/)
+  }
+}
+
+function checkBooleanResults(read, preview, style, eol) {
+  const slots = Array(40).fill('{_ready(yes)}').join('|')
+  const source = String.raw`struct State: active bool, label str
+_ready(flag bool) bool: flag
+_status(s const *State, yes bool) Buf uses alloc: f"π{s.active}|{_ready(yes)}|{s.label}"
+_binary(s State) Buf uses alloc: f"\xff{_ready(s.active)}"
+_shadow(_ready fn(uint) uint) Buf uses alloc: f"{_ready(12)}"
+_generic<bool>(value bool, s State) Buf uses alloc: f"generic={value}:{s.active}:{_ready(s.active)}"
+struct Other: active uint
+_identity<State>(value State) State: value
+_scalar<bool>(value bool) bool: value
+State._inferred() Buf uses alloc:
+ other=_identity<Other>(Other{7})
+ n=_scalar<uint>(8)
+ f"{other.active}:{n}"
+State._is_active() bool: active
+Other._is_active() uint: active
+_method_shadow<State>(value State) Buf uses alloc: f"{value._is_active()}"
+_method(s State) Buf uses alloc: f"{s._is_active()}"
+_keep<T>(flag bool, _unused T) bool: flag
+State._proven() Buf uses alloc:
+ answer=self._is_active()
+ generic=_keep(false, 11)
+ typed State=_identity<State>(State{true, "ok"})
+ f"{answer}:{generic}:{typed.active}"
+_later() bool: true
+State._shadow_later() Buf uses alloc:
+ ready=_later()
+ if active:
+  _later fn() uint=|| 7
+  return f"{ready}:{_later()}"
+ f""
+_wide(yes bool) Buf uses alloc: f"${slots}"
+`.replaceAll('\n', eol)
+  const { sites, ...view } = read(source, style)
+  const { text, lines } = view
+  assert.ok(!view.paused && !view.mixed, text)
+  assert.deepEqual(preview(source, style), view)
+  const offset = source.indexOf('π{') + 'π{'.length
+  for (const [marker, name] of [
+    ['s.active}', 's'], ['active}', 'active'], ['_ready(yes)', '_ready'], ['yes)}', 'yes'],
+    ['s.label}', 's'], ['label}', 'label'], ['_ready(s.active)', '_ready'], ['active)}', 'active']
+  ]) {
+    const start = source.indexOf(marker, offset)
+    const links = sites.filter(site => site.symbol && site.start === start)
+    assert.equal(links.length, 1, marker)
+    const { at, value } = links[0]
+    assert.equal(value, name, marker)
+    assert.equal(text.slice(at, at + value.length), value)
+    assert.equal(lines[text.slice(0, at).split('\n').length - 1], source.slice(0, start).split('\n').length)
+  }
+  if (style === 1) {
+    for (const part of text.matchAll(/'true' if | else 'false'/g)) {
+      assert.ok(sites.every(site => site.at >= part.index + part[0].length || site.at + site.value.length <= part.index))
+    }
+    assert.ok(text.includes(`f"${Array(40).fill("{'true' if _ready(yes) else 'false'}").join('|')}"`), text)
+    assert.ok(text.includes(`f"π{'true' if s.active else 'false'}|{'true' if _ready(yes) else 'false'}|{s.label}"`), text)
+    assert.ok(text.includes(String.raw`b"\xff" + f"{'true' if _ready(s.active) else 'false'}".encode()`), text)
+    assert.ok(text.includes('f"{_ready(12)}"'), text)
+    assert.ok(text.includes('f"{value._is_active()}"'), text)
+    assert.ok(text.includes(`f"{'true' if s._is_active() else 'false'}"`), text)
+    assert.ok(text.includes(`f"generic={value}:{'true' if s.active else 'false'}:{'true' if _ready(s.active) else 'false'}"`), text)
+    assert.ok(text.includes('f"{other.active}:{n}"'), text)
+    assert.ok(text.includes(`f"{'true' if ready else 'false'}:{_later()}"`), text)
+    assert.ok(text.includes(`f"{'true' if answer else 'false'}:{'true' if generic else 'false'}:{'true' if typed.active else 'false'}"`), text)
+  } else if (style === 2) {
+    assert.ok(text.includes('`π${s.active}|${_ready(yes)}|${s.label}`'), text)
+    assert.ok(text.includes('`generic=${value}:${s.active}:${_ready(s.active)}`'), text)
+  } else {
+    assert.ok(text.includes('fmt.Sprintf("π%v|%v|%v", s.active, _ready(yes), s.label)'), text)
+    assert.ok(text.includes('fmt.Sprintf("generic=%v:%v:%v", value, s.active, _ready(s.active))'), text)
   }
 }
 

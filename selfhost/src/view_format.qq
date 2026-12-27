@@ -67,23 +67,42 @@ _byte_element(use v *View,ty uint) bool:
  elem=tree.tys[ty]
  elem.kind==TE_NAMED&&elem.s in "byte","u8"&&!view_names.type_parameter(v,elem.s)
 
-// A local generic signature can use `bytes` as a type parameter.
-_byte_operand_type(use v *View,e Expr) uint:
+// A generic parameter may denote a different scalar or record. Bind the
+// result while the callee still resolves in its original scope.
+pkg local_result(use v *View,e Expr,di uint) uint:
  with tree
- if e.kind==EK_CALL:
-  di=view_names.declaration(v,e)
-  if di!=NO&&fndecls[di].tp_n==0&&fndecls[di].rtp_n==0: return fndecls[di].ret
- elif e.kind==EK_FIELD:
-  base=exprs[e.a]
-  ty=if base.kind in EK_CAST,EK_STRUCT: base.a else: NO
-  if base.kind==EK_IDENT:
-   if b=v.binding(base.s): ty=b.ty
-  owner=if ty<tys.len&&tys[ty].kind==TE_PTR: tys[ty].a else: ty
-  if owner<tys.len&&tys[owner].kind==TE_NAMED&&!view_names.type_parameter(v,tys[owner].s):
-   if field=view_names.local_field(tree,ty,e.s): return field.ty
+ if fndecls[di].recv.len>0:
+  if exprs[e.a].kind==EK_IDENT&&fields_of.len>0: return NO
+  if view_names.type_parameter(v,fndecls[di].recv): return NO
+ f=&fndecls[di];ret=f.ret
+ if f.tp_n==0&&f.rtp_n==0||ret>=tys.len: return ret
+ t=tys[ret]
+ if t.kind==TE_PTR: t=tys[t.a]
+ if t.kind!=TE_NAMED: return ret
+ for i..f.tp_n: if strs[f.tp_s+i]==t.s: return NO
+ for i..f.rtp_n: if strs[f.rtp_s+i]==t.s: return NO
+ ret
+
+_field_type(use v *View,e Expr) uint:
+ with tree
+ base=exprs[e.a]
+ ty=if base.kind in EK_CAST,EK_STRUCT: base.a else: NO
+ if base.kind==EK_IDENT:
+  if b=v.binding(base.s): ty=b.ty
+ owner=if ty<tys.len&&tys[ty].kind==TE_PTR: tys[ty].a else: ty
+ if owner<tys.len&&tys[owner].kind==TE_NAMED&&!view_names.type_parameter(v,tys[owner].s):
+  if field=view_names.local_field(tree,ty,e.s): return field.ty
  NO
 
-_bytes(use v *View,id uint) bool:
+const _TEXT byte=0
+const _BYTES byte=1
+const _BOOLEAN byte=2
+
+_is_bool(ctx const *Ctx,ty uint) bool:
+ ty<ctx.tys.len&&ctx.tys[ty].kind==TE_NAMED&&ctx.tys[ty].s=="bool"
+
+// A call or field may settle whether a slot needs bytes or a Boolean spelling.
+_slot_kind(use v *View,id uint,check_bool bool=false) byte:
  with tree
  sliced=false;alias=false
  for _..16:
@@ -92,21 +111,32 @@ _bytes(use v *View,id uint) bool:
   ty=NO
   if e.kind==EK_IDENT:
    binding=if alias: _input(v,e) else: v.binding(e.s)
-   b=binding else return false
+   b=binding else return _TEXT
    ty=b.ty
    if ty==NO&&b.has_initial&&b.initial<id:
     id=b.initial;alias=true;continue
   elif e.kind==EK_CAST: ty=e.a
   elif sliced&&e.kind==EK_ARRAY&&e.b>0:
    first=exprs[ids[e.a]]
-   return first.kind==EK_CHAR||first.kind==EK_CAST&&_byte_element(v,first.a)
-  elif !alias: ty=_byte_operand_type(v,e)
-  else: return false
-  if ty>=tys.len: return false
+   return if first.kind==EK_CHAR||first.kind==EK_CAST&&_byte_element(v,first.a): _BYTES else: _TEXT
+  elif alias: return _TEXT
+  elif e.kind==EK_CALL:
+   di=view_names.declaration(v,e)
+   if di==NO: return _TEXT
+   f=&fndecls[di];ret=f.ret
+   if f.tp_n==0&&f.rtp_n==0: ty=ret
+   if check_bool&&!sliced&&_is_bool(tree,ret)&&local_result(v,e,di)!=NO: return _BOOLEAN
+  elif e.kind==EK_FIELD:
+   ty=_field_type(v,e)
+   if check_bool&&!sliced&&_is_bool(tree,ty): return _BOOLEAN
+  if ty>=tys.len: return _TEXT
   t=tys[ty]
-  if t.kind==TE_NAMED: return t.s=="bytes"&&!view_names.type_parameter(v,t.s)
-  return (t.kind==TE_SLICE||sliced&&t.kind==TE_ARRAY)&&_byte_element(v,t.a)
- false
+  if t.kind==TE_NAMED:
+   return if t.s=="bytes"&&!view_names.type_parameter(v,t.s): _BYTES else: _TEXT
+  return if (t.kind==TE_SLICE||sliced&&t.kind==TE_ARRAY)&&_byte_element(v,t.a): _BYTES else: _TEXT
+ _TEXT
+
+_bytes(use v *View,id uint) bool: _slot_kind(v,id)==_BYTES
 
 // Only ASCII characters have the same byte and Unicode encodings.
 _ascii(ctx const *Ctx,id uint) bool:
@@ -124,9 +154,13 @@ _binary(use v *View,e Expr) bool:
   elif _bytes(v,id): return true
  false
 
-_python(use v *View,id uint,s str) uses alloc:
+_boolean(use v *View,e Expr) bool:
+ view_go.predicate(e)||view_str.boolean(v,e)||_named(v,e,"bool")&&!view_names.type_parameter(v,"bool")
+
+_python_slot(use v *View,id uint,s str,kind byte) uses alloc:
+ v.put("{")
  e=tree.exprs[id]
- if s.len==0&&(view_go.predicate(e)||_named(v,e,"bool")||view_str.boolean(v,e)):
+ if s.len==0&&(kind==_BOOLEAN||_boolean(v,e)):
   v.put("'true' if ");v.expr(id,1);v.put(" else 'false'")
  elif s=="c"&&!_named(v,e,"byte"):
   v.expr(id,11);v.put(" & 255")
@@ -134,6 +168,7 @@ _python(use v *View,id uint,s str) uses alloc:
   v.expr(id,11);v.put(" & 0xffffffffffffffff")
  else: v.expr(id)
  if s.len>0 {v.put(":");_spec(v,s)}
+ v.put("}")
 
 const _UNTYPED_INT=1;const _SIGNED_INT=2;const _UNSIGNED_INT=3
 
@@ -224,8 +259,7 @@ _js_byte(use v *View,id uint) uses alloc:
   v.expr(id,11)
   if !_named(v,tree.exprs[id],"byte"): v.put(" & 255")
 
-_slot(use v *View,id uint,s str) uses alloc:
- if lang==PY {v.put("{");_python(v,id,s);v.put("}");return}
+_js_slot(use v *View,id uint,s str) uses alloc:
  v.put("${")
  if s=="c":
   if !v.available("String"): v.put("globalThis.")
@@ -236,7 +270,7 @@ _slot(use v *View,id uint,s str) uses alloc:
  v.put("}")
 
 // Byte slices and non-text literals must not be decoded as Unicode.
-_buffer(use v *View,e Expr) uses alloc:
+_buffer(use v *View,e Expr,kinds const []byte=[]) uses alloc:
  with tree
  if lang==PY: v.put("(")
  else: v.put(if v.available("Uint8Array"): "new Uint8Array([" else: "new globalThis.Uint8Array([")
@@ -258,31 +292,57 @@ _buffer(use v *View,e Expr) uses alloc:
     v.helper("bytes");v.put("[");v.expr(id,11)
     if !_named(v,exprs[id],"byte"): v.put(" & 255")
     v.put("])")
-  elif _bytes(v,id):
+  elif if lang==PY: kinds[i]==_BYTES else: _bytes(v,id):
    if lang==PY: v.helper("bytes") else: v.put("...")
    v.expr(id)
    if lang==PY: v.put(")")
+  elif lang==PY:
+   v.put("f\"");_python_slot(v,id,s,kinds[i]);v.put("\".encode()")
   else:
-   if lang==PY: v.put("f\"")
-   else: v.put(if v.available("TextEncoder"): "...new TextEncoder().encode(`" else: "...new globalThis.TextEncoder().encode(`")
-   _slot(v,id,s)
-   v.put(if lang==PY: "\".encode()" else: "`)")
+   v.put(if v.available("TextEncoder"): "...new TextEncoder().encode(`" else: "...new globalThis.TextEncoder().encode(`")
+   _js_slot(v,id,s);v.put("`)")
  v.put(if lang==PY: ")" else: "])")
+
+_python_format(use v *View,e Expr,kinds []byte) uses alloc:
+ with tree
+ binary=false
+ for i..e.c:
+  id=ids[e.a+i];s=strs[e.b+i]
+  if id==NO:
+   if !binary&&!str.is_utf8(s): binary=true
+  elif s=="c":
+   if !binary&&!_ascii(tree,id): binary=true
+  else:
+   kind=_slot_kind(v,id,s.len==0)
+   kinds[i]=kind
+   if kind==_BYTES: binary=true
+ if binary {_buffer(v,e,kinds);return}
+ v.put("f\"")
+ for i..e.c:
+  id=ids[e.a+i];s=strs[e.b+i]
+  if id==NO: _literal(v,s)
+  else: _python_slot(v,id,s,kinds[i])
+ v.put("\"")
 
 pkg render(use v *View,e Expr) uses alloc:
  with tree
- if lang!=GO&&_binary(v,e) {_buffer(v,e);return}
+ if lang==PY:
+  kinds byte[32]
+  if e.c<=kinds.len: return _python_format(v,e,kinds[..e.c])
+  wide=vec.zeros<byte>(e.c)
+  return _python_format(v,e,wide.as_slice())
+ if lang==JS&&_binary(v,e) {_buffer(v,e);return}
  if lang==GO:
   if modules.len==0||modules[0].slot!=NO {raw=true;return}
   v.qualify(modules[0].name)
   v.put(modules[0].name);v.put(".Sprintf(\"")
- else: v.put(if lang==PY: "f\"" else: "`")
+ else: v.put("`")
  for i..e.c:
   val=ids[e.a+i];s=strs[e.b+i]
   if val==NO: _literal(v,s)
   elif lang==GO:
    v.put("%");_spec(v,if s=="c"||_bytes(v,val): "s" elif s.len>0: s else: "v")
-  else: _slot(v,val,s)
+  else: _js_slot(v,val,s)
  v.put(if lang==JS: "`" else: "\"")
  if lang==GO:
   for i..e.c:
