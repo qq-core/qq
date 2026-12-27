@@ -13,12 +13,16 @@ _miss(rows []_Group,arg,name str) int uses io alloc mem:
  for i..rows.len: hints.offer(name,rows[i].name,i)
  use msg=Buf{}
  msg.push(f"qq guide std: no selection for '{arg}'.")
+ before=msg.len
  if hints.len==0: cli_sdk_hint.append_from_dir(&msg,&sp,dir,name)
  else:
   names str[cli_sdk_hint.LIMIT]
   for i..hints.len: names[i]=rows[hints.ids[i]].name
   cli_sdk_hint.append(&msg,names[..hints.len])
- msg.push(" Use qq doc --compact <mod> for an SDK module summary.")
+ if msg.len==before&&cli_sdk_hint.is_module_name(name):
+  msg.push(f" Use `qq find {name}` to search the SDK.")
+ else:
+  msg.push(" Use qq doc --compact <mod> for an SDK module summary.")
  io.eprintln(msg.as_str())
  2
 

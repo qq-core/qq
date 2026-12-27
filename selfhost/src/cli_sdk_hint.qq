@@ -63,7 +63,7 @@ _print(names const []str) uses io alloc:
  append(&out,names)
  io.eprintln(out.as_str())
 
-_valid(name str) bool:
+pkg is_module_name(name str) bool:
  if name.len==0||name.len>_MAX_NAME||name[0]=='_'||!str.is_alpha(name[0]): return false
  for b in name: if !str.is_alnum(b): return false
  true
@@ -73,7 +73,7 @@ _module_file(sp *Pool,dir,name str) str uses alloc mem:
  join2(sp,pkg_cache.join_raw(sp,dir,name),".qq")
 
 pkg module_exists(sp *Pool,dir,name str) bool uses io alloc mem:
- if !_valid(name): return false
+ if !is_module_name(name): return false
  file=_module_file(sp,dir,name)
  file.len>0&&fs.is_file(file)
 
@@ -81,10 +81,10 @@ _selector(raw str,fold bool=false) str:
  if raw.len<=4||raw[3]!='/': return ""
  if raw[..3]!="std"&&(!fold||!str.eq_ignore_ascii(raw[..3],"std")): return ""
  name=str.strip_suffix(raw[4..],".qq")
- if _valid(name): name else: ""
+ if is_module_name(name): name else: ""
 
 pkg append_from_dir(out *Buf,sp *Pool,dir,want str) uses io alloc mem:
- if dir.len==0||!_valid(want): return
+ if dir.len==0||!is_module_name(want): return
  use entries=fs.list_dir(dir) !_ {return}
  entries.sort_names()
  hints=Hints{}
@@ -92,7 +92,7 @@ pkg append_from_dir(out *Buf,sp *Pool,dir,want str) uses io alloc mem:
   file=entries.name(i)
   if file.len<=3||!str.ends_with(file,".qq"): continue
   name=file[..file.len-3]
-  if !_valid(name): continue
+  if !is_module_name(name): continue
   score=score(want,name) else continue
   kind=entries.kind(i)
   if kind==fs.PK_FILE||(kind==fs.PK_OTHER&&fs.is_file(pkg_cache.join_raw(sp,dir,file))):
@@ -113,7 +113,7 @@ pkg from_search(raw str,paths const *Vec<str>) uses io alloc:
  for i..paths.len:
   path=(*paths)[i]
   name=str.path_stem(path)
-  if !_valid(name): continue
+  if !is_module_name(name): continue
   score=score(want,name) else continue
   if !fs.is_file(path): continue
   if score==0: return
