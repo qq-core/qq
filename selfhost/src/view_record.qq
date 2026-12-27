@@ -55,6 +55,90 @@ pkg render(use v *View,e Expr,outer uint,annotation uint=NO) uses alloc:
   depth--
   if lang==PY: v.put(")")
 
+_omitted(ctx const *Ctx,e Expr,index uint,name str,keys ?const *map.StrMap=none) bool:
+ if index<e.c&&!ctx.lfields[e.b+index].has_name: return false
+ if written=keys: return !written.has(name)
+ for i..e.c:
+  f=ctx.lfields[e.b+i]
+  if f.has_name&&f.name==name: return false
+ true
+
+_zero(ctx const *Ctx,ty,style uint) str:
+ if ty>=ctx.tys.len: return ""
+ t=ctx.tys[ty]
+ if t.kind!=TE_NAMED||!pool.is_scalar_name(t.s)||t.s in "bytes","void": return ""
+ if t.s=="bool": return if style==PY: "False" else: "false"
+ if t.s=="str": return "\"\""
+ if t.s in "f32","f64": return "0.0"
+ "0"
+
+// The file has enough information only for a concrete local declaration.
+_partial(use v *View,e Expr) uint:
+ with tree
+ t=tys[e.a]
+ if t.kind!=TE_NAMED||pool.is_scalar_name(t.s): return NO
+ for i..decls.len:
+  d=&decls[i]
+  if d.kind!=DK_STRUCT||d.name!=t.s: continue
+  if d.b==0&&d.d>e.c&&!view_names.type_parameter(v,t.s): return i
+  return NO
+ NO
+
+// Small records can scan their written keys without allocating a set.
+_keys(ctx const *Ctx,e Expr) map.StrMap uses alloc:
+ keys=map.str_with_cap(e.c)
+ for i..e.c:
+  f=ctx.lfields[e.b+i]
+  if f.has_name: keys.set(f.name,1)
+ keys
+
+_check_defaults(ctx const *Ctx,e Expr,decl,style uint,positional bool,keys ?const *map.StrMap,missing *Vec<uint>) bool uses alloc:
+ d=ctx.decls[decl]
+ first=if positional: e.c else: 0
+ for j in first..d.d:
+  f=ctx.fields[d.c+j]
+  if !positional&&!_omitted(ctx,e,j,f.name,keys): continue
+  if _zero(ctx,f.ty,style).len==0: return false
+  if keys!=none: missing.push(j)
+ true
+
+_scalar_defaults(ctx const *Ctx,e Expr,decl,style uint,positional bool,missing *Vec<uint>) bool uses alloc:
+ if !positional&&e.c>16:
+  // Keep the borrowed names here and send only field slots to the renderer.
+  keys=_keys(ctx,e)
+  return _check_defaults(ctx,e,decl,style,false,&keys,missing)
+ _check_defaults(ctx,e,decl,style,positional,none,missing)
+
+_py_key(use v *View,owner,name str) uses alloc:
+ // Python mangles a class field such as __size in the generated initializer.
+ if str.starts_with(name,"__")&&!str.ends_with(name,"__"):
+  i=0
+  while i<owner.len&&owner[i]=='_': i++
+  if i<owner.len:
+   out.push_byte('_')
+   if i==0: v.py_name(owner) else: out.push(owner[i..])
+ v.py_name(name);v.put("=")
+
+_defaults(use v *View,e Expr,decl uint,wide,positional bool,missing const *Vec<uint>) uses alloc:
+ with tree
+ start=decls[decl].c;count=decls[decl].d
+ first=if positional: e.c else: 0
+ indexed=missing.len>0
+ for i..(if indexed: missing.len else: count-first):
+  j=if indexed: missing[i] else: first+i
+  f=fields[start+j]
+  if !indexed&&!positional&&!_omitted(tree,e,j,f.name): continue
+  if wide: v.line(seen)
+  else: v.put(", ")
+  // These keys have no tokens in the constructor.
+  if !positional:
+   if lang==PY: _py_key(v,decls[decl].name,f.name)
+   elif f.name=="__proto__": v.put("[\"__proto__\"]: ")
+   else {out.push(f.name);v.put(": ")}
+  zero=_zero(tree,f.ty,lang)
+  out.push(if lang==PY&&in_string&&zero=="\"\"": "''" else: zero)
+  if wide: v.put(",")
+
 _body(use v *View,e Expr,outer,annotation uint) uses alloc:
  with tree
  typed=annotation!=NO
@@ -66,6 +150,9 @@ _body(use v *View,e Expr,outer,annotation uint) uses alloc:
   first=lfields[e.b].has_name
   for i..e.c: if lfields[e.b+i].has_name!=first {mixed=true;break}
  if mixed: positional=false
+ partial=if lang!=GO&&e.c>0: _partial(v,e) else: NO
+ missing=vec.new<uint>()
+ if partial!=NO&&!_scalar_defaults(tree,e,partial,lang,positional,&missing): partial=NO
  if lang==JS&&positional: v.put("new ")
  if lang!=JS||positional: v.ty(e.a)
  elif e.c==0 {v.put("zero<");v.ty(e.a);v.put(">()");return}
@@ -120,6 +207,7 @@ _body(use v *View,e Expr,outer,annotation uint) uses alloc:
   if wide: v.put(",")
  field_buf.close()
  if split: v.before(close)
+ if partial!=NO: _defaults(v,e,partial,wide,positional,&missing)
  if wide {depth--;v.line(seen)} elif lang==JS&&!ctor: v.put(" ")
  v.put(if ctor: ")" else: "}")
  if lang==JS&&!positional&&!typed:

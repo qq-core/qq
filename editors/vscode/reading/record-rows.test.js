@@ -1,6 +1,78 @@
 const assert = require('node:assert/strict')
 
+function omittedScalars(read, preview, style) {
+  const slots = Array.from({ length: 21 }, (_, i) => `slot${i}`)
+  const reordered = ['slot20=id', 'id', ...slots.slice(2, -1).reverse().map(key => `${key}=id`)]
+  const original = `struct Reader: src const []byte,pos uint
+reader(s const []byte) Reader: Reader{src=s}
+reader_at(s const []byte,p uint) Reader: Reader{src=s,pos=p}
+struct Options: id uint, active bool, scale f64, label str, __proto__,__size uint, class bool, class_ uint
+defaults(id uint) Options:
+ Options{
+  id=id, // 🌿 keep with the authored argument
+ }
+inline(id uint) uint req Options{id=id}.id==id:
+ id
+formatted(id uint) Buf uses alloc: f"{Options{id=id}.label}"
+struct Slots: a,b,c,d uint
+mixed(a,b uint) Slots: Slots{d=a,b}
+positional(a uint) Slots: Slots{a}
+struct Wide: ${slots.join(',')} uint
+wide(id uint) Wide: Wide{${reordered.join(',')}}
+struct Inner: value uint
+struct Outer: id uint, item Inner
+unknown(id uint) Outer: Outer{id=id}
+`
+  for (const source of [original, original.replaceAll('\n', '\r\n')]) {
+    const { sites, ...result } = read(source, style)
+    const { text, lines } = result
+    assert.ok(!result.paused, text)
+    assert.deepEqual(preview(source, style), result)
+    assert.ok(!result.mixed, text)
+    if (style === 1) {
+      assert.match(text, /return Reader\(src=s, pos=0\)/)
+      assert.match(text, /return Reader\(src=s, pos=p\)/)
+      assert.match(text, /id=id,\s+# 🌿 keep with the authored argument\s+active=False,\s+scale=0\.0,\s+label="",\s+__proto__=0,\s+_Options__size=0,\s+class__=False,\s+class_=0,/)
+      assert.match(text, /# requires [^\n]*Options\(id=id, active=False,[^\n]*\)\.id == id/)
+      assert.match(text, /return f"\{Options\(id=id, active=False, scale=0\.0, label='',/)
+      assert.match(text, /return Slots\(d=a, b=b, a=0, c=0\)/)
+      assert.match(text, /return Slots\(a, 0, 0, 0\)/)
+      assert.match(text, /return Wide\(\s+slot20=id,\s+slot1=id,\s+slot19=id,[\s\S]*?slot2=id,\s+slot0=0,\s+\)/)
+      assert.match(text, /return Outer\(id=id\)/)
+    } else if (style === 2) {
+      assert.match(text, /return \(\{ src: s, pos: 0 \} as Reader\)/)
+      assert.match(text, /return \(\{ src: s, pos: p \} as Reader\)/)
+      assert.match(text, new RegExp(
+        /id: id,\s+\/\/ 🌿 keep with the authored argument\s+active: false,\s+scale: 0\.0,\s+/.source +
+        /label: "",\s+\["__proto__"\]: 0,\s+__size: 0,\s+class: false,\s+class_: 0,/.source
+      ))
+      assert.match(text, /\/\/ requires [^\n]*\{ id: id, active: false,[^\n]*\} as Options\)\.id === id/)
+      assert.match(text, /return \(\{ d: a, b, a: 0, c: 0 \} as Slots\)/)
+      assert.match(text, /return new Slots\(a, 0, 0, 0\)/)
+      assert.match(text, /return \(\{\s+slot20: id,\s+slot1: id,\s+slot19: id,[\s\S]*?slot2: id,\s+slot0: 0,\s+\} as Wide\)/)
+      assert.match(text, /return \(\{ id: id \} as Outer\)/)
+    } else {
+      assert.match(text, /return Reader\{src: s\}/)
+      assert.match(text, /return Reader\{src: s, pos: p\}/)
+      assert.doesNotMatch(text, /active: false/)
+    }
+    const ctor = source.indexOf('src=s')
+    assert.equal(sites.filter(site => site.start === ctor).length, 1)
+    if (style !== 3) {
+      const generated = style === 1 ? 'pos=0' : 'pos: 0'
+      const start = text.indexOf(generated)
+      assert.ok(start >= 0, text)
+      assert.ok(sites.every(site => site.at < start || site.at >= start + generated.length))
+    }
+    for (const site of sites) {
+      const row = text.slice(0, site.at).split('\n').length - 1
+      assert.equal(lines[row], source.slice(0, site.start).split('\n').length, site.value)
+    }
+  }
+}
+
 module.exports = function (read, preview, style) {
+  omittedScalars(read, preview, style)
   const source = `struct Pair: low,high uint
 struct One: n uint
 pair(x uint) Pair:
