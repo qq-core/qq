@@ -2,7 +2,10 @@ const assert = require('node:assert/strict')
 
 module.exports = function checkErrorPayloads(read, preview, style) {
   caughtReassignment(read, preview, style)
-  if (style === 3) unusedGoPayloads(read, preview)
+  if (style === 3) {
+    unusedGoPayloads(read, preview)
+    goTryWidening(read, preview)
+  }
   const source = `type Read=eof|bad(uint)
 type Flag=bad(bool)
 mut hits=0
@@ -177,5 +180,67 @@ fresh(n uint) uint!late:
     assert.equal(lines[row(text, inlineLinks[0].at) - 1], row(source, inline))
     assert.match(text, /return value \+ extra, nil\s+\} else \{\s+return 0, err1/)
     assert.match(text, /value, err1 := read\(n\)\s+if err1 != nil/)
+  }
+}
+
+function goTryWidening(read, preview) {
+  const fixture = `narrow(n byte) byte!zero:
+ if n==0: fail zero
+ n
+same(n byte) byte!zero: narrow(n)?
+forward(n byte) uint!zero: narrow(n)?
+explicit(n byte) uint!zero:
+ return narrow(n)?
+bound(n byte) uint!zero:
+ result uint=narrow(n)?
+ result
+continued(n byte) uint!zero:
+ result uint=narrow(
+  n
+ )?
+ result
+shadowed(n byte) uint!zero:
+ result uint=17
+ if n>1:
+  result uint=narrow(
+   n
+  )?
+  return result
+ result
+`
+  const row = (text, at) => text.slice(0, at).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const { sites, ...view } = read(source, 3)
+    const { text, lines } = view
+    assert.ok(!view.paused && !view.mixed, text)
+    assert.deepEqual(preview(source, 3), view)
+    assert.deepEqual(read(source, 3), { ...view, sites })
+    assert.match(text, /func same\(n byte\) \(byte, error\) \{\s+\/\/ errors zero\s+return narrow\(n\)/)
+    assert.equal((text.match(/if err != nil \{\s+return 0, err/g) || []).length, 5)
+    assert.equal((text.match(/return uint\(result\d+\), nil/g) || []).length, 2)
+    assert.match(text, /var result uint = uint\(result\d+\)/)
+    assert.equal((text.match(/qq_value\d+ = uint\(result\d+\)/g) || []).length, 2)
+    for (const cast of text.matchAll(/uint\(result\d+\)/g)) {
+      assert.ok(sites.every(s => s.at < cast.index || s.at >= cast.index + cast[0].length), text)
+    }
+    for (const name of ['forward', 'explicit', 'bound', 'continued', 'shadowed']) {
+      const fn = source.indexOf(name + '(')
+      const call = source.indexOf('narrow(', fn)
+      const argument = source.indexOf('n', call + 'narrow('.length)
+      for (const [start, value] of [[call, 'narrow'], [argument, 'n']]) {
+        const links = sites.filter(s => s.start === start)
+        assert.equal(links.length, 1, name + '\n' + text)
+        assert.equal(links[0].value, value)
+        assert.equal(lines[row(text, links[0].at) - 1], row(source, start))
+      }
+      if (name === 'bound' || name === 'continued' || name === 'shadowed') {
+        const start = source.lastIndexOf('uint=', call)
+        const links = sites.filter(s => s.start === start)
+        assert.equal(links.length, 1, name + '\n' + text)
+        assert.equal(links[0].value, 'uint')
+        assert.equal(lines[row(text, links[0].at) - 1], row(source, start))
+      }
+    }
   }
 }

@@ -313,20 +313,26 @@ result_type(use v *View,id uint,fallible bool=false) uses alloc:
  if fallible: v.put(", error")
  v.put(")")
 
+_direct_try(use v *View,id uint) bool:
+ with tree
+ go_fallible&&!optional_result&&exprs[id].kind==EK_TRY&&exprs[exprs[id].a].kind==EK_CALL
+
 // A direct tail call already supplies the error. Keep optional propagation explicit.
 forward(use v *View,id uint) bool:
- with tree
- (go_fallible&&!optional_result&&exprs[id].kind==EK_TRY&&
-  exprs[exprs[id].a].kind==EK_CALL&&view_try.count(v,exprs[id])!=view_try.PLAIN)
+ _direct_try(v,id)&&view_try.count(v,tree.exprs[id])!=view_try.PLAIN
 
 success(use v *View,id uint) uses alloc:
- if id!=NO&&tree.exprs[id].kind==EK_TRY&&view_try.count(v,tree.exprs[id])==view_try.PLAIN:
-  id=tree.exprs[id].a
+ if id!=NO&&_direct_try(v,id):
+  e=tree.exprs[id]
+  n,di=view_try.result(v,e)
+  if n!=view_try.PLAIN:
+   if n==1&&view_try.converted_tail(v,e,di,return_ty): return
+   v.put("return ");v.expr(e.a);return
+  id=e.a
   if sigs.is_void_te(tree,return_ty) {v.expr(id);v.line(seen);id=NO}
  v.put("return")
  if id==NO {if go_fallible: v.put(" nil");return}
  v.put(" ")
- if forward(v,id) {v.expr(tree.exprs[id].a);return}
  if optional_result: v.expr(id,expected=return_ty)
  elif !view_length.go_return(v,id): tuple(v,id,return_ty)
  if go_fallible: v.put(", nil")

@@ -1,5 +1,6 @@
 /// Expand a Go error return only when the call's result count is known.
 import ast.*
+import tys: scalar_by_name,T_U8,T_F64
 import view_expr.*
 import view_names
 import view_go
@@ -90,12 +91,9 @@ _standard(use v *View,callee Expr) uint:
 
 // A question mark can also follow an infallible call. An optional can exit with none.
 const PLAIN=NO-1
-pkg count(use v *View,e Expr) uint:
+
+_declared_count(use v *View,di uint) uint:
  with tree
- if !go_fallible||optional_result||in_test||e.kind!=EK_TRY||exprs[e.a].kind!=EK_CALL||view_scope.implicit(v): return NO
- call=exprs[e.a];callee=exprs[call.a]
- di=view_names.declaration(v,call)
- if di==NO: return _standard(v,callee)
  f=fndecls[di]
  if f.ret<tys.len&&tys[f.ret].kind==TE_OPT: return NO
  if !f.fallible:
@@ -108,6 +106,19 @@ pkg count(use v *View,e Expr) uint:
  if f.ret==NO&&!view_trust.known_void(tree,f.body_s,f.body_n):
   return if view_fn_result.inferred(tree,f)!=NO: 1 else: NO
  view_discard.results(v,di)
+
+// Keep the declaration so a typed destination can reuse the same lookup.
+pkg result(use v *View,e Expr) (uint,uint):
+ with tree
+ if !go_fallible||optional_result||in_test||e.kind!=EK_TRY||exprs[e.a].kind!=EK_CALL||view_scope.implicit(v): return (NO,NO)
+ call=exprs[e.a]
+ di=view_names.declaration(v,call)
+ if di==NO: return (_standard(v,exprs[call.a]),NO)
+ (_declared_count(v,di),di)
+
+pkg count(use v *View,e Expr) uint:
+ n,_=result(v,e)
+ n
 
 pkg guard(use v *View,scoped bool=false,name str="") uses alloc:
  if scoped: v.put("; ")
@@ -155,6 +166,33 @@ _saved(use v *View,e Expr) uint uses alloc:
  v.line(seen)
  slot
 
+_number(t TyExpr) bool:
+ if t.kind!=TE_NAMED: return false
+ id=scalar_by_name(t.s)
+ id>=T_U8&&id<=T_F64
+
+// A local declaration supplies the call's value type before propagation.
+_converts(use v *View,di,to uint) bool:
+ with tree
+ if di==NO||to>=tys.len: return false
+ f=fndecls[di]
+ if f.recv.len>0||f.tp_n>0||f.rtp_n>0||!f.fallible||f.ret>=tys.len: return false
+ from=tys[f.ret];target=tys[to]
+ if from.s==target.s||!_number(from)||!_number(target): return false
+ v.available(target.s)&&!view_names.type_parameter(v,target.s)
+
+_emit_value(use v *View,slot,to uint) uses alloc:
+ if to!=NO:
+  mark=sites.len;v.ty(to);sites.truncate(mark);v.put("(")
+ v.put(names[slot].name)
+ if to!=NO: v.put(")")
+
+pkg converted_tail(use v *View,e Expr,di,to uint) bool uses alloc:
+ if !_converts(v,di,to): return false
+ slot=_saved(v,e)
+ v.put("return ");_emit_value(v,slot,to);v.put(", nil")
+ true
+
 pkg assign(use v *View,lhs uint,e Expr,fresh bool,trusted bool=false) bool uses alloc:
  with tree
  if exprs[lhs].kind!=EK_IDENT: return false
@@ -178,7 +216,9 @@ pkg typed(use v *View,st Stmt,e Expr) bool uses alloc:
  if names.len==0||!go_fallible: return false
  local=names[names.len-1];names.truncate(names.len-1)
  defer names.push(local)
- if count(v,e)!=1: return false
+ n,di=result(v,e)
+ if n!=1: return false
+ to=if _converts(v,di,st.a): st.a else: NO
  call=tree.exprs[e.a]
  if st.line<idx.offs.len&&call.end as uint>idx.offs[st.line]:
   // The initializer can read an outer binding or use a generated helper.
@@ -186,11 +226,13 @@ pkg typed(use v *View,st Stmt,e Expr) bool uses alloc:
   names.push(Binding{=name ty=st.a})
   v.put("var ");view_sites.word(v,st.s,name);v.put(" ");v.ty(st.a)
   v.before(call.line);v.line(seen)
-  v.put(name);_bind(v,e.a,true)
+  if to==NO {v.put(name);_bind(v,e.a,true)}
+  else:
+   slot=_saved(v,e);v.put(name);v.put(" = ");_emit_value(v,slot,to)
   v.line(seen);view_scope.synthetic(v,st.s);v.put(if st.s=="_": " = " else: " := ");v.put(name)
   return true
  slot=_saved(v,e)
- v.put("var ");v.typed(st.s,st.a);v.put(" = ");v.put(names[slot].name)
+ v.put("var ");v.typed(st.s,st.a);v.put(" = ");_emit_value(v,slot,to)
  true
 
 pkg unpack(use v *View,st Stmt,e Expr) bool uses alloc:
