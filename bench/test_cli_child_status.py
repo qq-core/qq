@@ -66,6 +66,7 @@ def main():
         for source, destination in ((args.qq, qq), (args.qqc, qqc), (args.stage0_qq, stage0_qq)):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
+        check(qq, package)
         check(qqc, package)
         check(stage0_qq, package)
 

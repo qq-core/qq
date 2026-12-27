@@ -15,6 +15,7 @@ Flags.close() uses alloc { files.close(); pargs.close(); exports.close(); link_d
 
 main() int uses io alloc mem sync net state:
  n = os.argc()
+ sys_reset_child_signal()
  if n <= 1 { help.usage(); return 0 }
  cmd = os.argv(1)
  if cmd in "-h","--help" { help.usage(); return 0 }
