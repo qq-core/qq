@@ -250,6 +250,16 @@ pkg copy_projection(w *LowerWalk, eid,dst,src,place uint, take,returning bool) u
  usage=projection_use(w,eid,place,take,returning)
  expr_op(w,SC_COPY,if is_sc: 1 else: 0,eid,dst,src,place,0,0,0,usage)
 
+// Check the selected slot. Only increment and decrement consume the read.
+pkg scalar_target(w *LowerWalk,eid uint,step bool) (uint,uint) uses alloc:
+ if eid>=w.sm.ctx.exprs.len||w.sm.ctx.exprs[eid].kind!=EK_FIELD: return (NO,NO)
+ p=scalar_field_place(w,eid)
+ if p==NO: return (NO,NO)
+ w.cfg.cover_expr(EK_FIELD)
+ read=if step: mk_temp(w) else: NO
+ expr_op(w,SC_COPY,1,eid,read,p,p,0,0,0,0)
+ (p,read)
+
 // Read inline scalar storage without loading sibling fields of a copied record.
 pkg scalar_field_place(w *LowerWalk, eid uint) uint uses alloc:
  sm=w.sm; ex=sm.ctx.exprs[eid]

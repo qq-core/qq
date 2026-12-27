@@ -272,7 +272,7 @@ impl<'a> Walker<'a> {
     }
     fn assign(&mut self, sid: StmtId, lhs: ExprId, rhs: ExprId, mode: AssignOp) -> u32 {
         let before = self.bindings.len();
-        let dst = self.lvalue(lhs);
+        let (dst, _) = self.store_target(lhs, false);
         let fresh = self.bindings.len() != before;
         let base = self.temp_base;
         let join = (mode == AssignOp::QQ).then(|| self.coalesce_branch(sid, dst));
@@ -364,8 +364,8 @@ impl<'a> Walker<'a> {
         match *st {
             Stmt::Assign { target, op, value } => keep = self.assign(id, target, value, op),
             Stmt::IncDec { target, inc } => {
-                let p = self.lvalue(target);
-                self.stmt_op(id, op(SC_ASSIGN).sub(if inc { 2 } else { 3 }).data(p, p, p).aux(1));
+                let (p, read) = self.store_target(target, true);
+                self.stmt_op(id, op(SC_ASSIGN).sub(if inc { 2 } else { 3 }).data(p, read, p).aux(1));
                 self.next_generation(p, p, false);
             }
             Stmt::DeclVar { ref name, value, .. } => keep = self.declare(id, name, value, false),

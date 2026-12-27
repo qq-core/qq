@@ -109,6 +109,23 @@ f(ctx *Ctx,i uint) uint uses alloc mem:
     flat = head.replace("struct Inner: n uint, text str\nstruct Row: inner Inner", "struct Row: n uint, text str")
     flat = flat.replace('Row{Inner{7,"next"}}', 'Row{7,"next"}')
     yield "flat_snapshot", flat + " row=ctx.rows[i]\n" + body.replace(".inner", ""), []
+    store = flat.replace(" uint uses alloc mem:", " uses alloc mem:")
+    yield "store_snapshot", store + " row=ctx.rows[i]\n append(ctx)\n row.n=2\n", []
+    yield "increment_copy", store + " v=ctx.rows[i]\n row=v\n append(ctx)\n row.n++\n", []
+    yield "store_pointer", store + " row=ctx.rows.ref_mut(i)\n append(ctx)\n row.n=2\n", [("E130", 8, 2)]
+    head = """struct Row: a *uint,c uint
+f():
+ x=1
+ r=Row{&x,4}
+ p=&r.c
+ x=2
+"""
+    # A stale sibling does not obstruct the store. Its own use and the previous address still fail.
+    yield "increment_sibling", head + " r.c++\n _=*r.a\n _=*p\n", [("E130", 8, 5), ("E130", 9, 5)]
+    yield "compound_stale_rhs", head + " r.c+=*r.a\n", [("E130", 7, 8)]
+    nested = head.replace("struct Row: a *uint,c uint", "struct Leaf: n uint\nstruct Row: a *uint,c Leaf")
+    nested = nested.replace("Row{&x,4}", "Row{&x,Leaf{4}}").replace("p=&r.c", "p=&r.c.n")
+    yield "nested_store", nested + " r.c.n=3; _=*r.a\n _=*p\n", [("E130", 8, 14), ("E130", 9, 5)]
     receiver = """import std/vec
 struct Row: values vec.Vec<uint>, label str
 append(r *Row) uses alloc: r.values.push(7)

@@ -333,7 +333,8 @@ _lvalue(w *LowerWalk, eid uint) uint uses alloc mem io:
  pl
 
 _assign(w *LowerWalk, sid uint, lhs, rhs uint, mode uint) uint uses alloc mem io:
- dst=_lvalue(w,lhs); base=w.temp_base; done=NO
+ dst,_=scalar_target(w,lhs,false);if dst==NO: dst=_lvalue(w,lhs)
+ base=w.temp_base;done=NO
  if mode==AO_QQ { done=coalesce_branch(w,sid,dst); mode=AO_SET }
  k=if mode==AO_SET && rhs<w.sm.einfo.len && is_move_ty(w.sm,w.sm.einfo[rhs].ty): SC_MOVE else: SC_ASSIGN
  view=lhs<w.sm.einfo.len && view_target(w.sm,rhs,w.sm.einfo[lhs].ty)
@@ -389,7 +390,8 @@ _stmt(w *LowerWalk, sid uint, dst_out uint=NO, eid uint=NO, take bool=false, ret
     if check_send_decl(w.sm,ty): stmt_op(w,SC_CHECK_SEND,2,sid,NO,p,NO,ty,0,0,0)
   SK_ASSIGN: keep_temp=_assign(w,sid,st.a,st.c,st.b)
   SK_INCDEC:
-   p=_lvalue(w,st.a); stmt_op(w,SC_ASSIGN,if st.flag: AO_ADD else: AO_SUB,sid,p,p,p,1,0,0,0); next_generation(w,p,p,false)
+   p,read=scalar_target(w,st.a,true);if p==NO {p=_lvalue(w,st.a);read=p}
+   stmt_op(w,SC_ASSIGN,if st.flag: AO_ADD else: AO_SUB,sid,p,read,p,1,0,0,0);next_generation(w,p,p,false)
   SK_RETURN: _return(w,sid,st.a,0)
   SK_FAIL: _return(w,sid,st.a,1)
   SK_GUARD:

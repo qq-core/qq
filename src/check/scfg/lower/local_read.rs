@@ -8,6 +8,21 @@ impl Walker<'_> {
             && matches!(self.c.types.get(self.c.ty_of(id)), Ty::Bool | Ty::Int { .. } | Ty::Float { .. } | Ty::Str | Ty::Bytes)) as u8
     }
 
+    // Check the selected slot instead of reading the entire record. Only an
+    // increment or decrement needs the scalar result as an assignment input.
+    pub(super) fn store_target(&mut self, id: ExprId, step: bool) -> (u32, u32) {
+        if let Expr::Field { base, .. } = *self.expr(id)
+            && let Some(p) = self.scalar_field(id, base)
+        {
+            self.cfg.expr_seen |= 1 << expr_kind(self.expr(id));
+            let read = if step { self.temp() } else { SC_NO };
+            self.expr_op(id, op(SC_COPY).sub(1).data(read, p, p));
+            return (p, read);
+        }
+        let p = self.lvalue(id);
+        (p, p)
+    }
+
     // Read inline scalar storage without loading sibling fields of a copied record.
     pub(super) fn scalar_field(&mut self, id: ExprId, mut base: ExprId) -> Option<u32> {
         if !matches!(self.c.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
