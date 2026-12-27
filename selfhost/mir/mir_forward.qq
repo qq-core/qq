@@ -1,6 +1,6 @@
 /// Bypass empty forward jumps by composing their parallel assignments.
 /// Keep back edges so an empty cycle always retains a destination.
-import mir_ir.*; import std/vec
+import mir_ir.*;import std/vec
 
 pkg struct Paths:
  via Vec<Edge>
@@ -11,7 +11,7 @@ Paths.close() uses alloc {via.close();slots.close()}
 
 _empty(m const *Mir,i uint,live const []bool) bool:
  b=m.blocks[i]
- if i==0 || b.term.kind!=JUMP || b.term.yes.target<=i: return false
+ if i==0||b.term.kind!=JUMP||b.term.yes.target<=i: return false
  for id in b.first+b.params..b.end:
   if live[id]: return false
  true
@@ -22,10 +22,10 @@ pkg paths(m const *Mir,live const []bool) Paths uses alloc:
  i=m.blocks.len
  p=Paths{via=vec.filled<Edge>(i,Edge{})}
  while i>0:
-  i--; b=m.blocks[i]; first=p.slots.len
+  i--;b=m.blocks[i];first=p.slots.len
   target=i
   if _empty(m,i,live):
-   e=b.term.yes; next=p.via[e.target]
+   e=b.term.yes;next=p.via[e.target]
    if next.count<=b.params:
     target=next.target
     for j..next.count:
@@ -55,7 +55,7 @@ pkg Paths.edge(src const *Mir,dst *Mir,e Edge,ids const []uint) Edge uses alloc:
  Edge{=first count=v.count target=if v.target>e.target: via[v.target].target else: v.target}
 
 pkg Paths.finish(dst *Mir,t Exit) Exit uses alloc:
- if t.kind!=BRANCH || t.yes.target!=t.no.target || t.yes.count!=t.no.count: return t
+ if t.kind!=BRANCH||t.yes.target!=t.no.target||t.yes.count!=t.no.count: return t
  for j..t.yes.count:
   if dst.args[t.yes.first+j]!=dst.args[t.no.first+j]: return t
  dst.args.truncate(t.no.first)

@@ -1,12 +1,12 @@
-import mir_ir.*; import mir_opt; import mir_alloc; import mir_locations; import mir_replay; import mir_run.*; import std/vec
+import mir_ir.*;import mir_opt;import mir_alloc;import mir_locations;import mir_replay;import mir_run.*;import std/vec
 
 // Each arm passes a tagged owner to the cleanup block. Only the left arm
 // keeps it live. The right arm drops it before clearing the flag.
 _conditional() Mir uses alloc:
  m=Mir{result=NUM}
  _=m.start()
- a=m.param(OWN); take=m.param(BIT)
- yes=m.edge(1,[a]); no=m.edge(2,[a])
+ a=m.param(OWN);take=m.param(BIT)
+ yes=m.edge(1,[a]);no=m.edge(2,[a])
  m.blocks[0].term=Exit{kind=BRANCH value=take =yes =no}
  _=m.start()
  x=m.param(OWN)
@@ -28,13 +28,13 @@ _conditional() Mir uses alloc:
 
 pkg conditional_cleanup() uses alloc mem io:
  use m=_conditional()
- o=mir_opt.optimize(&m) else { assert(false); return }
+ o=mir_opt.optimize(&m) else {assert(false);return}
  for bit..2:
-  p=mir_alloc.allocate(&o,bit) else { assert(false); return }
+  p=mir_alloc.allocate(&o,bit) else {assert(false);return}
   use events=vec.new<Event>()
   r=trace(&o,&p,[17,bit],[],10,&events)
-  assert(r.status==DONE && events.len==1)
-  assert(events[0].op==DROP && events[0].slot==0 && events[0].value==17)
+  assert(r.status==DONE&&events.len==1)
+  assert(events[0].op==DROP&&events[0].slot==0&&events[0].value==17)
   // An operand-free flag operation has no location to read, even on the untaken arm.
   for id,v in o.code:
    if v.op==DISARMED: p.steps[id].x=~0
@@ -49,7 +49,7 @@ pkg conditional_cleanup() uses alloc mem io:
 _effects() Mir uses alloc:
  m=Mir{result=NUM}
  _=m.start()
- a=m.param(OWN); b=m.param(OWN); port=m.param(PORT)
+ a=m.param(OWN);b=m.param(OWN);port=m.param(PORT)
  next=m.add(Inst{op=MOVE ty=OWN x=b})
  live=m.add(Inst{op=REPLACE ty=OWN x=a y=next})
  loan=m.add(Inst{op=BORROW ty=EXCLUSIVE x=live})
@@ -70,17 +70,17 @@ _effects() Mir uses alloc:
 
 pkg ordered_effects() uses alloc mem io:
  use m=_effects()
- o=mir_opt.optimize(&m) else { assert(false); return }
+ o=mir_opt.optimize(&m) else {assert(false);return}
  for regs..5:
-  p=mir_alloc.allocate(&o,regs) else { assert(false); return }
+  p=mir_alloc.allocate(&o,regs) else {assert(false);return}
   use events=vec.new<Event>()
   r=trace(&o,&p,[7,8,42],[],1,&events)
-  assert(r.status==DONE && r.value==42 && events.len==5)
-  assert(events[0].op==DROP && events[0].value==7)
-  assert(events[1].op==VOLATILE_LOAD && events[1].value==42)
-  assert(events[2].op==DROP && events[2].slot==1 && events[2].value==42)
-  assert(events[3].op==VOLATILE_LOAD && events[3].value==42)
-  assert(events[4].op==VOLATILE_STORE && events[4].value==0)
+  assert(r.status==DONE&&r.value==42&&events.len==5)
+  assert(events[0].op==DROP&&events[0].value==7)
+  assert(events[1].op==VOLATILE_LOAD&&events[1].value==42)
+  assert(events[2].op==DROP&&events[2].slot==1&&events[2].value==42)
+  assert(events[3].op==VOLATILE_LOAD&&events[3].value==42)
+  assert(events[4].op==VOLATILE_STORE&&events[4].value==0)
  m.code[10].ty=EXCLUSIVE
  assert(mir_replay.verify(&m)==none)
  m.code[10].ty=SHARED
@@ -119,9 +119,9 @@ pkg nonreturning_edge() uses alloc mem io:
  for armed in [false,true]:
   m=Mir{result=NUM}
   _=m.start()
-  a=m.param(OWN); done=m.param(BIT)
+  a=m.param(OWN);done=m.param(BIT)
   v=if armed: m.add(Inst{op=ARM ty=PENDING x=a}) else: a
-  yes=m.edge(1,[v]); no=m.edge(2,[v])
+  yes=m.edge(1,[v]);no=m.edge(2,[v])
   m.blocks[0].term=Exit{kind=BRANCH value=done =yes =no}
   _=m.start()
   ty=m.code[v].ty
@@ -134,10 +134,10 @@ pkg nonreturning_edge() uses alloc mem io:
   back=m.edge(2,[y])
   m.blocks[2].term=Exit{kind=JUMP yes=back}
   assert(mir_replay.verify(&m)!=none)
-  o=mir_opt.optimize(&m) else { assert(false); return }
+  o=mir_opt.optimize(&m) else {assert(false);return}
   for flag..2:
-   p=mir_alloc.allocate(&o,flag) else { assert(false); return }
+   p=mir_alloc.allocate(&o,flag) else {assert(false);return}
    use events=vec.new<Event>()
    r=trace(&o,&p,[17,flag],[],8,&events)
-   assert(r.status==(if flag==0: LIMIT else: DONE) && events.len==flag)
-   if flag!=0: assert(events[0].op==DROP && events[0].value==17)
+   assert(r.status==(if flag==0: LIMIT else: DONE)&&events.len==flag)
+   if flag!=0: assert(events[0].op==DROP&&events[0].value==17)
