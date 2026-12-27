@@ -38,7 +38,7 @@ def check_case(compiler, objdump, runner, directory, words, explicit):
     receipt = source.with_suffix(".json")
     child_env = dict(os.environ)
     child_env.setdefault("QQ_STD", str(ROOT / "std"))
-    subprocess.run([compiler, "build", "--release", "-t", TARGET, "--verify-output",
+    subprocess.run([compiler, "build", "--release", "--strip-traps", "-t", TARGET, "--verify-output",
                     "--receipt", receipt, "-o", exe, source], check=True, env=child_env, timeout=30)
     data = json.loads(receipt.read_text())
     assert data["backend_verified"] and data["artifact_sha256"] == hashlib.sha256(exe.read_bytes()).hexdigest(), data
