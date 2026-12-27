@@ -90,8 +90,8 @@ struct TlsStream:
  group half; closed, peer_eof bool
 /// Borrow the transport descriptor for readiness waits. A closed transport returns -1.
 TlsStream.fd() int: if closed||!conn.open: -1 else: conn.fd
-/// Buffered plaintext, EOF or TCP readiness. A partial record can still require more input.
-TlsStream.read_ready() bool!net uses net { !closed else net; peer_eof||roff<rbuf.len||conn.poll_events(net.POLL_IN,0)?!=0 }
+/// Poll up to timeout_ms for buffered plaintext, EOF or TCP readiness. A record may still need more input.
+TlsStream.read_ready(timeout_ms int=0) bool!net uses net { !closed else net; peer_eof||roff<rbuf.len||conn.poll_events(net.POLL_IN,timeout_ms)?!=0 }
 // Pending bytes, hangups and poll failures retire an idle HTTP connection.
 pkg TlsStream.idle() bool uses net: !(read_ready() !net: return false)
 /// Encrypts `data` into `<= 16384`-byte `TLSCiphertext` records and writes all before `deadline_ns`.

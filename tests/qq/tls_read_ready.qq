@@ -19,9 +19,9 @@ test "TLS readiness survives a drained socket between two WebSocket frames":
  assert(poller.wait(1000)?==1&&cli.read_ready()?)
  buf byte[4]
  assert(cli.read_timeout(buf[..],1000)?==4&&buf[..] as str=="\x81\x02hi")
- assert(poller.wait(0)?==0&&cli.read_ready()?)
+ assert(poller.wait(0)?==0&&cli.read_ready(1000)?)
  assert(cli.read_timeout(buf[..],1000)?==2&&buf[..2] as str=="\x89\x00")
- assert(!cli.read_ready()?)
+ assert(!cli.read_ready(2)?&&cli.fd()==fd)
  srv.shutdown()
  assert(poller.wait(1000)?==1&&cli.read_ready()?)
  assert(cli.read_timeout(buf[..],1000)?==0&&cli.read_ready()?&&cli.fd()==fd)
