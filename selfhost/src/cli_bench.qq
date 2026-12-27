@@ -105,7 +105,7 @@ Config._build(file str,first,n uint) int uses io alloc mem:
  if target.len==0: target=default_target
  if receipt_file.len>0:
   use receipt=fs.read_all(receipt_file) !_: return _error("build","cannot read build receipt")
-  selected=json.obj_get(receipt.as_str(),"target") ?? ""
+  selected=json.obj_get(receipt.as_str(),"target") ??""
   if selected=="\"native\"": target="native"
   elif selected!="\"aarch64\"": return _error("build","invalid target in build receipt")
  _measure(bin,first,n)
