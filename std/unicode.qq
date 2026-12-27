@@ -1,7 +1,64 @@
-/// Strict Unicode scalar conversion. Positions count UTF-8 bytes or UTF-16 code units.
+/// Unicode 17.0 character properties and strict scalar conversion. Positions count UTF-8 bytes or UTF-16 code units.
 /// The byte order mark is ordinary data. No normalization or replacement is performed.
 import std/str
 import std/str_scan as scan
+import std/_unicode_props as props
+
+/// The 30 Unicode 17.0 General_Category values. Ll means lowercase letter and Nd means decimal digit.
+enum Category:
+ Cn,Lu,Ll,Lt,Lm,Lo,Nd,Nl,No,Mn,Mc,Me,Pc,Pd,Ps,Pe,Pi,Pf,Po,Sm,Sc,Sk,So,Zs,Zl,Zp,Cc,Cf,Cs,Co
+
+_tag(cp u32) uint: props.get(cp)&31
+
+/// Unicode 17.0 category, including ASCII. Surrogates give Cs and values above U+10FFFF give Cn.
+category(cp u32) Category:
+ tag=_tag(cp)
+ for v in Category.variants: if tag==v.index: return v.value
+ Category.Cn
+
+_group(cp u32,first,last Category) bool: (first as uint)<=_tag(cp)<=(last as uint)
+
+/// Unicode 17.0 letters (L). In ASCII this covers A to Z and a to z.
+is_letter(cp u32) bool: _group(cp,Category.Lu,Category.Lo)
+
+/// Unicode 17.0 Lowercase, including ASCII a to z and characters outside Ll such as ª.
+is_lowercase(cp u32) bool: (props.get(cp)&props.LOWERCASE)!=0
+
+/// Unicode 17.0 Uppercase, including ASCII A to Z and uppercase numerals such as Ⅳ.
+is_uppercase(cp u32) bool: (props.get(cp)&props.UPPERCASE)!=0
+
+/// Unicode 17.0 titlecase letters (Lt) such as ǅ. Always false for ASCII.
+is_titlecase(cp u32) bool: _tag(cp)==(Category.Lt as uint)
+
+/// Unicode 17.0 numbers (N), including ASCII digits, Roman numerals and fractions.
+is_number(cp u32) bool: _group(cp,Category.Nd,Category.No)
+
+/// Unicode 17.0 decimal digits (Nd), including ASCII 0 to 9 and digits such as ٣.
+is_decimal_digit(cp u32) bool: _tag(cp)==(Category.Nd as uint)
+
+/// Unicode 17.0 letters or numbers (L or N). ASCII underscore is punctuation.
+is_alphanumeric(cp u32) bool: _group(cp,Category.Lu,Category.No)
+
+/// Unicode 17.0 White_Space. In ASCII this covers space and U+0009 through U+000D.
+is_whitespace(cp u32) bool: (props.get(cp)&props.WHITE_SPACE)!=0
+
+/// Unicode 17.0 controls (Cc). These are ASCII C0 and DEL plus C1.
+is_control(cp u32) bool: _tag(cp)==(Category.Cc as uint)
+
+/// Unicode 17.0 punctuation (P), including ASCII underscore and the Arabic comma.
+is_punctuation(cp u32) bool: _group(cp,Category.Pc,Category.Po)
+
+/// Unicode 17.0 symbols (S), including ASCII plus and the euro sign.
+is_symbol(cp u32) bool: _group(cp,Category.Sm,Category.So)
+
+/// Unicode 17.0 marks (M) such as a combining acute accent. Always false for ASCII.
+is_mark(cp u32) bool: _group(cp,Category.Mn,Category.Me)
+
+/// Unicode 17.0 ID_Start (UAX #31). In ASCII only letters can start an identifier.
+is_id_start(cp u32) bool: (props.get(cp)&props.ID_START)!=0
+
+/// Unicode 17.0 ID_Continue (UAX #31). In ASCII this covers letters, digits and underscore.
+is_id_continue(cp u32) bool: (props.get(cp)&props.ID_CONTINUE)!=0
 
 _no_c0_tail(s str,start uint) bool:
  i=start
@@ -20,7 +77,7 @@ is_utf8_no_c0(s str) bool:
   x=scan.u64_at(s,i)
   // A borrow can follow a C0 byte. The first flagged byte remains exact.
   marks=(x|(x-0x2020_2020_2020_2020))&0x8080_8080_8080_8080
-  if marks!=0 { i+=ctz(marks)>>3; break }
+  if marks!=0 {i+=ctz(marks)>>3;break}
   i+=8
  while i<s.len:
   b=s[i]
@@ -42,11 +99,11 @@ next(s str,pos *uint) ?uint!badutf8:
  if i==s.len: return none
  i<s.len else badutf8
  b=s[i] as uint
- if b<0x80 { *pos=i+1; return b }
+ if b<0x80 { *pos=i+1;return b}
  0xc2<=b<=0xf4&&s.len-i>=2 else badutf8
  c=s[i+1] as uint
  (c&0xc0)==0x80 else badutf8
- if b<0xe0 { *pos=i+2; return ((b&31)<<6)|(c&63) }
+ if b<0xe0 { *pos=i+2;return ((b&31)<<6)|(c&63)}
  s.len-i>=3 else badutf8
  d=s[i+2] as uint
  (d&0xc0)==0x80 else badutf8
@@ -67,12 +124,12 @@ next(s str,pos *uint) ?uint!badutf8:
 _cont(cp uint) byte: 0x80|(cp&63)
 
 /// Encode one scalar into out and return the UTF-8 byte count. Failure leaves out unchanged.
-/// `utf8 byte[4]; n=unicode.encode(cp,utf8[..])?` fits every scalar.
+/// A four-byte buffer fits every scalar.
 encode(cp uint,out bytes) uint!badscalar|short:
  n=_width(cp)
  n>0 else badscalar
  out.len>=n else short
- if n==1 { out[0]=cp as byte; return 1 }
+ if n==1 {out[0]=cp as byte;return 1}
  out[n-1]=_cont(cp)
  if n==2: out[0]=(0xc0|(cp>>6)) as byte
  else:
@@ -85,7 +142,7 @@ encode(cp uint,out bytes) uint!badscalar|short:
 
 /// Append one scalar as UTF-8 with `unicode.push(&utf8,cp)?`. Invalid scalars leave the buffer unchanged.
 push(out *str.Buf,cp uint)!badscalar uses alloc:
- if cp<0x80 { out.push_byte(cp as byte); return }
+ if cp<0x80 {out.push_byte(cp as byte);return}
  if cp<0x800: out.push_byte((0xc0|(cp>>6)) as byte)
  else:
   is_scalar(cp) else badscalar
@@ -103,7 +160,7 @@ next16(s const []half,pos *uint) ?uint!badutf16:
  if i==s.len: return none
  i<s.len else badutf16
  hi=s[i] as uint
- if hi<0xd800||hi>0xdfff { *pos=i+1; return hi }
+ if hi<0xd800||hi>0xdfff { *pos=i+1;return hi}
  hi<=0xdbff&&s.len-i>=2 else badutf16
  lo=s[i+1] as uint
  0xdc00<=lo<=0xdfff else badutf16
@@ -111,10 +168,10 @@ next16(s const []half,pos *uint) ?uint!badutf16:
  0x10000+((hi-0xd800)<<10)+(lo-0xdc00)
 
 /// Encode one scalar into out and return the UTF-16 unit count. Failure leaves out unchanged.
-/// `utf16 half[2]; n=unicode.encode16(cp,utf16[..])?` fits every scalar.
+/// Two UTF-16 units fit every scalar.
 encode16(cp uint,out []half) uint!badscalar|short:
  is_scalar(cp) else badscalar
- if cp<0x10000 { out.len>0 else short; out[0]=cp as half; return 1 }
+ if cp<0x10000 {out.len>0 else short;out[0]=cp as half;return 1}
  out.len>=2 else short
  cp-=0x10000
  out[0]=(0xd800+(cp>>10)) as half
@@ -124,16 +181,16 @@ encode16(cp uint,out []half) uint!badscalar|short:
 test "Unicode scalar iteration, UTF-8 append and UTF-16 roundtrip":
  text="A¢水😀\x00"
  expected uint[5]=[65,0xa2,0x6c34,0x1f600,0]
- i=0; k=0; b=Buf{}
+ i=0;k=0;b=Buf{}
  while next(text,&i)? as cp:
   assert(cp==expected[k])
-  raw byte[4]; units half[2]
+  raw byte[4];units half[2]
   n=encode(cp,raw[..])?
   assert(raw[..n] as str==text[i-n..i])
   m=encode16(cp,units[..])?
   if m==2: assert(units[0]==0xd83d&&units[1]==0xde00)
   j=0
-  assert((next16(units[..m],&j)? ?? 1)==cp&&j==m)
+  assert((next16(units[..m],&j)? ??1)==cp&&j==m)
   assert(next16(units[..m],&j)?==none)
   push(&b,cp)?
   k++
@@ -141,41 +198,45 @@ test "Unicode scalar iteration, UTF-8 append and UTF-16 roundtrip":
 
 test "UTF-8 scalar boundaries and noncharacters":
  for cp in [0x7f,0x80,0x7ff,0x800,0xd7ff,0xe000,0xffff,0x10000,0x10ffff]:
-  raw byte[4]; i=0
+  raw byte[4];i=0
   n=encode(cp,raw[..])?
   s=raw[..n] as str
-  assert(str.is_utf8(s)&&(next(s,&i)? ?? 0)==cp&&i==n)
+  assert(str.is_utf8(s)&&(next(s,&i)? ??0)==cp&&i==n)
 
 test "malformed UTF-8 and UTF-16 leave the cursor at the rejected unit":
- for s in ["\x80","\xc0\x80","\xe0\x80\x80","\xed\xa0\x80","\xf0\x8f\xbf\xbf","\xf4\x90\x80\x80","\xc2","\xe2\x82","\xf0\x90\x80","\xe2A\x80"]:
+ malformed=[
+  "\x80","\xc0\x80","\xe0\x80\x80","\xed\xa0\x80","\xf0\x8f\xbf\xbf","\xf4\x90\x80\x80","\xc2",
+  "\xe2\x82","\xf0\x90\x80","\xe2A\x80"
+ ]
+ for s in malformed:
   i=0
-  _=next(s,&i) !badutf8 { assert(i==0); continue }
+  _=next(s,&i) !badutf8 {assert(i==0);continue}
   assert(false)
- i=1; bad=false
+ i=1;bad=false
  _=next("x\xff",&i) !badutf8: bad=true
  assert(bad&&i==1)
  pair half[2]=[0xd800,0x41]
- assert((next16(pair[..],&i)? ?? 0)==65&&i==2)
- i=0; bad=false
+ assert((next16(pair[..],&i)? ??0)==65&&i==2)
+ i=0;bad=false
  _=next16(pair[..1],&i) !badutf16: bad=true
  assert(bad&&i==0)
  for cp in [0xd800,0xdfff]:
-  pair[0]=cp as half; i=0
-  _=next16(pair[..],&i) !badutf16 { assert(i==0); continue }
+  pair[0]=cp as half;i=0
+  _=next16(pair[..],&i) !badutf16 {assert(i==0);continue}
   assert(false)
 
 test "short writes and invalid scalars leave destinations unchanged":
- raw byte[3]=[1,2,3]; u half[1]=[7]; b=Buf{}
- n=encode(0x10000,raw[..]) catch { short: 0 badscalar: 1 }
- m=encode16(0x10000,u[..]) catch { short: 0 badscalar: 1 }
+ raw byte[3]=[1,2,3];u half[1]=[7];b=Buf{}
+ n=encode(0x10000,raw[..]) catch {short: 0 badscalar: 1}
+ m=encode16(0x10000,u[..]) catch {short: 0 badscalar: 1}
  assert(n==0&&m==0&&raw[0]==1&&raw[1]==2&&raw[2]==3&&u[0]==7)
  push(&b,65)?
  for cp in [0xd800,0xdfff,0x110000,0xffffffffffffffff]:
   assert(!is_scalar(cp))
-  n=encode(cp,raw[..]) catch { badscalar: 0 short: 1 }
-  m=encode16(cp,u[..]) catch { badscalar: 0 short: 1 }
+  n=encode(cp,raw[..]) catch {badscalar: 0 short: 1}
+  m=encode16(cp,u[..]) catch {badscalar: 0 short: 1}
   assert(n==0&&m==0&&raw[0]==1&&raw[1]==2&&raw[2]==3&&u[0]==7)
-  push(&b,cp) !badscalar { assert(b.as_str()=="A"); continue }
+  push(&b,cp) !badscalar {assert(b.as_str()=="A");continue}
   assert(false)
 
 _ref_no_c0(s str) bool:
@@ -199,3 +260,20 @@ test "UTF-8 text rejects C0 across word and scalar boundaries":
     b=str.repeat("a",at);b.push(scalar);b.push(tail)
     s=b.as_str()
     assert(is_utf8_no_c0(s)==_ref_no_c0(s))
+
+test "Unicode binary properties include exceptions to general categories":
+ assert(category(0xaa)==Category.Lo&&is_lowercase(0xaa))
+ assert(category(0x2163)==Category.Nl&&is_uppercase(0x2163)&&!is_letter(0x2163))
+ assert(is_titlecase(0x1c5)&&!is_uppercase(0x1c5))
+ assert(is_number(0xbd)&&is_alphanumeric(0xbd)&&!is_decimal_digit(0xbd))
+ assert(is_decimal_digit(0x1d7ce)&&is_control(0x85)&&is_whitespace(0x85))
+ assert(!is_whitespace(0x1c)&&!is_whitespace(0xfeff))
+ assert(category(0xd800)==Category.Cs&&category(0x10fffd)==Category.Co)
+ assert(category(0x10ffff)==Category.Cn&&category(0xffffffff)==Category.Cn)
+
+test "UAX #31 identifiers include Other_ID and join controls":
+ assert(is_id_start('A')&&!is_id_start('_')&&is_punctuation('_')&&is_id_continue('_'))
+ assert(is_symbol(0x2118)&&is_id_start(0x2118)&&is_id_start(0x309b))
+ assert(is_mark(0x301)&&!is_id_start(0x301)&&is_id_continue(0x301))
+ assert(is_id_continue(0xb7)&&is_id_continue(0x200c)&&!is_id_continue(0x2e2f))
+ assert(is_id_start(0x323b0)&&!is_id_continue(0x110000))
