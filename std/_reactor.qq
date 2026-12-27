@@ -160,7 +160,7 @@ Queue._record(i,mask uint):
 Queue._dispatch(word uint) uint:
  tag=word>>4
  if tag==0 { _interrupted=true; return 1 }
- if tag==_WAKE_TAG {_woken=true;return 1}
+ if tag==_WAKE_TAG&&_wake_registered {_woken=true;return 1}
  id=tag&0xffff_ffff
  if id==0||id>_groups.len: return 0
  group=_groups[id-1]
