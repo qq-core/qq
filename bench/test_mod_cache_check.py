@@ -49,6 +49,35 @@ class Trial:
         assert actual == clean, (actual, clean)
         return clean
 
+    def bounded_records(self):
+        count = 720
+        names = [f"leaf{i:03}" for i in range(count)]
+        change(self.main, "import core\n" + "".join(f"import {name}\n" for name in names)
+               + "main() uint: core.value()\n")
+        for name in names:
+            change(self.root / f"{name}.qq", "value() uint: 1\n")
+        seed = "const K=1\nvalue() uint: K\n"
+        change(self.core, seed)
+        self.compare()
+        first = self.records("qmi")
+        assert len(first) == count + 2
+        old = {p: p.read_bytes() for p in first}
+        for value in range(2, 7):
+            change(self.core, seed.replace("K=1", f"K={value}"))
+            self.compare()
+            assert self.records("qmi").keys() == old.keys(), "checked rows grew across revisions"
+
+        # Simulate a reader finding a row from an earlier graph publication.
+        current = {p: p.read_bytes() for p in first}
+        changed = [p for p in current if current[p] != old[p]]
+        assert 0 < len(changed) < len(first), "all checked rows were rewritten"
+        stale = changed[0]
+        stale.write_bytes(old[stale])
+        for marker in self.records("ok"):
+            marker.unlink()
+        self.compare()
+        assert stale.read_bytes() == current[stale], "an older checked row was accepted"
+
     def overlays(self):
         pristine = self.compare()
         graph, rows = self.records("graph"), self.records("qmi")
@@ -92,6 +121,8 @@ class Trial:
             graph.write_bytes(damaged[2])
             self.compare()
             assert (a.read_bytes(), b.read_bytes(), graph.read_bytes()) == old
+        with tempfile.TemporaryDirectory(prefix="qq_check_rows_") as tmp:
+            Trial(Path(tmp).resolve(), self.qq).bounded_records()
 
     def interfaces(self):
         change(self.main, ("import core\nmain() uint:\n p=core.Pair{a=11 b=12}\n"
@@ -104,7 +135,9 @@ class Trial:
             text = text.replace(old, new)
             change(self.core, text)
             self.compare()
-            assert self.records("graph") != before[0] and self.records("qmi").keys() - before[1].keys()
+            after = self.records("qmi")
+            assert self.records("graph") != before[0]
+            assert after.keys() == before[1].keys() and after != before[1]
         change(self.main, "import core\nmain() uint: core.id<byte>(7) as uint\n")
         self.compare()
         change(self.core, text.replace("id<T>(x T) T: x", "id<T>(x T) T: missing<T>(x)"))

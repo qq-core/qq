@@ -18,8 +18,8 @@ pkg note_final_pass(limits *Vec<word>,replay const *Vec<byte>,all bool):
  for i..limits.len:
   if all||i>=replay.len||(*replay)[i]!=0: (*limits)[i]=0
 
-// The index names a set of immutable records. A reader sees either a
-// complete generation or a miss, including races between two writers.
+// The index names the exact contents expected in each module slot. Mixed
+// generations, including races between writers, are cache misses.
 struct Row: source,record str,end query_cache.Counts
 
 _key(sp *Pool,ctx const *ast.Ctx,tgt,opt,image str,release,unchecked,debug bool) str uses io alloc mem:
@@ -86,7 +86,7 @@ _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
   disk.num(&h,i)
   disk.field(&h,unit.out.as_str())
   record=disk.digest(sp,&h)
-  disk.write(sp,record,"qmi",unit.out.as_str(),&dir,immutable=true)
+  disk.write(sp,record,"qmi",unit.out.as_str(),&dir,keep_if_equal=true,unit=disk.ModuleSlot{graph=key index=i})
   rows.push(Row{source record end=hi})
   lo=hi
  unit.out.clear()
@@ -96,18 +96,18 @@ _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
   disk.write(sp,key,"graph",unit.out.as_str(),&dir)
 
 _load_rows(sp *Pool,rows const *Vec<Row>,sm *tys.Sema,parser *mod_cache_restore.Parser,
- plan const *query_cache.Plan,fi uint) bool uses io alloc mem:
+ plan const *query_cache.Plan,fi uint,changed,key str,dir const *check_cache.Entry) bool uses io alloc mem:
  lo=query_cache.Counts{}
  parser.capture(sm.ctx,fi)
  sm.ctx.quiet=true
  sm.einfo.reserve(sm.ctx.exprs.len)
  sm.sinfo.reserve(sm.ctx.stmts.len)
- use dir=check_cache.directory(sp)
- if dir.name.len==0: return false
  for i,row in *rows:
-  use raw=disk.read(sp,row.record,"qmi",_MAX_UNIT,&dir)
-  if raw.len==0: return false
-  use s=codec.reader(raw.as_str())
+  use raw=if i==fi: str.buf_new() else:
+   disk.read(sp,row.record,"qmi",_MAX_UNIT,dir,unit=disk.ModuleSlot{graph=key index=i})
+  unit=if i==fi: changed else: raw.as_str()
+  if unit.len==0: return false
+  use s=codec.reader(unit)
   n=codec.get(&s.input) !_: return false
   text=s.input.take_str(n) !_: return false
   hi=row.end
@@ -135,7 +135,9 @@ pkg Checked.close() uses alloc mem:
 
 Checked._replay(plan const *query_cache.Plan,sp *Pool,key str) bool uses io alloc mem:
  ctx=live.sm.ctx
- use raw=disk.read(sp,key,"graph",_MAX_GRAPH)
+ use dir=check_cache.directory(sp)
+ if dir.name.len==0: return false
+ use raw=disk.read(sp,key,"graph",_MAX_GRAPH,&dir)
  if raw.len==0: return false
  use s=codec.reader(raw.as_str())
  use rows=vec.new<Row>()
@@ -146,7 +148,14 @@ Checked._replay(plan const *query_cache.Plan,sp *Pool,key str) bool uses io allo
   if row.source!=_src(sp,ctx.files[i]):
    if fi!=ast.NO||ctx.mods[i].is_std: return false
    fi=i
- if !_load_rows(sp,&rows,&live.sm,&parser,plan,fi): return false
+ use changed=if fi==ast.NO: str.buf_new() else:
+  disk.read(sp,rows[fi].record,"qmi",_MAX_UNIT,&dir,unit=disk.ModuleSlot{graph=key index=fi})
+ if fi!=ast.NO:
+  src=bytes.reader(changed.as_str())
+  n=codec.get(&src) !_: return false
+  text=src.take_str(n) !_: return false
+  if !mod_cache_restore.same_declarations(ctx,fi,text): return false
+ if !_load_rows(sp,&rows,&live.sm,&parser,plan,fi,changed.as_str(),key,&dir): return false
  _shared(&s,sp,&live.sm,&base,query_cache.Counts{}) !_: return false
  if s.input.remaining()!=0||!base.valid||live.sm.ctx.mods.len!=rows.len: return false
  live.sm.ctx.quiet=parser.quiet

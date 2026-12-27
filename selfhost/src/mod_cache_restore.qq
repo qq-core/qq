@@ -63,12 +63,30 @@ pkg Parser.capture(ctx const *ast.Ctx,fi uint) uses alloc:
  mods.extend_slice(ctx.mods[..])
  for imp in ctx.imports: targets.push(imp.target)
 
-_parse(ctx *ast.Ctx,mid uint,m ast.Mod,targets const *Vec<uint>) bool uses alloc mem io:
+_parse_module(ctx *ast.Ctx,fi uint,name str) uint uses alloc mem io:
  use toks=vec.new<tok.Tok>()
  use ind=vec.new<uint>()
  use scratch=prs.scratch_new()
- lex.Lexer{=ctx file=mid out=&toks indents=&ind}.scan()
- ix=prs.parse_module_with(ctx,m.name,mid,&toks,&scratch)
+ lex.Lexer{=ctx file=fi out=&toks indents=&ind}.scan()
+ prs.parse_module_with(ctx,name,fi,&toks,&scratch)
+
+// Reject declaration changes before rebuilding the previous checked state.
+// Matching declarations still require the full checked overlay validation.
+pkg same_declarations(ctx const *ast.Ctx,fi uint,text str) bool uses alloc mem io:
+ use old=ast.ctx_new()
+ old.quiet=true
+ old.files.push(ast.File{src=text})
+ prev=_parse_module(&old,0,ctx.mods[fi].name)
+ if old.errs!=0||prev>=old.mods.len: return false
+ a=old.mods[prev]
+ b=ctx.mods[fi]
+ if a.has_pkg!=b.has_pkg||a.decl_n!=b.decl_n: return false
+ for i..a.decl_n:
+  if !serve_inc_ast.same_decl_non_body(&old,ctx,old.decls[a.decl_s+i],ctx.decls[b.decl_s+i]): return false
+ true
+
+_parse(ctx *ast.Ctx,mid uint,m ast.Mod,targets const *Vec<uint>) bool uses alloc mem io:
+ ix=_parse_module(ctx,mid,m.name)
  if ctx.errs!=0||ix>=ctx.mods.len: return false
  old=ctx.mods[ix]
  if old.imp_s!=m.imp_s||old.imp_n!=m.imp_n: return false
