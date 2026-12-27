@@ -16,6 +16,7 @@ exports.checkReader = async function (bytes) {
   } finally {
     WebAssembly.Instance = nativeInstance
   }
+  require('./reading/navigation.test')(read)
   for (const style of [1, 2, 3]) {
     const project = source => {
       const view = read(source + '\n', style)

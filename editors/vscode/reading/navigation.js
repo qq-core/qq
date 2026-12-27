@@ -1,5 +1,5 @@
 const v = require('vscode')
-const { bound } = require('./reader')
+const { bound, starts } = require('./reader')
 const { normalize, sourcePosition } = require('./views')
 
 const sourceOffset = (doc, pos) => doc.offsetAt(pos) - (doc.eol === v.EndOfLine.CRLF ? pos.line : 0)
@@ -8,11 +8,77 @@ const viewRange = (doc, site) => new v.Range(doc.positionAt(site.at), doc.positi
 const visible = doc => v.window.visibleTextEditors.find(e => e.document === doc)
 const select = pos => new v.Range(pos, pos)
 // Rendered tokens are ordered. Source tokens can move or repeat in a reading.
+function orderedSites(view, from) {
+  const list = view.sites
+  if (!list?.length) return []
+  return from ? list : view.reverse ??= list.slice().sort((a, b) => a.start - b.start)
+}
+
 function token(view, from, index) {
   const key = from ? 'at' : 'start'
-  const list = from ? view.sites : view.reverse ??= view.sites.slice().sort((a, b) => a.start - b.start)
+  const list = orderedSites(view, from)
   const hit = list[bound(list, s => s[key] + (from ? s.value : sourceWord(s)).length > index)]
   if (hit && hit[key] <= index) return hit
+}
+
+// Quotes and comment markers stop gaps. Only the caret may sit on a brace.
+const punctuation = /^[ \t()[\],.:;=+*<>!?&|%^~-]*$/
+function adjacentSites(list, from, text, index, column) {
+  const hits = []
+  const caret = text[column] ?? ''
+  if (caret !== '{' && caret !== '}' && !punctuation.test(caret)) return hits
+  const key = from ? 'at' : 'start'
+  const split = bound(list, s => s[key] > index)
+  const start = index - column
+  const left = list[split - 1]?.[key], right = list[split]?.[key]
+  if (left >= start) {
+    for (let i = split - 1; i >= 0 && list[i][key] === left; i--) {
+      const site = list[i]
+      const end = left + (from ? site.value : sourceWord(site)).length
+      if (end <= index && punctuation.test(text.slice(end - start, column))) hits.push(site)
+    }
+  }
+  if (right < start + text.length && punctuation.test(text.slice(column + 1, right - start))) {
+    for (let i = split; i < list.length && list[i][key] === right; i++) hits.push(list[i])
+  }
+  return hits
+}
+
+function displaced(r, source, view, row, origin) {
+  const line = r.view.lines[row]
+  if (!(line > 0 && line <= source.lineCount) || line === origin + 1) return false
+  const text = view.lineAt(row).text
+  if (/^[ \t]*(?:#|\/\/) qq \| /.test(text) || text.includes('/* qq */ ')) return false
+  const start = view.offsetAt(new v.Position(row, 0))
+  const end = start + text.length
+  const offsets = r.view.starts ??= starts(r.code)
+  const lo = offsets[origin]
+  const hi = origin + 1 < offsets.length ? offsets[origin + 1] - 1 : r.code.length
+  const sites = r.view.sites
+  const first = bound(sites, s => s.at >= start)
+  if (!(sites[first]?.at < end)) return false
+  if (first && sites[first - 1].at + sites[first - 1].value.length > start) return false
+  for (let i = first; i < sites.length && sites[i].at < end; i++) {
+    const s = sites[i]
+    if (s.start < lo || s.start + sourceWord(s).length > hi || s.at + s.value.length > end) return false
+  }
+  return true
+}
+
+function selectionRow(r, source, view, pos, from, index) {
+  const list = orderedSites(r.view, from)
+  if (!list.length) return
+  const text = (from ? view : source).lineAt(pos.line).text
+  const hits = adjacentSites(list, from, text, index, pos.character)
+  if (!hits.length) return
+  if (from) {
+    const origin = sourcePosition(r, hits[0].start).line
+    if (displaced(r, source, view, pos.line, origin)) return origin
+  } else {
+    const row = view.positionAt(hits[0].at).line
+    // A source token can be rendered more than once, including on different rows.
+    if (hits.every(s => view.positionAt(s.at).line === row) && displaced(r, source, view, row, pos.line)) return row
+  }
 }
 
 const lineFor = (r, row) => bound(r.view.lines, n => n > row)
@@ -20,10 +86,13 @@ function toSource(r, site, row) {
   return site ? sourcePosition(r, site.start) : new v.Position(Math.max(0, (r.view.lines[row] || 1) - 1), 0)
 }
 function mapped(r, source, view, pos, from = false) {
-  const site = token(r.view, from, from ? view.offsetAt(pos) : sourceOffset(source, pos))
-  const point = from ? source.validatePosition(toSource(r, site, pos.line))
+  const index = from ? view.offsetAt(pos) : sourceOffset(source, pos)
+  const site = token(r.view, from, index)
+  const row = site ? undefined : selectionRow(r, source, view, pos, from, index)
+  const point = row !== undefined ? new v.Position(row, 0)
+    : from ? toSource(r, site, pos.line)
     : site ? view.positionAt(site.at) : new v.Position(Math.min(lineFor(r, pos.line), view.lineCount - 1), 0)
-  return { site, point }
+  return { site, point: from ? source.validatePosition(point) : point }
 }
 
 function matches(r, source, view) {
