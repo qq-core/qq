@@ -213,9 +213,7 @@ _eb_call2(g *CGen, pre str, ex ast.Expr, t0 uint, mid str, t1 uint, suf str):
  ew(g, pre); _a_eb(g, ex, 0, t0); ew(g, mid); _a_eb(g, ex, 1, t1); ew(g, suf)
 
 _emit_bi(g *CGen, ex ast.Expr, rty, bid, cty_ uint):
- if bid == BI_CAST:
-  eid0 = g.sm.ctx.cargs[ex.d].val
-  cval.emit_cast_expr(g, eid0, g.sm.einfo[eid0].ty, cty_); return
+ if bid==BI_CAST { _a_eb(g,ex,0,cty_); return }
  if bid == BI_LOAD:
   m = g.eb.len; _a_eb(g, ex, 0, ast.NO); ts = cgen.cty(g, rty)
   if g.sm.ty_size(rty) == 0:

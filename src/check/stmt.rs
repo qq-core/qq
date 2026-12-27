@@ -39,6 +39,7 @@ impl Checker<'_> {
             }
             i += 1;
         }
+        self.normalize_view_casts(arena, ctx);
     }
 
     pub(super) fn check_fn(&mut self, arena: &Arena, ctx: &mut FnCtx, bi: usize, report: bool) -> bool {

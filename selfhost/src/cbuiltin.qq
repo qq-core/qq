@@ -1,6 +1,28 @@
 /// Check builtin calls against their signatures. Effects are shared with the package audit.
 import ast.*; import cexpr.*; import tys.*
 
+pkg check_cast(fc *chk.FnCtx,ex const *Expr,value,to uint) uses alloc mem io:
+ sm=fc.sm
+ is_iface=sm.is_iface(to)
+ from=check_expr(fc,value,if is_iface || to==T_STR: to else: NO)
+ if is_iface: _=ccall.check_iface_box(fc,value,from,to,ex.file,ex.line,ex.col)
+ else:
+  if fc.report && sm.is_slice_like(sm.unwrap_opts(to)) && (sm.einfo[value].arr_flags&ARR_PACKED)!=0:
+   err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"cannot slice unaligned packed struct field")
+  if safety_chk.cast_needs_mem(fc,value,from,to): fc.eff|=EFF_MEM
+
+_view_cast(fc *chk.FnCtx,id uint,ex *Expr,to uint) uint uses alloc mem io:
+ ctx=fc.sm.ctx
+ value=ctx.cargs[ex.d].val
+ if fc.report && !fc.in_probe:
+  if fc.in_fp: fc.need_rep=true
+  else:
+   ty=add_te(ctx,TyExpr{kind=TE_NAMED s=ctx.exprs[ex.a].s})
+   ctx.exprs[id]=Expr{kind=EK_CAST a=ty b=value file=ex.file line=ex.line col=ex.col end=ex.end}
+ check_cast(fc,ex,value,to)
+ if fc.report && fc.sm.is_slice_like(fc.sm.unwrap_opts(to)): safety_chk.pin_array(fc.sm,value)
+ to
+
 _arity(fc *chk.FnCtx, ex *Expr, want uint):
  if fc.report && ex.ival != want: coll.arg_count(fc.sm.ctx,*ex,fc.sm.ctx.exprs[ex.a].s,want)
 
@@ -138,6 +160,7 @@ check(fc *chk.FnCtx,id uint,ex *Expr,bid,cty uint) uint uses alloc mem io:
   return T_U64
  if bid==BI_CAST:
   _arity(fc,ex,1)
+  if ex.ival==1 && cty in T_STR,T_BYTES: return _view_cast(fc,id,ex,cty)
   for i..ex.ival:
    av=ctx.cargs[ex.d+i].val
    t=check_expr(fc,av,NO)

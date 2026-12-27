@@ -441,6 +441,7 @@ impl Checker<'_> {
             self.flush_pending_mono(arena);
             i += 1;
         }
+        self.normalize_view_casts(arena, ctx);
         true
     }
 

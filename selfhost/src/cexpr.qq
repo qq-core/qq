@@ -56,12 +56,7 @@ check_expr_m(fc *FnCtx, id uint, exp uint, mode uint) uint uses alloc mem io:
  elif k in EK_CHAINED,EK_IN: ty=numeric.comparisons(fc,ex)
  elif k == EK_CAST:
   ty = mono.resolve_ty(fc.sm, fc.module, ex.a, fc.sub_s, fc.sub_n, ex.file, ex.line, ex.col, fc.report)
-  is_if = fc.sm.is_iface(ty)
-  it = check_expr(fc, ex.b, if is_if || ty == T_STR: ty else: NO)
-  if is_if: _=ccall.check_iface_box(fc, ex.b, it, ty, ex.file, ex.line, ex.col)
-  else:
-   if fc.report && (fc.sm.einfo[ex.b].arr_flags&ARR_PACKED)!=0 && fc.sm.is_slice_like(fc.sm.unwrap_opts(ty)): err_code(ctx, "E116", ex.file, ex.line, ex.col, "cannot slice unaligned packed struct field")
-   if safety_chk.cast_needs_mem(fc, ex.b, it, ty): fc.eff |= EFF_MEM
+  cbuiltin.check_cast(fc,&ex,ex.b,ty)
  elif k == EK_ADDROF:
   it = check_expr_m(fc, ex.a, NO, MODE_WRITE)
   if fc.report && ccall.is_private_atomic_global_place(fc, ex.a):

@@ -4,6 +4,28 @@ use super::fx::FnCtx;
 use super::*;
 
 impl Checker<'_> {
+    pub(super) fn check_cast(&mut self, arena: &Arena, ctx: &mut FnCtx, inner: ExprId, to: TyId, span: Span) -> TyId {
+        let iface = self.types.is_iface(to);
+        let from = self.check_expr(arena, ctx, inner, (iface || to == self.types.str_).then_some(to));
+        if iface { self.check_compat_expr(arena, ctx, inner, from, to, span); }
+        else {
+            if ctx.report && self.packed_arr_exprs.contains(&inner) && self.types.is_slice_like(self.types.unwrap_opts(to)) {
+                self.diags.error("E116", span, "cannot slice unaligned packed struct field");
+            }
+            if self.cast_needs_mem(arena, ctx, inner, from, to) { ctx.used_effects = ctx.used_effects.union(Effects::MEM); }
+        }
+        to
+    }
+
+    pub(super) fn normalize_view_casts(&mut self, arena: &mut Arena, ctx: &mut FnCtx) {
+        for (id, inner, to) in ctx.view_casts.drain(..) {
+            if !matches!(self.expr_res.get(&id), Some(ExprRes::Builtin(Builtin::Cast(ty))) if *ty == to) { continue; }
+            let ty = TypeExpr::Named(if to == self.types.str_ { "str" } else { "bytes" }.into());
+            arena.exprs[id.0 as usize].0 = Expr::Cast { ty, inner };
+            self.expr_res.remove(&id);
+        }
+    }
+
     fn check_pos_args(&mut self, ctx: &mut FnCtx, label: &str, want: &[TyId], call: &CallSite<'_>) {
         self.check_arity(ctx, label, want.len(), call.args.len(), call.span);
         for (i, a) in call.args.iter().enumerate() {
@@ -30,6 +52,12 @@ impl Checker<'_> {
         if let Builtin::Cast(t) = b {
             self.check_arity(ctx, name, 1, call.args.len(), call.span);
             if !self.require_value_layout(t, call.span, ctx.report) { return self.check_args_untyped(ctx, call); }
+            if let [arg] = call.args && call.type_args.is_empty()
+                && ((name == "str" && t == self.types.str_) || (name == "bytes" && t == self.types.bytes))
+            {
+                if ctx.report && !ctx.in_probe { ctx.view_casts.push((call.id, arg.value, t)); }
+                return self.check_cast(call.arena, ctx, arg.value, t, call.span);
+            }
             for a in call.args {
                 let at = self.check_expr(call.arena, ctx, a.value, None);
                 if self.cast_needs_mem(call.arena, ctx, a.value, at, t) { ctx.used_effects = ctx.used_effects.union(Effects::MEM); }

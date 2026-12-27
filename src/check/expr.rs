@@ -163,16 +163,7 @@ impl Checker<'_> {
             }
             Expr::Cast { ty, inner } => {
                 let tt = self.resolve_type_ctx(arena, ctx, ty, span);
-                let is_if = self.types.is_iface(tt);
-                let it = self.check_expr(arena, ctx, *inner, (is_if || tt == self.types.str_).then_some(tt));
-                if is_if { self.check_compat_expr(arena, ctx, *inner, it, tt, span); }
-                else {
-                    if ctx.report && self.packed_arr_exprs.contains(inner) && self.types.is_slice_like(self.types.unwrap_opts(tt)) {
-                        self.diags.error("E116", span, "cannot slice unaligned packed struct field");
-                    }
-                    if self.cast_needs_mem(arena, ctx, *inner, it, tt) { ctx.used_effects = ctx.used_effects.union(Effects::MEM); }
-                }
-                tt
+                self.check_cast(arena, ctx, *inner, tt, span)
             }
             Expr::StructLit { ty, fields } => self.check_struct_lit(arena, ctx, ty.as_ref(), fields, (expected, mode == MODE_STMT), id),
             Expr::IfExpr { cond_bind, cond, then_body, elifs, else_body } => {

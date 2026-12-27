@@ -122,6 +122,8 @@ pub(super) struct FnCtx {
     pub catch_tag: Option<String>,
     pub fn_pointer_misses: Option<Vec<ExprId>>,
     pub callback_arguments: Vec<super::effects::CallbackArgument>,
+    // Keep resolved view casts through reporting so ownership sees ordinary casts.
+    pub view_casts: Vec<(ExprId, ExprId, TyId)>,
 }
 
 impl FnCtx {
