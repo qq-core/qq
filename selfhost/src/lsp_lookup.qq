@@ -1,0 +1,65 @@
+/// Source declarations and generic scopes for editor navigation.
+import ast.*
+
+pkg enclosing(ctx const *Ctx,m Mod,line,col uint) uint:
+ di=NO
+ for i..m.decl_n:
+  d=ctx.decls[m.decl_s+i]
+  if d.line>line||(d.line==line&&d.col>col): break
+  di=m.decl_s+i
+ di
+
+pkg generic_at(ctx const *Ctx,fi,off uint) bool:
+ m=ctx.mods[fi]
+ for i..m.decl_n:
+  d=ctx.decls[m.decl_s+i]
+  if d.kind!=DK_FN||off>=d.end_at: continue
+  f=ctx.fndecls[d.a]
+  if f.tp_n==0&&f.rtp_n==0: continue
+  start=suggest.name_start(ctx,Expr{file=fi s=f.name}) else continue
+  if off>=start: return true
+ false
+
+pkg generic_source(ctx const *Ctx,m Mod,e Expr) bool:
+ di=enclosing(ctx,m,e.line,e.col)
+ if di==NO||ctx.decls[di].kind!=DK_FN: return false
+ f=ctx.fndecls[ctx.decls[di].a]
+ f.tp_n>0||f.rtp_n>0
+
+pkg variant_name(ctx const *Ctx,name str) bool:
+ for v in ctx.variants: if v.name==name: return true
+ false
+
+// Compare source positions so shadowed names keep their own declarations.
+pkg declaration_name(ctx const *Ctx,m Mod,word_src str) ?str uses mem:
+ for i..m.decl_n:
+  d=ctx.decls[m.decl_s+i]
+  if d.kind!=DK_TEST&&d.name.ptr==word_src.ptr: return d.name
+  if d.kind in DK_STRUCT,DK_ENUM,DK_FN:
+   ts=d.a;tn=d.b
+   if d.kind==DK_FN:
+    f=ctx.fndecls[d.a]
+    ts=f.tp_s;tn=f.tp_n
+    for j..f.rtp_n:
+     nm=ctx.strs[f.rtp_s+j]
+     if nm.ptr==word_src.ptr: return nm
+   for j..tn:
+    nm=ctx.strs[ts+j]
+    if nm.ptr==word_src.ptr: return nm
+ for p in ctx.params: if p.name.ptr==word_src.ptr: return p.name
+ for p in ctx.lam_params: if p.name.ptr==word_src.ptr: return p.name
+ for f in ctx.fields: if f.name.ptr==word_src.ptr: return f.name
+ for v in ctx.variants: if v.name.ptr==word_src.ptr: return v.name
+ for f in ctx.imethods: if f.name.ptr==word_src.ptr: return f.name
+ for st in ctx.stmts:
+  if st.file!=m.file: continue
+  if st.kind in SK_DECL,SK_USE,SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
+   if st.s.ptr==word_src.ptr: return st.s
+   if st.kind==SK_FOR_ITER&&st.s2.ptr==word_src.ptr: return st.s2
+ for p in ctx.pats:
+  for j..p.b_n:
+   nm=ctx.strs[p.b_s+j]
+   if nm.ptr==word_src.ptr&&nm!="_": return nm
+ for b in ctx.ifs: if b.has_bind&&b.bind.ptr==word_src.ptr: return b.bind
+ for b in ctx.elifs: if b.has_bind&&b.bind.ptr==word_src.ptr: return b.bind
+ none
