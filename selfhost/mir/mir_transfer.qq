@@ -4,10 +4,10 @@ import mir_ir.*;import mir_alloc;import mir_locations;import mir_flow;import tys
 
 // Keep the ABI inputs and outputs in ordinal locations. The parallel
 // copy scheduler reserves one extra location for cycles.
-pkg emit<T>(g *T,sm const *tys.Sema,m const *Mir,p const *mir_alloc.Plan,target,regs uint,extra uint=0) bool uses alloc:
+pkg emit<T>(g *T,sm const *tys.Sema,m const *Mir,p const *mir_alloc.Plan,target,regs uint,extra uint=0,source uint=ast.NO) bool uses alloc:
  if regs>64||extra>64-regs||p.slots!=0||p.regs>regs+extra: return false
  if !mir_locations.valid(m,p,transfer=true): return false
- if !mir_bridge_tail.matches(sm,m,target)||m.blocks[0].params>regs||m.blocks[1].params>regs: return false
+ if !mir_bridge_tail.matches(sm,m,target,source)||m.blocks[0].params>regs||m.blocks[1].params>regs: return false
  first=m.blocks[0]
  if first.end!=first.params:
   use order=mir_flow.linear_layout(m,p)
@@ -28,4 +28,4 @@ select<T>(g *T,sm const *tys.Sema,fid,target,regs uint,extra uint=0) bool uses a
  if regs>64||extra>64-regs: return false
  use m=mir_bridge_tail.lower(sm,fid,target,regs) else return false
  use p=mir_alloc.allocate(&m,regs+extra,transfer=true) else return false
- emit(g,sm,&m,&p,target,regs,extra)
+ emit(g,sm,&m,&p,target,regs,extra,fid)

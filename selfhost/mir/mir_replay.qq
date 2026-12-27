@@ -188,6 +188,11 @@ pkg input(m const *Mir,transfer bool,abi uint=0) ?VerifiedMir uses alloc:
   for id in b.first..b.end:
    if call&&id==site: continue
    v=m.code[id]
+   if v.ty==RESULT_SLOT:
+    if m.blocks.len!=2||abi!=0||m.result!=UNIT||id!=b.first||b.params==0: return none
+    if v.op!=PARAM||v.x!=0||v.offset_limit!=0||_has_claims(v): return none
+    if m.args.len==0||m.args[0]!=0: return none
+    continue
    if !(v.ty in NUM,BIT,PORT)&&!(v.ty==TEXT&&m.blocks.len==2): return none
    if v.proof!=CHECKED||!_inst(m,b,id): return none
    if v.op in PARAM,LIT:

@@ -12,6 +12,8 @@ SHR_IMM=48;LOW_BITS=49
 // A call consumes the first y parameters in ABI order and names callee x.
 CALL=50
 NUM=1;BIT=2;TEXT=3;OWN=4;PENDING=5;SHARED=6;EXCLUSIVE=7;PORT=8;UNIT=9
+// The hidden result address of an exact aggregate transfer.
+RESULT_SLOT=11
 RET=1;JUMP=2;BRANCH=3;TAIL=4
 CHECKED=0;RANGE=1;GUARD=2;LEN_OF=3;LE_LEN=4;LT_LEN=5;NONZERO=6
 // Scalar execution and C11 consumers report the first failing operation.

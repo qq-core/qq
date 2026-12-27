@@ -148,3 +148,68 @@ test "a trailing literal can supply a copy before a zero-argument transfer":
  assert(a.target==0&&a.cells[1]==41)
  use order=mir_flow.linear_layout(&m,&p)
  assert(order.last[0]==1&&mir_flow.right_literal(&a,&m,&p,&order,0,false)==none)
+
+test "a terminal aggregate keeps the result slot separate from explicit pointers and receivers":
+ src=r"struct Row: key,mark uint
+make(x uint,p *Row,y,z uint,on bool) Row:
+ if on: p.key+=z
+ Row{key=p.key+x mark=y}
+wrap(p *Row,a,b,c uint,on bool) Row: make(p=p,on=on,z=b,x=c,y=a)
+Row.next(k uint) Row: make(k,self,k,k,true)
+get(k uint,p *Row) Row: return p.next(k)
+wide(p *Row,a,b,c,d uint,on bool) Row: make(a,p,b,d,on)
+word_of(k uint) uint: k+1
+convert(k uint) ?uint: word_of(k)
+read(k uint) ?uint: if k==0: none else: k
+relay(k uint) ?uint: read(k)
+check(k uint) Row !short:
+ k!=0 else short
+ Row{key=k}
+fall(k uint) Row !short: check(k)?
+payload(k uint) Row !status(uint):
+ if k==0: fail status(9)
+ Row{key=k}
+pass(k uint) Row !status(uint): payload(k)?
+catch_local(k uint) Row: check(k) !short: Row{}
+struct Pair: first,second uint
+other(p *Row,a,b,c uint,on bool) Pair: Pair{p.key,a}
+store(dst *Row,x uint,p *Row,y,z uint,on bool): dst.key=x
+identity(x uint,p *Row,y,z uint,on bool) Row: *p
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="row.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"result",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==17)
+ assert(mir_bridge_tail.lower(&sm,4,0,6)==none)
+ assert(mir_bridge_tail.lower(&sm,6,5,6)==none)
+ assert(mir_bridge_tail.lower(&sm,12,11,6)==none)
+ assert(mir_bridge_tail.lower(&sm,13,9,6)==none)
+ a=Machine{target=ABSENT}
+ for i..6: a.cells[i]=51+i
+ assert(mir_transfer.select(&a,&sm,1,0,6,1)&&a.target==0)
+ for i,x in [51,55,52,53,54,56]: assert(a.cells[i]==x)
+ assert(mir_transfer.select(&a,&sm,3,2,6,1)&&a.target==2)
+ assert(a.cells[0]==51&&a.cells[1]==52&&a.cells[2]==55)
+ assert(mir_transfer.select(&a,&sm,8,7,6,1)&&a.target==7)
+ assert(mir_transfer.select(&a,&sm,10,9,6,1)&&a.target==9)
+ use m=mir_bridge_tail.lower(&sm,1,0,6) else {assert(false);return}
+ use p=mir_alloc.allocate(&m,7,transfer=true) else {assert(false);return}
+ a.target=ABSENT
+ assert(!mir_transfer.emit(&a,&sm,&m,&p,0,6,1)&&a.target==ABSENT)
+ slot=m.args[2]
+ m.args[2]=0
+ assert(mir_alloc.allocate(&m,7,transfer=true)==none)
+ m.args[2]=slot;m.args[0]=1
+ assert(mir_alloc.allocate(&m,7,transfer=true)==none)
+ m.args[0]=0
+ assert(!mir_transfer.emit(&a,&sm,&m,&p,0,6,1,14))
+ m.blocks[1].term.value=16
+ assert(!mir_transfer.emit(&a,&sm,&m,&p,16,6,1,1))
+ m.code[0].ty=PORT
+ assert(!mir_locations.valid(&m,&p,true))
+ m.code[m.blocks[1].first].ty=PORT
+ m.blocks[1].term.value=15
+ assert(mir_locations.valid(&m,&p,true))
+ assert(!mir_transfer.emit(&a,&sm,&m,&p,15,6,1,1)&&a.target==ABSENT)
