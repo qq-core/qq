@@ -14,9 +14,8 @@ struct _Fixed: rows uint[53],log uint
 
 // Each predefined symbol occupies one to four rows. The top two bits of the next state
 // identify the predecessor. Store the state, bit width and low-bit mask in each quarter.
-_Fixed.build(freq const []int,bits uint):
- decode u32[64];log=bits
- assert(fse.spread(freq,log,decode[..]))
+_Fixed.build(decode const []u32,bits uint):
+ log=bits
  for state..(1<<log):
   row=decode[state] as uint
   sym=row&255;width=(row>>8)&15

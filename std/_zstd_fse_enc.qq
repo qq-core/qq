@@ -99,7 +99,7 @@ test "Zstandard inverts sparse counts across a long gap and a one-symbol table":
   hist[0]=1536-n;hist[52]=n
   src.clear()
   mode=encoder.build(&src,hist[..],1536)
-  assert(decoder.mode(src.as_str(),mode,fse.ML[..])?==src.len)
+  assert(decoder.mode(src.as_str(),mode,fse.ML_BASE.len)?==src.len)
   assert(encoder.log==decoder.log)
   for sym in [0,52]:
    if hist[sym]==0: continue

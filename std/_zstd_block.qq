@@ -7,9 +7,11 @@ import std/_zstd_bits as bits
 import std/_zstd_fse as fse
 import std/_zstd_huff as huff
 
+struct _Recent: r1,r2,r3 uint
+
 struct _Seq:
  ll,of,ml fse.Table
- r1,r2,r3 uint
+ recent _Recent
 
 pkg struct Tables:
  _seq _Seq
@@ -18,7 +20,7 @@ pkg struct Tables:
 
 pkg Tables.reset():
  _seq.ll.reset();_seq.of.reset();_seq.ml.reset();_tree.reset()
- _seq.r1=1;_seq.r2=4;_seq.r3=8
+ _seq.recent=_Recent{r1=1 r2=4 r3=8}
 
 pkg Tables.close() uses alloc:
  _seq.ll.close();_seq.of.close();_seq.ml.close();_tree.close();_literals.close()
@@ -41,7 +43,7 @@ pkg dictionary(data const []byte,tables *Tables) (uint,uint)!dictionary uses all
  size=src.len-p-12
  a=bytes.read_u32_le(src,p);b=bytes.read_u32_le(src,p+4);c=bytes.read_u32_le(src,p+8)
  if a==0||b==0||c==0||a>size||b>size||c>size: fail dictionary
- tables._seq.r1=a;tables._seq.r2=b;tables._seq.r3=c
+ tables._seq.recent=_Recent{r1=a r2=b r3=c}
  (id,p+12)
 
 struct _Header: kind,start,end,n uint,four bool
@@ -81,13 +83,13 @@ _Seq._modes(src str) uint!badzstd uses alloc:
  if src.len==0: fail badzstd
  mode=src[0] as uint;p=1
  if (mode&3)!=0: fail badzstd
- p+=ll.mode(src[p..],mode>>6,fse.LL[..])?
- p+=of.mode(src[p..],(mode>>4)&3,fse.OF[..])?
- p+=ml.mode(src[p..],(mode>>2)&3,fse.ML[..])?
+ p+=ll.mode(src[p..],mode>>6,fse.LL_BASE.len)?
+ p+=of.mode(src[p..],(mode>>4)&3,32)?
+ p+=ml.mode(src[p..],(mode>>2)&3,fse.ML_BASE.len)?
  p
 
 // Zero literals select the next repeat code. The fourth code inserts r1-1 as a new offset.
-_Seq._offset(value,count uint) uint:
+_Recent.offset(value,count uint) uint:
  if value>3:
   r3=r2;r2=r1;r1=value-3
  else:
@@ -101,6 +103,9 @@ _Seq._offset(value,count uint) uint:
 // Copy only from the initialized prefix. Each iteration can double the available run.
 _copy(out *str.Buf,distance,n uint) uses alloc:
  base=out.len-distance
+ if n<=distance:
+  out.extend_from_within(base,base+n)
+  return
  out.reserve(n)
  while n>0:
   k=n;k min=out.len-base
@@ -119,21 +124,27 @@ _Seq.decode(src,literals str,out *str.Buf,window,produced,limit,cap uint)!badzst
  p+=_modes(src[p..])?
  stream=bits.reverse(src[p..])?
  l=stream.read(ll.log)?;o=stream.read(of.log)?;m=stream.read(ml.log)?
+ history=recent
+ lls=if ll.standard: fse.LL[..] else: ll.rows[..]
+ ofs=if of.standard: fse.OF[..] else: of.rows[..]
+ mls=if ml.standard: fse.ML[..] else: ml.rows[..]
  lit=0;start=out.len
  for i..count:
-  le=ll.rows[l] as uint;oe=of.rows[o] as uint;me=ml.rows[m] as uint
+  le=lls[l] as uint;oe=ofs[o] as uint;me=mls[m] as uint
   lc=le&255;oc=oe&255;mc=me&255
   // Read the offset separately. Both lengths together need at most 32 extra bits.
   mb=fse.ML_BITS[mc] as uint;lb=fse.LL_BITS[lc] as uint
-  value=(1<<oc)+stream.read(oc)?
-  extra=stream.read(mb+lb)?
+  value=1<<oc
+  if oc!=0: value+=stream.read(oc)?
+  extra=0
+  if mb+lb>0: extra=stream.read(mb+lb)?
   length=fse.ML_BASE[mc]+(extra>>lb)
   n=fse.LL_BASE[lc]+(extra&((1<<lb)-1))
   if n>literals.len-lit||length>cap: fail badzstd
   if length>limit: fail bomb
   cap-=length;limit-=length
   if n!=0 {out.push(literals[lit..lit+n]);lit+=n}
-  distance=_offset(value,n)
+  distance=history.offset(value,n)
   if distance==0||distance>out.len: fail badzstd
   // The dictionary is available until output first exceeds the frame window.
   if distance>window&&(produced>window||out.len-start>window-produced): fail badzstd
@@ -146,6 +157,7 @@ _Seq.decode(src,literals str,out *str.Buf,window,produced,limit,cap uint)!badzst
    m=(me>>12)+((next>>off_bits)&((1<<match_bits)-1))
    o=(oe>>12)+(next&((1<<off_bits)-1))
  if !stream.done(): fail badzstd
+ recent=history
  out.push(literals[lit..])
 
 pkg Tables.decode(src str,out *str.Buf,window,produced,limit uint)!badzstd|bomb uses alloc:
@@ -203,4 +215,22 @@ test "Zstandard four-stream literals need at least six output bytes":
  assert(out.len==6)
  short="\x46\x00\x03\x80\x10\x01\x00\x01\x00\x01\x00\x02\x02\x02\x02\x00"
  t.decode(short,&out,32,6,4) !badzstd: {return} !bomb: trap()
+ trap()
+
+test "Zstandard repeat mode follows the selected tables only within this frame":
+ use out=str.buf_new()
+ use t=Tables{}
+ // RLE codes produce four bytes. Predefined states 2, 14 and 1 produce five.
+ fixed="\x08x\x01\x00\x04\x4e\x08"
+ again="\x08y\x01\xfc\x04\x4e\x08"
+ t.reset()
+ t.decode("\x08q\x01\x54\x01\x02\x00\x04",&out,32,0,4)?
+ t.decode(fixed,&out,32,4,5)?
+ t.decode(again,&out,32,9,5)?
+ // Keep both predefined literal and offset tables but replace the match length alone.
+ t.decode("\x08z\x01\xf4\x02\x38\x21",&out,32,14,6)?
+ t.decode("\x08w\x01\xfc\x38\x21",&out,32,20,6)?
+ assert(out=="qqqqxxxxxyyyyyzzzzzzwwwwww")
+ t.reset();out.clear()
+ t.decode(again,&out,32,0,5) !badzstd: {return} !bomb: trap()
  trap()
