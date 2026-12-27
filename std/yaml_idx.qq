@@ -22,77 +22,77 @@ pkg implicit_key_fits(s str) bool:
  true
 
 pkg hex_digit(c byte) ?uint:
- if '0' <= c <= '9': (c - '0') as uint
- elif 'a' <= c <= 'f': (c - 'a' + 10) as uint
- elif 'A' <= c <= 'F': (c - 'A' + 10) as uint
+ if '0' <=c <='9': (c - '0') as uint
+ elif 'a' <=c <='f': (c - 'a'+10) as uint
+ elif 'A' <=c <='F': (c - 'A'+10) as uint
  else: none
 
-pkg parse_int(s str, base uint, signed bool) ?int:
- if s.len == 0: return none
- neg = signed && s[0] == '-'; i = if signed && (neg || s[0] == '+'): 1 else: 0
- if i >= s.len: return none
- lim = if neg: 0x8000_0000_0000_0000 else: 0x7fff_ffff_ffff_ffff
- lq = lim / base; lr = lim % base; u = 0
+pkg parse_int(s str,base uint,signed bool) ?int:
+ if s.len==0: return none
+ neg=signed&&s[0]=='-';i=if signed&&(neg||s[0]=='+'): 1 else: 0
+ if i>=s.len: return none
+ lim=if neg: 0x8000_0000_0000_0000 else: 0x7fff_ffff_ffff_ffff
+ lq=lim/base;lr=lim%base;u=0
  while i < s.len:
-  d = hex_digit(s[i])?; if d >= base || u > lq || (u == lq && d > lr): return none
-  u = u * base + d; i++
+  d=hex_digit(s[i])?;if d>=base||u > lq||(u==lq&&d > lr): return none
+  u=u * base+d;i++
  (if neg: 0 - u else: u) as int
 
 pkg parse_f64(s str) ?f64:
- if s in ".inf", ".Inf", ".INF", "+.inf", "+.Inf", "+.INF": return math.inf()
- if s in "-.inf", "-.Inf", "-.INF": return -math.inf()
- if s in ".nan", ".NaN", ".NAN": return math.nan()
- if s.len == 0 || s.len > 120: return none
- neg = s[0] == '-'; i = if neg || s[0] == '+': 1 else: 0
- if i >= s.len: return none
- tmp byte[128]; k = 0; has_de = false; idig = 0; fdig = 0
- if neg { tmp[k] = '-'; k++ }
- if s[i] == '.' { tmp[k] = '0'; k++ }
- while i < s.len && '0' <= s[i] <= '9' { tmp[k] = s[i]; k++; i++; idig++ }
- if i < s.len && s[i] == '.':
-  has_de = true; tmp[k] = '.'; k++; i++
-  while i < s.len && '0' <= s[i] <= '9' { tmp[k] = s[i]; k++; i++; fdig++ }
-  if fdig == 0 { tmp[k] = '0'; k++ }
- if idig == 0 && fdig == 0: return none
- if i < s.len && (s[i] == 'e' || s[i] == 'E'):
-  has_de = true; tmp[k] = s[i]; k++; i++
-  if i < s.len && (s[i] == '+' || s[i] == '-') { tmp[k] = s[i]; k++; i++ }
-  ed = 0; while i < s.len && '0' <= s[i] <= '9' { tmp[k] = s[i]; k++; i++; ed++ }
-  if ed == 0: return none
- if i != s.len || !has_de: return none
+ if s in ".inf",".Inf",".INF","+.inf","+.Inf","+.INF": return math.inf()
+ if s in "-.inf","-.Inf","-.INF": return -math.inf()
+ if s in ".nan",".NaN",".NAN": return math.nan()
+ if s.len==0||s.len > 120: return none
+ neg=s[0]=='-';i=if neg||s[0]=='+': 1 else: 0
+ if i>=s.len: return none
+ tmp byte[128];k=0;has_de=false;idig=0;fdig=0
+ if neg {tmp[k]='-';k++}
+ if s[i]=='.' {tmp[k]='0';k++}
+ while i < s.len&&'0' <=s[i] <='9' {tmp[k]=s[i];k++;i++;idig++}
+ if i < s.len&&s[i]=='.':
+  has_de=true;tmp[k]='.';k++;i++
+  while i < s.len&&'0' <=s[i] <='9' {tmp[k]=s[i];k++;i++;fdig++}
+  if fdig==0 {tmp[k]='0';k++}
+ if idig==0&&fdig==0: return none
+ if i < s.len&&(s[i]=='e'||s[i]=='E'):
+  has_de=true;tmp[k]=s[i];k++;i++
+  if i < s.len&&(s[i]=='+'||s[i]=='-') {tmp[k]=s[i];k++;i++}
+  ed=0;while i < s.len&&'0' <=s[i] <='9' {tmp[k]=s[i];k++;i++;ed++}
+  if ed==0: return none
+ if i!=s.len||!has_de: return none
  jx.parse_f64_str(tmp[..k])
 
 /// Validates UTF-8 and YAML 1.2 printable character set (rejects raw NUL/C0/DEL/C1 except NEL, and U+FFFE/U+FFFF).
 pkg check_yaml_chars(s str) bool:
- i = 0; n = s.len
+ i=0;n=s.len
  // XOR 0x15 maps LF to 31. Clearing bit 2 before XOR 0x16 does the same for tab and CR.
  // All other controls stay below 31. Adding 97 sets the high bit for 31 and up.
  // No sum carries between ASCII bytes. Adding one catches DEL. Recheck any suspect word.
- while n - i >= 8:
-  w = str_scan.u64_at(s[i..i+8], 0)
-  lf = (w ^ 0x1515_1515_1515_1515) + 0x6161_6161_6161_6161
-  tab_cr = ((w & 0xfbfb_fbfb_fbfb_fbfb) ^ 0x1616_1616_1616_1616) + 0x6161_6161_6161_6161
-  if ((w | (w + 0x0101_0101_0101_0101) | ~(lf | tab_cr)) & 0x8080_8080_8080_8080) != 0: break
-  i += 8
+ while n - i>=8:
+  w=str_scan.u64_at(s[i..i+8],0)
+  lf=(w^0x1515_1515_1515_1515)+0x6161_6161_6161_6161
+  tab_cr=((w & 0xfbfb_fbfb_fbfb_fbfb)^0x1616_1616_1616_1616)+0x6161_6161_6161_6161
+  if ((w|(w+0x0101_0101_0101_0101)|~(lf|tab_cr)) & 0x8080_8080_8080_8080)!=0: break
+  i+=8
  while i < n:
-  c = s[i]
-  if c >= 0x80:
-   cp = unicode.next(s, &i) !badutf8: return false
-   v = cp ?? 0
+  c=s[i]
+  if c>=0x80:
+   cp=unicode.next(s,&i) !badutf8: return false
+   v=cp ??0
    if v < 0xfffe:
-    if v < 0xa0 && v != 0x85: return false
-   elif v <= 0xffff: return false
+    if v < 0xa0&&v!=0x85: return false
+   elif v <=0xffff: return false
   else:
-   if c == 0x7f: return false
-   if c < 0x20 && !(c in '\t', '\n', '\r'): return false
+   if c==0x7f: return false
+   if c < 0x20&&!(c in '\t','\n','\r'): return false
    i++
  true
 
 /// Trims trailing raw spaces and tabs from `pool` down to `lim`.
-pkg trim_pool_hws(pool *Buf, lim uint):
- while pool.len > lim && (pool[pool.len - 1] == ' ' || pool[pool.len - 1] == '\t'): pool.truncate(pool.len - 1)
+pkg trim_pool_hws(pool *Buf,lim uint):
+ while pool.len > lim&&(pool[pool.len - 1]==' '||pool[pool.len - 1]=='\t'): pool.truncate(pool.len - 1)
 
-_eol(s str, i uint) bool: i >= s.len || s[i] == '\n' || s[i] == '\r'
+_eol(s str,i uint) bool: i>=s.len||s[i]=='\n'||s[i]=='\r'
 
 pkg line_end(s str,i uint) uint:
  n=s.len;ones=0x0101_0101_0101_0101
@@ -105,11 +105,11 @@ pkg line_end(s str,i uint) uint:
  while !_eol(s,i): i++
  i
 
-_eat_nl(s str, pos *uint):
- if *pos < s.len && s[*pos] == '\r': *pos += 1
- if *pos < s.len && s[*pos] == '\n': *pos += 1
-_hws(s str, pos *uint):
- while *pos < s.len && (s[*pos] == ' ' || s[*pos] == '\t'): *pos += 1
+_eat_nl(s str,pos *uint):
+ if *pos < s.len&&s[*pos]=='\r': *pos+=1
+ if *pos < s.len&&s[*pos]=='\n': *pos+=1
+_hws(s str,pos *uint):
+ while *pos < s.len&&(s[*pos]==' '||s[*pos]=='\t'): *pos+=1
 
 pkg ws_eol(s str,i uint) bool: _eol(s,i)||s[i]==' '||s[i]=='\t'
 
@@ -152,10 +152,10 @@ pkg map_colon(s str,pos uint) ?uint:
 pkg reserved_start(c byte) bool: c in '!','%','@','`',',',']','}'
 _flow_doc_marker(s str,i uint) bool: (i==0||s[i-1] in '\r','\n')&&doc_marker(s,i)
 pkg flow_reserved_start(s str,i uint) bool:
- c=s[i]; j=i+1
+ c=s[i];j=i+1
  if c!='-': return reserved_start(c)||c in '|','>'||(c=='.'&&j<s.len&&s[j]=='.'&&_flow_doc_marker(s,i))
  if ws_eol(s,j): return true
- d=s[j]; d in ',',']','}','[','{'||(d=='-'&&_flow_doc_marker(s,i))
+ d=s[j];d in ',',']','}','[','{'||(d=='-'&&_flow_doc_marker(s,i))
 // Stops at a block mapping separator, a separated comment, or the end of the line.
 pkg plain_end(s str,i uint) uint:
  k=i;n=s.len;ones=0x0101_0101_0101_0101
@@ -230,7 +230,7 @@ _run_end(s str,i uint,q byte) uint:
   if s.len-i>=8:
    w=str_scan.u64_at(s[i..i+8],0)
    m=if q=='"': jx.str_marks(w) else: ((w^shift)-0x2121_2121_2121_2121)&~w&0x8080_8080_8080_8080
-   if m==0 { i+=8; continue }
+   if m==0 {i+=8;continue}
    i+=ctz(m)>>3
   c=s[i]
   if c==q||c=='\n'||c=='\r'||(q=='"'&&c=='\\'): break
@@ -243,57 +243,57 @@ _quoted_run(s str,pos *uint,pool *Buf,q byte) uses alloc:
  if *pos>start: pool.push(s[start..*pos])
 
 /// Decodes a YAML 1.2 double-quoted scalar into `pool`, returning `(off, len)`.
-pkg parse_dq(s str, pos *uint, pool *Buf,min_ind uint) (uint, uint)!bad_yaml uses alloc:
- n = s.len; *pos += 1; saved = pool.len; lim = saved
+pkg parse_dq(s str,pos *uint,pool *Buf,min_ind uint) (uint,uint)!bad_yaml uses alloc:
+ n=s.len;*pos+=1;saved=pool.len;lim=saved
  while *pos < n:
-  _quoted_run(s, pos, pool, '"')
-  if *pos == n: fail bad_yaml
-  c = s[*pos]
-  if c == '"' { *pos += 1; return (saved, pool.len - saved) }
-  if c == '\\':
-   *pos += 1; if *pos >= n: fail bad_yaml
-   e = s[*pos]; *pos += 1
-   if e == '\r' || e == '\n' {
-    if e == '\r' && *pos < n && s[*pos] == '\n' { *pos += 1 }
-    nl = flow_fold(s,pos,min_ind)? else fail bad_yaml
+  _quoted_run(s,pos,pool,'"')
+  if *pos==n: fail bad_yaml
+  c=s[*pos]
+  if c=='"' { *pos+=1;return (saved,pool.len - saved)}
+  if c=='\\':
+   *pos+=1;if *pos>=n: fail bad_yaml
+   e=s[*pos];*pos+=1
+   if e=='\r'||e=='\n' {
+    if e=='\r'&&*pos < n&&s[*pos]=='\n' { *pos+=1}
+    nl=flow_fold(s,pos,min_ind)? else fail bad_yaml
     for _..nl: pool.push_byte('\n')
-    lim = pool.len
+    lim=pool.len
    }
-   elif e in 'x', 'u', 'U':
-    cnt = if e == 'x': 2 elif e == 'u': 4 else: 8
+   elif e in 'x','u','U':
+    cnt=if e=='x': 2 elif e=='u': 4 else: 8
     if n - *pos < cnt: fail bad_yaml
-    cp = 0; for _..cnt { hv = hex_digit(s[*pos]) else bad_yaml; cp = (cp << 4) | hv; *pos += 1 }
-    unicode.push(pool, cp) !_: fail bad_yaml
-    lim = pool.len
-   elif e in 'N', '_', 'L', 'P':
-    cp = match e { 'N': 0x85, '_': 0xa0, 'L': 0x2028, 'P': 0x2029 }
-    unicode.push(pool, cp) !_: fail bad_yaml
-    lim = pool.len
+    cp=0;for _..cnt {hv=hex_digit(s[*pos]) else bad_yaml;cp=(cp <<4)|hv;*pos+=1}
+    unicode.push(pool,cp) !_: fail bad_yaml
+    lim=pool.len
+   elif e in 'N','_','L','P':
+    cp=match e {'N': 0x85,'_': 0xa0,'L': 0x2028,'P': 0x2029}
+    unicode.push(pool,cp) !_: fail bad_yaml
+    lim=pool.len
    else:
-    b = match e:
-     '"': '"', '\\': '\\', '/': '/', '0': 0, 'a': 7, 'b': 8, 't','\t': '\t',
-     'n': '\n', 'v': 11, 'f': 12, 'r': '\r', 'e': 27, ' ': ' ', _: fail bad_yaml
-    pool.push_byte(b); lim = pool.len
-  elif c == '\r' || c == '\n':
-   trim_pool_hws(pool, lim); _eat_nl(s, pos); nl = flow_fold(s,pos,min_ind)? else fail bad_yaml
-   if nl == 0: pool.push_byte(' ') else: for _..nl: pool.push_byte('\n')
-   lim = pool.len
+    b=match e:
+     '"': '"','\\': '\\','/': '/','0': 0,'a': 7,'b': 8,'t','\t': '\t',
+     'n': '\n','v': 11,'f': 12,'r': '\r','e': 27,' ': ' ',_: fail bad_yaml
+    pool.push_byte(b);lim=pool.len
+  elif c=='\r'||c=='\n':
+   trim_pool_hws(pool,lim);_eat_nl(s,pos);nl=flow_fold(s,pos,min_ind)? else fail bad_yaml
+   if nl==0: pool.push_byte(' ') else: for _..nl: pool.push_byte('\n')
+   lim=pool.len
  fail bad_yaml
 
 /// Decodes a YAML 1.2 single-quoted scalar into `pool`, folding blank lines per YAML 1.2.
-pkg parse_sq(s str, pos *uint, pool *Buf,min_ind uint) (uint, uint)!bad_yaml uses alloc:
- n = s.len; *pos += 1; saved = pool.len; lim = saved
+pkg parse_sq(s str,pos *uint,pool *Buf,min_ind uint) (uint,uint)!bad_yaml uses alloc:
+ n=s.len;*pos+=1;saved=pool.len;lim=saved
  while *pos < n:
-  _quoted_run(s, pos, pool, '\'')
-  if *pos == n: fail bad_yaml
-  c = s[*pos]
-  if c == '\'':
-   if *pos + 1 < n && s[*pos + 1] == '\'' { pool.push_byte('\''); *pos += 2; lim = pool.len }
-   else { *pos += 1; return (saved, pool.len - saved) }
-  elif c == '\r' || c == '\n':
-   trim_pool_hws(pool, lim); _eat_nl(s, pos); nl = flow_fold(s,pos,min_ind)? else fail bad_yaml
-   if nl == 0: pool.push_byte(' ') else: for _..nl: pool.push_byte('\n')
-   lim = pool.len
+  _quoted_run(s,pos,pool,'\'')
+  if *pos==n: fail bad_yaml
+  c=s[*pos]
+  if c=='\'':
+   if *pos+1 < n&&s[*pos+1]=='\'' {pool.push_byte('\'');*pos+=2;lim=pool.len}
+   else { *pos+=1;return (saved,pool.len - saved)}
+  elif c=='\r'||c=='\n':
+   trim_pool_hws(pool,lim);_eat_nl(s,pos);nl=flow_fold(s,pos,min_ind)? else fail bad_yaml
+   if nl==0: pool.push_byte(' ') else: for _..nl: pool.push_byte('\n')
+   lim=pool.len
  fail bad_yaml
 
 /// Serializes a string scalar for YAML 1.2, quoting and escaping control characters as needed.
@@ -314,11 +314,11 @@ pkg write_str<F>(out *Buf,s str,max_bytes uint)!limit uses alloc:
  push_bounded(out,"\"",max_bytes)?;i=0
  while i<s.len:
   st=i;cp=unicode.next(s,&i) !_: fail limit
-  v=cp ?? 0
+  v=cp ??0
   if v>=0x80&&v<=0x9f: push_bounded(out,f"\\x{v:02x}",max_bytes)?
   elif v in 0xfeff,0xfffe,0xffff: push_bounded(out,f"\\u{v:04x}",max_bytes)?
   elif v<0x80:
-   rep=match v { '"': "\\\"", '\\': "\\\\", '\n': "\\n", '\r': "\\r", '\t': "\\t", _: "" }
+   rep=match v {'"': "\\\"",'\\': "\\\\",'\n': "\\n",'\r': "\\r",'\t': "\\t",_: ""}
    if rep.len>0: push_bounded(out,rep,max_bytes)?
    elif v<0x20||v==0x7f: push_bounded(out,f"\\x{v:02x}",max_bytes)?
    else: push_bounded(out,s[st..i],max_bytes)?
@@ -331,18 +331,18 @@ pkg write_key<F>(out *Buf,s str,max_bytes uint)!limit uses alloc:
  st=out.len;write_str<F>(out,s,max_bytes)?
  if !implicit_key_fits(out.as_str()[st..]): fail limit
 
-pkg numeric_start(c byte) bool: '0' <= c <= '9' || c in '+', '-', '.'
+pkg numeric_start(c byte) bool: '0' <=c <='9'||c in '+','-','.'
 
 _needs_quote(s str) bool:
- if s.len == 0 || s[0] == ' ' || s[s.len - 1] == ' ' || s == "..." || str.starts_with(s, "... "): return true
- if s in "~", "null", "Null", "NULL", "true", "True", "TRUE", "false", "False", "FALSE": return true
+ if s.len==0||s[0]==' '||s[s.len - 1]==' '||s=="..."||str.starts_with(s,"... "): return true
+ if s in "~","null","Null","NULL","true","True","TRUE","false","False","FALSE": return true
  first=s[0]
- if numeric_start(first) && (parse_int(s, 10, true) != none || parse_f64(s) != none): return true
- if s.len >= 3 && first == '0' && (s[1] == 'x' || s[1] == 'o'): return true
- if reserved_start(first) || first in '-', '[', '{', '#', '&', '*', '|', '>', '\'','"', '?', ':': return true
- for i, c in s:
-  if c < 0x20 || c == 0x7f || c == '\t': return true
-  if (c == ':' && (i + 1 == s.len || s[i + 1] == ' ')) || (c == '#' && i > 0 && s[i - 1] == ' '): return true
+ if numeric_start(first)&&(parse_int(s,10,true)!=none||parse_f64(s)!=none): return true
+ if s.len>=3&&first=='0'&&(s[1]=='x'||s[1]=='o'): return true
+ if reserved_start(first)||first in '-','[','{','#','&','*','|','>','\'','"','?',':': return true
+ for i,c in s:
+  if c < 0x20||c==0x7f||c=='\t': return true
+  if (c==':'&&(i+1==s.len||s[i+1]==' '))||(c=='#'&&i > 0&&s[i - 1]==' '): return true
   if c==0xc2&&i+1<s.len&&s[i+1]>=0x80&&s[i+1]<=0x9f: return true
   if c==0xef&&i+2<s.len&&((s[i+1]==0xbb&&s[i+2]==0xbf)||(s[i+1]==0xbf&&s[i+2]>=0xbe)): return true
  false
