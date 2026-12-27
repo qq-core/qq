@@ -47,23 +47,37 @@ fn membership(s: &UdpSocket, group: SocketAddr, a: &[u8], join: bool) -> std::io
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn buffer_size(socket: &UdpSocket, op: u64, n: u64) -> u64 {
-    use std::os::fd::AsRawFd;
+    #[cfg(unix)]
+    use std::os::fd::{AsRawFd, RawFd as Socket};
+    #[cfg(windows)]
+    use std::os::windows::io::{AsRawSocket, RawSocket as Socket};
+    #[cfg(unix)]
+    type SockLen = u32;
+    #[cfg(windows)]
+    type SockLen = i32;
+
     // Only use socket option numbers on hosts with a known ABI.
-    let (level, recv, send) = if cfg!(any(target_vendor = "apple", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd")) {
+    let (level, recv, send) = if cfg!(any(
+        windows, target_vendor = "apple", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd",
+    )) {
         (0xffff, 0x1002, 0x1001)
     } else if cfg!(all(any(target_os = "linux", target_os = "android"),
         any(target_arch = "x86", target_arch = "x86_64", target_arch = "arm", target_arch = "aarch64", target_arch = "riscv64"))) {
         (1, 8, 7)
     } else { return u64::MAX; };
-    unsafe extern "C" {
-        fn getsockopt(fd: i32, level: i32, opt: i32, value: *mut i32, len: *mut u32) -> i32;
-        fn setsockopt(fd: i32, level: i32, opt: i32, value: *const i32, len: u32) -> i32;
+    #[cfg_attr(windows, link(name = "ws2_32"))]
+    unsafe extern "system" {
+        fn getsockopt(fd: Socket, level: i32, opt: i32, value: *mut i32, len: *mut SockLen) -> i32;
+        fn setsockopt(fd: Socket, level: i32, opt: i32, value: *const i32, len: SockLen) -> i32;
     }
+    #[cfg(unix)]
     let fd = socket.as_raw_fd();
+    #[cfg(windows)]
+    let fd = socket.as_raw_socket();
     let opt = if op & 1 != 0 { recv } else { send };
-    let mut size = std::mem::size_of::<i32>() as u32;
+    let mut size = std::mem::size_of::<i32>() as SockLen;
     if op < 9 {
         let Ok(value @ 1..) = i32::try_from(n) else { return u64::MAX; };
         // SAFETY: the socket is borrowed, and this option reads exactly one int.
@@ -75,7 +89,7 @@ fn buffer_size(socket: &UdpSocket, op: u64, n: u64) -> u64 {
     u64::try_from(value).unwrap_or(u64::MAX)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn buffer_size(_: &UdpSocket, _: u64, _: u64) -> u64 { u64::MAX }
 
 impl Vm<'_> {
