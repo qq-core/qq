@@ -1,0 +1,127 @@
+// A filename owns one allocation. Every string returned to a VFS points into it.
+import std/bytes
+import std/str
+
+extern struct qqlite_name_parts
+extern qq_name_part(parts const *qqlite_name_parts,i uint) const *byte uses mem
+extern qq_name_allocate(n uint) *byte uses alloc mem
+extern qq_name_release(p *byte) uses alloc mem
+
+const _OFFSET=4
+const _LIMIT=0x7ffffeff
+
+_len(p const *byte) uint uses mem:
+ n=0
+ while p[n]!=0: n++
+ n
+
+// The database, journal and WAL each carry the byte offset back to the database.
+// Parameters follow the database and end with an empty key.
+qq_names_make(parts const *qqlite_name_parts,n uint) const *byte uses alloc mem:
+ if n>(_LIMIT-3*_OFFSET-4)/3: return 0 as const *byte
+ count=2*n+4
+ size=3*_OFFSET+count
+ for i..count:
+  p=qq_name_part(parts,i)
+  if p as uint==0: return 0 as const *byte
+  len=_len(p)
+  if len==0&&i%2==1&&i<=2*n: return 0 as const *byte
+  if len>_LIMIT-size: return 0 as const *byte
+  size+=len
+ base=qq_name_allocate(size)
+ if base as uint==0: return 0 as const *byte
+ at=0
+ for i..count:
+  if i==0||i>=count-2:
+   bytes.w_u32_le(base,at,at)
+   at+=_OFFSET
+  p=qq_name_part(parts,i)
+  len=_len(p)+1
+  memcpy(base+at,p,len)
+  at+=len
+ base+_OFFSET
+
+qq_names_free(p const *byte) uses alloc mem:
+ if p as uint!=0: qq_name_release((p-_OFFSET) as *byte)
+
+// Only database, journal and WAL pointers from a live filename may enter here.
+_database(p const *byte) const *byte uses mem: p-bytes.r_u32_le(p-_OFFSET,0)
+
+_next(p const *byte) const *byte uses mem: p+_len(p)+1
+
+qq_names_path(name const *byte,kind i32) const *byte uses mem:
+ if name as uint==0: return 0 as const *byte
+ p=_database(name)
+ if kind==0: return p
+ p=_next(p)
+ while p[0]!=0: p=_next(_next(p))
+ journal=p+1+_OFFSET
+ if kind==1: journal else: _next(journal)+_OFFSET
+
+// A null search key selects by index. Duplicate names retain insertion order.
+qq_names_lookup(name,key const *byte,index i32) const *byte uses mem:
+ if name as uint==0||index<0: return 0 as const *byte
+ p=_next(_database(name))
+ if key as uint==0:
+  while p[0]!=0:
+   if index==0: return p
+   index--
+   p=_next(_next(p))
+ else:
+  wanted=key[.._len(key)] as str
+  while p[0]!=0:
+   len=_len(p)
+   value=p+len+1
+   if p[..len] as str==wanted: return value
+   p=_next(value)
+ 0 as const *byte
+
+_is_hex(s str) bool: s.len>=2&&s[0]=='0'&&(s[1]|32)=='x'
+
+_hex(s str,strict bool) uint!badint:
+ x=0
+ for b in s[2..]:
+  if !str.is_hex(b):
+   if strict: fail badint
+   break
+  x>>60==0 else badint
+  digit=if str.is_digit(b): b-'0' else: (b|32)-'a'+10
+  x=(x<<4)|(digit as uint)
+ x
+
+_space(b byte) bool: b==' '||9<=b<=13
+
+_integer(s str) int!badint:
+ if _is_hex(s): return _hex(s,true)? as int
+ start=0
+ stop=s.len
+ // SQLite accepts more whitespace after the integer than before it.
+ while start<stop&&(s[start]==' '||s[start]==9||s[start]==10): start++
+ while start<stop&&_space(s[stop-1]): stop--
+ if start<stop&&s[start]=='+':
+  start++
+  start<stop&&str.is_digit(s[start]) else badint
+ str.parse_i64_strict(s[start..stop])?
+
+// A numeric prefix outside the nonnegative signed 32-bit range is false.
+_boolean(s str,fallback bool) bool:
+ if s.len!=0&&str.is_digit(s[0]):
+  x=0
+  if _is_hex(s): x=_hex(s,false) !badint: return false
+  else:
+   for b in s:
+    if !str.is_digit(b): break
+    x=x*10+((b-'0') as uint)
+    if x>0x7fffffff: return false
+  return x<=0x7fffffff&&x!=0
+ if str.eq_ignore_ascii(s,"on")||str.eq_ignore_ascii(s,"yes")||str.eq_ignore_ascii(s,"true"): return true
+ if str.eq_ignore_ascii(s,"off")||str.eq_ignore_ascii(s,"no")||str.eq_ignore_ascii(s,"false"): return false
+ fallback
+
+qq_names_integer(value const *byte,fallback int) int uses mem:
+ if value as uint==0: return fallback
+ _integer(value[.._len(value)] as str) !badint: fallback
+
+qq_names_boolean(value const *byte,fallback i32) i32 uses mem:
+ if value as uint==0: return (fallback!=0) as i32
+ _boolean(value[.._len(value)] as str,fallback!=0) as i32
