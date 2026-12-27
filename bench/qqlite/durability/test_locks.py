@@ -135,7 +135,8 @@ def recovery_locks(exe, folder):
 import os, sqlite3, sys
 
 db = sqlite3.connect(sys.argv[1])
-assert db.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+if db.execute("PRAGMA journal_mode=WAL").fetchone() != ("wal",):
+    raise ValueError("WAL mode unavailable")
 db.execute("PRAGMA wal_autocheckpoint=0")
 db.execute("CREATE TABLE t(n INTEGER)")
 db.executemany("INSERT INTO t VALUES(?)", ((7,), (11,)))

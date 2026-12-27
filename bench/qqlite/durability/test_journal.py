@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Barrier
+from time import monotonic, sleep
 
 MAGIC = bytes.fromhex("d9 d5 05 f9 20 a1 63 d7")
 
@@ -166,18 +167,23 @@ def contend(exe, path, original):
         raise ValueError("a blocked writer changed the database")
     barrier = Barrier(3)
     rounds = 8
+    busy_seconds = 10
 
     def qq_writer():
         barrier.wait(timeout=10)
-        for _ in range(rounds):
-            for _ in range(200):
-                if invoke(exe, path, bump=True, codes=(0, 4)) == 0:
-                    break
-            else:
-                raise TimeoutError("rollback writer did not advance")
+        for step in range(rounds):
+            # A fixed number of nonblocking opens can expire during a single SQLite commit.
+            deadline = monotonic() + busy_seconds
+            attempts = 0
+            while invoke(exe, path, bump=True, codes=(0, 4)) == 4:
+                attempts += 1
+                left = deadline - monotonic()
+                if left <= 0:
+                    raise TimeoutError(f"rollback round {step + 1} busy for {busy_seconds}s after {attempts} attempts")
+                sleep(min(0.005, left))
 
     def sqlite_writer():
-        with closing(sqlite3.connect(path, timeout=10)) as db:
+        with closing(sqlite3.connect(path, timeout=busy_seconds)) as db:
             barrier.wait(timeout=10)
             for _ in range(rounds):
                 db.execute("BEGIN IMMEDIATE")
