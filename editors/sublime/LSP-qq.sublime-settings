@@ -1,0 +1,4 @@
+{
+    "command": ["qq", "lsp"],
+    "selector": "source.qq"
+}

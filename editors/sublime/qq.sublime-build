@@ -1,0 +1,11 @@
+{
+    "selector": "source.qq",
+    "working_dir": "$file_path",
+    "cmd": ["qq", "run", "$file"],
+    "file_regex": "^(.+\\.qq):(\\d+):(\\d+): (.*)$",
+    "variants": [
+        { "name": "Test", "cmd": ["qq", "test", "$file"] },
+        { "name": "Check", "cmd": ["qq", "check", "$file"] },
+        { "name": "Build release", "cmd": ["qq", "build", "--release", "$file"] }
+    ]
+}

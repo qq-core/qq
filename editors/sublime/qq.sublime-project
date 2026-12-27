@@ -1,0 +1,10 @@
+{
+    "debugger_configurations": [
+        {
+            "name": "qq current file",
+            "type": "qq",
+            "request": "launch",
+            "program": "${file}"
+        }
+    ]
+}

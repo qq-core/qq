@@ -1,0 +1,209 @@
+%YAML 1.2
+---
+name: qq
+scope: source.qq
+version: 2
+file_extensions: [qq]
+
+variables:
+  id: '[A-Za-z_][A-Za-z_0-9]*'
+  call: '(?=\s*(?:<[^();{}<>]*(?:<[^();{}<>]*>[^();{}<>]*)*>)?\s*\()'
+  control: 'if|elif|else|while|for|in|match|return|fail|catch|break|continue|defer|trust'
+  declaration: 'struct|packed|enum|iface|type|const|mut|fn|extern|import|pub|uses|test|as'
+  literal: 'true|false|none'
+  primitive: 'void|bool|byte|half|word|uint|int|usize|isize|u8|u16|u32|u64|i8|i16|i32|i64|f32|f64|str|bytes'
+  core: 'Box|Cell|SyncCell|Arena'
+  effect: 'alloc|mem|io|net|mmio|panic|trap|sync|state|div'
+  builtin: |-
+    arg|alloc|assert|alignof|asm_u32|align_up|args_len|atomic_add|atomic_cas|atomic_sub|atomic_load|atomic_xchg|
+    atomic_store|bswap32|bswap64|clz|ctz|clock_ns|close_fd|cond_new|crc32_u8|cond_free|cond_wait|cpu_count|
+    crc32_u32|crc32_u64|chmod_exec|cond_signal|cond_broadcast|comptime_error|cond_wait_timeout|drop_val|exit|eputs|
+    free|file_size|file_sync|file_stat|file_exists|fd_set_nonblock|getenv|load|mkdir|memcpy|memzero|mutex_new|
+    mutex_free|mutex_lock|mutex_unlock|open_fd|puts|popcnt|print_u|print_i|print_f|poll_fds|pread_fd|path_stat|
+    pwrite_fd|realloc|read_fd|run_proc|remove_file|store|sizeof|seek_fd|sleep_ns|sys_fs_at|sys_rmdir|sys_getpid|
+    sys_random|sys_rename|signal_take|sys_reactor|sys_unix_ms|sys_clock_ms|sha256_block|sys_read_dir|sys_realpath|
+    sys_path_kind|sys_hash_seed|signal_install|trap|tcp_accept|tcp_listen|tcp_connect|thread_join|truncate_fd|
+    thread_spawn|tcp_local_port|umulh|write_fd
+
+contexts:
+  main:
+    - include: comments
+    - include: strings
+    - include: numbers
+    - include: declarations
+    - include: names
+    - include: punctuation
+
+  comments:
+    - match: '^\s*(///)(?!/).*'
+      scope: comment.line.documentation.qq
+      captures:
+        1: punctuation.definition.comment.qq
+    - match: '(//).*'
+      scope: comment.line.double-slash.qq
+      captures:
+        1: punctuation.definition.comment.qq
+
+  strings:
+    - match: '\br"'
+      scope: punctuation.definition.string.begin.qq
+      push:
+        - meta_scope: string.quoted.double.raw.qq
+        - match: '"'
+          scope: punctuation.definition.string.end.qq
+          pop: true
+    - match: '\bf"'
+      scope: punctuation.definition.string.begin.qq
+      push:
+        - meta_scope: string.quoted.double.interpolated.qq
+        - match: '\{\{|\}\}'
+          scope: constant.character.escape.qq
+        - match: '\{'
+          scope: punctuation.section.interpolation.begin.qq
+          push: interpolation
+        - include: quoted
+    - match: '"'
+      scope: punctuation.definition.string.begin.qq
+      push:
+        - meta_scope: string.quoted.double.qq
+        - include: quoted
+    - match: "'"
+      scope: punctuation.definition.string.begin.qq
+      push:
+        - meta_scope: string.quoted.single.qq
+        - match: "'"
+          scope: punctuation.definition.string.end.qq
+          pop: true
+        - include: escapes
+
+  quoted:
+    - match: '"'
+      scope: punctuation.definition.string.end.qq
+      pop: true
+    - include: escapes
+
+  escapes:
+    - match: '\\(?:x[0-9a-fA-F]{2}|[nrt0"''\\])'
+      scope: constant.character.escape.qq
+    - match: '\\.'
+      scope: invalid.illegal.escape.qq
+    - match: '$'
+      pop: true
+
+  interpolation:
+    - clear_scopes: 1
+    - meta_scope: meta.interpolation.qq
+    - match: '\}'
+      scope: punctuation.section.interpolation.end.qq
+      pop: true
+    - match: ':(?:\.[0-9]f?|0[0-9]+[doxXb]?|[0-9]+d|[doxXbc])(?=\})'
+      scope: constant.other.format.qq
+    - include: expression
+
+  expression:
+    - match: '\{'
+      scope: punctuation.section.block.begin.qq
+      push:
+        - match: '\}'
+          scope: punctuation.section.block.end.qq
+          pop: true
+        - include: expression
+    - match: '$'
+      pop: true
+    - include: main
+
+  numbers:
+    - match: '\b0[xX][0-9a-fA-F_]+\b'
+      scope: constant.numeric.hex.qq
+    - match: '\b0[bB][01_]+\b'
+      scope: constant.numeric.binary.qq
+    - match: '\b0[oO][0-7_]+\b'
+      scope: constant.numeric.octal.qq
+    - match: '\b[0-9][0-9_]*(?:\.[0-9][0-9_]*(?:[eE][+-]?[0-9][0-9_]*)?|[eE][+-]?[0-9][0-9_]*)\b'
+      scope: constant.numeric.float.qq
+    - match: '\b[0-9][0-9_]*\b'
+      scope: constant.numeric.integer.qq
+
+  declarations:
+    - match: >-
+        (?x) ^ (?:(pub|pkg)\s+)? (?:(extern)\s+)? (?:(fn)\s+)? (?:( "[^"]*" )\s+)? (!\s*)?
+        (?:({{id}})(?:<[^()]+>)?\.)? (?!(?:{{declaration}}|{{control}})\b) ({{id}}) {{call}}
+      captures:
+        1: keyword.declaration.qq
+        2: keyword.declaration.qq
+        3: keyword.declaration.qq
+        4: string.quoted.double.qq
+        5: keyword.operator.qq
+        6: entity.name.type.qq
+        7: entity.name.function.qq
+    - match: '\b(struct|packed(?:\s+struct)?|enum|iface|type)\s+({{id}})'
+      captures:
+        1: keyword.declaration.qq
+        2: entity.name.type.qq
+    - match: '@{{id}}'
+      scope: storage.modifier.annotation.qq
+
+  names:
+    - match: '(\??\.)\s*({{id}}){{call}}'
+      captures:
+        1: punctuation.accessor.qq
+        2: variable.function.qq
+    - match: '(\??\.)\s*({{id}})'
+      captures:
+        1: punctuation.accessor.qq
+        2: variable.other.member.qq
+    - match: '\btrust\s+arena\b'
+      scope: keyword.control.qq
+    - match: '\buses\b'
+      scope: keyword.declaration.qq
+      push:
+        - match: '\b(?:{{effect}})\b'
+          scope: storage.modifier.effect.qq
+        - match: ','
+          scope: punctuation.separator.qq
+        - match: '(?=\S|$)'
+          pop: true
+    - match: '\b(?:{{control}})\b'
+      scope: keyword.control.qq
+    - match: '\b(?:{{declaration}})\b'
+      scope: keyword.declaration.qq
+    - match: '\b(?:{{literal}})\b'
+      scope: constant.language.qq
+    - match: '\b(?:{{primitive}})\b'
+      scope: storage.type.primitive.qq
+    - match: '\b(?:{{core}})\b'
+      scope: storage.type.core.qq
+    - match: '\b(?x:{{builtin}}){{call}}'
+      scope: support.function.builtin.qq
+    - match: '\bcomptime(?=\s+(?:if|match)\b)'
+      scope: keyword.control.qq
+    - match: >-
+        (?x) \blet(?=\s+{{id}}\s*=(?!=)
+        (?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|/(?!/)|[^"'/;])*?\belse\s*[:{])
+      scope: keyword.control.qq
+    - match: '\b(?:use(?=\s+{{id}})|with(?=\s+[A-Za-z_*(\[]|\s*&)|move(?=\s*\|))'
+      scope: keyword.control.qq
+    - match: '\b(?:pkg(?=\s+{{id}})|(?:req|ens|inv)(?=\s+[^=\s]))'
+      scope: keyword.declaration.qq
+    - match: '\b{{id}}{{call}}'
+      scope: variable.function.qq
+    - match: '\b[A-Z][A-Za-z_0-9]*\b'
+      scope: entity.name.type.qq
+
+  punctuation:
+    - match: '\b(?:max|min)=|\?\?=?|<<=?|>>=?|:=|->|=>|&&|\|\||\+\+|--|\.\.=?|[+\-*/%&|^~!<>=?]=?'
+      scope: keyword.operator.qq
+    - match: '[,:;]'
+      scope: punctuation.separator.qq
+    - match: '\('
+      scope: punctuation.section.group.begin.qq
+    - match: '\)'
+      scope: punctuation.section.group.end.qq
+    - match: '\['
+      scope: punctuation.section.brackets.begin.qq
+    - match: '\]'
+      scope: punctuation.section.brackets.end.qq
+    - match: '\{'
+      scope: punctuation.section.block.begin.qq
+    - match: '\}'
+      scope: punctuation.section.block.end.qq

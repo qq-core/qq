@@ -1,0 +1,48 @@
+// SYNTAX TEST "Packages/LSP-qq/qq.sublime-syntax"
+import std/str
+// <- keyword.declaration.qq
+/// Keep the parsed number.
+//  ^^^^ comment.line.documentation.qq
+pub struct Value: n uint
+//  ^^^^^^ keyword.declaration.qq
+//         ^^^^^ entity.name.type.qq
+//                  ^^^^ storage.type.primitive.qq
+Value.load() uint: n
+//    ^^^^ entity.name.function.qq - support.function.builtin
+read<T>(x T) T: x
+// <- entity.name.function.qq
+main() uint uses alloc io:
+//          ^^^^ keyword.declaration.qq
+//               ^^^^^ storage.modifier.effect.qq
+//                     ^^ storage.modifier.effect.qq
+ raw=r"first // raw
+//           ^^^^^^ string.quoted.double.raw.qq - comment
+end\n"
+// ^^ string.quoted.double.raw.qq - constant.character.escape
+ v=Value{n=0x2a}
+//         ^^^^ constant.numeric.hex.qq
+ n=read<uint>(v.load())
+// ^^^^ variable.function.qq
+//              ^^^^ variable.function.qq - support.function.builtin
+ puts(f"{{ {Value{n=n}.load():04x} {str.eq("if","if")} {1.0:.1f} }}\n")
+ // <- support.function.builtin.qq
+//      ^^ constant.character.escape.qq
+//                ^^^ meta.interpolation.qq - string
+//                     ^^^^ variable.function.qq - support.function.builtin
+//                           ^^^^ constant.other.format.qq
+//                                      ^^ variable.function.qq
+//                                         ^^^^ string.quoted.double.qq - keyword.control
+//                                                         ^^^^ constant.other.format.qq
+//                                                                 ^^ constant.character.escape.qq
+ assert(raw.len>0&&n==0o52)
+ // <- support.function.builtin.qq
+//          ^^^ variable.other.member.qq
+//                    ^^^^ constant.numeric.octal.qq
+ c='\x2a'
+//  ^^^^ string.quoted.single.qq constant.character.escape.qq
+ if true&&n==c&&n==0b101010: return 0
+//  ^^^^ constant.language.qq
+//      ^^ keyword.operator.qq
+//                 ^^^^^^^^ constant.numeric.binary.qq
+//                           ^^^^^^ keyword.control.qq
+ 1
