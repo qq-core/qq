@@ -135,7 +135,10 @@ pkg edge_evidence(m const *Mir,b const *Block,arm,arg,proof uint,rs *Vec<Range>)
 
 // Validate every arm, including duplicate targets and loop back edges.
 _incoming(m const *Mir) bool uses alloc:
- use seen=vec.zeros<bool>(m.blocks.len)
+ if m.blocks.len==1: return m.args.len==0&&edges(m.blocks[0].term)==0
+ small bool[64]
+ use large=vec.zeros<bool>(if m.blocks.len>small.len: m.blocks.len else: 0)
+ seen=if large.len!=0: large[..] else: small[..]
  use rs=vec.new<Range>()
  next=0
  for bi,b in m.blocks:
