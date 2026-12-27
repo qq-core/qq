@@ -137,7 +137,9 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
  states=vec.with_cap<RvState>(256);wl=vec.with_cap<RvState>(64)
  for fi..fns.len:
   entry=fns[fi];gen=fi+1
-  states.clear();wl.clear();wl.push(RvState{pc=entry sp=0})
+  // Only ordinary functions receive ABI arguments in a0..a7.
+  args=if fi==0||rv_bget(is_nr,entry): 0 else: 0x3_fc00
+  states.clear();wl.clear();wl.push(RvState{pc=entry sp=0 incoming=args})
   while wl.len > 0:
    st=wl[wl.len - 1];wl.len--
    pc=st.pc
@@ -209,8 +211,9 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
      if !ok: return _fail("unrestored RV64 frame at indirect tail call",off+pc * 4)
      break
     if op==0x73&&w==0x00100073: break
-    if w==0x00000073&&(st.sp > 0||(st.sp & 15)!=0):
-     return _fail("misaligned RV64 stack at syscall",off+pc * 4)
+    if w==0x00000073:
+     if st.sp > 0||(st.sp & 15)!=0: return _fail("misaligned RV64 stack at syscall",off+pc * 4)
+     st.incoming=0;st.incoming_slot=0
     // ADD with a known t6 has the same address and frame effects as ADDI.
     add_t6=(w & 0xfff0707f)==0x01f00033 // add rd, rs1, t6
     wide_sp=w==0x01f10133 // add sp, sp, t6
@@ -232,7 +235,7 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
        ok1,nlo=rv_add_off(lo,imm);ok2,nhi=rv_add_off(hi,imm)
        if ok1&&ok2: rv_set_reg(&st,rd,3,nlo,nhi) else: rv_set_reg(&st,rd,2,0,0)
       elif k==2: rv_set_reg(&st,rd,2,0,0)
-      else: rv_set_reg(&st,rd,0,0,0)
+      else: rv_set_reg(&st,rd,0,0,0,!add_t6&&imm==0&&rv_incoming(&st,rs1))
      pc++;st.pc=pc;continue
     if w==0x41f10133: // sub sp, sp, t6
      if pc==0||pc+1>=n||_u32(p,off+(pc+1) * 4)!=0x01f10fb3||rv_bget(is_fn,pc+1):
@@ -265,6 +268,8 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
      elif amo!=2&&st.sv!=0&&(st.addr_uncertain||k==2):
       return _fail("untracked AMO may overwrite RV64 saved register",off+pc * 4)
     if op==0x23||op==0x27:
+     // Track only the most recent store, and only a complete pointer spill.
+     st.incoming_slot=0
      f3=(w>>12) & 7;rs1=(w>>15) & 31;rs2=(w>>20) & 31
      imm=rv_sext(((w>>25) <<5)|((w>>7) & 31),12)
      width=(1 <<f3) as int
@@ -278,6 +283,7 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
       if op==0x23:
        vk,vlo,vhi=rv_reg_info(&st,rs2)
        rv_mem_store(&st,addr,width,vk,vlo,vhi)
+       if f3==3&&rv_incoming(&st,rs2): st.incoming_slot=addr
       else: rv_mem_store(&st,addr,width,rv_fp_store_kind(&st,rs2),0,0)
      elif k==3:
       ok1,slo=rv_add_off(lo,imm);ok2,shi=rv_add_off(hi,imm);ok3,send=rv_add_off(shi,width)
@@ -289,7 +295,7 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
        vk,vlo,vhi=rv_reg_info(&st,rs2)
        rv_mem_store_bound(&st,slo,shi,width,vk,vlo,vhi)
       else: rv_mem_store_bound(&st,slo,shi,width,rv_fp_store_kind(&st,rs2),0,0)
-     elif st.sv!=0&&(st.addr_uncertain||k==2):
+     elif st.sv!=0&&(k==2||(st.addr_uncertain&&(imm!=0||!rv_incoming(&st,rs1)))):
       return _fail("untracked store may overwrite RV64 saved register",off+pc * 4)
      pc++;st.pc=pc;continue
     if op==0x03:
@@ -308,7 +314,9 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
       if f3==3&&k==1: rv_restore(&st,idx,lo+imm)
       elif (st.sv & (1 <<idx))==0: st.dirty|=1 <<idx
      if rd!=0:
-      if f3==3&&mem_k!=0: rv_set_reg(&st,rd,mem_k,mem_lo,mem_hi)
+      // An exact SD then LD supersedes any older overlapping packed field.
+      if f3==3&&k==1&&st.incoming_slot!=0&&lo+imm==st.incoming_slot: rv_set_reg(&st,rd,0,0,0,true)
+      elif f3==3&&mem_k!=0: rv_set_reg(&st,rd,mem_k,mem_lo,mem_hi)
       elif mem_k!=0: rv_set_reg(&st,rd,2,0,0)
       else: rv_set_reg(&st,rd,0,0,0)
      pc++;st.pc=pc;continue

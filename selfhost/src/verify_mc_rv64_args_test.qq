@@ -1,0 +1,32 @@
+import verify_mc_rv64_state.*
+
+test "a call preserves incoming values only in callee-saved registers":
+ s=RvState{sp=-64 incoming=0x3_fc00}
+ rv_set_reg(&s,9,0,0,0,rv_incoming(&s,10))
+ rv_set_reg(&s,5,0,0,0,rv_incoming(&s,10))
+ s.incoming_slot=-40
+ rv_mem_store(&s,-32,8,2,0,0)
+ rv_call_escape(&s)
+ rv_call(&s)
+ assert(s.addr_uncertain&&s.incoming_slot==0&&s.incoming==1<<9)
+ rv_set_reg(&s,9,0,0,0)
+ assert(!rv_incoming(&s,9))
+
+test "an incoming pointer and its spill must survive every predecessor":
+ s=RvState{sp=-64 incoming=1<<9 incoming_slot=-40}
+ other=s
+ changed,_=rv_join_state(&s,&other)
+ assert(changed==0)
+ other.incoming_slot=-48
+ changed,_=rv_join_state(&s,&other)
+ assert(changed==1&&s.incoming_slot==0&&rv_incoming(&s,9))
+ rv_set_reg(&other,9,0,0,0)
+ changed,_=rv_join_state(&s,&other)
+ assert(changed==1&&!rv_incoming(&s,9))
+ changed,_=rv_join_state(&s,&other)
+ assert(changed==0)
+ rv_set_reg(&other,9,2,0,0)
+ changed,_=rv_join_state(&s,&other)
+ assert(changed==1&&!rv_incoming(&s,9))
+ k,_,_=rv_reg_info(&s,9)
+ assert(k==2)

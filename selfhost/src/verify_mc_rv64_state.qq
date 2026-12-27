@@ -18,6 +18,8 @@ pkg struct RvState:
  addr_lo int[32]
  addr_hi int[32]
  addr_uncertain bool
+ incoming uint
+ incoming_slot int
  fp_ptr_maybe bool
  fp_scalar word
  mem_n uint
@@ -69,9 +71,15 @@ pkg rv_reg_info(st *RvState,r uint) (byte,int,int):
  if (st.addr_bound & bit)!=0: return (3,st.addr_lo[r],st.addr_hi[r])
  (0,0,0)
 
-pkg rv_set_reg(st *RvState,rd uint,kind byte,lo,hi int):
+// An unchanged incoming argument predates this frame. A call can return an
+// escaped pointer but cannot replace a copy in a preserved register.
+pkg rv_incoming(st const *RvState,r uint) bool: (st.incoming&(1<<r))!=0
+
+pkg rv_set_reg(st *RvState,rd uint,kind byte,lo,hi int,incoming bool=false):
  if rd==0: return
  bit=1 <<rd
+ st.incoming&=~bit
+ if incoming&&kind==0: st.incoming|=bit
  st.addr_valid&=~bit;st.addr_bound&=~bit;st.addr_maybe&=~bit
  if rd==8: st.fp_ok=false
  if rd==31: st.t6_ok=false
@@ -109,7 +117,7 @@ pkg rv_move_sp(st *RvState,base,delta int,wide bool) str:
   return "misaligned RV64 stack pointer"
  if next > st.sp&&st.sv!=0&&next > rv_save_floor(st):
   return "unrestored RV64 callee-saved register at stack release"
- st.sp=next
+ st.sp=next;st.incoming_slot=0
  ""
 
 pkg rv_join_kind(sp,floor int,k1 byte,l1,h1 int,k2 byte,l2,h2 int) (byte,int,int):
@@ -187,6 +195,7 @@ pkg rv_mem_opaque_store(st *RvState,addr,width int):
 
 /// Tracks atomic read-modify-write destinations conservatively. LR is read-only.
 pkg rv_amo_step(st *RvState,w uint):
+ st.incoming_slot=0
  f3=(w>>12) & 7;width=(if f3==2: 4 else: 8) as int
  rs1=(w>>15) & 31;amo=(w>>27) & 31
  k,lo,hi=rv_reg_info(st,rs1)
@@ -279,6 +288,8 @@ pkg rv_t6_step(st *RvState,w uint):
    st.t6_imm=next;st.t6_imm_ok=valid
 
 pkg rv_call(st *RvState):
+ st.incoming&=0x0ffc_0300 // s0..s11
+ st.incoming_slot=0
  st.addr_valid&=~0xf003fce2
  st.addr_bound&=~0xf003fce2
  st.addr_maybe&=~0xf003fce2
@@ -421,13 +432,17 @@ pkg rv_join_state(prev,st *RvState) (int,str):
  st.fp_ptr_maybe=joined_fp
  st.fp_scalar&=prev.fp_scalar
  if prev.fp_scalar!=st.fp_scalar: alias_changed=true
+ if st.incoming_slot!=prev.incoming_slot: st.incoming_slot=0
+ if prev.incoming_slot!=st.incoming_slot: alias_changed=true
+ args=prev.incoming&st.incoming
  for r in 1..32:
   if r==2: continue
   pk,pl,ph=rv_reg_info(prev,r)
   ck,cl,ch=rv_reg_info(st,r)
   jk,jl,jh=rv_join_kind(st.sp,floor,pk,pl,ph,ck,cl,ch)
   if jk!=pk||(jk!=0&&jk!=2&&(jl!=pl||jh!=ph)): alias_changed=true
-  rv_set_reg(st,r,jk,jl,jh)
+  rv_set_reg(st,r,jk,jl,jh,(args&(1<<r))!=0)
+ if prev.incoming!=st.incoming: alias_changed=true
  ra_same=prev.ra_ok==st.ra_ok&&(!st.ra_ok||prev.ra_pc==st.ra_pc)
  if ra_same&&!alias_changed: return (0,"")
  // A join can follow different calls. Their RA values differ, but frame state is unchanged.

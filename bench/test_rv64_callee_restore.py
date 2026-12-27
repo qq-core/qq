@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Check RV64 frame restoration and float spills across calls."""
+"""Check RV64 frame restoration, float spills and incoming pointers across calls."""
 
 import argparse
 import json
@@ -52,11 +52,34 @@ main() uses io state:
 """
 
 
+# The 9-byte copy splits a local pointer across two words. The call can
+# make its result uncertain without changing the original output address.
+PACKED = """\
+packed struct Record: tag byte,p {ty}const *byte
+read(item Record) bool: {read}
+apply(out *bool):
+ b byte=5
+ {body}
+ *out=value
+main() uses io:
+ result=false
+ apply(&result)
+ print_u(if result: 1 else: 0)
+"""
+
+
 def cases():
     yield SOURCE, True, b"931\n"
     for ty in ("f32", "f64"):
         for release in (False, True):
             yield SPILLS.format(ty=ty), release, b"4\n3\n1\n"
+    for ty, read, body in (
+        ("", "*item.p==5", "item=Record{p=&b}\n value=read(item)"),
+        ("", "*item.p==5", "value=read(Record{p=&b})"),
+        ("?", "if p=item.p: *p==5 else: false", "value=read(Record{p=&b})"),
+    ):
+        for release in (False, True):
+            yield PACKED.format(ty=ty, read=read, body=body), release, b"1\n"
 
 
 def main() -> int:
@@ -89,7 +112,7 @@ def main() -> int:
             assert binary.read_bytes() == plain.read_bytes(), "--verify-output changed the RV64 artifact"
             result = subprocess.run([*runner, binary], capture_output=True, check=True, timeout=15)
             assert (result.stdout, result.stderr) == (expected, b""), (program, release, result)
-    print("PASS verified RV64 early return and float spills across calls")
+    print("PASS verified RV64 early return, float spills and incoming pointers across calls")
     return 0
 
 
