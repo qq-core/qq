@@ -1,21 +1,29 @@
-struct Report: errors, total uint, times Vec<uint>
+struct Report: errors,total uint,times Vec<uint>
 
-Report.pct(p uint) uint: times[(times.len * p - 1) / 100]
+Report.pct(p uint) uint: times[(times.len * p - 1)/100]
 
 Report.print(route str) uses io alloc:
  times.sort()
  puts(f"{route}\t{times.len}\t{errors}\t{total}\t{pct(50)}\t{pct(95)}\t{pct(99)}")
 
 !main() uses io alloc:
- input = fs.read_buf(arg(1))?
- reports = map.new<str, Report>()
+ input=fs.read_buf(arg(1))?
+ routes=map.new<str,uint>()
+ reports=vec.new<Report>()
  for line in str.lines(input.as_str()):
-  fields = str.split(line, "\t")
-  r = reports.entry(fields.next() ?? "")
-  if fields.next_u64()? >= 500: r.errors++
-  r.total += fields.next_u64()?
-  r.times.push(fields.next_u64()?)
+  sep=str.index_of_byte(line,'\t') else fail badint
+  fields=str.split_by(line[sep+1..],'\t')
+  route=line[..sep]
+  status=fields.next_u64()?
+  size=fields.next_u64()?
+  latency=fields.next_u64()?
+  index=*routes.get_or_put(route,reports.len)
+  if index==reports.len: reports.push(Report{})
+  r=&reports[index]
+  if status>=500: r.errors++
+  r.total+=size
+  r.times.push(latency)
 
- rows = reports.into_entries()
- rows.sort_by_key(|a| a.0)
- for route, r in rows.into_iter(): r.print(route)
+ rows=routes.into_entries()
+ rows.sort_by_key(|a|a.0)
+ for route,index in rows.into_iter(): reports[index].print(route)
