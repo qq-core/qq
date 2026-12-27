@@ -116,9 +116,33 @@ main() uses mem panic alloc state:
  old.close()
  assert(closes==4&&trace==expected*8+4)
 """
+# A fixed allocation leaves bytes past smaller capacities observable.
+# The independent index checks both copied and untouched bytes.
 ARENA = """import std/mem
 extern nondet_uint() uint uses mem
+check_dup() uses mem panic alloc:
+ cap=nondet_uint()%5; used=nondet_uint()%5; n=nondet_uint()%8
+ if used>cap: return
+ a=mem.arena_new(4)
+ a.cap=cap
+ p=a.base
+ assert(a.push(used,1)==p)
+ src byte[7]
+ for j..7: src[j]=nondet_uint() as byte
+ original=src
+ i=nondet_uint()%7; mark=nondet_uint() as byte
+ if i<4: p[i]=mark
+ if s=a.dup(src[..n] as str):
+  assert(n<=cap-used&&s.len==n&&a.used==used+n)
+  if n>0: assert(s.ptr as uint==p as uint+used)
+ else: assert(n>cap-used&&a.used==used)
+ assert(src[i]==original[i]&&a.base==p&&a.cap==cap)
+ if i<4: assert(p[i]==if used<=i&&i<a.used: original[i-used] else: mark)
+ a.reset()
+ assert(a.used==0&&a.cap==cap&&a.base==p)
+ a.close()
 main() uses mem panic alloc:
+ check_dup()
  cap=nondet_uint()%32; used=nondet_uint()%32
  if used>cap: return
  a=mem.arena_new(cap)
@@ -181,7 +205,7 @@ def check(folder, qq, flags, name, source):
     # independently and require the unwinding assertion for every loop.
     unwind = "26" if name == "arena" else "18"
     # SAT avoids long array reasoning for symbolic permutations and heap copies.
-    solver = () if name in ("reverse", "rotate", "owner_rotate", "keys_f32", "keys_f64") else ("--z3",)
+    solver = () if name in ("reverse", "rotate", "owner_rotate", "keys_f32", "keys_f64", "arena") else ("--z3",)
     data = json.loads(run("cbmc", "model.c", "--unwind", unwind, "--unwinding-assertions",
                           "--memory-leak-check", "--bounds-check", "--pointer-check", "--pointer-overflow-check",
                           "--div-by-zero-check", "--signed-overflow-check", *solver, "--json-ui"))
