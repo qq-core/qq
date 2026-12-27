@@ -1,5 +1,6 @@
 /// Independent post-codegen x86-64 binary verifier for ELF64 (`x86_64-linux`) and PE32+ (`x86_64-windows`).
 /// Parses raw container bytes and decodes variable-length x86-64 instructions without sharing emitter logic.
+import verify_x64_index: XOffsetIndex,offset_index
 import verify_mc_a64: McVerifyRes
 import verify_x64_decode.*
 import verify_x64_state.*
@@ -18,9 +19,9 @@ _eq_cstr(p const *byte,o,cap uint,want str) bool:
 _bget(bs *Vec<uint>,i uint) bool: (bs[i>>6] & (1 <<(i & 63)))!=0
 _bset(bs *Vec<uint>,i uint): bs[i>>6]|=1 <<(i & 63)
 
-_trap_target(jmp,text_sz uint,idx_of *Vec<word>,op_info *Vec<uint>,op_imm *Vec<i32>) uint:
+_trap_target(jmp,text_sz uint,idx_of *XOffsetIndex,op_info *Vec<uint>,op_imm *Vec<i32>) uint:
  if jmp>=text_sz: return text_sz
- ix=(idx_of[jmp] as uint) - 1
+ ix=idx_of.at(jmp) - 1
  info=op_info[ix]
  if ((info>>4) & 31)!=XK_JMP: return text_sz
  ((jmp+(info & 15)) as int+(op_imm[ix] as int)) as uint
@@ -35,7 +36,7 @@ _forget(st *XSt,mask uint):
 
 _check_fn(
  text_off,text_sz,f,entry_off uint,is_pe,track,retry bool,cs_mask uint,
- idx_of *Vec<word>,op_info *Vec<uint>,op_imm *Vec<i32>,op_meta *Vec<XMeta>,
+ idx_of *XOffsetIndex,op_info *Vec<uint>,op_imm *Vec<i32>,op_meta *Vec<XMeta>,
  is_fn,fn_list,is_nr,is_chk *Vec<uint>,
  join_idx *Vec<word>,joins *Vec<XJoin>,wl *Vec<XSt>,saves *Vec<XSave>
 ) (bool,str,uint) uses alloc mem:
@@ -45,8 +46,10 @@ _check_fn(
  wl.push(XSt{pc=f rem=rem0})
  while wl.len > 0:
   st=wl[wl.len - 1];wl.len--;pc=st.pc
+  // Fallthrough stays in the same order as the decoder.
+  next_ix=if pc < text_sz: idx_of.at(pc)-1 else: 0
   while pc < text_sz:
-   ix=(idx_of[pc] as uint) - 1
+   ix=next_ix;next_ix++
    info=op_info[ix] as uint;ln=info & 15;k=(info>>4) & 31
    nx=pc+ln
    if k==XK_UD2: break
@@ -181,12 +184,12 @@ _check_fn(
      if is_pe&&!shadow_ok(&st,saves): return (false,"missing 32-byte Win64 shadow space at call",text_off+pc)
      if direct:
       if _bget(is_nr,t): break
-      target=op_info[(idx_of[t] as uint) - 1]
+      target=op_info[idx_of.at(t) - 1]
       if track&&(target&X_MIN)!=0: result_hi=min_bound(&st,is_pe)
       // Only the trap thunk can use this complete handler proof at a call.
       if ((target>>4) & 31)==XK_LEA_RIP&&((target>>9) & 31)==trap_reg:
        ht=_trap_target(t+(target & 15),text_sz,idx_of,op_info,op_imm)
-       if ht < text_sz&&(op_info[(idx_of[ht] as uint) - 1] & X_TRAP_END)!=0: break
+       if ht < text_sz&&(op_info[idx_of.at(ht) - 1] & X_TRAP_END)!=0: break
     volatile=0xffff&~cs_mask
     if track {eq_kill(&st,volatile);mem_kill_mask(&st,volatile);mem_invalidate_below(&st,st.sp)}
     st.eax_ok=false;st.divisors&=cs_mask;st.aliases&=cs_mask
@@ -201,10 +204,11 @@ _check_fn(
       // Discover new function boundaries only on a definitive pass.
       if retry: return (false,"",0)
       _bset(is_fn,t);fn_list.push(t)
-      op_info[(idx_of[t] as uint) - 1]|=X_TARGET|X_MULTI
+      op_info[idx_of.at(t) - 1]|=X_TARGET|X_MULTI
      break
     if t<=pc: st.backedge=true
-    pc=t;continue
+    pc=t;next_ix=if pc < text_sz: idx_of.at(pc)-1 else: 0
+    continue
    if k==XK_JCC:
     t=((nx as int)+imm) as uint
     if !_bget(is_nr,t):
@@ -251,7 +255,7 @@ _check_fn(
 _verify_x64_text(data str,text_off,text_sz,text_va,entry_off uint,is_pe bool,
  iat_rva,iat_sz uint,plt verify_elf_dyn.Plt,iat_off uint=0) McVerifyRes uses alloc mem:
  p=data.ptr;muls=vec.new<uint>()
- idx_of=vec.zeros<word>(text_sz)
+ idx_of=offset_index(text_sz)
  bw=(text_sz+63)/64
  is_fn=vec.zeros<uint>(bw)
  brs=vec.with_cap<XBr>(256)
@@ -267,7 +271,7 @@ _verify_x64_text(data str,text_off,text_sz,text_va,entry_off uint,is_pe bool,
   if d.kind==XK_CALL&&plt.end!=0:
    t=((off+d.len) as int+d.imm) as uint
    if t>=plt.start&&t<plt.end&&(t-plt.start)%8==0: d.kind=XK_CALL_IND
-  insns++;idx_of[off]=insns as word
+  insns++;idx_of.record(off,insns)
   op_info.push(
    (d.len & 15)|((d.kind & 31) <<4)|((d.reg & 31) <<9)
    |((d.wmask & 0xffff) <<14)|((d.xmask & 0xffff) <<30)
@@ -305,46 +309,47 @@ _verify_x64_text(data str,text_off,text_sz,text_va,entry_off uint,is_pe bool,
    if t>=0&&(t as uint) < text_sz: leas.push(t as uint)
   off=nx
  // Pass 2: validate all direct branch/call targets land on decoded instruction boundaries inside .text.
- if idx_of[entry_off]==0: return _fail("entry point does not land on instruction boundary",text_off+entry_off)
+ if idx_of.at(entry_off)==0: return _fail("entry point does not land on instruction boundary",text_off+entry_off)
  fn_list=vec.with_cap<uint>(256)
  _bset(&is_fn,entry_off);fn_list.push(entry_off)
  for bi..brs.len:
   br=brs[bi];site=br.site as uint;t=(br.next as int)+(br.imm as int)
   if t < 0||(t as uint)>=text_sz: return _fail("direct branch target out of bounds",text_off+site)
   tu=t as uint
-  if idx_of[tu]==0: return _fail("direct branch target lands mid-instruction",text_off+site)
-  ix=(idx_of[tu] as uint)-1
+  start=idx_of.at(tu)
+  if start==0: return _fail("direct branch target lands mid-instruction",text_off+site)
+  ix=start-1
   if (op_info[ix]&X_TARGET)!=0: op_info[ix]|=X_MULTI
   op_info[ix]|=X_TARGET
   if br.is_call&&!_bget(&is_fn,tu) {_bset(&is_fn,tu);fn_list.push(tu)}
  for li..leas.len:
   tu=leas[li]
-  if idx_of[tu]!=0&&!_bget(&is_fn,tu) {_bset(&is_fn,tu);fn_list.push(tu)}
+  if idx_of.at(tu)!=0&&!_bget(&is_fn,tu) {_bset(&is_fn,tu);fn_list.push(tu)}
  // Discover stack probes and terminal handlers, then verify each reachable frame.
  is_nr=vec.zeros<uint>(bw);is_chk=vec.zeros<uint>(bw)
  vgen=vec.zeros<word>(insns);nq=vec.with_cap<uint>(32)
  ng=1
  for bi..brs.len:
-  br=brs[bi];ix=(idx_of[br.site] as uint) - 1
+  br=brs[bi];ix=idx_of.at(br.site) - 1
   if !br.is_call&&ix > 0&&(((op_info[ix] as uint)>>4) & 31)==XK_JMP&&(((op_info[ix - 1] as uint)>>4) & 31)==XK_LEA_RIP:
    ht=((br.next as int)+(br.imm as int)) as uint
    if !_bget(&is_nr,ht)&&is_noreturn_fn(ht,text_sz,&idx_of,&op_info,&op_imm,&is_fn,&vgen,ng as word,&nq):
     _bset(&is_nr,ht)
     if !_bget(&is_fn,ht) {_bset(&is_fn,ht);fn_list.push(ht)}
     if is_noreturn_fn(ht,text_sz,&idx_of,&op_info,&op_imm,&is_fn,&vgen,(ng+1) as word,&nq,true):
-     op_info[(idx_of[ht] as uint) - 1]|=X_TRAP_END
+     op_info[idx_of.at(ht) - 1]|=X_TRAP_END
    ng+=2
  for fi..fn_list.len:
   f=fn_list[fi]
   if is_pe&&is_chkstk_fn(p,text_off,f,text_sz): _bset(&is_chk,f)
   elif !_bget(&is_nr,f)&&is_noreturn_fn(f,text_sz,&idx_of,&op_info,&op_imm,&is_fn,&vgen,(ng+fi) as word,&nq):
    _bset(&is_nr,f)
- for f in fn_list: op_info[(idx_of[f] as uint)-1]|=X_TARGET|X_MULTI
+ for f in fn_list: op_info[idx_of.at(f)-1]|=X_TARGET|X_MULTI
  text=data[text_off..text_off+text_sz]
  for fi..fn_list.len:
-  pc=fn_list[fi];ix=(idx_of[pc] as uint)-1
+  pc=fn_list[fi];ix=idx_of.at(pc)-1
   if min_leaf(text,pc,ix,is_pe,&op_info,&op_imm,&op_meta): op_info[ix]|=X_MIN
- for pc in muls: mark_remainder(text,pc,(idx_of[pc] as uint)-1,&op_info,&op_imm,&op_meta)
+ for pc in muls: mark_remainder(text,pc,idx_of.at(pc)-1,&op_info,&op_imm,&op_meta)
  mark_decimal_loops(&brs,&idx_of,&op_info,&op_imm,&op_meta)
  join_idx=vec.zeros<word>(insns);joins=vec.with_cap<XJoin>(64)
  saves=vec.with_cap<XSave>(16);wl=vec.with_cap<XSt>(64)

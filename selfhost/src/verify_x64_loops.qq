@@ -1,4 +1,5 @@
 /// Narrow loop facts whose bound follows from the full-width unsigned instruction sequence.
+import verify_x64_index: XOffsetIndex
 import verify_x64_decode.*
 import verify_x64_cmp: range_apply
 import verify_x64_state: range_cap,range_floor
@@ -131,13 +132,13 @@ _mark_popcount(head,end uint,ops *Vec<uint>,imm *Vec<i32>,meta *Vec<XMeta>):
  if meta[head+4].val!=(4|(1<<3))||imm[head+4]!=1: return
  meta[head+4].val=1|(1<<3);imm[head+4]=64
 
-pkg mark_decimal_loops(brs *Vec<XBr>,idx_of *Vec<word>,ops *Vec<uint>,imm *Vec<i32>,meta *Vec<XMeta>):
+pkg mark_decimal_loops(brs *Vec<XBr>,idx_of *XOffsetIndex,ops *Vec<uint>,imm *Vec<i32>,meta *Vec<XMeta>):
  _mark_scans(ops,imm,meta)
  for bi..brs.len:
   br=brs[bi]
   if br.imm>=0||br.is_call: continue
   target=((br.next as int)+(br.imm as int)) as uint
-  head=(idx_of[target] as uint)-1;end=(idx_of[br.site] as uint)-1
+  head=idx_of.at(target)-1;end=idx_of.at(br.site)-1
   if end==head+5 {_mark_popcount(head,end,ops,imm,meta);continue}
   digits=_digit_loop(head,end,ops,imm,meta)
   if digits!=0: meta[head].digits=digits
@@ -147,14 +148,16 @@ _flow_bit(bs *Vec<uint>,i uint) bool: (bs[i>>6] & (1 <<(i & 63)))!=0
 /// In complete mode, follow separate entries too. Only a decoded terminal
 /// path with no reachable return or unknown exit proves a trap handler.
 pkg is_noreturn_fn(
- f,text_sz uint,idx_of *Vec<word>,op_info *Vec<uint>,op_imm *Vec<i32>,
+ f,text_sz uint,idx_of *XOffsetIndex,op_info *Vec<uint>,op_imm *Vec<i32>,
  is_fn *Vec<uint>,vgen *Vec<word>,gen word,q *Vec<uint>,complete bool=false
 ) bool uses alloc mem:
  q.clear();q.push(f);has_ud2=false
  while q.len > 0:
   pc=q[q.len - 1];q.len--
+  // Fallthrough stays in the same order as the decoder.
+  next_ix=if pc < text_sz: idx_of.at(pc)-1 else: 0
   while pc < text_sz:
-   ix=(idx_of[pc] as uint) - 1
+   ix=next_ix;next_ix++
    if vgen[ix]==gen: break
    vgen[ix]=gen
    info=op_info[ix] as uint;ln=info & 15;k=(info>>4) & 31
@@ -163,7 +166,8 @@ pkg is_noreturn_fn(
    if k==XK_JMP:
     t=((pc+ln) as int+(op_imm[ix] as int)) as uint
     if !complete&&t!=f&&_flow_bit(is_fn,t): break
-    pc=t;continue
+    pc=t;next_ix=if pc < text_sz: idx_of.at(pc)-1 else: 0
+    continue
    if k==XK_JCC: q.push(((pc+ln) as int+(op_imm[ix] as int)) as uint)
    elif k==XK_JMP_IND: return false
    pc+=ln
@@ -173,8 +177,8 @@ pkg is_noreturn_fn(
 
 // Only functions containing an indexed store need scalar and spill ranges.
 // Regardless of this fast path, every stack store is checked in the frame pass.
-pkg needs_ranges(f uint,idx_of *Vec<word>,ops,is_fn *Vec<uint>) bool:
- pc=f;i=(idx_of[f] as uint)-1
+pkg needs_ranges(f uint,idx_of *XOffsetIndex,ops,is_fn *Vec<uint>) bool:
+ pc=f;i=idx_of.at(f)-1
  while i<ops.len:
   op=ops[i]
   if ((op>>56)&3)==3: return true

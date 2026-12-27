@@ -1,0 +1,23 @@
+// Each 64-byte text block contains at most 64 instruction starts.
+const BLOCK_SHIFT=6
+
+pkg struct XOffsetIndex:
+ deltas Vec<byte>
+ bases Vec<word>
+ block,base uint
+
+pkg offset_index(text_len uint) XOffsetIndex uses alloc:
+ XOffsetIndex{deltas=vec.zeros<byte>(text_len),bases=vec.zeros<word>((text_len+63)>>BLOCK_SHIFT)}
+
+// The decoder supplies increasing offsets with consecutive one-based indices.
+pkg XOffsetIndex.record(off,ordinal uint):
+ page=off>>BLOCK_SHIFT
+ if block!=page:
+  block=page;base=ordinal-1
+  bases[page]=base as word
+ deltas[off]=(ordinal-base) as byte
+
+// A zero delta represents a byte which does not start an instruction.
+pkg XOffsetIndex.at(off uint) uint:
+ delta=deltas[off] as uint
+ if delta==0: 0 else: (bases[off>>BLOCK_SHIFT] as uint)+delta
