@@ -142,6 +142,11 @@ def verified_binaries(work, info):
             raise ValueError(f"binary changed after prepare: {name}")
         if runtime_libraries(path) != details["runtime_libraries"]:
             raise ValueError(f"runtime libraries changed after prepare: {name}")
+        stripped = path.parent / "stripped" / name
+        size = details.get("stripped_bytes")
+        if (type(size) is not int or not stripped.is_file() or stripped.stat().st_size != size
+                or digest(stripped) != details.get("stripped_sha256")):
+            raise ValueError(f"missing or changed stripped binary: {name}")
     return {name: details["sha256"] for name, details in info["binaries"].items()}
 
 

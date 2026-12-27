@@ -58,10 +58,15 @@ class ReportTest(unittest.TestCase):
         ref.write_bytes(b"manifest")
         self.timer.write_bytes(b"timer")
         binaries = {}
+        stripped = work / "bin" / "stripped"
+        stripped.mkdir()
         for name in run.BIN_NAMES:
             binary = work / "bin" / name
             binary.write_text(name)
-            binaries[name] = dict(sha256=run.digest(binary), runtime_libraries={})
+            copy = stripped / name
+            copy.write_text(name.upper())
+            binaries[name] = dict(sha256=run.digest(binary), runtime_libraries={},
+                                  stripped_sha256=run.digest(copy), stripped_bytes=copy.stat().st_size)
         self.build_receipt = work / "qq.json"
         proof = dict(schema=1, compiler="test", target="native", release=True, source_sha256="0" * 64,
                      artifact_sha256=binaries["qq"]["sha256"], artifact_bytes=2,
@@ -285,6 +290,27 @@ class ReportTest(unittest.TestCase):
         self.result.write_text(json.dumps(data))
         with self.assertRaises(ValueError):
             run.report(self.args)
+
+    def test_report_rejects_changed_or_missing_stripped_binary(self):
+        run.measure(self.args)
+        run.report(self.args)
+        path = self.args.work / "bin" / "stripped" / "rust"
+        original = path.read_bytes()
+        for replacement in (original.lower(), None):
+            with self.subTest(replacement=replacement):
+                if replacement is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(replacement)
+                with self.assertRaisesRegex(ValueError, "missing or changed stripped binary: rust"):
+                    run.report(self.args)
+
+    def test_measure_rejects_incorrect_stripped_size_before_warmup(self):
+        self.info["binaries"]["rust"]["stripped_bytes"] += 1
+        self.meta.write_text(json.dumps(self.info))
+        with patch.object(run, "vmhwm", side_effect=AssertionError("warmup started")):
+            with self.assertRaisesRegex(ValueError, "missing or changed stripped binary: rust"):
+                run.measure(self.args)
 
     def test_timer_change_during_measurement_preserves_previous_result(self):
         self.result.parent.mkdir()
