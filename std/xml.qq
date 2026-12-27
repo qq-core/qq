@@ -114,28 +114,28 @@ _attr_step_span(s str,pos *uint,in_tag bool=false) ?(uint,uint,uint,uint)!bad_xm
  *pos=i
  (ns,ne,vs,ve)
 
-_attr_step(s str,pos *uint) ?Attr!bad_xml:
- a_ns,a_ne,a_vs,a_ve=_attr_step_span(s,pos)? else return none
- Attr{name=s[a_ns..a_ne] val=s[a_vs..a_ve]}
-
 /// Returns the next attribute, rejecting malformed syntax and duplicate attribute names.
 AttrIter.next() ?Attr!bad_xml:
  if !validated:
   _check_xml_chars(src) else bad_xml
-  _=_validate_attrs(src)?
+  if pos!=0 {_=_validate_attrs(src)?;validated=true}
+ next=pos;span=_attr_step_span(src,&next)?
+ if !validated:
+  if head=span:
+   ns,ne,_,_=head;_=_validate_attrs(src,false,next,src[ns..ne])?
   validated=true
- a=_attr_step(src,&pos)? else return none
+ pos=next;ns,ne,vs,ve=span else return none
  if count>=_MAX_ATTRS: fail bad_xml
  count++
- a
+ Attr{name=src[ns..ne] val=src[vs..ve]}
 
-_validate_attrs(s str,in_tag bool=false) uint!bad_xml:
- if s.len==0: return 0
- pos=0
- first_ns,first_ne,_,_=_attr_step_span(s,&pos,in_tag)? else return pos
+_validate_attrs(s str,in_tag bool=false,pos uint=0,first str="") uint!bad_xml:
+ if pos==0:
+  ns,ne,_,_=_attr_step_span(s,&pos,in_tag)? else return pos
+  first=s[ns..ne]
  if pos==s.len||(in_tag&&_at_tag_end(s,pos)): return pos
  // Keep small tags off the full duplicate table. Restart there if the buffer fills.
- names str[8]; names[0]=s[first_ns..first_ne]; count=1
+ names str[8];names[0]=first;count=1
  while count<names.len:
   ns,ne,_,_=_attr_step_span(s,&pos,in_tag)? else return pos
   name=s[ns..ne]
