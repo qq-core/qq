@@ -247,7 +247,9 @@ pkg selection(sm *Sema,cfg const *Scfg,deps const *Vec<ScfgDep>,dst uint,keys *V
    ex=sm.ctx.exprs[pr.origin_expr]
    if ex.kind==EK_INDEX&&ex.a<sm.einfo.len:
     ty=sm.einfo[ex.a].ty
-    if ty<sm.tys.len&&!sm.is_ptr(ty)&&scfg_sum_util.is_scalar_ty(sm,sm.vec_buf_elem(ty)) {*definite=false;break}
+    if ty<sm.tys.len&&!sm.is_ptr(ty):
+     elem=sm.vec_buf_elem(ty)
+     if scfg_sum_util.is_scalar_ty(sm,elem) {*definite=false;break}
   if !(pr.kind in SC_PROJ_DEREF,SC_PROJ_FIELD): return NO
   eid=pr.origin_expr;ptr=false
   bound=eid<sm.einfo.len&&sm.einfo[eid].rk==RK_WITH_FIELD
