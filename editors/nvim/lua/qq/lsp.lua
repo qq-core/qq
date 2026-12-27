@@ -63,10 +63,14 @@ function M.stop()
 end
 
 function M.format()
-  local clients = vim.lsp.get_clients({ name = 'qq', bufnr = 0, method = 'textDocument/formatting' })
-  if not clients[1] then return false end
-  vim.lsp.buf.format({ id = clients[1].id, timeout_ms = 5000 })
-  return true
+  -- A user-managed client can register qq lsp under another name.
+  for _, client in ipairs(vim.lsp.get_clients({ bufnr = 0, method = 'textDocument/formatting' })) do
+    if client.name == 'qq' or (client.server_info or {}).name == 'qqc-lsp' then
+      vim.lsp.buf.format({ id = client.id, timeout_ms = 5000 })
+      return true
+    end
+  end
+  return false
 end
 
 return M

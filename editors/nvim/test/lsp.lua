@@ -79,6 +79,18 @@ local function test()
   save_as(dir .. '/detached.qq')
   assert(not vim.b.qq_lsp_id, 'saving restarted a detached client')
 
+  -- Format unsaved edits through an externally configured qq language server.
+  local external = assert(vim.lsp.start({ name = 'qq_ls', cmd = { 'qq', 'lsp' }, root_dir = dir }))
+  assert(vim.wait(5000, function()
+    local server = vim.lsp.get_client_by_id(external)
+    return server and server.initialized
+  end))
+  api.nvim_buf_set_lines(0, 1, -1, false, { 'main() uint:', '     double(2)' })
+  vim.cmd.QqFmt()
+  assert(vim.fn.getline(3) == ' double(2)', 'QqFmt ignored a user-managed qq server')
+  assert(vim.deep_equal(vim.fn.readfile(dir .. '/detached.qq'), lines))
+  vim.lsp.buf_detach_client(0, external)
+
   vim.bo.filetype = 'qq'
   assert(vim.b.qq_lsp_id == client.id)
   vim.bo.filetype = 'text'
