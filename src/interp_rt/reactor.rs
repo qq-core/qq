@@ -40,8 +40,8 @@ impl Vm<'_> {
 }
 
 #[cfg(target_vendor = "apple")]
-fn suppress_sigpipe(stream: &UnixStream) -> bool {
-    use std::{ffi::c_void, os::fd::AsRawFd};
+pub(super) fn suppress_sigpipe(stream: &impl std::os::fd::AsRawFd) -> bool {
+    use std::ffi::c_void;
     const SOL_SOCKET: i32 = 0xffff;
     const SO_NOSIGPIPE: i32 = 0x1022;
     unsafe extern "C" {

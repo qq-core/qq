@@ -14,12 +14,13 @@ int clock_gettime(clockid_t id, struct timespec *ts) {
         return 0;
     }
     if (id == CLOCK_MONOTONIC) {
-        if (step == 1 || step == 3) {
+        if (step == 1 || step == 3 || step == 8 || step == 10 || step == 12) {
             errno = EIO;
             return -1;
         }
+        if (step == 9) ++step;
         long ns = step == 0 ? 0 : 5000001;
-        if (step >= 5) ns += 37000001;
+        if ((step >= 5 && step <= 7) || step >= 14) ns += 37000001;
         *ts = (struct timespec){86400, ns};
         return 0;
     }
@@ -30,14 +31,14 @@ int clock_gettime(clockid_t id, struct timespec *ts) {
 int poll(struct pollfd *fds, nfds_t count, int timeout) {
     int (*next)(struct pollfd *, nfds_t, int) = dlsym(RTLD_NEXT, "poll");
     if (step && count == 1 && timeout > 0) {
-        if (step == 2 || step == 4) {
+        if (step == 2 || step == 4 || step == 11 || step == 13) {
             if (timeout != 100) _exit(90);
             ++step;
             errno = EINTR;
             return -1;
         }
         /* After 37.000001 ms, the wait must round up to 63 ms. */
-        if (step != 5 || timeout != 63) _exit(91);
+        if ((step != 5 && step != 14) || timeout != 63) _exit(91);
         ++step;
     }
     return next(fds, count, timeout);

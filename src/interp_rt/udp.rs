@@ -22,7 +22,7 @@ fn decode(a: &[u8]) -> Option<SocketAddr> {
 
 fn ipv4(a: &[u8]) -> Ipv4Addr { Ipv4Addr::new(a[0], a[1], a[2], a[3]) }
 
-fn encode(a: &mut [u8], addr: SocketAddr) {
+pub(super) fn encode(a: &mut [u8], addr: SocketAddr) {
     a.fill(0);
     a[2..4].copy_from_slice(&addr.port().to_be_bytes());
     match addr {

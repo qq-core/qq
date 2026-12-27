@@ -1,11 +1,29 @@
 //! Translate interpreter socket IDs and readiness bits for the host poll API.
 
-use crate::interp::Vm;
+use crate::{interp::Vm, interp_rt::Monotonic};
+
+// A timed dial shares its budget across addresses, nonblocking setup and interrupted waits.
+pub(super) struct Budget {
+    start: Monotonic,
+    ms: i32,
+}
+
+impl Budget {
+    pub(super) fn start(ms: i32) -> Option<Self> {
+        Some(Self { start: Monotonic::now()?, ms })
+    }
+
+    pub(super) fn remaining(&self) -> Option<i32> {
+        // Subtract whole elapsed milliseconds to round the remaining poll timeout up.
+        let elapsed = self.start.elapsed_ns()? / 1_000_000;
+        Some((self.ms as u64).saturating_sub(elapsed) as i32)
+    }
+}
 
 #[cfg(any(unix, windows))]
 mod host {
-    use super::Vm;
-    use crate::interp_rt::{GuestSock, Monotonic};
+    use super::{Budget, Vm};
+    use crate::interp_rt::GuestSock;
     #[cfg(not(target_os = "linux"))]
     use std::collections::HashMap;
     use std::io::{self, ErrorKind};
@@ -104,18 +122,33 @@ mod host {
     }
 
     fn poll(fds: &mut [PollFd], timeout: i32) -> io::Result<i32> {
-        let start = if timeout == 0 { None } else { Some(Monotonic::now().ok_or(ErrorKind::Other)?) };
-        let mut ms = timeout;
+        let budget = if timeout == 0 { None } else { Some(Budget::start(timeout).ok_or(ErrorKind::Other)?) };
+        poll_budget(fds, timeout, budget.as_ref())
+    }
+
+    fn poll_budget(fds: &mut [PollFd], mut ms: i32, budget: Option<&Budget>) -> io::Result<i32> {
         loop {
             match raw_poll(fds, ms) {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {
-                    let Some(ref start) = start else { return Ok(0); };
-                    let elapsed = start.elapsed_ns().ok_or(ErrorKind::Other)? / 1_000_000;
-                    if elapsed >= timeout as u64 { return Ok(0); }
-                    ms = timeout - elapsed as i32;
+                    let Some(budget) = budget else { return Ok(0); };
+                    ms = budget.remaining().ok_or(ErrorKind::Other)?;
+                    if ms == 0 { return Ok(0); }
                 }
                 result => return result,
             }
+        }
+    }
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "macos"), target_pointer_width = "64",
+        any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")
+    ))]
+    impl Budget {
+        pub(in crate::interp_rt) fn writable(&self, stream: &std::net::TcpStream) -> Option<bool> {
+            let ms = self.remaining()?;
+            let mut fds = [PollFd { fd: stream.as_raw_fd(), events: EVENTS.write, revents: 0 }];
+            if ms == 0 || poll_budget(&mut fds, ms, Some(self)).ok()? == 0 { return None; }
+            Some(fds[0].revents & EVENTS.write != 0)
         }
     }
 

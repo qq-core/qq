@@ -6,12 +6,13 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, ToSocketAddrs};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::ops::Range;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
 mod clock;
+mod dial;
 mod heap;
 mod reactor;
 mod stdin;
@@ -389,34 +390,11 @@ impl Vm<'_> {
     }
 
     fn rt_tcp_connect(&mut self, hp: u64, hl: u64, port: u64, ms: u64) -> Option<u64> {
-        use std::net::IpAddr;
-        use std::time::Duration;
         if port > 65535 || ms > i32::MAX as u64 { return Some(u64::MAX); }
         let host = self.read_string(hp, hl)?;
         if host.is_empty() { return Some(u64::MAX); }
         let fd = self.tr(next_free_fd(&self.socks, SOCK_FD_BASE, MAX_SOCKS), 0x22)?;
-        let timeout = Duration::from_millis(ms);
-        let dial = |addr, remaining: Duration| if remaining.is_zero() { TcpStream::connect(addr) }
-            else { TcpStream::connect_timeout(&addr, remaining) };
-        let connected = if let Ok(ip) = host.parse::<IpAddr>() {
-            dial(SocketAddr::new(ip, port as u16), timeout).ok()
-        } else {
-            let Ok(addrs) = (host.as_str(), port as u16).to_socket_addrs() else { return Some(u64::MAX); };
-            let start = if ms == 0 { None } else { Monotonic::now() };
-            let mut connected = None;
-            let addrs = addrs.as_slice();
-            for addr in addrs.iter().filter(|a| a.is_ipv4()).chain(addrs.iter().filter(|a| a.is_ipv6())) {
-                let remaining = if ms != 0 {
-                    let Some(ns) = start.as_ref().and_then(Monotonic::elapsed_ns) else { break; };
-                    let left = timeout.saturating_sub(Duration::from_nanos(ns));
-                    if left.is_zero() { break; }
-                    left
-                } else { Duration::ZERO };
-                if let Ok(s) = dial(*addr, remaining) { connected = Some(s); break; }
-            }
-            connected
-        };
-        let Some(s) = connected else { return Some(u64::MAX); };
+        let Some(s) = dial::open(&host, port as u16, ms as i32) else { return Some(u64::MAX); };
         let _ = s.set_nodelay(true);
         self.socks.insert(fd, GuestSock::Stream(s));
         Some(fd as u64)
