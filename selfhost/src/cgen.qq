@@ -310,7 +310,9 @@ _cty_raw(g *CGen, id uint) str:
   K_OPT: join_u(&g.sm.ctx.sp, "qqo_", id)
   K_STRUCT: join_u(&g.sm.ctx.sp, "qqs_", t.a)
   K_ENUM:
-   if g.sm.enums[t.a].is_tagged: join_u(&g.sm.ctx.sp, "qqe_", t.a) else: "uint32_t"
+   if g.sm.enums[t.a].is_tagged: join_u(&g.sm.ctx.sp,"qqe_",t.a)
+   elif g.debug: dap_enum.storage(g,t.a)
+   else: "uint32_t"
   K_FNPTR: join_u(&g.sm.ctx.sp, "qqfn_", id)
   K_IFACE: "qqi_fat"
   K_CLOSURE: "qqt_clos"
@@ -475,6 +477,7 @@ emit_line_dir(g *CGen, file, line uint) uses alloc mem:
 _emit_fn_defs(g *CGen,r *reach.Reach,mir ?*uint):
  for i..g.sm.fns.len:
   if !r.fn_live[i]: continue
+  start=g.out.len
   if g.has_lines() {f=g.sm.fns[i];emit_line_dir(g,f.file,f.line)}
   _emit_fn_sig(g, i); w(g, " {\n")
   if g.need_capture && cgen_proc.is_capture_proc(g.sm, &g.sm.fns[i]):
@@ -484,3 +487,4 @@ _emit_fn_defs(g *CGen,r *reach.Reach,mir ?*uint):
    if mir_c11.select(g,i) {(*n)++;w(g,"}\n");continue}
   btop = g.out.len; g.clos_lids.len = 0
   cbody.emit_fn_body(g, i); cframe.splice(g, btop); w(g, "}\n")
+  if g.debug: dap_names.finish(g,i,start)

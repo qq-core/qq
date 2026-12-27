@@ -71,15 +71,20 @@ async function launch(doc, command) {
     assert.equal(top.line, 3)
     assert.equal(top.source.path, doc.fileName)
     const { scopes } = await session.customRequest('scopes', { frameId: top.id })
-    const values = []
+    const values = new Map()
     for (const scope of scopes) {
       if (!/^(locals|arguments)$/i.test(scope.name)) continue
       const result = await session.customRequest('variables', { variablesReference: scope.variablesReference })
-      values.push(...result.variables.map(v => v.value))
+      for (const v of result.variables) values.set(v.name, v.value)
     }
-    assert.ok(values.includes('12'), JSON.stringify(values))
+    assert.equal(values.get('doubled'), '12')
+    assert.equal(values.get('n'), '6')
+    const watch = await session.customRequest('evaluate', {
+      expression: 'doubled + n', frameId: top.id, context: 'watch'
+    })
+    assert.equal(watch.result, '18')
     const expected = command === 'qq.debugTest' ? '"test"' : '"program"'
-    assert.ok(values.includes(expected), JSON.stringify(values))
+    assert.equal(values.get('text'), expected)
     await session.customRequest('next', { threadId })
     assert.equal((await until('step', step))?.reason, 'step', failure)
     await session.customRequest('continue', { threadId })

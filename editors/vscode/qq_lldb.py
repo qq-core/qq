@@ -32,7 +32,7 @@ class _Value:
             raise ValueError(str(error))
         return number
 
-    def float_text(self):
+    def scalar_text(self):
         return self.raw.GetValue()
 
     def fields(self):

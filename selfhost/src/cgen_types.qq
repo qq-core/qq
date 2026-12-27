@@ -46,6 +46,7 @@ pkg emit(g *CGen, live const *Vec<bool>, library bool) uses alloc mem:
   if sm.structs[sid].is_opaque: cgen_extern.declare_opaque(g,sid)
   else { w(g, "typedef struct qqs_"); wu(g, sid); w(g, " qqs_"); wu(g, sid); w(g, ";\n") }
  for eid..sm.enums.len:
+  if g.debug&&names.enums[eid]: dap_enum.declare(g,eid)
   if names.enums[eid] && sm.enums[eid].is_tagged { w(g, "typedef union qqe_"); wu(g, eid); w(g, " qqe_"); wu(g, eid); w(g, ";\n") }
  for tid..sm.tys.len:
   if !names.types[tid]: continue
@@ -146,7 +147,7 @@ _dfs_enum(g *CGen, eid uint, svis, evis, tvis *Vec<byte>):
  for i..ei.v_n:
   v = g.sm.evars[ei.v_s + i]
   for j..v.f_n: _dfs_ty(g, g.sm.vfields[v.f_s + j].ty, svis, evis, tvis)
- tsz = ei.tag_size(); tct = cty(g, ei.tag_ty())
+ tsz=ei.tag_size();tct=if g.debug: dap_enum.storage(g,eid) else: cty(g,ei.tag_ty())
  al = if ei.align < tsz: tsz else: ei.align
  w(g, "union qqe_"); wu(g, eid); w(g, " { ")
  if al > 1 { w(g, "_Alignas("); wu(g, al); w(g, ") ") }

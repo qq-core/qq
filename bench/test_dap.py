@@ -82,6 +82,8 @@ class Client:
     def wait(self, key, value):
         while True:
             for i, message in enumerate(self.pending):
+                if key == "event" and message.get("success") is False:
+                    raise AssertionError(message)
                 if (
                     key == "event"
                     and value == "exited"
@@ -112,6 +114,31 @@ class Client:
 
     def event(self, event):
         return self.wait("event", event).get("body", {})
+
+    def stop_at(self, program, source, line, **extra):
+        seq = self.send("launch", program=program, **extra)
+        self.event("initialized")
+        self.request(
+            "setBreakpoints", source={"path": str(source)}, breakpoints=[{"line": line}]
+        )
+        self.request("configurationDone")
+        self.response(seq)
+        stop = self.event("stopped")
+        assert stop["reason"] == "breakpoint", stop
+        thread = stop["threadId"]
+        top = self.request("stackTrace", threadId=thread)["stackFrames"][0]
+        assert Path(top["source"]["path"]).samefile(source) and top["line"] == line, top
+        return thread, top
+
+    def watch(self, frame, expression):
+        return self.request(
+            "evaluate", expression=expression, frameId=frame["id"], context="watch"
+        )["result"]
+
+    def finish(self, thread):
+        self.request("continue", threadId=thread)
+        assert self.event("exited")["exitCode"] == 0
+        self.event("terminated")
 
 
 @contextlib.contextmanager
@@ -193,17 +220,17 @@ def debug(opts, src, *, configure_first=False, **selection):
                         "variables", variablesReference=scope["variablesReference"]
                     )["variables"]
                 )
-        assert any(item["value"] == "12" for item in variables), variables
+        values = {item["name"]: item["value"] for item in variables}
+        assert values.get("doubled") == "12" and values.get("n") == "6", values
         expected = "test" if selection else "two words ☃"
-        assert any(expected in item["value"] for item in variables), variables
+        assert expected in values.get("text", ""), values
+        assert client.watch(frames[0], "doubled + n") == "18"
         client.request("next", threadId=thread)
         step = client.event("stopped")
         assert step["reason"] == "step", step
         after = client.request("stackTrace", threadId=thread)["stackFrames"][0]
-        assert after["line"] > BREAK, after
-        client.request("continue", threadId=thread)
-        assert client.event("exited")["exitCode"] == 0
-        client.event("terminated")
+        assert after["line"] == BREAK + 1, after
+        client.finish(thread)
 
 
 def startup(opts, src):
@@ -213,20 +240,50 @@ def startup(opts, src):
         encoding="utf-8",
     )
     with session(opts, src.parent) as client:
-        launch = client.send("launch", program=str(src))
-        client.event("initialized")
-        client.request(
-            "setBreakpoints", source={"path": str(src)}, breakpoints=[{"line": 4}]
-        )
-        client.request("configurationDone")
-        client.response(launch)
-        thread = client.event("stopped")["threadId"]
-        frames = client.request("stackTrace", threadId=thread)["stackFrames"]
-        assert frames[0]["line"] == 4 and "main" in frames[0]["name"], frames
-        assert Path(frames[0]["source"]["path"]).samefile(src), frames
-        client.request("continue", threadId=thread)
-        assert client.event("exited")["exitCode"] == 0
-        client.event("terminated")
+        thread, top = client.stop_at(str(src), src, 4)
+        assert "main" in top["name"], top
+        client.request("next", threadId=thread)
+        client.event("stopped")
+        now = client.request("stackTrace", threadId=thread)["stackFrames"][0]
+        assert now["line"] == 5, now
+        client.request("next", threadId=thread)
+        client.event("stopped")
+        end = client.request("stackTrace", threadId=thread)["stackFrames"][0]
+        path = end.get("source", {}).get("path", "")
+        assert path != str(src) or end["line"] == 5, end
+        client.finish(thread)
+
+
+def collisions(opts, src):
+    # Both branch bindings must keep independent storage. The other names
+    # interact with the C keyword, macro and generated identifier namespaces.
+    src.write_text(
+        """struct Account: balance uint
+Account.credit(amount,register uint, UINT64_MAX uint, qqv_0,qqd_3_qqv_0 uint) uint uses io:
+ total=balance+amount+register+UINT64_MAX+qqv_0+qqd_3_qqv_0
+ if amount>0:
+  change=11
+  total+=change
+ else:
+  change=12
+  total+=change
+ index=total+2
+ print_u(index)
+ index
+
+main() uses io:
+ account=Account{5}
+ assert(account.credit(1,2,3,4,5)==33)
+ assert(account.credit(0,2,3,4,5)==33)
+""",
+        encoding="utf-8",
+    )
+    with session(opts, src.parent) as client:
+        thread, top = client.stop_at(str(src), src, 11)
+        assert client.watch(top, "index + amount") == "34"
+        assert client.watch(top, "self->qqm_balance") == "5"
+        client.request("setBreakpoints", source={"path": str(src)}, breakpoints=[])
+        client.finish(thread)
 
 
 def invalid_launch(opts, src):
@@ -254,28 +311,14 @@ def example(opts):
         {"test": "nearest ranks and the slow tail"},
     ):
         with session(opts, folder) as client:
-            seq = client.send("launch", program="main.qq", **extra)
-            client.event("initialized")
-            client.request(
-                "setBreakpoints",
-                source={"path": str(source)},
-                breakpoints=[{"line": line}],
+            thread, frame = client.stop_at("main.qq", source, line, **extra)
+            assert client.watch(frame, "recent.len") == (
+                "25" if "test" in extra else "4096"
             )
-            client.request("configurationDone")
-            client.response(seq)
-            stop = client.event("stopped")
-            assert stop["reason"] == "breakpoint", stop
-            thread = stop["threadId"]
-            frame = client.request("stackTrace", threadId=thread)["stackFrames"][0]
-            assert (
-                Path(frame["source"]["path"]).samefile(source) and frame["line"] == line
-            ), frame
             client.request(
                 "setBreakpoints", source={"path": str(source)}, breakpoints=[]
             )
-            client.request("continue", threadId=thread)
-            assert client.event("exited")["exitCode"] == 0
-            client.event("terminated")
+            client.finish(thread)
 
 
 def bad_launch(opts, src):
@@ -327,6 +370,7 @@ def main():
             debug(opts, src, configure_first=True)
         invalid_launch(opts, src)
         startup(opts, src)
+        collisions(opts, src)
         src.write_text("main(): missing()\n", encoding="utf-8")
         bad_launch(opts, src)
         assert list(folder.iterdir()) == [src]

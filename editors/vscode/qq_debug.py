@@ -3,7 +3,7 @@
 import codecs
 import json
 
-TYPES = r"^qq(t_str|(s|sl|o|e)_[0-9]+)$"
+TYPES = r"^qq(t_str|(sl?|o|e)_[0-9]+|et_[0-9]+_[a-zA-Z0-9_]+)$"
 # An interrupted assignment may leave any of these lengths uninitialised.
 MAX_BYTES = 1024
 MAX_CHILDREN = 256
@@ -46,13 +46,15 @@ def _text(value, limit=MAX_BYTES):
 
 
 def _preview(value):
+    if value.type.startswith("qqet_"):
+        return _enum_name(value)
     kind = SCALARS.get(value.type)
     if kind == "str":
         return _text(value, 96)
     if kind == "bool":
         return "true" if int(value) else "false"
     if kind in ("f32", "f64"):
-        return value.float_text()
+        return value.scalar_text()
     if kind:
         return str(int(value))
     return "…"
@@ -118,12 +120,23 @@ def _optional(value):
     return Display(f"some({_preview(payload)})", 1, lambda i: ("value", payload))
 
 
+def _enum_name(value):
+    # The type and its constants carry the same enum ID. Either name can contain underscores.
+    if value.type.startswith("qqet_"):
+        enum_id, _, name = value.type[5:].partition("_")
+        symbol = value.scalar_text() or ""
+        prefix = f"qqev_{enum_id}_"
+        if name and symbol.startswith(prefix):
+            return f"{name}.{symbol[len(prefix) :]}"
+    return f"variant #{int(value)}"
+
+
 def _enum(value):
-    # The generated union keeps ordinals, not source names. Unit variants
-    # have a tag but no union member. Never show an inactive payload.
-    tag = int(value["tag"])
+    # Unit variants have a tag but no union member. Never show an inactive payload.
+    raw = value["tag"]
+    tag = int(raw)
     variant = f"v{tag}"
-    label = f"variant #{tag}"
+    label = _enum_name(raw)
     if variant not in value.fields():
         return Display(label)
     payload = value[variant]
@@ -141,6 +154,8 @@ def display(value):
         return _sequence(value["ptr"], int(value["len"]))
     if value.type.startswith("qqo_"):
         return _optional(value)
+    if value.type.startswith("qqet_"):
+        return Display(_enum_name(value))
     if value.type.startswith("qqe_"):
         return _enum(value)
     fields = value.fields()

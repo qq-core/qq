@@ -25,8 +25,10 @@ class _Value:
     def __int__(self):
         return int(self.raw)
 
-    def float_text(self):
-        return str(float(self.raw))
+    def scalar_text(self):
+        if self.type in ("float", "double"):
+            return str(float(self.raw))
+        return self.raw.format_string(raw=True)
 
     def fields(self):
         return [field.name for field in self.raw.type.strip_typedefs().fields()]

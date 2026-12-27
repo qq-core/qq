@@ -42,9 +42,13 @@ The compiler builds the test driver without running it. The debugger starts it a
 
 ## Read values
 
-Expand a vector or slice to see its elements. Maps show live entries. An optional shows `none` or `some(42)`. A tagged enum shows its tag and the active payload.
+At the breakpoint in `report.qq`, add `recent.len` to Watch. The program shows `4096`. The first call in the test shows `25`.
 
-The printers preview up to 1,024 bytes of a string and 256 entries of a collection. Plain enums appear as numbers. The C backend can show generated names for locals and frames.
+Expand vectors and slices to see elements. Maps show live entries. Look for `none` or `some(42)` on optionals and the active variant on enums, such as `Item.Pair(-7, "leaf")`.
+
+The printers preview up to 1,024 bytes of a string and 256 entries of a collection. Targets with a different C enum layout can show numeric tags.
+
+Watches use the native debugger’s expression syntax. If a local name repeats or conflicts with a C name, use the name shown in Variables.
 
 For a source build, keep `bin/qq` beside the matching `editors/` tree. You can also pass the absolute path to the printer directory with `qq dap --formatters DIR`.
 

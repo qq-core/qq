@@ -12,6 +12,9 @@ PROGRAM = r"""import std/map
 import std/vec
 
 enum Item: Empty,Pair(int,str),Other(uint)
+enum Paint_Code: Blank,Blue_Green
+enum Paint: Code_Blue_Green,Blank
+enum Box_Item<T>: Filled_With(T),Empty
 struct Record: ptr,len,cap uint
 
 ready() uses io:
@@ -29,6 +32,9 @@ main() uses io alloc:
  missed=m.get("dead")
  item=Item.Pair(-7,"leaf")
  empty=Item.Empty
+ blue=Paint_Code.Blue_Green
+ green=Paint.Code_Blue_Green
+ box=Box_Item<Paint_Code>.Filled_With(blue)
  strings=map.str_new()
  strings.set("abc",55)
  numbers=map.u64_new()
@@ -50,7 +56,7 @@ def label(v):
 
 rows = []
 for sym in gdb.selected_frame().block():
-    if sym.is_variable and sym.name.startswith("qqv_"):
+    if sym.is_variable and sym.name and not sym.name.startswith(("qqt_", "qq_here")):
         value = gdb.parse_and_eval(sym.name)
         printer = gdb.default_visualizer(value)
         children = list(printer.children()) if hasattr(printer, "children") else []
@@ -62,7 +68,7 @@ LLDB = """
 import json, lldb
 rows = []
 for value in lldb.frame.GetVariables(False, True, False, True):
-    if value.GetName().startswith("qqv_"):
+    if value.GetName() and not value.GetName().startswith(("qqt_", "qq_here")):
         n = value.GetNumChildren()
         children = [value.GetChildAtIndex(i) for i in range(min(n, 4))]
         rows.append([value.GetSummary(), n, [[v.GetName(), v.GetSummary() or v.GetValue()] for v in children]])
@@ -111,8 +117,11 @@ def check(debugger, exe, printers, site):
     expect("U64Map (len 1,", {"[11]": "70"})
     expect("some(42)", {"value": "42"})
     expect("none")
-    expect('variant #1(-7, "leaf")', {"[0]": "-7", "[1]": '"leaf"'})
-    expect("variant #0")
+    expect('Item.Pair(-7, "leaf")', {"[0]": "-7", "[1]": '"leaf"'})
+    expect("Item.Empty")
+    expect("Paint_Code.Blue_Green")
+    expect("Paint.Code_Blue_Green")
+    expect("Box_Item.Filled_With(Paint_Code.Blue_Green)", {"[0]": "Paint_Code.Blue_Green"})
     expect("{ptr, len, cap}", {"ptr": "10", "len": "20", "cap": "30"})
     expect("Vec<…> (len 1,", {"[0]": "{ptr, len, cap}"})
     expect("Vec<uint> (len 300,", {"[0]": "12"}, 256)

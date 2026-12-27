@@ -1,0 +1,23 @@
+/// Keep the declared enum and variant names in native debug information.
+import cgen.*
+
+pkg storage(g *CGen,eid uint) str uses alloc mem:
+ e=g.sm.enums[eid];sp=&g.sm.ctx.sp
+ pool.join3(sp,pool.join_u(sp,"qqet_",eid),"_",if e.is_mono: e.orig_name else: e.name)
+
+pkg declare(g *CGen,eid uint) uses alloc mem:
+ e=g.sm.enums[eid];base=cty(g,e.tag_ty());ty=storage(g,eid)
+ if e.v_n>0:
+  w(g,"#if defined(__GNUC__) || defined(__clang__)\ntypedef enum ")
+  if e.tag_size()<4: w(g,"QQ_PACKED ")
+  w(g,"{\n")
+  // The same ID on the type and its constants keeps modules and generic instances distinct.
+  for i..e.v_n:
+   w(g,"qqev_");wu(g,eid);wb(g,'_');w(g,g.sm.evars[e.v_s+i].name);w(g,",\n")
+  raw=pool.join_u(&g.sm.ctx.sp,"qqev_t",eid)
+  w(g,"} ");w(g,raw);w(g,";\n")
+  // Keep the original integer on targets where C chooses a different enum representation.
+  w(g,"typedef __typeof__(_Generic((");w(g,raw);w(g,")0,");w(g,base);w(g,":(")
+  w(g,raw);w(g,")0,default:(");w(g,base);w(g,")0)) ");w(g,ty);w(g,";\n#else\n")
+ w(g,"typedef ");w(g,base);wb(g,' ');w(g,ty);w(g,";\n")
+ if e.v_n>0: w(g,"#endif\n")
