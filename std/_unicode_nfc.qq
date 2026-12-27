@@ -32,14 +32,15 @@ _order(s []u32) uses alloc:
 
 // Keep Hangul syllables intact. Their internal Jamo all have class zero.
 _pair(a,b uint) uint:
- if b<0x300||c.flags(b)&32==0: return 0
- if 0x1100<=a<=0x1112&&0x1161<=b<=0x1175: return 0xac00+((a-0x1100)*21+b-0x1161)*28
- if 0xac00<=a<=0xd7a3&&0x11a8<=b<=0x11c2&&(a-0xac00)%28==0: return a+b-0x11a7
+ if b>>8==0x11:
+  if 0x1100<=a<=0x1112&&0x1161<=b<=0x1175: return 0xac00+((a-0x1100)*21+b-0x1161)*28
+  if 0xac00<=a<=0xd7a3&&0x11a8<=b<=0x11c2&&(a-0xac00)%28==0: return a+b-0x11a7
+  return 0
  c.compose(a,b)
 
 struct _Run: starter uint,marks Vec<u32>
 
-_Run._finish(out *str.Buf,cp uint)!badutf8 uses alloc:
+_Run._combine_marks() uint uses alloc:
  if marks.len>1: _order(marks[..])
  kept=0;last=0
  for i..marks.len:
@@ -50,8 +51,12 @@ _Run._finish(out *str.Buf,cp uint)!badutf8 uses alloc:
    if composed!=0 {starter=composed;continue}
   // Only unconsumed marks can block later composition.
   marks[kept]=mark as u32;kept++;last=cls
+ kept
+
+_Run._finish(out *str.Buf,cp uint,join bool)!badutf8 uses alloc:
+ kept=if marks.len==0: 0 else: _combine_marks()
  if starter!=_NONE:
-  if kept==0:
+  if join&&kept==0:
    composed=_pair(starter,cp)
    if composed!=0 {starter=composed;marks.clear();return}
   unicode.push(out,starter) !badscalar: fail badutf8
@@ -59,43 +64,57 @@ _Run._finish(out *str.Buf,cp uint)!badutf8 uses alloc:
  marks.clear()
  starter=cp
 
-_Run._scalar(out *str.Buf,cp uint)!badutf8 uses alloc:
- if c.flags(cp)&16!=0:
-  cls=c.ccc(cp)
-  if cls!=0 {marks.push(((cls<<21)|cp) as u32);return}
- _finish(out,cp)?
+_Run._scalar(out *str.Buf,cp,v uint)!badutf8 uses alloc:
+ if v==0||v==c.MAYBE: _finish(out,cp,v==c.MAYBE)?
+ elif v==c.HAN: _finish(out,d.han(cp),false)?
+ else: marks.push(((v<<21)|cp) as u32)
 
 _Run._decompose(out *str.Buf,cp uint)!badutf8 uses alloc:
  // Only the first component decomposes further. The generator checks both bounds.
  tail uint[3];n=0
- while c.flags(cp)&(1<<((cp>>6)&3))!=0:
+ while true:
   row=d.mapping(cp)
-  if row==0: break
-  if row&_MASK!=0 {tail[n]=row&_MASK;n++}
-  cp=row>>21
- _scalar(out,cp)?
- while n>0 {n--;_scalar(out,tail[n])?}
+  if row&d.MASK!=0 {tail[n]=row&d.MASK;n++}
+  cp=row>>d.BITS
+  v=c.value(cp)
+  if v==c.MAPPED||v==c.EXPAND: continue
+  _scalar(out,cp,v)?
+  break
+ while n>0 {n--;_scalar(out,tail[n],c.value(tail[n]))?}
 
-// Keep the last ASCII scalar pending for a possible composition with the next mark.
-_Run._ascii(out *str.Buf,s str) uses alloc:
- out.push(s[..s.len-1])
- starter=s[s.len-1] as uint
-
+// Runs of class-zero NFC_Quick_Check=Yes starters are already in NFC.
 pkg nfc(s str) str.Buf!badutf8 uses alloc:
  i=unicode.ascii_end(s,0)
  if i==s.len: return str.buf_from(s)
+ _normalize(s,i)?
+
+_normalize(s str,i uint) str.Buf!badutf8 uses alloc:
  out=str.buf_with_cap(s.len)
  run=_Run{starter=_NONE}
- if i>0: run._ascii(&out,s[..i])
- while unicode.next(s,&i)? as cp:
-  if cp>=0xc0&&c.flags(cp)&31!=0: run._decompose(&out,cp)?
-  elif cp<128&&i<s.len&&s[i]<128:
-   start=i-1
-   i=unicode.ascii_end(s,i+1)
-   run._finish(&out,_NONE)?
-   run._ascii(&out,s[start..i])
-  else: run._finish(&out,cp)?
- run._finish(&out,_NONE)?
+ start=0;last=0;prev=0;mapped=false
+ if i>0 {last=i-1;prev=s[last]}
+ while i<s.len:
+  offset=i
+  cp=unicode.next(s,&i)? else break
+  v=if cp<0xc0: 0 else: c.value(cp)
+  if v==0||v==c.MAPPED:
+   last=offset;prev=cp;mapped=v!=0
+   if i<s.len&&s[i]<128:
+    i=unicode.ascii_end(s,i+1)
+    last=i-1;prev=s[last];mapped=false
+   continue
+  // A following mark can reorder the decomposition of the last starter, even for a precomposed letter.
+  if start<offset:
+   if start<last:
+    run._finish(&out,_NONE,false)?
+    out.push(s[start..last])
+   if mapped: run._decompose(&out,prev)?
+   else: run._finish(&out,prev,false)?
+  if v==c.EXPAND: run._decompose(&out,cp)?
+  else: run._scalar(&out,cp,v)?
+  start=i
+ run._finish(&out,_NONE,false)?
+ out.push(s[start..])
  out
 
 test "NFC orders marks stably, respects blocking and composes adjacent starters":
@@ -104,6 +123,11 @@ test "NFC orders marks stably, respects blocking and composes adjacent starters"
  bad=false
  _=nfc("abć\xff") !badutf8: bad=true
  assert(bad)
+
+test "NFC preserves unmapped slots in both CJK blocks beside plane 2 mappings":
+ // U+FA6C and U+2FA1D map to U+242EE and U+2A600. U+FA0E and U+2FA1E stay unchanged.
+ got=nfc("𤋮﨎𪘀𯨞")?
+ assert(got.as_str()=="𤋮﨎𪘀𯨞")
 
 test "NFC retains leading marks and their order within long combining classes":
  s=str.repeat("̣́̀",40)
