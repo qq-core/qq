@@ -20,6 +20,7 @@ Owner.close(): n=0
 
 
 def cases():
+    yield from returned_records()
     yield "comparison", """struct Buf: data byte[1]
 fill(c byte,b *Buf) str:
  b.data[0]=c
@@ -200,6 +201,85 @@ f() uint:
     yield "read", start + " p=&o\n _=p.n\n *v\n", None
     yield "fresh", start + " o.n++\n v=o.view()\n *v\n", None
     yield "plain", start.replace("Owner.close(): n=0\n", "") + " p=&o\n p.n++\n *v\n", "v="
+
+
+def returned_records():
+    setup = """struct Sema: cache uint[2],value uint
+struct Walk: sm *Sema
+new_walk(sm *Sema) Walk: Walk{=sm}
+memo(sm *Sema): sm.cache[0]=7
+read(w const *Walk) uint: w.sm.value
+probe(sm *Sema) uint:
+ w=new_walk(sm)
+ memo(sm)
+ read(&w as const *Walk)
+"""
+    yield "record_pointer", setup, None
+    yield "record_owner", setup.replace("sm.cache[0]=7", "*sm=Sema{}"), "w=new_walk"
+    named = setup.replace("Walk: sm *Sema", "Walk: sm,other *Sema,tag bool")
+    named = named.replace("new_walk(sm *Sema) Walk: Walk{=sm}",
+                          "new_walk(other,sm *Sema,tag bool=false) Walk: return Walk{=tag =other =sm}")
+    named = named.replace("probe(sm", "probe(sm,second").replace("w=new_walk(sm)", "w=new_walk(sm=sm,other=second)")
+    yield "record_named", named, None
+    yield "record_vector", """import std/vec
+struct Sema: cache uint[2],value uint
+struct Aux: first,last uint
+struct Walk:
+ sm,ctx *Sema
+ lines const *Aux
+ source Aux
+ n uint
+ ids Vec<uint>
+ tag bool
+Walk.close() uses alloc: ids.close()
+new_walk(sm *Sema,ctx *Sema,source Aux,lines const *Aux,tag bool=false) Walk uses alloc:
+ Walk{=sm =ctx =source =lines n=sm.value ids=vec.new<uint>() =tag}
+memo(sm *Sema) bool { sm.cache[0]=7; true }
+read(w const *Walk) uint: w.sm.value
+probe(sm,ctx *Sema,lines const *Aux) uint uses alloc:
+ use w=new_walk(sm,ctx,Aux{1,2},lines)
+ _=memo(sm)
+ read(&w as const *Walk)
+""", None
+    body = """import std/str
+struct Sema: buf str.Buf
+Sema.close() uses alloc: buf.close()
+struct Walk: sm *Sema
+new_walk(sm *Sema) Walk: Walk{=sm}
+change(sm *Sema): sm.buf.clear()
+probe(s *Sema) byte uses alloc:
+ w=new_walk(s)
+"""
+    for name, write in (("direct", "change(s)"), ("field", "change(w.sm)"), ("close", "s.close()")):
+        yield "record_" + name, body + f" v=w.sm.buf.as_str()\n {write}\n v[0]\n", "w=new_walk"
+    mixed = body.replace("sm *Sema\nnew_walk(sm *Sema) Walk: Walk{=sm}",
+                         "sm const *Sema,view str\nnew_walk(sm const *Sema) Walk: Walk{=sm view=sm.buf.as_str()}")
+    yield "record_mixed", mixed + " change(s)\n w.view[0]\n", "w=new_walk"
+    rebinding = body.replace("probe(s *Sema)", "probe(s,t *Sema,b bool)")
+    rebinding = rebinding.replace(" w=new_walk(s)", " p=s\n if b: p=t\n w=new_walk(p)")
+    yield "record_join", rebinding + " v=w.sm.buf.as_str()\n change(s)\n v[0]\n", "p=s"
+    yield "record_early", """import std/str
+struct Sema: buf str.Buf
+Sema.close() uses alloc: buf.close()
+struct Walk: p,q *Sema,tag bool
+walk(p,q *Sema,b bool) Walk:
+ Walk{tag=(if b { return Walk{p=q q=p tag=false} } else: false),p=p,q=q}
+probe(a,b *Sema,t bool) byte:
+ w=walk(a,b,t)
+ s=w.p.buf.as_str()
+ b.buf.clear()
+ s[0]
+""", "w=walk"
+    yield "record_view_slot", """import std/str
+struct Hold: s *str
+wrap(s *str) Hold: Hold{=s}
+read(h const *Hold) uint: (*h.s).len
+probe(b *str.Buf) uint:
+ s=b.as_str()
+ h=wrap(&s)
+ b.clear()
+ read(&h as const *Hold)
+""", "s=b.as_str"
 
 
 def run(binary, path, mode):

@@ -1,6 +1,94 @@
 //! Apply direct parameter field effects without invalidating siblings.
 use super::*;
 
+// A single record literal makes the returned field map explicit.
+fn literal(c: &Checked, eid: u32) -> Option<(usize, ExprId)> {
+    use crate::ast::Stmt;
+    let ExprRes::Fn(fid) = super::super::super::summary::resolved_call(c, eid)? else { return None };
+    let index = fid.0 as usize;
+    let sig = &c.fns[index];
+    let (id, _, reqs, ensures, body) = c.fn_bodies.get(index)?;
+    if id != fid || sig.recv.is_some() || sig.recv_enum.is_some() || !reqs.is_empty() || !ensures.is_empty()
+        || sig.fallible || !sig.errs.is_empty() || sig.has_trust || sig.has_arena_trust { return None; }
+    let [stmt] = body.as_slice() else { return None };
+    let (Stmt::Expr(e) | Stmt::Return(Some(e))) = *c.program.arena.get_stmt(*stmt).0 else { return None };
+    (sig.ret == c.ty_of(e) && matches!(c.program.arena.get_expr(e).0, Expr::StructLit { .. })).then_some((index, e))
+}
+
+// Sibling initializers cannot redirect an earlier return or rebind a parameter.
+fn inert(c: &Checked, mut id: ExprId) -> bool {
+    loop {
+        match *c.program.arena.get_expr(id).0 {
+            Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Char(_) => return true,
+            Expr::Ident(_) => return matches!(c.expr_res.get(&id), Some(ExprRes::Local(_))),
+            Expr::Field { base, .. } => id = base,
+            _ => return false,
+        }
+    }
+}
+
+fn empty_record(c: &Checked, id: ExprId) -> bool {
+    let Some((fid, e)) = literal(c, id.0) else { return false };
+    c.fns[fid].params.is_empty() && matches!(c.program.arena.get_expr(e).0,
+        Expr::StructLit { fields, .. } if fields.is_empty())
+}
+
+// Validate every returned loan before installing any. A mixed record can
+// contain a view derived from the very same parameter as its pointer field.
+pub(super) fn returned_record(
+    c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, op: ScfgOp,
+    cs: &super::super::super::summary::FnSummary, dst: u64,
+) -> bool {
+    if cs.ret_b == 0 || cs.ret_all || cs.wide != 0 || cs.glob_all || st.saturated || st.trust != 0
+        || cs.ret_a | cs.mut_p | cs.scalar_mut | cs.close_p | cs.close_borrow | cs.reset_p | cs.invoke_p
+            | cs.glob_p | cs.glob_mut != 0 { return false; }
+    let Some(ty) = expr_ty(c, op.origin_expr) else { return false };
+    let Ty::Struct(sid) = *c.types.get(ty) else { return false };
+    let Some((fid, e)) = literal(c, op.origin_expr) else { return false };
+    let sig = &c.fns[fid];
+    if sig.ret != ty || sig.params.len() > 62 { return false; }
+    let Expr::StructLit { fields, .. } = c.program.arena.get_expr(e).0 else { return false };
+    let record = &c.types.structs[sid.0 as usize];
+    let mut mask = 0;
+    let mut inputs = Vec::new();
+    for (i, field) in fields.iter().enumerate() {
+        let Some(k) = field.name.as_ref().map_or(Some(i), |name| record.field_index(name)) else { return false };
+        let Some(f) = record.fields.get(k) else { return false };
+        let v = field.value;
+        if !matches!(c.types.get(f.ty), Ty::Ptr { .. }) {
+            if !facts.escape(f.ty) && !facts.owns(f.ty) && inert(c, v) { continue; }
+            if c.ty_of(v) == f.ty && empty_record(c, v) { continue; }
+            return false;
+        }
+        if k >= 31 || c.ty_of(v) != f.ty || !matches!(c.program.arena.get_expr(v).0, Expr::Ident(_)) {
+            return false;
+        }
+        let Some(ExprRes::Local(name)) = c.expr_res.get(&v) else { return false };
+        let Some(pi) = sig.param_index(name) else { return false };
+        if sig.params[pi].1 != f.ty || sig.default_of(pi).is_some() { return false; }
+        let (src, Some(arg)) = slot(c, cfg, op, (pi + 1) as u32) else { return false };
+        if src == SC_NO || c.ty_of(arg) != f.ty
+            || !matches!(c.program.arena.get_expr(arg).0, Expr::Ident(_) | Expr::AddrOf(_)) { return false; }
+        let key = place_key(cfg, src);
+        // The ordinary transfer also follows backing retained by a slot or a table.
+        if assign::view_slot(c, st, key, arg).is_some() || reach::vector_payload(c, f.ty, ty, true) {
+            return false;
+        }
+        let mut deps = st.source_deps(key);
+        let Some(d) = deps.next() else { return false };
+        if deps.next().is_some() || !d.address || d.conditional || d.generation != 0 || d.storage.is_some()
+            || !d.physical() || d.target & (1 << 52) != 0 { return false; }
+        mask |= 1 << (pi + 1);
+        inputs.push((src, k));
+    }
+    if mask != cs.ret_b { return false; }
+    for (src, k) in inputs {
+        prop_slot(cfg, st, dst, src, op.span, 0, false, true);
+        prop_slot(cfg, st, compose_field(dst, k as u64), src, op.span, 0, false, true);
+    }
+    true
+}
+
 // The first parameter has a field summary. For a later argument prove the entire
 // helper consists of one scalar vector push before retaining sibling loans.
 pub(super) fn pushed_field(c: &Checked, eid: u32, param: usize) -> u64 {
