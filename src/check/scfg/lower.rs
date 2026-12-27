@@ -96,7 +96,12 @@ impl<'a> Walker<'a> {
                 if borrow {
                     let p = if matches!(e, Expr::AddrOf(_)) { self.address_place(inner, a, 0) } else { self.bind_temp(inner, a) };
                     op(SC_BORROW).data(dst, a, p).flag(true)
-                } else { assign.data(dst, a, SC_NO) }
+                } else {
+                    if take && returning {
+                        self.transfer_return_cast(id, inner, a, dst);
+                    }
+                    assign.data(dst, a, SC_NO)
+                }
             }
             Expr::StructLit { ref fields, .. } => {
                 if self.block != self.cfg.entry { self.expr_op(id, op(SC_UNINIT).data(SC_NO, SC_NO, dst).flag(true)); }
@@ -183,6 +188,17 @@ impl<'a> Walker<'a> {
             self.expr_op(id, op(SC_CHECK_SEND).sub(1).aux(id.0));
         }
         Lowered { place: dst, truth }
+    }
+
+    // Keep earlier operands pending through call and aggregate evaluation.
+    // An owning return transfers the completed cast on this path.
+    fn transfer_return_cast(&mut self, id: ExprId, inner: ExprId, src: u32, dst: u32) {
+        let from = self.c.ty_of(inner);
+        let to = self.c.ty_of(id);
+        let carries_owner = from == to || matches!(self.c.types.get(to), Ty::Opt(ty) if *ty == from);
+        if carries_owner && self.facts.owns(from) && let Some(last) = self.temp_drops.last_mut() && last.1 == src {
+            *last = (id, dst);
+        }
     }
 
     // Keep trust boundaries among the defers. A nonlocal exit drops the inner

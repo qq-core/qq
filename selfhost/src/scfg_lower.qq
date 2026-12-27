@@ -44,6 +44,17 @@ _operand(w *LowerWalk, eid uint, take bool, returning bool=false) uint uses allo
   if dst!=NO: return dst
  val
 
+// Keep earlier operands pending through call and aggregate evaluation.
+// An owning return transfers the completed cast on this path.
+_transfer_return_cast(w *LowerWalk,eid,inner,src,dst,target uint):
+ if inner>=w.sm.einfo.len||target>=w.sm.tys.len: return
+ from=w.sm.einfo[inner].ty
+ if !is_owns_ty(w.sm,from)||!(from in target,w.sm.unwrap_opt(target)): return
+ n=w.temp_drops.len
+ if n==0: return
+ d=&w.temp_drops[n-1]
+ if d.place==src {d.expr=eid;d.place=dst}
+
 _expr(w *LowerWalk, eid uint, take bool=false, returning bool=false, callback bool=false) uint uses alloc mem io:
  _value(w,eid,take,returning,callback).place
 
@@ -86,11 +97,11 @@ _value(w *LowerWalk,eid uint,take bool=false,returning bool=false,callback bool=
    a=_expr(w,ex.a); for i..ex.c: b=_expr(w,w.sm.ctx.ids[ex.b+i])
    expr_op(w,SC_ASSIGN,0,eid,dst,a,b,ex.b,ex.c,0,0)
   EK_CAST:
-   is_view=false
-   if eid<w.sm.einfo.len && ex.b<w.sm.einfo.len:
-    is_view=view_target(w.sm,ex.b,w.sm.einfo[eid].ty)
-   a=_operand(w,ex.b,take && !is_view,returning); place=if is_view: bind_temp(w,ex.b,a) else: NO
-   expr_op(w,if is_view: SC_BORROW else: SC_ASSIGN,0,eid,dst,a,place,0,0,0,if is_view: 1 else: 0)
+   to=if eid<w.sm.einfo.len: w.sm.einfo[eid].ty else: NO
+   view=view_target(w.sm,ex.b,to)
+   a=_operand(w,ex.b,take&&!view,returning);place=if view: bind_temp(w,ex.b,a) else: NO
+   if take&&returning&&!view: _transfer_return_cast(w,eid,ex.b,a,dst,to)
+   expr_op(w,if view: SC_BORROW else: SC_ASSIGN,0,eid,dst,a,place,0,0,0,if view: 1 else: 0)
   EK_ADDROF:
    a=_expr(w,ex.a); ap=address_place(w,ex.a,a,0); expr_op(w,SC_BORROW,0,eid,dst,a,ap,0,0,0,1)
   EK_CALL: dst=scfg_lower_call.lower(w,eid)
