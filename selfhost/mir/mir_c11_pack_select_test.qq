@@ -1,0 +1,57 @@
+import ast;import chk;import cgen;import lex;import mir_c11;import prs;import tys;import std/str
+
+test "C11 checked packs preserve existing output and trap sites":
+ src=r"single(s str,i uint) uint: s[i] as uint
+
+reverse(s str,i uint) uint:
+ ((s[i+3] as uint)<<24)|((s[i+2] as uint)<<16)|((s[i+1] as uint)<<8)|(s[i] as uint)
+
+maybe(p bool) ?uint:
+ if p: return 1
+ none
+
+fallback(s str,i uint,p bool) uint:
+ maybe(p) ?? ((s[i+2] as uint)|((s[i+3] as uint)<<8)|((s[i+4] as uint)<<16)|((s[i+5] as uint)<<24))
+
+maybe_pack(s str,i uint,p bool) ?uint:
+ if !p: return none
+ ((s[i+3] as uint)<<24)|((s[i+2] as uint)<<16)|((s[i+1] as uint)<<8)|(s[i] as uint)
+
+callee(s str,i uint,p bool) uint: maybe_pack(s,i,p) ?? 7
+
+guard32(s str,i uint) uint:
+ if i>s.len||s.len-i<4: return 0
+ (s[i] as uint)|((s[i+1] as uint)<<8)|((s[i+2] as uint)<<16)|((s[i+3] as uint)<<24)
+
+guard64(s str,i uint) uint:
+ if i>s.len||s.len-i<9: return 0
+ (((s[i+1] as uint)<<56)|((s[i+2] as uint)<<48)|((s[i+3] as uint)<<40)|
+  ((s[i+4] as uint)<<32)|((s[i+5] as uint)<<24)|((s[i+6] as uint)<<16)|
+  ((s[i+7] as uint)<<8)|(s[i+8] as uint))
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="guarded.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"guarded",0,tokens)
+ sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ for stripped in [false,true]: _select(&sm,stripped)
+
+_select(sm *tys.Sema,stripped bool) uses alloc:
+ g=cgen.CGen{sm=sm out=str.buf_new() release=true}
+ g.traps.on=!stripped
+ assert(mir_c11.select(&g,0)&&g.need_idx)
+ use before=str.buf_from(g.out.as_str())
+ sites=if stripped: 0 else: 1
+ assert(g.traps.sites.len==sites)
+ for fid in [1,3,5]:
+  assert(!mir_c11.select(&g,fid))
+  assert(g.out.as_str()==before.as_str()&&g.traps.sites.len==sites)
+  assert(g.need_idx&&!g.need_div&&!g.load32&&!g.load64)
+  assert(!g.usage.builtins[tys.BI_BSWAP32]&&!g.usage.builtins[tys.BI_BSWAP64])
+ if !stripped: assert(g.traps.sites[0].code==5&&g.traps.sites[0].line==1)
+ assert(mir_c11.select(&g,6)&&mir_c11.select(&g,7))
+ assert(g.load32&&g.load64&&!g.usage.builtins[tys.BI_BSWAP32]&&g.usage.builtins[tys.BI_BSWAP64])
+ assert(g.traps.sites.len==sites)
+ assert(str.contains(g.out.as_str(),"return qq_le32("))
+ assert(str.contains(g.out.as_str(),"return qq_bswap64(qq_le64("))

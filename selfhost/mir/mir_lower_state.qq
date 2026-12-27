@@ -13,8 +13,9 @@ pkg struct Walk:
  fields mir_entry.Fields
  base,depth,expanded,payload uint
  returns InlineReturn
- locations bool
-Walk.close() uses alloc {locals.close();fields.close()}
+ or_roots Vec<uint>
+ locations,collect_ors bool
+Walk.close() uses alloc {locals.close();fields.close();or_roots.close()}
 
 Walk.argument(sm const *tys.Sema,slot,source uint,ty byte,args ?*Vec<mir_entry.Argument>) bool uses alloc:
  if ty==0:

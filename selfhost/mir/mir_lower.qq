@@ -174,7 +174,10 @@ _expr(sm const *Sema,w *Walk,id uint) uint uses alloc:
   if ex.a==BO_LOR: return _choose(sm,w,ex.b,NO,ex.c)
   if !binary(ex.a): return ABSENT
   x,y=_pair(sm,w,ex.b,ex.c)
-  v=_bin(w,ex.a,x,y,id);return truncate(w.m,v,bits)
+  v=_bin(w,ex.a,x,y,id)
+  if ex.a==BO_OR&&w.collect_ors&&v!=ABSENT&&bits>=32:
+   w.or_roots.push(id)
+  return truncate(w.m,v,bits)
  if ex.kind in EK_CHAINED,EK_IN: return _choose(sm,w,id,NO,NO)
  if ex.kind==EK_IF: return _conditional(sm,w,sm.ctx.ifs[ex.a])
  if ex.kind==EK_MATCH: return _match(sm,w,ex.a,ex.b,ex.c)
@@ -421,21 +424,24 @@ _stmts(sm const *Sema,w *Walk,c *Cycle,s,n uint,tail bool) bool uses alloc:
  true
 
 _build(sm const *Sema,f FnInfo,m *Mir,owner mir_owner.Shape,args ?*Vec<mir_entry.Argument>,
- sites bool,payload uint) bool uses alloc:
+ sites bool,payload uint,roots ?*Vec<uint>) bool uses alloc:
  _=m.start()
- use w=Walk{=m =owner =payload locations=sites locals=vec.filled<uint>(f.nlocals,ABSENT)}
+ use w=Walk{=m =owner =payload locations=sites collect_ors=roots!=none
+  or_roots=vec.new<uint>() locals=vec.filled<uint>(f.nlocals,ABSENT)}
  if !w.arguments(sm,f,args): return false
  outer=Cycle{stop=ABSENT skip=ABSENT}
- _stmts(sm,&w,&outer,f.body_s,f.body_n,true)&&outer.stop==ABSENT&&outer.skip==ABSENT
+ ready=_stmts(sm,&w,&outer,f.body_s,f.body_n,true)&&outer.stop==ABSENT&&outer.skip==ABSENT
+ if out=roots: out.extend_slice(w.or_roots[..])
+ ready
 
 _lower(sm const *Sema,fid uint,owner mir_owner.Shape,args ?*Vec<mir_entry.Argument>,
- locations bool,option bool=false) ?Mir uses alloc:
+ locations bool,option bool=false,or_roots ?*Vec<uint>=none) ?Mir uses alloc:
  if sm.ctx.errs!=0||fid>=sm.fns.len: return none
  f=sm.fns[fid]
  payload=if option: mir_option.payload(sm,f.ret) else: 0
  if !mir_inline.supported(f,f.ret,payload!=0): return none
  m=Mir{result=if payload!=0: NUM else: scalar_type(sm,f.ret)}
- if !_build(sm,f,&m,owner,args,locations,payload): return none
+ if !_build(sm,f,&m,owner,args,locations,payload,or_roots): return none
  if payload!=0&&!mir_option.valid(&m): return none
  if v=mir_replay.verify(&m): return m
  none
@@ -443,8 +449,8 @@ _lower(sm const *Sema,fid uint,owner mir_owner.Shape,args ?*Vec<mir_entry.Argume
 lower(sm const *Sema,fid uint,owner mir_owner.Shape) ?Mir uses alloc: _lower(sm,fid,owner,none,false)
 
 lower_entry(sm const *Sema,fid uint,locations bool=false,
- option bool=false) ?(Mir,Vec<mir_entry.Argument>) uses alloc:
+ option bool=false,or_roots ?*Vec<uint>=none) ?(Mir,Vec<mir_entry.Argument>) uses alloc:
  if !mir_inline.checked(sm,fid): return none
  use args=vec.new<mir_entry.Argument>()
- m=_lower(sm,fid,mir_owner.Shape{},&args,locations,option) else return none
+ m=_lower(sm,fid,mir_owner.Shape{},&args,locations,option,or_roots) else return none
  (m,args.take())

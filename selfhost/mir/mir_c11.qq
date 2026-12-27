@@ -1,6 +1,7 @@
 /// C11 function bodies use the same checked scalar plan as standalone modules.
 import ast;import mir_flow;import mir_ir.*;import mir_alloc.*;import std/str
 import tys;import mir_entry;import mir_diagnostics;import cgen_release_traps;import cgen;import std/vec
+import bk_util;import mir_combine;import mir_coalesce
 
 struct Binding: index uint,field str,indirect bool
 Binding.source(out *str.Buf) uses alloc:
@@ -12,7 +13,7 @@ Binding.source(out *str.Buf) uses alloc:
 struct Emit:
  out str.Buf
  latch,entry,split uint
- direct,need_idx,need_div bool
+ direct,need_idx,need_div,load32,load64,swap32,swap64 bool
  bindings Vec<Binding>
  base uint
  sites Vec<uint>
@@ -182,14 +183,69 @@ _dynamic_views(m const *Mir) bool uses alloc:
   if (v.op in INDEX,LENGTH)&&origins[v.x]==ABSENT: return true
  false
 
+// The shared packed matcher has already checked the lane shapes.
+_checked_lane(sm const *tys.Sema,id uint,checks const []uint) bool:
+ ex=sm.ctx.exprs[id]
+ if ex.kind==ast.EK_BINARY:
+  if ex.a==ast.BO_OR: return _checked_lane(sm,ex.b,checks)||_checked_lane(sm,ex.c,checks)
+  if ex.a==ast.BO_SHL: return _checked_lane(sm,ex.b,checks)
+ elif ex.kind==ast.EK_CAST: return _checked_lane(sm,ex.b,checks)
+ elif ex.kind==ast.EK_INDEX:
+  for origin in checks: if origin==id: return true
+ false
+
+// A checked AST pack has one range check at its lowest lane. Keep it
+// when the corresponding scalar graph can still fail at another lane.
+_checked_pack(g *cgen.CGen,m const *Mir,roots const []uint) bool uses alloc:
+ if roots.len==0||m.traps.len==0: return false
+ use checks=vec.new<uint>()
+ for t in m.traps:
+  v=m.code[t.inst]
+  if v.op==INDEX&&v.proof==CHECKED&&(t.node&1)==0: checks.push(t.node>>1)
+ if checks.len==0: return false
+ for id in roots:
+  ex=g.sm.ctx.exprs[id]
+  read=bk_util.or_load(g.sm,ex.b,ex.c,g.sm.einfo[id].ty,&g.elid,false,true)
+  if read.width==0||!read.checked||!(read.first.bkind in tys.K_SLICE,tys.K_STR,tys.K_BYTES): continue
+  if _checked_lane(g.sm,id,checks[..]): return true
+ false
+
+struct Pack{}
+Pack.terminal(g *Emit,m const *Mir,p const *Plan,b Block) bool uses alloc:
+ read=mir_combine.read(m,b) else return false
+ if !(read.width in 4,8): return false
+ wide=read.width==8
+ bits=read.width*8
+ view=p.steps[read.view].dst;index=p.steps[read.index].dst
+ g.out.push("return ")
+ if read.big: g.out.push(f"qq_bswap{bits}(")
+ g.out.push(f"qq_le{bits}(text[r[{view}]].data+(r[{index}]")
+ if read.offset!=0: g.out.push(f"+{read.offset}ULL")
+ g.out.push("))")
+ if read.big: g.out.push_byte(')')
+ g.out.push(";\n")
+ if wide {g.load64=true;g.swap64|=read.big}
+ else {g.load32=true;g.swap32|=read.big}
+ true
+
+_emit_body(g *Emit,m const *Mir,p *Plan) bool uses alloc:
+ for b in m.blocks:
+  if read=mir_combine.read(m,b):
+   if read.width in 4,8:
+    if p.moves.len!=0&&!mir_coalesce.coalesce(m,p): return false
+    return mir_flow.emit_selected(g,m,p,Pack{})
+ mir_flow.emit_entry(g,m,p)
+
 // Append inside the caller's signature. Only surviving checks require
 // runtime support. Keep both the output and its flags intact on decline.
-_typed(g *cgen.CGen,fid,regs uint,screen_views bool) bool uses alloc:
+_typed(g *cgen.CGen,fid,regs uint,selecting bool) bool uses alloc:
  if !g.release||g.unchecked||g.debug||g.trace||g.debug_paths.len!=0: return false
- m,p,args=mir_flow.plan_entry(g.sm,fid,regs,g.traps.on,&g.elid) else return false
- if screen_views&&_dynamic_views(&m): return false
+ use roots=vec.new<uint>()
+ m,p,args=mir_flow.plan_entry(g.sm,fid,regs,g.traps.on||selecting,&g.elid,
+  or_roots=if selecting: &roots else: none) else return false
+ if selecting&&(_dynamic_views(&m)||_checked_pack(g,&m,roots[..])): return false
  use e=Emit{out=str.buf_new() direct=true base=if g.traps.on: g.traps.sites.len else: ABSENT}
- if !e.bind(g.sm,fid,&m,args[..])||!mir_flow.emit_entry(&e,&m,&p): return false
+ if !e.bind(g.sm,fid,&m,args[..])||!_emit_body(&e,&m,&p): return false
  for inst in e.sites:
   file,line=mir_diagnostics.trap_location(g.sm,&m,inst) else {g.traps.sites.truncate(e.base);return false}
   status=if m.code[inst].op==INDEX: BOUNDS else: DIV_ZERO
@@ -197,6 +253,10 @@ _typed(g *cgen.CGen,fid,regs uint,screen_views bool) bool uses alloc:
  e.append(&g.out,fid)
  if e.need_idx: g.need_idx=true
  if e.need_div: g.need_div=true
+ if e.load32: g.load32=true
+ if e.load64: g.load64=true
+ if e.swap32: g.usage.builtins[tys.BI_BSWAP32]=true
+ if e.swap64: g.usage.builtins[tys.BI_BSWAP64]=true
  true
 
 typed(g *cgen.CGen,fid uint,regs uint=8) bool uses alloc: _typed(g,fid,regs,false)

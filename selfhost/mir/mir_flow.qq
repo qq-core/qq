@@ -122,9 +122,10 @@ inline_ok(m const *Mir,loop ?bool=none) bool:
 // Keep each surviving field paired with its original ABI slot and
 // byte offset while removing unused parameters from the typed entry.
 plan_entry(sm const *tys.Sema,fid,regs uint,locations bool=false,
- elid ?const *Vec<bool>=none,option bool=false) ?(Mir,Plan,Vec<mir_entry.Argument>) uses alloc:
+ elid ?const *Vec<bool>=none,option bool=false,
+ or_roots ?*Vec<uint>=none) ?(Mir,Plan,Vec<mir_entry.Argument>) uses alloc:
  if e=elid: if e.len!=0: locations=true
- m,args=mir_lower.lower_entry(sm,fid,locations,option) else return none
+ m,args=mir_lower.lower_entry(sm,fid,locations,option,or_roots) else return none
  // An ordered word reference is not a scalar field. Keep every entry
  // slot on this path so no argument pruning can renumber the reference.
  if option:
