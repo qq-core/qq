@@ -94,7 +94,17 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
     if P.size==0&&H.size/4>SMALL_HEADS&&pos>sparse_at&&pending==0&&pos<parse_end:
      // In a long literal run, probe every other byte. Keep every saved link
      // for later matches and leave pending lookahead at its original byte.
-     b=s[pos] as uint;tokens[used+1]=b as u32;lf[b]++;pos++;used++
+     count=1
+     // The byte after the skipped literal is the next probe. If its
+     // saved head is too old, both it and the following byte are literals.
+     next=pos+1
+     if next+1<parse_end:
+      at=base+next
+      oldest=if at>=gm.WINDOW_SIZE: at+1-gm.WINDOW_SIZE else: 1
+      if (prev[at&(gm.SCAN_SIZE-1)] as uint)<oldest: count=3
+     for j..count:
+      b=s[pos+j] as uint;tokens[used+1+j]=b as u32;lf[b]++
+     pos+=count;used+=count
    used++
  (used,extra_bits,collisions)
 
@@ -113,3 +123,28 @@ test "a deferred match stays at its query position during a literal run":
  expect=length_code(7)|((distance_code(start+1-6)&0x3ffff)<<14)
  assert(tokens[start+1]==expect as u32)
  assert(n==start+3&&tokens[start+2]=='Z' as u32)
+
+test "gzip sparse probe keeps the exact window predecessor":
+ start=gm.WINDOW_SIZE;base=gm.WINDOW_SIZE-65
+ heads=131072;marker="\xc8\xc9\xca\xcb\xcc\xcd"
+ for stale in [0,1]:
+  mark=66-stale
+  use raw=str.buf_with_cap(start+73)
+  for _..mark: raw.push_byte(0)
+  raw.push(marker)
+  for _..(start-mark-marker.len): raw.push_byte(0)
+  for i..66: raw.push_byte((i+1) as byte)
+  raw.push(marker)
+  raw.push_byte(250)
+  s=raw.as_str()
+  use table=vec.zeros<u32>(heads+gm.SCAN_SIZE+s.len-start)
+  gm.prescan<u32[131072],u32[gm.SCAN_SIZE]>(s,0,start-2,base,table[..])
+  lf uint[286];df uint[30]
+  n,_,_=parse<u32[131072],byte[0]>(s,start,base,table[..],lf[..],df[..])
+  tokens=table[heads+gm.SCAN_SIZE..]
+  for i..66: assert(tokens[i]==(i+1) as u32)
+  if stale==0:
+   expect=length_code(marker.len)|((distance_code(gm.WINDOW_SIZE)&0x3ffff)<<14)
+   assert(n==68&&tokens[66]==expect as u32&&tokens[67]==250)
+  else:
+   assert(n==73&&tokens[66]==200&&tokens[72]==250)
