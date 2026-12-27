@@ -176,7 +176,11 @@ _tag_end(s str,i uint) uint!bad_xml:
   if c=='<': fail bad_xml
   if c=='"'||c=='\'':
    i++
-   while i<s.len&&s[i]!=c { if s[i]=='<': fail bad_xml; i++ }
+   while i<s.len:
+    ch=s[i]
+    if ch==c: break
+    if ch=='<': fail bad_xml
+    i++
    if i==s.len: fail bad_xml
   i++
  fail bad_xml
