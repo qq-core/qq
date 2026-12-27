@@ -32,6 +32,7 @@ _error(path str,cmd sqlite.Command) str uses alloc io:
   prepare_failed: return "prepare_failed"
   bad_args: return "bad_args"
   bad_text: return "bad_text"
+  step_failed: return "step_failed"
   wrong_mode: return "wrong_mode"
   _: return "other"
  }
@@ -135,6 +136,12 @@ main() i32 uses alloc io:
  defer: empty.close()
  if empty.len()!=0||empty.width()!=1||empty.integer(0,0)!=none: return 8
  if _reject("SELECT 'valid' UNION ALL SELECT CAST(X'FF' AS TEXT)")!="bad_text": return 9
+ // The first branch copies a row before SQLite evaluates the overflowing expression.
+ late="SELECT 'copied row' UNION ALL SELECT abs(-9223372036854775808)"
+ if _reject(late)!="step_failed": return 43
+ fresh=sqlite.query(_PATH,sqlite.Command{sql="SELECT name FROM qq_item WHERE name='Ada'"}) !_: return 44
+ defer: fresh.close()
+ if fresh.len()!=1||fresh.width()!=1||fresh.text(0,0)!="Ada": return 45
  if !_storage(): return 10
  nan=[sqlite.Param.real(math.nan())]
  if _error(_PATH,sqlite.Command{sql="SELECT ?1" args=nan})!="bad_args": return 11
