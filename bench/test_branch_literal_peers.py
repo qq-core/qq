@@ -45,6 +45,22 @@ nested_literals(c,d bool,v byte,s i8):
  if !c && d: assert(wide==256 && signed==256 && narrow_signed==128)
  if !c && !d: assert(wide==2 && signed==-1 && narrow_signed==-128)
 
+nested_matches(c,d bool,v byte,s i8):
+ narrow=if c: v else: (match d { true => 255, false => 1 })
+ narrow_rev=if !c: (match d { true => 255, false => 1 }) else: v
+ assert(same_type(narrow,v) && same_type(narrow,narrow_rev) && narrow==narrow_rev)
+ wide=match c { true => v, false => (match d { true => LIMIT, false => 1 }) }
+ wide_rev=match c { false => (match d { true => LIMIT, false => 1 }), true => v }
+ assert(same_type(wide,0 as uint) && same_type(wide,wide_rev) && wide==wide_rev)
+ signed=if c: s else: (match d { true => -NEG_ENDPOINT, false => NEG_ENDPOINT })
+ signed_rev=if !c: (match d { true => -NEG_ENDPOINT, false => NEG_ENDPOINT }) else: s
+ assert(same_type(signed,0 as int) && same_type(signed,signed_rev) && signed==signed_rev)
+ mixed=if c: v else: (if d: (match c { true => 2, false => 3 }) else: 4)
+ mixed_rev=if !c: (if d: (match c { true => 2, false => 3 }) else: 4) else: v
+ assert(same_type(mixed,v) && same_type(mixed,mixed_rev) && mixed==mixed_rev)
+ if !c && d: assert(narrow==255 && wide==256 && signed==128 && mixed==3)
+ if !c && !d: assert(narrow==1 && wide==1 && signed==-128 && mixed==4)
+
 arithmetic(c,d bool,v byte):
  a=if c: v else: 256-1
  b=if !c: 256-1 else: v
@@ -60,6 +76,9 @@ main() uint uses panic:
  nested_literals(false,true,7,-7)
  nested_literals(false,false,7,-7)
  nested_literals(true,true,7,-7)
+ nested_matches(false,true,7,-7)
+ nested_matches(false,false,7,-7)
+ nested_matches(true,true,7,-7)
  arithmetic(false,true,7)
  arithmetic(false,false,7)
  arithmetic(true,true,7)
@@ -88,6 +107,7 @@ ERRORS = {
     "return": ("pick(c bool,v byte) byte: if c: v else: 256", "256", "byte"),
     "local": ("pick(c bool,v byte):\n n byte=if c: 256 else: v\n n", "256", "byte"),
     "nested": ("pick(c,d bool,v byte) byte: if c: v else: (if d: 256 else: 2)", "256", "byte"),
+    "nested_match": ("pick(c,d bool,v byte) byte: if c: v else: (match d { true => 256, false => 2 })", "256", "byte"),
     "optional": ("pick(c bool,v byte) ?byte: if c: v else: 256", "256", "byte"),
     "match": ("pick(c bool,v byte) byte: match c { false => 256, true => v }", "256", "byte"),
     "unsigned": ("pick(c bool,v uint): if c: -1 else: v", "-1", "uint"),

@@ -60,7 +60,7 @@ block_rank(fc *FnCtx, bs, bn uint, has_bind bool) ?uint uses alloc mem io:
  if safety_util.block_exits(fc.sm, bs, bn): return none
  if !has_bind && bn == 1:
   st = fc.sm.ctx.stmts[fc.sm.ctx.ids[bs]]
-  if st.kind == SK_EXPR: return rank(fc, st.a)
+  if st.kind == SK_EXPR: return peer_hint.arm_rank(fc, st.a)
  FIXED
 
 best_if(fc *FnCtx, d IfData) uint uses alloc mem io:

@@ -25,7 +25,12 @@ _atom(fc *FnCtx,id uint) ?_IntAtom uses alloc mem io:
    return _IntAtom{mag=c.mag neg=c.mag!=0&&neg!=c.is_neg ovf=c.ovf}
  none
 
-// Only exact leaves carry a width through a conditional. An arithmetic
+_single_expr(ctx *Ctx,bs,bn uint) uint:
+ if bn!=1: return NO
+ st=ctx.stmts[ctx.ids[bs]]
+ if st.kind==SK_EXPR: st.a else: NO
+
+// Only exact leaves carry a width through branches. An arithmetic
 // expression can change value when evaluated at a different width.
 _nested_int_fits(fc *FnCtx,id uint,t Ty,depth uint) ?uint uses alloc mem io:
  if depth>32: return none
@@ -46,10 +51,20 @@ _nested_int_fits(fc *FnCtx,id uint,t Ty,depth uint) ?uint uses alloc mem io:
     if el.has_bind: return none
     bs=el.b_s
     bn=el.b_n
-   if bn!=1: return none
-   st=ctx.stmts[ctx.ids[bs]]
-   if st.kind!=SK_EXPR: return none
-   mask=_nested_int_fits(fc,st.a,t,depth + 1) else return none
+   value=_single_expr(ctx,bs,bn)
+   if value==NO: return none
+   mask=_nested_int_fits(fc,value,t,depth + 1) else return none
+   fits &= mask
+  return fits
+ if e.kind==EK_MATCH:
+  if e.c==0: return none
+  fits=FIT_SEED|FIT_INT|FIT_UINT
+  for i..e.c:
+   ar=ctx.arms[e.b+i]
+   if numeric.arm_binds(ctx,ar): return none
+   value=_single_expr(ctx,ar.b_s,ar.b_n)
+   if value==NO: return none
+   mask=_nested_int_fits(fc,value,t,depth + 1) else return none
    fits &= mask
   return fits
  n=_atom(fc,id) else return none
@@ -59,20 +74,26 @@ _nested_int_fits(fc *FnCtx,id uint,t Ty,depth uint) ?uint uses alloc mem io:
  if consts.exact_fits(n.mag,n.neg,n.ovf,64,false): fits|=FIT_UINT
  fits
 
+pkg arm_rank(fc *FnCtx,id uint) uint uses alloc mem io:
+ rank=numeric.rank(fc,id)
+ if rank==numeric.FIXED&&fc.sm.ctx.exprs[id].kind in EK_IF,EK_MATCH:
+  if _nested_int_fits(fc,id,fc.sm.tys[T_U64],0)!=none: return numeric.INT_EXPR
+ rank
+
 _hint(fc *FnCtx,id,seed,peer uint) uint uses alloc mem io:
  sm=fc.sm
  if sm.is_float(seed): return seed
  k=sm.ctx.exprs[id].kind
  int_seed=sm.is_int(seed)
- if peer!=ARM||(int_seed&&k in EK_IF,EK_BINARY,EK_UNARY):
-  rank=numeric.rank(fc,id)
-  if rank==numeric.INT_EXPR:
-   if peer==ARRAY||k!=EK_IF||!int_seed: return NO
-   fits=_nested_int_fits(fc,id,sm.tys[seed],0) else return NO
+ if peer!=ARRAY&&int_seed&&k in EK_IF,EK_MATCH:
+  if fits=_nested_int_fits(fc,id,sm.tys[seed],0):
    if (fits&FIT_SEED)!=0: return seed
    if (fits&FIT_UINT)!=0&&sm.can_widen(seed,T_U64): return T_U64
    if (fits&FIT_INT)!=0&&sm.can_widen(seed,T_I64): return T_I64
    return seed
+ if peer!=ARM||(int_seed&&k in EK_IF,EK_BINARY,EK_UNARY):
+  rank=numeric.rank(fc,id)
+  if rank==numeric.INT_EXPR: return NO
   if peer!=ARM&&rank>numeric.NEG: return seed
  if int_seed:
   if n=_atom(fc,id):
@@ -88,10 +109,8 @@ _hint(fc *FnCtx,id,seed,peer uint) uint uses alloc mem io:
 pkg for_array(fc *FnCtx,id,seed uint) uint uses alloc mem io: _hint(fc,id,seed,ARRAY)
 
 _block_hint(fc *FnCtx,bs,bn,seed,peer uint) uint uses alloc mem io:
- if bn==1:
-  st=fc.sm.ctx.stmts[fc.sm.ctx.ids[bs]]
-  if st.kind==SK_EXPR: return _hint(fc,st.a,seed,peer)
- seed
+ value=_single_expr(fc.sm.ctx,bs,bn)
+ if value==NO: seed else: _hint(fc,value,seed,peer)
 
 pkg ranked_arm(fc *FnCtx,bs,bn uint,has_bind bool,seed uint) uint uses alloc mem io:
  if has_bind: seed else: _block_hint(fc,bs,bn,seed,RANKED_ARM)

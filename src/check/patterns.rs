@@ -38,7 +38,7 @@ impl Checker<'_> {
     fn block_rank(&self, arena: &Arena, ctx: &FnCtx, body: &[StmtId], has_bind: bool) -> Option<Rank> {
         if self.stmts_diverge(arena, body) { return None; }
         if !has_bind && let [sid] = body && let Stmt::Expr(e) = arena.get_stmt(*sid).0 {
-            return Some(self.rank(arena, ctx, *e));
+            return Some(self.arm_rank(arena, ctx, *e));
         }
         Some(Rank::Fixed)
     }
