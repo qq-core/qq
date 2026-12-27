@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 
@@ -122,12 +123,72 @@ def unexpected_character(qq, qqc, source, run):
             run(exe, "check", source.name, status=1, message=rb"(?m)^" + header + rb"$")
 
 
+def write_mode(qq, cwd, run):
+    if os.name != "posix":
+        return
+
+    parent = cwd / "nested" / "real"
+    parent.mkdir(parents=True)
+    (cwd / "linked").symlink_to(parent.relative_to(cwd), target_is_directory=True)
+    source = parent / "input.qq"
+    final_link = parent / "linked-input.qq"
+    target = source.relative_to(cwd)
+    final_link.symlink_to(source.name)
+    raw = b"main() uint: 7\r\n"
+    source.write_bytes(raw)
+    formatted = run(qq, "fmt", "--pretty", target)
+    assert formatted != raw
+
+    def snapshot():
+        st = source.stat()
+        return source.read_bytes(), st.st_ino, st.st_mtime_ns, stat.S_IMODE(st.st_mode)
+
+    mode_failures = []
+    for spelling, mode, umask in (
+        (target, 0o751, 0o077),
+        ("linked/input.qq", 0o640, 0o077),
+        ("nested/real/../real/input.qq", 0o750, 0o077),
+        ("linked/../real/input.qq", 0o700, 0o077),
+        (target, 0o440, 0o777),
+        (target, 0o4751, 0o077),
+    ):
+        source.unlink()
+        source.write_bytes(raw)
+        source.chmod(mode)
+        assert not run(qq, "fmt", "--pretty", "-w", spelling, umask=umask)
+        expected = mode & 0o777
+        written = stat.S_IMODE(source.stat().st_mode)
+        if written != expected:
+            mode_failures.append(
+                f"{spelling} wrote mode {written:#o} (expected {expected:#o})"
+            )
+        else:
+            assert source.read_bytes() == formatted, spelling
+
+    source.unlink()
+    source.write_bytes(formatted)
+    source.chmod(0o751)
+    before = snapshot()
+    assert not run(qq, "fmt", "--pretty", "-w", target, umask=0o077)
+    assert snapshot() == before
+
+    source.write_bytes(raw)
+    before = snapshot()
+    assert not run(qq, "fmt", "--pretty", "-w", "linked/" + final_link.name, status=1,
+                   message=rb"refusing to write symlink", umask=0o077)
+    assert final_link.is_symlink() and final_link.readlink() == Path(source.name)
+    assert snapshot() == before
+    assert {p.name for p in parent.iterdir()} == {source.name, final_link.name}
+
+    assert not mode_failures, "\n" + "\n".join(mode_failures)
+
+
 def verify(qq, qqc, cwd):
     source = cwd / "input.qq"
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
 
-    def run(exe, *args, status=0, message=None):
-        p = subprocess.run([exe, *args], cwd=cwd, env=settings, capture_output=True, timeout=20)
+    def run(exe, *args, status=0, message=None, umask=-1):
+        p = subprocess.run([exe, *args], cwd=cwd, env=settings, capture_output=True, timeout=20, umask=umask)
         assert p.returncode == status, p
         if message:
             assert b"input.qq" in p.stderr and re.search(message, p.stderr, re.I), p
@@ -205,6 +266,7 @@ def verify(qq, qqc, cwd):
     assert not run(qq, "fmt", "--pretty", "-w", source.name, good.name,
                    status=1, message=message)
     assert source.read_bytes() == original and good.read_bytes() == expected
+    write_mode(qq, cwd, run)
 
 
 def main():

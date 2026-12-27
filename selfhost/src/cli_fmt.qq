@@ -1,0 +1,84 @@
+/// Format sources and publish changes through a private sibling file.
+import pool.*
+
+_open_stage(sp *Pool,path str) fs.AtomicFile!open|io uses io alloc mem:
+ stage=fs.atomic_file(path) !open {
+  // Resolve only the parent when an existing symlink or dot-dot blocks the descriptor walk.
+  if !fs.dir_ops_supported(): fail open
+  dir=pkg_cache.canon(sp,str.path_dir(path))
+  if dir.len==0: fail open
+  return fs.atomic_file(pkg_cache.join_raw(sp,dir,path_base(path)))?
+ } !io: fail io
+ stage
+
+_publish(sp *Pool,path,data str,mode uint)!open|write|io uses io alloc mem:
+ use stage=_open_stage(sp,path)?
+ stage.write_all(data)?
+ stage.set_mode(mode) !unsupported {} !io: fail io
+ stage.commit()?
+
+_write_error(path str) bool uses io:
+ io.eprint("qq fmt: write failed: ");io.eprintln(path)
+ false
+
+_render(path,raw str,mode uint) ?Buf uses io alloc mem:
+ _,msg=lex_source.issue(raw)
+ if msg.len>0||!str.is_utf8(raw):
+  io.eprint(path);io.eprint(": qq fmt: ");io.eprintln(if msg.len>0: msg else: "invalid UTF-8 source")
+  return none
+ fmt.format_file(raw,mode)
+
+_read_error(path str) uses io:
+ io.eprint("qq fmt: read failed: ");io.eprintln(path)
+
+struct Rewrite: data Buf,mode uint
+
+// End the read scope before replacement so Windows can release the original file.
+_prepare(path str,mode uint) ?Rewrite!failed uses io alloc mem:
+ use original=fs.open(path) !_: {_read_error(path);fail failed}
+ use raw=original.read_buf() !_: {_read_error(path);fail failed}
+ use formatted=_render(path,raw.as_str(),mode) else fail failed
+ if formatted.as_str()==raw.as_str(): return none
+ if fs.path_kind(path)==fs.PK_LINK:
+  io.eprint("qq fmt: refusing to write symlink: ");io.eprintln(path)
+  fail failed
+ st=original.stat() !io: {_=_write_error(path);fail failed}
+ Rewrite{formatted.take() st.mode&0o777}
+
+_write(sp *Pool,path str,mode uint) bool uses io alloc mem:
+ plan=_prepare(path,mode) !failed: return false
+ if r=plan:
+  use data=r.data.take()
+  _publish(sp,path,data.as_str(),r.mode) !_: return _write_error(path)
+ true
+
+pkg run(st,n uint) int uses io alloc mem:
+ mode=fmt.FM_CANON;check_only=false;write_back=false
+ use files=vec.new<str>()
+ for i in st..n:
+  a=os.argv(i)
+  if a=="--pretty": mode=fmt.FM_PRETTY
+  elif a=="--dense": mode=fmt.FM_DENSE
+  elif a=="--canon": mode=fmt.FM_CANON
+  elif a=="--check": check_only=true
+  elif a in "-w","--write": write_back=true
+  elif str.starts_with(a,"-"): return cli_aux.err_flag("fmt",a)
+  else: files.push(a)
+ use sp=pool_new()
+ if files.len==0:
+  ent=cli_aux.resolve_entry(&sp)
+  if ent.len==0: return 2
+  files.push(ent)
+ ok=true
+ if write_back&&!check_only:
+  for path in files:
+   if !_write(&sp,path,mode): ok=false
+ else:
+  use input=str.buf_new()
+  for path in files:
+   fs.read_into(path,&input) !_: {_read_error(path);ok=false;continue}
+   raw=input.as_str()
+   use formatted=_render(path,raw,mode) else {ok=false;continue}
+   if !check_only: io.print(formatted.as_str())
+   elif formatted.as_str()!=raw {io.println(path);ok=false}
+ if ok: 0 else: 1
