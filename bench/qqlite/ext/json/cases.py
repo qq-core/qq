@@ -98,4 +98,32 @@ CASES: dict[str, tuple[str, ...]] = {
     "jsonb.tree": (
         f"SELECT {_COLUMNS} FROM jsonb_tree({_TREE}) ORDER BY id",
     ),
+    "json.patch.labels": (
+        r"""SELECT json_patch('{"a\u0000b":1,"a":2}','{"a":3}'),
+                   json_patch('{"a":1}','{"a\u0000b":2}')""",
+    ),
+    "jsonb.patch.order": (
+        r"""SELECT json(jsonb_patch(jsonb('{"x":1,"y":2}'),jsonb('{"x\u0000shadow":null,"x":7}')))""",
+    ),
+    "jsonb.patch.walk": (
+        """SELECT key,type,value,id,parent,fullkey,path
+           FROM jsonb_tree(jsonb_patch(jsonb_object('x',jsonb('[1]'),'keep',2),
+                                       jsonb_object('x'||char(0)||'old',null,'x',jsonb('[9]'))),'$.x')
+           ORDER BY id""",
+    ),
+    "json.json5.comments": (
+        """SELECT json_valid('// note'||char(8232)||'[1]',2), json_error_position('// note'||char(8232)||'[1]'),
+                  json_valid('1//'||char(8233)||'2',2), json_error_position('1//'||char(8233)||'2')""",
+    ),
+    "jsonb.json5.comments": (
+        """SELECT jsonb_extract(jsonb('[1, // gap'||char(8233)||'2]'),'$[#-1]')""",
+    ),
+    "jsonb.edit.offsets": (
+        """SELECT key,id,parent,fullkey,value
+           FROM jsonb_tree(jsonb_set('[1,2,3]','$',jsonb('[4,5]'),'$[0]',9)) ORDER BY id""",
+    ),
+    "jsonb.edit.nested": (
+        """SELECT jsonb_extract(jsonb_set('{"a":[1,2,3]}','$.a',jsonb('[4,5]'),'$.a[0]',9),'$.a'),
+                  jsonb_set('[1,2,3]','$',jsonb('[4,5]'),'$[#]',6)""",
+    ),
 }

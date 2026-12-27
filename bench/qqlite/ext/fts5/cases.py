@@ -18,6 +18,12 @@ _ACCENTS = (
 )
 
 
+_DOCS = (
+    "CREATE VIRTUAL TABLE docs USING fts5(body)",
+    "INSERT INTO docs VALUES ('red green blue sky'),('red red green blue'),"
+    "('a red green blue sky b'),('green blue'),('plain')",
+)
+
 CASES = {
     "fts5.rank": (
         *_BOOKS,
@@ -145,5 +151,48 @@ CASES = {
         "UPDATE terms SET k='stock',v='desk' WHERE rowid=4",
         "SELECT rowid FROM terms WHERE terms MATCH 'item' ORDER BY rowid",
         "SELECT rowid FROM terms WHERE terms MATCH 'desk' ORDER BY rowid",
+    ),
+    "fts5.rank_aux": (
+        *_DOCS,
+        "SELECT rowid,rank FROM docs WHERE docs MATCH 'red' "
+        "AND rank MATCH 'highlight(0, ''['', '']'')' ORDER BY rowid",
+    ),
+    "fts5.trigram_edges": (
+        "CREATE VIRTUAL TABLE grams USING fts5(body,tokenize='trigram')",
+        "INSERT INTO grams VALUES ('abcdef'),('abc def'),('abcdefghi'),('abcabc'),('xxabcdefyy')",
+        "SELECT rowid,highlight(grams,0,'[',']') FROM grams('abc OR def OR ghi') ORDER BY rowid",
+        "SELECT rowid,highlight(grams,0,'[',']') FROM grams('abcd OR defg') ORDER BY rowid",
+    ),
+    "fts5.overlap_window": (
+        *_DOCS,
+        "SELECT rowid,highlight(docs,0,'[',']'),snippet(docs,0,'[',']','...',2) "
+        """FROM docs('"red green blue" OR "green blue sky"') ORDER BY rowid""",
+        "SELECT rowid,highlight(docs,0,'[',']'),snippet(docs,0,'[',']','...',3) "
+        """FROM docs('NEAR("red green" "green blue",0)') ORDER BY rowid""",
+    ),
+    "fts5.sentence_window": (
+        "CREATE VIRTUAL TABLE docs USING fts5(body)",
+        "INSERT INTO docs VALUES ('a. red fox c d'),('a: red fox c d'),('a! red fox c d'),"
+        "('a? red fox c d'),('a. Red fox c d. Red fox')",
+        "SELECT rowid,snippet(docs,0,'[',']','...',3) FROM docs('red OR fox') ORDER BY rowid",
+    ),
+    "fts5.reduced_vocab": (
+        "CREATE VIRTUAL TABLE docs USING fts5(title,body,detail=column,columnsize=0)",
+        "INSERT INTO docs VALUES ('Tea tea','iced tea'),('Tea','cup'),('cup','tea tea tea')",
+        "CREATE VIRTUAL TABLE v USING fts5vocab(docs,'col')",
+        "CREATE VIRTUAL TABLE p USING fts5vocab(docs,'instance')",
+        "SELECT term,col,doc,cnt FROM v ORDER BY term,col",
+        "SELECT term,doc,col,offset FROM p WHERE term='tea' ORDER BY doc,col",
+        "SELECT rowid,highlight(docs,1,'[',']'),bm25(docs) FROM docs('body:tea') ORDER BY rowid",
+    ),
+    "fts5.delete_setting": (
+        "CREATE VIRTUAL TABLE docs USING fts5(body)",
+        "INSERT INTO docs VALUES('rose iris'),('iris oak')",
+        "INSERT INTO docs(docs,rank) VALUES('secure-delete',1)",
+        "UPDATE docs SET body='rose oak' WHERE rowid=1",
+        "SELECT rowid,body FROM docs WHERE docs MATCH 'iris' ORDER BY rowid",
+        "INSERT INTO docs(docs,rank) VALUES('secure-delete',0)",
+        "INSERT INTO docs(docs) VALUES('rebuild')",
+        "SELECT rowid,body FROM docs WHERE docs MATCH 'oak' ORDER BY rowid",
     ),
 }

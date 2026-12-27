@@ -93,4 +93,31 @@ CASES = {
         "SELECT id FROM grid WHERE x0<=1 AND x1>=0 AND y0<=7 AND y1>=5 ORDER BY id",
         "SELECT count(*),sum(id),min(x0),max(x1),min(y0),max(y1) FROM grid",
     ),
+    "rtree.id_alias": (
+        "CREATE VIRTUAL TABLE places USING rtree(id,lo,hi,+label TEXT)",
+        "INSERT INTO places(rowid,lo,hi,label) VALUES (8,1,2,'via rowid')",
+        "INSERT INTO places(rowid,id,lo,hi,label) VALUES (20,11,3,4,'both')",
+        "INSERT INTO places(lo,hi,label) VALUES (5,6,'generated')",
+        "SELECT rowid,id,lo,hi,label FROM places ORDER BY id",
+        "UPDATE places SET rowid=42 WHERE label='generated'",
+        "UPDATE places SET id=NULL WHERE label='via rowid'",
+        "SELECT rowid,id,lo,hi,label FROM places ORDER BY id",
+        "SELECT rtreecheck('places')",
+    ),
+    "rtree.mixed_keys": (
+        "CREATE VIRTUAL TABLE bands USING rtree_i32(id,lo,hi)",
+        "INSERT INTO bands VALUES (-9007199254740993,0,2),(1,1,2),(9007199254740992,2,4),(9007199254740993,2,5)",
+        "SELECT rowid,id FROM bands WHERE id IN (1,'01',1.0,9007199254740993.0,'9007199254740993',NULL) ORDER BY id",
+        "SELECT rowid,id FROM bands WHERE rowid IN ('-9007199254740993',9007199254740992.0,9007199254740993) "
+        "AND lo IN (0,2.0,'2') ORDER BY id",
+        "SELECT id FROM bands WHERE lo BETWEEN '1' AND '2' AND hi IN ('2',4.0,4.5,X'35') ORDER BY id",
+    ),
+    "rtree.input_types": (
+        "CREATE VIRTUAL TABLE events USING rtree_i32(id,lo,hi,+tag INTEGER)",
+        "INSERT INTO events VALUES (1,NULL,NULL,'002'),(2,'5e1','80',12.5),"
+        "(3,'-7.8','9.3',X'00FF'),(4,'0x10','17',NULL),(5,2.9,3.1,8)",
+        "SELECT id,lo,hi,typeof(tag),tag FROM events ORDER BY id",
+        "UPDATE events SET lo=lo+0.75,hi=hi+1.75 WHERE id>1",
+        "SELECT id,lo,hi,typeof(tag),tag FROM events ORDER BY id",
+    ),
 }
