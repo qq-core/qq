@@ -467,7 +467,7 @@ Map<K,V>.clone() Map<K,V> uses alloc:
 Map<K,V>.iter() map_iter.MapIter<K,V>:
  if K.has_close||V.has_close: comptime_error("Map.iter cannot copy owning key or value types, use iter_ref or into_iter")
  else: map_iter.items(ctrl,slots,cap>>3)
-/// Copies non-owning keys and borrows values, including owners. Keep the map unchanged while using the iterator or its pointers.
+/// Copies non-owning keys and borrows values, including owners. Keep the map unchanged while using the iterator or its pointers. See `qq doc std/map_iter.MapRefIter.next`.
 Map<K,V>.iter_ref() map_iter.MapRefIter<K,V>:
  if K.has_close: comptime_error("Map.iter_ref requires non-owning key type, use into_iter")
  else: map_iter.refs(ctrl,slots,cap>>3)
