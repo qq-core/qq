@@ -54,7 +54,57 @@ inspect(path str) uint!open|write uses io:
   assert.equal((imported.match(/if err := file\.close_checked\(\); err != nil/g) ?? []).length, 1, imported)
 }
 
+function checkInferredSuccess(read, style) {
+  const fixture = `pick(n uint)!empty:
+ if n==0: fail empty
+ n
+ready(flag bool)!empty:
+ if !flag: fail empty
+ flag
+total(n uint) uint!empty:
+ v=pick(n)?
+ v+1
+ignore(n uint):
+ _=pick(n)
+`
+  for (const source of [fixture, fixture.replaceAll('\n', '\r\n')]) {
+    const view = read(source, style)
+    const { sites, text, lines } = view
+    assert.ok(!view.paused && !view.mixed, text)
+    assert.deepEqual(read(source, style), view)
+    const row = (s, at) => s.slice(0, at).split('\n').length
+    const tokens = [source.indexOf('\n n') + 2, source.lastIndexOf(' flag') + 1, source.indexOf('pick(n)?')]
+    if (style !== 2) tokens.push(source.indexOf('n uint') + 2, source.indexOf('flag bool') + 5)
+    for (const start of tokens) {
+      const matches = sites.filter(s => s.start === start)
+      assert.equal(matches.length, 1, text)
+      assert.equal(lines[row(text, matches[0].at) - 1], row(source, start))
+    }
+    if (style === 1) {
+      assert.match(text, /def pick\(n: uint\) -> uint:/)
+      assert.match(text, /return n(?:\n|$)/)
+      assert.match(text, /def ready\(flag: bool\) -> bool:/)
+      assert.match(text, /return flag(?:\n|$)/)
+    } else if (style === 2) {
+      assert.match(text, /function pick\(n: number\): number/)
+      assert.match(text, /return n(?:\n|$)/)
+      assert.match(text, /function ready\(flag: boolean\): boolean/)
+      assert.match(text, /return flag(?:\n|$)/)
+    } else {
+      assert.match(text, /func pick\(n uint\) \(uint, error\)/)
+      assert.match(text, /return 0, errors\.New\("empty"\)/)
+      assert.match(text, /return n, nil/)
+      assert.match(text, /func ready\(flag bool\) \(bool, error\)/)
+      assert.match(text, /return false, errors\.New\("empty"\)/)
+      assert.match(text, /return flag, nil/)
+      assert.match(text, /v, err := pick\(n\)\s+if err != nil \{\s+return 0, err/)
+      assert.match(text, /_, _ = pick\(n\)/)
+    }
+  }
+}
+
 module.exports = function checkPropagation(read, style) {
+  checkInferredSuccess(read, style)
   require('./io.test')(read, style)
   const source = `import std/fs as disk
 _get(n uint) uint!read:

@@ -96,7 +96,7 @@ pkg count(use v *View,e Expr) uint:
  call=exprs[e.a];callee=exprs[call.a]
  di=view_names.declaration(v,call)
  if di==NO: return _standard(v,callee)
- f=&fndecls[di]
+ f=fndecls[di]
  if f.ret<tys.len&&tys[f.ret].kind==TE_OPT: return NO
  if !f.fallible:
   // Errors can be inferred from the body even without a written error set.
@@ -105,7 +105,8 @@ pkg count(use v *View,e Expr) uint:
   st=stmts[ids[f.body_s]]
   if st.kind in SK_EXPR,SK_RETURN&&st.a!=NO&&(exprs[st.a].kind==EK_IDENT||view_lit.constant(tree,st.a)): return PLAIN
   return NO
- if f.ret==NO&&!view_trust.known_void(tree,f.body_s,f.body_n): return NO
+ if f.ret==NO&&!view_trust.known_void(tree,f.body_s,f.body_n):
+  return if view_fn_result.inferred(tree,f)!=NO: 1 else: NO
  view_discard.results(v,di)
 
 pkg guard(use v *View,scoped bool=false,name str="") uses alloc:

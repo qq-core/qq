@@ -1,0 +1,29 @@
+/// Prove the success type for a fallible function with an unwritten result.
+import ast.*
+import view_chain
+
+_failure(ctx const *Ctx,st Stmt) bool:
+ with ctx
+ if st.kind==SK_GUARD:
+  return st.b==GK_FAIL&&view_chain.go_simple(ctx,st.a)&&view_chain.go_simple(ctx,st.c)
+ if st.kind!=SK_IF: return false
+ branch=ifs[st.a]
+ if branch.th_n!=1||branch.el_n!=0||branch.eb_n!=0: return false
+ stop=stmts[ids[branch.th_s]]
+ stop.kind==SK_FAIL&&view_chain.go_simple(ctx,branch.cond)&&view_chain.go_simple(ctx,stop.a)
+
+// The prefix can fail. The remaining path returns the declared scalar parameter.
+pkg inferred(ctx const *Ctx,f FnDecl) uint:
+ if !f.fallible||f.ret!=NO||f.recv.len>0||f.tp_n!=0||f.par_n==0||f.body_n==0: return NO
+ with ctx
+ last=stmts[ids[f.body_s+f.body_n-1]]
+ if last.kind!=SK_EXPR||exprs[last.a].kind!=EK_IDENT: return NO
+ tail=exprs[last.a].s;ty=NO
+ for i..f.par_n:
+  p=params[f.par_s+i]
+  if p.name==tail: ty=p.ty
+ if ty==NO||tys[ty].kind!=TE_NAMED: return NO
+ if !(tys[ty].s in "uint","int","byte","half","word","i8","i16","i32","f32","f64","bool"): return NO
+ for i..f.body_n-1:
+  if !_failure(ctx,stmts[ids[f.body_s+i]]): return NO
+ ty

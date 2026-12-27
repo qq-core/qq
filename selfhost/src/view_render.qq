@@ -51,10 +51,14 @@ _fn(use v *View,f FnDecl,fi uint,tokens const *Vec<tok.Tok>):
  if raw: return
  v.hint(view_layout.END);v.put(")")
  inferred=if f.ret==NO&&!f.fallible: view_names.tail_value(v,f.body_s,f.body_n) else: NO
- result=!sigs.is_void_te(tree,f.ret)
+ if f.fallible&&f.ret==NO: return_ty=view_fn_result.inferred(tree,f)
+ result=!sigs.is_void_te(tree,return_ty)
+ mark=sites.len
  if inferred!=NO&&lang==GO: view_go.inferred_type(v,f,inferred)
- elif lang==GO&&(result||go_fallible) {v.put(" ");view_go.result_type(v,f.ret,go_fallible)}
- elif result {v.put(if lang==PY: " -> " else: ": ");v.ty(f.ret)}
+ elif lang==GO&&(result||go_fallible) {v.put(" ");view_go.result_type(v,return_ty,go_fallible)}
+ elif result {v.put(if lang==PY: " -> " else: ": ");v.ty(return_ty)}
+ // The parameter already owns the inferred type's source link.
+ if f.ret==NO&&result: sites.truncate(mark)
  v.begin()
  if view_scope.implicit(v): view_scope.parameter(v)
  if f.fallible||f.eff_n>0:
