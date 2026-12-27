@@ -290,8 +290,23 @@ impl Parser<'_> {
         self.bump();
         let cond = self.parse_expr();
         let init = self.arena.get_expr(cond).1;
-        if !self.at(&TokKind::Else) || !matches!(self.peek(1).kind, TokKind::Colon | TokKind::LBrace) {
-            return Err((cond, init));
+        if !self.at(&TokKind::Else) { return Err((cond, init)); }
+        if !matches!(self.peek(1).kind, TokKind::Colon | TokKind::LBrace) {
+            if self.in_inline_if() && self.peek(1).kind == TokKind::If && !self.peek(1).nl_before {
+                return Err((cond, init));
+            }
+            self.diags.error("E010", self.cur().span, "optional 'let' bindings require 'else:' or 'else { ... }'");
+            self.bump();
+            if self.at(&TokKind::Newline) && self.peek(1).kind == TokKind::Indent {
+                self.bump(); self.bump(); self.recover_indent();
+            } else if !self.at_stmt_end() {
+                // Read one statement to keep adjacent statements outside recovery.
+                let errors = self.diags.items.len();
+                self.parse_stmt();
+                let limit = self.diags.items.drain(errors..).find(|d| d.code == "E020");
+                self.diags.items.extend(limit);
+            }
+            return Ok(self.stmt(Stmt::Expr(cond), start));
         }
         let value = self.finish_bound_else(cond, init, true);
         // Keep an owning wildcard live for cleanup without introducing a readable name.

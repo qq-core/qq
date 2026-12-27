@@ -214,14 +214,7 @@ finish_bound_else(p *Parser, cond uint, binding bool=false) uint uses alloc mem 
   else: exit = phead.failure(p)
  eb = p.one_id(exit); _wrap_opt_else(p, cond, eb)
 
-// A nested if takes its own else. Keep the initializer for prefix recovery.
-pkg try_let_else(p *Parser, ln, col uint) (uint,uint) uses alloc mem io:
- p.bump(); name=p.bump_str(); p.bump()
- cond=pexpr.parse_expr(p)
- if !p.at(TK_ELSE) || !(p.peek_kind(1) in TK_COLON,TK_LBRACE): return (NO,cond)
- value=finish_bound_else(p,cond,true)
- // Keep an owning wildcard live for cleanup without introducing a readable name.
- (_mk_ss(p,SK_DECL,ln,col,NO,value,if name=="_": "$discard" else: name),NO)
+pkg try_let_else(p *Parser,ln,col uint) (uint,uint): plet.parse(p,ln,col)
 
 parse_bound_value(p *Parser) uint uses alloc mem io:
  cond = pexpr.parse_expr(p)

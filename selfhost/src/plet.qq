@@ -1,0 +1,35 @@
+/// Parse optional let bindings and recover a missing fallback delimiter.
+
+import ast.*;import prs.*;import tok.*
+
+pkg parse(p *Parser,ln,col uint) (uint,uint) uses alloc mem io:
+ p.bump()
+ name=p.bump_str()
+ p.bump()
+ // A nested if takes its own else. Keep the initializer for prefix recovery.
+ cond=pexpr.parse_expr(p)
+ if !p.at(TK_ELSE): return (NO,cond)
+ if !(p.peek_kind(1) in TK_COLON,TK_LBRACE):
+  if p.in_inline_if&&p.peek_kind(1)==TK_IF&&p.cur_line()==p.peek(1).line: return (NO,cond)
+  p.perr("optional 'let' bindings require 'else:' or 'else { ... }'","E010")
+  p.bump()
+  if p.at(TK_NL)&&p.peek_kind(1)==TK_INDENT:
+   p.pos+=2
+   p.recover_indent()
+  elif !p.at_stmt_end():
+   // Read one statement to keep adjacent statements outside recovery and retain depth errors.
+   recovering=p.ctx.recovering_stmt
+   errors=p.ctx.errs;first=p.ctx.diags.len
+   p.ctx.recovering_stmt=true
+   _=pstmt.parse_stmt(p)
+   p.ctx.recovering_stmt=recovering
+   p.ctx.errs=errors+(p.ctx.diags.len-first)
+  st=mk_s(SK_EXPR,p.file,ln,col)
+  st.a=cond
+  return (add_s(p.ctx,st),NO)
+ st=mk_s(SK_DECL,p.file,ln,col)
+ st.a=NO
+ st.b=pstmt.finish_bound_else(p,cond,true)
+ // Keep an owning wildcard live for cleanup without introducing a readable name.
+ st.s=if name=="_": "$discard" else: name
+ (add_s(p.ctx,st),NO)

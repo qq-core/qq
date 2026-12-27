@@ -321,7 +321,7 @@ struct SavedStmt: id uint, kind byte, flag bool, filter word, a, b, c, d, e, f u
 struct Ctx:
  sp,edited pool.Pool
  files Vec<File>
- source_windows bool
+ source_windows,recovering_stmt bool
  mods Vec<Mod>
  imports Vec<Import>
  imp_items Vec<ImpItem>
@@ -448,7 +448,7 @@ _fallback_error(ctx const *Ctx,d Diag) bool:
 
 err_fix_at(ctx *Ctx, code str, fi, ln, col uint, msg str, fix_kind, fix_at uint, fix_arg str, suggest_end uint=0, mutation ?SourceLoc=none, binding ?SourceLoc=none, origin ?SourceLoc=none, origin_reason str="", origin_cs uint=0, origin_cn uint=0) uses alloc mem io:
  ctx.errs++
- if ctx.silent: return
+ if ctx.silent || (ctx.recovering_stmt && code != "E020"): return
  if code.len > 0 && (fix_kind != FX_NONE || code == "E020"):
   first=0
   if fix_kind!=FX_NONE:
