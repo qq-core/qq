@@ -111,9 +111,10 @@ _init_ty_flags(sm *Sema) uses alloc mem:
  safety_flags.propagate(sm, &owning, &has_ar)
 
 validate_cutover(fc *chk.FnCtx) uses alloc mem io:
- sm=fc.sm; start=0; pend=sm.drops.pend_drops.len
- sm.drops.cutover=true
+ start=0;pend=fc.sm.drops.pend_drops.len
+ fc.sm.drops.cutover=true
  while true:
+  sm=fc.sm
   _init_ty_flags(sm)
   if sm.ctx.errs!=0 || start>=sm.fns.len: break
   end=sm.fns.len
@@ -121,27 +122,29 @@ validate_cutover(fc *chk.FnCtx) uses alloc mem io:
   scfg_drop_effects.collect(sm,start,end)
   chk.resolve_drops(fc,start,end,pi=pend0)
   fc.in_fp=false
-  if sm.fns.len==end: break
+  if fc.sm.fns.len==end: break
   start=end
-  while start<sm.fns.len && drop_plan.is_helper(sm,start): start++
-  if start<sm.fns.len:
+  while start<fc.sm.fns.len&&drop_plan.is_helper(fc.sm,start): start++
+  if start<fc.sm.fns.len:
    if !chk.infer_new_suffix(fc,start): return
-   owned.materialize(sm)
+   owned.materialize(fc.sm)
+ sm=fc.sm
  use sum=build_summaries(sm,const_validation=true)
  use vf=validate_facts.from_scfg(sm, &sum)
  validate.check_globals(sm, &vf)
  facts=drop_fresh.cutover(fc,&sum)
- for fi..sm.fns.len:
+ for fi..fc.sm.fns.len:
+  sm=fc.sm
   first=pend
   while pend<sm.drops.pend_drops.len && sm.drops.pend_drops[pend].fid==fi: pend++
   if sm.fns[fi].erased_helper || drop_plan.is_helper(sm,fi): continue
   if first==pend:
    locals=validate.check_fn(sm,&vf,fi)
-   validate_frame.finish_total(sm,fi,locals)
+   validate_frame.finish_total(fc.sm,fi,locals)
   else:
    use temps=validate_frame.for_producers(&facts,sm.drops.pend_drops[first..pend])
-   locals=validate.check_fn(sm,&vf,fi,&temps)
-   validate_frame.finish_collected(sm,fi,locals,&temps)
+   locals=validate.check_fn(fc.sm,&vf,fi,&temps)
+   validate_frame.finish_collected(fc.sm,fi,locals,&temps)
 
 _to_loc(ctx const *Ctx, sp ScfgSpan) ?SourceLoc:
  if sp.line==0 || sp.file>=ctx.files.len: return none
