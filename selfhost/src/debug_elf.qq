@@ -1,0 +1,33 @@
+/// Shared post-layout source rows and unwind records for direct Linux targets.
+/// Function offsets are in target instructions. Convert to bytes exactly once.
+pkg struct Build:
+ w eh_frame.Writer
+ rows Vec<dwarf_line.Row>
+ fid,frames,header uint
+ line,info,abbrev Buf
+
+pkg Build.close() uses alloc:
+ w.data.close()
+ rows.close()
+ line.close()
+ info.close()
+ abbrev.close()
+
+pkg Build.begin(sm const *tys.Sema,ends const []uint,scale,machine uint,s elf64.Sym) uses alloc mem:
+ w.begin(machine,s.off,s.off+s.size)
+ // Symbolized builds preserve function order and keep distinct bodies.
+ while fid<sm.fns.len&&fid<ends.len&&ends[fid]*scale<=s.off: fid++
+ if fid<sm.fns.len&&fid<ends.len&&ends[fid]*scale==s.off+s.size:
+  f=sm.fns[fid]
+  rows.push(dwarf_line.Row{s.off,f.file,f.line})
+
+pkg Build.end(s elf64.Sym) uses alloc mem:
+ rows.push(dwarf_line.Row{s.off+s.size,ast.NO,0})
+ w.end()
+
+pkg Build.finish(sm const *tys.Sema,syms const *Vec<elf64.Sym>,text_len uint,ro *Buf) uses alloc mem:
+ n,h=w.attach(ro,text_len)
+ frames=n
+ header=h
+ base=elf64.compute_layout(elf64.BASE_VA,elf64.PAGE_X64,0,0,0).text_va
+ dwarf_line.emit(sm,rows[..],base,text_len,&line,&info,&abbrev,syms)

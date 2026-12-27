@@ -29,7 +29,7 @@ emit_fn_body(g *XGen, fid uint) uses alloc mem:
   // A single tail statement has no earlier cleanup in this trust scope.
   while lst.kind == SK_TRUST && lst.b == 1:
    lsid = g.sm.ctx.ids[lst.a]; lst = g.sm.ctx.stmts[lsid]
-  if g.debug||g.compact: g.here=SourceLoc{lst.file,lst.line,lst.col}
+  x64_cfi.statement(g,lst)
   if lst.kind == SK_EXPR { _emit_return(g, lst.a); return }
   if lst.kind == SK_IF || lst.kind == SK_MATCH || lst.kind == SK_TRUST:
    fast = is_scalar(g.sm, f.ret) && g.clean.len == 0 && !g.con.has_ens(fid, f.ens_n, g.release, g.unchecked)
@@ -48,7 +48,7 @@ emit_fn_body(g *XGen, fid uint) uses alloc mem:
  if f.body_n > 0:
   _emit_stmts(g, f.body_s, f.body_n - 1)
   lsid = g.sm.ctx.ids[f.body_s + f.body_n - 1]; lst = g.sm.ctx.stmts[lsid]
-  if !g.debug && lst.kind == SK_EXPR && x64_tco.try_emit_tco(g, lst.a): return
+  if !g.a.symbols&&lst.kind==SK_EXPR&&x64_tco.try_emit_tco(g,lst.a): return
   emit_stmt(g, lsid); if lst.kind != SK_RETURN && lst.kind != SK_FAIL { emit_default_ret(g) }; return
  emit_default_ret(g)
 
@@ -124,7 +124,7 @@ emit_block_val(g *XGen, s, n, rslot, rty uint, bbase uint = NO) uses alloc mem:
  if n > 0:
   _emit_stmts(g, s, n - 1)
   lsid = g.sm.ctx.ids[s + n - 1]; lst = g.sm.ctx.stmts[lsid]
-  if g.debug||g.compact: g.here=SourceLoc{lst.file,lst.line,lst.col}
+  x64_cfi.statement(g,lst)
   if rty != tys.T_VOID && rslot != 0:
    if lst.kind == SK_EXPR:
     sk = drop_plan.ret_skip_lid(g.sm, g.cur_fn, lst.a); m = g.tcur
@@ -153,7 +153,7 @@ _bind_false_jump(g *XGen, ct uint) uint:
 
 _emit_return(g *XGen, eid uint):
  f = g.sm.fns[g.cur_fn]
- if !g.debug && eid != NO && x64_tco.try_emit_tco(g, eid): return
+ if !g.a.symbols&&eid!=NO&&x64_tco.try_emit_tco(g,eid): return
  if eid != NO && f.ret != tys.T_VOID:
   scalar = is_scalar(g.sm, f.ret)
   if scalar && g.clean.len == 0 && !g.con.has_ens(g.cur_fn, f.ens_n, g.release, g.unchecked):
@@ -173,7 +173,7 @@ _emit_return(g *XGen, eid uint):
 
 emit_stmt(g *XGen, sid uint) uses alloc mem:
  m = g.tcur; st = g.sm.ctx.stmts[sid]; si = g.sm.sinfo[sid]; k = st.kind
- if g.debug||g.compact: g.here=SourceLoc{st.file,st.line,st.col}
+ x64_cfi.statement(g,st)
  if k == SK_EXPR: x64_expr.emit_val(g, st.a, 0)
  elif k == SK_DECL:
   lo = g.loc_off[si.var_id]; sc = is_scalar(g.sm, si.var_ty)

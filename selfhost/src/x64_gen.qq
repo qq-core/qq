@@ -103,7 +103,7 @@ _emit_reach_fns(g *XGen,entry uint,is_test bool,mir ?*uint=none):
  x64_entry.emit_init(g, &r.glob_live)
  init_e = g.a.pos(); init_fxe = g.a.fixes.len
  g.init_end = init_e
- if g.debug || g.a.overflow { g.init_pos = init_s; return }
+ if g.a.symbols||g.a.overflow {g.init_pos=init_s;return}
  use fn_end = g.fn_end.take()
  g.init_pos = x64_icf.compact(&g.a, &g.fn_pos, &fn_end, &fn_fxs, &fn_fxe, tails[..], nf, raw_hdr, raw_fx, init_s, init_e, init_fxs, init_fxe)
 
@@ -124,8 +124,8 @@ _patch_all(g *XGen, rpos *Vec<uint>, chk_pos, code_vm, ro_vm, data_vm, iat_vm, b
 emit_linux_ex(sm *Sema,entry uint,release,is_test,unchecked bool,debug ?trap_table.Options=none,
  mc ?*uint=none) X64Out uses alloc mem:
  opts=debug ??trap_table.Options{}
- g=_init_gen(sm,release,false,false,unchecked,opts.trace)
- g.compact=opts.compact(release)
+ g=_init_gen(sm,release,false,false,unchecked,opts.detailed())
+ g.compact=opts.compact(release);g.a.symbols=opts.symbols()
  _emit_reach_fns(&g,entry,is_test,mc)
  if g.err.len > 0 { em = g.err; drop_val(&g); return _err_out(em) }
  main_pos = x64_entry.emit_main(&g, entry, is_test); main_end = g.a.pos()
@@ -134,13 +134,13 @@ emit_linux_ex(sm *Sema,entry uint,release,is_test,unchecked bool,debug ?trap_tab
  if rt.err.len > 0 { em = rt.err; drop_val(&rt); drop_val(&g); return _err_out(em) }
  x64_vec.emit_fast_rt(&g.a, g.rt_used, false, &rt.rt_pos)
  start_off = emit_start(&g.a, main_pos, rt.argc_off, g.rt_used, g.need_cap, g.has_trap || g.need_hs)
- lay = elf64.compute_layout(elf64.BASE_VA, elf64.PAGE_X64, g.a.pos(), g.ro.len, 0)
- ok = _patch_all(&g, &rt.rt_pos, 0, lay.text_va, lay.ro_va, lay.bss_va, 0, 0, 0)
- dsz = rt.data_sz; drop_val(&rt)
- if !ok { drop_val(&g); return _err_out("x86_64-linux rel32 fixup overflow") }
- out=x64_bt.elf(&g,main_pos,main_end,start_off,dsz)
- drop_val(&g)
+ out=x64_bt.elf(&g,main_pos,main_end,start_off,&rt)
+ drop_val(&rt);drop_val(&g)
+ if out.len==0: return _err_out("x86_64-linux rel32 fixup overflow")
  X64Out{ok=true err="" data=out}
+pkg patch_linux(g *XGen,rpos *Vec<uint>) bool:
+ lay=elf64.compute_layout(elf64.BASE_VA,elf64.PAGE_X64,g.a.pos(),g.ro.len,0)
+ _patch_all(g,rpos,0,lay.text_va,lay.ro_va,lay.bss_va,0,0,0)
 
 emit_windows_ex(sm *Sema, entry uint, release, is_test, unchecked bool) X64Out uses alloc mem:
  g = _init_gen(sm, release, true, false, unchecked)
@@ -363,7 +363,7 @@ _begin_frame(g *XGen) uint:
  if !g.is_win && !g.is_raw && g.tmax >= linux_abi.STACK_STEP && g.tmax < 2 * linux_abi.STACK_STEP: nres = 14
  for _i..nres: g.a.nop()
  // Frame walking needs the original RBP even for large local offsets.
- if g.debug: g.a.fn_raw_rbp = true
+ if g.a.symbols||(g.release&&!g.is_win&&!g.is_raw): g.a.fn_raw_rbp=true
  p
 
 _patch_frame(g *XGen, p uint):
@@ -450,9 +450,9 @@ _emit_fn(g *XGen, fid uint):
   j = g.a.jmp_rel32(); g.a.add_fix(FX_RT, j, RT_COUNT + 1); return
  g.cur_fn = fid; g.tco_pos = ast.NO; g.tco_acc_reg = 0; g.inl_depth = 0; g.clean.clear(); g.loops.clear(); g.brks.clear(); g.cnts.clear(); g.brs.clear(); g.ret_jmps.clear()
  if g.debug||g.compact: g.here=ast.SourceLoc{f.file,f.line,f.col}
- if !g.debug&&x64_tco.try_emit_shrinkwrap(g,fid): return
+ if !g.a.symbols&&x64_tco.try_emit_shrinkwrap(g,fid): return
  x64_reg.plan_fn(g, fid)
- tco_k = if g.debug: 0 else: x64_tco.setup_tco_acc(g, fid)
+ tco_k=if g.a.symbols: 0 else: x64_tco.setup_tco_acc(g,fid)
  save_sz = g.n_saved * 8
  g.tcur = save_sz; g.tmax = save_sz; g.tpin = save_sz; g.sret_off = 0; g.self_off = 0
  if g.n_xsaved > 0: g.xsave_off = alloc_tmp(g, g.n_xsaved * 16, 16)
@@ -468,7 +468,7 @@ _emit_fn(g *XGen, fid uint):
   elif !is_scalar(g.sm, pt) { any_agg = true; if g.sm.ty_size(pt) > 32: big_agg = true }
  nslots = (if has_sret: 1 else: 0) + (if f.recv != ast.NO: 1 else: 0) + f.par_n
  n_arg = if g.is_win: 4 else: 6; sbase = if g.is_win: 48 else: 16
- try_fl = !g.debug && g.is_lf && g.n_saved == 0 && g.n_xsaved == 0 && g.tmax == 0 && !any_agg && nslots <= n_arg
+ try_fl=!g.a.symbols&&g.is_lf&&g.n_saved==0&&g.n_xsaved==0&&g.tmax==0&&!any_agg&&nslots<=n_arg
  sw = g.a.code.len; sf = g.a.fixes.len; sov = g.a.overflow; slp = g.a.last_patch
  for pass..2:
   g.frameless = try_fl && pass == 0

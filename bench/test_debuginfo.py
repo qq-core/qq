@@ -297,13 +297,14 @@ def test_c11_and_native_debuginfo(qq: str, td: Path):
     assert f'#line 2 "{p}"' in dbg_txt, dbg_txt
     assert f'#line 3 "{p}"' in dbg_txt, dbg_txt
 
+    # A breakpoint inside a constant-foldable call needs the unoptimized body.
     b1 = td / "nat_g1"
     b2 = td / "nat_g2"
-    r1 = run([qq, "build", "-t", "native", "-g", "-o", str(b1), str(p)])
+    r1 = run([qq, "build", "-t", "native", "-g", "-O0", "-o", str(b1), str(p)])
     # Relocate the SDK with its private dependencies.
     sdk = td / "renamed-sdk"
     shutil.copytree(ROOT / "std", sdk, symlinks=True)
-    r2 = subprocess.run([qq, "build", "-t", "native", "-g", "-o", str(b2), str(p)], cwd=ROOT,
+    r2 = subprocess.run([qq, "build", "-t", "native", "-g", "-O0", "-o", str(b2), str(p)], cwd=ROOT,
                         env=dict(os.environ, QQ_STD=str(sdk)), capture_output=True, text=True)
     assert r1.returncode == 0 and r2.returncode == 0, r1.stderr + r2.stderr
     out = run([str(b1)])

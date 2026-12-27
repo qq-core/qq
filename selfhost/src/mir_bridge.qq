@@ -5,7 +5,7 @@ import verify_x64_decode;import mir_x64_emit;import x64_asm.*
 
 pkg allowed(target str,debug,unchecked,limited bool) bool uses io:
  if receipt.canon_target(target)=="x86_64-linux"&&!debug&&!unchecked&&!limited: return true
- io.eprintln("qq build --mir requires -t x86_64-linux without --debug, --unchecked or --stack-limit")
+ io.eprintln("qq build --mir requires -t x86_64-linux without --debug, --profile, --unchecked or --stack-limit")
  false
 
 // Every projected field gets its own local in the entry and at joins.

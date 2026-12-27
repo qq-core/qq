@@ -113,7 +113,7 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
    if i + 1 >= n { _ = err_arg(sub, a); fl.target = "ERR"; return fl }
    i++; fl.filter = os.argv(i)
   elif a == "--wasm-simd": fl.simd = true
-  elif a == "--release": fl.release = true
+  elif a=="--release"||(!is_test&&a=="--profile") {fl.release=true;if a=="--profile": fl.debug.profile=true}
   elif a in "-g","--debug": fl.debug.trace=true
   elif !is_test&&a=="--strip-traps": fl.debug.strip=true
   elif str.starts_with(a, "-O") && a.len >= 3: fl.opt = a[2..]
@@ -147,9 +147,8 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
  if fl.simd && (!fl.release || !(_is_wasm(fl.target) || _is_web(fl.target) || _is_wasi(fl.target))):
   io.eprintln("qq: --wasm-simd requires --release and -t wasm32, wasm32-wasi or web")
   fl.target = "ERR"
- if fl.opt.len==0: fl.opt=if fl.release: "3" elif fl.debug.trace: "0" else: "2"
+ if fl.opt.len==0: fl.opt=if fl.release: "3" else: "2"
  fl
-
 _win_host() bool: if w = os.env("OS"): w == "Windows_NT" else: false
 _mac_host() bool: fs.is_dir("/System/Library/CoreServices")
 pkg default_build_target() str: if _mac_host(): "aarch64" else: "native"
@@ -181,12 +180,12 @@ _emit_clib(sp *Pool, sm *tys.Sema, fl *Flags, out str) int:
     io.eprint("qq build: conflicting library output paths: "); io.eprintln(dests[i]); return 2
  use plan = c_hdr.build_plan(sm)
  if plan.fids.len == 0 { io.eprintln("qq build: no C-ABI exportable public functions found in root module"); return 1 }
- c_src = c_hdr.emit_shared_c(sm, &plan, fl.release, fl.unchecked)
+ c_src=c_hdr.emit_shared_c(sm,&plan,fl.release,fl.unchecked,fl.debug)
  if c_src.len == 0 { io.eprintln("qq build: failed to generate C-ABI library source"); return 1 }
  if source_only:
   if !write_file_out(out, c_src, false): return 1
  elif !c_link.compile_c(sp,c_src,out,fl.opt,fl.target,_mac_host(),_win_host(),fl.link_dirs[..],fl.link_libs[..],
-  fl.link_groups[..],fl.link_stage_root,false,fl.debug.trace): return 1
+  fl.link_groups[..],fl.link_stage_root,false,fl.debug.symbols(),fl.release): return 1
  if def_p.len > 0:
   lib_nm = c_hdr.replace_ext(sp, c_hdr.path_base(out,win), ".dll")
   if !write_file_out(def_p, c_hdr.emit_def(sm, &plan, lib_nm), false): return 1
@@ -221,17 +220,12 @@ _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,un
    if (*path).len == 0: return 1
   return 0
  if tgt in "c11","native":
-  c_src=cgen.emit_c_ex(sm,entry,release,is_test,unchecked,trace,opts.trace,opts.strip)
+  c_src=cgen.emit_c_ex(sm,entry,release,is_test,unchecked,trace,opts.detailed(),opts.strip,opts.symbols())
   if tgt == "c11": return if write_file_out(out, c_src, false): 0 else: 1
-  mac=_mac_host(); win=_win_host()
-  use key=if reuse && link_dirs.len==0 && link_libs.len==0 && groups.len==0: check_cache.driver(sp,c_src,opt,mac,win) else: check_cache.Entry{}
-  if key.restore(out): return 0
-  if !c_link.compile_c(sp,c_src,out,opt,tgt,mac,win,link_dirs,link_libs,groups,stage_root,trace,opts.trace): return 1
-  key.save(out)
-  return 0
+  return c_link.native(sp,c_src,out,opt,_mac_host(),_win_host(),link_dirs,link_libs,groups,stage_root,
+   trace,opts.symbols(),release,reuse)
  io.eprint("qq: unsupported target "); io.eprintln(tgt)
  2
-
 _write_wasm_runner(sp *Pool, wasm_p str, is_test, is_web, trace bool, features *wasm_web_features.Features) str:
  use js = if trace: wasm_trace.node_runner_traced(wasm_p, is_test) elif is_web: wasm_web.web_node_runner(wasm_p, is_test, features) else: wasm_node.node_runner(wasm_p, is_test)
  js_p = tmp_path(sp, "wr", ".cjs")
@@ -308,7 +302,10 @@ _cmd_compile(cmd str,st,n uint) int:
  fl=_parse_flags(cmd,st,n,cmd=="build",false)
  defer: fl.close()
  if fl.target=="ERR": return 2
- if fl.mir&&!mir_bridge.allowed(fl.target,fl.debug.trace,fl.unchecked,fl.has_sl): return 2
+ if fl.mir&&!mir_bridge.allowed(fl.target,fl.debug.symbols(),fl.unchecked,fl.has_sl): return 2
+ if fl.debug.profile&&!_has_c_inputs(fl.target)&&fl.target!="c11"&&!receipt.can_profile(fl.target):
+  io.eprintln("qq: --profile requires a C11, Linux ELF or ARM64 macOS target")
+  return 2
  if fl.exports.len>0 && !_is_wasm(fl.target) && !_is_web(fl.target) && !_is_wasi(fl.target):
   io.eprintln("qq build: --export requires -t wasm32, -t wasm32-wasi or -t web")
   return 2

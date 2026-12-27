@@ -1,0 +1,46 @@
+/// Local ARM64 function symbols for LLDB and Instruments. Keep the public
+/// export namespace and dyld's import ordinals independent of profiling.
+import a64_asm: put32,put64
+
+pkg link(g *a64_gen.AGen,l *a64_macho.MachoLayout,imps *Vec<str>,data_sz,entry uint) Buf uses alloc mem:
+ if g.has_err||g.a.overflow: return str.buf_new()
+ use sp=pool.pool_new()
+ end=g.a.words.len
+ use syms=if g.a.bt.symbols:
+  elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,4,g.init_pos,g.init_end,entry,end,end,end*4)
+ else: vec.new<elf64.Sym>()
+ code=g.a.words.ptr as const *byte
+ a64_macho.build_macho(l,code,end*4,&g.ro,imps,data_sz,l.code_off+entry*4,syms[..])
+
+pkg struct Table: symoff,count,stroff,size uint
+
+// Write nlist_64 entries and a file-relative string table before signing.
+// The first section of __TEXT is always __text.
+pkg append(b *Buf,l *a64_macho.MachoLayout,syms const []elf64.Sym) Table uses alloc:
+ if syms.len==0: return Table{}
+ p=l.le_fileoff+b.len
+ base=a64_macho.TEXT_VMADDR+l.code_off
+ use names=str.buf_new()
+ names.push_byte(0)
+ for s in syms:
+  put32(b,names.len)
+  put32(b,0x010e) // N_SECT, section 1, descriptor 0
+  put64(b,base+s.off)
+  names.push_byte('_')
+  trap_table.append_clean(&names,s.name)
+  names.push_byte(0)
+ q=l.le_fileoff+b.len
+ b.push(names.as_str())
+ while (b.len&15)!=0: b.push_byte(0)
+ Table{p,syms.len,q,names.len}
+
+pkg Table.symtab(cmds *Buf) uses alloc:
+ put32(cmds,symoff);put32(cmds,count)
+ put32(cmds,stroff);put32(cmds,size)
+
+pkg Table.dysymtab(cmds *Buf) uses alloc:
+ // Locals come first. There are no external definitions or undefined nlists.
+ put32(cmds,0);put32(cmds,count)
+ put32(cmds,count);put32(cmds,0)
+ put32(cmds,count);put32(cmds,0)
+ for _..12: put32(cmds,0)

@@ -1,0 +1,76 @@
+/// Linux x86-64 System V frame rules. The emitter marks actual returns.
+/// A return opcode inside an immediate or a data table is never a marker.
+import x64_asm.*
+
+LINE=12
+RET=13
+
+pkg statement(g *x64_gen.XGen,st ast.Stmt) uses alloc:
+ if g.debug||g.compact: g.here=ast.SourceLoc{st.file,st.line,st.col}
+ if g.a.symbols: g.a.add_fix(LINE,g.a.pos(),(st.file<<32)|st.line)
+
+struct Frame:
+ regs uint[5]
+ n,size,body uint
+
+// All framed functions start with push rbp, mov rbp,rsp and zero or more
+// pushes of RBX and R12..R15. Symbolized code never biases the frame pointer.
+_prologue(w *eh_frame.Writer,code str,start,end uint) Frame uses alloc:
+ f=Frame{}
+ if end-start<4||code[start..start+4]!="\x55\x48\x89\xe5": return f
+ w.at(start+1)
+ w.cfa(7,16)
+ w.save(6,16)
+ w.at(start+4)
+ w.cfa(6,16)
+ p=start+4
+ while p<end&&f.n<5:
+  if code[p]==0x53 {f.regs[f.n]=3;p++}
+  elif code[p]==0x41&&p+1<end&&0x54<=code[p+1]<=0x57:
+   f.regs[f.n]=(code[p+1] as uint)-0x48
+   p+=2
+  else: break
+  w.at(p)
+  w.save(f.regs[f.n],24+f.n*8)
+  f.n++
+ f.body=p
+ f.size=p-start-4
+ f
+
+_return(w *eh_frame.Writer,code str,f const *Frame,pc,end uint) uses alloc:
+ // A frameless return has no restore byte, even if the previous
+ // function ended with a byte that looks like leave or pop rbp.
+ if f.body==0||pc<=f.body||!(code[pc-1] in 0xc9,0x5d): return
+ // Earlier exits and out-of-line stack probes share the original frame.
+ if pc+1<end: w.remember()
+ p=pc-1-f.size
+ i=f.n
+ while i!=0:
+  i--
+  reg=f.regs[i]
+  p+=if reg==3: 1 else: 2
+  w.at(p)
+  w.restore(reg)
+ w.at(pc)
+ w.cfa(7,8)
+ w.restore(6)
+ if pc+1<end {w.at(pc+1);w.resume()}
+
+pkg collect(g *x64_gen.XGen,syms const *Vec<elf64.Sym>,start uint,d *debug_elf.Build) uses alloc mem:
+ i=0
+ code=g.a.code.as_str()
+ for s in *syms:
+  end=s.off+s.size
+  d.begin(g.sm,g.fn_end[..],1,elf64.EM_X86_64,s)
+  if s.off==start: d.w.root(16)
+  else:
+   f=_prologue(&d.w,code,s.off,end)
+   while i<g.a.fixes.len:
+    fx=g.a.fixes[i]
+    if fx.off>=end: break
+    i++
+    if fx.off<s.off: continue
+    if fx.kind==LINE: d.rows.push(dwarf_line.Row{fx.off,fx.a>>32,fx.a&0xffffffff})
+    elif fx.kind==RET: _return(&d.w,code,&f,fx.off,end)
+  d.end(s)
+ d.finish(g.sm,syms,code.len,&g.ro)

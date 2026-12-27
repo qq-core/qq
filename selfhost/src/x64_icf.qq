@@ -473,6 +473,12 @@ _opt_fn_impl(a *Asm, pro_keep uint) uses alloc mem:
  for fi in a.fn_sf..fxn:
   fx = fxp[fi]; fo = fx.off
   idx = if hint < m && (ip[hint].off as uint) <= fo { while hint + 1 < m && (ip[hint + 1].off as uint) <= fo { hint++ }; hint } else { hint = x64_find_off(ip as const *XInsn, m, fo); hint }
-  if ip[idx].kind == XI_DEAD { continue }
-  fx.off = a.fn_p + np[idx] + (fo - (ip[idx].off as uint)); fxp[w] = fx; w++
+  // A folded first instruction can leave a live successor for the
+  // same statement. An eliminated tail must never label the next function.
+  fx.off=a.fn_p+np[idx]
+  if ip[idx].kind==XI_DEAD:
+   if fx.kind!=x64_cfi.LINE: continue
+  else: fx.off+=fo-(ip[idx].off as uint)
+  if fx.kind==x64_cfi.LINE&&(fo>=end_off||fx.off>=a.code.len): continue
+  fxp[w]=fx;w++
  a.fixes.len = w

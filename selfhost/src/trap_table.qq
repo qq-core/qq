@@ -22,13 +22,15 @@ pkg header(code uint,b *Buf) uses alloc:
  b.push(f"qq trap 0x{code:02x} ({diff_trace.trap_name(code)}) at ")
 
 pkg struct Options:
- trace,strip bool
+ trace,strip,profile bool
 
+pkg Options.symbols() bool: trace||profile
+pkg Options.detailed() bool: trace&&!strip
 pkg Options.compact(release bool) bool: release&&!trace&&!strip
 
 // Branch fixups carry the whole identity through optimization and code folding.
 // Keep the existing 8-bit reason alone for runtime checks with no source location.
-pkg key(code,file,line uint,bare *bool) uint:
+key(code,file,line uint,bare *bool) uint:
  if line==0||file > 0xffffff||line > 0xffffffff {*bare=true;return code}
  (line <<32)|(file <<8)|code
 

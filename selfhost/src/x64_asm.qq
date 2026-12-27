@@ -43,7 +43,7 @@ struct Asm:
  code Buf
  fixes Vec<Fix>
  last_patch uint
- overflow, in_fn, fn_raw_rbp, need_signal, need_reactor, need_cv_wait_timeout bool
+ overflow,in_fn,fn_raw_rbp,need_signal,need_reactor,need_cv_wait_timeout,symbols bool
  fn_p, fn_nres, fn_sf, rec_end, restore_pos uint
  ins Vec<XInsn>
  tmp_code Buf
@@ -269,7 +269,6 @@ Asm.sar_i(d, k uint) uses alloc: _sh_i(SH_SAR, d, k)
 Asm.shl(d uint) uses alloc: _sh_cl(SH_SHL, d)
 Asm.shr(d uint) uses alloc: _sh_cl(SH_SHR, d)
 Asm.sar(d uint) uses alloc: _sh_cl(SH_SAR, d)
-
 Asm.movsx8(d, s uint) uses alloc { st = code.len; _rex(true, d, 0, s, false); u8(0x0f); u8(0xbe); _modrm(3, d, s); _rec(st, XI_MOV32, d as byte, s as byte, 1, 0) }
 Asm.movsx16(d, s uint) uses alloc { st = code.len; _rex(true, d, 0, s, false); u8(0x0f); u8(0xbf); _modrm(3, d, s); _rec(st, XI_MOV32, d as byte, s as byte, 2, 0) }
 Asm.movsx32(d, s uint) uses alloc { st = code.len; _rex(true, d, 0, s, false); u8(0x63); _modrm(3, d, s); _rec(st, XI_MOV32, d as byte, s as byte, 3, 0) }
@@ -277,7 +276,6 @@ Asm.movzx8(d, s uint) uses alloc { st = code.len; _rex(false, d, 0, s, s >= 4); 
 Asm.movzx16(d, s uint) uses alloc { st = code.len; _rex(false, d, 0, s, false); u8(0x0f); u8(0xb7); _modrm(3, d, s); _rec(st, XI_MOV32, d as byte, s as byte, 4, 0) }
 Asm.setcc(cc, d uint) uses alloc { st = code.len; _rex(false, 0, 0, d, d >= 4); u8(0x0f); u8(0x90 | (cc & 15)); _modrm(3, 0, d); _rec(st, XI_SETCC, d as byte, (cc & 15) as byte, 1, 0) }
 Asm.cmovcc(cc, d, s uint) uses alloc { _rex(true, d, 0, s, false); u8(0x0f); u8(0x40 | (cc & 15)); _modrm(3, d, s) }
-
 // --- SSE2 scalar floats ---
 Asm._sse(pfx uint, w bool, op, reg, rm uint):
  if pfx != 0: u8(pfx)
@@ -292,7 +290,6 @@ Asm.cvtts2si(dbl bool, r, x uint) uses alloc: _sse(if dbl: 0xf2 else: 0xf3, true
 Asm.cvtss2sd(d, s uint) uses alloc: _sse(0xf3, false, 0x5a, d, s)
 Asm.cvtsd2ss(d, s uint) uses alloc: _sse(0xf2, false, 0x5a, d, s)
 Asm.xorp(dbl bool, d, s uint) uses alloc: _sse(if dbl: 0x66 else: 0, false, 0x57, d, s)
-
 // --- Control flow & stack ---
 Asm.push(r uint) uses alloc { s = code.len; _rex(false, 0, 0, r, false); u8(0x50 + (r & 7)); _rec(s, XI_PUSH, r as byte, 0, 8, 0) }
 Asm.pop(r uint) uses alloc { s = code.len; _rex(false, 0, 0, r, false); u8(0x58 + (r & 7)); _rec(s, XI_POP, r as byte, 0, 8, 0) }
@@ -308,7 +305,10 @@ Asm.call_r(r uint) uses alloc { _rex(false, 0, 0, r, false); u8(0xff); _modrm(3,
 Asm.jmp_r(r uint) uses alloc { _rex(false, 0, 0, r, false); u8(0xff); _modrm(3, 4, r) }
 Asm.call_rip() uint uses alloc { u8(0xff); u8(0x15); rel32_slot() }
 Asm.leave_() uses alloc { s = code.len; u8(0xc9); _rec(s, XI_LEAVE, 0, 0, 0, 0) }
-Asm.ret_() uses alloc { s = code.len; u8(0xc3); _rec(s, XI_RET, 0, 0, 0, 0) }
+Asm.ret_() uses alloc:
+ s=code.len
+ if symbols: add_fix(x64_cfi.RET,s,0)
+ u8(0xc3);_rec(s,XI_RET,0,0,0,0)
 Asm.jmp_rel8(rel uint) uses alloc { s = code.len; u8(0xeb); u8(rel); _rec(s, XI_JMP8, 0, 0, 0, 0) }
 Asm.jcc_rel8(cc, rel uint) uses alloc { s = code.len; u8(0x70 | (cc & 15)); u8(rel); _rec(s, XI_JCC8, (cc & 15) as byte, 0, 0, 0) }
 Asm.rep_movsb() uses alloc { u8(0xf3); u8(0xa4) }

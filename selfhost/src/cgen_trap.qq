@@ -10,7 +10,7 @@ pkg contract(g *CGen, post bool) uses alloc mem:
   if post { if !g.con.need_ens(fid, i, g.release, g.unchecked): continue }
   elif !g.con.need_req(fid, i, g.release, g.unchecked): continue
   eid = g.sm.ctx.ids[start + i]; line = g.sm.ctx.exprs[eid].line
-  if g.debug: mark(g, file, line)
+  if g.has_lines(): mark(g,file,line)
   if g.trace: diff_trace.c_emit_line(g, line)
   m = g.eb.len; cval.emit_expr(g, eid)
   w(g,"if(!(");eb_flush(g,m);w(g,"))")
@@ -26,8 +26,10 @@ pkg enter(g *CGen, fid uint) uses alloc mem:
 
 pkg initializer(g *CGen,eid uint) uses alloc mem:
  ex=g.sm.ctx.exprs[eid]
- wb(g,'{')
- _enter(g,"<init>",ex.file,ex.line)
+ if g.debug&&g.need_trap:
+  wb(g,'{')
+  _enter(g,"<init>",ex.file,ex.line)
+ emit_line_dir(g,ex.file,ex.line)
 
 _enter(g *CGen,label str,file,line uint):
  w(g,"qq_frame qq_here={qq_top,"); _label(g,label); wb(g,',')
@@ -77,7 +79,7 @@ pkg note(g *CGen,line uint) uses alloc mem:
 
 pkg mark(g *CGen,file,line uint) uses alloc mem:
  emit_line_dir(g,file,line)
- note(g,line)
+ if g.debug: note(g,line)
 
 _report(g *CGen):
  w(g,"#ifndef QQ_SHARED\n#define QQ_SHARED static\n#endif\n")
@@ -96,6 +98,8 @@ _report(g *CGen):
 
 pkg emit(g *CGen) uses alloc mem:
  if !g.need_trap: return
+ w(g,"static ")
+ cgen_release_traps.declare(g,"trap")
  if g.debug: _report(g)
  else:
   w(g,"QQ_COLD static _Noreturn void qq_trap(uint32_t c){")

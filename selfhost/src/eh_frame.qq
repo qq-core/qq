@@ -1,0 +1,94 @@
+/// Call frame information for static Linux ELF64. Every PC is a byte offset in .text.
+import a64_asm: put16,put32
+import wasm_enc: uleb,sleb
+import std/bytes
+
+pkg struct Writer:
+ data Buf
+ record,pc uint
+
+// The CIE and each FDE are independently padded with DW_CFA_nop.
+pkg Writer.end() uses alloc mem:
+ while (data.len&7)!=0: data.push_byte(0)
+ bytes.write_u32_le(data[..],record,data.len-record-4)
+
+pkg Writer.cfa(reg,n uint) uses alloc:
+ data.push_byte(12)
+ uleb(&data,reg)
+ uleb(&data,n)
+
+// All three targets save eight-byte registers below the caller's stack pointer.
+pkg Writer.save(reg,distance uint) uses alloc:
+ data.push_byte((0x80|reg) as byte)
+ uleb(&data,distance/8)
+
+pkg Writer.restore(reg uint) uses alloc: data.push_byte((0xc0|reg) as byte)
+
+pkg Writer.remember() uses alloc: data.push_byte(10)
+pkg Writer.resume() uses alloc: data.push_byte(11)
+
+Writer._cie(machine uint) uses alloc mem:
+ x64=machine==elf64.EM_X86_64
+ arm=machine==elf64.EM_AARCH64
+ ra=if x64: 16 elif arm: 30 else: 1
+ sp=if x64: 7 elif arm: 31 else: 2
+ put32(&data,0)
+ put32(&data,0)
+ data.push("\x01zR\0")
+ uleb(&data,1)
+ sleb(&data,-8)
+ data.push_byte(ra as byte)
+ data.push("\x01\x1b") // DW_EH_PE_pcrel | DW_EH_PE_sdata4
+ cfa(sp,if x64: 8 else: 0)
+ if x64: save(ra,8)
+ else {data.push_byte(8);uleb(&data,ra)} // DW_CFA_same_value
+ end()
+
+pkg Writer.begin(machine,start,stop uint) uses alloc mem:
+ if data.len==0: _cie(machine)
+ record=data.len
+ pc=start
+ put32(&data,0)
+ put32(&data,record+4)
+ put32(&data,start) // Converted to a signed PC-relative address at final layout.
+ put32(&data,stop-start)
+ data.push_byte(0)
+
+pkg Writer.at(pos uint) uses alloc:
+ d=pos-pc
+ pc=pos
+ if d==0: return
+ if d<=63: data.push_byte((0x40|d) as byte)
+ elif d<=255 {data.push_byte(2);data.push_byte(d as byte)}
+ elif d<=65535 {data.push_byte(3);put16(&data,d)}
+ else {data.push_byte(4);put32(&data,d)}
+
+// Append both mapped sections before computing writable segment addresses.
+// Symbolized functions are emitted in increasing PC order, as required by
+// the .eh_frame_hdr binary search used by libunwind and perf.
+pkg Writer.attach(ro *Buf,text_len uint) (uint,uint) uses alloc mem:
+ if data.len==0: return (0,0)
+ while (ro.len&7)!=0: ro.push_byte(0)
+ at=ro.len
+ base=elf64.align_up(text_len,16)+at
+ ro.push(data.as_str())
+ put32(ro,0) // End of the FDE list.
+ hdr=ro.len
+ n=hdr-at
+ ro.push("\x01\x1b\x03\x3b") // v1, PC-relative pointer, u32 count, data-relative signed pairs.
+ put32(ro,0-n-4)
+ put32(ro,0)
+ p=4+bytes.read_u32_le(data[..],0)
+ while p<data.len:
+  start=bytes.read_u32_le(data[..],p+8)
+  bytes.write_u32_le(ro[..],at+p+8,start-(base+p+8))
+  put32(ro,start-base-n)
+  put32(ro,p-n)
+  p+=4+bytes.read_u32_le(data[..],p)
+ bytes.write_u32_le(ro[..],hdr+8,(ro.len-hdr-12)/8)
+ (n,ro.len-hdr)
+
+// The kernel enters _start without a caller.
+pkg Writer.root(reg uint) uses alloc:
+ data.push_byte(7)
+ uleb(&data,reg)

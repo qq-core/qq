@@ -28,13 +28,15 @@ pkg reserve_stack(a *Asm, n uint, linux bool = true) uses alloc:
 
 emit_epilog(g *RGen) uses alloc:
  if g.frameless { g.a.ret(); return }
- emit_rest_sregs(g); g.a.ld(RA, FP, -8); g.a.mv(T6, FP); g.a.ld(FP, T6, -16); g.a.mv(SP, T6); g.a.ret()
+ if g.a.bt.symbols: g.a.add_fix(rv64_cfi.EXIT,g.a.words.len,g.n_saved,0,false)
+ emit_rest_sregs(g);g.a.ld(RA,FP,-8);g.a.mv(T6,FP);g.a.ld(FP,T6,-16);g.a.mv(SP,T6);g.a.ret()
 
 // --- Public entrypoints ---
 emit_linux_elf_ex(sm *Sema,entry uint,release,is_test,unchecked bool,opts trap_table.Options) RvOut uses alloc mem:
- debug=opts.trace
+ debug=opts.symbols()
  g = init_gen(sm, true, release, false, unchecked)
- g.a.bt.active=debug
+ g.a.bt.active=opts.detailed()
+ g.a.bt.symbols=debug
  g.a.bt.compact=opts.compact(release)
  usage = reach.Usage{}
  _emit_reach_fns(&g, entry, is_test, debug, if debug: none else: &usage)
@@ -150,7 +152,7 @@ _emit_params(g *RGen, f FnInfo, hs, copy_descriptors bool):
 
 _emit_fn_once(g *RGen, fid uint, f FnInfo, hs, any_agg, frameless bool, tco_k uint):
  g.frameless = frameless; g.used_fp = false
- fp_p = if frameless: NO else: begin_frame(g, true)
+ fp_p=if frameless: NO else: rv64_cfi.begin(g)
  if !frameless && g.n_saved > 0: emit_save_sregs(g)
  nslots = (if hs: 1 else: 0) + (if f.recv != NO: 1 else: 0) + f.par_n
  copy_descriptors = any_agg && _can_copy_param_descriptors(g, f, nslots)
@@ -169,7 +171,7 @@ _emit_fn_once(g *RGen, fid uint, f FnInfo, hs, any_agg, frameless bool, tco_k ui
  if tco_k == 2: g.a.li(g.tco_acc_reg, 0)
  g.tco_pos = if tco_k != 0: g.a.pos() else: NO
  rv64_stmt.emit_fn_body(g, fid)
- if !frameless: patch_frame(g, fp_p, true)
+ if !frameless: rv64_cfi.finish(g,fp_p)
 
 _emit_fn(g *RGen, fid uint):
  f = g.sm.fns[fid]
@@ -186,7 +188,8 @@ _emit_fn(g *RGen, fid uint):
  nslots = (if hs: 1 else: 0) + (if f.recv != NO: 1 else: 0) + f.par_n
  any_agg = false
  for i..f.par_n { if !is_scalar(g.sm, g.sm.fparams[f.par_s + i].ty): any_agg = true }
- base = (2 + g.n_saved) * 8; try_fl = !g.a.bt.active && g.is_leaf && g.n_saved == 0 && g.tmax == base && nslots <= 8 && !any_agg && (!hs || g.sret_reg != 0) && tco_k != 2
+ base=(2+g.n_saved)*8
+ try_fl=!g.a.bt.symbols&&g.is_leaf&&g.n_saved==0&&g.tmax==base&&nslots<=8&&!any_agg&&(!hs||g.sret_reg!=0)&&tco_k!=2
  fn_s = g.a.pos(); fx_s = g.a.fixups.len; t0 = g.tcur; m0 = g.tmax; p0 = g.tpin
  _emit_fn_once(g, fid, f, hs, any_agg, try_fl, tco_k)
  if try_fl && g.used_fp:
@@ -198,7 +201,7 @@ _emit_fn(g *RGen, fid uint):
 
 _emit_init(g *RGen, glive const []bool):
  has_gi = rv_reg.plan_glob(g, glive)
- fp_p = begin_frame(g, true)
+ fp_p=rv64_cfi.begin(g)
  emit_vtables(g)
  if has_gi:
   for gi..g.sm.globals.len:
@@ -209,7 +212,7 @@ _emit_init(g *RGen, glive const []bool):
    else { ts = alloc_tmp(g, 8, 8); st_w_fp(g, A0, ts); emit_glob_addr(&g.a, T0, g.glob_off[gi]); ld_w_fp(g, T1, ts); emit_copy(g, T0, T1, g.sm.ty_size(gl.ty)) }
    reset_tmp(g, m)
  emit_epilog(g)
- patch_frame(g, fp_p, true)
+ rv64_cfi.finish(g,fp_p)
 
 // Entry code only targets earlier positions. JAL reaches back one MiB.
 _entry_transfer(a *Asm, pos uint, tail bool=false):

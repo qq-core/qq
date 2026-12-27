@@ -13,12 +13,12 @@ HI = 3
 struct Site: fid, file, line, code, detail uint
 
 pkg struct Debug:
- active,compact,bare,has_trap,bounds bool
+ active,compact,bare,has_trap,bounds,symbols bool
  here SourceLoc
  fid, fmt uint
  sites Vec<Site>
 
-pkg Debug.locations() bool: active||compact
+pkg Debug.locations() bool: symbols||compact
 
 pkg Debug.key(code uint) uint: if compact: trap_table.key(code,here.file,here.line,&bare) else: code
 

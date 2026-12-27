@@ -13,6 +13,8 @@ _is_rv32_raw(t str) bool: t in "riscv32-raw","rv32-raw"
 pkg is_native(t str) bool:
  _is_a64(t)||t=="aarch64-linux"||_is_x64_lin(t)||_is_x64_win(t)||_is_rv64_linux(t)
 
+pkg can_profile(t str) bool: is_native(t)&&!_is_x64_win(t)
+
 can_verify(t str) bool: is_native(t)||_is_wasm(t)||_is_wasi(t)||_is_web(t)||_is_rv32_raw(t)
 
 canon_target(t str) str:
@@ -218,7 +220,7 @@ pkg emit_native(sp *Pool,sm *tys.Sema,entry uint,tgt str,release,is_test,uncheck
   use r=rv64_gen.emit_linux_elf_ex(sm,entry,release,is_test,unchecked,debug)
   return _finish_direct(sp,sm,files,tgt,release,verify_out,rpath,out,r.ok,r.err,&r.data,true)
  if _is_a64(tgt):
-  use b=a64_gen.emit_macho_ex(sm,entry,release,is_test,unchecked)
+  use b=a64_gen.emit_macho_ex(sm,entry,release,is_test,unchecked,debug.symbols())
   return _finish_direct(sp,sm,files,tgt,release,verify_out,rpath,out,b.len>0,
    "aarch64: frame/branch out of range",&b,true)
  if tgt=="aarch64-linux":

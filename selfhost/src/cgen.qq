@@ -23,6 +23,8 @@ struct CGen:
  traps cgen_release_traps.Table
  aoff, alen, clos_lids Vec<uint>
 
+pkg CGen.has_lines() bool: debug_paths.len!=0
+
 is_elid(g *CGen, eid uint) bool: eid < g.elid.len && g.elid[eid]
 is_seq_kind(k uint) bool: bk_util.is_seq_kind(k)
 
@@ -115,30 +117,33 @@ _runtime_needs(g *CGen, is_test bool):
  g.need_stdio = nt || hf || g.trace || has(g, BI_PUTS) || has(g, BI_EPUTS)
 
 emit_c_ex(sm *Sema,entry uint,release,is_test,unchecked bool,
- trace bool=false,debug bool=false,strip_traps bool=false) str uses alloc mem:
- emit_with_abi(sm,cgen_extern.records(sm),entry,release,is_test,unchecked,trace,debug,strip_traps=strip_traps)
+ trace bool=false,debug bool=false,strip_traps bool=false,profile bool=false) str uses alloc mem:
+ emit_with_abi(sm,cgen_extern.records(sm),entry,release,is_test,unchecked,trace,debug,
+  strip_traps=strip_traps,profile=profile)
 
 pkg emit_with_abi(sm *Sema,abi Vec<str>,entry uint,release,is_test,unchecked bool,
- trace bool=false,debug bool=false,library ?str=none,strip_traps bool=false) str uses alloc mem:
+ trace bool=false,debug bool=false,library ?str=none,strip_traps bool=false,profile bool=false,
+ exports ?const *Vec<uint>=none) str uses alloc mem:
  cap = sm.ctx.stmts.len * 104
  if cap < 8192: cap = 8192
  ctys = vec.filled<str>(sm.tys.len, "")
  callbacks = vec.new<uint>()
  use costs = if release && !debug && !trace: vec.filled<reach.InlineCost>(sm.fns.len, reach.InlineCost{}) else: vec.new<reach.InlineCost>()
  usage = reach.Usage{costs=costs[..] addressed=vec.zeros<bool>(sm.fns.len)}
- r = reach.compute(sm, entry, is_test, callbacks=if release && !trace: &callbacks else: none, usage=&usage)
+ r=reach.compute(sm,entry,is_test,roots=exports,callbacks=if release&&!trace: &callbacks else: none,usage=&usage)
  const_self = cgen_self.compute(sm, &r)
  g = CGen{=sm =abi =usage out=str.buf_with_cap(cap) eb=str.buf_with_cap(65536) cur_fn=NO crc_operand=NO
   =release =unchecked =trace =debug need_capture=cgen_proc.has_capture_proc(sm, &r)
   clean=vec.new<Cleanup>() =ctys =callbacks elid=vec.new<bool>() con=verify_contract.con_elid_new()
   =const_self aoff=vec.with_cap<uint>(32) alen=vec.with_cap<uint>(32) clos_lids=vec.new<uint>()}
- g.traps.on=release&&!debug&&!trace&&!strip_traps&&library==none
+ g.traps.on=release&&!debug&&!trace&&!strip_traps
  // Require the complete scalar fallback before enabling the hardware fold.
  if has(&g, BI_CRC32_U8) && has(&g, BI_CRC32_U32) && has(&g, BI_CRC32_U64):
   g.need_crc32_str = cgen_isa.has_crc32_str(sm, &r)
+ // Profiling uses source directives without the debug trap stack.
+ if debug||profile: g.debug_paths=cgen_rt.debug_paths(sm.ctx)
  if debug:
   // Debug frames precede the operations that can trap.
-  g.debug_paths = cgen_rt.debug_paths(sm.ctx)
   g.need_div = g.usage.divide; g.need_idx = !unchecked && g.usage.index; g.need_slice = !unchecked && g.usage.slice
   _runtime_needs(&g, is_test)
  if !g.unchecked && (g.usage.index || g.usage.slice || g.usage.contract): verify.compute_elidable_ex(sm.ctx, sm, &r.fn_live, false, false, &g.elid, &g.con)
@@ -430,7 +435,20 @@ _emit_fn_sig(g *CGen, fid uint):
  if !any: w(g, "void")
  wb(g, ')')
 
+// User link names cannot start with a dot. The final numeric ID keeps truncated names distinct.
+_profile_symbol(g *CGen,fid uint,name *Buf):
+ name.clear()
+ f=&g.sm.fns[fid]
+ if f.module>0&&f.module<g.sm.ctx.mods.len:
+  name.push(g.sm.ctx.mods[f.module].name);name.push_byte('.')
+ diff_trace.push_fn_name(g.sm,fid,name)
+ w(g,"\n#if defined(__GNUC__) || defined(__clang__)\nQQ_SYM(\".qq.")
+ start=if name.len>96: name.len-96 else: 0
+ for b in name.as_str()[start..]: wb(g,if str.is_alnum(b)||b=='.': b else: '_')
+ wb(g,'.');wu(g,fid);w(g,"\")\n#endif\n")
+
 _emit_fn_decls(g *CGen, r *reach.Reach):
+ use name=str.buf_new()
  for i..g.sm.fns.len:
   if !r.fn_live[i]: continue
   // Clang repeatedly optimizes the expanded body at each sole call site.
@@ -439,7 +457,9 @@ _emit_fn_decls(g *CGen, r *reach.Reach):
    c = g.usage.costs[i]
    if c.stmts >= 96 && c.caller != 0 && !g.usage.addressed[c.caller - 1] && g.usage.costs[c.caller - 1].caller != 0:
     w(g, "#ifdef __clang__\n__attribute__((noinline))\n#endif\n")
-  _emit_fn_sig(g, i); w(g, ";\n")
+  _emit_fn_sig(g,i)
+  if g.has_lines(): _profile_symbol(g,i,&name)
+  w(g,";\n")
 
 _emit_iimpls(g *CGen, r *reach.Reach):
  sm = g.sm
@@ -457,7 +477,7 @@ emit_line_dir(g *CGen, file, line uint) uses alloc mem:
 _emit_fn_defs(g *CGen, r *reach.Reach):
  for i..g.sm.fns.len:
   if !r.fn_live[i]: continue
-  if g.debug { f = g.sm.fns[i]; emit_line_dir(g, f.file, f.line) }
+  if g.has_lines() {f=g.sm.fns[i];emit_line_dir(g,f.file,f.line)}
   _emit_fn_sig(g, i); w(g, " {\n")
   if g.need_capture && cgen_proc.is_capture_proc(g.sm, &g.sm.fns[i]):
    w(g, "return qq_capture_proc(qqv_0,qqv_1,qqv_2,qqv_3,qqv_4);\n}\n"); continue

@@ -7,7 +7,7 @@ pkg struct Table:
  on bool
  sites Vec<Site>
 
-pkg add(t *Table,code,file,line uint) uint uses alloc:
+add(t *Table,code,file,line uint) uint uses alloc:
  id=t.sites.len
  t.sites.push(Site{code,file,line})
  id
@@ -22,16 +22,22 @@ _text(g *CGen,names str):
   wu(g,names[i] as uint);wb(g,',')
  wb(g,'}')
 
+// An external C function can have the same name as an internal helper.
+// Keep the assembly symbol outside the C identifier namespace even when
+// another translation unit calls the shared reporter.
+pkg declare(g *CGen,name str):
+ w(g,"QQ_COLD _Noreturn void qq_");w(g,name);w(g,"(uint32_t)\n")
+ w(g,"#if defined(__GNUC__) || defined(__clang__)\nQQ_SYM(\".qq.")
+ w(g,name);w(g,"\")\n#endif\n;\n")
+
 // C11 split compilation includes the preamble in every translation unit.
 // Only the primary one owns the table and the cold reporter.
 pkg emit(g *CGen) uses alloc mem:
  if g.traps.sites.len==0: return
  w(g,"#if defined(__GNUC__) || defined(__clang__)\n#define QQ_CHECK __attribute__((always_inline))\n")
  w(g,"#else\n#define QQ_CHECK\n#endif\n")
- // Keep the assembly name outside the C identifier namespace. This also
- // isolates the split definition from a bundled C function named qq_fail.
- w(g,"#ifndef QQ_SHARED\nstatic\n#endif\nQQ_COLD _Noreturn void qq_fail(uint32_t)\n")
- w(g,"#if defined(__GNUC__) || defined(__clang__)\nQQ_SYM(\".qq.fail\")\n#endif\n;\n")
+ w(g,"#ifndef QQ_SHARED\nstatic\n#endif\n")
+ declare(g,"fail")
  w(g,"#ifndef QQ_SECONDARY\nQQ_COLD _Noreturn void qq_fail(uint32_t id){\n")
 
  // Use relative offsets so a position-independent executable has no pointer relocations here.

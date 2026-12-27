@@ -123,7 +123,8 @@ _put_at(base uint, end *uint, off uint, src const *byte, n uint):
  if n > 0: memcpy((base + off) as *byte, src, n)
  if off + n > *end: *end = off + n
 
-build_macho(l *MachoLayout, code_p const *byte, code_len uint, ro const *Buf, imps *Vec<str>, data_sz, entry_off uint) Buf uses alloc mem:
+pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,imps *Vec<str>,
+ data_sz,entry_off uint,syms const []elf64.Sym) Buf uses alloc mem:
  // 1. 12-byte ARM64 GOT stubs
  stubs = str.buf_with_cap(imps.len * 12)
  mask = ~0xfff
@@ -152,6 +153,7 @@ build_macho(l *MachoLayout, code_p const *byte, code_len uint, ro const *Buf, im
  le_pre = str.buf_with_cap(fixups.len + 16)
  le_pre.push(fixups.as_str())
  pad_to(&le_pre, 16)
+ symbols=macho_symbols.append(&le_pre,l,syms)
  cs_off = l.le_fileoff + le_pre.len
  cpg = 1 << CS_PAGE_SHIFT
  nslots = (cs_off + cpg - 1) / cpg
@@ -184,10 +186,10 @@ build_macho(l *MachoLayout, code_p const *byte, code_len uint, ro const *Buf, im
   put32(&cmds, LC_DYLD_CHAINED_FIXUPS); put32(&cmds, 16)
   put32(&cmds, l.le_fileoff); put32(&cmds, fixups.len); ncmds++
  put32(&cmds, LC_SYMTAB); put32(&cmds, 24)
- for _i..4: put32(&cmds, 0)
+ symbols.symtab(&cmds)
  ncmds++
  put32(&cmds, LC_DYSYMTAB); put32(&cmds, 80)
- for _i..18: put32(&cmds, 0)
+ symbols.dysymtab(&cmds)
  ncmds++
  dlen = align_up(12 + 14, 8)
  put32(&cmds, LC_LOAD_DYLINKER); put32(&cmds, dlen); put32(&cmds, 12)

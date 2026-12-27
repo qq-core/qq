@@ -1,0 +1,121 @@
+/// Linux AArch64 frame records for positive-offset x29 frames.
+import a64_asm.*
+import a64_gen: AGen
+
+LINE=10
+_FRAME=11
+_EXIT=12
+_PROBE=13
+
+pkg marker(kind uint) bool: LINE<=kind<=_PROBE
+
+// Capture finalized frame size and every actual restore before patching consumes
+// the list. Frame markers are metadata and never restrict register retargeting.
+pkg finish(g *AGen,p uint) uses alloc mem:
+ patch(g,p)
+ if !g.a.bt.locations(): a64_chk.flush_trap_stubs(g)
+ g.a.no_retarget=g.a.words.len
+
+pkg patch(g *AGen,p uint) uses alloc mem:
+ if !g.a.bt.symbols||!g.is_linux {a64_opt4.patch_pos_frame(g,p);return}
+ n=pool.align_u(g.tmax,16)
+ g.a.fixups.push(Fixup{_FRAME,p,n,g.n_saved,false})
+ first=g.a.fixups.len
+ for i..g.ep_patches.len: g.a.fixups.push(Fixup{_EXIT,g.ep_patches[i],n,g.n_saved,false})
+ end=g.a.fixups.len
+ th=g.a.pos()
+ a64_opt4.patch_pos_frame(g,p)
+ if g.has_err||g.a.pos()==th: return
+ // Large frame allocation touches pages first. Deallocation uses a four-word
+ // thunk unless an immediate add with a 12-bit shift fits.
+ q=g.a.pos()
+ if n&4095!=0||n>>12>4095: q-=(end-first)*4
+ g.a.fixups.push(Fixup{_PROBE,th,q,n,true})
+ while q<g.a.pos():
+  g.a.fixups.push(Fixup{_PROBE,q,q+4,n,false})
+  q+=4
+
+_save(w *eh_frame.Writer,fx Fixup) uses alloc:
+ p=fx.idx*4
+ w.at(p+4)
+ w.cfa(SP,fx.a)
+ w.at(p+8)
+ w.save(FP,fx.a)
+ w.save(LR,fx.a-8)
+ w.at(p+12)
+ w.cfa(FP,fx.a)
+ for i..fx.b:
+  if (i&1)==0: w.at(p+16+(i>>1)*4)
+  w.save(19+i,fx.a-16-i*8)
+
+_restore(w *eh_frame.Writer,fx Fixup,end uint) uses alloc:
+ p=fx.idx*4
+ after=p+8
+ if after<end: w.remember()
+ for i..fx.b:
+  if (i&1)==0: w.at(p-((fx.b+1)/2-(i>>1))*4)
+  w.restore(19+i)
+ w.at(p)
+ w.cfa(SP,fx.a)
+ w.restore(FP)
+ w.restore(LR)
+ w.at(p+4)
+ w.cfa(SP,0)
+ if after<end {w.at(after);w.resume()}
+
+_thunk(w *eh_frame.Writer,fx Fixup,saved,end uint) uses alloc:
+ // Each adjustment thunk has its own SP rule. A cold check after
+ // the thunks still uses the body's frame pointer and saved LR.
+ after=fx.a*4
+ w.at(fx.idx*4)
+ if after<end: w.remember()
+ w.cfa(SP,if fx.tail: 0 else: fx.b)
+ w.restore(FP)
+ w.restore(LR)
+ for i..saved: w.restore(19+i)
+ // The last instruction branches back after the actual stack adjustment.
+ w.at((fx.a-1)*4)
+ w.cfa(SP,if fx.tail: fx.b else: 0)
+ if after<end {w.at(after);w.resume()}
+
+_entry(w *eh_frame.Writer,start,end uint) uses alloc:
+ // The hosted wrapper has its own 96-byte pre-indexed frame.
+ w.at(start+4)
+ w.cfa(SP,96)
+ w.save(FP,96)
+ w.save(LR,88)
+ w.at(start+8)
+ w.cfa(FP,96)
+ w.at(start+12)
+ w.save(19,80);w.save(20,72)
+ w.at(start+16)
+ w.save(21,64);w.save(22,56)
+ w.at(end-16)
+ w.restore(21);w.restore(22)
+ w.at(end-12)
+ w.restore(19);w.restore(20)
+ w.at(end-4)
+ w.cfa(SP,0)
+ w.restore(FP)
+ w.restore(LR)
+
+pkg collect(g *AGen,syms const *Vec<elf64.Sym>,main,start uint,d *debug_elf.Build) uses alloc mem:
+ i=0
+ for s in *syms:
+  end=s.off+s.size
+  d.begin(g.sm,g.fn_end[..],4,elf64.EM_AARCH64,s)
+  if s.off==start*4: d.w.root(LR)
+  elif s.off==main*4: _entry(&d.w,s.off,end)
+  else:
+   saved=0
+   while i<g.a.fixups.len:
+    fx=g.a.fixups[i]
+    if fx.idx*4>=end: break
+    i++
+    if fx.idx*4<s.off: continue
+    if fx.kind==LINE: d.rows.push(dwarf_line.Row{fx.idx*4,fx.a,fx.b})
+    elif fx.kind==_FRAME {_save(&d.w,fx);saved=fx.b}
+    elif fx.kind==_EXIT: _restore(&d.w,fx,end)
+    elif fx.kind==_PROBE: _thunk(&d.w,fx,saved,end)
+  d.end(s)
+ d.finish(g.sm,syms,g.a.pos()*4,&g.ro)

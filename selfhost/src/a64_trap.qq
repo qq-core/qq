@@ -13,7 +13,7 @@ struct Location: fid, file, line, parent uint
 struct Check: where Location, kind, left, right uint
 
 pkg struct Debug:
- active,compact,bare,bounds bool
+ active,compact,bare,bounds,symbols bool
  here Location
  sites Vec<Location>
  pending Vec<Check>
@@ -34,7 +34,8 @@ pkg enter(g *AGen, eid uint) Location:
  g.a.bt.here.file = ex.file; g.a.bt.here.line = ex.line
  prev
 
-pkg statement(g *AGen, st ast.Stmt):
+pkg statement(g *AGen,st ast.Stmt) uses alloc:
+ if g.a.bt.symbols&&g.is_linux: g.a.fixups.push(Fixup{a64_cfi.LINE,g.a.words.len,st.file,st.line,false})
  g.a.bt.here.file = st.file; g.a.bt.here.line = st.line
 
 pkg inline_push(g *AGen, fid uint) uses alloc:
@@ -236,7 +237,9 @@ pkg elf(g *AGen,rt *a64_rt.RtOut,main,start uint,debug bool) a64_linux.LinkOut u
  use syms=if debug:
   elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,4,g.init_pos,g.init_end,main,start,start,g.a.pos()*4)
  else: vec.new<elf64.Sym>()
- a64_linux.link_elf64(&g.a,&g.fn_pos,rt,&g.ro,start*4,&syms)
+ use d=debug_elf.Build{}
+ if debug: a64_cfi.collect(g,&syms,main,start,&d)
+ a64_linux.link_elf64(&g.a,&g.fn_pos,rt,&g.ro,start*4,&syms,&d)
 
 // Branches in the function target local stubs within the conditional range.
 // Each surviving stub jumps to the shared reporter with a record address.

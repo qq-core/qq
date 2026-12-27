@@ -37,7 +37,7 @@ emit_fn_tail(g *AGen, fid, bs0, bn0 uint) uses alloc mem:
    lsid = g.sm.ctx.ids[bs + bn - 1]; lst = g.sm.ctx.stmts[lsid]
    if !(lst.kind in SK_TRUST,SK_EXPR,SK_IF,SK_MATCH) { _emit_stmts(g, bs, bn); emit_default_ret(g); return }
    _emit_stmts(g, bs, bn - 1, 1)
-   if g.a.bt.locations(): a64_trap.statement(g,lst)
+   if g.a.bt.locations()||g.a.bt.symbols: a64_trap.statement(g,lst)
    if lst.kind == SK_TRUST && lst.b > 0 { bs = lst.a; bn = lst.b; continue }
    if lst.kind == SK_EXPR || lst.kind == SK_IF || lst.kind == SK_MATCH || lst.kind == SK_TRUST:
     if lst.kind == SK_EXPR && _emit_fast_ret(g, lst.a): return
@@ -117,7 +117,7 @@ _emit_stmts(g *AGen, s, n uint, tail_ex uint = 0, allow_uf bool = true):
  i = 0; no_dr = g.cur_fn == NO || !drop_plan.fn_has_drops(g.sm, g.cur_fn)
  while i < n && !g.bail_fp:
   if g.crc_stubs.len >= 2 { a64_crc.maybe_flush_crc(g) }; id0 = g.sm.ctx.ids[s + i]; adv = 0; k0 = g.sm.ctx.stmts[id0].kind
-  if g.a.bt.compact: a64_trap.statement(g,g.sm.ctx.stmts[id0])
+  if g.a.bt.compact||g.a.bt.symbols: a64_trap.statement(g,g.sm.ctx.stmts[id0])
   if !g.a.bt.active && i + 1 < n:
    if k0 == SK_EXPR && g.clean.len == 0 && g.cur_fn != NO && g.sm.fns[g.cur_fn].ret == tys.T_VOID:
     st1 = g.sm.ctx.stmts[g.sm.ctx.ids[s + i + 1]]
@@ -139,7 +139,7 @@ emit_block_val(g *AGen, s, n, rslot, rty uint, bbase uint = NO) uses alloc mem:
  base = if bbase != NO: bbase else: g.clean.len; sk = NO
  if n > 0:
   _emit_stmts(g, s, n - 1, 1); lsid = g.sm.ctx.ids[s + n - 1]; lst = g.sm.ctx.stmts[lsid]
-  if g.a.bt.locations(): a64_trap.statement(g,lst)
+  if g.a.bt.locations()||g.a.bt.symbols: a64_trap.statement(g,lst)
   if rty != tys.T_VOID && rslot != 0:
    if lst.kind == SK_EXPR { sk = drop_plan.ret_skip_lid(g.sm, g.cur_fn, lst.a); m = g.tcur; _emit_store_to(g, lst.a, rty, rslot); reset_tmp(g, m) }
    elif lst.kind == SK_IF: emit_if_val(g, lst.a, rslot, rty)
@@ -207,7 +207,7 @@ _init_scalar(g *AGen, si tys.StmtInfo, eid uint):
 
 emit_stmt(g *AGen, sid uint) uses alloc mem:
  m = g.tcur; st = g.sm.ctx.stmts[sid]; si = g.sm.sinfo[sid]; k = st.kind
- if g.a.bt.locations(): a64_trap.statement(g,st)
+ if g.a.bt.locations()||g.a.bt.symbols: a64_trap.statement(g,st)
  if k == SK_EXPR { if !a64_move.try_emit(g, st.a): emit_val(g, st.a, 0) }
  elif k == SK_DECL:
   lo = g.loc_off[si.var_id]

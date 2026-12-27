@@ -1,4 +1,4 @@
-/// Shared static zero-libc ELF64 executable linker (x86-64 and AArch64).
+/// Shared static ELF64 executable linker for Linux x86-64, AArch64 and RV64.
 /// Emits 3 program headers (RX PT_LOAD, page-separated RW PT_LOAD, RW PT_GNU_STACK)
 /// plus `.text`, `.rodata`, `.data`, `.bss`, and `.shstrtab` section headers.
 
@@ -82,23 +82,35 @@ _build_shstrtab(with_syms bool) Buf:
 collect_fn_syms(sm const *tys.Sema, sp *pool.Pool, fn_pos, fn_end const *Vec<uint>, scale, init_pos, init_end, main_pos, main_end, start_pos, text_len uint) Vec<Sym> uses alloc:
  out = vec.with_cap<Sym>(sm.fns.len + 4)
  use tmp = str.buf_with_cap(64)
+ // A method and a module function can share a display name. Reserve
+ // generated names first and resolve remaining ties in function order.
+ use used=map.str_with_cap(sm.fns.len+3)
+ if init_end>init_pos: used.set("__qq_init",0)
+ if main_end>main_pos: used.set("__qq_entry",0)
+ if text_len>start_pos*scale: used.set("_start",0)
  for fid..sm.fns.len:
   if fid >= fn_pos.len || fid >= fn_end.len || fn_end[fid] <= fn_pos[fid]: continue
   f = &sm.fns[fid]
   tmp.clear()
-  if f.is_test { tmp.push("test."); tmp.push(f.name) }
+  if f.is_test {tmp.push("test.");trap_table.append_clean(&tmp,f.name)}
   else:
-   if f.module > 0 && f.module < sm.ctx.mods.len { tmp.push(sm.ctx.mods[f.module].name); tmp.push_byte('.') }
+   if f.module>0&&f.module<sm.ctx.mods.len:
+    trap_table.append_clean(&tmp,sm.ctx.mods[f.module].name);tmp.push_byte('.')
    if f.recv != ast.NO { tmp.push(sm.recv_name(f.recv)); tmp.push_byte('.') }
    tmp.push(f.name)
-   if f.is_mono && f.recv == ast.NO { tmp.push_byte('$'); tmp.push_u64(fid) }
-  out.push(Sym{name=sp.dup(tmp.as_str()) off=fn_pos[fid] * scale size=(fn_end[fid] - fn_pos[fid]) * scale})
+   // Generic receivers from different modules may share the same display name.
+   if f.is_mono {tmp.push_byte('$');tmp.push_u64(fid)}
+  while used.has(tmp.as_str()) {tmp.push_byte('$');tmp.push_u64(fid)}
+  name=sp.dup(tmp.as_str())
+  used.set(name,0)
+  out.push(Sym{name=name off=fn_pos[fid]*scale size=(fn_end[fid]-fn_pos[fid])*scale})
  if init_end > init_pos: out.push(Sym{name="__qq_init" off=init_pos * scale size=(init_end - init_pos) * scale})
  if main_end > main_pos: out.push(Sym{name="__qq_entry" off=main_pos * scale size=(main_end - main_pos) * scale})
  if text_len > start_pos * scale: out.push(Sym{name="_start" off=start_pos * scale size=text_len - start_pos * scale})
  out
 
-emit_elf64(machine, base_va, page_sz, entry_off uint, text, ro, data str, bss_sz uint, syms ?const *Vec<Sym> = none) Buf uses alloc mem:
+emit_elf64(machine,base_va,page_sz,entry_off uint,text,ro,data str,bss_sz uint,
+ syms ?const *Vec<Sym>=none,debug ?const *debug_elf.Build=none) Buf uses alloc mem:
  pg = if page_sz < 1: PAGE_X64 else: page_sz
  l = compute_layout(base_va, pg, text.len, ro.len, data.len)
  rx_end = l.ro_off + ro.len
@@ -118,8 +130,33 @@ emit_elf64(machine, base_va, page_sz, entry_off uint, text, ro, data str, bss_sz
  sym_off = align_up(data_end, 8)
  symstr_off = if has_syms: align_up(sym_off + symtab.len, 8) else: data_end
  str_off = if has_syms: align_up(symstr_off + strtab.len, 8) else: align_up(data_end, 8)
- shoff = align_up(str_off + shstr.len, 8)
- shnum = if has_syms: 8 else: 6
+ shnum=if has_syms: 8 else: 6
+ // Only unwind records belong in the mapped image. Debug sections follow
+ // the symbol tables and never move a writable segment or change its size.
+ frames=0
+ header=0
+ frame_name=shstr.len
+ header_name=0
+ line_name=0
+ info_name=0
+ abbrev_name=0
+ extra=0
+ if d=debug:
+  frames=d.frames
+  if frames!=0:
+   header=d.header
+   shstr.push(".eh_frame\0")
+   header_name=shstr.len
+   shstr.push(".eh_frame_hdr\0")
+   shnum+=2
+  if d.line.len!=0:
+   line_name=shstr.len;shstr.push(".debug_line\0")
+   info_name=shstr.len;shstr.push(".debug_info\0")
+   abbrev_name=shstr.len;shstr.push(".debug_abbrev\0")
+   extra=d.line.len+d.info.len+d.abbrev.len
+   shnum+=3
+ debug_off=str_off+shstr.len
+ shoff=align_up(debug_off+extra,8)
  bss_end = (l.bss_va - l.data_va) + bss_sz
  rw_msz = align_up(if bss_end < 16: 16 else: bss_end, pg)
 
@@ -156,18 +193,35 @@ emit_elf64(machine, base_va, page_sz, entry_off uint, text, ro, data str, bss_sz
   _pad_off(&b, symstr_off); b.push(strtab.as_str())
  _pad_off(&b, str_off)
  b.push(shstr.as_str())
+ if d=debug:
+  b.push(d.line.as_str())
+  b.push(d.info.as_str())
+  b.push(d.abbrev.as_str())
  _pad_off(&b, shoff)
 
  // Section headers: 0=NULL, 1=.text, 2=.rodata, 3=.data, 4=.bss, 5=.shstrtab[, 6=.symtab, 7=.strtab]
  d_shoff = if data.len > 0: l.data_off else: rx_end
  _put_shdr(&b, 0, 0, 0, 0, 0, 0, 0)
  _put_shdr(&b, 1, _SHT_PROGBITS, _SHF_ALLOC | _SHF_EXEC, l.text_va, l.text_off, text.len, 16)
- _put_shdr(&b, 7, _SHT_PROGBITS, _SHF_ALLOC, l.ro_va, l.ro_off, ro.len, 16)
+ ro_size=ro.len-frames-header
+ _put_shdr(&b,7,_SHT_PROGBITS,_SHF_ALLOC,l.ro_va,l.ro_off,ro_size,16)
  _put_shdr(&b, 15, _SHT_PROGBITS, _SHF_ALLOC | _SHF_WRITE, l.data_va, d_shoff, data.len, 16)
  _put_shdr(&b, 21, _SHT_NOBITS, _SHF_ALLOC | _SHF_WRITE, l.bss_va, data_end, bss_sz, 16)
  _put_shdr(&b, 26, _SHT_STRTAB, 0, 0, str_off, shstr.len, 1)
  if has_syms:
   _put_shdr_ex(&b, 36, _SHT_SYMTAB, 0, 0, sym_off, symtab.len, 7, 1, 8, _SYM_SZ)
   _put_shdr_ex(&b, 44, _SHT_STRTAB, 0, 0, symstr_off, strtab.len, 0, 0, 1, 0)
+ if frames!=0:
+  _put_shdr(&b,frame_name,_SHT_PROGBITS,_SHF_ALLOC,l.ro_va+ro_size,l.ro_off+ro_size,frames,8)
+  h=ro_size+frames
+  _put_shdr(&b,header_name,_SHT_PROGBITS,_SHF_ALLOC,l.ro_va+h,l.ro_off+h,header,4)
+ if d=debug:
+  if d.line.len!=0:
+   off=debug_off
+   _put_shdr(&b,line_name,_SHT_PROGBITS,0,0,off,d.line.len,1)
+   off+=d.line.len
+   _put_shdr(&b,info_name,_SHT_PROGBITS,0,0,off,d.info.len,1)
+   off+=d.info.len
+   _put_shdr(&b,abbrev_name,_SHT_PROGBITS,0,0,off,d.abbrev.len,1)
  shstr.close()
  b

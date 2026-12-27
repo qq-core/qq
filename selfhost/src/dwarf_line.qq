@@ -1,0 +1,125 @@
+/// DWARF v4 for the three Linux ELF64 targets. Offsets are bytes from .text.
+/// End each function with {end, ast.NO, 0} so gaps never inherit a source line.
+import a64_asm: put16,put32,put64
+import wasm_enc: uleb,sleb
+import std/bytes
+
+pkg struct Row: off,file,line uint
+
+// A relative source path lets debuggers open nested files from the build
+// directory. Do not embed an absolute checkout or an SDK installation path.
+_file(sm const *tys.Sema,id uint,b *Buf) uses alloc:
+ f=&sm.ctx.files[id]
+ if f.sdk_name.len!=0: trap_table.append_clean(b,f.sdk_name)
+ elif source_path.is_absolute(f.path)||source_path.has_drive(f.path): trap_table.label(sm,id,b)
+ else: trap_table.append_clean(b,f.path)
+
+// DW_LNS_advance_line is signed. Typical adjacent rows use one special opcode
+// for both deltas, with line_base = -5, line_range = 14 and opcode_base = 13.
+_row(b *Buf,pc uint,delta int) uses alloc:
+ d=delta
+ if d < -5||d > 8:
+  b.push_byte(3);sleb(b,d);d=0
+ op=13+((d+5) as uint)
+ if pc > (255-op)/14:
+  b.push_byte(2);uleb(b,pc)
+ elif pc!=0: op+=pc*14
+ b.push_byte(if op==18: 1 else: op as byte)
+
+_end(b *Buf,n uint) uses alloc:
+ if n!=0 {b.push_byte(2);uleb(b,n)}
+ b.push("\0\x01\x01") // DW_LNE_end_sequence
+
+_program(rows const []Row,ids const []uint,base,size uint,b *Buf) uses alloc:
+ active=false
+ pc=0
+ file=1
+ line=1
+ i=0
+ while i<rows.len:
+  off=rows[i].off
+  if off>=size: break
+  // Folding can put several statements at one PC. Keep the last valid
+  // location there, even if some intervening expressions have no line.
+  id=0
+  ln=0
+  while i<rows.len&&rows[i].off==off:
+   r=rows[i];i++
+   if r.file==ast.NO&&r.line==0:
+    if active&&off>=pc {_end(b,off-pc);active=false}
+    id=0
+   elif r.file<ids.len&&r.line!=0 {id=ids[r.file];ln=r.line}
+  if id==0||off<pc: continue
+  if !active:
+   b.push("\0\x09\x02");put64(b,base+off) // DW_LNE_set_address
+   pc=off;file=1;line=1;active=true
+  elif id==file&&ln==line: continue
+  if id!=file {b.push_byte(4);uleb(b,id);file=id}
+  _row(b,off-pc,(ln as int)-(line as int))
+  pc=off;line=ln
+ if active: _end(b,size-pc)
+
+_abbreviations(b *Buf,functions bool) uses alloc:
+ b.push("\x01\x11") // 1, DW_TAG_compile_unit
+ b.push_byte(if functions: 1 else: 0)
+ b.push("\x03\x08\x10\x17") // name (string), stmt_list (sec_offset)
+ b.push("\x11\x01\x12\x06\0\0") // low_pc (addr), high_pc (data4)
+ if functions:
+  for code in 2..4:
+   b.push_byte(code as byte);b.push("\x2e\0") // DW_TAG_subprogram, no children
+   b.push("\x03\x08\x3f\x19") // name (string), external (flag_present)
+   if code==2: b.push("\x3a\x0f\x3b\x0f") // decl_file and decl_line (udata)
+   b.push("\x11\x01\x12\x06\0\0")
+ b.push_byte(0)
+
+// Missing entry rows are common for generated wrappers. Omit declaration
+// coordinates in that case, since v4 file indices start at one.
+_decl(rows const []Row,ids const []uint,off uint) Row:
+ lo=0;hi=rows.len
+ while lo<hi:
+  m=lo+(hi-lo)/2
+  if rows[m].off<off: lo=m+1
+  else: hi=m
+ while lo<rows.len&&rows[lo].off==off:
+  r=rows[lo];lo++
+  if r.file<ids.len&&r.line!=0&&ids[r.file]!=0: return r
+ Row{}
+
+_unit(sm const *tys.Sema,first,base,size uint,b,abbrev *Buf,rows const []Row,ids const []uint,
+ syms ?const *Vec<elf64.Sym>) uses alloc mem:
+ have=if sv=syms: sv.len!=0 else: false
+ _abbreviations(abbrev,have)
+ put32(b,0);put16(b,4);put32(b,0);b.push_byte(8)
+ b.push_byte(1)
+ _file(sm,first,b);b.push_byte(0)
+ put32(b,0);put64(b,base);put32(b,size)
+ if sv=syms:
+  for s in *sv:
+   r=_decl(rows,ids,s.off)
+   b.push_byte(if r.line==0: 3 else: 2);trap_table.append_clean(b,s.name);b.push_byte(0)
+   if r.line!=0 {uleb(b,ids[r.file]);uleb(b,r.line)}
+   put64(b,base+s.off);put32(b,s.size)
+ if have: b.push_byte(0)
+ bytes.write_u32_le(b[..],0,b.len-4)
+
+pkg emit(sm const *tys.Sema,rows const []Row,text_va,text_len uint,line,info,abbrev *Buf,
+ syms ?const *Vec<elf64.Sym>=none) uses alloc mem:
+ use ids=vec.zeros<uint>(sm.ctx.files.len)
+ first=ast.NO
+ n=0
+ put32(line,0);put16(line,4);put32(line,0)
+ // One byte per instruction and one operation per instruction, statement rows by default.
+ line.push("\x01\x01\x01\xfb\x0e\x0d")
+ line.push("\0\x01\x01\x01\x01\0\0\0\x01\0\0\x01\0") // operand counts, no directories
+ for r in rows:
+  if r.off>=text_len||r.file>=ids.len||r.line==0||ids[r.file]!=0: continue
+  n++;ids[r.file]=n
+  if first==ast.NO: first=r.file
+  _file(sm,r.file,line)
+  line.push("\0\0\0\0") // name terminator, directory, timestamp, size
+ if first==ast.NO {line.clear();return}
+ line.push_byte(0)
+ bytes.write_u32_le(line[..],6,line.len-10)
+ _program(rows,ids[..],text_va,text_len,line)
+ bytes.write_u32_le(line[..],0,line.len-4)
+ _unit(sm,first,text_va,text_len,info,abbrev,rows,ids[..],syms)

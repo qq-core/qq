@@ -26,7 +26,7 @@ _emit_fn_body(g *RGen, fid uint) uses alloc mem:
  if f.ret != T_VOID && f.body_n > 0:
   for i..f.body_n - 1: emit_stmt(g, g.sm.ctx.ids[f.body_s + i])
   lsid = g.sm.ctx.ids[f.body_s + f.body_n - 1]; lst = g.sm.ctx.stmts[lsid]
-  if g.a.bt.locations(): g.a.bt.here=SourceLoc{lst.file,lst.line,lst.col}
+  if g.a.bt.locations(): rv64_cfi.statement(g,lst)
   if lst.kind in SK_EXPR,SK_IF,SK_MATCH,SK_TRUST:
    if is_scalar(g.sm, f.ret) && g.clean.len == 0 && !g.con.has_ens(fid, f.ens_n, g.release, g.unchecked):
     if lst.kind == SK_EXPR && rv64_tco.try_emit_tco(g, lst.a): return
@@ -52,7 +52,7 @@ _emit_fn_body(g *RGen, fid uint) uses alloc mem:
  if f.body_n > 0:
   for i..f.body_n - 1: emit_stmt(g, g.sm.ctx.ids[f.body_s + i])
   lsid = g.sm.ctx.ids[f.body_s + f.body_n - 1]; lst = g.sm.ctx.stmts[lsid]
-  if g.a.bt.locations(): g.a.bt.here=SourceLoc{lst.file,lst.line,lst.col}
+  if g.a.bt.locations(): rv64_cfi.statement(g,lst)
   if lst.kind == SK_EXPR && g.clean.len == 0 && !g.con.has_ens(fid, f.ens_n, g.release, g.unchecked) && rv64_tco.try_emit_tco(g, lst.a): return
   emit_stmt(g, lsid)
  if f.body_n == 0 || (g.sm.ctx.stmts[g.sm.ctx.ids[f.body_s + f.body_n - 1]].kind != SK_RETURN && g.sm.ctx.stmts[g.sm.ctx.ids[f.body_s + f.body_n - 1]].kind != SK_FAIL): _emit_default_ret(g)
@@ -117,7 +117,6 @@ emit_block(g *RGen, s, n uint, bbase uint = NO) uses alloc mem:
 emit_block_val(g *RGen, s, n, rslot, rty uint, bbase uint = NO) uses alloc mem:
  if !g.a.bt.locations() {_emit_block_val(g,s,n,rslot,rty,bbase);return}
  saved = g.a.bt.here
- if n > 0 { tail = g.sm.ctx.stmts[g.sm.ctx.ids[s + n - 1]]; g.a.bt.here = SourceLoc{tail.file, tail.line, tail.col} }
  _emit_block_val(g, s, n, rslot, rty, bbase)
  g.a.bt.here = saved
 
@@ -126,6 +125,7 @@ _emit_block_val(g *RGen, s, n, rslot, rty uint, bbase uint = NO) uses alloc mem:
  if n > 0:
   for i..n - 1: emit_stmt(g, g.sm.ctx.ids[s + i])
   lsid = g.sm.ctx.ids[s + n - 1]; lst = g.sm.ctx.stmts[lsid]
+  if g.a.bt.locations(): rv64_cfi.statement(g,lst)
   if rty != T_VOID && rslot != 0:
    if lst.kind == SK_EXPR:
     sk = drop_plan.ret_skip_lid(g.sm, g.cur_fn, lst.a); m = g.tcur
@@ -197,7 +197,7 @@ _emit_brk_cnt(g *RGen, is_brk bool):
 emit_stmt(g *RGen, sid uint) uses alloc mem:
  if !g.a.bt.locations() {_emit_stmt(g,sid);return}
  saved = g.a.bt.here; st = g.sm.ctx.stmts[sid]
- g.a.bt.here = SourceLoc{st.file, st.line, st.col}
+ rv64_cfi.statement(g,st)
  _emit_stmt(g, sid)
  g.a.bt.here = saved
 

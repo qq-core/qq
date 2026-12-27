@@ -224,7 +224,7 @@ pkg default_driver() bool uses io:
 pkg system_tool(sp *Pool,name str) Tool uses io alloc mem:
  _tool(sp,os.env_or("PATH",""),name,false,true)
 
-driver(sp *Pool,source,opt str,mac,win bool) Entry uses io alloc mem:
+driver(sp *Pool,source,opt str,mac,win,release,symbols bool) Entry uses io alloc mem:
  if !default_driver(): return Entry{}
  h=crypto.sha256_init()
  _field(&h,"qq-native-driver-v2")
@@ -236,6 +236,8 @@ driver(sp *Pool,source,opt str,mac,win bool) Entry uses io alloc mem:
  _field(&h,opt)
  _num(&h,mac as uint)
  _num(&h,win as uint)
+ _num(&h,release as uint)
+ _num(&h,symbols as uint)
  _field(&h,source)
  _entry(sp,&h,true)
 

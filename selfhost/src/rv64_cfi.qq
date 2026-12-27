@@ -1,0 +1,88 @@
+/// RV64 Linux frame and line records. Use the same fixup stream as call sites
+/// so late stack probes and speculative emission move all positions together.
+import rv_common.*
+
+LINE=9
+FRAME=10
+EXIT=11
+
+pkg statement(g *RGen,st ast.Stmt) uses alloc:
+ g.a.bt.here=ast.SourceLoc{st.file,st.line,st.col}
+ if g.a.bt.symbols: g.a.add_fix(LINE,g.a.words.len,st.file,st.line,false)
+
+pkg begin(g *RGen) uint uses alloc:
+ if g.a.bt.symbols: g.a.add_fix(FRAME,g.a.words.len,0,g.n_saved,false)
+ begin_frame(g,true)
+
+pkg finish(g *RGen,p uint) uses alloc:
+ n=g.a.pos()
+ patch_frame(g,p,true)
+ if !g.a.bt.symbols: return
+ i=g.a.fixups.len
+ while i>0:
+  i--
+  if g.a.fixups[i].kind!=FRAME: continue
+  // Stack probes walk with scratch registers and leave sp untouched.
+  g.a.fixups[i].idx+=g.a.words.len-n
+  g.a.fixups[i].a=if g.tmax<=16: 16 else: pool.align_u(g.tmax,16)
+  return
+
+_save(w *eh_frame.Writer,a const *Asm,fx Fixup) uses alloc:
+ p=fx.idx
+ wide=fx.a>2032
+ w.at((p+(if wide: 3 else: 1))*4)
+ w.cfa(SP,fx.a)
+ first=p+(if wide: 5 else: 2)
+ w.at(first*4)
+ w.save(RA,8)
+ w.at((first+1)*4)
+ w.save(FP,16)
+ w.at((first+2)*4)
+ w.cfa(FP,0)
+ for i..fx.b:
+  r=(a.words[p+7+i]>>20)&31
+  w.at((p+8+i)*4)
+  w.save(r as uint,24+i*8)
+
+_restore(w *eh_frame.Writer,a const *Asm,fx Fixup,end uint) uses alloc:
+ p=fx.idx
+ after=(p+fx.a+5)*4
+ if after<end: w.remember()
+ for i..fx.a:
+  r=(a.words[p+i]>>7)&31
+  w.at((p+i+1)*4)
+  w.restore(r as uint)
+ p+=fx.a
+ w.at((p+1)*4)
+ w.restore(RA)
+ // The epilogue copies s0 to t6 before reloading the caller's s0.
+ w.at((p+3)*4)
+ w.cfa(T6,0)
+ w.restore(FP)
+ w.at((p+4)*4)
+ w.cfa(SP,0)
+ if after<end {w.at(after);w.resume()}
+
+pkg prepare(g *RGen,start uint,syms ?const *Vec<elf64.Sym>) debug_elf.Build uses alloc mem:
+ if g.a.bt.has_trap: rv64_bt.emit_runtime(g)
+ d=debug_elf.Build{}
+ if sv=syms: _collect(g,sv,start,&d)
+ d
+
+_collect(g *RGen,syms const *Vec<elf64.Sym>,start uint,d *debug_elf.Build) uses alloc mem:
+ i=0
+ for s in *syms:
+  end=s.off+s.size
+  d.begin(g.sm,g.fn_end[..],4,rv64_rt.EM_RISCV,s)
+  if s.off==start: d.w.root(RA)
+  else:
+   while i<g.a.fixups.len:
+    fx=g.a.fixups[i]
+    if fx.idx*4>=end: break
+    i++
+    if fx.idx*4<s.off: continue
+    if fx.kind==LINE: d.rows.push(dwarf_line.Row{fx.idx*4,fx.a,fx.b})
+    elif fx.kind==FRAME: _save(&d.w,&g.a,fx)
+    elif fx.kind==EXIT: _restore(&d.w,&g.a,fx,end)
+  d.end(s)
+ d.finish(g.sm,syms,g.a.pos()*4,&g.ro)

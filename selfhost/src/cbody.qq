@@ -34,7 +34,7 @@ emit_fn_body(g *CGen, fid uint) uses alloc mem:
   lsid = g.sm.ctx.ids[f.body_s + f.body_n - 1]; lst = g.sm.ctx.stmts[lsid]
   if lst.kind == SK_EXPR || lst.kind == SK_IF || lst.kind == SK_MATCH || lst.kind == SK_TRUST:
    if g.trace: diff_trace.c_emit_line(g, lst.line)
-   if g.debug: cgen_trap.mark(g, f.file, lst.line)
+   if g.has_lines(): cgen_trap.mark(g,f.file,lst.line)
    if lst.kind == SK_EXPR { _emit_return(g, lst.a); return }
    rk, rid = _ret_slot(g, f.ret_lid)
    w(g, cty(g, f.ret)); wb(g, ' '); w_rvar(g, rk, rid); w(g, "={0};\n")
@@ -121,7 +121,7 @@ emit_block_val(g *CGen, s uint, n uint, rk, rid uint, rty uint, bbase uint = ast
  if n > 0:
   for i..n - 1: emit_stmt(g, g.sm.ctx.ids[s + i])
   lsid = g.sm.ctx.ids[s + n - 1]; lst = g.sm.ctx.stmts[lsid]
-  if g.debug && g.cur_fn != NO: cgen_trap.mark(g, g.sm.fns[g.cur_fn].file, lst.line)
+  if g.has_lines()&&g.cur_fn!=NO: cgen_trap.mark(g,g.sm.fns[g.cur_fn].file,lst.line)
   if g.trace: diff_trace.c_emit_line(g, lst.line)
   // A terminating prefix leaves no value to assign to the destination.
   if rty != tys.T_VOID && rk != 0 && !safety_util.block_exits(g.sm, s, n - 1):
@@ -168,7 +168,7 @@ _emit_local(g *CGen, eid, lid, ty uint, implicit bool=true):
 
 emit_stmt(g *CGen, sid uint) uses alloc mem:
  st = g.sm.ctx.stmts[sid]; si = g.sm.sinfo[sid]; k = st.kind
- if g.debug && g.cur_fn != NO: cgen_trap.mark(g, g.sm.fns[g.cur_fn].file, st.line)
+ if g.has_lines()&&g.cur_fn!=NO: cgen_trap.mark(g,g.sm.fns[g.cur_fn].file,st.line)
  if g.trace: diff_trace.c_emit_line(g, st.line)
  if k == SK_EXPR { emit_discard(g, st.a); return }
  if k == SK_DECL { _emit_local(g, st.b, si.var_id, si.var_ty); return }

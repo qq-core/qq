@@ -38,7 +38,7 @@ _push_link_args(sp *Pool, av *Vec<str>, dirs, libs const []str) uses alloc:
  for l in libs: av.push(join2(sp, "-l", l))
 
 _compiler_prefix(sp *Pool, cc, stage_dir str, host_windows bool) Vec<str> uses alloc:
- args=vec.with_cap<str>(5)
+ args=vec.with_cap<str>(13)
  if !host_windows:
   args.push("/usr/bin/env")
   args.push(join2(sp,"TMPDIR=",stage_dir))
@@ -54,7 +54,8 @@ _run_c_driver(args const []str, cross_dll bool) int uses io alloc:
   io.eprintln("qq build: -t dll requires a working x86_64-w64-mingw32-gcc on PATH (use -o <name>.c --emit-header to emit C11 DLL source + .def + .h on any OS)")
  rc
 
-_compile_bundle_groups(sp *Pool, groups const []SourceGroup, compiler const []str, stage_dir, oflag str, is_win, is_sh, is_dll, is_st, need_pth, debug bool, out *Vec<str>) bool uses io alloc mem:
+_compile_bundle_groups(sp *Pool,groups const []SourceGroup,compiler const []str,stage_dir str,
+ is_win,is_sh,is_dll,is_st,need_pth,debug bool,out *Vec<str>) bool uses io alloc mem:
  index=0
  for group_i in 0..groups.len:
   group = &groups[group_i]
@@ -62,7 +63,7 @@ _compile_bundle_groups(sp *Pool, groups const []SourceGroup, compiler const []st
    suffix=f"{index}.o"
    object=join3(sp,stage_dir,"/qq_bundle_",suffix.as_str())
    use av=vec.with_cap<str>(32+group.include_dirs.len*2)
-   av.extend_slice(compiler); av.push("-std=c11"); av.push(oflag); av.push("-fno-strict-aliasing"); av.push("-ffp-contract=off")
+   av.extend_slice(compiler)
    av.push(join3(sp,"-ffile-prefix-map=",group.root,"=."))
    if debug { av.push("-g"); if !is_dll||is_win: av.push("-fdebug-compilation-dir=."); av.push(join3(sp,"-fdebug-prefix-map=",group.root,"=.")) }
    if is_st: av.push("-DQQ_STATIC")
@@ -113,7 +114,7 @@ _write_unit(path str, data str) bool uses io alloc:
 
 struct _CompileJob:
  compiler const []str
- oflag, pfx_map str
+ pfx_map str
  is_win, need_pthread bool
  n_units uint
  c_paths, o_paths *Vec<str>
@@ -126,9 +127,8 @@ _worker(arg uint) uses io alloc mem sync:
   if job.failed != 0 || job.next_idx >= job.n_units { mutex_unlock(job.mu); return }
   idx = job.next_idx; job.next_idx++
   mutex_unlock(job.mu)
-  use av = vec.with_cap<str>(22)
-  av.extend_slice(job.compiler); av.push("-std=c11"); av.push(job.oflag)
-  av.push("-fno-strict-aliasing"); av.push("-ffp-contract=off")
+  use av=vec.with_cap<str>(28)
+  av.extend_slice(job.compiler)
   if !job.is_win && job.need_pthread: av.push("-pthread")
   av.push(job.pfx_map)
   av.push("-Wno-unused-label"); av.push("-Wno-unused-variable"); av.push("-Wno-unused-function")
@@ -337,7 +337,7 @@ compile_split(sp *Pool, c_src, stage_dir, link_out, oflag str, is_mac, is_win, n
  nw = if nc > 1: nc else: 1
  if nw > n_units: nw = n_units
  pfx_map = join3(sp, "-ffile-prefix-map=", stage_dir, "=.")
- job = _CompileJob{compiler=compiler oflag=oflag pfx_map=pfx_map is_win=is_win need_pthread=need_pthread n_units=n_units c_paths=&c_paths o_paths=&o_paths mu=mutex_new() next_idx=0 failed=0}
+ job=_CompileJob{=compiler =pfx_map =is_win =need_pthread =n_units c_paths=&c_paths o_paths=&o_paths mu=mutex_new()}
  defer mutex_free(job.mu)
  use tids = vec.with_cap<uint>(nw)
  for _t..nw - 1:
@@ -347,9 +347,8 @@ compile_split(sp *Pool, c_src, stage_dir, link_out, oflag str, is_mac, is_win, n
  for h in tids: _ = thread_join(h)
  if job.failed != 0: return -1
 
- use lav = vec.with_cap<str>(n_units + bundle_objects.len + 10 + link_dirs.len + link_libs.len)
+ use lav=vec.with_cap<str>(compiler.len+4+n_units+bundle_objects.len+link_dirs.len+link_libs.len)
  lav.extend_slice(compiler)
- lav.push("-std=c11"); lav.push(oflag); lav.push("-fno-strict-aliasing"); lav.push("-ffp-contract=off")
  if is_mac: lav.push("-Wl,-reproducible")
  if !is_win && need_pthread: lav.push("-pthread")
  for op in o_paths: lav.push(op)
@@ -373,7 +372,9 @@ _move_link(src, dst str) bool uses io alloc:
  true
 
 /// Compiles and links C11 source into a native executable or C-ABI library.
-compile_c(sp *Pool, c_src, out, opt, tgt str, is_mac, is_win bool, link_dirs, link_libs const []str, groups const []SourceGroup, stage_root str, trace bool = false, debug bool = false) bool uses io alloc mem sync state:
+compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs const []str,
+ groups const []SourceGroup,stage_root str,trace bool=false,debug bool=false,
+ release bool=false) bool uses io alloc mem sync state:
  if !cli_aux.valid_output(out, fs.path_kind(out)): return false
  is_sh = tgt in "dylib","so"
  is_st = tgt == "staticlib"
@@ -393,8 +394,19 @@ compile_c(sp *Pool, c_src, out, opt, tgt str, is_mac, is_win bool, link_dirs, li
  hdr = if c_src.len > 1024: c_src[..1024] else: c_src
  need_pth = !is_win && !is_dll && (str.contains(hdr, "#include <pthread.h>") || groups.len>0)
  use compiler=_compiler_prefix(sp,cc,stage_dir,host_windows)
+ // Split units, bundled sources and the single-file compiler share these code generation flags.
+ driver_len=compiler.len
+ compiler.push("-std=c11");compiler.push(oflag)
+ compiler.push("-fno-strict-aliasing");compiler.push("-ffp-contract=off")
+ // GNU addr2line 2.42 can select the generated C file for the first DWARF 5 line row.
+ if debug&&!is_mac&&!is_win&&!is_dll: compiler.push("-gdwarf-4")
+ if debug||release:
+  compiler.push("-fno-omit-frame-pointer")
+  compiler.push(if debug: "-mno-omit-leaf-frame-pointer" else: "-momit-leaf-frame-pointer")
+  // Keep callers visible at tail positions when collecting source-level stack traces.
+  if debug: compiler.push("-fno-optimize-sibling-calls")
  use bundle_objects=vec.with_cap<str>(groups.len)
- if !_compile_bundle_groups(sp,groups,compiler[..],stage_dir,oflag,is_win,is_sh,is_dll,is_st,need_pth,debug,&bundle_objects):
+ if !_compile_bundle_groups(sp,groups,compiler[..],stage_dir,is_win,is_sh,is_dll,is_st,need_pth,debug,&bundle_objects):
   fs.remove_all(stage_dir) !_: _ = 0
   return false
  rc int = 0
@@ -405,9 +417,8 @@ compile_c(sp *Pool, c_src, out, opt, tgt str, is_mac, is_win bool, link_dirs, li
    io.eprint("qq: failed to write "); io.eprintln(tmp_c)
    fs.remove_all(stage_dir) !_: _ = 0
    return false
-  use av = vec.with_cap<str>(28 + link_dirs.len + link_libs.len + bundle_objects.len)
+  use av=vec.with_cap<str>(compiler.len+21+link_dirs.len+link_libs.len+bundle_objects.len)
   av.extend_slice(compiler[..])
-  av.push("-std=c11"); av.push(oflag); av.push("-fno-strict-aliasing"); av.push("-ffp-contract=off")
   if debug { av.push("-g"); if !is_dll || is_win { av.push("-fdebug-compilation-dir=.") }; av.push(join3(sp, "-ffile-prefix-map=", stage_dir, "=.")); av.push(join3(sp, "-fdebug-prefix-map=", stage_dir, "=.")) }
   if is_sh { av.push("-fPIC"); av.push("-fvisibility=hidden"); av.push("-shared") }
   elif is_st:
@@ -427,7 +438,7 @@ compile_c(sp *Pool, c_src, out, opt, tgt str, is_mac, is_win bool, link_dirs, li
   if !is_st && save_temps: av.push("-save-temps=obj")
   av.push(tmp_c)
   plain = tgt == "native" && opt == "3" && !is_mac && !is_win && !trace && !debug && groups.len == 0 && link_dirs.len == 0 && link_libs.len == 0
-  planned = if plain: c_link_plan.compile(sp, compiler[..], av[compiler.len..], tmp_o, link_out, need_pth) else: none
+  planned=if plain: c_link_plan.compile(sp,compiler[..driver_len],av[driver_len..],tmp_o,link_out,need_pth) else: none
   if code = planned: rc = code
   elif is_st:
    av.push("-o"); av.push(tmp_o)
@@ -450,3 +461,14 @@ compile_c(sp *Pool, c_src, out, opt, tgt str, is_mac, is_win bool, link_dirs, li
  if ok && imp.len > 0: ok = _move_link(imp, c_hdr.replace_ext(sp, out, ".lib", true))
  fs.remove_all(stage_dir) !_: _ = 0
  ok
+
+// Frame options can change a cached driver even when its C source stays identical.
+pkg native(sp *Pool,src,out,opt str,mac,win bool,dirs,libs const []str,groups const []SourceGroup,stage_root str,
+ trace,symbols,release,reuse bool) int uses io alloc mem sync state:
+ use key=if reuse&&!trace&&dirs.len==0&&libs.len==0&&groups.len==0:
+  check_cache.driver(sp,src,opt,mac,win,release,symbols)
+ else: check_cache.Entry{}
+ if key.restore(out): return 0
+ if !compile_c(sp,src,out,opt,"native",mac,win,dirs,libs,groups,stage_root,trace,symbols,release): return 1
+ key.save(out)
+ 0
