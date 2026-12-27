@@ -1,0 +1,189 @@
+/// Stateful RFC 8878 compressed blocks. Only complete blocks enter the entropy decoder.
+
+import std/bytes
+import std/str
+import std/vec
+import std/_zstd_bits as bits
+import std/_zstd_fse as fse
+import std/_zstd_huff as huff
+
+struct _Seq:
+ ll,of,ml fse.Table
+ r1,r2,r3 uint
+
+pkg struct Tables:
+ _seq _Seq
+ _tree huff.Tree
+ _literals vec.Vec<byte>
+
+pkg Tables.reset():
+ _seq.ll.reset();_seq.of.reset();_seq.ml.reset();_tree.reset()
+ _seq.r1=1;_seq.r2=4;_seq.r3=8
+
+pkg Tables.close() uses alloc:
+ _seq.ll.close();_seq.of.close();_seq.ml.close();_tree.close();_literals.close()
+
+// A formatted dictionary supplies a tree, three sequence tables and three recent offsets.
+// Return the dictionary ID and content offset. Raw dictionaries have neither header nor ID.
+pkg dictionary(data const []byte,tables *Tables) (uint,uint)!dictionary uses alloc:
+ if data.len<8: fail dictionary
+ tables.reset()
+ src=data as str
+ if bytes.read_u32_le(src,0)!=0xec30a437: return (0,0)
+ id=bytes.read_u32_le(src,4)
+ if id==0: fail dictionary
+ p=8
+ p+=tables._tree.read(src[p..]) !badzstd: fail dictionary
+ p+=tables._seq.of.read(src[p..],32,8) !badzstd: fail dictionary
+ p+=tables._seq.ml.read(src[p..],53,9) !badzstd: fail dictionary
+ p+=tables._seq.ll.read(src[p..],36,9) !badzstd: fail dictionary
+ if src.len-p<12: fail dictionary
+ size=src.len-p-12
+ a=bytes.read_u32_le(src,p);b=bytes.read_u32_le(src,p+4);c=bytes.read_u32_le(src,p+8)
+ if a==0||b==0||c==0||a>size||b>size||c>size: fail dictionary
+ tables._seq.r1=a;tables._seq.r2=b;tables._seq.r3=c
+ (id,p+12)
+
+struct _Header: kind,start,end,n uint,four bool
+
+_header(src str) _Header!badzstd:
+ if src.len<2: fail badzstd
+ b=src[0] as uint;kind=b&3;fmt=(b>>2)&3
+ n=b>>3;size=0;start=1
+ if kind<2:
+  if (fmt&1)!=0:
+   start=if fmt==1: 2 else: 3
+   if src.len<=start: fail badzstd
+   n=bytes.read_u16_le(src,0)>>4
+   if start==3: n|=(src[2] as uint)<<12
+  size=if kind==0: n else: 1
+ else:
+  start=if fmt==0: 3 else: fmt+2
+  if src.len<=start: fail badzstd
+  head=bytes.read_u32_le(src,0)
+  if start==5: head|=(src[4] as uint)<<32
+  width=4*start-2;mask=(1<<width)-1
+  n=(head>>4)&mask;size=(head>>(4+width))&mask
+ if start+size>=src.len: fail badzstd
+ _Header{=kind =start end=start+size =n four=fmt!=0}
+
+_seq_count(src str) (uint,uint)!badzstd:
+ if src.len==0: fail badzstd
+ b=src[0] as uint
+ if b<128: return (b,1)
+ if src.len<2: fail badzstd
+ if b<255:
+  n=((b-128)<<8)+(src[1] as uint)
+  if n==0: fail badzstd
+  return (n,2)
+ if src.len<3: fail badzstd
+ (bytes.read_u16_le(src,1)+0x7f00,3)
+
+_Seq._modes(src str) uint!badzstd uses alloc:
+ if src.len==0: fail badzstd
+ mode=src[0] as uint;p=1
+ if (mode&3)!=0: fail badzstd
+ p+=ll.mode(src[p..],mode>>6,fse.LL[..])?
+ p+=of.mode(src[p..],(mode>>4)&3,fse.OF[..])?
+ p+=ml.mode(src[p..],(mode>>2)&3,fse.ML[..])?
+ p
+
+// Zero literals select the next repeat code. The fourth code inserts r1-1 as a new offset.
+_Seq._offset(value,count uint) uint:
+ if value>3:
+  r3=r2;r2=r1;r1=value-3
+ else:
+  code=if count==0: value+1 else: value
+  if code==1: return r1
+  next=if code==2: r2 elif code==3: r3 else: r1-1
+  if code!=2: r3=r2
+  r2=r1;r1=next
+ r1
+
+// Copy only from the initialized prefix. Each iteration can double the available run.
+_copy(out *str.Buf,distance,n uint) uses alloc:
+ base=out.len-distance
+ out.reserve(n)
+ while n>0:
+  k=n;k min=out.len-base
+  out.extend_from_within(base,base+k)
+  n-=k
+
+_next(r *bits.Reverse,e uint) uint!badzstd: (e>>12)+r.read((e>>8)&15)?
+
+_Seq.decode(src,literals str,out *str.Buf,window,produced,limit,cap uint)!badzstd|bomb uses alloc:
+ count,p=_seq_count(src)?
+ if count==0:
+  if p!=src.len: fail badzstd
+  out.push(literals);return
+ // All literals are eventually copied, so only match lengths reduce the remaining budgets.
+ cap-=literals.len;limit-=literals.len
+ if count>cap/3: fail badzstd
+ if count>limit/3: fail bomb
+ p+=_modes(src[p..])?
+ stream=bits.reverse(src[p..])?
+ l=stream.read(ll.log)?;o=stream.read(of.log)?;m=stream.read(ml.log)?
+ lit=0;start=out.len
+ for i..count:
+  le=ll.rows[l] as uint;oe=of.rows[o] as uint;me=ml.rows[m] as uint
+  lc=le&255;oc=oe&255;mc=me&255
+  value=(1<<oc)+stream.read(oc)?
+  length=fse.ML_BASE[mc]+stream.read(fse.ML_BITS[mc] as uint)?
+  n=fse.LL_BASE[lc]+stream.read(fse.LL_BITS[lc] as uint)?
+  if n>literals.len-lit||length>cap: fail badzstd
+  if length>limit: fail bomb
+  cap-=length;limit-=length
+  out.push(literals[lit..lit+n]);lit+=n
+  distance=_offset(value,n)
+  if distance==0||distance>out.len: fail badzstd
+  // The dictionary is available until output first exceeds the frame window.
+  if distance>window&&(produced>window||out.len-start>window-produced): fail badzstd
+  _copy(out,distance,length)
+  if i+1<count:
+   l=_next(&stream,le)?;m=_next(&stream,me)?;o=_next(&stream,oe)?
+ if !stream.done(): fail badzstd
+ out.push(literals[lit..])
+
+pkg Tables.decode(src str,out *str.Buf,window,produced,limit uint)!badzstd|bomb uses alloc:
+ cap=window;cap min=131072
+ if src.len>cap: fail badzstd
+ h=_header(src)?
+ if h.n>cap: fail badzstd
+ if h.n>limit: fail bomb
+ payload=src[h.start..h.end];seq=src[h.end..]
+ if h.kind==0:
+  _seq.decode(seq,payload,out,window,produced,limit,cap)?
+  return
+ scratch=_literals.take()
+ if scratch.len<h.n:
+  n=2*scratch.len;n max=h.n;n min=131072
+  scratch.close();scratch=vec.zeros<byte>(n)
+ literals=scratch[..h.n]
+ if h.kind==1: bytes.fill(literals,payload[0])
+ else:
+  p=0
+  if h.kind==2: p=_tree.read(payload)?
+  _tree.decode(payload[p..],literals,h.four)?
+ _seq.decode(seq,literals as str,out,window,produced,limit,cap)?
+ _literals.close();_literals=scratch
+
+test "Zstandard reuses both entropy tables and consumes both bitstreams exactly":
+ // Four two-bit literals followed by a 12-byte match at distance four.
+ first="\x42\x40\x01\x82\x11\x10\x1b\x01\x01\x54\x04\x02\x09\x07"
+ again="\x43\x80\x00\xe4\x01\x01\xfc\x07"
+ t Tables
+ use out=str.buf_new()
+ t.reset()
+ t.decode(first,&out,32,0,32)?
+ t.decode(again,&out,32,16,16)?
+ assert(out.len==32)
+ for i..16 {assert(out[i]==(i&3) as byte);assert(out[16+i]==(3-(i&3)) as byte)}
+ // Extra bits in the literal or sequence stream must fail even when the output count fits.
+ for bad in ["\x43\x80\x00\xe4\x03\x01\xfc\x07","\x43\x80\x00\xe4\x01\x01\xfc\x0f"]:
+  t.reset();out.clear()
+  t.decode(first,&out,32,0,32)?
+  t.decode(bad,&out,32,16,16) !badzstd: continue !bomb: trap()
+  trap()
+ t.reset()
+ t.decode(again,&out,32,0,32) !badzstd: {return} !bomb: trap()
+ trap()

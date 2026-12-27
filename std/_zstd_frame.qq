@@ -1,0 +1,158 @@
+/// RFC 8878 frame fields, bounded history and block dispatch.
+
+import std/bytes: read_u16_le,read_u32_le,read_u64_le
+import std/str
+import std/_zstd_block as block
+import std/_zstd_xxh as xxh
+
+pkg const MAGIC=0xfd2fb528
+pkg const BLOCK_MAX=131072
+
+enum _Phase: magic,skip_size,descriptor,fields,header,payload,checksum
+
+pkg struct State:
+ need,skip uint
+ _phase _Phase
+ _seen,_single,_check,_last,_known,_resident,_first bool
+ _id_width,_frame_size,_window,_produced,_kind,_size uint
+ _max_window,_budget,_left uint
+ _dict_id,_prefix uint
+ _dict,_history str.Buf
+ _tables block.Tables
+ _sum xxh.Hash
+
+pkg state(max_out,max_window uint) State:
+ State{need=4 _max_window=max_window _budget=max_out _left=max_out}
+
+pkg State.close() uses alloc:
+ _history.close();_dict.close();_tables.close()
+
+pkg State.load_dictionary(data const []byte)!dictionary|bomb uses alloc:
+ if data.len>_max_window: fail bomb
+ id,off=block.dictionary(data,&_tables)?
+ _dict_id=id;_prefix=off;_resident=false
+ _dict.clear();_dict.push_bytes(data)
+
+pkg State.discard(n uint) uint:
+ n min=skip;skip-=n;n
+
+pkg State.finish()!badzstd:
+ if !_seen||_phase!=_Phase.magic||skip!=0: fail badzstd
+ _seen=false;_left=_budget
+
+State._next(phase _Phase,n uint):
+ _phase=phase;need=n
+
+State._done():
+ _seen=true;_next(_Phase.magic,4)
+
+State._descriptor(d uint)!badzstd:
+ if (d&8)!=0: fail badzstd
+ _single=(d&32)!=0;_check=(d&4)!=0
+ size=if d<64: _single as uint else: 1<<(d>>6)
+ _known=size!=0
+ id=d&3;_id_width=if id==3: 4 else: id
+ _next(_Phase.fields,size+_id_width+((!_single) as uint))
+
+State._fields(s str)!bomb|dictionary:
+ i=0
+ if !_single:
+  w=s[0] as uint;base=1<<(10+(w>>3))
+  _window=base+(base>>3)*(w&7);i++
+ id=0
+ if _id_width==1: id=s[i] as uint
+ elif _id_width==2: id=read_u16_le(s,i)
+ elif _id_width==4: id=read_u32_le(s,i)
+ if id!=0&&id!=_dict_id: fail dictionary
+ i+=_id_width
+ n=s.len-i
+ if n==1: _frame_size=s[i] as uint
+ elif n==2: _frame_size=read_u16_le(s,i)+256
+ elif n==4: _frame_size=read_u32_le(s,i)
+ elif n==8: _frame_size=read_u64_le(s,i)
+ if _single: _window=_frame_size
+ if _window>_max_window||(_known&&_frame_size>_left): fail bomb
+ _produced=0;_first=true
+ if _check: _sum.reset()
+ _next(_Phase.header,3)
+
+State._prepare()!dictionary uses alloc:
+ // Short frames leave the dictionary prefix intact. Only a window slide discards it.
+ if _prefix==0: _tables.reset()
+ if _resident: _history.truncate(_dict.len-_prefix)
+ else: _history.clear()
+ if _dict.len!=0&&(!_resident||_prefix!=0):
+  d=_dict.take()
+  if _prefix!=0: _=block.dictionary(d[..],&_tables)?
+  if !_resident: _history.push(d.as_str()[_prefix..])
+  _resident=true
+  _dict.close();_dict=d
+
+State._advance()!badzstd:
+ if !_last {_next(_Phase.header,3);return}
+ if _known&&_frame_size!=_produced: fail badzstd
+ if _check: _next(_Phase.checksum,4)
+ else: _done()
+
+State._block(h uint)!badzstd|bomb:
+ _last=(h&1)!=0;_kind=(h>>1)&3;_size=h>>3
+ if _kind==3||_size>BLOCK_MAX||_size>_window: fail badzstd
+ if _kind!=2:
+  if _size>_left: fail bomb
+  if _known&&_size>_frame_size-_produced: fail badzstd
+ if _size==0&&_kind==0 {_advance()?;return}
+ if (_kind==2&&_size==0)||(_kind==1&&_window==0): fail badzstd
+ _next(_Phase.payload,if _kind==1: 1 else: _size)
+
+State._emit(s str,out *str.Buf)!badzstd|bomb uses alloc:
+ start=out.len
+ if _kind==0: out.push(s)
+ elif _kind==1:
+  if _size>0:
+   out.reserve(_size)
+   out.push_byte(s[0])
+   while out.len-start<_size:
+    n=out.len-start;n min=_size-n
+    out.extend_from_within(start,start+n)
+ else: _tables.decode(s,out,_window,_produced,_left)?
+ n=out.len-start
+ if n>_left: fail bomb
+ if _known&&n>_frame_size-_produced: fail badzstd
+ _left-=n;_produced+=n
+ if _check: _sum.update(out.as_str()[start..])
+
+State._payload(s str,dst *str.Buf)!badzstd|bomb|dictionary uses alloc:
+ // A single raw or RLE block does not need a dictionary or entropy tables.
+ if _first:
+  _first=false
+  if !_last||_kind==2: _prepare()?
+ // A final block needs no new history. Compressed blocks must never read a caller's prefix.
+ if _last&&(_kind!=2||(_history.len==0&&dst.len==0)):
+  _emit(s,dst)?
+ else:
+  history=_history.take()
+  start=history.len
+  _emit(s,&history)?
+  dst.push(history.as_str()[start..])
+  // Compact in batches. The dictionary remains available until output exceeds the window.
+  if _produced>_window&&history.len>_window&&history.len-_window>=_window:
+   history.drain_prefix(history.len-_window)
+   _resident=false
+  _history.close();_history=history
+ _advance()?
+
+pkg State.consume(s str,dst *str.Buf)!badzstd|bomb|dictionary|crc uses alloc:
+ match _phase:
+  .magic:
+   m=read_u32_le(s,0)
+   if m==MAGIC: _next(_Phase.descriptor,1)
+   elif (m>>4)==0x184d2a5: _next(_Phase.skip_size,4)
+   else: fail badzstd
+  .skip_size: {skip=read_u32_le(s,0);_done()}
+  .descriptor: _descriptor(s[0] as uint)?
+  .fields: _fields(s)?
+  .header: _block(read_u16_le(s,0)|((s[2] as uint)<<16))?
+  .payload: _payload(s,dst)?
+  .checksum:
+   if read_u32_le(s,0)!=(_sum.digest()&0xffffffff): fail crc
+   _done()

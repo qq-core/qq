@@ -1,0 +1,72 @@
+/// Zstandard streams and frames (RFC 8878).
+
+import std/str
+import std/_zstd_frame as frame
+
+/// `bomb` means the output or window limit was exceeded. `crc` reports a content checksum mismatch.
+/// `dictionary` means a dictionary is missing or invalid. Other malformed or incomplete frames give `badzstd`.
+type DecodeErr=badzstd|bomb|crc|dictionary
+
+/// Incremental decoder. Keep one per stream and call `close()` on every exit.
+struct Decoder:
+ _frame frame.State
+ _pending str.Buf
+ _started,_failed bool
+
+/// Caps the output across all frames at `max_out` bytes. Each window is limited to `max_window` bytes.
+decoder(max_out uint,max_window uint=8388608) Decoder:
+ Decoder{_frame=frame.state(max_out,max_window)}
+
+/// Copies a raw or trained dictionary of 8 to `max_window` bytes before the first write.
+Decoder.load_dictionary(data const []byte)!badzstd|dictionary|bomb uses alloc:
+ if _failed: fail badzstd
+ _failed=true
+ if _started: fail badzstd
+ _frame.load_dictionary(data)?
+ _failed=false
+
+/// Appends complete blocks to `dst`, which you can drain between writes. No input view survives this call.
+/// A failure restores `dst` to its previous length. Close the decoder after any error.
+Decoder.write(s str,dst *str.Buf)!DecodeErr uses alloc:
+ if _failed||_frame.need==0: fail badzstd
+ _failed=true
+ start=dst.len
+ defer: if _failed: dst.truncate(start)
+ i=0
+ while i<s.len:
+  _started=true
+  if _frame.skip>0:
+   i+=_frame.discard(s.len-i)
+   continue
+  need=_frame.need
+  if _pending.len==0&&need<=s.len-i:
+   _frame.consume(s[i..i+need],dst)?
+   i+=need
+  else:
+   n=need-_pending.len;n min=s.len-i
+   _pending.push(s[i..i+n]);i+=n
+   if _pending.len==need:
+    b=_pending.take()
+    _frame.consume(b.as_str(),dst)?
+    b.clear();_pending.close();_pending=b
+ _failed=false
+
+/// Checks that the stream ended at a frame boundary. Resets the output budget and keeps the dictionary.
+Decoder.finish(dst *str.Buf)!badzstd:
+ if _failed: fail badzstd
+ _failed=true
+ if _pending.len!=0: fail badzstd
+ _frame.finish()?
+ _started=false;_failed=false
+
+/// Discards any unfinished frame and releases all decoder storage.
+Decoder.close() uses alloc:
+ _pending.close();_frame.close();_failed=true
+
+/// Decodes concatenated frames and skips metadata frames. Verifies every supplied content checksum.
+decompress(data const []byte,max_out uint,max_window uint=8388608) str.Buf!DecodeErr uses alloc:
+ use d=decoder(max_out,max_window)
+ out=str.buf_new()
+ d.write(data,&out)?
+ d.finish(&out)?
+ out

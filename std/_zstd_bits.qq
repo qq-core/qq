@@ -1,0 +1,44 @@
+/// Little-endian fields for Zstandard probability tables and reverse entropy streams.
+
+import std/bytes
+
+pkg struct Forward: data str,pos uint
+pkg forward(data str,start uint) Forward: Forward{=data pos=start}
+
+// Probability fields use at most nine bits and touch at most two bytes.
+pkg Forward.read(n uint) uint!badzstd:
+ off=pos>>3;shift=pos&7
+ if off>=data.len||n>9: fail badzstd
+ v=data[off] as uint
+ if shift+n>8:
+  if off+1>=data.len: fail badzstd
+  v|=(data[off+1] as uint)<<8
+ pos+=n
+ (v>>shift)&((1<<n)-1)
+
+pkg struct Reverse: data str,pos,cache,have uint
+
+// The high one in the final byte ends the stream. Bits above have are ignored.
+pkg reverse(data str) Reverse!badzstd:
+ if data.len==0: fail badzstd
+ p=data.len-1;top=data[p] as uint
+ if top==0: fail badzstd
+ Reverse{=data pos=p cache=top have=63-clz(top)}
+
+pkg Reverse.refill():
+ if pos>=8&&have<56:
+  n=(63-have)>>3
+  cache=(cache<<(8*n))|(bytes.read_u64_le(data,pos-8)>>(64-8*n))
+  pos-=n;have+=8*n
+ else:
+  while pos>0&&have<56:
+   pos--;cache=(cache<<8)|(data[pos] as uint);have+=8
+
+pkg Reverse.read(n uint) uint!badzstd:
+ if have<n:
+  refill()
+  if have<n: fail badzstd
+ have-=n
+ (cache>>have)&((1<<n)-1)
+
+pkg Reverse.done() bool: pos==0&&have==0

@@ -1,0 +1,95 @@
+/// Zstandard literal trees, including interleaved FSE weights and four-stream jump tables.
+
+import std/bytes
+import std/_zstd_bits as bits
+import std/_zstd_fse as fse
+import std/vec
+
+// The weights have no explicit symbol count. When a transition runs out of bits,
+// both current symbols are final. A zero-bit transition still advances the state.
+_weights(src str,out []byte) uint!badzstd uses alloc:
+ t fse.Table
+ p=t.read(src,12,6)?
+ r=bits.reverse(src[p..])?
+ a=r.read(t.log)?;b=r.read(t.log)?;i=0
+ while i+1<out.len:
+  e=t.rows[a] as uint;n=(e>>8)&15
+  out[i]=e as byte;i++
+  if r.have<n: r.refill()
+  if r.have<n:
+   out[i]=t.rows[b] as byte
+   return i+1
+  a=b;b=(e>>12)+r.read(n)?
+ fail badzstd
+
+pkg struct Tree:
+ _codes vec.Vec<half>
+ _depth uint
+
+pkg Tree.reset(): _depth=0
+pkg Tree.close() uses alloc {_codes.close();reset()}
+
+// Each weight w occupies 2^(w-1) consecutive entries in the prefix table.
+// Complete the power of two with the omitted final symbol.
+Tree._build(w []byte) !badzstd uses alloc:
+ count uint[12];total=0
+ for v in w[..w.len-1]:
+  if v==0: continue
+  if v>11: fail badzstd
+  k=v as uint;count[k]++;total+=1<<(k-1)
+ if total==0||total>=2048: fail badzstd
+ _depth=64-clz(total);missing=(1<<_depth)-total
+ if (missing&(missing-1))!=0: fail badzstd
+ last=ctz(missing)+1;count[last]++;w[w.len-1]=last as byte
+ if count[1]<2||(count[1]&1)!=0: fail badzstd
+ start=0
+ for k in 1..12:
+  span=count[k]<<(k-1)
+  count[k]=start;start+=span
+ if _codes.len==0 {_codes.close();_codes=vec.zeros<half>(2048)}
+ for i..w.len:
+  k=w[i] as uint
+  if k==0: continue
+  p=count[k];count[k]+=1<<(k-1)
+  code=((i<<8)|(_depth+1-k)) as half
+  for j in p..count[k]: _codes[j]=code
+
+pkg Tree.read(src str) uint!badzstd uses alloc:
+ if src.len==0: fail badzstd
+ header=src[0] as uint;weights byte[256];n=0;size=0
+ if header<128:
+  size=1+header
+  if size>src.len: fail badzstd
+  n=_weights(src[1..size],weights[..255])?
+ else:
+  n=header-127;size=1+((n+1)>>1)
+  if size>src.len: fail badzstd
+  for i..n:
+   v=src[1+(i>>1)]
+   weights[i]=if (i&1)==0: v>>4 else: v&15
+ _build(weights[..n+1])?
+ size
+
+Tree._stream(src str,dst []byte)!badzstd:
+ r=bits.reverse(src)?
+ depth=_depth;mask=(1<<depth)-1
+ for i..dst.len:
+  if r.have<depth: r.refill()
+  idx=if r.have>=depth: r.cache>>(r.have-depth) else: r.cache<<(depth-r.have)
+  entry=_codes[idx&mask] as uint;width=entry&255
+  _=r.read(width)?
+  dst[i]=(entry>>8) as byte
+ if !r.done(): fail badzstd
+
+pkg Tree.decode(src str,dst []byte,four bool)!badzstd:
+ if _depth==0: fail badzstd
+ if !four {_stream(src,dst)?;return}
+ n=(dst.len+3)>>2
+ if src.len<10||3*n>dst.len: fail badzstd
+ p=6
+ for i..3:
+  end=p+bytes.read_u16_le(src,2*i)
+  if end>=src.len: fail badzstd
+  _stream(src[p..end],dst[i*n..(i+1)*n])?
+  p=end
+ _stream(src[p..],dst[3*n..])?

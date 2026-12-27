@@ -1,0 +1,72 @@
+/// Streaming xxHash64 with seed zero for Zstandard frame checksums.
+
+import std/bytes: read_u32_le,read_u64_le
+import std/math: rotl
+
+const _P1=0x9e3779b185ebca87
+const _P2=0xc2b2ae3d27d4eb4f
+const _P3=0x165667b19e3779f9
+const _P4=0x85ebca77c2b2ae63
+const _P5=0x27d4eb2f165667c5
+
+pkg struct Hash:
+ _a,_b,_c,_d,_size uint
+ _tail byte[32]
+
+pkg Hash.reset():
+ _a=_P1+_P2;_b=_P2;_c=0;_d=0-_P1;_size=0
+
+_round(acc,v uint) uint {x=acc+v*_P2;((x<<31)|(x>>33))*_P1}
+
+Hash._stripes(s str,i uint) uint:
+ a=_a;b=_b;c=_c;d=_d
+ while s.len-i>=32:
+  a=_round(a,read_u64_le(s,i))
+  b=_round(b,read_u64_le(s,i+8))
+  c=_round(c,read_u64_le(s,i+16))
+  d=_round(d,read_u64_le(s,i+24))
+  i+=32
+ _a=a;_b=b;_c=c;_d=d
+ i
+
+pkg Hash.update(src str):
+ used=_size&31;_size+=src.len;i=0
+ if used!=0:
+  i=32-used;i min=src.len
+  for j..i: _tail[used+j]=src[j]
+  if used+i<32: return
+  tail=_tail;_=_stripes(tail[..],0)
+ if src.len-i>=32: i=_stripes(src,i)
+ for j..(src.len-i): _tail[j]=src[i+j]
+
+_merge(h,v uint) uint: (h^_round(0,v))*_P1+_P4
+
+pkg Hash.digest() uint:
+ h=_P5
+ if _size>=32:
+  h=rotl(_a,1)+rotl(_b,7)+rotl(_c,12)+rotl(_d,18)
+  h=_merge(_merge(_merge(_merge(h,_a),_b),_c),_d)
+ h+=_size;i=0;n=_size&31
+ while n-i>=8:
+  h=rotl(h^_round(0,read_u64_le(_tail[..],i)),27)*_P1+_P4
+  i+=8
+ if n-i>=4:
+  h=rotl(h^(read_u32_le(_tail[..],i)*_P1),23)*_P2+_P3
+  i+=4
+ while i<n:
+  h=rotl(h^((_tail[i] as uint)*_P5),11)*_P1
+  i++
+ h=(h^(h>>33))*_P2
+ h=(h^(h>>29))*_P3
+ h^(h>>32)
+
+test "frame checksum spans split stripes and preserves partial words":
+ s="0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+-!abcd"
+ h Hash
+ for i..(s.len+1):
+  h.reset();h.update(s[..i]);h.update(s[i..])
+  assert(h.digest()==0xbc0f4759e3ee68b6)
+ h.reset();h.update(s[..31])
+ assert(h.digest()==0x80adfc1d42020f39)
+ h.update(s[31..32])
+ assert(h.digest()==0xbf7c9dbe16b5c6e2)
