@@ -226,11 +226,16 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
  preview=body.len
  budget=if preview>0: MIXED_BUDGET-preview else: NAME_BUDGET
  omitted=_names(sm.ctx,entries[..],&shown,budget,&body)
+ module=if m.is_std: out.as_str()[label..label_end] else: "<file>"
  if omitted>0:
   body.push_byte('+');body.push_u64(omitted);body.push(" more. ")
- else: body.push(if preview>0: "All signatures via " else: "Signatures via ")
+ elif !m.is_std: body.push(if preview>0: "All signatures via " else: "Signatures via ")
+ if m.is_std:
+  body.push("qq doc ")
+  body.push(module)
+  body.push(".<symbol> or ")
  body.push("qq doc --compact --all ")
- body.push(if m.is_std: out.as_str()[label..label_end] else: "<file>")
+ body.push(module)
  body.push_byte('\n')
  out.push(body.as_str())
 

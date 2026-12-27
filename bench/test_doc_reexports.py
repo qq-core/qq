@@ -168,7 +168,11 @@ def check(qq, qqc, root):
 
         assert override.count("Ticket<T>.get()") == 1 and "Ticket<T>.get() bool" in override, override
         assert checked(exe, "doc", "std/override.Ticket.get") == "Signature: Ticket<T>.get() bool\n\n"
-        assert wide_card == "std/wide\n  ping() uint\n+3 more. qq doc --compact --all std/wide", wide_card
+        if wide_card.splitlines() != [
+            "std/wide", "  ping() uint",
+            "+3 more. qq doc std/wide.<symbol> or qq doc --compact --all std/wide",
+        ]:
+            raise AssertionError(wide_card)
         wide_full = checked(exe, "doc", "--compact", "--all", "std/wide")
         assert len(wide_full.splitlines()) == 5 and f"{wide}.read() uint" in wide_full, wide_full
 

@@ -10,6 +10,30 @@ from seed_fixture import seed_copy
 from test_introspection import run
 
 
+def check_lookup_hint(compiler, sdk):
+    def doc(*args):
+        result = run(compiler, sdk, 'doc', *args)
+        if result.returncode or result.stderr:
+            raise AssertionError(result)
+        return result.stdout
+
+    module, symbol = 'std/fs', 'write_atomic'
+    card = doc('--compact', module)
+    footer = card.splitlines()[-1]
+    expected = f'qq doc {module}.<symbol> or qq doc --compact --all {module}'
+    if footer != expected or (symbol not in card.split() and f'{symbol}(' not in card):
+        raise AssertionError(card)
+    command = footer.partition(' or ')[0].replace('<symbol>', symbol).split()[2:]
+    exact = doc(*command)
+    signature = f'{symbol}(path, data str, durable bool = false)'
+    if (not exact.startswith(f'Signature: {signature}') or 'Effects: alloc io' not in exact
+            or 'Error triggers: io, open, write' not in exact):
+        raise AssertionError(exact)
+    full = doc('--compact', '--all', module)
+    if (not any(line.startswith(f'  {signature}') for line in full.splitlines())
+            or '<symbol>' in full or 'qq doc --compact --all' in full):
+        raise AssertionError(full)
+
 def check(qq, qqc, sdk, root):
     seed = seed_copy(root, qqc, forward_to=qq)
     local = root / 'local'
@@ -22,6 +46,7 @@ def check(qq, qqc, sdk, root):
     assert help_page.returncode == 0 and 'qq doc [--compact] std/<mod>.<symbol>' in help_page.stdout, help_page
     missing = 'std/regex.Regex.command_does_not_exist'
     for compiler in (qq, seed):
+        check_lookup_hint(compiler, sdk)
         for symbols in ((queries[0],), queries):
             plain = run(compiler, sdk, 'doc', *symbols)
             for pos in range(len(symbols) + 1):

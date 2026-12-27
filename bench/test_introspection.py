@@ -216,8 +216,9 @@ def check(qq: Path, std: Path) -> None:
         assert full.returncode == 0 and "qq doc --compact --all" not in full.stdout, full
         assert set(previews) <= set(full.stdout.splitlines()), (previews, full)
         omitted = len(full.stdout.splitlines()) - 1 - len(previews) - len(names)
-        summary = f"+{omitted} more." if omitted else "All signatures via"
-        assert tail == f"{summary} qq doc --compact --all {mod}", (tail, full)
+        summary = f"+{omitted} more. " if omitted else ""
+        if tail != f"{summary}qq doc {mod}.<symbol> or qq doc --compact --all {mod}":
+            raise AssertionError((tail, full))
     assert cards["std/cookies"][-1].startswith("  Reader.next("), cards["std/cookies"]
 
     module_args = tuple(f"std/{path.stem}" for path in sorted(std.glob("*.qq")))
@@ -230,7 +231,9 @@ def check(qq: Path, std: Path) -> None:
     full = run(qq, std, "doc", "--compact", "--all", "std/webgl_const")
     omitted = len(full.stdout.splitlines()) - 1 - len(names.split())
     assert full.returncode == 0 and omitted > 0, full
-    assert more == f"+{omitted} more. qq doc --compact --all std/webgl_const", more
+    expected = f"+{omitted} more. qq doc std/webgl_const.<symbol> or qq doc --compact --all std/webgl_const"
+    if more != expected:
+        raise AssertionError(more)
 
     removed_api = run(qq, std, "api", "std/time")
     assert removed_api.returncode == 2 and not removed_api.stdout and "unknown command 'api'" in removed_api.stderr, removed_api
