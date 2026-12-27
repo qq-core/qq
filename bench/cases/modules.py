@@ -3,6 +3,20 @@ from . import Case, ALL_RT_INTERP_PROFILES
 
 CASES = [
     Case(
+        "nested_element_identity", "cap", "run", "pass",
+        """import left
+import right
+import std/vec
+main() uses alloc:
+ a=vec.new<Vec<left.Cell>>()
+ b=vec.new<Vec<right.Cell>>()
+ a.push(vec.from<left.Cell>([left.Cell{x=5}]))
+ b.push(vec.from<right.Cell>([right.Cell{x=7 y=9}]))
+ assert(a[0][0].x==5&&b[0][0].y==9)
+""", extra_files=(("left.qq", "struct Cell: x int\n"), ("right.qq", "struct Cell: x int, y int\n")),
+        profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
         "import_target_by_path", "cap", "run", "pass",
         """import "a/lib/part.qq" as x
 import b/lib/part as y

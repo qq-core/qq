@@ -375,7 +375,10 @@ impl Checker<'_> {
     fn ty_to_te(&self, ty: TyId, from_mod: usize, budget: &mut u32) -> TypeExpr {
         if *budget == 0 { return TypeExpr::Void; }
         *budget -= 1;
-        let qual = |m: usize, n: &str| if m == from_mod { TypeExpr::Named(n.to_string()) } else { TypeExpr::Named(format!("__rf${}", ty.0)) };
+        // Local specializations can share a mangled name when their arguments come from different modules.
+        let qual = |m: usize, n: &str| TypeExpr::Named(if m == from_mod && !n.contains('$') {
+            n.to_owned()
+        } else { format!("__rf${}", ty.0) });
         match self.types.get(ty) {
             Ty::Void | Ty::Error => TypeExpr::Void,
             Ty::Bool => TypeExpr::Named("bool".into()),
