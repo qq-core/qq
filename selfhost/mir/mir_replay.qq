@@ -164,7 +164,7 @@ _incoming(m const *Mir) bool uses alloc:
 // Only the remaining saved inputs and fresh literals reach the next
 // block. The final transfer consumes all its inputs and has no successor.
 pkg input(m const *Mir,transfer bool,abi uint=0) ?VerifiedMir uses alloc:
- if !transfer: return verify(m)
+ if !transfer: return if abi==0: verify(m) else: calls(m,abi)
  if m.blocks.len<2||!(m.result in NUM,BIT,UNIT)||m.traps.len!=0: return none
  if m.blocks.len>2&&abi==0: return none
  next=0
@@ -193,6 +193,39 @@ pkg input(m const *Mir,transfer bool,abi uint=0) ?VerifiedMir uses alloc:
    if v.op in PARAM,LIT:
     if _has_claims(v): return none
    elif m.blocks.len!=2||!binary(v.op)||can_trap(v.op): return none
+  next=b.end
+ if next!=m.code.len||!_incoming(m): return none
+ VerifiedMir{body=m}
+
+_returned(m const *Mir,b Block) bool:
+ t=b.term
+ if !_empty(t.yes)||!_empty(t.no): return false
+ if m.result==UNIT: return t.value==0
+ _value(m,b,t.value,b.end,m.result)
+
+_branch(m const *Mir,b Block) bool:
+ t=b.term
+ if t.kind==JUMP: return t.value==0&&_empty(t.no)
+ t.kind==BRANCH&&_value(m,b,t.value,b.end,BIT)
+
+// A continuing call is the first operation after the block parameters.
+// Its argument prefix is consumed before the result becomes available.
+// This path admits neither ownership operations nor proof annotations.
+pkg calls(m const *Mir,abi uint) ?VerifiedMir uses alloc:
+ if abi==0||abi>64||m.blocks.len==0||m.traps.len!=0||!(m.result in NUM,BIT,UNIT): return none
+ next=0
+ for bi,b in m.blocks:
+  if b.first!=next||b.end<next||b.end>m.code.len||b.params>b.end-next: return none
+  for id in next..b.end:
+   v=m.code[id]
+   if v.proof!=CHECKED||v.nonzero||v.offset_limit!=0||can_trap(v.op): return none
+   if v.op==CALL:
+    if bi==0||id!=b.first+b.params||v.y>b.params||v.y>abi||v.x==ABSENT||!(v.ty in NUM,BIT,UNIT): return none
+    continue
+   if effect(v.op)||!(v.ty in NUM,BIT,PORT)||v.op==PARAM&&v.y!=0||!_inst(m,b,id): return none
+  if b.term.kind==RET:
+   if !_returned(m,b): return none
+  elif !_branch(m,b): return none
   next=b.end
  if next!=m.code.len||!_incoming(m): return none
  VerifiedMir{body=m}
@@ -329,10 +362,8 @@ pkg verify(m const *Mir) ?VerifiedMir uses alloc:
    if !replay(m,v,rs[..],b.first): return none
   t=b.term
   if t.kind==RET:
-   if !_value(m,b,t.value,b.end,m.result)||!_empty(t.yes)||!_empty(t.no): return none
-  elif t.kind==JUMP:
-   if t.value!=0||!_empty(t.no): return none
-  elif t.kind!=BRANCH||!_value(m,b,t.value,b.end,BIT): return none
+   if !_returned(m,b): return none
+  elif !_branch(m,b): return none
   next=b.end
  // Validate exact edge coverage and reject orphan cycles.
  if next!=m.code.len||!_incoming(m): return none

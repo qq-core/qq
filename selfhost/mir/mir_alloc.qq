@@ -27,7 +27,7 @@ pkg last_uses(m const *Mir) Vec<uint> uses alloc:
   t=b.term
   if t.kind==TAIL:
    for id in b.first..b.end: last[id]=b.end
-  elif t.kind!=JUMP: last[t.value]=b.end
+  elif t.has_value(m.result): last[t.value]=b.end
   for arm..edges(t):
    e=edge_at(t,arm)
    for j..e.count: last[m.args[e.first+j]]=b.end
@@ -90,7 +90,7 @@ _scan(m const *Mir,s *Scan,p *Plan) uses alloc:
    if v.op!=PARAM: s.release(id,id)
   if s.slots>p.slots: p.slots=s.slots
   t=b.term
-  p.tails.push(Tail{value=if t.kind in JUMP,TAIL: 0 else: s.home[t.value]})
+  p.tails.push(Tail{value=if t.has_value(m.result): s.home[t.value] else: 0})
 
 struct Copies:
  source,reads,pending,ready Vec<uint>

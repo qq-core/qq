@@ -35,23 +35,29 @@ _empty(r Route) bool: r.first==0&&r.end==0
 valid(m const *Mir,p const *Plan,transfer bool=false,abi uint=0) bool uses alloc:
  input=mir_replay.input(m,transfer,abi) else return false
  if p.regs>64||p.slots>m.code.len||p.steps.len!=m.code.len||p.tails.len!=m.blocks.len: return false
- if abi!=0&&(!transfer||p.regs<abi||p.slots!=0): return false
+ if abi!=0&&(p.regs<abi||p.slots!=0): return false
  n=p.regs+p.slots
  use cells=Cells{at=vec.zeros<uint>(n+1)}
  for bi,b in input.body.blocks:
-  args=b.params
+  args=b.params;call=false
   if abi!=0:
-   if bi!=0&&b.term.kind==JUMP: args=m.code[b.first+b.params].y
-   if args>abi: return false
+   site=b.first+b.params
+   call=site<b.end&&m.code[site].op==CALL
+   if call: args=m.code[site].y
+   if (transfer||bi==0||call)&&args>abi: return false
   for id in b.first..b.end:
    v=m.code[id];s=p.steps[id];k=arity(v.op)
    if s.dst>=n||(k==0&&s.x!=0)||(k<2&&s.y!=0): return false
    if v.op==PARAM:
     if cells.at[s.dst]>b.first: return false
+    slot=id-b.first
     if transfer:
-     slot=id-b.first
      if slot>=args: slot=abi+(slot-args)
      if s.dst!=slot: return false
+    elif abi!=0:
+     if bi==0||call&&slot<args:
+      if s.dst!=slot: return false
+     elif call&&s.dst<abi: return false
    if v.op==CALL:
     for r..abi: cells.at[r]=0
     if s.dst>=abi: return false
@@ -62,7 +68,7 @@ valid(m const *Mir,p const *Plan,transfer bool=false,abi uint=0) bool uses alloc
    if k>1&&(s.y>=n||cells.at[s.y]!=v.y+1): return false
    cells.at[s.dst]=id+1
   t=b.term;tail=p.tails[bi]
-  if t.kind in JUMP,TAIL:
+  if !t.has_value(m.result):
    if tail.value!=0: return false
   elif tail.value>=n||cells.at[tail.value]!=t.value+1: return false
   if edges(t)==0:

@@ -2,48 +2,61 @@
 /// The argument prefix is dead immediately after each call.
 import mir_ir.*;import mir_alloc.*;import mir_replay;import mir_locations;import tys;import std/vec
 
+// A terminal sequence has only literals and fixed homes. A continuing
+// call can also feed arithmetic, either arm of a branch or a loop edge.
 pkg plan(m const *Mir,abi,saved uint) ?Plan uses alloc:
- if abi==0||abi>64||saved>64-abi||m.blocks.len<3: return none
- input=mir_replay.input(m,true,abi) else return none
+ if abi==0||abi>64||saved>64-abi||m.blocks.len==0: return none
+ terminal=m.blocks[m.blocks.len-1].term.kind==TAIL
+ if terminal&&m.blocks.len<3: return none
+ input=mir_replay.input(m,terminal,abi) else return none
  p=Plan{regs=abi tails=vec.filled<Tail>(m.blocks.len,Tail{})}
  use home=vec.zeros<uint>(m.code.len)
- argc=m.blocks[0].params
- if argc>abi: return none
- for i,b in input.body.blocks:
-  if b.params-argc>saved: return none
-  p.regs max=abi+(b.params-argc)
-  edge=b.term.yes;out=0
+ use last=if terminal: vec.new<uint>() else: last_uses(m)
+ for bi,b in input.body.blocks:
+  site=b.first+b.params
+  call=site<b.end&&m.code[site].op==CALL
+  argc=if call: m.code[site].y else: abi
+  if b.params>argc+saved||(bi==0||b.term.kind==TAIL)&&b.params>abi: return none
+  live=0;limit=abi+saved;out=0
   if b.term.kind==JUMP:
-   next=m.blocks[edge.target]
-   out=if next.term.kind==TAIL: next.params else: m.code[next.first+next.params].y
+   e=b.term.yes;next=m.blocks[e.target]
+   at=next.first+next.params
+   if next.term.kind==TAIL: out=next.params
+   elif at<next.end&&m.code[at].op==CALL: out=m.code[at].y
    if out>abi: return none
-   if i==0:
-    p.regs max=abi+(next.params-out)
-    if p.regs-abi>saved: return none
-  // Only first-block literals can compete with incoming arguments.
-  live=0;limit=abi
-  if i==0:
-   limit=p.regs
-   for j..edge.count:
-    slot=m.args[edge.first+j]
-    if slot<argc: live|=1<<slot
+   if terminal:
+    limit=abi
+    if bi==0:
+     limit+=next.params-out
+     if limit>abi+saved: return none
+     for j..e.count:
+      slot=m.args[e.first+j]
+      if slot<b.params: live|=1<<slot
   for id in b.first..b.end:
-   v=m.code[id]
-   dst=0
+   v=m.code[id];s=Step{save=ABSENT}
    if v.op==PARAM:
     k=id-b.first
-    dst=if k<argc: k else: abi+(k-argc)
-   elif v.op==LIT:
-    dst=ctz(~live)
-    if dst>=limit: return none
-    // Write a literal straight to its outgoing argument register when
-    // free. Saved values beyond the argument prefix have different homes.
-    for j in dst..out:
-     if m.args[edge.first+j]==id&&live&(1<<j)==0 {dst=j;break}
-    live|=1<<dst
-   home[id]=dst
-   p.steps.push(Step{=dst save=ABSENT})
-  argc=out
+    s.dst=if k<argc: k else: abi+k-argc
+    if !terminal&&call&&k<argc&&last[id]!=id: return none
+   elif v.op!=CALL:
+    n=arity(v.op)
+    if n>0:
+     s.x=home[v.x]
+     if last[v.x]==id: live&=~(1<<s.x)
+    if n>1:
+     s.y=home[v.y]
+     if last[v.y]==id: live&=~(1<<s.y)
+    s.dst=ctz(~live)
+    if s.dst>=limit: return none
+    // A free outgoing argument home avoids a copy at the next call.
+    for j in s.dst..out:
+     if m.args[b.term.yes.first+j]==id&&live&(1<<j)==0 {s.dst=j;break}
+   if (if terminal: v.op==LIT else: last[id]>id): live|=1<<s.dst
+   home[id]=s.dst
+   p.regs max=s.dst+1
+   p.steps.push(s)
+  t=b.term
+  if t.has_value(m.result): p.tails[bi].value=home[t.value]
  routes(m,&p,home[..])
  p
 

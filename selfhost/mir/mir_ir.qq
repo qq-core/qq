@@ -90,6 +90,7 @@ arity(op uint) uint:
  elif op in LENGTH,MOVE,DROP,BORROW,END_BORROW,READ,ARM,PEND_DROP,VOLATILE_LOAD,SHR_IMM,LOW_BITS: 1
  else: 2
 
+pkg Exit.has_value(result byte) bool: kind==BRANCH||kind==RET&&result!=UNIT
 edges(t Exit) uint: if t.kind==BRANCH: 2 elif t.kind==JUMP: 1 else: 0
 edge_at(t Exit,i uint) Edge: if i==0: t.yes else: t.no
 

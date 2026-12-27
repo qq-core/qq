@@ -62,3 +62,44 @@ sparse(x,y,z,w,v uint,p *Counter) uint:
  // receiver needs a copy from the saved register.
  r=minimal.tails[1].yes
  assert(r.end==r.first+1&&minimal.moves[r.first].src==6&&minimal.moves[r.first].dst==0)
+
+test "a call result and its saved input meet again on either branch":
+ use m=Mir{result=NUM}
+ _=m.start()
+ x=m.param(NUM);y=m.param(NUM)
+ edge=m.edge(1,[x,y])
+ m.blocks[0].term=Exit{kind=JUMP yes=edge}
+ _=m.start()
+ _=m.param(NUM);held=m.param(NUM)
+ flag=m.add(Inst{op=CALL ty=BIT x=19 y=1})
+ yes=m.edge(2,[held]);no=m.edge(3,[held])
+ m.blocks[1].term=Exit{kind=BRANCH value=flag =yes =no}
+ for j..2:
+  i=m.start()
+  old=m.param(NUM);n=m.lit(1)
+  v=m.add(Inst{op=(if j==0: ast.BO_ADD else: ast.BO_SUB) as byte ty=NUM x=old y=n})
+  m.blocks[i].term=Exit{kind=RET value=v}
+ use p=mir_sequence.plan(&m,2,1) else {assert(false);return}
+ assert(p.regs==3&&p.steps[held].dst==2&&mir_locations.valid(&m,&p,abi=2))
+ assert(!mir_locations.valid(&m,&p)&&mir_sequence.plan(&m,2,0)==none)
+ p.steps[held].dst=1
+ assert(!mir_locations.valid(&m,&p,abi=2))
+ p.steps[held].dst=2
+ m.code[flag].y=2
+ assert(!mir_locations.valid(&m,&p,abi=2)&&mir_sequence.plan(&m,2,1)==none)
+
+test "a resumed unit call has no return operand":
+ use m=Mir{result=UNIT}
+ _=m.start()
+ edge=m.edge(1,[])
+ m.blocks[0].term=Exit{kind=JUMP yes=edge}
+ _=m.start()
+ _=m.add(Inst{op=CALL ty=UNIT x=2})
+ m.blocks[1].term=Exit{kind=RET}
+ use p=mir_sequence.plan(&m,1,0) else {assert(false);return}
+ assert(mir_locations.valid(&m,&p,abi=1)&&!mir_locations.valid(&m,&p))
+ m.blocks[1].term.value=1
+ assert(!mir_locations.valid(&m,&p,abi=1))
+ m.blocks[1].term.value=0
+ m.record_trap(1,3)
+ assert(!mir_locations.valid(&m,&p,abi=1)&&mir_sequence.plan(&m,1,0)==none)
