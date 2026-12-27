@@ -1,0 +1,43 @@
+/// Raw DEFLATE and gzip round trips across block and window boundaries.
+
+import std/gzip: compress,compress_str,decompress,decompress_str,deflate,deflate_str,inflate,inflate_str
+import std/str
+
+_rt_gz(s str) bool uses alloc:
+ d=deflate_str(s);u=inflate_str(d.as_str(),s.len) !_: return false
+ if u.as_str()!=s: return false
+ g=compress_str(s);ug=decompress_str(g.as_str(),s.len) !_: return false
+ ug.as_str()==s
+
+_rt_rle(p str,k uint) bool uses alloc {rp=str.repeat(p,k);_rt_gz(rp.as_str())}
+
+test "deflate and gzip compression roundtrips":
+ for text in ["","a","ab","abc","abcd","aaaaa","hello hello hello world! the quick brown fox jumps over the lazy dog."]:
+  assert(_rt_gz(text))
+ for text in ["A","ab","abc","abcd","abcdefg","01234567","0123456789abcdef"]: assert(_rt_rle(text,120))
+ assert(_rt_rle("0123456789abcdefABCDEFGHIJKLMNOP",60))
+ rle=str.repeat("A",102400);gr=compress_str(rle.as_str());assert(gr.len<1024)
+ ur=decompress_str(gr.as_str(),102400)?;assert(ur.as_str()==rle.as_str())
+ rnd=str.buf_with_cap(70000);x=0x123456789abcdef1
+ for _..70000 {x^=x<<13;x^=x>>7;x^=x<<17;rnd.push_byte((x&0xff) as byte)}
+ dr=deflate_str(rnd.as_str());assert(dr.len==70000+10);udr=inflate_str(dr.as_str(),70000)?
+ assert(udr.as_str()==rnd.as_str())
+ gr2=compress_str(rnd.as_str());assert(gr2.len==70000+10+18);ugr2=decompress_str(gr2.as_str(),70000)?
+ assert(ugr2.as_str()==rnd.as_str())
+ win=str.buf_with_cap(34000);pat1="BOUNDARY_32K_EXACT_MATCH_ALPHA!!";pat2="BOUNDARY_32K_OVER_LIMIT_BETA!!!!"
+ win.push(pat1);win.push(pat2);fill=str.repeat("01234567",4088);win.push(fill.as_str())
+ win.push(pat1);win.push_byte('Z');win.push(pat2) // dist==32768 (valid) and dist==32769 (must not match)
+ wd=deflate_str(win.as_str());assert(wd.len<1024);wu=inflate_str(wd.as_str(),win.len)?;assert(wu.as_str()==win.as_str())
+ wg=compress_str(win.as_str());wug=decompress_str(wg.as_str(),win.len)?;assert(wug.as_str()==win.as_str())
+ m1=compress_str("first member ");m2=compress_str("second member")
+ cat=str.buf_new();cat.push(m1.as_str());cat.push(m2.as_str())
+ ucat=decompress_str(cat.as_str(),64)?;assert(ucat.as_str()=="first member second member")
+ // Follow a fixed block with a stored tail, then grow that tail into a second fixed block.
+ mix=str.repeat("abcdef0123456789",4096);mix.push(rnd.as_str()[..128])
+ assert(_rt_gz(mix.as_str()))
+ // Short matches alternate with literals in a block large enough for paired lookups.
+ for i..1024 {off=i*8;mix.push(rnd.as_str()[off..off+8]);mix.push("repeat!")}
+ assert(_rt_gz(mix.as_str()))
+ s="qqqqqqqq1234"
+ sd=deflate(s);su=inflate(sd[..],16)?;assert(su.as_str()==s)
+ sg=compress(s);sgu=decompress(sg[..],16)?;assert(sgu.as_str()==s)

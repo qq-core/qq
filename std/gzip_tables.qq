@@ -3,38 +3,39 @@
 import std/mem
 import std/vec
 
-pkg const FBITS = 10
-pkg const FSIZE = 1<<FBITS
-pkg const FMASK = FSIZE-1
-pkg const DBITS = 8
-pkg const DSIZE = 1<<DBITS
-pkg const DMASK = DSIZE-1
-pkg const PAIR_BITS = 12
-pkg const PAIR_SIZE = 1<<PAIR_BITS
+pkg const FBITS=10
+pkg const FSIZE=1<<FBITS
+pkg const FMASK=FSIZE-1
+pkg const DBITS=8
+pkg const DSIZE=1<<DBITS
+pkg const DMASK=DSIZE-1
+pkg const PAIR_BITS=12
+pkg const PAIR_SIZE=1<<PAIR_BITS
 // A 16-byte copy starting inside the last literal entry needs two padding words.
-pkg const PAD = 2
+pkg const PAD=2
 
-const _LBASE half[29] = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258]
-const _LEXT byte[_LBASE.len] = [0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0]
-const _DBASE half[30] = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577]
-const _DEXT byte[_DBASE.len] = [0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13]
+const _LBASE half[29]=[3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258]
+const _LEXT byte[_LBASE.len]=[0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0]
+const _DBASE half[30]=[
+ 1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577]
+const _DEXT byte[_DBASE.len]=[0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13]
 
 // Zero means a table miss. EOB carries only its width. Literals carry a byte at bit 8.
 // QQ shifts mask counts to six bits. Store total width there, code width at bit 6,
 // and the extra-bit mask (length) or its width (distance) at bit 12.
-pkg const LEN = 1<<17
-pkg const LIT = 1<<18
+pkg const LEN=1<<17
+pkg const LIT=1<<18
 
 pkg dist_entry(b,i uint) uint:
  if i>=30: return 0
- eb=_DEXT[i] as uint; base=_DBASE[i] as uint
+ eb=_DEXT[i] as uint;base=_DBASE[i] as uint
  (base<<16)|(eb<<12)|(b<<6)|(b+eb)
 
 pkg lit_entry(b,s uint) uint:
  if s<256: return LIT|(s<<8)|b
  if s==256: return b
  if s>285: return 0
- i=s-257; eb=_LEXT[i] as uint; base=_LBASE[i] as uint
+ i=s-257;eb=_LEXT[i] as uint;base=_LBASE[i] as uint
  (base<<19)|(((1<<eb)-1)<<12)|LEN|(b<<6)|(b+eb)
 
 pkg match_len(e,bits uint) uint: (e>>19)+((bits>>(e>>6))&((e>>12)&31))
@@ -51,7 +52,7 @@ pkg pair_table(root,df const []u32) vec.Vec<uint> uses alloc:
  table=vec.zeros<uint>(PAIR_SIZE+PAD)
  lf=table[..]
  for i..FSIZE:
-  e=root[i] as uint; n=e&63
+  e=root[i] as uint;n=e&63
   if (e&LEN)==0||n>FBITS:
    ent=if (e&LIT)!=0: ((e&0xff00)<<40)|(1<<32)|n else: e
    for r..(PAIR_SIZE>>FBITS): lf[i+r*FSIZE]=ent
@@ -62,7 +63,7 @@ pkg pair_table(root,df const []u32) vec.Vec<uint> uses alloc:
   add=n|(n<<6)|(length<<32)
   for r..(PAIR_SIZE>>FBITS):
    j=i+r*FSIZE
-   de=df[(j>>n)&DMASK] as uint; end=n+((de>>6)&63)
+   de=df[(j>>n)&DMASK] as uint;end=n+((de>>6)&63)
    // Only the distance code must fit. Its extra bits still come from the bit buffer.
    joined=de+add
    lf[j]=if de!=0&&end<=PAIR_BITS: joined else: e
@@ -71,16 +72,16 @@ pkg pair_table(root,df const []u32) vec.Vec<uint> uses alloc:
 // Longer codes produce the same entries as the tables. Invalid codes return zero.
 pkg long(buf uint,cnt const []uint,sym const []half,distance bool) uint:
  if cnt.len<16: return 0
- code=0; first=0; idx=0
+ code=0;first=0;idx=0
  for b in 1..16:
-  code=(code<<1)|(buf&1); buf>>=1
+  code=(code<<1)|(buf&1);buf>>=1
   c=cnt[b]
   if code>=first&&code-first<c:
    si=idx+(code-first)
    if si>=sym.len: return 0
    s=sym[si] as uint
    return if distance: dist_entry(b,s) else: lit_entry(b,s)
-  idx+=c; first=(first+c)<<1
+  idx+=c;first=(first+c)<<1
  0
 
 // The first byte picks a fixed code. Only literals 144-255 use bit nine.
@@ -91,7 +92,7 @@ pkg fixed(l,d []u32):
   r=(rev[i&15]<<4)|rev[i>>4]
   e=if r<48: lit_entry(7,256+(r>>1)) elif r<192: LIT|((r-48)<<8)|8 else: lit_entry(8,r+88)
   if r>=200: e=LIT|((r-128)<<9)|9
-  l[i]=e as u32; l[i+256]=(if r<200: e else: e+256) as u32
+  l[i]=e as u32;l[i+256]=(if r<200: e else: e+256) as u32
  // Only five bits select a fixed distance. Replicate the 32 entries across the table.
  for i..32: d[i]=dist_entry(5,(rev[i&15]<<1)|(i>>4)) as u32
  for i in 1..8: mem.copy_within(d,i*32,0,32)
