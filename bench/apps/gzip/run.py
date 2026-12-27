@@ -23,7 +23,7 @@ CHUNK = MIB
 
 sys.path.insert(0, str(ROOT / "bench"))
 from apps.flagship import check_qq, digest, mount_identity, source_revision
-from apps.gzip.commands import LEVELS, REFERENCE_ENCODERS, gnu_args, native_args, python_codec
+from apps.gzip.commands import LEVELS, REFERENCE_ENCODERS, gnu_args, inline_stage, native_args, python_codec
 from apps.gzip.measurements import (OUTPUT_MODE, ROUND_TRANSITIONS, balance_block, compare, schedule_kind, summarize,
                                     verify, write_report)
 from apps.runtime import capture_runtime
@@ -176,7 +176,7 @@ def python_jobs(args, source, temp, jobs, modules, child_env):
             modules[codec] = pathlib.Path(module)
         output = temp / f"{codec}.out"
         script = python_codec(codec, args.level, args.decode)
-        jobs[f"python-{codec}"] = ([*python, script, source, output], output, False)
+        jobs[f"python-{codec}"] = ([*python, script, source, inline_stage(output)], output, False)
         versions[f"python-{codec}"] = version
     return versions
 
@@ -343,6 +343,7 @@ def main() -> int:
         if not python_cli:
             jobs["gzip"] = gnu_job
         modules = {}
+        inline_codecs = native is None and python_cli is None
         if native:
             version = subprocess.check_output([native, "--version"], cwd=temp, env=child_env,
                                               text=True, timeout=30).strip()
@@ -351,7 +352,7 @@ def main() -> int:
             output = temp / "zlib-ng-native.out"
             command = native_args(source, output, level, decoded_size=decoded_size)
             jobs["zlib-ng-native"] = ([native, *command], output, False)
-        elif not python_cli:
+        elif inline_codecs:
             versions.update(python_jobs(args, source, temp, jobs, modules, child_env))
         for flag, label in references.items():
             executable = getattr(args, flag.replace("-", "_") + "_bin")
@@ -376,11 +377,9 @@ def main() -> int:
         print("Timing includes startup and output open through close. The runner does not call fsync.")
         if os.name == "posix":
             print(f"All output files are verified at mode {OUTPUT_MODE:04o}.")
-        atomic_stdout = native is not None or python_cli is not None
-        if atomic_stdout:
-            print("The runner stages GNU gzip stdout and includes its rename in the time.")
-        else:
-            print("qq publishes atomically, gzip writes to redirected stdout and Python bindings write files directly.")
+        print("The runner stages GNU gzip stdout and includes its rename in the time.")
+        if inline_codecs:
+            print("Inline Python codecs write to sibling files and the runner times their rename.")
         if native and args.decode:
             print("The native zlib-ng decoder receives the same decoded byte limit as qq.")
         if args.decode:
@@ -399,7 +398,7 @@ def main() -> int:
         runtime_paths = inputs.copy()
         runtime = capture_runtime(runtime_paths, cwd=temp, env=child_env) if inspect_runtime else None
         started = datetime.now(timezone.utc).isoformat()
-        results = compare(jobs, runs, child_env, expected_sha, expected_size, args.decode, atomic_stdout=atomic_stdout)
+        results = compare(jobs, runs, child_env, expected_sha, expected_size, args.decode, atomic_stdout=True)
         finished = datetime.now(timezone.utc).isoformat()
         inputs.update(harness)
         hashes.update(pinned)
@@ -419,13 +418,15 @@ def main() -> int:
                                     governors=[governor(cpu) for cpu in affinity] if affinity else None),
                           started_utc=started, finished_utc=finished,
                           block_size=block, balanced=runs % block == 0, runner_fsync=False,
-                          atomic_gnu=atomic_stdout, storage=storage,
+                          atomic_gnu=True, storage=storage,
                           input=dict(path=str(corpus), bytes=expected_size, sha256=expected_sha),
                           timed_input=dict(path=str(source), bytes=source_size, sha256=source_sha),
                           tools=versions, qq=qq_build, sha256=hashes,
                           programs={name: dict(argv=list(map(str, cmd)), output=str(output), stdout=stdout)
                                     for name, (cmd, output, stdout) in jobs.items()},
                           **results, summary=summary)
+            if inline_codecs:
+                report["atomic_inline"] = True
             if runtime is not None:
                 if runtime != capture_runtime(runtime_paths, cwd=temp, env=child_env):
                     raise RuntimeError("benchmark library dependencies changed during the run")

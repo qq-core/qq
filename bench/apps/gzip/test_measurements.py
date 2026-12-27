@@ -14,11 +14,12 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from apps.gzip.measurements import compare, summarize, write_report
-from apps.gzip.run import measurement_storage, python_codec
+from apps.gzip.measurements import compare, run_job, summarize, write_report
+from apps.gzip.run import measurement_storage, python_codec, python_jobs
 
 
 class Measurements(unittest.TestCase):
@@ -134,6 +135,41 @@ class Measurements(unittest.TestCase):
             done = subprocess.run(command, capture_output=True, timeout=10)
             self.assertNotEqual(done.returncode, 0)
             self.assertIn(b"incomplete gzip data", done.stderr)
+
+    def test_inline_codec_publishes_after_the_child_exits(self):
+        opts = SimpleNamespace(zlib_ng=False, cramjam=False, level=6, decode=True)
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "source.gz"
+            source.write_bytes(gzip.compress(b"payload", mtime=0))
+            jobs = {}
+            python_jobs(opts, source, root, jobs, {}, None)
+            name = "python-zlib"
+            job = jobs[name]
+            output = job[1]
+            for rc in (1, 0):
+                with self.subTest(returncode=rc):
+                    observed = []
+
+                    def child(argv, **kwargs):
+                        stage = Path(argv[-1])
+                        stage.write_bytes(b"payload")
+                        observed.append((output.exists(), stage.parent))
+                        return subprocess.CompletedProcess(argv, rc, stderr=b"")
+
+                    with patch("apps.gzip.measurements.subprocess.run", side_effect=child):
+                        if rc:
+                            with self.assertRaisesRegex(RuntimeError, "python-zlib failed"):
+                                run_job(name, job, None)
+                        else:
+                            size, elapsed, peak = run_job(name, job, None)
+                            self.assertEqual(size, 7)
+                            self.assertGreater(elapsed, 0)
+                            self.assertIsNone(peak)
+                    self.assertEqual(observed, [(False, root)])
+                    self.assertEqual(set(root.iterdir()), {source} if rc else {source, output})
+                    if not rc:
+                        self.assertEqual(output.read_bytes(), b"payload")
 
     def test_report_publication_preserves_existing_report_and_cleans_sibling(self):
         with TemporaryDirectory() as folder:

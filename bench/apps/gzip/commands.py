@@ -22,6 +22,11 @@ def native_args(source, output, level, *, decoded_size=None):
     return [source, output, str(level)]
 
 
+def inline_stage(output):
+    # Each arm has a private path inside the fresh benchmark directory.
+    return output.with_name(f".{output.name}.pending")
+
+
 def python_codec(codec, level, decode, *, legacy_decode=False):
     if codec == "cramjam":
         method = "decompress_into(a,b)" if decode else f"compress_into(a,b,{level})"

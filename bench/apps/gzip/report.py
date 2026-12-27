@@ -9,8 +9,8 @@ from pathlib import Path, PurePosixPath
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, gnu_args, native_args,
-                                python_codec)
+from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, gnu_args, inline_stage,
+                                native_args, python_codec)
 from apps.gzip.measurements import (OUTPUT_MODE, OUTPUT_UMASK, WILLIAMS, balance_block, schedule,
                                     schedule_kind, summary_rows)
 from apps.runtime import validate_runtime
@@ -76,8 +76,14 @@ def check_commands(report):
     external_python = "zlib-ng-cli" in hashes
     require(not external_python or (not decode and "python-zlib-ng" in programs
                                     and is_sha256(hashes["zlib-ng-cli"])), "invalid zlib-ng command identity")
+    atomic_inline = report.get("atomic_inline", False)
+    native = "zlib-ng-native" in programs
+    if "atomic_inline" in report:
+        require(atomic_inline is True and report["schema"] == 2 and not (native or external_python)
+                and any(f"python-{codec}" in programs for codec in INLINE_CODECS),
+                "invalid inline publication settings")
     require("gzip" in programs and report["runner_fsync"] is False
-            and report["atomic_gnu"] is ("zlib-ng-native" in programs or external_python),
+            and report["atomic_gnu"] is (atomic_inline or native or external_python),
             "gzip publication settings mismatch")
     outputs = {original, source}
     for name, job in programs.items():
@@ -95,8 +101,12 @@ def check_commands(report):
                 expected.append(["-BI", argv[1], *native_args(source, output, level)])
         elif name.startswith("python-") and (codec := name.removeprefix("python-")) in INLINE_CODECS:
             script = python_codec(codec, level, decode)
-            expected.append(["-B", "-c", script, source, output])
-            if decode and codec != "cramjam":
+            target = str(inline_stage(Path(output))) if atomic_inline else output
+            if atomic_inline:
+                require(target not in outputs, f"reused staging path for {name}")
+                outputs.add(target)
+            expected.append(["-B", "-c", script, source, target])
+            if decode and codec != "cramjam" and not atomic_inline:
                 # Archived runs can contain the earlier single-member Python decoder.
                 legacy = python_codec(codec, level, decode, legacy_decode=True)
                 expected.append(["-B", "-c", legacy, source, output])

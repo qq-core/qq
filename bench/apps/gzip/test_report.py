@@ -190,6 +190,23 @@ class GzipReportTest(unittest.TestCase):
             else:
                 with self.assertRaisesRegex(ValueError, "command mismatch for python-zlib-ng"):
                     replay(report)
+        matched = copy.deepcopy(report)
+        matched["atomic_inline"] = True
+        matched["atomic_gnu"] = True
+        argv = matched["programs"]["python-zlib-ng"]["argv"]
+        argv[3] = python_codec("zlib-ng", 6, False)
+        argv[-1] = str(Path(output).with_name("." + Path(output).name + ".pending"))
+        self.assertEqual(replay(matched)["summary"], matched["summary"])
+        for field, value, error in (("atomic_gnu", False, "publication settings"),
+                                    ("atomic_inline", False, "inline publication settings")):
+            with self.subTest(field=field):
+                changed = copy.deepcopy(matched)
+                changed[field] = value
+                with self.assertRaisesRegex(ValueError, error):
+                    replay(changed)
+        argv[-1] = output
+        with self.assertRaisesRegex(ValueError, "command mismatch for python-zlib-ng"):
+            replay(matched)
         report["sha256"]["zlib-ng-cli"] = "f" * 64
         report["atomic_gnu"] = True
         program["argv"] = ["/python", "-BI", "/zlib-ng.py", "/corpus", output, "6"]

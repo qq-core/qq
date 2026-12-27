@@ -13,6 +13,7 @@ import zlib
 from contextlib import contextmanager
 
 from apps.flagship import digest, order, vmhwm
+from apps.gzip.commands import inline_stage
 from measure import round_orders
 
 MIB = 1024 * 1024
@@ -62,18 +63,28 @@ def staged_output(output, *, replace=True):
 
 def run_job(name, job, child_env, *, observe=False, atomic_stdout=False):
     cmd, output, to_stdout = job
+    stage = inline_stage(output) if tuple(cmd[1:3]) == ("-B", "-c") else None
+    if stage is not None and (to_stdout or pathlib.Path(cmd[-1]) != stage or os.path.lexists(stage)):
+        raise ValueError(f"{name} has an invalid or occupied staging path")
     output.unlink(missing_ok=True)
     stream = output if to_stdout else pathlib.Path(os.devnull)
     start = None if observe else time.perf_counter_ns()
-    with (staged_output(output) if to_stdout and atomic_stdout else stream.open("wb")) as f:
-        if observe:
-            done, peak = vmhwm(cmd, cwd=output.parent, stdout=f, env=child_env, timeout=600)
-        else:
-            done = subprocess.run(cmd, cwd=output.parent, stdout=f, stderr=subprocess.PIPE, env=child_env,
-                                  timeout=600)
-            peak = None
-        if done.returncode:
-            raise RuntimeError(f"{name} failed with {done.returncode}: {done.stderr.decode(errors='replace')}")
+    try:
+        with (staged_output(output) if to_stdout and atomic_stdout else stream.open("wb")) as f:
+            if observe:
+                done, peak = vmhwm(cmd, cwd=output.parent, stdout=f, env=child_env, timeout=600)
+            else:
+                done = subprocess.run(cmd, cwd=output.parent, stdout=f, stderr=subprocess.PIPE, env=child_env,
+                                      timeout=600)
+                peak = None
+            if done.returncode:
+                raise RuntimeError(f"{name} failed with {done.returncode}: {done.stderr.decode(errors='replace')}")
+        if stage is not None:
+            stage.replace(output)
+    except BaseException:
+        if stage is not None:
+            stage.unlink(missing_ok=True)
+        raise
     elapsed = None if start is None else time.perf_counter_ns() - start
     return output.stat().st_size, elapsed, peak
 
