@@ -4,23 +4,24 @@ import std/bytes
 import std/str
 import std/vec
 import std/_zstd_fse as fse
+import std/_zstd_huff_enc as huff
 
-// Each predefined symbol has at most four rows. Store state, bit width and base in 16 bits per row.
+// Each predefined symbol occupies one to four rows. The top two bits of the next state
+// identify the predecessor. Store the state, bit width and low-bit mask in each quarter.
 _inverse(freq const []int,log uint,index []uint):
  rows u32[64]
  assert(fse.spread(freq,log,rows[..]))
  for state..(1<<log):
   row=rows[state] as uint
-  sym=row&255
-  index[sym]=(index[sym]<<16)|(state<<10)|(((row>>8)&15)<<6)|(row>>12)
+  sym=row&255;width=(row>>8)&15
+  assert(width+2>=log)
+  first=(row>>12)>>(log-2)
+  v=state|(width<<6)|(((1<<width)-1)<<10)
+  for i..(1<<(width+2-log)): index[sym]|=v<<((first+i)*16)
 
-_transition(rows,next uint) uint:
- for _..4:
-  width=(rows>>6)&15
-  bits=next-(rows&63)
-  if bits<(1<<width): return ((rows>>10)&63)|(width<<6)|(bits<<10)
-  rows>>=16
- 0
+_transition(rows,next,shift uint) uint:
+ t=rows>>((next>>shift)*16)
+ t&(1023|(next<<10))
 
 _code(bases const []uint,n,lo uint) uint:
  hi=bases.len
@@ -30,19 +31,17 @@ _code(bases const []uint,n,lo uint) uint:
   else: lo=mid
  lo
 
-struct _Bits: acc,used uint
+struct _Offsets: a,b,c uint
 
-_Bits.put(dst *str.Buf,v,n uint) uses alloc:
- acc|=v<<used;used+=n
- if used>=32:
-  bytes.push_u32_le(dst,acc)
-  acc>>=32;used-=32
-
-_Bits.end(dst *str.Buf) uses alloc:
- acc|=1<<used
- for _..(1+(used>>3)):
-  dst.push_byte(acc as byte)
-  acc>>=8
+// A zero literal length skips the first repeat slot and makes room for distance a-1.
+// Leave unknown dictionary slots at zero until direct offsets replace them.
+_Offsets.encode(distance,literals uint) uint:
+ skip=(literals==0) as uint
+ if skip==0&&distance==a: return 1
+ if distance==b {b=a;a=distance;return 2-skip}
+ code=if distance==c: 3-skip elif skip==1&&distance+1==a: 3 else: distance+3
+ c=b;b=a;a=distance
+ code
 
 pkg struct Sequences:
  _seq vec.Vec<uint>
@@ -50,15 +49,17 @@ pkg struct Sequences:
  _ll uint[36]
  _of uint[29]
  _ml uint[53]
+ _last,_work _Offsets
  _ready bool
 
 pkg Sequences.close() uses alloc {_seq.close();_lit.close();_ready=false}
-pkg Sequences.clear() {_seq.clear();_lit.clear()}
+pkg Sequences.reset(): _last=_Offsets{}
+pkg Sequences.clear() {_seq.clear();_lit.clear();_work=_last}
 
 pkg Sequences.add(literals str,length,distance uint) uses alloc:
  _lit.push(literals)
- // Direct offsets are independent of repeat offsets installed by an optional dictionary.
- _seq.push(literals.len|(length<<18)|((distance+3)<<36))
+ offset=_work.encode(distance,literals.len)
+ _seq.push(literals.len|(length<<18)|(offset<<36))
 
 _count(dst *str.Buf,n uint) uses alloc:
  if n<128: dst.push_byte(n as byte)
@@ -67,13 +68,6 @@ _count(dst *str.Buf,n uint) uses alloc:
  else:
   dst.push_byte(255);bytes.push_u16_le(dst,n-0x7f00)
 
-_literals(dst *str.Buf,n uint) uses alloc:
- if n<32: dst.push_byte((n<<3) as byte)
- elif n<4096: bytes.push_u16_le(dst,(n<<4)|4)
- else:
-  bytes.push_u16_le(dst,(n<<4)|12)
-  dst.push_byte((n>>12) as byte)
-
 // Write backwards from the final sequence. The decoder consumes offset, match then literal extras.
 Sequences._stream(dst *str.Buf) uses alloc:
  if !_ready:
@@ -81,7 +75,7 @@ Sequences._stream(dst *str.Buf) uses alloc:
   _inverse(fse.OF[..],5,_of[..])
   _inverse(fse.ML[..],6,_ml[..])
   _ready=true
- bits _Bits
+ bits huff.Bits
  l=0;o=0;m=0;i=_seq.len
  while i>0:
   i--
@@ -90,27 +84,36 @@ Sequences._stream(dst *str.Buf) uses alloc:
   ll=if n<16: n else: _code(fse.LL_BASE[..],n,16)
   ml=if length<35: length-3 else: _code(fse.ML_BASE[..],length,32)
   of=63-clz(offset)
-  lt=_transition(_ll[ll],l)
-  ot=_transition(_of[of],o)
-  mt=_transition(_ml[ml],m)
+  lt=_transition(_ll[ll],l,4)
+  ot=_transition(_of[of],o,3)
+  mt=_transition(_ml[ml],m,4)
   if i+1<_seq.len:
-   bits.put(dst,ot>>10,(ot>>6)&15)
-   bits.put(dst,mt>>10,(mt>>6)&15)
-   bits.put(dst,lt>>10,(lt>>6)&15)
+   ow=(ot>>6)&15;mw=(mt>>6)&15;lw=(lt>>6)&15
+   bits.put(dst,(ot>>10)|((mt>>10)<<ow)|((lt>>10)<<(ow+mw)),ow+mw+lw)
   l=lt&63;o=ot&63;m=mt&63
-  bits.put(dst,n-fse.LL_BASE[ll],fse.LL_BITS[ll] as uint)
-  bits.put(dst,length-fse.ML_BASE[ml],fse.ML_BITS[ml] as uint)
-  bits.put(dst,offset-(1<<of),of)
+  a=fse.LL_BITS[ll] as uint;b=fse.ML_BITS[ml] as uint
+  extra=(n-fse.LL_BASE[ll])|((length-fse.ML_BASE[ml])<<a)
+  if a+b+of<=32: bits.put(dst,extra|((offset-(1<<of))<<(a+b)),a+b+of)
+  else:
+   bits.put(dst,extra,a+b)
+   bits.put(dst,offset-(1<<of),of)
  bits.put(dst,m|(o<<6)|(l<<11),17)
  bits.end(dst)
 
 pkg Sequences.write(dst *str.Buf,tail str,size uint) bool uses alloc:
- n=_lit.len+tail.len
- if _seq.len==0||n+6>=size: return false
  base=dst.len
- _literals(dst,n)
- dst.push(_lit.as_str());dst.push(tail)
+ if _lit.len!=0:
+  _lit.push(tail)
+  tail=_lit.as_str()
+ if !huff.write(dst,tail):
+  if tail.len+6>=size: return false
+  huff.header(dst,tail.len,0)
+  dst.push(tail)
  _count(dst,_seq.len)
+ if _seq.len==0: return dst.len-base<size
  dst.push_byte(0)
  _stream(dst)
- dst.len-base<size
+ if dst.len-base>=size: return false
+ // Raw fallback leaves the previous block's offsets untouched.
+ _last=_work
+ true

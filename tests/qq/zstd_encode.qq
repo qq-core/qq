@@ -77,3 +77,43 @@ test "Zstandard rolls the history between full blocks with and without a known f
  e.finish(&wire)
  use out=zstd.decompress(wire,text.len,131072)?
  assert(out==text.as_str())
+
+test "a raw fallback and a frame boundary leave repeat offsets in sync":
+ // The first match at distance eight loses to a raw block. Only the next match installs that distance.
+ use e=zstd.encoder()
+ use d=zstd.decoder(76)
+ use wire=str.buf_new()
+ use out=str.buf_new()
+ for s in ["abcdABCDabcd","?BCDabcd?BCDabcd?BCDabcd?BCDabcd","!BCDabcd!BCDabcd!BCDabcd!BCDabcd"]:
+  e.write(s,&wire);e.flush(&wire)
+  if s.len==12: assert((wire[6]&7)==0)
+  else: assert((wire[0]&7)==4)
+  d.write(wire,&out)?
+  assert(out==s)
+  wire.clear();out.clear()
+ e.finish(&wire)
+ d.write(wire,&out)?;d.finish(&out)?
+ wire.clear()
+ // Again the first match is eight bytes back, but this frame has no recent offsets yet.
+ use text=str.repeat("12345678",6)
+ e.write(text,&wire);e.finish(&wire)
+ d.write(wire,&out)?;d.finish(&out)?
+ assert(out==text.as_str())
+
+test "Zstandard writes direct and FSE weights across the four-stream boundary":
+ use data=str.buf_new()
+ for top in [128,254,255]:
+  data.clear()
+  // Distinct four-byte keys leave every byte in the literal section.
+  for i..257:
+   data.push_byte((i&15) as byte);data.push_byte((32+(i>>4)) as byte)
+   data.push_byte(96);data.push_byte(top as byte)
+  for n in [1023,1025]:
+   src=data.as_str()[..n]
+   use wire=zstd.compress(src)
+   assert((wire[7]&7)==5&&(wire[10]&15)==(if n<1024: 2 else: 10))
+   header=wire[if n<1024: 13 else: 14]
+   if top==128: assert(header==255)
+   else: assert(header<128)
+   use decoded=zstd.decompress(wire,n)?
+   assert(decoded==src)

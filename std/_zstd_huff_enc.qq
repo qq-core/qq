@@ -1,0 +1,138 @@
+/// Zstandard literal sections and backwards bitstreams (RFC 8878 §§3.1.1.3.1 and 4.2).
+
+import std/bytes
+import std/str
+import std/_gzip_huff_enc as huff
+import std/_zstd_fse as fse
+
+pkg struct Bits: acc,used uint
+
+pkg Bits.put(dst *str.Buf,v,n uint) uses alloc:
+ acc|=v<<used;used+=n
+ if used>=32:
+  bytes.push_u32_le(dst,acc)
+  acc>>=32;used-=32
+
+pkg Bits.end(dst *str.Buf) uses alloc:
+ acc|=1<<used
+ for _..(1+(used>>3)):
+  dst.push_byte(acc as byte)
+  acc>>=8
+
+// Raw and repeated literals use the same three length formats.
+pkg header(dst *str.Buf,n,kind uint) uses alloc:
+ if n<32: dst.push_byte(((n<<3)|kind) as byte)
+ elif n<4096: bytes.push_u16_le(dst,(n<<4)|4|kind)
+ else:
+  bytes.push_u16_le(dst,(n<<4)|12|kind)
+  dst.push_byte((n>>12) as byte)
+
+_stream(dst *str.Buf,data str,codes const []uint) uses alloc:
+ bits Bits
+ i=data.len
+ while i>=2:
+  i-=2
+  a=codes[data[i+1] as uint];b=codes[data[i] as uint]
+  n=a&15
+  bits.put(dst,(a>>4)|((b>>4)<<n),n+(b&15))
+ if i==1:
+  code=codes[data[0] as uint]
+  bits.put(dst,code>>4,code&15)
+ bits.end(dst)
+
+// Invert a fixed log-5 distribution. Power-of-two counts give each weight a fixed bit width.
+_weights(dst *str.Buf,w const []byte) bool uses alloc:
+ freq int[12]=[8,8,4,2,2,2,1,1,1,1,1,1]
+ rows u32[32];codes uint[12]
+ assert(fse.spread(freq[..],5,rows[..]))
+ for state..32:
+  row=rows[state] as uint;n=(row>>8)&15
+  codes[row&255]|=n|(state<<(3+5*((row>>12)>>n)))
+ base=dst.len
+ // Header for the distribution above, preceded by the compressed size.
+ dst.push("\x00\x90\x52\xcd\x26\x49\x07")
+ bits Bits
+ a=0;b=0;i=w.len
+ while i>0:
+  i--
+  row=codes[w[i] as uint];n=row&7
+  if i+2<w.len: bits.put(dst,a&((1<<n)-1),n)
+  state=(row>>(3+5*(a>>n)))&31
+  a=b;b=state
+ bits.put(dst,a|(b<<5),10);bits.end(dst)
+ size=dst.len-base-1
+ if size>127: return false
+ dst[base]=size as byte
+ true
+
+_compress(dst *str.Buf,data str) bool uses alloc:
+ freq uint[256]
+ // Skip near-uniform binary data after a small histogram sample.
+ p=0
+ if data.len>=256:
+  used=0
+  for i..256:
+   c=data[i] as uint;used+=(freq[c]==0) as uint;freq[c]++
+  if used>129: return false
+  p=256
+ for c in data[p..]: freq[c as uint]++
+ top=255
+ while freq[top]==0: top--
+ lens byte[256]
+ if !huff.build_codes(freq[..top+1],lens[..],11): return false
+ // Assign consecutive codes from longest to shortest, in symbol order at each length.
+ next uint[12];depth=0;total=0
+ for i..top+1:
+  k=lens[i] as uint
+  next[k]++;depth max=k;total+=k*freq[i]
+ n=data.len
+ raw=n+(if n<4096: 2 else: 3)
+ width=if n<1024: 3 elif n<16384: 4 else: 5
+ // Allow for the jump table and one end byte per stream.
+ payload=(total>>3)+(if width==3: 1 else: 10)
+ overhead=width+1+(if top>128: 8 else: (top+1)>>1)
+ if overhead+payload>=raw: return false
+ code=0;k=depth
+ while k>0:
+  count=next[k];next[k]=code
+  code=(code+count)>>1;k--
+ for i..top+1:
+  k=lens[i] as uint
+  if k==0: continue
+  freq[i]=(next[k]<<4)|k;next[k]++
+  lens[i]=(depth+1-k) as byte
+ lens[top]=0
+ base=dst.len
+ dst.reserve(overhead+payload)
+ dst.push("\x00\x00\x00\x00\x00"[..width])
+ // Direct weights omit the highest symbol, allowing values through 128.
+ if top<=128:
+  dst.push_byte((127+top) as byte)
+  for i..((top+1)>>1): dst.push_byte((lens[2*i]<<4)|lens[2*i+1])
+ elif !_weights(dst,lens[..top])||dst.len-base+payload>=raw:
+  dst.truncate(base);return false
+ if width==3: _stream(dst,data,freq[..])
+ else:
+  jump=dst.len
+  dst.push("\x00\x00\x00\x00\x00\x00")
+  step=(n+3)>>2
+  for i..3:
+   begin=dst.len
+   _stream(dst,data[i*step..(i+1)*step],freq[..])
+   bytes.write_u16_le(dst[..],jump+2*i,dst.len-begin)
+  _stream(dst,data[3*step..],freq[..])
+ size=dst.len-base-width
+ kind=if width==3: 2 elif width==4: 10 else: 14
+ fields=kind|(n<<4)|(size<<(width*4+2))
+ for i..width: dst[base+i]=(fields>>(8*i)) as byte
+ true
+
+// Append only if the full section is smaller than raw literals.
+pkg write(dst *str.Buf,data str) bool uses alloc:
+ n=data.len
+ if n<2||n>131072: return false
+ i=1
+ while i<n&&data[i]==data[0]: i++
+ if i==n:
+  header(dst,n,1);dst.push_byte(data[0]);return true
+ n>=128&&_compress(dst,data)

@@ -70,16 +70,17 @@ _Match._parse(s str,start uint,dst *str.Buf) bool uses alloc:
   head[_hash(bytes.read_u32_le(s,indexed),mask)]=(base+indexed+1) as u32
   indexed++
  indexed=s.len-3
- p=start;anchor=start
- while p+4<=s.len:
-  key=bytes.read_u32_le(s,p);h=_hash(key,mask)
+ p=start;anchor=start;endkey=s.len-4
+ key=bytes.read_u32_le(s,p)
+ while true:
+  h=_hash(key,mask)
   v=head[h] as uint
   head[h]=(base+p+1) as u32
-  if v<=base||base+p+1-v>_WINDOW:
+  if v<=base||base+p+1-v>_WINDOW||bytes.read_u32_le(s,v-1-base)!=key:
+   if p==endkey: break
+   key=(key>>8)|((s[p+4] as uint)<<24)
    p++;continue
   q=v-1-base
-  if bytes.read_u32_le(s,q)!=key:
-   p++;continue
   length=4+_common(s,p+4,q+4)
   codes.add(s[anchor..p],length,p-q)
   end=p+length
@@ -89,6 +90,8 @@ _Match._parse(s str,start uint,dst *str.Buf) bool uses alloc:
    p++
    head[_hash(bytes.read_u32_le(s,p),mask)]=(base+p+1) as u32
   p=end;anchor=p
+  if p>endkey: break
+  key=bytes.read_u32_le(s,p)
  codes.write(dst,s[anchor..],s.len-start)
 
 _Match.emit(s str,start uint,dst *str.Buf,last bool) uses alloc:
@@ -143,7 +146,7 @@ Writer._block(dst *str.Buf,last bool) uses alloc:
   bytes.push_u32_le(dst,_sum.digest())
   _started=false;_start=0
   // Advance past every key from this frame. The next frame owns a fresh history.
-  _matcher.slide(buf.len)
+  _matcher.slide(buf.len);_matcher.codes.reset()
   buf.clear()
  else:
   if buf.len>=2*_WINDOW:
