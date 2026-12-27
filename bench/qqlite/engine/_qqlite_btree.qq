@@ -2,6 +2,7 @@
 import _qqlite_pages as pages
 import _qqlite_btree_page as area
 import std/bytes
+import std/mem
 import std/str
 import std/vec
 
@@ -67,7 +68,15 @@ pkg Records.payload_size() uint:
 
 Records.close() uses alloc {ids.close();ends.close();data.close()}
 
+// Keep the pending children with their image. A root and its packing mode
+// stay fixed until all of its records have been written.
+struct _Pending:
+ state pages.Stream
+ root,count uint
+ index bool
+
 struct Writer:
+ _pending _Pending
  _raw,_zero Buf
  _done Vec<byte>
  _auto uint
@@ -106,13 +115,46 @@ pkg reuse(roots,page_size,auto_vacuum,encoding uint,raw Buf,room bool=false) Wri
 Writer.write(root uint,records const *Records,index bool=false)!Err uses alloc:
  pack(root,records.ids[..],records.ends[..],records.data.as_str(),index)?
 
-/// Reuse the catalog's rowid arrays while serializing, without copying them.
-pkg Writer.pack(root uint,ids const []int,ends const []uint,data str,
- index bool=false,stream ?*pages.Stream=none)!Err uses alloc:
+Writer._clear_pending() uses alloc:
+ drop_val(&_pending)
+ _pending=_Pending{}
+
+Writer._invalidate() uses alloc:
+ _raw.clear()
+ _clear_pending()
+
+Writer._check_slot(root uint,index bool)!corrupt:
  _raw.len!=0&&root>0&&root<=_done.len&&_done[root-1]==0&&!(root==1&&index) else corrupt
- pages.pack(&_raw,_zero.as_str(),root,ids,ends,data,index,_auto!=0,_room,stream) !toolarge {_raw.clear();fail toolarge}?
- if part=stream: if part.written!=ids.len: return
+
+Writer._check_root(root uint,index bool)!corrupt:
+ _pending.root!=root else corrupt
+ _check_slot(root,index)?
+
+/// Reuse the catalog's rowid arrays while serializing, without copying them.
+pkg Writer.pack(root uint,ids const []int,ends const []uint,data str,index bool=false)!Err uses alloc:
+ _check_root(root,index)?
+ pages.pack(&_raw,_zero.as_str(),root,ids,ends,data,index,_auto!=0,_room) !toolarge {_invalidate();fail toolarge}?
  _done[root-1]=1
+
+// Supply all rowids and the next prefix of unwritten payloads. Returns the
+// total written count. Keep the unconsumed suffix for the next call.
+pkg Writer.pack_chunk(root uint,ids const []int,ends const []uint,data str,index bool=false) uint!Err uses alloc:
+ _check_slot(root,index)?
+ _pending.root==0||(_pending.root==root&&_pending.count==ids.len&&_pending.index==index) else corrupt
+ state=pages.Stream{}
+ mem.swap(&state,&_pending.state)
+ pages.append(&_raw,_zero.as_str(),root,ids,ends,data,index,_auto!=0,_room,&state) catch {
+  corrupt: {mem.swap(&state,&_pending.state);fail corrupt}
+  toolarge: {_invalidate();fail toolarge}
+ }?
+ written=state.written
+ if written==ids.len:
+  _done[root-1]=1
+  _clear_pending()
+ else:
+  mem.swap(&state,&_pending.state)
+  _pending.root=root;_pending.count=ids.len;_pending.index=index
+ written
 
 /// New images use rollback-journal mode, no reserved bytes and schema format 4.
 Writer.finish(change uint=1,schema uint=1,user_version uint=0,app_id uint=0,cache_pages uint=0) Buf!Err uses alloc:
@@ -135,7 +177,7 @@ Writer.finish(change uint=1,schema uint=1,user_version uint=0,app_id uint=0,cach
  bytes.write_u32_be(_raw[..],92,change)
  _raw.take()
 
-Writer.close() uses alloc {_raw.close();_zero.close();_done.close()}
+Writer.close() uses alloc {_raw.close();_zero.close();_done.close();_clear_pending()}
 
 struct _Scan:
  size,leaf_depth,largest,local_limit uint

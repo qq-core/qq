@@ -1,7 +1,9 @@
 /// Round-trip and corruption checks for SQLite pages.
 import _qqlite_btree as bt
+import _qqlite_pages as pages
 import std/bytes
 import std/str
+import std/vec
 
 test "qqlite varints switch to eight final bits and never advance on truncation":
  b=Buf{}
@@ -150,3 +152,97 @@ test "qqlite reads SQLite pages with a fragment before the first freeblock":
  assert(!_corrupt(img.as_str()))
  bytes.write_u16_be(img[..],505,6)
  assert(_corrupt(img.as_str()))
+
+test "qqlite keeps partial roots and their separators with the owning writer":
+ rows=bt.records()
+ second=bt.records()
+ data=str.repeat("a",180)
+ other=str.repeat("b",193)
+ for i..50:
+  rows.add((i as int)*4,data.as_str())
+  second.add((i as int)*9,other.as_str())
+ empty=bt.records()
+ reference=bt.create(3,512)?
+ reference.write(1,&empty)?
+ reference.write(2,&rows)?
+ reference.write(3,&empty)?
+ expected=reference.finish()?
+ a=bt.create(3,512)?
+ b=bt.create(2,512)?
+ a.write(1,&empty)?
+ b.write(1,&empty)?
+ n=a.pack_chunk(2,rows.ids[..],rows.ends[..21],rows.data.as_str()[..rows.ends[20]])?
+ m=b.pack_chunk(2,second.ids[..],second.ends[..22],second.data.as_str()[..second.ends[21]])?
+ assert(0<n&&n<21&&0<m&&m<22)
+ pages.discard_prefix(&rows.ends,&rows.data,n)
+ pages.discard_prefix(&second.ends,&second.data,m)
+ blocked=0
+ a.write(2,&empty) !corrupt: blocked++
+ _=a.pack_chunk(3,rows.ids[..],rows.ends[..],rows.data.as_str()) !corrupt: blocked++
+ _=a.pack_chunk(2,rows.ids[..],rows.ends[..],rows.data.as_str(),true) !corrupt: blocked++
+ _=a.pack_chunk(2,rows.ids[..49],rows.ends[..],rows.data.as_str()) !corrupt: blocked++
+ altered=vec.from(rows.ids[..])
+ altered[n-1]++
+ _=a.pack_chunk(2,altered[..],rows.ends[..],rows.data.as_str()) !corrupt: blocked++
+ a.write(3,&empty)?
+ _=a.finish() !corrupt: blocked++
+ assert(blocked==6)
+ altered[n-1]=rows.ids[n-1]
+ altered[1]++
+ assert(a.pack_chunk(2,altered[..],rows.ends[..],rows.data.as_str())?==50)
+ assert(b.pack_chunk(2,second.ids[..],second.ends[..],second.data.as_str())?==50)
+ img=a.finish()?
+ assert(img.as_str()==expected.as_str())
+ reader=bt.open(img.as_str())?
+ _=reader.read(1)?
+ got=reader.read(2)?
+ spare=reader.read(3)?
+ assert(reader.complete()&&got.ids.len==50&&spare.ids.len==0)
+ for i..got.ids.len: assert(got.ids[i]==rows.ids[i]&&got.get(i)==data.as_str())
+ other_image=b.finish()?
+ other_reader=bt.open(other_image.as_str())?
+ _=other_reader.read(1)?
+ more=other_reader.read(2)?
+ assert(other_reader.complete()&&more.ids.len==50)
+ for i..more.ids.len: assert(more.ids[i]==second.ids[i]&&more.get(i)==other.as_str())
+
+test "qqlite reservation blocks whole-root replacement":
+ empty=bt.records()
+ rows=bt.records()
+ payload=str.repeat("x",180)
+ for i..10: rows.add(i as int,payload.as_str())
+ expected=bt.create(2,512)?
+ expected.write(1,&empty)?
+ expected.write(2,&rows)?
+ reference=expected.finish()?
+ w=bt.create(2,512)?
+ w.write(1,&empty)?
+ n=w.pack_chunk(2,rows.ids[..],rows.ends[..8],rows.data.as_str()[..rows.ends[7]])?
+ assert(0<n&&n<8)
+ blocked=false
+ w.write(2,&empty) !corrupt: blocked=true
+ assert(blocked)
+ pages.discard_prefix(&rows.ends,&rows.data,n)
+ assert(w.pack_chunk(2,rows.ids[..],rows.ends[..],rows.data.as_str())?==10)
+ img=w.finish()?
+ assert(img.as_str()==reference.as_str())
+ r=bt.open(img.as_str())?
+ _=r.read(1)?
+ dst=r.read(2)?
+ assert(r.complete()&&dst.ids.len==10)
+ for i..dst.ids.len: assert(dst.ids[i]==rows.ids[i]&&dst.get(i)==payload.as_str())
+
+pkg abandon_partial_index(close_now bool)!bt.Err uses alloc:
+ empty=bt.records()
+ keys=bt.records()
+ payload=str.repeat("k",180)
+ for i..50: keys.add(i as int,payload.as_str())
+ w=bt.create(2,512)?
+ w.write(1,&empty)?
+ count=w.pack_chunk(2,keys.ids[..],keys.ends[..33],keys.data.as_str()[..keys.ends[32]],true)?
+ assert(0<count&&count<33)
+ if close_now: w.close()
+
+test "qqlite closes or drops an abandoned partial index":
+ abandon_partial_index(true)?
+ abandon_partial_index(false)?

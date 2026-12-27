@@ -148,7 +148,7 @@ _Tree._pack(out *Buf,zero str,page,first,end uint,children const []_Child)!toola
 
 // Promote index keys once. Table separators copy the maximum rowid on the left.
 _Tree._level(out *Buf,zero str,root uint,children const []_Child,up *Vec<_Child>,
- offset uint=0,partial bool=false)!toolarge uses alloc:
+ partial bool=false)!toolarge uses alloc:
  interior=children.len!=0
  keys=if interior: children.len-1 else: ids.len
  header=if interior: 12 else: 8
@@ -176,7 +176,7 @@ _Tree._level(out *Buf,zero str,root uint,children const []_Child,up *Vec<_Child>
   if auto&&is_map(page-1,size): out.push(zero)
   out.push(zero)
   _pack(out,zero,page,first,end,children)?
-  key=if interior: children[end].key elif index: end else: offset+end-1
+  key=if interior: children[end].key elif index: end else: end-1
   up.push(_Child{=page =key})
   if end==keys: return
   first=end+((interior||index) as uint)
@@ -199,20 +199,18 @@ _Tree._levels(out *Buf,zero str,root uint,level Vec<_Child>)!toolarge uses alloc
   level=up
 
 pkg pack(out *Buf,zero str,root uint,ids const []int,ends const []uint,data str,
- index,auto bool,room bool=false,stream ?*Stream=none)!corrupt|toolarge uses alloc:
- if part=stream:
-  _append(out,zero,root,ids,ends,data,index,auto,room,part)?
-  return
+ index,auto bool,room bool=false)!corrupt|toolarge uses alloc:
  tree=_Tree{=ids =ends =data =index =auto =room size=zero.len}
  tree._validate()?
  tree._levels(out,zero,root,vec.new<_Child>())?
 
-// Keep only the unfinished leaf and its predecessors' separators. A table
-// separator points at an existing rowid. An index promotes the entire key.
+// Each emitted leaf has one separator. Keep the table rowid or the full
+// index key so a continuation never resolves it against a different slice.
 pkg struct Stream:
  written uint
  _bytes uint
  _leaves Vec<_Child>
+ _rowids Vec<int>
  _separators Buf
  _ends Vec<uint>
 
@@ -228,26 +226,38 @@ Stream._promote(first uint,ends const []uint,data str) uses alloc:
   used=key+1
  written+=used
 
-_append(out *Buf,zero str,root uint,ids const []int,ends const []uint,data str,
+Stream._retain_rowids(first uint,ids const []int) uses alloc:
+ used=0
+ for i in first.._leaves.len:
+  key=_leaves[i].key
+  _leaves[i].key=_rowids.len
+  _rowids.push(ids[key])
+  used=key+1
+ written+=used
+
+pkg append(out *Buf,zero str,root uint,ids const []int,ends const []uint,data str,
  index,auto,room bool,part *Stream)!corrupt|toolarge uses alloc:
  part.written<=ids.len&&ends.len<=ids.len-part.written else corrupt
  data.len<=(1<<30)-part._bytes else toolarge
  prior=part.written
  end=prior+ends.len
- if !index&&part.written!=0&&part.written<end: ids[part.written-1]<ids[part.written] else corrupt
+ if !index&&prior!=0:
+  last=part._rowids[part._rowids.len-1]
+  ids[prior-1]==last else corrupt
+  if prior<end: last<ids[prior] else corrupt
  leaf=_Tree{ids=ids[part.written..end] =ends =data =index =auto =room size=zero.len}
  leaf._validate()?
  first=part._leaves.len
- leaf._level(out,zero,root,[],&part._leaves,part.written,end<ids.len)?
+ leaf._level(out,zero,root,[],&part._leaves,end<ids.len)?
  if index: part._promote(first,ends,data)
- elif part._leaves.len!=0: part.written=part._leaves[part._leaves.len-1].key+1
+ else: part._retain_rowids(first,leaf.ids)
  if end!=ids.len:
   if part.written>prior: part._bytes+=ends[part.written-prior-1]
   return
  part.written=end
  if part._leaves.len==0: return
  level=part._leaves.take()
- tree=_Tree{=ids ends=part._ends[..] data=part._separators.as_str() =index =auto =room size=zero.len}
+ tree=_Tree{ids=part._rowids[..] ends=part._ends[..] data=part._separators.as_str() =index =auto =room size=zero.len}
  tree._levels(out,zero,root,level)?
 
 pkg discard_prefix(ends *Vec<uint>,data *Buf,count uint):
@@ -302,7 +312,7 @@ test "qqlite streamed separators and overflow chains match one-shot page packing
       first=ends[i]
       if (i+1)%stride!=0&&i+1<ends.len: continue
       before=part.written
-      pack(&raw,zero.as_str(),root,ids[..],offsets[..],pending.as_str(),index,auto,true,&part)?
+      append(&raw,zero.as_str(),root,ids[..],offsets[..],pending.as_str(),index,auto,true,&part)?
       discard_prefix(&offsets,&pending,part.written-before)
      assert(part.written==ids.len&&offsets.len==0&&pending.len==0)
      assert(raw.as_str()==expected.as_str())
@@ -311,7 +321,7 @@ test "qqlite streamed records check the byte limit across chunks":
  part=Stream{_bytes=1<<30}
  zero=str.repeat("\x00",512)
  out=str.repeat("\x00",1024)
- pack(&out,zero.as_str(),2,[1],[1],"x",false,false,false,&part) !toolarge: return
+ append(&out,zero.as_str(),2,[1],[1],"x",false,false,false,&part) !toolarge: return
  assert(false)
 
 test "qqlite a cached overflow range checks every page and the deferred budget":
