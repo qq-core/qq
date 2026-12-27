@@ -30,7 +30,7 @@ client_hello_config(sni str,group half,webpki bool=false) tls.TlsConfig uses all
 
 pkg read_server_hello(conn *net.TcpStream,hello *str.Buf,tr *tls13.Transcript,dl uint,group half,
  sid str,dk *byte[2432],allow_retry bool) (half,half,bool)!net|eof|badrec|badtls|badlen|rand uses io alloc net:
- _tls_stream.read_plain_hs(conn,tls13.HS_SERVER_HELLO,hello,dl)?
+ _tls_stream.read_plain_hs_after_client_hello(conn,tls13.HS_SERVER_HELLO,hello,dl)?
  sh=tls.parse_server_hello(hello.as_str())?
  if sh.version!=tls.VER_12||sh.selected_ver!=tls.VER_13||!_tls_retry.supported_suite(sh.cipher): fail badtls
  if !sh.is_hrr:
@@ -47,12 +47,13 @@ pkg read_server_hello(conn *net.TcpStream,hello *str.Buf,tr *tls13.Transcript,dl
   p256.keygen((*dk)[..p256.SCALAR_BYTES],share[..])?
  second=_tls_retry.second_hello(tr.buf.as_str(),cookie,selected,share[..n])?
  _tls_retry.record_transcript(tr,sh.cipher,retry,second.as_str())?
+ _=conn.write_str_deadline(_tls_stream.COMPAT_CCS,dl)?
  _tls_retry.write_client_hello(conn,second.as_str(),dl)?
- ccs=_tls_stream.read_plain_hs_after_retry(conn,tls13.HS_SERVER_HELLO,hello,dl)?
+ _tls_stream.read_plain_hs_after_client_hello(conn,tls13.HS_SERVER_HELLO,hello,dl)?
  final=tls.parse_server_hello(hello.as_str())?
  if final.is_hrr||final.version!=tls.VER_12||final.selected_ver!=tls.VER_13||final.cipher!=sh.cipher||final.key_share_group!=selected: fail badtls
  _=_tls_retry.extensions(hello.as_str(),sid,0)?
- (final.cipher,selected,ccs)
+ (final.cipher,selected,true)
 
 pkg server_secret(hello str,group half,dk *byte[2432],ss *byte[64]) uint!badtls:
  _,peer=tls13.sh_extract(hello,group) else badtls
@@ -64,18 +65,21 @@ pkg server_secret(hello str,group half,dk *byte[2432],ss *byte[64]) uint!badtls:
 // Application secrets use the transcript through server Finished. When a server
 // requests a client certificate, client Finished also covers our empty list.
 pkg finish(conn *net.TcpStream,suite *_tls_suite.SuiteState,tx *tls13.TrafficState,
- tr *tls13.Transcript,hash []byte,requested bool,dl uint)!net|badlen|seqovf uses io alloc net:
+ tr *tls13.Transcript,hash []byte,requested,send_ccs bool,dl uint)!net|badlen|seqovf uses io alloc net:
+ // Six bytes of CCS, at most 30 of Certificate and at most 74 of Finished.
+ wire byte[110];off=0
+ if send_ccs:
+  for b in _tls_stream.COMPAT_CCS {wire[off]=b;off++}
  if requested:
-  wire byte[32]; n=tls13.encrypt_record_str(tx,tls13.CT_HANDSHAKE,_tls_cert.EMPTY_CERT,wire[..])?
-  _=conn.write_str_deadline(wire[..n] as str,dl)?
-  tr.update(_tls_cert.EMPTY_CERT); suite.hash_transcript(tr,hash)?
+  n=tls13.encrypt_record_str(tx,tls13.CT_HANDSHAKE,_tls_cert.EMPTY_CERT,wire[off..])?;off+=n
+  tr.update(_tls_cert.EMPTY_CERT);suite.hash_transcript(tr,hash)?
  hash_len=hash.len
  cf_vd byte[48]; defer crypto.ct_zero_slice(cf_vd[..]); suite.finished(false,hash as str,cf_vd[..hash_len])?
  cf_hs byte[52]; defer crypto.ct_zero_slice(cf_hs[..]); cf_hs[0]=tls13.HS_FINISHED; cf_hs[3]=hash_len as byte
  for i..hash_len: cf_hs[4+i]=cf_vd[i]
  tr.update(cf_hs[..4+hash_len] as str)
- cf_rec byte[74]; cn=tls13.encrypt_record(tx,tls13.CT_HANDSHAKE,cf_hs[..4+hash_len],cf_rec[..])?
- _=conn.write_str_deadline(cf_rec[..cn] as str,dl)?
+ cn=tls13.encrypt_record(tx,tls13.CT_HANDSHAKE,cf_hs[..4+hash_len],wire[off..])?
+ _=conn.write_str_deadline(wire[..off+cn] as str,dl)?
 
 test "ClientHello separates certificate and CertificateVerify signature schemes":
  cfg=client_hello_config("localhost.",tls13.GROUP_X25519)

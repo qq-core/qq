@@ -4,19 +4,22 @@
 import std/bytes: read_u16_be, read_u24_be
 import std/net; import std/str; import std/tls13; import std/tls_hs; import std/_tls_suite
 
-const ALERT_WARNING byte = 1; const ALERT_FATAL byte = 2
-const ALERT_CLOSE_NOTIFY byte = 0; const ALERT_USER_CANCELED byte = 90
-const _REC_PT_CAP = 16624; const _REC_WIRE_CAP = 16645
-const _KEY_UPDATE_LIMIT uint = 1<<24
-const _HS_NEW_SESSION_TICKET byte = 4; const _HS_KEY_UPDATE byte = 24
+const ALERT_WARNING byte=1;const ALERT_FATAL byte=2
+const ALERT_CLOSE_NOTIFY byte=0;const ALERT_USER_CANCELED byte=90
+const _REC_PT_CAP=16624;const _REC_WIRE_CAP=16645
+const _KEY_UPDATE_LIMIT uint=1<<24
+const _HS_NEW_SESSION_TICKET byte=4;const _HS_KEY_UPDATE byte=24
+pkg const COMPAT_CCS="\x14\x03\x03\x00\x01\x01"
 
 // Reads one exact TLS record (5-byte header + payload <= `max_len`) under one absolute deadline.
 read_rec_buf(conn *net.TcpStream,max_len uint,out *str.Buf,dl uint) (byte,uint)!net|eof|badrec uses io alloc net:
- hdr byte[5]; conn.read_exact_deadline(hdr[..],dl)?
- ct=hdr[0]; rl=read_u16_be(hdr[..] as str,3)
+ hdr byte[5];conn.read_exact_deadline(hdr[..],dl)?
+ ct=hdr[0];version=read_u16_be(hdr[..] as str,1);rl=read_u16_be(hdr[..] as str,3)
  if ct<tls13.CT_CHANGE_CIPHER||ct>tls13.CT_APP_DATA||rl==0||rl>max_len: fail badrec
- out.clear(); out.reserve(5+rl); out.push(hdr[..] as str)
- chunk byte[2048]; rem=rl
+ // RFC 8446 §5.1 ignores plaintext versions subject to the floor in Appendix D.5.
+ if version<0x0300||(ct==tls13.CT_APP_DATA&&version!=0x0303): fail badrec
+ out.clear();out.reserve(5+rl);out.push(hdr[..] as str)
+ chunk byte[2048];rem=rl
  while rem>0:
   take=if rem>2048: 2048 else: rem
   conn.read_exact_deadline(chunk[..take],dl)?; out.push(chunk[..take] as str); rem-=take
@@ -24,25 +27,18 @@ read_rec_buf(conn *net.TcpStream,max_len uint,out *str.Buf,dl uint) (byte,uint)!
 
 // Reads one complete plaintext TLS handshake message (`htype`) across one or more handshake records.
 read_plain_hs(conn *net.TcpStream,htype byte,out *str.Buf,dl uint)!net|eof|badrec|badtls uses io alloc net:
- _=_read_plain_hs(conn,htype,out,dl,false)?
+ _read_plain_hs(conn,htype,out,dl,false)?
 
-pkg read_plain_hs_after_retry(conn *net.TcpStream,htype byte,out *str.Buf,dl uint) bool!net|eof|badrec|badtls uses io alloc net:
+pkg read_plain_hs_after_client_hello(conn *net.TcpStream,htype byte,out *str.Buf,dl uint)!net|eof|badrec|badtls uses io alloc net:
  _read_plain_hs(conn,htype,out,dl,true)?
 
-_read_plain_hs(conn *net.TcpStream,htype byte,out *str.Buf,dl uint,allow_ccs bool) bool!net|eof|badrec|badtls uses io alloc net:
- out.clear();rec=str.buf_new();skips=0;recs=0;got_ccs=false
+_read_plain_hs(conn *net.TcpStream,htype byte,out *str.Buf,dl uint,allow_ccs bool)!net|eof|badrec|badtls uses io alloc net:
+ out.clear();rec=str.buf_new();skips=0;recs=0
  while true:
   ct,rl=read_rec_buf(conn,tls13.MAX_PLAINTEXT,&rec,dl)?
-  if ct==tls13.CT_ALERT:
-   if out.len>0||rec.len!=7: fail badrec
-   check_alert(rec[5],rec[6])?
-   skips+=1;if skips>16: fail badrec
+  if ct!=tls13.CT_HANDSHAKE:
+   skips=_skip_plain_hs_record(ct,rec.as_str(),out.len,allow_ccs,skips)?
    continue
-  if ct==tls13.CT_CHANGE_CIPHER&&allow_ccs:
-   if got_ccs||rec.len!=6||rec[1]!=3||!(rec[2] in 1,3)||rec[5]!=1: fail badrec
-   got_ccs=true;continue
-  if ct!=tls13.CT_HANDSHAKE: fail badrec
-  if rec[1]!=0x03||rec[2]<0x01||rec[2]>0x04: fail badrec
   recs+=1;if recs>32||rl>65540-out.len: fail badrec
   out.push(rec.as_str()[5..])
   if out.len>=4:
@@ -50,7 +46,21 @@ _read_plain_hs(conn *net.TcpStream,htype byte,out *str.Buf,dl uint,allow_ccs boo
    need=4+read_u24_be(out.as_str(),1)
    if need>65540: fail badrec
    if out.len>need: fail badtls
-   if out.len==need: return got_ccs
+   if out.len==need: return
+
+// Bound all ignored plaintext control records within one handshake message read.
+_skip_plain_hs_record(ct byte,record str,pending uint,allow_ccs bool,skips uint) uint!eof|badrec|badtls:
+ if ct==tls13.CT_ALERT:
+  if pending>0||record.len!=7: fail badrec
+  check_alert(record[5],record[6])?
+ elif ct==tls13.CT_CHANGE_CIPHER&&allow_ccs: discard_compat_ccs(record,pending)?
+ else: fail badrec
+ if skips>=16: fail badrec
+ skips+1
+
+// A dummy CCS can appear only between complete handshake messages.
+pkg discard_compat_ccs(record str,pending uint)!badrec:
+ if pending>0||record.len!=6||record[5]!=1: fail badrec
 
 push_enc(st *tls13.TrafficState,ctype byte,pt []byte,out *str.Buf)!badlen|seqovf uses alloc:
  if pt.len>256: fail badlen
@@ -159,4 +169,16 @@ test "TLS fragments cannot cross other records or change keys mid-record":
   p _Post; bad=false
   assert(p.read(hs,"\x18\x00\x00")?==none)
   _=p.read(hs,tail) !badtls: bad=true
+  assert(bad)
+
+test "TLS plaintext warning and CCS records share a skip budget":
+ ccs=tls13.CT_CHANGE_CIPHER;alert=tls13.CT_ALERT;warning="\x15\x03\x03\x00\x02\x01\x5a";skips=0
+ for _ in 0..8:
+  skips=_skip_plain_hs_record(ccs,COMPAT_CCS,0,true,skips)?
+  skips=_skip_plain_hs_record(alert,warning,0,true,skips)?
+ assert(skips==16)
+ for ct in [ccs,alert]:
+  record=if ct==ccs: COMPAT_CCS else: warning
+  bad=false
+  _=_skip_plain_hs_record(ct,record,0,true,skips) !badrec: bad=true
   assert(bad)

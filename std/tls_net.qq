@@ -176,7 +176,7 @@ _client_finish_deadline(conn net.TcpStream,hs *ClientHandshake,auth _ClientAuth,
  sh_buf=str.buf_new();sid_copy byte[32];sid_len=hs.sid_len as uint
  if sid_len>32: fail badtls
  for i..sid_len: sid_copy[i]=hs.sid[i]
- cipher,group,got_ccs=_tls_client.read_server_hello(&conn,&sh_buf,&hs.tr,dl,hs.group,sid_copy[..sid_len] as str,&hs.dk,allow_retry)?
+ cipher,group,retried=_tls_client.read_server_hello(&conn,&sh_buf,&hs.tr,dl,hs.group,sid_copy[..sid_len] as str,&hs.dk,allow_retry)?
  sh_hs=sh_buf.as_str();ss byte[64];defer crypto.ct_zero_slice(ss[..])
  ss_len=_tls_client.server_secret(sh_hs,group,&hs.dk,&ss)?;crypto.ct_zero_slice(hs.dk[..])
  hs.tr.update(sh_hs);suite=_tls_suite.new(cipher)?;defer suite.clear()
@@ -185,8 +185,8 @@ _client_finish_deadline(conn net.TcpStream,hs *ClientHandshake,auth _ClientAuth,
  rec=str.buf_new();stage byte=0;requested=false;hs_buf=str.buf_new();pt byte[_REC_PT_CAP];recs=0
  while stage<4:
   recs+=1;if recs>32 {fail badrec}
-  rct,rlen=_tls_stream.read_rec_buf(&conn,tls13.MAX_CIPHERTEXT,&rec,dl)?
-  if rct==tls13.CT_CHANGE_CIPHER { if got_ccs||rlen!=1||rec.len<6||rec[1]!=0x03||(rec[2]!=0x03&&rec[2]!=0x01)||rec[5]!=1 { fail badrec }; got_ccs=true; continue }
+  rct,_=_tls_stream.read_rec_buf(&conn,tls13.MAX_CIPHERTEXT,&rec,dl)?
+  if rct==tls13.CT_CHANGE_CIPHER {_tls_stream.discard_compat_ccs(rec.as_str(),hs_buf.len)?;continue}
   if rct!=tls13.CT_APP_DATA: fail badrec
   ict,pn=tls13.decrypt_record_str(&hs_r,rec.as_str(),pt[..])?
   if _tls_stream.skip_hs_alert(ict,pn,pt[..])?: continue
@@ -232,10 +232,10 @@ _client_finish_deadline(conn net.TcpStream,hs *ClientHandshake,auth _ClientAuth,
    if mo==hs_buf.len: hs_buf.clear()
    else { tmp=str.buf_new(); tmp.push(hs_buf.as_str()[mo..]); hs_buf.clear(); hs_buf.push(tmp.as_str()) }
   if stage==4&&hs_buf.len>0: fail badtls
- hash_len=suite.hash_bytes(); tr_sf byte[48]; suite.hash_transcript(&hs.tr,tr_sf[..hash_len])?
+ hash_len=suite.hash_bytes();tr_sf byte[48];suite.hash_transcript(&hs.tr,tr_sf[..hash_len])?
  suite.derive_master(tr_sf[..hash_len] as str)?
  app_r,app_w=suite.application_traffic_states()?;defer {app_r.clear();app_w.clear()}
- _tls_client.finish(&conn,&suite,&hs_w,&hs.tr,tr_sf[..hash_len],requested,dl)?
+ _tls_client.finish(&conn,&suite,&hs_w,&hs.tr,tr_sf[..hash_len],requested,!retried,dl)?
  TlsStream{=conn tx=app_w.clone() rx=app_r.clone() rbuf=str.buf_new() roff=0 =group closed=false peer_eof=false}
 /// Completes the client handshake under the default 10-second handshake-phase deadline.
 client_finish(conn net.TcpStream,hs *ClientHandshake,server_pk str) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf uses io alloc net:
@@ -273,16 +273,17 @@ _server_start_deadline(conn *net.TcpStream,server_seed,server_pk str,want_group 
  rnd byte[32]; rand.fill_random(rnd[..])?
  sh_rec=tls13.encode_server_hello(rnd[..] as str,sid,sel,srv_ks[..srv_klen] as str)
  hs=ServerHandshake{group=sel tr=tls13.transcript_new() ks=tls13.key_schedule_init("")?}
- hs_w tls13.TrafficState; defer hs_w.clear()
- hs.tr.update(ch_hs); hs.tr.update(sh_rec.as_str()[5..])
- tr_ch_sh byte[32]; hs.tr.hash(tr_ch_sh[..])?; _server_derive_handshake(&hs,ss[..ss_len] as str,tr_ch_sh[..] as str)?
+ hs_w tls13.TrafficState;defer hs_w.clear()
+ hs.tr.update(ch_hs);hs.tr.update(sh_rec.as_str()[5..])
+ tr_ch_sh byte[32];hs.tr.hash(tr_ch_sh[..])?;_server_derive_handshake(&hs,ss[..ss_len] as str,tr_ch_sh[..] as str)?
  for i..64: ss[i]=0
- hs_w=tls13.traffic_state(hs.ks.server_hs_secret[..] as str)?; hs.hs_r=tls13.traffic_state(hs.ks.client_hs_secret[..] as str)?
- flight=str.buf_with_cap(sh_rec.len+256); flight.push(sh_rec.as_str())
- ee_hs byte[6]=[tls13.HS_ENC_EXTENSIONS,0,0,2,0,0]; hs.tr.update(ee_hs[..] as str)
+ hs_w=tls13.traffic_state(hs.ks.server_hs_secret[..] as str)?;hs.hs_r=tls13.traffic_state(hs.ks.client_hs_secret[..] as str)?
+ flight=str.buf_with_cap(sh_rec.len+262);flight.push(sh_rec.as_str())
+ if sid.len>0: flight.push(_tls_stream.COMPAT_CCS)
+ ee_hs byte[6]=[tls13.HS_ENC_EXTENSIONS,0,0,2,0,0];hs.tr.update(ee_hs[..] as str)
  if auth:
-  cert_hs byte[_CERT_HS_BYTES]; _encode_cert(server_pk,cert_hs[..])?; hs.tr.update(cert_hs[..] as str)
-  ee_cert byte[_EE_CERT_BYTES]; for i..6 { ee_cert[i]=ee_hs[i] }; for i.._CERT_HS_BYTES { ee_cert[6+i]=cert_hs[i] }
+  cert_hs byte[_CERT_HS_BYTES];_encode_cert(server_pk,cert_hs[..])?;hs.tr.update(cert_hs[..] as str)
+  ee_cert byte[_EE_CERT_BYTES];for i..6 {ee_cert[i]=ee_hs[i]};for i.._CERT_HS_BYTES {ee_cert[6+i]=cert_hs[i]}
   _tls_stream.push_enc(&hs_w,tls13.CT_HANDSHAKE,ee_cert[..],&flight)?
   tr_cert byte[32]; hs.tr.hash(tr_cert[..])?
   cv_hs byte[_CV_HS_BYTES]; _encode_cert_verify(server_seed,server_pk,tr_cert[..] as str,cv_hs[..])?; hs.tr.update(cv_hs[..] as str)
@@ -301,12 +302,12 @@ server_start(conn *net.TcpStream,server_seed,server_pk str,want_group half) Serv
 server_start_timeout(conn *net.TcpStream,server_seed,server_pk str,want_group half,timeout_ms int) ServerHandshake!net|eof|badtls|badrec|badlen|seqovf|rand uses io alloc net: _server_start_deadline(conn,server_seed,server_pk,want_group,net.deadline_after(timeout_ms)?)?
 
 _server_finish_deadline(conn net.TcpStream,hs *ServerHandshake,dl uint) TlsStream!net|eof|badtls|badrec|badtag|badfin|badlen|seqovf uses io alloc net:
- defer { hs.hs_r.clear(); hs.ks.clear(); hs.app_w.clear(); hs.app_r.clear() }
- rec=str.buf_new(); hs_buf=str.buf_new(); got_ccs=false; recs=0; pt byte[_REC_PT_CAP]
+ defer {hs.hs_r.clear();hs.ks.clear();hs.app_w.clear();hs.app_r.clear()}
+ rec=str.buf_new();hs_buf=str.buf_new();recs=0;pt byte[_REC_PT_CAP]
  while hs_buf.len<36:
-  recs+=1; if recs>32 { fail badrec }
-  rct,rlen=_tls_stream.read_rec_buf(&conn,tls13.MAX_CIPHERTEXT,&rec,dl)?
-  if rct==tls13.CT_CHANGE_CIPHER { if got_ccs||rlen!=1||rec.len<6||rec[1]!=0x03||(rec[2]!=0x03&&rec[2]!=0x01)||rec[5]!=1 { fail badrec }; got_ccs=true; continue }
+  recs+=1;if recs>32 {fail badrec}
+  rct,_=_tls_stream.read_rec_buf(&conn,tls13.MAX_CIPHERTEXT,&rec,dl)?
+  if rct==tls13.CT_CHANGE_CIPHER {_tls_stream.discard_compat_ccs(rec.as_str(),hs_buf.len)?;continue}
   if rct!=tls13.CT_APP_DATA: fail badrec
   ict,pn=tls13.decrypt_record_str(&hs.hs_r,rec.as_str(),pt[..])?
   if _tls_stream.skip_hs_alert(ict,pn,pt[..])?: continue

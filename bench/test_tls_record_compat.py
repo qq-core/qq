@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""Check TLS 1.3 plaintext record versions and compatibility CCS on loopback."""
+
+import argparse
+import os
+from pathlib import Path
+import queue
+import socket
+import ssl
+import subprocess
+import tempfile
+import threading
+
+from test_tls_webpki import certificates
+
+ROOT = Path(__file__).resolve().parents[1]
+CCS = b"\x14\x03\x03\x00\x01\x01"
+WARNING = b"\x15\x03\x03\x00\x02\x01\x5a"
+HRR_RANDOM = bytes.fromhex("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")
+HANDSHAKE = 22
+CIPHERTEXT = 23
+BAD_HANDSHAKE_RECORD = 41
+BAD_APPLICATION_RECORD = 42
+
+CLIENT = r'''
+import std/os
+import std/str
+import std/tls_net
+
+main() int uses io alloc net:
+ port=str.parse_u64(os.argv(1))?; ca=os.argv(2)
+ stream=if ca.len==0:
+  tls_net.dial_x25519_timeout("127.0.0.1",port,"","localhost",5000) !badrec: return 41
+ else:
+  tls_net.dial_webpki_timeout("localhost",port,ca,5000,"127.0.0.1") !badrec: return 41
+ stream.write_all_timeout("hi",5000)?
+ buf byte[2]; n=stream.read_timeout(buf[..],5000) !badrec: return 42
+ if n!=2||buf[..] as str!="ok": return 1
+ stream.shutdown()
+ 0
+'''
+
+SERVER = r'''
+import std/io
+import std/net
+import std/str
+import std/tls_net
+
+main() int uses io alloc net:
+ listener=net.listen("127.0.0.1",0)?
+ port=str.buf_new(); port.push_u64(listener.port()?); io.println(port.as_str())
+ conn=listener.accept()?
+ stream=tls_net.accept_x25519_timeout(conn,"","",5000) !badrec: return 41
+ buf byte[2]
+ if stream.read_timeout(buf[..],5000)?!=2||buf[..] as str!="hi": return 1
+ stream.write_all_timeout("ok",5000)?
+ if stream.read_timeout(buf[..],5000)?==0: 0 else: 2
+'''
+
+
+def receive_exact(sock, size):
+    data = bytearray()
+    while len(data) < size:
+        part = sock.recv(size - len(data))
+        if not part:
+            if not data:
+                return None
+            raise ConnectionError("short TLS record")
+        data.extend(part)
+    return bytes(data)
+
+
+def receive_record(sock):
+    header = receive_exact(sock, 5)
+    if header is None:
+        return None
+    payload = receive_exact(sock, int.from_bytes(header[3:5], "big"))
+    if payload is None:
+        raise ConnectionError("missing TLS record payload")
+    return header + payload
+
+
+def hello_session_id(record, message_type):
+    if len(record) < 44 or record[5] != message_type:
+        return None
+    length = record[43]
+    end = 44 + length
+    return record[44:end] if length <= 32 and end <= len(record) else None
+
+
+def fragment(record, body):
+    return record[:3] + len(body).to_bytes(2, "big") + body
+
+
+class RecordProxy:
+    def __init__(self, port, transform=None):
+        self.port = port
+        self.transform = transform
+        self.client_records = []
+        self.server_records = []
+        self.order = []
+        self.errors = []
+        self.listener = socket.socket()
+        self.listener.bind(("127.0.0.1", 0))
+        self.listener.listen(1)
+        self.listener.settimeout(8)
+        self.front = self.listener.getsockname()[1]
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, kind, value, traceback):
+        self.thread.join(10)
+        self.listener.close()
+        if self.thread.is_alive():
+            raise TimeoutError("TLS record proxy did not stop")
+
+    def serve(self):
+        try:
+            client, _ = self.listener.accept()
+            with client, socket.create_connection(("127.0.0.1", self.port), timeout=8) as peer:
+                client.settimeout(8)
+                sender = threading.Thread(target=self.pump, args=(client, peer, self.client_records), daemon=True)
+                sender.start()
+                self.pump(peer, client, self.server_records, self.transform)
+                sender.join(8)
+                if sender.is_alive():
+                    self.errors.append("client record forwarding did not stop")
+        except OSError as error:
+            self.errors.append(str(error))
+
+    def pump(self, src, dst, trace, transform=None):
+        try:
+            while (record := receive_record(src)) is not None:
+                trace.append(record)
+                outgoing = transform(record) if transform else record
+                self.order.append((trace is self.server_records, record[0]))
+                dst.sendall(outgoing)
+        except (OSError, AssertionError) as error:
+            self.errors.append(str(error))
+        finally:
+            try:
+                dst.shutdown(socket.SHUT_WR)
+            except OSError:
+                pass
+
+
+def transform_record(*, version=None, ccs_version=None, ciphertext_version=None,
+                     before=b"", after=0, body=b"\x01", split=None):
+    applied = []
+    initial = True
+
+    def transform(record):
+        nonlocal initial
+        if ciphertext_version is not None and record[0] == CIPHERTEXT:
+            applied.append("ciphertext version")
+            return record[:1] + ciphertext_version.to_bytes(2, "big") + record[3:]
+        if record[0] != HANDSHAKE:
+            return record
+        if version is not None:
+            applied.append("handshake version")
+            record = record[:1] + version.to_bytes(2, "big") + record[3:]
+        if not initial:
+            return record
+        initial = False
+        ccs = CCS if ccs_version is None else CCS[:1] + ccs_version.to_bytes(2, "big") + CCS[3:]
+        if before or after:
+            applied.append("inserted plaintext controls")
+            return before + record + fragment(ccs, body) * after
+        if split is not None:
+            handshake = record[5:]
+            mid = len(handshake) // 2
+            if not mid:
+                raise AssertionError("peer ServerHello was already split")
+            applied.append("split ServerHello")
+            return fragment(record, handshake[:mid]) + (CCS if split else b"") + fragment(record, handshake[mid:])
+        return record
+
+    return transform, applied
+
+
+def assert_flight(trace, prefix):
+    types = [record[0] for record in trace]
+    if types[:len(prefix)] != prefix or len([record for record in trace if record[0] == 20]) != 1:
+        raise AssertionError(f"expected one CCS in {prefix!r}, observed {types!r}")
+    if trace[prefix.index(20)] != CCS:
+        raise AssertionError("compatibility CCS was not encoded as TLS 1.3 plaintext")
+
+
+def assert_client_flight(proxy, retry=False):
+    assert_flight(proxy.client_records, [22, 20, 22, 23] if retry else [22, 20, 23])
+    if retry:
+        if proxy.server_records[0][11:43] != HRR_RANDOM or proxy.client_records[2][5] != 1:
+            raise AssertionError("expected HelloRetryRequest followed by a second ClientHello")
+    expected_server_type = HANDSHAKE if retry else CIPHERTEXT
+    if proxy.order.index((False, 20)) < proxy.order.index((True, expected_server_type)):
+        raise AssertionError("client emitted CCS before the server flight")
+
+
+def run_openssl(client, cwd, label, expected=0, group="", late=False, **changes):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
+    context.load_cert_chain(cwd / "rsa-leaf.pem", cwd / "rsa-leaf.key")
+    if group:
+        context.set_ecdh_curve(group)
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    listener.settimeout(8)
+    failures, completed = [], []
+
+    def serve():
+        with listener:
+            try:
+                raw, _ = listener.accept()
+                with raw:
+                    raw.settimeout(8)
+                    with context.wrap_socket(raw, server_side=True) as peer:
+                        if late:
+                            with socket.socket(fileno=os.dup(peer.fileno())) as unwrapped:
+                                unwrapped.sendall(CCS)
+                            completed.append("late CCS")
+                        if receive_exact(peer, 2) != b"hi":
+                            raise AssertionError("peer did not receive the expected application bytes")
+                        peer.sendall(b"ok")
+                        if peer.recv(1):
+                            raise AssertionError("unexpected application data after the exchange")
+            except (OSError, AssertionError) as error:
+                failures.append(str(error))
+
+    peer = threading.Thread(target=serve, daemon=True)
+    transform, applied = transform_record(**changes)
+    with RecordProxy(listener.getsockname()[1], transform) as proxy:
+        peer.start()
+        child = run_client(client, cwd, proxy.front, cwd / "rsa.pem")
+    peer.join(9)
+    if peer.is_alive():
+        raise TimeoutError(f"{label}: TLS peer did not stop")
+    if child.returncode != expected or (not expected and (failures or proxy.errors)):
+        raise AssertionError(f"{label}: expected status {expected}, got {child.returncode}. "
+                             f"{child.stdout!r} {child.stderr!r}. Peer={failures!r}, proxy={proxy.errors!r}")
+    if (changes and not applied) or (late and not completed):
+        raise AssertionError(f"{label}: did not exercise the planned record change")
+    if not expected:
+        assert_client_flight(proxy, retry=bool(group))
+    print(f"{label}: {'accepted' if not expected else 'rejected'}", flush=True)
+
+
+def build(name, source, qq, target, std, cwd):
+    path = cwd / f"{name}.qq"
+    path.write_text(source)
+    binary = cwd / name
+    env = {"PATH": os.environ.get("PATH", os.defpath), "QQ_STD": str(std.resolve())}
+    subprocess.run([str(qq.resolve()), "build", "--release", "-t", target, "-o", str(binary), str(path)],
+                   cwd=cwd, env=env, check=True, timeout=90)
+    return binary
+
+
+def run_client(binary, cwd, port, ca=""):
+    return subprocess.run([str(binary), str(port), str(ca)], cwd=cwd, capture_output=True, text=True, timeout=12)
+
+
+def run_qq_server(server, client, cwd, early=False):
+    with subprocess.Popen([str(server)], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+        ports = queue.Queue()
+        reader = threading.Thread(target=lambda: ports.put(proc.stdout.readline()), daemon=True)
+        reader.start()
+        try:
+            port = int(ports.get(timeout=8))
+            if early:
+                with socket.create_connection(("127.0.0.1", port), timeout=8) as raw:
+                    raw.sendall(CCS)
+                    raw.shutdown(socket.SHUT_WR)
+                    record = receive_record(raw)
+                    if record is not None and (record[0] != 21 or record[5:] != b"\x02\x0a"):
+                        raise AssertionError(f"unexpected record before ClientHello: {record!r}")
+            else:
+                with RecordProxy(port) as proxy:
+                    child = run_client(client, cwd, proxy.front)
+                if child.returncode or proxy.errors:
+                    raise AssertionError(f"QQ client failed: {child.returncode} {child.stderr!r} {proxy.errors!r}")
+                client_id = hello_session_id(proxy.client_records[0], 1)
+                server_id = hello_session_id(proxy.server_records[0], 2)
+                if not client_id or client_id != server_id:
+                    raise AssertionError("QQ ServerHello did not echo a non-empty session ID")
+                assert_flight(proxy.server_records, [22, 20, 23])
+                assert_client_flight(proxy)
+            status = proc.wait(timeout=8)
+            if status != (BAD_HANDSHAKE_RECORD if early else 0):
+                raise AssertionError(f"QQ server returned {status}: {proc.stderr.read()!r}")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    print("QQ server rejected CCS before ClientHello" if early else "QQ server sent CCS after ServerHello", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--target", default="native")
+    parser.add_argument("--std", type=Path, default=ROOT / "std")
+    parser.add_argument("--baseline-std", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="tls-record-compat-") as directory:
+        cwd = Path(directory)
+        here = Path.cwd()
+        try:
+            os.chdir(cwd)
+            certificates()
+        finally:
+            os.chdir(here)
+        client = build("client", CLIENT, args.qq, args.target, args.std, cwd)
+        server = build("server", SERVER, args.qq, args.target, args.std, cwd)
+        run_openssl(client, cwd, "repeated CCS before initial ServerHello", before=CCS * 2)
+        run_openssl(client, cwd, "shared plaintext skip budget at the limit", before=(CCS + WARNING) * 8)
+        run_openssl(client, cwd, "shared plaintext skip budget overflow", BAD_HANDSHAKE_RECORD, before=(CCS + WARNING) * 8 + CCS)
+        run_openssl(client, cwd, "ignored handshake record version and repeated CCS", version=0x7F01, after=2)
+        run_openssl(client, cwd, "HRR with repeated CCS and ignored record version",
+                    version=0x7F01, after=2, group="prime256v1")
+        run_openssl(client, cwd, "record version 0x0300", version=0x0300)
+        run_openssl(client, cwd, "ignored CCS record version", ccs_version=0x7F01, after=1)
+        run_openssl(client, cwd, "fragmented ServerHello", split=False)
+        for body in (b"", b"\x02", b"\x01\x01"):
+            run_openssl(client, cwd, f"invalid CCS payload {body.hex()!r}", BAD_HANDSHAKE_RECORD, after=1, body=body)
+        run_openssl(client, cwd, "record version 0x02ff", BAD_HANDSHAKE_RECORD, version=0x02FF)
+        run_openssl(client, cwd, "CCS version below 0x0300", BAD_HANDSHAKE_RECORD, ccs_version=0x0200, after=1)
+        run_openssl(client, cwd, "TLSCiphertext version 0x0304", BAD_HANDSHAKE_RECORD, ciphertext_version=0x0304)
+        run_openssl(client, cwd, "CCS inside fragmented ServerHello", BAD_HANDSHAKE_RECORD, split=True)
+        run_openssl(client, cwd, "CCS after peer Finished", BAD_APPLICATION_RECORD, late=True)
+        run_qq_server(server, client, cwd)
+        run_qq_server(server, client, cwd, early=True)
+        if args.baseline_std:
+            old = build("old", CLIENT, args.qq, args.target, args.baseline_std, cwd)
+            run_openssl(old, cwd, "baseline with pre-ServerHello CCS", BAD_HANDSHAKE_RECORD, before=CCS)
+            run_openssl(old, cwd, "baseline with repeated CCS", BAD_HANDSHAKE_RECORD, after=2)
+            run_openssl(old, cwd, "baseline with arbitrary record version", BAD_HANDSHAKE_RECORD, version=0x7F01)
+
+
+if __name__ == "__main__":
+    main()
