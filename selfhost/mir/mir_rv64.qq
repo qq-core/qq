@@ -40,9 +40,9 @@ Emit.imm_ok(op,n uint,branch bool) bool:
  if branch: return n==0
  if op in ast.BO_SHL,ast.BO_SHR: return true
  if op==ast.BO_MUL: return popcnt(n)==1
- if op==ast.BO_SUB: return fits12((0-n) as int)
  if op in ast.BO_GT,ast.BO_LE: return n!=~0&&fits12((n+1) as int)
- fits12(n as int)
+ if ast.is_cmp(op): return fits12(n as int)
+ rv_int.imm_code(op,n)!=ast.NO
 
 Emit.unless_imm(op,x,n uint) uint uses alloc:
  if op!=INDEX: return unless(op,x,ZERO)
@@ -50,17 +50,14 @@ Emit.unless_imm(op,x,n uint) uint uses alloc:
  if n==0: return if_zero(r)
  a.li(T1,n);a.b_fwd(BR_GEU,T1,r)
 Emit.imm(op,dst,x,n uint) uint uses alloc:
+ code=rv_int.imm_code(op,n)
+ if code!=ast.NO {rv_int.emit_imm(&a,code,dst,x);return dst}
  v=n as int
  match op:
   INDEX {r=data();a.lbu(dst,r,n as int)}
   ast.BO_SHL: a.slli(dst,x,n)
   ast.BO_SHR: a.srli(dst,x,n)
-  ast.BO_ADD: a.addi(dst,x,v)
-  ast.BO_SUB: a.addi(dst,x,(0-n) as int)
   ast.BO_MUL: a.slli(dst,x,ctz(n))
-  ast.BO_AND: a.andi(dst,x,v)
-  ast.BO_OR: a.ori(dst,x,v)
-  ast.BO_XOR: a.xori(dst,x,v)
   ast.BO_EQ,ast.BO_NE:
    if n!=0 {a.xori(dst,x,v);x=dst}
    if op==ast.BO_EQ: a.seqz(dst,x)

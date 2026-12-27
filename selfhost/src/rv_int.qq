@@ -45,6 +45,14 @@ emit_reg_rr(a *Asm, op, rd, lr, rr uint, sg bool) bool uses alloc:
   _: return false
  true
 
+// The immediate and opcode are independent of the two register fields.
+imm_code(op,n uint) uint:
+ f3=if op in BO_ADD,BO_SUB: 0 elif op==BO_AND: 7 elif op==BO_OR: 6 elif op==BO_XOR: 4 else: NO
+ v=(if op==BO_SUB: 0-n else: n) as int
+ if f3!=NO&&fits12(v): enc_i(0x13,0,f3,0,v) else: NO
+
+emit_imm(a *Asm,code,rd,src uint) uses alloc: a.emit(code|((rd&31)<<7)|((src&31)<<15))
+
 pkg emit_int_rr(g *RGen, op, ty, rd, lr, rr uint) uses alloc:
  sg = g.sm.is_signed(ty)
  // RV32 consumes only the low five bits. Save bit 5 before rd can overwrite rr.

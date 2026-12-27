@@ -2,7 +2,7 @@
 /// const mul & magic-number div/rem, direct compare-and-branch, and direct-to-reg assignments.
 
 import ast.*; import tys.*; import rv_common.*; import rv64_asm.*; import rv_reg.*; import rv64_mem.*
-import rv_int: cmp_br_f3, emit_int_rr, swap_cmp
+import rv_int: cmp_br_f3,emit_int_rr,swap_cmp,imm_code,emit_imm
 
 is_trap_free(sm *Sema, id uint) bool: bk_util.is_trap_free(sm, id)
 
@@ -75,24 +75,12 @@ _emit_bin_imm(g *RGen, op, lhs, v, cty, rd uint) bool uses alloc mem:
  if op == BO_MUL { _emit_mul_const(g, lhs, v, cty, rd); return true }
  if (op == BO_DIV || op == BO_REM) && ct.kind == K_INT && v != 0:
   return if sg: _emit_sdiv_const(g, lhs, v, cty, rd, op == BO_REM) else: _emit_udiv_const(g, lhs, v, cty, rd, op == BO_REM)
- if op == BO_ADD:
-  lr = _lhs_reg(g, lhs)
-  if v == 0: g.a.mv(rd, lr) elif fits12(sv): g.a.addi(rd, lr, sv) else { g.a.li(T0, v); g.a.add(rd, lr, T0) }
-  norm_reg(g, rd, cty); return true
- if op == BO_SUB:
-  lr = _lhs_reg(g, lhs)
-  if v == 0: g.a.mv(rd, lr) elif sv >= -2047 && sv <= 2048: g.a.addi(rd, lr, 0 - sv) else { g.a.li(T0, v); g.a.sub(rd, lr, T0) }
-  norm_reg(g, rd, cty); return true
- if op == BO_AND:
-  if v == 0 { if !is_trap_free(g.sm, lhs): rv64_expr.emit_val(g, lhs, 0); g.a.li(rd, 0); return true }
-  lr = _lhs_reg(g, lhs)
-  if fits12(sv): g.a.andi(rd, lr, sv) else { g.a.li(T0, v); g.a.and_(rd, lr, T0) }
-  if !(!sg && fits12(sv) && sv >= 0 && (ct.a >= 16 || sv <= 255)): norm_reg(g, rd, cty)
-  return true
- if op == BO_OR || op == BO_XOR:
-  lr = _lhs_reg(g, lhs)
-  if v == 0: g.a.mv(rd, lr) elif fits12(sv) { if op == BO_OR: g.a.ori(rd, lr, sv) else: g.a.xori(rd, lr, sv) } else { g.a.li(T0, v); if op == BO_OR: g.a.or_(rd, lr, T0) else: g.a.xor_(rd, lr, T0) }
-  norm_reg(g, rd, cty); return true
+ if op in BO_ADD,BO_SUB,BO_AND,BO_OR,BO_XOR:
+  if v==0&&op==BO_AND:
+   if !is_trap_free(g.sm,lhs): rv64_expr.emit_val(g,lhs,0)
+   g.a.li(rd,0);return true
+  lr=_lhs_reg(g,lhs)
+  _emit_imm_scratch(g,op,cty,rd,lr,v,T0);return true
  if is_cmp(op):
   lr = _lhs_reg(g, lhs)
   if op == BO_EQ && v == 0 { g.a.seqz(rd, lr); return true }
@@ -142,10 +130,12 @@ _emit_imm_scratch(g *RGen, op, cty, rd, lr, v, itmp uint) uses alloc:
   sh = v & 63
   if sh == 0: g.a.mv(rd, lr) elif op == BO_SHL: g.a.slli(rd, lr, sh) elif sg: g.a.srai(rd, lr, sh) else: g.a.srli(rd, lr, sh)
   norm_reg(g, rd, cty); return
- if op == BO_ADD && fits12(sv) { if v == 0: g.a.mv(rd, lr) else: g.a.addi(rd, lr, sv); norm_reg(g, rd, cty); return }
- if op == BO_SUB && sv >= -2047 && sv <= 2048 { if v == 0: g.a.mv(rd, lr) else: g.a.addi(rd, lr, 0 - sv); norm_reg(g, rd, cty); return }
- if op == BO_AND && fits12(sv) { g.a.andi(rd, lr, sv); if !(!sg && sv >= 0 && (ct.a >= 16 || sv <= 255)): norm_reg(g, rd, cty); return }
- if (op == BO_OR || op == BO_XOR) && fits12(sv) { if v == 0: g.a.mv(rd, lr) elif op == BO_OR: g.a.ori(rd, lr, sv) else: g.a.xori(rd, lr, sv); norm_reg(g, rd, cty); return }
+ code=imm_code(op,v)
+ if code!=NO:
+  if v==0&&op!=BO_AND: g.a.mv(rd,lr)
+  else: emit_imm(&g.a,code,rd,lr)
+  if op!=BO_AND||sg||sv<0||(ct.a<16&&sv>255): norm_reg(g,rd,cty)
+  return
  if op == BO_MUL:
   g.a.mul_imm(rd, lr, v, itmp)
   if v != 0: norm_reg(g, rd, cty)
