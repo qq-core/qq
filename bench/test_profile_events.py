@@ -1,0 +1,152 @@
+"""Verify event capture with no live compiler or OS sampler."""
+import copy
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from qq_profile import build, events, report
+from test_qq_profile import C11, FRAMES, receipt
+
+
+def emit(code, out, scope="", timed=False):
+    return "".join(events.instrument(iter(code.splitlines(True)), FRAMES, out, scope, timed))
+
+
+def profile(timed):
+    primary = dict(receipt("instrumented-c11", "f"), flags=events.FLAGS,
+                   instrumented_c_sha256="b" * 64, clang_sha256="a"*64)
+    text = "1 5 2 1 16 16" + (" 8 8" if timed else "") + "\n2 2 0 0 0 16" + (" 4 5" if timed else "")
+    rows = events.decode(text + "\ndone\n", FRAMES, timed)
+    return dict(schema=report.SCHEMA, build=primary, warnings=[], records=rows, instrument="",
+                method="c11.events" if timed else "c11.allocations", unit=events.UNIT if timed else "requested_bytes",
+                run=dict(elapsed_ns=50, user_ns=40, system_ns=15, max_rss_bytes=20,
+                         stdout_bytes=3, stdout_sha256="f"*64),
+                map_builds=[receipt("c11", "d", "-g"), receipt("c11", "e")],
+                allocations=dict(calls=7, alloc_calls=2, realloc_calls=1, requested_bytes=16))
+
+
+class Events(unittest.TestCase):
+    def test_receipt_and_focused_totals(self):
+        for timed in (False, True):
+            data = profile(timed)
+            events.validate(data)
+            result = events.rank(data, 1, "walk?")
+            self.assertEqual(result["matched_functions"], 1)
+            self.assertEqual(result["totals"], dict(calls=5, alloc_calls=2, realloc_calls=1, requested_bytes=16))
+            self.assertEqual(result["inclusive_requested_bytes"][0]["inclusive_requested_bytes"], 16)
+            self.assertEqual("self_ns" in result, timed)
+            for path, value in [(("build", "flags"), ["-O0"]), (("map_builds", 1, "source_sha256"), "d"*64),
+                                (("run", "user_ns"), False), (("allocations", "realloc_calls"), True),
+                                (("allocations", "calls"), 8), (("records", "qqf_1", "line"), -1),
+                                (("records", "qqf_1", "requested_bytes"), 17), (("unit",), "thread_samples"),
+                                (("instrument",), "qqf_1"), (("instrument",), 9), (("build","release"), False),
+                                (("records", "qqf_2", "inclusive_requested_bytes"), 1000)]:
+                other = copy.deepcopy(data)
+                target = other
+                for field in path[:-1]:
+                    target = target[field]
+                target[path[-1]] = value
+                with self.subTest(path=path, timed=timed), self.assertRaises(ValueError):
+                    events.validate(other)
+
+    def test_incomplete_or_inconsistent(self):
+        row = "1 2 1 0 4 5\n"
+        for bad in (row, row + "incomplete\n", "done\n", row * 2 + "done\n",
+                    "3 2 0 0 0 0\ndone\n", "1 2 1 0 6 5\ndone\n", "1 -1 0 0 0 0\ndone\n",
+                    "1 18446744073709551616 0 0 0 0\ndone\n", "1 1 0 0 1 1\ndone\n"):
+            with self.subTest(record=bad), self.assertRaises(ValueError):
+                events.decode(bad, FRAMES)
+        with self.assertRaises(ValueError):
+            events.decode("1 2 0 0 0 0 6 5\ndone\n", FRAMES, True)
+        for code, scope in ((C11, "unmatched"), (C11 + C11, ""), (C11.replace("qqf_1", "qqf_2"), ""),
+                            (C11.replace("QQ_PACKED", "QQ_CHANGED"), ""), (C11.split("static void qqf_2")[0], "")):
+            with self.assertRaises(ValueError):
+                emit(code, Path("events.txt"), scope)
+
+
+@unittest.skipUnless(hasattr(os, "wait4") and shutil.which("clang"), "requires POSIX clang")
+class Compiled(unittest.TestCase):
+    def test_scoped_calls_allocations_and_exit(self):
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root) / os.fsdecode(b'caf\xc3\xa9 ? "events".txt')
+            exe = Path(root) / "run"
+            for timed in (False, True):
+                for scope in ("", "qqf_2"):
+                    code = emit(C11, out, scope, timed)
+                    subprocess.run(["clang", *events.FLAGS, "-x", "c", "-", "-o", exe],
+                                   input=code, text=True, check=True)
+                    subprocess.run([exe], check=True)
+                    rows = events.decode(out.read_text(), FRAMES, timed)
+                    out.unlink()
+                    measured = rows[scope or "qqf_1"]
+                    self.assertEqual((measured["alloc_calls"], measured["realloc_calls"],
+                                      measured["requested_bytes"]), (1, 1, 23))
+                    self.assertEqual("qqf_1" in rows, not scope)
+                    self.assertEqual(rows["qqf_2"]["inclusive_requested_bytes"], 23)
+                    self.assertEqual(sum(r["requested_bytes"] for r in rows.values()), 29)
+                    self.assertEqual("self_ns" in measured, timed)
+                    subprocess.run([exe, "exit"], check=True)
+                    with self.assertRaises(ValueError):
+                        events.decode(out.read_text(), FRAMES, timed)
+                    out.unlink()
+
+    def test_generated_sources_match_receipts(self):
+        with tempfile.TemporaryDirectory() as root:
+            dest = Path(root)
+            code = C11.replace("free(calloc(2, 3));",
+                               'FILE *f=fopen(__FILE__, "a"); fputs("/* changed */", f); fclose(f);')
+            (dest / "plain.c").write_text(code)
+            receipts = profile(False)["map_builds"]
+            args = SimpleNamespace(qq=None, program=None, argv=[])
+            with patch.object(build, "map_build", return_value=(receipts, FRAMES)):
+                with self.assertRaisesRegex(ValueError, "mapped build"):
+                    events.capture(args, dest)
+                receipts[1].update(artifact_sha256=build.digest(dest / "plain.c"), artifact_bytes=len(code.encode()))
+                with self.assertRaisesRegex(ValueError, "source changed during capture"):
+                    events.capture(args, dest)
+
+    def test_threads_recursion_and_clock_free_capture(self):
+        code = C11.split("static void qqf_2")[0] + """
+#include <pthread.h>
+static void qqf_2(int n) {
+    qqf_1();
+    if (n) qqf_2(n-1);
+}
+static void *worker(void *data) {
+    for(int i=0; i<201; i++) qqf_2(2);
+    return data;
+}
+int main(void) {
+    pthread_t ts[4];
+    for(int i=0; i<4; i++) if(pthread_create(&ts[i], NULL, worker, NULL)) return 1;
+    for(int i=0; i<4; i++) if(pthread_join(ts[i], NULL)) return 2;
+    puts("ok");
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            dest = Path(directory)
+            (dest / "plain.c").write_text(code)
+            receipts = profile(False)["map_builds"]
+            receipts[1].update(artifact_sha256=build.digest(dest / "plain.c"), artifact_bytes=len(code.encode()))
+            args = SimpleNamespace(qq=None, program=None, argv=[])
+            with patch.object(build, "map_build", return_value=(receipts, FRAMES)):
+                data = events.capture(args, dest)
+            events.validate(data)
+            n = 4*201*3
+            self.assertEqual(data["allocations"], dict(calls=n*2, alloc_calls=n, realloc_calls=n, requested_bytes=n*23))
+            self.assertEqual(data["records"]["qqf_2"]["inclusive_requested_bytes"], n*46)
+            self.assertEqual(data["run"]["stdout_sha256"], hashlib.sha256(b"ok\n").hexdigest())
+            self.assertNotIn("self_ns", data["records"]["qqf_2"])
+            if shutil.which("nm"):
+                symbols = subprocess.check_output(["nm", "-u", dest / "instrumented"], text=True)
+                self.assertNotIn("clock_gettime", symbols)
+
+
+if __name__ == "__main__":
+    unittest.main()
