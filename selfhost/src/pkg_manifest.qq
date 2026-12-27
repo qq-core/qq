@@ -49,11 +49,21 @@ normalize_source(sp *Pool, src str) str uses alloc mem:
    return join3(sp, "registry:", b, rest[h..])
  sp.dup(src)
 
+_open_pinned(sp *Pool, path str, err *str) fs.File!io uses io alloc mem:
+ if !fs.dir_ops_supported():
+  if !pkg_cache.require_real_file(sp, path, err): fail io
+  f = fs.open(path) !_: { *err = join2(sp, "read:", path); fail io }
+  return f
+ if path.len == 0 || path[path.len - 1] == '/' { if pkg_cache.require_real_file(sp, path, err): *err = join2(sp, "not_file:", path); fail io }
+ sep = path.len
+ while sep > 0 && path[sep - 1] != '/': sep--
+ d = fs.open_dir(if sep == 0: "." elif sep == 1: "/" else: path[..sep - 1]) !_: { if pkg_cache.require_real_file(sp, path, err): *err = join2(sp, "symlink:", path); fail io }
+ d.open_read(path[sep..]) !_:
+  k = d.kind(path[sep..]) !_: fs.PK_OTHER
+  *err = join2(sp, if k == fs.PK_LINK: "symlink:" elif k == fs.PK_MISSING: "missing:" elif k == fs.PK_FILE: "read:" else: "not_file:", path); fail io
+
 read_text(sp *Pool, path str, err *str, max_bytes uint=MAX_METADATA_BYTES) str uses io alloc mem:
- if !pkg_cache.require_real_file(sp, path, err): return ""
- f = fs.open(path) !_:
-  *err = join2(sp, "read:", path)
-  return ""
+ f = _open_pinned(sp, path, err) !_: return ""
  sz = f.size() !_:
   *err = join2(sp, "read:", path)
   return ""

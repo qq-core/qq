@@ -79,22 +79,53 @@ validate_git_rev(rev str, err *str) bool uses mem:
   if b < 0x20 || b == 0x7f || b == ':' || str.is_space(b) { *err = "bad_git_rev"; return false }
  true
 
-_read_capped(path str, max_bytes uint, read_err str, big_err str, out *Buf, err *str) bool uses io alloc mem:
+_split_parent(path str) (str, str):
+ sep = path.len
+ while sep > 0 && path[sep - 1] != '/': sep--
+ (if sep == 0: "." elif sep == 1: "/" else: path[..sep - 1], path[sep..])
+
+_read_file_capped(f *fs.File, max_bytes uint, read_err, big_err str, out *Buf, err *str) bool uses io alloc mem:
  out.clear()
- fd = open_fd(path, 0, 0)
- if fd < 0 { *err = read_err; return false }
- sz = file_size(fd as uint)
- if sz > (max_bytes as int) { _=close_fd(fd as uint); *err = big_err; return false }
+ sz = f.size() !_: 0
+ if sz > max_bytes { *err = big_err; return false }
  tmp byte[16384]
  while true:
-  r = read_fd(fd as uint, tmp.ptr, 16384)
-  if r < 0 || r > 16384 { _=close_fd(fd as uint); *err = read_err; return false }
-  if r == 0: break
-  n = r as uint
-  if n > max_bytes - out.len { _=close_fd(fd as uint); *err = big_err; return false }
+  n = f.read(tmp[..]) !_: { *err = read_err; return false }
+  if n == 0: return true
+  if n > max_bytes - out.len { *err = big_err; return false }
   out.push(tmp[..n])
- _=close_fd(fd as uint)
  true
+
+_read_capped(path str, max_bytes uint, read_err str, big_err str, out *Buf, err *str) bool uses io alloc mem:
+ out.clear()
+ if !fs.dir_ops_supported():
+  f = fs.open(path) !_: { *err = read_err; return false }
+  return _read_file_capped(&f, max_bytes, read_err, big_err, out, err)
+ if path.len == 0 || path[path.len - 1] == '/' { *err = read_err; return false }
+ par, nm = _split_parent(path)
+ d = fs.open_dir(par) !_: { *err = read_err; return false }
+ f = d.open_read(nm) !_: { *err = read_err; return false }
+ _read_file_capped(&f, max_bytes, read_err, big_err, out, err)
+
+_read_real_capped(sp *Pool, path str, max_bytes uint, read_err, big_err str, out *Buf, err *str) bool uses io alloc mem:
+ out.clear()
+ if !fs.dir_ops_supported():
+  if !require_real_file(sp, path, err): return false
+  f = fs.open(path) !_: { *err = read_err; return false }
+  return _read_file_capped(&f, max_bytes, read_err, big_err, out, err)
+ if path.len == 0 || path[path.len - 1] == '/':
+  if require_real_file(sp, path, err): *err = join2(sp, "not_file:", path)
+  return false
+ par, nm = _split_parent(path)
+ d = fs.open_dir(par) !_:
+  if require_real_file(sp, path, err): *err = join2(sp, "symlink:", path)
+  return false
+ f = d.open_read(nm) !_:
+  k = d.kind(nm) !_: fs.PK_OTHER
+  if k == fs.PK_FILE { *err = read_err; return false }
+  *err = join2(sp, if k == fs.PK_LINK: "symlink:" elif k == fs.PK_MISSING: "missing:" else: "not_file:", path)
+  return false
+ _read_file_capped(&f, max_bytes, read_err, big_err, out, err)
 
 mut _curl_ver int = 0
 
@@ -171,19 +202,18 @@ fetch_index_text(sp *Pool, url str, max_bytes uint, err *str) str uses io alloc 
  big_err = if limit < MAX_INDEX_BYTES: "resolve_limit_index_bytes" else: "index_too_big"
  fp = file_url_path(sp, url)
  if fp.len > 0:
-  if !require_real_file(sp, fp, err): return ""
   rb = str.buf_new()
-  if !_read_capped(fp, limit, "read_index", big_err, &rb, err) { rb.close(); return "" }
+  if !_read_real_capped(sp, fp, limit, "read_index", big_err, &rb, err) { rb.close(); return "" }
   return sp.take(&rb)
  if is_http_plain(url) { *err = "insecure_http"; return "" }
  if !is_https(url) { *err = "reg_scheme_denied"; return "" }
  td = _temp_stage_dir(sp, "qq_idx", err)
  if td.len == 0: return ""
  dst = join_raw(sp, td, "idx.toml")
- if !_curl_download(url, dst, "4194304", err) || !require_real_file(sp, dst, err):
+ if !_curl_download(url, dst, "4194304", err):
   _=fs.remove_all(td); return ""
  rb = str.buf_new()
- ok = _read_capped(dst, limit, "read_index", big_err, &rb, err)
+ ok = _read_real_capped(sp, dst, limit, "read_index", big_err, &rb, err)
  _=fs.remove_all(td)
  if !ok { rb.close(); return "" }
  sp.take(&rb)
@@ -213,15 +243,53 @@ _ensure_parents(sp *Pool, root str, rel str, include_last bool, err *str) str us
    if k != fs.PK_MISSING { *err = if k == fs.PK_LINK: "tar_symlink" else: "tar_dup"; return "" }
  cur
 
+_step_dir_at(cur const *fs.Dir, seg str, err *str) fs.Dir!io uses io mem:
+ cur.open_dir(seg) !_:
+  k = cur.kind(seg) !_: fs.PK_OTHER
+  if k == fs.PK_MISSING:
+   cur.mkdir(seg) !_: { *err = "tar_mkdir"; fail io }
+   return cur.open_dir(seg) !_: { *err = "tar_mkdir"; fail io }
+  *err = if k == fs.PK_LINK: "tar_symlink" else: "tar_collision"
+  fail io
+
+_write_entry_at(cur const *fs.Dir, seg, data str, err *str) bool uses io mem:
+ f = cur.create_exclusive(seg) !_:
+  k = cur.kind(seg) !_: fs.PK_OTHER
+  *err = if k == fs.PK_LINK: "tar_symlink" else: "tar_dup"
+  return false
+ wok = true
+ f.write_all(data) !_: wok = false
+ cok = true
+ f.close_checked() !_: cok = false
+ if !wok || !cok { _ = cur.unlink(seg); *err = "tar_write"; return false }
+ true
+
+_extract_entry_at(cur const *fs.Dir, rel str, is_dir bool, data str, err *str, depth uint = 0) bool uses io mem:
+ i = 0
+ while i < rel.len:
+  st = i
+  while i < rel.len && rel[i] != '/': i++
+  seg = rel[st..i]
+  if i < rel.len: i++
+  if seg.len == 0 || seg == ".": continue
+  more = has_rel_seg(rel[i..])
+  if more || is_dir:
+   if depth >= 128 { *err = "tar_unsafe_path"; return false }
+   next = _step_dir_at(cur, seg, err) !_: return false
+   if !more: return true
+   return _extract_entry_at(&next, rel[i..], is_dir, data, err, depth + 1)
+  return _write_entry_at(cur, seg, data, err)
+ true
+
 // Isolated in-process gzip/tar call sites (matched against live std/gzip.qq & std/tar.qq).
 //   gzip.decompress_str(s str, max_out uint) str.Buf!badgzip|bomb|crc uses alloc
 //   tar.parse_str(s str, max_entries uint, max_total uint) tar.Archive!badtar|unsafe|limit uses alloc
 //   tar.Archive.entry_name(i) str, entry_data(i) str, entries.ptr[i].is_dir bool, close()
 extract_tgz(sp *Pool, archive str, dest str, err *str) bool uses io alloc mem:
- if !require_real_file(sp, archive, err): return false
- if !require_real_dir(sp, dest, err): return false
  gz_buf = str.buf_new()
- if !_read_capped(archive, MAX_GZ_BYTES, "read_tgz", "tgz_too_big", &gz_buf, err) { gz_buf.close(); return false }
+ if !_read_real_capped(sp, archive, MAX_GZ_BYTES, "read_tgz", "tgz_too_big", &gz_buf, err) { gz_buf.close(); return false }
+ pinned = fs.dir_ops_supported()
+ if !pinned && !require_real_dir(sp, dest, err) { gz_buf.close(); return false }
  tar_buf = gzip.decompress_str(gz_buf.as_str(), MAX_GZ_BYTES) !_:
   gz_buf.close()
   *err = "bad_gzip"; return false
@@ -229,21 +297,34 @@ extract_tgz(sp *Pool, archive str, dest str, err *str) bool uses io alloc mem:
  ar = tar.parse_str(tar_buf.as_str(), MAX_TAR_ENTRIES, MAX_TAR_BYTES) !_:
   tar_buf.close(); *err = "bad_tar"; return false
  ok = true
- for i..ar.len():
-  nm = ar.entry_name(i)
-  if !is_safe_rel_path(nm) { *err = "tar_unsafe_path"; ok = false; break }
-  if ar.entries[i].is_dir:
-   if has_rel_seg(nm):
-    if _ensure_parents(sp, dest, nm, true, err).len == 0 { ok = false; break }
-  else:
-   if !has_rel_seg(nm) { *err = "tar_empty_name"; ok = false; break }
-   tgt = _ensure_parents(sp, dest, nm, false, err)
-   if tgt.len == 0 { ok = false; break }
-   if fs.path_kind(tgt) != fs.PK_MISSING { *err = "tar_dup"; ok = false; break }
-   fd = open_fd(tgt, 4, 0o600)
-   if fd < 0 { *err = "tar_dup"; ok = false; break }
-   wok = io.write_all_fd(fd, ar.entry_data(i))
-   if close_fd(fd as uint) != 0 || !wok { _=remove_file(tgt); *err = "tar_write"; ok = false; break }
+ if pinned:
+  root_dir = fs.open_dir(dest) !_:
+   if require_real_dir(sp, dest, err): *err = join2(sp, "symlink:", dest)
+   ar.close(); tar_buf.close(); return false
+  for i..ar.len():
+   nm = ar.entry_name(i)
+   if !is_safe_rel_path(nm) { *err = "tar_unsafe_path"; ok = false; break }
+   if ar.entries[i].is_dir:
+    if has_rel_seg(nm) && !_extract_entry_at(&root_dir, nm, true, "", err) { ok = false; break }
+   else:
+    if !has_rel_seg(nm) { *err = "tar_empty_name"; ok = false; break }
+    if !_extract_entry_at(&root_dir, nm, false, ar.entry_data(i), err) { ok = false; break }
+ else:
+  for i..ar.len():
+   nm = ar.entry_name(i)
+   if !is_safe_rel_path(nm) { *err = "tar_unsafe_path"; ok = false; break }
+   if ar.entries[i].is_dir:
+    if has_rel_seg(nm):
+     if _ensure_parents(sp, dest, nm, true, err).len == 0 { ok = false; break }
+   else:
+    if !has_rel_seg(nm) { *err = "tar_empty_name"; ok = false; break }
+    tgt = _ensure_parents(sp, dest, nm, false, err)
+    if tgt.len == 0 { ok = false; break }
+    if fs.path_kind(tgt) != fs.PK_MISSING { *err = "tar_dup"; ok = false; break }
+    fd = open_fd(tgt, 4, 0o600)
+    if fd < 0 { *err = "tar_dup"; ok = false; break }
+    wok = io.write_all_fd(fd, ar.entry_data(i))
+    if close_fd(fd as uint) != 0 || !wok { _=remove_file(tgt); *err = "tar_write"; ok = false; break }
  ar.close()
  tar_buf.close()
  ok
