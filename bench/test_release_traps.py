@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tempfile
 
@@ -91,6 +92,7 @@ def check_target(qq, src, target, compilers):
                 run(cc, "-std=c11", "-O3", "-pedantic-errors", out, "-o", exe)
                 exercise(exe, runner, stripped, True)
         else:
+            check_direct_layout(data, stripped)
             receipt = exe.with_suffix(".json")
             run(*cmd, "--verify-output", "--receipt", receipt)
             assert data == exe.read_bytes(), target
@@ -303,6 +305,56 @@ def check_wide_c11_labels(qq, src, compilers):
         run(cc, "-std=c11", "-O3", "-pedantic-errors", out, "-o", exe)
         result = run(exe, *(["x"] * len(paths)), check=False)
         assert (result.returncode, result.stdout, result.stderr) == (1, b"", expected), (cc, result)
+
+
+def direct_rodata(data):
+    phoff, shoff = struct.unpack_from("<QQ", data, 32)
+    phsize, phnum, shsize, shnum, shnames = struct.unpack_from("<HHHHH", data, 54)
+    sections = [struct.unpack_from("<IIQQQQ", data, shoff + i * shsize) for i in range(shnum)]
+    strings = sections[shnames][4]
+    section = next((s for s in sections if data.startswith(b".rodata\0", strings + s[0])), None)
+    assert section is not None, "missing .rodata"
+    _, _, flags, address, start, size = section
+    assert flags & 3 == 2, ".rodata must be allocated and nonwritable"
+
+    mapped = False
+    for i in range(phnum):
+        kind, flags, offset, va, _, filesz, memsz, align = struct.unpack_from("<IIQQQQQQ", data, phoff + i * phsize)
+        if kind != 1:
+            continue
+        if flags & 2 and memsz:
+            # Check whole pages at the direct writer's advertised page alignment.
+            align = max(align, 1)
+            low = va // align * align
+            high = (va + memsz + align - 1) // align * align
+            assert address + size <= low or high <= address, "writable load overlaps .rodata"
+        if flags & 6 == 4 and 0 <= start - offset == address - va <= filesz - size:
+            mapped = True
+    assert mapped, ".rodata must be file-backed in a read-only load"
+    return data[start:start + size]
+
+
+def check_direct_layout(data, stripped):
+    sites = {}
+    for code, reason, location in FAILURES:
+        file, _, line = location.rpartition(":")
+        prefix = f"qq trap 0x{code:02x} ({reason}) at {file}:".encode()
+        sites.setdefault(prefix, set()).add((line + "\n").encode())
+    if stripped:
+        assert all(prefix not in data for prefix in sites), "stripped ELF retains a trap header"
+        return
+
+    ro = direct_rodata(data)
+    for prefix, lines in sites.items():
+        header = ro.find(prefix) - 4
+        assert header >= 0, ("missing trap header", prefix)
+        assert ro.count(prefix) == 1, ("repeated trap header", prefix)
+        assert header % 4 == 0 and struct.unpack_from("<I", ro, header)[0] == len(prefix), ("invalid header", prefix)
+        after_header = (header + 4 + len(prefix) + 3) & ~3
+        for line in lines:
+            record = struct.pack("<IB", header, len(line)) + line
+            found = any(ro.startswith(record, off) for off in range(after_header, len(ro), 4))
+            assert found, ("missing trap record", prefix, line)
 
 
 def main():
