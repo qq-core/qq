@@ -182,11 +182,11 @@ def check_workspace(qq, seed, case):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
-    parser.add_argument("--seed", type=Path)
+    parser.add_argument("--qqc", "--seed", type=Path, help="Stage 0 compiler")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-workspace-check-") as tmp:
-        seed = args.seed.resolve() if args.seed else None
-        check_workspace(args.qq.resolve(), seed, Path(tmp).resolve())
+        qqc = args.qqc.resolve() if args.qqc else None
+        check_workspace(args.qq.resolve(), qqc, Path(tmp).resolve())
     print("Workspace check passed for each compiler")
 
 

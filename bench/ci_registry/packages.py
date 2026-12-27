@@ -15,6 +15,7 @@ def suites(c):
         ("test_pkg_vendor", c.both),
         ("test_pkg_verify_security", c.sh),
         ("test_pkg_workspace", c.both),
+        ("test_pkg_workspace_check", c.both),
         ("test_pkg_workspace_pin_refresh", c.both),
         ("test_pkg_workspace_targets", c.sh),
         ("test_sqlite_binding", [*c.sh, "--seed", c.qqc]),
