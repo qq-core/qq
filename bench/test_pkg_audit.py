@@ -295,6 +295,76 @@ main() uint:
                         (18, "_once"), (19, "_hit"), (20, "_unknown"), (21, "_return"))], "granted")
 
 
+def _joined_paths(p):
+    # Dropping a live call loses the transitive leaf site. Keeping a dead call
+    # adds a distinct leaf site, even when another caller already needs mem.
+    leaves = ("dead", "branch", "partial", "escape", "finite", "header", "resume")
+    p.package("leaf", "".join(f"{name}(p *uint) bool uses mem: p[0]!=0\n" for name in leaves))
+    p.package("calc", """import leaf
+_left() bool: trust { true }
+choose(x bool,p *uint) bool uses mem:
+ _=(if _left(): false else: false)&&leaf.dead(p)
+ _=(match x&&false { true: true, _: false })&&leaf.dead(p)
+ _=(if x: false else: true)&&leaf.branch(p)
+ match x { true: return true, _: false else return false }
+ leaf.dead(p)
+partial(x bool,p *uint) bool uses mem:
+ match x { true: false else return false }
+ leaf.partial(p)
+forever(x bool,p *uint) bool uses mem:
+ while x||true { if false: break; return true }
+ leaf.dead(p)
+escape(x bool,p *uint) bool uses mem:
+ while x||true { x else break; return true }
+ leaf.escape(p)
+once(x bool,p *uint) bool uses mem:
+ for i in 4..=4 if x||true: return true
+ leaf.dead(p)
+finite(x bool,p *uint) bool uses mem:
+ for i..1 { *(if x: continue else: p)=if true: return true else: 0 }
+ leaf.finite(p)
+nested(x bool,p *uint) bool uses mem:
+ for j..1:
+  for i..=0 inv (if x: break else: true): return false
+  return leaf.header(p)
+ false
+exit(x bool,p *uint) bool uses mem:
+ _=x&&(if true: return true else: false)
+ (if true: return false else: true)&&leaf.dead(p)
+enum Side: Left, Right
+resume(s Side,o ?bool,p *uint) bool uses mem:
+ o ??= if true: return false else: true
+ match s { .Left: return true, .Right: return false }
+ leaf.resume(p)
+eager(x bool,p *uint) bool uses alloc mem:
+ if x: _=f"{(if true: return false else: 1)}{leaf.dead(p)}"
+ else: _=1 in ((if true: return false else: 1),2)
+ leaf.dead(p)
+""", '[deps]\nleaf="1.0.0"\n')
+    (p.src / "main.qq").write_text("""import calc
+entry(x bool,p *uint) uses alloc mem:
+ _=calc.eager(x,p)
+ _=calc.choose(x,p)
+ _=calc.partial(x,p)
+ _=calc.forever(x,p)
+ _=calc.escape(x,p)
+ _=calc.once(x,p)
+ _=calc.finite(x,p)
+ _=calc.nested(x,p)
+ _=calc.exit(x,p)
+ _=calc.resume(7 as calc.Side,x,p)
+""")
+    p.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\ncalc=["all"]\nleaf=["mem"]\n')
+    p.run("sync")
+    p.run("check")
+    # An existing optional can skip the return, and a cast can leave all named variants unmatched.
+    _report(p, [_expect("calc", "mem", (6, "choose"), (11, "partial"), (17, "escape"),
+                        (23, "finite"), (27, "nested"), (36, "resume")),
+                _expect("calc", "trust", (2, "_left")),
+                _expect("leaf", "mem", (2, "branch"), (3, "partial"), (4, "escape"),
+                        (5, "finite"), (6, "header"), (7, "resume"))], "granted")
+
+
 def _trusted_method(p):
     p.package("calc", """append(a *Buf,p const *byte) uses alloc:
  trust { a.push_hex_bytes(p,1) }
@@ -377,7 +447,7 @@ def _invalid(p):
 
 def _audit(new):
     for case in (_typed_pointers, _reachable, _edges, _alias_paths, _defaults, _branches,
-                 _trusted_method, _resolved, _cleanup, _invalid):
+                 _joined_paths, _trusted_method, _resolved, _cleanup, _invalid):
         with tempfile.TemporaryDirectory(prefix="qq-pkg-audit-") as folder:
             case(Project(Path(folder), new, new))
 

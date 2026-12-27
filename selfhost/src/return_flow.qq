@@ -43,6 +43,9 @@ _match_exits(sm *Sema,scrut,start,count uint) bool:
  for i..count:
   arm=sm.ctx.arms[start+i]
   if !_block_exits(sm,arm.b_s,arm.b_n,true): return false
+ exhaustive(sm,ty,start,count)
+
+pkg exhaustive(sm *Sema,ty,start,count uint) bool uses alloc:
  // A numeric cast can produce a fieldless enum with no matching variant.
  tag_ty=if sm.tys[ty].kind==K_PTR: sm.tys[ty].a else: ty
  needs_wild=sm.tys[tag_ty].kind==K_ENUM&&!sm.enums[sm.tys[tag_ty].a].is_tagged
