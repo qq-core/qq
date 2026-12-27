@@ -1,0 +1,56 @@
+import std/async
+import std/net
+
+struct _Job: fd int,polls uint
+
+_Job.close():
+ if fd>=0: assert(polls==2)
+
+_Job.poll(_ async.Turn<_Job>) async.Step:
+ if fd<0: return async.done()
+ polls++
+ if polls==2: return async.done()
+ async.wait_read(fd)
+
+test "async runtime polls a live slot after 256 earlier tasks finish":
+ w=async.waker()?
+ rt=async.runtime<_Job>()
+ for _..256: _=rt.spawn(_Job{fd=-1})
+ _=rt.spawn(_Job{fd=w.fd()})
+ assert(w.wake())
+ rt.run()?
+ assert(rt.active_count()==0)
+
+test "poll fallback keeps duplicate masks and ready order with a wake":
+ ln=net.listen("127.0.0.1",0)?
+ at=net.connect("127.0.0.1",ln.port()?)?;a=ln.accept()?
+ bt=net.connect("127.0.0.1",ln.port()?)?;b=ln.accept()?
+ p,w=net.poller_with_waker()?
+ for _..253: p.add(a.fd,0)
+ p.add(b.fd,net.POLL_OUT)
+ p.add(a.fd,net.POLL_IN)
+ p.add(b.fd,net.POLL_IN)
+ _=at.write_str("a")?;_=bt.write_str("b")?
+ assert(a.poll_read(1500)&&b.poll_read(1500)&&w.wake())
+ // A queued loopback write can become readable after the socket events.
+ deadline=clock_ns()+1_500_000_000
+ count=p.wait(0)?
+ while !p.woken()&&clock_ns()<deadline:
+  sleep_ns(1_000_000)
+  count=p.wait(0)?
+ assert(count==3&&p.woken()&&!p.interrupted())
+ assert(p.ready_at(0)==253&&p.ready_at(1)==254&&p.ready_at(2)==255)
+ assert(p.revents(0)==0&&p.revents(252)==0&&p.revents(253)==net.POLL_OUT)
+ assert(p.revents(254)==net.POLL_IN&&p.revents(255)==net.POLL_IN)
+ assert(p.set(253,-1,net.POLL_OUT))
+ buf byte[1]
+ assert(a.read_into(buf[..])?==1&&buf[0]=='a')
+ assert(p.wait(0)?==1&&p.ready_at(0)==255&&!p.woken())
+ assert(p.revents(253)==0&&p.revents(254)==0&&p.revents(255)==net.POLL_IN)
+ assert(b.read_into(buf[..])?==1&&buf[0]=='b')
+ assert(p.wait(0)?==0&&p.revents(255)==0&&!p.woken())
+ assert(p.set(254,-1,0)&&p.set(255,-1,0))
+ for i..253: assert(p.set(i,-1,0))
+ assert(w.wake())
+ assert(p.wait(1500)?==0&&p.woken())
+ assert(p.wait(0)?==0&&!p.woken())

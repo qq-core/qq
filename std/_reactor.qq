@@ -10,6 +10,8 @@ const _PAIR=4
 const _SIGNAL=5
 const _CLOCK=6
 const _BATCH=64
+// Both interpreters bound the number of entries in one poll_fds call.
+const _INTERP_POLL_CAP=256
 const _WAKE_DRAIN_READS=512
 const _WAKE_DRAIN_BYTES=16_384
 const _IN=1
@@ -24,6 +26,8 @@ struct _Group:
  fd int
  first,reads,writes,next,tag uint
  dirty,armed bool
+
+_Group.events() uint: (if reads>0: _IN else: 0)|(if writes>0: _OUT else: 0)
 
 pkg struct Queue:
  _fds vec.Vec<int>
@@ -148,11 +152,10 @@ Queue._sync() uses net io:
    _=_index.remove(item.fd as uint)
    _groups[g].armed=false; _groups[g].next=_free; _free=g+1
   elif !_fallback:
-   bits=(if item.reads>0:_IN else:0)|(if item.writes>0:_OUT else:0)
    // Low tags are for internal events. A recycled group gets a fresh serial.
    _serial++
    tag=(_serial<<32)|(g+1); _groups[g].tag=tag
-   r=trust { sys_reactor(_SET,q,scratch.ptr,(tag<<4)|bits,item.fd) }
+   r=trust {sys_reactor(_SET,q,scratch.ptr,(tag<<4)|item.events(),item.fd)}
    if r<0: _fallback=true
    else: _groups[g].armed=true
  if _fallback: _release()
@@ -179,15 +182,47 @@ Queue._dispatch(word uint) uint:
   p=_links[i].next
  status
 
+Queue._poll_add(fd int,events uint) uses alloc:
+ _fds.push(fd);_masks.push(events);_results.push(0)
+
+// Keep the original slots intact. Poll only live groups from a temporary suffix.
+Queue._pack_poll() uses alloc:
+ for g.._groups.len:
+  item=_groups[g]
+  if item.first==0: continue
+  _poll_add(item.fd,item.events())
+  _ready.push(g)
+
+Queue._unpack_poll(users,end uint):
+ for k in users..end:
+  mask=_results[k]
+  if mask==0: continue
+  p=_groups[_ready[k]].first
+  while p!=0:
+   i=p-1
+   _results[i]=mask&(_masks[i]|_FAIL)
+   p=_links[i].next
+
 Queue._poll(ms int) uint!net uses net io:
  users=_fds.len
- if _signal_fd>=0 { _fds.push(_signal_fd); _masks.push(_IN); _results.push(0) }
- if _wake_fd>=0 {_fds.push(_wake_fd);_masks.push(_IN);_results.push(0)}
- r=trust { poll_fds(_fds.ptr,_masks.ptr,_results.ptr,_fds.len,ms) }
+ start uint=0
+ if _index.len!=users:
+  entries=users+(if _signal_fd>=0:1 else:0)+(if _wake_fd>=0:1 else:0)
+  if entries>_INTERP_POLL_CAP:
+   start=users
+   _pack_poll()
+ end=_fds.len
+ if _signal_fd>=0: _poll_add(_signal_fd,_IN)
+ if _wake_fd>=0: _poll_add(_wake_fd,_IN)
+ off=start*uint.size
+ r=trust {poll_fds(_fds.ptr+off,_masks.ptr+off,_results.ptr+off,_fds.len-start,ms)}
  if r>0:
-  if _signal_fd>=0&&_results[users]!=0: _interrupted=true
+  if _signal_fd>=0&&_results[end]!=0: _interrupted=true
   if _wake_fd>=0&&_results[_fds.len-1]!=0: _woken=true
- while _fds.len>users {_=_fds.pop();_=_masks.pop();_=_results.pop()}
+  if start!=0: _unpack_poll(users,end)
+ if _fds.len!=users:
+  _fds.truncate(users);_masks.truncate(users);_results.truncate(users)
+  if start!=0: _ready.truncate(users)
  r>=0 else net
  if _woken: drain_wake(_wake_fd,_wake_once)
  if r>0:
