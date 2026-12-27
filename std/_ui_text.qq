@@ -1,0 +1,41 @@
+// Pixel alignment, labels and numeric text for the built-in 5x7 font.
+import std/gfx
+import std/str
+
+pkg round_px(v f32) f32:
+ if !(v==v): return 0
+ if v>=2147483647.0: return 2147483647.0
+ if v <=-2147483647.0: return -2147483647.0
+ if v>=0: ((v+0.5) as int) as f32 else: ((v - 0.5) as int) as f32
+
+pkg line_y(y,h,sc f32) f32: round_px(y+(h-7*sc)*0.5)
+
+pkg push_f2(b *str.Buf,v f64) uses alloc:
+ if !(v==v)||!(v - v==0.0)||v>=1e16||v <=-1e16 {b.push_f64(v);return}
+ if v < 0 {b.push_byte('-');v=-v}
+ scaled=(v * 100.0+0.5) as uint
+ b.push_u64(scaled/100);b.push_byte('.')
+ frac=scaled%100
+ b.push_byte(('0' as uint+frac/10) as byte)
+ b.push_byte(('0' as uint+frac%10) as byte)
+
+pkg centered(dl *gfx.DrawList,s str,x,bw,y f32,col word,sc f32) uses alloc:
+ tx=round_px(x+(bw - gfx.measure_text(s,sc)) * 0.5)
+ dl.text(tx,y,s,col,sc)
+
+// The built-in font advances six pixels per byte with no trailing space.
+pkg fit(s str,width,sc f32) str:
+ if gfx.measure_text(s,sc) <=width: return s
+ n=(width/sc+1)/6
+ if !(n > 0): return ""
+ if n < s.len as f32: return s[..n as uint]
+ s
+
+pkg pair(dl *gfx.DrawList,k,v str,x,right,y,sc f32,text,muted word) uses alloc:
+ if !(sc>0)||!(right>x): return
+ vx=round_px(right-gfx.measure_text(v,sc))
+ if vx>=x&&v.len>0:
+  dl.text(vx,y,v,text,sc)
+  right=vx-4
+ if !(right>x): return
+ dl.text(x,y,fit(k,right-x,sc),muted,sc)
