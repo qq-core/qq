@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Exercise typed MIR leaves with the native calling convention and Wasm i64 arguments."""
+"""Verify and execute typed MIR leaves with the native calling convention and Wasm i64 arguments."""
 import argparse
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -9,6 +10,7 @@ import tempfile
 
 from direct_host import direct_runner
 from test_shared_mir import DATA, MASK, ROOT, SOURCE, expected, run
+from verify_output import PROBE_QQ, parse_elf64_text, text_entry_word
 
 
 EXTRA = """
@@ -90,7 +92,7 @@ next:
  b.ne bad
  mov x1,#0
  b save
-caught:
+trap_handler:
  mov sp,x20
  mov x1,x0
  mov x0,#0
@@ -137,7 +139,7 @@ next:
  bne sp,s1,bad
  li a1,0
  j save
-caught:
+trap_handler:
  mv sp,s1
  mv a1,a0
  li a0,0
@@ -160,12 +162,47 @@ bad:
 """
 
 
-def native(tmp, probe, src, rows, arch, target, budget, caller, flags, runner):
+def verify(verifier, target, path, functions):
+    result = run(verifier, target, path)
+    match = re.fullmatch(r"OK fns=(\d+) insns=([1-9]\d*) br=\d+\n", result)
+    if not match or int(match[1]) != functions:
+        raise ValueError(f"{target} expected {functions} verified functions, got {result!r}")
+
+
+def leaves(exe):
+    data = exe.read_bytes()
+    off, _ = parse_elf64_text(data)
+    return data[off + 4:off + 4 * text_entry_word(data)]
+
+
+def assemble(build, asm, exe, trap, body, caller):
+    # One trap instruction precedes f0. The ELF entry follows the last leaf.
+    asm.write_text("\n".join([".text", f"caught: {trap}", body, ".globl _start", "_start:", *caller, ""]))
+    run(*build, asm, "-o", exe)
+
+
+def verify_leaves(verifier, target, build, asm, exe, body, functions):
+    # Runtime calls are indirect and traps resume the next case. Give the
+    # verifier direct calls to all leaves and a terminal trap instead.
+    call, stop = ("bl", "brk #0") if target == "aarch64-linux" else ("jal ra,", "ebreak")
+    roots = [f"{call} f{i}" for i in range(functions)]
+    checked = exe.with_name("checked")
+    assemble(build, asm, checked, stop, body, [*roots, f"{call} caught", stop])
+    code = leaves(checked)
+    if not code or code != leaves(exe):
+        raise ValueError(f"{target} verified leaves differ from runtime code")
+    verify(verifier, target, checked, functions + 2)
+
+
+def native(tmp, verifier, probe, src, rows, arch, target, budget, caller, flags, runner):
     asm, exe, data = (tmp / name for name in ("typed.s", "typed", "results"))
     records = [f"records+{RECORD.size * i}" for i in range(len(RECORDS))]
+    build = ("clang", f"--target={target}-gnu", *flags, "-static", "-nostdlib", "-fuse-ld=lld")
+    handler = "b trap_handler" if arch == "a64" else "j trap_handler"
     for regs in (0, 1, 2, budget):
         types, code = emit(probe, src, arch, regs, rows)
-        lines = [".text\n.globl _start\n_start:", caller, code.decode(),
+        body = code.decode()
+        lines = [caller,
                  f".bss\n.balign 8\nresults: .skip {16 * len(rows)}",
                  ".section .rodata\n.balign 8\nrows:"]
         for fid, args, *_ in rows:
@@ -177,22 +214,22 @@ def native(tmp, probe, src, rows, arch, target, budget, caller, flags, runner):
         lines += ["end_rows:", f"views: .quad bytes,{len(DATA)},0,0",
                   "records: .byte " + ",".join(map(str, RECORD_DATA)),
                   "bytes: .byte " + ",".join(map(str, DATA))]
-        asm.write_text("\n".join(lines) + "\n")
-        run("clang", f"--target={target}-gnu", *flags, "-static", "-nostdlib", "-fuse-ld=lld", asm, "-o", exe)
+        assemble(build, asm, exe, handler, body, lines)
+        verify_leaves(verifier, target, build, asm, exe, body, len(types))
         with data.open("wb") as out:
             subprocess.run([*runner, exe], check=True, timeout=30, stdout=out)
         for row, pair in zip(rows, struct.iter_unpack("<QQ", data.read_bytes()), strict=True):
             fid, args, trap, value = row
             if pair != (value, trap):
                 raise ValueError(f"{arch} regs={regs} f{fid}{args} expected {(value, trap)}, got {pair}")
-        print(f"{arch} passed {len(rows)} typed calls with {regs} registers", flush=True)
+        print(f"{arch} verified {len(types)} leaves and passed {len(rows)} calls with {regs} registers", flush=True)
 
 
 def quoted(data):
     return '"' + "".join(f"\\{b:02x}" for b in data) + '"'
 
 
-def wasm(tmp, probe, src, rows, wasmtime):
+def wasm(tmp, verifier, probe, src, rows, wasmtime):
     # Misalign the view descriptors and place the last byte at the
     # memory boundary. A missing check must not pass as a runtime trap.
     end = 65536
@@ -210,6 +247,9 @@ def wasm(tmp, probe, src, rows, wasmtime):
     for regs, mode in ((0, "wasm"), (1, "wasm"), (2, "wasm"), (64, "wasm"), (64, "bare")):
         wast = tmp / f"{mode}-{regs}.wast"
         types, code = emit(probe, src, mode, regs, rows)
+        module = wast.with_suffix(".wasm")
+        module.write_bytes(code)
+        verify(verifier, "wasm32", module, len(types))
         lines = [host, f"(module $target binary {quoted(code)})"]
         for fid, args, trap, value in rows:
             values = arguments(types[fid], args, (65, 81), records)
@@ -221,7 +261,7 @@ def wasm(tmp, probe, src, rows, wasmtime):
             lines.append(f'(assert_return (invoke $host "last") (i32.const {reason}))')
         wast.write_text("\n".join(lines) + "\n")
         run(wasmtime, "wast", wast)
-        print(f"{mode} passed {len(rows)} typed calls with {regs} registers", flush=True)
+        print(f"{mode} verified {len(types)} leaves and passed {len(rows)} calls with {regs} registers", flush=True)
 
 
 def main():
@@ -229,17 +269,22 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--wasmtime", default=shutil.which("wasmtime"))
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("ELF checks require Python assertions")
     if not args.wasmtime:
         parser.error("Wasmtime is required to run typed Wasm calls")
     if direct_runner("x86_64-linux", ROOT) != ():
         parser.error("the MIR probe requires an x86-64 Linux host")
     with tempfile.TemporaryDirectory(prefix="qq_typed_") as td:
         tmp = Path(td)
+        verifier, driver = tmp / "verify", tmp / "check_mir.qq"
+        driver.write_text(PROBE_QQ)
+        build = (args.qq.resolve(), "build", "--release", "--verify-output", "-t", "x86_64-linux")
+        run(*build, "-o", verifier, "selfhost/src/receipt.qq", driver)
         probe, src = tmp / "probe", tmp / "typed.qq"
         src.write_text(SOURCE + EXTRA)
         rows = list(cases())
-        run(args.qq.resolve(), "build", "--release", "--verify-output", "-t", "x86_64-linux",
-            "-o", probe, "selfhost/mir/mir_abi_probe.qq")
+        run(*build, "-o", probe, "selfhost/mir/mir_abi_probe.qq")
         for arch, target, regs, caller, flags in (
             ("a64", "aarch64-linux", 15, ARM, ()),
             ("rv64", "riscv64-linux", 12, RV, ("-march=rv64im", "-mabi=lp64")),
@@ -247,8 +292,8 @@ def main():
             runner = direct_runner(target, ROOT)
             if runner is None:
                 parser.error(f"need a runner for {target}")
-            native(tmp, probe, src, rows, arch, target, regs, caller, flags, runner)
-        wasm(tmp, probe, src, rows, args.wasmtime)
+            native(tmp, verifier, probe, src, rows, arch, target, regs, caller, flags, runner)
+        wasm(tmp, verifier, probe, src, rows, args.wasmtime)
 
 
 if __name__ == "__main__":
