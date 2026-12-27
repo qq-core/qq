@@ -64,7 +64,7 @@ def check(qq, qqc, wd):
             ("E012", 1, 1, "true\n"),
             ("E013", 1, 6, "test { assert(true) }\n"),
             ("E014", 1, 3, "f(123) uint: 0\n"),
-            ("E015", 1, 10, "f(x uint[]) uint: 0\n"),
+            ("E015", 1, 10, "f() uint[]: 0\n"),
             ("E019", 2, 2, "iface I:\n f() !bad\n"),
             ("E011", 3, 3, "f(x int):\n match x:\n  if: return\n"),
             ("E011", 3, 7, "f(x int):\n match x:\n  1..-: return\n"),
