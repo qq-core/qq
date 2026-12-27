@@ -128,6 +128,34 @@ _low_words(wp *word, body, tot uint) uint:
    extract = if op == 0x93400000: rn else: 31
  changed
 
+// Both passes skip deleted words. Return edit flags, the last word consumed
+// (or the fallthrough for select folding), and the live branch target.
+_fold_branch(wp *word,tp *uint,tot,moff,i,w uint,has_jtab bool) (uint,uint,uint):
+ t=a64_opt9.br_tgt9(i,w)
+ if t<0||(t as uint)>=tot: return (0,tot,tot)
+ trust:
+  j=i+1;while j<tot&&wp[j]==0: j++
+  tu=t as uint;while tu<tot&&wp[tu]==0: tu++
+  if (w&0xfc000000)==0x14000000:
+   if tu!=j||(has_jtab&&(tp[i>>6]&(1<<(i&63)))!=0): return (0,j,tu)
+   _del7(wp,tp,tot,moff,i)
+   return (5,i,tu)
+  if j==tot||(tp[j>>6]&(1<<(j&63)))!=0||((wp[j] as uint)&0xfc000000)!=0x14000000: return (0,j,tu)
+  nj=j+1;while nj<tot&&wp[nj]==0: nj++
+  if tu!=nj: return (0,j,tu)
+  bt=a64_opt9.br_tgt9(j,wp[j] as uint)
+  if bt<0||(bt as uint)>=tot: return (0,j,tu)
+  nt=peep_thread_tgt(wp,tot,i,bt as uint);nd=(nt as int)-(i as int)
+  tb=(w&0x7e000000)==0x36000000;lim=if tb: 8192 as int else: 262144 as int
+  if nd < -lim||nd>=lim: return (0,j,tu)
+  inv=if (w&0xff000010)==0x54000000: w^1 else: w^0x01000000
+  wp[i]=(if tb: (inv&0xfff8001f)|(((nd as uint)&0x3fff)<<5) else: (inv&0xff00001f)|(((nd as uint)&0x7ffff)<<5)) as word
+  wp[j]=0;tp[nt>>6]|=1<<(nt&63)
+  if moff!=0: tp[moff+(nt>>6)]|=1<<(nt&63)
+  next=if nj<tot: wp[nj] as uint else: 0
+  cmp=(next&0xffe0fc1f)==0xeb00001f||(next&0xff80001f)==0xf100001f
+  (if cmp: 13 else: 5,j,tu)
+
 /// Pass 2: local structural peepholes, branchless select collapse, madd/msub, and producer retargeting.
 /// Returns bitmask: bit 0 = any edit, bit 1 = Rule 2e scaled-index fold fired (triggers post-Pass-2 CSE).
 peep_p2(wp *word, tp *uint, tot, nw, body uint, has_jtab, ret_x1 bool) uint:
@@ -138,34 +166,12 @@ peep_p2(wp *word, tp *uint, tot, nw, body uint, has_jtab, ret_x1 bool) uint:
    if w1 == 0 || w1 == 0xd503201f { i++; continue }
    // 2a/2b/2b2. Branch peepholes + branchless diamond/triangle select collapse
    if (w1 & 0x1c000000) == 0x14000000:
-    if (w1 & 0xfc000000) == 0x14000000:
-     t = (i as int) + ((((w1 & 0x03ffffff) << 38) as int) >> 38)
-     if t >= 0 && (t as uint) < tot:
-      tu = t as uint; while tu < tot && wp[tu] == 0 { tu++ }
-      nx = i + 1; while nx < tot && wp[nx] == 0 { nx++ }
-      if tu == nx && !(has_jtab && (tp[i >> 6] & (1 << (i & 63))) != 0) { _del7(wp, tp, tot, moff, i); res |= 5 }
-     i++; continue
-    if (w1 & 0xff000010) == 0x54000000 || (w1 & 0x7e000000) == 0x34000000 || (w1 & 0x7e000000) == 0x36000000:
-     is_tb = (w1 & 0x7e000000) == 0x36000000
-     is_bc = (w1 & 0xff000010) == 0x54000000
-     t = (i as int) + (if is_tb: ((((w1 >> 5) & 0x3fff) << 50) as int) >> 50 else: ((((w1 >> 5) & 0x7ffff) << 45) as int) >> 45)
-     if t >= 0 && (t as uint) < tot:
-      j = i + 1; while j < tot && wp[j] == 0 { j++ }
-      tu = t as uint; while tu < tot && wp[tu] == 0 { tu++ }
-      if j < tot && (tp[j >> 6] & (1 << (j & 63))) == 0 && ((wp[j] as uint) & 0xfc000000) == 0x14000000:
-       nj = j + 1; while nj < tot && wp[nj] == 0 { nj++ }
-       if tu == nj:
-        bt = (j as int) + (((((wp[j] as uint) & 0x03ffffff) << 38) as int) >> 38)
-        if bt >= 0 && (bt as uint) < tot:
-         nt = peep_thread_tgt(wp, tot, i, bt as uint); nd = (nt as int) - (i as int)
-         lim = if is_tb: 8192 as int else: 262144 as int
-         if nd >= -lim && nd < lim:
-          inv = if is_bc: w1 ^ 1 else: w1 ^ 0x01000000
-          wp[i] = (if is_tb: (inv & 0xfff8001f) | (((nd as uint) & 0x3fff) << 5) else: (inv & 0xff00001f) | (((nd as uint) & 0x7ffff) << 5)) as word
-          wp[j] = 0; tp[nt >> 6] |= 1 << (nt & 63); if moff != 0: tp[moff + (nt >> 6)] |= 1 << (nt & 63)
-          res |= if nj < tot && (((wp[nj] as uint) & 0xffe0fc1f) == 0xeb00001f || ((wp[nj] as uint) & 0xff80001f) == 0xf100001f): 13 else: 5; i = j + 1; continue
-      // 2b2. `b.cc` short triangle (`if !cc: rd = op`) and diamond (`if !cc: a else: b`) -> csel/csneg/csinc/csinv
-      if is_bc && j < tot && (tp[j >> 6] & (1 << (j & 63))) == 0:
+    if (w1&0xfc000000)==0x14000000||(w1&0xff000010)==0x54000000||(w1&0x7c000000)==0x34000000:
+     flags,j,tu=_fold_branch(wp,tp,tot,moff,i,w1,has_jtab)
+     if flags!=0 {res|=flags;i=j+1;continue}
+     if (w1&0xff000010)==0x54000000:
+      // A short triangle or diamond may still lower to a conditional select.
+      if j<tot&&(tp[j>>6]&(1<<(j&63)))==0:
        ka, rda, ra = _cval(wp[j] as uint)
        if ka != 0:
         cc = w1 & 15
@@ -395,31 +401,16 @@ peep_p2(wp *word, tp *uint, tot, nw, body uint, has_jtab, ret_x1 bool) uint:
    i++
  if a64_opt16.peep_mov_cbz_thread(wp, tp, tot, body, has_jtab, ret_x1) { res |= 5 }; res
 
-/// Post-tail branch cleanup: folds `b.cc/cbz/tbz +8; b target -> b.!cc/cbnz/tbnz target` and fallthrough `b`.
+/// Repeat branch folding after tail cleanup exposes new fallthroughs.
 peep_branch_fold(wp *word, tp *uint, tot, body uint, has_jtab bool) bool:
- has_del = false; i = body
- trust:
-  while i < tot:
-   w1 = wp[i] as uint; if w1 == 0 || (w1 & 0x1c000000) != 0x14000000 { i++; continue }
-   if (w1 & 0xfc000000) == 0x14000000 { t = (i as int) + ((((w1 & 0x03ffffff) << 38) as int) >> 38); if t >= 0 && (t as uint) < tot { tu = t as uint; while tu < tot && wp[tu] == 0 { tu++ }; nx = i + 1; while nx < tot && wp[nx] == 0 { nx++ }; if tu == nx && !(has_jtab && (tp[i >> 6] & (1 << (i & 63))) != 0) { _del7(wp, tp, tot, 0, i); has_del = true } } }
-   elif (w1 & 0xff000010) == 0x54000000 || (w1 & 0x7e000000) == 0x34000000 || (w1 & 0x7e000000) == 0x36000000:
-    is_tb = (w1 & 0x7e000000) == 0x36000000; is_bc = (w1 & 0xff000010) == 0x54000000
-    t = (i as int) + (if is_tb: ((((w1 >> 5) & 0x3fff) << 50) as int) >> 50 else: ((((w1 >> 5) & 0x7ffff) << 45) as int) >> 45)
-    if t >= 0 && (t as uint) < tot:
-     j = i + 1; while j < tot && wp[j] == 0 { j++ }; tu = t as uint; while tu < tot && wp[tu] == 0 { tu++ }
-     if j < tot && (tp[j >> 6] & (1 << (j & 63))) == 0 && ((wp[j] as uint) & 0xfc000000) == 0x14000000:
-      nj = j + 1; while nj < tot && wp[nj] == 0 { nj++ }
-      if tu == nj:
-       bt = (j as int) + (((((wp[j] as uint) & 0x03ffffff) << 38) as int) >> 38)
-       if bt >= 0 && (bt as uint) < tot:
-        nt = peep_thread_tgt(wp, tot, i, bt as uint); nd = (nt as int) - (i as int)
-        lim = if is_tb: 8192 as int else: 262144 as int
-        if nd >= -lim && nd < lim:
-         inv = if is_bc: w1 ^ 1 else: w1 ^ 0x01000000
-         wp[i] = (if is_tb: (inv & 0xfff8001f) | (((nd as uint) & 0x3fff) << 5) else: (inv & 0xff00001f) | (((nd as uint) & 0x7ffff) << 5)) as word
-         wp[j] = 0; tp[nt >> 6] |= 1 << (nt & 63); has_del = true; i = j + 1; continue
-   i++
- has_del
+ changed=false;i=body
+ while i<tot:
+  w=trust {wp[i] as uint}
+  if (w&0x1c000000)==0x14000000:
+   flags,j,_=_fold_branch(wp,tp,tot,0,i,w,has_jtab)
+   if flags!=0 {changed=true;i=j+1;continue}
+  i++
+ changed
 
 /// Post-index fold: `[rb, #0]; [0..2 indep insns]; add/sub rb, rb, #imm` -> `[rb], #+-imm` (runs right before compact).
 peep_post_idx(wp *word, tp *uint, tot, body uint) bool:
