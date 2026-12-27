@@ -72,7 +72,7 @@ class ReleaseProfileTest(unittest.TestCase):
         flags = [f"{build.ROOT}=.", f"{self.work}=./out", f"{self.work / 'cache'}=./cargo"]
         child = self.check_settings(run.call_args_list[0], "\x1f".join("--remap-path-prefix=" + f for f in flags))
         self.assertEqual(child["RUSTC"], "rustc")
-        self.check_profile(run.call_args_list[0].args[0], record, "false", 16)
+        self.check_profile(run.call_args_list[0].args[0], record, '"thin"', 1)
 
 
 if __name__ == "__main__":

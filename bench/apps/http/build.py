@@ -28,6 +28,9 @@ LABEL = {
     "blood": "Blood http",
 }
 GO = ("nethttp", "fasthttp")
+REFERENCE_MANIFEST = "reference-build.json"
+REFERENCE_TOOLS = {"hyper": ("rustc", "cargo"), "nethttp": ("go",), "fasthttp": ("go",),
+                   "c": ("clang", "archives"), "blood": ("blood",)}
 
 
 def digest(path):
@@ -186,6 +189,41 @@ def build(out, name, args, tokens, libs):
                 qq_pretty_prod_o200k=tokens["pretty"] if name == "qq" else None, **settings)
 
 
+def read_references(directory, names):
+    raw = (directory / "build.json").read_bytes()
+    manifest = json.loads(raw)
+    manifest_hash = sha256(raw).hexdigest()
+    rows = {}
+    for name in names:
+        require(name in manifest["arms"], f"Reference build is missing {name}")
+        row = manifest["arms"][name]
+        sources, deps = inputs(name)
+        require(row["label"] == LABEL[name] and row["files"] == fingerprints(sources + deps),
+                f"{name} reference sources do not match this checkout")
+        binary = directory / name
+        require(binary.is_file() and binary.stat().st_size == row["stripped_bytes"]
+                and digest(binary) == row["binary_sha256"], f"{name} reference executable changed")
+        origin = row.get("reference_build")
+        if origin is None:
+            archived = manifest.get("cohort_builds", {}).get(name, {})
+            tools = {key: manifest["tools"][key] for key in (*REFERENCE_TOOLS[name], "strip")}
+            origin = dict(origin_manifest_sha256=archived.get("sha256", manifest_hash),
+                          base_commit=archived.get("base_commit", manifest["base_commit"]),
+                          build_cpus=archived.get("build_cpus", manifest["build_cpus"]), tools=tools)
+        rows[name] = dict(row, reference_build=dict(origin, manifest_sha256=manifest_hash))
+    return rows, raw
+
+
+def copy_reference(directory, out, name, row, tokens):
+    source, dest = directory / name, out / name
+    shutil.copyfile(source, dest)
+    require(digest(dest) == row["binary_sha256"], f"{name} reference executable changed during copy")
+    dest.chmod(0o755)
+    sources, deps = inputs(name)
+    require(row["files"] == fingerprints(sources + deps), f"{name} source changed during preparation")
+    return dict(row, prod_o200k=sum(tokens[path] for path in sources), test_o200k=tokens["check.py"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
@@ -195,6 +233,8 @@ def main():
     parser.add_argument("--arms", nargs="+", choices=LABEL, default=list(LABEL))
     parser.add_argument("--cpus", nargs="+", type=int, required=True)
     parser.add_argument("--c-prefix", type=Path, help="Debian-style local include and library prefix")
+    parser.add_argument("--reuse-references", type=Path, metavar="BUILD",
+                        help="reuse selected reference executables from an earlier build directory")
     args = parser.parse_args()
     out = args.out.resolve()
     args.qq = args.qq.resolve()
@@ -202,10 +242,16 @@ def main():
         args.c_prefix = args.c_prefix.resolve()
     require(len(args.arms) == len(set(args.arms)), "duplicate arm")
     require(len(set(args.cpus)) == len(args.cpus) and set(args.cpus) <= os.sched_getaffinity(0), args.cpus)
+    references, reference_manifest, reference_dir = {}, None, args.reuse_references
+    if reference_dir is not None:
+        reference_dir = reference_dir.resolve()
+        require(out != reference_dir, "Use a separate output directory for reused references")
+        references, reference_manifest = read_references(reference_dir, (name for name in args.arms if name != "qq"))
+    fresh = set(args.arms) - references.keys()
     out.mkdir(parents=True)
     os.environ["QQ_STD"] = str(ROOT / "std")
     tools = {"clang": tool("clang"), "strip": tool("strip")}
-    libs = archives(args.c_prefix) if "c" in args.arms else {}
+    libs = archives(args.c_prefix) if "c" in fresh else {}
     if libs:
         tools["archives"] = {k: dict(version=v["version"], sha256=v["sha256"]) for k, v in libs.items()}
     if "qq" in args.arms:
@@ -213,18 +259,23 @@ def main():
         tools["qq"]["revision"] = args.compiler_revision
         tools["qq"]["safety"] = check_qq(args.qq, args.seed)
         tools["qq"]["std"] = fingerprints(sorted(p.name for p in (ROOT / "std").glob("*.qq")), ROOT / "std")
-    if set(args.arms) & set(GO):
+    if fresh.intersection(GO):
         tools["go"] = tool("go", "version")
-    if "hyper" in args.arms:
+    if "hyper" in fresh:
         tools.update(rustc=tool(rust_tool("rustc"), "-V"), cargo=tool(rust_tool("cargo"), "-V"))
         tools["rustc"]["remap_path_prefix"] = ["ROOT=.", "OUT=./out", "CARGO_HOME=./cargo"]
-    if "blood" in args.arms:
+    if "blood" in fresh:
         tools["blood"] = tool("blood", "-V")
     tokens = token_counts(args.qq, args.arms)
     launcher = out / "measure"
     sp.run(["clang", "-O2", "-std=c11", "-static", "-Wall", "-Wextra", "-Werror",
             HERE / "measure.c", "-o", launcher], check=True)
-    rows = {name: build(out, name, args, tokens, libs) for name in args.arms}
+    rows = {}
+    for name in args.arms:
+        if name in references:
+            rows[name] = copy_reference(reference_dir, out, name, references[name], tokens)
+        else:
+            rows[name] = build(out, name, args, tokens, libs)
     if libs:
         require(libs == archives(args.c_prefix), "C archives changed during build")
     if "qq" in tools:
@@ -239,6 +290,8 @@ def main():
     files = fingerprints(["../flagship.py", "check.py", "build.py", "measure.c", "load.py", "run.py"])
     manifest = dict(base_commit=commit, tools=tools, arms=rows, build_cpus=args.cpus, harness=files,
                     launcher_sha256=digest(launcher))
+    if references:
+        (out / REFERENCE_MANIFEST).write_bytes(reference_manifest)
     (out / "build.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 

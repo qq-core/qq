@@ -169,11 +169,15 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
     line()
     table(["Server", "Build ms", "Bytes", "prod_o200k", "test_o200k", "qq_pretty_prod_o200k", "Binary SHA-256"])
     for row in arms.values():
-        item([row["label"], f'{row["compile_ms"]:,.1f}', f'{row["stripped_bytes"]:,}', row["prod_o200k"],
+        duration = "reused" if "reference_build" in row else f'{row["compile_ms"]:,.1f}'
+        item([row["label"], duration, f'{row["stripped_bytes"]:,}', row["prod_o200k"],
               row["test_o200k"], row["qq_pretty_prod_o200k"] or "–", '`' + row["binary_sha256"] + '`'])
     line()
     for name, arm in arms.items():
         line(f'- {labels[name]} was built with `{" ".join(arm["build"])}`.')
+        if ref := arm.get("reference_build"):
+            line(f'  - Reused from build manifest `{ref["manifest_sha256"]}`. '
+                 f'The original build manifest digest is `{ref["origin_manifest_sha256"]}`.')
         for path, sha in arm["files"].items():
             line(f'  - `{path}` has SHA-256 `{sha}`.')
     line()
