@@ -60,25 +60,47 @@ pkg output(n,hint uint) str.Buf uses alloc:
 pkg end_limit(start,n uint) uint { end=start+n; if end<start: 0xffff_ffff_ffff_ffff else: end }
 
 // Reuse fixed tables across members. Each inflate starts a new output window.
-_decode(s str,out *str.Buf,max_out uint,lit,dst *gzip.HT) uint uses alloc:
+_decode(s str,out *str.Buf,max_out uint,lit,dst *gzip.HT,single bool) uint uses alloc:
  state gzip.Blocks; p=0
- if s.len==0: return BAD
- while p<s.len:
+ while true:
   if s.len-p<18: return BAD
   h _Header
   rc=h.read(s,&p); if rc!=OK: return rc
   start=out.len
   rc=gzip.inflate_chunk(s,&p,out,max_out,lit,dst,&state); if rc!=OK: return rc
   rc=_trailer(s,&p,crc32(out.as_str()[start..]),out.len-start); if rc!=OK: return rc
- OK
+  if p==s.len: return OK
+  if single: return BAD
 
-pkg decode_into(s str,out *str.Buf,max_out uint,raw bool) uint uses alloc:
+enum _Mode: raw, members, single
+
+_decode_into(s str,out *str.Buf,max_out uint,mode _Mode) uint uses alloc:
  lf u32[huff.FSIZE]; lc uint[16]; ls half[288]; df u32[huff.DSIZE]; dc uint[16]; ds half[32]
  lit=gzip.table(lf[..],lc[..],ls[..]); dst=gzip.table(df[..],dc[..],ds[..])
- if !raw: return _decode(s,out,max_out,&lit,&dst)
+ if mode!=_Mode.raw: return _decode(s,out,max_out,&lit,&dst,mode==_Mode.single)
  state gzip.Blocks; p=0
  rc=gzip.inflate_chunk(s,&p,out,max_out,&lit,&dst,&state)
  if rc==OK&&p!=s.len: BAD else: rc
+
+pkg inflate_into(s str,out *str.Buf,max_out uint) uint uses alloc: _decode_into(s,out,max_out,_Mode.raw)
+
+pkg decompress_into(s str,out *str.Buf,max_out uint,single bool=false)!badgzip|bomb|crc uses alloc:
+ start=out.len
+ mode=if single: _Mode.single else: _Mode.members
+ rc=_decode_into(s,out,end_limit(start,max_out),mode)
+ if rc!=OK:
+  out.truncate(start)
+  if rc==BOMB: fail bomb
+  if rc==CRC: fail crc
+  fail badgzip
+
+pkg decompress(s str,max_out uint,single bool=false) str.Buf!badgzip|bomb|crc uses alloc:
+ n=s.len
+ hint=if n>=18&&s[0]==0x1f&&s[1]==0x8b&&s[2]==8: read_u32_le(s,n-4) else: 0
+ hint min=max_out
+ out=output(n,hint)
+ decompress_into(s,&out,max_out,single)?
+ out
 
 struct _Input<R>: src *R, buf vec.Vec<byte>, end uint, eof bool
 

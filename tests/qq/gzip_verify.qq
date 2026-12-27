@@ -45,6 +45,7 @@ test "gzip verifier checks optional fields and a split header checksum":
  body=gzip.compress_str("payload"); header.push(body.as_str()[10..])
  assert(_verify(header,7)==0)
  plain=gzip.decompress_str(header,7)?; assert(plain=="payload")
+ single=gzip.decompress_single(header,7)?; assert(single==plain)
  header[32767]^=1; assert(_verify(header,7)==3)
  header[32767]^=1; header[131071]^=1; assert(_verify(header,7)==3)
  assert(_verify(header[..120000],7)==1)
@@ -76,3 +77,41 @@ test "gzip verifier preserves partial literal bits at input refill and then alig
  literals=str.repeat("\x74",65535); s.push(literals)
  s.push("\x04\x04\x03\x00\xfc\xffxyz\x0d\x4c\x3c\x3b\x03\x00\x01\x00")
  assert(_verify(s,65539)==0&&_verify(s[..32768],65539)==1)
+
+// Fixed DEFLATE streams for four binary bytes and for empty output.
+const _SINGLE_MEMBER="\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\x03\x4b\x64\xf8\x9f\x04\x00\x7c\xb2\x46\x92\x04\x00\x00\x00"
+const _SINGLE_EMPTY="\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\x03\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00"
+
+_single_status(s str,max_out uint) uint uses alloc:
+ _=gzip.decompress_single(s,max_out) !badgzip: return 1 !bomb: return 2 !crc: return 3
+ 0
+
+test "single gzip member accepts exact output limits including zero":
+ out=gzip.decompress_single(_SINGLE_MEMBER,4)?
+ assert(out=="a\x00\xffb")
+ empty=gzip.decompress_single(_SINGLE_EMPTY,0)?
+ assert(empty.len==0)
+ assert(_single_status("",0)==1)
+
+test "single gzip member rejects every suffix before processing another member":
+ both=str.buf_from(_SINGLE_MEMBER)
+ both.push_byte(0)
+ assert(_single_status(both,4)==1)
+ both.truncate(_SINGLE_MEMBER.len)
+ both.push(_SINGLE_MEMBER)
+ assert(_single_status(both,4)==1&&_single_status(both,8)==1)
+ out=gzip.decompress(both[..],8)?
+ assert(out=="a\x00\xffba\x00\xffb")
+ both[both.len-8]^=1
+ assert(_single_status(both,8)==1)
+
+test "single gzip member preserves first-member errors with a suffix":
+ both=str.buf_from(_SINGLE_MEMBER)
+ both.push(_SINGLE_EMPTY)
+ assert(_single_status(both,3)==2)
+ both[_SINGLE_MEMBER.len-8]^=1
+ assert(_single_status(both,4)==3)
+ both[_SINGLE_MEMBER.len-8]^=1
+ both[_SINGLE_MEMBER.len-4]^=1
+ assert(_single_status(both[.._SINGLE_MEMBER.len],4)==1)
+ assert(_single_status(_SINGLE_MEMBER[.._SINGLE_MEMBER.len-1],4)==1)

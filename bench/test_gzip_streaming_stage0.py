@@ -41,6 +41,9 @@ EXPECTED = Counter({
     ("tests/qq/gzip_verify.qq", "gzip verifier resumes inside one dynamic block through multiple output flushes"): 1,
     ("tests/qq/gzip_verify.qq", "gzip verifier preserves partial literal bits at input refill and then aligns a stored block"): 1,
     ("std/_gzip_dynamic.qq", "gzip match length covers each byte around word boundaries"): 1,
+    ("tests/qq/gzip_verify.qq", "single gzip member accepts exact output limits including zero"): 1,
+    ("tests/qq/gzip_verify.qq", "single gzip member rejects every suffix before processing another member"): 1,
+    ("tests/qq/gzip_verify.qq", "single gzip member preserves first-member errors with a suffix"): 1,
 })
 
 
