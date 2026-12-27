@@ -22,15 +22,23 @@ _x64(img *elf_dyn.Image) Buf uses alloc mem:
  a.mov_rr32(x64_asm.RAX,x64_asm.RAX)
  a.cmp_i(x64_asm.RAX,VERSION)
  ver_bad=a.jcc_rel32(x64_asm.CC_B)
+ env_at=0;env_bad=0
+ if img.has_environment():
+  env_at=a.lea_rip(x64_asm.RCX)
+  a.load(x64_asm.RCX,x64_asm.RCX,0,8)
+  a.test_(x64_asm.RCX,x64_asm.RCX)
+  env_bad=a.jcc_rel32(x64_asm.CC_E)
  a.mov_ri64(x64_asm.RDI,0)
  exit=a.jmp_rel32()
  for off in [abs_bad,cos_bad,ver_bad]: a.patch_here(off)
+ if img.has_environment(): a.patch_here(env_bad)
  a.mov_ri64(x64_asm.RDI,1)
  a.patch_here(exit)
  a.mov_ri64(x64_asm.RAX,231);a.syscall_();a.ud2()
  if !img.layout(elf64.PAGE_X64,a.pos(),0): return str.buf_new()
  for i,off in [abs_call,cos_call,ver_call]:
   if !a.patch_vm(off,img.core.text_va,img.target(i)): return str.buf_new()
+ if img.has_environment()&&!a.patch_vm(env_at,img.core.text_va,img.env_va()): return str.buf_new()
  img.emit(elf64.EM_X86_64,elf64.PAGE_X64,0,a.code.as_str(),"",16)
 
 _arm(img *elf_dyn.Image) Buf uses alloc mem:
@@ -49,11 +57,17 @@ _arm(img *elf_dyn.Image) Buf uses alloc mem:
  a.mov_imm64(1,VERSION)
  a.cmp32(0,1)
  ver_bad=a.reserve()
+ env_at=0;env_bad=0
+ if img.has_environment():
+  env_at=a.reserve()
+  a.ldr_uoff(1,1,8,0)
+  env_bad=a.reserve()
  a.movz(0,0,0)
  exit=a.reserve()
  a.patch_cc_here(abs_bad,a64_asm.CC_NE)
  a.patch_cc_here(cos_bad,a64_asm.CC_NE)
  a.patch_cc_here(ver_bad,a64_asm.CC_LO)
+ if img.has_environment(): a.patch_cbz_here(env_bad,1)
  a.movz(0,1,0)
  a.patch_b_here(exit)
  a.movz(8,94,0);a.emit(0xd4000001);a.brk(0)
@@ -61,6 +75,10 @@ _arm(img *elf_dyn.Image) Buf uses alloc mem:
  for i,off in [abs_call,cos_call,ver_call]:
   t=(img.target(i)-img.core.text_va)/4
   a.words[off]=a64_asm.encode_bl((t as int)-(off as int)) as word
+ if img.has_environment():
+  distance=img.env_va()-(img.core.text_va+env_at*4)
+  if distance>=0x100000: return str.buf_new()
+  a.words[env_at]=a64_asm.encode_adr(1,distance as int)
  img.emit(elf64.EM_AARCH64,elf64.PAGE_A64,0,bytes.u32_le_view(a.words[..]),"",16)
 
 _rv64(img *elf_dyn.Image) Buf uses alloc mem:
@@ -96,7 +114,7 @@ _verify(target,image str) bool uses alloc io mem:
 
 main() int uses alloc io mem:
  target=os.argv(1)
- if os.argc()==4:
+ if os.argc()==4&&os.argv(3)=="verify":
   use image=fs.read_all(os.argv(2)) !_ {return 2}
   return if _verify(target,image.as_str()): 0 else: 1
  machine=match target:
@@ -109,6 +127,7 @@ main() int uses alloc io mem:
  for name in ["abs","cos","sqlite3_libversion_number"]: _=img.intern(&seen,name)
  libs=["sqlite3","m","c","sqlite3"]
  _=img.finish(&seen,libs[..],machine)
+ if os.argc()==4&&os.argv(3)=="environment": img.add_environment()
  use image=match machine:
   elf64.EM_AARCH64: _arm(&img)
   rv64_rt.EM_RISCV: _rv64(&img)

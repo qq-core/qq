@@ -58,7 +58,7 @@ def _section_offset(data, section):
     raise AssertionError(f"Missing section {section!r}")
 
 
-def _inspect(exe, target, settings):
+def _inspect(exe, target, settings, environment=False):
     if readelf := shutil.which("readelf"):
         report = _run([readelf, "-W", "-l", "-d", "-r", "-s", "-S", exe], settings).decode()
         for name in ("GNU_RELRO", "BIND_NOW", ".dynsym", ".dynstr", ".hash", ".rela.plt", ".got.plt"):
@@ -67,6 +67,8 @@ def _inspect(exe, target, settings):
         assert sorted(needed) == ["libc.so.6", "libm.so.6", "libsqlite3.so.0"], (target, needed)
         symbols = {row.split()[4] for row in report.splitlines() if "JUMP_SLOT" in row}
         assert {"abs", "cos", "sqlite3_libversion_number"} <= symbols, (target, symbols)
+        bindings = [row.split()[4] for row in report.splitlines() if "GLOB_DAT" in row]
+        assert bindings == (["__environ"] if environment else []), (target, bindings)
     tool = _objdump_cmd()
     if Path(tool).name.startswith("llvm-objdump"):
         dump = _run([tool, "-d", "--section=.plt", exe], settings)
@@ -82,8 +84,8 @@ def _exercise(generator, target, args, work, settings):
     data = exe.read_bytes()
     malformed = work / f"{target}-invalid"
 
-    def reject(offset, mask, reason):
-        changed = bytearray(data)
+    def reject(offset, mask, reason, image=data):
+        changed = bytearray(image)
         changed[offset] ^= mask
         malformed.write_bytes(changed)
         result = subprocess.run([generator, target, malformed, "verify"], env=settings, capture_output=True, timeout=20)
@@ -91,6 +93,7 @@ def _exercise(generator, target, args, work, settings):
 
     slot = _section_offset(data, b".rela.plt")
     reject(slot, 8, b"jump slot relocation")
+    with_env = None
     if target == "riscv64-linux":
         assert struct.unpack_from("<I", data, 48)[0] == 4  # EF_RISCV_FLOAT_ABI_DOUBLE
         assert struct.unpack_from("<I", data, slot + 8)[0] == 5  # R_RISCV_JUMP_SLOT
@@ -102,12 +105,25 @@ def _exercise(generator, target, args, work, settings):
         call = next(i for i in range(text, slot, 4) if struct.unpack_from("<I", data, i)[0] & 0xfffff == 0x80e7)
         reject(call + 2, 0x40, b"direct JALR target out of bounds")
         reject(call, 0x80, b"direct JALR target out of bounds")
+    else:
+        with_env = work / f"{target}-environment"
+        _run([generator, target, with_env, "environment"], settings)
+        with_env.chmod(0o700)
+        _inspect(with_env, target, settings, environment=True)
+        image = with_env.read_bytes()
+        rela = _section_offset(image, b".rela.dyn")
+        reject(rela + 16, 1, b"environment relocation", image)
+        got = _section_offset(image, b".got")
+        reject(got, 1, b"environment slot", image)
     arch = target.split("-")[0]
     runner = dynamic_runner(target, ROOT, getattr(args, arch + "_sysroot", None), getattr(args, arch + "_libs", None))
     if runner is None:
         print(f"PASS {target} ELF inspection and verifier rejection, SKIP execution without a hosted runner")
         return
     _run([*runner, exe], settings)
+    if with_env is not None:
+        _run([*runner, with_env], settings)
+        print(f"PASS {target} dynamic loader filled the environment GOT slot")
     print(f"PASS {target} ELF inspection, verifier rejection, and live libc, libm and SQLite calls")
 
 

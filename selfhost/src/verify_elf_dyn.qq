@@ -19,12 +19,17 @@ _DYN=6
 _GOT=7
 _FRAME=8
 _UNWIND=9
-const _TYPES byte[10]=[1,1,11,3,5,4,6,1,1,1]
-const _FLAGS byte[10]=[6,2,2,2,2,0x42,3,3,2,2]
-const _ALIGN byte[10]=[4,1,8,1,4,8,8,8,8,4]
+_ENV_RELA=10
+_ENV_GOT=11
+_SECTION_COUNT=12
+const _TYPES byte[_SECTION_COUNT]=[1,1,11,3,5,4,6,1,1,1,4,1]
+const _FLAGS byte[_SECTION_COUNT]=[6,2,2,2,2,0x42,3,3,2,2,2,3]
+const _ALIGN byte[_SECTION_COUNT]=[4,1,8,1,4,8,8,8,8,4,8,8]
 
 struct Section: hdr,idx,off,size uint
-struct Image: tab Section[10],bss,bss_size,page,stride uint
+struct Image: tab Section[_SECTION_COUNT],bss,bss_size,page,stride uint
+
+Image.has_environment() bool: tab[_ENV_RELA].hdr!=0
 
 // The section names are bounded even when offsets alias one another.
 _index(name str) uint:
@@ -38,7 +43,9 @@ _index(name str) uint:
  if str.starts_with(name,".got.plt\0"): return _GOT
  if str.starts_with(name,".eh_frame\0"): return _FRAME
  if str.starts_with(name,".eh_frame_hdr\0"): return _UNWIND
- 10
+ if str.starts_with(name,".rela.dyn\0"): return _ENV_RELA
+ if str.starts_with(name,".got\0"): return _ENV_GOT
+ _SECTION_COUNT
 
 _sections(d str,img *Image,text_off,text_sz uint) Plt:
  sh=read_u64_le(d,40)
@@ -79,6 +86,8 @@ _sections(d str,img *Image,text_off,text_sz uint) Plt:
   img.tab[id]=Section{hdr=h idx=i off size=len}
  if !text: return _bad("missing dynamic ELF64 .text",sh)
  if (img.tab[_FRAME].hdr==0)!=(img.tab[_UNWIND].hdr==0): return _bad("incomplete ELF64 unwind sections",sh)
+ if img.has_environment()!=(img.tab[_ENV_GOT].hdr!=0):
+  return _bad("incomplete ELF64 data import sections",sh)
  for i..img.tab.len:
   a=img.tab[i]
   if i>=_FRAME&&a.hdr==0: continue
@@ -100,6 +109,12 @@ _sections(d str,img *Image,text_off,text_sz uint) Plt:
   return _bad("invalid ELF64 .dynamic header",dyn.hdr)
  if read_u32_le(d,rel.hdr+40)!=sym.idx||read_u32_le(d,rel.hdr+44)!=img.tab[_GOT].idx||read_u64_le(d,rel.hdr+56)!=24:
   return _bad("invalid ELF64 .rela.plt header",rel.hdr)
+ if img.has_environment():
+  env=img.tab[_ENV_RELA]
+  if read_u32_le(d,env.hdr+40)!=sym.idx||read_u32_le(d,env.hdr+44)!=0||read_u64_le(d,env.hdr+56)!=24:
+   return _bad("invalid ELF64 .rela.dyn header",env.hdr)
+  got=img.tab[_ENV_GOT]
+  if got.size!=8||read_u64_le(d,got.hdr+56)!=8: return _bad("invalid ELF64 data GOT size",got.hdr)
  Plt{}
 
 // The last header maps the unwind index, or is entirely zero in stripped images.
@@ -183,7 +198,7 @@ _segments(d str,img const *Image,ph,text_off,text_sz uint) Plt:
  for i..img.tab.len:
   s=img.tab[i]
   if s.hdr==0: continue
-  writable=i in _DYN,_GOT
+  writable=i in _DYN,_GOT,_ENV_GOT
   lo=if writable: rw else: ph+_PH_SIZE
   hi=if writable: rw_end else: rx_end
   if s.off<lo||s.off+s.size>hi: return _bad("unmapped ELF64 import section",s.hdr)
@@ -224,9 +239,12 @@ _symbols(d,strings str,img const *Image,n uint,used *uint) Plt uses alloc:
    if id>n||visited[id]!=0: return _bad("invalid ELF64 .hash chain",at)
    visited[id]=1
    p=sym.off+24*id
-   if read_u32_le(d,p+4)!=0x12||read_u64_le(d,p+8)!=0||read_u64_le(d,p+16)!=0:
-    return _bad("expected undefined ELF64 function import",p)
+   env=img.has_environment()&&id==n
+   info=if env: 0x11 else: 0x12
+   if read_u32_le(d,p+4)!=info||read_u64_le(d,p+8)!=0||read_u64_le(d,p+16)!=0:
+    return _bad("invalid undefined ELF64 import",p)
    name=_name(strings,read_u32_le(d,p))
+   if env&&name!=elf_dyn.ENVIRON: return _bad("invalid ELF64 environment import",p)
    if name.len==0||!str.is_alpha(name[0])||names.has(name): return _bad("invalid ELF64 import name",p)
    for ch in name:
     if !str.is_alnum(ch)&&!(ch in '.','$'): return _bad("invalid ELF64 import name",p)
@@ -245,6 +263,9 @@ _tag(img const *Image,t uint) uint:
   4: _BASE+img.tab[_HASH].off
   5: _BASE+img.tab[_STR].off
   6: _BASE+img.tab[_SYM].off
+  7: _BASE+img.tab[_ENV_RELA].off
+  8: img.tab[_ENV_RELA].size
+  9: 24
   10: img.tab[_STR].size
   11: 24
   20: 7
@@ -270,11 +291,13 @@ _dynamic(d,strings str,img const *Image,used *uint) Plt uses alloc:
    libs.set(name,1)
    *used=*used+name.len+1
   else:
+   if (tag in 7,8,9)&&!img.has_environment(): return _bad("unexpected ELF64 data relocation tag",at)
    expect=_tag(img,tag)
    if expect==0xffffffffffffffff||expect!=value||seen&(1<<tag)!=0:
     return _bad("invalid ELF64 dynamic tag or value",at)
    seen|=1<<tag
- if !libs.has("libc.so.6")||popcnt(seen)!=11: return _bad("incomplete ELF64 dynamic table",dyn.off)
+ count=if img.has_environment(): 14 else: 11
+ if !libs.has("libc.so.6")||popcnt(seen)!=count: return _bad("incomplete ELF64 dynamic table",dyn.off)
  Plt{}
 
 _stub(d str,pc,target,machine uint) bool:
@@ -293,6 +316,17 @@ _stub(d str,pc,target,machine uint) bool:
   return false
  pages=(((page>>5)&0x7ffff)<<2)|((page>>29)&3)
  pages<0x100000&&(pc&~4095)+pages*4096+((load>>10)&4095)*8==target
+
+_environment(d str,img const *Image,id,machine uint) Plt:
+ rel=img.tab[_ENV_RELA]
+ got=img.tab[_ENV_GOT]
+ if rel.size!=24||read_u64_le(d,got.off)!=0: return _bad("invalid ELF64 environment slot",rel.off)
+ if machine==243: return _bad("unsupported RV64 ELF data import",rel.off)
+ kind=if machine==62: 6 else: 1025
+ if (read_u64_le(d,rel.off)!=_BASE+got.off||read_u64_le(d,rel.off+8)!=(id<<32|kind)||
+  read_u64_le(d,rel.off+16)!=0):
+  return _bad("invalid ELF64 environment relocation",rel.off)
+ Plt{}
 
 _slots(d str,img const *Image,text_off,text_sz,machine uint) Plt uses alloc:
  plt=img.tab[_PLT]
@@ -317,7 +351,12 @@ _slots(d str,img const *Image,text_off,text_sz,machine uint) Plt uses alloc:
  strings=d[tab.off..tab.off+tab.size]
  if strings[0]!=0: return _bad("invalid ELF64 dynamic string table",tab.off)
  used=1
- syms=_symbols(d,strings,img,n,&used)
+ sym_n=n
+ if img.has_environment():
+  sym_n++
+  env=_environment(d,img,sym_n,machine)
+  if env.err.len>0: return env
+ syms=_symbols(d,strings,img,sym_n,&used)
  if syms.err.len>0: return syms
  dyn=_dynamic(d,strings,img,&used)
  if dyn.err.len>0: return dyn

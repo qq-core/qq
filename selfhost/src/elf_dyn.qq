@@ -6,6 +6,7 @@ import elf64: BASE_VA,EM_AARCH64,align_up,pad_off,put_phdr,put_shdr_ex,put_sym
 
 pkg const PHNUM=8
 pkg const NSECT=8
+pkg const ENVIRON="__environ"
 const _PHOFF=64
 const _RELA_SIZE=24
 
@@ -14,9 +15,21 @@ pkg struct Image:
  symbols,hashes,needed Vec<uint>
  core elf64.Layout
  interp str
- machine,stride,plt,path,sym,strings,hash,rela,rx_end,rw,got,file_end uint
+ machine,stride,plt,path,sym,strings,hash,rela,rela_end,rx_end,rw,got,file_end uint
+ env_name,env_got uint
 
 pkg Image.active() bool: symbols.len!=0
+pkg Image.has_environment() bool: env_name!=0
+
+// Append the sole data import after the function imports.
+pkg Image.add_environment() uses alloc:
+ if has_environment(): return
+ env_name=names.len
+ names.push(ENVIRON)
+ names.push_byte(0)
+ hashes.push(_elf_hash(ENVIRON))
+
+pkg Image.env_va() uint: if has_environment(): BASE_VA+env_got else: 0
 
 // Preserve first use order after dead code removal and identical code folding.
 pkg Image.intern(seen *map.StrMap,name str) uint uses alloc:
@@ -76,17 +89,22 @@ pkg Image.finish(seen *map.StrMap,libs const []str,arch uint) uint uses alloc:
 pkg Image.layout(page,code,ro uint) bool:
  core=elf64.compute_layout(BASE_VA,page,code,ro,0,if active(): PHNUM else: 3)
  if !active(): return true
+ if has_environment()&&machine==rv64_rt.EM_RISCV: return false
  n=symbols.len
  plt=align_up(core.ro_off+ro,16)
  path=plt+stride*n
  sym=align_up(path+interp.len+1,8)
- strings=sym+24*(n+1)
+ strings=sym+24*(hashes.len+1)
  hash=align_up(strings+names.len,4)
- rela=align_up(hash+4*(3+2*n),8)
- rx_end=rela+_RELA_SIZE*n
+ rela=align_up(hash+_hash_size(),8)
+ rela_end=rela+_RELA_SIZE*n
+ rx_end=rela_end+(if has_environment(): _RELA_SIZE else: 0)
  rw=align_up(rx_end,page)
- got=rw+16*(needed.len+12)
+ got=rw+16*(needed.len+(if has_environment(): 15 else: 12))
  file_end=got+8*(3+n)
+ if has_environment():
+  env_got=file_end
+  file_end+=8
  core.bss_va=BASE_VA+align_up(file_end,page)
  core.data_va=core.bss_va
  // All RIP-relative offsets, dynstr indices and symbol indices fit their fields.
@@ -127,6 +145,8 @@ Image._stubs(out *Buf) uses alloc:
    put32(out,0xf9400210|(((slot&4095)>>3)<<10))
    put32(out,0xd61f0200)
 
+Image._hash_size() uint: 4*(3+2*hashes.len)
+
 Image._hash_table(out *Buf) uses alloc:
  n=hashes.len
  use heads=vec.zeros<uint>(n)
@@ -151,6 +171,7 @@ pkg Image.payload(out *Buf) uses alloc:
  pad_off(out,sym)
  put_sym(out,0,0,0,0,0)
  for name in symbols: put_sym(out,name,0x12,0,0,0)
+ if has_environment(): put_sym(out,env_name,0x11,0,0,0)
  out.push(names.as_str())
  pad_off(out,hash)
  _hash_table(out)
@@ -160,18 +181,27 @@ pkg Image.payload(out *Buf) uses alloc:
   put64(out,BASE_VA+got+8*(3+i))
   put64(out,((i+1)<<32)|jump_slot)
   put64(out,0)
+ if has_environment():
+  glob_dat=if stride==8: 6 else: 1025
+  put64(out,BASE_VA+env_got)
+  put64(out,((symbols.len+1)<<32)|glob_dat)
+  put64(out,0)
  pad_off(out,rw)
  for name in needed: _tag(out,1,name)
  _tag(out,4,BASE_VA+hash)
  _tag(out,5,BASE_VA+strings)
  _tag(out,6,BASE_VA+sym)
+ if has_environment():
+  _tag(out,7,BASE_VA+rela_end)
+  _tag(out,8,_RELA_SIZE)
+  _tag(out,9,_RELA_SIZE)
  _tag(out,10,names.len)
  _tag(out,11,24)
  _tag(out,3,BASE_VA+got)
- _tag(out,2,rx_end-rela)
+ _tag(out,2,rela_end-rela)
  _tag(out,20,7)
  _tag(out,23,BASE_VA+rela)
- // The loader fills DT_DEBUG for debuggers. All relocations are in DT_JMPREL.
+ // The loader fills DT_DEBUG for debuggers.
  _tag(out,21,0)
  _tag(out,24,0) // DT_BIND_NOW
  _tag(out,0,0)
@@ -188,10 +218,13 @@ pkg Image.sections(b *Buf,name,first uint) uses alloc:
  put_shdr_ex(b,name+8,1,6,BASE_VA+plt,plt,path-plt,0,0,16,stride)
  put_shdr_ex(b,name+13,11,2,BASE_VA+sym,sym,strings-sym,st,1,8,24)
  put_shdr_ex(b,name+21,3,2,BASE_VA+strings,strings,names.len,0,0,1,0)
- put_shdr_ex(b,name+29,5,2,BASE_VA+hash,hash,4*(3+2*symbols.len),sy,0,4,4)
- put_shdr_ex(b,name+35,4,0x42,BASE_VA+rela,rela,rx_end-rela,sy,first+7,8,_RELA_SIZE)
+ put_shdr_ex(b,name+29,5,2,BASE_VA+hash,hash,_hash_size(),sy,0,4,4)
+ put_shdr_ex(b,name+35,4,0x42,BASE_VA+rela,rela,rela_end-rela,sy,first+7,8,_RELA_SIZE)
  put_shdr_ex(b,name+45,6,3,BASE_VA+rw,rw,got-rw,st,0,8,16)
- put_shdr_ex(b,name+54,1,3,BASE_VA+got,got,file_end-got,0,0,8,8)
+ put_shdr_ex(b,name+54,1,3,BASE_VA+got,got,8*(3+symbols.len),0,0,8,8)
+ if has_environment():
+  put_shdr_ex(b,name+63,4,2,BASE_VA+rela_end,rela_end,_RELA_SIZE,sy,0,8,_RELA_SIZE)
+  put_shdr_ex(b,name+73,1,3,BASE_VA+env_got,env_got,8,0,0,8,8)
 
 // Hosted images use their own program headers and keep the static writer independent.
 _header(out *Buf,machine,entry,shoff,count,names uint) uses alloc:
@@ -219,13 +252,14 @@ pkg Image.emit(machine,page,entry uint,text,ro str,bss uint,syms ?const *Vec<elf
  if with_syms: names.push(".symtab\0.strtab\0")
  dynamic_names=names.len
  section_names(&names)
+ if has_environment(): names.push(".rela.dyn\0.got\0")
  shstr_idx=3+((ro.len!=0) as uint)
  first=shstr_idx+1+(if with_syms: 2 else: 0)
  symoff=align_up(file_end,8)
  stroff=symoff+symtab.len
  namesoff=align_up(stroff+strings.len,8)
  shoff=align_up(namesoff+names.len,8)
- count=first+NSECT
+ count=first+NSECT+(if has_environment(): 2 else: 0)
  out=str.buf_with_cap(shoff+64*count)
  _header(&out,machine,core.text_va+entry,shoff,count,shstr_idx)
  programs(&out,page,align_up(bss,page))
