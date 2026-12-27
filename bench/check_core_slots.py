@@ -7,6 +7,7 @@ import re
 import shutil
 import tempfile
 
+from check_sync_gate_interleavings import check as check_gate_pair
 from seed_fixture import ROOT, seed_copy
 from torture_output import run_cmd, std_path
 
@@ -324,6 +325,7 @@ def main():
         # The model replaces the single reason-only reporter with a CBMC assertion.
         seed = seed_copy(folder, args.qqc.resolve())
         for compiler, flags in ((seed, ()), (args.qq.resolve(), ("--strip-traps",))):
+            check_gate_pair(folder, compiler, flags, COPY)
             for name, body in CASES.items():
                 check(folder, compiler, flags, name, SOURCE + body)
             for fp, key in (("f32", "i32"), ("f64", "int")):
