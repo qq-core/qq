@@ -1,5 +1,5 @@
 /// Hex and strict RFC 4648 Base64 for binary strings. Owned results close at scope exit.
-/// The *_into forms append to a reusable buffer. A failed decode preserves its prior contents.
+/// The *_into forms append to a reusable buffer. A failed decode preserves its bytes and length.
 /// Decoders reject characters outside the selected alphabet, malformed or misplaced padding and non-zero trailing pad bits.
 
 import std/str; import std/str_hex
@@ -169,7 +169,8 @@ b64_encode(s str) str.Buf uses alloc: _encode(s,Base64.Standard)
 b64_encode_into(s str,dst *str.Buf) uses alloc: _encode_into(s,dst,Base64.Standard)
 /// Decodes padded standard Base64 into a new buffer, rejecting noncanonical input.
 b64_decode(s str) str.Buf!bad_base64 uses alloc: _decode(s,Base64.Standard)?
-/// Appends bytes decoded from padded standard Base64, leaving `dst` unchanged on error.
+/// Appends bytes decoded from padded standard Base64.
+/// On error, the destination keeps its original bytes and length. Its capacity may grow.
 b64_decode_into(s str,dst *str.Buf)!bad_base64 uses alloc: _decode_into(s,dst,Base64.Standard)?
 
 /// Standard Base64 without padding.
@@ -178,7 +179,8 @@ b64_raw_encode(s str) str.Buf uses alloc: _encode(s,Base64.Raw)
 b64_raw_encode_into(s str,dst *str.Buf) uses alloc: _encode_into(s,dst,Base64.Raw)
 /// Decodes unpadded standard Base64 into a new buffer, rejecting noncanonical input.
 b64_raw_decode(s str) str.Buf!bad_base64 uses alloc: _decode(s,Base64.Raw)?
-/// Appends bytes decoded from unpadded standard Base64, leaving `dst` unchanged on error.
+/// Appends bytes decoded from unpadded standard Base64.
+/// On error, the destination keeps its original bytes and length. Its capacity may grow.
 b64_raw_decode_into(s str,dst *str.Buf)!bad_base64 uses alloc: _decode_into(s,dst,Base64.Raw)?
 
 /// URL-safe Base64 without padding.
@@ -187,7 +189,8 @@ b64url_encode(s str) str.Buf uses alloc: _encode(s,Base64.Url)
 b64url_encode_into(s str,dst *str.Buf) uses alloc: _encode_into(s,dst,Base64.Url)
 /// Decodes unpadded URL-safe Base64 into a new buffer, rejecting noncanonical input.
 b64url_decode(s str) str.Buf!bad_base64 uses alloc: _decode(s,Base64.Url)?
-/// Appends bytes decoded from unpadded URL-safe Base64, leaving `dst` unchanged on error.
+/// Appends bytes decoded from unpadded URL-safe Base64.
+/// On error, the destination keeps its original bytes and length. Its capacity may grow.
 b64url_decode_into(s str,dst *str.Buf)!bad_base64 uses alloc: _decode_into(s,dst,Base64.Url)?
 
 /// URL-safe Base64 with padding.
@@ -196,7 +199,8 @@ b64url_pad_encode(s str) str.Buf uses alloc: _encode(s,Base64.UrlPad)
 b64url_pad_encode_into(s str,dst *str.Buf) uses alloc: _encode_into(s,dst,Base64.UrlPad)
 /// Decodes padded URL-safe Base64 into a new buffer, rejecting noncanonical input.
 b64url_pad_decode(s str) str.Buf!bad_base64 uses alloc: _decode(s,Base64.UrlPad)?
-/// Appends bytes decoded from padded URL-safe Base64, leaving `dst` unchanged on error.
+/// Appends bytes decoded from padded URL-safe Base64.
+/// On error, the destination keeps its original bytes and length. Its capacity may grow.
 b64url_pad_decode_into(s str,dst *str.Buf)!bad_base64 uses alloc: _decode_into(s,dst,Base64.UrlPad)?
 
 /// Encodes successive binary chunks. Finish once per stream to append the final
@@ -226,7 +230,7 @@ B64Enc.finish(dst *str.Buf) uses alloc:
   _n=0
 
 /// Decodes complete groups, deferring a partial group to the next write or finish.
-/// On error the current write is rolled back. Previous writes remain committed.
+/// A failed write preserves earlier output and pending input. The destination may retain extra capacity.
 struct B64Dec: mode Base64, _tail byte[4], _n uint, _sealed bool
 
 /// Creates a streaming decoder. Call `finish` after the final chunk.
@@ -236,7 +240,7 @@ _group(s str,dst *str.Buf,mode Base64,last bool)!bad_base64 uses alloc:
  last||s[s.len-1]!='=' else bad_base64
  _decode_into(s,dst,mode)?
 
-/// Appends decoded groups and saves any partial group. Errors roll back this write.
+/// Appends decoded groups and saves any partial group. A failed write discards any output from that write.
 B64Dec.write(s str,dst *str.Buf)!bad_base64 uses alloc:
  if s.len==0: return
  !_sealed else bad_base64
