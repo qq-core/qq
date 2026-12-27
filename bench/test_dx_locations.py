@@ -150,6 +150,61 @@ def import_repairs(src, run):
     (src.parent / "std.qq").unlink()
 
 
+def optional_owner_repairs(src, run):
+    owner = "struct Owner: n uint\nOwner.close(): n=0\n"
+    record = ("cannot move this owning optional. For read-only access, bind a const pointer to the record "
+              "('p const *Record'), then use 'if value = p.field:'")
+    slot = ("cannot move this owning optional. For read-only access, use 'p const *?T = &place', "
+            "then read the payload inside 'if value = *p:'")
+    checked = "cannot move an owning value out of checked indexing. Check the bounds first, then borrow the element with '&a[i]'"
+    fields = (
+        ("struct Row: value ?Owner", "s *Row", "s"),
+        ("packed struct Row: tag byte, value ?Owner", "s *Row", "s"),
+        ("struct Row: value ?Owner", "s Row", "&s"),
+    )
+    places = (
+        ("q *?Owner", "*q", "while value = @expr: return value.n"),
+        ("a const []?Owner", "a[0]", "if value = @expr: return value.n"),
+        ("q *?Owner", "*q", "value = @expr else return 0\n return value.n"),
+    )
+    generic_moves = (
+        (owner + "read(q *?Owner): value = @*q\n", "cannot move owning value"),
+        (owner + "struct Row: value ?Owner\nmake() Row: Row{Owner{1}}\nread(): if v = @make().value: _=v.n\n",
+         "cannot move owning field"),
+        ("import std/cell\nstruct CellOwner: cell cell.Cell<uint>\nCellOwner.close(): _=1\n"
+         "read(q *?CellOwner): if v = @*q: _=v.cell.get()\n", "cannot move owning value"),
+    )
+
+    def expect(marked, message, flags, exact=True):
+        prefix = marked.split("@", 1)[0]
+        row = prefix.count("\n") + 1
+        col = len(prefix.rsplit("\n", 1)[-1]) + 1
+        src.write_text(marked.replace("@", ""))
+        errors = run("check", *flags)["errors"]
+        assert [(e["code"], e["line"], e["col"]) for e in errors] == [("E123", row, col)], (marked, errors)
+        found = errors[0]["msg"]
+        assert (found == message if exact else found.startswith(message)), (marked, errors)
+
+    def repaired(source, flags):
+        src.write_text(source, encoding="utf-8")
+        assert run("check", *flags, status=0)["ok"]
+
+    for flags in ((), ("--safety-cfg-cutover",)):
+        for decl, param, base in fields:
+            head = owner + f"{decl}\nread({param}) uint:\n "
+            expect(head + "if value = @s.value: return value.n\n 0\n", record, flags)
+            repaired(head + f"p const *Row = {base}\n if value = p.value: return value.n\n 0\n", flags)
+        for param, place, statement in places:
+            head = owner + f"read({param}) uint:\n "
+            expect(head + statement.replace("expr", place) + "\n 0\n", slot, flags)
+            repaired(head + f"p const *?Owner = &{place}\n if value = *p: return value.n\n 0\n", flags)
+        head = owner + "read(a const []Owner, i uint) uint:\n "
+        expect(head + "if value = @a?[i]: return value.n\n 0\n", checked, flags)
+        repaired(head + "if i<a.len:\n  p const *Owner = &a[i]\n  return p.n\n 0\n", flags)
+        for marked, message in generic_moves:
+            expect(marked, message, flags, exact=False)
+
+
 def check(tool, folder):
     def run(*args, status=1):
         p = subprocess.run([tool, *args, "--json", "main.qq"], cwd=folder, env=dict(os.environ, QQ_NO_CACHE="1"),
@@ -159,6 +214,7 @@ def check(tool, folder):
 
     src = folder / "main.qq"
     import_repairs(src, run)
+    optional_owner_repairs(src, run)
     # A bad method and a misplaced block each produce one error. The next declaration still parses.
     src.write_text("""import str/
 import str: a,42

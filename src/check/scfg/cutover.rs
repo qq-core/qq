@@ -1,6 +1,6 @@
 //! Sole-checker `--safety-cfg-cutover` driver and v1 JSON evidence report.
-use super::ir::{SC_CALL, SC_CHECK_SEND, SC_NO, Scfg, ScfgSpan};
-use super::solve::{DIAG_CELL_VIEW, Diag, SolveRes, diag_code, diag_msg, place_key};
+use super::ir::{SC_BRANCH, SC_CALL, SC_CHECK_SEND, SC_COPY, SC_EXIT, SC_GUARD, SC_NO, SC_TAKE_FIELD, SC_TAKE_PLACE, Scfg, ScfgSpan};
+use super::solve::{DIAG_CELL_VIEW, DIAG_FIELD_MOVE, DIAG_PLACE_MOVE, Diag, SolveRes, diag_code, diag_msg, place_key};
 use super::summary::{build_summaries, direct_call_id};
 use super::{Facts, lower_fn, lower_global};
 use crate::ast::{Decl, Expr, ExprId};
@@ -167,6 +167,19 @@ fn cell_site(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<CellSite> {
     cell_constructor(c, c.fns.get(fid as usize)?, check.aux).then_some(CellSite::Call(fid))
 }
 
+fn optional_owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
+    if !matches!(d.kind, DIAG_FIELD_MOVE | DIAG_PLACE_MOVE) { return None; }
+    let mut ops = cfg.ops.iter();
+    let read = ops.find(|o| o.kind == SC_COPY && matches!(o.flags, SC_TAKE_FIELD | SC_TAKE_PLACE)
+        && o.span == d.primary && place_key(cfg, o.src) == d.place)?;
+    // A plain move of an optional has no guard consuming the projected value.
+    if !ops.take_while(|o| o.block == read.block).any(|o| o.kind == SC_EXIT && o.subkind == SC_BRANCH
+        && o.flags == SC_GUARD && o.src == read.dst && o.aux == read.origin_expr) { return None; }
+    let id = ExprId(read.origin_expr);
+    super::super::implicit::optional_owner_hint(&c.program.arena, id, |id| c.expr_res.get(&id),
+        &c.types, &c.program.modules, c.ty_of(id)).map(str::to_owned)
+}
+
 #[derive(Default)]
 struct CellFindings {
     reported: FxSet<u32>,
@@ -181,7 +194,8 @@ impl CellFindings {
                 self.pending.push((d.clone(), fallback));
                 continue;
             }
-            promote_diag(sm, diags, d, fallback, super::solve::owner_message(c, cfg, d));
+            let message = optional_owner_message(c, cfg, d).or_else(|| super::solve::owner_message(c, cfg, d));
+            promote_diag(sm, diags, d, fallback, message);
             if let Some(CellSite::Call(fid)) = site && solved.converged && to_span(sm, d.primary).is_some() {
                 self.reported.insert(fid);
             }

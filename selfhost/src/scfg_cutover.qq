@@ -187,6 +187,20 @@ _cell_site(sm *Sema, cfg const *Scfg, d ScfgDiag) CellSite:
   return none_site
  none_site
 
+_optional_owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) ?str:
+ if !(d.kind in SC_DIAG_FIELD_MOVE,SC_DIAG_PLACE_MOVE): return none
+ for i..cfg.ops.len:
+  read=cfg.ops[i]
+  if read.kind!=SC_COPY || !(read.flags in SC_TAKE_FIELD,SC_TAKE_PLACE) || read.span!=d.primary || place_key(cfg,read.src)!=d.place: continue
+  // A plain move of an optional has no guard consuming the projected value.
+  for j in (i+1)..cfg.ops.len:
+   o=cfg.ops[j]
+   if o.block!=read.block: break
+   if o.kind==SC_EXIT && o.subkind==SC_BRANCH && o.flags==SC_GUARD && o.src==read.dst && o.aux==read.origin_expr:
+    return patterns.optional_owner_hint(sm,read.origin_expr)
+  return none
+ none
+
 struct PendingCellFinding: diag ScfgDiag, fallback SourceLoc
 
 _promote_solved(sm *Sema, cfg const *Scfg, sr const *ScfgSolveRes, fallback SourceLoc, pending *Vec<PendingCellFinding>, reported *Vec<uint>) uses alloc mem io:
@@ -195,7 +209,8 @@ _promote_solved(sm *Sema, cfg const *Scfg, sr const *ScfgSolveRes, fallback Sour
   if site.template:
    pending.push(PendingCellFinding{diag=d fallback=fallback})
    continue
-  _promote_diag(sm,d,fallback,scfg_smoke.owner_message(sm,cfg,d))
+  message=_optional_owner_message(sm,cfg,d) ?? scfg_smoke.owner_message(sm,cfg,d)
+  _promote_diag(sm,d,fallback,message)
   if site.callee!=NO && sr.converged && d.primary.line!=0 && d.primary.file<sm.ctx.files.len && !safety_util.has_u(reported,site.callee):
    reported.push(site.callee)
 

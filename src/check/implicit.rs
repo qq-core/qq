@@ -9,6 +9,25 @@ use super::*;
 mod e123;
 mod temp;
 
+pub(super) fn optional_owner_hint<'a>(
+    arena: &Arena, id: ExprId, res: impl Fn(ExprId) -> Option<&'a ExprRes>, types: &TypeArena, modules: &[Module], ty: TyId,
+) -> Option<&'static str> {
+    let (base, message) = match *arena.get_expr(id).0 {
+        Expr::Deref(base) | Expr::Index { base, checked: false, .. } => (base,
+            "cannot move this owning optional. For read-only access, use 'p const *?T = &place', \
+            then read the payload inside 'if value = *p:'"),
+        Expr::Index { base, checked: true, .. } => (base, "cannot move an owning value out of checked indexing. Check the bounds first, then borrow the element with '&a[i]'"),
+        // Borrow the record itself. Taking a packed field's address can require 'mem'.
+        Expr::Field { base, .. } if matches!(res(id), Some(ExprRes::FieldAccess(..))) => (base,
+            "cannot move this owning optional. For read-only access, bind a const pointer to the record \
+            ('p const *Record'), then use 'if value = p.field:'"),
+        _ => return None,
+    };
+    if !matches!(arena.get_expr(base).0, Expr::Ident(_)) || !matches!(res(base), Some(ExprRes::Local(_) | ExprRes::Capture(..))) { return None; }
+    let inner = types.unwrap_opt(ty)?;
+    (!super::safety::thread::has_interior_mut(types, modules, inner, &mut Vec::new())).then_some(message)
+}
+
 pub(crate) fn borrowed_format(arena: &Arena, id: ExprId) -> Option<ExprId> {
     let Expr::AddrOf(src) = *arena.get_expr(id).0 else { return None };
     matches!(arena.get_expr(src).0, Expr::FStr(_)).then_some(src)
@@ -252,7 +271,9 @@ impl Checker<'_> {
             sc.match_owners.push((var, true));
         } else {
             if let Some(inner) = payload {
-                self.consume_place(arena, id, sum, sc, st);
+                if let Some(hint) = optional_owner_hint(arena, id, |id| self.expr_res.get(&id), &self.types, self.mod_meta(), ty) {
+                    self.emit_e123(sc, id, arena.get_expr(id).1, hint.into());
+                } else { self.consume_place(arena, id, sum, sc, st); }
                 self.track_local(sc, st, sum, Binding::Cond(id), var, inner, arena.get_expr(id).1, true);
             }
         }
