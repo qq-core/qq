@@ -1,0 +1,218 @@
+import ast.*;import mir_ir.*;import mir_replay;import mir_bce;import mir_opt;import mir_source
+import mir_alloc;import mir_locations;import mir_run.*;import std/vec
+
+_lower(src str) Mir uses alloc mem io:
+ fs=mir_source.parse(src) else {assert(false);return Mir{}}
+ m=fs.pop() else {assert(false);return Mir{}}
+ m
+
+_fold(m const *Mir) Mir uses alloc:
+ o=mir_opt.optimize(m) else {assert(false);return Mir{}}
+ o
+
+_bce(m const *Mir) Mir uses alloc:
+ o=mir_bce.optimize(m) else {assert(false);return Mir{}}
+ assert(mir_replay.verify(&o)!=none)
+ assert(m.traps.len==o.traps.len)
+ for i,t in m.traps:
+  assert(t.node==o.traps[i].node&&t.inst==o.traps[i].inst)
+  assert(m.code[t.inst].op==o.code[t.inst].op)
+ o
+
+_find(m const *Mir,op byte) uint:
+ for i,v in m.code: if v.op==op: return i
+ assert(false)
+ 0
+
+_branches(m const *Mir) uint:
+ count=0
+ for b in m.blocks: if b.term.kind==BRANCH: count++
+ count
+
+_check(m,o const *Mir,args const []uint,want uint,status byte=DONE) uses alloc:
+ texts=["","abc","x","\x00\xffZ!"]
+ for regs in [0,1,3,12]:
+  p=mir_alloc.allocate(m,regs) else {assert(false);return}
+  q=mir_alloc.allocate(o,regs) else {assert(false);return}
+  assert(mir_locations.valid(m,&p)&&mir_locations.valid(o,&q))
+  use first=vec.new<Event>();use second=vec.new<Event>()
+  x=trace(m,&p,args,texts,96,&first)
+  y=trace(o,&q,args,texts,96,&second)
+  assert(x.status==status&&x.value==want&&y.status==x.status&&y.value==x.value)
+  assert(first.len==second.len)
+  for i,v in first:
+   assert(v.op==second[i].op&&v.slot==second[i].slot&&v.value==second[i].value)
+
+test "singleton offsets expose a replayable bound without dropping a potentially failing operand":
+ src="f(s str,i,k,d uint) uint:\n if i>=s.len: return 13\n s[i+(((k/d)&2)>>3)] as uint\n"
+ use m=_lower(src)
+ use before=_fold(&m)
+ id=_find(&before,INDEX)
+ assert(before.code[id].proof==CHECKED)
+ use next=_bce(&before)
+ assert(next.code[id].proof==GUARD)
+ use after=_fold(&next)
+ assert(after.code[_find(&after,INDEX)].proof==GUARD)
+ assert(after.code[_find(&after,BO_DIV)].proof==CHECKED)
+ _check(&m,&after,[1,2,~0,1],99)
+ _check(&m,&after,[0,0,0,0],13)
+ _check(&m,&after,[1,~0,1,0],13)
+ _check(&m,&after,[1,1,1,0],0,DIV_ZERO)
+ // A checked input must pass replay before any replacement is tried.
+ before.code[id].proof=GUARD
+ assert(mir_bce.optimize(&before)==none)
+
+test "the same remaining length proves a folded offset only through its inclusive limit":
+ for mask in [2,3]:
+  use src=f"f(s str,i,k uint) uint:\n if i>s.len || s.len-i<3: return 1\n s[i+(((k&2)>>3)|{mask})] as uint\n"
+  use m=_lower(src.as_str())
+  use first=_fold(&m)
+  use o=_bce(&first)
+  id=_find(&o,INDEX)
+  assert(o.code[id].proof==(if mask==2: GUARD else: CHECKED))
+  _check(&m,&o,[1,0,~0],if mask==2: 99 else: 0,if mask==2: DONE else: BOUNDS)
+  _check(&m,&o,[1,~0,2],1)
+  if mask==2:
+   add=o.code[o.code[id].y]
+   i=if o.code[add.x].op==PARAM: add.x else: add.y
+   o.code[i].offset_limit=3
+   assert(mir_bce.optimize(&o)==none)
+
+test "a successful read proves its own index and a minimum length for the same view":
+ src="f(s str,i,d uint) uint:\n a=s[i] as uint\n if s.len<=i: return 9/d\n a+1\n"
+ use m=_lower(src)
+ use local=_fold(&m)
+ use proved=_bce(&local)
+ use o=_fold(&proved)
+ assert(_branches(&local)==1&&_branches(&o)==0)
+ assert(o.code[_find(&o,INDEX)].proof==CHECKED)
+ _check(&m,&o,[0,0,0],0,BOUNDS)
+ _check(&m,&o,[1,~0,0],0,BOUNDS)
+ _check(&m,&o,[3,1,0],256)
+ use n=_lower("f(s str,i uint) bool { a=s[i] as uint; s.len!=0 }\n")
+ use a=_bce(&n)
+ assert(a.code[_find(&n,BO_NE)].op==LIT)
+ _check(&n,&a,[1,2],1)
+ _check(&n,&a,[1,3],0,BOUNDS)
+
+test "proofs bind the exact view, index and unsigned comparison direction":
+ for cmp in ["i>=t.len","s.len<=j","s.len<i+2","s.len==i+1"]:
+  use src=f"f(s,t str,i,j uint) uint:\n a=s[i] as uint\n if {cmp}: return 9\n a\n"
+  use m=_lower(src.as_str())
+  use o=_bce(&m)
+  assert(o.code[m.blocks[0].term.value].op!=LIT)
+  _check(&m,&o,[1,2,2,3],9)
+  _check(&m,&o,[1,1,0,0],97)
+  _check(&m,&o,[0,1,1,2],0,BOUNDS)
+
+test "strict and weak incoming witnesses differ at the exact end of a view":
+ src="f(s str,i uint) uint:\n if i>=s.len: return 9\n if s.len>i: return s[i] as uint\n 5\n"
+ use m=_lower(src)
+ use local=_fold(&m)
+ use next=_bce(&local)
+ use o=_fold(&next)
+ assert(_branches(&local)==2&&_branches(&o)==1)
+ assert(o.code[_find(&o,INDEX)].proof==GUARD)
+ _check(&m,&o,[1,2],99)
+ _check(&m,&o,[1,3],9)
+ _check(&m,&o,[0,0],9)
+ use weak=_lower("f(s str,i uint) uint:\n if i>s.len: return 7\n if s.len==i: return 8\n s[i] as uint\n")
+ use fold=_fold(&weak)
+ use result=_bce(&fold)
+ assert(result.code[_find(&fold,BO_EQ)].op==BO_EQ)
+ _check(&weak,&result,[1,3],8)
+ _check(&weak,&result,[1,4],7)
+ _check(&weak,&result,[1,0],97)
+
+test "zero checks use the actual divisor after success, including the reversed comparison":
+ for cond in ["d!=0","0<d","0!=d","d>0"]:
+  use src=f"f(a,d uint) uint:\n x=a%d\n if {cond}: return x\n 55\n"
+  use m=_lower(src.as_str())
+  use b=_bce(&m)
+  use o=_fold(&b)
+  assert(_branches(&o)==0)
+  _check(&m,&o,[14,4],2)
+  _check(&m,&o,[~0,0],0,DIV_ZERO)
+  _check(&m,&o,[9,~0],9)
+ use guard=_lower("f(a,d uint) uint:\n if d==0: return a\n if 0==d: return 42\n a/d\n")
+ use local=_fold(&guard)
+ use b=_bce(&local)
+ use o=_fold(&b)
+ assert(_branches(&o)==1&&o.code[_find(&o,BO_DIV)].proof==GUARD)
+ _check(&guard,&o,[99,0],99)
+ _check(&guard,&o,[99,4],24)
+
+test "an overflowing shift or add can yield zero and overlapping intervals can disagree":
+ for expr in ["((x<<1)+2)","((x|2)<<(n&63))"]:
+  use src=f"f(x,n uint) bool: {expr}==0\n"
+  use m=_lower(src.as_str())
+  use o=_bce(&m)
+  assert(o.code[_find(&m,BO_EQ)].op==BO_EQ)
+  _check(&m,&o,[~0,64],if expr=="((x<<1)+2)": 1 else: 0)
+  _check(&m,&o,[0,63],if expr=="((x<<1)+2)": 0 else: 1)
+ use n=_lower("f(x,y uint) bool: (x|32)==(y&~32)\n")
+ use o=_bce(&n)
+ assert(o.code[_find(&n,BO_EQ)].op==LIT)
+ _check(&n,&o,[0,~0],0)
+ _check(&n,&o,[~0,0],0)
+
+test "a successful check on one arm cannot bind a different view at the shared target":
+ m=Mir{result=NUM};_=m.start()
+ s=m.param(TEXT);t=m.param(TEXT);i=m.param(NUM)
+ n=m.add(Inst{op=LENGTH ty=NUM x=s})
+ test_id=m.add(Inst{op=BO_LT ty=BIT x=i y=n})
+ yes=m.edge(1,[s,i]);no=m.edge(1,[t,i])
+ m.blocks[0].term=Exit{kind=BRANCH value=test_id =yes =no}
+ _=m.start()
+ view=m.param(TEXT);j=m.param(NUM)
+ value=m.add(Inst{op=INDEX ty=NUM x=view y=j})
+ m.record_trap(value,33)
+ m.blocks[1].term=Exit{kind=RET =value}
+ use local=_fold(&m)
+ use o=_bce(&local)
+ assert(o.code[_find(&o,INDEX)].proof==CHECKED)
+ _check(&m,&o,[1,0,0],97)
+ _check(&m,&o,[0,1,2],99)
+ _check(&m,&o,[0,2,2],0,BOUNDS)
+ m.code[j].y=view+1
+ m.code[value].proof=GUARD
+ assert(mir_bce.optimize(&m)==none)
+
+test "a back edge invalidates the incoming index and divisor independently":
+ src="f(s str,i,d,n uint) uint:\n i<s.len&&d!=0 else return 9\n a=0\n for j..n:\n  a+=(s[i] as uint)/d\n  i=j;d=j\n a\n"
+ use m=_lower(src)
+ use local=_fold(&m)
+ use b=_bce(&local)
+ use o=_fold(&b)
+ assert(o.code[_find(&o,INDEX)].proof==CHECKED&&o.code[_find(&o,BO_DIV)].proof==CHECKED)
+ _check(&m,&o,[2,0,4,0],0)
+ _check(&m,&o,[1,2,1,1],99)
+ _check(&m,&o,[1,2,1,2],0,DIV_ZERO)
+ _check(&m,&o,[0,0,1,1],9)
+ _check(&m,&o,[1,0,0,3],9)
+ use r=_lower("f(s str,i uint) uint:\n if i>=s.len: return 1\n for j..2 { x=s[i] as uint; i=s.len }\n 2\n")
+ use first=_fold(&r)
+ use last=_bce(&first)
+ assert(last.code[_find(&last,INDEX)].proof==CHECKED)
+ _check(&r,&last,[1,2],0,BOUNDS)
+
+test "first failure and volatile and cleanup order survive a folded result":
+ m=Mir{result=BIT};_=m.start()
+ owner=m.param(OWN);port=m.param(PORT);s=m.param(TEXT);i=m.param(NUM);d=m.param(NUM)
+ x=m.add(Inst{op=VOLATILE_LOAD ty=NUM x=port})
+ byte_at=m.add(Inst{op=INDEX ty=NUM x=s y=i});m.record_trap(byte_at,40)
+ _=m.add(Inst{op=VOLATILE_STORE ty=UNIT x=port y=byte_at})
+ q=m.add(Inst{op=BO_DIV ty=NUM x=x y=d});m.record_trap(q,43)
+ _=m.add(Inst{op=DROP ty=UNIT x=owner})
+ n=m.add(Inst{op=LENGTH ty=NUM x=s})
+ valid=m.add(Inst{op=BO_LT ty=BIT x=i y=n})
+ m.blocks[0].term=Exit{kind=RET value=valid}
+ use b=_bce(&m)
+ assert(b.code[valid].op==LIT)
+ use o=_fold(&b)
+ assert(o.traps.len==2&&o.traps[0].node==40&&o.traps[1].node==43)
+ _check(&m,&o,[17,6,1,2,3],1)
+ _check(&m,&o,[17,6,1,4,0],0,BOUNDS)
+ _check(&m,&o,[17,6,1,2,0],0,DIV_ZERO)
+ m.code[q].proof=RANGE
+ assert(mir_bce.optimize(&m)==none)

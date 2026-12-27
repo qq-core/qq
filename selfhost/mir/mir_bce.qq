@@ -1,0 +1,119 @@
+/// Fold redundant unsigned checks using replayed facts and successful
+/// operations. A proof about an index always names the exact text view.
+import ast.*;import mir_ir.*;import mir_replay;import std/vec
+
+// A successful access proves both a strict bound on its SSA index and a
+// lower bound on its view's length. IDs are block local. Neither an INDEX
+// nor a parameter carrying an incoming fact can be instruction zero.
+struct ProvedCheck: witness_id uint
+struct _Facts:
+ ranges Vec<mir_replay.Range>
+ checks Vec<ProvedCheck>
+
+_Facts.close() uses alloc {ranges.close();checks.close()}
+
+_Facts._floor(m const *Mir,id uint) uint:
+ v=m.code[id]
+ if v.op==INDEX: ranges[v.y].lo else: v.offset_limit as uint
+
+_Facts.record(m const *Mir,id uint,v Inst):
+ view=ABSENT
+ if v.op==INDEX:
+  view=v.x
+  checks[v.y]=ProvedCheck{witness_id=id}
+ elif v.op==PARAM&&v.y!=0: view=v.y-1
+ else: return
+ prior=checks[view].witness_id
+ if prior==0||_floor(m,prior)<_floor(m,id): checks[view]=ProvedCheck{witness_id=id}
+
+// Keep path refinements separate from replay's ranges. Only the latter
+// can justify a RANGE annotation that a backend may rely on.
+_Facts.bound(m const *Mir,id uint) mir_replay.Range:
+ r=ranges[id];v=m.code[id]
+ if v.nonzero: r.lo max=1
+ if mir_replay.length(v):
+  site=checks[v.x].witness_id
+  if site!=0:
+   floor=_floor(m,site)
+   if floor!=~0: r.lo max=floor+1
+ r
+
+_Facts.less(m const *Mir,x,y uint) bool:
+ a=m.code[x];b=m.code[y]
+ if a.op==BO_REM&&a.y==y: return true
+ if !mir_replay.length(b): return false
+ witness=checks[x].witness_id
+ if witness!=0:
+  v=m.code[witness]
+  if v.op==INDEX&&v.x==b.x&&v.y==x: return true
+ probe=Inst{op=INDEX ty=NUM proof=GUARD x=b.x y=x}
+ mir_replay.replay(m,probe,ranges[..])
+
+_weak(a,b Inst) bool:
+ a.op==PARAM&&a.proof==LE_LEN&&mir_replay.length(b)&&a.x==b.x
+
+_Facts.compare(m const *Mir,v Inst) ?uint:
+ x=v.x;y=v.y;op=v.op
+ a=bound(m,x);b=bound(m,y)
+ if a.lo==a.hi&&b.lo==b.hi: return eval(op,a.lo,b.lo)
+ p=m.code[x];q=m.code[y]
+ if x==y||(mir_replay.length(p)&&mir_replay.length(q)&&p.x==q.x): return eval(op,0,0)
+ if a.hi<b.lo||less(m,x,y): return eval(op,0,1)
+ if b.hi<a.lo||less(m,y,x): return eval(op,1,0)
+ if op in BO_EQ,BO_NE:
+  if (a.ones & ~b.possible)!=0||(b.ones & ~a.possible)!=0: return eval(op,0,1)
+ elif op in BO_LE,BO_GT:
+  if a.hi<=b.lo||_weak(p,q): return eval(op,0,0)
+ elif a.lo>=b.hi||_weak(q,p): return eval(op,0,0)
+ none
+
+// A masked offset may become a literal here. Recheck the actual new
+// operands with the same verifier used by allocation, never a looser test.
+_Facts.prove(m const *Mir,v Inst) byte:
+ if v.op!=INDEX:
+  v.proof=RANGE
+  if mir_replay.replay(m,v,ranges[..]): return RANGE
+ v.proof=GUARD
+ if mir_replay.replay(m,v,ranges[..]): GUARD else: CHECKED
+
+_candidate(m const *Mir) bool:
+ for v in m.code:
+  if is_cmp(v.op)||(can_trap(v.op)&&v.proof==CHECKED): return true
+ false
+
+_copy(m const *Mir,code Vec<Inst>) Mir uses alloc:
+ Mir{result=m.result =code blocks=vec.from(m.blocks[..]) args=vec.from(m.args[..]) traps=vec.from(m.traps[..])}
+
+// Input must already have passed replay. The normal sparse constant and
+// liveness passes can prune folded arms without changing effect order.
+pkg transform(m const *Mir) ?Mir uses alloc:
+ if !_candidate(m): return none
+ n=m.code.len
+ use facts=_Facts{ranges=vec.with_cap<mir_replay.Range>(n) checks=vec.filled<ProvedCheck>(n,ProvedCheck{})}
+ out=Mir{result=m.result code=vec.with_cap<Inst>(n)}
+ changed=false
+ for id,original in m.code:
+  v=original
+  if is_cmp(v.op):
+   if bit=facts.compare(&out,v):
+    v=Inst{op=LIT ty=BIT x=bit}
+  elif can_trap(v.op)&&v.proof==CHECKED:
+   v.proof=facts.prove(&out,v)
+  mir_replay.advance(&facts.ranges,v)
+  if (immediate(v.op)||binary(v.op))&&!can_trap(v.op)&&v.ty==NUM:
+   r=facts.ranges[id]
+   if r.lo==r.hi: v=Inst{op=LIT ty=NUM x=r.lo}
+  if v.op!=original.op||v.proof!=original.proof: changed=true
+  out.code.push(v)
+  facts.record(&out,id,v)
+ if !changed: return none
+ out.blocks=vec.from(m.blocks[..]);out.args=vec.from(m.args[..]);out.traps=vec.from(m.traps[..])
+ // A folded comparison might have justified a successor's annotation.
+ // Publish only if every claim still follows from the surviving operands.
+ if mir_replay.verify(&out)==none: return none
+ out
+
+optimize(m const *Mir) ?Mir uses alloc:
+ input=mir_replay.verify(m) else return none
+ if out=transform(input.body): return out
+ _copy(m,vec.from(m.code[..]))
