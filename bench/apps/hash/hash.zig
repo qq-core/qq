@@ -129,7 +129,10 @@ fn publish(io: Io, arena: Allocator, out: Path, paths: []const Path, results: []
     } else |err| {
         if (err != error.FileNotFound) return err;
     }
-    var file = try dir.createFileAtomic(io, name, .{ .replace = true });
+    var file = try dir.createFileAtomic(io, name, .{
+        .replace = true,
+        .permissions = Io.File.Permissions.fromMode(0o600),
+    });
     defer file.deinit(io);
     try file.file.writeStreamingAll(io, w.buffered());
     if (durable) try file.file.sync(io);
