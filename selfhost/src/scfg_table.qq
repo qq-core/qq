@@ -13,9 +13,9 @@ pkg inline_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,p const *ScfgPlace,
  e=sm.ctx.exprs[id];info=sm.einfo[id]
  if e.kind!=EK_FIELD||info.rk!=RK_FIELD||info.r2!=pr.value||!is_scalar_ty(sm,info.ty): return false
  if e.a>=sm.einfo.len||sm.ctx.exprs[e.a].kind!=EK_IDENT||sm.einfo[e.a].rk!=RK_LOCAL: return false
- t=sm.einfo[e.a].ty;budget=64
+ t=sm.einfo[e.a].ty
  if t>=sm.tys.len||sm.tys[t].kind!=K_STRUCT||local_root_key(sm,cfg.fn_id,sm.einfo[e.a].r1)!=root: return false
- if (_storage(sm,t,&budget) & (OWNED|EXTERNAL))!=0: return false
+ if (_storage_type(sm,t) & (OWNED|EXTERNAL))!=0: return false
  local_copy(cfg,root)
 
 pkg local_copy(cfg const *Scfg,root uint) bool:
@@ -38,7 +38,16 @@ STRINGS=1;BYTE_DATA=2;EXTERNAL=4;OWNED=8
 
 // A string may borrow another field's byte storage. Other descriptors
 // may refer to arbitrary storage, including a sibling field.
-_storage(sm *Sema,ty uint,budget *uint) uint:
+struct StorageScan:
+ types uint[128]
+ len uint
+
+_storage_type(sm *Sema,ty uint) uint:
+ scan=StorageScan{}
+ _storage(sm,ty,&scan)
+
+// Within one query, each reachable type contributes its storage flags once.
+_storage(sm *Sema,ty uint,scan *StorageScan) uint:
  if ty==T_U8: return BYTE_DATA
  if is_scalar_ty(sm,ty): return 0
  if ty>=sm.tys.len: return EXTERNAL
@@ -47,25 +56,31 @@ _storage(sm *Sema,ty uint,budget *uint) uint:
  if t.kind==K_FNPTR: return 0
  elem=if t.kind==K_STRUCT: sm.vec_buf_elem(ty) else: NO
  if elem!=NO&&is_scalar_ty(sm,elem): return if elem==T_U8: OWNED|BYTE_DATA else: OWNED
- if *budget==0: return EXTERNAL
- *budget-=1
- if elem!=NO: return OWNED|_storage(sm,elem,budget)
+ for i..scan.len:
+  if scan.types[i]==ty: return 0
+ if scan.len==scan.types.len: return EXTERNAL
+ scan.types[scan.len]=ty
+ scan.len++
+ if elem!=NO: return OWNED|_storage(sm,elem,scan)
  if t.kind==K_STR: return STRINGS
  if t.kind==K_ARRAY&&t.b==0: return 0
- if t.kind in K_ARRAY,K_OPT: return _storage(sm,t.a,budget)
+ if t.kind in K_ARRAY,K_OPT: return _storage(sm,t.a,scan)
  bits=0
  if t.kind==K_STRUCT&&t.a<sm.structs.len:
   si=sm.structs[t.a]
   if safety_util.is_map_mod(sm.ctx,si.module):
    if si.name=="StrMap": return OWNED|STRINGS
    if si.name=="U64Map": return OWNED
-  for i..si.f_n: bits|=_storage(sm,sm.sfields[si.f_s+i].ty,budget)
+   if si.is_mono&&si.orig_name=="Map"&&si.orig_n==2:
+    k=sm.tids[si.orig_s];v=sm.tids[si.orig_s+1]
+    if is_scalar_ty(sm,k)&&is_scalar_ty(sm,v): return OWNED|(if k==T_U8||v==T_U8: BYTE_DATA else: 0)
+  for i..si.f_n: bits|=_storage(sm,sm.sfields[si.f_s+i].ty,scan)
   return bits
  if t.kind==K_ENUM&&t.a<sm.enums.len:
   ei=sm.enums[t.a]
   for vi..ei.v_n:
    v=sm.evars[ei.v_s+vi]
-   for fi..v.f_n: bits|=_storage(sm,sm.vfields[v.f_s+fi].ty,budget)
+   for fi..v.f_n: bits|=_storage(sm,sm.vfields[v.f_s+fi].ty,scan)
   return bits
  EXTERNAL
 
@@ -115,7 +130,7 @@ pkg field_storage(sm *Sema,cfg const *Scfg,st const *ScfgState,sid,owner uint,d 
   if child==tag:
    if sm.tys[ty].kind==K_PTR&&_text_param(sm,cfg,st,d): return STRINGS
    mask=if indirect||bytes_arg&&ty==T_STR||read: STRINGS|EXTERNAL else: EXTERNAL
-   budget=64;return _storage(sm,ty,&budget) & mask
+   return _storage_type(sm,ty) & mask
   if sm.tys[ty].kind==K_PTR: indirect=true
   sid=sm.struct_of(ty);parent=child
  0
@@ -126,8 +141,7 @@ pkg direct_slot_dep(sm *Sema,eid uint,d ScfgDep) bool:
 pkg inline_address(sm *Sema,eid uint) bool:
  if eid>=sm.ctx.exprs.len: return false
  ex=sm.ctx.exprs[eid]
- budget=64
- ex.kind==EK_ADDROF&&ex.a<sm.einfo.len&&(_storage(sm,sm.einfo[ex.a].ty,&budget) & ~BYTE_DATA)==0
+ ex.kind==EK_ADDROF&&ex.a<sm.einfo.len&&(_storage_type(sm,sm.einfo[ex.a].ty) & ~BYTE_DATA)==0
 
 struct FieldPath: leaf,n uint
 
@@ -178,7 +192,7 @@ _address(sm *Sema,expr,fields uint) Address:
  if expr>=sm.ctx.exprs.len: return Address{EXTERNAL,NO}
  leaf=if sm.ctx.exprs[expr].kind in EK_ADDROF,EK_SLICE: sm.ctx.exprs[expr].a else: expr
  if leaf>=sm.einfo.len: return Address{EXTERNAL,NO}
- id=leaf;budget=64
+ id=leaf
  while id<sm.ctx.exprs.len:
   ex=sm.ctx.exprs[id]
   if ex.kind==EK_IDENT: break
@@ -190,18 +204,19 @@ _address(sm *Sema,expr,fields uint) Address:
    if sm.tys[bt].kind==K_PTR||(sm.tys[bt].kind!=K_ARRAY&&sm.vec_buf_elem(bt)==NO): return Address{EXTERNAL,NO}
   elif sm.tys[bt].kind==K_PTR&&!(sm.einfo[ex.a].rk in RK_LOCAL,RK_GLOBAL,RK_SELF):
    if id!=leaf: return Address{EXTERNAL,NO}
-   return Address{_storage(sm,sm.einfo[leaf].ty,&budget),leaf}
+   return Address{_storage_type(sm,sm.einfo[leaf].ty),leaf}
   id=ex.a
  ty=sm.einfo[leaf].ty
  if fields!=NO&&ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT:
   record=sm.structs[sm.tys[ty].a];bits=0
+  scan=StorageScan{}
   while fields!=0:
    i=ctz(fields)
    if i>=record.f_n: return Address{EXTERNAL,NO}
-   bits|=_storage(sm,sm.sfields[record.f_s+i].ty,&budget)
+   bits|=_storage(sm,sm.sfields[record.f_s+i].ty,&scan)
    fields&=fields-1
   return Address{bits,NO}
- Address{_storage(sm,ty,&budget),NO}
+ Address{_storage_type(sm,ty),NO}
 
 // Only explicit projections supply a field path here.
 _projected(sm *Sema,id uint) bool:
@@ -226,8 +241,8 @@ _table_write(sm *Sema,left,right,fields uint) bool:
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
  si=sm.structs[sm.tys[ty].a]
  while fields!=0:
-  ix=ctz(fields);budget=64
-  if ix>=si.f_n||(_storage(sm,sm.sfields[si.f_s+ix].ty,&budget) & (BYTE_DATA|EXTERNAL))!=0: return false
+  ix=ctz(fields)
+  if ix>=si.f_n||(_storage_type(sm,sm.sfields[si.f_s+ix].ty) & (BYTE_DATA|EXTERNAL))!=0: return false
   fields&=fields-1
  true
 
@@ -461,8 +476,7 @@ pkg read_pair(sm *Sema,fn_id,call,p,pg,r,rg uint) bool:
  if pg>=e.ival||rg>=e.ival||sm.ctx.cargs[e.d+pg].val!=p||sm.ctx.cargs[e.d+rg].val!=r: return false
  if call_param_ty(sm,call,safety_util.arg_to_param(sm,call,pg))!=ty: return false
  if call_param_ty(sm,call,safety_util.arg_to_param(sm,call,rg))!=v: return false
- budget=64
- bytes_field||(_storage(sm,v,&budget) & ~(STRINGS|BYTE_DATA))==0
+ bytes_field||(_storage_type(sm,v) & ~(STRINGS|BYTE_DATA))==0
 
 pkg read_expr(sm *Sema,id,d uint,budget *uint,caller bool=false) bool:
  scfg_read.read_expr(sm,id,d,budget,caller)

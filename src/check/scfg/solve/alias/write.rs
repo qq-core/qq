@@ -12,36 +12,60 @@ const OWNED: u8 = 8;
 // Disjoint owners can share immutable string bytes. A write to an actual
 // byte buffer can still invalidate one of those strings. Other descriptors
 // may refer to arbitrary storage, including a sibling field.
-pub(super) fn storage(c: &Checked, ty: crate::types::TyId, budget: &mut u8) -> u8 {
-    if ty == c.types.u8_ { return BYTE; }
-    if is_scalar_ty(c, ty) || matches!(c.types.get(ty), Ty::FnPtr { .. }) { return 0; }
-    let vector = c.vec_buf_elem(ty).filter(|v| !v.1);
-    if let Some((_, _, elem)) = vector && is_scalar_ty(c, elem) {
-        return OWNED | if elem == c.types.u8_ { BYTE } else { 0 };
+pub(super) fn storage(c: &Checked, ty: crate::types::TyId) -> u8 {
+    StorageScan::new().bits(c, ty)
+}
+
+pub(super) struct StorageScan {
+    types: [crate::types::TyId; 128],
+    len: usize,
+}
+
+impl StorageScan {
+    pub(super) fn new() -> Self {
+        Self { types: [crate::types::TyId(0); 128], len: 0 }
     }
-    if *budget == 0 { return EXTERNAL; }
-    *budget -= 1;
-    if let Some((_, _, elem)) = vector {
-        return OWNED | storage(c, elem, budget);
-    }
-    match c.types.get(ty) {
-        Ty::Str => STRING,
-        Ty::Array { len: 0, .. } => 0,
-        Ty::Array { inner, .. } | Ty::Opt(inner) => storage(c, *inner, budget),
-        Ty::Struct(sid) => {
-            let info = &c.types.structs[sid.0 as usize];
-            if crate::check::safety_util::std_short_name(&c.program.modules, info.module) == Some("map") {
-                match info.name.as_str() {
-                    "StrMap" => return OWNED | STRING,
-                    "U64Map" => return OWNED,
-                    _ => {}
-                }
-            }
-            info.fields.iter().fold(0, |bits, f| bits | storage(c, f.ty, budget))
+
+    // Within one query, each reachable type contributes its storage flags once.
+    pub(super) fn bits(&mut self, c: &Checked, ty: crate::types::TyId) -> u8 {
+        if ty == c.types.u8_ { return BYTE; }
+        if is_scalar_ty(c, ty) || matches!(c.types.get(ty), Ty::FnPtr { .. }) { return 0; }
+        let vector = c.vec_buf_elem(ty).filter(|v| !v.1);
+        if let Some((_, _, elem)) = vector && is_scalar_ty(c, elem) {
+            return OWNED | if elem == c.types.u8_ { BYTE } else { 0 };
         }
-        Ty::Enum(eid) => c.types.enums[eid.0 as usize].variants.iter().flat_map(|v| &v.fields)
-            .fold(0, |bits, (_, ty, _)| bits | storage(c, *ty, budget)),
-        _ => EXTERNAL,
+        // Check membership before the limit so a duplicate at capacity adds no work.
+        if self.types[..self.len].contains(&ty) { return 0; }
+        if self.len == self.types.len() { return EXTERNAL; }
+        self.types[self.len] = ty;
+        self.len += 1;
+        if let Some((_, _, elem)) = vector {
+            return OWNED | self.bits(c, elem);
+        }
+        match c.types.get(ty) {
+            Ty::Str => STRING,
+            Ty::Array { len: 0, .. } => 0,
+            Ty::Array { inner, .. } | Ty::Opt(inner) => self.bits(c, *inner),
+            Ty::Struct(sid) => {
+                let info = &c.types.structs[sid.0 as usize];
+                if crate::check::safety_util::std_short_name(&c.program.modules, info.module) == Some("map") {
+                    match info.name.as_str() {
+                        "StrMap" => return OWNED | STRING,
+                        "U64Map" => return OWNED,
+                        _ => {}
+                    }
+                    if let Some((_, name, args)) = &info.generic_origin && name == "Map"
+                        && let [k, v] = args.as_slice() && is_scalar_ty(c, *k) && is_scalar_ty(c, *v)
+                    {
+                        return OWNED | if *k == c.types.u8_ || *v == c.types.u8_ { BYTE } else { 0 };
+                    }
+                }
+                info.fields.iter().fold(0, |bits, f| bits | self.bits(c, f.ty))
+            }
+            Ty::Enum(eid) => c.types.enums[eid.0 as usize].variants.iter().flat_map(|v| &v.fields)
+                .fold(0, |bits, (_, ty, _)| bits | self.bits(c, *ty)),
+            _ => EXTERNAL,
+        }
     }
 }
 
@@ -96,7 +120,7 @@ pub(super) fn field_storage(
         if child == tag {
             if matches!(c.types.get(f.ty), Ty::Ptr { .. }) && text_param(c, cfg, st, d) { return STRING; }
             let read = indirect || bytes && f.ty == c.types.str_ || scalar_backing(c, cfg, d.target);
-            return storage(c, f.ty, &mut 64) & if read { STRING | EXTERNAL } else { EXTERNAL };
+            return storage(c, f.ty) & if read { STRING | EXTERNAL } else { EXTERNAL };
         }
         let Some((next, ptr)) = c.types.struct_id_of(f.ty) else { return EXTERNAL };
         indirect |= ptr;
@@ -150,7 +174,7 @@ pub(super) fn direct_slot_dep(c: &Checked, eid: ExprId, d: &Dep) -> bool {
     let Expr::AddrOf(inner) = *c.program.arena.get_expr(eid).0 else {
         return false;
     };
-    d.kind == 1 && storage(c, c.ty_of(inner), &mut 64) & !BYTE == 0
+    d.kind == 1 && storage(c, c.ty_of(inner)) & !BYTE == 0
 }
 
 pub(super) fn record(out: &mut Vec<u64>, key: u64, mut fields: u64) {

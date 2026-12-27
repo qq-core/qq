@@ -145,7 +145,7 @@ fn address(c: &Checked, expr: ExprId, fields: Option<u64>) -> (u8, Option<ExprId
                 if matches!(c.types.get(c.ty_of(base)), Ty::Ptr { .. })
                     && !matches!(c.expr_res.get(&base), Some(ExprRes::Local(_) | ExprRes::Global(_))) {
                     if id != leaf { return (write::EXTERNAL, None); }
-                    return (write::storage(c, c.ty_of(leaf), &mut 64), Some(leaf));
+                    return (write::storage(c, c.ty_of(leaf)), Some(leaf));
                 }
                 id = base;
             }
@@ -157,20 +157,20 @@ fn address(c: &Checked, expr: ExprId, fields: Option<u64>) -> (u8, Option<ExprId
         }
     }
     let ty = c.ty_of(leaf);
-    let mut budget = 64;
     if let (Some(mut mask), Ty::Struct(sid)) = (fields, c.types.get(ty)) {
         let record = &c.types.structs[sid.0 as usize];
         let mut bits = 0;
+        let mut scan = write::StorageScan::new();
         while mask != 0 {
             let Some(field) = record.fields.get(mask.trailing_zeros() as usize) else {
                 return (write::EXTERNAL, None);
             };
-            bits |= write::storage(c, field.ty, &mut budget);
+            bits |= scan.bits(c, field.ty);
             mask &= mask - 1;
         }
         return (bits, None);
     }
-    (write::storage(c, ty, &mut budget), None)
+    (write::storage(c, ty), None)
 }
 
 // A store into a string table need not change the buffer beside it.
@@ -182,7 +182,7 @@ fn table_write(c: &Checked, left: ExprId, right: ExprId, mut fields: u64) -> boo
     let record = &c.types.structs[sid.0 as usize];
     while fields != 0 {
         let Some(f) = record.fields.get(fields.trailing_zeros() as usize) else { return false };
-        if write::storage(c, f.ty, &mut 64) & (write::BYTE | write::EXTERNAL) != 0 { return false; }
+        if write::storage(c, f.ty) & (write::BYTE | write::EXTERNAL) != 0 { return false; }
         fields &= fields - 1;
     }
     true
@@ -439,6 +439,6 @@ pub(super) fn read_pair(
     let exact = |arg: &AliasPlace, ty| actual_args(c, call.0).nth(arg.group).is_some_and(|x|
         Some(x.expr) == arg.expr && super::super::super::args::parameter_ty(c, call.0, x.param) == Some(ty));
     exact(ptr, ty) && exact(read, value)
-        && (bytes || write::storage(c, value, &mut 64) & !(write::STRING | write::BYTE) == 0)
+        && (bytes || write::storage(c, value) & !(write::STRING | write::BYTE) == 0)
         && *verified.get_or_insert_with(|| read::expr(c, facts, call, 0, &mut 384, true))
 }

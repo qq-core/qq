@@ -19,7 +19,7 @@ pub(in super::super) fn inline_slot(
         && is_scalar_ty(c, c.ty_of(field)) && matches!(c.types.get(c.ty_of(base)), Ty::Struct(_))
         && matches!(c.expr_res.get(&base), Some(ExprRes::Local(_)))
         && matches!(c.program.arena.get_expr(base).0, Expr::Ident(_)) && expr_key(c, cfg, base, 0) == root
-        && storage(c, c.ty_of(base), &mut 64) & (OWNED | EXTERNAL) == 0
+        && storage(c, c.ty_of(base)) & (OWNED | EXTERNAL) == 0
         && local_copy(cfg, root)
 }
 

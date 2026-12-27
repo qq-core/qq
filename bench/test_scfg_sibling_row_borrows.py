@@ -57,6 +57,27 @@ probe(p *Pager,i uint):
 """
 
 
+def repeated_record():
+    fields = "a,b,c,d,e,f,g,h"
+    types = ["struct Level0: value uint"]
+    for i in range(1, 4):
+        types.append(f"struct Level{i}: {fields} Level{i - 1}")
+    wait = "struct Wait: pending uint, data Level3, callback fn(uint)"
+    return PAGER.replace("struct Wait: pending uint, callback fn(uint)", "\n".join([*types, wait]))
+
+
+def distinct_record(count):
+    types = [f"struct Item{i}: value uint" for i in range(count)]
+    groups = []
+    for start in range(0, count, 8):
+        fields = ", ".join(f"f{i % 8} Item{i}" for i in range(start, min(start + 8, count)))
+        groups.append(f"struct Group{start // 8}: {fields}")
+    roots = ", ".join(f"g{i} Group{i}" for i in range(len(groups)))
+    wait = "struct Wait: pending uint, data Data, callback fn(uint)"
+    declaration = "\n".join([*types, *groups, f"struct Data: {roots}", wait])
+    return PAGER.replace("struct Wait: pending uint, callback fn(uint)", declaration)
+
+
 def cases():
     for name, ty in (("callback", "?fn(uint)"), ("ptr", "?*byte"), ("slice", "const []byte"), ("str", "str")):
         yield "unused_" + name, ROWS.replace("?fn(uint)", ty), None
@@ -87,6 +108,13 @@ def cases():
     yield "closure_callback", PAGER.replace("fn(uint)", "Fn(uint)"), 2
     data = PAGER.replace("callback fn(uint)", "target ?*uint")
     yield "data_pointer", data.replace("w.callback(d.level)", "if q=w.target: *q=d.level"), 2
+    repeated = repeated_record()
+    yield "repeated_storage_types", repeated, None
+    external = repeated.replace("callback fn(uint)", "callback fn(uint), tail ?*uint")
+    external = external.replace(" w.pending-=1", " if q=w.tail: *q=d.level\n w.pending-=1")
+    yield "late_external_storage", external, 2
+    yield "wide_storage_types", distinct_record(84), None
+    yield "storage_limit", distinct_record(132), 2
 
 
 def main():

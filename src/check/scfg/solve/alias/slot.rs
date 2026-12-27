@@ -91,6 +91,6 @@ fn saved_slot(c: &Checked, cfg: &Scfg, st: &State, mut id: ExprId, key: u64) -> 
     if !matches!(arena.get_expr(base).0, Expr::Ident(_))
         || !matches!(c.expr_res.get(&base), Some(ExprRes::Local(_))) || expr_key(c, cfg, base, 0) != key
         || !matches!(c.types.get(c.ty_of(base)), Ty::Array { .. } | Ty::Slice { .. })
-        || write::storage(c, c.ty_of(elem), &mut 64) & !write::BYTE != 0 { return None; }
+        || write::storage(c, c.ty_of(elem)) & !write::BYTE != 0 { return None; }
     table::stable_input(c, cfg, key).then_some(id)
 }
