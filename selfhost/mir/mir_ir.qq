@@ -116,3 +116,22 @@ eval(op,x,y uint) ?uint:
   BO_DIV: if y==0: none else: x/y
   BO_REM: if y==0: none else: x%y
   _: none
+
+pkg Mir.copy_body() Mir uses alloc:
+ Mir{result=self.result code=vec.from(code[..]) blocks=vec.from(blocks[..])
+  args=vec.from(args[..]) traps=vec.from(traps[..])}
+
+// Remap only operands. A literal or an immediate shift count is not an ID.
+pkg rebind(v Inst,ids const []uint) Inst:
+ n=arity(v.op)
+ if n>0: v.x=ids[v.x]
+ if n>1: v.y=ids[v.y]
+ v
+
+pkg Mir.append_from(src const *Mir,id uint,ids const []uint,keep_proof bool) uint uses alloc:
+ v=rebind(src.code[id],ids)
+ if !keep_proof: v.proof=CHECKED
+ at=add(v)
+ if src.traps.len!=0&&can_trap(v.op):
+  if node=src.trap_node(id): record_trap(at,node)
+ at

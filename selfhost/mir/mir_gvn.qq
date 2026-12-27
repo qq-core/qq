@@ -42,9 +42,7 @@ _origins(m const *Mir,pred *Links) Vec<uint> uses alloc:
 
 // Normalize only the lookup key. In particular an immediate is not an ID.
 _key(v Inst,root const []uint) Inst:
- n=arity(v.op)
- if n>0: v.x=root[v.x]
- if n>1: v.y=root[v.y]
+ v=rebind(v,root)
  swap=(v.op in BO_ADD,BO_MUL,BO_AND,BO_OR,BO_XOR,BO_EQ,BO_NE)&&v.x>v.y
  if swap||(v.op in BO_GT,BO_GE):
   x=v.x;v.x=v.y;v.y=x
@@ -202,12 +200,7 @@ Numbering.rewrite(m const *Mir) Mir uses alloc:
    p=link.next
   for id in b.first+b.params..b.end:
    if alias[id]!=0 {ids[id]=ids[alias[id]-1];continue}
-   v=m.code[id];n=arity(v.op);v.proof=CHECKED
-   if n>0: v.x=ids[v.x]
-   if n>1: v.y=ids[v.y]
-   ids[id]=out.add(v)
-   if m.traps.len!=0&&can_trap(v.op):
-    if node=m.trap_node(id): out.record_trap(ids[id],node)
+   ids[id]=out.append_from(m,id,ids[..],false)
   t=b.term
   if t.kind!=JUMP: t.value=ids[t.value]
   if t.kind!=RET: t.yes=_edge(m,&out,ids[..],bi,t.yes)
@@ -249,8 +242,6 @@ pkg transform(m const *Mir) ?Mir uses alloc:
 
 optimize(m const *Mir) ?Mir uses alloc:
  input=mir_replay.verify(m) else return none
- out=transform(input.body) else:
-  return Mir{result=m.result code=vec.from(m.code[..]) args=vec.from(m.args[..])
-   blocks=vec.from(m.blocks[..]) traps=vec.from(m.traps[..])}
+ out=transform(input.body) else return m.copy_body()
  if checked=mir_replay.verify(&out): return out
  none

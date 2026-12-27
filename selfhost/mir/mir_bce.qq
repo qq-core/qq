@@ -82,10 +82,6 @@ _candidate(m const *Mir) bool:
   if is_cmp(v.op)||(can_trap(v.op)&&v.proof==CHECKED): return true
  false
 
-_copy(m const *Mir) Mir uses alloc:
- code=vec.from(m.code[..])
- Mir{result=m.result =code blocks=vec.from(m.blocks[..]) args=vec.from(m.args[..]) traps=vec.from(m.traps[..])}
-
 // A literal branch supplies no comparison facts. Inspect only arguments
 // whose instructions already have their final form. A lost claim makes
 // the resulting graph fail incoming-edge replay, even on a dead arm.
@@ -162,7 +158,7 @@ pkg transform(m const *Mir) ?Mir uses alloc:
      t=b.term
      if v.op==LIT&&v.ty==BIT&&t.kind==BRANCH&&t.value==id&&m.code[original.x].ty==NUM:
       if _loses_claim(m,t,id): return none
-     out=_copy(m)
+     out=m.copy_body()
     out.code[id]=v
    if v.op==INDEX:
     if facts.checks.len==0: facts.checks.grow_fill(end-first,ProvedCheck{})
@@ -177,4 +173,4 @@ pkg transform(m const *Mir) ?Mir uses alloc:
 optimize(m const *Mir) ?Mir uses alloc:
  input=mir_replay.verify(m) else return none
  if out=transform(input.body): return out
- _copy(m)
+ m.copy_body()

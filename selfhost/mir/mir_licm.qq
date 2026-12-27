@@ -221,12 +221,6 @@ _Schedule.edge(m const *Mir,out *Mir,e Edge,ids const []uint) Edge uses alloc:
   out.args.push(ids[c.id])
  Edge{target=e.target =first count=out.args.len-first}
 
-_rebind(v Inst,ids const []uint) Inst:
- n=arity(v.op)
- if n>0: v.x=ids[v.x]
- if n>1: v.y=ids[v.y]
- v
-
 _Schedule.emit(m const *Mir,values const []_Value) Mir uses alloc:
  out=Mir{result=m.result}
  use ids=vec.zeros<uint>(m.code.len)
@@ -245,11 +239,9 @@ _Schedule.emit(m const *Mir,values const []_Value) Mir uses alloc:
    ids[c.id]=out.param(m.code[c.id].ty)
   for id in b.first+b.params..b.end:
    if values[id].erase: continue
-   ids[id]=out.add(_rebind(m.code[id],ids[..]))
-   if m.traps.len!=0&&can_trap(m.code[id].op):
-    if node=m.trap_node(id): out.record_trap(ids[id],node)
+   ids[id]=out.append_from(m,id,ids[..],true)
   for i in plan.first..plan.end:
-   op=code[i];ids[op.id]=out.add(_rebind(op.v,ids[..]))
+   op=code[i];ids[op.id]=out.add(rebind(op.v,ids[..]))
   t=b.term
   if t.kind!=JUMP: t.value=ids[t.value]
   if t.kind!=RET: t.yes=edge(m,&out,t.yes,ids[..])
@@ -290,5 +282,4 @@ pkg transform(m const *Mir) ?Mir uses alloc:
 optimize(m const *Mir) ?Mir uses alloc:
  input=mir_replay.verify(m) else return none
  if out=transform(input.body): return out
- Mir{result=m.result code=vec.from(m.code[..]) blocks=vec.from(m.blocks[..])
-  args=vec.from(m.args[..]) traps=vec.from(m.traps[..])}
+ m.copy_body()
