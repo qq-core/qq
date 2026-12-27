@@ -1,11 +1,10 @@
 """Shared complete-program checks for the C11 and Wasm MIR callers."""
-from dataclasses import dataclass
 import os
 from pathlib import Path
 import shutil
 import subprocess
 
-import test_backend_parity as parity
+from test_backend_parity import Outcome, SOURCE, outcomes
 from test_shared_mir import ROOT, run
 
 # Use a fresh checked program per emission. As in the CLI, lower errors and
@@ -67,14 +66,6 @@ main() int uses io:
 """
 
 
-@dataclass(frozen=True)
-class Outcome:
-    status: int
-    output: bytes
-    diagnostic: bytes = b""
-    error: int | str | None = None
-
-
 def outputs(mode):
     # Unsigned addition wraps to 57 or 64. The fifth run checks bounds before division by zero.
     yield Outcome(47, b"123\n8\n")
@@ -108,12 +99,8 @@ def scenarios(tmp, mode):
     if mode == "strip":
         return
     yield tmp / "fallback.qq", False, [Outcome(0, b"1\n98\n"), Outcome(0, b"2\n7\n")]
-    target = "wasm32-wasi" if mode == "wasi" else "selfhost-c11"
-    lines = (ROOT / parity.SOURCE).read_text(encoding="utf-8").splitlines()
-    yield Path(parity.SOURCE), True, [
-        Outcome(47 if error is None else 1, output, parity.diagnostics(target, i, error, lines), error)
-        for i, (_, output, error) in enumerate(parity.CASES, 1)
-    ]
+    target = {"wasi": "wasm32-wasi", "wasm": "wasm32"}.get(mode, "selfhost-c11")
+    yield Path(SOURCE), True, outcomes(target)
 
 
 def programs(driver, tmp, mode):

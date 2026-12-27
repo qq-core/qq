@@ -2,6 +2,7 @@
 """Exercise one release program through both interpreters, both C11 compilers, direct targets and MIR."""
 
 import argparse
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ from direct_host import direct_runner, unique_fields
 from direct_linux import TARGETS
 from scfg_cutover_report import check_report, function_coverage, global_coverage
 from test_verify_programs import check_mir, source_facts, verify
+from wasm_parity import function_count, hosted
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "bench/backend_parity.qq"
@@ -64,9 +66,7 @@ def cutover(compiler):
     return functions, globals_, marker["fns_checked"]
 
 
-def commands(stage0, selfhost, wasmtime, tmp):
-    if cutover(stage0) != cutover(selfhost):
-        raise ValueError(f"compilers disagree on SCFG coverage of {SOURCE} and its imports")
+def commands(stage0, selfhost, wasmtime, tmp, reference):
     for label, compiler in (("stage0-interp", stage0), ("interp", selfhost)):
         yield label, [compiler, "run", "--release", "-t", "interp", SOURCE, "--"]
     for label, compiler in (("stage0-c11", stage0), ("selfhost-c11", selfhost)):
@@ -77,7 +77,6 @@ def commands(stage0, selfhost, wasmtime, tmp):
                        cwd=ROOT, timeout=30, check=True)
         yield label, [binary]
 
-    reference = None
     for target in (*TARGETS, "wasm32-wasi"):
         runner = (wasmtime, "run") if target == "wasm32-wasi" else direct_runner(target, ROOT)
         if runner is None:
@@ -96,7 +95,7 @@ def commands(stage0, selfhost, wasmtime, tmp):
 
 
 def diagnostics(target, argc, code, lines):
-    if code is None:
+    if code is None or target == "wasm32":
         return b""
 
     if code == "missing":
@@ -130,6 +129,23 @@ def diagnostics(target, argc, code, lines):
     return f"qq trap 0x{code:02x} ({reason}) at {Path(SOURCE).name}:{site}\n".encode()
 
 
+@dataclass(frozen=True)
+class Outcome:
+    status: int
+    output: bytes
+    diagnostic: bytes = b""
+    error: int | str | None = None
+
+
+def outcomes(target, lines=None):
+    if lines is None:
+        lines = (ROOT / SOURCE).read_text(encoding="utf-8").splitlines()
+    return [
+        Outcome(47 if error is None else 1, output, diagnostics(target, i, error, lines), error)
+        for i, (_, output, error) in enumerate(CASES, 1)
+    ]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", type=Path, default=ROOT / "target/release/qqc")
@@ -141,17 +157,30 @@ def main():
     if args.stage0.samefile(args.selfhost):
         parser.error("pass distinct Stage 0 and Selfhost compilers")
     os.environ["QQ_STD"] = str(ROOT / "std")
+    stage0, selfhost = args.stage0.resolve(), args.selfhost.resolve()
+    if cutover(stage0) != cutover(selfhost):
+        raise ValueError(f"compilers disagree on SCFG coverage of {SOURCE} and its imports")
     lines = (ROOT / SOURCE).read_text(encoding="utf-8").splitlines()
-    failures = runs = 0
+    failures = 0
     with tempfile.TemporaryDirectory() as name:
-        for target, command in commands(args.stage0.resolve(), args.selfhost.resolve(), args.wasmtime, Path(name)):
-            for count, (label, output, error) in enumerate(CASES):
+        tmp = Path(name)
+        wasm = tmp / "wasm32"
+        proof, _ = verify(selfhost, SOURCE, "wasm32", output=wasm)
+        data = wasm.read_bytes()
+        if function_count(data) != proof["verified_functions"]:
+            raise ValueError("standalone Wasm function count disagrees with receipt")
+        hosted(wasm, data, outcomes("wasm32", lines), args.wasmtime)
+        runs = len(CASES)
+        reference = source_facts(proof, None, SOURCE, "wasm32")
+        for target, command in commands(stage0, selfhost, args.wasmtime, tmp, reference):
+            for count, outcome in enumerate(outcomes(target, lines)):
                 result = subprocess.run([*command, *(["x"] * count)], cwd=ROOT, capture_output=True, timeout=15)
                 actual = result.returncode, result.stdout, result.stderr
-                expected = (47 if error is None else 1, output, diagnostics(target, count + 1, error, lines))
+                expected = outcome.status, outcome.output, outcome.diagnostic
                 runs += 1
                 if actual != expected:
                     failures += 1
+                    label = CASES[count][0]
                     print(f"FAIL {target} {label} (argc={count + 1}) expected {expected!r}, got {actual!r}",
                           file=sys.stderr)
     print(f"{runs - failures}/{runs} backend parity checks passed")
