@@ -75,15 +75,7 @@ pkg slot_keys(sm *Sema, cfg const *Scfg, st const *ScfgState, pid, expr uint, ou
  out.push(place_key(cfg, pid))
  expr_key=if expr!=NO: expr_place_key(sm, cfg.fn_id, expr) else: NO
  if expr_key!=NO && !safety_util.has_u(out, expr_key): out.push(expr_key)
- cur=expr; is_ptr=false
- for _..16:
-  if cur==NO || cur>=sm.ctx.exprs.len: break
-  if cur<sm.einfo.len && sm.einfo[cur].ty<sm.tys.len && sm.tys[sm.einfo[cur].ty].kind==K_PTR { is_ptr=true; break }
-  ex=sm.ctx.exprs[cur]
-  if ex.kind in EK_FIELD,EK_DEREF,EK_INDEX: cur=ex.a
-  elif ex.kind==EK_IDENT && cur<sm.einfo.len && sm.einfo[cur].rk==RK_WITH_FIELD { is_ptr=true; break }
-  else: break
- if !is_ptr: return
+ if !scfg_reach.has_ptr_base(sm,expr): return
  i=0
  while i<out.len:
   k=out[i]; i++
@@ -182,6 +174,7 @@ pkg receiver_returned(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgS
     for di..st.deps.len:
      d=st.deps[di]
      if d.place==fk && dep_physical(d) { _=st.add_dep(dst,fk,0,op.span,0); break }
+ if _is_owning_ty(sm,ty): scfg_reach.owner_view(sm,cfg,st,op,re,cs.ret_self_fmask)
  if cs.ret_self_fmask==0 || (cs.ret_self_fmask & (1<<63))!=0: return false
  if ty<sm.tys.len && sm.tys[ty].kind==K_PTR: ty=sm.tys[ty].a
  if ty>=sm.tys.len || sm.tys[ty].kind!=K_STRUCT: return false

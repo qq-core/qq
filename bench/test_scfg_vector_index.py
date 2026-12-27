@@ -470,6 +470,35 @@ f() uses alloc:
  v.push(1)
  v.push(v.as_slice()[0])
 """, "pass"
+    # A borrowed label cannot supply the loan for the owned vector in the same record.
+    bag = """import std/vec
+struct Bag: data,other Vec<uint>, label []uint
+Bag.saved() []uint: data.as_slice()
+Bag.edit() uses alloc: data.push(9)
+f() uses alloc:
+ use src=vec.new<uint>()
+ use p=Bag{vec.new<uint>(),vec.new<uint>(),src.as_slice()}
+ p.data.push(1)
+"""
+    for name, expr, read in (
+        ("slice", "p.data.as_slice()", "v.len"),
+        ("pointer", "p.data.ref(0)", "v"),
+        ("method", "p.saved()", "v.len"),
+    ):
+        loan = bag + f" v={expr}\n"
+        yield "record_owner_" + name, loan + f" p.edit()\n _={read}\n", "write"
+        yield "record_owner_sibling_" + name, loan + f" p.other.push(2)\n _={read}\n", "legacy_write"
+    yield "record_owner_stored", bag + " p.label=p.data.as_slice()\n v=p.label\n p.edit()\n _=v.len\n", "write"
+    yield "record_owner_rebind", """import std/str
+struct Pair: a str.Buf
+f() uses alloc:
+ use p=Pair{str.buf_new()}
+ use r=Pair{str.buf_new()}
+ q=&p
+ saved=q.a.as_str()
+ q=&r
+ _=saved.len
+""", "pass"
     fields = """import std/vec
 struct Data: a,b vec.Vec<uint>
 use_both(x,y []uint) uint: x.len+y.len

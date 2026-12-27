@@ -8,6 +8,43 @@ BACKING=3
 POINTEE=4
 POINTER=5
 
+pkg has_ptr_base(sm *Sema,eid uint) bool:
+ cur=eid
+ for _..16:
+  if cur>=sm.ctx.exprs.len: return false
+  if cur < sm.einfo.len&&sm.einfo[cur].ty < sm.tys.len&&sm.is_ptr(sm.einfo[cur].ty): return true
+  ex=sm.ctx.exprs[cur]
+  if ex.kind in EK_FIELD,EK_DEREF,EK_INDEX: cur=ex.a
+  elif ex.kind==EK_IDENT&&cur < sm.einfo.len&&sm.einfo[cur].rk==RK_WITH_FIELD: return true
+  else: return false
+ false
+
+// Keep a view tied to the selected owner even when siblings carry external loans.
+pkg owner_view(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,re,fields uint) uses alloc:
+ ty=sm.einfo[re].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||op.origin_expr>=sm.einfo.len: return
+ view=sm.einfo[op.origin_expr].ty
+ if view>=sm.tys.len: return
+ view=sm.unwrap_opts(view)
+ if !(sm.is_slice_like(view)||sm.is_ptr(view))||has_ptr_base(sm,re): return
+ owner=place_key(cfg,op.place)
+ if key_root_kind(owner)!=SC_ROOT_LOCAL: return
+ elem=sm.elem_ty(view)
+ dst=place_key(cfg,op.dst)
+ if sm.vec_buf_elem(ty)==elem:
+  if key_field_tag(owner)!=0: _=st.add_dep(dst,owner,0,op.span,0)
+  return
+ if fields>>63!=0: return
+ record=sm.structs[sm.tys[ty].a]
+ bits=fields
+ while bits!=0:
+  i=ctz(bits)
+  if i>=record.f_n: break
+  ft=sm.sfields[record.f_s+i].ty
+  if ft < sm.tys.len&&!sm.is_ptr(ft)&&sm.vec_buf_elem(ft)==elem:
+   _=st.add_dep(dst,compose_field_key(owner,i),0,op.span,0)
+  bits&=bits - 1
+
 matches(place,key uint) bool:
  key!=NO && (place==key || (key_field_tag(key)==0 && key_root_only(place)==key_root_only(key)))
 

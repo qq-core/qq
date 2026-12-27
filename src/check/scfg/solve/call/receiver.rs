@@ -149,6 +149,37 @@ fn vector_field(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, dst: u64) -
     true
 }
 
+// Keep a view tied to the selected owner even when siblings carry external loans.
+fn owner_view(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, expression: ExprId, fields: u64) {
+    let ty = c.ty_of(expression);
+    let Ty::Struct(sid) = *c.types.get(ty) else { return };
+    let Some(result) = expr_ty(c, op.origin_expr) else { return };
+    let view = c.types.unwrap_opts(result);
+    if !(c.types.is_slice_like(view) || matches!(c.types.get(view), Ty::Ptr { .. }))
+        || has_ptr_base(c, expression.0) { return; }
+    let owner = place_key(cfg, op.place);
+    if root_kind(owner) != SC_ROOT_LOCAL { return; }
+    let Some(elem) = c.types.elem_ty(view) else { return };
+    let owns = |ty| c.vec_buf_elem(ty).is_some_and(|(_, ptr, inner)| !ptr && inner == elem);
+    let dst = place_key(cfg, op.dst);
+    let mut borrow = |target| {
+        let _ = add_dep(st, Dep { place: dst, target, origin: op.span, ..Dep::default() });
+    };
+    if owns(ty) {
+        if field_tag(owner) != 0 { borrow(owner); }
+        return;
+    }
+    if fields >> 63 != 0 { return; }
+    let record = &c.types.structs[sid.0 as usize];
+    let mut bits = fields;
+    while bits != 0 {
+        let i = bits.trailing_zeros() as usize;
+        let Some(field) = record.fields.get(i) else { break };
+        if owns(field.ty) { borrow(compose_field(owner, i as u64)); }
+        bits &= bits - 1;
+    }
+}
+
 // Incoming pointer roots have no self-dependency to follow in effect().
 pub(super) fn mutate_incoming_fields(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, arena: bool) {
     let Some(expression) = receiver(c, op) else { return };
@@ -198,6 +229,7 @@ pub(super) fn returned(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, s
             let _ = add_dep(st, Dep { place: dst, target: field, origin: op.span, ..Dep::default() });
         }
     }
+    if facts.owns(recv) { owner_view(c, cfg, st, op, expression, summary.ret_self_fmask); }
     if summary.ret_self_fmask == 0 || summary.ret_self_fmask & (1 << 63) != 0 { return false; }
     let ty = match *c.types.get(recv) { Ty::Ptr { inner, .. } => inner, _ => recv };
     let Ty::Struct(sid) = c.types.get(ty) else { return false; };
