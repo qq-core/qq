@@ -216,11 +216,11 @@ def main():
     oha = Path(shutil.which(args.oha) or args.oha).absolute()
     manifest = read(build / "build.json")
     verify(build, manifest)
-    if "qq" in manifest["arms"]:
+    if os.environ.get("QQ_BIN"):
+        require("qq" in manifest["arms"], "the selected qq compiler requires a qq server in the build")
         qq = manifest["tools"]["qq"]
         check_compiler(qq["sha256"])
-        if os.environ.get("QQ_BIN"):
-            require(fingerprints(qq["std"], ROOT / "std") == qq["std"], "qq standard library changed since build")
+        require(fingerprints(qq["std"], ROOT / "std") == qq["std"], "qq standard library changed since build")
     names = list(manifest["arms"])
     require(names, "expected at least one server")
     if args.smoke:

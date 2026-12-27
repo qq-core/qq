@@ -1,13 +1,24 @@
 """Check the full HTTP grid without running any servers."""
 from collections import Counter, defaultdict
 from itertools import pairwise, permutations, product
+import os
+import sys
 import unittest
+from unittest.mock import patch
 
 import audit_spread
 import run
 
 
 class ScheduleTest(unittest.TestCase):
+    def test_selected_compiler_cannot_schedule_reference_only_build(self):
+        argv = ["run.py", "build", "out", "--server-cpus", "0", "--load-cpus", "0", "--connections", "64"]
+        with (patch.object(sys, "argv", argv), patch.dict(os.environ, {"QQ_BIN": "selected-qq"}),
+              patch.object(run, "read", return_value={"arms": {"hyper": {}}}), patch.object(run, "verify"),
+              patch.object(run, "hardware", side_effect=AssertionError("reference-only run reached setup"))):
+            with self.assertRaisesRegex(ValueError, "requires a qq server in the build"):
+                run.main()
+
     def test_default_balances_positions_and_predecessors_per_configuration(self):
         connections, workers = audit_spread.CONNECTIONS, [1, 2]
         for size in range(1, len(audit_spread.ARMS) + 1):
