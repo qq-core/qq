@@ -82,14 +82,30 @@ pkg Table.close() uses alloc {rows.close();reset()}
 Table._size(n uint) uses alloc:
  if rows.len<n {rows.close();rows=vec.zeros<u32>(n)}
 
-pkg Table.read(src str,symbols,max_log uint) uint!badzstd uses alloc:
- if src.len==0||symbols>53: fail badzstd
+_log(src str,max_log uint) uint!badzstd:
+ if src.len==0: fail badzstd
  log=(src[0] as uint&15)+5
  if log>max_log||log>9: fail badzstd
+ log
+
+_fill(src str,log uint,freq []int,rows []u32) uint!badzstd:
+ n=_distribution(src,log,freq)?
+ if !spread(freq,log,rows): fail badzstd
+ n
+
+// Huffman weights use at most twelve symbols and 64 states.
+pkg weights(src str,rows []u32) (uint,uint)!badzstd:
+ log=_log(src,6)?
+ freq int[12]
+ n=_fill(src,log,freq[..],rows)?
+ (n,log)
+
+pkg Table.read(src str,symbols,max_log uint) uint!badzstd uses alloc:
+ if symbols>53: fail badzstd
+ log=_log(src,max_log)?
  freq int[53]
- n=_distribution(src,log,freq[..symbols])?
  _size(1<<log)
- if !spread(freq[..symbols],log,rows[..]): fail badzstd
+ n=_fill(src,log,freq[..symbols],rows[..])?
  valid=true;standard=false;n
 
 pkg Table.mode(src str,mode uint,defaults const []int) uint!badzstd uses alloc:

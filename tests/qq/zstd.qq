@@ -95,6 +95,19 @@ test "Zstandard flushes preserve matches after the caller drains each message":
  d.write("\x28\xb5\x2f\xfd\x00\x38\x4d\x00\x00",&dst)?
  bad=false;d.write(second,&dst) !badzstd {bad=true} !_ {trap()}
  assert(bad&&dst==a)
+ // A one-shot decode must not interpret an earlier frame as history either.
+ joined=str.buf_from("\x28\xb5\x2f\xfd\x20\x1a\xd1\x00\x00");joined.push(a)
+ joined.push("\x28\xb5\x2f\xfd\x00\x38\x4d\x00\x00");joined.push(second)
+ assert(_error(joined,52)==1)
+
+test "Zstandard limits one-shot matches to the declared window":
+ // After 1024 X bytes and one Y, the output still holds a byte beyond the 1024-byte window.
+ wire=str.buf_from("\x28\xb5\x2f\xfd\x00\x00\x02\x20\x00X\x0a\x00\x00Y")
+ wire.push("\x45\x00\x00\x00\x01\x54\x00\x0a\x00\x03\x04")
+ got=zstd.decompress(wire,1028,1024)?
+ assert(got.len==1028&&got.as_str()[1024..]=="YXXX")
+ wire[wire.len-2]=4
+ assert(_error(wire,1028,1024)==1)
 
 test "Zstandard restores a formatted dictionary for every frame":
  // Two Huffman symbols, three balanced FSE distributions and repeat offsets 1, 4, 8.
@@ -103,12 +116,17 @@ test "Zstandard restores a formatted dictionary for every frame":
  // The first block swaps two offsets. The second uses the dictionary's literal tree.
  wire=str.buf_from("\x28\xb5\x2f\xfd\x23\x01\x02\x03\x04\x07")
  wire.push("\x2c\x00\x00\x00\x01\xfc\x00\x80\x2d\x00\x00\x43\x40\x00\x1b\x00")
- use d=zstd.decoder(14)
+ use d=zstd.decoder(2069)
  d.load_dictionary(dict[..])?
  dst=str.buf_new()
  for _..2: d.write(wire,&dst)?
- d.finish(&dst)?
  assert(dst=="efg\x01\x00\x01\x01efg\x01\x00\x01\x01")
+ // Two 1 KiB runs slide the dictionary out of history. The next frame must restore it.
+ d.write("\x28\xb5\x2f\xfd\x03\x00\x01\x02\x03\x04\x02\x20\x00X\x02\x20\x00Y\x01\x00\x00",&dst)?
+ dst.clear()
+ d.write(wire,&dst)?
+ d.finish(&dst)?
+ assert(dst=="efg\x01\x00\x01\x01")
  // The third offset must fit the content, even if all tables are valid.
  dict[24]=9
  failed=false;d.load_dictionary(dict[..]) !dictionary {failed=true} !_ {trap()}

@@ -70,7 +70,7 @@ Decoder.close() uses alloc:
 
 /// Decodes concatenated frames and skips metadata frames. Verifies every supplied content checksum.
 decompress(data const []byte,max_out uint,max_window uint=8388608) str.Buf!DecodeErr uses alloc:
- use d=decoder(max_out,max_window)
+ use d=Decoder{_frame=frame.state(max_out,max_window,true)}
  out=str.buf_new()
  d.write(data,&out)?
  d.finish(&out)?

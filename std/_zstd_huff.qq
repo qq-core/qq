@@ -7,19 +7,24 @@ import std/vec
 
 // The weights have no explicit symbol count. When a transition runs out of bits,
 // both current symbols are final. A zero-bit transition still advances the state.
-_weights(src str,out []byte) uint!badzstd uses alloc:
- t fse.Table
- p=t.read(src,12,6)?
+_weights(src str,out []byte) uint!badzstd:
+ rows u32[64]
+ p,log=fse.weights(src,rows[..])?
  r=bits.reverse(src[p..])?
- a=r.read(t.log)?;b=r.read(t.log)?;i=0
+ pair=r.read(2*log)?
+ a=pair>>log;b=pair&((1<<log)-1);i=0
+ cache=r.word()?;left=r.have
  while i+1<out.len:
-  e=t.rows[a] as uint;n=(e>>8)&15
+  e=rows[a] as uint;n=(e>>8)&15
   out[i]=e as byte;i++
-  if r.have<n: r.refill()
-  if r.have<n:
-   out[i]=t.rows[b] as byte
+  if left<n&&r.pos!=0:
+   cache=r.word(r.have-left)?;left=r.have
+  if left<n:
+   out[i]=rows[b] as byte
    return i+1
-  a=b;b=(e>>12)+r.read(n)?
+  // Width zero advances the state without consuming a bit. Avoid a shift by 64.
+  a=b;b=(e>>12)+((cache>>(63-n))>>1)
+  cache<<=n;left-=n
  fail badzstd
 
 pkg struct Tree:
@@ -46,7 +51,7 @@ Tree._build(w []byte) !badzstd uses alloc:
  for k in 1..12:
   span=count[k]<<(k-1)
   count[k]=start;start+=span
- if _codes.len==0 {_codes.close();_codes=vec.zeros<half>(2048)}
+ if _codes.len<1<<_depth: _codes.reset_zeros(1<<_depth)
  for i..w.len:
   k=w[i] as uint
   if k==0: continue
@@ -97,3 +102,15 @@ pkg Tree.decode(src str,dst []byte,four bool)!badzstd:
   _stream(src[p..end],dst[i*n..(i+1)*n])?
   p=end
  _stream(src[p..],dst[3*n..])?
+
+test "Zstandard finishes a zero-bit weight transition and grows the literal table":
+ use t=Tree{}
+ dst byte[2]
+ // The initial states use every bit. State 1 still moves to 0 before state 9 ends the stream.
+ assert(t.read("\x04\xe0\x0f\x29\x04")?==5)
+ t.decode("\x05",dst[..],false)?
+ assert(dst[0]==1&&dst[1]==3&&t._codes.len==2)
+ // Replace the two symbols with four. Only the new depth determines the lookup.
+ assert(t.read("\x82\x11\x10")?==3)
+ t.decode("\x1b",dst[..],false)?
+ assert(dst[0]==2&&dst[1]==3)

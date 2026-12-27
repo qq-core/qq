@@ -13,7 +13,7 @@ enum _Phase: magic,skip_size,descriptor,fields,header,payload,checksum
 pkg struct State:
  need,skip uint
  _phase _Phase
- _seen,_single,_check,_last,_known,_resident,_first bool
+ _seen,_single,_check,_last,_known,_resident,_first,_own_output bool
  _id_width,_frame_size,_window,_produced,_kind,_size uint
  _max_window,_budget,_left uint
  _dict_id,_prefix uint
@@ -21,8 +21,8 @@ pkg struct State:
  _tables block.Tables
  _sum xxh.Hash
 
-pkg state(max_out,max_window uint) State:
- State{need=4 _max_window=max_window _budget=max_out _left=max_out}
+pkg state(max_out,max_window uint,own_output bool=false) State:
+ State{need=4 _max_window=max_window _budget=max_out _left=max_out _own_output=own_output}
 
 pkg State.close() uses alloc:
  _history.close();_dict.close();_tables.close()
@@ -128,8 +128,9 @@ State._payload(s str,dst *str.Buf)!badzstd|bomb|dictionary uses alloc:
  if _first:
   _first=false
   if !_last||_kind==2: _prepare()?
- // A final block needs no new history. Compressed blocks must never read a caller's prefix.
- if _last&&(_kind!=2||(_history.len==0&&dst.len==0)):
+ // In a one-shot decode the output is the history until a second frame starts.
+ // A compressed block must never read a caller's prefix or an earlier frame.
+ if (_own_output&&dst.len==_produced)||(_last&&(_kind!=2||(_history.len==0&&dst.len==0))):
   _emit(s,dst)?
  else:
   history=_history.take()
@@ -137,9 +138,13 @@ State._payload(s str,dst *str.Buf)!badzstd|bomb|dictionary uses alloc:
   _emit(s,&history)?
   dst.push(history.as_str()[start..])
   // Compact in batches. The dictionary remains available until output exceeds the window.
-  if _produced>_window&&history.len>_window&&history.len-_window>=_window:
-   history.drain_prefix(history.len-_window)
-   _resident=false
+  if _produced>_window&&history.len>_window:
+   drop=history.len-_window
+   // Leave room for short blocks of varying sizes. Slide at most twice per window.
+   room=_window>>1;room min=BLOCK_MAX
+   if drop>=_window||(drop>=_window>>1&&history.cap-history.len<room):
+    history.drain_prefix(drop)
+    _resident=false
   _history.close();_history=history
  _advance()?
 
@@ -158,3 +163,24 @@ pkg State.consume(s str,dst *str.Buf)!badzstd|bomb|dictionary|crc uses alloc:
   .checksum:
    if read_u32_le(s,0)!=(_sum.digest()&0xffffffff): fail crc
    _done()
+
+test "Zstandard slides before a short block grows history and keeps the oldest match":
+ // Without a slide, a two-byte block leaves only 62 bytes for the next 64.
+ use reader=state(2117,1024)
+ use dst=str.buf_new()
+ reader.consume("\x28\xb5\x2f\xfd",&dst)?
+ reader.consume("\x00",&dst)?
+ reader.consume("\x00",&dst)?
+ b byte[64]
+ for i..34:
+  n=if i==31: 2 else: 64
+  for j..n: b[j]=(reader._produced+j) as byte
+  reader.consume(if n==2: "\x10\x00\x00" else: "\x00\x02\x00",&dst)?
+  reader.consume(b[..n] as str,&dst)?
+  dst.clear()
+ assert(reader._history.cap<=2048)
+ // A final three-byte match at distance 1024 starts at byte 1090.
+ reader.consume("\x45\x00\x00",&dst)?
+ reader.consume("\x00\x01\x54\x00\x0a\x00\x03\x04",&dst)?
+ reader.finish()?
+ assert(dst=="BCD")
