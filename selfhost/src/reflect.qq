@@ -152,59 +152,9 @@ eval_ty_prop(fc *chk.FnCtx, ty uint, prop str, base uint, via_field bool=false) 
 
 is_member_list(s str) bool: s in "fields", "variants"
 
-// --- Loop depth-0 break/continue detector (walks ALL expressions except lambdas) ---
-
-_expr_d0_ctrl(ctx *Ctx, id uint) (bool, bool):
- if id == NO: return (false, false)
- ex = ctx.exprs[id]; k = ex.kind; brk = false; cont = false
- if k == EK_IF:
-  d = ctx.ifs[ex.a]
-  hb, hc = _expr_d0_ctrl(ctx, d.cond); brk = brk || hb; cont = cont || hc
-  hb, hc = depth0_ctrl(ctx, d.th_s, d.th_n); brk = brk || hb; cont = cont || hc
-  for i..d.el_n { el = ctx.elifs[d.el_s + i]; hb, hc = _expr_d0_ctrl(ctx, el.cond); brk = brk || hb; cont = cont || hc; hb, hc = depth0_ctrl(ctx, el.b_s, el.b_n); brk = brk || hb; cont = cont || hc }
-  hb, hc = depth0_ctrl(ctx, d.eb_s, d.eb_n); return (brk || hb, cont || hc)
- if k == EK_MATCH { hb, hc = _expr_d0_ctrl(ctx, ex.a); brk = brk || hb; cont = cont || hc; for i..ex.c { ar = ctx.arms[ex.b + i]; hb, hc = depth0_ctrl(ctx, ar.b_s, ar.b_n); brk = brk || hb; cont = cont || hc }; return (brk, cont) }
- if k == EK_CATCH { hb, hc = _expr_d0_ctrl(ctx, ex.a); brk = brk || hb; cont = cont || hc; for i..ex.c { ca = ctx.carms[ex.b + i]; hb, hc = depth0_ctrl(ctx, ca.b_s, ca.b_n); brk = brk || hb; cont = cont || hc }; return (brk, cont) }
- if k == EK_TRUST: return depth0_ctrl(ctx, ex.a, ex.b)
- if k in EK_UNARY, EK_CAST: return _expr_d0_ctrl(ctx, ex.b)
- if k in EK_ADDROF, EK_DEREF, EK_FIELD, EK_TRY, EK_GENERIC_REF: return _expr_d0_ctrl(ctx, ex.a)
- if k == EK_BINARY { b1, c1 = _expr_d0_ctrl(ctx, ex.b); b2, c2 = _expr_d0_ctrl(ctx, ex.c); return (b1 || b2, c1 || c2) }
- if k in EK_INDEX, EK_COALESCE { b1, c1 = _expr_d0_ctrl(ctx, ex.a); b2, c2 = _expr_d0_ctrl(ctx, ex.b); return (b1 || b2, c1 || c2) }
- if k == EK_SLICE { b1, c1 = _expr_d0_ctrl(ctx, ex.a); b2, c2 = _expr_d0_ctrl(ctx, ex.b); b3, c3 = _expr_d0_ctrl(ctx, ex.c); return (b1 || b2 || b3, c1 || c2 || c3) }
- if k == EK_CALL { hb, hc = _expr_d0_ctrl(ctx, ex.a); brk = brk || hb; cont = cont || hc; for i..ex.ival { hb, hc = _expr_d0_ctrl(ctx, ctx.cargs[ex.d + i].val); brk = brk || hb; cont = cont || hc }; return (brk, cont) }
- if k in EK_CHAINED, EK_ARRAY { for i..ex.b { hb, hc = _expr_d0_ctrl(ctx, ctx.ids[ex.a + i]); brk = brk || hb; cont = cont || hc }; return (brk, cont) }
- if k == EK_IN { hb, hc = _expr_d0_ctrl(ctx, ex.a); brk = brk || hb; cont = cont || hc; for i..ex.c { hb, hc = _expr_d0_ctrl(ctx, ctx.ids[ex.b + i]); brk = brk || hb; cont = cont || hc }; return (brk, cont) }
- if k == EK_STRUCT { for i..ex.c { hb, hc = _expr_d0_ctrl(ctx, ctx.lfields[ex.b + i].val); brk = brk || hb; cont = cont || hc }; return (brk, cont) }
- if k == EK_FSTR { for i..ex.c { hb, hc = _expr_d0_ctrl(ctx, ctx.ids[ex.a + i]); brk = brk || hb; cont = cont || hc }; return (brk, cont) }
- (false, false)
-
-depth0_ctrl(ctx *Ctx, s, n uint) (bool, bool):
- brk = false; cont = false
- for i..n:
-  st = ctx.stmts[ctx.ids[s + i]]; k = st.kind
-  if k == SK_BREAK: brk = true
-  elif k == SK_CONT: cont = true
-  elif k == SK_GUARD:
-   hb, hc = _expr_d0_ctrl(ctx, st.a); brk = brk || hb; cont = cont || hc
-   if st.b == GK_BREAK: brk = true
-   elif st.b == GK_CONT: cont = true
-   elif st.b in GK_RETURN,GK_FAIL { hb, hc = _expr_d0_ctrl(ctx, st.c); brk = brk || hb; cont = cont || hc }
-  elif k == SK_IF:
-   d = ctx.ifs[st.a]
-   hb, hc = _expr_d0_ctrl(ctx, d.cond); brk = brk || hb; cont = cont || hc
-   hb, hc = depth0_ctrl(ctx, d.th_s, d.th_n); brk = brk || hb; cont = cont || hc
-   for j..d.el_n { el = ctx.elifs[d.el_s + j]; hb, hc = _expr_d0_ctrl(ctx, el.cond); brk = brk || hb; cont = cont || hc; hb, hc = depth0_ctrl(ctx, el.b_s, el.b_n); brk = brk || hb; cont = cont || hc }
-   hb, hc = depth0_ctrl(ctx, d.eb_s, d.eb_n); brk = brk || hb; cont = cont || hc
-  elif k == SK_MATCH { hb, hc = _expr_d0_ctrl(ctx, st.a); brk = brk || hb; cont = cont || hc; for j..st.c { ar = ctx.arms[st.b + j]; hb, hc = depth0_ctrl(ctx, ar.b_s, ar.b_n); brk = brk || hb; cont = cont || hc } }
-  elif k in SK_FOR_RANGE, SK_FOR_ITER:
-   for part in [st.a, st.b, if k == SK_FOR_RANGE: st.filter as uint else: NO]:
-    hb, hc = _expr_d0_ctrl(ctx, part); brk = brk || hb; cont = cont || hc
-  elif k == SK_TRUST { hb, hc = depth0_ctrl(ctx, st.a, st.b); brk = brk || hb; cont = cont || hc }
-  elif k == SK_ASSIGN { b1, c1 = _expr_d0_ctrl(ctx, st.a); b2, c2 = _expr_d0_ctrl(ctx, st.c); brk = brk || b1 || b2; cont = cont || c1 || c2 }
-  elif k == SK_DECL { hb, hc = _expr_d0_ctrl(ctx, st.b); brk = brk || hb; cont = cont || hc }
-  elif k in SK_WHILE, SK_RETURN, SK_FAIL, SK_EXPR, SK_WITH, SK_USE, SK_INCDEC { hb, hc = _expr_d0_ctrl(ctx, st.a); brk = brk || hb; cont = cont || hc }
-  elif k == SK_UNPACK { hb, hc = _expr_d0_ctrl(ctx, st.c); brk = brk || hb; cont = cont || hc }
- (brk, cont)
+depth0_ctrl(ctx *Ctx,s,n uint) (bool,bool):
+ w=ast_control.Walk{ctx scope=.expansion};m=w.block(s,n)
+ ((m&ast_control.BREAK)!=0,(m&ast_control.CONTINUE)!=0)
 
 _declares_value(sm *Sema, mi uint, nm str) bool:
  m=sm.ctx.mods[mi]

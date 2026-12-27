@@ -1,0 +1,83 @@
+/// Control flow inside a function body or across one loop boundary.
+import ast.*
+
+const EXIT=1
+const CLEANUP=2
+pkg const BREAK=4
+pkg const CONTINUE=8
+
+pkg const FUNCTION=EXIT|CLEANUP
+pkg enum Scope: body,expansion,loop,checked_loop
+pkg struct Walk: ctx const *Ctx,scope Scope
+
+Walk.branch(id uint) uint:
+ d=&ctx.ifs[id]
+ m=expr(d.cond)|block(d.th_s,d.th_n)|block(d.eb_s,d.eb_n)
+ for j..d.el_n {el=&ctx.elifs[d.el_s+j];m|=expr(el.cond)|block(el.b_s,el.b_n)}
+ m
+
+Walk.arms(id,s,n uint) uint:
+ m=expr(id)
+ for i..n {ar=&ctx.arms[s+i];m|=block(ar.b_s,ar.b_n)}
+ m
+
+pkg Walk.expr(id uint) uint:
+ if id==NO||id>=ctx.exprs.len: return 0
+ e=&ctx.exprs[id];k=e.kind
+ if k<=EK_DOTIDENT: return 0
+ if k in EK_UNARY,EK_CAST: return expr(e.b)
+ if k==EK_BINARY: return expr(e.b)|expr(e.c)
+ if k in EK_INDEX,EK_COALESCE: return expr(e.a)|expr(e.b)
+ if k in EK_ADDROF,EK_DEREF,EK_FIELD: return expr(e.a)
+ if k==EK_TRY: return EXIT|expr(e.a)
+ if k==EK_SLICE: return expr(e.a)|expr(e.b)|expr(e.c)
+ if k==EK_IF: return branch(e.a)
+ if k==EK_MATCH: return arms(e.a,e.b,e.c)
+ if k==EK_TRUST: return block(e.a,e.b)
+ if k==EK_GENERIC_REF&&scope==.expansion: return expr(e.a)
+ m=0
+ if k==EK_CALL:
+  m=expr(e.a)
+  for i..e.ival: m|=expr(ctx.cargs[e.d+i].val)
+ elif k in EK_CHAINED,EK_ARRAY,EK_FSTR,EK_IN:
+  s=e.a;n=if k==EK_FSTR: e.c else: e.b
+  if k==EK_IN {m=expr(e.a);s=e.b;n=e.c}
+  for i..n: m|=expr(ctx.ids[s+i])
+ elif k==EK_STRUCT:
+  for i..e.c: m|=expr(ctx.lfields[e.b+i].val)
+ elif k==EK_CATCH:
+  m=expr(e.a)
+  for i..e.c {ca=&ctx.carms[e.b+i];m|=block(ca.b_s,ca.b_n)}
+ m
+
+pkg Walk.block(s,n uint) uint:
+ m=0
+ for i..n:
+  st=&ctx.stmts[ctx.ids[s+i]];k=st.kind
+  if k in SK_EXPR,SK_INCDEC: m|=expr(st.a)
+  elif k==SK_ASSIGN: m|=expr(st.a)|expr(st.c)
+  elif k==SK_DECL: m|=expr(st.b)
+  elif k==SK_UNPACK: m|=expr(st.c)
+  elif k==SK_IF: m|=branch(st.a)
+  elif k==SK_MATCH: m|=arms(st.a,st.b,st.c)
+  elif k==SK_TRUST: m|=block(st.a,st.b)
+  elif k==SK_DEFER&&scope!=.expansion: m|=CLEANUP|block(st.a,st.b)
+  elif k in SK_USE,SK_WITH: m|=CLEANUP|expr(st.a)
+  elif k==SK_RETURN||(k==SK_FAIL&&(scope==.body||scope==.expansion)): m|=EXIT|expr(st.a)
+  elif k==SK_BREAK: m|=BREAK
+  elif k==SK_CONT: m|=CONTINUE
+  elif k==SK_GUARD:
+   m|=expr(st.a)
+   if st.b==GK_BREAK: m|=BREAK
+   elif st.b==GK_CONT: m|=CONTINUE
+   elif st.b in GK_RETURN,GK_FAIL: m|=EXIT
+   if scope==.body||st.b==GK_RETURN||(scope==.expansion&&st.b==GK_FAIL): m|=expr(st.c)
+  elif k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
+   // Headers belong to the outer loop. Bodies have their own labels.
+   m|=expr(st.a)
+   if k!=SK_WHILE: m|=expr(st.b)
+   if k==SK_FOR_RANGE: m|=expr(st.filter)
+   if scope==.checked_loop: for j..st.f: m|=expr(ctx.ids[st.e+j])
+   if scope==.body: m|=if k==SK_WHILE: block(st.b,st.c) else: block(st.c,st.d)
+  if (m&CONTINUE)!=0&&(scope==.loop||scope==.checked_loop): return m
+ m
