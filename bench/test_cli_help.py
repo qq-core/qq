@@ -171,6 +171,7 @@ def check_stage0_topics(qq, qqc, root):
     pure.unlink()
     native = run(seed, "help", "check")
     assert native[0] == 0 and not native[2] and native[1] == run(seed, "--help")[1], native
+    assert b"--safety-cfg-" not in native[1], native
     for args, command in ((("help", "doc"), "doc"), (("doctor", "--json"), "doctor"),
                           (("bench", "--help"), "bench")):
         missing = run(seed, *args)
