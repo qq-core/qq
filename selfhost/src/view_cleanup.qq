@@ -81,6 +81,11 @@ _plain_type(use v *View,id uint,length bool,check_params bool=true) bool:
  for item in imp_items: if item.name==t.s: return false
  true
 
+// Comparisons and logical expressions return bool even when an operand owns a resource.
+_scalar_expression(ctx const *Ctx,e Expr) bool:
+ if e.kind in EK_INT,EK_FLOAT,EK_CHAR,EK_STR||view_go.predicate(e): return true
+ e.kind==EK_UNARY&&e.a==UO_NEG&&ctx.exprs[e.b].kind in EK_INT,EK_FLOAT
+
 // Bound the work to prove a fallible callee result.
 _short_result(body str,rows uint) bool:
  size=body.len
@@ -105,9 +110,8 @@ _inferred_scalar(use v *View,di uint) bool:
  if f.body_n!=1: return false
  st=&stmts[ids[f.body_s]]
  if !(st.kind in SK_EXPR,SK_RETURN)||st.a==NO: return false
- if view_lit.constant(tree,st.a): return true
  e=&exprs[st.a]
- if e.kind==EK_UNARY&&e.a==UO_NEG: return exprs[e.b].kind in EK_INT,EK_FLOAT
+ if _scalar_expression(tree,*e): return true
  // A cast can wrap an expression with an inferred error contract.
  if e.kind==EK_CAST&&(exprs[e.b].kind==EK_IDENT||view_lit.constant(tree,e.b)):
   return _plain_type(v,e.a,false,check_params=false)
@@ -142,7 +146,7 @@ _plain(use v *View,id uint) bool:
  for _..16:
   e=exprs[id]
   if e.kind==EK_STR: return true
-  if e.kind in EK_INT,EK_BOOL,EK_FLOAT,EK_CHAR: return !length
+  if _scalar_expression(tree,e): return !length
   if e.kind==EK_FIELD&&e.s=="len"&&!length {length=true;id=e.a;continue}
   if e.kind==EK_CAST: return _plain_type(v,e.a,length)
   if e.kind!=EK_IDENT: return false
