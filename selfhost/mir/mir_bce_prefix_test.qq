@@ -1,0 +1,160 @@
+import ast.*
+import mir_ir.*
+import mir_bce_prefix
+import mir_replay
+
+_index(m *Mir,view,index uint) uint uses alloc:
+ i=m.lit(index)
+ m.add(Inst{op=INDEX ty=NUM x=view y=i})
+
+_len_test(m *Mir,view,minimum uint,op byte=BO_GE) uint uses alloc:
+ n=m.add(Inst{op=LENGTH ty=NUM x=view})
+ k=m.lit(minimum)
+ m.add(Inst{=op ty=BIT x=n y=k})
+
+_return(m *Mir,block,value uint):
+ m.blocks[block].term=Exit{kind=RET =value}
+
+_jump(m *Mir,block,target uint,vals const []uint) uses alloc:
+ yes=m.edge(target,vals)
+ m.blocks[block].term=Exit{kind=JUMP =yes}
+
+_branch(m *Mir,block,condition,yes_block,no_block uint,a,b const []uint) uses alloc:
+ yes=m.edge(yes_block,a)
+ no=m.edge(no_block,b)
+ m.blocks[block].term=Exit{kind=BRANCH value=condition =yes =no}
+
+_reject(m *Mir,id uint) uses alloc:
+ assert(mir_replay.verify(m)!=none)
+ assert(m.code[id].proof==CHECKED)
+ m.code[id].proof=mir_bce_prefix.PREFIX_CHECK
+ assert(!mir_bce_prefix.valid(m))
+ m.code[id].proof=CHECKED
+
+test "both same-target arms participate in the exact-view meet":
+ for other_view in [false,true]:
+  use m=Mir{result=NUM}
+  _=m.start()
+  a=m.param(TEXT);b=m.param(TEXT)
+  cmp=_len_test(&m,a,2)
+  _branch(&m,0,cmp,1,1,[a],[if other_view: b else: a])
+  _=m.start()
+  x=m.param(TEXT)
+  id=_index(&m,x,1)
+  _return(&m,1,id)
+  assert(mir_bce_prefix.prove(&m)==0)
+  _reject(&m,id)
+
+test "joining different views takes the smaller incoming floor":
+ use m=Mir{result=NUM}
+ _=m.start()
+ a=m.param(TEXT);b=m.param(TEXT);right=m.param(BIT)
+ _branch(&m,0,right,1,2,[a],[b])
+ for i..2:
+  _=m.start()
+  view=m.param(TEXT)
+  cmp=_len_test(&m,view,3-i)
+  _branch(&m,i+1,cmp,3,4,[view],[])
+ _=m.start()
+ x=m.param(TEXT)
+ first=_index(&m,x,1)
+ second=_index(&m,x,2)
+ sum=m.add(Inst{op=BO_ADD ty=NUM x=first y=second})
+ _return(&m,3,sum)
+ _=m.start();zero=m.lit(0);_return(&m,4,zero)
+ _reject(&m,second)
+ assert(mir_bce_prefix.prove(&m)==1)
+ assert(m.code[first].proof==mir_bce_prefix.PREFIX_CHECK)
+ assert(m.code[second].proof==CHECKED)
+ assert(mir_bce_prefix.valid(&m))
+ m.code[second].proof=mir_bce_prefix.PREFIX_CHECK
+ assert(!mir_bce_prefix.valid(&m))
+
+test "loops discard floors before reading a replaced view":
+ use m=Mir{result=NUM}
+ _=m.start()
+ a=m.param(TEXT);b=m.param(TEXT);again=m.param(BIT)
+ cmp=_len_test(&m,a,2)
+ _branch(&m,0,cmp,1,3,[a,b,again],[])
+ _=m.start()
+ view=m.param(TEXT);replacement=m.param(TEXT);loop=m.param(BIT)
+ id=_index(&m,view,1)
+ stop=m.lit(0,BIT)
+ _branch(&m,1,loop,1,2,[replacement,replacement,stop],[id])
+ _=m.start()
+ out=m.param(NUM)
+ _return(&m,2,out)
+ _=m.start()
+ zero=m.lit(0)
+ _return(&m,3,zero)
+ assert(mir_bce_prefix.prove(&m)==0)
+ _reject(&m,id)
+
+test "a fresh guard inside the loop refers to the current view":
+ use m=Mir{result=NUM}
+ _=m.start()
+ a=m.param(TEXT);b=m.param(TEXT);again=m.param(BIT)
+ _jump(&m,0,1,[a,b,again])
+ _=m.start()
+ view=m.param(TEXT);replacement=m.param(TEXT);loop=m.param(BIT)
+ cmp=_len_test(&m,view,2)
+ _branch(&m,1,cmp,2,3,[view,replacement,loop],[])
+ _=m.start()
+ current=m.param(TEXT);next_view=m.param(TEXT);repeat=m.param(BIT)
+ id=_index(&m,current,1)
+ stop=m.lit(0,BIT)
+ _branch(&m,2,repeat,1,4,[next_view,next_view,stop],[id])
+ _=m.start();zero=m.lit(0);_return(&m,3,zero)
+ _=m.start();out=m.param(NUM);_return(&m,4,out)
+ assert(mir_replay.verify(&m)!=none)
+ assert(mir_bce_prefix.prove(&m)==1)
+ assert(m.code[id].proof==mir_bce_prefix.PREFIX_CHECK)
+ assert(mir_bce_prefix.valid(&m))
+
+test "only a replayed exact length can establish a floor":
+ use m=Mir{result=NUM}
+ _=m.start()
+ a=m.param(TEXT);b=m.param(TEXT)
+ n=m.add(Inst{op=LENGTH ty=NUM x=a})
+ _jump(&m,0,1,[a,b,n])
+ _=m.start()
+ x=m.param(TEXT);y=m.param(TEXT)
+ len=m.add(Inst{op=PARAM ty=NUM proof=LEN_OF x=x})
+ limit=m.lit(2)
+ cmp=m.add(Inst{op=BO_GE ty=BIT x=len y=limit})
+ _branch(&m,1,cmp,2,3,[x],[])
+ _=m.start();v=m.param(TEXT)
+ id=_index(&m,v,1)
+ _return(&m,2,id)
+ _=m.start();zero=m.lit(0);_return(&m,3,zero)
+ assert(mir_replay.verify(&m)!=none)
+ assert(mir_bce_prefix.prove(&m)==1)
+ assert(mir_bce_prefix.valid(&m))
+
+test "strict unsigned bounds do not wrap or bless an equal index":
+ for op in [BO_GE,BO_GT]:
+  use m=Mir{result=NUM}
+  _=m.start()
+  view=m.param(TEXT)
+  cmp=_len_test(&m,view,~0,op as byte)
+  _branch(&m,0,cmp,1,2,[view],[])
+  _=m.start();v=m.param(TEXT)
+  id=_index(&m,v,~0)
+  _return(&m,1,id)
+  _=m.start();zero=m.lit(0);_return(&m,2,zero)
+  assert(mir_bce_prefix.prove(&m)==0)
+  _reject(&m,id)
+
+test "a graph with a volatile read stays outside prefix proof":
+ use m=Mir{result=NUM}
+ _=m.start()
+ view=m.param(TEXT);port=m.param(PORT)
+ _=m.add(Inst{op=VOLATILE_LOAD ty=NUM x=port})
+ cmp=_len_test(&m,view,2)
+ _branch(&m,0,cmp,1,2,[view],[])
+ _=m.start();v=m.param(TEXT)
+ id=_index(&m,v,1)
+ _return(&m,1,id)
+ _=m.start();zero=m.lit(0);_return(&m,2,zero)
+ assert(mir_bce_prefix.prove(&m)==0)
+ _reject(&m,id)

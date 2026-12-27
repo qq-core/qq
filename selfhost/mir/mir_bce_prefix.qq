@@ -1,0 +1,89 @@
+/// A branch can establish a minimum length for the exact byte view
+/// it tests. Merge the bounds of every incoming arm before using one.
+import ast.*;import mir_ir.*;import std/vec
+
+PREFIX_CHECK=7
+
+struct Guard: view,minimum uint
+
+_guard(m const *Mir,t Exit,arm uint) Guard:
+ if t.kind!=BRANCH: return Guard{}
+ c=m.code[t.value]
+ if !is_cmp(c.op): return Guard{}
+ op=c.op as uint
+ if arm!=0: op=if op<=BO_NE: BO_EQ+BO_NE-op else: BO_LT+BO_GE-op
+ a=m.code[c.x];b=m.code[c.y]
+ if a.op==LIT:
+  x=a;a=b;b=x
+  if op in BO_LT,BO_GT: op=BO_LT+BO_GT-op
+  elif op in BO_LE,BO_GE: op=BO_LE+BO_GE-op
+ if b.op!=LIT||!(a.op==LENGTH||(a.op==PARAM&&a.proof==LEN_OF)): return Guard{}
+ floor=0
+ if op in BO_GE,BO_EQ: floor=b.x
+ elif op==BO_GT&&b.x!=~0: floor=b.x+1
+ elif op==BO_NE&&b.x==0: floor=1
+ Guard{view=a.x minimum=floor}
+
+// The input has already been checked for the shape and types of its
+// edges. A back edge stops inherited facts at its target. A new guard
+// inside the loop can still establish a fact on a forward edge.
+_floors(m const *Mir) Vec<uint> uses alloc:
+ use merge=vec.zeros<byte>(m.blocks.len)
+ for i,b in m.blocks:
+  for arm..edges(b.term):
+   e=edge_at(b.term,arm)
+   if e.target<=i: merge[e.target]=2
+ min_len=vec.zeros<uint>(m.code.len)
+ for b in m.blocks:
+  t=b.term
+  for arm..edges(t):
+   e=edge_at(t,arm)
+   state=merge[e.target]
+   if e.count==0||state==2: continue
+   guard=_guard(m,t,arm)
+   first=m.blocks[e.target].first
+   for j..e.count:
+    id=first+j
+    if m.code[id].ty!=TEXT: continue
+    arg=m.args[e.first+j]
+    n=min_len[arg]
+    if arg==guard.view: n max=guard.minimum
+    if state!=0: n min=min_len[id]
+    min_len[id]=n
+   merge[e.target]=1
+ min_len
+
+_safe(m const *Mir) bool:
+ for v in m.code:
+  if effect(v.op): return false
+ true
+
+_bound(m const *Mir,v Inst,floors const []uint) bool:
+ v.op==INDEX&&m.code[v.y].op==LIT&&m.code[v.y].x<floors[v.x]
+
+// This is a separate certificate from the block-local GUARD proof.
+// Validate it only after the other incoming claims and edges replay.
+pkg valid(m const *Mir) bool uses alloc:
+ if !_safe(m): return false
+ use floors=_floors(m)
+ for v in m.code:
+  if v.proof==PREFIX_CHECK&&!_bound(m,v,floors[..]): return false
+ true
+
+// Mark only checked reads on an already verified body. The annotation
+// changes no operands, edge arguments, or trap origins.
+pkg prove(m *Mir) uint uses alloc:
+ if m.args.len==0: return 0
+ found=false
+ for v in m.code:
+  if effect(v.op): return 0
+  if v.op==INDEX&&v.proof==CHECKED&&m.code[v.y].op==LIT: found=true
+ if !found: return 0
+ use floors=_floors(m)
+ n=0
+ for id..m.code.len:
+  v=m.code[id]
+  if v.proof==CHECKED&&_bound(m,v,floors[..]):
+   m.code[id].proof=PREFIX_CHECK
+   n++
+ n
