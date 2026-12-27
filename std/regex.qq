@@ -193,11 +193,11 @@ compile(pat str) Regex!badregex uses alloc:
  classes=vec.new<uint>()
  cp=Comp{=pat ngroups=1 ops=&ops classes=&classes}
  cp._alt()&&cp.pos==pat.len&&ops.len<_MAX_OPS else badregex
+ ng=(if cp.ngroups>re.MAX_CAPS: re.MAX_CAPS else: cp.ngroups);wide_rep=cp.has_wide_rep
+ has_bm_match=!cp.has_wb&&!cp.has_ml;has_bm=has_bm_match&&!cp.has_lazy&&!cp.has_alt
  ops.push(re.Op{kind=re.OP_MATCH})
  re.verify_ops(&ops,classes.len>>2) else badregex
- n=ops.len; eps=vec.new<uint>()
- has_bm=n<=64&&!cp.has_lazy&&!cp.has_wb&&!cp.has_ml&&!cp.has_alt
- has_bm_match=n<=64&&!cp.has_wb&&!cp.has_ml; has_anchor=false
+ n=ops.len;eps=vec.new<uint>();has_bm_match=has_bm_match&&n<=64;has_bm=has_bm&&n<=64;has_anchor=false
  mbit=if has_bm_match: 1<<(n-1) else: 0
  pfx byte[32]; pr=re.extract_pfx(&ops,pfx[..])
  pfx_exact=(pr&0x100)!=0; pfx_len=pr&0x3f; if pfx_len>32: pfx_len=32
@@ -216,7 +216,7 @@ compile(pat str) Regex!badregex uses alloc:
    for pc..n:
     bit=1<<pc
     ep[mode*64+pc]=if (live&bit)!=0: bit else: re.eps_closure(&ops,pc,ab,ae,live)
-  if has_bm&&cp.has_wide_rep&&re.overlap(tm,ep,mbit): has_bm=false
+  if has_bm&&wide_rep&&re.overlap(tm,ep,mbit): has_bm=false
   if pfx_len<2&&ep.len>=64:
    s0=ep[0]
    if s0!=0&&(s0&mbit)==0&&(!has_anchor||(ep.len>=256&&ep[64]==s0&&((ep[128]|ep[192])&mbit)==0)):
@@ -224,7 +224,6 @@ compile(pat str) Regex!badregex uses alloc:
  if !has_anchor&&fc_cnt>0&&fc_cnt<=3: _=masks.append_pair_masks(&tmask,eps.as_const_slice(),fc[..fc_cnt],mbit)
  if !has_anchor&&pfx_len>=2&&tmask.len==256:
   state=rg.prefix_state(pfx[..pfx_len] as str,tmask.as_const_slice(),eps.as_const_slice()); tmask.push(state)
- ng=if cp.ngroups>re.MAX_CAPS: re.MAX_CAPS else: cp.ngroups
  r=Regex{=ops classes tmask eps pfx pfx_len fc_cnt has_bm has_bm_match has_anchor pfx_exact match_bit=mbit ngroups=ng}
  for i..(if fc_cnt==4: 2 else: fc_cnt): r.fc[i]=fc[i]
  r
