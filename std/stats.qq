@@ -34,7 +34,8 @@ Stats.push(x f64) bool:
  if x>_hi: _hi=x
  true
 
-/// Combines two accumulators without replaying their samples. Fails with `overflow` if combined count exceeds `uint.max`.
+/// Combines two accumulators without replaying their samples.
+/// Fails with `overflow` if combined count exceeds `uint.max`.
 Stats.merge(b Stats) Stats!overflow:
  if b._n==0: return Stats{=_n _mean _m2 _lo _hi}
  if _n==0: return Stats{_n=b._n _mean=b._mean _m2=b._m2 _lo=b._lo _hi=b._hi}
