@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "gzip-flate2"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "gzip-flate2"
+path = "main.rs"
+
+[dependencies]
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend", "runtime_detection"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
