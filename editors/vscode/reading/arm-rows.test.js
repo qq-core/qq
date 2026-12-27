@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 
 module.exports = function (read, preview, style) {
+  assignmentHeaders(read, preview, style)
   const source = `choose(x uint) uint:
  if x==0: return 6 // first
  // second 🍃
@@ -112,5 +113,65 @@ total(n uint) uint:
     assert.match(view.text, /} else if x == 1/)
     assert.match(view.text, /} else if err != nil/)
     assert.match(view.text, /} else if [^\n]*\bval\b/)
+  }
+}
+
+function assignmentHeaders(read, preview, style) {
+  const fixture = `choose(n uint,take,quick,backup bool) uint:
+ value =
+  if take: n+1 else: n+2
+ baseline=if quick {
+  n+3
+ } else {
+  n+4
+ }
+ value = // assignment note
+  // before header 🍃
+
+  match n:
+   1 => baseline
+   _ => n+5
+ fallback = // default note
+  if backup:
+   n>1
+  else:
+   false
+ if fallback: return value+6
+ value
+`
+  const lineAt = (text, offset) => text.slice(0, offset).split('\n').length
+  const header = /^\s*(?:if|match|switch)\b/
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const { sites, ...view } = read(source, style)
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(preview(source, style), view)
+    const rows = view.text.split('\n')
+    for (const [label, token] of [['if take:', 'take'], ['if quick {', 'quick'],
+      ['match n:', 'n'], ['if backup:', 'backup']]) {
+      const start = source.indexOf(label) + label.indexOf(token)
+      const site = sites.find(s => s.start === start && s.value === token)
+      assert.ok(site?.symbol, label)
+      const row = lineAt(view.text, site.at) - 1
+      const authored = lineAt(source, start)
+      assert.match(rows[row], header, label)
+      assert.equal(view.lines[row], authored, label)
+      if (!label.startsWith('if quick')) assert.equal(view.lines.indexOf(authored), row, label)
+    }
+    for (const note of ['assignment note', 'before header 🍃', 'default note']) {
+      const row = rows.findIndex(line => line.includes(note))
+      assert.equal(view.lines[row], lineAt(source, source.indexOf(note)), note)
+      assert.doesNotMatch(rows[row], header)
+      assert.equal(view.text.split(note).length, 2, note)
+    }
+    const match = view.lines.indexOf(lineAt(source, source.indexOf('match n:')))
+    assert.equal(rows[match - 1], '')
+    const first = lineAt(source, source.indexOf('value ='))
+    const declaration = view.lines.indexOf(first)
+    if (style === 1) assert.equal(declaration, -1)
+    else assert.match(rows[declaration], /^\s*(?:let|var) value\b/)
+    const fallback = rows.find(line => line.includes('default note'))
+    assert.match(fallback, style === 1 ? /^\s*# default note$/ : style === 2
+      ? /^\s*let fallback \/\/ default note$/ : /^\s*fallback := false \/\/ default note$/)
   }
 }

@@ -78,3 +78,13 @@ fill(use v *View,st Stmt) uses alloc:
  if named: bind_to(v,st.a,false)
  else {indirect(v,place_slot);v.put(" = ")}
  v.expr(st.c);v.end_block()
+
+pkg branch_row(use v *View,row uint,declared bool) uses alloc:
+ if row<=seen:
+  if declared: v.line(seen)
+  return
+ // The assignment can leave only an empty row before the branch.
+ if !declared&&(seen==0||comments[seen-1]==NO):
+  if row_start>0: row_start--
+  out.truncate(row_start);lines.truncate(lines.len-1)
+ v.before(row);v.line(seen)

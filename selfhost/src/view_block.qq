@@ -58,9 +58,9 @@ _conditional(use v *View,b IfData) bool:
   st=stmts[ids[arm]]
   if st.line!=seen||st.kind!=SK_EXPR||(exprs[st.a].kind in EK_IF,EK_MATCH,EK_CATCH): return false
  true
-_branch(use v *View,b IfData,tail bool,dest uint=NO):
+_branch(use v *View,b IfData,tail bool,dest uint=NO,allow_inline bool=true):
  with tree
- if tail&&(dest==NO||lang==PY)&&_conditional(v,b):
+ if allow_inline&&tail&&(dest==NO||lang==PY)&&_conditional(v,b):
   if dest==NO: v.put("return ") else: bind_to(v,dest,false)
   v.inline_if(b,if dest==NO: return_ty else: view_names.expr_type(v,dest));return
  if b.th_n==0&&b.eb_n>0&&b.el_n==0&&!b.has_bind:
@@ -190,15 +190,16 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
    if fresh&&branch.eb_n==1:
     alt=stmts[ids[branch.eb_s]]
     if alt.kind==SK_EXPR&&view_lit.constant(tree,alt.a):
-     bind_to(v,st.a,true);v.expr(alt.a);v.line(seen)
+     bind_to(v,st.a,true);v.expr(alt.a);branch_row(v,e.line,true)
      branch.eb_n=0
      _branch(v,branch,true,st.a);return
-  if fresh&&lang!=PY:
+  declare=fresh&&lang!=PY
+  if declare:
    v.put(if lang==JS: "let " else: "var ");v.expr(st.a)
    if lang==GO {v.put(" ");view_go.branch_type(v,e)}
-   v.line(seen)
+  branch_row(v,e.line,declare)
   if e.kind==EK_MATCH: view_match.render(v,e.a,e.b,e.c,true,st.a)
-  else: _branch(v,ifs[e.a],true,st.a)
+  else: _branch(v,ifs[e.a],true,st.a,allow_inline=false)
   return
  if st.b in AO_ADD,AO_SUB&&target.kind==EK_IDENT&&(e.kind==EK_CATCH||e.kind==EK_IF&&ifs[e.a].bind=="$v"&&v.known(target.s)):
   tmp=_operand(v,st.c,allow_inline=true)
