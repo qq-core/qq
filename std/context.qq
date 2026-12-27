@@ -175,7 +175,7 @@ Context.done() bool uses io sync: is_canceled()||is_expired()
 /// The condition-variable loop and shared wake hub prevent missed wakeups.
 Context.wait_cancelled() uses alloc sync:
  hub=_state.as_ref().hub.clone()
- hub.wait_while(|_| !self.is_canceled())
+ hub.wait_signal(||!self.is_canceled())
 
 /// Check cancellation before deadline expiry.
 Context.err()!canceled|deadline uses io sync:
@@ -200,7 +200,7 @@ _wait_context_ready(a _WaitContextArg) uses alloc sync:
  announced=sync.atomic(0)
  hub=a.ctx._state.as_ref().hub.clone()
  // Announce under the hub lock so a notifier cannot pass the waiter before it sleeps.
- hub.wait_while(|_| {
+ hub.wait_signal(|| {
   if a.ctx.is_canceled() { false }
   else {
    if announced.xchg(1)==0 { _=a.ready.as_ref().inc() }
