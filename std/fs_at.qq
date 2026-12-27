@@ -1,8 +1,9 @@
 /// Descriptor-relative filesystem operations for paths without symlink traversal.
 
 // Probe returns 0 for POSIX handles, 2 for Windows identities and a negative value otherwise.
-pkg supported() bool uses io: sys_fs_at(-1,0,"","")==0
-pkg windows() bool uses io: sys_fs_at(-1,0,"","")==2
+pkg platform() int uses io: sys_fs_at(-1,0,"","")
+pkg supported() bool uses io: platform()==0
+pkg windows() bool uses io: platform()==2
 
 // Non-Windows hosts keep the lexical separator behavior.
 pkg win_prefix_decodes(p str) bool uses io: p.len<=0x7fff_ffff&&sys_fs_at(-1,13,p,"")!=0

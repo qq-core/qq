@@ -19,6 +19,11 @@ import std/str
 import std/vec
 
 main() int uses io alloc:
+ if arg(1)=="--detached-cwd":
+  status int=0
+  fs.copy_dir(arg(2),arg(3)) !io: status=21
+  fs.remove_all(arg(2)) !io: status+=22
+  return status
  rejected=false
  _=fs.list_dir("link") !io { rejected=true; fs.DirList{} }
  if !rejected: return 1
@@ -234,6 +239,20 @@ def traversal(cmd, work, settings):
     assert (work / "missing/nested/tree/value").read_text() == "new"
 
 
+def detached_cwd(cmd, work, settings):
+    cwd = work / "cwd"
+    cwd.mkdir(parents=True)
+    src = work / "source\\tree"
+    dst = work / "copy\\tree"
+    src.mkdir()
+    (src / "leaf").write_bytes(b"directory data")
+    # The executable starts after its working directory is removed.
+    run(["sh", "-c", 'rmdir "$1" && shift && exec "$@"', "sh", cwd,
+         *cmd, "--detached-cwd", src, dst], cwd, settings)
+    assert not src.exists()
+    assert (dst / "leaf").read_bytes() == b"directory data"
+
+
 def private_mode(cmd, tmp, settings, drop):
     # An owner with no search bit cannot resolve "." inside a new directory.
     kwargs = {}
@@ -400,6 +419,8 @@ def main():
                 binary.chmod(0o755)
                 if title == "probe":
                     traversal([*prefix, binary], tmp / target, settings)
+                    if target == "native" and platform.system() == "Linux":
+                        detached_cwd([binary], tmp / "detached-cwd", settings)
                 else:
                     private_mode([*prefix, binary], tmp, private, True)
             if platform.machine() == "x86_64":

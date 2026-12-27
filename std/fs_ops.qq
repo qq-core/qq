@@ -132,8 +132,11 @@ _remove_all_at(parent int,name str,depth uint)!io uses io alloc:
   fs_at.rmdir_at(parent,name)==0 else io
  else: fs_at.unlink_at(parent,name)==0 else io
 
-// Never let an environment override turn a literal POSIX backslash into a separator.
+// Known hosts need no working directory lookup, even for an absolute path with a backslash.
 pkg windows_path(path str) bool!io uses io alloc:
+ host=fs_at.platform()
+ if host==0||host==2: return host==2
+ // A host without the probe can still expose Windows paths through its current directory.
  if !(path.len>=2&&path[1]==':')&&!str.starts_with(path,"//")&&!str.contains(path,"\\"): return false
  cwd=os.cwd()?
  c=cwd.as_str()
