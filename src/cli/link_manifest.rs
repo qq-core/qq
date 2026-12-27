@@ -10,7 +10,7 @@ pub use bundles::BundleStage;
 use bundles::{BundleIdentity, stage_bundles, valid_bundle_path};
 use pkg_config::{Mode, tokens};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const MAX_ITEMS: usize = 256;
 
@@ -207,10 +207,21 @@ fn append_headers(
         let Some(path) = flag.strip_prefix("-I") else {
             return Err(format!("link_pkg_config_unsupported:{flag}"));
         };
-        if !valid_dir(path) || (!Path::new(path).is_absolute() && !valid_bundle_path(path, true)) {
+        if !valid_dir(path) {
             return Err("link_pkg_config_bad_dir".into());
         }
-        let path = root.join(path);
+        let path = if Path::new(path).is_absolute() {
+            PathBuf::from(path)
+        } else {
+            let relative = path.trim_start_matches("./");
+            if matches!(relative, "" | ".") {
+                root.to_path_buf()
+            } else if valid_bundle_path(relative, true) {
+                root.join(relative)
+            } else {
+                return Err("link_pkg_config_bad_dir".into());
+            }
+        };
         let path = path.to_str().ok_or("link_pkg_config_bad_dir")?;
         if !dirs.iter().any(|dir| dir == path) {
             dirs.push(path.into());

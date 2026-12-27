@@ -36,7 +36,7 @@ def make_sdk(root, cc, ar):
     (sdk / f"lib/pkgconfig/{MODULE}.pc").write_text(
         f"prefix={sdk}\nlibdir=${{prefix}}/lib\nincludedir=${{prefix}}/include\n"
         "Name: qq fixture SDK\nDescription: Custom prefix fixture\nVersion: 1.0.0\n"
-        'Libs: -L"${libdir}" -lqq_fixture_sdk\nCflags: -I"${includedir}" -Iheaders\n',
+        'Libs: -L"${libdir}" -lqq_fixture_sdk\nCflags: -I"${includedir}" -I. -I./headers\n',
         encoding="utf-8",
     )
     return sdk, lib
@@ -46,10 +46,11 @@ def make_bridge(root, name, offset, *, link_sdk):
     bridge = root / name
     (bridge / "src").mkdir(parents=True)
     (bridge / "headers").mkdir()
-    (bridge / "headers/qq_fixture_local.h").write_text(f"#define BRIDGE_OFFSET {offset}\n")
+    (bridge / "qq_fixture_root.h").write_text("#define BRIDGE_BASE 1\n")
+    (bridge / "headers/qq_fixture_local.h").write_text(f"#define BRIDGE_OFFSET {offset - 1}\n")
     (bridge / "bridge.c").write_text(
-        "#include <qq_fixture_sdk.h>\n#include <qq_fixture_local.h>\n"
-        f"int {name}_value(void) {{ return sdk_value() + BRIDGE_OFFSET; }}\n"
+        "#include <qq_fixture_sdk.h>\n#include <qq_fixture_root.h>\n#include <qq_fixture_local.h>\n"
+        f"int {name}_value(void) {{ return sdk_value() + BRIDGE_BASE + BRIDGE_OFFSET; }}\n"
     )
     (bridge / "src/lib.qq").write_text(
         f'extern "{name}_value" bridge_value() i32 uses io\n'
@@ -185,7 +186,7 @@ def check(qq, qqc, pkg_config, cc, ar, root):
         run(tool, ["run", "-t", "native", "src/main.qq"], app, env)
         assert sorted(trace.read_text().splitlines()) == [f"--cflags-only-I {MODULE}", f"--libs {MODULE}"]
         trace.unlink()
-        split = dict(env, QQ_TEST_INCLUDE_OUTPUT=f'-I {shlex.quote(str(sdk / "include"))} -I headers',
+        split = dict(env, QQ_TEST_INCLUDE_OUTPUT=f'-I {shlex.quote(str(sdk / "include"))} -I ./ -I ./headers',
                      QQ_TEST_LIB_OUTPUT=f'-L {shlex.quote(str(sdk / "lib"))} -l qq_fixture_sdk')
         run(tool, ["run", "-t", "native", "src/main.qq"], app, split)
         assert sorted(trace.read_text().splitlines()) == [f"--cflags-only-I {MODULE}", f"--libs {MODULE}"]
@@ -201,6 +202,7 @@ def check(qq, qqc, pkg_config, cc, ar, root):
         subprocess.run([out], check=True, timeout=30)
         for flags, error in (("-DLOCAL_FLAG", "link_pkg_config_unsupported:-DLOCAL_FLAG"),
                              ("-I ../headers", "link_pkg_config_bad_dir"),
+                             ("-I ./../headers", "link_pkg_config_bad_dir"),
                              ("-I", "link_pkg_config_unsupported:-I")):
             run(tool, ["run", "-t", "native", "src/main.qq"], app,
                 dict(env, QQ_TEST_INCLUDE_OUTPUT=flags), error=error)

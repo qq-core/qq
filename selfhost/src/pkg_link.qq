@@ -139,10 +139,17 @@ _scan_headers(sp *Pool,raw,root str,dirs *Vec<str>,err *str) bool uses io alloc 
    sp.take(&forward)
   else: dir
   absolute=if win: source_path.volume(normalized)>0 else: dir[0]=='/'
-  if !absolute&&!bundle_path(dir,true):
+  if absolute:
+   _push_unique(sp,dirs,dir)
+   continue
+  while str.starts_with(dir,"./"): dir=dir[2..]
+  if dir.len==0||dir==".":
+   _push_unique(sp,dirs,root)
+  elif bundle_path(dir,true):
+   _push_unique(sp,dirs,pkg_cache.join_raw(sp,root,dir))
+  else:
    *err="link_pkg_config_bad_dir"
    return false
-  _push_unique(sp,dirs,if absolute: dir else: pkg_cache.join_raw(sp,root,dir))
  true
 
 _tool_flags(sp *Pool,output *os.Output,name str,err *str) str uses alloc:
