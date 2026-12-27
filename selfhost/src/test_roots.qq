@@ -34,7 +34,7 @@ project(sp *Pool, roots *Vec<str>, affected bool) bool uses io alloc mem:
  entry,msg=cli_aux.project_entry(sp,&mf)
  if msg.len>0 { io.eprintln(msg); return false }
  if !_append(sp,roots,entry,mf.src_dir,mf.root,affected): return false
- roots.sort_by(|a,b| str.cmp(*a,*b))
+ roots.sort()
  true
 
 // Bind qualified names to one source file. An import alias, a package
@@ -212,7 +212,7 @@ project_workspace(sp *Pool, roots *Vec<str>, ws *Workspace, query str) bool uses
  for member in members:
   dir=pkg_cache.join_raw(sp,root,member)
   if !_member(sp,dir,roots,ws): return false
- roots.sort_by(|a,b| str.cmp(*a,*b))
+ roots.sort()
  if ws.prefix.len>0 && ws.path.len==0:
   if ws.candidates.len>0:
    for file in *roots:
