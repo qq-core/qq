@@ -127,6 +127,38 @@ def check_imports(binaries, sdk):
             "mc_rv64", "mc_rv64_call", "mc_rv64_state", "mc_x64", "pe_iat", "refine", "rel", "scan", "smt",
             "x64_decode", "x64_loops", "x64_return", "x64_scalar", "x64_state",
         ),
+        "a64": (
+            "asm", "atomic", "byte", "cfi", "checked_read", "crc", "div", "div_pair", "ext_call", "f32", "fp_peep",
+            "fs_at", "licm_addr", "linux", "linux_alloc", "linux_args", "linux_cap", "linux_fs", "linux_net",
+            "linux_proc", "linux_reactor", "linux_signal", "linux_sync", "lock_range", "long_eq", "macho",
+            "macos_accept", "macos_reactor", "macos_signal", "map", "map_fields", "move", "opt10", "opt10_licm",
+            "opt12", "opt12_emit", "opt14", "opt6", "opt6_p1", "opt6_p1_aux", "opt6_p1_mem", "opt7", "opt9",
+            "opt9_cfg", "opt9_sub", "poll", "readonly", "reg", "rt", "rt_cap", "rt_ext", "rt_proc", "scalar",
+            "sha2", "sw", "sw_cold",
+        ),
+        "rv": (
+            "bits", "branch", "const_clear", "inline_copy", "int", "lvn", "peep", "slice", "stlf", "unpack",
+        ),
+        "rv32": (
+            "asm", "emit_retry",
+        ),
+        "rv64": (
+            "args", "asm", "bt", "cap", "fd", "fs_at", "linux_sync", "lock_range", "net", "proc", "reactor",
+            "relax", "ret_copy", "rt", "sha2", "signal",
+        ),
+        "wasm": (
+            "abi", "bind", "cond", "enc", "entry", "f32", "fold", "interval", "isa", "loop", "modopt", "node",
+            "opt", "outline", "peep", "scalar", "trace", "wasi_args", "wasi_io", "web", "web_actions",
+            "web_events", "web_features", "web_gl", "web_media", "web_surface", "web_worker", "webaudio", "webgl",
+        ),
+        "x64": (
+            "arith_pair", "asm", "bounds", "bt", "cfi", "compact", "copy_loop", "count", "crc", "ext_norm",
+            "fp_vec", "frame_alu", "fs_at", "icf", "linux_alloc", "linux_cap", "linux_fs", "linux_net",
+            "linux_proc", "linux_reactor", "linux_signal", "lit_iter", "lock_range", "mul_add", "narrow_div",
+            "narrow_logic", "opt2", "ret_copy", "rev_scan", "rmw", "rt_linux", "rt_sys", "rt_win", "scalar",
+            "scalar_rhs", "sha2", "simd", "simd_enc", "stack_idx", "trap", "vec", "win_args", "win_cap", "win_fs",
+            "win_net", "win_proc", "win_signal",
+        ),
     }
     clean = tuple(source / f"{prefix}_{name}.qq" for prefix, names in groups.items() for name in names)
     mir = (
