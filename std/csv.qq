@@ -261,9 +261,9 @@ Reader._next_field<R>(scratch *str.Buf) ?R!badquote uses alloc:
 /// The field is consumed before a numeric error is reported. Plain fields remain borrowed and do not grow `scratch`.
 Reader.next_u64(scratch *str.Buf) ?uint!badquote|badint uses alloc:
  if pos<src.len&&!_bad_delim(delim):
-  if hit=cs.u64_field(src,&pos,delim,&trailing) {scratch.clear();return hit}
- field=next_field(scratch)? else return none
- str.parse_u64_strict(field.val)?
+  cursor uint=pos;more=false
+  if hit=cs.u64_field(src,&cursor,delim,&more) {scratch.clear();pos=cursor;trailing=more;return hit}
+ field=next_field(scratch)? else return none;str.parse_u64_strict(field.val)?
 /// Reports whether the previous field read left another field in the same row.
 Reader.more_fields() bool: trailing
 /// Reads strict signed decimal without growing `scratch` for plain fields.
