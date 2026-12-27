@@ -156,6 +156,7 @@ pkg put_small_req(dst []byte, method, host str, port uint, path, authority str, 
 
 _https_once(address str,max_body,dl uint) (str.Buf,uint,str.Buf)!io|fetch|limit uses net io alloc:
  u,target=url.parse_target(address) !badurl { fail fetch }
+ if _url_host.has_ipvfuture(address): fail fetch
  if u.scheme!="https": fail fetch
  host_buf=str.buf_new(); host=u.host
  if str.index_of_byte(host,'%')!=none { host_buf=_url_host.normalize(host); host=host_buf.as_str() }

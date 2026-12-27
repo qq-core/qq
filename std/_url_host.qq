@@ -10,6 +10,14 @@ _hex(c byte) ?uint:
 _unreserved(c byte) bool:
  ('A' <= c <= 'Z') || ('a' <= c <= 'z') || ('0' <= c <= '9') || c in '-', '.', '_', '~'
 
+// RFC 3986 permits IPvFuture syntax, but these clients only dial DNS and IP hosts.
+pkg has_ipvfuture(address str) bool:
+ i=0
+ while i<address.len&&address[i]!=':': i++
+ if i+3>address.len||address[i+1..i+3]!="//": return false
+ i+=3
+ i<address.len&&address[i]=='['&&i+1<address.len&&address[i+1] in 'v','V'
+
 /// Decodes percent escapes only when they encode RFC 3986 unreserved bytes.
 /// Reserved escapes stay unchanged so authority delimiters cannot be created.
 pkg normalize(s str) str.Buf uses alloc:
@@ -30,3 +38,5 @@ test "host normalization decodes unreserved escapes only":
  assert(normalize("127.0.0.%31").as_str() == "127.0.0.1")
  assert(normalize("a%41.example").as_str() == "aA.example")
  assert(normalize("a%2fb").as_str() == "a%2fb")
+ assert(has_ipvfuture("http://[v1.fe80:bar]/")&&has_ipvfuture("https://[Vf.foo]:443"))
+ assert(!has_ipvfuture("http://v1.example/")&&!has_ipvfuture("http://[::1]/"))

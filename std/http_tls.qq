@@ -6,6 +6,7 @@ import std/http: TlsDialErr
 import std/net
 import std/str
 import std/tls_net
+import std/_url_host
 import std/url
 import std/vec
 
@@ -69,7 +70,7 @@ Client.request(method,address str,headers str="",body str="",max_body uint=4_194
  timeout_ms int=http.DEFAULT_TLS_REQUEST_TIMEOUT_MS,connect_ip str="") http.Resp!badurl|TlsDialErr uses io net alloc:
  if _closed: fail closed
  deadline=net.deadline_after(timeout_ms)?
- u,raw=url.parse_target(address)?
+ u,raw=url.parse_target(address)?; if _url_host.has_ipvfuture(address): fail badurl
  if u.scheme!="https": fail badurl
  if method=="CONNECT": fail badhttp
  path=str.buf_new()
@@ -99,4 +100,10 @@ test "a connection address must be numeric before CA loading":
  use c=client("/dev/null")
  invalid=false
  _=c.request("GET","https://service.example.test/",connect_ip="localhost") !net: invalid=true
+ assert(invalid&&c.idle()==0)
+
+test "unsupported IPvFuture literals fail before CA loading":
+ use c=client("/dev/null")
+ invalid=false
+ _=c.request("GET","https://[v1.fe80:bar]/") !badurl { invalid=true; http.Resp{} } !_ { http.Resp{} }
  assert(invalid&&c.idle()==0)

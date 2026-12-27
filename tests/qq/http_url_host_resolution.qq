@@ -12,6 +12,11 @@ _serve_one(arg uint):
  http.write_resp_timeout(&c, 200, "text/plain", "ok", 5000) !_: {}
  store(a[1] as *uint, 1)
 
+_reject_ipvfuture() bool:
+ failed=false
+ body=http.get_url("http://[v1.fe80:bar]/",16,1) !badurl { failed=true; str.buf_new() } !fetch { return false } !limit { return false } !io { return false }
+ body.close(); failed
+
 test "get_url resolves an unreserved percent escape in the URI host":
  sv = http.serve_listen("127.0.0.1", 0)?
  port = sv.port()?
@@ -28,3 +33,6 @@ test "get_url resolves an unreserved percent escape in the URI host":
  assert(body == "ok")
  th.close()
  assert(done == 1)
+
+test "get_url rejects unsupported IPvFuture before dialing":
+ assert(_reject_ipvfuture())

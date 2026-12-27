@@ -320,7 +320,7 @@ del(host str, port uint, path str, max_body uint) Resp!net|badhttp|limit uses al
 /// Fetch an HTTP(S) URL into an owned buffer, up to max_body bytes.
 /// HTTP and HTTPS use native clients and return only 2xx bodies.
 get_url(address str, max_body uint = 4194304, timeout_s uint = 15) str.Buf!badurl|fetch|limit|io uses net io alloc:
- u, target = url.parse_target(address)?; 0 < timeout_s <= 86400 else badurl
+ u, target = url.parse_target(address)?; if _url_host.has_ipvfuture(address): { fail badurl }; 0 < timeout_s <= 86400 else badurl
  if u.scheme == "https": return http_wire.https_get(address, max_body, timeout_s)?
  host_buf = str.buf_new(); host = u.host; if str.index_of_byte(host, '%') != none { host_buf = _url_host.normalize(host); host = host_buf.as_str() }
  path = url.normalize_path(u.path)
