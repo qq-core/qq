@@ -3,6 +3,7 @@ import std/serde_view as sv
 import std/str
 
 struct Patch: name,count,note Field
+struct Note: text str.Buf,count byte
 
 test "PATCH keeps omissions, clears nulls and replaces optional owners only on success":
  p=read<Patch>("{\"note\":null,\"count\":257}")?
@@ -23,6 +24,13 @@ test "PATCH keeps omissions, clears nulls and replaces optional owners only on s
  if n=name: assert(n.as_str()=="a\tb")
  else: assert(false)
  if n=note: assert(n.len==0)
+ else: assert(false)
+
+ r=read<Patch>("{\"note\":{\"text\":\"staged\",\"count\":257}}")?
+ saved ?Note=Note{text=str.buf_from("old") count=3}
+ failed=false
+ sv.patch(r.note,&saved) !overflow {failed=true} !_ {assert(false)}
+ if n=saved: assert(failed&&n.text.as_str()=="old"&&n.count==3)
  else: assert(false)
 
 test "optional and required nullable fields distinguish absence and bad values":
