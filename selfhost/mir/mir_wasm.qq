@@ -2,7 +2,7 @@
 /// address, argument address, view table address and view count. Each view
 /// is two little-endian u32 words. The result status matches the native ABI.
 import ast;import wasm_enc as w;import wasm_scalar;import mir_flow;import mir_ir.*;import mir_alloc.*
-import std/str;import std/vec;import mir_entry;import tys;import wasm_peep: r_uleb
+import std/str;import std/vec;import mir_entry;import tys;import bk_util;import wasm_peep: r_uleb
 
 OUT=0;ARGS=1;TABLE=2;COUNT=3;MEMORY=4
 // A loop covers its header up to, but not including, limit. Labels
@@ -10,14 +10,40 @@ OUT=0;ARGS=1;TABLE=2;COUNT=3;MEMORY=4
 struct Label: first,limit,parent,count,base uint
 Label.depth() uint: base+count+(limit!=0) as uint
 
+struct Loop: active bool,op uint,step Step,literal ?uint
+
 struct Emit:
  b str.Buf
  blocks,current,nested,head uint
  labels Vec<Label>
+ loop Loop
  dispatch,direct bool
  params,pc,descriptor,first,trap,held,cycle uint
  args Vec<mir_entry.Argument>
 Emit.close() uses alloc {b.close();labels.close();args.close()}
+
+// Keep the entry check and the latch conditional for a single-block
+// loop. The checked plan supplies the same operands after either edge.
+Emit.arrange(m const *Mir,p const *Plan,order *mir_flow.Layout) Loop:
+ if m.blocks.len!=4: return Loop{}
+ hi=order.id(1);bi=order.id(3);xi=order.id(2)
+ pre=m.blocks[0].term;latch=m.blocks[bi].term;exit=m.blocks[xi].term
+ if pre.kind!=JUMP||pre.yes.target!=hi||latch.kind!=JUMP||latch.yes.target!=hi||exit.kind!=RET:
+  return Loop{}
+ h=m.blocks[hi];t=h.term;tail=p.tails[hi]
+ if !mir_flow.direct_test(m,p,h,tail)||t.yes.target!=bi||t.no.target!=xi: return Loop{}
+ if tail.yes.first!=tail.yes.end||tail.no.first!=tail.no.end: return Loop{}
+ s=p.steps[t.value]
+ if s.save!=ABSENT: return Loop{}
+ first=h.first+h.params
+ literal ?uint=none
+ if t.value!=first:
+  if t.value!=first+1||p.steps[first].save!=ABSENT: return Loop{}
+  k=mir_flow.right_literal(self,m,p,order,first,true) else return Loop{}
+  literal=k
+ order.ids[1]=bi;order.ids[2]=hi;order.ids[3]=xi
+ order.ranks[bi]=1;order.ranks[hi]=2;order.ranks[xi]=3
+ Loop{active=true op=m.code[t.value].op step=s =literal}
 
 // Number the forward labels owned by each loop. A branch into a loop
 // body or two crossing ranges still need the general dispatcher.
@@ -93,7 +119,8 @@ Emit.start(m const *Mir,p const *Plan,order *mir_flow.Layout) bool uses alloc:
  held=ABSENT
  blocks=m.blocks.len
  if blocks>10000: return false
- if blocks>1&&!structure(m,order):
+ loop=arrange(m,p,order)
+ if !loop.active&&blocks>1&&!structure(m,order):
   // Reverse postorder can put an outer latch inside the inner loop.
   // Retry the verified source order before resorting to a dispatcher.
   labels.clear()
@@ -179,6 +206,10 @@ Emit.close_loops(bi uint) uses alloc:
 
 Emit.block(bi uint) uses alloc:
  current=bi
+ if loop.active:
+  if bi==1 {w.op(&b,w.LOOP);w.op(&b,w.VOID)}
+  elif bi==3 {w.op(&b,w.END);w.op(&b,w.END)}
+  return
  if dispatch {w.op(&b,w.END);return}
  if blocks==1: return
  close_loops(bi)
@@ -203,6 +234,7 @@ Emit.operation(op uint,s Step,literal ?uint,dead bool,check bool=false) uses all
  if check {w.lget(&b,first+s.y);w.op(&b,w.I64_EQZ);fail_if(DIV_ZERO)}
  w.lget(&b,first+s.y);w.op(&b,wasm_scalar.i64_opcode(op,false))
 Emit.depth(target uint) uint uses alloc:
+ if loop.active: return 0
  if !dispatch: return labels[current].depth()-labels[target].base-1+nested
  if target>current: return target-current-1+nested
  // Only a backward transfer reads pc. It always sets pc here first.
@@ -217,6 +249,11 @@ Emit.condition(src,target uint) uint uses alloc {take(src);w.op(&b,w.I32_WRAP);b
 Emit.otherwise(mark uint) bool uses alloc {w.op(&b,w.END);nested=0;true}
 Emit.jump(target,next uint) uses alloc:
  flush()
+ if loop.active&&current==0:
+  w.op(&b,w.BLOCK);w.op(&b,w.VOID)
+  operation(bk_util.inv_cmp(loop.op),loop.step,loop.literal,false)
+  w.br_if(&b,0)
+  return
  if target!=next {d=depth(target);w.br(&b,d)}
 
 Emit.move(src,dst uint) uses alloc:
