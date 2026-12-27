@@ -11,7 +11,7 @@ Check `qq --version` and use the project SDK. Start at the requested file or `qq
 
 - Import modules at file scope. `import std/fs` and `use f=fs.open(path)?` open a file and close it at scope exit. Functions start with their name, not `fn`. Write `add(x,y uint) uint: x+y`. Effects follow the result. Use `rc int=0` for signed exit codes.
 - `byte`, `half`, `word` and `uint` are unsigned. `int` is signed. `T[N]` is an array, `[]T` a writable slice and `const []T` a read-only slice. `str` is a read-only byte view and can be passed directly to `const []byte` parameters. Byte literals include `'a'`, `'\\'` and `'\n'`.
-- After `:` write one statement or indent one space. Use `if ok { ... }` for several inline statements and `if true:` for a shorter scope. `v=if ok: a else: b` yields a value. `x=opt else return 0` unwraps. Use `Pt{1,2}` for a record literal or `p Pt=.{1,2}`. Only loops such as `for x in xs:` take `break` and `continue`. Use `move || { ... }` or indent after `move ||:`.
+- After `:` write one statement or indent one space. Use `if ok { ... }` for an inline block or `if true:` to shorten a scope. `v=if ok: a else: b` yields a value. `x=opt else return 0` unwraps. Omit `pub` on fields. Write `Pt{1,2}` or `p Pt=.{1,2}`. `break` and `continue` need a loop. Indent after standalone `move ||:`. Brace multiline closure arguments.
 - Chain branches with `elif`. Use `pub import parse: decode` to re-export a public name. At statement start, `use name = value` declares an ownership binding.
 - File-scope constants use `const X:uint=1`. Local types follow the name. `rbuf byte[16384]` is a zeroed array. List each array element.
 - Use `opt ?? v` on `none`. Exit with `opt ?? return v`, `opt ?? fail tag`, `opt ?? break` or `opt ?? continue`. Put setup before a direct exit in `opt ?? { ... }`. Inside braces, including closures and handlers, nest `if ok { ... }` and `while ok { ... }`.
@@ -26,7 +26,7 @@ Check `qq --version` and use the project SDK. Start at the requested file or `qq
 - E130 and E132 describe borrow conflicts. Run `qq ownership NAME --full --json FILE` for their binding details.
 - Public callers declare effects such as `uses io alloc`. Raw pointer arithmetic and loads need `mem` or `trust`. `trust` masks only `mem`.
 - Values crossing threads must be `Send`. Values in `par.shared` also need `Sync` (E134). Share a `Chan<T>` with `par.shared(sync.chan<T>(cap))`. Clone the handle per worker and use `.as_ref()` for channel operations. Use `par.shared_lock(v)` for `with_mut` or a named `.lock()` guard. Finish using `.as_mut()` before calling `.close()` on the guard.
-- Move owning locals into a worker's job record with `group.go(run_job, .{title=title body=body})?`. The worker takes the record by value. `use group=par.scope()` joins workers on scope exit.
+- `group.go(run_job, .{title=title body=body})?` moves a job to a worker. In the worker, `job.title.take()` transfers a `Buf`. `use group=par.scope()` joins on scope exit.
 - For URL percent escapes, use `std/url` and `url.decode(s)?`. A literal `+` stays `+`. `json.obj_iter` yields raw key text. Keep an `fs.DirList` alive while using its names.
 
 ## Find standard library APIs
