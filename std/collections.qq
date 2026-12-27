@@ -274,21 +274,22 @@ StrSet.remove(k str) bool:
   p = (p + 1) & mask
  false
 
+StrSet._append_keys(keys const []str) uses alloc:
+ for i..keys.len: _ = add(keys[i])
+StrSet._intersect_keys(keys const []str, other const *StrSet) uses alloc:
+ for i..keys.len { k = keys[i]; if other.has(k): _ = add(k) }
+StrSet._diff_keys(keys const []str, other const *StrSet) uses alloc:
+ for i..keys.len { k = keys[i]; if !other.has(k): _ = add(k) }
 /// Adds every element of `self` and `other` into `out`.
 StrSet.union_into(other const *StrSet, out *StrSet) uses alloc:
- for i.._keys.len: _ = out.add(_keys[i])
- for i..other._keys.len: _ = out.add(other._keys[i])
-
+ out._append_keys(_keys.as_slice())
+ out._append_keys(other._keys.as_slice())
 /// Adds elements present in both `self` and `other` into `out`.
 StrSet.intersect_into(other const *StrSet, out *StrSet) uses alloc:
- if _keys.len <= other._keys.len:
-  for i.._keys.len { k = _keys[i]; if other.has(k): _ = out.add(k) }
- else:
-  for i..other._keys.len { k = other._keys[i]; if has(k): _ = out.add(k) }
-
+ if _keys.len <= other._keys.len: out._intersect_keys(_keys.as_slice(), other)
+ else: out._intersect_keys(other._keys.as_slice(), self)
 /// Adds elements present in `self` but not `other` into `out`.
-StrSet.diff_into(other const *StrSet, out *StrSet) uses alloc:
- for i.._keys.len { k = _keys[i]; if !other.has(k): _ = out.add(k) }
+StrSet.diff_into(other const *StrSet, out *StrSet) uses alloc: out._diff_keys(_keys.as_slice(), other)
 
 /// Returns true iff every element of `self` is in `other`.
 StrSet.is_subset(other const *StrSet) bool:

@@ -1,0 +1,26 @@
+import std/collections
+import std/str
+
+test "string set algebra grows the destination and preserves borrowed keys and order":
+ source=str.buf_from("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+ text=source.as_str()
+ left=collections.str_set()
+ right=collections.str_set()
+ for i in 0..20: assert(left.add(text[i..i+4]))
+ for i in 10..31: assert(right.add(text[i..i+4]))
+ left_keys=left.as_slice()
+ right_keys=right.as_slice()
+ united=collections.str_set()
+ common=collections.str_set()
+ different=collections.str_set()
+ assert(united.add("existing")&&common.add("existing")&&different.add("existing"))
+ left.union_into(&right,&united)
+ right.intersect_into(&left,&common)
+ left.diff_into(&right,&different)
+ assert(left_keys.len==20&&right_keys.len==21)
+ assert(united.len()==32&&common.len()==11&&different.len()==11)
+ assert(united.as_slice()[0]=="existing"&&common.as_slice()[0]=="existing"&&different.as_slice()[0]=="existing")
+ for i in 0..31: assert(united.as_slice()[i+1]==text[i..i+4])
+ for i in 0..10:
+  assert(common.as_slice()[i+1]==text[i+10..i+14])
+  assert(different.as_slice()[i+1]==text[i..i+4])
