@@ -81,7 +81,6 @@ impl Checker<'_> {
             && matches!(res, Some(ExprRes::MethodCall { .. }))
             && matches!(arena.get_expr(*callee).0, Expr::Field { base, .. } if recv == Some(*base))
             && let (Some(a), Some(b)) = (args.get(i - 1), args.get(j - 1))
-            && [a, b].iter().all(|arg| matches!(arena.get_expr(arg.value).0, Expr::Slice { .. }))
             && groups.iter().enumerate().all(|(k, g)| g.mutations.is_empty() && g.arenas.is_empty()
                 && (k == 0 || k == i || k == j || g.borrows.is_empty()))
         {

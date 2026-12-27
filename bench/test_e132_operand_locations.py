@@ -20,6 +20,9 @@ FSTRING = ('import std/str\ntouch(b *str.Buf) uint uses alloc:\n b.push("q")\n b
 SLICE_METHOD = ('struct Counter: n uint\n'
                 'Counter.mix(dst []uint,src const []uint,k uint=1) { n++; dst[0]+=src[0]+n+k }\n')
 SLICE_CALL = SLICE_METHOD + 'run(a []uint,m uint):\n c=Counter{}\n'
+BUF_METHOD = ('import std/str\nstruct Store: count uint\n'
+              'Store.put(raw str, out *str.Buf) uses alloc: out.push(raw)\n')
+BUF_PAIR = 'check_pair(s *Store) uses alloc:\n b=str.buf_from("ping")\n'
 ARENA_MIXED = (
     'import std/mem\nconsume(s str,p *mem.Arena,a,b *uint) uses alloc:\n _=s.len\n p.reset()\n'
     ' *a=1\n *b=2\nf() uses alloc:\n use pool=mem.arena_new(32)\n s=pool.dup("view") ?? ""\n x=1\n'
@@ -76,6 +79,20 @@ CASES = (
          SLICE_METHOD + "Counter.run(a []uint,m uint): mix(src=a[..m],dst=a[..m])\n", "a", (3, 31)),
     Case("method_slice_mutating_bound", "step(p *uint) uint { *p+=1; *p }\n" + SLICE_CALL
          + " c.mix(src=a[..step(&m)],dst=a[..m])\n", "a", (6, 2)),
+    Case("method_view_and_address", BUF_METHOD + BUF_PAIR + ' s.put(b.as_str(), &b)\n', "b", (6, 20), (6, 8)),
+    Case("method_view_and_address_named",
+         BUF_METHOD + BUF_PAIR + ' s.put(out=&b, raw=b.as_str())\n', "b", (6, 20), (6, 12)),
+    Case("method_free_view_and_address",
+         BUF_METHOD + 'view(b const *str.Buf) str: b.as_str()\n' + BUF_PAIR
+         + ' s.put(view(&b), &b)\n', "b", (7, 18), (7, 8)),
+    Case("method_pointer_pair_with_default",
+         'struct Store: n uint\nStore.put(out *uint, source const *uint, k uint=1+2): *out=*source+k\n'
+         'test_pair(s *Store,p *uint): s.put(p,p)\n', "p", (3, 38), (3, 36)),
+    Case("method_address_with_nested_write",
+         BUF_METHOD + 'choose(b *str.Buf) uint uses alloc:\n b.push("x")\n 0\n' + BUF_PAIR
+         + ' slots=[str.buf_new()]\n s.put(b.as_str(), &slots[choose(&b)])\n', "b", (10, 2)),
+    Case("method_view_and_distinct_address",
+         BUF_METHOD + BUF_PAIR + ' out=str.buf_new()\n s.put(b.as_str(), &out)\n'),
     Case("omitted_computed_default", DEFAULT + " set(&x,&x)\n", "x", (6, 9), (6, 6)),
     Case("explicit_computed_operand", DEFAULT + " set(&x,&x,1+2)\n", "x", (6, 2)),
     Case("ambiguous_pair",
