@@ -32,6 +32,37 @@ config() Config uses io:
  if flag: s="def"
  out
 """
+    yield "scan_parameter", [], """scan(s str) Vec<str> uses alloc:
+ parts=vec.new<str>()
+ while s.len>0:
+  parts.push(s[..1])
+  s=s[1..]
+ parts
+"""
+    yield "byte_parameter", [], """read(s bytes) byte:
+ part=s[..1]
+ s=s[1..]
+ part[0]
+"""
+    yield "descriptor_address", [("E130", 4, 4)], """read(s,t str) uint:
+ p=&s
+ s=t
+ (*p).len
+"""
+    yield "rebound_backing", [("E130", 7, 2)], """read(s str) uint:
+ data=[65 as byte,66 as byte]
+ s=data[..] as str
+ tail=s[1..]
+ s=""
+ data[1]=67
+ tail.len
+"""
+    yield "rebound_element", [("E130", 5, 2)], """read(s bytes) byte:
+ p=s[..]
+ s=s[1..]
+ s[0]=0
+ p[1]
+"""
     yield "local_escape", [("E122", 1, 1)], """tail() str:
  data=[65 as byte,66 as byte,67 as byte]
  s=data[..] as str

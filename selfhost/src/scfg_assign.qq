@@ -1,162 +1,167 @@
 /// Physical addresses and frame-backed assignments in the Safety CFG.
-import scfg_sum_util; import safety_util; import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import std/vec
+import scfg_sum_util;import safety_util;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import std/vec
 
-pkg same_site(a,b ScfgSpan) bool: a.file==b.file && a.line==b.line && a.col==b.col
+pkg same_site(a,b ScfgSpan) bool: a.file==b.file&&a.line==b.line&&a.col==b.col
 
-// Rebinding a slice parameter leaves the caller's backing intact.
+// Rebinding a slice or string parameter leaves the caller's backing intact.
 // Keep invalidating loans when the descriptor's address was taken.
-_slice_rebind(sm *Sema, cfg const *Scfg, st *ScfgState, dst,target uint) bool:
+_slice_rebind(sm *Sema,cfg const *Scfg,st *ScfgState,dst,target uint) bool:
  if dst>=cfg.places.len: return false
  p=cfg.places[dst]
- if p.root_kind!=SC_ROOT_PARAM || p.projection_n!=0 || p.root==0 || st.is_addressed(target): return false
+ if p.root_kind!=SC_ROOT_PARAM||p.projection_n!=0||p.root==0||st.is_addressed(target): return false
  if p.root>param_count(sm,cfg.fn_id): return false
  ty=sm.fparams[sm.fns[cfg.fn_id].par_s+p.root-1].ty
- ty<sm.tys.len && sm.tys[ty].kind==K_SLICE
+ ty<sm.tys.len&&sm.is_slice_like(ty)
 
 // Clearing a receiver pointer preserves a direct copy of its value.
 // Keep the dependency so later writes and cleanup can still invalidate it.
-_saved_pointer(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, target uint) uint:
- if st.trust_depth==0 || key_root_only(target)!=((SC_ROOT_PARAM as uint)<<56) || (target & (1<<52))!=0: return NO
- if op.dst>=cfg.places.len || cfg.places[op.dst].projection_n!=1 || op.origin_expr>=sm.ctx.exprs.len || op.origin_expr>=sm.einfo.len: return NO
+_saved_pointer(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,target uint) uint:
+ if st.trust_depth==0||key_root_only(target)!=((SC_ROOT_PARAM as uint)<<56)||(target & (1<<52))!=0: return NO
+ if op.dst>=cfg.places.len||cfg.places[op.dst].projection_n!=1: return NO
+ if op.origin_expr>=sm.ctx.exprs.len||op.origin_expr>=sm.einfo.len: return NO
  pi=cfg.places[op.dst].projection_s
- if pi>=cfg.projections.len || cfg.projections[pi].kind!=SC_PROJ_FIELD: return NO
+ if pi>=cfg.projections.len||cfg.projections[pi].kind!=SC_PROJ_FIELD: return NO
  ex=sm.ctx.exprs[op.origin_expr]
- if ex.kind!=EK_CAST || ex.b>=sm.ctx.exprs.len: return NO
- n=sm.ctx.exprs[ex.b]; ty=sm.einfo[op.origin_expr].ty
- if n.kind!=EK_INT || n.ival!=0 || ty>=sm.tys.len || sm.tys[ty].kind!=K_PTR || st.current_op==0: return NO
+ if ex.kind!=EK_CAST||ex.b>=sm.ctx.exprs.len: return NO
+ n=sm.ctx.exprs[ex.b];ty=sm.einfo[op.origin_expr].ty
+ if n.kind!=EK_INT||n.ival!=0||ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR||st.current_op==0: return NO
  // Only scalar snapshots may intervene between the copy and the reset.
  i=st.current_op-1
  while i>1:
-  i--; prev=cfg.ops[i]
+  i--;prev=cfg.ops[i]
   if prev.block!=op.block: return NO
-  if prev.kind==SC_CHECK_SEND || (prev.kind==SC_TRUST && prev.subkind==SC_TRUST_ENTER): continue
+  if prev.kind==SC_CHECK_SEND||(prev.kind==SC_TRUST&&prev.subkind==SC_TRUST_ENTER): continue
   if !(prev.kind in SC_ASSIGN,SC_COPY): return NO
   k=place_key(cfg,prev.dst)
   if k!=key_root_only(k): return NO
   if key_root_kind(k)==SC_ROOT_TEMP: continue
-  if key_root_kind(k)!=SC_ROOT_LOCAL || prev.kind!=SC_ASSIGN || prev.subkind!=AO_SET: return NO
-  if prev.origin_expr<sm.einfo.len && scfg_sum_util.is_scalar_ty(sm,sm.einfo[prev.origin_expr].ty): continue
+  if key_root_kind(k)!=SC_ROOT_LOCAL||prev.kind!=SC_ASSIGN||prev.subkind!=AO_SET: return NO
+  if prev.origin_expr<sm.einfo.len&&scfg_sum_util.is_scalar_ty(sm,sm.einfo[prev.origin_expr].ty): continue
   read=cfg.ops[i-1]
-  if read.block!=op.block || read.kind!=SC_COPY || read.dst!=prev.src || place_key(cfg,read.place)!=target: return NO
-  if read.origin_expr>=sm.einfo.len || sm.einfo[read.origin_expr].ty!=ty: return NO
+  if read.block!=op.block||read.kind!=SC_COPY||read.dst!=prev.src||place_key(cfg,read.place)!=target: return NO
+  if read.origin_expr>=sm.einfo.len||sm.einfo[read.origin_expr].ty!=ty: return NO
   found=NO
   for d in st.deps:
    if d.place!=k: continue
-   if found!=NO || d.target!=target || d.origin!=read.span || d.kind>1 || (d.flags & 2)!=0 || d.gen!=0 || !dep_physical(d) || d.storage_place!=0: return NO
+   if found!=NO||d.target!=target||d.origin!=read.span||d.kind>1: return NO
+   if (d.flags & 2)!=0||d.gen!=0||!dep_physical(d)||d.storage_place!=0: return NO
    found=k
   return found
  NO
 
 // Indexed stores change entries. A direct copy of the table pointer stays live.
-_indexed_field(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, target uint) uint:
- if key_root_only(target)!=((SC_ROOT_PARAM as uint)<<56) || (target & (1<<52))!=0 || op.dst>=cfg.places.len: return NO
- p=cfg.places[op.dst]; start=p.projection_s
- if p.projection_n!=3 || start+3>cfg.projections.len: return NO
+_indexed_field(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,target uint) uint:
+ if key_root_only(target)!=((SC_ROOT_PARAM as uint)<<56)||(target & (1<<52))!=0||op.dst>=cfg.places.len: return NO
+ p=cfg.places[op.dst];start=p.projection_s
+ if p.projection_n!=3||start+3>cfg.projections.len: return NO
  field=cfg.projections[start]
- if field.kind!=SC_PROJ_FIELD || cfg.projections[start+1].kind!=SC_PROJ_INDEX || cfg.projections[start+2].kind!=SC_PROJ_FIELD: return NO
+ if field.kind!=SC_PROJ_FIELD||cfg.projections[start+1].kind!=SC_PROJ_INDEX: return NO
+ if cfg.projections[start+2].kind!=SC_PROJ_FIELD: return NO
  if field.origin_expr>=sm.einfo.len: return NO
  ty=sm.einfo[field.origin_expr].ty
- if ty>=sm.tys.len || sm.tys[ty].kind!=K_PTR: return NO
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return NO
  saved=NO
  for j..st.deps.len:
-  d=st.deps[j]; k=d.place
-  if key_root_kind(k)!=SC_ROOT_LOCAL || key_root_only(k)!=k || d.target!=target || d.kind>1: continue
-  if (d.flags & 2)!=0 || d.gen!=0 || !dep_physical(d) || d.storage_place!=0 || st.is_addressed(k): continue
+  d=st.deps[j];k=d.place
+  if key_root_kind(k)!=SC_ROOT_LOCAL||key_root_only(k)!=k||d.target!=target||d.kind>1: continue
+  if (d.flags & 2)!=0||d.gen!=0||!dep_physical(d)||d.storage_place!=0||st.is_addressed(k): continue
   unique=true
-  for n..st.deps.len { if n!=j && st.deps[n].place==k { unique=false; break } }
+  for n..st.deps.len {if n!=j&&st.deps[n].place==k {unique=false;break}}
   if !unique: continue
   idx=NO
   for i..cfg.ops.len:
    o=cfg.ops[i]
-   if o.kind==SC_SWAP && (root_key(cfg,o.src)==k || root_key(cfg,o.place)==k): return NO
-   if root_key(cfg,o.dst)!=k || cfg.places[o.dst].projection_n!=0: continue
+   if o.kind==SC_SWAP&&(root_key(cfg,o.src)==k||root_key(cfg,o.place)==k): return NO
+   if root_key(cfg,o.dst)!=k||cfg.places[o.dst].projection_n!=0: continue
    if idx!=NO: return NO
    idx=i
-  if idx==NO || idx==0: continue
+  if idx==NO||idx==0: continue
   bind=cfg.ops[idx]
-  if bind.kind!=SC_ASSIGN || bind.subkind!=AO_SET: continue
-  src=bind.src; read=cfg.ops[idx-1]; eid=read.origin_expr
-  if read.kind==SC_ASSIGN && read.subkind==0 && read.dst==src && idx>=2 && eid<sm.ctx.exprs.len && sm.ctx.exprs[eid].kind==EK_CAST:
-   if eid<sm.einfo.len && sm.einfo[eid].ty<sm.tys.len && sm.tys[sm.einfo[eid].ty].kind==K_PTR:
-    src=read.src; read=cfg.ops[idx-2]
-  if read.kind!=SC_COPY || read.dst!=src || read.span!=d.origin || place_key(cfg,read.place)!=target: continue
-  if cfg.places[read.place].projection_n!=1 || read.origin_expr>=sm.einfo.len || sm.einfo[read.origin_expr].ty!=ty: continue
+  if bind.kind!=SC_ASSIGN||bind.subkind!=AO_SET: continue
+  src=bind.src;read=cfg.ops[idx-1];eid=read.origin_expr
+  if (read.kind==SC_ASSIGN&&read.subkind==0&&read.dst==src&&idx>=2
+   &&eid<sm.ctx.exprs.len&&sm.ctx.exprs[eid].kind==EK_CAST):
+   if eid<sm.einfo.len&&sm.einfo[eid].ty<sm.tys.len&&sm.tys[sm.einfo[eid].ty].kind==K_PTR:
+    src=read.src;read=cfg.ops[idx-2]
+  if read.kind!=SC_COPY||read.dst!=src||read.span!=d.origin||place_key(cfg,read.place)!=target: continue
+  if cfg.places[read.place].projection_n!=1||read.origin_expr>=sm.einfo.len||sm.einfo[read.origin_expr].ty!=ty: continue
   if saved!=NO: return NO
   saved=k
  saved
 
-pkg invalidate_store(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, target uint) uses alloc:
+pkg invalidate_store(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,target uint) uses alloc:
  if _slice_rebind(sm,cfg,st,op.dst,target): return
  saved=_saved_pointer(sm,cfg,st,op,target)
  if saved==NO: saved=_indexed_field(sm,cfg,st,op,target)
  st.invalidate_deps_on_except(target,saved,op.span,false)
 
 // Keep address identity separate from loans carried by the stored value.
-pkg local_address(deps const *Vec<ScfgDep>, key uint) uint:
+pkg local_address(deps const *Vec<ScfgDep>,key uint) uint:
  found=NO
  for i..deps.len:
   d=deps[i]
-  if d.place!=key || !dep_physical(d): continue
-  if found!=NO || (d.flags & 3)!=1 || d.kind!=1 || d.gen!=0 || d.storage_place!=0: return NO
-  if key_root_kind(d.target)!=SC_ROOT_LOCAL || (d.target & (1<<52))!=0 || key_root_only(d.target)==key_root_only(key): return NO
+  if d.place!=key||!dep_physical(d): continue
+  if found!=NO||(d.flags & 3)!=1||d.kind!=1||d.gen!=0||d.storage_place!=0: return NO
+  if key_root_kind(d.target)!=SC_ROOT_LOCAL||(d.target & (1<<52))!=0: return NO
+  if key_root_only(d.target)==key_root_only(key): return NO
   found=d.target
  found
 
 // &(*p).field addresses a slot. &*p.field borrows the pointee selected through that slot.
-pkg borrow_field(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dst uint) bool uses alloc:
+pkg borrow_field(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,dst uint) bool uses alloc:
  p=cfg.places[op.place]
  if p.projection_n<2: return false
  last=cfg.projections[p.projection_s+p.projection_n-1].kind
  if !(last in SC_PROJ_FIELD,SC_PROJ_DEREF): return false
  addr=last==SC_PROJ_FIELD
- use keys=vec.new<uint>(); definite=false
+ use keys=vec.new<uint>();definite=false
  first=selection(sm,cfg,&st.deps,op.place,&keys,&definite,!addr)
- if first==NO || first==0: return false
+ if first==NO||first==0: return false
  for d in st.deps:
-  if !dep_physical(d) || d.gen!=0:
-   for i..first { if keys[i]==d.place: return false }
- flags=(if keys.len-first>1: 2 as byte else: 0 as byte) | (if addr: 1 as byte else: 0 as byte)
+  if !dep_physical(d)||d.gen!=0:
+   for i..first {if keys[i]==d.place: return false}
+ flags=(if keys.len-first>1: 2 as byte else: 0 as byte)|(if addr: 1 as byte else: 0 as byte)
  st.clear_deps_of(dst)
  for i in first..keys.len: _=st.add_dep(dst,keys[i],0,op.span,op.flags,flags)
  true
 
-pkg view_slot(sm *Sema, st const *ScfgState, key, arg uint) uint:
+pkg view_slot(sm *Sema,st const *ScfgState,key,arg uint) uint:
  if arg>=sm.einfo.len: return NO
  ty=sm.einfo[arg].ty
- if ty>=sm.tys.len || sm.tys[ty].kind!=K_PTR: return NO
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return NO
  ty=sm.tys[ty].a
- while ty<sm.tys.len && sm.tys[ty].kind==K_OPT: ty=sm.tys[ty].a
- if ty>=sm.tys.len || !(sm.tys[ty].kind in K_SLICE,K_STR,K_BYTES,K_PTR): return NO
+ while ty<sm.tys.len&&sm.tys[ty].kind==K_OPT: ty=sm.tys[ty].a
+ if ty>=sm.tys.len||!(sm.tys[ty].kind in K_SLICE,K_STR,K_BYTES,K_PTR): return NO
  local_address(&st.deps,key)
 
 // A borrow of an inline array parameter points into the current frame.
-pkg frame_array(sm *Sema, cfg const *Scfg, d ScfgDep) bool:
- if !dep_lifetime(d) || key_root_kind(d.target)!=SC_ROOT_PARAM || cfg.fn_id>=sm.fns.len: return false
- slot=d.target & 0x00ffffff; f=sm.fns[cfg.fn_id]
- if slot==0 || slot>f.par_n: return false
+pkg frame_array(sm *Sema,cfg const *Scfg,d ScfgDep) bool:
+ if !dep_lifetime(d)||key_root_kind(d.target)!=SC_ROOT_PARAM||cfg.fn_id>=sm.fns.len: return false
+ slot=d.target & 0x00ffffff;f=sm.fns[cfg.fn_id]
+ if slot==0||slot>f.par_n: return false
  ty=sm.fparams[f.par_s+slot-1].ty
- if ty>=sm.tys.len || !(sm.tys[ty].kind in K_ARRAY,K_STRUCT): return false
+ if ty>=sm.tys.len||!(sm.tys[ty].kind in K_ARRAY,K_STRUCT): return false
  for i..cfg.ops.len:
   op=cfg.ops[i]
-  if op.kind!=SC_BORROW || op.subkind!=0 || !same_site(op.span,d.origin) || place_key(cfg,op.place)!=d.target: continue
+  if op.kind!=SC_BORROW||op.subkind!=0||!same_site(op.span,d.origin)||place_key(cfg,op.place)!=d.target: continue
   p=cfg.places[op.place]
   for j..p.projection_n:
    pr=cfg.projections[p.projection_s+j]
    if ty>=sm.tys.len: return false
    t=sm.tys[ty]
-   if pr.kind==SC_PROJ_FIELD && t.kind==K_STRUCT && t.a<sm.structs.len && pr.value<sm.structs[t.a].f_n:
+   if pr.kind==SC_PROJ_FIELD&&t.kind==K_STRUCT&&t.a<sm.structs.len&&pr.value<sm.structs[t.a].f_n:
     ty=sm.sfields[sm.structs[t.a].f_s+pr.value].ty
-   elif pr.kind==SC_PROJ_INDEX && t.kind==K_ARRAY: ty=t.a
+   elif pr.kind==SC_PROJ_INDEX&&t.kind==K_ARRAY: ty=t.a
    else: return false
-  return ty<sm.tys.len && sm.tys[ty].kind==K_ARRAY
+  return ty<sm.tys.len&&sm.tys[ty].kind==K_ARRAY
  false
 
 // A definite replacement through an alias reopens the selected field as well.
-pkg replace_owner(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp) uses alloc:
+pkg replace_owner(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp) uses alloc:
  use keys=vec.new<uint>()
  definite=false
  first=selection(sm,cfg,&st.deps,op.dst,&keys,&definite)
- if first==NO || first==0 || !definite || keys.len!=first+1: return
+ if first==NO||first==0||!definite||keys.len!=first+1: return
  target=keys[first]
  if target==place_key(cfg,op.dst): return
  st.clear_moved_closed(target)
@@ -165,34 +170,35 @@ pkg replace_owner(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp) uses allo
  st.kill_splits_touching(target)
 
 // A load consumes the current pointer slots. Only the last set of keys is writable.
-pkg selection(sm *Sema, cfg const *Scfg, deps const *Vec<ScfgDep>, dst uint, keys *Vec<uint>, definite *bool, closing bool=false, indirect bool=false) uint uses alloc:
- p=cfg.places[dst]; first=0; *definite=true
+pkg selection(sm *Sema,cfg const *Scfg,deps const *Vec<ScfgDep>,dst uint,keys *Vec<uint>,
+ definite *bool,closing bool=false,indirect bool=false) uint uses alloc:
+ p=cfg.places[dst];first=0;*definite=true
  keys.push(root_key(cfg,dst))
  for i..p.projection_n+(if indirect: 1 else: 0):
   pr=if i==p.projection_n: ScfgProjection{kind=SC_PROJ_DEREF origin_expr=NO} else: cfg.projections[p.projection_s+i]
   if !(pr.kind in SC_PROJ_DEREF,SC_PROJ_FIELD): return NO
-  eid=pr.origin_expr; ptr=false
-  bound=eid<sm.einfo.len && sm.einfo[eid].rk==RK_WITH_FIELD
-  if eid<sm.ctx.exprs.len && sm.ctx.exprs[eid].kind==EK_FIELD:
+  eid=pr.origin_expr;ptr=false
+  bound=eid<sm.einfo.len&&sm.einfo[eid].rk==RK_WITH_FIELD
+  if eid<sm.ctx.exprs.len&&sm.ctx.exprs[eid].kind==EK_FIELD:
    base=sm.ctx.exprs[eid].a
-   ptr=base<sm.einfo.len && sm.einfo[base].ty<sm.tys.len && sm.tys[sm.einfo[base].ty].kind==K_PTR
-  if bound || ptr || pr.kind==SC_PROJ_DEREF:
+   ptr=base<sm.einfo.len&&sm.einfo[base].ty<sm.tys.len&&sm.tys[sm.einfo[base].ty].kind==K_PTR
+  if bound||ptr||pr.kind==SC_PROJ_DEREF:
    end=keys.len
    for j in first..end:
-    key=keys[j]; count=0; conditional=false
+    key=keys[j];count=0;conditional=false
     for k..deps.len:
      d=deps[k]
-     if d.place!=key || !dep_physical(d): continue
+     if d.place!=key||!dep_physical(d): continue
      // Closing a returned pointer needs its possible owners. Only a store needs proof of an exact address.
-     if d.storage_place!=0 || d.kind>2 || (d.target & (1<<52))!=0: return NO
-     if !closing && (d.gen!=0 || ((d.flags & 1)==0 && (!bound || d.kind==1))): return NO
+     if d.storage_place!=0||d.kind>2||(d.target & (1<<52))!=0: return NO
+     if !closing&&(d.gen!=0||((d.flags & 1)==0&&(!bound||d.kind==1))): return NO
      count++
      if (d.flags & 2)!=0: conditional=true
      if !safety_util.has_u(keys,d.target,end): keys.push(d.target)
-    if count==0 || (conditional && count==1):
+    if count==0||(conditional&&count==1):
      if !(key_root_kind(key) in SC_ROOT_PARAM,SC_ROOT_GLOBAL): return NO
      if !safety_util.has_u(keys,key,end): keys.push(key)
-    if conditional || count!=1: *definite=false
+    if conditional||count!=1: *definite=false
    first=end
   if pr.kind==SC_PROJ_FIELD:
    for j in first..keys.len:
@@ -201,10 +207,10 @@ pkg selection(sm *Sema, cfg const *Scfg, deps const *Vec<ScfgDep>, dst uint, key
  first
 
 // A scalar store changes the selected field. Keep the enclosing owner and the pointer slots used to reach it live.
-pkg scalar_fields(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp) bool uses alloc:
+pkg scalar_fields(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp) bool uses alloc:
  anchored=false
  for d in st.deps:
-  if d.kind!=3 && key_field_tag(d.target)!=0 { anchored=true; break }
+  if d.kind!=3&&key_field_tag(d.target)!=0 {anchored=true;break}
  if !anchored: return false
  use keys=vec.new<uint>()
  definite=false
@@ -214,18 +220,18 @@ pkg scalar_fields(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp) bool uses
  for j in first..keys.len:
   if key_field_tag(keys[j])==0: return false
   for d in st.deps:
-   if d.kind!=3 && key_field_tag(d.target)!=0 && key_root_only(d.target)==key_root_only(keys[j]) { anchored=true; break }
+   if d.kind!=3&&key_field_tag(d.target)!=0&&key_root_only(d.target)==key_root_only(keys[j]) {anchored=true;break}
  if !anchored: return false
  for j in first..keys.len:
   target=keys[j]
-  if first>0 && definite && (op.subkind==0 || op.subkind==AO_SET): st.clear_deps_of(target)
+  if first>0&&definite&&(op.subkind==0||op.subkind==AO_SET): st.clear_deps_of(target)
   hit=false
   for i..st.deps.len:
    d=st.deps[i]
-   wildcard=(d.target & (1<<52))!=0 && key_root_only(d.target)==key_root_only(target)
-   if d.kind==3 || (!wildcard && d.target!=target): continue
+   wildcard=(d.target & (1<<52))!=0&&key_root_only(d.target)==key_root_only(target)
+   if d.kind==3||(!wildcard&&d.target!=target): continue
    loaded=false
-   for k..first { if keys[k]==d.place { loaded=true; break } }
+   for k..first {if keys[k]==d.place {loaded=true;break}}
    if loaded: continue
    if d.gen==0: st.deps[i].gen=st.current_op+1
    hit=true
@@ -234,16 +240,17 @@ pkg scalar_fields(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp) bool uses
 
 // Walk only the pointer loads in the receiver. Data borrowed by the selected
 // record stays alive unless its own close method also closes that field.
-pkg close_targets(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, subject uint, keys *Vec<uint>, definite *bool) uint uses alloc:
+pkg close_targets(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,
+ subject uint,keys *Vec<uint>,definite *bool) uint uses alloc:
  if subject>=sm.einfo.len: return NO
  ty=sm.einfo[subject].ty
- ptr=ty<sm.tys.len && sm.tys[ty].kind==K_PTR
+ ptr=ty<sm.tys.len&&sm.tys[ty].kind==K_PTR
  if ptr: ty=sm.tys[ty].a
- if ty>=sm.tys.len || !(sm.tys[ty].kind in K_STRUCT,K_ENUM): return NO
+ if ty>=sm.tys.len||!(sm.tys[ty].kind in K_STRUCT,K_ENUM): return NO
  // drop_val(&owner) already names the owner in the lowered place.
  ce=sm.ctx.exprs[op.origin_expr].a
- addressed=sm.ctx.exprs[ce].kind!=EK_FIELD && sm.ctx.exprs[subject].kind==EK_ADDROF
- selection(sm,cfg,&st.deps,op.place,keys,definite,true,ptr && !addressed)
+ addressed=sm.ctx.exprs[ce].kind!=EK_FIELD&&sm.ctx.exprs[subject].kind==EK_ADDROF
+ selection(sm,cfg,&st.deps,op.place,keys,definite,true,ptr&&!addressed)
 
 // A vector borrowed only while nonempty cannot have that loan on its empty arm.
 _length_guard(sm *Sema,cfg const *Scfg,key,block uint,empty bool) bool:
