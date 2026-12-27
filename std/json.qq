@@ -1,35 +1,33 @@
 /// Strict RFC 8259 streaming/cursor JSON parser, validator, zero-copy object/array
 /// helpers (`obj_get`, `obj_get_str`, `obj_iter`, `obj_each`, `arr_iter`, `arr_get`, `arr_len`), encoder helpers, and `pretty`.
-import std/_bit_repr: bitcast, r_u32_le, r_u64_le
-import std/str_int as dec; import std/str_scan as scan
-import std/unicode; import std/str; import std/json_ext as jx; import std/json_builder as jb
-const _MAX_DEPTH = 128; const _U64_MAX_DIV10 = 1844674407370955161
-const _I64_MAX_U = 0x7fff_ffff_ffff_ffff; const _I64_MIN_MAG = 0x8000_0000_0000_0000
+import std/_bit_repr: bitcast,r_u32_le,r_u64_le
+import std/str_int as dec;import std/str_scan as scan
+import std/unicode;import std/str;import std/json_ext as jx;import std/json_builder as jb
+const _MAX_DEPTH=128;const _U64_MAX_DIV10=1844674407370955161
+const _I64_MAX_U=0x7fff_ffff_ffff_ffff;const _I64_MIN_MAG=0x8000_0000_0000_0000
 
 /// Cursor over UTF-8 JSON. Use `parser(s)`, `advance` and `skip_byte` to move without `mem`. Direct construction and field writes require `mem`.
-struct Parser: src str, pos, depth uint
+struct Parser: src str,pos,depth uint
 /// Creates a cursor borrowing the input at byte offset zero.
 parser(s str) Parser: Parser{src=s}
-const _SWAR_HIGH = 0x8080_8080_8080_8080
+const _SWAR_HIGH=0x8080_8080_8080_8080
 _scan_str(ptr const *byte,n,p uint,wide bool) uint uses mem: jb.scan_inner(ptr,n,p,wide)
-
 /// Returns the next byte without consuming it, or `none` at end of input.
 Parser.peek() ?byte: src?[pos]
 /// Moves forward by `n` bytes, even across UTF-8 boundaries. Returns false without moving if fewer bytes remain.
 Parser.advance(n uint) bool:
  if pos>src.len||n>src.len-pos: return false
- pos+=n; true
+ pos+=n;true
 /// Consumes one matching byte. A mismatch leaves the cursor in place. Call `skip_ws()` first to ignore whitespace.
 Parser.skip_byte(b byte) bool:
  if pos>=src.len||src[pos]!=b: return false
- pos++; true
+ pos++;true
 /// Advances past spaces, tabs, carriage returns and line feeds.
 Parser.skip_ws(): pos=_ws(src,pos)
 pkg is_ws(b byte) bool: b<=0x20&&b in ' ','\n','\t','\r'
 _ws(src str,p uint) uint:
  while p<src.len&&is_ws(src[p]): p++
  p
-
 _skip_str_tail(ptr const *byte,n,p uint) uint:
  while p<n:
   if ptr[p]!='\\':
@@ -38,20 +36,19 @@ _skip_str_tail(ptr const *byte,n,p uint) uint:
    if ptr[p]=='"': return p+1
    if ptr[p]!='\\': break
   if n-p<2: break
-  c=ptr[p+1]; p+=2
+  c=ptr[p+1];p+=2
   if c=='u':
    cp=jx.hex4(ptr,n,p) else break
-   if cp-0xd800<0x800 { _=jb.surrogate_pair(ptr,n,p,cp) else break; p+=6 }
+   if cp-0xd800<0x800 {_=jb.surrogate_pair(ptr,n,p,cp) else break;p+=6}
    p+=4
   elif jb.simple_escape(c)==0: break
  0
-
 _skip_frac_exp(ptr const *byte,n,p uint) uint:
  if p<n&&ptr[p]=='.':
-  p++; if p>=n||(ptr[p]-'0')>9: return 0
+  p++;if p>=n||(ptr[p]-'0')>9: return 0
   while p<n&&(ptr[p]-'0')<=9: p++
  if p<n&&((ptr[p]|0x20)=='e'):
-  p++; if p<n&&(ptr[p]=='+'||ptr[p]=='-'): p++
+  p++;if p<n&&(ptr[p]=='+'||ptr[p]=='-'): p++
   if p>=n||(ptr[p]-'0')>9: return 0
   while p<n&&(ptr[p]-'0')<=9: p++
  p
@@ -60,35 +57,35 @@ _skip_frac_exp(ptr const *byte,n,p uint) uint:
 pkg skip_at(src str,p0,limit uint) uint!badjson|baddepth:
  limit min=_MAX_DEPTH
  trust:
-  p=p0; n=src.len; ptr=src.ptr as const *byte
+  p=p0;n=src.len;ptr=src.ptr as const *byte
   // s0 and s1 hold one bit per container. sp stores twice the depth plus the object-key flag.
-  s0=0; s1=0; sp=0; high=0
+  s0=0;s1=0;sp=0;high=0
   while true:
    if p>=n: break
    c=ptr[p]
    if c=='"':
-    p++; m=0
+    p++;m=0
     while n-p>=8:
-     w=r_u64_le(ptr,p); high|=w
+     w=r_u64_le(ptr,p);high|=w
      m=jx.str_marks(w)
      if m!=0: break
      p+=8
     // Shift away the prefix. The first zero-filled byte stops a missing quote at n.
     if m==0&&p<n&&n>=8:
      w=r_u64_le(ptr,n-8)>>((8-(n-p))<<3)
-     high|=w; m=jx.str_marks(w)
+     high|=w;m=jx.str_marks(w)
     if m!=0: p+=ctz(m)>>3
     if p<n&&ptr[p]=='"': p++
     else:
-     high=_SWAR_HIGH; p=_skip_str_tail(ptr,n,p); if p==0: break
+     high=_SWAR_HIGH;p=_skip_str_tail(ptr,n,p);if p==0: break
     if (sp&1)!=0:
      while p<n&&is_ws(ptr[p]): p++
      if p>=n||ptr[p]!=':': break
-     p++; sp--; continue
-   elif is_ws(c) { p++; continue }
+     p++;sp--;continue
+   elif is_ws(c) {p++;continue}
    elif (sp&1)!=0: break
    elif c=='-'||(c-'0')<=9:
-    if c=='-' { p++; if p>=n: break; c=ptr[p]; if (c-'0')>9: break }
+    if c=='-' {p++;if p>=n: break;c=ptr[p];if (c-'0')>9: break}
     p++
     if p<n&&(ptr[p]-'0')<=9:
      if c=='0': break
@@ -99,20 +96,20 @@ pkg skip_at(src str,p0,limit uint) uint!badjson|baddepth:
        while p<n&&(ptr[p]-'0')<=9: p++
        break
       m=dec.nondigits(scan.u64_at(src,p)^dec.EIGHT_ZEROS)
-      if m!=0 { p+=ctz(m)>>3; break }
+      if m!=0 {p+=ctz(m)>>3;break}
       p+=8
-    if p<n&&(ptr[p]=='.'||((ptr[p]|0x20)=='e')) { p=_skip_frac_exp(ptr,n,p); if p==0: break }
+    if p<n&&(ptr[p]=='.'||((ptr[p]|0x20)=='e')) {p=_skip_frac_exp(ptr,n,p);if p==0: break}
    elif c=='{'||c=='[':
     if (sp>>1)>=limit:
      if (high&_SWAR_HIGH)!=0&&!str.is_utf8(src[p0..p]): fail badjson
      fail baddepth
-    p++; obj=c=='{'
+    p++;obj=c=='{'
     while p<n&&is_ws(ptr[p]): p++
-    if p<n&&ptr[p]==(if obj: '}' else: ']') { p++ }
-    else { s1=(s1<<1)|(s0>>63); s0=(s0<<1)|(obj as uint); sp+=2+(obj as uint); continue }
-   elif c=='t' { if n-p<4||r_u32_le(ptr,p)!=0x6575_7274: break; p+=4 }
-   elif c=='f' { if n-p<5||r_u32_le(ptr,p+1)!=0x6573_6c61: break; p+=5 }
-   elif c=='n' { if n-p<4||r_u32_le(ptr,p)!=0x6c6c_756e: break; p+=4 }
+    if p<n&&ptr[p]==(if obj: '}' else: ']') {p++}
+    else {s1=(s1<<1)|(s0>>63);s0=(s0<<1)|(obj as uint);sp+=2+(obj as uint);continue}
+   elif c=='t' {if n-p<4||r_u32_le(ptr,p)!=0x6575_7274: break;p+=4}
+   elif c=='f' {if n-p<5||r_u32_le(ptr,p+1)!=0x6573_6c61: break;p+=5}
+   elif c=='n' {if n-p<4||r_u32_le(ptr,p)!=0x6c6c_756e: break;p+=4}
    else: break
    while true:
     // ASCII delimiters isolate every run. Only validate bytes consumed by this value.
@@ -120,36 +117,33 @@ pkg skip_at(src str,p0,limit uint) uint!badjson|baddepth:
      if (high&_SWAR_HIGH)!=0&&!str.is_utf8(src[p0..p]): fail badjson
      return p
     if p>=n: fail badjson
-    c=ptr[p]; p++
-    if c==',' { sp|=s0&1; break }
-    if c!=(if (s0&1)!=0: '}' else: ']') { if is_ws(c): continue; fail badjson }
-    s0=(s0>>1)|(s1<<63); s1>>=1; sp-=2
+    c=ptr[p];p++
+    if c==',' {sp|=s0&1;break}
+    if c!=(if (s0&1)!=0: '}' else: ']') {if is_ws(c): continue;fail badjson}
+    s0=(s0>>1)|(s1<<63);s1>>=1;sp-=2
   fail badjson
-
 /// Strictly validates and skips one JSON value (enforces nesting depth <= 128).
-Parser.skip_val() bool { pos=skip_at(src,pos,if depth<_MAX_DEPTH: _MAX_DEPTH-depth else: 0) !_: return false; true }
-
+Parser.skip_val() bool {pos=skip_at(src,pos,if depth<_MAX_DEPTH: _MAX_DEPTH-depth else: 0) !_: return false;true}
 /// Strictly parses an unescaped JSON string as a zero-copy slice, returning `none` if escaped or malformed.
 Parser.parse_raw_str() ?str: raw_str_at(src,&pos)
 pkg raw_str_at(src str,pos *uint) ?str:
- p=*pos; n=src.len
+ p=*pos;n=src.len
  trust:
   ptr=src.ptr as const *byte
   while p<n&&is_ws(ptr[p]): p++
   if p>=n||ptr[p]!='"': return none
-  p++; start=p
+  p++;start=p
   while n-p>=8:
-   w=r_u64_le(ptr,p); m=jx.str_marks(w)|(w&_SWAR_HIGH)
+   w=r_u64_le(ptr,p);m=jx.str_marks(w)|(w&_SWAR_HIGH)
    if m!=0:
     p+=ctz(m)>>3
-    if ptr[p]=='"' { *pos=p+1; return src[start..p] }
+    if ptr[p]=='"' { *pos=p+1;return src[start..p]}
     if ptr[p]<0x80: return none
     break
    p+=8
   p=_scan_str(ptr,n,p,true)
   if p>=n||ptr[p]!='"'||!str.is_utf8(src[start..p]): return none
-  *pos=p+1; src[start..p]
-
+  *pos=p+1;src[start..p]
 /// Strictly parses a JSON string and appends its unescaped UTF-8 bytes to `out` (restores both on failure).
 Parser.parse_str(out *str.Buf) bool uses alloc: str_at(src,&pos,out)
 pkg str_at(src str,pos *uint,out *str.Buf) bool uses alloc:
@@ -157,17 +151,16 @@ pkg str_at(src str,pos *uint,out *str.Buf) bool uses alloc:
  if p>=src.len||src[p]!='"': return false
  end=jb.unescape_inner(src,p+1,true,out)
  if end==0: return false
- *pos=end; true
-
+ *pos=end;true
 /// Unescapes the unquoted interior of a JSON string (such as an `ObjIter.next()` key) into `out`. Restores `out` on `badjson`.
 unescape_str(raw_inner str,out *str.Buf)!badjson uses alloc:
  if jb.unescape_inner(raw_inner,0,false,out)==0: fail badjson
 
 // Commit only on success and return the integer bits for either signedness.
 pkg integer_at(s str,pos *uint,signed bool) ?uint:
- p=*pos; n=s.len
+ p=*pos;n=s.len
  while p<n&&is_ws(s[p]): p++
- neg=signed&&p<n&&s[p]=='-'; p+=neg as uint
+ neg=signed&&p<n&&s[p]=='-';p+=neg as uint
  if p>=n: return none
  v=(s[p]-'0') as uint
  if v>9: return none
@@ -175,15 +168,15 @@ pkg integer_at(s str,pos *uint,signed bool) ?uint:
  if n<8: p++
  else:
   // Shift a short tail down inside the last full word. Zero padding stops the digit scan.
-  start=p; start min=n-8
+  start=p;start min=n-8
   x=scan.u64_at(s,start)>>((p-start)<<3)
   m=dec.nondigits(x^dec.EIGHT_ZEROS)
   if m!=0:
-   count=ctz(m)>>3; v=dec.swar8(dec.head_digits(x,count)); p+=count
+   count=ctz(m)>>3;v=dec.swar8(dec.head_digits(x,count));p+=count
   else:
    p+=8
    if p<n&&(s[p]-'0')<=9:
-    tail=p; tail min=n-8
+    tail=p;tail min=n-8
     y=scan.u64_at(s,tail)>>((p-tail)<<3)
     count=ctz(dec.nondigits(y^dec.EIGHT_ZEROS))>>3
     // End the low group at the last digit so the high group always scales by 10^8.
@@ -191,27 +184,27 @@ pkg integer_at(s str,pos *uint,signed bool) ?uint:
     p+=count
    else: v=dec.swar8(x^dec.EIGHT_ZEROS)
  while p<n:
-  c=s[p]; d=(c-'0') as uint
-  if d>9 { if c in '.','e','E': return none; break }
+  c=s[p];d=(c-'0') as uint
+  if d>9 {if c in '.','e','E': return none;break}
   if v>=_U64_MAX_DIV10&&(v>_U64_MAX_DIV10||d>5): return none
-  v=v*10+d; p++
+  v=v*10+d;p++
  if signed&&v>(if neg: _I64_MIN_MAG else: _I64_MAX_U): return none
- *pos=p; if neg: 0-v else: v
+ *pos=p;if neg: 0-v else: v
 /// Parses a strict RFC 8259 non-negative integer into `uint` (restores `pos` on error).
 Parser.parse_u64() ?uint: integer_at(src,&pos,false)
 /// Parses a strict RFC 8259 signed integer into `int` (restores `pos` on error).
 Parser.parse_i64() ?int: integer_at(src,&pos,true)? as int
 /// Parses a strict RFC 8259 decimal float into `f64` (restores `pos` on error/overflow).
 Parser.parse_f64() ?f64: float_at(src,&pos)
-pkg float_at(src str,pos *uint) ?f64 { p=_ws(src,*pos); v=jx.read_f64(src,&p)?; *pos=p; v }
+pkg float_at(src str,pos *uint) ?f64 {p=_ws(src,*pos);v=jx.read_f64(src,&p)?;*pos=p;v}
 /// Reads `true` or `false` after whitespace. A mismatch restores the cursor and returns `none`.
 Parser.parse_bool() ?bool: bool_at(src,&pos)
 pkg bool_at(src str,pos *uint) ?bool:
- p=*pos; n=src.len
+ p=*pos;n=src.len
  if p<n&&src[p]<=0x20: p=_ws(src,p)
  if p>=n||n-p<4: return none
- if src[p..p+4]=="true" { *pos=p+4; return true }
- if n-p>=5&&src[p..p+5]=="false" { *pos=p+5; return false }
+ if src[p..p+4]=="true" { *pos=p+4;return true}
+ if n-p>=5&&src[p..p+5]=="false" { *pos=p+5;return false}
  none
 /// Consumes `null` after whitespace. A mismatch restores the cursor and returns false.
 Parser.parse_null() bool: null_at(src,&pos)
@@ -219,7 +212,7 @@ pkg null_at(src str,pos *uint) bool:
  p=*pos
  if p<src.len&&src[p]<=0x20: p=_ws(src,p)
  if p>src.len||src.len-p<4||src[p..p+4]!="null": return false
- *pos=p+4; true
+ *pos=p+4;true
 
 /// Strict RFC 8259 full-document validator (valid UTF-8, single root value, depth <= 128).
 validate(s str) bool:
@@ -228,16 +221,16 @@ validate(s str) bool:
 
 // Raw keys have already passed the JSON string grammar and UTF-8 checks.
 pkg key_eq(raw,key str) bool:
- p=0; i=0; tmp byte[4]
+ p=0;i=0;tmp byte[4]
  while p<raw.len:
   if raw[p]!='\\':
    if i>=key.len||raw[p]!=key[i]: return false
-   p++; i++
+   p++;i++
   else:
-   cp=trust { jb.escape(raw.ptr,raw.len,p+1) } else return false
+   cp=trust {jb.escape(raw.ptr,raw.len,p+1)} else return false
    n=unicode.encode(cp,tmp[..]) !_: return false
    if n>key.len-i||tmp[..n] as str!=key[i..i+n]: return false
-   p+=jb.esc_len(raw[p+1],cp); i+=n
+   p+=jb.esc_len(raw[p+1],cp);i+=n
  i==key.len
 
 /// Returns the first raw value for a key, or `none` if it is missing or the object is invalid.
@@ -251,40 +244,40 @@ obj_get_pair(json,a,b str) ?(str,str):
  if spans=jx.key_spans<(uint,uint,uint,uint)>(json,a,b): return (json[spans.0..spans.1],json[spans.2..spans.3])
  _obj_find_slow(json,a,b)
 _obj_find_slow(json,a,b str) ?(str,str):
- it=obj_iter(json); xs=0; xe=0; ys=0; ye=0; fx=false; fy=false; same=a==b
+ it=obj_iter(json);xs=0;xe=0;ys=0;ye=0;fx=false;fy=false;same=a==b
  while it._next_span<bool>():
   if !fx&&(if it._special: key_eq(json[it._ks..it._ke],a) else: it._ke-it._ks==a.len&&json[it._ks..it._ke]==a):
-   xs=it._vs; xe=it._ve; fx=true
-   if same { ys=xs; ye=xe; fy=true }
+   xs=it._vs;xe=it._ve;fx=true
+   if same {ys=xs;ye=xe;fy=true}
   elif !same&&!fy&&(if it._special: key_eq(json[it._ks..it._ke],b) else: it._ke-it._ks==b.len&&json[it._ks..it._ke]==b):
-   ys=it._vs; ye=it._ve; fy=true
- if it.ok(): (if fx: json[xs..xe] else: "", if fy: json[ys..ye] else: "") else: none
+   ys=it._vs;ye=it._ve;fy=true
+ if it.ok(): (if fx: json[xs..xe] else: "",if fy: json[ys..ye] else: "") else: none
 /// Returns the unescaped string value for `key` in a top-level object (or `none`).
 obj_get_str(json,key str) ?str.Buf uses alloc:
- raw=obj_get(json,key)?; if raw.len<2||raw[0]!='"': return none
- p=parser(raw); b=str.buf_with_cap(raw.len-2)
+ raw=obj_get(json,key)?;if raw.len<2||raw[0]!='"': return none
+ p=parser(raw);b=str.buf_with_cap(raw.len-2)
  if !p.parse_str(&b): return none
  b
 /// Zero-alloc pull iterator over `(key, val)` pairs of a top-level JSON object (`key` is unquoted raw interior, `val` is raw JSON slice).
-struct ObjIter: _src str, _pos, _ks, _ke, _vs, _ve uint, _special, _done, _err bool
-ObjIter._fail() bool { _done=true; _err=true; false }
+struct ObjIter: _src str,_pos,_ks,_ke,_vs,_ve uint,_special,_done,_err bool
+ObjIter._fail() bool {_done=true;_err=true;false}
 /// Creates a pull iterator over a top-level JSON object. Check `.ok()` after exhaustion for syntax validity.
 obj_iter(s str) ObjIter:
- p=0; n=s.len
+ p=0;n=s.len
  trust:
   ptr=s.ptr as const *byte
   if p<n&&ptr[p]<=0x20: p=_ws(s,p)
   if p>=n||ptr[p]!='{': return ObjIter{_src=s _done=true _err=true}
-  p++; if p<n&&ptr[p]<=0x20: p=_ws(s,p)
-  if p<n&&ptr[p]=='}' { p++; if p<n&&ptr[p]<=0x20 { p=_ws(s,p) }; return ObjIter{_src=s _pos=p _done=true _err=p!=n} }
+  p++;if p<n&&ptr[p]<=0x20: p=_ws(s,p)
+  if p<n&&ptr[p]=='}' {p++;if p<n&&ptr[p]<=0x20 {p=_ws(s,p)};return ObjIter{_src=s _pos=p _done=true _err=p!=n}}
  ObjIter{_src=s _pos=p}
 /// Returns `true` if no syntax error has been encountered by this iterator.
 ObjIter.ok() bool: !_err
 // A successful span advances _pos even when there is no unsigned integer.
 ObjIter._next_span<R>() R:
  if _done: return if R.kind=="bool": false else: none
- s=_src; p=_pos; n=s.len
- if p>=n||s[p]!='"' { _fail(); return if R.kind=="bool": false else: none }
+ s=_src;p=_pos;n=s.len
+ if p>=n||s[p]!='"' {_fail();return if R.kind=="bool": false else: none}
  start=p+1
  if n>=8&&n-start>=3:
   w=jx.pair_window(s,start)
@@ -301,7 +294,7 @@ ObjIter._next_span<R>() R:
     w=jx.pair_window(s,i)
     m=(jx.str_marks(w)|w)&_SWAR_HIGH
     if m==0:
-     if n-i>=8 { i+=8; continue }
+     if n-i>=8 {i+=8;continue}
      break
     shift=ctz(m)&56
     if ((w>>shift)&0xffff)==0x3a22:
@@ -316,48 +309,50 @@ ObjIter._next_span<R>() R:
     end=if R.kind=="bool": jx.pair_plain_end(s,v) else: jx.pair_uint_end(s,v,&number)
     if end!=0&&end<n:
      if s[end]==','&&n-end>1&&s[end+1]=='"':
-      _ks=start; _ke=e; _vs=v; _ve=end; _special=false; _pos=end+1
+      _ks=start;_ke=e;_vs=v;_ve=end;_special=false;_pos=end+1
       return if R.kind=="bool": true else: number
      if s[end]=='}'&&end==n-1:
-      _ks=start; _ke=e; _vs=v; _ve=end; _special=false; _pos=n; _done=true
+      _ks=start;_ke=e;_vs=v;_ve=end;_special=false;_pos=n;_done=true
       return if R.kind=="bool": true else: number
  if R.kind=="bool": _next_span_slow()
  else: if _next_span_slow(): jx.strict_uint(s[_vs.._ve]) else: none
 ObjIter._next_span_slow() bool:
- p=_pos; n=_src.len; kstart=0; kend=0; special=false; vstart=0; ve=0
+ p=_pos;n=_src.len;kstart=0;kend=0;special=false;vstart=0;ve=0
  trust:
   ptr=_src.ptr as const *byte
-  p++; kstart=p
+  p++;kstart=p
   p=_scan_str(ptr,n,p,false)
   if p>=n: return _fail()
   c=ptr[p]
-  if c=='"' { kend=p; p++ }
+  if c=='"' {kend=p;p++}
   elif c<0x20: return _fail()
-  else { special=true; st=p; p=_skip_str_tail(ptr,n,p); if p==0||!str.is_utf8(_src[st..p]) { return _fail() }; kend=p-1 }
+  else {special=true;st=p;p=_skip_str_tail(ptr,n,p);if p==0||!str.is_utf8(_src[st..p]) {return _fail()};kend=p-1}
   if p>=n: return _fail()
   if ptr[p]!=':':
    p=_ws(_src,p)
    if p>=n||ptr[p]!=':': return _fail()
-  p++; if p<n&&ptr[p]<=0x20: p=_ws(_src,p)
-  vstart=p; p=skip_at(_src,p,_MAX_DEPTH-1) !_: return _fail()
+  p++;if p<n&&ptr[p]<=0x20: p=_ws(_src,p)
+  vstart=p;p=skip_at(_src,p,_MAX_DEPTH-1) !_: return _fail()
   ve=p
   if n-p>=2&&ptr[p]==','&&ptr[p+1]=='"': p++
   else:
    if p<n&&ptr[p]<=0x20: p=_ws(_src,p)
    if p>=n: return _fail()
-   sep=ptr[p]; p++
+   sep=ptr[p];p++
    if sep==',':
     p=_ws(_src,p)
     if p>=n||ptr[p]!='"': return _fail()
-   elif sep=='}'&&(p==n||_ws(_src,p)==n) { p=n; _done=true }
+   elif sep=='}'&&(p==n||_ws(_src,p)==n) {p=n;_done=true}
    else: return _fail()
- _pos=p; _ks=kstart; _ke=kend; _vs=vstart; _ve=ve; _special=special
+ _pos=p;_ks=kstart;_ke=kend;_vs=vstart;_ve=ve;_special=special
  true
 /// Advances to the next `(key, val)` pair, or returns `none` at end or on malformed JSON.
 ObjIter.next() ?(str,str):
  if !_next_span<bool>(): return none
  (_src[_ks.._ke],_src[_vs.._ve])
-/// Returns `(key_start, key_end, value_start, value_end, number)` or `none`. The half-open byte ranges refer to the original input, with quotes excluded from the raw key. `number` holds an unsigned decimal integer if it fits in `uint`. Check `.ok()` after exhaustion.
+/// Returns `(key_start, key_end, value_start, value_end, number)` or `none`.
+/// The half-open byte ranges refer to the original input, with quotes excluded from the raw key.
+/// `number` holds an unsigned decimal integer if it fits in `uint`. Check `.ok()` after exhaustion.
 ObjIter.next_span_with_u64() ?(uint,uint,uint,uint,?uint):
  p=_pos;number=_next_span<?uint>()
  if _pos!=p: (_ks,_ke,_vs,_ve,number) else: none
@@ -366,44 +361,45 @@ obj_each(json str,visit Fn(str,str) bool) bool:
  it=obj_iter(json)
  while it.next() as kv: if !visit(kv.0,kv.1): return true
  it.ok()
-/// Appends escaped UTF-8 text without quotes. Escapes quotes and backslashes, uses `\b`, `\t`, `\n`, `\f`, `\r` and writes other control bytes below 0x20 as lowercase `\u00xx`. Use `push_str` for a complete JSON string.
+/// Appends escaped UTF-8 text without quotes. Escapes quotes and backslashes,
+/// uses `\b`, `\t`, `\n`, `\f`, `\r` and writes other control bytes below 0x20 as lowercase `\u00xx`. Use `push_str` for a complete JSON string.
 push_escaped(b *str.Buf,s str) uses alloc: jx.push_str_esc(b,s,0,b.len,close_quote=false)
 /// Appends `s` as an RFC 8259 JSON string, including quotes. Pass valid UTF-8.
 push_str(b *str.Buf,s str) uses alloc: jx.push_str(b,s)
 
 /// Zero-alloc pull iterator over raw JSON element slices of a top-level JSON array.
-struct ArrIter: _src str, _pos uint, _done, _err bool
-ArrIter._fail() ?str { _done=true; _err=true; none }
+struct ArrIter: _src str,_pos uint,_done,_err bool
+ArrIter._fail() ?str {_done=true;_err=true;none}
 /// Creates a pull iterator over a top-level JSON array. Check `.ok()` after exhaustion for syntax validity.
 arr_iter(s str) ArrIter:
- p=0; n=s.len
+ p=0;n=s.len
  trust:
   ptr=s.ptr as const *byte
   if p<n&&ptr[p]<=0x20: p=_ws(s,p)
   if p>=n||ptr[p]!='[': return ArrIter{_src=s _done=true _err=true}
-  p++; if p<n&&ptr[p]<=0x20: p=_ws(s,p)
-  if p<n&&ptr[p]==']' { p++; if p<n&&ptr[p]<=0x20 { p=_ws(s,p) }; return ArrIter{_src=s _pos=p _done=true _err=p!=n} }
+  p++;if p<n&&ptr[p]<=0x20: p=_ws(s,p)
+  if p<n&&ptr[p]==']' {p++;if p<n&&ptr[p]<=0x20 {p=_ws(s,p)};return ArrIter{_src=s _pos=p _done=true _err=p!=n}}
  ArrIter{_src=s _pos=p}
 /// Returns `true` if no syntax error has been encountered by this iterator.
 ArrIter.ok() bool: !_err
 /// Advances to the next raw JSON element slice, or returns `none` at end or on malformed JSON.
 ArrIter.next() ?str:
  if _done: return none
- p=_pos; n=_src.len; vs=0; ve=0
+ p=_pos;n=_src.len;vs=0;ve=0
  trust:
   ptr=_src.ptr as const *byte
   if p<n&&ptr[p]<=0x20: p=_ws(_src,p)
-  vs=p; p=skip_at(_src,p,_MAX_DEPTH-1) !_: return _fail()
-  ve=p; if p<n&&ptr[p]<=0x20: p=_ws(_src,p)
+  vs=p;p=skip_at(_src,p,_MAX_DEPTH-1) !_: return _fail()
+  ve=p;if p<n&&ptr[p]<=0x20: p=_ws(_src,p)
   if p>=n: return _fail()
   sep=ptr[p]
-  if sep==',' { p++; if p<n&&ptr[p]<=0x20 { p=_ws(_src,p) }; if p>=n||ptr[p]==']': return _fail() }
-  elif sep==']' { p++; if p<n&&ptr[p]<=0x20 { p=_ws(_src,p) }; if p!=n { return _fail() }; _done=true }
+  if sep==',' {p++;if p<n&&ptr[p]<=0x20 {p=_ws(_src,p)};if p>=n||ptr[p]==']': return _fail()}
+  elif sep==']' {p++;if p<n&&ptr[p]<=0x20 {p=_ws(_src,p)};if p!=n {return _fail()};_done=true}
   else: return _fail()
- _pos=p; _src[vs..ve]
+ _pos=p;_src[vs..ve]
 /// Returns the element count of a strictly valid top-level JSON array (or `none`).
 arr_len(json str) ?uint:
- it=arr_iter(json); cnt=0
+ it=arr_iter(json);cnt=0
  while it.next() as _: cnt++
  if it.ok(): cnt else: none
 /// Returns element `idx` as a raw slice, or `none` if the index is out of range or the array is malformed.
@@ -416,85 +412,89 @@ arr_get(json str,idx uint) ?str:
  value
 /// Appends the nearest shortest decimal (ties to even), preserving `-0` and returning `false` on NaN/Inf.
 push_f64(b *str.Buf,v f64) bool uses alloc: jx.write_f64(b,v)
-_push_kv_key(b *str.Buf,first bool,k str) uses alloc { if !first { b.push_byte(',') }; push_str(b,k); b.push_byte(':') }
+_push_kv_key(b *str.Buf,first bool,k str) uses alloc {if !first {b.push_byte(',')};push_str(b,k);b.push_byte(':')}
 /// Appends a JSON object member with a string, integer, or boolean value, inserting a comma unless `first` is true.
 push_kv_str(b *str.Buf,first bool,k,v str) uses alloc: jx.push_kv_str(b,first,k,v)
-push_kv_u64(b *str.Buf,first bool,k str,v uint) uses alloc { _push_kv_key(b,first,k); b.push_u64(v) }
-push_kv_i64(b *str.Buf,first bool,k str,v int) uses alloc { _push_kv_key(b,first,k); b.push_i64(v) }
-push_kv_bool(b *str.Buf,first bool,k str,v bool) uses alloc { _push_kv_key(b,first,k); b.push_bool(v) }
+push_kv_u64(b *str.Buf,first bool,k str,v uint) uses alloc {_push_kv_key(b,first,k);b.push_u64(v)}
+push_kv_i64(b *str.Buf,first bool,k str,v int) uses alloc {_push_kv_key(b,first,k);b.push_i64(v)}
+push_kv_bool(b *str.Buf,first bool,k str,v bool) uses alloc {_push_kv_key(b,first,k);b.push_bool(v)}
 /// Appends a finite float object member, inserting a comma unless `first` is true (`false` on NaN/Inf).
 push_kv_f64(b *str.Buf,first bool,k str,v f64) bool uses alloc:
  if ((bitcast<f64,uint>(v)>>52)&2047)==2047: return false
- _push_kv_key(b,first,k); push_f64(b,v)
+ _push_kv_key(b,first,k);push_f64(b,v)
 /// Creates a typed JSON object or array writer. Call `finish` to borrow the completed JSON.
 object(cap uint=128) jb.Obj uses alloc: jb.new(cap)
 array(cap uint=128) jb.Arr uses alloc: jb.array(cap)
 /// Hard ceiling for the default input-relative `pretty` budget (16 MiB).
-const DEFAULT_PRETTY_MAX_BYTES uint = jx.DEFAULT_PRETTY_MAX_BYTES
+const DEFAULT_PRETTY_MAX_BYTES uint=jx.DEFAULT_PRETTY_MAX_BYTES
 /// Validates and pretty-prints `json` with `indent` spaces per level and a bounded output. A zero `max_bytes` uses 20 times the input, capped at 16 MiB.
-pretty(json str,indent uint,max_bytes uint=0) str.Buf!badjson|limit uses alloc { if !validate(json) { fail badjson }; jx.pretty_valid_bounded(json,indent,max_bytes)? }
+pretty(json str,indent uint,max_bytes uint=0) str.Buf!badjson|limit uses alloc {if !validate(json) {fail badjson};jx.pretty_valid_bounded(json,indent,max_bytes)? }
 
 test "json valid docs, escapes, surrogates, and obj_get":
  assert(validate("null")&&validate("true")&&validate("false"))
  assert(validate("0")&&validate("-0")&&validate("42")&&validate("-3.14e+10")&&validate("1E-5"))
  assert(validate("  [ 1, \"a\\nb\\u0041\\/\\b\\f\\r\\t\", {\"k\":[],\"e\":{}} ] \r\n\t"))
  assert(validate("\"\\uD83D\\uDE00\"")) // surrogate pair 😀
- p=parser("  \"hi\\n\\uD83D\\uDE00\\u00e9\" "); b=str.buf_new(); assert(p.parse_str(&b))
- want byte[9] = ['h','i',0x0a,0xf0,0x9f,0x98,0x80,0xc3,0xa9]; assert(b.as_str()==want[..] as str)
- p8=parser("0 1234567800000000,"); assert((p8.parse_u64() ?? 1)==0&&(p8.parse_u64() ?? 0)==1234567800000000&&p8.pos==18)
+ p=parser("  \"hi\\n\\uD83D\\uDE00\\u00e9\" ");b=str.buf_new();assert(p.parse_str(&b))
+ want byte[9]=['h','i',0x0a,0xf0,0x9f,0x98,0x80,0xc3,0xa9];assert(b.as_str()==want[..] as str)
+ p8=parser("0 1234567800000000,");assert((p8.parse_u64() ??1)==0&&(p8.parse_u64() ??0)==1234567800000000&&p8.pos==18)
  p2=parser(" 18446744073709551615 -9223372036854775808 true false null \"raw\"")
- assert((p2.parse_u64() ?? 0)==0xffff_ffff_ffff_ffff&&(p2.parse_i64() ?? 0)==(_I64_MIN_MAG as int)&&(p2.parse_bool() ?? false)&&!(p2.parse_bool() ?? true)&&p2.parse_null()&&(p2.parse_raw_str() ?? "")=="raw")
+ assert((p2.parse_u64() ??0)==0xffff_ffff_ffff_ffff&&(p2.parse_i64() ??0)==(_I64_MIN_MAG as int))
+ assert((p2.parse_bool() ??false)&&!(p2.parse_bool() ??true)&&p2.parse_null()&&(p2.parse_raw_str() ??"")=="raw")
  doc="{\"id\": 99, \"name\": \"qq\", \"nested\": [1, {\"x\":2}], \"a\\nb\": true}"
- assert((obj_get(doc,"id") ?? "")=="99"&&(obj_get(doc,"name") ?? "")=="\"qq\""&&(obj_get(doc,"nested") ?? "")=="[1, {\"x\":2}]"&&(obj_get(doc,"a\nb") ?? "")=="true")
- assert(obj_get(doc,"missing")==none&&(arr_len("[]") ?? 9)==0&&(arr_len(" [1, \"a\", {\"x\":2}] ") ?? 9)==3)
+ assert((obj_get(doc,"id") ??"")=="99"&&(obj_get(doc,"name") ??"")=="\"qq\""&&(obj_get(doc,"nested") ??"")=="[1, {\"x\":2}]"&&(obj_get(doc,"a\nb") ??"")=="true")
+ assert(obj_get(doc,"missing")==none&&(arr_len("[]") ??9)==0&&(arr_len(" [1, \"a\", {\"x\":2}] ") ??9)==3)
  assert(arr_len("[1,]")==none&&arr_len("[1,2] x")==none&&arr_len("[] 0")==none&&arr_get("[10]",1)==none)
- assert((arr_get("[10, [20,30], \"hi\"]",1) ?? "")=="[20,30]"&&(arr_get("[10]",0) ?? "")=="10")
+ assert((arr_get("[10, [20,30], \"hi\"]",1) ??"")=="[20,30]"&&(arr_get("[10]",0) ??"")=="10")
  pf2=parser("  -3.25e2 0.5 0 -0 1e-3")
- assert((pf2.parse_f64() ?? 0.0)==-325.0&&(pf2.parse_f64() ?? 0.0)==0.5&&(pf2.parse_f64() ?? 1.0)==0.0&&(pf2.parse_f64() ?? 1.0)==0.0)
- v3=pf2.parse_f64() ?? 0.0; assert(v3>0.000999&&v3<0.001001)
- pfo=parser("1e999"); pfo2=parser("-1e999"); assert(pfo.parse_f64()==none&&pfo.pos==0&&pfo2.parse_f64()==none&&pfo2.pos==0)
- pfu=parser("1e-999999 0e999999"); assert((pfu.parse_f64() ?? 1.0)==0.0&&(pfu.parse_f64() ?? 1.0)==0.0)
- kb=str.buf_new(); kb.push_byte('{'); push_kv_str(&kb,true,"a","x\"y"); push_kv_u64(&kb,false,"u",7); push_kv_i64(&kb,false,"i",-3); push_kv_bool(&kb,false,"b",true); assert(push_kv_f64(&kb,false,"f",-1.25)); assert(!push_kv_f64(&kb,false,"bad",bitcast<uint,f64>(0x7ff8000000000000))); kb.push_byte('}')
+ assert((pf2.parse_f64() ??0.0)==-325.0&&(pf2.parse_f64() ??0.0)==0.5&&(pf2.parse_f64() ??1.0)==0.0&&(pf2.parse_f64() ??1.0)==0.0)
+ v3=pf2.parse_f64() ??0.0;assert(v3>0.000999&&v3<0.001001)
+ pfo=parser("1e999");pfo2=parser("-1e999");assert(pfo.parse_f64()==none&&pfo.pos==0&&pfo2.parse_f64()==none&&pfo2.pos==0)
+ pfu=parser("1e-999999 0e999999");assert((pfu.parse_f64() ??1.0)==0.0&&(pfu.parse_f64() ??1.0)==0.0)
+ kb=str.buf_new();kb.push_byte('{');push_kv_str(&kb,true,"a","x\"y");push_kv_u64(&kb,false,"u",7)
+ push_kv_i64(&kb,false,"i",-3);push_kv_bool(&kb,false,"b",true);assert(push_kv_f64(&kb,false,"f",-1.25))
+ assert(!push_kv_f64(&kb,false,"bad",bitcast<uint,f64>(0x7ff8000000000000)));kb.push_byte('}')
  assert(kb.as_str()=="{\"a\":\"x\\\"y\",\"u\":7,\"i\":-3,\"b\":true,\"f\":-1.25}"&&validate(kb.as_str()))
- oc=0; sum_v=0; got_s=""
- assert(obj_each("{\"id\":99,\"name\":\"qq\",\"nested\":[1,{\"x\":2}],\"a\\nb\":true}",|k,v| { oc++; if k=="id" { sum_v+=v.len } elif k=="name" { got_s=v }; true })&&oc==4&&sum_v==2&&got_s=="\"qq\"")
- oc0=0; assert(obj_each(" { } ",|_,_| { oc0++; true })&&oc0==0)
- oc1=0; assert(obj_each("{\"a\":1,\"b\":2,\"c\":3}",|k,_| { oc1++; k!="b" })&&oc1==2)
- for bo in ["","[]","{\"a\":1","{\"a\":1,}","{\"a\":1} x","{\"a\":[1,]}","{\"a\nb\":1}"]: assert(!obj_each(bo,|_,_| true))
+ oc=0;sum_v=0;got_s=""
+ assert(obj_each("{\"id\":99,\"name\":\"qq\",\"nested\":[1,{\"x\":2}],\"a\\nb\":true}",|k,v| {oc++;if k=="id" {sum_v+=v.len} elif k=="name" {got_s=v};true}))
+ assert(oc==4&&sum_v==2&&got_s=="\"qq\"")
+ oc0=0;assert(obj_each(" { } ",|_,_| {oc0++;true})&&oc0==0)
+ oc1=0;assert(obj_each("{\"a\":1,\"b\":2,\"c\":3}",|k,_| {oc1++;k!="b"})&&oc1==2)
+ for bo in ["","[]","{\"a\":1","{\"a\":1,}","{\"a\":1} x","{\"a\":[1,]}","{\"a\nb\":1}"]: assert(!obj_each(bo,|_,_|true))
  // ObjIter keeps earlier yielded str slices live across subsequent .next() calls, and unescape_str decodes escaped keys.
  oi=obj_iter("{\"k1\":\"v1\",\"k\\n2\":42,\"k3\":[1,2]}")
- kv1=oi.next() ?? ("",""); kv2=oi.next() ?? ("",""); kv3=oi.next() ?? ("","")
+ kv1=oi.next() ??("","");kv2=oi.next() ??("","");kv3=oi.next() ??("","")
  assert(oi.next()==none&&oi.ok()&&kv1.0=="k1"&&kv1.1=="\"v1\""&&kv2.0=="k\\n2"&&kv2.1=="42"&&kv3.0=="k3"&&kv3.1=="[1,2]")
- uk=str.buf_new(); unescape_str(kv2.0,&uk) !_ { assert(false) }; assert(uk.as_str()=="k\n2")
- uk.clear(); unescape_str("hi\\uD83D\\uDE00\\u00e9\\t\\\"\\\\",&uk) !_ { assert(false) }; assert(uk.as_str()=="hi😀é\t\"\\")
- uk.clear(); uk.push("keep")
+ uk=str.buf_new();unescape_str(kv2.0,&uk) !_ {assert(false)};assert(uk.as_str()=="k\n2")
+ uk.clear();unescape_str("hi\\uD83D\\uDE00\\u00e9\\t\\\"\\\\",&uk) !_ {assert(false)};assert(uk.as_str()=="hi😀é\t\"\\")
+ uk.clear();uk.push("keep")
  for bad_in in ["a\"b","a\nb","\\x41","\\uD800","a\\","\xc3"]:
-  ubad=false; unescape_str(bad_in,&uk) !badjson: ubad=true
+  ubad=false;unescape_str(bad_in,&uk) !badjson: ubad=true
   assert(ubad&&uk.as_str()=="keep")
- oi_bad=obj_iter("{\"a\":1,bad}"); _=oi_bad.next(); assert(oi_bad.next()==none&&!oi_bad.ok()); oi_emp=obj_iter(" { } "); assert(oi_emp.next()==none&&oi_emp.ok())
+ oi_bad=obj_iter("{\"a\":1,bad}");_=oi_bad.next();assert(oi_bad.next()==none&&!oi_bad.ok());oi_emp=obj_iter(" { } ");assert(oi_emp.next()==none&&oi_emp.ok())
  ai=arr_iter("[10, [20,30], \"hi\"]")
- ae1=ai.next() ?? ""; ae2=ai.next() ?? ""; ae3=ai.next() ?? ""
+ ae1=ai.next() ??"";ae2=ai.next() ??"";ae3=ai.next() ??""
  assert(ai.next()==none&&ai.ok()&&ae1=="10"&&ae2=="[20,30]"&&ae3=="\"hi\"")
- ai_bad=arr_iter("[1,bad]"); _=ai_bad.next(); assert(ai_bad.next()==none&&!ai_bad.ok()); ai_emp=arr_iter(" [ ] "); assert(ai_emp.next()==none&&ai_emp.ok())
+ ai_bad=arr_iter("[1,bad]");_=ai_bad.next();assert(ai_bad.next()==none&&!ai_bad.ok());ai_emp=arr_iter(" [ ] ");assert(ai_emp.next()==none&&ai_emp.ok())
  pr=pretty("{\"a\":[1,{\"b\":true}],\"e\":{}}",2) !_: trap()
  assert(pr.as_str()=="{\n  \"a\": [\n    1,\n    {\n      \"b\": true\n    }\n  ],\n  \"e\": {}\n}"&&validate(pr.as_str()))
- pbad=false; bp=pretty("{bad}",2) catch { badjson: { pbad=true; str.buf_new() } limit: str.buf_new() }; assert(pbad)
- bp.close(); plim=false; bp=pretty("{\"a\":[1,2,3]}",2,10) catch { limit: { plim=true; str.buf_new() } badjson: str.buf_new() }; assert(plim); bp.close()
- amp=str.repeat("[",128); amp.push("1"); close_amp=str.repeat("]",128); amp.push(close_amp.as_str()); close_amp.close()
- alim=false; bp=pretty(amp.as_str(),16) catch { limit: { alim=true; str.buf_new() } badjson: str.buf_new() }; assert(alim); bp.close(); amp.close()
- eb=str.buf_new(); raw byte[5] = ['a','"',0x00,0x1f,'\n']; push_str(&eb,raw[..] as str)
+ pbad=false;bp=pretty("{bad}",2) catch {badjson: {pbad=true;str.buf_new()} limit: str.buf_new()};assert(pbad)
+ bp.close();plim=false;bp=pretty("{\"a\":[1,2,3]}",2,10) catch {limit: {plim=true;str.buf_new()} badjson: str.buf_new()};assert(plim);bp.close()
+ amp=str.repeat("[",128);amp.push("1");close_amp=str.repeat("]",128);amp.push(close_amp.as_str());close_amp.close()
+ alim=false;bp=pretty(amp.as_str(),16) catch {limit: {alim=true;str.buf_new()} badjson: str.buf_new()};assert(alim);bp.close();amp.close()
+ eb=str.buf_new();raw byte[5]=['a','"',0x00,0x1f,'\n'];push_str(&eb,raw[..] as str)
  assert(eb.as_str()=="\"a\\\"\\u0000\\u001f\\n\""&&validate(eb.as_str()))
- u8b=str.buf_new(); u8d=str.buf_new()
+ u8b=str.buf_new();u8d=str.buf_new()
  utf=parser("\"東京🚀東京\" \"éééééé\\n\\u00e9\\u00C9漢字\"")
- assert((utf.parse_raw_str() ?? "")=="東京🚀東京"&&utf.pos==18)
+ assert((utf.parse_raw_str() ??"")=="東京🚀東京"&&utf.pos==18)
  assert(utf.parse_raw_str()==none&&utf.pos==18&&utf.parse_str(&u8d)&&u8d.as_str()=="éééééé\néÉ漢字"&&utf.pos==utf.src.len)
  for k..16: for tail in ["","é","\"","\\","\x1f","\x08\t\n\x0b\x0c\r","é😀\"\\\x01\x1f"]:
-  u8b.clear(); u8d.clear(); inp=str.repeat("x",k); inp.push(tail)
-  push_str(&u8b,inp.as_str()); assert(validate(u8b.as_str()))
-  u8d.push_byte('"'); push_escaped(&u8d,inp.as_str()); assert(u8d.as_str()==u8b.as_str()[..u8b.len-1]); u8d.clear()
-  up=parser(u8b.as_str()); assert(up.parse_str(&u8d)&&u8d.as_str()==inp.as_str())
- assert((obj_get("{\"\":1,\"a\\u0000b\":2}","") ?? "")=="1"&&(obj_get("{\"\":1,\"a\\u0000b\":2}","a\x00b") ?? "")=="2")
- s_ok=obj_get_str("{\"msg\":\"hi\\n\\u00e9\\uD83D\\uDE00\",\"e\":\"\",\"n\":7}","msg") else { assert(false); str.buf_new() }
- s_em=obj_get_str("{\"e\":\"\"}","e") else { assert(false); str.buf_new() }
+  u8b.clear();u8d.clear();inp=str.repeat("x",k);inp.push(tail)
+  push_str(&u8b,inp.as_str());assert(validate(u8b.as_str()))
+  u8d.push_byte('"');push_escaped(&u8d,inp.as_str());assert(u8d.as_str()==u8b.as_str()[..u8b.len-1]);u8d.clear()
+  up=parser(u8b.as_str());assert(up.parse_str(&u8d)&&u8d.as_str()==inp.as_str())
+ assert((obj_get("{\"\":1,\"a\\u0000b\":2}","") ??"")=="1"&&(obj_get("{\"\":1,\"a\\u0000b\":2}","a\x00b") ??"")=="2")
+ s_ok=obj_get_str("{\"msg\":\"hi\\n\\u00e9\\uD83D\\uDE00\",\"e\":\"\",\"n\":7}","msg") else {assert(false);str.buf_new()}
+ s_em=obj_get_str("{\"e\":\"\"}","e") else {assert(false);str.buf_new()}
  assert(s_ok.as_str()=="hi\né😀"&&s_em.as_str()==""&&obj_get_str("{\"n\":7}","n")==none&&obj_get_str("{\"a\":\"x\"}","b")==none)
- ja=array(16); ja.add_str("ok"); ja.add_u64(3); assert(ja.finish()=="[\"ok\",3]")
+ ja=array(16);ja.add_str("ok");ja.add_u64(3);assert(ja.finish()=="[\"ok\",3]")
