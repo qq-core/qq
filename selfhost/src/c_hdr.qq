@@ -103,7 +103,7 @@ _assign_sname(c *_PlanCtx, sid uint) uses alloc mem:
  if str.starts_with(prefix,"std/"):
   suffix=c.sm.ctx.files[c.sm.ctx.mods[si.module].file].sdk_suffix
   prefix=join_u(sp,join3(sp,"std_",prefix[4..],"_"),suffix)
- base = if prefix.len == 0: si.name else: join3(sp,prefix,"_",si.name)
+ base = c_hdr_guard.record_name(sp, prefix, si.name)
  c.s_names[sid] = base
  if !c.used_sn.has(base) && !_header_name_reserved(base): c.used_sn.set(base, sid + 1)
 

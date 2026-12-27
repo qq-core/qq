@@ -1,5 +1,21 @@
 /// Compose headers that emit the same C record declaration independently.
-import ast.*; import tys.*; import std/crypto; import std/str
+import ast.*; import pool.*; import tys.*; import std/crypto; import std/str
+
+pkg record_name(sp *Pool, module,nm str) str uses alloc mem:
+ raw = if module.len == 0: nm else: join3(sp,module,"_",nm)
+ prefix = "qq_abi_module_m"
+ valid = raw.len > 0 && str.is_alpha(raw[0]) && !str.starts_with(raw,prefix)
+ if valid:
+  for ch in raw:
+   if !str.is_alnum(ch) { valid=false; break }
+ if valid: return raw
+ // Encode both components so different spellings stay distinct across headers.
+ use b = str.buf_with_cap(prefix.len + 2*(module.len + nm.len) + 2)
+ b.push(prefix)
+ b.push_hex_bytes(module.ptr,module.len)
+ b.push("_t")
+ b.push_hex_bytes(nm.ptr,nm.len)
+ sp.adopt_buf(&b)
 
 pkg close_record(b *str.Buf, start uint) uses alloc:
  use record=str.buf_with_cap(b.len-start)
