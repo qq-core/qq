@@ -114,24 +114,29 @@ Queue._repair() uses io:
   _groups[g].armed=false; _groups[g].tag=0
   if _groups[g].first!=0: _change(g)
 
+// Setup does not read or write scratch. Keep the caller's one-word buffer live across the host call.
+_control(op uint,q int,tmp *uint[1],flags uint,fd int) int uses net:
+ assert(op==_OPEN||op==_SET||op==_SIGNAL)
+ trust {sys_reactor(op,q,&(*tmp)[0],flags,fd)}
+
 // If a kernel rejects a descriptor, keep poll semantics for the entire set.
 Queue._sync() uses net io:
  if _reset { _release(); _reset=false }
  if _serial+_groups.len>0x0fff_ffff: _repair()
  scratch uint[1]
  if _signal_fd<0:
-  fd=trust { sys_reactor(_SIGNAL,-1,scratch.ptr,0,0) }
+  fd=_control(_SIGNAL,-1,&scratch,0,0)
   if fd>=0: _signal_fd=fd
  if _handle==0&&!_fallback:
-  fd=trust { sys_reactor(_OPEN,-1,scratch.ptr,0,0) }
+  fd=_control(_OPEN,-1,&scratch,0,0)
   if fd<0: _fallback=true
   else: _handle=fd+1
  q=_handle-1
  if _signal_fd>=0&&_handle>0&&!_signal:
-  _signal=trust { sys_reactor(_SET,q,scratch.ptr,_IN,_signal_fd) }==0
+  _signal=_control(_SET,q,&scratch,_IN,_signal_fd)==0
   if !_signal: _fallback=true
  if _wake_fd>=0&&_handle>0&&!_wake_registered&&!_fallback:
-  _wake_registered=trust {sys_reactor(_SET,q,scratch.ptr,(_WAKE_TAG<<4)|_IN,_wake_fd)}==0
+  _wake_registered=_control(_SET,q,&scratch,(_WAKE_TAG<<4)|_IN,_wake_fd)==0
   if !_wake_registered: _fallback=true
  while _pending!=0:
   g=_pending-1; item=_groups[g]
