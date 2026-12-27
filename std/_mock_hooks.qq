@@ -12,7 +12,7 @@ struct _Frame:
 
 _Frame.close() uses alloc:
  if clock: clk.close()
- else { files.close(); held.close() }
+ else {files.close();held.close()}
 
 // The zero-initialized lock needs no startup code for non-test roots.
 mut _gate uint
@@ -22,7 +22,7 @@ _lock() uses sync state:
   while atomic_xchg(&_gate,1)!=0:
    while atomic_load(&_gate)!=0: _=0
 
-_unlock() uses sync state: trust { atomic_store(&_gate,0) }
+_unlock() uses sync state: trust {atomic_store(&_gate,0)}
 
 mut _frames vec.Vec<_Frame>
 mut _serial uint
@@ -62,7 +62,7 @@ pkg pop(id uint) uses state sync alloc:
    frame_id=_frames[i].id
    j=0
    while j<_handles.len:
-    if _handles[j].frame==frame_id { dead=_handles.swap_remove(j); dead.close() }
+    if _handles[j].frame==frame_id {dead=_handles.swap_remove(j);dead.close()}
     else: j++
    old=_frames.swap_remove(i)
    old.close()
@@ -71,18 +71,18 @@ pkg pop(id uint) uses state sync alloc:
    return
 
 _current(clock bool) ?uint uses state:
- tid=_thread(); latest=0; slot=0
+ tid=_thread();latest=0;slot=0
  for i.._frames.len:
   f=&_frames[i]
-  if f.thread==tid && f.clock==clock && f.id>latest { slot=i; latest=f.id }
+  if f.thread==tid&&f.clock==clock&&f.id>latest {slot=i;latest=f.id}
  if latest==0: return none
  slot
 
-const _FD_MARK = 0x1000_0000_0000_0000 as uint
+const _FD_MARK=0x1000_0000_0000_0000 as uint
 
 struct _Handle:
- id, frame, thread, pos uint
- readable, writable bool
+ id,frame,thread,pos uint
+ readable,writable bool
  append,detached bool
  path str.Buf
 
@@ -104,41 +104,41 @@ _relink(i uint,a,b str) int uses state alloc io:
  key=str.buf_new()
  for j.._handles.len:
   h=&_handles[j]
-  if h.frame==f.id && !h.detached && h.path.as_str()==victim:
-   key.push("/"); key.push_u64(h.id)
+  if h.frame==f.id&&!h.detached&&h.path.as_str()==victim:
+   key.push("/");key.push_u64(h.id)
    break
  old=f.files.relink(src.as_str(),dst.as_str(),key.len>0) !io: return -1
  if key.len>0: f.held.hold(key.as_str(),old)
  for j.._handles.len:
   h=&_handles[j]
-  if h.frame!=f.id || h.detached: continue
+  if h.frame!=f.id||h.detached: continue
   if h.path.as_str()==victim:
-   h.path.clear(); h.path.push(key.as_str()); h.detached=true
+   h.path.clear();h.path.push(key.as_str());h.detached=true
   elif h.path.as_str()==src.as_str():
-   h.path.clear(); h.path.push(dst.as_str())
+   h.path.clear();h.path.push(dst.as_str())
  0
 
 _reap(h const *_Handle) uses state alloc io:
  if !h.detached: return
  for j.._handles.len:
   other=&_handles[j]
-  if other.frame==h.frame && other.detached && other.path.as_str()==h.path.as_str(): return
+  if other.frame==h.frame&&other.detached&&other.path.as_str()==h.path.as_str(): return
  if fi=_frame_slot(h.frame):
   _frames[fi].held.remove(h.path.as_str()) !io: {}
 
-_is_virtual(fd uint) bool: (fd & _FD_MARK) != 0
+_is_virtual(fd uint) bool: (fd & _FD_MARK)!=0
 
 _fd_slot(fd uint) ?uint:
  if !_is_virtual(fd): return none
  id=fd & (~_FD_MARK)
  for i.._handles.len:
-  if _handles[i].id==id && _handles[i].thread==_thread():
+  if _handles[i].id==id&&_handles[i].thread==_thread():
    return i
  none
 
 _frame_slot(id uint) ?uint:
  for i.._frames.len:
-  if _frames[i].id==id && _frames[i].thread==_thread(): return i
+  if _frames[i].id==id&&_frames[i].thread==_thread(): return i
  none
 
 _write_mem(files *mock.MemFs,p,data str) bool uses alloc:
@@ -153,24 +153,25 @@ pkg fd_open(p str,flags,mode uint) int uses state sync io alloc:
   kind=files.path_kind(p)
   if kind==fs.PK_DIR: return -1
   has=kind==fs.PK_FILE
-  if flags==0 || flags==5:
+  if flags==0||flags==5:
    if !has: return -1
   elif flags==1:
    if !_write_mem(files,p,""): return -1
   elif flags in 2,3:
-   if !has && !_write_mem(files,p,""): return -1
+   if !has&&!_write_mem(files,p,""): return -1
   elif flags==4:
-   if has || !_write_mem(files,p,""): return -1
+   if has||!_write_mem(files,p,""): return -1
   else: return -1
-  if !has && mode!=0: files.set_mode(p,mode) !io: return -1
+  if !has&&mode!=0: files.set_mode(p,mode) !io: return -1
   _fd_serial++
-  assert(_fd_serial!=0 && _fd_serial<0x0fff_ffff_ffff_ffff)
+  assert(_fd_serial!=0&&_fd_serial<0x0fff_ffff_ffff_ffff)
   pos=0
   if flags==3:
    st=files.stat(p) !io: return -1
    pos=st.size
   canon=mock.norm_path(p) else return -1
-  _handles.push(_Handle{id=_fd_serial frame=_frames[i].id thread=_thread() pos readable=(flags in 0,2,5) writable=(flags in 1,2,3,4,5) append=(flags==3) path=canon})
+  _handles.push(_Handle{id=_fd_serial frame=_frames[i].id thread=_thread() pos
+   readable=(flags in 0,2,5) writable=(flags in 1,2,3,4,5) append=(flags==3) path=canon})
   return (_FD_MARK|_fd_serial) as int
  _unlock()
  open_fd(p,flags,mode)
@@ -180,7 +181,7 @@ pkg fd_close(fd uint) int uses state sync alloc io:
  _lock()
  defer: _unlock()
  if i=_fd_slot(fd):
-  old=_handles.swap_remove(i); _reap(&old); old.close(); return 0
+  old=_handles.swap_remove(i);_reap(&old);old.close();return 0
  -1
 
 _fd_read_at(fd uint,dst bytes,offset uint,move bool) int uses state sync io alloc:
@@ -218,7 +219,7 @@ pkg fd_size(fd uint) int uses state sync io alloc:
  _lock()
  defer: _unlock()
  if hi=_fd_slot(fd):
-  h=&_handles[hi]; fi=_frame_slot(h.frame) else return -1
+  h=&_handles[hi];fi=_frame_slot(h.frame) else return -1
   st=_store(fi,h).stat(h.path.as_str()) !io: return -1
   return st.size as int
  -1
@@ -228,13 +229,16 @@ pkg fd_seek(fd uint,off,whence int) int uses state sync io alloc:
  _lock()
  defer: _unlock()
  if hi=_fd_slot(fd):
-  h=&_handles[hi]; fi=_frame_slot(h.frame) else return -1
+  h=&_handles[hi];fi=_frame_slot(h.frame) else return -1
   st=_store(fi,h).stat(h.path.as_str()) !io: return -1
-  base=if whence==fs.SEEK_SET: 0 elif whence==fs.SEEK_CUR: h.pos as int elif whence==fs.SEEK_END: st.size as int else: -1
+  base=if whence==fs.SEEK_SET: 0
+  elif whence==fs.SEEK_CUR: h.pos as int
+  elif whence==fs.SEEK_END: st.size as int
+  else: -1
   if base<0: return -1
   if off<0:
-   if off==0x8000_0000_0000_0000 as int || base < -off: return -1
-  elif off>0 && base > 0x7fff_ffff_ffff_ffff as int - off: return -1
+   if off==0x8000_0000_0000_0000 as int||base < -off: return -1
+  elif off>0&&base > 0x7fff_ffff_ffff_ffff as int - off: return -1
   pos=base+off
   if pos<0: return -1
   _handles[hi].pos=pos as uint
@@ -246,7 +250,7 @@ pkg fd_truncate(fd uint,n uint) int uses state sync io alloc:
  _lock()
  defer: _unlock()
  if hi=_fd_slot(fd):
-  h=&_handles[hi]; fi=_frame_slot(h.frame) else return -1
+  h=&_handles[hi];fi=_frame_slot(h.frame) else return -1
   if !h.writable: return -1
   _store(fi,h).resize(h.path.as_str(),n) !io: return -1
   return 0
@@ -278,13 +282,13 @@ _raw_pwrite_fd(fd uint,src const *byte,n,off uint) int uses state alloc sync io 
 
 _raw_get_exists(p str) bool uses state sync io alloc:
  _lock()
- if i=_current(false) { defer: _unlock(); return _frames[i].files.exists(p) }
+ if i=_current(false) {defer: _unlock();return _frames[i].files.exists(p)}
  _unlock()
  file_exists(p)
 
 _raw_get_path_kind(p str) int uses state sync io alloc:
  _lock()
- if i=_current(false) { defer: _unlock(); return _frames[i].files.path_kind(p) }
+ if i=_current(false) {defer: _unlock();return _frames[i].files.path_kind(p)}
  _unlock()
  sys_path_kind(p)
 
@@ -327,7 +331,7 @@ _raw_rmdir(p str) int uses state sync io alloc:
 
 _clock_ns() uint uses state sync io:
  _lock()
- if i=_current(true) { defer: _unlock(); return _frames[i].clk.now().ns }
+ if i=_current(true) {defer: _unlock();return _frames[i].clk.now().ns}
  _unlock()
  clock_ns()
 
@@ -364,7 +368,7 @@ _raw_read_dir_fd(p str,fd int) ?str uses state sync io alloc:
  sys_read_dir(p,fd)
 
 _stat(st mock.Stat,out *uint[3]) int:
- (*out)[0]=st.size; (*out)[1]=st.mtime as uint; (*out)[2]=st.mode
+ (*out)[0]=st.size;(*out)[1]=st.mtime as uint;(*out)[2]=st.mode
  0
 
 _raw_stat_path(p str,out *uint[3]) int uses state sync io alloc:
@@ -400,8 +404,8 @@ _raw_chmod(p str) int uses state sync io alloc:
 // Transfer the allocation to the same owner as sys_read_dir and sys_realpath.
 _owned(b str.Buf) str:
  trust:
-  p=b.ptr as uint; n=b.len
-  b.ptr=0 as *byte; b.len=0; b.cap=0
+  p=b.ptr as uint;n=b.len
+  b.ptr=0 as *byte;b.len=0;b.cap=0
   (p as const *byte)[..n] as str
 
 _raw_read_dir(p str) ?str uses state sync io alloc:
