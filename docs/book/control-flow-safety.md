@@ -1,10 +1,10 @@
 # Control-flow safety
 
-Cocoa has seat 1A. The printer has borrowed her name. Pip might take the seat before the printer gets to it.
-
-You can probably see the problem already. Now suppose that changing the booking also prints Pip's ticket and returns. Can the old borrow cause trouble on the way out? Let's work it out the way the compiler does.
+The printer has borrowed the name on Cocoa's ticket. What if Pip takes her seat before we print it? Let's follow the borrow through an `if` to see when it's safe to use.
 
 ## Draw the paths to a read
+
+Save Listing 2.3a as `main.qq` and run `qq check main.qq`. As you read the two calls, ask yourself which one could reach `puts` with a change of passenger.
 
 ```qq expect-error: E130
 print_ticket(swap bool) uses io:
@@ -83,7 +83,7 @@ It prints the control flow in Mermaid text. You can add the ownership facts as y
 
 Break a function into **blocks**. Within a block, operations run in order. A branch gives you a choice of outgoing edges. At a **join**, several edges lead into one block. A return leaves the function, and a loop can take you back to a block you've seen before.
 
-Now mark what each operation does to the values you care about. That gives you a useful model of the **ownership graph**.
+Now mark what each operation does to the values you care about. That gives you a useful model of the **ownership graph**. The checker does this work at compile time. You don't need a lifetime parameter on `print_ticket`.
 
 - A new local binding introduces a place to keep a value. A field or an index can name a smaller place inside it.
 - A borrow connects a pointer or view to the storage it depends on. Copying the view keeps that connection.
@@ -91,8 +91,6 @@ Now mark what each operation does to the values you care about. That gives you a
 - A write can invalidate a borrow. A later read needs a valid source on every path that reaches it.
 
 You can work forwards from a borrow to see what might change its source. You can also work backwards from a use to see where the borrow still matters. A value is **live** at a point if some path from there can use that value before replacing it. This is why a borrow can end at its last use even when the local name is still in scope. Remember to count reads in deferred statements and on the next trip round a loop.
-
-The diagram is a way of reasoning about the checks. You don't have to build this graph at run time or add a lifetime parameter to `print_ticket`.
 
 ## Follow a pointer when its target changes
 
@@ -114,7 +112,13 @@ main() uses io:
 
 *Listing 2.3c. Replace a possible target after a join*
 
-`E130` says `use of 'name' invalidated by mutation of 'first'`. At the assignment to `first`, the checker has two possibilities for `name`.
+```text
+main.qq:7:8: error[E130]: use of 'name' invalidated by mutation of 'first'
+main.qq:6:2: note: borrow invalidated here
+main.qq:4:2: note: view declared here
+```
+
+The write on line 6 is outside the `if`. To see why that matters, stop just before the write and ask where `name` points. Try both values of `swap`.
 
 | Path | Target of `name` | Does writing `first` affect it? |
 | --- | --- | --- |
@@ -144,7 +148,7 @@ On the swap path, the assignment to `name` replaces its old connection to `first
 
 ## Who cleans up after a join?
 
-An owner can be live on one path and gone on another. Let's send a ticket only when the printer is online.
+You can finish reading a buffer and still be responsible for closing it. Let's send a ticket only when the printer is online. Which function closes the buffer on each path?
 
 ```qq run
 import std/str
@@ -163,7 +167,7 @@ main() uses io alloc:
 
 *Listing 2.3e. Transfer cleanup on just one branch*
 
-The online call prints `1A Cocoa`. Its by-value parameter takes the buffer, so `send` closes it. The offline call prints `held` and `dispatch` closes its own buffer on return. No ticket is saved for later here.
+Start with `dispatch(true)`. The parameter to `send` takes the buffer by value. After printing `1A Cocoa`, `send` closes the buffer. Now trace `dispatch(false)`. It prints `held` and returns without passing the buffer on. This time `dispatch` closes it.
 
 At the end of the `if`, you can't read `ticket` unconditionally. One path has already given it away. Yet cleanup can still be correct on both paths. qq can emit a close where the owner is known to be live, or keep a flag to decide whether a close is still due. The flag only tracks cleanup. It can't keep borrowed data alive.
 
@@ -221,7 +225,12 @@ qq ownership Desk.name --json main.qq
 qq ownership Desk.stamp --json main.qq
 ```
 
-For `name`, look for `"return_from":["self"]` and `"return_field":"ticket"`. For `stamp`, look for `"may_mutate":["self"]` and `"scalar_only":["self"]`. Here the view comes from the buffer and the only write increments the number. The checker can separate the two. If `stamp` appended to the buffer, you'd have to finish reading the name first.
+In both reports, `self` means the desk you called the method on. Let's read the reports together.
+
+- For `name`, `"return_from":["self"]` tells you the view comes from the desk. `"return_field":"ticket"` narrows it down to the buffer.
+- For `stamp`, `"may_mutate":["self"]` says the desk can change. `"scalar_only":["self"]` tells you that this method only writes scalar data. Here it increments `copies`.
+
+Now you can see why the view survives the call. The only write leaves the bytes of the ticket alone. If `stamp` appended to the buffer, you'd have to finish reading the name first.
 
 ## Follow a view through two calls
 
@@ -277,7 +286,13 @@ main() uses io alloc:
 
 *Listing 2.3i. Fall back to the original ticket*
 
-You'll see `E130`, `use of 'name' invalidated by mutation of 'first'`. The reprint in this call is clearly non-empty. The summary has to describe `pick` for other inputs too. The caller now has to allow for both possible sources.
+```text
+main.qq:13:7: error[E130]: use of 'name' invalidated by mutation of 'first'
+main.qq:12:2: note: borrow invalidated here
+main.qq:11:2: note: view declared here
+```
+
+Look again at the two buffers in `main`. The reprint has Pip's name on it. Why should clearing `first` matter? The summary has to describe `pick` for other inputs too. Either ticket can now supply the name. Let's finish printing before we clear the original.
 
 ```qq run
 import std/str
@@ -297,7 +312,7 @@ main() uses io alloc:
 
 *Listing 2.3j. Finish reading before clearing either source*
 
-Save the fixed version and run `qq ownership passenger main.qq` again. You'll now see `return_from=[a,b]`. The change travelled through a function whose body you never edited.
+This prints `Pip`. Save the fixed version and run `qq ownership passenger main.qq` again. You'll now see `return_from=[a,b]`, even though you never edited `passenger`. Try replacing `"1A Pip"` with `""`. Which name do you expect? You'll see `Cocoa`. That's the other source in the report.
 
 ## Why a loop needs another look
 
@@ -345,7 +360,9 @@ How can line 6 invalidate a read on line 5? Follow the arrow back to the start o
 2. After one trip through the body, `seat=next` has invalidated it. The loop can now start with an invalid borrow too.
 3. At the next visit, the same two possibilities reach the loop header. Following the loop again adds no new information.
 
-That last step is a **fixed point**. The fixed-point solver checks the loop body again when a trip round the loop changes what can reach its start. There's a limit to this work. If the checker can't establish stable borrows, it can reject the loop. It can reason about a loop without running it once for every passenger. The same idea applies to calls. When a function summary changes, callers that depend on it may need another look. This matters when functions call each other.
+We've reached a **fixed point**. The fixed-point solver revisits a block when the facts reaching it change. Here the second trip adds nothing, so the solver can stop. It doesn't need to go round once for every passenger. If it can't reach a stable answer within its limit, it can reject the loop.
+
+The same idea applies to calls. Think back to `pick`. When its summary changed, we had to look at `passenger` again. Now imagine two functions that call each other. The checker can keep updating their summaries until neither one changes.
 
 Borrow inside the loop so that every read starts with a fresh pointer.
 
@@ -469,7 +486,7 @@ When you trace a borrow across a call, check both ways out. A function can retur
 
 ## Where the proof stops
 
-The checker can keep paths that your program never takes. It can also lose detail when a call target is unknown or two possible sources meet. In this release, write summaries use 64 slots, with one reserved for the receiver. Information past 63 explicit parameters is merged. The `qq ownership` command itself can only report on functions with up to 63 explicit parameters. If a check is too conservative, try finishing a read earlier, moving a write into the branch that needs it or returning an owned result.
+The checker can keep paths your program never takes. It can lose detail when a call target is unknown or two sources meet. There's a size limit too. Write summaries have 64 slots, one for the receiver. Beyond 63 explicit parameters, information is merged. `qq ownership` itself reports on functions with up to 63 explicit parameters.
 
 ## Rules
 
@@ -479,4 +496,4 @@ The checker can keep paths that your program never takes. It can also lose detai
 
 ## Summary
 
-You've seen why a lifetime still matters even though you never write one in a function signature. The checker tracks which storage a view needs and which paths can reach the next use. In [the diagnostics walkthrough](diagnostics-walkthrough.md), you'll use the compiler's locations to trace a conflict back to its cause.
+You can now follow a view through a branch, round a loop and across a call. Each time, ask which storage the next read will need. In [the diagnostics walkthrough](diagnostics-walkthrough.md), you'll use the compiler's locations to trace a conflict back to its cause.

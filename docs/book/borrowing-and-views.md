@@ -6,6 +6,8 @@ A **borrow** lets you use a value whilst its owner stays responsible for cleanup
 
 ## Give a function access to one value
 
+Suppose three seats are left. We want `show` to tell us how many there are and `sell` to change the count. Let's give both functions a pointer to the same variable, one call at a time.
+
 ```qq run playground
 show(p const *uint) uses io: print_u(*p)
 
@@ -27,11 +29,13 @@ You'll see `3` followed by `2`. The number in `main` changes even though `sell` 
 - `p const *uint` lets `show` read the number through `*p`. It can't assign to `*p`.
 - `p *uint` lets `sell` read and write the number. The assignment goes straight into `left`.
 
-A read-only pointer limits what you can do through that pointer. You can still change `left` after the call to `show` has finished.
+Notice where we put `const`. It's part of the parameter to `show`. The caller can still change `left` once `show` returns. Try starting with `left=0`. The guard in `sell` prevents the subtraction, so both calls to `show` print `0`.
 
 ## Borrow through a pointer
 
-Suppose the ticket office already has a writable pointer. It can lend read access through it. This is called **reborrowing**. Does saving that pointer also save the old count?
+Suppose you already have a pointer that lets you change the count. You can lend someone read access through it. This is called **reborrowing**.
+
+Let's save a read-only pointer, sell a seat and try to print the old count. Before you look at the error, ask yourself what we saved. Was it the number three or a way to get back to `left`?
 
 ```qq expect-error: E130
 main() uses io:
@@ -44,7 +48,15 @@ main() uses io:
 
 *Listing 2.2b. Read through a pointer after changing its target*
 
-The compiler reports `E130`, `use of 'reading' invalidated by mutation of 'left'`. Notice the three names. You wrote through `counter`, you're reading through `reading` and the diagnostic names `left`. Both pointers lead to that same variable.
+```text
+main.qq:6:11: error[E130]: use of 'reading' invalidated by mutation of 'left'
+main.qq:5:2: note: borrow invalidated here
+main.qq:4:2: note: view declared here
+```
+
+Look at the three names in play. You wrote through `counter` on line 5. You're trying to read through `reading` on line 6. Why does the error mention `left`?
+
+Follow `reading` back to `counter`, then follow `counter` back to `&left`. Both pointers lead to the same variable. Writing through one has invalidated the borrow you made through the other.
 
 Finish the read before you write.
 
@@ -75,7 +87,9 @@ main() uses io:
 </svg>
 ```
 
-Both bindings are still in scope when you store `2`. What matters here is that you've finished using `reading`. If you need to print the old count later, save the number with `before=*counter`.
+You'll see `3` and then `2`. Notice that the name `reading` is still in scope when you store `2`. The **scope** of a name tells you where you can refer to it. The **lifetime** of a borrow tells you how long you need the borrowed storage to stay valid. Here the last use of `reading` is the first print. That's where this borrow can end.
+
+What if you really need the old count **after** the sale? Go back to Listing 2.2b. Replace `reading const *uint=counter` with `before=*counter` and the last line with `print_u(before)`. You'll see `3`. This time you kept the number itself.
 
 ## Borrow parts of a record
 
@@ -135,7 +149,15 @@ main() uses io:
 
 *Listing 2.2e. Keep an address across a field assignment*
 
-Here qq reports `E130`, `use of 'booked' invalidated by mutation of 'boat'`. You can see that changing the number of free seats leaves the other number alone. The current checker treats this write as a change to the whole record for the saved pointer. In the direct call to `sell`, it could check both arguments together.
+```text
+main.qq:7:11: error[E130]: use of 'booked' invalidated by mutation of 'boat'
+main.qq:6:2: note: borrow invalidated here
+main.qq:5:2: note: view declared here
+```
+
+You might wonder why Listing 2.2d worked. After all, we know that changing `boat.free` leaves `boat.booked` alone.
+
+Look at the name in the error. It's `boat`. For this saved pointer the current checker treats the write on line 6 as a change to the whole record. In the direct call to `sell`, it could check the two arguments together and see that the fields were separate.
 
 You only need the booked count for this report. Copy that number.
 
@@ -198,9 +220,18 @@ main() uses io:
 
 *Listing 2.2h. Overlap the two ranges by one element*
 
-The upper bound is excluded. `seats[..2]` covers indices 0 and 1. `seats[1..3]` covers 1 and 2. The function could write index 1 through `dst` and read it through `src` during the same call.
+```text
+main.qq:7:17: error[E132]: cannot borrow 'seats' as mutable while also borrowed in the same call
+main.qq:7:6: note: conflicting operand here
+```
 
-You'll get `E132`, `cannot borrow 'seats' as mutable while also borrowed in the same call`. Both arguments would be fine on their own. It's the overlap at index 1 that matters. Use the same split point for the end of one range and the start of the next.
+The two locations on line 7 point to the arguments of `add`. Let's work out which elements each one can reach. Remember that a range leaves out its upper bound.
+
+1. `seats[..2]` lends indices 0 and 1 to `dst` for writing.
+2. `seats[1..3]` lends indices 1 and 2 to `src` for reading.
+3. Both include `seats[1]`. Either argument would be fine on its own, but the call needs them together.
+
+Use the same split point for the end of one range and the start of the next.
 
 ```qq run
 add(dst []uint,src const []uint):
@@ -242,7 +273,17 @@ main() uses io alloc:
 
 *Listing 2.2j. Save a pointer before a push*
 
-`E130` says `use of 'first' invalidated by mutation of 'seats'`. The index is still zero. A push can move the storage when the vector fills up. Even with spare capacity here, the checker treats the push as invalidating `first`. Take the pointer once you've finished adding elements.
+```text
+main.qq:8:11: error[E130]: use of 'first' invalidated by mutation of 'seats'
+main.qq:7:2: note: borrow invalidated here
+main.qq:6:2: note: view declared here
+```
+
+The first number is still at index zero. Why can't we read it?
+
+An index tells you **which** element you want. A pointer tells you **where** that element is. When a vector fills up, `push` can move the elements to a larger allocation. The checker treats the push on line 7 as invalidating `first` even if the vector has room this time.
+
+Let's take the pointer once we've finished adding elements.
 
 ```qq run
 import std/vec
@@ -262,7 +303,11 @@ main() uses io alloc:
 
 *Listing 2.2k. Use one view at a time*
 
-Follow the writes in order. First `*first=4` changes the first element. The expected type in `row const []uint=seats` borrows the vector for reading, so `print_u(row[0])` gives `4`. After that read, `as_slice()` lends a writable slice. The final print gives `1`.
+Follow the three borrows in order.
+
+1. `&seats[0]` gives you a pointer to one element. You use it to store `4`.
+2. The type in `row const []uint=seats` borrows the vector for reading. The first print gives `4`.
+3. After that read, `as_slice()` lends a writable slice. You change the second element through `edit`, so the final print gives `1`.
 
 If you need the value as it was before a push, copying a number with `first=seats[0]` also works. If you save an index to look it up again, check that it still identifies the item you meant. Removing an earlier element can change that.
 
@@ -274,4 +319,4 @@ If you need the value as it was before a push, copying a number with `first=seat
 
 ## Summary
 
-You've followed a borrow from one statement to the next. What if the printer reads the name on one branch and the booking changes on another? Next you'll trace the paths the control-flow safety checker considers, including a path back round a loop.
+You've followed a borrow from one statement to the next. What if the printer reads a name on one branch and the booking changes on another? In [Control-flow safety](control-flow-safety.md), you'll trace both paths and see when they meet.

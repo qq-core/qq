@@ -8,7 +8,9 @@ Run these programs on a target with OS threads, such as x86-64 Linux. The single
 
 ## Move a job to a worker
 
-`par.go` starts a worker with one argument and gives you a future. Call `join()` to wait for the worker and take its result. Let's try passing the worker a view of Cocoa's name.
+A call to `par.go` starts a worker with one argument. If it starts successfully, you get a **future**, a handle you can use to wait for the result. Calling `join()` waits for the worker to finish and gives you that result.
+
+Let's send the worker a view of Cocoa's name. Notice that the very next line calls `join()`. Will that be enough to let the worker borrow our buffer?
 
 ```qq expect-error: E134
 import std/par
@@ -28,11 +30,13 @@ main()!thread uses alloc sync io:
 
 *Listing 2.5a. Sending a ticket with a borrowed name*
 
-Check the call to `par.go`. Even though the next line waits for the result, qq rejects the argument.
+```text
+main.qq:12:9: error[E134]: 'par.go' requires a Send type argument, got 'Job'. Field 'ticket.name' has type 'str'.
+```
 
-`error[E134]: 'par.go' requires a Send type argument, got 'Job'. Field 'ticket.name' has type 'str'.`
+The answer is in the field path at the end of the message. Look up `ticket` in `Job`, then `name` in `Ticket`. We gave the worker a `str`. The view knows where the bytes are, but the buffer in `main` still owns them.
 
-`Send` answers the question “Can this value move to another thread?” The compiler follows the fields of `Job` into `Ticket`. At `ticket.name` it finds a `str`. The view knows where the bytes are, but the buffer in `main` still owns them. Joining immediately doesn't change the type of the argument.
+`Send` answers the question “Can this value move to another thread?” The check happens at `par.go`. Joining immediately doesn't change the type of the argument. Let's give the worker the buffer itself.
 
 ```qq run
 import std/par
@@ -52,7 +56,13 @@ main()!thread uses alloc sync io:
 
 *Listing 2.5b. Sending the buffer itself*
 
-This prints `5`. Follow the buffer from `name` into the ticket, then into `job` and finally into the worker. The worker takes over cleanup, which is why `byte_count` now declares `uses alloc`. If the thread fails to start, `par.go` drops the job and returns `!thread`. Either way, the caller has given up the buffer.
+This prints `5`. Let's follow the buffer through the call.
+
+1. `Job{Ticket{name}}` moves the buffer into the ticket, then the ticket into `job`.
+2. `par.go` takes `job`. If the thread fails to start, `par.go` drops the job and returns `!thread`. Either way, `main` has given up the buffer.
+3. On success, `byte_count` reads the length and closes the buffer on return. That's why it now declares `uses alloc`.
+
+Try replacing `"Cocoa"` with `"Zoë"`. How many bytes will the worker count? You get `4`. The last letter takes two bytes in UTF-8.
 
 The result crosses the same boundary in the other direction. Here it's a `uint`, so the caller gets a `par.Future<uint>`. Both argument and result must be `Send`. Join once to collect the result. If you let the future go out of scope without joining, its cleanup waits for the worker and drops the result.
 
@@ -81,7 +91,9 @@ You'll see `Cocoa` and then `5`. The worker may finish first. Only `main` prints
 
 `par.shared` takes the buffer. Cloning the `par.Shared<str.Buf>` handle increments a reference count. Both handles refer to the same bytes. Each thread borrows through its own handle with `as_ref()`, which returns a `const *T`. When the last handle closes, the buffer closes too.
 
-`Sync` asks a different question from `Send`. Can threads safely have shared access to this type? The payload of `par.Shared<T>` must pass that check. A type can pass `Send` and still fail `Sync`.
+Can we do this with any value we can send to a worker? Sharing means more than one thread can reach the same value at the same time. `Sync` asks whether that shared access is safe for the type.
+
+The value inside a `par.Shared<T>` must pass this check. Let's try a `cell.Cell<uint>`, a small container that lets us change a number through a shared pointer.
 
 ```qq expect-error: E134
 import std/cell
@@ -97,9 +109,13 @@ main() uses alloc sync io:
 
 *Listing 2.5d. Trying to share a single-threaded cell*
 
-`error[E134]: 'Cell<uint>' in field 'left' does not support shared reads (requires Sync) (use par.shared_lock and read via .with)`
+```text
+main.qq:8:9: error[E134]: 'Cell<uint>' in field 'left' does not support shared reads (requires Sync) (use par.shared_lock and read via .with)
+```
 
-You only called `get()`. But a `cell.Cell<uint>` also allows writes through a shared pointer, with no locking. qq checks the type when you construct the shared handle. For a single desk, you can give the worker the whole cell.
+We only called `get()`. Why is a read a problem? If two threads each had a handle, one of them could write to the cell whilst the other was reading it. The cell has no lock. qq checks the type when you construct the shared handle.
+
+The message suggests putting the cell behind a lock. We'll try a lock in a moment. First, suppose only one desk needs the count. Let's give that worker the whole cell.
 
 ```qq run
 import std/cell
@@ -141,7 +157,9 @@ main()!thread uses alloc sync state io:
 
 *Listing 2.5f. Reaching a global from a worker*
 
-`error[E134]: 'par.go' worker cannot access mutable global state ('uses state') across threads`
+```text
+main.qq:11:9: error[E134]: 'par.go' worker cannot access mutable global state ('uses state') across threads
+```
 
 The argument and result are both `Send`. This time, look at `reserve` itself. Its `uses state` declares access to a mutable global. Declaring that effect doesn't arrange for one desk to wait for the other.
 
@@ -171,7 +189,13 @@ main()!thread uses alloc sync io:
 
 *Listing 2.5g. Two desks, one seat*
 
-On a successful run you'll see `sold` once, then `0`. Either desk can get there first. Suppose desk A wins.
+You should see `sold` once, followed by `0`. Start in `main` and follow the three handles.
+
+1. `par.shared_lock<uint>(1)` puts the count behind a lock. We keep the first handle in `left`.
+2. `par.scope()` creates a `par.Scope`, a group of workers we'll wait for together. Each `group.go` starts a worker that returns no value. Each call to `left.clone()` gives one desk a handle to the same count.
+3. `group.wait()` waits for both desks to finish. Only then does `main` read the count through its own handle.
+
+Now look inside `reserve`. Either desk can acquire the lock first. Let's follow a sale where desk A gets the lock and desk B has to wait.
 
 ```svg diagram
 <svg viewBox="0 0 380 232">
@@ -198,7 +222,9 @@ The protected value must be `Send`. A lock lets you share a `Send` value that la
 
 A data race occurs when different threads access the same memory without synchronisation and at least one writes. The lock prevents that here. There's still a way to get the booking wrong. Imagine calling `left.get()` and later `left.set(0)`. Each call takes the lock separately. Both desks could read `1` before either writes `0`. To sell just one ticket you need the check and the update under the same guard.
 
-`par.scope()` creates a `par.Scope`. Each `group.go` starts a worker with no return value. `group.wait()` joins all current workers before `main` reads the final count. Leaving the scope also joins any outstanding workers, even if the second start fails and `?` returns early. A scope still requires `Send` arguments.
+Try starting with two seats by changing the argument to `par.shared_lock<uint>(2)`. You should see `sold` twice and then `0`. The two workers can now both succeed, but only one of them can change the count at a time.
+
+What if the first worker starts and the second fails to start? The `?` would return early, before `group.wait()`. Closing the scope joins any workers still running. A scope still requires `Send` arguments.
 
 ## Keep a copy after unlocking
 
@@ -217,7 +243,11 @@ main() uses alloc sync io:
 
 *Listing 2.5h. Reading through a pointer after releasing the lock*
 
-`error[E130]: use of 'seats' invalidated by mutation of 'guard' (finish using the view before writing through or closing the guard)`
+```text
+main.qq:8:11: error[E130]: use of 'seats' invalidated by mutation of 'guard' (finish using the view before writing through or closing the guard)
+main.qq:7:2: note: borrow invalidated here
+main.qq:6:2: note: view declared here
+```
 
 The count is still there. What's gone is your exclusive access to it. As soon as `guard.close()` runs, another desk could change the count. Copy the number whilst you have the lock.
 
@@ -264,9 +294,15 @@ main()!thread uses alloc sync io:
 
 *Listing 2.5j. Sending two names and stopping the printer*
 
-This prints `Cocoa` and then `Pip`. Notice the two kinds of ownership in the program. The sender and printer share the channel through `par.Shared`. Each successful send moves a buffer into the channel, and `recv()` gives the oldest queued buffer to the printer. The channel handles synchronisation internally. Each message has to be `Send`.
+This prints `Cocoa` and then `Pip`. Notice the two kinds of ownership in the program. The sender and printer share the channel through `par.Shared`. Each message travels from one owner to the next.
 
-When the channel is full, `send` waits for space. When it's empty and open, `recv` waits for a message. `shutdown()` stops new sends and lets the printer drain the queue. Once the queue is empty, `recv()` returns `none` and the loop ends. Closing the channel drops any unread owners.
+1. A successful `send` moves a buffer into the channel. The message must be `Send`.
+2. `recv()` takes the oldest queued buffer. The `while` binds that buffer to `name`.
+3. `puts` borrows the text. At the end of this iteration `name` closes, and the printer asks for another ticket.
+
+The channel handles synchronisation internally.
+
+Whilst the channel is open, `send` waits for space if it's full and `recv` waits for a message if it's empty. `shutdown()` stops new sends and lets the printer drain the queue. Once the queue is empty, `recv()` returns `none` and the loop ends. Closing the channel drops any unread owners.
 
 Why shut down before calling `wait()`? Reverse those two lines on paper. The printer waits for another name and the sender waits for the printer to finish. That's a deadlock. All the ownership checks still pass.
 
@@ -308,4 +344,4 @@ The first clone fills the only slot. At that point there are two handles, yours 
 
 ## Summary
 
-You can now move a job to another thread, share a buffer, protect a sale and shut down a printer. Each example relies on the code inside the threading library to keep its promises. In [Trust and auditing](trust-and-auditing.md), you'll see how to find the operations that need a human review.
+You kept the check and the sale under one guard, so only one desk could sell the last seat. We've relied on the library to make that guard safe to use. In [Trust and auditing](trust-and-auditing.md), we'll look inside a small library and work out which promises we need to check ourselves.

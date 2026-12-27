@@ -4,7 +4,7 @@ Your ferry ticket has a two-byte seat code. In `1A`, the second byte tells the p
 
 ## Keep the length with the bytes
 
-A `str` gives you the bytes and their length together. Check the length before reading the second byte. A code of any other length gives you `none`.
+A `str` gives you the bytes and their length together. Let's use both. We want `letter` to give us the second byte if the code is two bytes long and `none` otherwise.
 
 ```qq test
 letter(code str) ?byte:
@@ -19,13 +19,18 @@ test "two bytes per seat":
 
 *Listing 2.6a. Read a fixed-width seat code*
 
-Start in an empty directory and save this as `checked.qq`. Run `qq test checked.qq`, then `qq verify --no-tests --json checked.qq`. Find the entry for `letter`. It says `"kind":"bounds"` and `"status":"proved"`. The only way to reach `code[1]` is with exactly two bytes.
+Start in an empty directory and save Listing 2.6a as `checked.qq`. Run `qq test checked.qq`. The test passes. We've tried three seat codes. How do we know the read is in bounds for all the others?
 
-The test tries three inputs. The proof covers the index for every input that reaches it. You'd still need a separate check if the second byte had to be a letter from A to F.
+1. If the length is anything other than two, we return `none`. That takes care of `"1"` and `"10A"`.
+2. To reach `code[1]`, we must have exactly two bytes. Their indices are 0 and 1. It's safe to read the second byte.
+
+Now run `qq verify --no-tests --json checked.qq`. Find the entry for `letter`. It says `"kind":"bounds"` and `"status":"proved"`. The verifier reached the same conclusion without running the test.
+
+What have we proved about the letter itself? Add `assert(letter("19")=='9')` at the end of the test and run it again. It passes. If the printer only accepts letters from A to F, you'll need another check. Take the extra assertion out before we compare reports later.
 
 ## What changes when you take a pointer?
 
-Suppose you're reviewing a low-level helper that takes a pointer to the first byte. A `const *byte` lets you read `*p`. How many more bytes can you read? The pointer type doesn't say.
+Suppose you're reviewing a low-level helper that takes a pointer to the first byte. A `const *byte` lets you read `*p`. How many more bytes can you read? The pointer type doesn't say. Save Listing 2.6b as `main.qq` and run `qq check main.qq`.
 
 ```qq expect-error: E105
 _second(p const *byte) byte uses mem: p[1]
@@ -37,7 +42,12 @@ letter(code str) ?byte:
 
 *Listing 2.6b. Pass the pointer to a raw read*
 
-You get `error[E105]: function 'letter' performs undeclared effect(s): mem`. The note points to `code.ptr`. Taking the raw pointer needs `mem`. So does calling `_second`, which declares that effect for its indexed read. The compiler won't add a missing `mem` effect for you with `--fix`.
+```text
+main.qq:3:1: error[E105]: function 'letter' performs undeclared effect(s): mem
+main.qq:5:10: note: accessing raw '.ptr' requires mem
+```
+
+Notice that the length check is still there. What changed? Follow the note to line 5. Taking the raw pointer with `code.ptr` needs the `mem` effect. Calling `_second` needs it too. Look at line 1 to see where `_second` declares `uses mem` for its indexed read. Now look at line 3. There's no such declaration on `letter`. The compiler won't add it for you with `--fix`.
 
 Adding `uses mem` to `letter` would pass that responsibility on to its callers. For the ticket printer, keep Listing 2.6a. When you do need a raw primitive, keep it private and make the wrapper check everything the primitive needs.
 
@@ -51,9 +61,15 @@ letter(code str) ?byte:
 
 *Listing 2.6c. Keep the raw read behind one length check*
 
-Read the `trust` block as a promise you have to justify. Here `code` still refers to two readable bytes. The pointer starts at the first byte and stays valid for the call. `_second` copies one byte out without storing or returning the pointer. If someone changes the helper to read a third byte, the length check no longer justifies the call.
+Save this version as `wrapped.qq` and run `qq check wrapped.qq`. It passes. When you write `trust`, you take responsibility for the raw operations inside the block. Let's check that we can keep that promise.
 
-`trust` masks the `mem` effect at that boundary. Other effects such as `alloc` and `io` still count. Save Listing 2.6c as `wrapped.qq` and run `qq sigs wrapped.qq`. You'll see `[trust]` beside the public `letter` function.
+1. What does `_second` need? To read `p[1]`, it needs at least two readable bytes starting at `p`.
+2. What does `letter` supply? The early return leaves exactly two bytes. `code.ptr` points at the first, and the bytes stay available throughout the call.
+3. Does anything still need the pointer afterwards? `_second` copies out a byte. It neither saves the pointer nor returns it.
+
+Now imagine someone changes the helper to read a third byte. Which step breaks? The check in `letter` would still leave you with just two bytes.
+
+`trust` masks the `mem` effect at that boundary. Other effects such as `alloc` and `io` still count. Run `qq sigs wrapped.qq`. You'll see `[trust]` beside the public `letter` function.
 
 ## Find the work left to review
 
@@ -66,7 +82,14 @@ qq verify --no-tests --json wrapped.qq
 
 The safety report shows one block in `unsafe_blocks` and one explicit declaration in `uses_mem`. Look at `reachable_trust_sites`. It lists two functions. Start with `letter`, where the check lives, then follow the call to `_second`, where the pointer is indexed.
 
-A condition the verifier tries to establish is called an *obligation*. The length check in Listing 2.6a let it prove a bounds obligation. The raw read in Listing 2.6c gave it no bounds obligation at all. Run `qq safety --require-proved wrapped.qq`. It succeeds with zero proofs. The flag rejects unknown or assumed obligations. It can't supply a missing length for a pointer.
+A condition the verifier tries to establish is called an *obligation*. Compare the two versions of `letter`.
+
+| Read | What the verifier sees | Bounds obligations |
+| --- | --- | --- |
+| `code[1]` in Listing 2.6a | A view with a known length on this path | One proved |
+| `p[1]` in Listing 2.6c | A raw pointer with no length | None |
+
+Before you run `qq safety --require-proved wrapped.qq`, predict the result. It succeeds with zero proofs. The flag rejects unknown or assumed obligations. Here there's no bounds obligation to reject. You still have to check the raw read yourself.
 
 Try `qq safety --max-trust 0 wrapped.qq`. That fails because it counts the block itself. The limit also applies to loaded dependencies and standard library modules.
 
@@ -118,7 +141,9 @@ tickets trust (missing grant)
   src/lib.qq:5  lib.letter
 ```
 
-The public signature still accepts a `str` and returns a `?byte`. What changed is the code you're being asked to trust. `qq pkg-audit` lists the capabilities needed by reachable dependency code. The command succeeds even when its text report lists missing grants. Use `qq pkg-audit --json` for the package, capability and `required_by` source locations. Run `qq check src/main.qq` and you'll get `E105` for the missing permission.
+Why does `lib.letter` appear twice? Both entries point to line 5. The `trust` entry marks the promise we made in the wrapper. The `mem` entry marks the memory operations inside it. The public signature still accepts a `str` and returns a `?byte` without asking callers for `mem`. The application has to approve both capabilities for the package.
+
+`qq pkg-audit` reports the capabilities needed by reachable dependency code. It succeeds even when it lists missing grants. Use `qq pkg-audit --json` for the package, capability and `required_by` source locations. Now run `qq check src/main.qq`. This time you'll get `E105` for the missing permission.
 
 Try `qq pkg-verify` before updating the lock. It reports `drift:tickets` because the source has changed since you pinned it.
 
@@ -177,6 +202,6 @@ When you read a safety report, keep the four outcomes separate.
 
 ## Summary
 
-You started with a single read. Keeping the length gave the compiler a bounds check it could prove. Taking a raw pointer left that proof to you. You can now follow the same decision through a library call and a package update.
+We started with a single byte. Keeping the length with the bytes let qq prove the read was in bounds. Taking a raw pointer left that proof to you. You can now follow that choice through a library call and a package update.
 
 In Part III you'll follow a program through the compiler, from source to the code that runs on your machine.

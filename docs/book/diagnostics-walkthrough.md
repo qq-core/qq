@@ -4,8 +4,6 @@ You've got a compiler error in the ticket office. The highlighted line prints a 
 
 Let's break six small programs. For each one, save the first listing as `main.qq` and run `qq check main.qq`. Read the diagnostic before you look at the fix. Then replace the file with the working version and run `qq run main.qq`. The last example needs a target with threads.
 
-Each location gives you a file, a line and a column. Lines and columns start at one. The error tells you which operation failed the check. When there's a note, follow it to the other operation involved.
-
 ## E114. Who can write?
 
 We want to sell a seat. The function gets a pointer to the number of free seats.
@@ -26,6 +24,8 @@ main() uses io:
 main.qq:2:14: error[E114]: cannot mutate through 'const' pointer or immutable target
 ```
 
+Let's take the first location apart. In `main.qq:2:14`, the `2` is the line and `14` is the column. Both start at one. Read the error at that spot. If there's a note, follow it back to the operation that led to the error.
+
 Look at the two uses of `*left` on line 2. The first reads the number to see if it's positive. The second has to store a smaller number. In `left const *uint`, you've promised the caller that you won't write through this pointer.
 
 The caller owns a writable number and wants `sell` to update it. Ask for that access in the parameter.
@@ -42,7 +42,7 @@ main() uses io:
 
 *Listing 2.4b. Let the caller lend write access*
 
-You'll see `2`. The call still says `sell(&free)`. What changed is the permission the function asks for. If all you need is a price based on the number of free seats, take the number by value instead.
+You'll see `2`. Notice that the call still says `sell(&free)`. What changed is the permission the function asks for. Try starting with `free=0`. Now `sell` can write, but does it? The condition fails and you see `0`.
 
 ## E122. What keeps the bytes alive?
 
@@ -102,7 +102,9 @@ main.qq:8:15: error[E123]: use of moved owning value 'ticket'
 
 Start at the second call, then look back at the first. The parameter on line 3 has type `str.Buf`. On line 7 the printer takes the buffer by value. When `print_ticket` returns it closes that buffer. By line 8 there's nothing left to hand over.
 
-The printer only reads the text. Change the parameter to `str`.
+You could make another buffer. Before you do, look at the body of `print_ticket`. Does it need to change the ticket or keep it after the call?
+
+All the printer does is read the text. Let's lend it the bytes by changing the parameter to `str`.
 
 ```qq run
 import std/str
@@ -242,7 +244,13 @@ main()!thread uses alloc sync io:
 main.qq:13:6: error[E134]: 'par.go' requires a Send type argument, got 'Desk'. Field 'printer.bound' has type 'ThreadBound'.
 ```
 
-The error points to `par.go`. A `Send` value can move to another thread. Follow the field path in the message. Start at `Desk`, look up `printer` and then look up `bound` in `Printer`. The `os.ThreadBound` marker tells qq that the containing value must stay on its thread. The check applies to the whole argument even though `sheets` only reads `tickets`.
+A `Send` value can move to another thread. The error points to `par.go`, but the clue is at the end of the message. Let's follow `printer.bound` through the types.
+
+1. The call passes `desk`, so start at `Desk`.
+2. Its `printer` field holds a `Printer`. Look up that record next.
+3. Its `bound` field holds `os.ThreadBound`. This marker tells qq that the containing value must stay on its thread.
+
+The check applies to the whole argument even though `sheets` only reads `tickets`.
 
 What does the worker actually need? Send it just the number.
 
@@ -265,7 +273,7 @@ main()!thread uses alloc sync io:
 
 *Listing 2.4l. Keep the printer at the desk*
 
-Five tickets need three sheets. The marker stays on the printer. The worker gets a copy of a `uint` and returns another one. You could do this tiny calculation locally. The useful part of the change is deciding which data belongs in the job.
+Five tickets need two full sheets and one more for the last ticket. You'll see `3`. Try six tickets instead. The last sheet is now full, so you still see `3`. In both cases the worker gets a number and the printer stays at the desk.
 
 ## Rules
 
@@ -280,4 +288,4 @@ Five tickets need three sheets. The marker stays on the printer. The worker gets
 
 ## Summary
 
-You've fixed all six examples by changing what a function receives, keeping an owner alive or putting operations in the right order. Next you'll see how to give two workers access to the same booking and still sell the last seat just once.
+You've traced six errors back to the code that caused them. In [Concurrency, Send and Sync](concurrency-and-send-sync.md), we'll give two workers access to the same booking. How can we make sure only one of them sells the last seat?

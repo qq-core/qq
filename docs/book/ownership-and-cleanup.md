@@ -2,9 +2,13 @@
 
 Cocoa has booked seat 1A on the ferry. You've got her name in a buffer. You'd like to add the seat number, print the ticket and free the buffer. Who frees it if you pass it on to the printer?
 
-In qq, an **owner** is responsible for cleaning up a value. You can pass that responsibility on. Let's follow it through a small program.
+In qq, an **owner** is responsible for cleaning up a value. When you give the value to someone else, you can pass that responsibility on too. Let's see what happens when the printer only needs to read the ticket.
+
+Try each listing in a fresh `main.qq`. Use `qq run main.qq` to run a program and `qq test main.qq` for a test. When we deliberately break a program, use `qq check main.qq` to see what went wrong.
 
 ## Move a buffer
+
+A `str.Buf` holds text you can add to. In Listing 2.1a we'll add the seat number. Before you run it, have a look at the two assignments that read from `pending`. Which one lets us add the seat number, and what happens to `pending`?
 
 ```qq run playground
 import std/str
@@ -20,11 +24,16 @@ main() uses alloc io:
 
 *Listing 2.1a. Add a seat number to the passenger's name*
 
-You'll see `Cocoa in 1A` and then `5`. Two assignments in this program look much the same. They do different things.
+You'll see `Cocoa in 1A` and then `5`. Let's follow the buffer one line at a time.
 
-- `name_len=pending.len` copies a number. It keeps the original byte count even after you add the seat.
-- `ready=pending` moves a `str.Buf`. The allocation now belongs to `ready`. The move itself copies no text.
-- `puts(ready)` borrows the text for the call. When `main` ends, qq calls `ready.close()` to free the buffer.
+1. `pending=str.buf_from("Cocoa")` makes a buffer and copies the five bytes of the name into it. At this point `pending` owns the buffer.
+2. `name_len=pending.len` copies a number. It keeps the original byte count even after you add the seat.
+3. `ready=pending` moves a `str.Buf`. The allocation now belongs to `ready`. The move itself copies no text.
+4. `ready.push(" in 1A")` adds the seat. `puts(ready)` **borrows** the text. That means it can read the bytes whilst `ready` keeps ownership.
+
+Why does one assignment copy and the other move? You can keep two copies of a number. If two buffers both owned the same allocation, each would try to free it. Moving the buffer leaves just one owner, so when `main` ends, qq calls `ready.close()` once.
+
+The printer only needs to read the text. Try adding a second `puts(ready)` before the last line. You'll get the same ticket twice.
 
 ```svg diagram
 <svg viewBox="0 0 440 154">
@@ -41,7 +50,7 @@ You'll see `Cocoa in 1A` and then `5`. Two assignments in this program look much
 </svg>
 ```
 
-Now ask both names to print the ticket.
+What about the name we used before the move? Let's try to print through both names.
 
 ```qq expect-error: E123
 import std/str
@@ -55,7 +64,11 @@ main() uses alloc io:
 
 *Listing 2.1b. Try to use the old owner*
 
-Run `qq check main.qq`. You'll get `E123`, `use of moved owning value 'pending'`. The mistake is on the first `puts`. By then, `ready` has already taken the buffer.
+```text
+main.qq:6:7: error[E123]: use of moved owning value 'pending'
+```
+
+The first number after the filename is the line. The second is the column. Line 6 is the first `puts`. Look back one line. The assignment has already moved the buffer into `ready`.
 
 If you only need to print the name twice, call `puts(ready)` twice. If you want to keep the original name whilst you edit the ticket, make a copy of the text.
 
@@ -92,7 +105,9 @@ test "keep the original passenger count":
 
 *Listing 2.1d. Try a booking on a copy of the table*
 
-Run this one with `qq test main.qq`. The two assertions check both counts after the edit. `StrMap.clone()` copies the table and the numbers. The keys still borrow their text. Here the key is a string literal, so it's available to both tables for the whole program. Later you'll see a shared handle whose `.clone()` keeps one payload alive for two callers.
+Run `qq test main.qq`. Notice that we check `sold` **after** changing `plan`. If both names referred to the same table, the first assertion would find nine passengers. It finds eight.
+
+`StrMap.clone()` copies the table and the numbers. The keys still borrow their text. Here the key is a string literal, so it's available to both tables for the whole program. Later you'll see a shared handle whose `.clone()` keeps one payload alive for two callers.
 
 ## Decide where cleanup belongs
 
@@ -113,7 +128,14 @@ main() uses io alloc:
 
 *Listing 2.1e. Try to return a managed buffer*
 
-The final `text` is the return value. The compiler reports `E123`, `cannot move 'text' from a 'use' binding (bind without 'use' to transfer ownership)`. It also points back to the line that scheduled cleanup. Keep `use` at the receiving end.
+```text
+main.qq:6:2: error[E123]: cannot move 'text' from a 'use' binding (bind without 'use' to transfer ownership)
+main.qq:4:2: note: cleanup scheduled here
+```
+
+Follow the note to line 4. By writing `use`, we've promised to close `text` when `ticket` returns. Now look at line 6. The last expression asks qq to give that same buffer to the caller. Who would close it?
+
+We want `main` to close the buffer when it's finished printing. Keep `use` on `stub` and take it off `text`.
 
 ```qq run
 import std/str
@@ -157,7 +179,14 @@ main() uses io:
 
 *Listing 2.1g. Return early or release a hold yourself*
 
-The first call returns early. qq closes the two holds in reverse binding order, printing `1B` then `1A`. The second call closes `outer` by hand. You'll see `1A`, `done` and finally `1B`. There's no second close of `outer`.
+Let's separate the output of the two calls.
+
+| Call | What you see, in order | Why |
+| --- | --- | --- |
+| `reserve(true)` | `1B`, `1A` | The early return closes both holds in reverse binding order. |
+| `reserve(false)` | `1A`, `done`, `1B` | You close `outer` yourself. Only `inner` still needs to close on return. |
+
+Notice that you see `1A` only once per call. Closing a hold yourself cancels its automatic cleanup.
 
 Tying a resource to an owner this way is called **RAII** (Resource Acquisition Is Initialisation). It makes cleanup deterministic. Ordinary scope exits include falling off the end, `return`, propagating an error with `?`, `break` and `continue`. A trap or a process being killed is a different matter.
 
@@ -179,7 +208,7 @@ main() uses io:
 
 *Listing 2.1h. Report the final value of a counter*
 
-A `defer` remembers which variable you meant when you wrote it. It reads the value when the block ends. The two statements run in reverse order, so you get `2` followed by `desk closed`. Save a separate copy of the number first if you need the count as it was when you registered the action.
+A `defer` remembers which variable you meant when you wrote it. It reads the value when the block ends. The two statements run in reverse order, so you get `2` followed by `desk closed`. Try changing just the last assignment to `sold=4`. You'll get `4`, then `desk closed`. If you wanted the earlier count instead, which value would you have to keep? Copy the number into a separate variable before the `defer` and print that variable.
 
 ## What if the next step fails?
 
@@ -247,4 +276,4 @@ A named owner keeps its own scheduled cleanup until the call starts. The same di
 
 ## Summary
 
-You can work out when the ticket buffer is freed by following its owner. There's no need for a garbage collector to search for unused buffers. The compiler also tracks who can still read the bytes, without asking you to write lifetime parameters. In [Borrowing and views](borrowing-and-views.md), you'll let the printer read just the passenger's name and then reuse the buffer.
+Following the owner tells qq when to free the buffer, without a garbage collector. How long can the printer keep reading it? In [Borrowing and views](borrowing-and-views.md), you'll see how qq follows a borrow without asking you to write a lifetime in a function signature.
