@@ -24,7 +24,7 @@ CHUNK = MIB
 sys.path.insert(0, str(ROOT / "bench"))
 from apps.flagship import check_qq, digest, mount_identity, source_revision
 from apps.gzip.commands import LEVELS, REFERENCE_ENCODERS, gnu_args, native_args, python_codec
-from apps.gzip.measurements import (ROUND_TRANSITIONS, balance_block, compare, schedule_kind, summarize,
+from apps.gzip.measurements import (OUTPUT_MODE, ROUND_TRANSITIONS, balance_block, compare, schedule_kind, summarize,
                                     verify, write_report)
 from apps.runtime import capture_runtime
 
@@ -374,6 +374,8 @@ def main() -> int:
         predecessor_scope = "within and across rounds" if kind == ROUND_TRANSITIONS else "within each round"
         print(f"Complete blocks balance predecessors {predecessor_scope}.")
         print("Timing includes startup and output open through close. The runner does not call fsync.")
+        if os.name == "posix":
+            print(f"All output files are verified at mode {OUTPUT_MODE:04o}.")
         atomic_stdout = native is not None or python_cli is not None
         if atomic_stdout:
             print("The runner stages GNU gzip stdout and includes its rename in the time.")

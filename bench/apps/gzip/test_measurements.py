@@ -31,6 +31,7 @@ class Measurements(unittest.TestCase):
             jobs = {name: ([name], root / name, False) for name in names}
             for _, path, _ in jobs.values():
                 path.write_bytes(archive)
+                path.chmod(0o600)
             attempts = Counter()
 
             def execute(name, job, child_env, *, observe, atomic_stdout):
@@ -78,6 +79,31 @@ class Measurements(unittest.TestCase):
             self.assertEqual(mounts["input"], mounts["output"])
             self.assertNotEqual(mounts["input"]["mount_id"], mounts["timed_input"]["mount_id"])
             self.assertEqual(mounts["timed_input"]["filesystem"], "proc")
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX file modes")
+    def test_comparison_matches_file_permissions_and_restores_umask(self):
+        plain = b"one shared output\n"
+        with TemporaryDirectory() as folder, redirect_stdout(StringIO()):
+            root = Path(folder)
+            direct, staged = root / "direct", root / "staged"
+            writer = "from pathlib import Path; import sys; Path(sys.argv[1]).write_bytes(" + repr(plain) + ")"
+            emit = "import sys; sys.stdout.buffer.write(" + repr(plain) + ")"
+            jobs = {"qq": ([sys.executable, "-Bc", writer, direct], direct, False),
+                    "gzip": ([sys.executable, "-Bc", emit], staged, True)}
+            mask = os.umask(0o022)
+            try:
+                results = compare(jobs, 1, {}, sha256(plain).hexdigest(), len(plain), True, atomic_stdout=True)
+                self.assertEqual([p.stat().st_mode & 0o777 for p in (direct, staged)], [0o600, 0o600])
+                self.assertEqual(results["output_umask"], "0077")
+                for sample in (*results["warmup"], *results["rounds"][0]):
+                    self.assertEqual(sample["output_mode"], "0600")
+                wrong = writer + "; Path(sys.argv[1]).chmod(0o644)"
+                jobs["qq"] = ([sys.executable, "-Bc", wrong, direct], direct, False)
+                with self.assertRaisesRegex(RuntimeError, "output mode"):
+                    compare(jobs, 1, {}, sha256(plain).hexdigest(), len(plain), True, atomic_stdout=True)
+                self.assertEqual(os.umask(0o022), 0o022)
+            finally:
+                os.umask(mask)
 
     def test_bad_archive_fails_before_returning_a_sample(self):
         plain = b"complete\n"

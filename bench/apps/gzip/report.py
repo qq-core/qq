@@ -11,7 +11,8 @@ if __name__ == "__main__":
 
 from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, gnu_args, native_args,
                                 python_codec)
-from apps.gzip.measurements import WILLIAMS, balance_block, schedule, schedule_kind, summary_rows
+from apps.gzip.measurements import (OUTPUT_MODE, OUTPUT_UMASK, WILLIAMS, balance_block, schedule,
+                                    schedule_kind, summary_rows)
 from apps.runtime import validate_runtime
 
 
@@ -127,6 +128,8 @@ def replay(report):
         require(is_sha256(hashes.get("runtime")) and all(is_sha256(hashes[name]) for name in modules),
                 "invalid runtime source or codec digest")
         validate_runtime(report["runtime"], programs.keys() | modules)
+    posix_modes = "output_umask" in report
+    require(not posix_modes or report["output_umask"] == f"{OUTPUT_UMASK:04o}", "invalid output umask")
     count = len(programs)
     rounds = report["rounds"]
     kind = WILLIAMS if schema == 1 else schedule_kind(count)
@@ -150,6 +153,8 @@ def replay(report):
             size, digest = sample["output_bytes"], sample["output_sha256"]
             require(positive(size) and is_sha256(digest) and sizes.setdefault(name, size) == size,
                     f"{label} {name} output identity mismatch")
+            require(sample.get("output_mode") == f"{OUTPUT_MODE:04o}" if posix_modes else "output_mode" not in sample,
+                    f"{label} {name} output mode mismatch")
             if operation == "decompress":
                 require(size == source["bytes"] and digest == source["sha256"], f"{label} {name} output mismatch")
             if number:

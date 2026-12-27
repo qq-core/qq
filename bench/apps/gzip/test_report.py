@@ -91,6 +91,26 @@ class GzipReportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "warmup order mismatch"):
             replay(report)
 
+    def test_replay_checks_the_permissions_of_each_publication(self):
+        report = recorded(schema=2, four_arms=True)
+        legacy = replay(report)
+        report["output_umask"] = "0077"
+        for row in (report["warmup"], *report["rounds"]):
+            for sample in row:
+                sample["output_mode"] = "0600"
+        self.assertEqual(replay(report), legacy)
+        report["output_umask"] = "0022"
+        with self.assertRaisesRegex(ValueError, "output umask"):
+            replay(report)
+        report["output_umask"] = "0077"
+        sample = report["rounds"][-1][-1]
+        sample["output_mode"] = "0644"
+        with self.assertRaisesRegex(ValueError, "output mode"):
+            replay(report)
+        del sample["output_mode"]
+        with self.assertRaisesRegex(ValueError, "output mode"):
+            replay(report)
+
     def test_saved_runtime_is_checked_without_live_libraries(self):
         report = recorded(schema=2)
         legacy = replay(report)

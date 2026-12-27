@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import pathlib
+import stat
 import statistics
 import subprocess
 import tempfile
@@ -16,6 +17,8 @@ from measure import round_orders
 
 MIB = 1024 * 1024
 CHUNK = MIB
+OUTPUT_UMASK = 0o077
+OUTPUT_MODE = 0o600
 WILLIAMS = "williams"
 ROUND_TRANSITIONS = "round-transitions"
 _TRANSITION_CYCLES = {3: 6, 4: 12}
@@ -102,6 +105,16 @@ def verify(path: pathlib.Path, expected_sha: str, expected_size: int, *, concate
 
 
 def compare(jobs, runs, child_env, expected_sha, expected_size, decode, *, atomic_stdout=False):
+    # The driver also opens output files for stdout adapters.
+    prior = os.umask(OUTPUT_UMASK) if os.name == "posix" else None
+    try:
+        return _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_stdout, prior is not None)
+    finally:
+        if prior is not None:
+            os.umask(prior)
+
+
+def _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_stdout, posix_modes):
     warmup, rounds, sizes = [], [], {}
     for number, names in enumerate(schedule(tuple(jobs), runs, schedule_kind(len(jobs)))):
         row = []
@@ -118,6 +131,11 @@ def compare(jobs, runs, child_env, expected_sha, expected_size, decode, *, atomi
             if sizes.setdefault(name, size) != size:
                 raise RuntimeError(f"{name} output size varied across runs")
             sample = dict(program=name, output_bytes=size, output_sha256=sha)
+            if posix_modes:
+                mode = stat.S_IMODE(output.stat().st_mode)
+                if mode != OUTPUT_MODE:
+                    raise RuntimeError(f"{name} output mode {mode:04o}, expected {OUTPUT_MODE:04o}")
+                sample["output_mode"] = f"{mode:04o}"
             if number == 0:
                 warmup.append(dict(**sample, vmhwm_kib=peak))
                 print(f"warmup {name} sampled_VmHWM_KiB={peak or 'unavailable'} verified=yes", flush=True)
@@ -126,7 +144,10 @@ def compare(jobs, runs, child_env, expected_sha, expected_size, decode, *, atomi
                 print(f"round={number} {name} output_bytes={size} wall_ns={elapsed} verified=yes", flush=True)
         if number:
             rounds.append(row)
-    return dict(warmup=warmup, rounds=rounds)
+    results = dict(warmup=warmup, rounds=rounds)
+    if posix_modes:
+        results["output_umask"] = f"{OUTPUT_UMASK:04o}"
+    return results
 
 
 def summary_rows(results, programs, expected_size):
