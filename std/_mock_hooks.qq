@@ -34,7 +34,9 @@ _thread() uint req _ready(): 0
 _ready() bool: false
 _yes() bool: true
 
-_push(frame _Frame) uint uses state sync alloc:
+_push(clock bool,wall int,mono_ns uint) uint uses state sync alloc:
+ frame=if clock: _Frame{clock=true clk=mock.clock(wall,mono_ns)} else: _Frame{files=mock.mem_fs(wall)}
+ if !clock: frame.held.set_time_sec(wall)
  assert(_ready())
  _lock()
  defer: _unlock()
@@ -46,12 +48,10 @@ _push(frame _Frame) uint uses state sync alloc:
  _serial
 
 pkg push_files(now_sec int) uint uses state sync alloc:
- f=_Frame{files=mock.mem_fs(now_sec)}
- f.held.set_time_sec(now_sec)
- _push(f)
+ _push(false,now_sec,0)
 
 pkg push_clock(unix_ms int,mono_ns uint) uint uses state sync alloc:
- _push(_Frame{clock=true clk=mock.clock(unix_ms,mono_ns)})
+ _push(true,unix_ms,mono_ns)
 
 pkg pop(id uint) uses state sync alloc:
  _lock()
