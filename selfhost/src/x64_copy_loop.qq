@@ -1,0 +1,71 @@
+/// Register-only setup for contiguous byte copies with independent source and destination offsets.
+import ast: NO
+import tys: T_U64
+import x64_asm.*
+import x64_gen.*
+import x64_simd_enc: SeqRef,emit_seq_base_chk,ld_end
+
+// RDX holds the exclusive upper bound and RCX the length. Check the end before deriving the start.
+_start(g *XGen,r SeqRef,skip *Vec<uint>) uses alloc:
+ if r.blid!=NO:
+  ld_loc(g,RAX,r.blid,T_U64)
+  g.a.add(RDX,RAX)
+  skip.push(g.a.jcc_rel32(CC_B))
+ emit_seq_base_chk(g,r,r.need_chk,skip)
+ g.a.add(RAX,RDX)
+ skip.push(g.a.jcc_rel32(CC_B))
+ g.a.sub(RAX,RCX)
+
+// A forward overlap repeats earlier stores. Keep each load within the dependence distance in RAX.
+_overlap(a *Asm) uses alloc:
+ a.cmp_i(RAX,8)
+ narrow=a.jcc_rel32(CC_B)
+ // The distance is less than the count, so at least one whole word fits.
+ words=a.pos()
+ a.load(RAX,R11,0,8)
+ a.store(R10,0,RAX,8)
+ a.add_i(R11,8)
+ a.add_i(R10,8)
+ a.sub_i(RCX,8)
+ a.cmp_i(RCX,8)
+ a.jcc_pos(CC_AE,words)
+ a.test_(RCX,RCX)
+ done=a.jcc_rel32(CC_E)
+ a.patch_here(narrow)
+ a.mov_ri64(RDX,0)
+ bytes=a.pos()
+ a.load_idx(RAX,R11,RDX,0,0,1)
+ a.store_idx(R10,RDX,0,0,RAX,1)
+ a.add_i(RDX,1)
+ a.cmp(RDX,RCX)
+ a.jcc_pos(CC_B,bytes)
+ a.patch_here(done)
+
+pkg emit(g *XGen,dst,src SeqRef,i,bmode,bval uint) uses alloc mem:
+ use skip=vec.with_cap<uint>(7)
+ ld_end(g,RDX,bmode,bval)
+ ld_loc(g,RAX,i,T_U64)
+ g.a.mov_rr(RCX,RDX)
+ g.a.sub(RCX,RAX)
+ skip.push(g.a.jcc_rel32(CC_BE))
+ _start(g,dst,&skip)
+ g.a.mov_rr(R10,RAX)
+ if dst.blid!=NO: ld_end(g,RDX,bmode,bval)
+ _start(g,src,&skip)
+ g.a.mov_rr(R11,RAX)
+ // After the wrap checks, unsigned distance catches exactly a destination inside the source.
+ g.a.mov_rr(RAX,R10)
+ g.a.sub(RAX,R11)
+ same=g.a.jcc_rel32(CC_E)
+ g.a.cmp(RAX,RCX)
+ overlap=g.a.jcc_rel32(CC_B)
+ call_rt(g,RT_MEMMOVE)
+ finish=g.a.jmp_rel32()
+ g.a.patch_here(overlap)
+ _overlap(&g.a)
+ g.a.patch_here(finish)
+ g.a.patch_here(same)
+ ld_end(g,RAX,bmode,bval)
+ st_loc(g,RAX,i,T_U64)
+ // A failed guard resumes the original loop with its index and trap order intact.
+ for j..skip.len: g.a.patch_here(skip[j])
