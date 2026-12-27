@@ -130,7 +130,9 @@ _rw_e(w *RW,id,d uint,types uint=NO) uses alloc:
   if w.mode==0&&_match_field(w,&ex) {ln,col=w.scope.name_pos(ex);_add_hit(w,ex.file,ln,col)}
   if w.values&&types==NO&&w.ctx.exprs[ex.a].kind==EK_IDENT:
    q=w.ctx.exprs[ex.a].s
-   if w.scope.hint(q)==none: w.cals.push(CalRef{qual=q name=ex.s})
+   if w.scope.hint(q)==none:
+    cals=w.cals
+    cals.push(CalRef{qual=q name=ex.s})
   _rw_e(w,ex.a,d+1)
  elif k==EK_CALL:
   if w.mode==1&&ex.a < w.ctx.exprs.len:
