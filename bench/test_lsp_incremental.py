@@ -130,6 +130,51 @@ def check_diagnostic_origins(qq, root):
             assert not c.edit("Close", uri=uri)
 
 
+def check_inlay_viewport(c, root):
+    uri = (root / "viewport.qq").as_uri()
+    visible = ' _="🦘é"; visible_value=n'
+    quiet_call = " _=_mixed<Quiet>(Quiet{value=1})"
+    lines = [
+        "before():", " before_value=1", " _=before_value",
+        "_visible(", " n uint,", ") uint:", " // The body starts below the viewport.",
+        visible, " print_u(visible_value)", " visible_value",
+        "struct Quiet: value uint", "Quiet.get() uint: self.value",
+        "struct Loud: value uint", "Loud.get() uint uses io { print_u(self.value); self.value }",
+        "struct Again: value uint", "Again.get() uint uses io { print_u(self.value); self.value }",
+        "_mixed<T>(x T) uint: x.get()", "_single<T>(x T) uint: x.get()", "_unused<T>(x T) uint: x.get()",
+        "main() uses io:", quiet_call, " _=_mixed<Loud>(Loud{value=2})",
+        " _=_mixed<Again>(Again{value=3})", " _=_single<Loud>(Loud{value=4})",
+    ]
+    assert not c.edit("Open", "\r\n".join(lines) + "\r\n", 1, uri)
+
+    def hints(first, last):
+        found = c.call("textDocument/inlayHint", {
+            "textDocument": {"uri": uri},
+            "range": {"start": {"line": first[0], "character": first[1]},
+                      "end": {"line": last[0], "character": last[1]}},
+        })
+        return [(h["position"]["line"], h["position"]["character"], h["label"]) for h in found]
+
+    sig = lines.index(") uint:")
+    effect = (sig, len(") uint"))
+    body = lines.index(visible)
+    local = (body, units(visible.split("=n")[0]))
+    assert hints((sig - 2, 0), (body, 0)) == [(*effect, "uses io")]
+    assert hints((sig, 0), effect) == []
+    assert hints(local, (body + 1, 0)) == [(*local, ": uint")]
+    assert hints((body, 0), local) == hints(local, local) == []
+
+    mixed = lines.index("_mixed<T>(x T) uint: x.get()")
+    single = (mixed + 1, len("_single<T>(x T) uint"), "uses io")
+    assert hints((mixed, 0), (mixed + 3, 0)) == [single]
+    at = lines.index(quiet_call)
+    assert not change(c, uri, 2, {"text": "", "range": {
+        "start": {"line": at, "character": 0}, "end": {"line": at + 1, "character": 0},
+    }})
+    assert hints((mixed, 0), (mixed + 3, 0)) == [(mixed, len("_mixed<T>(x T) uint"), "uses io"), single]
+    assert not c.edit("Close", uri=uri)
+
+
 def check_hints_symbols(qq, root):
     (root / "helper.qq").write_text("import std/str\nlookup() uint: 2\n_alloc() str.Buf: str.buf_with_cap(16)\n")
     (root / "closed.qq").write_text("lookup_more() uint: 3\n")
@@ -137,6 +182,7 @@ def check_hints_symbols(qq, root):
     main_uri = (root / "main.qq").as_uri()
     init = {"workspaceFolders": [{"uri": root.as_uri(), "name": "workspace"}]}
     with server(qq, root, **init) as c:
+        check_inlay_viewport(c, root)
         assert not c.edit("Open", (root / "helper.qq").read_text(), 1, uri)
         unicode_line = ' _="🦘é"; unicode_value=3'
         main = f"main():\n count=42\n _=count\n{unicode_line}\n _=unicode_value\n"

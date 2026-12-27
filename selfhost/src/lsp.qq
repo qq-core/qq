@@ -356,7 +356,7 @@ Docs.symbols(id_raw,params str,opts lsp_symbols.Options) uses io alloc mem:
  lsp_wire.send_res(id_raw,out.as_str())
 Docs.inlay(params str) Buf uses io alloc mem:
  if !_select(params)||!checked(current): return str.buf_from("[]")
- lsp_inlay.hints(&sm,0,params,&li)
+ lsp_inlay.hints(&sm,0,params,&li,&analysis.inlay_effects)
 
 Docs.workspace_symbols(query str,problem *str) Buf uses io alloc mem:
  if roots.len==0:

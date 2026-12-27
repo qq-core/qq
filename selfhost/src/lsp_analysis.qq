@@ -6,12 +6,13 @@ struct Cache:
  costs Vec<safety_stack.Cost>
  text Vec<Buf>
  comments doc_comments.Cache
+ inlay_effects lsp_inlay.Effects
 
 Cache.clear() uses alloc:
- flows.clear();costs.clear();text.clear();comments.clear()
+ flows.clear();costs.clear();text.clear();comments.clear();inlay_effects.clear()
 
 Cache.close() uses alloc:
- drop_val(&flows);costs.close();text.close();comments.close()
+ drop_val(&flows);costs.close();text.close();inlay_effects.close();comments.close()
 
 pkg Cache.seed_comments(file uint,src str,lines const *sigs.LineIdx,tokens const []tok.Tok) uses alloc:
  comments.at(file).seed(src,lines,tokens)

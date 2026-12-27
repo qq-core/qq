@@ -8,25 +8,23 @@ _range(params str,li const *sigs.LineIdx) ?Range:
  raw=json.obj_get(params,"range") else return none
  a=lsp_sync.position(raw,"start") else return none
  b=lsp_sync.position(raw,"end") else return none
- if b<a || a>>32>=li.offs.len || b>>32>=li.offs.len: return none
+ if b<=a||a>>32>=li.offs.len||b>>32>=li.offs.len: return none
  Range{a b}
 
-_location(src str,li const *sigs.LineIdx,at uint) (uint,uint):
+_location(src str,li const *sigs.LineIdx,r Range,at uint) ?(uint,uint):
+ if at>src.len: return none
  row=sort.upper_bound(li.offs[..],at)-1
- off=li.offs[row]
+ if row<r.first>>32||row>r.last>>32: return none
  line=sigs.get_line(src,li,row+1)
- (row,lsp.utf16(line[..at-off]))
+ ch=lsp.utf16(line[..at-li.offs[row]])
+ point=(row<<32)|ch
+ if point<r.first||point>=r.last: return none
+ (row,ch)
 
-_in_range(r Range,loc (uint,uint)) bool:
- point=(loc.0<<32)|loc.1
- point>=r.first&&point<r.last
-
-_hint(out *Buf,src str,li const *sigs.LineIdx,r Range,at uint,label str) uses alloc:
- if at>src.len: return
- loc=_location(src,li,at)
- if !_in_range(r,loc): return
+_hint(out *Buf,loc (uint,uint),label str) uses alloc:
  if out.len>1: out.push_byte(',')
- out.push(f"{{\"position\":{{\"line\":{loc.0},\"character\":{loc.1}}},\"label\":")
+ out.push("{\"position\":{\"line\":");out.push_u64(loc.0)
+ out.push(",\"character\":");out.push_u64(loc.1);out.push("},\"label\":")
  json.push_str(out,label)
  out.push(",\"kind\":1,\"paddingLeft\":true}")
 
@@ -38,8 +36,9 @@ _name(src,name str) ?uint:
 _local(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,name str,ty uint) uses alloc mem:
  if ty>=sm.tys.len: return
  at=_name(src,name) else return
+ loc=_location(src,li,r,at+name.len) else return
  text=Buf{};text.push(": ");text.push(sm.fmt_ty(ty))
- _hint(out,src,li,r,at+name.len,text.as_str())
+ _hint(out,loc,text.as_str())
 
 _bind(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,name str,ty uint) uses alloc mem:
  _local(sm,src,li,r,out,name,ty)
@@ -194,33 +193,64 @@ _block(sm *Sema,src str,li const *sigs.LineIdx,r Range,out *Buf,start,n,depth ui
  if depth>128||start>sm.ctx.ids.len||n>sm.ctx.ids.len-start: return
  for i..n: _stmt(sm,src,li,r,out,sm.ctx.ids[start+i],depth+1)
 
-pkg hints(sm *Sema,root uint,params str,li const *sigs.LineIdx) Buf uses alloc mem:
- out=Buf{}
- if root>=sm.ctx.mods.len {out.push("[]");return out}
- src=sm.ctx.files[sm.ctx.mods[root].file].src
- r=_range(params,li) else {out.push("[]");return out}
- out.push_byte('[')
- m=sm.ctx.mods[root]
- for i..m.decl_n:
-  d=sm.ctx.decls[m.decl_s+i]
-  if d.kind!=DK_FN: continue
-  fd=sm.ctx.fndecls[d.a]
+// Parsed top-level declarations are ordered by their final source token.
+_first(decls const []Decl,at uint) uint:
+ lo=0;hi=decls.len
+ while lo<hi:
+  mid=lo+(hi-lo)/2
+  if decls[mid].end_at<at: lo=mid+1
+  else: hi=mid
+ lo
+
+// Build the effect table only when the editor first asks for a visible signature.
+struct Effects: rows Vec<word>
+
+pkg Effects.clear() uses alloc: rows.clear()
+pkg Effects.close() uses alloc: rows.close()
+
+Effects._get(sm const *Sema,di uint) uint uses alloc:
+ if rows.len==0:
+  rows.reset_zeros(sm.ctx.fndecls.len)
+  for i..sm.fns.len:
+   f=&sm.fns[i]
+   if f.decl==0: continue
+   key=(f.decl as uint)-1
+   val=(f.inf_eff+1) as word
+   old=rows[key]
+   if old==0: rows[key]=val
+   // Only report an effect set shared by every checked specialization.
+   elif old!=val&&old!=NO: rows[key]=NO as word
+ entry=rows[di] as uint
+ if entry!=0&&entry!=NO: entry-1 else: 0
+
+pkg hints(sm *Sema,root uint,params str,li const *sigs.LineIdx,effects *Effects) Buf uses alloc mem:
+ if root>=sm.ctx.mods.len: return str.buf_from("[]")
+ r=_range(params,li) else return str.buf_from("[]")
+ m=sm.ctx.mods[root];src=sm.ctx.files[m.file].src
+ base=m.decl_s;count=m.decl_n
+ lo=li.offs[r.first>>32]
+ end_line=(r.last>>32)+(if (r.last&NO)!=0: 1 else: 0)
+ first=base+_first(sm.ctx.decls[base..base+count],lo);last=first
+ out=Buf{};out.push_byte('[')
+ for i in first..base+count:
+  if sm.ctx.decls[i].line>end_line: break
+  last=i+1
+  if sm.ctx.decls[i].kind!=DK_FN: continue
+  di=sm.ctx.decls[i].a
+  fd=&sm.ctx.fndecls[di]
   if fd.eff_n!=0: continue
-  fid=NO
-  for j..sm.fns.len:
-   f=sm.fns[j]
-   if f.decl as uint!=d.a+1: continue
-   if fid!=NO&&sm.fns[fid].inf_eff!=f.inf_eff {fid=NO;break}
-   fid=j
-  if fid==NO: continue
-  eff=sm.fns[fid].inf_eff
+  loc=_location(src,li,r,fd.eff_at as uint) else continue
+  eff=effects._get(sm,di)
   if (eff & EFF_ENF)==0: continue
   text=Buf{};text.push("uses ");sigs.push_eff(&text,eff,' ')
-  _hint(&out,src,li,r,fd.eff_at as uint,text.as_str())
- for i..m.decl_n:
-  d=sm.ctx.decls[m.decl_s+i]
-  if d.kind!=DK_FN: continue
-  fd=sm.ctx.fndecls[d.a]
+  _hint(&out,loc,text.as_str())
+ // The JSON owns the formatted type labels. Release their temporary pool storage.
+ mark=sm.ctx.sp.mark()
+ defer sm.ctx.sp.rewind(mark)
+ for i in first..last:
+  if sm.ctx.decls[i].kind!=DK_FN: continue
+  di=sm.ctx.decls[i].a
+  fd=&sm.ctx.fndecls[di]
   _block(sm,src,li,r,&out,fd.body_s,fd.body_n,0)
  out.push_byte(']')
  out
