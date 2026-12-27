@@ -74,6 +74,8 @@ The [compiler](selfhost/src/) is written in qq and builds itself. It [targets](S
 
 qq is experimental. [See what’s stable](STABILITY.md#surface-classification-matrix) and pin the compiler and standard library to the same revision.
 
+For compressed data, [`std/deflate`](std/deflate.qq) streams zlib and raw DEFLATE. [`std/zstd`](std/zstd.qq) reads and writes Zstandard frames in one call or as a stream.
+
 [VS Code](editors/vscode/README.md) · [Tree-sitter](editors/tree-sitter-qq/) · [Language reference](SPEC.md) · [Build and test](CONTRIBUTING.md) · [Examples](examples/) · [Benchmarks](bench/README.md) · [Security](.github/SECURITY.md) · [Threat model](THREAT_MODEL.md)
 
 Copyright 2026 The qq contributors. Licensed under the [Apache License, Version 2.0](LICENSE).
