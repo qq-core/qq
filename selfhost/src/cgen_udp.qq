@@ -107,17 +107,26 @@ static int64_t qq_udp(uint64_t op,uint64_t data,uint64_t addr,uint64_t n,uint64_
     }
     if(op<4 || op>6 || n>65535 || (!data && n)) return -1;
     void *buf=(void*)(uintptr_t)data;
+    // Keep individual calls nonblocking even if another handle changes the file status flags.
+#ifdef MSG_DONTWAIT
+    const int flags=MSG_DONTWAIT;
+#else
+    const int flags=0;
+#endif
     ssize_t r;
     do {
-        if(op!=6) r=sendto(fd,buf,(size_t)n,0,op==5?&a.sa:NULL,op==5?len:0);
+        if(op!=6) r=sendto(fd,buf,(size_t)n,flags,op==5?&a.sa:NULL,op==5?len:0);
         else {
-            struct iovec iov={buf,(size_t)n};
+            // A zero-byte read can return before inspecting the queue on Darwin.
+            // Receive into a private byte so a nonempty packet still reports truncation.
+            unsigned char scratch;
+            struct iovec iov={n?buf:&scratch,n?(size_t)n:1};
             struct msghdr m={0};
             m.msg_name=&a;
             m.msg_namelen=sizeof(a);
             m.msg_iov=&iov;
             m.msg_iovlen=1;
-            r=recvmsg(fd,&m,0);
+            r=recvmsg(fd,&m,flags);
             if(r>=0){
                 if(qq_udp_out(&a,m.msg_namelen,p)<0) return -1;
                 if(m.msg_flags&MSG_TRUNC) return (int64_t)n+1;
