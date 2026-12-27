@@ -250,6 +250,26 @@ File.try_lock_shared() bool!io uses io: _file_lock(3)?
 File.try_lock_exclusive() bool!io uses io: _file_lock(4)?
 /// Releases this File's whole-file lock. Succeeds if the File is open and has no lock.
 File.unlock()!io uses io: _=_file_lock(5)?
+File._range_lock(op int,offset,len uint) int!io|unsupported uses io:
+ open else io
+ fs_at.lock_range(fd,op,offset,len)?
+
+/// Takes a shared or exclusive byte-range lock. Returns false immediately on contention.
+/// The range may extend past EOF. Length must be positive and the end must fit in a signed 64-bit offset.
+/// Use `open_rw` for both lock modes. Invalid ranges and closed files fail with `io`.
+/// Runtimes without range locking return `unsupported`.
+/// On POSIX locks are advisory and process-wide. Closing any descriptor for the same file releases that process's range locks.
+/// On Windows locks belong to the handle and can also block I/O in the locked range.
+/// For portable use, avoid overlapping acquisitions in the same process and use one locking API throughout your protocol.
+File.try_lock_range(offset,len uint,exclusive bool) bool!io|unsupported uses io:
+ _range_lock(if exclusive: 2 else: 1,offset,len)? ==0
+/// Releases the exact range previously locked through this file.
+File.unlock_range(offset,len uint)!io|unsupported uses io:
+ _range_lock(3,offset,len)? ==0 else io
+/// Checks whether the requested lock would conflict. Another process may lock the range after this call.
+/// POSIX ignores the calling process's locks. Windows tries a temporary lock on a separate handle and can see your locks.
+File.lock_range_conflicts(offset,len uint,exclusive bool) bool!io|unsupported uses io:
+ _range_lock(if exclusive: 5 else: 4,offset,len)? ==1
 /// Closes the file and reports delayed write errors. The handle stays closed even on error.
 File.close_checked()!write uses io:
  if open&&fd>=0:

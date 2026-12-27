@@ -74,6 +74,13 @@ pkg set_mode(fd int,mode uint)!io|unsupported uses io:
  fd>=0&&mode<=0o777 else io
  sys_fs_at(-1,14,"","")==0 else unsupported
  sys_fs_at(fd,14|(mode<<8),"","")==0 else io
+pkg lock_range(fd,op int,offset,len uint) int!io|unsupported uses io:
+ fd>=0&&len > 0&&len <=0x7fff_ffff_ffff_ffff else io
+ offset <=0x7fff_ffff_ffff_ffff - len else io
+ status=sys_fs_lock_range(fd,op,offset,len)
+ if status==-3: fail unsupported
+ status in 0,1 else io
+ status
 pkg close(fd int) uses io { if fd>=0: _=close_fd(fd as uint) }
 // Returns the owned listing buffer from a pinned directory handle.
 pkg list_dir_fd(fd int) str!io uses io alloc:

@@ -1,0 +1,81 @@
+// Process cases are run by bench/test_fs_range_lock.py.
+import std/fs
+import std/io
+
+_OFFSET uint=0x1_0000_0011
+_LENGTH uint=0x1_0000_0004
+_MAX_END uint=0x7fff_ffff_ffff_ffff
+
+_expect_bad_range(f *fs.File,off,len uint) uses io:
+ count=0
+ _=f.try_lock_range(off,len,true) !io {count++;false} !_ {false}
+ _=f.lock_range_conflicts(off,len,false) !io {count++;false} !_ {false}
+ f.unlock_range(off,len) !io {count++} !_ {}
+ assert(count==3)
+
+_validate(f *fs.File) uses io:
+ _expect_bad_range(f,0,0)
+ _expect_bad_range(f,_MAX_END,1)
+ _expect_bad_range(f,0,_MAX_END+1)
+ _expect_bad_range(f,0xffff_ffff_ffff_ffff,2)
+
+_fallback(f *fs.File) uses io:
+ _validate(f)
+ count=0
+ _=f.try_lock_range(0,_MAX_END,true) !unsupported {count++;false} !_ {false}
+ _=f.lock_range_conflicts(_MAX_END - 1,1,false) !unsupported {count++;false} !_ {false}
+ f.unlock_range(0,1) !unsupported {count++} !_ {}
+ assert(count==3)
+
+_await()!io uses io:
+ message byte[1]
+ n=io.read_stdin_bytes(message[..]) !read: fail io
+ n==1&&message[0]=='r' else io
+
+_hold(f *fs.File,exclusive,close_peer bool)!io|write|open|unsupported uses io:
+ assert(f.seek(1,fs.SEEK_SET)? ==1)
+ assert(f.try_lock_range(_OFFSET,_LENGTH,exclusive)?)
+ // The same process may see different probe results on different hosts.
+ _=f.lock_range_conflicts(_OFFSET,_LENGTH,true)?
+ assert(f.seek(0,fs.SEEK_CUR)? ==1&&f.size()? ==1)
+ fs.write_all("held","")?
+ _await()?
+ if !exclusive||close_peer:
+  if close_peer:
+   peer=fs.open("data")?
+   peer.close()
+  else: f.unlock_range(_OFFSET,_LENGTH)?
+  fs.write_all("released","")?
+  _await()?
+
+_contend(f *fs.File,exclusive bool)!io|unsupported uses io:
+ assert(f.lock_range_conflicts(_OFFSET,_LENGTH,true)?)
+ assert((f.lock_range_conflicts(_OFFSET,_LENGTH,false)?)==exclusive)
+ assert(!f.try_lock_range(_OFFSET+_LENGTH - 1,1,true)?)
+ assert((f.try_lock_range(_OFFSET,_LENGTH,false)?)!=exclusive)
+ if !exclusive: f.unlock_range(_OFFSET,_LENGTH)?
+ for off in [0x11,_OFFSET+_LENGTH]:
+  assert(!f.lock_range_conflicts(off,1,true)?)
+  assert(f.try_lock_range(off,1,true)?)
+  f.unlock_range(off,1)?
+
+_reacquire(f *fs.File)!io|unsupported uses io:
+ assert(!f.lock_range_conflicts(_OFFSET,_LENGTH,true)?)
+ assert(f.try_lock_range(_OFFSET,_LENGTH,true)?)
+ f.unlock_range(_OFFSET,_LENGTH)?
+
+main() int uses io mem:
+ if args_len()!=2: return 1
+ f=fs.open_rw("data") !open: return 2
+ mode=arg(1)
+ if mode in "fallback","validate":
+  if mode=="fallback": _fallback(&f)
+  else: _validate(&f)
+  closed fs.File
+  _expect_bad_range(&closed,0,1)
+ elif mode in "hold-shared","hold-exclusive","hold-posix-close":
+  _hold(&f,mode!="hold-shared",mode=="hold-posix-close") !_: return 3
+ elif mode=="against-shared"||mode=="against-exclusive": _contend(&f,mode=="against-exclusive") !_: return 4
+ elif mode=="reacquire": _reacquire(&f) !_: return 5
+ else: return 6
+ 0
