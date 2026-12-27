@@ -50,9 +50,18 @@ def same_source(*receipts):
         raise ValueError("the compiler or sources changed during capture, rebuild the profile")
 
 
+COUNTERS = ("calls", "alloc_calls", "realloc_calls", "requested_bytes")
+
+
 def validate(profile):
     """Check capture-time identities without opening paths from a saved report."""
     primary = profile["build"]
+    if "allocations" in profile:
+        counters = profile["allocations"]
+        if any(type(counters[k]) is not int or not 0 <= counters[k] <= 2**64-1 for k in COUNTERS):
+            raise ValueError("invalid diagnostic counters")
+    if not isinstance(profile["warnings"], list) or any(not isinstance(w, str) for w in profile["warnings"]):
+        raise ValueError("invalid capture warnings")
     if profile["method"] != "macos.sample" or profile["unit"] != "thread_samples":
         raise ValueError("inconsistent capture method or unit")
     run = profile["run"]

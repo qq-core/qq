@@ -8,9 +8,10 @@ import tempfile
 from pathlib import Path
 
 if __package__:
-    from . import build, report, sampling
+    from . import build, compare, report, sampling
 else:
     import build
+    import compare
     import report
     import sampling
 
@@ -47,8 +48,19 @@ def save(path, data):
         f.write("\n")
 
 
+def _unique(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("duplicate JSON field in profile")
+    return result
+
+
+def _load(path):
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique)
+
+
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--qq", default=build.QQ)
     parser.add_argument("--seconds", default=10, type=int, help="maximum sampling duration")
     parser.add_argument("--interval-ms", default=1, type=int)
@@ -57,33 +69,42 @@ def main():
     parser.add_argument("--json", action="store_true", help="print the compact ranked report as JSON")
     parser.add_argument("--save", type=Path, help="write the full capture to a new file")
     parser.add_argument("--report", type=Path, help="read a full capture without executing a program")
+    parser.add_argument("--compare", nargs=2, type=Path, metavar=("BEFORE", "AFTER"), help="compare two full captures")
     parser.add_argument("--folded", type=Path, help="export matching stacks to a new file")
     parser.add_argument("program", type=Path, nargs="?")
     parser.add_argument("argv", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    if bool(args.program) == bool(args.report) or args.report and args.save:
-        parser.error("supply a QQ program with arguments or --report FILE")
+    if sum(x is not None for x in (args.program, args.report, args.compare)) != 1:
+        parser.error("supply a QQ program, --report FILE or --compare BEFORE AFTER")
+    if args.save and not args.program or args.folded and args.compare:
+        parser.error("--save requires a program and --folded requires a program or --report")
     if min(args.seconds, args.interval_ms, args.top) < 1:
         parser.error("duration, interval and top must be positive")
     outputs = [p for p in (args.save, args.folded) if p]
     if any(p.exists() or not p.parent.is_dir() for p in outputs) or len({p.resolve() for p in outputs}) < len(outputs):
         parser.error("outputs require distinct new paths in existing directories")
     try:
-        if args.report:
-            data = json.loads(args.report.read_text(encoding="utf-8"))
-            data["warnings"].append("Locations refer to source at build time. Current files may differ.")
+        if args.compare:
+            result = compare.compare(*map(_load, args.compare), args.top, args.focus)
         else:
-            with tempfile.TemporaryDirectory(prefix="qq-profile-") as root:
-                data = profile(args, Path(root))
-        build.validate(data)
-        result = report.rank(data, args.top, args.focus, args.folded)
-        if args.save:
-            save(args.save, data)
+            if args.report:
+                data = _load(args.report)
+                data["warnings"].append("Locations refer to source at build time. Current files may differ.")
+            else:
+                with tempfile.TemporaryDirectory(prefix="qq-profile-") as root:
+                    data = profile(args, Path(root))
+            build.validate(data)
+            result = report.rank(data, args.top, args.focus, args.folded)
+            if args.save:
+                save(args.save, data)
         if args.json:
             print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+        elif args.compare:
+            compare.display(result)
         else:
             report.display(result)
-    except (OSError, KeyError, TypeError, AttributeError, ValueError, subprocess.CalledProcessError) as err:
+    except (OSError, KeyError, IndexError, OverflowError, RecursionError,
+            TypeError, AttributeError, ValueError, subprocess.CalledProcessError) as err:
         parser.exit(1, f"qq profile failed, {err}\n")
 
 

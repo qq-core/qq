@@ -9,7 +9,7 @@ def label(frame):
     if frame.get("file"):
         line = f':{frame["line"]}' if frame.get("line") else ""
         return f'{name} ({frame["file"]}{line})'
-    if frame.get("image") not in (None, "?", "qq-profiled"):
+    if frame.get("image") not in (None, "", "?", "qq-profiled"):
         return f'{frame["image"]}!{name}'
     return name
 
@@ -21,6 +21,9 @@ def _labels(frames):
         if any(not isinstance(s, str) or not s for s in fields):
             raise ValueError("invalid frame identity")
         path, line = frame.get("file"), frame.get("line", 0)
+        column = frame.get("column", 0)
+        if type(column) is not int or column < 0 or column and not line:
+            raise ValueError("invalid source column")
         if type(line) is not int or line < 0 or line and not path:
             raise ValueError("invalid source line")
         if path is not None:
@@ -143,7 +146,7 @@ def rank(profile, top, focus="", folded=None):
                 for k in names[:top]]
 
     fields = ("schema", "method", "unit", "machine", "build", "attribution", "map_builds", "interval_ms",
-              "requested_seconds", "threads", "samples", "image_uuid", "sample_uuid_verified", "run")
+              "requested_seconds", "threads", "samples", "image_uuid", "sample_uuid_verified", "run", "allocations")
     result = {k: profile[k] for k in fields if k in profile}
     result["sample_resolution_pct"] = 100 / total
     hottest = sorted(paths, key=lambda p: (-paths[p], p))[:top]

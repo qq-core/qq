@@ -1,2 +1,2 @@
 def suites(c):
-    return [("test_qq_profile", [])]
+    return [("test_qq_profile", []), ("test_profile_compare", [])]
