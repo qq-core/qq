@@ -459,6 +459,9 @@ pub(super) fn cmd_init(args: &[String], stdout: &mut super::Output) -> i32 {
     0
 }
 
+mod check_groups;
+pub(super) use check_groups::{check_groups, input_dir};
+
 #[cfg(test)]
 mod path_tests {
     use super::is_safe_rel_import;

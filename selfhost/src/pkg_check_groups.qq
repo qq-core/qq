@@ -1,0 +1,74 @@
+/// Plan ordered package batches for explicitly named check roots.
+import load; import pkg_cache; import pkg_manifest; import pkg_policy; import pkg_workspace; import pool.*; import source_path
+
+struct Project: id uint, mf load.Manifest
+
+_valid(mf load.Manifest) bool uses io alloc mem:
+ use sp=pool_new()
+ _,err=pkg_workspace.lock_root(&sp,mf.root)
+ if err.len>0: return false
+ use deps=vec.new<pkg_manifest.Dep>()
+ use dev=vec.new<pkg_manifest.Dep>()
+ use policy=pkg_policy.Policy{}
+ pkg_manifest.parse_deps_str(&sp,mf.text,&deps,&err,&policy,dev_deps=&dev)
+
+/// An empty plan keeps the existing single batch and its input order.
+pkg plan(sp *Pool, files const *Vec<str>) Vec<Vec<str>> uses io alloc mem:
+ groups=vec.new<Vec<str>>()
+ if files.len<2: return groups
+ win=source_path.windows(files)
+ dirs=vec.with_cap<str>(files.len)
+ for file in *files: dirs.push(source_path.directory(sp,file,win))
+ split=false
+ for i in 1..dirs.len: if dirs[i]!=dirs[0] { split=true; break }
+ if !split: return groups
+ by_dir=map.str_with_cap(dirs.len)
+ by_root=map.str_new()
+ use projects=vec.new<Project>()
+ ids=vec.with_cap<uint>(files.len)
+ next=1
+ failed=false
+ loose=false
+ for dir in dirs:
+  group=0
+  if j=by_dir.get(dir): group=j
+  else:
+   mf=load.discover_manifest(sp,dir,win)
+   if mf.err.len>0:
+    // The load must report this directory's original error.
+    failed=true
+    group=next
+    next++
+   elif mf.found:
+    canon=pkg_cache.canon(sp,mf.root)
+    root=if canon.len>0: canon else: mf.root
+    if j=by_root.get(root): group=j
+    else:
+     group=next
+     next++
+     projects.push(Project{id=group =mf})
+     by_root.set(root,group)
+   else: loose=true
+   by_dir.set(dir,group)
+  ids.push(group)
+ if projects.len<2 && !failed: return groups
+ project=if projects.len==1: projects[0].id else: 0
+ // Resolve ambiguous loose roots with the loader's local manifest checks.
+ if loose && (projects.len>=2 || failed):
+  project=0
+  for candidate in projects:
+   if !_valid(candidate.mf): continue
+   if project>0 { project=0; break }
+   project=candidate.id
+ slots=vec.with_cap<uint>(next)
+ for _ in 0..next: slots.push(0)
+ for i..files.len:
+  id=if ids[i]==0: project else: ids[i]
+  slot=slots[id]
+  if slot==0:
+   groups.push(vec.new<str>())
+   slot=groups.len
+   slots[id]=slot
+  groups[slot-1].push(files[i])
+ if groups.len<2: groups.clear()
+ groups

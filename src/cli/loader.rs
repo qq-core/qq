@@ -161,13 +161,7 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
         queue.push(Source::local(path.clone()), None);
     }
 
-    let first_dir = files
-        .first()
-        .and_then(|p| p.parent())
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .or_else(|| env::current_dir().ok())
-        .unwrap_or_else(|| PathBuf::from("."));
+    let first_dir = super::project::input_dir(files.first().map(PathBuf::as_path));
     let mut manifest = match Manifest::nearest(&first_dir, None, true) {
         Ok(m) => m,
         Err(e) => return Err(fail(sm, diags, format!("qq: {e}"), &queue)),
