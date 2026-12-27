@@ -2,12 +2,14 @@
 """Check imports before and after a shared workspace lock refresh."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import tomllib
 
 from pkg_test_cases import require_cases
+from seed_fixture import seed_copy
 from test_pkg_mvs import package
 
 
@@ -222,6 +224,60 @@ def check_local_changes(qq, qqc, root):
     assert member.read_bytes() == before and lock.read_bytes() == old_lock
 
 
+def check_registry_aliases(qq, qqc, root):
+    # A literal percent spelling must still match after the registry goes offline.
+    registry = root / "registry%20literal"
+    (registry / "index").mkdir(parents=True)
+    package(registry, "unit")
+    plain = f"file://{registry.as_posix()}"
+    localhost = f"file://localhost{registry.as_posix()}"
+    routes = ((root / "plain", plain, localhost), (root / "localhost", localhost, plain))
+    forward = seed_copy(root / "forward", qqc, forward_to=qq)
+    config = dict(HOME=str(root), TMPDIR=str(root), QQ_HOME=str(root / "home"),
+                  QQ_CACHE_DIR=str(root / "checks"), QQ_STD=str(ROOT / "std"))
+
+    def run(tool, cwd, origin, cache, *args, code=0):
+        result = subprocess.run([tool, *args, "--json"], cwd=cwd, capture_output=True, text=True,
+                                env=dict(config, QQ_REGISTRY=origin, QQ_CACHE=str(cache)), timeout=30)
+        assert result.returncode == code and not result.stderr, result
+        return json.loads(result.stdout)
+
+    def snapshot(workspace):
+        lock = workspace / "qq.lock"
+        return lock.read_bytes(), lock.stat().st_mtime_ns
+
+    stamps = []
+    for workspace, origin, _ in routes:
+        app, cache = workspace / "app", workspace / "cache"
+        app.mkdir(parents=True)
+        (workspace / "qq.toml").write_text('[workspace]\nmembers = ["app"]\n')
+        (app / "qq.toml").write_text('name = "app"\n[deps]\nunit = "1.0.0"\n')
+        assert run(qq, app, origin, cache, "sync") == dict(ok=True, n=1, cached=0, fetched=1)
+        assert run(qq, workspace, origin, cache, "vendor") == dict(ok=True, n=1)
+        cache.rename(workspace / "previous-cache")
+        before = snapshot(workspace)
+        assert tomllib.loads(before[0].decode())["pkg"][0]["source"] == f"registry:{origin}#unit@1.0.0"
+        stamps.append(before)
+
+    offline = registry.rename(root / "offline")
+    for (workspace, _, alias), before in zip(routes, stamps):
+        app, cache = workspace / "app", workspace / "cold-cache"
+        for tool, cwd in ((qq, workspace), (forward, app)):
+            assert run(tool, cwd, alias, cache, "sync", "--locked") == dict(ok=True, n=1, cached=1, fetched=0)
+            assert run(tool, cwd, alias, cache, "pkg-verify") == dict(ok=True, n=1)
+            assert run(tool, cwd, alias, cache, "vendor") == dict(ok=True, n=1)
+        other = (root / "different-registry").as_uri()
+        assert run(qq, app, other, cache, "sync", "--locked", code=1) == dict(ok=False, err="drift:unit")
+        assert snapshot(workspace) == before and not cache.exists()
+
+    # Restore from the pinned origin when only the equivalent URI is configured.
+    offline.rename(registry)
+    workspace, _, alias = routes[0]
+    (workspace / "vendor").rename(workspace / "previous-vendor")
+    assert run(qq, workspace, alias, workspace / "cold-cache", "sync") == dict(ok=True, n=1, cached=0, fetched=1)
+    assert snapshot(workspace)[0] == stamps[0][0]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -231,7 +287,9 @@ def main():
         root = Path(tmp).resolve()
         check(args.qq.resolve(), args.qqc.resolve(), root / "registry-pins")
         check_local_changes(args.qq.resolve(), args.qqc.resolve(), root / "local-pins")
-    print("PASS workspace pins, transitive imports, offline local edits and repeated exact requirements")
+        if os.name == "posix":
+            check_registry_aliases(args.qq.resolve(), args.qqc.resolve(), root / "registry-aliases")
+    print("PASS workspace pins, transitive imports, offline local edits and registry origins")
 
 
 if __name__ == "__main__":

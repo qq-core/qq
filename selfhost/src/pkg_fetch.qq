@@ -13,11 +13,9 @@ is_https(u str) bool:
 is_http_plain(u str) bool:
  str.starts_with(u, "http://")
 
-file_url_path(sp *Pool, u str) str uses alloc mem:
- if str.starts_with(u, "file://localhost/"):
-  return join2(sp, "/", u[17..])
- if str.starts_with(u, "file://"):
-  return sp.dup(u[7..])
+pkg file_url_path(u str) str:
+ if str.starts_with(u,"file://localhost/"): return u[16..]
+ if str.starts_with(u,"file://"): return u[7..]
  ""
 
 // Decode only the configured base. Locked sources already use filesystem spelling.
@@ -200,7 +198,7 @@ _temp_stage_dir(sp *Pool, prefix str, err *str) str uses io alloc mem state:
 fetch_index_text(sp *Pool, url str, max_bytes uint, err *str) str uses io alloc mem state:
  limit = if max_bytes > MAX_INDEX_BYTES: MAX_INDEX_BYTES else: max_bytes
  big_err = if limit < MAX_INDEX_BYTES: "resolve_limit_index_bytes" else: "index_too_big"
- fp = file_url_path(sp, url)
+ fp = file_url_path(url)
  if fp.len > 0:
   rb = str.buf_new()
   if !_read_real_capped(sp, fp, limit, "read_index", big_err, &rb, err) { rb.close(); return "" }
@@ -376,7 +374,7 @@ _file_under_reg(sp *Pool, reg_dir str, fp str, err *str) str uses io alloc mem:
 /// Fetches a registry `[[version]].source` (`dir:`, `tar:`, `url:`) into a staging dir. Sets `tmp_out` for cleanup.
 materialize_source(sp *Pool, base str, src str, exp_sha str, tmp_out *str, err *str) str uses io alloc mem state:
  *tmp_out = ""
- reg_dir = file_url_path(sp, base)
+ reg_dir = file_url_path(base)
  if str.starts_with(src, "dir:"):
   if reg_dir.len == 0 { *err = "dir_needs_file_reg"; return "" }
   return require_under(sp, reg_dir, src[4..], true, err)
@@ -388,7 +386,7 @@ materialize_source(sp *Pool, base str, src str, exp_sha str, tmp_out *str, err *
   u = if str.starts_with(src, "url:"): src[4..] else: src
   if is_http_plain(u) { *err = "insecure_http"; return "" }
   if reg_dir.len == 0 && !is_https(u) { *err = "remote_url_denied"; return "" }
-  fp = file_url_path(sp, u)
+  fp = file_url_path(u)
   if fp.len > 0:
    arc = _file_under_reg(sp, reg_dir, fp, err)
    if arc.len == 0: return ""
