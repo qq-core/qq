@@ -11,7 +11,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from direct_host import direct_runner, matches_target, unique_fields
+from direct_linux import TARGETS
+from test_verify_programs import SOURCE_FACTS
 from test_win_read_eof import test_file_read_eof
+from verify_output import check_receipt_schema
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_QQ = ROOT / "bin" / "qq"
@@ -370,6 +374,8 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--qq", default=str(DEFAULT_QQ))
     args = ap.parse_args()
+    if not __debug__:
+        ap.error("receipt checks require Python assertions")
     qq = Path(args.qq).resolve()
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
 
@@ -420,53 +426,39 @@ def main() -> None:
             leftovers = list(priv_tmp.iterdir())
             assert not leftovers, (label, leftovers)
 
-        # 1. Native C11 backend.
+        # Native C11 backend.
         nat_bin = tmp / "sys_native"
         run([qq, "build", "--release", "-t", "native", "-o", nat_bin, prog], tmp, env)
         check_run([str(nat_bin)], "native")
 
-        # 2. Direct host backend with --verify-output.
-        sys_os, mach = platform.system(), platform.machine()
-        if sys_os == "Linux":
+        if platform.system() == "Linux":
             check_close_errors(qq, tmp, env)
             check_stdout_errors(qq, tmp, env)
-        direct_tgt = None
-        if sys_os == "Linux" and mach == "x86_64":
-            direct_tgt = "x86_64-linux"
-        elif sys_os == "Linux" and mach == "aarch64":
-            direct_tgt = "aarch64-linux"
-        elif sys_os == "Darwin" and mach == "arm64":
-            direct_tgt = "aarch64"
-        if direct_tgt:
-            dir_bin = tmp / "sys_direct"
-            run([qq, "build", "--release", "-t", direct_tgt, "--verify-output", "-o", dir_bin, prog], tmp, env)
-            check_run([str(dir_bin)], direct_tgt)
 
-        # 3. Cross-compile and verify-output on Linux/macOS/Windows direct targets.
-        for tgt in ("aarch64-linux", "aarch64", "x86_64-windows"):
-            out = tmp / f"sys_{tgt}"
-            run([qq, "build", "--release", "-t", tgt, "--verify-output", "-o", out, prog], tmp, env)
-            assert out.exists() and out.stat().st_size > 0
-            if tgt == "aarch64-linux" and shutil.which("qemu-aarch64"):
-                check_run(["qemu-aarch64", str(out)], "qemu-aarch64")
+        # Check the same program once per target and run the verified native files where possible.
+        facts = set()
+        for target in (*TARGETS, "aarch64", "x86_64-windows", "wasm32", "web"):
+            native = target not in ("wasm32", "web")
+            flags = ["--release"] if native else []
+            out = tmp / ("sys.exe" if target == "x86_64-windows" else f"sys_{target}")
+            cmd = [qq, "build", *flags, "-t", target, "--verify-output", "--receipt", "-", "-o", out, prog]
+            proof = json.loads(run(cmd, tmp, env).stdout, object_pairs_hook=unique_fields)
+            artifact = out / "app.wasm" if target == "web" else out
+            check_receipt_schema(proof, artifact, target, True)
+            assert proof["release"] is native, target
+            facts.add(tuple(proof[key] for key in SOURCE_FACTS))
+            assert len(facts) == 1, (target, facts)
+            if native:
+                assert matches_target(artifact.read_bytes(), target), target
+                runner = direct_runner(target, ROOT)
+                if runner is not None:
+                    check_run([*runner, str(artifact)], target)
+            else:
+                assert artifact.read_bytes().startswith(b"\0asm\1\0\0\0"), target
 
-        # 4. riscv64-linux compile and QEMU execution.
-        rv_bin = tmp / "sys_riscv64"
-        run([qq, "build", "--release", "-t", "riscv64-linux", "-o", rv_bin, prog], tmp, env)
-        if shutil.which("qemu-riscv64"):
-            check_run(["qemu-riscv64", str(rv_bin)], "qemu-riscv64")
-
-        # 5. wasm32 compile + Node execution, plus web bundle compile.
-        wasm_out = tmp / "sys.wasm"
-        run([qq, "build", "-t", "wasm32", "-o", wasm_out, prog], tmp, env)
-        assert wasm_out.exists() and wasm_out.stat().st_size > 0
+        # The CLI builds a fresh Wasm module with its Node.js runner.
         if shutil.which("node"):
             check_run([str(qq), "run", "-t", "wasm32", str(prog)], "wasm32")
-        web_dir = tmp / "web_out"
-        run([qq, "build", "-t", "web", "-o", web_dir, prog], tmp, env)
-        assert (web_dir / "app.wasm").exists()
-
-        # 6. Interpreter with --strict-borrows.
         check_run([str(qq), "run", "-t", "interp", "--strict-borrows", str(prog)], "interp")
 
     test_file_read_eof(qq, ROOT / "std")
