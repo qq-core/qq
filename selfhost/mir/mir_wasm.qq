@@ -12,17 +12,42 @@ OUT=0;ARGS=1;TABLE=2;COUNT=3;MEMORY=4
 struct Label: first,limit,parent,count,base uint
 Label.depth() uint: base+count+(limit!=0) as uint
 
-struct Loop: active bool,op uint,step Step,literal ?uint
+struct Loop: active bool,op,delay uint,step Step,literal ?uint
+struct Update: op uint,step Step,literal ?uint
 
 struct Emit:
  b str.Buf
  blocks,current,nested,head uint
  labels Vec<Label>
  loop Loop
+ deferred ?Update
  dispatch,direct,looped bool
  params,pc,descriptor,first,trap,held,cycle uint
  args Vec<mir_entry.Argument>
 Emit.close() uses alloc {b.close();labels.close();args.close()}
+
+// Sink the final word update past parallel copies when none of them
+// reads its result or changes an input or its destination.
+late_update(m const *Mir,p const *Plan,bi,iv uint) uint:
+ b=m.blocks[bi]
+ if b.end==b.first+b.params: return ABSENT
+ id=b.end-1
+ if !(m.code[id].op in ast.BO_ADD,ast.BO_SUB): return ABSENT
+ s=p.steps[id]
+ if s.dst!=iv: return ABSENT
+ r=p.tails[bi].yes
+ for i in r.first..r.end:
+  mv=p.moves[i]
+  if mv.src==s.dst||mv.dst in s.x,s.y,s.dst: return ABSENT
+ id
+
+mirror_cmp(op uint) uint:
+ match op:
+  ast.BO_LT: ast.BO_GT
+  ast.BO_LE: ast.BO_GE
+  ast.BO_GT: ast.BO_LT
+  ast.BO_GE: ast.BO_LE
+  _: op
 
 // Keep the entry check and the latch conditional for a single-block
 // loop. The checked plan supplies the same operands after either edge.
@@ -45,7 +70,12 @@ Emit.arrange(m const *Mir,p const *Plan,order *mir_flow.Layout) Loop:
   literal=k
  order.ids[1]=bi;order.ids[2]=hi;order.ids[3]=xi
  order.ranks[bi]=1;order.ranks[hi]=2;order.ranks[xi]=3
- Loop{active=true op=m.code[t.value].op step=s =literal}
+ use r=Loop{active=true op=m.code[t.value].op delay=late_update(m,p,bi,s.x) step=s =literal}
+ if r.delay==ABSENT&&literal==none:
+  at=late_update(m,p,bi,s.y)
+  if at!=ABSENT:
+   r.delay=at;r.op=mirror_cmp(r.op);r.step.x=s.y;r.step.y=s.x
+ r
 
 // Number the forward labels owned by each loop. A branch into a loop
 // body or two crossing ranges still need the general dispatcher.
@@ -121,7 +151,8 @@ Emit.start(m const *Mir,p const *Plan,order *mir_flow.Layout) bool uses alloc:
  held=ABSENT
  blocks=m.blocks.len
  if blocks>10000: return false
- loop=arrange(m,p,order)
+ rotation=arrange(m,p,order)
+ loop=rotation
  if !loop.active&&blocks>1&&!structure(m,order):
   // Reverse postorder can put an outer latch inside the inner loop.
   // Retry the verified source order before resorting to a dispatcher.
@@ -250,16 +281,32 @@ Emit.begin_if(target uint) uint uses alloc:
  if target!=ABSENT {d=depth(target);w.br_if(&b,d);return ABSENT}
  w.op(&b,w.IF);w.op(&b,w.VOID);nested=1;0
 Emit.compare(op uint,s Step,target uint,literal ?uint,dead bool) uint uses alloc:
+ if loop.active&&current==2:
+  // The latch consumes the result without writing a comparison home.
+  s=loop.step;op=loop.op;s.dst=ABSENT;dead=false
  operation(op,s,literal,dead);begin_if(target)
 Emit.condition(src,target uint) uint uses alloc {take(src);w.op(&b,w.I32_WRAP);begin_if(target)}
 Emit.otherwise(mark uint) bool uses alloc {w.op(&b,w.END);nested=0;true}
 Emit.jump(target,next uint) uses alloc:
- flush()
  if loop.active&&current==0:
-  w.op(&b,w.BLOCK);w.op(&b,w.VOID)
-  operation(bk_util.inv_cmp(loop.op),loop.step,loop.literal,false)
-  w.br_if(&b,0)
+  s=loop.step;s.dst=ABSENT
+  if n=loop.literal:
+   // The inverted test can skip the loop with just i64.eqz.
+   if n==0&&(loop.op in ast.BO_NE,ast.BO_GT):
+    flush()
+    w.op(&b,w.BLOCK);w.op(&b,w.VOID)
+    operation(bk_util.inv_cmp(loop.op),s,loop.literal,false)
+    w.br_if(&b,0)
+    return
+  operation(loop.op,s,loop.literal,false)
+  w.op(&b,w.IF);w.op(&b,w.VOID)
   return
+ if loop.active&&current==1:
+  if u=deferred:
+   operation(u.op,u.step,u.literal,false)
+   held=u.step.dst
+   return
+ flush()
  if target!=next {d=depth(target);w.br(&b,d)}
 
 Emit.move(src,dst uint) uses alloc:
@@ -269,6 +316,10 @@ Emit.move(src,dst uint) uses alloc:
 
 Emit.product(dst uint,s Step,add uint,k ?uint,sub bool) bool: false
 Emit.step(inst uint,v Inst,s Step,literal ?uint,dead bool) bool uses alloc:
+ if loop.active&&loop.delay==inst&&held!=s.x&&(literal!=none||held!=s.y):
+  flush()
+  deferred=Update{op=v.op step=s =literal}
+  return true
  if v.op==LIT {flush();w.i64c(&b,v.x)}
  elif v.op in LENGTH,INDEX:
   // A checked typed access reads the view home twice. Preserve it
@@ -356,8 +407,9 @@ typed(sec *str.Buf,sm const *tys.Sema,fid,trap uint,regs uint=64) bool uses allo
 
 // Preserve the ordinary code section. Replacing even a shorter body
 // can prevent outlining or identical function folding across the module.
-struct Choice: code str.Buf,copied,count uint,looped bool
-Choice.close() uses alloc: code.close()
+struct LoopEdit: old_start,old_end,new_start,new_end uint
+struct Choice: code str.Buf,copied,count uint,loops Vec<LoopEdit>
+Choice.close() uses alloc {code.close();loops.close()}
 
 Choice.offer<G>(gen const *G,fid uint,sec const *str.Buf,start,size uint) uses alloc mem:
  if !gen.release||gen.unchecked||gen.trace||gen.simd||gen.err.len!=0: return
@@ -368,25 +420,50 @@ Choice.offer<G>(gen const *G,fid uint,sec const *str.Buf,start,size uint) uses a
  use g=_body(gen.sm,fid,gen.imp_trap,64,&gen.elid) else return
  if g.b.len>size||g.b.as_str()==sec.as_str()[sec.len-size..]: return
  code.push(sec.as_str()[copied..start])
+ at=code.len
  g.append(&code,fid)
+ if g.looped: loops.push(LoopEdit{start,sec.len,at,code.len})
  copied=sec.len
- looped|=g.looped
  count++
+
+Choice.restore_loops(sec str,out *str.Buf) uses alloc:
+ at=0
+ for e in loops:
+  out.push(code.as_str()[at..e.new_start])
+  out.push(sec[e.old_start..e.old_end])
+  at=e.new_end
+ out.push(code.as_str()[at..])
+
+_wins(alt,out const *str.Buf) bool:
+ alt.len<=out.len&&alt.as_str()!=out.as_str()
 
 // Code optimization can rewrite earlier sections too. Give both
 // variants the same prefix and publish only the winning counter.
 Choice.finish(out,sec *str.Buf,mir ?*uint) uses alloc mem:
  if count==0||copied>sec.len||mir==none {w.section(out,w.SEC_CODE,sec);return}
  code.push(sec.as_str()[copied..])
+ looped=loops.len!=0
+ mixed=looped&&loops.len<count
+ use prefix=if mixed: out.take() else: str.Buf{}
+ if mixed: out.push(prefix.as_str())
  use alt=str.buf_with_cap(out.len+code.len)
  alt.push(out.as_str())
  use before=wasm_opt.CodeLayout{};use after=wasm_opt.CodeLayout{}
  wasm_opt.opt_code_section(&alt,&code,if looped: &after else: none)
  wasm_opt.opt_code_section(out,sec,if looped: &before else: none)
- if alt.len<=out.len&&alt.as_str()!=out.as_str():
-  if looped&&!mir_wasm_cost.permits(out.as_str(),alt.as_str(),&before,&after): return
-  out.close();*out=alt.take()
-  if n=mir: (*n)+=count
+ selected=count
+ if !_wins(&alt,out)||looped&&!mir_wasm_cost.permits(out.as_str(),alt.as_str(),&before,&after):
+  if !mixed: return
+  // Keep other bodies only if the resulting module still passes the proof.
+  use straight=str.buf_with_cap(sec.len)
+  restore_loops(sec.as_str(),&straight)
+  alt.clear();alt.push(prefix.as_str())
+  after.start=0;after.params.clear();after.remap.clear()
+  wasm_opt.opt_code_section(&alt,&straight,&after)
+  if !_wins(&alt,out)||!mir_wasm_cost.permits(out.as_str(),alt.as_str(),&before,&after): return
+  selected-=loops.len
+ out.close();*out=alt.take()
+ if n=mir: (*n)+=selected
 
 struct Target: count uint
 Target.header(out *str.Buf,n uint) uses alloc {count=n;w.uleb(out,n)}

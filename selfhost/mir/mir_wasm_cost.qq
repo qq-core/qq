@@ -94,9 +94,16 @@ span(code const []WInsn,f const *Flow,first,last uint) ?Span uses alloc:
 struct Value: arg,n uint
 Value.same(o Value) bool: arg==o.arg&&n==o.n
 origin(id,np uint) Value: if id<np: Value{id,0} else: Value{NONE,0}
+Value.initial(np uint) Value: if arg==NONE: Value{arg,n} else: origin(arg,np)
 
-struct Count: first,bound Value
-Count.same(o Count) bool: first.same(o.first)&&bound.same(o.bound)
+operand(ins WInsn) ?Value:
+ if ins.op==w.LGET: return Value{ins.a,0}
+ if ins.op==w.I64_CONST: return Value{NONE,ins.a}
+ none
+
+struct Count: first,bound,step Value,predicate,arithmetic uint
+Count.same(o Count) bool:
+ predicate==o.predicate&&arithmetic==o.arithmetic&&first.same(o.first)&&bound.same(o.bound)&&step.same(o.step)
 struct Work: count ?Count,entry,zero,repeat Span
 
 Work.covers(o Work) bool:
@@ -114,47 +121,134 @@ linear(f const *Flow,first,last uint) bool:
   if e.other!=NONE&&e.other>first&&e.other<=last: return false
  true
 
-// Both bodies need the same unsigned start and limit. Require a single
-// increment on every trip and reject writes to the limit. This admits
-// bottom tests with either an if guard or a branch around the loop.
+struct Test: start,op uint,left,bound Value,tee bool
+
+inverse(op uint) uint:
+ if op==w.I64_EQ: return w.I64_NE
+ if op==w.I64_NE: return w.I64_EQ
+ if op==w.I64_LT_U: return w.I64_GE_U
+ if op==w.I64_LE_U: return w.I64_GT_U
+ if op==w.I64_GT_U: return w.I64_LE_U
+ w.I64_LT_U
+
+// Put the updated local first, keeping the comparison equivalent.
+Test.mirror() Test:
+ cmp=match op:
+  w.I64_LT_U: w.I64_GT_U
+  w.I64_LE_U: w.I64_GE_U
+  w.I64_GT_U: w.I64_LT_U
+  w.I64_GE_U: w.I64_LE_U
+  _: op
+ if left.arg==NONE&&left.n==0:
+  if cmp==w.I64_LE_U: cmp=w.I64_EQ
+  if cmp==w.I64_GT_U: cmp=w.I64_NE
+ Test{=start op=cmp left=bound bound=left}
+
+test_at(code const []WInsn,at uint,skip bool) ?Test:
+ if at<2: return none
+ op=code[at-1].op as uint;start=at-2
+ bound=Value{NONE,0}
+ if op==w.I64_EQZ: op=w.I64_EQ
+ elif op==w.I32_EQZ&&at>=3&&code[at-2].op==w.I64_EQZ {op=w.I64_NE;start--}
+ else:
+  if at<3||!(op in w.I64_EQ,w.I64_NE,w.I64_LT_U,w.I64_LE_U,w.I64_GT_U,w.I64_GE_U): return none
+  bound=operand(code[start]) else return none
+  start--
+  if bound.arg==NONE&&bound.n==0:
+   if op==w.I64_LE_U: op=w.I64_EQ
+   if op==w.I64_GT_U: op=w.I64_NE
+ v=code[start];tee=v.op==w.LTEE
+ left=if tee: Value{v.a,0} else: operand(v) else return none
+ if left.arg!=NONE&&left.arg==bound.arg: return none
+ if skip: op=inverse(op)
+ Test{=start =op =left =bound =tee}
+
+writes(v WInsn,id uint) bool: (v.op in w.LSET,w.LTEE)&&v.a==id
+
+unwritten(v Value,code const []WInsn,np uint) ?Value:
+ if v.arg!=NONE:
+  for ins in code: if writes(ins,v.arg): return none
+ v.initial(np)
+
+// Accept one straight-line initialization from a constant or an
+// unchanged home, optionally offset by a constant in i64 arithmetic.
+initializer(code const []WInsn,f const *Flow,at,np uint) ?Value:
+ if at==0: return none
+ start=at-1;offset=0
+ op=code[start].op
+ if op in w.I64_ADD,w.I64_SUB:
+  if start<2||code[start-1].op!=w.I64_CONST: return none
+  offset=code[start-1].a
+  if op==w.I64_SUB: offset=0-offset
+  start-=2
+ v=operand(code[start]) else return none
+ for i in 0..start:
+  e=f.edge[i]
+  if e.next>start||e.other!=NONE&&e.other>start: return none
+ if !linear(f,start,at): return none
+ o=unwritten(v,code[..start],np) else return none
+ Value{o.arg,o.n+offset}
+
+initial_value(code const []WInsn,f const *Flow,guard Test,iv,np uint) ?Value:
+ first=origin(iv,np);at=NONE
+ for i in 0..guard.start+1:
+  if !writes(code[i],iv): continue
+  if at!=NONE: return none
+  at=i
+ if at!=NONE:
+  v=initializer(code,f,at,np) else return none
+  first=v
+ if guard.left.arg==iv: return first
+ if guard.tee: return none
+ left=unwritten(guard.left,code[..guard.start],np) else return none
+ if !left.same(first): return none
+ first
+
+// A loop repeats the same comparison after one addition or subtraction.
+// Immutable operands and a matching initial value fix the tested sequence
+// even when the update wraps. Other paths can only change the fuel cost.
 work(code const []WInsn,np uint) ?Work uses alloc mem:
  use f=flow(code) else return none
  h=f.loop_at
  if h==NONE:
   total=span(code,&f,0,code.len) else return none
   return Work{zero=total}
- if h<4: return none
- end=f.ends[h];guard=h-1;start=h-4
+ if h<3: return none
+ end=f.ends[h];guard=h-1
  if end<=h+4||end+2>=code.len||code[end+1].op!=w.END: return none
  exit=end+2
  before=code[guard].op
- if before==w.IF:
-  if f.edge[guard].other!=exit||code[guard-1].op!=w.I64_LT_U: return none
- elif before==w.BR_IF:
-  if f.edge[guard].other!=exit||code[guard-1].op!=w.I64_GE_U: return none
- else: return none
- if code[start].op!=w.LGET||!linear(&f,start,h): return none
- iv=code[start].a
- limit=code[start+1]
- if !(limit.op in w.LGET,w.I64_CONST)||limit.op==w.LGET&&limit.a==iv: return none
+ if !(before in w.IF,w.BR_IF)||f.edge[guard].other!=exit: return none
+ cond=test_at(code,guard,before==w.BR_IF) else return none
+ if !linear(&f,cond.start,h): return none
  latch=end-1
- if code[latch].op!=w.BR_IF||f.edge[latch].other!=h+1||code[latch-1].op!=w.I64_LT_U: return none
- lim=code[latch-2]
- if lim.op!=limit.op||lim.a!=limit.a: return none
- read=code[latch-3]
- if !(read.op in w.LGET,w.LTEE)||read.a!=iv||!linear(&f,latch-3,latch): return none
- update=NONE
- for i in 0..latch:
+ if code[latch].op!=w.BR_IF||f.edge[latch].other!=h+1: return none
+ rep=test_at(code,latch,false) else return none
+ if !linear(&f,rep.start,latch): return none
+ iv=NONE;update=NONE;arithmetic=0;step=Value{NONE,0}
+ for i in h+1..latch:
   v=code[i]
-  if !(v.op in w.LSET,w.LTEE): continue
-  if limit.op==w.LGET&&v.a==limit.a: return none
-  if v.a!=iv: continue
-  if update!=NONE||i<h+4||i>latch-3: return none
-  if (code[i-3].op!=w.LGET||code[i-3].a!=iv||code[i-2].op!=w.I64_CONST||code[i-2].a!=1||
-   code[i-1].op!=w.I64_ADD): return none
-  update=i-3
-  if !linear(&f,update,i): return none
- if update==NONE: return none
+  if !(v.op in w.LSET,w.LTEE)||!(v.a in rep.left.arg,rep.bound.arg): continue
+  if update!=NONE||i<h+4||i>rep.start: return none
+  iv=v.a;update=i-3
+  if code[update].op!=w.LGET||code[update].a!=iv||!linear(&f,update,i): return none
+  arithmetic=code[i-1].op as uint
+  if !(arithmetic in w.I64_ADD,w.I64_SUB): return none
+  step=operand(code[i-2]) else return none
+ if update==NONE||step.arg==iv: return none
+ if rep.left.arg!=iv:
+  if rep.tee: return none
+  rep=rep.mirror()
+ limit=rep.bound
+ if rep.op!=cond.op||!limit.same(cond.bound):
+  if cond.tee: return none
+  cond=cond.mirror()
+  if rep.op!=cond.op||!limit.same(cond.bound): return none
+ for v in code[..h]: if writes(v,limit.arg): return none
+ first=initial_value(code,&f,cond,iv,np) else return none
+ if step.arg!=NONE&&step.arg!=limit.arg:
+  for v in code[..latch]:
+   if (v.op in w.LSET,w.LTEE)&&v.a==step.arg: return none
  for i in h+1..update:
   e=f.edge[i]
   if e.next>update||e.other!=NONE&&e.other>update: return none
@@ -162,10 +256,12 @@ work(code const []WInsn,np uint) ?Work uses alloc mem:
  tail=span(code,&f,exit,code.len) else return none
  cycle=span(code,&f,h+1,latch) else return none
  entry=pre.add(Span{1,1})
- bound=if limit.op==w.LGET: origin(limit.a,np) else: Value{NONE,limit.a}
+ delta=step.initial(np)
+ if arithmetic==w.I64_SUB&&delta.arg==NONE {arithmetic=w.I64_ADD;delta.n=0-delta.n}
  // The last loop-header check determines starting fuel. The entry
  // and repeat costs together bound it for any matching trip count.
- Work{count=Count{origin(iv,np),bound} =entry zero=entry.add(tail) repeat=cycle.add(Span{1,1})}
+ count=Count{first,limit.initial(np),delta,cond.op,arithmetic}
+ Work{=count =entry zero=entry.add(tail) repeat=cycle.add(Span{1,1})}
 
 struct Reader: src str,pos uint
 Reader.uleb() uint uses mem:

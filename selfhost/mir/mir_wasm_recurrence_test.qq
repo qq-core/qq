@@ -1,0 +1,153 @@
+import ast;import chk;import lex;import prs;import std/str
+import wasm_enc as w;import wasm_gen;import wasm_opt;import mir_wasm_cost
+
+SUFFIX=r":
+  t=x
+  x=y
+  y=z
+  z=t
+  i+=n
+ q=(x+n)*(y+z)
+ r=(x+n)*(y+z)
+ s=(x+n)*(y+z)
+ u=(x+n)*(y+z)
+ ((x*3)^(y*5))+((z*7)^(i*11+n))+q+r+s+u
+main() {}
+"
+
+selected_loop(src str) uses alloc io mem:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="recurrence.qq" =src})
+ toks=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"recurrence",0,toks)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ for wasi in [false,true]:
+  selected=0
+  use out=wasm_gen.emit_wasm_ex(&sm,sm.main_fn,true,false,false,false,["probe"],wasi,mir=&selected)
+  assert(out.ok&&selected==1)
+
+test "wasm loop selection matches equivalently spelled predicates":
+ for cond in ["i!=0","i==n"]:
+  use text=str.buf_new()
+  text.push("probe(i,n,x,y,z uint) uint:\n while ");text.push(cond);text.push(SUFFIX)
+  selected_loop(text.as_str())
+
+_wrap_loop(out *str.Buf,l *wasm_opt.CodeLayout,body *str.Buf) uses alloc mem:
+ w.put_header(out)
+ use sec=str.buf_new()
+ w.uleb(&sec,1);w.op(&sec,0x60);w.uleb(&sec,3)
+ for _i..3: w.op(&sec,w.I64)
+ w.uleb(&sec,1);w.op(&sec,w.I64)
+ w.section(out,w.SEC_TYPE,&sec);sec.clear()
+ w.uleb(&sec,1);w.uleb(&sec,0);w.section(out,w.SEC_FUNC,&sec);sec.clear()
+ w.uleb(&sec,1);w.put_body(&sec,body)
+ l.start=out.len;l.params.push(3)
+ w.op(out,w.SEC_CODE);w.put_body(out,&sec)
+
+struct Body: test_op,stride,arithmetic uint,cheap,write_step,flipped,write_bound bool
+
+Body.compare(out *str.Buf,repeat bool) uses alloc:
+ if repeat:
+  w.lget(out,0);w.lget(out,stride);w.op(out,arithmetic)
+  if flipped: w.lset(out,0)
+  else: w.ltee(out,0)
+ if flipped {w.lget(out,2);w.lget(out,0)}
+ else:
+  if !repeat: w.lget(out,0)
+  w.lget(out,2)
+ w.op(out,test_op)
+
+_module(out *str.Buf,layout *wasm_opt.CodeLayout,b Body) uses alloc mem:
+ use body=str.buf_new()
+ w.uleb(&body,0)
+ b.compare(&body,false)
+ w.op(&body,w.IF);w.op(&body,w.VOID);w.op(&body,w.LOOP);w.op(&body,w.VOID)
+ if b.write_step {w.lget(&body,0);w.lset(&body,1)}
+ elif b.write_bound {w.lget(&body,1);w.lset(&body,2)}
+ elif !b.cheap {w.lget(&body,0);w.op(&body,w.DROP);w.lget(&body,1);w.op(&body,w.DROP)}
+ b.compare(&body,true);w.br_if(&body,0)
+ w.op(&body,w.END);w.op(&body,w.END);w.lget(&body,0);w.op(&body,w.END)
+ _wrap_loop(out,layout,&body)
+
+test "wasm loop cost rejects a changed recurrence":
+ use plain=str.buf_new();use optimized=str.buf_new()
+ use a=wasm_opt.CodeLayout{};use b=wasm_opt.CodeLayout{}
+ base=Body{test_op=w.I64_NE stride=1 arithmetic=w.I64_ADD}
+ _module(&plain,&a,base)
+ for i..5:
+  c=base;c.cheap=true
+  if i==1: c.test_op=w.I64_EQ
+  elif i==2: c.stride=2
+  elif i==3: c.arithmetic=w.I64_SUB
+  elif i==4: c.write_step=true
+  optimized.clear();b.params.clear()
+  _module(&optimized,&b,c)
+  assert(mir_wasm_cost.permits(plain.as_str(),optimized.as_str(),&a,&b)==(i==0))
+
+test "wasm loop cost recognises the updated right operand":
+ use plain=str.buf_new();use optimized=str.buf_new()
+ use a=wasm_opt.CodeLayout{};use b=wasm_opt.CodeLayout{}
+ _module(&plain,&a,Body{test_op=w.I64_GT_U stride=1 arithmetic=w.I64_ADD flipped=true})
+ for i..3:
+  c=Body{test_op=w.I64_LT_U stride=1 arithmetic=w.I64_ADD cheap=true}
+  if i==1: c.test_op=w.I64_GT_U
+  elif i==2: c.write_bound=true
+  optimized.clear();b.params.clear()
+  _module(&optimized,&b,c)
+  assert(mir_wasm_cost.permits(plain.as_str(),optimized.as_str(),&a,&b)==(i==0))
+
+test "wasm loop selection covers local induction initialization":
+ tail=r"  t=x
+  x=y
+  y=z+i
+  z=t
+  i+=2
+ q=(x+n)*(y+z)
+ r=(x+n)*(y+z)
+ s=(x+n)*(y+z)
+ u=(x+n)*(y+z)
+ ((x*3)^(y*5))+((z*7)^(lo*11+n))+q+r+s+u
+main() {}
+"
+ for header in ["0\n while i<n","lo-1\n while i<n","lo\n while n>i","lo\n while i!=n"]:
+  use text=str.buf_new()
+  text.push("probe(lo,n,x,y,z uint) uint:\n i=");text.push(header);text.push(":\n")
+  text.push(tail)
+  selected_loop(text.as_str())
+
+struct Init: delta uint,sub,split,skip,write_arg,other_guard,slow bool
+
+_local_loop(out *str.Buf,l *wasm_opt.CodeLayout,b Init) uses alloc mem:
+ use body=str.buf_new()
+ w.uleb(&body,1);w.uleb(&body,1);w.op(&body,w.I64)
+ if b.slow:
+  for _i..5 {w.lget(&body,0);w.op(&body,w.DROP)}
+ if b.write_arg {w.i64c(&body,5);w.lset(&body,0)}
+ if b.skip {w.lget(&body,2);w.op(&body,w.I64_EQZ);w.op(&body,w.IF);w.op(&body,w.VOID)}
+ w.lget(&body,0);w.i64c(&body,b.delta);w.op(&body,if b.sub: w.I64_SUB else: w.I64_ADD)
+ if b.split||b.skip||b.other_guard:
+  w.lset(&body,3)
+  if b.skip: w.op(&body,w.END)
+  w.lget(&body,if b.other_guard: 0 else: 3)
+ else: w.ltee(&body,3)
+ w.lget(&body,2);w.op(&body,w.I64_LT_U)
+ w.op(&body,w.IF);w.op(&body,w.VOID);w.op(&body,w.LOOP);w.op(&body,w.VOID)
+ w.lget(&body,3);w.lget(&body,1);w.op(&body,w.I64_ADD);w.ltee(&body,3)
+ w.lget(&body,2);w.op(&body,w.I64_LT_U);w.br_if(&body,0)
+ w.op(&body,w.END);w.op(&body,w.END);w.lget(&body,3);w.op(&body,w.END)
+ _wrap_loop(out,l,&body)
+
+test "wasm loop cost rejects a different initialized sequence":
+ use plain=str.buf_new();use optimized=str.buf_new()
+ use a=wasm_opt.CodeLayout{};use b=wasm_opt.CodeLayout{}
+ _local_loop(&plain,&a,Init{delta=1 sub=true split=true slow=true})
+ for i..5:
+  c=Init{delta=~0}
+  if i==1: c.delta=1
+  elif i==2: c.skip=true
+  elif i==3: c.write_arg=true
+  elif i==4: c.other_guard=true
+  optimized.clear();b.params.clear()
+  _local_loop(&optimized,&b,c)
+  assert(plain.len>optimized.len&&mir_wasm_cost.permits(plain.as_str(),optimized.as_str(),&a,&b)==(i==0))
