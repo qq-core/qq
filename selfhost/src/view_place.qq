@@ -37,25 +37,26 @@ pkg address(use v *View,id uint) uses alloc:
  else {v.helper("ref");place(v,id);v.put(")")}
 
 _save(use v *View,id uint) uses alloc:
- v.put(place_slot);v.put(" = ");address(v,id);v.line(seen)
+ out.push(place_slot);v.put(" = ");address(v,id);v.line(seen)
 
-pkg indirect(use v *View,slot str) uses alloc:
+pkg indirect(use v *View,slot ?str=none) uses alloc:
  if lang==GO: v.put("*")
- v.put(slot)
+ if name=slot: v.put(name)
+ else: out.push(place_slot)
  if lang!=GO: v.put("[0]")
 
 // qq reads the scalar only after evaluating the right-hand side.
 update(use v *View,st Stmt,op str) uses alloc:
  if lang!=PY {v.put("{");depth++;v.line(seen)}
  if lang==JS: v.put("const [")
- v.put(place_slot);v.put(", ");v.put(place_rhs);v.put(v.style(" = ","] = ["," := "))
+ out.push(place_slot);v.put(", ");out.push(place_rhs);v.put(v.style(" = ","] = ["," := "))
  address(v,st.a);v.put(", ");v.expr(st.c)
  if lang==JS: v.put("]")
- v.line(seen);indirect(v,place_slot);v.put(op);v.put(place_rhs)
+ v.line(seen);indirect(v);v.put(op);out.push(place_rhs)
  if lang!=PY: v.end_block()
 
 through(use v *View,st Stmt) uses alloc:
- _save(v,st.a);indirect(v,place_slot);v.put(" = ");v.expr(st.c)
+ _save(v,st.a);indirect(v);v.put(" = ");v.expr(st.c)
 
 missing(use v *View,condition uint,name str,source str="") uses alloc:
  if lang==JS: v.put("const ")
@@ -72,12 +73,12 @@ fill(use v *View,st Stmt) uses alloc:
  v.put("if ")
  if named: place(v,st.a)
  else:
-  if lang==GO {v.put(place_slot);v.put(" := ");address(v,st.a);v.put("; ")}
-  indirect(v,place_slot)
+  if lang==GO {out.push(place_slot);v.put(" := ");address(v,st.a);v.put("; ")}
+  indirect(v)
  v.put(if lang==PY: " is None" else: " == nil")
  v.begin();v.line(seen)
  if named: bind_to(v,st.a,false)
- else {indirect(v,place_slot);v.put(" = ")}
+ else {indirect(v);v.put(" = ")}
  v.expr(st.c);v.end_block()
 
 pkg branch_row(use v *View,row uint,declared bool) uses alloc:
