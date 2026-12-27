@@ -51,7 +51,9 @@ _decode(raw str) Info!Err:
  tried=bytes.read_u32_le(raw,ATTEMPT)
  // On restart SQLite publishes mxFrame=0 before clearing the old nBackfill.
  if frames==0&&(done!=0||tried!=0): fail busy
- done<=tried<=frames&&bytes.read_u32_le(raw,_MARK)==0 else corrupt
+ // ATTEMPT is a hint for SQLite snapshot validation. Checkpoint progress
+ // uses DONE and verifies the skipped pages before writing or retiring the WAL.
+ done<=frames&&bytes.read_u32_le(raw,_MARK)==0 else corrupt
  h=wal.Snapshot{=size =frames =pages big=raw[13]!=0
   s1=bytes.read_u32_le(raw,24) s2=bytes.read_u32_le(raw,28)
   salt1=bytes.read_u32_be(raw,32) salt2=bytes.read_u32_be(raw,36)}

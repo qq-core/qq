@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import closing, contextmanager, ExitStack
+from functools import partial
 import os
 from pathlib import Path
 import sqlite3
@@ -12,6 +13,7 @@ import sys
 import tempfile
 
 import test_qqlite_durability as wal
+from qqlite.durability import checkpoint_counters
 from qqlite.durability.driver import HERE, ROOT
 
 VALUE = "SELECT value FROM t WHERE id=1"
@@ -206,6 +208,10 @@ def compare(exe, folder, run, *args):
                 detail += f", WAL lengths {ref[3]} and {got[3]}"
             raise ValueError(f"{run.__name__}{args} step {i}, SQLite {ref[:2]}, {exe.name} {got[:2]}{detail}")
     return len(expected)
+
+
+def counters(exe, folder):
+    return checkpoint_counters.exercise(partial(live, folder), partial(progress, exe), check, UPDATE)
 
 
 def offline(exe, folder, size):
@@ -471,6 +477,7 @@ def main():
         restarting(exe, folder)
         false_progress(exe, folder)
         total = 10 + compare(exe, folder, shrink) + compare(exe, folder, spill)
+        total += compare(exe, folder, counters)
         recovered = empty_wal(exe, folder)
         for size in (512, 4096, 65536):
             total += compare(exe, folder, scenario, size)

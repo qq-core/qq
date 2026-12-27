@@ -132,16 +132,9 @@ _apply(db,log,shm *fs.File,info ix.Info,end uint,writer bool)!ix.Err uses io all
 
 _backfill(db,log,shm *fs.File,info ix.Info,writer bool) uint!ix.Err uses io alloc:
  h=info.h
- if h.frames==0: return 0
- if h.frames==info.done:
-  // A writer may reuse completed frames. Pin them while checking the counters.
-  if !writer:
-   lock.take(shm,lock.READER+1,1,false)?
-   live=ix.read(shm)?
-   ix.matches(h,live.h)&&live.done==info.done else busy
-  _apply(db,log,shm,info,info.done,writer)?
-  if !writer: lock.release(shm,lock.READER+1,1)?
-  return info.done
+ // There is nothing to backfill. Modes that can retire the WAL verify
+ // completed pages after locking out readers of the previous generation.
+ if h.frames==info.done: return info.done
  end=ix.safe(shm,h.frames)?
  if end<=info.done: return info.done
  // Slot zero readers use only the database file. A writer can restart
@@ -186,6 +179,7 @@ _live(db,log,shm *fs.File,mode Mode) Progress!ix.Err uses io alloc:
    out.busy=true
    return out
   } !io: fail io
+  if done>0&&done==info.done: _apply(db,log,shm,info,done,true)?
   if mode==.truncate:
    if info.h.frames==0: _empty(db,log)?
    _truncate(log,shm)?
