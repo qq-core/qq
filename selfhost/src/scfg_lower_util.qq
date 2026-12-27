@@ -225,8 +225,8 @@ pkg receiver_place(w *LowerWalk,id uint) uint uses alloc:
   if sm.ctx.exprs[ptr].kind==EK_ADDROF&&is_owns_ty(sm,sm.einfo[id].ty):
    record=sm.ctx.exprs[ptr].a;e=sm.ctx.exprs[record]
    if e.kind==EK_INDEX&&_external_elements(sm,w.cfg.fn_id,e.a):
-    p=lower_place(w,record)
-    return if p==NO: NO else: proj_place(w,p,SC_PROJ_FIELD,sm.einfo[id].r2,id)
+    field=sm.einfo[id].r2;p=lower_place(w,record)
+    return if p==NO: NO else: proj_place(w,p,SC_PROJ_FIELD,field,id)
  lower_place(w,id)
 
 pkg lower_place(w *LowerWalk, eid uint) uint uses alloc:
@@ -421,9 +421,10 @@ pkg bind_match_arm(w *LowerWalk, ar MatchArm, scrut uint, input MatchInput) uses
   record_op(w,kind as byte,0,NO,w.source.file,ar.line,ar.col,0,p,scr,binding_place(p,moving),0,0,0,flags)
  if takes:
   for j..ar.p_n:
-   pt=sm.ctx.pats[ar.p_s+j]; alt=sm.pinfo[ar.p_s+j]
+   pt=w.sm.ctx.pats[ar.p_s+j];alt=w.sm.pinfo[ar.p_s+j]
    for i..alt.b_n:
-    if i>=pt.b_n || sm.ctx.strs[pt.b_s+i]!="_" || !is_owns_ty(sm,sm.pbinds[alt.b_s+i].ty): continue
+    if i>=pt.b_n||w.sm.ctx.strs[pt.b_s+i]!="_": continue
+    if !is_owns_ty(w.sm,w.sm.pbinds[alt.b_s+i].ty): continue
     place=proj_place(w,scr,SC_PROJ_FIELD,i,scrut)
     record_op(w,SC_DROP,2,NO,w.source.file,ar.line,ar.col,0,NO,NO,place,NO,0,0,0)
  elif input.temporary:

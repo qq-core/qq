@@ -18,7 +18,7 @@ GlobalLines.lower_global(sm *Sema, gi uint) Scfg uses alloc mem io:
   value=lower_expr(&w,g.val)
   if !cfg.blocks[w.block].closed && !cfg.failed:
    moved=is_move_ty(sm,g.ty)
-   coerced=view_target(sm,g.val,g.ty)
+   coerced=view_target(w.sm,g.val,g.ty)
    if coerced:
     dst=mk_temp(&w); source=bind_temp(&w,g.val,value)
     expr_op(&w,SC_BORROW,0,g.val,dst,value,source,0,0,0,1); value=dst
