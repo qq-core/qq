@@ -76,7 +76,7 @@ Each public module in `std/` has an API stability tier. These tiers describe API
 
 [`std/crypto`](std/crypto.qq) provides `hmac_sha256_into` and the streaming `HmacSha256` state. The one-shot function and `finish_into` method write a 32-byte tag into caller-provided storage without heap allocation. `fork` copies the state for independent suffixes. The [qq-hash benchmark](bench/apps/hash/) uses the streaming state to append an HMAC tag to its manifest.
 
-[`std/gzip_enc`](std/gzip_enc.qq) offers levels 1, 6 and 9, with 6 as the default. For one-shot inputs from 10 to 65,535 bytes, the encoder compares the fixed-Huffman path with dynamic Huffman. Other sizes use the fixed-Huffman path, which can fall back to stored blocks. Streaming uses `encoder(level uint=6)`, emits dynamic-Huffman blocks with a stored-block fallback, and keeps 32 KiB of history plus up to 65,535 pending bytes. Compare decompressed bytes when checking a round trip.
+[`std/gzip_enc`](std/gzip_enc.qq) offers levels 1, 6 and 9, with 6 as the default. One-shot inputs up to 9 bytes use fixed Huffman. From 10 to 65,535 bytes, the encoder compares the fixed and dynamic paths, which can also use stored blocks. Larger inputs use dynamic Huffman or stored blocks with 32 KiB of history across blocks. Streaming uses `encoder(level uint=6)`, emits dynamic-Huffman blocks with a stored-block fallback, and keeps 32 KiB of history plus up to 65,535 pending bytes. Compare decompressed bytes when checking a round trip.
 
 [`std/gzip`](std/gzip.qq) verifies concatenated gzip members as a stream and can enforce a decoded-byte limit without retaining the full decoded output. The `qq-gzip` example exposes this as `-t INPUT|- [MAX_BYTES]`.
 
