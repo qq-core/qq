@@ -24,6 +24,24 @@ class Case:
 
 CASES = (
     Case(
+        "repeated_slice_receiver",
+        """struct Dst: s const []byte
+Dst.put(v const []byte): s=v
+save(d *Dst,xs const []byte):
+ for _..2: d.put(xs)
+""",
+    ),
+    Case(
+        "retained_nested_slice_receiver",
+        """struct Dst: s const [][]byte
+Dst.put(v const [][]byte): s=v
+save(d *Dst,xs [][]byte):
+ d.put(xs)
+ d.put(xs)
+""",
+        ("E132",),
+    ),
+    Case(
         "param_holder_alias_view_mut_field",
         """import io
 import str

@@ -4,13 +4,12 @@ use crate::check::{safety_arena, safety_state};
 
 impl State {
     pub(in crate::check) fn add_owners(&mut self, vid: VarId, owners: &OwnerPair) {
+        self.retain_owners(vid, owners, false);
+    }
+
+    fn retain_owners(&mut self, vid: VarId, owners: &OwnerPair, inherited: bool) {
         if !owners.0.is_empty() || !owners.1.is_empty() {
             self.independent.remove(&vid);
-        }
-        if !self.inherited.is_empty() {
-            for &o in &owners.0 {
-                self.inherited.remove(&(vid, o));
-            }
         }
         if !self.fields.is_empty() {
             for &o in &owners.0 {
@@ -18,7 +17,25 @@ impl State {
             }
         }
         if !owners.0.is_empty() {
-            self.borrows.entry(vid).or_default().extend(owners.0.iter().copied());
+            let roots = self.borrows.entry(vid).or_default();
+            if inherited {
+                // A repeated view keeps its lifetime edge. A direct borrow stays direct.
+                for &o in &owners.0 {
+                    let new = roots.insert(o);
+                    if o == vid {
+                        self.inherited.remove(&(vid, o));
+                    } else if new {
+                        self.inherited.insert((vid, o));
+                    }
+                }
+            } else {
+                if !self.inherited.is_empty() {
+                    for &o in &owners.0 {
+                        self.inherited.remove(&(vid, o));
+                    }
+                }
+                roots.extend(owners.0.iter().copied());
+            }
         }
         if !owners.1.is_empty() {
             self.arena_borrows.entry(vid).or_default().extend(owners.1.iter().copied());
@@ -187,16 +204,8 @@ impl Checker<'_> {
     ) {
         self.share_store((arena, sum), dst, root, sc, st, owners);
         if let Some(v) = root {
-            let ro = self.expr_ty[src.0 as usize] != NO_TY && !self.is_writable_field(self.expr_ty[src.0 as usize]);
-            let prev = ro.then(|| st.borrows.get(&v).cloned());
-            st.add_owners(v, owners);
-            if let Some(prev) = prev {
-                for &o in &owners.0 {
-                    if o != v && !prev.as_ref().is_some_and(|bs| bs.contains(&o)) {
-                        st.inherited.insert((v, o));
-                    }
-                }
-            }
+            let ty = self.expr_ty[src.0 as usize];
+            st.retain_owners(v, owners, ty != NO_TY && !self.is_writable_field(ty));
             self.retain_slot(arena, dst, v, src, sum, sc, st);
             self.retain_vec_param(arena, dst, v, src, sum, sc, st);
         }
