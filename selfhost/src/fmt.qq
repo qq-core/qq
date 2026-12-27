@@ -36,31 +36,23 @@ _scan_fstr(s str, i uint) uint:
  end,_,_,_=lex_source.scan_fstr(s,i)
  end
 
-/// Stop at a comment or requested line boundary outside literals, including multiline interpolations.
-_scan_line_comment(s str, stop_at_newline bool = false) (uint, bool):
+/// Stop at a comment or line boundary outside literals, including multiline interpolations.
+_scan_line_comment(s str) (uint,bool):
  i = 0
- prev_id = false
  while i < s.len:
   b = s[i]
-  if stop_at_newline && b == '\n': return (i, false)
-  if b == 'r' && !prev_id && i + 1 < s.len && s[i + 1] == '"':
-   j = i + 2
-   while j < s.len && s[j] != '"': j++
-   if j >= s.len: return (s.len, true)
-   i = j + 1
-   prev_id = false
-   continue
-  if b == 'f' && !prev_id && i + 1 < s.len && s[i + 1] == '"':
-   i = _scan_fstr(s, i)
-   prev_id = false
+  if b=='\n': return (i,false)
+  if b=='"'&&i > 0&&(s[i - 1] in 'f','r')&&(i==1||!str.is_alnum(s[i - 2])):
+   if s[i - 1]=='f': i=_scan_fstr(s,i - 1)
+   else:
+    off=str.index_of_byte(s[i+1..],'"') else return (s.len,true)
+    i+=off+2
    continue
   if b == '"' || b == '\'':
    i = _scan_quote(s, i, b, false)
-   prev_id = false
    continue
   if b == '/' && i + 1 < s.len && s[i + 1] == '/':
    return (i, false)
-  prev_id = str.is_alnum(b)
   i++
  (s.len, false)
 
@@ -340,7 +332,7 @@ format_src(src str, mode uint, stop uint=0) Buf uses alloc:
   if stop>0 && sb.len>=stop: return sb
   if depth == 0 && visual.len != 0: visual.clear()
   ls = i
-  cut, unfinished = _scan_line_comment(src[ls..], true)
+  cut,unfinished=_scan_line_comment(src[ls..])
   if unfinished { sb.push(src[ls..]); return sb }
   i += cut
   while i < src.len && src[i] != '\n': i++

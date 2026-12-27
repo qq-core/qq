@@ -164,6 +164,9 @@ def verify(qq, qqc, cwd):
         assert source.read_bytes() == out
         source.write_bytes(b"")
         assert not run(qq, "fmt", mode, source.name)
+        unfinished = b'main():\n _ = r"keep // text\n  and   spaces\n'
+        source.write_bytes(unfinished)
+        assert run(qq, "fmt", mode, source.name) == unfinished
 
     # Parentheses suppress newlines. Keep word assignments distinct from names
     # in calls, record literals and fresh bindings on the next physical line.
