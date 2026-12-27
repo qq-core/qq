@@ -1,15 +1,30 @@
-/// Return an aggregate directly from a place that stays alive through the copy.
-import tys.*;import x64_asm.*;import x64_gen.*
+/// Write a return value to the caller after reading all of its inputs.
+import tys.*;import x64_asm.*;import x64_gen.*;import mir/mir_option
+
+// Pack a register payload and its presence byte together to avoid
+// reloading a wide word from two narrow stores.
+_option(g *XGen,eid,ret uint) bool uses alloc:
+ t=mir_option.payload(g.sm,ret)
+ if t==0||g.sm.einfo[eid].ty!=t: return false
+ r=x64_reg.pinned_read(g,eid)
+ if r==0: return false
+ // Unsigned registers are zero-extended, so adding the tag cannot carry.
+ add_const(g,RCX,r,1<<(8*g.sm.ty_size(t)))
+ ld_sret(g,RAX)
+ g.a.store(RAX,0,RCX,8)
+ g.a.mov_ri64(R11,0)
+ g.a.store(RAX,8,R11,8)
+ true
 
 pkg try_emit(g *XGen,eid uint,f const *FnInfo) bool uses alloc mem:
  if !g.release||g.debug||g.is_raw||g.clean.len!=0: return false
- if g.sm.einfo[eid].ty!=f.ret||is_scalar(g.sm,f.ret): return false
- n=g.sm.ty_size(f.ret)
- // The aggregate copier preserves overlaps from this size onward.
- if n < 16||g.con.has_ens(g.cur_fn,f.ens_n,g.release,g.unchecked): return false
- if !bk_ret_place.is_stable(g.sm,eid): return false
- x64_expr.emit_val(g,eid,0)
- ld_sret(g,R10);emit_copy(g,RAX,n);ld_sret(g,RAX)
+ if is_scalar(g.sm,f.ret)||g.con.has_ens(g.cur_fn,f.ens_n,g.release,g.unchecked): return false
+ if !_option(g,eid,f.ret):
+  n=g.sm.ty_size(f.ret)
+  // The aggregate copier preserves overlaps from this size onward.
+  if n<16||g.sm.einfo[eid].ty!=f.ret||!bk_ret_place.is_stable(g.sm,eid): return false
+  x64_expr.emit_val(g,eid,0)
+  ld_sret(g,R10);emit_copy(g,RAX,n);ld_sret(g,RAX)
  if f.fallible: g.a.mov_ri64(RDX,0)
  emit_epilog(g)
  true

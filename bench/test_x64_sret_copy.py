@@ -65,7 +65,10 @@ def check_shape(objdump, exe, words):
     body = re.search(r"^[0-9a-f]+ <\.text>:\n(.*?^\s*[0-9a-f]+:\s+retq?\b[^\n]*)",
                      dis, re.MULTILINE | re.DOTALL)
     assert body, dis[:1500]
-    if words == 4:
+    if words is None:
+        # A simple option needs no scratch slot for its payload or tag.
+        assert not re.search(r"\[(?:rbp|rsp)\b", body[1], re.IGNORECASE), body[1]
+    elif words == 4:
         moves = re.findall(r"^\s*[0-9a-f]+:\s+mov(?:sd|ups|dqu)\s+[^\n]*\[", body[1], re.MULTILINE)
         assert 1 <= len(moves) <= 8, body[1]
     else:
@@ -98,6 +101,38 @@ def check_case(compiler, objdump, runner, directory, words):
         run = subprocess.run([*runner, exe, *args], capture_output=True, timeout=10)
         assert (run.returncode, run.stdout, run.stderr) == (1, b"", b"qq trap 0x" + trap + b"\n"), run
     check_shape(objdump, exe, words)
+
+
+def check_narrow_option(compiler, objdump, runner, directory):
+    # Bit 32 marks a present word even when the increment wraps to zero.
+    exe = build(compiler, directory / "narrow.qq", """\
+advance(x word) ?word:
+ x++
+ x
+
+pick(x byte,i uint) ?byte!badint:
+ if i==1: return none
+ if i==2: fail badint
+ x
+
+read(x half,p *half) ?half:
+ defer: *p+=1
+ x
+
+main() uses io:
+ inc fn(word) ?word=advance
+ assert((inc(0x7fff_ffff)??1)==0x8000_0000)
+ assert((inc(0xffff_ffff)??1)==0)
+ good=pick(255,0) !badint {0}
+ miss=pick(255,1) !badint {0}
+ bad=pick(255,2) !badint {7}
+ assert((good??0)==255&&miss==none&&(bad??0)==7)
+ p half=65535
+ assert((read(p,&p)??0)==65535&&p==0)
+ print_u(good??0)
+""")
+    assert subprocess.check_output([*runner, exe], timeout=10) == b"255\n"
+    check_shape(objdump, exe, None)
 
 
 def check_optional(compiler, runner, directory, *flags):
@@ -138,6 +173,7 @@ def main():
     if runner is None:
         raise SystemExit("A native x86-64 Linux or Blink runner is required")
     with tempfile.TemporaryDirectory(prefix="qq-x64-sret-copy-") as directory:
+        check_narrow_option(args.qq.resolve(), args.objdump, runner, Path(directory))
         check_optional(args.qq.resolve(), runner, Path(directory))
         check_optional(args.qq.resolve(), runner, Path(directory), "--strip-traps")
         for words in (4, 17):
