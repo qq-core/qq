@@ -438,8 +438,8 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
   else:
    if !str.is_utf8(src) { free_str(src); ok=load_error(ctx,join2(&lsp,"qqc: invalid UTF-8 source: ",np)); break }
    np_c = ctx.sp.dup(np); mnm_c = ctx.sp.dup(mnm)
-   file=File{=src path=np_c =sdk_suffix}
-   if sdk.len>0: file.sdk_name=ctx.sp.dup(sdk)
+   file=File{=src path=np_c =sdk_suffix sdk_name=if sdk.len>0: ctx.sp.dup(sdk) else: ""}
+   if !str.starts_with(sdk,"std/"): file.trap_path=trap_labels.source(&ctx.sp,np_c,canon,cur.pkg_canon,user_roots[..])
    if mid<tail.end:
     old=ctx.files[mid].src
     cached=tail.reuse(old,np,mnm,src,trusted,&refs)

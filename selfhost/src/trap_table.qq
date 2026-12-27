@@ -41,14 +41,16 @@ key(code,file,line uint,bare *bool) uint:
 pkg struct Table:
  headers,targets map.U64Map
  tmp Buf
+ labels trap_labels.Labels
 
 pkg table() Table uses alloc:
- Table{headers=map.u64_new_fast() targets=map.u64_new_fast() tmp=str.buf_new()}
+ Table{headers=map.u64_new_fast() targets=map.u64_new_fast() tmp=str.buf_new() labels=trap_labels.new()}
 
 pkg Table.close() uses alloc:
  headers.close()
  targets.close()
  tmp.close()
+ labels.close()
 
 _align(ro *Buf) uses alloc:
  while (ro.len & 3)!=0: ro.push_byte(0)
@@ -61,7 +63,7 @@ pkg Table.record(sm const *tys.Sema,ro *Buf,id,pc uint) uint uses alloc:
  else:
   tmp.clear()
   header(k & 255,&tmp)
-  label(sm,k>>8,&tmp)
+  labels.write(sm,k>>8,&tmp)
   tmp.push_byte(':')
   _align(ro)
   prefix=ro.len

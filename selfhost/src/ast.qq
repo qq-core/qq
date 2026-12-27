@@ -154,7 +154,7 @@ AO_MIN = 14
 
 struct EditorRoot: cached,local str
 struct File:
- path, src, sdk_name str; sdk_suffix uint
+ path,src,sdk_name,trap_path str;sdk_suffix uint
 
 IK_NONE = 0; IK_ALL = 1; IK_LIST = 2
 struct ImpItem: name str, line, col uint

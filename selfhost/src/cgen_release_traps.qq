@@ -43,6 +43,7 @@ pkg emit(g *CGen) uses alloc mem:
  // Use relative offsets so a position-independent executable has no pointer relocations here.
  use names=str.buf_new()
  use files=vec.zeros<uint>(g.sm.ctx.files.len+1)
+ use labels=trap_labels.new()
  heads uint[256]
  last=0
  high=0
@@ -59,7 +60,7 @@ pkg emit(g *CGen) uses alloc mem:
   file min=files.len-1
   if files[file]!=0: continue
   files[file]=names.len
-  trap_table.label(g.sm,file,&names)
+  labels.write(g.sm,file,&names)
   names.push_byte(0)
  w(g,"static const unsigned char labels[]=");_text(g,names.as_str());w(g,";\n")
  w(g,"static const ");w(g,reason_ty);w(g," reasons[]={")

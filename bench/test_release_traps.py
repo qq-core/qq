@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -55,8 +56,8 @@ FAILURES = (
 )
 
 
-def run(*args, check=True):
-    return subprocess.run(args, check=check, timeout=45, capture_output=True)
+def run(*args, check=True, cwd=None):
+    return subprocess.run(args, check=check, cwd=cwd, timeout=45, capture_output=True)
 
 
 def exercise(exe, runner, stripped, c11):
@@ -171,6 +172,131 @@ main() uses io:
         assert out.read_bytes() == data and b"qq_fail(" not in data, target
 
 
+def check_qualified_locations(qq, src, compilers):
+    # The two complete relative paths must survive while the other suffixes grow.
+    paths = (
+        "worker", "shared/worker", "one/shared/worker", "two/shared/worker", "other/worker",
+        "other/unique",
+    )
+    checkouts = [src.parent / name for name in ("checkout_alpha", "checkout_beta")]
+    imports = []
+    body = ["main() uses io:", " i=args_len()"]
+    for i, name in enumerate(paths):
+        imports.append(f"import {name} as m{i}")
+        body.append(f' if i=={i + 1}: print_u(m{i}.read("a",i))')
+        for root in checkouts:
+            path = root / (name + ".qq")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("read(s str,i uint) uint:\n s[i] as uint\n")
+    body.append(f' if i=={len(paths) + 1}: print_u("a"[i] as uint)')
+    for root in checkouts:
+        (root / src.name).write_text("\n".join(imports + body) + "\n")
+
+    def check(exe, runner):
+        for i, name in enumerate((*paths, src.stem)):
+            result = run(*runner, exe, *(["x"] * i), check=False)
+            label = "unique" if name == "other/unique" else name
+            line = len(imports) + len(body) if name == src.stem else 2
+            expected = f"qq trap 0x05 (bounds) at {label}.qq:{line}\n".encode()
+            assert (result.returncode, result.stdout, result.stderr) == (1, b"", expected), (name, result)
+
+    for target in (*TARGETS, "c11"):
+        exe = src.parent / target
+        out = exe.with_suffix(".c") if target == "c11" else exe
+        verify = () if target == "c11" else ("--verify-output",)
+        expected = None
+        for root in checkouts:
+            inputs = (
+                (src.name, root),
+                (str(root / src.name), src.parent),
+                (f"{root.name}//./{src.name}", src.parent),
+            )
+            if root.drive:
+                inputs += ((root.drive + src.name, root),)
+            for name, cwd in inputs:
+                run(qq, "build", "--release", *verify, "-t", target, "-o", out, name, cwd=cwd)
+                data = out.read_bytes()
+                assert all(os.fsencode(r.name) not in data for r in checkouts), (target, name)
+                if expected is None:
+                    expected = data
+                assert data == expected, (target, name)
+        if target == "c11":
+            for cc in compilers:
+                run(cc, "-std=c11", "-O3", "-pedantic-errors", out, "-o", exe)
+                check(exe, ())
+        else:
+            runner = direct_runner(target, ROOT)
+            if runner is not None:
+                check(exe, runner)
+
+
+def check_multi_root_locations(qq, src, compilers):
+    # Identical relative paths under separate explicit roots need distinct labels.
+    root = src.parent / "entry_root"
+    extra = src.parent / "extra_root"
+    for folder, name in ((root, "first"), (extra, "second")):
+        (folder / "nested").mkdir(parents=True)
+        (folder / "nested/worker.qq").write_text("read(s str,i uint) uint:\n s[i] as uint\n")
+        (folder / f"{name}.qq").write_text('import nested/worker\nrun(i uint) uint: worker.read("a",i)\n')
+    main = root / "entry.qq"
+    main.write_text("""import first
+import second
+main() uses io:
+ i=args_len()
+ if i==1: print_u(first.run(i))
+ if i==2: print_u(second.run(i))
+""")
+    def check(exe, runner):
+        labels = set()
+        for args in ((), ("x",)):
+            r = run(*runner, exe, *args, check=False)
+            assert (r.returncode, r.stdout) == (1, b""), r
+            assert re.fullmatch(rb"qq trap 0x05 \(bounds\) at @[1-9][0-9]*/worker\.qq:2\n", r.stderr), r
+            labels.add(r.stderr)
+        assert len(labels) == 2, labels
+
+    for target in (*TARGETS, "c11"):
+        exe = src.parent / target
+        out = exe.with_suffix(".c") if target == "c11" else exe
+        verify = () if target == "c11" else ("--verify-output",)
+        run(qq, "build", "--release", *verify, "-t", target, "-o", out, main, extra / "second.qq")
+        data = out.read_bytes()
+        assert all(os.fsencode(p.name) not in data for p in (root, extra)), target
+        if target == "c11":
+            for cc in compilers:
+                run(cc, "-std=c11", "-O3", "-pedantic-errors", out, "-o", exe)
+                check(exe, ())
+        else:
+            runner = direct_runner(target, ROOT)
+            if runner is not None:
+                check(exe, runner)
+
+
+def check_wide_c11_labels(qq, src, compilers):
+    # Keep each path below common path limits while placing a label beyond 64 KiB.
+    suffix = "/".join([letter * 120 for letter in "abcd"] + ["worker"])
+    paths = [f"m{i:03d}/{suffix}" for i in range(136)]
+    imports = []
+    body = ["main() uses io:", " i=args_len()-1"]
+    for i, path in enumerate(paths):
+        imports.append(f"import {path} as m{i}")
+        body.append(f' if i=={i + 1}: print_u(m{i}.read("a",i))')
+        module = src.parent / (path + ".qq")
+        module.parent.mkdir(parents=True)
+        module.write_text("read(s str,i uint) uint:\n s[i] as uint\n")
+    src.write_text("\n".join(imports + body) + "\n")
+    out, exe = src.with_suffix(".c"), src.with_name("wide_labels")
+    run(qq, "build", "--release", "-t", "c11", "-o", out, src)
+    data = out.read_bytes()
+    assert b"static const unsigned char labels[]={" in data
+    assert b"uint32_t reason,file;" in data
+    expected = f"qq trap 0x05 (bounds) at {paths[-1]}.qq:2\n".encode()
+    for cc in compilers:
+        run(cc, "-std=c11", "-O3", "-pedantic-errors", out, "-o", exe)
+        result = run(exe, *(["x"] * len(paths)), check=False)
+        assert (result.returncode, result.stdout, result.stderr) == (1, b"", expected), (cc, result)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -186,6 +312,9 @@ def main():
         check_optimized_sites(args.qq.resolve(), src)
         check_foreign_name(args.qq.resolve(), src, compilers)
         check_no_traps(args.qq.resolve(), src)
+        check_qualified_locations(args.qq.resolve(), src, compilers)
+        check_multi_root_locations(args.qq.resolve(), src, compilers)
+        check_wide_c11_labels(args.qq.resolve(), src, compilers)
 
 
 if __name__ == "__main__":

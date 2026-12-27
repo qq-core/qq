@@ -1,0 +1,121 @@
+/// Compact source names for release traps. Keep a unique basename whenever possible.
+pkg struct Labels:
+ store pool.Pool
+ names Vec<str>
+
+struct Suffix:
+ file,start uint
+ path,prefix,candidate str
+
+pkg new() Labels: Labels{store=pool.pool_new() names=vec.new<str>()}
+
+pkg Labels.close() uses alloc:
+ names.close()
+ store.close()
+
+_within(path,root str) ?str:
+ if root.len<=source_path.volume(root)+1||path.len<=root.len||!pkg_cache.path_within(path,root): return none
+ if root[root.len-1]=='/': path[root.len..] else: path[root.len+1..]
+
+_retain(sp *pool.Pool,spelling,relative str) str uses alloc:
+ if str.ends_with(spelling,relative): spelling[spelling.len-relative.len..] else: sp.dup(relative)
+
+// Bound each path by an existing source root before comparing labels. A
+// filesystem root or an unmatched source leaves only its basename eligible.
+pkg source(sp *pool.Pool,spelling,canonical,package str,roots const []str) str uses alloc:
+ if rel=_within(canonical,package): return _retain(sp,spelling,rel)
+ for root in roots:
+  if rel=_within(canonical,root): return _retain(sp,spelling,rel)
+ _retain(sp,spelling,source_path.trap_basename(canonical,false))
+
+_path(f const *ast.File) str:
+ if str.starts_with(f.sdk_name,"std/"): f.sdk_name[4..] else: f.trap_path
+
+_basename(sm const *tys.Sema,file uint,b *Buf) uses alloc:
+ ctx const *ast.Ctx=sm.ctx
+ if file>=ctx.files.len {trap_table.label(sm,file,b);return}
+ path=_path(&ctx.files[file])
+ if path.len==0 {trap_table.label(sm,file,b);return}
+ if file<ctx.mods.len&&ctx.mods[file].is_std: b.push("std/")
+ trap_table.append_clean(b,source_path.trap_basename(path,false))
+
+_parent_start(p str,start uint) uint:
+ if start==0: return 0
+ i=start-1
+ while i>0&&p[i-1]!='/': i--
+ i
+
+// Keep the SDK prefix on qualified labels. Use logical SDK paths when available.
+_suffix(sp *pool.Pool,ctx const *ast.Ctx,file uint,base str,tmp *Buf) Suffix uses alloc:
+ sdk=str.starts_with(base,"std/")
+ path0=_path(&ctx.files[file])
+ raw=if path0.len>0: path0 elif sdk: base[4..] else: base
+ tmp.clear()
+ trap_table.append_clean(tmp,raw)
+ path=sp.dup(tmp.as_str())
+ leaf=source_path.trap_basename(path,false)
+ Suffix{=file start=_parent_start(path,path.len-leaf.len) =path prefix=if sdk: "std/" else: ""}
+
+Labels._init(sm const *tys.Sema) uses alloc:
+ ctx const *ast.Ctx=sm.ctx
+ n=ctx.files.len
+ use counts=map.str_with_cap(n)
+ use tmp=str.buf_new()
+ // Use every loaded source so inlining and dead code elimination cannot change a label.
+ for i..n:
+  tmp.clear()
+  _basename(sm,i,&tmp)
+  name=store.dup(tmp.as_str())
+  names.push(name)
+  _=counts.inc(name,1)
+ if counts.len==n: return
+
+ use used=map.str_with_cap(n)
+ use pending=vec.new<Suffix>()
+ for i..n:
+  name=names[i]
+  if counts.get(name)==1: used.set(name,1)
+  else: pending.push(_suffix(&store,ctx,i,name,&tmp))
+ while true:
+  counts.clear()
+  for i..pending.len:
+   row=pending[i]
+   if row.start==ast.NO: continue
+   name=row.path[row.start..]
+   if row.prefix.len!=0:
+    tmp.clear();tmp.push(row.prefix);tmp.push(name)
+    name=store.dup(tmp.as_str())
+   pending[i].candidate=name
+   _=counts.inc(name,1)
+  more=false
+  for i..pending.len:
+   row=pending[i]
+   if row.start==ast.NO: continue
+   name=row.candidate
+   if counts.get(name)==1&&!used.has(name):
+    names[row.file]=name
+    used.set(name,1)
+    pending[i].start=ast.NO
+   // A complete path can become unique when another candidate grows.
+   elif row.start!=0:
+    pending[i].start=_parent_start(row.path,row.start)
+    more=true
+  if !more: break
+
+ // A sanitized name or a path on another volume can have the same full suffix.
+ for row in pending:
+  if row.start==ast.NO: continue
+  base=names[row.file]
+  tmp.clear();tmp.push_byte('@');tmp.push_u64(row.file+1);tmp.push_byte('/');tmp.push(base)
+  name=store.dup(tmp.as_str())
+  while used.has(name):
+   tmp.clear();tmp.push_byte('@');tmp.push(name)
+   name=store.dup(tmp.as_str())
+  names[row.file]=name
+  used.set(name,1)
+
+pkg Labels.write(sm const *tys.Sema,file uint,b *Buf) uses alloc:
+ n=sm.ctx.files.len
+ if n<2||file>=n {_basename(sm,file,b);return}
+ if names.len==0: _init(sm)
+ b.push(names[file])
