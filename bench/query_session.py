@@ -446,6 +446,18 @@ render() uses alloc:
             assert bool(same(query, "refs vec.Vec --count", expected=expected)["out"]) == (extra != shadow)
             assert same(query, "refs east.read --count", expected=expected)["out"] == int(extra == load)
 
+    # A contract edit can change the error set without changing the closure parameters or return type.
+    take = "import west\ntake(f OwnedFn() uint!bad(byte)) uses alloc: _=f\n"
+    forward = "send(f OwnedFn() uint!bad({})) uses alloc: take(f)\n"
+    with session(qq, cwd, entry.name) as query:
+        for ty in ("byte", "uint", "byte"):
+            entry.write_text(take + forward.format(ty))
+            result = same(query, "c")
+            if ty == "uint":
+                assert result["errors"][0]["code"] == "E116", result
+            else:
+                assert result["ok"], result
+
     # Recheck an unchanged caller when the second root returns a different borrow.
     entry.write_text("import west\nforward(a,b str) str: west.pick(a,b)\n")
     with session(qq, cwd, entry.name, peer.name) as query:
