@@ -93,7 +93,9 @@ _permits<A,F,C>(arch const *A,ordinary,candidate const []word,prior,next const [
  new_cost=_range(arch,new,next_loops.first,&paths) else return true
  old_cost=_range(arch,old,old_loops.first,&paths) else return true
  if second=old_loops.second: return _range(arch,old,second,&paths)==none
- new_cost.hi<=old_cost.lo
+ if new_cost.hi>old_cost.lo: return false
+ if C.type_id!=Rv64Pairs.type_id||prior.len!=0||next.len!=0: return true
+ _single_permits(arch,ordinary,candidate,old_loops.first,next_loops.first)
 
 struct NoPairs {}
 NoPairs.compare<A>(_arch const *A,_old,_new const []word,_a,_b,_c,_d Loop) bool: false
@@ -114,6 +116,7 @@ struct Walk: pc,fixed uint,origin [32]byte,spill Spill,first,second Body
 struct Trips: even,odd Range
 struct Phase: bound byte,trips Trips,entry uint
 struct Cost: first,second Phase,fixed uint
+struct SingleCost: phase Phase,fixed uint
 
 _op(w uint) uint: w&127
 _f3(w uint) uint: (w>>12)&7
@@ -229,26 +232,39 @@ Walk.phase<A>(arch const *A,words const []word,loop Loop,exit uint,paths *Vec<Tr
  if first.end==0: first=body else: second=body
  Phase{bound,if top: trips.step() else: trips,pre}
 
+_walk() Walk:
+ walk=Walk{};walk.origin[0]=ZERO
+ for r in A0..A7+1: walk.origin[r]=(r-A0+ARG) as byte
+ walk
+
+Walk.guard_target<A>(arch const *A,words const []word) ?uint:
+ if !guard(arch,words): return none
+ p=arch.branch_target(words[pc] as uint,pc)
+ if p<0||(p as uint)<=pc||(p as uint)>=words.len: none else: p as uint
+
+_single_cost<A>(arch const *A,words const []word,loop Loop,paths *Vec<Trips>) ?SingleCost uses alloc:
+ if words.len==0||words[words.len-1]!=RET_W: return none
+ walk=_walk()
+ exit=walk.guard_target(arch,words) else return none
+ if !_match(words,loop,walk.pc,exit): return none
+ phase=walk.phase(arch,words,loop,exit,paths) else return none
+ if !walk.seek(arch,words,words.len-1): return none
+ SingleCost{=phase fixed=walk.fixed+1}
+
 // Walk the loop exits in execution order. A rotated body starts at
 // its branch target, while a header-tested body can lie beyond the
 // second guard in the final layout.
 _cost<A>(arch const *A,words const []word,a,b Loop,paths *Vec<Trips>) ?Cost uses alloc:
  if words.len==0||words[words.len-1]!=RET_W: return none
- walk=Walk{};walk.origin[0]=ZERO
- for r in A0..A7+1: walk.origin[r]=(r-A0+ARG) as byte
- if !walk.guard(arch,words): return none
- p=arch.branch_target(words[walk.pc] as uint,walk.pc)
- if p<0||(p as uint)<=walk.pc||(p as uint)>=words.len: return none
- exit=p as uint
+ walk=_walk()
+ exit=walk.guard_target(arch,words) else return none
  one=_match(words,a,walk.pc,exit);two=_match(words,b,walk.pc,exit)
  if one==two: return none
  first=walk.phase(arch,words,if one: a else: b,exit,paths) else return none
- if !walk.guard(arch,words): return none
- q=arch.branch_target(words[walk.pc] as uint,walk.pc)
- if q<0||(q as uint)<=walk.pc||(q as uint)>=words.len: return none
+ next=walk.guard_target(arch,words) else return none
  other=if one: b else: a
- if !_match(words,other,walk.pc,q as uint): return none
- second=walk.phase(arch,words,other,q as uint,paths) else return none
+ if !_match(words,other,walk.pc,next): return none
+ second=walk.phase(arch,words,other,next,paths) else return none
  if !walk.seek(arch,words,words.len-1): return none
  Cost{first,second,walk.fixed+1}
 
@@ -269,3 +285,15 @@ Rv64Pairs.compare<A>(arch const *A,ordinary,candidate const []word,
  i=_extra(a.first,b.first) else return false
  j=_extra(a.second,b.second) else return false
  b.fixed+b.first.entry+b.second.entry+i+j<=a.fixed
+
+// The returning-path check already covers each trip after the first.
+// A positive trip can pay for entry instructions that the zero path skips.
+_single_permits<A>(arch const *A,ordinary,candidate const []word,first,next Loop) bool uses alloc:
+ use paths=vec.new<Trips>()
+ a=_single_cost(arch,ordinary,first,&paths) else return true
+ b=_single_cost(arch,candidate,next,&paths) else return true
+ if a.phase.bound!=b.phase.bound: return true
+ if b.fixed>a.fixed: return false
+ first_old=a.fixed+a.phase.entry+a.phase.trips.even.lo
+ first_new=b.fixed+b.phase.entry+b.phase.trips.even.hi
+ first_new<=first_old

@@ -83,3 +83,26 @@ test "rv64 loop costs pair odd trips and check a saved bound":
  assert(!_permits(before[..],after[..]))
  before=_spilled();before[7]=_load(T1,SP,8)
  assert(!_permits(before[..],after[..]))
+
+_one_loop() word[7]:
+ [_add(T0,ZERO,0),_branch(BR_GEU,T0,A0,5),NOP,NOP,_add(T0,T0,1),_branch(BR_LTU,T0,A0,-3),RET_W]
+
+test "rv64 single loop accounts for the zero-trip path":
+ before=_one_loop()
+ after=[_add(T0,ZERO,0),_branch(BR_LTU,T0,A0,2),_jump(3),_add(T0,T0,1),_jump(-3),RET_W]
+ assert(!_permits(before[..],after[..]))
+ // The ordinary setup can pay for the exit jump.
+ paid=[NOP,before[0],before[1],before[2],before[3],before[4],before[5],before[6]]
+ assert(_permits(paid[..],after[..]))
+
+test "rv64 single loop accounts for the first positive trip":
+ before=_one_loop()
+ // The first trip pays for its extra entry instruction.
+ paid=before;paid[5]=_branch(BR_LTU,T0,A0,-2)
+ assert(_permits(before[..],paid[..]))
+ first=[_jump(3),NOP,NOP,before[0],before[1],before[2],before[3],before[4],before[5],before[6]]
+ extra=[NOP,before[0],_branch(BR_GEU,T0,A0,6),NOP,NOP,NOP,before[4],before[5],RET_W]
+ assert(!_permits(first[..],extra[..]))
+ // A loop with a side exit keeps the established comparison.
+ side=[before[0],_branch(BR_GEU,T0,A0,4),_branch(BR_EQ,A1,ZERO,3),before[4],paid[5],RET_W]
+ assert(_permits(before[..],side[..]))
