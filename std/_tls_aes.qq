@@ -132,23 +132,40 @@ _blocks(rk *uint[120],nr uint,nonce str,ctr uint,out *byte[64]):
   write_u32_le((*out)[..],i*16+8,_gather(q[i]>>8))
   write_u32_le((*out)[..],i*16+12,_gather(q[4+i]>>8))
 
-// Fixed four-bit GHASH steps. Select each multiple with a mask, never a table lookup.
-struct _Hash: yhi,ylo,hhi,hlo uint
+// GHASH numbers the high bit of the first wire byte as coefficient zero.
+_reverse64(v uint) uint:
+ a=((v&0x5555_5555_5555_5555)<<1)|((v>>1)&0x5555_5555_5555_5555)
+ b=((a&0x3333_3333_3333_3333)<<2)|((a>>2)&0x3333_3333_3333_3333)
+ bswap64(((b&0x0f0f_0f0f_0f0f_0f0f)<<4)|((b>>4)&0x0f0f_0f0f_0f0f_0f0f))
+
+// The three empty bits between coefficients hold ordinary multiplication carries.
+// A column can first reach 16 at degree 60, where its carry falls outside this word.
+_clmul_lo(x,y uint) uint:
+ m0=0x1111_1111_1111_1111; m1=m0<<1; m2=m0<<2; m3=m0<<3
+ x0=x&m0; x1=x&m1; x2=x&m2; x3=x&m3
+ y0=y&m0; y1=y&m1; y2=y&m2; y3=y&m3
+ z0=(x0*y0)^(x1*y3)^(x2*y2)^(x3*y1)
+ z1=(x0*y1)^(x1*y0)^(x2*y3)^(x3*y2)
+ z2=(x0*y2)^(x1*y1)^(x2*y0)^(x3*y3)
+ z3=(x0*y3)^(x1*y2)^(x2*y1)^(x3*y0)
+ (z0&m0)|(z1&m1)|(z2&m2)|(z3&m3)
+
+struct _Hash: yhi,ylo,hhi,hlo,rhi,rlo uint
 
 _Hash.block(hi,lo uint):
- xh=yhi^hi; xl=ylo^lo; zh=0; zl=0
- h0=hhi; l0=hlo; r=0xe100_0000_0000_0000
- h1=(h0>>1)^(r&(0-(l0&1))); l1=(l0>>1)|(h0<<63)
- h2=(h1>>1)^(r&(0-(l1&1))); l2=(l1>>1)|(h1<<63)
- h3=(h2>>1)^(r&(0-(l2&1))); l3=(l2>>1)|(h2<<63)
- for _..32:
-  m0=0-((xl>>3)&1); m1=0-((xl>>2)&1); m2=0-((xl>>1)&1); m3=0-(xl&1)
-  // Four applications of the reduction polynomial in SP 800-38D, Algorithm 1.
-  tail=zl&15; carry=(tail<<53)^(tail<<58)^(tail<<59)^(tail<<60)
-  zl=(zl>>4)^(zh<<60)^(l0&m0)^(l1&m1)^(l2&m2)^(l3&m3)
-  zh=(zh>>4)^carry^(h0&m0)^(h1&m1)^(h2&m2)^(h3&m3)
-  xl=(xl>>4)|(xh<<60); xh>>=4
- yhi=zh; ylo=zl
+ xh=yhi^hi; xl=ylo^lo
+ a=_reverse64(xh); b=_reverse64(xl)
+ // Three Karatsuba terms. Reversing the inputs gives the high product bits.
+ p0=_clmul_lo(a,rlo); p1=_clmul_lo(a^b,rlo^rhi); p2=_clmul_lo(b,rhi)
+ q0=_reverse64(_clmul_lo(xh,hhi))>>1
+ q1=_reverse64(_clmul_lo(xh^xl,hhi^hlo))>>1
+ q2=_reverse64(_clmul_lo(xl,hlo))>>1
+ w0=p0; w1=q0^p0^p1^p2; w2=p2^q0^q1^q2; w3=q2
+ // Fold the high words with x^128 = x^7 + x^2 + x + 1 in the GHASH field.
+ spill=(w3>>57)^(w3>>62)^(w3>>63); low=w2^spill
+ z0=w0^low^(low<<1)^(low<<2)^(low<<7)
+ z1=w1^w3^(w3<<1)^(w3<<2)^(w3<<7)^(w2>>57)^(w2>>62)^(w2>>63)
+ yhi=_reverse64(z0); ylo=_reverse64(z1)
 
 _Hash.update(data str):
  off=0
@@ -160,7 +177,8 @@ _Hash.update(data str):
   block(read_u64_be(tail[..],0),read_u64_be(tail[..],8))
 
 _gcm_tag(masks const []byte,aad,ciphertext str,tag []byte):
- st=_Hash{hhi=read_u64_be(masks,0) hlo=read_u64_be(masks,8)}
+ hhi=read_u64_be(masks,0); hlo=read_u64_be(masks,8)
+ st=_Hash{=hhi =hlo rhi=_reverse64(hlo) rlo=_reverse64(hhi)}
  defer crypto.ct_zero_val(&st)
  st.update(aad); st.update(ciphertext); st.block(aad.len*8,ciphertext.len*8)
  write_u64_be(tag,0,st.yhi^read_u64_be(masks,16)); write_u64_be(tag,8,st.ylo^read_u64_be(masks,24))
@@ -238,3 +256,10 @@ test "AES-256-GCM checks both four-block transitions and the final partial count
  inner[96]=0x17
  seal(key[..] as str,nonce[..] as str,"\x17\x03\x03\x00\x71",inner[..] as str,out[..],tag[..])?
  assert(out[96]==0xdc&&tag[..] as str=="\x4a\x1a\x55\x64\x60\x8a\x3b\xb8\xae\x65\xb3\x47\x77\xea\x2e\x0c")
+
+test "GHASH reduces saturated packed products":
+ all=0xffff_ffff_ffff_ffff
+ assert(_clmul_lo(all,all)==0x5555_5555_5555_5555)
+ st=_Hash{hhi=all hlo=all rhi=all rlo=all}
+ st.block(all,all)
+ assert(st.yhi==0xf402_aaaa_aaaa_aaaa&&st.ylo==0xaaaa_aaaa_aaaa_aaaa)
