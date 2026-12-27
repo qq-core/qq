@@ -29,7 +29,9 @@ pkg Index.build(ctx const *Ctx,sp *Pool,names const *map.StrMap) uses alloc:
    if recv.len>0:
     key=join3(sp,recv,".",key)
     _unique(&methods,key,id)
-   else: _unique(&bare,key,id)
+   else:
+    bid=if bare.has(key): NO else: id
+    bare.set(key,bid)
    qualified.set(join3(sp,m.name,".",key),id)
 
 pkg Index.find(ctx const *Ctx,sp *Pool,mi uint,qual,mod,name str,recv ?str) ?sym.DeclId uses alloc:
