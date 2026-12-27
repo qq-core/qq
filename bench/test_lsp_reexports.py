@@ -135,6 +135,82 @@ main() uint: DEFAULT+REFLECTED
         assert found is None or found["uri"] != leaf, (spelling, found)
 
 
+def _field_hover(client, uri, source, row, fragment, field, signature=None, doc=None):
+    line = source.splitlines()[row]
+    at = col(line, fragment) + fragment.index(field)
+    expected = f"```qq\n{signature}\n```" if signature else None
+    if doc:
+        expected += "\n\n" + doc
+    found = client.hover(row, at, uri)
+    assert found == expected, (row, fragment, found, expected)
+
+
+def field_hover(qq, root):
+    local = """struct Local:
+ /// The local count.
+ count uint
+struct Other:
+ /// The other count.
+ count uint
+Other.get() uint: count
+_read<T>(p T) uint: p.count
+named(count uint) Local: Local{count=count}
+shorthand(count uint) Local: Local{=count}
+instantiate() { _=_read(Local{1}); _=_read(Other{2}) }
+"""
+    peer = """struct Meter<T>:
+ /// The measured value.
+ readonly reading T
+ /// Shared by this package.
+ pkg readonly detail uint
+ /// Documents only the first field.
+ low, high uint
+struct _Result: value uint
+make() _Result: _Result{7}
+"""
+    source = """import nested/records
+read(m records.Meter<uint>) uint { _="é🙂"; m.reading }
+package_read(m records.Meter<uint>) uint: m.detail
+grouped(m records.Meter<uint>) uint: m.low+m.high
+through_factory() uint: records.make().value
+through_use(use m records.Meter<uint>) uint: reading
+"""
+    main = root / "src/main.qq"
+    records = root / "src/nested/records.qq"
+    records.parent.mkdir(parents=True)
+    (root / "qq.toml").write_text('name="app"\n', encoding="utf-8")
+    main.write_text(source, encoding="utf-8")
+    records.write_text(peer, encoding="utf-8")
+    uri, local_uri = main.as_uri(), (main.parent / "local.qq").as_uri()
+    with server(qq, root, rootUri=root.as_uri()) as client:
+        assert not client.edit("Open", local, 1, local_uri)
+        for row, fragment, signature, doc in (
+            (2, "count", "Local.count uint", "The local count."),
+            (6, "count", "Other.count uint", "The other count."),
+            (7, ".count", None, None),
+            (8, "{count", "Local.count uint", "The local count."),
+            (8, "=count", None, None),
+            (9, "=count", None, None),
+        ):
+            _field_hover(client, local_uri, local, row, fragment, "count", signature, doc)
+        assert not client.edit("Open", source, 1, uri)
+        for row, field, signature, doc in (
+            (1, "reading", "readonly Meter<T>.reading T", "The measured value."),
+            (2, "detail", "pkg readonly Meter<T>.detail uint", "Shared by this package."),
+            (3, "low", "Meter<T>.low uint", "Documents only the first field."),
+            (3, "high", "Meter<T>.high uint", None),
+            (4, "value", "_Result.value uint", None),
+            (5, "reading", "readonly Meter<T>.reading T", "The measured value."),
+        ):
+            _field_hover(client, uri, source, row, field, field, signature, doc)
+        manifest = records.parent / "qq.toml"
+        manifest.write_text('name="nested"\nsrc="."\n', encoding="utf-8")
+        diagnostic, = client.edit("Save", v=1, uri=uri)
+        assert diagnostic["code"] == "E113", diagnostic
+        _field_hover(client, uri, source, 2, "m.detail", "detail")
+        _field_hover(client, uri, source, 4, ".value", "value", "_Result.value uint")
+
+
 def check(qq, root):
     texts = {
         "leaf": LEAF,
@@ -155,6 +231,7 @@ def check(qq, root):
         completions(client, files["main"])
         partial(client, files["main"], files["leaf"])
         reflected_properties(client, root, files["leaf"])
+    field_hover(qq, root / "fields")
 
 
 def main():

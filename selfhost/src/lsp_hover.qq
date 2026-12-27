@@ -44,7 +44,8 @@ fmt_decl(sm *tys.Sema, dl Decl, fid uint, sb *Buf, mi uint=NO) uses alloc mem:
   checked=fid<sm.fns.len && sm.fns[fid].is_mono && (sm.fns[fid].decl as uint)==dl.a+1
   if !checked && fd.fallible && !fd.has_err: sb.push_byte('!')
   if fd.recv.len > 0 { sb.push(fd.recv); sigs.push_targs(ctx, fd.rtp_s, fd.rtp_n, sb); sb.push_byte('.') }
-  sb.push(fd.name); sigs.push_targs(ctx, fd.tp_s, fd.tp_n, sb); sigs.fmt_ast_params_ex(ctx, fd.par_s, fd.par_n, true, true, true, ", ", "void", sb)
+  sb.push(fd.name); sigs.push_targs(ctx, fd.tp_s, fd.tp_n, sb)
+  sigs.fmt_ast_params_ex(ctx, fd.par_s, fd.par_n, true, true, true, ", ", "void", sb)
   if checked:
    f=sm.fns[fid]; mark=ctx.sp.mark()
    sigs.push_result(sm,f,safety_util.fn_eff(f),sb)
@@ -101,19 +102,38 @@ _fallback(sm *tys.Sema,root uint,word str) uint uses alloc mem:
  if lsp_complete.shadowed(sm,root,key,word): return NO
  found
 
-target(sm *tys.Sema,root,off uint,word str,fid *uint) uint uses alloc mem io:
+target(sm *tys.Sema,root,off uint,word str,fid *uint,field ?*uint=none) uint uses alloc mem io:
  ctx=sm.ctx
- if root>=ctx.mods.len || word.len==0: return NO
+ if root>=ctx.mods.len||word.len==0: return NO
  if loc=lsp_def.resolve(sm,root,off):
   name=ctx.files[loc.file].src[loc.start..loc.end]
-  for i..ctx.decls.len:
+  m=ctx.mods[loc.file]
+  for i in m.decl_s..m.decl_s+m.decl_n:
    d=&ctx.decls[i]
-   if d.file==loc.file && d.kind!=DK_TEST && d.name.ptr==name.ptr { *fid=loc.fid; return i }
-  // A resolved local, field or type parameter must not inherit a global's docs.
+   if d.kind!=DK_TEST&&d.name.ptr==name.ptr { *fid=loc.fid;return i}
+   if d.kind!=DK_STRUCT: continue
+   if index=field:
+    for j in d.c..d.c+d.d:
+     f=ctx.fields[j]
+     if f.name.ptr!=name.ptr: continue
+     if root!=loc.file&&(pool.is_priv(f.name)||f.is_pkg&&imports.outside(ctx,root,loc.file)): return NO
+     *index=j
+     return i
+  // Locals and type parameters have no top-level documentation.
   return NO
  src=ctx.files[ctx.mods[root].file].src
- if off>=src.len || word.len>src.len-off: return NO
+ if off>=src.len||word.len>src.len-off: return NO
  _fallback(sm,root,src[off..off+word.len])
+
+_field_doc_col(src str,li const *sigs.LineIdx,f Field) uint:
+ // Keep the preceding comment attached to the first field on the line.
+ if !f.readonly||f.col<=1: return f.col
+ line=sigs.get_line(src,li,f.line)
+ if f.col>line.len+1: return f.col
+ prefix=str.trim(line[..f.col-1])
+ if f.is_pkg&&str.starts_with(prefix,"pkg")&&prefix.len>3&&str.is_space(prefix[3]):
+  prefix=str.trim_left(prefix[3..])
+ if prefix=="readonly": 1 else: f.col
 
 render(sm *tys.Sema,root,off,len uint,lines const *sigs.LineIdx,analysis *lsp_analysis.Cache) Buf uses alloc mem io:
  ctx=sm.ctx
@@ -127,18 +147,24 @@ render(sm *tys.Sema,root,off,len uint,lines const *sigs.LineIdx,analysis *lsp_an
   info.label(bid,&md)
   md.push("\n```\n\n");md.push(info.summary)
  else:
-  fid=NO; di=target(sm,root,off,word,&fid)
+  fid=NO;field=NO;di=target(sm,root,off,word,&fid,&field)
   if di==NO {out.push("null");return out}
   d=ctx.decls[di]
-  fmt_decl(sm,d,fid,&md)
-  md.push("\n```")
   text=ctx.files[d.file].src
   scratch=sigs.LineIdx{}
   li=lsp_workspace.lines_for(text,d.file==ctx.mods[root].file,lines,&scratch)
-  md.push("\n\n")
-  if doc.emit_doc_above(text,li,analysis.comments.at(d.file),d.line,d.col,&md): md.truncate(md.len-1)
+  line=d.line;col=d.col
+  if field==NO: fmt_decl(sm,d,fid,&md)
+  else:
+   f=ctx.fields[field]
+   if f.is_pkg: md.push("pkg ")
+   if f.readonly: md.push("readonly ")
+   doc_fields.field_to(ctx,d,f,&md)
+   line=f.line;col=_field_doc_col(text,li,f)
+  md.push("\n```\n\n")
+  if doc.emit_doc_above(text,li,analysis.comments.at(d.file),line,col,&md): md.truncate(md.len-1)
   else: md.truncate(md.len-2)
-  analysis.append(sm,d,fid,&md)
+  if field==NO: analysis.append(sm,d,fid,&md)
  out.reserve(md.len+48)
  out.push("{\"contents\":{\"kind\":\"markdown\",\"value\":")
  json.push_str(&out,md.as_str())
