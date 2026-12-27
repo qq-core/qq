@@ -13,18 +13,54 @@ pkg move_header(p *Parser) bool:
  if empty_end!=0:
   body=p.peek_kind(empty_end)
   return body==TK_COLON||!p.in_list_item&&body==TK_LBRACE
- i=3; depth=0
+ i=3; type_args=0; callable=false; errors=false
  while true:
   k=p.peek_kind(i)
   if k in TK_EOF,TK_SEMI,TK_NL,TK_DEDENT,TK_RBRACE,TK_LBRACE: return false
-  if k in TK_LPAREN,TK_LBRACK,TK_QLBRACK: depth++
-  elif depth>0:
-   if k in TK_RPAREN,TK_RBRACK: depth--
+  if k in TK_LPAREN,TK_LBRACK,TK_QLBRACK:
+   if k==TK_LPAREN:
+    before=p.peek(i-1)
+    callable=callable||before.kind==TK_FN||before.kind==TK_IDENT&&(before.text in "Fn","OwnedFn")
+   i=_after_move_type_group(p,i) else return false
+   continue
+  elif k==TK_BANG&&callable:
+   i=_after_callback_errors(p,i+1) else return false
+   errors=true
+   continue
   // In a call, move | x y | z can be two arguments. A colon after x rules that out.
-  elif k==TK_PIPE: return (p.peek_kind(i+1) in TK_LBRACE,TK_COLON)||(!p.in_list_item&&(p.peek_kind(3)==TK_COLON||!p.in_arg&&p.peek_kind(3)==TK_IDENT))
-  elif !(k in TK_IDENT,TK_STAR,TK_COLON,TK_COMMA,TK_DOT,TK_LT,TK_GT,TK_SHR,TK_FN,TK_ARROW,TK_USES,TK_CONST,TK_QUESTION,TK_TYPE): return false
+  elif k==TK_PIPE: return (p.peek_kind(i+1) in TK_LBRACE,TK_COLON)||(!errors&&!p.in_list_item&&(p.peek_kind(3)==TK_COLON||!p.in_arg&&p.peek_kind(3)==TK_IDENT))
+  elif k==TK_LT&&!p.peek(i).ws: type_args++
+  elif k in TK_GT,TK_SHR:
+   if type_args>0: type_args--
+   if k==TK_SHR&&type_args>0: type_args--
+  elif k==TK_COMMA:
+   if type_args==0: callable=false
+  elif !(k in TK_IDENT,TK_STAR,TK_COLON,TK_DOT,TK_LT,TK_FN,TK_ARROW,TK_USES,TK_CONST,TK_QUESTION,TK_TYPE): return false
   i++
  false
+
+// Keep union and subtraction tokens within one callable error set.
+_after_callback_errors(p *Parser,start uint) ?uint:
+ i=start
+ if p.peek_kind(i)==TK_LBRACE&&p.peek_kind(i+1)==TK_RBRACE: return i+2
+ while p.peek_kind(i)==TK_IDENT:
+  i++
+  if p.peek_kind(i)==TK_DOT&&p.peek_kind(i+1)==TK_IDENT: i+=2
+  if p.peek_kind(i)==TK_LPAREN: i=_after_move_type_group(p,i) else return none
+  if !(p.peek_kind(i) in TK_PIPE,TK_MINUS)||p.peek_kind(i+1)!=TK_IDENT: break
+  i++
+ i
+
+_after_move_type_group(p *Parser,open uint) ?uint:
+ i=open+1; depth=1
+ while depth!=0:
+  k=p.peek_kind(i)
+  if k in TK_LPAREN,TK_LBRACK,TK_QLBRACK: depth++
+  elif k in TK_RPAREN,TK_RBRACK: depth--
+  elif k==TK_LBRACE&&p.peek_kind(i-1)==TK_BANG&&p.peek_kind(i+1)==TK_RBRACE: i++
+  elif k in TK_EOF,TK_SEMI,TK_NL,TK_DEDENT,TK_RBRACE,TK_LBRACE: return none
+  i++
+ i
 
 // A bare prefix cannot supply a parameter type at the closing pipe or a separator.
 _missing_move_type(p *Parser) bool:

@@ -32,6 +32,6 @@ impl Parser<'_> {
             self.bump();
             return Some(Box::default());
         }
-        self.starts_err_set().then(|| Box::new(self.parse_err_set()))
+        self.starts_err_set().then(|| Box::new(self.parse_error_terms(true)))
     }
 }

@@ -21,7 +21,7 @@ pkg ty(ctx const *Ctx,slot uint) uint:
 
 // Keep payload slots local until their tag span is committed. A nested
 // callable can commit its own tags while the parent payload is parsed.
-pkg parse_set(p *Parser) CallableErrors uses alloc mem io:
+pkg parse_set(p *Parser,stop_before_closure_block bool=false) CallableErrors uses alloc mem io:
  base=p.sc.strs.len; subs=p.sc.strs2.len; remove=false
  use payloads=Vec<ErrorType>{}
  while true:
@@ -40,7 +40,10 @@ pkg parse_set(p *Parser) CallableErrors uses alloc mem io:
   elif p.ctx.capture_error_aliases: p.ctx.error_alias_sites.push(AliasSite{p.file qual name})
   if remove: p.sc.strs2.push(tag) else: p.sc.strs.push(tag)
   remove=p.eat(TK_MINUS)
-  if !remove&&!p.eat(TK_PIPE): break
+  if !remove:
+   // A block after a pipe cannot be an error term. Leave the closure delimiter.
+   if stop_before_closure_block&&p.at(TK_PIPE)&&(p.peek_kind(1) in TK_LBRACE,TK_COLON): break
+   if !p.eat(TK_PIPE): break
  add=p.commit_strs(base); sub=commit<str>(&p.ctx.strs,&p.sc.strs2,subs)
  if payloads.len>0: p.ctx.has_payload_type=true
  for item in payloads: p.ctx.err_tys.push(ErrorType{slot=add.s+item.slot ty=item.ty line=item.line col=item.col})

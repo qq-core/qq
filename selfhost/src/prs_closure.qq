@@ -17,7 +17,7 @@ pkg parse(p *Parser,is_clos,named,owned,reserve_bang bool) uint uses alloc mem i
  if !reserve_bang&&!p.pending_gt&&p.at(TK_BANG):
   bang=p.bump()
   errors=err_syntax.CallableErrors{}
-  if p.at_id()&&!(p.cur().ws&&(p.at_clause_kw("req",true)||p.at_clause_kw("ens",true))): errors=err_syntax.parse_set(p)
+  if p.at_id()&&!(p.cur().ws&&(p.at_clause_kw("req",true)||p.at_clause_kw("ens",true))): errors=err_syntax.parse_set(p,stop_before_closure_block=true)
   elif p.at(TK_LBRACE)&&p.peek_kind(1)==TK_RBRACE {p.pos+=2;errors.closed=true}
   p.ctx.callable_errors.push(errors)
   p.ctx.has_callable_type=true

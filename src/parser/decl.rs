@@ -227,7 +227,9 @@ impl Parser<'_> {
         self.at_ident() && !(self.cur().ws_before && (self.at_clause_kw("req", true) || self.at_clause_kw("ens", true)))
     }
 
-    pub(super) fn parse_err_set(&mut self) -> ErrSetExpr {
+    fn parse_err_set(&mut self) -> ErrSetExpr { self.parse_error_terms(false) }
+
+    pub(super) fn parse_error_terms(&mut self, stop_before_closure_block: bool) -> ErrSetExpr {
         let mut set = ErrSetExpr::default();
         let mut remove = false;
         loop {
@@ -246,7 +248,12 @@ impl Parser<'_> {
             }
             if remove { set.sub.push(tag); } else { set.add.push(tag); }
             remove = self.eat(&TokKind::Minus);
-            if !remove && !self.eat(&TokKind::Pipe) { break; }
+            if !remove {
+                // A block after a pipe cannot be an error term. Leave the closure delimiter.
+                if stop_before_closure_block && self.at(&TokKind::Pipe)
+                    && matches!(self.peek(1).kind, TokKind::LBrace | TokKind::Colon) { break; }
+                if !self.eat(&TokKind::Pipe) { break; }
+            }
         }
         set
     }
