@@ -103,6 +103,12 @@ def run(binary, entry, mode):
 
 
 def check(binary, entry, case):
+    if case.name in ("closure_x", "closure_y"):
+        status, ordinary = run(binary, entry, "--no-cache")
+        primary = [(row["code"], row["line"]) for row in ordinary.get("errors", [])]
+        wanted = [(code, line) for code, line, _, _ in case.errors]
+        if status != int(bool(wanted)) or ordinary["ok"] != (not wanted) or primary != wanted:
+            raise GateError(f"ordinary check expected {wanted}, got status {status} and {primary}")
     if case.name == "uncapped":
         status, shadow = run(binary, entry, "--safety-cfg-shadow")
         sample = shadow["safety_cfg_shadow"]
@@ -143,7 +149,9 @@ def check(binary, entry, case):
     actual = Counter((row["code"], row["line"], row.get("binding", {}).get("line"),
                       row.get("mutation", {}).get("line")) for row in rows)
     if actual != expected:
-        raise GateError(f"missing {list((expected - actual).items())[:2]}, extra {list((actual - expected).items())[:2]}")
+        missing = list((expected - actual).items())[:2]
+        extra = list((actual - expected).items())[:2]
+        raise GateError(f"missing {missing}, extra {extra}")
     return report, signature(rows, entry.parent)
 
 
