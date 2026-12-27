@@ -57,24 +57,12 @@ _skip_run(q str,pat uint) uint { i=q.len-1; while i>8&&trust { _u64_le(q.ptr,i-7
 
 /// Returns the first byte offset of `ch`, or `none` if absent.
 index_of_byte(s str,ch byte) ?uint:
- n=s.len; if n<8 { for i..n { if s[i]==ch: return i }; return none }
- i=0; pat=(ch as uint)*_SWAR_ONES
- trust:
-  p=s.ptr
-  while n-i>=8 { x=_u64_le(p,i)^pat; m=((x-_SWAR_ONES)&(~x))&_SWAR_HIGH; if m!=0 { return i+(ctz(m)>>3) }; i+=8 }
-  if i<n { x=_u64_le(p,n-8)^pat; m=((x-_SWAR_ONES)&(~x))&_SWAR_HIGH; if m!=0: return n-8+(ctz(m)>>3) }
+ for i..s.len {if s[i]==ch: return i}
  none
 /// Returns the last byte offset of `ch`, or `none` if absent.
 last_index_of_byte(s str,ch byte) ?uint:
- i=s.len; if i<8 { while i>0 { i--; if s[i]==ch: return i }; return none }
- pat=(ch as uint)*_SWAR_ONES
- trust:
-  p=s.ptr
-  while i>=8:
-   x=_u64_le(p,i-8)^pat; m=((x-_SWAR_ONES)&(~x))&_SWAR_HIGH
-   if m!=0 { r=bswap64(x); rm=((r-_SWAR_ONES)&(~r))&_SWAR_HIGH; return i-1-(ctz(rm)>>3) }
-   i-=8
-  if i>0 { x=_u64_le(p,0)^pat; m=((x-_SWAR_ONES)&(~x))&_SWAR_HIGH; if m!=0 { r=bswap64(x); rm=((r-_SWAR_ONES)&(~r))&_SWAR_HIGH; return 7-(ctz(rm)>>3) } }
+ i=s.len
+ while i>0 {i--;if s[i]==ch: return i}
  none
 
 /// Returns byte index of first occurrence of `needle` in `hay` (or `none`).

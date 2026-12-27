@@ -1,0 +1,167 @@
+/// Shared byte-search and split plans for checked loops over byte views.
+import ast.*
+import tys.*
+import bk_util: is_local
+
+// The scan and the split wrapper must have no receiver, captures or contracts.
+_plain(f const *FnInfo) bool:
+ f.recv==NO&&f.par_n==2&&!f.fallible&&f.req_n==0&&f.ens_n==0&&f.cap_n==0&&f.ret_lid==NO
+
+_test(sm *Sema,eid,op,lid,n uint) bool:
+ e=sm.ctx.exprs[eid]
+ if e.kind!=EK_BINARY||e.a!=op||!is_local(sm,e.b,lid): return false
+ v=sm.ctx.exprs[e.c]
+ v.kind==EK_INT&&v.ival==n
+
+_pair(sm *Sema,ty,pt uint) bool:
+ t=sm.tys[ty]
+ if t.kind!=K_STRUCT: return false
+ si=sm.structs[t.a]
+ if si.f_n!=2||si.size!=32: return false
+ a=sm.sfields[si.f_s];b=sm.sfields[si.f_s+1]
+ a.ty==pt&&b.ty==pt&&a.off==0&&b.off==16
+
+_len(sm *Sema,eid,lid uint) bool:
+ x=sm.ctx.exprs[eid];i=sm.einfo[eid]
+ x.kind==EK_FIELD&&i.rk==RK_SLICE_LEN&&i.r1==NO&&is_local(sm,x.a,lid)
+
+_hit(sm *Sema,pos,lid uint) bool:
+ st=sm.ctx.stmts[sm.ctx.ids[pos]]
+ if st.kind!=SK_IF: return false
+ d=sm.ctx.ifs[st.a]
+ if d.has_bind||d.el_n!=0||d.eb_n!=0||d.th_n!=1: return false
+ eq=sm.ctx.exprs[d.cond];ret=sm.ctx.stmts[sm.ctx.ids[d.th_s]]
+ if eq.kind!=EK_BINARY||eq.a!=BO_EQ||ret.kind!=SK_RETURN||ret.a==NO||!is_local(sm,ret.a,lid): return false
+ v=sm.ctx.exprs[eq.b]
+ v.kind==EK_INDEX&&!v.flag&&is_local(sm,v.a,0)&&is_local(sm,v.b,lid)&&is_local(sm,eq.c,1)
+
+/// Match a full forward range or a pre-decrement loop from the end.
+pkg direction(sm *Sema,fid uint) ?bool:
+ f=sm.fns[fid]
+ if !_plain(&f): return none
+ if !(f.body_n in 2,3)||f.nlocals!=3||!sm.is_opt(f.ret)||sm.unwrap_opt(f.ret)!=T_U64: return none
+ if !sm.is_str_like(sm.fparams[f.par_s].ty)||sm.fparams[f.par_s+1].ty!=T_U8||drop_plan.fn_has_drops(sm,fid): return none
+ end=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-1]]
+ if !(end.kind in SK_EXPR,SK_RETURN)||end.a==NO||sm.ctx.exprs[end.a].kind!=EK_NONE: return none
+ id=sm.ctx.ids[f.body_s];st=sm.ctx.stmts[id];si=sm.sinfo[id]
+ if si.var_ty!=T_U64||si.var_id!=2: return none
+ if f.body_n==2:
+  if st.kind!=SK_FOR_RANGE||st.filter!=NO||st.flag||st.f!=0||st.d!=1||!_len(sm,st.b,0): return none
+  lo=sm.ctx.exprs[st.a]
+  if lo.kind==EK_INT&&lo.ival==0&&_hit(sm,st.c,2): return false
+  return none
+ if st.kind!=SK_ASSIGN||!si.is_new||st.b!=AO_SET||!_len(sm,st.c,0): return none
+ lp=sm.ctx.stmts[sm.ctx.ids[f.body_s+1]]
+ if lp.kind!=SK_WHILE||lp.flag||lp.f!=0||lp.c!=2: return none
+ if !_test(sm,lp.a,BO_GT,2,0): return none
+ dec=sm.ctx.stmts[sm.ctx.ids[lp.b]]
+ if dec.kind!=SK_INCDEC||dec.flag||!is_local(sm,dec.a,2)||!_hit(sm,lp.b+1,2): return none
+ true
+
+pkg reverse(sm *Sema,cur_fn,eid uint) ?bool:
+ ex=sm.ctx.exprs[eid];ei=sm.einfo[eid]
+ if ex.kind!=EK_CALL||ex.ival!=2||ei.fallible||ei.rk==RK_PUSH_FSTR: return none
+ ci=sm.einfo[ex.a]
+ if ci.rk!=RK_FN||ci.r1==cur_fn||sm.arg_slot(ei.ord_s,ei.ord_n,0)!=0||!sm.is_opt(ei.ty)||sm.unwrap_opt(ei.ty)!=T_U64: return none
+ rev=direction(sm,ci.r1) else return none
+ if drop_plan.has_temp(sm,eid)||fstr.has_view(sm,ex): return none
+ src=sm.call_arg(eid,0);ch=sm.call_arg(eid,1)
+ if !sm.is_str_like(sm.einfo[src].ty)||drop_plan.has_temp(sm,src)||drop_plan.has_temp(sm,ch): return none
+ rev
+
+// Prove that the body is i=seek(s,sep)? followed by (s[..i],s[i+sep.len..]).
+pkg split_target(sm *Sema,fid uint) uint:
+ f=sm.fns[fid]
+ if f.body_n!=2||!_plain(&f)||!sm.is_opt(f.ret): return NO
+ pt=sm.fparams[f.par_s].ty;pk=sm.tys[pt].kind
+ if pt!=sm.fparams[f.par_s+1].ty||!(pk==K_STR||pk==K_BYTES||(pk==K_SLICE&&sm.ty_size(sm.tys[pt].a)==1)): return NO
+ inn=sm.unwrap_opt(f.ret)
+ if sm.ty_size(f.ret)!=40||!_pair(sm,inn,pt): return NO
+ id0=sm.ctx.ids[f.body_s];st0=sm.ctx.stmts[id0];si0=sm.sinfo[id0]
+ if st0.kind!=SK_ASSIGN||st0.b!=AO_SET||!si0.is_new||si0.var_ty!=T_U64: return NO
+ e0=sm.ctx.exprs[st0.c];if e0.kind!=EK_TRY: return NO
+ ce=sm.ctx.exprs[e0.a];cei=sm.einfo[e0.a];if ce.kind!=EK_CALL||cei.fallible||!sm.is_opt(cei.ty)||sm.unwrap_opt(cei.ty)!=T_U64||ce.ival!=2: return NO
+ ci=sm.einfo[ce.a];if ci.rk!=RK_FN||ci.r1==fid: return NO
+ cf=sm.fns[ci.r1];if cf.cap_n!=0||cf.fallible||cf.recv!=NO||cf.par_n!=2||cf.ret!=cei.ty: return NO
+ if sm.fparams[cf.par_s].ty!=pt||sm.fparams[cf.par_s+1].ty!=pt: return NO
+ if !is_local(sm,sm.call_arg(e0.a,0),0)||!is_local(sm,sm.call_arg(e0.a,1),1): return NO
+ st1=sm.ctx.stmts[sm.ctx.ids[f.body_s+1]];if st1.kind!=SK_EXPR&&!(st1.kind==SK_RETURN&&st1.a!=NO): return NO
+ re=sm.ctx.exprs[st1.a];rei=sm.einfo[st1.a];if re.kind!=EK_STRUCT||rei.ty!=inn||re.c!=2: return NO
+ f0_e=NO;f1_e=NO
+ for i..2 {fi=sm.tids[rei.ord_s+i];if fi==0 {f0_e=sm.ctx.lfields[re.b+i].val} elif fi==1 {f1_e=sm.ctx.lfields[re.b+i].val}}
+ if f0_e==NO||f1_e==NO: return NO
+ s0=sm.ctx.exprs[f0_e];s1=sm.ctx.exprs[f1_e];ilid=si0.var_id
+ if s0.kind!=EK_SLICE||!is_local(sm,s0.a,0)||s0.b!=NO||s0.c==NO||!is_local(sm,s0.c,ilid): return NO
+ if s1.kind!=EK_SLICE||!is_local(sm,s1.a,0)||s1.c!=NO||s1.b==NO: return NO
+ lo1=sm.ctx.exprs[s1.b];if lo1.kind!=EK_BINARY||lo1.a!=BO_ADD: return NO
+ if !((is_local(sm,lo1.b,ilid)&&_len(sm,lo1.c,1))||(is_local(sm,lo1.c,ilid)&&_len(sm,lo1.b,1))): return NO
+ ci.r1
+
+// A one-byte literal can only take the initial branch of a guarded search.
+_split_direction(sm *Sema,fid uint) ?bool:
+ target=split_target(sm,fid)
+ if target==NO: return none
+ f=sm.fns[target]
+ if f.req_n!=0||f.ens_n!=0||f.body_n<2||sm.fparams[f.par_s].ty!=T_STR: return none
+ init=sm.ctx.ids[f.body_s];st=sm.ctx.stmts[init];si=sm.sinfo[init]
+ if st.kind!=SK_ASSIGN||st.b!=AO_SET||!si.is_new||si.var_ty!=T_U64||!_len(sm,st.c,1): return none
+ guard=sm.ctx.stmts[sm.ctx.ids[f.body_s+1]]
+ if guard.kind!=SK_IF: return none
+ d=sm.ctx.ifs[guard.a]
+ if d.has_bind||d.th_n!=1||!_test(sm,d.cond,BO_EQ,si.var_id,1): return none
+ ret=sm.ctx.stmts[sm.ctx.ids[d.th_s]]
+ if ret.kind!=SK_RETURN||ret.a==NO: return none
+ rev=reverse(sm,target,ret.a) else return none
+ ix=sm.ctx.exprs[sm.call_arg(ret.a,1)]
+ if !is_local(sm,sm.call_arg(ret.a,0),0)||ix.kind!=EK_INDEX||ix.flag||!is_local(sm,ix.a,1): return none
+ z=sm.ctx.exprs[ix.b]
+ if z.kind!=EK_INT||z.ival!=0: return none
+ rev
+
+// The unpack fast path needs an ordinary source view and a one-byte literal delimiter.
+_split_once_byte(sm *Sema,eid uint) ?(uint,uint,bool):
+ ex=sm.ctx.exprs[eid]
+ if ex.kind!=EK_CALL||ex.ival!=2||drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
+ ci=sm.einfo[ex.a]
+ if ci.rk!=RK_FN||sm.fns[ci.r1].par_n!=2: return none
+ src=sm.call_arg(eid,0);sep=sm.ctx.exprs[sm.call_arg(eid,1)]
+ if sep.kind!=EK_STR||sep.s.len!=1||!sm.is_str_like(sm.einfo[src].ty)||drop_plan.has_temp(sm,src): return none
+ rev=_split_direction(sm,ci.r1)?
+ (src,sep.s[0] as uint,rev)
+
+// A discarded destination still evaluates its fallback expression.
+pkg struct Split: src,ch,left,right,first,last uint,rev bool
+
+pkg split_plan(sm *Sema,sid uint,redirect uint=NO) ?Split:
+ si=sm.sinfo[sid]
+ if si.flag||si.extra!=2||si.var_id==NO||si.var_ty==NO: return none
+ if !_pair(sm,si.var_ty,T_STR): return none
+ if drop_plan.unp_drops_of(sm,sid).1!=0||drop_plan.stmt_acts(sm,sid).1!=0: return none
+ left=sm.tids[si.var_id];right=if redirect!=NO: redirect else: sm.tids[si.var_id+1]
+ new_l=left==NO||sm.unpack_new(si,0)
+ new_r=right==NO||sm.unpack_new(si,1)
+ if !new_l&&drop_plan.rep_act(sm,sid,0).lid!=NO: return none
+ if !new_r&&drop_plan.rep_act(sm,sid,1).lid!=NO: return none
+
+ rx=sm.ctx.exprs[sm.ctx.stmts[sid].c]
+ if rx.kind==EK_IF&&redirect==NO:
+  d=sm.ctx.ifs[rx.a]
+  if !d.has_bind||d.el_n!=0||d.th_n!=1||d.eb_n==0: return none
+  yes=sm.ctx.stmts[sm.ctx.ids[d.th_s]]
+  if yes.kind!=SK_EXPR||!is_local(sm,yes.a,sm.if_var[rx.a]): return none
+  end=sm.ctx.stmts[sm.ctx.ids[d.eb_s+d.eb_n-1]]
+  if !(end.kind in SK_CONT,SK_BREAK,SK_RETURN,SK_FAIL): return none
+  src,ch,rev=_split_once_byte(sm,d.cond)?
+  return Split{=src =ch =left =right first=NO last=NO =rev}
+
+ if rx.kind!=EK_COALESCE||!new_l||!new_r: return none
+ src,ch,rev=_split_once_byte(sm,rx.a)?
+ bx=sm.ctx.exprs[rx.b]
+ if bx.kind!=EK_STRUCT||bx.c!=2: return none
+ order=sm.einfo[rx.b].ord_s
+ first=sm.ctx.lfields[bx.b].val;last=sm.ctx.lfields[bx.b+1].val
+ if sm.tids[order]==1 {tmp=first;first=last;last=tmp}
+ if sm.ctx.exprs[last].kind!=EK_STR: return none
+ if sm.ctx.exprs[first].kind!=EK_STR:
+  if sm.ctx.exprs[src].kind!=EK_IDENT||sm.einfo[src].rk!=RK_LOCAL||!is_local(sm,first,sm.einfo[src].r1): return none
+ Split{=src =ch =left =right =first =last =rev}

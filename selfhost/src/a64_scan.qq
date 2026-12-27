@@ -1,5 +1,5 @@
 /// AArch64 byte search and one-byte split lowering.
-import a64_asm.*; import a64_gen.*; import byte_search
+import a64_asm.*;import a64_gen.*;import bk_scan
 import ast.*; import tys.*
 
 _ONES=0x0101010101010101
@@ -222,7 +222,7 @@ _scan(g *AGen,cc bk_util.OptU,rev bool=false) (uint,uint):
 pkg try_fast_unpack(g *AGen,sid uint,redirect uint=NO) bool:
  if g.esp!=0: return false
  sm=g.sm
- p=bk_util.split_plan(sm,sid,redirect) else return false
+ p=bk_scan.split_plan(sm,sid,redirect) else return false
  load_pair(g,p.src)
  empty,miss=_scan(g,bk_util.OptU{ok=true v=p.ch},p.rev)
  if p.left!=NO: _store_view(g,p.left,0)
@@ -252,7 +252,7 @@ pkg try_fast_unpack(g *AGen,sid uint,redirect uint=NO) bool:
  true
 
 pkg can_inline_idx_byte(sm *Sema,cur_fn,eid uint) bool:
- byte_search.reverse(sm,cur_fn,eid)!=none && _can_load_search(sm,eid)
+ bk_scan.reverse(sm,cur_fn,eid)!=none&&_can_load_search(sm,eid)
 
 _can_load_search(sm *Sema,eid uint) bool:
  if drop_plan.expr_acts(sm,eid).1!=0: return false
@@ -285,7 +285,7 @@ _advance_at(g *AGen,r,s uint):
 pkg try_inline_idx_byte(g *AGen,eid uint) bool:
  sm=g.sm
  if g.esp!=0: return false
- rev=byte_search.reverse(sm,g.cur_fn,eid) else return false
+ rev=bk_scan.reverse(sm,g.cur_fn,eid) else return false
  if !_can_load_search(sm,eid): return false
  s=sm.call_arg(eid,0)
  sl=sm.ctx.exprs[s]
@@ -323,7 +323,7 @@ _match_until(sm *Sema,cur_fn,eid uint,slice *uint) bool uses mem:
  if iid==NO: return false
  d=sm.ctx.ifs[iid]
  if !d.has_bind || d.el_n!=0 || d.th_n!=1 || d.eb_n!=1: return false
- rev=byte_search.reverse(sm,ci.r1,d.cond) else return false
+ rev=bk_scan.reverse(sm,ci.r1,d.cond) else return false
  if rev || !_can_load_search(sm,d.cond): return false
  *slice=sm.call_arg(d.cond,0)
  sl=sm.ctx.exprs[*slice]

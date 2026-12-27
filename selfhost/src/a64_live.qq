@@ -346,7 +346,7 @@ _scan_stmts(g *AGen, sc *_Scan, s, n, depth uint, tail bool=false):
      _rec(g, sc, ul, g.sm.sfields[sti.f_s + oi].ty, w); _drop_push(g, sc, ul); _wr_loc(g, sc, ul, true)
     continue
    sc.not_leaf = true; sc.needs_fp = true; _big_call(g, sc, si.var_ty); _scan_e(g, sc, st.c, depth)
-   if depth > 0 { if p = bk_util.split_plan(g.sm, sid): a64_scan.hoist_byte(g, p.ch) }
+   if depth > 0 {if p=bk_scan.split_plan(g.sm,sid): a64_scan.hoist_byte(g,p.ch)}
    if si.var_id != NO:
     is_st = si.var_ty != NO && g.sm.tys[si.var_ty].kind == K_STRUCT
     for j..si.extra:

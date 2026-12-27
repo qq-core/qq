@@ -346,7 +346,7 @@ _store_str_loc(g *XGen, lid, rp, rl uint) uses alloc:
 
 pkg try_fast_unpack(g *XGen,sid uint) bool uses alloc mem:
  sm=g.sm
- p=bk_util.split_plan(sm,sid) else return false
+ p=bk_scan.split_plan(sm,sid) else return false
  load_str_pair(g,p.src,R10,R11)
  jm1=0; jm2=0
  if p.rev: jm1,jm2=x64_rev_scan.emit(g,p.ch)

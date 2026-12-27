@@ -112,8 +112,17 @@ def fixture() -> str:
         " found=str.last_index_of_byte(s,'\\n')",
         " if got=found: present&&got==want else: !present",
         "",
+        "rightmost(data str, needle byte) ?uint:",
+        " cursor=data.len",
+        " while cursor>0 { cursor--; if data[cursor]==needle: return cursor }",
+        " none",
+        "",
+        "skip_first(data str, needle byte) ?uint:",
+        " for i..data.len if i>0 { if data[i]==needle: return i }",
+        " none",
+        "",
         "check_dynamic(s str, ch byte, want uint) bool:",
-        " if got=str.last_index_of_byte(s,ch): got==want else: false",
+        " if got=rightmost(s,ch): got==want else: false",
         "",
         "check_constant_a(s str, want uint) bool:",
         " if got=str.last_index_of_byte(s,'a'): got==want else: false",
@@ -177,6 +186,7 @@ def fixture() -> str:
             )
     lines.extend(
         (
+            " if skip_first(data[..7] as str,'\\n')!=none: return 1",
             " if !check_dynamic(data[..8] as str,'a',6): return 1",
             " for i..8:",
             "  tail_len=8+i",
@@ -265,6 +275,9 @@ def build_and_check(
         if not reverse_called or reverse_packed:
             raise AssertionError("baseline did not retain generic last-match splitting")
     else:
+        dynamic = run(["objdump", "-d", "--disassemble=check_dynamic", str(exe)], env).stdout
+        if "pcmpeqb" not in dynamic or "rightmost" in dynamic:
+            raise AssertionError(f"{label} did not vectorize a user-defined reverse scan")
         if called_helper or not packed:
             raise AssertionError(f"{label} did not inline the reverse-byte search")
         if reverse_called or not reverse_packed:
@@ -305,6 +318,15 @@ def main() -> None:
                 raise SystemExit(f"Baseline compiler not found: {old_qq}")
             build_and_check(old_qq, "baseline-fixture", source, expected, env, td, expect_inline=False)
         build_and_check(compiler, "candidate-fixture", source, expected, env, td, expect_inline=True)
+        cc = shutil.which("cc")
+        if cc:
+            # GNU declarations must also work without the POSIX preamble.
+            source.write_text('import std/str\nmain() uses io:\n print_u(str.last_index_of_byte("a123456789012345a",\'a\') ?? 99)\n')
+            c_file, exe = td / "reverse.c", td / "reverse"
+            run([str(compiler), "build", "--release", "-t", "c11", "-o", str(c_file), str(source)], env)
+            run([cc, "-std=c11", "-D_GNU_SOURCE", "-Werror=implicit-function-declaration", str(c_file), "-o", str(exe), "-lm"], env)
+            if run([str(exe)], env).stdout != "16\n":
+                raise AssertionError("hosted reverse scan returned the wrong offset")
 
 
 if __name__ == "__main__":

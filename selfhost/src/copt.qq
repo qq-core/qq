@@ -87,6 +87,26 @@ try_emit_strided_byte_fill(g *CGen, st Stmt) bool uses alloc mem:
  w_lv(g, plid); wb(g, '['); w_lv(g, jlid); w(g, "]=(uint8_t)"); wu(g, kv); w(g, "U;"); w_lv(g, jlid); w(g, "+="); w_lv(g, slid); w(g, ";\n}\n}\n")
  true
 
+// Use the host search for large spans. Short spans and freestanding
+// targets share the same exact-width loads, including the final overlap.
+pkg emit_scan(g *CGen,fid uint):
+ rev=bk_scan.direction(g.sm,fid) else return
+ ty=cty(g,g.sm.fns[fid].ret)
+ if rev: w(g,"#if __STDC_HOSTED__ && defined(__GLIBC__) && defined(__USE_GNU) && defined(__PTRDIFF_MAX__)\nextern void *memrchr(const void *,int,size_t);\n")
+ else: w(g,"#if __STDC_HOSTED__ && defined(__PTRDIFF_MAX__) && (defined(__GNUC__) || defined(__clang__))\n")
+ w(g,"if(qqv_0.len>=");wu(g,if rev: 16 else: 32)
+ w(g," && qqv_0.len<=__PTRDIFF_MAX__){\nconst uint8_t *p=qqv_0.ptr,*q=")
+ w(g,if rev: "memrchr" else: "__builtin_memchr")
+ w(g,"(p,qqv_1,qqv_0.len);\nreturn (");w(g,ty)
+ w(g,"){.v=q?(uint64_t)(q-p):0,.ok=q!=0};\n}\n#endif\n")
+ g.load64=true;g.usage.builtins[BI_CTZ]=true
+ if rev: g.usage.builtins[BI_BSWAP64]=true
+ w(g,"if(qqv_0.len>=8){\nconst uint64_t last=qqv_0.len-8,ones=0x0101010101010101ULL,pat=ones*qqv_1;\n")
+ w(g,"for(uint64_t i=0;;i=i+8>last?last:i+8){\nuint64_t v=")
+ w(g,if rev: "qq_bswap64(qq_le64(qqv_0.ptr+(last-i)))" else: "qq_le64(qqv_0.ptr+i)")
+ w(g,"^pat,m=(v-ones)&~v&(ones<<7);\nif(m){i+=qq_ctz(m)>>3;return (");w(g,ty)
+ w(g,"){.v=");w(g,if rev: "qqv_0.len-1-i" else: "i");w(g,",.ok=1};}\nif(i==last)return (");w(g,ty);w(g,"){0};\n}\n}\n")
+
 // Search a bounded span in `while i<n && s[i]!=K: i++`.
 // Keep the scalar loop for oversized limits. It may hit before the first bad index.
 pkg emit_scan_prefix(g *CGen, st Stmt) uses alloc mem:

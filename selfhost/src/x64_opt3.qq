@@ -6,7 +6,7 @@
 /// 5) Fused SIB `EK_INDEX` / `EK_FIELD(EK_INDEX)` scalar loads (`try_emit_idx_load_off`)
 /// 6) 3-address `LEA` fusion (`try_lea_bin`, `try_emit_bin_to_reg`) & direct field `inc/dec` (`try_field_incdec`)
 
-import byte_search; import x64_narrow_logic
+import bk_scan;import x64_narrow_logic
 import ast.*; import tys.*; import x64_asm.*; import x64_gen.*; import x64_reg.*; import x64_opt.*
 
 // --- 1. Alias-safe 4B/8B LE/BE consecutive byte-store combining ---
@@ -173,27 +173,25 @@ try_load_str_pair_fast(g *XGen, eid, rp, rl uint) bool uses alloc mem:
 
 // --- 3. Forward and reverse SSE2 byte search ---
 try_inline_idx_byte(g *XGen, eid, dst uint, br_none bool) bool uses alloc mem:
- sm = g.sm; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]
- rev = byte_search.reverse(sm, g.cur_fn, eid) else return false
+ sm=g.sm;ei=sm.einfo[eid]
+ rev=bk_scan.reverse(sm,g.cur_fn,eid) else return false
  if br_none && drop_plan.expr_acts(sm, eid).1 != 0: return false
- // The fast path evaluates the string first. Leave reordered arguments to the call emitter.
- a0 = sm.call_arg(eid, 0); a1 = sm.call_arg(eid, 1)
- if sm.tys[sm.einfo[a0].ty].kind == K_ARRAY: return false
- c1 = const_u64(sm, a1)
+ src=sm.call_arg(eid,0);ch=sm.call_arg(eid,1)
+ c=const_u64(sm,ch);reg=NO
+ m0=g.tcur
+ x64_sroa.load_str_pair(g,src,R10,R11)
+ if !c.ok:
+  reg=pinned_read(g,ch)
+  if reg==0||!is_call_free(sm,src):
+   reg=RCX
+   if can_simple(sm,ch,sm.einfo[ch].ty) {_=try_emit_simple(g,ch,RCX)}
+   else:
+    ps=alloc_tmp(g,16,8);st64_fp(g,R10,ps);st64_fp(g,R11,ps - 8)
+    x64_expr.emit_coerce(g,ch,T_U8,0);g.a.mov_rr(RCX,RAX);ld64_fp(g,R10,ps);ld64_fp(g,R11,ps - 8)
  jm1 = 0; jm2 = 0
- if c1.ok:
-  x64_sroa.load_str_pair(g, a0, R10, R11)
-  if rev: jm1, jm2 = x64_rev_scan.emit(g, c1.v)
-  else: jm1, jm2 = x64_vec.emit_find_byte_sse2(g, c1.v & 0xff, NO)
- elif rev: return false
- else:
-  pr = pinned_read(g, a1)
-  if pr != 0 && is_call_free(sm, a0) { x64_sroa.load_str_pair(g, a0, R10, R11); jm1, jm2 = x64_vec.emit_find_byte_sse2(g, 0, pr) }
-  else:
-   m0 = g.tcur; x64_sroa.load_str_pair(g, a0, R10, R11)
-   if can_simple(sm, a1, sm.einfo[a1].ty) { _= try_emit_simple(g, a1, RCX) }
-   else { ps = alloc_tmp(g, 16, 8); st64_fp(g, R10, ps); st64_fp(g, R11, ps - 8); x64_expr.emit_coerce(g, a1, T_U8, 0); g.a.mov_rr(RCX, RAX); ld64_fp(g, R10, ps); ld64_fp(g, R11, ps - 8) }
-   jm1, jm2 = x64_vec.emit_find_byte_sse2(g, 0, RCX); reset_tmp(g, m0)
+ if rev: jm1,jm2=x64_rev_scan.emit(g,c.v,reg)
+ else: jm1,jm2=x64_vec.emit_find_byte_sse2(g,c.v,reg)
+ reset_tmp(g,m0)
  if br_none { g.brs.push(jm1); g.brs.push(jm2); return true }
  r_dst = if dst != 0: dst else: alloc_tmp_ty(g, ei.ty)
  st_fp_scalar(g, RAX, r_dst, T_U64); g.a.mov_ri64(RCX, 1); st_fp_scalar(g, RCX, r_dst - 8, T_U64)

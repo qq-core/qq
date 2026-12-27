@@ -23,42 +23,15 @@ _emit_cold_slot(g *AGen, ce Expr, cei, ci ExprInfo, is_m bool, slot, rd uint) us
  pi = if is_m: slot - 1 else: slot; ai = if pi < cei.ord_n: sm.tids[cei.ord_s + pi] else: NO
  if ai < ce.ival: _= try_emit_simple(g, sm.ctx.cargs[ce.d + ai].val, rd) else: g.a.movz(rd, 0, 0)
 
-_is_par_loc(sm *Sema, eid, pid uint) bool: sm.ctx.exprs[eid].kind == EK_IDENT && sm.einfo[eid].rk == RK_LOCAL && sm.einfo[eid].r1 == pid
-_is_par_len(sm *Sema, eid, pid uint) bool: sm.ctx.exprs[eid].kind == EK_FIELD && sm.einfo[eid].rk == RK_SLICE_LEN && sm.einfo[eid].r1 == NO && _is_par_loc(sm, sm.ctx.exprs[eid].a, pid)
-
 _try_emit_split_once(g *AGen, fid uint) bool uses alloc mem:
- sm = g.sm; f = sm.fns[fid]
- if f.recv != NO || f.fallible || f.req_n != 0 || f.ens_n != 0 || f.ret_lid != NO || f.par_n != 2 || f.body_n != 2 || !sm.is_opt(f.ret): return false
- pt = sm.fparams[f.par_s].ty; pk = sm.tys[pt].kind
- if pt != sm.fparams[f.par_s + 1].ty || !(pk == K_STR || pk == K_BYTES || (pk == K_SLICE && sm.ty_size(sm.tys[pt].a) == 1)): return false
- inn = sm.unwrap_opt(f.ret); if sm.tys[inn].kind != K_STRUCT || sm.ty_size(f.ret) != 40: return false
- si = sm.structs[sm.tys[inn].a]; if si.f_n != 2 || si.size != 32: return false
- sf0 = sm.sfields[si.f_s]; sf1 = sm.sfields[si.f_s + 1]; if sf0.ty != pt || sf0.off != 0 || sf1.ty != pt || sf1.off != 16: return false
- id0 = sm.ctx.ids[f.body_s]; st0 = sm.ctx.stmts[id0]; si0 = sm.sinfo[id0]
- if st0.kind != SK_ASSIGN || !si0.is_new || si0.var_ty != T_U64: return false
- e0 = sm.ctx.exprs[st0.c]; if e0.kind != EK_TRY: return false
- ce = sm.ctx.exprs[e0.a]; cei = sm.einfo[e0.a]; if ce.kind != EK_CALL || cei.fallible || !sm.is_opt(cei.ty) || sm.unwrap_opt(cei.ty) != T_U64 || ce.ival != 2 || cei.ord_n < 2: return false
- ci = sm.einfo[ce.a]; if ci.rk != RK_FN || ci.r1 == fid: return false
- cf = sm.fns[ci.r1]; if cf.fallible || cf.recv != NO || cf.par_n != 2 || cf.ret != cei.ty || fn_has_sret(sm, cf.ret, false): return false
- if sm.fparams[cf.par_s].ty != pt || sm.fparams[cf.par_s + 1].ty != pt: return false
- a0 = sm.tids[cei.ord_s]; a1 = sm.tids[cei.ord_s + 1]; if a0 >= 2 || a1 >= 2: return false
- if !_is_par_loc(sm, sm.ctx.cargs[ce.d + a0].val, 0) || !_is_par_loc(sm, sm.ctx.cargs[ce.d + a1].val, 1): return false
- st1 = sm.ctx.stmts[sm.ctx.ids[f.body_s + 1]]; if st1.kind != SK_EXPR && !(st1.kind == SK_RETURN && st1.a != NO): return false
- re = sm.ctx.exprs[st1.a]; rei = sm.einfo[st1.a]; if re.kind != EK_STRUCT || rei.ty != inn || re.c != 2: return false
- f0_e = NO; f1_e = NO
- for i..2 { fi = sm.tids[rei.ord_s + i]; if fi == 0 { f0_e = sm.ctx.lfields[re.b + i].val } elif fi == 1 { f1_e = sm.ctx.lfields[re.b + i].val } }
- if f0_e == NO || f1_e == NO: return false
- s0 = sm.ctx.exprs[f0_e]; s1 = sm.ctx.exprs[f1_e]; ilid = si0.var_id
- if s0.kind != EK_SLICE || !_is_par_loc(sm, s0.a, 0) || s0.b != NO || s0.c == NO || !_is_par_loc(sm, s0.c, ilid): return false
- if s1.kind != EK_SLICE || !_is_par_loc(sm, s1.a, 0) || s1.c != NO || s1.b == NO: return false
- lo1 = sm.ctx.exprs[s1.b]; if lo1.kind != EK_BINARY || lo1.a != BO_ADD: return false
- if !((_is_par_loc(sm, lo1.b, ilid) && _is_par_len(sm, lo1.c, 1)) || (_is_par_loc(sm, lo1.c, ilid) && _is_par_len(sm, lo1.b, 1))): return false
+ callee=bk_scan.split_target(g.sm,fid)
+ if callee==NO: return false
  // Direct 48B-frame zero-copy sret emission (no stack copies of `s`, `sep`, or 40B return tuple!)
  g.a.stp_pre(29,30,31,-48)
  a64_opt4.link_frame(g)
  g.a.stp_off(19,20,31,16);g.a.stp_off(21,22,31,32)
  g.a.mov_reg(19, 0); g.a.ldp_off(20, 21, 1, 0); g.a.ldr_uoff(22, 2, 8, 8); g.a.mov_reg(0, 1); g.a.mov_reg(1, 2)
- ci_w = g.a.reserve(); g.a.add_fix(FX_FN, ci_w, ci.r1, 0, false); j_none = g.a.reserve()
+ ci_w=g.a.reserve();g.a.add_fix(FX_FN,ci_w,callee,0,false);j_none=g.a.reserve()
  if !g.unchecked { g.a.cmp(0, 21); a64_chk.emit_trap_br(g, a64_chk.TRAP_BOUNDS, CC_HI, 0) }
  g.a.stp_off(20, 0, 19, 0); g.a.add(17, 0, 22)
  if !g.unchecked { g.a.cmp(17, 21); a64_chk.emit_trap_br(g, a64_chk.TRAP_BOUNDS, CC_HI, 0) }
