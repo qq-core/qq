@@ -1,7 +1,7 @@
 /// Standalone C11 consumer of the shared scalar plan.
-import ast; import mir_flow; import mir_ir.*; import mir_alloc.*; import std/str
+import ast;import mir_flow;import mir_ir.*;import mir_alloc.*;import std/str
 
-struct Emit: out str.Buf, latch, entry, split uint
+struct Emit: out str.Buf,latch,entry,split uint
 Emit.close() uses alloc: out.close()
 Emit.move(src,dst uint) uses alloc: out.push(f"r[{dst}]=r[{src}];\n")
 Emit.jump(target,next uint) uses alloc: out.push(f"goto b{target};\n")
@@ -20,17 +20,17 @@ Emit.step(v Inst,s Step) bool uses alloc:
   if v.proof==CHECKED: out.push(f"if(r[{s.y}]>=text[r[{s.x}]].len)return {BOUNDS};\n")
   out.push(f"r[{s.dst}]=text[r[{s.x}]].data[r[{s.y}]];\n")
  elif binary(v.op):
-  if can_trap(v.op) && v.proof==CHECKED: out.push(f"if(!r[{s.y}])return {DIV_ZERO};\n")
+  if can_trap(v.op)&&v.proof==CHECKED: out.push(f"if(!r[{s.y}])return {DIV_ZERO};\n")
   sym=ast.binary_op(v.op)
   mask=if v.op in ast.BO_SHL,ast.BO_SHR: "&63" else: ""
   out.push(f"r[{s.dst}]=r[{s.x}]{sym}(r[{s.y}]{mask});\n")
  else: return false
  true
 
-Emit.start(m const *Mir,p const *Plan) bool uses alloc:
+Emit.start(m const *Mir,p const *Plan,order const *mir_flow.Layout) bool uses alloc:
  last=m.blocks.len-1
- t=m.blocks[last].term
- if last>1 && t.kind==JUMP && t.yes.target<last: latch=last
+ t=m.blocks[order.id(last)].term
+ if last>1&&t.kind==JUMP&&order.rank(t.yes.target)<last: latch=last
  out.push(f"uint64_t r[{p.regs+p.slots+1}];\n")
  true
 Emit.argument(i,ty,dst uint) uses alloc:
@@ -44,8 +44,8 @@ Emit.block(bi uint) uses alloc:
  if bi==latch: split=out.len
  out.push(f"b{bi}:\n")
 Emit.result(src uint) uses alloc: out.push(f"*out=r[{src}];return 0;\n")
-Emit.condition(src uint) uint uses alloc { out.push(f"if(r[{src}]){{\n"); 0 }
-Emit.otherwise(mark uint) bool uses alloc { out.push("}\n"); true }
+Emit.condition(src uint) uint uses alloc {out.push(f"if(r[{src}]){{\n");0}
+Emit.otherwise(mark uint) bool uses alloc {out.push("}\n");true}
 Emit.finish() bool: true
 Emit.append(buf *str.Buf,fid uint) uses alloc:
  // The entry jumps explicitly. Put a final loop latch before the

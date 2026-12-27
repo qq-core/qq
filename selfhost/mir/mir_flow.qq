@@ -2,12 +2,42 @@
 /// own parallel copy schedule before transferring control to the target.
 import ast;import mir_ir.*;import mir_alloc.*;import mir_source;import mir_opt;import mir_locations
 import mir_lower;import mir_owner;import tys
-import std/fs;import std/io;import std/os;import std/str
+import std/vec;import std/fs;import std/io;import std/os;import std/str
 
-_route<T>(g *T,p const *Plan,r Route,e Edge,next uint) uses alloc:
+// Only labels change. Instruction, tail and parallel copy indices stay
+// attached to the original blocks throughout emission.
+pkg struct Layout: ids,ranks Vec<uint>
+Layout.close() uses alloc {ids.close();ranks.close()}
+pkg Layout.id(pos uint) uint: if ids.len==0: pos else: ids[pos]
+pkg Layout.rank(bi uint) uint: if ranks.len==0: bi else: ranks[bi]
+
+// An iterative reverse postorder puts the false arm on the fallthrough
+// path and avoids mistaking forward joins for loop headers. A complemented
+// block ID on the stack marks the end of its visit.
+_layout(m const *Mir) Layout uses alloc:
+ n=m.blocks.len
+ if n<3: return Layout{}
+ layout=Layout{ids=vec.zeros<uint>(n) ranks=vec.filled<uint>(n,ABSENT)}
+ use stack=vec.with_cap<uint>(n)
+ stack.push(0)
+ pos=n
+ while i=stack.pop():
+  if i>=n:
+   pos--
+   layout.ids[pos]=~i
+   layout.ranks[~i]=pos
+  elif layout.ranks[i]==ABSENT:
+   layout.ranks[i]=0
+   stack.push(~i)
+   t=m.blocks[i].term
+   if t.kind==BRANCH: stack.push(t.no.target)
+   if t.kind!=RET: stack.push(t.yes.target)
+ layout
+
+_route<T>(g *T,p const *Plan,r Route,target,next uint) uses alloc:
  for i in r.first..r.end:
   mv=p.moves[i];g.move(mv.src,mv.dst)
- g.jump(e.target,next)
+ g.jump(target,next)
 
 // A final comparison needs no Boolean destination when its only use
 // is the branch. Preserve it if either arm forwards the value, including
@@ -30,14 +60,17 @@ plan(sm const *tys.Sema,fid,regs uint) ?(Mir,Plan) uses alloc:
 
 // Replay the allocation before any caller starts writing target code.
 emit<T>(g *T,m const *Mir,p const *Plan) bool uses alloc:
- if !mir_locations.valid(m,p)||!g.start(m,p): return false
+ if !mir_locations.valid(m,p): return false
+ use order=_layout(m)
+ if !g.start(m,p,&order): return false
  for i..m.blocks[0].params:
   ty=m.code[i].ty
   if !(ty in NUM,BIT,TEXT): return false
   g.argument(i,ty,p.steps[i].dst)
  g.body()
- for bi,b in m.blocks:
-  g.block(bi)
+ for pos..m.blocks.len:
+  bi=order.id(pos);b=m.blocks[bi]
+  g.block(pos)
   tail=p.tails[bi];direct=_test(m,p,b,tail)
   for id in b.first+b.params..b.end:
    s=p.steps[id]
@@ -46,12 +79,12 @@ emit<T>(g *T,m const *Mir,p const *Plan) bool uses alloc:
    if !g.step(m.code[id],s): return false
   t=b.term
   if t.kind==RET: g.result(tail.value)
-  elif t.kind==JUMP: _route(g,p,tail.yes,t.yes,bi+1)
+  elif t.kind==JUMP: _route(g,p,tail.yes,order.rank(t.yes.target),pos+1)
   else:
    mark=if direct: g.compare(m.code[t.value].op,p.steps[t.value]) else: g.condition(tail.value)
-   _route(g,p,tail.yes,t.yes,ABSENT)
+   _route(g,p,tail.yes,order.rank(t.yes.target),ABSENT)
    if !g.otherwise(mark): return false
-   _route(g,p,tail.no,t.no,bi+1)
+   _route(g,p,tail.no,order.rank(t.no.target),pos+1)
  g.finish()
 
 // Publish the module only after all functions have passed replay and

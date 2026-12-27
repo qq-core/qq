@@ -91,7 +91,7 @@ Function<T>.step(v Inst,s Step) bool uses alloc:
  else: write(s.dst,dst)
  true
 
-Function<T>.start(m const *Mir,p const *Plan) bool uses alloc:
+Function<T>.start(m const *Mir,p const *Plan,order const *mir_flow.Layout) bool uses alloc:
  regs=p.regs;blocks=m.blocks.len;cycle=p.regs+p.slots;held=ABSENT
  if !cpu.start(regs,p.slots,m.blocks[0].params): return false
  labels.reset_zeros(blocks+4)
