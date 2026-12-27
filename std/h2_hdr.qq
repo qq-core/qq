@@ -120,7 +120,7 @@ _fields(dt *hpack.DynTable,block str,limit uint,buf *str.Buf,hs *vec.Vec<hpack.H
  buf.len<=limit&&hs.len<=(limit-buf.len)/32
 
 pkg finish_hdrs(dt *hpack.DynTable,max_hdr_list uint,hblk str,hdr_es bool,method str,
- got_hdr *bool,got_end *bool,interim *uint,has_cl *bool,cl_val *uint,status *uint,
+ got_hdr *bool,got_end *bool,has_cl *bool,cl_val *uint,status *uint,
  hdr_buf *str.Buf,hdrs *vec.Vec<hpack.Hdr>,required_floor ?uint=none) bool uses alloc:
  if *got_hdr:
   tb=str.buf_new(); th=vec.new<hpack.Hdr>()
@@ -148,8 +148,9 @@ pkg finish_hdrs(dt *hpack.DynTable,max_hdr_list uint,hblk str,hdr_es bool,method
    seen_reg=true
  if st_cnt!=1: return false
  if st_val<200:
-  if hdr_es||*interim>=8||hcl: return false
-  *interim=*interim+1; hdr_buf.clear(); hdrs.clear(); return true
+  // Informational frames count toward the request's receive budget and deadline.
+  if hdr_es||hcl: return false
+  hdr_buf.clear(); hdrs.clear(); return true
  if hcl&&(st_val==204||(st_val==205&&clv!=0)||(method=="CONNECT"&&200<=st_val<300)): return false
  *status=st_val; *got_hdr=true; *has_cl=hcl; *cl_val=clv
  if hdr_es: *got_end=true

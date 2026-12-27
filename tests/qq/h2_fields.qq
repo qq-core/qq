@@ -108,6 +108,25 @@ test "HTTP/2 server preface requires settings before any ACK or response":
  assert(_peer(true,true,0,"")?)
  assert(!_peer(false,false,0,"")? && !_peer(false,true,0,"")?)
 
+test "HTTP/2 preserves HPACK and reuse after nine Early Hints":
+ cfg=h2.default_config(); ln=net.listen("127.0.0.1",0)?
+ cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?; srv=ln.accept()?
+ h2.write_frame(&srv,h2.FT_SETTINGS,0,0,"")?
+ hint=str.buf_new(); hpack.enc_header(&hint,":status","103",false)
+ for _..8: h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS,1,hint.as_str())?
+ link="</site.css>; rel=preload; as=style"
+ hpack.enc_lit_inc(&hint,0,"link",link)
+ h2.write_frame(&srv,h2.FT_HEADERS,0,1,hint.as_str()[..1])?
+ h2.write_frame(&srv,h2.FT_CONT,h2.FL_END_HEADERS,1,hint.as_str()[1..])?
+ h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS,1,"\x88\xbe")?
+ h2.write_frame(&srv,h2.FT_DATA,h2.FL_END_STREAM,1,"ok")?
+ rq=h2.request("GET","example.test","http","/")
+ first=cli.send_timeout(&cfg,&rq,2,2000)?
+ assert(!cli.dead&&first.status==200&&first.body=="ok"&&first.hdrs.len==2&&first.header("link")==link)
+ h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,3,"\x88\xbe")?
+ next=cli.send_timeout(&cfg,&rq,0,2000)?
+ assert(!cli.dead&&next.status==200&&next.body.len==0&&next.header("link")==link)
+
 test "HTTP/2 receive window counts padding after the settings acknowledgment":
  assert(_peer(true,true,3,"\x01x\x00")?)
  assert(!_peer(true,false,3,"\x02x\x00\x00")?)
