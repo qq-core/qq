@@ -1,6 +1,7 @@
 /// Forward monotone worklist dataflow solver for the 12-op Safety CFG IR.
-import scfg_liveness; import scfg_close_effects; import scfg_capture; import scfg_drop_mut; import scfg_inputs; import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*
-import scfg_table; import scfg_alias.*; import scfg_split.*; import scfg_storage.*; import scfg_ops.*; import scfg_proj.*; import scfg_call.*
+import scfg_liveness;import scfg_close_effects;import scfg_capture;import scfg_drop_mut;import scfg_inputs
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
+import scfg_temps;import scfg_alias.*;import scfg_split.*;import scfg_storage.*;import scfg_ops.*;import scfg_proj.*;import scfg_call.*
 import scfg_return_globals; import safety_flags; import safety_util; import scfg_temp_receiver; import std/vec
 import owned; import owned_safety; import erased; import scfg_assign; import scfg_call_util; import scfg_call_loans
 
@@ -147,7 +148,7 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, retur
        if assign_pure_value(sm, cfg, op) && !_address_bits(sm,cfg,st,op,sk): st.clear_deps_of(dk)
        else: st.reborrow_deps(dk, sk)
       anchor_external(sm, st, dk, sk, op)
-      if _is_slice_or_str_expr(sm, op.origin_expr) && (key_root_kind(sk)==SC_ROOT_PARAM || key_root_kind(sk)==SC_ROOT_GLOBAL) && op.src<cfg.places.len && cfg.places[op.src].projection_n>0:
+      if _is_slice_or_str_expr(sm,op.origin_expr)&&(key_root_kind(sk)==SC_ROOT_PARAM||key_root_kind(sk)==SC_ROOT_GLOBAL)&&op.src<cfg.places.len&&cfg.places[op.src].projection_n>0:
        has_d=false
        for di..st.deps.len { if st.deps[di].place==dk { has_d=true; break } }
        if !has_d: _=st.add_dep(dk, sk, 0, op.span, 0)
@@ -331,79 +332,6 @@ _transfer_op(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, retur
    elif op.subkind==SC_BRANCH && op.src!=NO: check_read(sm, cfg, st, op.src, op.span, emit, out)
   _: _=0
 
-// Lowering numbers generated values consecutively above the AST expression IDs.
-_mark_temp(cfg const *Scfg, blocks *Vec<uint>, base, pid, block uint):
- if pid>=cfg.places.len: return
- p=cfg.places[pid]
- if p.root_kind!=SC_ROOT_TEMP || p.root<base || p.root-base>=blocks.len: return
- i=p.root-base
- blocks[i]=if blocks[i]!=0 && blocks[i]!=block: NO else: block
-
-_local_temps(sm *Sema, cfg const *Scfg, base uint) Vec<uint> uses alloc:
- blocks=vec.zeros<uint>(cfg.places.len)
- use scratch=vec.new<uint>()
- last_slice=0
- for i..cfg.ops.len:
-  op=cfg.ops[i]; block=op.block+1
-  // Alias checks can query a computed pointer by its root result key. A field
-  // initializer carries the operand type on a different place.
-  ptr=op.dst!=NO && op.origin_expr<sm.einfo.len && sm.einfo[op.origin_expr].ty<sm.tys.len && sm.tys[sm.einfo[op.origin_expr].ty].kind==K_PTR
-  if ptr:
-   key=place_key(cfg,op.dst)
-   ptr=key==key_root_only(key)
-  if ptr && op.kind==SC_COPY && op.src==op.place && op.src<cfg.places.len && op.origin_expr<sm.ctx.exprs.len && sm.ctx.exprs[op.origin_expr].kind==EK_IDENT:
-   src=cfg.places[op.src]
-   if src.projection_n==0 && (src.root_kind in SC_ROOT_LOCAL,SC_ROOT_PARAM,SC_ROOT_GLOBAL): ptr=false
-  _mark_temp(cfg,&blocks,base,op.dst,if ptr: NO else: block)
-  _mark_temp(cfg,&blocks,base,op.src,block)
-  _mark_temp(cfg,&blocks,base,op.place,block)
-  if op.kind==SC_BORROW && cfg.blocks.len>1 && op.origin_expr<sm.ctx.exprs.len:
-   ex=sm.ctx.exprs[op.origin_expr]
-   if ex.kind==EK_ADDROF:
-    scratch.clear()
-    _mark_temp(cfg,&blocks,base,indexed_source(sm,cfg,i,ex.a,&scratch),block)
-  if op.kind==SC_CALL && op.subkind==5: _mark_temp(cfg,&blocks,base,op.aux,block)
-  if op.kind in SC_CALL,SC_UNINIT && op.aux<cfg.values.len:
-   for j..op.target:
-    if j>=cfg.values.len-op.aux: break
-    _mark_temp(cfg,&blocks,base,cfg.values[op.aux+j],block)
-  // A callee precedes its arguments. Retire their table reads at this call.
-  if op.kind==SC_CALL && cfg.blocks.len>1:
-   if op.target==0 && op.place!=NO && scfg_table.slice_call(sm,op.origin_expr): last_slice=op.dst
-   elif op.target!=0 && op.src<last_slice && op.origin_expr<sm.ctx.exprs.len:
-    ex=sm.ctx.exprs[op.origin_expr]
-    if ex.kind!=EK_CALL: continue
-    scratch.clear()
-    for j..op.target:
-     if j>=ex.ival: break
-     scfg_table.places(sm,cfg,i,sm.ctx.cargs[ex.d+j].val,&scratch)
-    for pid in scratch:
-     if pid>=cfg.places.len: continue
-     p=cfg.places[pid]
-     if p.root_kind!=SC_ROOT_TEMP || p.root<base || p.root-base>=blocks.len: continue
-     if blocks[p.root-base]!=NO: blocks[p.root-base]=block
- blocks
-
-_local_temp(blocks const *Vec<uint>, base, block, key uint) bool:
- r=key & 0x00ffffff
- key_root_kind(key)==SC_ROOT_TEMP && r>=base && r-base<blocks.len && blocks[r-base]==block+1
-
-// Keep references to storage and all dependencies that another block can use.
-_release_temps(cfg const *Scfg, st *ScfgState, blocks const *Vec<uint>, base, block uint, live const *scfg_liveness.Live) uses alloc:
- use keep=vec.new<uint>()
- named=!cfg.blocks[block].in_expression
- for i..st.deps.len:
-  d=st.deps[i]
-  if _local_temp(blocks,base,block,d.target) || (named && live.dead(block,d.target)): keep.push(key_root_only(d.target))
-  if d.storage_place!=0: keep.push(root_key(cfg,d.storage_place-1))
- n=0
- for i..st.deps.len:
-  d=st.deps[i]
-  if (_local_temp(blocks,base,block,d.place) || (named && live.dead(block,d.place))) && !safety_util.has_u(&keep,key_root_only(d.place)) && !st.is_addressed(key_root_only(d.place)): continue
-  if i!=n: st.deps[n]=d
-  n++
- st.deps.truncate(n)
-
 _is_synth_helper(sm *Sema, fid uint) bool:
  fid<sm.fns.len && (sm.fns[fid].erased_helper || (sm.drops.h_fids.len>0 && sm.drops.h_map.has(fid)))
 
@@ -440,7 +368,7 @@ pkg solve_with_inputs(sm *Sema, cfg const *Scfg, sum const *ScfgSum, inputs *scf
  skip_emit=_is_synth_helper(sm, cfg.fn_id)
  nb=cfg.blocks.len; idx=_index_blocks(cfg)
  base=sm.ctx.exprs.len
- use temps=_local_temps(sm,cfg,base)
+ use temps=scfg_temps.local_temps(sm,cfg,base)
  entries=vec.with_cap<ScfgState>(nb)
  for _..nb: entries.push(state_new())
  entries[cfg.entry].reached=true
@@ -466,7 +394,7 @@ pkg solve_with_inputs(sm *Sema, cfg const *Scfg, sum const *ScfgSum, inputs *scf
   if term!=~0 && term<cfg.ops.len:
    top=cfg.ops[term]
    if top.kind==SC_EXIT && top.subkind==SC_BRANCH:
-    _release_temps(cfg,&st,&temps,base,b,&live)
+    scfg_temps.release_temps(cfg,&st,&temps,base,b,&live)
     if top.target<nb:
      changed=entries[top.target].join_from(&st)
      if entries[top.target].saturated: res.saturated=true

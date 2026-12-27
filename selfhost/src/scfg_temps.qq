@@ -1,0 +1,77 @@
+/// Track which generated values and loans can end at a block boundary.
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_proj.*
+import scfg_liveness;import scfg_table;import safety_util;import std/vec
+
+// Lowering numbers generated values consecutively above the AST expression IDs.
+_mark_temp(cfg const *Scfg,blocks *Vec<uint>,base,pid,block uint):
+ if pid>=cfg.places.len: return
+ p=cfg.places[pid]
+ if p.root_kind!=SC_ROOT_TEMP||p.root<base||p.root-base>=blocks.len: return
+ i=p.root-base
+ blocks[i]=if blocks[i]!=0&&blocks[i]!=block: NO else: block
+
+pkg local_temps(sm *Sema,cfg const *Scfg,base uint) Vec<uint> uses alloc:
+ blocks=vec.zeros<uint>(cfg.places.len)
+ use scratch=vec.new<uint>()
+ last_slice=0
+ for i..cfg.ops.len:
+  op=cfg.ops[i];block=op.block+1
+  // Alias checks can query a computed pointer by its root result key. A field
+  // initializer carries the operand type on a different place.
+  ptr=op.dst!=NO&&op.origin_expr<sm.einfo.len&&sm.einfo[op.origin_expr].ty<sm.tys.len&&sm.tys[sm.einfo[op.origin_expr].ty].kind==K_PTR
+  if ptr:
+   key=place_key(cfg,op.dst)
+   ptr=key==key_root_only(key)
+  if ptr&&op.kind==SC_COPY&&op.src==op.place&&op.src<cfg.places.len&&op.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[op.origin_expr].kind==EK_IDENT:
+   src=cfg.places[op.src]
+   if src.projection_n==0&&(src.root_kind in SC_ROOT_LOCAL,SC_ROOT_PARAM,SC_ROOT_GLOBAL): ptr=false
+  _mark_temp(cfg,&blocks,base,op.dst,if ptr: NO else: block)
+  _mark_temp(cfg,&blocks,base,op.src,block)
+  _mark_temp(cfg,&blocks,base,op.place,block)
+  if op.kind==SC_BORROW&&cfg.blocks.len>1&&op.origin_expr<sm.ctx.exprs.len:
+   ex=sm.ctx.exprs[op.origin_expr]
+   if ex.kind==EK_ADDROF:
+    scratch.clear()
+    _mark_temp(cfg,&blocks,base,indexed_source(sm,cfg,i,ex.a,&scratch),block)
+  if op.kind==SC_CALL&&op.subkind==5: _mark_temp(cfg,&blocks,base,op.aux,block)
+  if op.kind in SC_CALL,SC_UNINIT&&op.aux<cfg.values.len:
+   for j..op.target:
+    if j>=cfg.values.len-op.aux: break
+    _mark_temp(cfg,&blocks,base,cfg.values[op.aux+j],block)
+  // A callee precedes its arguments. Retire their table reads at this call.
+  if op.kind==SC_CALL&&cfg.blocks.len>1:
+   if op.target==0&&op.place!=NO&&scfg_table.slice_call(sm,op.origin_expr): last_slice=op.dst
+   elif op.target!=0&&op.src<last_slice&&op.origin_expr<sm.ctx.exprs.len:
+    ex=sm.ctx.exprs[op.origin_expr]
+    if ex.kind!=EK_CALL: continue
+    scratch.clear()
+    for j..op.target:
+     if j>=ex.ival: break
+     scfg_table.places(sm,cfg,i,sm.ctx.cargs[ex.d+j].val,&scratch)
+    for pid in scratch:
+     if pid>=cfg.places.len: continue
+     p=cfg.places[pid]
+     if p.root_kind!=SC_ROOT_TEMP||p.root<base||p.root-base>=blocks.len: continue
+     if blocks[p.root-base]!=NO: blocks[p.root-base]=block
+ blocks
+
+_local_temp(blocks const *Vec<uint>,base,block,key uint) bool:
+ r=key & 0x00ffffff
+ key_root_kind(key)==SC_ROOT_TEMP&&r>=base&&r-base<blocks.len&&blocks[r-base]==block+1
+
+// Keep references to storage and all dependencies that another block can use.
+pkg release_temps(cfg const *Scfg,st *ScfgState,blocks const *Vec<uint>,base,block uint,live const *scfg_liveness.Live) uses alloc:
+ use keep=vec.new<uint>()
+ named=!cfg.blocks[block].in_expression
+ for i..st.deps.len:
+  d=st.deps[i]
+  if _local_temp(blocks,base,block,d.target)||(named&&live.dead(block,d.target)): keep.push(key_root_only(d.target))
+  if d.storage_place!=0: keep.push(root_key(cfg,d.storage_place-1))
+ n=0
+ for i..st.deps.len:
+  d=st.deps[i]
+  dead=_local_temp(blocks,base,block,d.place)||(named&&live.dead(block,d.place))
+  if dead&&!safety_util.has_u(&keep,key_root_only(d.place))&&!st.is_addressed(key_root_only(d.place)): continue
+  if i!=n: st.deps[n]=d
+  n++
+ st.deps.truncate(n)
