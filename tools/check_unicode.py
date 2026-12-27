@@ -70,6 +70,27 @@ def sequence(field):
     return "".join(chr(int(cp, 16)) for cp in field.split()).encode()
 
 
+def sigma_contexts(ucd, lower):
+    cased, ignored = set(), set()
+    for lo, hi, fields in records(ucd, "DerivedCoreProperties"):
+        if fields[0] == "Cased":
+            cased.update(range(lo, hi + 1))
+        elif fields[0] == "Case_Ignorable":
+            ignored.update(range(lo, hi + 1))
+
+    for cp in sorted({c + d for c in cased | ignored for d in (-1, 0, 1)}):
+        x = chr(cp)
+        y = lower[cp].decode() if cp in lower else x
+        # Between two sigmas, skipping x exposes a cased letter in either direction.
+        left, right = ("σ", "ς") if cp in cased or cp in ignored else ("ς", "σ")
+        yield f"AΣ{x}Σ".encode(), f"a{left}{y}{right}".encode()
+        # At an edge, x must itself be cased and not ignored.
+        left, right = ("σ", "ς") if cp in cased and cp not in ignored else ("ς", "σ")
+        yield f"{x}Σ".encode(), f"{y}{right}".encode()
+        last = "ς" if x == "Σ" else y
+        yield f"AΣ{x}".encode(), f"a{left}{last}".encode()
+
+
 def check_case(args):
     # Test one scalar at a time to keep default casing independent of its neighbours.
     lower, upper = {}, {}
@@ -119,6 +140,11 @@ main()!write|short|badscalar uses io alloc:
     if pos != len(got):
         raise ValueError("trailing case output")
     print("Simple and full case mappings matched for all Unicode scalars")
+    contexts = sigma_contexts(args.ucd, full_lower)
+    check_vectors(args, "Final sigma", contexts, """matches(src,want str) bool!badutf8 uses alloc:
+ got=u.to_lower_str(src)
+ got.as_str()==want
+""")
 
 
 def check_vectors(args, name, vectors, compare):
@@ -139,10 +165,13 @@ main()!read|badutf8|write uses io alloc:
  s=buf.as_str()
  i=0
  while i<s.len:
-  n=s[i] as uint;m=s[i+1] as uint
-  k=i+2+n
-  if !matches(s[i+2..k],s[k..k+m])?: break
-  i=k+m
+  tail=s[i..]
+  if tail.len<2: break
+  n=tail[0] as uint;m=tail[1] as uint
+  k=2+n;end=k+m
+  if end>tail.len: break
+  if !matches(tail[2..k],tail[k..end])?: break
+  i+=end
  io.write_stdout(f"{i}")?
 """, data)
     i = int(result)
