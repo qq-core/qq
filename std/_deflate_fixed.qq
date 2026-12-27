@@ -1,0 +1,32 @@
+/// RFC 1951 fixed codes for short sync-flushed blocks. Reuse the dynamic parser's packed tokens.
+
+import std/str
+
+_rev8(x uint) uint:
+ x=((x&0x55)<<1)|((x>>1)&0x55)
+ x=((x&0x33)<<2)|((x>>2)&0x33)
+ ((x&15)<<4)|(x>>4)
+
+pkg write(tokens const []u32,out *str.Buf,final,bb,bn uint) (uint,uint) uses alloc:
+ // BTYPE=01. A match contributes at most 8+5+5+13 bits.
+ bb|=(2|final)<<bn;bn+=3
+ for raw in tokens:
+  t=raw as uint;s=t&511
+  if s<144:
+   bb|=_rev8(s+48)<<bn;bn+=8
+  elif s<256:
+   bb|=((_rev8(s)<<1)|1)<<bn;bn+=9
+  else:
+   if s<280 {bb|=(_rev8(s-256)>>1)<<bn;bn+=7}
+   else {bb|=_rev8(s-88)<<bn;bn+=8}
+   bb|=((t>>9)&31)<<bn
+   if 265<=s<285: bn+=(s-261)>>2
+   d=(t>>14)&31
+   bb|=(_rev8(d)>>3)<<bn;bn+=5
+   bb|=(t>>19)<<bn
+   if d>=4: bn+=(d>>1)-1
+  while bn>=8 {out.push_byte(bb as byte);bb>>=8;bn-=8}
+ // End of block is seven zero bits.
+ bn+=7
+ if bn>=8 {out.push_byte(bb as byte);bb>>=8;bn-=8}
+ (bb,bn)

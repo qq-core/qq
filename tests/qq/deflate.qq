@@ -124,3 +124,109 @@ test "the full history survives a drain and an over-limit write rolls back earli
  exact.write(s,&dst)?
  exact.finish(&dst)?
  assert(dst.len==65545&&dst.as_str()[65542..]=="Bxx")
+
+test "sync flush output is immediately readable, including empty flushes and all bit alignments":
+ for raw in [true,false]:
+  use e=deflate.deflater(raw)
+  use d=deflate.inflater(37,raw)
+  use wire=str.buf_new()
+  use part=str.buf_new()
+  e.write("",&wire);e.flush(&wire)
+  if raw: assert(wire==_FLUSH)
+  else: assert(wire=="\x78\x9c\x00\x00\x00\xff\xff")
+  d.write(wire,&part)?
+  wire.clear();e.flush(&wire)
+  assert(wire==_FLUSH)
+  d.write(wire,&part)?
+  wire.clear()
+  e.write("A",&wire);e.flush(&wire)
+  // Python zlib, level 6, Z_SYNC_FLUSH.
+  assert(wire=="\x72\x04\x00\x00\x00\xff\xff")
+  d.write(wire,&part)?
+  assert(part=="A")
+  // Literals 144 to 179 use nine bits. Each successive flush requires a different padding width.
+  p=144
+  for i in 1..9:
+   wire.clear();part.clear()
+   use text=str.buf_new()
+   for _..i {text.push_byte(p as byte);p++}
+   e.write(text,&wire);e.flush(&wire)
+   assert(wire.as_str()[wire.len-4..]=="\x00\x00\xff\xff")
+   _split(&d,wire.as_str()[..wire.len-4],&part)?
+   d.write("\x00\x00\xff\xff",&part)?
+   assert(part==text.as_str())
+  wire.clear();part.clear()
+  e.finish(&wire);d.write(wire,&part)?;d.finish(&part)?
+  assert(part.len==0)
+  wire.clear();e.finish(&wire);d.write(wire,&part)?;d.finish(&part)?
+  assert(part.len==0)
+
+test "all profiles retain short history through a flush and restart at finish":
+ msg="{\"op\":0,\"d\":{\"id\":1024,\"text\":\"hello\"},\"s\":302,\"t\":\"MESSAGE_CREATE\"}"
+ for level in [1,6,9]:
+  use e=deflate.deflater(false,level)
+  use d=deflate.inflater(2*msg.len+1)
+  use buf=str.buf_new()
+  use out=str.buf_new()
+  for _..2:
+   for text in ["Q",msg,msg]:
+    buf.clear();out.clear()
+    e.write(text,&buf);e.flush(&buf)
+    d.write(buf,&out)?
+    assert(out==text)
+   // A fresh stream cannot encode this message in twelve bytes.
+   assert(buf.len<=12)
+   buf.clear();e.finish(&buf);d.write(buf,&out)?;d.finish(&out)?
+
+test "a short flush can precede a full block and an unaligned final match":
+ use long=str.repeat("abc",21845)
+ use e=deflate.deflater()
+ use d=deflate.inflater(long.len+7)
+ use wire=str.buf_new()
+ use out=str.buf_new()
+ e.write("a",&wire);e.flush(&wire);d.write(wire,&out)?
+ assert(out=="a")
+ wire.clear();out.clear()
+ e.write(long,&wire);e.write("abcabc",&wire)
+ assert(wire.len>0)
+ d.write(wire,&out)?
+ wire.clear()
+ e.finish(&wire);d.write(wire,&out)?;d.finish(&out)?
+ assert(out.as_str()[..long.len]==long.as_str()&&out.as_str()[long.len..]=="abcabc")
+
+test "growing the table and sliding the window preserve every legal distance":
+ use prefix=str.buf_new()
+ x=7
+ for _..32769 {x=x*1664525+1013904223;prefix.push_byte((x>>24) as byte)}
+ s=prefix.as_str()
+ // The second write promotes the small table or looks back to the very edge of the window.
+ for n in [1024,32768,32769]:
+  use e=deflate.deflater(true)
+  use d=deflate.inflater(n+512,true)
+  use wire=str.buf_new()
+  use out=str.buf_new()
+  e.write(s[..n],&wire);e.flush(&wire);d.write(wire,&out)?
+  assert(out==s[..n])
+  out.clear();wire.clear()
+  e.write(s[..512],&wire);e.flush(&wire)
+  if n<=32768: assert(wire.len<64)
+  else: assert(wire.len>400)
+  d.write(wire,&out)?
+  assert(out==s[..512])
+  wire.clear()
+  e.finish(&wire);d.write(wire,&out)?;d.finish(&out)?
+
+test "a stored fallback after a full dynamic block restores the pending bits":
+ use text=str.repeat("abc",21845)
+ for i in 128..256: text.push_byte(i as byte)
+ use e=deflate.deflater(true)
+ use d=deflate.inflater(text.len,true)
+ use wire=str.buf_new()
+ use out=str.buf_new()
+ e.write(text,&wire);e.flush(&wire)
+ // The 128 high literals cost more as fixed codes than as a stored block.
+ assert(wire.as_str()[wire.len-133..wire.len-5]==text.as_str()[65535..])
+ d.write(wire,&out)?
+ assert(out==text.as_str())
+ wire.clear()
+ e.finish(&wire);d.write(wire,&out)?;d.finish(&out)?

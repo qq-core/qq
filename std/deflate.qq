@@ -1,6 +1,7 @@
 /// Incremental RFC 1950 zlib and raw RFC 1951 DEFLATE streams.
 
 import std/_deflate_zlib as zlib
+import std/_gzip_dynamic as dyn
 import std/_gzip_verify as frame
 import std/bytes
 import std/gzip
@@ -139,3 +140,72 @@ Inflater.close() uses alloc:
  _pending.close();_reader.history.close();_failed=true
  _reader.lf.close();_reader.df.close();_reader.lc.close();_reader.dc.close()
  _reader.ls.close();_reader.ds.close()
+
+const _BLOCK=65535
+
+/// Incremental compressor with a 32 KiB history. Drain the output after any operation.
+struct Deflater:
+ _pending str.Buf
+ _table vec.Vec<u32>
+ _bits,_width,_base,_start,_level uint
+ _sum word
+ _raw,_started bool
+
+/// Writes zlib by default. Pass raw=true for RFC 7692. Levels 1, 6 and 9 select the gzip match profiles.
+deflater(raw bool=false,level uint=6) Deflater: Deflater{_raw=raw _level=level}
+
+Deflater._open(dst *str.Buf) uses alloc:
+ if _started: return
+ _started=true
+ if !_raw:
+  _sum=1
+  dst.push(if _level<=1: "\x78\x01" elif _level>=9: "\x78\xda" else: "\x78\x9c")
+
+Deflater._block(dst *str.Buf,last bool) uses alloc:
+ // Leave short flushes in place. Only the last 32 KiB precede the new input in the parser.
+ start=_start;start min=_WINDOW
+ s=_pending.as_str()[_start-start..]
+ if !_raw: _sum=zlib.adler32(s[start..],_sum)
+ table=if _table.len>0: _table.take() else: dyn.stream_window(s.len,_level)
+ base=_base
+ bb,bn,next=dyn.history_block_into(s,start,dst,last as uint,_bits,_width,_level,table,&base)
+ _base=base;_bits=bb;_width=bn
+ if last {next.close();return}
+ _table.close();_table=next
+ if _pending.len>=2*_WINDOW: _pending.drain_prefix(_pending.len-_WINDOW)
+ _start=_pending.len
+
+/// Borrows s during this call only. Buffers at most one block beyond the retained history.
+Deflater.write(s str,dst *str.Buf) uses alloc:
+ if s.len==0: return
+ _open(dst)
+ i=0
+ while i<s.len:
+  n=_BLOCK-(_pending.len-_start)
+  if n==0 {_block(dst,false);n=_BLOCK}
+  n min=s.len-i
+  _pending.push(s[i..i+n]);i+=n
+
+/// Emits a byte-aligned empty stored block (Z_SYNC_FLUSH) and keeps the window.
+/// For permessage-deflate, omit the last four bytes on send and restore them before inflating.
+Deflater.flush(dst *str.Buf) uses alloc:
+ _open(dst)
+ if _pending.len>_start: _block(dst,false)
+ // Three zero bits start the stored block. Pad to the next byte before LEN and NLEN.
+ dst.push_byte(_bits as byte)
+ if _width>5: dst.push_byte(0)
+ dst.push("\x00\x00\xff\xff")
+ _bits=0;_width=0
+
+/// Ends the stream and resets the history and checksum for reuse.
+Deflater.finish(dst *str.Buf) uses alloc:
+ _open(dst)
+ if _pending.len>_start: _block(dst,true)
+ else: dst.push("\x03\x00")
+ if !_raw: bytes.push_u32_be(dst,_sum as uint)
+ _table.close();_pending.clear()
+ _bits=0;_width=0;_start=0;_base=0;_started=false
+
+/// Discards unfinished input and releases both the window and the match table.
+Deflater.close() uses alloc:
+ _table.close();_pending.close()

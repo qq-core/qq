@@ -1,5 +1,6 @@
 /// Dynamic-Huffman RFC 1951 block encoder.
 
+import std/_deflate_fixed as fixed
 import std/bytes
 import std/str
 import std/vec
@@ -13,6 +14,7 @@ const _HSIZE=gp.SMALL_HEADS
 const _STREAM_HSIZE=131072
 const _SCAN_SIZE=gm.SCAN_SIZE
 const _CHUNK=65535
+const _SMALL=1024
 const _REBASE_AT=0x70000000
 const _CHAIN_FAST=gm.FAST_CHAIN
 const _CHAIN_MID=gm.MID_CHAIN
@@ -32,6 +34,10 @@ _window(n,hs uint,rs uint=_WSIZE) vec.Vec<u32> uses alloc: vec.zeros<u32>(hs+rs+
 
 pkg window(n,level uint=6) vec.Vec<u32> uses alloc: _window(n,_HSIZE,if n==_CHUNK&&level<9: _SCAN_SIZE else: _WSIZE)
 
+// Tiny streams need at most one link and one token per byte. Promote the table as history grows.
+pkg stream_window(n,level uint) vec.Vec<u32> uses alloc:
+ if n<=_SMALL: _window(_SMALL,_SMALL,_SMALL) else: window(n,level)
+
 // A small table with one full block of tokens is shorter than the large head and link arrays.
 _head_count(n uint) uint: if n>=_STREAM_HSIZE+_WSIZE: _STREAM_HSIZE else: _HSIZE
 
@@ -50,6 +56,14 @@ _rebase(table []u32,hs uint,base_p *uint,rs uint=_WSIZE):
   prev[i]=if v>delta: (v-delta) as u32 else: 0
  *base_p=base-delta
 
+// A stored block ends on a byte boundary, including when a prior block left pending bits.
+_stored(s str,out *str.Buf,final,bb,bn uint) uses alloc:
+ _put(out,&bb,&bn,final,3)
+ if bn>0: out.push_byte(bb as byte)
+ bytes.push_u16_le(out,s.len)
+ bytes.push_u16_le(out,s.len^0xffff)
+ out.push(s)
+
 // Tokens pack the literal or length code in nine bits, five extra length bits,
 // the distance code in five bits and up to thirteen extra distance bits.
 // `base` maps the rolling buffer origin to the absolute input stream.
@@ -58,14 +72,14 @@ _block<H,B,R>(s str,start uint,out *str.Buf,bfinal,bb,bn,level,base uint,table [
  lf uint[286];df uint[30];ll byte[286];dl byte[30];lc uint[286];dc uint[30]
  hs=H.size/4;rs=R.size/4;n=s.len
  used_tokens=0;extra_bits=0;collisions=0
- if R.size==_WSIZE*4:
+ if R.size!=_SCAN_SIZE*4:
   chain_limit=if level<=1: _CHAIN_FAST elif level>=9: _CHAIN_BEST else: _CHAIN_MID
-  head=table[..hs];tail=table[hs..];prev=tail[.._WSIZE]
-  tokens=tail[_WSIZE..]
+  head=table[..hs];tail=table[hs..];prev=tail[..rs]
+  tokens=tail[rs..]
   // Only the final two triples straddle the previous block boundary.
-  pos=start;hist=if start>0: start-2 else: 0
+  pos=start;hist=if start>=2: start-2 else: 0
   while hist<start&&hist+3<=n:
-   h=gm.hash<H>(s,hist);absolute=base+hist;prev[absolute&_WMASK]=head[h];head[h]=(absolute+1) as u32;hist++
+   h=gm.hash<H>(s,hist);absolute=base+hist;prev[absolute&(rs-1)]=head[h];head[h]=(absolute+1) as u32;hist++
   lazy=chain_limit>=_CHAIN_MID
   pending=0;pending_d=0
   while pos<n:
@@ -76,11 +90,11 @@ _block<H,B,R>(s str,start uint,out *str.Buf,bfinal,bb,bn,level,base uint,table [
      lim=if n-pos>258: 258 else: n-pos
      budget=chain_limit
      while v>0&&absolute+1-v<=_WSIZE&&budget>0&&s[v-1-base]!=s[pos]:
-      v=prev[(v-1)&_WMASK] as uint;budget--
+      v=prev[(v-1)&(rs-1)] as uint;budget--
       if H.size==_HSIZE*4: collisions++
-     if v>0&&absolute+1-v<=_WSIZE&&budget>0: ml,dist=gm.best<H,u32[_WSIZE],byte[1]>(s,base,pos,lim,v,0,key,head,prev,budget)
+     if v>0&&absolute+1-v<=_WSIZE&&budget>0: ml,dist=gm.best<H,R,byte[1]>(s,base,pos,lim,v,0,key,head,prev,budget)
     if lazy&&gp.prefer_literals(s,pos,ml,dist,used_tokens,lf[..]): ml=0
-    prev[absolute&_WMASK]=head[h];head[h]=(absolute+1) as u32
+    prev[absolute&(rs-1)]=head[h];head[h]=(absolute+1) as u32
    if 3<=ml<32&&n-pos>ml+1:
     deep=lazy&&(ml<8||n-pos>9&&bytes.read_u64_le(s,pos+1)==(s[pos+1] as uint)*0x0101010101010101)
     // A smoothed frequency above 1/32 puts the leading literal within five bits.
@@ -91,7 +105,7 @@ _block<H,B,R>(s str,start uint,out *str.Buf,bfinal,bb,bn,level,base uint,table [
      if v>0&&base+pos+2-v<=_WSIZE:
       look_chain=if !deep: _CHAIN_FAST elif chain_limit==_CHAIN_MID: _LOOK_MID else: chain_limit
       lim=if n-pos>259: 258 else: n-pos-1
-      next_ml,next_d=gm.best<H,u32[_WSIZE],byte[1]>(s,base,pos+1,lim,v,ml+extra,key_next,head,prev,look_chain)
+      next_ml,next_d=gm.best<H,R,byte[1]>(s,base,pos+1,lim,v,ml+extra,key_next,head,prev,look_chain)
       // A single extra byte rarely pays for both a literal and a much greater distance.
       if next_d!=0&&(next_ml>ml+1||next_d<=dist*4):
        // Reuse a winning deep search. Only a short probe needs another pass.
@@ -105,7 +119,7 @@ _block<H,B,R>(s str,start uint,out *str.Buf,bfinal,bb,bn,level,base uint,table [
     if p<end&&n-p>=3:
      insert_key=gm.hash_key(s,p)
      while p<end&&n-p>=3:
-      h=gm.slot<H>(insert_key);absolute=base+p;prev[absolute&_WMASK]=head[h];head[h]=(absolute+1) as u32;p++
+      h=gm.slot<H>(insert_key);absolute=base+p;prev[absolute&(rs-1)]=head[h];head[h]=(absolute+1) as u32;p++
       if p<end&&n-p>=3: insert_key=(insert_key>>8)|((s[p+2] as uint)<<16)
     pos=end
    else:
@@ -113,11 +127,24 @@ _block<H,B,R>(s str,start uint,out *str.Buf,bfinal,bb,bn,level,base uint,table [
     pos++
  else: used_tokens,extra_bits,collisions=gp.parse<H,B>(s,start,base,table,lf[..],df[..])
  tokens=table[hs+rs..]
+ align=(8-((saved_bn+3)&7))&7
+ stored_bits=3+align+32+(n-start)*8
+ // A short message rarely repays three Huffman trees.
+ if n-start<=128&&(bfinal==0||rs==_SMALL):
+  bb,bn=fixed.write(tokens[..used_tokens],out,bfinal,bb,bn)
+  if (out.len-blk_start)*8+bn-saved_bn<stored_bits:
+   if bfinal!=0: _finish(out,bb,bn)
+   return (bb,bn,collisions)
+  out.truncate(blk_start)
+  _stored(s[start..],out,bfinal,saved_bb,saved_bn)
+  return (0,0,collisions)
  lf[256]++
  has_dist=false
  for i..30: if df[i]>0: has_dist=true
  if !has_dist: df[0]=1
- if !ht.build_codes(lf[..],ll[..],15)||!ht.build_codes(df[..],dl[..],15): return (saved_bb,saved_bn,collisions)
+ if !ht.build_codes(lf[..],ll[..],15)||!ht.build_codes(df[..],dl[..],15):
+  _stored(s[start..],out,bfinal,saved_bb,saved_bn)
+  return (0,0,collisions)
  hlit=286;while hlit>257&&ll[hlit-1]==0: hlit--
  hdist=30;while hdist>1&&dl[hdist-1]==0: hdist--
  use seq=vec.with_cap<byte>(hlit+hdist)
@@ -145,7 +172,10 @@ _block<H,B,R>(s str,start uint,out *str.Buf,bfinal,bb,bn,level,base uint,table [
     run.push(16|((take-3)<<8)|(2<<16));cf[16]++;left-=take
    for _..left {run.push(val);cf[val]++}
   i=end
- if !ht.build_codes(cf[..],cl[..],7)||!ht.assign_codes(ll[..],lc[..],15)||!ht.assign_codes(dl[..],dc[..],15)||!ht.assign_codes(cl[..],cc[..],7): return (saved_bb,saved_bn,collisions)
+ valid=ht.build_codes(cf[..],cl[..],7)&&ht.assign_codes(ll[..],lc[..],15)
+ if !valid||!ht.assign_codes(dl[..],dc[..],15)||!ht.assign_codes(cl[..],cc[..],7):
+  _stored(s[start..],out,bfinal,saved_bb,saved_bn)
+  return (0,0,collisions)
  hclen=19;while hclen>4&&cl[_ORDER[hclen-1] as uint]==0: hclen--
  _put(out,&bb,&bn,bfinal|4,3);_put(out,&bb,&bn,hlit-257,5);_put(out,&bb,&bn,hdist-1,5);_put(out,&bb,&bn,hclen-4,4)
  for i..hclen: _put(out,&bb,&bn,cl[_ORDER[i] as uint] as uint,3)
@@ -158,16 +188,10 @@ _block<H,B,R>(s str,start uint,out *str.Buf,bfinal,bb,bn,level,base uint,table [
  for i..hlit: dyn_bits+=lf[i]*(ll[i] as uint)
  if has_dist:
   for i..hdist: dyn_bits+=df[i]*(dl[i] as uint)
- align=(8-((saved_bn+3)&7))&7
- stored_bits=3+align+32+(n-start)*8
  if dyn_bits>=stored_bits:
-  out.truncate(blk_start);bb=saved_bb;bn=saved_bn
-  _put(out,&bb,&bn,bfinal,3)
-  if bn>0 {out.push_byte(bb as byte);bb=0;bn=0}
-  size=n-start;out.push_byte(size as byte);out.push_byte((size>>8) as byte)
-  inv=size^0xffff;out.push_byte(inv as byte);out.push_byte((inv>>8) as byte)
-  out.push(s[start..])
-  return (bb,bn,collisions)
+  out.truncate(blk_start)
+  _stored(s[start..],out,bfinal,saved_bb,saved_bn)
+  return (0,0,collisions)
  // Reserve one word beyond the logical byte threshold for the flush.
  wbuf byte[4104];wp=0
  // A token adds at most 48 bits to the 15 bits carried between flushes.
@@ -207,20 +231,42 @@ _grow_window(s str,base uint,old vec.Vec<u32>,prescan bool=false) vec.Vec<u32> u
  table
 
 /// Writes a dynamic block for new bytes after an in-window history prefix.
-pkg history_block_into(s str,start uint,out *str.Buf,bfinal,bb,bn,level uint,table vec.Vec<u32>,base_p *uint) (uint,uint,vec.Vec<u32>) uses alloc:
- hs=_head_count(table.len);rs=if table.len==_STREAM_HSIZE+_SCAN_SIZE+_CHUNK||table.len==_HSIZE+_SCAN_SIZE+_CHUNK: _SCAN_SIZE else: _WSIZE
+pkg history_block_into(s str,start uint,out *str.Buf,bfinal,bb,bn,level uint,
+ table vec.Vec<u32>,base_p *uint) (uint,uint,vec.Vec<u32>) uses alloc:
+ if table.len==3*_SMALL:
+  if s.len<=_SMALL:
+   bb,bn,_=_block<u32[_SMALL],byte[0],u32[_SMALL]>(s,start,out,bfinal,bb,bn,level,0,table[..])
+   return (bb,bn,table)
+  table.close()
+  table=window(s.len-start,level)
+  // Rehash complete old triples. The parser handles the two keys that cross the boundary.
+  if start>2:
+   // Both rings start at zero and the prefix fits in the smaller one.
+   gm.prescan<u32[_HSIZE],u32[_WSIZE]>(s,0,start-2,0,table[..])
+ hs=_head_count(table.len)
+ rs=if table.len==hs+_SCAN_SIZE+_CHUNK: _SCAN_SIZE else: _WSIZE
+ // A short first flush reserves only its own tokens. Later writes can require a full block.
+ required=hs+rs+s.len-start
+ if table.len<required: table.grow_zeros(required)
  _rebase(table[..],hs,base_p,rs)
  // Specialize hash slots for the two table lengths before entering the block loop.
+ base=*base_p
  collisions=0
  if rs==_SCAN_SIZE:
   if hs==_STREAM_HSIZE:
-   if level<=1: bb,bn,collisions=_block<u32[_STREAM_HSIZE],byte[0],u32[_SCAN_SIZE]>(s,start,out,bfinal,bb,bn,level,*base_p,table[..])
-   else: bb,bn,collisions=_block<u32[_STREAM_HSIZE],byte[1],u32[_SCAN_SIZE]>(s,start,out,bfinal,bb,bn,level,*base_p,table[..])
-  elif level<=1: bb,bn,collisions=_block<u32[_HSIZE],byte[0],u32[_SCAN_SIZE]>(s,start,out,bfinal,bb,bn,level,*base_p,table[..])
-  else: bb,bn,collisions=_block<u32[_HSIZE],byte[1],u32[_SCAN_SIZE]>(s,start,out,bfinal,bb,bn,level,*base_p,table[..])
- elif hs==_STREAM_HSIZE: bb,bn,collisions=_block<u32[_STREAM_HSIZE],byte[0],u32[_WSIZE]>(s,start,out,bfinal,bb,bn,level,*base_p,table[..])
- else: bb,bn,collisions=_block<u32[_HSIZE],byte[0],u32[_WSIZE]>(s,start,out,bfinal,bb,bn,level,*base_p,table[..])
- if bfinal==0:
+   if level<=1:
+    bb,bn,collisions=_block<u32[_STREAM_HSIZE],byte[0],u32[_SCAN_SIZE]>(s,start,out,bfinal,bb,bn,level,base,table[..])
+   else:
+    bb,bn,collisions=_block<u32[_STREAM_HSIZE],byte[1],u32[_SCAN_SIZE]>(s,start,out,bfinal,bb,bn,level,base,table[..])
+  elif level<=1:
+   bb,bn,collisions=_block<u32[_HSIZE],byte[0],u32[_SCAN_SIZE]>(s,start,out,bfinal,bb,bn,level,base,table[..])
+  else:
+   bb,bn,collisions=_block<u32[_HSIZE],byte[1],u32[_SCAN_SIZE]>(s,start,out,bfinal,bb,bn,level,base,table[..])
+ elif hs==_STREAM_HSIZE:
+  bb,bn,collisions=_block<u32[_STREAM_HSIZE],byte[0],u32[_WSIZE]>(s,start,out,bfinal,bb,bn,level,base,table[..])
+ else:
+  bb,bn,collisions=_block<u32[_HSIZE],byte[0],u32[_WSIZE]>(s,start,out,bfinal,bb,bn,level,base,table[..])
+ if bfinal==0&&s.len>=_WSIZE:
   // Grow once when recent queries traverse at least one false link per eight input bytes.
   if hs==_HSIZE&&collisions>=_CHUNK/8: table=_grow_window(s,*base_p,table,level<9)
   *base_p+=s.len-_WSIZE
@@ -284,7 +330,8 @@ test "full-window suffix lookup finds runs hidden by repeated prefixes":
   h=gm.hash<u32[_HSIZE]>(s,i);prev[i]=head[h];head[h]=(i+1) as u32
  for chain in [_CHAIN_MID,_CHAIN_BEST]:
   key=gm.hash_key(s,_WSIZE)
-  ml,dist=gm.best<u32[_HSIZE],u32[_WSIZE],byte[1]>(s,0,_WSIZE,6,head[gm.slot<u32[_HSIZE]>(key)] as uint,0,key,head[..],prev[..],chain)
+  ml,dist=gm.best<u32[_HSIZE],u32[_WSIZE],byte[1]>(s,0,_WSIZE,6,
+   head[gm.slot<u32[_HSIZE]>(key)] as uint,0,key,head[..],prev[..],chain)
   assert(ml==6&&dist==_WSIZE)
 
 test "gzip match length covers each byte around word boundaries":
@@ -319,7 +366,8 @@ test "gzip rare position rebase keeps active and stale hash references valid":
  head=table[..hs];prev=table[hs..hs+_WSIZE]
  assert(base==old_base-delta&&(base&_WMASK)==(old_base&_WMASK))
  assert(head[h]==(base+1) as u32&&head[stale]==0&&prev[_WSIZE-1]==0)
- ml,dist=gm.best<u32[_STREAM_HSIZE],u32[_WSIZE],byte[1]>(s,base,_WSIZE,6,head[h] as uint,0,key,head[..],prev[..],_CHAIN_FAST)
+ ml,dist=gm.best<u32[_STREAM_HSIZE],u32[_WSIZE],byte[1]>(s,base,_WSIZE,6,
+  head[h] as uint,0,key,head[..],prev[..],_CHAIN_FAST)
  assert(ml==6&&dist==_WSIZE)
 
 test "gzip rebase keeps a live hash-chain link searchable":
@@ -372,7 +420,8 @@ test "gzip table growth rebuilds a live upper-bucket chain across ring wrap":
  assert(hs==_STREAM_HSIZE&&h>=_HSIZE)
  head=grown[..hs];prev=grown[hs..hs+_WSIZE]
  assert(head[h]==(base+2) as u32&&prev[(base+1)&_WMASK]==(base+1) as u32)
- ml,dist=gm.best<u32[_STREAM_HSIZE],u32[_WSIZE],byte[1]>(s,base,_WSIZE,6,head[h] as uint,0,key,head[..],prev[..],_CHAIN_FAST)
+ ml,dist=gm.best<u32[_STREAM_HSIZE],u32[_WSIZE],byte[1]>(s,base,_WSIZE,6,
+  head[h] as uint,0,key,head[..],prev[..],_CHAIN_FAST)
  assert(ml==6&&dist==_WSIZE)
 
 test "gzip table growth follows collisions only before the final block":
