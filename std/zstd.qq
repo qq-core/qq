@@ -2,6 +2,7 @@
 
 import std/str
 import std/_zstd_frame as frame
+import std/_zstd_encode as enc
 
 /// `bomb` means the output or window limit was exceeded. `crc` reports a content checksum mismatch.
 /// `dictionary` means a dictionary is missing or invalid. Other malformed or incomplete frames give `badzstd`.
@@ -70,3 +71,28 @@ decompress(data const []byte,max_out uint,max_window uint=8388608) str.Buf!Decod
  d.write(data,&out)?
  d.finish(&out)?
  out
+
+/// Encodes one checksummed Zstandard frame with up to 128 KiB of history.
+compress(data const []byte) str.Buf uses alloc: enc.compress(data)
+
+/// Incremental Zstandard encoder. Keep one per stream and call `close()` on every exit.
+struct Encoder: _writer enc.Writer
+
+/// Starts a checksummed frame with a 128 KiB window.
+encoder() Encoder: Encoder{}
+
+/// Copies up to 128 KiB of history from a raw or trained dictionary of 8 bytes to 8 MiB.
+/// Call before writing a frame. Close the encoder on error.
+Encoder.load_dictionary(data const []byte)!badzstd|dictionary|bomb uses alloc: _writer.load_dictionary(data)?
+
+/// Stages at most one block and appends encoded bytes to a drainable output buffer.
+Encoder.write(s str,dst *str.Buf) uses alloc: _writer.write(s,dst)
+
+/// Makes all pending bytes decodable while keeping the frame and history open.
+Encoder.flush(dst *str.Buf) uses alloc: _writer.flush(dst)
+
+/// Ends the frame and appends the checksum. Reuse this encoder with the same dictionary.
+Encoder.finish(dst *str.Buf) uses alloc: _writer.finish(dst)
+
+/// Releases the dictionary, pending input and match table.
+Encoder.close() uses alloc: _writer.close()

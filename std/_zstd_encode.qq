@@ -1,0 +1,195 @@
+/// Zstandard frame and block writer. Matches use a bounded prefix of the prior output.
+
+import std/bytes
+import std/str
+import std/vec
+import std/_zstd_block as block
+import std/_zstd_frame as frame
+import std/_zstd_sequences as seq
+import std/_zstd_xxh as xxh
+
+const _WINDOW=frame.BLOCK_MAX
+const _SLOTS=65536
+
+// With an unknown content size, descriptor 56 advertises a 128 KiB window.
+_header(dst *str.Buf,id uint,known bool,n uint) uses alloc:
+ bytes.push_u32_le(dst,frame.MAGIC)
+ single=known&&n<=_WINDOW
+ width=if !known||n<256: 0 elif n<65792: 1 elif n<=0xffffffff: 2 else: 3
+ dict=if id==0: 0 elif id<256: 1 elif id<65536: 2 else: 3
+ dst.push_byte(((width<<6)|((single as uint)<<5)|4|dict) as byte)
+ if !single: dst.push_byte(56)
+ if dict==1: dst.push_byte(id as byte)
+ elif dict==2: bytes.push_u16_le(dst,id)
+ elif dict==3: bytes.push_u32_le(dst,id)
+ if known:
+  if width==0: dst.push_byte(n as byte)
+  elif width==1: bytes.push_u16_le(dst,n-256)
+  elif width==2: bytes.push_u32_le(dst,n)
+  else: bytes.push_u64_le(dst,n)
+
+_common(s str,p,q uint) uint:
+ n=s.len-p;i=0
+ while n-i>=8:
+  d=bytes.read_u64_le(s,p+i)^bytes.read_u64_le(s,q+i)
+  if d!=0: return i+(ctz(d)>>3)
+  i+=8
+ while i<n&&s[p+i]==s[q+i]: i++
+ i
+
+_hash(key,mask uint) uint: ((key*0x9e3779b1)>>16)&mask
+
+struct _Match:
+ head vec.Vec<u32>
+ codes seq.Sequences
+ base,indexed uint
+
+_Match.close() uses alloc {base=0;indexed=0;head.close();codes.close()}
+
+_Match.slide(n uint):
+ indexed=if indexed>n: indexed-n else: 0
+ base+=n
+ if base<0x80000000: return
+ // Before the 32-bit positions wrap, discard old links and translate the surviving ones.
+ for i..head.len:
+  pos=head[i] as uint
+  head[i]=if pos>base: (pos-base) as u32 else: 0
+ base=0
+
+_Match._parse(s str,start uint,dst *str.Buf) bool uses alloc:
+ codes.clear()
+ // Grow with the input so a small message does not clear a 256 KiB hash table.
+ slots=1<<(65-clz(s.len));slots max=256;slots min=_SLOTS
+ if head.len<slots:
+  head.reset_zeros(slots)
+  indexed=0
+ mask=head.len-1
+ // Index dictionary bytes, skipped runs and the keys straddling a block boundary.
+ if start>_WINDOW: indexed max=start-_WINDOW
+ while indexed<start:
+  head[_hash(bytes.read_u32_le(s,indexed),mask)]=(base+indexed+1) as u32
+  indexed++
+ indexed=s.len-3
+ p=start;anchor=start
+ while p+4<=s.len:
+  key=bytes.read_u32_le(s,p);h=_hash(key,mask)
+  v=head[h] as uint
+  head[h]=(base+p+1) as u32
+  if v<=base||base+p+1-v>_WINDOW:
+   p++;continue
+  q=v-1-base
+  if bytes.read_u32_le(s,q)!=key:
+   p++;continue
+  length=4+_common(s,p+4,q+4)
+  codes.add(s[anchor..p],length,p-q)
+  end=p+length
+  // Save the end of long matches. Short matches also get the first interior key.
+  if length>8: p=end-4
+  while p+1<end&&p+5<=s.len:
+   p++
+   head[_hash(bytes.read_u32_le(s,p),mask)]=(base+p+1) as u32
+  p=end;anchor=p
+ codes.write(dst,s[anchor..],s.len-start)
+
+_Match.emit(s str,start uint,dst *str.Buf,last bool) uses alloc:
+ n=s.len-start
+ pos=dst.len
+ dst.push("\x00\x00\x00")
+ kind=0
+ if n>=2&&s[start]==s[start+1]&&_common(s,start+1,start)==n-1:
+  kind=1;dst.push_byte(s[start])
+ elif n>=7&&(start!=0||n>=9)&&_parse(s,start,dst):
+  kind=2;n=dst.len-pos-3
+ else:
+  dst.truncate(pos+3);dst.push(s[start..])
+ h=(n<<3)|(kind<<1)|(last as uint)
+ dst[pos]=h as byte;dst[pos+1]=(h>>8) as byte;dst[pos+2]=(h>>16) as byte
+
+pkg struct Writer:
+ _dict,_input str.Buf
+ _id,_start uint
+ _matcher _Match
+ _sum xxh.Hash
+ _started bool
+
+pkg Writer.close() uses alloc:
+ _dict.close();_input.close();_matcher.close()
+ _id=0;_start=0;_started=false
+
+pkg Writer.load_dictionary(data const []byte)!badzstd|bomb|dictionary uses alloc:
+ if _started: fail badzstd
+ if data.len>8388608: fail bomb
+ use tables=block.Tables{}
+ id,off=block.dictionary(data,&tables)?
+ _id=id;_dict.clear()
+ if data.len-off>_WINDOW: off=data.len-_WINDOW
+ _dict.push_bytes(data[off..])
+
+Writer._open(dst *str.Buf) uses alloc:
+ if _started: return
+ _header(dst,_id,false,0)
+ _sum.reset();_started=true
+ _input.clear()
+ dict=_dict.take()
+ _input.push(dict.as_str());_start=dict.len
+ _dict.close();_dict=dict
+
+Writer._block(dst *str.Buf,last bool) uses alloc:
+ buf=_input.take()
+ s=buf.as_str()
+ _sum.update(s[_start..])
+ _matcher.emit(s,_start,dst,last)
+ if last:
+  bytes.push_u32_le(dst,_sum.digest())
+  _started=false;_start=0
+  // Advance past every key from this frame. The next frame owns a fresh history.
+  _matcher.slide(buf.len)
+  buf.clear()
+ else:
+  if buf.len>=2*_WINDOW:
+   drop=buf.len-_WINDOW
+   buf.drain_prefix(drop)
+   _matcher.slide(drop)
+  _start=buf.len
+ _input.close();_input=buf
+
+pkg Writer.write(s str,dst *str.Buf) uses alloc:
+ if s.len==0: return
+ _open(dst)
+ i=0
+ while i<s.len:
+  n=frame.BLOCK_MAX-(_input.len-_start)
+  if n==0:
+   _block(dst,false)
+   n=frame.BLOCK_MAX
+  n min=s.len-i
+  _input.push(s[i..i+n]);i+=n
+
+pkg Writer.flush(dst *str.Buf) uses alloc:
+ _open(dst)
+ if _input.len>_start: _block(dst,false)
+
+pkg Writer.finish(dst *str.Buf) uses alloc:
+ _open(dst)
+ _block(dst,true)
+
+pkg compress(data const []byte) str.Buf uses alloc:
+ s=data as str
+ n=s.len
+ out=str.buf_new()
+ _header(&out,0,true,n)
+ sum xxh.Hash
+ sum.reset();sum.update(s)
+ work _Match
+ first=0;pos=0
+ while true:
+  size=n-pos;size min=frame.BLOCK_MAX
+  end=pos+size
+  work.emit(s[first..end],pos-first,&out,end==n)
+  if end==n: break
+  pos=end
+  if pos>_WINDOW:
+   work.slide(pos-_WINDOW-first)
+   first=pos-_WINDOW
+ bytes.push_u32_le(&out,sum.digest())
+ out
