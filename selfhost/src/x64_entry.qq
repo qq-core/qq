@@ -116,3 +116,29 @@ pkg emit_main(g *XGen, entry uint, is_test bool) uint uses alloc mem:
   g.a.test_(R12, R12); j_z = g.a.jcc_rel32(CC_L); g.a.mov_ri64(RAX, 3); dones.push(g.a.jmp_rel32())
   g.a.patch_here(j_z); g.a.mov_ri64(RAX, 0); for i..dones.len { g.a.patch_here(dones[i]) }
  epilog(&g.a, 1, R12, 0, 0); pos
+
+// Intrinsic wrappers tail-call the runtime without setting up a local frame.
+pkg builtin(g *XGen,fid uint) bool uses alloc mem:
+ f=g.sm.fns[fid]
+ thread=test_hooks.is_thread(&f)
+ redirect=bk_util.is_run_proc_stderr(g.sm,&f)
+ capture=cgen_proc.is_capture_proc(g.sm,&f)
+ crc=cgen_isa.is_std_bytes_crc32_str(g.sm,&f)
+ if !(thread||redirect||capture||crc): return false
+ if g.counters: prof_x64.count(&g.a,32*fid)
+ if thread:
+  if g.is_win:
+   // The thread environment block contains its own address at GS:0x30.
+   g.a.u8(0x65);g.a.u8(0x48);g.a.u8(0x8b);g.a.u8(4);g.a.u8(0x25);g.a.u32(0x30)
+  else {g.a.mov_ri64(RAX,186);g.a.syscall_()}
+  g.a.ret_()
+  return true
+ if redirect:
+  g.a.mov_ri64(arg_reg(g.is_win,3),1)
+  g.rt_used|=1<<RT_RUN_PROC
+ elif capture: g.need_cap=true
+ else: g.need_crc_str=true
+ slot=if redirect: RT_RUN_PROC elif capture: RT_COUNT else: RT_COUNT+1
+ j=g.a.jmp_rel32()
+ g.a.add_fix(FX_RT,j,slot)
+ true

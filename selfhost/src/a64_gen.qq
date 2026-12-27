@@ -10,6 +10,7 @@ struct SroaLoc: lid, pt, w, n, first_field, first_start uint, fidx_off, ty_flid 
 struct AGen:
  sm *tys.Sema
  a Asm
+ counters bool
  ro Buf; ro_map map.StrMap
  glob_off, fn_pos, fn_end, ca_off Vec<uint>
  glob_sz, init_pos, init_end, rt_used, cur_fn, sret_off, self_off, arg_sp_off, sret_reg, self_reg, tcur, tmax, tpin, tmp_base, fresh_lo, fresh_hi, n_saved, tco_pos, tco_acc_reg, esp, esp_lim, hc_n, leaf_mask, hwc_off, hwc_reg uint
@@ -40,7 +41,7 @@ is_sc(g *AGen, ty uint) bool: if ty < g.ty_sc.len: (g.ty_sc[ty] & 1) != 0 else: 
 is_ropt(g *AGen, ty uint) bool: if ty < g.ty_sc.len: (g.ty_sc[ty] & 2) != 0 else: is_reg_opt(g.sm, ty)
 
 _emit_body(sm *tys.Sema,entry uint,release,is_test,is_raw,unchecked,is_linux bool,
- debug bool=false,compact bool=false,trace bool=false) AGen:
+ debug bool=false,compact bool=false,trace bool=false,counters bool=false) AGen:
  callbacks = vec.new<uint>(); r = reach.compute(sm, entry, is_test, callbacks=if release: &callbacks else: none)
  wcap = sm.ctx.stmts.len * 12; if wcap < 4096: wcap = 4096
  rcap = if sm.ctx.stmts.len > 4096: sm.ctx.stmts.len else: 4096
@@ -50,7 +51,7 @@ _emit_body(sm *tys.Sema,entry uint,release,is_test,is_raw,unchecked,is_linux boo
  g = AGen{
   sm=sm a=asm_with_cap(wcap) ro=str.buf_with_cap(rcap) ro_map=map.str_new() =callbacks
   glob_off=vec.with_cap<uint>(sm.globals.len) fn_pos=vec.with_cap<uint>(sm.fns.len + sm.iimpls.len + 1) fn_end=vec.with_cap<uint>(sm.fns.len) ca_off=vec.with_cap<uint>(sm.const_arrs.len)
-  cur_fn=NO tmp_base=NO tco_pos=NO esp_lim=5 hwc_off=NO =release =unchecked =is_raw =is_linux
+  cur_fn=NO tmp_base=NO tco_pos=NO esp_lim=5 hwc_off=NO =release =unchecked =is_raw =is_linux =counters
   loc_off=vec.new<uint>() loc_ty=vec.new<uint>() loc_reg=vec.new<uint>() loc_wt=vec.new<uint>() sp_ptr=vec.new<uint>() sp_len=vec.new<uint>() sc_s=vec.with_cap<uint>(32) sc_e=vec.with_cap<uint>(32) sc_cpts=vec.with_cap<uint>(32) sc_wpts=vec.with_cap<uint>(32) ty_sz=tsz peep_ts=vec.with_cap<uint>(64) peep_mp=vec.with_cap<uint>(256)
   loc_nopin=vec.new<byte>() sc_spb=vec.with_cap<byte>(8) ty_sc=tsc peep_b=pb fn_inl=vec.zeros<byte>(sm.fns.len)
   clean=vec.new<Cleanup>() loops=vec.new<LoopCtx>() sroa=vec.with_cap<SroaLoc>(8)
@@ -67,7 +68,7 @@ _emit_body(sm *tys.Sema,entry uint,release,is_test,is_raw,unchecked,is_linux boo
    has_div = false
    for ei..sm.ctx.exprs.len { ex = &sm.ctx.exprs[ei]; if ex.kind == EK_BINARY && (ex.a == BO_DIV || ex.a == BO_REM) && sm.ctx.exprs[ex.c].kind != EK_INT { has_div = true; break } }
    if has_div: verify.compute_elidable_ex(sm.ctx, sm, &r.fn_live, true, false, &g.elid, &g.con)
- goff = 0
+ goff=prof_native.counter_bytes(counters,sm.fns.len)
  for gi..sm.globals.len:
   if !r.glob_live[gi] { g.glob_off.push(0); continue }
   gt = sm.globals[gi].ty; al = sm.ty_align(gt); a = if al < 1: 1 else: al; sz = sm.ty_size(gt)
@@ -128,7 +129,8 @@ emit_macho_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,
  macho_dyn.link_image(&g,&rt,&imps,main_pos,link,adapters[..])
 
 emit_linux_elf_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,opt trap_table.Options) LinkOut uses alloc mem:
- g=_emit_body(sm,entry,release,is_test,false,unchecked,true,opt.symbols(),opt.compact(release),opt.detailed())
+ g=_emit_body(sm,entry,release,is_test,false,unchecked,true,opt.symbols(),opt.compact(release),
+  opt.detailed(),opt.record==2)
  if g.has_err || g.a.overflow { drop_val(&g); return LinkOut{ok=false err="aarch64: frame/branch out of range" buf=str.buf_new()} }
  need_fmt = is_test || (entry != NO && sm.fns[entry].fallible)
  lrt=emit_linux_runtime(&g.a,g.glob_sz,g.rt_used,g.hwc_off,g.a.bt.plain(g.has_trap,opt.detailed()),
@@ -136,10 +138,7 @@ emit_linux_elf_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,opt tra
  if !lrt.ok { em = lrt.err; drop_val(&lrt); drop_val(&g); return LinkOut{ok=false err=em buf=str.buf_new()} }
  if g.a.bt.compact&&g.has_trap: a64_trap.emit_compact(&g.a,g.sm,&g.ro)
  if opt.detailed()&&g.has_trap: lrt.rt.trap_pos=a64_trap.emit_runtime(&g,lrt.rt.fmt_pos)
- imps = vec.new<str>(); main_pos = a64_entry.emit_main(&g, entry, is_test, lrt.rt.argc_off, lrt.rt.fmt_pos, NO, &imps); imps.close()
- need_hwc_rt = (g.rt_used & ((1 << a64_rt.RT_CRC32_SW) | (1 << a64_rt.RT_SHA256_BLOCK))) != 0
- start_pos = emit_start(&g.a, lrt.rt.argc_off, if need_hwc_rt: g.hwc_off else: NO, main_pos)
- out=a64_trap.elf(&g,&lrt.rt,main_pos,start_pos,opt.symbols(),opt.debug_cwd)
+ out=a64_trap.elf(&g,&lrt.rt,entry,is_test,opt)
  drop_val(&lrt); drop_val(&g)
  out
 
@@ -260,6 +259,7 @@ norm_reg(g *AGen, rt, ty uint) uses alloc:
  if t.kind == tys.K_BOOL || (t.kind == tys.K_INT && t.a < 64): mov_norm(g, rt, rt, ty)
 
 call_rt(g *AGen, rtid uint) uses alloc:
+ if g.counters&&rtid in a64_rt.RT_ALLOC,a64_rt.RT_REALLOC: prof_a64.request(g,rtid)
  if rtid == a64_rt.RT_FS_AT: g.need_fs_at = true elif rtid == a64_rt.RT_REACTOR: g.need_reactor = true elif rtid == a64_rt.RT_CV_WAIT_TIMEOUT: g.need_cv_wait_timeout = true elif rtid in a64_rt.RT_SIGNAL_INSTALL,a64_rt.RT_SIGNAL_TAKE: g.need_signal = true else: g.rt_used |= (1 << rtid)
  i = g.a.reserve(); g.a.add_fix(FX_RT, i, rtid, 0, false)
 
@@ -308,6 +308,7 @@ begin_frame(g *AGen) uint uses alloc:
 patch_frame(g *AGen,p uint) uses alloc mem: a64_cfi.patch(g,p)
 
 _emit_fn(g *AGen, fid uint, fallback bool = false) uint:
+ if g.counters&&!fallback: prof_a64.count(&g.a,prof_native.counter_offset(fid,g.sm.fns.len))
  f = g.sm.fns[fid]
  if f.is_test&&!g.is_raw&&f.err_n > 0: g.rt_used|=1 <<a64_rt.RT_EPUTS
  if !g.is_raw && test_hooks.is_thread(&f):

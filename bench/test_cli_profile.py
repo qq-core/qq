@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise the installed profiler protocol, including replay without any source or target."""
+
+import argparse
+import copy
+import hashlib
+import json
+import os
+import platform
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from qq_profile import compare
+from test_profile_compare import capture, direct, events_capture
+
+ROOT = Path(__file__).resolve().parents[1]
+WORK = r'''import std/fs
+import std/io
+import std/os
+
+hot(n uint) uint:
+ x=1
+ for i in 1..n:
+  x=(x*390625+i)%2147483647
+ x
+
+drive(k uint) uint uses alloc:
+ if k==0: return hot(20000000)
+ trust:
+  p=alloc(37)
+  p[0]=k as byte
+  p=realloc(p,89)
+  assert(p[0]==k as byte)
+  free(p)
+ drive(k-1)+k
+
+main() int uses io alloc:
+ if os.argc()!=4||os.argv(1)!="--help"||os.argv(2)!=""||os.argv(3)!="two words": return 6
+ fs.append_all("runs","x") !_: return 7
+ assert(drive(4)>10)
+ io.print("same output\n")
+ 0
+'''
+
+
+def check(compiler, root):
+    tmp = root / "temp dir"
+    tmp.mkdir()
+    settings = {"QQ_STD": str(ROOT / "std"), "TMPDIR": str(tmp), "PATH": os.pathsep.join(os.get_exec_path())}
+
+    def run(*args, status=0, stdout=subprocess.PIPE):
+        proc = subprocess.run([compiler, "profile", *args], stdout=stdout, stderr=subprocess.PIPE, cwd=root,
+                              env=settings, timeout=30)
+        assert proc.returncode == status, (args, proc.returncode, proc.stderr[:500], (proc.stdout or b"")[:300])
+        return proc
+
+    def result(*args, status=0):
+        proc = run(*args, "--json", status=status)
+        data = json.loads(proc.stdout)
+        if status:
+            assert data["ok"] is False and data["err"] and not data.get("hotspots"), data
+        return data
+
+    def write(name, data):
+        (root / name).write_text(json.dumps(data) if isinstance(data, dict) else data)
+        return name
+
+    def diff(first, second, *flags, status=0):
+        return result("--compare", write("a.json", first), write("b.json", second), *flags, status=status)
+
+    help_text = run("--help").stdout
+    for arg in [b"--allocations", b"--report", b"--compare", b"--folded"]:
+        assert arg in help_text, help_text
+    assert "--compare" in result("--compare", "one.json", status=2)["err"]
+    assert "--top" in result("--report", "a.json", "--top", "0", status=2)["err"]
+    result("--report", "a.json", "--allocations", status=2)
+
+    # The same recursive source changes position, symbol number, self share and raw count.
+    a, b = capture(10, False), capture(20, True)
+    changes = diff(a, b)
+    assert changes == compare.compare(a, b, 5), changes
+    assert changes["run"]["max_rss_bytes"]["delta"] == -10 and changes["variance"] is None
+    walk, = diff(a, b, "--focus", "walk", "--top", "1")["hotspots"]
+    assert walk["inclusive"]["delta_pp"] == 0 and walk["self"]["delta_pp"] == -50
+    for invalid in (dict(b, interval_ms=2), dict(b, run=dict(b["run"], stdout_sha256="0"*64)),
+                    dict(b, build=dict(b["build"], flags=[])), dict(b, samples=21), dict(b, schema="qq.profile.v2")):
+        diff(a, invalid, status=1)
+    for field in ["bounds_proved", "verified_functions"]:
+        bad = json.dumps(dict(b, build=dict(b["build"], **{field: 0}))).replace(f'"{field}": 0', f'"{field}": 1e309')
+        result("--report", write("bad.json", bad), status=1)
+    diff(dict(a, instrument="cache"), dict(b, instrument="parse"), status=1)
+    bad = json.dumps(b).replace('"samples": 20', '"samples": 20, "s\\u0061mples": 20')
+    result("--report", write("bad.json", bad), status=1)
+    result("--report", write("bad.json", dict(b, stacks=[[["unknown"], 20]])), status=1)
+    inclusive = events_capture(False)
+    text = run("--report", write("events.json", inclusive)).stdout
+    assert b"inclusive bytes" in text and b"2   0   0   0   16" in text, text
+    updated = copy.deepcopy(inclusive)
+    updated["build"]["clang_sha256"] = "b"*64
+    assert diff(inclusive, updated) == compare.compare(inclusive, updated, 5)
+    high = direct(("qqf_1", "parse", 3, 2, 1, 2**64-1))
+    low = direct(("qqf_9", "parse", 4, 2, 1, 0), digest="b")
+    for first, second in [(high, low), (low, high)]:
+        assert diff(first, second) == compare.compare(first, second, 5)
+    diff(low, direct(("qqf_9", "parse", 4, 2, 1, 0), machine="aarch64"), status=1)
+    # Two functions exchange alloc and realloc. Calls, sizes and global totals stay the same.
+    start = direct(("qqf_1", "cache", 3, 2, 1, 16), ("qqf_2", "parse", 4, 2, 1, 16))
+    end = copy.deepcopy(start)
+    for recording, key in [(start, "qqf_1"), (end, "qqf_2")]:
+        recording["records"][key].update(alloc_calls=0, realloc_calls=1)
+        recording["allocations"].update(alloc_calls=1, realloc_calls=1)
+    assert diff(start, end) == compare.compare(start, end, 5)
+    rows = run("--compare", "a.json", "b.json").stdout
+    assert b"+0   +1   -1   +0   cache" in rows and b"+0   -1   +1   +0   parse" in rows, rows
+    high["records"]["qqf_1"]["requested_bytes"] -= 1
+    diff(low, high, "--focus", "absent", status=1)
+    if sys.platform == "linux" and Path("/dev/full").exists():
+        with open("/dev/full", "wb") as full:
+            assert run("--report", "events.json", status=1, stdout=full).stderr
+    if sys.platform != "linux" or platform.machine() not in ("x86_64", "aarch64", "arm64"):
+        return
+
+    marker, saved = root / "runs", root / "cpu.json"
+    args = ["work.qq", "--", "--help", "", "two words"]
+    write("work.qq", WORK)
+    run("--save", "cpu.json", "--folded", "./cpu.json", *args, status=2)
+    run("--save", "work.qq", *args, status=2)
+    assert not marker.exists() and not saved.exists()
+    report = json.loads(run("--json", "--save", "cpu.json", *args).stdout)
+    assert marker.read_bytes() == b"x"
+    raw = json.loads(saved.read_bytes())
+    assert raw["method"] == "linux.sigprof" and raw["samples"] == sum(n for _, n in raw["stacks"])
+    run_data = raw["run"]
+    assert run_data["stdout_sha256"] == hashlib.sha256(b"same output\n").hexdigest()
+    assert run_data["elapsed_ns"] > 0 and run_data["user_ns"] + run_data["system_ns"] > 0
+    assert run_data["max_rss_bytes"] >= 0 and report["self"][0]["name"] == "hot"
+    assert any(site["file"] == "work.qq" and site["line"] == 8 for site in report["sites"])
+    (root / "work.qq").unlink()
+    replay = result("--report", "cpu.json", "--focus", "drive", "--top", "1", "--folded", "out.folded")
+    lines = (root / "out.folded").read_text().splitlines()
+    assert any(line.count("drive") >= 2 and "hot" in line for line in lines), lines
+    assert replay["matched_samples"] == sum(int(line.rsplit(" ", 1)[1]) for line in lines)
+    assert replay["matched_samples"] == replay["inclusive"][0]["inclusive_samples"]
+    assert marker.read_bytes() == b"x"
+    for field in ["leaf_sites", "pc_lines"]:
+        damaged = copy.deepcopy(raw)
+        damaged[field].append(damaged[field][0])
+        result("--report", write("bad.json", damaged), status=1)
+
+    for name, size in [("before", 37), ("after", 41)]:
+        write("work.qq", WORK.replace("alloc(37)", f"alloc({size})"))
+        proc = run("--json", "--allocations", "--save", name, "--focus", "work.drive", *args)
+        data = json.loads(proc.stdout)
+        assert data["totals"] == dict(calls=5, alloc_calls=4, realloc_calls=4, requested_bytes=4*(size+89)), data
+        assert "inclusive_requested_bytes" not in data
+        rows = json.loads((root / name).read_bytes())["records"].values()
+        assert all(not (row["file"] or "").startswith("/") for row in rows)
+    assert marker.read_bytes() == b"xxx"
+    result("--report", "after", "--folded", "unused", status=1)
+    assert not (root / "unused").exists()
+    changes = result("--compare", "before", "after", "--focus", "work.drive")
+    assert changes["allocations"]["requested_bytes"]["delta"] == 16
+    assert changes["hotspots"][0]["requested_bytes"]["delta"] == 16 and changes["samples"] is None
+
+    # Either helper can disappear into drive. Every request still belongs to one emitted caller.
+    inline = """reserve(n uint) uses alloc: trust { free(alloc(n)) }
+grow(n uint) uses alloc: trust { free(realloc(alloc(n),n+10)) }
+
+drive(n uint) uses alloc:
+ for i..n:
+  reserve(37+(i&3))
+  grow(70+(i&3))
+
+main() int uses io alloc:
+ drive(4096)
+ print_u(4096)
+ 0
+"""
+    counted = result("--allocations", write("inline.qq", inline))
+    totals = counted["totals"]
+    assert (totals["alloc_calls"], totals["realloc_calls"], totals["requested_bytes"]) == (8192, 4096, 784384)
+    assert sum(row["requested_bytes"] for row in counted["requested_bytes"]) == 784384
+
+    # A program that exits from a function must still flush the same records and preserve its status.
+    early = WORK.replace(" 0\n", " os.exit(0)\n 0\n")
+    for flags in [[], ["--allocations"]]:
+        data = json.loads(run("--json", *flags, write("work.qq", early), *args[1:]).stdout)
+        assert data["run"]["stdout_sha256"] == run_data["stdout_sha256"]
+        if flags:
+            assert data["totals"]["requested_bytes"] >= 504
+        else:
+            assert data["self"][0]["name"] == "hot"
+    failing = write("work.qq", early.replace("os.exit(0)", "os.exit(23)"))
+    failure = run("--json", "--save", "failed", "--allocations", failing, *args[1:], status=1)
+    assert b"exit 23" in failure.stderr and not (root / "failed").exists()
+    for code in (0, 8):
+        write("conflict.qq", 'import std/fs\nmain() int uses io alloc:\n'
+              f' fs.write_atomic("child{code}", "child result") !_: return 1\n {code}\n')
+        result("--save", f"child{code}", "--allocations", "conflict.qq", status=1)
+        assert (root / f"child{code}").read_bytes() == b"child result"
+    result("--save", "failed", "--allocations", write("fail.qq", "main() int: 31\n"), status=1)
+    assert not (root / "failed").exists() and not list(tmp.iterdir())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
+    with tempfile.TemporaryDirectory(prefix="qq-profile-") as directory:
+        check(parser.parse_args().qq.resolve(), Path(directory))
+    print("CLI profile checks passed")

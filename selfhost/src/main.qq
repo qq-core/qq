@@ -292,6 +292,7 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
  else: _emit_target(paths,&sm,sm.main_fn,fl.target,fl.opt,fl.release,false,fl.unchecked,out,fl.exports[..],
   fl.link_dirs[..],fl.link_libs[..],fl.link_groups[..],fl.link_stage_root,runner=runner,simd=fl.simd,
   debug=fl.debug,link=&direct)
+ if rc==0&&fl.debug.record==2&&!prof_native.write_labels(paths,&sm,out): return 1
  if cmd=="build" && rc==0 && fl.receipt.len>0 && !receipt.can_verify(fl.target):
   rc=receipt.emit_file_receipt(paths,&sm,fl.files[..],fl.target,fl.release,out,fl.receipt)
  t3=os.now_ns()
@@ -299,6 +300,7 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
  if fl.timings: print_timings(t1-t0,t2-t1,"emit",t3-t2,t3-t0)
  rc
 
+pkg profile_build(paths *Pool,fl *Flags,out str) int: _compile(paths,fl,"build",out)
 _cmd_compile(cmd str,st,n uint) int:
  use paths=pool_new()
  fl=_parse_flags(cmd,st,n,cmd=="build",false)

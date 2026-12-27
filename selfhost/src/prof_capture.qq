@@ -1,0 +1,82 @@
+/// Compile one optimized diagnostic child, run it once, then discard its private image and log.
+import std/bytes: read_u64_le
+
+_ns(raw str,at uint) uint!format:
+ secs=read_u64_le(raw,at)
+ micros=read_u64_le(raw,at+8)
+ micros<1000000&&secs<=(0xffffffffffffffff-micros*1000)/1000000000 else format
+ secs*1000000000+micros*1000
+
+_usage(raw str,elapsed,n uint,digest str,out *Buf)!format uses alloc:
+ raw.len==48&&read_u64_le(raw,0)==0 else format
+ user=_ns(raw,8)?
+ system=_ns(raw,24)?
+ rss=read_u64_le(raw,40)
+ rss<=0xffffffffffffffff/1024&&system<=0xffffffffffffffff-user else format
+ out.push(f",\"run\":{{\"elapsed_ns\":{elapsed},\"user_ns\":{user},\"system_ns\":{system},")
+ out.push(f"\"max_rss_bytes\":{rss*1024},\"stdout_bytes\":{n},\"stdout_sha256\":\"{digest}\"}}")
+
+_compiler(sp *pool.Pool) str uses alloc io:
+ use exe=fs.read_all("/proc/self/exe") !_: return ""
+ receipt.bytes_sha256(sp,exe.as_str())
+
+_header(out *Buf,meta,arch,target,compiler str,counters bool) bool uses alloc:
+ build=str.trim(meta)
+ if build.len<2||build[build.len-1]!='}'||!json.validate(build): return false
+ out.push(f"{{\"schema\":\"qq.profile.v1\",\"machine\":\"{arch}\",\"map_builds\":[],\"build\":")
+ out.push(build[..build.len-1])
+ out.push(f",\"compiler_sha256\":\"{compiler}\",\"flags\":[\"-t\",\"{target}\",\"--profile\"")
+ if counters: out.push(",\"--allocations\"")
+ out.push("]}")
+ true
+
+pkg capture(path str,first,n uint,counters bool,out *Buf) str uses io alloc mem sync net state:
+ use sp=pool.pool_new()
+ machine=source_path.linux_machine()
+ if !(machine in elf64.EM_X86_64,elf64.EM_AARCH64):
+  return "capture needs x86-64 or ARM64 Linux. Use --report or --compare for saved recordings"
+ arch=if machine==elf64.EM_X86_64: "x86_64" else: "aarch64"
+ target=pool.join2(&sp,arch,"-linux")
+ compiler=_compiler(&sp)
+ if compiler=="": return "cannot identify the running compiler"
+ use dir=fs.temp_dir_new("qq_profile_") !_: return "cannot create a private directory"
+ defer _=fs.remove_all(dir)
+ exe=pkg_cache.join_raw(&sp,dir.as_str(),"qq-profiled")
+ log=pkg_cache.join_raw(&sp,dir.as_str(),"records")
+ meta=pkg_cache.join_raw(&sp,dir.as_str(),"build.json")
+ if prof_native.build(path,target,exe,meta,counters)!=0: return "could not build the target"
+ use info=fs.read_all(meta) !_: return "cannot read the build receipt"
+ if !_header(out,info.as_str(),arch,target,compiler,counters): return "invalid build receipt"
+ use labels=if counters:
+  fs.read_all(pkg_cache.join_raw(&sp,dir.as_str(),"labels")) !_: return "cannot read function labels"
+ else: str.buf_new()
+ use args=vec.with_cap<str>(n-first+2)
+ args.push(exe)
+ args.push(log)
+ for i in first..n: args.push(os.argv(i))
+ start=os.now_ns()
+ use result=os.capture(args[..]) !limit {return "over 16 MiB of stdout or stderr"} !_ {return "cannot run target"}
+ end=os.now_ns()
+ if result.stderr.len>0: io.eprint(result.stderr.as_str())
+ if !result.ok():
+  if result.code<0: io.eprintln(f"qq profile: signal {-result.code}")
+  else: io.eprintln(f"qq profile: exit {result.code}")
+  if result.code==125: return "child failed or could not record the profile"
+  return "profiled child failed"
+ if start==0||end<=start: return "monotonic clock unavailable"
+ use image=fs.read_all(exe) !_: return "cannot read the measured artifact"
+ use hash=json.obj_get_str(info.as_str(),"artifact_sha256") else return "incomplete build receipt"
+ if hash.as_str()!=receipt.bytes_sha256(&sp,image.as_str()): return "the measured binary changed during capture"
+ use data=fs.read_all(log) !_: return "child produced no profile"
+ if data.len<48: return "incomplete profile"
+ raw=data.as_str()
+ trailer=if counters: 0 else: raw.len-48
+ digest=receipt.bytes_sha256(&sp,result.stdout.as_str())
+ _usage(raw[trailer..trailer+48],end-start,result.stdout.len,digest,out) !_: return "invalid child resource totals"
+ if counters:
+  prof_events.emit(raw[48..],labels.as_str(),out) !_: return "inconsistent allocation counters"
+ else:
+  if trailer==0: return "no CPU samples. Use a longer CPU workload"
+  prof_collect.emit(raw[..trailer],image.as_str(),machine,out) !_: return "invalid sample stream or ELF line table"
+ out.push("}\n")
+ ""

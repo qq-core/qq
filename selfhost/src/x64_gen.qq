@@ -32,7 +32,7 @@ struct XGen:
  hc_r byte[4]
  xsaved_regs byte[10]
  has_trap,need_chkstk,need_hs,need_cap,need_fs_at,need_crc_str,release,unchecked,debug,compact,bare_trap bool
- is_win,is_raw,frameless,is_lf,uses_r89,has_frame_temp bool
+ is_win,is_raw,frameless,is_lf,uses_r89,has_frame_temp,counters bool
  err str
  loc_off, loc_ty, loc_reg, loc_wt, sc_s, sc_e, sc_cpts, sc_r89, sp_ptr, sp_len, iter_idx, ro_f_bits, ro_f_off Vec<uint>
  loc_nopin, sc_spb, loc_xreg, ro_f_nb Vec<byte>
@@ -69,7 +69,7 @@ _emit_reach_fns(g *XGen,entry uint,is_test bool,mir ?*uint=none):
  if !is_test && entry >= g.sm.fns.len { set_err(g, "x86_64 entry function not found"); return }
  use r = reach.compute(g.sm, entry, is_test)
  if !g.unchecked && (bk_util.has_seq_idx(g.sm) || (g.release && verify_contract.has_any_con(g.sm, &r.fn_live))) { verify.compute_elidable_ex(g.sm.ctx, g.sm, &r.fn_live, false, false, &g.elid, &g.con) }
- goff = 0
+ goff=prof_native.counter_bytes(g.counters,g.sm.fns.len)
  for gi..g.sm.globals.len:
   if !r.glob_live[gi] { g.glob_off.push(0); continue }
   gt = g.sm.globals[gi].ty; al = g.sm.ty_align(gt)
@@ -119,6 +119,7 @@ emit_linux_ex(sm *Sema,entry uint,release,is_test,unchecked bool,debug ?trap_tab
  opts=debug ??trap_table.Options{}
  g=_init_gen(sm,release,false,false,unchecked,opts.detailed())
  g.compact=opts.compact(release);g.a.symbols=opts.symbols()
+ g.counters=opts.record==2
  _emit_reach_fns(&g,entry,is_test,mc)
  if g.err.len > 0 { em = g.err; drop_val(&g); return _err_out(em) }
  main_pos = x64_entry.emit_main(&g, entry, is_test); main_end = g.a.pos()
@@ -126,7 +127,13 @@ emit_linux_ex(sm *Sema,entry uint,release,is_test,unchecked bool,debug ?trap_tab
  if g.need_fs_at: rt.rt_pos[RT_FS_AT] = x64_fs_at.emit_linux(&g.a)
  if rt.err.len > 0 { em = rt.err; drop_val(&rt); drop_val(&g); return _err_out(em) }
  x64_vec.emit_fast_rt(&g.a, g.rt_used, false, &rt.rt_pos)
- start_off = emit_start(&g.a, main_pos, rt.argc_off, g.rt_used, g.need_cap, g.has_trap || g.need_hs)
+ run=main_pos
+ if opts.record!=0:
+  fd=pool.align_u(rt.data_sz,8)
+  rt.data_sz=fd+8
+  size=prof_native.counter_bytes(g.counters,sm.fns.len)
+  run=prof_x64.entry(&g.a,&rt,main_pos,fd,size)
+ start_off=emit_start(&g.a,run,rt.argc_off,g.rt_used,g.need_cap,g.has_trap||g.need_hs)
  out=x64_bt.elf(&g,main_pos,main_end,start_off,&rt,opts.debug_cwd)
  drop_val(&rt);drop_val(&g)
  if out.len==0: return _err_out("x86_64-linux rel32 fixup overflow")
@@ -235,6 +242,10 @@ st_sret(g *XGen, rs uint) uses alloc { if g.sret_reg != 0: g.a.mov_rr(g.sret_reg
 
 call_rt(g *XGen, rtid uint) uses alloc:
  if rtid < 64: g.rt_used|=1 <<rtid else: x64_entry.mark_extended_rt(g,rtid)
+ if g.counters&&rtid in RT_ALLOC,RT_REALLOC:
+  off=prof_native.counter_offset(g.fn_end.len,g.sm.fns.len)
+  prof_x64.count(&g.a,off+8*rtid)
+  prof_x64.count(&g.a,off+24,if rtid==RT_ALLOC: RDI else: RSI)
  mem = rtid == RT_MEMMOVE || rtid == RT_MEMZERO || (rtid >= RT_CRC32_8 && rtid <= RT_CRC32_64)
  p = g.a.call_rel32(if mem: rtid as byte else: 0)
  g.a.add_fix(FX_RT, p, rtid)
@@ -423,22 +434,7 @@ _alloc_locals(g *XGen) uses alloc:
 
 _emit_fn(g *XGen, fid uint):
  f = g.sm.fns[fid]
- if !g.is_raw && test_hooks.is_thread(&f):
-  if g.is_win:
-   // The thread environment block contains its own address at GS:0x30.
-   g.a.u8(0x65); g.a.u8(0x48); g.a.u8(0x8b); g.a.u8(4); g.a.u8(0x25); g.a.u32(0x30)
-  else { g.a.mov_ri64(RAX,186); g.a.syscall_() } // gettid
-  g.a.ret_(); return
- if !g.is_raw && bk_util.is_run_proc_stderr(g.sm, &f):
-  g.a.mov_ri64(arg_reg(g.is_win, 3), 1)
-  g.rt_used |= 1 << RT_RUN_PROC
-  j = g.a.jmp_rel32(); g.a.add_fix(FX_RT, j, RT_RUN_PROC); return
- if !g.is_raw && cgen_proc.is_capture_proc(g.sm, &f):
-  g.need_cap = true
-  j = g.a.jmp_rel32(); g.a.add_fix(FX_RT, j, RT_COUNT); return
- if !g.is_raw && cgen_isa.is_std_bytes_crc32_str(g.sm, &f):
-  g.need_crc_str = true
-  j = g.a.jmp_rel32(); g.a.add_fix(FX_RT, j, RT_COUNT + 1); return
+ if !g.is_raw&&x64_entry.builtin(g,fid): return
  g.cur_fn = fid; g.tco_pos = ast.NO; g.tco_acc_reg = 0; g.inl_depth = 0; g.clean.clear(); g.loops.clear(); g.brks.clear(); g.cnts.clear(); g.brs.clear(); g.ret_jmps.clear()
  if g.debug||g.compact: g.here=ast.SourceLoc{f.file,f.line,f.col}
  if !g.a.symbols&&x64_tco.try_emit_shrinkwrap(g,fid): return
@@ -465,6 +461,7 @@ _emit_fn(g *XGen, fid uint):
   g.frameless = try_fl && pass == 0
   if g.frameless: g.a.begin_fl()
   fp_p = if g.frameless: 0 else: _begin_frame(g)
+  if g.counters: prof_x64.count(&g.a,32*fid)
   if !g.frameless && g.n_xsaved > 0: x64_fp.emit_xmm_save(g)
   x64_sroa.emit_fn_params(g, &f, has_sret, any_agg, big_agg, any_sp, nslots, n_arg, sbase)
   x64_opt2.emit_hc_init(g)

@@ -89,6 +89,7 @@ E131 indicates a possible leak. By default, success allows unknown or assumed ob
 JSON includes policy_failures when policies are set and source checking runs.
   qq safety --json --deny-extern src/main.qq
 "}
+ elif cmd=="profile": Entry{cli_profile.run,cli_profile.HELP,prefix=cli_profile.USAGE}
  elif cmd=="cost": Entry{_cost,
   "\nCounts direct alloc/realloc sites per input function. --fn selects a declaration with all checked specializations or a single exact name such as main.id<uint>. Stack omits startup and externs. Unknown on recursion or indirect calls.\n  ex: qq cost --fn Buf.as_str --json std/str\n",prefix=cost.USAGE}
  elif cmd=="audit": Entry{audit.cmd_audit,

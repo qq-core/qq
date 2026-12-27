@@ -1,0 +1,192 @@
+/// Validate and rank allocation requests. Counters measure requested sizes, never live bytes.
+import std/bytes: read_u64_le
+import prof_data: Profile,Frame,Span,value,text,uint_field
+
+pkg struct Counts: calls,alloc,realloc,requested,inclusive uint
+
+pkg Counts.get(index uint) uint:
+ match index:
+  0: calls
+  1: alloc
+  2: realloc
+  3: requested
+  _: inclusive
+
+pkg field(index uint) str:
+ match index:
+  0: "calls"
+  1: "alloc_calls"
+  2: "realloc_calls"
+  3: "requested_bytes"
+  _: "inclusive_requested_bytes"
+
+pkg Counts.add(c Counts)!format:
+ for i..4: get(i)<=0xffffffffffffffff-c.get(i) else format
+ calls+=c.calls
+ alloc+=c.alloc
+ realloc+=c.realloc
+ requested+=c.requested
+
+Counts._write(out *Buf) uses alloc:
+ for i..4:
+  if i!=0: out.push_byte(',')
+  out.push(f"\"{field(i)}\":{get(i)}")
+
+pkg emit(raw,labels str,out *Buf)!format uses alloc:
+ raw.len>=64&&raw.len%32==0 else format
+ out.push(",\"method\":\"direct.allocations\",\"unit\":\"requested_bytes\",\"instrument\":\"\",\"records\":{")
+ out.push_byte('\n')
+ total=Counts{}
+ rows=0
+ rest=labels
+ for i..raw.len/32:
+  outside=i+1==raw.len/32
+  label="{\"name\":\"[outside]\",\"file\":null,\"line\":0}"
+  if !outside:
+   parts=str.split_once(rest,"\n") else fail format
+   label=parts.0
+   rest=parts.1
+   label.len>2&&label[label.len-1]=='}' else format
+  at=i*32
+  c=Counts{read_u64_le(raw,at) read_u64_le(raw,at+8) read_u64_le(raw,at+16) read_u64_le(raw,at+24) 0}
+  if c.calls==0&&c.alloc==0&&c.realloc==0&&c.requested==0: continue
+  total.add(c)?
+  if rows!=0: out.push_byte(',')
+  rows++
+  if outside: out.push("\"[outside]\":{\"id\":\"[outside]\",")
+  else: out.push(f"\"qqf_{i}\":{{\"id\":\"qqf_{i}\",")
+  out.push(label[1..label.len-1])
+  out.push_byte(',')
+  c._write(out)
+  out.push_byte('}')
+ rest.len==0&&rows!=0 else format
+ out.push("},\"allocations\":{")
+ total._write(out)
+ out.push("},\"warnings\":[\"Diagnostic counters can change run time. Compare elapsed time on ordinary releases.\",")
+ out.push("\"Counts cover emitted function entries and direct requests. Inlined work belongs to its caller.\",")
+ out.push("\"Requested bytes exclude internal runtime work, allocator overhead and live memory.\",")
+ out.push("\"Linux peak RSS can include pages inherited from the launcher before exec.\"]")
+
+_counts(raw str,f const *map.Map<str,Span>) Counts!format:
+ v uint[4]
+ for i..4: v[i]=uint_field(value(raw,f.get(field(i)))??"")?
+ Counts{v[0] v[1] v[2] v[3] 0}
+
+pkg totals(sp *pool.Pool,raw str) Counts!format uses alloc:
+ use f=prof_data.fields(sp,raw)?
+ _counts(raw,&f)?
+
+_id(id str) bool:
+ if id=="[outside]": return true
+ if !str.starts_with(id,"qqf_")||id.len<=4: return false
+ for c in id[4..]: if c<'0'||c>'9': return false
+ true
+
+// Check every row before focusing or limiting the report.
+pkg read(sp *pool.Pool,p *Profile) Vec<Counts>!format uses alloc mem:
+ rows=vec.new<Counts>()
+ if p.records=="": return rows
+ all=totals(sp,p.allocations)?
+ sum=Counts{}
+ c11=p.method=="c11.allocations"
+ use seen=map.str_new()
+ frames=vec.new<Frame>()
+ it=json.obj_iter(p.records)
+ while it.next() as pair:
+  id=prof_data.decode(sp,pair.0)?
+  _id(id)&&!seen.has(id) else format
+  seen.set(id,1)
+  outside=id=="[outside]"
+  raw=pair.1
+  use f=prof_data.fields(sp,raw)?
+  !f.has("self_ns")&&!f.has("inclusive_ns") else format
+  text(sp,value(raw,f.get("id"))??"")?==id else format
+  name=text(sp,value(raw,f.get("name"))??"")?
+  r=Frame{=id =name symbol=id =raw}
+  if file=value(raw,f.get("file")):
+   if file!="null": r.file=text(sp,file)?
+  r.line=uint_field(value(raw,f.get("line"))??"0")?
+  r.column=uint_field(value(raw,f.get("column"))??"0")?
+  (r.line==0||r.file!="")&&(r.column==0||r.line>0) else format
+  if outside: name==id&&r.file=="" else format
+  r.label=prof_data.label(sp,r)
+  c=_counts(raw,&f)?
+  (c.calls==0)==outside else format
+  c.requested==0||c.alloc!=0||c.realloc!=0 else format
+  if !outside: id==p.instrument||str.contains(r.label,p.instrument) else format
+  if c11:
+   c.inclusive=uint_field(value(raw,f.get("inclusive_requested_bytes"))??"")?
+   if outside: c.inclusive==0 else format
+   else:
+    c.inclusive>=c.requested else format
+    if all.requested<=0xffffffffffffffff/c.calls: c.inclusive<=c.calls*all.requested else format
+  else: !f.has("inclusive_requested_bytes") else format
+  sum.add(c)?
+  frames.push(r)
+  rows.push(c)
+ it.ok()&&rows.len>0 else format
+ for i..4: all.get(i)==sum.get(i) else format
+ drop_val(&p.frames)
+ p.frames=frames
+ rows
+
+struct _Rank: i,n uint,id str
+
+_rows(p const *Profile,counts const []Counts,chosen const []uint,top,k uint,out *Buf,as_json bool) uses alloc:
+ use order=vec.new<_Rank>()
+ for i in chosen:
+  n=counts[i].get(k)
+  if n>0: order.push(_Rank{i n p.frames[i].id})
+ order.sort_by(|a,b|if a.n>b.n: -1 elif a.n<b.n: 1 else: str.cmp(a.id,b.id))
+ if as_json: out.push(f",\"{field(k)}\":[")
+ elif order.len>0:
+  out.push(f"\nRanked by {field(k)}\n")
+  out.push("calls   alloc   realloc   requested bytes   ")
+  if p.method=="c11.allocations": out.push("inclusive bytes   ")
+  out.push("function\n")
+ for j,r in order:
+  if j>=top: break
+  frame=p.frames[r.i]
+  if as_json:
+   if j!=0: out.push_byte(',')
+   out.push(frame.raw)
+  else:
+   c=counts[r.i]
+   out.push(f"{c.calls}   {c.alloc}   {c.realloc}   {c.requested}   ")
+   if p.method=="c11.allocations": out.push(f"{c.inclusive}   ")
+   pool.push_term_esc(out,frame.label)
+   out.push_byte('\n')
+ if as_json: out.push_byte(']')
+
+pkg render(p const *Profile,counts const []Counts,top uint,focus str,as_json bool,out *Buf)!format uses alloc:
+ use chosen=vec.new<uint>()
+ sum=Counts{}
+ matched=0
+ for i,f in p.frames:
+  if focus!=""&&!str.contains(f.id,focus)&&!str.contains(f.label,focus): continue
+  chosen.push(i)
+  if counts[i].calls>0: matched++
+  sum.add(counts[i])?
+ if as_json:
+  out.push_byte('{')
+  for k in p.header:
+   out.push(f"\"{k.0}\":")
+   out.push(k.1)
+   out.push_byte(',')
+  out.push(f"\"warnings\":{p.warnings},\"matched_functions\":{matched},\"totals\":{{")
+  sum._write(out)
+  out.push_byte('}')
+ else:
+  out.push(f"{p.method}   {matched} matched functions   {sum.calls} calls   {sum.alloc} alloc   ")
+  out.push(f"{sum.realloc} realloc   {sum.requested} requested bytes\n")
+  use warning=str.buf_new()
+  it=json.arr_iter(p.warnings)
+  while it.next() as msg:
+   out.push("Warning   ")
+   warning.clear()
+   json.unescape_str(msg[1..msg.len-1],&warning) !_: fail format
+   pool.push_term_esc(out,warning.as_str())
+   out.push_byte('\n')
+ for k in [3,1,2,4,0]:
+  if k!=4||p.method=="c11.allocations": _rows(p,counts,chosen[..],top,k,out,as_json)
+ if as_json: out.push("}\n")

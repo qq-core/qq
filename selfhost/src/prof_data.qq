@@ -1,0 +1,372 @@
+/// Read versioned samples without opening paths or binaries named by the capture.
+import pool
+import std/json
+import std/map
+
+pkg struct Frame:
+ id,file,name,image,symbol,label,raw str
+ line,column,own,inclusive,start,end,alias_count uint
+
+pkg struct Path: off,len,weight uint
+pkg struct Alias: frame uint,symbol,name,file str
+pkg struct Site: path,pc,weight uint
+pkg struct Location: frame,pc,line uint,file str
+
+pkg struct Profile:
+ build,run,allocations,records,method,unit,machine,warnings,instrument str
+ interval_ms,requested_seconds,samples,threads,mapped uint
+ scoped bool
+ header Vec<(str,str)>
+ frames Vec<Frame>
+ aliases Vec<Alias>
+ ids Vec<uint>
+ paths Vec<Path>
+ sites Vec<Site>
+ locations Vec<Location>
+
+pkg Profile.close() uses alloc:
+ header.close()
+ frames.close()
+ aliases.close()
+ ids.close()
+ paths.close()
+ sites.close()
+ locations.close()
+
+// Borrow ordinary strings directly. Only escapes need a copy in the caller's pool.
+pkg decode(sp *pool.Pool,s str) str!format uses alloc:
+ if !str.contains(s,"\\"): return s
+ b=Buf{}
+ json.unescape_str(s,&b) !_: fail format
+ sp.take(&b)
+
+pkg text(sp *pool.Pool,s str) str!format uses alloc:
+ s.len>2&&s[0]=='"'&&s[s.len-1]=='"' else format
+ decode(sp,s[1..s.len-1])?
+
+pkg struct Span: start,end uint
+pkg value(raw str,span ?Span) ?str:
+ if rng=span: return raw[rng.start..rng.end]
+ none
+
+pkg fields(sp *pool.Pool,raw str) map.Map<str,Span>!format uses alloc:
+ f=map.new<str,Span>()
+ it=json.obj_iter(raw)
+ while it.next_span_with_u64() as part:
+  k=decode(sp,raw[part.0..part.1])?
+  n=f.len
+  f.set(k,Span{part.2 part.3})
+  f.len!=n else format
+ it.ok() else format
+ f
+
+pkg uint_field(s str) uint!format: str.parse_u64_strict(s) !_: fail format
+pkg pos(s str) uint!format:
+ n=uint_field(s)?
+ n>0 else format
+ n
+
+pkg digest(sp *pool.Pool,raw str) str!format uses alloc:
+ s=text(sp,raw)?
+ s.len==64 else format
+ for c in s: '0'<=c<='9'||'a'<=c<='f' else format
+ s
+
+_uuid(s str) bool:
+ if s.len!=36: return false
+ for i,c in s:
+  if i in 8,13,18,23:
+   if c!='-': return false
+  elif !('0'<=c<='9'||'a'<=c<='f'||'A'<=c<='F'): return false
+ true
+
+struct _Identity: compiler,source,digest str
+
+_receipt(sp *pool.Pool,raw,target str,debug,events bool) _Identity!format uses alloc:
+ use f=fields(sp,raw)?
+ value(raw,f.get("schema"))=="1"&&value(raw,f.get("release"))=="true" else format
+ text(sp,value(raw,f.get("target"))??"")?==target else format
+ _=pos(value(raw,f.get("artifact_bytes"))??"")?
+ for k in ["bounds_proved","bounds_retained","reachable_trust_count","reachable_extern_count",
+  "verified_functions","verified_instructions","verified_branches","verified_syscalls","verified_indirect_calls"]:
+  if n=value(raw,f.get(k)): _=uint_field(n)?
+ if verified=value(raw,f.get("backend_verified")): verified in "true","false" else format
+ _=digest(sp,value(raw,f.get("artifact_sha256"))??"")?
+ compiler=text(sp,value(raw,f.get("compiler"))??"")?
+ source=digest(sp,value(raw,f.get("source_sha256"))??"")?
+ hash=digest(sp,value(raw,f.get("compiler_sha256"))??"")?
+ flags=json.arr_iter(value(raw,f.get("flags"))??"")
+ if target=="instrumented-c11":
+  _=digest(sp,value(raw,f.get("instrumented_c_sha256"))??"")?
+  _=digest(sp,value(raw,f.get("clang_sha256"))??"")?
+  for s in ["-O3","-std=c11","-fno-strict-aliasing","-ffp-contract=off","-pthread"]:
+   text(sp,flags.next()??"")?==s else format
+ else:
+  for s in ["-t",target]: text(sp,flags.next()??"")?==s else format
+  if str.ends_with(target,"-linux"):
+   text(sp,flags.next()??"")?=="--profile" else format
+   if events: text(sp,flags.next()??"")?=="--allocations" else format
+  else:
+   for s in ["--release","-O3"]: text(sp,flags.next()??"")?==s else format
+   if debug: text(sp,flags.next()??"")?=="-g" else format
+ flags.next()==none&&flags.ok() else format
+ _Identity{compiler source hash}
+
+_metadata(sp *pool.Pool,p *Profile,h const *map.Map<str,Span>,doc str)!format uses alloc mem:
+ text(sp,value(doc,h.get("schema"))??"")?=="qq.profile.v1" else format
+ p.method=text(sp,value(doc,h.get("method"))??"")?
+ p.unit=text(sp,value(doc,h.get("unit"))??"")?
+ if raw=value(doc,h.get("machine")): p.machine=text(sp,raw)?
+ events=p.method in "direct.allocations","c11.allocations"
+ if scope=value(doc,h.get("instrument")):
+  p.scoped=true
+  if scope!="\"\"": p.instrument=text(sp,scope)?
+ if events:
+  p.scoped else format
+  p.unit=="requested_bytes"&&h.has("allocations") else format
+  p.records=value(doc,h.get("records"))??""
+  p.records.len>0&&p.records[0]=='{' else format
+  for k in ["samples","threads","interval_ms","requested_seconds","frames","stacks","leaf_sites","pc_lines"]:
+   !h.has(k) else format
+ else:
+  !h.has("records") else format
+  p.samples=pos(value(doc,h.get("samples"))??"")?
+  p.threads=pos(value(doc,h.get("threads"))??"")?
+  p.threads<=p.samples else format
+  p.interval_ms=pos(value(doc,h.get("interval_ms"))??"")?
+  if p.method!="linux.sigprof"||h.has("requested_seconds"):
+   p.requested_seconds=pos(value(doc,h.get("requested_seconds"))??"")?
+ p.build=value(doc,h.get("build"))??""
+ p.run=value(doc,h.get("run"))??""
+ p.warnings=value(doc,h.get("warnings"))??""
+ warn=json.arr_iter(p.warnings)
+ while warn.next() as msg: msg[0]=='"' else format
+ warn.ok() else format
+ use f=fields(sp,p.run)?
+ user=uint_field(value(p.run,f.get("user_ns"))??"")?
+ system=uint_field(value(p.run,f.get("system_ns"))??"")?
+ system<=0xffffffffffffffff-user else format
+ for k in ["elapsed_ns","max_rss_bytes","stdout_bytes"]: _=uint_field(value(p.run,f.get(k))??"")?
+ _=digest(sp,value(p.run,f.get("stdout_sha256"))??"")?
+ if raw=value(doc,h.get("allocations")):
+  p.allocations=raw
+  use counts=fields(sp,raw)?
+  if events: counts.len==4 else format
+  for k in ["calls","alloc_calls","realloc_calls","requested_bytes"]: _=uint_field(value(raw,counts.get(k))??"")?
+ maps=json.arr_iter(value(doc,h.get("map_builds"))??"")
+ if p.method in "macos.sample","c11.allocations":
+  target=if events: "instrumented-c11" else: "native"
+  if !events:
+   p.unit=="thread_samples" else format
+   _uuid(text(sp,value(doc,h.get("image_uuid"))??"")?) else format
+   (value(doc,h.get("sample_uuid_verified"))??"") in "true","false" else format
+  id=_receipt(sp,p.build,target,false,events)?
+  for debug in [true,false]:
+   mapped=_receipt(sp,maps.next()??"","c11",debug,false)?
+   id.compiler==mapped.compiler&&id.source==mapped.source&&id.digest==mapped.digest else format
+ else:
+  if !events:
+   p.method in "linux.perf","linux.sigprof" else format
+   p.unit=="cpu_samples" else format
+  if events: p.instrument=="" else format
+  p.machine in "x86_64","aarch64" else format
+  _=_receipt(sp,p.build,pool.join2(sp,p.machine,"-linux"),false,events)?
+ maps.next()==none&&maps.ok() else format
+
+pkg label(sp *pool.Pool,f Frame) str uses alloc mem:
+ if f.file!="":
+  b=Buf{}
+  b.push(f.name)
+  b.push(" (")
+  b.push(f.file)
+  if f.line!=0 {b.push_byte(':');b.push_u64(f.line)}
+  b.push_byte(')')
+  return sp.take(&b)
+ if f.image in "","?","qq-profiled": return f.name
+ pool.join3(sp,f.image,"!",f.name)
+
+_source(f *Frame,linux bool) bool uses alloc:
+ if linux:
+  if f.start==0||f.line==0: return false
+  use key=Buf{}
+  key.push(f.symbol)
+  key.push("@0x")
+  key.push_hex(f.start)
+  return f.id==key.as_str()
+ if !str.starts_with(f.symbol,"qqf_")||f.symbol.len<=4: return false
+ for c in f.symbol[4..]: if c<'0'||c>'9': return false
+ str.starts_with(f.id,f.symbol)&&(f.symbol.len==f.id.len||f.id[f.symbol.len]=='@')
+
+_frames(sp *pool.Pool,linux bool,raw_data str) (Vec<Frame>,map.StrMap)!format uses alloc mem:
+ keys=map.str_new()
+ frames=vec.new<Frame>()
+ use ranges=vec.new<Span>()
+ image=""
+ it=json.obj_iter(raw_data)
+ while it.next() as pair:
+  k=decode(sp,pair.0)?
+  k!=""&&!keys.has(k) else format
+  use f=fields(sp,pair.1)?
+  !f.has("id")&&!f.has("self_samples")&&!f.has("inclusive_samples") else format
+  row=Frame{id=k raw=pair.1}
+  row.name=text(sp,value(pair.1,f.get("name"))??"")?
+  row.image=text(sp,value(pair.1,f.get("image"))??"")?
+  row.symbol=text(sp,value(pair.1,f.get("symbol"))??"")?
+  row.line=uint_field(value(pair.1,f.get("line"))??"0")?
+  row.column=uint_field(value(pair.1,f.get("column"))??"0")?
+  row.column==0||row.line>0 else format
+  if f.has("image_start")||f.has("image_end"):
+   row.start=pos(value(pair.1,f.get("image_start"))??"")?
+   row.end=pos(value(pair.1,f.get("image_end"))??"")?
+   row.end>row.start else format
+   ranges.push(Span{row.start row.end})
+  if file=value(pair.1,f.get("file")):
+   if file!="null":
+    row.file=text(sp,file)?
+    _source(&row,linux) else format
+  row.line==0||row.file!="" else format
+  if row.file!=""||row.start!=0:
+   image==""||image==row.image else format
+   image=row.image
+  if raw=value(pair.1,f.get("alias_count")):
+   row.alias_count=pos(raw)?
+   row.alias_count>=2&&row.line==0 else format
+  row.label=label(sp,row)
+  keys.set(k,frames.len)
+  frames.push(row)
+ it.ok() else format
+ ranges.sort_by_key(|r|r.start)
+ for i in 1..ranges.len: ranges[i-1].end<=ranges[i].start else format
+ (frames,keys)
+
+_aliases(sp *pool.Pool,frames const []Frame,keys const *map.StrMap,raw_data str) Vec<Alias>!format uses alloc:
+ aliases=vec.new<Alias>()
+ use seen=map.str_new()
+ objs=json.obj_iter(raw_data)
+ while objs.next() as pair:
+  k=decode(sp,pair.0)?
+  idx=keys.get(k) else fail format
+  count=frames[idx].alias_count
+  count>=2&&!seen.has(k) else format
+  seen.set(k,idx)
+  use symbols=map.str_new()
+  it=json.arr_iter(pair.1)
+  while it.next() as raw:
+   use f=fields(sp,raw)?
+   a=Alias{frame=idx}
+   a.symbol=text(sp,value(raw,f.get("symbol"))??"")?
+   !symbols.has(a.symbol) else format
+   symbols.set(a.symbol,1)
+   if name=value(raw,f.get("name")): a.name=text(sp,name)?
+   file=value(raw,f.get("file"))??"null"
+   if file!="null": a.file=text(sp,file)?
+   _=uint_field(value(raw,f.get("line"))??"0")?
+   aliases.push(a)
+  it.ok()&&symbols.len==count else format
+ objs.ok() else format
+ for row in frames: row.alias_count==0||seen.has(row.id) else format
+ aliases
+
+_paths(sp *pool.Pool,p *Profile,keys const *map.StrMap,raw_data str)!format uses alloc:
+ use seen=vec.zeros<uint>(p.frames.len)
+ total=0
+ stacks=json.arr_iter(raw_data)
+ while stacks.next() as raw:
+  pair=json.arr_iter(raw)
+  stack=json.arr_iter(pair.next()??"")
+  weight=pos(pair.next()??"")?
+  pair.next()==none&&pair.ok()&&weight<=p.samples-total else format
+  total+=weight
+  off=p.ids.len
+  empty=false
+  mapped=false
+  while stack.next() as sym:
+   k=text(sp,sym)?
+   idx=keys.get(k) else fail format
+   if k=="[no stack]": empty=true
+   if p.frames[idx].line!=0: mapped=true
+   p.ids.push(idx)
+   // One contribution per invocation path, even with recursion.
+   if seen[idx]!=total:
+    seen[idx]=total
+    p.frames[idx].inclusive+=weight
+  n=p.ids.len-off
+  stack.ok()&&n>0&&(!empty||n==1) else format
+  if mapped: p.mapped+=weight
+  leaf=p.ids[p.ids.len-1]
+  p.frames[leaf].own+=weight
+  p.paths.push(Path{off n weight})
+ stacks.ok()&&total==p.samples else format
+
+pkg Profile.coverage_warning() str:
+ if mapped>=samples-mapped: return ""
+ if mapped==0: return "No sampled stack contains a mapped QQ declaration."
+ "Fewer than half the samples include mapped QQ source."
+
+_triple(raw str) (str,str,str)!format:
+ it=json.arr_iter(raw)
+ a=it.next() else fail format
+ b=it.next() else fail format
+ c=it.next() else fail format
+ it.next()==none&&it.ok() else format
+ (a,b,c)
+
+_sites(sp *pool.Pool,p *Profile,leaves,source str)!format uses alloc:
+ use sums=vec.zeros<uint>(p.paths.len)
+ use pcs=map.u64_new()
+ // Zero is reserved for a grouped leaf with no exact PC.
+ p.locations.push(Location{})
+ it=json.arr_iter(leaves)
+ while it.next() as raw:
+  t=_triple(raw)?
+  i=uint_field(t.0)?
+  i<p.paths.len else format
+  path=p.paths[i]
+  n=pos(t.2)?
+  n<=path.weight-sums[i] else format
+  sums[i]+=n
+  leaf=p.ids[path.off+path.len-1]
+  f=p.frames[leaf]
+  f.start!=0 else format
+  addr=0
+  if t.1!="null":
+   addr=uint_field(t.1)?
+   f.start<=addr<f.end else format
+   if !pcs.has(addr):
+    pcs.set(addr,p.locations.len)
+    p.locations.push(Location{frame=leaf pc=addr})
+  p.sites.push(Site{i pcs.get(addr)??0 n})
+ it.ok() else format
+ for i,path in p.paths:
+  leaf=p.ids[path.off+path.len-1]
+  p.frames[leaf].start==0||sums[i]==path.weight else format
+ lines=json.arr_iter(source)
+ while lines.next() as raw:
+  t=_triple(raw)?
+  pc=pcs.get(uint_field(t.0)?) else fail format
+  p.locations[pc].line==0 else format
+  p.locations[pc].file=text(sp,t.1)?
+  p.locations[pc].line=pos(t.2)?
+ lines.ok() else format
+
+pkg parse(sp *pool.Pool,raw str) Profile!format uses alloc mem:
+ p=Profile{}
+ use h=fields(sp,raw)?
+ _metadata(sp,&p,&h,raw)?
+ for k in ["schema","method","unit","machine","build","attribution","map_builds","interval_ms",
+  "requested_seconds","threads","samples","image_uuid","sample_uuid_verified","run","allocations","instrument"]:
+  if v=value(raw,h.get(k)): p.header.push((k,v))
+ if p.records!="": return p
+ frames,keys=_frames(sp,p.method!="macos.sample",value(raw,h.get("frames"))??"")?
+ defer keys.close()
+ aliases=_aliases(sp,frames[..],&keys,value(raw,h.get("shared_symbols"))??"{}")?
+ drop_val(&p.frames)
+ p.frames=frames
+ drop_val(&p.aliases)
+ p.aliases=aliases
+ stacks=value(raw,h.get("stacks"))??""
+ leaves=value(raw,h.get("leaf_sites"))??"[]"
+ lines=value(raw,h.get("pc_lines"))??"[]"
+ _paths(sp,&p,&keys,stacks)?
+ _sites(sp,&p,leaves,lines)?
+ p

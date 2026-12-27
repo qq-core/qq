@@ -1,0 +1,301 @@
+/// Rank weighted samples. A focus selects whole stacks but percentages keep the original denominator.
+import prof_data: Profile,Frame,Path,Location
+import pool
+import std/json
+
+struct _Count: own,inclusive,seen uint,selected,possible bool
+struct _Rank: id str,index,n,pc uint
+
+struct _Summary:
+ matched,possible,leaves,unresolved,empty,shared,located,grouped uint
+ counts Vec<_Count>
+ paths Vec<Path>
+ sites Vec<_Rank>
+
+_Summary.close() uses alloc:
+ counts.close()
+ paths.close()
+ sites.close()
+
+_select(p const *Profile,focus str) _Summary uses alloc:
+ s=_Summary{counts=vec.filled<_Count>(p.frames.len,_Count{})}
+ use hits=vec.zeros<byte>(p.paths.len)
+ for i,f in p.frames:
+  chosen=focus==""||str.contains(f.id,focus)||str.contains(f.label,focus)
+  if chosen: s.counts[i]=_Count{own=f.own inclusive=f.inclusive selected=true}
+ if focus!="":
+  for a in p.aliases:
+   if str.contains(a.symbol,focus)||str.contains(a.name,focus)||str.contains(a.file,focus):
+    s.counts[a.frame].possible=true
+ for i,path in p.paths:
+  ids=p.ids[path.off..path.off+path.len]
+  n=path.weight
+  leaf=ids[ids.len-1]
+  unresolved=false
+  shared=false
+  matched=false
+  possible=false
+  for idx in ids:
+   f=p.frames[idx]
+   if f.line==0&&str.starts_with(f.id,"qqf_"): unresolved=true
+   if f.alias_count!=0: shared=true
+   if s.counts[idx].selected: matched=true
+   if s.counts[idx].possible: possible=true
+  if p.frames[leaf].line!=0: s.leaves+=n
+  if p.frames[leaf].id=="[no stack]": s.empty+=n
+  if unresolved: s.unresolved+=n
+  if shared: s.shared+=n
+  if !matched:
+   if possible: s.possible+=n
+   continue
+  hits[i]=1
+  s.paths.push(path)
+  s.matched+=n
+  // Every selected function retains its full cost. Descendants count only under this focus.
+  if focus!="":
+   if !s.counts[leaf].selected: s.counts[leaf].own+=n
+   for idx in ids:
+    if !s.counts[idx].selected&&s.counts[idx].seen!=i+1:
+     s.counts[idx].inclusive+=n
+     s.counts[idx].seen=i+1
+ use counts=vec.zeros<uint>(p.locations.len)
+ for site in p.sites:
+  if hits[site.path]!=0: counts[site.pc]+=site.weight
+ s.grouped=counts[0]
+ for i in 1..counts.len:
+  n=counts[i]
+  if n==0: continue
+  s.located+=n
+  loc=p.locations[i]
+  s.sites.push(_Rank{p.frames[loc.frame].id i n loc.pc})
+ s
+
+_path_cmp(p const *Profile,a,b Path) int:
+ n=a.len
+ n min=b.len
+ for i..n:
+  x=p.ids[a.off+i]
+  y=p.ids[b.off+i]
+  if x!=y: return str.cmp(p.frames[x].id,p.frames[y].id)
+ if a.len<b.len: -1 elif a.len>b.len: 1 else: 0
+
+_fold(p const *Profile,path Path,b *Buf) uses alloc:
+ for i..path.len:
+  if i!=0: b.push_byte(';')
+  for c in p.frames[p.ids[path.off+i]].label:
+   b.push_byte(if c==';': ',' elif c in '\r','\n': ' ' else: c)
+ b.push(f" {path.weight}\n")
+
+_paths(p const *Profile,paths *Vec<Path>,folded *Buf,export_stacks bool) uses alloc:
+ paths.sort_by(|a,b|_path_cmp(p,*a,*b))
+ n=0
+ for i..paths.len:
+  row=paths[i]
+  if n>0&&_path_cmp(p,paths[n-1],row)==0: paths[n-1].weight+=row.weight
+  else:
+   paths[n]=row
+   n++
+ paths.truncate(n)
+ if export_stacks:
+  for path in paths: _fold(p,path,folded)
+ paths.sort_by(|a,b|if a.weight>b.weight: -1 elif a.weight<b.weight: 1 else: _path_cmp(p,*a,*b))
+
+_rank(a,b _Rank) int:
+ if a.n!=b.n: return if a.n>b.n: -1 else: 1
+ if a.id!=b.id: return str.cmp(a.id,b.id)
+ if a.pc<b.pc: -1 elif a.pc>b.pc: 1 else: 0
+
+_begin(b *Buf,k str) uses alloc:
+ b.push_byte(',')
+ json.push_str(b,k)
+ b.push(":[")
+
+_row(b *Buf,f Frame,c _Count) uses alloc:
+ b.push_byte('{')
+ json.push_kv_str(b,true,"id",f.id)
+ b.push_byte(',')
+ b.push(f.raw[1..f.raw.len-1])
+ json.push_kv_u64(b,false,"self_samples",c.own)
+ json.push_kv_u64(b,false,"inclusive_samples",c.inclusive)
+ b.push_byte('}')
+
+_percent(b *Buf,n,total uint) uses alloc:
+ pct=100.0*(n as f64)/(total as f64)
+ if pct<10.0: b.push_byte(' ')
+ if pct<100.0: b.push_byte(' ')
+ b.push_fixed(pct,2)
+
+_rows(p const *Profile,s const *_Summary,k str,top uint,b *Buf,as_json bool) uses alloc:
+ use order=vec.new<_Rank>()
+ for i,c in s.counts:
+  if c.selected==(k=="descendants"): continue
+  n=if k=="inclusive": c.inclusive else: c.own
+  if n>0: order.push(_Rank{p.frames[i].id i n 0})
+ order.sort_by(|a,b|_rank(*a,*b))
+ if as_json: _begin(b,k)
+ elif order.len>0: b.push(f"\nRanked by {k}\n    self      incl     self%    incl%    function (source)\n")
+ top min=order.len
+ for i..top:
+  idx=order[i].index
+  f=p.frames[idx]
+  c=s.counts[idx]
+  if as_json:
+   if i>0: b.push_byte(',')
+   _row(b,f,c)
+  else:
+   b.push(f"{c.own:8d}  {c.inclusive:8d}    ")
+   _percent(b,c.own,p.samples)
+   b.push("   ")
+   _percent(b,c.inclusive,p.samples)
+   b.push("    ")
+   pool.push_term_esc(b,f.label)
+   b.push_byte('\n')
+ if as_json: b.push_byte(']')
+
+_site(b *Buf,f Frame,loc Location,n uint,as_json bool) uses alloc:
+ delta=loc.pc-f.start
+ if as_json:
+  b.push_byte('{')
+  json.push_kv_str(b,true,"id",f.id)
+  json.push_kv_str(b,false,"name",f.label)
+  json.push_kv_u64(b,false,"image_offset",loc.pc)
+  json.push_kv_u64(b,false,"symbol_offset",delta)
+  json.push_kv_u64(b,false,"self_samples",n)
+  if loc.line!=0:
+   json.push_kv_str(b,false,"file",loc.file)
+   json.push_kv_u64(b,false,"line",loc.line)
+  b.push_byte('}')
+ else:
+  b.push(f"{n:8d}   image +0x{loc.pc:x}   ")
+  pool.push_term_esc(b,f.id)
+  b.push(f" +{delta}   ")
+  pool.push_term_esc(b,f.label)
+  if loc.line!=0:
+   b.push("   ")
+   pool.push_term_esc(b,loc.file)
+   b.push(f":{loc.line}")
+  b.push_byte('\n')
+
+_sites(p const *Profile,s *_Summary,top uint,b *Buf,as_json bool) uses alloc:
+ if as_json: _begin(b,"sites")
+ elif s.located+s.grouped>0: b.push(f"\nNative leaves   exact PC {s.located}   grouped PCs {s.grouped}\n")
+ s.sites.sort_by(|a,b|_rank(*a,*b))
+ top min=s.sites.len
+ for i..top:
+  if as_json&&i>0: b.push_byte(',')
+  row=s.sites[i]
+  loc=p.locations[row.index]
+  _site(b,p.frames[loc.frame],loc,row.n,as_json)
+ if as_json: b.push_byte(']')
+
+_display_paths(p const *Profile,s const *_Summary,top uint,b *Buf,as_json bool) uses alloc:
+ if as_json: _begin(b,"paths")
+ else: b.push("\nHottest paths, caller first\n")
+ top min=s.paths.len
+ for i..top:
+  path=s.paths[i]
+  if as_json:
+   if i>0: b.push_byte(',')
+   b.push(f"{{\"samples\":{path.weight},\"stack\":[")
+  else: b.push(f"{path.weight:8d}   ")
+  j=0
+  while j<path.len:
+   if j>0: b.push(if as_json: "," else: " > ")
+   if path.len>32&&j==8:
+    if as_json: b.push_byte('"')
+    b.push(f"[{path.len-32} frames omitted]")
+    if as_json: b.push_byte('"')
+    j=path.len-24
+    continue
+   label=p.frames[p.ids[path.off+j]].label
+   if as_json: json.push_str(b,label)
+   else: pool.push_term_esc(b,label)
+   j++
+  if as_json: b.push("]}")
+  else: b.push_byte('\n')
+ if as_json: b.push_byte(']')
+
+_metadata(p const *Profile,s const *_Summary,focused bool,b *Buf) uses alloc:
+ b.push_byte('{')
+ for i,pair in p.header:
+  if i>0: b.push_byte(',')
+  json.push_str(b,pair.0)
+  b.push_byte(':')
+  b.push(pair.1)
+ _=json.push_kv_f64(b,false,"sample_resolution_pct",100.0/(p.samples as f64))
+ json.push_kv_u64(b,false,"located_samples",s.located)
+ json.push_kv_u64(b,false,"grouped_samples",s.grouped)
+ json.push_kv_u64(b,false,"matched_samples",s.matched)
+ json.push_kv_u64(b,false,"shared_samples",s.shared)
+ json.push_kv_u64(b,false,"source_samples",p.mapped)
+ json.push_kv_u64(b,false,"source_leaf_samples",s.leaves)
+ json.push_kv_u64(b,false,"unresolved_samples",s.unresolved)
+ json.push_kv_u64(b,false,"empty_samples",s.empty)
+ if focused: json.push_kv_u64(b,false,"possible_shared_samples",s.possible)
+
+_number(raw,key str) uint:
+ n=str.parse_u64_strict(json.obj_get(raw,key)??"") !_: return 0
+ n
+
+_text(p const *Profile,s const *_Summary,b *Buf) uses alloc:
+ unit=if p.unit=="cpu_samples": "CPU samples" else: "thread samples"
+ suffix=if p.threads==1: "thread" else: "threads"
+ b.push(f"{p.method}   {s.matched}/{p.samples} {unit}   {p.threads} sampled {suffix}   interval {p.interval_ms} ms\n")
+ b.push("Child   elapsed ")
+ b.push_fixed((_number(p.run,"elapsed_ns") as f64)/1000000.0,2)
+ b.push(" ms   CPU ")
+ cpu=(_number(p.run,"user_ns") as f64)+(_number(p.run,"system_ns") as f64)
+ b.push_fixed(cpu/1000000.0,2)
+ b.push(" ms   peak RSS ")
+ b.push_fixed((_number(p.run,"max_rss_bytes") as f64)/1048576.0,2)
+ b.push(" MiB   build ")
+ use digest=json.obj_get_str(p.build,"artifact_sha256")??Buf{}
+ b.push_line(digest.as_str()[..12])
+ b.push(f"All samples   QQ source {p.mapped}   QQ leaves {s.leaves}   unresolved QQ {s.unresolved}   empty {s.empty}\n")
+ if p.allocations!="":
+  calls=_number(p.allocations,"calls")
+  requested=_number(p.allocations,"requested_bytes")
+  b.push(f"Allocations   {calls} calls   {requested} requested bytes\n")
+
+_warning(b *Buf,msg str,first,as_json bool) uses alloc:
+ if as_json:
+  if !first: b.push_byte(',')
+  json.push_str(b,msg)
+ else:
+  b.push("Warning   ")
+  pool.push_term_esc(b,msg)
+  b.push_byte('\n')
+
+_warnings(p const *Profile,s const *_Summary,b *Buf,as_json bool) uses alloc:
+ if as_json: _begin(b,"warnings")
+ it=json.arr_iter(p.warnings)
+ first=true
+ use msg=Buf{}
+ while it.next() as raw:
+  msg.clear()
+  parser=json.parser(raw)
+  if parser.parse_str(&msg):
+   _warning(b,msg.as_str(),first,as_json)
+   first=false
+ text=p.coverage_warning()
+ if text!="":
+  _warning(b,text,first,as_json)
+  first=false
+ if s.possible>0:
+  msg.clear()
+  msg.push(f"{s.possible} additional samples may match shared code. Attribution is ambiguous.")
+  _warning(b,msg.as_str(),first,as_json)
+ if as_json: b.push_byte(']')
+
+pkg render(p const *Profile,top uint,focus str,as_json bool,out,folded *Buf,export_stacks bool) uses alloc mem:
+ use summary=_select(p,focus)
+ _paths(p,&summary.paths,folded,export_stacks)
+ if as_json: _metadata(p,&summary,focus!="",out)
+ else: _text(p,&summary,out)
+ _warnings(p,&summary,out,as_json)
+ _rows(p,&summary,"self",top,out,as_json)
+ _rows(p,&summary,"inclusive",top,out,as_json)
+ if focus!="": _rows(p,&summary,"descendants",top,out,as_json)
+ _sites(p,&summary,top,out,as_json)
+ _display_paths(p,&summary,top,out,as_json)
+ if as_json: out.push("}\n")

@@ -1,0 +1,224 @@
+/// Opt-in telemetry for direct Linux AArch64 programs.
+import a64_asm.*
+import a64_linux: svc,retry
+import a64_rt: emit_glob_addr
+import linux_abi.*
+
+const _SETITIMER=103
+const _GETRUSAGE=165
+const _GETTID=178
+const _PROCESS_VM_READV=270
+
+pkg request(g *a64_gen.AGen,id uint) uses alloc:
+ off=prof_native.counter_offset(g.fn_end.len,g.sm.fns.len)
+ if id==a64_rt.RT_ALLOC:
+  count(&g.a,off+8)
+  count(&g.a,off+24,0)
+ else:
+  count(&g.a,off+16)
+  count(&g.a,off+24,1)
+
+// Only x15..x17 are scratch at an instrumented call. Keep the original
+// operand for retries and preserve all argument registers and flags.
+pkg count(a *Asm,off uint,reg uint=ast.NO) uses alloc:
+ emit_glob_addr(a,15,off)
+ again=a.pos()
+ a.ldaxr(16,15)
+ if reg==ast.NO: a.add_imm(16,16,1)
+ else: a.add(16,16,reg)
+ a.stlxr(17,16,15)
+ a.cbnz(17,(again as int)-(a.pos() as int))
+
+// Write the whole record (x1, x2) with one syscall. Retry only on EINTR.
+// A short write invalidates the descriptor for the final trailer.
+_write(a *Asm,fd_off uint) uses alloc:
+ emit_glob_addr(a,15,fd_off)
+ a.ldar(0,15)
+ retry(a,SYS_WRITE)
+ a.cmp(0,2)
+ a.b_cc(CC_EQ,3)
+ a.movn(9,0,0)
+ a.stlr(9,15)
+
+_timer(a *Asm,on bool) uses alloc:
+ if on: a.movz(9,1000,0)
+ // struct itimerval contains two {seconds, microseconds} pairs.
+ usec=if on: 9 else: 31
+ a.stp_off(31,usec,SP,32)
+ a.stp_off(31,usec,SP,48)
+ a.movz(0,2,0) // ITIMER_PROF
+ a.add_imm(1,SP,32)
+ a.movz(2,0,0)
+ svc(a,_SETITIMER)
+
+// Read one worker frame through the kernel. A failed or short read ends
+// the chain without losing the interrupted PC or any complete callers.
+_worker(a *Asm) uint uses alloc:
+ a.add_imm(0,SP,32)
+ a.movz(1,16,0)
+ a.stp_off(0,1,SP,0)
+ a.stp_off(13,1,SP,16)
+ a.mov_reg(0,11) // getpid() of this process
+ a.mov_sp(1,SP)
+ a.movz(2,1,0)
+ a.add_imm(3,SP,16)
+ a.movz(4,1,0)
+ a.movz(5,0,0)
+ svc(a,_PROCESS_VM_READV)
+ a.cmp_imm(0,16)
+ failed=a.reserve()
+ a.ldp_off(16,15,SP,32)
+ failed
+
+_handler(a *Asm,argc_off,fd_off uint) uses alloc:
+ // Two iovecs, a frame pair, then {depth, tid, pc[128]}.
+ a.sub_imm(SP,SP,1088)
+ // Linux ucontext_t in x2. sigcontext starts at 176, followed by the
+ // fault address, x0..x30, saved SP and PC.
+ a.ldr_uoff(7,2,4,24)
+ a.ldr_uoff(13,2,8,416)
+ a.ldp_off(12,15,2,432)
+ a.add_imm(17,SP,64)
+ a.str_uoff(15,17,8,0)
+ a.movz(9,1,0)
+ svc(a,_GETTID)
+ a.mov_reg(10,0)
+ // On an alternate signal stack, SP cannot bound a main stack frame.
+ alternate=a.reserve()
+ svc(a,SYS_GETPID)
+ a.mov_reg(11,0)
+
+ // The adjusted argv is initial SP + 16. On the main thread, accept
+ // aligned frame pairs entirely between the interrupted SP and initial SP.
+ // Workers have a 2 MiB stack and use a checked read for every pair.
+ emit_glob_addr(a,14,argc_off+8)
+ a.ldr_uoff(14,14,8,0)
+ a.sub_imm(14,14,32)
+ a.add_imm_lsl12(6,12,(THREAD_MAP-THREAD_GUARD)>>12)
+ a.sub_imm(6,6,16)
+ a.cmp(10,11)
+ a.csel(14,14,6,CC_EQ)
+ loop=a.pos()
+ a.cmp(13,12)
+ below=a.reserve()
+ a.cmp(13,14)
+ above=a.reserve()
+ a.tst_imm(13,encode_logical_imm(15))
+ misaligned=a.reserve()
+ a.cmp(10,11)
+ worker=a.reserve()
+ a.ldp_off(16,15,13,0)
+ got=a.reserve()
+ a.patch_cc_here(worker,CC_NE)
+ failed=_worker(a)
+ a.patch_b_here(got)
+ // A zero parent marks the entry frame. Its LR leads to the launcher.
+ root=a.reserve()
+ no_lr=a.reserve()
+ a.str_reg_lsl3(15,17,9)
+ a.add_imm(9,9,1)
+ a.add_imm(12,13,16)
+ a.mov_reg(13,16)
+ a.cmp_imm(9,128)
+ a.b_cc(CC_LO,(loop as int)-(a.pos() as int))
+ a.patch_cc_here(below,CC_LO)
+ a.patch_cc_here(above,CC_HI)
+ a.patch_cc_here(misaligned,CC_NE)
+ a.patch_cc_here(failed,CC_NE)
+ a.patch_cbz_here(root,16)
+ a.patch_cbz_here(no_lr,15)
+ a.patch_tbnz_here(alternate,7,0) // uc_stack.ss_flags & SS_ONSTACK
+ a.stp_off(9,10,SP,48)
+ a.add_imm(1,SP,48)
+ a.movz(2,16,0)
+ a.add_lsl(2,2,9,3)
+ _write(a,fd_off)
+ a.add_imm(SP,SP,1088)
+ a.ret()
+
+// For the wrapper, stack bytes 0..24 save the caller and child status.
+// The zero at 24 prefixes the first five words of getrusage at 32..176.
+pkg entry(a *Asm,rt *a64_rt.RtOut,main_pos,fd_off,counter_bytes uint) uint uses alloc:
+ argc_off=rt.argc_off
+ sampling=counter_bytes==0
+ handler=a.pos()
+ if sampling: _handler(a,argc_off,fd_off)
+ start=a.pos()
+ a.stp_pre(FP,LR,SP,-176)
+ emit_glob_addr(a,9,argc_off)
+ a.ldp_off(10,11,9,0)
+ a.cmp_imm(10,2)
+ no_arg=a.reserve()
+ // Consume a private first argument without shifting the environment.
+ a.ldp_off(12,1,11,0)
+ a.str_uoff(12,11,8,8)
+ a.sub_imm(10,10,1)
+ a.add_imm(11,11,8)
+ a.stp_off(10,11,9,0)
+ a.movn(0,a64_linux.AT_FDCWD_INV,0)
+ a.mov_imm64(2,O_CLOEXEC|0xc1) // O_CREAT | O_EXCL | O_WRONLY
+ a.movz(3,0o600,0)
+ retry(a,SYS_OPENAT)
+ a.cmp_imm(0,0)
+ no_file=a.reserve()
+ emit_glob_addr(a,9,fd_off)
+ a.stlr(0,9)
+ no_action=0
+ no_timer=0
+ if sampling:
+  a.adr(9,((handler as int)-(a.pos() as int))*4)
+  a.mov_imm64(10,0x10000004) // SA_RESTART | SA_SIGINFO
+  a.stp_off(9,10,SP,32)
+  a.stp_off(31,31,SP,48)
+  a.movz(0,27,0) // SIGPROF
+  a.add_imm(1,SP,32)
+  a.movz(2,0,0)
+  a.movz(3,8,0)
+  svc(a,SYS_RT_SIGACTION)
+  no_action=a.reserve()
+  _timer(a,true)
+  no_timer=a.reserve()
+ // The hosted entry stores argc and argv from the first two registers.
+ emit_glob_addr(a,9,argc_off)
+ a.ldp_off(0,1,9,0)
+ a.bl_pos(main_pos)
+ // Both main and os.exit supply the status in x0.
+ exit=rt.rt_pos[a64_rt.RT_EXIT]
+ if exit!=ast.NO:
+  returned=a.reserve()
+  rt.rt_pos[a64_rt.RT_EXIT]=a.pos()
+  a.stp_pre(FP,LR,SP,-176)
+  a.patch_b_here(returned)
+ a.stp_off(0,31,SP,16)
+ still_on=0
+ if sampling:
+  _timer(a,false)
+  still_on=a.reserve()
+ a.movz(0,0,0)
+ a.add_imm(1,SP,32)
+ svc(a,_GETRUSAGE)
+ no_usage=a.reserve()
+ a.add_imm(1,SP,24)
+ a.movz(2,48,0)
+ _write(a,fd_off)
+ if !sampling:
+  emit_glob_addr(a,1,0)
+  a.mov_imm64(2,counter_bytes)
+  _write(a,fd_off)
+ short=a.reserve()
+ a.ldr_uoff(0,SP,8,16)
+ done=a.reserve()
+ a.patch_cc_here(no_arg,CC_LO)
+ a.patch_cc_here(no_file,CC_LT)
+ if sampling:
+  a.patch_cbnz_here(no_action,0)
+  a.patch_cbnz_here(no_timer,0)
+  a.patch_cbnz_here(still_on,0)
+ a.patch_cbnz_here(no_usage,0)
+ a.patch_cc_here(short,CC_NE)
+ a.movz(0,125,0)
+ a.patch_b_here(done)
+ a.ldp_post(FP,LR,SP,176)
+ if exit==ast.NO: a.ret()
+ else: a.b((exit as int)-(a.pos() as int))
+ start

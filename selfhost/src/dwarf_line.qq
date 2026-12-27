@@ -62,6 +62,18 @@ _file(sm const *tys.Sema,id uint,b *Buf,root str,sp *pool.Pool) uses alloc mem:
   trap_table.label(sm,id,b)
  else: trap_table.append_clean(b,f.path)
 
+// Diagnostic counters use the same file names as the sampled line program.
+pkg source_labels(sm const *tys.Sema,sp *pool.Pool) Vec<str> uses io alloc mem:
+ use cwd=working_dir(sm.ctx)
+ root=_root(sm.ctx,cwd.as_str(),sp)
+ use text=str.buf_new()
+ files=vec.with_cap<str>(sm.ctx.files.len)
+ for id..sm.ctx.files.len:
+  text.clear()
+  _file(sm,id,&text,root,sp)
+  files.push(sp.dup(text.as_str()))
+ files
+
 // DW_LNS_advance_line is signed. Typical adjacent rows use one special opcode
 // for both deltas, with line_base = -5, line_range = 14 and opcode_base = 13.
 _row(b *Buf,pc uint,delta int) uses alloc:

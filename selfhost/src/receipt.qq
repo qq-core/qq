@@ -167,7 +167,7 @@ _source_sha256(sp *Pool, ctx const *Ctx, files *Vec<str>) str uses alloc:
   _hash_u64_le(&h, src.len); h.update_str(src)
  _finish_hex(sp, &h)
 
-_bytes_sha256(sp *Pool, data str) str uses alloc:
+pkg bytes_sha256(sp *Pool, data str) str uses alloc:
  h = crypto.sha256_init()
  h.update_str(data)
  _finish_hex(sp, &h)
@@ -175,7 +175,7 @@ _bytes_sha256(sp *Pool, data str) str uses alloc:
 /// Writes canonical verification receipt JSON to `rpath` (or stdout when `rpath == "-"`).
 write_receipt(sp *Pool, sm *tys.Sema, files *Vec<str>, tgt str, release, verified bool, vres McVerifyRes, art str, rpath str, roots ?const *Vec<uint> = none) bool uses io alloc mem:
  src_hex = _source_sha256(sp, sm.ctx, files)
- art_hex = _bytes_sha256(sp, art)
+ art_hex = bytes_sha256(sp, art)
  use ax = safety_axioms.collect(sp, sm, files, roots)
  use empty_live = vec.new<bool>()
  pr = 0; rt = 0

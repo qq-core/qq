@@ -5,6 +5,7 @@ pkg usage(error bool=false) uses io:
  write(cli_aux.qq_version())
  write(help_commands.OVERVIEW)
  write("pkg-audit [--json]\n")
+ write("profile FILE.qq [--allocations] [--save PATH]\n")
 
 /// Explicit help can also describe the top-level help and version actions.
 pkg cmd_help(cmd str) int uses io:

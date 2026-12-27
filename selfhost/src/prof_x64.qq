@@ -1,0 +1,237 @@
+/// Linux x86-64 profiling instrumentation. No runtime code or data when disabled.
+import x64_asm.*
+import x64_rt_linux: lea_glob,sys,SYS_WRITE,SYS_RT_SIGACTION
+
+const _SETITIMER=38
+const _GETRUSAGE=98
+const _GETTID=186
+const _GETPID=39
+const _PROCESS_VM_READV=310
+
+// Neither scratch register carries an argument in the System V calling convention.
+pkg count(a *Asm,off uint,reg uint=ast.NO) uses alloc:
+ lea_glob(a,R11,off)
+ if reg==ast.NO: a.mov_ri64(R10,1)
+ else: a.mov_rr(R10,reg)
+ a.lock_xadd(R11,R10)
+
+_retry(a *Asm,n uint) uses alloc:
+ again=a.pos()
+ sys(a,n)
+ a.cmp_i(RAX,-4)
+ a.jcc_pos(CC_E,again)
+
+// Emit one complete record. A short write invalidates the final trailer.
+// A single write keeps samples on simultaneous threads from interleaving.
+_write(a *Asm,fd_off uint) uses alloc:
+ lea_glob(a,R8,fd_off)
+ a.load(RDI,R8,0,8)
+ _retry(a,SYS_WRITE)
+ a.cmp(RAX,RDX)
+ full=a.jcc_rel32(CC_E)
+ a.mov_ri64(RAX,0xffffffffffffffff)
+ a.store(R8,0,RAX,8)
+ a.patch_here(full)
+
+_timer(a *Asm,on bool) uses alloc:
+ // struct itimerval holds two {seconds, microseconds} pairs.
+ a.mov_ri64(RDX,0)
+ a.mov_ri64(RAX,if on: 1000 else: 0)
+ a.store(RSP,16,RDX,8)
+ a.store(RSP,24,RAX,8)
+ a.store(RSP,32,RDX,8)
+ a.store(RSP,40,RAX,8)
+ a.mov_ri64(RDI,2) // ITIMER_PROF
+ a.lea(RSI,RSP,16)
+ sys(a,_SETITIMER)
+ a.test_(RAX,RAX)
+
+// The runtime can temporarily use a register for a different purpose.
+// Ask the kernel to copy a complete frame pair on unknown worker stacks.
+_worker(a *Asm) uint uses alloc:
+ a.lea(RAX,RSP,32)
+ a.mov_ri64(RDX,16)
+ a.store(RSP,0,RAX,8)
+ a.store(RSP,8,RDX,8)
+ a.store(RSP,16,R12,8)
+ a.store(RSP,24,RDX,8)
+ a.mov_rr(RDI,RBX)
+ a.mov_rr(RSI,RSP)
+ a.mov_ri64(RDX,1)
+ a.lea(R10,RSP,16)
+ a.mov_ri64(R8,1)
+ a.mov_ri64(R9,0)
+ sys(a,_PROCESS_VM_READV)
+ a.cmp_i(RAX,16)
+ failed=a.jcc_rel32(CC_NE)
+ a.load(RAX,RSP,32,8)
+ a.load(RDX,RSP,40,8)
+ failed
+
+_handler(a *Asm,argc_off,fd_off uint) uses alloc:
+ // Two iovecs, a frame pair, then {depth, tid, pc[128]}.
+ // Keep the normal return convention visible to the machine code verifier.
+ for r in [RBP,RBX,R12,R13,R14,R15]: a.push(r)
+ a.sub_i(RSP,1088)
+ a.load(R12,RDX,120,8) // ucontext.gregs[REG_RBP]
+ a.load(R13,RDX,160,8) // REG_RSP
+ a.load(RAX,RDX,168,8) // REG_RIP
+ a.store(RSP,64,RAX,8)
+ a.load(R14,RDX,24,4) // uc_stack.ss_flags
+ a.mov_ri64(R15,1)
+ sys(a,_GETTID)
+ a.mov_rr(RBP,RAX)
+ sys(a,_GETPID)
+ a.mov_rr(RBX,RAX)
+ a.test_i(R14,1)
+ alternate=a.jcc_rel32(CC_NE)
+ // The shifted argv is initial SP + 16. Read aligned pairs only between
+ // the interrupted SP and the top of the main stack.
+ lea_glob(a,R14,argc_off+8)
+ a.load(R14,R14,0,8)
+ a.sub_i(R14,32)
+ a.cmp(RBX,RBP)
+ main_thread=a.jcc_rel32(CC_E)
+ a.lea(R14,R13,(linux_abi.THREAD_MAP-linux_abi.THREAD_GUARD-16) as int)
+ a.patch_here(main_thread)
+ loop=a.pos()
+ a.cmp(R12,R13)
+ below=a.jcc_rel32(CC_B)
+ a.cmp(R12,R14)
+ above=a.jcc_rel32(CC_A)
+ a.test_i(R12,15)
+ misaligned=a.jcc_rel32(CC_NE)
+ a.cmp(RBX,RBP)
+ worker=a.jcc_rel32(CC_NE)
+ a.load(RAX,R12,0,8)
+ a.load(RDX,R12,8,8)
+ got=a.jmp_rel32()
+ a.patch_here(worker)
+ failed=_worker(a)
+ a.patch_here(got)
+ a.test_(RAX,RAX)
+ root=a.jcc_rel32(CC_E)
+ a.test_(RDX,RDX)
+ no_pc=a.jcc_rel32(CC_E)
+ a.store_idx(RSP,R15,3,64,RDX,8)
+ a.add_i(R15,1)
+ a.lea(R13,R12,16)
+ a.mov_rr(R12,RAX)
+ a.cmp_i(R15,128)
+ a.jcc_pos(CC_B,loop)
+ a.patch_here(alternate)
+ a.patch_here(below)
+ a.patch_here(above)
+ a.patch_here(misaligned)
+ a.patch_here(failed)
+ a.patch_here(root)
+ a.patch_here(no_pc)
+ a.store(RSP,48,R15,8)
+ a.store(RSP,56,RBP,8)
+ a.lea(RSI,RSP,48)
+ a.mov_rr(RDX,R15)
+ a.shl_i(RDX,3)
+ a.add_i(RDX,16)
+ _write(a,fd_off)
+ a.add_i(RSP,1088)
+ for r in [R15,R14,R13,R12,RBX,RBP]: a.pop(r)
+ a.ret_()
+
+pkg entry(a *Asm,rt *x64_rt_linux.RtOut,main_pos,fd_off,counter_bytes uint) uint uses alloc:
+ argc_off=rt.argc_off
+ sampling=counter_bytes==0
+ restorer=a.pos()
+ if sampling: sys(a,15) // rt_sigreturn
+ handler=a.pos()
+ if sampling: _handler(a,argc_off,fd_off)
+ start=a.pos()
+ // status, trailer marker, rusage, then eight bytes of alignment padding.
+ a.sub_i(RSP,168)
+ lea_glob(a,R9,argc_off)
+ a.load(RAX,R9,0,8)
+ a.cmp_i(RAX,2)
+ no_arg=a.jcc_rel32(CC_B)
+ // Replace the private first argument with argv[0]. envp stays in place.
+ a.load(RDX,R9,8,8)
+ a.load(RSI,RDX,8,8)
+ a.load(RDI,RDX,0,8)
+ a.store(RDX,8,RDI,8)
+ a.sub_i(RAX,1)
+ a.add_i(RDX,8)
+ a.store(R9,0,RAX,8)
+ a.store(R9,8,RDX,8)
+ a.mov_ri64(RDI,0xffffffffffffff9c) // AT_FDCWD
+ a.mov_ri64(RDX,0x800c1) // O_CLOEXEC | O_CREAT | O_EXCL | O_WRONLY
+ a.mov_ri64(R10,0o600)
+ _retry(a,257) // openat
+ a.test_(RAX,RAX)
+ no_file=a.jcc_rel32(CC_S)
+ lea_glob(a,R9,fd_off)
+ a.store(R9,0,RAX,8)
+ no_action=0
+ no_timer=0
+ if sampling:
+  p=a.lea_rip(RAX)
+  _=a.patch_rel32(p,handler)
+  a.store(RSP,16,RAX,8)
+  a.mov_ri64(RAX,0x14000004) // SA_RESTART | SA_RESTORER | SA_SIGINFO
+  a.store(RSP,24,RAX,8)
+  p=a.lea_rip(RAX)
+  _=a.patch_rel32(p,restorer)
+  a.store(RSP,32,RAX,8)
+  a.mov_ri64(RDX,0)
+  a.store(RSP,40,RDX,8)
+  a.mov_ri64(RDI,27) // SIGPROF
+  a.lea(RSI,RSP,16)
+  a.mov_ri64(R10,8)
+  sys(a,SYS_RT_SIGACTION)
+  a.test_(RAX,RAX)
+  no_action=a.jcc_rel32(CC_NE)
+  _timer(a,true)
+  no_timer=a.jcc_rel32(CC_NE)
+ a.call_pos(main_pos)
+ // Route explicit os.exit through the same final write as a return from main.
+ exit=rt.rt_pos[RT_EXIT]
+ if exit!=ast.NO:
+  returned=a.jmp_rel32()
+  rt.rt_pos[RT_EXIT]=a.pos()
+  a.sub_i(RSP,168)
+  a.mov_rr(RAX,RDI)
+  a.patch_here(returned)
+ a.store(RSP,0,RAX,8)
+ still_on=0
+ if sampling:
+  _timer(a,false)
+  still_on=a.jcc_rel32(CC_NE)
+ a.mov_ri64(RDI,0) // RUSAGE_SELF
+ a.store(RSP,8,RDI,8)
+ a.lea(RSI,RSP,16)
+ sys(a,_GETRUSAGE)
+ a.test_(RAX,RAX)
+ no_usage=a.jcc_rel32(CC_NE)
+ a.lea(RSI,RSP,8)
+ a.mov_ri64(RDX,48)
+ _write(a,fd_off)
+ if !sampling:
+  lea_glob(a,RSI,0)
+  a.mov_ri64(RDX,counter_bytes)
+  _write(a,fd_off)
+ short=a.jcc_rel32(CC_NE)
+ a.load(RAX,RSP,0,8)
+ done=a.jmp_rel32()
+ a.patch_here(no_arg)
+ a.patch_here(no_file)
+ if sampling:
+  a.patch_here(no_action)
+  a.patch_here(no_timer)
+  a.patch_here(still_on)
+ a.patch_here(no_usage)
+ a.patch_here(short)
+ a.mov_ri64(RAX,125)
+ a.patch_here(done)
+ a.add_i(RSP,168)
+ if exit==ast.NO: a.ret_()
+ else:
+  a.mov_rr(RDI,RAX)
+  a.jmp_pos(exit)
+ start

@@ -1,0 +1,140 @@
+/// Capture a single optimized child or inspect portable recordings offline.
+pkg const USAGE="usage: qq profile [--json] [--allocations] [--save PATH] FILE.qq [-- args...]"
+pkg const HELP=r"
+  qq profile --report PATH [--top N] [--focus TEXT] [--folded PATH] [--json]
+  qq profile --compare BEFORE AFTER [--top N] [--focus TEXT] [--json]
+Sample one optimized run on x86-64 or ARM64 Linux. Use --allocations to count calls and requested bytes.
+Save to a new file. Replay and compare offline. A comparison requires matching settings and identical stdout.
+"
+
+struct _Config:
+ file,save,report,before,after,folded,focus str
+ first,top uint
+ as_json,counters bool
+
+_value(s str) bool: s!=""&&!str.starts_with(s,"--")
+
+_parse(st,n uint,c *_Config) str uses io:
+ i=st
+ while i<n:
+  flag=os.argv(i)
+  i++
+  if flag=="--":
+   if c.file=="": return "put a .qq file before -- and program arguments after it"
+   c.first=i
+   break
+  if flag=="--json"&&!c.as_json: c.as_json=true
+  elif flag=="--allocations"&&!c.counters: c.counters=true
+  elif flag=="--compare"&&c.before=="":
+   if i+1>=n||!_value(os.argv(i))||!_value(os.argv(i+1)): return "--compare needs two capture paths"
+   c.before=os.argv(i)
+   c.after=os.argv(i+1)
+   i+=2
+  elif flag in "--save","--report","--folded","--focus","--top":
+   if i==n||!_value(os.argv(i)): return "missing option value"
+   v=os.argv(i)
+   i++
+   if flag=="--save"&&c.save=="": c.save=v
+   elif flag=="--report"&&c.report=="": c.report=v
+   elif flag=="--folded"&&c.folded=="": c.folded=v
+   elif flag=="--focus"&&c.focus=="": c.focus=v
+   elif flag=="--top"&&c.top==0:
+    c.top=str.parse_u64_strict(v) !_: return "--top needs a positive integer"
+    if c.top==0: return "--top needs a positive integer"
+   else: return "repeated option"
+  elif str.starts_with(flag,"-"): return "unknown or repeated option"
+  elif c.file!=""||!str.ends_with(flag,".qq"): return "expected one .qq file. Put program arguments after --"
+  else: c.file=flag
+ if ((c.file!="") as uint)+((c.report!="") as uint)+((c.before!="") as uint)!=1:
+  return "choose one of FILE.qq, --report FILE or --compare BEFORE AFTER"
+ if c.file==""&&(c.counters||c.save!=""): return "--allocations and --save require a .qq file"
+ if c.folded!=""&&(c.counters||c.before!=""): return "--folded requires a sampled run or --report"
+ if c.top==0: c.top=5
+ ""
+
+_error(message str,as_json bool,code int=1) int uses io alloc:
+ if as_json:
+  use b=str.buf_new()
+  b.push("{\"ok\":false,\"err\":")
+  json.push_str(&b,message)
+  b.push_byte('}')
+  io.println(b.as_str())
+ else:
+  io.eprint("qq profile: ")
+  io.eprintln(message)
+  if code==2 {io.eprint(USAGE);io.eprint(HELP)}
+ code
+
+// Check both paths together before starting a program with side effects.
+// Release the probes before execution. A child may create one of these files.
+struct _Output: path str,file fs.File,done bool
+
+_output(path str) _Output!open uses io:
+ if path=="": return _Output{}
+ f=fs.create_excl(path)?
+ _Output{=path file=f}
+
+_Output.close() uses io:
+ if path!=""&&!done:
+  file.close()
+  _=fs.remove(path)
+
+_check_outputs(c _Config) str uses io:
+ use saved=_output(c.save) !_: return "--save needs a new writable file"
+ use export=_output(c.folded) !_: return "--folded needs a distinct new writable file"
+ ""
+
+_Output.write(data str)!write uses io:
+ if path=="": return
+ file.write_all(data)?
+ file.close_checked()?
+
+_report(sp *pool.Pool,c _Config,raw str,b,folded *Buf) str uses alloc mem io:
+ use p=prof_data.parse(sp,raw) !_: return "invalid qq.profile.v1 capture"
+ use rows=prof_events.read(sp,&p) !_: return "invalid allocation records"
+ if c.before!="":
+  use after=fs.read_all(c.after) !_: return "cannot read second capture"
+  use q=prof_data.parse(sp,after.as_str()) !_: return "invalid second qq.profile.v1 capture"
+  use other=prof_events.read(sp,&q) !_: return "invalid second allocation records"
+  return prof_compare.render(&p,&q,rows[..],other[..],c.top,c.focus,c.as_json,b)
+ if c.report!="":
+  head=if json.arr_len(p.warnings)==0: "[" else: pool.join2(sp,p.warnings[..p.warnings.len-1],",")
+  p.warnings=pool.join2(sp,head,"\"Locations refer to source at build time. Current files may differ.\"]")
+ if p.records!="":
+  if c.folded!="": return "allocation records do not contain sampled stacks"
+  prof_events.render(&p,rows[..],c.top,c.focus,c.as_json,b) !_: return "invalid allocation totals"
+ else: prof_report.render(&p,c.top,c.focus,c.as_json,b,folded,c.folded!="")
+ ""
+
+pkg run(st,n uint) int uses io alloc mem sync net state:
+ c=_Config{first=n}
+ usage=_parse(st,n,&c)
+ if usage!="":
+  as_json=false
+  for i in st..n:
+   if os.argv(i)=="--": break
+   if os.argv(i)=="--json": as_json=true
+  return _error(usage,as_json,2)
+ if c.file!="":
+  msg=_check_outputs(c)
+  if msg!="": return _error(msg,c.as_json,2)
+ use raw=if c.file!="": str.buf_new() else:
+  path=if c.report!="": c.report else: c.before
+  fs.read_all(path) !_: return _error("cannot read capture",c.as_json)
+ if c.file!="":
+  msg=prof_capture.capture(c.file,c.first,os.argc(),c.counters,&raw)
+  if msg!="": return _error(msg,c.as_json)
+ use result=str.buf_new()
+ use folded=str.buf_new()
+ use sp=pool.pool_new()
+ err=_report(&sp,c,raw.as_str(),&result,&folded)
+ if err!="": return _error(err,c.as_json)
+ use saved=_output(c.save) !_: return _error("--save needs a new writable file",c.as_json,1)
+ use export=_output(c.folded) !_:
+  return _error("--folded needs a distinct new writable file",c.as_json,if c.file=="": 2 else: 1)
+ saved.write(raw.as_str()) !_: return _error("cannot write the capture",c.as_json)
+ export.write(folded.as_str()) !_: return _error("cannot write folded stacks",c.as_json)
+ saved.done=true
+ export.done=true
+ io.write_stdout(result.as_str()) !_: return _error("cannot write the report",false)
+ 0

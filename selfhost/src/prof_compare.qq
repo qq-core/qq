@@ -1,0 +1,271 @@
+/// Compare complete captures. Keep exact integer deltas, even across the signed 64-bit boundary.
+import prof_data: Profile,Frame
+import prof_events: Counts
+
+struct _Key: file,name str,line,column uint,image str
+struct _Value: own,inclusive,seen uint,events Counts
+struct _Change: hi,lo uint,negative bool
+struct _Row:
+ key _Key
+ values _Value[2]
+ own,inclusive _Change
+ matched bool
+
+// Both shares have the same denominator after scaling. Subtract as two
+// 64-bit words before sorting or converting to floating point for display.
+_change(x,y,na,nb uint) _Change:
+ ah=umulh(x,nb);al=x*nb
+ bh=umulh(y,na);bl=y*na
+ neg=ah>bh||(ah==bh&&al>bl)
+ if neg: return _Change{ah-bh-((al<bl) as uint) al-bl true}
+ _Change{bh-ah-((bl<al) as uint) bl-al false}
+
+_Change.pp(na,nb uint) f64:
+ n=(hi as f64)*18446744073709551616.0+(lo as f64)
+ v=100.0*n/((na as f64)*(nb as f64))
+ if negative: -v else: v
+
+_order(a,b uint) int: if a<b: -1 elif a>b: 1 else: 0
+
+_cmp(a,b const *_Row) int:
+ if a.own.hi!=b.own.hi: return _order(b.own.hi,a.own.hi)
+ if a.own.lo!=b.own.lo: return _order(b.own.lo,a.own.lo)
+ if a.inclusive.hi!=b.inclusive.hi: return _order(b.inclusive.hi,a.inclusive.hi)
+ if a.inclusive.lo!=b.inclusive.lo: return _order(b.inclusive.lo,a.inclusive.lo)
+ if a.key.file!=b.key.file: return str.cmp(a.key.file,b.key.file)
+ if a.key.name!=b.key.name: return str.cmp(a.key.name,b.key.name)
+ if a.key.line!=b.key.line: return _order(a.key.line,b.key.line)
+ if a.key.column!=b.key.column: return _order(a.key.column,b.key.column)
+ str.cmp(a.key.image,b.key.image)
+
+_source(b *Buf,file,name str) uses alloc:
+ b.clear()
+ b.push(f"{file.len}:{file}{name.len}:{name}")
+
+_duplicates(sp *pool.Pool,p const *Profile,dup *map.StrMap) uses alloc:
+ use local=map.str_new()
+ use b=str.buf_new()
+ for f in p.frames:
+  if f.file=="": continue
+  _source(&b,f.file,f.name)
+  if local.has(b.as_str()): dup.set(sp.dup(b.as_str()),1)
+  else: local.set(sp.dup(b.as_str()),1)
+
+_key(f Frame,dup const *map.StrMap,same bool,b *Buf) _Key uses alloc:
+ if f.file!=""&&(f.name!=f.symbol||!str.starts_with(f.name,"qqf_")):
+  _source(b,f.file,f.name)
+  k=_Key{file=f.file name=f.name}
+  if dup.has(b.as_str()) {k.line=f.line;k.column=f.column}
+  return k
+ // An offset or a compiler-generated number identifies only one artifact.
+ if !same&&(str.starts_with(f.id,"qqf_")||f.start!=0||f.alias_count!=0):
+  return _Key{name="[unresolved or shared]"}
+ _Key{name=f.name image=f.image}
+
+_merge(sp *pool.Pool,left,right const *Profile,first,second const []Counts,focus str) Vec<_Row>!format uses alloc:
+ use dup=map.str_new()
+ use keys=map.str_new()
+ rows=vec.new<_Row>()
+ _duplicates(sp,left,&dup)
+ _duplicates(sp,right,&dup)
+ same=_equal(left.build,right.build,"artifact_sha256")
+ for side,p in [left,right]:
+  events=if side==0: first else: second
+  use ids=vec.with_cap<uint>(p.frames.len)
+  use b=str.buf_new()
+  for i,f in p.frames:
+   key=_key(f,&dup,same,&b)
+   _source(&b,key.file,key.name)
+   b.push(f":{key.line}:{key.column}:{key.image}")
+   j=keys.get(b.as_str())??rows.len
+   if j==rows.len:
+    keys.set(sp.dup(b.as_str()),j)
+    rows.push(_Row{=key})
+   ids.push(j)
+   if focus==""||str.contains(f.label,focus)||str.contains(f.id,focus): rows[j].matched=true
+   if events.len!=0: rows[j].values[side].events.add(events[i])?
+  // Count one inclusive hit per matched identity even when symbols merge
+  // or a recursive function repeats on the same path.
+  for i,path in p.paths:
+   for j in p.ids[path.off..path.off+path.len]:
+    v=&rows[ids[j]].values[side]
+    if v.seen!=i+1:
+     v.seen=i+1
+     v.inclusive+=path.weight
+   last=ids[p.ids[path.off+path.len-1]]
+   rows[last].values[side].own+=path.weight
+ rows
+
+_signed(out *Buf,a,b uint,plus bool) uses alloc:
+ if b<a:
+  out.push_byte('-')
+  out.push_u64(a-b)
+ else:
+  if plus: out.push_byte('+')
+  out.push_u64(b-a)
+
+_delta(out *Buf,key str,a,b uint,as_json bool,comma bool=true) uses alloc:
+ if as_json:
+  if comma: out.push_byte(',')
+  out.push(f"\"{key}\":{{\"before\":{a},\"after\":{b},\"delta\":")
+  _signed(out,a,b,false)
+  out.push_byte('}')
+ else:
+  out.push(f"{key}   {a} → {b}   ")
+  _signed(out,a,b,true)
+  out.push_byte('\n')
+
+_share(out *Buf,key str,x,y uint,d _Change,na,nb uint) uses alloc:
+ _delta(out,key,x,y,true)
+ out.len--
+ out.push(",\"delta_pp\":")
+ out.push_f64(d.pp(na,nb))
+ out.push_byte('}')
+
+_event_deltas(out *Buf,a,b Counts,as_json bool,comma bool) uses alloc:
+ for k..4: _delta(out,prof_events.field(k),a.get(k),b.get(k),as_json,comma||k!=0)
+
+_row(out *Buf,r const *_Row,na,nb uint,as_json bool) uses alloc:
+ k=r.key
+ a=r.values[0];b=r.values[1]
+ if as_json:
+  out.push_byte('{')
+  json.push_kv_str(out,true,"name",k.name)
+  json.push_kv_str(out,false,"file",k.file)
+  json.push_kv_u64(out,false,"line",k.line)
+  json.push_kv_u64(out,false,"column",k.column)
+  json.push_kv_str(out,false,"image",k.image)
+  if na==0: _event_deltas(out,a.events,b.events,true,true)
+  else:
+   _share(out,"self",a.own,b.own,r.own,na,nb)
+   _share(out,"inclusive",a.inclusive,b.inclusive,r.inclusive,na,nb)
+  out.push_byte('}')
+ else:
+  if na==0:
+   for i..4:
+    if i!=0: out.push("   ")
+    _signed(out,a.events.get(i),b.events.get(i),true)
+  else:
+   out.push_fixed(r.own.pp(na,nb),3)
+   out.push("   ")
+   out.push_fixed(r.inclusive.pp(na,nb),3)
+  out.push("   ")
+  if !(k.image in "","?","qq-profiled"):
+   pool.push_term_esc(out,k.image)
+   out.push_byte('!')
+  pool.push_term_esc(out,k.name)
+  if k.file!="":
+   out.push(" (")
+   pool.push_term_esc(out,k.file)
+   if k.line>0: out.push(f":{k.line}")
+   if k.column>0: out.push(f":{k.column}")
+   out.push_byte(')')
+  out.push_byte('\n')
+
+_hotspots(out *Buf,rows *Vec<_Row>,na,nb,top uint,as_json bool) uses alloc:
+ for i..rows.len:
+  r=&rows[i]
+  a=r.values[0];b=r.values[1]
+  if na==0:
+   r.own=_change(a.events.requested,b.events.requested,1,1)
+   r.inclusive=_change(a.events.calls,b.events.calls,1,1)
+  else:
+   r.own=_change(a.own,b.own,na,nb)
+   r.inclusive=_change(a.inclusive,b.inclusive,na,nb)
+   if a.inclusive==0&&b.inclusive==0: r.matched=false
+ rows.sort_by(|a,b|_cmp(a,b))
+ if as_json: out.push(",\"hotspots\":[")
+ elif na==0: out.push("calls   alloc   realloc   requested bytes   function\n")
+ else: out.push("self pp   inclusive pp   function\n")
+ n=0
+ for i..rows.len:
+  if !rows[i].matched: continue
+  if n==top: break
+  if n>0&&as_json: out.push_byte(',')
+  _row(out,&rows[i],na,nb,as_json)
+  n++
+ if as_json: out.push_byte(']')
+
+_warn(out *Buf,text str,as_json bool) uses alloc:
+ if as_json:
+  out.push_byte(',')
+  json.push_str(out,text)
+ else:
+  out.push("Warning   ")
+  pool.push_term_esc(out,text)
+  out.push_byte('\n')
+
+_notes(out *Buf,p const *Profile,side str,as_json bool) uses alloc:
+ use b=str.buf_new()
+ it=json.arr_iter(p.warnings)
+ while it.next() as raw:
+  b.clear()
+  b.push(side)
+  json.unescape_str(raw[1..raw.len-1],&b) !_: continue
+  _warn(out,b.as_str(),as_json)
+ msg=p.coverage_warning()
+ if msg!="":
+  b.clear()
+  b.push(side)
+  b.push(msg)
+  _warn(out,b.as_str(),as_json)
+
+_get(raw,key str) uint:
+ str.parse_u64_strict(json.obj_get(raw,key)??"") !_: return 0
+
+_metric(raw,key str) uint:
+ if key=="cpu_ns": return _get(raw,"user_ns")+_get(raw,"system_ns")
+ _get(raw,key)
+
+_equal(a,b,key str) bool uses alloc:
+ use x=json.obj_get_str(a,key)??Buf{}
+ use y=json.obj_get_str(b,key)??Buf{}
+ x.as_str()==y.as_str()
+
+pkg render(p,q const *Profile,first,second const []Counts,top uint,focus str,as_json bool,out *Buf) str uses alloc mem:
+ if (p.method!=q.method||p.unit!=q.unit||p.machine!=q.machine||p.scoped!=q.scoped||p.instrument!=q.instrument||
+  p.interval_ms!=q.interval_ms||p.requested_seconds!=q.requested_seconds||!_equal(p.build,q.build,"target")):
+  return "different target or profile settings. Compare captures with matching settings"
+ if (p.allocations=="")!=(q.allocations==""): return "different allocation instrumentation"
+ if _get(p.run,"stdout_bytes")!=_get(q.run,"stdout_bytes")||!_equal(p.run,q.run,"stdout_sha256"):
+  return "program output differs. Compare runs with identical stdout"
+ use sp=pool.pool_new()
+ use rows=_merge(&sp,p,q,first,second,focus) !_: return "counter overflow"
+ if as_json:
+  out.push("{\"schema\":\"qq.profile.compare.v1\",\"variance\":null,\"stdout_equal\":true")
+  json.push_kv_str(out,false,"method",p.method)
+  json.push_kv_str(out,false,"unit",p.unit)
+  out.push(f",\"before\":{p.build},\"after\":{q.build},\"stdout_sha256\":")
+  out.push(json.obj_get(p.run,"stdout_sha256")??"null")
+  if p.samples==0: out.push(",\"samples\":null")
+  else: _delta(out,"samples",p.samples,q.samples,true)
+  out.push(",\"run\":{")
+ else:
+  out.push(f"{p.method}   after minus before\n")
+  if p.samples!=0: _delta(out,"samples",p.samples,q.samples,false)
+ for i,key in ["elapsed_ns","user_ns","system_ns","max_rss_bytes","cpu_ns"]:
+  _delta(out,key,_metric(p.run,key),_metric(q.run,key),as_json,i!=0)
+ if as_json: out.push("},\"allocations\":")
+ if p.allocations!="":
+  a=prof_events.totals(&sp,p.allocations) !_: return "invalid allocation totals"
+  b=prof_events.totals(&sp,q.allocations) !_: return "invalid allocation totals"
+  if as_json: out.push_byte('{')
+  _event_deltas(out,a,b,as_json,false)
+  if as_json: out.push_byte('}')
+ elif as_json: out.push("null")
+ _hotspots(out,&rows,p.samples,q.samples,top,as_json)
+ warning="One run per capture. Run-to-run variance is unknown."
+ if as_json:
+  out.push(",\"warnings\":[")
+  json.push_str(out,warning)
+ else: _warn(out,warning,false)
+ _notes(out,p,"before ",as_json)
+ _notes(out,q,"after ",as_json)
+ if p.samples!=0&&(p.samples<100||q.samples<100):
+  _warn(out,"Few samples. Small differences can change with one observation.",as_json)
+ if !_equal(p.build,q.build,"source_sha256"): _warn(out,"Different build source_sha256.",as_json)
+ if !_equal(p.build,q.build,"compiler_sha256"): _warn(out,"Different build compiler_sha256.",as_json)
+ if !_equal(p.build,q.build,"clang_sha256"): _warn(out,"Different build clang_sha256.",as_json)
+ if p.allocations!="": _warn(out,"Both runs include diagnostic instrumentation.",as_json)
+ if as_json: out.push("]}\n")
+ ""

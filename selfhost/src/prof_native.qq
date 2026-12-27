@@ -1,0 +1,36 @@
+/// Only diagnostic builds reserve space for per-function request counters.
+/// The last row covers requests emitted outside a user function.
+pkg counter_bytes(enabled bool,n uint) uint: if enabled: (n+1)*32 else: 0
+// During emission fn_end.len is the index of the enclosing machine function even inside an inline expansion.
+pkg counter_offset(fid,n uint) uint: (if fid<n: fid else: n)*32
+
+pkg write_labels(sp *pool.Pool,sm *tys.Sema,exe str) bool uses io alloc mem:
+ use buf=str.buf_new()
+ out=&buf
+ use names=map.str_new()
+ cost.init_labels(sm.ctx,sp,&names)
+ use files=dwarf_line.source_labels(sm,sp)
+ use text=str.buf_new()
+ for fid..sm.fns.len:
+  f=sm.fns[fid]
+  text.clear()
+  if f.module<sm.ctx.mods.len: cost.fn_name(sm,fid,&text,&names)
+  else: text.push(f.name)
+  out.push("{\"name\":")
+  json.push_str(out,text.as_str())
+  out.push(",\"file\":")
+  if f.file>=files.len||files[f.file]=="":
+   out.push("null,\"line\":0,\"column\":0}\n")
+  else:
+   json.push_str(out,files[f.file])
+   out.push(f",\"line\":{f.line},\"column\":{f.col}}}\n")
+ cli_aux.write_file_out(pkg_cache.join_raw(sp,str.path_dir(exe),"labels"),buf.as_str(),false)
+
+pkg build(path,target,exe,meta str,counters bool) int uses io alloc mem sync net state:
+ use paths=pool.pool_new()
+ fl=main.Flags{target=paths.dup(target) has_tgt=true release=true receipt=paths.dup(meta)}
+ defer: fl.close()
+ fl.debug.profile=true
+ fl.debug.record=if counters: 2 else: 1
+ fl.files.push(paths.dup(path))
+ main.profile_build(&paths,&fl,paths.dup(exe))

@@ -1,0 +1,211 @@
+/// Symbolize samples from the direct Linux linker's static ELF64 image.
+/// All addresses are absolute. Text and function ends are exclusive.
+import std/bytes: read_u16_le,read_u32_le,read_u64_le
+
+pkg struct Site:
+ symbol,file,pc_file str
+ start,end,line,pc_line uint
+ ambiguous bool
+
+pkg struct Table: base,machine uint,sites Vec<Site>
+pkg Table.close() uses alloc: sites.close()
+
+struct _Image:
+ base,lo,hi,text uint
+ symbols,names,lines str
+
+_span(data str,off,n uint) str!format:
+ off<=data.len&&n<=data.len-off else format
+ data[off..off+n]
+
+_name(names str,off uint) str!format:
+ off<names.len else format
+ if n=str.index_of_byte(names[off..],0): return names[off..off+n]
+ fail format
+
+_section(image,headers str,index uint) str!format:
+ index<headers.len/64 else format
+ at=index*64
+ _span(image,read_u64_le(headers,at+24),read_u64_le(headers,at+32))?
+
+_image(data str) _Image!format:
+ // Read the load address from the executable PT_LOAD that covers .text.
+ data.len>=64&&data[..7]=="\x7fELF\x02\x01\x01"&&read_u16_le(data,16)==2 else format
+ read_u16_le(data,18) in 62,183 else format // EM_X86_64 or EM_AARCH64
+ read_u16_le(data,54)==56&&read_u16_le(data,58)==64 else format
+ ph=_span(data,read_u64_le(data,32),read_u16_le(data,56)*56)?
+ sh=_span(data,read_u64_le(data,40),read_u16_le(data,60)*64)?
+ names=_section(data,sh,read_u16_le(data,62))?
+ img=_Image{}
+ off=0
+ for i in 1..sh.len/64:
+  at=i*64
+  name=_name(names,read_u32_le(sh,at))?
+  kind=read_u32_le(sh,at+4)
+  if name==".text":
+   img.text==0&&kind==1&&(read_u64_le(sh,at+8)&6)==6 else format
+   img.text=i
+   img.lo=read_u64_le(sh,at+16)
+   off=read_u64_le(sh,at+24)
+   body=_section(data,sh,i)?
+   img.hi=img.lo+body.len
+   img.hi>img.lo else format
+  elif name==".symtab":
+   img.symbols.len==0&&kind==2&&read_u64_le(sh,at+56)==24 else format
+   img.symbols=_section(data,sh,i)?
+   img.symbols.len>=24&&img.symbols.len%24==0 else format
+   index=read_u32_le(sh,at+40)
+   index<sh.len/64&&read_u32_le(sh,index*64+4)==3 else format
+   img.names=_section(data,sh,index)?
+  elif name==".debug_line":
+   img.lines.len==0&&kind==1 else format
+   img.lines=_section(data,sh,i)?
+   img.lines.len!=0 else format
+ img.text!=0&&img.symbols.len!=0&&img.names.len!=0 else format
+ for i..ph.len/56:
+  at=i*56
+  if read_u32_le(ph,at)!=1||(read_u32_le(ph,at+4)&1)==0: continue
+  if read_u64_le(ph,at+8)!=0: continue
+  img.base=read_u64_le(ph,at+16)
+  size=read_u64_le(ph,at+32)
+  img.base<=img.lo&&img.lo-img.base==off&&img.hi-img.base<=size&&size<=data.len else format
+  return img
+ fail format
+
+struct _Query: pc,index,name_off uint
+
+// Keep only the requested addresses. The symbol table itself need not be sorted.
+_symbols(img _Image,q []_Query,sites []Site)!format:
+ sym=img.symbols
+ for i in 1..sym.len/24:
+  at=i*24
+  if (sym[at+4]&15)!=2||read_u16_le(sym,at+6)!=img.text: continue
+  start=read_u64_le(sym,at+8)
+  size=read_u64_le(sym,at+16)
+  if size==0: continue
+  start>=img.lo&&start<img.hi&&size<=img.hi-start else format
+  lo=0
+  hi=q.len
+  while lo<hi:
+   mid=(lo+hi)/2
+   if q[mid].pc<start: lo=mid+1
+   else: hi=mid
+  if lo==q.len||q[lo].pc>=start+size: continue
+  off=read_u32_le(sym,at)
+  off>0&&off<img.names.len else format
+  while lo<q.len&&q[lo].pc<start+size:
+   k=q[lo].index
+   if q[lo].name_off>0: sites[k]=Site{ambiguous=true}
+   else:
+    q[lo].name_off=off
+    sites[k]=Site{=start end=start+size}
+   lo++
+
+// Both the row offsets and line deltas in dwarf_line fit 32 bits.
+_leb(s str,p *uint,signed bool) uint!format:
+ value=0
+ for i..5:
+  *p<s.len else format
+  b=s[*p] as uint
+  *p+=1
+  value|=(b&127)<<(7*i)
+  if b<128:
+   if signed&&(b&64)!=0: value|=0xffff_ffff_ffff_ffff<<(7*i+7)
+   if signed:
+    (value as int)>=-2147483648&&(value as int)<=2147483647 else format
+   else:
+    value<=0xffffffff else format
+   return value
+ fail format
+
+struct _Row: pc,file,line uint
+
+// The direct writer uses a single DWARF v4 unit and a sequence per function.
+// Merge rows with sorted PCs in one pass instead of retaining the line table.
+_lines(img _Image,q const []_Query,sites []Site)!format uses alloc:
+ s=img.lines
+ s.len>=30&&read_u32_le(s,0)==s.len-4&&read_u16_le(s,4)==4 else format
+ // Byte steps, one operation, line base -5, line range 14, opcode base 13, no directories.
+ s[10..29]=="\x01\x01\x01\xfb\x0e\x0d\0\x01\x01\x01\x01\0\0\0\x01\0\0\x01\0" else format
+ files_end=10+read_u32_le(s,6)
+ files_end>29&&files_end<=s.len else format
+ p=29
+ use files=vec.new<str>()
+ files.push("")
+ while p<files_end&&s[p]!=0:
+  name=_name(s[..files_end],p)?
+  files.push(name)
+  p+=name.len+1
+  p+3<=files_end&&s[p..p+3]=="\0\0\0" else format
+  p+=3
+ p+1==files_end else format
+ p++
+ j=0
+ active=false
+ row=_Row{}
+ first=_Row{}
+ last=_Row{}
+ while p<s.len:
+  op=s[p] as uint
+  p++
+  if !active:
+   op==0&&s.len-p>=10&&s[p]==9&&s[p+1]==2 else format
+   pc=read_u64_le(s,p+2)
+   pc>=img.lo&&pc>=row.pc&&pc<img.hi else format
+   row=_Row{pc,1,1}
+   p+=10
+   active=true
+   first=_Row{}
+   last=_Row{}
+   continue
+  if op==0:
+   s.len-p>=2&&s[p]==1&&s[p+1]==1&&last.line!=0 else format
+   p+=2
+   active=false
+  elif op==2:
+   delta=_leb(s,&p,false)?
+   delta<=img.hi-row.pc else format
+   row.pc+=delta
+   continue
+  elif op==3:
+   row.line+=_leb(s,&p,true)?
+   row.line<=0xffffffff else format
+   continue
+  elif op==4:
+   row.file=_leb(s,&p,false)?
+   row.file>0&&row.file<files.len else format
+   continue
+  elif op>=13:
+   (op-13)/14<=img.hi-row.pc else format
+   row.pc+=(op-13)/14
+   row.line+=(op-13)%14-5
+  elif op!=1: fail format
+  row.line>0&&row.line<=0xffffffff&&row.file<files.len else format
+  while j<q.len&&q[j].pc<row.pc:
+   k=q[j].index
+   if last.line!=0&&q[j].pc>=last.pc&&sites[k].end!=0&&sites[k].start==first.pc:
+    sites[k].file=files[first.file]
+    sites[k].line=first.line
+    sites[k].pc_file=files[last.file]
+    sites[k].pc_line=last.line
+   j++
+  if first.line==0: first=row
+  last=row
+ !active else format
+
+/// One site per input PC, in input order. Returned strings borrow the image.
+/// Unknown and overlapping ranges have no symbol or guessed source position.
+pkg resolve(image str,pcs const []uint) Table!format uses alloc:
+ img=_image(image)?
+ use order=vec.with_cap<_Query>(pcs.len)
+ for i,pc in pcs: order.push(_Query{pc,i,0})
+ order.sort_by_key(|r|r.pc)
+ sites=vec.filled<Site>(pcs.len,Site{})
+ _symbols(img,order[..],sites[..])?
+ if img.lines.len>0: _lines(img,order[..],sites[..])?
+ for r in order:
+  if sites[r.index].end!=0:
+   name=_name(img.names,r.name_off)?
+   name.len>0 else format
+   sites[r.index].symbol=name
+ Table{img.base,read_u16_le(image,18),sites}

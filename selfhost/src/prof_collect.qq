@@ -1,0 +1,159 @@
+/// Decode the private Linux signal stream. Resolve only distinct observed PCs.
+/// No references to the ELF image or the signal buffer escape collection.
+import std/bytes: read_u64_le
+import prof_elf: Site,Table
+
+struct _Index:
+ pcs Vec<uint>
+ by_pc map.U64Map
+ samples,threads,deep uint
+
+_Index.close() uses alloc:
+ pcs.close()
+ by_pc.close()
+
+_pc(raw str,at,depth uint) uint:
+ // Move each return address back inside its call instruction.
+ read_u64_le(raw,at+16+8*depth)-(if depth==0: 0 else: 1)
+
+_index(raw str) _Index!format uses alloc:
+ use tids=map.u64_new()
+ x=_Index{by_pc=map.u64_new()}
+ at=0
+ while at<raw.len:
+  raw.len-at>=16 else format
+  n=read_u64_le(raw,at)
+  tid=read_u64_le(raw,at+8)
+  1<=n<=128&&tid!=0&&n<=(raw.len-at-16)/8 else format
+  if n==128: x.deep++
+  tids.set(tid,1)
+  for i..n:
+   pc=_pc(raw,at,i)
+   pc!=0&&pc!=0xffffffffffffffff else format
+   if !x.by_pc.has(pc):
+    x.by_pc.set(pc,x.pcs.len)
+    x.pcs.push(pc)
+  x.samples++
+  at+=16+8*n
+ x.threads=tids.len
+ x.samples>0 else format
+ x
+
+_frame(out *Buf,s Site,base uint,id str) uses alloc:
+ json.push_str(out,id)
+ out.push(":{\"image\":")
+ if s.end==0:
+  out.push("\"?\",\"symbol\":")
+  json.push_str(out,id)
+  out.push(",\"name\":")
+  json.push_str(out,id)
+ else:
+  out.push("\"qq-profiled\",\"symbol\":")
+  json.push_str(out,s.symbol)
+  out.push(",\"name\":")
+  json.push_str(out,s.symbol)
+  out.push(f",\"image_start\":{s.start-base},\"image_end\":{s.end-base}")
+  if s.line!=0:
+   out.push(",\"file\":")
+   json.push_str(out,s.file)
+   out.push(f",\"line\":{s.line}")
+ out.push_byte('}')
+
+_frames(sp *pool.Pool,t const *Table,out *Buf,ids *Vec<str>) uses alloc mem:
+ use seen=map.u64_new()
+ out.push(",\"frames\":{")
+ for s in t.sites:
+  k=if s.ambiguous: 1 else: s.start
+  if j=seen.get(k):
+   previous=ids[j]
+   ids.push(previous)
+   continue
+  id=if s.ambiguous: "[ambiguous]" else: "[unmapped]"
+  if s.start>0:
+   b=Buf{}
+   b.push(s.symbol)
+   b.push("@0x")
+   b.push_hex(s.start-t.base)
+   id=sp.take(&b)
+  if seen.len!=0: out.push_byte(',')
+  seen.set(k,ids.len)
+  ids.push(id)
+  _frame(out,s,t.base,id)
+ out.push("},\"shared_symbols\":{}")
+
+struct _Stack: path str,weight uint
+struct _Leaf: path,offset,weight uint
+
+_paths(sp *pool.Pool,x const *_Index,t const *Table,raw str,out *Buf)!format uses alloc mem:
+ use ids=vec.with_cap<str>(t.sites.len)
+ _frames(sp,t,out,&ids)
+ use stacks=vec.new<_Stack>()
+ use leaves=vec.new<_Leaf>()
+ use paths=map.str_new()
+ use sites=map.u64_new()
+ use path=str.buf_new()
+ use lines=str.buf_new()
+ use emitted=vec.zeros<byte>(x.pcs.len)
+ at=0
+ while at<raw.len:
+  n=read_u64_le(raw,at)
+  path.clear()
+  path.push_byte('[')
+  i=n
+  leaf=0
+  while i>0:
+   if i<n: path.push_byte(',')
+   i--
+   leaf=x.by_pc.get(_pc(raw,at,i)) else fail format
+   json.push_str(&path,ids[leaf])
+  path.push_byte(']')
+  idx=paths.get(path.as_str())??stacks.len
+  if idx==stacks.len:
+   key=sp.dup(path.as_str())
+   paths.set(key,idx)
+   stacks.push(_Stack{key,0})
+  stacks[idx].weight++
+  s=t.sites[leaf]
+  if s.end!=0:
+   off=x.pcs[leaf]-t.base
+   idx<=0xffffffff&&leaf<=0xffffffff else format
+   k=(idx<<32)|leaf
+   if j=sites.get(k): leaves[j].weight++
+   else:
+    sites.set(k,leaves.len)
+    leaves.push(_Leaf{idx,off,1})
+   if s.pc_line!=0&&emitted[leaf]==0:
+    if lines.len>0: lines.push_byte(',')
+    lines.push(f"[{off},")
+    json.push_str(&lines,s.pc_file)
+    lines.push(f",{s.pc_line}]")
+    emitted[leaf]=1
+  at+=16+8*n
+ out.push(",\"stacks\":[")
+ for i,r in stacks:
+  if i!=0: out.push_byte(',')
+  out.push_byte('[')
+  out.push(r.path)
+  out.push(f",{r.weight}]")
+ out.push("],\"leaf_sites\":[")
+ for i,r in leaves:
+  if i!=0: out.push_byte(',')
+  out.push(f"[{r.path},{r.offset},{r.weight}]")
+ out.push("],\"pc_lines\":[")
+ out.push(lines.as_str())
+ out.push_byte(']')
+
+pkg emit(raw,image str,machine uint,out *Buf)!format uses alloc mem:
+ use sp=pool.pool_new()
+ use x=_index(raw)?
+ use t=prof_elf.resolve(image,x.pcs[..])?
+ t.machine==machine else format
+ out.push(",\"method\":\"linux.sigprof\",\"unit\":\"cpu_samples\",\"attribution\":\"ELF DWARF\"")
+ out.push(f",\"interval_ms\":1,\"samples\":{x.samples},\"threads\":{x.threads},\"sample_resolution_pct\":")
+ out.push_f64(100.0/(x.samples as f64))
+ _paths(&sp,&x,&t,raw,out)?
+ out.push(",\"warnings\":[\"SIGPROF measures process CPU time. Signals can coalesce or land on a different thread.\",")
+ out.push("\"Stacks may omit deep callers, worker frames and inlined functions.\",")
+ if x.samples<100: out.push("\"Few samples. Use a longer CPU workload before ranking small differences.\",")
+ if x.deep>0: out.push(f"\"{x.deep} stacks reached the 128-frame limit.\",")
+ out.push("\"Linux peak RSS can include pages inherited from the launcher before exec.\"]")

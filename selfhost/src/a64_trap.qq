@@ -232,12 +232,24 @@ pkg emit_runtime(g *AGen, fmt uint) uint uses alloc:
  wr = _writer(&g.a); lookup = _lookup(&g.a, records.len / 16)
  _handler(&g.a, &g.ro, table, fmt, wr, lookup)
 
-pkg elf(g *AGen,rt *a64_rt.RtOut,main,start uint,debug bool,debug_cwd str="") a64_linux.LinkOut uses alloc mem:
+pkg elf(g *AGen,rt *a64_rt.RtOut,entry uint,is_test bool,opt trap_table.Options) a64_linux.LinkOut uses alloc mem:
+ use imps=vec.new<str>()
+ main=a64_entry.emit_main(g,entry,is_test,rt.argc_off,rt.fmt_pos,NO,&imps)
+ main_end=g.a.pos()
+ launch=main
+ if opt.record!=0:
+  fd=pool.align_u(rt.data_sz,8)
+  rt.data_sz=fd+8
+  n=prof_native.counter_bytes(g.counters,g.sm.fns.len)
+  launch=prof_a64.entry(&g.a,rt,main,fd,n)
+ hwc=(g.rt_used&((1<<a64_rt.RT_CRC32_SW)|(1<<a64_rt.RT_SHA256_BLOCK)))!=0
+ start=a64_linux.emit_start(&g.a,rt.argc_off,if hwc: g.hwc_off else: NO,launch)
+ debug=opt.symbols()
  use sp=pool.pool_new()
  use syms=if debug:
-  elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,4,g.init_pos,g.init_end,main,start,start,g.a.pos()*4)
+  elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,4,g.init_pos,g.init_end,main,main_end,start,g.a.pos()*4)
  else: vec.new<elf64.Sym>()
- use d=debug_elf.Build{=debug_cwd}
+ use d=debug_elf.Build{debug_cwd=opt.debug_cwd}
  if debug: a64_cfi.collect(g,&syms,main,start,&d)
  a64_linux.link_elf64(&g.a,&g.fn_pos,rt,&g.ro,start*4,&syms,&d)
 
