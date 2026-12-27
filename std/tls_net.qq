@@ -262,6 +262,11 @@ _server_start_deadline(conn *net.TcpStream,server_seed,server_pk str,want_group 
  ch_buf=str.buf_new(); _tls_stream.read_plain_hs(conn,tls13.HS_CLIENT_HELLO,&ch_buf,dl)?
  ch_hs=ch_buf.as_str()
  ch=tls.parse_client_hello(ch_hs)?
+ if auth:
+  has_ed25519=false
+  for sig in ch.sig_algs:
+   if sig==SIG_ED25519 {has_ed25519=true;break}
+  if !has_ed25519: fail badtls
  has13=false; for v in ch.versions { if v==tls.VER_13: has13=true }
  has_cc=false; for c in ch.ciphers { if c==tls13.CS_CHACHA20_POLY1305_SHA256: has_cc=true }
  if ch.client_ver!=tls.VER_12||!has13||!has_cc: fail badtls
