@@ -197,8 +197,14 @@ def _vsixmanifest_xml(pkg: dict, rel_files: list[str]) -> bytes:
         props.append(("Microsoft.VisualStudio.Services.Links.Support", support))
     if homepage:
         props.append(("Microsoft.VisualStudio.Services.Links.Learn", homepage))
+    banner = pkg.get("galleryBanner", {})
+    for field in ("color", "theme"):
+        if banner.get(field):
+            props.append((f"Microsoft.VisualStudio.Services.Branding.{field.title()}", banner[field]))
 
     assets = [("Microsoft.VisualStudio.Code.Manifest", "extension/package.json")]
+    icon = f"extension/{Path(pkg['icon']).as_posix()}"
+    assets.append(("Microsoft.VisualStudio.Services.Icons.Default", icon))
     if "README.md" in rel_set:
         assets.append(("Microsoft.VisualStudio.Services.Content.Details", "extension/README.md"))
     if "LICENSE.txt" in rel_set:
@@ -223,6 +229,7 @@ def _vsixmanifest_xml(pkg: dict, rel_files: list[str]) -> bytes:
     lines.append("    </Properties>")
     if "LICENSE.txt" in rel_set:
         lines.append("    <License>extension/LICENSE.txt</License>")
+    lines.append(f"    <Icon>{escape(icon)}</Icon>")
     lines.extend([
         "  </Metadata>",
         "  <Installation>",
@@ -253,13 +260,28 @@ def package_vsix(root: Path, out_path: Path) -> list[str]:
     pkg = json.loads(pkg_path.read_text(encoding="utf-8"))
     rel_files = _collect_files(root, out_path)
     # Check what will ship. A compiled file can still be excluded by .vscodeignore.
-    contributes = pkg.get("contributes", {})
-    required = ["package.json", pkg.get("main"), "dist/reader/app.wasm"]
-    required.extend(g.get("path") for g in contributes.get("grammars", []))
-    required.extend(lang["configuration"] for lang in contributes.get("languages", []) if "configuration" in lang)
-    for entry in required:
+    def require(entry: object) -> Path:
         if not isinstance(entry, str) or Path(entry).as_posix() not in rel_files or not (root / entry).stat().st_size:
             raise ValueError(f"missing, empty or excluded VSIX file: {entry!r}")
+        return Path(entry)
+
+    contributes = pkg.get("contributes", {})
+    for entry in ("package.json", pkg.get("main"), "dist/reader/app.wasm", pkg.get("icon")):
+        require(entry)
+    for grammar in contributes.get("grammars", []):
+        require(grammar.get("path"))
+    for lang in contributes.get("languages", []):
+        if "configuration" in lang:
+            require(lang["configuration"])
+        icons = lang.get("icon", {})
+        require(icons.get("light"))
+        require(icons.get("dark"))
+    for theme in contributes.get("iconThemes", []):
+        path = require(theme.get("path"))
+        data = json.loads((root / path).read_text(encoding="utf-8"))
+        for definition in data.get("iconDefinitions", {}).values():
+            if "iconPath" in definition:
+                require((path.parent / definition["iconPath"]).as_posix())
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out_path.parent) as work:

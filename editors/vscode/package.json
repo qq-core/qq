@@ -4,6 +4,8 @@
   "description": "Edit, read, run and test qq programs with the compiler’s built-in language server.",
   "version": "0.2.5",
   "publisher": "a1eksis",
+  "icon": "media/icon.png",
+  "galleryBanner": { "color": "#153d37", "theme": "dark" },
   "license": "Apache-2.0",
   "repository": { "type": "git", "url": "https://github.com/qq-core/qq.git", "directory": "editors/vscode" },
   "homepage": "https://qq-lang.com/",
@@ -20,24 +22,31 @@
     "languages": [
       {
         "id": "qq",
+        "icon": { "light": "./media/qq-light.svg", "dark": "./media/qq-dark.svg" },
         "extensions": [".qq"],
         "configuration": "./language-configuration.json"
       },
       {
         "id": "qq-py",
+        "icon": { "light": "./media/qq-light.svg", "dark": "./media/qq-dark.svg" },
         "filenamePatterns": ["qq/**/*.qq.py"],
         "aliases": ["qq · Python"]
       },
       {
         "id": "qq-js",
+        "icon": { "light": "./media/qq-light.svg", "dark": "./media/qq-dark.svg" },
         "filenamePatterns": ["qq/**/*.qq.ts"],
         "aliases": ["qq · JavaScript"]
       },
       {
         "id": "qq-go",
+        "icon": { "light": "./media/qq-light.svg", "dark": "./media/qq-dark.svg" },
         "filenamePatterns": ["qq/**/*.qq.go"],
         "aliases": ["qq · Go"]
       }
+    ],
+    "iconThemes": [
+      { "id": "qq-icons", "label": "qq File Icons", "path": "./media/qq-icon-theme.json" }
     ],
     "grammars": [
       { "language": "qq", "scopeName": "source.qq", "path": "./syntaxes/qq.tmLanguage.json" },

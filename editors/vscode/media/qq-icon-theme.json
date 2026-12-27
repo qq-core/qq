@@ -1,0 +1,15 @@
+{
+  "showLanguageModeIcons": true,
+  "iconDefinitions": {
+    "file": { "iconPath": "./file.svg" },
+    "qq-dark": { "iconPath": "./qq-dark.svg" },
+    "qq-light": { "iconPath": "./qq-light.svg" }
+  },
+  "file": "file",
+  "fileExtensions": { "qq": "qq-dark" },
+  "fileNames": { "qq.toml": "qq-dark" },
+  "light": {
+    "fileExtensions": { "qq": "qq-light" },
+    "fileNames": { "qq.toml": "qq-light" }
+  }
+}
