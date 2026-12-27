@@ -6,90 +6,16 @@
 import a64_asm.*; import a64_gen.*; import a64_opt9; import ast.*; import tys.*
 
 // --- 1. General read-only expression / callee analysis for `fstr_push` ---
-_e_ro16(sm *Sema, cur_fn, id, edep, fdep uint, nodes *uint, seen *uint, sn *uint) bool uses mem:
- if id == NO: return true
- if edep > 32 || *nodes >= 4096 || drop_plan.has_temp(sm, id) || drop_plan.expr_acts(sm, id).1 != 0: return false
- *nodes += 1; ex = sm.ctx.exprs[id]; ei = sm.einfo[id]; k = ex.kind
- if ei.rk == RK_CONST || ei.rk == RK_CONST_STR || ei.rk == RK_CONST_ARR || ei.rk == RK_OPT_NONE || ei.rk == RK_ARRAY_LEN: return true
- if k <= EK_STR || k == EK_NONE || k == EK_DOTIDENT || k == EK_IDENT || k == EK_GENERIC_REF: return true
- if k == EK_UNARY || k == EK_CAST: return _e_ro16(sm, cur_fn, ex.b, edep + 1, fdep, nodes, seen, sn)
- if k == EK_FIELD || k == EK_DEREF || k == EK_ADDROF: return _e_ro16(sm, cur_fn, ex.a, edep + 1, fdep, nodes, seen, sn)
- if k == EK_BINARY: return _e_ro16(sm, cur_fn, ex.b, edep + 1, fdep, nodes, seen, sn) && _e_ro16(sm, cur_fn, ex.c, edep + 1, fdep, nodes, seen, sn)
- if k == EK_INDEX || k == EK_COALESCE: return _e_ro16(sm, cur_fn, ex.a, edep + 1, fdep, nodes, seen, sn) && _e_ro16(sm, cur_fn, ex.b, edep + 1, fdep, nodes, seen, sn)
- if k == EK_SLICE: return _e_ro16(sm, cur_fn, ex.a, edep + 1, fdep, nodes, seen, sn) && _e_ro16(sm, cur_fn, ex.b, edep + 1, fdep, nodes, seen, sn) && _e_ro16(sm, cur_fn, ex.c, edep + 1, fdep, nodes, seen, sn)
- if k == EK_CHAINED { for i..(ex.d + 1) { if !_e_ro16(sm, cur_fn, sm.ctx.ids[ex.a + i], edep + 1, fdep, nodes, seen, sn): return false }; return true }
- if k == EK_IN { if !_e_ro16(sm, cur_fn, ex.a, edep + 1, fdep, nodes, seen, sn): return false; for i..ex.c { if !_e_ro16(sm, cur_fn, sm.ctx.ids[ex.b + i], edep + 1, fdep, nodes, seen, sn): return false }; return true }
- if k == EK_STRUCT { for i..ex.c { if !_e_ro16(sm, cur_fn, sm.ctx.lfields[ex.b + i].val, edep + 1, fdep, nodes, seen, sn): return false }; return true }
- if k == EK_TRUST: return _blk_ro16(sm, cur_fn, ex.a, ex.b, edep + 1, fdep, nodes, seen, sn)
- if k == EK_IF:
-  d = sm.ctx.ifs[ex.a]
-  if cur_fn == NO && d.has_bind: return false
-  if !d.has_bind && d.el_n == 0 { cc = a64_opt.const_u64(sm, d.cond); if cc.ok: return if cc.v != 0: _blk_ro16(sm, cur_fn, d.th_s, d.th_n, edep + 1, fdep, nodes, seen, sn) else: _blk_ro16(sm, cur_fn, d.eb_s, d.eb_n, edep + 1, fdep, nodes, seen, sn) }
-  if !_e_ro16(sm, cur_fn, d.cond, edep + 1, fdep, nodes, seen, sn) || !_blk_ro16(sm, cur_fn, d.th_s, d.th_n, edep + 1, fdep, nodes, seen, sn) || !_blk_ro16(sm, cur_fn, d.eb_s, d.eb_n, edep + 1, fdep, nodes, seen, sn): return false
-  for j..d.el_n { el = sm.ctx.elifs[d.el_s + j]; if (cur_fn == NO && el.has_bind) || !_e_ro16(sm, cur_fn, el.cond, edep + 1, fdep, nodes, seen, sn) || !_blk_ro16(sm, cur_fn, el.b_s, el.b_n, edep + 1, fdep, nodes, seen, sn): return false }
-  return true
- if k == EK_CALL:
-  if ei.rk == RK_PUSH_FSTR: return false
-  ci = sm.einfo[ex.a]
-  if ci.rk == RK_BUILTIN:
-   b = ci.r1
-   ok_b = (b >= BI_CRC32_U8 && b <= BI_BSWAP64) || (b in BI_CAST,BI_UMULH,BI_LOAD,BI_ALIGN_UP,BI_ASSERT,BI_TRAP,BI_AT_LOAD)
-   if !ok_b: return false
-   for i..ex.ival { if !_e_ro16(sm, cur_fn, sm.ctx.cargs[ex.d + i].val, edep + 1, fdep, nodes, seen, sn): return false }
-   return true
-  if ci.rk == RK_FN || ci.rk == RK_METHOD:
-   if ci.rk == RK_METHOD && ci.r2 == 0 && !_e_ro16(sm, cur_fn, sm.ctx.exprs[ex.a].a, edep + 1, fdep, nodes, seen, sn): return false
-   for i..ex.ival { if !_e_ro16(sm, cur_fn, sm.ctx.cargs[ex.d + i].val, edep + 1, fdep, nodes, seen, sn): return false }
-   if ci.r1 == cur_fn || fdep >= 8: return false
-   return _fn_ro16(sm, ci.r1, fdep + 1, nodes, seen, sn)
-  return false
- false
-
-_blk_ro16(sm *Sema, cur_fn, s, n, edep, fdep uint, nodes *uint, seen *uint, sn *uint) bool uses mem:
- if edep > 32: return false
- for i..n:
-  if *nodes >= 4096: return false
-  *nodes += 1; sid = sm.ctx.ids[s + i]; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid]; k = st.kind
-  if cur_fn == NO && k != SK_EXPR && k != SK_TRUST: return false
-  if k == SK_EXPR || k == SK_RETURN { if !_e_ro16(sm, cur_fn, st.a, edep, fdep, nodes, seen, sn): return false }
-  elif k == SK_DECL { if !_e_ro16(sm, cur_fn, st.b, edep, fdep, nodes, seen, sn): return false }
-  elif k == SK_ASSIGN:
-   if !si.is_new { ae = sm.ctx.exprs[st.a]; if ae.kind != EK_IDENT || sm.einfo[st.a].rk != RK_LOCAL: return false }
-   if !_e_ro16(sm, cur_fn, st.c, edep, fdep, nodes, seen, sn): return false
-  elif k == SK_INCDEC { ae = sm.ctx.exprs[st.a]; if ae.kind != EK_IDENT || sm.einfo[st.a].rk != RK_LOCAL: return false }
-  elif k == SK_UNPACK { if !_e_ro16(sm, cur_fn, st.c, edep, fdep, nodes, seen, sn): return false }
-  elif k == SK_GUARD { if !_e_ro16(sm, cur_fn, st.a, edep, fdep, nodes, seen, sn) || (st.b == GK_RETURN && !_e_ro16(sm, cur_fn, st.c, edep, fdep, nodes, seen, sn)): return false }
-  elif k == SK_TRUST { if !_blk_ro16(sm, cur_fn, st.a, st.b, edep, fdep, nodes, seen, sn): return false }
-  elif k == SK_IF:
-   d = sm.ctx.ifs[st.a]
-   if !d.has_bind && d.el_n == 0 { cc = a64_opt.const_u64(sm, d.cond); if cc.ok { if cc.v != 0 { if !_blk_ro16(sm, cur_fn, d.th_s, d.th_n, edep, fdep, nodes, seen, sn): return false } elif !_blk_ro16(sm, cur_fn, d.eb_s, d.eb_n, edep, fdep, nodes, seen, sn) { return false }; continue } }
-   if !_e_ro16(sm, cur_fn, d.cond, edep, fdep, nodes, seen, sn) || !_blk_ro16(sm, cur_fn, d.th_s, d.th_n, edep, fdep, nodes, seen, sn) || !_blk_ro16(sm, cur_fn, d.eb_s, d.eb_n, edep, fdep, nodes, seen, sn): return false
-   for j..d.el_n { el = sm.ctx.elifs[d.el_s + j]; if !_e_ro16(sm, cur_fn, el.cond, edep, fdep, nodes, seen, sn) || !_blk_ro16(sm, cur_fn, el.b_s, el.b_n, edep, fdep, nodes, seen, sn): return false }
-  elif k == SK_WHILE { if !_e_ro16(sm, cur_fn, st.a, edep, fdep, nodes, seen, sn) || !_blk_ro16(sm, cur_fn, st.b, st.c, edep, fdep, nodes, seen, sn): return false }
-  elif k == SK_FOR_RANGE { if !_e_ro16(sm, cur_fn, st.a, edep, fdep, nodes, seen, sn) || !_e_ro16(sm, cur_fn, st.b, edep, fdep, nodes, seen, sn) || !_e_ro16(sm, cur_fn, st.filter, edep, fdep, nodes, seen, sn) || !_blk_ro16(sm, cur_fn, st.c, st.d, edep, fdep, nodes, seen, sn): return false }
-  elif k == SK_MATCH { if !_e_ro16(sm, cur_fn, st.a, edep, fdep, nodes, seen, sn): return false; for j..st.c { ar = sm.ctx.arms[st.b + j]; if !_blk_ro16(sm, cur_fn, ar.b_s, ar.b_n, edep, fdep, nodes, seen, sn): return false } }
-  elif !(k in SK_BREAK,SK_CONT,SK_FAIL): return false
- true
-
-_fn_ro16(sm *Sema, fid, fdep uint, nodes *uint, seen *uint, sn *uint) bool uses mem:
- trust { for q..*sn { if seen[q] == fid: return true } }
- f = sm.fns[fid]
- if f.calls_extern || (f.inf_eff & (EFF_ALLOC | EFF_IO | EFF_NET | EFF_MMIO | EFF_SYNC | EFF_STATE)) != 0 || drop_plan.fn_has_drops(sm, fid): return false
- for qi..f.req_n { if !_e_ro16(sm, fid, sm.ctx.ids[f.req_s + qi], 0, fdep, nodes, seen, sn): return false }
- for ei..f.ens_n { if !_e_ro16(sm, fid, sm.ctx.ids[f.ens_s + ei], 0, fdep, nodes, seen, sn): return false }
- if !_blk_ro16(sm, fid, f.body_s, f.body_n, 0, fdep, nodes, seen, sn): return false
- if *sn < 32 { trust { seen[*sn] = fid }; *sn += 1 }
- true
-
 /// True if an `ei.r4 == 2` fused `buf.push(f"...")` can soundly downgrade to zero-alloc runtime alias checking.
 can_fstr_ro_downgrade(sm *Sema, arg_eid, bsid uint) bool uses mem:
  ta = drop_plan.temp_action(sm, arg_eid)
  if ta != drop_plan.TEMP_NO_SKIP && (ta & drop_plan.TEMP_GUARD) == 0: return false
- fex = sm.ctx.exprs[arg_eid]; seen_al = false; nodes = 0; seen uint[32]; sn = 0
+ fex=sm.ctx.exprs[arg_eid];seen_al=false;seen uint[32]
+ scan=a64_readonly.Scan{=sm mode=.append left=4096 seen=seen[..]}
  for j..fex.c:
   pe = sm.ctx.ids[fex.a + j]; if pe == NO: continue
   if drop_plan.has_temp(sm, pe) || drop_plan.expr_acts(sm, pe).1 != 0: return false
-  if seen_al { if !_e_ro16(sm, NO, pe, 0, 0, &nodes, seen.ptr, &sn): return false }
+  if seen_al {if !scan.expr(NO,pe,0,0): return false}
   elif fstr.alias_kind(sm, pe, bsid) != 0: seen_al = true
  seen_al
 

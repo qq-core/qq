@@ -1,0 +1,117 @@
+/// Read-only checks for borrowed arguments and formatted appends.
+import ast.*
+import tys.*
+
+pkg enum Use: borrow,later,append
+pkg struct Scan:
+ sm *Sema
+ mode Use
+ left uint
+ seen []uint
+ saved uint
+
+pkg Scan.expr(fid,id,d,level uint) bool uses mem:
+ if id==NO: return true
+ if mode==.later {if d>8: return false}
+ else {if left==0: return false;left--}
+ ex=sm.ctx.exprs[id];k=ex.kind;byref=mode==.borrow
+ if mode==.append:
+  if d>32||drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0: return false
+  if sm.einfo[id].rk in RK_CONST,RK_CONST_STR,RK_CONST_ARR,RK_OPT_NONE: return true
+  if k==EK_GENERIC_REF: return true
+ if k<=EK_STR||(k in EK_NONE,EK_DOTIDENT,EK_IDENT): return true
+ next=d+1
+ if k in EK_UNARY,EK_CAST: return expr(fid,ex.b,next,level)
+ if (k in EK_FIELD,EK_DEREF)||k==(if byref: EK_TRY else: EK_ADDROF): return expr(fid,ex.a,next,level)
+ if k==EK_BINARY: return expr(fid,ex.b,next,level)&&expr(fid,ex.c,next,level)
+ if k in EK_INDEX,EK_COALESCE,EK_SLICE:
+  return expr(fid,ex.a,next,level)&&expr(fid,ex.b,next,level)&&(k!=EK_SLICE||expr(fid,ex.c,next,level))
+ if k==EK_STRUCT:
+  for i..ex.c {if !expr(fid,sm.ctx.lfields[ex.b+i].val,next,level): return false}
+  return true
+ if mode==.later: return false
+ if (k in EK_CHAINED,EK_IN)||(byref&&k==EK_ARRAY):
+  if k==EK_IN&&!expr(fid,ex.a,next,level): return false
+  start=if k==EK_IN: ex.b else: ex.a;n=if k==EK_IN: ex.c else: ex.b
+  for i..n {if !expr(fid,sm.ctx.ids[start+i],next,level): return false}
+  return true
+ if k==EK_TRUST: return _block(fid,ex.a,ex.b,next,level)
+ if k==EK_IF: return _branch(fid,ex.a,next,level)
+ if byref&&(k in EK_MATCH,EK_CATCH): return _arms(fid,ex.a,ex.b,ex.c,next,level,k==EK_CATCH)
+ if k!=EK_CALL||(mode==.append&&sm.einfo[id].rk==RK_PUSH_FSTR): return false
+ ci=sm.einfo[ex.a]
+ if ci.rk==RK_BUILTIN:
+  b=ci.r1
+  if !(b>=BI_CRC32_U8&&b<=BI_BSWAP64)&&!(b in BI_CAST,BI_UMULH,BI_LOAD,BI_ALIGN_UP,BI_ASSERT,BI_TRAP):
+   if !(if byref: b in BI_SIZEOF,BI_ALIGNOF else: b==BI_AT_LOAD): return false
+ elif byref:
+  if ci.rk==RK_FN {if ci.r1!=fid&&(level>=3||!function(ci.r1,level+1)): return false}
+  elif ci.rk!=RK_ENUM_VAL: return false
+ else:
+  if !(ci.rk in RK_FN,RK_METHOD)||ci.r1==fid||level>=8: return false
+  if ci.rk==RK_METHOD&&ci.r2==0&&!expr(fid,sm.ctx.exprs[ex.a].a,next,level): return false
+ for i..ex.ival {if !expr(fid,sm.ctx.cargs[ex.d+i].val,next,level): return false}
+ byref||ci.rk==RK_BUILTIN||function(ci.r1,level+1)
+
+Scan._branch(fid,id,d,level uint) bool uses mem:
+ v=sm.ctx.ifs[id]
+ if fid==NO&&v.has_bind: return false
+ if mode==.append&&!v.has_bind&&v.el_n==0:
+  c=a64_opt.const_u64(sm,v.cond)
+  if c.ok: return if c.v!=0: _block(fid,v.th_s,v.th_n,d,level) else: _block(fid,v.eb_s,v.eb_n,d,level)
+ if !expr(fid,v.cond,d,level)||!_block(fid,v.th_s,v.th_n,d,level)||!_block(fid,v.eb_s,v.eb_n,d,level): return false
+ for j..v.el_n:
+  el=sm.ctx.elifs[v.el_s+j]
+  if (fid==NO&&el.has_bind)||!expr(fid,el.cond,d,level)||!_block(fid,el.b_s,el.b_n,d,level): return false
+ true
+
+Scan._arms(fid,id,s,n,d,level uint,caught bool) bool uses mem:
+ if !expr(fid,id,d,level): return false
+ for j..n:
+  if caught {ca=sm.ctx.carms[s+j];if !_block(fid,ca.b_s,ca.b_n,d,level): return false}
+  else {ar=sm.ctx.arms[s+j];if !_block(fid,ar.b_s,ar.b_n,d,level): return false}
+ true
+
+Scan._block(fid,s,n,d,level uint) bool uses mem:
+ if mode==.append&&d>32: return false
+ for i..n:
+  if left==0: return false
+  left--;sid=sm.ctx.ids[s+i];st=sm.ctx.stmts[sid];k=st.kind
+  if fid==NO&&!(k in SK_EXPR,SK_TRUST): return false
+  if k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
+   for j..st.f {if !expr(fid,sm.ctx.ids[st.e+j],d,level): return false}
+  if k in SK_EXPR,SK_RETURN,SK_DECL,SK_UNPACK:
+   id=if k==SK_DECL: st.b elif k==SK_UNPACK: st.c else: st.a
+   if !expr(fid,id,d,level): return false
+  elif k in SK_ASSIGN,SK_INCDEC:
+   if k==SK_INCDEC||!sm.sinfo[sid].is_new:
+    if sm.ctx.exprs[st.a].kind!=EK_IDENT||sm.einfo[st.a].rk!=RK_LOCAL: return false
+   if k==SK_ASSIGN&&!expr(fid,st.c,d,level): return false
+  elif k==SK_GUARD {if !expr(fid,st.a,d,level)||(st.b==GK_RETURN&&!expr(fid,st.c,d,level)): return false}
+  elif k==SK_TRUST {if !_block(fid,st.a,st.b,d,level): return false}
+  elif k==SK_IF {if !_branch(fid,st.a,d,level): return false}
+  elif k==SK_WHILE {if !expr(fid,st.a,d,level)||!_block(fid,st.b,st.c,d,level): return false}
+  elif k==SK_FOR_RANGE||(mode==.borrow&&k==SK_FOR_ITER):
+   if !expr(fid,st.a,d,level)||!expr(fid,st.b,d,level)||(k==SK_FOR_RANGE&&!expr(fid,st.filter,d,level))||!_block(fid,st.c,st.d,d,level): return false
+  elif k==SK_MATCH {if !_arms(fid,st.a,st.b,st.c,d,level,false): return false}
+  elif !(k in SK_BREAK,SK_CONT,SK_FAIL): return false
+ true
+
+pkg Scan.function(fid,level uint) bool uses mem:
+ for j..saved {if seen[j]==fid: return true}
+ f=sm.fns[fid]
+ if f.calls_extern||(f.inf_eff&(EFF_ALLOC|EFF_IO|EFF_NET|EFF_MMIO|EFF_SYNC|EFF_STATE))!=0: return false
+ if mode==.borrow:
+  if f.recv!=NO||(f.inf_eff&EFF_MEM)!=0: return false
+  has_str=false
+  for pi..f.par_n:
+   pt=sm.fparams[f.par_s+pi].ty;pk=sm.tys[pt].kind
+   if pk==K_STR: has_str=true
+   elif (pk in K_PTR,K_FNPTR)||!bk_util.is_scalar(sm,pt): return false
+  if level==0&&!has_str: return false
+ if drop_plan.fn_has_drops(sm,fid): return false
+ for i..f.req_n {if !expr(fid,sm.ctx.ids[f.req_s+i],0,level): return false}
+ for i..f.ens_n {if !expr(fid,sm.ctx.ids[f.ens_s+i],0,level): return false}
+ if !_block(fid,f.body_s,f.body_n,0,level): return false
+ if saved<seen.len {seen[saved]=fid;saved++}
+ true

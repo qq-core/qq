@@ -65,87 +65,14 @@ try_emit_fast_ind_call(g *AGen, ex Expr, cty_id uint) bool uses alloc mem:
  true
 
 // --- 2. Sound read-only callee analysis, zero-copy field args & direct aggregate copy ---
-_ro_e13(sm *Sema, fid, id, dep uint, nodes *uint) bool uses mem:
- if id == NO: return true
- if *nodes >= 256: return false
- *nodes += 1; ex = sm.ctx.exprs[id]; k = ex.kind
- if k <= EK_STR || k == EK_NONE || k == EK_DOTIDENT || k == EK_IDENT: return true
- if k == EK_UNARY || k == EK_CAST: return _ro_e13(sm, fid, ex.b, dep, nodes)
- if k == EK_FIELD || k == EK_DEREF || k == EK_TRY: return _ro_e13(sm, fid, ex.a, dep, nodes)
- if k == EK_BINARY: return _ro_e13(sm, fid, ex.b, dep, nodes) && _ro_e13(sm, fid, ex.c, dep, nodes)
- if k == EK_INDEX || k == EK_COALESCE: return _ro_e13(sm, fid, ex.a, dep, nodes) && _ro_e13(sm, fid, ex.b, dep, nodes)
- if k == EK_SLICE: return _ro_e13(sm, fid, ex.a, dep, nodes) && _ro_e13(sm, fid, ex.b, dep, nodes) && _ro_e13(sm, fid, ex.c, dep, nodes)
- if k == EK_CHAINED || k == EK_ARRAY { for i..ex.b { if !_ro_e13(sm, fid, sm.ctx.ids[ex.a + i], dep, nodes): return false }; return true }
- if k == EK_IN { if !_ro_e13(sm, fid, ex.a, dep, nodes): return false; for i..ex.c { if !_ro_e13(sm, fid, sm.ctx.ids[ex.b + i], dep, nodes): return false }; return true }
- if k == EK_STRUCT { for i..ex.c { if !_ro_e13(sm, fid, sm.ctx.lfields[ex.b + i].val, dep, nodes): return false }; return true }
- if k == EK_TRUST: return _ro_blk13(sm, fid, ex.a, ex.b, dep, nodes)
- if k == EK_IF { d = sm.ctx.ifs[ex.a]; if !_ro_e13(sm, fid, d.cond, dep, nodes) || !_ro_blk13(sm, fid, d.th_s, d.th_n, dep, nodes) || !_ro_blk13(sm, fid, d.eb_s, d.eb_n, dep, nodes): return false; for j..d.el_n { el = sm.ctx.elifs[d.el_s + j]; if !_ro_e13(sm, fid, el.cond, dep, nodes) || !_ro_blk13(sm, fid, el.b_s, el.b_n, dep, nodes): return false }; return true }
- if k == EK_MATCH { if !_ro_e13(sm, fid, ex.a, dep, nodes): return false; for j..ex.c { ar = sm.ctx.arms[ex.b + j]; if !_ro_blk13(sm, fid, ar.b_s, ar.b_n, dep, nodes): return false }; return true }
- if k == EK_CATCH { if !_ro_e13(sm, fid, ex.a, dep, nodes): return false; for j..ex.c { ca = sm.ctx.carms[ex.b + j]; if !_ro_blk13(sm, fid, ca.b_s, ca.b_n, dep, nodes): return false }; return true }
- if k == EK_CALL:
-  ci = sm.einfo[ex.a]
-  if ci.rk == RK_BUILTIN:
-   bid = ci.r1
-   if !((bid in BI_SIZEOF,BI_ALIGNOF,BI_CAST,BI_LOAD,BI_ALIGN_UP,BI_ASSERT,BI_TRAP,BI_UMULH) || (bid >= BI_CRC32_U8 && bid <= BI_BSWAP64)): return false
-  elif ci.rk == RK_FN:
-   if ci.r1 != fid && (dep >= 3 || !_fn_ro_ok13(sm, ci.r1, dep + 1, nodes)): return false
-  elif ci.rk != RK_ENUM_VAL: return false
-  for i..ex.ival { if !_ro_e13(sm, fid, sm.ctx.cargs[ex.d + i].val, dep, nodes): return false }
-  return true
- false
+// By-reference string arguments require read-only non-pointer callees.
+callee_ro_byref(sm *Sema,fid uint) bool uses mem:
+ scan=a64_readonly.Scan{=sm mode=.borrow left=256}
+ scan.function(fid,0)
 
-_ro_blk13(sm *Sema, fid, s, n, dep uint, nodes *uint) bool uses mem:
- for i..n:
-  if *nodes >= 256: return false
-  *nodes += 1; sid = sm.ctx.ids[s + i]; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid]; k = st.kind
-  if k == SK_EXPR || k == SK_RETURN { if !_ro_e13(sm, fid, st.a, dep, nodes): return false }
-  elif k == SK_DECL { if !_ro_e13(sm, fid, st.b, dep, nodes): return false }
-  elif k == SK_ASSIGN:
-   if !si.is_new { ae = sm.ctx.exprs[st.a]; if ae.kind != EK_IDENT || sm.einfo[st.a].rk != RK_LOCAL: return false }
-   if !_ro_e13(sm, fid, st.c, dep, nodes): return false
-  elif k == SK_INCDEC { ae = sm.ctx.exprs[st.a]; if ae.kind != EK_IDENT || sm.einfo[st.a].rk != RK_LOCAL: return false }
-  elif k == SK_UNPACK { if !_ro_e13(sm, fid, st.c, dep, nodes): return false }
-  elif k == SK_GUARD { if !_ro_e13(sm, fid, st.a, dep, nodes) || (st.b == GK_RETURN && !_ro_e13(sm, fid, st.c, dep, nodes)): return false }
-  elif k == SK_TRUST { if !_ro_blk13(sm, fid, st.a, st.b, dep, nodes): return false }
-  elif k == SK_IF { d = sm.ctx.ifs[st.a]; if !_ro_e13(sm, fid, d.cond, dep, nodes) || !_ro_blk13(sm, fid, d.th_s, d.th_n, dep, nodes) || !_ro_blk13(sm, fid, d.eb_s, d.eb_n, dep, nodes): return false; for j..d.el_n { el = sm.ctx.elifs[d.el_s + j]; if !_ro_e13(sm, fid, el.cond, dep, nodes) || !_ro_blk13(sm, fid, el.b_s, el.b_n, dep, nodes): return false } }
-  elif k == SK_WHILE { if !_ro_e13(sm, fid, st.a, dep, nodes) || !_ro_blk13(sm, fid, st.b, st.c, dep, nodes): return false }
-  elif k == SK_FOR_RANGE || k == SK_FOR_ITER { if !_ro_e13(sm, fid, st.a, dep, nodes) || !_ro_e13(sm, fid, st.b, dep, nodes) || (k == SK_FOR_RANGE && !_ro_e13(sm, fid, st.filter, dep, nodes)) || !_ro_blk13(sm, fid, st.c, st.d, dep, nodes): return false }
-  elif k == SK_MATCH { if !_ro_e13(sm, fid, st.a, dep, nodes): return false; for j..st.c { ar = sm.ctx.arms[st.b + j]; if !_ro_blk13(sm, fid, ar.b_s, ar.b_n, dep, nodes): return false } }
-  elif !(k in SK_BREAK,SK_CONT,SK_FAIL): return false
- true
-
-_fn_ro_ok13(sm *Sema, fid, dep uint, nodes *uint) bool uses mem:
- f = sm.fns[fid]
- if f.recv != NO || f.calls_extern || (f.inf_eff & (EFF_MEM | EFF_ALLOC | EFF_IO | EFF_NET | EFF_MMIO | EFF_SYNC | EFF_STATE)) != 0: return false
- has_str = false
- for pi..f.par_n:
-  pt = sm.fparams[f.par_s + pi].ty; pk = sm.tys[pt].kind
-  if !((is_scalar(sm, pt) && pk != K_PTR && pk != K_FNPTR) || pk == K_STR): return false
-  if pk == K_STR: has_str = true
- if (dep == 0 && !has_str) || drop_plan.fn_has_drops(sm, fid): return false
- for qi..f.req_n { if !_ro_e13(sm, fid, sm.ctx.ids[f.req_s + qi], dep, nodes): return false }
- for ei..f.ens_n { if !_ro_e13(sm, fid, sm.ctx.ids[f.ens_s + ei], dep, nodes): return false }
- _ro_blk13(sm, fid, f.body_s, f.body_n, dep, nodes)
-
-/// True if `fid` is provably write-free, sync-free, drop-free, with no `self`/ptr/fnptr params (sound for borrowed by-ref args).
-callee_ro_byref(sm *Sema, fid uint) bool uses mem:
- nodes = 0; _fn_ro_ok13(sm, fid, 0, &nodes)
-
-_expr_no_wr13(sm *Sema, id, dep uint) bool uses mem:
- if id == NO: return true
- if dep > 8: return false
- ex = sm.ctx.exprs[id]; k = ex.kind
- if k <= EK_STR || k == EK_NONE || k == EK_DOTIDENT || k == EK_IDENT: return true
- if k == EK_UNARY || k == EK_CAST: return _expr_no_wr13(sm, ex.b, dep + 1)
- if k == EK_FIELD || k == EK_DEREF || k == EK_ADDROF: return _expr_no_wr13(sm, ex.a, dep + 1)
- if k == EK_BINARY: return _expr_no_wr13(sm, ex.b, dep + 1) && _expr_no_wr13(sm, ex.c, dep + 1)
- if k == EK_INDEX || k == EK_COALESCE: return _expr_no_wr13(sm, ex.a, dep + 1) && _expr_no_wr13(sm, ex.b, dep + 1)
- if k == EK_SLICE: return _expr_no_wr13(sm, ex.a, dep + 1) && _expr_no_wr13(sm, ex.b, dep + 1) && _expr_no_wr13(sm, ex.c, dep + 1)
- if k == EK_STRUCT { for i..ex.c { if !_expr_no_wr13(sm, sm.ctx.lfields[ex.b + i].val, dep + 1): return false }; return true }
- false
-
-_args_ro_after13(sm *Sema, ex Expr, ai uint) bool uses mem:
- for j in (ai + 1)..ex.ival { if !_expr_no_wr13(sm, sm.ctx.cargs[ex.d + j].val, 0): return false }
+_args_ro_after13(sm *Sema,ex Expr,ai uint) bool uses mem:
+ scan=a64_readonly.Scan{=sm mode=.later}
+ for j in (ai+1)..ex.ival {if !scan.expr(NO,sm.ctx.cargs[ex.d+j].val,0,0): return false}
  true
 
 /// Encodes an argument slot for a borrowed field or full local Vec/Buf view.

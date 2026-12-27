@@ -41,6 +41,15 @@ _grow_buf(p *str.Buf) uint uses alloc:
  p.push("B")
  7
 
+_clear_checked(p *str.Buf) bool:
+ p.clear()
+ true
+
+_count_checked(p *str.Buf) uint:
+ i=0
+ while i<1 inv _clear_checked(p) {i++}
+ i
+
 _def65(
  p0=1,p1=1,p2=1,p3=1,p4=1,p5=1,p6=1,p7=1,p8=1,p9=1,
  p10=1,p11=1,p12=1,p13=1,p14=1,p15=1,p16=1,p17=1,p18=1,p19=1,
@@ -98,6 +107,12 @@ test "formatted appends handle aliases and early exits":
  dst5 = str.buf_new()
  dst5.push(f"{src5}{_grow_buf(&src5)}{src5}")
  assert(dst5.as_str() == "A7AB")
+ dst5.clear()
+ dst5.push(f"{src5}{[_grow_buf(&src5)].len}{src5}")
+ assert(dst5.as_str()=="AB1ABB")
+ dst5.clear()
+ dst5.push(f"{src5}{_count_checked(&src5)}")
+ assert(dst5.as_str()=="ABB1")
 
 test "formatted parts borrow named buffers and copy temporary buffers":
  name = str.repeat("a",2)
