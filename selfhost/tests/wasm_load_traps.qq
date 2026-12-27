@@ -1,18 +1,18 @@
-import wasm_peep.*; import wasm_enc.*
+import wasm_peep.*;import wasm_enc.*
 
 _push(ins *Vec<WInsn>,op uint,a uint=0,b uint=0) uses alloc:
  ins.push(WInsn{op=op as byte =a =b})
 
 _check_load(load_op,alignment,shape uint) uses alloc mem:
- use ins=vec.new<WInsn>(); use temporary=vec.new<WInsn>()
- use flags=vec.new<byte>(); use locals=vec.new<byte>()
- locals.push(I32 as byte); locals.push(I64 as byte)
+ use ins=vec.new<WInsn>();use temporary=vec.new<WInsn>()
+ use flags=vec.new<byte>();use locals=vec.new<byte>()
+ locals.push(I32 as byte);locals.push(I64 as byte)
  _push(&ins,LGET)
  _push(&ins,load_op,alignment,17)
- if shape==1 { _push(&ins,LSET,1); _push(&ins,LGET,1) }
+ if shape==1 {_push(&ins,LSET,1);_push(&ins,LGET,1)}
  elif shape==2: _push(&ins,LTEE,1)
  _push(&ins,I32_WRAP)
- if shape==2 { _push(&ins,LGET,1); _push(&ins,I32_WRAP); _push(&ins,0x73) }
+ if shape==2 {_push(&ins,LGET,1);_push(&ins,I32_WRAP);_push(&ins,0x73)}
  _push(&ins,END)
  if shape==0: _=pass_peep(&ins,&temporary,&flags)
  else: _=pass_spec_locals(&ins,1,&locals,&flags)
@@ -25,3 +25,19 @@ test "Wasm low-word loads keep their access width through direct and local narro
  for load_op in [I64_LD,I64_LD32_S,I64_LD32_U]:
   for alignment..=(if load_op==I64_LD: 3 else: 2):
    for shape..3: _check_load(load_op,alignment,shape)
+
+test "Wasm removes an integer zero identity before narrowing a loaded value":
+ for identity in [I64_XOR,I64_OR]:
+  for load_op in [I64_LD8_U,I64_LD16_U,I64_LD32_U]:
+   use ins=vec.new<WInsn>();use tmp=vec.new<WInsn>();use stk=vec.new<byte>()
+   _push(&ins,LGET)
+   _push(&ins,load_op,0,17)
+   _push(&ins,I64_CONST)
+   _push(&ins,identity)
+   _push(&ins,I32_WRAP)
+   _push(&ins,I64_ZEXT32)
+   _push(&ins,END)
+   _=pass_peep(&ins,&tmp,&stk)
+   _=pass_peep(&ins,&tmp,&stk)
+   assert(ins.len==3)
+   assert((ins[1].op as uint)==load_op&&ins[1].a==0&&ins[1].b==17)

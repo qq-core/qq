@@ -99,13 +99,6 @@ pkg apply(ip []WInsn,i uint) uint:
   if op==I32_WRAP:
    ip[i].op=I32_CONST as byte;ip[i].a=((c as i32) as int) as uint;ip[i+1].op=DEL
    return 2
-  if i+2 < ip.len&&ip[i+2].op==(I32_WRAP as byte):
-   no=_narrow(op,c)
-   if no!=0:
-    ip[i].op=I32_WRAP as byte;ip[i].a=0
-    ip[i+1].op=I32_CONST as byte;ip[i+1].a=((c as i32) as int) as uint
-    ip[i+2].op=no as byte
-    return 3
  elif op==I64_ZEXT32||op==I64_SEXT32:
   ip[i].op=I64_CONST as byte;ip[i].a=if op==I64_ZEXT32: c else: ((c as i32) as int) as uint
   ip[i+1].op=DEL
@@ -129,4 +122,11 @@ pkg apply(ip []WInsn,i uint) uint:
   ip[i].a=if is64: sum else: ((sum as i32) as int) as uint
   ip[i+2].op=DEL;ip[i+3].op=DEL
   return 4
+ if is64&&i+2 < ip.len&&ip[i+2].op==(I32_WRAP as byte):
+  no=_narrow(op,c)
+  if no!=0:
+   ip[i].op=I32_WRAP as byte;ip[i].a=0
+   ip[i+1].op=I32_CONST as byte;ip[i+1].a=((c as i32) as int) as uint
+   ip[i+2].op=no as byte
+   return 3
  0
