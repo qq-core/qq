@@ -1,0 +1,12 @@
+{
+  "parts": [
+    {
+      "number": 1,
+      "title": "The language",
+      "chapters": [
+        "getting-started",
+        "syntax-and-types"
+      ]
+    }
+  ]
+}
