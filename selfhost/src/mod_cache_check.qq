@@ -20,13 +20,13 @@ pkg note_final_pass(limits *Vec<word>,replay const *Vec<byte>,all bool):
 
 // The index names the exact contents expected in each module slot. Mixed
 // generations, including races between writers, are cache misses.
-struct Row: source,record str,end query_cache.Counts
+struct Row: source,record,blocked str,end query_cache.Counts
 
 _key(sp *Pool,ctx const *ast.Ctx,tgt,opt,image str,release,unchecked,debug bool) str uses io alloc mem:
  if image.len==0: image=disk.compiler(sp)
  if image.len==0: return ""
  h=crypto.sha256_init()
- disk.field(&h,"qq-check-graph-v2")
+ disk.field(&h,"qq-check-graph-v3")
  disk.field(&h,image)
  disk.field(&h,tgt)
  disk.field(&h,opt)
@@ -67,6 +67,7 @@ _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
  use dir=check_cache.directory(sp)
  if dir.name.len==0: return
  use rows=vec.with_cap<Row>(ctx.mods.len)
+ use blocked=mod_cache_edit.blocks(sm,base)
  use unit=codec.Stream{out=str.buf_with_cap(65536)}
  lo=query_cache.Counts{}
  for i..ctx.mods.len:
@@ -83,7 +84,8 @@ _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
   place=disk.ModuleSlot{graph=key index=i}
   record=place.write(sp,unit.out.as_str(),&dir)
   if record.len==0: return
-  rows.push(Row{source record end=hi})
+  signatures=if m.is_std: "" else: mod_cache_edit.blocked_range(sp,blocked[..],lo.fndecls,hi.fndecls)
+  rows.push(Row{source record blocked=signatures end=hi})
   lo=hi
  unit.out.clear()
  codec.vector(&unit,sp,&rows) !_: return
@@ -93,6 +95,11 @@ _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
 
 _load_rows(sp *Pool,rows const *Vec<Row>,sm *tys.Sema,parser *mod_cache_restore.Parser,
  plan const *query_cache.Plan,fi uint,changed,key str,dir const *check_cache.Entry) bool uses io alloc mem:
+ if fi!=ast.NO&&rows[fi].blocked.len!=0:
+  prefix=bytes.reader(changed)
+  n=codec.get(&prefix) !_: return false
+  text=prefix.take_str(n) !_: return false
+  if mod_cache_restore.edits_inferred_body(sm.ctx,fi,text,rows[fi].blocked): return false
  lo=query_cache.Counts{}
  parser.capture(sm.ctx,fi)
  sm.ctx.quiet=true

@@ -1,0 +1,16 @@
+/// Find direct callers whose callee return type needs global inference after an edit.
+
+pkg blocks(sm const *tys.Sema,base const *chk.Baseline) Vec<byte> uses alloc:
+ n=sm.fns.len
+ n min=base.cg_head.len
+ out=vec.zeros<byte>(sm.ctx.fndecls.len)
+ for fid..n:
+  f=&sm.fns[fid]
+  if f.decl==0||f.is_mono||!f.ret_inf||base.cg_head[fid]==ast.NO: continue
+  out[(f.decl as uint)-1]=1
+ out
+
+pkg blocked_range(sp *pool.Pool,all const []byte,lo,hi uint) str uses alloc:
+ for i in lo..hi:
+  if all[i]!=0: return sp.dup(all[lo..hi] as str)
+ ""

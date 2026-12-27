@@ -109,6 +109,30 @@ class Trial:
         self.compare()
         assert self.records("graph") != graph
 
+        with tempfile.TemporaryDirectory(prefix="qq_check_inferred_") as tmp:
+            Trial(Path(tmp).resolve(), self.qq).inferred_body_preflight()
+
+    def inferred_body_preflight(self):
+        change(self.main, "import core\nimport side\nmain() uint uses io:\n side.note()\n"
+                          " core.value()+side.extra()\n")
+        change(self.side, "import core\nnote() uses io: core.note()\n" + SIDE)
+        core = 'note() uses io: io.print("tagA")\n' + CORE
+        change(self.core, core)
+        self.compare()
+        records = self.records("graph"), self.records("qmi")
+        if len(records[0]) != 1 or len(records[1]) < 3:
+            raise RuntimeError(f"missing checked modules or graph, got {records}")
+
+        change(self.core, core.replace("19", "47"))
+        self.compare()
+        if (self.records("graph"), self.records("qmi")) != records:
+            raise RuntimeError("editing the explicit signature body discarded checked records")
+
+        change(self.core, core.replace("tagA", "tagB"))
+        self.compare()
+        if self.records("graph") == records[0] or self.records("qmi") == records[1]:
+            raise RuntimeError("editing the inferred signature body reused checked records")
+
     def guard_form(self):
         source = "score(ready bool) uint:\n points=0\n {}\n points\nmain() uint: score(true)\n"
         change(self.main, source.format("if ready {} else {points=7}"))

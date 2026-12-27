@@ -130,3 +130,23 @@ pkg Parser.replace(ctx *ast.Ctx,lo,hi,loaded Counts,text str) bool uses alloc me
   if f.ptr(&prefix).len!=f.get(hi): return false
   for i in f.get(lo)..f.get(hi): (*f.ptr(ctx))[i]=(*f.ptr(&prefix))[i]
  true
+
+// The original check recorded direct callers of these inferred return types.
+pkg edits_inferred_body(ctx const *ast.Ctx,fi uint,text,blocked str) bool uses alloc mem io:
+ use old=ast.ctx_new()
+ old.quiet=true
+ old.files.push(ast.File{src=text})
+ prev=_parse_module(&old,0,ctx.mods[fi].name)
+ if old.errs!=0||prev>=old.mods.len||old.fndecls.len!=blocked.len: return true
+ a=old.mods[prev]
+ b=ctx.mods[fi]
+ if a.decl_n!=b.decl_n: return true
+ for i..a.decl_n:
+  da=old.decls[a.decl_s+i]
+  if da.kind!=ast.DK_FN||(blocked[da.a] as byte)==0: continue
+  db=ctx.decls[b.decl_s+i]
+  if db.kind!=ast.DK_FN: return true
+  fa=old.fndecls[da.a]
+  fb=ctx.fndecls[db.a]
+  if !serve_inc_ast.same_stmts(&old,ctx,fa.body_s,fa.body_n,fb.body_s,fb.body_n): return true
+ false
