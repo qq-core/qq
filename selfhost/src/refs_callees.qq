@@ -1,0 +1,87 @@
+/// Resolve calls and render declaration signatures for `qq context`.
+import ast.*
+import pool.*
+
+pkg struct Index:
+ slots Vec<sym.DeclId>
+ qualified,methods,bare map.StrMap
+
+pkg index() Index: Index{qualified=map.str_new() methods=map.str_new() bare=map.str_new()}
+
+Index.close() uses alloc:
+ slots.close()
+ qualified.close()
+ methods.close()
+ bare.close()
+
+_unique(mp *map.StrMap,key str,id uint) uses alloc: mp.set(key,if mp.has(key): NO else: id)
+
+pkg Index.build(ctx const *Ctx,sp *Pool,names const *map.StrMap) uses alloc:
+ for mi,m in ctx.mods:
+  for ci..m.decl_n:
+   di=m.decl_s+ci
+   decl=&ctx.decls[di]
+   if !(decl.kind in DK_FN,DK_EXTERN)||(names.len>0&&!names.has(decl.name)): continue
+   id=slots.len
+   slots.push(sym.DeclId{mi di})
+   recv=if decl.kind==DK_FN: ctx.fndecls[decl.a].recv else: ""
+   key=decl.name
+   if recv.len>0:
+    key=join3(sp,recv,".",key)
+    _unique(&methods,key,id)
+   else: _unique(&bare,key,id)
+   qualified.set(join3(sp,m.name,".",key),id)
+
+pkg Index.find(ctx const *Ctx,sp *Pool,mi uint,qual,mod,name str,recv ?str) ?sym.DeclId uses alloc:
+ id=NO
+ if qual.len>0:
+  if ty=recv: id=methods.get(join3(sp,ty,".",name)) ??NO
+  elif mod.len>0: id=qualified.get(join3(sp,mod,".",name)) ??NO
+  elif is_upper(qual): id=methods.get(join3(sp,qual,".",name)) ??NO
+  else: id=bare.get(name) ??NO
+ else:
+  m=ctx.mods[mi]
+  if ty=recv: id=qualified.get(join3(sp,join3(sp,m.name,".",ty),".",name)) ??NO
+  if id==NO: id=qualified.get(join3(sp,m.name,".",name)) ??NO
+  if id==NO:
+   for ii..m.imp_n:
+    imp=ctx.imports[m.imp_s+ii]
+    if !sym.visible_import(ctx,mi,imp,name): continue
+    id=qualified.get(join3(sp,import_name(ctx,imp),".",name)) ??NO
+    if id!=NO: break
+  if id==NO: id=bare.get(name) ??NO
+ if id==NO: none else: slots[id]
+
+pkg signature(ctx const *Ctx,dl const *Decl,sb *Buf) uses alloc:
+ if dl.kind==DK_FN: doc.fmt_ast_fn_to(ctx,ctx.fndecls[dl.a],sb)
+ else: _=doc.fmt_ast_decl_to(ctx,*dl,false,sb)
+
+// A dense one-line body may exceed the entire budget. Render its declaration from the AST.
+pkg outline(ctx *Ctx,id sym.DeclId,query str,room uint,sb *Buf) uses alloc:
+ sig=str.buf_new();loc=str.buf_new()
+ m=ctx.mods[id.mi];dl=&ctx.decls[id.di]
+ signature(ctx,dl,&sig)
+ sig.push_byte('\n')
+ if sig.len > room {sig.clear();if query.len < room: sig.push_line(query)}
+ path=ctx.files[m.file].path
+ room-=sig.len
+ for i..2:
+  loc.clear();loc.push("// ");loc.push(if i==0: path else: path_base(path))
+  loc.push_byte(':');loc.push_u64(dl.line);loc.push_byte('\n')
+  if loc.len <=room {sb.push(loc.as_str());break}
+ sb.push(sig.as_str())
+
+// Return the header end so truncating all callees also removes their heading.
+pkg render(sb *Buf,json const *Buf,cals const *Vec<str>,as_json bool,budget uint) uint uses alloc:
+ if budget==0: sb.reserve(json.len+cals.len*48+64)
+ cal_head=0
+ if as_json:
+  sb.push("{\"sym\":")
+  sb.push_buf(json);sb.push(",\"callees\":[")
+  for ci..cals.len {if ci > 0: sb.push_byte(',');sigs.push_jstr(sb,cals[ci])}
+ elif cals.len > 0:
+  sb.push(f"// callees ({cals.len})\n");cal_head=sb.len
+  for cal in cals:
+   if budget > 0&&sb.len > budget: break
+   sb.push_line(cal)
+ cal_head
