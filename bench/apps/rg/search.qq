@@ -316,21 +316,7 @@ Worker.directory(folder Folder,block bytes,pike *WideMatch,q const *Query)!io us
  path=str.buf_from(folder.name)
  path.push_byte('/')
  base=path.len
- if repo:
-  rules=vec.new<ignore.Rule>()
-  if folder.name==".":
-   // Local Git excludes come before every .gitignore at this root.
-   exclude="./.git/info/exclude"
-   size=fs.size(exclude) !io: 0
-   if size!=0: ignore.load(&rules,exclude,base,1)?
-  for name,kind in entries:
-   priority=if name==".gitignore": 1 elif name==".ignore": 2 elif name==".rgignore": 3 else: 0
-   if priority==0: continue
-   path.truncate(base)
-   path.push(name)
-   if kind==fs.PK_FILE||kind==fs.PK_OTHER&&fs.path_kind(path)==fs.PK_FILE:
-    ignore.load(&rules,path,base,priority)?
-  folder.rules.prepend(rules)
+ if repo: folder.rules.load_dir(folder.name,&entries)?
  children=vec.new<Job>()
  wide=parallel&&entries.len()>=128
  share=false

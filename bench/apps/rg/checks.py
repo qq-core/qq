@@ -89,6 +89,17 @@ def check_coverage(work, programs, tiers, *, workers=None):
     return result
 
 
+def check_ignore_case(root, programs, name, sample, modes=("byte", "repo")):
+    for mode in modes:
+        expected = fixtures.canonical({path.encode(): 1 if mode == "byte" else hit for path, hit in sample.items()})
+        for program in REPO:
+            if program in programs:
+                for workers in (1, 4):
+                    check_search(root, programs[program], program, mode, name, ("fixed", "spin_lock"),
+                                 expected, workers)
+    return 2 * len(modes)
+
+
 def check_git_exclude(folder, programs):
     # Local excludes come before .gitignore and .ignore. Byte mode skips all three.
     sample = {
@@ -107,14 +118,52 @@ def check_git_exclude(folder, programs):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"spin_lock\n")
         (root / "nested/.gitignore").write_bytes(b"!local.bak\n")
-        for program in REPO:
-            if program in programs:
-                for mode in ("byte", "repo"):
-                    expected = fixtures.canonical({name.encode(): 1 if mode == "byte" else hit
-                                                   for name, hit in sample.items()})
-                    for workers in (1, 4):
-                        check_search(root, programs[program], program, mode, "git_exclude",
-                                     ("fixed", "spin_lock"), expected, workers)
+        return check_ignore_case(root, programs, "git_exclude", sample)
+
+
+def check_git_boundaries(folder, programs):
+    # Inherited Git rules end at a nested repository, while .ignore and .rgignore keep applying.
+    sample = {
+        "local-git.c": 0, "ancestor.c": 1, "plain.c": 0, "source/tracked.c": 0, "source/local.c": 1,
+        "source/root-only.c": 0, "source/dir/root-only.c": 1, "source/allowed.c": 1,
+        "source/carried.c": 0, "source/nested/carried.c": 1, "source/nested/tracked.c": 1,
+        "source/nested/inner.c": 0, "source/nested/plain.c": 0,
+        "source/nested/rg.c": 0, "source/empty/tracked.c": 1, "source/empty/plain.c": 0,
+        "linked/local.c": 0, "linked/root-only.c": 0, "linked/dir/root-only.c": 1,
+        "linked/allowed.c": 1, "linked/rg.c": 0, "linked-absolute/local.c": 0,
+        "separate/store-only.c": 1, "separate/own.c": 0, "malformed/own.c": 0, "jujutsu/own.c": 0,
+    }
+    with TemporaryDirectory(dir=folder) as scratch:
+        parent = Path(scratch).resolve()
+        (parent / ".git").mkdir()
+        (parent / ".gitignore").write_bytes(b"ancestor.c\n")
+        (parent / ".ignore").write_bytes(b"ancestor.c\n")
+        root = parent / "search"
+        git = root / "source/.git"
+        rel = git / "worktrees/linked space"
+        absolute = git / "worktrees/linked-absolute"
+        store = root / ".separate"
+        (root / "source/empty/.git").mkdir(parents=True)
+        (root / "jujutsu/.jj").mkdir(parents=True)
+        files = {
+            ".gitignore": b"/local-git.c\n", ".ignore": b"plain.c\n!allowed.c\n", ".rgignore": b"rg.c\n",
+            "source/.git/info/exclude": b"local.c\n/root-only.c\nallowed.c\ncarried.c\n",
+            "source/.gitignore": b"tracked.c\n!local.c\n",
+            "source/nested/.git/info/exclude": b"inner.c\n",
+            "linked/.git": f"gitdir: {rel}\r\nignored second line\n".encode(),
+            "linked-absolute/.git": f"gitdir: {absolute}\n".encode(),
+            "source/.git/worktrees/linked space/commondir": b"../..\r\n",
+            "source/.git/worktrees/linked-absolute/commondir": f"{git}\n".encode(),
+            "separate/.git": f"gitdir: {store}\n".encode(), ".separate/info/exclude": b"store-only.c\n",
+            "malformed/.git": b"invalid marker\n",
+            **{f"{name}/.gitignore": b"own.c\n" for name in ("separate", "malformed", "jujutsu")},
+            **dict.fromkeys(sample, b"spin_lock\n"),
+        }
+        for name, data in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return check_ignore_case(root, programs, "git_boundaries", sample)
 
 
 def check_ignore_rules(folder, programs):
@@ -164,18 +213,13 @@ def check_ignore_rules(folder, programs):
             path = root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"spin_lock\n")
-        expected = fixtures.canonical({name.encode(): hit for name, hit in sample.items()})
-        for program in REPO:
-            if program in programs:
-                for workers in (1, 4):
-                    check_search(root, programs[program], program, "repo", "ignore_rules",
-                                 ("fixed", "spin_lock"), expected, workers)
+        return check_ignore_case(root, programs, "ignore_rules", sample, modes=("repo",))
 
 
 def check(folder, programs):
     sample = fixtures.controls(folder)
-    check_git_exclude(folder, programs)
-    check_ignore_rules(folder, programs)
+    ignore_controls = check_git_exclude(folder, programs) + check_git_boundaries(folder, programs)
+    ignore_controls += check_ignore_rules(folder, programs)
     # Upstream rg can print results before seeing a late NUL. The local apps
     # withhold a file's count until they know that all its blocks are text.
     late = folder / "wide/late"
@@ -189,7 +233,7 @@ def check(folder, programs):
             late.write_bytes(b"spin_lock\n" + b"z" * 65536 + b"\0")
         else:
             late.unlink(missing_ok=True)
-        count = 6 if program in REPO else 0
+        count = ignore_controls if program in REPO else 0
         for mode in ("byte", "repo") if program in REPO else ("byte",):
             for k, query in PATTERNS.items():
                 expected = fixtures.canonical({
