@@ -3,6 +3,7 @@ use super::*;
 use control::Lowered;
 use crate::ast::{FPart, GuardAction, UnOp};
 use crate::check::stmt::IfParts;
+mod call;
 mod control;
 mod local_read;
 mod loops;

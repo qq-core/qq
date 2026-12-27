@@ -1,0 +1,113 @@
+//! Evaluate the receiver and arguments in source order before dispatch.
+use super::*;
+use crate::ast::CallArg;
+use crate::check::Builtin;
+
+fn is_send_call(name: &str) -> bool {
+    matches!(name, "go" | "go_void" | "send" | "spawn" | "pool_spawn" | "pool_submit" | "for_each"
+        | "map" | "reduce" | "join" | "join2" | "shared" | "shared_lock" | "locked" | "oneshot" | "with" | "with_mut" | "chan")
+}
+
+impl Walker<'_> {
+    fn argument(&mut self, id: ExprId, pi: usize, ty: Option<TyId>) -> u32 {
+        let val = self.input(id, ty.is_some_and(|t| self.facts.moves(t)));
+        let Some(t) = ty else { return val };
+        if self.view_target(id, t) {
+            let dst = self.temp();
+            let p = self.bind_temp(id, val);
+            self.expr_op(id, op(SC_BORROW).data(dst, val, p).aux(pi as u32).flag(true));
+            return dst;
+        }
+        if self.facts.moves(t) {
+            let p = self.source_place(id, val);
+            if self.cfg.places.get(p as usize).is_some_and(|p| p.root_kind != SC_ROOT_TEMP) {
+                let dst = self.temp();
+                self.expr_op(id, op(SC_MOVE).data(dst, p, SC_NO).aux(pi as u32));
+                return dst;
+            }
+            self.consume_temp(val);
+        }
+        val
+    }
+
+    fn arguments(&mut self, id: ExprId) -> (u32, u32) {
+        let args = args::actual_args(self.c, id.0);
+        let n = args.len();
+        let start = self.cfg.values.len();
+        self.cfg.values.resize(start + n, SC_NO);
+        for (i, arg) in args.enumerate() {
+            let ty = args::parameter_ty(self.c, id.0, arg.param);
+            self.cfg.values[start + i] = self.argument(arg.expr, arg.param.unwrap_or(i), ty);
+        }
+        (start as u32, n as u32)
+    }
+
+    fn receiver(&mut self, base: ExprId) -> u32 {
+        match self.c.expr_res.get(&base) {
+            None | Some(ExprRes::None | ExprRes::Fn(_) | ExprRes::MethodCall { .. } | ExprRes::Builtin(_)
+                | ExprRes::ExternFn(_) | ExprRes::EnumVal(..) | ExprRes::Const(_) | ExprRes::FloatConst(_)
+                | ExprRes::ConstStr(_) | ExprRes::ConstArray(_)) => SC_NO,
+            _ => self.receiver_place(base),
+        }
+    }
+
+    pub(super) fn call(&mut self, id: ExprId, callee: ExprId, args: &[CallArg]) -> u32 {
+        let (name, recv) = match self.expr(callee) {
+            Expr::Ident(n) => (n.as_str(), None),
+            Expr::Field { base, name } => (name.as_str(), Some(*base)),
+            _ => ("", None),
+        };
+        let mut place = recv.map_or(SC_NO, |r| self.receiver(r));
+        if recv.is_none() && let Some(ExprRes::Fn(f)) = self.c.expr_res.get(&callee)
+            && self.c.fns.get(f.0 as usize).is_some_and(|f| f.recv.is_some() || f.recv_enum.is_some())
+        { place = self.root(SC_ROOT_PARAM, 0); }
+        let cal = self.expr_value(callee);
+        let (start, n) = self.arguments(id);
+        let dst = self.temp();
+        if self.cfg.places.get(place as usize).is_some_and(|p| p.root_kind == SC_ROOT_TEMP)
+            || (place == SC_NO && recv.is_some() && matches!(summary::resolved_call(self.c, id.0),
+                Some(ExprRes::MethodCall { .. } | ExprRes::IfaceCall { .. }))) {
+            place = recv.map_or(cal, |base| self.projected_owner(base, place, cal));
+        }
+        let mut call = match name {
+            _ if summary::closes_value(self.c, id.0) => {
+                let p = if let Some(base) = recv {
+                    self.bind_temp(base, cal)
+                } else if place != SC_NO { place
+                } else if let Some(a) = args::actual_args(self.c, id.0).next() {
+                    match self.expr(a.expr) {
+                        Expr::AddrOf(x) => self.bind_temp(*x, self.cfg.values[start as usize]),
+                        _ => self.source_place(a.expr, self.cfg.values[start as usize]),
+                    }
+                } else { cal };
+                op(SC_CLOSE).data(dst, p, p).aux(SC_NO)
+            }
+            "write" | "take" | "take_live" | "drop_in_place" | "drop_live"
+                if recv.is_some_and(|r| self.uninit(self.c.ty_of(r))) => {
+                let sub = if name == "write" { SC_UNINIT_WRITE } else { SC_UNINIT_TAKE };
+                let p = self.place(recv.unwrap());
+                op(SC_UNINIT).sub(sub).data(dst, cal, p).aux(start).targets(n, 0)
+            }
+            _ => {
+                if is_send_call(name) { self.expr_op(id, op(SC_CHECK_SEND).sub(1).aux(id.0)); }
+                op(SC_CALL).data(dst, cal, place).aux(start).targets(n, 0)
+            }
+        };
+        if call.kind == SC_CLOSE { call.flags = self.borrowed_payload(call.place); }
+        self.expr_op(id, call);
+        let ty = self.c.ty_of(id);
+        if self.facts.send(ty) {
+            self.expr_op(id, op(SC_CHECK_SEND).sub(2).data(SC_NO, dst, SC_NO).aux(ty.0));
+        }
+        let diverges = match summary::resolved_call(self.c, id.0) {
+            Some(ExprRes::Builtin(Builtin::Trap | Builtin::ComptimeError | Builtin::Rt(crate::mir::RuntimeFn::Exit))) => true,
+            Some(ExprRes::Builtin(Builtin::Assert)) => args.len() == 1
+                && args[0].name.is_none() && matches!(self.expr(args[0].value), Expr::Bool(false)),
+            _ => false,
+        };
+        if diverges {
+            self.expr_op(id, op(SC_EXIT).sub(SC_RETURN).flag(true));
+        } else { self.add_temp_drop(id, dst); }
+        dst
+    }
+}
