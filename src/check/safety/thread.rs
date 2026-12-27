@@ -119,8 +119,16 @@ impl Checker<'_> {
         if !worker && !matches!(name,
             "for_each" | "map" | "reduce" | "join" | "join2" | "shared" | "shared_lock" | "locked" | "oneshot" | "with" | "with_mut") { return; }
         let Some(subst) = self.fn_type_subst.get(&func) else { return };
-        let mut tys: Vec<(&str, TyId)> = subst.iter().map(|(k, &v)| (k.as_str(), v)).collect();
-        tys.sort_by_key(|(k, _)| *k);
+        // Selfhost keeps substitutions in the order written on the free function.
+        let ordered = self.generic_fns[sig.module].get(name)
+            .filter(|decl| sig.recv.is_none() && decl.type_params.len() == subst.len())
+            .and_then(|decl| decl.type_params.iter().map(|param|
+                subst.get(param).map(|&ty| (param.as_str(), ty))).collect());
+        let tys: Vec<_> = ordered.unwrap_or_else(|| {
+            let mut tys: Vec<_> = subst.iter().map(|(k, &v)| (k.as_str(), v)).collect();
+            tys.sort_by_key(|(k, _)| *k);
+            tys
+        });
         let error = if let Some(&(_, bad)) = tys.iter().find(|&&(_, t)| !is_send_ty(&self.types, mm, t, &mut Vec::new())) {
             if let Ty::Struct(sid) = *self.types.get(bad)
                 && self.types.owned_invoke(sid).is_some() && self.types.erased_signature(bad).is_none()

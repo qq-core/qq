@@ -154,7 +154,45 @@ def run(stage0: Path, selfhost: Path) -> None:
                 cp = subprocess.run([cli, "run", "-t", "interp", *flags, file.name], cwd=tmp, env=env,
                                     capture_output=True, text=True, timeout=15)
                 assert cp.returncode == 0, (cli, cp.stdout, cp.stderr)
-    print(f"PASS {len(CASES) + 1} E134 diagnostic cases and {len(LOCKED)} locked controls in both compilers")
+        order_cases = check_map_order(check, tmp, stage0, selfhost)
+    print(f"PASS {len(CASES) + order_cases + 1} E134 diagnostic cases and {len(LOCKED)} locked controls in both compilers")
+
+
+def check_map_order(check, tmp, stage0, selfhost):
+    map_send = """import std/sync
+struct Input: request str
+struct Output: response str
+work(input Input) Output: Output{response="done"}
+submit(p const *sync.Pool, src const []Input, dst []Output) uses sync:
+ par.map(p,src,dst,work)
+"""
+    map_sync = """import std/sync
+mut completed uint=0
+struct Input: counter cell.Cell<uint>
+struct Output: response uint
+Output.close() uses state: completed+=response
+work(input Input) Output: Output{response=1}
+submit(p const *sync.Pool, src const []Input, dst []Output) uses sync state:
+ par.map(p,src,dst,work)
+"""
+    order_cases = (
+        ("map_send", map_send, "'par.map' requires a Send type argument, got 'Input'"),
+        ("map_result_send", map_send.replace("request str", "request uint"),
+         "'par.map' requires a Send type argument, got 'Output'"),
+        ("map_sync", map_sync, sync_error("Cell<uint>", "counter")),
+    )
+
+    for name, src, message in order_cases:
+        file = Path(tmp) / (name + ".qq")
+        written = ZONE + src
+        file.write_text(written, encoding="utf-8")
+        expected = [(file.name, written.count("\n"), 2, message)]
+        for cli in (stage0, selfhost):
+            cp = check(cli, file, "--json")
+            report = json.loads(cp.stdout)
+            rows = [(e["file"], e["line"], e["col"], e["msg"]) for e in report["errors"] if e["code"] == "E134"]
+            assert cp.returncode == 1 and report["ok"] is False and rows == expected, (cli, report, expected)
+    return len(order_cases)
 
 
 if __name__ == "__main__":
