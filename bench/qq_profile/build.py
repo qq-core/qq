@@ -24,12 +24,18 @@ def digest(path):
     return value.hexdigest()
 
 
+def flags(target, debug=False):
+    if target.endswith("-linux"):
+        return ["-t", target, "--profile"]
+    return ["-t", target, "--release", "-O3"] + (["-g"] if debug else [])
+
+
 def build(qq, source, out, target, debug=False):
     compiler = Path(shutil.which(qq) or qq).resolve(strict=True)
     identity = digest(compiler)
     receipt = out.with_suffix(out.suffix + ".json")
-    flags = ["-t", target, "--release", "-O3"] + (["-g"] if debug else [])
-    subprocess.run([compiler, "build", *flags, "--receipt", receipt, "-o", out, source],
+    options = flags(target, debug)
+    subprocess.run([compiler, "build", *options, "--receipt", receipt, "-o", out, source],
                    env=dict(os.environ, QQ_STD=os.getenv("QQ_STD", str(ROOT / "std"))), check=True)
     metadata = json.loads(receipt.read_text())
     if (metadata["target"] != target or metadata["release"] is not True
@@ -38,7 +44,7 @@ def build(qq, source, out, target, debug=False):
         raise ValueError(f"{target} receipt does not identify this artifact")
     if digest(compiler) != identity:
         raise ValueError("the compiler changed during the build")
-    metadata.update(flags=flags, compiler_sha256=identity)
+    metadata.update(flags=options, compiler_sha256=identity)
     return metadata
 
 
@@ -62,28 +68,36 @@ def validate(profile):
             raise ValueError("invalid diagnostic counters")
     if not isinstance(profile["warnings"], list) or any(not isinstance(w, str) for w in profile["warnings"]):
         raise ValueError("invalid capture warnings")
-    if profile["method"] != "macos.sample" or profile["unit"] != "thread_samples":
+    method = profile["method"]
+    linux = method in ("linux.perf", "linux.sigprof")
+    if (linux and profile["unit"] != "cpu_samples" or
+            not linux and (method != "macos.sample" or profile["unit"] != "thread_samples")):
         raise ValueError("inconsistent capture method or unit")
     run = profile["run"]
     fields = ("elapsed_ns", "user_ns", "system_ns", "max_rss_bytes", "stdout_bytes")
     if (any(type(run[k]) is not int or run[k] < 0 for k in fields)
             or not re.fullmatch("[0-9a-f]{64}", run["stdout_sha256"])):
         raise ValueError("invalid child measurements or output digest")
-    if (type(profile["sample_uuid_verified"]) is not bool
-            or not re.fullmatch(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", profile["image_uuid"])
-            or type(profile["requested_seconds"]) is not int or profile["requested_seconds"] <= 0):
-        raise ValueError("missing image identity or requested duration")
-    debug, plain = profile["map_builds"]
-    same_source(primary, debug, plain)
-    for r in (primary, debug, plain):
+    if method != "linux.sigprof" and (type(profile["requested_seconds"]) is not int or profile["requested_seconds"] <= 0):
+        raise ValueError("missing requested duration")
+    if linux:
+        if profile["machine"] not in ("x86_64", "aarch64") or profile["map_builds"] != []:
+            raise ValueError("unexpected direct capture identity")
+        expected = [(primary, profile["machine"] + "-linux", False)]
+    else:
+        if (type(profile["sample_uuid_verified"]) is not bool or
+                not re.fullmatch(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}", profile["image_uuid"])):
+            raise ValueError("missing image identity")
+        debug, plain = profile["map_builds"]
+        expected = [(debug, "c11", True), (plain, "c11", False), (primary, "native", False)]
+    same_source(primary, *profile["map_builds"])
+    for r, target, debug in expected:
         for field in ("artifact_sha256", "compiler_sha256", "source_sha256"):
             if not re.fullmatch("[0-9a-f]{64}", r[field]):
                 raise ValueError(f"invalid {field} in capture")
-    expected = [(debug, "c11", ["-g"]), (plain, "c11", []), (primary, "native", [])]
-    for r, target, suffix in expected:
         if (type(r["schema"]) is not int or r["schema"] != 1 or r["target"] != target or r["release"] is not True
                 or type(r["artifact_bytes"]) is not int or r["artifact_bytes"] <= 0
-                or r["flags"] != ["-t", target, "--release", "-O3", *suffix]):
+                or r["flags"] != flags(target, debug)):
             raise ValueError("unexpected build target or flags")
 
 

@@ -17,18 +17,32 @@ else:
 
 
 def profile(args, dest):
-    if sys.platform != "darwin":
-        raise ValueError("use macOS for sample capture, or load a capture with --report")
     binary = dest / "qq-profiled"
-    receipt = build.build(args.qq, args.program, binary, "native")
-    artifacts, mapping = build.map_build(args.qq, args.program, dest)
-    build.same_source(receipt, *artifacts)
-    result = sampling.capture(binary, args.argv, args.seconds, args.interval_ms, mapping)
+    if sys.platform == "linux":
+        if __package__:
+            from . import linux
+        else:
+            import linux
+        if platform.machine() not in linux.ARCH:
+            raise ValueError("direct Linux capture requires x86_64 or aarch64")
+        receipt = build.build(args.qq, args.program, binary, platform.machine() + "-linux")
+        result = linux.capture(binary, args.argv, args.seconds, args.interval_ms)
+        artifacts = []
+        attribution = "ELF DWARF"
+        warnings = result.pop("warnings")
+    elif sys.platform == "darwin":
+        receipt = build.build(args.qq, args.program, binary, "native")
+        artifacts, mapping = build.map_build(args.qq, args.program, dest)
+        build.same_source(receipt, *artifacts)
+        result = sampling.capture(binary, args.argv, args.seconds, args.interval_ms, mapping)
+        attribution = "C11 declaration"
+        warnings = ["Thread samples include waits. Inlined calls may appear in their caller."]
+        if not result["sample_uuid_verified"]:
+            warnings.append("Sampler omitted image UUIDs. Checked child PID, name and binary digest.")
+    else:
+        raise ValueError("capture on Linux or macOS, or load a capture with --report")
     if build.digest(binary) != receipt["artifact_sha256"]:
         raise ValueError("the measured binary changed during capture")
-    warnings = ["Thread samples include waits. Inlined calls may appear in their caller."]
-    if not result["sample_uuid_verified"]:
-        warnings.append("Sampler omitted image UUIDs. Checked child PID, name and binary digest.")
     if result["samples"] < 100:
         warnings.append("Few samples. Repeat with a longer workload before ranking small differences.")
     if result["run"]["elapsed_ns"] > args.seconds * 1_000_000_000:
@@ -38,7 +52,7 @@ def profile(args, dest):
     if unknown:
         warnings.append(f"{len(unknown)} unresolved QQ symbols retained without source attribution.")
     return dict(schema=report.SCHEMA, build=receipt, machine=platform.machine(),
-                attribution="C11 declaration", map_builds=artifacts, warnings=warnings,
+                attribution=attribution, map_builds=artifacts, warnings=warnings,
                 sample_resolution_pct=100/result["samples"], **result)
 
 

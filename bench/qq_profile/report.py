@@ -14,7 +14,7 @@ def label(frame):
     return name
 
 
-def _labels(frames):
+def _labels(frames, direct):
     names, ranges, images = {}, [], set()
     for key, frame in frames.items():
         fields = (key, frame["name"], frame["image"], frame["symbol"])
@@ -28,8 +28,12 @@ def _labels(frames):
             raise ValueError("invalid source line")
         if path is not None:
             sym = frame["symbol"]
-            if (not isinstance(path, str) or not path or not sym.startswith("qqf_") or not sym[4:].isdigit()
-                    or key.split("@", 1)[0] != sym):
+            if direct:
+                valid = ("image_start" in frame and type(frame["image_start"]) is int
+                         and key == f'{sym}@0x{frame["image_start"]:x}' and line > 0)
+            else:
+                valid = sym.startswith("qqf_") and sym[4:].isdigit() and key.split("@", 1)[0] == sym
+            if not isinstance(path, str) or not path or not valid:
                 raise ValueError("source assigned to an unrecognized frame")
         if "image_start" in frame or "image_end" in frame:
             lo, hi = frame["image_start"], frame["image_end"]
@@ -51,6 +55,7 @@ def _sites(profile, keys, top):
     frames, stacks = profile["frames"], profile["stacks"]
     counts, accounted = Counter(), Counter()
     grouped = 0
+    located = set()
     for i, pc, n in profile.get("leaf_sites", []):
         if (type(i) is not int or not 0 <= i < len(stacks) or type(n) is not int or n <= 0):
             raise ValueError("invalid native leaf site")
@@ -62,6 +67,8 @@ def _sites(profile, keys, top):
                 or pc is not None and (type(pc) is not int or not start <= pc < end)):
             raise ValueError("invalid native address range")
         accounted[i] += n
+        if pc is not None:
+            located.add(pc)
         if not keys.isdisjoint(path):
             if pc is None:
                 grouped += n
@@ -71,21 +78,29 @@ def _sites(profile, keys, top):
         frame = frames[path[-1]]
         if "image_start" in frame and accounted[i] != weight:
             raise ValueError("native leaf counts disagree with stack")
+    lines = {}
+    for pc, file, line in profile.get("pc_lines", []):
+        if (type(pc) is not int or pc not in located or pc in lines or
+                not isinstance(file, str) or not file or type(line) is not int or line <= 0):
+            raise ValueError("invalid instruction location")
+        lines[pc] = dict(file=file, line=line)
     hottest = sorted(counts, key=lambda x: (-counts[x], x))[:top]
     return dict(located_samples=sum(counts.values()), grouped_samples=grouped,
                 sites=[dict(id=k, name=label(frames[k]), image_offset=pc,
-                            symbol_offset=pc-frames[k]["image_start"], self_samples=counts[k, pc])
+                            symbol_offset=pc-frames[k]["image_start"], self_samples=counts[k, pc],
+                            **lines.get(pc, {}))
                        for k, pc in hottest])
 
 
 def rank(profile, top, focus="", folded=None):
-    if profile["schema"] != SCHEMA or profile["unit"] != "thread_samples":
+    direct = profile["method"] in ("linux.perf", "linux.sigprof")
+    if profile["schema"] != SCHEMA or profile["unit"] != ("cpu_samples" if direct else "thread_samples"):
         raise ValueError("unrecognized profile schema or unit")
     if (any(type(profile.get(k)) is not int or profile[k] < 1 for k in ("samples", "threads", "interval_ms"))
             or profile["threads"] > profile["samples"]):
         raise ValueError("invalid sample count, thread count or interval")
     frames = profile["frames"]
-    labels = _labels(frames)
+    labels = _labels(frames, direct)
     keys = {key for key, value in labels.items() if focus in value or focus in key}
     mapped = {k for k, frame in frames.items() if frame.get("file")
               and frame.get("line", 0) > 0}
@@ -181,8 +196,10 @@ def rank(profile, top, focus="", folded=None):
 def display(summary):
     n = summary["samples"]
     run = summary.get("run")
-    print(f'{summary["method"]}   {summary["matched_samples"]}/{n} thread samples   '
-          f'{summary["threads"]} threads   interval {summary["interval_ms"]} ms')
+    unit = summary["unit"].replace("_", " ")
+    thread_noun = "thread" if summary["threads"] == 1 else "threads"
+    print(f'{summary["method"]}   {summary["matched_samples"]}/{n} {unit}   '
+          f'{summary["threads"]} {thread_noun}   interval {summary["interval_ms"]} ms')
     print(f'Child   elapsed {run["elapsed_ns"]/1e6:.2f} ms   '
           f'CPU {(run["user_ns"]+run["system_ns"])/1e6:.2f} ms   '
           f'peak RSS {run["max_rss_bytes"]/2**20:.2f} MiB   '
@@ -201,8 +218,9 @@ def display(summary):
     if summary["sites"] or summary["grouped_samples"]:
         print(f'\nNative leaves   exact PC {summary["located_samples"]}   grouped PCs {summary["grouped_samples"]}')
         for site in summary["sites"]:
+            location = f'   {site["file"]}:{site["line"]}' if "file" in site else ""
             print(f'{site["self_samples"]:6}   image +0x{site["image_offset"]:x}   '
-                  f'{site["id"]} +{site["symbol_offset"]}   {site["name"]}')
+                  f'{site["id"]} +{site["symbol_offset"]}   {site["name"]}{location}')
     print("\nHottest paths, caller first")
     for path in summary["paths"]:
         print(f'{path["samples"]:6}   ' + " > ".join(path["stack"]))

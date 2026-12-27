@@ -143,7 +143,7 @@ def parse_sample(text, image, mapping, ranges=None, limit=None):
                 stacks=[[list(path), stacks[path]] for path in paths], leaf_sites=leaves)
 
 
-def run_child(command, output, sampler=None):
+def run_child(command, output, sampler=None, collect=None):
     """Collect just the target's rusage, excluding compiler, sampler and reporter."""
     start = time.monotonic_ns()
     with output.open("wb") as stream, subprocess.Popen(command, stdout=stream) as child:
@@ -152,6 +152,13 @@ def run_child(command, output, sampler=None):
             if sampler:
                 monitor = subprocess.Popen(sampler(child.pid), stdout=subprocess.DEVNULL,
                                            stderr=subprocess.PIPE)
+            if collect:
+                try:
+                    collect(child.pid)
+                except (OSError, ValueError):
+                    # A measurement error should not interrupt a running program.
+                    child.wait()
+                    raise
             _, status, usage = os.wait4(child.pid, 0)
             child.returncode = os.waitstatus_to_exitcode(status)
             elapsed = time.monotonic_ns() - start
