@@ -40,14 +40,20 @@ def name(data, pos):
     return data[pos:pos + size].decode(), pos + size
 
 
-def imports(data):
+def sections(data):
     assert data[:8] == b"\0asm\1\0\0\0"
     pos = 8
-    result = set()
     while pos < len(data):
         section = data[pos]
         size, start = leb(data, pos + 1)
         pos = start + size
+        assert pos <= len(data), "truncated Wasm section"
+        yield section, start, pos
+
+
+def imports(data, module="wasi_snapshot_preview1"):
+    result = set()
+    for section, start, pos in sections(data):
         if section != 2:
             continue
         count, cursor = leb(data, start)
@@ -56,7 +62,7 @@ def imports(data):
             symbol, cursor = name(data, cursor)
             assert data[cursor] == 0, "only function imports are expected"
             _, cursor = leb(data, cursor + 1)
-            assert namespace == "wasi_snapshot_preview1", (namespace, symbol)
+            assert namespace == module, (namespace, symbol)
             result.add(symbol)
         assert cursor == pos
     return result
