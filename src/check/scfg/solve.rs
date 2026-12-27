@@ -178,13 +178,6 @@ impl State {
         }
         if hit { let _ = add_event(&mut self.inval, root_only(target), span); }
     }
-    fn inval_scalar_fields(&mut self, target: u64, span: ScfgSpan) {
-        let mut hit = false;
-        for d in &mut self.deps {
-            if (d.epoch || (d.kind != 3 && field_tag(d.target) != 0)) && invalidated(*d, target) { d.invalidate(self.current_op); hit = true; }
-        }
-        if hit { let _ = add_event(&mut self.inval, root_only(target), span); }
-    }
     fn clear_deps(&mut self, place: u64) {
         if saturated_path(place) { return; }
         swap_retain(&mut self.deps, |d| d.place != place && !(root_only(d.place) == root_only(place)

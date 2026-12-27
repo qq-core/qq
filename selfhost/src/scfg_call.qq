@@ -338,11 +338,8 @@ pkg transfer_call(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, 
   scfg_capture.apply_owned(sm,cfg,st,sum,op,efid,out)
  if (cs.scalar_mut & 1)!=0 && op.place!=NO:
   receiver_keys(sm, cfg, st, op, &rkeys); has_rkeys=true
-  for ri..rkeys.len:
-   rk0=rkeys[ri]
-   if (cs.scalar_self_fmask & (1<<63))!=0: st.inval_scalar_fields(rk0, op.span)
-   else:
-    for fi..63 { if (cs.scalar_self_fmask & (1<<fi))!=0: st.inval_scalar_fields(compose_field_key(rk0, fi), op.span) }
+  active=if efid!=NO&&((cs.close_p|cs.reset_p) & 1)==0: recv_e else: NO
+  scfg_call_loans.scalar_receiver(sm,st,op.span,active,&rkeys,cs.scalar_self_fmask)
  if mut_recv:
   is_ar=!inc_ar && (cs.close_p & 1)==0 && (cs.is_arena || (recv_e!=NO && recv_e<sm.einfo.len && is_arena_ty(sm, sm.einfo[recv_e].ty)))
   if !is_ar:

@@ -1,5 +1,6 @@
 /// Effects of a closure's hidden arguments at invocation.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*; import scfg_ops.*; import scfg_alias.*
+import scfg_call_loans
 import safety_util; import std/vec; import scfg_slots.*; import scfg_reach; import owned
 
 // This identity follows the closure through rebindings and joins. It has no storage lifetime.
@@ -208,7 +209,7 @@ _Call.write(key, active uint, w ScfgCaptureWrite) uses alloc:
  if !selected { keys.clear(); keys.push(key) }
  if !w.store || !selected: scfg_reach.extend(&st.deps,&keys,0,scfg_reach.POINTEE)
  for target in keys:
-  if (w.flags & SLOT_SCALAR)!=0: st.inval_scalar_fields(target,sp)
+  if (w.flags & SLOT_SCALAR)!=0: scfg_call_loans.scalar_write(st,target,sp)
   if (w.flags & (SLOT_MUTATE | SLOT_CLOSE | SLOT_RESET))==0: continue
   if emit:
    for i..op.target:

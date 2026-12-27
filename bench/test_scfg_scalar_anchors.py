@@ -75,6 +75,33 @@ f(o Outer) uint:
             origin = "v=" if field == "x.a.n" else None
             yield f"{name}_view_{field}", base + f" v={key}.view()\n o.{field}++\n *v\n", origin
             yield f"{name}_call_{field}", base + f" v=&o.{field}\n {key}.bump()\n *v\n", origin
+    # Reading metadata through the active map entry is safe after taking its buffer.
+    store = """import std/owned_map
+import std/str
+struct File: data str.Buf,mtime int,mode uint
+File.close() uses alloc: data.close()
+struct Store: files owned_map.OwnedStrMap<File>
+Store.close() uses alloc: files.close()
+"""
+    lookup = " fp=files.get_mut(key) else io\n"
+    move = "File{data=fp.data.take() mtime=fp.mtime mode=fp.mode}\n"
+    yield "map_siblings", store + "Store.move(key str) File!io:\n" + lookup + " " + move, None
+    read = store + "Store.read(key str) uint!io uses alloc:\n" + lookup
+    yield "map_same", read + " held=fp.data.as_str()\n use old=" + move + " held.len\n", "fp="
+    yield "map_owner", read + " files.remove(key) else io\n fp.mode\n", "fp="
+    yield "map_alias", read + " alias=fp\n use old=fp.data.take()\n alias.mode\n", "fp="
+    # A scalar-only call must still expire a loan of the field it writes.
+    yield "record_scalar", """struct Part: n uint
+Part.reset(): n=0
+struct Record: data Part
+struct Store: slot Record
+Store.get() *Record: &slot
+f(store *Store) uint:
+ p=store.get()
+ old=&p.data.n
+ p.data.reset()
+ *old
+""", "old="
     # Both sides of a pointer join remain selectable, even beyond the exact field range.
     pad = ",".join(f"p{i}" for i in range(31))
     head = f"""struct Cell: n,spare uint
@@ -195,7 +222,7 @@ def sites(path, rows, keys):
 
 def inspect(binary, path):
     shadow, _ = run(binary, path, "shadow")
-    # The ordinary checker may invalidate a sibling. All fixtures are import-free.
+    # The ordinary checker may invalidate a sibling. Any diagnostic in an import is unexpected.
     assert all(e["code"] in ("E130", "E132") and (path.parent / e["file"]).resolve() == path
                for e in shadow.get("errors", ())), shadow
     report = shadow["safety_cfg_shadow"]

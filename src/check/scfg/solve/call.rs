@@ -212,14 +212,8 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
     }
     if cs.scalar_mut & 1 != 0 && op.place != SC_NO {
         let keys = receiver_key_cache.get_or_insert_with(|| receiver_keys(c, cfg, st, op));
-        for &key in keys.iter() {
-            if cs.scalar_self_fmask & (1 << 63) != 0 { st.inval_scalar_fields(key, op.span); }
-            else {
-                for i in 0..63 {
-                    if cs.scalar_self_fmask & (1 << i) != 0 { st.inval_scalar_fields(compose_field(key, i), op.span); }
-                }
-            }
-        }
+        let active = if callee.is_some() && (cs.close_p | cs.reset_p) & 1 == 0 { recv } else { None };
+        loans::scalar_receiver(c, st, op.span, active, keys, cs.scalar_self_fmask);
     }
     if mut_recv {
         let is_arena = !inc_ar && cs.close_p & 1 == 0 && (cs.is_arena || recv.is_some_and(|id| arena_ty(c, c.ty_of(id))));

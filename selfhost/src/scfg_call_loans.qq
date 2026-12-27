@@ -214,3 +214,38 @@ pkg iterator_backing(st *ScfgState, dst,key uint) uses alloc:
   if d.place!=key || (d.flags & 1)==0 || d.kind!=1 || d.gen!=0 || !dep_physical(d) || d.storage_place!=0: continue
   if key_root_kind(d.target)==SC_ROOT_LOCAL && d.target==key_root_only(d.target):
    copy_backing_at(st,dst,d.target,0,true)
+
+// Only the pointer used to reach an inline receiver is active during this call.
+_field_handle(sm *Sema,recv,key uint) uint:
+ if key_root_kind(key)!=SC_ROOT_LOCAL||key_field_tag(key)==0||(key & (1<<52))!=0: return NO
+ if recv>=sm.einfo.len||recv>=sm.ctx.exprs.len: return NO
+ e=sm.ctx.exprs[recv]
+ ty=sm.einfo[recv].ty
+ if e.kind!=EK_FIELD||ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return NO
+ if sm.ctx.exprs[e.a].kind==EK_IDENT&&sm.is_ptr(sm.einfo[e.a].ty): return key_root_only(key)
+ NO
+
+pkg scalar_receiver(sm *Sema,st *ScfgState,sp ScfgSpan,recv uint,keys const *Vec<uint>,fields uint) uses alloc:
+ if (fields & (1<<63))!=0:
+  for key in *keys: scalar_write(st,key,sp)
+  return
+ handle=_field_handle(sm,recv,(*keys)[0])
+ for key in *keys:
+  bits=fields
+  while bits!=0:
+   field=ctz(bits)
+   bits&=bits-1
+   scalar_write(st,compose_field_key(key,field),sp,handle)
+
+pkg scalar_write(st *ScfgState,target uint,sp ScfgSpan,handle uint=NO) uses alloc:
+ if target==NO: return
+ had=false
+ for i..st.deps.len:
+  d=st.deps[i]
+  if (d.flags & 4)==0&&(d.kind==3||key_field_tag(d.target)==0): continue
+  // A strict descendant write preserves this address. Other aliases still observe the write.
+  if d.place==handle&&d.kind==0&&(d.flags & 4)==0: d.flags|=1
+  if dep_invalidated(d,target):
+   if d.gen==0: st.deps[i].gen=st.current_op+1
+   had=true
+ if had: st.record_inval(key_root_only(target),sp)

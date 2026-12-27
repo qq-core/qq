@@ -147,3 +147,43 @@ pub(super) fn consumed(c: &Checked, facts: &Facts, st: &State, eid: u32, arg: su
         && super::super::super::args::parameter_ty(c, eid, arg.param) == Some(ty)
         && !st.source_deps(key).any(|d| d.lifetime() && local_temp(d.target))
 }
+
+// Only the pointer used to reach an inline receiver is active during this call.
+fn field_handle(c: &Checked, recv: Option<ExprId>, key: u64) -> u64 {
+    if root_kind(key) != SC_ROOT_LOCAL || field_tag(key) == 0 || key & (1 << 52) != 0 { return u64::MAX; }
+    let Some(id) = recv else { return u64::MAX };
+    let Expr::Field { base, .. } = *c.program.arena.get_expr(id).0 else { return u64::MAX };
+    if matches!(c.types.get(c.ty_of(id)), Ty::Struct(_))
+        && matches!(c.program.arena.get_expr(base).0, Expr::Ident(_))
+        && matches!(c.types.get(c.ty_of(base)), Ty::Ptr { .. }) { root_only(key) }
+    else { u64::MAX }
+}
+
+pub(super) fn scalar_receiver(c: &Checked, st: &mut State, span: ScfgSpan, recv: Option<ExprId>,
+                              keys: &[u64], fields: u64) {
+    if fields & (1 << 63) != 0 {
+        for &key in keys { scalar_write(st, key, span, u64::MAX); }
+        return;
+    }
+    let handle = field_handle(c, recv, keys[0]);
+    for &key in keys {
+        let mut bits = fields;
+        while bits != 0 {
+            let field = bits.trailing_zeros();
+            bits &= bits - 1;
+            scalar_write(st, compose_field(key, u64::from(field)), span, handle);
+        }
+    }
+}
+
+pub(in super::super) fn scalar_write(st: &mut State, target: u64, span: ScfgSpan, handle: u64) {
+    let mut hit = false;
+    for d in &mut st.deps {
+        if !d.epoch && (d.kind == 3 || field_tag(d.target) == 0) { continue; }
+        // A strict descendant write preserves this address. Other aliases still observe the write.
+        let mut loan = *d;
+        if d.place == handle && d.kind == 0 && !d.epoch { loan.address = true; }
+        if invalidated(loan, target) { d.invalidate(st.current_op); hit = true; }
+    }
+    if hit { let _ = add_event(&mut st.inval, root_only(target), span); }
+}
