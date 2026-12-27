@@ -328,6 +328,11 @@ pub(super) fn check_alias(
         let mutable = !read_only && !arena_ty(c, ty) && (slot.mut_p || slot.scalar_mut || slot.close_p
             || (facts.owns(ty) && facts.owns(param_ty)) || mutable_ref_ty(c, param_ty));
         let expr = c.program.arena.get_expr(arg.expr).0;
+        if contract && !st.saturated && !mutable && op.place == SC_NO && matches!(expr, Expr::Index { .. })
+            && table::indexed_scalar_row(c, facts, sum, op, arg) {
+            group += 1;
+            continue;
+        }
         let mut direct = expr_key(c, cfg, arg.expr, 0);
         if direct == u64::MAX && matches!(expr, Expr::AddrOf(_)) {
             direct = table::deep_slot(c, cfg, st, arg.expr, pid);

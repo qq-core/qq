@@ -308,6 +308,8 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
   a_is_ref=sm.tys[at].kind in K_PTR,K_SLICE,K_STR,K_BYTES,K_ARRAY
   ak=place_key(cfg,av);apk=expr_place_key(sm,cfg.fn_id,ae)
   arg=sm.ctx.exprs[ae];kind=sm.tys[at].kind
+  if contract&&!st.saturated&&!am&&op.place==NO&&arg.kind==EK_INDEX&&kind==K_STRUCT:
+   if scfg_table.indexed_scalar_row(sm,sum,op,pi,at) {g++;continue}
   if apk==NO&&arg.kind==EK_ADDROF: apk=scfg_table.deep_slot(sm,cfg,st,ae,av)
   skip_str=false
   if kind==K_STR&&(arg.kind in EK_FIELD,EK_INDEX)&&arg.a<sm.einfo.len:

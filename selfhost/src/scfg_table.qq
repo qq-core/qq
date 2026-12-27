@@ -308,6 +308,22 @@ _string_vector(sm *Sema,base uint) bool:
  ty=sm.einfo[base].ty
  ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&sm.vec_buf_elem(ty)==T_STR
 
+// Indexing reads the row during argument evaluation. Its copy carries
+// no usable loan when the formal only reads scalar fields.
+pkg indexed_scalar_row(sm *Sema,sum const *ScfgSum,op ScfgOp,pi,ty uint) bool:
+ e=sm.ctx.exprs[op.origin_expr];ce=sm.einfo[e.a]
+ if ce.rk!=RK_FN||!sum.scalar_projections.scalar_projection_only(ce.r1,pi): return false
+ f=sm.fns[ce.r1];cs=sum.fns[ce.r1]
+ if f.recv!=NO||f.has_trust||f.has_arena_trust||f.par_n>=63||is_owns_ty(sm,ty)||is_move_ty(sm,ty): return false
+ if pi>=f.par_n||sm.fparams[f.par_s+pi].ty!=ty||f.par_n!=e.ival||e.ival!=op.target: return false
+ if cs.ret_all||cs.glob_all||cs.wide!=0||cs.is_arena: return false
+ if (cs.glob_mut|cs.close_p|cs.reset_p|cs.close_borrow|cs.must_close|cs.invoke_p)!=0: return false
+ if ((cs.mut_p|cs.scalar_mut) & (1<<(pi+1)))!=0: return false
+ budget=192
+ for i..e.ival:
+  if sm.fparams[f.par_s+i].has_def||!read_expr(sm,sm.ctx.cargs[e.d+i].val,0,&budget,true): return false
+ true
+
 // A view copy records the field and its whole input. Keep both for
 // comparisons with indirect arguments, receivers and nested writes.
 pkg indexed_strings(sm *Sema,cfg const *Scfg,st const *ScfgState,id,temp,field uint) bool:

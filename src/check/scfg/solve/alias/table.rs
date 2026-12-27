@@ -222,7 +222,9 @@ fn projected(c: &Checked, id: ExprId) -> bool {
     }
 }
 
-pub(super) fn may_overlap(c: &Checked, st: &State, facts: &Facts, a: &AliasPlace, b: &AliasPlace, checks: &Checks<'_>) -> bool {
+pub(super) fn may_overlap(
+    c: &Checked, st: &State, facts: &Facts, a: &AliasPlace, b: &AliasPlace, checks: &Checks<'_>,
+) -> bool {
     let hit = overlap(a.key, b.key);
     if !a.direct || !b.direct || root_only(a.key) != root_only(b.key) { return hit; }
     let Some((left, right)) = a.expr.zip(b.expr) else { return hit };
@@ -251,6 +253,30 @@ pub(super) fn may_overlap(c: &Checked, st: &State, facts: &Facts, a: &AliasPlace
     let mut fields = [None; 2];
     fields[usize::from(a.mutable)] = Some(mask);
     shared_target(c, left, right, writes, fields)
+}
+
+// Indexing reads the row during argument evaluation. Its copy carries
+// no usable loan when the formal only reads scalar fields.
+pub(super) fn indexed_scalar_row(
+    c: &Checked, facts: &Facts, sum: &Summary, op: ScfgOp, arg: super::super::super::args::ActualArg,
+) -> bool {
+    let ty = c.ty_of(arg.expr);
+    if !matches!(c.types.get(ty), Ty::Struct(_)) || facts.owns(ty) || facts.moves(ty) { return false; }
+    let Some(i) = arg.param else { return false };
+    let arena = &c.program.arena;
+    let Expr::Call { callee, args, .. } = arena.get_expr(ExprId(op.origin_expr)).0 else { return false };
+    let Some(ExprRes::Fn(id)) = c.expr_res.get(callee) else { return false };
+    if !sum.scalar_projections.scalar_projection_only(*id, i) { return false; }
+    let Some(f) = c.fns.get(id.0 as usize) else { return false };
+    let cs = sum.fns[id.0 as usize];
+    if f.recv.is_some() || f.recv_enum.is_some() || f.has_trust || f.has_arena_trust || f.params.len() >= 63
+        || f.params.get(i).is_none_or(|p| p.1 != ty) || f.params.len() != args.len()
+        || args.len() != op.target as usize || f.defaults.iter().any(Option::is_some)
+        || cs.ret_all || cs.glob_all || cs.wide != 0 || cs.is_arena
+        || cs.glob_mut | cs.close_p | cs.reset_p | cs.close_borrow | cs.must_close | cs.invoke_p != 0
+        || sum.slot_facts(cs, i + 1) != Default::default() { return false; }
+    let mut budget = 192;
+    args.iter().all(|a| read::expr(c, facts, a.value, 0, &mut budget, true))
 }
 
 // An indexed view copy records the projected input and its whole parameter.

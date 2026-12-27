@@ -1,7 +1,73 @@
 """Check which parts of a copied record can be observed by the callee."""
 
 
+def indexed_scalar_rows():
+    row = """import std/vec
+struct Row: name str,n uint
+struct Table: rows Vec<Row>,n uint
+"""
+    pre = row + """take(t *Table,r Row,k uint) uint uses alloc:
+ t.rows.clear()
+ r.n+k
+bump(t *Table) uint uses alloc:
+ t.rows.push(Row{})
+ 0
+f(t *Table,i uint) uint uses alloc:
+"""
+    for label, args, conflict in (
+        ("row", "t,t.rows[i],i", False),
+        ("named", "r=t.rows[i],t=t,k=0", False),
+        ("projected", "t,t.rows[t.n],t.n", False),
+        ("later_write", "t,t.rows[i],bump(t)", True),
+        ("early_write", "k=bump(t),t=t,r=t.rows[i]", True),
+        ("index_write", "t,t.rows[bump(t)],i", (9, ("E130", 2))),
+    ):
+        yield "indexed_" + label, pre + f" take({args})\n", conflict
+
+    for label, body in (
+        ("bytes", "r.n+r.name[0] as uint"),
+        ("length", "r.n+r.name.len"),
+        ("forward", "r.n+observe(r)"),
+        ("defer", "defer { _=observe(r) }\n r.n"),
+        ("conditional", "if t.n>0: r.n else: r.name.len"),
+    ):
+        yield "indexed_" + label, row + f"""observe(r Row) uint: r.name.len
+take(t *Table,r Row) uint uses alloc:
+ t.rows.clear()
+ {body}
+f(t *Table) uint uses alloc:
+ take(t,t.rows[0])
+""", True
+    yield "indexed_address", row + """take(t *Table,r const *Row) uint uses alloc:
+ t.rows.clear()
+ r.n
+f(t *Table) uint uses alloc:
+ take(t,&t.rows[0])
+""", True
+    yield "indexed_other_alias", row + """take(t,u *Table,r Row) uint uses alloc:
+ t.rows.clear()
+ u.rows.clear()
+ r.n
+f(t *Table) uint uses alloc:
+ take(t,t,t.rows[0])
+""", True
+
+    duo = row + """take(t *Table,r,s Row) uint uses alloc:
+ t.rows.clear()
+ r.n+s.name.len
+f(t *Table,v Row) uint uses alloc:
+"""
+    for label, args, conflict in (
+        ("first", "t,t.rows[0],v", False),
+        ("second", "t,v,t.rows[0]", True),
+        ("both", "t,t.rows[0],t.rows[0]", True),
+        ("named_second", "s=t.rows[0],r=v,t=t", True),
+    ):
+        yield "indexed_role_" + label, duo + f" take({args})\n", conflict
+
+
 def scalar_reads():
+    yield from indexed_scalar_rows()
     prelude = """struct View: data str,n uint
 """
     values = """f(dst bytes,s str) uint:
