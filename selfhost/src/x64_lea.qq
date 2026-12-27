@@ -1,0 +1,61 @@
+/// Fold address calculations only when every remaining use can be rewritten.
+import x64_asm.*
+import x64_rt_linux: x64_i32
+
+// A later frame bias pass still needs to see RBP-relative addresses at offset zero.
+_adjust(x XInsn,base byte,d int) XInsn:
+ y=x
+ if y.kind in XI_STORE,XI_STORE_I: y.r1=base
+ else: y.r2=base
+ y.aux+=d
+ if y.kind==XI_LEA&&y.aux==0&&base!=RBP: y.kind=XI_MOV_RR
+ y.len=xinsn_len(&y) as word
+ y.mod=1
+ y
+
+pkg combine(p,next const *XInsn) ?XInsn:
+ if next.kind!=XI_ALU_RI||next.r1!=p.r1||!(next.sz in ALU_ADD,ALU_SUB): return none
+ d=if next.sz==ALU_ADD: next.aux else: -next.aux
+ if !x64_i32(p.aux+d): return none
+ x=_adjust(*p,p.r2,d)
+ if (x.len as uint)>(p.len as uint)+(next.len as uint): return none
+ x
+
+// Stop before another entry, an opaque operation or a call. A forward guard
+// can skip later uses only if the address is dead on the taken edge.
+pkg fold(ip *XInsn,m,i,n uint,tgt const *byte,lin const *uint,lout *uint) bool uses mem:
+ p=ip[i];r=p.r1;b=p.r2
+ rb=1<<(r as uint);bb=1<<(b as uint)
+ uses_at uint[8];count=0;steps=0;j=n;last=i
+ old=p.len as uint;cost=0;dead=false
+ while j<m&&steps<12:
+  x=&ip[j];k=x.kind
+  if tgt[j]!=0||(k in XI_CALL,XI_RAW,XI_PROLOG,XI_RET,XI_LEAVE,XI_JTRAP,XI_JMP32,XI_JMP8):
+   if (lin[j]&rb)!=0: return false
+   dead=true;break
+  if k==XI_DEAD {j++;continue}
+  steps++;last=j
+  if k==XI_JCC32||k==XI_JCC8:
+   t=x.aux as uint
+   if t<=j||t>=m||(lin[t]&rb)!=0:
+    if (lin[j]&rb)!=0: return false
+    dead=true;break
+   j++;continue
+  if (xinsn_reads(x)&rb)!=0:
+   load=((k in XI_LOAD,XI_LOAD_S)||(k==XI_LEA&&count==0))&&x.r2==r
+   store=((k==XI_STORE&&x.r2!=r)||(k==XI_STORE_I&&x.sz==1))&&x.r1==r
+   if !(load||store)||count==uses_at.len||!x64_i32(p.aux+x.aux): return false
+   y=_adjust(*x,b,p.aux)
+   uses_at[count]=j;count++
+   old+=x.len as uint;cost+=y.len as uint
+  wr=xinsn_writes(x)
+  if (wr&rb)!=0 {dead=true;break}
+  if (wr&bb)!=0: break
+  j++
+ if count==0||cost>old: return false
+ if !dead&&(lout[last]&rb)!=0: return false
+ for k..count:
+  at=uses_at[k]
+  ip[at]=_adjust(ip[at],b,p.aux)
+ for k in i..last: lout[k]|=bb
+ true

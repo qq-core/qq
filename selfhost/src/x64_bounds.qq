@@ -120,3 +120,19 @@ pkg remove_repeats(cp const *byte, ip *XInsn, m uint, tgt const *byte) bool uses
   for k in j..j+2 { ip[k].kind = XI_DEAD; ip[k].len = 0; ip[k].mod = 1 }
   changed = true
  changed
+
+// Subtracting one sets carry exactly when the input was zero. The empty path
+// must observe neither the wrapped register nor the different condition flags.
+pkg guard_decrement(ip *XInsn,m,i uint,tgt const *byte,lin const *uint) bool uses mem:
+ if i+2>=m||tgt[i+1]!=0||tgt[i+2]!=0: return false
+ p=ip[i];r=p.r1
+ if p.kind!=XI_TEST||p.r2!=r||r==RBP||r==RSP: return false
+ br=ip[i+1];sub=ip[i+2]
+ if br.kind!=XI_JCC32||br.r1!=CC_E||sub.kind!=XI_ALU_RI: return false
+ if sub.r1!=r||sub.sz!=ALU_SUB||sub.aux!=1: return false
+ t=br.aux as uint
+ if t<=i+2||t>=m||(lin[t]&(_FLAGS|(1<<(r as uint))))!=0: return false
+ sub.off=p.off;sub.mod=1;ip[i]=sub
+ ip[i+1].r1=CC_B as byte;ip[i+1].mod=1
+ ip[i+2].kind=XI_DEAD;ip[i+2].len=0;ip[i+2].mod=1
+ true

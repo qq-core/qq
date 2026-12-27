@@ -151,3 +151,68 @@ test "the LEA scan rejects a ninth address use without partial rewrites":
  a.ret_()
  x64_icf.opt_fn(&a,0)
  assert(a.ins[0].kind==XI_LEA && a.ins[1].r2==RAX)
+
+test "a forward guard may skip an address use only when the exit drops that address":
+ for keep in [false,true]:
+  use a=asm_new()
+  a.begin_fl()
+  a.lea(R11,RDI,8)
+  a.load(R10,R11,8,8)
+  a.test_(R10,R10)
+  empty=a.jcc_rel32(CC_E)
+  a.sub_i(R10,1)
+  a.store(R11,8,R10,8)
+  a.patch_here(empty)
+  if keep: a.mov_rr(RAX,R11)
+  a.ret_()
+  x64_icf.opt_fn(&a,0)
+  if keep:
+   assert(a.ins[0].kind==XI_LEA&&a.ins[1].r2==R11&&a.ins[5].r1==R11)
+  else:
+   assert(a.ins[0].kind==XI_DEAD&&a.ins[1].r2==RDI&&a.ins[1].aux==16)
+   assert(a.ins[5].r1==RDI&&a.ins[5].aux==16)
+  assert(a.ins[2].kind==XI_ALU_RI&&a.ins[2].sz==ALU_SUB&&a.ins[2].aux==1)
+  assert(a.ins[3].r1==CC_B&&a.ins[4].kind==XI_DEAD)
+
+test "a guarded subtraction preserves live exit state and independent entries":
+ for which..5:
+  use a=asm_new()
+  a.begin_fl()
+  entry=if which>=3: a.jcc_rel32(CC_NE) else: 0
+  a.test_(R10,R10)
+  if which==3: a.patch_here(entry)
+  empty=a.jcc_rel32(CC_E)
+  if which==4: a.patch_here(entry)
+  a.sub_i(R10,1)
+  a.store(RDI,8,R10,8)
+  a.patch_here(empty)
+  if which==0: a.mov_rr(RAX,R10)
+  elif which<3:
+   // A variable shift leaves the old carry intact when CL is zero.
+   if which==2: a.shr(RDX)
+   a.setcc(CC_B,RAX)
+  a.ret_()
+  x64_icf.opt_fn(&a,0)
+  i=if which>=3: 1 else: 0
+  assert(a.ins[i].kind==XI_TEST&&a.ins[i+1].r1==CC_E&&a.ins[i+2].kind==XI_ALU_RI)
+
+test "guarded address folds respect frame bias and signed displacement limits":
+ for huge in [false,true]:
+  use a=asm_new()
+  a.nop()
+  for i..5: a.store(RBP,-160-(8*i) as int,RBX,8)
+  a.lea(R11,RBP,-8)
+  a.test_(R10,R10)
+  empty=a.jcc_rel32(CC_E)
+  a.lea(RAX,R11,if huge: 2147483647 else: 16)
+  if !huge: a.sub_i(RAX,8)
+  a.store(RDI,0,RAX,8)
+  a.patch_here(empty)
+  a.leave_()
+  a.ret_()
+  x64_icf.opt_fn(&a,0)
+  bias=a.ins[0].aux
+  if huge: assert(bias==0)
+  else: assert(bias==128)
+  assert(a.ins[9].kind==XI_LEA&&a.ins[9].r2==RBP)
+  assert(a.ins[9].aux==(if huge: 2147483639 else: bias))
