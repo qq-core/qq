@@ -2,6 +2,7 @@ const assert = require('node:assert/strict')
 
 module.exports = function checkErrorPayloads(read, preview, style) {
   caughtReassignment(read, preview, style)
+  if (style === 3) unusedGoPayloads(read, preview)
   const source = `type Read=eof|bad(uint)
 type Flag=bad(bool)
 mut hits=0
@@ -62,6 +63,63 @@ exit() uint:
   ]) {
     const raw = read(source + line + '\n', style)
     assert.ok(raw.mixed && !raw.paused && raw.text.includes(line), raw.text)
+  }
+}
+
+function unusedGoPayloads(read, preview) {
+  const fixture = `port(n uint) uint!missing(uint)|ranged(uint):
+ if n==0: fail missing(n)
+ if n>65535: fail ranged(n)
+ n
+fallback(n uint) uint:
+ port(n) catch {
+  missing(rejected)|ranged(rejected): 443 // Keep the source comment 🍃
+ }
+report(n uint) uint:
+ port(n) !missing(received): received !ranged: 443
+pair(n uint) (uint,uint)!missing(uint)|late:
+ if n==0: fail missing(n)
+ if n==1: fail late
+ (n,n+1)
+tuple_fallback(n uint) (uint,uint):
+ pair(n) catch {
+  missing(skipped): (443,80)
+  late: (80,443)
+ }
+unpack(n uint) uint:
+ a,b=pair(n) catch {
+  missing(packet): return 443
+  late: (80,443)
+ }
+ a+b
+type PortError=missing(uint)
+from_alias(n uint) uint!PortError: fail missing(n)
+keep_unknown(n uint) uint:
+ from_alias(n) !missing(indirect): 443
+`
+  const row = (s, at) => s.slice(0, at).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const { sites, ...view } = read(source, 3)
+    const { text, lines } = view
+    assert.ok(!view.paused && !view.mixed, text)
+    assert.deepEqual(preview(source, 3), view)
+    for (const [tag, name, fallback] of [
+      ['ranged', 'rejected', 'return 443'],
+      ['missing', 'skipped', 'return 443, 80'],
+      ['missing', 'packet', 'return 443']
+    ]) {
+      const start = source.indexOf(tag + '(' + name + ')') + tag.length + 1
+      const at = text.indexOf(name + ' := errorPayload(err); _ = ' + name)
+      assert.ok(at >= 0, text)
+      assert.deepEqual(sites.filter(s => s.start === start || s.value === name), [{ at, start, value: name, symbol: true }])
+      const index = row(text, at) - 1
+      assert.equal(lines[index], row(source, start))
+      assert.ok(text.split('\n')[index + 1].trimStart().startsWith(fallback), text)
+    }
+    const comment = 'Keep the source comment 🍃'
+    assert.equal(lines[row(text, text.indexOf(comment)) - 1], row(source, source.indexOf(comment)))
+    assert.deepEqual(text.match(/; _ = \w+/g), ['; _ = rejected', '; _ = skipped', '; _ = packet'])
   }
 }
 

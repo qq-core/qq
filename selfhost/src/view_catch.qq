@@ -17,14 +17,51 @@ _python_bind(use v *View,bind str) bool:
   for i..arm.tag_n: if tree.strs[arm.tag_s+i]==bind: return false
  true
 
-pkg binding(use v *View,a CatchArm,bind str) uses alloc:
+// A literal or bare exit cannot read or capture the payload.
+_literal_handler(ctx const *Ctx,a CatchArm) bool:
+ with ctx
+ if a.b_n!=1: return false
+ st=stmts[ids[a.b_s]]
+ if st.kind in SK_BREAK,SK_CONT: return true
+ if !(st.kind in SK_EXPR,SK_RETURN): return false
+ if st.a==NO: return st.kind==SK_RETURN
+ if view_lit.constant(ctx,st.a): return true
+ value=exprs[st.a]
+ if value.kind!=EK_STRUCT||value.a!=NO||!value.flag: return false
+ for i..value.c: if !view_lit.constant(ctx,lfields[value.b+i].val): return false
+ true
+
+// Only a local signature can establish that the discarded read needs no cleanup.
+_unused_uint(use v *View,a CatchArm,callee uint) bool:
+ with tree
+ if a.tag_n==0||!_literal_handler(tree,a): return false
+ call=exprs[callee]
+ if call.kind!=EK_CALL||exprs[call.a].kind!=EK_IDENT: return false
+ di=view_names.declaration(v,call)
+ if di==NO: return false
+ f=fndecls[di]
+ if !f.fallible||f.recv.len>0||f.tp_n>0||f.es_n>0: return false
+ for i..a.tag_n:
+  tag=strs[a.tag_s+i];found=false
+  for j..f.ea_n:
+   slot=f.ea_s+j
+   if strs[slot]!=tag: continue
+   ty=err_syntax.ty(tree,slot)
+   if ty==NO||tys[ty].kind!=TE_NAMED||tys[ty].s!="uint": return false
+   found=true
+  if !found: return false
+ true
+
+pkg binding(use v *View,a CatchArm,bind str,callee uint) uses alloc:
  if lang==PY:
   v.py_name(bind);v.put(" = ");v.py_name(bind);v.put(if a.is_payload: ".args[0]" else: ".__class__.__name__")
  elif lang==JS:
   v.put("let ");v.put(bind);v.put(" = ");v.put(js_err);v.put(if a.is_payload: ".payload" else: ".tag")
  else:
   v.put(bind);v.put(" := ")
-  if a.is_payload {v.helper("errorPayload");v.put(go_err);v.put(")")}
+  if a.is_payload:
+   v.helper("errorPayload");v.put(go_err);v.put(")")
+   if _unused_uint(v,a,callee) {v.put("; _ = ");view_scope.synthetic(v,bind)}
   else {v.put(go_err);v.put(".Error()")}
 
 // The handler starts on the tag or binding, even when the body opens
@@ -128,7 +165,7 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",dis
    if bind==fields_of||(lang!=JS&&receiver.len>0&&bind=="self") {raw=true;return}
   wildcard=a.tag_n==0
   branch=header(v,a,i,bind,scoped,exited,after_success=reassign)
-  if bind.len>0 {v.line(seen);binding(v,a,bind)}
+  if bind.len>0 {v.line(seen);binding(v,a,bind,e.a)}
   view_block.emit_body(v,a.b_s,a.b_n,lhs!=NO||ret,bind,lhs)
   if branch: v.end_block()
   // Split only when every preceding arm exits and the error outlives the chain.

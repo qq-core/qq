@@ -235,10 +235,10 @@ _supported(use v *View,e Expr,start,count uint) bool:
    for j..i: if strs[start+j]==name: return false
  wildcard||_exhaustive(v,e)
 
-_branch(use v *View,st Stmt,arm CatchArm) uses alloc:
+_branch(use v *View,st Stmt,arm CatchArm,callee uint) uses alloc:
  with tree
  if arm.is_payload:
-  view_catch.binding(v,arm,arm.bind)
+  view_catch.binding(v,arm,arm.bind,callee)
   view_block.emit_body(v,arm.b_s,arm.b_n,bind=arm.bind);return
  for j..arm.b_n-1:
   prefix=stmts[ids[arm.b_s+j]]
@@ -273,7 +273,7 @@ _render(use v *View,st Stmt,e Expr):
   arm=carms[e.b+i]
   branch=view_catch.header(v,arm,i,arm.bind)
   if !arm.is_payload: v.before(stmts[ids[arm.b_s]].line)
-  v.line(seen);_branch(v,st,arm)
+  v.line(seen);_branch(v,st,arm,e.a)
   if branch: v.end_block()
  if lang==JS: v.end_block()
 
@@ -353,7 +353,7 @@ _return_caught(use v *View,e Expr) uses alloc:
  for i..e.c:
   arm=carms[e.b+i];bind=if arm.bind=="_": "" else: arm.bind
   _=view_catch.header(v,arm,i,bind,exited=true)
-  if bind.len>0 {v.line(seen);view_catch.binding(v,arm,bind)}
+  if bind.len>0 {v.line(seen);view_catch.binding(v,arm,bind,e.a)}
   view_block.emit_body(v,arm.b_s,arm.b_n,true,bind)
   v.end_block()
  if e.flag&&go_fallible&&carms[e.b+e.c-1].tag_n>0: view_try.guard(v)
