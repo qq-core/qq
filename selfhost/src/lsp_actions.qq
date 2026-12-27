@@ -8,7 +8,10 @@ supports_related(params str) bool:
  (json.obj_get(publish,"relatedInformation") ?? "")=="true"
 
 push_range(sb *Buf,row,col,end uint) uses alloc:
- sb.push(f"{{\"start\":{{\"line\":{row},\"character\":{col}}},\"end\":{{\"line\":{row},\"character\":{end}}}}}")
+ sb.push("{\"start\":{\"line\":");sb.push_u64(row)
+ sb.push(",\"character\":");sb.push_u64(col)
+ sb.push("},\"end\":{\"line\":");sb.push_u64(row)
+ sb.push(",\"character\":");sb.push_u64(end);sb.push("}}")
 
 _note(sb *Buf,uri,text str,li const *sigs.LineIdx,m SourceLoc,msg str,cols *lsp.Columns,wrote bool) bool uses alloc:
  if m.line==0 || m.line>li.nlines || m.col==0: return false

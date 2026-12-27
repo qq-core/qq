@@ -1,16 +1,64 @@
 /// Bounded workspace source discovery for workspace/symbol.
-import ast.*; import lsp_workspace.*
+import ast.*
+import lsp_workspace.*
 
-pkg search(ctx const *Ctx,entries *Vec<Document>,roots const *Vec<Buf>,win bool,query str,problem *str) Buf uses alloc mem io:
- out=Buf{};out.push_byte('[')
- scan=lsp_rename_graph.Scan{references=true}
- paths=vec.new<Buf>()
- scan_problem=""
- if !scan.files(ctx,entries,roots,win,&paths,&scan_problem):
-  *problem=scan_problem
-  paths.close()
-  out.clear();out.push("[]");return out
- scope=vec.new<Buf>()
+_OUTPUT_BYTES=1048576
+
+// A method label joins the receiver and name with a dot. Type arguments or
+// whitespace may separate those tokens in the source. Check at most two parts.
+_terms(query str) (str,str):
+ start=0;first="";second=""
+ for i..query.len+1:
+  if i<query.len&&query[i]!='.': continue
+  part=query[start..i]
+  if part.len>first.len {second=first;first=part}
+  elif part.len>second.len&&part!=first: second=part
+  start=i+1
+ (first,second)
+
+_matches(source,first,second str) bool uses alloc:
+ if first.len==0: return true
+ if first.len>source.len: return false
+ use folded=str.to_lower(source)
+ str.contains(folded.as_str(),first)&&(second.len==0||str.contains(folded.as_str(),second))
+
+_open(entries const *Vec<Document>,path str) uint:
+ i=entries.len
+ while i>0:
+  i--
+  if entries[i].path==path: return i
+ NO
+
+_inside(path str,scope const *Vec<Buf>) bool:
+ for i..scope.len:
+  if pkg_cache.path_within(path,scope[i].as_str()): return true
+ false
+
+_append(out *Buf,source,path,doc_uri,query str,win bool) uses alloc mem io:
+ local=ctx_new();defer local.close()
+ local.quiet=true
+ local.files.push(File{path=local.sp.dup(path) src=source})
+ toks=lex.lex_vec(&local,0,source)
+ if local.errs!=0: return
+ _=prs.parse_module(&local,local.sp.dup(str.path_stem(path)),0,toks)
+ if local.mods.len==0||local.mods[0].decl_n==0: return
+ use uri=str.buf_new()
+ if doc_uri.len>0: uri.push(doc_uri)
+ else: _=lsp_uri.encode(path,&uri,win)
+ if uri.len==0: return
+ lines=sigs.build_lines(source)
+ lsp_symbols.workspace(out,&local,source,uri.as_str(),query,&lines,_OUTPUT_BYTES)
+ lines.close()
+
+_limit(problem *str) Buf:
+ *problem="workspace source is unreadable or exceeds the editor analysis limit"
+ Buf{}
+
+pkg search(ctx const *Ctx,entries const *Vec<Document>,roots const *Vec<Buf>,win bool,query str,problem *str) Buf uses alloc mem io:
+ scan=lsp_rename_graph.Scan{references=true paths_only=true}
+ use paths=vec.new<Buf>()
+ if !scan.files(ctx,entries,roots,win,&paths,problem): return Buf{}
+ use scope=vec.new<Buf>()
  if roots.len>0:
   for ri..roots.len: scope.push(str.buf_from(roots[ri].as_str()))
  elif ctx.files.len>0:
@@ -20,72 +68,44 @@ pkg search(ctx const *Ctx,entries *Vec<Document>,roots const *Vec<Buf>,win bool,
   if mf.err.len==0: scope.push(str.buf_from(if mf.found: mf.src_dir else: dir))
  for ei..entries.len:
   d=&entries[ei]
-  if d.path.len==0||!str.ends_with(d.path,".qq"): continue
-  inside=false
-  for ri..scope.len:
-   if pkg_cache.path_within(d.path,scope[ri].as_str()): {inside=true;break}
-  if !inside: continue
+  if d.path.len==0||!str.ends_with(d.path,".qq")||!_inside(d.path,&scope): continue
   found=false
   for pi..paths.len:
-   if paths[pi].as_str()==d.path: {found=true;break}
+   if paths[pi].as_str()==d.path {found=true;break}
   if found: continue
   if paths.len>=load_overlay.EDITOR_MAX_MODULES*16:
    *problem="workspace discovery exceeds the editor analysis limit"
-   paths.close();scope.close();out.clear();out.push("[]");return out
-  if d.text.len>load_overlay.EDITOR_MAX_FILE_BYTES||d.text.len>load_overlay.EDITOR_MAX_TOTAL_BYTES-scan.scanned:
-   *problem="workspace source is unreadable or exceeds the editor analysis limit"
-   paths.close();scope.close();out.clear();out.push("[]");return out
-  scan.scanned+=d.text.len
-  if d.text.len>load_overlay.EDITOR_MAX_TOTAL_BYTES-scan.selected:
-   *problem="workspace source is unreadable or exceeds the editor analysis limit"
-   paths.close();scope.close();out.clear();out.push("[]");return out
-  scan.selected+=d.text.len
+   return Buf{}
   paths.push(str.buf_from(d.path))
- count=0
+ use folded_query=str.to_lower(query)
+ first,second=_terms(folded_query.as_str())
+ cap=load_overlay.EDITOR_MAX_TOTAL_BYTES
+ read_left=if first.len==0: cap else: cap*16
+ parse_left=cap
+ use out=str.buf_new();out.push_byte('[')
  for pi..paths.len:
-  path=&paths[pi]
-  source=""
-  is_open=false
-  for di..entries.len:
-   d=&entries[di]
-   if d.path==path.as_str():
-    copy=alloc(d.text.len+1)
-    if d.text.len>0: memcpy(copy,d.text.ptr,d.text.len)
-    copy[d.text.len]=0
-    source=copy[..d.text.len] as str
-    is_open=true
-    break
-  if !is_open:
-   source=pkg_cache.read_src(path.as_str()) !_ {
-    *problem="workspace source is unreadable or exceeds the editor analysis limit"
-    paths.close();scope.close();out.clear();out.push("[]");return out
-   }
-  local=ctx_new()
-  local.quiet=true
-  file_src=source
-  file_path=local.sp.dup(path.as_str())
-  local.files.push(File{path=file_path src=file_src})
-  toks=lex.lex_vec(&local,0,file_src)
-  if local.errs==0: _=prs.parse_module(&local,local.sp.dup(str.path_stem(path.as_str())),0,toks)
-  if local.mods.len>0:
-   uri=Buf{}
-   for di..entries.len:
-    d=&entries[di]
-    if d.path==path.as_str() { uri.push(d.uri); break }
-   if uri.len==0: _=lsp_uri.encode(path.as_str(),&uri,win)
-   if uri.len>0:
-    lines=sigs.build_lines(file_src)
-    lsp_symbols.workspace(&out,&local,file_src,uri.as_str(),query,&lines,1048576)
-    lines.close()
-   local.close()
-   pkg_cache.free_str(source)
-   count++
-   if count>=1000||out.len>=1048576: break
-  else:
-   local.close()
-   pkg_cache.free_str(source)
- paths.close()
- scope.close()
- if out.len>2: out.push_byte(']')
- else { out.clear(); out.push("[]") }
- out
+  path=paths[pi].as_str()
+  limit=if read_left<load_overlay.EDITOR_MAX_FILE_BYTES: read_left else: load_overlay.EDITOR_MAX_FILE_BYTES
+  di=_open(entries,path)
+  if first.len==0&&out.len>=_OUTPUT_BYTES:
+   // Once the response is full, broad queries only need the source sizes.
+   size=if di==NO:
+    fs.size(path) !_: return _limit(problem)
+   else: entries[di].text.len
+   if size>limit: return _limit(problem)
+   read_left-=size
+   continue
+  use file=if di==NO:
+   fs.read_limit(path,limit) !_: return _limit(problem)
+  else: str.buf_new()
+  source=if di==NO: file.as_str() else: entries[di].text
+  if source.len>limit: return _limit(problem)
+  read_left-=source.len
+  if !_matches(source,first,second): continue
+  if source.len>parse_left: return _limit(problem)
+  parse_left-=source.len
+  if out.len>=_OUTPUT_BYTES: continue
+  doc_uri=if di==NO: "" else: entries[di].uri
+  _append(&out,source,path,doc_uri,query,win)
+ out.push_byte(']')
+ out.take()

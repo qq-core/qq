@@ -395,6 +395,39 @@ def check_workspace_folders(qq, root):
         assert not c.edit("Close", uri=uri)
 
 
+def check_workspace_symbol_budgets(qq, root):
+    scope = root / "symbol_scope"
+    scope.mkdir()
+    for i in range(1001):
+        (scope / f"f{i:04}.qq").write_text("f() uint: 0\n", encoding="utf-8")
+    late = scope / "zz_late.qq"
+    late.write_text("late_target() uint: 1\n", encoding="utf-8")
+
+    with server(qq, root, rootUri=scope.as_uri()) as c:
+        def search(query):
+            reply = c.request_raw("workspace/symbol", {"query": query})
+            assert "result" in reply, reply
+            return [(s["name"], s["location"]) for s in reply["result"]]
+
+        expected = [("late_target", {"uri": late.as_uri(), "range": span(0, 0, 11)})]
+        assert search("LATE_TARGET") == expected
+        for i in range(9):
+            (scope / f"large{i}.qq").write_text("//CaseBox " + "x" * 950_000, encoding="utf-8")
+        assert search("LATE_TARGET") == expected
+
+        generic = scope / "unsaved.qq"
+        source = "// 🦘\nstruct CaseBox<T>: item T\nCaseBox<T>.resolve() T: item\n"
+        assert not c.edit("Open", source, 1, generic.as_uri())
+        method = search("BOX.RES")
+        assert method == [("CaseBox.resolve", {"uri": generic.as_uri(), "range": span(2, 11, 18)})], method
+
+        for query in ("", "XXX"):
+            limited = c.request_raw("workspace/symbol", {"query": query})
+            assert limited.get("error", {}).get("code") == -32803, limited
+        assert not c.edit("Close", uri=generic.as_uri())
+        assert search("BOX.RES") == []
+
+
 def run(qq):
     with tempfile.TemporaryDirectory(prefix="qq-lsp-incremental-") as temp:
         root = Path(temp).resolve()
@@ -404,6 +437,7 @@ def run(qq):
         with server(qq, root) as c:
             check_hints_symbols(qq, root)
         check_workspace_folders(qq, root)
+        check_workspace_symbol_budgets(qq, root)
 
 
 if __name__ == "__main__":

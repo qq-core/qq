@@ -46,7 +46,7 @@ Source.begin(d Decl) uint:
 
 Source.range(out *Buf,lo,hi uint,sel bool) uses alloc:
  a=sort.upper_bound(lines.offs[..],lo)-1
- b=sort.upper_bound(lines.offs[..],hi)-1
+ b=if a+1>=lines.offs.len||hi<lines.offs[a+1]: a else: sort.upper_bound(lines.offs[..],hi)-1
  x=lines.offs[a];y=lines.offs[b]
  cols=if sel: &names else: &spans
  start=cols.at(text[x..],a,lo-x)
@@ -169,20 +169,23 @@ pkg workspace(out *Buf,c *Ctx,src,uri,query str,lines const *sigs.LineIdx,limit 
  if c.mods.len==0: return
  m=c.mods[0]
  s=Source{text=src =lines}
+ use label=Buf{}
+ use json_uri=Buf{}
  for i..m.decl_n:
   if out.len>=limit: return
   d=c.decls[m.decl_s+i]
   if d.name.len==0||d.kind==DK_TEST: continue
   recv=if d.kind==DK_FN: c.fndecls[d.a].recv else: ""
-  label=Buf{}
-  if recv.len>0 {label.push(recv);label.push_byte('.')}
-  label.push(d.name)
-  if !_contains(label.as_str(),query): continue
+  if recv.len>0:
+   label.clear();label.push(recv);label.push_byte('.');label.push(d.name)
+  name=if recv.len>0: label.as_str() else: d.name
+  if !_contains(name,query): continue
   lo=s.begin(d);hi=s.end(lo,src.len,d.end_at)
   if hi<=lo||hi>src.len: continue
   p,q=_select(src,d.name,lo,hi,false)
   if out.len>1: out.push_byte(',')
-  out.push("{\"name\":");json.push_str(out,label.as_str())
-  out.push(f",\"kind\":{_kind(d.kind,recv.len>0,true)},\"location\":{{\"uri\":")
-  json.push_str(out,uri)
+  out.push("{\"name\":");json.push_str(out,name)
+  out.push(",\"kind\":");out.push_u64(_kind(d.kind,recv.len>0,true))
+  if json_uri.len==0: json.push_str(&json_uri,uri)
+  out.push(",\"location\":{\"uri\":");out.push(json_uri.as_str())
   out.push(",\"range\":");s.range(out,p,q,true);out.push("}}")

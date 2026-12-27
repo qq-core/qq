@@ -61,7 +61,7 @@ struct Dir: path Buf,depth uint
 
 // A reference search can screen more bytes than it submits for analysis.
 // Rename still validates every root, including indirect generic callers.
-struct Scan: word str,references bool,scanned,selected uint
+struct Scan: word str,references,paths_only bool,scanned,selected uint
 
 Scan._accept(size uint,text str) ?bool:
  limit=load_overlay.EDITOR_MAX_TOTAL_BYTES
@@ -120,6 +120,8 @@ Scan.files(ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,workspace c
     count++
     if count>load_overlay.EDITOR_MAX_MODULES*16:
      *problem="workspace discovery exceeds the editor analysis limit";return false
-    keep=_candidate(file.as_str(),entries) else { *problem="workspace source is unreadable or exceeds the editor analysis limit";return false }
-    if keep: out.push(str.buf_from(file.as_str()))
+    if !paths_only:
+     keep=_candidate(file.as_str(),entries) else { *problem="workspace source is unreadable or exceeds the editor analysis limit";return false}
+     if !keep: continue
+    out.push(str.buf_from(file.as_str()))
  true
