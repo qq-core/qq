@@ -1,7 +1,6 @@
 /// Direct AST-to-WASM32 binary module emitter, scanner, helpers, and entry point.
-
-import ast.*; import tys.*; import wasm_enc.*
-import wasm_reg: st_scalar_at
+import ast.*;import tys.*;import wasm_enc.*
+import wasm_reg: st_scalar_at;import mir/mir_wasm
 struct WasmOut: ok bool, err str, data Buf, bindings wasm_bind.Bindings, web wasm_web_features.Features, roots Vec<uint>
 struct Cleanup: is_use, is_ptr, is_guard, is_stack bool, s, n, lid, cfid, flag_lid uint
 struct LoopCtx: brk_d, cnt_d, cbase, cont_base uint
@@ -97,7 +96,8 @@ intern_str_desc(g *WGen, s str) uint uses alloc mem:
 need_zero_ro(g *WGen, sz uint):
  if sz > g.zero_ro_sz && sz <= 32: g.zero_ro_sz = sz
 
-emit_wasm_ex(sm *Sema, entry uint, release, is_test, unchecked, is_web bool, names const []str, is_wasi bool=false, trace bool=false, simd bool=false) WasmOut uses alloc mem:
+emit_wasm_ex(sm *Sema,entry uint,release,is_test,unchecked,is_web bool,names const []str,
+ is_wasi bool=false,trace bool=false,simd bool=false,mir ?*uint=none) WasmOut uses alloc mem:
  if is_wasi && is_test: return WasmOut{ok=false err="wasm32-wasi: test commands are unsupported" data=str.buf_new()}
  if !is_test && (entry == NO || entry >= sm.fns.len):
   return WasmOut{ok=false err="wasm: missing entry function" data=str.buf_new()}
@@ -251,13 +251,15 @@ emit_wasm_ex(sm *Sema, entry uint, release, is_test, unchecked, is_web bool, nam
  if g.has_sha2: wasm_isa.emit_sha256_block(&sec, g.sha2_k_off)
  if g.has_umulh: wasm_isa.emit_umulh(&sec)
  if is_wasi: wasm_wasi.bodies(&g,&sec)
- use body = str.buf_new()
- for i..g.reach.len: _emit_fn(&g, g.reach[i], &sec, &body)
+ use body=str.buf_new();use choices=mir_wasm.Choice{}
+ for i..g.reach.len:
+  fid=g.reach[i];start=sec.len;_emit_fn(&g,fid,&sec,&body)
+  if mir!=none: choices.offer(&g,fid,&sec,start,body.len)
  if g.has_init: _emit_init(&g, &sec, &body)
  if is_test: wasm_entry.emit_test_run(&g, &tests, &sec)
  else { if need_mw: wasm_entry.emit_main_wrap(&g, entry, &sec); if need_sw { if is_wasi: wasm_wasi.entry(&g,mw_fn,&sec) else: wasm_entry.emit_start_wrap(&g, entry, mw_fn, &sec) } }
  wasm_abi.emit_bodies(&g,&exports,&sec)
- section(&out, SEC_CODE, &sec); sec.len = 0
+ choices.finish(&out,&sec,mir);sec.clear()
  if g.ro.len > 1:
   uleb(&sec, 1); sec.push_byte(0); i32c_u(&sec, RODATA_BASE); sec.push_byte(END)
   uleb(&sec, g.ro.len); sec.push(g.ro.as_str()); section(&out, SEC_DATA, &sec)
