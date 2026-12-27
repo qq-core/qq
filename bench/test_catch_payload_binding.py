@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Check payload binding recovery without changing ordinary fallback expressions."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+HEAD = "read() uint!bad((uint,uint))|other((uint,uint)): fail bad((2,3))\n"
+ONE = "bind the payload to one name (unpack a tuple in the handler body)"
+EMPTY = "omit '()' to ignore the payload, or write '(name)' to bind it"
+
+INVALID = (
+    ("inline_extra", "f() uint!other((uint,uint)) { read() !bad(a@,b): a+b }\n", (ONE,)),
+    ("inline_empty", "f() uint!other((uint,uint)) { read() !bad@(): 0 }\n", (EMPTY,)),
+    ("inline_tuple", "f() uint!other((uint,uint)) { read() !bad(@(a,b)): a+b }\n", (ONE,)),
+    ("framed_extra", "f() uint: read() catch {bad(a@,b): a+b, other(p): p.0}\n", (ONE,)),
+    ("framed_group", "f() uint: read() catch {bad(p)|other(a@,b): 0}\n", (ONE,)),
+    ("indented_sibling", "f() uint:\n read() catch:\n  bad@(): 0\n  other(@(a,b)): a+b\n", (EMPTY, ONE)),
+    ("interpolation", 'f() uses alloc: _=f"{read() !bad(a@,b):a}()"\n', (ONE,)),
+)
+
+VALID = """f() uint: read() catch {bad(p)|other(p): p.0+p.1}
+g() uint: read() !bad(p): p.0 !other(p): p.1
+h() uint: read() catch {bad: 0, other(p): p.1}
+"""
+
+FALLBACKS = """flag(ok bool) bool!bad:
+ if !ok: fail bad
+ true
+value(ok bool) uint!bad:
+ if !ok: fail bad
+ 18
+pred(a,b uint) bool: a>b
+fallback(a,b uint) uint: a+b
+select(ok bool,a,b uint) uint:
+ if flag(ok) catch pred(a,b): return 7
+ 3
+choose(n uint,yes bool) uint: if yes: n else: 0
+first() uint: 7 !next(a,b): a>b else fail bad
+first_if(flag bool) uint: return if flag: 7 else: 8 !next_if(a,b): a>b else fail bad
+first_trust() uint: return trust: 7 !next_trust(a,b): a>b else fail bad
+main() uses alloc:
+ assert(select(true,1,2)==7)
+ assert(select(false,3,2)==7)
+ assert(select(false,1,2)==3)
+ assert(choose(7 !pred(1,2))==7)
+ assert(choose(7 !pred(2,1))==0)
+ assert(first()==7 && first_if(false)==8 && first_trust()==7)
+ failed=0
+ next(0,1) catch {bad: failed+=1}
+ next_if(0,1) catch {bad: failed+=2}
+ next_trust(0,1) catch {bad: failed+=4}
+ assert(failed==7)
+ use s=f"{value(false) catch fallback(10,5):04x}"
+ use t=f"{choose(7 !pred(1,2)):04x}"
+ assert(s.as_str()=="000f" && t.as_str()=="0007")
+"""
+
+
+def locations(marked):
+    for line, text in enumerate(marked.splitlines(), 1):
+        col = 1
+        for char in text:
+            if char == "@":
+                yield line, col
+            else:
+                col += len(char.encode("utf-8"))
+
+
+def check(exe, directory):
+    settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
+
+    def run(source, *flags):
+        return subprocess.run(
+            [exe, *flags, source.name], cwd=directory, env=settings,
+            capture_output=True, text=True, timeout=20,
+        )
+
+    for name, tail, messages in INVALID:
+        source = directory / f"{name}.qq"
+        marked = HEAD + tail
+        source.write_text(marked.replace("@", ""), encoding="utf-8")
+        result = run(source, "check", "--json", "--no-cache")
+        report = json.loads(result.stdout)
+        expected = [("E010", source.name, line, col, msg) for (line, col), msg in
+                    zip(locations(marked), messages, strict=True)]
+        errors = [(d["code"], d["file"], d["line"], d["col"], d["msg"]) for d in report.get("errors", ())]
+        assert result.returncode == 1 and errors == expected, (exe, name, result, errors, expected)
+
+    source = directory / "valid.qq"
+    source.write_text(HEAD + VALID, encoding="utf-8")
+    result = run(source, "check", "--json", "--no-cache")
+    assert result.returncode == 0 and json.loads(result.stdout)["ok"], (exe, result)
+
+    source = directory / "fallbacks.qq"
+    source.write_text(FALLBACKS, encoding="utf-8")
+    result = run(source, "run", "-t", "interp")
+    assert result.returncode == 0 and not result.stdout and not result.stderr, (exe, result)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="qq-catch-binding-") as raw:
+        for exe in (args.qqc.resolve(), args.qq.resolve()):
+            check(exe, Path(raw))
+    print("PASS caught payload binding recovery and ordinary fallback controls in both compilers")
+
+
+if __name__ == "__main__":
+    main()

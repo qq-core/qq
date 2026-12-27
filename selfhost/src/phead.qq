@@ -11,15 +11,22 @@ pkg parse_catch_block(p *Parser) Span:
  pstmt.parse_block(p)
 
 at_catch_tags(p *Parser, first uint, inline bool=true) bool:
- i=first; count=0; payload=false
+ i=first;count=0;payload=false;malformed=false
  while p.peek_kind(i)==TK_IDENT:
   i++; count++
   if p.peek_kind(i)==TK_LPAREN:
    i++; payload=true
-   if p.peek_kind(i)!=TK_IDENT: return inline&&(p.peek_kind(i) in TK_NL,TK_EOF)
-   i++
-   if p.peek_kind(i)!=TK_RPAREN: return inline&&(p.peek_kind(i) in TK_NL,TK_EOF)
-   i++
+   named=p.peek_kind(i)==TK_IDENT
+   at=i+(named as uint)
+   if named&&p.peek_kind(at)==TK_RPAREN: i=at+1
+   else:
+    // A keyword catch can also have an ordinary fallback call.
+    if !inline: return false
+    if p.peek_kind(at) in TK_NL,TK_EOF: return true
+    // At module layout, the same spelling can start a fallible declaration.
+    if p.brace_depth==0&&p.fmt_at==0: return false
+    close=_catch_binding_close(p,at) else return false
+    i=close+1;malformed=true
   if p.peek_kind(i)==TK_PIPE&&(inline||payload) { i++; continue }
   bound=p.peek_kind(i)==TK_AS&&p.peek_kind(i+1)==TK_IDENT
   if bound: i+=2
@@ -28,7 +35,7 @@ at_catch_tags(p *Parser, first uint, inline bool=true) bool:
    if inline: return payload||count>1||bound
    // Preserve valid formats on fallback calls like `read() catch fallback(n):x`.
    return payload && !fstr.valid_suffix(p.fmt_tail)
-  if k==TK_COLON: return true
+  if k==TK_COLON: return !malformed||p.brace_depth>0
   if inline&&!payload&&k==TK_LBRACE:
    return (count==1||bound||!p.in_arg)&&(!p.in_inline_arm||!p.in_arg)&&p.peek(i).ws&&(!p.in_inline_arm||p.nested_empty_arm_has_sibling(i))
   return false
@@ -305,21 +312,49 @@ pkg coalesce_exit(p *Parser,cond uint) uint uses alloc mem io:
  } else: pstmt.parse_stmt(p)
  eb=p.one_id(exit);pstmt.wrap_opt_else(p,cond,eb)
 
+_catch_binding_close(p *Parser,i uint) ?uint:
+ nested=0
+ while true:
+  k=p.peek_kind(i)
+  if k==TK_RPAREN:
+   if nested==0: return i
+   nested--
+  elif k==TK_LPAREN: nested++
+  elif k in TK_EOF,TK_NL,TK_INDENT,TK_DEDENT,TK_SEMI,TK_COLON,TK_LBRACE,TK_RBRACE,TK_LBRACK,TK_QLBRACK,TK_RBRACK,TK_FATARROW: return none
+  i++
+ none
+
+_catch_payload_binding(p *Parser,tag str,malformed *bool) ?str uses alloc mem io:
+ ol=p.cur_line();oc=p.cur_col();p.bump()
+ ln=p.cur_line();col=p.cur_col();named=p.at_id();at=named as uint
+ if named&&p.peek_kind(at)==TK_RPAREN:
+  name=p.expect_id("payload binding name");p.bump()
+  if name=="_"||tag=="_":
+   err_code(p.ctx,"E116",p.file,ln,col,"bind a named tag to a variable or omit the payload binding")
+  return name
+ if close=_catch_binding_close(p,at):
+  if close==0 {ln=ol;col=oc}
+  else {site=p.peek(at);ln=site.line;col=site.col}
+  msg=if close==0: "omit '()' to ignore the payload, or write '(name)' to bind it"
+  else: "bind the payload to one name (unpack a tuple in the handler body)"
+  err_code(p.ctx,"E010",p.file,ln,col,msg)
+  for _..close+1: p.bump()
+  *malformed=true
+  return ""
+ if named:
+  p.bump()
+  err_code(p.ctx,"E010",p.file,ln,col,"expected ')' after the payload binding")
+ else: err_code(p.ctx,"E010",p.file,ol,oc,"expected a payload binding name followed by '):'")
+ none
+
 pkg catch_arm(p *Parser) ?CatchArm uses alloc mem io:
- mark=p.sc.strs.len; wild=false; arm=CatchArm{}
+ mark=p.sc.strs.len;wild=false;malformed=false;arm=CatchArm{}
  while p.at_id():
   pos=p.cur(); tag=p.expect_id("error tag"); name=""
   if p.at(TK_LPAREN):
-   open=p.bump(); at=p.cur()
-   if !p.at_id():
-    err_code(p.ctx,"E010",p.file,open.line,open.col,"expected a payload binding name followed by '):'")
-    p.sc.strs.truncate(mark); return none
-   name=p.expect_id("payload binding name")
-   if !p.eat(TK_RPAREN):
-    err_code(p.ctx,"E010",p.file,at.line,at.col,"expected ')' after the payload binding")
-    p.sc.strs.truncate(mark); return none
-   if name=="_"||tag=="_": err_code(p.ctx,"E116",p.file,at.line,at.col,"bind a named tag to a variable or omit the payload binding")
-  if p.sc.strs.len!=mark&&arm.bind!=name: err_code(p.ctx,"E116",p.file,pos.line,pos.col,"every grouped tag must bind the same payload name")
+   name=_catch_payload_binding(p,tag,&malformed) else {p.sc.strs.truncate(mark);return none}
+  if !malformed&&p.sc.strs.len!=mark&&arm.bind!=name:
+   err_code(p.ctx,"E116",p.file,pos.line,pos.col,"every grouped tag must bind the same payload name")
   if name.len>0 { arm.bind=name; arm.is_payload=true }
   if tag=="_":
    if !wild&&(p.sc.strs.len!=mark||p.at(TK_PIPE)): err_code(p.ctx,"E010",p.file,pos.line,pos.col,"wildcard '_' must stand alone in a catch arm")

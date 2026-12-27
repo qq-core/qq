@@ -58,6 +58,7 @@ impl Parser<'_> {
 
     fn catch_head(&self, mut i: usize, inline: bool) -> bool {
         let mut payload = false;
+        let mut malformed = false;
         let mut count = 0;
         while matches!(self.peek(i).kind, TokKind::Ident(_)) {
             i += 1;
@@ -65,18 +66,27 @@ impl Parser<'_> {
             if self.peek(i).kind == TokKind::LParen {
                 payload = true;
                 i += 1;
-                if matches!(self.peek(i).kind, TokKind::Ident(_)) {
-                    i += 1;
-                    if self.peek(i).kind == TokKind::RParen { i += 1; }
-                    else { return inline && matches!(self.peek(i).kind, TokKind::Eof | TokKind::Newline); }
-                } else { return inline && matches!(self.peek(i).kind, TokKind::Eof | TokKind::Newline); }
+                let named = matches!(self.peek(i).kind, TokKind::Ident(_));
+                let at = i + usize::from(named);
+                if named && self.peek(at).kind == TokKind::RParen {
+                    i = at + 1;
+                } else {
+                    // A keyword catch can also have an ordinary fallback call.
+                    if !inline { return false; }
+                    if matches!(self.peek(at).kind, TokKind::Eof | TokKind::Newline) { return true; }
+                    // At module layout, the same spelling can start a fallible declaration.
+                    if self.brace_depth == 0 && self.format_tail.is_none() { return false; }
+                    let Some(close) = self.catch_binding_close(at) else { return false };
+                    i = close + 1;
+                    malformed = true;
+                }
             }
             if self.peek(i).kind == TokKind::Pipe && (inline || payload) { i += 1; continue; }
             let grouped = count > 1;
             let bound = self.peek(i).kind == TokKind::As && matches!(self.peek(i + 1).kind, TokKind::Ident(_));
             if bound { i += 2; }
             return match self.peek(i).kind {
-                TokKind::Colon => true,
+                TokKind::Colon => !malformed || self.brace_depth > 0,
                 // A valid format still belongs to a fallback call in `read() catch fallback(n):x`.
                 TokKind::Newline if payload || inline && (grouped || bound) => self.format_tail.is_some_and(|(tail, at)| {
                     at == self.peek(i).span.start as usize && (inline || !super::fstr::valid_suffix(tail))
@@ -91,27 +101,63 @@ impl Parser<'_> {
         false
     }
 
+    fn catch_binding_close(&self, mut i: usize) -> Option<usize> {
+        let mut nested = 0;
+        loop {
+            match self.peek(i).kind {
+                TokKind::RParen if nested == 0 => return Some(i),
+                TokKind::LParen => nested += 1,
+                TokKind::RParen => nested -= 1,
+                TokKind::Eof | TokKind::Newline | TokKind::Indent | TokKind::Dedent | TokKind::Semi
+                | TokKind::Colon | TokKind::LBrace | TokKind::RBrace | TokKind::LBrack | TokKind::QLBrack | TokKind::RBrack
+                | TokKind::FatArrow => return None,
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
+    fn catch_payload_binding(&mut self, tag: &str, malformed: &mut bool) -> Option<Option<String>> {
+        let open = self.prev_span;
+        let named = self.at_ident();
+        let at = usize::from(named);
+        if named && self.peek(at).kind == TokKind::RParen {
+            let (name, span) = self.expect_ident("payload binding name");
+            self.bump();
+            if name == "_" || tag == "_" {
+                self.diags.error("E116", span, "bind a named tag to a variable or omit the payload binding");
+            }
+            return Some(Some(name));
+        }
+        if let Some(close) = self.catch_binding_close(at) {
+            let (site, msg) = if close == 0 {
+                (open, "omit '()' to ignore the payload, or write '(name)' to bind it")
+            } else {
+                (self.peek(at).span, "bind the payload to one name (unpack a tuple in the handler body)")
+            };
+            self.diags.error("E010", site, msg);
+            for _ in 0..=close { self.bump(); }
+            *malformed = true;
+            return Some(None);
+        }
+        if named {
+            let name = self.bump().span;
+            self.diags.error("E010", name, "expected ')' after the payload binding");
+        } else {
+            self.diags.error("E010", open, "expected a payload binding name followed by '):'");
+        }
+        None
+    }
+
     fn catch_arm(&mut self) -> Option<CatchArm> {
         let mut arm = CatchArm { tags: Vec::new(), bind: None, is_payload: false, body: Vec::new() };
-        let mut wildcard = false;
+        let (mut wildcard, mut malformed) = (false, false);
         while self.at_ident() {
             let (tag, span) = self.expect_ident("error tag");
             let name = if self.eat(&TokKind::LParen) {
-                if !self.at_ident() {
-                    self.diags.error("E010", self.prev_span, "expected a payload binding name followed by '):'");
-                    return None;
-                }
-                let (name, at) = self.expect_ident("payload binding name");
-                if !self.eat(&TokKind::RParen) {
-                    self.diags.error("E010", at, "expected ')' after the payload binding");
-                    return None;
-                }
-                if name == "_" || tag == "_" {
-                    self.diags.error("E116", at, "bind a named tag to a variable or omit the payload binding");
-                }
-                Some(name)
+                self.catch_payload_binding(&tag, &mut malformed)?
             } else { None };
-            if !arm.tags.is_empty() && arm.bind != name {
+            if !malformed && !arm.tags.is_empty() && arm.bind != name {
                 self.diags.error("E116", span, "every grouped tag must bind the same payload name");
             }
             if name.is_some() { arm.bind = name; arm.is_payload = true; }
