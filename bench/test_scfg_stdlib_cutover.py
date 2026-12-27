@@ -31,7 +31,7 @@ PENDING = {
     "csv": CSV,
     "http_tls": {**HTTP, **VEC},
     "kv": {"kv": {"E122": 1}},
-    "multipart": {**HTTP, "multipart": {"E130": 2}},
+    "multipart": HTTP,
     "regex": REGEX,
     "serde": SERDE,
     "tls_net": FS,
