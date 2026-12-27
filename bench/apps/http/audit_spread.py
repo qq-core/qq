@@ -59,9 +59,9 @@ def verify_payload(payload, tasks, profile):
     require(payload == expected, f"{profile} request bodies changed")
 
 
-def schedule(names, rounds, workers):
+def schedule(names, rounds, workers, connections=CONNECTIONS):
     rng = random.Random(20261224)
-    cells = [(c, w) for c in CONNECTIONS for w in workers]
+    cells = [(c, w) for c in connections for w in workers]
     orders = {cell: rng.sample(names, len(names)) for cell in cells}
     for iteration in range(rounds):
         rng.shuffle(cells)
@@ -186,11 +186,18 @@ def main():
     parser.add_argument("--server-cpus", type=int, nargs="+", default=[28, 29])
     parser.add_argument("--load-cpus", type=int, nargs="+", default=[30, 31])
     parser.add_argument("--build-cpus", type=int, nargs="+", default=[28, 29])
+    parser.add_argument("--connections", type=int, nargs="+", choices=CONNECTIONS,
+                        help="expected connection counts for a selected grid")
+    parser.add_argument("--workers", type=int, nargs="+", help="expected worker counts for a selected grid")
     parser.add_argument("--rounds", type=int, help="expected round count when different from the default")
     parser.add_argument("--profile", choices=("spread", "hot", "varied"), default="spread")
     args = parser.parse_args()
     build, out = args.build, args.out
-    workers = list(range(1, len(args.server_cpus) + 1))
+    connections = sorted(args.connections) if args.connections is not None else CONNECTIONS
+    max_workers = len(args.server_cpus)
+    workers = sorted(args.workers) if args.workers is not None else list(range(1, max_workers + 1))
+    require(len(connections) == len(set(connections)) and len(workers) == len(set(workers))
+            and all(1 <= n <= max_workers for n in workers), "invalid grid")
     cpus = args.server_cpus + args.load_cpus
     require(len(cpus) == len(set(cpus)), "CPU overlap")
     settings = read(out / "settings.json")
@@ -207,7 +214,8 @@ def main():
     require(settings["profile"] == args.profile, "settings")
     require(settings["smoke"] is False and type(settings["requests"]) is int and settings["requests"] >= 100_000,
             "full batches")
-    require(settings["connections"] == CONNECTIONS and settings["workers"] == workers, "grid")
+    require(settings["connections"] == connections and settings["workers"] == workers
+            and all(type(n) is int for n in (*settings["connections"], *settings["workers"])), "grid")
     require(settings["build"] == digest(build / "build.json"), "manifest hash")
     require(complete["settings"] == digest(out / "settings.json"), "settings seal")
     require(complete["controls"] == digest(out / "controls.json"), "control seal")
@@ -243,17 +251,17 @@ def main():
         require(sha256(payload).hexdigest() == settings["inputs"][index], (path, "input"))
         verify_payload(payload, tasks, args.profile)
     records = [json.loads(line) for line in (out / "samples.ndjson").read_text().splitlines()]
-    jobs = list(schedule(names, settings["rounds"], workers))
-    per_round = len(CONNECTIONS) * len(workers) * len(names)
+    jobs = list(schedule(names, settings["rounds"], workers, connections))
+    per_round = len(connections) * len(workers) * len(names)
     require(len(records) == len(jobs) == complete["count"] == per_round * settings["rounds"], "sample count")
     require([row["id"] for row in records] == jobs, "schedule")
     for index, row in enumerate(records):
-        iteration, connections, n, name = jobs[index]
+        iteration, c, n, name = jobs[index]
         require(row["binary_sha256"] == manifest["arms"][name]["binary_sha256"], (index, "binary"))
         require(row["input_sha256"] == settings["inputs"][iteration], (index, "input digest"))
         require(row["server_cpus"] == args.server_cpus[:n] and row["load_cpus"] == args.load_cpus,
                 (index, "CPU sets"))
-        require(row["connections"] == connections and row["requests"] == settings["requests"],
+        require(row["connections"] == c and row["requests"] == settings["requests"],
                 (index, "load"))
         for field in ("vmhwm_kib", "peak_kib", "end_kib"):
             reading = row[field]

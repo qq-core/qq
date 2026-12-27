@@ -19,6 +19,9 @@ from check import PROFILES, bodies, require, response_bytes, workload
 from load import RSS, metrics, sample, validate
 
 
+CONNECTIONS = (64, 512, 4096)
+
+
 def physical(cpu):
     topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
     return (topology / "thread_siblings_list").read_text().strip()
@@ -67,10 +70,18 @@ def verify(build, manifest):
         require(digest(build / name) == row["binary_sha256"], f"{name} executable changed after build")
 
 
+def check_grid(connections, workers, server_cpus):
+    for name, values, allowed in (("connections", connections, CONNECTIONS),
+                                  ("workers", workers, range(1, len(server_cpus) + 1))):
+        require(isinstance(values, list) and values and all(type(n) is int and n in allowed for n in values)
+                and values == sorted(set(values)), f"invalid {name} selection")
+
+
 def read_settings(out):
     cfg = read(out / "settings.json")
     require(type(cfg["rounds"]) is int and type(cfg["requests"]) is int and type(cfg["smoke"]) is bool,
             "invalid run settings")
+    check_grid(cfg["connections"], cfg["workers"], cfg["hardware"]["server_cpus"])
     return cfg
 
 
@@ -182,6 +193,10 @@ def main():
     parser.add_argument("--oha", default="oha")
     parser.add_argument("--server-cpus", type=int, nargs="+", required=True)
     parser.add_argument("--load-cpus", type=int, nargs="+", required=True)
+    parser.add_argument("--connections", type=int, nargs="+", choices=CONNECTIONS,
+                        help="select connection counts from the default grid")
+    parser.add_argument("--workers", type=int, nargs="+",
+                        help="select worker counts up to the number of server CPUs")
     parser.add_argument("--profile", choices=PROFILES, default="spread",
                         help="use one pair, compact spread inputs, or varied JSON spread inputs")
     parser.add_argument("--requests", type=int, default=100_000)
@@ -191,8 +206,12 @@ def main():
     parser.add_argument("--pause-file", type=Path, help="yield between samples if this file is present")
     args = parser.parse_args()
     out, build = args.out.resolve(), args.build.resolve()
-    connections = (64, 512, 4096)
-    workers = range(1, len(args.server_cpus) + 1)
+    saved = read_settings(out) if args.resume else None
+    defaults = {"connections": list(CONNECTIONS), "workers": list(range(1, len(args.server_cpus) + 1))}
+    grid = saved if saved is not None else defaults
+    connections = sorted(args.connections) if args.connections is not None else grid["connections"]
+    workers = sorted(args.workers) if args.workers is not None else grid["workers"]
+    check_grid(connections, workers, args.server_cpus)
     require(resource.getrlimit(resource.RLIMIT_NOFILE)[0] >= max(connections) + 128, "raise the open file limit")
     oha = Path(shutil.which(args.oha) or args.oha).absolute()
     manifest = read(build / "build.json")
@@ -204,7 +223,6 @@ def main():
             require(fingerprints(qq["std"], ROOT / "std") == qq["std"], "qq standard library changed since build")
     names = list(manifest["arms"])
     require(names, "expected at least one server")
-    saved = read_settings(out) if args.resume else None
     if args.smoke:
         args.rounds, args.requests = 1, 12_000
     else:
@@ -213,8 +231,8 @@ def main():
         require(args.rounds >= 9 and args.requests >= 100_000, "use --smoke for a shorter run")
     payloads = [bodies(workload(args.profile, i), args.profile) for i in range(args.rounds)]
     settings = dict(hardware=hardware(args.server_cpus, args.load_cpus), build=digest(build / "build.json"),
-                    oha=tool(oha), rounds=args.rounds, requests=args.requests, connections=list(connections),
-                    workers=list(workers), smoke=args.smoke, profile=args.profile,
+                    oha=tool(oha), rounds=args.rounds, requests=args.requests, connections=connections,
+                    workers=workers, smoke=args.smoke, profile=args.profile,
                     inputs=[sha256(data).hexdigest() for data in payloads])
     if args.resume:
         require(saved == settings, "run configuration changed")
