@@ -121,6 +121,25 @@ next(s str,pos *uint) ?uint!badutf8:
  *pos=i+4
  cp
 
+// A continuation byte belongs to the preceding scalar only if that scalar decodes and covers it.
+_bounds(s str,i uint) (uint,uint):
+ if i>=s.len: return (s.len,s.len)
+ if i==0||s[i]&0xc0!=0x80: return (i,i)
+ start=i-1
+ while start>0&&i-start<3&&s[start]&0xc0==0x80: start--
+ end=start
+ _=next(s,&end) !badutf8: return (i,i)
+ if end>i: (start,end) else: (i,i)
+
+/// True at a UTF-8 scalar boundary, including 0 and s.len. Each malformed byte stands alone.
+is_char_boundary(s str,i uint) bool: i<=s.len&&_bounds(s,i).0==i
+
+/// Round a byte offset down to the nearest UTF-8 scalar boundary. Offsets past the end give s.len.
+floor_char_boundary(s str,i uint) uint: _bounds(s,i).0
+
+/// Round a byte offset up to the nearest UTF-8 scalar boundary. Offsets past the end give s.len.
+ceil_char_boundary(s str,i uint) uint: _bounds(s,i).1
+
 _cont(cp uint) byte: 0x80|(cp&63)
 
 /// Encode one scalar into out and return the UTF-8 byte count. Failure leaves out unchanged.
@@ -277,3 +296,16 @@ test "UAX #31 identifiers include Other_ID and join controls":
  assert(is_mark(0x301)&&!is_id_start(0x301)&&is_id_continue(0x301))
  assert(is_id_continue(0xb7)&&is_id_continue(0x200c)&&!is_id_continue(0x2e2f))
  assert(is_id_start(0x323b0)&&!is_id_continue(0x110000))
+
+test "UTF-8 byte offsets round within one scalar, including malformed neighbours":
+ s="A¢水😀\x80\xf0\x9f"
+ edges=[0,1,3,6,10,11,12,13]
+ for k in 1..edges.len:
+  lo=edges[k-1];hi=edges[k]
+  assert(is_char_boundary(s,lo)&&floor_char_boundary(s,lo)==lo&&ceil_char_boundary(s,lo)==lo)
+  for i in lo+1..hi:
+   assert(!is_char_boundary(s,i)&&floor_char_boundary(s,i)==lo&&ceil_char_boundary(s,i)==hi)
+ for text in [s,""]:
+  n=text.len
+  assert(is_char_boundary(text,n)&&!is_char_boundary(text,n+1))
+  assert(floor_char_boundary(text,0xffffffffffffffff)==n&&ceil_char_boundary(text,n+1)==n)
