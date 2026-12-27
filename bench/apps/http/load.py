@@ -6,7 +6,10 @@ from hashlib import sha256
 import math
 import os
 from pathlib import Path
-import resource
+try:
+    import resource
+except ImportError:
+    resource = None
 import selectors
 import subprocess
 import time
@@ -111,6 +114,7 @@ def metrics(data, connections, requests, expected):
 
 def run_client(cmd):
     # The server is still live. Only the synchronous load command is reaped here.
+    require(resource is not None, "load client CPU accounting requires POSIX resource")
     before = resource.getrusage(resource.RUSAGE_CHILDREN)
     start = time.monotonic_ns()
     output = subprocess.check_output(cmd, timeout=120)

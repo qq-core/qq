@@ -197,7 +197,7 @@ pkg integer_at(s str,pos *uint,signed bool) ?uint:
 Parser.parse_u64() ?uint: integer_at(src,&pos,false)
 /// Parses a strict RFC 8259 signed integer into `int` (restores `pos` on error).
 Parser.parse_i64() ?int: integer_at(src,&pos,true)? as int
-/// Reads a JSON number into `f64`, including fractions and exponents. Returns `none` and keeps `pos` on failure or overflow.
+/// Reads a decimal JSON number into `f64`, including fractions and exponents. Returns `none` and keeps `pos` on failure or overflow.
 Parser.parse_f64() ?f64: float_at(src,&pos)
 pkg float_at(src str,pos *uint) ?f64 {p=_ws(src,*pos);v=jx.read_f64(src,&p)?;*pos=p;v}
 /// Reads `true` or `false` after whitespace. A mismatch restores the cursor and returns `none`.
