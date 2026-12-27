@@ -17,6 +17,7 @@ if __package__:
     )
     from .lsp_refactor_cases import check_extraction, check_lsp_rename, check_rename_and_rollback
     from .lsp_workspace_cases import check_analysis_limits, check_function_analysis, check_imports
+    from .test_lsp_save import check_save
 else:
     from lsp_harness import (
         Client, RENAME_CAPABILITIES, ROOT, URI, VIRTUAL_RENAME, _apply_rename_plan, _rename,
@@ -25,6 +26,7 @@ else:
     )
     from lsp_refactor_cases import check_extraction, check_lsp_rename, check_rename_and_rollback
     from lsp_workspace_cases import check_analysis_limits, check_function_analysis, check_imports
+    from test_lsp_save import check_save
 
 
 def check_borrow(c, related):
@@ -184,7 +186,7 @@ def run(qq, version, client=None, quickfix=False, n=0):
         init = c.call("initialize", {"capabilities": client or {}})
         assert init["serverInfo"]["version"] == version, init["serverInfo"]
         caps = init["capabilities"]
-        assert caps["textDocumentSync"] == {"openClose": True, "change": 2}
+        assert caps["textDocumentSync"] == {"openClose": True, "change": 2, "save": True}
         assert caps.get("positionEncoding", "utf-16") == "utf-16"
         c.send("initialized", {})
         text = (client or {}).get("textDocument", {})
@@ -239,6 +241,7 @@ if __name__ == "__main__":
                                                 "documentSymbol": symbols}})
     run(qq, version, {**actions, **changes}, quickfix=True)
     run(qq, version, n=args.n if args.bench else 0)
+    check_save(qq)
     with tempfile.TemporaryDirectory(prefix="qq-refactor-") as temp:
         root = Path(temp).resolve()
         rename_qq, expected_stderr = qq, b""

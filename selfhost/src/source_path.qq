@@ -217,26 +217,35 @@ origin(sp *Pool,dirs *Vec<Origin>,dir,stop str,sdk bool,lock uint=ast.NO,project
  dirs.push(Origin{dir root lock sdk id})
  id
 
+_origins(ctx const *ast.Ctx,sp *Pool,q const *Vec<load.QMod>,seen const *map.StrMap,trusted str,test_root bool) Vec<word> uses io alloc mem:
+ ids=vec.zeros<word>(ctx.mods.len)
+ dirs=vec.new<Origin>()
+ for j,item in *q:
+  i=if test_root&&j==0: 0 else: (seen.get(item.canon) ??ast.NO)
+  if i>=ctx.mods.len: continue
+  sdk=ctx.mods[i].is_std
+  stop=if sdk: trusted elif item.pkg_idx!=ast.NO: item.pkg_canon else: ""
+  dir=parent(item.canon,volume(item.canon)!=0)
+  id=origin(sp,&dirs,dir,stop,sdk,item.pkg_idx)
+  // One file reached through conflicting lock identities has no unambiguous owner.
+  ids[i]=if ids[i]==0||ids[i]==id: id else: ast.NO as word
+ for i..ids.len: if ids[i]==ast.NO: ids[i]=0
+ ids
+
+// A nearby manifest can change pkg visibility even when all the source is unchanged.
+pkg same_origins(ctx const *ast.Ctx,sp *Pool,q const *Vec<load.QMod>,seen const *map.StrMap,trusted str) bool uses io alloc mem:
+ ids=_origins(ctx,sp,q,seen,trusted,false)
+ for i..ids.len: if ctx.mods[i].origin!=ids[i]: return false
+ true
+
 assign_origins(ctx *ast.Ctx,sp *Pool,q const *Vec<load.QMod>,seen const *map.StrMap,trusted str,plan *query_cache.Plan,test_root bool=false) uses io alloc mem:
  active=false
- for i..ctx.mods.len: if ctx.mods[i].has_pkg { active=true; break }
- if !active && !plan.scoped: return
+ for i..ctx.mods.len: if ctx.mods[i].has_pkg {active=true;break}
+ if !active&&!plan.scoped: return
  plan.scoped=active
- ids=vec.zeros<word>(ctx.mods.len)
- if active:
-  dirs=vec.new<Origin>()
-  for j,item in *q:
-   i=if test_root && j==0: 0 else: (seen.get(item.canon) ?? ast.NO)
-   if i>=ctx.mods.len: continue
-   sdk=ctx.mods[i].is_std
-   stop=if sdk: trusted elif item.pkg_idx!=ast.NO: item.pkg_canon else: ""
-   dir=parent(item.canon,volume(item.canon)!=0)
-   id=origin(sp,&dirs,dir,stop,sdk,item.pkg_idx)
-   // One file reached through conflicting lock identities has no unambiguous owner.
-   ids[i]=if ids[i]==0 || ids[i]==id: id else: ast.NO as word
- for i..ctx.mods.len:
-  id=if ids[i]==ast.NO: 0 as word else: ids[i]
-  if ctx.mods[i].origin!=id { ctx.mods[i].origin=id; plan.changed=true }
+ ids=if active: _origins(ctx,sp,q,seen,trusted,test_root) else: vec.zeros<word>(ctx.mods.len)
+ for i..ids.len:
+  if ctx.mods[i].origin!=ids[i] {ctx.mods[i].origin=ids[i];plan.changed=true}
 
 run_static_ar(sp *Pool, is_mac, is_win bool, link_out str, objects const []str) int uses io alloc mem:
  if objects.len == 0: return -1

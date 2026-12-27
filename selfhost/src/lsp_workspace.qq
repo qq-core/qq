@@ -54,7 +54,7 @@ _virtual(ctx *Ctx,d const *Document) uses alloc mem io:
  toks=lex.lex_vec(ctx,0,text)
  if ctx.errs==0: _=prs.parse_module(ctx,"main",0,toks)
 
-load_open(ctx *Ctx,entries *Vec<Document>,li *sigs.LineIdx,i uint,win bool) uses alloc mem io:
+load_open(ctx *Ctx,entries *Vec<Document>,li *sigs.LineIdx,i uint,win bool,plan *query_cache.Plan,snap *load_overlay.Snapshot) uses alloc mem io:
  sigs.build_lines_into(entries[i].text,li)
  ctx.quiet=true
  p=entries[i].path
@@ -62,19 +62,32 @@ load_open(ctx *Ctx,entries *Vec<Document>,li *sigs.LineIdx,i uint,win bool) uses
   _virtual(ctx,&entries[i])
   return
  peers=vec.new<str>()
- load_root(ctx,entries,p,i,&peers)
+ load_root(ctx,entries,p,i,&peers,plan,snap)
  entries[i]._record(ctx,&peers)
 
-load_root(ctx *Ctx,entries const *Vec<Document>,p str,i uint=NO,peers ?*Vec<str> =none) uses alloc mem io:
+_sources(entries const *Vec<Document>,p str,i uint) Vec<load_overlay.Source> uses alloc:
+ src=vec.new<load_overlay.Source>()
+ for j..entries.len:
+  d=&entries[j]
+  if j!=i&&d.path.len>0: src.push(load_overlay.Source{d.path d.text})
+ if i<entries.len: src.push(load_overlay.Source{p entries[i].text})
+ src
+
+load_root(ctx *Ctx,entries const *Vec<Document>,p str,i uint=NO,peers ?*Vec<str>=none,
+ plan ?*query_cache.Plan=none,snap ?*load_overlay.Snapshot=none) uses alloc mem io:
  ctx.capture_error_aliases=true
  files=vec.new<str>()
  files.push(p)
- sources=vec.new<load_overlay.Source>()
- for j..entries.len:
-  d=&entries[j]
-  if j!=i && d.path.len>0: sources.push(load_overlay.Source{d.path d.text})
- if i<entries.len: sources.push(load_overlay.Source{p entries[i].text})
- _=load.editor(ctx,&files,sources.as_slice(),peers)
+ sources=_sources(entries,p,i)
+ _=load.editor(ctx,&files,sources[..],peers,plan,snap)
+
+pkg same_open(ctx *Ctx,entries const *Vec<Document>,i uint,plan *query_cache.Plan,snap *load_overlay.Snapshot) bool uses io alloc mem:
+ if ctx.files.len==0||entries[i].deps.len<ctx.files.len-1: return false
+ p=entries[i].path
+ files=vec.new<str>()
+ files.push(p)
+ sources=_sources(entries,p,i)
+ load.editor_same(ctx,&files,sources[..],plan,snap,entries[i].deps[ctx.files.len-1..])
 
 // The compiler always sees the locked file. Only navigate to an identical local copy.
 _local(sp *pool.Pool,r EditorRoot,f File,entries const *Vec<Document>) str uses io alloc mem:

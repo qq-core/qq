@@ -19,7 +19,7 @@ def server(qq, root, **params):
         c = Client(proc)
         caps = c.call("initialize", params)["capabilities"]
         sync = caps["textDocumentSync"]
-        assert sync == {"openClose": True, "change": 2} and caps["positionEncoding"] == "utf-16", caps
+        assert sync == {"openClose": True, "change": 2, "save": True} and caps["positionEncoding"] == "utf-16", caps
         c.capabilities = caps
         c.send("initialized", {})
         yield c

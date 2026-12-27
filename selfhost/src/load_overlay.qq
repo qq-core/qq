@@ -20,8 +20,11 @@ Budget.commit(n uint):
  files++; used+=n
 
 struct Source: path,text str
-struct Index: names map.StrMap, missed Vec<str>, paths Pool, active,watch bool
-Index.close() uses alloc { names.close(); missed.close(); paths.close() }
+pkg struct Snapshot: paths Vec<str>,pool Pool
+Snapshot.clear() uses alloc {paths.clear();pool.rewind(PoolMark{})}
+Snapshot.close() uses alloc {paths.close();pool.close()}
+struct Index: names map.StrMap,missed Vec<str>,paths Pool,active,watch bool
+Index.close() uses alloc {names.close();missed.close();paths.close()}
 
 new_index() Index: Index{names=map.str_new() paths=pool_new()}
 
@@ -46,11 +49,19 @@ Index.accept(path str) bool uses alloc mem:
  if watch: missed.push(paths.dup(path))
  false
 
-Index.publish(sp *Pool,out *Vec<str>) uses alloc:
- if missed.len==0: return
+Index._sort_missed() uses alloc:
  sort_strs(&missed)
  dedup_strs(&missed)
+
+Index.publish(sp *Pool,out *Vec<str>) uses alloc:
+ _sort_missed()
  for p in missed: out.push(sp.dup(p))
+
+Index.same_missed(expected const []str) bool uses alloc:
+ _sort_missed()
+ if missed.len!=expected.len: return false
+ for i..missed.len: if missed[i]!=expected[i]: return false
+ true
 
 // A file that has never been saved cannot itself be canonicalized. Resolve
 // its existing parent before the loader checks the ordinary allowed roots.

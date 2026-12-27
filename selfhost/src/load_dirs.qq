@@ -1,0 +1,40 @@
+/// Per-load directory membership and module paths.
+import pool.*
+
+/// Fast join of an already-normalized directory and `stem + ".qq"` without `norm_path`.
+pkg join_qq(sp *Pool,dir str,stem str) str uses alloc mem:
+ if dir.len==0||dir==".": return join2(sp,stem,".qq")
+ if dir[dir.len - 1]=='/': return join3(sp,dir,stem,".qq")
+ n=dir.len+stem.len+4
+ p=sp.alloc_bytes(n)
+ memcpy(p,dir.ptr,dir.len);p[dir.len]='/'
+ if stem.len > 0: memcpy((p as uint+dir.len+1) as *byte,stem.ptr,stem.len)
+ memcpy((p as uint+dir.len+1+stem.len) as *byte,".qq".ptr,3)
+ p[..n] as str
+
+pkg has_qq(dc *load.DirCache,dir str,stem str) uint uses io alloc mem:
+ if v=dc.idx.get(dir):
+  if v==1: return 0
+  if v==0: return if fs.path_kind(join_qq(&dc.dp,dir,stem))!=fs.PK_MISSING: 1 else: 0
+  return if dc.maps[v - 2].has(stem): v else: 0
+ dkey=dc.dp.dup(dir)
+ if !fs.is_dir(dkey) {dc.idx.set(dkey,1);return 0}
+ dl=fs.list_dir(dkey) !_:
+  dc.idx.set(dkey,0)
+  return if fs.path_kind(join_qq(&dc.dp,dkey,stem))!=fs.PK_MISSING: 1 else: 0
+ em=map.str_new()
+ for nm,_ in dl:
+  if nm.len > 3&&str.ends_with(nm,".qq"): em.set(dc.dp.dup(nm[..nm.len - 3]),1)
+ hit=em.has(stem)
+ dcan=pkg_cache.canon(&dc.dp,dkey)
+ slot=dc.maps.len
+ dc.maps.push(em);dc.canons.push(dcan)
+ dc.idx.set(dkey,slot+2)
+ if hit: slot+2 else: 0
+
+pkg push(dirs *Vec<str>,d str) uses alloc:
+ if d.len>0&&!contains(dirs,d): dirs.push(d)
+
+pkg contains(dirs const *Vec<str>,d str) bool:
+ for x in *dirs {if x==d {return true}}
+ false

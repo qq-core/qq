@@ -12,6 +12,7 @@ struct Docs:
  sm tys.Sema
  analysis lsp_analysis.Cache
  plan query_cache.Plan
+ snapshot load_overlay.Snapshot
  li sigs.LineIdx
  idents Vec<uint>
  parsed,analyzed,win,related_info bool
@@ -20,7 +21,7 @@ struct Docs:
 // A virtual root stores its text in ctx.sp. The loader owns every other file.
 Docs._reset() uses alloc mem:
  if current==NO: return
- analysis.clear();sm.reset()
+ analysis.clear();sm.reset();snapshot.clear()
  ctx=sm.ctx
  if ctx.editor_single_file: ctx.files.clear()
  ctx.editor_single_file=false
@@ -34,8 +35,8 @@ Docs._reset() uses alloc mem:
 Docs.close() uses alloc mem:
  _reset()
  drop_val(&sm);analysis.close()
- plan.close(); li.close(); idents.close(); reply.close()
- idx.close(); entries.close(); roots.close()
+ plan.close();snapshot.close();li.close();idents.close();reply.close()
+ idx.close();entries.close();roots.close()
 
 // LSP versions are signed 32-bit integers. NO lies outside that range.
 _version(td str) ?int:
@@ -49,7 +50,7 @@ _index(idx *map.StrMap,entries const *Vec<lsp_workspace.Document>,i uint) uses a
 
 Docs._refresh(skip uint,path str="") uses io alloc mem:
  name=if skip==NO: path else: entries[skip].path
- if name.len==0: return
+ if name.len==0||(skip!=NO&&entries.len==1): return
  sp=pool.pool_new()
  alt=load_overlay.phys_path(&sp,name,win)
  todo=vec.new<uint>()
@@ -77,8 +78,11 @@ Docs.set(uri str,raw *Buf,v int,opening bool) uses alloc mem io:
 
 Docs.save(i uint) uses alloc mem io:
  if current==i && reply.len>0:
-  lsp_wire.publish(entries[i].uri,entries[i].version,reply.as_str())
-  return
+  local=entries[i].path.len>0
+  if !local||(analyzed&&sm.ctx.errs==0&&!sm.ctx.editor_single_file&&lsp_workspace.same_open(sm.ctx,&entries,i,&plan,&snapshot)):
+   lsp_wire.publish(entries[i].uri,entries[i].version,reply.as_str())
+   if local: _refresh(i)
+   return
  _reset()
  publish(i)
  _refresh(i)
@@ -195,7 +199,7 @@ Docs._load(i uint) uses io alloc mem:
  if current==i: return
  _reset()
  current=i
- lsp_workspace.load_open(sm.ctx,&entries,&li,i,win)
+ lsp_workspace.load_open(sm.ctx,&entries,&li,i,win,&plan,&snapshot)
  valid=sm.ctx.mods.len>0
  for d in sm.ctx.diags:
   if d.file==0 || d.file==NO: valid=false
@@ -367,7 +371,7 @@ Docs.workspace_symbols(query str,problem *str) Buf uses io alloc mem:
 run_lsp() int uses io alloc mem:
  rd=lsp_wire.Reader{buf=str.buf_new()}
  ctx=ctx_new()
- docs=Docs{idx=map.str_new() current=NO win=source_path.on_windows() sm=tys.sema_new(&ctx) plan=query_cache.new(false)}
+ docs=Docs{idx=map.str_new() current=NO win=source_path.on_windows() sm=tys.sema_new(&ctx) plan=query_cache.new(true)}
  symbols=lsp_symbols.Options{}
  msg = str.buf_new(); meth = str.buf_new(); ub = str.buf_new(); tb = str.buf_new()
  shutdown = false; fixes=false; renames=false; code int = 0
@@ -397,7 +401,9 @@ run_lsp() int uses io alloc mem:
    if m=="shutdown": shutdown=true
    if id_raw=json.obj_get(ms,"id"):
     if m=="initialize":
-     tb.clear(); tb.push("{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2},\"positionEncoding\":\"utf-16\",\"hoverProvider\":true,\"documentFormattingProvider\":true")
+     tb.clear()
+     tb.push("{\"capabilities\":{\"textDocumentSync\":{\"openClose\":true,\"change\":2,\"save\":true}")
+     tb.push(",\"positionEncoding\":\"utf-16\",\"hoverProvider\":true,\"documentFormattingProvider\":true")
      tb.push(",\"definitionProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"documentSymbolProvider\":true")
      tb.push(",\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}")
      tb.push(",\"referencesProvider\":true,\"documentHighlightProvider\":true,\"inlayHintProvider\":true,\"workspaceSymbolProvider\":true")
