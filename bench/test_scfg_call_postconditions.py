@@ -31,10 +31,12 @@ import std/toml
 import std/vec
 main() int uses alloc:
  for raw in ["{ k = 1 }", "{ k = 2 }"]:
-  pool=str.buf_new()
+  pool=str.buf_with_cap(1)
+  start=pool.len
+  if pool.len>=pool.cap: return 3
   table=vec.new<toml.Kv>()
   toml.parse_inline_table(raw,&table,&pool) !badtoml: return 2
-  if table.get(0).key!="k": return 1
+  if table.get(0).key!="k"||pool.len<=start: return 1
  0
 '''
 

@@ -112,6 +112,28 @@ pkg store_order(sm *Sema,fid,call uint,parent ScfgStoreEdge,d,s,dst,src uint) ui
  if !_frame(sm,fid,s,d)||!scfg_sum_stability.stable(sm,fid,s)||!scfg_sum_stability.stable_at(sm,fid,d,dst): return 0
  order
 
+// Reading a length or capacity copies an integer. Check all other uses in the statement.
+_scalar_field(sm *Sema,lid,id uint) bool:
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_FIELD: return false
+ base=sm.ctx.exprs[id].a;ei=sm.einfo[id]
+ _local(sm,base)&&sm.einfo[base].r1==lid&&ei.rk==RK_FIELD&&ei.ty<sm.tys.len&&sm.is_int(ei.ty)
+
+_observation(sm *Sema,lid uint,st Stmt) uint:
+ id=NO
+ if st.kind==SK_ASSIGN: id=st.c
+ elif st.kind==SK_DECL: id=st.b
+ elif st.kind==SK_IF: id=sm.ctx.ifs[st.a].cond
+ elif st.kind==SK_GUARD: id=st.a
+ if id==NO: return NO
+ e=sm.ctx.exprs[id]
+ if e.kind==EK_BINARY&&is_cmp(e.a):
+  left=_scalar_field(sm,lid,e.b);right=_scalar_field(sm,lid,e.c)
+  if left&&right: return id
+  if left: return e.b
+  if right: return e.c
+ elif _scalar_field(sm,lid,id): return id
+ NO
+
 _local_address(sm *Sema,cfg const *Scfg,e uint) uint:
  if e>=sm.einfo.len: return NO
  ex=sm.ctx.exprs[e]
@@ -188,6 +210,11 @@ _fresh_buffer(sm *Sema,fid,call,addr uint) bool:
    for j..ex.ival:
     if !(sm.ctx.exprs[sm.ctx.cargs[ex.d+j].val].kind in EK_STR,EK_INT): return false
    fresh=true;continue
+  if fresh:
+   read=_observation(sm,lid,st)
+   if read!=NO:
+    if !scfg_sum_stability.unused(sm,lid,pos,read): return false
+    continue
   if st.kind==SK_EXPR:
    ex=sm.ctx.exprs[st.a]
    if fresh&&ex.kind==EK_CALL&&ex.ival==1&&sm.ctx.exprs[sm.ctx.cargs[ex.d].val].kind==EK_STR:

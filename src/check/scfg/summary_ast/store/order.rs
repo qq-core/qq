@@ -215,6 +215,20 @@ pub(in crate::check::scfg) fn fresh_buffer(
         let f = &c.fns[direct_call_id(c, e)? as usize];
         (std_short_name(&c.program.modules, f.module) == Some("str")).then_some(f)
     };
+    // Reading a length or capacity copies an integer. Check all other uses in the statement.
+    let scalar = |id| matches!(*expr(id), Expr::Field { base, .. } if same(base))
+        && matches!(c.expr_res.get(&id), Some(ExprRes::FieldAccess(..))) && c.types.is_int(c.ty_of(id));
+    let observation = |id| {
+        if let Expr::Binary { op, lhs, rhs } = *expr(id) && op.is_cmp() {
+            return match (scalar(lhs), scalar(rhs)) {
+                (true, true) => Some(id),
+                (true, false) => Some(lhs),
+                (false, true) => Some(rhs),
+                _ => None,
+            };
+        }
+        scalar(id).then_some(id)
+    };
     let mut fresh = false;
     for &sid in before {
         let stmt = c.program.arena.get_stmt(sid).0;
@@ -234,6 +248,12 @@ pub(in crate::check::scfg) fn fresh_buffer(
             if f.recv.is_some() || !matches!(f.name.as_str(), "buf_new" | "buf_from" | "buf_with_cap")
                 || !args.iter().all(|a| matches!(expr(a.value), Expr::Str(_) | Expr::Int(_))) { return false; }
             fresh = true;
+            continue;
+        }
+        if fresh && let Stmt::Assign { value, .. } | Stmt::DeclVar { value: Some(value), .. }
+              | Stmt::If { cond: value, .. } | Stmt::Guard { cond: value, .. } = *stmt
+            && let Some(read) = observation(value) {
+            if !unused(c, name, sid, read) { return false; }
             continue;
         }
         if fresh && let Stmt::Expr(e) = *stmt && let Expr::Call { callee, args, .. } = expr(e)
