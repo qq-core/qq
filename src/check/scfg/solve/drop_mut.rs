@@ -242,9 +242,10 @@ fn partial(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, op: ScfgOp, out: 
             storage::closed_target(st, key)
         });
         let Some(close) = field else { continue };
-        // Prefer a read or replacement that already identified this close.
-        if !moving && out.iter().any(|d| matches!(d.kind, DIAG_CLOSED | DIAG_DBL_CLOSE)
-            && root_only(d.place) == root && d.invalidation == close) { continue; }
+        // Unpacking reads each projection before consuming the tuple. Keep any field error at this unpack.
+        let unpack = moving && op.subkind == 1 && op.aux == SC_NO;
+        if (!moving || unpack) && out.iter().any(|d| matches!(d.kind, DIAG_CLOSED | DIAG_DBL_CLOSE)
+            && (!unpack || d.primary == op.span) && root_only(d.place) == root && d.invalidation == close) { continue; }
         let origin = binding(cfg, root, op.span);
         let (kind, site) = if key == src { (DIAG_CLOSED, move_site(cfg, op, key)) }
             else { (DIAG_DBL_CLOSE, if key == root { origin } else { op.span }) };

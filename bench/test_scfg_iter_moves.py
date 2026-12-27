@@ -66,12 +66,16 @@ f():
    _,b=p
    _=b.n
 """, []
-    yield "tuple_discard_closed", ITEM + """f():
- p=(Item{1},Item{2})
- p.0.close()
- _,b=p
- _=b.n
-""", [("E123", 6, 2, "use of closed/freed value")]
+    source = ITEM + "f():\n p=(Item{1},Item{2})\n"
+    for index, targets, name in (
+        (0, "_,b", "tuple_discard_closed"), (1, "b,_", "tuple_discard_right"),
+        (0, "b,_", "tuple_keep_left"), (1, "_,b", "tuple_keep_right"),
+    ):
+        code = source + f" p.{index}.close()\n {targets}=p\n _=b.n\n"
+        yield name, code, [("E123", 6, 2, "use of closed/freed value")]
+    yield "tuple_move_closed", source + " p.0.close()\n b=p\n _=b.1.n\n", [
+        ("E123", 6, 4, "cannot move 'p' with a closed field")
+    ]
     yield "tuple_arena_reuse", """import std/mem
 f() uses alloc:
  p=(mem.arena_new(64),1)

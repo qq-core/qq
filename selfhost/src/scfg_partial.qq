@@ -52,8 +52,12 @@ _partial_ty(sm *Sema,cfg const *Scfg,op ScfgOp,key uint,source bool) uint:
  if op.origin_expr<sm.einfo.len: return sm.einfo[op.origin_expr].ty
  NO
 
-_reported(out const *Vec<ScfgDiag>,key uint,at ScfgSpan) bool:
+_reported(out const *Vec<ScfgDiag>,key uint,at ScfgSpan,op ScfgOp) bool:
+ // Unpacking reads each projection before consuming the tuple. Keep any field error at this unpack.
+ unpack=op.kind==SC_MOVE
+ if unpack&&(op.subkind!=1||op.aux!=NO): return false
  for d in *out:
+  if unpack&&d.primary!=op.span: continue
   if !(d.kind in SC_DIAG_CLOSED,SC_DIAG_DBL_CLOSE): continue
   if key_root_only(d.place)==key&&d.invalidation==at: return true
  false
@@ -94,7 +98,7 @@ pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDi
    break
   // Managed slots already check indexed storage in the drop transfer.
   if !found&&(moving||op.flags==0): found=scfg_storage.storage_closed_target(st,key,&at)
-  if !found||(!moving&&_reported(out,root,at)): continue
+  if !found||_reported(out,root,at,op): continue
   kind=if key==src: SC_DIAG_CLOSED else: SC_DIAG_DBL_CLOSE
   origin=binding(cfg,root,op.span)
   site=if key==src: _move_site(cfg,op,key) elif key==root: origin else: op.span
