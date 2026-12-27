@@ -27,8 +27,20 @@ def check_bundled_c_library(qq, cc, root, env, *, windows=sys.platform == "win32
         'name = "static-bundle"\nversion = "0.1.0"\n'
         '[link]\nc_sources = ["left.c", "right.c"]\n', encoding="utf-8",
     )
-    (root / "left.c").write_text("int left_value(void) { return 19; }\n", encoding="utf-8")
-    (root / "right.c").write_text("int right_value(void) { return 23; }\n", encoding="utf-8")
+    # Reading a default-visible ELF datum in its defining object distinguishes PIC from PIE.
+    declarations = (
+        '#include <stdint.h>\n#if defined(__ELF__)\n'
+        '#define BUNDLE_PUBLIC __attribute__((visibility("default")))\n'
+        '#else\n#define BUNDLE_PUBLIC\n#endif\n'
+    )
+    (root / "left.c").write_text(
+        declarations + 'extern BUNDLE_PUBLIC int64_t bundle_offset;\n'
+        'int64_t left_value(void) { return bundle_offset; }\n', encoding="utf-8",
+    )
+    (root / "right.c").write_text(
+        declarations + 'BUNDLE_PUBLIC int64_t bundle_offset = 19;\n'
+        'int64_t right_value(void) { return bundle_offset + 4; }\n', encoding="utf-8",
+    )
     (root / "src/lib.qq").write_text(
         'extern "left_value" left() int uses io\n'
         'extern "right_value" right() int uses io\n'
