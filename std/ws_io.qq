@@ -61,7 +61,7 @@ _wait_io(fd int,events,until uint) async.Step:
  async.wait_io_until(fd,events,until)
 
 Reader._wait(session *ws.Session,fd int,until uint) async.Step:
- events=if session.pending().len>0: net.POLL_OUT else: 0
+ events=if session.has_output(): net.POLL_OUT else: 0
  if session.wants_read():
   if buffered()>0: return async.ready()
   events|=net.POLL_IN
@@ -75,10 +75,10 @@ Reader.poll_tcp(session *ws.Session,conn *net.TcpStream,deadline_ns uint) (async
  if _event==none&&session.finished(): return (async.done(),none)
  conn.open&&conn.nonblock&&conn.fd>=0 else net
  clock_ns()<deadline_ns else timeout
- writing=session.pending().len>0
+ writing=session.has_output(_event!=none)
  if writing: _try_write(session,conn)?
  if _event!=none:
-  if session.pending().len>0: return (async.wait_write_until(conn.fd,deadline_ns),none)
+  if session.has_output(true): return (async.wait_write_until(conn.fd,deadline_ns),none)
   return (async.ready(),opt.take(&self._event))
  defer {if !writing&&session.has_rejection(): _try_write(session,conn) !_ {}}
  if session.wants_read()&&_fill(conn)?:
@@ -87,7 +87,10 @@ Reader.poll_tcp(session *ws.Session,conn *net.TcpStream,deadline_ns uint) (async
 
 /// Write all queued frames before the absolute monotonic deadline.
 flush_tcp(session *ws.Session,conn *net.TcpStream,deadline_ns uint)!net|timeout|badlen uses io net:
- while session.pending().len>0:
+ _flush_tcp(session,conn,deadline_ns,false)?
+
+_flush_tcp(session *ws.Session,conn *net.TcpStream,deadline_ns uint,reply_only bool)!net|timeout|badlen uses io net:
+ while session.has_output(reply_only):
   clock_ns()<deadline_ns else timeout
   n=conn.write_str_deadline(session.pending(),deadline_ns)?
   session.advance(n)?
@@ -95,7 +98,7 @@ flush_tcp(session *ws.Session,conn *net.TcpStream,deadline_ns uint)!net|timeout|
 /// Receive a message or control event. A timeout preserves partial input and any event awaiting a reply.
 /// A TCP EOF before the close handshake returns eof. Write failure can close the stream.
 Reader.read_tcp(session *ws.Session,conn *net.TcpStream,deadline_ns uint) ws.Event!TcpErr uses alloc io net:
- flush_tcp(session,conn,deadline_ns)?
+ _flush_tcp(session,conn,deadline_ns,_event!=none)?
  if _event!=none: if event=opt.take(&self._event): return event
  session.wants_read() else closed
  defer {if session.has_rejection(): flush_tcp(session,conn,deadline_ns) !_ {}}
@@ -116,7 +119,10 @@ Reader.tls_read_ready(conn *tls_net.TlsStream) bool!net uses net:
 
 /// Write queued frames through TLS under one record and message deadline.
 flush_tls(session *ws.Session,conn *tls_net.TlsStream,deadline_ns uint)!net|timeout|badlen|seqovf|closed uses alloc io net:
- while session.pending().len>0:
+ _flush_tls(session,conn,deadline_ns,false)?
+
+_flush_tls(session *ws.Session,conn *tls_net.TlsStream,deadline_ns uint,reply_only bool)!net|timeout|badlen|seqovf|closed uses alloc io net:
+ while session.has_output(reply_only):
   clock_ns()<deadline_ns else timeout
   n=session.pending().len
   conn.write_all_deadline(session.pending(),deadline_ns)?
@@ -125,7 +131,7 @@ flush_tls(session *ws.Session,conn *tls_net.TlsStream,deadline_ns uint)!net|time
 /// Read through TLS with one deadline for all fragments and replies. A TLS close without a WebSocket close returns eof.
 /// A timeout keeps partial frames and any event awaiting a reply. An interrupted record read can close TCP and return net.
 Reader.read_tls(session *ws.Session,conn *tls_net.TlsStream,deadline_ns uint) ws.Event!TlsErr uses alloc io net:
- flush_tls(session,conn,deadline_ns)?
+ _flush_tls(session,conn,deadline_ns,_event!=none)?
  if _event!=none: if event=opt.take(&self._event): return event
  session.wants_read() else closed
  defer {if session.has_rejection(): flush_tls(session,conn,deadline_ns) !_ {}}
@@ -156,10 +162,10 @@ Reader.poll_tls(session *ws.Session,conn *tls_io.Stream,deadline_ns uint) (async
  if _event==none&&session.finished()&&conn.pending()==0: return (async.done(),none)
  conn.fd()>=0 else closed
  clock_ns()<deadline_ns else timeout
- writing=conn.pending()!=0||session.pending().len>0
+ writing=conn.pending()!=0||session.has_output(_event!=none)
  if writing: _try_tls_write(session,conn)?
  if _event!=none:
-  if session.pending().len>0||conn.pending()>0: return (async.wait_write_until(conn.fd(),deadline_ns),none)
+  if session.has_output(true)||conn.pending()>0: return (async.wait_write_until(conn.fd(),deadline_ns),none)
   return (async.ready(),opt.take(&self._event))
  defer {if !writing&&session.has_rejection(): _try_tls_write(session,conn) !_ {}}
  if session.wants_read():
@@ -171,7 +177,7 @@ Reader.poll_tls(session *ws.Session,conn *tls_io.Stream,deadline_ns uint) (async
    if event=_feed(session)?: return (async.ready(),event)
  read=session.wants_read()
  if read&&(buffered()!=0||conn.buffered()!=0||conn.eof()): return (async.ready(),none)
- write=session.pending().len>0
+ write=session.has_output()
  events=conn.interests(read,write)
  if events==0&&write: fail closed
  (_wait_io(conn.fd(),events,deadline_ns),none)

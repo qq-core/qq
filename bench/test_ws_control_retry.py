@@ -28,30 +28,40 @@ main() int uses alloc io net panic:
  right=ln.accept()?
  use session=sessions.session(ws.ROLE_SERVER)?
  reader ws_io.Reader
- if arg(1)!="tcp":
+ mode=arg(1)
+ if mode in "tls","poll","tls_ping","tls_wait":
   ch=tls_net.client_start(&left,"localhost",tls13.GROUP_X25519)?
   sh=tls_net.server_start(&right,"","",tls13.GROUP_X25519)?
   use client=tls_net.client_finish(left,&ch,"")?
   server=tls_net.server_finish(right,&sh)?
-  reader.prime("\x88\x85\x00\x00\x00\x00\x03\xe9bye")?
+  is_ping=mode in "tls_ping","tls_wait"
+  reader.prime(if is_ping: "\x89\x81\x00\x00\x00\x00q" else: "\x88\x85\x00\x00\x00\x00\x03\xe9bye")?
   assert(sys_clock_ms(true)==1)
   expired=false
   _=reader.read_tls(&session,&server,_SHORT) !timeout {expired=true;sessions.Event{}} !_: trap()
-  assert(expired&&session.closing()&&!session.finished()&&reader.tls_read_ready(&server)?)
-  if arg(1)=="poll":
+  assert(expired&&session.closing()!=is_ping&&!session.finished()&&reader.tls_read_ready(&server)?)
+  if is_ping: session.send_text("later")?
+  if mode in "poll","tls_wait":
    use stream=tls_io.stream(server)?
-   // Hold the reply in TLS after the session has accepted every close byte.
+   // Hold the reply in TLS after the session accepts the control frame.
    assert(sys_clock_ms(true)==1)
    step,early=reader.poll_tls(&session,&stream,_LONG)?
-   assert(session.finished()&&stream.pending()>0&&early==none)
+   assert(session.finished()!=is_ping&&stream.pending()>0&&early==none)
    assert(step.state==async.PENDING_IO_TIMER&&step.events==net.POLL_OUT&&step.wake_ns==_LONG)
    ready,next=reader.poll_tls(&session,&stream,_LONG)?
-   close=next else return 42
-   assert(ready.state==async.READY&&stream.pending()==0&&close.close_code()==1001)
+   event=next else return 42
+   assert(ready.state==async.READY&&stream.pending()==0)
+   if is_ping:
+    assert(event.opcode==ws.OP_PING&&session.pending()=="\x81\x05later")
+    return 0
+   assert(event.close_code()==1001)
    done,last=reader.poll_tls(&session,&stream,_LONG)?
    assert(done.state==async.DONE&&last==none)
    return 0
   ev=reader.read_tls(&session,&server,_LONG)?
+  if is_ping:
+   assert(ev.opcode==ws.OP_PING&&session.pending()=="\x81\x05later")
+   return 0
   assert(ev.close_code()==1001&&ev.payload.as_str()[2..]=="bye"&&session.finished())
   _=reader.read_tls(&session,&server,_LONG) !closed: return 0
   return 41
@@ -61,6 +71,20 @@ main() int uses alloc io net panic:
   expired=false
   _=reader.read_tcp(&session,&right,_SHORT) !timeout {expired=true;sessions.Event{}} !_: trap()
   assert(expired&&reader.buffered()==7&&session.pending()=="\x8a\x01q")
+ if mode!="tcp":
+  // A later application frame must not delay the ping once its pong is on the wire.
+  if mode=="drained": ws_io.flush_tcp(&session,&right,_LONG)?
+  session.send_text("later")?
+  if mode=="tcp_ping":
+   event=reader.read_tcp(&session,&right,_LONG)?
+   assert(event.opcode==ws.OP_PING)
+  else:
+   right.set_nonblock(true)?
+   step,next=reader.poll_tcp(&session,&right,_LONG)?
+   held=next else return 44
+   assert(step.state==async.READY&&held.opcode==ws.OP_PING)
+  assert(session.pending()=="\x81\x05later"&&reader.buffered()==7)
+  return 0
  ping=reader.read_tcp(&session,&right,_LONG)?
  assert(ping.opcode==ws.OP_PING&&ping.payload.as_str()=="q")
  msg=reader.read_tcp(&session,&right,_LONG)?
@@ -90,7 +114,7 @@ def main():
                            env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=120)
             subprocess.run([args.cc, "-std=c11", "-O0", "-pthread", generated, ROOT / "bench/fixtures/ws_control_clock.c",
                             "-Wl,--wrap=clock_gettime,--wrap=send", "-o", binary], check=True, timeout=120)
-            for mode in ("tcp", "tls", "poll"):
+            for mode in ("tcp", "tls", "poll", "tcp_ping", "tcp_wait", "drained", "tls_ping", "tls_wait"):
                 subprocess.run([binary, mode], timeout=15, check=True)
             print(f"PASS {compiler} WebSocket ping and close survive a timed-out reply")
 

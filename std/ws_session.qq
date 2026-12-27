@@ -40,9 +40,11 @@ Session.close() uses alloc:
 
 /// Keep reading during short writes so two peers can drain each other's send buffers.
 Session.wants_read() bool: _role!=ws.ROLE_ANY&&!_failed&&!_got_close
-pkg Session.has_rejection() bool: _failed&&_sent_close&&pending().len>0
+// After a timed-out reply the caller may already have queued the next application frame.
+pkg Session.has_output(reply_only bool=false) bool: _reply.len!=0||(!reply_only&&_out.len!=0)
+pkg Session.has_rejection() bool: _failed&&_sent_close&&has_output()
 Session.closing() bool: _sent_close||!wants_read()
-Session.finished() bool: _sent_close&&_got_close&&_out.len==0&&_reply.len==0&&!_failed
+Session.finished() bool: _sent_close&&_got_close&&!has_output()&&!_failed
 
 // Once a frame has started, finish it before inserting a pong or a close.
 Session._end() uint: if _out.len-_start<_stride: _out.len else: _start+_stride
