@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import audit_spread
 import run
+from apps import flagship
 
 
 class ScheduleTest(unittest.TestCase):
@@ -84,6 +85,29 @@ class ScheduleTest(unittest.TestCase):
                         self.assertEqual((out / "samples.ndjson").read_bytes(), b"")
                         self.assertEqual(list(out.glob("0000.*")), [])
                         linked.return_value = []
+
+    def test_dispatcher_requires_a_reference_before_http_comparison(self):
+        http_args = ["build", "out", "--server-cpus", "0", "--load-cpus", "1", "--connections", "64"]
+        manifest = {"arms": {"qq": {}}, "tools": {"qq": {"sha256": "pinned", "std": {}}}}
+        counts = dict.fromkeys(("root_unsafe_blocks", "root_uses_mem", "root_extern", "reachable_trust_count"), 0)
+
+        def call_runner(command, env):
+            self.assertEqual(command[2], flagship.HERE / "http/run.py")
+            with (patch.object(sys, "argv", list(map(str, command[2:]))),
+                  patch.dict(os.environ, {"QQ_BIN": env["QQ_BIN"]})):
+                return run.main()
+
+        dispatcher = ["flagship.py", "--qq", "selected-qq", "http", "--compare", *http_args]
+        with (patch.object(flagship, "check_qq", return_value=counts), patch.object(sys, "argv", dispatcher),
+              patch.object(flagship.subprocess, "call", side_effect=call_runner),
+              patch.object(run, "read", return_value=manifest), patch.object(run, "verify"),
+              patch.object(run, "check_compiler"), patch.object(run, "fingerprints", return_value={}),
+              patch.object(run, "capture_runtime", side_effect=RuntimeError("workload setup reached"))):
+            with self.assertRaisesRegex(ValueError, "at least one reference server"):
+                flagship.main()
+            manifest["arms"]["hyper"] = {}
+            with self.assertRaisesRegex(RuntimeError, "workload setup reached"):
+                flagship.main()
 
     def test_default_balances_positions_and_predecessors_per_configuration(self):
         connections, workers = audit_spread.CONNECTIONS, [1, 2]

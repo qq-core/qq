@@ -331,8 +331,8 @@ def main():
                 parser.error("comparisons require at least nine rounds")
             options.extend(["--runs", str(count.runs)])
         options.extend(["--qq-bin", str(qq)])
-    elif "--smoke" in options:
-        parser.error("use http/run.py directly for smoke tests")
+    elif args.app == "http":
+        options = ["--comparison", *options]
     return subprocess.call([sys.executable, "-B", runner, *options], env=dict(os.environ, QQ_BIN=str(qq)))
 
 

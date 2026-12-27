@@ -219,9 +219,13 @@ def main():
     parser.add_argument("--requests", type=int, default=100_000)
     parser.add_argument("--rounds", type=int, help="default to complete balanced blocks of at least nine rounds")
     parser.add_argument("--smoke", action="store_true", help="one short validation round")
+    parser.add_argument("--comparison", action="store_true",
+                        help="require qq and a reference server for a full comparison")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--pause-file", type=Path, help="yield between samples if this file is present")
     args = parser.parse_args()
+    if args.comparison and args.smoke:
+        parser.error("use http/run.py directly for smoke tests")
     out, build = args.out.resolve(), args.build.resolve()
     saved = read_settings(out) if args.resume else None
     defaults = {"connections": list(CONNECTIONS), "workers": list(range(1, len(args.server_cpus) + 1))}
@@ -240,6 +244,8 @@ def main():
         require(fingerprints(qq["std"], ROOT / "std") == qq["std"], "qq standard library changed since build")
     names = list(manifest["arms"])
     require(names, "expected at least one server")
+    if args.comparison:
+        require("qq" in names and len(names) > 1, "a comparison requires qq and at least one reference server")
     if args.smoke:
         args.rounds, args.requests = 1, 12_000
     else:
