@@ -1,6 +1,21 @@
 /// Check builtin calls against their signatures. Effects are shared with the package audit.
 import ast.*; import cexpr.*; import tys.*
 
+_check_cast_operand(fc *chk.FnCtx,value,from,to uint) uses alloc mem io:
+ sm=fc.sm
+ if from==T_VOID && to!=NO:
+  payload=sm.unwrap_opts(to)
+  if payload!=T_VOID:
+   sm.einfo[value].mem_ops&=~MEM_CAST
+   if fc.report && payload!=T_ERR:
+    if fc.in_fp: fc.need_rep=true
+    else:
+     ex=sm.ctx.exprs[value]
+     msg=f"cannot cast a void expression to '{owned.diagnostic_type(sm,to)}'"
+     err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,sm.ctx.sp.take(&msg))
+   return
+ if safety_chk.cast_needs_mem(fc,value,from,to): fc.eff|=EFF_MEM
+
 pkg check_cast(fc *chk.FnCtx,ex const *Expr,value,to uint) uses alloc mem io:
  sm=fc.sm
  is_iface=sm.is_iface(to)
@@ -9,7 +24,7 @@ pkg check_cast(fc *chk.FnCtx,ex const *Expr,value,to uint) uses alloc mem io:
  else:
   if fc.report && sm.is_slice_like(sm.unwrap_opts(to)) && (sm.einfo[value].arr_flags&ARR_PACKED)!=0:
    err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"cannot slice unaligned packed struct field")
-  if safety_chk.cast_needs_mem(fc,value,from,to): fc.eff|=EFF_MEM
+  _check_cast_operand(fc,value,from,to)
 
 _view_cast(fc *chk.FnCtx,id uint,ex *Expr,to uint) uint uses alloc mem io:
  ctx=fc.sm.ctx
@@ -164,7 +179,7 @@ check(fc *chk.FnCtx,id uint,ex *Expr,bid,cty uint) uint uses alloc mem io:
   for i..ex.ival:
    av=ctx.cargs[ex.d+i].val
    t=check_expr(fc,av,NO)
-   if safety_chk.cast_needs_mem(fc,av,t,cty): fc.eff|=EFF_MEM
+   if ex.ival==1: _check_cast_operand(fc,av,t,cty)
   return cty
  if bid in BI_LOAD,BI_STORE,BI_MEMZERO,BI_MEMCPY: return _mem(fc,ex,bid)
  if bid==BI_ALLOC: return _fixed(fc,ex,sm.mk_ptr(false,T_U8),T_U64)

@@ -1,9 +1,23 @@
 use super::call::CallSite;
 use super::collect::Checker;
-use super::fx::FnCtx;
+use super::fx::{FnCtx, NO_TY};
 use super::*;
 
 impl Checker<'_> {
+    fn check_cast_operand(&mut self, arena: &Arena, ctx: &mut FnCtx, inner: ExprId, (from, to): (TyId, TyId)) {
+        if from == self.types.void && to != NO_TY {
+            let payload = self.types.unwrap_opts(to);
+            if payload != self.types.void {
+                if ctx.report && payload != self.types.error {
+                    let msg = format!("cannot cast a void expression to '{}'", self.diagnostic_type(to));
+                    self.diags.error("E116", arena.get_expr(inner).1, msg);
+                }
+                return;
+            }
+        }
+        if self.cast_needs_mem(arena, ctx, inner, from, to) { ctx.used_effects = ctx.used_effects.union(Effects::MEM); }
+    }
+
     pub(super) fn check_cast(&mut self, arena: &Arena, ctx: &mut FnCtx, inner: ExprId, to: TyId, span: Span) -> TyId {
         let iface = self.types.is_iface(to);
         let from = self.check_expr(arena, ctx, inner, (iface || to == self.types.str_).then_some(to));
@@ -12,7 +26,7 @@ impl Checker<'_> {
             if ctx.report && self.packed_arr_exprs.contains(&inner) && self.types.is_slice_like(self.types.unwrap_opts(to)) {
                 self.diags.error("E116", span, "cannot slice unaligned packed struct field");
             }
-            if self.cast_needs_mem(arena, ctx, inner, from, to) { ctx.used_effects = ctx.used_effects.union(Effects::MEM); }
+            self.check_cast_operand(arena, ctx, inner, (from, to));
         }
         to
     }
@@ -60,7 +74,7 @@ impl Checker<'_> {
             }
             for a in call.args {
                 let at = self.check_expr(call.arena, ctx, a.value, None);
-                if self.cast_needs_mem(call.arena, ctx, a.value, at, t) { ctx.used_effects = ctx.used_effects.union(Effects::MEM); }
+                if call.args.len() == 1 { self.check_cast_operand(call.arena, ctx, a.value, (at, t)); }
             }
             return t;
         }

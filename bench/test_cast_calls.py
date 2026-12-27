@@ -1,4 +1,4 @@
-"""Exercise function-style byte views in the checker and native compiler."""
+"""Exercise cast operands and function-style byte views in both compilers."""
 import argparse
 import json
 import os
@@ -10,6 +10,8 @@ import tempfile
 SOURCE = """letters(first byte) byte[3]: [first, 'b', 'c']
 plus(n uint) uint: n+1
 through_binding(str fn(uint) uint) uint: str(4)
+noop() {}
+through_inference() uint: later() as uint
 
 main() int:
  data=letters('a')
@@ -19,8 +21,26 @@ main() int:
  assert(text=="abc" && str(mutable)=="zxc")
  assert(str(letters('q'))=="qbc")
  assert(through_binding(plus)==5)
+ _=noop() as void
+ assert((noop() as ?void)!=none)
+ assert(through_inference()==13)
  0
+later(): 13
 """
+
+VOID_CASES = (
+    ("postfix", "main() uint uses mem: noop() as uint\n", "uint", "noop()"),
+    ("scalar", "main() uint uses mem: uint(noop())\n", "uint", "noop()"),
+    ("str", "main() uint uses mem: str(noop()).len\n", "str", "noop()"),
+    ("bytes", "main() uint uses mem: bytes(noop()).len\n", "bytes", "noop()"),
+    ("optional", "main() uint uses mem: (noop() as ?uint) ?? 13\n", "?uint", "noop()"),
+    ("conditional", "main() uint uses mem: uint(if true: noop() else: noop())\n", "uint", "if true"),
+    ("forward_void", "main() uint: first() as uint\nfirst(): later()\nlater() {}\n", "uint", "first()"),
+    ("generic", "convert<T>(v T) T uses mem: noop() as T\nmain() uint uses mem: convert(3)\n", "uint", "noop()"),
+    ("terminal", "id(x uint) uint: x\nmain() uint uses io mem: id(exit(31) as uint)\n", "uint", "exit(31)"),
+)
+
+EFFECT_CASE = "touch() uses io: print_u(1)\nmain() uint: touch() as uint\n"
 
 
 def run(exe, source, *argv):
@@ -28,6 +48,40 @@ def run(exe, source, *argv):
         [exe, *argv, source], cwd=source.parent, capture_output=True, text=True, timeout=60,
         env=dict(os.environ, QQ_NO_CACHE="1", QQ_STD=str(Path(__file__).resolve().parents[1] / "std")),
     )
+
+
+def check_errors(exe, source, mode, expected_codes):
+    result = run(exe, source, "check", "--json", *mode)
+    assert result.returncode == 1, (exe, source, mode, result.stdout, result.stderr)
+    row = json.loads(result.stdout)
+    assert not row["ok"], (exe, source, mode, row)
+    errors = row["errors"]
+    assert [error["code"] for error in errors] == expected_codes, (exe, source, mode, errors)
+    return errors
+
+
+def check_void_casts(exe, root, mode):
+    for name, body, target, operand in VOID_CASES:
+        source = root / f"void_{name}.qq"
+        text = "noop() {}\n" + body
+        source.write_text(text, encoding="utf-8")
+        (error,) = check_errors(exe, source, mode, ["E116"])
+        pos = text.index(operand, len("noop() {}\n"))
+        loc = text.count("\n", 0, pos) + 1, pos - text.rfind("\n", 0, pos)
+        assert (error["line"], error["col"], error["msg"]) == (
+            *loc, f"cannot cast a void expression to '{target}'",
+        ), (exe, source, mode, error)
+
+    source = root / "void_effect.qq"
+    source.write_text(EFFECT_CASE, encoding="utf-8")
+    cast_error, effect_error = check_errors(exe, source, mode, ["E116", "E105"])
+    assert cast_error["msg"] == "cannot cast a void expression to 'uint'", (exe, mode, cast_error)
+    assert effect_error["msg"] == "function 'main' performs undeclared effect(s): io", (exe, mode, effect_error)
+
+    source = root / "void_unknown_optional.qq"
+    source.write_text("noop() {}\nmain(): _=noop() as ?Unknown\n", encoding="utf-8")
+    (target_error,) = check_errors(exe, source, mode, ["E102"])
+    assert target_error["msg"] == "unknown type 'Unknown'", (exe, mode, target_error)
 
 
 def main():
@@ -41,6 +95,8 @@ def main():
         source.write_text(SOURCE, encoding="utf-8")
         bad = root / "arity.qq"
         bad.write_text('main(): _=str("a","b")\n', encoding="utf-8")
+        bad_void = root / "void_arity.qq"
+        bad_void.write_text("noop() {}\nmain(): _=uint(noop(), 1)\n", encoding="utf-8")
         for exe in (args.qqc, args.qq):
             for target in ("native", "interp"):
                 result = run(exe, source, "run", "--release", "-t", target)
@@ -48,10 +104,10 @@ def main():
             for mode in ((), ("--safety-cfg-cutover",)):
                 result = run(exe, source, "check", "--json", *mode)
                 assert result.returncode == 0, (exe, mode, result.stdout, result.stderr)
-                result = run(exe, bad, "check", "--json", *mode)
-                assert result.returncode == 1, (exe, mode, result.stdout, result.stderr)
-                assert [error["code"] for error in json.loads(result.stdout)["errors"]] == ["E111"]
-    print("Function-style byte views agree in both compilers")
+                check_errors(exe, bad, mode, ["E111"])
+                check_errors(exe, bad_void, mode, ["E111"])
+                check_void_casts(exe, root, mode)
+    print("Cast operands and function-style byte views agree in both compilers")
 
 
 if __name__ == "__main__":
