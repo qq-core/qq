@@ -14,6 +14,19 @@ test "string equality checks unequal offsets and word boundaries":
      assert(!eq(x,b[j..j+n] as str))
      b[j+q]^=1
 
+test "byte search keeps the first hit across adjacent blocks":
+ a byte[112]
+ for i..112: a[i]=254
+ for n in [31,32,33,63,64,65,95,96,97]:
+  for off..8:
+   a[off+n]=255
+   assert(index_of_byte(a[off..off+n] as str,255)==none)
+   for k..n:
+    a[off+k]=255
+    assert((index_of_byte(a[off..off+n+1] as str,255)??n)==k)
+    a[off+k]=254
+   a[off+n]=254
+
 test "search at byte boundaries, overlapping matches and long repeated prefixes":
  assert((find("abc","") ??1)==0&&(rfind("abc","") ??0)==3)
  assert(find("ab","abc")==none&&rfind("bcddxxxxxx","bdd")==none)

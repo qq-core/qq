@@ -92,6 +92,33 @@ try_emit_strided_byte_fill(g *CGen, st Stmt) bool uses alloc mem:
 pkg emit_scan(g *CGen,fid uint):
  rev=bk_scan.direction(g.sm,fid) else return
  ty=cty(g,g.sm.fns[fid].ret)
+ if !rev:
+  // SHRN packs two byte comparisons per lane. On little-endian ARM64 the first hit is the lowest set nibble.
+  w(g,r"#if __STDC_HOSTED__ && defined(__AARCH64EL__) && defined(__ARM_NEON) && defined(__clang__)
+#if __has_builtin(__builtin_convertvector)
+if(qqv_0.len>=32){
+ typedef uint8_t bytes __attribute__((vector_size(16)));
+ typedef uint16_t pairs __attribute__((vector_size(16)));
+ typedef uint8_t packed __attribute__((vector_size(8)));
+ uint64_t i=0;
+ for(unsigned tail=0;tail<2;tail++){
+  do{
+   bytes a,b;
+   __builtin_memcpy(&a,qqv_0.ptr+i,16);
+   __builtin_memcpy(&b,qqv_0.ptr+i+16,16);
+   uint64_t lo=(uint64_t)__builtin_convertvector((pairs)(a==qqv_1)>>4,packed);
+   uint64_t hi=(uint64_t)__builtin_convertvector((pairs)(b==qqv_1)>>4,packed);
+   if(lo|hi)return (");w(g,ty);w(g,r"){.v=i+(lo?0:16)+(qq_ctz(lo?lo:hi)>>2),.ok=1};
+   i+=32;
+  }while(i<=qqv_0.len-32);
+  if(i==qqv_0.len)break;
+  i=qqv_0.len-32;
+ }
+ return (");w(g,ty);w(g,r"){0};
+}
+#endif
+#endif
+")
  if rev: w(g,"#if __STDC_HOSTED__ && defined(__GLIBC__) && defined(__USE_GNU) && defined(__PTRDIFF_MAX__)\nextern void *memrchr(const void *,int,size_t);\n")
  else: w(g,"#if __STDC_HOSTED__ && defined(__PTRDIFF_MAX__) && (defined(__GNUC__) || defined(__clang__))\n")
  w(g,"if(qqv_0.len>=");wu(g,if rev: 16 else: 32)
