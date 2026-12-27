@@ -67,17 +67,32 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
    if P.size>0:
     if prefer_literals(s,pos,ml,dist,used,lf): ml=0
     if 3<=ml<32&&n-pos>ml+1:
-     deep=ml<8||n-pos>9&&bytes.read_u64_le(s,pos+1)==(s[pos+1] as uint)*0x0101010101010101
+     next=pos+1
+     prefix=if ml>=8&&n - pos > 9: bytes.read_u64_le(s,next) else: 0
+     // An 8-bit rotation preserves the word exactly when all its bytes agree.
+     deep=ml < 8||n - pos > 9&&prefix==(prefix <<8|prefix>>56)
      extra=if deep: 0 else: 1
-     if n-pos>ml+1+extra:
-      v=prev[(absolute+1)&(gm.SCAN_SIZE-1)] as uint
-      if v>0&&absolute+2-v<=gm.WINDOW_SIZE:
-       lim=if n-pos>259: 258 else: n-pos-1
-       key=gm.hash_key(s,pos+1);chain=if deep: gm.MID_LOOK else: gm.FAST_CHAIN
-       k,d=gm.best<H,u32[gm.SCAN_SIZE],byte[2]>(s,base,pos+1,lim,v,ml+extra,key,head,prev,chain,stop)
-       if d!=0&&(k>ml+1||d<=dist*4):
-        if deep {pending=k;pending_d=d}
-        ml=0
+     if n - pos > ml+1+extra:
+      boundary=pos+ml
+      saved=!deep&&boundary < stop
+      k=0
+      d=0
+      if saved:
+       // The saved predecessor sits at the end of the current match.
+       v=prev[(base+boundary) & (gm.SCAN_SIZE - 1)] as uint
+       k,d=gm.saved_best<u32[gm.SCAN_SIZE]>(s,base,next,v,ml+1,prefix,prev)
+      else:
+       v=prev[(absolute+1) & (gm.SCAN_SIZE - 1)] as uint
+       if v > 0&&absolute+2 - v <=gm.WINDOW_SIZE:
+        lim=if n - pos > 259: 258 else: n - next
+        chain=if deep: gm.MID_LOOK else: gm.FAST_CHAIN
+        key=gm.hash_key(s,next)
+        k,d=gm.best<H,u32[gm.SCAN_SIZE],byte[2]>(s,base,next,lim,v,ml+extra,key,head,prev,chain,stop)
+      if d!=0&&(k > ml+1||d <=dist * 4):
+       if deep||saved:
+        pending=k
+        pending_d=d
+       ml=0
    elif 3<=ml<32&&n-pos>ml+2:
     v=prev[(absolute+1)&(gm.SCAN_SIZE-1)] as uint
     if v>0&&absolute+2-v<=gm.WINDOW_SIZE:
@@ -148,3 +163,115 @@ test "gzip sparse probe keeps the exact window predecessor":
    assert(n==68&&tokens[66]==expect as u32&&tokens[67]==250)
   else:
    assert(n==73&&tokens[66]==200&&tokens[72]==250)
+
+_saved_series(raw []byte,at,count uint):
+ for i..count:
+  raw[at+i]=if i & 1==0: (1+i/2) as byte else: 200
+
+_saved_decoys(raw []byte,at,count uint):
+ for i..count:
+  p=at+16 * i
+  _saved_series(raw,p,3)
+  raw[p+3]=254
+
+_saved_match(length,distance uint) u32:
+ (length_code(length) & 0x3fff|(distance_code(distance) & 0x3ffff) <<14) as u32
+
+_saved_token_at(tokens const []u32,start,query uint) u32:
+ pos=start
+ for token in tokens:
+  if pos==query: return token
+  enc=token as uint & 0x3fff
+  if enc < 256: pos++
+  else:
+   span=0
+   for length in 3..259:
+    if length_code(length) & 0x3fff==enc:
+     span=length
+     break
+   assert(span>=3)
+   pos+=span
+  if pos > query: break
+ 0xffff_ffff as u32
+
+test "gzip shallow lookahead uses only a scanned suffix":
+ n=65535
+ heads=SMALL_HEADS
+ for fallback in [0,1]:
+  pos=gm.WINDOW_SIZE - 9+fallback
+  use raw=vec.zeros<byte>(n)
+  _saved_series(raw[..],1000,258)
+  raw[1500]=250
+  _saved_series(raw[..],1501,7)
+  raw[1508]=251
+  _saved_decoys(raw[..],1516,5)
+  raw[pos-1]=252
+  raw[pos]=250
+  _saved_series(raw[..],pos+1,258)
+  raw[pos+259]=253
+  use table=vec.zeros<u32>(heads+gm.SCAN_SIZE+n)
+  lf uint[286]
+  df uint[30]
+  used,_,_=parse<u32[SMALL_HEADS],byte[1]>(raw[..] as str,0,0,table[..],lf[..],df[..])
+  off=heads+gm.SCAN_SIZE
+  tokens=table[off..off+used]
+  if fallback==0:
+   assert(_saved_token_at(tokens,0,pos)==250)
+   assert(_saved_token_at(tokens,0,pos+1)==_saved_match(258,pos+1-1000))
+  else:
+   assert(_saved_token_at(tokens,0,pos)==_saved_match(8,pos-1500))
+   assert(_saved_token_at(tokens,0,pos+8)==_saved_match(251,pos+8-1007))
+
+test "gzip deep lookahead carries its token across a scan refill":
+ n=65535
+ heads=SMALL_HEADS
+ pos=gm.WINDOW_SIZE - 2
+ use raw=vec.zeros<byte>(n)
+ _saved_series(raw[..],1000,258)
+ raw[1500]=250
+ _saved_series(raw[..],1501,5)
+ raw[1506]=251
+ _saved_decoys(raw[..],1516,6)
+ _saved_series(raw[..],1800,40)
+ raw[1840]=254
+ raw[pos-1]=252
+ raw[pos]=250
+ _saved_series(raw[..],pos+1,258)
+ raw[pos+259]=253
+ use table=vec.zeros<u32>(heads+gm.SCAN_SIZE+n)
+ lf uint[286]
+ df uint[30]
+ used,_,_=parse<u32[SMALL_HEADS],byte[1]>(raw[..] as str,0,0,table[..],lf[..],df[..])
+ off=heads+gm.SCAN_SIZE
+ tokens=table[off..off+used]
+ assert(_saved_token_at(tokens,0,pos)==250)
+ assert(_saved_token_at(tokens,0,pos+1)==_saved_match(40,pos+1-1800))
+ assert(_saved_token_at(tokens,0,pos+41)==_saved_match(218,pos+41-1040))
+
+test "gzip saved suffix enforces the warm window at an exact match limit":
+ heads=SMALL_HEADS
+ start=gm.WINDOW_SIZE
+ for stale in [0,1]:
+  loc=1 - stale
+  use raw=vec.zeros<byte>(start+259)
+  _saved_series(raw[..],loc,258)
+  raw[loc+1024]=250
+  _saved_series(raw[..],loc+1025,7)
+  raw[loc+1032]=251
+  _saved_decoys(raw[..],loc+1040,5)
+  raw[start-1]=252
+  raw[start]=250
+  _saved_series(raw[..],start+1,258)
+  use table=vec.zeros<u32>(heads+gm.SCAN_SIZE+259)
+  base=65535
+  gm.prescan<u32[SMALL_HEADS],u32[gm.SCAN_SIZE]>(raw[..] as str,0,start-2,base,table[..])
+  lf uint[286]
+  df uint[30]
+  used,_,_=parse<u32[SMALL_HEADS],byte[1]>(raw[..] as str,start,base,table[..],lf[..],df[..])
+  off=heads+gm.SCAN_SIZE
+  tokens=table[off..off+used]
+  if stale==0:
+   assert(used==2&&tokens[0]==250&&tokens[1]==_saved_match(258,gm.WINDOW_SIZE))
+  else:
+   assert(tokens[0]==_saved_match(8,start-loc-1024))
+   assert(_saved_token_at(tokens,start,start+8)==200)

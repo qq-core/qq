@@ -18,6 +18,10 @@ SOURCES = (
     "std/_gzip_parse.qq",
 )
 EXPECTED = Counter({
+    ("std/_gzip_match.qq", "gzip saved lookahead verifies overlapping match sources"): 1,
+    ("std/_gzip_parse.qq", "gzip shallow lookahead uses only a scanned suffix"): 1,
+    ("std/_gzip_parse.qq", "gzip deep lookahead carries its token across a scan refill"): 1,
+    ("std/_gzip_parse.qq", "gzip saved suffix enforces the warm window at an exact match limit"): 1,
     ("std/_gzip_parse.qq", "a deferred match stays at its query position during a literal run"): 1,
     ("std/_gzip_match.qq", "gzip scan word groups agree with scalar insertion over short slices"): 1,
     ("std/_gzip_match.qq", "gzip scan word groups preserve colliding links across a ring wrap"): 1,

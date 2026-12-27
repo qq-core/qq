@@ -79,6 +79,40 @@ pkg best<H,R,P>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain,sto
   v=prev[(cand+shift)&(R.size/4-1)] as uint;chain--
  (ml,dist)
 
+// Translate the saved suffix links back to candidate starts.
+pkg saved_best<R>(s str,base,pos,v,ml,prefix uint,prev const []u32) (uint,uint):
+ origin=base+ml - 1
+ oldest=origin+(if pos > WINDOW_SIZE: pos - WINDOW_SIZE else: 0)
+ if v < oldest: return (ml,0)
+ lim=s.len - pos
+ lim min=258
+ end=bytes.read_u32_le(s,pos+ml - 3)
+ word_end=lim - ((lim - 8) & 7)
+ chain=6
+ dist=0
+ while true:
+  local=v - origin
+  if bytes.read_u64_le(s,local)==prefix&&bytes.read_u32_le(s,local+ml - 3)==end:
+   k=8
+   while k < word_end:
+    d=bytes.read_u64_le(s,local+k)^bytes.read_u64_le(s,pos+k)
+    if d!=0:
+     k+=ctz(d)>>3
+     break
+    k+=8
+   if k>=word_end:
+    while k < lim&&s[local+k]==s[pos+k]: k++
+   if k > ml:
+    ml=k
+    dist=pos - local
+    if k==lim: break
+    end=bytes.read_u32_le(s,pos+ml - 3)
+  chain--
+  if chain==0: break
+  v=prev[(v - 1) & (R.size/4 - 1)] as uint
+  if v < oldest: break
+ (ml,dist)
+
 // Each search starts at its own link or the next position's link.
 // Prepare the saved heads in input order for one bounded range of positions.
 pkg prescan<H,R>(s str,first,stop,base uint,table []u32):
@@ -143,3 +177,21 @@ test "gzip prescan recovers the shifted head at its frontier":
   prescan<u32[1],u32[64]>(s,0,stop,base,table[..])
   seen=_shift_head<u32[1],u32[64],byte[2]>(s,base,pos,shift,table[..1],table[1..],stop)
   assert(seen==base+pos)
+
+test "gzip saved lookahead verifies overlapping match sources":
+ s="01230123012301230123"
+ base=60
+ pos=8
+ threshold=9
+ q=pos+threshold - 2
+ lim=s.len - pos
+ prefix=bytes.read_u64_le(s,pos)
+ use table=vec.zeros<u32>(80)
+ prescan<u32[16],u32[64]>(s,0,q+1,base,table[..])
+ prev=table[16..]
+ v=prev[(base+q) & 63] as uint
+ assert(v==base+q - 4+1)
+ n,d=saved_best<u32[64]>(s,base,pos,v,threshold,prefix,prev)
+ assert(n==lim&&d==4)
+ n,d=saved_best<u32[64]>(s,base,pos,base+threshold - 2,threshold,prefix,prev)
+ assert(n==threshold&&d==0)
