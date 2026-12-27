@@ -66,7 +66,14 @@ SIGNATURES = {
         "ObjIter.next() ?(str, str)",
         "unescape_str(raw_inner str, out *str.Buf)!badjson uses alloc",
     ),
+    "json_builder": (
+        "Obj.finish() str uses alloc",
+        "Obj.into_buf() str.Buf uses alloc",
+        "Arr.finish() str uses alloc",
+        "Arr.into_buf() str.Buf uses alloc",
+    ),
     "gzip": (
+        "decompress_single(data const []byte, max_out uint) str.Buf!badgzip|bomb|crc uses alloc",
         "decompress_str(s str, max_out uint) str.Buf!badgzip|bomb|crc uses alloc",
         "verify<R>(reader *R, max_out uint) (uint, uint)!read|badgzip|bomb|crc uses io alloc",
     ),
@@ -87,7 +94,8 @@ NOTES = {
     "toml": "Use an empty section for root keys. Doc.get and Doc.val borrow decoded strings or raw value text.",
     "json": ("ObjIter.next returns unquoted keys with escapes intact. Decode with unescape_str. "
              "For JSON Lines, validate each line from str.lines."),
-    "gzip": ("Use for bounded decompression or verification. "
+    "json_builder": "Use finish() for a borrowed view or into_buf() for an owned buffer. Call reset() before adding more.",
+    "gzip": ("Use decompress_single for exactly one member with no trailing bytes. "
              "For compression levels or incremental writes, use std/gzip_enc."),
     "gzip_enc": ("Use for compression levels or incremental writes. "
                  "For bounded decompression or verification, use std/gzip."),

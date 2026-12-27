@@ -143,7 +143,8 @@ run(n uint) int uses io alloc mem:
   _Group{
    "json_builder"
    r"new array Obj.add_str Obj.add_u64 Obj.add_raw Obj.finish Obj.into_buf Obj.reset
-   Arr.add_str Arr.add_u64 Arr.add_raw Arr.finish Arr.reset"
+   Arr.add_str Arr.add_u64 Arr.add_raw Arr.finish Arr.into_buf Arr.reset"
+   "Use finish() for a borrowed view or into_buf() for an owned buffer. Call reset() before adding more."
   }
   _Group{
    "yaml"
@@ -175,8 +176,8 @@ run(n uint) int uses io alloc mem:
   }
   _Group{
    "gzip"
-   "compress_str decompress_str verify"
-   r"Use for bounded decompression or verification.
+   "compress_str decompress_str decompress_single verify"
+   r"Use decompress_single for exactly one member with no trailing bytes.
    For compression levels or incremental writes, use std/gzip_enc."
   }
   _Group{
