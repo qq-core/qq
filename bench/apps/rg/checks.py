@@ -58,6 +58,8 @@ def compare(out, expected, label):
 
 def check_search(folder, exe, program, mode, case, query, expected, workers, timeout=25, memory=False):
     cmd = command(exe, program, workers, mode, query)
+    if program == "rg" and case == "ignore_rules":
+        cmd.insert(1, "--no-ignore-messages")
     child = dict(os.environ, GOMAXPROCS=str(workers), BLOOD_THREADS=str(workers))
     peak = None
     if memory:
@@ -98,6 +100,9 @@ def check_ignore_rules(folder, programs):
         "src/a.txt": 0, "src/b.txt": 0, "src/c.txt": 1,
         "qC2.log": 0, "qq2.log": 1, "src/q92.log": 1,
         "-xa.c": 1, "src/-xa.c": 1,
+        "src/{foo.c": 1, "src/foo}.c": 1, "root{foo.c": 1,
+        "src/{a,{b,c}": 1, "src/{a,b": 1, "src/{a,c": 1,
+        "src/{class.c": 0, "src/}class.c": 0, "src/class.c": 1,
         "root.tmp": 1, "src/sub/keep.tmp": 1, "src/drop.bak": 0, "src/keep.bak": 1,
         "src/sub/drop.gen": 0, "src/keep.gen": 1, "src/sub/keep.gen": 1, "keep.gen": 0,
     }
@@ -106,6 +111,7 @@ def check_ignore_rules(folder, programs):
         (root / ".git").mkdir()
         (root / ".gitignore").write_bytes(
             b"*.tmp\n*.{qq,rs}\n!main.{qq,rs}\n\\{literal,value\\}.c\ncache-{tmp,build}/\n"
+            b"src/{foo.c\nsrc/foo}.c\n/root{foo.c\nsrc/{a,{b,c}\nsrc/[{}]class.c\n"
         )
         long_tail = b"{a,b}.txt"
         with (root / ".gitignore").open("ab") as ignore:

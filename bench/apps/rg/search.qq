@@ -287,8 +287,8 @@ Folder.load_rules(path str,priority uint)!io uses io alloc:
   path_rule=str.index_of_byte(line,'/')!=none
   if line.len!=0&&line[0]=='/': line=line[1..]
   if line.len!=0:
-   braces=!path_rule&&(str.index_of_byte(line,'{')!=none||str.index_of_byte(line,'}')!=none)
-   pattern,expand=if braces {_ignore_basename(line) else {continue}} else: (str.buf_from(line),false)
+   braces=str.index_of_byte(line,'{')!=none||str.index_of_byte(line,'}')!=none
+   pattern,expand=if braces {_ignore_braces(line,path_rule) else {continue}} else: (str.buf_from(line),false)
    // A terminal double star matches descendants of the directory.
    if str.ends_with(line,"/**"): pattern.push("/*")
    base=if path_rule: name.len+1 else: 0
@@ -336,7 +336,7 @@ _simple_ignore_class_end(s str,i uint) uint:
  0
 
 // Ripgrep drops empty arms of a mixed group and elides an entirely empty group.
-_ignore_basename(s str) ?(str.Buf,bool) uses alloc:
+_ignore_braces(s str,path_rule bool) ?(str.Buf,bool) uses alloc:
  groups=vec.new<IgnoreBrace>()
  out=str.buf_with_cap(s.len)
  kept=0
@@ -364,8 +364,8 @@ _ignore_basename(s str) ?(str.Buf,bool) uses alloc:
   if j==i+1: out.push_byte(c) else: out.push(s[i..j])
   i=j
  if groups.len>0: return none
- // Keep literal matching when the existing glob expansion cannot reach every group.
- if kept>4||out.len>512: return (str.buf_from(s),false)
+ // Keep path glob semantics and preserve patterns that exceed the rewrite limits.
+ if path_rule||kept>4||out.len>512 {out.clear();out.push(s);return (out,false)}
  (out,kept>0)
 
 enum Job: Directory(Folder),Files(str.Buf)
