@@ -1,15 +1,6 @@
 /// Win64 process environment and direct, shell-free process execution.
 import x64_asm.*; import x64_rt_linux.*; import x64_rt_win: k32
 
-// Convert one complete double-NUL environment block to the process ANSI code
-// page used by the other Windows runtime calls. RBX and RSI hold source and size.
-_convert_env(a *Asm, imps *Vec<str>, size_query bool):
- a.xor32(RCX, RCX); a.xor32(RDX, RDX); a.mov_rr(R8, RBX); a.mov_rr(R9, RSI)
- a.store(RSP, 32, if size_query: RCX else: RDI, 8)
- if size_query: a.store(RSP, 40, RCX, 8)
- a.store(RSP, 48, RCX, 8); a.store(RSP, 56, RCX, 8)
- k32(a, imps, "WideCharToMultiByte"); a.mov_rr32(RAX, RAX)
-
 _snapshot(a *Asm, imps *Vec<str>, alloc_pos, free_pos uint) uint:
  p = prolog(a, 3, RBX, RSI, RDI, 64)
  a.xor32(RDI, RDI); k32(a, imps, "GetEnvironmentStringsW")
@@ -20,11 +11,11 @@ _snapshot(a *Asm, imps *Vec<str>, alloc_pos, free_pos uint) uint:
  a.cmp_i(RSI, 0x7ffffffe); j_long = a.jcc_rel32(CC_A)
  a.test_(RAX, RAX); a.jcc_pos(CC_NE, lp)
  a.add_i(RSI, 1)
- _convert_env(a, imps, true)
+ x64_win_args.from_wide(a,imps,true)
  a.test_(RAX, RAX); j_size = a.jcc_rel32(CC_E)
  a.store(RSP, 40, RAX, 8); a.mov_rr(RCX, RAX)
  a.call_pos(alloc_pos); a.mov_rr(RDI, RAX)
- _convert_env(a, imps, false)
+ x64_win_args.from_wide(a,imps,false)
  a.load(RCX, RSP, 40, 8); a.cmp(RAX, RCX); j_ok = a.jcc_rel32(CC_E)
  a.mov_rr(RCX, RDI); a.call_pos(free_pos); a.xor32(RDI, RDI)
  a.patch_here(j_ok); a.patch_here(j_size); a.patch_here(j_long)
@@ -38,8 +29,8 @@ _snapshot(a *Asm, imps *Vec<str>, alloc_pos, free_pos uint) uint:
 emit_startup(a *Asm, imps *Vec<str>, args_off, env_off uint, args, env bool, alloc_pos, free_pos uint) uint uses alloc:
  if !args&&!env: return ast.NO
  snap = if env: _snapshot(a, imps, alloc_pos, free_pos) else: 0
- p=prolog(a,3,RBX,RSI,RDI,if args: x64_win_args.ARG_FRAME else: 32)
- if args: x64_win_args.collect(a, imps, args_off, alloc_pos)
+ p=prolog(a,3,RBX,RSI,RDI,if args: 72 else: 32)
+ if args: x64_win_args.collect(a,imps,args_off,alloc_pos,free_pos)
  if env:
   a.call_pos(snap); lea_glob(a, RCX, env_off); a.store(RCX, 0, RAX, 8)
  epilog(a, 3, RBX, RSI, RDI)
@@ -95,7 +86,7 @@ _slashes(a *Asm) uint:
 // RCX points into the command buffer, RDX/R8 describe one argument,
 // R9 is the last byte reserved for NUL and R10 is the argument index.
 // Return the next output pointer or zero for invalid or oversized arguments.
-pkg quote_arg(a *Asm,imps *Vec<str>) uint uses alloc:
+_quote_arg(a *Asm,imps *Vec<str>) uint uses alloc:
  p=prolog(a,3,RBX,RSI,RDI,x64_win_args.ARG_FRAME)
  a.mov_rr(RDI, RCX); a.mov_rr(RSI, RDX); a.mov_rr(RBX, R8)
  a.mov_rr(RAX, R9); a.sub(RAX, RDI); a.cmp(RBX, RAX); j_long = a.jcc_rel32(CC_A)
@@ -142,8 +133,60 @@ pkg quote_arg(a *Asm,imps *Vec<str>) uint uses alloc:
  a.xor32(RAX, RAX); a.patch_here(j_done); epilog(a, 3, RBX, RSI, RDI)
  p
 
-// Win64 stack slots after CreateProcessA's ten arguments.
-_START = 80; _INFO = 192; _CMD = 216; _END = 224; _IDX = 232; _EXIT = 240; _HANDLES = 248
+// Pack both exec and capture arguments. RCX and RDX point to R8 pointers and
+// lengths. Return an owned UTF-16 command line or null on failure.
+pkg emit_command(a *Asm,imps *Vec<str>,alloc_pos,free_pos uint) uint uses alloc:
+ quote=_quote_arg(a,imps)
+ p=prolog(a,3,RBX,RSI,RDI,72)
+ a.test_(R8,R8);zero=a.jcc_rel32(CC_E)
+ // Even single-unit arguments need separators.
+ a.cmp_i(R8,(x64_win_args.CMD_UNITS/2) as int);count=a.jcc_rel32(CC_A)
+ a.test_(RCX,RCX);ptrs=a.jcc_rel32(CC_E)
+ a.test_(RDX,RDX);lens=a.jcc_rel32(CC_E)
+ a.mov_rr(RBX,RCX);a.mov_rr(RSI,RDX);a.mov_rr(RDI,R8)
+ // Each input byte is copied at most twice, plus two quotes and a separator
+ // or terminator per argument. Both count and length are bounded before summing.
+ a.lea_idx(RCX,RDI,RDI,1,0);a.xor32(R10,R10)
+ size=a.pos()
+ a.load_idx(RAX,RSI,R10,3,0,8)
+ a.cmp_i(RAX,x64_win_args.CMD_BYTES as int);large=a.jcc_rel32(CC_AE)
+ a.lea_idx(RCX,RCX,RAX,1,0);a.add_i(R10,1);a.cmp(R10,RDI);a.jcc_pos(CC_B,size)
+ a.mov_ri64(RAX,x64_win_args.CMD_BYTES);a.cmp(RCX,RAX);a.cmovcc(CC_A,RCX,RAX)
+ // One allocation holds a writable UTF-16 line followed by the quoted bytes.
+ // The original pointer goes to both CreateProcessW and the deallocator.
+ a.store(RSP,56,RCX,8)
+ a.mov_ri64(RAX,x64_win_args.CMD_UNITS+1);a.cmp(RCX,RAX);a.cmovcc(CC_B,RAX,RCX)
+ a.store(RSP,40,RAX,8);a.lea_idx(RCX,RCX,RAX,1,0)
+ a.call_pos(alloc_pos);a.store(RSP,48,RAX,8)
+ a.load(RDX,RSP,40,8);a.lea_idx(RCX,RAX,RDX,1,0)
+ a.load(R9,RSP,56,8);a.lea_idx(R9,RCX,R9,0,-1);a.store(RSP,56,R9,8)
+ a.xor32(R10,R10)
+ lp=a.pos()
+ a.store(RSP,64,R10,8)
+ a.load_idx(RDX,RBX,R10,3,0,8);a.load_idx(R8,RSI,R10,3,0,8)
+ a.call_pos(quote);a.test_(RAX,RAX);bad=a.jcc_rel32(CC_E)
+ a.load(R10,RSP,64,8);a.add_i(R10,1)
+ a.cmp(R10,RDI);last=a.jcc_rel32(CC_E)
+ a.load(R9,RSP,56,8);a.cmp(RAX,R9);full=a.jcc_rel32(CC_AE)
+ a.mov_ri64(RDX,32);a.store(RAX,0,RDX,1)
+ a.lea(RCX,RAX,1);a.jmp_pos(lp)
+ a.patch_here(last);a.xor32(RDX,RDX);a.store(RAX,0,RDX,1)
+ // Convert once, including NUL. The destination capacity enforces the
+ // UTF-16 limit. Narrow Windows launch APIs can truncate long UTF-8 lines.
+ a.load(RAX,RSP,48,8);a.store(RSP,32,RAX,8)
+ a.load(RCX,RSP,40,8);a.lea_idx(R8,RAX,RCX,1,0)
+ a.xor32(RCX,RCX);a.mov_ri64(R9,U64_MAX)
+ k32(a,imps,"MultiByteToWideChar")
+ a.test32_i(RAX,0xffffffff);valid=a.jcc_rel32(CC_NE)
+ a.patch_here(bad);a.patch_here(full);a.load(RCX,RSP,48,8);a.call_pos(free_pos)
+ a.patch_here(zero);a.patch_here(count);a.patch_here(ptrs);a.patch_here(lens);a.patch_here(large)
+ a.xor32(RAX,RAX);finish=a.jmp_rel32()
+ a.patch_here(valid);a.load(RAX,RSP,48,8)
+ a.patch_here(finish);epilog(a,3,RBX,RSI,RDI)
+ p
+
+// Win64 stack slots after CreateProcessW's ten arguments.
+_START=80;_INFO=192;_CMD=216;_ATTR_SIZE=224;_EXIT=232;_HANDLES=240
 _STDIN = _START+80; _STDOUT = _START+88; _STDERR = _START+96; _ATTR = _START+104
 
 // A headless parent can lack any stream. RBX counts bytes of successfully duplicated handles.
@@ -162,11 +205,11 @@ _dup_std(a *Asm, imps *Vec<str>, id, off uint) uint:
  failed
 
 _init_list(a *Asm, imps *Vec<str>):
- a.mov_rr(RCX, RDI); a.mov_ri64(RDX, 1); a.xor32(R8, R8); a.lea(R9, RSP, _IDX as int)
+ a.mov_rr(RCX,RDI);a.mov_ri64(RDX,1);a.xor32(R8,R8);a.lea(R9,RSP,_ATTR_SIZE as int)
  k32(a, imps, "InitializeProcThreadAttributeList"); a.mov_rr32(RAX, RAX)
 
 _create_process(a *Asm, imps *Vec<str>, alloc_pos, free_pos uint):
- // Zero the stack arguments, STARTUPINFOEXA and PROCESS_INFORMATION.
+ // Zero the stack arguments, STARTUPINFOEXW and PROCESS_INFORMATION.
  a.lea(RDI, RSP, 32); a.xor32(RAX, RAX); a.mov_ri64(RCX, 23)
  a.u8(0xf3); a.u8(0x48); a.u8(0xab) // rep stosq
  a.xor32(RSI, RSI); a.xor32(RDI, RDI); a.xor32(RBX, RBX)
@@ -178,11 +221,11 @@ _create_process(a *Asm, imps *Vec<str>, alloc_pos, free_pos uint):
  a.patch_here(redir)
  a.load(RAX, RSP, _STDERR as int, 8); a.store(RSP, _STDOUT as int, RAX, 8)
  a.patch_here(j_duped)
- // No duplicates means plain STARTUPINFOA with inheritance disabled.
+ // No duplicates means plain STARTUPINFOW with inheritance disabled.
  a.mov_ri64(RAX, 104); a.store(RSP, _START as int, RAX, 4)
  a.test_(RBX, RBX); no_handles = a.jcc_rel32(CC_E)
- a.store(RSP, _IDX as int, RDI, 8); _init_list(a, imps)
- a.load(RCX, RSP, _IDX as int, 8); a.test_(RCX, RCX); size_fail = a.jcc_rel32(CC_E)
+ a.store(RSP,_ATTR_SIZE as int,RDI,8);_init_list(a,imps)
+ a.load(RCX,RSP,_ATTR_SIZE as int,8);a.test_(RCX,RCX);size_fail=a.jcc_rel32(CC_E)
  a.call_pos(alloc_pos); a.mov_rr(RDI, RAX); _init_list(a, imps)
  a.test_(RAX, RAX); init_fail = a.jcc_rel32(CC_E)
  a.store(RSP, _ATTR as int, RDI, 8)
@@ -200,7 +243,7 @@ _create_process(a *Asm, imps *Vec<str>, alloc_pos, free_pos uint):
  a.lea(RAX, RSP, _INFO as int); a.store(RSP, 72, RAX, 8)
  a.xor32(RCX, RCX); a.load(RDX, RSP, _CMD as int, 8)
  a.xor32(R8, R8); a.xor32(R9, R9)
- k32(a, imps, "CreateProcessA"); a.mov_rr32(RSI, RAX)
+ k32(a,imps,"CreateProcessW");a.mov_rr32(RSI,RAX)
  a.test_(RDI, RDI); no_list = a.jcc_rel32(CC_E)
  a.patch_here(update_fail); a.mov_rr(RCX, RDI); k32(a, imps, "DeleteProcThreadAttributeList")
  a.patch_here(init_fail); a.mov_rr(RCX, RDI); a.call_pos(free_pos)
@@ -219,28 +262,11 @@ _close_handle(a *Asm, imps *Vec<str>):
  a.mov_rr32(RAX, RAX); a.test_(RAX, RAX); j_ok = a.jcc_rel32(CC_NE)
  a.mov_ri64(RBX, U64_MAX); a.patch_here(j_ok)
 
-emit_run_proc(a *Asm,imps *Vec<str>,alloc_pos,free_pos,quote uint) uint uses alloc:
+emit_run_proc(a *Asm,imps *Vec<str>,alloc_pos,free_pos,command uint) uint uses alloc:
  p = prolog(a, 3, RBX, RSI, RDI, _HANDLES+24)
  a.store(RSP, _EXIT as int, R9, 8) // Redirect flag until launch, then child exit status.
- a.test_(R8, R8); j_zero = a.jcc_rel32(CC_E)
- // Even one-byte arguments require a delimiter or final NUL.
- a.cmp_i(R8, 16383); j_count = a.jcc_rel32(CC_A)
- a.test_(RCX, RCX); j_ptrs = a.jcc_rel32(CC_E)
- a.test_(RDX, RDX); j_lens = a.jcc_rel32(CC_E)
- a.mov_rr(RBX, RCX); a.mov_rr(RSI, RDX); a.mov_rr(RDI, R8)
- a.mov_ri64(RCX, 32767); a.call_pos(alloc_pos); a.store(RSP, _CMD as int, RAX, 8)
- a.lea(R9, RAX, 32766); a.store(RSP, _END as int, R9, 8)
- a.mov_rr(RCX, RAX); a.xor32(R10, R10)
- lp = a.pos()
- a.store(RSP, _IDX as int, R10, 8)
- a.load_idx(RDX, RBX, R10, 3, 0, 8); a.load_idx(R8, RSI, R10, 3, 0, 8)
- a.call_pos(quote); a.test_(RAX, RAX); j_bad = a.jcc_rel32(CC_E)
- a.load(R10, RSP, _IDX as int, 8); a.add_i(R10, 1)
- a.cmp(R10, RDI); j_launch = a.jcc_rel32(CC_E)
- a.load(R9, RSP, _END as int, 8); a.cmp(RAX, R9); j_full = a.jcc_rel32(CC_AE)
- a.mov_ri64(RDX, 32); a.store(RAX, 0, RDX, 1)
- a.lea(RCX, RAX, 1); a.jmp_pos(lp)
- a.patch_here(j_launch); a.xor32(RDX, RDX); a.store(RAX, 0, RDX, 1)
+ a.call_pos(command);a.test_(RAX,RAX);j_bad=a.jcc_rel32(CC_E)
+ a.store(RSP,_CMD as int,RAX,8)
  _create_process(a, imps, alloc_pos, free_pos)
  a.test_(RAX, RAX); j_create = a.jcc_rel32(CC_E)
  a.mov_rr(RDI, RBX); a.mov_ri64(RBX, U64_MAX) // Preserve duplicate-close errors while waiting.
@@ -254,10 +280,10 @@ emit_run_proc(a *Asm,imps *Vec<str>,alloc_pos,free_pos,quote uint) uint uses all
  a.load(RCX, RSP, (_INFO+8) as int, 8); _close_handle(a, imps)
  a.load(RCX, RSP, _INFO as int, 8); _close_handle(a, imps)
  j_free = a.jmp_rel32()
- a.patch_here(j_bad); a.patch_here(j_full); a.patch_here(j_create); a.mov_ri64(RBX, U64_MAX)
+ a.patch_here(j_create);a.mov_ri64(RBX,U64_MAX)
  a.patch_here(j_free); a.load(RCX, RSP, _CMD as int, 8); a.call_pos(free_pos)
  a.mov_rr(RAX, RBX); j_done = a.jmp_rel32()
- a.patch_here(j_zero); a.patch_here(j_count); a.patch_here(j_ptrs); a.patch_here(j_lens)
+ a.patch_here(j_bad)
  a.mov_ri64(RAX, U64_MAX)
  a.patch_here(j_done); epilog(a, 3, RBX, RSI, RDI)
  p

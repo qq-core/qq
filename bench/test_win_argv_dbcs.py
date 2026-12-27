@@ -56,11 +56,14 @@ def build(qq, sdk, root):
 def execute(programs, runner, settings):
     # Start with a host-quoted command. Matching bugs in a parent and its
     # child can cancel out if we only check a round trip through the compiler.
-    expected = "".join(arg + "\n" for arg in ARGS).encode("cp932")
-    for exe in programs:
-        for mode in ("echo", "exec", "capture"):
-            p = subprocess.run([*runner, exe, mode, *ARGS], env=settings, capture_output=True, timeout=30)
-            assert (p.returncode, p.stdout, p.stderr) == (0, expected, b""), (exe, mode, p)
+    # The second command fits in 32766 UTF-16 units but exceeds 32766 CP932 bytes.
+    for args in (ARGS, ["x " + "表" * 17000, "last"]):
+        expected = "".join(arg + "\n" for arg in args).encode("cp932")
+        for exe in programs:
+            for mode in ("echo", "exec", "capture"):
+                p = subprocess.run([*runner, exe, mode, *args], env=settings, capture_output=True, timeout=30)
+                assert (p.returncode, p.stdout, p.stderr) == (0, expected, b""), (
+                    exe, mode, p.returncode, len(p.stdout), len(expected), p.stderr[:200])
     print("PASS Win64 CP932 argument parsing, exec and capture in development and release")
 
 

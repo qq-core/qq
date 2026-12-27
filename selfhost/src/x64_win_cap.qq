@@ -50,17 +50,17 @@ _emit_drain_stream(a *Asm, imps *Vec<str>, realloc_pos uint) uint:
  a.xor32(RAX, RAX); epilog(a, 3, RBX, RSI, RDI)
  p
 
-// Stack layout for emit_capture (frame size 464 bytes):
+// Stack layout for emit_capture (456 bytes before saved registers)
 // [0..80]   call args / shadow space
-// [80..192] STARTUPINFOEXA (112 bytes, StdInput@160, StdOutput@168, StdError@176, lpAttr@184)
+// [80..192] STARTUPINFOEXW (112 bytes, StdInput@160, StdOutput@168, StdError@176, lpAttr@184)
 // [192..216] PROCESS_INFORMATION (24 bytes, hProcess@192, hThread@200)
-// [216] cmd_buf, [224] cmd_end, [232] idx/size, [240] out_p, [248] max_b
+// [216] cmd_buf, [224] attribute list size, [232] out_p, [240] max_b
 // [256] out_r, [264] out_w, [272] err_r, [280] err_w, [288] exit_code / hThread_err
 // [296..320] inheritable handle list (3 x 8 bytes)
 // [320..376] st_out (56 bytes)
 // [376..432] st_err (56 bytes)
 // [432..456] SA (SECURITY_ATTRIBUTES: nLength=24, lpSD=0, bInherit=0)
-_START int = 80; _INFO int = 192; _CMD int = 216; _END int = 224; _IDX int = 232; _OUTP int = 240; _MAXB int = 248
+_START int=80;_INFO int=192;_CMD int=216;_ATTR_SIZE int=224;_OUTP int=232;_MAXB int=240
 _OR int = 256; _OW int = 264; _ER int = 272; _EW int = 280; _TH int = 288; _HLIST int = 296
 _STO int = 320; _STE int = 376; _SA int = 432
 _STDIN int = _START + 80; _STDOUT int = _START + 88; _STDERR int = _START + 96; _ATTR int = _START + 104
@@ -105,34 +105,18 @@ _dup_stdin(a *Asm, imps *Vec<str>) uint:
  failed
 
 // Win64 ABI: RCX=ptrs, RDX=lens, R8=argc, R9=max_b, [RSP+40]=out_p (before prolog) -> RAX=rc.
-pkg emit_capture(a *Asm,imps *Vec<str>,alloc_pos,realloc_pos,free_pos,quote uint) uint uses alloc:
+pkg emit_capture(a *Asm,imps *Vec<str>,alloc_pos,realloc_pos,free_pos,command uint) uint uses alloc:
  drain = _emit_drain_stream(a, imps, realloc_pos)
- // prolog saves 3 regs (24B) + RBP (8B) + ret (8B), then allocates 464B.
+ // prolog saves 3 regs (24B) + RBP (8B) + ret (8B), then allocates 456B.
  // 5th Win64 arg is at [RBP + 48] (16+32).
- p = prolog(a, 3, RBX, RSI, RDI, 464)
+ p=prolog(a,3,RBX,RSI,RDI,456)
  a.load(RAX, RBP, 48, 8); a.store(RSP, _OUTP, RAX, 8); a.store(RSP, _MAXB, R9, 8)
  a.test_(RAX, RAX); no_out = a.jcc_rel32(CC_E)
  a.xor32(R10, R10)
  for i..5: a.store(RAX, (i * 8) as int, R10, 8)
- a.test_(R8, R8); j_zero = a.jcc_rel32(CC_E)
- a.cmp_i(R8, 16383); j_count = a.jcc_rel32(CC_A)
- a.test_(RCX, RCX); j_ptrs = a.jcc_rel32(CC_E)
- a.test_(RDX, RDX); j_lens = a.jcc_rel32(CC_E)
- a.mov_rr(RBX, RCX); a.mov_rr(RSI, RDX); a.mov_rr(RDI, R8)
- a.mov_ri64(RCX, 32767); a.call_pos(alloc_pos); a.store(RSP, _CMD, RAX, 8)
- a.lea(R9, RAX, 32766); a.store(RSP, _END, R9, 8)
- a.mov_rr(RCX, RAX); a.xor32(R10, R10)
- arg_lp = a.pos()
- a.store(RSP, _IDX, R10, 8)
- a.load_idx(RDX, RBX, R10, 3, 0, 8); a.load_idx(R8, RSI, R10, 3, 0, 8)
- a.call_pos(quote); a.test_(RAX, RAX); j_bad = a.jcc_rel32(CC_E)
- a.load(R10, RSP, _IDX, 8); a.add_i(R10, 1)
- a.cmp(R10, RDI); j_quoted = a.jcc_rel32(CC_E)
- a.load(R9, RSP, _END, 8); a.cmp(RAX, R9); j_full = a.jcc_rel32(CC_AE)
- a.mov_ri64(RDX, 32); a.store(RAX, 0, RDX, 1)
- a.lea(RCX, RAX, 1); a.jmp_pos(arg_lp)
- a.patch_here(j_quoted); a.xor32(RDX, RDX); a.store(RAX, 0, RDX, 1)
- // Zero STARTUPINFOEXA + PROCESS_INFORMATION (80..216 = 17 qwords) and pipes/states/SA (256..456 = 25 qwords).
+ a.call_pos(command);a.test_(RAX,RAX);j_bad=a.jcc_rel32(CC_E)
+ a.store(RSP,_CMD,RAX,8)
+ // Zero STARTUPINFOEXW + PROCESS_INFORMATION (80..216 = 17 qwords) and pipes/states/SA (256..456 = 25 qwords).
  a.lea(RDI, RSP, _START); a.xor32(RAX, RAX); a.mov_ri64(RCX, 17)
  a.u8(0xf3); a.u8(0x48); a.u8(0xab) // rep stosq
  a.lea(RDI, RSP, _OR); a.mov_ri64(RCX, 25)
@@ -140,17 +124,17 @@ pkg emit_capture(a *Asm,imps *Vec<str>,alloc_pos,realloc_pos,free_pos,quote uint
  a.mov_ri64(RAX, 24); a.store(RSP, _SA, RAX, 4) // SA.nLength = 24, bInheritHandle = 0
  a.xor32(RBX, RBX) // bytes in _HLIST
  a.xor32(RDI, RDI) // attr list ptr
- a.xor32(RSI, RSI) // CreateProcessA result (0 unless launched)
+ a.xor32(RSI,RSI) // CreateProcessW result (0 unless launched)
  in_fail = _dup_stdin(a, imps)
  pe1 = _make_pipe(a, imps, _OR, _OW, _STDOUT)
  pe2 = _make_pipe(a, imps, _ER, _EW, _STDERR)
  // Build PROC_THREAD_ATTRIBUTE_HANDLE_LIST with stdin (if any), stdout & stderr write ends.
- a.store(RSP, _IDX, RDI, 8)
- a.xor32(RCX, RCX); a.mov_ri64(RDX, 1); a.xor32(R8, R8); a.lea(R9, RSP, _IDX)
+ a.store(RSP,_ATTR_SIZE,RDI,8)
+ a.xor32(RCX,RCX);a.mov_ri64(RDX,1);a.xor32(R8,R8);a.lea(R9,RSP,_ATTR_SIZE)
  k32(a, imps, "InitializeProcThreadAttributeList")
- a.load(RCX, RSP, _IDX, 8); a.test_(RCX, RCX); sz_fail = a.jcc_rel32(CC_E)
+ a.load(RCX,RSP,_ATTR_SIZE,8);a.test_(RCX,RCX);sz_fail=a.jcc_rel32(CC_E)
  a.call_pos(alloc_pos); a.mov_rr(RDI, RAX)
- a.mov_rr(RCX, RDI); a.mov_ri64(RDX, 1); a.xor32(R8, R8); a.lea(R9, RSP, _IDX)
+ a.mov_rr(RCX,RDI);a.mov_ri64(RDX,1);a.xor32(R8,R8);a.lea(R9,RSP,_ATTR_SIZE)
  k32(a, imps, "InitializeProcThreadAttributeList"); a.mov_rr32(RAX, RAX)
  a.test_(RAX, RAX); init_fail = a.jcc_rel32(CC_E)
  a.store(RSP, _ATTR, RDI, 8)
@@ -166,7 +150,7 @@ pkg emit_capture(a *Asm,imps *Vec<str>,alloc_pos,realloc_pos,free_pos,quote uint
  a.lea(RAX, RSP, _START); a.store(RSP, 64, RAX, 8)
  a.lea(RAX, RSP, _INFO); a.store(RSP, 72, RAX, 8)
  a.xor32(RCX, RCX); a.load(RDX, RSP, _CMD, 8); a.xor32(R8, R8); a.xor32(R9, R9)
- k32(a, imps, "CreateProcessA"); a.mov_rr32(RSI, RAX)
+ k32(a,imps,"CreateProcessW");a.mov_rr32(RSI,RAX)
  a.patch_here(upd_fail); a.mov_rr(RCX, RDI); k32(a, imps, "DeleteProcThreadAttributeList")
  a.patch_here(init_fail); a.mov_rr(RCX, RDI); a.call_pos(free_pos)
  a.patch_here(sz_fail)
@@ -235,11 +219,11 @@ pkg emit_capture(a *Asm,imps *Vec<str>,alloc_pos,realloc_pos,free_pos,quote uint
  a.mov_ri64(RBX, _RC_IO); j_pe_done = a.jmp_rel32()
  a.patch_here(create_fail)
  _close_if(a, imps, _OR); _close_if(a, imps, _ER)
- a.patch_here(j_bad); a.patch_here(j_full); a.mov_ri64(RBX, U64_MAX)
+ a.mov_ri64(RBX,U64_MAX)
  a.patch_here(j_free_cmd); a.patch_here(j_th_done); a.patch_here(j_err_free); a.patch_here(j_pe_done)
  a.load(RCX, RSP, _CMD, 8); a.call_pos(free_pos)
  a.mov_rr(RAX, RBX); j_done = a.jmp_rel32()
- a.patch_here(no_out); a.patch_here(j_zero); a.patch_here(j_count); a.patch_here(j_ptrs); a.patch_here(j_lens)
+ a.patch_here(no_out);a.patch_here(j_bad)
  a.mov_ri64(RAX, U64_MAX)
  a.patch_here(j_done); epilog(a, 3, RBX, RSI, RDI)
  p

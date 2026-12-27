@@ -1,8 +1,13 @@
-/// Decode GetCommandLineA once. The result stays borrowed for the process
-/// lifetime. The current ANSI input bound keeps packed offsets within 16 bits.
+/// Decode GetCommandLineW once. The result stays borrowed for the process
+/// lifetime. Packed byte offsets can exceed 16 bits for a UTF-8 system code page.
 import x64_asm.*; import x64_rt_linux.*; import x64_rt_win: k32
 
 pkg const ARG_FRAME=56
+
+// CreateProcess limits the line including NUL to 32767 UTF-16 code units.
+// A unit can expand to three bytes in the active code page.
+pkg const CMD_UNITS=32766
+pkg const CMD_BYTES=3*CMD_UNITS+1
 
 // A DBCS trail byte can be 0x5c or itself look like a lead byte. Copy each
 // pair together so its second byte never counts as command-line punctuation.
@@ -27,7 +32,7 @@ pkg copy_multibyte(a *Asm,imps *Vec<str>,lp uint,parse bool) uses alloc:
 // RBX is the input cursor, RSI the output base, RDI the output cursor.
 // R8 counts arguments, R9 tracks quotation and R10 counts preceding backslashes.
 _parse(a *Asm,imps *Vec<str>):
- a.xor32(R8, R8); a.store(RDX, 0, R8, 2)
+ a.xor32(R8,R8);a.store(RDX,0,R8,4)
  skip = a.pos()
  a.load(R11, RBX, 0, 1); a.test_(R11, R11); j_end = a.jcc_rel32(CC_E)
  a.cmp_i(R11, 32); j_space = a.jcc_rel32(CC_E)
@@ -60,25 +65,40 @@ _parse(a *Asm,imps *Vec<str>):
  a.patch_here(j_nul); a.patch_here(j_delim); a.patch_here(j_tab)
  a.xor32(RAX, RAX); a.store(RDI, 0, RAX, 1); a.add_i(RDI, 1)
  a.mov_rr(RAX, RDI); a.sub(RAX, RSI); a.add_i(R8, 1)
- a.store_idx(RDX, R8, 1, 0, RAX, 2); a.jmp_pos(skip)
+ a.store_idx(RDX,R8,2,0,RAX,4);a.jmp_pos(skip)
  a.patch_here(j_end)
+
+// Convert the command line and environment to the process code page.
+// RBX points to UTF-16 data and RSI gives its length in units or -1 for a
+// terminated string. RDI and [RSP+40] hold the destination and byte capacity.
+pkg from_wide(a *Asm,imps *Vec<str>,size_query bool):
+ a.xor32(RCX,RCX);a.xor32(RDX,RDX);a.mov_rr(R8,RBX);a.mov_rr(R9,RSI)
+ a.store(RSP,32,if size_query: RCX else: RDI,8)
+ if size_query: a.store(RSP,40,RCX,8)
+ a.store(RSP,48,RCX,8);a.store(RSP,56,RCX,8)
+ k32(a,imps,"WideCharToMultiByte");a.mov_rr32(RAX,RAX)
 
 /// Startup owns 40 bytes of data for the packed strings, offsets, count and OS-authenticated exe path.
 /// Called within the startup frame, which saves RBX, RSI and RDI.
-collect(a *Asm, imps *Vec<str>, off, alloc_pos uint) uses alloc:
- k32(a, imps, "GetCommandLineA"); a.test_(RAX, RAX); j_nil = a.jcc_rel32(CC_E)
- a.mov_rr(RBX, RAX); a.xor32(RSI, RSI)
- scan = a.pos()
- a.load_idx(RAX, RBX, RSI, 0, 0, 1); a.test_(RAX, RAX); j_alloc = a.jcc_rel32(CC_E)
- a.add_i(RSI, 1); a.cmp_i(RSI, 32767); a.jcc_pos(CC_B, scan)
- j_long = a.jmp_rel32()
- // At most ceil(n/2) arguments, one extra offset and n+1 bytes of strings.
- a.patch_here(j_alloc); a.lea_idx(RCX, RSI, RSI, 0, 5); a.call_pos(alloc_pos)
- a.mov_rr(RDX, RAX); a.lea_idx(RSI, RDX, RSI, 0, 4); a.mov_rr(RDI, RSI)
+collect(a *Asm,imps *Vec<str>,off,alloc_pos,free_pos uint) uses alloc:
+ k32(a,imps,"GetCommandLineW");a.test_(RAX,RAX);missing=a.jcc_rel32(CC_E)
+ a.mov_rr(RBX,RAX);a.mov_ri64(RSI,U64_MAX)
+ from_wide(a,imps,true)
+ a.test_(RAX,RAX);empty=a.jcc_rel32(CC_E)
+ a.cmp_i(RAX,CMD_BYTES as int);large=a.jcc_rel32(CC_A)
+ // For n bytes including NUL there are at most floor(n/2) arguments.
+ // Put the 4-byte offsets first. Unquoting in place never grows the text.
+ a.store(RSP,40,RAX,8);a.lea_idx(RCX,RAX,RAX,1,4);a.call_pos(alloc_pos)
+ a.store(RSP,64,RAX,8);a.load(RCX,RSP,40,8);a.lea_idx(RDI,RAX,RCX,1,4)
+ from_wide(a,imps,false)
+ a.load(RDX,RSP,64,8);a.load(RCX,RSP,40,8);a.cmp(RAX,RCX);failed=a.jcc_rel32(CC_NE)
+ a.mov_rr(RBX,RDI);a.mov_rr(RSI,RDI)
  _parse(a,imps)
  lea_glob(a, RCX, off); a.store(RCX, 0, RSI, 8)
  a.store(RCX, 8, RDX, 8); a.store(RCX, 16, R8, 8)
- a.patch_here(j_nil); a.patch_here(j_long)
+ done=a.jmp_rel32()
+ a.patch_here(failed);a.mov_rr(RCX,RDX);a.call_pos(free_pos)
+ a.patch_here(missing);a.patch_here(empty);a.patch_here(large);a.patch_here(done)
  // Resolve the OS-authenticated executable path for argv(0), matching Linux /proc/self/exe.
  a.mov_ri64(RCX, 32768); a.call_pos(alloc_pos); a.mov_rr(RBX, RAX)
  a.xor32(RCX, RCX); a.mov_rr(RDX, RBX); a.mov_ri64(R8, 32768)
@@ -101,7 +121,7 @@ emit_arg(a *Asm, off uint) uint uses alloc:
  a.load(RAX, R10, 24, 8); a.ret_()
  a.patch_here(j_not0); a.patch_here(j_no_exe)
  a.load(R9, R10, 8, 8); a.load(RAX, R10, 0, 8)
- a.load_idx(R8, R9, RCX, 1, 0, 2); a.load_idx(RDX, R9, RCX, 1, 2, 2)
+ a.load_idx(R8,R9,RCX,2,0,4);a.load_idx(RDX,R9,RCX,2,4,4)
  a.add(RAX, R8); a.sub(RDX, R8); a.sub_i(RDX, 1); a.ret_()
  a.patch_here(j_missing); a.xor32(RAX, RAX); a.xor32(RDX, RDX); a.ret_()
  p
