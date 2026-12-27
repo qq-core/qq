@@ -276,7 +276,17 @@ pub(super) fn indexed_scalar_row(
         || cs.glob_mut | cs.close_p | cs.reset_p | cs.close_borrow | cs.must_close | cs.invoke_p != 0
         || sum.slot_facts(cs, i + 1) != Default::default() { return false; }
     let mut budget = 192;
-    args.iter().all(|a| read::expr(c, facts, a.value, 0, &mut budget, true))
+    args.iter().all(|a| {
+        // A direct address does not load its slot or evaluate a projection.
+        if let Expr::AddrOf(id) = *arena.get_expr(a.value).0 {
+            let ty = c.ty_of(id);
+            return matches!(arena.get_expr(id).0, Expr::Ident(_))
+                && matches!(c.expr_res.get(&id), Some(ExprRes::Local(_)))
+                && (is_scalar_ty(c, ty)
+                    || matches!(c.types.get(ty), Ty::Array { inner, .. } if is_scalar_ty(c, *inner)));
+        }
+        read::expr(c, facts, a.value, 0, &mut budget, true)
+    })
 }
 
 // An indexed view copy records the projected input and its whole parameter.

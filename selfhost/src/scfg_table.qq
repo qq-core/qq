@@ -338,7 +338,15 @@ pkg indexed_scalar_row(sm *Sema,sum const *ScfgSum,op ScfgOp,pi,ty uint) bool:
  if ((cs.mut_p|cs.scalar_mut) & (1<<(pi+1)))!=0: return false
  budget=192
  for i..e.ival:
-  if sm.fparams[f.par_s+i].has_def||!read_expr(sm,sm.ctx.cargs[e.d+i].val,0,&budget,true): return false
+  if sm.fparams[f.par_s+i].has_def: return false
+  id=sm.ctx.cargs[e.d+i].val;arg=sm.ctx.exprs[id]
+  if arg.kind==EK_ADDROF:
+   // A direct address only identifies the slot.
+   if sm.ctx.exprs[arg.a].kind!=EK_IDENT: return false
+   info=sm.einfo[arg.a];t=info.ty
+   if info.rk!=RK_LOCAL||t>=sm.tys.len: return false
+   if !is_scalar_ty(sm,t)&&!(sm.tys[t].kind==K_ARRAY&&is_scalar_ty(sm,sm.tys[t].a)): return false
+  elif !read_expr(sm,id,0,&budget,true): return false
  true
 
 // A view copy records the field and its whole input. Keep both for

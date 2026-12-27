@@ -1,7 +1,46 @@
 """Check which parts of a copied record can be observed by the callee."""
 
 
+def indexed_row_outputs():
+    decl = """import std/vec
+struct Row: name str,n uint
+struct Table: rows Vec<Row>
+slot(t *Table) uint uses alloc:
+ t.rows.push(Row{})
+ 0
+"""
+    store = decl + """take(t *Table,r Row,p *uint) uses alloc:
+ t.rows.clear()
+ *p=r.n
+f(t *Table) uses alloc:
+ result uint=0
+"""
+    for label, args, conflict in (
+        ("local_address", "t,t.rows[0],&result", False),
+        ("named", "p=&result,t=t,r=t.rows[0]", False),
+        ("indexed_address", "t,t.rows[0],&t.rows[slot(t)].n", (20, ("E130", 20))),
+        ("retained_address", "t,t.rows[0],&t.rows[0].n", True),
+    ):
+        yield "indexed_row_" + label, store + f" take({args})\n", conflict
+    payload = store.replace("*p=r.n", "*p=r.n+(r.name[0] as uint)")
+    yield "indexed_row_backing", payload + " take(t,t.rows[0],&result)\n", True
+    duplicate = store.replace("p *uint", "p,q *uint").replace("*p=r.n", "*p=r.n\n *q=r.n")
+    yield "indexed_row_duplicate", duplicate + " take(t,t.rows[0],&result,&result)\n", True
+    array = store.replace("p *uint", "p *uint[2]").replace("*p=r.n", "(*p)[0]=r.n")
+    array = array.replace("result uint=0", "result uint[2]")
+    yield "indexed_row_array", array + " take(t,t.rows[0],&result)\n", False
+    shared = array.replace("p *uint[2]", "p *uint[2],q *uint")
+    shared = shared.replace("(*p)[0]=r.n", "(*p)[0]=r.n\n *q=r.n")
+    shared += " saved=&result[0]\n take(t,t.rows[0],&result,saved)\n"
+    yield "indexed_row_array_interior", shared, True
+    for label, dest, conflict in (("same", "result", True), ("separate", "other", False)):
+        yield "indexed_row_saved_" + label, duplicate + (
+            f" other uint=0\n saved=&{dest}\n take(t,t.rows[0],saved,&result)\n"
+        ), conflict
+
+
 def indexed_scalar_rows():
+    yield from indexed_row_outputs()
     row = """import std/vec
 struct Row: name str,n uint
 struct Table: rows Vec<Row>,n uint
