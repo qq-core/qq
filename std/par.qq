@@ -351,27 +351,27 @@ join<A,B,R1,R2>(p const *sync.Pool,f1 fn(A) R1,a1 A,f2 fn(B) R2,a2 B) (R1,R2) us
  r1=mem.uninit<R1>(); r2=mem.uninit<R2>()
  _join_uninit(p,f1,a1,f2,a2,&r1,&r2)
  (r1.take_live(),r2.take_live())
-struct AddArg: lk SharedLock<uint>, n uint
-struct SumCtx: scale uint
-struct RpcReq: x uint, reply OneShot<uint>
+struct _AddArg: lk SharedLock<uint>, n uint
+struct _SumCtx: scale uint
+struct _RpcReq: x uint, reply OneShot<uint>
 
-_inc_lock(a AddArg) uses alloc sync { for _..a.n { g=a.lk.lock(); g.set(g.get()+1) } }
-_rpc_srv(r RpcReq) uses alloc sync { _=r.reply.send(r.x*3+1) }
+_inc_lock(a _AddArg) uses alloc sync { for _..a.n { g=a.lk.lock(); g.set(g.get()+1) } }
+_rpc_srv(r _RpcReq) uses alloc sync { _=r.reply.send(r.x*3+1) }
 
 test "par go, Scope, Locked, Shared, SharedLock, OneShot, map, reduce, join2":
  f=go(|x| x*x,12)?; assert(f.join()==144)
  sl=shared_lock<uint>(0)
  if true:
   sc=scope()
-  for _..2: sc.go(_inc_lock,AddArg{lk=sl.clone() n=250})?
+  for _..2: sc.go(_inc_lock,_AddArg{lk=sl.clone() n=250})?
   sc.wait(); sc.wait(); assert(sl.get()==500&&sl.strong_count()==1)
-  for _..2: sc.go(_inc_lock,AddArg{lk=sl.clone() n=250})?
+  for _..2: sc.go(_inc_lock,_AddArg{lk=sl.clone() n=250})?
  assert(sl.get()==1000&&sl.strong_count()==1)
  lk=locked<uint>(10); if true { g=lk.lock(); g.set(g.get()+32) }
  assert(lk.get()==42&&lk.swap(99)==42&&lk.get()==99)
  v=vec.new<uint>(); v.push(7); v.push(13); sh=shared(v); sh2=sh.clone()
  assert(sh.strong_count()==2&&sh2.as_ref().get(0)==7&&sh.as_ref().get(1)==13)
- os=oneshot<uint>(); rt=go_void(_rpc_srv,RpcReq{x=14 reply=os.clone()})?
+ os=oneshot<uint>(); rt=go_void(_rpc_srv,_RpcReq{x=14 reply=os.clone()})?
  assert((os.recv()??0)==43); _=rt.join()
  p=sync.pool_new(4)?; src uint[16]; dst uint[16]; for i..16: src[i]=i+1
  map(&p,src[..],dst[..],|x| x*x); assert(dst[0]==1&&dst[15]==256)
@@ -380,14 +380,14 @@ test "par go, Scope, Locked, Shared, SharedLock, OneShot, map, reduce, join2":
  mapped=[old.clone(),old.clone()]
  map(&p,input,mapped[..],|x| shared(x))
  assert(old.strong_count()==1 && mapped[0].get()==1 && mapped[1].get()==2)
- tot=reduce(&p,100,SumCtx{scale=2},|lo,hi,c| { s=0; for i in lo..hi { s+=(i+1)*c.scale }; s },|a,b| a+b,0)
+ tot=reduce(&p,100,_SumCtx{scale=2},|lo,hi,c| { s=0; for i in lo..hi { s+=(i+1)*c.scale }; s },|a,b| a+b,0)
  r1,r2=join(&p,|x| x*x,9,|y| y*y,11); assert(tot==10100&&r1==81&&r2==121); p.close()
 
-struct FibArg: p_raw,n uint
-_pfib(a FibArg) uint uses alloc sync:
+struct _FibArg: p_raw,n uint
+_pfib(a _FibArg) uint uses alloc sync:
  if a.n<=1: return a.n
  p=trust { a.p_raw as const *sync.Pool }
- x,y=join(p,_pfib,FibArg{p_raw=a.p_raw n=a.n-1},_pfib,FibArg{p_raw=a.p_raw n=a.n-2})
+ x,y=join(p,_pfib,_FibArg{p_raw=a.p_raw n=a.n-1},_pfib,_FibArg{p_raw=a.p_raw n=a.n-2})
  x+y
 _drop_os(os OneShot<uint>) uses alloc io sync { sleep_ns(2_000_000) }
 _drop_os_now(os OneShot<uint>) uses alloc sync {}
@@ -396,8 +396,8 @@ _take_once(os OneShot<Shared<uint>>) uint uses sync:
  os.close(); 0
 
 test "par recursive join2, OneShot close wakeup, chunk overflow":
- p1=sync.pool_new(1)?; assert(_pfib(FibArg{p_raw=(&p1) as uint n=12})==144); p1.wait(); p1.close()
- p2=sync.pool_new(2)?; assert(_pfib(FibArg{p_raw=(&p2) as uint n=12})==144); p2.wait()
+ p1=sync.pool_new(1)?; assert(_pfib(_FibArg{p_raw=(&p1) as uint n=12})==144); p1.wait(); p1.close()
+ p2=sync.pool_new(2)?; assert(_pfib(_FibArg{p_raw=(&p2) as uint n=12})==144); p2.wait()
  os1=oneshot<uint>(); t1=go_void(_drop_os,os1.clone())?
  if _=os1.recv(): assert(false)
  _=t1.join()
@@ -411,7 +411,7 @@ test "par recursive join2, OneShot close wakeup, chunk overflow":
   prev=0
   for c..64 { lo,hi=_chunk_bounds(big,64,c); assert(lo==prev&&hi>lo); prev=hi }
   assert(prev==big)
- assert(reduce(&p2,1<<62,SumCtx{scale=1},|lo,hi,_c| hi-lo,|a,b| a+b,0)==(1<<62)); p2.close()
+ assert(reduce(&p2,1<<62,_SumCtx{scale=1},|lo,hi,_c| hi-lo,|a,b| a+b,0)==(1<<62)); p2.close()
 
 _read_share(v Shared<uint>,seen SharedLock<uint>):
  move || { g=seen.lock(); g.set(g.get()+v.get()) }
@@ -422,7 +422,7 @@ test "par moving a pool keeps queued jobs alive until scope exit":
  if true:
   p=sync.pool_new(1)?
   assert(pool_submit(&p,|g OneShot<uint>| { _=g.recv() },gate.clone()))
-  assert(pool_submit(&p,_rpc_srv,RpcReq{x=3 reply=done.clone()}))
+  assert(pool_submit(&p,_rpc_srv,_RpcReq{x=3 reply=done.clone()}))
   moved=p; assert(moved.size()==1)
   gate.cancel()
  assert((done.try_recv()??0)==10)
@@ -469,10 +469,10 @@ test "OneShot competing receivers transfer a sent owner once":
 
 struct _PrepareAdd: amount Shared<uint>, total SharedLock<uint>
 
-_prepare_add(job _PrepareAdd) AddArg uses alloc sync:
+_prepare_add(job _PrepareAdd) _AddArg uses alloc sync:
  // Count preparation even when the caller discards the result.
- _inc_lock(AddArg{job.total.clone(),1})
- AddArg{job.total.clone(),job.amount.get()}
+ _inc_lock(_AddArg{job.total.clone(),1})
+ _AddArg{job.total.clone(),job.amount.get()}
 
 test "par transfers a joined result to a scoped worker and closes an unclaimed result":
  amount=shared(3)

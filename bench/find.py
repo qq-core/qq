@@ -233,16 +233,18 @@ pkg Box.hidden() uint: HIDDEN
     # Variadic `qq std <m1> <m2> ...` (text + JSON, dedup, clean public view, --all, errors).
     multi_txt = run("std", "http", "json", "par", std=std)
     assert "# dir: " in multi_txt and "\nhttp.qq\n" in multi_txt and "\njson.qq\n" in multi_txt and "\npar.qq\n" in multi_txt, multi_txt[:400]
-    assert "struct SharedLock<T>:" in multi_txt and "ArcLockBox" not in multi_txt and "AddArg" not in multi_txt and "FibArg" not in multi_txt
+    internal_par = {"ArcBox", "ArcLockBox", "VoidJob", "_AddArg", "_FibArg", "_SumCtx", "_RpcReq"}
+    assert "struct SharedLock<T>:" in multi_txt
+    assert all(name not in multi_txt for name in internal_par)
     assert "RState" not in multi_txt and "/// RFC 9112 HTTP/1.1" in multi_txt and "/// Structured & data-parallel" in multi_txt
     par_all = run("std", "par", "--all", std=std)
-    assert "ArcLockBox" in par_all and "AddArg" in par_all
+    assert all(name in par_all for name in internal_par)
     multi_json = run("std", "std/json.qq", "par", "json", "--json", std=std)
     assert [m["name"] for m in multi_json["modules"]] == ["json", "par"], multi_json
     assert "doc" in multi_json["modules"][0] and "doc" in multi_json["modules"][1]
     par_structs = {s["name"]: s for s in multi_json["modules"][1]["structs"]}
     assert "SharedLock" in par_structs and par_structs["SharedLock"].get("opaque") is True and "fields" not in par_structs["SharedLock"]
-    assert not (par_structs.keys() & {"ArcBox", "ArcLockBox", "AddArg", "FibArg", "VoidJob"})
+    assert not (par_structs.keys() & internal_par)
     for bad_mod, want_rc in (("../etc/passwd", 2), ("no_such_module_xyz", 1)):
         p = subprocess.run([qq, "std", "json", bad_mod], cwd=wd,
                            env=dict(os.environ, QQ_STD=str(std)), capture_output=True, text=True, timeout=8)
