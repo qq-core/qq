@@ -594,27 +594,9 @@ def _verify_update_json(qq: Path, tmp: Path, env: dict[str, str]) -> int:
 
 
 def _verify_windows_capture(qq: Path, tmp: Path, env: dict[str, str]) -> int:
-    src = tmp / "capture fixture.qq"
-    exe = src.with_suffix(".exe")
-    shutil.copyfile(ROOT / "bench" / "windows_capture_fixture.qq", src)
-    result = _run(
-        [str(qq), "build", "-t", "x86_64-windows", "--release", "--strict-borrows",
-         "--verify-output", str(src), "-o", str(exe)],
-        cwd=tmp,
-        env=env,
-    )
-    if result.returncode:
-        print(f"FAIL installed qq build for Windows capture: rc={result.returncode}\n"
-              f"{result.stdout}\n{result.stderr}", file=sys.stderr)
-        return 1
-    result = _run([str(exe), "parent", str(exe)], cwd=tmp, env=env, timeout=30.0)
-    expected = "capture argc and streams agree"
-    if result.returncode or result.stdout != expected + "\n" or result.stderr:
-        print(f"FAIL installed qq Windows capture: rc={result.returncode}\n"
-              f"stdout={result.stdout!r}\nstderr={result.stderr!r}", file=sys.stderr)
-        return 1
-    print("  PASS  Windows capture preserves arguments, streams and exit code")
-    return 0
+    from windows_capture_check import check_capture
+
+    return check_capture(qq, ROOT / "bench" / "windows_capture_fixture.qq", tmp, env, _run)
 
 
 def cmd_verify_windows_selfhost(qq: Path) -> int:
