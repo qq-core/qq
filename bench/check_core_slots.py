@@ -207,6 +207,24 @@ main() uses mem panic alloc:
  i=nondet_uint()&({width}-1)
  assert(contents[1+i]==(value>>(8*i)) as byte)
 """
+# The interleaving scan uses a small count. Check the full admission limit
+# and preserve every live bit under sealing in the uncontended case.
+GATE_WORD = """import _core_unsafe as raw
+extern nondet_uint() uint uses mem
+main() uses mem sync panic:
+ start=nondet_uint()
+ closed uint=1<<63
+ g=raw.word_new(start)
+ allow=start<closed-1
+ assert(raw.enter(&g)==allow)
+ live=start+(allow as uint)
+ assert(raw.word_load(&g)==live)
+ raw.seal(&g)
+ want=if live<closed: live+closed else: live
+ assert(raw.word_load(&g)==want)
+ raw.seal(&g)
+ assert(!raw.enter(&g)&&raw.word_load(&g)==want)
+"""
 # The host builtins are opaque to some CBMC releases. Snapshot before
 # storing to model rotation. Stage 0 also moves 24-byte arena descriptors.
 COPY = """static void *slot_move(void *dst, const void *src, size_t n) {
@@ -229,13 +247,34 @@ TRAP = """static _Noreturn void qq_trap(uint32_t c) {
 }"""
 
 
-def model(text):
+# In one thread, load and compare-exchange see the actual current word.
+# The emitted gate code still decides whether to admit, retry or seal.
+ATOMIC_WORD = """static uint64_t word_load(uint64_t address) {
+ return *(const uint64_t *)(uintptr_t)address;
+}
+static uint64_t word_compare(uint64_t address, uint64_t expected, uint64_t desired) {
+ uint64_t *p=(uint64_t *)(uintptr_t)address;
+ uint64_t old=*p;
+ if (old==expected) *p=desired;
+ return old;
+}
+#define qq_at_ld(p) word_load(p)
+#define qq_cas(p,e,d) word_compare(p,e,d)
+"""
+
+
+def model(text, gate=False):
     text, copies = re.subn(r"^#define memcpy __builtin_memcpy\n#define memmove __builtin_memmove$",
                            COPY, text, flags=re.M)
     text, traps = re.subn(r"^QQ_COLD static _Noreturn void qq_trap\(uint32_t c\) ?\{.*\}$",
                           TRAP, text, flags=re.M)
     if (copies, traps) != (1, 1) or "qq_trap(1)" not in text or text.count('QQ_SYM("nondet_uint")') != 1:
         raise ValueError("unrecognized C11 runtime or missing assertion")
+    if gate:
+        text, atomic = re.subn(r'^extern .*QQ_SYM\("nondet_uint"\);$',
+                               lambda m: ATOMIC_WORD + m[0], text, flags=re.M)
+        if atomic != 1 or any(text.count(op + "(") < 3 for op in ("qq_at_ld", "qq_cas")):
+            raise ValueError("unrecognized C11 gate operations")
     return re.sub(r"signal\(SIGPIPE, ?SIG_IGN\);", "", text)
 
 
@@ -248,17 +287,18 @@ def check(folder, qq, flags, name, source):
 
     (folder / "main.qq").write_text(source, encoding="utf-8")
     run(qq, "build", "-t", "c11", "--release", *flags, "-o", "driver.c", "main.qq")
-    c = model((folder / "driver.c").read_text(encoding="utf-8"))
+    gate = name == "gate_word"
+    c = model((folder / "driver.c").read_text(encoding="utf-8"), gate=gate)
     (folder / "model.c").write_text(c, encoding="utf-8")
     # Arena and writer setup can copy 24-byte descriptors.
     # Require the unwinding assertion for every loop.
     unwind = ("--unwind", "26" if name == "arena" else "18")
     append = name.startswith("append_")
-    if append:
-        unwind = ("--unwind", "10", "--unwindset", "slot_move.0:26,slot_move.1:26")
+    if append or gate:
+        unwind = ("--unwind", "3" if gate else "10", "--unwindset", "slot_move.0:26,slot_move.1:26")
     # SAT avoids long array reasoning for symbolic permutations and heap copies.
-    sat = append or name in ("reverse", "rotate", "owner_rotate", "keys_f32", "keys_f64", "arena")
-    solver = () if sat else ("--z3",)
+    sat = gate or append or name in ("reverse", "rotate", "owner_rotate", "keys_f32", "keys_f64", "arena")
+    solver = ("--slice-formula",) if gate else () if sat else ("--z3",)
     data = json.loads(run("cbmc", "model.c", *unwind, "--unwinding-assertions",
                           "--memory-leak-check", "--bounds-check", "--pointer-check", "--pointer-overflow-check",
                           "--div-by-zero-check", "--signed-overflow-check", *solver, "--json-ui"))
@@ -292,6 +332,7 @@ def main():
             check(folder, compiler, flags, "zero_owner", ZERO_OWNER)
             check(folder, compiler, flags, "owner_rotate", OWNER_ROTATE)
             check(folder, compiler, flags, "arena", ARENA)
+            check(folder, compiler, flags, "gate_word", GATE_WORD)
             for width in (2, 4, 8):
                 bits = width * 8
                 for cap, capacity_check in (
