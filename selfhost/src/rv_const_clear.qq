@@ -14,7 +14,7 @@ pkg emit(g *RGen, n uint) uses alloc:
  if n < 4 { for i..n: g.a.sb(ZERO, A0, i as int); return }
  align = if g.a.rv64 && n >= 8: 8 else: 4
  g.a.andi(T5, A0, (align - 1) as int); slow = g.a.b_fwd(BR_NE, T5, ZERO)
- emit_zero(g, A0, n)
+ emit_zero(g,A0,n,0)
  done = g.a.j_fwd(); g.a.patch_j_here(slow)
  // Align up by zero or one byte. The edge writes cover either residue.
  g.a.andi(T5, A0, 1); g.a.add(T5, A0, T5)

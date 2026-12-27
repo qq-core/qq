@@ -1,0 +1,24 @@
+/// Restore shared emitter state before a conservative RV32 branch pass.
+import rv_common.*
+
+struct Mark:
+ words,fixups,epilog_n,max_saved,tcur,tmax,tpin,a0_off,a0_sz uint
+ overflow bool
+ loop_depth word
+ clean_n,loops_n,brks_n,cnts_n uint
+ err str
+
+pkg capture(g *RGen) Mark:
+ Mark{
+  words=g.a.words.len fixups=g.a.fixups.len epilog_n=g.epilog_n
+  max_saved=g.max_saved tcur=g.tcur tmax=g.tmax tpin=g.tpin
+  a0_off=g.a.a0_off a0_sz=g.a.a0_sz overflow=g.a.overflow loop_depth=g.a.loop_depth
+  clean_n=g.clean.len loops_n=g.loops.len brks_n=g.brks.len cnts_n=g.cnts.len err=g.err
+ }
+
+pkg rewind(g *RGen,m Mark):
+ g.a.words.len=m.words;g.a.fixups.len=m.fixups;g.a.loop_depth=m.loop_depth
+ g.a.overflow=false;g.a.short_br=false
+ g.epilog_n=m.epilog_n;g.max_saved=m.max_saved;g.tcur=m.tcur;g.tmax=m.tmax;g.tpin=m.tpin
+ g.a.a0_off=m.a0_off;g.a.a0_sz=m.a0_sz;g.clean.len=m.clean_n;g.loops.len=m.loops_n
+ g.brks.len=m.brks_n;g.cnts.len=m.cnts_n;g.err=m.err

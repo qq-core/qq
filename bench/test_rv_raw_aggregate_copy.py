@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Check aggregate copy lowering on raw and Linux RISC-V targets."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from emu_smoke import HAS_UNICORN, run_elf_rv64, run_raw_rv32_kernel, run_raw_rv64_kernel
+
+ROOT = Path(__file__).resolve().parents[1]
+SIZES = (1, 2, 3, 4, 7, 8, 15, 16, 23, 24, 25, 31, 32)
+
+
+def program():
+    cases = ["payload(row, i uint) byte: (row * 53 + i * 29 + 17) as byte\n"]
+    for n in SIZES:
+        # An odd stride covers every residue modulo eight in eight rows.
+        suffix = 1 if n % 2 else 2
+        cases.append(f"""
+struct Row{n}:
+ before byte
+ value byte[{n}]
+ after byte[{suffix}]
+
+copy{n}(s const *Row{n}, d *Row{n}) uses mem:
+ (*d).value = (*s).value
+
+check{n}() uses mem:
+ sources Row{n}[8]
+ results Row{n}[8]
+ for s..8:
+  for j..{n}: sources[s].value[j] = payload(s, j)
+ for d..8:
+  results[d].before = 41
+  for j..{suffix}: results[d].after[j] = (113 + j) as byte
+ for s..8:
+  for d..8:
+   copy{n}(&sources[s], &results[d])
+   assert(results[d].before == 41)
+   for j..{suffix}: assert(results[d].after[j] == (113 + j) as byte)
+   for j..{n}: assert(results[d].value[j] == payload(s, j))
+""")
+    # BI_STORE receives the aggregate load as a runtime pointer. The source and
+    # destination deliberately overlap by two bytes and have byte alignment.
+    cases.append("""
+struct AliasRow:
+ value byte[3]
+
+check_overlap() uses mem:
+ buf byte[8]
+ for i..8: buf[i] = (i + 1) as byte
+ trust:
+  src = buf.ptr as const *AliasRow
+  dst = (buf.ptr + 1) as *AliasRow
+  store(dst, load(src))
+ assert(buf[0] == 1 && buf[1] == 1 && buf[2] == 2 && buf[3] == 3)
+ assert(buf[4] == 5 && buf[5] == 6 && buf[6] == 7 && buf[7] == 8)
+""")
+    # The aggregate copy must preserve live arguments in both A1 and A2.
+    cases.append("""
+keep_live(src const *AliasRow, a, b word, dst *AliasRow, c word) word uses mem:
+ store(dst, load(src))
+ a * 17 + b * 19 + c * 23
+
+check_live() uses mem:
+ src = AliasRow{value=[3, 7, 11]}
+ dst AliasRow
+ assert(keep_live(&src, 13, 17, &dst, 19) == 981)
+ assert(dst.value[0] == 3 && dst.value[1] == 7 && dst.value[2] == 11)
+""")
+    # Unknown packed addresses must avoid paired stores. Aligned local fields may use them.
+    cases.append("""
+struct Pair:
+ lo, hi uint
+
+struct Holder:
+ pad byte
+ pair Pair
+
+packed struct Box:
+ before byte
+ pair Pair
+ after byte
+
+assign(box *Box) uses mem:
+ value = Pair{lo=193 hi=227}
+ (*box).pair = value
+
+check_pair() uses mem:
+ holder Holder
+ value = Pair{lo=193 hi=227}
+ holder.pad = 41
+ holder.pair = value
+ assert(holder.pad == 41 && holder.pair.lo == 193 && holder.pair.hi == 227)
+ pairs Box[8]
+ for i..8:
+  pairs[i].before = 41
+  pairs[i].after = 113
+  assign(&pairs[i])
+  copy = pairs[i].pair
+  assert(pairs[i].before == 41 && pairs[i].after == 113)
+  assert(copy.lo == 193 && copy.hi == 227)
+""")
+    # Propagating none writes a packed optional through the caller's hidden sret slot.
+    cases.append("""
+struct Payload:
+ data byte[8]
+
+packed struct OptionalRow:
+ before byte
+ item ?Payload
+ after byte
+
+propagate(input ?Payload) ?Payload:
+ value = input?
+ value
+
+check_packed_optional() uses mem:
+ row = OptionalRow{before=19 item=propagate(none) after=49}
+ assert(row.before == 19 && row.after == 49 && row.item == none)
+""")
+    # Fourteen raw RV32 inline copies put the enclosing branch beyond B-type range.
+    cases.append("""
+struct RangeRow:
+ head uint
+ value byte[24]
+
+copy_range(s const *RangeRow, d *RangeRow, take bool) uses mem:
+ if take:
+""" + "".join("  (*d).value = (*s).value\n" for _ in range(14)))
+    cases.append("""
+check_range() uses mem:
+ s RangeRow
+ d RangeRow
+ s.value[23] = 99
+ copy_range(&s, &d, false)
+ assert(d.value[23] == 0)
+ copy_range(&s, &d, true)
+ assert(d.value[23] == 99)
+
+struct ZeroChild:
+ payload byte[8]
+
+struct ZeroRow:
+ pad byte
+ child ZeroChild
+
+check_nested_zero():
+ x = ZeroRow{pad=17 child=ZeroChild{}}
+ assert(x.pad == 17 && x.child.payload[7] == 0)
+
+struct LargeZero:
+ payload byte[256]
+
+check_large_zero():
+ x = LargeZero{}
+ for i..256: assert(x.payload[i] == 0)
+""")
+    main = (
+        "\nmain() int uses mem:\n"
+        + "".join(f" check{n}()\n" for n in SIZES)
+        + " check_overlap()\n check_live()\n check_pair()\n check_packed_optional()\n check_range()\n"
+        + " check_nested_zero()\n check_large_zero()\n return 7\n"
+    )
+    return "\n".join(cases) + main
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    args = parser.parse_args()
+    if not HAS_UNICORN:
+        parser.error("Unicorn with RISC-V support is required")
+    with tempfile.TemporaryDirectory(prefix="qq_rv_raw_aggregate_copy_") as temporary:
+        directory = Path(temporary)
+        source = directory / "copy.qq"
+        source.write_text(program(), encoding="utf-8")
+        env = dict(os.environ, QQ_STD=str(ROOT / "std"))
+        for bits in (32, 64):
+            for flags in ([], ["--release"]):
+                profile = "release" if flags else "dev"
+                image = directory / f"rv{bits}-{profile}.raw"
+                receipt = image.with_suffix(".json")
+                verify = ["--verify-output", "--receipt", str(receipt)] if bits == 32 else []
+                subprocess.run([args.qq.resolve(), "build", *flags, "-t", f"riscv{bits}-raw", "--freestanding",
+                                "--stack-limit", "4096", *verify, "-o", image, source], check=True, timeout=45, env=env)
+                align = dict(aligned_reads=True, aligned_writes=True)
+                if bits == 64:
+                    assert run_raw_rv64_kernel(image, require_return=True, **align) == b""
+                else:
+                    proof = json.loads(receipt.read_text(encoding="utf-8"))
+                    assert proof["backend_verified"] and proof["artifact_bytes"] == image.stat().st_size
+                    assert run_raw_rv32_kernel(image, **align) == (b"", 7)
+                print(
+                    f"RV{bits} {profile} passed {len(SIZES) * 64} aligned-access copy checks, "
+                    "misaligned packed fields, optional-sret clears, overlap, local aggregates and zeroing"
+                )
+        for flags in ([], ["--release"]):
+            profile = "release" if flags else "dev"
+            image = directory / f"rv64-linux-{profile}"
+            receipt = image.with_suffix(".json")
+            subprocess.run([args.qq.resolve(), "build", *flags, "-t", "riscv64-linux",
+                            "--verify-output", "--receipt", str(receipt), "-o", image, source],
+                           check=True, timeout=45, env=env)
+            proof = json.loads(receipt.read_text(encoding="utf-8"))
+            assert proof["backend_verified"] and proof["artifact_bytes"] == image.stat().st_size
+            assert run_elf_rv64(image) == (7, b"", b"")
+            print(f"RV64 Linux {profile} passed overlapping aggregate BI_STORE and live-argument checks")
+
+
+if __name__ == "__main__":
+    main()

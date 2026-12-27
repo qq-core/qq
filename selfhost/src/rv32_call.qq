@@ -1,6 +1,6 @@
 /// RISC-V 32-bit (`RV32IM`) calls, freestanding MCU builtins, drop helpers, and on-demand RV32IM thunks.
 
-import tys.*; import ast.*; import rv_common.*; import rv32_asm.*
+import tys.*;import ast.*;import rv_common.*;import rv32_asm.*;import rv_inline_copy
 
 emit_call(g *RGen, eid uint, ex Expr, dst uint) uses alloc mem:
  cb = g.clean.len; ei = g.sm.einfo[eid]; ci = g.sm.einfo[ex.a]
@@ -124,9 +124,9 @@ _emit_bi(g *RGen, ex Expr, rty, bid, cty, dst uint):
   vex = g.sm.ctx.exprs[ve_id]; vei = g.sm.einfo[ve_id]; _, van = drop_plan.expr_acts(g.sm, ve_id)
   if is_scalar(g.sm, pt) && !is_i64(g.sm, pt) && vex.kind == EK_IDENT && vei.rk == RK_LOCAL && vei.ty == pt && van == 0:
    _ev(g, ex, 0, NO); ld_loc_to(g, T0, vei.r1, pt); st_sc_addr(g, T0, A0, pt); return
-  ps = _ev_slot32(g, ex, 0, NO)
-  if is_scalar(g.sm, pt) { _ev(g, ex, 1, pt); ld_w_fp(g, T0, ps); st_val_addr(g, T0, pt) }
-  else { vs = _ev_slot32(g, ex, 1, pt); ld_w_fp(g, T0, ps); ld_w_fp(g, T1, vs); emit_copy(g, T0, T1, g.sm.ty_size(pt)) }
+  ps=_ev_slot32(g,ex,0,NO);_ev(g,ex,1,pt);ld_w_fp(g,T0,ps)
+  if is_scalar(g.sm,pt): st_val_addr(g,T0,pt)
+  else: rv_inline_copy.memmove(g,T0,A0,g.sm.ty_size(pt))
   return
  if bid == BI_MEMZERO:
   if n = rv_const_clear.width(g, ex) { _ev(g, ex, 0, NO); rv_const_clear.emit(g, n); return }

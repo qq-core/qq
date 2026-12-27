@@ -329,32 +329,23 @@ pkg match_value(g *RGen,scrut uint) (uint,bool):
   return (g.sm.tys[ty].a,true)
  (ty,false)
 
-emit_copy(g *RGen, dst, src, n uint) uses alloc:
- if n == 0: return
- if n <= inline_bytes(g):
-  if dst == src { return }; o = 0
-  if g.a.rv64 { while o + 8 <= n { g.a.ld(T5, src, o as int); g.a.sd(T5, dst, o as int); o += 8 } }
-  while o + 4 <= n { g.a.lw(T5, src, o as int); g.a.sw(T5, dst, o as int); o += 4 }
-  while o + 2 <= n { g.a.lhu(T5, src, o as int); g.a.sh(T5, dst, o as int); o += 2 }
-  while o < n { g.a.lbu(T5, src, o as int); g.a.sb(T5, dst, o as int); o++ }
-  return
- if dst == A1 && src == A0 { g.a.mv(T5, A0); g.a.mv(A0, A1); g.a.mv(A1, T5) }
- elif dst == A1 { g.a.mv(A0, dst); g.a.mv(A1, src) } else { g.a.mv(A1, src); g.a.mv(A0, dst) }
- g.a.li(A2, n); call_rt(g, RT_MEMMOVE)
+// Unknown raw pointers have only byte alignment. Frame copies pass both offsets.
+emit_copy(g *RGen,dst,src,n uint,offsets uint=1) uses alloc:
+ if n==0||dst==src: return
+ if n <=inline_bytes(g): rv_inline_copy.emit(&g.a,dst,src,n,if g.is_raw: offsets else: 0)
+ else: rv_inline_copy.memmove(g,dst,src,n)
 
-emit_zero(g *RGen, dst, n uint) uses alloc:
- if n == 0: return
- if n <= inline_bytes(g):
-  o = 0
-  if g.a.rv64 { while o + 8 <= n { g.a.sd(ZERO, dst, o as int); o += 8 } }
-  while o + 4 <= n { g.a.sw(ZERO, dst, o as int); o += 4 }
-  while o + 2 <= n { g.a.sh(ZERO, dst, o as int); o += 2 }
-  while o < n { g.a.sb(ZERO, dst, o as int); o++ }
-  return
- g.a.mv(A0, dst); g.a.li(A1, 0); g.a.li(A2, n); call_rt(g, RT_MEMSET)
+emit_zero(g *RGen,dst,n uint,off uint=1) uses alloc:
+ if n==0: return
+ if n <=inline_bytes(g): rv_inline_copy.emit(&g.a,dst,ZERO,n,if g.is_raw: off else: 0)
+ else {g.a.mv(A0,dst);g.a.li(A1,0);g.a.li(A2,n);call_rt(g,RT_MEMSET)}
 
-emit_zero_fp(g *RGen, off, n uint) uses alloc { if n != 0 { fp_addr(g, T3, off); emit_zero(g, T3, n) } }
-emit_copy_fp(g *RGen, doff, soff, n uint) uses alloc { if n != 0 && doff != soff { fp_addr(g, T3, doff); fp_addr(g, T4, soff); emit_copy(g, T3, T4, n) } }
+emit_zero_fp(g *RGen,off,n uint) uses alloc:
+ if n!=0 {fp_addr(g,T3,off);emit_zero(g,T3,n,off)}
+
+emit_copy_fp(g *RGen,doff,soff,n uint) uses alloc:
+ if n!=0&&doff!=soff {fp_addr(g,T3,doff);fp_addr(g,T4,soff);emit_copy(g,T3,T4,n,doff|soff)}
+
 intern_ro(g *RGen, s str) uint uses alloc mem { if s.len == 0 { if g.empty_ro == NO { g.empty_ro = g.ro.len; g.ro.push_byte(0) }; return g.empty_ro }; if off = g.ro_map.get(s) { return off }; off = g.ro.len; g.ro.push(s); g.ro.push_byte(0); g.ro_map.set(s, off); off }
 emit_str_eq_lit_a0(g *RGen, lit str) uses alloc mem { ld_fat_pair(&g.a, A0, A1, A0); ro = intern_ro(g, lit); emit_ro_addr(&g.a, A2, ro); g.a.li(A3, lit.len); call_rt(g, RT_STR_EQ) }
 emit_pat_str(g *RGen, sslot uint, ps str, hit bool) uint uses alloc mem { ro = intern_ro(g, ps); ld_w_fp(g, A0, sslot); ld_w_fp(g, A1, sslot - 8); emit_ro_addr(&g.a, A2, ro); g.a.li(A3, ps.len); call_rt(g, RT_STR_EQ); g.a.b_fwd(if hit: BR_NE else: BR_EQ, A0, ZERO) }

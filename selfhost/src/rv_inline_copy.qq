@@ -1,0 +1,56 @@
+/// Short RISC-V aggregate copies and clears.
+import ast.*;import bk_util;import rv_common.*;import tys.*
+
+// The frame is word aligned. Both offsets must admit the selected width.
+// A zero source register requests a clear instead of a copy.
+pkg emit(a *Asm,dst,src,n,offsets uint) uses alloc:
+ width=if a.rv64: 8 else: 4
+ while (offsets & (width-1))!=0: width>>=1
+ value=if src==ZERO: ZERO else: T5
+ off=0
+ while off<n:
+  while width>n-off: width>>=1
+  if src!=ZERO: a.load_sz(value,src,off as int,width,width==4)
+  a.store_sz(value,dst,off as int,width)
+  off+=width
+
+// A 16-byte struct can still have byte alignment inside an enclosing record.
+pkg _pair_frame_off(g *RGen,eid,depth uint) uint:
+ if depth>16||eid>=g.sm.einfo.len: return NO
+ ex=g.sm.ctx.exprs[eid];ei=g.sm.einfo[eid]
+ if ei.rk==RK_LOCAL&&ex.kind==EK_IDENT:
+  if ei.r1>=g.loc_off.len||g.loc_off[ei.r1]==0: return NO
+  return g.loc_off[ei.r1]
+ if ex.kind==EK_FIELD&&ei.rk==RK_FIELD&&ei.r3==0:
+  base=_pair_frame_off(g,ex.a,depth+1)
+  off=g.sm.sfields[g.sm.structs[ei.r1].f_s+ei.r2].off
+  if base==NO||off>base: return NO
+  return base-off
+ if ex.kind==EK_INDEX&&!ex.flag:
+  bt=g.sm.einfo[ex.a].ty;bty=g.sm.tys[bt];index=bk_util.const_u64(g.sm,ex.b)
+  if bty.kind!=tys.K_ARRAY||!index.ok||index.v>=bty.b: return NO
+  esz=g.sm.ty_size(ei.ty)
+  if esz==0||index.v>MAX_FRAME/esz: return NO
+  base=_pair_frame_off(g,ex.a,depth+1);off=index.v*esz
+  if base==NO||off>base: return NO
+  return base-off
+ NO
+
+pkg can_store_pair(g *RGen,eid,ty uint) bool:
+ if g.sm.tys[ty].kind!=tys.K_STRUCT||g.sm.ty_size(ty)!=16: return false
+ if !g.is_raw: return true
+ if g.sm.ty_align(ty)<8: return false
+ off=_pair_frame_off(g,eid,0)
+ off!=NO&&(off&7)==0
+
+// An aggregate store must allow overlap even below the normal inline threshold.
+pkg calls_runtime(g *RGen,bid,ty uint) bool:
+ if is_scalar(g.sm,ty): return false
+ n=g.sm.ty_size(ty)
+ if bid==tys.BI_STORE: n!=0 else: n > inline_bytes(g)
+
+pkg memmove(g *RGen,dst,src,n uint) uses alloc:
+ if n==0||dst==src: return
+ if dst==A1&&src==A0 {g.a.mv(T5,A0);g.a.mv(A0,A1);g.a.mv(A1,T5)}
+ elif dst==A1 {g.a.mv(A0,dst);g.a.mv(A1,src)} else {g.a.mv(A1,src);g.a.mv(A0,dst)}
+ g.a.li(A2,n);call_rt(g,RT_MEMMOVE)

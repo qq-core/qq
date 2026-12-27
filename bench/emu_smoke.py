@@ -1502,12 +1502,7 @@ def run_raw_rv64_kernel(
         if insn in (0x10500073, 0x00100073):  # wfi / ebreak
             uc.emu_stop()
 
-    if aligned_reads or aligned_writes:
-        # Unicorn permits unaligned accesses that may trap on a raw RV64 target.
-        def check_alignment(_uc: Uc, _access: int, address: int, size: int, _value: int, _user: object) -> None:
-            assert address % size == 0, f"{binary.name}: misaligned {size}-byte access at {address:#x}"
-        hooks = (UC_HOOK_MEM_READ if aligned_reads else 0) | (UC_HOOK_MEM_WRITE if aligned_writes else 0)
-        mu.hook_add(hooks, check_alignment)
+    _guard_raw_alignment(mu, binary, aligned_reads, aligned_writes)
     mu.hook_add(UC_HOOK_MEM_WRITE, on_mmio_write, begin=uart_base, end=uart_base + 0xFFF)
     # A caller that requires a return already checks the sentinel PC.
     if not require_return:
@@ -1542,7 +1537,21 @@ main():
     assert (rc, out, err) == (0, b"", b""), (rc, out, err)
 
 
-def run_raw_rv32_kernel(binary: Path) -> tuple[bytes, int]:
+def _guard_raw_alignment(mu: Uc, binary: Path, reads: bool, writes: bool) -> None:
+    if not (reads or writes):
+        return
+
+    # Unicorn permits unaligned accesses that can trap in freestanding code.
+    def check_alignment(_uc: Uc, _access: int, address: int, size: int, _value: int, _user: object) -> None:
+        assert address % size == 0, f"{binary.name}: misaligned {size}-byte access at {address:#x}"
+
+    hooks = (UC_HOOK_MEM_READ if reads else 0) | (UC_HOOK_MEM_WRITE if writes else 0)
+    mu.hook_add(hooks, check_alignment)
+
+
+def run_raw_rv32_kernel(
+    binary: Path, *, aligned_reads: bool = False, aligned_writes: bool = False
+) -> tuple[bytes, int]:
     img = binary.read_bytes()
     mu = Uc(UC_ARCH_RISCV, UC_MODE_RISCV32)
     base = 0x8000_0000
@@ -1589,6 +1598,7 @@ def run_raw_rv32_kernel(binary: Path) -> tuple[bytes, int]:
         elif base <= address <= image_end - 4:
             checked.add(address)
 
+    _guard_raw_alignment(mu, binary, aligned_reads, aligned_writes)
     mu.hook_add(UC_HOOK_MEM_WRITE, on_mmio_write, begin=uart_base, end=uart_base + 0xFFF)
     if len(img) >= 4:
         mu.hook_add(UC_HOOK_MEM_WRITE, on_image_write, begin=base, end=image_end - 1)

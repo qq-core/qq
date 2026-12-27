@@ -122,7 +122,7 @@ _scan_e(g *RGen, sc *Scan, id, depth uint) uses alloc:
    if !en.is_tagged || en.size <= inline_bytes(g): is_lf_call = true
   if is_lf_call && ci.rk == RK_BUILTIN && (ci.r1 == BI_LOAD || ci.r1 == BI_STORE):
    chk_ty = if ci.r1 == BI_LOAD: ei.ty else: g.sm.tys[g.sm.einfo[g.sm.ctx.cargs[ex.d].val].ty].a
-   if !is_scalar(g.sm, chk_ty) && g.sm.ty_size(chk_ty) > inline_bytes(g): is_lf_call = false
+   is_lf_call=!rv_inline_copy.calls_runtime(g,ci.r1,chk_ty)
   _scan_e(g, sc, ex.a, depth)
   for i..ex.ival:
    av = g.sm.ctx.cargs[ex.d + i].val

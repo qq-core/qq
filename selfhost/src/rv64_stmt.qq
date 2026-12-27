@@ -268,7 +268,7 @@ _emit_assign(g *RGen, sid uint, st Stmt, si StmtInfo):
   rv64_expr.emit_coerce(g, st.c, bk_util.fp_rhs(tt), 0); g.a.mv(T0, A0)
   ld_loc_to(g, A0, lid, tt); rv64_expr.emit_bin_op(g, bop, tt); st_loc(g, lid, tt); return
  rv64_expr.emit_addr(g, st.a)
- if st.b == AO_SET && ra.lid == NO && g.sm.ctx.exprs[st.c].kind == EK_IDENT && g.sm.tys[tt].kind == K_STRUCT && g.sm.ty_size(tt) == 16:
+ if st.b==AO_SET&&ra.lid==NO&&g.sm.ctx.exprs[st.c].kind==EK_IDENT&&rv_inline_copy.can_store_pair(g,st.a,tt):
   rei = g.sm.einfo[st.c]
   if rei.rk == RK_LOCAL && rei.ty == tt && drop_plan.expr_acts(g.sm, st.c).1 == 0 && !drop_plan.has_temp(g.sm, st.c) && drop_plan.loc_drop(g.sm, g.cur_fn, rei.r1).kind == drop_plan.DROP_NONE:
    // Snapshot both words after the destination address, before either store.
