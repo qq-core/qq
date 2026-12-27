@@ -156,6 +156,15 @@ def main() -> int:
         if (piped.returncode or piped.stdout or piped.stderr
                 or decode_single_member(pipe_output.read_bytes()) != pipe_bytes):
             raise AssertionError(f"stdin compression failed: {piped}")
+        files = set(root.iterdir())
+        stdout = subprocess.run([binary, "-", "-"], cwd=root, input=pipe_bytes, capture_output=True, env=child_env)
+        if stdout.returncode or stdout.stderr or stdout.stdout != pipe_output.read_bytes():
+            raise AssertionError(f"stdout compression failed: {stdout.returncode} {stdout.stderr!r}")
+        named = subprocess.run([binary, source, "-"], cwd=root, capture_output=True, env=child_env)
+        if named.returncode or named.stderr or named.stdout != (root / "output-6.gz").read_bytes():
+            raise AssertionError(f"named input to stdout failed: {named.returncode} {named.stderr!r}")
+        if set(root.iterdir()) != files:
+            raise AssertionError("compression to stdout created a file")
         joined = root / "joined.gz"
         first = (root / "output-6.gz").read_bytes()
         last = gzip.compress(original, mtime=0)
@@ -196,6 +205,26 @@ def main() -> int:
         extract(0, str(pipe_total), data=pipe_members)
         extract(1, str(pipe_total - 1), data=pipe_members)
         extract(1, data=pipe_members[:-1])
+        files = set(root.iterdir())
+        full = pipe_bytes + original
+        broken_crc = pipe_members[:-8] + bytes([pipe_members[-8] ^ 1]) + pipe_members[-7:]
+        for data, limit, status in ((pipe_members, pipe_total, 0), (pipe_members, pipe_total - 1, 1),
+                                    (pipe_members[:-1], pipe_total, 1), (broken_crc, pipe_total, 1)):
+            result = subprocess.run([binary, "-d", "-", "-", str(limit)], cwd=root, input=data,
+                                    capture_output=True, env=child_env)
+            if result.returncode != status or bool(result.stderr) != bool(status):
+                raise AssertionError(f"unexpected stdout extraction result: {result.returncode} {result.stderr!r}")
+            expected = full if status == 0 else full[:len(result.stdout)]
+            if result.stdout != expected or not result.stdout.startswith(pipe_bytes):
+                raise AssertionError("stdout extraction emitted the wrong bytes")
+        if set(root.iterdir()) != files:
+            raise AssertionError("extraction to stdout created a file")
+        if sys.platform == "linux":
+            with open("/dev/full", "wb") as full_device:
+                failed = subprocess.run([binary, "-d", "-", "-"], cwd=root, input=pipe_members,
+                                        stdout=full_device, stderr=subprocess.PIPE, env=child_env)
+            if failed.returncode != 1 or b"write failed" not in failed.stderr:
+                raise AssertionError(f"stdout write failure was lost: {failed}")
         before = joined.read_bytes()
         same = subprocess.run([binary, "-d", joined, joined], capture_output=True, env=child_env)
         if same.returncode != 1 or joined.read_bytes() != before:
