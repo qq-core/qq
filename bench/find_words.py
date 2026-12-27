@@ -17,7 +17,12 @@ struct Buf: n uint
 send(src str, dst *Buf) uint: src.len
 destination() uint: 0
 other(outcome str) str: outcome
+/// Read a string viewer.
+inspect() str: ""
+/// Read a string as a string view.
+borrow() str: ""
 """)
+    (sdk / "data_view.qq").write_text('/// Read one string.\nraw_value() str: ""\n')
     (sdk / "packet_io.qq").write_text("/// Stream 雪 with packet_io.write.\nwrite(out *uint) uint: *out\n")
 
     with session(exe, wd, std=sdk) as query:
@@ -25,6 +30,8 @@ other(outcome str) str: outcome
             return [r["name"] for r in same(query, "find " + terms)["out"]]
 
         assert names("packet stream") == ["read", "write", "raw"]
+        assert names("STRING view") == ["borrow", "raw_value", "inspect"]
+        assert names("view string") == ["raw_value", "inspect", "borrow"]
         assert names("std/packet_io.qq write") == names("STD/packet_io.write") == ["write"]
         assert names("iO 雪") == ["write"]
         assert names("destination") == ["destination", "send", "write"]

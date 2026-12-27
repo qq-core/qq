@@ -1,7 +1,7 @@
 /// Standard library listings and lexical search with optional session reuse.
 import cli_find_output: Hit,offer_builtin,render
 import ast.*; import cli_aux.*; import pool.*; import sigs.*
-import cli_find_term: Term,search_term
+import cli_find_term: Term,phrase_len,search_term
 
 const LIMIT=20
 
@@ -222,8 +222,15 @@ _score(terms const *Vec<Term>,mod,leaf,name,full,sig,docs str,callable bool) uin
    if str.eq_ignore_ascii(mod,a) || _prefix(name,a,true): score+=3
    elif _prefix(sig,a,true) || (a=="dst" && _prefix(sig,"out",true)): score++
    else: return 0
+ if weak: return score
+ // Give a complete phrase in the docs the same weight as matching every term in the signature.
+ if terms.len>1&&score<2*terms.len:
+  for i..docs.len:
+   if i>0&&!_boundary(docs[i-1]): continue
+   if n=phrase_len(docs[i..],terms):
+    if i+n==docs.len||_boundary(docs[i+n]) {score=2*terms.len;break}
  // Twelve points per term is the maximum. Literal hits always rank first.
- if weak: score else: score+12*terms.len
+ score+12*terms.len
 
 // Strict insertion keeps equal scores in module and source order.
 _offer(r Row,terms const *Vec<Term>,hits *Vec<Hit>,total *uint,limit uint,sp *Pool) uses alloc:

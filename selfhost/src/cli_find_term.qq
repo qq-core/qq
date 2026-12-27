@@ -19,3 +19,14 @@ pkg search_term(s str) Term:
   if member: name=name[1..]
   if _call_name(name,member): return Term{name true member qualified}
  Term{text=q =qualified}
+
+pkg phrase_len(s str,terms const *Vec<Term>) ?uint:
+ rest=s
+ for i,t in *terms:
+  if i>0:
+   if rest.len==0||!str.is_space(rest[0]): return none
+   rest=str.trim_left(rest)
+  q=t.text
+  if rest.len<q.len||!str.eq_ignore_ascii(rest[..q.len],q): return none
+  rest=rest[q.len..]
+ s.len-rest.len
