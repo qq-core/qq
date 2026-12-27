@@ -1,0 +1,66 @@
+/// Parse quoted manifest values and hosted dependency shorthand.
+
+import pool.*
+import std/unicode
+
+pkg quoted(s str) bool: s.len > 0&&(s[0] in '"','\'')
+
+// Dependency edits replace one line. Triple quotes can hide a line break
+// that TOML strips from the decoded value.
+pkg dep_string(s str) bool:
+ quoted(s)&&!(s.len>=3&&s[1]==s[0]&&s[2]==s[0])
+
+_hex_d(b byte) uint:
+ if '0' <=b <='9': (b - '0') as uint
+ elif 'a' <=b <='f': (b - 'a'+10) as uint
+ elif 'A' <=b <='F': (b - 'A'+10) as uint
+ else: 99
+
+pkg decode_escapes(sp *Pool,s str,ok *bool) str uses alloc:
+ sb=str.buf_with_cap(s.len)
+ i=1
+ en=s.len - 1
+ while i < en:
+  c=s[i];i++
+  if c!='\\' {sb.push_byte(c);continue}
+  if i>=en { *ok=false;break}
+  e=s[i];i++
+  if e=='n': sb.push_byte('\n')
+  elif e=='r': sb.push_byte('\r')
+  elif e=='t': sb.push_byte('\t')
+  elif e=='b': sb.push_byte(8)
+  elif e=='f': sb.push_byte(12)
+  elif e=='"': sb.push_byte('"')
+  elif e=='\\': sb.push_byte('\\')
+  elif e in 'u','U':
+   nd=if e=='u': 4 else: 8
+   if i+nd > en { *ok=false;break}
+   cp=0;hok=true
+   for _..nd:
+    d=_hex_d(s[i]);i++
+    if d==99: hok=false
+    else: cp=(cp <<4)|d
+   if !hok||cp==0 { *ok=false;break}
+   unicode.push(&sb,cp) !badscalar { *ok=false;break}
+  else { *ok=false;break}
+ if !(*ok): return ""
+ sp.take(&sb)
+
+// Only known hosts accept shorthand. Others require an explicit git: URL.
+pkg hosted_at(spec str,err *str) ?uint:
+ slash=str.index_of_byte(spec,'/') else return none
+ if !(spec[..slash] in "github.com","gitlab.com","codeberg.org"): return none
+ at=str.index_of_byte(spec,'@') else { *err="missing_git_rev";return none}
+ path=spec[slash+1..at];rev=spec[at+1..]
+ start=0;parts=0
+ for i..=path.len:
+  if i==path.len||path[i]=='/':
+   if i==start||path[start..i] in ".",".." { *err="bad_git_path";return none}
+   parts++;start=i+1
+  elif !str.is_alnum(path[i])&&!(path[i] in '-','.'):
+   *err="bad_git_path";return none
+ if parts<2 { *err="bad_git_path";return none}
+ for b in rev:
+  if !str.is_alnum(b)&&!(b in '-','.','+','/'):
+   *err="bad_git_rev";return none
+ at
