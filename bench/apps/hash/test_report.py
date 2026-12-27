@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -61,11 +62,22 @@ class ReportTest(unittest.TestCase):
             binary = work / "bin" / name
             binary.write_text(name)
             binaries[name] = dict(sha256=run.digest(binary), runtime_libraries={})
+        self.build_receipt = work / "qq.json"
+        proof = dict(schema=1, compiler="test", target="native", release=True, source_sha256="0" * 64,
+                     artifact_sha256=binaries["qq"]["sha256"], artifact_bytes=2,
+                     reachable_trust_count=8, reachable_extern_count=0)
+        self.build_receipt.write_text(json.dumps(proof))
+        command = ["$QQ_BIN", "build", "--release", "$REPO/bench/apps/hash/hash.qq",
+                   "--receipt", "$WORK/qq.json", "-o", "$WORK/bin/qq"]
+        binaries["qq"].update(command=shlex.join(command), bytes=2, receipt_sha256=run.digest(self.build_receipt))
+        safety = dict.fromkeys(run.ROOT_CHECKS + run.GRAPH_COUNTS, 0)
+        safety["reachable_trust_count"] = 8
         host = dict(cpu_model="test", system="test")
         fixture = dict(files=1, input_bytes=1, manifest_sha256=run.digest(ref),
                        tree_sha256=run.tree_fingerprint(self.entry.parent))
         self.info = dict(base="test", host=host, sources={}, binaries=binaries, timer_sha256=run.digest(self.timer),
-                         qq_compiler=dict(version="test", sha256="test"), fixtures=dict(small=fixture),
+                         qq_compiler=dict(version="qq test", sha256="test"), qq_safety=safety,
+                         fixtures=dict(small=fixture),
                          host_cpus=[0], prod_o200k={}, test_o200k=0, qq_pretty_prod_o200k=0,
                          tokenizer_version="test")
         self.meta.write_text(json.dumps(self.info))
@@ -86,6 +98,27 @@ class ReportTest(unittest.TestCase):
     def sample(self, work, binary, root, dst, workers, mode, timeout):
         dst.write_bytes(b"manifest")
         return 1, 65_535, 0
+
+    def test_qq_receipt_and_safety_must_match_before_sampling_or_replay(self):
+        run.measure(self.args)
+        qq = self.info["binaries"]["qq"]
+        with patch.dict(qq, command=qq["command"] + " --unchecked"):
+            self.meta.write_text(json.dumps(self.info))
+            with self.assertRaisesRegex(ValueError, "qq build --release"):
+                run.measure(self.args)
+        with patch.dict(self.info["qq_safety"], root_unsafe_blocks=1):
+            self.meta.write_text(json.dumps(self.info))
+            with self.assertRaisesRegex(ValueError, "qq safety"):
+                run.measure(self.args)
+        self.meta.write_text(json.dumps(self.info))
+        proof = json.loads(self.build_receipt.read_bytes())
+        self.build_receipt.write_text(json.dumps(dict(proof, artifact_sha256="a" * 64)))
+        with self.assertRaisesRegex(ValueError, "changed qq build receipt"):
+            run.report(self.args)
+        qq["receipt_sha256"] = run.digest(self.build_receipt)
+        self.meta.write_text(json.dumps(self.info))
+        with self.assertRaisesRegex(ValueError, "does not match its receipt"):
+            run.measure(self.args)
 
     def test_openssl_replay_requires_both_modes_and_isolated_memory(self):
         self.info["group"] = "openssl"

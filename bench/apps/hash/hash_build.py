@@ -1,11 +1,14 @@
 """Build the selected hash programs and record the inputs used by each one."""
+import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 import time
+from hashlib import sha256
 from pathlib import Path
 
 from hash_report import digest
@@ -14,6 +17,41 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 sys.path.insert(0, str(REPO / "bench"))
 from apps.flagship import cargo_release, cargo_release_env
+
+ROOT_CHECKS = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks", "disproved")
+GRAPH_COUNTS = ("reachable_trust_count", "reachable_extern_count")
+
+
+def qq_command(compiler, repo, work):
+    return [str(compiler), "build", "--release", str(repo / "bench/apps/hash/hash.qq"),
+            "--receipt", str(work / "qq.json"), "-o", str(work / "bin/qq")]
+
+
+def verify_qq_build(work, info):
+    def is_count(value, expected):
+        return type(value) is int and value == expected
+
+    program = info["binaries"]["qq"]
+    expected = qq_command("$QQ_BIN", Path("$REPO"), Path("$WORK"))
+    if program.get("command") != shlex.join(expected):
+        raise ValueError("expected qq build --release, run prepare again")
+    path = work / "qq.json"
+    raw = path.read_bytes() if path.is_file() else b""
+    if not raw or sha256(raw).hexdigest() != program.get("receipt_sha256"):
+        raise ValueError("missing or changed qq build receipt")
+    proof = json.loads(raw)
+    size = (work / "bin/qq").stat().st_size
+    if (not is_count(proof["schema"], 1) or proof["target"] != "native"
+            or proof["release"] is not True or "qq " + proof["compiler"] != info["qq_compiler"]["version"]
+            or not re.fullmatch("[0-9a-f]{64}", proof["source_sha256"])
+            or proof["artifact_sha256"] != program["sha256"] or not is_count(proof["artifact_bytes"], size)
+            or not is_count(program["bytes"], size)):
+        raise ValueError("qq build does not match its receipt")
+    safety = info.get("qq_safety", {})
+    if (any(not is_count(safety.get(k), 0) for k in ROOT_CHECKS)
+            or any(type(proof[k]) is not int or proof[k] < 0 or not is_count(safety.get(k), proof[k])
+                   for k in GRAPH_COUNTS)):
+        raise ValueError("invalid qq safety counts")
 
 
 def source_snapshot():
@@ -142,7 +180,7 @@ def build_all(work, qq, programs):
     manifest = HERE / "rust/Cargo.toml"
     target = work / "cache" / "rust"
     commands = {
-        "qq": [qq, "build", "--release", HERE / "hash.qq", "-o", out / "qq"],
+        "qq": qq_command(qq, REPO, work),
         "c": ["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O3", "-march=native",
               HERE / "hash.c", "-l:libcrypto.so.3", "-lz", "-pthread", "-o", out / "c"],
         "go": ["go", "build", "-p", "2", "-trimpath", "-o", out / "go", HERE / "hash.go"],
@@ -169,11 +207,13 @@ def build_all(work, qq, programs):
         stripped.parent.mkdir(exist_ok=True)
         execute(["strip", "--strip-all", "-o", stripped, out / name])
         portable = ["$QQ_BIN" if str(arg) == str(qq) else
-                    str(arg).replace(str(REPO), "$REPO").replace(str(work), "$WORK") for arg in cmd]
+                    str(arg).replace(f"{work}/", "$WORK/").replace(f"{REPO}/", "$REPO/") for arg in cmd]
         metadata[name] = {"command": shlex.join(portable), "build_ns": build_ns,
                           "sha256": digest(out / name), "bytes": (out / name).stat().st_size,
                           "stripped_sha256": digest(stripped), "stripped_bytes": stripped.stat().st_size,
                           "runtime_libraries": runtime_libraries(out / name)}
+        if name == "qq":
+            metadata[name]["receipt_sha256"] = digest(work / "qq.json")
         if name == "rust":
             metadata[name].update(profile)
         print(f"built {name} {(metadata[name]['build_ns'] / 1e6):.1f} ms", flush=True)

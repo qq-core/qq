@@ -12,8 +12,8 @@ from pathlib import Path
 
 import hash_report
 from fixtures import check_worker_count
-from hash_build import (HERE, REPO, build_all, execute, host_info, online_cpus, runtime_libraries,
-                        source_snapshot, source_tokens)
+from hash_build import (GRAPH_COUNTS, HERE, REPO, ROOT_CHECKS, build_all, execute, host_info, online_cpus,
+                        runtime_libraries, source_snapshot, source_tokens, verify_qq_build)
 from hash_report import digest, tree_fingerprint
 
 from apps.flagship import check_compiler, check_qq, source_revision, vmhwm
@@ -97,9 +97,7 @@ def prepare(args):
                             "version": execute([args.qq.resolve(), "--version"]).strip()},
             "timer_sha256": digest(work / "timer")}
     info.update(source_tokens(qq, programs))
-    safety_keys = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks",
-                   "disproved", "reachable_trust_count", "reachable_extern_count")
-    info["qq_safety"] = {key: safety[key] for key in safety_keys}
+    info["qq_safety"] = {key: safety[key] for key in ROOT_CHECKS + GRAPH_COUNTS}
     for variant in VARIANTS:
         path = work / "reference" / f"{variant}.manifest"
         files = [p for p in (work / "tree" / variant).rglob("*") if p.is_file() and not p.is_symlink()]
@@ -136,6 +134,7 @@ def verified_binaries(work, info):
     programs = GROUPS.get(info.get("group", "full"))
     if not programs or set(info["binaries"]) != set(programs):
         raise ValueError("prepared binary set mismatch")
+    verify_qq_build(work, info)
     for name in programs:
         path = work / "bin" / name
         details = info["binaries"][name]
