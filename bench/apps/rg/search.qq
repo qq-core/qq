@@ -8,7 +8,7 @@ import std/str
 import std/sync
 import std/vec
 
-struct Query: fixed bool,needle str.Buf,re regex.Regex
+struct Query: fixed bool,needle str.Buf,re regex.Regex,pair_keys byte[8],pair_count uint
 struct Search: tail,output str.Buf
 
 // A match reaches the last instruction. Only forward branches can skip a literal.
@@ -25,23 +25,23 @@ _required(r const *regex.Regex) str.Buf uses alloc:
  for i in start..start+size: key.push_byte(r.ops[i].a as byte)
  key
 
-// After 256 transition masks, four words per possible first byte give up to three second-byte sets.
-Query._count_pairs(data str) ?uint uses alloc:
- n=re.fc_cnt;if n==0||n>3: return none
- keys byte[6];offsets uint[3]
- for i..n:
-  found=false;keys[2*i]=re.fc[i]
-  for w..4:
-   bits=re.tmask[256+4*i+w];if bits==0: continue
-   if found||(bits&(bits-1))!=0: return none
-   keys[2*i+1]=(64*w+ctz(bits)) as byte;found=true
-  if !found: return none
- pos=0;hits=0
+// Copy up to four possible starts from the compiled masks before sharing the query.
+Query._prepare_pairs():
+ if pair_count!=0||needle.len!=0||re.tmask.len!=268||re.fc_cnt==0||re.fc_cnt>3: return
+ for w..4*re.fc_cnt:
+  bits=re.tmask[256+w]
+  while bits!=0:
+   if pair_count==4 {pair_count=0;return}
+   pair_keys[2*pair_count]=re.fc[w>>2];pair_keys[2*pair_count+1]=((w&3)*64+ctz(bits)) as byte
+   pair_count++;bits&=bits-1
+
+Query._count_pairs(data str) uint uses alloc:
+ n=pair_count;offsets uint[4];pos=0;hits=0
  while pos<data.len:
   at=data.len
   for i..n:
    if pos==0||offsets[i]<pos:
-    offsets[i]=if off=str.find(data[pos..],keys[2*i..2*i+2] as str): pos+off else: data.len
+    offsets[i]=if off=str.find(data[pos..],pair_keys[2*i..2*i+2] as str): pos+off else: data.len
    if offsets[i]<at: at=offsets[i]
   if at==data.len: break
   if last=str.last_index_of_byte(data[pos..at],'\n'): pos+=last+1
@@ -57,7 +57,7 @@ Query.count(data str,wide *WideMatch) uint uses alloc:
    pos+=off+key.len;hits++
    pos=if lf=str.index_of_byte(data[pos..],'\n'): pos+lf+1 else: data.len
   return hits
- if key.len==0&&re.tmask.len==268 {if total=_count_pairs(data[..]): return total}
+ if pair_count!=0: return _count_pairs(data[..])
  probe=if key.len==0: data.len else: 0;backoff=512
  while pos<data.len:
   start=pos
@@ -483,7 +483,7 @@ main() int uses io alloc sync panic:
  if pattern.len==0||str.index_of_byte(pattern,'\n')!=none: return 2
  re=if fixed: regex.Regex{} else: regex.compile(pattern) !_: return 2
  needle=if fixed: str.buf_from(pattern) else: _required(&re)
- query=par.shared(Query{=fixed needle re})
+ q=Query{=fixed needle re};q._prepare_pairs();query=par.shared(q)
  stacks=vec.with_cap<vec.Vec<Job>>(n)
  for i..n: stacks.push(vec.new<Job>())
  stacks[0].push(Job.Directory(Folder{name=str.buf_from(".")}))

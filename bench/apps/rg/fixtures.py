@@ -186,6 +186,9 @@ def controls(folder):
         "deep/regex-prefix": b"E" * (3 * 65536 - 7) + b"EXPORT_SYMBOL(_a1)\n",
         "deep/regex-suffix": b"x" * (3 * 65536 - 14) + b"EXPORT_SYMBOL(foo)\n",
         "deep/regex-reject": b"x" * (3 * 65536) + b"EXPORT_SYMBOL!(foo)\n",
+        "deep/pair-carry": b"x" * (65536 - 1) + b"a@x\nc_z",
+        "deep/pair-stream": b"x" * (2 * 65536 - 1) + b"bZy\na\n@x\nc_z",
+        "pairs": b"c_z a?x a@x bZy\na?Q bZQ c_Q\naAx\nc_z\na@x\nb@\nc_",
         # The declaration keyword straddles the second read boundary of an unfinished line.
         "deep/declaration-split.c": b"\t" + b" " * (2 * 65536 - 3) + b"struct node {\n",
         "deep/pike-word-hit": b"x" * (3 * 65536 - 4) + b"\xffEXPORT_SYMBOL(" + b"f" * 65

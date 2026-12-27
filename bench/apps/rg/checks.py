@@ -18,6 +18,8 @@ PATTERNS = {
     "empty_line": ("regex", "^$"),
     "alternation": ("regex", "spin_lock|start_kernel"),
     "distinct_pairs": ("regex", "spin_lock|EXPORT_SYMBOL_GPL|literal[.]"),
+    "four_pairs": ("regex", "a[?@]x|bZy|c_z"),
+    "five_pairs": ("regex", "a[?@A]x|bZy|c_z"),
     "quantified_prefix": ("regex", "spin_lock?s?"),
     "interior_literal": ("regex", "[a-z]pin_locks?"),
     "required_after_branch": ("regex", "^([A-Z]+ )?timeout$"),
