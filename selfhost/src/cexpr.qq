@@ -80,6 +80,8 @@ check_expr_m(fc *FnCtx, id uint, exp uint, mode uint) uint uses alloc mem io:
   else { if fc.report && it != T_ERR { suggest.typed(fc.sm, "E116", ex.file, ex.line, ex.col, "cannot dereference non-pointer type", it) }; ty = infer.projection(fc,it) }
  elif k == EK_FIELD:
   ty = _check_field(fc, id, ex, ein, mode)
+  if fc.sm.drops.in_global_init&&!fc.in_probe&&mode!=MODE_WRITE&&fc.sm.einfo[id].rk==RK_FIELD&&drop_snapshot.independent_scalar(fc.sm,ty):
+   fc.sm.drops.global_reads.push(drop_global_projection.Read{ex.a,fc.in_trust})
  elif k == EK_CALL:
   ty = ccall.check_call(fc, id, ex, exp, _peer(mode)==0)
   crk = fc.sm.einfo[ex.a].rk

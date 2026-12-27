@@ -384,7 +384,7 @@ plan_projection(sc *SCtx, id, base uint, dest byte) uint uses alloc mem io:
    note_temp(sc, root, sc.in_trust, false, index)
    return root
  wid = if ch && !index: root else: base
- if sc.warn_leaks && !sc.dl.pend_seen.has(wid): safety_view.warn_projection(sc, wid)
+ if sc.warn_leaks&&!sc.dl.pend_seen.has(wid)&&(sc.cur_glob==NO||!drop_plan.has_temp(sm,wid)): safety_view.warn_projection(sc,wid)
  NO
 
 // Only static strings may be retained by a short-lived receiver.

@@ -267,6 +267,10 @@ impl BlameScan<'_, '_> {
 
     fn expr(&self, id: ExprId, in_trust: bool) -> Option<(Span, String)> {
         let (e, span) = self.arena.get_expr(id);
+        if self.first_call.is_some() && let Some(&(cf, _)) = self.ck.drops.implicit.temps.get(&id)
+            && let Some(hit) = self.cleanup(cf, in_trust, span, "implicit cleanup") {
+            return Some(hit);
+        }
         if self.bit == Effects::ALLOC && self.ck.erased.sites.contains(&id) {
             return Some((span, "boxing 'OwnedFn' closure requires alloc".into()));
         }

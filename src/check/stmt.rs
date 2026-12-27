@@ -416,6 +416,7 @@ impl Checker<'_> {
             if report && self.contains_void(vt) { self.value_error(ctx, sp); }
         } else { self.check_compat_expr(arena, ctx, init, vt, gty, sp); }
         if report {
+            self.global_projections(arena, ctx, init);
             let bad = Effects(ctx.used_effects.0 & Effects::ENFORCED.0);
             if !bad.is_empty() {
                 self.diags.error("E105", sp, Self::global_init_effect_message(&self.globals[gi].name, &bad.format()));

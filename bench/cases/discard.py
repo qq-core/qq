@@ -180,6 +180,19 @@ main() uses mem state:
  f()
  assert(trace==3&&count==1)
 """),
+    *[Case("m3b_projection_global"+suffix, "temporal", "check", "err:E105", _TRACE+code,
+           check_flags=("--warn-leaks",), must_contain=("global 'n' initializer performs disallowed effect(s): state",),
+           must_not_contain_re=r"\bE131\b", selfhost_strict=True)
+      for suffix, code in (
+          ("", "make() Leaf: Leaf{2}\nmut n=make().n\n"),
+          ("_nested", "struct Pair: x Leaf\nmake() Pair: Pair{Leaf{2}}\nmut n=make().x.n\n"),
+      )],
+    Case("m3b_projection_global_close", "temporal", "run", "trap:0x01", """struct Counter: n uint
+Counter.close(): assert(n==0)
+make() Counter: Counter{2}
+mut saved=make().n
+main() uses state: _=saved
+""", check_flags=("--warn-leaks",), selfhost_strict=True),
     _check("projection_effect", "make() Leaf: Leaf{1}\nf() uint: make().n\n", "err:E105"),
     _check("projection_invalid", "struct Bad: n uint\nBad.close() uint: n\nf(): _=Bad{1}.n\n", "err:E116"),
     *[
@@ -188,7 +201,6 @@ main() uses mem state:
         for label, code in (
             ("discard_projection", 'struct View: x Leaf, text str\nmake() View: View{Leaf{2},"v"}\nf() uses state: _=make().text'),
             ("projection_owner", "struct Pair: x,y Leaf\nf() void uses state: Pair{Leaf{1},Leaf{2}}.x"),
-            ("projection_global", "make() Leaf: Leaf{2}\nmut n=make().n"),
         )
     ],
     *[

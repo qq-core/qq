@@ -1,4 +1,5 @@
 //! Generic calls forward effects determined by their concrete type arguments.
+mod global;
 use super::call::CallSite;
 use super::collect::Checker;
 use super::fx::FnCtx;
@@ -169,12 +170,10 @@ impl Checker<'_> {
 
 
     pub(super) fn report_effects(&mut self, arena: &crate::ast::Arena, ctx: &mut FnCtx) {
-        let had_err = self.diags.has_errors();
-        let prev_mem: Vec<bool> = if !self.globals.is_empty() && !had_err {
-            self.fns.iter().map(|f| f.inferred_effects.0 & Effects::MEM.0 != 0).collect()
-        } else { Vec::new() };
         self.propagate_effects();
-        if !prev_mem.is_empty() && self.fns.iter().zip(prev_mem).any(|(f, had)| !had && f.inferred_effects.0 & Effects::MEM.0 != 0) {
+        // A global has no caller edge. Recover its cleanup after a plan reset
+        // and check all final effects, including state inferred through close.
+        if !self.diags.has_errors() {
             for gi in 0..self.globals.len() { self.check_global_init(arena, ctx, gi, true); }
         }
         for i in 0..self.diags.items.len() {

@@ -3,7 +3,7 @@ import ast.*; import eff_blame_label.*; import safety_util.*; import tys.*
 
 struct Origin: loc SourceLoc, reason str, cs, cn uint
 struct _Hit: ok bool, loc SourceLoc, reason str, callee ?uint
-struct _Scan: sm *Sema, from_mod, bit, recv_mem uint, eff_name str, plain, follow_calls bool
+struct _Scan: sm *Sema,from_mod,bit,recv_mem uint,eff_name str,plain,follow_calls,global_init bool
 
 _first_bit(missing uint) uint:
  bits uint[8] = [EFF_MEM, EFF_ALLOC, EFF_IO, EFF_NET, EFF_MMIO, EFF_PANIC, EFF_SYNC, EFF_STATE]
@@ -217,6 +217,7 @@ _scan_call(sc _Scan, id uint, ex Expr, in_trust bool) _Hit uses alloc mem:
 _scan_expr(sc _Scan, id uint, in_trust bool) _Hit uses alloc mem:
  if id == NO || id >= sc.sm.ctx.exprs.len: return _Hit{}
  sm = sc.sm; ctx = sm.ctx; ex = ctx.exprs[id]; k = ex.kind; ei = sm.einfo[id]; loc = SourceLoc{ex.file, ex.line, ex.col}
+ if sc.global_init {h=_drop_hit(sc,drop_plan.pending_cf(sm,id),in_trust,loc);if h.ok: return h}
  if sc.bit == EFF_ALLOC && sm.erased.by_site.has(id): return _Hit{true, loc, "boxing 'OwnedFn' closure requires alloc"}
  if k == EK_TRUST: return if sc.bit == EFF_MEM: _Hit{} else: _scan_stmts(sc, ex.a, ex.b, true)
  if k == EK_LAMBDA: return _Hit{}
@@ -470,7 +471,7 @@ resolve_glob_origins(fc *chk.FnCtx) uses alloc mem io:
   gi = d.origin_cs; eff = d.origin_cn & 0x7fffffff
   g = sm.globals[gi]; gval = g.val; gmod = g.module
   bit = _first_bit(eff); eff_name = _bit_name(bit)
-  sc = _Scan{=sm from_mod=gmod =bit recv_mem=NO =eff_name}
+  sc=_Scan{=sm from_mod=gmod =bit recv_mem=NO =eff_name global_init=true}
   orig = Origin{}
   if gval != NO:
    h = _scan_expr(sc, gval, false)

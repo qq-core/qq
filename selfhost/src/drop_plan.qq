@@ -37,6 +37,7 @@ struct Drops:
  rep_acts Vec<RepAct>
  unp_drops Vec<UnpDrop>
  pend_drops Vec<PendDrop>
+ in_global_init bool;global_reads Vec<drop_global_projection.Read>
  cutover bool
 
 Drops.clear():

@@ -310,7 +310,8 @@ _check_global(fc *FnCtx, gi uint, rep bool) uint:
  if sm.einfo.len < sm.ctx.exprs.len || sm.sinfo.len < sm.ctx.stmts.len: sm.sync_tables()
  if gi <= fc.last_glob { fc.glob_lid = 0 }; fc.last_glob = gi
  fc._reset(NO, g.module, NO, 0, 0, rep); fc.next_lid = fc.glob_lid
- t = cexpr.check_expr(fc, g.val, if g.ty_inf: NO else: g.ty); fc.glob_lid = fc.next_lid
+ fc.sm.drops.in_global_init=rep;t=cexpr.check_expr(fc,g.val,if g.ty_inf: NO else: g.ty)
+ drop_global_projection.finish(fc);fc.glob_lid=fc.next_lid
  if !g.ty_inf: _=ccall.check_iface_box(fc, g.val, t, g.ty, g.file, g.line, g.col)
  elif rep && infer.contains_void(sm,t): _=infer.value_error(fc,g.val)
  if rep && (fc.eff & EFF_ENF) != 0: eff_blame.emit_glob_miss(fc, gi, fc.eff & EFF_ENF)

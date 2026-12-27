@@ -172,6 +172,9 @@ _walk_e(w *Walk, id uint) bool:
    if arg.fallible && (arg.err_n == 0 || sm.globals.len > 0): u.catches = true
   elif k == EK_INDEX && !ex.flag && !u.index: u.index = bk_util.seq_check(sm, ex.kind, ex.a, ex.b)
   elif k == EK_SLICE && !u.slice: u.slice = bk_util.seq_check(sm, ex.kind, ex.a, ex.b)
+ if w.current==0&&(k in EK_STRUCT,EK_CALL):
+  cf=drop_plan.pending_cf(sm,id)
+  if cf!=NO: _mark_fn(w,cf)
  if k in EK_UNARY, EK_CAST: _walk_e(w, ex.b)
  elif k == EK_BINARY { _walk_e(w, ex.b); _walk_e(w, ex.c) }
  elif k in EK_INDEX, EK_COALESCE { _walk_e(w, ex.a); _walk_e(w, ex.b) }
