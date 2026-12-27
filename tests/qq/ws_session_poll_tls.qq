@@ -22,6 +22,37 @@ _pair() (tls_net.TlsStream,tls_net.TlsStream)!_OpenErr uses alloc io net:
  sh=tls_net.server_start(&s,"","",tls13.GROUP_X25519)?
  (tls_net.client_finish(c,&ch,"")?,tls_net.server_finish(s,&sh)?)
 
+test "WebSocket timeouts preserve a split TLS ticket when reads switch to polling":
+ client,server=_pair()?
+ use protocol=sessions.session(ws.ROLE_CLIENT)?
+ reader ws_io.Reader
+ n,event=protocol.feed("\x01\x01a")?
+ assert(n==3&&event==none)
+ // Pause inside the ticket header and body, each time between complete records.
+ ticket="\x04\x00\x00\x0e\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x01X\x00\x00"
+ wire byte[64]
+ for part in [ticket[..2],ticket[2..7]]:
+  size=tls13.encrypt_record_str(&server.tx,tls13.CT_HANDSHAKE,part,wire[..])?
+  assert(server.conn.write_str(wire[..size] as str)?==size&&client.read_ready(1000)?)
+  expired=false
+  _=reader.read_tls(&protocol,&client,net.deadline_after(100)?) !timeout {expired=true;sessions.Event{}}
+  assert(expired&&client.fd()>=0&&!client.conn.nonblock)
+ assert(client.rx.seq==2)
+ use stream=tls_io.stream(client)?
+ size=tls13.encrypt_record_str(&server.tx,tls13.CT_HANDSHAKE,ticket[7..],wire[..])?
+ assert(server.conn.write_str(wire[..size] as str)?==size)
+ server.write_all("\x80\x01b")?
+ use ready=net.poller()
+ ready.add(stream.fd(),net.POLL_IN)
+ until=net.deadline_after(5000)?
+ while true:
+  assert(ready.wait(1000)?==1)
+  step,next=reader.poll_tls(&protocol,&stream,until)?
+  if message=next:
+   assert(message.opcode==ws.OP_TEXT&&message.payload.as_str()=="ab")
+   break
+  assert(step.state==async.PENDING_IO_TIMER&&step.events==net.POLL_IN)
+
 test "TLS polling preserves a split record across a WebSocket deadline and reuses buffered plaintext":
  client,server=_pair()?
  use conn=tls_io.stream(client)?

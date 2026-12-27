@@ -10,7 +10,6 @@ type WriteErr=net|closed|wouldblock|badlen|seqovf
 /// Owns one established connection. Partial records and short writes stay with the stream.
 struct Stream:
  _tls tls_net.TlsStream
- _reader records.RecordInput
  _incoming,_outgoing str.Buf
  _want,_sent uint
  _reply,_closing bool
@@ -63,7 +62,7 @@ Stream._receive()!net|eof|badrec|badlen|badtag|seqovf|badtls uses alloc io:
  if _want==0:
   _want=records.wire_size(_incoming.as_str())?
   return
- answer=_tls.accept_wire(&_reader,&_incoming)?
+ answer=_tls.accept_wire(&_incoming)?
  _incoming.clear();_want=0
  if answer&&!_closing:
   wire byte[64]

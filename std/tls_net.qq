@@ -87,7 +87,7 @@ ServerHandshake.close() uses alloc {tr.close();ks.clear();hs_r.clear();app_w.cle
 /// Call `shutdown()` to send encrypted `close_notify`, or let scope exit auto-call `close()`.
 struct TlsStream:
  conn net.TcpStream;tx,rx tls13.TrafficState;rbuf str.Buf;roff uint
- group half;closed,peer_eof bool
+ group half;closed,peer_eof bool;_reader _tls_stream.RecordInput
 /// Borrow the transport descriptor for readiness waits. A closed transport returns -1.
 TlsStream.fd() int: if closed||!conn.open: -1 else: conn.fd
 /// Poll up to timeout_ms for buffered plaintext, EOF or TCP readiness. A record may still need more input.
@@ -109,7 +109,7 @@ TlsStream.read_record_deadline(out *str.Buf,deadline_ns uint) uint!net|eof|badre
  if closed: fail closed
  if roff<rbuf.len:
   rem=rbuf.len-roff;out.push(rbuf.as_str()[roff..]);rbuf.clear();roff=0;return rem
- _tls_stream.read_rec_into(&conn,&rx,&tx,&peer_eof,out,deadline_ns)?
+ _reader.read_into(&conn,&rx,&tx,&peer_eof,out,deadline_ns,false) !timeout: fail net
 /// Reads one encrypted record under the default 30-second idle deadline.
 TlsStream.read_record(out *str.Buf) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
  read_record_deadline(out,net.deadline_after(DEFAULT_RECORD_TIMEOUT_MS)?)?
@@ -119,20 +119,21 @@ TlsStream.read_record_timeout(out *str.Buf,timeout_ms int) uint!net|eof|badrec|b
 
 /// Buffered plaintext read before absolute monotonic `deadline_ns` (returns `0` on `close_notify` EOF or empty `buf`).
 TlsStream.read_deadline(buf []byte,deadline_ns uint) uint!net|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
- if closed: fail closed
- if buf.len==0: return 0
- if roff>=rbuf.len:
+ read_resumable(buf,deadline_ns,false) !timeout: fail net
+pkg TlsStream.read_resumable(buf bytes,dl uint,
+ keep_idle bool=true) uint!net|timeout|eof|badrec|badtag|badlen|seqovf|badtls|closed uses io alloc net:
+ !closed else closed
+ if buf.len>0&&roff>=rbuf.len:
   rbuf.clear();roff=0
-  _=_tls_stream.read_rec_into(&conn,&rx,&tx,&peer_eof,&rbuf,deadline_ns)?
+  _=_reader.read_into(&conn,&rx,&tx,&peer_eof,&rbuf,dl,keep_idle)?
  drain(buf)
-
 // Keep transport and record mutation private to the established stream.
 pkg TlsStream.drain(buf bytes) uint: _tls_stream.drain(&rbuf,&roff,buf)
 pkg TlsStream.prepare_io()!net uses net: conn.set_nonblock(true)?
 pkg TlsStream.try_wire_read(buf bytes) uint!net|wouldblock uses io: conn.try_read_into(buf)?
 pkg TlsStream.try_wire_write(data str) uint!net|wouldblock uses io: conn.try_write_some(data)?
-pkg TlsStream.accept_wire(reader *_tls_stream.RecordInput,wire *str.Buf) bool!badrec|badtag|badlen|seqovf|badtls uses alloc:
- reader.accept(&rx,wire.as_str(),&peer_eof,&rbuf)?
+pkg TlsStream.accept_wire(wire *str.Buf) bool!badrec|badtag|badlen|seqovf|badtls uses alloc:
+ _reader.accept(&rx,wire.as_str(),&peer_eof,&rbuf)?
 pkg TlsStream.seal_update(wire bytes) uint!badrec|badlen|seqovf uses alloc: _tls_stream.seal_update(&tx,wire)?
 pkg TlsStream.seal_application(data str,wire bytes) (uint,uint)!badlen|seqovf uses alloc: _tls_stream.seal_application(&tx,data,wire)?
 pkg TlsStream.queue_close(out *str.Buf)!badlen|seqovf uses alloc:

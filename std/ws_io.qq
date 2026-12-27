@@ -148,7 +148,7 @@ Reader.read_tls(session *ws.Session,conn *tls_net.TlsStream,deadline_ns uint) ws
   ms>0 else timeout
   if buffered()==0:
    conn.read_ready(ms)? else timeout
-   n=conn.read_deadline(self._data[..],deadline_ns)?
+   n=conn.read_resumable(self._data[..],deadline_ns)?
    n>0 else eof
    _pos=0;_end=n
   if event=_feed(session)?:
