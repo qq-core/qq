@@ -62,18 +62,6 @@ _word(a *Asm,rev bool,pat,ones uint) uint:
  a.rrr(0xea200000,1,1,10) // bics
  a.reserve()
 
-// Scan [start,stop) from the chosen end. Return the covered length in x17.
-_words(a *Asm,rev bool,pat,ones,start,stop uint) uint:
- if rev { a.sub_imm(0,15,start+8); a.sub_imm(17,15,stop) }
- else { a.movz(0,start,0); a.movz(17,stop-8,0) }
- loop=a.pos()
- hit=_word(a,rev,pat,ones)
- if rev: a.sub_imm(0,0,8) else: a.add_imm(0,0,8)
- a.cmp(0,17)
- a.b_cc(if rev: CC_HS else: CC_LS,(loop as int)-(a.pos() as int))
- a.movz(17,stop,0)
- hit
-
 // For reversed words the first match is in the low bits even on a backward scan.
 _bit(a *Asm,rev bool,word_mask bool=false):
  if !rev || word_mask: a.rbit(1,1)
@@ -85,29 +73,38 @@ _window(a *Asm,rev bool,last uint):
  if rev { a.subs(0,last,17); a.csel(0,0,31,CC_HS) }
  else { a.cmp(17,last); a.csel(0,17,last,CC_LO) }
 
-// SHRN packs two byte predicates per byte, low lane first.
-_pack(a *Asm):
- a.emit(0x0f0c8421); a.fmov_from(true,1,1) // shrn v1.8b,v1.8h,#4
+_needle(a *Asm,cc bk_util.OptU):
+ ch=cc.v&255
+ if cc.ok: a.emit(0x4f00e400|((ch>>5)<<16)|((ch&31)<<5)) // movi v0.16b,#ch
+ else: a.dup_16b(0,9)
 
-_blocks(a *Asm,rev bool,exact uint) uint:
- a.sub_imm(10,15,64)
+// SHRN packs two adjacent comparisons into the low and high nibbles.
+_pack(a *Asm,v uint):
+ a.emit(0x0f0c8400|(v<<5)|v)
+ a.fmov_from(true,1,v)
+
+// Advance by complete blocks. Only the final block can overlap a prior miss.
+_blocks(a *Asm,rev bool) (uint,uint):
+ if rev: a.sub_imm(0,15,64) else {a.sub_imm(10,15,64);a.movz(0,0,0)}
  loop=a.pos()
- _window(a,rev,10)
  a.add(1,14,0)
  a.ldp_q_off(1,2,1,0); a.ldp_q_off(3,4,1,32)
  for v in 1..5: a.cmeq_16b(v,v,0)
- a.rrr(0x6e20a400,1,1,2); a.rrr(0x6e20a400,3,3,4); a.rrr(0x6e20a400,1,1,3) // umaxp.16b
- _pack(a)
- match_at=a.reserve()
- a.add_imm(17,17,64); a.cmp(17,15)
- a.b_cc(CC_LO,(loop as int)-(a.pos() as int))
+ // OR the matches into scratch vectors so a hit never rereads the input.
+ op=0x4ea01c00 // orr.16b
+ a.rrr(op,5,1,2);a.rrr(op,6,3,4);a.rrr(op,5,5,6)
+ _pack(a,5)
+ hit=a.reserve()
+ if rev:
+  a.subs_imm(0,0,64);a.b_cc(CC_HS,(loop as int)-(a.pos() as int))
+  a.adds_imm(31,0,64)
+ else:
+  a.add_imm(0,0,64);a.cmp(0,10);a.b_cc(CC_LS,(loop as int)-(a.pos() as int))
+  a.cmp(0,15)
  miss=a.reserve()
- // Pairwise max gives four bits per four bytes. Recheck just the matching word.
- a.patch_cbnz_here(match_at,1)
- _bit(a,rev)
- a.log_imm(0x92000000,1,1,encode_logical_imm(56)); a.add(0,0,1)
- a.b((exact as int)-(a.pos() as int))
- miss
+ if rev: a.movz(0,0,0) else: a.mov_reg(0,10)
+ a.b((loop as int)-(a.pos() as int))
+ (hit,miss)
 
 _bytes(a *Asm,cc bk_util.OptU,rev bool) (uint,uint):
  if rev: a.mov_reg(0,15) else { a.movz(0,0,0); a.cmp(0,15) }
@@ -132,6 +129,10 @@ _scan(g *AGen,cc bk_util.OptU,rev bool=false) (uint,uint):
  ch=cc.v&255
  g.a.subs_imm(17,15,8)
  tiny=g.a.reserve()
+ wide=NO
+ if !g.is_raw:
+  g.a.cmp_imm(15,64)
+  wide=g.a.reserve()
  ones=a64_reg.load_imm64(g,16,_ONES)
  pat=9
  if !cc.ok: g.a.mul(9,9,ones)
@@ -159,34 +160,25 @@ _scan(g *AGen,cc bk_util.OptU,rev bool=false) (uint,uint):
  a.cmp_imm(15,16)
  full=a.reserve()
  if rev: a.movz(0,0,0) else: a.mov_reg(0,17)
- exact=a.pos()
  last=_word(a,rev,pat,ones)
  short_miss=a.reserve()
 
- // Scalar probes shorten the dependency chain between successive delimiters.
- // Below 64 bytes, the 16-byte loop handles everything after the first word.
  a.patch_cc_here(full,CC_HS)
- a.movz(17,8,0)
- prefix=24
- a.cmp_imm(15,64); partial=a.reserve()
- more=_words(a,rev,pat,ones,8,prefix)
- a.patch_cc_here(partial,CC_LO)
  a.dup_16b(0,pat)
+ a.movz(17,8,0)
  a.sub_imm(10,15,16)
  vectors=a.pos()
  _window(a,rev,10)
  a.emit(0x3ce069c1); a.cmeq_16b(1,1,0) // ldr q1,[x14,x0]
- _pack(a)
+ _pack(a,1)
  vector_hit=a.reserve()
  a.add_imm(17,17,16)
- a.cmp(17,15); short_end=a.reserve()
- a.cmp_imm(15,64); a.b_cc(CC_LO,(vectors as int)-(a.pos() as int))
+ a.cmp(17,15);a.b_cc(CC_LO,(vectors as int)-(a.pos() as int))
+ short_end=a.reserve()
 
- // On long views, favor the next nearby delimiter before testing 64 bytes at once.
- a.cmp_imm(15,512); medium=a.reserve()
- near=_words(a,rev,pat,ones,prefix+16,160)
- a.patch_cc_here(medium,CC_LO)
- long_end=_blocks(a,rev,exact)
+ a.patch_cc_here(wide,CC_HS)
+ _needle(a,cc)
+ block_hit,long_end=_blocks(a,rev)
 
  // Pack the first and last four bytes into one comparison for lengths 4..7.
  a.patch_cc_here(tiny,CC_LO)
@@ -194,8 +186,7 @@ _scan(g *AGen,cc bk_util.OptU,rev bool=false) (uint,uint):
  small=a.reserve()
  a.ldr_uoff(1,14,4,0); a.ldr_reg_u(10,14,16,4)
  a.rrr_shift(0xaa000000,1,1,10,0,32); a.fmov_to(true,1,1)
- if cc.ok: a.emit(0x4f00e400|((ch>>5)<<16)|((ch&31)<<5)) // movi v0.16b,#ch
- else: a.dup_16b(0,9)
+ _needle(a,cc)
  a.cmeq_16b(1,1,0); a.fmov_from(true,1,1)
  zero=a.reserve()
  _bit(a,rev)
@@ -207,14 +198,23 @@ _scan(g *AGen,cc bk_util.OptU,rev bool=false) (uint,uint):
  empty,byte_hit=_bytes(a,cc,rev)
 
  a.patch_cbz_here(zero,1)
- a.patch_b_here(long_end); a.patch_cc_here(short_end,CC_HS); a.patch_b_here(short_miss)
+ a.patch_cc_here(long_end,CC_EQ);a.patch_b_here(short_end);a.patch_b_here(short_miss)
  miss=a.reserve()
+
+ a.patch_cbnz_here(block_hit,1)
+ // Test vectors in search order. Fall through one addition per 16 bytes of offset.
+ marks uint[4]
+ for j..4:
+  lane=if rev: 3-j else: j
+  _pack(a,lane+1);marks[lane]=a.reserve()
+ for j..4:
+  a.patch_cbnz_here(marks[3-j],1)
+  if j!=3: a.add_imm(0,0,16)
  a.patch_cbnz_here(vector_hit,1)
  _bit(a,rev)
  a.rrr_shift(0x8b000000,0,0,1,1,2)
  done=a.reserve()
  a.patch_cc_here(first,CC_NE); a.patch_cc_here(last,CC_NE)
- a.patch_cc_here(more,CC_NE); a.patch_cc_here(near,CC_NE)
  _word_pos(a,rev)
  a.patch_b_here(done); a.patch_b_here(pair_hit); a.patch_cc_here(byte_hit,CC_EQ)
  (empty,miss)

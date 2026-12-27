@@ -50,6 +50,21 @@ test "search at byte boundaries, overlapping matches and long repeated prefixes"
  s=edge.as_str()
  assert((index_of_byte(s,255) ??0)==s.len-1&&(last_index_of_byte(s,0) ??1)==0)
 
+test "byte search keeps the nearest matching lane in either direction":
+ a byte[131]
+ for i..131: a[i]=0
+ a[0]=255
+ for n in [63,64,65,127,128,129]:
+  a[n+1]=255
+  for i..((n+1)/2):
+   a[1+i]=255;a[n-i]=255
+   s=a[1..n+1] as str
+   assert((index_of_byte(s,255)??n)==i)
+   assert((last_index_of_byte(s,255)??n)==n-1-i)
+   a[1+i]=0;a[n-i]=0
+  assert(last_index_of_byte(a[1..n+1] as str,255)==none)
+  a[n+1]=0
+
 struct _Delimiter: ch byte
 _Delimiter.scan(s str) ?uint:
  _=&self
