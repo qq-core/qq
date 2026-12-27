@@ -185,27 +185,66 @@ pkg emit_command(a *Asm,imps *Vec<str>,alloc_pos,free_pos uint) uint uses alloc:
  a.patch_here(finish);epilog(a,3,RBX,RSI,RDI)
  p
 
-// Win64 stack slots after CreateProcessW's ten arguments.
-_START=80;_INFO=192;_CMD=216;_ATTR_SIZE=224;_EXIT=232;_HANDLES=240
-_STDIN = _START+80; _STDOUT = _START+88; _STDERR = _START+96; _ATTR = _START+104
+// Shared Win64 launch frame after CreateProcessW's ten arguments.
+LAUNCH_START int=80
+LAUNCH_INFO int=LAUNCH_START+112
+LAUNCH_CMD int=LAUNCH_INFO+24
+LAUNCH_ATTR_SIZE int=LAUNCH_CMD+8
+LAUNCH_STDIN int=LAUNCH_START+80
+LAUNCH_STDOUT int=LAUNCH_START+88
+LAUNCH_STDERR int=LAUNCH_START+96
+_ATTR int=LAUNCH_START+104
+_EXIT=232;_HANDLES=240
+
+// Duplicate one handle into the child list. A negative source offset uses the handle in RDX.
+pkg emit_inherit_handle(a *Asm,imps *Vec<str>,src,dst int) uint:
+ a.mov_ri64(RCX,U64_MAX)
+ if src>=0: a.load(RDX,RSP,src,8)
+ a.mov_rr(R8,RCX);a.lea(R9,RSP,dst)
+ a.xor32(RAX,RAX);a.store(RSP,32,RAX,8)
+ a.mov_ri64(RAX,1);a.store(RSP,40,RAX,8)
+ a.mov_ri64(RAX,2);a.store(RSP,48,RAX,8)
+ k32(a,imps,"DuplicateHandle");a.mov_rr32(RAX,RAX)
+ a.test_(RAX,RAX);a.jcc_rel32(CC_E)
+
+// RBX holds the size in bytes of the child handle list.
+pkg emit_append_handle(a *Asm,src,list int):
+ a.load(RAX,RSP,src,8);a.store_idx(RSP,RBX,0,list,RAX,8);a.add_i(RBX,8)
+
+// RDI points at the initialized list. RBX is the handle array size in bytes.
+pkg emit_update_handle_list(a *Asm,imps *Vec<str>,list int) uint:
+ a.store(RSP,_ATTR,RDI,8)
+ a.mov_rr(RCX,RDI);a.xor32(RDX,RDX);a.mov_ri64(R8,0x20002);a.lea(R9,RSP,list)
+ a.store(RSP,32,RBX,8);a.store(RSP,40,RDX,8);a.store(RSP,48,RDX,8)
+ k32(a,imps,"UpdateProcThreadAttribute");a.mov_rr32(RAX,RAX)
+ a.test_(RAX,RAX);a.jcc_rel32(CC_E)
+
+pkg emit_extended_start(a *Asm):
+ a.mov_ri64(RAX,112);a.store(RSP,LAUNCH_START,RAX,4)
+ a.mov_ri64(RAX,0x100);a.store(RSP,LAUNCH_START+60,RAX,4) // STARTF_USESTDHANDLES
+ a.mov_ri64(RAX,1);a.store(RSP,32,RAX,8) // bInheritHandles = TRUE
+ a.mov_ri64(RAX,0x80000);a.store(RSP,40,RAX,8) // EXTENDED_STARTUPINFO_PRESENT
+
+// The caller sets the inherit flag and creation flags. RSI receives the result.
+pkg emit_create_process(a *Asm,imps *Vec<str>):
+ a.xor32(RAX,RAX);a.store(RSP,48,RAX,8);a.store(RSP,56,RAX,8)
+ a.lea(RAX,RSP,LAUNCH_START);a.store(RSP,64,RAX,8)
+ a.lea(RAX,RSP,LAUNCH_INFO);a.store(RSP,72,RAX,8)
+ a.xor32(RCX,RCX);a.load(RDX,RSP,LAUNCH_CMD,8);a.xor32(R8,R8);a.xor32(R9,R9)
+ k32(a,imps,"CreateProcessW");a.mov_rr32(RSI,RAX)
 
 // A headless parent can lack any stream. RBX counts bytes of successfully duplicated handles.
-_dup_std(a *Asm, imps *Vec<str>, id, off uint) uint:
+_dup_std(a *Asm,imps *Vec<str>,id uint,off int) uint:
  a.mov_ri64(RCX, id); k32(a, imps, "GetStdHandle")
  a.mov_rr(RDX, RAX); a.add_i(RAX, 1); a.cmp_i(RAX, 1)
  absent = a.jcc_rel32(CC_BE) // NULL or INVALID_HANDLE_VALUE
- a.mov_ri64(RCX, U64_MAX); a.mov_rr(R8, RCX); a.lea(R9, RSP, off as int)
- a.xor32(RAX, RAX); a.store(RSP, 32, RAX, 8)
- a.mov_ri64(RAX, 1); a.store(RSP, 40, RAX, 8)
- a.mov_ri64(RAX, 2); a.store(RSP, 48, RAX, 8)
- k32(a, imps, "DuplicateHandle"); a.mov_rr32(RAX, RAX)
- a.test_(RAX, RAX); failed = a.jcc_rel32(CC_E)
- a.load(RAX, RSP, off as int, 8); a.store_idx(RSP, RBX, 0, _HANDLES as int, RAX, 8); a.add_i(RBX, 8)
+ failed=emit_inherit_handle(a,imps,-1,off)
+ emit_append_handle(a,off,_HANDLES as int)
  a.patch_here(absent)
  failed
 
-_init_list(a *Asm, imps *Vec<str>):
- a.mov_rr(RCX,RDI);a.mov_ri64(RDX,1);a.xor32(R8,R8);a.lea(R9,RSP,_ATTR_SIZE as int)
+pkg emit_init_handle_list(a *Asm,imps *Vec<str>):
+ a.mov_rr(RCX,RDI);a.mov_ri64(RDX,1);a.xor32(R8,R8);a.lea(R9,RSP,LAUNCH_ATTR_SIZE)
  k32(a, imps, "InitializeProcThreadAttributeList"); a.mov_rr32(RAX, RAX)
 
 _create_process(a *Asm, imps *Vec<str>, alloc_pos, free_pos uint):
@@ -213,37 +252,25 @@ _create_process(a *Asm, imps *Vec<str>, alloc_pos, free_pos uint):
  a.lea(RDI, RSP, 32); a.xor32(RAX, RAX); a.mov_ri64(RCX, 23)
  a.u8(0xf3); a.u8(0x48); a.u8(0xab) // rep stosq
  a.xor32(RSI, RSI); a.xor32(RDI, RDI); a.xor32(RBX, RBX)
- in_fail = _dup_std(a, imps, 0xfffffff6, _STDIN)
- err_fail = _dup_std(a, imps, 0xfffffff4, _STDERR)
+ in_fail=_dup_std(a,imps,0xfffffff6,LAUNCH_STDIN)
+ err_fail=_dup_std(a,imps,0xfffffff4,LAUNCH_STDERR)
  a.load(RAX, RSP, _EXIT as int, 8); a.test_(RAX, RAX); redir = a.jcc_rel32(CC_NE)
- out_fail = _dup_std(a, imps, 0xfffffff5, _STDOUT)
+ out_fail=_dup_std(a,imps,0xfffffff5,LAUNCH_STDOUT)
  j_duped = a.jmp_rel32()
  a.patch_here(redir)
- a.load(RAX, RSP, _STDERR as int, 8); a.store(RSP, _STDOUT as int, RAX, 8)
+ a.load(RAX,RSP,LAUNCH_STDERR,8);a.store(RSP,LAUNCH_STDOUT,RAX,8)
  a.patch_here(j_duped)
  // No duplicates means plain STARTUPINFOW with inheritance disabled.
- a.mov_ri64(RAX, 104); a.store(RSP, _START as int, RAX, 4)
+ a.mov_ri64(RAX,104);a.store(RSP,LAUNCH_START,RAX,4)
  a.test_(RBX, RBX); no_handles = a.jcc_rel32(CC_E)
- a.store(RSP,_ATTR_SIZE as int,RDI,8);_init_list(a,imps)
- a.load(RCX,RSP,_ATTR_SIZE as int,8);a.test_(RCX,RCX);size_fail=a.jcc_rel32(CC_E)
- a.call_pos(alloc_pos); a.mov_rr(RDI, RAX); _init_list(a, imps)
+ a.store(RSP,LAUNCH_ATTR_SIZE,RDI,8);emit_init_handle_list(a,imps)
+ a.load(RCX,RSP,LAUNCH_ATTR_SIZE,8);a.test_(RCX,RCX);size_fail=a.jcc_rel32(CC_E)
+ a.call_pos(alloc_pos);a.mov_rr(RDI,RAX);emit_init_handle_list(a,imps)
  a.test_(RAX, RAX); init_fail = a.jcc_rel32(CC_E)
- a.store(RSP, _ATTR as int, RDI, 8)
- a.mov_rr(RCX, RDI); a.xor32(RDX, RDX); a.mov_ri64(R8, 0x20002); a.lea(R9, RSP, _HANDLES as int)
- a.store(RSP, 32, RBX, 8); a.store(RSP, 40, RDX, 8); a.store(RSP, 48, RDX, 8)
- k32(a, imps, "UpdateProcThreadAttribute"); a.mov_rr32(RAX, RAX)
- a.test_(RAX, RAX); update_fail = a.jcc_rel32(CC_E)
- a.mov_ri64(RAX, 112); a.store(RSP, _START as int, RAX, 4)
- a.mov_ri64(RAX, 0x100); a.store(RSP, (_START+60) as int, RAX, 4)
- a.mov_ri64(RAX, 1); a.store(RSP, 32, RAX, 8)
- a.mov_ri64(RAX, 0x80000); a.store(RSP, 40, RAX, 8)
+ update_fail=emit_update_handle_list(a,imps,_HANDLES as int)
+ emit_extended_start(a)
  a.patch_here(no_handles)
- a.xor32(RAX, RAX); a.store(RSP, 48, RAX, 8); a.store(RSP, 56, RAX, 8)
- a.lea(RAX, RSP, _START as int); a.store(RSP, 64, RAX, 8)
- a.lea(RAX, RSP, _INFO as int); a.store(RSP, 72, RAX, 8)
- a.xor32(RCX, RCX); a.load(RDX, RSP, _CMD as int, 8)
- a.xor32(R8, R8); a.xor32(R9, R9)
- k32(a,imps,"CreateProcessW");a.mov_rr32(RSI,RAX)
+ emit_create_process(a,imps)
  a.test_(RDI, RDI); no_list = a.jcc_rel32(CC_E)
  a.patch_here(update_fail); a.mov_rr(RCX, RDI); k32(a, imps, "DeleteProcThreadAttributeList")
  a.patch_here(init_fail); a.mov_rr(RCX, RDI); a.call_pos(free_pos)
@@ -266,22 +293,22 @@ emit_run_proc(a *Asm,imps *Vec<str>,alloc_pos,free_pos,command uint) uint uses a
  p = prolog(a, 3, RBX, RSI, RDI, _HANDLES+24)
  a.store(RSP, _EXIT as int, R9, 8) // Redirect flag until launch, then child exit status.
  a.call_pos(command);a.test_(RAX,RAX);j_bad=a.jcc_rel32(CC_E)
- a.store(RSP,_CMD as int,RAX,8)
+ a.store(RSP,LAUNCH_CMD,RAX,8)
  _create_process(a, imps, alloc_pos, free_pos)
  a.test_(RAX, RAX); j_create = a.jcc_rel32(CC_E)
  a.mov_rr(RDI, RBX); a.mov_ri64(RBX, U64_MAX) // Preserve duplicate-close errors while waiting.
- a.load(RCX, RSP, _INFO as int, 8); a.mov_ri64(RDX, 0xffffffff)
+ a.load(RCX,RSP,LAUNCH_INFO,8);a.mov_ri64(RDX,0xffffffff)
  k32(a, imps, "WaitForSingleObject"); a.mov_rr32(RAX, RAX)
  a.test_(RAX, RAX); j_wait = a.jcc_rel32(CC_NE)
- a.load(RCX, RSP, _INFO as int, 8); a.lea(RDX, RSP, _EXIT as int)
+ a.load(RCX,RSP,LAUNCH_INFO,8);a.lea(RDX,RSP,_EXIT as int)
  k32(a, imps, "GetExitCodeProcess"); a.mov_rr32(RAX, RAX)
  a.test_(RAX, RAX); j_exit = a.jcc_rel32(CC_E); a.load(RBX, RSP, _EXIT as int, 4)
  a.patch_here(j_wait); a.patch_here(j_exit); a.or_(RBX, RDI)
- a.load(RCX, RSP, (_INFO+8) as int, 8); _close_handle(a, imps)
- a.load(RCX, RSP, _INFO as int, 8); _close_handle(a, imps)
+ a.load(RCX,RSP,LAUNCH_INFO+8,8);_close_handle(a,imps)
+ a.load(RCX,RSP,LAUNCH_INFO,8);_close_handle(a,imps)
  j_free = a.jmp_rel32()
  a.patch_here(j_create);a.mov_ri64(RBX,U64_MAX)
- a.patch_here(j_free); a.load(RCX, RSP, _CMD as int, 8); a.call_pos(free_pos)
+ a.patch_here(j_free);a.load(RCX,RSP,LAUNCH_CMD,8);a.call_pos(free_pos)
  a.mov_rr(RAX, RBX); j_done = a.jmp_rel32()
  a.patch_here(j_bad)
  a.mov_ri64(RAX, U64_MAX)
