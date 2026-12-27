@@ -1,0 +1,84 @@
+import std/_child_proc as child
+import std/os
+
+_EXE=".\\child 雪.exe"
+_CWD=".\\cwd λ"
+
+_read(out *child.Output,b bytes) bool uses io mem:
+ i=0
+ while i < b.len:
+  n=out.read_into(b[i..]) !read: return false
+  if n==0: return false
+  i+=n
+ true
+
+_rounds(proc *child.Process,input *child.Input,output,err *child.Output) int uses io mem sync:
+ v=proc.wait(0) !io: return 12
+ if v!=none: return 13
+ for i..2:
+  in_b byte[5]=[i as byte,13,10,0,255]
+  if (input.write(in_b[..]) !write: return 14)!=5: return 15
+  out_b byte[5]
+  err_b byte[4]
+  if !_read(output,out_b[..])||!_read(err,err_b[..]): return 16
+  if out_b[0]!=13||out_b[1]!=10||out_b[2]!=0||out_b[3]!=255||out_b[4]!=i: return 17
+  if err_b[0]!=26||err_b[1]!=0||err_b[2]!=128||err_b[3]!=i: return 18
+ 0
+
+_exchange(event str,heap bool) int uses io alloc mem sync:
+ argv str[33]
+ for i,arg in ["alias 雪","exchange","","é \\\" 中 \\","literal % ^ &",event]: argv[i]=arg
+ for i in 6..argv.len: argv[i]="heap"
+ n=if heap: argv.len else: 6
+ proc,input,output,err=child.start(_EXE,argv[..n],_CWD) !unavailable {return 10} !io {return 11}
+ defer proc.close()
+ defer output.close()
+ defer err.close()
+ rc=_rounds(&proc,&input,&output,&err)
+ input.close()
+ if rc!=0: return rc
+ eof byte[1]
+ if (output.read_into(eof[..]) !read: return 19)!=0||(err.read_into(eof[..]) !read: return 19)!=0: return 20
+ want word=if heap: 0xf000_0013 else: 259
+ for timeout in [3000,0,0xffff_fffe]:
+  result=proc.wait(timeout) !io: return 21
+  got=result else: return 22
+  if got!=want: return 22
+ 0
+
+_terminate() int uses io alloc mem sync:
+ p,i,o,e=child.start(_EXE,["alias","wait"]) !unavailable {return 10} !io {return 25}
+ defer p.close()
+ defer i.close()
+ defer o.close()
+ defer e.close()
+ if (p.wait(0) !io: return 26)!=none: return 27
+ for bad in [0xffff_ffff,0x1_0000_0000,0xffff_ffff_ffff_ffff]:
+  _=p.wait(bad) !io: continue
+  return 28
+ p.terminate(0x8765_4321) !io: return 29
+ result=p.wait(3000) !io: return 30
+ code=result else: return 31
+ if code!=0x8765_4321: return 32
+ 0
+
+_bad(exe,cwd str,argv const []str) bool uses io alloc:
+ p,i,o,e=child.start(exe,argv,cwd) !unavailable {return false} !io {return true}
+ p.close();i.close();o.close();e.close()
+ false
+
+main() int uses io alloc mem sync:
+ event=os.argv(1)
+ if event.len==0: return 2
+ for heap in [false,true]:
+  rc=_exchange(event,heap)
+  if rc!=0: return rc
+ rc=_terminate()
+ if rc!=0: return rc
+ if !_bad("not-a-child.exe","",["alias"]): return 33
+ if !_bad(_EXE,"not-a-cwd",["alias"]): return 34
+ if !_bad(_EXE,"",["bad\"alias"]): return 35
+ if !_bad(_EXE,"",["alias","\xff"]): return 36
+ if !_bad("\xff.exe","",["alias"]): return 37
+ if !_bad(_EXE,"\xff",["alias"]): return 38
+ 0

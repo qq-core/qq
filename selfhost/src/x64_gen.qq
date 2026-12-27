@@ -15,6 +15,7 @@ struct Cleanup: is_use, is_ptr, is_guard, is_stack bool, s, n, lid, cfid, flag_l
 struct LoopCtx: brk_s, cnt_s, cbase, cont_base uint
 
 struct XGen:
+ win_child byte
  sm *Sema
  here ast.SourceLoc
  sites Vec<x64_bt.Site>
@@ -88,7 +89,7 @@ _emit_reach_fns(g *XGen,entry uint,is_test bool,mir ?*uint=none):
  g.mir_checks=mir!=none&&g.compact&&!g.unchecked&&!g.debug&&!g.a.symbols
  for fid..nf:
   g.fn_pos[fid] = g.a.pos(); fn_fxs.push(g.a.fixes.len)
-  if r.fn_live[fid]: _emit_fn(g, fid)
+  if r.fn_live[fid]&&!(g.is_win&&x64_win_child.emit_stub(g,fid)): _emit_fn(g,fid)
   if g.mir_checks: mir_bridge_traps.take_sites(&g.a.fixes,fn_fxs[fid],&g.mir_sites)
   if g.a.restore_pos != 0 { tails[fid] = x64_compact.ending(&g.a, g.fn_pos[fid]); g.a.restore_pos = 0 }
   g.fn_end.push(g.a.pos()); fn_fxe.push(g.a.fixes.len)
@@ -146,7 +147,7 @@ emit_windows_ex(sm *Sema,entry uint,release,is_test,unchecked bool,
   g.need_chkstk,g.need_hs,g.need_cap,g.need_fs_at,g.need_crc_str,&imps,&bc,&ws,&g.ro,g.a.need_cv_wait_timeout)
  if rt.err.len>0: return _err_out(rt.err)
  x64_vec.emit_fast_rt(&g.a,g.rt_used,true,&rt.rt_pos)
- ent_off=x64_rt_win.emit_entry(&g.a,&imps,&ws,main_pos,rt.argc_off)
+ ent_off=x64_win_child.emit_entry(&g,&rt,&imps,&ws,main_pos)
  pe_iat.emit(&g,sm,&rt,ent_off,link,&imps,&bc,&ws)
 
 emit_raw_ex(sm *Sema, entry uint, release, unchecked bool) X64Out uses alloc mem:

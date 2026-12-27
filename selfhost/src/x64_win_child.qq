@@ -1,0 +1,189 @@
+/// Win64 launch and process control for the SDK's owned child and binary pipes.
+import x64_asm.*;import x64_rt_linux: RtOut,U64_MAX,epilog,prolog;import x64_rt_win: k32
+import x64_win_proc: LAUNCH_START,LAUNCH_INFO,LAUNCH_CMD,LAUNCH_ATTR_SIZE
+import x64_win_proc: LAUNCH_STDIN,LAUNCH_STDOUT,LAUNCH_STDERR
+import child_proc_abi: SPAWN,WAIT,TERMINATE,CLOSE
+
+_APP int=LAUNCH_ATTR_SIZE+8;_CWD int=_APP+8;_OUT int=_CWD+8;_ARGC int=_OUT+8
+_IN_R int=_ARGC+8;_IN_W int=_IN_R+8;_OUT_R int=_IN_W+8
+_OUT_W int=_OUT_R+8;_ERR_R int=_OUT_W+8;_ERR_W int=_ERR_R+8
+_LIST int=_ERR_W+8;_FRAME int=_LIST+24
+
+// Copy a nonempty UTF-8 path into an owned, NUL-terminated UTF-16 buffer.
+_path(a *Asm,imps *Vec<str>,alloc_pos,free_pos uint) uint:
+ p=prolog(a,3,RBX,RSI,RDI,48)
+ a.test_(RCX,RCX);no_ptr=a.jcc_rel32(CC_E)
+ a.test_(RDX,RDX);empty=a.jcc_rel32(CC_E)
+ a.cmp_i(RDX,(x64_win_args.CMD_BYTES - 1) as int);large=a.jcc_rel32(CC_A)
+ a.mov_rr(RBX,RCX);a.mov_rr(RSI,RDX);a.xor32(RAX,RAX)
+ check=a.pos()
+ a.load_idx(R8,RBX,RAX,0,0,1);a.test_(R8,R8);nul=a.jcc_rel32(CC_E)
+ a.add_i(RAX,1);a.cmp(RAX,RSI);a.jcc_pos(CC_B,check)
+ a.mov_ri64(RAX,x64_win_args.CMD_UNITS);a.cmp(RAX,RSI);a.cmovcc(CC_A,RAX,RSI)
+ a.store(RSP,40,RAX,8)
+ a.lea_idx(RCX,RAX,RAX,0,2);a.call_pos(alloc_pos);a.mov_rr(RDI,RAX)
+ a.store(RSP,32,RDI,8)
+ a.mov_ri64(RCX,65001);a.mov_ri64(RDX,8)
+ a.mov_rr(R8,RBX);a.mov_rr(R9,RSI);k32(a,imps,"MultiByteToWideChar")
+ a.mov_rr32(RAX,RAX);a.test_(RAX,RAX);invalid=a.jcc_rel32(CC_E)
+ a.xor32(RCX,RCX);a.store_idx(RDI,RAX,1,0,RCX,2)
+ a.mov_rr(RAX,RDI);done=a.jmp_rel32()
+ a.patch_here(invalid);a.mov_rr(RCX,RDI);a.call_pos(free_pos)
+ for j in [no_ptr,empty,large,nul]: a.patch_here(j)
+ a.xor32(RAX,RAX);a.patch_here(done);epilog(a,3,RBX,RSI,RDI)
+ p
+
+_close_owned(a *Asm,imps *Vec<str>,slot int):
+ a.load(RCX,RSP,slot,8);a.test_(RCX,RCX);skip=a.jcc_rel32(CC_E)
+ k32(a,imps,"CloseHandle")
+ a.xor32(RAX,RAX);a.store(RSP,slot,RAX,8);a.patch_here(skip)
+
+// Keep the parent end non-inheritable and record only a successful duplicate.
+_pipe(a *Asm,imps *Vec<str>,r,w,std int,child_reads bool) (uint,uint):
+ a.lea(RCX,RSP,r);a.lea(RDX,RSP,w);a.xor32(R8,R8);a.xor32(R9,R9)
+ k32(a,imps,"CreatePipe");a.test32_i(RAX,0xffffffff);failed=a.jcc_rel32(CC_E)
+ child=if child_reads: r else: w
+ dup_failed=x64_win_proc.emit_inherit_handle(a,imps,child,std)
+ x64_win_proc.emit_append_handle(a,std,_LIST)
+ _close_owned(a,imps,child)
+ (failed,dup_failed)
+
+_clear_pair(a *Asm,r,w int):
+ // CreatePipe does not return owned handles on failure.
+ a.xor32(RAX,RAX);a.store(RSP,r,RAX,8);a.store(RSP,w,RAX,8)
+
+// RCX/RDX denote arrays containing executable, cwd and n argv entries.
+// R8 is n. R9 is the result array. Publish it only after successful creation.
+pkg emit_spawn(a *Asm,imps *Vec<str>,alloc_pos,free_pos uint) uint uses alloc:
+ command=x64_win_proc.emit_command(a,imps,alloc_pos,free_pos,true)
+ path=_path(a,imps,alloc_pos,free_pos)
+ p=prolog(a,3,RBX,RSI,RDI,_FRAME as uint)
+ // Save the original arrays before rep stosq consumes RCX and RDI.
+ a.test_(RCX,RCX);no_ptrs=a.jcc_rel32(CC_E)
+ a.test_(RDX,RDX);no_lens=a.jcc_rel32(CC_E)
+ a.test_(R8,R8);no_args=a.jcc_rel32(CC_E)
+ a.test_(R9,R9);no_out=a.jcc_rel32(CC_E)
+ a.mov_rr(RBX,RCX);a.mov_rr(RSI,RDX)
+ a.lea(RDI,RSP,LAUNCH_START);a.xor32(RAX,RAX);a.mov_ri64(RCX,((_FRAME - LAUNCH_START)/8) as uint)
+ a.u8(0xf3);a.u8(0x48);a.u8(0xab) // rep stosq
+ a.store(RSP,_OUT,R9,8);a.store(RSP,_ARGC,R8,8)
+ a.load(RCX,RBX,0,8);a.load(RDX,RSI,0,8);a.call_pos(path)
+ a.test_(RAX,RAX);bad_app=a.jcc_rel32(CC_E)
+ a.store(RSP,_APP,RAX,8)
+ a.load(RDX,RSI,8,8);a.test_(RDX,RDX);inherit_cwd=a.jcc_rel32(CC_E)
+ a.load(RCX,RBX,8,8);a.call_pos(path)
+ a.test_(RAX,RAX);bad_cwd=a.jcc_rel32(CC_E)
+ a.store(RSP,_CWD,RAX,8)
+ a.patch_here(inherit_cwd)
+ a.lea(RCX,RBX,16);a.lea(RDX,RSI,16);a.load(R8,RSP,_ARGC,8);a.call_pos(command)
+ a.test_(RAX,RAX);bad_args=a.jcc_rel32(CC_E)
+ a.store(RSP,LAUNCH_CMD,RAX,8)
+ a.xor32(RBX,RBX);a.xor32(RSI,RSI);a.xor32(RDI,RDI)
+ in_bad,in_dup=_pipe(a,imps,_IN_R,_IN_W,LAUNCH_STDIN,true)
+ out_bad,out_dup=_pipe(a,imps,_OUT_R,_OUT_W,LAUNCH_STDOUT,false)
+ err_bad,err_dup=_pipe(a,imps,_ERR_R,_ERR_W,LAUNCH_STDERR,false)
+ x64_win_proc.emit_init_handle_list(a,imps)
+ a.load(RCX,RSP,LAUNCH_ATTR_SIZE,8);a.test_(RCX,RCX);attr_size=a.jcc_rel32(CC_E)
+ a.call_pos(alloc_pos);a.mov_rr(RDI,RAX)
+ x64_win_proc.emit_init_handle_list(a,imps)
+ a.test_(RAX,RAX);attr_init=a.jcc_rel32(CC_E)
+ attr_update=x64_win_proc.emit_update_handle_list(a,imps,_LIST)
+ x64_win_proc.emit_extended_start(a)
+ x64_win_proc.emit_create_process(a,imps,_APP,_CWD)
+ a.patch_here(attr_update);a.mov_rr(RCX,RDI);k32(a,imps,"DeleteProcThreadAttributeList")
+ a.patch_here(attr_init);a.mov_rr(RCX,RDI);a.call_pos(free_pos)
+ a.patch_here(attr_size)
+ close_dups=a.jmp_rel32()
+ a.patch_here(in_bad);_clear_pair(a,_IN_R,_IN_W);in_clean=a.jmp_rel32()
+ a.patch_here(out_bad);_clear_pair(a,_OUT_R,_OUT_W);out_clean=a.jmp_rel32()
+ a.patch_here(err_bad);_clear_pair(a,_ERR_R,_ERR_W)
+ for j in [close_dups,in_clean,out_clean,in_dup,out_dup,err_dup]: a.patch_here(j)
+ close_next=a.pos()
+ a.sub_i(RBX,8);no_more=a.jcc_rel32(CC_B)
+ a.load_idx(RCX,RSP,RBX,0,_LIST,8);k32(a,imps,"CloseHandle");a.jmp_pos(close_next)
+ a.patch_here(no_more)
+ a.test_(RSI,RSI);failed=a.jcc_rel32(CC_E)
+ _close_owned(a,imps,LAUNCH_INFO+8)
+ a.load(RCX,RSP,_OUT,8)
+ for i,slot in [LAUNCH_INFO,_IN_W,_OUT_R,_ERR_R]:
+  a.load(RAX,RSP,slot,8);a.store(RCX,(i * 8) as int,RAX,8)
+ a.xor32(RBX,RBX);free_cmd=a.jmp_rel32()
+ a.patch_here(failed)
+ for slot in [_IN_R,_IN_W,_OUT_R,_OUT_W,_ERR_R,_ERR_W]: _close_owned(a,imps,slot)
+ a.mov_ri64(RBX,U64_MAX)
+ a.patch_here(free_cmd);a.load(RCX,RSP,LAUNCH_CMD,8);a.call_pos(free_pos)
+ buffers=a.jmp_rel32()
+ a.patch_here(bad_args);a.mov_ri64(RBX,U64_MAX)
+ a.patch_here(buffers);a.load(RCX,RSP,_CWD,8);a.call_pos(free_pos)
+ free_app=a.jmp_rel32()
+ a.patch_here(bad_cwd);a.mov_ri64(RBX,U64_MAX)
+ a.patch_here(free_app);a.load(RCX,RSP,_APP,8);a.call_pos(free_pos)
+ a.mov_rr(RAX,RBX);done=a.jmp_rel32()
+ for j in [no_ptrs,no_lens,no_args,no_out,bad_app]: a.patch_here(j)
+ a.mov_ri64(RAX,U64_MAX);a.patch_here(done);epilog(a,3,RBX,RSI,RDI)
+ p
+
+_invalid_handle(a *Asm) uint:
+ a.lea(RAX,RCX,1);a.cmp_i(RAX,1);a.jcc_rel32(CC_BE)
+
+// Get the full DWORD only after the process is signaled. Timeout never writes.
+pkg emit_wait(a *Asm,imps *Vec<str>) uint:
+ p=prolog(a,2,RBX,RSI,0,40)
+ invalid=_invalid_handle(a)
+ a.test_(R8,R8);no_code=a.jcc_rel32(CC_E)
+ a.mov_ri64(RAX,0xfffffffe);a.cmp(RDX,RAX);too_long=a.jcc_rel32(CC_A)
+ a.mov_rr(RBX,RCX);a.mov_rr(RSI,R8)
+ k32(a,imps,"WaitForSingleObject");a.mov_rr32(RAX,RAX)
+ a.cmp_i(RAX,258);timed_out=a.jcc_rel32(CC_E)
+ a.test_(RAX,RAX);wait_fail=a.jcc_rel32(CC_NE)
+ a.mov_rr(RCX,RBX);a.lea(RDX,RSP,32);k32(a,imps,"GetExitCodeProcess")
+ a.test32_i(RAX,0xffffffff);code_fail=a.jcc_rel32(CC_E)
+ a.load(RAX,RSP,32,4);a.store(RSI,0,RAX,4)
+ a.xor32(RAX,RAX);done=a.jmp_rel32()
+ a.patch_here(timed_out);a.mov_ri64(RAX,1);timeout_done=a.jmp_rel32()
+ for j in [invalid,no_code,too_long,wait_fail,code_fail]: a.patch_here(j)
+ a.mov_ri64(RAX,U64_MAX)
+ a.patch_here(done);a.patch_here(timeout_done);epilog(a,2,RBX,RSI,0)
+ p
+
+pkg emit_terminate(a *Asm,imps *Vec<str>) uint:
+ p=prolog(a,0,0,0,0,32)
+ invalid=_invalid_handle(a)
+ k32(a,imps,"TerminateProcess");a.test32_i(RAX,0xffffffff);failed=a.jcc_rel32(CC_E)
+ a.xor32(RAX,RAX);done=a.jmp_rel32()
+ a.patch_here(invalid);a.patch_here(failed);a.mov_ri64(RAX,U64_MAX)
+ a.patch_here(done);epilog(a,0,0,0,0)
+ p
+
+pkg emit_close(a *Asm,imps *Vec<str>) uint:
+ p=prolog(a,0,0,0,0,32)
+ invalid=_invalid_handle(a)
+ k32(a,imps,"CloseHandle");a.patch_here(invalid)
+ epilog(a,0,0,0,0)
+ p
+
+// Keep these runtime slots after the existing capture and CRC thunks.
+_FIRST=RT_COUNT+2
+
+pkg emit_stub(g *x64_gen.XGen,fid uint) bool:
+ id=child_proc_abi.kind(g.sm,&g.sm.fns[fid])
+ if id==0: return false
+ if id==SPAWN: g.rt_used|=(1 <<RT_ALLOC)|(1 <<RT_FREE)
+ g.win_child|=id as byte
+ p=g.a.jmp_rel32();g.a.add_fix(FX_RT,p,_FIRST+ctz(id))
+ true
+
+_emit(g *x64_gen.XGen,imps *Vec<str>,rp *Vec<uint>):
+ used=g.win_child as uint
+ if used==0: return
+ assert(rp.len==_FIRST)
+ for _i..4: rp.push(ast.NO)
+ if (used&SPAWN)!=0: rp[_FIRST]=emit_spawn(&g.a,imps,rp[RT_ALLOC],rp[RT_FREE])
+ if (used&WAIT)!=0: rp[_FIRST+1]=emit_wait(&g.a,imps)
+ if (used&TERMINATE)!=0: rp[_FIRST+2]=emit_terminate(&g.a,imps)
+ if (used&CLOSE)!=0: rp[_FIRST+3]=emit_close(&g.a,imps)
+
+// Bind the child thunks before entry and the shared PE import layout.
+pkg emit_entry(g *x64_gen.XGen,rt *RtOut,imps,ws *Vec<str>,main_pos uint) uint:
+ _emit(g,imps,&rt.rt_pos)
+ x64_rt_win.emit_entry(&g.a,imps,ws,main_pos,rt.argc_off)
