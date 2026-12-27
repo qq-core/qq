@@ -91,7 +91,8 @@ static int qq_signal_accept_gate_acquire(int fd,qq_signal_accept_gate_node **out
   }
   if(qq_signal_accept_free_nodes) {
    n=qq_signal_accept_free_nodes;qq_signal_accept_free_nodes=n->next;
-   n->key_a=a;n->key_b=b;n->key_kind=kind;n->refs=1;n->next=qq_signal_accept_buckets[bucket];qq_signal_accept_buckets[bucket]=n;
+   n->key_a=a;n->key_b=b;n->key_kind=kind;n->refs=1;
+   n->next=qq_signal_accept_buckets[bucket];qq_signal_accept_buckets[bucket]=n;
    if(pthread_mutex_unlock(&qq_signal_accept_map_lock)!=0){qq_signal_accept_discard(fresh);return 0;}
    qq_signal_accept_discard(fresh);
    if(pthread_mutex_lock(&n->gate)!=0){
@@ -101,7 +102,8 @@ static int qq_signal_accept_gate_acquire(int fd,qq_signal_accept_gate_node **out
    *out=n;return 1;
   }
   if(fresh) {
-   n=fresh;fresh=NULL;n->key_a=a;n->key_b=b;n->key_kind=kind;n->refs=1;n->next=qq_signal_accept_buckets[bucket];qq_signal_accept_buckets[bucket]=n;
+   n=fresh;fresh=NULL;n->key_a=a;n->key_b=b;n->key_kind=kind;n->refs=1;
+   n->next=qq_signal_accept_buckets[bucket];qq_signal_accept_buckets[bucket]=n;
    if(pthread_mutex_unlock(&qq_signal_accept_map_lock)!=0)return 0;
    if(pthread_mutex_lock(&n->gate)!=0){
     (void)qq_signal_accept_gate_put(n);
@@ -140,7 +142,8 @@ static uint64_t qq_signal_install(void) {
   if(state==2)return 1;
   if(state==1)continue;
   int expected=0;
-  if(atomic_compare_exchange_weak_explicit(&qq_signal_state,&expected,1,memory_order_acq_rel,memory_order_acquire))break;
+  if(atomic_compare_exchange_weak_explicit(&qq_signal_state,&expected,1,
+                                            memory_order_acq_rel,memory_order_acquire))break;
  }
  uint64_t ok=SetConsoleCtrlHandler(qq_signal_console,TRUE)?1:0;
  atomic_store_explicit(&qq_signal_state,ok?2:0,memory_order_release);
@@ -156,18 +159,29 @@ static void qq_signal_handler(int sig) {
  int saved=errno;
  atomic_fetch_add_explicit(&qq_signal_active,1,memory_order_seq_cst);
  atomic_store_explicit(&qq_signal_pending,sig,memory_order_relaxed);
- if(qq_signal_wfd1){unsigned char b=1;ssize_t n;do{n=write(qq_signal_wfd1-1,&b,1);}while(n<0&&errno==EINTR);}
+ int fd=atomic_load_explicit(&qq_signal_wfd1,memory_order_seq_cst)-1;
+ if(fd>=0){
+  unsigned char b=1;
+  ssize_t n;
+  do{n=write(fd,&b,1);}while(n<0&&errno==EINTR);
+ }
  atomic_fetch_sub_explicit(&qq_signal_active,1,memory_order_seq_cst);
  errno=saved;
 }
 static int qq_signal_make_pipe(void) {
  if(qq_signal_rfd1)return 1;
  int fds[2];
+#if defined(__linux__) && defined(_GNU_SOURCE)
+ if(pipe2(fds,O_NONBLOCK|O_CLOEXEC)!=0)return 0;
+#else
  if(pipe(fds)!=0)return 0;
  for(int i=0;i<2;i++){
   int fl=fcntl(fds[i],F_GETFL,0),fdfl=fcntl(fds[i],F_GETFD,0);
-  if(fl<0||fdfl<0||fcntl(fds[i],F_SETFL,fl|O_NONBLOCK)<0||fcntl(fds[i],F_SETFD,fdfl|FD_CLOEXEC)<0){close(fds[0]);close(fds[1]);return 0;}
+  if(fl<0||fdfl<0||fcntl(fds[i],F_SETFL,fl|O_NONBLOCK)<0||fcntl(fds[i],F_SETFD,fdfl|FD_CLOEXEC)<0){
+   close(fds[0]);close(fds[1]);return 0;
+  }
  }
+#endif
  qq_signal_rfd1=fds[0]+1;qq_signal_wfd1=fds[1]+1;
  return 1;
 }
@@ -185,6 +199,7 @@ static int qq_signal_wait_fd(void) {
 static void qq_signal_reset_pipe(void) {
  int r=atomic_exchange_explicit(&qq_signal_rfd1,0,memory_order_seq_cst);
  int w=atomic_exchange_explicit(&qq_signal_wfd1,0,memory_order_seq_cst);
+ // Wait for handlers that could still hold the old write descriptor.
  while(atomic_load_explicit(&qq_signal_active,memory_order_seq_cst)) {}
  if(r)close(r-1);
  if(w)close(w-1);
@@ -199,10 +214,13 @@ static uint64_t qq_signal_install(void) {
   if(state==3)return 0;
   if(state==1)continue;
   int expected=0;
-  if(atomic_compare_exchange_weak_explicit(&qq_signal_state,&expected,1,memory_order_acq_rel,memory_order_acquire))break;
+  if(atomic_compare_exchange_weak_explicit(&qq_signal_state,&expected,1,
+                                            memory_order_acq_rel,memory_order_acquire))break;
  }
  if(!qq_signal_make_pipe())goto failed;
- if(atomic_load_explicit(&qq_signal_pending,memory_order_acquire)&&!qq_signal_wake_pipe()){qq_signal_reset_pipe();goto failed;}
+ if(atomic_load_explicit(&qq_signal_pending,memory_order_acquire)&&!qq_signal_wake_pipe()){
+  qq_signal_reset_pipe();goto failed;
+ }
  struct sigaction sa={0},old_int,old_term,old_hup;
  sa.sa_handler=qq_signal_handler;
  sigemptyset(&sa.sa_mask);
@@ -229,6 +247,7 @@ failed:
 #endif
 #ifdef QQ_SIGNAL_TAKE_USED
 static uint64_t qq_signal_take(void) {
+ // Keep the wake descriptor readable so all blocked waiters can observe cancellation.
  return (uint64_t)atomic_exchange_explicit(&qq_signal_pending,0,memory_order_acq_rel);
 }
 #endif

@@ -87,6 +87,14 @@ def check_accept_platform_headers(temp: Path) -> None:
         )
 
 
+def check_shared_runtime_source(temp: Path) -> None:
+    source = ROOT / "src/backend/c11/signal_runtime.c"
+    emitted = temp / "signal_cgen_accept.c"
+    if source.read_bytes() not in emitted.read_bytes():
+        raise RuntimeError("Selfhost C11 signal runtime differs from the shared source")
+    print("PASS Selfhost emits the shared C11 signal runtime")
+
+
 def check_full_pipe_handler_errno(compiler: Path, temp: Path, cc: str) -> None:
     if os.name != "posix":
         return
@@ -108,7 +116,7 @@ def check_full_pipe_handler_errno(compiler: Path, temp: Path, cc: str) -> None:
         f'#define main qq_generated_main\n#include "{generated.as_posix()}"\n#undef main\n'
         "int main(void) {\n"
         " if (!qq_signal_install()) return 1;\n"
-        " int fd = atomic_load_explicit(&qq_signal_wfd, memory_order_relaxed) - 1;\n"
+        " int fd = atomic_load_explicit(&qq_signal_wfd1, memory_order_relaxed) - 1;\n"
         " if (fd < 0) return 2;\n"
         " unsigned char bytes[4096] = {0};\n"
         " for (;;) { ssize_t n = write(fd, bytes, sizeof(bytes));\n"
@@ -226,6 +234,7 @@ def main() -> int:
         temp = Path(raw)
         binaries = [compile_fixture(compiler, source, temp, cc) for source in SOURCES]
         check_accept_platform_headers(temp)
+        check_shared_runtime_source(temp)
         check_full_pipe_handler_errno(compiler, temp, cc)
         partial = (
             ROOT / "tests/qq/signal_cgen_install_only.qq",
