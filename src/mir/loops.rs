@@ -53,19 +53,22 @@ impl Lowerer<'_> {
         let checked = !self.release && !invs.is_empty();
         let post = if checked { self.new_block() } else { cont_bb };
         let cont_depth = if checked { self.cleanups.len() } else { cd };
+        // Control transfers in an invariant use the enclosing loop.
+        if checked { self.emit_invs(invs); }
         self.loops.push(LoopTarget { break_bb: exit_bb, cont_bb: post, break_depth: cd, cont_depth });
         if checked {
-            self.emit_invs(invs);
             self.lower_tail(body, TailDest::None);
             self.jump(post);
-            self.switch_to(post);
-            self.emit_invs(invs);
         } else {
             self.lower_stmts(body);
         }
+        self.loops.pop();
+        if checked {
+            self.switch_to(post);
+            self.emit_invs(invs);
+        }
         self.finish_scope(cd);
         self.jump(cont_bb);
-        self.loops.pop();
     }
 
     pub(super) fn lower_while(&mut self, bind: Option<(&str, Option<TyId>)>, cond: ExprId, invs: &[ExprId], body: &[StmtId]) {

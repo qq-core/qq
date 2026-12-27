@@ -227,61 +227,68 @@ emit_catch(g *WGen,ex Expr,ei tys.ExprInfo,dst uint) uses alloc mem:
 
 _clear_err(g *WGen,eloc uint) {i32c(&g.b,0);gset(&g.b,GLOB_ERR);i64c(&g.b,0);lset(&g.b,eloc)}
 
-_if_cont(sm *Sema,id uint) bool:
- d=sm.ctx.ifs[id]
- if _hc_e(sm,d.cond)||has_cont(sm,d.th_s,d.th_n)||has_cont(sm,d.eb_s,d.eb_n): return true
+_if_cont(g const *WGen,id uint) bool:
+ cx const *ast.Ctx=g.sm.ctx
+ d=cx.ifs[id]
+ if _hc_e(g,d.cond)||has_cont(g,d.th_s,d.th_n)||has_cont(g,d.eb_s,d.eb_n): return true
  for j..d.el_n:
-  el=sm.ctx.elifs[d.el_s+j]
-  if _hc_e(sm,el.cond)||has_cont(sm,el.b_s,el.b_n): return true
+  el=cx.elifs[d.el_s+j]
+  if _hc_e(g,el.cond)||has_cont(g,el.b_s,el.b_n): return true
  false
 
-_match_cont(sm *Sema,id,s,n uint) bool:
- if _hc_e(sm,id): return true
+_match_cont(g const *WGen,id,s,n uint) bool:
+ cx const *ast.Ctx=g.sm.ctx
+ if _hc_e(g,id): return true
  for j..n:
-  ar=sm.ctx.arms[s+j]
-  if has_cont(sm,ar.b_s,ar.b_n): return true
+  ar=cx.arms[s+j]
+  if has_cont(g,ar.b_s,ar.b_n): return true
  false
 
-has_cont(sm *Sema,s,n uint) bool:
+has_cont(g const *WGen,s,n uint) bool:
+ cx const *ast.Ctx=g.sm.ctx
  for i..n:
-  st=sm.ctx.stmts[sm.ctx.ids[s+i]];k=st.kind
+  st=cx.stmts[cx.ids[s+i]];k=st.kind
   if k==SK_CONT||(k==SK_GUARD&&st.b==GK_CONT): return true
-  if k==SK_IF {if _if_cont(sm,st.a): return true}
-  elif k==SK_MATCH {if _match_cont(sm,st.a,st.b,st.c): return true}
-  elif k==SK_TRUST||k==SK_DEFER {if has_cont(sm,st.a,st.b): return true}
-  elif k==SK_GUARD {if _hc_e(sm,st.a)||(st.b==GK_RETURN&&st.c!=NO&&_hc_e(sm,st.c)): return true}
+  if !g.release&&(k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER):
+   for j..st.f:
+    if _hc_e(g,cx.ids[st.e+j]): return true
+  if k==SK_IF {if _if_cont(g,st.a): return true}
+  elif k==SK_MATCH {if _match_cont(g,st.a,st.b,st.c): return true}
+  elif k==SK_TRUST||k==SK_DEFER {if has_cont(g,st.a,st.b): return true}
+  elif k==SK_GUARD {if _hc_e(g,st.a)||(st.b==GK_RETURN&&st.c!=NO&&_hc_e(g,st.c)): return true}
   // Nested headers still target this loop. Only the body gets its own labels.
   elif k==SK_FOR_RANGE||k==SK_FOR_ITER:
-   if _hc_e(sm,st.a)||(st.b!=NO&&_hc_e(sm,st.b)): return true
-   if k==SK_FOR_RANGE&&st.filter!=NO&&_hc_e(sm,st.filter): return true
-  elif k==SK_ASSIGN {if _hc_e(sm,st.a)||_hc_e(sm,st.c): return true}
-  elif k in SK_EXPR,SK_INCDEC,SK_RETURN,SK_WITH,SK_USE,SK_WHILE {if st.a!=NO&&_hc_e(sm,st.a): return true}
-  elif k==SK_DECL {if st.b!=NO&&_hc_e(sm,st.b): return true}
-  elif k==SK_UNPACK {if st.c!=NO&&_hc_e(sm,st.c): return true}
+   if _hc_e(g,st.a)||(st.b!=NO&&_hc_e(g,st.b)): return true
+   if k==SK_FOR_RANGE&&st.filter!=NO&&_hc_e(g,st.filter): return true
+  elif k==SK_ASSIGN {if _hc_e(g,st.a)||_hc_e(g,st.c): return true}
+  elif k in SK_EXPR,SK_INCDEC,SK_RETURN,SK_WITH,SK_USE,SK_WHILE {if st.a!=NO&&_hc_e(g,st.a): return true}
+  elif k==SK_DECL {if st.b!=NO&&_hc_e(g,st.b): return true}
+  elif k==SK_UNPACK {if st.c!=NO&&_hc_e(g,st.c): return true}
  false
 
-_hc_e(sm *Sema,id uint) bool:
- ex=sm.ctx.exprs[id];k=ex.kind
- if k==EK_IF: return _if_cont(sm,ex.a)
- if k==EK_MATCH: return _match_cont(sm,ex.a,ex.b,ex.c)
- if k==EK_TRUST: return has_cont(sm,ex.a,ex.b)
+_hc_e(g const *WGen,id uint) bool:
+ cx const *ast.Ctx=g.sm.ctx
+ ex=cx.exprs[id];k=ex.kind
+ if k==EK_IF: return _if_cont(g,ex.a)
+ if k==EK_MATCH: return _match_cont(g,ex.a,ex.b,ex.c)
+ if k==EK_TRUST: return has_cont(g,ex.a,ex.b)
  if k==EK_CATCH:
-  if _hc_e(sm,ex.a): return true
-  for j..ex.c {ca=sm.ctx.carms[ex.b+j];if has_cont(sm,ca.b_s,ca.b_n): return true}
+  if _hc_e(g,ex.a): return true
+  for j..ex.c {ca=cx.carms[ex.b+j];if has_cont(g,ca.b_s,ca.b_n): return true}
   return false
- if k==EK_UNARY||k==EK_CAST: return _hc_e(sm,ex.b)
- if k==EK_BINARY: return _hc_e(sm,ex.b)||_hc_e(sm,ex.c)
- if k==EK_INDEX||k==EK_COALESCE: return _hc_e(sm,ex.a)||_hc_e(sm,ex.b)
- if k==EK_ADDROF||k==EK_DEREF||k==EK_FIELD||k==EK_TRY: return _hc_e(sm,ex.a)
- if k==EK_SLICE: return _hc_e(sm,ex.a)||(ex.b!=NO&&_hc_e(sm,ex.b))||(ex.c!=NO&&_hc_e(sm,ex.c))
+ if k==EK_UNARY||k==EK_CAST: return _hc_e(g,ex.b)
+ if k==EK_BINARY: return _hc_e(g,ex.b)||_hc_e(g,ex.c)
+ if k==EK_INDEX||k==EK_COALESCE: return _hc_e(g,ex.a)||_hc_e(g,ex.b)
+ if k==EK_ADDROF||k==EK_DEREF||k==EK_FIELD||k==EK_TRY: return _hc_e(g,ex.a)
+ if k==EK_SLICE: return _hc_e(g,ex.a)||(ex.b!=NO&&_hc_e(g,ex.b))||(ex.c!=NO&&_hc_e(g,ex.c))
  if k==EK_CALL:
-  if _hc_e(sm,ex.a): return true
-  for j..ex.ival {if _hc_e(sm,sm.ctx.cargs[ex.d+j].val): return true}
+  if _hc_e(g,ex.a): return true
+  for j..ex.ival {if _hc_e(g,cx.cargs[ex.d+j].val): return true}
   return false
- if k==EK_CHAINED||k==EK_ARRAY {for j..ex.b {if _hc_e(sm,sm.ctx.ids[ex.a+j]): return true};return false}
- if k==EK_IN {if _hc_e(sm,ex.a): return true;for j..ex.c {if _hc_e(sm,sm.ctx.ids[ex.b+j]): return true};return false}
- if k==EK_STRUCT {for j..ex.c {if _hc_e(sm,sm.ctx.lfields[ex.b+j].val): return true};return false}
- if k==EK_FSTR {for j..ex.c {pe=sm.ctx.ids[ex.a+j];if pe!=NO&&_hc_e(sm,pe): return true};return false}
+ if k==EK_CHAINED||k==EK_ARRAY {for j..ex.b {if _hc_e(g,cx.ids[ex.a+j]): return true};return false}
+ if k==EK_IN {if _hc_e(g,ex.a): return true;for j..ex.c {if _hc_e(g,cx.ids[ex.b+j]): return true};return false}
+ if k==EK_STRUCT {for j..ex.c {if _hc_e(g,cx.lfields[ex.b+j].val): return true};return false}
+ if k==EK_FSTR {for j..ex.c {pe=cx.ids[ex.a+j];if pe!=NO&&_hc_e(g,pe): return true};return false}
  false
 
 _is_ro_arg(g *WGen,eid uint) bool:
