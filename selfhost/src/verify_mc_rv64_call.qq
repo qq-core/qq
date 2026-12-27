@@ -1,0 +1,56 @@
+/// RV64 calls inspect outgoing arguments before clearing caller-saved registers.
+import verify_mc_rv64_state: RvState,RV_MIN_LO,rv_reg_info,rv_overlaps_saved,rv_call
+
+pkg apply(st *RvState):
+ _escape(st)
+ rv_call(st)
+
+// A write must intersect an argument range. The gap between two ranges stays untouched.
+_hits(st *RvState,first,last int) bool:
+ for r in 10..18:
+  k,lo,hi=rv_reg_info(st,r)
+  if k!=0&&lo <=last&&first <=hi: return true
+ false
+
+// An unbounded value can escape in an outgoing slot or through any stack argument
+// at or below it. Only the lowest argument address matters for this test.
+_saved_in_memory(st *RvState,any_stack bool,lowest int) bool:
+ if st.ovf_kind==2:
+  if st.ovf_alo <=st.sp+256&&st.ovf_ahi>=st.sp: return true
+  if any_stack&&lowest <=st.ovf_ahi+7: return true
+ elif st.ovf_kind!=0&&rv_overlaps_saved(st,st.ovf_lo,st.ovf_hi,1): return true
+ for i..st.mem_n:
+  if st.mem_kind[i]==2:
+   addr=st.mem_addr[i]
+   if (addr>=st.sp&&addr <=st.sp+256)||(any_stack&&lowest <=addr): return true
+  elif rv_overlaps_saved(st,st.mem_lo[i],st.mem_hi[i],1): return true
+ false
+
+_escape(st *RvState):
+ any_stack=false
+ saved_esc=st.fp_ptr_maybe
+ esc_lo int=0;esc_hi int=0
+ for r in 10..18:
+  k,lo,hi=rv_reg_info(st,r)
+  if k==0: continue
+  if k==2||rv_overlaps_saved(st,lo,hi,1) {saved_esc=true;break}
+  if !any_stack||lo < esc_lo: esc_lo=lo
+  if !any_stack||hi > esc_hi: esc_hi=hi
+  any_stack=true
+ if saved_esc||_saved_in_memory(st,any_stack,esc_lo):
+  st.addr_uncertain=true
+  for i..st.mem_n: st.mem_kind[i]=2
+  if st.ovf_kind!=0: st.ovf_kind=2
+  return
+ if !any_stack: return
+ for i..st.mem_n:
+  addr=st.mem_addr[i]
+  if st.mem_kind[i]!=2&&_hits(st,addr,addr):
+   nlo=if st.mem_lo[i] < esc_lo: st.mem_lo[i] else: esc_lo
+   nhi=if st.mem_hi[i] > esc_hi: st.mem_hi[i] else: esc_hi
+   if nlo < RV_MIN_LO||nhi>=0: st.mem_kind[i]=2
+   else {st.mem_kind[i]=3;st.mem_lo[i]=nlo;st.mem_hi[i]=nhi}
+ if st.ovf_kind==3&&_hits(st,st.ovf_alo,st.ovf_ahi+7):
+  if esc_lo < st.ovf_lo: st.ovf_lo=esc_lo
+  if esc_hi > st.ovf_hi: st.ovf_hi=esc_hi
+  if st.ovf_lo < RV_MIN_LO||st.ovf_hi>=0 {st.ovf_kind=2;st.ovf_lo=0;st.ovf_hi=0}

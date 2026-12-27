@@ -2,6 +2,7 @@
 /// Decodes instruction fields locally and never imports backend encoder logic.
 import verify_mc_a64: McVerifyRes
 import verify_mc_rv64_state.*
+import verify_mc_rv64_call
 
 struct _RvBr: site,target uint,call bool
 
@@ -169,8 +170,7 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
       if rd!=1: return _fail("unsupported RV64 call link register",off+pc * 4)
       if st.sp > 0||(st.sp & 15)!=0: return _fail("misaligned RV64 stack at call",off+pc * 4)
       rv_write(&st,rd)
-      rv_call_escape(&st)
-      rv_call(&st)
+      verify_mc_rv64_call.apply(&st)
       if rd==1 {st.ra_ok=true;st.ra_pc=pc+1}
       pc++;st.pc=pc;continue
      t=((pc * 4) as int)+_jimm(w);tu=(t as uint)/4
@@ -192,8 +192,7 @@ _verify_frames(p const *byte,off,size,va uint,fns,is_fn,is_nr *Vec<uint>) McVeri
       if rd!=1: return _fail("unsupported RV64 indirect-call link register",off+pc * 4)
       if st.sp > 0||(st.sp & 15)!=0: return _fail("misaligned RV64 stack at indirect call",off+pc * 4)
       rv_write(&st,rd)
-      rv_call_escape(&st)
-      rv_call(&st)
+      verify_mc_rv64_call.apply(&st)
       if rd==1 {st.ra_ok=true;st.ra_pc=pc+1}
       pc++;st.pc=pc;continue
      has_target,direct_target=_rv_jalr_target(p,off,pc,va)

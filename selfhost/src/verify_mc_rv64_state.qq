@@ -338,65 +338,6 @@ pkg rv_call(st *RvState):
  st.t6_imm_ok=false
  st.fp_ptr_maybe=false;st.fp_scalar=0
 
-/// Models call argument escape without poisoning unrelated caller pointers when no saved-slot pointer escapes.
-pkg rv_call_escape(st *RvState):
- any_stack=false;saved_esc=false
- esc_k byte=0;esc_lo int=0;esc_hi int=0
- for r in 10..18:
-  k,lo,hi=rv_reg_info(st,r)
-  if k==0: continue
-  any_stack=true
-  if k==2||rv_overlaps_saved(st,lo,hi,1): saved_esc=true
-  else:
-   if esc_k==0 {esc_k=3;esc_lo=lo;esc_hi=hi}
-   else {if lo < esc_lo: esc_lo=lo;if hi > esc_hi: esc_hi=hi}
- // Outgoing stack arguments sit above SP: any saved-overlapping slot or unbounded slot in SP..SP+256 can escape.
- if st.ovf_kind!=0&&st.ovf_kind!=2&&rv_overlaps_saved(st,st.ovf_lo,st.ovf_hi,1): saved_esc=true
- for i..st.mem_n:
-  if st.mem_kind[i]!=2&&rv_overlaps_saved(st,st.mem_lo[i],st.mem_hi[i],1): saved_esc=true
- if st.ovf_kind==2&&st.ovf_alo <=st.sp+256&&st.ovf_ahi>=st.sp: saved_esc=true
- for i..st.mem_n:
-  if st.mem_kind[i]==2&&st.mem_addr[i]>=st.sp&&st.mem_addr[i] <=st.sp+256: saved_esc=true
- if st.fp_ptr_maybe: saved_esc=true
- if any_stack:
-  if st.ovf_kind!=0:
-   ovf_reach=false
-   for r in 10..18:
-    k,lo,hi=rv_reg_info(st,r)
-    if k!=0&&lo <=st.ovf_ahi+7 {ovf_reach=true;break}
-   if ovf_reach&&(st.ovf_kind==2||rv_overlaps_saved(st,st.ovf_lo,st.ovf_hi,1)): saved_esc=true
-  for i..st.mem_n:
-   maddr=st.mem_addr[i];mk=st.mem_kind[i];reach=false
-   for r in 10..18:
-    k,lo,hi=rv_reg_info(st,r)
-    if k!=0&&lo <=maddr {reach=true;break}
-   if reach&&(mk==2||rv_overlaps_saved(st,st.mem_lo[i],st.mem_hi[i],1)): saved_esc=true
- if saved_esc:
-  st.addr_uncertain=true
-  for i..st.mem_n: st.mem_kind[i]=2
-  if st.ovf_kind!=0: st.ovf_kind=2
-  return
- if !any_stack: return
- for i..st.mem_n:
-  maddr=st.mem_addr[i];hit=false
-  for r in 10..18:
-   k,lo,hi=rv_reg_info(st,r)
-   if k!=0&&lo <=maddr&&maddr <=hi {hit=true;break}
-  if hit&&st.mem_kind[i]!=2:
-   nlo=if st.mem_lo[i] < esc_lo: st.mem_lo[i] else: esc_lo
-   nhi=if st.mem_hi[i] > esc_hi: st.mem_hi[i] else: esc_hi
-   if nlo < RV_MIN_LO||nhi>=0: st.mem_kind[i]=2
-   else {st.mem_kind[i]=3;st.mem_lo[i]=nlo;st.mem_hi[i]=nhi}
- if st.ovf_kind==3:
-  ovf_hit=false
-  for r in 10..18:
-   k,lo,hi=rv_reg_info(st,r)
-   if k!=0&&lo <=st.ovf_ahi+7&&st.ovf_alo <=hi {ovf_hit=true;break}
-  if ovf_hit:
-   if esc_lo < st.ovf_lo: st.ovf_lo=esc_lo
-   if esc_hi > st.ovf_hi: st.ovf_hi=esc_hi
-   if st.ovf_lo < RV_MIN_LO||st.ovf_hi>=0 {st.ovf_kind=2;st.ovf_lo=0;st.ovf_hi=0}
-
 pkg rv_save(st *RvState,idx uint,addr int) bool:
  bit=1 <<idx
  if st.sp>=0||(st.sv & bit)!=0||(st.dirty & bit)!=0||addr>=0||addr < st.sp||addr+8 > 0: return false

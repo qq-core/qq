@@ -1,4 +1,5 @@
 import verify_mc_rv64_state.*
+import verify_mc_rv64_call
 
 test "a call preserves incoming values only in callee-saved registers":
  s=RvState{sp=-64 incoming=0x3_fc00}
@@ -6,11 +7,28 @@ test "a call preserves incoming values only in callee-saved registers":
  rv_set_reg(&s,5,0,0,0,rv_incoming(&s,10))
  s.incoming_slot=-40
  rv_mem_store(&s,-32,8,2,0,0)
- rv_call_escape(&s)
- rv_call(&s)
+ verify_mc_rv64_call.apply(&s)
  assert(s.addr_uncertain&&s.incoming_slot==0&&s.incoming==1<<9)
  rv_set_reg(&s,9,0,0,0)
  assert(!rv_incoming(&s,9))
+
+test "the last overflow byte can escape while a spill between argument ranges stays exact":
+ s=RvState{sp=-512}
+ rv_set_reg(&s,10,1,-96,-96)
+ rv_set_reg(&s,17,1,-129,-129)
+ rv_mem_store(&s,-112,8,1,-80,-80)
+ rv_ovf_add(&s,-136,-136,1,-120,-120)
+ bounded=s
+ verify_mc_rv64_call.apply(&bounded)
+ assert(bounded.ovf_kind==3&&bounded.ovf_lo==-129&&bounded.ovf_hi==-96)
+ assert(bounded.mem_kind[0]==1&&bounded.mem_lo[0]==-80)
+ rv_ovf_add(&s,-136,-136,2,0,0)
+ past=s
+ rv_set_reg(&past,17,1,-128,-128)
+ verify_mc_rv64_call.apply(&past)
+ assert(!past.addr_uncertain&&past.mem_kind[0]==1)
+ verify_mc_rv64_call.apply(&s)
+ assert(s.addr_uncertain&&s.mem_kind[0]==2)
 
 test "an incoming pointer and its spill must survive every predecessor":
  s=RvState{sp=-64 incoming=1<<9 incoming_slot=-40}
