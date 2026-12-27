@@ -1,11 +1,12 @@
 /// Allocation-free decimal formatting and shared binary64 conversion helpers.
 
 import std/str; import std/str_int
+import std/_bit_repr: bitcast
 
 const _SCALE uint[_]=[1,10,100,1000,10000,100000,1000000,10000000,100000000,1000000000]
 
 /// Return the IEEE-754 binary64 bit pattern of `v`.
-bits(v f64) uint { u=0; trust { memcpy(&u,&v,8) }; u }
+bits(v f64) uint: bitcast<f64,uint>(v)
 
 // For |v| < 2^52, split m / 2^shift before scaling the fractional bits.
 // At most 53 + 30 bits are needed. Retain the exact halfway bit and parity.
