@@ -445,7 +445,7 @@ pkg expr_type(use v *View,id uint) uint:
  NO
 
 pkg local_type(use v *View,st Stmt) uint:
- if st.a!=0&&st.a!=NO: return st.a
+ if st.a!=NO: return st.a
  if st.b!=NO: return expr_type(v,st.b)
  st.a
 

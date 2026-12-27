@@ -148,4 +148,20 @@ mix(n uint) Key: Key{"🚲" len=n map=n}
     assert.deepEqual(actual.map(s => s.start), expected)
   }
   if (style === 1) assert.match(literal.text, /class_="🚲"/)
+
+  // Type zero names the first explicit annotation in this file.
+  const firstType = `flag():
+ cfg Box=make_box()
+ cfg.len
+struct Box: len bool
+make_box(): Box{len:true}
+`
+  const first = project(firstType)
+  assert.match(first.text, /return cfg\.len\b/)
+  if (style === 3) assert.match(first.text, /^func flag\(\) bool /)
+  const field = firstType.indexOf('cfg.len') + 'cfg.'.length
+  const exact = first.sites.filter(s => s.start === field)
+  assert.equal(exact.length, 1)
+  assert.ok(exact[0].symbol && exact[0].value === 'len')
+  assert.equal(first.lines[first.text.slice(0, exact[0].at).split('\n').length - 1], 3)
 }

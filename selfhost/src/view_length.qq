@@ -31,7 +31,7 @@ _prior(use v *View,name str,start,count uint) uint:
  for j..count:
   st=stmts[ids[start+count-1-j]]
   if st.kind==SK_DECL&&st.s==key:
-   if st.a!=0&&st.a!=NO: return st.a
+   if st.a!=NO: return st.a
    if st.b==NO: return NO
    value=st.b
   elif st.kind==SK_ASSIGN&&st.b==AO_SET&&exprs[st.a].kind==EK_IDENT&&exprs[st.a].s==key: value=st.c
