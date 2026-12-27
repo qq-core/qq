@@ -75,10 +75,45 @@ _import(use v *View,m Import,slot uint=NO,grouped bool=false):
   if m.kind==IK_LIST: v.put(" }")
   v.put(" from ");doc.push_str_lit(m.path,&out)
 
+// JavaScript binds ordinary and wildcard imports of the same module to one name.
+_js_repeated(ctx const *Ctx,bound *map.StrMap) Vec<bool>:
+ repeated=Vec<bool>{}
+ with ctx
+ for i..imports.len:
+  m=imports[i]
+  if m.kind==IK_LIST: continue
+  name=import_alias(m)
+  if prior=bound.get(name):
+   first=imports[prior]
+   if first.path!=m.path: continue
+   if repeated.len==0: repeated=vec.zeros<bool>(imports.len)
+   // Preserve the wildcard spelling when a plain import provides the namespace.
+   if first.kind==IK_ALL&&m.kind==IK_NONE:
+    repeated[prior]=true;bound.set(name,i)
+   else: repeated[i]=true
+  else: bound.set(name,i)
+ repeated
+
+_js_source_import(use v *View,m Import,tokens const *Vec<tok.Tok>) bool:
+ start=idx.offs[m.line-1]+m.col-1
+ first=view_layout.locate(tokens,start,0)
+ if first+1>=tokens.len||tokens[first].start!=start||tokens[first].kind!=tok.TK_IMPORT: return false
+ i=first+2
+ while i+1<tokens.len&&tokens[i].kind==tok.TK_SLASH: i+=2
+ if m.kind==IK_ALL||m.alias.len>0: i+=2
+ if i>tokens.len: return false
+ end=tokens[i-1].start+tokens[i-1].len
+ if end<=start||end>src.len: return false
+ v.before(m.line);v.line(m.line);v.put("// qq | ")
+ if track_sites: view_layout.source_sites(Site{out.len start end-start},tokens,&sites)
+ out.push(src[start..end]);inline_qq=true
+ true
+
 // Preserve source order and keep imports separated by comments or declarations apart.
-pkg render(use v *View,start,limit uint) uint:
+pkg render(use v *View,start,limit uint,tokens const *Vec<tok.Tok>,repeated const []bool) uint:
  with tree
  stop=start+1
+ if start<repeated.len&&repeated[start]&&_js_source_import(v,imports[start],tokens): return stop
  if lang==GO:
   while stop<imports.len&&imports[stop].line<=limit&&imports[stop].line<=imports[stop-1].line+1: stop++
  if stop==start+1 {_import(v,imports[start],start);return stop}
@@ -93,19 +128,26 @@ pkg render(use v *View,start,limit uint) uint:
  stop
 
 // A selected import also binds its namespace. Track actual uses while rendering.
-pkg collect(use v *View):
- if lang==GO: return
+pkg collect(use v *View) Vec<bool>:
+ repeated=Vec<bool>{}
+ count=tree.imports.len
+ if lang==GO||count==0: return repeated
+ if count==1:
+  kind=tree.imports[0].kind
+  if kind==IK_NONE||lang==JS&&kind==IK_ALL: return repeated
  bound=map.str_new()
+ if lang==JS&&count>1: repeated=_js_repeated(tree,&bound)
  for i..tree.imports.len:
   m=tree.imports[i]
   if m.kind!=IK_LIST&&!(lang==PY&&m.kind==IK_ALL): continue
-  if bound.len==0:
-   for x in tree.imports if x.kind==IK_NONE||(lang==JS&&x.kind==IK_ALL): bound.set(import_alias(x),1)
+  if lang==PY&&bound.len==0:
+   for x in tree.imports if x.kind==IK_NONE: bound.set(import_alias(x),1)
   name=import_alias(m)
   if bound.has(name): continue
   shadowed=false
   for d in tree.decls if (d.kind in DK_CONST,DK_GLOBAL)&&d.name==name {shadowed=true;break}
   modules.push(Namespace{=name slot=i =shadowed});bound.set(name,1)
+ repeated
 
 _go_import(prefix *Buf,path,name str) uses alloc:
  prefix.push("import ");if name!=path {prefix.push(name);prefix.push_byte(' ')}

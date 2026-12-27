@@ -205,7 +205,7 @@ _needs_gap(kind uint) bool: kind in DK_STRUCT,DK_ENUM,DK_IFACE,DK_EXTERN,DK_FN,D
 
 _render(use v *View,tokens const *Vec<tok.Tok>):
  with tree
- view_import.collect(v);view_length.collect(v)
+ repeated=view_import.collect(v);view_length.collect(v)
  imp=0;mark=0;n=0;skip=0;old=0;owner=""
  for i..decls.len:
   if i<skip: continue
@@ -215,7 +215,7 @@ _render(use v *View,tokens const *Vec<tok.Tok>):
    if imp<imports.len&&imports[imp].line<=d.line||d.kind!=DK_FN||fndecls[d.a].recv!=owner: owner=""
    depth=if owner.len>0: 1 else: 0
    if d.kind==DK_STRUCT: owner=d.name
-  while imp<imports.len&&imports[imp].line<=d.line: imp=view_import.render(v,imp,d.line)
+  while imp<imports.len&&imports[imp].line<=d.line: imp=view_import.render(v,imp,d.line,tokens,repeated)
   prev=if i>0: decls[i-1].kind else: 0
   if _needs_gap(d.kind)||_needs_gap(prev): v.gap(if lang==PY&&depth==0: 2 else: 1)
   elif i==0&&imp>0: v.gap(1)
@@ -257,7 +257,7 @@ _render(use v *View,tokens const *Vec<tok.Tok>):
     if track_sites&&text.len>0: view_layout.source_sites(Site{out.len idx.offs[j-1] text.len},tokens,&sites)
     out.push(text);seen=j;comments[j-1]=NO
  if lang==PY: depth=0
- while imp<imports.len: imp=view_import.render(v,imp,NO)
+ while imp<imports.len: imp=view_import.render(v,imp,NO,tokens,repeated)
  v.before(idx.nlines+1)
  if out.len>0&&out[out.len-1]!='\n': v.line(idx.nlines,true)
 
