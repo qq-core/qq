@@ -1,8 +1,9 @@
 import std/str;import ast;import lex;import prs;import chk;import x64_gen;import receipt
+import verify_x64_decode.*
 
 // Address-taken functions survive ordinary source inlining. Each check
 // distinguishes successful bridge emission from a silent direct fallback.
-_build(src str,count uint,release bool=true) str.Buf uses alloc mem io:
+_build(src str,count ?uint,release bool=true) str.Buf uses alloc mem io:
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="bridge.qq" =src})
  tokens=lex.lex_vec(&ctx,0,src)
@@ -12,14 +13,15 @@ _build(src str,count uint,release bool=true) str.Buf uses alloc mem io:
  drop_emit.materialize_views(&sm)
  use saved=str.buf_new()
  n=0
- if count==0:
+ fallback=(count??0)==0
+ if fallback:
   use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,release,false,false)
   assert(direct.ok)
   saved.push(direct.data.as_str())
  use selected=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
- assert(selected.ok&&n==count)
+ assert(selected.ok&&n==(count??n))
  assert(receipt.verify_bytes("x86_64-linux",selected.data.as_str()).ok)
- if count==0: assert(saved.as_str()==selected.data.as_str())
+ if fallback&&n==0: assert(saved.as_str()==selected.data.as_str())
  selected.data.take()
 
 _check(src str,count uint,traps bool=false) uses alloc mem io:
@@ -168,8 +170,46 @@ main() int uses io:
  (f(arg(1),arg(2).len)^g(arg(1),arg(2).len)) as int
 ",2)
 
-test "MIR keeps the direct conditional back edge in a branched byte loop":
- _check(r"struct Weight: x uint,on bool,y uint
+// The fixture takes the address of fold. Find that reference in the verified
+// image so source order, function folding and runtime layout can all change.
+_fold_entry(text str) uint:
+ pc=0;entry=ast.NO
+ while pc<text.len:
+  d=decode(text.ptr,pc,text.len)
+  assert(d.ok&&d.len!=0)
+  pc+=d.len
+  if d.kind!=XK_LEA_RIP: continue
+  target=(pc as int)+d.imm
+  if target<0||(target as uint)>=text.len: continue
+  assert(entry==ast.NO||entry==target as uint)
+  entry=target as uint
+ assert(entry!=ast.NO)
+ entry
+
+_check_latch(src str,jumps uint) uses alloc mem io:
+ use out=_build(src,none)
+ data=out.as_str()
+ // The ELF writer emits .text as section 1, after the null header.
+ sh=read_u64(data.ptr,40)+read_u16(data.ptr,58)
+ start=read_u64(data.ptr,sh+24);size=read_u64(data.ptr,sh+32)
+ text=data[start..start+size]
+ first=_fold_entry(text);pc=first;conditional=false;unconditional=0
+ // fold ends in one return. Back edges to its first instruction also count.
+ while pc<text.len:
+  d=decode(text.ptr,pc,text.len)
+  assert(d.ok&&d.len!=0)
+  if d.kind==XK_RET:
+   assert(conditional&&unconditional==jumps)
+   return
+  target=((pc+d.len) as int)+d.imm
+  if (d.kind in XK_JCC,XK_JMP)&&(first as int)<=target&&target<=pc as int:
+   if d.kind==XK_JCC: conditional=true
+   else: unconditional++
+  pc+=d.len
+ assert(false)
+
+test "MIR keeps a conditional back edge in a branched byte loop":
+ _check_latch(r"struct Weight: x uint,on bool,y uint
 fold(s str,p Weight,seed uint) uint:
  a=seed
  for i..s.len:
