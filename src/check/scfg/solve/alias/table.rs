@@ -324,7 +324,7 @@ pub(super) fn inline_projection(
         v.key != x.key || v.expr != x.expr || v.mutable && v.group != dst.group
     }) { return false; }
     let root = dst.key;
-    if !matches!(root_kind(root), SC_ROOT_PARAM | SC_ROOT_LOCAL) || root != root_only(root)
+    if !matches!(root_kind(root), SC_ROOT_PARAM | SC_ROOT_LOCAL) || (root | src.key) & (1 << 52) != 0
         || cs.ret_a | cs.ret_b != 0 || cs.ret_all || cs.glob_all
         || cs.close_p | cs.reset_p | cs.invoke_p | cs.close_borrow | cs.must_close | cs.glob_mut != 0 { return false; }
     let arena = &c.program.arena;
@@ -332,18 +332,22 @@ pub(super) fn inline_projection(
     let Some(sig) = call_sig(c, *callee) else { return false };
     if sig.params.len() != args.len() || sig.has_trust || sig.has_arena_trust || sig.fallible
         || sig.declared_effects.0 | sig.inferred_effects.0 != 0 { return false; }
+    // Both sides must select the same inline record. A loaded pointer
+    // can refer to a different record even with matching field numbers.
+    let inline = |id| matches!(c.expr_res.get(&id), Some(ExprRes::Local(_)))
+        || matches!(c.types.get(c.ty_of(id)), Ty::Struct(_)) && fields(c, id).is_some();
     let (sid, owner, slot, pi, ai, writes) = if let Some(sid) = sig.recv {
         if args.len() != 1 || dst.group != 0 { return false; }
         match *arena.get_expr(*callee).0 {
             Expr::Ident(_) => {}
-            Expr::Field { base, .. } if matches!(c.expr_res.get(&base), Some(ExprRes::Local(_))) => {}
+            Expr::Field { base, .. } if inline(base) => {}
             _ => return false,
         }
         let mask = cs.mut_self_fmask | cs.scalar_self_fmask;
         if mask == 0 || mask & (1 << 63) != 0 { return false; }
         (sid, "self", 0, 0, 0, mask)
     } else {
-        if args.len() != 2 || sig.recv_enum.is_some() { return false; }
+        if args.len() != 2 || sig.recv_enum.is_some() || root != root_only(root) { return false; }
         let param = |i| actual_args(c, call.0).nth(i)?.param;
         let Some((w, p)) = param(dst.group).zip(param(src.group)) else { return false };
         if w >= 2 || p >= 2 || w == p { return false; }
@@ -363,7 +367,7 @@ pub(super) fn inline_projection(
     let Some(ExprRes::SelfField(s, index) | ExprRes::FieldAccess(s, index)) = c.expr_res.get(&base)
         else { return false };
     if let Expr::Field { base: parent, .. } = *arena.get_expr(base).0
-        && !matches!(c.expr_res.get(&parent), Some(ExprRes::Local(_))) { return false; }
+        && !inline(parent) { return false; }
     if *s != sid || *index >= 63 || writes & (1 << index) != 0 || src.key != compose_field(root, *index as u64)
         || !matches!(c.types.get(c.ty_of(base)), Ty::Array { inner, .. } if is_scalar_ty(c, *inner)) { return false; }
     let Some((fid, _, req, ens, body)) = c.fn_bodies.get(sig.id.0 as usize) else { return false };

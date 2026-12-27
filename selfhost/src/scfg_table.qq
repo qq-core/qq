@@ -395,10 +395,17 @@ _inline_store(sm *Sema,id,slot,src,writes uint,budget *uint) bool:
  elif slot!=0||info.rk!=RK_SELF_FIELD: return false
  info.r2<63&&info.r2!=src&&(slot!=0||(writes & (1<<info.r2))!=0)
 
+// Reject pointers loaded from fields, even if the field numbers match.
+_inline_record(sm *Sema,id uint) bool uses alloc:
+ if id>=sm.einfo.len: return false
+ info=sm.einfo[id];path=FieldPath{}
+ if info.rk in RK_SELF,RK_LOCAL: return true
+ info.ty<sm.tys.len&&sm.tys[info.ty].kind==K_STRUCT&&_fields(sm,id,&path)
+
 // A shared slice of an inline array only conflicts with writes to that field.
-pkg inline_projection(sm *Sema,call uint,cs ScfgFnSum,left,right uint,first bool) bool:
+pkg inline_projection(sm *Sema,call uint,cs ScfgFnSum,left,right uint,first bool) bool uses alloc:
  root=if first: left else: right;key=if first: right else: left
- if !(key_root_kind(root) in SC_ROOT_PARAM,SC_ROOT_LOCAL)||root!=key_root_only(root): return false
+ if !(key_root_kind(root) in SC_ROOT_PARAM,SC_ROOT_LOCAL)||((root|key) & (1<<52))!=0: return false
  if (cs.ret_a|cs.ret_b)!=0||cs.ret_all||cs.glob_all: return false
  if (cs.close_p|cs.reset_p|cs.invoke_p|cs.close_borrow|cs.must_close|cs.glob_mut)!=0: return false
  e=sm.ctx.exprs[call];ce=sm.einfo[e.a];callee=sm.ctx.exprs[e.a];f=sm.fns[ce.r1]
@@ -407,11 +414,11 @@ pkg inline_projection(sm *Sema,call uint,cs ScfgFnSum,left,right uint,first bool
  sid=f.recv;slot=0;pi=0;ai=0;writes=0
  if sid<sm.structs.len:
   if e.ival!=1||!first||!(callee.kind in EK_FIELD,EK_IDENT): return false
-  if callee.kind==EK_FIELD&&!(sm.einfo[callee.a].rk in RK_SELF,RK_LOCAL): return false
+  if callee.kind==EK_FIELD&&!_inline_record(sm,callee.a): return false
   writes=cs.mut_self_fmask|cs.scalar_self_fmask
   if writes==0||(writes & (1<<63))!=0: return false
  else:
-  if sid!=NO||e.ival!=2: return false
+  if sid!=NO||e.ival!=2||root!=key_root_only(root): return false
   ai=if first: 1 else: 0
   w=safety_util.arg_to_param(sm,call,1-ai);pi=safety_util.arg_to_param(sm,call,ai)
   if w>=2||pi>=2||pi==w: return false
@@ -426,7 +433,7 @@ pkg inline_projection(sm *Sema,call uint,cs ScfgFnSum,left,right uint,first bool
  if a.kind!=EK_SLICE||a.a>=sm.einfo.len: return false
  base=sm.einfo[a.a];field=sm.ctx.exprs[a.a]
  if !(base.rk in RK_SELF_FIELD,RK_FIELD)||base.r1!=sid||base.r2>=63: return false
- if field.kind==EK_FIELD&&!(sm.einfo[field.a].rk in RK_SELF,RK_LOCAL): return false
+ if field.kind==EK_FIELD&&!_inline_record(sm,field.a): return false
  if (writes & (1<<base.r2))!=0||key!=compose_field_key(root,base.r2): return false
  if base.ty>=sm.tys.len||sm.tys[base.ty].kind!=K_ARRAY||!is_scalar_ty(sm,sm.tys[base.ty].a): return false
  budget=384

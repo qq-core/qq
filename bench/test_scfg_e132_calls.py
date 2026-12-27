@@ -236,6 +236,24 @@ f(p *uint):
 
 
 def receiver_retention():
+    pair = """struct Pair: left,right uint[2]
+Pair.put(data const []uint): left[0]=data[0]
+struct Box: pair Pair
+"""
+    for name, obj, path, field, conflict in (
+        ("read", "*Box", "box.pair", "right", False),
+        ("same", "*Box", "box.pair", "left", True),
+        ("copy", "Box", "box.pair", "right", False),
+        ("twice", "*Outer", "box.inner.pair", "right", False),
+        ("twice_same", "*Outer", "box.inner.pair", "left", True),
+    ):
+        source = pair + f"struct Outer: inner Box\nf(box {obj}):\n {path}.put({path}.{field}[..])\n"
+        yield "inline_pair_" + name, source, conflict
+    ptr = pair.replace("pair Pair", "pair *Pair") + "f(box *Box):\n box.pair.put(box.pair.right[..])\n"
+    yield "inline_pair_pointer", ptr, True
+    nested = pair + "struct P: inside *Box\nf(p *P):\n p.inside.pair.put(p.inside.pair.right[..])\n"
+    yield "inline_pair_loaded", nested, True
+    yield "inline_pair_implicit", pair + "Box.f(): pair.put(self.pair.right[..])\n", False
     for name, result, tail in (("store", "", "saved=data"), ("return", " const []uint", "data")):
         decl = f"""struct P: a,b uint[2],saved const []uint
 P.take(data const []uint){result}:
