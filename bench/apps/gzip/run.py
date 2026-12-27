@@ -288,21 +288,25 @@ def main() -> int:
     ap.add_argument("--runs", type=int, help="default to full balanced blocks covering at least nine rounds")
     ap.add_argument("--level", type=int, choices=(1, 6, 9), default=6)
     ap.add_argument("--qq-bin", default=str(ROOT / "bin" / "qq"))
+    decode_reference = "flate2-rust"
     references = {
-        "flate2-rust": "flate2-rust-backend",
+        decode_reference: "flate2-rust-backend",
         "flate2-zng": "flate2-zlib-ng",
         "klauspost": "klauspost-compress",
         "zig": "zig-flate",
     }
     for flag, label in references.items():
-        ap.add_argument(f"--{flag}-bin", help=f"{label} gzip encoder accepting INPUT OUTPUT LEVEL")
+        interface = f"{label} gzip encoder accepting INPUT OUTPUT LEVEL"
+        if flag == decode_reference:
+            interface += " or decoder accepting -d INPUT OUTPUT MAX_BYTES"
+        ap.add_argument(f"--{flag}-bin", help=interface)
     ap.add_argument("--decode", action="store_true", help="decompress one shared GNU gzip stream to regular files")
     ap.add_argument("--zlib-ng", action="store_true", help="also measure the Python zlib-ng binding")
     ap.add_argument("--cramjam", action="store_true", help="also measure the Python cramjam gzip binding")
     ap.add_argument("--keep", action="store_true", help="keep generated corpus and outputs")
     args = ap.parse_args()
-    external = [getattr(args, key.replace("-", "_") + "_bin") for key in references]
-    if args.decode and any(external):
+    if args.decode and any(getattr(args, key.replace("-", "_") + "_bin")
+                           for key in references if key != decode_reference):
         ap.error("external encoder commands only support compression")
     if args.input and (not args.input.is_file() or args.input.stat().st_size < 200 * MIB):
         ap.error("--input must be a file of at least 200 MiB")
@@ -354,8 +358,10 @@ def main() -> int:
             executable = getattr(args, flag.replace("-", "_") + "_bin")
             if executable:
                 binary_path = pathlib.Path(executable).resolve(strict=True)
-                output = temp / f"{label}.gz"
-                jobs[label] = ([binary_path, corpus, output, level], output, False)
+                suffix = "out" if args.decode else "gz"
+                output = temp / f"{label}.{suffix}"
+                command = ["-d", source, output, str(expected_size)] if args.decode else [corpus, output, level]
+                jobs[label] = ([binary_path, *command], output, False)
         operation = "decompress" if args.decode else "compress"
         # Odd program counts need the reversed square too, to balance immediate predecessors.
         block = len(jobs) * (1 + len(jobs) % 2)
@@ -367,6 +373,9 @@ def main() -> int:
               "qq publishes atomically, gzip writes to redirected stdout and Python bindings write files directly.")
         if args.decode:
             print("qq streams into a temporary file and publishes it after verifying all members.")
+            if args.flate2_rust_bin:
+                print("The flate2 command receives the same decoded byte limit as qq. "
+                      "The included flate2 decoder publishes atomically.")
         inputs = {name: pathlib.Path(cmd[0]) for name, (cmd, _, _) in jobs.items()}
         inputs.update({f"module-{key}": value for key, value in modules.items()})
         hashes = {name: digest(path) for name, path in inputs.items()}
