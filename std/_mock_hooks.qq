@@ -1,5 +1,6 @@
 /// Test-only call targets for the checked SDK effects.
 import std/mock
+import std/sync
 import std/vec
 import std/fs
 import std/fs_ops
@@ -14,15 +15,11 @@ _Frame.close() uses alloc:
  if clock: clk.close()
  else {files.close();held.close()}
 
-// The zero-initialized lock needs no startup code for non-test roots.
-mut _gate uint
+// The zero-initialized lock starts unlocked for every test driver.
+mut _gate sync.SpinLock=sync.spinlock()
 
-_lock() uses sync state:
- trust:
-  while atomic_xchg(&_gate,1)!=0:
-   while atomic_load(&_gate)!=0: _=0
-
-_unlock() uses sync state: trust {atomic_store(&_gate,0)}
+_lock() uses sync state: _gate.lock()
+_unlock() uses sync state: _gate.unlock()
 
 mut _frames vec.Vec<_Frame>
 mut _serial uint
