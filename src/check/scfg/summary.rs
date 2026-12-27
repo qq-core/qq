@@ -2,7 +2,6 @@
 use super::ir::SC_NO;
 use crate::ast::Expr;
 use crate::check::{Builtin, Checked, ExprRes};
-use crate::mir::RuntimeFn;
 use crate::span::SourceMap;
 use crate::types::{Effects, FnId, Ty, TyId};
 
@@ -225,13 +224,10 @@ pub(super) fn call_summary_in(c: &Checked, sum: &Summary, eid: u32, caller: Opti
         let Expr::Call { callee, args, .. } = c.program.arena.get_expr(crate::ast::ExprId(eid)).0 else { return FnSummary::default() };
         return match resolved_call(c, eid) {
             Some(ExprRes::Builtin(Builtin::DropVal(Some(fid)))) => sum.fns.get(fid.0 as usize).copied().unwrap_or_default(),
-            Some(ExprRes::Builtin(Builtin::Store | Builtin::MemZero | Builtin::MemCopy)) => FnSummary { mut_p: 2, ..FnSummary::default() },
+            Some(ExprRes::Builtin(b)) if b.output_mask() != 0 => FnSummary { mut_p: b.output_mask() << 1, ..FnSummary::default() },
             // A view-free copy and an owned SDK slot load produce independent values.
             Some(ExprRes::Builtin(Builtin::Load)) if slot_load::independent(c, caller, eid, args) => FnSummary::default(),
             Some(ExprRes::Builtin(Builtin::Load | Builtin::Cast(_))) => FnSummary { ret_b: 2, ..FnSummary::default() },
-            Some(ExprRes::Builtin(Builtin::Rt(RuntimeFn::Free | RuntimeFn::Realloc | RuntimeFn::SysRandom | RuntimeFn::Sha256Block))) => FnSummary { mut_p: 2, ..FnSummary::default() },
-            Some(ExprRes::Builtin(Builtin::Rt(RuntimeFn::ReadFd | RuntimeFn::PreadFd | RuntimeFn::Stat))) => FnSummary { mut_p: 4, ..FnSummary::default() },
-            Some(ExprRes::Builtin(Builtin::Rt(RuntimeFn::PollFds | RuntimeFn::Reactor))) => FnSummary { mut_p: 8, ..FnSummary::default() },
             Some(ExprRes::EnumVal(..) | ExprRes::EnumConstruct(..)) => FnSummary { ret_b: u64::MAX, ..FnSummary::default() },
             Some(ExprRes::ExternFn(xid)) => sum.externs.get(xid.0 as usize).copied().unwrap_or_else(top),
             _ if c.expr_ty.get(callee).is_some_and(|t| matches!(c.types.get(*t), Ty::FnPtr { .. } | Ty::Closure { .. })) => {

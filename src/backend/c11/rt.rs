@@ -80,6 +80,7 @@ pub(crate) fn rt_helper_name(func: RuntimeFn) -> &'static str {
         CondWait => "qq_cwait", CondWaitTimeout => "qq_cwait_timeout",
         CondSignal => "qq_csig",
         CondBroadcast => "qq_cbcast",
+        Udp => "qq_udp",
         TcpListen => "qq_tcp_listen",
         TcpLocalPort => "qq_tcp_port",
         TcpAccept => "qq_tcp_accept",
@@ -327,13 +328,12 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
  }
 }
 "),
+        (u.has(Udp), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_udp.qq"))),
         (u.has(TcpConnect), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_tcp_connect.qq"))),
         (u.has(TcpConnect), "static uint64_t qq_tcp_conn(uint64_t hp, uint64_t hl, uint64_t port, uint64_t first, uint64_t ms) { if (!hl || port > 65535ULL || ms > 2147483647ULL) return UINT64_MAX; return (uint64_t)(int64_t)qq_tcp_dial(qq_cstr(hp,hl),(uint16_t)port,first!=0,(int)ms); }\n"),
         (u.has(FdSetNonblock), "#ifdef __APPLE__\n#include <sys/ioctl.h>\n#endif\nstatic uint64_t qq_set_nb(uint64_t fd, uint64_t nb) { if (fd > INT32_MAX) return UINT64_MAX;\n#ifdef __APPLE__\n int on = nb != 0; if (ioctl((int)fd, FIONBIO, &on) == 0) return 0;\n#endif\n int fl = fcntl((int)fd, F_GETFL, 0); if (fl < 0) return UINT64_MAX; return fcntl((int)fd, F_SETFL, nb ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK)) < 0 ? UINT64_MAX : 0ULL; }\n"),
     ];
-    for (cond, code) in table {
-        if cond { s.push_str(code); }
-    }
+    for (cond, code) in table { if cond { s.push_str(code); } }
     if signal_waits && u.has(TcpAccept) { super::signal::emit_accept_helper(s); }
     if u.has(PollFds) {
         // An unloaded library cannot retain a thread-local destructor.

@@ -213,7 +213,7 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
         (u.any(&[SysRandom, HashSeed]), "#if defined(__APPLE__)\n#include <sys/random.h>\n#elif !defined(_WIN32)\n#include <unistd.h>\n#endif\n"),
         (signals, "#include <signal.h>\n#include <stdatomic.h>\n"),
     ];
-    let need_posix = posix.iter().any(|&(c, _)| c);
+    let need_posix = u.has(Udp) || posix.iter().any(|&(c, _)| c);
     if need_posix || u.has_crc32_str || u.has(Sha256Block) {
         s.push_str("#if !defined(__FreeBSD__) && !defined(__NetBSD__) && !defined(__OpenBSD__)\n#ifdef __APPLE__\n#define _DARWIN_C_SOURCE\n#else\n");
         // Keep BSD signal semantics without requesting the extra GNU declarations.

@@ -440,10 +440,9 @@ impl Checker<'_> {
     pub(super) fn call_arg_is_mut(&self, callee: ExprId, res: Option<&ExprRes>, pi: usize) -> bool {
         match res {
             Some(ExprRes::EnumConstruct(..)) => self.call_param_type(callee, res, pi).is_some_and(|t| contains_mut_ptr(&self.types, t, &mut Vec::new())),
-            Some(ExprRes::Builtin(Builtin::DropVal(Some(_)) | Builtin::Store | Builtin::MemZero | Builtin::MemCopy | Builtin::Rt(RuntimeFn::Free | RuntimeFn::Realloc | RuntimeFn::SysRandom | RuntimeFn::Sha256Block))) => pi == 0,
-            Some(ExprRes::Builtin(Builtin::Rt(RuntimeFn::ReadFd | RuntimeFn::PreadFd | RuntimeFn::Stat))) => pi == 1,
-            Some(ExprRes::Builtin(Builtin::Rt(RuntimeFn::PollFds | RuntimeFn::Reactor))) => pi == 2,
-            Some(ExprRes::Builtin(_) | ExprRes::PushFStr { .. }) => false,
+            Some(ExprRes::Builtin(Builtin::DropVal(Some(_)))) => pi == 0,
+            Some(ExprRes::Builtin(b)) => pi < 64 && b.output_mask() & (1 << pi) != 0,
+            Some(ExprRes::PushFStr { .. }) => false,
             _ => self.call_param_type(callee, res, pi).is_some_and(|t| contains_mut_ptr(&self.types, t, &mut Vec::new())),
         }
     }

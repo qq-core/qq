@@ -59,11 +59,13 @@ mod host {
             GuestSock::WakeReader(s) | GuestSock::WakeWriter(s) => s.as_raw_fd(),
             GuestSock::Listener(s) => s.as_raw_fd(),
             GuestSock::Stream(s) => s.as_raw_fd(),
+            GuestSock::Datagram(s, _) => s.as_raw_fd(),
         }
         #[cfg(windows)]
         match sock {
             GuestSock::Listener(s) => s.as_raw_socket() as Socket,
             GuestSock::Stream(s) => s.as_raw_socket() as Socket,
+            GuestSock::Datagram(s, _) => s.as_raw_socket() as Socket,
         }
     }
 
@@ -92,7 +94,7 @@ mod host {
             if timeout > 0 { std::thread::sleep(std::time::Duration::from_millis(timeout as u64)); }
             return Ok(0);
         }
-        // SAFETY: Rust TCP sockets initialize Winsock and remain owned by the VM.
+        // SAFETY: Rust sockets initialize Winsock and remain owned by the VM.
         // WSAPoll accesses exactly the initialized entries during this call.
         let rc = unsafe { WSAPoll(fds.as_mut_ptr(), fds.len() as u32, timeout) };
         if rc >= 0 { return Ok(rc); }

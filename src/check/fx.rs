@@ -409,6 +409,18 @@ impl Checker<'_> {
 }
 
 impl Builtin {
+    // Writable argument positions before lowering. A datagram receive fills both data and peer.
+    pub(super) fn output_mask(self) -> u64 {
+        use RuntimeFn as R;
+        match self {
+            Self::Store | Self::MemCopy | Self::MemZero | Self::Rt(R::Free | R::Realloc | R::SysRandom | R::Sha256Block) => 1,
+            Self::Rt(R::ReadFd | R::PreadFd | R::Stat) => 1 << 1,
+            Self::Rt(R::PollFds | R::Reactor) => 1 << 2,
+            Self::Rt(R::Udp) => (1 << 1) | (1 << 2),
+            _ => 0,
+        }
+    }
+
     pub(crate) fn named_effects(name: &str) -> Effects {
         Self::named(name).map_or(Effects::EMPTY, Checker::builtin_effects)
     }
@@ -443,7 +455,7 @@ impl Builtin {
             "cond_wait" => Builtin::Rt(R::CondWait), "cond_wait_timeout" => Builtin::Rt(R::CondWaitTimeout), "cond_signal" => Builtin::Rt(R::CondSignal), "cond_broadcast" => Builtin::Rt(R::CondBroadcast),
             "tcp_listen" => Builtin::Rt(R::TcpListen), "tcp_local_port" => Builtin::Rt(R::TcpLocalPort),
             "tcp_accept" => Builtin::Rt(R::TcpAccept), "tcp_connect" => Builtin::Rt(R::TcpConnect),
-            "sys_reactor" => Builtin::Rt(R::Reactor),
+            "sys_reactor" => Builtin::Rt(R::Reactor), "sys_udp" => Builtin::Rt(R::Udp),
             "fd_set_nonblock" => Builtin::Rt(R::FdSetNonblock), "poll_fds" => Builtin::Rt(R::PollFds),
             "crc32_u8" => Builtin::Rt(R::Crc32U8), "crc32_u32" => Builtin::Rt(R::Crc32U32), "crc32_u64" => Builtin::Rt(R::Crc32U64),
             "popcnt" => Builtin::Rt(R::Popcnt), "clz" => Builtin::Rt(R::Clz), "ctz" => Builtin::Rt(R::Ctz),

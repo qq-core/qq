@@ -461,10 +461,7 @@ impl<'a> Vm<'a> {
             ClockMs => { self.require_os()?; Some(crate::interp_rt::clock_ms(arg(0) != 0) as u64) }
             HashSeed => { self.require_os()?; crate::sha256::process_hash_seed().or_else(|| self.trap(0x22)) }
             Sha256Block => self.rt_sha256_block(arg(0), arg(1)),
-            TcpListen => { self.require_os()?; self.rt_tcp_listen(arg(0), arg(1), arg(2)) }
-            TcpLocalPort => { self.require_os()?; Some(self.rt_tcp_local_port(arg(0) as i64)) }
-            TcpAccept => { self.require_os()?; self.rt_tcp_accept(arg(0) as i64) }
-            TcpConnect => { self.require_os()?; self.rt_tcp_connect(arg(0), arg(1), arg(2), arg(4)) }
+            Udp | TcpListen | TcpLocalPort | TcpAccept | TcpConnect => { self.require_os()?; self.rt_socket(func, a) }
             FdSetNonblock => { self.require_os()?; Some(self.rt_fd_set_nonblock(arg(0) as i64, arg(1))) }
             Reactor => { self.require_os()?; self.rt_reactor(arg(0), arg(2)) }
             PollFds => { self.require_os()?; self.rt_poll_fds(arg(0), arg(1), arg(2), arg(3), arg(4)) }

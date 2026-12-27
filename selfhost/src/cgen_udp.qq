@@ -1,0 +1,135 @@
+/// Shared datagram runtime for both C11 emitters.
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifndef _WIN32
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
+// Four words carry an address. Port and IP bytes stay in network order.
+// Family (2 or 10) and the IPv6 interface index are little-endian.
+union qq_udp_addr {
+    struct sockaddr sa;
+    struct sockaddr_in v4;
+    struct sockaddr_in6 v6;
+};
+static socklen_t qq_udp_in(union qq_udp_addr *a,const unsigned char *p) {
+    if(p[1]) return 0;
+    if(p[0]==2){
+        a->v4.sin_family=AF_INET;
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+        a->v4.sin_len=sizeof(a->v4);
+#endif
+        memcpy(&a->v4.sin_port,p+2,2);
+        memcpy(&a->v4.sin_addr,p+4,4);
+        return sizeof(a->v4);
+    }
+    if(p[0]!=10) return 0;
+    a->v6.sin6_family=AF_INET6;
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+    a->v6.sin6_len=sizeof(a->v6);
+#endif
+    memcpy(&a->v6.sin6_port,p+2,2);
+    memcpy(&a->v6.sin6_addr,p+8,16);
+    a->v6.sin6_scope_id=p[24]|(p[25]<<8)|(p[26]<<16)|((uint32_t)p[27]<<24);
+    return sizeof(a->v6);
+}
+static int qq_udp_out(const union qq_udp_addr *a,socklen_t len,unsigned char *p) {
+    memset(p,0,32);
+    if(a->sa.sa_family==AF_INET && len>=sizeof(a->v4)){
+        p[0]=2;
+        memcpy(p+2,&a->v4.sin_port,2);
+        memcpy(p+4,&a->v4.sin_addr,4);
+        return 0;
+    }
+    if(a->sa.sa_family!=AF_INET6 || len<sizeof(a->v6)) return -1;
+    p[0]=10;
+    memcpy(p+2,&a->v6.sin6_port,2);
+    memcpy(p+8,&a->v6.sin6_addr,16);
+    uint32_t s=a->v6.sin6_scope_id;
+    for(int i=0;i<4;i++) p[24+i]=(unsigned char)(s>>(8*i));
+    return 0;
+}
+static int qq_udp_bind(const struct sockaddr *a,socklen_t len) {
+#if defined(SOCK_CLOEXEC) && defined(SOCK_NONBLOCK)
+    int fd=socket(a->sa_family,SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+    if(fd<0) return -1;
+#else
+    int fd=socket(a->sa_family,SOCK_DGRAM,0);
+    if(fd<0) return -1;
+    if(fcntl(fd,F_SETFD,FD_CLOEXEC)<0 || fcntl(fd,F_SETFL,O_NONBLOCK)<0){close(fd);return -1;}
+#endif
+    if(bind(fd,a,len)<0){close(fd);return -1;}
+    return fd;
+}
+static int64_t qq_udp(uint64_t op,uint64_t data,uint64_t addr,uint64_t n,uint64_t raw) {
+    if(!addr || (op && raw>INT32_MAX)) return -1;
+    int fd=(int)raw;
+    unsigned char *p=(unsigned char*)(uintptr_t)addr;
+    union qq_udp_addr a={0};
+    socklen_t len=sizeof(a);
+    if(op<=1 || op==5 || op==11 || op==12){
+        len=qq_udp_in(&a,p);
+        if(!len) return -1;
+        if(!op) return qq_udp_bind(&a.sa,len);
+        if(op==1) return connect(fd,&a.sa,len);
+        if(op>=11){
+            if(p[0]==2){
+                struct ip_mreq m={0};
+                m.imr_multiaddr=a.v4.sin_addr;
+                memcpy(&m.imr_interface,p+8,4);
+                return setsockopt(fd,IPPROTO_IP,op==11?IP_ADD_MEMBERSHIP:IP_DROP_MEMBERSHIP,&m,sizeof(m));
+            }
+            struct ipv6_mreq m={0};
+            m.ipv6mr_multiaddr=a.v6.sin6_addr;
+            m.ipv6mr_interface=a.v6.sin6_scope_id;
+            return setsockopt(fd,IPPROTO_IPV6,op==11?IPV6_JOIN_GROUP:IPV6_LEAVE_GROUP,&m,sizeof(m));
+        }
+    }
+    if(op==2 || op==3){
+        int rc=op==2?getsockname(fd,&a.sa,&len):getpeername(fd,&a.sa,&len);
+        return rc<0?-1:qq_udp_out(&a,len,p);
+    }
+    if(op>=7 && op<=10){
+        int opt=(op&1)?SO_RCVBUF:SO_SNDBUF, value=0;
+        if(op<9){
+            if(!n || n>INT32_MAX) return -1;
+            value=(int)n;
+            return setsockopt(fd,SOL_SOCKET,opt,&value,sizeof(value));
+        }
+        socklen_t size=sizeof(value);
+        return getsockopt(fd,SOL_SOCKET,opt,&value,&size)<0?-1:value;
+    }
+    if(op<4 || op>6 || n>65535 || (!data && n)) return -1;
+    void *buf=(void*)(uintptr_t)data;
+    ssize_t r;
+    do {
+        if(op!=6) r=sendto(fd,buf,(size_t)n,0,op==5?&a.sa:NULL,op==5?len:0);
+        else {
+            struct iovec iov={buf,(size_t)n};
+            struct msghdr m={0};
+            m.msg_name=&a;
+            m.msg_namelen=sizeof(a);
+            m.msg_iov=&iov;
+            m.msg_iovlen=1;
+            r=recvmsg(fd,&m,0);
+            if(r>=0){
+                if(qq_udp_out(&a,m.msg_namelen,p)<0) return -1;
+                if(m.msg_flags&MSG_TRUNC) return (int64_t)n+1;
+            }
+        }
+    } while(r<0 && errno==EINTR);
+    return r>=0?r:(errno==EAGAIN || errno==EWOULDBLOCK?-11:-1);
+}
+#else
+static int64_t qq_udp(uint64_t op,uint64_t data,uint64_t addr,uint64_t n,uint64_t fd) {
+    (void)op; (void)data; (void)addr; (void)n; (void)fd;
+    return -1;
+}
+#endif
+")

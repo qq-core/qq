@@ -15,6 +15,7 @@ mod clock;
 mod heap;
 mod reactor;
 mod stdin;
+mod udp;
 pub(crate) use clock::clock_ms;
 pub(crate) use stdin::read_stdin;
 
@@ -25,6 +26,7 @@ pub(crate) enum GuestSock {
     WakeWriter(std::os::unix::net::UnixStream),
     Listener(TcpListener),
     Stream(TcpStream),
+    Datagram(std::net::UdpSocket, Vec<u8>),
 }
 
 pub(crate) fn next_free_fd<T>(map: &HashMap<i64, T>, base: i64, cap: usize) -> Option<i64> {
@@ -330,7 +332,19 @@ impl Vm<'_> {
         }
     }
 
-    pub(crate) fn rt_tcp_listen(&mut self, hp: u64, hl: u64, port: u64) -> Option<u64> {
+    pub(crate) fn rt_socket(&mut self, func: crate::mir::RuntimeFn, a: &[u64]) -> Option<u64> {
+        use crate::mir::RuntimeFn::*;
+        match func {
+            Udp => self.rt_udp(a[0], a[1], a[2], a[3], a[4] as i64),
+            TcpListen => self.rt_tcp_listen(a[0], a[1], a[2]),
+            TcpLocalPort => Some(self.rt_tcp_local_port(a[0] as i64)),
+            TcpAccept => self.rt_tcp_accept(a[0] as i64),
+            TcpConnect => self.rt_tcp_connect(a[0], a[1], a[2], a[4]),
+            _ => unreachable!(),
+        }
+    }
+
+    fn rt_tcp_listen(&mut self, hp: u64, hl: u64, port: u64) -> Option<u64> {
         if port > 65535 { return Some(u64::MAX); }
         let host = self.read_string(hp, hl)?;
         let ip = if host.is_empty() { Ipv4Addr::UNSPECIFIED } else {
@@ -343,18 +357,19 @@ impl Vm<'_> {
         Some(fd as u64)
     }
 
-    pub(crate) fn rt_tcp_local_port(&self, fd: i64) -> u64 {
+    fn rt_tcp_local_port(&self, fd: i64) -> u64 {
         let addr = match self.socks.get(&fd) {
             #[cfg(unix)]
             Some(GuestSock::WakeReader(_) | GuestSock::WakeWriter(_)) => return u64::MAX,
             Some(GuestSock::Listener(l)) => l.local_addr(),
             Some(GuestSock::Stream(s)) => s.local_addr(),
+            Some(GuestSock::Datagram(s, _)) => s.local_addr(),
             None => return u64::MAX,
         };
         addr.map_or(u64::MAX, |a| u64::from(a.port()))
     }
 
-    pub(crate) fn rt_tcp_accept(&mut self, fd: i64) -> Option<u64> {
+    fn rt_tcp_accept(&mut self, fd: i64) -> Option<u64> {
         if !matches!(self.socks.get(&fd), Some(GuestSock::Listener(_))) { return Some(u64::MAX); }
         let cfd = self.tr(next_free_fd(&self.socks, SOCK_FD_BASE, MAX_SOCKS), 0x22)?;
         let Some(GuestSock::Listener(l)) = self.socks.get(&fd) else { unreachable!() };
@@ -373,7 +388,7 @@ impl Vm<'_> {
         }
     }
 
-    pub(crate) fn rt_tcp_connect(&mut self, hp: u64, hl: u64, port: u64, ms: u64) -> Option<u64> {
+    fn rt_tcp_connect(&mut self, hp: u64, hl: u64, port: u64, ms: u64) -> Option<u64> {
         use std::net::IpAddr;
         use std::time::{Duration, Instant};
         if port > 65535 || ms > i32::MAX as u64 { return Some(u64::MAX); }
@@ -414,6 +429,7 @@ impl Vm<'_> {
             Some(GuestSock::WakeReader(s) | GuestSock::WakeWriter(s)) => s.set_nonblocking(flag),
             Some(GuestSock::Listener(l)) => l.set_nonblocking(flag),
             Some(GuestSock::Stream(s)) => s.set_nonblocking(flag),
+            Some(GuestSock::Datagram(..)) => return ok_i64(flag),
             None => return u64::MAX,
         };
         ok_i64(r.is_ok())
