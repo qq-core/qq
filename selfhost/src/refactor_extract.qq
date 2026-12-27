@@ -179,11 +179,13 @@ _typed(a const *Sema,ai uint,b const *Sema,bi uint,depth uint=0) bool:
  true
 
 _stamps(sm const *Sema,owner,skip uint,out *Vec<Stamp>) uses alloc mem:
- scan=Search{source=sm.ctx candidate=sm.ctx key=skip collecting=true sema=sm lines=sigs.build_lines(sm.ctx.files[0].src) stamps=out}
+ scan=Search{source=sm.ctx candidate=sm.ctx key=skip collecting=true sema=sm
+  lines=sigs.build_lines(sm.ctx.files[0].src) stamps=out}
  f=sm.ctx.fndecls[owner]
  scan._block(f.body_s,f.body_n,0)
 
-_surrounding(use docs *lsp.Docs,next *lsp.Docs,owner,selected,callee,start uint,plan const *refactor.Plan) bool uses alloc mem:
+_surrounding(use docs *lsp.Docs,next *lsp.Docs,owner,selected,callee,start uint,
+ plan const *refactor.Plan) bool uses alloc mem:
  call=NO
  for i..next.sm.ctx.exprs.len:
   e=next.sm.ctx.exprs[i]
@@ -223,8 +225,10 @@ _surrounding(use docs *lsp.Docs,next *lsp.Docs,owner,selected,callee,start uint,
   expected.set(key,value-32)
  true
 
-_selection(ctx *Ctx,source str,start,end uint) uint uses alloc mem io:
- all=lex.lex_vec(ctx,0,source)
+_selection(ctx *Ctx,start,end uint) uint uses alloc mem io:
+ all=vec.new<Tok>();indents=vec.new<uint>()
+ lexer=lex.Lexer{=ctx file=0 out=&all indents=&indents}
+ lexer.scan()
  selected=vec.new<Tok>()
  for t in all:
   if t.kind in TK_INDENT,TK_DEDENT: continue
@@ -234,7 +238,8 @@ _selection(ctx *Ctx,source str,start,end uint) uint uses alloc mem io:
   if t.start>=end: break
   if t.start+t.len>end||t.kind in TK_EOF,TK_NL,TK_INDENT,TK_DEDENT,TK_DOC,TK_FSTR: return NO
   selected.push(t)
- if selected.len==0||selected[0].start!=start||selected[selected.len-1].start+selected[selected.len-1].len!=end: return NO
+ if selected.len==0||selected[0].start!=start||selected[selected.len-1].start+selected[selected.len-1].len!=end:
+  return NO
  last=selected[selected.len-1]
  selected.push(Tok{kind=TK_EOF start=end line=last.line col=last.col+last.len})
  scratch=prs.scratch_new()
@@ -290,7 +295,7 @@ build(use docs *lsp.Docs,start,end uint,name str,out *refactor.Plan) bool uses a
  if start>=end||end>source.len {out.problem="invalid expression selection";return false}
  candidate=ctx_new();candidate.quiet=true
  candidate.files.push(ast.File{path="<extract>" src=source})
- key=_selection(&candidate,source,start,end)
+ key=_selection(&candidate,start,end)
  if key==NO {out.problem="selection must contain one complete expression at token boundaries";return false}
  original,owner=_owner(sm.ctx,&candidate,key)
  if original==NO {out.problem="selection must be an exact expression in a nongeneric function body";return false}
