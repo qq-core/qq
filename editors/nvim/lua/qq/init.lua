@@ -141,6 +141,18 @@ local function start_parser()
   end
 end
 
+-- Naming a buffer with :write clears its buffer-local autocmds before BufWritePost.
+api.nvim_create_autocmd('BufWritePost', {
+  group = api.nvim_create_augroup('qq.first_write', {}),
+  callback = function()
+    local cmd = vim.b.qq_lsp_pending
+    if cmd then
+      vim.b.qq_lsp_pending = nil
+      if opts.lsp then require('qq.lsp').start(cmd, root) end
+    end
+  end,
+})
+
 function M.attach()
   for name, spec in pairs(commands) do
     api.nvim_buf_create_user_command(0, 'Qq' .. name, function(args) invoke(name:lower(), args) end, spec)
@@ -152,10 +164,17 @@ function M.attach()
   local cmd = vim.fn.exepath(opts.cmd)
   if cmd == '' then return end
   if opts.dap then require('qq.dap').setup(cmd, root) end
-  if opts.lsp and api.nvim_buf_get_name(0) ~= '' then require('qq.lsp').start(cmd, root()) end
+  if opts.lsp then
+    if api.nvim_buf_get_name(0) == '' then
+      vim.b.qq_lsp_pending = cmd
+    else
+      require('qq.lsp').start(cmd, root)
+    end
+  end
 end
 
 function M.detach()
+  vim.b.qq_lsp_pending = nil
   for name in pairs(commands) do
     pcall(api.nvim_buf_del_user_command, 0, 'Qq' .. name)
   end
