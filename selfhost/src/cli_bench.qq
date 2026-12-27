@@ -1,7 +1,7 @@
 /// Time complete processes with the monotonic clock. Build source inputs once.
 const USAGE="usage: qq bench [--warmup N] [--runs N] [--json] ([-t TARGET] FILE.qq [-- args...] | -- COMMAND [args...])"
 
-struct Config: warmup,runs uint, as_json bool, target str
+struct Config: warmup,runs uint,as_json bool,target str
 
 Config._error(phase,message str,iteration uint=0,code int=0) int uses io alloc:
  out=Buf{}
@@ -14,7 +14,7 @@ Config._error(phase,message str,iteration uint=0,code int=0) int uses io alloc:
   out.push_byte('}')
   io.println(out.as_str())
  elif phase=="usage":
-  if message!=USAGE { io.eprint("qq bench: ");io.eprintln(message) }
+  if message!=USAGE {io.eprint("qq bench: ");io.eprintln(message)}
   io.eprintln(USAGE)
  else:
   out.push("qq bench: ");out.push(phase)
@@ -27,7 +27,13 @@ Config._error(phase,message str,iteration uint=0,code int=0) int uses io alloc:
 
 Config._launch(argv const []str,phase str,iteration uint,elapsed *uint) int uses io alloc:
  start=os.now_ns()
- result=os.capture(argv) !limit {return _error(phase,"output exceeded 16 MiB per stream",iteration)} !exec {return _error(phase,"cannot run process",iteration)} !io {return _error(phase,"cannot capture output",iteration)}
+ result=os.capture(argv) !limit {
+  return _error(phase,"output exceeded 16 MiB per stream",iteration)
+ } !exec {
+  return _error(phase,"cannot run process",iteration)
+ } !io {
+  return _error(phase,"cannot capture output",iteration)
+ }
  end=os.now_ns()
  if !result.ok():
   if result.stderr.len>0:
@@ -45,7 +51,7 @@ Config._report(samples []uint,runner str) uses io alloc:
  out=Buf{}
  if as_json:
   out.push("{\"ok\":true,\"target\":")
-  if target.len>0 { json.push_str(&out,target);out.push(",\"release\":true") }
+  if target.len>0 {json.push_str(&out,target);out.push(",\"release\":true")}
   else: out.push("null")
   if runner.len>0:
    out.push(",\"runner\":")
@@ -62,7 +68,8 @@ Config._report(samples []uint,runner str) uses io alloc:
  p95=samples[(runs*95-1)/100]
  first=samples[0];last=samples[runs-1]
  if as_json:
-  out.push(f",\"min_ns\":{first},\"median_ns\":{median},\"p95_ns\":{p95},\"p95_method\":\"nearest_rank\",\"max_ns\":{last}}}")
+  out.push(f",\"min_ns\":{first},\"median_ns\":{median},\"p95_ns\":{p95}")
+  out.push(f",\"p95_method\":\"nearest_rank\",\"max_ns\":{last}}}")
  else:
   if target.len>0:
    out.push(f"{target} --release ")
@@ -101,7 +108,7 @@ Config._build(file str,first,n uint) int uses io alloc mem:
  use args=vec.with_cap<str>(8)
  for a in [exe,"build","--release"]: args.push(a)
  if target.len>0:
-  args.push("-t"); args.push(target)
+  args.push("-t");args.push(target)
  elif receipt_file.len>0:
   args.push("--receipt")
   args.push(receipt_file)
@@ -145,6 +152,7 @@ run(st,n uint) int uses io alloc mem:
   else: return cfg._error("usage",USAGE)
  first=if stop<n: stop+1 else: n
  if file.len==0:
-  if cfg.target.len>0||first==n||os.argv(first).len==0||str.starts_with(os.argv(first),"-"): return cfg._error("usage",USAGE)
+  if cfg.target.len>0||first==n||os.argv(first).len==0||str.starts_with(os.argv(first),"-"):
+   return cfg._error("usage",USAGE)
   return cfg._measure(os.argv(first),first+1,n)
  cfg._build(file,first,n)
