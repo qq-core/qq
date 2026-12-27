@@ -1,0 +1,32 @@
+import ast.*;import mir_ir.*;import mir_replay
+
+// The first branch can establish a fact at the same relative position
+// as a checked operation in the second branch. Every witness needs its
+// own fact even when the two blocks have identical layouts.
+pkg block_prefix() uses alloc:
+ use m=Mir{result=NUM}
+ _=m.start()
+ x=m.param(NUM);d=m.param(NUM);pick=m.param(BIT)
+ yes=m.edge(1,[x,d]);no=m.edge(2,[x,d])
+ m.blocks[0].term=Exit{kind=BRANCH value=pick =yes =no}
+ for _..2:
+  b=m.start();a=m.param(NUM);n=m.param(NUM)
+  _=m.add(Inst{op=BO_REM ty=NUM x=a y=n})
+  q=m.add(Inst{op=BO_DIV ty=NUM proof=RANGE x=a y=n})
+  low=m.add(Inst{op=LOW_BITS ty=NUM x=a y=1})
+  high=m.lit(~1)
+  _=m.add(Inst{op=BO_ADD ty=NUM proof=RANGE x=low y=high})
+  m.blocks[b].term=Exit{kind=RET value=q}
+ assert(mir_replay.verify(&m)!=none)
+ for b in [1,2]:
+  id=m.blocks[b].first+2
+  m.code[id].op=BO_AND
+  assert(mir_replay.verify(&m)==none)
+  m.code[id].op=BO_REM
+ assert(mir_replay.verify(&m)!=none)
+ q=m.blocks[2].first+3
+ n=m.code[q].y
+ m.code[q].y=m.blocks[1].first+1
+ assert(mir_replay.verify(&m)==none)
+ m.code[q].y=n
+ assert(mir_replay.verify(&m)!=none)

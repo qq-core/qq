@@ -189,21 +189,24 @@ _right(a Range,n uint) Range: _meet(a.lo>>n,a.hi>>n,a.ones>>n,a.possible>>n)
 
 // Refine a divisor only after checking its own operation. IDs are
 // block local, so an untaken arm cannot establish this fact.
-pkg advance(rs *Vec<Range>,v Inst) uses alloc:
- r=_derive(v,rs[..])
- if (v.op in BO_DIV,BO_REM) && rs[v.y].hi!=0: rs[v.y].lo max=1
+pkg advance(rs *Vec<Range>,v Inst,first uint=0) uses alloc:
+ if v.op==LIT {rs.push(_bits(v.x,v.x));return}
+ r=_derive(v,rs[..],first)
+ if v.op in BO_DIV,BO_REM:
+  y=v.y-first
+  if rs[y].hi!=0: rs[y].lo max=1
  rs.push(r)
 
-_derive(v Inst,rs const []Range) Range:
- if v.op==LIT: return _bits(v.x,v.x)
+_derive(v Inst,rs const []Range,first uint) Range:
  if v.ty==BIT: return _bits(0,1)
  if v.op==INDEX: return _bits(0,255)
- if v.op==SHR_IMM: return _right(rs[v.x],v.y)
+ if v.op==SHR_IMM: return _right(rs[v.x-first],v.y)
  if v.op==LOW_BITS:
   mask=(1<<v.y)-1
-  return _bits(rs[v.x].ones&mask,rs[v.x].possible&mask)
+  a=rs[v.x-first]
+  return _bits(a.ones&mask,a.possible&mask)
  if !binary(v.op): return _top()
- a=rs[v.x]; b=rs[v.y]
+ a=rs[v.x-first];b=rs[v.y-first]
  if v.op==BO_AND: return _bits(a.ones&b.ones,a.possible&b.possible)
  if v.op==BO_OR: return _bits(a.ones|b.ones,a.possible|b.possible)
  if v.op==BO_XOR: return _bits((a.ones & ~b.possible)|(b.ones & ~a.possible),(a.possible & ~b.ones)|(b.possible & ~a.ones))
@@ -229,7 +232,7 @@ _derive(v Inst,rs const []Range) Range:
  elif v.op in BO_ADD,BO_SUB,BO_MUL: _arithmetic(v.op,a,b)
  else: _top()
 
-pkg replay(m const *Mir,v Inst,rs const []Range) bool:
+pkg replay(m const *Mir,v Inst,rs const []Range,first uint=0) bool:
  if v.proof==GUARD:
   if !can_trap(v.op): return false
   y=m.code[v.y]
@@ -241,8 +244,8 @@ pkg replay(m const *Mir,v Inst,rs const []Range) bool:
    return base.op==PARAM && base.y!=0 && base.y-1==v.x && offset.op==LIT && offset.x<=base.offset_limit as uint
   return y.op==PARAM && y.nonzero
  if v.proof!=RANGE: return false
- if v.op in BO_DIV,BO_REM: return rs[v.y].lo!=0
- (v.op in BO_ADD,BO_SUB,BO_MUL) && _no_wrap(v.op,rs[v.x],rs[v.y])
+ if v.op in BO_DIV,BO_REM: return rs[v.y-first].lo!=0
+ (v.op in BO_ADD,BO_SUB,BO_MUL)&&_no_wrap(v.op,rs[v.x-first],rs[v.y-first])
 
 // A local witness reads only validated instructions from its block.
 // Incoming claims and ownership still have to pass their separate checks.
@@ -254,17 +257,19 @@ pkg verify(m const *Mir) ?VerifiedMir uses alloc:
  use rs=vec.new<Range>()
  for b in m.blocks:
   if b.first!=next || b.end<next || b.end>m.code.len || b.params>b.end-next: return none
+  if rs.len!=0: rs.clear()
   for id in next..b.end:
    v=m.code[id]
    if (id<entry && v.ty==PENDING) || !_inst(m,b,id): return none
    if linear(v.ty): has_owners=true
    if v.op==PARAM || v.proof==CHECKED: continue
    if v.proof==RANGE:
-    // Only a requested prefix needs intervals. Every earlier instruction
-    // has already passed its local shape and proof checks.
-    if rs.cap==0: rs.reserve(m.code.len)
-    while rs.len<id: advance(&rs,m.code[rs.len])
-   if !replay(m,v,rs[..]): return none
+    // Only the current block's validated prefix needs intervals.
+    // Incoming claims and guard witnesses still use absolute IDs.
+    limit=id-b.first
+    if rs.cap<limit: rs.reserve(limit-rs.len)
+    while rs.len<limit: advance(&rs,m.code[b.first+rs.len],b.first)
+   if !replay(m,v,rs[..],b.first): return none
   t=b.term
   if t.kind==RET:
    if !_value(m,b,t.value,b.end,m.result) || !_empty(t.yes) || !_empty(t.no): return none

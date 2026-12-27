@@ -1,7 +1,7 @@
 import ast; import mir_source
 import mir_ir.*; import mir_replay; import mir_opt
 import mir_alloc; import mir_locations; import mir_run.*
-import mir_effects_test; import mir_owner_test
+import mir_effects_test;import mir_owner_test;import mir_replay_ranges_test
 
 const _SUM="sum(s str,n uint) uint:\n a=0\n for i..n:\n  if i<s.len: a+=s[i] as uint\n a\n"
 const _FULL="sum(s str) uint:\n a=0\n for i..s.len: a+=s[i] as uint\n a\n"
@@ -492,7 +492,7 @@ test "a conditional cleanup consumes exactly one owner on both edges": mir_effec
 test "replacement, exclusive and shared loans preserve ordered volatile effects": mir_effects_test.ordered_effects()
 test "an edge cannot duplicate a token or omit a live owner": mir_effects_test.linear_edges()
 test "a nonreturning edge keeps its owner and pending drop flag": mir_effects_test.nonreturning_edge()
-
+test "range replay uses only the current block's validated prefix": mir_replay_ranges_test.block_prefix()
 test "a flagged replacement drops the displaced owner before writing its successor": mir_owner_test.flagged_replace()
 test "branch locals precede outer cleanup and explicit drops clear the source": mir_owner_test.branch_cleanup()
 test "an unsupported call or a fresh owner declines the entire trace": mir_owner_test.unsupported_owners()
