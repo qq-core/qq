@@ -22,7 +22,7 @@ Check `qq --version` and use the project SDK. Start at the requested file or `qq
 ## Ownership and effects
 
 - `s str=buf` borrows a `Buf`. `s=buf` moves it. Finish using views before changing their owner. A method can borrow the whole record until its last view use. Records drop owned fields unless they define `close()`.
-- For E123 through a `*T` parameter, close or drop the old value before replacing it, or mutate in place. Use `Buf.take()` or `Vec.take()` to transfer storage. To return owning fields from local records, write `return (row.name.take(), row.items.take())`. Through a pointer, clear before reusing with `.clear()` and `.push()`. Read vectors with `.as_const_slice()`.
+- Use a plain binding to close, reassign or move an owner before scope exit. To update a `Buf` field through `Vec.ref_mut(i)`, use `.clear()` and `.push()`. End the borrow before replacing the whole element with `.set(i, val)`. `Buf.take()` and `Vec.take()` transfer storage, as in `return (row.name.take(), row.items.take())`.
 - E130 and E132 describe borrow conflicts. Run `qq ownership NAME --full --json FILE` for their binding details.
 - Public callers declare effects such as `uses io alloc`. Raw pointer arithmetic and loads need `mem` or `trust`. `trust` masks only `mem`.
 - Values crossing threads must be `Send`. Values in `par.shared` also need `Sync` (E134). Share a `Chan<T>` with `par.shared(sync.chan<T>(cap))`. Clone the handle per worker and use `.as_ref()` for channel operations. Use `par.shared_lock(v)` for `with_mut` or a named `.lock()` guard. Finish using `.as_mut()` before calling `.close()` on the guard.
