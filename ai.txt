@@ -67,6 +67,9 @@ main() uses io alloc:
 - `url.decode(s)` decodes percent escapes and leaves `+` unchanged. `url.query(&buf)` appends encoded fields. `io.read_stdin()` is chunked. `io.read_line()` reads one byte at a time, so use `bufio.reader_stdin().read_line_into(&buf)` for buffered input.
 - `gzip_enc.encoder(level=6)` streams compression. `Buf.take()`, `Vec.take()` and `Obj.into_buf()` transfer storage. Use `OwnedStrMap.get_or_put_with` to build a value only on a miss.
 - Web apps can upload typed pixels through `webgl`, snapshot mono samples with `webaudio.pcm()`, handle keyup and poll gamepads through `web`, and hand an OffscreenCanvas to a WebGL2 worker.
+- Start at `i=0`. In `while unicode.next(s,&i)? as cp: ...`, each scalar is a `uint`. Use `unicode.is_id_start(cp as u32)` for the first scalar of a Unicode 17 identifier and `unicode.is_id_continue(cp as u32)` for the rest.
+- `unicode.floor_char_boundary(s,n)` rounds a byte offset down to a scalar boundary. To borrow whole grapheme clusters, start at `i=0` and use `while unicode.next_grapheme(s,&i)? as part: ...`.
+- `unicode.case_fold_eq("Straße","STRASSE")` is true. Case folding skips normalization. `unicode.nfc(s)?` returns an owned `Buf` in NFC.
 
 ## Projects and dependencies
 
