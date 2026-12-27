@@ -26,6 +26,8 @@ main() uses io alloc:
 
 This prints `read the docs -> /docs`. The URL borrows the original HTML. One buffer collects the text across nested tags. The compiler checks ownership, borrows and effects. No garbage collector or lifetime annotations.
 
+To shorten a label, set `i=0` and read one grapheme cluster at a time with `unicode.next_grapheme(label,&i)?`. All 15 bytes of `👩🏾‍🚀` stay together.
+
 [Walk through the example](https://qq-lang.com/tour/) or try the [full program](bench/links/links.qq). It reads a file or an HTTPS URL and writes links and form fields as JSON.
 
 ## How fast is qq?
