@@ -91,7 +91,8 @@ pkg Walk.return_value(value uint) bool uses alloc:
 // A missing result has no payload and leads to the caller's fallback.
 pkg Walk.return_none() bool uses alloc:
  use caller=vec.from(locals[..base])
- returns.missing=self.jump(caller[..],returns.missing)*2
+ at=self.jump(caller[..],returns.missing)
+ returns.missing=at*2
  true
 
 pkg Walk.resume(at uint) uses alloc:
