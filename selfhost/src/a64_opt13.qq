@@ -211,21 +211,6 @@ try_direct_copy(g *AGen, st Stmt, tt uint) bool uses alloc mem:
  true
 
 // --- 3. General pure-leaf loop-capable inliner emitter (eligibility in `a64_leaf.qq`) ---
-_ll_uses_loc(sm *Sema, id, lid uint) bool uses mem:
- if id == NO: return false
- ex = sm.ctx.exprs[id]; k = ex.kind
- if k == EK_IDENT: return sm.einfo[id].rk == RK_LOCAL && sm.einfo[id].r1 == lid
- if k == EK_UNARY || k == EK_CAST: return _ll_uses_loc(sm, ex.b, lid)
- if k == EK_BINARY: return _ll_uses_loc(sm, ex.b, lid) || _ll_uses_loc(sm, ex.c, lid)
- if k == EK_INDEX: return _ll_uses_loc(sm, ex.a, lid) || _ll_uses_loc(sm, ex.b, lid)
- if k == EK_FIELD || k == EK_DEREF: return _ll_uses_loc(sm, ex.a, lid)
- if k == EK_CALL { for i..ex.ival { if _ll_uses_loc(sm, sm.ctx.cargs[ex.d + i].val, lid): return true }; return false }
- if k == EK_IN { if _ll_uses_loc(sm, ex.a, lid): return true; for i..ex.c { if _ll_uses_loc(sm, sm.ctx.ids[ex.b + i], lid): return true }; return false }
- if k == EK_CHAINED { for i..(ex.d + 1) { if _ll_uses_loc(sm, sm.ctx.ids[ex.a + i], lid): return true }; return false }
- if k == EK_TRUST && ex.b == 1: return _ll_uses_loc(sm, sm.ctx.stmts[sm.ctx.ids[ex.a]].a, lid)
- if k == EK_IF { d = sm.ctx.ifs[ex.a]; return _ll_uses_loc(sm, d.cond, lid) || _ll_uses_loc(sm, sm.ctx.stmts[sm.ctx.ids[d.th_s]].a, lid) || _ll_uses_loc(sm, sm.ctx.stmts[sm.ctx.ids[d.eb_s]].a, lid) }
- false
-
 _emit_ll_blk(g *AGen, s, n, rty, nloc, base_esp uint, rets *uint[12], ret_n *uint) uses alloc mem:
  sm = g.sm; esp0 = g.esp; decl_m = 0
  for i..n:
@@ -235,7 +220,7 @@ _emit_ll_blk(g *AGen, s, n, rty, nloc, base_esp uint, rets *uint[12], ret_n *uin
    ret_esp = g.esp
    while g.esp > base_esp:
     top_r = 9 + g.esp - 1; used = false
-    for li..nloc { if g.loc_reg[li] == top_r && _ll_uses_loc(sm, st.a, li) { used = true; break } }
+    for li..nloc {if g.loc_reg[li]==top_r&&local_use.expr(sm,st.a,li) {used=true;break}}
     if used { break }; g.esp--
    a64_expr.emit_coerce(g, st.a, rty, 0); (*rets)[*ret_n] = g.a.reserve(); *ret_n += 1; g.esp = ret_esp
   elif k == SK_EXPR { a64_expr.emit_coerce(g, st.a, rty, 0) }

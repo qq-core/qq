@@ -305,24 +305,6 @@ call_str_eq_slot_expr(g *XGen, ls, re uint) uses alloc mem:
  call_rt(g, RT_STR_EQ)
 
 // --- 3. Direct aggregate local assignment (`loc = rhs` without double copy) ---
-_expr_uses_lid(sm *Sema, eid, lid uint) bool:
- if eid == NO: return false
- ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; k = ex.kind
- if k == EK_IDENT: return ei.rk == RK_LOCAL && ei.r1 == lid
- if k == EK_UNARY || k == EK_CAST: return _expr_uses_lid(sm, ex.b, lid)
- if k == EK_BINARY: return _expr_uses_lid(sm, ex.b, lid) || _expr_uses_lid(sm, ex.c, lid)
- if k == EK_INDEX || k == EK_COALESCE: return _expr_uses_lid(sm, ex.a, lid) || _expr_uses_lid(sm, ex.b, lid)
- if k == EK_ADDROF || k == EK_DEREF || k == EK_FIELD || k == EK_TRY: return _expr_uses_lid(sm, ex.a, lid)
- if k == EK_SLICE: return _expr_uses_lid(sm, ex.a, lid) || _expr_uses_lid(sm, ex.b, lid) || _expr_uses_lid(sm, ex.c, lid)
- if k == EK_CALL:
-  if _expr_uses_lid(sm, ex.a, lid): return true
-  for i..ex.ival { if _expr_uses_lid(sm, sm.ctx.cargs[ex.d + i].val, lid): return true }
-  return false
- if k == EK_STRUCT { for i..ex.c { if _expr_uses_lid(sm, sm.ctx.lfields[ex.b + i].val, lid): return true }; return false }
- if k == EK_ARRAY { for i..ex.b { if _expr_uses_lid(sm, sm.ctx.ids[ex.a + i], lid): return true }; return false }
- if k in EK_INT,EK_CHAR,EK_BOOL,EK_FLOAT,EK_STR,EK_NONE: return false
- true
-
 try_agg_local_assign(g *XGen, st Stmt, tt uint) bool uses alloc mem:
  if st.b != AO_SET || is_scalar(g.sm, tt): return false
  sm = g.sm; te = sm.ctx.exprs[st.a]; tei = sm.einfo[st.a]; ce = sm.ctx.exprs[st.c]; cei = sm.einfo[st.c]
@@ -336,7 +318,7 @@ try_agg_local_assign(g *XGen, st Stmt, tt uint) bool uses alloc mem:
   emit_copy_fp(g, doff, g.loc_off[slid], sm.ty_size(tt)); return true
  if ce.kind == EK_STR || cei.rk == RK_CONST_STR || ce.kind == EK_NONE || (ce.kind == EK_SLICE && cei.ty == tt):
   x64_expr.emit_coerce(g, st.c, tt, doff); return true
- if (ce.kind == EK_CALL || ce.kind == EK_STRUCT) && !cei.fallible && cei.ty == tt && dlid < g.loc_nopin.len && g.loc_nopin[dlid] == 3 && !_expr_uses_lid(sm, st.c, dlid):
+ if (ce.kind==EK_CALL||ce.kind==EK_STRUCT)&&!cei.fallible&&cei.ty==tt&&dlid < g.loc_nopin.len&&g.loc_nopin[dlid]==3&&!local_use.expr(sm,st.c,dlid):
   x64_expr.emit_val(g, st.c, doff); return true
  false
 

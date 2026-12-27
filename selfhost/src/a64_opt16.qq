@@ -94,33 +94,6 @@ can_fstr_ro_downgrade(sm *Sema, arg_eid, bsid uint) bool uses mem:
  seen_al
 
 // --- 2. Small 1-call `?T` and scalar wrapper inlining for non-leaf callers ---
-_uses_lid_e16(sm *Sema, id, lid uint) bool uses mem:
- if id == NO: return false
- ex = sm.ctx.exprs[id]; k = ex.kind
- if k <= EK_STR || k == EK_NONE || k == EK_DOTIDENT: return false
- if k == EK_IDENT: return sm.einfo[id].rk == RK_LOCAL && sm.einfo[id].r1 == lid
- if k == EK_UNARY || k == EK_CAST: return _uses_lid_e16(sm, ex.b, lid)
- if k == EK_FIELD || k == EK_DEREF || k == EK_ADDROF: return _uses_lid_e16(sm, ex.a, lid)
- if k == EK_BINARY: return _uses_lid_e16(sm, ex.b, lid) || _uses_lid_e16(sm, ex.c, lid)
- if k == EK_INDEX || k == EK_COALESCE: return _uses_lid_e16(sm, ex.a, lid) || _uses_lid_e16(sm, ex.b, lid)
- if k == EK_SLICE: return _uses_lid_e16(sm, ex.a, lid) || _uses_lid_e16(sm, ex.b, lid) || _uses_lid_e16(sm, ex.c, lid)
- if k == EK_CALL { if sm.einfo[ex.a].rk == RK_METHOD && sm.einfo[ex.a].r2 == 0 && _uses_lid_e16(sm, sm.ctx.exprs[ex.a].a, lid) { return true }; for i..ex.ival { if _uses_lid_e16(sm, sm.ctx.cargs[ex.d + i].val, lid): return true }; return false }
- if k == EK_IF { d = sm.ctx.ifs[ex.a]; return _uses_lid_e16(sm, d.cond, lid) || _uses_lid_blk16(sm, d.th_s, d.th_n, lid) || _uses_lid_blk16(sm, d.eb_s, d.eb_n, lid) }
- if k == EK_TRUST: return _uses_lid_blk16(sm, ex.a, ex.b, lid)
- true
-
-_uses_lid_blk16(sm *Sema, s, n, lid uint) bool uses mem:
- for i..n:
-  st = sm.ctx.stmts[sm.ctx.ids[s + i]]; k = st.kind
-  if k == SK_EXPR || k == SK_RETURN { if _uses_lid_e16(sm, st.a, lid): return true }
-  elif k == SK_DECL { if _uses_lid_e16(sm, st.b, lid): return true }
-  elif k == SK_ASSIGN { if _uses_lid_e16(sm, st.a, lid) || _uses_lid_e16(sm, st.c, lid): return true }
-  elif k == SK_INCDEC { if _uses_lid_e16(sm, st.a, lid): return true }
-  elif k == SK_TRUST { if _uses_lid_blk16(sm, st.a, st.b, lid): return true }
-  elif k == SK_IF { d = sm.ctx.ifs[st.a]; if _uses_lid_e16(sm, d.cond, lid) || _uses_lid_blk16(sm, d.th_s, d.th_n, lid) || _uses_lid_blk16(sm, d.eb_s, d.eb_n, lid): return true }
-  else: return true
- false
-
 _ok_1call_expr(sm *Sema, cur_fn, fid, eid uint, nodes *uint) bool uses mem:
  ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]
  if ex.kind != EK_CALL || ei.fallible || ei.rk == RK_PUSH_FSTR || !is_scalar(sm, ei.ty) || drop_plan.has_temp(sm, eid) || fstr.has_view(sm, ex): return false
@@ -251,7 +224,7 @@ try_inline_ropt_1call(g *AGen, eid uint, br_none bool) bool uses alloc mem:
  some_e = if t_none: ee else: te
  if sm.einfo[some_e].ty != inn || !_ropt_some_ok(sm, fid, some_e, &nodes, bn == 2): return false
  for pi..f.par_n { if a64_chk.is_written(sm, bs, bn, pi): return false }
- only0_m = 0; for pi..f.par_n { if bn == 1 || !_uses_lid_blk16(sm, tail, 1, pi): only0_m |= 1 << pi }
+ only0_m=0;for pi..f.par_n {if bn==1||!local_use.block(sm,tail,1,pi): only0_m|=1 <<pi}
  all_cf = true; for aj..ex.ival { if !a64_opt.is_call_free(sm, g.cur_fn, sm.ctx.cargs[ex.d + aj].val) { all_cf = false; break } }
  sv_tcur = g.tcur; sv_esp = g.esp; new_self = 0; new_sreg = 0
  if is_m: _bind_wrap_self(g, ex, ci, all_cf, &new_self, &new_sreg)
@@ -295,7 +268,7 @@ try_inline_1call_wrap(g *AGen, ex Expr, ei, ci ExprInfo) bool uses alloc mem:
  if nl != f.nlocals: return false
  be = a64_leaf.body_expr(sm, sm.ctx.ids[bs + bn - 1])
  if be == NO || !a64_leaf.expr_ok(sm, be, 0, 48, &nodes, true) || !(sm.ctx.exprs[be].kind == EK_IF || a64_opt.is_call_free(sm, fid, be)): return false
- only0_m = 0; for pi..f.par_n { if !_uses_lid_blk16(sm, bs + 1, bn - 1, pi): only0_m |= 1 << pi }
+ only0_m=0;for pi..f.par_n {if !local_use.block(sm,bs+1,bn - 1,pi): only0_m|=1 <<pi}
  all_cf = true; for aj..ex.ival { if !a64_opt.is_call_free(sm, g.cur_fn, sm.ctx.cargs[ex.d + aj].val) { all_cf = false; break } }
  sv_tcur = g.tcur; sv_esp = g.esp; new_self = 0; new_sreg = 0
  if is_m: _bind_wrap_self(g, ex, ci, all_cf, &new_self, &new_sreg)

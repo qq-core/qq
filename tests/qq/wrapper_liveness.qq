@@ -1,0 +1,19 @@
+mut trace uint=0
+advance(n uint) uint uses state:
+ for i..3: trace+=n+i
+ 1
+by_arm(x,n uint) uint uses state:
+ v=advance(n)
+ return if v==0: 0 elif v==1: x else: 2
+by_test(x,n uint) uint uses state:
+ v=advance(n)
+ return if v==0: 0 elif x < 80: 3 else: 2
+test "arguments used by an elif survive the call inside the wrapper":
+ sums uint[2]
+ for i..2:
+  a=by_arm(i+77,i)
+  b=by_test(i+77,i)
+  sums[i]=a
+  assert(b==3)
+ assert(sums[0]==77&&sums[1]==78)
+ assert(trace==18)

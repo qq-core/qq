@@ -1,0 +1,48 @@
+/// Keep a local live if any operand can read it. Unknown forms must keep it too.
+import ast.*;import tys.*
+
+pkg expr(sm const *Sema,id,lid uint) bool:
+ if id==NO: return false
+ e=&sm.ctx.exprs[id];k=e.kind
+ if k<=EK_NONE||k==EK_DOTIDENT: return false
+ if k==EK_IDENT:
+  v=&sm.einfo[id]
+  return (v.rk in RK_LOCAL,RK_WITH_FIELD)&&v.r1==lid
+ if k in EK_UNARY,EK_CAST: return expr(sm,e.b,lid)
+ if k in EK_FIELD,EK_ADDROF,EK_DEREF,EK_TRY: return expr(sm,e.a,lid)
+ if k==EK_BINARY: return expr(sm,e.b,lid)||expr(sm,e.c,lid)
+ if k in EK_INDEX,EK_COALESCE,EK_SLICE: return expr(sm,e.a,lid)||expr(sm,e.b,lid)||(k==EK_SLICE&&expr(sm,e.c,lid))
+ if k==EK_IF: return _branch(sm,e.a,lid)
+ if k==EK_TRUST: return block(sm,e.a,e.b,lid)
+ if k==EK_CALL:
+  if expr(sm,e.a,lid): return true
+  for i..e.ival: if expr(sm,sm.ctx.cargs[e.d+i].val,lid): return true
+ elif k==EK_STRUCT:
+  for i..e.c: if expr(sm,sm.ctx.lfields[e.b+i].val,lid): return true
+ elif k in EK_IN,EK_CHAINED,EK_ARRAY:
+  if k==EK_IN&&expr(sm,e.a,lid): return true
+  s=if k==EK_IN: e.b else: e.a
+  n=if k==EK_IN: e.c elif k==EK_CHAINED: e.d+1 else: e.b
+  for i..n: if expr(sm,sm.ctx.ids[s+i],lid): return true
+ else: return true
+ false
+
+_branch(sm const *Sema,id,lid uint) bool:
+ d=&sm.ctx.ifs[id]
+ if expr(sm,d.cond,lid)||block(sm,d.th_s,d.th_n,lid): return true
+ for i..d.el_n:
+  el=&sm.ctx.elifs[d.el_s+i]
+  if expr(sm,el.cond,lid)||block(sm,el.b_s,el.b_n,lid): return true
+ block(sm,d.eb_s,d.eb_n,lid)
+
+pkg block(sm const *Sema,s,n,lid uint) bool:
+ for i..n:
+  st=&sm.ctx.stmts[sm.ctx.ids[s+i]]
+  match st.kind:
+   SK_EXPR|SK_RETURN|SK_INCDEC: if expr(sm,st.a,lid): return true
+   SK_DECL: if expr(sm,st.b,lid): return true
+   SK_ASSIGN: if expr(sm,st.a,lid)||expr(sm,st.c,lid): return true
+   SK_TRUST: if block(sm,st.a,st.b,lid): return true
+   SK_IF: if _branch(sm,st.a,lid): return true
+   _: return true
+ false
