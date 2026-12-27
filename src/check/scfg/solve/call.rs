@@ -70,6 +70,9 @@ fn store_edge(c: &Checked, cfg: &Scfg, st: &mut State, edge: super::super::summa
     let local_storage = edge.dst_slot == 0 && local_vector_storage(c, cfg, st, op, dst_expr);
     let old = st.deps.clone();
     let mut content = store::source(c, cfg, &old, src, src_expr, edge.src_path, op.span);
+    if edge.order != 0 && direct_call_id(c, op.origin_expr) == Some(edge.fid) {
+        content.publish(c, cfg, st.current_op, op.origin_expr, dst_expr, src_expr);
+    }
     // A helper can retain an Arena allocation through a pointer argument without retaining that pointer.
     if edge.arena_src {
         for d in &mut content.deps { d.kind = 3; }

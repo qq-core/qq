@@ -8,6 +8,7 @@ struct Writes<'a> {
     name: &'a str,
     locals: Vec<&'a str>,
     found: bool,
+    sole_read: Option<ExprId>,
 }
 
 impl Writes<'_> {
@@ -40,7 +41,11 @@ impl<'a> Visit<'a> for Writes<'a> {
     }
 
     fn expr(&mut self, id: ExprId) {
-        if self.found { return; }
+        if self.found || self.sole_read == Some(id) { return; }
+        if self.sole_read.is_some() && self.targets(id) {
+            self.found = true;
+            return;
+        }
         let node = self.arena().get_expr(id).0;
         match node {
             Expr::AddrOf(source) => self.found |= self.targets(*source),
@@ -61,16 +66,35 @@ impl<'a> Visit<'a> for Writes<'a> {
     }
 }
 
-pub(super) fn stable(w: &Walk<'_>, slot: usize) -> bool {
-    let Some((name, ty, _)) = slot.checked_sub(1).and_then(|i| w.sig.params.get(i)) else { return false };
+pub(in crate::check::scfg::summary_ast) fn stable(w: &Walk<'_>, slot: usize) -> bool {
+    stable_at(w, slot, None)
+}
+
+pub(in crate::check::scfg::summary_ast) fn stable_at(w: &Walk<'_>, slot: usize, sole_read: Option<ExprId>) -> bool {
+    let Some((_, ty, _)) = slot.checked_sub(1).and_then(|i| w.sig.params.get(i)) else { return false };
     // Loading a pointer through this slot can select different owners at different calls.
     let Ty::Ptr { inner, .. } = *w.c.types.get(*ty) else { return false };
-    if matches!(w.c.types.get(inner), Ty::Ptr { .. }) { return false; }
+    !matches!(w.c.types.get(inner), Ty::Ptr { .. }) && binding_at(w, slot, sole_read)
+}
+
+pub(in crate::check::scfg::summary_ast) fn stable_binding(w: &Walk<'_>, slot: usize) -> bool {
+    binding_at(w, slot, None)
+}
+
+fn binding_at(w: &Walk<'_>, slot: usize, sole_read: Option<ExprId>) -> bool {
+    let Some((name, _, _)) = slot.checked_sub(1).and_then(|i| w.sig.params.get(i)) else { return false };
     let Some((id, _, reqs, ensures, body)) = w.c.fn_bodies.get(w.fid as usize) else { return false };
     if *id != w.sig.id { return false; }
-    let mut writes = Writes { c: w.c, name, locals: Vec::new(), found: false };
+    let mut writes = Writes { c: w.c, name, locals: Vec::new(), found: false, sole_read };
     writes.list(reqs);
     writes.block(body);
     writes.list(ensures);
     !writes.found
+}
+
+// An address given to a writer must be the only use of this local in its statement.
+pub(in crate::check::scfg::summary_ast) fn unused(c: &Checked, name: &str, stmt: StmtId, address: ExprId) -> bool {
+    let mut scan = Writes { c, name, locals: Vec::new(), found: false, sole_read: Some(address) };
+    scan.block(&[stmt]);
+    !scan.found
 }

@@ -1,7 +1,7 @@
 //! Install retained content through pre-store typed destination aliases.
 use super::*;
 pub(super) mod byte_sink;
-use super::super::super::summary_ast::store::decode_path;
+use super::super::super::summary_ast::store::{decode_path, fresh_buffer};
 use super::super::super::summary::StoreEdge;
 
 fn pointees(old: &[Dep], key: u64, projected: bool) -> Option<(Vec<u64>, bool)> {
@@ -97,6 +97,29 @@ pub(super) struct Content {
 }
 
 impl Content {
+    // Materialize just the newly published view. The source and all previous views stay invalidated.
+    pub(super) fn publish(
+        &mut self, c: &Checked, cfg: &Scfg, current: u32, call: u32, dst: Option<ExprId>, src: Option<ExprId>,
+    ) {
+        let [d] = self.deps.as_mut_slice() else { return };
+        if d.place != self.key || !d.address || d.kind != 1 || d.storage.is_some() || d.conditional
+            || d.epoch || d.carried || d.generation == 0 || d.reset_op != current { return; }
+        let local = |id: Option<ExprId>| {
+            let Expr::AddrOf(base) = *c.program.arena.get_expr(id?).0 else { return None };
+            if !matches!(c.program.arena.get_expr(base).0, Expr::Ident(_)) { return None; }
+            let key = expr_key(c, cfg, base, 0);
+            (root_kind(key) == SC_ROOT_LOCAL && key == root_only(key)).then_some(key)
+        };
+        // A replacement drops a previous value. Only a first binding starts the scan here.
+        let initializes = |rhs: ExprId| cfg.ops.iter().any(|op| op.kind == SC_MOVE && op.target == 0
+            && op.origin_expr == rhs.0 && place_key(cfg, op.dst) == d.target);
+        if let (Some(a), Some(b)) = (local(src), local(dst)) && a != b && d.target == a
+            && src.is_some_and(|e| fresh_buffer(c, cfg.fn_id, ExprId(call), e, initializes)) {
+            d.generation = 0;
+            d.reset_op = 0;
+        }
+    }
+
     pub(super) fn propagate(&self, st: &mut State, dst: u64, span: ScfgSpan) {
         if self.deps.is_empty() && !self.selected && root_kind(self.key) != SC_ROOT_TEMP {
             let _ = add_dep(st, Dep { place: dst, target: self.key, origin: span, ..Dep::default() });

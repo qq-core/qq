@@ -1,0 +1,196 @@
+//! A view may be acquired after the writes to its buffer. Keep that fact per store.
+use super::*;
+use super::super::close::stability::{stable, stable_at, stable_binding, unused};
+use crate::check::scfg::summary::direct_call_id;
+use crate::types::Effects;
+use crate::ast::AssignOp;
+
+const FINAL: u8 = 1;
+const SUCCESS: u8 = 2;
+
+impl Walk<'_> {
+    // Exclude owners, pointers and callbacks that could mutate the buffer at scope exit.
+    fn plain_value(&self, ty: TyId, depth: u8) -> bool {
+        if depth == 0 || self.facts.moves(ty) { return false; }
+        match *self.c.types.get(ty) {
+            Ty::Str | Ty::Bool | Ty::Int { .. } | Ty::Float { .. } => true,
+            Ty::Enum(id) => !self.c.types.enums[id.0 as usize].is_tagged,
+            Ty::Struct(id) => {
+                let fields = &self.c.types.structs[id.0 as usize].fields;
+                fields.len() <= 16 && fields.iter().all(|f| self.plain_value(f.ty, depth - 1))
+            }
+            _ => false,
+        }
+    }
+
+    fn simple_storage(&self, ty: TyId) -> bool {
+        self.c.vec_buf_elem(ty).is_some_and(|(_, _, elem)| self.plain_value(elem, 3))
+    }
+
+    fn local(&self, id: ExprId) -> bool {
+        matches!(self.c.program.arena.get_expr(id).0, Expr::Ident(_))
+            && matches!(self.c.expr_res.get(&id), Some(ExprRes::Local(_)))
+    }
+
+    fn buffer_view(&self, id: ExprId, slot: u32) -> bool {
+        let c = self.c;
+        let Expr::Call { callee, args, .. } = c.program.arena.get_expr(id).0 else { return false };
+        let Expr::Field { base, .. } = *c.program.arena.get_expr(*callee).0 else { return false };
+        if !args.is_empty() || !self.local(base) || self.store_path(base, slot) != 0 { return false; }
+        let ty = c.ty_of(base);
+        let Some((sid, true, _)) = c.vec_buf_elem(ty) else { return false };
+        let Some(fid) = direct_call_id(c, id.0) else { return false };
+        let f = &c.fns[fid as usize];
+        c.is_str_buf_ty(ty) && f.recv == Some(sid) && f.module == c.types.structs[sid.0 as usize].module
+            && f.name == "as_str" && f.params.is_empty() && !f.fallible && f.ret == c.types.str_
+    }
+
+    // Only the two pointer parameters can carry mutable state across this call.
+    fn simple_frame(&self, src: u32, dst: u32, body: &[StmtId]) -> bool {
+        let allowed = Effects::ALLOC.union(Effects::PANIC).union(Effects::DIV);
+        let f = self.sig;
+        if f.recv.is_some() || f.recv_enum.is_some() || f.has_trust || f.has_arena_trust || body.len() > 64
+            || !f.declared_effects.union(f.inferred_effects).diff(allowed).is_empty() { return false; }
+        for (i, &(_, ty, _)) in f.params.iter().enumerate() {
+            let slot = i as u32 + 1;
+            if slot != src && slot != dst && !self.plain_value(ty, 1) { return false; }
+        }
+        for &id in body {
+            let ty = match *self.c.program.arena.get_stmt(id).0 {
+                Stmt::Assign { target, .. } => self.c.ty_of(target),
+                Stmt::DeclVar { .. } => {
+                    let Some(&ty) = self.c.stmt_var_ty.get(&id) else { return false };
+                    ty
+                }
+                Stmt::Defer(_) | Stmt::Unpack { .. } | Stmt::UseBind { .. } | Stmt::With(_) => return false,
+                _ => continue,
+            };
+            if self.facts.moves(ty) && !self.simple_storage(ty) { return false; }
+        }
+        true
+    }
+
+    pub(super) fn direct_order(&self, edge: StoreEdge, dst: ExprId, src: ExprId) -> u8 {
+        if edge.dst_path != 0 || edge.dst_slot == 0 || edge.src_slot == 0 || edge.dst_slot == edge.src_slot
+            || edge.arena_src || self.c.ty_of(dst) != self.c.types.str_ { return 0; }
+        let arena = &self.c.program.arena;
+        let Expr::Deref(pointer) = *arena.get_expr(dst).0 else { return 0 };
+        if !self.local(pointer) || !self.buffer_view(src, edge.src_slot) { return 0; }
+        let Some((id, _, pre, post, body)) = self.c.fn_bodies.get(self.fid as usize) else { return 0 };
+        if id.0 != self.fid || !pre.is_empty() || !post.is_empty() { return 0; }
+        let Some(&last) = body.last() else { return 0 };
+        let Stmt::Assign { target, op: AssignOp::Set, value } = *arena.get_stmt(last).0 else { return 0 };
+        if target != dst || value != src || !self.simple_frame(edge.src_slot, edge.dst_slot, body)
+            || !stable(self, edge.src_slot as usize) || !stable_at(self, edge.dst_slot as usize, Some(pointer)) {
+            return 0;
+        }
+        FINAL
+    }
+
+    pub(super) fn store_order(&self, call: ExprId, parent: StoreEdge, edge: StoreEdge, dst: ExprId, src: ExprId) -> u8 {
+        if edge.dst_slot == 0 || edge.src_slot == 0 || edge.dst_slot == edge.src_slot
+            || edge.arena_src || !self.local(dst) || self.store_path(dst, edge.dst_slot) != 0 { return 0; }
+        let c = self.c;
+        let Some((id, _, pre, post, body)) = c.fn_bodies.get(self.fid as usize) else { return 0 };
+        if id.0 != self.fid || !pre.is_empty() || !post.is_empty() || !self.simple_storage(c.ty_of(dst)) { return 0; }
+        let Some((&last, before)) = body.split_last() else { return 0 };
+        let stmt = |id| c.program.arena.get_stmt(id).0;
+        let expr = |id| c.program.arena.get_expr(id).0;
+        let relay = match stmt(last) {
+            Stmt::If { cond, cond_bind: None, then_body, elifs, .. } =>
+                *cond == call && then_body.is_empty() && elifs.is_empty(),
+            Stmt::Guard { cond, .. } => *cond == call,
+            _ => false,
+        };
+        let order = if relay {
+            if parent.order != SUCCESS || !self.local(src) || self.store_path(src, edge.src_slot) != 0 { return 0; }
+            FINAL
+        } else {
+            let at = |s| matches!(stmt(s), Stmt::Expr(e) if *e == call);
+            if !self.buffer_view(src, edge.src_slot) { return 0; }
+            if at(last) { FINAL }
+            else if matches!(stmt(last), Stmt::Expr(e) | Stmt::Return(Some(e)) if matches!(expr(*e), Expr::Bool(true)))
+                && before.last().is_some_and(|s| at(*s)) { SUCCESS }
+            else { return 0; }
+        };
+        // An argument evaluated after the view must not call back into the owner.
+        let Expr::Call { args, .. } = expr(call) else { return 0 };
+        if direct_call_id(c, call.0) != Some(parent.fid) { return 0; }
+        let callee = &c.fns[parent.fid as usize];
+        if args.len() != callee.params.len() || callee.fallible || !callee.errs.is_empty() { return 0; }
+        if parent.dst_slot == 0 {
+            let Some((sid, true, _)) = c.vec_buf_elem(c.ty_of(dst)) else { return 0 };
+            if callee.name.split('$').next() != Some("push") || callee.recv != Some(sid) || args.len() != 1
+                || callee.module != c.types.structs[sid.0 as usize].module { return 0; }
+        } else if callee.recv.is_some() || callee.recv_enum.is_some() || callee.has_trust || callee.has_arena_trust {
+            return 0;
+        }
+        for arg in args {
+            let a = arg.value;
+            if a == dst || a == src { continue; }
+            // A helper may also receive a stale view through a second argument.
+            if self.local(a) && self.plain_value(c.ty_of(a), 1) {
+                if c.ty_of(a) != c.types.str_ { continue; }
+                if self.sig.params.iter().enumerate().any(|(i, p)| p.1 == c.types.str_
+                    && self.store_path(a, i as u32 + 1) == 0 && stable_binding(self, i + 1)) { continue; }
+            }
+            if let Expr::AddrOf(base) = *expr(a) && self.local(base)
+                && let Some((_, false, elem)) = c.vec_buf_elem(c.ty_of(base))
+                && !self.facts.escape(elem) && self.plain_value(elem, 3) { continue; }
+            return 0;
+        }
+        if !self.simple_frame(edge.src_slot, edge.dst_slot, body) || !stable(self, edge.src_slot as usize)
+            || !stable_at(self, edge.dst_slot as usize, Some(dst)) { return 0; }
+        order
+    }
+}
+
+// Earlier publications might pass through an array or another call. Only the first
+// use of a fresh buffer can rule them out, including other arguments to this call.
+pub(in crate::check::scfg) fn fresh_buffer(
+    c: &Checked, fid: u32, call: ExprId, addr: ExprId, initializes: impl Fn(ExprId) -> bool,
+) -> bool {
+    use crate::check::safety_util::std_short_name;
+
+    let Some((id, _, _, _, body)) = c.fn_bodies.get(fid as usize) else { return false };
+    if id.0 != fid || body.len() > 128 { return false; }
+    let expr = |e| c.program.arena.get_expr(e).0;
+    let Expr::AddrOf(base) = *expr(addr) else { return false };
+    let Some(ExprRes::Local(name)) = c.expr_res.get(&base) else { return false };
+    let ty = c.ty_of(base);
+    if !c.is_str_buf_ty(ty) || matches!(c.types.get(ty), Ty::Ptr { .. }) { return false; }
+    let same = |e| matches!(expr(e), Expr::Ident(_))
+        && matches!(c.expr_res.get(&e), Some(ExprRes::Local(n)) if n == name);
+    let builtin = |e| {
+        let f = &c.fns[direct_call_id(c, e)? as usize];
+        (std_short_name(&c.program.modules, f.module) == Some("str")).then_some(f)
+    };
+    let mut fresh = false;
+    for &sid in body {
+        let stmt = c.program.arena.get_stmt(sid).0;
+        let init = match *stmt {
+            Stmt::Assign { target, op: AssignOp::Set, value } if same(target) => Some(value),
+            Stmt::UseBind { name: ref local, value } if local == name => Some(value),
+            _ => None,
+        };
+        if let Some(value) = init {
+            if fresh || c.ty_of(value) != ty || !initializes(value) { return false; }
+            let Expr::Call { args, .. } = expr(value) else { return false };
+            let Some(f) = builtin(value.0) else { return false };
+            if f.recv.is_some() || !matches!(f.name.as_str(), "buf_new" | "buf_from" | "buf_with_cap")
+                || !args.iter().all(|a| matches!(expr(a.value), Expr::Str(_) | Expr::Int(_))) { return false; }
+            fresh = true;
+            continue;
+        }
+        if let Stmt::Expr(e) = *stmt {
+            let direct = match *expr(e) { Expr::Try(i) | Expr::Catch { inner: i, .. } => i, _ => e };
+            if direct == call { return fresh && unused(c, name, sid, addr); }
+            if fresh && let Expr::Call { callee, args, .. } = expr(e)
+                && let Expr::Field { base, .. } = *expr(*callee) && same(base)
+                && args.len() == 1 && matches!(expr(args[0].value), Expr::Str(_))
+                && builtin(e.0).is_some_and(|f| f.recv.is_some() && f.name == "push") { continue; }
+        }
+        if fresh && !unused(c, name, sid, addr) { return false; }
+    }
+    false
+}

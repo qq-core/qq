@@ -403,7 +403,8 @@ impl Walk<'_> {
                 let (mut src, _, source) = slot(edge.src_slot, &mut self.origins);
                 if edge.arena_src { src = self.arena_mask(src); }
                 if global != 0 { self.mark(src, GLOBAL); }
-                self.add_store_edges(dst, src, expression, edge.dst_path, source.map(|id| (id, edge.src_path, edge.borrow_src)));
+                let rhs = source.map(|id| (id, edge.src_path, edge.borrow_src));
+                self.store_edges(dst, src, expression, edge.dst_path, rhs, Some((id, edge)));
             }
         }
         out

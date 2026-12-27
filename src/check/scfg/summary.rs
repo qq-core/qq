@@ -51,6 +51,7 @@ pub(crate) struct StoreEdge {
     pub dst_slot: u32, pub src_slot: u32,
     pub dst_path: u32, pub src_path: u32,
     pub borrow_src: bool, pub arena_src: bool,
+    pub order: u8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

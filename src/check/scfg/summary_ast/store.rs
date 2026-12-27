@@ -3,6 +3,9 @@ use super::*;
 use super::super::ir::SC_NO;
 use super::super::summary::StoreEdge;
 
+mod order;
+pub(in crate::check::scfg) use order::fresh_buffer;
+
 const MAX_PATH: u32 = 0x0fff_ffff;
 
 pub(in crate::check::scfg) fn decode_path(path: u32) -> Option<([u32; 6], usize)> {
@@ -109,7 +112,13 @@ impl Walk<'_> {
         (path != SC_NO && path != 0 && path != dst_path).then_some((path, borrow))
     }
 
-    pub(super) fn add_store_edges(&mut self, dst: Mask, src: Mask, lhs: Option<ExprId>, suffix: u32, rhs: Option<(ExprId, u32, bool)>) {
+    pub(super) fn add_store_edges(&mut self, dst: Mask, src: Mask, lhs: Option<ExprId>, suffix: u32,
+                                  rhs: Option<(ExprId, u32, bool)>) {
+        self.store_edges(dst, src, lhs, suffix, rhs, None);
+    }
+
+    pub(super) fn store_edges(&mut self, dst: Mask, src: Mask, lhs: Option<ExprId>, suffix: u32,
+                              rhs: Option<(ExprId, u32, bool)>, call: Option<(ExprId, StoreEdge)>) {
         for (dst_slot, _) in self.origins.slots(dst.0, dst.1, dst.5) {
             let default_path = if dst_slot == 0 && self.receiver() { 0 } else { SC_NO };
             let prefix = lhs.map_or(default_path, |lhs| self.store_path(lhs, dst_slot));
@@ -124,7 +133,15 @@ impl Walk<'_> {
                 } else {
                     (rhs.map_or(SC_NO, |(id, suffix, _)| self.source_path(id, src_slot, suffix)), false)
                 };
-                let edge = StoreEdge { fid: self.fid, dst_slot, src_slot, dst_path, src_path, borrow_src, arena_src };
+                let mut edge = StoreEdge {
+                    fid: self.fid, dst_slot, src_slot, dst_path, src_path, borrow_src, arena_src, order: 0,
+                };
+                if let (Some(dest), Some((value, ..))) = (lhs, rhs) {
+                    edge.order = match call {
+                        Some((site, parent)) => self.store_order(site, parent, edge, dest, value),
+                        None => self.direct_order(edge, dest, value),
+                    };
+                }
                 if !self.sum.stores.contains(&edge) { self.sum.stores.push(edge); }
             }
         }

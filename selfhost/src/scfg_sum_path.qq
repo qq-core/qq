@@ -1,6 +1,7 @@
 /// Field-mask, receiver-storage, param-0, and bounded store-path helpers for Safety CFG summaries.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_sum_util.*
 import scfg_sum_storage; import owned; import safety_util; import std/vec; import scfg_slots.*; import scfg_string_fields
+import scfg_store_order
 
 pkg struct SumMask:
  b, a, sf, sa, p0f uint
@@ -340,6 +341,10 @@ _sibling_source(w *SumWalk, slot, dst_path, lhs uint, inherited bool, rhs, rhs_s
  *out_path=p; *out_borrow=brw; true
 
 pkg add_store_edges(w *SumWalk, dst, src SumMask, lhs, suffix, rhs, rhs_sfx uint, rhs_borrow bool) uses alloc:
+ store_edges(w,dst,src,lhs,suffix,rhs,rhs_sfx,rhs_borrow,NO,ScfgStoreEdge{})
+
+pkg store_edges(w *SumWalk,dst,src SumMask,lhs,suffix,rhs,rhs_sfx uint,rhs_borrow bool,
+ call uint,parent ScfgStoreEdge) uses alloc:
  dm=dst.b | dst.a; sm0=src.b | src.a
  if dm==0 || sm0==0: return
  destinations=slot_iter(dst.b,dst.a,dst.high)
@@ -357,7 +362,12 @@ pkg add_store_edges(w *SumWalk, dst, src SumMask, lhs, suffix, rhs, rhs_sfx uint
     if !_sibling_source(w, s, dp, lhs, suffix!=0, rhs, rhs_sfx, rhs_borrow, &sp, &brw): continue
    else:
     sp=if rhs!=NO: _source_path(w, rhs, s, rhs_sfx) else: NO
-   if add_store_edge(w.sum, w.fid, d, s, dp, sp, brw, (source.flags & SLOT_ARENA)!=0): w.changed=true
+   edge=ScfgStoreEdge{fid=w.fid dst_slot=d src_slot=s dst_path=dp src_path=sp borrow_src=brw}
+   edge.arena_src=(source.flags & SLOT_ARENA)!=0
+   if !edge.arena_src:
+    if call!=NO: edge.order=scfg_store_order.store_order(w.sm,w.fid,call,parent,d,s,lhs,rhs) as byte
+    elif dp==0: edge.order=scfg_store_order.direct_order(w.sm,w.fid,d,s,lhs,rhs) as byte
+   if join_store(&w.sum.stores,edge): w.changed=true
 
 pkg is_scalar_storage_dst(sm *Sema, eid uint) bool:
  cur=eid

@@ -47,6 +47,113 @@ fill(source str,out *vec.Vec<Row>) uses alloc:
 {read}"""
 
 
+# A newly stored view must preserve the lifetime of its source and earlier views.
+ORDER = """import std/str
+import std/vec
+emit(v str,out *vec.Vec<str>) uses alloc: out.push(v)
+append(out *vec.Vec<str>,pool *str.Buf) uses alloc:
+ pool.push("x")
+ out.push(pool.as_str())
+reverse(out *vec.Vec<str>,pool *str.Buf) uses alloc:
+ out.push(pool.as_str())
+ pool.push("x")
+write(out *vec.Vec<str>,pool *str.Buf,b bool) bool uses alloc:
+ if b: return false
+ pool.push("x")
+ emit(pool.as_str(),out)
+ true
+relay(out *vec.Vec<str>,pool *str.Buf,b bool)!bad uses alloc:
+ write(out,pool,b) else { pool.truncate(0); fail bad }
+late(out *vec.Vec<str>,pool *str.Buf,b bool)!bad uses alloc:
+ write(out,pool,b) else { pool.truncate(0); fail bad }
+ pool.push("y")
+fresh() uint uses alloc:
+ pool=str.buf_from("a"); out=vec.new<str>()
+ append(pool=&pool,out=&out)
+ out[0].len
+stale() uint uses alloc:
+ pool=str.buf_from("a"); out=vec.new<str>()
+ reverse(&out,&pool)
+ out[0].len
+success(b bool) uint!bad uses alloc:
+ pool=str.buf_from("a"); out=vec.new<str>()
+ relay(&out,&pool,b)?
+ out[0].len
+after(b bool) uint!bad uses alloc:
+ pool=str.buf_from("a"); out=vec.new<str>()
+ late(&out,&pool,b)?
+ out[0].len
+later() uint uses alloc:
+ pool=str.buf_from("a"); out=vec.new<str>()
+ append(&out,&pool)
+ pool.push("y")
+ out[0].len
+earlier() uint uses alloc:
+ pool=str.buf_from("a"); out=vec.new<str>()
+ old=pool.as_str()
+ append(&out,&pool)
+ old.len
+publish(out *vec.Vec<str>,pool *str.Buf,b bool) uses alloc:
+ if b { a=[""]; a[0]=pool.as_str(); out.push(a[0]); pool.push("bad"); return }
+ pool.push("x")
+ out.push(pool.as_str())
+peek(b bool) uint uses alloc:
+ pool=str.buf_from("a"); out=vec.new<str>()
+ publish(&out,&pool,b)
+ out[0].len
+seed(out *vec.Vec<str>,pool *str.Buf) uses alloc:
+ a=[""]; a[0]=pool.as_str(); out.push(a[0])
+previous() uint uses alloc:
+ pool=str.buf_new(); out=vec.new<str>()
+ seed(&out,&pool)
+ append(&out,&pool)
+ out[0].len
+stash(result *str,pool *str.Buf):
+ a=[""]; a[0]=pool.as_str(); *result=a[0]
+hidden(out *vec.Vec<str>,pool *str.Buf) uses alloc:
+ old=""; stash(&old,pool)
+ pool.push("x")
+ retain(old,pool.as_str(),out)
+mixed() uint uses alloc:
+ pool=str.buf_new(); out=vec.new<str>()
+ hidden(&out,&pool)
+ out[0].len
+seeded() uint uses alloc:
+ pool=str.buf_with_cap(1); out=vec.new<str>()
+ pool.push("x"); out.push("y")
+ append(&out,&pool)
+ out[1].len
+retain(a,b str,out *vec.Vec<str>) uses alloc { out.push(a); out.push(b) }
+distinct(b bool) uint uses alloc:
+ if b { pool=str.buf_from("b"); _=pool.len }
+ pool=str.buf_from("a"); out=vec.new<str>()
+ append(&out,&pool)
+ out[0].len
+direct_first(out *str,pool *str.Buf) uses alloc:
+ *out=pool.as_str()
+ pool.push("x")
+direct_last(out *str,pool *str.Buf) uses alloc:
+ pool.push("x")
+ *out=pool.as_str()
+before_write() uint uses alloc:
+ use pool=str.buf_from("old")
+ out=""
+ direct_first(&out,&pool)
+ out.len
+after_write() uint uses alloc:
+ use pool=str.buf_from("old")
+ out=""
+ direct_last(&out,&pool)
+ out.len
+after_return() uint uses alloc:
+ use pool=str.buf_from("old")
+ out=""
+ direct_last(&out,&pool)
+ pool.push("late")
+ out.len
+"""
+
+
 def check(binary, path, expected, functions):
     run = subprocess.run(
         [str(binary), "check", "--no-cache", "--json", "--safety-cfg-cutover", str(path)],
@@ -62,6 +169,7 @@ def check(binary, path, expected, functions):
 
 
 def cases():
+    yield "order", ORDER, [("E130", i, 2) for i in (27, 35, 40, 45, 53, 60, 70, 92, 103)], 27
     for name, owner, read, expected in CASES:
         source = SOURCE.format(owner=owner, read=read)
         yield name, source, [(code, len(source.splitlines()), 2) for code in expected], 3

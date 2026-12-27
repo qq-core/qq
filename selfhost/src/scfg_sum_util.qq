@@ -29,6 +29,7 @@ struct ScfgStoreEdge:
  fid, dst_slot, src_slot uint
  dst_path, src_path uint
  borrow_src, arena_src bool
+ order byte
 
 pkg struct ScfgReturnGlobal: target, ty uint
 
@@ -131,9 +132,6 @@ pkg vec_op(sm *Sema, fid uint) uint:
 
 pkg is_scalar_ty(sm *Sema, ty uint) bool: ty!=NO && ty>=T_BOOL && ty<=T_F64
 pkg is_view_ty(sm const *Sema, ty uint) bool: ty!=NO && ty<sm.ty_flags.len && (sm.ty_flags[ty] & safety_flags.ESCAPE)!=0
-
-pkg add_store_edge(sum *ScfgSum, fid, dst_slot, src_slot, dst_path, src_path uint, borrow_src, arena_src bool) bool uses alloc:
- join_store(&sum.stores, ScfgStoreEdge{=fid dst_slot src_slot dst_path src_path borrow_src arena_src})
 
 pkg add_intra_edge(sum *ScfgSum, fid, dst_fidx, src_fidx uint, kind byte) bool uses alloc:
  if dst_fidx==NO || src_fidx==NO || dst_fidx==src_fidx: return false
@@ -442,7 +440,9 @@ pkg init_open_summaries(sm *Sema, sum *ScfgSum) uses alloc:
 
 pkg join_store(edges *Vec<ScfgStoreEdge>, e ScfgStoreEdge) bool uses alloc:
  for x in *edges:
-  if x.fid==e.fid && x.dst_slot==e.dst_slot && x.src_slot==e.src_slot && x.dst_path==e.dst_path && x.src_path==e.src_path && x.borrow_src==e.borrow_src && x.arena_src==e.arena_src: return false
+  if x.fid!=e.fid||x.dst_slot!=e.dst_slot||x.src_slot!=e.src_slot||x.order!=e.order: continue
+  if x.dst_path!=e.dst_path||x.src_path!=e.src_path: continue
+  if x.borrow_src==e.borrow_src&&x.arena_src==e.arena_src: return false
  edges.push(e)
  true
 

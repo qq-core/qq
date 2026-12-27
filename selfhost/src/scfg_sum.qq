@@ -283,7 +283,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
      if act_sl[ai]==e.src_slot { sm1=sum_join(w, sm1, act_m[ai]); se=act_e[ai] }
    if e.arena_src: sm1=arena_mask(w,sm1)
    if dg!=0: mark_effect(w, sm1, SLOT_GLOBAL)
-   add_store_edges(w, dm, sm1, de, e.dst_path, se, e.src_path, e.borrow_src)
+   store_edges(w,dm,sm1,de,e.dst_path,se,e.src_path,e.borrow_src,eid,e)
  out
 
 _record_assign_store(w *SumWalk, lhs, rhs uint) uses alloc:

@@ -3,6 +3,7 @@ import scfg_reach; import ast.*; import tys.*; import scfg_ir.*; import scfg_sta
 import scfg_close_effects;import scfg_call_loans;import scfg_byte_sink
 import scfg_alias.*; import scfg_ops.*; import scfg_call_util.*
 import scfg_drop_mut; import scfg_reserved; import scfg_captured_close; import scfg_assign.*; import safety_flags; import safety_util; import std/vec; import scfg_capture; import scfg_slot_load
+import scfg_store_order
 
 _is_owning_ty(sm *Sema, ty uint) bool: ty!=NO && ty<sm.ty_flags.len && (sm.ty_flags[ty] & safety_flags.OWN)!=0
 _is_view_ty(sm *Sema, ty uint) bool: ty!=NO && ty<sm.ty_flags.len && (sm.ty_flags[ty] & safety_flags.ESCAPE)!=0
@@ -107,6 +108,8 @@ _apply_store_edge(sm *Sema, cfg const *Scfg, st *ScfgState, edge ScfgStoreEdge, 
  use old=vec.with_cap<ScfgDep>(st.deps.len)
  for i..st.deps.len: old.push(st.deps[i])
  use cont=store_source(sm, cfg, &old, src_pid, src_e, edge.src_path, op.span)
+ if edge.order!=0&&cont.deps.len==1&&cont.deps[0].place==sk:
+  if scfg_store_order.published(sm,cfg,op,edge.fid,dst_e,src_e,st.current_op,cont.deps[0]): cont.deps[0].gen=0
  if edge.arena_src:
   for i..cont.deps.len: cont.deps[i].kind=3
   if cont.deps.len==0 && !cont.selected && key_root_kind(sk)!=SC_ROOT_TEMP:

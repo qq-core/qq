@@ -4,7 +4,7 @@ use crate::ast::{Arena, CatchArm};
 use super::super::summary::{ClosePath, MUST_CLOSE};
 use crate::types::FnId;
 
-mod stability;
+pub(super) mod stability;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Closed { low: u64, high: Sources }
