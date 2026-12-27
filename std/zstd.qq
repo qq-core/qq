@@ -14,7 +14,7 @@ struct Decoder:
  _pending str.Buf
  _started,_failed bool
 
-/// Caps the output across all frames at `max_out` bytes. Each window is limited to `max_window` bytes.
+/// By default max_out covers all frames through finish. Each window is limited to max_window bytes.
 decoder(max_out uint,max_window uint=8388608) Decoder:
  Decoder{_frame=frame.state(max_out,max_window)}
 
@@ -51,6 +51,10 @@ Decoder.write(s str,dst *str.Buf)!DecodeErr uses alloc:
     _frame.consume(b.as_str(),dst)?
     b.clear();_pending.close();_pending=b
  _failed=false
+
+/// Restore the original max_out after a caller-verified message boundary.
+/// Keeps history, partial input, checksum and any error. A declared frame size must still fit at its header.
+Decoder.reset_budget(): _frame.reset_budget()
 
 /// Checks that the stream ended at a frame boundary. Resets the output budget and keeps the dictionary.
 Decoder.finish(dst *str.Buf)!badzstd:

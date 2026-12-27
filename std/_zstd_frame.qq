@@ -36,9 +36,11 @@ pkg State.load_dictionary(data const []byte)!dictionary|bomb uses alloc:
 pkg State.discard(n uint) uint:
  n min=skip;skip-=n;n
 
+pkg State.reset_budget(): _left=_budget
+
 pkg State.finish()!badzstd:
  if !_seen||_phase!=_Phase.magic||skip!=0: fail badzstd
- _seen=false;_left=_budget
+ _seen=false;reset_budget()
 
 State._next(phase _Phase,n uint):
  _phase=phase;need=n

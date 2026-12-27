@@ -37,6 +37,7 @@ test "Zstandard rejects a bad checksum without publishing any bytes from that ca
  d.write(_QQ,&dst)?
  failed=false;d.write(s,&dst) !crc {failed=true} !_ {trap()}
  assert(failed&&dst=="qq")
+ d.reset_budget()
  failed=false;d.write("",&dst) !badzstd {failed=true} !_ {trap()}
  assert(failed)
  use drained=zstd.decoder(6)
@@ -74,14 +75,17 @@ test "Zstandard flushes preserve matches after the caller drains each message":
  // Three ZSTD_e_flush calls and one ZSTD_e_end from zstd 1.5.5.
  a="{\"op\":0,\"s\":41,\"d\":\"text\"}"
  second="\x08\x32\x02\x00\x80\x93\x3e\x26\x10"
- use d=zstd.decoder(78)
+ use d=zstd.decoder(26)
  dst=str.buf_new()
  d.write("\x28\xb5\x2f\xfd\x04\x38\xd0\x00\x00",&dst)?
  d.write(a,&dst)?
  assert(dst==a);dst.clear()
- d.write("\x4c\x00\x00",&dst)?
+ d.write("\x4c",&dst)?
+ d.reset_budget()
+ d.write("\x00\x00",&dst)?
  d.write(second,&dst)?
  assert(dst=="{\"op\":0,\"s\":42,\"d\":\"text\"}");dst.clear()
+ d.reset_budget()
  d.write("\x54\x00\x00\x10\x7b\x33\x02\x00\x80\x13\x0e\x5c\x01",&dst)?
  assert(dst=="{\"op\":0,\"s\":43,\"d\":\"text\"}");dst.clear()
  d.write("\x01\x00\x00\xc4\x26\x74\x91",&dst)?
