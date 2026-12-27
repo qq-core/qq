@@ -1,0 +1,66 @@
+import wasm_enc as w
+import wasm_opt
+import mir_wasm_cost
+import std/str
+
+_mask(b *str.Buf,bits uint,shifted bool) uses alloc:
+ if shifted:
+  w.i64c(b,bits);w.op(b,w.I64_SHR_U)
+  w.i64c(b,bits);w.op(b,w.I64_SHL)
+ else {w.i64c(b,~0<<bits);w.op(b,w.I64_AND)}
+
+_limit(b *str.Buf,fixed bool) uses alloc:
+ if fixed: w.i64c(b,4)
+ else: w.lget(b,1)
+
+_pair(out *str.Buf,l *wasm_opt.CodeLayout,loop_shift,other_shift bool,fixed bool=false,early bool=false) uses alloc mem:
+ w.put_header(out)
+ use sec=str.buf_new()
+ w.uleb(&sec,2)
+ for n in [2,1]:
+  w.op(&sec,0x60);w.uleb(&sec,n)
+  for _i..n: w.op(&sec,w.I64)
+  w.uleb(&sec,1);w.op(&sec,w.I64)
+ w.section(out,w.SEC_TYPE,&sec);sec.clear()
+ w.uleb(&sec,2);w.uleb(&sec,0);w.uleb(&sec,1)
+ w.section(out,w.SEC_FUNC,&sec);sec.clear()
+ w.uleb(&sec,2);w.put_exp(&sec,"loop_probe",0,0);w.put_exp(&sec,"probe",0,1)
+ w.section(out,w.SEC_EXPORT,&sec);sec.clear()
+ w.uleb(&sec,2)
+ use b=str.buf_new()
+ w.uleb(&b,0)
+ if early {w.lget(&b,1);_mask(&b,40,loop_shift)}
+ if early: w.op(&b,w.DROP)
+ w.op(&b,w.BLOCK);w.op(&b,w.VOID)
+ w.lget(&b,0);_limit(&b,fixed);w.op(&b,w.I64_GE_U);w.br_if(&b,0)
+ w.op(&b,w.LOOP);w.op(&b,w.VOID)
+ w.lget(&b,0);w.i64c(&b,1);w.op(&b,w.I64_ADD);w.ltee(&b,0)
+ _limit(&b,fixed);w.op(&b,w.I64_LT_U);w.br_if(&b,0)
+ w.op(&b,w.END);w.op(&b,w.END)
+ if !early {w.lget(&b,1);_mask(&b,40,loop_shift)}
+ w.op(&b,w.END)
+ w.put_body(&sec,&b);b.clear()
+ w.uleb(&b,0);w.lget(&b,0);_mask(&b,62,other_shift);w.op(&b,w.END)
+ w.put_body(&sec,&b)
+ wasm_opt.opt_code_section(out,&sec,l)
+
+test "optimized wasm loop selection checks work in every changed body":
+ use old=str.buf_new();use new=str.buf_new()
+ use a=wasm_opt.CodeLayout{};use b=wasm_opt.CodeLayout{}
+ _pair(&old,&a,true,false)
+ _pair(&new,&b,false,false)
+ assert(mir_wasm_cost.permits(old.as_str(),new.as_str(),&a,&b))
+ use multi_old=str.buf_new();use multi_new=str.buf_new()
+ use c=wasm_opt.CodeLayout{};use d=wasm_opt.CodeLayout{}
+ _pair(&multi_old,&c,true,true)
+ _pair(&multi_new,&d,false,false)
+ assert(mir_wasm_cost.permits(multi_old.as_str(),multi_new.as_str(),&c,&d))
+ new.clear();b.params.clear();b.remap.clear()
+ _pair(&new,&b,false,true)
+ assert(new.len<old.len&&!mir_wasm_cost.permits(old.as_str(),new.as_str(),&a,&b))
+ new.clear();b.params.clear();b.remap.clear()
+ _pair(&new,&b,false,false,fixed=true)
+ assert(!mir_wasm_cost.permits(old.as_str(),new.as_str(),&a,&b))
+ new.clear();b.params.clear();b.remap.clear()
+ _pair(&new,&b,false,false,early=true)
+ assert(!mir_wasm_cost.permits(old.as_str(),new.as_str(),&a,&b))

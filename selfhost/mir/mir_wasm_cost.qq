@@ -1,0 +1,221 @@
+/// Compare final WebAssembly bodies when a candidate contains a loop.
+import ast
+import wasm_enc as w
+import wasm_opt
+import wasm_peep: WInsn,decode_body,r_uleb
+import std/vec
+
+NONE=ast.NO
+NOP=1
+MAX_BODY_BYTES=100_000
+
+struct Edge: next,other uint
+struct Flow:
+ edge Vec<Edge>
+ ends,elses Vec<uint>
+ loop_at uint
+Flow.close() uses alloc {edge.close();ends.close();elses.close()}
+
+flow(code const []WInsn) ?Flow uses alloc mem:
+ n=code.len
+ if n==0||code[n-1].op!=w.END: return none
+ use f=Flow{edge=vec.filled<Edge>(n,Edge{}) ends=vec.filled<uint>(n,NONE) elses=vec.filled<uint>(n,NONE) loop_at=NONE}
+ use stack=vec.new<uint>()
+ for i,v in code:
+  op=v.op as uint
+  f.edge[i]=Edge{i+1,NONE}
+  if op in w.BLOCK,w.LOOP,w.IF:
+   if v.a!=w.VOID: return none
+   if op==w.LOOP:
+    if f.loop_at!=NONE: return none
+    f.loop_at=i
+   stack.push(i)
+  elif op==w.END:
+   if stack.len==0:
+    if i+1!=n: return none
+   else {j=stack[stack.len-1];stack.len--;f.ends[j]=i}
+  elif op==w.ELSE:
+   if stack.len==0: return none
+   j=stack[stack.len-1]
+   if code[j].op!=w.IF||f.elses[j]!=NONE: return none
+   f.elses[j]=i;f.edge[i].other=j
+  elif op in w.BR,w.BR_IF:
+   if v.a>stack.len: return none
+   f.edge[i].other=if v.a==stack.len: n else: stack[stack.len-1-v.a]
+  elif op==w.RET: f.edge[i].next=n
+  elif !simple(op): return none
+ if stack.len!=0: return none
+ for i,v in code:
+  op=v.op as uint
+  if op==w.IF:
+   skip=if f.elses[i]==NONE: f.ends[i] else: f.elses[i]
+   f.edge[i].other=skip+1
+  elif op==w.ELSE:
+   j=f.edge[i].other
+   f.edge[i]=Edge{f.ends[j]+1,NONE}
+  elif op in w.BR,w.BR_IF:
+   label=f.edge[i].other
+   dest=if label==n: n elif code[label].op==w.LOOP: label+1 else: f.ends[label]+1
+   f.edge[i]=if op==w.BR: Edge{dest,NONE} else: Edge{i+1,dest}
+ Flow{edge=f.edge.take() ends=f.ends.take() elses=f.elses.take() loop_at=f.loop_at}
+
+simple(op uint) bool:
+ (op in NOP,w.DROP,w.SELECT,w.LGET,w.LSET,w.LTEE,w.I32_CONST,w.I64_CONST,w.I32_WRAP,w.I64_SEXT32,w.I64_ZEXT32||
+  w.I32_EQZ<=op&&op<=w.I64_GE_U||0x67<=op&&op<=0x6c||0x71<=op&&op<=w.I64_MUL||
+  w.I64_AND<=op&&op<=0x8a||0xc0<=op&&op<=w.I64_EXT32_S)
+
+// Default Wasmtime metering charges scalar and branch operations.
+// Scope markers, returns, nops and drops are free.
+charge(op byte) uint: (!(op in NOP,w.DROP,w.BLOCK,w.LOOP,w.ELSE,w.END,w.RET)) as uint
+
+struct Span: lo,hi uint
+Span.add(o Span) Span: Span{lo+o.lo,hi+o.hi}
+Span.covers(o Span) bool: lo>=o.hi
+
+// Every edge in a phase must move forward to that phase's end.
+// Measure all paths, including paths whose conditions are correlated.
+span(code const []WInsn,f const *Flow,first,last uint) ?Span uses alloc:
+ if first>last||last>code.len: return none
+ use costs=vec.filled<Span>(last-first+1,Span{})
+ i=last
+ while i>first:
+  i--
+  e=f.edge[i]
+  if e.next<=i||e.next>last: return none
+  x=costs[e.next-first]
+  if e.other!=NONE:
+   if e.other<=i||e.other>last: return none
+   y=costs[e.other-first]
+   x.lo min=y.lo;x.hi max=y.hi
+  n=charge(code[i].op)
+  costs[i-first]=Span{x.lo+n,x.hi+n}
+ costs[0]
+
+struct Value: arg,n uint
+Value.same(o Value) bool: arg==o.arg&&n==o.n
+origin(id,np uint) Value: if id<np: Value{id,0} else: Value{NONE,0}
+
+struct Count: first,bound Value
+Count.same(o Count) bool: first.same(o.first)&&bound.same(o.bound)
+struct Work: count ?Count,entry,zero,repeat Span
+
+Work.covers(o Work) bool:
+ if a=count:
+  b=o.count else return false
+  if !a.same(b): return false
+ elif o.count!=none: return false
+ zero.covers(o.zero)&&entry.covers(o.entry)&&repeat.covers(o.repeat)
+
+// A forward edge may reach a sequence's first operation. No edge may
+// enter later in the sequence and bypass one of its operands.
+linear(f const *Flow,first,last uint) bool:
+ for i,e in f.edge:
+  if e.next>first&&e.next<=last&&e.next!=i+1: return false
+  if e.other!=NONE&&e.other>first&&e.other<=last: return false
+ true
+
+// Both bodies need the same unsigned start and limit. Require a single
+// increment on every trip and reject writes to the limit. This admits
+// bottom tests with either an if guard or a branch around the loop.
+work(code const []WInsn,np uint) ?Work uses alloc mem:
+ use f=flow(code) else return none
+ h=f.loop_at
+ if h==NONE:
+  total=span(code,&f,0,code.len) else return none
+  return Work{zero=total}
+ if h<4: return none
+ end=f.ends[h];guard=h-1;start=h-4
+ if end<=h+4||end+2>=code.len||code[end+1].op!=w.END: return none
+ exit=end+2
+ before=code[guard].op
+ if before==w.IF:
+  if f.edge[guard].other!=exit||code[guard-1].op!=w.I64_LT_U: return none
+ elif before==w.BR_IF:
+  if f.edge[guard].other!=exit||code[guard-1].op!=w.I64_GE_U: return none
+ else: return none
+ if code[start].op!=w.LGET||!linear(&f,start,h): return none
+ iv=code[start].a
+ limit=code[start+1]
+ if !(limit.op in w.LGET,w.I64_CONST)||limit.op==w.LGET&&limit.a==iv: return none
+ latch=end-1
+ if code[latch].op!=w.BR_IF||f.edge[latch].other!=h+1||code[latch-1].op!=w.I64_LT_U: return none
+ lim=code[latch-2]
+ if lim.op!=limit.op||lim.a!=limit.a: return none
+ read=code[latch-3]
+ if !(read.op in w.LGET,w.LTEE)||read.a!=iv||!linear(&f,latch-3,latch): return none
+ update=NONE
+ for i in 0..latch:
+  v=code[i]
+  if !(v.op in w.LSET,w.LTEE): continue
+  if limit.op==w.LGET&&v.a==limit.a: return none
+  if v.a!=iv: continue
+  if update!=NONE||i<h+4||i>latch-3: return none
+  if (code[i-3].op!=w.LGET||code[i-3].a!=iv||code[i-2].op!=w.I64_CONST||code[i-2].a!=1||
+   code[i-1].op!=w.I64_ADD): return none
+  update=i-3
+  if !linear(&f,update,i): return none
+ if update==NONE: return none
+ for i in h+1..update:
+  e=f.edge[i]
+  if e.next>update||e.other!=NONE&&e.other>update: return none
+ pre=span(code,&f,0,guard) else return none
+ tail=span(code,&f,exit,code.len) else return none
+ cycle=span(code,&f,h+1,latch) else return none
+ entry=pre.add(Span{1,1})
+ bound=if limit.op==w.LGET: origin(limit.a,np) else: Value{NONE,limit.a}
+ // The last loop-header check determines starting fuel. The entry
+ // and repeat costs together bound it for any matching trip count.
+ Work{count=Count{origin(iv,np),bound} =entry zero=entry.add(tail) repeat=cycle.add(Span{1,1})}
+
+struct Reader: src str,pos uint
+Reader.uleb() uint uses mem:
+ if pos>=src.len: return NONE
+ at=pos
+ value=r_uleb(src.ptr,&at,src.len)
+ pos=at;value
+Reader.next() ?str uses mem:
+ size=uleb()
+ if size>src.len-pos: return none
+ start=pos;pos+=size
+ src[start..pos]
+
+reader(module str,at uint) ?Reader uses mem:
+ if at>=module.len||module[at]!=w.SEC_CODE: return none
+ r=Reader{src=module pos=at+1}
+ if r.uleb()!=module.len-r.pos: return none
+ r
+
+decode(raw str,ins *Vec<WInsn>,bt *Vec<uint>) bool uses alloc mem:
+ r=Reader{src=raw}
+ groups=r.uleb()
+ if groups>raw.len: return false
+ for j..groups:
+  _=r.uleb()
+  if r.pos>=raw.len: return false
+  r.pos++
+ decode_body(raw.ptr,r.pos,raw.len,ins,bt)
+
+same(a,b const []uint) bool:
+ if a.len!=b.len: return false
+ for i,v in a: if v!=b[i]: return false
+ true
+
+pkg permits(before,after str,a,b const *wasm_opt.CodeLayout) bool uses alloc mem:
+ if a.start!=b.start||a.start==0||!same(a.remap[..],b.remap[..])||!same(a.params[..],b.params[..]): return false
+ if before[..a.start]!=after[..b.start]: return false
+ x=reader(before,a.start) else return false
+ y=reader(after,b.start) else return false
+ n=x.uleb()
+ if n!=y.uleb()||n!=a.params.len: return false
+ use p=vec.new<WInsn>();use q=vec.new<WInsn>();use bt=vec.new<uint>()
+ for i..n:
+  base=x.next() else return false
+  cand=y.next() else return false
+  if base==cand: continue
+  if base.len>MAX_BODY_BYTES||cand.len>MAX_BODY_BYTES: return false
+  p.clear();q.clear();bt.clear()
+  if !decode(base,&p,&bt)||!decode(cand,&q,&bt): return false
+  left=work(p[..],a.params[i]) else return false
+  right=work(q[..],a.params[i]) else return false
+  if !left.covers(right): return false
+ x.pos==before.len&&y.pos==after.len

@@ -213,7 +213,10 @@ _run_icf(m *ModIR) uses alloc mem:
   m.bs.truncate(n_live); m.be.truncate(n_live); pinned.truncate(n_live); m.fn_tid.truncate(n_live)
   cur_n = n_live
 
-opt_code_section(out *Buf, code_sec *Buf) uses alloc mem:
+struct CodeLayout: start uint,params,remap Vec<uint>
+CodeLayout.close() uses alloc {params.close();remap.close()}
+
+opt_code_section(out *Buf, code_sec *Buf, layout ?*CodeLayout=none) uses alloc mem:
  op = out.ptr as const *byte; olen = out.len; pos = 8
  m = ModIR{
   imp_tids=vec.new<uint>() type_ps=vec.new<uint>() type_np=vec.new<uint>() type_rs=vec.new<uint>() type_nr=vec.new<uint>()
@@ -319,6 +322,10 @@ opt_code_section(out *Buf, code_sec *Buf) uses alloc mem:
    else: no.push(out.as_str()[ss..pe])
    p = pe
   out.len = 0; out.push(no.as_str())
+ if l=layout:
+  l.start=out.len
+  for tid in m.fn_tid: l.params.push(m.type_np[tid])
+  l.remap.extend_slice(m.remap[..])
  use cs = str.buf_with_cap(m.bbuf.len + cur_n * 3 + 8)
  uleb(&cs, cur_n)
  for f..cur_n { s0 = m.bs[f]; e0 = m.be[f]; uleb(&cs, e0 - s0); if e0 > s0: cs.push(m.bbuf.as_str()[s0..e0]) }
