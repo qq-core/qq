@@ -30,6 +30,11 @@ KEYS = set(COLUMNS)
 FIELD = r'(?:[^,"\r\n]*|"(?:""|[^"])*")'
 RECORD = re.compile(f"{FIELD}(?:,{FIELD}){{5}}")
 INVALID_TEXT = re.compile(r"[\x00-\x1f\ud800-\udfff]")
+POLICY_TEXT = re.compile(r"'[^'\x00-\x1f\x7f]*'")
+POLICY_UINT = re.compile(r"0|[1-9][0-9]*")
+POLICY_BOOL = re.compile(r"true|false")
+POLICY_FIELDS = dict(title=POLICY_TEXT, region=POLICY_TEXT, min_status=POLICY_UINT,
+                     slow_ms=POLICY_UINT, include_slow=POLICY_BOOL)
 
 
 def unsigned(s):
@@ -95,12 +100,35 @@ def valid(fields):
             and type(note) is str and not INVALID_TEXT.search(note) and len(note.encode()) <= 256)
 
 
-def reference(folder):
-    text = (folder / INPUTS[0]).read_text(encoding="utf8")
-    # tomllib erases the distinction between bare and quoted keys.
-    if any(line.lstrip(" \t").startswith(("'", '"')) for line in text.split("\n")):
-        raise ValueError("Expected bare policy keys")
+def read_policy(path):
+    with path.open("rb") as source:
+        raw = source.read(4097)
+    if len(raw) > 4096:
+        raise ValueError("Policy exceeds 4096 bytes")
+    text = raw.decode().replace("\r\n", "\n")
+    if "\r" in text:
+        raise ValueError("Invalid policy line ending")
+    # A TOML decoder normalizes key and value spellings. Check the source subset too.
+    for line in text.split("\n"):
+        line = line.strip(" \t")
+        if not line or line.startswith("#"):
+            continue
+        key, equals, value = line.partition("=")
+        pattern = POLICY_FIELDS.get(key.rstrip(" \t"))
+        if not equals or pattern is None or not pattern.fullmatch(value.lstrip(" \t")):
+            raise ValueError("Invalid policy assignment")
     policy = tomllib.loads(text)
+    if policy.keys() != POLICY_FIELDS.keys():
+        raise ValueError("Expected all five policy keys")
+    if not all(1 <= len(policy[key].encode()) <= 128 for key in ("title", "region")):
+        raise ValueError("Invalid policy string length")
+    if not (100 <= policy["min_status"] <= 599 and 0 <= policy["slow_ms"] <= 86_400_000):
+        raise ValueError("Invalid policy integer")
+    return policy
+
+
+def reference(folder):
+    policy = read_policy(folder / INPUTS[0])
     totals = {}
     count = invalid = selected = 0
     for fields in read_rows(folder):
@@ -135,6 +163,14 @@ def small(folder, policy, csv_rows, events, header=HEADER):
     data = (policy, "\r\n".join([header, *csv_rows]) + "\r\n", "\n".join(events))
     for name, value in zip(INPUTS, data):
         (folder / name).write_bytes(value.encode())
+
+
+def rejected_control(folder):
+    try:
+        reference(folder)
+    except ValueError:
+        return folder, None
+    raise AssertionError(f"Reference accepted negative control {folder.name}")
 
 
 def controls(root):
@@ -223,8 +259,8 @@ def controls(root):
     folder = root / "bad-comment"
     small(folder, POLICY, [], [])
     (folder / INPUTS[0]).write_bytes(b"# \xff\n" + POLICY.encode())
-    yield folder, None
-    bad = {"comment-control": "# \x01\n" + POLICY, "comment-cr": "# a\rb\n" + POLICY,
+    yield rejected_control(folder)
+    bad = {"comment-control": "# \x01\n" + POLICY, "comment-cr": "# first\r# second\n" + POLICY,
            "literal-key": POLICY.replace("region =", "'region' ="),
            "basic-key": POLICY.replace("region =", '  "region" ='),
            "negative-zero": POLICY.replace("750", "-0"), "separator": POLICY.replace("750", "7_50"),
@@ -238,7 +274,7 @@ def controls(root):
     for name, text in bad.items():
         folder = root / name
         small(folder, text, [], [line], header="wrong" if name == "header" else HEADER)
-        yield folder, None
+        yield rejected_control(folder)
 
 
 def generate(folder, rows, services, seed):
