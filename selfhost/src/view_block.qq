@@ -1,12 +1,5 @@
-import ast.*
-import view_catch
-import view_expr.*
-import view_place.*
-import view_match
-import view_loop
-import view_unpack
-import view_go
-import view_chain
+import ast.*;import view_catch;import view_expr.*;import view_place.*
+import view_match;import view_loop;import view_unpack;import view_go;import view_chain
 _condition(use v *View,prefix str,condition uint,name str=""):
  if lang==JS&&name.len>0:
   v.put("const ");v.put(name);v.put(" = ");v.expr(condition);v.line(seen)
@@ -92,7 +85,8 @@ emit_invariants(use v *View,s Stmt) uses alloc:
  for i..s.f:
   id=tree.ids[s.e+i];v.before(tree.exprs[id].line);v.line(seen)
   v.put(if lang==PY: "# invariant " else: "// invariant ");v.expr(id)
-emit_body(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO) uses alloc: _block(v,start,count,tail,bind,dest)
+emit_body(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO) uses alloc:
+ _block(v,start,count,tail,bind,dest)
 exits(ctx const *Ctx,start,count uint) bool:
  count>0&&(ctx.stmts[ctx.ids[start+count-1]].kind in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT)
 pkg optional_exit(ctx const *Ctx,e Expr) bool:
@@ -154,13 +148,16 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
    v.line(seen);_assign(v,st,written,false)
    replacement=saved;return
   replacement=saved
- fresh=st.b==AO_SET&&target.kind==EK_IDENT&&target.s!="_"&&!view_scope.implicit(v)&&!v.known(target.s)&&!v.field(target.s)&&!has_name(globals.as_slice(),target.s)
+ fresh=(st.b==AO_SET&&target.kind==EK_IDENT&&target.s!="_"&&!view_scope.implicit(v)&&
+  !v.known(target.s)&&!v.field(target.s)&&!has_name(globals.as_slice(),target.s))
  vec_elem=view_names.go_vec_element_expr(v,st.c)
  if fresh: names.push(_binding(v,target.s,st.c,vec_elem))
  elif st.b==AO_SET&&target.kind==EK_IDENT:
   for i..names.len:
    j=names.len-1-i
-   if names[j].name==target.s {names[j].initial=st.c;names[j].has_initial=true;names[j].vec_elem=vec_elem;names[j].has_vec_elem=vec_elem!=NO;break}
+   if names[j].name==target.s:
+    names[j].initial=st.c;names[j].has_initial=true
+    names[j].vec_elem=vec_elem;names[j].has_vec_elem=vec_elem!=NO;break
  if lang==GO&&st.b==AO_SET&&e.kind==EK_TRY&&view_try.assign(v,st.a,e,fresh): return
  if st.b==AO_SET&&target.kind==EK_IDENT&&target.s=="_":
   if e.kind==EK_CALL: return view_discard.render(v,st.c)
@@ -172,7 +169,8 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
  if st.b==AO_SET&&view_unpack.trust_try_assign(v,st,e,fresh,written): return
  if st.b==AO_QQ: return view_place.fill(v,st)
  direct=st.b==AO_SET&&(e.kind in EK_IF,EK_MATCH)&&view_place.direct(v,st)
- if direct&&e.kind==EK_IF&&_conditional(v,ifs[e.a]) {bind_to(v,st.a,fresh,written);v.expr(st.c,expected=view_names.expr_type(v,st.a));return}
+ if direct&&e.kind==EK_IF&&_conditional(v,ifs[e.a]):
+  bind_to(v,st.a,fresh,written);v.expr(st.c,expected=view_names.expr_type(v,st.a));return
  if st.b==AO_SET&&(e.kind==EK_MATCH||(e.kind==EK_IF&&ifs[e.a].bind!="$v")):
   if !direct:
    // Select the element once, before the condition. JavaScript already does this.
@@ -201,7 +199,8 @@ _assign(use v *View,st Stmt,written bool,extract bool=true):
   if e.kind==EK_MATCH: view_match.render(v,e.a,e.b,e.c,true,st.a)
   else: _branch(v,ifs[e.a],true,st.a,allow_inline=false)
   return
- if st.b in AO_ADD,AO_SUB&&target.kind==EK_IDENT&&(e.kind==EK_CATCH||e.kind==EK_IF&&ifs[e.a].bind=="$v"&&v.known(target.s)):
+ if st.b in AO_ADD,AO_SUB&&target.kind==EK_IDENT&&(e.kind==EK_CATCH||
+  e.kind==EK_IF&&ifs[e.a].bind=="$v"&&v.known(target.s)):
   tmp=_operand(v,st.c,allow_inline=true)
   place(v,st.a);v.put(if st.b==AO_ADD: " += " else: " -= ")
   if tmp!=NO: v.put(names[tmp].name) else: v.expr(st.c)
@@ -435,7 +434,8 @@ _block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,fn_
      view_go.success(v,st.a);replacement=saved;continue
     if !trap_call:
      if target!=NO: bind_to(v,target,false) elif last: v.put("return ")
-    expected=if !last: NO elif target==NO: return_ty elif view_names.contextual(tree,e): view_names.expr_type(v,target) else: NO
+    expected=(if !last: NO elif target==NO: return_ty
+    elif view_names.contextual(tree,e): view_names.expr_type(v,target) else: NO)
     v.expr(st.a,if lang==JS&&e.kind==EK_STRUCT: 1 else: 0,expected=expected)
     replacement=saved
   elif k==SK_FAIL&&st.a!=NO: view_error.failure(v,st.s,st.a)

@@ -184,16 +184,15 @@ _default_fits(ctx const *Ctx,id,ty uint) bool:
 
 // All value arms must agree before their type can constrain the hoisted default.
 _default_cast(use v *View,b IfData,id,start uint) bool uses alloc:
- with tree
- k=exprs[id].kind;end=start;same=true
+ k=tree.exprs[id].kind;end=start;same=true
  for i..b.el_n+1:
   arm=_default_arm(tree,b,i)
   if arm.b_n==0: continue
-  st=stmts[ids[arm.b_s+arm.b_n-1]]
+  st=tree.stmts[tree.ids[arm.b_s+arm.b_n-1]]
   if st.kind in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT: continue
   if st.kind!=SK_EXPR: return false
-  if _number_literal(exprs[st.a]):
-   same=same&&exprs[st.a].kind==k;continue
+  if _number_literal(tree.exprs[st.a]):
+   same=same&&tree.exprs[st.a].kind==k;continue
   same=false
   if arm.has_bind||_untyped_number(tree,st.a): return false
   before=out.len
@@ -211,7 +210,7 @@ _default_cast(use v *View,b IfData,id,start uint) bool uses alloc:
  for i..b.el_n+1:
   arm=_default_arm(tree,b,i)
   if arm.b_n==0: continue
-  st=stmts[ids[arm.b_s+arm.b_n-1]]
+  st=tree.stmts[tree.ids[arm.b_s+arm.b_n-1]]
   if st.kind==SK_EXPR&&!_default_fits(tree,st.a,ty): return false
  use spelling=str.buf_from(out.as_str()[start..])
  !view_names.type_parameter(v,spelling.as_str())&&v.available(spelling.as_str(),explicit_only=true)
@@ -315,7 +314,8 @@ result_type(use v *View,id uint,fallible bool=false) uses alloc:
 // A direct tail call already supplies the error. Keep optional propagation explicit.
 forward(use v *View,id uint) bool:
  with tree
- go_fallible&&!optional_result&&exprs[id].kind==EK_TRY&&exprs[exprs[id].a].kind==EK_CALL&&view_try.count(v,exprs[id])!=view_try.PLAIN
+ (go_fallible&&!optional_result&&exprs[id].kind==EK_TRY&&
+  exprs[exprs[id].a].kind==EK_CALL&&view_try.count(v,exprs[id])!=view_try.PLAIN)
 
 success(use v *View,id uint) uses alloc:
  if id!=NO&&tree.exprs[id].kind==EK_TRY&&view_try.count(v,tree.exprs[id])==view_try.PLAIN:
