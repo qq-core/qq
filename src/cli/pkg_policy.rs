@@ -118,7 +118,6 @@ impl Rule {
             let binding = || scope.sites.get(&ExprId(index as u32)).copied().unwrap_or(Binding::Free);
             let bit = match expr {
                 Expr::Trust { .. } if needs(TRUST) => TRUST,
-                Expr::Deref(_) if needs(MEM) => MEM,
                 Expr::Index { .. } | Expr::Slice { .. } if needs(MEM) && binding() == Binding::Raw => MEM,
                 Expr::Call { callee, .. } if needs(MEM)
                     && call_effect(module, arena, arena.get_expr(*callee).0, binding(), MEM, sdk) => MEM,
@@ -362,6 +361,14 @@ impl Owners {
                     continue;
                 };
                 r.report(Violation { bit, span: f.span, symbol: f.display_name(&checked.types) }, sm, diags);
+                return;
+            }
+        }
+        for (&module, rules) in &self.0 {
+            let Some(&span) = checked.trusted_mem.get(&module) else { continue };
+            if let Some(rule) = rules.iter().find(|r| r.allow & MEM == 0) {
+                let symbol = symbol_at(&checked.program.modules[module], span);
+                rule.report(Violation { bit: MEM, span, symbol }, sm, diags);
                 return;
             }
         }

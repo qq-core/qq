@@ -57,7 +57,7 @@ fn dispatch(stdout: &mut Output) -> i32 {
     let api_hint = "Use qq doc --compact <module...>.";
     match args.first().map_or("-h", String::as_str) {
         "help" if args.get(1).is_some_and(|topic| topic == "api") => { stdout.print(format_args!("{api_hint}\n")); 0 }
-        "help" if matches!(args.get(1).map(String::as_str), Some("doc" | "guide" | "verify" | "v" | "lint" | "doctor" | "bench" | "profile")) =>
+        "help" if matches!(args.get(1).map(String::as_str), Some("doc" | "guide" | "verify" | "v" | "lint" | "doctor" | "bench" | "profile" | "pkg-audit")) =>
             delegate_selfhost(&[args[1].clone(), "--help".into()]),
         "-h" | "--help" | "help" => { print_usage(Some(stdout)); 0 }
         "api" => { eprintln!("qqc: unknown subcommand 'api'. {api_hint}"); 2 }
@@ -72,7 +72,7 @@ fn dispatch(stdout: &mut Output) -> i32 {
         "test" if test::should_delegate(&args[1..]) => delegate_selfhost(&args),
         "test" => test::cmd_test(&args[1..], stdout),
         "c" | "d" | "m" | "s" | "t" | "v" | "x" | "serve" | "explain" | "find" | "guide" | "ownership" | "get" | "add" | "rm" | "sync" | "tidy"
-        | "list" | "pkg-verify" | "cache" | "info" | "vendor" | "why" | "doctor" | "bench" | "profile" | "fmt" | "lint" | "doc" | "lsp" | "refactor"
+        | "list" | "pkg-verify" | "pkg-audit" | "cache" | "info" | "vendor" | "why" | "doctor" | "bench" | "profile" | "fmt" | "lint" | "doc" | "lsp" | "refactor"
         | "update" | "view" | "sym" | "map" | "context" | "verify" | "std" | "refs" | "impact" | "audit" | "safety" | "cost" => delegate_selfhost(&args),
         other => {
             eprintln!("qqc: unknown subcommand '{other}'");
@@ -210,7 +210,7 @@ fn print_usage(stdout: Option<&mut Output>) {
            qq run [-g|--debug] [-t native|aarch64|wasm32|web|interp] [-O0..-O3] [--release] [--wasm-simd] [--unchecked] [--warn-leaks] [--freestanding] [--stack-limit <bytes>] [-L dir] [-l lib] [files...] [-- args...]\n  \
            qq test [--no-cache] [--workspace] [-t aarch64|aarch64-linux|x86_64-linux|native|wasm32|web|interp] [--diff] [--trace] [--interleave[=N]] [--strict-borrows] [--release] [--wasm-simd] [--unchecked] [--warn-leaks] [--freestanding] [--json|--jsonl] [--fail-only] [-k|--filter substr] [-L dir] [-l lib] [paths...]\n  \
            qq test --affected Name [...] (via bin/qq)\n  \
-           qq get|add|rm|sync|tidy|list|pkg-verify|cache|info|vendor|why [...]\n  \
+           qq get|add|rm|sync|tidy|list|pkg-verify|pkg-audit|cache|info|vendor|why [...]\n  \
            qq help <cmd> | qq lsp | qq version"
     );
     if let Some(out) = stdout { out.print(format_args!("{usage}\n")); }

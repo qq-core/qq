@@ -1,0 +1,58 @@
+/// Load an audit view and map reachable sites onto package grants.
+
+import ast.*;import chk;import cli_aux;import load;import pool.*
+import pkg_audit_sites;import pkg_cache;import pkg_paths;import pkg_policy;import pkg_workspace
+
+struct Row:
+ package,capability,function,file str
+ line uint
+ granted bool
+
+/// Collect one row for each reachable site and matching package alias.
+collect(sp *Pool,project str,rows *Vec<Row>,err *str) bool uses alloc mem io:
+ rows.clear();*err=""
+ mf=load.discover_manifest(sp,project,source_path.volume(project)!=0)
+ if mf.err.len>0 { *err=sp.dup(mf.err);return false}
+ if !mf.found { *err="no_qq_toml";return false}
+ if pkg_workspace.implicit_nested_entry(sp,mf.entry,mf.root,mf.text):
+  *err=join2(sp,"qq: project entry belongs to a nested package: ",mf.entry)
+  return false
+ use sites=vec.new<pkg_audit_sites.Site>()
+ use files=vec.new<str>()
+ first Vec<uint>
+ files.push(mf.entry)
+ ctx=ast.ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
+ ctx.quiet=true
+ if !load.load_files(&ctx,&files,audit=true):
+  *err=if ctx.diags.len>0: sp.dup(ctx.diags[0].msg) else: "audit_load"
+  return false
+ sm=chk.check(&ctx)
+ if ctx.errs!=0:
+  *err=if ctx.diags.len>0: sp.dup(ctx.diags[0].msg) else: "audit_check"
+  return false
+ first=vec.zeros<uint>(ctx.mods.len+1)
+ pkg_policy.grant_offsets(&ctx,&first)
+ pkg_audit_sites.collect(&sm,&files,&sites,&first)
+ paths=vec.filled<str>(ctx.files.len,"")
+ for i..sites.len:
+  site=sites[i]
+  if site.fi>=ctx.files.len { *err="package_audit_site_file";return false}
+  for j in first[site.mid]..first[site.mid+1]:
+   grant=&ctx.grants[j]
+   if paths[site.fi].len==0: paths[site.fi]=_site_file(sp,ctx.files[site.fi].path)
+   rows.push(Row{
+    package=sp.dup(grant.name.as_str())
+    capability=pkg_policy.cap_name(site.cap)
+    function=sp.dup(site.function)
+    file=paths[site.fi]
+    line=site.line
+    granted=(grant.caps&site.cap)!=0
+   })
+ true
+
+_site_file(sp *Pool,file str) str uses alloc mem io:
+ win=source_path.volume(file)!=0
+ use scratch=pool_new()
+ source=load.discover_manifest(&scratch,source_path.parent(file,win),win)
+ if source.found&&pkg_cache.path_within(file,source.root): return pkg_paths.relative(sp,source.root,file)
+ sp.dup(file)

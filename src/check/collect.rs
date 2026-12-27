@@ -91,6 +91,7 @@ pub(super) struct Checker<'a> {
     pub len_sites: FxMap<usize, (Span, &'static str)>,
     pub fn_pointer_hints: FxSet<(FnId, ExprId)>,
     pub std_recv_mem_sites: FxMap<usize, ExprId>,
+    pub trusted_mem: FxMap<usize, Span>,
     pub forever_loops: FxSet<StmtId>,
     pub stmt_var_ty: HashMap<StmtId, TyId>,
     pub drops: destruction::Destructors,
@@ -133,7 +134,7 @@ pub fn check_with_opts(program: Program, sm: &SourceMap, diags: &mut DiagBag, op
         rejected_consts: FxMap::default(),
         expr_ty: Vec::new(), expr_has_err: Vec::new(), expr_err: FxMap::default(),
         expr_res: FxMap::default(), call_arg_order: HashMap::new(),
-        len_sites: FxMap::default(), std_recv_mem_sites: FxMap::default(),
+        len_sites: FxMap::default(), std_recv_mem_sites: FxMap::default(), trusted_mem: FxMap::default(),
         fn_pointer_hints: FxSet::default(),
         loop_break: false, forever_loops: FxSet::default(),
         drops: destruction::Destructors::default(),
@@ -198,7 +199,7 @@ pub fn check_with_opts(program: Program, sm: &SourceMap, diags: &mut DiagBag, op
         thread_substs,
         stmt_var_ty: c.stmt_var_ty, stmt_close: c.stmt_close, stmt_with_key: c.stmt_with_key, vtables: c.vtables,
         expr_iface_box: c.expr_iface_box, docs: c.docs, erased_generated: c.erased.generated, legacy_safety_runs: c.legacy_safety_runs,
-        program: Program { arena, modules },
+        trusted_mem: c.trusted_mem, program: Program { arena, modules },
     }
 }
 

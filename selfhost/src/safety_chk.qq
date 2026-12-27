@@ -272,10 +272,12 @@ is_foreign_std_field_target(sm *Sema, from_m, target uint) bool uses alloc mem:
   else: return false
  false
 
+pkg const MEM_STD_RECV=8 as byte
 note_std_recv_mem(sm *Sema, fid, cur_glob, recv uint) uses alloc mem io:
  if fid != NO:
   if is_foreign_std_field_target(sm, sm.fns[fid].module, recv):
    sm.fns[fid].inf_eff |= EFF_MEM
+   sm.einfo[recv].mem_ops|=MEM_STD_RECV
    if !sm.std_recv_mem.has(fid): sm.std_recv_mem.set(fid, recv)
  elif cur_glob != NO && cur_glob < sm.globals.len:
   g = sm.globals[cur_glob]

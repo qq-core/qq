@@ -1,0 +1,73 @@
+/// Group reachable dependency operations by package and capability.
+import pkg_audit_rows.*
+
+_compare(a,b const *Row) int:
+ c=str.cmp(a.package,b.package)
+ if c!=0: return c
+ c=str.cmp(a.capability,b.capability)
+ if c!=0: return c
+ c=str.cmp(a.file,b.file)
+ if c!=0: return c
+ if a.line!=b.line: return if a.line<b.line: -1 else: 1
+ str.cmp(a.function,b.function)
+
+_header(sb *Buf,r const *Row,as_json bool) uses alloc:
+ if as_json:
+  sb.push("{\"package\":")
+  json.push_str(sb,r.package)
+  sb.push(",\"capability\":")
+  json.push_str(sb,r.capability)
+  sb.push(",\"required_by\":[")
+ else:
+  pool.push_term_esc(sb,r.package)
+  sb.push_byte(' ')
+  sb.push(r.capability)
+  sb.push(if r.granted: " (granted)\n" else: " (missing grant)\n")
+
+_site(sb *Buf,r const *Row,as_json bool) uses alloc:
+ if as_json:
+  sb.push("{\"function\":")
+  json.push_str(sb,r.function)
+  sb.push(",\"file\":")
+  json.push_str(sb,r.file)
+  sb.push(",\"line\":")
+  sb.push_u64(r.line)
+  sb.push_byte('}')
+ else:
+  sb.push("  ")
+  pool.push_term_esc(sb,r.file)
+  sb.push_byte(':')
+  sb.push_u64(r.line)
+  sb.push("  ")
+  pool.push_term_esc(sb,r.function)
+  sb.push_byte('\n')
+
+// Several typed operations can share one public source line, as can
+// instantiations of the same generic. Collapse only identical public rows.
+_render(rows *Vec<Row>,sb *Buf,as_json bool) uses alloc:
+ rows.sort_by(|a,b|_compare(a,b))
+ if as_json: sb.push_byte('[')
+ elif rows.len==0: sb.push("No package capabilities required.\n")
+ for i..rows.len:
+  r=&rows[i]
+  first=i==0||rows[i-1].package!=r.package||rows[i-1].capability!=r.capability
+  if first:
+   if as_json&&i>0: sb.push("]},")
+   _header(sb,r,as_json)
+  else:
+   prev=&rows[i-1]
+   if r.line==prev.line&&r.file==prev.file&&r.function==prev.function: continue
+   if as_json: sb.push_byte(',')
+  _site(sb,r,as_json)
+ if as_json:
+  if rows.len!=0: sb.push("]}")
+  sb.push("]\n")
+
+pkg run(sp *pool.Pool,project str,as_json bool) int uses alloc mem io state:
+ use rows=vec.new<Row>()
+ err=""
+ if !pkg_audit_rows.collect(sp,project,&rows,&err): return pkg_cache.print_err(err,as_json,1)
+ use sb=str.buf_new()
+ _render(&rows,&sb,as_json)
+ io.print(sb.as_str())
+ 0

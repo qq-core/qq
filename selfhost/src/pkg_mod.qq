@@ -1,8 +1,8 @@
-/// Package commands (`get`, `add`, `rm`, `sync`, `tidy`, `list`, `pkg-verify`, `cache`, `info`, `vendor`, `why`).
+/// Parse package commands and resolve the current project.
 
 import pkg_graph; import pkg_link; import pkg_lock.*; import pkg_manifest.*; import pkg_manifest_edit; import pkg_semver; import pkg_vendor; import pkg_workspace; import pool.*
 is_pkg_cmd(cmd str) bool:
- cmd in "get", "add", "rm", "sync", "tidy", "list", "pkg-verify", "cache", "info", "why", "vendor"
+ cmd in "get","add","rm","sync","tidy","list","pkg-audit","pkg-verify","cache","info","why","vendor"
 
 _print_err(msg str, as_json bool) int uses io alloc: pkg_cache.print_err(msg, as_json, 1)
 
@@ -39,7 +39,7 @@ _run(sp *Pool, cmd str, st uint, n uint) int uses io alloc mem state:
   if pos.len>1: return _print_err(join2(sp,"unexpected_arg:",pos[1]),as_json)
   sub = if pos.len > 0: pos[0] else: "dir"
   return pkg_cache.cmd_cache(sp, sub, as_json)
- if pos.len>0 && cmd in "sync","tidy","list","pkg-verify","vendor":
+ if pos.len>0&&cmd in "sync","tidy","list","pkg-audit","pkg-verify","vendor":
   return _print_err(join2(sp,"unexpected_arg:",pos[0]),as_json)
  err = ""
  workspace = pkg_workspace.discover_workspace(sp,".",&err)
@@ -52,6 +52,7 @@ _run(sp *Pool, cmd str, st uint, n uint) int uses io alloc mem state:
   root=workspace
   if !pkg_workspace.is_member(sp,root,project,&err): return _print_err(err,as_json)
  if root.len == 0: return _print_err(err, as_json)
+ if cmd=="pkg-audit": return cli_pkg_audit.run(sp,project,as_json)
  if add || cmd=="rm": return _edit(sp,root,project,&pos,add,dev,alias,dry,has_allow,allow_mask,as_json)
  if cmd == "sync": return _cmd_sync(sp, root, true, has_allow, allow_mask, as_json, locked)
  if cmd == "tidy": return _cmd_sync(sp, root, false, has_allow, allow_mask, as_json)

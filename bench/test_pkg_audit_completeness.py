@@ -138,9 +138,11 @@ def main() -> None:
     _denied(old, new, 'import std/time\nprobe(d time.Dur = time.Instant{ns=0}.elapsed()) time.Dur: d\n', "io", compile_check=False)
 
     # The grant filter and the lock summary see the same lexical binding.
-    for expr in ("*p", "p[0]", "p[..1].len"):
+    _pure(None, new, "_read(p const *uint) uint: *p\n_write(p *uint, n uint): *p=n\n")
+    for expr in ("p[0]", "p[..1].len"):
         _denied(None, new, f"_read(p *uint) uint: {expr}\n", "mem")
     _denied(None, new, "_read(p *uint) uint!bad(uint): fail bad(trust { *p })\n", "mem trust")
+    _denied(None, new, "_read(p *uint) uint!bad(uint): fail bad(trust { p[0] })\n", "mem trust")
     _denied(None, new, "_read(n uint) uint!bad(uint):\n n>0 else fail bad(sys_hash_seed())\n n\n", "io")
     _pure(None, new, "import std/mem as self\nstruct Row: n int\nRow.cmp(a,b,n uint) int: self.n\n"
                      "Row.read() int:\n f=|| self.cmp(0,0,0)\n f()\n")

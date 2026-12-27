@@ -282,6 +282,7 @@ pub struct Checked {
     /// Per-module import alias table: `(module_idx, alias) -> target_module_idx`.
     exports: reexport::Exports,
     pub mod_aliases: HashMap<(usize, String), usize>,
+    pub(crate) trusted_mem: fx::FxMap<usize, Span>,
     pub expr_ty: HashMap<ExprId, TyId>,
     pub expr_err: HashMap<ExprId, ErrSet>,
     pub expr_res: HashMap<ExprId, ExprRes>,

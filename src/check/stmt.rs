@@ -139,7 +139,14 @@ impl Checker<'_> {
             let is_t = i + 1 == stmts.len();
             ctx.in_inf_ret_tail = saved_inf && is_t;
             ctx.tail_mode = if !is_t { MODE_VAL } else if tail_exp.is_none() { saved_mode | super::expr::MODE_PEER } else { saved_mode };
+            let before = ctx.used_effects;
             last = self.check_stmt(arena, ctx, sid, is_t.then_some(tail_exp).flatten(), &stmts[..i]);
+            // A trust block masks mem on exit. Preserve its first resolved requirement for package grants.
+            if ctx.in_trust && ctx.report && !ctx.in_probe && ctx.used_effects.diff(before).0 & Effects::MEM.0 != 0
+                && !self.modules[ctx.module].is_std
+            {
+                self.trusted_mem.entry(ctx.module).or_insert_with(|| arena.get_stmt(sid).1);
+            }
             if is_t && (saved_inf || tail_exp.is_some() || ctx.discard_tail) && matches!(self.types.get(last), Ty::Closure { .. }) { self.closure_tail(arena, ctx, sid, last, tail_exp.is_none()); }
         }
         ctx.withs.truncate(saved_withs); (ctx.in_inf_ret_tail, ctx.tail_mode) = (saved_inf, saved_mode);

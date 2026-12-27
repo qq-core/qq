@@ -372,10 +372,11 @@ check_trust(fc *FnCtx, s, n, tail_exp uint, is_arena bool) uint uses alloc mem i
 check_block(fc *FnCtx, s uint, n uint, tail_exp uint) uint uses alloc mem io:
  sw = fc.withs.len; si = fc.in_inf_ret_tail; saved = fc.tail_mode; last = T_VOID
  for i..n:
-  it = i + 1 == n; fc.in_inf_ret_tail = si && it
+  it=i+1==n;fc.in_inf_ret_tail=si&&it;sid=fc.sm.ctx.ids[s+i];prior=fc.eff
   fc.tail_mode = if !it: 0 elif tail_exp==NO: saved | cexpr.MODE_PEER else: saved
-  last = check_stmt(fc, fc.sm.ctx.ids[s + i], if it: tail_exp else: NO, s, i)
-  if it && (si || tail_exp!=NO || fc.discard_tail) && fc.sm.tys[last].kind==K_CLOSURE: closure.save_tail(fc,fc.sm.ctx.ids[s+i],last,tail_exp==NO)
+  last=check_stmt(fc,sid,if it: tail_exp else: NO,s,i)
+  if fc.in_trust&&((fc.in_fp&&i==0)||((fc.eff&EFF_MEM)!=0&&(prior&EFF_MEM)==0)): pkg_policy.trusted_mem(fc,sid)
+  if it&&(si||tail_exp!=NO||fc.discard_tail)&&fc.sm.tys[last].kind==K_CLOSURE: closure.save_tail(fc,sid,last,tail_exp==NO)
  fc.in_inf_ret_tail = si; fc.tail_mode = saved; fc.withs.len = sw; last
 
 check_stmt(fc *FnCtx, sid uint, tail_exp uint, s uint=0, n uint=0) uint uses alloc mem io:

@@ -264,7 +264,7 @@ _aw_e(w *AuditW, id, d uint) uses alloc:
  if id == NO || id >= w.ctx.exprs.len || w.err.len > 0: return
  if d > 256 { w.err = "audit_depth"; return }
  ex = w.ctx.exprs[id]; k = ex.kind
- if k==EK_DEREF || ((k in EK_INDEX,EK_SLICE) && (w.sites[id] in peer_refs.RAW_PTR,peer_refs.LOCAL_PTR)): w.mask |= EFF_MEM
+ if (k in EK_INDEX,EK_SLICE)&&(w.sites[id] in peer_refs.RAW_PTR,peer_refs.LOCAL_PTR): w.mask|=EFF_MEM
  if k == EK_UNARY: _aw_e(w, ex.b, d + 1)
  elif k == EK_CAST { _aw_ty(w, ex.a, 0); _aw_e(w, ex.b, d + 1) }
  elif k == EK_BINARY { _aw_e(w, ex.b, d + 1); _aw_e(w, ex.c, d + 1) }

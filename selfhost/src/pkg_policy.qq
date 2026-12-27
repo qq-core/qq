@@ -105,24 +105,24 @@ pkg Policy.add(sp *Pool,name,raw str,err *str) bool uses alloc:
  true
 
 /// Keep grants separate from module visibility. Several names can mount one source.
-struct Grant: mid,caps uint, name Buf
+struct Grant: mid,caps uint,audit bool,name Buf
 Grant.close() uses alloc: name.close()
 
 struct _Root: path,name str
 
-_grant(ctx *Ctx,policy const *Policy,mi uint,name str,at *uint,plan *query_cache.Plan) uses alloc:
+_grant(ctx *Ctx,policy const *Policy,mi uint,name str,at *uint,plan *query_cache.Plan,audit bool) uses alloc:
  caps=policy.caps_for(name)
  if *at<ctx.grants.len:
   g=&ctx.grants[*at]
-  if g.mid==mi && g.caps==caps && g.name.as_str()==name { *at+=1; return }
+  if g.mid==mi&&g.caps==caps&&g.audit==audit&&g.name.as_str()==name { *at+=1;return}
   ctx.grants.truncate(*at)
  plan.changed=true
- ctx.grants.push(Grant{mid=mi =caps name=str.buf_from(name)})
+ ctx.grants.push(Grant{mid=mi =caps =audit name=str.buf_from(name)})
  *at+=1
 
 // Rebuild from all mounted names, including canonical duplicates that the
 // loader only parsed once. A path checkout belongs to its closest declared root.
-bind(ctx *Ctx,ps *load.PkgState,plan *query_cache.Plan) uses alloc mem io:
+bind(ctx *Ctx,ps *load.PkgState,plan *query_cache.Plan,audit bool=false) uses alloc mem io:
  if ps.deps.len==0 && ps.resolved.len==0:
   if ctx.grants.len>0 { ctx.grants.clear(); plan.changed=true }
   return
@@ -141,16 +141,17 @@ bind(ctx *Ctx,ps *load.PkgState,plan *query_cache.Plan) uses alloc mem io:
   before=at
   for i..ps.resolved.len:
    if pkg_cache.path_within(path,ps.resolved[i].src_canon):
-    _grant(ctx,&ps.policy,mi,ps.pkgs[i].name,&at,plan)
+    _grant(ctx,&ps.policy,mi,ps.pkgs[i].name,&at,plan,audit)
   if at!=before { loaded.set(path,1); continue }
   best=0
   for root in local:
    if root.path.len>best && pkg_cache.path_within(path,root.path): best=root.path.len
   if best>0:
    for root in local:
-    if root.path.len==best && pkg_cache.path_within(path,root.path): _grant(ctx,&ps.policy,mi,root.name,&at,plan)
+    if root.path.len==best&&pkg_cache.path_within(path,root.path): _grant(ctx,&ps.policy,mi,root.name,&at,plan,audit)
  // A warm load can drop the last import or an alias of an earlier module.
  if at<ctx.grants.len { ctx.grants.truncate(at); plan.changed=true }
+ if audit: return
  policy=_SourcePolicy{grants=&ps.policy inputs=pkg_forward.Sources{pins=&ps.pkgs project=ps}}
  sdk=_new_sdk(ps.pkgs.len)
  _check_ast(ctx,&sdk)
@@ -319,7 +320,6 @@ _scan(sdk *_Sdk,ctx const *Ctx,md Mod,file str,allow uint,inputs ?pkg_forward.So
   ex=ctx.exprs[i]
   if ex.kind==EK_TRUST && (allow & CAP_TRUST)==0: return _owner(ctx,md,CAP_TRUST,file,ex.line,ex.col)
   if !need_mem && !need_mmio: continue
-  if need_mem && ex.kind==EK_DEREF: return _owner(ctx,md,CAP_MEM,file,ex.line,ex.col)
   if !(ex.kind in EK_INDEX,EK_SLICE,EK_CALL): continue
   if sites.len==0: sites=peer_refs.bindings(ctx,md,first,end-first)
   b=sites[i-first]
@@ -415,22 +415,43 @@ _check_ast(ctx *Ctx,sdk *_Sdk) uses alloc mem io:
   err_code(ctx,"E105",m.file,hit.line,hit.col,ctx.sp.dup(msg))
   return
 
+// bind appends all aliases of a module consecutively, in module order.
+pkg grant_offsets(ctx const *Ctx,first *Vec<uint>):
+ for i..ctx.grants.len: first[ctx.grants[i].mid+1]++
+ for i..ctx.mods.len: first[i+1]+=first[i]
+
 // Inferred effects include pointer access, implicit drops and specialised code.
 // An extern grant does not authorise additional memory operations.
 check_sema(sm *Sema) uses alloc mem io:
  ctx=sm.ctx
  if ctx.grants.len==0: return
- first=vec.zeros<uint>(ctx.mods.len+1)
- for i..ctx.grants.len: first[ctx.grants[i].mid+1]++
- for i..ctx.mods.len: first[i+1]+=first[i]
+ use first=vec.zeros<uint>(ctx.mods.len+1)
+ grant_offsets(ctx,&first)
  for fi..sm.fns.len:
   f=sm.fns[fi]
   if f.module>=ctx.mods.len: continue
   for i in first[f.module]..first[f.module+1]:
    g=&ctx.grants[i]
+   if g.audit: continue
    cap=if (f.has_trust||f.has_arena_trust) && (g.caps&CAP_TRUST)==0: CAP_TRUST elif (f.inf_eff&EFF_MEM)!=0 && (g.caps&CAP_MEM)==0: CAP_MEM elif (f.inf_eff&EFF_MMIO)!=0 && (g.caps&CAP_MMIO)==0: CAP_MMIO else: 0
    if cap==0: continue
    hit=Finding{=cap file=path_base(ctx.files[f.file].path) line=f.line col=f.col sym=safety_util.fn_disp(sm,f)}
    use sp=pool_new(); msg=_fmt_violation(&sp,g.name.as_str(),g.caps,hit)
    err_code(ctx,"E105",f.file,f.line,f.col,ctx.sp.dup(msg))
    return
+
+// A trust block masks mem from the caller. Check the operation while
+// its effect and statement site are still available to the package rule.
+pkg trusted_mem(fc *chk.FnCtx,sid uint) uses alloc mem io:
+ ctx=fc.sm.ctx
+ if ctx.grants.len==0||fc.in_probe||!fc.report||ctx.errs!=0: return
+ for i..ctx.grants.len:
+  g=&ctx.grants[i]
+  if g.mid!=fc.module||g.audit||(g.caps&CAP_MEM)!=0: continue
+  if fc.in_fp {fc.need_rep=true;return}
+  st=ctx.stmts[sid]
+  hit=_owner(ctx,ctx.mods[g.mid],CAP_MEM,path_base(ctx.files[st.file].path),st.line,st.col)
+  use sp=pool_new()
+  msg=_fmt_violation(&sp,g.name.as_str(),g.caps,hit)
+  err_code(ctx,"E105",st.file,st.line,st.col,ctx.sp.dup(msg))
+  return

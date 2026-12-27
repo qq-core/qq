@@ -27,6 +27,7 @@ struct _Walk:
  fn_live, glob_live, ext_live *Vec<bool>
  wl *Vec<uint>
  pending *Vec<audit.Pending>
+ sites ?*pkg_audit_sites.Recorder
 
 _mark_fn(w *_Walk, fid uint) uses alloc:
  if fid < w.fn_live.len && !w.fn_live[fid] { w.fn_live[fid] = true; w.wl.push(fid) }
@@ -34,58 +35,126 @@ _mark_fn(w *_Walk, fid uint) uses alloc:
 _mark_glob(w *_Walk, gi uint) uses alloc:
  if gi < w.glob_live.len && !w.glob_live[gi]:
   w.glob_live[gi] = true
-  _walk_e(w, w.sm.globals[gi].val, 0)
+  w.wl.push(w.fn_live.len+gi)
 
 _mark_ext(w *_Walk, xid uint) uses alloc:
  if xid < w.ext_live.len && !w.ext_live[xid]:
   w.ext_live[xid] = true
-  ex = w.sm.externs[xid]; ctx const *Ctx = w.sm.ctx
-  for i..ex.req_n: _walk_e(w, ctx.ids[ex.req_s + i], 0)
-  for i..ex.ens_n: _walk_e(w, ctx.ids[ex.ens_s + i], 0)
+  w.wl.push(w.fn_live.len+w.glob_live.len+xid)
 
-_walk_if(w *_Walk, id, d uint) uses alloc:
- ctx const *Ctx = w.sm.ctx
- if id >= ctx.ifs.len: return
- df = &ctx.ifs[id]; _walk_e(w, df.cond, d + 1); _walk_ss(w, df.th_s, df.th_n, d + 1)
- for i..df.el_n { el = &ctx.elifs[df.el_s + i]; _walk_e(w, el.cond, d + 1); _walk_ss(w, el.b_s, el.b_n, d + 1) }
- _walk_ss(w, df.eb_s, df.eb_n, d + 1)
+// Follow the same resolved cleanup actions as code generation. The function
+// summary also includes actions in branches that a constant guard excluded.
+_local_drop(w *_Walk,r *pkg_audit_sites.Recorder,lid uint) uses alloc:
+ ld=drop_plan.loc_drop(r.fc.sm,r.fc.fn_id,lid)
+ if ld.kind!=drop_plan.DROP_NONE: _mark_fn(w,ld.cfid)
 
-_walk_match(w *_Walk, scrut, a_s, a_n, d uint) uses alloc:
+_unpacked(w *_Walk,sm *Sema,sid uint) uses alloc:
+ start,n=drop_plan.unp_drops_of(sm,sid)
+ for i..n: _mark_fn(w,sm.drops.unp_drops[start+i].cfid)
+
+_stmt_drops(w *_Walk,r *pkg_audit_sites.Recorder,sid uint) uses alloc:
+ sm=r.fc.sm
+ if !drop_plan.fn_has_drops(sm,r.fc.fn_id)||sid>=sm.sinfo.len: return
+ st=sm.ctx.stmts[sid];si=sm.sinfo[sid]
+ if st.kind==SK_UNPACK:
+  _unpacked(w,sm,sid)
+  if si.var_id!=NO:
+   for j..si.extra:
+    if sm.unpack_new(si,j): _local_drop(w,r,sm.tids[si.var_id+j])
+    else: _mark_fn(w,drop_plan.rep_act(sm,sid,j).cfid)
+ elif st.kind==SK_ASSIGN&&!si.is_new: _mark_fn(w,drop_plan.rep_act(sm,sid,0).cfid)
+ elif st.kind in SK_DECL,SK_ASSIGN,SK_WHILE: _local_drop(w,r,si.var_id)
+
+// An unknown guard keeps both successors. A known true arm ends the chain.
+_walk_if(w *_Walk,id,d uint) bool uses alloc mem io:
+ ctx const *Ctx=w.sm.ctx
+ if id>=ctx.ifs.len: return false
+ df=&ctx.ifs[id]
+ exits=true
+ for i..df.el_n+1:
+  cond=df.cond
+  s=df.th_s
+  n=df.th_n
+  if i>0:
+   el=&ctx.elifs[df.el_s+i-1]
+   cond=el.cond
+   s=el.b_s
+   n=el.b_n
+  truth=_walk_e(w,cond,d+1)
+  if truth??true:
+   if r=w.sites:
+    if i==0&&df.has_bind: _local_drop(w,r,w.sm.if_var[id])
+    elif i>0&&ctx.elifs[df.el_s+i-1].has_bind: _local_drop(w,r,w.sm.elif_var[df.el_s+i-1])
+   if !_walk_ss(w,s,n,d+1): exits=false
+  if truth??false: return exits
+ _walk_ss(w,df.eb_s,df.eb_n,d+1)&&exits
+
+_walk_match(w *_Walk,scrut,a_s,a_n,d uint) uses alloc mem io:
  ctx const *Ctx = w.sm.ctx; _walk_e(w, scrut, d + 1)
- for i..a_n { ar = &ctx.arms[a_s + i]; _walk_ss(w, ar.b_s, ar.b_n, d + 1) }
+ for i..a_n:
+  ar=&ctx.arms[a_s+i]
+  if r=w.sites:
+   _unpacked(w,r.fc.sm,drop_plan.MATCH_UNP_TAG|(a_s+i))
+   for j..ar.p_n:
+    pi=w.sm.pinfo[ar.p_s+j]
+    for k..pi.b_n: _local_drop(w,r,w.sm.pbinds[pi.b_s+k].var_id)
+  _walk_ss(w,ar.b_s,ar.b_n,d+1)
 
-_walk_ss(w *_Walk, s, n, d uint) uses alloc:
- if d >= audit.WALK_DEPTH { if n > 0: w.pending.push(audit.Pending{s,n}); return }
+_walk_ss(w *_Walk,s,n,d uint) bool uses alloc mem io:
+ if d>=audit.WALK_DEPTH {if n > 0: w.pending.push(audit.Pending{s,n});return false}
  sm = w.sm; ctx const *Ctx = sm.ctx
  for i..n:
-  if s + i >= ctx.ids.len: return
+  if s+i>=ctx.ids.len: return false
   sid = ctx.ids[s + i]
   if sid >= ctx.stmts.len: continue
   st = &ctx.stmts[sid]; k = st.kind
+  if r=w.sites {r.stmt(sid);_stmt_drops(w,r,sid)}
   if k in SK_EXPR, SK_INCDEC, SK_WITH: _walk_e(w, st.a, d + 1)
   elif k == SK_USE { _walk_e(w, st.a, d + 1); if sid < sm.sinfo.len && sm.sinfo[sid].extra != NO: _mark_fn(w, sm.sinfo[sid].extra) }
   elif k == SK_DECL { if st.b != NO: _walk_e(w, st.b, d + 1) }
   elif k == SK_UNPACK: _walk_e(w, st.c, d + 1)
   elif k == SK_ASSIGN { _walk_e(w, st.a, d + 1); _walk_e(w, st.c, d + 1) }
-  elif k == SK_RETURN { if st.a != NO: _walk_e(w, st.a, d + 1) }
-  elif k == SK_GUARD { _walk_e(w, st.a, d + 1); if st.b == GK_RETURN && st.c != NO: _walk_e(w, st.c, d + 1) }
-  elif k == SK_IF: _walk_if(w, st.a, d + 1)
-  elif k == SK_WHILE { _walk_e(w, st.a, d + 1); for q..st.f { _walk_e(w, ctx.ids[st.e + q], d + 1) }; _walk_ss(w, st.b, st.c, d + 1) }
-  elif k in SK_FOR_RANGE, SK_FOR_ITER:
-   _walk_e(w, st.a, d + 1)
-   if st.b != NO: _walk_e(w, st.b, d + 1)
-   if k == SK_FOR_RANGE && st.filter != NO: _walk_e(w, st.filter as uint, d + 1)
+  elif k in SK_RETURN,SK_FAIL {if st.a!=NO: _walk_e(w,st.a,d+1)}
+  elif k==SK_GUARD:
+   truth=_walk_e(w,st.a,d+1)
+   if !(truth??false)&&(st.b in GK_RETURN,GK_FAIL)&&st.c!=NO: _walk_e(w,st.c,d+1)
+   if !(truth??true): return true
+  elif k==SK_IF:
+   if _walk_if(w,st.a,d+1): return true
+   continue
+  elif k==SK_WHILE:
+   cond=_walk_e(w,st.a,d+1)
+   for q..st.f: _walk_e(w,ctx.ids[st.e+q],d+1)
+   if cond??true: _walk_ss(w,st.b,st.c,d+1)
+  elif k in SK_FOR_RANGE,SK_FOR_ITER:
+   _walk_e(w,st.a,d+1)
+   if k==SK_FOR_RANGE: _walk_e(w,st.b,d+1)
+   filter=if k==SK_FOR_RANGE: st.filter as uint else: st.b
+   if filter!=NO&&!(_walk_e(w,filter,d+1)??true): continue
    for q..st.f: _walk_e(w, ctx.ids[st.e + q], d + 1)
    _walk_ss(w, st.c, st.d, d + 1)
   elif k == SK_MATCH: _walk_match(w, st.a, st.b, st.c, d + 1)
-  elif k in SK_DEFER, SK_TRUST: _walk_ss(w, st.a, st.b, d + 1)
+  elif k in SK_DEFER,SK_TRUST:
+   if _walk_ss(w,st.a,st.b,d+1)&&k==SK_TRUST: return true
+   continue
+  if r=w.sites: if safety_util.block_exits(r.fc.sm,s+i,1): return true
+ false
 
-_walk_e(w *_Walk, id, d uint) uses alloc:
+// Carry audit truth in this walk. Safety reports keep visiting both arms.
+_walk_e(w *_Walk,id,d uint) ?bool uses alloc mem io:
  sm = w.sm; ctx const *Ctx = sm.ctx
- if id == NO || id >= ctx.exprs.len: return
- if d >= audit.WALK_DEPTH { w.pending.push(audit.Pending{id,NO}); return }
+ if id==NO||id>=ctx.exprs.len: return none
+ if d>=audit.WALK_DEPTH {w.pending.push(audit.Pending{id,NO});return none}
  if id < sm.einfo.len:
-  ei = sm.einfo[id]; rk = ei.rk
+  ei=sm.einfo[id];rk=ei.rk
+  if r=w.sites:
+   // Layout queries resolve to constants and do not evaluate their operands.
+   if rk==RK_CONST:
+    if ei.ty==T_BOOL: return ei.r1!=0
+    return none
+   r.expr(id)
+   action=drop_plan.temp_action(r.fc.sm,id)
+   if (action & drop_plan.TEMP_NO_SKIP)==0: _mark_fn(w,action & ~(drop_plan.TEMP_DISCARD|drop_plan.TEMP_GUARD|drop_plan.TEMP_INDEX))
   if rk in RK_FN, RK_METHOD, RK_FNVAL, RK_CLOSURE: _mark_fn(w, ei.r1)
   elif rk == RK_EXTERN: _mark_ext(w, ei.r1)
   elif rk == RK_BUILTIN && ei.r1 == BI_DROP_VAL && ei.r2 != NO: _mark_fn(w, ei.r2)
@@ -95,15 +164,31 @@ _walk_e(w *_Walk, id, d uint) uses alloc:
    ii = sm.iimpls[ei.iface_impl]
    for k..ii.fids_n: _mark_fn(w, sm.tids[ii.fids_s + k])
  ex = &ctx.exprs[id]; k = ex.kind
- if k in EK_UNARY, EK_CAST: _walk_e(w, ex.b, d + 1)
- elif k == EK_BINARY { _walk_e(w, ex.b, d + 1); _walk_e(w, ex.c, d + 1) }
+ if k in EK_UNARY,EK_CAST:
+  inner=_walk_e(w,ex.b,d+1)
+  if k==EK_UNARY&&ex.a==UO_NOT: if b=inner: return !b
+ elif k==EK_BINARY:
+  left=_walk_e(w,ex.b,d+1)
+  if ex.a in BO_LAND,BO_LOR:
+   on=ex.a==BO_LAND
+   if b=left: if b!=on: return left
+   return scfg_lower_util.logical_truth(left,_walk_e(w,ex.c,d+1),on)
+  _walk_e(w,ex.c,d+1)
  elif k in EK_INDEX, EK_COALESCE { _walk_e(w, ex.a, d + 1); _walk_e(w, ex.b, d + 1) }
  elif k in EK_ADDROF, EK_DEREF, EK_FIELD, EK_TRY, EK_GENERIC_REF: _walk_e(w, ex.a, d + 1)
  elif k == EK_SLICE { _walk_e(w, ex.a, d + 1); if ex.b != NO: _walk_e(w, ex.b, d + 1); if ex.c != NO: _walk_e(w, ex.c, d + 1) }
- elif k == EK_CALL { _walk_e(w, ex.a, d + 1); for i..ex.ival { _walk_e(w, ctx.cargs[ex.d + i].val, d + 1) } }
+ elif k==EK_CALL:
+  _walk_e(w,ex.a,d+1)
+  for i..ex.ival:
+   ca=ctx.cargs[ex.d+i]
+   if ca.is_def: if r=w.sites {r.default_arg(ex.a,ca.val);continue}
+   _walk_e(w,ca.val,d+1)
  elif k in EK_CHAINED, EK_ARRAY { for i..ex.b: _walk_e(w, ctx.ids[ex.a + i], d + 1) }
  elif k == EK_FSTR:
-  if id < sm.einfo.len { ei2 = sm.einfo[id]; _mark_fn(w, ei2.r1); for i..ei2.ord_n: _mark_fn(w, sm.tids[ei2.ord_s + i]) }
+  if id < sm.einfo.len:
+   ei2=sm.einfo[id]
+   if ei2.r3!=fstr.FSTR_STACK: _mark_fn(w,ei2.r1)
+   for i..ei2.ord_n: _mark_fn(w,sm.tids[ei2.ord_s+i])
   for i..ex.c { pe = ctx.ids[ex.a + i]; if pe != NO: _walk_e(w, pe, d + 1) }
  elif k == EK_IN { _walk_e(w, ex.a, d + 1); for i..ex.c: _walk_e(w, ctx.ids[ex.b + i], d + 1) }
  elif k == EK_STRUCT { for i..ex.c: _walk_e(w, ctx.lfields[ex.b + i].val, d + 1) }
@@ -111,15 +196,24 @@ _walk_e(w *_Walk, id, d uint) uses alloc:
  elif k == EK_MATCH: _walk_match(w, ex.a, ex.b, ex.c, d + 1)
  elif k == EK_TRUST: _walk_ss(w, ex.a, ex.b, d + 1)
  elif k == EK_CATCH { _walk_e(w, ex.a, d + 1); for i..ex.c { ca = &ctx.carms[ex.b + i]; _walk_ss(w, ca.b_s, ca.b_n, d + 1) } }
+ if w.sites!=none&&k==EK_BOOL: return ex.flag
+ none
 
-_walk_fn(w *_Walk, fid uint, walk_defs bool) uses alloc:
+_walk_fn(w *_Walk,fid uint,walk_defs bool) uses alloc mem io:
  sm = w.sm; ctx const *Ctx = sm.ctx; f = sm.fns[fid]
  if walk_defs:
   for pi..f.par_n { def = sm.fparams[f.par_s + pi].def_e; if def != NO: _walk_e(w, def, 0) }
  for i..f.req_n: _walk_e(w, ctx.ids[f.req_s + i], 0)
  for i..f.ens_n: _walk_e(w, ctx.ids[f.ens_s + i], 0)
  _walk_ss(w, f.body_s, f.body_n, 0)
- if fid < sm.drops.fn_cf_n.len { for k..sm.drops.fn_cf_n[fid]: _mark_fn(w, sm.drops.fn_cfs[sm.drops.fn_cf_s[fid] + k]) }
+ if r=w.sites:
+  hi=drop_plan.helper_idx(r.fc.sm,fid)
+  if hi!=NO:
+   for k..sm.drops.h_cn[hi]: _mark_fn(w,sm.drops.h_cp[sm.drops.h_cs[hi]+k])
+  elif drop_plan.fn_has_drops(r.fc.sm,fid):
+   base,n=drop_plan.fn_locs(r.fc.sm,fid)
+   for lid..n: if sm.drops.loc_drops[base+lid].is_param: _local_drop(w,r,lid)
+ elif fid < sm.drops.fn_cf_n.len {for k..sm.drops.fn_cf_n[fid]: _mark_fn(w,sm.drops.fn_cfs[sm.drops.fn_cf_s[fid]+k])}
 
 _mod_is_std(ctx const *Ctx, mi uint) bool:
  mi < ctx.mods.len && ctx.mods[mi].is_std
@@ -157,7 +251,8 @@ _decl_site(sp *Pool,ctx const *Ctx,mi,di uint,root_dir str,cnt audit.Counts) Tru
  mn=ctx.mods[mi].name
  head=if fd.recv.len>0: pool.join3(sp,mn,".",fd.recv) else: mn
  nm=if head.len>0: pool.join3(sp,head,".",fd.name) else: fd.name
- TrustSite{fn_name=nm file=_norm_file(ctx,sp,fd.file,std_mod,root_dir) line=fd.line trust_blocks=cnt.blocks() trust_arena=cnt.arena uses_mem=cnt.uses_mem>0 uses_mmio=cnt.uses_mmio>0 is_std=std_mod}
+ TrustSite{fn_name=nm file=_norm_file(ctx,sp,fd.file,std_mod,root_dir) line=fd.line
+  trust_blocks=cnt.blocks() trust_arena=cnt.arena uses_mem=cnt.uses_mem>0 uses_mmio=cnt.uses_mmio>0 is_std=std_mod}
 
 _merge(st *TrustSite,c audit.Counts):
  if c.blocks()>st.trust_blocks: st.trust_blocks=c.blocks()
@@ -200,7 +295,8 @@ _is_helper(sm const *Sema, fid uint) bool:
  sm.drops.h_fids.len > 0 && sm.drops.h_map.has(fid)
 
 /// Computes transitively reachable trust/mem sites and extern FFI symbols from entry points.
-collect(sp *Pool, sm const *Sema, files *Vec<str>, exports ?const *Vec<uint> = none) Axioms uses alloc mem io:
+collect(sp *Pool,sm const *Sema,files *Vec<str>,exports ?const *Vec<uint> =none,
+ sites ?*pkg_audit_sites.Recorder=none) Axioms uses alloc mem io:
  ctx const *Ctx = sm.ctx
  ax = Axioms{trust_sites=vec.new<TrustSite>() externs=vec.new<ExtSite>()}
  win = source_path.windows(files)
@@ -212,8 +308,8 @@ collect(sp *Pool, sm const *Sema, files *Vec<str>, exports ?const *Vec<uint> = n
  use ext_live = vec.zeros<bool>(ne)
  use wl = vec.with_cap<uint>(if nf < 32: 32 else: (nf >> 2) + 8)
  use pending = vec.new<audit.Pending>()
- w = _Walk{=sm fn_live=&fn_live glob_live=&glob_live ext_live=&ext_live wl=&wl pending=&pending}
- use decl_slot = vec.zeros<uint>(ctx.fndecls.len + 1)
+ w=_Walk{=sm fn_live=&fn_live glob_live=&glob_live ext_live=&ext_live wl=&wl pending=&pending =sites}
+ use decl_slot=vec.zeros<uint>(if sites==none: ctx.fndecls.len+1 else: 0)
  use counter=audit.AW{=ctx separate_lambdas=true}
  has_main = sm.main_fn != NO
  if has_main: _mark_fn(&w, sm.main_fn)
@@ -224,7 +320,7 @@ collect(sp *Pool, sm const *Sema, files *Vec<str>, exports ?const *Vec<uint> = n
   for fid in lib.fids: _mark_fn(&w,fid)
   for xid in lib.xids: _mark_ext(&w,xid)
   for gi in lib.gids: _mark_glob(&w,gi)
-  for gt in lib.templates:
+  if sites==none: for gt in lib.templates:
    di=ctx.decls[gt.decl_idx].a
    counter.totals=audit.Counts{}
    audit.declaration(&counter,di)
@@ -232,7 +328,7 @@ collect(sp *Pool, sm const *Sema, files *Vec<str>, exports ?const *Vec<uint> = n
    if cnt.blocks()>0 || cnt.uses_mem>0 || cnt.uses_mmio>0:
     ax.trust_sites.push(_decl_site(sp,ctx,gt.module,di,root_dir,cnt))
     decl_slot[di+1]=ax.trust_sites.len
-  for lam in lib.lambdas:
+  if sites==none: for lam in lib.lambdas:
    e=ctx.exprs[lam.id]; counter.totals=audit.Counts{}
    audit.body(&counter,0,0,0,0,e.c,e.d)
    c=counter.totals
@@ -246,12 +342,20 @@ collect(sp *Pool, sm const *Sema, files *Vec<str>, exports ?const *Vec<uint> = n
  if entries = exports: for fid in *entries: _mark_fn(&w, fid)
  for gi..ng { if reach.startup(sm, gi): _mark_glob(&w, gi) }
  qi = 0
- // A deferred subtree can make more functions reachable.
- while qi < w.wl.len || w.pending.len > 0:
-  while qi < w.wl.len { _walk_fn(&w, w.wl[qi], !has_main); qi++ }
+ // Finish deferred subtrees before changing the source owner.
+ while qi < w.wl.len:
+  owner=w.wl[qi];qi++
+  if r=sites: r.begin(owner)
+  if owner < nf: _walk_fn(&w,owner,!has_main&&sites==none)
+  elif owner < nf+ng: _walk_e(&w,sm.globals[owner - nf].val,0)
+  else:
+   ex=sm.externs[owner - nf - ng]
+   for i..ex.req_n: _walk_e(&w,ctx.ids[ex.req_s+i],0)
+   for i..ex.ens_n: _walk_e(&w,ctx.ids[ex.ens_s+i],0)
   while part = w.pending.pop():
    if part.n == NO: _walk_e(&w, part.id, 0)
    else: _walk_ss(&w, part.id, part.n, 0)
+ if sites!=none: return ax
  for fid..nf:
   if !fn_live[fid] || _is_helper(sm, fid): continue
   f = sm.fns[fid]

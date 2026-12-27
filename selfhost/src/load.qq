@@ -309,10 +309,10 @@ _check_fields(cfg ScopeCfg, sc *Scope, ra *query_cache.RefAcc, m Mod, first peer
 
 struct Edit: path,before,after Buf
 Edit.close() uses alloc { path.close(); before.close(); after.close() }
-load_files(ctx *Ctx, files *Vec<str>,include_dev bool=false) bool uses alloc mem io: load_edits(ctx,files,[],include_dev)
-load_edits(ctx *Ctx,files const *Vec<str>,edits const []Edit,include_dev bool=false,test_source ?str=none) bool uses alloc mem io:
+load_files(ctx *Ctx,files *Vec<str>,include_dev bool=false,audit bool=false) bool uses alloc mem io: load_edits(ctx,files,[],include_dev,audit=audit)
+load_edits(ctx *Ctx,files const *Vec<str>,edits const []Edit,include_dev bool=false,test_source ?str=none,audit bool=false) bool uses alloc mem io:
  plan=query_cache.new(false)
- _load(ctx,files,edits,&plan,[],none,include_dev=include_dev,test_source=test_source)
+ _load(ctx,files,edits,&plan,[],none,include_dev=include_dev,test_source=test_source,audit=audit)
 /// Replay the same path, package and trust checks. Reuse only identical module inputs.
 load_plan(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,fresh ?const *Manifest=none) bool uses alloc mem io:
  _load(ctx,files,edits,plan,[],none,fresh)
@@ -334,7 +334,7 @@ _load_failure(ctx *Ctx,msg str,probe bool) bool uses alloc mem io:
 
 _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,docs const []load_overlay.Source,peers ?*Vec<str>,
  fresh ?const *Manifest=none,budget ?*load_overlay.Budget=none,include_dev bool=false,test_source ?str=none,
- snapshot ?*load_overlay.Snapshot=none,probe bool=false,peer_names ?const []str=none) bool uses alloc mem io:
+ snapshot ?*load_overlay.Snapshot=none,probe bool=false,peer_names ?const []str=none,audit bool=false) bool uses alloc mem io:
  count=0
  if !probe: plan.changed=false
  lsp=pool_new();dc=_dc_new();win=source_path.windows(files)
@@ -488,7 +488,7 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
    if ctx.imports[b.slot].target!=target { ctx.imports[b.slot].target=target; plan.changed=true }
    elif target==NO && str.starts_with(ctx.imports[b.slot].path,"std/"): plan.changed=true
  if ok && (ctx.errs==0 || docs.len>0): source_path.assign_origins(ctx,&lsp,&q,&seen_p,tstd_c,plan,test_source!=none)
- if ok && ctx.errs==0: pkg_policy.bind(ctx,&ps,plan)
+ if ok&&ctx.errs==0: pkg_policy.bind(ctx,&ps,plan,audit)
  if docs.len>0 && ps.deps.len>0: pkg_resolve.editor_roots(ctx,&ps)
  if out=peers: opened.publish(&ctx.sp,out)
  plan.locked=ps.has_lock || ps.deps.len!=0; ctx.sdk_module_hint=suggest.native_sdk_hint

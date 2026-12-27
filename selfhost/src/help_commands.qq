@@ -129,6 +129,8 @@ Set launch.program to a .qq source file. Optional args, cwd, stopOnEntry and tes
   "\nPreview checked source edits. Offsets are zero-based UTF-8 bytes. --write applies the plan with conditional rollback on failure.\n  ex: qq refactor extract src/main.qq 120 132 helper --dry-run --json\n",prefix=cli_refactor.USAGE}
  elif cmd=="update": Entry{cli_update.run,
   "\nCheck for or install an official qq release using the installer-owned sibling updater.\n  ex: qq update --check\n",prefix=cli_update.USAGE}
+ elif cmd=="pkg-audit": Entry{_pkg,
+  "usage: qq pkg-audit [--json]\nList reachable package capabilities and source sites. Text output also shows grants.\n  ex: qq pkg-audit --json\n"}
  else: _package(cmd)
 
 _package(cmd str) ?Entry:

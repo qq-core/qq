@@ -61,7 +61,7 @@ def check_help(qq, work, *, seed=False):
     assert run("help", "api", status=2).stderr == retired
     commands = ("build run test t d check c sigs s explain sym find std impact refs context x "
                 "map m verify v ownership cost safety audit doc fmt view init serve lsp update get "
-                "add rm sync tidy list pkg-verify cache info vendor why version guide bench "
+                "add rm sync tidy list pkg-verify pkg-audit cache info vendor why version guide bench "
                 "doctor lint refactor").split()
     advertised = {"help": "help"}
     for row in top.decode().splitlines()[1:]:

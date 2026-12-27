@@ -1,0 +1,148 @@
+/// Resolved capability origins for reachable functions, globals and foreign declarations.
+import ast.*;import tys.*;import pkg_policy.*
+
+pkg struct Site:
+ mid,fi,line,cap uint
+ function str
+
+pkg struct Recorder:
+ fc *chk.FnCtx
+ out *Vec<Site>
+ label,name str
+ labels *map.StrMap
+ first const *Vec<uint>
+ active bool
+
+_qualified(sm *Sema,mid uint,name str) str uses alloc:
+ mn=sm.ctx.mods[mid].name
+ if mn.len > 0: pool.join3(&sm.ctx.sp,mn,".",name) else: name
+
+Recorder._function(fid uint) str uses alloc mem:
+ sm=fc.sm
+ buf=str.buf_new()
+ cost.fn_name(sm,fid,&buf,labels)
+ sm.ctx.sp.take(&buf)
+
+Recorder._emit(fi,line,cap uint) uses alloc mem:
+ sm=fc.sm
+ if label.len==0:
+  label=if fc.fn_id!=NO: _function(fc.fn_id) else: _qualified(sm,fc.module,name)
+ out.push(Site{fc.module,fi,line,cap,label})
+
+Recorder._effects(fi,line,eff uint) uses alloc mem:
+ if (eff & EFF_MEM)!=0: _emit(fi,line,CAP_MEM)
+ if (eff & EFF_MMIO)!=0: _emit(fi,line,CAP_MMIO)
+
+Recorder._package(mid uint) bool:
+ mid < fc.sm.ctx.mods.len&&first[mid]<first[mid+1]
+
+// Local calls lead to their operation. An imported capability crosses a
+// package boundary at the call, where the caller needs its own grant.
+Recorder._boundary(mid uint) bool:
+ if mid==fc.module||mid>=fc.sm.ctx.mods.len: return false
+ if !_package(mid): return true
+ grants=&fc.sm.ctx.grants
+ grants[first[fc.module]].name.as_str()!=grants[first[mid]].name.as_str()
+
+// The reachability queue places globals after functions and externs after globals.
+pkg Recorder.begin(owner uint) uses alloc mem:
+ sm=fc.sm
+ active=false;label="";name="";fc.fn_id=NO
+ if owner < sm.fns.len:
+  if sm.fns[owner].erased_helper||drop_plan.is_helper(sm,owner): return
+  fc.fn_id=owner
+  fc.module=sm.fns[owner].module
+ elif owner < sm.fns.len+sm.globals.len:
+  g=sm.globals[owner - sm.fns.len]
+  fc.module=g.module;name=g.name
+ else:
+  xe=sm.externs[owner - sm.fns.len - sm.globals.len]
+  fc.module=xe.module;name=xe.name
+  if _package(fc.module):
+   _emit(xe.file,xe.line,CAP_EXTERN)
+   _effects(xe.file,xe.line,xe.eff)
+ active=_package(fc.module)
+
+_ptr(sm *Sema,id uint) bool:
+ id < sm.einfo.len&&sm.einfo[id].ty < sm.tys.len&&sm.is_ptr(sm.einfo[id].ty)
+
+pkg Recorder.stmt(sid uint) uses alloc mem:
+ if !active: return
+ sm=fc.sm;st=sm.ctx.stmts[sid];k=st.kind
+ if k==SK_TRUST: _emit(st.file,st.line,CAP_TRUST)
+ elif k==SK_DECL&&st.b==NO&&sid < sm.sinfo.len:
+  if safety_chk.has_no_empty_std(sm,fc.module,sm.sinfo[sid].var_ty,0): _emit(st.file,st.line,CAP_MEM)
+ elif k in SK_ASSIGN,SK_INCDEC:
+  arith=k==SK_INCDEC||(st.b in AO_ADD,AO_SUB)
+  if (arith&&_ptr(sm,st.a))||safety_chk.is_foreign_std_field_target(sm,fc.module,st.a):
+   _emit(st.file,st.line,CAP_MEM)
+
+_cast(sm *Sema,id uint) bool:
+ id < sm.einfo.len&&(sm.einfo[id].mem_ops & MEM_CAST)!=0
+
+// Materialized defaults are checked in the callee. The only allowed effect
+// in a constant default is the null pointer cast accepted by validate_fn_defaults.
+pkg Recorder.default_arg(callee,id uint) uses alloc mem:
+ sm=fc.sm;ex=sm.ctx.exprs[id]
+ if ex.kind!=EK_CAST||!_cast(sm,ex.b): return
+ fid=sm.einfo[callee].r1;mid=sm.fns[fid].module
+ if _package(mid):
+  out.push(Site{mid,ex.file,ex.line,CAP_MEM,_function(fid)})
+
+Recorder._call(ex Expr) uint:
+ sm=fc.sm
+ if ex.a>=sm.einfo.len: return 0
+ ce=sm.einfo[ex.a];rk=ce.rk
+ if rk==RK_EXTERN: return EFF_MEM|sm.externs[ce.r1].eff
+ if rk==RK_BUILTIN:
+  if ce.r1==BI_CAST&&ex.ival > 0&&_cast(sm,sm.ctx.cargs[ex.d].val): return EFF_MEM
+  return pkg_audit.builtin_effects(ce.r1)
+ if rk in RK_FN,RK_METHOD:
+  f=sm.fns[ce.r1]
+  if f.erased_helper&&owned.is_invoke(sm,ce.r1): return safety_util.fn_eff(f)
+  if _boundary(f.module):
+   val=safety_flags.map_entry_val(sm,ce.r1)
+   if val!=NO&&safety_chk.has_no_empty_std(sm,fc.module,val,0): return EFF_MEM
+   return safety_util.fn_eff(f)
+  return 0
+ if rk==RK_IFACE_CALL: return sm.imethods[sm.ifaces[ce.r1].im_s+ce.r2].eff
+ if ce.ty < sm.tys.len&&sm.tys[ce.ty].kind==K_CLOSURE: return clos_eff(sm.tys[ce.ty])
+ 0
+
+Recorder._memory(id uint,ex Expr) bool uses alloc mem io:
+ sm=fc.sm;k=ex.kind;ei=sm.einfo[id]
+ if ei.rk==RK_SLICE_PTR||(ei.mem_ops & (MEM_UNALIGNED|safety_chk.MEM_STD_RECV))!=0: return true
+ if k==EK_CAST: return _cast(sm,ex.b)
+ if k in EK_INDEX,EK_SLICE: return _ptr(sm,ex.a)&&sm.vec_buf_elem(sm.einfo[ex.a].ty)==NO
+ if k==EK_BINARY&&(ex.a in BO_ADD,BO_SUB): return _ptr(sm,ex.b)||_ptr(sm,ex.c)
+ if k==EK_ADDROF&&_ptr(sm,id)&&!sm.is_const_ptr(ei.ty):
+  return safety_chk.is_foreign_std_field_target(sm,fc.module,ex.a)
+ // Reuse the checker's protected-field and construction rules without reporting diagnostics.
+ fc.eff=0
+ if ei.rk in RK_FIELD,RK_WITH_FIELD:
+  sid=if ei.rk==RK_FIELD: ei.r1 else: ei.r4
+  sf=sm.sfields[sm.structs[sid].f_s+ei.r2]
+  safety_chk.check_field_access(fc,sid,ei.r2,sf.ty,ex)
+ elif k==EK_STRUCT&&!ex.flag&&ei.ty < sm.tys.len&&sm.tys[ei.ty].kind==K_STRUCT:
+  sid=sm.source_record(ei.ty)
+  if sid!=NO: safety_chk.check_foreign_struct_lit(fc,sid,ex)
+ (fc.eff & EFF_MEM)!=0
+
+pkg Recorder.expr(id uint) uses alloc mem io:
+ if !active: return
+ ex=fc.sm.ctx.exprs[id]
+ if ex.kind==EK_TRUST: _emit(ex.file,ex.line,CAP_TRUST)
+ elif ex.kind==EK_CALL: _effects(ex.file,ex.line,_call(ex))
+ elif fc.sm.einfo[id].rk==RK_FNVAL:
+  f=fc.sm.fns[fc.sm.einfo[id].r1]
+  if _boundary(f.module):
+   _effects(ex.file,ex.line,safety_util.fn_eff(f))
+ elif _memory(id,ex): _emit(ex.file,ex.line,CAP_MEM)
+
+pkg collect(sm *Sema,files *Vec<str>,out *Vec<Site>,first const *Vec<uint>) uses alloc mem io:
+ fc=chk.FnCtx{=sm report=false}
+ use sp=pool.pool_new()
+ use labels=map.str_new()
+ cost.init_labels(sm.ctx,&sp,&labels)
+ r=Recorder{fc=&fc =out =first labels=&labels}
+ use ax=safety_axioms.collect(&sp,sm,files,sites=&r)
