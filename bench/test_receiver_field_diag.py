@@ -85,7 +85,7 @@ def payload(result):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--candidate-qqc", type=Path, default=ROOT / "target/release/qqc")
+    parser.add_argument("--candidate-qqc", "--stage0", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--old-qqc", type=Path)
     parser.add_argument("--selfhost", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--std", type=Path, default=ROOT / "std")
