@@ -44,15 +44,24 @@ function checkSources(parser) {
   const repo = path.resolve(checkout || path.join(root, '../..'))
   if (!checkout && !fs.existsSync(path.join(repo, 'selfhost/src/lex.qq'))) return
 
+  // The CLI can report success for a recovered tree with nested errors.
+  const errors = path.join(path.dirname(parser.library), 'errors.scm')
+  fs.writeFileSync(errors, '[(ERROR) (MISSING)] @error\n')
   for (const folder of ['selfhost/src', 'std']) {
     const dir = path.join(repo, folder)
     const files = fs.readdirSync(dir, { withFileTypes: true })
       .filter(entry => entry.isFile() && entry.name.endsWith('.qq'))
       .map(entry => path.join(dir, entry.name)).sort()
     assert.ok(files.length, `No qq sources in ${dir}`)
-    // Keep the CLI below the Windows command line limit on long checkout paths.
-    for (let i = 0; i < files.length; i += 48) {
-      output(parseWithParser(parser, ['-q', ...files.slice(i, i + 48)]))
+    // The pinned CLI marks a recovered CST root. Only clean trees start with a plain source_file line.
+    // Keep each output below the buffer limit and run the slower error query only for suspect batches.
+    for (let i = 0; i < files.length; i += 8) {
+      const batch = files.slice(i, i + 8)
+      const result = parseWithParser(parser, ['--cst', '--no-ranges', ...batch])
+      const roots = result.stdout?.match(/^source_file$/gm)
+      if (!result.error && result.status === 0 && roots?.length === batch.length) continue
+      const rows = output(query(parser, errors, batch))
+      assert.doesNotMatch(rows, /^\s*capture:/m)
     }
     console.log(`Parsed ${files.length} files in ${folder}`)
   }
