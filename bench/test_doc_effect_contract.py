@@ -109,6 +109,44 @@ def check(qq, qqc, sdk, root):
         owner = run(exe, 'doc', 'std/result.Box', std=custom)
         assert f'  {expected[6]}\n' in owner, owner
 
+    def nested(value):
+        expression = f'0 + {value}'
+        for _ in range(23):
+            expression = f'0 + ({expression})'
+        return expression
+
+    signature = f'deep(seed uint = {nested(137)}) uint req seed >= ({nested(129)})'
+    # Separate operator chains fit the parser bound even when their combined tree exceeds it.
+    source = f"({'293' + ' as uint' * 250 + ' + 0' * 250})" + ' + 0' * 20
+    rendered = '(' * 250 + '293' + ' as uint)' * 250
+    for _ in range(269):
+        rendered = f'({rendered} + 0)'
+    (custom / 'nested.qq').write_text(
+        f'{signature}: seed\nleft(seed uint = {source}) uint: seed\n', encoding='utf-8',
+    )
+    expected_depths = [signature, f'left(seed uint = {rendered} + 0) uint']
+    for exe in (qq, doc_seed):
+        queries = ('std/nested.deep', 'std/nested.left')
+        for flags in ((), ('--compact',)):
+            out = run(exe, 'doc', *flags, *queries, std=custom)
+            if signatures(out) != expected_depths:
+                raise AssertionError(f'{exe} did not preserve the nested expressions with flags {flags}')
+
+    slice_contracts = (
+        ('prefix', '(s.len >= 3) && (s[..3].len == 3)'),
+        ('suffix', '(s.len >= 3) && (s[3..].len == (s.len - 3))'),
+        ('middle', '(s.len >= 3) && (s[1..3].len == 2)'),
+        ('entire', 's[..].len == s.len'),
+    )
+    expected_slices = [f'{name}(s str) uint req {contract}' for name, contract in slice_contracts]
+    (custom / 'slices.qq').write_text(''.join(f'{sig}: s.len\n' for sig in expected_slices), encoding='utf-8')
+    selectors = [f'std/slices.{name}' for name, _ in slice_contracts]
+    for exe in (qq, doc_seed):
+        for flags in ((), ('--compact',)):
+            out = run(exe, 'doc', *flags, *selectors, std=custom)
+            if signatures(out) != expected_slices:
+                raise AssertionError((exe, flags, out))
+
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)

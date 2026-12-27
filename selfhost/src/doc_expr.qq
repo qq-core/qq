@@ -1,108 +1,149 @@
 /// Source expressions in signature defaults, contracts and reading views.
 import ast.*
 
-// Keep postfix parsing independent of the base expression's spelling.
-_postfix_base(ctx const *Ctx, id, d uint, sb *Buf):
- wrap = id < ctx.exprs.len && (ctx.exprs[id].kind in EK_DEREF, EK_ADDROF, EK_UNARY, EK_TRY, EK_GENERIC_REF)
- if wrap: sb.push_byte('(')
- write(ctx, id, d, sb)
- if wrap: sb.push_byte(')')
+_LOCAL_FRAMES=16
+struct Frame: id,step uint
 
-_op(sb *Buf, op uint):
+_op(sb *Buf,op uint):
  sb.push_byte(' ')
  sb.push(ast.binary_op(op))
  sb.push_byte(' ')
 
-_targs(ctx const *Ctx, s, n uint, sb *Buf):
- if n == 0: return
+_targs(ctx const *Ctx,s,n uint,sb *Buf):
+ if n==0: return
  sb.push_byte('<')
- for i..n { if i > 0: sb.push(", "); sigs.fmt_te_to(ctx, ctx.ids[s + i], sb) }
+ for i..n {if i > 0: sb.push(", ");sigs.fmt_te_to(ctx,ctx.ids[s+i],sb)}
  sb.push_byte('>')
 
-pkg write(ctx const *Ctx, id, d uint, sb *Buf) uses alloc:
- if id == NO || id >= ctx.exprs.len || d > 16 { sb.push("..."); return }
- ex = ctx.exprs[id]; k = ex.kind
- if k == EK_INT: sb.push_u64(ex.ival)
- elif k == EK_FLOAT: sb.push(ex.s)
- elif k == EK_BOOL: sb.push(if ex.flag: "true" else: "false")
- elif k == EK_CHAR { sb.push_byte('\''); doc.literal_byte(sb,ex.ival as byte,'\''); sb.push_byte('\'') }
- elif k == EK_STR: doc.push_str_lit(ex.s,sb,false)
- elif k == EK_NONE: sb.push("none")
- elif k == EK_IDENT: sb.push(ex.s)
- elif k == EK_DOTIDENT { sb.push_byte('.'); sb.push(ex.s) }
- elif k in EK_DEREF, EK_ADDROF:
-  wrap = k == EK_ADDROF && ex.a < ctx.exprs.len && ctx.exprs[ex.a].kind == EK_ADDROF
-  sb.push_byte(if k == EK_DEREF: '*' else: '&')
+_postfix_next(ctx const *Ctx,ex const *Expr,step uint,sb *Buf) ?uint:
+ // Keep postfix parsing independent of the base expression's spelling.
+ wrap=step<=1&&ex.a < ctx.exprs.len&&(ctx.exprs[ex.a].kind in EK_DEREF,EK_ADDROF,EK_UNARY,EK_TRY,EK_GENERIC_REF)
+ if step==0:
   if wrap: sb.push_byte('(')
-  write(ctx, ex.a, d + 1, sb)
+  return ex.a
+ if step==1&&wrap: sb.push_byte(')')
+ match ex.kind:
+  EK_FIELD {sb.push_byte('.');sb.push(ex.s)}
+  EK_TRY: sb.push_byte('?')
+  EK_GENERIC_REF: _targs(ctx,ex.b,ex.c,sb)
+  EK_CALL:
+   i=step - 1
+   if i==0 {_targs(ctx,ex.b,ex.c,sb);sb.push_byte('(')}
+   if i < ctx.explicit_args(ex):
+    if i > 0: sb.push(", ")
+    arg=ctx.cargs[ex.d+i]
+    if arg.has_name {sb.push(arg.name);sb.push_byte('=')}
+    return arg.val
+   sb.push_byte(')')
+  _:
+   if step==1:
+    sb.push(if ex.flag: "?[" else: "[")
+    if ex.b!=NO: return ex.b
+   bound_step=if ex.b==NO: 1 else: 2
+   if step==bound_step&&ex.kind==EK_SLICE:
+    sb.push("..")
+    if ex.c!=NO: return ex.c
+   sb.push_byte(']')
+ none
+
+_binary_next(ex const *Expr,step uint,nested bool,sb *Buf) ?uint:
+ if step==0:
+  if nested: sb.push_byte('(')
+  return if ex.kind==EK_BINARY: ex.b else: ex.a
+ if step==1:
+  if ex.kind==EK_BINARY {_op(sb,ex.a);return ex.c}
+  sb.push(" ?? ")
+  return ex.b
+ if nested: sb.push_byte(')')
+ none
+
+_next(ctx const *Ctx,ex const *Expr,step uint,nested bool,sb *Buf) ?uint:
+ k=ex.kind
+ if k==EK_INT: sb.push_u64(ex.ival)
+ elif k==EK_FLOAT: sb.push(ex.s)
+ elif k==EK_BOOL: sb.push(if ex.flag: "true" else: "false")
+ elif k==EK_CHAR {sb.push_byte('\'');doc.literal_byte(sb,ex.ival as byte,'\'');sb.push_byte('\'')}
+ elif k==EK_STR: doc.push_str_lit(ex.s,sb,false)
+ elif k==EK_NONE: sb.push("none")
+ elif k==EK_IDENT: sb.push(ex.s)
+ elif k==EK_DOTIDENT {sb.push_byte('.');sb.push(ex.s)}
+ elif k in EK_DEREF,EK_ADDROF:
+  wrap=k==EK_ADDROF&&ex.a < ctx.exprs.len&&ctx.exprs[ex.a].kind==EK_ADDROF
+  if step==0:
+   sb.push_byte(if k==EK_DEREF: '*' else: '&')
+   if wrap: sb.push_byte('(')
+   return ex.a
   if wrap: sb.push_byte(')')
- elif k == EK_STRUCT:
-  tuple = ex.flag && ex.a == NO
-  if ex.a != NO: sigs.fmt_te_to(ctx, ex.a, sb)
-  sb.push_byte(if tuple: '(' else: '{')
-  for i..ex.c:
-   if i > 0: sb.push(", ")
-   f = ctx.lfields[ex.b + i]
-   if f.has_name { sb.push(f.name); sb.push_byte('=') }
-   write(ctx, f.val, d + 1, sb)
-  if tuple && ex.c == 1: sb.push_byte(',')
+ elif k==EK_STRUCT:
+  tuple=ex.flag&&ex.a==NO
+  if step==0:
+   if ex.a!=NO: sigs.fmt_te_to(ctx,ex.a,sb)
+   sb.push_byte(if tuple: '(' else: '{')
+  if step < ex.c:
+   if step > 0: sb.push(", ")
+   f=ctx.lfields[ex.b+step]
+   if f.has_name {sb.push(f.name);sb.push_byte('=')}
+   return f.val
+  if tuple&&ex.c==1: sb.push_byte(',')
   sb.push_byte(if tuple: ')' else: '}')
- elif k == EK_ARRAY:
-  sb.push_byte('[')
-  for i..ex.b { if i > 0: sb.push(", "); write(ctx, ctx.ids[ex.a + i], d + 1, sb) }
+ elif k==EK_ARRAY:
+  if step==0: sb.push_byte('[')
+  if step < ex.b:
+   if step > 0: sb.push(", ")
+   return ctx.ids[ex.a+step]
   sb.push_byte(']')
- elif k == EK_UNARY:
+ elif k==EK_UNARY:
   // Adjacent minus signs form the decrement token.
-  wrap = ex.a == UO_NEG && ex.b < ctx.exprs.len && ctx.exprs[ex.b].kind == EK_UNARY && ctx.exprs[ex.b].a == UO_NEG
-  sb.push(if wrap: "-(" elif ex.a == UO_NEG: "-" elif ex.a == UO_BNOT: "~" else: "!")
-  write(ctx, ex.b, d + 1, sb)
+  wrap=ex.a==UO_NEG&&ex.b < ctx.exprs.len&&ctx.exprs[ex.b].kind==EK_UNARY&&ctx.exprs[ex.b].a==UO_NEG
+  if step==0:
+   sb.push(if wrap: "-(" elif ex.a==UO_NEG: "-" elif ex.a==UO_BNOT: "~" else: "!")
+   return ex.b
   if wrap: sb.push_byte(')')
- elif k == EK_BINARY:
-  if d>0: sb.push_byte('(')
-  write(ctx, ex.b, d + 1, sb)
-  _op(sb, ex.a)
-  write(ctx, ex.c, d + 1, sb)
-  if d>0: sb.push_byte(')')
- elif k == EK_GENERIC_REF:
-  _postfix_base(ctx, ex.a, d + 1, sb); _targs(ctx, ex.b, ex.c, sb)
- elif k == EK_CHAINED:
-  if d > 0: sb.push_byte('(')
-  for i..ex.b:
-   if i > 0: _op(sb, ctx.ids[ex.c + i - 1])
-   write(ctx, ctx.ids[ex.a + i], d + 1, sb)
-  if d > 0: sb.push_byte(')')
- elif k == EK_IN:
-  if d > 0: sb.push_byte('(')
-  write(ctx, ex.a, d + 1, sb); sb.push(" in (")
-  for i..ex.c { if i > 0: sb.push(", "); write(ctx, ctx.ids[ex.b + i], d + 1, sb) }
+ elif k in EK_BINARY,EK_COALESCE: return _binary_next(ex,step,nested,sb)
+ elif k==EK_CHAINED:
+  if step==0&&nested: sb.push_byte('(')
+  if step < ex.b:
+   if step > 0: _op(sb,ctx.ids[ex.c+step - 1])
+   return ctx.ids[ex.a+step]
+  if nested: sb.push_byte(')')
+ elif k==EK_IN:
+  if step==0:
+   if nested: sb.push_byte('(')
+   return ex.a
+  i=step - 1
+  if i==0: sb.push(" in (")
+  if i < ex.c:
+   if i > 0: sb.push(", ")
+   return ctx.ids[ex.b+i]
   sb.push_byte(')')
-  if d > 0: sb.push_byte(')')
- elif k == EK_COALESCE:
-  if d > 0: sb.push_byte('(')
-  write(ctx, ex.a, d + 1, sb); sb.push(" ?? "); write(ctx, ex.b, d + 1, sb)
-  if d > 0: sb.push_byte(')')
- elif k == EK_CAST { sb.push_byte('('); write(ctx, ex.b, d + 1, sb); sb.push(" as "); sigs.fmt_te_to(ctx, ex.a, sb); sb.push_byte(')') }
- elif k == EK_FIELD:
-  _postfix_base(ctx, ex.a, d + 1, sb)
-  sb.push_byte('.')
-  sb.push(ex.s)
- elif k == EK_CALL:
-  _postfix_base(ctx, ex.a, d + 1, sb)
-  _targs(ctx, ex.b, ex.c, sb)
-  sb.push_byte('(')
-  for i..ctx.explicit_args(&ex):
-   if i>0: sb.push(", ")
-   arg=ctx.cargs[ex.d+i]
-   if arg.has_name { sb.push(arg.name); sb.push_byte('=') }
-   write(ctx,arg.val,d+1,sb)
+  if nested: sb.push_byte(')')
+ elif k==EK_CAST:
+  if step==0 {sb.push_byte('(');return ex.b}
+  sb.push(" as ")
+  sigs.fmt_te_to(ctx,ex.a,sb)
   sb.push_byte(')')
- elif k in EK_INDEX, EK_SLICE:
-  _postfix_base(ctx, ex.a, d + 1, sb)
-  sb.push(if ex.flag: "?[" else: "[")
-  if ex.b != NO: write(ctx, ex.b, d + 1, sb)
-  if k == EK_SLICE:
-   sb.push("..")
-   if ex.c != NO: write(ctx, ex.c, d + 1, sb)
-  sb.push_byte(']')
- elif k == EK_TRY { _postfix_base(ctx, ex.a, d + 1, sb); sb.push_byte('?') }
+ elif k in EK_GENERIC_REF,EK_FIELD,EK_CALL,EK_INDEX,EK_SLICE,EK_TRY: return _postfix_next(ctx,ex,step,sb)
  else: sb.push("...")
+ none
+
+pkg write(ctx const *Ctx,id,d uint,sb *Buf) uses alloc:
+ // Precedence climbing can build a tree deeper than the parser's own stack.
+ local Frame[_LOCAL_FRAMES]
+ extra=Vec<Frame>{}
+ depth=0
+ step=0
+ while true:
+  if id==NO||id>=ctx.exprs.len||depth>=ctx.exprs.len: sb.push("...")
+  elif child=_next(ctx,&ctx.exprs[id],step,d > 0||depth > 0,sb):
+   frame=Frame{=id step=step+1}
+   if depth < _LOCAL_FRAMES: local[depth]=frame
+   else: extra.push(frame)
+   depth++
+   id=child
+   step=0
+   continue
+  if depth==0: break
+  depth--
+  frame=if depth < _LOCAL_FRAMES: local[depth] else: extra.pop() ??Frame{id=NO}
+  id=frame.id
+  step=frame.step
