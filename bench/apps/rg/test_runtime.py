@@ -16,7 +16,7 @@ from run import BLOCK, TIERS, order, read_rounds, report, runtime_identity, writ
 
 
 class RuntimeTest(unittest.TestCase):
-    def test_resume_rejects_changed_library_and_loader_settings(self):
+    def test_resume_rejects_changed_library_and_runtime_settings(self):
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp).resolve()
             directory = work / "linux"
@@ -35,7 +35,8 @@ class RuntimeTest(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0,
                     f"linux-vdso.so.1 (0x1)\nlibexample.so => ./{library.name} (0x2)\n{loader} (0x3)\n", "")
 
-            with patch("apps.flagship.subprocess.run", side_effect=resolve), patch.dict(os.environ, LD_BIND_NOW=""):
+            settings = dict(LD_BIND_NOW="", RUST_MIN_STACK="2097152")
+            with patch("apps.flagship.subprocess.run", side_effect=resolve), patch.dict(os.environ, settings):
                 runtime = runtime_identity(work, info)
                 libs = runtime["libraries"]
                 self.assertEqual([lib["path"] for lib in libs["qq"]], [str(library), str(loader)])
@@ -49,11 +50,12 @@ class RuntimeTest(unittest.TestCase):
                            samples=samples, vmhwm_kib=dict.fromkeys(programs))
                 case.write_text(json.dumps(row) + "\n")
                 self.assertEqual(read_rounds(case, row["cohort"], programs, pages), [row])
-                with patch.dict(os.environ, LD_BIND_NOW="1"):
-                    tuned = runtime_identity(work, info)
-                    self.assertEqual(tuned["libraries"], libs)
-                    with self.assertRaisesRegex(ValueError, "Inconsistent measurement"):
-                        read_rounds(case, {"runtime": tuned}, programs, pages)
+                for key, value in (("LD_BIND_NOW", "1"), ("RUST_MIN_STACK", "33554432")):
+                    with self.subTest(key=key), patch.dict(os.environ, {key: value}):
+                        tuned = runtime_identity(work, info)
+                        self.assertEqual(tuned["libraries"], libs)
+                        with self.assertRaisesRegex(ValueError, "Inconsistent measurement"):
+                            read_rounds(case, {"runtime": tuned}, programs, pages)
                 library.write_bytes(b"replaced")
                 changed = runtime_identity(work, info)
                 self.assertEqual(changed["settings_sha256"], runtime["settings_sha256"])

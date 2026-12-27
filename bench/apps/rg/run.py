@@ -113,7 +113,10 @@ def check_runtime(runtime, info):
 
 def runtime_identity(work, info):
     programs = {"sample": work / "sample", **executables(work, info["programs"])}
-    runtime = capture_runtime(programs, cwd=work / "linux")
+    variables = ("RUST_MIN_STACK",)
+    if "go" in programs:
+        variables += ("GODEBUG", "GOGC", "GOMEMLIMIT")
+    runtime = capture_runtime(programs, cwd=work / "linux", extra_variables=variables)
     check_runtime(runtime, info)
     return runtime
 
