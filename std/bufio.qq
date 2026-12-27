@@ -221,7 +221,8 @@ Writer.flush()!write uses io:
   off += n
  _buf.clear()
 
-/// Appends string `s` to the writer, flushing automatically when the stream buffer fills.
+/// Appends `s`, flushing buffered bytes first if `s` will not fit.
+/// On `write`, `written()` increases by the accepted length. Retry with the remaining suffix of `s`.
 Writer.write_str(s str)!write uses io alloc:
  if s.len == 0: return
  if !_has_sink() { _buf.push(s); _written += s.len; return }
@@ -235,7 +236,7 @@ Writer.write_str(s str)!write uses io alloc:
   return
  _buf.push(s); _written += s.len
 
-/// Appends raw bytes `data` to the writer.
+/// Appends `data` with the same partial-write behavior as `write_str`.
 Writer.write(data const []byte)!write uses io alloc: write_str(data)?
 
 /// Appends a single byte to the writer.
@@ -244,6 +245,7 @@ Writer.write_byte(b byte)!write uses io alloc:
  _buf.push_byte(b); _written++
 
 /// Appends `s` followed by `\n`.
+/// On `write`, use the increase in `written()` to find how much of `s` plus `\n` was accepted.
 Writer.write_line(s str)!write uses io alloc { write_str(s)?; write_byte('\n')? }
 
 /// Returns number of bytes currently held in the buffer.
