@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -174,33 +175,44 @@ def check(qq: Path, std: Path) -> None:
     assert "  DateTime.to_unix_ns_i64() int!badtime\n" in dt_doc.stdout
     assert "  DateTime.fmt_rfc3339(b *str.Buf) uses alloc\n" in dt_doc.stdout
 
-    compact = run(qq, std, "doc", "--compact", "std/fs", "std/http", "std/cookies")
+    modules = ("std/fs", "std/http", "std/cookies", "std/time", "std/vec")
+    compact = run(qq, std, "doc", "--compact", *modules)
     assert compact.returncode == 0, (compact.stdout, compact.stderr)
     cards = {lines[0]: lines[1:] for card in compact.stdout.strip().split("\n\n")
              if (lines := card.splitlines())}
-    assert set(cards) == {"std/fs", "std/http", "std/cookies"}, compact.stdout
-    required_signatures = {
-        "std/fs": ("open(path str) File!open uses io", "MmapRo.len() uint"),
-        "std/http": ("should_keep_alive(req const *Req) bool", "Resp.body() str"),
+    assert set(cards) == set(modules), compact.stdout
+    required = {
+        "std/fs": (("open(path str) File!open uses io", "MmapRo.len() uint"),
+                   {"File", "read_all", "write_all", "write_atomic", "File.read_into"}),
+        "std/http": (("should_keep_alive(req const *Req) bool", "Resp.body() str"),
+                     {"Req", "Server", "Conn", "connect_keepalive", "get_url", "serve_listen",
+                      "Conn.write_resp", "Req.body", "Server.accept"}),
+        "std/time": (("now() Instant uses io",), {"parse_rfc3339"}),
+        "std/vec": (("Vec<T>.get(i uint) T", "Vec<T>.at(i uint) ?const *T", "Vec<T>.at_mut(i uint) ?*T"),
+                    {"Vec", "VecIntoIter", "Vec.push", "VecIntoIter.next"}),
     }
-    for mod, signatures in required_signatures.items():
-        *previews, names, tail = cards[mod]
+    for mod, (signatures, needed) in required.items():
+        *rows, tail = cards[mod]
+        previews = [row for row in rows if "(" in row]
+        names = []
+        for row in rows:
+            if row in previews:
+                continue
+            group, sep, rest = row.strip().partition(": ")
+            if sep:
+                names.extend(f"{group}.{name}" for name in rest.split())
+            else:
+                names.extend(group.split())
         assert all("  " + signature in previews for signature in signatures), cards[mod]
-        assert all(signature.split("(")[0] not in names.split() for signature in signatures), cards[mod]
-        assert tail.endswith(f"qq doc --compact --all {mod}"), cards[mod]
+        preview_names = {re.sub(r"<[^<>]*>", "", signature.strip().split("(")[0]) for signature in previews}
+        assert needed <= preview_names | set(names), cards[mod]
+        assert len(names) == len(set(names)) and not preview_names & set(names), cards[mod]
         full = run(qq, std, "doc", "--compact", "--all", mod)
         assert full.returncode == 0 and "qq doc --compact --all" not in full.stdout, full
         assert set(previews) <= set(full.stdout.splitlines()), (previews, full)
-        omitted = len(full.stdout.splitlines()) - 1 - len(previews) - len(names.split())
-        assert tail == f"+{omitted} more. qq doc --compact --all {mod}", (tail, full)
-        if mod == "std/http":
-            assert "Conn.write_resp(" in full.stdout and "Req.body()" in full.stdout, full
-    assert {
-        "File", "read_all", "write_all", "write_atomic", "File.read_into",
-    } <= set(cards["std/fs"][-2].split()), cards["std/fs"]
-    assert {
-        "Req", "Server", "Conn", "connect_keepalive", "get_url", "serve_listen",
-    } <= set(cards["std/http"][-2].split()), cards["std/http"]
+        omitted = len(full.stdout.splitlines()) - 1 - len(previews) - len(names)
+        summary = f"+{omitted} more." if omitted else "All signatures via"
+        assert tail == f"{summary} qq doc --compact --all {mod}", (tail, full)
     assert cards["std/cookies"][-1].startswith("  Reader.next("), cards["std/cookies"]
 
     module_args = tuple(f"std/{path.stem}" for path in sorted(std.glob("*.qq")))
