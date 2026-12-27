@@ -104,3 +104,59 @@ test "x64 frame arithmetic requires an intact full word at a fixed address":
   range_exact(&st,0,2)
   _step(&st,op)
   assert(st.range_valid==0)
+
+_writes(code str,regs,width uint):
+ d=decode(code.ptr,0,code.len)
+ assert(d.ok&&d.len==code.len&&d.kind==XK_OTHER&&d.wmask==regs)
+ assert(d.mem_write==(width!=0)&&d.mem_width==width)
+
+test "x64 memory exchanges invalidate the returned register and keep the other operand":
+ // CMPXCHG can replace RAX. XADD returns the prior memory value in its source register.
+ for op in ["\xf0\x48\x0f\xb1\x0f","\xf0\x48\x0f\xc1\x0f"]:
+  st=XSt{}
+  range_exact(&st,0,3)
+  range_exact(&st,1,7)
+  eq_copy(&st,9,1)
+  cmp=op[3]==0xb1
+  _writes(op,if cmp: 1 else: 2,8)
+  _step(&st,op)
+  assert((st.range_valid&3)==(if cmp: 2 else: 1))
+  assert(((st.equal[9]&2)!=0)==cmp)
+ _writes("\xf0\x0f\xb1\x17",1,4)
+ _writes("\xf0\x66\x0f\xc1\x17",4,2)
+ _writes("\x4d\x0f\xc1\xd3",(1<<10)|(1<<11),0)
+ _writes("\x49\x0f\xb1\xca",1|(1<<10),0)
+
+test "x64 byte destinations switch between high bytes and low registers with REX":
+ for op in ["\xb4\x01","\x88\xcc","\x8a\xe1","\x80\xc4\x01","\xc6\xc4\x01","\xd0\xcc",
+  "\xf6\xd4","\xfe\xc4","\x0f\x94\xc4"]:
+  _writes(op,1,0)
+ _writes("\x0f\xc0\x2f",2,1)
+ _writes("\x40\x0f\xc0\x2f",1<<5,1)
+ _writes("\x0f\xb0\xcf",1|8,0)
+ _writes("\x40\x0f\xb0\xcf",1|(1<<7),0)
+ _writes("\x0f\xc0\xee",2|4,0)
+ _writes("\x44\x0f\xc0\xee",(1<<13)|(1<<6),0)
+ _writes("\xc0\xec\x03",1,0)
+ _writes("\x40\xc0\xec\x03",1<<4,0)
+ _writes("\x48\x80\xc4\x01",1<<4,0)
+ _writes("\x48\x80\xc5\x01",1<<5,0)
+ _writes("\xf6\xe1",1,0)
+ _writes("\xf7\xe1",5,0)
+
+test "x64 memory writes use the same destination with immediate and register shifts":
+ _writes("\x0f\x95\x07",0,1)
+ _writes("\x66\x0f\xa4\x0f\x03",0,2)
+ _writes("\x66\x0f\xa5\x0f",0,2)
+ _writes("\x48\x0f\xac\x0f\x03",0,8)
+ _writes("\x48\x0f\xad\x0f",0,8)
+ _writes("\x0f\xba\x27\x03",0,0)
+ _writes("\x0f\xba\x2f\x03",0,4)
+ _writes("\x66\x0f\xba\x2f\x03",0,2)
+ for op in ["\x48\x0f\xab\x4d\xe0","\x48\x0f\xb3\x4d\xe0","\x48\x0f\xbb\x4c\x35\xe0"]:
+  d=decode(op.ptr,0,op.len)
+  assert(d.ok&&d.mem_write&&d.mem_indexed&&d.mem_index==16&&d.mem_width==8)
+ _writes("\x0f\xba\xe1\x03",0,0)
+ _writes("\x0f\xba\xe9\x03",2,0)
+ _writes("\x66\x0f\x3a\x14\xcf\x00",1<<7,0)
+ _writes("\x66\x0f\x3a\x17\xcf\x00",1<<7,0)
