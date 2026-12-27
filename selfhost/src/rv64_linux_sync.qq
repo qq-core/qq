@@ -176,14 +176,16 @@ _emit_th_join(a *Asm) uint uses alloc:
 
 /// `sleep_ns(ns)` via `SYS_nanosleep` with `-EINTR` retry.
 _emit_sleep_ns(a *Asm) uint uses alloc:
- p = a.pos()
- a.addi(SP, SP, -16)
- a.li(T0, 1_000_000_000); a.divu(T1, A0, T0); a.remu(T2, A0, T0)
- a.sd(T1, SP, 0); a.sd(T2, SP, 8)
- lp = a.pos()
- a.mv(A0, SP); a.mv(A1, SP); _ecall(a, _SYS_NANOSLEEP)
- a.li(T0, -4 as uint); a.b_pos(BR_EQ, A0, T0, lp)
- a.addi(SP, SP, 16); a.ret()
+ p=a.pos()
+ // Keep the request intact across syscall restarts. Only EINTR makes the remainder valid.
+ a.addi(SP,SP,-32)
+ a.li(T0,1_000_000_000);a.divu(T1,A0,T0);a.remu(T2,A0,T0)
+ lp=a.pos()
+ a.sd(T1,SP,0);a.sd(T2,SP,8)
+ a.mv(A0,SP);a.addi(A1,SP,16);_ecall(a,_SYS_NANOSLEEP)
+ a.li(T0,-4 as uint);j_done=a.b_fwd(BR_NE,A0,T0)
+ a.ld(T1,SP,16);a.ld(T2,SP,24);a.j_pos(lp)
+ a.patch_j_here(j_done);a.addi(SP,SP,32);a.ret()
  p
 
 /// Emits used zero-libc Linux RISC-V 64 threading & sync runtime thunks into `rpos`.

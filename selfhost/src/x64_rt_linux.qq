@@ -351,12 +351,15 @@ _emit_sys_random(a *Asm) uint:
 
 /// `sleep_ns(ns)` via `SYS_nanosleep` with `-EINTR` retry.
 _emit_sleep_ns(a *Asm) uint:
- p = a.pos()
- a.mov_rr(RAX, RDI); a.mov_ri64(RDX, 0); a.mov_ri64(RCX, 1000000000); a.div(RCX)
- a.push(RDX); a.push(RAX); a.mov_rr(RDI, RSP); a.mov_rr(RSI, RSP)
- lp = a.pos()
- sys(a, _SYS_NANOSLEEP); a.cmp_i(RAX, -4); a.jcc_pos(CC_E, lp)
- a.add_i(RSP, 16); a.ret_()
+ p=a.pos()
+ // Keep the request intact across syscall restarts. Only EINTR makes the remainder valid.
+ a.mov_rr(RAX,RDI);a.mov_ri64(RDX,0);a.mov_ri64(RCX,1000000000);a.div(RCX)
+ a.sub_i(RSP,16);a.mov_rr(RSI,RSP)
+ a.push(RDX);a.push(RAX);a.mov_rr(RDI,RSP)
+ lp=a.pos()
+ sys(a,_SYS_NANOSLEEP);a.cmp_i(RAX,-4);j_done=a.jcc_rel32(CC_NE)
+ a.mov_rr(RAX,RDI);a.mov_rr(RDI,RSI);a.mov_rr(RSI,RAX);a.jmp_pos(lp)
+ a.patch_here(j_done);a.add_i(RSP,32);a.ret_()
  p
 
 _emit_puts(a *Asm, fd, nl uint) uint:

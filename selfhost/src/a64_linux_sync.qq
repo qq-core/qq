@@ -187,15 +187,17 @@ _emit_th_join(a *Asm) uint uses alloc:
 
 /// `sleep_ns(ns)` via `SYS_nanosleep` with `-EINTR` retry.
 _emit_sleep_ns(a *Asm) uint uses alloc:
- p = a.pos()
- a.sub_imm(SP, SP, 16)
- a.mov_imm64(1, 1_000_000_000)
- a.udiv(2, 0, 1); a.msub(3, 2, 1, 0)
- a.stp_off(2, 3, SP, 0)
- lp = a.pos()
- a.mov_sp(0, SP); a.mov_sp(1, SP); svc(a, SYS_NANOSLEEP)
- a.adds_imm(31, 0, 4); a.b_cc(CC_EQ, (lp as int) - (a.pos() as int))
- a.add_imm(SP, SP, 16); a.ret()
+ p=a.pos()
+ // Keep the request intact across syscall restarts. Only EINTR makes the remainder valid.
+ a.sub_imm(SP,SP,32)
+ a.mov_imm64(1,1_000_000_000)
+ a.udiv(2,0,1);a.msub(3,2,1,0)
+ lp=a.pos()
+ a.stp_off(2,3,SP,0)
+ a.mov_sp(0,SP);a.add_imm(1,SP,16);svc(a,SYS_NANOSLEEP)
+ a.adds_imm(31,0,4);j_done=a.reserve()
+ a.ldp_off(2,3,SP,16);a.b((lp as int) - (a.pos() as int))
+ a.patch_cc_here(j_done,CC_NE);a.add_imm(SP,SP,32);a.ret()
  p
 
 /// `cpu_count() -> uint` via `SYS_sched_getaffinity` bit-popcount (fallback `1`).
