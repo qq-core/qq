@@ -407,7 +407,7 @@ pool_new(workers uint) Pool!thread uses alloc io sync:
  state=PoolState{jobs=chan<Job>(qcap) threads=vec.with_cap<Thread>(nw) pending=atomic(0) waiters=atomic(0) closing_f=atomic(0) pmu=mutex() pcv=cond()}
  p=trust { ptr=alloc(PoolState.size) as *PoolState; *ptr=state; ptr }
  for _..nw:
-  th=trust { spawn(_pool_worker,p as uint) !_ { p._close(); fail thread } }
+  th=trust {spawn(_pool_worker,p as uint) !_ {p._begin_close();p._finish_close();fail thread}}
   p.threads.push(th)
  Pool{_state=p _life=atomic(_POOL_VALID_BIT) _workers=nw}
 /// Returns the configured worker count, including after close.
@@ -469,8 +469,7 @@ PoolState._finish_close() uses alloc sync:
  pmu.lock(); _=waiters.inc()
  while pending.load()>0||waiters.load()>1: _wait_cv()
  _=waiters.dec(); pmu.unlock(); threads.close(); jobs.close(); pcv.close(); pmu.close()
- trust { free(self as *byte) }
-PoolState._close() uses alloc sync { _begin_close(); _finish_close() }
+ trust {free(self)}
 
 /// Stops submissions, drains jobs, joins workers, and frees pool state.
 /// Concurrent and repeated close calls wait for the winning close.
