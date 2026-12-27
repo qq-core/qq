@@ -6,11 +6,17 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 QQ = os.environ.get("QQ_BIN", str(ROOT / "bin/qq"))
-DECL = re.compile(r'^static [^;(){}]*?\b(qqf_\d+)\([^;{}]*\)\s*\{\s*$')
+# Debug output can start a local declaration on the opening line.
+_HEADER = r'^static [^;(){}]*?\b(qqf_\d+)\([^;{}]*\)\s*\{'
+DECL = re.compile(_HEADER + r'\s*$')
+_DEBUG_DECL = re.compile(_HEADER)
+_ENUM = re.compile(r'typedef (uint(?:8|16|32)_t) (qqet_\d+_\w+);')
+_ENUM_NAME = re.compile(r'\bqqet_\d+_\w+\b')
 STRING = r'"(?:[^"\\]|\\.)*"'
 FRAME = re.compile(r'qq_frame qq_here=\{qq_top,(' + STRING + '),(' + STRING + r'),(\d+)\};')
 LINE = re.compile(r'^#line (\d+) (' + STRING + ')$')
@@ -123,6 +129,23 @@ def signature(line):
     return line.rstrip().replace("static inline ", "static ", 1)
 
 
+class _Symbols(Mapping):
+    """Keep compact rows and make a frame dictionary only when a symbol is used."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __len__(self):
+        return len(self.rows)
+
+    def __iter__(self):
+        return iter(self.rows)
+
+    def __getitem__(self, key):
+        name, path, line = self.rows[key]
+        return dict(name=name, file=path, line=line)
+
+
 def symbols(debug, optimized):
     """Match declared identities with one streaming pass over each C file."""
     decls = {}
@@ -132,29 +155,40 @@ def symbols(debug, optimized):
                 raise ValueError(f"duplicate declaration {match[1]}")
             decls[match[1]] = signature(line)
     result = {}
+    aliases = {}
+    paths = {}
     current = ref = None
     for line in debug:
         line = line.rstrip("\r\n")
-        if match := DECL.match(line):
+        # The debug emitter gives enums a name and declares the underlying
+        # integer in its portable typedef. Compare the exact storage type.
+        if line.startswith("typedef ") and (alias := _ENUM.fullmatch(line)):
+            if alias[2] in aliases:
+                raise ValueError(f"duplicate enum declaration {alias[2]}")
+            aliases[alias[2]] = alias[1]
+        elif match := _DEBUG_DECL.match(line):
             current = match[1]
-            if decls.pop(current, None) != signature(line):
+            header = signature(match[0])
+            if "qqet_" in header:
+                header = _ENUM_NAME.sub(lambda m: aliases.get(m[0], m[0]), header)
+            if decls.pop(current, None) != header:
                 raise ValueError(f"unmatched release and debug declarations for {current}")
-            result[current] = dict(name=current, file=c_string(ref[2]) if ref else None,
-                                   line=int(ref[1]) if ref else 0)
+            if ref and ref[2] not in paths:
+                paths[ref[2]] = c_string(ref[2])
+            result[current] = (current, paths[ref[2]], int(ref[1])) if ref else (current, None, 0)
         elif current and (frame := FRAME.match(line)):
-            info = result[current]
-            path = info["file"]
-            if (info["line"] != int(frame[3]) or
+            _, path, number = result[current]
+            if (number != int(frame[3]) or
                     (path and c_string(frame[2]) not in (path, Path(path).name))):
                 raise ValueError(f"source and frame locations disagree for {current}")
-            info["name"] = c_string(frame[1])
+            result[current] = c_string(frame[1]), path, number
             current = None
         elif line == "}":
             current = None
         ref = LINE.fullmatch(line)
     if not result or decls:
         raise ValueError("unmatched release and debug declarations")
-    return result
+    return _Symbols(result)
 
 
 def map_build(qq, source, dest):

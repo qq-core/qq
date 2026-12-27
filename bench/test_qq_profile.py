@@ -66,6 +66,15 @@ class Mapping(unittest.TestCase):
     def test_inline_escaped_and_synthetic(self):
         self.assertEqual(build.symbols(iter(DEBUG.splitlines(True)), iter(C11.splitlines(True))), FRAMES)
 
+    def test_debug_enum_and_local_after_opening_brace(self):
+        alias = "typedef uint32_t qqet_0_Kind;"
+        source = DEBUG.replace("void qqf_1(void) {", "qqet_0_Kind qqf_1(qqet_0_Kind* qqv_0) { qqs_150* qqv_1;")
+        plain = C11.replace("void qqf_1(void)", "uint32_t qqf_1(uint32_t* qqv_0)")
+        self.assertEqual(build.symbols([alias, *source.splitlines()], plain.splitlines()), FRAMES)
+        for malformed in ([], [alias, alias], [alias.replace("32", "16")], [alias.replace("_Kind", "_Other")]):
+            with self.subTest(aliases=malformed), self.assertRaises(ValueError):
+                build.symbols([*malformed, *source.splitlines()], plain.splitlines())
+
     def test_conflicting_locations_or_signatures(self):
         for bad in (DEBUG.replace(',"caf', ',"other'), DEBUG.replace(',7};', ',9};'),
                     DEBUG.replace('int stop', 'long stop'), DEBUG + DEBUG, DEBUG.split("static void qqf_2")[0], ''):
