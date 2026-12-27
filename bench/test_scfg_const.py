@@ -393,6 +393,44 @@ check():
     packed = reader.replace(" _=bytes.copy_slice(dst,data[pos..])",
                             " s=data\n trust { memcpy(dst.ptr,&s as const *byte,str.size) }")
     yield "packed_descriptor", packed, [("E132", 12, 2)]
+    named = reader.replace("dst bytes", "dst []byte").replace("Reader.copy(", "pump(src str,").replace(
+        "dst,data[pos..])\n pos++", "dst,src)").replace(" copy(dst)", "\n pump(dst=dst,src=data[pos..])\n pos++")
+    yield "named_output", named, []
+    saved = named.replace("pos uint", "pos uint, kept bytes").replace('{"abc",0}', '{data="abc",pos=0}')
+    saved = saved.replace("src str,dst", "src str,target *bytes,dst").replace(" _=bytes.", " *target=dst\n _=bytes.")
+    yield "saved_output", saved.replace("pump(dst=", "pump(target=&kept,dst="), [("E132", 7, 2), ("E132", 13, 2)]
+
+    reader = """import std/bytes: copy_slice
+struct Reader: data byte[16]
+struct Input: data byte[16],pos uint
+drain(src const []byte,pos *uint,dst bytes) uint:
+ n=copy_slice(dst,src[*pos..])
+ *pos+=n
+ n
+Input.transfer(dst []byte,skip bool) uint!empty:
+ if skip: fail empty
+ n=drain(dst=dst,src=data[..],pos=&pos)
+ if pos==16 {data[0]=0;pos=0}
+ n
+Input.read(dst []byte) uint!empty: transfer(dst,false)?
+Reader.fill(src *Input) uint: src.read(self.data[..]) !_: return 0
+twice(src *Input) byte:
+ r Reader
+ _=r.fill(src)
+"""
+    yield "refill", reader + " _=r.fill(src)\n r.data[0]\n", []
+    for name, place in (("input", "src"), ("output", "r")):
+        old = reader.replace(" r Reader", f" r Reader\n saved={place}.data[..]")
+        yield "refill_old_" + name, old + " saved[0]\n", [("E130", 19, 2)]
+    unpack = " extract(r.data[..])\nextract(dst bytes) byte: trust { (*(dst.ptr as *str))[0] }\n"
+    yield "refill_unpack", reader + unpack, [("E130", 18, 10)]
+    close = " r.data[0]\nReader.close(): trust { _=(*(data.ptr as *str)).len }\n"
+    yield "refill_owner", reader + close, [("E130", 18, 2)]
+    packed = reader.replace(" n=copy_slice(dst,src[*pos..])",
+                            " v=src\n trust { memcpy(dst.ptr,&v as const *byte,str.size) }\n n=16")
+    yield "refill_packed", packed + " r.data[0]\n", [("E130", 20, 2)]
+    retained = reader.replace("pos uint", "pos uint,saved bytes").replace(" if skip", " saved=dst\n if skip")
+    yield "refill_escaping", retained + " 0\n", [("E122", 18, 4)]
 
 
 JSON_BUFFER_WRITES = """import std/html

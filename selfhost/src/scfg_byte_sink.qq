@@ -26,27 +26,77 @@ pkg isolated(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,fid,dst,temp
  f=sm.fns[cfg.fn_id]
  if !seen||f.has_trust||f.has_arena_trust||f.req_n!=0||f.ens_n!=0: return false
  budget=1024
- if !_byte_writer(sm,fid,0,&budget): return false
- out=Output{sm,lid,fid,&budget}
+ if !_byte_writer(sm,fid,0,0,&budget): return false
+ out=Output{sm,lid,fid,&budget,false}
  _block(&out,f.body_s,f.body_n,0)
+
+// A local receiver with a single byte array can pass the slice to a writer.
+// Check the complete caller for any use that exposes the array as storage.
+pkg local_receiver(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,fid,key uint) bool:
+ if st.saturated||key_root_kind(key)!=SC_ROOT_LOCAL||key!=key_root_only(key): return false
+ if cfg.fn_id>=sm.fns.len||fid>=sm.fns.len||resolved_callee_fid(sm,op.origin_expr)!=fid: return false
+ r=scfg_call_util.call_receiver_expr(sm,op)
+ if !_local(sm,r): return false
+ rt=sm.einfo[r].ty
+ if rt>=sm.tys.len||sm.tys[rt].kind!=K_STRUCT||is_owns_ty(sm,rt): return false
+ sid=sm.tys[rt].a
+ if sid>=sm.structs.len||sm.structs[sid].f_n!=1: return false
+ at=sm.sfields[sm.structs[sid].f_s].ty
+ if at>=sm.tys.len||sm.tys[at].kind!=K_ARRAY||sm.tys[at].a!=T_U8: return false
+ if !_checked(sm,cfg.fn_id)||!_checked(sm,fid): return false
+ f=sm.fns[fid];caller=sm.fns[cfg.fn_id]
+ if f.recv!=sid||f.ret!=T_U64||f.par_n!=1||f.body_n!=1: return false
+ budget=1024
+ for d in st.deps:
+  if key_root_only(d.place)==key: return false
+  if key_root_only(d.target)!=key: continue
+  // Evaluating r.fill copies r and then the resolved method into temporaries.
+  if d.target!=key||key_root_kind(d.place)!=SC_ROOT_TEMP||d.kind!=0||d.flags!=0: return false
+  if d.storage_place!=0||d.storage_tail!=0: return false
+  if cfg.ops.len>budget: return false
+  budget-=cfg.ops.len;found=false
+  for o in cfg.ops:
+   if o.kind!=SC_COPY||o.origin_expr>=sm.einfo.len: continue
+   if place_key(cfg,o.src)!=d.place&&place_key(cfg,o.dst)!=d.place: continue
+   method=sm.einfo[o.origin_expr];e=sm.ctx.exprs[o.origin_expr]
+   if method.rk==RK_METHOD&&method.r1==fid&&e.kind==EK_FIELD&&_local(sm,e.a)&&sm.einfo[e.a].r1==sm.einfo[r].r1:
+    found=true;break
+  if !found: return false
+ use_site=Output{sm,sm.einfo[r].r1,fid,&budget,true}
+ if !_block(&use_site,caller.body_s,caller.body_n,0): return false
+ fill=Output{sm,NO,NO,&budget,true}
+ _block(&fill,f.body_s,f.body_n,0)
+
+_checked(sm *Sema,fid uint) bool:
+ f=sm.fns[fid]
+ !f.has_trust&&!f.has_arena_trust&&((f.decl_eff|f.inf_eff)&EFF_MEM)==0&&f.req_n==0&&f.ens_n==0
 
 // The callee may measure, write or forward its output. The caller may only
 // give slices to that writer or compare their bytes as strings.
-struct Output: sm *Sema,dst,writer uint,budget *uint
+struct Output: sm *Sema,dst,writer uint,budget *uint,record bool
 
-_byte_writer(sm *Sema,fid,d uint,budget *uint) bool:
+_byte_writer(sm *Sema,fid,param,d uint,budget *uint) bool:
  if d>24||fid>=sm.fns.len: return false
  f=sm.fns[fid]
- if f.recv==NO||f.par_n!=1||f.has_trust||f.has_arena_trust||((f.decl_eff|f.inf_eff) & EFF_MEM)!=0: return false
- p=sm.fparams[f.par_s]
- if p.ty!=T_BYTES||p.use_fields||f.req_n!=0||f.ens_n!=0||f.body_n==0: return false
- out=Output{sm,0,NO,budget}
+ if param>=f.par_n||!_checked(sm,fid)||d==0&&(f.recv==NO||f.par_n!=1): return false
+ p=sm.fparams[f.par_s+param]
+ if p.ty>=sm.tys.len||p.use_fields||f.body_n==0: return false
+ if p.ty!=T_BYTES&&(!sm.is_mut_slice(p.ty)||sm.tys[p.ty].a!=T_U8): return false
+ out=Output{sm,param,NO,budget,false}
  _block(&out,f.body_s,f.body_n,d)
 
 _local(sm *Sema,id uint) bool:
  id<sm.einfo.len&&sm.einfo[id].rk==RK_LOCAL&&sm.ctx.exprs[id].kind==EK_IDENT
 
-_dest(p *Output,id uint) bool: _local(p.sm,id)&&p.sm.einfo[id].r1==p.dst
+_dest(p *Output,id uint) bool:
+ if p.record&&p.writer==NO: return id<p.sm.einfo.len&&p.sm.einfo[id].rk==RK_SELF
+ _local(p.sm,id)&&p.sm.einfo[id].r1==p.dst
+
+_array(p *Output,id uint) bool:
+ if !p.record||id>=p.sm.einfo.len: return false
+ e=p.sm.ctx.exprs[id];r=p.sm.einfo[id]
+ if e.kind==EK_FIELD: return _dest(p,e.a)&&r.rk==RK_FIELD&&r.r2==0
+ e.kind==EK_IDENT&&p.writer==NO&&r.rk==RK_SELF_FIELD&&r.r2==0
 
 _forward(p *Output,id,param,d uint) bool:
  sm=p.sm;fid=resolved_callee_fid(sm,id)
@@ -54,17 +104,19 @@ _forward(p *Output,id,param,d uint) bool:
  f=sm.fns[fid]
  if param>=f.par_n: return false
  dest=sm.fparams[f.par_s+param]
- if dest.ty!=T_BYTES||dest.use_fields: return false
+ if dest.use_fields: return false
+ if dest.ty!=T_BYTES: return _byte_writer(sm,fid,param,d,p.budget)
  m=safety_util.std_short_name(sm.ctx,f.module)
  // Match the resolved formal even when named arguments are reordered.
- if param!=0:
-  if param!=1||m!="io"||f.name!="read_bytes_fd"||f.recv!=NO||f.par_n!=2: return false
+ if param==1&&m=="io"&&f.name=="read_bytes_fd":
+  if f.recv!=NO||f.par_n!=2: return false
   if !f.fallible||f.ret!=T_U64: return false
   fd=sm.fparams[f.par_s]
   return fd.ty==T_U64&&!fd.use_fields
- if m=="bytes"&&f.name=="copy_slice"||m=="io"&&f.name=="read_stdin_bytes": return true
- if m=="fs"&&(f.name in "read","read_into"): return true
- _byte_writer(sm,fid,d,p.budget)
+ if param==0:
+  if m=="bytes"&&f.name=="copy_slice"||m=="io"&&f.name=="read_stdin_bytes": return true
+  if m=="fs"&&(f.name in "read","read_into"): return true
+ _byte_writer(sm,fid,param,d,p.budget)
 
 _slice(p *Output,id uint) bool:
  ctx=p.sm.ctx
@@ -80,9 +132,15 @@ _operand(p *Output,id,d uint) bool:
  _expr(p,id,d)
 
 _call(p *Output,id,d uint) bool:
- if !_expr(p,p.sm.ctx.exprs[id].a,d): return false
  e=p.sm.ctx.exprs[id]
  count=p.sm.ctx.explicit_args(&e);args=e.d
+ if p.record&&p.writer!=NO&&p.sm.ctx.exprs[e.a].kind==EK_FIELD&&_dest(p,p.sm.ctx.exprs[e.a].a):
+  return resolved_callee_fid(p.sm,id)==p.writer&&count==1&&_expr(p,p.sm.ctx.cargs[args].val,d)
+ if !_expr(p,e.a,d): return false
+ if p.record&&p.writer==NO:
+  if count!=1||p.sm.ctx.exprs[e.a].kind!=EK_FIELD: return false
+  arg=p.sm.ctx.exprs[p.sm.ctx.cargs[args].val]
+  return arg.kind==EK_SLICE&&arg.b==NO&&arg.c==NO&&_array(p,arg.a)&&_byte_writer(p.sm,resolved_callee_fid(p.sm,id),0,0,p.budget)
  if p.writer==NO&&(count!=e.ival||!(p.sm.einfo[e.a].rk in RK_FN,RK_METHOD)): return false
  for i..count:
   v=p.sm.ctx.cargs[args+i].val
@@ -102,10 +160,12 @@ _expr(p *Output,id,d uint) bool:
  if d>24||*p.budget==0||id>=p.sm.ctx.exprs.len: return false
  *p.budget-=1
  e=p.sm.ctx.exprs[id];k=e.kind;n=d+1
- if k==EK_IDENT: return !_dest(p,id)
+ if k==EK_IDENT: return !_dest(p,id)&&!_array(p,id)
+ if p.record&&k==EK_ADDROF: return false
+ if k==EK_INDEX&&p.writer!=NO&&_array(p,e.a): return _expr(p,e.b,n)
  if k in EK_INT,EK_BOOL,EK_CHAR,EK_STR,EK_NONE: return true
  if k==EK_FIELD&&_dest(p,e.a): return p.sm.einfo[id].rk==RK_SLICE_LEN
- if k in EK_FIELD,EK_TRY,EK_ADDROF: return _expr(p,e.a,n)
+ if k in EK_FIELD,EK_TRY,EK_ADDROF,EK_DEREF: return _expr(p,e.a,n)
  if k in EK_UNARY,EK_CAST: return _expr(p,e.b,n)
  if k==EK_BINARY:
   if e.a in BO_EQ,BO_NE: return _operand(p,e.b,n)&&_operand(p,e.c,n)
@@ -135,6 +195,8 @@ _block(p *Output,s,n,d uint) bool:
   st=p.sm.ctx.stmts[p.sm.ctx.ids[s+i]]
   if st.kind in SK_EXPR,SK_RETURN,SK_INCDEC:
    if !_expr(p,st.a,d+1): return false
+  elif st.kind==SK_FAIL:
+   if st.a!=NO: return false
   elif st.kind==SK_DECL:
    if st.b!=NO&&!_expr(p,st.b,d+1): return false
   elif st.kind==SK_ASSIGN:

@@ -118,6 +118,8 @@ _apply_store_edge(sm *Sema, cfg const *Scfg, st *ScfgState, edge ScfgStoreEdge, 
  dk=place_key(cfg, dst_pid); sk=place_key(cfg, src_pid)
  if edge.src_slot==0&&edge.dst_slot==1&&!edge.arena_src&&!edge.borrow_src:
   if scfg_byte_sink.isolated(sm,cfg,st,op,edge.fid,dst_e,dk): return
+ if edge.dst_slot==0&&edge.src_slot==1&&!edge.arena_src&&!edge.borrow_src:
+  if scfg_byte_sink.local_receiver(sm,cfg,st,op,edge.fid,dk): return
  loc_st=edge.dst_slot==0 && local_vector_storage(sm, cfg, st, op, dst_e)
  use old=vec.with_cap<ScfgDep>(st.deps.len)
  for i..st.deps.len: old.push(st.deps[i])

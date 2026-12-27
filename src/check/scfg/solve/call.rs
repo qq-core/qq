@@ -43,7 +43,7 @@ pub(super) fn slot(c: &Checked, cfg: &Scfg, op: ScfgOp, wanted: u32) -> (u32, Op
     (SC_NO, None)
 }
 #[allow(clippy::too_many_arguments)]
-fn store_edge(c: &Checked, cfg: &Scfg, st: &mut State, edge: super::super::summary::StoreEdge, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
+fn store_edge(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, edge: super::super::summary::StoreEdge, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
     let (dst, dst_expr) = slot(c, cfg, op, edge.dst_slot);
     if edge.dst_slot == edge.src_slot {
         store::sibling(c, cfg, st, edge, op, dst, dst_expr);
@@ -60,6 +60,8 @@ fn store_edge(c: &Checked, cfg: &Scfg, st: &mut State, edge: super::super::summa
     let dk = place_key(cfg, dst); let sk = place_key(cfg, src);
     if edge.src_slot == 0 && edge.dst_slot == 1 && !edge.arena_src && !edge.borrow_src
         && dst_expr.is_some_and(|id| store::byte_sink::isolated(c, cfg, st, op, edge.fid, id, dk)) { return; }
+    if edge.dst_slot == 0 && edge.src_slot == 1 && !edge.arena_src && !edge.borrow_src
+        && store::byte_sink::local_receiver(c, cfg, st, facts, op, edge.fid, dk) { return; }
     let local_storage = edge.dst_slot == 0 && vec_storage::local_vector_storage(c, cfg, st, op, dst_expr);
     let old = st.deps.clone();
     let mut content = store::source(c, cfg, &old, src, src_expr, edge.src_path, op.span);
@@ -406,7 +408,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
         if !shared { swap_deps(cfg, st, op, emit_it, out); }
     } else {
         for &edge in super::super::summary::call_store_edges(c, sum, op.origin_expr) {
-            store_edge(c, cfg, st, edge, op, emit_it, out);
+            store_edge(c, cfg, st, facts, edge, op, emit_it, out);
         }
     }
     capture::invoke(c, cfg, st, sum, returned, op, cs, emit_it, out);

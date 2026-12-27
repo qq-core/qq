@@ -34,21 +34,65 @@ pub(in crate::check::scfg::solve::call) fn isolated(
     let Some((id, _, reqs, ens, body)) = c.fn_bodies.get(cfg.fn_id as usize) else { return false };
     if *id != f.id || !reqs.is_empty() || !ens.is_empty() { return false; }
     let budget = &mut 1024;
-    byte_writer(c, fid, 0, budget) && Output {
-        c, dst: Some(name), writer: Some((fid, cfg, key)), budget,
+    byte_writer(c, fid, 0, 0, budget) && Output {
+        c, dst: Some(name), writer: Some((fid, cfg, key)), budget, record: false,
     }.block(body, 0, None)
+}
+
+// The receiver wraps a single local byte array. Only a checked writer can
+// see the slice, and the caller can observe individual bytes or refill it.
+pub(in crate::check::scfg::solve::call) fn local_receiver(
+    c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, op: ScfgOp, fid: u32, key: u64,
+) -> bool {
+    if st.saturated || root_kind(key) != SC_ROOT_LOCAL || key != root_only(key)
+        || direct_call_id(c, op.origin_expr) != Some(fid) { return false; }
+    let Some(r) = receiver(c, op) else { return false };
+    let Some(ExprRes::Local(name)) = c.expr_res.get(&r) else { return false };
+    let Ty::Struct(sid) = *c.types.get(c.ty_of(r)) else { return false };
+    let [field] = c.types.structs[sid.0 as usize].fields.as_slice() else { return false };
+    if !matches!(c.program.arena.get_expr(r).0, Expr::Ident(_)) || facts.owns(c.ty_of(r))
+        || !matches!(c.types.get(field.ty), Ty::Array { inner, .. } if *inner == c.types.u8_) { return false; }
+    let Some(caller) = cfg.function(c) else { return false };
+    let Some((id, _, reqs, ens, body)) = c.fn_bodies.get(cfg.fn_id as usize) else { return false };
+    let f = &c.fns[fid as usize];
+    if caller.id != *id || !reqs.is_empty() || !ens.is_empty() || !checked(caller) || !checked(f)
+        || f.recv != Some(sid) || f.ret != c.types.u64_ || f.params.len() != 1 { return false; }
+    let budget = &mut 1024;
+    for d in &st.deps {
+        if root_only(d.place) == key { return false; }
+        if root_only(d.target) != key { continue; }
+        // Evaluating r.fill copies r and then the resolved method into temporaries.
+        if d.target != key || root_kind(d.place) != SC_ROOT_TEMP || d.kind != 0
+            || d.address || d.conditional || d.epoch || d.carried || d.storage.is_some() { return false; }
+        if cfg.ops.len() > *budget { return false; }
+        *budget -= cfg.ops.len();
+        if !cfg.ops.iter().any(|o| o.kind == SC_COPY
+            && (place_key(cfg, o.src) == d.place || place_key(cfg, o.dst) == d.place)
+            && matches!(c.expr_res.get(&ExprId(o.origin_expr)), Some(ExprRes::MethodCall { recv, func })
+                if func.0 == fid && expr_key(c, cfg, *recv, 0) == key)) { return false; }
+    }
+    if !(Output { c, dst: Some(name), writer: Some((fid, cfg, key)), budget, record: true }).block(body, 0, None) { return false; }
+    let Some((id, _, reqs, ens, body)) = c.fn_bodies.get(fid as usize) else { return false };
+    if f.id != *id || !reqs.is_empty() || !ens.is_empty() || body.len() != 1 { return false; }
+    Output { c, dst: Some("self"), writer: None, budget, record: true }.block(body, 0, None)
+}
+
+fn checked(f: &crate::check::FnSig) -> bool {
+    !f.has_trust && !f.has_arena_trust
+        && (f.declared_effects.0 | f.inferred_effects.0) & crate::types::Effects::MEM.0 == 0
 }
 
 // A byte array can encode a borrowed descriptor. Prove that the method
 // only measures or writes its destination, including forwarded outputs.
-fn byte_writer(c: &Checked, fid: u32, depth: u8, budget: &mut usize) -> bool {
+fn byte_writer(c: &Checked, fid: u32, param: usize, depth: u8, budget: &mut usize) -> bool {
     let Some(sig) = c.fns.get(fid as usize) else { return false };
-    let [(dst, ty, false)] = sig.params.as_slice() else { return false };
-    if depth > 24 || *ty != c.types.bytes || sig.recv.is_none() || sig.has_trust || sig.has_arena_trust
-        || (sig.declared_effects.0 | sig.inferred_effects.0) & crate::types::Effects::MEM.0 != 0 { return false; }
+    let Some((dst, ty, false)) = sig.params.get(param) else { return false };
+    let bytes = *ty == c.types.bytes || matches!(c.types.get(*ty), Ty::Slice { inner, is_const: false } if *inner == c.types.u8_);
+    if depth > 24 || !bytes || !checked(sig)
+        || depth == 0 && (sig.recv.is_none() || sig.params.len() != 1) { return false; }
     let Some((id, _, reqs, ens, body)) = c.fn_bodies.get(fid as usize) else { return false };
     id.0 == fid && reqs.is_empty() && ens.is_empty() && !body.is_empty()
-        && Output { c, dst: Some(dst), budget, writer: None }.block(body, depth, None)
+        && Output { c, dst: Some(dst), budget, writer: None, record: false }.block(body, depth, None)
 }
 
 struct Output<'a> {
@@ -57,6 +101,7 @@ struct Output<'a> {
     budget: &'a mut usize,
     // In the caller, only pass slices to this method or compare their bytes as strings.
     writer: Option<(u32, &'a Scfg, u64)>,
+    record: bool,
 }
 
 impl Output<'_> {
@@ -71,17 +116,26 @@ impl Output<'_> {
     fn forward(&mut self, id: ExprId, param: usize, depth: u8) -> bool {
         let Some(fid) = direct_call_id(self.c, id.0) else { return false };
         let sig = &self.c.fns[fid as usize];
-        if sig.params.get(param).is_none_or(|p| p.1 != self.c.types.bytes || p.2) { return false; }
+        let Some((_, ty, false)) = sig.params.get(param) else { return false };
+        if *ty != self.c.types.bytes { return byte_writer(self.c, fid, param, depth, self.budget); }
         let module = crate::check::safety_util::std_short_name(&self.c.program.modules, sig.module);
         // A named argument can supply the byte destination before the file descriptor.
-        if param != 0 {
-            return param == 1 && module == Some("io") && sig.name == "read_bytes_fd"
-                && sig.recv.is_none() && sig.recv_enum.is_none() && sig.params.len() == 2
+        if param == 1 && module == Some("io") && sig.name == "read_bytes_fd" {
+            return sig.recv.is_none() && sig.recv_enum.is_none() && sig.params.len() == 2
                 && sig.fallible && sig.ret == self.c.types.u64_
                 && sig.params[0].1 == self.c.types.u64_ && !sig.params[0].2;
         }
-        matches!((module, sig.name.as_str()), (Some("bytes"), "copy_slice") | (Some("io"), "read_stdin_bytes")
-            | (Some("fs"), "read" | "read_into")) || byte_writer(self.c, fid, depth, self.budget)
+        param == 0 && matches!((module, sig.name.as_str()), (Some("bytes"), "copy_slice") | (Some("io"), "read_stdin_bytes")
+            | (Some("fs"), "read" | "read_into")) || byte_writer(self.c, fid, param, depth, self.budget)
+    }
+
+    fn array(&self, id: ExprId) -> bool {
+        if !self.record { return false; }
+        match self.c.program.arena.get_expr(id).0 {
+            Expr::Field { base, .. } => self.dest(*base) && matches!(self.c.expr_res.get(&id), Some(ExprRes::FieldAccess(_, 0))),
+            Expr::Ident(_) => self.writer.is_none() && matches!(self.c.expr_res.get(&id), Some(ExprRes::SelfField(_, 0))),
+            _ => false,
+        }
     }
 
     fn slice(&self, id: ExprId) -> bool {
@@ -108,11 +162,13 @@ impl Output<'_> {
         let n = d + 1;
         let c = self.c;
         match c.program.arena.get_expr(id).0 {
-            Expr::Ident(_) => !self.dest(id),
+            Expr::Ident(_) => !self.dest(id) && !self.array(id),
+            Expr::AddrOf(_) if self.record => false,
+            Expr::Index { base, idx, .. } if self.writer.is_some() && self.array(*base) => self.expr(*idx, n),
             Expr::Int(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Str(_) | Expr::None => true,
             Expr::Field { base, .. } if self.dest(*base) =>
                 matches!(c.expr_res.get(&id), Some(ExprRes::SliceLen)),
-            Expr::Field { base, .. } | Expr::Unary { inner: base, .. } | Expr::Try(base)
+            Expr::Field { base, .. } | Expr::Unary { inner: base, .. } | Expr::Try(base) | Expr::Deref(base)
                 | Expr::AddrOf(base) | Expr::Cast { inner: base, .. } => self.expr(*base, n),
             Expr::Binary { op: BinOp::Eq | BinOp::Ne, lhs, rhs } => self.operand(*lhs, n) && self.operand(*rhs, n),
             Expr::Binary { lhs, rhs, .. } | Expr::Index { base: lhs, idx: rhs, .. }
@@ -126,11 +182,21 @@ impl Output<'_> {
                 && (cond_bind.is_none() || self.writer.is_some())
                 && self.expr(*cond, n) && self.block(then_body, n, None) && self.block(else_body, n, None),
             Expr::Call { callee, args, .. } => {
+                if self.record && let Some((fid, ..)) = self.writer
+                    && let Expr::Field { base, .. } = c.program.arena.get_expr(*callee).0 && self.dest(*base) {
+                    return direct_call_id(c, id.0) == Some(fid) && args.len() == 1 && self.expr(args[0].value, n);
+                }
                 if !self.expr(*callee, n) { return false; }
                 if let Some((fid, _, _)) = self.writer {
                     return args.iter().all(|a| if self.slice(a.value) {
                         args.len() == 1 && direct_call_id(c, id.0) == Some(fid) && self.bounds(a.value, n)
                     } else { self.expr(a.value, n) });
+                }
+                if self.record {
+                    let [arg] = args.as_slice() else { return false };
+                    return matches!(c.program.arena.get_expr(*callee).0, Expr::Field { .. })
+                        && matches!(c.program.arena.get_expr(arg.value).0, Expr::Slice { base, start: None, end: None, .. } if self.array(*base))
+                        && direct_call_id(c, id.0).is_some_and(|fid| byte_writer(c, fid, 0, 0, self.budget));
                 }
                 let mut values = actual_args(c, id.0);
                 matches!(c.expr_res.get(callee), Some(ExprRes::Fn(_) | ExprRes::MethodCall { .. }))
@@ -152,6 +218,7 @@ impl Output<'_> {
         if self.writer.is_none() && bind == self.dst { self.dst = None; }
         let ok = body.iter().all(|&s| match self.c.program.arena.get_stmt(s).0 {
             Stmt::Expr(e) | Stmt::Return(Some(e)) | Stmt::IncDec { target: e, .. } => self.expr(*e, n),
+            Stmt::Fail(_) => !self.c.program.arena.fail_payloads.contains_key(&s),
             Stmt::DeclVar { name, value, .. } => {
                 if value.is_some_and(|v| !self.expr(v, n)) { return false; }
                 if self.writer.is_none() && self.dst == Some(name.as_str()) { self.dst = None; }
