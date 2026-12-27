@@ -225,6 +225,30 @@ def check_seek_bounds(qq, root, release):
     result = run([node, str(script), str(wasm)])
     assert result.returncode == 0, (result.stdout, result.stderr)
 
+
+def check_reactor_arguments(qq, wasmtime, root, release):
+    wasm, _ = build(qq, root, "reactor_arguments", '''
+mut _seen uint=0
+
+mark(digit uint) uint uses state:
+ _seen=_seen * 10+digit
+ digit
+
+output(dest *uint) *uint uses state:
+ _=mark(3)
+ dest
+
+main() int uses net state:
+ value uint=7
+ result=trust {sys_reactor(mark(1)+63,mark(2) as int,output(&value),mark(4),mark(5) as int)}
+ if _seen!=12345: return 31
+ if value!=7: return 32
+ if result!=-3: return 33
+ 0
+''', release)
+    execute(wasmtime, wasm, stdout=b"")
+
+
 def check(qq, wasmtime, root, release, node):
     plain, command = build(qq, root, "empty", "main() {}\n", release)
     assert imports(plain.read_bytes()) == {"proc_exit"}
@@ -247,6 +271,7 @@ main() uses io:
     execute(wasmtime, hello, stdout="hello 雪\n\n0\n18446744073709551615\n-9223372036854775808\n9223372036854775807\n".encode(), stderr=b"stderr\n")
     check_line_write(qq, wasmtime, root, release, node)
     check_seek_bounds(qq, root, release)
+    check_reactor_arguments(qq, wasmtime, root, release)
 
     args, _ = build(qq, root, "args", '''
 import std/os
