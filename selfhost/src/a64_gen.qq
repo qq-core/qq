@@ -114,7 +114,7 @@ _emit_body(sm *tys.Sema,entry uint,release,is_test,is_raw,unchecked,is_linux boo
 emit_macho_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,frames bool=false) Buf uses alloc mem:
  g=_emit_body(sm,entry,release,is_test,false,unchecked,false,frames)
  if g.has_err || g.a.overflow { drop_val(&g); return str.buf_new() }
- imps=vec.new<str>();need_fmt=is_test||(entry!=NO&&sm.fns[entry].fallible)
+ imps=g.a.runtime_imports.take();need_fmt=is_test||(entry!=NO&&sm.fns[entry].fallible)
  rt=a64_rt.emit_runtime(&g.a,g.glob_sz,g.rt_used,g.hwc_off,g.has_trap,need_fmt,g.need_cap,g.need_fs_at,
   g.need_signal,g.need_reactor,g.need_cv_wait_timeout,&imps,&g.ro)
  main_pos = a64_entry.emit_main(&g, entry, is_test, rt.argc_off, rt.fmt_pos, rt.init_hwc_pos, &imps)

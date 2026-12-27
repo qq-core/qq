@@ -199,6 +199,7 @@ _emit_bi(g *RGen, ex Expr, rty, bid, cty, dst uint):
   if g.is_raw { call_trap(g, 0x22); return }
   call_rt(g, if bid == BI_SIGNAL_INSTALL: RT_SIGNAL_INSTALL else: RT_SIGNAL_TAKE); return
  if bid == BI_CPU_COUNT { call_rt(g, RT_CPU_COUNT); return }
+ if bid == BI_RESET_CHILD_SIGNAL { if !g.is_raw: cli_child_signal_emit.linux_rv64(&g.a); return }
  if bid == BI_READ_DIR:
   ss = _ev_slot(g, ex, 0, T_STR); d = if dst != 0: dst else: alloc_tmp_ty(g, rty)
   if ex.ival == 2 { _ev(g, ex, 1, T_I64); g.a.mv(A2, A0) } else: g.a.li(A2, -1 as uint)

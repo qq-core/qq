@@ -58,8 +58,7 @@ pub(crate) fn rt_helper_name(func: RuntimeFn) -> &'static str {
         Getenv => "qq_getenv",
         UnixMs => "qq_unix_ms",
         ClockMs => "qq_clock_ms",
-        SignalInstall => "qq_signal_install",
-        SignalTake => "qq_signal_take",
+        SignalInstall | SignalTake | ResetChildSignal => super::signal::helper_name(func),
         Exit => "qq_exit",
         AtomicLoad => "qq_at_ld",
         AtomicStore => "qq_at_st",
@@ -240,7 +239,7 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
     let at = u.rt.iter().any(|r| r.is_atomic());
     let mu = u.any(&[MutexNew, MutexFree, MutexLock, MutexUnlock, CondWait, CondWaitTimeout]);
     let signal_waits = u.has(SignalInstall) && !library;
-    if u.any(&[SignalInstall, SignalTake]) { super::signal::emit_runtime_helpers(s, u, library); }
+    if u.any(&[SignalInstall, SignalTake, ResetChildSignal]) { super::signal::emit_runtime_helpers(s, u, library); }
     if at || mu || u.has(HashSeed) {
         s.push_str("#ifndef QQ_SHARED\n#define QQ_SHARED static\n#endif\n");
     }

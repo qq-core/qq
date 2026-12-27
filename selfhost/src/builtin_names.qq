@@ -3,7 +3,7 @@ import tys.*
 
 pkg lookup(nm str) uint:
  n=nm.len
- if n < 3||n > 17: return 0
+ if n < 3||n > 22: return 0
  match nm[0]:
   'a':
    match n:
@@ -110,6 +110,7 @@ pkg lookup(nm str) uint:
     13: if nm=="sys_path_kind": BI_PATH_KIND elif nm=="sys_hash_seed": BI_HASH_SEED else: 0
     14: if nm=="signal_install": BI_SIGNAL_INSTALL else: 0
     17: if nm=="sys_fs_lock_range": BI_FS_LOCK_RANGE else: 0
+    22: if nm=="sys_reset_child_signal": BI_RESET_CHILD_SIGNAL else: 0
     _: 0
   't':
    match n:

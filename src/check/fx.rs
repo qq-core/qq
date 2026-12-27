@@ -446,6 +446,7 @@ impl Builtin {
             "getenv" => Builtin::Getenv, "clock_ns" => Builtin::Rt(R::ClockNs), "exit" => Builtin::Rt(R::Exit),
             "sys_unix_ms" => Builtin::Rt(R::UnixMs),
             "signal_install" => Builtin::Rt(R::SignalInstall), "signal_take" => Builtin::Rt(R::SignalTake),
+            "sys_reset_child_signal" => Builtin::Rt(R::ResetChildSignal),
             "atomic_load" => Builtin::Rt(R::AtomicLoad), "atomic_store" => Builtin::Rt(R::AtomicStore),
             "atomic_add" => Builtin::Rt(R::AtomicAdd), "atomic_sub" => Builtin::Rt(R::AtomicSub),
             "atomic_xchg" => Builtin::Rt(R::AtomicXchg), "atomic_cas" => Builtin::Rt(R::AtomicCas),

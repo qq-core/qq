@@ -146,6 +146,7 @@ pub enum RuntimeFn {
     ClockNs,    // () -> u64
     UnixMs,     // () -> i64
     SignalInstall, // () -> u64 (1 if signal handling is installed)
+    ResetChildSignal,
     SignalTake,    // () -> u64 (pending signal number, or 0)
     Exit,       // (code) -> void
     PrintStr,   // (ptr, len) -> void (stdout + '\n')
@@ -171,7 +172,7 @@ impl RuntimeFn {
     pub fn returns_val(self) -> bool {
         !matches!(
             self,
-            Self::Free | Self::Exit | Self::PrintStr | Self::EprintStr | Self::PrintU | Self::PrintI
+            Self::Free | Self::Exit | Self::ResetChildSignal | Self::PrintStr | Self::EprintStr | Self::PrintU | Self::PrintI
                 | Self::PrintF | Self::AtomicStore | Self::SleepNs | Self::MutexFree | Self::MutexLock
                 | Self::MutexUnlock | Self::CondFree | Self::CondWait | Self::CondSignal | Self::CondBroadcast | Self::AsmU32 | Self::Sha256Block
         )
@@ -191,7 +192,9 @@ impl RuntimeFn {
 
     pub fn arity(self) -> usize {
         match self {
-            Self::ArgsLen | Self::ClockNs | Self::UnixMs | Self::SignalInstall | Self::SignalTake | Self::CpuCount | Self::MutexNew | Self::CondNew | Self::GetPid | Self::HashSeed => 0,
+            Self::ArgsLen | Self::ClockNs | Self::UnixMs | Self::SignalInstall
+            | Self::SignalTake | Self::ResetChildSignal | Self::CpuCount | Self::MutexNew
+            | Self::CondNew | Self::GetPid | Self::HashSeed => 0,
             Self::Alloc | Self::Free | Self::CloseFd | Self::FileSize | Self::ArgPtr | Self::ArgLen
             | Self::Exit | Self::PrintU | Self::PrintI | Self::PrintF | Self::AtomicLoad
             | Self::ThreadJoin | Self::SleepNs | Self::MutexFree | Self::MutexLock | Self::MutexUnlock

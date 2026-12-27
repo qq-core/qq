@@ -232,6 +232,7 @@ _rt_str(g *XGen, ex ast.Expr, rtid uint):
  call_rt(g, rtid); g.a.mark_call(2, g.is_win)
 _emit_bi(g *XGen, ex ast.Expr, rty, bid, cty, dst uint):
  w = g.is_win
+ if bid == BI_RESET_CHILD_SIGNAL { if !g.is_raw && !w: cli_child_signal_emit.linux_x64(&g.a); return }
  if bid == BI_CAST { x64_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d].val, cty, dst); return }
  if bid == BI_LOAD:
   _ev(g, ex, 0, ast.NO)
@@ -327,7 +328,6 @@ _emit_bi(g *XGen, ex ast.Expr, rty, bid, cty, dst uint):
   call_rt(g, if bid == BI_WRITE_FD: RT_WRITE_FD elif bid == BI_READ_FD: RT_READ_FD else: RT_RUN_PROC); g.a.mark_call(if bid == BI_RUN_PROC: 4 else: 3, w); return
  if _emit_isa_bi(g, ex, bid, cty): return
  set_err(g, bk_util.unsupported_builtin(g.sm.ctx,if g.is_raw: "x86_64-raw" elif g.is_win: "x86_64-windows" else: "x86_64-linux",ex.a,bid))
-
 _emit_isa_bi(g *XGen, ex ast.Expr, bid, cty uint) bool:
  if bid == BI_UMULH:
   lhs = g.sm.ctx.cargs[ex.d].val; rhs = g.sm.ctx.cargs[ex.d + 1].val

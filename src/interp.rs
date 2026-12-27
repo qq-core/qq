@@ -436,7 +436,7 @@ impl<'a> Vm<'a> {
             ClockNs => { self.require_os()?; Some(self.start.elapsed().as_nanos() as u64) }
             UnixMs => { self.require_os()?; Some(crate::interp_rt::unix_ms() as u64) }
             SignalInstall => { self.require_os()?; Some(1) }
-            SignalTake => { self.require_os()?; Some(0) }
+            SignalTake | ResetChildSignal => { self.require_os()?; Some(0) }
             Exit => { self.res.value = arg(0); self.res.err_tag = 0; None }
             PrintStr => self.write_out(false, arg(0), arg(1), true).map(|_| 0),
             EprintStr => self.write_out(true, arg(0), arg(1), true).map(|_| 0),

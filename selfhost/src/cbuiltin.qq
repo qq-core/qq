@@ -161,6 +161,7 @@ _is_const_scope(fc *chk.FnCtx, eid uint) bool:
 check(fc *chk.FnCtx,id uint,ex *Expr,bid,cty uint) uint uses alloc mem io:
  sm=fc.sm; ctx=sm.ctx
  fc.eff|=pkg_audit.builtin_effects(bid)
+ if bid==BI_RESET_CHILD_SIGNAL: return _fixed(fc,ex,T_VOID)
  if bid==BI_SIZEOF || bid==BI_ALIGNOF:
   _arity(fc,ex,1)
   t=T_ERR

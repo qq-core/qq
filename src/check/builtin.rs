@@ -115,6 +115,7 @@ impl Checker<'_> {
             Builtin::Rt(R::Rename) => (&[s, s], i, Effects::IO),
             Builtin::Rt(R::ArgsLen | R::ClockNs | R::GetPid) => (&[], u, Effects::IO),
             Builtin::Rt(R::SignalInstall | R::SignalTake) => (&[], u, Effects::IO.union(Effects::SYNC)),
+            Builtin::Rt(R::ResetChildSignal) => (&[], v, Effects::IO),
             Builtin::Rt(R::UnixMs) => (&[], i, Effects::IO),
             Builtin::Arg => (&[u], s, Effects::IO),
             Builtin::Rt(R::RunProc) => { let pu = self.types.ptr(false, u); return self.finish_rt_call(ctx, name, &[pu, pu, u], i, im, call); }
@@ -195,7 +196,7 @@ impl Checker<'_> {
             Builtin::Rt(R::PrintStr | R::EprintStr | R::PrintU | R::PrintI | R::PrintF | R::OpenFd | R::CloseFd
                 | R::FileSize | R::FileSync | R::SeekFd | R::Stat | R::FileExists | R::RemoveFile | R::Mkdir
                 | R::ChmodExec | R::PathKind | R::RemoveDir | R::Rename | R::FsAt | R::FsLockRange
-                | R::ArgsLen | R::ClockNs | R::UnixMs | R::GetPid | R::Exit | R::CpuCount)
+                | R::ArgsLen | R::ClockNs | R::UnixMs | R::GetPid | R::Exit | R::CpuCount | R::ResetChildSignal)
             | Builtin::Arg | Builtin::Getenv => Effects::IO,
             Builtin::Rt(R::SignalInstall | R::SignalTake) => Effects::IO.union(Effects::SYNC),
             Builtin::Rt(R::AtomicLoad | R::AtomicStore | R::AtomicAdd | R::AtomicSub | R::AtomicXchg | R::AtomicCas

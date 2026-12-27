@@ -16,7 +16,7 @@ pkg addr_pair(kind uint) bool: FX_RO<=kind<=FX_FNADDR
 
 struct Asm:
  words Vec<word>
- fixups Vec<Fixup>
+ fixups Vec<Fixup>; runtime_imports Vec<str>
  no_retarget uint
  overflow,has_inline bool
  bt a64_trap.Debug
@@ -26,7 +26,7 @@ asm_with_cap(wcap uint) Asm uses alloc:
  Asm{words=vec.with_cap<word>(wc) fixups=vec.with_cap<Fixup>(wc >> 3) no_retarget=0 overflow=false}
 
 Asm.close() uses alloc:
- words.close(); fixups.close(); bt.sites.close(); bt.pending.close()
+ words.close(); fixups.close(); runtime_imports.close(); bt.sites.close(); bt.pending.close()
 
 Asm.emit(w uint) uses alloc:
  if words.len == words.cap: words.reserve(1)

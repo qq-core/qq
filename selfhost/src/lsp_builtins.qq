@@ -55,6 +55,7 @@ info(bid uint,cast str="") Info:
   BI_REMOVE_DIR: Info{"sys_rmdir" "path str" "int" "Remove an empty directory. Returns zero on success."}
   BI_REALPATH: Info{"sys_realpath" "path str" "?str" "Resolve an existing path to an allocated absolute path."}
   BI_GETPID: Info{"sys_getpid" "" "uint" "Current process ID."}
+  BI_RESET_CHILD_SIGNAL: Info{"sys_reset_child_signal" "" "" "Restore the default child signal disposition on hosted POSIX targets."}
   BI_AT_LOAD: Info{"atomic_load" "ptr *uint" "uint" "Read a 64-bit value with sequential consistency."}
   BI_AT_STORE: Info{"atomic_store" "ptr *uint, value uint" "" "Store a 64-bit value with sequential consistency."}
   BI_AT_ADD: Info{"atomic_add" "ptr *uint, delta uint" "uint" "Atomically add delta and return the previous value."}

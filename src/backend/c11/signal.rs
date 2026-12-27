@@ -1,8 +1,20 @@
 use super::Used;
 use crate::mir::RuntimeFn;
 
+pub(super) fn helper_name(func: RuntimeFn) -> &'static str {
+    match func {
+        RuntimeFn::SignalInstall => "qq_signal_install",
+        RuntimeFn::SignalTake => "qq_signal_take",
+        RuntimeFn::ResetChildSignal => "qq_signal_reset_chld",
+        _ => unreachable!(),
+    }
+}
+
 pub(super) fn emit_runtime_helpers(s: &mut String, u: &Used, library: bool) {
     use RuntimeFn::*;
+    if u.has(ResetChildSignal) {
+        s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_child_signal.qq")));
+    }
     if !u.any(&[SignalInstall, SignalTake]) {
         return;
     }

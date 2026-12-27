@@ -1,0 +1,39 @@
+/// Lower the compiler entry's explicit request to restore SIGCHLD.
+import a64_asm;import a64_rt;import linux_abi;import rv_common;import x64_asm
+
+pkg linux_x64(a *x64_asm.Asm) uses alloc:
+ a.xor_(x64_asm.RDX,x64_asm.RDX)
+ for i..4: a.push(x64_asm.RDX)
+ a.mov_ri64(x64_asm.RDI,linux_abi.SIGCHLD)
+ a.mov_rr(x64_asm.RSI,x64_asm.RSP)
+ a.mov_ri64(x64_asm.R10,8)
+ x64_rt_linux.sys(a,x64_rt_linux.SYS_RT_SIGACTION)
+ a.add_i(x64_asm.RSP,32)
+
+pkg linux_a64(a *a64_asm.Asm) uses alloc:
+ a.sub_imm(a64_asm.SP,a64_asm.SP,32)
+ a.stp_off(31,31,a64_asm.SP,0)
+ a.stp_off(31,31,a64_asm.SP,16)
+ a.movz(0,linux_abi.SIGCHLD,0)
+ a.mov_sp(1,a64_asm.SP)
+ a.movz(2,0,0)
+ a.movz(3,8,0)
+ a64_linux.svc(a,linux_abi.SYS_RT_SIGACTION)
+ a.add_imm(a64_asm.SP,a64_asm.SP,32)
+
+pkg linux_rv64(a *rv_common.Asm) uses alloc:
+ a.addi(rv_common.SP,rv_common.SP,-32)
+ for i..4: a.sd(rv_common.ZERO,rv_common.SP,(i * 8) as int)
+ a.li(rv_common.A0,linux_abi.SIGCHLD)
+ a.mv(rv_common.A1,rv_common.SP)
+ a.li(rv_common.A2,0)
+ a.li(rv_common.A3,8)
+ rv64_rt.syscall(a,linux_abi.SYS_RT_SIGACTION)
+ a.addi(rv_common.SP,rv_common.SP,32)
+
+pkg darwin_a64(a *a64_asm.Asm) uses alloc:
+ a.movz(0,20,0) // Darwin SIGCHLD
+ a.movz(1,0,0)
+ sym=a64_rt.intern_imp(&a.runtime_imports,"_signal")
+ jmp=a.reserve()
+ a.add_fix(a64_asm.FX_IMP,jmp,sym,0,false)

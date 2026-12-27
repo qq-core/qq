@@ -338,6 +338,7 @@ w_cstr(g *CGen, s str) uses alloc mem:
   g.out.len = k
 
 _emit_runtime(g *CGen, library bool):
+ if has(g, BI_RESET_CHILD_SIGNAL): cgen_child_signal.emit(g)
  if g.trace: diff_trace.c_emit_rt(g)
  if g.callbacks.len != 0:
   w(g, "#define QQ_DISPATCH(target,fp,...) (((fp)!=(target))?(fp)(__VA_ARGS__):(target)(__VA_ARGS__))\n")

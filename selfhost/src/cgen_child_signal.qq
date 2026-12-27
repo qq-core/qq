@@ -1,0 +1,12 @@
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#if !defined(_WIN32) && !defined(__wasm__) && __STDC_HOSTED__
+#include <signal.h>
+#endif
+static inline void qq_signal_reset_chld(void) {
+#if !defined(_WIN32) && !defined(__wasm__) && __STDC_HOSTED__ && defined(SIGCHLD)
+ (void)signal(SIGCHLD, SIG_DFL);
+#endif
+}
+")
