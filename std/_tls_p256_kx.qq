@@ -1,0 +1,151 @@
+/// Private-scalar P-256 key agreement for RFC 8446 §4.2.8.2 and §7.4.2.
+import std/_tls_p256_field as f
+import std/crypto
+import std/encoding
+import std/rand
+
+pkg const SCALAR_BYTES=32
+pkg const POINT_BYTES=65
+
+const _B="\x5a\xc6\x35\xd8\xaa\x3a\x93\xe7\xb3\xeb\xbd\x55\x76\x98\x86\xbc\x65\x1d\x06\xb0\xcc\x53\xb0\xf6\x3b\xce\x3c\x3e\x27\xd2\x60\x4b"
+const _GX="\x6b\x17\xd1\xf2\xe1\x2c\x42\x47\xf8\xbc\xe6\xe5\x63\xa4\x40\xf2\x77\x03\x7d\x81\x2d\xeb\x33\xa0\xf4\xa1\x39\x45\xd8\x98\xc2\x96"
+const _GY="\x4f\xe3\x42\xe2\xfe\x1a\x7f\x9b\x8e\xe7\xeb\x4a\x7c\x0f\x9e\x16\x2b\xce\x33\x57\x6b\x31\x5e\xce\xcb\xb6\x40\x68\x37\xbf\x51\xf5"
+const _N uint[4]=[0xf3b9cac2fc632551,0xbce6faada7179e84,0xffffffffffffffff,0xffffffff00000000]
+
+// Homogeneous projective coordinates with affine x=X/Z and y=Y/Z.
+struct _Point: x,y,z f.F
+
+_const_mont(s str) f.F: f.to_mont(f.read_be(s))
+
+// Complete addition for a=-3 from Renes, Costello, and Batina, Appendix A.2.
+// This handles identity, doubling, and opposite points using the same operations.
+_add(p,q _Point,b f.F) _Point:
+ xx=f.mul(p.x,q.x)
+ yy=f.mul(p.y,q.y)
+ zz=f.mul(p.z,q.z)
+ xy=f.sub(f.mul(f.add(p.x,p.y),f.add(q.x,q.y)),f.add(xx,yy))
+ yz=f.sub(f.mul(f.add(p.y,p.z),f.add(q.y,q.z)),f.add(yy,zz))
+ xz=f.sub(f.mul(f.add(p.x,p.z),f.add(q.x,q.z)),f.add(xx,zz))
+ t=f.triple(f.sub(xz,f.mul(b,zz)))
+ ym=f.sub(yy,t)
+ yp=f.add(yy,t)
+ u=f.triple(f.sub(f.sub(f.mul(b,xz),f.triple(zz)),xx))
+ v=f.triple(f.sub(xx,zz))
+ x=f.sub(f.mul(xy,yp),f.mul(yz,u))
+ y=f.add(f.mul(yp,ym),f.mul(v,u))
+ z=f.add(f.mul(yz,ym),f.mul(xy,v))
+ _Point{=x =y =z}
+
+_swap(a,b *_Point,bit uint):
+ mask=0-bit
+ f.swap_masked(&a.x,&b.x,mask)
+ f.swap_masked(&a.y,&b.y,mask)
+ f.swap_masked(&a.z,&b.z,mask)
+
+_rfc_scalar(scalar str) bool:
+ if scalar.len!=32: return false
+ d=f.read_be(scalar)
+ defer crypto.ct_zero_val(&d)
+ (f.nonzero(d)&f.less(d,_N))!=0
+
+// The invariant after a prefix k is lo=[k]P and hi=[k+1]P.
+// Every round performs two complete additions and two masked swaps.
+_ladder(scalar str,p _Point,curve_b f.F) _Point:
+ lo=_Point{y=f.one()}
+ hi=p
+ defer:
+  crypto.ct_zero_val(&lo)
+  crypto.ct_zero_val(&hi)
+ for i..256:
+  bit=((scalar[i>>3]>>(7-(i&7)))&1) as uint
+  _swap(&lo,&hi,bit)
+  hi=_add(lo,hi,curve_b)
+  lo=_add(lo,lo,curve_b)
+  _swap(&lo,&hi,bit)
+ lo
+
+_decode(peer str,curve_b f.F) ?_Point:
+ if peer.len!=65||peer[0]!=4: return none
+ x=f.read_be(peer[1..33])
+ y=f.read_be(peer[33..65])
+ if (f.within(x)&f.within(y))==0: return none
+ x=f.to_mont(x)
+ y=f.to_mont(y)
+ if f.mul(y,y)!=f.add(f.sub(f.mul(f.mul(x,x),x),f.triple(x)),curve_b): return none
+ _Point{=x =y z=f.one()}
+
+_encode_x(p *_Point,out []byte):
+ z=f.invert(p.z)
+ x=f.from_mont(f.mul(p.x,z))
+ defer:
+  crypto.ct_zero_val(&z)
+  crypto.ct_zero_val(&x)
+ f.write_be(x,out)
+
+_clear_fail(out []byte) bool:
+ crypto.ct_zero_slice(out)
+ false
+
+pkg shared_x(scalar,peer str,out []byte) bool:
+ if out.len!=32: return false
+ if !_rfc_scalar(scalar): return _clear_fail(out)
+ curve_b=_const_mont(_B)
+ base=_decode(peer,curve_b) else return _clear_fail(out)
+ point=_ladder(scalar,base,curve_b)
+ defer crypto.ct_zero_val(&point)
+ _encode_x(&point,out)
+ true
+
+_public_share(scalar str,out []byte):
+ g=_Point{x=_const_mont(_GX) y=_const_mont(_GY) z=f.one()}
+ p=_ladder(scalar,g,_const_mont(_B))
+ defer crypto.ct_zero_val(&p)
+ z=f.invert(p.z)
+ defer crypto.ct_zero_val(&z)
+ out[0]=4
+ f.write_be(f.from_mont(f.mul(p.x,z)),out[1..33])
+ f.write_be(f.from_mont(f.mul(p.y,z)),out[33..65])
+
+// Draw uniformly from 1 through n minus 1 with bounded retries.
+pkg keygen(scalar,out []byte)!badlen|rand uses io:
+ if scalar.len!=SCALAR_BYTES||out.len!=POINT_BYTES: fail badlen
+ good=false
+ defer:
+  if !good:
+   crypto.ct_zero_slice(scalar)
+   crypto.ct_zero_slice(out)
+ for _..8:
+  rand.fill_random(scalar)?
+  if _rfc_scalar(scalar as str):
+   _public_share(scalar as str,out)
+   good=true
+   return
+ fail rand
+
+test "P-256 public share and agreement match RFC 5903":
+ use secret=encoding.hex_decode("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433")?
+ use peer=encoding.hex_decode("04d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf6356fbf3ca366cc23e8157854c13c58d6aac23f046ada30f8353e74f33039872ab")?
+ use pubkey=encoding.hex_decode("04dad0b65394221cf9b051e1feca5787d098dfe637fc90b9ef945d0c37725811805271a0461cdb8252d61f1c456fa3e59ab1f45b33accf5f58389e0577b8990bb3")?
+ use expected=encoding.hex_decode("d6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de")?
+ point byte[65];shared byte[32]
+ _public_share(secret.as_str(),point[..])
+ assert(point[..] as str==pubkey.as_str())
+ assert(shared_x(secret.as_str(),peer.as_str(),shared[..]))
+ assert(shared[..] as str==expected.as_str())
+
+test "P-256 accepts a finite zero-x point and rejects invalid TLS encodings":
+ use point=encoding.hex_decode("04000000000000000000000000000000000000000000000000000000000000000066485c780e2f83d72433bd5d84a06bb6541c2af31dae871728bf856a174f93f4")?
+ use noncanonical=encoding.hex_decode("04ffffffff00000001000000000000000000000000ffffffffffffffffffffffff66485c780e2f83d72433bd5d84a06bb6541c2af31dae871728bf856a174f93f4")?
+ use off_curve=encoding.hex_decode("04000000000000000000000000000000000000000000000000000000000000000066485c780e2f83d72433bd5d84a06bb6541c2af31dae871728bf856a174f93f5")?
+ use compressed=encoding.hex_decode("03d12dfb5289c8d4f81208b70270398c342296970a0bccb74c736fc7554494bf63")?
+ use order=encoding.hex_decode("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551")?
+ secret byte[32];secret[31]=1
+ zeros byte[32];shared byte[32];shared[0]=255
+ assert(shared_x(secret[..] as str,point.as_str(),shared[..]))
+ assert(shared[..] as str==zeros[..] as str)
+ for peer in [noncanonical.as_str(),off_curve.as_str(),compressed.as_str(),"\x00"]:
+  shared[0]=255
+  assert(!shared_x(secret[..] as str,peer,shared[..]))
+  assert(shared[..] as str==zeros[..] as str)
+ assert(!shared_x(zeros[..] as str,point.as_str(),shared[..]))
+ assert(!shared_x(order.as_str(),point.as_str(),shared[..]))

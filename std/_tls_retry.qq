@@ -1,0 +1,164 @@
+/// RFC 8446 HelloRetryRequest validation and transcript handling.
+
+import std/bytes: read_u16_be,read_u24_be,push_u16_be
+import std/crypto
+import std/encoding
+import std/net
+import std/str
+import std/tls
+import std/tls13
+
+const _COOKIE half=44
+
+pkg supported_suite(cipher half) bool:
+ cipher in tls13.CS_AES_128_GCM_SHA256,tls13.CS_AES_256_GCM_SHA384,tls13.CS_CHACHA20_POLY1305_SHA256
+
+// The ServerHello parser already checked version, framing and duplicate
+// extensions. This client offers no PSK. Normal ServerHello can contain only
+// supported_versions and key_share. A retry may request a group or a cookie.
+pkg extensions(hello,sid str,want_group half) (bool,str)!badtls:
+ if hello.len<44: fail badtls
+ sid_len=hello[38] as uint
+ start=39+sid_len
+ if sid_len!=sid.len||start+5>hello.len||!crypto.ct_eq_str(hello[39..start],sid): fail badtls
+ i=start+5
+ requested=false;cookie=""
+ while i<hello.len:
+  if hello.len-i<4: fail badtls
+  id=read_u16_be(hello,i) as half;n=read_u16_be(hello,i+2);i+=4
+  if n>hello.len-i: fail badtls
+  if id==tls.EXT_KEY_SHARE:
+   if want_group!=0:
+    if n!=2||read_u16_be(hello,i)!=want_group as uint: fail badtls
+    requested=true
+  elif id==_COOKIE:
+   if want_group==0||n<3||read_u16_be(hello,i)!=n-2: fail badtls
+   cookie=hello[i..i+n]
+  elif id!=tls.EXT_SUP_VERS: fail badtls
+  i+=n
+ if want_group!=0&&!requested&&cookie.len==0: fail badtls
+ (requested,cookie)
+
+// Preserve the original ClientHello bytes other than the requested changes.
+// Without a new group, the original key_share extension is also copied.
+pkg second_hello(first,cookie str,group half,share bytes) str.Buf!badtls uses alloc:
+ if first.len<44||first[0]!=tls13.HS_CLIENT_HELLO||read_u24_be(first,1)!=first.len-4: fail badtls
+ pos=39+(first[38] as uint)
+ if pos+6>first.len: fail badtls
+ ciphers=read_u16_be(first,pos)
+ if ciphers<2||(ciphers&1)!=0||ciphers>first.len-pos-6: fail badtls
+ pos+=2+ciphers
+ if first[pos]!=1||first[pos+1]!=0: fail badtls
+ ext_at=pos+2;pos+=4
+ if read_u16_be(first,ext_at)!=first.len-pos||share.len>65529||cookie.len>65535: fail badtls
+ out=str.buf_with_cap(first.len+cookie.len+share.len+4)
+ out.push(first[..ext_at]);push_u16_be(&out,0)
+ have_share=false
+ while pos<first.len:
+  if first.len-pos<4: fail badtls
+  id=read_u16_be(first,pos) as half;n=read_u16_be(first,pos+2)
+  if n>first.len-pos-4||id==_COOKIE: fail badtls
+  if id==tls.EXT_KEY_SHARE&&share.len!=0:
+   if have_share: fail badtls
+   have_share=true
+   push_u16_be(&out,id as uint);push_u16_be(&out,6+share.len)
+   push_u16_be(&out,4+share.len);push_u16_be(&out,group as uint)
+   push_u16_be(&out,share.len);out.push(share[..] as str)
+  else: out.push(first[pos..pos+4+n])
+  pos+=4+n
+ if share.len!=0&&!have_share: fail badtls
+ if cookie.len!=0:
+  push_u16_be(&out,_COOKIE as uint);push_u16_be(&out,cookie.len);out.push(cookie)
+ ext_len=out.len-ext_at-2;body_len=out.len-4
+ if ext_len>65535: fail badtls
+ out[1]=(body_len>>16) as byte;out[2]=(body_len>>8) as byte;out[3]=body_len as byte
+ out[ext_at]=(ext_len>>8) as byte;out[ext_at+1]=ext_len as byte
+ out
+
+// RFC 8446 permits a cookie larger than one plaintext record. Fragment
+// the handshake on the wire without inserting record headers in its hash.
+pkg write_client_hello(conn *net.TcpStream,hello str,dl uint)!net uses io alloc net:
+ cap=if hello.len>tls13.MAX_PLAINTEXT: tls13.MAX_PLAINTEXT else: hello.len
+ wire=str.buf_with_cap(5+cap);off=0
+ while off<hello.len:
+  take=if hello.len-off>cap: cap else: hello.len-off
+  wire.clear();wire.push_byte(tls13.CT_HANDSHAKE)
+  push_u16_be(&wire,tls.VER_12 as uint);push_u16_be(&wire,take)
+  wire.push(hello[off..off+take]);_=conn.write_str_deadline(wire.as_str(),dl)?
+  off+=take
+
+pkg record_transcript(tr *tls13.Transcript,cipher half,retry,client_hello str)!badlen uses alloc:
+ digest byte[48];n=32
+ if cipher==tls13.CS_AES_256_GCM_SHA384:
+  n=48;tr.hash384(digest[..])?
+ else: tr.hash(digest[..n])?
+ header byte[4]=[254,0,0,n as byte]
+ tr.reset();tr.update(header[..] as str)
+ tr.update(digest[..n] as str);tr.update(retry);tr.update(client_hello)
+
+_bad_extensions(hello,sid str,group half=23) bool:
+ _=extensions(hello,sid,group) !badtls: return true
+ false
+
+test "TLS retry accepts an advertised unused share, a cookie, or both":
+ use header=str.buf_from("\x02\x00\x00\x00\x03\x03")
+ header.push("01234567890123456789012345678901\x01a\x13\x01\x00\x00\x00")
+ prefix=header.as_str()
+ vers="\x00\x2b\x00\x02\x03\x04"
+ group="\x00\x33\x00\x02\x00\x17"
+ cookie="\x00\x2c\x00\x05\x00\x03abc"
+ all=str.buf_from(prefix);all.push(vers);all.push(group);all.push(cookie)
+ requested,returned=extensions(all.as_str(),"a",23)?
+ assert(requested&&returned=="\x00\x03abc")
+ all.truncate(prefix.len+vers.len+group.len)
+ requested,no_cookie=extensions(all.as_str(),"a",23)?
+ assert(requested&&no_cookie.len==0)
+ all.truncate(prefix.len+vers.len);all.push(cookie)
+ cookie_only,returned_cookie=extensions(all.as_str(),"a",23)?
+ assert(!cookie_only&&returned_cookie=="\x00\x03abc")
+ assert(_bad_extensions(all.as_str(),"b"))
+ assert(_bad_extensions(all.as_str(),"a",0))
+ all.truncate(prefix.len+vers.len)
+ assert(_bad_extensions(all.as_str(),"a"))
+ for e in ["\x00\x33\x00\x02\x00\x1d","\x00\x2c\x00\x05\x00\x02abc","\x00\x10\x00\x00"]:
+  all.truncate(prefix.len+vers.len);all.push(e)
+  assert(_bad_extensions(all.as_str(),"a"))
+
+test "TLS retry preserves the original extension bytes and replaces only the requested share":
+ use cfg=tls.default_config("retry.example")
+ cfg.set_padding(0)
+ order half[5]=[tls.EXT_SNI,tls.EXT_GROUPS,tls.EXT_KEY_SHARE,0xff01,tls.EXT_SUP_VERS]
+ cfg.set_ext_order(order[..]);cfg.add_raw_ext(0xff01,"\x09\x08")
+ groups half[2]=[29,23];cfg.set_groups(groups[..]);cfg.set_key_shares(groups[..1])
+ random byte[32];sid byte[32];xshare byte[32];pshare byte[65]
+ random[7]=255;sid[3]=200;xshare[9]=91;pshare[64]=73
+ use wire=tls.encode_client_hello(&cfg,random[..],sid[..],xshare[..])?
+ first=wire.as_str()[5..]
+ cfg.set_key_shares(groups[1..])
+ use expected=tls.encode_client_hello(&cfg,random[..],sid[..],pshare[..])?
+ use replacement=second_hello(first,"",23,pshare[..])?
+ assert(replacement.as_str()==expected.as_str()[5..])
+ use cookie=str.buf_with_cap(17002)
+ push_u16_be(&cookie,17000)
+ for _..17000: cookie.push_byte(0x7e)
+ use only=second_hello(first,cookie.as_str(),29,xshare[..0])?
+ data=only.as_str();ext_at=73+read_u16_be(first,71)+2
+ assert(data.len==first.len+17006&&read_u24_be(data,1)==data.len-4)
+ assert(data[4..ext_at]==first[4..ext_at])
+ assert(read_u16_be(data,ext_at)==data.len-ext_at-2)
+ assert(data[ext_at+2..first.len]==first[ext_at+2..]&&data[first.len..first.len+4]=="\x00\x2c\x42\x6a")
+ assert(data[first.len+4..]==cookie.as_str())
+
+test "TLS retry hashes the first ClientHello with the selected suite":
+ first="\x01\x00\x00\x03one";retry="\x02\x00\x00\x03two";second="\x01\x00\x00\x05three"
+ use t=tls13.transcript_new()
+ t.update(first)
+ record_transcript(&t,tls13.CS_AES_128_GCM_SHA256,retry,second)?
+ assert(t.buf.len==52&&t.buf.as_str()[..4]=="\xfe\x00\x00\x20")
+ use digest256=encoding.hex_decode("20ae6650d6a639455c781fa64321a566f4abcfdc49fae24c863fbaffb5c987f3")?
+ assert(t.buf.as_str()[4..36]==digest256.as_str()&&t.buf.as_str()[36..43]==retry&&t.buf.as_str()[43..]==second)
+ t.reset();t.update(first)
+ record_transcript(&t,tls13.CS_AES_256_GCM_SHA384,retry,second)?
+ assert(t.buf.len==68&&t.buf.as_str()[..4]=="\xfe\x00\x00\x30")
+ use digest384=encoding.hex_decode("d4baa5f13ff0c8c9313a98c71c65ce233de1582fde68f1ea85d265af7c845a8963aa389fb3524fa770b230457e73d4f5")?
+ assert(t.buf.as_str()[4..52]==digest384.as_str()&&t.buf.as_str()[52..59]==retry&&t.buf.as_str()[59..]==second)

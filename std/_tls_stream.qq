@@ -24,24 +24,33 @@ read_rec_buf(conn *net.TcpStream,max_len uint,out *str.Buf,dl uint) (byte,uint)!
 
 // Reads one complete plaintext TLS handshake message (`htype`) across one or more handshake records.
 read_plain_hs(conn *net.TcpStream,htype byte,out *str.Buf,dl uint)!net|eof|badrec|badtls uses io alloc net:
- out.clear(); rec=str.buf_new(); skips=0; recs=0
+ _=_read_plain_hs(conn,htype,out,dl,false)?
+
+pkg read_plain_hs_after_retry(conn *net.TcpStream,htype byte,out *str.Buf,dl uint) bool!net|eof|badrec|badtls uses io alloc net:
+ _read_plain_hs(conn,htype,out,dl,true)?
+
+_read_plain_hs(conn *net.TcpStream,htype byte,out *str.Buf,dl uint,allow_ccs bool) bool!net|eof|badrec|badtls uses io alloc net:
+ out.clear();rec=str.buf_new();skips=0;recs=0;got_ccs=false
  while true:
   ct,rl=read_rec_buf(conn,tls13.MAX_PLAINTEXT,&rec,dl)?
   if ct==tls13.CT_ALERT:
    if out.len>0||rec.len!=7: fail badrec
    check_alert(rec[5],rec[6])?
-   skips+=1; if skips>16: fail badrec
+   skips+=1;if skips>16: fail badrec
    continue
+  if ct==tls13.CT_CHANGE_CIPHER&&allow_ccs:
+   if got_ccs||rec.len!=6||rec[1]!=3||!(rec[2] in 1,3)||rec[5]!=1: fail badrec
+   got_ccs=true;continue
   if ct!=tls13.CT_HANDSHAKE: fail badrec
   if rec[1]!=0x03||rec[2]<0x01||rec[2]>0x04: fail badrec
-  recs+=1; if recs>32||rl>65540-out.len: fail badrec
+  recs+=1;if recs>32||rl>65540-out.len: fail badrec
   out.push(rec.as_str()[5..])
   if out.len>=4:
    if (*out)[0]!=htype: fail badtls
    need=4+read_u24_be(out.as_str(),1)
    if need>65540: fail badrec
    if out.len>need: fail badtls
-   if out.len==need: return
+   if out.len==need: return got_ccs
 
 push_enc(st *tls13.TrafficState,ctype byte,pt []byte,out *str.Buf)!badlen|seqovf uses alloc:
  if pt.len>256: fail badlen

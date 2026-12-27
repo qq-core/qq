@@ -380,9 +380,9 @@ def one_exchange(peer, verb, route, authority=None):
                      + str(len(answer)).encode() + b"\r\n\r\n" + answer)
 
 
-def serve(binary, suite, leaf, ca, host, expected):
+def serve(binary, suite, leaf, ca, host, expected, group=""):
     import ssl
-
+    expected_sni = [None if host == IP else host]
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
     context.load_cert_chain(leaf + ".pem", leaf + ".key")
@@ -414,7 +414,7 @@ def serve(binary, suite, leaf, ca, host, expected):
                         authority = f"{host}:{port}".encode()
                         one_exchange(peer, b"POST", b"/upload", authority)
                         one_exchange(peer, b"GET", b"/status", authority)
-            if names != [None if host == IP else host] or child.wait(timeout=8):
+            if child.wait(timeout=8) or names != expected_sni * (2 if group == "P-256" else 1):
                 raise AssertionError(f"unexpected SNI {names!r} or client status {child.returncode}")
         finally:
             if child.poll() is None:
@@ -451,7 +451,7 @@ def main():
         finally:
             os.chdir(here)
         pooled(build("pooled", POOLED), tmp)
-        for suite, leaf, ca, host, result in [
+        for suite, leaf, ca, host, result, *group in [
             (AES256, "ed-leaf", "ed.pem", IP, "accept"),
             (AES128, "ed-leaf", "other-ed.pem", IP, "reject"),
             (AES128, "scrambled", "p384.pem", IP, "accept"),
@@ -469,7 +469,10 @@ def main():
             (AES256, "p384-leaf", "p384.pem", IP, "accept"),
             (AES128, "sha384", "rsa.pem", IP, "accept"),
             (CHACHA, "sha512", "rsa.pem", IP, "accept"),
-            (AES128, "rsa-leaf", "rsa.pem", IP, "accept"),
+            (AES128, "rsa-leaf", "rsa.pem", IP, "accept", "X25519"),
+            (AES128, "rsa-leaf", "rsa.pem", IP, "accept", "P-256"),
+            (AES256, "rsa-leaf", "rsa.pem", "service.example.test", "accept", "P-256"),
+            (AES128, "rsa-leaf", "p256.pem", IP, "reject", "P-256"),
             (AES256, "rsa-leaf", "indexed", IP, "accept"),
             (AES128, "rsa-leaf", "rsa.pem", "service.example.test", "accept"),
             (AES128, "rsa-leaf", "rsa.pem", "other.example.test", "reject"),
@@ -481,12 +484,12 @@ def main():
             # Python's ssl module has no portable TLS 1.3 cipher setter. Start a fresh OpenSSL context.
             conf = tmp / "tls.cnf"
             conf.write_text("openssl_conf=app\n[app]\nssl_conf=ssl\n[ssl]\nsystem_default=policy\n"
-                            f"[policy]\nCiphersuites={suite}\n")
+                            f"[policy]\nCiphersuites={suite}\n" + (f"Groups={group[0]}\n" if group else ""))
             if leaf.startswith("pss-"):
                 with conf.open("a") as policy:
                     policy.write(f"SignatureAlgorithms=rsa_pss_rsae_{leaf[4:]}\n")
             subprocess.run([sys.executable, "-I", "-B", "-S", Path(__file__).resolve(), "--serve",
-                            binary, suite, leaf, ca, host, result], cwd=tmp, timeout=25, check=True,
+                            binary, suite, leaf, ca, host, result, *group], cwd=tmp, timeout=25, check=True,
                            env={"PATH": os.environ.get("PATH", os.defpath), "OPENSSL_CONF": str(conf)})
 
 

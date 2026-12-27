@@ -3,24 +3,63 @@
 import std/str; import std/tls; import std/tls13
 
 import std/_tls_cv as cv
-import std/crypto; import std/net; import std/_tls_cert; import std/_tls_suite
+import std/crypto;import std/net;import std/_tls_cert;import std/_tls_suite
+import std/_tls_p256_kx as p256;import std/_tls_retry;import std/_tls_stream
+
+const _SECP256R1 half=0x0017
 
 /// Builds the bounded TLS 1.3 ClientHello profile used by the native client.
-client_hello_config(sni str,group half) tls.TlsConfig uses alloc:
+client_hello_config(sni str,group half,webpki bool=false) tls.TlsConfig uses alloc:
  // RFC 6066 §3 uses a DNS name without the final root dot.
  cfg=tls.default_config(str.strip_suffix(sni,"."))
  // The native HTTP client speaks HTTP/1.1 and does not negotiate ALPN.
  cfg.clear_alpn()
  vs half[1]=[tls.VER_13]
  cs half[3]=[tls13.CS_AES_128_GCM_SHA256,tls13.CS_AES_256_GCM_SHA384,tls13.CS_CHACHA20_POLY1305_SHA256]
- gs half[1]=[group]
+ gs half[2]=[group,_SECP256R1]
+ ks half[1]=[group]
  sa half[6]=[cv.RSA_PSS,cv.RSA_PSS_384,cv.RSA_PSS_512,cv.P256,cv.P384,cv.ED25519]
  es half[6]=[tls.EXT_SNI,tls.EXT_GROUPS,tls.EXT_SIG_ALGS,50,tls.EXT_SUP_VERS,tls.EXT_KEY_SHARE]
- cfg.set_versions(vs[..]); cfg.set_ciphers(cs[..]); cfg.set_groups(gs[..])
- cfg.set_sig_algs(sa[..]); cfg.set_key_shares(gs[..]); cfg.set_ext_order(es[..])
+ ng=if webpki: 2 else: 1
+ cfg.set_versions(vs[..]);cfg.set_ciphers(cs[..]);cfg.set_groups(gs[..ng])
+ cfg.set_sig_algs(sa[..]);cfg.set_key_shares(ks[..])
+ cfg.set_ext_order(es[..])
  cert_sigs byte[20]=[0,18,8,4,8,5,8,6,4,3,5,3,8,7,4,1,5,1,6,1]
  cfg.add_raw_ext(50,cert_sigs[..] as str)
  cfg
+
+pkg read_server_hello(conn *net.TcpStream,hello *str.Buf,tr *tls13.Transcript,dl uint,group half,
+ sid str,dk *byte[2432],allow_retry bool) (half,half,bool)!net|eof|badrec|badtls|badlen|rand uses io alloc net:
+ _tls_stream.read_plain_hs(conn,tls13.HS_SERVER_HELLO,hello,dl)?
+ sh=tls.parse_server_hello(hello.as_str())?
+ if sh.version!=tls.VER_12||sh.selected_ver!=tls.VER_13||!_tls_retry.supported_suite(sh.cipher): fail badtls
+ if !sh.is_hrr:
+  if sh.key_share_group!=group: fail badtls
+  _=_tls_retry.extensions(hello.as_str(),sid,0)?
+  return (sh.cipher,group,false)
+ if !allow_retry||group!=tls13.GROUP_X25519: fail badtls
+ retry=hello.as_str()
+ requested,cookie=_tls_retry.extensions(retry,sid,_SECP256R1)?
+ share byte[65];selected=group;n=0
+ if requested:
+  selected=_SECP256R1;n=p256.POINT_BYTES
+  crypto.ct_zero_slice((*dk)[..])
+  p256.keygen((*dk)[..p256.SCALAR_BYTES],share[..])?
+ second=_tls_retry.second_hello(tr.buf.as_str(),cookie,selected,share[..n])?
+ _tls_retry.record_transcript(tr,sh.cipher,retry,second.as_str())?
+ _tls_retry.write_client_hello(conn,second.as_str(),dl)?
+ ccs=_tls_stream.read_plain_hs_after_retry(conn,tls13.HS_SERVER_HELLO,hello,dl)?
+ final=tls.parse_server_hello(hello.as_str())?
+ if final.is_hrr||final.version!=tls.VER_12||final.selected_ver!=tls.VER_13||final.cipher!=sh.cipher||final.key_share_group!=selected: fail badtls
+ _=_tls_retry.extensions(hello.as_str(),sid,0)?
+ (final.cipher,selected,ccs)
+
+pkg server_secret(hello str,group half,dk *byte[2432],ss *byte[64]) uint!badtls:
+ _,peer=tls13.sh_extract(hello,group) else badtls
+ if group==_SECP256R1:
+  if !p256.shared_x((*dk)[..p256.SCALAR_BYTES] as str,peer,(*ss)[..p256.SCALAR_BYTES]): fail badtls
+  return p256.SCALAR_BYTES
+ tls13.kx_decaps(group,(*dk)[..],peer,(*ss)[..])?
 
 // Application secrets use the transcript through server Finished. When a server
 // requests a client certificate, client Finished also covers our empty list.

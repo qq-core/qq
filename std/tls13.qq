@@ -31,8 +31,9 @@ transcript_new() Transcript: Transcript{buf=str.buf_new()}
 Transcript.close() uses alloc: buf.close()
 /// Appends a copy of the handshake message bytes to the transcript.
 Transcript.update(msg str) uses alloc: buf.push(msg)
+pkg Transcript.reset() uses alloc: buf.clear()
 /// Writes the transcript's SHA-256 digest into an exactly 32-byte buffer.
-Transcript.hash(out []byte)!badlen { if out.len!=HASH_BYTES { fail badlen }; crypto.sha256_into(buf.as_str(),out) }
+Transcript.hash(out []byte)!badlen {if out.len!=HASH_BYTES {fail badlen};crypto.sha256_into(buf.as_str(),out)}
 /// Writes the transcript SHA-384 digest into a 48-byte buffer.
 Transcript.hash384(out []byte)!badlen:
  if out.len!=48: fail badlen

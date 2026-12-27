@@ -1,0 +1,122 @@
+/// P-256 field operations with a fixed schedule for private-scalar key agreement.
+// Arithmetic takes Montgomery residues. Wire conversions use ordinary residues.
+// CIOS multiplication follows the field algorithm in std/_tls_ec.qq.
+
+const _P uint[4]=[0xffffffffffffffff,0x00000000ffffffff,0,0xffffffff00000001]
+const _R uint[4]=[1,0xffffffff00000000,0xffffffffffffffff,0x00000000fffffffe]
+const _R2 uint[4]=[3,0xfffffffbffffffff,0xfffffffffffffffe,0x00000004fffffffd]
+const _P_MINUS_2 uint[4]=[0xfffffffffffffffd,0x00000000ffffffff,0,0xffffffff00000001]
+
+pkg struct F: w uint[4]
+
+pkg read_be(src str) F:
+ out F
+ for i..32:
+  j=31-i
+  out.w[j>>3]|=(src[i] as uint)<<((j&7)*8)
+ out
+
+pkg write_be(src F,out []byte):
+ for i..32:
+  j=31-i
+  out[i]=(src.w[j>>3]>>((j&7)*8)) as byte
+
+pkg one() F: F{w=_R}
+
+_raw_add(a,b F) (F,uint):
+ out F
+ carry=0
+ for i..4:
+  x=a.w[i]
+  y=x+b.w[i]
+  z=y+carry
+  out.w[i]=z
+  carry=((y<x) as uint)|((z<y) as uint)
+ (out,carry)
+
+_raw_sub(a,b F) (F,uint):
+ out F
+ borrow=0
+ for i..4:
+  x=a.w[i]
+  y=x-b.w[i]
+  z=y-borrow
+  out.w[i]=z
+  borrow=((y>x) as uint)|((z>y) as uint)
+ (out,borrow)
+
+pkg less(a F,limbs uint[4]) uint: _raw_sub(a,F{w=limbs}).1
+pkg within(a F) uint: less(a,_P)
+
+_nonzero(u uint) uint: (u|(0-u))>>63
+pkg nonzero(a F) uint: _nonzero(a.w[0]|a.w[1]|a.w[2]|a.w[3])
+
+_choose(a,b F,bit uint) F:
+ out F
+ mask=0-bit
+ for i..4:
+  out.w[i]=a.w[i]^((a.w[i]^b.w[i])&mask)
+ out
+
+pkg swap_masked(a,b *F,mask uint):
+ for i..4:
+  t=(a.w[i]^b.w[i])&mask
+  a.w[i]^=t
+  b.w[i]^=t
+
+_reduce(a F,top uint) F:
+ d,borrow=_raw_sub(a,F{w=_P})
+ _choose(a,d,_nonzero(top)|(1-borrow))
+
+pkg add(a,b F) F:
+ d,carry=_raw_add(a,b)
+ _reduce(d,carry)
+
+pkg sub(a,b F) F:
+ d,borrow=_raw_sub(a,b)
+ wrap=_raw_add(d,F{w=_P}).0
+ _choose(d,wrap,borrow)
+
+pkg triple(a F) F: add(add(a,a),a)
+
+// Four CIOS rows. Since the bottom word of P is 2^64 minus 1, the
+// cancelling multiplier equals the bottom word t[0] and its carry also equals t[0].
+pkg mul(a,b F) F:
+ t F
+ top=0
+ for i..4:
+  carry=0
+  y=b.w[i]
+  for j..4:
+   x=a.w[j]
+   low=x*y
+   d=low+t.w[j]
+   t.w[j]=d+carry
+   carry=umulh(x,y)+((d<low) as uint)+((t.w[j]<d) as uint)
+  hi=carry+top
+  top=(hi<carry) as uint
+  m=t.w[0]
+  carry=m
+  for j in 1..4:
+   x=_P[j]
+   low=x*m
+   d=low+t.w[j]
+   v=d+carry
+   carry=umulh(x,m)+((d<low) as uint)+((v<d) as uint)
+   t.w[j-1]=v
+  t.w[3]=hi+carry
+  top+=(t.w[3]<hi) as uint
+ _reduce(t,top)
+
+pkg to_mont(a F) F: mul(a,F{w=_R2})
+pkg from_mont(a F) F: mul(a,F{w=[1,0,0,0]})
+
+// The only condition in this loop uses the fixed public exponent P minus 2.
+pkg invert(a F) F:
+ out=one()
+ i=256
+ while i>0:
+  i--
+  out=mul(out,out)
+  if ((_P_MINUS_2[i>>6]>>(i&63))&1)!=0: out=mul(out,a)
+ out
