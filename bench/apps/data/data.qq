@@ -1,12 +1,11 @@
 /// Summarise service errors and slow requests across CSV and NDJSON.
 import std/bufio
-import std/bytes
 import std/csv
 import std/fs
 import std/html
 import std/io
 import std/json
-import std/owned_map
+import std/map
 import std/serde
 import std/str
 import std/toml
@@ -16,7 +15,7 @@ struct Policy: title,region str,min_status,slow_ms uint,include_slow bool
 struct Service: service,hits uint,bytes uint,worst_ms uint,note str.Buf
 struct Report:
  rows,invalid,selected uint
- index owned_map.OwnedStrMap<uint>
+ index map.U64Map
  groups vec.Vec<Service>
 
 value(d const *toml.Doc,key str,kind toml.ValKind) ?str:
@@ -61,11 +60,12 @@ Report.add(p const *Policy,service uint,local bool,status,latency,size uint,note
  if status < 100||status > 599||latency > 86400000||size > 1000000000||note.len > 256: return false
  if !local||(status < p.min_status&&(!p.include_slow||latency < p.slow_ms)): return true
  selected++
- // Use SipHash-1-3 over the eight little-endian bytes of the service ID.
- key byte[8]
- bytes.write_u64_le(key[..],0,service)
- pos=*index.get_or_put(key[..] as str,groups.len)
- if pos==groups.len: groups.push(Service{service=service note=str.buf_from(note)})
+ pos=index.get(service) else {
+  i=groups.len
+  index.set(service,i)
+  groups.push(Service{service=service note=str.buf_from(note)})
+  i
+ }
  g=&groups[pos]
  g.hits++
  g.bytes+=size
@@ -208,7 +208,7 @@ main() int uses io alloc:
  text=fs.read_limit(arg(2),4096) !_: return 1
  doc=toml.parse(text.as_str()) !_: return 1
  config=policy(&doc,text.as_str()) else return 1
- table=owned_map.new<uint>()
+ table=map.u64_new()
  report=Report{index=table groups=vec.new<Service>()}
  report.read(&config,arg(3),true) !_: return 1
  report.read(&config,arg(4),false) !_: return 1
