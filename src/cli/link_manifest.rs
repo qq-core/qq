@@ -212,13 +212,19 @@ fn append_headers(
         let path = if Path::new(path).is_absolute() {
             PathBuf::from(path)
         } else {
+            #[cfg(windows)]
+            let normalized = path.replace('\\', "/");
+            #[cfg(windows)]
+            let path = normalized.as_str();
             let relative = path.trim_start_matches("./");
             if matches!(relative, "" | ".") {
                 root.to_path_buf()
-            } else if valid_bundle_path(relative, true) {
-                root.join(relative)
             } else {
-                return Err("link_pkg_config_bad_dir".into());
+                let relative = relative.trim_end_matches('/');
+                if !valid_bundle_path(relative, true) {
+                    return Err("link_pkg_config_bad_dir".into());
+                }
+                root.join(relative)
             }
         };
         let path = path.to_str().ok_or("link_pkg_config_bad_dir")?;

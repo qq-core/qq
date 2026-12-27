@@ -36,7 +36,7 @@ def make_sdk(root, cc, ar):
     (sdk / f"lib/pkgconfig/{MODULE}.pc").write_text(
         f"prefix={sdk}\nlibdir=${{prefix}}/lib\nincludedir=${{prefix}}/include\n"
         "Name: qq fixture SDK\nDescription: Custom prefix fixture\nVersion: 1.0.0\n"
-        'Libs: -L"${libdir}" -lqq_fixture_sdk\nCflags: -I"${includedir}" -I. -I./headers\n',
+        'Libs: -L"${libdir}" -lqq_fixture_sdk\nCflags: -I"${includedir}" -I. -I./headers/\n',
         encoding="utf-8",
     )
     return sdk, lib
@@ -186,7 +186,7 @@ def check(qq, qqc, pkg_config, cc, ar, root):
         run(tool, ["run", "-t", "native", "src/main.qq"], app, env)
         assert sorted(trace.read_text().splitlines()) == [f"--cflags-only-I {MODULE}", f"--libs {MODULE}"]
         trace.unlink()
-        split = dict(env, QQ_TEST_INCLUDE_OUTPUT=f'-I {shlex.quote(str(sdk / "include"))} -I ./ -I ./headers',
+        split = dict(env, QQ_TEST_INCLUDE_OUTPUT=f'-I {shlex.quote(str(sdk / "include"))} -I ./ -I ./headers/',
                      QQ_TEST_LIB_OUTPUT=f'-L {shlex.quote(str(sdk / "lib"))} -l qq_fixture_sdk')
         run(tool, ["run", "-t", "native", "src/main.qq"], app, split)
         assert sorted(trace.read_text().splitlines()) == [f"--cflags-only-I {MODULE}", f"--libs {MODULE}"]

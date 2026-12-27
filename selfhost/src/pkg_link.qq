@@ -142,14 +142,16 @@ _scan_headers(sp *Pool,raw,root str,dirs *Vec<str>,err *str) bool uses io alloc 
   if absolute:
    _push_unique(sp,dirs,dir)
    continue
+  dir=normalized
   while str.starts_with(dir,"./"): dir=dir[2..]
   if dir.len==0||dir==".":
    _push_unique(sp,dirs,root)
-  elif bundle_path(dir,true):
-   _push_unique(sp,dirs,pkg_cache.join_raw(sp,root,dir))
-  else:
+   continue
+  while str.ends_with(dir,"/"): dir=dir[..dir.len-1]
+  if !bundle_path(dir,true):
    *err="link_pkg_config_bad_dir"
    return false
+  _push_unique(sp,dirs,pkg_cache.join_raw(sp,root,dir))
  true
 
 _pkg_flags(sp *Pool,name,mode str,err *str) str uses io alloc mem:
