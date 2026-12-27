@@ -191,8 +191,8 @@ impl<'a> Walker<'a> {
         self.lower(id, bind && !matches!(self.expr(id), Expr::Cast { .. }), false, false)
     }
 
-    // Identity casts preserve the place that supplies a payload.
-    fn binding_base(&mut self, mut id: ExprId, ty: TyId) -> ExprId {
+    // Identity casts preserve the place that supplies a payload or receiver.
+    pub(super) fn binding_base(&mut self, mut id: ExprId, ty: TyId) -> ExprId {
         while let Expr::Cast { inner, .. } = *self.expr(id) && self.c.ty_of(inner) == ty {
             self.cfg.expr_seen |= 1 << expr_kind(self.expr(id));
             id = inner;

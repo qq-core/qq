@@ -44,6 +44,20 @@ def cases():
         ("pair(v[..], f(9))", "s=v[..]; _=f(9); pair(s, 1)"),
     ], "err:E130"), ((7, 24), (7, 4), (7, 13))
 
+    cast = fixtures["identity_cast_recv_borrow_err"]
+    yield cast, ((7, 10), (5, 6), (6, 2))
+    yield variant(cast, "identity_cast_field", [
+        ("main()", "struct Box: data vec.Vec<uint>\nmain()"),
+        ("use v = vec.new<uint>()", "use b = Box{vec.new<uint>()}"),
+        ("v.push", "b.data.push"),
+        ("v.as_slice", "b.data.as_slice"),
+        ("v as vec.Vec<uint>", "(b.data as vec.Vec<uint>) as vec.Vec<uint>"),
+    ], "err:E130"), ((8, 10), (6, 6), (7, 2))
+    yield variant(cast, "identity_cast_disjoint", [
+        (" v.push(1)", " v.push(1)\n use w = vec.new<uint>()"),
+        ("v as vec.Vec<uint>", "w as vec.Vec<uint>"),
+    ]), None
+
     global_case = """mut count uint=0
 mut other uint=0
 write() uint uses state { count+=1; 0 }

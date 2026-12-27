@@ -28,22 +28,23 @@ _args(w *LowerWalk,eid uint) uint uses alloc mem io:
 pkg lower(w *LowerWalk,eid uint) uint uses alloc mem io:
  ex=w.sm.ctx.exprs[eid];ce_id=call_callee_expr(w.sm,eid);ce=w.sm.ctx.exprs[ce_id]
  recv_p=NO;plain=fn_field(w.sm,ex.a)
- if ce.kind==EK_FIELD&&!plain&&is_recv_expr(w.sm,ce.a): recv_p=receiver_place(w,ce.a)
+ recv=if ce.kind==EK_FIELD&&!plain: ce.a else: NO
+ if recv<w.sm.einfo.len: recv=binding_base(w,recv,w.sm.einfo[recv].ty)
+ if is_recv_expr(w.sm,recv): recv_p=receiver_place(w,recv)
  elif ex.a<w.sm.einfo.len:
   info=&w.sm.einfo[ex.a]
   if (info.rk==RK_METHOD&&info.r2==1)||(info.rk==RK_FN&&info.r1<w.sm.fns.len&&w.sm.fns[info.r1].recv!=NO):
    recv_p=mk_root(w,SC_ROOT_PARAM,0,0)
  cal=scfg_lower.lower_expr(w,ex.a);arg_s=_args(w,eid);dst=mk_temp(w);nm=if plain: "" else: callee_name(w.sm,ce_id)
- if ce.kind==EK_FIELD&&cal!=NO:
+ if recv!=NO&&cal!=NO:
   is_tmp_r=recv_p!=NO&&w.cfg.places[recv_p].root_kind==SC_ROOT_TEMP
   is_m_call=recv_p==NO&&ex.a<w.sm.einfo.len&&(w.sm.einfo[ex.a].rk in RK_METHOD,RK_IFACE_CALL)
-  if is_tmp_r||is_m_call: recv_p=projected_owner(w,ce.a,recv_p,cal)
+  if is_tmp_r||is_m_call: recv_p=projected_owner(w,recv,recv_p,cal)
  if closes_value(w.sm,eid):
-  target=if ce.kind==EK_FIELD: bind_temp(w,ce.a,cal) elif recv_p!=NO: recv_p else: close_target(w,eid,arg_s,cal)
+  target=if recv!=NO: bind_temp(w,recv,cal) elif recv_p!=NO: recv_p else: close_target(w,eid,arg_s,cal)
   usage=borrowed_payload(w,target)
   expr_op(w,SC_CLOSE,0,eid,dst,target,target,NO,0,0,usage)
  elif nm in "write","take","take_live","drop_in_place","drop_live":
-  recv=if ce.kind==EK_FIELD: ce.a else: NO
   if recv<w.sm.einfo.len&&safety_flags.is_uninit_ty(w.sm,w.sm.einfo[recv].ty):
    sub=if nm=="write": SC_UNINIT_WRITE else: SC_UNINIT_TAKE
    rp=lower_place(w,recv)

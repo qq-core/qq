@@ -57,6 +57,7 @@ impl Walker<'_> {
             Expr::Field { base, name } if !summary::fn_field(self.c, callee) => (name.as_str(), Some(*base)),
             _ => ("", None),
         };
+        let recv = recv.map(|r| self.binding_base(r, self.c.ty_of(r)));
         let mut place = recv.map_or(SC_NO, |r| self.receiver(r));
         if recv.is_none() && let Some(ExprRes::Fn(f)) = self.c.expr_res.get(&callee)
             && self.c.fns.get(f.0 as usize).is_some_and(|f| f.recv.is_some() || f.recv_enum.is_some())
