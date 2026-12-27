@@ -5,6 +5,7 @@ import std/_core_unsafe as raw
 const _UMAX=0xffff_ffff_ffff_ffff
 
 /// Store `val` in `dst` and return the previous value without dropping it.
+/// Use `_ = mem.replace(&p.field, val)` to replace an initialized owning field and drop its old value.
 replace<T>(dst *T,val T) T: raw.replace(dst,val)
 
 /// Exchange two values in place without allocating or dropping either one.
