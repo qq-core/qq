@@ -14,10 +14,12 @@ from direct_host import direct_runner
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def compiler_env():
+    return dict(os.environ, QQ_STD=str(ROOT / "std"))
+
+
 def run(cmd, cwd=ROOT):
-    e = os.environ.copy()
-    e["QQ_STD"] = str(ROOT / "std")
-    return subprocess.run(cmd, cwd=cwd, env=e, capture_output=True, text=True)
+    return subprocess.run(cmd, cwd=cwd, env=compiler_env(), capture_output=True, text=True)
 
 
 def sha256(path: Path) -> str:
@@ -70,6 +72,17 @@ def test_x64_assert_guard(qq: str, td: Path):
 
 
 def test_trap_backtraces(qq: str, td: Path):
+    from verify_receipts import build_probe, build_receipt
+
+    x64 = "x86_64-linux"
+    x64_runner = direct_runner(x64, ROOT)
+    env = compiler_env()
+    probe = build_probe(qq, ROOT, td, env, direct=x64_runner == ())
+
+    def build_checked(src, exe, *, release=False):
+        # Relative DWARF paths depend on the compilation directory.
+        build_receipt(qq, probe, x64, src, exe, env, release=release, debug=True, cwd=ROOT)
+
     # Repeated checks of the same kind and calls to the same function need distinct source locations.
     p = td / "oob.qq"
     p.write_text(
@@ -102,7 +115,7 @@ def test_trap_backtraces(qq: str, td: Path):
         assert trace.stderr.startswith("qq trap 0x05 (bounds)\n"), trace.stderr
         assert "index 18446744073709551615 >= len 3\n" in trace.stderr, trace.stderr
         check_frames(trace.stderr, p.name, 4, 10)
-    test_x64_traps(qq, p)
+    test_x64_traps(qq, p, build_checked)
     test_x64_assert_guard(qq, td)
 
     rec = td / "rec.qq"
@@ -127,13 +140,10 @@ def test_trap_backtraces(qq: str, td: Path):
         assert trace.returncode == 1, trace
         assert trace.stderr.count("  in boom (rec.qq:") == 64, trace.stderr
         assert trace.stderr.endswith("  ... (stack truncated)\n"), trace.stderr
-    target = "x86_64-linux"
-    runner = direct_runner(target, ROOT)
-    if runner is not None:
+    if x64_runner is not None:
         exe = td / "rec"
-        c = run([qq, "build", "-t", target, "--release", "-g", "--verify-output", "-o", exe, rec])
-        assert c.returncode == 0, c.stderr
-        trace = run([*runner, exe])
+        build_checked(rec, exe, release=True)
+        trace = run([*x64_runner, exe])
         assert trace.returncode == 1, trace
         assert trace.stderr.count("  in boom (rec.qq:") == 64, trace.stderr
         assert trace.stderr.endswith("  ... (stack truncated)\n"), trace.stderr
@@ -164,20 +174,23 @@ def test_interp_division_sites(qq: str, td: Path):
     assert (ok.returncode, ok.stdout, ok.stderr) == (0, "12\n", ""), ok
 
 
-def build_elf_pair(qq: str, p: Path, target: str):
+def build_elf_pair(qq: str, p: Path, target: str, build_checked=None):
     td = p.parent
     plain, g1, g2 = (td / (target + suffix) for suffix in ("_plain", "_g1", "_g2"))
     cmd = [qq, "build", "-t", target]
     for dest, flags in ((plain, []), (g1, ["-g"]), (g2, ["--debug", "--verify-output"])):
+        if dest == g2 and build_checked is not None:
+            build_checked(p, dest)
+            continue
         r = run([*cmd, *flags, "-o", str(dest), str(p)])
         assert r.returncode == 0, r.stderr
     assert sha256(g1) == sha256(g2), f"{target} -g and verified --debug builds differ"
-    return plain, g1
+    return plain, g2
 
 
-def test_x64_traps(qq: str, p: Path):
+def test_x64_traps(qq: str, p: Path, build_checked):
     target = "x86_64-linux"
-    plain, debug = build_elf_pair(qq, p, target)
+    plain, debug = build_elf_pair(qq, p, target, build_checked)
     assert p.parent.name.encode() not in debug.read_bytes(), "source directory leaked"
     runner = direct_runner(target, ROOT)
     if runner is None:
@@ -386,6 +399,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qq", default=str(ROOT / "bin/qq"))
     args = ap.parse_args()
+    if not __debug__:
+        ap.error("receipt checks require Python assertions")
     with tempfile.TemporaryDirectory(prefix="qq_dbg_") as d:
         td = Path(d)
         test_trap_backtraces(args.qq, td)
