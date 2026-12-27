@@ -108,3 +108,96 @@ pub(super) fn unknown_extern_summary(c: &Checked, xid: crate::types::ExternId) -
     }
     out
 }
+
+// Send values can own buffers, but cannot contain a borrowed view of the argument.
+fn independent_value(c: &Checked, ty: TyId) -> bool {
+    ty != c.types.error && ty != crate::check::fx::NO_TY
+        && (scalar(c, ty) || safety_util::is_send_ty(&c.types, &c.program.modules, ty, &mut Vec::new()))
+}
+
+fn scalar(c: &Checked, ty: TyId) -> bool {
+    matches!(c.types.get(ty), Ty::Bool | Ty::Int { .. } | Ty::Float { .. })
+}
+
+pub(super) fn readonly_callback(c: &Checked, t: &Ty, params: &[TyId], scalar_globals: bool) -> bool {
+    let Ty::Closure { effects, .. } = t else { return false };
+    if effects.0 & (Effects::MEM.0 | Effects::STATE.0) != 0 || !c.externs.is_empty() { return false; }
+    if !scalar_globals && !c.globals.iter().all(|g| independent_value(c, g.ty)) { return false; }
+    params.iter().all(|&ty| match *c.types.get(ty) {
+        Ty::Str => true,
+        Ty::Ptr { is_const: true, inner } | Ty::Slice { is_const: true, inner } =>
+            independent_value(c, inner) && is_const_read_only_param(c, ty),
+        _ => scalar(c, ty),
+    })
+}
+
+// A thunk may read borrowed text or call a captured function with owned arguments.
+// Check writes inside deferred blocks too. A second closure can outlive this call.
+fn capture_use(c: &Checked, id: crate::ast::ExprId, depth: u8, forward: bool) -> bool {
+    if depth == 0 { return false; }
+    let read = |e| capture_use(c, e, depth - 1, false);
+    match c.program.arena.get_expr(id).0 {
+        Expr::Ident(_) => !matches!(c.expr_res.get(&id), Some(ExprRes::Capture(..)))
+            || c.ty_of(id) == c.types.str_ || independent_value(c, c.ty_of(id)),
+        Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Char(_) => true,
+        Expr::Cast { inner, .. } => scalar(c, c.ty_of(*inner)) && scalar(c, c.ty_of(id)) && read(*inner),
+        Expr::Field { base, .. } | Expr::Deref(base) | Expr::Unary { inner: base, .. } => read(*base),
+        Expr::IfExpr { cond_bind: None, cond, then_body, elifs, else_body } => {
+            let safe = |b: &[crate::ast::StmtId]| capture_block(c, b, depth - 1, false);
+            read(*cond) && safe(then_body) && safe(else_body)
+                && elifs.iter().all(|(bind, test, body)| bind.is_none() && read(*test) && safe(body))
+        }
+        Expr::Binary { lhs, rhs, .. } | Expr::Index { base: lhs, idx: rhs, .. } => read(*lhs) && read(*rhs),
+        Expr::Slice { base, start, end } => read(*base) && start.is_none_or(read) && end.is_none_or(read),
+        Expr::StructLit { fields, .. } => fields.iter().all(|f| read(f.value)),
+        Expr::Call { callee, args, .. } => {
+            if matches!(c.expr_res.get(callee), Some(ExprRes::Capture(..))) {
+                if !forward { return false; }
+                let Ty::Closure { params, effects, ret, .. } = c.types.get(c.ty_of(*callee)) else {
+                    return false;
+                };
+                if effects.0 & (Effects::MEM.0 | Effects::STATE.0) != 0 || !independent_value(c, *ret)
+                    || params.iter().any(|&p| !independent_value(c, p)) { return false; }
+            } else if !read(*callee) { return false; }
+            // A helper can encode a pointer as a scalar even without a store edge.
+            // Only known text copies and comparisons may consume a borrowed argument.
+            let mut text = false;
+            if let Some(ExprRes::Fn(fid) | ExprRes::MethodCall { func: fid, .. }) = c.expr_res.get(callee) {
+                let f = &c.fns[fid.0 as usize];
+                if f.params.len() != args.len() { return false; }
+                text = matches!((f.recv, f.name.as_str()), (None, "cmp" | "buf_from") | (Some(_), "push" | "as_str"))
+                    && safety_util::std_short_name(&c.program.modules, f.module) == Some("str");
+                if !text && f.recv.is_some() {
+                    let Expr::Field { base, .. } = *c.program.arena.get_expr(*callee).0 else { return false };
+                    if !matches!(c.program.arena.get_expr(base).0, Expr::Ident(_))
+                        || !independent_value(c, c.ty_of(base)) { return false; }
+                }
+            }
+            args.iter().all(|a| read(a.value) && (text || independent_value(c, c.ty_of(a.value))))
+        }
+        _ => false,
+    }
+}
+
+fn capture_block(c: &Checked, body: &[crate::ast::StmtId], depth: u8, forward: bool) -> bool {
+    use crate::ast::Stmt;
+    if depth == 0 { return false; }
+    let read = |id| capture_use(c, id, depth - 1, false);
+    body.iter().all(|&stmt| match c.program.arena.get_stmt(stmt).0 {
+        Stmt::Expr(e) => capture_use(c, *e, depth - 1, forward && body.len() == 1),
+        Stmt::IncDec { target, .. } => scalar(c, c.ty_of(*target)) && read(*target),
+        Stmt::Assign { target, value, .. } => {
+            let discard = matches!(c.program.arena.get_expr(*target).0, Expr::Ident(n) if n == "_");
+            (discard || independent_value(c, c.ty_of(*target)) && read(*target)) && read(*value)
+        }
+        Stmt::Defer(block) => capture_block(c, block, depth - 1, false),
+        _ => false,
+    })
+}
+
+pub(super) fn capture_retains(c: &Checked, fid: FnId) -> bool {
+    let Some((id, _, reqs, ensures, body)) = c.fn_bodies.get(fid.0 as usize) else { return true };
+    if *id != fid || !reqs.is_empty() || !ensures.is_empty() || body.is_empty() { return true; }
+    // Only a direct forwarding expression has no intervening capture writes.
+    !capture_block(c, body, 24, true)
+}

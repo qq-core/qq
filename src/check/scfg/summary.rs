@@ -270,7 +270,9 @@ fn interface_impls(c: &Checked) -> Vec<(usize, Vec<FnId>)> {
     out
 }
 
-fn update_indirect(c: &Checked, sum: &mut Summary, impls: &[(usize, Vec<FnId>)], targets: &[Vec<(FnId, bool)>; 2]) -> bool {
+fn update_indirect(
+    c: &Checked, sum: &mut Summary, impls: &[(usize, Vec<FnId>)], targets: &[Vec<(FnId, bool)>; 2],
+) -> bool {
     let mut changed = false;
     for (iid, fids) in impls {
         for (mid, fid) in fids.iter().enumerate() {
@@ -314,8 +316,13 @@ fn update_indirect(c: &Checked, sum: &mut Summary, impls: &[(usize, Vec<FnId>)],
             let start = sum.stores.partition_point(|e| e.fid < fid.0);
             let end = sum.stores.partition_point(|e| e.fid <= fid.0);
             if shift != 0 {
-                retains |= start != end || sum.fns[fid.0 as usize].glob_p != 0 || !sum.invoke_args[fid.0 as usize].is_empty()
+                retains |= start != end || sum.fns[fid.0 as usize].glob_p != 0
+                    || !sum.invoke_args[fid.0 as usize].is_empty()
                     || f.effective_effects().0 & (Effects::MEM.0 | Effects::STATE.0) != 0;
+                // The capture types and bodies are fixed. Store edges can grow on later rounds.
+                if captures && !retains && !c.globals.is_empty() && sum.fnptr[ti].ret_b != u64::MAX {
+                    retains |= capture_retains(c, fid);
+                }
             }
             let shift = shift as u32;
             for edge in &sum.stores[start..end] {
@@ -339,16 +346,14 @@ fn update_indirect(c: &Checked, sum: &mut Summary, impls: &[(usize, Vec<FnId>)],
             // A sparse invocation row would replace the open defaults for all high slots.
             let gm = if c.globals.is_empty() { 0 } else { u64::MAX };
             let overflow = params.len() >= 63;
-            // Scalar globals can change without retaining an immutable argument.
-            let readonly = |&ty: &TyId| match *c.types.get(ty) {
-                Ty::Str => true,
-                Ty::Ptr { is_const: true, inner } => scalar(inner),
-                _ => scalar(ty),
-            };
             let gp = if !found { u64::MAX }
-                else if !aliases && !retains && !overflow && scalar_globals && params.iter().all(readonly) { 0 }
+                else if retains || overflow || gm == 0 { gm }
+                else if sum.fnptr[ti].ret_b == u64::MAX { sum.fnptr[ti].glob_p }
+                else if readonly_callback(c, t, params, scalar_globals) { 0 }
                 else { gm };
-            out = FnSummary { glob_p: gp, glob_mut: gm, ret_all: overflow, glob_all: overflow && gp != 0, wide: out.wide, ..top() };
+            out = FnSummary {
+                glob_p: gp, glob_mut: gm, ret_all: overflow, glob_all: overflow && gp != 0, wide: out.wide, ..top()
+            };
             // Captures or external state may alias even a read-only argument.
             if !aliases { clear_const_mut_params(c, params, &mut out); }
         } else if !found { out = unknown_fnptr_summary(c, params); }

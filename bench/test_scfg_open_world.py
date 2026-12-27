@@ -83,6 +83,86 @@ check() int:
  x half=1
  compare(&x,|a,b| (*a as int)-(*b as int))
 """
+    yield "captured_limit", True, (), walk + "read(limit uint) bool: walk(|s| s.len<=limit)\n"
+    yield "captured_comparator", True, (), """mut count=0
+struct Entry: off,len uint
+compare(cb Fn(const *Entry) uint) uint:
+ row=Entry{0,1}
+ cb(&row)
+read(names str,start uint) uint: compare(|e| names[start+e.off..start+e.off+e.len].len)
+"""
+    yield "owned_record", True, (), """import std/str
+mut count=0
+struct Entry: name str.Buf
+Entry.close() uses alloc: name.close()
+compare(cb Fn(const *Entry) uint) uint uses alloc:
+ row=Entry{str.buf_from("a")}
+ cb(&row)
+read() uint uses alloc: compare(|e| e.name.as_str().len)
+"""
+    yield "captured_slice", True, (), """mut count=0
+walk(cb Fn(const []byte) uint) uint:
+ data byte[2]=[1,2]
+ cb(data[..])
+read(offset uint) uint: walk(|v| v.len+offset)
+"""
+    yield "owned_forward", True, (), walk + """struct Row: n uint
+forward(cb Fn(Row) bool) bool: walk(|s| cb(Row{s.len}))
+"""
+    allocated = walk.replace("bool) bool:", "bool uses alloc) bool uses alloc:")
+    yield "owned_buffer", True, (), "import std/str\n" + allocated + """read() bool uses alloc:
+ pool=str.buf_from("")
+ walk(|s| { pool.push(s); true })
+"""
+    for name, store in (("rebind", "kept=|| s.len>0"), ("deferred_rebind", "defer { kept=|| s.len>0 }")):
+        yield name, False, ("E122",), walk + f"""f(kept Fn() bool) bool:
+ _=walk(|s| {{ {store}; true }})
+ kept()
+"""
+    yield "callback_result", False, ("E122",), walk + """save(out *str,s str) bool:
+ defer { *out=s }
+ true
+write(dst Fn() *str) bool: walk(|s| save(dst(),s))
+"""
+    yield "captured_field", False, ("E130",), """struct Row: x const *uint
+apply(x const *Row,cb Fn(const *Row) uint) uint:
+ v=x.x
+ _=cb(x)
+ *v
+f() uint:
+ n uint=1
+ r=Row{&n}
+ cb Fn(const *Row) uint=|a| { n++; *a.x }
+ apply(&r,cb)
+"""
+    yield "deferred_view", False, ("E122",), """mut count=0
+struct Row: n byte
+walk(cb Fn(const *Row) bool) bool:
+ row=Row{65}
+ cb(&row)
+view(q const *Row) str: trust { (&q.n)[..1] as str }
+f() uint:
+ kept=""
+ _=walk(|p| { defer { kept=view(p) }; true })
+ kept.len
+"""
+    yield "counter", True, (), walk + """read() uint:
+ n=0
+ _=walk(|s| { n+=s.len; true })
+ n
+"""
+    for name, value in (("address", "p as uint"), ("via_helper", "bits(p)")):
+        yield name, True, ("E122",), f"""mut count=0
+walk(visit Fn(const *uint) bool) bool:
+ n uint=1
+ visit(&n)
+bits(p const *uint) uint: p as uint
+read() uint:
+ saved=0
+ _=walk(|p| {{ defer {{ saved={value} }}; true }})
+ saved
+"""
+    yield "import_reader", True, (), "import std/fs\nmut spare uint\ncount() uint: 0\n"
     yield "unknown_target", False, ("E122",), walk
     yield "reference_global", True, ("E122",), 'mut saved=""\n' + walk + reader
     for effect in ("mem", "state"):

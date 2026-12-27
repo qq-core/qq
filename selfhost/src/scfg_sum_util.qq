@@ -1,6 +1,6 @@
 /// Summary types, store/intra-field edge tables, path codecs, and call/indirect lookup helpers.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*
-import safety_flags; import safety_util; import safety_arena; import closure
+import safety_flags;import safety_util;import safety_arena;import closure;import scfg_indirect
 import std/vec;import std/str;import scfg_slots.*;import scfg_scalar_projection.*
 
 MAX_STORE_PATH = 0x0fffffff
@@ -365,21 +365,12 @@ pkg rebuild_store_index(sum *ScfgSum, nf uint) uses alloc:
  sum.stores.clear()
  for i..cur: sum.stores.push(sorted[i])
 
-_ty_ext_mut(sm *Sema, ty uint) bool:
- ty!=NO && ty<sm.ty_flags.len && (sm.ty_flags[ty] & safety_flags.EXTERNAL)!=0
-
-_is_const_read_only_param(sm *Sema, pt uint) bool:
- if pt==NO || pt>=sm.tys.len: return false
- pt_t=sm.tys[pt]
- if !(pt_t.kind in K_PTR,K_SLICE) || !pt_t.flag: return false
- !_ty_ext_mut(sm, pt) && !_ty_ext_mut(sm, pt_t.a)
-
 _open_params(sm *Sema, slots *SlotTable, out *ScfgFnSum, first,n uint, is_iface bool) uses alloc:
  if n>=63: out.mut_p&=~(1<<63)
  flags=SLOT_BORROW | SLOT_INVOKE | (if out.glob_p!=0: SLOT_GLOBAL else: 0)
  for i..n:
   ty=if is_iface: sm.fparams[first+i].ty else: sm.tids[first+i]
-  readonly=_is_const_read_only_param(sm,ty)
+  readonly=scfg_indirect.readonly_param(sm,ty)
   if i<62:
    if readonly: out.mut_p&=~(1<<(i+1))
    continue
@@ -391,12 +382,7 @@ _unknown_fnptr_summary(sm *Sema, slots *SlotTable, t Ty, found, captured bool, w
  stateful=cl && (clos_eff(t) & (EFF_MEM | EFF_STATE))!=0
  gm=if cl && sm.globals.len>0: ~0 else: 0
  gp=if cl && found: gm else: ~0
- if gm!=0 && found && !captured && !stateful && !ovf && sm.externs.len==0:
-  gp=0
-  for gi..sm.globals.len: if !is_scalar_ty(sm,sm.globals[gi].ty): gp=~0
-  for j..t.b:
-   ty=sm.tids[t.a+j]
-   if ty!=T_STR && !is_scalar_ty(sm,ty) && !(_is_const_read_only_param(sm,ty) && sm.tys[ty].kind==K_PTR && is_scalar_ty(sm,sm.tys[ty].a)): gp=~0
+ if gm!=0&&found&&!stateful&&!ovf&&scfg_indirect.readonly_inputs(sm,t): gp=0
  out=ScfgFnSum{ret_b=~0 mut_p=~0 invoke_p=~0 glob_p=gp glob_mut=gm ret_all=ovf glob_all=ovf && gp!=0 wide=wide}
  // Captures or external state may alias even a read-only argument.
  if cl && (captured || stateful): return out
@@ -421,8 +407,8 @@ _unknown_extern_summary(sm *Sema, slots *SlotTable, xid uint) ScfgFnSum uses all
  for i..exf.par_n:
   pt=sm.tids[exf.par_s+i]
   bit=slot_bit(i+1); flags=0
-  ext_mut=_ty_ext_mut(sm, pt)
-  if !_is_const_read_only_param(sm, pt) && ext_mut { out.mut_p|=bit; flags|=SLOT_MUTATE }
+  ext_mut=scfg_indirect.ext_mut(sm,pt)
+  if !scfg_indirect.readonly_param(sm,pt)&&ext_mut {out.mut_p|=bit;flags|=SLOT_MUTATE}
   if is_view_ty(sm, pt) || ext_mut:
    if ret_view { out.ret_b|=bit; flags|=SLOT_BORROW }
    out.glob_p|=bit; flags|=SLOT_GLOBAL
@@ -479,8 +465,10 @@ pkg update_fnptr_sums(sm *Sema, sum *ScfgSum, targets const *safety_arena.FnPtrC
    if !ok_p: continue
    found=true
    if f.cap_n>0: captured=true
-   if cl:
-    if sm.globals.len>0 && (sum.store_n[fid]!=0 || sum.fns[fid].glob_p!=0 || sum.invoke_args[fid].len!=0 || (safety_util.fn_eff(f) & (EFF_MEM | EFF_STATE))!=0): out.glob_p=~0
+   if cl&&sm.globals.len>0:
+    if sum.store_n[fid]!=0||sum.fns[fid].glob_p!=0||sum.invoke_args[fid].len!=0: out.glob_p=~0
+    if (safety_util.fn_eff(f) & (EFF_MEM|EFF_STATE))!=0: out.glob_p=~0
+    if f.cap_n>0&&out.glob_p==0&&sum.fnptr_sums[i].ret_b!=~0&&scfg_indirect.capture_retains(sm,f): out.glob_p=~0
    if !cl:
     sum.slots.merge(&sum.fnptr_sums[i].wide, sum.fns[fid].wide)
     _=merge_fn_sum(&out, sum.fns[fid])
