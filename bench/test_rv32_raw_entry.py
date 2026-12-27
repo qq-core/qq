@@ -149,6 +149,15 @@ def check(compiler, emulator, work):
         print(f"PASS {profile} verified {len(raw)} bytes and preserved outputs on stack rejection")
 
 
+def raw_emulator(parser, required):
+    emulator = shutil.which("qemu-system-riscv32")
+    if not emulator:
+        if required:
+            parser.error("qemu-system-riscv32 is required")
+        print("SKIP RV32 QEMU boot, qemu-system-riscv32 unavailable")
+    return emulator
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
@@ -156,14 +165,10 @@ def main():
     args = parser.parse_args()
     if not __debug__:
         parser.error("RV32 raw entry checks require Python assertions")
-    emulator = shutil.which("qemu-system-riscv32")
-    if not emulator:
-        if args.require_emu:
-            parser.error("qemu-system-riscv32 is required")
-        print("SKIP RV32 QEMU boot, qemu-system-riscv32 unavailable")
+    emulator = raw_emulator(parser, args.require_emu)
     os.environ["QQ_STD"] = str(ROOT / "std")
     with tempfile.TemporaryDirectory(prefix="qq-rv32-raw-entry-") as work:
-        check(args.qq.resolve(), emulator, Path(work))
+        check(args.qq.resolve(), emulator, Path(work).resolve())
 
 
 if __name__ == "__main__":
