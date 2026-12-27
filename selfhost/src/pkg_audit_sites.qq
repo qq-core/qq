@@ -122,7 +122,7 @@ Recorder._memory(id uint,ex Expr) bool uses alloc mem io:
  if ei.rk in RK_FIELD,RK_WITH_FIELD:
   sid=if ei.rk==RK_FIELD: ei.r1 else: ei.r4
   sf=sm.sfields[sm.structs[sid].f_s+ei.r2]
-  safety_chk.check_field_access(fc,sid,ei.r2,sf.ty,ex)
+  safety_chk.check_field_access(fc,sid,ei.r2,sf.ty,id)
  elif k==EK_STRUCT&&!ex.flag&&ei.ty < sm.tys.len&&sm.tys[ei.ty].kind==K_STRUCT:
   sid=sm.source_record(ei.ty)
   if sid!=NO: safety_chk.check_foreign_struct_lit(fc,sid,ex)
