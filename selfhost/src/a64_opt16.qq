@@ -1,5 +1,5 @@
 /// Direct-AArch64 Phase-12 general optimizations:
-/// 1) Read-only `fstr_push` zero-malloc downgrade and inline short-literal `Buf.push` fast path
+/// 1) Read-only expression and callee analysis for formatted appends
 /// 2) Small 1-call `?T` and scalar wrapper inlining for non-leaf callers
 /// 3) Eager `sp_param` callee detection for zero-copy `p.str_field` argument passing
 /// 4) Jump-threading `mov r, #imm` + `b L` into `L: cbz/cbnz r, tgt`
@@ -92,35 +92,6 @@ can_fstr_ro_downgrade(sm *Sema, arg_eid, bsid uint) bool uses mem:
   if seen_al { if !_e_ro16(sm, NO, pe, 0, 0, &nodes, seen.ptr, &sn): return false }
   elif fstr.alias_kind(sm, pe, bsid) != 0: seen_al = true
  seen_al
-
-_is_std_buf16(sm *Sema, bsid uint) bool:
- si = sm.structs[bsid]
- if si.f_n != 3 || si.size != 24: return false
- f0 = sm.sfields[si.f_s]; f1 = sm.sfields[si.f_s + 1]; f2 = sm.sfields[si.f_s + 2]
- f0.name == "ptr" && f0.off == 0 && sm.is_ptr(f0.ty) && sm.tys[f0.ty].a == T_U8 && f1.name == "len" && f1.off == 8 && f1.ty == T_U64 && f2.name == "cap" && f2.off == 16 && f2.ty == T_U64
-
-_pack_lit(ls str, s, n uint) uint:
- v = 0
- for k..n: v |= (ls[s + k] as uint) << (k * 8)
- v
-
-/// Inline fast path for short `1..8` byte literal parts inside `fstr_push.emit_a64` (`b.hi slow` fallback to `pfid`).
-try_emit_fstr_lit_fast(g *AGen, ls str, bsid, pfid, tgt_s uint) bool uses alloc mem:
- n = ls.len
- if n == 0 || n > 8 || !_is_std_buf16(g.sm, bsid) || g.sm.fns[pfid].name != "push": return false
- ld64_fp(g, 0, tgt_s); a = &g.a; a.ldp_off(14, 15, 0, 0); a.ldr_uoff(16, 0, 8, 16)
- a.add_imm(17, 15, n); a.cmp(17, 16); j_slow = a.reserve()
- a.add(14, 14, 15)
- if n == 1 || n == 2 || n == 4 || n == 8 { a.mov_imm64(1, _pack_lit(ls, 0, n)); a.str_uoff(1, 14, n, 0) }
- elif n == 3 { a.mov_imm64(1, _pack_lit(ls, 0, 2)); a.str_uoff(1, 14, 2, 0); a.mov_imm64(1, ls[2] as uint); a.str_uoff(1, 14, 1, 2) }
- else { a.mov_imm64(1, _pack_lit(ls, 0, 4)); a.str_uoff(1, 14, 4, 0); if n == 5 { a.mov_imm64(1, ls[4] as uint); a.str_uoff(1, 14, 1, 4) } elif n == 6 { a.mov_imm64(1, _pack_lit(ls, 4, 2)); a.str_uoff(1, 14, 2, 4) } else { a.mov_imm64(1, _pack_lit(ls, 4, 2)); a.str_uoff(1, 14, 2, 4); a.mov_imm64(1, ls[6] as uint); a.str_uoff(1, 14, 1, 6) } }
- a.str_uoff(17, 0, 8, 8); j_dn = a.reserve()
- a.patch_cc_here(j_slow, CC_HI)
- stmp = alloc_tmp(g, 16); ro = intern_ro(g, ls)
- fp_addr(g, 1, stmp); a64_rt.emit_ro_addr(&g.a, 2, ro); g.a.mov_imm64(3, n)
- g.a.stp_off(2, 3, 1, 0); ld64_fp(g, 0, tgt_s)
- bi = g.a.reserve(); g.a.add_fix(FX_FN, bi, pfid, 0, false)
- g.a.patch_b_here(j_dn); true
 
 // --- 2. Small 1-call `?T` and scalar wrapper inlining for non-leaf callers ---
 _uses_lid_e16(sm *Sema, id, lid uint) bool uses mem:
