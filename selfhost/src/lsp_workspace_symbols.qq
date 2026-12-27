@@ -38,7 +38,8 @@ _append(out *Buf,source,path,doc_uri,query str,win bool) uses alloc mem io:
  local=ctx_new();defer local.close()
  local.quiet=true
  local.files.push(File{path=local.sp.dup(path) src=source})
- toks=lex.lex_vec(&local,0,source)
+ toks=vec.new<tok.Tok>();use indents=vec.new<uint>()
+ lex.Lexer{ctx=&local out=&toks indents=&indents}.scan()
  if local.errs!=0: return
  mod_name=local.sp.dup(str.path_stem(path))
  _=prs.parse_module(&local,mod_name,0,toks)
