@@ -22,7 +22,7 @@ SOURCES = {
     "blood": ["blood/input.blood", "blood/main.blood", "blood/output.blood", "blood/policy.blood"],
 }
 MANIFESTS = ["rust/Cargo.toml", "rust/Cargo.lock", "go/go.mod", "go/go.sum", "blood/package.blood"]
-DRIVER = ["../flagship.py", "../../measure.py", "../../agent_cost/compare_langs.py",
+DRIVER = ["../flagship.py", "../runtime.py", "../../measure.py", "../../agent_cost/compare_langs.py",
           "run.py", "build.py", "fixtures.py", "sample.c"]
 PROGRAMS = (*QQ_PROGRAMS, "c", "rust", "go", "zig", "blood")
 C_DEPS = {
@@ -65,7 +65,7 @@ def qq_build(work, qq):
 
 
 def build(work, qq, local):
-    require_tools(qq, "clang", "ld.lld", "cargo", "rustc", "go", "zig", "blood", "node", "strip", "taskset")
+    require_tools(qq, "clang", "ld.lld", "cargo", "rustc", "go", "zig", "blood", "node", "strip", "taskset", "ldd")
     revision = source_revision()
     hashes = snapshot()
     compiler_hash = digest(qq)

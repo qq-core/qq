@@ -13,11 +13,13 @@ from pathlib import Path
 import fixtures
 from build import HERE, PROGRAMS, ROOT, SOURCES, build, digest, qq_build, snapshot
 from apps.flagship import order, verify_receipts, vmhwm
+from apps.runtime import capture_runtime
 
 MIN_BYTES = 500 * 1024**2
 MAX_RSS_KIB = 64 * 1024
 BLOCK = 2 * len(PROGRAMS)
 LABELS = {"qq": "qq", "c": "C17", "rust": "Rust", "go": "Go", "zig": "Zig", "blood": "Blood"}
+RUNTIME_VARIABLES = ("GODEBUG", "GOGC", "GOMAXPROCS", "GOMEMLIMIT", "LANG", "LC_ALL", "LC_CTYPE", "LOCPATH")
 
 
 def command(work, program, folder):
@@ -51,6 +53,11 @@ def inputs(work):
             for name in (*fixtures.INPUTS, "expected.out")}
 
 
+def runtime_identity(work):
+    programs = {"sample": work / "sample", **{name: work / "bin" / name for name in PROGRAMS}}
+    return capture_runtime(programs, extra_variables=RUNTIME_VARIABLES)
+
+
 def prepare(args, qq):
     work = args.directory.resolve()
     if not 1 <= args.rows <= 10_000_000 or not 1 <= args.services <= 65_536:
@@ -59,6 +66,7 @@ def prepare(args, qq):
     if any(work.iterdir()):
         raise ValueError("Prepare requires an empty directory")
     info = build(work, qq, args.cdeps)
+    info["runtime"] = runtime_identity(work)
     info["controls"] = check(work, PROGRAMS)
     print(f"Generating and independently reading {args.rows:,} rows", flush=True)
     expected = fixtures.generate(work, args.rows, args.services, args.seed)
@@ -104,6 +112,9 @@ def memory_sample(work, cpu, name, expected):
 
 
 def verify(work, info):
+    runtime = info.get("runtime")
+    if runtime is None:
+        raise ValueError("Missing runtime receipt. Run prepare again.")
     if set(info["programs"]) != set(PROGRAMS):
         raise ValueError("Incomplete program set")
     if info["stream_bytes"] != sum(info["inputs"][f]["bytes"] for f in fixtures.INPUTS[1:]):
@@ -116,6 +127,8 @@ def verify(work, info):
     for name in PROGRAMS:
         if digest(work / "bin" / name) != info["programs"][name]["sha256"]:
             raise ValueError(f"Executable changed since prepare: {name}")
+    if runtime_identity(work) != runtime:
+        raise ValueError("Runtime libraries or launch settings changed since prepare")
 
 
 def host(cpu):
