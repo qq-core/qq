@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Check that completed HTTP/2 responses survive a failed control write."""
+
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+PROGRAM = r"""import std/h2
+import std/hpack
+import std/net
+import std/str
+
+main() int uses alloc io net mem:
+ mode=arg(1)
+ cfg=h2.default_config()
+ cfg.clear_settings()
+ cfg.set_window_update(0)
+ cfg.add_setting(4,8)
+ use listener=net.listen("127.0.0.1",0)?
+ use client=h2.connect_h2c_timeout("127.0.0.1",listener.port()?,&cfg,2000)?
+ use server=listener.accept()?
+ post=mode=="cancel"
+ tunnel=mode=="tunnel"
+ hdr=str.buf_new()
+ hpack.enc_indexed(&hdr,8)
+ if mode in "credit","length","healthy":
+  hpack.enc_header(&hdr,"content-length",if mode=="length": "5" else: "4",false)
+ wire=str.buf_new()
+ h2.encode_frame(&wire,h2.FT_SETTINGS,0,0,"\x00\x04\x00\x00\x00\x00")?
+ h2.encode_frame(&wire,h2.FT_HEADERS,h2.FL_END_HEADERS|(if post: h2.FL_END_STREAM else: 0),1,hdr.as_str())?
+ if !post: h2.encode_frame(&wire,h2.FT_DATA,if mode=="active": 0 else: h2.FL_END_STREAM,1,"done")?
+ _=server.write_str_timeout(wire.as_str(),2000)?
+ if !client.c.poll_read(2000): return 30
+ req=if tunnel: h2.request("CONNECT","one.test:443","","") elif post: h2.request("POST","one.test","http","/") else: h2.request("GET","one.test","http","/")
+ if post||tunnel: req.set_body("upload")
+ r=client.send_timeout(&cfg,&req,4,2000) !net {
+  if client.dead&&!client.c.open: return 10
+  return 31
+ } !badh2 {
+  if client.dead: return 11
+  return 32
+ }
+ if r.status!=200||r.body.as_str()!=(if post: "" else: "done"): return 33
+ if mode=="healthy":
+  if client.dead||!client.c.open: return 34
+ elif !client.dead||client.c.open: return 35
+ 0
+"""
+
+CASES = (
+    ("healthy", "", 0),
+    ("credit", "credit", 0),
+    ("cancel", "cancel", 0),
+    ("active", "credit", 10),
+    ("tunnel", "credit", 10),
+    ("length", "credit", 11),
+)
+FAULT = b"injected H2 control write failure\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--std", type=Path, default=ROOT / "std")
+    parser.add_argument("--cc", default="cc")
+    args = parser.parse_args()
+    if sys.platform != "linux":
+        print("SKIP HTTP/2 write interposition requires Linux")
+        return
+
+    with TemporaryDirectory(prefix="qq_h2_response_") as folder:
+        work = Path(folder)
+        source, binary, shim = work / "response.qq", work / "response", work / "io_fault.so"
+        source.write_text(PROGRAM)
+        fixture = ROOT / "bench/fixtures/h2_response_shutdown.c"
+        subprocess.run(
+            [args.cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
+             fixture, "-o", shim, "-ldl"],
+            check=True, timeout=30,
+        )
+        settings = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C", "QQ_STD": str(args.std.resolve())}
+        subprocess.run(
+            [args.qq.resolve(), "build", "--release", "-t", "native", "-o", binary, source],
+            env=settings, check=True, timeout=90,
+        )
+        failures = []
+        for mode, fault, code in CASES:
+            result = subprocess.run(
+                [binary, mode], env=settings | {"LD_PRELOAD": str(shim), "QQ_H2_COMPLETION_FAULT": fault},
+                capture_output=True, timeout=8,
+            )
+            if (result.returncode, result.stdout, result.stderr) != (code, b"", FAULT if fault else b""):
+                failures.append((mode, result.returncode, result.stdout, result.stderr))
+        if failures:
+            raise AssertionError(f"HTTP/2 response completion cases failed {failures}")
+    print(f"PASS {len(CASES)} HTTP/2 response completion cases")
+
+
+if __name__ == "__main__":
+    main()

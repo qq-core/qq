@@ -219,8 +219,8 @@ _send_body_chunk(c *net.TcpStream,sid word,body str,bo *uint,mfu,avail uint,
  bo2=*bo+ch
  write_frame_deadline(c,FT_DATA,if bo2==body.len: FL_END_STREAM else: 0,sid,body[*bo..bo2],dl)?
  *bo=bo2;*conn_win-=ch as int;*stream_win-=ch as int
-_finish_io(c *net.TcpStream,restore,read_failed bool) uses io net:
- if read_failed: c.close()
+_finish_io(c *net.TcpStream,restore,io_failed bool) uses io net:
+ if io_failed: c.close()
  elif restore&&c.open&&c.nonblock: c.set_nonblock(false) !net: c.close()
 /// Sends an HTTP/2 request on a new odd stream ID and collects headers + body.
 H2Conn.send(cfg *H2Config,r *H2Req,max_body uint) H2Resp!net|badh2|limit uses alloc io net:
@@ -239,14 +239,14 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
   fl|=FL_PRIORITY;push_u32_be(&pay,dep|(if hp.excl: 0x8000_0000 else: 0));pay.push_byte(hp.weight)
  restore=!c.nonblock
  if restore: c.set_nonblock(true)?
- read_failed=false;defer {_finish_io(&c,restore,read_failed)}
+ io_failed=false;defer {_finish_io(&c,restore,io_failed)}
  dead=true
  conn_win int=peer_conn_win as int;stream_win int=peer_init_win as int
  nf=0;goaway=_MAX_WIN+1 // The maximum 31-bit ID is a valid graceful shutdown limit.
  // Apply buffered controls before reusing the connection. A zero limit waits for stream capacity.
  while nf<_MAX_RECV_FRAMES:
-  if f=_idle_frame(&nf,dl) !net {read_failed=true;fail net} !eof {
-   read_failed=true
+  if f=_idle_frame(&nf,dl) !net {io_failed=true;fail net} !eof {
+   io_failed=true
    if _rx.partial(): fail badh2
    fail net
   }:
@@ -292,17 +292,17 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
   if bo<r.body.len&&(r.method!="CONNECT"||tunnel)&&(avail>0||can_finish):
    if nf<_MAX_RECV_FRAMES:
     if got=_rx.try_next(&c,local_max_frame as uint,dl) !net {
-     read_failed=true
+     io_failed=true
      if can_finish: break
      fail net
     } !eof {
-     read_failed=true
+     io_failed=true
      if can_finish: break
      if _rx.partial(): fail badh2
      fail net
     } !badh2 {
      if !can_finish: fail badh2
-     read_failed=true
+     io_failed=true
      break
     } {ty,fl,id,pay=got;pending=Frame{ty fl id pay}}
    elif !got_end: fail limit
@@ -310,7 +310,7 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
     _send_body_chunk(&c,sid,r.body,&bo,peer_max_frame as uint,avail as uint,&conn_win,&stream_win,dl)?;continue
   if pending==none&&can_finish: break
   f=if p=pending {nf++;p} else: _next_frame(&nf,dl) !eof {
-   read_failed=true
+   io_failed=true
    if _rx.partial(): fail badh2
    fail net
   }
@@ -335,15 +335,22 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
    _control(sid,&conn_win,&stream_win,bo<r.body.len,&f,&goaway,dl)?
    if f.ftype==FT_GOAWAY {goaway_last=goaway as word;got_goaway=true;if (sid as uint)>goaway: fail badh2}
    if f.ftype==FT_RST&&f.sid==sid: reset=read_u32_be(f.payload.as_str(),0)
-  if credit>0&&(got_end||reset!=none||credit>=batch) {_send_winupd(&c,sid,credit,got_end||reset!=none,dl)?;credit=0}
+  if credit>0&&(got_end||reset!=none||credit>=batch):
+   _send_winupd(&c,sid,credit,got_end||reset!=none,dl) !net {
+    // A final connection credit write cannot undo a complete HTTP response.
+    if !got_end||tunnel: fail net
+    io_failed=true;break
+   }
+   credit=0
  rejected=reset!=none&&!(got_end&&reset==0&&!(r.method=="CONNECT"&&200<=resp.status<300))
  if !rejected:
   got_hdr else badh2
   if has_cl&&r.method!="HEAD"&&resp.status!=304&&resp.body.len!=cl_val: fail badh2
   // Cancel the unfinished upload before reusing its concurrency slot (RFC 9113 §§5.1, 8.1).
-  if reset==none&&!read_failed&&bo<r.body.len: write_frame_deadline(&c,FT_RST,0,sid,"\x00\x00\x00\x08",dl)?
- if restore&&!read_failed: c.set_nonblock(false)?
- peer_conn_win=if conn_win>0: conn_win as word else: 0;dead=read_failed||goaway<=_MAX_WIN
+  if reset==none&&!io_failed&&bo<r.body.len:
+   write_frame_deadline(&c,FT_RST,0,sid,"\x00\x00\x00\x08",dl) !net {io_failed=true}
+ if restore&&!io_failed: c.set_nonblock(false)?
+ peer_conn_win=if conn_win>0: conn_win as word else: 0;dead=io_failed||goaway<=_MAX_WIN
  if rejected: fail badh2 else: resp
 
 H2Conn._idle_frame(n *uint,dl uint) ?Frame!net|badh2|limit|eof uses alloc io net:
