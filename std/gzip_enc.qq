@@ -304,13 +304,13 @@ _trailer(out *str.Buf,crc,n uint) uses alloc:
  bytes.write_u32_le(trl[..],0,crc);bytes.write_u32_le(trl[..],4,n)
  out.push(trl[..] as str)
 
-/// Encodes `s` into an RFC 1952 gzip stream using caller-supplied `crc`.
 _compress_str_crc_level(s str,crc,level uint) str.Buf uses alloc:
  n=s.len;chunk=if n<_CHUNK: n else: _CHUNK
  out=str.buf_with_cap(chunk+(chunk>>3)+42)
  _header(&out);deflate_level_into(s,&out,level);_trailer(&out,crc,n)
  out
 
+/// Returns one gzip member. Pass `bytes.crc32(s) as uint` for `crc`. The encoder writes it without checking.
 compress_str_crc(s str,crc uint) str.Buf uses alloc: _compress_str_crc_level(s,crc,6)
 
 /// Compresses `s` into a gzip member using the level 1, 6, or 9 chain profile.
