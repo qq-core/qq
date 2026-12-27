@@ -17,7 +17,7 @@ _stub(a *Asm,idx,stubs uint,slot ?uint,tail bool):
 
 struct Dylibs:
  cmds Buf
- count uint
+ count,sibling uint
  ordinals Vec<uint>
  err str
 
@@ -55,6 +55,7 @@ Dylibs._add(libs const []str,seen *map.StrMap,sqlite *uint):
    *sqlite=count
   elif !seen.has(lib):
    _load(lib,true)
+   sibling=count
    seen.set(lib,1)
 
 _plan(link ?const *pkg_link.Direct,runtime,symbols const []str,imports bool) Dylibs uses alloc:
@@ -69,13 +70,20 @@ _plan(link ?const *pkg_link.Direct,runtime,symbols const []str,imports bool) Dyl
  sqlite=0
  d._add(requested,&seen,&sqlite)
  d._add(inputs.libs[..],&seen,&sqlite)
- siblings=seen.len!=0
+ siblings=d.sibling!=0
  if d.count==1: return d
  // Never allow an unqualified external symbol to change a runtime binding.
  use system=map.str_new()
  if siblings: for name in runtime: system.set(name,1)
  for name in symbols:
-  if sqlite>0&&sqlite_imports.owns(name[1..],siblings,darwin=true): d.ordinals.push(sqlite)
+  api=name[1..]
+  if sqlite>0&&sqlite_imports.is_data(api):
+   // Flat lookup can find SQLite's data before the sibling's function.
+   if seen.len!=1:
+    d.err="a SQLite data export needs one sibling dylib to supply the function"
+    return d
+   d.ordinals.push(d.sibling)
+  elif sqlite>0&&sqlite_imports.owns(api,siblings,darwin=true): d.ordinals.push(sqlite)
   elif siblings&&!system.has(name): d.ordinals.push(_FLAT)
   else: d.ordinals.push(1)
  d

@@ -15,8 +15,7 @@ _sibling(path str) bool:
  true
 
 struct _Layout:
- dc,le,fx,sqlite,libs uint
- flat bool
+ dc,le,fx,sqlite,libs,sibling uint
 
 // The caller has checked command and section bounds and the three stub opcodes.
 pkg check(d str,stubs_off,stubs_sz,stubs_va uint) McVerifyRes uses alloc:
@@ -41,7 +40,7 @@ pkg check(d str,stubs_off,stubs_sz,stubs_va uint) McVerifyRes uses alloc:
    if l.libs==1:
     if path!="/usr/lib/libSystem.B.dylib": return _bad("invalid Mach-O system library",pos)
    elif path=="/usr/lib/libsqlite3.dylib": l.sqlite=l.libs
-   elif _sibling(path): l.flat=true
+   elif _sibling(path): l.sibling=l.libs
    else: return _bad("invalid Mach-O dylib path",pos+24)
   elif cmd==0x80000034:
    if l.fx!=0||size!=16: return _bad("invalid Mach-O chained fixups command",pos)
@@ -101,6 +100,7 @@ _chains(d str,stubs,got,pages,n,f,sz uint,l const *_Layout) McVerifyRes:
  if d[pool]!=0: return _bad("invalid Mach-O import string pool",pool)
  cursor=pool+1
  last=""
+ siblings=l.sibling!=0
  for i..n:
   stub=stubs+i*12
   slot=got+i*8
@@ -125,11 +125,14 @@ _chains(d str,stubs,got,pages,n,f,sz uint,l const *_Layout) McVerifyRes:
   len=str.index_of_byte(rest,0) else return _bad("unterminated Mach-O import name",cursor)
   sym=rest[..len]
   if len==0||sym[0]!='_'||str.cmp(last,sym)>=0: return _bad("invalid Mach-O import name",cursor)
-  if l.sqlite!=0&&sqlite_imports.owns(sym[1..],l.flat,darwin=true):
+  api=sym[1..]
+  if l.sqlite!=0&&sqlite_imports.is_data(api):
+   if l.libs!=3||ord!=l.sibling: return _bad("wrong Mach-O SQLite companion ordinal",row)
+  elif l.sqlite!=0&&sqlite_imports.owns(api,siblings,darwin=true):
    if ord!=l.sqlite: return _bad("wrong Mach-O SQLite ordinal",row)
-  elif l.flat&&str.starts_with(sym,"_sqlite3"):
+  elif siblings&&str.starts_with(sym,"_sqlite3"):
    if ord!=special: return _bad("wrong Mach-O SQLite extension ordinal",row)
-  elif ord!=1&&!(l.flat&&ord==special): return _bad("invalid Mach-O library ordinal",row)
+  elif ord!=1&&!(siblings&&ord==special): return _bad("invalid Mach-O library ordinal",row)
   last=sym
   cursor+=len+1
  if align_up(cursor-pool,8)!=f+sz-pool: return _bad("invalid Mach-O import pool length",cursor)

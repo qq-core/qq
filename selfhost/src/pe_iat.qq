@@ -58,7 +58,9 @@ Plan._providers(p *Providers,libs const []str):
   elif d>_CRT: p.custom=_one(p.custom,d)
 
 Providers.resolve(n str) uint:
- if sqlite!=ast.NO&&sqlite_imports.owns(n,custom!=ast.NO): return sqlite
+ if sqlite!=ast.NO:
+  if sqlite_imports.is_data(n): return custom
+  if sqlite_imports.owns(n,custom!=ast.NO): return sqlite
  if pe_exports.kernel(n): return _KERNEL
  if pe_exports.bcrypt(n): return _BCRYPT
  if pe_exports.winsock(n): return _WINSOCK

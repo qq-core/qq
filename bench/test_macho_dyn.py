@@ -143,6 +143,8 @@ def inspect(data):
         entry = row + i * (4 if fmt == 1 else 16)
         if name in ("_sqlite3_open", "_sqlite3changegroup_new"):
             corrupt[name + "-to-system"] = (entry, ordinal ^ 1)
+        if name == "_sqlite3_version" and SQLITE in libs:
+            corrupt[name + "-to-sqlite"] = (entry, ordinal ^ (libs.index(SQLITE) + 1))
         if name in ("_sqlite3_spellfix_init", "_sqlite3_sibling_version"):
             corrupt[name + "-invalid-ordinal"] = (entry, 1)
             if fmt == 1:
@@ -235,6 +237,21 @@ def check(qq, cwd):
     controls(probe, cwd, data, corrupt)
     assert libs[240] == SQLITE and imports["_sqlite3_exec"] == 241
     assert imports["_sqlite3_spellfix_init"] == imports["_sqlite3_sibling_version"] == 0xFFFE
+    # A SQLite data export must use the sibling function regardless of load order.
+    source.write_text('extern sqlite3_libversion_number() i32\nextern "sqlite3_version" companion_version() i32\n'
+                      'main() int uses mem: (sqlite3_libversion_number()+companion_version()) as int\n')
+    sibling = "@executable_path/libspellfix.dylib"
+    for flags in (["-lsqlite3", "-lspellfix"], ["-lspellfix", "-lsqlite3"]):
+        data = build(*flags)
+        libs, imports, corrupt = inspect(data)
+        assert imports["_sqlite3_version"] == libs.index(sibling) + 1, imports
+        assert imports["_sqlite3_libversion_number"] == libs.index(SQLITE) + 1, imports
+        controls(probe, cwd, data, corrupt)
+    exe.unlink()
+    for flags in ([], ["-lspellfix", "-laux"]):
+        res = subprocess.run([qq, "build", "-t", "aarch64", "-lsqlite3", *flags, "-o", exe, source], cwd=cwd,
+                             env=tools, capture_output=True, timeout=30)
+        assert res.returncode and not exe.exists() and b"a SQLite data export needs one sibling dylib" in res.stderr
     # Exercise both sides of the first page boundary without any system SDK.
     parts = [f"part{i}" for i in range(9)]
     for part in parts:
