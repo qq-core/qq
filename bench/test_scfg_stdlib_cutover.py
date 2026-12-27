@@ -93,9 +93,12 @@ def check_modules(binaries, sdk, part, total):
 
 def check_imports(binaries, sdk):
     source = ROOT / "selfhost/src"
-    clean = tuple(
-        source / f"scfg_{name}.qq" for name in ("global", "inputs", "ir", "liveness", "lower_loop", "lower_util")
+    names = (
+        "frame", "global", "inputs", "ir", "liveness",
+        "lower_loop", "lower_util", "read", "temp_receiver", "temps",
+        "ptr_index", "slot_load", "slots", "storage", "store_order",
     )
+    clean = tuple(source / f"scfg_{name}.qq" for name in names)
     count, _ = check_pair(binaries, source / "main.qq", sdk, {}, imports_only=True, clean_bodies=clean)
     print(f"Selfhost imports and {len(clean)} compiler modules have {count} remaining diagnostics")
 
