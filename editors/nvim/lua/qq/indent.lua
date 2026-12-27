@@ -30,7 +30,8 @@ local function scan(text, row, prev)
     elseif ch == 'i' and text:find('^%f[%w_]if%f[^%w_]', i) then
       inline = true
     elseif closing[ch] then
-      stack = { close = closing[ch], row = row, outer = stack }
+      -- A row like "b)||(" continues the group that just closed.
+      stack = { close = closing[ch], row = first, outer = stack }
     elseif stack and ch == stack.close then
       first, stack = math.min(first, stack.row), stack.outer
     end
@@ -42,7 +43,7 @@ local function scan(text, row, prev)
     row = first,
     raw = raw,
     stack = stack,
-    open = code:find('[:{(%[]$') or code:find('[^=<>!]=$'),
+    open = (stack and stack.row == first) or code:find(':$') or code:find('[^=<>!]=$'),
     empty_struct = code:find('%f[%w_]struct%f[^%w_]'),
     inline = inline or code:find('^}') or code:find('^elif%f[^%w_]'),
   }
@@ -70,11 +71,12 @@ local function preceding(row)
 end
 
 function M.get(row)
+  local line = vim.trim(vim.fn.getline(row))
+  if line:sub(1, 2) == '//' then return -1 end
   local prev = preceding(row)
   if not prev then return 0 end
   if prev.raw then return -1 end
 
-  local line = vim.trim(vim.fn.getline(row))
   local step, base = vim.fn.shiftwidth(), vim.fn.indent(prev.row)
   local close = line:sub(1, 1)
   if prev.stack and close == prev.stack.close then return vim.fn.indent(prev.stack.row) end

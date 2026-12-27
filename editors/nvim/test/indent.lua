@@ -35,6 +35,15 @@ type_lines({
   '  ]',
 })
 type_lines({ 'value() uint:', ' n :=', '  if ok: 2', '  elif slow: 1', '  else: 0' })
+-- Each new group in a split condition still belongs to the same if.
+local condition = {
+  'either(a bool,b bool,c bool,d bool) uint:',
+  ' if (a&&',
+  '  b)||(',
+  '  c&&d):',
+  '  return 1',
+}
+type_lines(condition)
 vim.bo.shiftwidth = 4
 type_lines({ 'main() {', '    if ok {', '        puts("a")', '    } else {', '        puts("b")', '    }', '}' })
 vim.bo.shiftwidth = 1
@@ -59,6 +68,9 @@ local function reindent(lines)
   check(lines)
 end
 reindent(source)
+-- Reindentation must keep the carets under the return type.
+table.insert(condition, 2, '//                                  ^^^^ return type')
+reindent(condition)
 for _, file in ipairs(arg) do reindent(vim.fn.readfile(file)) end
 
 vim.bo.filetype = 'text'
