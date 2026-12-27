@@ -8,13 +8,14 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-LITERAL = "cannot join string literals with '+'. Use one literal for str or 'f\"...\"' for str.Buf (uses alloc)"
+LITERAL = "cannot join string literals with '+'. Use one literal for str or interpolate both in 'f\"{a}{b}\"' for str.Buf (uses alloc)"
 DYNAMIC = "'+' can't join byte views. Use 'f\"{a}{b}\"' for a str.Buf (uses alloc)"
 CASES = (
     ('matches(x str) bool: x=="ab"\nmain(): _=matches((@"a") + "b")\n', LITERAL),
     ('join() str: @r"a\\n" + "b\\n"\n', LITERAL),
     ('main() int uses alloc:\n s=@"hello " + "world"\n s.as_str().len as int\n', LITERAL),
     ('join() str.Buf uses alloc: @"hello " + "world"\n', LITERAL),
+    ('join() str.Buf uses alloc: @"{" + "name}"\n', LITERAL),
     ('join(x str) str: @x + "b"\n', DYNAMIC),
     ('join(x str) str: @"a" + x\n', DYNAMIC),
     ('join() str: @"ab"[..] + "c"\n', DYNAMIC),
@@ -23,11 +24,11 @@ CASES = (
 )
 REPAIR = '''matches(x str) bool: x=="ab"
 join() str: "a\\\\nb\\n"
-owned() str.Buf uses alloc: f"hello world"
+owned() str.Buf uses alloc: f"{"{"}{"name}"}"
 main() int uses alloc:
  s=join()
  b=owned()
- if matches("ab") && s.len==5 && s[1]==92 && s[4]==10 && b.as_str()=="hello world": 0 else: 1
+ if matches("ab") && s.len==5 && s[1]==92 && s[4]==10 && b.as_str()=="{name}": 0 else: 1
 '''
 
 

@@ -293,7 +293,7 @@ impl Checker<'_> {
         let msg = if operands.iter().any(|&ty| self.types.is_opt(ty)) { UNWRAP_OPTIONAL }
             else if let Some((arena, left, right)) = join && operands.iter().all(|&ty| self.is_byte_cmp_ty(ty)) {
                 if matches!(arena.get_expr(left).0, Expr::Str(_)) && matches!(arena.get_expr(right).0, Expr::Str(_)) {
-                    "cannot join string literals with '+'. Use one literal for str or 'f\"...\"' for str.Buf (uses alloc)"
+                    "cannot join string literals with '+'. Use one literal for str or interpolate both in 'f\"{a}{b}\"' for str.Buf (uses alloc)"
                 } else { "'+' can't join byte views. Use 'f\"{a}{b}\"' for a str.Buf (uses alloc)" }
             } else if logical { "logical operators require scalar operands" }
             else { "arithmetic and bitwise operators require numeric operands" };

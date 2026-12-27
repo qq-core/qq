@@ -383,7 +383,7 @@ pkg invalid_operands(fc *FnCtx,before,fi,ln,col,a uint,b uint=NO,logical bool=fa
  msg=if (a!=NO&&fc.sm.is_opt(a))||(b!=NO&&fc.sm.is_opt(b)): agg_eq.UNWRAP_OPTIONAL
  elif lhs!=NO&&view_coerce.is_byte_cmp_ty(fc.sm,a)&&view_coerce.is_byte_cmp_ty(fc.sm,b):
   if fc.sm.ctx.exprs[lhs].kind==EK_STR&&fc.sm.ctx.exprs[rhs].kind==EK_STR:
-   "cannot join string literals with '+'. Use one literal for str or 'f\"...\"' for str.Buf (uses alloc)"
+   "cannot join string literals with '+'. Use one literal for str or interpolate both in 'f\"{a}{b}\"' for str.Buf (uses alloc)"
   else: "'+' can't join byte views. Use 'f\"{a}{b}\"' for a str.Buf (uses alloc)"
  elif logical: "logical operators require scalar operands"
  else: "arithmetic and bitwise operators require numeric operands"
