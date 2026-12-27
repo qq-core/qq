@@ -90,7 +90,39 @@ test "take the first ten of a hundred possible draws":
 
 *Listing 1.5d. Testing the sampling rule without a clock*
 
-Now we need a clock and a source of draws. This listing is for `qq check`. It declares a function without calling the operating system during the check.
+The test tries every draw from 0 to 99. The last assertion tells us precisely where to stop accepting readings. We can change the rule and run the test as often as we like.
+
+### Which effect does a clock need?
+
+Now let's record when we took the sample. You might expect the module name to go in the effect list. Try this with `qq check main.qq`.
+
+```qq expect-error: E101
+import std/time
+
+timestamp() time.Instant uses io time: time.now()
+```
+
+*Listing 1.5e. Putting a module name in the effect list*
+
+```text
+main.qq:3:1: error[E101]: unknown effect 'time'
+```
+
+The import tells qq where to find `now`. Its declaration tells you which effect it needs. Reading the clock uses `io`, so remove just the second name after `uses`.
+
+```qq check
+import std/time
+
+timestamp() time.Instant uses io: time.now()
+```
+
+*Listing 1.5f. Declaring the effect of reading the clock*
+
+Check the file again. The effect list now has just `io`. Notice that we still need `time` in two places on line 3. It tells us where to find the result type and the function that supplies it.
+
+### Draw a number
+
+Let's take a reading from the clock and get a random draw. You can check the following function without making either call.
 
 ```qq check
 import std/time
@@ -102,9 +134,15 @@ sample() (time.Instant,uint)!rand uses io:
  (now,r.below(100))
 ```
 
-*Listing 1.5e. Taking a timestamp and drawing a number*
+*Listing 1.5g. Taking a timestamp and drawing a number*
 
-Read the signature in three pieces. Success gives you a time and a number. `!rand` says the operating system can fail to supply a seed. `uses io` covers reading the clock and asking for that seed. `time` and `rand` are module names. Neither is an effect you can put after `uses`.
+Read the signature in three pieces.
+
+- `(time.Instant,uint)` gives you the time and a draw from 0 to 99 on success.
+- `!rand` names an error. The operating system can fail to supply a seed. The `?` after `seed_os()` passes that error on.
+- `uses io` covers both reading the clock and asking for the seed.
+
+Just as with `time`, you won't find `rand` in the effect list.
 
 `time.now()` reads a monotonic clock suitable for elapsed time. For a wall-clock timestamp, `time.unix_ms()` can fail with `badtime`. If you need repeatable draws in a test, initialise a generator with a fixed seed.
 
@@ -120,7 +158,7 @@ test "replay the same draws":
   assert(n==b.below(100))
 ```
 
-*Listing 1.5f. Replaying a sequence from a seed*
+*Listing 1.5h. Replaying a sequence from a seed*
 
 With `rand.rng(37)` the generator gets its initial state from you. The same sequence of calls in this test gives the same draws. The [stability guide](../../STABILITY.md#standard-library-module-status) lists `time` and `rand` as evolving.
 
@@ -135,7 +173,7 @@ show_port(fd int) uses net io:
  print_i(port(fd))
 ```
 
-*Listing 1.5g. Separating a socket query from output*
+*Listing 1.5i. Separating a socket query from output*
 
 A `uses` list lets the compiler check calls. The operating system still decides whether a network operation succeeds. A function that can fail needs its own way to report that failure.
 
@@ -161,7 +199,7 @@ main() uses state io:
  print_u(reports)
 ```
 
-*Listing 1.5h. Updating a global counter*
+*Listing 1.5j. Updating a global counter*
 
 `record` changes a global. `main` calls it and reads that same global to print `1`. Adding `state` to a signature doesn't arrange for two threads to take turns. If all you need is a shared counter, use an atomic operation.
 
@@ -177,7 +215,7 @@ test "take the next number":
  assert(next_number()==1)
 ```
 
-*Listing 1.5i. Taking a number with one atomic operation*
+*Listing 1.5k. Taking a number with one atomic operation*
 
 `add(1)` returns the previous value. Here qq recognises a direct atomic operation on a file-private `sync.Atomic` in the same file. The receiver needs `sync` alone. This exception doesn't apply to an ordinary global integer.
 
@@ -189,7 +227,7 @@ Suppose a function wants the second byte of a packet. What does its argument tel
 second(p const *byte) byte: p[1]
 ```
 
-*Listing 1.5j. Indexing a pointer without a length*
+*Listing 1.5l. Indexing a pointer without a length*
 
 ```text
 main.qq:1:1: error[E105]: function 'second' performs undeclared effect(s): mem
@@ -206,12 +244,18 @@ test "a packet needs a second byte":
  assert(second("AB")=='B')
 ```
 
-*Listing 1.5k. Checking the index through a slice*
+*Listing 1.5m. Checking the index through a slice*
 
 We can now check the entire operation without a raw pointer. If you do need a `trust` block, it masks only `mem`. Other effects, including allocation and output, still reach the caller. The [specification](../../SPEC.md#declarations) lists the operations that require `mem`.
 
+## Rules
+
+- Declare effects on public functions and interface methods. Include effects that reach you through helpers and cleanup.
+- Read `!` for what can go wrong and `uses` for what the function can do along the way.
+- Keep a decision separate from the clock, random draw or other input it depends on. Then you can test the decision with values you choose.
+
 ## Summary
 
-Declare effects on public functions and interface methods. Follow the calls through private helpers and cleanup. A return type tells you what comes back, including possible errors. The effect list tells you what the function can do along the way.
+You followed `io` from a printing function back to its caller. You also replaced a raw pointer with a slice and gave the caller a way to handle a short packet.
 
 So far we've called a function by name. Next we'll [pass the rule itself to a loop](closures-and-modules.md) and see how the caller accounts for a callback's effects.

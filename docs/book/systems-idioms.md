@@ -50,7 +50,7 @@ The program prints `bay` and then `invalid`. Change the second frame to `"\x00\x
 
 The order of the checks matters. `read_u16_be_checked` returns `none` when either length byte is missing. The `?` returns from `payload` in that case. By the time you subtract two, you know you have at least two bytes. Even `"\x00\x00"` is a complete frame. Its name is empty.
 
-`frame[2..]` lends the caller the bytes after the header. There's no copy and no text decoding. The length counts bytes, so a name containing just `é` in UTF-8 needs a length of two. If your application requires valid UTF-8, check that separately.
+`frame[2..]` lends the caller the bytes after the header. There's no copy and no text decoding. The length counts bytes, so a name containing just `é` in UTF-8 needs a length of two. If your application requires valid UTF-8, import `std/str` and check `str.is_utf8(name)`. The frame `"\x00\x01\xff"` has the right length, but its one-byte name fails that check.
 
 ## Decide when to replace the output
 
@@ -116,9 +116,27 @@ main.qq:6:2: note: borrow invalidated here
 main.qq:5:2: note: view declared here
 ```
 
-Read the notes from the bottom up. Line 5 borrows the copy. Line 6 makes those bytes available for the next batch. Line 7 still wants to print them. Move `batch.reset()` below `puts(name)` and check again.
+Read the notes from the bottom up. Line 5 borrows the copy. Line 6 makes those bytes available for the next batch. Line 7 still wants to print them. We need to swap the last two lines.
 
-Now keep two names. Each call to `remember` checks one frame and copies only the name. Give the caller a separate error for each decision it needs to make. It can discard a bad frame. If the arena is full, it can finish the batch and try the same frame again.
+```qq run playground
+import std/mem
+
+main() uses alloc io:
+ batch = mem.arena_new(8)
+ name = batch.dup("bay") else return
+ puts(name)
+ batch.reset()
+```
+
+*Listing 4.1d. Finishing with a view before resetting its arena*
+
+Run the program. This time you see `bay`. The variable `name` is still in scope at `reset`, but you've finished using it. That's the distinction the compiler needed.
+
+### Fit two names in eight bytes
+
+Can we keep both `bay` and `porch` in those eight bytes? Count the letters, then remember that each name came with a two-byte header.
+
+Each call to `remember` checks one frame and copies only the name. Give the caller a separate error for each decision it needs to make. It can discard a bad frame. If a name fits in an empty arena but won't fit in the remaining space, it can finish the batch and try the same frame again.
 
 ```qq test
 import std/bytes
@@ -154,11 +172,11 @@ test "a bad frame takes no space":
  assert(false)
 ```
 
-*Listing 4.1d. Keeping two names while the input changes*
+*Listing 4.1e. Keeping two names while the input changes*
 
 The first test spends three bytes on `bay` and five on `porch`. The second copy leaves the first one in place. Once you've used both names, `reset` lets you spend all eight bytes on `workshop`. Leaving the scope closes the arena.
 
-The second test has room for just `bay`. If the rejected frame used even one byte, the next call would fail. With all three bytes taken, the final call must report `full`. See [optionals and errors](optionals-and-errors.md) for the two partial `catch` expressions.
+The second test has room for just `bay`. If the rejected frame used even one byte, the next call would fail. With all three bytes taken, the final one-byte name must give `full`. An empty name would still fit. See [optionals and errors](optionals-and-errors.md) for the two partial `catch` expressions.
 
 One limit remains. A name longer than the entire arena will never fit, even in a fresh batch. Check that limit before deciding to retry.
 
@@ -202,11 +220,13 @@ test "try exact, short and trailing input":
  testing.fuzz_bytes(37,512,260,_probe)
 ```
 
-*Listing 4.1e. Trying several lengths against the same bytes*
+*Listing 4.1f. Trying several lengths against the same bytes*
 
-The fixed examples do a different job. The writer and reader could agree on the wrong byte order. The literal frame for `bay` fixes the order independently. The 256-byte name needs the high byte, so a reader that looks only at the low byte fails too.
+Follow one visit to `_probe` with a five-byte frame. Two bytes go to the header, leaving three. First we write 3 and check the returned bytes. Then we write 4, promising one more byte than we have. Finally we write 2, leaving a trailing byte. Both changes must give us `none`.
 
-`testing.fuzz_bytes` calls `_probe` 512 times with lengths from 0 to 260 inclusive. It reuses one buffer. The seed is 37. Keep the seed, iteration count, maximum length and library version together so you can replay a failure.
+Why keep the fixed examples as well? The writer and reader could agree on the wrong byte order. The literal frame for `bay` fixes the order independently. The 256-byte name needs the high byte, so a reader that looks only at the low byte fails too.
+
+`testing.fuzz_bytes` calls `_probe` 512 times with lengths from 0 to 260 inclusive. It reuses one buffer. At most 258 bytes follow the header, so even `n+1` fits in the length field. The seed is 37. Keep the seed, iteration count, maximum length and library version together so you can replay a failure.
 
 ```sh
 qq test -k exact main.qq
@@ -219,7 +239,7 @@ When a generated case finds a mistake, reduce it to the shortest frame that stil
 
 ## Check what the program relies on
 
-Save listing 4.1e as `main.qq` and inspect two reports.
+Save Listing 4.1f as `main.qq` and inspect two reports.
 
 ```sh
 qq cost --fn payload --json main.qq
@@ -230,6 +250,12 @@ For `payload`, `inferred_effects` is empty and both `alloc_sites` and `realloc_s
 
 The safety report shows `root_unsafe_blocks` and `root_uses_mem` are both zero. You wrote the whole test without a `trust` block or a `mem` declaration. Now look at `reachable_trust_sites`. The test uses a library buffer to generate inputs. You'll find its allocation and cleanup there. Check `unresolved_obligations` and `assumed` too. A successful check can leave both non-zero.
 
+## Rules
+
+- Check the header before subtracting its size. Check the new length before clearing the old output.
+- Borrow while the input stays put. Copy what must outlive it and reset the arena after the last use of those copies.
+- Test a valid frame, a short frame and one with an extra byte. Keep a few examples independent of the encoder.
+
 ## Where to look next
 
 - For the rules behind a borrowed result or automatic cleanup, see the [language specification](../../SPEC.md).
@@ -237,4 +263,6 @@ The safety report shows `root_unsafe_blocks` and `root_uses_mem` are both zero. 
 - Before relying on a report field or library module between releases, check the [stability guide](../../STABILITY.md). It currently lists `bytes` and `mem` as stable and `testing` as evolving.
 - For a compact example to keep next to your editor, open [ai.txt](../../ai.txt).
 
-The useful question to ask at each step is when the bytes can change again. Borrow until then. Copy what has to last longer. Test what stays intact when a call fails.
+## Summary
+
+The first program in this book had four readings ready to use. Now you can check a message as it arrives, keep the part you need and reuse the buffer for the next one. When you design your own format, try the same exercise with a pencil first. Draw the shortest valid message, cross out its last byte and decide what your caller should see.

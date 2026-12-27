@@ -4,6 +4,8 @@ We've counted readings without keeping track of where they came from. Now two se
 
 ## Give each field a name
 
+The kitchen sensor reads two degrees too low. We'll keep the original reading and correct a copy. Before running the test, look at the call to `adjust`. Which fields do you expect the two readings to have in common?
+
 ```qq test
 struct Reading:
  room str
@@ -29,7 +31,13 @@ test "correct the copy":
 
 `Reading{"kitchen",19}` supplies fields in declaration order. `Reading{room="kitchen" degrees=19}` names the fields. If you already have variables with those names, `Reading{=room degrees}` takes the values from them. Notice the leading `=`. Without it, the two values go into the fields in order, whatever the variables happen to be called.
 
-In this record the integer copies and the two `str` views refer to the same text. Changing the copy's `degrees` leaves the original alone. Copying a record of numbers is different from moving a record that owns a buffer.
+Let's follow `corrected.adjust(2)` through the test.
+
+1. At `corrected=original`, both readings contain 19 and both `str` views refer to the same text.
+2. `adjust` adds 2 to `degrees` in `corrected`. The first assertion checks that `original` still holds 19.
+3. `corrected.above(20)` compares 21 with 20. It returns `true`. The last assertion checks that both readings still name the same room.
+
+Here the integer and the view can both be copied. A record that owns a buffer moves when you assign it to another variable.
 
 Write a method at the left margin, outside the struct. In `Reading.adjust`, `degrees` refers to the receiver's field. You can write `self.degrees` to make that explicit. The receiver `self` is a pointer to the record. You can change its fields, but you can't rebind `self`.
 
@@ -75,7 +83,7 @@ label(r Report) str:
 main.qq:6:8: error[E116]: non-exhaustive match on enum 'Report' (cover all variants or add '_')
 ```
 
-`label` promises a string for every `Report`. What should it return for `.offline`? Add an arm for that case. Whilst we're here, use the number to distinguish frost from warmer weather.
+Notice where the compiler points. The `match` starts on line 6. Its only arm gives us a string for a sample. What should `label` return for `.offline`? Let's give that case an arm of its own. While we're here, we can use the sample to distinguish frost from warmer weather.
 
 ```qq run playground
 enum Report:
@@ -116,6 +124,30 @@ test "the unit supplies its own label":
 
 *Listing 1.3e. Giving a plain enum a method*
 
+Remember that `self` is a pointer. The expression `*self` gives the `match` the unit itself. Try adding a third unit. Which method do you need to change?
+
+### Match a range of numbers
+
+A new sensor sends a status byte. The manual says codes 0 to 2 mean it's ready, and 7 or 9 mean you should try again. How should you treat 8?
+
+```qq test
+status(code byte) str:
+ match code:
+  0..=2: "ready"
+  7|9: "retry"
+  _: "unknown"
+
+test "read a status byte":
+ assert(status(0) == "ready" && status(2) == "ready")
+ assert(status(3) == "unknown")
+ assert(status(7) == "retry" && status(9) == "retry")
+ assert(status(8) == "unknown")
+```
+
+*Listing 1.3f. Distinguishing a range from a choice of codes*
+
+`0..=2` includes both ends. `7|9` accepts either of those two numbers. The gap between them falls through to `_`. Try changing `7|9` to `7..=9`. The last assertion catches the difference.
+
 ## Give two types the same job
 
 A display wants the most recent reading. A counter wants the number of readings at or above a limit. The loop only needs one operation from either of them.
@@ -144,7 +176,9 @@ test "one loop, two destinations":
  assert(hits.total==2)
 ```
 
-*Listing 1.3f. Sending the same readings to two destinations*
+*Listing 1.3g. Sending the same readings to two destinations*
+
+Start with the first call to `replay`. Each time around the loop, `Display.accept` replaces `last`. The final value is 17. In the second call, `Counter.accept` leaves `total` alone for 18 and 17, and increments it for 21 and 20. That's how the same loop can give us 17 on the display and 2 on the counter.
 
 `iface Sink` lists a method and its signature. Both records already have that method. Neither needs to name the interface in its declaration. This is called structural typing.
 
@@ -171,7 +205,7 @@ test "the ends are included":
  assert(span(2,4).includes(3))
 ```
 
-*Listing 1.3g. Using one range type with signed and unsigned values*
+*Listing 1.3h. Using one range type with signed and unsigned values*
 
 `T` is a type parameter. In `span<int>` it stands for `int` all the way through the parameters and the returned record. In the last call qq infers it. The compiler specialises generic code for the concrete types you use. If the type doesn't support ordering, you can't use this `includes` method with it.
 
@@ -197,7 +231,7 @@ main() uses io:
  columns(Snapshot{"kitchen",19,60})
 ```
 
-*Listing 1.3h. Selecting integer fields at compile time*
+*Listing 1.3i. Selecting integer fields at compile time*
 
 You'll see `degrees`, `19`, `humidity` and `60`. The compiler expands the field loop in declaration order. The filter leaves out `room`. For each remaining field, `f.get(row)` reads the corresponding value. The type test keeps the signed print call for `degrees` and the unsigned one for `humidity`.
 
@@ -219,7 +253,7 @@ test "only offline needs no argument":
  assert(empty_cases<Report>()==1)
 ```
 
-*Listing 1.3i. Counting variants without a payload*
+*Listing 1.3j. Counting variants without a payload*
 
 A variant has an index, a name and a field count. You can use `v.value` to construct a variant with no payload. Filter first as we did here. A `sample` still needs an integer.
 
@@ -236,27 +270,51 @@ test "the count follows the channel":
   assert(f.offset==1)
 ```
 
-*Listing 1.3j. Checking the offset of a packed field*
+*Listing 1.3k. Checking the offset of a packed field*
 
 A `packed struct` puts fields together without the usual padding. Here the count begins at offset 1 and the whole record needs only byte alignment. It doesn't choose the byte order for a file format. Use `T.type_id` to compare type identities within one compilation. For example, `word.type_id==u32.type_id` because both names mean the same type. Don't write it into a file as a permanent tag.
 
-You can also stop a generic call with an explanation when a type is unsuitable.
+### Give a caller a useful error
 
-```qq test
+A count should be an integer. A floating-point type also has a size, so reading `T.size` alone won't catch a mistake. Let's write down the rule in the function and try to break it. Run `qq check main.qq` on Listing 1.3l.
+
+```qq expect-error: E116
 count_width<T>() uint:
  if !T.is_int: comptime_error("expected an integer count")
  T.size
 
-test "four bytes per count":
- assert(count_width<word>()==4)
+main() uses io: print_u(count_width<f64>())
 ```
 
-*Listing 1.3k. Requiring an integer type*
+*Listing 1.3l. Passing a floating-point type for a count*
 
-Try changing `word` to `f64`. The branch containing `comptime_error` now applies. The compiler reports `E116` with your message, `expected an integer count`, at the call. Change it back to `word` and the branch goes away.
+```text
+main.qq:5:25: error[E116]: expected an integer count
+```
+
+The message comes from line 2, but the compiler points to line 5. That's where we asked it to use `f64` for `T`. For that type, `T.is_int` is false and the compiler reaches `comptime_error`.
+
+Change just the type argument to `word`.
+
+```qq run playground
+count_width<T>() uint:
+ if !T.is_int: comptime_error("expected an integer count")
+ T.size
+
+main() uses io: print_u(count_width<word>())
+```
+
+*Listing 1.3m. Asking for the width of an integer count*
+
+Run this version. The compiler leaves out the error branch and the program prints `4`. Try `byte` next. What will it print?
+
+## Rules
+
+- Give related values fields in a struct. Put operations on those fields in methods.
+- Use an enum for alternatives. Cover each case in a `match`.
+- Use an interface when the caller supplies a value with the methods you need. Use a generic when the code needs to know the concrete type.
+- Check a restriction on a type where you can explain it to the caller.
 
 ## Summary
 
-A struct keeps fields together. An enum tells you which case you have. A complete `match` gives each case a result. A generic keeps the concrete type available to the compiler, whilst an interface lets the value choose the method.
-
-A missing reading comes up often enough that qq already has a type for it. Next we'll [tell absence from an error](optionals-and-errors.md).
+You can now keep a reading with its sensor, handle an offline sensor and send one set of readings to two destinations. Sometimes all you need to know is whether a reading arrived. Next we'll [tell absence from an error](optionals-and-errors.md).

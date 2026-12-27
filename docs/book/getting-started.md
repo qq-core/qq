@@ -1,6 +1,8 @@
 # Getting started
 
-The four readings are 18, 21, 20 and 17 degrees. Two reached 20. One exceeded it. Let's write the first count and make sure we can tell the difference.
+Imagine you're checking a thermometer. It sent you four readings, 18, 21, 20 and 17 degrees. How many reached 20 degrees?
+
+If you said two, you counted the reading right on the limit. Let's write a program that makes the same decision. Then we'll see how a test can tell us if we change that decision by mistake.
 
 ## Run one file
 
@@ -22,9 +24,17 @@ qq check main.qq
 qq run main.qq
 ```
 
-`qq check` checks the program without running it. `qq run` prints `2`. Change `>=` to `>` and run it again. Both versions pass the checker. Only one counts the reading of 20.
+The first command checks your program without running it. The second prints `2`.
 
-Execution starts in `main`. The `uses io` on its first line accounts for the call to `print_u`. The loop visits each reading in order. The indentation puts `print_u` outside the loop, so you get one total.
+Let's walk through Listing 1.1a with those four readings.
+
+1. `readings` holds the four numbers in order. We start `count` at zero.
+2. The loop gives the name `n` to each reading in turn. The first reading, 18, is below the limit, so the count stays at zero.
+3. Both 21 and 20 make `n>=20` true. Each time, `count++` adds one. The last reading, 17, leaves the count at two.
+
+Execution starts in `main`. Notice where `print_u` lines up with `for`. It runs once after the loop, so you get one total. The `uses io` on the first line accounts for writing that total to the terminal.
+
+Now change `>=` to `>` and run both commands again. The program still passes the check. It prints `1`. How could the compiler know which comparison we meant?
 
 ## Let the compiler catch a missing effect
 
@@ -45,13 +55,13 @@ Read the two locations together. The first points to the function whose declarat
 
 Add `uses io` to the declaration and check it again.
 
-```qq check
+```qq run playground
 main() uses io: print_u(2)
 ```
 
 *Listing 1.1c. Declaring the output effect*
 
-That fixes the declaration. We still need a way to catch the mistake in the comparison.
+Run `qq run main.qq`. You'll see `2` again. We've fixed the declaration. Now let's give qq a way to catch the mistake in our comparison.
 
 ## Put the rule in a test
 
@@ -85,7 +95,9 @@ qq run main.qq
 qq build --release -o count main.qq
 ```
 
-Try the `>` edit again. `qq test` now points you to a failing test. Restore `>=` and rerun it before building. The release command writes an executable. On Linux or macOS, run `./count` to see the same `2`.
+The test passes. Change `>=` to `>` in `at_least` and run `qq test main.qq` again. Notice which assertion fails. We expected two readings, but the function counted only 21. The empty slice still gives us zero.
+
+Restore `>=` and run the three commands again. The last command writes an executable. On Linux or macOS, run `./count` to see the same `2`.
 
 ## Give the program a home
 
@@ -117,8 +129,12 @@ qq build --release -o count
 
 `entry` gives the compiler a starting file. `qq test` also looks for tests under `src`. With an explicit filename, it selects tests in that file. That's handy when a project has grown to several modules and you're changing just one.
 
+## Rules
+
+- Use `qq check` to ask whether the program is valid.
+- Put a rule the compiler can't infer in a `test`. Include a value right on the boundary.
+- Use `qq run` to try the program and `qq build --release` to keep the executable.
+
 ## Summary
 
-Use `qq check` for the rules the compiler knows, `qq test` for the rules you specify and `qq run` to see what the program does. Use `qq build --release` when you want to keep the executable.
-
-We passed an array into `at_least` without copying its elements. Next you'll see [how a slice makes that work](syntax-and-types.md).
+You wrote a function, made a test fail and used it to check your fix. Along the way, you passed both a whole array and an empty part of it to the same function. Next we'll see [how slices make that possible](syntax-and-types.md).

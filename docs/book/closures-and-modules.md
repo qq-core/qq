@@ -27,7 +27,13 @@ main() uses io:
 
 *Listing 1.6a. Counting readings with a callback*
 
-It prints `2`. The loop calls `keep` once per reading. The body runs for 80 and 91. Change `>=` to `>` in the last line and only 91 counts.
+The loop calls `keep` once per reading. Look at the three ways we supplied it with a rule.
+
+1. The named function `critical` accepts only 91. The first assertion expects one reading.
+2. The expression `|n| n>=80` defines a small function right at the call. Both 80 and 91 pass, so the second assertion expects two readings.
+3. In `main` we get the limit from a variable. The program prints `2`. Change `>=` to `>` in the last line and only 91 counts.
+
+Notice what happens if you rerun the tests after that last change. They still pass. They check the two rules in the test. The one in `main` is a separate expression.
 
 `Fn(uint) bool` takes a `uint` and returns a `bool`. That tells the compiler what type to give `n`. The closure `|n| n>=limit` uses a local from the surrounding function. That's a capture. For a longer body, use braces or put a colon after the closing bar and indent the body.
 
@@ -51,7 +57,7 @@ The first `uses io` allows the callback to print. The second lets `visit` call i
 
 ## Keep a rule after the call
 
-A scoped `Fn` can borrow local variables. Here `limit` lives on the stack. Returning the callback would let it read `limit` after `at_least` returns, so the compiler rejects it.
+Suppose you want to build a rule once and call it later. A scoped `Fn` can borrow local variables. How long will the variable `limit` in Listing 1.6c be around? Run `qq check main.qq` and see where the compiler points.
 
 ```qq expect-error: E122
 at_least(limit uint) Fn(uint) bool: |n| n>=limit
@@ -63,7 +69,9 @@ at_least(limit uint) Fn(uint) bool: |n| n>=limit
 main.qq:1:37: error[E122]: returned value refers to local or temporary storage (use a 'move' closure with OwnedFn or keep it local)
 ```
 
-Use `move` to give the closure its own state. Here it copies the number. The compiler infers a distinct result type for this closure.
+The error points to the opening bar of the closure. While `at_least` runs, the closure can read its parameter `limit`. As soon as `at_least` returns, that parameter is gone. That's just when the caller would like to start using the rule.
+
+Use `move` to give the closure its own state. Here it copies the number. Leave the return type off `at_least` so the compiler can infer the particular type of this closure.
 
 ```qq test
 at_least(limit uint): move |n uint| { n>=limit }
@@ -78,6 +86,8 @@ test "keep the original limit":
 ```
 
 *Listing 1.6d. Keeping the original limit in a closure*
+
+Which assertion shows that `high` kept 80? The first one rules out 79. The second one accepts 80 even though we've changed the caller's `limit` to 90. The last one passes 90 to the rule as a reading. It passes too.
 
 An owner initialised at its declaration can move into the closure. The closure takes over its cleanup. A borrowed slice, a pointer into the stack or an owner already managed by `use` can't go with it. Effects in the body count when you call it. To use `high` with the earlier loop, pass `|n| high(n)`.
 
@@ -136,7 +146,27 @@ Create a third `qq.toml` in the directory where you ran those commands.
 members = ["limits", "meter"]
 ```
 
-Membership lets you test both packages together. To let the app use the library, append this to `meter/qq.toml`. The path starts at the app's manifest.
+Membership lets you test both packages together. It still leaves a question open. Which package needs the other?
+
+```svg diagram
+<svg viewBox="0 0 396 182">
+  <title>The workspace contains meter and limits. Only meter depends on limits.</title>
+  <rect class="node" x="104" y="5" width="188" height="42" rx="6"/>
+  <text class="label" x="198" y="31" text-anchor="middle">workspace qq.toml</text>
+  <path class="edge" d="M198 47 V66 H70 V106 M198 66 H326 V106"/>
+  <text class="note" x="198" y="84" text-anchor="middle">members</text>
+  <rect class="node" x="6" y="106" width="128" height="44" rx="6"/>
+  <rect class="accent" x="262" y="106" width="128" height="44" rx="6"/>
+  <text class="label" x="70" y="133" text-anchor="middle">meter</text>
+  <text class="label" x="326" y="133" text-anchor="middle">limits</text>
+  <path class="edge" d="M134 128 H257 M250 121 L257 128 L250 135"/>
+  <text class="note" x="198" y="117" text-anchor="middle">depends on</text>
+  <text class="note" x="70" y="172" text-anchor="middle">application</text>
+  <text class="note" x="326" y="172" text-anchor="middle">library</text>
+</svg>
+```
+
+Follow the arrow from `meter` to `limits`. The app calls the library. Add the dependency to the app by appending this to `meter/qq.toml`. The path starts at the app's manifest.
 
 ```toml
 [deps]
@@ -192,12 +222,32 @@ main() uses mem io:
 
 `ceil` is the C symbol. `ceiling` is the local name. Check the signature against the C header. The call requires `mem` and printing requires `io`. In `rounded`, `qq check` checks the declaration and its use. Run `qq run -t native` to compile, link and print `80`.
 
-The `[link]` table also accepts `search` directories, `pkg_config` names, `c_sources` and `include_dirs`. Run `qq safety --json` and look under `native_link` to see what packages requested. Here the declaration belongs to the application. Move it and its link settings into a dependency and the application has two decisions to make. The link inputs and foreign declaration need an `extern` grant. The `uses mem` declaration needs a separate `mem` grant. If you've reviewed a package named `rounded` and decided to grant both, put `rounded = ["extern", "mem"]` under `[allow-unsafe]` in the application's manifest.
+The `[link]` table also accepts `search` directories, `pkg_config` names, `c_sources` and `include_dirs`. Run `qq safety --json` and look under `native_link` to see what the packages requested.
+
+### Review a dependency
+
+So far the declaration belongs to the application. Suppose you move the binding and its link settings into a library named `rounded`. The application now has two decisions to make.
+
+- The link inputs and foreign declaration need an `extern` grant. Check which code the library asks you to link.
+- The `uses mem` declaration needs a separate `mem` grant. Check how the library calls the function and what it assumes about the C signature.
+
+If you've reviewed the library and decided to grant both, put this in the application's manifest.
+
+```toml
+[allow-unsafe]
+rounded = ["extern", "mem"]
+```
 
 See [the specification](../../SPEC.md#ecosystem--package-manager) for dependency permissions. The [stability guide](../../STABILITY.md) tracks the evolving workspace and link settings.
 
+## Rules
+
+- Pass a scoped `Fn` when the callback only needs to last for the call. Return a `move` closure when it needs to keep state.
+- Use `OwnedFn` when different closures need a common storage type.
+- List workspace members in the root manifest. List a dependency in the package that calls it. Review the lockfile when you change either one.
+
 ## Summary
 
-Pass a scoped `Fn` when the callback only needs to last for the call. Return a `move` closure when it needs to keep state. Reach for `OwnedFn` when different closures need a common storage type.
+You started with a loop and passed it three different rules. Then you moved the loop into a library so another program could use it. You also saw how a closure keeps a value after its creator returns.
 
-You started with one file. Now the loop, its tests and its callers can live in separate packages. When you change the library, run the workspace tests and check the lockfile. That way you see both who uses your code and what they rely on.
+What happens when the value owns storage that someone has to free? In Part II, we'll follow a passenger's name through a ticket printer and see [who takes care of cleanup](ownership-and-cleanup.md).

@@ -4,6 +4,8 @@
 
 ## Read a block
 
+Before we count readings, let's give each one a label. Watch for two ways of showing where a block begins and ends.
+
 ```qq run playground
 const LIMIT=20
 
@@ -32,7 +34,7 @@ Use `//` for a comment and `///` for a declaration's documentation. A single quo
 
 ## Choose a number type
 
-An unsigned reading works for a room at 20 degrees. A sensor outside in January might disagree.
+An unsigned reading works for a room at 20 degrees. A sensor outside in January might disagree. Let's give it a signed reading in tenths of a degree. What result should you expect for `-25`?
 
 ```qq test
 /// Convert tenths of a degree to degrees.
@@ -49,6 +51,8 @@ test "a reading below zero":
 
 Read `degrees(tenths int) f64` from left to right. It takes one `int` named `tenths` and returns an `f64`. The cast `as f64` is explicit because `tenths` already has an integer type. An exactly representable integer literal can take its floating-point type from context.
 
+Notice the prefixes in the next assertion. `0b1010`, `0x0a` and `0o12` write ten in binary, hexadecimal and octal. You can group digits with underscores. `1_000` and `1000` have the same value.
+
 | Bits | Unsigned | Signed | Floating point |
 | --- | --- | --- | --- |
 | 8 | `byte`, `u8` | `i8` | |
@@ -59,6 +63,8 @@ Read `degrees(tenths int) f64` from left to right. It takes one `int` named `ten
 An untyped parameter or field defaults to `uint`. In `add(a,b uint)` the type applies to both names. Use `bool` for `true` or `false`. A function that returns no value has result type `void`.
 
 ## Bind, update and return a pair
+
+Suppose zero means the sensor skipped a reading. We'd like both the number of readings we kept and their sum. Before you run Listing 1.2c, work out the two numbers you expect for `[8,0,4]`.
 
 ```qq run playground
 totals(xs const []uint) (uint,uint):
@@ -85,6 +91,22 @@ The result is a tuple. `n,total=totals(xs)` evaluates the call once. You could k
 
 `for i..n` counts from zero up to, but excluding, `n`. For a different start use `for i in lo..hi`. Write `..=` to include the upper bound. `while` tests its condition before each iteration. `break` leaves the loop. A guard such as `i<n else break` takes the exit when the condition is false.
 
+### Keep the original positions
+
+Suppose you want to mark the readings that reached 20 on a chart. Does the first mark go at position zero or one?
+
+```qq run playground
+main() uses io:
+ readings=[18,21,20,17,23]
+ for i,n in readings if n>=20: print_u(i)
+```
+
+*Listing 1.2d. Finding the positions that reached the limit*
+
+The program prints `1`, `2` and `4`. The filter skips the first and fourth readings. It leaves the original indices intact. Both `i` and `n` are read-only. To change a copy, start the loop body with `value=n`.
+
+With a container that supplies an `iter()` method, `for` gets an iterator once and calls its `next()` method until it returns `none`. If the iterator yields pairs, the two loop variables receive the parts of each pair. A map, for example, can give you a key and a value pointer.
+
 ## Check a calculation before you use it
 
 Suppose a file gives you a count of readings, each two bytes long, after a four-byte header. A wrapped length could make a huge count look like a small file.
@@ -104,7 +126,7 @@ test "both steps can overflow":
  assert(file_size_for(top/2)==none)
 ```
 
-*Listing 1.2d. Checking both parts of a file length*
+*Listing 1.2e. Checking both parts of a file length*
 
 Integer `+`, `-` and `*` wrap. The checked functions return `none` on overflow. The `?` on the first call returns `none` from `file_size_for` if the multiplication failed. In the last test the multiplication fits. Adding the header would wrap, so the second check matters.
 
@@ -124,7 +146,7 @@ test "two bytes of a reading":
  assert(low_byte(n) in (0x12,0x34))
 ```
 
-*Listing 1.2e. Extracting bytes with a mask and a shift*
+*Listing 1.2f. Extracting bytes with a mask and a shift*
 
 The mask leaves at most eight bits, so qq accepts the result as a `byte`. A plain `uint` could be too large. The last line checks membership in a list of values. The parentheses keep the commas inside the argument to `assert`.
 
@@ -145,7 +167,7 @@ test "keep the first maximum in the search":
  assert(peak_from(start=1 xs=xs)==2)
 ```
 
-*Listing 1.2f. Finding the first maximum from a chosen index*
+*Listing 1.2g. Finding the first maximum from a chosen index*
 
 The first call uses the default `start=0`. The second names the arguments and skips the 9. The two sevens tie. Only a larger value changes `best`, so the result is 2. Named arguments bind by name and evaluate in the order you wrote them.
 
@@ -159,22 +181,25 @@ A failed check traps. By default, qq checks these conditions at run time unless 
 
 ## Arrays own their elements, slices borrow them
 
+Let's return to the four readings from [Getting started](getting-started.md). The sensor read one degree too low for the middle two readings. We'll make a copy of the array, then correct both values through a slice. Which of the two arrays will change?
+
 ```qq test
-raise_first(xs []uint):
- if xs.len>0: xs[0]++
+raise_by_one(xs []uint):
+ for i..xs.len: xs[i]++
 
 test "the middle pair is a window into the array":
  readings=[18,21,20,17]
  copy=readings
- raise_first(readings[1..3])
- assert(readings[1]==22 && copy[1]==21)
+ raise_by_one(readings[1..3])
+ assert(readings==[18,22,21,17])
+ assert(copy==[18,21,20,17])
  assert(readings?[4]==none)
  assert(readings[..0].len==0)
 ```
 
-*Listing 1.2g. Changing the array through a slice*
+*Listing 1.2h. Changing the array through a slice*
 
-`uint[4]` holds four integers inline. Assigning this array of integers to `copy` copies them. `readings[1..3]` gives `raise_first` a slice starting at index 1 and ending just before index 3. The first element of the slice is the second element of the array.
+`uint[4]` holds four integers inline. Assigning this array of integers to `copy` copies them. `readings[1..3]` gives `raise_by_one` a slice starting at index 1 and ending just before index 3. The first element of the slice is the second element of the array.
 
 ```svg diagram
 <svg viewBox="0 0 360 154">
@@ -195,22 +220,24 @@ test "the middle pair is a window into the array":
 </svg>
 ```
 
+Read the two arrows from the bottom up. When `raise_by_one` writes to `xs[0]`, it writes to `readings[1]`. On the next trip through the loop, `xs[1]` refers to `readings[2]`. The two assertions compare the arrays element by element. Only the middle pair in `readings` changed.
+
 A slice carries a pointer and a length. `[]uint` permits writes. Use `const []uint` when the function only reads. An array can supply either view if the array itself is writable. You can pass the same data to two read-only parameters.
 
-Try writing through the read-only view. `qq check` reports `E114` on the assignment.
+Let's see what happens when we promise to read the numbers and then try to change one. Save Listing 1.2i as `main.qq` and run `qq check main.qq`.
 
 ```qq expect-error: E114
 reset(readings const []uint):
  readings[0]=0
 ```
 
-*Listing 1.2h. Trying to write through a read-only view*
+*Listing 1.2i. Trying to write through a read-only view*
 
 ```text
 main.qq:2:2: error[E114]: cannot mutate through 'const' pointer or immutable target
 ```
 
-The problem is in the promise we made to the caller. If we really intend to reset a reading, ask for a writable slice. Whilst we're here, handle an empty slice too.
+The assignment is on line 2, but the promise is on line 1. `const` tells the caller we'll leave the readings alone. To reset a reading, ask the caller for a writable slice. We also need to decide what to do when the slice is empty.
 
 ```qq test
 reset(readings []uint):
@@ -224,7 +251,9 @@ test "only the first reading changes":
  assert(x[0]==0 && x[1]==21)
 ```
 
-*Listing 1.2i. Asking for a writable slice*
+*Listing 1.2j. Asking for a writable slice*
+
+Run `qq test main.qq`. The first call passes a slice of length zero, so the guard skips the assignment. The second call passes both elements. This time the first element changes and the second stays put.
 
 For a single element, `*uint` points to writable storage and `const *uint` lets you read it. `&x` takes the address of `x` and `*p` reads through `p`. A slice carries the length you need to check an index. A pointer to one element doesn't.
 
@@ -246,7 +275,7 @@ test "a byte offset is not a character count":
  assert("é".len==2 && "é"[0]==0xc3)
 ```
 
-*Listing 1.2j. Reading and changing bytes*
+*Listing 1.2k. Reading and changing bytes*
 
 Use `s?[i]` when an index might be missing. It yields `?byte` here, so an empty input simply fails the comparison with `'A'`. `str` and `const []byte` can supply one another. Neither gives the caller permission to change the bytes.
 
@@ -260,7 +289,7 @@ main() uses alloc io:
  puts(view)
 ```
 
-*Listing 1.2k. Borrowing a formatted line*
+*Listing 1.2l. Borrowing a formatted line*
 
 The output is `limit 0020`. Finish using `view` before you change `line`. Without the `str` annotation, `view=line` would move the buffer. For a growing sequence of other types use `Vec<T>`. Writing `xs Vec<uint>=[1,2]` selects a vector and needs `alloc` for its storage. Without that type, `xs=[1,2]` makes a fixed array.
 
@@ -277,14 +306,16 @@ main() uses io:
  print_u(size_of<?str>())
 ```
 
-*Listing 1.2l. Measuring optional values*
+*Listing 1.2m. Measuring optional values*
 
 With qq 0.8.21 on 64-bit Linux this prints `8`, `16` and `24`. Even the optional pointer takes more space than its payload. These are layout observations for this compiler. Choose an explicit byte format for data you save to disk.
 
-## Summary
+## Rules
 
 - Use an array when you know the number of elements. Pass a slice when the length can vary.
 - Use `const []T` for reading and `[]T` when changes should reach the caller.
 - Check arithmetic that determines a length. Use `?[i]` if a missing element is an ordinary result.
 
-So far we've passed one array around. Next we'll [keep a value and a sensor name together](structs-enums-interfaces.md). The [type reference](../../SPEC.md#types) covers both individual values and the types you can build from them.
+## Summary
+
+You've seen how the [type of a value](../../SPEC.md#types) determines what you can do with it. A slice let us change part of an array without making another copy. But when two sensors report 20 degrees, an array of numbers won't tell us which sensor sent which reading. Next we'll [give each reading a name](structs-enums-interfaces.md).

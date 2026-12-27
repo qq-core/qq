@@ -68,15 +68,21 @@ test "a packet can arrive without a reading":
  assert(found != none)
  assert(found? == none)
  assert(missing == none)
+ missing ??= 7
+ assert(missing? == 7)
+ found ??= 7
+ assert(found? == none)
 ```
 
 *Listing 1.4c. Distinguishing a missing packet from a missing field*
 
 Assigning `field` to `found` adds a present outer layer. Comparing with `none` checks just that layer. The test unwraps it with `found?` to check the inner value. The space between the two question marks in `? ?uint` keeps them separate.
 
+Look at the last four lines. A default of 7 fills `missing`. Why doesn't it fill `found`? The assignment `??=` only looks at the outer layer. We found a packet, so that layer is already present. Its field stays empty.
+
 ## Name the errors a caller can handle
 
-Now suppose the sensor sends decimal text. The display knows that `255` means the sensor is offline. We'd like the parser to keep the actual number when it rejects a value over 100.
+Now suppose the sensor sends decimal text. The display knows that `255` means the sensor is offline. We'd like the parser to keep the actual number when it rejects a value over 100. Follow `"255"` through the two functions in Listing 1.4d.
 
 ```qq test
 import std/str
@@ -105,7 +111,13 @@ test "the display recognises the offline code":
 
 *Listing 1.4d. Keeping the number that was out of range*
 
-`uint!Reading` means the function returns a `uint` or fails with an error in `Reading`. The alias names two tags. `badint` carries no value. `high(uint)` carries the number. The handler `high(value)` binds it to `value`. Both handlers return from `display`, so only a successful reading reaches the last line.
+`uint!Reading` means the function returns a `uint` or fails with an error in `Reading`. The alias names two tags. `badint` carries no value. `high(uint)` carries the number.
+
+1. The digits in `"255"` make a perfectly good integer. The parser succeeds, so `n` in `humidity` is 255.
+2. Humidity can't exceed 100. The statement `fail high(n)` sends the number back inside the error.
+3. In `display`, the arm `high(value)` gives the number a name again. The comparison with 255 succeeds, so you see `"sensor offline"`.
+
+Try tracing `"101"` and `"0"` the same way. Only one of them reaches the last line of `display`.
 
 `str.parse_u64_strict` accepts decimal digits and rejects an empty string, separators and overflow. The `?` after that call passes `badint` to the caller. For an error with a payload it passes the value along too.
 
@@ -128,16 +140,25 @@ reading(s str) uint!badint:
 main.qq:4:2: error[E112]: unhandled error(s) 'badint': propagate with '?' or handle with 'catch'
 ```
 
-`E112` points at the unhandled call. Append `?` to `str.parse_u64_strict(s)` to pass the error on. The same rule applies to `return str.parse_u64_strict(s)?`.
+You might expect `!badint` on line 3 to be enough. It tells readers which errors can come out of `reading`. The compiler still needs to know what to do if the call on line 4 fails. Should we handle `badint` here or let the caller handle it?
 
-```qq check
+Let's pass it on. Add `?` to the call and give the caller a test for each outcome.
+
+```qq test
 import std/str
 
 reading(s str) uint!badint:
  str.parse_u64_strict(s)?
+
+test "the caller gets the error":
+ assert(reading("23")? == 23)
+ _ = reading("wet") catch badint: return
+ assert(false)
 ```
 
 *Listing 1.4f. Forwarding the parser error*
+
+Run `qq test main.qq`. With `"23"`, both question marks unwrap a successful result. With `"wet"`, `reading` passes `badint` back to the test. The `catch` ends the test there. If we accidentally returned a number for `"wet"`, the test would reach `assert(false)`.
 
 To infer the error set, keep the `?` on the call and change the header to `!reading(s str) uint:`. Save it as `reading.qq` and run `qq sigs --layout --no-deps --json reading.qq`. The checked signature includes `"errs":["badint"]`.
 
@@ -156,7 +177,7 @@ test "invalid text counts as absence":
 
 *Listing 1.4g. Treating invalid input as a missing value*
 
-`catch return none` exits `number` if parsing fails. On success the parser supplies a plain `uint`. The return type of `number` wraps that integer in an optional. The caller can no longer tell an empty field from a typo. Notice where the optional appears. The parser succeeds with a plain integer, so exiting the function with `return none` leaves the successful path alone.
+`catch return none` exits `number` if parsing fails. On success the parser supplies a plain `uint`. The return type of `number` wraps that integer in an optional. We've kept zero, but the caller can no longer tell an empty field from a typo.
 
 ## Read a stream one field at a time
 
@@ -247,10 +268,42 @@ test "report the rejected text":
 
 `fail` moves the buffer into the error. The handler owns `text`. Reusing `input` leaves the copy intact. qq closes the copy when the handler returns. If a handler discards the payload with `catch _: ...`, qq closes it before running the handler. The [language specification](../../SPEC.md) covers cleanup on early returns and propagation.
 
-## Summary
+## Accept a limit on the command line
+
+Let's go back to the [first program](getting-started.md). Give the person running it a choice. If they leave out the limit, use 20. If they supply a limit that isn't a number, tell them.
+
+```qq run
+import std/os
+import std/str
+
+main() !badint uses io:
+ limit = str.parse_u64_strict(os.arg_at(1) ?? "20")?
+ readings = [18,21,20,17]
+ count = 0
+ for n in readings if n>=limit: count++
+ print_u(count)
+```
+
+*Listing 1.4j. Using a default only when the argument is missing*
+
+`main` takes no parameters. The program name occupies position zero, so `os.arg_at(1)` looks up the first argument after it. Save the listing as `main.qq`. In a shell, put arguments for the program after `--`.
+
+```sh
+qq run main.qq
+qq run main.qq -- 21
+qq run main.qq -- ""
+```
+
+The first command prints `2`. The second prints `1`. The third supplies an empty string. It's present, so `??` passes it to the parser unchanged. The parser rejects it and `?` forwards `badint` out of `main`. The program writes `qq error: badint` to standard error and exits with status 1.
+
+An integer returned by `main` sets the process status, even when qq infers the result type. For example, `main(): 7` exits with status 7. To print the number instead, use `main() uses io: print_u(7)`.
+
+## Rules
 
 - Use `?T` when the value might be absent. Use `??` for a default and `else` when the missing case should take another path.
 - Use `T!E` when a caller needs the reason. Handle it with `catch` or propagate it with `?`.
 - With `?T!E`, deal with the error first. A successful call can still give you `none`.
 
-Copying a rejected field needed `alloc`. Next we'll see [how effects travel through calls](effects-and-capabilities.md).
+## Summary
+
+You gave a missing argument a default and let a bad one reach the caller. You also kept a copy of a rejected field so the caller could reuse its input buffer. That copy needed `alloc`. Next we'll see [how effects travel through calls](effects-and-capabilities.md).
