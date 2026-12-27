@@ -1758,6 +1758,11 @@ def main():
                         break
                     p += slen
                 run_probe(probe_exe, tgt, bytes(b_mut), td, "missing_end", "missing end")
+                # Only function zero exists. A fifth index byte can change the target or exceed u32.
+                call = bytes.fromhex("0061736d 01000000 010401600000 03020100 0a0a010800 10 80808080")
+                run_probe(probe_exe, tgt, call + b"\x00\x0b", td, "padded_call", None)
+                run_probe(probe_exe, tgt, call + b"\x01\x0b", td, "absent_call", "call index")
+                run_probe(probe_exe, tgt, call + b"\x10\x0b", td, "wide_call", "call index")
                 # Structural Wasm bypass probes: orphan code sec, missing code sec, local eating 0x0b, invalid valtype
                 run_probe(probe_exe, tgt, b"\x00asm\x01\x00\x00\x00" + bytes([10, 4, 1, 2, 0, 0x0b]), td, "orphan_code", "mismatch")
                 run_probe(probe_exe, tgt, b"\x00asm\x01\x00\x00\x00" + bytes([1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0]), td, "missing_code", "mismatch")

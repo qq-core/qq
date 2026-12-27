@@ -1,0 +1,88 @@
+import verify_mc_a64: McVerifyRes
+import verify_mc_wasm
+
+_FUNC="\x02\x07\x01\x01m\x01f\x00\x00"
+_STORAGE="\x04\x04\x01\x70\x00\x01\x05\x03\x01\x00\x01"
+
+_probe(ops str,imports str=_FUNC,storage str=_STORAGE,links str="",data str="") McVerifyRes uses alloc mem:
+ use b=str.buf_with_cap(128)
+ b.push("\x00asm\x01\x00\x00\x00\x01\x04\x01\x60\x00\x00")
+ b.push(imports)
+ b.push("\x03\x02\x01\x00")
+ b.push(storage)
+ b.push(links)
+ assert(ops.len<124)
+ b.push_byte(10)
+ b.push_byte((ops.len+4) as byte)
+ b.push_byte(1)
+ b.push_byte((ops.len+2) as byte)
+ b.push_byte(0)
+ b.push(ops)
+ b.push_byte(0x0b)
+ b.push(data)
+ verify_mc_wasm.verify(b.as_str())
+
+test "Wasm calls use the combined function index space and bounded u32 operands":
+ // The same low bits name function one, but the high bits must fit in 32 bits.
+ good=_probe("\x10\x00\x10\x81\x80\x80\x80\x00")
+ assert(good.ok&&good.fns==1&&good.syscalls==1&&good.insns==9)
+ for body in ["\x10\x02","\x10\x81\x80\x80\x80\x10","\x10\x81\x80\x80\x80\x80\x00"]:
+  bad=_probe(body)
+  assert(!bad.ok&&bad.err_off==43)
+ assert(!_probe("\x10\x80").ok)
+ assert(_probe("\x41\x00\x11\x00\x00").ok)
+ assert(!_probe("\x41\x00\x11\x01\x00").ok)
+ assert(!_probe("\x41\x00\x11\x00\x01").ok)
+
+test "Wasm call and end bytes inside operands stay inside their instruction":
+ assert(_probe("\x43\x10\x81\x80\x80\x1a\x42\x8b\x00\x1a\x10\x00").ok)
+ assert(_probe("\x41\x00\xfd\x00\x00\x10\x1a\x10\x01").ok)
+ assert(_probe("\x43\x00\x00\x00\x00\xfd\x13\x43\x00\x00\x00\x00\xfd\x13\xfd\xe4\x01\x1a\x10\x00").ok)
+ assert(!_probe("\xfd\xe4\x00").ok)
+ assert(!_probe("\x43\x01\x02\x03").ok)
+ assert(!_probe("\x41\x80\x80\x80\x80\x08\x1a").ok)
+ assert(!_probe("\x41\x00\x28\x02\x80").ok)
+ assert(!_probe("\x0b\x10\x00").ok)
+
+test "Wasm branch tables and else clauses respect the surrounding blocks":
+ assert(_probe("\x02\x40\x41\x00\x0e\x01\x00\x01\x0b").ok)
+ assert(_probe("\x41\x00\x04\x40\x05\x10\x00\x0b").ok)
+ assert(!_probe("\x02\x40\x41\x00\x0e\x01\x00\x02\x0b").ok)
+ assert(!_probe("\x0e\xff\xff\xff\xff\x0f").ok)
+ assert(!_probe("\x41\x00\x04\x40\x05\x05\x0b").ok)
+ assert(!_probe("\x02\x40").ok)
+
+test "Wasm host memory occupies no function index in MIR modules":
+ mem="\x02\x08\x01\x01m\x01b\x02\x00\x01"
+ both="\x02\x0e\x02\x01m\x01b\x02\x00\x01\x01m\x01f\x00\x00"
+ assert(_probe("\x3f\x00\x1a\x10\x00",mem,"").ok)
+ assert(!_probe("\x10\x01",mem,"").ok)
+ good=_probe("\x10\x00\x10\x01",both,"")
+ assert(good.ok&&good.syscalls==2&&good.fns==1)
+ assert(!_probe("\x10\x02",both,"").ok)
+ assert(!_probe("\x10\x00",both).ok)
+
+test "Wasm table and global operands require complete declarations":
+ assert(!_probe("\x41\x00\x11\x00\x00",_FUNC,"\x04\x02\x01\x70").ok)
+ assert(!_probe("\x23\x00\x1a",_FUNC,"\x06\x02\x01\x7f").ok)
+ assert(_probe("\x23\x00\x1a",_FUNC,"\x06\x06\x01\x7e\x00\x42\x7f\x0b").ok)
+ assert(!_probe("\x20\x00\x1a").ok)
+ assert(_probe("\x41\x00\x24\x00",_FUNC,"\x06\x06\x01\x7f\x01\x41\x00\x0b").ok)
+ assert(!_probe("\x41\x00\x24\x00",_FUNC,"\x06\x06\x01\x7f\x00\x41\x00\x0b").ok)
+
+test "Wasm exports and callback tables refer to imported or defined functions":
+ call="\x41\x00\x11\x00\x00"
+ assert(_probe(call,_FUNC,_STORAGE,"\x09\x07\x01\x00\x41\x00\x0b\x01\x01").ok)
+ assert(!_probe(call,_FUNC,_STORAGE,"\x09\x07\x01\x00\x41\x00\x0b\x01\x02").ok)
+ assert(!_probe("",_FUNC,"","\x09\x07\x01\x00\x41\x00\x0b\x01\x00").ok)
+ assert(_probe("",_FUNC,_STORAGE,"\x07\x09\x02\x01f\x00\x00\x01g\x00\x01\x08\x01\x00").ok)
+ for links in ["\x07\x05\x01\x01f\x00\x02","\x07\x09\x02\x01f\x00\x00\x01f\x00\x01","\x08\x01\x02"]:
+  assert(!_probe("",_FUNC,_STORAGE,links).ok)
+
+test "Wasm data counts and lengths bound opaque bytes that resemble calls":
+ data="\x0b\x08\x01\x00\x41\x00\x0b\x02\x10\x0b"
+ count="\x0c\x01\x01"
+ assert(_probe("",_FUNC,_STORAGE,count,data).ok)
+ assert(!_probe("",_FUNC,_STORAGE,"\x0c\x01\x02",data).ok)
+ assert(!_probe("",_FUNC,_STORAGE,count,"\x0b\x08\x01\x00\x41\x00\x0b\x03\x10\x0b").ok)
+ assert(!_probe("",_FUNC,"",count,data).ok)
