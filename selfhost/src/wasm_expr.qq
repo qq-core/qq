@@ -165,13 +165,6 @@ emit_coerce(g *WGen, eid, to, dst uint) uses alloc mem:
  if a.kind == tys.K_FLOAT && b.kind == tys.K_INT { emit_fval(g, eid, a.a == 64); trunc_sat(&g.b, if a.a == 64: (if b.flag: TRUNC_SAT_F64_S else: TRUNC_SAT_F64_U) else: (if b.flag: TRUNC_SAT_F32_S else: TRUNC_SAT_F32_U)); norm_i64(g, to); return }
  if a.kind == tys.K_FLOAT && b.kind == tys.K_FLOAT { emit_fval(g, eid, b.a == 64); box_fval(g, b.a == 64); return }
  emit_val(g, eid, NO); emit_cast_scalar(g, fr, to)
-_is_noop_cast(sm *tys.Sema, fr, to uint) bool:
- if fr == to: return true
- a = sm.tys[fr]; b = sm.tys[to]
- if (a.kind == tys.K_INT && a.a == 64) || a.kind == tys.K_PTR: return (b.kind == tys.K_INT && b.a == 64) || b.kind == tys.K_PTR
- if b.kind == tys.K_INT && b.a == 64: return a.kind == tys.K_INT || a.kind == tys.K_BOOL
- if a.kind == tys.K_BOOL && b.kind == tys.K_INT: return true
- a.kind == tys.K_INT && b.kind == tys.K_INT && a.a < b.a && (!a.flag || b.flag)
 emit_cast_scalar(g *WGen, fr, to uint) uses alloc:
  if fr == to || to == tys.T_ERR || to == tys.T_VOID: return
  a = g.sm.tys[fr]; b = g.sm.tys[to]
@@ -188,7 +181,7 @@ emit_cast_scalar(g *WGen, fr, to uint) uses alloc:
   if b.a == 64 { wasm_enc.op(&g.b, if a.flag: F64_CVT_S else: F64_CVT_U); wasm_enc.op(&g.b, I64_REINT_F64) }
   else { wasm_enc.op(&g.b, if a.flag: F32_CVT_S else: F32_CVT_U); wasm_enc.op(&g.b, I32_REINT_F32); emit_zext32(g) }
   return
- if !_is_noop_cast(g.sm, fr, to): norm_i64(g, to)
+ if !reg_alloc.is_noop_cast(g.sm,fr,to): norm_i64(g,to)
 box_fval(g *WGen, dbl bool) uses alloc { if dbl: wasm_enc.op(&g.b, I64_REINT_F64) else { wasm_enc.op(&g.b, I32_REINT_F32); emit_zext32(g) } }
 unbox_fval(g *WGen, dbl bool) uses alloc mem { if dbl: wasm_enc.op(&g.b, F64_REINT_I64) else { emit_wrap(g); wasm_enc.op(&g.b, F32_REINT_I32) } }
 _emit_fconst(g *WGen, bits uint, dbl bool) uses alloc { if dbl { wasm_enc.op(&g.b, _F64_C); f64(&g.b, bits) } else { wasm_enc.op(&g.b, _F32_C); f32(&g.b, bits) } }

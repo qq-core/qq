@@ -1,18 +1,10 @@
 /// Operand selection and register reads for the AArch64 emitter.
 
 import a64_gen.*; import ast.*; import tys.*
+pub import reg_alloc: is_noop_cast
 
 find_hoisted(g *AGen, v uint) uint { for i..g.hc_n { if g.hc_v[i] == v && g.hc_r[i] != 0: return g.hc_r[i] }; 0 }
 load_imm64(g *AGen, fallback, v uint) uint uses alloc { hr = find_hoisted(g, v); if hr != 0: return hr; g.a.mov_imm64(fallback, v); fallback }
-
-/// True if casting scalar `fr -> to` requires zero AArch64 register conversion instructions.
-is_noop_cast(sm *Sema, fr, to uint) bool:
- if fr == to: return true
- a = &sm.tys[fr]; b = &sm.tys[to]
- if (a.kind == K_INT && a.a == 64) || a.kind == K_PTR: return (b.kind == K_INT && b.a == 64) || b.kind == K_PTR
- if b.kind == K_INT && b.a == 64: return a.kind == K_INT || a.kind == K_BOOL
- if a.kind == K_BOOL && b.kind == K_INT: return true
- a.kind == K_INT && b.kind == K_INT && a.a < b.a && (!a.flag || b.flag)
 
 /// Returns small non-negative integer constant `<= 0xfff`, or `0x1000` if not a small literal.
 small_imm(sm *Sema, eid uint) uint:

@@ -1,6 +1,6 @@
 /// Shared register-allocation rules. Until stack slots are assigned, loc_off
 /// holds candidate IDs, then pinned IDs in the already-consumed prefix.
-import ast.*
+import ast.*;import tys.*
 
 pkg crosses(cpts const *Vec<uint>, lo, hi uint) bool:
  n=cpts.len
@@ -41,3 +41,76 @@ pkg conflicts<G,S>(g const *G, sc const *S, id, pinned uint) (uint,uint,uint):
   elif g.sc_s[j]<=hi && lo<=g.sc_e[j]:
    used|=1<<g.loc_reg[j]
  (lo,hi,used)
+
+// A normalized 64-bit register can carry these values without a conversion.
+is_noop_cast(sm *Sema,fr,to uint) bool:
+ if fr==to: return true
+ a=&sm.tys[fr];b=&sm.tys[to]
+ if (a.kind==K_INT&&a.a==64)||a.kind==K_PTR: return (b.kind==K_INT&&b.a==64)||b.kind==K_PTR
+ if b.kind!=K_INT: return false
+ a.kind==K_BOOL||(a.kind==K_INT&&(b.a==64||(a.a<b.a&&(!a.flag||b.flag))))
+
+// Treat a nested block as a possible write even if it has no explicit exit.
+has_blk_expr(sm const *Sema,eid uint) bool:
+ if eid==NO: return false
+ ctx const *Ctx=sm.ctx;ex=&ctx.exprs[eid];k=ex.kind
+ if k in EK_IF,EK_MATCH,EK_TRUST,EK_CATCH: return true
+ if k in EK_UNARY,EK_CAST: return has_blk_expr(sm,ex.b)
+ if k==EK_BINARY: return has_blk_expr(sm,ex.b)||has_blk_expr(sm,ex.c)
+ if k in EK_INDEX,EK_COALESCE: return has_blk_expr(sm,ex.a)||has_blk_expr(sm,ex.b)
+ if k in EK_ADDROF,EK_DEREF,EK_FIELD,EK_TRY: return has_blk_expr(sm,ex.a)
+ if k==EK_SLICE: return has_blk_expr(sm,ex.a)||has_blk_expr(sm,ex.b)||has_blk_expr(sm,ex.c)
+ if k==EK_CALL:
+  if has_blk_expr(sm,ex.a): return true
+  for i..ex.ival: if has_blk_expr(sm,ctx.cargs[ex.d+i].val): return true
+ elif k in EK_CHAINED,EK_ARRAY,EK_FSTR:
+  n=if k==EK_FSTR: ex.c else: ex.b
+  for i..n: if has_blk_expr(sm,ctx.ids[ex.a+i]): return true
+ elif k==EK_IN:
+  if has_blk_expr(sm,ex.a): return true
+  for i..ex.c: if has_blk_expr(sm,ctx.ids[ex.b+i]): return true
+ elif k==EK_STRUCT:
+  for i..ex.c: if has_blk_expr(sm,ctx.lfields[ex.b+i].val): return true
+ false
+
+loc_mutated_in_stmts(sm *Sema,lid,s,n uint) bool:
+ ctx=sm.ctx
+ for i..n:
+  sid=ctx.ids[s+i];st=&ctx.stmts[sid];si=&sm.sinfo[sid];k=st.kind
+  if k in SK_EXPR,SK_RETURN:
+   if has_blk_expr(sm,st.a): return true
+  elif k in SK_ASSIGN,SK_INCDEC:
+   if k==SK_ASSIGN&&si.is_new&&si.var_id==lid: return true
+   if bk_util.is_local(sm,st.a,lid)||has_blk_expr(sm,st.a): return true
+   if k==SK_ASSIGN&&has_blk_expr(sm,st.c): return true
+  elif k in SK_DECL,SK_WITH,SK_USE:
+   if si.var_id==lid||has_blk_expr(sm,if k==SK_DECL: st.b else: st.a): return true
+  elif k==SK_UNPACK:
+   if has_blk_expr(sm,st.c): return true
+   if si.var_id!=NO: for j..si.extra: if sm.tids[si.var_id+j]==lid: return true
+  elif k==SK_GUARD:
+   if has_blk_expr(sm,st.a)||(st.b==GK_RETURN&&has_blk_expr(sm,st.c)): return true
+  elif k==SK_IF:
+   d=&ctx.ifs[st.a]
+   if has_blk_expr(sm,d.cond)||(d.has_bind&&sm.if_var[st.a]==lid): return true
+   if loc_mutated_in_stmts(sm,lid,d.th_s,d.th_n)||loc_mutated_in_stmts(sm,lid,d.eb_s,d.eb_n): return true
+   for j in d.el_s..d.el_s+d.el_n:
+    el=&ctx.elifs[j]
+    if has_blk_expr(sm,el.cond)||(el.has_bind&&sm.elif_var[j]==lid)||loc_mutated_in_stmts(sm,lid,el.b_s,el.b_n): return true
+  elif k==SK_WHILE:
+   if has_blk_expr(sm,st.a)||(st.flag&&si.var_id==lid)||loc_mutated_in_stmts(sm,lid,st.b,st.c): return true
+  elif k in SK_FOR_RANGE,SK_FOR_ITER:
+   if k==SK_FOR_RANGE&&has_blk_expr(sm,st.filter): return true
+   if k==SK_FOR_ITER&&st.flag&&si.var2_id==lid: return true
+   if has_blk_expr(sm,st.a)||has_blk_expr(sm,st.b)||si.var_id==lid||loc_mutated_in_stmts(sm,lid,st.c,st.d): return true
+  elif k==SK_MATCH:
+   if has_blk_expr(sm,st.a): return true
+   for ai..st.c:
+    ar=&ctx.arms[st.b+ai]
+    for pj..ar.p_n:
+     pi=&sm.pinfo[ar.p_s+pj]
+     for bi..pi.b_n: if sm.pbinds[pi.b_s+bi].var_id==lid: return true
+    if loc_mutated_in_stmts(sm,lid,ar.b_s,ar.b_n): return true
+  elif k in SK_TRUST,SK_DEFER:
+   if loc_mutated_in_stmts(sm,lid,st.a,st.b): return true
+ false

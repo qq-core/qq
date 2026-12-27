@@ -4,6 +4,7 @@
 /// Leaf / non-call-crossing caller-saved pool: `A1..A7` (RV64) / `A2..A7` (RV32).
 
 import ast.*; import tys.*; import rv_common.*
+pub import reg_alloc: has_blk_expr,loc_mutated_in_stmts
 
 struct Scan: pt, self_s, self_e, self_wt uint, track, in_defer, has_cl, self_nopin, has_nc, has_i64, has_frame_temp bool
 
@@ -349,17 +350,12 @@ emit_par_moves(a *Asm, dsts []uint, srcs []uint, n uint) uses alloc:
   a.mv(T0, srcs[rem]); srcs[rem] = T0
 
 // --- Fast operand queries (no-op casts, pinned regs, simple scalar emission into `rd` using `rd`/`T5`) ---
-is_noop_cast(sm *Sema, fr, to uint, rv64 bool) bool:
- if fr == to: return true
- a = sm.tys[fr]; b = sm.tys[to]
- if !rv64:
-  if (a.kind == K_INT && a.a == 32) || a.kind == K_PTR: return (b.kind == K_INT && b.a == 32) || b.kind == K_PTR
-  if a.kind == K_BOOL && b.kind == K_INT && b.a <= 32: return true
-  return a.kind == K_INT && b.kind == K_INT && a.a < b.a && b.a <= 32 && (!a.flag || b.flag)
- if (a.kind == K_INT && a.a == 64) || a.kind == K_PTR: return (b.kind == K_INT && b.a == 64) || b.kind == K_PTR
- if b.kind == K_INT && b.a == 64: return a.kind == K_INT || a.kind == K_BOOL
- if a.kind == K_BOOL && b.kind == K_INT: return true
- a.kind == K_INT && b.kind == K_INT && a.a < b.a && (!a.flag || b.flag)
+is_noop_cast(sm *Sema,fr,to uint,rv64 bool) bool:
+ if rv64: return reg_alloc.is_noop_cast(sm,fr,to)
+ if fr==to: return true
+ a=&sm.tys[fr];b=&sm.tys[to]
+ if (a.kind==K_INT&&a.a==32)||a.kind==K_PTR: return (b.kind==K_INT&&b.a==32)||b.kind==K_PTR
+ b.kind==K_INT&&b.a<=32&&(a.kind==K_BOOL||(a.kind==K_INT&&a.a<b.a&&(!a.flag||b.flag)))
 
 is_callee_saved(r uint) bool: r == S1 || (r >= S2 && r <= S11)
 
@@ -446,55 +442,4 @@ try_emit_simple(g *RGen, eid, rd uint) bool uses alloc mem:
    if ei.r3 == 0 { ld_fp_sc(g, rd, g.loc_off[lid] - off, et); return true }
    br = if lid < g.loc_reg.len && g.loc_reg[lid] != 0: g.loc_reg[lid] else { ld_loc_to(g, T5, lid, sm.einfo[ea].ty); T5 }
    _ld_off_sc(g, rd, br, off, et); return true
- false
-
-has_blk_expr(sm *Sema, eid uint) bool:
- if eid == NO: return false
- ex = sm.ctx.exprs[eid]; k = ex.kind
- if k in EK_IF,EK_MATCH,EK_TRUST,EK_CATCH: return true
- if k == EK_UNARY || k == EK_CAST: return has_blk_expr(sm, ex.b)
- if k == EK_BINARY: return has_blk_expr(sm, ex.b) || has_blk_expr(sm, ex.c)
- if k == EK_INDEX || k == EK_COALESCE: return has_blk_expr(sm, ex.a) || has_blk_expr(sm, ex.b)
- if k in EK_ADDROF,EK_DEREF,EK_FIELD,EK_TRY: return has_blk_expr(sm, ex.a)
- if k == EK_SLICE: return has_blk_expr(sm, ex.a) || has_blk_expr(sm, ex.b) || has_blk_expr(sm, ex.c)
- if k == EK_CALL { if has_blk_expr(sm, ex.a) { return true }; for i..ex.ival { if has_blk_expr(sm, sm.ctx.cargs[ex.d + i].val): return true }; return false }
- if k == EK_CHAINED || k == EK_ARRAY { for i..ex.b { if has_blk_expr(sm, sm.ctx.ids[ex.a + i]): return true }; return false }
- if k == EK_IN { if has_blk_expr(sm, ex.a) { return true }; for i..ex.c { if has_blk_expr(sm, sm.ctx.ids[ex.b + i]): return true }; return false }
- if k == EK_STRUCT { for i..ex.c { if has_blk_expr(sm, sm.ctx.lfields[ex.b + i].val): return true }; return false }
- if k == EK_FSTR { for i..ex.c { if has_blk_expr(sm, sm.ctx.ids[ex.a + i]): return true }; return false }
- false
-
-loc_mutated_in_stmts(sm *Sema, lid, s, n uint) bool:
- for i..n:
-  sid = sm.ctx.ids[s + i]; st = sm.ctx.stmts[sid]; si = sm.sinfo[sid]; k = st.kind
-  if k == SK_EXPR { if has_blk_expr(sm, st.a): return true }
-  elif k == SK_ASSIGN:
-   if si.is_new && si.var_id == lid: return true
-   if sm.ctx.exprs[st.a].kind == EK_IDENT && sm.einfo[st.a].rk == RK_LOCAL && sm.einfo[st.a].r1 == lid: return true
-   if has_blk_expr(sm, st.a) || has_blk_expr(sm, st.c): return true
-  elif k == SK_INCDEC:
-   if sm.ctx.exprs[st.a].kind == EK_IDENT && sm.einfo[st.a].rk == RK_LOCAL && sm.einfo[st.a].r1 == lid: return true
-   if has_blk_expr(sm, st.a): return true
-  elif k in SK_DECL,SK_WITH,SK_USE:
-   if si.var_id == lid: return true
-   if k == SK_DECL { if has_blk_expr(sm, st.b): return true } elif has_blk_expr(sm, st.a): return true
-  elif k == SK_UNPACK:
-   if has_blk_expr(sm, st.c): return true
-   if si.var_id != NO { for j..si.extra { if sm.tids[si.var_id + j] == lid: return true } }
-  elif k == SK_RETURN { if has_blk_expr(sm, st.a): return true }
-  elif k == SK_GUARD { if has_blk_expr(sm, st.a) || (st.b == GK_RETURN && has_blk_expr(sm, st.c)): return true }
-  elif k == SK_IF:
-   d = sm.ctx.ifs[st.a]
-   if has_blk_expr(sm, d.cond) || (d.has_bind && sm.if_var[st.a] == lid) || loc_mutated_in_stmts(sm, lid, d.th_s, d.th_n) || loc_mutated_in_stmts(sm, lid, d.eb_s, d.eb_n): return true
-   for ei..d.el_n { el = sm.ctx.elifs[d.el_s + ei]; if has_blk_expr(sm, el.cond) || (el.has_bind && sm.elif_var[d.el_s + ei] == lid) || loc_mutated_in_stmts(sm, lid, el.b_s, el.b_n): return true }
-  elif k == SK_WHILE { if has_blk_expr(sm, st.a) || (st.flag && si.var_id == lid) || loc_mutated_in_stmts(sm, lid, st.b, st.c): return true }
-  elif k == SK_FOR_RANGE { if has_blk_expr(sm, st.filter) || has_blk_expr(sm, st.a) || has_blk_expr(sm, st.b) || si.var_id == lid || loc_mutated_in_stmts(sm, lid, st.c, st.d): return true }
-  elif k == SK_FOR_ITER { if has_blk_expr(sm, st.a) || has_blk_expr(sm, st.b) || si.var_id == lid || (st.flag && si.var2_id == lid) || loc_mutated_in_stmts(sm, lid, st.c, st.d): return true }
-  elif k == SK_MATCH:
-   if has_blk_expr(sm, st.a): return true
-   for ai..st.c:
-    ar = sm.ctx.arms[st.b + ai]
-    for pj..ar.p_n { pi = sm.pinfo[ar.p_s + pj]; for bi..pi.b_n { if sm.pbinds[pi.b_s + bi].var_id == lid: return true } }
-    if loc_mutated_in_stmts(sm, lid, ar.b_s, ar.b_n): return true
-  elif k == SK_TRUST || k == SK_DEFER { if loc_mutated_in_stmts(sm, lid, st.a, st.b): return true }
  false
