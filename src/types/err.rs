@@ -29,6 +29,21 @@ pub enum CallableErrors {
 }
 
 impl CallableErrors {
+    pub(crate) fn result_types(ret: TyId, errors: Option<&Self>) -> impl Iterator<Item = TyId> {
+        std::iter::once(ret).chain(errors.into_iter().flat_map(Self::payload_types))
+    }
+
+    pub(crate) fn payload_types(&self) -> impl Iterator<Item = TyId> + '_ {
+        self.closed_tags().into_iter().flat_map(ErrSet::payloads)
+    }
+
+    pub(crate) fn closed_tags(&self) -> Option<&ErrSet> {
+        match self {
+            Self::Closed(set) if !set.is_empty() => Some(set),
+            _ => None,
+        }
+    }
+
     pub(crate) fn bare_tags(&self) -> Option<&ErrSet> {
         match self {
             Self::Closed(set) if !set.is_empty() && !set.has_payloads() => Some(set),
@@ -41,6 +56,9 @@ impl ErrSet {
     pub fn new() -> Self { Self::default() }
     pub fn is_empty(&self) -> bool { self.0.is_empty() }
     pub fn has_payloads(&self) -> bool { self.0.values().any(|(ty, _)| ty.is_some()) }
+    fn payloads(&self) -> impl Iterator<Item = TyId> + '_ {
+        self.0.values().filter_map(|(ty, _)| *ty)
+    }
     // Tags with the same layout may still be different types. Keep the first
     // occurrence of each concrete type in tag order for the internal call ABI.
     pub(crate) fn payload_types(&self) -> Vec<TyId> {

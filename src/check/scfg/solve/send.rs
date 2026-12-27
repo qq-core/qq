@@ -1,7 +1,7 @@
 //! Send and Sync requirements at thread transfer and channel boundaries.
 use super::*;
 use crate::ast::Decl;
-use crate::types::{Effects, FnId, TyId};
+use crate::types::{CallableErrors, Effects, FnId, TyId};
 use super::super::super::{lambda, safety::thread, safety_util};
 
 fn uses_state(c: &Checked, fid: FnId) -> bool { c.fns[fid.0 as usize].effective_effects().0 & Effects::STATE.0 != 0 }
@@ -54,7 +54,12 @@ fn check_ty(c: &Checked, facts: &Facts, ty: TyId, mode: u8, seen: &mut Vec<(TyId
     if mode >= 2 && close_uses_state(c, ty) { return Some(DIAG_NON_SEND); }
     match c.types.get(ty) {
         Ty::FnPtr { .. } if mode > 0 && fnptr_state(c, ty) => Some(DIAG_NON_SEND),
-        Ty::FnPtr { ret, .. } if mode >= 2 => check_ty(c, facts, *ret, 2, seen),
+        Ty::FnPtr { ret, errors, .. } if mode >= 2 =>
+            CallableErrors::result_types(*ret, errors.as_deref())
+                .find_map(|result| check_ty(c, facts, result, 2, seen)),
+        Ty::FnPtr { errors, .. } if mode > 0 =>
+            errors.as_deref().into_iter().flat_map(CallableErrors::payload_types)
+                .find_map(|result| check_ty(c, facts, result, 2, seen)),
         Ty::Ptr { inner, .. } | Ty::Opt(inner) | Ty::Slice { inner, .. } | Ty::Array { inner, .. } => check_ty(c, facts, *inner, mode, seen),
         Ty::Struct(s) => {
             if mode > 0 && c.types.owned_invoke(*s).is_some_and(|fid| uses_state(c, fid)) { return Some(DIAG_NON_SEND); }

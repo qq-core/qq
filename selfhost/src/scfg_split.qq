@@ -1,6 +1,7 @@
 /// Split-slice range tracking and E134 Send/Sync checks for the Safety CFG solver.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*
 import safety_flags; import safety_util; import lambda; import owned
+import borrowed_call; import err_payload
 import std/vec; import std/str; import scfg_rel; import scfg_sum_util.*
 
 /// Check E134 Send/Sync requirements for a type in `mode` (0=ordinary, 1=local Chan, 2=Send, 3=Sync).
@@ -30,7 +31,14 @@ check_send_ty(sm *Sema, ty, mode uint, seen *Vec<uint>) uint uses alloc mem:
  if mode>=2 && safety_flags.close_uses_state(sm, ty): return SC_DIAG_NON_SEND
  if k==K_FNPTR:
   if mode>0 && safety_flags.fnptr_uses_state(sm, ty): return SC_DIAG_NON_SEND
-  return if mode>=2: check_send_ty(sm, t.c, 2, seen) else: 0
+  if mode>=2:
+   diag=check_send_ty(sm,t.c,2,seen);if diag!=0: return diag
+  if mode>0:
+   if c=borrowed_call.contract(sm,ty):
+    for i..c.n:
+     payload=err_payload.slot_type(sm,c.start+i)
+     diag=check_send_ty(sm,payload,2,seen);if diag!=0: return diag
+  return 0
  if k in K_PTR,K_OPT,K_SLICE,K_ARRAY: return check_send_ty(sm, t.a, mode, seen)
  if k==K_STRUCT:
   inv=owned.invoke(sm, t.a)
