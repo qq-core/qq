@@ -152,23 +152,27 @@ _scan_headers(sp *Pool,raw,root str,dirs *Vec<str>,err *str) bool uses io alloc 
    return false
  true
 
-_tool_flags(sp *Pool,output *os.Output,name str,err *str) str uses alloc:
- defer: output.close()
- if !output.ok() { *err=join2(sp,"link_pkg_config_failed:",name); return "" }
- sp.dup(output.stdout.as_str())
-
 _pkg_flags(sp *Pool,name,mode str,err *str) str uses io alloc mem:
  win=source_path.on_windows()
- tool=if win: source_path.resolve_win_tool(sp,"pkg-config") else: "pkg-config"
- if tool.len==0: return _pkgconf_flags(sp,name,mode,err,win)
- output=os.capture([tool,mode,name],65536) !limit { *err="link_pkg_config_limit"; return "" } !io { *err="link_pkg_config_io"; return "" } !exec { return _pkgconf_flags(sp,name,mode,err,win) }
- _tool_flags(sp,&output,name,err)
+ for command in ["pkg-config","pkgconf"]:
+  tool=if win: source_path.resolve_win_tool(sp,command) else: command
+  if tool.len==0: continue
+  output=os.capture([tool,mode,name],65536) !limit { *err="link_pkg_config_limit"; return "" } !io { *err="link_pkg_config_io"; return "" } !exec: continue
+  defer: output.close()
+  if !output.ok():
+   text=f"link_pkg_config_failed:{name}\nRun `{command} {mode} {name}` to see the tool's diagnostics."
+   *err=sp.take(&text)
+   return ""
+  return sp.dup(output.stdout.as_str())
+ text=f"link_pkg_config_unavailable:{name}\nInstall pkg-config or pkgconf and make it available on PATH."
+ *err=sp.take(&text)
+ ""
 
-_pkgconf_flags(sp *Pool,name,mode str,err *str,win bool) str uses io alloc mem:
- tool=if win: source_path.resolve_win_tool(sp,"pkgconf") else: "pkgconf"
- if tool.len==0 { *err=join2(sp,"link_pkg_config_unavailable:",name); return "" }
- output=os.capture([tool,mode,name],65536) !limit { *err="link_pkg_config_limit"; return "" } !io { *err="link_pkg_config_io"; return "" } !exec { *err=join2(sp,"link_pkg_config_unavailable:",name); return "" }
- _tool_flags(sp,&output,name,err)
+_flag_error(sp *Pool,err *str,name,mode str) bool uses alloc:
+ msg=*err
+ text=f"{msg}\nCheck the {mode} output for pkg-config package '{name}'."
+ *err=sp.take(&text)
+ false
 
 // Share each query while resolving its paths at the declaring package.
 _cached_flags(sp *Pool,name,mode str,seen *map.StrMap,outputs *Vec<str>,err *str) str uses io alloc mem:
@@ -189,7 +193,9 @@ _resolve_specs(sp *Pool, specs const *Vec<LinkSpec>, dirs, libs *Vec<str>, group
    if resolve_headers:
     for name in spec.pkg_config_headers:
      flags=_cached_flags(sp,name,"--cflags-only-I",&headers,&outputs,err)
-     if (*err).len>0||!_scan_headers(sp,flags,spec.bundle_root,&group.include_dirs,err): return false
+     if (*err).len>0: return false
+     if !_scan_headers(sp,flags,spec.bundle_root,&group.include_dirs,err):
+      return _flag_error(sp,err,name,"--cflags-only-I")
    if spec.bundle_key.len==0||!bundles.has(spec.bundle_key):
     groups.push(group)
     if spec.bundle_key.len>0: bundles.set(spec.bundle_key,1)
@@ -201,7 +207,8 @@ _resolve_specs(sp *Pool, specs const *Vec<LinkSpec>, dirs, libs *Vec<str>, group
   for lib in spec.libs: libs.push(sp.dup(lib))
   for name in spec.pkg_config:
    flags=_cached_flags(sp,name,"--libs",&seen,&outputs,err)
-   if (*err).len>0||!_scan_flags(sp,flags,dirs,libs,err,dir): return false
+   if (*err).len>0: return false
+   if !_scan_flags(sp,flags,dirs,libs,err,dir): return _flag_error(sp,err,name,"--libs")
  true
 
 _verify_project_links(sp *Pool,project str,err *str) bool uses io alloc mem state:

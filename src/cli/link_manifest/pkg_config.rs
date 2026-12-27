@@ -19,6 +19,10 @@ impl Mode {
             Self::Headers => "--cflags-only-I",
         }
     }
+
+    fn flags_error(self, name: &str, error: String) -> String {
+        format!("{error}\nCheck the {} output for pkg-config package '{name}'.", self.flag())
+    }
 }
 
 enum QueryError {
@@ -29,10 +33,15 @@ enum QueryError {
 }
 
 impl QueryError {
-    fn diagnostic(self, name: &str) -> String {
+    fn diagnostic(self, tool: &str, name: &str, mode: Mode) -> String {
         match self {
-            Self::Unavailable => format!("link_pkg_config_unavailable:{name}"),
-            Self::Failed => format!("link_pkg_config_failed:{name}"),
+            Self::Unavailable => format!(
+                "link_pkg_config_unavailable:{name}\nInstall pkg-config or pkgconf and make it available on PATH."
+            ),
+            Self::Failed => format!(
+                "link_pkg_config_failed:{name}\nRun `{tool} {} {name}` to see the tool's diagnostics.",
+                mode.flag()
+            ),
             Self::Io => "link_pkg_config_io".into(),
             Self::Limit => "link_pkg_config_limit".into(),
         }
@@ -71,11 +80,11 @@ fn query_tool(tool: &str, name: &str, mode: Mode) -> Result<Vec<u8>, QueryError>
 }
 
 fn query(name: &str, mode: Mode) -> Result<Vec<u8>, String> {
-    let result = match query_tool("pkg-config", name, mode) {
-        Err(QueryError::Unavailable) => query_tool("pkgconf", name, mode),
-        result => result,
+    let (tool, result) = match query_tool("pkg-config", name, mode) {
+        Err(QueryError::Unavailable) => ("pkgconf", query_tool("pkgconf", name, mode)),
+        result => ("pkg-config", result),
     };
-    result.map_err(|error| error.diagnostic(name))
+    result.map_err(|error| error.diagnostic(tool, name, mode))
 }
 
 // Decode escapes and quotes before checking UTF-8. pkgconf can escape each byte of a character.
@@ -114,16 +123,20 @@ pub(super) fn tokens(output: &[u8]) -> Result<Vec<String>, String> {
         .collect()
 }
 
-pub(super) fn cached(
+pub(super) fn scan_cached(
     outputs: &mut BTreeMap<String, Vec<u8>>,
     name: String,
     mode: Mode,
-) -> Result<&[u8], String> {
+    scan: impl FnOnce(&[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    let scan = |name: &str, output: &[u8]| scan(output).map_err(|error| mode.flags_error(name, error));
     match outputs.entry(name) {
-        Entry::Occupied(entry) => Ok(entry.into_mut()),
+        Entry::Occupied(entry) => scan(entry.key(), entry.get()),
         Entry::Vacant(entry) => {
             let flags = query(entry.key(), mode)?;
-            Ok(entry.insert(flags))
+            scan(entry.key(), &flags)?;
+            entry.insert(flags);
+            Ok(())
         }
     }
 }

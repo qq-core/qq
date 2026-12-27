@@ -176,8 +176,7 @@ impl Flags {
         self.libs.extend(spec.libs.iter().map(|s| format!("-l{s}")));
         for package in spec.pkg_config.drain(..) {
             // Share the query but rebase its flags at each declaring package.
-            let output = pkg_config::cached(queries, package, Mode::Libs)?;
-            self.scan(dir, output)?;
+            pkg_config::scan_cached(queries, package, Mode::Libs, |output| self.scan(dir, output))?;
         }
         Ok(())
     }
@@ -272,8 +271,9 @@ pub(super) fn collect(mf: &Manifest, packages: &[String], opt: &str, debug: bool
     for (dir, spec) in &mut specs {
         if let Some(root) = spec.bundle_root.as_deref() {
             for name in spec.pkg_config_headers.drain(..) {
-                let output = pkg_config::cached(&mut header_queries, name, Mode::Headers)?;
-                append_headers(Path::new(root), &mut spec.include_dirs, output)?;
+                pkg_config::scan_cached(&mut header_queries, name, Mode::Headers, |output| {
+                    append_headers(Path::new(root), &mut spec.include_dirs, output)
+                })?;
             }
         }
         flags.append(dir, spec, &mut queries)?;
