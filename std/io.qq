@@ -50,8 +50,17 @@ pkg proc_exit(code uint) uses io: exit(code)
 /// Reads up to `buf.len` bytes from stdin (`0` indicates EOF).
 read_stdin_bytes(buf bytes) uint!read uses io: read_bytes_fd(0, buf)?
 
+// The caller supplies n writable bytes. Builders require len<=cap and n<=cap-len.
+// Publish a builder's new length only after a read within that tail.
+_read_window<T>(fd uint,buf T,n uint) int uses io:
+ trust:
+  p=if T.kind=="ptr": buf.ptr+buf.len else: buf.ptr
+  r=read_fd(fd,p,n)
+  if T.kind=="ptr"&&r>0&&(r as uint)<=n: buf.len+=r as uint
+  r
+
 // Preserve signed results so streams can distinguish would-block from EOF.
-pkg read_span(fd uint,buf bytes) int uses io: trust {read_fd(fd,buf.ptr,buf.len)}
+pkg read_span(fd uint,buf bytes) int uses io: _read_window(fd,buf,buf.len)
 
 pkg read_bytes_fd(fd uint, buf bytes) uint!read uses io:
  if buf.len == 0: return 0
@@ -72,10 +81,9 @@ pkg fill_fd(fd uint, out *str.Buf, max_bytes uint) uint!read uses io alloc:
   if out.len < out.cap:
    avail = out.cap - out.len
    want = if rem < avail: rem else: avail
-   trust:
-    n = read_bytes_fd(fd, out.ptr[out.len..out.len + want]) !read { out.truncate(start); fail read }
-    if n == 0: break
-    out.len += n
+   n=_read_window(fd,out,want)
+   if n < 0||(n as uint) > want {out.truncate(start);fail read}
+   if n==0: break
   else:
    tmp byte[4096]
    want = if rem < tmp.len: rem else: tmp.len
