@@ -40,6 +40,7 @@ ordered(v *uint) uint:
     assert.equal(view.text.slice(site.at, site.at + site.value.length), site.value)
   }
   assert.equal(lines[view.lines.indexOf(4)], '')
+  membershipRows(read, preview, style)
   // A projected inline conditional can print its condition after its true arm.
   if (style !== 3) {
     const branch = `pair(x,y uint) uint: x+y
@@ -64,5 +65,50 @@ probe(x uint) uint:
  0
 `, style)
     assert.match(next.text, /else if pair\(x, 1\) > 1/)
+  }
+}
+
+function membershipRows(read, preview, style) {
+  const input = `pick(code uint) bool:
+ code in (3, // first
+
+  // others △
+  7,
+  11)
+reject(code uint) bool:
+ if !(code in (
+  21,
+  39)): return true
+ false
+single(code uint) bool:
+ code in (
+  71)
+next(p *uint) uint:
+ *p+=1
+ *p
+check(code uint,p *uint) bool:
+ code in (next(p),
+  next(p))
+`
+  for (const source of [input, input.replaceAll('\n', '\r\n')]) {
+    const { sites, ...view } = read(source, style)
+    assert.ok(!view.mixed && !view.paused, view.text)
+    assert.deepEqual(preview(source, style), view)
+    const row = (text, at) => text.slice(0, at).split('\n').length
+    for (const name of ['7,', '11)', '21,', '39)', '71)', 'next(p))']) {
+      const at = source.indexOf(name)
+      const site = sites.find(s => s.start === at)
+      assert.ok(site, name)
+      assert.equal(view.lines[row(view.text, site.at) - 1], row(source, at), name)
+    }
+    for (const text of ['first', 'others △']) {
+      assert.ok(view.text.includes(text), text)
+      assert.equal(view.lines[row(view.text, view.text.indexOf(text)) - 1], row(source, source.indexOf(text)))
+    }
+    assert.equal(view.text.split('\n')[view.lines.indexOf(3)], '')
+    for (const site of sites) {
+      assert.equal(view.lines[row(view.text, site.at) - 1], row(source, site.start), site.value)
+    }
+    if (style === 1) assert.match(view.text, /in \(\s+71,\)/)
   }
 }

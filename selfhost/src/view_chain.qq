@@ -108,11 +108,16 @@ pkg membership(use v *View,id,outer uint,negative bool=false) uses alloc:
  else:
   if negative: v.put("not ")
   v.helper(if lazy: v.style("one_of_lazy","oneOfLazy","oneOfLazy") else: "oneOf");v.hint(view_layout.ARGS);v.expr(e.a)
+ split=e.c>0&&view_call_rows.continuation(v,exprs[ids[e.b+e.c-1]].line)
  for i..e.c:
-  if i>0||lang!=PY||lazy: v.comma()
+  item=ids[e.b+i];row=exprs[item].line
+  comma=i>0||lang!=PY||lazy
+  if split&&row>seen: view_call_rows.separate(v,row,comma)
+  elif comma: v.comma()
   if lazy: v.put(v.style("lambda: ","() => ","func() auto { return "))
-  v.expr(ids[e.b+i])
+  v.expr(item)
   if lazy&&lang==GO: v.put(" }")
+ if split: depth--
  if lang!=PY||lazy: v.hint(view_layout.END)
  elif e.c==1: v.put(",")
  v.put(")")
