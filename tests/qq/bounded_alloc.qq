@@ -1,0 +1,79 @@
+import std/alloc
+
+_exhausted(a *alloc.Arena,n,align uint) bool:
+ mark=a.used
+ if _=a.try_alloc(n,align): return false
+ a.used==mark
+
+_allocate_head(a *alloc.Arena,p,pad uint):
+ if block=a.try_alloc(13,32):
+  assert(block.len==13&&((&block[0]) as uint)==p+pad)
+  block[0]=7
+  block[12]=9
+ else: trap()
+
+_allocate_tail(a *alloc.Arena):
+ n=78-a.used
+ if tail=a.try_alloc(n): tail[n-1]=11
+ else: trap()
+
+test "arena aligns inside a subslice and commits only complete requests":
+ storage byte[80]
+ storage[0]=0xa5
+ storage[79]=0x5a
+ a=alloc.arena(storage[1..79])
+ p=(&storage[1]) as uint
+ pad=(32-(p&31))&31
+ _allocate_head(&a,p,pad)
+ assert(a.used==pad+13)
+ assert(_exhausted(&a,~0,1)&&_exhausted(&a,0,0)&&_exhausted(&a,1,3))
+ assert(_exhausted(&a,1,1<<63)&&_exhausted(&a,79-a.used,1)&&_exhausted(&a,78-a.used,32))
+ _allocate_tail(&a)
+ assert(a.used==78&&_exhausted(&a,1,1))
+ if z=a.try_alloc(0,64): assert(z.len==0&&a.used==78)
+ else: trap()
+ a.reset()
+ if all=a.try_alloc(78): assert(all[pad]==7&&all[pad+12]==9&&all[77]==11)
+ else: trap()
+ assert(storage[0]==0xa5&&storage[79]==0x5a)
+
+_full(v *alloc.Fixed<word>,n uint) bool:
+ v.try_reserve(n) !oom: return true
+ false
+
+test "fixed vector rejects overflow and oversized extension before writing":
+ storage word[4]=[100,101,102,103]
+ v=alloc.fixed(storage[1..3])
+ v.try_push(42) !oom: trap()
+ assert(_full(&v,~0)&&!_full(&v,1))
+ pair word[2]=[5,6]
+ rejected=false
+ v.try_extend(pair[..]) !oom: rejected=true
+ assert(rejected&&v.len==1&&v.data[0]==42&&v.data[1]==102)
+ v.try_extend(pair[..1]) !oom: trap()
+ rejected=false
+ v.try_push(7) !oom: rejected=true
+ assert(rejected&&v.len==2&&_full(&v,1)&&!_full(&v,0))
+ assert((v.pop()??0)==5&&(v.pop()??0)==42&&v.pop()==none)
+ v.try_extend(pair[..]) !oom: trap()
+ v.clear()
+ assert(v.len==0&&storage[0]==100&&storage[3]==103)
+ zero=alloc.fixed(storage[..0])
+ assert(_full(&zero,1)&&!_full(&zero,0))
+
+_write_prefix(a *alloc.Arena):
+ b=alloc.buffer(a,4) !oom: trap()
+ b.try_extend("qq") !oom: trap()
+ b.try_extend("42") !oom: trap()
+ assert(b.slice()=="qq42")
+
+test "allocator dispatch lends exactly the requested capacity and propagates exhaustion":
+ storage byte[5]
+ a=alloc.arena(storage[..])
+ _write_prefix(&a)
+ rejected=false
+ _=alloc.buffer(&a,2) !oom: rejected=true
+ assert(rejected&&a.used==4)
+ tail=alloc.buffer(&a,1) !oom: trap()
+ tail.try_push('!') !oom: trap()
+ assert(storage[..]=="qq42!")

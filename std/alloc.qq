@@ -1,0 +1,69 @@
+/// Caller-backed allocation and fixed-capacity vectors. Neither needs the heap.
+
+/// Borrow aligned writable bytes or return none without consuming storage.
+/// Alignments are powers of two. Empty requests consume no padding.
+iface Allocator: try_alloc(size,align uint) ?bytes
+
+/// A bump allocator over one fixed buffer, including padding in used.
+struct Arena: data bytes,used uint
+
+/// Use storage without copying or taking ownership of it.
+arena(data bytes) Arena: Arena{=data}
+
+/// Align the actual address even when the caller supplied a subslice.
+/// For successive writes, borrow the arena in a helper that fills one block at a time.
+Arena.try_alloc(size uint,align uint=1) ?bytes:
+ if align==0||(align&(align-1))!=0||used>data.len||size>data.len-used: return none
+ if size==0: return data[used..used]
+ rem=((&data[used]) as uint)&(align-1)
+ pad=if rem==0: 0 else: align-rem
+ if pad>data.len-used-size: return none
+ start=used+pad
+ used=start+size
+ data[start..used]
+
+/// Reuse the whole arena after all outstanding views are finished.
+Arena.reset(): used=0
+
+/// A vector that never moves or grows its caller-supplied storage.
+struct Fixed<T>: data []T,len uint
+
+/// Start empty with capacity data.len. Elements are copied into the buffer.
+fixed<T>(data []T) Fixed<T>:
+ if T.has_close: comptime_error("Fixed requires non-owning elements")
+ Fixed<T>{=data}
+
+/// Borrow a byte vector of capacity n from an allocator.
+/// For a static stack bound, call Arena.try_alloc directly and pass the result to fixed.
+buffer(a Allocator,n uint) Fixed<byte>!oom:
+ if b=a.try_alloc(n,1):
+  if b.len>=n: return fixed<byte>(b[..n])
+ fail oom
+
+/// Check room for extra elements without changing the length or contents.
+Fixed<T>.try_reserve(extra uint=1)!oom:
+ if len>data.len||extra>data.len-len: fail oom
+
+/// Append one element or leave the vector unchanged if full.
+Fixed<T>.try_push(v T)!oom:
+ try_reserve()?
+ data[len]=v
+ len++
+
+/// Append the entire slice or leave the vector unchanged.
+Fixed<T>.try_extend(s const []T)!oom:
+ try_reserve(s.len)?
+ for i..s.len: data[len+i]=s[i]
+ len+=s.len
+
+/// Remove and return the last element, or none if empty.
+Fixed<T>.pop() ?T:
+ if len==0: return none
+ len--
+ data[len]
+
+/// Borrow just the elements that have been appended.
+Fixed<T>.slice() []T: data[..len]
+
+/// Reuse the storage without erasing it.
+Fixed<T>.clear(): len=0
