@@ -37,20 +37,50 @@ u32_le_view(s const []word) str:
  // Like w_u32_le, this relies on the little-endian word ABI of supported qq targets.
  trust { (s.ptr as const *byte)[..s.len*word.size] as str }
 
-/// Reads 2 little-endian bytes at offset `o`, returning zero if they do not fit.
+/// Reads 2 little-endian bytes at offset `o`, returning zero if they do not fit. Use `read_u16_le_checked` to distinguish truncation.
 read_u16_le(s const []byte,o uint) uint { if o>s.len||s.len-o<2: return 0; (s[o] as uint)|((s[o+1] as uint)<<8) }
-/// Reads 4 little-endian bytes at offset `o`, returning zero if they do not fit.
+/// Reads 4 little-endian bytes at offset `o`, returning zero if they do not fit. Use `read_u32_le_checked` to distinguish truncation.
 read_u32_le(s const []byte,o uint) uint { if o>s.len||s.len-o<4: return 0; (s[o] as uint)|((s[o+1] as uint)<<8)|((s[o+2] as uint)<<16)|((s[o+3] as uint)<<24) }
-/// Reads 8 little-endian bytes at offset `o`, returning zero if they do not fit.
+/// Reads 8 little-endian bytes at offset `o`, returning zero if they do not fit. Use `read_u64_le_checked` to distinguish truncation.
 read_u64_le(s const []byte,o uint) uint { if o>s.len||s.len-o<8: return 0; (s[o] as uint)|((s[o+1] as uint)<<8)|((s[o+2] as uint)<<16)|((s[o+3] as uint)<<24)|((s[o+4] as uint)<<32)|((s[o+5] as uint)<<40)|((s[o+6] as uint)<<48)|((s[o+7] as uint)<<56) }
-/// Reads 2 big-endian bytes at offset `o`, returning zero if they do not fit.
+/// Reads 2 big-endian bytes at offset `o`, returning zero if they do not fit. Use `read_u16_be_checked` to distinguish truncation.
 read_u16_be(s const []byte,o uint) uint { if o>s.len||s.len-o<2: return 0; ((s[o] as uint)<<8)|(s[o+1] as uint) }
-/// Reads 3 big-endian bytes at offset `o`, returning zero if they do not fit.
+/// Reads 3 big-endian bytes at offset `o`, returning zero if they do not fit. Use `read_u24_be_checked` to distinguish truncation.
 read_u24_be(s const []byte,o uint) uint { if o>s.len||s.len-o<3: return 0; ((s[o] as uint)<<16)|((s[o+1] as uint)<<8)|(s[o+2] as uint) }
-/// Reads 4 big-endian bytes at offset `o`, returning zero if they do not fit.
+/// Reads 4 big-endian bytes at offset `o`, returning zero if they do not fit. Use `read_u32_be_checked` to distinguish truncation.
 read_u32_be(s const []byte,o uint) uint: _swap32(read_u32_le(s,o))
-/// Reads 8 big-endian bytes at offset `o`, returning zero if they do not fit.
+/// Reads 8 big-endian bytes at offset `o`, returning zero if they do not fit. Use `read_u64_be_checked` to distinguish truncation.
 read_u64_be(s const []byte,o uint) uint: bswap64(read_u64_le(s,o))
+
+_readable(s const []byte,o,n uint) bool: o<=s.len&&n<=s.len-o
+/// Reads 2 little-endian bytes, returning `none` when the range is truncated.
+read_u16_le_checked(s const []byte,o uint) ?uint:
+ if !_readable(s,o,2): return none
+ read_u16_le(s,o)
+/// Reads 4 little-endian bytes, returning `none` when the range is truncated.
+read_u32_le_checked(s const []byte,o uint) ?uint:
+ if !_readable(s,o,4): return none
+ read_u32_le(s,o)
+/// Reads 8 little-endian bytes, returning `none` when the range is truncated.
+read_u64_le_checked(s const []byte,o uint) ?uint:
+ if !_readable(s,o,8): return none
+ read_u64_le(s,o)
+/// Reads 2 big-endian bytes, returning `none` when the range is truncated.
+read_u16_be_checked(s const []byte,o uint) ?uint:
+ if !_readable(s,o,2): return none
+ read_u16_be(s,o)
+/// Reads 3 big-endian bytes, returning `none` when the range is truncated.
+read_u24_be_checked(s const []byte,o uint) ?uint:
+ if !_readable(s,o,3): return none
+ read_u24_be(s,o)
+/// Reads 4 big-endian bytes, returning `none` when the range is truncated.
+read_u32_be_checked(s const []byte,o uint) ?uint:
+ if !_readable(s,o,4): return none
+ read_u32_be(s,o)
+/// Reads 8 big-endian bytes, returning `none` when the range is truncated.
+read_u64_be_checked(s const []byte,o uint) ?uint:
+ if !_readable(s,o,8): return none
+ read_u64_be(s,o)
 /// Writes the low 16 bits of `v` in little-endian order at `o` only if all 2 bytes fit.
 write_u16_le(s bytes,o,v uint) { if o>s.len||s.len-o<2: return; s[o]=v as byte; s[o+1]=(v>>8) as byte }
 /// Writes the low 32 bits of `v` in little-endian order at `o` only if all 4 bytes fit.

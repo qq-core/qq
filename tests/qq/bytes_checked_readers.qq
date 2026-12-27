@@ -1,0 +1,28 @@
+import std/bytes
+
+test "checked byte readers distinguish zero from truncation":
+ raw byte[8]=[0,1,2,3,4,5,6,7]
+ z byte[8]
+ a=bytes.read_u16_le_checked(raw[..],0) else trap()
+ b=bytes.read_u32_le_checked(raw[..],0) else trap()
+ c=bytes.read_u64_le_checked(raw[..],0) else trap()
+ d=bytes.read_u16_be_checked(raw[..],0) else trap()
+ e=bytes.read_u24_be_checked(raw[..],0) else trap()
+ f=bytes.read_u32_be_checked(raw[..],0) else trap()
+ g=bytes.read_u64_be_checked(raw[..],0) else trap()
+ assert(a==0x0100&&b==0x03020100&&c==0x0706050403020100)
+ assert(d==1&&e==0x000102&&f==0x00010203&&g==0x0001020304050607)
+ zero=bytes.read_u32_le_checked(z[..],0) else trap()
+ assert(zero==0)
+
+test "checked byte readers reject short and wrapped offsets":
+ raw byte[8]=[0,1,2,3,4,5,6,7]
+ assert(bytes.read_u16_le_checked(raw[..1],0)==none)
+ assert(bytes.read_u32_le_checked(raw[..3],0)==none)
+ assert(bytes.read_u64_le_checked(raw[..7],0)==none)
+ assert(bytes.read_u16_be_checked(raw[..1],0)==none)
+ assert(bytes.read_u24_be_checked(raw[..2],0)==none)
+ assert(bytes.read_u32_be_checked(raw[..3],0)==none)
+ assert(bytes.read_u64_be_checked(raw[..7],0)==none)
+ assert(bytes.read_u16_le_checked(raw[..],0xffff_ffff_ffff_ffff)==none)
+ assert(bytes.read_u64_be_checked(raw[..],0xffff_ffff_ffff_ffff)==none)
