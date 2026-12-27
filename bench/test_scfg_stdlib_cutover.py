@@ -4,24 +4,18 @@ from argparse import ArgumentParser
 from pathlib import Path
 import tempfile
 
-from test_scfg_apps_cutover import CSV, FS, ROOT, arguments, check_apps, check_pair
+from test_scfg_apps_cutover import CSV, ROOT, arguments, check_apps, check_pair
 
-MOCK = {
-    **FS, "_mock_hooks": {"E122": 3}, "mock": {"E122": 1},
-    "owned_map": {"E122": 3},
-}
+MOCK = {"_mock_hooks": {"E122": 3}, "mock": {"E122": 1}}
 # A standalone source can also check instantiated functions in its imports.
 PENDING = {
-    **dict.fromkeys((
-        "_http_head", "_tls_trust", "cookies", "h2", "h2_hdr", "http", "http_frame", "http_host", "http_tls",
-        "http_wire", "multipart", "tls_io", "tls_net", "ws", "ws_io", "ws_session", "ws_wire",
-    ), FS),
     **dict.fromkeys(("_mock_hooks", "mock"), MOCK),
     "csv": CSV,
 }
 REQUIRED_CLEAN = {
-    "_sync_pool_wait_test", "bufio", "channel", "collections", "kv", "owned_map", "owned_set", "par",
-    "serde", "toml", "toml_scalar", "url",
+    "_http_head", "_sync_pool_wait_test", "_tls_trust", "bufio", "channel", "collections", "cookies", "h2", "h2_hdr",
+    "http", "http_frame", "http_host", "http_tls", "http_wire", "kv", "multipart", "owned_map", "owned_set", "par",
+    "serde", "tls_io", "tls_net", "toml", "toml_scalar", "url", "ws", "ws_io", "ws_session", "ws_wire",
 }
 DECLARATIONS_ONLY = {"_sdk", "webaudio_abi", "webgl_abi", "webgl_const"}
 
@@ -99,7 +93,7 @@ def check_modules(binaries, sdk, part, total):
 
 
 def check_imports(binaries, sdk):
-    count, _ = check_pair(binaries, ROOT / "selfhost/src/main.qq", sdk, FS, imports_only=True)
+    count, _ = check_pair(binaries, ROOT / "selfhost/src/main.qq", sdk, {}, imports_only=True)
     print(f"Selfhost imports have {count} remaining diagnostics")
 
 
