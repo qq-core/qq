@@ -2,10 +2,12 @@
 """Check cross-target builds keep live workspace dependencies and one stable lock."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+from threading import Barrier
 
 from direct_host import direct_runner
 from test_pkg_mvs import Project, V
@@ -100,6 +102,10 @@ def check(compiler: Path, root: Path) -> bool:
 def check_registry_vendor(compiler: Path, root: Path, target: str, runner: tuple[str, ...]) -> None:
     project = Project(root, compiler, None)
     ws = workspace(project)
+    assets = project.registry / "pkgs" / f"common-{V}" / "assets"
+    assets.mkdir()
+    for i in range(32):
+        (assets / f"data-{i:02}.txt").write_bytes(b"package data\n" * 512)
     project.sync(mid=V, common=V, sibling=V)
     before = project.snapshot()
     relocated = root / "relocated-cache"
@@ -128,7 +134,24 @@ def check_registry_vendor(compiler: Path, root: Path, target: str, runner: tuple
     missing, out = build("missing", ws, cold)
     assert missing.returncode == 1 and "cache_missing" in missing.stderr, missing
     assert not out.exists() and not empty.exists()
-    assert command(project, "vendor")["n"] == 3
+    vendor = ws / "vendor"
+    expected = {"ok": True, "n": 3}
+    for precreate in (False, True):
+        if precreate:
+            vendor.mkdir()
+        ready = Barrier(2)
+
+        def publish(cwd):
+            ready.wait(timeout=10)
+            return command(project, "vendor", cwd=cwd)
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            assert list(workers.map(publish, (ws, project.app))) == [expected, expected]
+        assert {entry.name for entry in vendor.iterdir()} == {"mid", "common", "sibling"}
+        for cwd in (ws, project.app):
+            assert command(project, "pkg-verify", cwd=cwd, cold=True) == expected
+        if not precreate:
+            vendor.rename(root / "first-vendor")
     execute("vendored", ws, cold)
     assert not empty.exists() and not (project.app / "qq.lock").exists()
     print(f"PASS {target} workspace registry pins build from relocated cache and offline vendor")

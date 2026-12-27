@@ -2,6 +2,12 @@
 
 import pkg_cache.*; import pkg_lock.*; import pool.*
 
+_matches_pin(sp *Pool,dir,name,sha str,err *str) bool uses io alloc mem:
+ got=hash_dir(sp,dir,err)
+ if got.len==0: return false
+ if got!=sha { *err=join2(sp,"vendor_drift:",name);return false}
+ true
+
 /// A published package must match its pin even when a cache entry also exists.
 pkg verified(sp *Pool,root,name,sha str,err *str,allow_missing bool=false) str uses io alloc mem:
  base=join_raw(sp,root,"vendor")
@@ -9,10 +15,7 @@ pkg verified(sp *Pool,root,name,sha str,err *str,allow_missing bool=false) str u
   if !require_real_dir(sp,base,err): return ""
   dir=join_raw(sp,base,name)
   if fs.path_kind(dir)!=fs.PK_MISSING:
-   got=hash_dir(sp,dir,err)
-   if got.len==0: return ""
-   if got!=sha { *err=join2(sp,"vendor_drift:",name); return "" }
-   return dir
+   return if _matches_pin(sp,dir,name,sha,err): dir else: ""
  verified_dir(sp,sha,err,allow_missing)
 
 /// Stage each missing tree next to its destination and check the copied bytes.
@@ -36,7 +39,8 @@ pkg publish(sp *Pool,root str,pins const *Vec<LockedPkg>,err *str) bool uses io 
  cache=if pending.len>0: check_cache_parents(sp,false,err) else: ""
  if pending.len>0&&cache.len==0: return false
  if missing:
-  fs.make_dir(dest) !_ { *err="vendor_mkdir"; return false }
+  fs.make_dir(dest) !_:
+   if fs.path_kind(dest)!=fs.PK_DIR { *err="vendor_mkdir";return false}
   if !require_real_dir(sp,dest,err): return false
  for i in pending:
   p=&pins[i]
@@ -49,6 +53,7 @@ pkg publish(sp *Pool,root str,pins const *Vec<LockedPkg>,err *str) bool uses io 
    return false
   fs.rename(stage,dst) !_:
    _=fs.remove_all(stage)
-   *err=join2(sp,"vendor_publish:",p.name)
-   return false
+   // A concurrent publisher may have installed the same pinned tree.
+   if fs.path_kind(dst)==fs.PK_MISSING { *err=join2(sp,"vendor_publish:",p.name);return false}
+   if !_matches_pin(sp,dst,p.name,p.sha,err): return false
  true
