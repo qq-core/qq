@@ -38,7 +38,7 @@ class Trial:
         return {p: p.stat().st_mtime_ns for p in self.cache.rglob("*." + ext)}
 
     def check(self, *opts, settings=None):
-        args = [self.qq, "check", "--json", *opts, "main.qq"]
+        args = [self.qq, "check", "--json", *opts, self.main.relative_to(self.root)]
         r = subprocess.run(args, cwd=self.root, env=settings or self.settings, capture_output=True, timeout=30)
         return r.returncode, r.stdout, r.stderr
 
@@ -246,6 +246,34 @@ main() int: pad()+probe<uint[2]>()
         updated = self.records("graph")
         assert len(updated) == 2 and baseline[0].items() <= updated.items()
 
+    def source_labels(self):
+        app = self.root / "app"
+        app.mkdir()
+        self.main = self.main.rename(app / self.main.name)
+        change(self.main, ("import lib/left/item as left\nimport lib/right/item as right\n"
+                           "main() uint uses io:\n n=os.argc()\n left.load(n)+right.load(n)\n"))
+        for side, limit in (("left", 1), ("right", 2)):
+            source = self.root / "lib" / side / "item.qq"
+            source.parent.mkdir(parents=True)
+            change(source, f"load(n uint) uint:\n assert(n<{limit})\n n+5\n")
+        manifest = self.root / "qq.toml"
+        records = []
+        for side, label in (("left", b"item.qq"), ("right", b"left/item.qq")):
+            change(manifest, ('name = "source_labels"\nversion = "0.0.0"\nentry = "app/main.qq"\n'
+                              f'src = "lib/{side}"\n'))
+            self.compare()
+            out = self.root / "program"
+            args = [self.qq, "build", "--release", "-t", "x86_64-linux", "-o", out, "app/main.qq"]
+            result = subprocess.run(args, cwd=self.root, env=dict(self.settings, QQ_NO_CACHE="1"),
+                                    capture_output=True, timeout=30)
+            assert result.returncode == 0, result
+            result = subprocess.run([out], capture_output=True, timeout=30)
+            expected = b"qq trap 0x01 (assert) at " + label + b":2\n"
+            assert (result.returncode, result.stdout, result.stderr) == (1, b"", expected), result
+            records.append(tuple({p.read_bytes() for p in self.records(ext)} for ext in ("ok", "graph")))
+        assert all(records[0]), "expected a clean marker and a checked graph"
+        assert all(after - before for before, after in zip(*records)), "source label change reused cache keys"
+
     def deterministic_and_concurrent(self):
         body = "\n".join(f"value{i}(x uint) uint: x+{i}" for i in range(80))
         change(self.core, body + "\nvalue() uint: value19(0)\n")
@@ -279,7 +307,7 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
     for group in ("overlays", "guard_form", "damage", "interfaces", "cycles_and_types", "resolution",
-                  "diagnostics", "compiler_image", "deterministic_and_concurrent"):
+                  "diagnostics", "compiler_image", "source_labels", "deterministic_and_concurrent"):
         with tempfile.TemporaryDirectory(prefix="qq_check_modules_") as tmp:
             getattr(Trial(Path(tmp).resolve(), args.qq.resolve()), group)()
             print(f"PASS {group}", flush=True)

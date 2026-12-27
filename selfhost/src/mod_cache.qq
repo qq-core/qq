@@ -4,6 +4,7 @@ import mod_cache_io: num,field
 // The loader resolves more than explicit imports. Adjacent modules, the
 // prelude, grants and the order of roots can all change name resolution.
 pkg graph(h *crypto.Sha256,ctx const *ast.Ctx):
+ num(h,ctx.source_windows as uint)
  num(h,ctx.grants.len)
  for i..ctx.grants.len:
   g=&ctx.grants[i]
@@ -14,6 +15,8 @@ pkg graph(h *crypto.Sha256,ctx const *ast.Ctx):
  for m in ctx.mods:
   f=ctx.files[m.file]
   field(h,f.path)
+  // A manifest source root can change this label without moving the file.
+  field(h,f.trap_path)
   field(h,f.sdk_name)
   num(h,f.sdk_suffix)
   field(h,m.name)
