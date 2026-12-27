@@ -27,18 +27,19 @@
 
 (type_parameters (identifier) @name) @definition.type
 (function_declaration receiver: (identifier) @name) @reference.type
-((named_type name: (identifier) @name) @reference.type
-  (#not-match? @name "^(void|bool|byte|half|word|uint|int|str|bytes|usize|isize|f32|f64|[iu](8|16|32|64))$"))
-((cast_named_type name: (identifier) @name) @reference.type
-  (#not-match? @name "^(void|bool|byte|half|word|uint|int|str|bytes|usize|isize|f32|f64|[iu](8|16|32|64))$"))
+([
+  (named_type name: (identifier) @name)
+  (cast_named_type name: (identifier) @name)
+] @reference.type
+  (#not-any-of? @name
+    "void" "bool" "byte" "half" "word" "uint" "int" "usize" "isize" "u8" "u16" "u32" "u64" "i8" "i16" "i32"
+    "i64" "f32" "f64" "str" "bytes"))
 
 (fields (field_declaration name: (identifier) @name) @definition.field)
 (inline_fields (field_declaration name: (identifier) @name) @definition.field)
 (variant (field_declaration name: (identifier) @name type: (_)) @definition.field)
 (variant name: (identifier) @name) @definition.constant
 (variant_expression (identifier) @name) @reference.constant
-((cast_type_arguments (named_type name: (identifier) @name) @reference.type)
-  (#not-match? @name "^(void|bool|byte|half|word|uint|int|str|bytes|usize|isize|f32|f64|[iu](8|16|32|64))$"))
 
 (call_expression function: [
   (identifier) @name

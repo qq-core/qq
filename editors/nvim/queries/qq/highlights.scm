@@ -68,8 +68,6 @@
 (named_type name: (identifier) @type)
 (cast_named_type name: (identifier) @type)
 (type_parameters (identifier) @type.parameter)
-(type_arguments (named_type name: (identifier) @type))
-(cast_type_arguments (named_type name: (identifier) @type))
 (variant name: (identifier) @constant)
 (variant_expression (identifier) @constant)
 (member_expression member: (identifier) @property)
@@ -100,8 +98,8 @@
     "poll_fds" "pread_fd" "path_stat" "pwrite_fd" "realloc" "read_fd" "run_proc" "remove_file" "store" "sizeof"
     "seek_fd" "sleep_ns" "sys_fs_at" "sys_rmdir" "sys_getpid" "sys_random" "sys_rename" "signal_take"
     "sys_reactor" "sys_unix_ms" "sys_clock_ms" "sha256_block" "sys_read_dir" "sys_realpath" "sys_path_kind"
-    "sys_hash_seed" "signal_install" "trap" "tcp_accept" "tcp_listen" "tcp_connect" "thread_join" "truncate_fd"
-    "thread_spawn" "tcp_local_port" "umulh" "write_fd"))
+    "sys_hash_seed" "signal_install" "sys_fs_lock_range" "sys_reset_child_signal" "trap" "tcp_accept"
+    "tcp_listen" "tcp_connect" "thread_join" "truncate_fd" "thread_spawn" "tcp_local_port" "umulh" "write_fd"))
 
 ([
   (named_type . name: (identifier) @type.builtin)

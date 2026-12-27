@@ -67,27 +67,30 @@ def ordered(words, preferred):
 def vocabulary(root):
     source = read(root / "selfhost/src/tys.qq")
 
-    def body(name):
-        match = re.search(rf"^{name}\(nm str\) uint:\n((?: [^\n]+(?:\n|$))+)", source, re.M)
-        require(match, f"Cannot read {name} in tys.qq")
-        return match[1]
+    def body(name, module=source):
+        match = re.search(rf"^(?:pkg )?{name}\(nm str\) uint:\n((?: [^\n]+(?:\n|$))+)", module, re.M)
+        require(match, f"Cannot read the compiler's {name} table")
+        return re.sub(r"//[^\n]*", "", match[1])
 
-    def names(name):
-        values = re.findall(r'\bnm\s*==\s*"(\w+)"', body(name))
-        require(values and len(values) == len(set(values)), f"Unexpected spelling table in {name}")
+    def names(table):
+        values = re.findall(r'\bnm\s*==\s*"(\w+)"', table)
+        require(values and len(values) == len(set(values)), "Expected unique compiler spellings")
         return values
 
-    builtins = names("builtin_id")
+    require(re.search(r"^builtin_id\(nm str\) uint:\s*builtin_names\.lookup\(nm\)\s*$", source, re.M),
+            "Check the builtin_id lookup in tys.qq")
+    lookup = body("lookup", read(root / "selfhost/src/builtin_names.qq"))
+    builtins = names(lookup)
     # BI_CAST is internal. The remaining IDs have a callable spelling.
-    ids = set(re.findall(r"\bBI_[A-Z0-9_]+", body("builtin_id")))
+    ids = set(re.findall(r"\bBI_[A-Z0-9_]+", lookup))
     public = set(re.findall(r"\b(BI_[A-Z0-9_]+)\s*=\s*\d+", source)) - {"BI_COUNT", "BI_CAST"}
-    require(ids == public and len(builtins) >= len(ids), "Check the builtin_id table in tys.qq")
+    require(ids == public and len(builtins) >= len(ids), "Check the lookup table in builtin_names.qq")
     scalar = body("scalar_by_name")
     small = re.findall(r"b\s*==\s*'([ui])':\s*T_([UI]8)\b", scalar)
     require("nm[1] != '8'" in scalar and len(small) == 2, "Check two-letter types in scalar_by_name")
     require({(prefix, kind) for prefix, kind in small} == {("u", "U8"), ("i", "I8")},
             "Check two-letter type mappings in scalar_by_name")
-    types = names("scalar_by_name") + [kind.lower() for _, kind in small]
+    types = names(scalar) + [kind.lower() for _, kind in small]
     reserved = keywords(read(root / "selfhost/src/lex.qq"))
     control = "if elif else while for in match return fail catch break continue defer trust".split()
     literals = "true false none".split()
@@ -101,9 +104,21 @@ def vocabulary(root):
         "primitive": ordered(types, "void bool byte half word uint int usize isize "
                                     "u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 str bytes"),
         "builtin": builtins,
-        "effect": ordered(names("eff_bit"), "alloc mem io net mmio panic trap sync state div"),
+        "effect": ordered(names(body("eff_bit")), "alloc mem io net mmio panic trap sync state div"),
     }
     return reserved, groups
+
+
+def query_code(text):
+    # Semicolons inside quoted anonymous tokens are part of the query.
+    return re.sub(r'("(?:\\.|[^"\\])*")|;[^\n]*', r'\1', text)
+
+
+def predicate(text, prefix, words):
+    require(query_code(text).count(prefix) == 1, f"Expected one active predicate: {prefix}")
+    names = " ".join(f'"{name}"' for name in words)
+    lines = textwrap.fill(names, 112, initial_indent="    ", subsequent_indent="    ")
+    return replace(text, re.escape(prefix) + r"[^)]*\)", prefix + "\n" + lines + ")", prefix)
 
 
 def tree_sitter(root, reserved, groups):
@@ -118,8 +133,7 @@ def tree_sitter(root, reserved, groups):
             "Update the Tree-sitter effect rule for eff_bit in tys.qq")
 
     text = read(root / TREE / "queries/highlights.scm")
-    # Semicolons inside quoted anonymous tokens are part of the query.
-    active = re.sub(r'("(?:\\.|[^"\\])*")|;[^\n]*', r'\1', text)
+    active = query_code(text)
     keyword_groups = re.findall(r'\[([^][]+)\] @keyword\b', active)
     tokens = set(re.findall(r'"(\w+)"', " ".join(keyword_groups)))
     tokens.update(re.findall(r'keyword: "(\w+)" @keyword\b', active))
@@ -134,12 +148,10 @@ def tree_sitter(root, reserved, groups):
     require(tokens == reserved | contextual, f"Tree-sitter keyword drift: {sorted(tokens ^ (reserved | contextual))}")
     for capture, group in (("function", "builtin"), ("type", "primitive")):
         require(f"(identifier) @{capture}.builtin" in active, f"Missing {capture} builtin capture")
-        prefix = f"(#any-of? @{capture}.builtin"
-        require(active.count(prefix) == 1, f"Expected one active {capture} builtin predicate")
-        names = " ".join(f'"{name}"' for name in groups[group])
-        lines = textwrap.fill(names, 112, initial_indent="    ", subsequent_indent="    ")
-        text = replace(text, re.escape(prefix) + r"[^)]*\)", prefix + "\n" + lines + ")", prefix)
-    return text
+        text = predicate(text, f"(#any-of? @{capture}.builtin", groups[group])
+
+    tags = read(root / TREE / "queries/tags.scm")
+    return text, predicate(tags, "(#not-any-of? @name", groups["primitive"])
 
 
 def chunks(words, limit):
@@ -204,12 +216,14 @@ def textmate(text, groups):
 def generated(root):
     reserved, groups = vocabulary(root)
     expected = {}
-    highlight = tree_sitter(root, reserved, groups).encode()
-    expected[f"{TREE}/queries/highlights.scm"] = highlight
+    highlights, tags = tree_sitter(root, reserved, groups)
+    expected[f"{TREE}/queries/tags.scm"] = tags.encode()
+    highlight_bytes = highlights.encode()
+    expected[f"{TREE}/queries/highlights.scm"] = highlight_bytes
     for folder, queries in QUERIES.items():
         for name in queries.split():
             path = f"{TREE}/queries/{name}.scm"
-            data = highlight if name == "highlights" else (root / path).read_bytes()
+            data = highlight_bytes if name == "highlights" else (root / path).read_bytes()
             require(data.strip(), f"Empty query: {path}")
             expected[f"{folder}/{name}.scm"] = data
     expected[TM] = textmate(read(root / TM), groups).encode()

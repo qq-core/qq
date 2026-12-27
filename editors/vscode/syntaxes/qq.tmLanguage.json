@@ -194,7 +194,11 @@
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:sys_hash_seed|signal_install|trap|tcp_accept|tcp_listen)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:sys_hash_seed|signal_install|sys_fs_lock_range)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+        },
+        {
+          "name": "support.function.builtin.qq",
+          "match": "\\b(?:sys_reset_child_signal|trap|tcp_accept|tcp_listen)(?=\\s*(?:<[^>]*>)?\\s*\\()"
         },
         {
           "name": "support.function.builtin.qq",

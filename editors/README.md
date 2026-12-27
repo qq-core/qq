@@ -25,7 +25,7 @@ Set a breakpoint inside a function and launch the saved `.qq` file. The editor s
 
 ## Update the packages
 
-Edit the [shared queries](tree-sitter-qq/queries/) once. The compiler defines keywords in `lex.qq` and builtin functions, scalar types and effects in `tys.qq`.
+Edit the [shared queries](tree-sitter-qq/queries/) once. The compiler defines keywords in `lex.qq`, builtin names in `builtin_names.qq` and scalar types and effects in `tys.qq`.
 
 The [VS Code manifest](vscode/package.json) sets the editor version. From the repository root, refresh the generated files and check them.
 

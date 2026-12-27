@@ -42,7 +42,8 @@ def expect_rejection(check, reason):
 def fixture(root):
     # Copy the inputs only. A generated parser, node_modules and a compiler are unnecessary.
     paths = set(sync.generated(ROOT))
-    paths.update((f"{sync.CODE}/package.json", f"{sync.TREE}/grammar.js", "selfhost/src/lex.qq", "selfhost/src/tys.qq"))
+    paths.update((f"{sync.CODE}/package.json", f"{sync.TREE}/grammar.js"))
+    paths.update(f"selfhost/src/{name}.qq" for name in ("lex", "tys", "builtin_names"))
     paths.update(p.relative_to(ROOT) for p in (ROOT / sync.TREE / "queries").glob("*.scm"))
     for name in paths:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -61,6 +62,8 @@ def check_repairs(root):
     original = sync.generated(root)
     tree = sync.TREE
     highlight = f"{tree}/queries/highlights.scm"
+    tags = f"{tree}/queries/tags.scm"
+    change(root, tags, '"u16"', '"other"')
     change(root, highlight, '"assert"', '"absent"')
     change(root, sync.TM, "if|elif|else", "if|else")
     change(root, sync.SUBLIME, "atomic_cas|", "")
@@ -69,7 +72,7 @@ def check_repairs(root):
     zed = "editors/zed/languages/qq/runnables.scm"
     (root / nvim).write_bytes(original[nvim].replace(b"\n", b"\r\n"))
     (root / zed).unlink()
-    expected = {nvim, zed, sync.TM, sync.SUBLIME, highlight}
+    expected = {nvim, zed, sync.TM, sync.SUBLIME, highlight, tags}
     for _ in range(2):
         sync.require(set(sync.drift(root)) == expected, "Incomplete or mutating editor drift check")
     sync.require(set(sync.drift(root, sync=True)) == expected, "Unexpected editor files rewritten")
@@ -93,21 +96,25 @@ def check_repairs(root):
 
     # A spelling in a comment or in a disconnected rule cannot color a token.
     cases = [
+        ("selfhost/src/tys.qq", "builtin_names.lookup(nm)", "0", "builtin_id lookup"),
+        ("selfhost/src/builtin_names.qq", "BI_ASSERT", "0 // BI_ASSERT", "lookup table"),
         (sync.TM, '"#keywords"', '"#hidden"', "TextMate syntax rules"),
         (sync.TM, '"#builtins"', '"#hidden"', "before the generic call"),
         (sync.SUBLIME, "    - include: names", "    # - include: names", "Sublime names"),
         (sync.SUBLIME, "{{builtin}}", "{{missing}}", "Unused Sublime"),
         (highlight, '  "packed"', '  ; "packed"', "packed"),
-        (highlight, "(#any-of? @function.builtin", "; (#any-of? @function.builtin", "builtin predicate"),
+        (highlight, "(#any-of? @function.builtin", "; (#any-of? @function.builtin", "active predicate"),
+        (tags, "(#not-any-of? @name", "; (#not-any-of? @name", "active predicate"),
         (f"{tree}/grammar.js", "'packed'", "'packed', 'unknown'", "unknown"),
     ]
     for name, old, new, reason in cases:
+        before = (root / name).read_bytes()
         change(root, name, old, new)
         expect_rejection(lambda: sync.drift(root), reason)
-        change(root, name, new, old)
+        (root / name).write_bytes(before)
 
     # Changing the compiler alone must invalidate each syntax, including both query consumers.
-    change(root, "selfhost/src/tys.qq", 'nm == "assert"', 'nm == "expect"')
+    change(root, "selfhost/src/builtin_names.qq", '"assert"', '"expect"')
     expected = {sync.TM, sync.SUBLIME, highlight} | {f"{folder}/highlights.scm" for folder in sync.QUERIES}
     sync.require(set(sync.drift(root)) == expected, "Builtin changes failed to reach all syntax definitions")
     change(root, f"{tree}/grammar.js", "'packed'", "'other'")

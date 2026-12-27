@@ -11,12 +11,12 @@ pkg struct Box<T>: value T
 //             ^ definition.type
 //                 ^ definition.field
 
-enum State: ready, pending
+enum State: ready,pending
 //   ^ definition.type
 //          ^ definition.constant
-type ReadError = read|overflow
+type ReadError=read|overflow
 //   ^ definition.type
-const LIMIT = 5
+const LIMIT=5
 //    ^ definition.constant
 mut runs uint=0
 //  ^ definition.variable
@@ -32,6 +32,11 @@ extern "start" begin() uint
 Box<T>.get() T: value
 // <- reference.type
 //     ^ definition.method
+
+keep(b vec.Vec<State>) vec.Vec<State>: b as vec.Vec<State>
+//                                          ^ reference.module
+//                                              ^ reference.type
+//                                                  ^ reference.type
 
 identity<T>(item T) T: item
 // <- definition.function
