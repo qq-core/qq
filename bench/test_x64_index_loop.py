@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the rotated x86-64 latch for single-step checked slice scans."""
+"""Check x86-64 slice scan latches and bounds on shrinking inner loops."""
 import argparse
 from hashlib import sha256
 import json
@@ -44,8 +44,12 @@ main() uses io:
  print_u(high(a[..], 3, 3))
  print_u(mutate(a[..], 1, 5))
  print_u(a[1])
+ row byte[8]
+ for k..4:
+  for i..(8>>k): row[i]=(k+1) as byte
+ for i..8: print_u(row[i] as uint)
 """
-NORMAL = b"2\n1\n2\n14\n"
+NORMAL = b"2\n1\n2\n14\n4\n3\n2\n2\n1\n1\n1\n1\n"
 INSN = re.compile(r"^\s*([0-9a-f]+):\s+(?:[0-9a-f]{2}\s+)*([a-z][a-z0-9]*)\s*(.*)$", re.I)
 
 
@@ -124,7 +128,9 @@ def main():
                 assert (result.returncode, result.stdout, result.stderr) == (status, stdout, stderr), (mode, result)
             if release:
                 check_shape(exe, args.objdump)
-    print("PASS x86-64 checked slice scan latches and wraparound trap")
+    subprocess.run([args.qq, "test", "-t", "native", "selfhost/src/verify_x64_decode_test.qq"],
+                   cwd=ROOT, check=True, timeout=60)
+    print("PASS x86-64 checked slice scans, wraparound trap and shifted loop bounds")
 
 
 if __name__ == "__main__":

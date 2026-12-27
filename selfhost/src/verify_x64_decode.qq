@@ -41,6 +41,7 @@ pkg const XV_MULHI=1<<15
 pkg const XV_SCAN=1<<11
 pkg const XV_AND=2<<11
 pkg const XV_XOR63=3<<11
+pkg const XV_SHR_CL=4<<11
 // LEA also encodes a fifth source bit for the absent base.
 pkg const XV_LEA64=6|(1<<12)
 
@@ -445,6 +446,8 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
  if op==0xc0||op==0xc1||(op>=0xd0&&op <=0xd3):
   il=if op <=0xc1: 1 else: 0
   m=_dec_mrm(p,cur,end,rx);if !m.ok||m.next+il > end||(m.reg & 7)==6: return XDec{ok=false}
+  if op==0xd3&&rex_w&&m.md==3&&(m.reg&7)==5:
+   return XDec{ok=true len=m.next-off wmask=1<<m.rm val_kind=XV_SHR_CL}
   if (op==0xc1||op==0xd1)&&m.md==3&&rex_w:
    shift=if op==0xd1: 1 else: read_i8(p,m.next)&63
    if (m.reg&7)==5: return XDec{ok=true len=m.next+il-off kind=XK_SHR wmask=1<<m.rm reg=m.rm imm=shift}

@@ -1,4 +1,5 @@
-import verify_x64_decode: decode,XK_OTHER
+import verify_x64_decode: decode,XK_OTHER,XK_SHR,XMeta,XV_SHR_CL
+import verify_x64_state: XSt,eq_copy,range_add,range_exact,range_floor_one,transfer
 
 test "Win64 thread identity consumes exactly one GS load into RAX":
  code="\x90\x65\x48\x8b\x04\x25\x30\x00\x00\x00\xc3"
@@ -9,3 +10,28 @@ test "Win64 thread identity consumes exactly one GS load into RAX":
  for i..9: assert(!decode(code.ptr,1,i+1,true).ok)
  other="\x65\x48\x8b\x04\x25\x38\x00\x00\x00"
  assert(!decode(other.ptr,0,other.len,true).ok)
+
+test "x64 variable logical shift keeps only an existing unsigned upper bound":
+ code="\x49\xd3\xe9"
+ d=decode(code.ptr,0,code.len)
+ assert(d.ok&&d.len==3&&d.kind!=XK_SHR&&d.val_kind==XV_SHR_CL&&d.wmask==1<<9)
+ meta=XMeta{val=d.val_kind as u16,keep_flags=d.keep_flags}
+ st=XSt{cmp_kind=1,cmp_left=9,cmp_imm=8}
+ range_exact(&st,9,8)
+ eq_copy(&st,2,9)
+ transfer(&st,meta,d.kind,d.reg,d.wmask,d.mem_base,d.imm,false)
+ assert(st.range_valid==1<<9&&st.range_hi[9]==8&&st.range_floor_valid==0)
+ assert(st.equal[9]==0&&st.equal[2]==0&&st.cmp_kind==0)
+ range_add(&st,9,-1)
+ assert(st.range_valid==0)
+ assert(range_floor_one(&st,9,8))
+ transfer(&st,meta,d.kind,d.reg,d.wmask,d.mem_base,d.imm,false)
+ assert(st.range_valid==0&&st.range_floor_valid==0)
+
+test "x64 variable shift range proof is specific to a full width logical register shift":
+ code="\x48\xd3\xf8\x48\xd3\xe0\x48\xd3\x28\x48\xd2\xe8\x48\xd1\xe8"
+ for i..4:
+  d=decode(code.ptr,i*3,code.len)
+  assert(d.ok&&d.len==3&&d.val_kind!=XV_SHR_CL)
+ fixed=decode(code.ptr,12,code.len)
+ assert(fixed.ok&&fixed.kind==XK_SHR&&fixed.imm==1)
