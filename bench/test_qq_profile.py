@@ -1,0 +1,255 @@
+"""Replay profiler fixtures without QQ, macOS sample or a running workload."""
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from qq_profile import build, report, sampling
+
+
+DEBUG = r'''#line 7 "dir/caf\303\251.qq"
+static void qqf_1(void) {
+#line 7 "dir/caf\303\251.qq"
+qq_frame qq_here={qq_top,"walk\?","caf\303\251.qq",7};qq_top=&qq_here;
+#line 8 "dir/caf\303\251.qq"
+}
+static void qqf_2(int stop) {
+}
+'''
+C11 = '''#define _DARWIN_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#define QQ_PACKED __attribute__((packed))
+static __attribute__((malloc)) void *allocate(void) { return malloc(7); }
+static inline void qqf_1(void) {
+    void *p = allocate();
+    free(realloc(p, 16));
+}
+static void qqf_2(int stop) {
+    qqf_1();
+    if (stop) exit(0);
+}
+int main(int argc, char **argv) {
+    free(calloc(2, 3));
+    qqf_2(argc > 1);
+}
+'''
+FRAMES = {"qqf_1": dict(name="walk?", file="dir/café.qq", line=7),
+          "qqf_2": dict(name="qqf_2", file=None, line=0)}
+GRAPH = """Call graph:
+    6 Thread_1: Main
+    + 4 qqf_1  (in app)
+    + ! 3 qqf_1  (in app)
+    + !   2 slow  (in A)
+    + 1 qqf_1.cold.1  (in app)
+    4 Thread_1  DispatchQueue_5: name
+      4 qqf_1  (in app)
+        3 slow  (in B)
+    3 Thread_2: Worker
+      2 qqf_1  (in C)
+
+Total number in stack (recursive counted multiple, when >=5):
+"""
+
+
+def receipt(target, digest, *extra):
+    return dict(schema=1, target=target, compiler="0.8.20", compiler_sha256="a" * 64,
+                source_sha256="b" * 64, artifact_sha256=digest * 64, artifact_bytes=1, release=True,
+                flags=["-t", target, "--release", "-O3", *extra])
+
+
+class Mapping(unittest.TestCase):
+    def test_inline_escaped_and_synthetic(self):
+        self.assertEqual(build.symbols(iter(DEBUG.splitlines(True)), iter(C11.splitlines(True))), FRAMES)
+
+    def test_conflicting_locations_or_signatures(self):
+        for bad in (DEBUG.replace(',"caf', ',"other'), DEBUG.replace(',7};', ',9};'),
+                    DEBUG.replace('int stop', 'long stop'), DEBUG + DEBUG, DEBUG.split("static void qqf_2")[0], ''):
+            with self.subTest(debug=bad), self.assertRaises(ValueError):
+                build.symbols(bad.splitlines(), C11.splitlines())
+
+
+class Sampling(unittest.TestCase):
+    def setUp(self):
+        self.data = dict(schema=report.SCHEMA, method="macos.sample", unit="thread_samples",
+                         warnings=[], interval_ms=1, requested_seconds=2, build=receipt("native", "c"),
+                         image_uuid="61616161-6161-6161-6161-616161616161", sample_uuid_verified=True,
+                         run=dict(elapsed_ns=100, user_ns=40, system_ns=15, max_rss_bytes=20,
+                                  stdout_bytes=3, stdout_sha256="f" * 64),
+                         map_builds=[receipt("c11", "d", "-g"), receipt("c11", "e")],
+                         **sampling.parse_sample(GRAPH, "app", FRAMES))
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folded = Path(tmp.name) / "trace.folded"
+
+    def test_recursive_weights_and_repeated_threads(self):
+        r = report.rank(self.data, 20)
+        self.assertEqual((r["samples"], r["threads"]), (13, 2))
+        self.assertEqual((r["source_samples"], r["source_leaf_samples"],
+                          r["unresolved_samples"], r["empty_samples"]), (8, 3, 1, 2))
+        self.assertEqual({f["id"]: f["self_samples"] for f in r["self"]},
+                         {"qqf_1": 3, "A!slow": 2, "B!slow": 3, "C!qqf_1": 2,
+                          "qqf_1.cold.1": 1, sampling.NO_STACK: 2})
+        self.assertEqual(r["inclusive"][0]["inclusive_samples"], 8)
+
+    def test_focused_summary_keeps_descendant_paths(self):
+        out = self.folded
+        r = report.rank(self.data, 1, "walk?", out)
+        self.assertEqual((r["matched_samples"], r["samples"]), (8, 13))
+        self.assertEqual(len(r["paths"]), 1)
+        self.assertEqual(r["descendants"][0]["id"], "B!slow")
+        for module in ("A", "B"):
+            self.assertIn(f"{module}!slow", out.read_text(encoding="utf-8"))
+        self.assertEqual(sorted(int(s.rsplit(" ", 1)[1]) for s in out.read_text(encoding="utf-8").splitlines()),
+                         [1, 2, 2, 3])
+
+    def test_deep_unmapped_stack(self):
+        out = self.folded
+        r = report.rank(dict(self.data, stacks=[[["A!slow"] * 400, 13]]), 1, folded=out)
+        self.assertTrue(r["warnings"])
+        self.assertLess(len(r["paths"][0]["stack"]), 400)
+        self.assertEqual(out.read_text(encoding="utf-8").count("A!slow"), 400)
+
+    def test_invalid_graph_or_weights(self):
+        for bad in (GRAPH.split("Total")[0], GRAPH.replace("3 qqf_1", "5 qqf_1"),
+                    GRAPH.replace("+ !   2", "+ !  2"), GRAPH + GRAPH,
+                    GRAPH.replace("4 qqf_1  (in app)", "4 Thread_3")):
+            with self.subTest(graph=bad), self.assertRaises(ValueError):
+                sampling.parse_sample(bad, "app", FRAMES)
+        for stack, n in (([], 13), (["unknown"], 13), (["qqf_1"], True),
+                         (["qqf_1", sampling.NO_STACK], 13), (["qqf_1"], 12)):
+            with self.subTest(stack=stack, n=n), self.assertRaises(ValueError):
+                report.rank(dict(self.data, stacks=[[stack, n]]), 2)
+
+    def native(self, extra=""):
+        nm = ("0000000100000000 T __mh_execute_header\n"
+              "0000000100000030 t _qqf_1\n" + extra +
+              "0000000100000080 T _qqf_2\n00000001000000d0 S _data\n")
+        graph = """Load Address: 0x200000000
+Call graph:
+    8 Thread_3: Main
+    + 6 qqf_1  (in app) + 12  [0x20000003c]
+    + ! 3 qqf_2  (in app) + 0,24,...  [0x200000080,0x200000098,...]
+    + 1 qqf_1  (in app) + 12  [0x20000003c]
+    + 1 qqf_1  (in app) + 80  [0x200000080]
+
+Total number in stack
+"""
+        data = sampling.parse_sample(graph, "app", FRAMES, sampling.text_ranges(nm))
+        return dict(self.data, **data)
+
+    def test_native_offsets_grouping_and_relocation(self):
+        data = self.native()
+        r = report.rank(data, 10)
+        self.assertEqual((r["samples"], r["located_samples"], r["grouped_samples"]), (8, 4, 3))
+        self.assertEqual((r["source_samples"], r["source_leaf_samples"]), (7, 4))
+        exact, = r["sites"]
+        self.assertEqual((exact["image_offset"], exact["symbol_offset"], exact["self_samples"]),
+                         (60, 12, 4))
+        self.assertNotIn("20000003c", json.dumps(data))
+        only = report.rank(data, 10, "qqf_2")
+        self.assertEqual((only["matched_samples"], only["grouped_samples"], only["sites"]), (3, 3, []))
+        self.assertIn("qqf_1 [unverified]", data["frames"])
+        data["leaf_sites"][0][2] += 1
+        with self.assertRaises(ValueError):
+            report.rank(data, 10, folded=self.folded)
+        self.assertFalse(self.folded.exists())
+
+    def test_folded_native_names_count_once(self):
+        data = self.native("0000000100000030 t _qqf_8\n")
+        r = report.rank(data, 10)
+        self.assertEqual((r["source_samples"], r["shared_samples"]), (0, 7))
+        key, = data["shared_symbols"]
+        self.assertEqual([x["symbol"] for x in data["shared_symbols"][key]], ["qqf_1", "qqf_8"])
+        focus = report.rank(data, 1, "walk?")
+        self.assertEqual((focus["matched_samples"], focus["possible_shared_samples"]), (0, 7))
+        alias = data["shared_symbols"][key][0]
+        alias["symbol"] = None
+        with self.assertRaises(ValueError):
+            report.rank(data, 1)
+        alias["symbol"] = "qqf_1"
+        data["frames"][key].update(FRAMES["qqf_1"])
+        with self.assertRaises(ValueError):
+            report.rank(data, 1)
+
+    def test_native_bad_site_and_counts(self):
+        with self.assertRaises(ValueError):
+            sampling.text_ranges("nothing to measure")
+        for idx, value in [(0, -1), (0, True), (1, 0), (1, 1024), (2, True), (2, 77)]:
+            data = self.native()
+            data["leaf_sites"][0][idx] = value
+            with self.subTest(field=idx, value=value), self.assertRaises(ValueError):
+                report.rank(data, 1)
+
+    def test_replay_validates_frames_and_recomputes_summary(self):
+        for key, fields in (("qqf_1", dict(line=True)), ("A!slow", dict(file="spoof.qq", line=3))):
+            frames = dict(self.data["frames"])
+            frames[key] = dict(frames[key], **fields)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                report.rank(dict(self.data, frames=frames), 2)
+        data = self.native()
+        r = report.rank(dict(data, sample_resolution_pct=1, descendants=[{}]), 2)
+        self.assertNotIn("descendants", r)
+        self.assertEqual(r["sample_resolution_pct"], 12.5)
+        data["frames"]["qqf_1"]["image"] = "other"
+        with self.assertRaises(ValueError):
+            report.rank(data, 2)
+        data["frames"]["qqf_1"]["image"] = "app"
+        data["frames"]["qqf_1"]["image_end"] = 256
+        with self.assertRaises(ValueError):
+            report.rank(data, 2)
+
+    def test_image_identity(self):
+        head = "Process: app [123]\nLoad Address: 0x100\n"
+        image = head + "Binary Images:\n 0x100 - 0x1ff +app arm64 <ABCD>"
+        missing = head + "Binary images description not available"
+        self.assertEqual(sampling.image_bounds(image, "app", 123, "abcd"), (256, 256))
+        self.assertEqual(sampling.image_bounds(missing + "\n" + GRAPH, "app", 123, "abcd"), (256, None))
+        for bad in (missing, image.replace("123", "124"), image.replace("ABCD", "ABCE"),
+                    image + "\n" + image, image.replace("Address: 0x100", "Address: 0x200")):
+            with self.assertRaises(ValueError):
+                sampling.image_bounds(bad, "app", 123, "abcd")
+
+    def test_saved_receipts(self):
+        build.validate(self.data)
+        for key, bad in (("image_uuid", "bad"), ("sample_uuid_verified", 1), ("requested_seconds", 0),
+                         ("run", dict(self.data["run"], user_ns=-1))):
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                build.validate(dict(self.data, **{key: bad}))
+        for i, key, value in ((0, "source_sha256", "f" * 64), (1, "compiler_sha256", "f" * 64),
+                              (0, "flags", self.data["map_builds"][1]["flags"]),
+                              (1, "target", "native"), (1, "release", False), (0, "artifact_bytes", True)):
+            maps = list(self.data["map_builds"])
+            maps[i] = {**maps[i], key: value}
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                build.validate(dict(self.data, map_builds=maps))
+
+    def test_replay_cli(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "sample.json"
+            command = [sys.executable, "-B", Path(__file__).parent / "qq_profile/run.py",
+                       "--qq", "missing", "--report", path, "--json"]
+            path.write_text(json.dumps(self.data))
+            self.assertEqual(json.loads(subprocess.check_output(command))["samples"], 13)
+            self.data["build"]["source_sha256"] = "0" * 64
+            path.write_text(json.dumps(self.data))
+            result = subprocess.run(command, capture_output=True)
+            self.assertEqual((result.returncode, result.stdout), (1, b""))
+
+    @unittest.skipUnless(hasattr(os, "wait4"), "requires child resource accounting")
+    def test_single_child_output(self):
+        with tempfile.TemporaryDirectory() as root:
+            code = 'import sys; open(sys.argv[1], "x").close(); print("ok")'
+            cmd = [sys.executable, "-c", code, Path(root) / "once"]
+            result = sampling.run_child(cmd, Path(root) / "out")
+            self.assertEqual(result["stdout_bytes"], 3)
+            self.assertEqual(result["stdout_sha256"], hashlib.sha256(b"ok\n").hexdigest())
+
+
+if __name__ == "__main__":
+    unittest.main()
