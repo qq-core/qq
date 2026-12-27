@@ -1,0 +1,192 @@
+pkg const SUM=r"sum(s str,n uint) uint:
+ a=0
+ for i..n:
+  if i<s.len: a+=s[i] as uint
+ a
+"
+
+pkg const FULL=r"sum(s str) uint:
+ a=0
+ for i..s.len: a+=s[i] as uint
+ a
+"
+
+pkg const CHANGED=r"sum(s,t str) uint:
+ a=0
+ for i..s.len:
+  a+=s[i] as uint
+  s=t
+ a
+"
+
+pkg const GCD=r"gcd(a,b uint) uint:
+ while b!=0:
+  x=a%b
+  a=b
+  b=x
+ a
+"
+
+pkg const IF=r"branch(a,b uint) uint:
+ if b==0: return a+1
+ a/b
+"
+
+pkg const ROTATE=r"rotate(a,b,c,n uint) uint:
+ while n>0:
+  t=a; a=b; b=c; c=t; n--
+ a+10*b+100*c
+"
+
+pkg const MIX=r"mix(a,b,c uint) uint:
+ x=(a+b)*(b+c)
+ y=(a+b)*(b+c)
+ z=x+y
+ (z^a)+(b*c)
+"
+
+pkg const MASK=r"masked(a,b uint) uint: a/(b|4)+(b&255)+1
+"
+
+pkg const LAZY_ARGUMENTS=r"pick(a,b uint) uint: if b==0: a else: b+a
+left(a,b uint) uint: a
+f(s str,i,d uint) uint: i+pick(left(b=i/d,a=s[i] as uint),if i==1: d else: 0)
+"
+
+pkg const STALE_UPPER_BOUND=r"f(s str,j,i uint) uint:
+ if j>=s.len: return 0
+ a=0
+ for k..2:
+  if i<=j: a+=s[i] as uint
+  j=s.len
+ a
+"
+
+pkg const REBOUND_VIEW=r"f(s,t str,n uint) uint:
+ u=s
+ while n>0:
+  if n==2: u=t
+  n--
+ if 0<s.len: return u[0] as uint
+ 0
+"
+
+pkg const BOUND=r"f(s str,n uint) uint:
+ if n>s.len: return 0
+ a=0
+ for i..n: a+=s[i] as uint
+ a
+"
+
+pkg const IF_LE=r"f(s str,n uint) uint:
+ a=0
+ if s.len>=n:
+  for i..n: a+=s[i] as uint
+ a
+"
+
+pkg const SHIFTED=r"f(s,t str,n uint) uint:
+ if n>s.len: return 0
+ a=0
+ for i..n:
+  a+=s[i] as uint
+  s=t
+ a
+"
+
+pkg const MUTABLE=r"f(s str,n uint) uint:
+ if n>s.len: return 0
+ a=0; i=0
+ while i<n:
+  a+=s[i] as uint
+  i++; n++
+ a
+"
+
+pkg const DEAD=r"f(x,n uint) uint:
+ k=3; y=x
+ if n==0 { k=7 } else { k=3+4 }
+ for i..n:
+  if k!=7: y/=i
+  y+=k
+ y
+"
+
+pkg const LATE=r"f(x,n uint) uint:
+ k=1
+ for i..n:
+  if k==0: x/=k
+  k=i
+ x
+"
+
+pkg const SCAN=r"f(s str,n uint) uint:
+ a=0; i=0
+ while true:
+  i<s.len else return a
+  v=s[i] as uint; i++
+  if v==n: continue
+  a+=v
+"
+
+pkg const NESTED=r"f(n uint) uint:
+ a=0
+ for i..n:
+  if i==1: continue
+  j=0
+  while j<=i:
+   j++
+   if j==2: continue
+   j<4 else break
+   a=a*10+j
+  if i==3: break
+ a
+"
+
+pkg const LAST=r"f(lo,hi,d uint) uint:
+ a=0
+ for i in lo..=hi if i!=hi:
+  hi=lo
+  i!=lo else continue
+  a+=i/d
+ a
+"
+
+pkg const SAFE=r"f(s str,i uint) bool: i<s.len && (s[i] as uint)==97
+"
+
+pkg const MIXED=r"f(a,b str,i,d uint,k bool) uint:
+ t=if k: a else: b
+ (t[i] as uint)+(if d!=0: 72/d else: a[0] as uint)
+"
+
+pkg const BOTH=r"f(s,t str,b bool) uint:
+ n=s.len
+ n!=0 && n<t.len && b else return 0
+ a=(t[n] as uint)/n
+ for j..n: a+=s[j] as uint
+ a
+"
+
+pkg const EITHER=r"f(s str,i,d uint,b bool) uint:
+ if !((b && i<s.len && d>0) || (!b && s.len>i && d!=0)): return 0
+ (s[i] as uint)%d
+"
+
+pkg const INDEX_AT_END=r"f(s str,i uint) uint:
+ if i>s.len || s.len-i<1: return 0
+ a=0
+ for k..2 { a+=s[i] as uint; i=s.len }; a
+"
+
+pkg const ADVANCING_INDEX=r"f(s str,i uint) uint:
+ if i>s.len || s.len-i<2: return 0
+ a=0
+ for k..2 { a+=s[i+1] as uint; i++ }; a
+"
+
+pkg const JOINED_OFFSET_BOUNDS=r"f(s str,i uint,b bool) uint:
+ if i>s.len: return 0
+ if b { if s.len-i<3: return 0 } else { if s.len-i<2: return 0 }
+ (s[i+1] as uint)+(s[i+2] as uint)
+"

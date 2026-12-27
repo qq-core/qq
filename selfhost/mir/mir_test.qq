@@ -1,16 +1,8 @@
-import ast; import mir_source
-import mir_ir.*; import mir_replay; import mir_opt
-import mir_alloc; import mir_locations; import mir_run.*
+import ast;import mir_source
+import mir_test_sources as programs
+import mir_ir.*;import mir_replay;import mir_opt
+import mir_alloc;import mir_locations;import mir_run.*
 import mir_effects_test;import mir_owner_test;import mir_replay_ranges_test
-
-const _SUM="sum(s str,n uint) uint:\n a=0\n for i..n:\n  if i<s.len: a+=s[i] as uint\n a\n"
-const _FULL="sum(s str) uint:\n a=0\n for i..s.len: a+=s[i] as uint\n a\n"
-const _CHANGED="sum(s,t str) uint:\n a=0\n for i..s.len:\n  a+=s[i] as uint\n  s=t\n a\n"
-const _GCD="gcd(a,b uint) uint:\n while b!=0:\n  x=a%b\n  a=b\n  b=x\n a\n"
-const _IF="branch(a,b uint) uint:\n if b==0: return a+1\n a/b\n"
-const _ROTATE="rotate(a,b,c,n uint) uint:\n while n>0:\n  t=a; a=b; b=c; c=t; n--\n a+10*b+100*c\n"
-const _MIX="mix(a,b,c uint) uint:\n x=(a+b)*(b+c)\n y=(a+b)*(b+c)\n z=x+y\n (z^a)+(b*c)\n"
-const _MASK="masked(a,b uint) uint: a/(b|4)+(b&255)+1\n"
 
 _parse(src str) ?Mir uses alloc mem io:
  functions=mir_source.parse(src) else return none
@@ -18,14 +10,14 @@ _parse(src str) ?Mir uses alloc mem io:
  functions.pop()
 
 _lower(src str) Mir uses alloc mem io:
- m=_parse(src) else { io.println(src); assert(false); return Mir{} }
+ m=_parse(src) else {io.println(src);assert(false);return Mir{}}
  m
 
 _opt(m const *Mir) Mir uses alloc:
- o=mir_opt.optimize(m) else { assert(false); return Mir{} }
+ o=mir_opt.optimize(m) else {assert(false);return Mir{}}
  o
 
-struct _Sample: args const []uint, want uint, status byte
+struct _Sample: args const []uint,want uint,status byte
 
 _expect(args const []uint,want uint,status byte=DONE) _Sample:
  _Sample{=args =want =status}
@@ -33,10 +25,10 @@ _expect(args const []uint,want uint,status byte=DONE) _Sample:
 // Keep one immutable plan for all arguments at each register budget.
 _check_all(m const *Mir,samples const []_Sample) uses alloc:
  for r in [0,1,2,4,9]:
-  plan=mir_alloc.allocate(m,r) else { assert(false); return }
+  plan=mir_alloc.allocate(m,r) else {assert(false);return}
   for ex in samples:
    got=run(m,&plan,ex.args,["abc","xyz","","a"],128)
-   assert(got.status==ex.status && got.value==ex.want)
+   assert(got.status==ex.status&&got.value==ex.want)
 
 _check(m const *Mir,args const []uint,want uint,status byte) uses alloc:
  _check_all(m,[_expect(args,want,status)])
@@ -54,25 +46,23 @@ _case(src str,args const []uint,want uint,status byte=DONE) uses alloc mem io:
  _cases(src,[_expect(args,want,status)])
 
 test "execute checked scalar CFGs before and after optimization under pressure":
- _cases(_SUM,[_expect([0,9],294),_expect([1,0],0)])
- _cases(_GCD,[_expect([1071,462],21),_expect([7,0],7)])
- _cases(_IF,[_expect([~0,0],0),_expect([13,3],4)])
- _case(_ROTATE,[1,2,3,10],132)
- _case(_MASK,[36,0],10)
- _case(_MIX,[2,3,4],80)
+ _cases(programs.SUM,[_expect([0,9],294),_expect([1,0],0)])
+ _cases(programs.GCD,[_expect([1071,462],21),_expect([7,0],7)])
+ _cases(programs.IF,[_expect([~0,0],0),_expect([13,3],4)])
+ _case(programs.ROTATE,[1,2,3,10],132)
+ _case(programs.MASK,[36,0],10)
+ _case(programs.MIX,[2,3,4],80)
  _case("loop(n uint) uint { a=0; for i..n { n=0; a+=i }; a }\n",[10],45)
  _case("choose(x,y uint) uint { if x<y { x=y+1 } else { x-=y }; x }\n",[2,7],8)
 
 test "inlining preserves argument traps and local bindings across lazy calls":
- src="pick(a,b uint) uint: if b==0: a else: b+a\nleft(a,b uint) uint: a\nf(s str,i,d uint) uint: i+pick(left(b=i/d,a=s[i] as uint),if i==1: d else: 0)\n"
- fs=mir_source.parse(src) else { assert(false); return }
+ fs=mir_source.parse(programs.LAZY_ARGUMENTS) else {assert(false);return}
  use m=_opt(&fs[2])
- for p in [&fs[2],&m]:
-  _check_all(p,[
-   _expect([0,3,0],0,DIV_ZERO),
-   _expect([0,3,2],0,BOUNDS),
-   _expect([0,1,5],104,DONE),
-   _expect([0,2,5],101,DONE)])
+ _check_pair(&fs[2],&m,[
+  _expect([0,3,0],0,DIV_ZERO),
+  _expect([0,3,2],0,BOUNDS),
+  _expect([0,1,5],104,DONE),
+  _expect([0,2,5],101,DONE)])
  assert(mir_source.parse("again(x uint) uint: again(x)\n")==none)
  assert(mir_source.parse("twice(x uint) uint: each(x)+each(x)\neach(x uint) uint: twice(x)\n")==none)
 
@@ -109,21 +99,21 @@ test "strict bound witnesses preserve remainder traps and are revoked on back ed
  use o=_opt(&m)
  assert(o.code[_find(&o,INDEX)].proof==GUARD)
  _check_pair(&m,&o,[_expect([0,5,2],99),_expect([0,6,1],0),_expect([2,5,0],0,DIV_ZERO)])
- use loop=_lower("f(s str,j,i uint) uint:\n if j>=s.len: return 0\n a=0\n for k..2:\n  if i<=j: a+=s[i] as uint\n  j=s.len\n a\n")
+ use loop=_lower(programs.STALE_UPPER_BOUND)
  use revoked=_opt(&loop)
  assert(revoked.code[_find(&revoked,INDEX)].proof==CHECKED)
  _check_pair(&loop,&revoked,[_expect([0,1,3],0,BOUNDS),_expect([0,1,1],196),_expect([2,0,0],0)])
 
 test "guard witnesses bind both operands and the actual branch direction":
- for src in [_SUM,_GCD,_IF]:
+ for src in [programs.SUM,programs.GCD,programs.IF]:
   use m=_lower(src)
   use o=_opt(&m)
-  id=_find(&o,if src==_SUM: INDEX elif src==_GCD: ast.BO_REM else: ast.BO_DIV)
+  id=_find(&o,if src==programs.SUM: INDEX elif src==programs.GCD: ast.BO_REM else: ast.BO_DIV)
   assert(o.code[id].proof==GUARD)
   o.code[id].proof=RANGE
   assert(mir_replay.verify(&o)==none)
   o.code[id].proof=GUARD
-  if src==_SUM:
+  if src==programs.SUM:
    cmp=_find(&o,ast.BO_LT)
    for j in cmp+1..o.code.len:
     if o.code[j].op==ast.BO_LT: cmp=j
@@ -138,20 +128,20 @@ test "guard witnesses bind both operands and the actual branch direction":
  assert(mir_replay.verify(&o)==none)
 
 test "a length equality survives only when all edges transport the same view":
- use m=_lower(_FULL)
+ use m=_lower(programs.FULL)
  use o=_opt(&m)
  _check_pair(&m,&o,[_expect([0],294)])
  use again=_opt(&o)
  assert(again.code[_find(&again,INDEX)].proof==GUARD)
  // Replace only the length argument on the loop back edge with a
  // different number. Types and dominance still hold, the equality fails.
- back=o.blocks[2].term.yes; head=o.blocks[back.target]
+ back=o.blocks[2].term.yes;head=o.blocks[back.target]
  changed=false
  for i..back.count:
   if o.code[head.first+i].proof==LEN_OF:
-   o.args[back.first+i]=_find(&o,INDEX); changed=true
- assert(changed && mir_replay.verify(&o)==none)
- use stale=_lower(_CHANGED)
+   o.args[back.first+i]=_find(&o,INDEX);changed=true
+ assert(changed&&mir_replay.verify(&o)==none)
+ use stale=_lower(programs.CHANGED)
  use safe=_opt(&stale)
  _check_pair(&stale,&safe,[_expect([0,2],0,BOUNDS)])
  idx=_find(&safe,INDEX)
@@ -160,7 +150,7 @@ test "a length equality survives only when all edges transport the same view":
  assert(mir_replay.verify(&safe)==none)
 
 test "known bits and intervals lose unsupported witnesses after a rewrite":
- use m=_lower(_MASK)
+ use m=_lower(programs.MASK)
  use o=_opt(&m)
  div=_find(&o,ast.BO_DIV)
  assert(o.code[div].proof==RANGE)
@@ -177,7 +167,7 @@ test "known bits and intervals lose unsupported witnesses after a rewrite":
 test "modular carry and masked shift proofs survive wrap but reject stale divisors":
  use m=_lower("f(x,y uint) uint: x/((y<<65)+1)\n")
  use o=_opt(&m)
- div=_find(&o,ast.BO_DIV); shift=_find(&o,ast.BO_SHL)
+ div=_find(&o,ast.BO_DIV);shift=_find(&o,ast.BO_SHL)
  assert(o.code[div].proof==RANGE)
  _check(&o,[~0,~0],1,DONE)
  // A shift of 64 keeps all bits. MAX plus one now produces zero.
@@ -202,7 +192,7 @@ test "unsigned power divisors and literal shifts preserve masked counts and disc
  use again=_opt(&o)
  _check(&again,[~0,64],(~0)+(~0>>1)+(~0>>3)+7+(~0)+(~0>>1)+1,DONE)
  for op in [LOW_BITS,SHR_IMM]:
-  i=_find(&o,op); n=o.code[i].y
+  i=_find(&o,op);n=o.code[i].y
   for bad in [0,64,~0]:
    o.code[i].y=bad
    assert(mir_replay.verify(&o)==none)
@@ -216,8 +206,8 @@ test "unsigned power divisors and literal shifts preserve masked counts and disc
 test "a successful remainder bounds the index and refines only its own divisor":
  use m=_lower("f(s str,i uint) uint: (s[i%s.len] as uint)+i/s.len\n")
  use o=_opt(&m)
- rem=_find(&o,ast.BO_REM); div=_find(&o,ast.BO_DIV); idx=_find(&o,INDEX)
- assert(o.code[rem].proof==CHECKED && o.code[div].proof==RANGE && o.code[idx].proof==GUARD)
+ rem=_find(&o,ast.BO_REM);div=_find(&o,ast.BO_DIV);idx=_find(&o,INDEX)
+ assert(o.code[rem].proof==CHECKED&&o.code[div].proof==RANGE&&o.code[idx].proof==GUARD)
  _check_all(&o,[_expect([0,7],100,DONE),_expect([2,7],0,DIV_ZERO)])
  o.code[rem].proof=RANGE
  assert(mir_replay.verify(&o)==none)
@@ -232,7 +222,7 @@ test "a successful remainder bounds the index and refines only its own divisor":
 test "last-use spill slots and repeated operands need one home":
  use m=_lower("f(x uint) uint:\n y=x+x\n y*y\n")
  for budget in [0,64]:
-  p=mir_alloc.allocate(&m,budget) else { assert(false); return }
+  p=mir_alloc.allocate(&m,budget) else {assert(false);return}
   assert(mir_locations.valid(&m,&p))
   assert(p.regs+p.slots==1)
  _check(&m,[7],196,DONE)
@@ -246,24 +236,24 @@ test "loop parameters share a name only while both incoming values agree":
  use changed=_lower("f(x,n uint) uint:\n y=x\n while n>0:\n  if n==2: y++\n  n--\n x+y\n")
  use r=_opt(&changed)
  _check_all(&r,[_expect([17,1],34,DONE),_expect([17,4],35,DONE)])
- _case("f(s,t str,n uint) uint:\n u=s\n while n>0:\n  if n==2: u=t\n  n--\n if 0<s.len: return u[0] as uint\n 0\n",[0,2,3],0,BOUNDS)
+ _case(programs.REBOUND_VIEW,[0,2,3],0,BOUNDS)
 
 test "dead phi cycles, CSE, split spills and parallel copy cycles":
- use m=_lower(_MIX)
+ use m=_lower(programs.MIX)
  use o=_opt(&m)
  assert(o.code.len+3<=m.code.len)
- p=mir_alloc.allocate(&o,1) else { assert(false); return }
- assert(mir_locations.valid(&o,&p) && p.slots>0)
+ p=mir_alloc.allocate(&o,1) else {assert(false);return}
+ assert(mir_locations.valid(&o,&p)&&p.slots>0)
  save=ABSENT
  for i,s in p.steps:
   if s.save!=ABSENT: save=i
  assert(save!=ABSENT)
  p.steps[save].save=ABSENT
  assert(!mir_locations.valid(&o,&p))
- use loop=_lower(_ROTATE)
+ use loop=_lower(programs.ROTATE)
  use opt=_opt(&loop)
  assert(opt.code.len<loop.code.len)
- cycle=mir_alloc.allocate(&opt,8) else { assert(false); return }
+ cycle=mir_alloc.allocate(&opt,8) else {assert(false);return}
  assert(mir_locations.valid(&opt,&cycle))
  temp=ABSENT
  for i,mv in cycle.moves:
@@ -273,7 +263,7 @@ test "dead phi cycles, CSE, split spills and parallel copy cycles":
  assert(!mir_locations.valid(&opt,&cycle))
 
 test "invalid arenas, stale IDs and malformed exits fail before allocation":
- use m=_lower(_GCD)
+ use m=_lower(programs.GCD)
  n=m.blocks.len
  m.blocks[0].term.yes.target=n
  assert(mir_replay.verify(&m)==none)
@@ -281,20 +271,15 @@ test "invalid arenas, stale IDs and malformed exits fail before allocation":
  assert(mir_replay.verify(&m)!=none)
  m.blocks[0].term.yes.count=~0
  assert(mir_replay.verify(&m)==none)
- use branch=_lower(_IF)
+ use branch=_lower(programs.IF)
  cmp=_find(&branch,ast.BO_EQ)
  branch.code[cmp].x=cmp
  assert(mir_replay.verify(&branch)==none)
  assert(mir_opt.optimize(&branch)==none)
  assert(mir_alloc.allocate(&branch,4)==none)
 
-const _BOUND="f(s str,n uint) uint:\n if n>s.len: return 0\n a=0\n for i..n: a+=s[i] as uint\n a\n"
-const _IF_LE="f(s str,n uint) uint:\n a=0\n if s.len>=n:\n  for i..n: a+=s[i] as uint\n a\n"
-const _SHIFTED="f(s,t str,n uint) uint:\n if n>s.len: return 0\n a=0\n for i..n:\n  a+=s[i] as uint\n  s=t\n a\n"
-const _MUTABLE="f(s str,n uint) uint:\n if n>s.len: return 0\n a=0; i=0\n while i<n:\n  a+=s[i] as uint\n  i++; n++\n a\n"
-
 test "a guarded limit keeps its bound on every incoming edge":
- for src in [_BOUND,_IF_LE]:
+ for src in [programs.BOUND,programs.IF_LE]:
   use m=_lower(src)
   use o=_opt(&m)
   _check_pair(&m,&o,[_expect([0,2],195),_expect([0,3],294),_expect([0,~0],0)])
@@ -304,63 +289,56 @@ test "a guarded limit keeps its bound on every incoming edge":
   for j..idx:
    if o.code[j].op==ast.BO_LT: o.code[j].op=ast.BO_LE
   assert(mir_replay.verify(&o)==none)
- for src in [_SHIFTED,_MUTABLE]:
+ for src in [programs.SHIFTED,programs.MUTABLE]:
   use m=_lower(src)
   use o=_opt(&m)
-  if src==_SHIFTED: _check_pair(&m,&o,[_expect([0,2,3],0,BOUNDS)])
+  if src==programs.SHIFTED: _check_pair(&m,&o,[_expect([0,2,3],0,BOUNDS)])
   else: _check_pair(&m,&o,[_expect([0,1],0,BOUNDS)])
   idx=_find(&o,INDEX)
   assert(o.code[idx].proof==CHECKED)
   o.code[idx].proof=GUARD
   assert(mir_replay.verify(&o)==none)
 
-const _DEAD="f(x,n uint) uint:\n k=3; y=x\n if n==0 { k=7 } else { k=3+4 }\n for i..n:\n  if k!=7: y/=i\n  y+=k\n y\n"
-const _LATE="f(x,n uint) uint:\n k=1\n for i..n:\n  if k==0: x/=k\n  k=i\n x\n"
-
 test "executable edges refine constants and reopen an initially dead loop arm":
- use m=_lower(_DEAD)
+ use m=_lower(programs.DEAD)
  use o=_opt(&m)
  _check_pair(&m,&o,[_expect([1,0],1),_expect([~0,5],34)])
  assert(o.blocks.len<m.blocks.len)
  for v in o.code: assert(v.op!=ast.BO_DIV)
- _cases(_LATE,[_expect([8,1],8),_expect([8,2],0,DIV_ZERO)])
+ _cases(programs.LATE,[_expect([8,1],8),_expect([8,2],0,DIV_ZERO)])
 
 test "thread parameter permutations without discarding observable branch conditions":
  same="f(x,y uint) uint { if x/y==0 { x=y } else { x=y }; x }\n"
  use m=_lower(same)
  use o=_opt(&m)
  _check_pair(&m,&o,[_expect([13,0],0,DIV_ZERO),_expect([13,7],7)])
- assert(o.blocks.len==2 && o.blocks[0].term.kind==JUMP)
+ assert(o.blocks.len==2&&o.blocks[0].term.kind==JUMP)
  for v in o.code: assert(v.op!=ast.BO_EQ)
  permute="f(x,y uint,b bool) uint { if b { t=x; x=y; y=t }; x-y }\n"
  _cases(permute,[_expect([9,3,0],6),_expect([9,3,1],~5)])
 
-const _SCAN="f(s str,n uint) uint:\n a=0; i=0\n while true:\n  i<s.len else return a\n  v=s[i] as uint; i++\n  if v==n: continue\n  a+=v\n"
-const _NESTED="f(n uint) uint:\n a=0\n for i..n:\n  if i==1: continue\n  j=0\n  while j<=i:\n   j++\n   if j==2: continue\n   j<4 else break\n   a=a*10+j\n  if i==3: break\n a\n"
-const _LAST="f(lo,hi,d uint) uint:\n a=0\n for i in lo..=hi if i!=hi:\n  hi=lo\n  i!=lo else continue\n  a+=i/d\n a\n"
-
-test "loop exits transport only enclosing bindings and skip untaken traps":
- _cases(_NESTED,[_expect([7],11313),_expect([2],1)])
- _cases(_LAST,[
-  _expect([~2,~0,1],~2),
-  _expect([~0,~0,0],0),
-  _expect([1,0,0],0),
-  _expect([3,5,0],0,DIV_ZERO)])
- _case("f(n uint) uint { while true { if n==0: return 1; continue } }\n",[2],0,LIMIT)
- use m=_lower(_SCAN)
+_check_strict_index(src str,samples const []_Sample) uses alloc mem io:
+ use m=_lower(src)
  use o=_opt(&m)
- _check_pair(&m,&o,[_expect([0,98],196),_expect([2,0],0)])
+ _check_pair(&m,&o,samples)
  idx=_find(&o,INDEX)
  assert(o.code[idx].proof==GUARD)
  guard=_find(&o,ast.BO_LT)
  o.code[guard].op=ast.BO_LE
  assert(mir_replay.verify(&o)==none)
 
-const _SAFE="f(s str,i uint) bool: i<s.len && (s[i] as uint)==97\n"
-const _MIXED="f(a,b str,i,d uint,k bool) uint:\n t=if k: a else: b\n (t[i] as uint)+(if d!=0: 72/d else: a[0] as uint)\n"
+test "loop exits transport only enclosing bindings and skip untaken traps":
+ _cases(programs.NESTED,[_expect([7],11313),_expect([2],1)])
+ _cases(programs.LAST,[
+  _expect([~2,~0,1],~2),
+  _expect([~0,~0,0],0),
+  _expect([1,0,0],0),
+  _expect([3,5,0],0,DIV_ZERO)])
+ _case("f(n uint) uint { while true { if n==0: return 1; continue } }\n",[2],0,LIMIT)
+ _check_strict_index(programs.SCAN,[_expect([0,98],196),_expect([2,0],0)])
 
 test "lazy branches carry partial expressions across block boundaries":
- _cases(_MIXED,[
+ _cases(programs.MIXED,[
   _expect([0,2,1,3,1],122),
   _expect([0,1,0,0,0],217),
   _expect([0,2,0,0,0],0,BOUNDS)])
@@ -368,29 +346,19 @@ test "lazy branches carry partial expressions across block boundaries":
  _case("f(x,y uint) bool: !(x==0 || (y/x)>0)\n",[0,1],0)
  _case("f(x,y uint) uint { while x!=0&&y/x<4: x--; ~x }\n",[3,0],~0)
  _case("f(x,n uint) uint { a=0; for i in x..(if n==0: 1 else: 8/n): a+=i; a }\n",[2,2],5)
- use m=_lower(_SAFE)
- use o=_opt(&m)
- _check_pair(&m,&o,[_expect([0,0],1),_expect([2,~0],0)])
- index=_find(&o,INDEX)
- assert(o.code[index].proof==GUARD)
- guard=_find(&o,ast.BO_LT)
- o.code[guard].op=ast.BO_LE
- assert(mir_replay.verify(&o)==none)
-
-const _BOTH="f(s,t str,b bool) uint:\n n=s.len\n n!=0 && n<t.len && b else return 0\n a=(t[n] as uint)/n\n for j..n: a+=s[j] as uint\n a\n"
-const _EITHER="f(s str,i,d uint,b bool) uint:\n if !((b && i<s.len && d>0) || (!b && s.len>i && d!=0)): return 0\n (s[i] as uint)%d\n"
+ _check_strict_index(programs.SAFE,[_expect([0,0],1),_expect([2,~0],0)])
 
 test "compound guards keep independent length, strict index and divisor facts":
- use m=_lower(_BOTH)
+ use m=_lower(programs.BOTH)
  use o=_opt(&m)
  _check_pair(&m,&o,[_expect([2,1,1],0),_expect([3,0,1],195),_expect([0,1,1],0)])
  for v in o.code:
   if can_trap(v.op): assert(v.proof==GUARD)
  n=o.code[_find(&o,ast.BO_DIV)].y
- assert(o.code[n].proof==LEN_OF && o.code[n].nonzero && o.code[n].y!=0)
+ assert(o.code[n].proof==LEN_OF&&o.code[n].nonzero&&o.code[n].y!=0)
  o.code[n].y=o.code[n].x+1
  assert(mir_replay.verify(&o)==none)
- use pair=_lower(_EITHER)
+ use pair=_lower(programs.EITHER)
  use join=_opt(&pair)
  _check_pair(&pair,&join,[_expect([0,1,9,0],8),_expect([0,1,9,1],8),_expect([2,0,0,0],0)])
  for v in join.code:
@@ -439,7 +407,7 @@ test "remaining length cannot change the view or survive a missing bound":
   _check_pair(&m,&o,[_expect([0,3,if k==0: 4 else: 3,0],0,BOUNDS)])
   o.code[idx].proof=GUARD
   assert(mir_replay.verify(&o)==none)
- use loop=_lower("f(s str,i uint) uint:\n if i>s.len || s.len-i<1: return 0\n a=0\n for k..2 { a+=s[i] as uint; i=s.len }; a\n")
+ use loop=_lower(programs.INDEX_AT_END)
  use o=_opt(&loop)
  assert(o.code[_find(&o,INDEX)].proof==CHECKED)
  _check_pair(&loop,&o,[_expect([0,0],0,BOUNDS),_expect([0,3],0)])
@@ -449,11 +417,11 @@ test "remaining length covers both operand orders up to the last byte":
   use src=f"f(s str,i uint) uint:\n if i>s.len || {guard}: return 0\n s[i+2] as uint\n"
   use m=_lower(src.as_str())
   use o=_opt(&m)
-  idx=_find(&o,INDEX); add=o.code[idx].y
+  idx=_find(&o,INDEX);add=o.code[idx].y
   assert(o.code[idx].proof==GUARD)
   _check_pair(&m,&o,[_expect([0,0],99),_expect([0,1],0),_expect([2,0],0),_expect([0,~0],0)])
-  a=o.code[add].x; b=o.code[add].y
-  o.code[add].x=b; o.code[add].y=a
+  a=o.code[add].x;b=o.code[add].y
+  o.code[add].x=b;o.code[add].y=a
   assert(mir_replay.verify(&o)!=none)
   lit=if o.code[a].op==LIT: a else: b
   base=if lit==a: b else: a
@@ -473,17 +441,17 @@ test "different views and back edges keep their shifted index checks":
  for id..o.code.len:
   v=o.code[id]
   if v.op!=INDEX: continue
-  if v.proof==GUARD { guards++; continue }
+  if v.proof==GUARD {guards++;continue}
   o.code[id].proof=GUARD
   assert(mir_replay.verify(&o)==none)
   o.code[id].proof=CHECKED
  assert(guards==1)
  _check_pair(&pair,&o,[_expect([0,1,1],221),_expect([0,3,1],0,BOUNDS)])
- use loop=_lower("f(s str,i uint) uint:\n if i>s.len || s.len-i<2: return 0\n a=0\n for k..2 { a+=s[i+1] as uint; i++ }; a\n")
+ use loop=_lower(programs.ADVANCING_INDEX)
  use varied=_opt(&loop)
  assert(varied.code[_find(&varied,INDEX)].proof==CHECKED)
  _check_pair(&loop,&varied,[_expect([0,0],197),_expect([0,1],0,BOUNDS),_expect([0,~0],0)])
- use split=_lower("f(s str,i uint,b bool) uint:\n if i>s.len: return 0\n if b { if s.len-i<3: return 0 } else { if s.len-i<2: return 0 }\n (s[i+1] as uint)+(s[i+2] as uint)\n")
+ use split=_lower(programs.JOINED_OFFSET_BOUNDS)
  use join=_opt(&split)
  assert(join.code[_find(&join,INDEX)].proof==GUARD)
  _check_pair(&split,&join,[_expect([0,0,1],197),_expect([0,1,1],0),_expect([0,1,0],0,BOUNDS)])
