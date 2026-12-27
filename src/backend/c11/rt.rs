@@ -113,8 +113,7 @@ pub(crate) fn rt_helper_name(func: RuntimeFn) -> &'static str {
 // Compare bytes as written. Windows text mode would insert CR before each LF.
 pub(super) const REPORT_STDIO: &str = "#ifdef _WIN32
  if (_setmode(_fileno(stdout), _O_BINARY) == -1 || _setmode(_fileno(stderr), _O_BINARY) == -1) return 2;
-#endif
-";
+#endif\n";
 
 pub(super) fn emit_entry_error(s: &mut String, prog: &MirProgram, fid: crate::types::FnId, pad: &str) {
     use std::fmt::Write;
@@ -155,7 +154,8 @@ pub(crate) fn emit_rt_helpers(s: &mut String, u: &Used, report_mode: bool, libra
  if (fd > INT32_MAX) return UINT64_MAX; if (!n) return 0; ssize_t r;
  do { r = read((int)fd, (void*)(uintptr_t)p, (size_t)n); } while (r < 0 && errno == EINTR); return (uint64_t)qq_fd_result(r); }\n"),
         (u.has(OpenFd), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_open_fd.qq"))),
-        (u.has(OpenFd), "static uint64_t qq_open_fd(uint64_t p, uint64_t n, uint64_t fl, uint64_t m) { int of = qq_open_flags(fl); return of < 0 ? UINT64_MAX : (uint64_t)qq_open_path(qq_cstr(p, n), of, m); }\n"),
+        (u.has(OpenFd), "static uint64_t qq_open_fd(uint64_t p, uint64_t n, uint64_t fl, uint64_t m) { int of = \
+            qq_open_flags(fl); return of < 0 ? UINT64_MAX : (uint64_t)qq_open_path(qq_cstr(p, n), of, m); }\n"),
         (u.has(FileSize), "static uint64_t qq_file_size(uint64_t fd) { if (fd > INT32_MAX) return UINT64_MAX; struct stat st; if (fstat((int)fd, &st) != 0 || !S_ISREG(st.st_mode)) return UINT64_MAX; return (uint64_t)(int64_t)st.st_size; }\n"),
         (u.has(TruncateFd), "static uint64_t qq_truncate_fd(uint64_t fd, uint64_t n) { if (fd > INT32_MAX || n > INT64_MAX) return UINT64_MAX;\n#ifdef _WIN32\n return _chsize_s((int)fd, (int64_t)n) ? UINT64_MAX : 0;\n#else\n if ((uint64_t)(off_t)n != n) return UINT64_MAX; int r; do { r = ftruncate((int)fd, (off_t)n); } while (r < 0 && errno == EINTR); return (uint64_t)r;\n#endif\n}\n"),
         (u.has(FileSync), "static uint64_t qq_file_sync(uint64_t fd, uint64_t data_only) { if (fd > INT32_MAX) return UINT64_MAX; int r; do {\n#if defined(_WIN32)\n r = _commit((int)fd);\n#elif defined(__linux__) || defined(__FreeBSD__)\n r = data_only ? fdatasync((int)fd) : fsync((int)fd);\n#else\n (void)data_only; r = fsync((int)fd);\n#endif\n } while (r < 0 && errno == EINTR); return (uint64_t)(int64_t)r; }\n"),
