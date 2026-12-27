@@ -1,7 +1,7 @@
 /// Direct-AArch64 optimization passes: magic div/rem, strength reduction, ror, cmp-branch fusion,
 /// loop inversion helpers, direct + additive tail-recursion elimination, indexed ldr/str, and (f)madd.
 
-import a64_gen.*; import a64_opt15; import a64_reg.*; import ast.*; import a64_scalar
+import a64_gen.*;import a64_opt15;import a64_reg.*;import ast.*;import a64_scalar
 struct BrFix: idx, cc, reg uint
 struct IdxRef: ok bool, br, ir uint
 
@@ -36,7 +36,7 @@ pkg lhs_reg(g *AGen, eid uint, reg uint=0) uint:
  a64_expr.emit_val(g,eid,0)
  0
 
-int_cc(op uint, sg bool) uint: a64_scalar.int_cc(op, sg)
+int_cc(op uint,sg bool) uint: a64_scalar.int_cc(op,sg)
 fp_cc(op uint) uint: if op == BO_EQ: a64_asm.CC_EQ elif op == BO_NE: a64_asm.CC_NE elif op == BO_LT: a64_asm.CC_MI elif op == BO_LE: a64_asm.CC_LS elif op == BO_GT: a64_asm.CC_GT else: a64_asm.CC_GE
 _alu_enc(op uint) uint: a64_scalar.shifted_enc(op)
 

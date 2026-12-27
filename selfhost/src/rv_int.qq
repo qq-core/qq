@@ -8,7 +8,7 @@ pkg swap_cmp(op uint) uint:
  elif op == BO_GE: BO_LE
  else: op
 
-cmp_br_f3(op uint, sg, on_true bool) (uint, bool):
+cmp_br_f3(op uint,sg,on_true bool) (uint,bool):
  sw = op == BO_GT || op == BO_LE
  f3 =
   if op == BO_EQ: BR_EQ
@@ -22,26 +22,26 @@ pkg shift_high32(g *RGen, op, rd, lr uint, sg bool) uses alloc:
  if op == BO_SHR && sg: g.a.srai(rd, lr, 31) else: g.a.addi(rd, ZERO, 0)
 
 /// Emit the raw instruction sequence for integer register operands.
-emit_reg_rr(a *Asm, op, rd, lr, rr uint, sg bool) bool uses alloc:
- if op in BO_LT, BO_LE, BO_GT, BO_GE:
-  sw = op in BO_LE, BO_GT
-  x = if sw: rr else: lr; y = if sw: lr else: rr
-  if sg: a.slt(rd, x, y) else: a.sltu(rd, x, y)
-  if op in BO_LE, BO_GE: a.xori(rd, rd, 1)
+emit_reg_rr(a *Asm,op,rd,lr,rr uint,sg bool) bool uses alloc:
+ if op in BO_LT,BO_LE,BO_GT,BO_GE:
+  sw=op in BO_LE,BO_GT
+  x=if sw: rr else: lr;y=if sw: lr else: rr
+  if sg: a.slt(rd,x,y) else: a.sltu(rd,x,y)
+  if op in BO_LE,BO_GE: a.xori(rd,rd,1)
   return true
  match op:
   BO_EQ {a.sub(rd,lr,rr);a.seqz(rd,rd)}
   BO_NE {a.sub(rd,lr,rr);a.snez(rd,rd)}
-  BO_ADD: a.add(rd, lr, rr)
-  BO_SUB: a.sub(rd, lr, rr)
-  BO_MUL: a.mul(rd, lr, rr)
-  BO_AND: a.and_(rd, lr, rr)
-  BO_OR: a.or_(rd, lr, rr)
-  BO_XOR: a.xor_(rd, lr, rr)
-  BO_SHL: a.sll(rd, lr, rr)
-  BO_SHR { if sg: a.sra(rd, lr, rr) else: a.srl(rd, lr, rr) }
-  BO_DIV { if sg: a.div(rd, lr, rr) else: a.divu(rd, lr, rr) }
-  BO_REM { if sg: a.rem(rd, lr, rr) else: a.remu(rd, lr, rr) }
+  BO_ADD: a.add(rd,lr,rr)
+  BO_SUB: a.sub(rd,lr,rr)
+  BO_MUL: a.mul(rd,lr,rr)
+  BO_AND: a.and_(rd,lr,rr)
+  BO_OR: a.or_(rd,lr,rr)
+  BO_XOR: a.xor_(rd,lr,rr)
+  BO_SHL: a.sll(rd,lr,rr)
+  BO_SHR {if sg: a.sra(rd,lr,rr) else: a.srl(rd,lr,rr)}
+  BO_DIV {if sg: a.div(rd,lr,rr) else: a.divu(rd,lr,rr)}
+  BO_REM {if sg: a.rem(rd,lr,rr) else: a.remu(rd,lr,rr)}
   _: return false
  true
 
@@ -56,11 +56,11 @@ emit_imm(a *Asm,code,rd,src uint) uses alloc: a.emit(code|((rd&31)<<7)|((src&31)
 pkg emit_int_rr(g *RGen, op, ty, rd, lr, rr uint) uses alloc:
  sg = g.sm.is_signed(ty)
  // RV32 consumes only the low five bits. Save bit 5 before rd can overwrite rr.
- rv32_shift = !g.a.rv64 && (op in BO_SHL, BO_SHR)
- if rv32_shift: g.a.andi(T2, rr, 32)
- if op in BO_DIV, BO_REM: trap_if(g, BR_EQ, rr, ZERO, 0x10)
- _= emit_reg_rr(&g.a, op, rd, lr, rr, sg)
+ rv32_shift=!g.a.rv64&&(op in BO_SHL,BO_SHR)
+ if rv32_shift: g.a.andi(T2,rr,32)
+ if op in BO_DIV,BO_REM: trap_if(g,BR_EQ,rr,ZERO,0x10)
+ _=emit_reg_rr(&g.a,op,rd,lr,rr,sg)
  if rv32_shift:
-  g.a.bcc(BR_EQ, T2, ZERO, 2)
-  shift_high32(g, op, rd, rd, sg)
- if !is_cmp(op): norm_reg(g, rd, ty)
+  g.a.bcc(BR_EQ,T2,ZERO,2)
+  shift_high32(g,op,rd,rd,sg)
+ if !is_cmp(op): norm_reg(g,rd,ty)

@@ -1,6 +1,6 @@
 /// AArch64 expression, lvalue, coercion, cast, and binary-op emission.
 
-import a64_gen.*; import a64_opt15; import ast.*; import tys.*; import a64_div_pair; import a64_scalar
+import a64_gen.*;import a64_opt15;import ast.*;import tys.*;import a64_div_pair;import a64_scalar
 is_addr(g *AGen, eid uint) bool uses mem:
  ex = g.sm.ctx.exprs[eid]; k = ex.kind; ei = g.sm.einfo[eid]
  if k == EK_CAST && ei.ty == g.sm.einfo[ex.b].ty: return is_addr(g, ex.b)
