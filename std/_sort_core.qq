@@ -175,10 +175,13 @@ pkg cmp_str(a,b str) int:
 _key<T,K>(s const []T,i uint,key Fn(const *T) K) K: key(&s[i])
 
 _cmp<T,K>(s const []T,i,j uint,key Fn(const *T) K,cmp Fn(K,K) int) int:
- a=&s[i];b=&s[j]
- if K.kind=="ptr": cmp(a,b)
- elif K.kind=="str": cmp_str(key(a),key(b))
- else: cmp(key(a),key(b))
+ if K.kind=="ptr"||K.kind=="str":
+  a=&s[i];b=&s[j]
+  if K.kind=="ptr": cmp(a,b)
+  else: cmp_str(key(a),key(b))
+ else:
+  x=key(&s[i]);y=key(&s[j])
+  cmp(x,y)
 
 _median<T,K>(s const []T,i,j,k uint,key Fn(const *T) K,cmp Fn(K,K) int) uint:
  lt=_cmp<T,K>(s,i,j,key,cmp)<0

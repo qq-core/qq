@@ -1,0 +1,14 @@
+import std/vec
+
+struct Row: key,tag uint
+struct Counter: calls uint
+
+test "sort by scalar keys with a separate mutable capture":
+ rows=vec.new<Row>()
+ for i..257: rows.push(Row{key=i*17%257 tag=i})
+ observed=Counter{}
+ stats=&observed
+ rows.sort_by_key(|row| {stats.calls++;row.key})
+ assert(observed.calls!=0)
+ for i..rows.len:
+  assert(rows[i].key==i&&rows[i].tag*17%257==i)
