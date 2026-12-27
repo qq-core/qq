@@ -1,7 +1,9 @@
-use crate::ast::{AssignOp, BinOp, Expr, ExprId, GuardAction, Stmt, StmtId};
+mod operators;
+
+use crate::ast::{AssignOp, Expr, ExprId, GuardAction, Stmt, StmtId};
 use crate::check::{ExprRes, implicit::Binding};
 use crate::mir::lower::{Cleanup, Lowerer, TailDest, Val, VarLoc};
-use crate::mir::{Inst, Local, MBinOp, TRAP_DIV0, Term};
+use crate::mir::{Inst, Local, MBinOp, Term};
 use crate::types::{Ty, TyId};
 use std::collections::HashMap;
 
@@ -152,7 +154,9 @@ impl Lowerer<'_> {
                 self.write_var(loc, v, vt);
                 if let Some(&method) = c.stmt_close.get(&sid) {
                     let is_ptr = matches!(c.types.get(bt), Ty::Ptr { .. });
-                    self.cleanups.push(Cleanup::Close { var_loc: loc, is_ptr, method, flag: None, is_guard: false, is_stack_buf: false });
+                    self.cleanups.push(Cleanup::Close {
+                        var_loc: loc, is_ptr, method, flag: None, is_guard: false, is_stack_buf: false,
+                    });
                 }
             }
             Stmt::Unpack { names, value, shadow } => self.lower_unpack(sid, names, *value, *shadow),
@@ -248,7 +252,11 @@ impl Lowerer<'_> {
                     self.write_var(loc, v, vt);
                 }
             } else if self.late_address(target, false) {
-                if let Some(cv) = self.lower_expr_ok(value).and_then(|v| self.coerce_ok(v, vt, tt)) && let Some(addr) = self.lvalue_ok(target) { self.store_after_drop(sid, addr, cv, tt); }
+                if let Some(cv) = self.lower_expr_ok(value).and_then(|v| self.coerce_ok(v, vt, tt))
+                    && let Some(addr) = self.lvalue_ok(target)
+                {
+                    self.store_after_drop(sid, addr, cv, tt);
+                }
             } else {
                 self.store_reserved(sid, target, value);
             }
@@ -260,7 +268,8 @@ impl Lowerer<'_> {
             let Some(addr) = self.lvalue_ok(target) else { return };
             dest = Some(VarLoc::AddrRef(addr, tt));
         }
-        let Some(rhs) = self.lower_expr_ok(value).and_then(|v| self.coerce_ok(v, vt, tt)).map(Val::as_scalar) else { return };
+        let Some(rhs) = self.lower_expr_ok(value).and_then(|v| self.coerce_ok(v, vt, tt)) else { return };
+        let rhs = rhs.as_scalar();
         let Some(dest) = dest.or_else(|| self.lvalue_ok(target).map(|a| VarLoc::AddrRef(a, tt))) else { return };
         let lhs = self.read_var(dest).as_scalar();
         let res = match op.to_bin() {
@@ -277,7 +286,9 @@ impl Lowerer<'_> {
             Expr::Index { .. } | Expr::Call { .. } => false,
             Expr::Slice { .. } => true,
             Expr::Deref(p) => self.late_address(*p, true),
-            Expr::Field { base, .. } => self.late_address(*base, ptr || matches!(self.c.types.get(self.c.ty_of(*base)), Ty::Ptr { .. })),
+            Expr::Field { base, .. } => {
+                self.late_address(*base, ptr || matches!(self.c.types.get(self.c.ty_of(*base)), Ty::Ptr { .. }))
+            }
             Expr::Cast { inner, .. } | Expr::Try(inner) => self.late_address(*inner, ptr),
             _ => ptr,
         }
@@ -285,14 +296,21 @@ impl Lowerer<'_> {
 
     pub(super) fn expr_may_mutate(&self, id: ExprId) -> bool {
         match self.c.program.arena.get_expr(id).0 {
-            Expr::Call { .. } | Expr::Trust { .. } | Expr::IfExpr { .. } | Expr::MatchExpr { .. } | Expr::Catch { .. } => true,
-            Expr::Unary { inner: x, .. } | Expr::Deref(x) | Expr::Cast { inner: x, .. } | Expr::Try(x) | Expr::Field { base: x, .. } | Expr::AddrOf(x) => self.expr_may_mutate(*x),
-            Expr::Binary { lhs: a, rhs: b, .. } | Expr::Coalesce { lhs: a, rhs: b } | Expr::Index { base: a, idx: b, .. } => self.expr_may_mutate(*a) || self.expr_may_mutate(*b),
-            Expr::Slice { base: a, start, end } => self.expr_may_mutate(*a) || [*start, *end].into_iter().flatten().any(|x| self.expr_may_mutate(x)),
+            Expr::Call { .. } | Expr::Trust { .. } | Expr::IfExpr { .. }
+            | Expr::MatchExpr { .. } | Expr::Catch { .. } => true,
+            Expr::Unary { inner: x, .. } | Expr::Deref(x) | Expr::Cast { inner: x, .. }
+            | Expr::Try(x) | Expr::Field { base: x, .. } | Expr::AddrOf(x) => self.expr_may_mutate(*x),
+            Expr::Binary { lhs: a, rhs: b, .. } | Expr::Coalesce { lhs: a, rhs: b }
+            | Expr::Index { base: a, idx: b, .. } => self.expr_may_mutate(*a) || self.expr_may_mutate(*b),
+            Expr::Slice { base, start, end } => {
+                self.expr_may_mutate(*base) || [*start, *end].into_iter().flatten().any(|x| self.expr_may_mutate(x))
+            }
             Expr::FStr(ps) => ps.iter().any(|p| matches!(p, crate::ast::FPart::Expr(x, _) if self.expr_may_mutate(*x))),
             Expr::ArrayLit(es) | Expr::ChainedCmp { vals: es, .. } => es.iter().any(|&x| self.expr_may_mutate(x)),
             Expr::StructLit { fields, .. } => fields.iter().any(|f| self.expr_may_mutate(f.value)),
-            Expr::InList { val: a, items: es } => self.expr_may_mutate(*a) || es.iter().any(|&x| self.expr_may_mutate(x)),
+            Expr::InList { val, items } => {
+                self.expr_may_mutate(*val) || items.iter().any(|&x| self.expr_may_mutate(x))
+            }
             _ => false,
         }
     }
@@ -334,155 +352,5 @@ impl Lowerer<'_> {
             self.jump(done_bb);
         }
         self.switch_to(done_bb);
-    }
-
-    fn emit_min_max(&mut self, a: Local, b: Local, ty: TyId, is_max: bool) -> Local {
-        if self.c.types.is_float(ty) {
-            let cmp = match (ty == self.c.types.f32_, is_max) {
-                (true, true) => MBinOp::FGt32,
-                (true, false) => MBinOp::FLt32,
-                (false, true) => MBinOp::FGt64,
-                (false, false) => MBinOp::FLt64,
-            };
-            let take_b = self.bin(cmp, b, a);
-            let res = self.copy_local(a);
-            let (b_bb, done_bb) = (self.new_block(), self.new_block());
-            self.branch(take_b, b_bb, done_bb);
-            self.switch_to(b_bb);
-            self.emit(Inst::Copy(res, b));
-            self.jump(done_bb);
-            self.switch_to(done_bb);
-            return res;
-        }
-        let op = match (self.c.types.is_signed(ty), is_max) {
-            (false, false) => MBinOp::MinU,
-            (false, true) => MBinOp::MaxU,
-            (true, false) => MBinOp::MinS,
-            (true, true) => MBinOp::MaxS,
-        };
-        self.bin(op, a, b)
-    }
-
-    fn emit_div_rem(&mut self, a: Local, b: Local, rhs: ExprId, op_ty: TyId, signed: bool, rem: bool) -> Local {
-        let raw = match self.c.program.arena.get_expr(rhs).0 {
-            Expr::Int(v) => Some(*v),
-            _ => match self.c.expr_res.get(&rhs) {
-                Some(ExprRes::Const(v)) => Some(*v),
-                _ => None,
-            },
-        };
-        let mask = match *self.c.types.get(op_ty) {
-            Ty::Int { bits: 8, .. } | Ty::Bool => 0xff,
-            Ty::Int { bits: 16, .. } => 0xffff,
-            Ty::Int { bits: 32, .. } => 0xffff_ffff,
-            _ => u64::MAX,
-        };
-        if !self.unchecked && !raw.is_some_and(|v| (v & mask) != 0) {
-            self.emit_trap_if_zero(b, TRAP_DIV0);
-        }
-        let op = match (signed, rem) {
-            (false, false) => MBinOp::UDiv,
-            (false, true) => MBinOp::URem,
-            (true, false) => MBinOp::SDiv,
-            (true, true) => MBinOp::SRem,
-        };
-        self.bin(op, a, b)
-    }
-
-    pub(super) fn emit_arith_op(&mut self, op: BinOp, a: Local, b: Local, rhs: ExprId, op_ty: TyId) -> Local {
-        if self.c.types.is_float(op_ty) {
-            let mop = match (op, op_ty == self.c.types.f32_) {
-                (BinOp::Add, true) => MBinOp::FAdd32,
-                (BinOp::Sub, true) => MBinOp::FSub32,
-                (BinOp::Mul, true) => MBinOp::FMul32,
-                (BinOp::Div, true) => MBinOp::FDiv32,
-                (BinOp::Add, false) => MBinOp::FAdd64,
-                (BinOp::Sub, false) => MBinOp::FSub64,
-                (BinOp::Mul, false) => MBinOp::FMul64,
-                (BinOp::Div, false) => MBinOp::FDiv64,
-                _ => return a,
-            };
-            return self.bin(mop, a, b);
-        }
-        let signed = self.c.types.is_signed(op_ty);
-        match op {
-            BinOp::Add => self.bin(MBinOp::Add, a, b),
-            BinOp::Sub => self.bin(MBinOp::Sub, a, b),
-            BinOp::Mul => self.bin(MBinOp::Mul, a, b),
-            BinOp::Div => self.emit_div_rem(a, b, rhs, op_ty, signed, false),
-            BinOp::Rem => self.emit_div_rem(a, b, rhs, op_ty, signed, true),
-            BinOp::And => self.bin(MBinOp::And, a, b),
-            BinOp::Or => self.bin(MBinOp::Or, a, b),
-            BinOp::Xor => self.bin(MBinOp::Xor, a, b),
-            BinOp::Shl => self.bin(MBinOp::Shl, a, b),
-            BinOp::Shr => self.bin(if signed { MBinOp::ShrS } else { MBinOp::ShrU }, a, b),
-            _ => unreachable!(),
-        }
-    }
-
-    pub(super) fn emit_cmp(&mut self, op: BinOp, lv: Val, lt: TyId, rv: Val, rt: TyId) -> Local {
-        use MBinOp as B;
-        let types = &self.c.types;
-        let both_ptr = matches!(types.get(lt), Ty::Ptr { .. }) && matches!(types.get(rt), Ty::Ptr { .. });
-        if matches!(op, BinOp::Eq | BinOp::Ne) && !both_ptr && (types.is_slice_like(lt) || types.is_slice_like(rt) || self.c.is_str_buf_ty(lt) || self.c.is_str_buf_ty(rt)) {
-            let esz = types.layout(types.elem_ty(if types.is_slice_like(lt) { lt } else { rt }).unwrap_or(types.u8_)).size;
-            let ls = if self.c.is_str_buf_ty(lt) { self.coerce(lv, lt, types.str_).as_addr() } else { self.val_to_slice_addr(lv, lt) };
-            let rs = if self.c.is_str_buf_ty(rt) { self.coerce(rv, rt, types.str_).as_addr() } else { self.val_to_slice_addr(rv, rt) };
-            let eq = self.emit_slice_eq(ls, rs, esz);
-            return if op == BinOp::Ne { let z = self.const_u64(0); self.bin(B::Eq, eq, z) } else { eq };
-        }
-        if matches!(op, BinOp::Eq | BinOp::Ne) && lt == rt && matches!(types.get(lt), Ty::Struct(_) | Ty::Array { .. } | Ty::Opt(_)) { return self.emit_agg_eq(op, lv, rv, lt); }
-        if types.is_float(lt) || types.is_float(rt) {
-            let fty = if lt == types.f64_ || rt == types.f64_ { types.f64_ } else { types.f32_ };
-            let (a, b) = (self.coerce(lv, lt, fty).as_scalar(), self.coerce(rv, rt, fty).as_scalar());
-            let mop = match (op, fty == types.f32_) {
-                (BinOp::Eq, true) => B::FEq32, (BinOp::Ne, true) => B::FNe32,
-                (BinOp::Lt, true) => B::FLt32, (BinOp::Le, true) => B::FLe32,
-                (BinOp::Gt, true) => B::FGt32, (BinOp::Ge, true) => B::FGe32,
-                (BinOp::Eq, false) => B::FEq64, (BinOp::Ne, false) => B::FNe64,
-                (BinOp::Lt, false) => B::FLt64, (BinOp::Le, false) => B::FLe64,
-                (BinOp::Gt, false) => B::FGt64, (BinOp::Ge, false) => B::FGe64,
-                _ => unreachable!(),
-            };
-            return self.bin(mop, a, b);
-        }
-        let signed = types.is_signed(lt) || types.is_signed(rt);
-        let mop = match (op, signed) {
-            (BinOp::Eq, _) => B::Eq, (BinOp::Ne, _) => B::Ne,
-            (BinOp::Lt, false) => B::LtU, (BinOp::Le, false) => B::LeU,
-            (BinOp::Gt, false) => B::GtU, (BinOp::Ge, false) => B::GeU,
-            (BinOp::Lt, true) => B::LtS, (BinOp::Le, true) => B::LeS,
-            (BinOp::Gt, true) => B::GtS, (BinOp::Ge, true) => B::GeS,
-            _ => unreachable!(),
-        };
-        self.bin(mop, lv.as_scalar(), rv.as_scalar())
-    }
-
-    pub(super) fn emit_slice_eq(&mut self, a_slice: Local, b_slice: Local, elem_sz: u64) -> Local {
-        let u64_ = self.c.types.u64_;
-        let (ap, bp) = (self.load_scalar(a_slice, u64_, false), self.load_scalar(b_slice, u64_, false));
-        let (ala, bla) = (self.add_imm(a_slice, 8), self.add_imm(b_slice, 8));
-        let (al, bl) = (self.load_scalar(ala, u64_, false), self.load_scalar(bla, u64_, false));
-        let len_eq = self.bin(MBinOp::Eq, al, bl);
-        if elem_sz == 0 { return len_eq; }
-        let (zero, one) = (self.const_u64(0), self.const_u64(1));
-        let res = self.copy_local(zero);
-        let (init_bb, head_bb, body_bb) = (self.new_block(), self.new_block(), self.new_block());
-        let (eq_bb, done_bb) = (self.new_block(), self.new_block());
-        self.branch(len_eq, init_bb, done_bb);
-        self.switch_to(init_bb);
-        let total = if elem_sz == 1 { al } else { let sc = self.const_u64(elem_sz); self.bin(MBinOp::Mul, al, sc) };
-        let idx = self.copy_local(zero);
-        self.jump(head_bb);
-        self.switch_to(head_bb);
-        let more = self.bin(MBinOp::LtU, idx, total);
-        self.branch(more, body_bb, eq_bb);
-        self.switch_to(body_bb);
-        let (aa, ba) = (self.bin(MBinOp::Add, ap, idx), self.bin(MBinOp::Add, bp, idx));
-        let (ab, bb) = (self.load_scalar(aa, self.c.types.u8_, false), self.load_scalar(ba, self.c.types.u8_, false));
-        let ni = self.bin(MBinOp::Add, idx, one); self.emit(Inst::Copy(idx, ni));
-        let same = self.bin(MBinOp::Eq, ab, bb); self.branch(same, head_bb, done_bb);
-        self.switch_to(eq_bb); self.emit(Inst::Copy(res, one)); self.jump(done_bb);
-        self.switch_to(done_bb); res
     }
 }
