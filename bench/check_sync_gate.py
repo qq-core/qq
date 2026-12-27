@@ -36,7 +36,24 @@ _gate_actor(a uint) uses mem sync alloc:
    _gate_leave_locked(&g.ops,&g.cv)
    g.mu.unlock()
 
-gate_driver() uses mem alloc sync:
+// The two-worker scan never fills the counter. Check the last admissible
+// count before sealing and verify that sealing preserves every low bit.
+_gate_counter_limits() uses sync panic:
+ closed uint=1<<63
+ starts uint[6]=[0,closed-2,closed-1,closed,closed+1,~0]
+ for i..starts.len:
+  g=raw.word_new(starts[i])
+  allow=i<2
+  assert(raw.enter(&g)==allow)
+  live=starts[i]+(allow as uint)
+  assert(raw.word_load(&g)==live)
+  raw.seal(&g)
+  assert(raw.word_load(&g)==(live|closed))
+  raw.seal(&g)
+  assert(!raw.enter(&g)&&raw.word_load(&g)==(live|closed))
+
+gate_driver() uses mem alloc sync panic:
+ _gate_counter_limits()
  b=barrier(2)
  gate_scan(_gate_actor,&b as uint,&b.ops as uint,&b.closing as uint,&b.mu.h as uint,&b.cv.h as uint,b.mu.h,b.cv.h)
 """
@@ -330,7 +347,7 @@ def main():
         code = sync.read_text(encoding="utf-8")
         code = re.sub(r"^///.*\n", "", code, flags=re.M)
         sync.write_text(code + DRIVER, encoding="utf-8")
-        (folder / "main.qq").write_text("import std/sync\nmain() uses mem alloc sync: sync.gate_driver()\n", encoding="utf-8")
+        (folder / "main.qq").write_text("import std/sync\nmain() uses mem alloc sync panic: sync.gate_driver()\n", encoding="utf-8")
         first = check(folder, seed_copy(folder, args.qqc.resolve()), args.cc)
         second = check(folder, args.qq.resolve(), args.cc)
         if first != second:
