@@ -465,6 +465,10 @@ f(r,q *Row,b bool):
 
 
 def main():
+    if __package__:
+        from .test_scfg_e132_byte_sink import byte_sinks, expected_sites
+    else:
+        from test_scfg_e132_byte_sink import byte_sinks, expected_sites
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", required=True, type=Path)
     parser.add_argument("--selfhost", required=True, type=Path)
@@ -473,20 +477,14 @@ def main():
     if binaries[0].samefile(binaries[1]):
         parser.error("Stage 0 and Selfhost must be distinct executables")
     (ROOT / "target").mkdir(exist_ok=True)
-    passed = total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_e132_", dir=ROOT / "target") as folder:
+        passed = total = byte_sinks(binaries, Path(folder) / "sdk_cases")
         for name, source, conflict in cases():
             total += 1
             path = Path(folder) / f"{name}.qq"
             path.write_text(source)
             first, second = (check(binary, path) for binary in binaries)
-            line = len(source.splitlines())
-            if isinstance(conflict, list):
-                expected = Counter(conflict)
-            else:
-                col, *extra = conflict if isinstance(conflict, tuple) else (2,)
-                expected = Counter([("E132", line, col)] if conflict else [])
-                expected.update((code, line, pos) for code, pos in extra)
+            expected = Counter(expected_sites(source, conflict))
             if first != second or first[1] or first[0] != expected:
                 print("FAIL", name, first[:2], second[:2], "expected", expected)
                 continue

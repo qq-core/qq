@@ -48,12 +48,20 @@ _local(sm *Sema,id uint) bool:
 
 _dest(p *Output,id uint) bool: _local(p.sm,id)&&p.sm.einfo[id].r1==p.dst
 
-_forward(p *Output,id,d uint) bool:
+_forward(p *Output,id,param,d uint) bool:
  sm=p.sm;fid=resolved_callee_fid(sm,id)
  if fid>=sm.fns.len: return false
  f=sm.fns[fid]
- if f.par_n==0||sm.fparams[f.par_s].ty!=T_BYTES: return false
+ if param>=f.par_n: return false
+ dest=sm.fparams[f.par_s+param]
+ if dest.ty!=T_BYTES||dest.use_fields: return false
  m=safety_util.std_short_name(sm.ctx,f.module)
+ // Match the resolved formal even when named arguments are reordered.
+ if param!=0:
+  if param!=1||m!="io"||f.name!="read_bytes_fd"||f.recv!=NO||f.par_n!=2: return false
+  if !f.fallible||f.ret!=T_U64: return false
+  fd=sm.fparams[f.par_s]
+  return fd.ty==T_U64&&!fd.use_fields
  if m=="bytes"&&f.name=="copy_slice"||m=="io"&&f.name=="read_stdin_bytes": return true
  if m=="fs"&&(f.name in "read","read_into"): return true
  _byte_writer(sm,fid,d,p.budget)
@@ -81,7 +89,7 @@ _call(p *Output,id,d uint) bool:
   if p.writer!=NO&&_slice(p,v):
    if count!=1||resolved_callee_fid(p.sm,id)!=p.writer||!_bounds(p,v,d): return false
   elif p.writer==NO&&_dest(p,v):
-   if safety_util.arg_to_param(p.sm,id,i)!=0||!_forward(p,id,d): return false
+   if !_forward(p,id,safety_util.arg_to_param(p.sm,id,i),d): return false
   elif !_expr(p,v,d): return false
  true
 

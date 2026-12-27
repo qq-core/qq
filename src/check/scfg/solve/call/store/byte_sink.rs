@@ -68,11 +68,18 @@ impl Output<'_> {
             })
     }
 
-    fn forward(&mut self, id: ExprId, depth: u8) -> bool {
+    fn forward(&mut self, id: ExprId, param: usize, depth: u8) -> bool {
         let Some(fid) = direct_call_id(self.c, id.0) else { return false };
         let sig = &self.c.fns[fid as usize];
-        if sig.params.first().is_none_or(|p| p.1 != self.c.types.bytes) { return false; }
+        if sig.params.get(param).is_none_or(|p| p.1 != self.c.types.bytes || p.2) { return false; }
         let module = crate::check::safety_util::std_short_name(&self.c.program.modules, sig.module);
+        // A named argument can supply the byte destination before the file descriptor.
+        if param != 0 {
+            return param == 1 && module == Some("io") && sig.name == "read_bytes_fd"
+                && sig.recv.is_none() && sig.recv_enum.is_none() && sig.params.len() == 2
+                && sig.fallible && sig.ret == self.c.types.u64_
+                && sig.params[0].1 == self.c.types.u64_ && !sig.params[0].2;
+        }
         matches!((module, sig.name.as_str()), (Some("bytes"), "copy_slice") | (Some("io"), "read_stdin_bytes")
             | (Some("fs"), "read" | "read_into")) || byte_writer(self.c, fid, depth, self.budget)
     }
@@ -129,7 +136,7 @@ impl Output<'_> {
                 matches!(c.expr_res.get(callee), Some(ExprRes::Fn(_) | ExprRes::MethodCall { .. }))
                     && values.len() == args.len()
                     && values.all(|v| if self.dest(v.expr) {
-                        v.param == Some(0) && self.forward(id, n)
+                        v.param.is_some_and(|param| self.forward(id, param, n))
                     } else { self.expr(v.expr, n) })
             }
             _ => false,

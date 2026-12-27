@@ -1,0 +1,72 @@
+"""Check forwarded byte destinations inside a private copy of the standard library."""
+import json
+import os
+import shutil
+import subprocess
+
+if __package__:
+    from .safety_cfg_cutover import ROOT, check_report, signature
+else:
+    from safety_cfg_cutover import ROOT, check_report, signature
+
+
+def expected_sites(source, conflict):
+    if isinstance(conflict, list):
+        return conflict
+    if not conflict:
+        return []
+    line = len(source.splitlines())
+    col, *extra = conflict if isinstance(conflict, tuple) else (2,)
+    return [("E132", line, col)] + [(code, line, pos) for code, pos in extra]
+
+
+def _cases():
+    reader = """import std/bytes
+import std/io
+struct Reader: src str, flag bool
+Reader.read(dst bytes) uint!read uses io:
+ if flag: return io.read_bytes_fd(0,dst)?
+ bytes.copy_slice(dst,src)
+f() uint uses io:
+ r=Reader{src="ab"}
+ b byte[2]
+ _=r.read(b[..1]) !_: return 0
+ _=r.read(b[1..]) !_: return 0
+ 0
+"""
+    yield "fd", reader, False
+    yield "named", reader.replace("0,dst", "buf=dst,fd=0"), False
+    yield "stdin", reader.replace("read_bytes_fd(0,dst)", "read_stdin_bytes(dst)"), False
+    keep = reader.replace(" bytes.copy_slice(dst,src)", " src=dst[..] as str\n dst.len")
+    yield "retain", keep, [("E132", 12, 4)]
+    yield "body", reader.replace(" bytes.copy_slice", " _=dst[0]\n bytes.copy_slice"), [("E132", 12, 4)]
+    other = "read_bytes_fd(fd uint,buf bytes) uint!read uses io: buf[0] as uint\n"
+    user = reader.replace("import std/io\n", other).replace("io.read_bytes_fd", "read_bytes_fd")
+    yield "user", user, [("E132", 11, 4)]
+    yield "later", reader.replace("0,dst", "buf=dst,fd=dst[0] as uint"), [("E132", 11, 4)]
+
+
+def byte_sinks(binaries, folder):
+    sdk = shutil.copytree(ROOT / "std", folder / "std")
+
+    def run(binary, path):
+        proc = subprocess.run(
+            [binary, "check", "--json", "--safety-cfg-cutover", path],
+            cwd=ROOT, env=dict(os.environ, QQ_STD=str(sdk)), capture_output=True, text=True, timeout=60,
+        )
+        data = json.loads(proc.stdout)
+        rows = check_report(data, proc.returncode, require_solver_work=True)
+        for row in rows:
+            if row["level"] != "error" or row["file"] not in (str(path), "std/" + path.name):
+                raise AssertionError((name, row))
+        return signature(rows, sdk), [(r["code"], r["line"], r["col"]) for r in rows]
+
+    count = 0
+    for name, source, conflict in _cases():
+        path = folder / "io.qq" if name == "user" else sdk / f"reader_{name}.qq"
+        path.write_text(source)
+        first, second = (run(binary, path) for binary in binaries)
+        if first != second or first[1] != expected_sites(source, conflict):
+            raise AssertionError((name, first[1], second[1], expected_sites(source, conflict)))
+        count += 1
+    return count
