@@ -201,16 +201,16 @@ _P._block_scalar(d *Doc,min_ind uint) uint!bad_yaml uses alloc:
  max_bsp=0;tnl=0;prev_more=false;has_c=false;last_break=false;saved=d._pool.len
  while pos < n:
   ls=pos;sp=0;while pos < n&&s[pos]==' ' {pos++;sp++}
+  if sp==0&&_doc_marker(pos) {pos=ls;break}
   // After the indentation spaces, a tab is content even on the first non-empty line.
-  if pos<n&&s[pos]=='\t'&&(if have: sp<cind else: sp==0||sp<min_ind): fail bad_yaml
+  if pos<n&&s[pos]=='\t'&&(if have: sp<cind else: sp<min_ind): fail bad_yaml
   // Spaces beyond the block indentation are scalar content.
   if _eol(pos)&&(!have||sp<=cind):
    if !have&&sp>max_bsp: max_bsp=sp
    if pos<n {_eat_nl();tnl++}
    continue
-  if !have {if sp==0||sp<min_ind {pos=ls;break};if sp < max_bsp: fail bad_yaml;cind=sp;have=true}
+  if !have {if sp<min_ind {pos=ls;break};if sp < max_bsp: fail bad_yaml;cind=sp;have=true}
   elif sp < cind {pos=ls;break}
-  if sp==0&&_doc_marker(pos) {pos=ls;break}
   es=ls+cind;ee=yi.line_end(s,pos)
   more=sp>cind||s[es]=='\t'
   if !has_c {for _..tnl: d._pool.push_byte('\n')}

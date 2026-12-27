@@ -31,8 +31,19 @@ test "a document marker does not indent the following scalar":
  assert(plain.as_str(plain.root())=="first second")
  anchored=yaml.parse("--- &root\nname: value")?
  assert(anchored.as_str(anchored.get_path("name")??999)=="value")
- for src in ["--- key: v","--- - item","--- &root key: v","--- |\ntext"]:
+ for src in ["--- key: v","--- - item","--- &root key: v"]:
   _=yaml.parse(src) !bad_yaml: continue
+  trap()
+
+test "automatic root block indentation may be zero":
+ folded=yaml.parse("--- >\r\nline1\r\n# scalar content\r\nline3\r\n... # end\r\n")?
+ assert(folded.as_str(folded.root())=="line1 # scalar content line3\n")
+ literal=yaml.parse("|+\n\tfirst\n...suffix\n\t...\n\n...\n")?
+ assert(literal.as_str(literal.root())=="\tfirst\n...suffix\n\t...\n\n")
+ empty=yaml.parse("--- |\n...\n")?
+ assert(empty.as_str(empty.root())=="")
+ for input in ["--- |\ntext\n---\nsecond","--- |\n \ntext","|1\ntext","key: |\ntext","- |\ntext"]:
+  _=yaml.parse(input) !bad_yaml: continue
   trap()
 
 test "bare CR starts a new indentation column in maps and sequences":
