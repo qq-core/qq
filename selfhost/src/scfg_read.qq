@@ -1,0 +1,76 @@
+/// Check that evaluation reads only the copied operands within a bounded walk.
+import ast.*;import tys.*;import scfg_ir.*;import scfg_sum_util.*
+
+// An iterator binding or deferred action can hide a write from the
+// summary. Check the body before sharing a mutable pointer with a copy.
+_reads_only(sm *Sema,call,d uint,budget *uint) bool:
+ ce=sm.ctx.exprs[call].a
+ if ce>=sm.einfo.len||!(sm.einfo[ce].rk in RK_FN,RK_METHOD): return false
+ fid=sm.einfo[ce].r1
+ if fid>=sm.fns.len: return false
+ f=sm.fns[fid]
+ if sm.einfo[ce].rk==RK_METHOD:
+  e=sm.ctx.exprs[ce]
+  if f.recv>=sm.structs.len||e.kind!=EK_FIELD||!sm.is_ptr(sm.einfo[e.a].ty): return false
+ elif f.recv!=NO: return false
+ if is_close_fn(f)||f.has_trust||f.has_arena_trust||f.fallible||(f.decl_eff|f.inf_eff)!=0: return false
+ if !is_scalar_ty(sm,f.ret)||f.par_n>=64||f.req_n!=0||f.ens_n!=0||f.body_n==0: return false
+ // An owning parameter can run a close method on exit.
+ for i..f.par_n:
+  p=sm.fparams[f.par_s+i]
+  if p.has_def||is_move_ty(sm,p.ty)||is_owns_ty(sm,p.ty): return false
+ _read_block(sm,f.body_s,f.body_n,d,budget)
+
+_read_if(sm *Sema,id,d uint,budget *uint) bool:
+ b=sm.ctx.ifs[id]
+ if b.has_bind||b.el_n!=0||!read_expr(sm,b.cond,d,budget): return false
+ _read_block(sm,b.th_s,b.th_n,d,budget)&&_read_block(sm,b.eb_s,b.eb_n,d,budget)
+
+pkg read_expr(sm *Sema,id,d uint,budget *uint,caller bool=false) bool:
+ if d>24||*budget==0||id>=sm.ctx.exprs.len: return false
+ *budget-=1
+ e=sm.ctx.exprs[id];k=e.kind;n=d+1
+ if k in EK_INT,EK_BOOL,EK_CHAR,EK_STR,EK_IDENT: return true
+ if k==EK_CHAINED:
+  for i..e.b: if !read_expr(sm,sm.ctx.ids[e.a+i],n,budget,caller): return false
+  return true
+ if k==EK_IN:
+  if !read_expr(sm,e.a,n,budget,caller): return false
+  for i..e.c: if !read_expr(sm,sm.ctx.ids[e.b+i],n,budget,caller): return false
+  return true
+ if k==EK_FIELD: return read_expr(sm,e.a,n,budget,caller)
+ if k in EK_UNARY,EK_CAST: return read_expr(sm,e.b,n,budget,caller)
+ if k==EK_BINARY: return read_expr(sm,e.b,n,budget,caller)&&read_expr(sm,e.c,n,budget,caller)
+ if k==EK_INDEX: return read_expr(sm,e.a,n,budget,caller)&&read_expr(sm,e.b,n,budget,caller)
+ if k==EK_IF: return !caller&&_read_if(sm,e.a,n,budget)
+ if k==EK_CALL:
+  if !read_expr(sm,e.a,n,budget,caller): return false
+  for i..e.ival: if !read_expr(sm,sm.ctx.cargs[e.d+i].val,n,budget,caller): return false
+  return _reads_only(sm,id,n,budget)
+ false
+
+_read_block(sm *Sema,s,n,d uint,budget *uint) bool:
+ if d>24||n>*budget: return false
+ *budget-=n
+ ctx=sm.ctx
+ for i..n:
+  st=ctx.stmts[ctx.ids[s+i]]
+  if st.kind in SK_EXPR,SK_RETURN:
+   if !read_expr(sm,st.a,d+1,budget): return false
+  elif st.kind==SK_ASSIGN:
+   ty=sm.einfo[st.c].ty
+   if sm.einfo[st.a].rk!=RK_LOCAL||ctx.exprs[st.a].kind!=EK_IDENT: return false
+   value=ctx.exprs[st.c]
+   id=if value.kind==EK_ADDROF: value.a else: st.c
+   if is_move_ty(sm,ty)||is_owns_ty(sm,ty)||!read_expr(sm,id,d+1,budget): return false
+  elif st.kind==SK_INCDEC:
+   if sm.einfo[st.a].rk!=RK_LOCAL||ctx.exprs[st.a].kind!=EK_IDENT||!is_scalar_ty(sm,sm.einfo[st.a].ty): return false
+  elif st.kind==SK_WHILE:
+   if st.flag||st.f!=0||!read_expr(sm,st.a,d+1,budget)||!_read_block(sm,st.b,st.c,d+1,budget): return false
+  elif st.kind==SK_IF:
+   if !_read_if(sm,st.a,d+1,budget): return false
+  elif st.kind==SK_FOR_RANGE:
+   if st.filter!=NO||st.f!=0||!read_expr(sm,st.a,d+1,budget)||!read_expr(sm,st.b,d+1,budget): return false
+   if !_read_block(sm,st.c,st.d,d+1,budget): return false
+  else: return false
+ true
