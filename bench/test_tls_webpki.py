@@ -262,46 +262,25 @@ def certificates():
     openssl("verify", "-purpose", "sslserver", "-CAfile", "p256.pem", "-verify_hostname", "localhost", "ec-leaf.pem")
 
 
-POOLED = r'''
-import std/http_tls
-import std/os
-
-main() int uses io alloc net:
- use c=http_tls.client(os.argv(1))
- refused=false
- _=c.request("GET","http://localhost/") !badurl: refused=true
- if !refused: return 2
- for i..5:
-  ep=os.argv(i+2)
-  address=f"{ep}/upload"
-  ip=if i==2: "127.0.0.1" else: ""
-  use post=c.request("POST",address,"Authorization: Example local","hello",64,5000,ip)?
-  if post.status!=201||post.body()!="created": return 3
-  invalid=false
-  _=c.request("POST",address,"Content-Length: 7","hello",64,5000) !badhttp: invalid=true
-  if !invalid||c.idle()!=(if i<4: i+1 else: 4): return 4
- for i..4:
-  ep=os.argv(6-i)
-  address=f"{ep}?x=1#local"
-  ip=if i==2: "127.0.0.1" else: ""
-  use get=c.request("GET",address,"X-Check: ok","",64,5000,ip)?
-  if get.status!=200||get.body()!="verified"||c.idle()!=3-i: return 5
- // The peer reads the entire POST but closes halfway through the response.
- first=os.argv(2)
- failed=false
- _=c.request("POST",first,"","once",64,5000) !eof|badhttp|net|closed: failed=true
- if !failed||c.idle()!=0: return 6
- 0
-'''
-
-
-def pooled(binary, tmp):
-    from contextlib import ExitStack
+def server_context(leaf):
     import ssl
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
-    context.load_cert_chain(tmp / "rsa-leaf.pem", tmp / "rsa-leaf.key")
+    context.load_cert_chain(leaf.with_suffix(".pem"), leaf.with_suffix(".key"))
+    return context
+
+
+def pooled(binary, tmp):
+    from contextlib import ExitStack
+
+    names = []
+    default_ctx = server_context(tmp / "rsa-leaf")
+    override_ctx = server_context(tmp / "ec-leaf")
+    for context in (default_ctx, override_ctx):
+        context.sni_callback = lambda peer, name, ctx: names.append(name)
+    roots = tmp / "pool-ca.pem"
+    roots.write_bytes((tmp / "rsa.pem").read_bytes() + (tmp / "p256.pem").read_bytes())
     with ExitStack() as stack:
         listeners = []
         for _ in range(3):
@@ -311,28 +290,30 @@ def pooled(binary, tmp):
             listener.settimeout(7)
             listeners.append(listener)
         # Two hosts on one port, two routes to localhost and two more ports on the same IP.
-        listeners.insert(1, listeners[0])
-        listeners.insert(1, listeners[0])
+        listeners = [listeners[0]] * 2 + listeners
         hosts = [IP, "localhost", "localhost", IP, IP]
-        urls = [f"https://{h}:{s.getsockname()[1]}" for h, s in zip(hosts, listeners)]
+        authorities = [f"{h}:{s.getsockname()[1]}" for h, s in zip(hosts, listeners)]
+        urls = [f"https://{a}" for a in authorities]
+        escaped = urls[2].replace("localhost", "localhos%74", 1)
 
-        def accept(listener):
-            raw, _ = listener.accept()
+        def accept(i):
+            raw, _ = listeners[i].accept()
             raw.settimeout(7)
+            context = override_ctx if i == 2 else default_ctx
             return stack.enter_context(context.wrap_socket(raw, server_side=True))
 
-        child = subprocess.Popen([binary, tmp / "rsa.pem", *urls])
+        child = subprocess.Popen([binary, roots, *urls[:2], escaped, *urls[3:], urls[2]])
         try:
             peers = []
-            for listener in listeners:
-                peer = accept(listener)
-                one_exchange(peer, b"POST", b"/upload")
+            for i, authority in enumerate(authorities):
+                peer = accept(i)
+                one_exchange(peer, b"POST", b"/upload", authority.encode())
                 peers.append(peer)
             if peers[0].recv(1):
                 raise AssertionError("oldest origin remained active after pool eviction")
-            for peer in reversed(peers[1:]):
-                one_exchange(peer, b"GET", b"/?x=1")
-            peer = accept(listeners[0])
+            for i in range(len(peers) - 1, 0, -1):
+                one_exchange(peers[i], b"GET", b"/?x=1", authorities[i].encode())
+            peer = accept(0)
             with peer.makefile("rb") as src:
                 if src.readline(512) != b"POST / HTTP/1.1\r\n":
                     raise AssertionError("expected POST on a fresh connection")
@@ -342,8 +323,8 @@ def pooled(binary, tmp):
                     raise AssertionError("missing POST payload")
             peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nx")
             peer.close()
-            if child.wait(timeout=8):
-                raise AssertionError(f"pool client status {child.returncode}")
+            if child.wait(timeout=8) or names != [None, "localhost", "localhost", None, None, None]:
+                raise AssertionError(f"unexpected pool SNI {names!r} or client status {child.returncode}")
             if select.select(listeners, [], [], 0)[0]:
                 raise AssertionError("unexpected retry after incomplete POST response")
         finally:
@@ -353,7 +334,7 @@ def pooled(binary, tmp):
     print("HTTPS origin isolation, eviction, reuse, response framing and no retry passed", flush=True)
 
 
-def one_exchange(peer, verb, route, authority=None):
+def one_exchange(peer, verb, route, authority):
     status, answer = (b"201 Created", b"created") if verb == b"POST" else (b"200 OK", b"verified")
     with peer.makefile("rb") as src:
         if src.readline(512).split() != [verb, route, b"HTTP/1.1"]:
@@ -362,7 +343,7 @@ def one_exchange(peer, verb, route, authority=None):
         while (line := src.readline(4096)) != b"\r\n":
             name, value = line.split(b":", 1)
             headers[name.lower()] = value.strip()
-        if authority and headers.get(b"host") != authority:
+        if headers.get(b"host") != authority:
             raise AssertionError("connection address replaced the HTTP Host field")
         if verb == b"POST":
             if headers.get(b"connection", b"").lower() != b"keep-alive":
@@ -383,9 +364,7 @@ def one_exchange(peer, verb, route, authority=None):
 def serve(binary, suite, leaf, ca, host, expected, group=""):
     import ssl
     expected_sni = [None if host == IP else host]
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.minimum_version = context.maximum_version = ssl.TLSVersion.TLSv1_3
-    context.load_cert_chain(leaf + ".pem", leaf + ".key")
+    context = server_context(Path(leaf))
     if expected == "optional":
         context.verify_mode = ssl.CERT_OPTIONAL
     names = []
@@ -450,7 +429,8 @@ def main():
             certificates()
         finally:
             os.chdir(here)
-        pooled(build("pooled", POOLED), tmp)
+        fixture = Path(__file__).parent / "fixtures/http_tls_pool.qq"
+        pooled(build("pooled", fixture.read_text()), tmp)
         for suite, leaf, ca, host, result, *group in [
             (AES256, "ed-leaf", "ed.pem", IP, "accept"),
             (AES128, "ed-leaf", "other-ed.pem", IP, "reject"),

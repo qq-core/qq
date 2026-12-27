@@ -77,9 +77,14 @@ Client.request(method,address str,headers str="",body str="",max_body uint=4_194
  if raw.len==0: raw="/"
  elif raw[0]=='?':
   path.push("/"); path.push(raw); raw=path.as_str()
- req=http_frame.build_req(method,u.host,u.port,raw,headers,body,false,443,true)?
+ host_buf=str.buf_new()
+ host=u.host
+ if str.index_of_byte(host,'%')!=none:
+  host_buf=_url_host.normalize(host)
+  host=host_buf.as_str()
+ req=http_frame.build_req(method,host,u.port,raw,headers,body,false,443,true)?
  if net.deadline_remaining(deadline)==0: fail net
- i=_connect(u.host,connect_ip,u.port,deadline)?
+ i=_connect(host,connect_ip,u.port,deadline)?
  failed=true
  defer: if failed: _remove(i)
  resp=http.send_tls_raw_deadline(&_pool[i].stream,req.as_str(),method,max_body,deadline,deadline)?
