@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Remove each entry as its imported module or caller becomes clean. Other files must pass.
 APPS = {
+    "gzip/main": {},
     "hash/hash": {},
     "http/http": {},
     "reports/reports": {},
