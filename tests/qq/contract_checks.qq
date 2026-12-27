@@ -1,5 +1,7 @@
 /// Contracts, loop invariants, FFI axioms, and statically-proved bounds/div0 checks.
 
+import std/str
+
 extern strlen(p const *byte) uint uses mem req (p as uint) != 0
 
 safe_div(a, b uint) uint req b > 0:
@@ -24,3 +26,12 @@ test "verify contracts and bounds":
  assert(low_byte(256) == 0)
  arr uint[4] = [10, 20, 30, 40]
  assert(sum_slice(arr) == 100)
+
+_suffix_len(s str) uint ens rest.len==ret:
+ dst=""
+ _,rest=str.split_once(s,":")??(s,"")
+ dst=rest
+ dst.len
+
+test "a postcondition can read the unpacked value after its last copy":
+ assert(_suffix_len("a:tail")==4)

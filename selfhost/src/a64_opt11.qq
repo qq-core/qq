@@ -407,25 +407,6 @@ try_neon_f64_pair(g *AGen, st Stmt, si StmtInfo, eimm, er, eslot uint) uses allo
  st_loc(g, 9, p.jlid, T_U64); _emit_nan_stubs(g, ns.ptr, nn); g.a.patch_cc_here(j_sk0, CC_LS); g.a.patch_cc_here(j_sk2, CC_HS)
  if j_sk3 != NO: g.a.patch_cc_here(j_sk3, CC_LO)
 
-_eu_lid(sm *tys.Sema, eid, lid uint) bool:
- if eid == NO { return false }; ex = sm.ctx.exprs[eid]; k = ex.kind
- if k <= EK_STR || k == EK_NONE || k == EK_DOTIDENT { return false }; if k == EK_IDENT { return sm.einfo[eid].rk == RK_LOCAL && sm.einfo[eid].r1 == lid }
- if k == EK_UNARY || k == EK_CAST { return _eu_lid(sm, ex.b, lid) }; if k == EK_DEREF || k == EK_FIELD || k == EK_TRY { return _eu_lid(sm, ex.a, lid) }
- if k == EK_BINARY { return _eu_lid(sm, ex.b, lid) || _eu_lid(sm, ex.c, lid) }; if k == EK_INDEX || k == EK_COALESCE { return _eu_lid(sm, ex.a, lid) || _eu_lid(sm, ex.b, lid) }
- if k == EK_CALL { if _eu_lid(sm, ex.a, lid): return true; for i..ex.ival { if _eu_lid(sm, sm.ctx.cargs[ex.d + i].val, lid): return true }; return false }
- if k == EK_CATCH { if _eu_lid(sm, ex.a, lid): return true; for i..ex.c { ca = sm.ctx.carms[ex.b + i]; if _su_lid(sm, ca.b_s, ca.b_n, lid): return true }; return false }
- if k == EK_STRUCT { for i..ex.c { if _eu_lid(sm, sm.ctx.lfields[ex.b + i].val, lid): return true }; return false }
- if k == EK_IF { d = sm.ctx.ifs[ex.a]; if _eu_lid(sm, d.cond, lid) || _su_lid(sm, d.th_s, d.th_n, lid) || _su_lid(sm, d.eb_s, d.eb_n, lid): return true; for q..d.el_n { el = sm.ctx.elifs[d.el_s + q]; if _eu_lid(sm, el.cond, lid) || _su_lid(sm, el.b_s, el.b_n, lid): return true }; return false }
- if k == EK_TRUST { return _su_lid(sm, ex.a, ex.b, lid) }; true
-_su_lid(sm *tys.Sema, s, n, lid uint) bool:
- for i..n:
-  st = sm.ctx.stmts[sm.ctx.ids[s + i]]; k = st.kind; if k == SK_CONT || k == SK_BREAK: continue
-  if k == SK_EXPR || k == SK_INCDEC || k == SK_RETURN { if _eu_lid(sm, st.a, lid): return true } elif k == SK_DECL { if _eu_lid(sm, st.b, lid): return true }
-  elif k == SK_ASSIGN { if _eu_lid(sm, st.a, lid) || _eu_lid(sm, st.c, lid): return true } elif k == SK_UNPACK { if _eu_lid(sm, st.c, lid): return true }
-  elif k == SK_IF { d = sm.ctx.ifs[st.a]; if _eu_lid(sm, d.cond, lid) || _su_lid(sm, d.th_s, d.th_n, lid) || _su_lid(sm, d.eb_s, d.eb_n, lid): return true; for q..d.el_n { el = sm.ctx.elifs[d.el_s + q]; if _eu_lid(sm, el.cond, lid) || _su_lid(sm, el.b_s, el.b_n, lid): return true } }
-  elif k == SK_GUARD { if _eu_lid(sm, st.a, lid) || _eu_lid(sm, st.c, lid): return true } elif k == SK_WHILE { if st.f != 0 || _eu_lid(sm, st.a, lid) || _su_lid(sm, st.b, st.c, lid): return true }
-  elif k == SK_TRUST { if _su_lid(sm, st.a, st.b, lid): return true } else: return true
- false
 /// Returns target `str` local `dlid` when `a, b = split_once(...)` is immediately followed by `dlid = b` with dead `b`.
 try_unpack_fuse_dst(g *AGen, s, i, end_n uint) uint:
  if g.clean.len != 0 { return NO }; sm = g.sm; id0 = sm.ctx.ids[s + i]; si0 = sm.sinfo[id0]
@@ -433,4 +414,11 @@ try_unpack_fuse_dst(g *AGen, s, i, end_n uint) uint:
  ul0 = sm.tids[si0.var_id]; ul1 = sm.tids[si0.var_id + 1]; if ul1 == NO { return NO }; id1 = sm.ctx.ids[s + i + 1]; st1 = sm.ctx.stmts[id1]; si1 = sm.sinfo[id1]
  if st1.kind != SK_ASSIGN || si1.is_new || st1.b != AO_SET { return NO }; ae = sm.ctx.exprs[st1.a]; aei = sm.einfo[st1.a]; ce = sm.ctx.exprs[st1.c]; cei = sm.einfo[st1.c]
  if ae.kind != EK_IDENT || aei.rk != RK_LOCAL || aei.ty != T_STR || ce.kind != EK_IDENT || cei.rk != RK_LOCAL || cei.r1 != ul1 { return NO }
- dlid = aei.r1; if dlid == ul0 || dlid == ul1 || is_sp_param(g, dlid) || _su_lid(sm, s + i + 2, end_n - i - 2, ul1) { return NO }; dlid
+ dlid=aei.r1
+ if dlid==ul0||dlid==ul1||is_sp_param(g,dlid)||local_use.block(sm,s+i+2,end_n-i-2,ul1): return NO
+ // Postconditions run after the body and can still read the unpacked value.
+ if g.cur_fn!=NO:
+  f=&sm.fns[g.cur_fn]
+  for j..f.ens_n:
+   if g.con.need_ens(g.cur_fn,j,g.release,g.unchecked)&&local_use.expr(sm,sm.ctx.ids[f.ens_s+j],ul1): return NO
+ dlid
