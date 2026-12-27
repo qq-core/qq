@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check release RV64 conditional bindings and their fallback paths."""
+"""Check RV64 conditional bindings, fallback paths and optional argument slots."""
 
 import argparse
 import hashlib
@@ -108,6 +108,36 @@ main() int uses io state panic:
 """
 
 
+# Two outgoing pointer slots are reused by the next call. Put the tag in each word in turn.
+OPTIONAL_ARGUMENTS = """\
+struct Pair: x,y uint
+struct Tag: a,b,c byte
+struct Wide: pad byte[8],tag Tag
+
+record(n,m,k uint,p,q const *uint) uses io: print_u(n+m+k+*p+*q)
+
+small(t ?Tag) Pair:
+ v=t ??Tag{0,0,0}
+ Pair{v.a as uint,v.b as uint+v.c as uint}
+
+wide(t ?Wide) Pair:
+ if v=t: return Pair{v.tag.a as uint,v.tag.b as uint+v.tag.c as uint}
+ Pair{0,0}
+
+main() uses io:
+ n=args_len()
+ p=Pair{7,9}
+ t=Tag{2,3,5}
+ w=Wide{tag=Tag{11,13,17}}
+ record(n,n,n,&p.x,&p.y)
+ p=small(t)
+ print_u(p.x+p.y)
+ record(n,n,n,&p.x,&p.y)
+ p=wide(w)
+ print_u(p.x+p.y)
+"""
+
+
 def run(args, **kwargs):
     result = subprocess.run(args, capture_output=True, text=True, timeout=40, **kwargs)
     assert result.returncode == 0, (args, result.returncode, result.stdout, result.stderr)
@@ -142,19 +172,28 @@ def main():
     child = dict(os.environ, QQ_STD=str(ROOT / "std"))
     with tempfile.TemporaryDirectory(prefix="qq_rv64_bind_") as path:
         folder = Path(path)
-        source = folder / "bind.qq"
-        source.write_text(SOURCE, encoding="utf-8")
-        exe, receipt = folder / "bind", folder / "receipt.json"
-        run([args.qq, "build", "--release", "-O3", "-t", TARGET, "--verify-output",
-             "--receipt", receipt, "-o", exe, source], env=child)
-        proof = json.loads(receipt.read_bytes())
-        assert proof["backend_verified"] and proof["target"] == TARGET and proof["release"]
-        assert proof["artifact_sha256"] == hashlib.sha256(exe.read_bytes()).hexdigest()
-        behavior = run([*runner, exe])
-        assert behavior.stdout == "991\n" and not behavior.stderr, behavior
+
+        def check(name, program, flags, expected):
+            source, exe, receipt = (folder / f"{name}{suffix}" for suffix in (".qq", "", ".json"))
+            source.write_text(program, encoding="utf-8")
+            run([args.qq, "build", *flags, "-t", TARGET, "--verify-output",
+                 "--receipt", receipt, "-o", exe, source], env=child)
+            proof = json.loads(receipt.read_bytes())
+            assert proof["backend_verified"] and proof["target"] == TARGET
+            assert proof["release"] == ("--release" in flags)
+            assert proof["artifact_sha256"] == hashlib.sha256(exe.read_bytes()).hexdigest()
+            behavior = run([*runner, exe])
+            assert behavior.stdout == expected and not behavior.stderr, behavior
+            return exe
+
+        release = ("--release", "-O3")
+        exe = check("bind", SOURCE, release, "991\n")
         print("PASS verified RV64 conditional binding values and cleanup")
         check_shape(exe)
         print("PASS RV64 optional result address kept through if and elif")
+        for mode, flags in (("release", release), ("debug", ("--debug",))):
+            check(mode, OPTIONAL_ARGUMENTS, flags, "19\n10\n13\n41\n")
+        print("PASS RV64 narrow optional arguments reuse outgoing pointer slots")
 
 
 if __name__ == "__main__":
