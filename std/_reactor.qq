@@ -1,6 +1,7 @@
 /// Persistent I/O registrations used by net.Poller. One kernel watch per descriptor.
 import std/vec
 import std/map
+import std/io
 
 const _OPEN=0
 const _SET=1
@@ -295,8 +296,8 @@ pkg drain_wake(fd int,once bool) uses io:
  buf byte[256]
  remaining uint=_WAKE_DRAIN_BYTES
  for _.._WAKE_DRAIN_READS:
-  want=if remaining<buf.len: remaining else: buf.len
-  n=trust {read_fd(fd as uint,buf.ptr,if once:buf.len else:want)}
-  if once||n<=0: return
+  want=if once||remaining>=buf.len: buf.len else: remaining
+  n=io.read_span(fd as uint,buf[..want])
+  if once||n <=0: return
   remaining-=n as uint
   if remaining==0: return
