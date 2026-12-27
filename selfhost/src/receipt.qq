@@ -222,7 +222,11 @@ pkg emit_native(sp *Pool,sm *tys.Sema,entry uint,tgt str,release,is_test,uncheck
  elf_debug=debug.symbols()&&(_is_rv64_linux(tgt)||tgt=="aarch64-linux"||_is_x64_lin(tgt))
  use cwd=if elf_debug: dwarf_line.working_dir(sm.ctx) else: str.buf_new()
  opts=debug;opts.debug_cwd=cwd.as_str()
+ // Register planning and emission must agree on which source calls need frames.
+ saved=sm.preserve_calls
+ sm.preserve_calls=elf_debug&&opts.detailed()&&!release
  status=_emit_native(sp,sm,entry,tgt,release,is_test,unchecked,out,opts,files,verify_out,rpath,mir,link)
+ sm.preserve_calls=saved
  status
 
 _emit_native(sp *Pool,sm *tys.Sema,entry uint,tgt str,release,is_test,unchecked bool,out str,

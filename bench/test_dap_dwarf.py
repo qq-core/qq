@@ -26,6 +26,32 @@ SOURCE = """probe(incoming uint,offset int,enabled bool,digit byte,weight f64) u
 main() uses io:
  print_u(probe(args_len()+5,-21,true,65,1.5))
 """
+CALLS = """probe(n uint) uint:
+ x=(n+1)*(n+7)
+ y=x+1
+ y
+
+twice(n uint) uint:
+ n*2
+
+positive(n uint) bool:
+ n>0
+
+opt(n uint) ?uint:
+ if n==0: return none
+ n+1
+
+guarded(n uint)!empty:
+ n>0 else empty
+
+main() uses io:
+ n=args_len()+5
+ print_u((n+51)+probe(n))
+ guarded(n) catch { empty: print_u(100) }
+ x=twice(n)
+ if positive(x):
+  if r=opt(x): print_u(r)
+"""
 LINES = (2, 3, 5, 6)
 PARAMS = {"incoming": "6", "offset": "-21", "enabled": "true", "digit": "65 'A'", "weight": "1.5"}
 TYPES = {"incoming": "uint", "offset": "int", "enabled": "bool", "digit": "byte", "weight": "f64"}
@@ -129,8 +155,26 @@ def run_gdb(exe, runner, breaks, actions, expected):
         )
     assert "exited normally" in output, output
     if not runner:
-        assert "\n" + expected in output, output
+        assert re.findall(r"(?m)^\d+$", output) == expected.splitlines(), output
     return output
+
+
+def check_calls(qq, source, target, runner):
+    # Planning must treat probe as a real call or the left operand can be
+    # overwritten. A debugger edit must also reach the next source load.
+    path = source.with_name("calls.qq")
+    path.write_text(CALLS)
+    exe = source.parent / (target + ".calls")
+    run(qq, "build", "-t", target, "-g", "-O0", "--verify-output", "-o", exe, path)
+    assert run(*runner, exe) == "149\n13\n"
+    lines = (3, 17, 7, 10, 13)
+    breaks = [f"break calls.qq:{line}" for line in lines]
+    actions = ["info locals", "set variable x=25", "continue"]
+    for _ in lines[1:]:
+        actions.extend(["info args", "continue"])
+    out = run_gdb(exe, runner, breaks, actions, "83\n13\n")
+    assert "x = 91" in out, out
+    assert re.findall(r"(?m)^n = (\d+)$", out) == ["6", "6", "12", "12"], out
 
 
 def check_gdb(exe, runner):
@@ -182,6 +226,8 @@ def check(qq, source, target, remote, lldb):
         assert runner and "qemu" in runner[0], f"QEMU unavailable for {target}"
         check_gdb(debug, runner)
         checks.append("GDB under QEMU")
+    if runner == () or remote:
+        check_calls(qq, source, target, runner)
     print("PASS", target, ", ".join(checks))
 
 

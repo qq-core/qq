@@ -7,6 +7,7 @@ struct IdxRef: ok bool, br, ir uint
 
 // Register liveness and scratch allocation must agree with call emission.
 inline_args_ok(sm *tys.Sema, fid, n uint, cur_fn uint = NO) bool:
+ if sm.preserve_calls: return false
  n == sm.fns[fid].par_n && (n <= 1 || sm.drops.pend_map.len == 0 || (cur_fn != NO && !drop_plan.fn_has_drops(sm, cur_fn))) && !drop_plan.fn_has_drops(sm, fid)
 
 const_u64(sm *tys.Sema, eid uint) bk_util.OptU:

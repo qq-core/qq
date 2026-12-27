@@ -137,6 +137,7 @@ _no_drop_e(sm *Sema, id, d uint, chk_acts bool) bool uses mem:
 
 /// Per-call inlining check allowing `n >= 2` leaf inlining inside functions with drops when args are temp-free.
 pkg inline_call_ok(sm *Sema, cur_fn, fid uint, ex Expr) bool uses mem:
+ if sm.preserve_calls: return false
  if ex.ival != sm.fns[fid].par_n || drop_plan.fn_has_drops(sm, fid): return false
  if ex.ival <= 1 || sm.drops.pend_map.len == 0 || (cur_fn != NO && !drop_plan.fn_has_drops(sm, cur_fn)): return true
  if sm.einfo[ex.a].rk == RK_METHOD && sm.einfo[ex.a].r2 == 0 && !_no_drop_e(sm, sm.ctx.exprs[ex.a].a, 0, false): return false
