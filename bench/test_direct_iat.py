@@ -26,13 +26,21 @@ extern "GetStdHandle" handle(id word) uint
 extern "WriteFile" write(h uint,p const *byte,n word,out *word,overlapped uint) i32
 extern "sqrt" root(x f64) f64
 extern "abs" positive(x i32) i32
+extern "_getpid" crt_pid() i32
+extern acoshl(x f64) f64
+extern fegetround() i32
+extern fesetround(mode i32) i32
 extern PathCombineA(out *byte,dir,file const *byte) *byte
 extern unreachable_symbol() i32
 
 main() int uses io mem:
  if pid()==0||pid()!=other_pid()||pid() as uint!=os.pid(): return 1
  if GetModuleHandleW(0)==0||GetProcessHeap()==0: return 5
- if positive(-17)!=17||root(144.0)!=12.0: return 2
+ if positive(-17)!=17||root(144.0)!=12.0||crt_pid() as word!=pid(): return 2
+ x=acoshl(2.0)
+ if !(x>1.31&&x<1.32)||fegetround()!=0: return 7
+ if fesetround(0x0100)!=0||fegetround()!=0x0100: return 8
+ if fesetround(0)!=0||fegetround()!=0: return 9
  path byte[260]
  if PathCombineA(path.ptr,"one\x00".ptr,"two\x00".ptr)!=path.ptr: return 3
  if path[3]!=92||path[4]!='t'||path[7]!=0: return 6
@@ -152,7 +160,8 @@ def check(args, directory):
         assert set(imports) == {"kernel32.dll", "ucrtbase.dll", "shlwapi.dll"}, imports
         assert imports["kernel32.dll"].count("GetCurrentProcessId") == 1, imports
         assert {"GetModuleHandleW", "GetProcessHeap"} <= set(imports["kernel32.dll"]), imports
-        assert set(imports["ucrtbase.dll"]) == {"sqrt", "abs"}, imports
+        crt = {"sqrt", "abs", "_getpid", "acoshl", "fegetround", "fesetround"}
+        assert set(imports["ucrtbase.dll"]) == crt, imports
         assert imports["shlwapi.dll"] == ["PathCombineA"], imports
 
     manifest.unlink()
@@ -168,6 +177,14 @@ def check(args, directory):
     res = subprocess.run([*build, "-lshlwapi", "-lkernel32", "-o", out, source], cwd=directory,
                          env=settings, capture_output=True, timeout=30)
     assert res.returncode and not out.exists() and b"unknown_provider" in res.stderr, res.stderr
+
+    # A linker alias, a data export and an x86 export cannot resolve a Win64 call.
+    for symbol in ("getpid", "_wctype", "_o__CIacos", "_NLG_Dispatch2"):
+        source.write_text(f"extern {symbol}() i32\nmain() int uses mem: {symbol}() as int\n")
+        res = subprocess.run([*build, "-lucrt", "-lshlwapi", "-o", out, source], cwd=directory,
+                             env=settings, capture_output=True, timeout=30)
+        diagnostic = f"cannot select a Windows DLL for '{symbol}'".encode()
+        assert res.returncode and not out.exists() and diagnostic in res.stderr, res.stderr
 
     # No builtins use these imports. The providers must still be unambiguous.
     source.write_text(r'''extern GetModuleHandleW(name uint) uint
@@ -218,16 +235,16 @@ main() int uses mem:
     assert "GetConsoleHistoryInfo" in sdk_imports["kernel32.dll"], sdk_imports
     assert sdk_imports["user32.dll"] == ["GetDesktopWindow"], sdk_imports
     out.unlink()
-    source.write_text("extern _set_errno(value i32) i32\nextern _errno() *i32\n"
-                      "main() int uses mem:\n if _set_errno(22)!=0: return 2\n"
+    source.write_text("extern _set_errno(value i32) i32\nextern _errno() *i32\nextern _fpreset()\n"
+                      "main() int uses mem:\n _fpreset()\n if _set_errno(22)!=0: return 2\n"
                       " if *_errno()!=22: return 3\n 0\n")
     for dll in ("UCRTBASE.dll", "MSVCRT.dll"):
         imports = compile_case(dll.lower(), ["--release", "-lkernel32", "-l" + dll], b"")
         assert set(imports) == {"kernel32.dll", dll.lower()}, imports
-        assert set(imports[dll.lower()]) == {"_set_errno", "_errno"}, imports
+        assert set(imports[dll.lower()]) == {"_set_errno", "_errno", "_fpreset"}, imports
     res = subprocess.run([*build, "-lmsvcrt", "-lucrtbase", "-o", out, source], cwd=directory,
                          env=settings, capture_output=True, timeout=30)
-    assert res.returncode and not out.exists() and b"_set_errno" in res.stderr, res.stderr
+    assert res.returncode and not out.exists() and b"_fpreset" in res.stderr, res.stderr
     source.write_text(SQLITE, encoding="ascii")
     if not args.sqlite_dll:
         runner = None
