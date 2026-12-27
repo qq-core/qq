@@ -49,8 +49,16 @@ impl Checker<'_> {
                 || st.arena_borrows.get(&v).is_some_and(|s| !s.is_empty())
                 || st.glob_alias.get(&v).is_some_and(|s| !s.is_empty())
             {
-                let msg = format!("owned closure cannot capture borrowed or arena-backed value '{}'", sc.name_of(v));
-                self.emit_e122(sc, span, msg);
+                let name = sc.name_of(v);
+                let mut msg = format!("owned closure cannot capture borrowed or arena-backed value '{name}'");
+                if self.is_ty(id, |t| matches!(t, Ty::Str)) {
+                    msg.push_str(" (capture its buffer or copy with 'str.buf_from', then read it with '.as_str()' inside the closure)");
+                }
+                let origin = self.view_site(arena, sc, v).filter(|_| name != "?" && !name.contains('$'))
+                    .map(|span| crate::span::EffectOrigin {
+                        span, reason: format!("local '{name}' declared here"), chain: Vec::new(),
+                    });
+                self.emit_e122_origin(sc, span, msg, origin);
                 return false;
             }
             // First-write masks protect individual replacement slots. They

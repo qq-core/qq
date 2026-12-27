@@ -91,10 +91,10 @@ _block(sc *SCtx,start,n uint):
   elif k==SK_IF: _if(sc,st.a,site)
   elif k==SK_MATCH: _match(sc,st.a,st.b,st.c)
   elif k in SK_DEFER,SK_TRUST: _block(sc,st.a,st.b)
-  elif k in SK_EXPR,SK_RETURN,SK_WITH,SK_INCDEC: _expr(sc,st.a)
+  elif k in SK_EXPR,SK_RETURN,SK_FAIL,SK_WITH,SK_INCDEC: _expr(sc,st.a)
   elif k==SK_GUARD:
    _expr(sc,st.a)
-   if st.b==GK_RETURN: _expr(sc,st.c)
+   if st.b in GK_RETURN,GK_FAIL: _expr(sc,st.c)
 
 build(sc *SCtx,f FnInfo): _block(sc,f.body_s,f.body_n)
 

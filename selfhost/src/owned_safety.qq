@@ -63,8 +63,14 @@ check_fields(sc *SCtx, id uint, st *State) bool uses alloc mem io:
    _=safety_expr.safety_expr(sc, arg, st, drop_live.DEST_READ)
    return false
   if safety_sum.ty_has_ar_expr(sm, &sc.sum.has_ar, arg) || !owned_value(sm,ei.ty) || _depends(st, v):
-   msg = f"owned closure cannot capture borrowed or arena-backed value '{ex.s}'"
-   emit_e122(sc, ex.file, ex.line, ex.col, sm.ctx.sp.take(&msg))
+   help = if ei.ty!=NO && sm.tys[ei.ty].kind==K_STR:
+    " (capture its buffer or copy with 'str.buf_from', then read it with '.as_str()' inside the closure)"
+   else: ""
+   msg = f"owned closure cannot capture borrowed or arena-backed value '{ex.s}'{help}"
+   name = lname(sc,v)
+   site = if v<sc.lid_name.len && name!="?" && !str.contains(name,"$"): sc.lid_name[v].binding else: SourceLoc{}
+   reason = if site.line!=0: pool.join3(&sm.ctx.sp,"local '",name,"' declared here") else: ""
+   emit_e122(sc,ex.file,ex.line,ex.col,sm.ctx.sp.take(&msg),site,reason)
    return false
   // First-write masks cannot prove whole-record initialization for arbitrary sizes.
   if sc.sum.is_owning_ty(sm, ei.ty):
