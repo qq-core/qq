@@ -10,19 +10,19 @@ Check `qq --version` and use the project SDK. Start at the requested file or `qq
 ## Syntax
 
 - Import modules at file scope. `import std/fs` and `use f=fs.open(path)?` open a file and close it at scope exit. Functions start with their name, not `fn`. Write `add(x,y uint) uint: x+y`. Effects follow the result. Use `rc int=0` for signed exit codes.
-- `byte`, `half`, `word` and `uint` are unsigned. `int` is signed. `T[N]` is an array, `[]T` a writable slice and `const []T` a read-only slice. `str` is a read-only byte view and can be passed directly to `const []byte` parameters. Byte literals include `'a'`, `'\\'` and `'\n'`.
-- After `:` write one statement or indent one space. Use `if ok { ... }` for an inline block or `if true:` to shorten a scope. `v=if ok: a else: b` yields a value. `x=opt else return 0` unwraps. Omit `pub` on fields. Write `Pt{1,2}` or `p Pt=.{1,2}`. `break` and `continue` need a loop. Indent after standalone `move ||:`. Brace multiline closure arguments.
+- `byte`, `half`, `word`, `uint` are unsigned. `int` is signed. `u as byte` truncates. `T[N]` is an array, `[]T` a writable slice and `const []T` read-only. `const []byte` accepts the read-only byte view `str`. Byte literals include `'a'`, `'\\'` and `'\n'`.
+- After `:` write one statement or indent one space. Brace blocks as `if ok { ... }`. Use `if true:` for a short scope and `v=if ok: a else: b` for a value. `x=opt else return 0` unwraps. Fields omit `pub`. A record literal is `Pt{1,2}` or `p Pt=.{1,2}`. `break` and `continue` need loops. Indent after `move ||:`. Brace multiline closure arguments.
 - Chain branches with `elif`. Use `pub import parse: decode` to re-export a public name. At statement start, `use name = value` declares an ownership binding.
 - File-scope constants use `const X:uint=1`. Local types follow the name. `rbuf byte[16384]` is a zeroed array. List each array element.
 - Use `opt ?? v` on `none`. Exit with `opt ?? return v`, `opt ?? fail tag`, `opt ?? break` or `opt ?? continue`. Put setup before a direct exit in `opt ?? { ... }`. Inside braces, including closures and handlers, nest `if ok { ... }` and `while ok { ... }`.
 - Define `enum E: a b(uint)`. `==` and `!=` compare values of the same fieldless enum. Use `match` for enums with payloads. `a|b` needs identical bindings. `?T` holds a value or `none`. `opt==none` checks absence without moving the payload. Unwrap with `if x=opt:` or `opt?`.
-- Declare errors with `type E=a|b` and return `R!E`. Raise with `fail tag`. Propagate with `return f()?` or final `f()?` even when sets match. Handle any tag with `!_: ...`. E112 marks an unhandled call. Handle `read() uint!bad(uint): fail bad(3)` with `read() !bad(n): n`. Executables support `uint` payloads on direct calls to non-generic functions with all arguments supplied. Use bare tags for other runtime cases.
+- Declare errors with `type E=a|b` and return `R!E`. Raise with `fail tag`. Propagate with `return f()?` or final `f()?` even when sets match. Handle any tag with `!_: ...`. E112 marks an unhandled call. Handle `read() uint!bad(uint): fail bad(3)` with `read() !bad(n): n`. Executables support `uint` payloads on direct calls to non-generic functions with all arguments supplied. Use bare tags for other runtime cases. In test loops catch the expected tag with `continue`.
 - An f-string such as `f"{x:08x}"` creates a `Buf` and needs `uses alloc` where effects are declared. A returned slice borrows from its input root. Use `qq ownership NAME --json FILE` and inspect `return_from`.
 
 ## Ownership and effects
 
 - `s str=buf` borrows a `Buf`. `s=buf` moves it. Finish using views before changing their owner. A method can borrow the whole record until its last view use. Records drop owned fields unless they define `close()`.
-- Use a plain binding to close, reassign or move an owner before scope exit. To update a `Buf` field through `Vec.ref_mut(i)`, use `.clear()` and `.push()`. End the borrow before replacing the whole element with `.set(i, val)`. `Buf.take()` and `Vec.take()` transfer storage, as in `return (row.name.take(), row.items.take())`.
+- Plain bindings can close, reassign or move early. For E123 through `*T`, prepare the replacement, `drop_val(&p.field)` and assign. With `Vec.ref_mut(i)`, `.clear()` and `.push()` a `Buf` field. End the borrow before `.set(i,val)`. Transfer fields with `return (row.name.take(), row.items.take())`.
 - E130 and E132 describe borrow conflicts. Run `qq ownership NAME --full --json FILE` for their binding details.
 - Public callers declare effects such as `uses io alloc`. Raw pointer arithmetic and loads need `mem` or `trust`. `trust` masks only `mem`.
 - Values crossing threads must be `Send`. Values in `par.shared` also need `Sync` (E134). Share a `Chan<T>` with `par.shared(sync.chan<T>(cap))`. Clone the handle per worker and use `.as_ref()` for channel operations. Use `par.shared_lock(v)` for `with_mut` or a named `.lock()` guard. Finish using `.as_mut()` before calling `.close()` on the guard.
@@ -31,7 +31,8 @@ Check `qq --version` and use the project SDK. Start at the requested file or `qq
 
 ## Find standard library APIs
 
-- `qq doc --compact std/json std/bytes` lists signatures and effects. Try `qq guide std json` for examples, `qq std json` for notes and `qq doc std/json.Parser.parse_str` for one call.
+- `qq doc --compact std/json std/deflate std/zstd` accepts `--all`. Try `qq doc std/vec.Vec.get` or `qq guide std json`.
+- `v.get(i)` copies or traps. `v?[i]` is an optional copy, `v.at(i)` an optional borrow. `v.as_const_slice()` borrows a slice.
 - Search with `qq find "read line"`. Use `qq explain E123` for a diagnostic. See [ai.txt](../../ai.txt).
 - Start at `i=0`. `unicode.next_grapheme(s,&i)?` borrows one cluster.
 
@@ -61,8 +62,6 @@ std/http  serve_listen(host str, port uint) Server!net uses net  Server.accept_c
 ```
 
 ## Curated examples
-
-The small examples show declarations, JSON parsing, loops, enums, matches, scoped callbacks and owned closures.
 
 ```qq
 import std/json
