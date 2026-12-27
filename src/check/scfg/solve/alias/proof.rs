@@ -170,9 +170,9 @@ pub(super) fn literal_choice(c: &Checked, facts: &Facts, sum: &Summary, op: Scfg
         matches!(c.expr_res.get(&id), Some(ExprRes::Local(n)) if f.params.iter().any(|p| p.0 == *n))
     };
     let mut budget = 384;
-    choice(then_body) && choice(else_body) && write::read_expr(c, facts, *cond, 0, &mut budget, true)
+    choice(then_body) && choice(else_body) && read::expr(c, facts, *cond, 0, &mut budget, true)
         && elifs.iter().all(|(n, id, body)| n.is_none() && choice(body)
-            && write::read_expr(c, facts, *id, 0, &mut budget, true))
+            && read::expr(c, facts, *id, 0, &mut budget, true))
 }
 
 // The copied slot is still checked. Only skip its backing when the exact
