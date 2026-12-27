@@ -69,9 +69,12 @@ def check_patterns(text):
         if marker not in code:
             raise ValueError(f"missing qq example for {marker}")
     advice = re.sub(r"(?ms)^```qq\n.*?^```$", "", text)
+    declaration = r"`[A-Za-z_]\w*(?:\.\w+)?\([^`()\n]*\) [^`!:\s]+: [^`\n]+`"
+    if not re.search(declaration, advice):
+        raise ValueError("missing non-fallible function or method declaration example in qq skill")
     topics = {
         "first pass": ("sibling", "600", 'test "'),
-        "declarations": ("import std/fs", "use f=", "add(x,y uint)", "rc int=0"),
+        "declarations": ("import std/fs", "use f=", "rc int=0"),
         "blocks": ("if ok {", "record literal", "if true", "else return"),
         "bytes and formatting": (r"'\n'", 'f"{', "uses alloc"),
         "ownership": ("E123", "*T", ".take()", ".clear()", "as_const_slice"),
