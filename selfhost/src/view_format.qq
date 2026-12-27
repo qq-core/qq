@@ -37,8 +37,14 @@ _literal(use v *View,s str) uses alloc:
    start=j
  sigs.push_json_esc(&out,s[start..])
 
+_radix_spec(s str) bool: s.len>0&&s[s.len-1] in 'x','X','o','b'
+
 _radix(v *View,id uint,s str) bool:
- s.len>0&&s[s.len-1] in 'x','X','o','b'&&!v.unsigned_format(id)
+ if !_radix_spec(s): return false
+ if !v.unsigned_format(id): return true
+ if v.tree.exprs[id].kind!=EK_BINARY: return false
+ budget=24
+ _constant_int(v,id,&budget)==_UNTYPED_INT
 
 _named(use v *View,e Expr,name str) bool:
  with tree
@@ -129,15 +135,62 @@ _python(use v *View,id uint,s str) uses alloc:
  else: v.expr(id)
  if s.len>0 {v.put(":");_spec(v,s)}
 
+const _UNTYPED_INT=1;const _SIGNED_INT=2;const _UNSIGNED_INT=3
+
+_go_int_type(use v *View,ty uint,local bool) uint:
+ if ty>=tree.tys.len: return 0
+ t=tree.tys[ty]
+ if t.kind!=TE_NAMED||local&&view_names.type_parameter(v,t.s): return 0
+ if t.s in "int","i8","i16","i32","i64","isize": return _SIGNED_INT
+ if t.s in "byte","half","word","uint","u8","u16","u32","u64","usize": return _UNSIGNED_INT
+ 0
+
+// Go folds constant arithmetic before conversions. Read only the types proved by this file.
+_constant_int(use v *View,id uint,budget *uint,local bool=true) uint:
+ with tree
+ if *budget==0: return 0
+ *budget-=1
+ e=exprs[id]
+ if e.kind in EK_INT,EK_CHAR: return _UNTYPED_INT
+ if e.kind==EK_IDENT:
+  if local&&(v.known(e.s)||v.field(e.s)||view_scope.implicit(v)): return 0
+  for i..decls.len:
+   d=decls[i]
+   if d.kind!=DK_CONST||d.name!=e.s: continue
+   if d.ty!=NO: return _go_int_type(v,d.ty,false)
+   return _constant_int(v,d.val,budget,false)
+ elif e.kind==EK_CAST:
+  if _constant_int(v,e.b,budget,local)!=0: return _go_int_type(v,e.a,local)
+ elif e.kind==EK_UNARY&&e.a in UO_NEG,UO_BNOT: return _constant_int(v,e.b,budget,local)
+ elif e.kind==EK_BINARY&&e.a>=BO_OR:
+  a=_constant_int(v,e.b,budget,local);if a==0: return 0
+  b=_constant_int(v,e.c,budget,local);if b==0: return 0
+  return if e.a in BO_SHL,BO_SHR||a!=_UNTYPED_INT: a else: b
+ 0
+
+_go_signed_type(use v *View) str:
+ for name in ["int64","int"]:
+  if v.available(name,true)&&!view_names.type_parameter(v,name): return name
+ ""
+
 _argument(use v *View,id uint,s str) uses alloc:
  with tree
  e=exprs[id]
  if s=="c"&&_named(v,e,"byte") {v.put("[]byte{");v.expr(id);v.put("}");return}
- if s!="c"&&!_radix(v,id,s) {v.expr(id,0,true);return}
+ if s!="c"&&!_radix_spec(s) {v.expr(id,0,true);return}
+ budget=24;kind=_constant_int(v,id,&budget)
+ if s!="c"&&(kind==_UNSIGNED_INT||kind==0&&v.unsigned_format(id)||kind==_UNTYPED_INT&&e.kind in EK_INT,EK_CHAR):
+  v.expr(id,0,true);return
  v.put(if s=="c": "[]byte{byte(" else: "uint64(")
- // A negative Go constant cannot convert directly to an unsigned type.
- if e.kind==EK_UNARY&&e.a==UO_NEG&&exprs[e.b].kind==EK_INT||s=="c"&&e.kind==EK_INT:
+ if kind==_UNTYPED_INT||kind==_UNSIGNED_INT:
   v.expr(id,11);v.put(if s=="c": " & 255" else: " & 0xffffffffffffffff")
+ elif kind==_SIGNED_INT:
+  name=_go_signed_type(v)
+  if name.len==0 {raw=true;return}
+  // An array lookup makes a signed constant a runtime value for Go's wrapping conversion.
+  if s!="c" {v.put("[1]");view_scope.synthetic(v,name);v.put("{")}
+  view_scope.synthetic(v,name);v.put("(");v.expr(id)
+  v.put(if s=="c": ") & 255" else: ")}[0]")
  else: v.expr(id)
  v.put(if s=="c": ")}" else: ")")
 

@@ -44,7 +44,10 @@ _ok(active bool) str.Buf!empty uses alloc:
 _plain(value uint) str.Buf uses alloc:
  f"{value:04x} {value:04} {value:d}"
 `
-  for (const eol of ['\n', '\r\n']) checkProjection(source.replaceAll('\n', eol), read, preview, style)
+  for (const eol of ['\n', '\r\n']) {
+    checkProjection(source.replaceAll('\n', eol), read, preview, style)
+    if (style !== 2) checkSignedConstants(read, preview, style, eol)
+  }
 }
 
 function checkProjection(source, read, preview, style) {
@@ -112,5 +115,41 @@ function checkProjection(source, read, preview, style) {
     const raw = read('_next() uint!read: 1\nf(n uint) bool!read:\n _=f"{n}"\n 0<_next()?<3\n', style)
     assert.ok(raw.mixed, raw.text)
     assert.doesNotMatch(raw.text, /import "fmt"/)
+  }
+}
+
+function checkSignedConstants(read, preview, style, eol) {
+  const source = `import std/str
+const NEG int=-5
+const LOW i8=-128
+const TOP uint=0xffffffffffffffff
+const UNTYPED=-257
+const ALIAS=NEG + 2
+_numbers() str.Buf uses alloc: f"π{NEG:x}{LOW:04X}{ALIAS:o}{1-2:x}{-9 as int:x}{NEG:04d}"
+_chars() str.Buf uses alloc: f"{NEG:c}{LOW:c}{TOP:c}{UNTYPED:c}"
+_shadow(int64 int, NEG int) str.Buf uses alloc: f"{ALIAS:x}{NEG:x}{int64:x}{ALIAS:c}{NEG:c}"
+_type_shadow<int64>(n uint) str.Buf uses alloc: f"{ALIAS:x}{n:x}"
+`.replaceAll('\n', eol)
+  const { sites, ...view } = read(source, style)
+  const { text, lines } = view
+  assert.ok(!view.paused && !view.mixed, text)
+  assert.deepEqual(preview(source, style), view)
+  for (const arg of ['NEG:x', 'LOW:04X', 'UNTYPED:c', 'int64:x', 'ALIAS:c']) {
+    const start = source.indexOf(arg)
+    const links = sites.filter(site => site.symbol && site.start === start)
+    assert.equal(links.length, 1, arg)
+    const { at, value } = links[0]
+    assert.equal(value, arg.split(':')[0])
+    assert.equal(lines[text.slice(0, at).split('\n').length - 1], source.slice(0, start).split('\n').length)
+  }
+  if (style === 1) {
+    assert.ok(text.includes('{(1 - 2) & 0xffffffffffffffff:x}{int(-9) & 0xffffffffffffffff:x}{NEG:04d}'), text)
+    assert.ok(text.includes('bytes([NEG & 255]) + bytes([LOW & 255]) + bytes([TOP & 255]) + bytes([UNTYPED & 255])'), text)
+  } else {
+    assert.ok(text.includes('uint64([1]int64{int64(NEG)}[0]), uint64([1]int64{int64(LOW)}[0]), uint64([1]int64{int64(ALIAS)}[0])'), text)
+    assert.ok(text.includes('uint64((1 - 2) & 0xffffffffffffffff), uint64([1]int64{int64(int(-9))}[0]), NEG'), text)
+    assert.ok(text.includes('[]byte{byte(int64(NEG) & 255)}, []byte{byte(int64(LOW) & 255)}, []byte{byte(TOP & 255)}, []byte{byte(UNTYPED & 255)}'), text)
+    assert.ok(text.includes('uint64([1]int{int(ALIAS)}[0]), uint64(NEG), uint64(int64), []byte{byte(int(ALIAS) & 255)}, []byte{byte(NEG)}'), text)
+    assert.ok(text.includes('fmt.Sprintf("%x%x", uint64([1]int{int(ALIAS)}[0]), n)'), text)
   }
 }
