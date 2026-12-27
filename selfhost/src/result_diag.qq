@@ -113,6 +113,22 @@ pkg optional_guard_message(sm *Sema, eid, got, before uint) str uses alloc mem:
  msg=f"catch yields '{sm.fmt_ty(got)}'. 'else' requires an optional. Remove 'else' or use an optional result"
  sm.ctx.sp.take(&msg)
 
+pkg catch_binding_message(sm *Sema,eid,got,before uint) str uses alloc mem:
+ fallback="condition binding requires an optional or non-floating scalar"
+ ex=sm.ctx.exprs[eid]
+ if ex.kind!=EK_CATCH: return fallback
+ if sm.ctx.errs>before:
+  for i..ex.c:
+   a=sm.ctx.carms[ex.b+i]
+   if catch_none_tail(sm,a.b_s,a.b_n,got)&&!safety_util.block_exits(sm,a.b_s,a.b_n): return ""
+  return fallback
+ if got==T_VOID||sm.einfo[eid].fallible||ex.c==0: return fallback
+ for i..ex.c:
+  a=sm.ctx.carms[ex.b+i]
+  if !safety_util.block_exits(sm,a.b_s,a.b_n): return fallback
+ msg=f"catch yields '{sm.fmt_ty(got)}'. Use a plain assignment for the result"
+ sm.ctx.sp.take(&msg)
+
 pkg condition_type_message(sm *Sema, got uint) str uses alloc mem:
  t = sm.tys[got]
  hint = if t.kind==K_OPT && t.a==T_BOOL: ". Use '?? false' to treat absence as false, or '!= none' to test for a value"

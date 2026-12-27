@@ -19,6 +19,20 @@ main() uint uses io alloc:
 ITEM = "struct Item: n uint\nget() Item!bad: fail bad\n"
 BIND = "main() uint:\n if item = get() !_: FALLBACK:\n  return item.n\n 0\n"
 CONDITION = "condition binding requires an optional or non-floating scalar"
+BIND_CAUGHT = "catch yields '{}'. Use a plain assignment for the result"
+OPEN = """import std/fs
+
+can_open(path str) bool uses io:
+ if f = fs.open(path) !_: { return false }:
+  f.close()
+  return true
+ return false
+
+main() uint uses io:
+ if !can_open("main.qq"): return 1
+ if can_open("missing"): return 2
+ 0
+"""
 REPAIR = """import std/fs
 
 listing(path str) ?fs.DirList uses io alloc:
@@ -75,9 +89,9 @@ def check(tool, work):
 
     diagnose(COLD, 'DirList', 5, 36, 5, 12)
     diagnose(ITEM + 'main() uint:\n item = get() !_: none\n item.n\n', 'Item', 4, 19, 4, 9)
-    for fallback in ('Item{9}', '{ return 0; none }'):
+    for fallback, message in (('Item{9}', CONDITION), ('{ return 0; none }', BIND_CAUGHT.format('Item'))):
         rows = errors(ITEM + BIND.replace('FALLBACK', fallback))
-        assert [(r['code'], r['msg']) for r in rows] == [('E116', CONDITION)], rows
+        assert [(r['code'], r['msg']) for r in rows] == [('E116', message)], rows
     rows = errors(ITEM + BIND.replace('FALLBACK', 'missing'))
     assert [r['code'] for r in rows] == ['E108', 'E116'] and rows[-1]['msg'] == CONDITION, rows
     rows = errors('poke(n uint) !bad: fail bad\nmain() uint:\n if x=poke("oops") !_: none:\n  return 1\n 0\n')
@@ -93,7 +107,27 @@ def check(tool, work):
     (work / 'present').mkdir(exist_ok=True)
     report = run(REPAIR, 'run', '-t', 'interp')
     assert report.returncode == 0, report
+    check_exiting_condition(run)
     check_tuple_catch(run)
+
+
+def check_exiting_condition(run):
+    msg = BIND_CAUGHT.format('File')
+    row = dict(level='error', code='E116', file='main.qq', line=4, col=9, msg=msg)
+    for flags in ((), ('--safety-cfg-cutover',)):
+        report = run(OPEN, 'check', '--json', *flags)
+        assert report.returncode == 1 and not report.stderr, report
+        assert json.loads(report.stdout)['errors'] == [row], report
+        compact = run(OPEN, 'check', '--compact', *flags)
+        assert compact.returncode == 1, compact
+        assert (compact.stdout + compact.stderr).strip() == f'main.qq:4:9 E116 {msg}', compact
+    repaired = OPEN.replace(
+        ' if f = fs.open(path) !_: { return false }:\n  f.close()\n  return true\n return false',
+        ' f = fs.open(path) !_: { return false }\n f.close()\n true',
+    )
+    assert repaired != OPEN
+    execution = run(repaired, 'run', '-t', 'interp')
+    assert execution.returncode == 0, execution
 
 
 def check_tuple_catch(run):
@@ -124,6 +158,8 @@ def check_tuple_catch(run):
 
 
 if __name__ == '__main__':
+    if not __debug__:
+        raise SystemExit('test_catch_optional_diag.py requires Python assertions. Run without -O.')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--qq', type=Path, default=ROOT / 'bin/qq')
     parser.add_argument('--qqc', type=Path)

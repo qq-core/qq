@@ -1,4 +1,5 @@
 use super::*;
+use crate::span::Level;
 
 impl Checker<'_> {
     pub(super) fn check_ens(&mut self, arena: &Arena, ctx: &mut FnCtx, ens: &[ExprId], ret: TyId) {
@@ -55,7 +56,15 @@ impl Checker<'_> {
             },
             Some(_) if !self.types.is_opt(t) && (!self.types.is_scalar(t) || self.types.is_float(t) || t == self.types.void) => {
                 if self.catch_none_condition(arena, id, t, before) { return t; }
-                "condition binding requires an optional or non-floating scalar".into()
+                if t != self.types.void && !self.expr_has_err[id.0 as usize]
+                    && !self.diags.items[before..].iter().any(|d| d.level == Level::Error)
+                    && matches!(arena.get_expr(id).0, Expr::Catch { arms, .. }
+                        if !arms.is_empty() && arms.iter().all(|a| self.stmts_diverge(arena, &a.body)))
+                {
+                    format!("catch yields '{}'. Use a plain assignment for the result", self.types.display(t))
+                } else {
+                    "condition binding requires an optional or non-floating scalar".into()
+                }
             }
             _ => return t,
         };

@@ -409,11 +409,7 @@ check_cond(fc *chk.FnCtx, eid uint, bind str = "", exp uint = NO) uint uses allo
   t = sm.tys[ct]
   if t.kind in K_BOOL,K_INT,K_PTR,K_FNPTR: return ct
   if t.kind == K_ENUM && !sm.enums[t.a].is_tagged: return ct
-  if ex.kind==EK_CATCH && sm.ctx.errs>before:
-   for i..ex.c:
-    a=sm.ctx.carms[ex.b+i]
-    if result_diag.catch_none_tail(sm,a.b_s,a.b_n,ct) && !block_exits(sm,a.b_s,a.b_n): return ct
-  msg = "condition binding requires an optional or non-floating scalar"
+  msg=result_diag.catch_binding_message(sm,eid,ct,before)
  if msg.len>0: err_code(sm.ctx, "E116", ex.file, ex.line, ex.col, msg)
  ct
 
