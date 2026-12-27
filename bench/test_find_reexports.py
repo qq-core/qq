@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Check SDK re-exports in single, batch, and live search."""
+
+import argparse
+import json
+from pathlib import Path
+import tempfile
+
+from query_session import same, session
+from seed_fixture import seed_copy
+from test_introspection import run
+
+
+LEAF = """type Fault = missing | rejected
+/// Restore a stored ticket.
+read(id uint) uint!Fault uses io:
+ if id==0: fail missing
+ id
+struct Ticket<T>: value T
+Ticket<T>.get() T: value
+Ticket<T>.label() str: "leaf"
+Ticket<T>._private() T: value
+pkg internal() uint: 1
+spare() uint: 2
+"""
+EXPORTS = "Fault, read, Ticket"
+FACADE = f"""import std/_leaf: spare
+pub import std/_left: {EXPORTS}
+pub import std/_right: {EXPORTS}
+Ticket<T>.label() str: "facade"
+"""
+
+
+def write_sdk(sdk):
+    (sdk / "island").mkdir(parents=True)
+    (sdk / "_leaf.qq").write_text(LEAF, encoding="utf-8")
+    for item in ("left", "right"):
+        (sdk / f"_{item}.qq").write_text(f"pub import std/_leaf: {EXPORTS}\n", encoding="utf-8")
+    (sdk / "facade.qq").write_text(FACADE, encoding="utf-8")
+    (sdk / "invalid.qq").write_text(
+        "pub import std/_leaf: internal, _private, absent\n", encoding="utf-8"
+    )
+    (sdk / "cycle.qq").write_text("pub import std/_cycle: empty\n", encoding="utf-8")
+    (sdk / "_cycle.qq").write_text("pub import std/cycle: empty\n", encoding="utf-8")
+    (sdk / "_conflict.qq").write_text(
+        "pub import std/_left: read\npub import std/_other: read\n", encoding="utf-8"
+    )
+    (sdk / "_other.qq").write_text("read() bool: true\n", encoding="utf-8")
+    (sdk / "clash.qq").write_text("pub import std/_conflict: read\n", encoding="utf-8")
+    (sdk / "routing.qq").write_text("pub import std/island/_router: fetch\n", encoding="utf-8")
+    (sdk / "island/_router.qq").write_text("pub import _details: fetch\n", encoding="utf-8")
+    (sdk / "_details.qq").write_text("fetch() uint: 3\n", encoding="utf-8")
+
+
+def checked(exe, sdk, *args):
+    p = run(exe, sdk, *args)
+    assert p.returncode == 0 and not p.stderr, (args, p)
+    return p.stdout
+
+
+def find(exe, sdk, *queries):
+    return json.loads(checked(exe, sdk, "find", "--json", "--all", *queries))
+
+
+def check(qq, qqc, root):
+    sdk = root / "std"
+    write_sdk(sdk)
+    seed = seed_copy(root, qqc, forward_to=qq)
+    queries = ("std/facade.read()", "facade.Ticket.get()", "facade.Fault")
+    reference = checked(qq, sdk, "doc", "std/facade.read")
+    assert "Error triggers: missing, rejected" in reference, reference
+
+    for exe in (qq, seed):
+        rows = {}
+        for name, query in zip(("read", "Ticket.get", "Fault"), queries, strict=True):
+            hit, = find(exe, sdk, query)
+            assert (hit["mod"], hit["name"], hit["line"]) == ("facade", name, 2), hit
+            rows[query] = [hit]
+        assert rows[queries[0]][0]["errs"] == ["missing", "rejected"], rows
+        assert find(exe, sdk, ",".join(queries)) == [
+            {"query": q, "hits": rows[q]} for q in queries
+        ]
+        assert "std/facade.qq:2 read(" in checked(exe, sdk, "find", "stored ticket")
+        assert [h["mod"] for h in find(exe, sdk, "read()")] == ["facade"]
+        for query in ("spare()", "internal()", "absent", "empty", "facade.Ticket._private", "clash.read()"):
+            assert not find(exe, sdk, query), query
+        label, = find(exe, sdk, "facade.Ticket.label()")
+        assert label["line"] == 4, label
+
+    with session(qq, root, std=sdk) as query:
+        for q in queries:
+            assert same(query, "find " + q)["out"] == rows[q]
+        path = sdk / "_leaf.qq"
+        updated = LEAF.replace("rejected", "timeoutx")
+        assert len(LEAF) == len(updated)
+        path.write_text(updated, encoding="utf-8")
+        read = same(query, "find facade.read()")["out"][0]
+        assert read["errs"] == ["missing", "timeoutx"], read
+        path.unlink()
+        assert same(query, "find facade.read()")["out"] == []
+        path.write_text(LEAF, encoding="utf-8")
+        assert same(query, "find " + queries[0])["out"] == rows[queries[0]]
+
+        def routing():
+            row, = same(query, "find routing.fetch()")["out"]
+            assert row["line"] == 1, row
+            return row["sig"]
+
+        assert routing() == "fetch() uint"
+        nested = sdk / "island/_details.qq"
+        nested.write_text("fetch() bool: true\n", encoding="utf-8")
+        assert routing() == "fetch() bool"
+        nested.unlink()
+        assert routing() == "fetch() uint"
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for flag in ("qq", "qqc"):
+        parser.add_argument(f"--{flag}", type=lambda s: Path(s).resolve(), required=True)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="qq-find-reexports-") as tmp:
+        check(args.qq, args.qqc, Path(tmp))
+    print("SDK re-export discovery checks passed")

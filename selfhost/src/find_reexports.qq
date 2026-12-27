@@ -1,0 +1,165 @@
+/// Resolve selected SDK exports with the normal import and ownership rules.
+import ast.*;import pool.*;import sigs: LineIdx,build_lines_into
+import cli_find_term: Term
+
+struct Binding: dir,name,target str
+pkg struct Watch: public_files uint,bindings Vec<Binding>
+
+pkg Watch.clear():
+ bindings.clear();public_files=0
+
+struct _Resolver:
+ dc load.DirCache
+ ps load.PkgState
+ opened load_overlay.Index
+ seen map.StrMap
+ win bool
+
+_Resolver.target(sp *Pool,root,dir,name str) str uses alloc mem io:
+ if root.len==0: return ""
+ use dirs=vec.new<str>()
+ use sc=load.Scope{dc=&dc ps=&ps seen=&seen opened=&opened}
+ cfg=load.ScopeCfg{dirs=&dirs roots=&dirs win=win}
+ res=load.resolve_imp(sp,cfg,root,root,&sc,load.QMod{pkg_idx=NO in_std=true},dir,name)
+ if res.st==load.ST_OK: res.item.canon else: ""
+
+pkg Watch.same(sdir str) bool uses alloc mem io:
+ if bindings.len==0: return true
+ use canon=pool_new();root=pkg_cache.canon(&canon,sdir)
+ use tmp=pool_new()
+ use r=_Resolver{win=(source_path.on_windows()||source_path.volume(sdir)!=0)}
+ for b in bindings:
+  if r.target(&tmp,root,b.dir,b.name)!=b.target: return false
+  tmp.rewind(PoolMark{})
+ true
+
+pkg present(ctx const *Ctx,m Mod) bool:
+ for i in m.imp_s..m.imp_s+m.imp_n: if ctx.imports[i].reexport: return true
+ false
+
+_enqueue(todo *Vec<str>,ids *map.StrMap,fp str) uint uses alloc:
+ if i=ids.get(fp): return i
+ id=todo.len
+ ids.set(fp,id);todo.push(fp)
+ id
+
+_read(ctx *Ctx,fp str) str uses alloc mem io:
+ src=pkg_cache.read_src(fp) !_: return "qq find: cannot read module"
+ fi=ctx.files.len
+ ctx.files.push(File{path=fp =src})
+ if !str.is_utf8(src): return "qq find: invalid UTF-8"
+ toks=lex.lex_vec(ctx,fi,src)
+ _=prs.parse_module(ctx,str.path_stem(fp),fi,toks)
+ if ctx.errs>0: "qq find: cannot parse module" else: ""
+
+struct _Conflict: mod,item uint
+struct _Edge: mod,next uint
+
+_note(ctx const *Ctx,conflicts *reexport.Index,pending *Vec<_Conflict>,mi,item uint) uses alloc:
+ name=ctx.imp_items[item].name
+ if conflicts.mods[mi].has(name): return
+ conflicts.mods[mi].set(name,1)
+ pending.push(_Conflict{mi item})
+
+// A selected name with conflicting owners is ambiguous through every forwarding module.
+_conflicts(ctx const *Ctx,owners const *reexport.Index) reexport.Index uses alloc:
+ bad=reexport.Index{}
+ n=owners.mods.len
+ if n==0: return bad
+ use heads=reexport.Index{}
+ heads.prepare(n);bad.prepare(n)
+ use edges=vec.new<_Edge>();use pending=vec.new<_Conflict>()
+ for mi in 0..n:
+  m=ctx.mods[mi]
+  for i in m.imp_s..m.imp_s+m.imp_n:
+   imp=ctx.imports[i];source=imp.target
+   if !imp.reexport||source>=n: continue
+   for j in imp.item_s..imp.item_s+imp.item_n:
+    name=ctx.imp_items[j].name
+    origin=owners.mods[source].get(name) else continue
+    if ctx.mods[origin].pkg_item(ctx,name): continue
+    if origin!=owners.owner(mi,name):
+     _note(ctx,&bad,&pending,mi,j)
+     continue
+    next=heads.mods[source].get(name) ??NO
+    heads.mods[source].set(name,edges.len)
+    edges.push(_Edge{mi next})
+ while row=pending.pop():
+  next=heads.mods[row.mod].get(ctx.imp_items[row.item].name) ??NO
+  while next!=NO:
+   edge=edges[next];next=edge.next
+   _note(ctx,&bad,&pending,edge.mod,row.item)
+ bad
+
+struct _Owner:
+ id uint
+ lines map.StrMap
+
+_emit(idx *find.Index,ctx const *Ctx,owners,bad const *reexport.Index,root uint,result *find.Results,
+ terms const *Vec<Term>,sp *Pool,li *LineIdx,comments *doc_comments.Cache) uses alloc mem io:
+ m=ctx.mods[root]
+ use listed=map.u64_new();use groups=vec.new<_Owner>()
+ for i in m.imp_s..m.imp_s+m.imp_n:
+  imp=ctx.imports[i]
+  if !imp.reexport||imp.target==NO: continue
+  for j in imp.item_s..imp.item_s+imp.item_n:
+   item=ctx.imp_items[j]
+   if root<bad.mods.len&&bad.mods[root].has(item.name): continue
+   owner=owners.owner(root,item.name)
+   if owner==root||owners.owner(imp.target,item.name)!=owner: continue
+   g=listed.get(owner) else {
+    slot=groups.len
+    listed.set(owner,slot);groups.push(_Owner{id=owner lines=map.str_new()})
+    slot
+   }
+   if !groups[g].lines.has(item.name): groups[g].lines.set(item.name,item.line)
+ if groups.len==0: return
+ use names=pool_new();use methods=map.str_new()
+ for i in m.decl_s..m.decl_s+m.decl_n:
+  d=ctx.decls[i]
+  if d.kind!=DK_FN: continue
+  f=ctx.fndecls[d.a]
+  if f.recv.len>0&&doc.pub_fn(ctx,m,f): methods.set(join3(&names,f.recv,".",f.name),1)
+ for g in groups.iter_ref():
+  f=ctx.mods[g.id].file
+  build_lines_into(ctx.files[f].src,li)
+  p=find_rows.Projection{module=m.name lines=&g.lines local_methods=&methods}
+  find_rows.collect(idx,ctx,g.id,li,comments.at(f),result,terms,sp,&p)
+
+pkg collect(idx *find.Index,sdir str,facades const *Vec<str>,result *find.Results,
+ terms const *Vec<Term>,sp *Pool,watch ?*Watch) (str,str) uses alloc mem io:
+ use paths=pool_new();sdk=pkg_cache.canon(&paths,sdir)
+ if sdk.len==0: return ("","")
+ use r=_Resolver{win=(source_path.on_windows()||source_path.volume(sdir)!=0)}
+ use tmp=pool_new()
+ use todo=vec.new<str>();use ids=map.str_new();use public_files=map.str_new()
+ if watch!=none:
+  for f in idx.files: public_files.set(path_base(f.path),1)
+ for fp in *facades:
+  path=pkg_cache.canon(&paths,fp)
+  if path.len>0: _=_enqueue(&todo,&ids,path)
+ roots=todo.len
+ ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
+ ctx.quiet=true
+ mid=0
+ while mid<todo.len:
+  fp=todo[mid];err=_read(&ctx,fp)
+  if err.len>0: return (sp.dup(path_base(fp)),err)
+  if watch!=none&&!(source_path.parent(fp,r.win)==sdk&&public_files.has(path_base(fp))):
+   idx.files.push(File{path=idx.wp.dup(fp) src=idx.wp.dup(ctx.files[mid].src)})
+  dir=source_path.parent(fp,r.win)
+  m=ctx.mods[mid]
+  for i in m.imp_s..m.imp_s+m.imp_n:
+   imp=ctx.imports[i]
+   if !imp.reexport: continue
+   target=r.target(&tmp,sdk,dir,imp.path)
+   if w=watch: w.bindings.push(Binding{idx.wp.dup(dir) idx.wp.dup(imp.path) idx.wp.dup(target)})
+   if target.len>0: ctx.imports[i].target=_enqueue(&todo,&ids,paths.dup(target))
+   tmp.rewind(PoolMark{})
+  mid++
+ use sm=tys.sema_new(&ctx)
+ imports.reg_imports(&sm)
+ use bad=_conflicts(&ctx,&sm.exports)
+ use li=LineIdx{};use comments=doc_comments.Cache{}
+ for root in 0..roots: _emit(idx,&ctx,&sm.exports,&bad,root,result,terms,sp,&li,&comments)
+ ("","")

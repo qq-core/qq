@@ -264,43 +264,28 @@ Index.search_to(terms const *Vec<Term>,sp *Pool,as_json bool,out *Buf,show_all b
 Index.search(terms const *Vec<Term>,sp *Pool,out *Buf) uses alloc:
  _=search_to(terms,sp,true,out)
 
-Index.collect(ctx *Ctx,mid uint,li *LineIdx,comments *doc_comments.Index,
- terms const *Vec<Term>,hits *Vec<Hit>,total *uint,limit uint,sp *Pool,as_json,keep bool) uses alloc mem io:
- m=ctx.mods[mid]; src=ctx.files[m.file].src
- sig=str.buf_new(); docs=str.buf_new(); errs=str.buf_new()
- need_errs=as_json||keep
- use aliases=if need_errs: resolve_err_aliases(ctx,m) else: empty_err_aliases()
- for i..m.decl_n:
-  dl=ctx.decls[m.decl_s+i];name=dl.name;fn_leaf_n=0
-  sig.clear(); errs.clear()
-  if dl.kind==DK_FN:
-   f=ctx.fndecls[dl.a]
-   if !doc.pub_fn(ctx,m,f): continue
-   name=if f.recv.len==0: f.name else: join3(&ctx.sp,f.recv,".",f.name)
-   fn_leaf_n=f.name.len
-   doc.fmt_ast_fn_to(ctx,f,&sig)
-   if need_errs: push_ast_errs_json(ctx,&aliases,f,&errs)
-  elif dl.kind==DK_TEST || !doc.pub_decl(dl) || !doc.fmt_ast_decl_to(ctx,dl,true,&sig): continue
-  docs.clear(); _=doc.emit_doc_above(src,li,comments,dl.line,dl.col,&docs)
-  full=join3(&ctx.sp,m.name,".",name)
-  ss=sig.as_str()
-  ds=docs.as_str()
-  es=errs.as_str()
-  // Parser scratch and the signature buffers are reused before the next request.
-  if keep:
-   mask=_prefixes(full)|_prefixes(ss)|_prefixes(ds)
-   rows.push(Row{dl.line m.name.len fn_leaf_n wp.dup(full) wp.dup(ss) wp.dup(ds) wp.dup(es) mask})
-  else: _offer(Row{dl.line m.name.len fn_leaf_n full ss ds es},terms,hits,total,limit,sp)
+pkg struct Results:
+ hits Vec<Hit>
+ total, limit uint
+ as_json, keep bool
+
+pkg Index.add(r Row,result *Results,terms const *Vec<Term>,sp *Pool) uses alloc:
+ if result.keep:
+  mask=_prefixes(r.full)|_prefixes(r.sig)|_prefixes(r.docs)
+  rows.push(Row{r.line r.mod_n r.fn_leaf_n wp.dup(r.full) wp.dup(r.sig) wp.dup(r.docs) wp.dup(r.errs) mask})
+ else: _offer(r,terms,&result.hits,&result.total,result.limit,sp)
 
 // Both commands stream the same public declarations. Only serve keeps an SDK snapshot.
-Index.scan(paths const *Vec<str>,terms const *Vec<Term>,sp *Pool,sb *Buf,as_json,keep bool,
- load_only bool=false,show_all bool=false,hit_count ?*uint=none) (str,str) uses io alloc mem:
- finding=load_only || terms.len!=0; hits=vec.new<Hit>(); total=0; cnt=0
- limit=if show_all: NO else: LIMIT
+Index.scan(paths const *Vec<str>,sdir str,terms const *Vec<Term>,sp *Pool,sb *Buf,as_json,keep bool,
+ load_only bool=false,show_all bool=false,hit_count ?*uint=none,
+ watch ?*find_reexports.Watch=none) (str,str) uses io alloc mem:
+ finding=load_only || terms.len!=0; cnt=0
+ result=Results{limit=(if show_all: NO else: LIMIT) as_json=as_json keep=(keep||load_only)}
+ use facades=vec.new<str>()
  use li=LineIdx{}
  use ctx=ctx_new(); use plan=query_cache.new(false)
  use toks=vec.new<tok.Tok>(); use ind=vec.new<uint>(); psc=prs.scratch_new()
- if finding&&!keep&&!load_only: offer_builtin(terms,&hits,&total,sp)
+ if finding&&!keep&&!load_only: offer_builtin(terms,&result.hits,&result.total,sp)
  if as_json && !finding: sb.push_byte('[')
  for fp in *paths:
   if !fs.is_file(fp): continue
@@ -322,7 +307,8 @@ Index.scan(paths const *Vec<str>,terms const *Vec<Term>,sp *Pool,sb *Buf,as_json
   if finding:
    if ctx.errs!=0: return (nm,"qq find: cannot parse module")
    if keep && !load_only: files.push(File{path=wp.dup(fp) src=wp.dup(src)})
-   collect(&ctx,mid,&li,&comments,terms,&hits,&total,limit,sp,as_json,keep||load_only)
+   find_rows.collect(self,&ctx,mid,&li,&comments,&result,terms,sp)
+   if find_reexports.present(&ctx,ctx.mods[mid]): facades.push(fp)
    continue
   nt = 0; nf = 0; doc.count_pub_ast(&ctx, mid, &nt, &nf)
   if nt == 0 && nf == 0: continue
@@ -334,11 +320,16 @@ Index.scan(paths const *Vec<str>,terms const *Vec<Term>,sp *Pool,sb *Buf,as_json
   if mdoc.len > 0 { sb.push(",\"doc\":"); push_jstr(sb, mdoc) }
   sb.push_byte('}')
   cnt++
+ if w=watch: w.public_files=files.len
+ // Alias rows follow direct declarations when their scores tie.
+ if facades.len>0:
+  name,err=find_reexports.collect(self,sdir,&facades,&result,terms,sp,watch)
+  if err.len>0: return (name,err)
  if load_only: return ("","")
  if keep: _=search_to(terms,sp,as_json,sb,show_all)
  elif finding:
-  if count_out=hit_count: *count_out=total
-  render(&hits,total,as_json,sb)
+  if count_out=hit_count: *count_out=result.total
+  render(&result.hits,result.total,as_json,sb)
  elif as_json: sb.push_byte(']')
  ("","")
 
@@ -405,7 +396,7 @@ scan_find(sp *Pool,sdir str,as_json,show_all bool,raw_args const *Vec<str>,st,n 
  // Single query: stream directly without retaining the index.
  if !multi_hint && queries.len==1:
   count=0
-  name,err=idx.scan(&paths,&all_terms,sp,&sb,as_json,false,false,show_all,&count)
+  name,err=idx.scan(&paths,sdir,&all_terms,sp,&sb,as_json,false,false,show_all,&count)
   if err.len>0: return query_error(name,err,as_json)
   if as_json: sb.push_byte('\n')
   io.print(sb.as_str())
@@ -413,7 +404,7 @@ scan_find(sp *Pool,sdir str,as_json,show_all bool,raw_args const *Vec<str>,st,n 
   return 0
  // Multi-arg or comma-separated batch: parse std once and score all queries.
  use no_terms=vec.new<Term>()
- name,err=idx.scan(&paths,&no_terms,sp,&sb,as_json,true,true)
+ name,err=idx.scan(&paths,sdir,&no_terms,sp,&sb,as_json,true,true)
  if err.len>0: return query_error(name,err,as_json)
  if multi_hint && queries.len>1:
   _dedup_queries(&queries)
@@ -477,7 +468,7 @@ scan_std(sp *Pool,sdir str,as_json bool,terms const *Vec<Term>) int uses io allo
   return query_error("std","qq std: cannot read std/",as_json)
  use sb=str.buf_with_cap(paths.len*80+16)
  use idx=new_index()
- name,err=idx.scan(&paths,terms,sp,&sb,as_json,false)
+ name,err=idx.scan(&paths,sdir,terms,sp,&sb,as_json,false)
  if err.len>0: return query_error(name,err,as_json)
  if as_json: sb.push_byte('\n')
  io.print(sb.as_str())

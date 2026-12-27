@@ -19,6 +19,7 @@ struct Session:
  watch Watch
  vpool VerifyPool
  std_index find.Index
+ std_exports find_reexports.Watch
  check_out,safety_out,cost_out,sig,x_buf Buf
  sig_roots uint
  replies Vec<Reply>
@@ -31,7 +32,7 @@ Session._clear_caches() uses alloc:
 
 Session.close() uses alloc mem sync:
  given.close(); vpool.close()
- watch.close(); drop_val(&std_index)
+ watch.close(); drop_val(&std_exports); drop_val(&std_index)
  plan.close()
  drop_val(&graph); drop_val(&flows); costs.close()
  drop_val(&base)
@@ -144,13 +145,14 @@ _text(out *Buf,s str) uses alloc:
  out.push("}\n")
 
 // The project graph omits unimported std modules. Check the sorted file set too.
-Session._search_std(paths const *Vec<str>,terms const *Vec<Term>,sp *pool.Pool,out *Buf) bool uses io alloc mem sync:
+Session._search_std(paths const *Vec<str>,sdir str,terms const *Vec<Term>,
+ sp *pool.Pool,out *Buf) bool uses io alloc mem sync:
  // file_same verifies each cached path is still regular. Check only extras here.
  n=0
  for p in *paths:
-  if n<std_index.files.len && p==std_index.files[n].path: n++
+  if n<std_exports.public_files && p==std_index.files[n].path: n++
   elif fs.is_file(p): return false
- if n!=std_index.files.len: return false
+ if n!=std_exports.public_files || !std_exports.same(sdir): return false
  par=vpool.start(&std_index.files)
  scratch byte[VERIFY_BYTES]
  if !par && !files_same(&std_index.files,scratch[..]): return false
@@ -173,11 +175,12 @@ Session._find(line str,pos *uint,sp *pool.Pool,out *Buf) uses alloc mem io sync:
  if sdir.len==0 { query_error_json("std","qq find: set QQ_STD",out); return }
  paths=find.modules(sp,sdir) !_ { query_error_json(sdir,"qq find: cannot list directory",out); return }
  out.push("{\"ok\":true,\"out\":")
- if !_search_std(&paths,&terms,sp,out):
-  std_index.clear()
-  name,err=std_index.scan(&paths,&terms,sp,out,true,true)
+ if !_search_std(&paths,sdir,&terms,sp,out):
+  std_exports.clear(); std_index.clear()
+  name,err=std_index.scan(&paths,sdir,&terms,sp,out,true,true,watch=&std_exports)
   if err.len>0:
-   std_index.clear(); out.clear(); query_error_json(name,err,out); return
+   std_exports.clear(); std_index.clear()
+   out.clear(); query_error_json(name,err,out); return
  out.push("}\n")
 
 Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc mem io sync:
