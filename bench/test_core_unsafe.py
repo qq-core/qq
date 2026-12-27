@@ -76,6 +76,35 @@ main() uses io alloc mem panic state:
  for i..WIDTH: assert(drops[i]==1)
  puts("closed")
 """
+CONFLICTS = """import std/mem
+import std/opt
+import std/str
+import std/vec
+
+vec_replace() uses alloc:
+ v=vec.new<str.Buf>()
+ v.push(str.buf_from("before"))
+ p=v.at(0) else return
+ _=v.replace(0,str.buf_from("after"))
+ _=p.len
+
+opt_take() uses alloc:
+ slot ?str.Buf=str.buf_from("before")
+ p=opt.as_ref(&slot) else return
+ _=opt.take(&slot)
+ _=p.len
+
+opt_replace() uses alloc:
+ slot ?str.Buf=str.buf_from("before")
+ p=opt.as_ref(&slot) else return
+ _=opt.replace(&slot,str.buf_from("after"))
+ _=p.len
+
+aliased_swap() uses alloc:
+ owner=str.buf_from("live")
+ p=&owner
+ mem.swap(p,p)
+"""
 STALE = """import std/mem
 import std/str
 main() uses alloc:
@@ -122,7 +151,15 @@ def model():
 
 def check_exchange(tmp, compiler):
     lines = [i for i, line in enumerate(STALE.splitlines(), 1) if line.startswith(" _=") and line.endswith(".len")]
-    for name, expected in (("ownership_exchange.qq", []), ("stale.qq", [("E130", line) for line in lines])):
+    conflicts = [
+        ("E132" if line.startswith(" mem.swap(") else "E130", i)
+        for i, line in enumerate(CONFLICTS.splitlines(), 1)
+        if line.startswith((" _=p.len", " mem.swap("))
+    ]
+    (tmp / "conflicts.qq").write_text(CONFLICTS, encoding="utf-8")
+    cases = (("ownership_exchange.qq", []), ("stale.qq", [("E130", i) for i in lines]),
+             ("conflicts.qq", sorted(conflicts)))
+    for name, expected in cases:
         cmd = [str(compiler), "check", "--no-cache", "--json", "--library", "--safety-cfg-cutover", name]
         rc, out, err, expired = run_cmd(cmd, 60, tmp)
         if expired or err:
