@@ -41,9 +41,9 @@ abs_i(x int) uint: if x<0: 0-(x as uint) else: x as uint
 /// Returns the unsigned magnitude, even for the minimum signed integer.
 abs_i64(x int) uint: abs_i(x)
 /// IEEE-754 bit reinterpretation helpers.
-f64_bits(x f64) uint { u=0; trust { memcpy(&u,&x,8) }; u }
+f64_bits(x f64) uint: bitcast<f64,uint>(x)
 /// Reinterprets all 64 bits as an IEEE 754 double, preserving the bit pattern.
-f64_from_bits(u uint) f64 { x=0.0; trust { memcpy(&x,&u,8) }; x }
+f64_from_bits(u uint) f64: bitcast<uint,f64>(u)
 /// Returns a quiet NaN.
 nan() f64: f64_from_bits(_QNAN)
 /// Returns positive infinity.
