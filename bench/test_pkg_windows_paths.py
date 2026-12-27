@@ -74,10 +74,10 @@ def file_registry_drive_root(run, root: Path, drive_c: Path, mounts: Path) -> No
         raise AssertionError("Wine prefix has no spare drive letter for the registry")
 
     drive = letter.upper() + ":/"
-    sources = ("file://" + drive, "file:///" + drive)
+    sources = ("file://" + drive, "file:///" + drive, "file://localhost/" + drive)
     try:
         clients = []
-        for label, source in zip(("raw", "uri"), sources):
+        for label, source in zip(("raw", "uri", "localhost"), sources):
             app = root / label
             package(app, "app", "import units\nmain() int: units.value()\n", app=True)
             with (app / "qq.toml").open("a", encoding="utf-8") as manifest:
@@ -87,15 +87,26 @@ def file_registry_drive_root(run, root: Path, drive_c: Path, mounts: Path) -> No
             assert report["ok"] and report["fetched"] == 1, report
             clients.append((app, settings, (app / "qq.lock").read_bytes()))
         assert clients[0][2] == clients[1][2], "drive root spellings produced different locks"
+        pin = tomllib.loads(clients[2][2].decode())["pkg"][0]["source"]
+        assert pin == f"registry:{sources[2].rstrip('/')}#units@1.0.0", pin
 
-        registry.rename(root / "offline")
+        offline = registry.rename(root / "offline")
         for app, settings, before in clients:
             for source in sources:
                 settings["QQ_REGISTRY"] = source
                 replay = json.loads(run(app, "sync", "--locked", "--json", settings=settings))
                 assert replay["ok"] and replay["cached"] == 1 and replay["fetched"] == 0, replay
                 run(app, "run", "-t", "interp", code=17, settings=settings)
+            settings["QQ_REGISTRY"] = sources[2] + "other"
+            drift = json.loads(run(app, "sync", "--locked", "--json", code=1, settings=settings))
+            assert drift == {"ok": False, "err": "drift:units"}, drift
             assert (app / "qq.lock").read_bytes() == before, "replay rewrote the lock"
+        offline.rename(registry)
+        app, _, before = clients[2]
+        repair = {"QQ_REGISTRY": sources[1], "QQ_CACHE": c_path(root / "repair", drive_c)}
+        report = json.loads(run(app, "sync", "--json", settings=repair))
+        assert report == {"ok": True, "n": 1, "cached": 0, "fetched": 1}, report
+        assert (app / "qq.lock").read_bytes() == before, "repair changed the pinned origin"
     finally:
         mount.unlink()
 
@@ -242,10 +253,11 @@ def reject_drive_relative_add(run, app: Path) -> None:
     package(app / "units", "units", "value() int: 17\n")
     manifest, lock = app / "qq.toml", app / "qq.lock"
     checked_json(run, app, "sync", count=0)
-    before = manifest.read_bytes(), lock.read_bytes()
+    before = manifest.read_bytes()
+    assert not lock.exists(), "empty sync created a lock"
     for location in ("C:units", "path:C:units"):
         rejected_json(run, app, "add", location, error="path_drive_relative")
-        assert (manifest.read_bytes(), lock.read_bytes()) == before, "add changed package files"
+        assert manifest.read_bytes() == before and not lock.exists(), "add changed package files"
 
 
 def reject_drive_relative_manifest(run, check_error, app: Path) -> None:
@@ -347,7 +359,7 @@ def check(qq: Path, qqc: Path | None, wine: str, prefix: Path, sdk: Path, root: 
          lambda: direct_absolute(run, root / "direct-back", forward.replace("/", "\\"))),
         ("drive-rooted path uses the declaring drive",
          lambda: direct_absolute(run, root / "direct-rooted", forward[2:].replace("/", "\\"))),
-        ("both file URI spellings of a drive root share a lock and replay offline",
+        ("local file URI spellings of a drive root resolve and replay offline",
          lambda: file_registry_drive_root(run, c_tmp / "registry-drive-root", drive_c, prefix / "dosdevices")),
         ("root-relative cache paths keep the current volume",
          lambda: rooted_cache(run, check_error, c_tmp / "cache-roots", drive_c)),

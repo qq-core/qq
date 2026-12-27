@@ -10,13 +10,13 @@ pkg project_path(sp *Pool,root,local str) str uses io alloc mem:
  source_path.logical(sp,local,source_path.volume(root)>0)
 
 // Compare local origin spellings without resolving or decoding the path.
-pkg same_registry(a,b str) bool:
+pkg same_registry(a,b str) bool uses io alloc mem:
  if a==b: return true
  path=pkg_fetch.file_url_path(a)
  path.len>0&&path==pkg_fetch.file_url_path(b)
 
 // Keep the version separate so a range change can reuse the registry without retaining the old release.
-pkg registry_pin(name,source,registry str) ?(str,str):
+pkg registry_pin(name,source,registry str) ?(str,str) uses io alloc mem:
  if !str.starts_with(source,"registry:"): return none
  h=str.last_index_of_byte(source,'#') else return none
  base=strip_trail_slash(source[9..h])

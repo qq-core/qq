@@ -13,9 +13,15 @@ is_https(u str) bool:
 is_http_plain(u str) bool:
  str.starts_with(u, "http://")
 
-pkg file_url_path(u str) str:
- if str.starts_with(u,"file://localhost/"): return u[16..]
- if str.starts_with(u,"file://"): return u[7..]
+// A Windows drive can follow the slash separating an authority from its path.
+_file_drive_path(path str) str uses io alloc mem:
+ if str.starts_with(path,"/")&&source_path.has_drive(path[1..])&&(path.len==3||path[3]=='/')&&source_path.on_windows():
+  return path[1..]
+ path
+
+pkg file_url_path(u str) str uses io alloc mem:
+ if str.starts_with(u,"file://localhost/"): return _file_drive_path(u[16..])
+ if str.starts_with(u,"file://"): return _file_drive_path(u[7..])
  ""
 
 // Decode only the configured base. Locked sources already use filesystem spelling.
@@ -32,9 +38,7 @@ pkg configured_registry(sp *Pool,base str) str uses io alloc mem:
   for b in s:
    if b<0x20||b==0x7f: return sp.dup(base)
   path=sp.take(&decoded)
- if str.starts_with(path,"/")&&source_path.has_drive(path[1..])&&(path.len==3||path[3]=='/')&&source_path.on_windows():
-  path=path[1..]
- join2(sp,"file://",path)
+ join2(sp,"file://",_file_drive_path(path))
 
 _authority_ok(rest str) bool:
  auth = if sl = str.index_of_byte(rest, '/'): rest[..sl] else: rest
