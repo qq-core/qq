@@ -66,6 +66,10 @@ info(bid uint,cast str="") Info:
   BI_TH_JOIN: Info{"thread_join" "thread uint" "int" "Wait for a thread to finish and release its handle."}
   BI_SLEEP_NS: Info{"sleep_ns" "ns uint" "" "Suspend the current thread for the requested nanoseconds."}
   BI_CPU_COUNT: Info{"cpu_count" "" "uint" "Number of logical processors reported by the host."}
+  BI_SIGNAL_INSTALL: Info{"signal_install" "" "uint"
+   "Install handlers for termination signals. Returns zero when unavailable or installation fails."}
+  BI_SIGNAL_TAKE: Info{"signal_take" "" "uint"
+   "Return and clear the pending termination signal number, or zero when none is pending."}
   BI_MU_NEW: Info{"mutex_new" "" "uint" "Create a mutex handle. Release it with mutex_free."}
   BI_MU_FREE: Info{"mutex_free" "mutex uint" "" "Destroy an unlocked mutex once no thread can use it."}
   BI_MU_LOCK: Info{"mutex_lock" "mutex uint" "" "Wait for the mutex and acquire it."}
@@ -136,3 +140,10 @@ at(sm *Sema,root uint,word str) uint uses alloc mem:
   if e.file!=m.file||e.kind!=EK_CALL||e.a>=ctx.exprs.len: continue
   if ctx.exprs[e.a].s.ptr==word.ptr: return resolve(sm,root,e.a)
  0
+
+test "canonical builtin names round trip through editor metadata":
+ for bid in 1..BI_COUNT:
+  if bid==BI_CAST: continue
+  row=info(bid)
+  assert(builtin_id(row.name)==bid)
+  assert(row.summary.len>0)

@@ -428,11 +428,33 @@ def check_workspace_symbol_budgets(qq, root):
         assert search("BOX.RES") == []
 
 
+
+def check_signal_builtins(c, root):
+    uri = (root / "signal_builtin_calls.qq").as_uri()
+    names = ("signal_install", "signal_take")
+    rows = [f"example{i}() uint uses io sync: {name}()" for i, name in enumerate(names)]
+    assert not c.edit("Open", "\n".join(rows) + "\n", 1, uri)
+    prefix = "signal_"
+    hits = c.at("completion", 0, rows[0].index(prefix) + len(prefix), uri)
+    matched = {item["label"]: item for item in hits if item["label"] in names}
+    assert matched.keys() == set(names), hits
+    for i, name in enumerate(names):
+        item = matched[name]
+        start = rows[i].index(name)
+        label = f"{name}() uint uses io sync"
+        help_item, = c.at("signatureHelp", i, start + len(name) + 1, uri)["signatures"]
+        hover = c.hover(i, start, uri)
+        assert item["detail"] == help_item["label"] == label and label in hover, (item, help_item, hover)
+        doc = item["documentation"]
+        assert doc and help_item["documentation"] == doc and doc in hover, (item, help_item, hover)
+    assert not c.edit("Close", uri=uri)
+
 def run(qq):
     with tempfile.TemporaryDirectory(prefix="qq-lsp-incremental-") as temp:
         root = Path(temp).resolve()
         check_diagnostic_origins(qq, root)
         with server(qq, root) as c:
+            check_signal_builtins(c, root)
             check_edits(c, root)
         with server(qq, root) as c:
             check_hints_symbols(qq, root)
