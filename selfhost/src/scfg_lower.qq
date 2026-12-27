@@ -273,45 +273,6 @@ _loop(w *LowerWalk,sid uint,seed uint=NO,range_hi uint=NO) uses alloc mem io:
  if !w.cfg.blocks[w.block].closed: goto_blk(w,head,NO,st.file,st.line,st.col)
  w.loops.truncate(w.loops.len-1);w.block=done
 
-_lvalue(w *LowerWalk, eid uint) uint uses alloc mem io:
- if eid==NO || eid>=w.sm.ctx.exprs.len: return NO
- ex=w.sm.ctx.exprs[eid]; ev=NO
- // A direct store checks the pointer loan without reading the previous pointee.
- if ex.kind==EK_DEREF && w.sm.ctx.exprs[ex.a].kind==EK_IDENT:
-  src=lower_place(w,ex.a)
-  expr_op(w,SC_COPY,SC_COPY_ADDRESS,ex.a,NO,src,NO,0,0,0,0)
- elif ex.kind in EK_FIELD,EK_DEREF: ev=_expr(w,ex.a)
- elif ex.kind==EK_INDEX { ev=_expr(w,ex.a); _= _expr(w,ex.b) }
- pl=lower_place(w,eid)
- if pl<w.cfg.places.len && w.cfg.places[pl].root_kind==SC_ROOT_TEMP && w.cfg.places[pl].projection_n>0:
-  return address_place(w,eid,ev,0)
- pl
-
-_assign(w *LowerWalk, sid uint, lhs, rhs uint, mode uint) uint uses alloc mem io:
- dst,_=scalar_target(w,lhs,false);if dst==NO: dst=_lvalue(w,lhs)
- base=w.temp_base;done=NO
- if mode==AO_QQ { done=coalesce_branch(w,sid,dst); mode=AO_SET }
- k=if mode==AO_SET && rhs<w.sm.einfo.len && is_move_ty(w.sm,w.sm.einfo[rhs].ty): SC_MOVE else: SC_ASSIGN
- view=lhs<w.sm.einfo.len && view_target(w.sm,rhs,w.sm.einfo[lhs].ty)
- src=_expr(w,rhs,k==SC_MOVE && !view); keep=if k==SC_MOVE: src else: NO
- if view:
-  source=bind_temp(w,rhs,src); dst=next_generation(w,dst,source,false)
-  loan=mk_temp(w); expr_op(w,SC_BORROW,0,rhs,loan,src,source,0,0,0,1)
-  stmt_op(w,SC_ASSIGN,mode,sid,dst,loan,dst,w.sm.einfo[lhs].ty,0,0,SC_VIEW_STORE); keep=NO
- else:
-  source=if k==SC_MOVE: source_place(w,rhs,src) else: src; dst=next_generation(w,dst,source,k==SC_MOVE)
-  fresh=sid<w.sm.sinfo.len&&w.sm.sinfo[sid].is_new;drop_ty=0
-  if k==SC_MOVE&&done==NO&&(!fresh||w.sm.ctx.exprs[lhs].s=="_"):
-   use_lhs=w.sm.ctx.exprs[lhs].s!="_"&&is_owns_ty(w.sm,w.sm.einfo[lhs].ty)
-   drop_ty=if use_lhs: w.sm.einfo[lhs].ty else: w.sm.einfo[rhs].ty
-  stmt_op(w,k as byte,if k==SC_MOVE: 0 else: mode,sid,dst,source,dst,0,drop_ty,0,0)
-  if k==SC_MOVE && fresh:
-   w.locals.push(LocalEntry{place=dst ty=w.sm.einfo[rhs].ty stmt=sid})
- if lhs<w.sm.einfo.len && check_send_decl(w.sm,w.sm.einfo[lhs].ty):
-  stmt_op(w,SC_CHECK_SEND,2,sid,NO,dst,NO,w.sm.einfo[lhs].ty,0,0,0)
- if done!=NO { coalesce_join(w,sid,done,base,keep); return NO }
- keep
-
 _loop_jump(w *LowerWalk, sid uint, is_brk bool) uses alloc mem io:
  st=w.sm.ctx.stmts[sid]
  if w.loops.len==0 { w.cfg.failed=true; return }
@@ -332,24 +293,11 @@ _stmt(w *LowerWalk, sid uint, dst_out uint=NO, eid uint=NO, take bool=false, ret
  match k:
   SK_EXPR: _= _expr(w,st.a)
   SK_DECL,SK_USE:
-   managed=st.kind==SK_USE;value=if managed: st.a else: st.b
-   moving=is_move_ty(w.sm,si.var_ty);v=if value==NO: NO else: _expr(w,value,moving)
-   if si.var_id!=NO:
-    p=mk_root(w,SC_ROOT_LOCAL,si.var_id,0); ty=si.var_ty
-    w.locals.push(LocalEntry{place=p ty=ty stmt=sid =managed})
-    if v!=NO:
-     if !managed&&view_target(w.sm,value,ty):
-      source=bind_temp(w,value,v);p=next_generation(w,p,source,false)
-      stmt_op(w,SC_BORROW,0,sid,p,v,source,0,0,0,1)
-     else:
-      source=if moving: source_place(w,value,v) else: v;p=next_generation(w,p,source,moving)
-      if moving: keep_temp=v
-      stmt_op(w,if moving: SC_MOVE else: SC_COPY,0,sid,p,source,binding_place(p,moving),0,0,0,0)
-    else: empty_binding(w,sid,ty,p)
-    if check_send_decl(w.sm,ty): stmt_op(w,SC_CHECK_SEND,2,sid,NO,p,NO,ty,0,0,0)
-  SK_ASSIGN: keep_temp=_assign(w,sid,st.a,st.c,st.b)
+   managed=k==SK_USE
+   keep_temp=scfg_lower_binding.declare(w,sid,si,if managed: st.a else: st.b,managed)
+  SK_ASSIGN: keep_temp=scfg_lower_binding.assign(w,sid,st.a,st.c,st.b)
   SK_INCDEC:
-   p,read=scalar_target(w,st.a,true);if p==NO {p=_lvalue(w,st.a);read=p}
+   p,read=scfg_lower_binding.target(w,st.a,true)
    stmt_op(w,SC_ASSIGN,if st.flag: AO_ADD else: AO_SUB,sid,p,read,p,1,0,0,0);next_generation(w,p,p,false)
   SK_RETURN: _return(w,sid,st.a,0)
   SK_FAIL: _return(w,sid,st.a,1)

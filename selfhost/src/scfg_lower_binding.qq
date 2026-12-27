@@ -1,0 +1,73 @@
+/// Lower assignment targets, stores and local declarations.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_lower_util.*
+
+_lvalue(w *LowerWalk,eid uint) uint uses alloc mem io:
+ if eid==NO||eid>=w.sm.ctx.exprs.len: return NO
+ ex=w.sm.ctx.exprs[eid];ev=NO
+ // A direct store checks the pointer loan without reading the previous pointee.
+ if ex.kind==EK_DEREF&&w.sm.ctx.exprs[ex.a].kind==EK_IDENT:
+  src=lower_place(w,ex.a)
+  expr_op(w,SC_COPY,SC_COPY_ADDRESS,ex.a,NO,src,NO,0,0,0,0)
+ elif ex.kind in EK_FIELD,EK_DEREF: ev=scfg_lower.lower_expr(w,ex.a)
+ elif ex.kind==EK_INDEX {ev=scfg_lower.lower_expr(w,ex.a);_=scfg_lower.lower_expr(w,ex.b)}
+ pl=lower_place(w,eid)
+ if pl<w.cfg.places.len&&w.cfg.places[pl].root_kind==SC_ROOT_TEMP&&w.cfg.places[pl].projection_n>0:
+  return address_place(w,eid,ev,0)
+ pl
+
+pkg target(w *LowerWalk,eid uint,step bool) (uint,uint) uses alloc mem io:
+ p,read=scalar_target(w,eid,step)
+ if p!=NO: return (p,read)
+ p=_lvalue(w,eid)
+ (p,p)
+
+_check_send(w *LowerWalk,sid,dst,ty uint) uses alloc mem:
+ if check_send_decl(w.sm,ty): stmt_op(w,SC_CHECK_SEND,2,sid,NO,dst,NO,ty,0,0,0)
+
+pkg assign(w *LowerWalk,sid,lhs,rhs,mode uint) uint uses alloc mem io:
+ dst,_=target(w,lhs,false)
+ base=w.temp_base;done=NO
+ if mode==AO_QQ {done=coalesce_branch(w,sid,dst);mode=AO_SET}
+ k=if mode==AO_SET&&rhs<w.sm.einfo.len&&is_move_ty(w.sm,w.sm.einfo[rhs].ty): SC_MOVE else: SC_ASSIGN
+ view=lhs<w.sm.einfo.len&&view_target(w.sm,rhs,w.sm.einfo[lhs].ty)
+ src=scfg_lower.lower_expr(w,rhs,k==SC_MOVE&&!view);keep=if k==SC_MOVE: src else: NO
+ if view:
+  source=bind_temp(w,rhs,src);dst=next_generation(w,dst,source,false)
+  loan=mk_temp(w);expr_op(w,SC_BORROW,0,rhs,loan,src,source,0,0,0,1)
+  stmt_op(w,SC_ASSIGN,mode,sid,dst,loan,dst,w.sm.einfo[lhs].ty,0,0,SC_VIEW_STORE);keep=NO
+ else:
+  source=if k==SC_MOVE: source_place(w,rhs,src) else: src;dst=next_generation(w,dst,source,k==SC_MOVE)
+  fresh=sid<w.sm.sinfo.len&&w.sm.sinfo[sid].is_new;drop_ty=0
+  if k==SC_MOVE&&done==NO&&(!fresh||w.sm.ctx.exprs[lhs].s=="_"):
+   use_lhs=w.sm.ctx.exprs[lhs].s!="_"&&is_owns_ty(w.sm,w.sm.einfo[lhs].ty)
+   drop_ty=if use_lhs: w.sm.einfo[lhs].ty else: w.sm.einfo[rhs].ty
+  stmt_op(w,k as byte,if k==SC_MOVE: 0 else: mode,sid,dst,source,dst,0,drop_ty,0,0)
+  if k==SC_MOVE&&fresh:
+   w.locals.push(LocalEntry{place=dst ty=w.sm.einfo[rhs].ty stmt=sid})
+ if lhs<w.sm.einfo.len: _check_send(w,sid,dst,w.sm.einfo[lhs].ty)
+ if done!=NO {coalesce_join(w,sid,done,base,keep);return NO}
+ keep
+
+pkg declare(w *LowerWalk,sid uint,si StmtInfo,value uint,managed bool) uint uses alloc mem io:
+ ty=si.var_ty
+ moving=is_move_ty(w.sm,ty)
+ v=if value==NO: NO else: scfg_lower.lower_expr(w,value,moving)
+ if si.var_id==NO: return NO
+ p=mk_root(w,SC_ROOT_LOCAL,si.var_id,0)
+ w.locals.push(LocalEntry{place=p =ty stmt=sid =managed})
+ keep=NO
+ if v==NO: empty_binding(w,sid,ty,p)
+ elif !managed&&view_target(w.sm,value,ty):
+  source=bind_temp(w,value,v)
+  p=next_generation(w,p,source,false)
+  stmt_op(w,SC_BORROW,0,sid,p,v,source,0,0,0,1)
+ else:
+  source=if moving: source_place(w,value,v) else: v
+  p=next_generation(w,p,source,moving)
+  if moving: keep=v
+  stmt_op(w,if moving: SC_MOVE else: SC_COPY,0,sid,p,source,binding_place(p,moving),0,0,0,0)
+ _check_send(w,sid,p,ty)
+ keep
