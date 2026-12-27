@@ -195,6 +195,9 @@ def read_rounds(path, cohort, programs, cache_pages):
             if (case != path.stem or row["index"] != index or row["cohort"] != cohort or
                     names != order(programs, index)):
                 raise ValueError(f"Inconsistent measurement at {path} round {index}")
+            limit = cohort["rounds"][row["mode"]]
+            if index >= limit:
+                raise ValueError(f"Too many saved rounds in {path}. Expected at most {limit}.")
             if index == 0:
                 memory = row.get("vmhwm_kib")
                 if (not isinstance(memory, dict) or set(memory) != set(programs)

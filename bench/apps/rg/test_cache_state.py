@@ -26,7 +26,7 @@ class CacheState(unittest.TestCase):
                     run.validate_sample(above_limit, "repo", cache, CACHE_PAGES)
 
     def test_replay_rejects_wrong_full_tree_page_count(self):
-        cohort = {"host": {"pagesize": 4096}}
+        cohort = {"host": {"pagesize": 4096}, "rounds": {"repo": run.BLOCK}}
         row = dict(cohort=cohort, index=0, mode="repo", query="literal", cache="warm",
                    vmhwm_kib={"qq": 1, "rg": 1},
                    samples=[sample("qq", 1000, 1000), sample("rg", 1000, 1000)])

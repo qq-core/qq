@@ -46,7 +46,8 @@ class RuntimeTest(unittest.TestCase):
                 pages = {"byte": 100}
                 samples = [dict(name=name, ns=1, peak_kib=None, involuntary_switches=0,
                                 input_blocks=0, pages=100, resident=100) for name in programs]
-                row = dict(cohort={"runtime": runtime}, index=0, mode="byte", query="literal", cache="warm",
+                cohort = {"runtime": runtime, "rounds": {"byte": BLOCK}}
+                row = dict(cohort=cohort, index=0, mode="byte", query="literal", cache="warm",
                            samples=samples, vmhwm_kib=dict.fromkeys(programs))
                 case.write_text(json.dumps(row) + "\n")
                 self.assertEqual(read_rounds(case, row["cohort"], programs, pages), [row])
@@ -55,12 +56,12 @@ class RuntimeTest(unittest.TestCase):
                         tuned = runtime_identity(work, info)
                         self.assertEqual(tuned["libraries"], libs)
                         with self.assertRaisesRegex(ValueError, "Inconsistent measurement"):
-                            read_rounds(case, {"runtime": tuned}, programs, pages)
+                            read_rounds(case, dict(cohort, runtime=tuned), programs, pages)
                 library.write_bytes(b"replaced")
                 changed = runtime_identity(work, info)
                 self.assertEqual(changed["settings_sha256"], runtime["settings_sha256"])
                 with self.assertRaisesRegex(ValueError, "Inconsistent measurement"):
-                    read_rounds(case, {"runtime": changed}, programs, pages)
+                    read_rounds(case, dict(cohort, runtime=changed), programs, pages)
 
     def test_report_reads_saved_runtime_without_querying_live_libraries(self):
         with tempfile.TemporaryDirectory() as temp:

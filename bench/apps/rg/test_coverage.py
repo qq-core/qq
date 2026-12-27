@@ -1,4 +1,4 @@
-"""Test that full-tree coverage uses and follows the measurement cohort."""
+"""Test that saved search cases and coverage follow the measurement cohort."""
 
 from argparse import Namespace
 from contextlib import redirect_stdout
@@ -9,7 +9,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from run import BLOCK, TIERS, checks, ensure_coverage, order, read_coverage, read_prepared, report, write_rows
+from run import BLOCK, TIERS, checks, ensure_coverage, measure, order, read_coverage, read_prepared
+from run import report, write_rows
 
 
 class CoverageTest(TestCase):
@@ -45,6 +46,33 @@ class CoverageTest(TestCase):
         with self.assertRaisesRegex(ValueError, "different measurement cohort"):
             read_coverage(self.work, self.info, {**self.cohort, "host": {"cpus": [14, 15]}})
 
+    def saved_rounds(self, cohort, mode, count):
+        rows = []
+        for index in range(count):
+            samples = [dict(name=name, ns=1000000, peak_kib=800, involuntary_switches=0,
+                            input_blocks=0, pages=100, resident=100) for name in order(checks.REPO, index)]
+            rows.append(dict(cohort=cohort, index=index, mode=mode, query="literal", cache="warm",
+                             samples=samples, vmhwm_kib=dict.fromkeys(checks.REPO, 900)))
+        return rows
+
+    def test_resume_rejects_oversized_unselected_case(self):
+        pages = dict(page_size=4096, byte=100, repo=100)
+        prepared = self.work / "prepared.json"
+        prepared.write_text(json.dumps(dict(self.info, corpus={"cache_pages": pages})))
+        _, prepared_sha256 = read_prepared(prepared)
+        host = dict(self.cohort["host"], pagesize=4096)
+        cohort = dict(host=host, prepared_sha256=prepared_sha256, rounds=dict.fromkeys(TIERS, BLOCK), runtime={})
+        case = self.work / "runs/byte-literal-warm.jsonl"
+        write_rows(case, self.saved_rounds(cohort, "byte", BLOCK + 1))
+        args = Namespace(work=self.work, cpus="12,13", blocks=1, batch=1, tier="repo", query="literal", cache="warm")
+        with (patch("run.os.sched_getaffinity", return_value={12, 13}), patch("run.os.sched_setaffinity"),
+              patch.dict("run.os.environ"), patch("run.host", return_value=host), patch("run.verify"),
+              patch("run.runtime_identity", return_value={}),
+              patch("run.ensure_coverage", side_effect=AssertionError("resume reached coverage")) as coverage):
+            with self.assertRaisesRegex(ValueError, "Too many saved rounds"):
+                measure(args)
+            coverage.assert_not_called()
+
     def test_report_requires_coverage_for_every_selected_tier(self):
         pages = dict(page_size=4096, byte=100, repo=100)
         prepared = self.work / "prepared.json"
@@ -56,13 +84,7 @@ class CoverageTest(TestCase):
                       runtime=runtime)
         runs = self.work / "runs"
         for mode in TIERS:
-            rows = []
-            for index in range(BLOCK):
-                samples = [dict(name=name, ns=1000000, peak_kib=800, involuntary_switches=0,
-                                input_blocks=0, pages=100, resident=100) for name in order(checks.REPO, index)]
-                rows.append(dict(cohort=cohort, index=index, mode=mode, query="literal", cache="warm",
-                                 samples=samples, vmhwm_kib=dict.fromkeys(checks.REPO, 900)))
-            write_rows(runs / f"{mode}-literal-warm.jsonl", rows)
+            write_rows(runs / f"{mode}-literal-warm.jsonl", self.saved_rounds(cohort, mode, BLOCK))
 
         both = Namespace(work=self.work, tier=None, query="literal", cache="warm")
         with patch("run.verify"), redirect_stdout(StringIO()):
