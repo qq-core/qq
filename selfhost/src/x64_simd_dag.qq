@@ -266,9 +266,17 @@ pkg try_dag_vec(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) bool uses alloc
    hist_max_idx = (hi_b as uint) >> d.hist.shift
   // Ensure `hist` is not the same local as any stream array (unless proven disjoint dynamically below).
   if d.hist.val_node != root: return false
- for si_i..d.n_splats:
-  se = sm.ctx.exprs[d.sp_eid[si_i]]; sei = sm.einfo[d.sp_eid[si_i]]
-  if se.kind == EK_IDENT && sei.rk == RK_LOCAL && _dag_find_var(&d, sei.r1) != NO: return false
+ // Broadcast pinned inputs in place if they overlap the destinations. Their low lanes stay intact.
+ sp_reg uint[8];top=16-d.n_splats;spare=0x10000-(1<<top)
+ for i..d.n_splats:
+  id=d.sp_eid[i];ei=sm.einfo[id]
+  if sm.ctx.exprs[id].kind!=EK_IDENT||ei.rk!=RK_LOCAL: continue
+  if _dag_find_var(&d,ei.r1)!=NO: return false
+  if d.is_fp:
+   r=xreg_of(g,ei.r1)
+   if r>=top {sp_reg[i]=r;spare&=~(1<<r)}
+ for i..d.n_splats:
+  if sp_reg[i]==0 {r=63-clz(spare);sp_reg[i]=r;spare&=~(1<<r)}
 
  // Liveness and XMM register allocation across xmm0..xmm15.
  last_use uint[24]
@@ -283,15 +291,8 @@ pkg try_dag_vec(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) bool uses alloc
  if root < d.n_nodes: last_use[root] = d.n_nodes
  need_tmp2 = false
  for i..d.n_nodes { if d.nodes[i].op == _OP_ICLAMP: need_tmp2 = true }
- n_res_tmp = if need_tmp2: 2 else: 1
- if d.n_splats + n_res_tmp + 2 > 16: return false
- sp_reg uint[8]
- next_top = 15
- for i..d.n_splats { sp_reg[i] = next_top; next_top-- }
- tmp0 = next_top; next_top--
- tmp1 = if need_tmp2: next_top else: tmp0
- if need_tmp2: next_top--
- avail_mask = ((1 as uint) << (next_top + 1)) - 1
+ tmp0=top-1;tmp1=if need_tmp2: top-2 else: tmp0
+ avail_mask=(1<<tmp1)-1
  node_reg uint[24]
  live_mask = 0 as uint
  for i..d.n_nodes:
@@ -311,10 +312,8 @@ pkg try_dag_vec(g *XGen, st Stmt, si StmtInfo, bmode, bval uint) bool uses alloc
    live_mask &= ~((1 as uint) << node_reg[nd.b])
   if (nd.op in _OP_MULC,_OP_SHC,_OP_SDIVP2) && nd.a < d.n_nodes && last_use[nd.a] == i && node_reg[nd.a] != chosen:
    live_mask &= ~((1 as uint) << node_reg[nd.a])
- xused = (1 as uint) << tmp0
- for i..d.n_nodes: xused |= (1 as uint) << node_reg[i]
- for i..d.n_splats: xused |= (1 as uint) << sp_reg[i]
- if need_tmp2: xused |= (1 as uint) << tmp1
+ xused=0xffff&~(avail_mask|spare)
+ for i..d.n_nodes: xused|=1<<node_reg[i]
  live_x = if g.is_win: 0xffc0 | used_xmask(g) else: used_xmask(g)
  xsave_mask = xused & live_x & 0xfff0
  n_xsave = 0 as uint; xsave_list uint[12]
