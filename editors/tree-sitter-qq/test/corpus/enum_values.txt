@@ -1,0 +1,188 @@
+==================
+Numbered enums can mix implicit values and signed integer literals
+==================
+
+enum Wire:
+ offline=-1
+ ready
+ provisional=0b101
+ next
+ opened=0x10
+
+---
+
+(source_file
+  (enum_declaration
+    name: (identifier)
+    (variants
+      (variant
+        name: (identifier)
+        value: (unary_expression
+          (integer))))
+    (variants
+      (variant
+        name: (identifier)))
+    (variants
+      (variant
+        name: (identifier)
+        value: (integer)))
+    (variants
+      (variant
+        name: (identifier)))
+    (variants
+      (variant
+        name: (identifier)
+        value: (integer)))))
+
+==================
+Both attribute orders work with visibility and type parameters
+==================
+
+@non_exhaustive
+@repr(u8)
+pub enum Code<T>: low,top=255
+@repr(i32) @non_exhaustive
+enum Signed {minimum=-2147483648,missing=-0x10}
+@repr(C)
+enum Status: ok(),missing=4004
+
+---
+
+(source_file
+  (enum_declaration
+    (attribute)
+    (attribute)
+    (enum_representation)
+    name: (identifier)
+    (type_parameters
+      (identifier))
+    (variants
+      (variant
+        name: (identifier))
+      (variant
+        name: (identifier)
+        value: (integer))))
+  (enum_declaration
+    (attribute)
+    (enum_representation)
+    (attribute)
+    name: (identifier)
+    (variants
+      (variant
+        name: (identifier)
+        value: (unary_expression
+          (integer)))
+      (variant
+        name: (identifier)
+        value: (unary_expression
+          (integer)))))
+  (enum_declaration
+    (attribute)
+    (enum_representation)
+    name: (identifier)
+    (variants
+      (variant
+        name: (identifier))
+      (variant
+        name: (identifier)
+        value: (integer)))))
+
+==================
+A non-exhaustive enum can still carry payloads
+==================
+
+@non_exhaustive
+enum Packet: idle,item(int),named(code int)
+
+---
+
+(source_file
+  (enum_declaration
+    (attribute)
+    name: (identifier)
+    (variants
+      (variant
+        name: (identifier))
+      (variant
+        name: (identifier)
+        (field_declaration
+          name: (identifier)))
+      (variant
+        name: (identifier)
+        (field_declaration
+          name: (identifier)
+          type: (named_type
+            name: (identifier)))))))
+
+==================
+A numbered variant precludes a later payload
+:error
+==================
+
+enum Mixed: first=1,second(int)
+
+---
+
+(source_file)
+
+==================
+A payload precludes numbering on the next line
+:error
+==================
+
+enum Mixed:
+ first(int)
+ second=3
+
+---
+
+(source_file)
+
+==================
+An explicit representation requires unit variants
+:error
+==================
+
+@repr(u8)
+enum Mixed: first,second(int)
+
+---
+
+(source_file)
+
+==================
+A discriminant must be a single integer literal
+:error
+==================
+
+enum Invalid: first=1+2
+
+---
+
+(source_file)
+
+==================
+Representation names are limited to u8, i32 and C
+:error
+==================
+
+@repr(u16)
+enum Invalid: first,second
+
+---
+
+(source_file)
+
+==================
+An enum cannot specify a representation twice
+:error
+==================
+
+@repr(i32)
+@non_exhaustive
+@repr(C)
+enum Invalid: first,second
+
+---
+
+(source_file)

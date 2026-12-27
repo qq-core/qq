@@ -52,5 +52,26 @@ module.exports = function checkEditorQueries(parser, file) {
     const spans = rows(tag, 'start').map((start, i) => [start, ends[i]]).filter(([a, b]) => a !== b)
     assert.deepEqual(spans, [['2', '11'], ['4', '5'], ['7', '8'], ['12', '13']])
   }
+  // A modifier can itself be a field name before an explicit type.
+  fs.writeFileSync(file, [
+    'struct Row: pkg readonly item Leaf, readonly Leaf[2], pkg uint',
+    'read(cb Fn() uint!bad(uint),f OwnedFn() uint) uses ..cb: _=f',
+    'keep(row Row) uint: row.readonly[0].n',
+  ].join('\n'))
+  output(parse(parser, [file]))
+  const names = captures('highlights')
+  assert.deepEqual(names('keyword'), ['struct', 'pkg', 'readonly', 'uses'])
+  assert.deepEqual(names('property'), ['item', 'readonly', 'pkg', 'readonly', 'n'])
+  assert.deepEqual(names('variable.parameter'), ['cb', 'f', 'cb', 'row'])
+  assert.deepEqual(names('constant'), ['bad'])
+  assert.deepEqual(names('type').filter(t => t.endsWith('Fn')), ['Fn', 'OwnedFn'])
+
+  fs.writeFileSync(file, 'pick(): _=Box<uint>{cb=identity<uint>, other=util.convert<uint>, n=count<uint>()}')
+  output(parse(parser, [file]))
+  const generic = captures('highlights')
+  assert.deepEqual(generic('function'), ['pick', 'identity', 'convert', 'count'])
+  assert.deepEqual(generic('function.call'), ['count'])
+  assert.ok(generic('type').includes('Box'))
+
   console.log('editor queries distinguish entry points, calls, names, operators and nested suites')
 }

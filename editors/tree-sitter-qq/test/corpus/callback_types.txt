@@ -1,0 +1,245 @@
+==================
+A returned function leaves its error set on the outer signature
+==================
+
+make() fn() uint!bad: fail bad
+wrap(cb fn() uint!bad) (fn() uint!bad): cb
+items() ?[]fn() uint!empty: fail empty
+
+---
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    (parameters)
+    result: (function_type
+      (tuple_type)
+      result: (named_type
+        name: (identifier)))
+    (error_set
+      (identifier))
+    body: (block
+      (fail_statement
+        (identifier))))
+  (function_declaration
+    name: (identifier)
+    (parameters
+      (parameter
+        name: (identifier)
+        type: (function_type
+          (tuple_type)
+          result: (named_type
+            name: (identifier))
+          (error_set
+            (identifier)))))
+    result: (tuple_type
+      (function_type
+        (tuple_type)
+        result: (named_type
+          name: (identifier))
+        (error_set
+          (identifier))))
+    body: (block
+      (identifier)))
+  (function_declaration
+    name: (identifier)
+    (parameters)
+    result: (optional_type
+      (slice_type
+        (function_type
+          (tuple_type)
+          result: (named_type
+            name: (identifier)))))
+    (error_set
+      (identifier))
+    body: (block
+      (fail_statement
+        (identifier)))))
+
+==================
+A nested callback owns its error payload and can forward effects
+==================
+
+apply(cb Fn(uint) uint!stop(uint) uses io,mem uint) uint!stop(uint) uses ..cb: cb(mem)?
+keep(f OwnedFn() (OwnedFn() uint!inner)!outer) uses alloc: _=f
+
+---
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    (parameters
+      (parameter
+        name: (identifier)
+        type: (function_type
+          (tuple_type
+            (named_type
+              name: (identifier)))
+          result: (named_type
+            name: (identifier))
+          (error_set
+            (error_payload
+              name: (identifier)
+              type: (named_type
+                name: (identifier))))
+          (effects
+            (effect))))
+      (parameter
+        name: (identifier)
+        type: (named_type
+          name: (identifier))))
+    result: (named_type
+      name: (identifier))
+    (error_set
+      (error_payload
+        name: (identifier)
+        type: (named_type
+          name: (identifier))))
+    (effects
+      (forwarded_effect
+        name: (identifier)))
+    body: (block
+      (try_expression
+        (call_expression
+          function: (identifier)
+          (arguments
+            (argument
+              value: (identifier)))))))
+  (function_declaration
+    name: (identifier)
+    (parameters
+      (parameter
+        name: (identifier)
+        type: (function_type
+          (tuple_type)
+          result: (tuple_type
+            (function_type
+              (tuple_type)
+              result: (named_type
+                name: (identifier))
+              (error_set
+                (identifier))))
+          (error_set
+            (identifier)))))
+    (effects
+      (effect))
+    body: (block
+      (assignment
+        left: (identifier)
+        value: (identifier)))))
+
+==================
+Effect lists stop before a typed name or a separate default
+==================
+
+mix(cb Fn() uint uses io,mem,state uint) uint uses ..cb: cb()+state
+call(cb Fn() uint uses io,mem=3) uint uses ..cb: cb()+mem
+save(cb ?Fn() uint uses io,mem=(none)): _=cb
+
+---
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    (parameters
+      (parameter
+        name: (identifier)
+        type: (function_type
+          (tuple_type)
+          result: (named_type
+            name: (identifier))
+          (effects
+            (effect)
+            (effect))))
+      (parameter
+        name: (identifier)
+        type: (named_type
+          name: (identifier))))
+    result: (named_type
+      name: (identifier))
+    (effects
+      (forwarded_effect
+        name: (identifier)))
+    body: (block
+      (binary_expression
+        left: (call_expression
+          function: (identifier)
+          (arguments))
+        right: (identifier))))
+  (function_declaration
+    name: (identifier)
+    (parameters
+      (parameter
+        name: (identifier)
+        type: (function_type
+          (tuple_type)
+          result: (named_type
+            name: (identifier))
+          (effects
+            (effect))))
+      (parameter
+        name: (identifier)
+        value: (integer)))
+    result: (named_type
+      name: (identifier))
+    (effects
+      (forwarded_effect
+        name: (identifier)))
+    body: (block
+      (binary_expression
+        left: (call_expression
+          function: (identifier)
+          (arguments))
+        right: (identifier))))
+  (function_declaration
+    name: (identifier)
+    (parameters
+      (parameter
+        name: (identifier)
+        type: (optional_type
+          (function_type
+            (tuple_type)
+            result: (named_type
+              name: (identifier))
+            (effects
+              (effect)
+              (effect))))
+        value: (parenthesized_expression
+          (none))))
+    body: (block
+      (assignment
+        left: (identifier)
+        value: (identifier)))))
+
+==================
+Interface methods cannot forward callback effects
+:error
+==================
+
+iface Runner: run(cb Fn() uint) uint uses io, ..cb
+
+---
+
+(source_file)
+
+==================
+External declarations cannot forward callback effects
+:error
+==================
+
+extern run(cb Fn() uint) uint uses ..cb
+
+---
+
+(source_file)
+
+==================
+A callback cannot forward another parameter’s effects
+:error
+==================
+
+run(cb Fn() uint,f Fn() uint uses ..cb): _=f
+
+---
+
+(source_file)

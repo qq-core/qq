@@ -140,7 +140,7 @@ contexts:
       captures:
         1: keyword.declaration.qq
         2: entity.name.type.qq
-    - match: '@{{id}}'
+    - match: '@[ \t]*{{id}}'
       scope: storage.modifier.annotation.qq
 
   names:
@@ -185,6 +185,10 @@ contexts:
       scope: keyword.control.qq
     - match: '\b(?:pkg(?=\s+{{id}})|(?:req|ens|inv)(?=\s+[^=\s]))'
       scope: keyword.declaration.qq
+    - match: '\b[a-z_]\w*\s+(\?)?((?:Owned)?Fn)(?=\s*\()'
+      captures:
+        1: keyword.operator.qq
+        2: storage.type.core.qq
     - match: '\b{{id}}{{call}}'
       scope: variable.function.qq
     - match: '\b[A-Z][A-Za-z_0-9]*\b'

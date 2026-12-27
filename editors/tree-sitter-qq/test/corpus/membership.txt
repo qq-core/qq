@@ -1,0 +1,57 @@
+==================
+Enum variants and signed values in membership lists
+==================
+
+enum Stage: start,explain,plan,done
+needs_work(stage Stage) bool: stage in .start,.explain,.plan
+negative(n int) bool: n in -2,-1,0
+
+---
+
+(source_file
+  (enum_declaration
+    name: (identifier)
+    (variants
+      (variant
+        name: (identifier))
+      (variant
+        name: (identifier))
+      (variant
+        name: (identifier))
+      (variant
+        name: (identifier))))
+  (function_declaration
+    name: (identifier)
+    (parameters
+      (parameter
+        name: (identifier)
+        type: (named_type
+          name: (identifier))))
+    result: (named_type
+      name: (identifier))
+    body: (block
+      (in_expression
+        (identifier)
+        (variant_expression
+          (identifier))
+        (variant_expression
+          (identifier))
+        (variant_expression
+          (identifier)))))
+  (function_declaration
+    name: (identifier)
+    (parameters
+      (parameter
+        name: (identifier)
+        type: (named_type
+          name: (identifier))))
+    result: (named_type
+      name: (identifier))
+    body: (block
+      (in_expression
+        (identifier)
+        (unary_expression
+          (integer))
+        (unary_expression
+          (integer))
+        (integer)))))

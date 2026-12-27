@@ -1,0 +1,140 @@
+==================
+Modifiers and field names can share a spelling
+==================
+
+struct Leaf: n uint
+struct Row:
+ pkg readonly item Leaf
+ readonly Item: uint
+ readonly x y uint
+ ids const []int
+ readonly Leaf[2]
+ pkg uint
+
+---
+
+(source_file
+  (struct_declaration
+    name: (identifier)
+    (inline_fields
+      (field_declaration
+        name: (identifier)
+        type: (named_type
+          name: (identifier)))))
+  (struct_declaration
+    name: (identifier)
+    (fields
+      (field_declaration
+        (field_modifier)
+        (field_modifier)
+        name: (identifier)
+        type: (named_type
+          name: (identifier))))
+    (fields
+      (field_declaration
+        (field_modifier)
+        name: (identifier)
+        type: (named_type
+          name: (identifier))))
+    (fields
+      (field_declaration
+        (field_modifier)
+        name: (identifier))
+      (field_declaration
+        name: (identifier)
+        type: (named_type
+          name: (identifier))))
+    (fields
+      (field_declaration
+        name: (identifier)
+        type: (slice_type
+          (named_type
+            name: (identifier)))))
+    (fields
+      (field_declaration
+        name: (identifier)
+        type: (array_type
+          (named_type
+            name: (identifier))
+          (integer))))
+    (fields
+      (field_declaration
+        name: (identifier)
+        type: (named_type
+          name: (identifier))))))
+
+==================
+Array spacing distinguishes modifiers from names
+==================
+
+struct Leaf: n uint
+struct Grid: readonly Leaf [2]uint, pkg readonly x,y []Leaf
+struct Old: pkg readonly Leaf[2]
+
+---
+
+(source_file
+  (struct_declaration
+    name: (identifier)
+    (inline_fields
+      (field_declaration
+        name: (identifier)
+        type: (named_type
+          name: (identifier)))))
+  (struct_declaration
+    name: (identifier)
+    (inline_fields
+      (field_declaration
+        (field_modifier)
+        name: (identifier)
+        type: (array_type
+          (integer)
+          (named_type
+            name: (identifier))))
+      (field_declaration
+        (field_modifier)
+        (field_modifier)
+        name: (identifier))
+      (field_declaration
+        name: (identifier)
+        type: (slice_type
+          (named_type
+            name: (identifier))))))
+  (struct_declaration
+    name: (identifier)
+    (inline_fields
+      (field_declaration
+        (field_modifier)
+        name: (identifier)
+        type: (array_type
+          (named_type
+            name: (identifier))
+          (integer))))))
+
+==================
+A field can be named after an effect
+==================
+
+struct Box: readonly cb Fn() uint!stop uses io, mem uint
+
+---
+
+(source_file
+  (struct_declaration
+    name: (identifier)
+    (inline_fields
+      (field_declaration
+        (field_modifier)
+        name: (identifier)
+        type: (function_type
+          (tuple_type)
+          result: (named_type
+            name: (identifier))
+          (error_set
+            (identifier))
+          (effects
+            (effect))))
+      (field_declaration
+        name: (identifier)
+        type: (named_type
+          name: (identifier))))))

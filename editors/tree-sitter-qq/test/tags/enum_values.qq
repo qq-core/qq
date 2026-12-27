@@ -1,0 +1,10 @@
+enum Wire: idle,ready
+enum Packet:
+ idle
+ item(Wire)
+// ^ definition.constant
+//    ^ reference.type
+ named(code Wire)
+//     ^ definition.field
+//          ^ reference.type
+ small(int)

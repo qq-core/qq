@@ -11,6 +11,14 @@ Value.load() uint: n
 //    ^^^^ entity.name.function.qq - support.function.builtin
 read<T>(x T) T: x
 // <- entity.name.function.qq
+apply<T>(f Fn(T) T,g OwnedFn(T) T,x T) T: f(g(x))
+//         ^^ storage.type.core.qq - variable.function
+//                   ^^^^^^^ storage.type.core.qq - variable.function
+Value.Fn(x uint) uint: n+x
+OwnedFn(x uint) uint: x
+caller(v Value) uint: v.Fn(OwnedFn(3))
+//                      ^^ variable.function.qq - storage.type.core
+//                         ^^^^^^^ variable.function.qq - storage.type.core
 main() uint uses alloc io:
 //          ^^^^ keyword.declaration.qq
 //               ^^^^^ storage.modifier.effect.qq

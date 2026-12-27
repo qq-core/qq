@@ -29,9 +29,9 @@ main() bool:
     (identifier)
     (inline_fields
       (field_declaration
-        (identifier)
-        (named_type
-          (identifier)))
+        (identifier))
+      (field_declaration
+        (identifier))
       (field_declaration
         (identifier))))
   (function_declaration

@@ -1,0 +1,337 @@
+==================
+Only the grouped record continues a product across comments
+==================
+
+struct Pair: a,b uint
+pair(p *uint) Pair:
+ _=[Pair{a=2 // first field
+  // still part of a
+  *3 b=4}]
+ Pair{2
+  *p}
+
+---
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (inline_fields
+      (field_declaration
+        (identifier))
+      (field_declaration
+        (identifier)
+        (named_type
+          (identifier)))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (pointer_type
+          (named_type
+            (identifier)))))
+    (named_type
+      (identifier))
+    (block
+      (assignment
+        (identifier)
+        (array
+          (record
+            (identifier)
+            (argument
+              (identifier)
+              (binary_expression
+                (integer)
+                (comment)
+                (comment)
+                (integer)))
+            (argument
+              (identifier)
+              (integer)))))
+      (record
+        (identifier)
+        (argument
+          (integer))
+        (argument
+          (unary_expression
+            (identifier)))))))
+
+==================
+A braced arm restores statement lines inside a grouped match
+==================
+
+adjust(p *uint,x bool) uint:
+ (match x {
+  true => {
+   *p+=match x {
+    true: 2
+     *3
+    false: 0
+   }
+   *p
+  }
+  false: 4
+   *5
+ })
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (pointer_type
+          (named_type
+            (identifier))))
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (parenthesized_expression
+        (match_expression
+          (identifier)
+          (match_arm
+            (pattern
+              (boolean))
+            (match_arrow_block
+              (assignment
+                (unary_expression
+                  (identifier))
+                (match_expression
+                  (identifier)
+                  (match_arm
+                    (pattern
+                      (boolean))
+                    (binary_expression
+                      (integer)
+                      (integer)))
+                  (match_arm
+                    (pattern
+                      (boolean))
+                    (integer))))
+              (unary_expression
+                (identifier))))
+          (match_arm
+            (pattern
+              (boolean))
+            (binary_expression
+              (integer)
+              (integer))))))))
+
+==================
+A callback inside an arm can end with a dereference
+==================
+
+apply(f Fn(*uint) uint,p *uint) uint: f(p)
+bump(p *uint) uint uses alloc:
+ (match true {
+  true: apply(|q| {
+   *q+=2
+   *q
+  },p)
+  false: 0
+ })
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (function_type
+          (tuple_type
+            (pointer_type
+              (named_type
+                (identifier))))
+          (named_type
+            (identifier))))
+      (parameter
+        (identifier)
+        (pointer_type
+          (named_type
+            (identifier)))))
+    (named_type
+      (identifier))
+    (block
+      (call_expression
+        (identifier)
+        (arguments
+          (argument
+            (identifier))))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (pointer_type
+          (named_type
+            (identifier)))))
+    (named_type
+      (identifier))
+    (effects
+      (effect))
+    (block
+      (parenthesized_expression
+        (match_expression
+          (boolean)
+          (match_arm
+            (pattern
+              (boolean))
+            (call_expression
+              (identifier)
+              (arguments
+                (argument
+                  (lambda_expression
+                    (parameter
+                      (identifier))
+                    (assignment
+                      (unary_expression
+                        (identifier))
+                      (integer))
+                    (unary_expression
+                      (identifier))))
+                (argument
+                  (identifier)))))
+          (match_arm
+            (pattern
+              (boolean))
+            (integer)))))))
+
+==================
+Optional indexes and slice bounds accept multiline branches
+==================
+
+pick(x bool) uint:
+ a=[0,1,2]
+ n=a?[if x:
+  0
+ elif x:
+  1
+  *2
+ else:
+  1] ?? 0
+ n+a[0..if x:
+  1
+ else:
+  2].len
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (assignment
+        (identifier)
+        (array
+          (integer)
+          (integer)
+          (integer)))
+      (assignment
+        (identifier)
+        (binary_expression
+          (index_expression
+            (identifier)
+            (if_expression
+              (identifier)
+              (block
+                (integer))
+              (elif_clause
+                (identifier)
+                (block
+                  (binary_expression
+                    (integer)
+                    (integer))))
+              (else_clause
+                (block
+                  (integer)))))
+          (integer)))
+      (binary_expression
+        (identifier)
+        (member_expression
+          (index_expression
+            (identifier)
+            (integer)
+            (if_expression
+              (identifier)
+              (block
+                (integer))
+              (else_clause
+                (block
+                  (integer)))))
+          (identifier))))))
+
+==================
+Grouped arms and fields continue before binary operators
+==================
+
+struct Pair: a,b uint
+calc(x bool) Pair:
+ (Pair{a=match x {
+  true: 7
+   -3
+  false: 5
+   &3
+ } b=1
+  <<2})
+
+---
+
+(source_file
+  (struct_declaration
+    (identifier)
+    (inline_fields
+      (field_declaration
+        (identifier))
+      (field_declaration
+        (identifier)
+        (named_type
+          (identifier)))))
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (parenthesized_expression
+        (record
+          (identifier)
+          (argument
+            (identifier)
+            (match_expression
+              (identifier)
+              (match_arm
+                (pattern
+                  (boolean))
+                (binary_expression
+                  (integer)
+                  (integer)))
+              (match_arm
+                (pattern
+                  (boolean))
+                (binary_expression
+                  (integer)
+                  (integer)))))
+          (argument
+            (identifier)
+            (binary_expression
+              (integer)
+              (integer))))))))

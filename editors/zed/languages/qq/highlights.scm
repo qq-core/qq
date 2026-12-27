@@ -65,18 +65,36 @@
 (method_signature name: (identifier) @function @function.method)
 (parameter name: (identifier) @variable.parameter)
 (field_declaration name: (identifier) @property)
+(field_modifier) @keyword
+(function_type ["Fn" "OwnedFn"] @type)
+(forwarded_effect name: (identifier) @variable.parameter)
+(error_payload name: (identifier) @constant)
 (named_type name: (identifier) @type)
 (cast_named_type name: (identifier) @type)
 (type_parameters (identifier) @type.parameter)
 (variant name: (identifier) @constant)
+(variant "=" @operator)
+(attribute) @attribute
+(enum_representation) @type.builtin
+((variant (field_declaration !type name: (identifier) @type))
+  (#match? @type "^_?[A-Z]"))
 (variant_expression (identifier) @constant)
 (member_expression member: (identifier) @property)
+((generic_expression [
+  (identifier) @function
+  (member_expression member: (identifier) @function)
+])
+  (#not-match? @function "^_?[A-Z]"))
+(record constructor: (generic_expression [
+  (identifier) @type
+  (member_expression member: (identifier) @type)
+]))
 (call_expression function: [
   (identifier) @function @function.call
   (member_expression member: (identifier) @function @function.call)
   (generic_expression [
-    (identifier) @function @function.call
-    (member_expression member: (identifier) @function @function.call)
+    (identifier) @function.call
+    (member_expression member: (identifier) @function.call)
   ])
   (parenthesized_expression [
     (identifier) @function @function.call
@@ -104,6 +122,7 @@
 ([
   (named_type . name: (identifier) @type.builtin)
   (cast_named_type . name: (identifier) @type.builtin)
+  (variant (field_declaration !type name: (identifier) @type.builtin))
 ]
   (#any-of? @type.builtin
     "void" "bool" "byte" "half" "word" "uint" "int" "usize" "isize" "u8" "u16" "u32" "u64" "i8" "i16" "i32"

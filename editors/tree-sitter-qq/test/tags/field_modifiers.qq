@@ -1,0 +1,17 @@
+struct Leaf: n uint
+struct Row:
+ readonly part Leaf
+//        ^ definition.field
+//             ^ reference.type
+ pkg readonly slots []Leaf
+//            ^ definition.field
+//                    ^ reference.type
+ readonly Item: uint
+//        ^ definition.field
+ readonly x,y [2]uint
+//        ^ definition.field
+//          ^ definition.field
+struct Old: readonly Leaf[2],pkg uint
+//          ^ definition.field
+//                   ^ reference.type
+//                           ^ definition.field

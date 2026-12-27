@@ -39,6 +39,8 @@
 (inline_fields (field_declaration name: (identifier) @name) @definition.field)
 (variant (field_declaration name: (identifier) @name type: (_)) @definition.field)
 (variant name: (identifier) @name) @definition.constant
+((variant (field_declaration !type name: (identifier) @name) @reference.type)
+  (#match? @name "^_?[A-Z]"))
 (variant_expression (identifier) @name) @reference.constant
 
 (call_expression function: [

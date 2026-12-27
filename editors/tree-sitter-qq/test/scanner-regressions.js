@@ -61,7 +61,8 @@ function checkSources(parser) {
       const roots = result.stdout?.match(/^source_file$/gm)
       if (!result.error && result.status === 0 && roots?.length === batch.length) continue
       const rows = output(query(parser, errors, batch))
-      assert.doesNotMatch(rows, /^\s*capture:/m)
+      // A clean query prints one line per path. Errors add captures and the CLI silently skips missing files.
+      assert.equal(rows, batch.join('\n') + '\n')
     }
     console.log(`Parsed ${files.length} files in ${folder}`)
   }
@@ -76,6 +77,24 @@ module.exports = function checkScanner(parser, file) {
   }
 
   parse(source)
+
+  // Exercise the scanner with every type and effect in the editor vocabulary.
+  const highlightsQuery = fs.readFileSync(path.join(root, 'queries/highlights.scm'), 'utf8')
+  const types = highlightsQuery.match(/#any-of\? @type\.builtin([^)]+)/)[1].match(/\w+/g)
+  const fields = parse(types.map((type, i) =>
+    `struct Fields_${i}: readonly ${type}, pkg ${type}, pkg readonly value ${type}`).join('\n'))
+  assert.equal((fields.match(/\(field_modifier\b/g) || []).length, 2 * types.length)
+  assert.equal((fields.match(/\(field_declaration\b/g) || []).length, 3 * types.length)
+
+  const grammar = fs.readFileSync(path.join(root, 'grammar.js'), 'utf8')
+  const effects = grammar.match(/^ +effect: .*?choice\(([^)]+)/m)[1].match(/\w+/g)
+  const callbacks = parse(effects.map((effect, i) => {
+    const first = effect === 'io' ? 'mem' : 'io'
+    return `run_${i}(cb Fn() uint uses ${first},${effect},${effect} uint) uint uses ..cb: cb()`
+  }).join('\n'))
+  assert.equal((callbacks.match(/\(effect\b/g) || []).length, 2 * effects.length)
+  assert.equal((callbacks.match(/\(parameter\b/g) || []).length, 2 * effects.length)
+
   const comparison = parse('main(a,b,c,d uint) uint:\n f(a as uint<b, c > d)\n')
   const ambiguous = parse([
     'main(a,b,c,d uint) uint:',
@@ -106,6 +125,20 @@ module.exports = function checkScanner(parser, file) {
 
   const generic = parse('id<T>(x T) T: x\nmain(x Box<uint>) Box<uint>: id<Box<uint>>(x)\n')
   assert.ok((generic.match(/\btype_arguments\b/g) || []).length >= 3, generic)
+  const values = parse([
+    'factory<T>(bad bool) (fn(T) T!stop):',
+    ' if bad: return reject<T>',
+    ' identity<T>',
+    'pair() uint: apply(identity<uint>,identity<uint>)',
+    'pick<T>() (fn(T) T):',
+    ' cb=identity<T> // a function value',
+    ' identity<T>',
+  ].join('\n'))
+  assert.equal((values.match(/\(generic_expression\b/g) || []).length, 6, values)
+  const specialized = parse('wrap(): _=identity<fn(uint) uint!red|blue>(one)\n')
+  assert.match(specialized, /\(function_type[\s\S]*\(error_set/)
+  const comparisons = parse('less(a,b,c,d uint) bool: both(a<b,c > d)\n')
+  assert.doesNotMatch(comparisons, /\btype_arguments\b/)
   const withBlock = parse([
     'struct Point: x uint',
     'main(p Point) uint: match true { true: { with(p); x }, false: 0 }',

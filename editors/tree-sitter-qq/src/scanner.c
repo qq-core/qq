@@ -7,12 +7,15 @@
 enum Token { INDENT, DEDENT, NEWLINE, BRACED_BLOCK_START, SEMICOLON_ELIF,
     CAST_TYPE_ARGUMENTS_START, GENERIC_TYPE_ARGUMENTS_START,
     IN_SEPARATOR, HARD_BRACED_BLOCK_START, MATCH_COLON_BLOCK_START,
-    MATCH_ARROW_BLOCK_START, IF_BRACED_BLOCK_START, CATCH_HEAD, GROUPED_IF_HEAD, FORMAT_STRING };
+    MATCH_ARROW_BLOCK_START, IF_BRACED_BLOCK_START, CATCH_HEAD, GROUPED_IF_HEAD, FORMAT_STRING,
+    PKG_FIELD, READONLY_FIELD, NEXT_FIELD, NEXT_EFFECT,
+    ENTER_GROUP, ENTER_MATCH, ENTER_BRACE, LEAVE };
 enum { MAX_LAYOUT_DEPTH = TREE_SITTER_SERIALIZATION_BUFFER_SIZE / sizeof(uint16_t) };
 typedef struct {
     uint16_t col[MAX_LAYOUT_DEPTH];
     uint8_t catch_layout[(MAX_LAYOUT_DEPTH + 7) / 8];
-    unsigned depth, catch_layout_size;
+    uint8_t match_arms[(MAX_LAYOUT_DEPTH + 7) / 8];
+    unsigned depth, catch_layout_size, grouped_depth;
     bool pending_newline, catch_indent_pending, after_catch_dedent;
 } Layout;
 
@@ -42,6 +45,14 @@ unsigned tree_sitter_qq_external_scanner_serialize(void *p, char *buf) {
         if (size >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE - 1) return 0;
         buf[size++] = (char)delta;
     }
+    if (s->grouped_depth) {
+        unsigned bytes = (s->grouped_depth + 7) / 8;
+        if (bytes > sizeof(s->match_arms) || size + bytes + 2 >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE) return 0;
+        memcpy(buf + size, s->match_arms, bytes);
+        size += bytes;
+        buf[size++] = (char)s->grouped_depth;
+        buf[size++] = (char)(s->grouped_depth >> 8);
+    }
     unsigned catch_size = s->catch_layout_size;
     if (size + catch_size + (catch_size != 0) >= TREE_SITTER_SERIALIZATION_BUFFER_SIZE) return 0;
     if (catch_size) {
@@ -50,13 +61,13 @@ unsigned tree_sitter_qq_external_scanner_serialize(void *p, char *buf) {
         buf[size++] = (char)catch_size;
     }
     buf[size++] = s->pending_newline | (s->after_catch_dedent << 1) |
-        (s->catch_indent_pending << 2) | ((catch_size != 0) << 3);
+        (s->catch_indent_pending << 2) | ((catch_size != 0) << 3) | ((s->grouped_depth != 0) << 4);
     return size;
 }
 
 void tree_sitter_qq_external_scanner_deserialize(void *p, const char *buf, unsigned len) {
     Layout *s = p;
-    s->depth = 0;
+    s->depth = s->grouped_depth = 0;
     s->catch_layout_size = 0;
     s->pending_newline = false;
     s->after_catch_dedent = false;
@@ -64,7 +75,7 @@ void tree_sitter_qq_external_scanner_deserialize(void *p, const char *buf, unsig
     if (len == 0 || len > TREE_SITTER_SERIALIZATION_BUFFER_SIZE) return;
     unsigned end = len - 1;
     unsigned flags = (unsigned char)buf[end];
-    if (flags > 15) return;
+    if (flags > 31) return;
     if ((flags & 8) != 0) {
         if (end == 0) return;
         unsigned catch_size = (unsigned char)buf[--end];
@@ -72,6 +83,16 @@ void tree_sitter_qq_external_scanner_deserialize(void *p, const char *buf, unsig
         end -= catch_size;
         memcpy(s->catch_layout, buf + end, catch_size);
         s->catch_layout_size = catch_size;
+    }
+    if ((flags & 16) != 0) {
+        if (end < 2) goto invalid;
+        unsigned depth = (unsigned char)buf[--end] << 8;
+        depth |= (unsigned char)buf[--end];
+        unsigned bytes = (depth + 7) / 8;
+        if (!depth || bytes > sizeof(s->match_arms) || bytes > end) goto invalid;
+        end -= bytes;
+        memcpy(s->match_arms, buf + end, bytes);
+        s->grouped_depth = depth;
     }
     s->pending_newline = (flags & 1) != 0;
     s->after_catch_dedent = (flags & 2) != 0;
@@ -97,7 +118,7 @@ void tree_sitter_qq_external_scanner_deserialize(void *p, const char *buf, unsig
     return;
 
 invalid:
-    s->depth = 0;
+    s->depth = s->grouped_depth = 0;
     s->catch_layout_size = 0;
     s->pending_newline = false;
     s->after_catch_dedent = false;
@@ -201,102 +222,12 @@ static bool semicolon_elif(TSLexer *l) {
     return true;
 }
 
-static bool ident_start(int c);
-static bool ident_continue(int c);
-static bool cast_followed_by_operand(TSLexer *l);
-static bool type_arguments_end(TSLexer *l, const bool *valid);
-
-static bool type_argument_start(TSLexer *l) {
-    while (true) {
-        while (l->lookahead == ' ' || l->lookahead == '\t' ||
-               l->lookahead == '\n' || l->lookahead == '\r') step(l);
-        if (l->lookahead != '/') break;
-        step(l);
-        if (l->lookahead != '/') return false;
-        while (!l->eof(l) && l->lookahead != '\n' && l->lookahead != '\r') step(l);
-    }
-    int c = l->lookahead;
-    return ident_start(c) || c == '*' || c == '[' || c == '?' || c == '(';
-}
-
-static bool type_arguments_start(TSLexer *l, const bool *valid) {
-    if (!take(l, '<')) return false;
-    l->mark_end(l);
-    if (!type_argument_start(l)) return false;
-    unsigned angles = 1;
-    unsigned parens = 0;
-    unsigned brackets = 0;
-    bool closed_nested_type = false;
-    int quote = 0;
-    bool escaped = false;
-    while (!l->eof(l)) {
-        int c = l->lookahead;
-        if (quote) {
-            step(l);
-            if (escaped) escaped = false;
-            else if (c == '\\') escaped = true;
-            else if (c == quote) quote = 0;
-            continue;
-        }
-        if (c == '"' || c == '\'') {
-            quote = c;
-            step(l);
-            continue;
-        }
-        if (parens == 0 && brackets == 0 && angles == 1 &&
-            (c == ';' || c == '|' || c == '&')) return false;
-        if (c == '/') {
-            step(l);
-            if (l->lookahead == '/') {
-                while (!l->eof(l) && l->lookahead != '\n' && l->lookahead != '\r') step(l);
-            }
-            continue;
-        }
-        if (c == '-' && parens == 0 && brackets == 0 && angles == 1) {
-            step(l);
-            if (l->lookahead == '>') step(l);
-            continue;
-        }
-        if (c == '(') parens++;
-        else if (c == ')' && parens) parens--;
-        else if (c == '[') brackets++;
-        else if (c == ']' && brackets) brackets--;
-        else if (parens == 0 && brackets == 0 && c == '<') angles++;
-        else if (parens == 0 && brackets == 0 && c == '>') {
-            if (angles == 1) {
-                step(l);
-                if (l->lookahead == '=' || (l->lookahead == '>' && !closed_nested_type)) return false;
-                return type_arguments_end(l, valid);
-            }
-            angles--;
-            closed_nested_type = true;
-        }
-        step(l);
-    }
-    return false;
-}
-
-#include "scanner_strings.h"
-#include "scanner_blocks.h"
-
 static bool ident_start(int c) {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_';
 }
 
-static bool cast_followed_by_operand(TSLexer *l) {
-    while (l->lookahead == ' ' || l->lookahead == '\t') step(l);
-    int c = l->lookahead;
-    if (ident_start(c) || (c >= '0' && c <= '9') || c == '"' || c == '\'' ||
-        c == '(' || c == '[' || c == '+' || c == '-' || c == '~' || c == '*') return true;
-    if (c == '!') {
-        step(l);
-        return l->lookahead != '=';
-    }
-    if (c == '&') {
-        step(l);
-        return l->lookahead != '&';
-    }
-    return false;
+static bool ident_continue(int c) {
+    return ident_start(c) || (c >= '0' && c <= '9');
 }
 
 static bool branch_after_layout(TSLexer *l) {
@@ -307,37 +238,38 @@ static bool branch_after_layout(TSLexer *l) {
     return branch(l);
 }
 
-static bool type_arguments_end(TSLexer *l, const bool *valid) {
-    bool generic = valid[GENERIC_TYPE_ARGUMENTS_START];
-    if (generic) {
-        while (l->lookahead == ' ' || l->lookahead == '\t' ||
-               l->lookahead == '\n' || l->lookahead == '\r') step(l);
-    } else {
-        spaces(l);
-    }
-    int c = l->lookahead;
-    if (c == 'e') {
-        // Every other identifier here can be an operand of a comparison.
-        if (!branch(l)) return false;
-        l->result_symbol = generic ? GENERIC_TYPE_ARGUMENTS_START : CAST_TYPE_ARGUMENTS_START;
-        return true;
-    }
-    if (generic && (c == '(' || c == ')' || c == '.' || c == '[' || c == '{' || c == '?' ||
-                    (c == '/' && branch_after_layout(l)))) {
-        l->result_symbol = GENERIC_TYPE_ARGUMENTS_START;
-        return true;
-    }
-    if (!valid[CAST_TYPE_ARGUMENTS_START] || (c != '/' && cast_followed_by_operand(l))) return false;
-    l->result_symbol = CAST_TYPE_ARGUMENTS_START;
-    return true;
-}
+#include "scanner_strings.h"
+#include "scanner_blocks.h"
+#include "scanner_types.h"
 
-static bool ident_continue(int c) {
-    return ident_start(c) || (c >= '0' && c <= '9');
+// Track delimiters from the first parenthesis or bracket. A nested
+// statement block suspends the outer match arm until its closing brace.
+static bool delimiter(Layout *s, TSLexer *l, const bool *valid) {
+    if (valid[LEAVE]) {
+        if (s->grouped_depth) {
+            unsigned i = --s->grouped_depth;
+            s->match_arms[i / 8] &= ~(1u << (i % 8));
+        }
+        l->result_symbol = LEAVE;
+        return true;
+    }
+    if (s->grouped_depth || valid[ENTER_GROUP]) {
+        unsigned i = s->grouped_depth;
+        if (i == MAX_LAYOUT_DEPTH) return false;
+        if (i % 8 == 0) s->match_arms[i / 8] = 0;
+        if (valid[ENTER_MATCH]) s->match_arms[i / 8] |= 1u << (i % 8);
+        s->grouped_depth++;
+    }
+    l->result_symbol = valid[ENTER_GROUP] ? ENTER_GROUP : valid[ENTER_MATCH] ? ENTER_MATCH : ENTER_BRACE;
+    return true;
 }
 
 bool tree_sitter_qq_external_scanner_scan(void *p, TSLexer *l, const bool *valid) {
     Layout *s = p;
+    // During error recovery all tokens are valid. Skip zero-width markers then.
+    bool enter = valid[ENTER_GROUP] || valid[ENTER_MATCH] || valid[ENTER_BRACE];
+    if (enter != valid[LEAVE])
+        return delimiter(s, l, valid);
     if (valid[FORMAT_STRING] && !s->pending_newline) {
         bool layout = valid[INDENT] || valid[DEDENT] || valid[NEWLINE];
         while (l->lookahead == ' ' || l->lookahead == '\t' ||
@@ -394,6 +326,16 @@ bool tree_sitter_qq_external_scanner_scan(void *p, TSLexer *l, const bool *valid
         }
     }
     if (valid[INDENT] && valid[DEDENT] && valid[NEWLINE]) return false;
+    if (valid[NEXT_FIELD] || valid[NEXT_EFFECT] || valid[PKG_FIELD] || valid[READONLY_FIELD]) {
+        while (l->lookahead == ' ' || l->lookahead == '\t') l->advance(l, true);
+        if (valid[NEXT_FIELD] && ident_start(l->lookahead)) {
+            l->mark_end(l);
+            l->result_symbol = NEXT_FIELD;
+            return !type_word(l, true, false);
+        }
+        if (valid[NEXT_EFFECT] && (l->lookahead == ',' || ident_start(l->lookahead))) return next_effect(l, valid);
+        if (l->lookahead == 'p' || l->lookahead == 'r') return field_modifier(l, valid);
+    }
     if (!spaced) {
         l->mark_end(l);
         spaces(l);
@@ -448,6 +390,13 @@ bool tree_sitter_qq_external_scanner_scan(void *p, TSLexer *l, const bool *valid
         s->after_catch_dedent = false;
         l->result_symbol = CATCH_HEAD;
         return true;
+    }
+    // After a value, a format string can start the next field in a record
+    // with optional commas. Match arms accept patterns instead. Grouping
+    // hides the newline in both lists, even before a leading operator.
+    if (s->grouped_depth) {
+        unsigned i = s->grouped_depth - 1;
+        if (valid[FORMAT_STRING] || (s->match_arms[i / 8] & (1u << (i % 8)))) return false;
     }
     if (!valid[NEWLINE] || (!candidate && branch_after_layout(l))) return false;
     s->after_catch_dedent = false;
