@@ -56,14 +56,16 @@ test "h2 fingerprint, pseudo/header ordering, and loopback h2c":
  h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS,1,rh.as_str())?
  h2.write_frame(&srv,h2.FT_DATA,h2.FL_END_STREAM,1,"pong")?
  resp=cli.send(&cfg,&r,1024)?;assert(resp.status==200&&(resp.header("X-Srv") ??"")=="ok"&&resp.body.as_str()=="pong")
- hf=h2.read_frame(&srv,16384)?;assert(hf.ftype==h2.FT_HEADERS&&hf.sid==1)
+ hf=h2.read_frame(&srv,16384)?;af=h2.read_frame(&srv,16384)?
+ if hf.ftype==h2.FT_SETTINGS: hf,af=(af,hf)
+ assert(hf.ftype==h2.FT_HEADERS&&hf.sid==1)
  db=str.buf_new();dh=vec.new<hpack.Hdr>();hpack.decode_block(hf.payload.as_str(),32,&db,&dh)?;dps=db.as_str()
  assert(dh.len==8&&h2.validate_req_headers(dps,&dh)&&hpack.hdr_name(dps,dh[0])==":method"
   &&hpack.hdr_name(dps,dh[1])==":path"&&hpack.hdr_name(dps,dh[2])==":authority"
   &&hpack.hdr_name(dps,dh[3])==":scheme")
  assert(hpack.hdr_name(dps,dh[4])=="user-agent"&&hpack.hdr_name(dps,dh[5])=="accept"
   &&hpack.hdr_name(dps,dh[6])=="x-z"&&hpack.hdr_name(dps,dh[7])=="x-a")
- af=h2.read_frame(&srv,16384)?;wu=h2.read_frame(&srv,16384)?;data=h2.read_frame(&srv,16384)?
+ wu=h2.read_frame(&srv,16384)?;data=h2.read_frame(&srv,16384)?
  if af.ftype==h2.FT_DATA: af,wu=(wu,af) // DATA can precede either control frame.
  if wu.ftype==h2.FT_DATA: wu,data=(data,wu)
  assert(af.ftype==h2.FT_SETTINGS&&af.flags==h2.FL_ACK&&wu.ftype==h2.FT_WINUPD&&wu.sid==0
@@ -268,8 +270,8 @@ test "h2 RFC 9113 adversarial framing, window overflow, and continuation flood":
  assert(got_fl&&cli2.dead)
  cli3=h2.connect_h2c("127.0.0.1",port,&cfg)?;srv3=ln.accept()?
  h2.write_frame(&srv3,h2.FT_SETTINGS,0,0,"")?
- h2.write_frame(&srv3,h2.FT_GOAWAY,0,0,"\x00\x00\x00\x01\x00\x00\x00\x00")?
  h2.write_frame(&srv3,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,h.as_str())?
+ h2.write_frame(&srv3,h2.FT_GOAWAY,0,0,"\x00\x00\x00\x01\x00\x00\x00\x00")?
  rg=cli3.send(&cfg,&r,64)?;got_ga=false;_=cli3.send(&cfg,&r,64) !badh2 {got_ga=true;h2.H2Resp{}} !_: h2.H2Resp{}
  assert(rg.status==200&&got_ga&&cli3.dead)
 

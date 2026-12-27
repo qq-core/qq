@@ -6,6 +6,7 @@ const _DONE=h2.FL_END_HEADERS|h2.FL_END_STREAM
 const _PAUSE="\x00\x03\x00\x00\x00\x00"
 const _RESUME="\x00\x03\x00\x00\x00\x01"
 const _GOAWAY="\x00\x00\x00\x01\x00\x00\x00\x00"
+const _RESUME_FRAME="\x00\x00\x06\x04\x00\x00\x00\x00\x00\x00\x03\x00\x00\x00\x01"
 
 struct _IdlePeer: srv net.TcpStream,dl uint,goaway bool
 
@@ -72,3 +73,72 @@ test "HTTP/2 applies a buffered idle GOAWAY without opening another stream":
  cli.close()
  assert(peer.join())
  assert(sid==3)
+
+struct _FirstPeer: srv net.TcpStream,dl,cut uint
+
+_first_peer(a _FirstPeer) bool uses alloc io net:
+ if a.cut==0:
+  paused=h2.read_frame_deadline(&a.srv,16384,a.dl) !_: return false
+  if !_ack(&paused): return false
+  h2.write_frame_deadline(&a.srv,h2.FT_SETTINGS,0,0,_RESUME,a.dl) !_: return false
+  resumed=h2.read_frame_deadline(&a.srv,16384,a.dl) !_: return false
+  if !_ack(&resumed): return false
+ head=h2.read_frame_deadline(&a.srv,16384,a.dl) !_: return false
+ if !_head(&head,1): return false
+ if a.cut!=0:
+  _=a.srv.write_str_deadline(_RESUME_FRAME[a.cut..],a.dl) !net: return false
+  ack=h2.read_frame_deadline(&a.srv,16384,a.dl) !_: return false
+  if !_ack(&ack): return false
+ h2.write_frame_deadline(&a.srv,h2.FT_HEADERS,_DONE,1,"\x88",a.dl) !_: return false
+ true
+
+!_first_pair(cfg *h2.H2Config,dl uint) uses alloc io net:
+ ln=net.listen("127.0.0.1",0)?
+ cli=h2.connect_h2c_timeout("127.0.0.1",ln.port()?,cfg,net.deadline_remaining(dl))?
+ srv=ln.accept()?
+ pre byte[24]
+ srv.read_exact_deadline(pre[..],dl)?
+ assert((pre[..] as str)==h2.preface())
+ initial=h2.read_frame_deadline(&srv,16384,dl)?
+ assert(initial.ftype==h2.FT_SETTINGS&&initial.flags==0&&initial.sid==0)
+ (cli,srv)
+
+!_check_first(cut uint) uses alloc io net sync:
+ cfg=h2.H2Config{}
+ dl=net.deadline_after(3000)?
+ cli,srv=_first_pair(&cfg,dl)?
+ if cut!=0: _=srv.write_str_deadline(_RESUME_FRAME[..cut],dl)?
+ else:
+  h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,_PAUSE,dl)?
+  h2.write_frame_deadline(&srv,h2.FT_SETTINGS,h2.FL_ACK,0,"",dl)?
+ assert(cli.c.poll_read(net.deadline_remaining(dl)))
+ peer=par.go(_first_peer,_FirstPeer{srv dl cut})?
+ req=h2.request("GET","one.test","http","/")
+ reply=cli.send_timeout(&cfg,&req,0,net.deadline_remaining(dl)) !_: h2.H2Resp{}
+ cli.close()
+ assert(peer.join()&&reply.status==200)
+
+test "HTTP/2 honors a buffered initial SETTINGS pause":
+ _check_first(0)?
+
+test "HTTP/2 can open the first stream before partial SETTINGS finishes":
+ for cut in [5,12]: _check_first(cut)?
+
+test "HTTP/2 applies the initial header limit without consuming stream one":
+ cfg=h2.H2Config{}
+ dl=net.deadline_after(3000)?
+ cli,srv=_first_pair(&cfg,dl)?
+ h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,"\x00\x06\x00\x00\x00\x00",dl)?
+ assert(cli.c.poll_read(net.deadline_remaining(dl)))
+ req=h2.request("GET","one.test","http","/")
+ rejected=false
+ _=cli.send_timeout(&cfg,&req,0,500) !limit {rejected=true;h2.H2Resp{}} !_: h2.H2Resp{}
+ assert(rejected&&!cli.dead&&cli.next_sid==1)
+ first=h2.read_frame_deadline(&srv,16384,dl)?
+ assert(_ack(&first)&&srv.poll_events(net.POLL_IN,0)?==0)
+ h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,"\x00\x06\x00\x00\x00\xad",dl)?
+ h2.write_frame_deadline(&srv,h2.FT_HEADERS,_DONE,1,"\x88",dl)?
+ reply=cli.send_timeout(&cfg,&req,0,net.deadline_remaining(dl))?
+ ack=h2.read_frame_deadline(&srv,16384,dl)?
+ head=h2.read_frame_deadline(&srv,16384,dl)?
+ assert(reply.status==200&&_ack(&ack)&&_head(&head,1))

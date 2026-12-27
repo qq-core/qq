@@ -44,9 +44,13 @@ late_write(cfg *h2.H2Config,client *h2.H2Conn,server *net.TcpStream,mode str) in
   dl=net.deadline_after(2000)?
   preface byte[24]
   server.read_exact_deadline(preface[..],dl)?
-  for kind in [h2.FT_SETTINGS,h2.FT_HEADERS,h2.FT_SETTINGS]:
-   frame=h2.read_frame_deadline(server,16384,dl)?
-   if frame.ftype!=kind: return 40
+  first=h2.read_frame_deadline(server,16384,dl)?
+  head=h2.read_frame_deadline(server,16384,dl)?
+  ack=h2.read_frame_deadline(server,16384,dl)?
+  if head.ftype==h2.FT_SETTINGS: head,ack=(ack,head)
+  if first.ftype!=h2.FT_SETTINGS||first.flags!=0||first.sid!=0: return 40
+  if head.ftype!=h2.FT_HEADERS||head.sid!=1: return 40
+  if ack.ftype!=h2.FT_SETTINGS||ack.flags!=h2.FL_ACK||ack.sid!=0||ack.payload.len!=0: return 40
   data=h2.read_frame_deadline(server,16384,dl)?
   if data.ftype!=h2.FT_DATA||data.flags!=h2.FL_END_STREAM||data.sid!=1||data.payload!="upload": return 41
  elif !client.dead||client.c.open: return 35

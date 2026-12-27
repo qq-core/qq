@@ -162,7 +162,7 @@ struct H2Conn:
  c net.TcpStream,next_sid,peer_max_frame,local_max_frame,peer_conn_win,peer_init_win word
  local_max_hdr_list,local_conn_win,local_init_win word
  _local_table,_local_table_floor,_peer_table,goaway_last word,_peer_max_hdr_list uint,dt hpack.DynTable
- _peer_has_hdr_limit,_need_table_update,dead,_acked,_paused,_resize,got_goaway bool
+ _peer_has_hdr_limit,_need_table_update,dead,_peer_started,_acked,_paused,_resize,got_goaway bool
  _rx _h2_recv.Reader
 /// Connects to `host:port` and sends preface, ordered `SETTINGS`, optional `WINDOW_UPDATE` and `PRIORITY`.
 connect_h2c(host str,port uint,cfg *H2Config) H2Conn!net|badh2 uses alloc io net:
@@ -243,7 +243,7 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
  dead=true
  conn_win int=peer_conn_win as int;stream_win int=peer_init_win as int
  nf=0;goaway=_MAX_WIN+1 // The maximum 31-bit ID is a valid graceful shutdown limit.
- // Apply buffered controls before reusing the connection. A zero limit waits for stream capacity.
+ // Apply buffered controls before opening a stream. A zero limit waits for capacity.
  while nf<_MAX_RECV_FRAMES:
   if f=_idle_frame(&nf,dl) !net {io_failed=true;fail net} !eof {
    io_failed=true
@@ -320,7 +320,7 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
    if _rx.partial(): fail badh2
    fail net
   }
-  if sid==1&&nf==1&&(f.ftype!=FT_SETTINGS||(f.flags&FL_ACK)!=0): fail badh2
+  if !_peer_started&&f.ftype!=FT_SETTINGS: fail badh2
   if (in_hdr&&(f.ftype!=FT_CONT||f.sid!=sid))||(!in_hdr&&f.ftype==FT_CONT): fail badh2
   if f.ftype==FT_HEADERS&&200<=resp.status<300&&r.method=="CONNECT": fail badh2
   if f.ftype==FT_DATA:
@@ -368,8 +368,8 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
 
 H2Conn._idle_frame(n *uint,dl uint) ?Frame!net|badh2|limit|eof uses alloc io net:
  if _paused: return _next_frame(n,dl)?
- if next_sid==1: return none
  ty,id=_rx.try_head(&c,local_max_frame as uint,dl)? else return none
+ if !_peer_started&&ty!=FT_SETTINGS: return none
  // Leave stream traffic staged for the request receiver.
  if ty in FT_DATA,FT_HEADERS,FT_CONT,FT_PUSH_PROMISE: return none
  if (ty in FT_WINUPD,FT_RST)&&id>=next_sid: return none
@@ -388,7 +388,7 @@ H2Conn._control(sid word,conn_win,stream_win *int,track_stream_window bool,
  if f.ftype==FT_SETTINGS:
   f.sid==0 else badh2
   if (f.flags&FL_ACK)!=0:
-   ps.len==0&&!_acked else badh2
+   _peer_started&&ps.len==0&&!_acked else badh2
    // Raising the ceiling alone must not grow the selected HPACK table.
    dt.ack_limit(_local_table as uint);_need_table_update=_local_table_floor<dt.max_size;_acked=true
   else:
@@ -412,6 +412,7 @@ H2Conn._control(sid word,conn_win,stream_win *int,track_stream_window bool,
      _peer_max_hdr_list=val
      _peer_has_hdr_limit=true
    write_frame_deadline(&c,FT_SETTINGS,FL_ACK,0,"",dl)?
+   _peer_started=true
  elif f.ftype in FT_PUSH_PROMISE,FT_HEADERS,FT_DATA,FT_CONT: fail badh2
  elif f.ftype==FT_PING:
   f.sid==0&&ps.len==8 else badh2

@@ -1,3 +1,4 @@
+import h2_peer
 import std/h2
 import std/hpack
 import std/net
@@ -203,9 +204,9 @@ test "HTTP/2 batches padding and DATA credit across SETTINGS ACK and final empty
  resp=cli.send_timeout(&cfg,&get,4,net.deadline_remaining(dl))?
  assert(resp.status==200&&resp.body=="abcd")
  pre byte[24];srv.read_exact_deadline(pre[..],dl)?
- for kind in [h2.FT_SETTINGS,h2.FT_HEADERS,h2.FT_SETTINGS]:
-  f=h2.read_frame_deadline(&srv,16384,dl)?
-  assert(f.ftype==kind)
+ initial=h2.read_frame_deadline(&srv,16384,dl)?
+ assert(initial.ftype==h2.FT_SETTINGS&&initial.flags==0&&initial.sid==0)
+ _=h2_peer.read_first_request(&srv,dl)?
  for i,sid in [0,1,0]:
   update=h2.read_frame_deadline(&srv,16384,dl)?
   assert(update.ftype==h2.FT_WINUPD&&update.sid==sid)
@@ -275,9 +276,9 @@ test "HTTP/2 asterisk OPTIONS omits authority":
  h2.write_frame(&srv,h2.FT_SETTINGS,0,0,"")?
  h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,"\x89")?
  resp=cli.send_timeout(&cfg,&rq,0,2000)?;assert(resp.status==204)
- pre byte[24];srv.read_exact(pre[..])?;_=h2.read_frame(&srv,16384)?
- req=h2.read_frame(&srv,16384)?;ack=h2.read_frame(&srv,16384)?
- assert(req.ftype==h2.FT_HEADERS&&req.sid==1&&ack.ftype==h2.FT_SETTINGS&&ack.flags==h2.FL_ACK)
+ dl=net.deadline_after(2000)?
+ pre byte[24];srv.read_exact_deadline(pre[..],dl)?;_=h2.read_frame_deadline(&srv,16384,dl)?
+ req=h2_peer.read_first_request(&srv,dl)?
  pool.clear();hs.clear();hpack.decode_block(req.payload.as_str(),8,&pool,&hs)?
  assert(hs.len==4&&h2.validate_req_headers(pool.as_str(),&hs)&&
   hpack.hdr_name(pool.as_str(),hs[2])==":path"&&hpack.hdr_name(pool.as_str(),hs[3])=="host")
@@ -305,8 +306,7 @@ test "HTTP/2 preserves an empty path for a non-HTTP URI":
  assert(resp.status==200)
  pre byte[24];srv.read_exact_deadline(pre[..],dl)?
  _=h2.read_frame_deadline(&srv,16384,dl)?
- frame=h2.read_frame_deadline(&srv,16384,dl)?
- assert(frame.ftype==h2.FT_HEADERS&&frame.sid==1)
+ frame=h2_peer.read_first_request(&srv,dl)?
  pool=str.buf_new();hs=vec.new<hpack.Hdr>()
  hpack.decode_block(frame.payload.as_str(),8,&pool,&hs)?
  assert(h2.validate_req_headers(pool.as_str(),&hs))
@@ -392,8 +392,8 @@ test "HTTP/2 sends a TE list containing only trailers":
  preface byte[24]
  srv.read_exact_deadline(preface[..],dl)?
  initial=h2.read_frame_deadline(&srv,16384,dl)?
- frame=h2.read_frame_deadline(&srv,16384,dl)?
- assert(initial.ftype==h2.FT_SETTINGS&&frame.ftype==h2.FT_HEADERS&&frame.sid==1)
+ assert(initial.ftype==h2.FT_SETTINGS&&initial.flags==0&&initial.sid==0)
+ frame=h2_peer.read_first_request(&srv,dl)?
  pool=str.buf_new();fields=vec.new<hpack.Hdr>()
  hpack.decode_block(frame.payload.as_str(),8,&pool,&fields)?
  assert(fields.len==5&&h2.validate_req_headers(pool.as_str(),&fields))
@@ -416,8 +416,7 @@ test "HTTP/2 preserves an empty first path segment":
  pre byte[24]
  srv.read_exact_deadline(pre[..],dl)?
  _=h2.read_frame_deadline(&srv,16384,dl)?
- req=h2.read_frame_deadline(&srv,16384,dl)?
- assert(req.ftype==h2.FT_HEADERS&&req.sid==1)
+ req=h2_peer.read_first_request(&srv,dl)?
  pool=str.buf_new()
  fields=vec.new<hpack.Hdr>()
  hpack.decode_block(req.payload.as_str(),8,&pool,&fields)?

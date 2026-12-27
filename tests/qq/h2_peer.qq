@@ -1,0 +1,44 @@
+import std/h2
+import std/net
+import std/par
+import std/str
+
+!_start_peer(a (net.TcpStream,str.Buf,uint)) uses alloc io net:
+ srv,settings,dl=a
+ pre byte[24]
+ srv.read_exact_deadline(pre[..],dl)?
+ assert((pre[..] as str)==h2.preface())
+ for kind in [h2.FT_SETTINGS,h2.FT_WINUPD,h2.FT_HEADERS]:
+  f=h2.read_frame_deadline(&srv,16384,dl)?
+  assert(f.ftype==kind&&f.sid==(if kind==h2.FT_HEADERS: 1 else: 0))
+ h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,settings.as_str(),dl)?
+ h2.write_frame_deadline(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,"\x88",dl)?
+ ack=h2.read_frame_deadline(&srv,16384,dl)?
+ assert(settings_ack(&ack))
+ srv
+
+_start(a (net.TcpStream,str.Buf,uint)) ?net.TcpStream uses alloc io net: _start_peer(a) !_: return none
+
+settings_ack(f const *h2.Frame) bool:
+ f.ftype==h2.FT_SETTINGS&&f.flags==h2.FL_ACK&&f.sid==0&&f.payload.len==0
+
+!read_first_request(srv *net.TcpStream,dl uint) uses alloc io net:
+ a=h2.read_frame_deadline(srv,16384,dl)?
+ b=h2.read_frame_deadline(srv,16384,dl)?
+ if settings_ack(&a):
+  assert(b.ftype==h2.FT_HEADERS&&b.sid==1)
+  return b
+ assert(settings_ack(&b)&&a.ftype==h2.FT_HEADERS&&a.sid==1)
+ a
+
+// Open the first stream optimistically, then apply the peer limits while it is active.
+!after_first(cfg *h2.H2Config,settings str,dl uint) uses alloc io net sync panic:
+ ln=net.listen("127.0.0.1",0)?
+ cli=h2.connect_h2c_timeout("127.0.0.1",ln.port()?,cfg,net.deadline_remaining(dl))?
+ srv=ln.accept()?
+ peer=par.go(_start,(srv,str.buf_from(settings),dl)) !thread: trap()
+ get=h2.request("GET","one.test","http","/")
+ resp=cli.send_timeout(cfg,&get,0,net.deadline_remaining(dl))?
+ assert(resp.status==200)
+ accepted=peer.join() else {trap()}
+ (cli,accepted)
