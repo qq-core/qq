@@ -8,7 +8,7 @@ test "fs.Dir pins child handles across parent rename":
  if !fs.dir_ops_supported(): return
  tmp=fs.temp_dir_new("qq_fs_dir_api_")?
  root=tmp.as_str()
- defer { fs.remove_all(root) !io: assert(false) }
+ defer {fs.remove_all(root) !io: assert(false)}
  base=fs.open_dir(root)?
  base.mkdir("child")?
  child=base.open_dir("child")?
@@ -16,7 +16,7 @@ test "fs.Dir pins child handles across parent rename":
  out.write_all("pinned")?
  out.close_checked()?
  duplicate=false
- _=child.create_exclusive("payload") !open { duplicate=true }
+ _=child.create_exclusive("payload") !open {duplicate=true}
  assert(duplicate)
  old=f"{root}/child"
  moved=f"{root}/moved"
@@ -29,7 +29,8 @@ test "fs.Dir pins child handles across parent rename":
  data.close()
  inp.close_checked()?
  payload=f"{moved.as_str()}/payload"
- if os.exec(["chmod","000",payload.as_str()])==0: assert(child.kind("payload")?==fs.PK_FILE)
+ chmod=if fs.exists("/bin/chmod"): "/bin/chmod" else: "chmod"
+ if os.exec([chmod,"000",payload.as_str()])==0: assert(child.kind("payload")?==fs.PK_FILE)
  child.close()
  base.close()
 
@@ -37,25 +38,25 @@ test "fs.Dir rejects path syntax in child operations":
  if !fs.dir_ops_supported(): return
  tmp=fs.temp_dir_new("qq_fs_dir_names_")?
  root=tmp.as_str()
- defer { fs.remove_all(root) !io: assert(false) }
+ defer {fs.remove_all(root) !io: assert(false)}
  base=fs.open_dir(root)?
  bad=false
- _=base.open_dir(".") !io { bad=true }
+ _=base.open_dir(".") !io {bad=true}
  assert(bad)
  bad=false
- _=base.open_dir("..") !io { bad=true }
+ _=base.open_dir("..") !io {bad=true}
  assert(bad)
  bad=false
- base.mkdir("nested/name") !io { bad=true }
+ base.mkdir("nested/name") !io {bad=true}
  assert(bad)
  bad=false
- base.mkdir("nested\\name") !io { bad=true }
+ base.mkdir("nested\\name") !io {bad=true}
  assert(bad)
  bad=false
- _=base.kind("bad\x00name") !io { bad=true }
+ _=base.kind("bad\x00name") !io {bad=true}
  assert(bad)
  bad=false
- _=base.kind("") !io { bad=true }
+ _=base.kind("") !io {bad=true}
  assert(bad)
  name=str.buf_new()
  for _..127: name.push("é")
@@ -63,53 +64,54 @@ test "fs.Dir rejects path syntax in child operations":
  assert(name.len==255&&base.kind(name.as_str())?==fs.PK_MISSING)
  name.push("b")
  bad=false
- _=base.kind(name.as_str()) !io { bad=true }
+ _=base.kind(name.as_str()) !io {bad=true}
  assert(name.len==256&&bad)
  name.close()
  bad=false
- _=base.kind("missing") !io { bad=true }
+ _=base.kind("missing") !io {bad=true}
  assert(!bad&&base.kind("missing")?==fs.PK_MISSING)
 
 test "fs.Dir refuses symlink children":
  if !fs.dir_ops_supported(): return
  tmp=fs.temp_dir_new("qq_fs_dir_links_")?
  root=tmp.as_str()
- defer { fs.remove_all(root) !io: assert(false) }
+ defer {fs.remove_all(root) !io: assert(false)}
  target=f"{root}/target"
  link=f"{root}/link"
  fs.write_all(target.as_str(),"target")?
- if os.exec(["ln","-s","target",link.as_str()])!=0: return
+ ln=if fs.exists("/bin/ln"): "/bin/ln" else: "ln"
+ if os.exec([ln,"-s","target",link.as_str()])!=0: return
  base=fs.open_dir(root)?
  assert(base.kind("link")?==fs.PK_LINK)
  bad=false
- _=base.open_read("link") !open { bad=true }
+ _=base.open_read("link") !open {bad=true}
  assert(bad)
  bad=false
- _=base.open_dir("link") !io { bad=true }
+ _=base.open_dir("link") !io {bad=true}
  assert(bad)
  base.close()
 
 test "zero-initialized fs.Dir values stay closed":
  holder=_ZeroDirHolder{}
  bad=false
- _=holder.dir.kind("x") !io { bad=true }
+ _=holder.dir.kind("x") !io {bad=true}
  assert(bad)
  bad=false
- _=holder.dir.open_dir("x") !io { bad=true }
+ _=holder.dir.open_dir("x") !io {bad=true}
  assert(bad)
  bad=false
- _=holder.dir.open_read("x") !open { bad=true }
+ _=holder.dir.open_read("x") !open {bad=true}
  assert(bad)
  bad=false
- _=holder.dir.create_exclusive("x") !open { bad=true }
+ _=holder.dir.create_exclusive("x") !open {bad=true}
  assert(bad)
  bad=false
- holder.dir.mkdir("x") !io { bad=true }
+ holder.dir.mkdir("x") !io {bad=true}
  assert(bad)
  bad=false
- holder.dir.unlink("x") !io { bad=true }
+ holder.dir.unlink("x") !io {bad=true}
  assert(bad)
  dirs fs.Dir[1]
  bad=false
- _=dirs[0].kind("x") !io { bad=true }
+ _=dirs[0].kind("x") !io {bad=true}
  assert(bad)
