@@ -9,7 +9,6 @@ from test_scfg_apps_cutover import (
     arguments, check_apps, check_pair,
 )
 
-METAL = {"metal": {"E130": 3}}
 MOCK = {
     **FS, "_mock_hooks": {"E122": 3}, "mock": {"E122": 1},
     "owned_map": {"E122": 3}, "vec": {"E130": 4},
@@ -24,7 +23,6 @@ PENDING = {
     **dict.fromkeys(("_mock_hooks", "mock"), MOCK),
     **dict.fromkeys(("owned_map", "owned_set"), VEC),
     **dict.fromkeys(("toml", "toml_scalar"), TOML),
-    **dict.fromkeys(("metal", "window_macos"), METAL),
     "_tls_trust": FS,
     "bufio": BUFIO,
     "collections": {"collections": {"E130": 5}, "vec": {"E130": 2}},
@@ -35,7 +33,6 @@ PENDING = {
     "serde": SERDE,
     "tls_net": FS,
     "url": URL,
-    "window": {**METAL, "window": {"E130": 2}},
 }
 DECLARATIONS_ONLY = {"_sdk", "webaudio_abi", "webgl_abi", "webgl_const"}
 
@@ -77,7 +74,7 @@ def check_modules(binaries, sdk, part, total):
     names = {p.relative_to(sdk).with_suffix("").as_posix(): p for p in paths}
     required = set(PENDING) | {
         "_gzip_dynamic", "_gzip_verify", "cell", "context", "fs", "fs_ops", "fs_walk", "glob", "gzip",
-        "gzip_enc", "map", "png", "regex", "str", "uuid", "vec", "zip",
+        "gzip_enc", "map", "metal", "png", "regex", "str", "uuid", "vec", "window", "window_macos", "zip",
     }
     for name, test in (("opt", "opt_owner"), ("serde_map", "serde_owned_map")):
         if (ROOT / "tests/qq" / f"{test}.qq").is_file():
