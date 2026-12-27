@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import tempfile
 
+from direct_host import direct_runner
+
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = """main() int:
  n = 0
@@ -17,6 +19,19 @@ PROGRAM = """main() int:
    n += 4 + o
    ran = true
    continue
+  n += 16
+ n as int
+"""
+
+
+BREAKS = """main() int:
+ n = 0
+ for o..4:
+  for i..=1 inv (if o == 2 && n >= 36 { break } else { true }):
+   n += 1
+   if o == 0: break
+   if o == 1: continue
+   n += 8
   n += 16
  n as int
 """
@@ -38,9 +53,19 @@ def main():
         root = Path(tmp)
         source = root / "invariant.qq"
         source.write_text(PROGRAM, encoding="utf-8")
-        for flags, expected in (([], 7), (["--release"], 66)):
+        breaks = root / "breaks.qq"
+        breaks.write_text(BREAKS, encoding="utf-8")
+        for flags, expected, expected_breaks in (([], 7, 44), (["--release"], 66, 103)):
             for target in ("interp", "native"):
                 expect([qqc, "run", "-t", target, *flags, source], expected)
+            for target in ("x86_64-linux", "aarch64-linux", "aarch64", "x86_64-windows"):
+                runner = direct_runner(target, ROOT)
+                if runner is None:
+                    continue
+                image = root / (target + (".exe" if target.endswith("windows") else ""))
+                for fixture, result in ((source, expected), (breaks, expected_breaks)):
+                    expect([qq, "build", "-t", target, "--verify-output", *flags, "-o", image, fixture], 0)
+                    expect([*runner, image], result)
             if shutil.which("node"):
                 expect([qq, "run", "-t", "wasm32", *flags, source], expected)
     print("Loop invariant transfers agree across available targets in dev and release")

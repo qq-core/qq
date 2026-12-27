@@ -359,9 +359,9 @@ _emit_while(g *AGen, sid uint, st Stmt, si tys.StmtInfo):
    _bind_cond(g,ct,si.var_id,si.var_ty,cslot); push_imp(g,si.var_id,true)
  reset_tmp(g,mc)
  g.loops[g.loops.len-1].cont_base=g.clean.len
- if has_inv: a64_chk.emit_invs(g,st)
+ if has_inv: a64_chk.emit_invs(g,st,true)
  emit_block(g,st.b,st.c); patch_cont(g)
- if has_inv: a64_chk.emit_invs(g,st)
+ if has_inv: a64_chk.emit_invs(g,st,true)
  emit_cleanups(g,wb); g.clean.len=wb
  g.a.b((top as int)-(g.a.pos() as int)); a64_opt.patch_br_list_here(g,j_end); pop_loop(g)
 

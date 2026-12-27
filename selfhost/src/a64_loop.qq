@@ -69,7 +69,7 @@ emit_range(g *AGen, st Stmt, si tys.StmtInfo) uses alloc mem:
   g.a.patch_cc_here(j_end, a64_asm.CC_HI); pop_loop(g); return
  if has_inv && st.filter == NO:
   push_loop(g); top = g.a.pos()
-  a64_chk.emit_invs(g, st)
+  a64_chk.emit_invs(g,st,true)
   _cmp_rng(g, ilid, ir, eimm, er, eslot, ecv); j_end = g.a.reserve()
   emit_block(g, st.c, st.d); patch_cont(g)
   _inc_u64(g, ir, g.loc_off[ilid])
@@ -291,7 +291,7 @@ pkg emit_body(g *AGen, st Stmt, filter uint, has_inv bool) uses alloc mem:
  skip = g.brs.len
  if filter != NO { mf = g.tcur; a64_opt2.emit_br_list(g, filter, false); reset_tmp(g, mf) }
  push_loop(g)
- if has_inv: a64_chk.emit_invs(g, st)
+ if has_inv: a64_chk.emit_invs(g,st,true)
  emit_block(g, st.c, st.d); patch_cont(g)
- if has_inv: a64_chk.emit_invs(g, st)
+ if has_inv: a64_chk.emit_invs(g,st,true)
  if filter != NO: a64_opt.patch_br_list_here(g, skip)

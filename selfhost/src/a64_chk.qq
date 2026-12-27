@@ -356,7 +356,11 @@ emit_asserts(g *AGen, s, n, code uint) uses alloc mem:
   reset_tmp(g, m)
 
 /// Emits dev-mode loop invariant checks (`TRAP_INV = 0x06`) for `st`.
-emit_invs(g *AGen, st Stmt) uses alloc mem: emit_asserts(g, st.e, st.f, TRAP_INV)
+emit_invs(g *AGen,st Stmt,in_body bool=false) uses alloc mem:
+ if g.release||st.f==0: return
+ end=g.brks.len;target=bk_loop.suspend(&g.loops,in_body)
+ emit_asserts(g,st.e,st.f,TRAP_INV)
+ if in_body: bk_loop.restore(&g.loops,&g.brks,end,g.cnts.len,target)
 
 /// Normalizes constant bits `v` to integer/bool type `t` (masking or sign-extending narrow widths).
 norm_const(v uint, t tys.Ty) uint: bk_util.norm_const(v, t)

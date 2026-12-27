@@ -1,0 +1,21 @@
+/// Records fixups to the enclosing loop while an invariant is emitted.
+
+pkg suspend<T>(loops *Vec<T>,active bool) T:
+ if !active: return T{}
+ i=loops.len-1;target=loops[i];loops.len=i
+ target
+
+_enclosing_breaks(brks *Vec<uint>,body_start,body_end uint) uint:
+ // Keep enclosing-loop jumps before the suspended body's jumps.
+ n=brks.len-body_end
+ swaps=body_end-body_start;swaps min=n
+ for i..swaps:
+  x=body_start+i;y=brks.len-1-i
+  tmp=brks[x];brks[x]=brks[y];brks[y]=tmp
+ body_start+n
+
+pkg restore<T>(loops *Vec<T>,brks *Vec<uint>,brk_end,cnt_end uint,target T) uses alloc:
+ target.brk_s=_enclosing_breaks(brks,target.brk_s,brk_end)
+ // Restore before the body or after its continue jumps have been patched.
+ target.cnt_s=cnt_end
+ loops.push(target)
