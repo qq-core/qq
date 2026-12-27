@@ -110,7 +110,8 @@ def _check_diff_preferences(run, repo):
     edited = src.replace(": 3\n", ": 30\n").replace(": 8\n", ": 80\n")
     (repo / "after.qq").write_text(edited, encoding="utf-8")
     args = {style: ("view", "--style", style, "--diff", "before.qq", "after.qq") for style in ("python", "js", "go")}
-    expected = {style: run(*command, cwd=repo) for style, command in args.items()}
+    clean = {"GIT_DIFF_OPTS": "", "GIT_CONFIG_COUNT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    expected = {style: run(*command, cwd=repo, extra_env=clean) for style, command in args.items()}
     assert all(diff.count("\n@@ ") == 2 for diff in expected.values()), expected
 
     (repo / ".git/info/attributes").write_text("* diff=fixture\n", encoding="utf-8")
@@ -122,9 +123,21 @@ def _check_diff_preferences(run, repo):
         ("diff.indentHeuristic", "false"),
     ):
         git("config", "--local", key, value)
-    for style, command in args.items():
-        actual = run(*command, cwd=repo)
-        assert actual == expected[style], (style, expected[style], actual)
+    config = repo / "git config"
+    git("config", "--file", str(config), "diff.orderFile", "absent-order.txt")
+    spaced = repo / "temp files"
+    spaced.mkdir()
+    preferences = (
+        {},
+        {"GIT_CONFIG_GLOBAL": str(config)},
+        {"GIT_DIFF_OPTS": "--unified=0", "TMPDIR": str(spaced)},
+        {"GIT_CONFIG_GLOBAL": str(config), "GIT_DIFF_OPTS": "-u9", "TMPDIR": str(spaced)},
+    )
+    for overrides in preferences:
+        for style, command in args.items():
+            actual = run(*command, cwd=repo, extra_env={**clean, **overrides})
+            assert actual == expected[style], (style, overrides, expected[style], actual)
+    assert not list(spaced.iterdir())
 
 
 def check_cost(run, tmp):

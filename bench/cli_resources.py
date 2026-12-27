@@ -96,8 +96,9 @@ def check(qq, tmp):
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
     cli = build(qq, tmp, env)
 
-    def run(*args, code=0, stdin="", cwd=ROOT):
-        r = subprocess.run([cli, *args], cwd=cwd, env=env, input=stdin, text=True,
+    def run(*args, code=0, stdin="", cwd=ROOT, extra_env=None):
+        child_env = env if extra_env is None else {**env, **extra_env}
+        r = subprocess.run([cli, *args], cwd=cwd, env=child_env, input=stdin, text=True,
                            stdout=subprocess.DEVNULL if cwd == ROOT else subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
         assert r.returncode == code and r.stderr.endswith("\nlive=0\n"), (args, r.returncode, r.stderr[-400:])
         if args[0] == "init" and "--json" in args:
