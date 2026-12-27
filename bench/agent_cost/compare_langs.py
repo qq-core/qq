@@ -113,6 +113,22 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
+def qq_build_receipt(cmd, out, env):
+    measured = file_sha256(out)
+    out.unlink()
+    result = subprocess.run([*cmd, "--receipt", "-"], cwd=ROOT, env=env,
+                            capture_output=True, text=True, check=True, timeout=60)
+    try:
+        receipt = json.loads(result.stdout)
+    except json.JSONDecodeError as err:
+        raise ValueError(f"invalid qq build receipt for {out.name}") from err
+    if (not isinstance(receipt, dict) or receipt.get("release") is not True
+            or not isinstance(receipt.get("target"), str) or not receipt["target"]
+            or receipt.get("artifact_sha256") != measured or file_sha256(out) != measured):
+        raise ValueError(f"qq build receipt does not match the timed executable for {out.name}")
+    return receipt
+
+
 def source_revision():
     try: return subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
     except (OSError, subprocess.CalledProcessError): return None
@@ -201,6 +217,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup):
         del row["key"]
 
     results = []
+    receipt_builds = []
     with tempfile.TemporaryDirectory(prefix="qq_cmp_") as tmp:
         tmp_dir = Path(tmp)
         for t in tasks:
@@ -249,11 +266,12 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup):
                 }
 
             out_qq = tmp_dir / f"{t}_qq"
+            qq_cmd = [str(qq_bin), "build", "--release", str(tdir / "prog.qq"), "-o", str(out_qq)]
+
             def build_qq():
                 if out_qq.exists():
                     out_qq.unlink()
-                subprocess.run([str(qq_bin), "build", "--release", str(tdir / "prog.qq"), "-o", str(out_qq)],
-                               cwd=ROOT, env=env, capture_output=True, check=True, timeout=60)
+                subprocess.run(qq_cmd, cwd=ROOT, env=env, capture_output=True, check=True, timeout=60)
                 return out_qq
             cms, bsz, exe = timed_compile(build_qq, runs=compile_runs)
             rms, out_txt = timed_run([str(exe), *args], runs=exec_runs, warmup=warmup)
@@ -305,6 +323,11 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup):
 
             row["stdout"] = expected_out
             results.append(row)
+            receipt_builds.append((row, qq_cmd, out_qq))
+
+        # Rebuild only after all timed samples so receipt work leaves their timings alone.
+        for row, cmd, out in receipt_builds:
+            row["qq_build_receipt"] = qq_build_receipt(cmd, out, env)
 
     meta = {
         "platform": f"{platform.system()} {platform.machine()}",
@@ -344,7 +367,22 @@ def render_markdown(report):
     cpu_text = f" CPUs `{','.join(map(str, affinity))}`." if affinity else ""
     lines.append(f"Measured on `{m['platform']}` with {tools}.{cpu_text} The qq source revision is `{m.get('qq_source_revision') or 'unavailable'}` and binary SHA-256 is `{m['qq_sha256']}`. Tokenizer `{m['tokenizer']}`. Each task uses {m['compile_runs']} compile samples and {m['exec_runs']} timed samples after a {m['warmup']}-run warm-up.")
     lines.append("")
-    lines.append(f"Tables 1 and 2 count both full `.qq` files and code excluding top-level `test` blocks. The benchmark uses `{m['qq_build']}` and the default target and optimisation settings. On Linux x86-64 that selects `native` with Clang `-O3`. Each build writes a fresh binary. Compiler caches remain enabled where configured. The benchmark compares decoded stdout after trimming surrounding whitespace.")
+    lines.append(
+        "Tables 1 and 2 count full `.qq` files and code excluding top-level `test` blocks. "
+        f"The benchmark uses `{m['qq_build']}` with the default target and optimisation settings. "
+        "Each build writes a fresh binary. Compiler caches remain enabled where configured. "
+        "The benchmark compares decoded stdout after trimming surrounding whitespace."
+    )
+    routes = [(row["task"], row.get("qq_build_receipt", {}).get("target")) for row in report["tasks"]]
+    if routes and all(target for _, target in routes):
+        targets = sorted({target for _, target in routes})
+        if len(targets) == 1:
+            lines.append(f"All qq executables used `{targets[0]}`. Untimed build receipts match their artifact digests.")
+        else:
+            observed = ", ".join(f"`{task}` used `{target}`" for task, target in routes)
+            lines.append(f"Untimed build receipts match the qq executable digests. {observed}.")
+    else:
+        lines.append("Build receipts are missing for one or more qq executables.")
     lines.append("")
 
     # Table 1: Aggregate source compactness
@@ -466,9 +504,6 @@ def render_markdown(report):
     lines.append("The `04_kv_json` task uses `std/json` in qq, the Go and Python standard JSON decoders, and task-specific scanners in Rust and C that extract only `ok` and `cost` from this fixed fixture.")
     lines.append("")
     lines.append("The `05_crc32` task uses bundled `std/bytes.crc32`. Rust and C update a 256-entry table one byte at a time, while Go and Python use their standard-library CRC-32 helpers.")
-    if m.get("platform") == "Linux x86_64":
-        lines.append("")
-        lines.append("On Linux x86-64, the default qq C11 runtime uses a CPUID-gated PCLMULQDQ/SSSE3/SSE4.1 CRC-32 path for inputs of 18 bytes or more, with slicing-by-8 as the fallback.")
     if qq_code_o is not None and qq_o is not None:
         lines.append("")
         lines.append(f"qq source totaled `{qq_code_o:,}` `o200k_base` tokens for code alone and `{qq_o:,}` including tests.")

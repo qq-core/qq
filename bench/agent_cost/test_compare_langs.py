@@ -1,5 +1,7 @@
 """Offline renderer checks. Run with python3 bench/agent_cost/test_compare_langs.py."""
+import json
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -48,25 +50,57 @@ class ReportTests(unittest.TestCase):
             check_qq_task("qq", "fixture.qq", {})
 
     def test_default_release_build(self):
+        builds = []
+        file_sha256 = compare.file_sha256
+
         def invoke(cmd, **kwargs):
             if cmd[0] == "git":
                 return subprocess.CompletedProcess(cmd, 0, "a" * 40)
             if cmd[0] == "qq":
                 self.assertEqual(cmd[:3], ["qq", "build", "--release"])
+                path = Path(cmd[cmd.index("-o") + 1])
+                self.assertFalse(path.exists())
+                path.write_bytes(b"executable")
+                builds.append(cmd)
+                if len(cmd) == 8:
+                    receipt = dict(release=True, target="x86_64-linux", artifact_sha256=file_sha256(path))
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps(receipt))
                 self.assertEqual(len(cmd), 6)
-                Path(cmd[cmd.index("-o") + 1]).write_bytes(b"executable")
             return subprocess.CompletedProcess(cmd, 0, b"ok")
 
         safety = report()["tasks"][0]["qq_safety"]
         with patch.object(compare, "check_qq_task", return_value=safety), \
-                patch.object(compare, "file_sha256", return_value="abc123"), \
+                patch.object(compare, "file_sha256", side_effect=lambda p: "abc123" if p == "qq" else file_sha256(p)), \
                 patch("shutil.which", return_value=None), patch("subprocess.run", side_effect=invoke) as runner:
             data = compare.run_suite("qq", compile_runs=1, exec_runs=1, warmup=0)
         self.assertTrue(data["tasks"])
         self.assertEqual(data["meta"]["qq_source_revision"], "a" * 40)
-        self.assertEqual(runner.call_count, 2 * len(data["tasks"]) + 1)
+        count = len(data["tasks"])
+        self.assertEqual(runner.call_count, 3 * count + 1)
+        self.assertEqual(builds[count:], [cmd + ["--receipt", "-"] for cmd in builds[:count]])
+        last_builds = runner.call_args_list[-count-1:-1]
+        self.assertTrue(all(call.args[0][-2:] == ["--receipt", "-"] for call in last_builds))
         for task in data["tasks"]:
             self.assertEqual(list(task["langs"]), ["qq"])
+            self.assertEqual(task["qq_build_receipt"]["target"], "x86_64-linux")
+
+    def test_build_receipt_must_match_the_timed_executable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "app"
+            path.write_bytes(b"timed")
+            measured = compare.file_sha256(path)
+            for rebuilt, target, digest in ((b"different", "native", measured),
+                                             (b"timed", "native", "other"),
+                                             (b"timed", "", measured)):
+                def invoke(cmd, **kwargs):
+                    path.write_bytes(rebuilt)
+                    receipt = dict(release=True, target=target, artifact_sha256=digest)
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps(receipt))
+
+                path.write_bytes(b"timed")
+                with self.subTest(rebuilt=rebuilt, target=target, digest=digest), \
+                        patch("subprocess.run", side_effect=invoke), self.assertRaisesRegex(ValueError, "timed executable"):
+                    compare.qq_build_receipt(["qq", "build", "--release"], path, {})
 
     def test_partial_tools(self):
         data = report(tools=[("c", "clang")])
@@ -102,11 +136,21 @@ class ReportTests(unittest.TestCase):
         self.assertIn("`04_kv_json` task uses `std/json`", text)
         self.assertIn("task-specific scanners in Rust and C", text)
         self.assertIn("`05_crc32` task uses bundled `std/bytes.crc32`", text)
-        self.assertIn("CPUID-gated PCLMULQDQ/SSSE3/SSE4.1", text)
-        self.assertIn("inputs of 18 bytes or more", text)
+        self.assertIn("Build receipts are missing", text)
+        self.assertNotIn("Clang `-O3`", text)
+        self.assertNotIn("PCLMULQDQ", text)
         self.assertIn("Rust and C update a 256-entry table one byte at a time", text)
         self.assertIn("Go and Python use their standard-library CRC-32 helpers", text)
-        self.assertNotIn("PCLMULQDQ", render_markdown(report()))
+
+    def test_render_reports_recorded_routes(self):
+        data = report()
+        data["tasks"][0]["qq_build_receipt"] = {"target": "x86_64-linux"}
+        text = render_markdown(data)
+        self.assertIn("All qq executables used `x86_64-linux`", text)
+        data["tasks"].append(dict(data["tasks"][0], task="linked", qq_build_receipt={"target": "native"}))
+        text = render_markdown(data)
+        self.assertIn("`fixture` used `x86_64-linux`, `linked` used `native`", text)
+        self.assertEqual(text.count("`qq build --release`"), 5)
 
     def test_slower_qq(self):
         text = render_markdown(report(tools=[("c", "clang"), ("go", "go"), ("rust", "rustc"), ("python", "python3")]))
