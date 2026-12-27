@@ -1,7 +1,7 @@
 {
   "name": "qq",
   "displayName": "qq",
-  "description": "Edit, read, run and test qq programs with the compiler’s built-in language server.",
+  "description": "Edit qq with the compiler’s language server. Read, run, test and debug qq programs.",
   "version": "0.2.6",
   "publisher": "a1eksis",
   "icon": "media/icon.png",
@@ -12,7 +12,7 @@
   "bugs": { "url": "https://github.com/qq-core/qq/issues" },
   "keywords": ["qq", "programming-language", "language-server", "tree-sitter"],
   "engines": { "vscode": "^1.91.0" },
-  "categories": ["Programming Languages", "Formatters"],
+  "categories": ["Programming Languages", "Formatters", "Debuggers"],
   "main": "./dist/index.js",
   "capabilities": {
     "virtualWorkspaces": false,
@@ -86,7 +86,10 @@
     "configuration": {
       "title": "qq",
       "properties": {
-        "qq.executablePath": { "type": "string", "scope": "machine", "default": "qq", "description": "Path to the self-hosted qq executable. Defaults to qq on PATH. Run qq: Restart Language Server after changing it." },
+        "qq.executablePath": {
+          "type": "string", "scope": "machine", "default": "qq",
+          "description": "Path to the self-hosted qq executable. Defaults to qq on PATH. Run qq: Restart Language Server after changing it."
+        },
         "qq.readingStyle": {
           "type": "string",
           "enum": ["Off", "Python", "JavaScript", "Go"],
@@ -102,10 +105,19 @@
       { "command": "qq.debugTest", "category": "qq", "title": "Debug Test", "enablement": "isWorkspaceTrusted && editorLangId == qq && resourceScheme == file" },
       { "command": "qq.runFile", "category": "qq", "title": "Run File", "icon": "$(play)", "enablement": "isWorkspaceTrusted && editorLangId == qq && resourceScheme == file" },
       { "command": "qq.testFile", "category": "qq", "title": "Test File", "icon": "$(beaker)", "enablement": "isWorkspaceTrusted && editorLangId == qq && resourceScheme == file" },
-      { "command": "qq.readAs", "category": "qq", "title": "Read As…", "enablement": "isWorkspaceTrusted && (editorLangId == qq && resourceScheme == file || resourceScheme == qq-read)" },
-      { "command": "qq.readDiff", "category": "qq", "title": "Compare Changes", "enablement": "isWorkspaceTrusted && (editorLangId == qq && resourceScheme == file || resourceScheme == qq-read)" },
+      {
+        "command": "qq.readAs", "category": "qq", "title": "Read As…",
+        "enablement": "isWorkspaceTrusted && (editorLangId == qq && resourceScheme == file || resourceScheme == qq-read)"
+      },
+      {
+        "command": "qq.readDiff", "category": "qq", "title": "Compare Changes",
+        "enablement": "isWorkspaceTrusted && (editorLangId == qq && resourceScheme == file || resourceScheme == qq-read)"
+      },
       { "command": "qq.readSource", "category": "qq", "title": "Return to qq", "enablement": "isWorkspaceTrusted && resourceScheme == qq-read" },
-      { "command": "qq.toggleReading", "category": "qq", "title": "Toggle Reading Beside", "enablement": "isWorkspaceTrusted && (editorLangId == qq && resourceScheme == file || resourceScheme == qq-read)" }
+      {
+        "command": "qq.toggleReading", "category": "qq", "title": "Toggle Reading Beside",
+        "enablement": "isWorkspaceTrusted && (editorLangId == qq && resourceScheme == file || resourceScheme == qq-read)"
+      }
     ],
     "menus": {
       "editor/context": [
@@ -118,7 +130,10 @@
       ]
     },
     "keybindings": [
-      { "command": "qq.toggleReading", "key": "ctrl+k v", "mac": "cmd+k v", "when": "editorFocus && isWorkspaceTrusted && (editorLangId == qq && resourceScheme == file || resourceScheme == qq-read)" }
+      {
+        "command": "qq.toggleReading", "key": "ctrl+k v", "mac": "cmd+k v",
+        "when": "editorFocus && isWorkspaceTrusted && (editorLangId == qq && resourceScheme == file || resourceScheme == qq-read)"
+      }
     ]
   },
   "scripts": {

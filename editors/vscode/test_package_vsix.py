@@ -56,6 +56,15 @@ def check_listing(archive_path: str) -> list[str]:
         ships_test = "extension/test_package_vsix.py" in archive.namelist()
         problems = check_icons(archive, pkg, manifest)
 
+    categories = pkg["categories"]
+    if manifest.findtext("./{*}Metadata/{*}Categories") != ",".join(categories):
+        problems.append("VSIX categories differ from package.json")
+    if manifest.findtext("./{*}Metadata/{*}Description") != pkg["description"]:
+        problems.append("VSIX description differs from package.json")
+    debugger = any(item["type"] == "qq" for item in pkg["contributes"].get("debuggers", []))
+    if debugger != ("Debuggers" in categories):
+        problems.append("The Debuggers category must match the qq debugger contribution")
+
     tags = set(manifest.findtext("./{*}Metadata/{*}Tags", "").split(","))
     missing = (set(pkg["keywords"]) | {"__ext_qq"}) - tags
     if missing:
