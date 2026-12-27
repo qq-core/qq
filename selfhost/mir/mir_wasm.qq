@@ -1,10 +1,10 @@
-/// Standalone wasm32 scalar module. The four i32 arguments are the output
+/// Standalone wasm32 modules take four i32 arguments. They are the output
 /// address, argument address, view table address and view count. Each view
 /// is two little-endian u32 words. The result status matches the native ABI.
 import ast;import wasm_enc as w;import wasm_scalar;import mir_flow;import mir_ir.*;import mir_alloc.*
-import std/str;import std/vec
+import std/str;import std/vec;import mir_entry;import tys
 
-OUT=0;ARGS=1;TABLE=2;COUNT=3;PC=4;VIEW=5;MEMORY=6;FIRST=7
+OUT=0;ARGS=1;TABLE=2;COUNT=3;MEMORY=4
 // A loop covers its header up to, but not including, limit. Labels
 // count only forward targets which cannot be reached by fallthrough.
 struct Label: first,limit,parent,count,base uint
@@ -14,8 +14,10 @@ struct Emit:
  b str.Buf
  blocks,current,nested,head uint
  labels Vec<Label>
- dispatch bool
-Emit.close() uses alloc {b.close();labels.close()}
+ dispatch,direct bool
+ params,pc,descriptor,first,trap uint
+ args Vec<mir_entry.Argument>
+Emit.close() uses alloc {b.close();labels.close();args.close()}
 
 // Number the forward labels owned by each loop. A branch into a loop
 // body or two crossing ranges still need the general dispatcher.
@@ -48,17 +50,27 @@ Emit.structure(m const *Mir,order const *mir_flow.Layout) bool uses alloc:
 
 Emit.fail_if(status uint) uses alloc:
  w.op(&b,w.IF);w.op(&b,w.VOID)
- w.i32c_u(&b,status);w.op(&b,w.RET);w.op(&b,w.END)
+ if direct:
+  if trap!=ast.NO {w.i32c_u(&b,mir_flow.trap_code(status));w.call(&b,trap)}
+  w.op(&b,w.UNREACHABLE)
+ else {w.i32c_u(&b,status);w.op(&b,w.RET)}
+ w.op(&b,w.END)
 
 // Widen addresses before adding lengths so the checks cannot wrap.
 Emit.widen(id uint) uses alloc {w.lget(&b,id);w.op(&b,w.I64_ZEXT32)}
 Emit.range_end() uses alloc:
  w.op(&b,w.I64_ADD);w.lget(&b,MEMORY);w.op(&b,w.I64_GT_U);fail_if(BAD)
 
+// A Wasm parameter is already a mutable i64 local. Reuse its home
+// only when every incoming value is assigned to its own parameter.
+Emit.in_place(p const *Plan) bool:
+ if args.len!=params: return false
+ for i,a in args: if a.slot!=i||p.steps[i].dst!=i: return false
+ true
+
 Emit.start(m const *Mir,p const *Plan,order *mir_flow.Layout) bool uses alloc:
  blocks=m.blocks.len
- locals=p.regs+p.slots+1
- if locals+FIRST>50000||blocks>10000: return false
+ if blocks>10000: return false
  if blocks>1&&!structure(m,order):
   // Reverse postorder can put an outer latch inside the inner loop.
   // Retry the verified source order before resorting to a dispatcher.
@@ -67,31 +79,52 @@ Emit.start(m const *Mir,p const *Plan,order *mir_flow.Layout) bool uses alloc:
   if !structure(m,order):
    labels.clear()
    dispatch=true
- w.uleb(&b,2)
- w.uleb(&b,2);w.op(&b,w.I32)
- w.uleb(&b,locals+1);w.op(&b,w.I64)
+ views=false
+ for i..m.blocks[0].params: if m.code[i].ty==TEXT {views=true;break}
+ if !direct: params=4
+ first=if !direct: MEMORY+1 elif in_place(p): 0 else: params
+ pc=first+p.regs+p.slots+(p.moves.len!=0) as uint
+ descriptor=pc+dispatch as uint
+ n32=(dispatch as uint)+(views as uint)
+ if pc<params||pc+n32>50000: return false
+ w.uleb(&b,((pc!=params) as uint)+((n32!=0) as uint))
+ if pc!=params {w.uleb(&b,pc-params);w.op(&b,w.I64)}
+ if n32!=0 {w.uleb(&b,n32);w.op(&b,w.I32)}
+ if direct: return true
  w.mem_size(&b);w.op(&b,w.I64_ZEXT32);w.i64c(&b,16);w.op(&b,w.I64_SHL);w.lset(&b,MEMORY)
  widen(OUT);w.i64c(&b,8);range_end()
  if m.blocks[0].params>0:
   widen(ARGS);w.i64c(&b,m.blocks[0].params*8);range_end()
- for i..m.blocks[0].params:
-  if m.code[i].ty==TEXT:
-   widen(TABLE);widen(COUNT);w.i64c(&b,3);w.op(&b,w.I64_SHL);range_end()
-   break
+ if views {widen(TABLE);widen(COUNT);w.i64c(&b,3);w.op(&b,w.I64_SHL);range_end()}
  true
 
 Emit.view(src uint) uses alloc:
- w.lget(&b,TABLE);w.lget(&b,FIRST+src);w.op(&b,w.I32_WRAP)
- w.i32c(&b,3);w.op(&b,w.I32_SHL);w.op(&b,w.I32_ADD);w.lset(&b,VIEW)
-Emit.length() uses alloc {w.lget(&b,VIEW);w.mem_op(&b,w.I64_LD32_U,2,4)}
+ if !direct: w.lget(&b,TABLE)
+ w.lget(&b,first+src);w.op(&b,w.I32_WRAP)
+ if !direct {w.i32c(&b,3);w.op(&b,w.I32_SHL);w.op(&b,w.I32_ADD)}
+ w.lset(&b,descriptor)
+Emit.length() uses alloc:
+ w.lget(&b,descriptor)
+ if direct: w.mem_op(&b,w.I64_LD,3,8)
+ else: w.mem_op(&b,w.I64_LD32_U,2,4)
 
 Emit.argument(i,ty,dst uint) uses alloc:
- w.lget(&b,ARGS);w.mem_op(&b,w.I64_LD,3,i*8);w.lset(&b,FIRST+dst)
+ if direct:
+  a=args[i]
+  if first==0&&a.off==ast.NO: return
+  w.lget(&b,a.slot)
+  if a.off!=ast.NO:
+   w.op(&b,w.I32_WRAP)
+   if ty==BIT: w.mem_op(&b,w.I64_LD8_U,0,a.off)
+   else: w.mem_op(&b,w.I64_LD,3,a.off)
+  w.lset(&b,first+dst)
+  return
+ w.lget(&b,ARGS);w.mem_op(&b,w.I64_LD,3,i*8);w.lset(&b,first+dst)
  if ty==BIT:
-  w.lget(&b,FIRST+dst);w.i64c(&b,1);w.op(&b,w.I64_GT_U);fail_if(BAD)
+  w.lget(&b,first+dst);w.i64c(&b,1);w.op(&b,w.I64_GT_U);fail_if(BAD)
  elif ty==TEXT:
-  w.lget(&b,FIRST+dst);widen(COUNT);w.op(&b,w.I64_GE_U);fail_if(BAD)
-  view(dst);w.lget(&b,VIEW);w.mem_op(&b,w.I64_LD32_U,2,0);length();range_end()
+  w.lget(&b,first+dst);widen(COUNT);w.op(&b,w.I64_GE_U);fail_if(BAD)
+  view(dst);w.lget(&b,descriptor);w.mem_op(&b,w.I64_LD32_U,2,0);length();range_end()
 
 Emit.open(n uint) uses alloc:
  for i..n {w.op(&b,w.BLOCK);w.op(&b,w.VOID)}
@@ -100,7 +133,7 @@ Emit.body() uses alloc:
  if !dispatch: return
  w.op(&b,w.LOOP);w.op(&b,w.VOID)
  open(blocks)
- w.lget(&b,PC);w.op(&b,w.BR_TABLE);w.uleb(&b,blocks)
+ w.lget(&b,pc);w.op(&b,w.BR_TABLE);w.uleb(&b,blocks)
  for i..blocks: w.uleb(&b,i)
  w.uleb(&b,0)
 
@@ -122,21 +155,21 @@ Emit.block(bi uint) uses alloc:
  open(l.count)
 
 Emit.operation(op uint,s Step) uses alloc:
- w.lget(&b,FIRST+s.x);w.lget(&b,FIRST+s.y);w.op(&b,wasm_scalar.i64_opcode(op,false))
+ w.lget(&b,first+s.x);w.lget(&b,first+s.y);w.op(&b,wasm_scalar.i64_opcode(op,false))
 Emit.begin_if() uint uses alloc:
  w.op(&b,w.IF);w.op(&b,w.VOID);nested=1;0
 Emit.compare(op uint,s Step) uint uses alloc {operation(op,s);begin_if()}
-Emit.condition(src uint) uint uses alloc {w.lget(&b,FIRST+src);w.op(&b,w.I32_WRAP);begin_if()}
+Emit.condition(src uint) uint uses alloc {w.lget(&b,first+src);w.op(&b,w.I32_WRAP);begin_if()}
 Emit.otherwise(mark uint) bool uses alloc {w.op(&b,w.END);nested=0;true}
 Emit.jump(target,next uint) uses alloc:
  if target==next: return
  if !dispatch: w.br(&b,labels[current].depth()-labels[target].base-1+nested)
  elif target>current: w.br(&b,target-current-1+nested)
  else:
-  w.i32c_u(&b,target);w.lset(&b,PC)
+  w.i32c_u(&b,target);w.lset(&b,pc)
   w.br(&b,blocks-current-1+nested)
 
-Emit.move(src,dst uint) uses alloc {w.lget(&b,FIRST+src);w.lset(&b,FIRST+dst)}
+Emit.move(src,dst uint) uses alloc {w.lget(&b,first+src);w.lset(&b,first+dst)}
 Emit.step(v Inst,s Step) bool uses alloc:
  if v.op==LIT: w.i64c(&b,v.x)
  elif v.op in LENGTH,INDEX:
@@ -144,24 +177,25 @@ Emit.step(v Inst,s Step) bool uses alloc:
   if v.op==LENGTH: length()
   else:
    if v.proof==CHECKED:
-    w.lget(&b,FIRST+s.y);length();w.op(&b,w.I64_GE_U);fail_if(BOUNDS)
-   w.lget(&b,VIEW);w.mem_op(&b,w.I32_LD,2,0);w.lget(&b,FIRST+s.y)
+    w.lget(&b,first+s.y);length();w.op(&b,w.I64_GE_U);fail_if(BOUNDS)
+   w.lget(&b,descriptor);w.mem_op(&b,w.I32_LD,2,0);w.lget(&b,first+s.y)
    w.op(&b,w.I32_WRAP);w.op(&b,w.I32_ADD);w.mem_op(&b,w.I64_LD8_U,0,0)
  elif immediate(v.op):
-  w.lget(&b,FIRST+s.x)
+  w.lget(&b,first+s.x)
   if v.op==SHR_IMM {w.i64c(&b,v.y);w.op(&b,w.I64_SHR_U)}
   else {w.i64c(&b,(1<<v.y)-1);w.op(&b,w.I64_AND)}
  elif binary(v.op):
   if can_trap(v.op)&&v.proof==CHECKED:
-   w.lget(&b,FIRST+s.y);w.op(&b,w.I64_EQZ);fail_if(DIV_ZERO)
+   w.lget(&b,first+s.y);w.op(&b,w.I64_EQZ);fail_if(DIV_ZERO)
   operation(v.op,s)
   if ast.is_cmp(v.op): w.op(&b,w.I64_ZEXT32)
  else: return false
- w.lset(&b,FIRST+s.dst)
+ w.lset(&b,first+s.dst)
  true
 
 Emit.result(src uint) uses alloc:
- w.lget(&b,OUT);w.lget(&b,FIRST+src);w.mem_op(&b,w.I64_ST,3,0)
+ if direct {w.lget(&b,first+src);w.op(&b,w.RET);return}
+ w.lget(&b,OUT);w.lget(&b,first+src);w.mem_op(&b,w.I64_ST,3,0)
  w.i32c(&b,0);w.op(&b,w.RET)
 Emit.finish() bool uses alloc:
  if dispatch||head!=0:
@@ -169,8 +203,20 @@ Emit.finish() bool uses alloc:
   else: close_loops(blocks)
   w.op(&b,w.UNREACHABLE)
  w.op(&b,w.END)
- true
+ b.len<=7_654_321
 Emit.append(out *str.Buf,fid uint) uses alloc mem: w.put_body(out,&b)
+
+// The production signature uses one i64 per parameter. Records and
+// views arrive by address, with two i64 words per view descriptor.
+typed(sec *str.Buf,sm const *tys.Sema,fid,trap uint,regs uint=64) bool uses alloc mem:
+ // Respect the WebAssembly implementation limits before publishing.
+ if trap>ast.NO||fid>=sm.fns.len||sm.fns[fid].par_n>1000: return false
+ m,p,args=mir_flow.plan_entry(sm,fid,regs) else return false
+ for a in args: if a.off>ast.NO: return false
+ use g=Emit{b=str.buf_new() direct=true params=sm.fns[fid].par_n =trap =args}
+ if !mir_flow.emit(&g,&m,&p): return false
+ g.append(sec,fid)
+ true
 
 struct Target: count uint
 Target.header(out *str.Buf,n uint) uses alloc {count=n;w.uleb(out,n)}

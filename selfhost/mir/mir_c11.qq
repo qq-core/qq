@@ -1,8 +1,14 @@
-/// Standalone C11 consumer of the shared scalar plan.
+/// C11 function bodies use the same checked scalar plan as standalone modules.
 import ast;import mir_flow;import mir_ir.*;import mir_alloc.*;import std/str
+import tys;import mir_entry
 
-struct Emit: out str.Buf,latch,entry,split uint
-Emit.close() uses alloc: out.close()
+struct Binding: index uint,field str
+struct Emit:
+ out str.Buf
+ latch,entry,split uint
+ direct,need_idx,need_div bool
+ bindings Vec<Binding>
+Emit.close() uses alloc {out.close();bindings.close()}
 Emit.move(src,dst uint) uses alloc: out.push(f"r[{dst}]=r[{src}];\n")
 Emit.jump(target,next uint) uses alloc: out.push(f"goto b{target};\n")
 
@@ -11,16 +17,23 @@ Emit.compare(op uint,s Step) uint uses alloc:
  out.push(f"if(r[{s.x}]{sym}r[{s.y}]){{\n")
  0
 
+Emit.failure(status uint) uses alloc:
+ if direct:
+  if status==BOUNDS: need_idx=true
+  if status==DIV_ZERO: need_div=true
+  out.push(f"qq_trap({mir_flow.trap_code(status)});\n")
+ else: out.push(f"return {status};\n")
+
 Emit.step(v Inst,s Step) bool uses alloc:
- if v.op==LIT: out.push(f"r[{s.dst}]=UINT64_C({v.x});\n")
+ if v.op==LIT: out.push(f"r[{s.dst}]={v.x}ULL;\n")
  elif v.op==SHR_IMM: out.push(f"r[{s.dst}]=r[{s.x}]>>{v.y};\n")
- elif v.op==LOW_BITS: out.push(f"r[{s.dst}]=r[{s.x}]&UINT64_C({(1<<v.y)-1});\n")
+ elif v.op==LOW_BITS: out.push(f"r[{s.dst}]=r[{s.x}]&{(1<<v.y)-1}ULL;\n")
  elif v.op==LENGTH: out.push(f"r[{s.dst}]=text[r[{s.x}]].len;\n")
  elif v.op==INDEX:
-  if v.proof==CHECKED: out.push(f"if(r[{s.y}]>=text[r[{s.x}]].len)return {BOUNDS};\n")
+  if v.proof==CHECKED {out.push(f"if(r[{s.y}]>=text[r[{s.x}]].len)");failure(BOUNDS)}
   out.push(f"r[{s.dst}]=text[r[{s.x}]].data[r[{s.y}]];\n")
  elif binary(v.op):
-  if can_trap(v.op)&&v.proof==CHECKED: out.push(f"if(!r[{s.y}])return {DIV_ZERO};\n")
+  if can_trap(v.op)&&v.proof==CHECKED {out.push(f"if(!r[{s.y}])");failure(DIV_ZERO)}
   sym=ast.binary_op(v.op)
   mask=if v.op in ast.BO_SHL,ast.BO_SHR: "&63" else: ""
   out.push(f"r[{s.dst}]=r[{s.x}]{sym}(r[{s.y}]{mask});\n")
@@ -34,6 +47,12 @@ Emit.start(m const *Mir,p const *Plan,order const *mir_flow.Layout) bool uses al
  out.push(f"uint64_t r[{p.regs+p.slots+1}];\n")
  true
 Emit.argument(i,ty,dst uint) uses alloc:
+ if direct:
+  v=bindings[i]
+  if ty==TEXT: out.push(f"r[{dst}]={v.index};\n")
+  elif v.field.len==0: out.push(f"r[{dst}]=qqv_{v.index};\n")
+  else: out.push(f"r[{dst}]=qqv_{v.index}.qqm_{v.field};\n")
+  return
  if ty==BIT: out.push(f"if(a[{i}]>1)return {BAD};\n")
  elif ty==TEXT: out.push(f"if(a[{i}]>=count)return {BAD};\n")
  out.push(f"r[{dst}]=a[{i}];\n")
@@ -43,7 +62,9 @@ Emit.block(bi uint) uses alloc:
  if bi==1: entry=out.len
  if bi==latch: split=out.len
  out.push(f"b{bi}:\n")
-Emit.result(src uint) uses alloc: out.push(f"*out=r[{src}];return 0;\n")
+Emit.result(src uint) uses alloc:
+ if direct: out.push(f"return r[{src}];\n")
+ else: out.push(f"*out=r[{src}];return 0;\n")
 Emit.condition(src uint) uint uses alloc {out.push(f"if(r[{src}]){{\n");0}
 Emit.otherwise(mark uint) bool uses alloc {out.push("}\n");true}
 Emit.finish() bool: true
@@ -56,7 +77,44 @@ Emit.append(buf *str.Buf,fid uint) uses alloc:
   buf.push(src[..entry])
   buf.push(src[split..])
   buf.push(src[entry..split])
- buf.push("}\n")
+ if !direct: buf.push("}\n")
+
+// C receives records by value. Resolve declared names from checked
+// offsets instead of reinterpreting a struct through a byte pointer.
+// A dense view table keeps strings and byte slices interchangeable
+// across edge copies without casting between their C struct types.
+Emit.bind(sm const *tys.Sema,fid uint,m const *Mir,args const []mir_entry.Argument) bool uses alloc:
+ views=0
+ field=0
+ for i,a in args:
+  b=Binding{index=a.slot}
+  if m.code[i].ty==TEXT:
+   if views==0: out.push("const struct {const uint8_t *data;uint64_t len;} text[]={\n")
+   out.push(f"{{qqv_{a.slot}.ptr,qqv_{a.slot}.len}},\n")
+   b.index=views;views++
+  elif a.off!=ast.NO:
+   if i==0||args[i-1].slot!=a.slot: field=0
+   ty=sm.fparams[sm.fns[fid].par_s+a.slot].ty
+   record=sm.structs[sm.tys[ty].a]
+   if field>=record.f_n: return false
+   f=sm.sfields[record.f_s+field]
+   if f.off!=a.off: return false
+   b.field=f.name;field++
+  bindings.push(b)
+ if views!=0: out.push("};\n")
+ true
+
+// Append inside the caller's signature. Only surviving checks require
+// runtime support. Keep both the output and its flags intact on decline.
+typed<G>(g *G,fid uint,regs uint=8) bool uses alloc:
+ if !g.release||g.unchecked||g.debug||g.trace: return false
+ m,p,args=mir_flow.plan_entry(g.sm,fid,regs) else return false
+ use e=Emit{out=str.buf_new() direct=true}
+ if !e.bind(g.sm,fid,&m,args[..])||!mir_flow.emit(&e,&m,&p): return false
+ e.append(&g.out,fid)
+ if e.need_idx: g.need_idx=true
+ if e.need_div: g.need_div=true
+ true
 
 struct Target:
 Target.header(out *str.Buf,n uint) uses alloc:
