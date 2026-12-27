@@ -274,7 +274,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Ensure clang, lld, llvm-objdump, and node are installed
+      - name: Ensure Linux build tools and emulators are installed
         run: |
           has_llvm_objdump() {
             for tool in llvm-objdump llvm-objdump-20 llvm-objdump-19 llvm-objdump-18 llvm-objdump-17; do
@@ -298,6 +298,10 @@ jobs:
           if ! command -v qemu-aarch64 >/dev/null 2>&1 || ! command -v qemu-riscv64 >/dev/null 2>&1; then
             need+=(qemu-user)
           fi
+          if ! command -v qemu-system-arm >/dev/null 2>&1 || ! command -v qemu-system-aarch64 >/dev/null 2>&1; then
+            need+=(qemu-system-arm)
+          fi
+          command -v qemu-system-riscv32 >/dev/null 2>&1 || need+=(qemu-system-misc)
           python3 -c 'import unicorn' >/dev/null 2>&1 || need+=(python3-unicorn)
           if [ "${#need[@]}" -gt 0 ]; then
             sudo apt-get update -qq
@@ -307,8 +311,10 @@ jobs:
           ld.lld --version
           "$(has_llvm_objdump)" --version | head -n 1
           node --version
-          qemu-aarch64 --version | head -n 1
-          qemu-riscv64 --version | head -n 1
+          for emulator in qemu-aarch64 qemu-riscv64 qemu-system-arm qemu-system-aarch64 qemu-system-riscv32; do
+            version=$("$emulator" --version)
+            printf '%s\n' "${version%%$'\n'*}"
+          done
           python3 -c 'import unicorn'
 
       - name: Setup Rust stable + clippy
