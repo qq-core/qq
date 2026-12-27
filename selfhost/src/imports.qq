@@ -86,7 +86,7 @@ visible_enum_module(sm const *Sema,from,eid uint) uint:
  if en.module>=ctx.mods.len || hidden(ctx,from,en.module,name): return NO
  en.module
 
-resolve_imp_mod(sm *Sema, imp Import) uint uses mem:
+resolve_imp_mod(sm const *Sema, imp Import) uint uses mem:
  if imp.target!=NO: return imp.target
  sm.mod_map.get(imp.path) ?? NO
 
