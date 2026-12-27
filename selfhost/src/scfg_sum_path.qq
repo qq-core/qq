@@ -369,48 +369,6 @@ pkg store_edges(w *SumWalk,dst,src SumMask,lhs,suffix,rhs,rhs_sfx uint,rhs_borro
     elif dp==0: edge.order=scfg_store_order.direct_order(w.sm,w.fid,d,s,lhs,rhs) as byte
    if join_store(&w.sum.stores,edge): w.changed=true
 
-pkg is_scalar_storage_dst(sm *Sema, eid uint) bool:
- cur=eid
- for _..16:
-  if cur==NO || cur>=sm.ctx.exprs.len: return false
-  ex=sm.ctx.exprs[cur]
-  if ex.kind==EK_BINARY || ex.kind==EK_CAST { cur=ex.b; continue }
-  if ex.kind==EK_FIELD && ex.s=="ptr":
-   if ex.a>=sm.einfo.len: return false
-   vb=sm.vec_buf_elem(sm.einfo[ex.a].ty)
-   return vb!=NO && !is_view_ty(sm, vb)
-  if ex.kind==EK_IDENT && cur<sm.einfo.len && sm.einfo[cur].rk==RK_SELF_FIELD && sm.einfo[cur].r2==0:
-   sid=sm.einfo[cur].r1
-   if sid>=sm.structs.len: return false
-   s0=sm.structs[sid]; mn=safety_util.std_short_name(sm.ctx, s0.module)
-   ok_c=(mn=="str" && s0.name=="Buf") || (mn=="vec" && s0.is_mono && s0.orig_name=="Vec" && s0.orig_n==1)
-   if !ok_c: return false
-   ty=sm.einfo[cur].ty
-   return ty<sm.tys.len && sm.tys[ty].kind==K_PTR && !is_view_ty(sm, sm.tys[ty].a)
-  return false
- false
-
-// Require a view-free slice and a matching element count from that same local.
-_scalar_slice_copy(sm *Sema, src, count uint) bool:
- if src>=sm.einfo.len || count>=sm.einfo.len: return false
- ptr=if sm.ctx.exprs[src].kind==EK_CAST: sm.ctx.exprs[src].b else: src
- if ptr>=sm.einfo.len || sm.einfo[ptr].rk!=RK_SLICE_PTR || sm.ctx.exprs[ptr].kind!=EK_FIELD: return false
- base=sm.ctx.exprs[ptr].a
- if base>=sm.einfo.len || sm.einfo[base].rk!=RK_LOCAL: return false
- ty=sm.einfo[base].ty
- if ty>=sm.tys.len || sm.tys[ty].kind!=K_SLICE: return false
- elem=sm.tys[ty].a
- if is_view_ty(sm,elem) || is_move_ty(sm,elem): return false
- n=count; width=1; e=sm.ctx.exprs[count]
- if e.kind==EK_BINARY && e.a==BO_MUL:
-  if sm.ctx.exprs[e.c].kind==EK_INT: width=sm.ctx.exprs[e.c].ival
-  elif sm.einfo[e.c].rk==RK_CONST: width=sm.einfo[e.c].r1
-  else: return false
-  n=e.b
- if sm.einfo[n].rk!=RK_SLICE_LEN || sm.ctx.exprs[n].kind!=EK_FIELD: return false
- other=sm.ctx.exprs[n].a
- other<sm.einfo.len && sm.einfo[other].rk==RK_LOCAL && sm.einfo[base].r1==sm.einfo[other].r1 && width==sm.ty_size(elem)
-
 // Preserve a descriptor origin while the expression computes an address.
 // An enclosing scalar binding still discards its payload.
 pkg cast_payload_type(sm *Sema, inner,target uint) uint:
@@ -421,51 +379,8 @@ pkg cast_payload_type(sm *Sema, inner,target uint) uint:
   if is_view_ty(sm,elem) || is_owns_ty(sm,elem): return ty
  target
 
-_copy_local(sm *Sema, e uint) uint:
- if e<sm.einfo.len && sm.einfo[e].rk==RK_LOCAL && sm.ctx.exprs[e].kind==EK_IDENT: sm.einfo[e].r1 else: NO
-
-_copy_length(sm *Sema, e, input uint) bool:
- e<sm.einfo.len && sm.einfo[e].rk==RK_SLICE_LEN && sm.ctx.exprs[e].kind==EK_FIELD && _copy_local(sm,sm.ctx.exprs[e].a)==input
-
-// Keep the arena loan when the reservation, copy and output cover one string.
-_arena_string_copy(w *SumWalk, dst SumMask, dest, src, count uint) bool:
- sm=w.sm; f=sm.fns[w.fid]
- if dst.b!=0 || dst.a!=1 || dst.high.start!=dst.high.end || dst.globals.start!=dst.globals.end || f.recv==NO || f.ret!=T_STR || f.fallible || f.body_n<2: return false
- if src>=sm.einfo.len || sm.einfo[src].rk!=RK_SLICE_PTR || sm.ctx.exprs[src].kind!=EK_FIELD: return false
- base=sm.ctx.exprs[src].a; p=_copy_local(sm,dest); s=_copy_local(sm,base)
- if p==NO || p<f.par_n || s>=f.par_n || sm.einfo[base].ty!=T_STR || !_copy_length(sm,count,s): return false
- ty=sm.einfo[dest].ty
- if ty>=sm.tys.len || sm.tys[ty].kind!=K_PTR || sm.tys[ty].flag || sm.tys[ty].a!=T_U8: return false
- r=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-2]]
- if r.kind!=SK_ASSIGN || r.b!=AO_SET || _copy_local(sm,r.a)!=p: return false
- fid=resolved_callee_fid(sm,r.c)
- if fid>=sm.fns.len: return false
- alloc_f=sm.fns[fid]; reserve=sm.ctx.exprs[r.c]
- if (alloc_f.recv!=f.recv || !alloc_f.has_arena_trust || alloc_f.ret!=ty || sm.ctx.exprs[reserve.a].kind!=EK_IDENT ||
-    reserve.ival!=1 || !_copy_length(sm,sm.ctx.cargs[reserve.d].val,s)): return false
- block=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-1]]
- if block.kind!=SK_TRUST || block.b!=2: return false
- copy=sm.ctx.stmts[sm.ctx.ids[block.a]]; view=sm.ctx.stmts[sm.ctx.ids[block.a+1]]
- if copy.kind!=SK_EXPR || view.kind!=SK_EXPR: return false
- call=sm.ctx.exprs[copy.a]; cast=sm.ctx.exprs[view.a]
- if call.kind!=EK_CALL || call.ival!=3 || sm.ctx.cargs[call.d].val!=dest || cast.kind!=EK_CAST: return false
- slice=sm.ctx.exprs[cast.b]
- slice.kind==EK_SLICE && _copy_local(sm,slice.a)==p && (slice.b==NO || (sm.ctx.exprs[slice.b].kind==EK_INT && sm.ctx.exprs[slice.b].ival==0)) && _copy_length(sm,slice.c,s)
-
-pkg memcpy_copies_views(w *SumWalk, dst SumMask, dst_eid, src_eid, count uint) bool:
- sm=w.sm
- // Preserve lifetime edges for descriptor bytes carried through scalar storage.
- if w.const_validation && _scalar_slice_copy(sm,src_eid,count): return false
- if _arena_string_copy(w,dst,dst_eid,src_eid,count): return false
- if !is_scalar_storage_dst(sm, dst_eid): return w.const_validation || !scfg_sum_storage.local_bytes(sm,w.fid,dst_eid,src_eid)
- cur=src_eid
- for _..16:
-  if cur!=NO && cur<sm.ctx.exprs.len && sm.ctx.exprs[cur].kind==EK_CAST: cur=sm.ctx.exprs[cur].b
-  else: break
- if cur==NO || cur>=sm.einfo.len: return true
- ty=sm.einfo[cur].ty
- if ty<sm.tys.len && sm.tys[ty].kind==K_PTR: return is_view_ty(sm, sm.tys[ty].a)
- true
+pkg memcpy_copies_views(w *SumWalk,dst SumMask,dst_eid,src_eid,count uint) bool:
+ scfg_sum_storage.memcpy_copies_views(w,dst,dst_eid,src_eid,count)
 
 // Buf.take transfers the allocation. Earlier views still observe the receiver write.
 pkg detach_buffer(w *SumWalk):
