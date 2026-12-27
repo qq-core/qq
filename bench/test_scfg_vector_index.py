@@ -67,7 +67,10 @@ f(b bool) uses alloc:
     yield "length_guard", guarded, "guarded"
     yield "replace_nonempty", guarded.replace("b&&v.len==0", "b"), "write"
     yield "slice_empty", guarded.replace("v.len!=0", "b||v.len!=0"), "write"
-    yield "other_length", guarded.replace("b&&v.len==0", "b&&base.len==0"), "write"
+    yield "fixed_other_length", guarded.replace("b&&v.len==0", "b&&base.len==0"), "guarded"
+    yield "nonempty_other_length", guarded.replace("b&&v.len==0", "b&&base.len==1"), "write"
+    unrelated = guarded.replace("f(b bool)", "f(b bool,other []uint)")
+    yield "other_length", unrelated.replace("b&&v.len==0", "b&&other.len==0"), "write"
     yield "clear_guarded", guarded.replace(" _=view", " v.clear()\n _=view"), "write"
     alias = guarded.replace("  if b", "  alias=&v\n  alias.clear()\n  if b")
     yield "alias_guarded", alias, "write"
