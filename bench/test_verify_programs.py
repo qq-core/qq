@@ -98,9 +98,19 @@ def app_samples(tmp, source):
         data = b"b;x 2\nb 3\na 1\nb;x 4\n"
         expected = b"a\t1\t1\nb\t9\t3\nb;x\t6\t6\n"
     elif source == "bench/apps/terrain/terrain.qq":
-        # The path to the top right goes around the expensive middle cell.
-        data = struct.pack("<II6B", 3, 2, 1, 9, 1, 1, 1, 1)
-        expected = struct.pack("<6I", 0, 9, 4, 1, 2, 3)
+        # The top-right path takes the cheap detour. The right edge crosses the bucket cycle.
+        # Wrapping that edge into the next row would reach the isolated bottom-left cell.
+        unreachable = 0xFFFF_FFFF
+        data = struct.pack("<II12B", 3, 4,
+                           1, 9, 1,
+                           1, 1, 1,
+                           0, 0, 9,
+                           1, 0, 1)
+        expected = struct.pack("<12I",
+                               0, 9, 4,
+                               1, 2, 3,
+                               unreachable, unreachable, 12,
+                               unreachable, unreachable, 13)
     elif source == "bench/apps/gzip/main.qq":
         # Exceeding the total limit after the first member must preserve the previous file.
         path.write_bytes(gzip.compress(b"ab", mtime=0) + gzip.compress(b"cde", mtime=0))
