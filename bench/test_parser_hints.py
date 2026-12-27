@@ -201,6 +201,50 @@ def empty_failure_payload(compilers, source):
             assert diagnostic_signature(row) == expected, (exe, body, row)
 
 
+def optional_value_else(compilers, source):
+    default = "struct Default: value uint\n"
+    message = "use '??' for an optional fallback value, as in 'opt ?? fallback'"
+    invalid = (
+        ("import std/vec\nimport std/str\nmain() uses alloc:\n"
+         " buckets = vec.new<vec.Vec<str.Buf>>()\n"
+         " b = buckets.pop() else vec.new<str.Buf>()\n _ = b.len\n", 5, 20),
+        (default + "f(x ?uint, d Default) uint:\n out = x else d.value\n out\n", 3, 10),
+        (default + "f(x ?uint, d Default) uint: x else d.value\n", 2, 31),
+        (default + "f(x ?uint, d Default) uint { return x else d.value + 2 }\n", 2, 39),
+        ("f(x ?uint, d (uint,uint)) uint:\n out = x else d.0\n out\n", 2, 10),
+    )
+    controls = (
+        ("f(x ?uint) uint!bad:\n out = x else bad\n out\n", 0, []),
+        (default + "f(x ?uint, d Default) uint!bad(uint):\n out = x else fail bad(d.value)\n out\n", 0, []),
+        (default + "f(x ?uint, d Default) uint:\n out = x else: d.value\n out\n", 0, []),
+        (default + "f(x bool, d Default) uint: if x: 1 else: d.value\n", 0, []),
+        (default + "f(x bool, d Default) uint: if x: 1 else d.value\n", 1,
+         [("E010", 2, 36, "write 'else: ...' or 'else { ... }' for the other branch")]),
+        (default + "f(x ?uint, d Default) uint!bad:\n out = x else fail d.bad\n out\n", 1,
+         [("E010", 3, 21, "unexpected '.' in statement")]),
+    )
+    for flags in ((), ("--safety-cfg-cutover",)):
+        for text, line, col in invalid:
+            source.write_text(text, encoding="utf-8")
+            for exe in compilers:
+                rc, row = run(exe, source, *flags)
+                if rc != 1 or row["ok"] or diagnostic_signature(row) != [("E010", line, col, message)]:
+                    raise AssertionError((exe, text, flags, rc, row))
+                if "fix" in row["errors"][0]:
+                    raise AssertionError((exe, text, flags, row))
+            source.write_text(text.replace(" else ", " ?? "), encoding="utf-8")
+            for exe in compilers:
+                rc, row = run(exe, source, *flags)
+                if rc or not row["ok"] or diagnostic_signature(row):
+                    raise AssertionError((exe, text, flags, rc, row))
+        for text, status, expected in controls:
+            source.write_text(text, encoding="utf-8")
+            for exe in compilers:
+                rc, row = run(exe, source, *flags)
+                if rc != status or row["ok"] != (status == 0) or diagnostic_signature(row) != expected:
+                    raise AssertionError((exe, text, flags, rc, row))
+
+
 def empty_parentheses(compilers, source):
     empty_failure_payload(compilers, source)
     heading = "read() uint!bad: fail bad\nmain() uint:\n"
@@ -254,6 +298,7 @@ def main() -> None:
         compilers = (args.qqc.resolve(), args.qq.resolve())
         empty_parentheses(compilers, root / "empty-parens.qq")
         string_newline_hints(compilers, root / "string-newline.qq")
+        optional_value_else(compilers, root / "optional-value-else.qq")
         for exe in compilers:
             inline_branch_recovery(exe, root / "inline.qq")
         for exe in compilers:

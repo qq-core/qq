@@ -30,6 +30,16 @@ impl Parser<'_> {
 
     pub(super) fn fail_term(&mut self) -> (String, Option<ExprId>) {
         let explicit = self.eat(&TokKind::Fail);
+        if !explicit && !self.in_inline_if() && self.pos > 0 && self.tokens[self.pos - 1].kind == TokKind::Else
+            && self.at_ident() && self.peek(1).kind == TokKind::Dot
+            && matches!(self.peek(2).kind, TokKind::Ident(_) | TokKind::Int(_))
+            && (0..=2).all(|i| !self.peek(i).nl_before)
+        {
+            self.diags.error("E010", self.prev_span,
+                "use '??' for an optional fallback value, as in 'opt ?? fallback'");
+            self.parse_expr();
+            return (String::new(), None);
+        }
         let (tag, span) = self.expect_ident("error tag");
         if !self.eat(&TokKind::LParen) { return (tag, None); }
         let opener = self.prev_span;

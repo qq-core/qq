@@ -294,7 +294,16 @@ pkg end_payload(p *Parser) uses alloc mem io:
  _=p.eat(TK_RPAREN)
 
 pkg fail_term(p *Parser) (str,uint) uses alloc mem io:
- explicit=p.eat(TK_FAIL); t=p.cur(); tag=p.expect_id("error tag")
+ explicit=p.eat(TK_FAIL)
+ if !explicit && !p.in_inline_if && p.pos > 0 && p.at_id() && p.peek_kind(1) == TK_DOT:
+  head = p.toks[p.pos - 1]
+  same_line = head.line == p.cur_line() && head.line == p.peek(1).line && head.line == p.peek(2).line
+  if head.kind == TK_ELSE && same_line && (p.peek_kind(2) in TK_IDENT, TK_INT):
+   err_code(p.ctx, "E010", p.file, head.line, head.col,
+    "use '??' for an optional fallback value, as in 'opt ?? fallback'")
+   _ = pexpr.parse_expr(p)
+   return ("", NO)
+ t=p.cur(); tag=p.expect_id("error tag")
  opener=p.cur()
  if !p.eat(TK_LPAREN): return (tag,NO)
  if p.eat(TK_RPAREN):
