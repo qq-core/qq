@@ -125,6 +125,13 @@ _file_id(a *Asm, imps *Vec<str>, h uint, off int) uint:
  k32(a, imps, "GetFileInformationByHandleEx")
  a.test32_i(RAX, 0xffffffff); a.jcc_rel32(CC_E)
 
+_file_id_diff(a *Asm,first,second int,diff uint):
+ a.xor32(diff,diff)
+ for i..3:
+  off=(8 * i) as int
+  a.load(RCX,RSP,first+off,8);a.load(RDX,RSP,second+off,8)
+  a.xor_(RCX,RDX);a.or_(diff,RCX)
+
 _win_file_codepage(a *Asm, imps *Vec<str>, reg uint) uses alloc:
  k32(a, imps, "AreFileApisANSI")
  a.xor32(reg, reg); a.test32_i(RAX, 0xffffffff); a.setcc(CC_E, reg)
@@ -153,11 +160,7 @@ pkg emit_fs_at(a *Asm, imps *Vec<str>, meta_pos uint) uint uses alloc:
  a.mov_rr(RSI, RCX); a.mov_rr(RCX, R8); a.mov_rr(RDX, R9); a.call_pos(meta_pos)
  a.cmp_i(RAX, -1); bad_path = a.jcc_rel32(CC_E); a.mov_rr(RBX, RAX)
  src = _file_id(a, imps, RSI, 32); dst = _file_id(a, imps, RBX, 56)
- a.xor32(RSI, RSI)
- for i..3:
-  off = (8 * i) as int
-  a.load(RCX, RSP, 32 + off, 8); a.load(RDX, RSP, 56 + off, 8)
-  a.xor_(RCX, RDX); a.or_(RSI, RCX)
+ _file_id_diff(a,32,56,RSI)
  a.setcc(CC_E, RSI); a.movzx8(RSI, RSI); done = a.jmp_rel32()
  a.patch_here(src); a.patch_here(dst); a.mov_ri64(RSI, (-2 as uint))
  a.patch_here(done); a.mov_rr(RCX, RBX); k32(a, imps, "CloseHandle")
@@ -285,13 +288,18 @@ pkg emit_seek(a *Asm, imps *Vec<str>) uint uses alloc:
 
 /// A synchronous handle advances its cursor even with OVERLAPPED. Reopen for an independent cursor.
 pkg emit_positional(a *Asm, imps *Vec<str>, write bool) uint uses alloc:
- p = prolog(a, 3, RBX, RSI, RDI, 80)
+ p=prolog(a,3,RBX,RSI,RDI,96)
  a.test_(R9, R9); j_bad = a.jcc_rel32(CC_S)
- a.mov_rr(RSI, RDX); a.mov_rr(RDI, R8); a.store(RSP, 64, R9, 8)
- a.mov_ri64(RDX, if write: 0x40000000 else: 0x80000000)
+ a.mov_rr(RSI,RDX);a.mov_rr(RDI,R8);a.store(RSP,64,R9,8);a.store(RSP,40,RCX,8)
+ // FILE_WRITE_DATA or FILE_READ_DATA plus FILE_READ_ATTRIBUTES and SYNCHRONIZE.
+ a.mov_ri64(RDX,if write: 0x00100082 else: 0x00100081)
  a.mov_ri64(R8, 7); a.xor32(R9, R9); k32(a, imps, "ReOpenFile")
  a.cmp_i(RAX, -1); j_open = a.jcc_rel32(CC_E)
- a.mov_rr(RBX, RAX); a.mov_rr(RCX, RAX); a.mov_rr(RDX, RSI)
+ a.mov_rr(RBX,RAX);a.load(RAX,RSP,40,8)
+ // Both file IDs must match. The OVERLAPPED can then reuse these slots.
+ j_source=_file_id(a,imps,RAX,40);j_reopen=_file_id(a,imps,RBX,72)
+ _file_id_diff(a,40,72,RAX);j_changed=a.jcc_rel32(CC_NE)
+ a.mov_rr(RCX,RBX);a.mov_rr(RDX,RSI)
  a.mov_ri64(R8, 0x7fffffff); a.cmp(RDI, R8); a.cmovcc(CC_B, R8, RDI)
  a.lea(R9, RSP, 40); a.lea(RAX, RSP, 48); a.store(RSP, 32, RAX, 8)
  a.xor32(RAX, RAX)
@@ -299,10 +307,15 @@ pkg emit_positional(a *Asm, imps *Vec<str>, write bool) uint uses alloc:
  k32(a, imps, if write: "WriteFile" else: "ReadFile")
  a.test32_i(RAX, 0xffffffff); j_io = a.jcc_rel32(CC_E)
  a.load(RDI, RSP, 40, 4); j_close = a.jmp_rel32()
- a.patch_here(j_io); a.mov_ri64(RDI, U64_MAX)
+ a.patch_here(j_io)
  if !write:
+  a.mov_ri64(RDI,U64_MAX)
   k32(a, imps, "GetLastError"); a.mov_rr32(RAX, RAX)
   a.xor32(RDX, RDX); a.cmp_i(RAX, 38); a.cmovcc(CC_E, RDI, RDX)
+ eof_done=if write: 0 else: a.jmp_rel32()
+ a.patch_here(j_source);a.patch_here(j_reopen);a.patch_here(j_changed)
+ a.mov_ri64(RDI,U64_MAX)
+ if !write: a.patch_here(eof_done)
  a.patch_here(j_close); a.mov_rr(RCX, RBX); k32(a, imps, "CloseHandle")
  a.mov_rr(RAX, RDI); j_ok = a.jmp_rel32()
  a.patch_here(j_bad); a.mov_ri64(RAX, U64_MAX)
