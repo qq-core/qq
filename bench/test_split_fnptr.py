@@ -36,11 +36,24 @@ main() int uses io:
 
 # Count units containing the workers' literal, independent of generated function names.
 WRAPPER = """#!/bin/sh
+split=0
 for arg do
     case "$arg" in
         *.c) grep -l "$QQ_MARKER" "$arg" >> "$QQ_UNITS" ;;
     esac
+    case "${arg##*/}" in
+        u[0-9]*.c) split=1 ;;
+    esac
 done
+if [ "$split" = 1 ]; then
+    if ! mkdir "$QQ_ACTIVE_UNIT"; then
+        echo "overlapping C11 units with QQ_CLANG_JOBS=1" >&2
+        exit 1
+    fi
+    trap 'rmdir "$QQ_ACTIVE_UNIT"' 0
+    "$QQ_CLANG" "$@"
+    exit $?
+fi
 exec "$QQ_CLANG" "$@"
 """
 
@@ -62,7 +75,8 @@ def main():
         wrapper.write_text(WRAPPER)
         wrapper.chmod(0o755)
         settings = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], QQ_STD=str(ROOT / "std"),
-                        QQ_CLANG=clang, QQ_MARKER=str(MARKER), QQ_UNITS=str(units))
+                        QQ_CLANG=clang, QQ_MARKER=str(MARKER), QQ_UNITS=str(units),
+                        QQ_CLANG_JOBS="1", QQ_ACTIVE_UNIT=str(root / "active-unit"))
         for compiler in (args.qq, args.qqc):
             for flags in ([], ["--release"]):
                 exe.unlink(missing_ok=True)
@@ -77,7 +91,7 @@ def main():
                     print("FAIL", label, reason)
                     failed = True
                 else:
-                    print("PASS", label, "shared function identity")
+                    print("PASS", label, "shared function identity and one-worker cap")
     return int(failed)
 
 

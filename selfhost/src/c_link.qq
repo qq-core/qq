@@ -336,6 +336,9 @@ compile_split(sp *Pool, c_src, stage_dir, link_out, oflag str, is_mac, is_win, n
  nc = cpu_count()
  nw = if nc > 1: nc else: 1
  if nw > n_units: nw = n_units
+ if value=os.env("QQ_CLANG_JOBS"):
+  cap=str.parse_u64_strict(value) !_: 0
+  if cap > 0&&cap < nw: nw=cap
  pfx_map = join3(sp, "-ffile-prefix-map=", stage_dir, "=.")
  job=_CompileJob{=compiler =pfx_map =is_win =need_pthread =n_units c_paths=&c_paths o_paths=&o_paths mu=mutex_new()}
  defer mutex_free(job.mu)

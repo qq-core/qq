@@ -288,7 +288,13 @@ fn try_link_split(c_src: &str, stage_dir: &Path, link_path: &Path, opt: &str, li
 
     let opt_flag = format!("-O{opt}");
     let pfx_map = format!("-ffile-prefix-map={stage_str}=.");
-    let workers = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(n_units);
+    let mut workers = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(n_units);
+    if let Ok(value) = std::env::var("QQ_CLANG_JOBS")
+        && value.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(cap) = value.parse::<std::num::NonZeroUsize>()
+    {
+        workers = workers.min(cap.get());
+    }
     let next_idx = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
     let err_slot: Mutex<Option<String>> = Mutex::new(None);
