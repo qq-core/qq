@@ -41,17 +41,15 @@ _run(sp *Pool, cmd str, st uint, n uint) int uses io alloc mem state:
   return pkg_cache.cmd_cache(sp, sub, as_json)
  if pos.len>0&&cmd in "sync","tidy","list","pkg-audit","pkg-verify","vendor":
   return _print_err(join2(sp,"unexpected_arg:",pos[0]),as_json)
- err = ""
- workspace = pkg_workspace.discover_workspace(sp,".",&err)
- if workspace.len==0 && err!="no_workspace": return _print_err(err,as_json)
- if workspace.len==0: err=""
- project=discover_root(sp,".",&err)
- if project.len==0: return _print_err(err,as_json)
- root=project
- if workspace.len>0:
-  root=workspace
-  if !pkg_workspace.is_member(sp,root,project,&err): return _print_err(err,as_json)
- if root.len == 0: return _print_err(err, as_json)
+ err=""; project=""
+ workspace=pkg_workspace.discover_workspace(sp,".",&err,&project)
+ if workspace.len==0:
+  if err!="no_workspace": return _print_err(err,as_json)
+  err=""
+  project=discover_root(sp,".",&err)
+  if project.len==0: return _print_err(err,as_json)
+ elif !pkg_workspace.is_member(sp,workspace,project,&err): return _print_err(err,as_json)
+ root=if workspace.len>0: workspace else: project
  if cmd=="pkg-audit": return cli_pkg_audit.run(sp,project,as_json)
  if add || cmd=="rm": return _edit(sp,root,project,&pos,add,dev,alias,dry,has_allow,allow_mask,as_json)
  if cmd == "sync": return _cmd_sync(sp, root, true, has_allow, allow_mask, as_json, locked)

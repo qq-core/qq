@@ -273,8 +273,8 @@ pkg Project.collect(sp *Pool,root str,out *Vec<pkg_manifest.Dep>,err *str,policy
 pkg append_dev_graph(sp *Pool,root str,out,dev *Vec<pkg_manifest.Dep>,err *str,policy *pkg_policy.Policy) bool uses io alloc mem:
  _append_vec(sp,root,root,dev,out,err) && _members(sp,root,out,err,policy)
 
-/// Finds the nearest ancestor manifest with a `[workspace]` table.
-pkg discover_workspace(sp *Pool, start str, err *str) str uses io alloc mem:
+/// Finds the nearest workspace and optionally the caller's first nonempty manifest.
+pkg discover_workspace(sp *Pool, start str, err *str, caller ?*str=none) str uses io alloc mem:
  dir=if start==".":
   cwd=os.cwd() !_ { *err="cwd_fail"; return "" }
   sp.dup(cwd.as_str())
@@ -285,10 +285,14 @@ pkg discover_workspace(sp *Pool, start str, err *str) str uses io alloc mem:
   kind=fs.path_kind(path)
   if kind==fs.PK_LINK { *err=join2(sp,"symlink:",path); return "" }
   if kind==fs.PK_OTHER { *err=join2(sp,"not_file:",path); return "" }
+  text=""
   if kind==fs.PK_FILE:
    text=pkg_manifest.read_text(sp,path,err)
    if (*err).len>0: return ""
-   if has_workspace(text): return dir
+  if project=caller:
+   // Skip empty files but keep a non-file marker as a caller boundary.
+   if (*project).len==0 && (text.len>0 || kind==fs.PK_DIR): *project=dir
+  if text.len>0 && has_workspace(text): return dir
   if dir in "/",".": break
   parent=source_path.parent(dir,source_path.volume(dir)>0)
   if parent==dir: break

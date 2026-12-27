@@ -190,10 +190,9 @@ _member(sp *Pool,dir str,roots *Vec<str>,ws *Workspace,allow_virtual bool=false)
 project_workspace(sp *Pool, roots *Vec<str>, ws *Workspace, query str) bool uses io alloc mem:
  if dot=str.index_of_byte(query,'.'):
   ws.prefix=query[..dot]; ws.suffix=query[dot..]
- err=""; root=pkg_workspace.discover_workspace(sp,".",&err)
+ err=""; caller=""; root=pkg_workspace.discover_workspace(sp,".",&err,&caller)
  if root.len==0 { io.eprintln(err); return false }
- caller=pkg_manifest.discover_root(sp,".",&err)
- if caller.len==0 || (caller!=root && !pkg_workspace.is_member(sp,root,caller,&err)):
+ if caller!=root && !pkg_workspace.is_member(sp,root,caller,&err):
   io.eprintln(err); return false
  members=vec.new<str>()
  if !pkg_workspace.read_members(sp,root,&members,&err) { io.eprintln(err); return false }

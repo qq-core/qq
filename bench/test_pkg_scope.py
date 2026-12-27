@@ -217,13 +217,26 @@ def check(qq: Path, qqc: Path, root: Path):
     (deep_root / "qq.toml").write_text(f'[workspace]\nmembers = ["{relative}"]\n')
     p = run(qq, deep_root, "sync", "--json")
     assert p.returncode == 0 and json.loads(p.stdout)["n"] == 1, p
-    p = run(qq, deep / "src", "why", "fixture", "--json")
+    caller = deep / "src"
+    marker = caller / "qq.toml"
+    marker.touch()
+    lock_bytes = (deep_root / "qq.lock").read_bytes()
+    for args in (("sync", "--locked"), ("vendor",)):
+        p = run(qq, caller, *args, "--json")
+        assert p.returncode == 0 and json.loads(p.stdout)["n"] == 1, p
+    p = run(qq, caller, "why", "fixture", "--json")
     assert p.returncode == 0 and json.loads(p.stdout)["path"] == ["fixture"], p
     for tool in qq, qqc:
         p = run(tool, deep, "run", "-t", "interp")
         assert p.returncode == 7 and not p.stderr, p
-    p = run(qq, deep / "src", "test", "--workspace", "-t", "interp", "--json")
-    require_cases(p, [deep / "src/main.qq"], "deep member")
+    p = run(qq, caller, "test", "--workspace", "-t", "interp", "--json")
+    require_cases(p, [caller / "main.qq"], "deep member")
+    marker.write_text('name = "unlisted"\n')
+    p = run(qq, caller, "vendor", "--json")
+    assert p.returncode == 1 and json.loads(p.stdout)["err"] == "workspace_package_missing", p
+    p = run(qq, caller, "test", "--workspace", "-t", "interp", "--json")
+    assert p.returncode == 2 and "workspace_package_missing" in p.stderr, p
+    assert (deep_root / "qq.lock").read_bytes() == lock_bytes
     assert not (deep / "qq.lock").exists()
 
     # Removing the final declaration leaves the verified snapshot available offline.
