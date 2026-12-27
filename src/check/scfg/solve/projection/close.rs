@@ -1,5 +1,7 @@
 //! Close effects on pointer receivers and their aliased owners.
 use super::*;
+#[path = "close/table.rs"]
+mod table;
 use call::close_effects::{record_close, report_managed};
 
 fn mark_closed(cfg: &Scfg, st: &mut State, key: u64, span: ScfgSpan, emit_it: bool, out: &mut Vec<Diag>) {
@@ -65,6 +67,10 @@ fn close_alias_chain(cfg: &Scfg, st: &mut State, deps: &[Dep], start: u64, recei
 
 fn target_subject(c: &Checked, op: ScfgOp) -> Option<ExprId> {
     call::receiver(c, op).or_else(|| super::super::super::args::actual_args(c, op.origin_expr).next().map(|a| a.expr))
+}
+
+pub(in crate::check::scfg) fn fixed_close_owner(c: &Checked, cfg: &Scfg, at: u32, op: ScfgOp) -> Option<u64> {
+    table::owner(c, cfg, at, op, target_subject(c, op)?)
 }
 
 // Walk only the pointer loads in the receiver. Data borrowed by the selected
@@ -198,6 +204,10 @@ pub(super) fn run(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, mask: 
             close_alias_chain(cfg, st, &deps, start, tk, trk, subject_key, op.span, emit_it, out);
         }
     } else if tk != u64::MAX && has_index && !owned {
+        if let Some(key) = subject.and_then(|id| table::owner(c, cfg, st.current_op, op, id)) {
+            close_selected(cfg, st, op, mask, (&[key], true), emit_it, out);
+            return;
+        }
         let index = projections.iter().filter(|p| p.kind == SC_PROJ_INDEX).filter_map(|p| {
             match c.program.arena.exprs.get(p.value as usize) { Some((Expr::Int(n), _)) => Some(*n), _ => None }
         }).next_back();

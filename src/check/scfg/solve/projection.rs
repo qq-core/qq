@@ -2,6 +2,7 @@
 use super::*;
 #[path = "projection/close.rs"]
 mod close_transfer;
+pub(in crate::check::scfg) use close_transfer::fixed_close_owner;
 #[allow(clippy::too_many_arguments)]
 pub(super) fn close(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, mask: u64, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
     close_transfer::run(c, cfg, st, facts, mask, op, emit_it, out)

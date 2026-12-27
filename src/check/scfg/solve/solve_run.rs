@@ -93,9 +93,22 @@ pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String>
     if matches!(d.kind, DIAG_CAPTURE_CLOSE | DIAG_CAPTURE_ELEMENT | DIAG_CAPTURE_MOVE) { return captured_close::message(c, cfg, d); }
     if !matches!(d.kind, DIAG_CLOSED | DIAG_MOVED | DIAG_DBL_CLOSE | DIAG_CLOSE_MOVED)
         || !matches!(root_kind(d.place), SC_ROOT_LOCAL | SC_ROOT_PARAM) { return None; }
-    // The read check may report the root even when only a projection was closed.
-    if d.kind == DIAG_CLOSED && cfg.ops.iter().any(|o| o.kind == SC_CLOSE && o.span == d.invalidation
-        && (place_key(cfg, o.place) != d.place || cfg.places[o.place as usize].projection_len != 0)) { return None; }
+    // A projected close can name a local only when it proves the whole owner.
+    if d.kind == DIAG_CLOSED {
+        let mut indexed = false;
+        for (i, &op) in cfg.ops.iter().enumerate() {
+            if op.kind != SC_CLOSE || op.span != d.invalidation
+                || (place_key(cfg, op.place) == d.place && cfg.places[op.place as usize].projection_len == 0) {
+                continue;
+            }
+            if projection::fixed_close_owner(c, cfg, i as u32 + 1, op) != Some(d.place) { return None; }
+            indexed = true;
+        }
+        if indexed {
+            let name = close_effects::name(c, cfg, d.place)?;
+            return Some(format!("use of closed/freed variable '{name}'"));
+        }
+    }
     let close = matches!(d.kind, DIAG_DBL_CLOSE | DIAG_CLOSE_MOVED);
     if close && !cfg.ops.iter().any(|o| o.kind == SC_CLOSE && o.span == d.primary
         && place_key(cfg, o.place) == d.place && cfg.places[o.place as usize].projection_len == 0) { return None; }

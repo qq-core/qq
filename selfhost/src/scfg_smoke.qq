@@ -3,6 +3,7 @@ import scfg_inputs; import ast.*; import tys.*; import scfg_lower.*; import scfg
 import scfg_close_effects; import scfg_captured_close; import scfg_global; import sigs; import pool; import source_path; import std/vec; import std/str; import std/os; import std/io
 import scfg_send_diagnostic
 import scfg_replacement
+import scfg_close_table
 
 SHADOW_FINDING_LIMIT = 1024
 
@@ -96,10 +97,19 @@ pkg owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
   for o in cfg.ops { if o.kind==SC_CALL && o.span==d.primary: return scfg_close_effects.message(sm,cfg,d) }
  if k in SC_DIAG_CAPTURE_CLOSE,SC_DIAG_CAPTURE_ELEMENT,SC_DIAG_CAPTURE_MOVE: return scfg_captured_close.message(sm,cfg,d)
  if !(k in SC_DIAG_CLOSED,SC_DIAG_MOVED,SC_DIAG_DBL_CLOSE,SC_DIAG_CLOSE_MOVED) || !(key_root_kind(d.place) in SC_ROOT_LOCAL,SC_ROOT_PARAM): return diag_msg(k)
- // A close on a projection does not identify the entire receiver.
+ // A projected close can name a local only when it proves the whole owner.
  if k==SC_DIAG_CLOSED:
-  for o in cfg.ops:
-   if o.kind==SC_CLOSE && o.span==d.invalidation && (place_key(cfg,o.place)!=d.place || cfg.places[o.place].projection_n!=0): return diag_msg(k)
+  indexed=false
+  for i,o in cfg.ops:
+   if o.kind!=SC_CLOSE||o.span!=d.invalidation: continue
+   if place_key(cfg,o.place)==d.place&&cfg.places[o.place].projection_n==0: continue
+   subject=scfg_captured_close.subject(sm,o)
+   if scfg_close_table.owner(sm,cfg,i+1,o,subject)!=d.place: return diag_msg(k)
+   indexed=true
+  if indexed:
+   name=scfg_close_effects.owner_name(sm,cfg,d.place)
+   if name.len!=0: return pool.join3(&sm.ctx.sp,"use of closed/freed variable '",name,"'")
+   return diag_msg(k)
  close=k in SC_DIAG_DBL_CLOSE,SC_DIAG_CLOSE_MOVED
  if close:
   direct=false

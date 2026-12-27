@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check cleanup targets in stable and overwritten indexed pointer tables."""
+"""Check indexed cleanup through local arrays and slice descriptors."""
 import argparse
 from pathlib import Path
 import tempfile
@@ -15,10 +15,11 @@ f(i uint):
 """
 AMBIGUOUS = "ambiguous cleanup target, close each owner in its own branch"
 CLOSED = "use of closed/freed value"
+CLOSED_X = "use of closed/freed variable 'x'"
 
 
-def check(binaries, folder, name, body, message=""):
-    source = HEADER + body
+def check(binaries, folder, name, body, message="", header=HEADER):
+    source = header + body
     expected = [("E123", line, text.index("@") + 1, message)
                 for line, text in enumerate(source.splitlines(), 1) if "@" in text]
     source = source.replace("@", "")
@@ -48,11 +49,26 @@ def main():
         ("literal", " p=[&x,&y]\n p[0].close()\n _=y.n\n", ""),
         ("overwritten", " p=[&x,&y]\n p[1]=p[0]\n p[i].close()\n", ""),
         ("copied_after_overwrite", " p=[&x,&y]\n p[1]=p[0]\n q=p\n q[i].close()\n", ""),
+        ("fixed_rebind", " p=[&y]\n p[0]=&x\n p[0].close()\n _=@x.n\n", CLOSED_X),
+        ("fixed_slice", " p=[&x]\n s=p[..]\n s[0].close()\n _=@x.n\n", CLOSED_X),
+        ("fixed_slice_offset", " p=[&y,&x]\n s=p[1..]\n s[0].close()\n _=@x.n\n", CLOSED_X),
+        ("fixed_slice_copy", " p=[&y,&x]\n s=p[1..]\n t=s\n t[0].close()\n _=@x.n\n", CLOSED_X),
+        ("fixed_slice_write", " p=[&y]\n s=p[..]\n s[0]=&x\n s[0].close()\n _=@x.n\n", CLOSED_X),
+        ("fixed_slice_sibling", " p=[&y,&x]\n s=p[1..]\n s[0].close()\n _=y.n\n", ""),
+        ("fixed_slice_alias_write", " p=[&y,&x]\n s=p[1..]\n t=s\n t[0]=&y\n s[0].close()\n _=x.n\n", ""),
+        ("fixed_other_slice_write", " p=[&y,&x]\n s=p[1..]\n t=p[..]\n t[1]=&y\n s[0].close()\n _=x.n\n", ""),
+        ("fixed_descriptor_rebind", " p=[&x,&y]\n s=p[..1]\n t=s\n s=p[1..]\n t[0].close()\n _=y.n\n", ""),
+        ("fixed_slice_join", " z=Owner{3}\n p=[&y,&x]\n s=if i==0: p[1..] else: p[..1]\n s[0].close()\n _=z.n\n", ""),
+    )
+    writer_header = HEADER.replace(
+        "f(i uint):", "struct SlotUpdate: slot []*Owner, next *Owner\nSlotUpdate.close(): slot[0]=next\nf(i uint):"
     )
     with tempfile.TemporaryDirectory(prefix="scfg_dynamic_close_") as folder:
         for case in cases:
             check(binaries, Path(folder), *case)
-    print(f"Dynamic indexed close passed for {len(cases)} paired cases")
+        check(binaries, Path(folder), "implicit_close_write",
+              " p=[&x]\n s=p[..]\n _=SlotUpdate{s,&y}\n s[0].close()\n _=x.n\n", header=writer_header)
+    print(f"Indexed close passed for {len(cases) + 1} paired cases")
 
 
 if __name__ == "__main__":

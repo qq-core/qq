@@ -1,0 +1,143 @@
+/// Recover a single close receiver from local arrays and slices in the entry block.
+import ast.*;import tys.*;import scfg_ir.*;import std/vec
+
+// Bound the work per indexed close in generated and heavily unrolled functions.
+_MAX_OPS=128
+
+struct _View: array,start,len uint
+struct _Binding: local uint,view _View,literal uint
+struct _Write: array,index,value uint
+struct _Index: id,base,at uint
+
+_local(sm *Sema,cfg const *Scfg,id uint) uint:
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT||sm.einfo[id].rk!=RK_LOCAL: return NO
+ key=local_root_key(sm,cfg.fn_id,sm.einfo[id].r1)
+ if key_root_kind(key)==SC_ROOT_LOCAL: key else: NO
+
+_number(sm *Sema,id uint) uint:
+ if id < sm.ctx.exprs.len&&sm.ctx.exprs[id].kind==EK_INT: sm.ctx.exprs[id].ival else: NO
+
+_view(sm *Sema,cfg const *Scfg,bindings const *Vec<_Binding>,id,elem uint) _View:
+ key=_local(sm,cfg,id)
+ if key==NO: return _View{array=NO}
+ ty=sm.tys[sm.einfo[id].ty]
+ if ty.a!=elem: return _View{array=NO}
+ for i..bindings.len:
+  b=(*bindings)[i]
+  if b.local!=key||b.view.array==NO: continue
+  if ty.kind==K_SLICE&&b.literal==NO: return b.view
+  if ty.kind==K_ARRAY&&b.literal!=NO&&ty.b==b.view.len: return b.view
+ _View{array=NO}
+
+_binding(sm *Sema,cfg const *Scfg,bindings const *Vec<_Binding>,dst,id,elem uint) _Binding:
+ unknown=_Binding{local=dst view=_View{array=NO} literal=NO}
+ if id>=sm.einfo.len||sm.einfo[id].ty>=sm.tys.len: return unknown
+ ex=sm.ctx.exprs[id]
+ ty=sm.tys[sm.einfo[id].ty]
+ if ty.a!=elem: return unknown
+ if ex.kind==EK_ARRAY&&ty.kind==K_ARRAY&&ty.b==ex.b:
+  return _Binding{local=dst view=_View{array=dst len=ty.b} literal=id}
+ if ty.kind!=K_SLICE: return unknown
+ if ex.kind==EK_IDENT:
+  return _Binding{local=dst view=_view(sm,cfg,bindings,id,elem) literal=NO}
+ if ex.kind!=EK_SLICE: return unknown
+ v=_view(sm,cfg,bindings,ex.a,elem)
+ if v.array==NO: return unknown
+ start=if ex.b==NO: 0 else: _number(sm,ex.b)
+ end=if ex.c==NO: v.len else: _number(sm,ex.c)
+ if start==NO||end==NO||start>end||end>v.len: return unknown
+ _Binding{local=dst view=_View{array=v.array start=v.start+start len=end-start} literal=NO}
+
+_index(sm *Sema,cfg const *Scfg,pid uint) _Index:
+ missing=_Index{id=NO}
+ if pid>=cfg.places.len: return missing
+ p=cfg.places[pid]
+ if p.root_kind!=SC_ROOT_LOCAL||p.projection_n!=1: return missing
+ pr=cfg.projections[p.projection_s]
+ if pr.kind!=SC_PROJ_INDEX||pr.origin_expr>=sm.ctx.exprs.len: return missing
+ ex=sm.ctx.exprs[pr.origin_expr]
+ if ex.kind!=EK_INDEX||ex.b!=pr.value||_local(sm,cfg,ex.a)!=root_key(cfg,pid): return missing
+ at=_number(sm,ex.b)
+ if at==NO: return missing
+ _Index{pr.origin_expr,ex.a,at}
+
+_bind(bindings *Vec<_Binding>,writes *Vec<_Write>,b _Binding) uses alloc:
+ n=0
+ for i..writes.len:
+  w=(*writes)[i]
+  if w.array!=b.local:
+   (*writes)[n]=w
+   n++
+ writes.truncate(n)
+ found=NO
+ for i..bindings.len:
+  if (*bindings)[i].local==b.local: found=i
+  elif (*bindings)[i].view.array==b.local: (*bindings)[i].view.array=NO
+ if found!=NO: (*bindings)[found]=b
+ elif b.view.array!=NO: bindings.push(b)
+
+_slot(sm *Sema,cfg const *Scfg,count,base,at,elem uint) uint uses alloc:
+ use bindings=vec.new<_Binding>()
+ use writes=vec.new<_Write>()
+ for i..count:
+  op=cfg.ops[i]
+  if op.block!=cfg.entry: return NO
+  if op.kind in SC_COPY,SC_BORROW:
+   if op.dst!=NO&&key_root_kind(root_key(cfg,op.dst))!=SC_ROOT_TEMP: return NO
+   continue
+  if op.kind in SC_CHECK_SEND,SC_CHECK_CLOSURE_RETURN: continue
+  if !(op.kind in SC_ASSIGN,SC_MOVE): return NO
+  // A replacement or discard can run a close body.
+  if op.kind==SC_MOVE:
+   if op.target!=0&&op.target!=NO: return NO
+   if op.src<cfg.places.len&&cfg.places[op.src].root_kind==SC_ROOT_LOCAL:
+    if cfg.places[op.src].projection_n!=0: return NO
+    _bind(&bindings,&writes,_Binding{local=root_key(cfg,op.src) view=_View{array=NO} literal=NO})
+  if op.dst>=cfg.places.len: return NO
+  dst=cfg.places[op.dst]
+  if dst.root_kind==SC_ROOT_TEMP:
+   if dst.projection_n!=0: return NO
+   continue
+  if dst.root_kind!=SC_ROOT_LOCAL: return NO
+  assign=op.kind==SC_ASSIGN&&op.subkind==1&&op.flags==0&&op.origin_expr!=NO
+  if dst.projection_n==0:
+   key=root_key(cfg,op.dst)
+   b=_Binding{local=key view=_View{array=NO} literal=NO}
+   if assign: b=_binding(sm,cfg,&bindings,key,op.origin_expr,elem)
+   _bind(&bindings,&writes,b)
+  else:
+   if !assign: return NO
+   ix=_index(sm,cfg,op.dst)
+   if ix.id==NO: return NO
+   v=_view(sm,cfg,&bindings,ix.base,elem)
+   if v.array==NO||ix.at>=v.len: return NO
+   writes.push(_Write{v.array,v.start+ix.at,op.origin_expr})
+ v=_view(sm,cfg,&bindings,base,elem)
+ if v.array==NO||at>=v.len: return NO
+ absolute=v.start+at
+ for i..bindings.len:
+  b=bindings[i]
+  if b.local!=v.array||b.literal==NO: continue
+  j=writes.len
+  while j>0:
+   j--
+   w=writes[j]
+   if w.array==v.array&&w.index==absolute: return w.value
+  ex=sm.ctx.exprs[b.literal]
+  if absolute<ex.b: return sm.ctx.ids[ex.a+absolute]
+  break
+ NO
+
+pkg owner(sm *Sema,cfg const *Scfg,current uint,op ScfgOp,subject uint) uint uses alloc:
+ if op.block!=cfg.entry||current==0||current>_MAX_OPS||current>cfg.ops.len: return NO
+ ix=_index(sm,cfg,op.place)
+ if ix.id==NO||ix.id!=subject: return NO
+ ty=sm.tys[sm.einfo[ix.base].ty]
+ if !(ty.kind in K_ARRAY,K_SLICE)||sm.einfo[subject].ty!=ty.a: return NO
+ elem=sm.tys[ty.a]
+ if elem.kind!=K_PTR||elem.flag||!(sm.tys[elem.a].kind in K_STRUCT,K_ENUM): return NO
+ value=_slot(sm,cfg,current-1,ix.base,ix.at,ty.a)
+ if value==NO||sm.ctx.exprs[value].kind!=EK_ADDROF: return NO
+ target=sm.ctx.exprs[value].a
+ if sm.einfo[target].ty!=elem.a: return NO
+ _local(sm,cfg,target)
