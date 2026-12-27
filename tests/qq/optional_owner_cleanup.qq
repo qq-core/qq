@@ -23,3 +23,14 @@ test "optional lift keeps a fresh owner alive through scalar use and closes it o
  closed=0
  assert((probe(7) ?? 99)==11)
  assert(closed==1357)
+
+struct Page: id uint,words uint[16]
+page(n uint) ?Page:
+ defer {assert(n<8)}
+ if n==0: return none
+ Page{id=n}
+
+test "large optional keeps its tag across deferred cleanup":
+ assert(page(0)==none)
+ p=page(7) else {assert(false);return}
+ assert(p.id==7)

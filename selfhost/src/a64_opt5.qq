@@ -457,8 +457,13 @@ try_br_short_str(g *AGen, op, lhs, rhs uint, on_true bool) bool uses alloc mem:
  else { if a64_expr.is_addr(g, var_e): a64_expr.emit_addr(g, var_e) else: a64_expr.emit_val(g, var_e, 0); if ln == 0: g.a.ldr_uoff(15, 0, 8, 8) else: g.a.ldp_off(14, 15, 0, 0) }
  emit_short_str_cmp(g, pr, lr, s, (op == BO_EQ) == on_true); true
 emit_ret_copy(g *AGen, sr, rs, rty uint) uses alloc mem:
- if g.sm.is_opt(rty) { isz = g.sm.ty_size(g.sm.unwrap_opt(rty)); a64_opt4.emit_copy_fp_src(g, sr, rs, isz); ld_fp_scalar(g, 17, rs + isz, T_U8); if isz <= 4095: g.a.str_uoff(17, sr, 1, isz) else { g.a.add_sub_const(15, sr, isz, 16, false); g.a.str_uoff(17, 15, 1, 0) } }
- else: a64_opt4.emit_copy_fp_src(g, sr, rs, g.sm.ty_size(rty))
+ if !g.sm.is_opt(rty) {a64_opt4.emit_copy_fp_src(g,sr,rs,g.sm.ty_size(rty));return}
+ n=g.sm.ty_size(g.sm.unwrap_opt(rty))
+ // A runtime copy can clobber the destination register. Include the tag in that copy.
+ if n>128 {a64_opt4.emit_copy_fp_src(g,sr,rs,n+1);return}
+ a64_opt4.emit_copy_fp_src(g,sr,rs,n)
+ ld_fp_scalar(g,17,rs+n,T_U8)
+ g.a.str_uoff(17,sr,1,n)
 try_ret_opt_local(g *AGen, eid uint) bool uses alloc mem:
  f = g.sm.fns[g.cur_fn]; sm = g.sm; if f.ens_n != 0 || g.clean.len != 0 || f.ret_lid != NO || !fn_has_sret(sm, f.ret, f.fallible) || !sm.is_opt(f.ret): return false
  inn = sm.unwrap_opt(f.ret); ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; isz = sm.ty_size(inn)
