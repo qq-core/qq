@@ -103,15 +103,17 @@ def check_help(qq, work, *, seed=False):
 
 
 def check_tooling_forwarding(pure, seed, root, run):
-    args = ("explain", "E123", "--json")
-    explanation = run(pure, *args)
-    assert explanation[0] == 0 and not explanation[2], explanation
-    assert run(seed, *args) == explanation
-    report = json.loads(explanation[1])
-    assert report["code"] == "E123" and report["level"] == "error", report
-    action = report["action"]
-    assert "'drop_val(&self.field)' then assign 'self.field = next'" in action, report
-    assert "'drop_val(p)' then assign '*p'" in action, report
+    for code, hints in (
+        ("E122", ("return owned data", "Call the target directly", "'Fn' closure")),
+        ("E123", ("'drop_val(&self.field)' then assign 'self.field = next'", "'drop_val(p)' then assign '*p'")),
+    ):
+        args = ("explain", code, "--json")
+        explanation = run(pure, *args)
+        assert explanation[0] == 0 and not explanation[2], explanation
+        assert run(seed, *args) == explanation
+        report = json.loads(explanation[1])
+        assert report["code"] == code and report["level"] == "error", report
+        assert all(hint in report["action"] for hint in hints), report
 
     empty_path = dict(os.environ, PATH=str(root / "missing tools"))
     doctor = run(pure, "doctor", "--json", env=empty_path)
