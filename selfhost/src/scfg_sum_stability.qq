@@ -3,16 +3,16 @@ import ast.*;import tys.*
 
 struct Watch: lid,sole_read uint,local str,scalar_fields bool
 
-_targets(sm *Sema,id uint,w Watch) bool:
+_targets(sm const *Sema,id uint,w Watch) bool:
  if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT||sm.einfo[id].rk!=RK_LOCAL: return false
  if w.local.len!=0: sm.ctx.exprs[id].s==w.local else: sm.einfo[id].r1==w.lid
 
-_list(sm *Sema,start,n uint,w Watch) bool:
+_list(sm const *Sema,start,n uint,w Watch) bool:
  for i..n:
   if _expr(sm,sm.ctx.ids[start+i],w): return true
  false
 
-_if(sm *Sema,index uint,w Watch) bool:
+_if(sm const *Sema,index uint,w Watch) bool:
  d=sm.ctx.ifs[index]
  if _expr(sm,d.cond,w)||_block(sm,d.th_s,d.th_n,w)||_block(sm,d.eb_s,d.eb_n,w): return true
  for i..d.el_n:
@@ -20,14 +20,14 @@ _if(sm *Sema,index uint,w Watch) bool:
   if _expr(sm,d2.cond,w)||_block(sm,d2.b_s,d2.b_n,w): return true
  false
 
-_match(sm *Sema,scrut,start,n uint,w Watch) bool:
+_match(sm const *Sema,scrut,start,n uint,w Watch) bool:
  if _expr(sm,scrut,w): return true
  for i..n:
   arm=sm.ctx.arms[start+i]
   if _block(sm,arm.b_s,arm.b_n,w): return true
  false
 
-_expr(sm *Sema,id uint,w Watch) bool:
+_expr(sm const *Sema,id uint,w Watch) bool:
  if id==NO||id==w.sole_read: return false
  if id>=sm.ctx.exprs.len: return true
  ex=sm.ctx.exprs[id];k=ex.kind
@@ -69,7 +69,7 @@ _expr(sm *Sema,id uint,w Watch) bool:
   return false
  true
 
-_block(sm *Sema,start,n uint,w Watch) bool:
+_block(sm const *Sema,start,n uint,w Watch) bool:
  for i..n:
   sid=sm.ctx.ids[start+i];st=sm.ctx.stmts[sid];k=st.kind
   if k in SK_ASSIGN,SK_INCDEC:
@@ -133,7 +133,7 @@ pkg stable_local(sm *Sema,fid,eid uint) bool:
  for i..f.par_n: if sm.fparams[f.par_s+i].name==name: return false
  _unchanged(sm,f,Watch{lid=ei.r1 sole_read=NO local=name})
 
-_unchanged(sm *Sema,f FnInfo,w Watch) bool:
+_unchanged(sm const *Sema,f FnInfo,w Watch) bool:
  !(_list(sm,f.req_s,f.req_n,w)||_block(sm,f.body_s,f.body_n,w)||_list(sm,f.ens_s,f.ens_n,w))
 
 // An address given to a writer must be the only use of this local in its statement.
