@@ -19,8 +19,9 @@ struct Reader:
 struct _Params: boundary,name,filename ?str
 
 // Tokens and quoted parameter values, including semicolons and quoted pairs.
-_params(src,kind str) ?_Params:
- if !http_wire.clean(src,false): return none
+_params(src,kind str,folded bool=false) ?_Params:
+ // Folded input was validated one physical line at a time in _headers.
+ if !folded&&!http_wire.clean(src,false): return none
  s=str.trim(src)
  if s.len<kind.len||!str.eq_ignore_ascii(s[..kind.len],kind): return none
  s=str.trim_left(s[kind.len..]);p=_Params{}
@@ -38,6 +39,7 @@ _params(src,kind str) ?_Params:
     i++
    if i>=s.len: return none
    val=s[1..i];s=s[i+1..]
+   if folded&&str.index_of_byte(val,'\r')!=none: return none
   else:
    end=http_wire.token(s,0,s.len)?
    val=s[..end];s=s[end..]
@@ -115,19 +117,27 @@ _headers(s str,part *Part) ?uint:
   if col==s.len||s[col]!=':': return none
   end=http_wire.value_end(s,col+1,s.len)?
   if end==s.len: return none
-  key=s[i..col];val=str.trim(s[col+1..end]);i=end+2
+  key=s[i..col]
   if str.eq_ignore_ascii(key,"content-disposition"):
    if named: return none
-   p=_params(val,"form-data")?
+   first=end
+   while s.len-end>2&&(s[end+2]==' '||s[end+2]=='\t'):
+    end=http_wire.value_end(s,end+2,s.len)?
+    if end==s.len: return none
+   p=_params(s[col+1..end],"form-data",end!=first)?
    part.name=p.name?
    part.filename=p.filename;named=true
   elif str.eq_ignore_ascii(key,"content-type"):
+   val=str.trim(s[col+1..end])
    if val.len==0||part.content_type.len!=0: return none
    part.content_type=val
+  i=end+2
  none
 
 /// Read parts in wire order with `while r.next()? as p:`. End returns none.
 /// Each call validates one part, including its form-data disposition and name.
+/// Content-Disposition allows CRLF followed by space or tab between tokens.
+/// Folds inside quoted values are rejected. Content-Type stays on one line.
 /// A malformed part fails without advancing. Read to the end before committing changes.
 Reader.next() ?Part!badmultipart:
  s=_body[_pos..]

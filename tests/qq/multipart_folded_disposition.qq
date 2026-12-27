@@ -1,0 +1,30 @@
+import std/multipart
+
+const CT str="multipart/form-data; boundary=demo"
+
+test "multipart accepts folded disposition between tokens and preserves quoted pairs":
+ for disposition in [
+  "form-data;\r\n name=\"cap\\\"tion\"; filename=\"notes\\\\file.txt\"",
+  "form-data; name=\"cap\\\"tion\"\r\n\t; filename\r\n\t=\r\n \"notes\\\\file.txt\"",
+  "\r\n form-data; name=\"cap\\\"tion\";\r\n\tfilename=\"notes\\\\file.txt\""
+ ]:
+  body=f"--demo\r\nContent-Disposition: {disposition}\r\nContent-Type: text/plain\r\n\r\nhello\r\n--demo--\r\n"
+  r=multipart.reader(body,CT)?
+  part=r.next()? else trap()
+  assert(part.name=="cap\\\"tion"&&(part.filename ??"")=="notes\\\\file.txt")
+  assert(part.content_type=="text/plain"&&part.data=="hello"&&r.next()? ==none)
+
+test "multipart rejects folds inside disposition values and other headers":
+ for headers in [
+  "Content-Disposition: form-data; name=\"cap\r\n tion\"\r\n",
+  "Content-Disposition: form-data; name=caption; filename=\"notes\\\r\n\tfile.txt\"\r\n",
+  "Content-Disposition: form-data; name=caption\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\n"
+ ]:
+  body=f"--demo\r\n{headers}\r\nhello\r\n--demo--\r\n"
+  r=multipart.reader(body,CT)?
+  rejected=false
+  _=r.next() !badmultipart: rejected=true
+  assert(rejected)
+ rejected=false
+ _=multipart.reader("--demo--\r\n","multipart/form-data;\r\n boundary=demo") !badmultipart: rejected=true
+ assert(rejected)
