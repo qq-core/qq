@@ -209,7 +209,8 @@ def check(qq, src, target, remote):
     ):
         exe = src.parent / f"{target}-{mode}"
         receipt = exe.with_suffix(".json")
-        run(qq, "build", "-t", target, *opts, "--verify-output", "--receipt", receipt, "-o", exe, src)
+        # Keep basename checks independent of whether TMPDIR is under the checkout.
+        run(qq, "build", "-t", target, *opts, "--verify-output", "--receipt", receipt, "-o", exe, src, cwd=src.parent)
         info = json.loads(receipt.read_text())
         assert info["target"] == target and info["backend_verified"] and info["release"], info
         assert bytes(src.parent) not in exe.read_bytes(), exe
