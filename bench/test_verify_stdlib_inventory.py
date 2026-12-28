@@ -61,9 +61,21 @@ class MovedCases(unittest.TestCase):
 class ProfileEvidence(unittest.TestCase):
     def test_verified_profiles_require_exact_driver_count(self):
         (sources, expected), = [(sources, expected) for sources, expected, dev in gate.inventory() if dev]
+        self.check_profiles(sources, expected, len(sources))
+
+    def test_sort_filter_counts_drivers_with_matches(self):
+        sources, expected = inline.sort_selection()
+        self.assertEqual(sources, ("-k", "sort", *inline.SORT_CASES))
+        names = source_cases(tuple(inline.SORT_CASES))
+        self.assertEqual(names, {case: n for case, n in inline.EXPECTED.items() if case[0] in inline.SORT_CASES})
+        self.assertEqual(expected, {case: n for case, n in names.items() if "sort" in case[1]})
+        self.assertEqual((len(inline.SORT_CASES), len(names), len(expected)), (4, 8, 5))
+        self.check_profiles(sources, expected, 3)
+
+    def check_profiles(self, sources, expected, drivers):
         cases = [{"file": path, "name": name, "ok": True} for path, name in expected]
         report = dict(cases=cases, total=len(cases), passed=len(cases), failed=0, skipped=0,
-                      target="x86_64-linux", backend_verified=True, verified_drivers=len(sources))
+                      target="x86_64-linux", backend_verified=True, verified_drivers=drivers)
         for release in (False, True):
             def check_run(payload):
                 with patch.object(inline.subprocess, "run", return_value=CompletedProcess(
@@ -75,6 +87,7 @@ class ProfileEvidence(unittest.TestCase):
                 self.assertEqual("--release" in command, release)
                 self.assertIn("--verify-output", command)
                 self.assertIn("--no-cache", command)
+                self.assertEqual(tuple(command[-len(sources):]), sources)
                 self.assertEqual(count, len(cases))
 
             good = dict(report, release=release)
@@ -83,10 +96,12 @@ class ProfileEvidence(unittest.TestCase):
             for change in (
                 {"release": not release},
                 {"backend_verified": False, "verified_drivers": 0},
-                {"verified_drivers": len(sources) - 1},
+                {"verified_drivers": drivers - 1},
+                {"verified_drivers": drivers + 1},
+                {"verified_drivers": len(cases)},
             ):
                 with self.subTest(profile=profile, change=change):
-                    with self.assertRaisesRegex(ValueError, f"expected {len(sources)} verified {profile} drivers"):
+                    with self.assertRaisesRegex(ValueError, f"expected {drivers} verified {profile} drivers"):
                         check_run(good | change)
 
 

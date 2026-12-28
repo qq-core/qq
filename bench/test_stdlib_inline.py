@@ -16,7 +16,26 @@ else:
     from direct_host import direct_runner, unique_fields
 
 ROOT = Path(__file__).resolve().parents[1]
+SORT_CASES = {
+    "tests/qq/sort_inline_keys.qq": (
+        "sort_by_key preserves inline key ordering and every record",
+        "inline string keys can be empty, duplicate, and read through a capturing callback",
+        "sort_by_key preserves owning elements with inline string keys",
+        "sort_by_key keeps standalone strings and scalar keys supported",
+    ),
+    "tests/qq/sort_sparse_buckets.qq": (
+        "sparse signed histograms preserve sign order, fixed bits, and slice edges",
+    ),
+    "tests/qq/sort_scalar_capture.qq": (
+        "sort by scalar keys with a separate mutable capture",
+    ),
+    "tests/qq/sort_total.qq": (
+        "float sorting and searches distinguish signed zeros and NaN payloads",
+        "f32 NaNs cannot hide inversions",
+    ),
+}
 CASES = {
+    **SORT_CASES,
     "std/http_tls.qq": (
         "invalid HTTPS fields are rejected before loading a CA or connecting",
         "a connection address must be numeric before CA loading",
@@ -80,6 +99,13 @@ EXPECTED = Counter((path, name) for path, names in CASES.items() for name in nam
 # Stage 0 reports the TLS cases as requiring native execution.
 INTERPRETER_SOURCES = tuple(path for path in SOURCES if path != "std/http_tls.qq")
 INTERPRETER_EXPECTED = Counter({case: count for case, count in EXPECTED.items() if case[0] in INTERPRETER_SOURCES})
+
+
+def sort_selection():
+    # The sparse histogram file has no match. The inline key driver selects tests 0, 2 and 3.
+    pattern = "sort"
+    selected = Counter((path, name) for path, names in SORT_CASES.items() for name in names if pattern in name)
+    return ("-k", pattern, *SORT_CASES), selected
 
 
 def linux_runnable(target: str) -> bool:
@@ -146,14 +172,15 @@ def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=E
     return expected_total
 
 
-def check_linux(compiler: Path, label: str, sources, expected, *, required=("x86_64-linux",)) -> None:
+def check_linux(compiler: Path, label: str, sources, expected, *, required=("x86_64-linux",),
+                release: bool = True) -> None:
     for target in ("x86_64-linux", "aarch64-linux", "riscv64-linux"):
         if not linux_runnable(target):
             if target in required:
                 raise ValueError(f"missing native host or emulator for {target}")
             print(f"SKIP {target} {label} without a native host or emulator", flush=True)
             continue
-        count = check(compiler, target, False, sources, expected, verify=True)
+        count = check(compiler, target, False, sources, expected, verify=True, release=release)
         print(f"PASS Selfhost {target} {count} verified {label}", flush=True)
 
 
@@ -170,6 +197,7 @@ def main() -> int:
         count = check(compiler, target, strict)
         print(f"PASS {label} {count} cases", flush=True)
     check_linux(args.qq, "inline cases", SOURCES, EXPECTED, required=())
+    check_linux(args.qq, "filtered dev sort cases", *sort_selection(), required=(), release=False)
     count = check(args.qqc, "interp", False, INTERPRETER_SOURCES, INTERPRETER_EXPECTED)
     print(f"PASS Stage 0 interpreter {count} cases", flush=True)
     return 0

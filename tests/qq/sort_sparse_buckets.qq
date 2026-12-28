@@ -15,10 +15,10 @@ test "sparse signed histograms preserve sign order, fixed bits, and slice edges"
     guard_before=0x94c38681ab6b468f
     guard_after=0x0fd8701661cc93fb
     a uint[515]
-    a[0]=guard_before; a[n+1]=guard_after
+    a[0]=guard_before;a[n+1]=guard_after
     for i..n:
      j=if i==45: size-1 else: (i*5+3)%(size-2)
-     a[i+1]=keys[j]; counts[j]++
+     a[i+1]=keys[j];counts[j]++
     sort.sort_i64((a.ptr+8) as *int,n)
     at=1
     for j..size:
