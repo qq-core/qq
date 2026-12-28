@@ -493,8 +493,8 @@ replace_all(s,from,to str) Buf uses alloc:
 repeat(s str,n uint) Buf uses alloc:
  if s.len==0||n==0: return buf_new()
  if n>_I64_MAX_U/s.len: vec.oom()
- total=s.len*n;p=trust {alloc(total)}
- trust:
-  if s.len==1: mem.fill_pattern64(p,total,splat_byte(s[0]))
-  else: mem.repeat_into(p,s,total)
+ total=s.len*n;p=trust:
+  dst=alloc(total)
+  if s.len==1: mem.fill_pattern64(dst,total,splat_byte(s[0])) else: mem.repeat_into(dst,s,total)
+  dst
  Buf{ptr=p len=total cap=total}
