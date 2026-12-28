@@ -5,7 +5,7 @@ description: Write, review, debug and test qq programs.
 
 # Working in qq
 
-Check `qq --version` and use the project SDK. Start at the requested file or `qq.toml`. Add `test "..."` for changed behavior. For apps over 600 lines, split by task and import siblings with `import parse`.
+Check `qq --version` and use the project SDK. Start at the task file or `qq.toml`. Test changes with `test "..."`. Split apps over 600 lines by task. Import siblings with `import parse`.
 
 ## Syntax
 
@@ -21,7 +21,7 @@ Check `qq --version` and use the project SDK. Start at the requested file or `qq
 
 ## Ownership and effects
 
-- `s str=buf` borrows a `Buf`. `s=buf` moves it. Finish using views before changing their owner. A method can borrow the whole record until its last view use. Records drop owned fields unless they define `close()`.
+- `s str=buf` borrows a `Buf`, `s=buf` moves it. Finish using views before changing their owner. A method's view can borrow the whole record. `close()` replaces field cleanup.
 - Plain bindings can close, reassign or move early. For E123, import `std/mem`. `mem.swap(&p.a,&p.b)` swaps distinct fields. `old=mem.replace(&p.field,v)` returns the old value. Neither needs `uses mem`. Use `.take()` to transfer storage.
 - E130 and E132 describe borrow conflicts. Run `qq ownership NAME --full --json FILE` for their binding details.
 - Public callers declare effects such as `uses io alloc`. Raw pointer arithmetic and loads need `mem` or `trust`. `trust` masks only `mem`.
@@ -58,7 +58,7 @@ std/math  min_u(a, b uint) uint  max_u(a, b uint) uint  checked_add_u64(a, b uin
 std/sync  atomic(v uint) Atomic  Atomic.add(x uint) uint uses sync  pool_new(workers uint) Pool!thread uses alloc io sync  Pool.wait() uses sync
 std/par  shared<T>(v T) Shared<T> uses alloc sync  shared_lock<T>(v T) SharedLock<T> uses alloc sync  SharedLock<T>.with_mut<R>(f Fn(*T) R uses alloc) R uses alloc sync  scope() Scope uses alloc  Scope.go<A>(f fn(A), arg A)!thread uses alloc sync  Scope.spawn<F>(task F)!thread uses alloc sync  Scope.wait() uses sync  pool_submit<A>(p const *sync.Pool, f fn(A), arg A) bool uses alloc sync
 std/net  listen(host str, port uint) TcpListener!net uses net  connect(host str, port uint) TcpStream!net uses net  TcpListener.accept() TcpStream!net uses net  TcpStream.fd int  TcpStream.read_into(buf bytes) uint!net uses io  poller() Poller uses alloc  Poller.wait(timeout_ms int) uint!net uses alloc net io
-std/http  serve_listen(host str, port uint) Server!net uses net  Server.accept_conn() Conn!net uses net  Conn.read_req(max_body uint, idle_timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS, read_timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS, raw_query bool = false, ready uint = 0, max_head uint = _http_head.MAX_BYTES) Req!badhttp|eof|limit|net|timeout uses alloc io net  Conn.write_resp(status uint, ct, body str, keep bool, timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net  Req.path() str  Req.body() str
+std/http  serve_listen(host str, port uint) Server!net uses net  Server.accept_conn() Conn!net uses net  Conn.read_req(max_body uint, idle_timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS, read_timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS, raw_query bool = false, ready uint = 0, max_head uint = _http_head.MAX_BYTES, head_on_limit ?*bool = none) Req!badhttp|eof|limit|net|timeout uses alloc io net  Conn.write_resp(status uint, ct, body str, keep bool, timeout_ms int = net.DEFAULT_IO_TIMEOUT_MS)!net uses alloc io net  Req.path() str  Req.body() str
 ```
 
 ## Curated examples
