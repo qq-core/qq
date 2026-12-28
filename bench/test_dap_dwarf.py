@@ -207,8 +207,8 @@ def check_lldb(exe, lldb):
     snapshots(re.findall(r"\(lldb\) frame variable\n(.*?)\(lldb\)", output, re.DOTALL), lldb=True)
 
 
-def check(qq, source, target, remote, lldb):
-    runner = direct_runner(target, ROOT)
+def check(qq, source, target, remote, lldb, inspect_only):
+    runner = None if inspect_only else direct_runner(target, ROOT)
     debug = source.parent / target
     for mode, exe in (("-O0", debug), ("--release", debug.with_suffix(".release"))):
         run(qq, "build", "-t", target, "-g", mode, "--verify-output", "-o", exe, source)
@@ -234,15 +234,18 @@ def check(qq, source, target, remote, lldb):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
-    parser.add_argument("--qemu-gdb", action="store_true", help="debug foreign architectures with gdb-multiarch")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--qemu-gdb", action="store_true", help="debug foreign architectures with gdb-multiarch")
+    group.add_argument("--inspect-only", action="store_true", help="read DWARF without running a target")
     parser.add_argument("--lldb", type=Path, default=shutil.which("lldb"), help="path to the native LLDB executable")
     args = parser.parse_args()
     os.environ.update(QQ_STD=str(ROOT / "std"), LC_ALL="C", DEBUGINFOD_URLS="")
     with tempfile.TemporaryDirectory(prefix="qq_dwarf_") as work:
         source = Path(work) / "slots.qq"
         source.write_text(SOURCE)
+        lldb = args.lldb.absolute() if args.lldb else None
         for target in FRAMES:
-            check(args.qq.absolute(), source, target, args.qemu_gdb, args.lldb.absolute() if args.lldb else None)
+            check(args.qq.absolute(), source, target, args.qemu_gdb, lldb, args.inspect_only)
 
 
 if __name__ == "__main__":

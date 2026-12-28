@@ -144,11 +144,13 @@ def check(opts, tools):
     unavailable(opts.qq, tools, "lldb", "lldb-dap")
     unavailable(opts.qq, tools, "gdb", "GDB")
     # A real debugger later on PATH must receive the original initialize.
-    search = str(tools) + os.pathsep + os.environ["PATH"]
-    with patch.dict(os.environ, PATH=search), session(opts, tools):
-        pass
-    if opts.adapter != "auto":
-        return
+    search = str(tools)
+    if not opts.fixtures_only:
+        search += os.pathsep + os.environ["PATH"]
+        with patch.dict(os.environ, PATH=search), session(opts, tools):
+            pass
+        if opts.adapter != "auto":
+            return
     lldb = tools / "lldb-dap"
     lldb.write_text("#!/bin/sh\nexec /bin/sleep 30\n", encoding="utf-8")
     unavailable(opts.qq, tools, "lldb", "lldb-dap")
@@ -167,7 +169,7 @@ def check(opts, tools):
     src = tools / "main.qq"
     src.write_text("main() uses io: print_u(1)\n", encoding="utf-8")
     with patch.dict(os.environ, PATH=search), session(opts, tools) as client:
-        client.request("launch", program=str(src))
+        client.request("launch", program=str(src), direct=opts.fixtures_only)
         first = client.send("fragment")
         second = client.send("follow")
         client.response(first)
@@ -183,20 +185,22 @@ def check(opts, tools):
     with patch.dict(os.environ, PATH=search):
         stalled_pipes(opts.qq, tools)
     with patch.dict(os.environ, PATH=search), session(opts, tools, eof=True) as client:
-        client.request("launch", program=str(src))
+        client.request("launch", program=str(src), direct=opts.fixtures_only)
         client.request("incomplete")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
-    parser.add_argument("--adapter", choices=["lldb", "gdb", "auto"], default="auto")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--adapter", choices=["lldb", "gdb", "auto"], default="auto")
+    group.add_argument("--fixtures-only", action="store_true", help="use test adapters and direct Linux builds")
     parser.add_argument("--verbose", action="store_true")
     opts = parser.parse_args()
     opts.qq = opts.qq.resolve()
     with tempfile.TemporaryDirectory(prefix="qq adapters ") as td:
         check(opts, Path(td))
-    print("PASS", opts.adapter, "unsupported debuggers, fallback and cleanup")
+    print("PASS", "fixtures" if opts.fixtures_only else opts.adapter, "debugger discovery, framing and cleanup")
 
 
 if __name__ == "__main__":

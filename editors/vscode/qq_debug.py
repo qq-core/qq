@@ -142,10 +142,21 @@ def _enum(value):
         return Display(label)
     payload = value[variant]
     fields = [name for name in payload.fields() if name and name.startswith("f")]
-    preview = [_preview(payload[name]) for name in fields[:4]]
+    # Zero-sized fields have no storage. Their neighbours retain the original
+    # argument positions in both C11 and direct debug info.
+    dense = all(name == f"f{i}" for i, name in enumerate(fields))
+    preview = []
+    for name in fields[:4]:
+        text = _preview(payload[name])
+        preview.append(text if dense else f"[{name[1:]}]={text}")
     if len(fields) > 4:
         preview.append("…")
-    return Display(f"{label}({', '.join(preview)})", len(fields), lambda i: (f"[{i}]", payload[fields[i]]), True)
+
+    def child(index):
+        name = fields[index]
+        return f"[{name[1:]}]", payload[name]
+
+    return Display(f"{label}({', '.join(preview)})", len(fields), child, dense)
 
 
 def display(value):

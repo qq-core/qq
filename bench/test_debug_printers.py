@@ -16,6 +16,8 @@ enum Paint_Code: Blank,Blue_Green
 enum Paint: Code_Blue_Green,Blank
 enum Box_Item<T>: Filled_With(T),Empty
 struct Record: ptr,len,cap uint
+struct Zero: data byte[0]
+enum Gap: Data(Zero,uint,Zero,str),Empty
 
 ready() uses io:
  puts("ready")
@@ -32,6 +34,8 @@ main() uses io alloc:
  missed=m.get("dead")
  item=Item.Pair(-7,"leaf")
  empty=Item.Empty
+ z Zero
+ gap=Gap.Data(z,23,z,"tail")
  blue=Paint_Code.Blue_Green
  green=Paint.Code_Blue_Green
  box=Box_Item<Paint_Code>.Filled_With(blue)
@@ -119,6 +123,7 @@ def check(debugger, exe, printers, site):
     expect("none")
     expect('Item.Pair(-7, "leaf")', {"[0]": "-7", "[1]": '"leaf"'})
     expect("Item.Empty")
+    expect('Gap.Data([1]=23, [3]="tail")', {"[1]": "23", "[3]": '"tail"'})
     expect("Paint_Code.Blue_Green")
     expect("Paint.Code_Blue_Green")
     expect("Box_Item.Filled_With(Paint_Code.Blue_Green)", {"[0]": "Paint_Code.Blue_Green"})

@@ -19,6 +19,8 @@ PROGRAM = r"""import std/map
 import std/vec
 
 struct Pair: mark byte,number uint
+struct Zero: data byte[0]
+enum Gap: Data(Zero,uint,Zero,str),Empty
 struct Node: samples half[3],next ?const *Node
 enum Wide:
  VARIANTS
@@ -44,10 +46,13 @@ probe(label str,nums const []uint,chosen ?uint,point Pair,tint Shade,token Item,
  leaf=Node{[11,13,17],none}
  first=Node{[19,23,29],&leaf}
  wide=Wide.V255(-42)
+ z Zero
+ gap=Gap.Data(z,23,z,"tail")
  ready=seed+1
  assert(ready==7)
  assert(mutable[1]==98&&first.next!=none)
  match wide { .V255(n): assert(n==-42), _: assert(false) }
+ match gap { .Data(_,v,_,s): assert(v==23&&s=="tail"), _: assert(false) }
  assert(label.len==4&&nums[2]==73&&point.mark==90&&point.number==98)
  assert(tail.len==5&&last[0]==71&&tint==Shade.Green&&absent==none&&chosen!=none)
  assert(blue==Shade.Blue&&view[1]==21&&text.len==9&&got!=none&&missed==none&&local.mark==65)
@@ -108,6 +113,7 @@ def editor(opts, source):
         check("item", 'Item.Pair(-7, "leaf")', {"[0]": "-7", "[1]": '"leaf"'})
         check("empty", "Item.Empty")
         check("wide", "Wide.V255(-42)", {"[0]": "-42"})
+        check("gap", 'Gap.Data([1]=23, [3]="tail")', {"[1]": "23", "[3]": '"tail"'})
         check("mutable", '"ab"')
         assert found["mutable"]["type"] != found["text"]["type"]
         client.finish(thread)
@@ -135,6 +141,8 @@ def target(qq, source, arch):
         "missed.ok": 0,
         "first.qqm_next.v->qqm_samples[2]": 17,
         "wide.v255.f0": -42,
+        "gap.v0.f1": 23,
+        "gap.v0.f3.len": 4,
     }
     commands = [f'printf "value {expr} = %ld\\n", (long)({expr})' for expr in values]
     commands.extend(["set variable got.v=17", "continue"])
