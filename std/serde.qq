@@ -352,11 +352,23 @@ pkg decode_json<T,P,C>(src str,dst *T,policy P,codec C) !SerdeErr uses alloc:
  decode_json_value(src,&pos,dst,policy,_MAX_DEPTH,codec)?
  if peek_json(src,&pos)!=none: fail trailing
 
+_replace_array<T,E,C>(src str,dst *T,element ?const *E,codec C) bool!SerdeErr uses alloc:
+ if E.kind in "int","uint","float","bool","str"||E.is_plain_enum:
+  staged T
+  decode_json(src,&staged,false,codec)?
+  *dst=staged
+  return true
+ false
+
 pkg update_json<T,C>(src str,dst *T,codec C) !SerdeErr uses alloc:
+ if C.type_id==_PlainJsonCodec.type_id&&!T.has_close&&T.kind=="array"&&T.size>0:
+  if _replace_array(src,dst,json_type_witness(&(*dst)[0]),codec)?: return
  // Validate the full update before applying any fields to the destination.
  staged T
  decode_json(src,&staged,false,codec)?
- decode_json(src,dst,false,codec)?
+ // Keep owning and opt-in codec updates on their original path.
+ if T.has_close||C.type_id!=_PlainJsonCodec.type_id||(T.kind in "struct","tuple","array"): decode_json(src,dst,false,codec)?
+ else: *dst=staged
 
 /// Decodes RFC 8259 JSON into `T` (all struct fields required, max depth 64).
 /// Unknown keys are skipped. Repeated keys update the same field in input order.
