@@ -127,54 +127,18 @@ _emit_brk_cnt(g *RGen, is_brk bool):
  emit_cleanups(g, if is_brk: lc.cbase else: lc.cont_base)
  if is_brk: g.brks.push(g.a.j_fwd()) else: g.cnts.push(g.a.j_fwd())
 
-emit_stmt(g *RGen, sid uint) uses alloc mem:
- m = g.tcur; st = g.sm.ctx.stmts[sid]; si = g.sm.sinfo[sid]; k = st.kind
- if k == SK_EXPR: rv32_expr.emit_val(g, st.a, 0)
- elif k == SK_DECL:
-  lo = g.loc_off[si.var_id]; sc = is_scalar(g.sm, si.var_ty); pr = if si.var_id < g.loc_reg.len: g.loc_reg[si.var_id] else: 0
-  if st.b != NO:
-   if sc { if !(pr != 0 && rv32_opt.try_emit_to32(g, st.b, pr, si.var_ty)) { rv32_expr.emit_coerce(g, st.b, si.var_ty, 0); st_loc(g, si.var_id, si.var_ty) } }
-   else: rv32_expr.emit_coerce(g, st.b, si.var_ty, lo)
-  elif sc { if is_i64(g.sm, si.var_ty): st64_fp(g, ZERO, ZERO, lo) else: st_loc_from(g, ZERO, si.var_id, si.var_ty) }
-  else: emit_zero_fp(g, lo, g.sm.ty_size(si.var_ty))
-  push_imp(g, si.var_id, st.b != NO)
- elif k == SK_ASSIGN { _emit_assign(g, sid, st, si); if si.is_new { push_imp(g, si.var_id, true) }; emit_stmt_acts(g, sid) }
- elif k == SK_INCDEC:
-  tt = g.sm.einfo[st.a].ty; pr = rv_reg.pinned_of(g, st.a)
-  if pr != 0 && !is_i64(g.sm, tt) { g.a.addi(pr, pr, if st.flag: 1 else: -1); norm_reg(g, pr, tt) }
-  else:
-   rv32_expr.emit_addr(g, st.a)
-   if is_i64(g.sm, tt):
-    g.a.load64(T0, T1, A0, 0)
-    if st.flag { g.a.addi(T0, T0, 1); g.a.seqz(T2, T0); g.a.add(T1, T1, T2) }
-    else { g.a.seqz(T2, T0); g.a.addi(T0, T0, -1); g.a.sub(T1, T1, T2) }
-    g.a.store64(T0, T1, A0, 0)
-   else { ld_sc_addr(g, T0, A0, tt); g.a.addi(T0, T0, if st.flag: 1 else: -1); norm_reg(g, T0, tt); st_sc_addr(g, T0, A0, tt) }
-  emit_stmt_acts(g, sid)
- elif k == SK_RETURN: _emit_return(g, st.a)
- elif k == SK_FAIL { g.a.li(A2, pool.fnv1a_32(st.s)); emit_fail_a2(g) }
- elif k == SK_GUARD:
-  use ok_brs = vec.with_cap<uint>(4); rv32_opt.emit_br_list32(g, st.a, true, &ok_brs)
-  if st.b == GK_FAIL { g.a.li(A2, pool.fnv1a_32(st.s)); emit_fail_a2(g) }
-  elif st.b == GK_RETURN: _emit_return(g, st.c)
-  elif st.b == GK_BREAK || st.b == GK_CONT: _emit_brk_cnt(g, st.b == GK_BREAK)
-  for j in ok_brs: g.a.patch_j_here(j)
- elif k == SK_BREAK || k == SK_CONT: _emit_brk_cnt(g, k == SK_BREAK)
- elif k == SK_IF: emit_if_val(g, st.a, 0, T_VOID)
- elif k == SK_WHILE: _emit_while(g, sid, st, si)
- elif k == SK_FOR_RANGE: _emit_for_range(g, st, si)
- elif k == SK_FOR_ITER: _emit_for_iter(g, st, si)
- elif k == SK_TRUST: emit_block(g, st.a, st.b)
- elif k == SK_MATCH: emit_match_val(g, st.a, st.b, st.c, 0, T_VOID)
- elif k == SK_DEFER { emit_stmt_acts(g, sid); g.clean.push(Cleanup{s=st.a n=st.b cfid=NO}) }
- elif k == SK_WITH || k == SK_USE:
-  if si.var_id != NO:
-   lo = g.loc_off[si.var_id]
-   rv32_expr.emit_val(g, st.a, if is_scalar(g.sm, si.var_ty): 0 else: lo)
-   if is_scalar(g.sm, si.var_ty): st_loc(g, si.var_id, si.var_ty)
-  if k == SK_USE { emit_stmt_acts(g, sid); g.clean.push(Cleanup{is_use=true is_ptr=si.flag lid=si.var_id cfid=si.extra}) }
- elif k == SK_UNPACK: rv_unpack.emit(g, sid, st, si)
- reset_tmp(g, m)
+emit_stmt(g *RGen,sid uint) uses alloc mem: rv_stmt.emit(g,sid)
+
+pkg control(g *RGen,sid uint,st Stmt,si StmtInfo) uses alloc mem:
+ k=st.kind
+ if k==SK_ASSIGN {_emit_assign(g,sid,st,si);if si.is_new {push_imp(g,si.var_id,true)};emit_stmt_acts(g,sid)}
+ elif k==SK_FAIL||(k==SK_GUARD&&st.b==GK_FAIL) {g.a.li(A2,pool.fnv1a_32(st.s));emit_fail_a2(g)}
+ elif k==SK_RETURN||(k==SK_GUARD&&st.b==GK_RETURN): _emit_return(g,if k==SK_RETURN: st.a else: st.c)
+ elif k==SK_BREAK||k==SK_CONT: _emit_brk_cnt(g,k==SK_BREAK)
+ elif k==SK_GUARD&&(st.b==GK_BREAK||st.b==GK_CONT): _emit_brk_cnt(g,st.b==GK_BREAK)
+ elif k==SK_WHILE: _emit_while(g,sid,st,si)
+ elif k==SK_FOR_RANGE: _emit_for_range(g,st,si)
+ elif k==SK_FOR_ITER: _emit_for_iter(g,st,si)
 
 _emit_assign(g *RGen, sid uint, st Stmt, si StmtInfo):
  te = g.sm.ctx.exprs[st.a]

@@ -1,0 +1,50 @@
+/// Shared statement order, initialization and cleanup for both RISC-V widths.
+import ast.*;import tys.*;import rv_common.*
+
+pkg emit(g *RGen,sid uint) uses alloc mem:
+ m=g.tcur;st=g.sm.ctx.stmts[sid];si=g.sm.sinfo[sid];k=st.kind
+ id=si.var_id;ty=si.var_ty;wide=g.a.rv64
+ if k==SK_DECL:
+  lo=g.loc_off[id];sc=is_scalar(g.sm,ty);pr=if id<g.loc_reg.len: g.loc_reg[id] else: 0
+  if st.b!=NO:
+   if !sc||pr==0||!(if wide: rv64_opt.try_emit_to(g,st.b,pr,ty) else: rv32_opt.try_emit_to32(g,st.b,pr,ty)):
+    dst=if sc: 0 else: lo
+    if wide: rv64_expr.emit_coerce(g,st.b,ty,dst) else: rv32_expr.emit_coerce(g,st.b,ty,dst)
+    if sc: st_loc(g,id,ty)
+  elif !sc: emit_zero_fp(g,lo,g.sm.ty_size(ty))
+  elif is_pair(g,ty): st64_fp(g,ZERO,ZERO,lo)
+  else: st_loc_from(g,ZERO,id,ty)
+  push_imp(g,id,st.b!=NO)
+ elif k in SK_EXPR,SK_WITH,SK_USE:
+  if k==SK_EXPR||id!=NO:
+   sc=k!=SK_EXPR&&is_scalar(g.sm,ty);dst=if k==SK_EXPR||sc: 0 else: g.loc_off[id]
+   if wide: rv64_expr.emit_val(g,st.a,dst) else: rv32_expr.emit_val(g,st.a,dst)
+   if sc: st_loc(g,id,ty)
+  if k==SK_USE {emit_stmt_acts(g,sid);g.clean.push(Cleanup{is_use=true is_ptr=si.flag lid=id cfid=si.extra})}
+ elif k==SK_INCDEC:
+  tt=g.sm.einfo[st.a].ty;pr=rv_reg.pinned_of(g,st.a);pair=is_pair(g,tt);inc=if st.flag: 1 else: -1
+  if pr!=0&&!pair {g.a.addi(pr,pr,inc);norm_reg(g,pr,tt)}
+  else:
+   if wide: rv64_expr.emit_addr(g,st.a) else: rv32_expr.emit_addr(g,st.a)
+   if pair:
+    g.a.load64(T0,T1,A0,0)
+    if st.flag {g.a.addi(T0,T0,1);g.a.seqz(T2,T0);g.a.add(T1,T1,T2)}
+    else {g.a.seqz(T2,T0);g.a.addi(T0,T0,-1);g.a.sub(T1,T1,T2)}
+    g.a.store64(T0,T1,A0,0)
+   else {ld_sc_addr(g,T0,A0,tt);g.a.addi(T0,T0,inc);norm_reg(g,T0,tt);st_sc_addr(g,T0,A0,tt)}
+  emit_stmt_acts(g,sid)
+ elif k==SK_DEFER {emit_stmt_acts(g,sid);g.clean.push(Cleanup{s=st.a n=st.b cfid=NO})}
+ elif k==SK_UNPACK: rv_unpack.emit(g,sid,st,si)
+ elif k==SK_IF {if wide: rv64_stmt.emit_if_val(g,st.a,0,T_VOID) else: rv32_stmt.emit_if_val(g,st.a,0,T_VOID)}
+ elif k==SK_TRUST {if wide: rv64_stmt.emit_block(g,st.a,st.b) else: rv32_stmt.emit_block(g,st.a,st.b)}
+ elif k==SK_MATCH:
+  if wide: rv64_stmt.emit_match_val(g,st.a,st.b,st.c,0,T_VOID)
+  else: rv32_stmt.emit_match_val(g,st.a,st.b,st.c,0,T_VOID)
+ elif k==SK_GUARD:
+  use skip=vec.with_cap<uint>(4)
+  if wide {rv64_opt.emit_br_list(g,st.a,true,&skip);rv64_stmt.control(g,sid,st,si)}
+  else {rv32_opt.emit_br_list32(g,st.a,true,&skip);rv32_stmt.control(g,sid,st,si)}
+  for j in skip: g.a.patch_j_here(j)
+ elif wide: rv64_stmt.control(g,sid,st,si)
+ else: rv32_stmt.control(g,sid,st,si)
+ reset_tmp(g,m)
