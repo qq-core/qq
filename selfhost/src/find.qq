@@ -1,7 +1,7 @@
 /// Standard library listings and lexical search with optional session reuse.
 import cli_find_output: Hit,offer_builtin,render
 import ast.*; import cli_aux.*; import pool.*; import sigs.*
-import cli_find_term: Term,phrase_len,search_term
+import cli_find_term: Term,prefixes,search_term
 
 const LIMIT=20
 
@@ -168,103 +168,26 @@ modules(sp *Pool,sdir str) Vec<str>!io uses alloc io mem:
  sort_strs(&paths)
  paths
 
-_boundary(ch byte) bool: !('a'<=(ch|32)<='z'||str.is_digit(ch))
-
-// Prefixes start at a word boundary, including after '_' or '.'.
-_prefix(s,q str,whole bool=false) bool:
- if q.len>s.len: return false
- // All terms are nonempty. The exact comparison below distinguishes punctuation.
- first=q[0]|32
- for i..s.len-q.len+1:
-  if (s[i]|32)!=first: continue
-  if i>0 && !_boundary(s[i-1]): continue
-  end=i+q.len
-  if whole && end<s.len && !_boundary(s[end]): continue
-  if str.eq_ignore_ascii(s[i..i+q.len],q): return true
- false
-
-// Reject only impossible prefixes. Collisions still go through the full scorer.
-_pair(a,b byte) uint: 1<<((((a|32) as uint)*17+((b|32) as uint))&63)
-
-_prefixes(s str) uint:
- if s.len<2: return 0
- mask=_pair(s[0],s[1])
- for i in 1..s.len-1:
-  if _boundary(s[i-1]): mask|=_pair(s[i],s[i+1])
- mask
-
-// Long-form search words can stand for complete identifier components.
-_abbr(q str) str:
- if str.eq_ignore_ascii(q,"buffer"): return "buf"
- if str.eq_ignore_ascii(q,"string"): return "str"
- if str.eq_ignore_ascii(q,"vector"): return "vec"
- if str.eq_ignore_ascii(q,"source"): return "src"
- if str.eq_ignore_ascii(q,"output"): return "out"
- if str.eq_ignore_ascii(q,"destination"): return "dst"
- ""
-
-_score(terms const *Vec<Term>,mod,leaf,name,full,sig,docs str,callable bool) uint:
- score=0; weak=false
- for t in *terms:
-  q=t.text
-  if t.call:
-   if !callable||(t.member&&name.len==leaf.len): return 0
-   short_match=!t.qualified&&(str.eq_ignore_ascii(leaf,q)||str.eq_ignore_ascii(name,q))
-   if !short_match&&!str.eq_ignore_ascii(full,q): return 0
-   score+=if full==q||(short_match&&(leaf==q||name==q)): 12 else: 11
-   continue
-  if str.eq_ignore_ascii(leaf,q)||str.eq_ignore_ascii(name,q)||str.eq_ignore_ascii(full,q):
-   score+=if leaf==q||name==q||full==q: 12 else: 11
-  elif _prefix(name,q): score+=6
-  elif _prefix(full,q):
-   // A module prefix is stronger when the docs also name that module.
-   if _prefix(mod,q) && _prefix(docs,mod,true): score+=5
-   elif str.eq_ignore_ascii(mod,q): score+=4
-   else: score+=2
-  elif _prefix(sig,q): score+=2
-  elif _prefix(docs,q):
-   score+=if mod=="fs" && name.len==leaf.len && str.eq_ignore_ascii(q,"file"): 8 else: 1
-  else:
-   a=_abbr(q)
-   if a.len==0: return 0
-   weak=true
-   if str.eq_ignore_ascii(mod,a) || _prefix(name,a,true): score+=3
-   elif _prefix(sig,a,true) || (a=="dst" && _prefix(sig,"out",true)): score++
-   else: return 0
- if weak: return score
- // Give a complete phrase in the docs the same weight as matching every term in the signature.
- if terms.len>1&&score<2*terms.len:
-  for i..docs.len:
-   if i>0&&!_boundary(docs[i-1]): continue
-   if n=phrase_len(docs[i..],terms):
-    if i+n==docs.len||_boundary(docs[i+n]) {score=2*terms.len;break}
- // Twelve points per term is the maximum. Literal hits always rank first.
- score+12*terms.len
-
 // Strict insertion keeps equal scores in module and source order.
 _offer(r Row,terms const *Vec<Term>,hits *Vec<Hit>,total *uint,limit uint,sp *Pool) uses alloc:
  mod=r.full[..r.mod_n]
  name=r.full[r.mod_n+1..]
  leaf=if r.fn_leaf_n==0: name else: name[name.len-r.fn_leaf_n..]
- score=_score(terms,mod,leaf,name,r.full,r.sig,r.docs,r.fn_leaf_n!=0)
+ anchor=NO
+ score=cli_find_term.score(terms,mod,leaf,name,r.full,r.sig,r.docs,r.fn_leaf_n!=0,&anchor)
  if score==0: return
  *total=*total+1
  if limit!=NO && hits.len==limit && hits[limit-1].score>=score: return
  if limit==NO || hits.len<limit: hits.push(Hit{})
  j=hits.len-1
  while j>0&&hits[j-1].score<score { hits[j]=hits[j-1]; j-- }
- hits[j]=Hit{score r.line sp.dup(mod) sp.dup(name) sp.dup(r.sig) sp.dup(r.errs)}
+ hits[j]=Hit{score r.line sp.dup(mod) sp.dup(name) sp.dup(r.sig) sp.dup(r.errs)
+  cli_find_output.excerpt(r.docs,anchor,sp)}
 
 Index.search_to(terms const *Vec<Term>,sp *Pool,as_json bool,out *Buf,show_all bool=false,include_builtin bool=true) bool uses alloc:
  hits=vec.new<Hit>(); total=0; limit=if show_all: NO else: LIMIT
  if include_builtin: offer_builtin(terms,&hits,&total,sp)
- needed=0
- for t in *terms:
-  q=t.text
-  if q.len<2: continue
-  // Only require the pair when every accepted spelling shares it.
-  a=if t.call: "" else: _abbr(q)
-  if a.len==0 || (a.len>=2 && str.eq_ignore_ascii(q[..2],a[..2])): needed|=_pair(q[0],q[1])
+ needed=cli_find_term.required_pairs(terms)
  for i..rows.len:
   if (rows[i].prefixes&needed)==needed: _offer(rows[i],terms,&hits,&total,limit,sp)
  render(&hits,total,as_json,out)
@@ -280,7 +203,7 @@ pkg struct Results:
 
 pkg Index.add(r Row,result *Results,terms const *Vec<Term>,sp *Pool) uses alloc:
  if result.keep:
-  mask=_prefixes(r.full)|_prefixes(r.sig)|_prefixes(r.docs)
+  mask=prefixes(r.full)|prefixes(r.sig)|prefixes(r.docs)
   rows.push(Row{r.line r.mod_n r.fn_leaf_n wp.dup(r.full) wp.dup(r.sig) wp.dup(r.docs) wp.dup(r.errs) mask})
  else: _offer(r,terms,&result.hits,&result.total,result.limit,sp)
 

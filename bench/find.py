@@ -116,8 +116,12 @@ pkg Box.hidden() uint: HIDDEN
     rows = run("find", "Box.pack", "--json")
     assert [(r["mod"], r["name"]) for r in rows] == [
         ("a", "Box.pack"), ("z", "Box.pack"), ("a", "Box.pack_more"), ("z", "Box.pack_more")]
-    assert rows[:2] == run("find", "--json", "cHUnk borrowed", "str")
-    assert [rows[0]] == run("find", "a.BOX.pack", "view", "--json")
+    borrowed = run("find", "--json", "cHUnk borrowed", "str")
+    if borrowed != [dict(row, context="Encode chunks") for row in rows[:2]]:
+        raise AssertionError(borrowed)
+    view = run("find", "a.BOX.pack", "view", "--json")
+    if view != [dict(rows[0], context="into a borrowed view.")]:
+        raise AssertionError(view)
     assert rows[0]["line"] == 5 and rows[0]["sig"] == "Box.pack(x str) uint", rows[0]
     label = r'"雪 \"item\"\n"'
     bridge = "extern bridge(use: int, left, right byte, with) int"
@@ -168,7 +172,11 @@ pkg Box.hidden() uint: HIDDEN
     std = ROOT / "std"
     real = run("find", "Buf.push", "--json", std=std)
     assert 1 <= len(real) <= 20 and real[0]["name"] == "Buf.push"
-    assert [f"std/{r['mod']}.qq:{r['line']} {r['sig']}" for r in real] == run("find", "Buf.push", std=std).splitlines()
+    text = [f"std/{r['mod']}.qq:{r['line']} {r['sig']}" + (f"  {r['context']}" if "context" in r else "")
+            for r in real]
+    actual = run("find", "Buf.push", std=std).splitlines()
+    if actual != text:
+        raise AssertionError(actual)
     sigs = run("std", "str", std=std).splitlines()
     assert all(any(line.startswith(f"{r['sig']}:{r['line']}") for line in sigs) for r in real if r["mod"] == "str"), sigs
     assert sigs[1].startswith("/// String inspection"), sigs[:3]
@@ -283,16 +291,22 @@ pkg Box.hidden() uint: HIDDEN
         saved = path.stat()
         path.write_text(path.read_text().replace("chunks", "slices"))
         os.utime(path, ns=(saved.st_atime_ns, saved.st_mtime_ns))
-        assert same(query, "find chunk", "find slices")["out"] == [rows[0]]
+
+        def check_slices(*requests):
+            hits = same(query, *requests)["out"]
+            if hits != [dict(rows[0], context="Encode slices")]:
+                raise AssertionError(hits)
+
+        check_slices("find chunk", "find slices")
         extra = wd / "extra.qq"
         extra.mkdir()
-        assert same(query, "find slices")["out"] == [rows[0]]
+        check_slices("find slices")
         extra.rmdir()
         extra.write_text("slices() uint: 42\n")
         assert same(query, "find slices")["out"][0]["mod"] == "extra"
         extra.unlink()
         extra.symlink_to(path)
-        assert same(query, "find slices")["out"] == [rows[0]]
+        check_slices("find slices")
         extra.unlink()
         extra.write_text("oops(\n")
         assert not same(query, "find pack")["ok"]

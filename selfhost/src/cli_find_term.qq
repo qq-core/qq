@@ -1,4 +1,6 @@
-// Recognize a written call as a symbol query without an arity constraint.
+/// Parse search terms and rank lexical matches.
+import ast: NO
+
 pkg struct Term: text str,call,member,qualified bool
 
 _call_name(s str,member bool) bool:
@@ -20,7 +22,7 @@ pkg search_term(s str) Term:
   if _call_name(name,member): return Term{name true member qualified}
  Term{text=q =qualified}
 
-pkg phrase_len(s str,terms const *Vec<Term>) ?uint:
+_phrase_len(s str,terms const *Vec<Term>) ?uint:
  rest=s
  for i,t in *terms:
   if i>0:
@@ -30,3 +32,90 @@ pkg phrase_len(s str,terms const *Vec<Term>) ?uint:
   if rest.len<q.len||!str.eq_ignore_ascii(rest[..q.len],q): return none
   rest=rest[q.len..]
  s.len-rest.len
+
+// Word boundaries, common spellings and phrase ranking for SDK search.
+_boundary(ch byte) bool: !('a'<=(ch|32)<='z'||str.is_digit(ch))
+
+// Prefixes start at a word boundary, including after '_' or '.'.
+_prefix_at(s,q str,whole bool=false) ?uint:
+ if q.len>s.len: return none
+ // All terms are nonempty. The exact comparison below distinguishes punctuation.
+ first=q[0]|32
+ for i..s.len-q.len+1:
+  if (s[i]|32)!=first: continue
+  if i>0&&!_boundary(s[i-1]): continue
+  end=i+q.len
+  if whole&&end<s.len&&!_boundary(s[end]): continue
+  if str.eq_ignore_ascii(s[i..i+q.len],q): return i
+ none
+
+_prefix(s,q str,whole bool=false) bool: _prefix_at(s,q,whole)!=none
+
+// Reject only impossible prefixes. Collisions still go through the full scorer.
+_pair(a,b byte) uint: 1<<((((a|32) as uint)*17+((b|32) as uint))&63)
+
+pkg prefixes(s str) uint:
+ if s.len<2: return 0
+ mask=_pair(s[0],s[1])
+ for i in 1..s.len-1:
+  if _boundary(s[i-1]): mask|=_pair(s[i],s[i+1])
+ mask
+
+// Long-form search words can stand for complete identifier components.
+_abbr(q str) str:
+ if str.eq_ignore_ascii(q,"buffer"): return "buf"
+ if str.eq_ignore_ascii(q,"string"): return "str"
+ if str.eq_ignore_ascii(q,"vector"): return "vec"
+ if str.eq_ignore_ascii(q,"source"): return "src"
+ if str.eq_ignore_ascii(q,"output"): return "out"
+ if str.eq_ignore_ascii(q,"destination"): return "dst"
+ ""
+
+pkg score(terms const *Vec<Term>,mod,leaf,name,full,sig,docs str,callable bool,anchor *uint) uint:
+ score=0;weak=false
+ for t in *terms:
+  q=t.text
+  if t.call:
+   if !callable||(t.member&&name.len==leaf.len): return 0
+   short_match=!t.qualified&&(str.eq_ignore_ascii(leaf,q)||str.eq_ignore_ascii(name,q))
+   if !short_match&&!str.eq_ignore_ascii(full,q): return 0
+   score+=if full==q||(short_match&&(leaf==q||name==q)): 12 else: 11
+   continue
+  if str.eq_ignore_ascii(leaf,q)||str.eq_ignore_ascii(name,q)||str.eq_ignore_ascii(full,q):
+   score+=if leaf==q||name==q||full==q: 12 else: 11
+  elif _prefix(name,q): score+=6
+  elif _prefix(full,q):
+   // A module prefix is stronger when the docs also name that module.
+   if _prefix(mod,q)&&_prefix(docs,mod,true): score+=5
+   elif str.eq_ignore_ascii(mod,q): score+=4
+   else: score+=2
+  elif _prefix(sig,q): score+=2
+  elif at=_prefix_at(docs,q):
+   if *anchor==NO: *anchor=at
+   score+=if mod=="fs"&&name.len==leaf.len&&str.eq_ignore_ascii(q,"file"): 8 else: 1
+  else:
+   a=_abbr(q)
+   if a.len==0: return 0
+   weak=true
+   if str.eq_ignore_ascii(mod,a)||_prefix(name,a,true): score+=3
+   elif _prefix(sig,a,true)||(a=="dst"&&_prefix(sig,"out",true)): score++
+   else: return 0
+ if weak: return score
+ // Give a complete phrase in the docs the same weight as matching every term in the signature.
+ if terms.len>1&&score<2*terms.len:
+  for i..docs.len:
+   if i>0&&!_boundary(docs[i-1]): continue
+   if n=_phrase_len(docs[i..],terms):
+    if i+n==docs.len||_boundary(docs[i+n]) {score=2*terms.len;*anchor=i;break}
+ // Twelve points per term is the maximum. Literal hits always rank first.
+ score+12*terms.len
+
+pkg required_pairs(terms const *Vec<Term>) uint:
+ needed=0
+ for t in *terms:
+  q=t.text
+  if q.len<2: continue
+  // Only require the pair when every accepted spelling shares it.
+  a=if t.call: "" else: _abbr(q)
+  if a.len==0||(a.len>=2&&str.eq_ignore_ascii(q[..2],a[..2])): needed|=_pair(q[0],q[1])
+ needed

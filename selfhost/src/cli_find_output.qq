@@ -4,7 +4,33 @@ import cli_find_term: Term
 import doc_builtin;import lsp_builtins;import pool.*
 import sigs: push_jstr
 
-pkg struct Hit: score,line uint,mod,name,sig,errs str
+pkg struct Hit: score,line uint,mod,name,sig,errs,context str
+
+// Reserve up to eight bytes for ellipses around the excerpt.
+const EXCERPT_BYTES=112
+const LEADING_BYTES=32
+
+_break(s str,i uint) bool:
+ b=s[i]
+ b=='\n'||(b in '.','!','?'&&(i+1==s.len||str.is_space(s[i+1])))
+
+pkg excerpt(docs str,anchor uint,sp *Pool) str uses alloc:
+ if anchor>=docs.len: return ""
+ start=anchor
+ while start>0&&anchor-start<=EXCERPT_BYTES&&!_break(docs,start-1): start--
+ end=anchor
+ while end<docs.len&&end-anchor<=EXCERPT_BYTES&&!_break(docs,end): end++
+ if end<docs.len&&_break(docs,end)&&docs[end]!='\n': end++
+ if end-start<=EXCERPT_BYTES: return sp.dup(str.trim(docs[start..end]))
+ left=if anchor-start>LEADING_BYTES: anchor-LEADING_BYTES else: start
+ while (docs[left]&0xc0)==0x80: left--
+ right=if end-left>EXCERPT_BYTES: left+EXCERPT_BYTES else: end
+ while right<end&&(docs[right]&0xc0)==0x80: right--
+ use text=Buf{}
+ if left>start: text.push("... ")
+ text.push(str.trim(docs[left..right]))
+ if right<end: text.push(" ...")
+ sp.dup(text.as_str())
 
 pkg offer_builtin(terms const *Vec<Term>,hits *Vec<Hit>,total *uint,sp *Pool) uses alloc:
  if terms.len!=1: return
@@ -39,10 +65,15 @@ pkg render(hits const *Vec<Hit>,total uint,json bool,sb *Buf) uses alloc:
   if json:
    if i!=0: sb.push_byte(',')
    sb.push("{\"mod\":");push_jstr(sb,h.mod);sb.push(",\"name\":");push_jstr(sb,h.name)
-   sb.push(f",\"line\":{h.line},\"sig\":");push_jstr(sb,h.sig);sb.push(h.errs);sb.push_byte('}')
+   sb.push(f",\"line\":{h.line},\"sig\":")
+   push_jstr(sb,h.sig);sb.push(h.errs)
+   if h.context.len>0 {sb.push(",\"context\":");push_jstr(sb,h.context)}
+   sb.push_byte('}')
   else:
    sb.push("std/");sb.push(h.mod);sb.push(f".qq:{h.line} ")
-   sb.push(h.sig);sb.push_byte('\n')
+   sb.push(h.sig)
+   if h.context.len>0 {sb.push("  ");push_term_esc(sb,h.context)}
+   sb.push_byte('\n')
  if json: sb.push_byte(']')
  elif total>hits.len:
   sb.push(f"... (+{total-hits.len} more of {total}, use --all or narrow query)\n")

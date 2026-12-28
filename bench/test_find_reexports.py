@@ -13,7 +13,7 @@ from test_introspection import run
 
 
 LEAF = """type Fault = missing | rejected
-/// Restore a stored ticket.
+/// Looks up an archived request. Restore a stored ticket.
 read(id uint) uint!Fault uses io:
  if id==0: fail missing
  id
@@ -41,7 +41,9 @@ def write_sdk(sdk):
     (sdk / "_leaf.qq").write_text(LEAF, encoding="utf-8")
     (sdk / "local.qq").write_text(
         "struct Window:\n /// Visible window rows.\n height uint\n"
-        "struct _Concealed: hidden uint\npkg struct Restricted: hidden uint\n",
+        "struct _Concealed: hidden uint\npkg struct Restricted: hidden uint\n"
+        f'/// {"é" * 80} shared "bell"\t{"猫" * 80}\n'
+        "chime() uint: 4\n",
         encoding="utf-8",
     )
     for item in ("left", "right"):
@@ -64,7 +66,8 @@ def write_sdk(sdk):
 
 def checked(exe, sdk, *args):
     p = run(exe, sdk, *args)
-    assert p.returncode == 0 and not p.stderr, (args, p)
+    if p.returncode != 0 or p.stderr:
+        raise AssertionError((args, p))
     return p.stdout
 
 
@@ -98,12 +101,35 @@ def check(qq, qqc, root):
         assert rows[queries[0]][0]["errs"] == ["missing", "rejected"], rows
         assert rows[queries[3]][0]["sig"] == "Ticket<T>.value T", rows
         assert rows[queries[4]][0]["sig"] == "Window.height uint", rows
-        assert find(exe, sdk, "ticket payload") == rows[queries[3]]
-        assert find(exe, sdk, "visible window rows") == rows[queries[4]]
+        excerpts = (
+            ("ticket payload", queries[3], "Payload of the ticket."),
+            ("visible window rows", queries[4], "Visible window rows."),
+            ("stored ticket", queries[0], "Restore a stored ticket."),
+        )
+        for term, spelling, excerpt in excerpts:
+            expected_hit = [dict(rows[spelling][0], context=excerpt)]
+            result = find(exe, sdk, term)
+            if "context" in rows[spelling][0] or result != expected_hit:
+                raise AssertionError((spelling, term, result, rows[spelling]))
+        bell, = find(exe, sdk, "bell")
+        snippet = bell["context"]
+        if not (snippet.startswith("... ") and ' shared "bell"\t' in snippet
+                and snippet.endswith(" ...") and len(snippet.encode()) <= 120):
+            raise AssertionError(snippet)
+        terminal = checked(exe, sdk, "find", "bell")
+        if len(terminal.splitlines()) != 1 or "\t" in terminal or r'"bell"\t' not in terminal:
+            raise AssertionError(terminal)
+        batch = find(exe, sdk, "bell,stored ticket")
+        if batch != [{"query": term, "hits": find(exe, sdk, term)} for term in ("bell", "stored ticket")]:
+            raise AssertionError(batch)
         assert find(exe, sdk, ",".join(queries)) == [
             {"query": q, "hits": rows[q]} for q in queries
         ]
-        assert "std/facade.qq:2 read(" in checked(exe, sdk, "find", "stored ticket")
+        text = checked(exe, sdk, "find", "stored ticket")
+        if len(text.splitlines()) != 1 or not (
+            text.startswith("std/facade.qq:2 read(") and text.endswith("  Restore a stored ticket.\n")
+        ):
+            raise AssertionError(text)
         assert [h["mod"] for h in find(exe, sdk, "read()")] == ["facade"]
         for query in (
             "spare()", "internal()", "absent", "empty", "facade.Ticket._private", "clash.read()",
@@ -117,10 +143,18 @@ def check(qq, qqc, root):
     with session(qq, root, std=sdk) as query:
         for q in queries:
             assert same(query, "find " + q)["out"] == rows[q]
+        term = "stored ticket"
+        before = same(query, "find " + term)["out"]
+        if before != find(qq, sdk, term):
+            raise AssertionError(before)
         path = sdk / "_leaf.qq"
-        updated = LEAF.replace("rejected", "timeoutx").replace("<T>", "<U>").replace("value T", "value U").replace(" T:", " U:")
+        updated = LEAF.replace("rejected", "timeoutx").replace("<T>", "<U>")
+        updated = updated.replace("value T", "value U").replace(" T:", " U:").replace("Restore", "Recover")
         assert len(LEAF) == len(updated)
         path.write_text(updated, encoding="utf-8")
+        changed, = same(query, "find " + term)["out"]
+        if changed["context"] != "Recover a stored ticket.":
+            raise AssertionError(changed)
         read = same(query, "find facade.read()")["out"][0]
         assert read["errs"] == ["missing", "timeoutx"], read
         field, = same(query, "find " + queries[3])["out"]
