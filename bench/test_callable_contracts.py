@@ -328,7 +328,7 @@ def main():
     args = parser.parse_args()
     compilers = (args.qqc.resolve(), args.qq.resolve())
     with tempfile.TemporaryDirectory(prefix="qq-callable-contracts-") as tmp:
-        source = Path(tmp) / "main.qq"
+        source = Path(tmp).resolve() / "main.qq"
         source.write_text(SIGNATURES, encoding="utf-8")
         for exe in compilers:
             signatures(exe, source)
