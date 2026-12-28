@@ -129,9 +129,9 @@ pkg emit_slice(g *XGen, eid uint, ex Expr, ty, dst uint) uses alloc mem:
  ld64_fp(g, RDX, ps); g.a.mov_rr(R8, RAX)
  if ex.b != NO:
   g.a.sub(R8, RCX); esz = g.sm.ty_size(g.sm.elem_ty(ty))
-  if esz == 1: g.a.add(RDX, RCX)
-  elif esz in 2,4,8: g.a.lea_idx(RDX, RDX, RCX, ctz64(esz), 0)
-  elif esz != 0 { g.a.mov_rr(R9, RCX); if (esz & (esz - 1)) == 0 { g.a.shl_i(R9, ctz64(esz)) } else { g.a.mov_ri64(RAX, esz); g.a.imul(R9, RAX) }; g.a.add(RDX, R9) }
+  sc=x64_expr.index_scale(&g.a,RCX,RAX,esz)
+  if sc!=0: g.a.lea_idx(RDX,RDX,RCX,sc,0)
+  elif esz!=0: g.a.add(RDX,RCX)
  fp_addr(g, RAX, d); g.a.store(RAX, 0, RDX, 8); g.a.store(RAX, 8, R8, 8)
 
 _emit_catch_bind(g *XGen, ai, es uint) uses alloc mem:

@@ -116,18 +116,19 @@ pkg emit_index(g *XGen, eid uint, ex Expr, esz uint) (uint,uint,uint) uses alloc
   if bty.kind == tys.K_ARRAY: g.a.mov_ri64(R8, bty.b)
   g.a.cmp(RAX, R8)
   if ex.flag: skip = g.a.jcc_rel32(CC_AE) else: trap_if(g, CC_AE, 5, x64_bt.INDEX, eid)
- if esz <= 1: return (base,0,skip)
+ (base,index_scale(&g.a,RAX,R8,esz),skip)
+
+// Leave the power of two to SIB when the odd factor fits one LEA.
+pkg index_scale(a *Asm,r,tmp,esz uint) uint uses alloc:
+ if esz <=1: return 0
  sc = ctz64(esz); odd = esz >> sc
- if sc <= 3:
-  if odd == 1: return (base,sc,skip)
-  // Form 3, 5 or 9 times the index and leave the power of two to SIB.
-  if odd in 3,5,9:
-   g.a.lea_idx(RAX, RAX, RAX, ctz64(odd - 1), 0)
-   return (base,sc,skip)
- if odd == 1: g.a.shl_i(RAX, sc)
- elif x64_opt.fits_i32(esz): g.a.imul_i(RAX, RAX, esz as int)
- else { g.a.mov_ri64(R8, esz); g.a.imul(RAX, R8) }
- (base,0,skip)
+ if sc <=3&&(odd in 1,3,5,9):
+  if odd!=1: a.lea_idx(r,r,r,ctz64(odd - 1),0)
+  return sc
+ if odd==1: a.shl_i(r,sc)
+ elif x64_opt.fits_i32(esz): a.imul_i(r,r,esz as int)
+ else {a.mov_ri64(tmp,esz);a.imul(r,tmp)}
+ 0
 
 pkg emit_idx_addr(g *XGen, eid uint, ex Expr, esz uint) uint uses alloc mem:
  // Reuse the load planner for addresses too. A checked optional index needs its own miss edge.

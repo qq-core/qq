@@ -423,9 +423,7 @@ _emit_for_iter(g *XGen, st Stmt, si tys.StmtInfo):
  disp int = 0
  if ptr != 0: base = ptr
  elif sp_lid != NO { pr = g.loc_reg[g.sp_ptr[sp_lid]]; if pr != 0 { base = pr } else { ld64_fp(g, RCX, g.loc_off[g.sp_ptr[sp_lid]]) } }
- elif fixed && scaled:
-  base = RBP
-  disp = 0 - (islot as int)
+ elif fixed&&(scaled||g.a.fn_raw_rbp) {base=RBP;disp=0 - (islot as int)}
  elif fixed: fp_addr(g, RCX, islot)
  else: ld64_fp(g, RCX, islot)
  if is_scalar(g.sm, si.var_ty) && scaled:
@@ -435,9 +433,9 @@ _emit_for_iter(g *XGen, st Stmt, si tys.StmtInfo):
   else: g.a.load_idx(dst, base, ixr, sc, disp, esz)
   if vr == 0: st_loc(g, RAX, si.var_id, si.var_ty)
  else:
-  if ptr != 0: g.a.mov_rr(RAX, ptr)
+  if ptr!=0||esz==0: g.a.lea(RAX,base,disp)
   elif scaled: g.a.lea_idx(RAX, base, ixr, ctz64(esz), disp)
-  else { if ixr != RAX: g.a.mov_rr(RAX, ixr); g.a.mov_ri64(R8, esz); g.a.imul(RAX, R8); g.a.add(RAX, base) }
+  else {g.a.mov_rr(RAX,ixr);sc=x64_expr.index_scale(&g.a,RAX,R10,esz);g.a.lea_idx(RAX,base,RAX,sc,disp)}
   if is_scalar(g.sm, si.var_ty) { ld_scalar(g, RAX, RAX, si.var_ty); st_loc(g, RAX, si.var_id, si.var_ty) }
   else { fp_addr(g, R10, g.loc_off[si.var_id]); emit_copy(g, RAX, esz) }
  _emit_for_body(g, st, st.b)
