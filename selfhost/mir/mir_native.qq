@@ -112,6 +112,12 @@ Function<T>.product(dst uint,s Step,add uint,k ?uint,op uint,dead bool) bool use
  if dst>=regs: held=dst
  true
 
+Function<T>.low_extract(dst,src,first,width uint,dead bool) uses alloc:
+ x=left(src,dst,dead)
+ r=if dst<regs: cpu.reg(dst) else: cpu.tmp(0)
+ cpu.low_extract(r,x,first,width)
+ if dst>=regs: held=dst
+
 Function<T>.shifted(op,dst,left,src,n uint,right bool) bool uses alloc:
  if held!=ABSENT||left>=regs||src>=regs: return false
  r=if dst<regs: cpu.reg(dst) else: cpu.tmp(0)

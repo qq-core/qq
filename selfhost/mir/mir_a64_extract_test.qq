@@ -1,0 +1,43 @@
+import ast;import chk;import lex;import prs;import tys
+import a64_asm as arm;import mir_a64
+
+struct Arm: sm const *tys.Sema,a arm.Asm,release,unchecked,has_trap bool
+Arm.close() uses alloc: a.close()
+
+_field(w word) bool: (w&0xfffffc00)==0xd34c4000
+
+test "AArch64 extracts a low field from a single-use logical shift":
+ src=r"field(x uint) uint: (x>>12)&31
+top(x uint) uint: (x>>124)&65535
+residue(x uint) uint: (x>>7)%256
+shared(x uint) uint:
+ n=x>>12
+ (n&31)^(n<<11)
+forward(x uint,b bool) uint:
+ n=x>>12
+ m=n&31
+ if b: m^n else: m
+sparse(x uint) uint: (x>>12)&21
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="extract.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"extract",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ for fid in 0..3:
+  use a=Arm{sm=&sm release=true}
+  assert(mir_a64.typed(&a,fid))
+  assert(a.a.words.len==2&&a.a.fixups.len==0)
+  expect=if fid==0: 0xd34c4000 elif fid==1: 0xd37cfc00 else: 0xd3473800
+  assert((a.a.words[0] as uint)==expect&&a.a.words[1]==0xd65f03c0)
+ for fid in 3..6:
+  use a=Arm{sm=&sm release=true}
+  assert(mir_a64.typed(&a,fid))
+  assert(a.a.words.len>2)
+  for w in a.a.words: assert(!_field(w))
+ use spill=Arm{sm=&sm release=true}
+ assert(mir_a64.typed(&spill,0,regs=0))
+ folded=0
+ for w in spill.a.words: if _field(w): folded++
+ assert(folded==1)

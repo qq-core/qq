@@ -164,6 +164,24 @@ _shift<T>(g *T,id uint,consumer Inst,s,t Step,k ?uint,right bool) bool uses allo
  if other==ABSENT||other==s.dst: return false
  g.shifted(op,t.dst,other,s.x,n,right)
 
+// A single-use shift and its low mask can share a bitfield instruction.
+_low_extract<T>(g *T,m const *Mir,p const *Plan,order const *Layout,id,end,first uint,dead bool) uint uses alloc:
+ if id+1>=end: return 0
+ next=id+1
+ mask=m.code[next]
+ if p.steps[next].save!=ABSENT: return 0
+ width=mask.y
+ if mask.op==LIT:
+  if next+1>=end||order.last[next]!=next+1||mask.x==0||(mask.x&(mask.x+1))!=0: return 0
+  op=m.code[next+1]
+  if op.op!=ast.BO_AND||!((op.x==id&&op.y==next)||(op.y==id&&op.x==next)): return 0
+  width=popcnt(mask.x);next++
+ elif mask.op!=LOW_BITS||mask.x!=id||width==0: return 0
+ s=p.steps[next]
+ if order.last[id]!=next||s.save!=ABSENT: return 0
+ g.low_extract(s.dst,p.steps[id].x,first,width,dead)
+ next-id
+
 // A target may replace a terminal block after allocation replay.
 struct Scalar{}
 struct Aarch64{}
@@ -276,9 +294,9 @@ _emit<T,S,W,F>(g *T,m const *Mir,p const *Plan,selector S,words W,fusion F,order
   end=if q=bit: q.first else: b.end
   // Track the last use of the previous emitted result. An inline
   // literal leaves that result pending until its consumer runs.
-  literal ?uint=none;last=ABSENT;skip=false
+  literal ?uint=none;last=ABSENT;skip=0
   for id in b.first+b.params..end:
-   if skip {skip=false;continue}
+   if skip!=0 {skip--;continue}
    s=p.steps[id]
    if s.save!=ABSENT: g.move(s.dst,s.save)
    if direct&&id+1==b.end: break
@@ -286,14 +304,17 @@ _emit<T,S,W,F>(g *T,m const *Mir,p const *Plan,selector S,words W,fusion F,order
    if v.op==LIT&&id+1<end:
     if n=right_literal(g,m,p,order,id,direct&&id+2==b.end) {literal=n;continue}
    if F.type_id==Aarch64.type_id:
+    if v.op==SHR_IMM:
+     skip=_low_extract(g,m,p,order,id,end,v.y,id==last)
+     if skip!=0 {literal=none;last=order.last[id+skip];continue}
     if (v.op in ast.BO_SHL,ast.BO_SHR,SHR_IMM)&&id+1<end&&order.last[id]==id+1:
      n=literal
      if v.op==SHR_IMM: n=v.y
      if _shift(g,id,m.code[id+1],s,p.steps[id+1],n,v.op!=ast.BO_SHL):
-      literal=none;last=order.last[id+1];skip=true;continue
+      literal=none;last=order.last[id+1];skip=1;continue
    if v.op==ast.BO_MUL&&id+1<end&&order.last[id]==id+1:
     if _product(g,id,m.code[id+1],s,p.steps[id+1],literal,last==id+1):
-     literal=none;last=order.last[id+1];skip=true;continue
+     literal=none;last=order.last[id+1];skip=1;continue
    if W.type_id!=Scalar.type_id:
     if effect(v.op):
      if !words.step(g,v,s,id==last): return false

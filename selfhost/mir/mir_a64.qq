@@ -107,6 +107,9 @@ Emit.bits(dst,x,n uint,low bool) uses alloc:
  if low: a.and_imm(dst,x,1,0,n-1)
  else: a.lsr_imm(dst,x,n)
 
+Emit.low_extract(dst,x,first,width uint) uses alloc:
+ a.emit(a64_scalar.low_extract_word(dst,x,first,width))
+
 Emit.fuse(dst,x,y,add uint,k ?uint,sub bool) bool uses alloc:
  if n=k:
   if popcnt(n)!=1: return false

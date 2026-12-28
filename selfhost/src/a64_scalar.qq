@@ -17,6 +17,11 @@ shifted_enc(op uint) uint:
  elif op==BO_XOR: 0xca000000
  else: 0
 
+// UBFM cannot extract past the most significant source bit.
+low_extract_word(dst,x,first,width uint) uint:
+ last=if first+width<64: first+width-1 else: 63
+ 0xd3400000|(first<<16)|(last<<10)|(x<<5)|dst
+
 register_enc(op uint) uint: if op==BO_MUL: 0x9b007c00 else: shifted_enc(op)
 
 // The caller guards division and normalizes narrow results. Variable
