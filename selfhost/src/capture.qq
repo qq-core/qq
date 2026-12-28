@@ -181,6 +181,7 @@ check_closure_lambda(fc *FnCtx,id uint,ex Expr,ptys_in Vec<uint>,caps_in Vec<Cap
   _=lctx.define("__env",env_pty)
   for i..ex.b {_=lctx.define(sm.ctx.lam_params[ex.a+i].name,ptys[i])}
   bt=check_block(&lctx,ex.c,ex.d,er)
+  sm=fc.sm
   rty=if er!=NO: er elif lctx.has_inf: (if bt!=T_VOID&&bt!=T_ERR: sm.unify(lctx.inf_ret,bt) else: lctx.inf_ret) else: bt
   ef=if has_ee: ee else: lctx.eff
   if !fc.in_fp||er!=NO||!infer.contains_void(sm,rty):
@@ -192,6 +193,7 @@ check_closure_lambda(fc *FnCtx,id uint,ex Expr,ptys_in Vec<uint>,caps_in Vec<Cap
  else:
   nm=pool.join_u(&sm.ctx.sp,"__clos_",sm.fns.len)
   fid=lambda.register(fc,id,ex,nm,ptys[..],er,env=env_pty)
+  sm=fc.sm
   sm.fns[fid].cap_s=cs;sm.fns[fid].cap_n=cn
   if fc.in_probe&&infer.defer_callback(fc,fid) {ptys.close();return T_VOID}
   lctx=lambda.lam_fctx(sm,fid,fc.module,fc.sub_s,fc.sub_n,false);lctx.in_inf_ret_tail=er==NO;lctx.cap_s=cs;lctx.cap_n=cn
@@ -201,6 +203,7 @@ check_closure_lambda(fc *FnCtx,id uint,ex Expr,ptys_in Vec<uint>,caps_in Vec<Cap
   rty=if er!=NO: er elif lctx.has_inf: (if bt!=T_VOID&&bt!=T_ERR: sm.unify(lctx.inf_ret,bt) else: lctx.inf_ret) else: bt
   sm.fns[fid].ret=rty;sm.fns[fid].inf_eff=lctx.eff
  fc.record_caller(fid)
+ sm=fc.sm
  f=sm.fns[fid];feff=safety_util.fn_eff(f)
  if fc.report: sm.fns[fid].closure_forbid=if has_ee: ((~ee)&EFF_ENF) as half else: 0
  if slot==NO&&fc.report&&(f.fallible||f.err_n > 0):
