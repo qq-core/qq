@@ -15,18 +15,8 @@ _decl(sm const *Sema,root,mi uint,nm str,pk uint) ?Location:
  ctx const *Ctx=sm.ctx;mi=sm.exports.owner(mi,nm)
  if mi>=ctx.mods.len||imports.hidden(ctx,root,mi,nm): return none
  m=ctx.mods[mi]
- found=NO
- for i..m.decl_n:
-  d=ctx.decls[m.decl_s+i]
-  if d.name!=nm||d.kind==DK_TEST||(d.kind==DK_FN&&ctx.fndecls[d.a].recv.len>0): continue
-  if pk==imports.PK_CALLABLE&&!(d.kind in DK_FN,DK_EXTERN): continue
-  if pk==imports.PK_VALUE&&!(d.kind in DK_FN,DK_EXTERN,DK_CONST,DK_GLOBAL): continue
-  if pk==imports.PK_CONST&&d.kind!=DK_CONST: continue
-  if pk==imports.PK_ERRALIAS&&d.kind!=DK_ERRALIAS: continue
-  if (pk in imports.PK_TYPE,imports.PK_GTYPE)&&!(d.kind in DK_STRUCT,DK_ENUM,DK_IFACE): continue
-  if found!=NO: return none
-  found=m.decl_s+i
- if found==NO: none else: _loc(ctx,m.file,ctx.decls[found].name)
+ name=lsp_lookup.unique_decl(ctx,m,nm,pk) else return none
+ _loc(ctx,m.file,name)
 
 // Recover folded constants with the checker's lookup order.
 pkg bound_name(sm const *Sema,root uint,qual,name str,pk uint) ?Location:
@@ -58,17 +48,8 @@ pkg type_param(ctx const *Ctx,m Mod,nm str,at uint=NO) ?Location:
  ln,col=if at<ctx.exprs.len: scope.name_pos(ctx.exprs[at]) else: scope.name_pos(Expr{file=m.file s=nm})
  di=lsp_lookup.enclosing(ctx,m,ln,col)
  if di==NO: return none
- d=ctx.decls[di]
- if d.kind==DK_FN:
-  f=ctx.fndecls[d.a]
-  for i..f.tp_n:
-   if ctx.strs[f.tp_s+i]==nm: return _loc(ctx,m.file,ctx.strs[f.tp_s+i])
-  for i..f.rtp_n:
-   if ctx.strs[f.rtp_s+i]==nm: return _loc(ctx,m.file,ctx.strs[f.rtp_s+i])
- elif d.kind in DK_STRUCT,DK_ENUM:
-  for i..d.b:
-   if ctx.strs[d.a+i]==nm: return _loc(ctx,m.file,ctx.strs[d.a+i])
- none
+ name=lsp_lookup.type_parameter(ctx,ctx.decls[di],nm) else return none
+ _loc(ctx,m.file,name)
 
 _member(ctx const *Ctx,root,mi uint,nm str) ?Location:
  if mi>=ctx.mods.len||(mi!=root&&pool.is_priv(nm)): return none
@@ -156,30 +137,14 @@ _label(sm *Sema,root,callee,arg uint) ?Location:
    if mi!=NO: loc=_decl(sm,root,mi,sm.ctx.exprs[callee].s,imports.PK_CALLABLE)
   target=loc else return none
   ctx=sm.ctx;name=ctx.cargs[arg].name
-  src=ctx.files[target.file].src
-  ptr=(src.ptr as uint)+target.start
-  for d in ctx.decls:
-   if d.file!=target.file||d.name.ptr!=(ptr as *byte): continue
-   ps=NO;pn=0
-   if d.kind==DK_FN:
-    f=ctx.fndecls[d.a];ps=f.par_s;pn=f.par_n
-   elif d.kind==DK_EXTERN {ps=d.a;pn=d.b}
-   else: return none
-   for i..pn:
-    p=ctx.params[ps+i].name
-    if p!=name: continue
-    at=(p.ptr as uint)-(src.ptr as uint)
-    if at>src.len||p.len>src.len-at: return none
-    return Location{target.file at at+p.len NO}
-  return none
+  p=lsp_lookup.source_parameter(ctx,target.file,target.start,name) else return none
+  return _loc(ctx,target.file,p)
  ci=sm.einfo[callee]
  if ci.rk==RK_EXTERN:
   x=sm.externs[ci.r1]
   if imports.hidden(ctx,root,x.module,x.name): return none
-  for i..x.par_n:
-   p=ctx.params[x.ast_par_s+i].name
-   if p==name: return _loc(ctx,ctx.mods[x.module].file,p)
-  return none
+  p=lsp_lookup.parameter(ctx,x.ast_par_s,x.par_n,name) else return none
+  return _loc(ctx,ctx.mods[x.module].file,p)
  // Open and checked dependencies retain source parameter names.
  fid=NO
  if ci.rk in RK_FN,RK_FNVAL,RK_METHOD: fid=ci.r1
@@ -308,7 +273,8 @@ Search._expression(sm *Sema,root,i uint):
   base_id=e.a
   if base_id<sm.einfo.len&&i<sm.einfo.len:
    rk=sm.einfo[i].rk
-   if rk==RK_ENUM_VAL||((rk in RK_CONST,RK_CONST_STR)||lsp_lookup.generic_source(ctx,ctx.mods[root],e))&&reflect.is_any_ty_prop(e.s):
+   if (rk==RK_ENUM_VAL||((rk in RK_CONST,RK_CONST_STR)||lsp_lookup.generic_source(ctx,ctx.mods[root],e))&&
+    reflect.is_any_ty_prop(e.s)):
     _type_operand(sm,root,base_id)
   ctx=sm.ctx;e=ctx.exprs[i]
   if base_id<ctx.exprs.len:

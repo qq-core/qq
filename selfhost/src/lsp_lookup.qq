@@ -30,6 +30,54 @@ pkg variant_name(ctx const *Ctx,name str) bool:
  for v in ctx.variants: if v.name==name: return true
  false
 
+// Resolve a unique declaration by spelling and kind within the selected module.
+pkg unique_decl(ctx const *Ctx,m Mod,nm str,pk uint) ?str:
+ found=NO
+ for i..m.decl_n:
+  d=ctx.decls[m.decl_s+i]
+  if d.name!=nm||d.kind==DK_TEST||(d.kind==DK_FN&&ctx.fndecls[d.a].recv.len>0): continue
+  if pk==imports.PK_CALLABLE&&!(d.kind in DK_FN,DK_EXTERN): continue
+  if pk==imports.PK_VALUE&&!(d.kind in DK_FN,DK_EXTERN,DK_CONST,DK_GLOBAL): continue
+  if pk==imports.PK_CONST&&d.kind!=DK_CONST: continue
+  if pk==imports.PK_ERRALIAS&&d.kind!=DK_ERRALIAS: continue
+  if (pk in imports.PK_TYPE,imports.PK_GTYPE)&&!(d.kind in DK_STRUCT,DK_ENUM,DK_IFACE): continue
+  if found!=NO: return none
+  found=m.decl_s+i
+ if found==NO: none else: ctx.decls[found].name
+
+_type_name(ctx const *Ctx,start,n uint,name str) ?str:
+ for i..n:
+  p=ctx.strs[start+i]
+  if p==name: return p
+ none
+
+pkg type_parameter(ctx const *Ctx,d Decl,name str) ?str:
+ if d.kind==DK_FN:
+  f=ctx.fndecls[d.a]
+  if p=_type_name(ctx,f.tp_s,f.tp_n,name): return p
+  return _type_name(ctx,f.rtp_s,f.rtp_n,name)
+ if d.kind in DK_STRUCT,DK_ENUM: return _type_name(ctx,d.a,d.b,name)
+ none
+
+pkg parameter(ctx const *Ctx,start,n uint,name str) ?str:
+ for i..n:
+  p=ctx.params[start+i].name
+  if p==name: return p
+ none
+
+// A call without checked bindings can still refer to a known source declaration.
+pkg source_parameter(ctx const *Ctx,file,start uint,name str) ?str:
+ ptr=(ctx.files[file].src.ptr as uint)+start
+ for d in ctx.decls:
+  if d.file!=file||d.name.ptr!=(ptr as *byte): continue
+  if d.kind==DK_FN:
+   f=ctx.fndecls[d.a]
+   if p=parameter(ctx,f.par_s,f.par_n,name): return p
+  elif d.kind==DK_EXTERN:
+   if p=parameter(ctx,d.a,d.b,name): return p
+  else: return none
+ none
+
 // Compare source positions so shadowed names keep their own declarations.
 pkg declaration_name(ctx const *Ctx,m Mod,word_src str) ?str uses mem:
  for i..m.decl_n:
