@@ -1,0 +1,191 @@
+/// Lower checked scalar bodies to closed SSA. Local slots preserve source bindings.
+import ast.*
+import tys.*
+import mir2/ir
+import mir2/types
+import mir2/signatures
+import mirv2_bridge_expr: scalar,scalar_tag,location
+
+pkg struct Held: value,block,slot uint
+
+pkg struct Builder:
+ sm *Sema
+ declarations const *signatures.Signatures
+ m *ir.Mir
+ slots,initialized Vec<uint>
+ held Vec<Held>
+ block uint
+
+Builder.close() uses alloc:
+ slots.close()
+ initialized.close()
+ held.close()
+
+/// Lower a checked function into an empty body for independent replay.
+pkg lower_body(sm *Sema,fid uint,declarations const *signatures.Signatures,body *ir.Mir) bool uses alloc mem:
+ sig=mirv2_bridge_calls.entry(declarations,fid) else return false
+ f=sm.fns[fid]
+ inputs=declarations.param_types[sig.params.first..sig.params.first+sig.params.count]
+ body.result=sig.result
+ use b=Builder{=sm =declarations m=body slots=vec.filled<uint>(f.nlocals,NO)}
+ b.lower(f,inputs)
+
+Builder.lower(f FnInfo,inputs const []uint) bool uses alloc mem:
+ use params=vec.with_cap<byte>(inputs.len)
+ for ty in inputs:
+  param=scalar_tag(ty)
+  if param==types.VOID: return false
+  params.push(param)
+ begin(params[..])
+ for i,ty in params:
+  if !bind(i,ty,i,ir.SourceLoc{}): return false
+ if !sequence(f.body_s,f.body_n,m.result!=types.VOID): return false
+ if block==NO: return true
+ if m.result!=types.VOID: return false
+ ret(0,location(f.file,f.line,f.col))
+ true
+
+Builder.begin(params const []byte=[]) uint uses alloc:
+ block=m.start(params)
+ first=m.init_slots.len
+ for i in 0..initialized.len:
+  slot=initialized[i]
+  m.init_slots.push(slot)
+ m.blocks[block].init=ir.Span{=first count=initialized.len}
+ block
+
+pkg Builder.load_slot(slot uint,loc ir.SourceLoc) uint uses alloc:
+ place=m.root(slot)
+ m.add(ir.Inst{op=ir.LOAD ty=scalar_tag(m.slots[slot]) x=place =loc})
+
+pkg Builder.store_slot(slot,value uint,loc ir.SourceLoc) uses alloc:
+ place=m.root(slot)
+ _=m.add(ir.Inst{op=ir.STORE x=place y=value =loc})
+
+Builder.bind(lid uint,ty byte,value uint,loc ir.SourceLoc) bool uses alloc:
+ if lid>=slots.len||slots[lid]!=NO||ty==types.VOID||m.code[value].ty!=ty: return false
+ slot=m.slot(ty)
+ slots[lid]=slot
+ store_slot(slot,value,loc)
+ initialized.push(slot)
+ true
+
+Builder.ret(value uint,loc ir.SourceLoc):
+ m.finish(block,ir.Term{kind=ir.RET =value =loc})
+ block=NO
+
+Builder.jump(from,to uint,loc ir.SourceLoc,args const []uint=[]) uses alloc:
+ yes=m.edge(to,args)
+ m.finish(from,ir.Term{kind=ir.JUMP =yes =loc})
+
+Builder.branch(from,value,yes,no uint,loc ir.SourceLoc,yes_args const []uint=[],no_args const []uint=[]) uses alloc:
+ y=m.edge(yes,yes_args)
+ n=m.edge(no,no_args)
+ m.finish(from,ir.Term{kind=ir.BRANCH =value yes=y no=n =loc})
+
+Builder.sequence(first,count uint,tail bool) bool uses alloc mem:
+ for i in 0..count:
+  if block==NO: break
+  if !statement(sm.ctx.ids[first+i],tail&&i+1==count): return false
+ true
+
+Builder.return_expr(eid uint,loc ir.SourceLoc) bool uses alloc mem:
+ if eid==NO:
+  if m.result!=types.VOID: return false
+  ret(0,loc)
+ else:
+  value=mirv2_bridge_expr.lower(self,eid) else return false
+  if m.code[value].ty!=m.result: return false
+  ret(if m.result==types.VOID: 0 else: value,loc)
+ true
+
+Builder.statement(sid uint,tail bool) bool uses alloc mem:
+ st=sm.ctx.stmts[sid]
+ si=sm.sinfo[sid]
+ loc=location(st.file,st.line,st.col)
+ if drop_plan.stmt_acts(sm,sid).1!=0: return false
+ match st.kind:
+  SK_EXPR:
+   if handled=mirv2_bridge_logic.trap_stmt(self,st.a): return handled
+   if tail: return return_expr(st.a,loc)
+   mirv2_bridge_expr.lower(self,st.a)!=none
+  SK_RETURN: return_expr(st.a,loc)
+  SK_DECL: local(si,st.b,loc)
+  SK_ASSIGN:
+   if si.is_new: return local(si,st.c,loc)
+   if sm.ctx.exprs[st.a].kind==EK_IDENT&&sm.ctx.exprs[st.a].s=="_":
+    return mirv2_bridge_expr.lower(self,st.c)!=none
+   assign(sid,st,loc)
+  SK_IF: conditional(sm.ctx.ifs[st.a],0,tail,loc)
+  SK_WHILE: loop(st,loc)
+  _: false
+
+Builder.local(si StmtInfo,eid uint,loc ir.SourceLoc) bool uses alloc mem:
+ ty=scalar(si.var_ty)
+ if ty==types.VOID: return false
+ value=if eid==NO: m.add(ir.Inst{op=ir.LIT =ty =loc}) else: mirv2_bridge_expr.lower(self,eid) else return false
+ bind(si.var_id,ty,value,loc)
+
+Builder.assign(sid uint,st Stmt,loc ir.SourceLoc) bool uses alloc mem:
+ if drop_plan.rep_act(sm,sid,0).lid!=NO: return false
+ dst=sm.einfo[st.a]
+ if sm.ctx.exprs[st.a].kind!=EK_IDENT||dst.rk!=RK_LOCAL||dst.r1>=slots.len: return false
+ slot=slots[dst.r1]
+ if slot==NO: return false
+ ty=scalar_tag(m.slots[slot])
+ top=held.len
+ if st.b!=AO_SET:
+  prior=load_slot(slot,loc)
+  mirv2_bridge_logic.hold(self,prior)
+ rhs=mirv2_bridge_expr.lower(self,st.c) else return false
+ if m.code[rhs].ty!=ty: return false
+ lhs=if st.b==AO_SET: NO else: mirv2_bridge_logic.read(self,top,loc)
+ mirv2_bridge_logic.release(self,top)
+ value=if st.b==AO_SET: rhs else: mirv2_bridge_expr.binary(self,ao_to_bo(st.b),ty,lhs,rhs,loc) else return false
+ store_slot(slot,value,loc)
+ true
+
+Builder.condition(eid uint) ?uint uses alloc mem:
+ value=mirv2_bridge_expr.lower(self,eid) else return none
+ if m.code[value].ty==types.BOOL: value else: none
+
+Builder.conditional(d IfData,index uint,tail bool,loc ir.SourceLoc) bool uses alloc mem:
+ cond,first,count,binds=if index==0: (d.cond,d.th_s,d.th_n,d.has_bind) else:
+  el=sm.ctx.elifs[d.el_s+index - 1]
+  (el.cond,el.b_s,el.b_n,el.has_bind)
+ if binds: return false
+ value=condition(cond) else return false
+ src=block
+ before=initialized.len
+ yes=begin()
+ if !sequence(first,count,tail): return false
+ yes_end=block
+ initialized.len=before
+ no=begin()
+ if index < d.el_n:
+  if !conditional(d,index+1,tail,loc): return false
+ elif !sequence(d.eb_s,d.eb_n,tail): return false
+ no_end=block
+ initialized.len=before
+ branch(src,value,yes,no,loc)
+ if yes_end==NO&&no_end==NO: return true
+ join=begin()
+ if yes_end!=NO: jump(yes_end,join,loc)
+ if no_end!=NO: jump(no_end,join,loc)
+ true
+
+Builder.loop(st Stmt,loc ir.SourceLoc) bool uses alloc mem:
+ if st.flag||st.f!=0: return false
+ entry=block
+ header=begin()
+ jump(entry,header,loc)
+ value=condition(st.a) else return false
+ cond_block=block
+ before=initialized.len
+ body=begin()
+ if !sequence(st.b,st.c,false): return false
+ if block!=NO: jump(block,header,loc)
+ initialized.len=before
+ exit=begin()
+ branch(cond_block,value,body,exit,loc)
+ true

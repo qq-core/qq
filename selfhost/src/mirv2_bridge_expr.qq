@@ -1,0 +1,115 @@
+/// Lower scalar expressions in evaluation order.
+import ast.*
+import tys.*
+import mir2/ir
+import mir2/types
+import mirv2_bridge: Builder
+
+pkg scalar_tag(tag uint) byte: if tag>=types.I8&&tag<=types.BOOL: tag as byte else: types.VOID
+
+pkg scalar(ty uint) byte:
+ match ty:
+  T_I8: types.I8
+  T_I16: types.I16
+  T_I32: types.I32
+  T_U8: types.U8
+  T_U16: types.U16
+  T_U32: types.U32
+  T_I64: types.I64
+  T_U64: types.U64
+  T_BOOL: types.BOOL
+  _: types.VOID
+
+_integer_or_bool(ty byte) bool: types.integer(ty)||ty==types.BOOL
+
+pkg location(file,line,col uint) ir.SourceLoc:
+ if line==0: ir.SourceLoc{} else: ir.SourceLoc{=file =line col=if col==0: 1 else: col}
+
+_opcode(op uint) byte:
+ match op:
+  BO_ADD: ir.ADD
+  BO_SUB: ir.SUB
+  BO_MUL: ir.MUL
+  BO_DIV: ir.DIV
+  BO_REM: ir.REM
+  BO_AND: ir.BIT_AND
+  BO_OR: ir.BIT_OR
+  BO_XOR: ir.BIT_XOR
+  BO_SHL: ir.SHL
+  BO_SHR: ir.SHR
+  BO_EQ: ir.EQ
+  BO_NE: ir.NE
+  BO_LT: ir.LT
+  BO_LE: ir.LE
+  BO_GT: ir.GT
+  BO_GE: ir.GE
+  _: 0
+
+pkg binary(b *Builder,op uint,ty byte,x,y uint,loc ir.SourceLoc) ?uint uses alloc:
+ kind=_opcode(op)
+ if kind==0: return none
+ operand=b.m.code[x].ty
+ right=b.m.code[y].ty
+ if kind in ir.SHL,ir.SHR:
+  if !types.integer(operand)||!types.integer(right)||operand!=ty: return none
+ elif right!=operand: return none
+ elif kind in ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR:
+  if operand!=ty||!_integer_or_bool(ty): return none
+ elif kind in ir.ADD,ir.SUB,ir.MUL,ir.DIV,ir.REM:
+  if !types.integer(ty)||operand!=ty: return none
+ elif ty!=types.BOOL||!(types.integer(operand)||(operand==types.BOOL&&kind in ir.EQ,ir.NE)):
+  return none
+ b.m.add(ir.Inst{op=kind =ty =x =y =loc})
+
+_literal(b *Builder,ty byte,x uint,loc ir.SourceLoc) uint uses alloc:
+ width=types.width(ty)
+ bits=if width==64: x else: x&((1<<width)-1)
+ b.m.add(ir.Inst{op=ir.LIT =ty x=bits =loc})
+
+pkg lower(b *Builder,eid uint) ?uint uses alloc mem:
+ if eid==NO: return none
+ sm=b.sm
+ ex=sm.ctx.exprs[eid]
+ ei=sm.einfo[eid]
+ ty=scalar(ei.ty)
+ if ei.fallible||drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
+ loc=location(ex.file,ex.line,ex.col)
+ if ex.kind==EK_CALL&&ei.rk==RK_NONE: return mirv2_bridge_calls.lower(b,ex,ei,loc)
+ if ty==types.VOID: return none
+ if ei.rk==RK_CONST&&ei.r2==0: return _literal(b,ty,ei.r1,loc)
+ if ei.rk==RK_LOCAL&&ex.kind==EK_IDENT:
+  if ei.r1>=b.slots.len: return none
+  slot=b.slots[ei.r1]
+  if slot==NO||b.m.slots[slot]!=ty: return none
+  return b.load_slot(slot,loc)
+ if ei.rk!=RK_NONE: return none
+ match ex.kind:
+  EK_INT: if types.integer(ty): _literal(b,ty,ex.ival,loc) else: none
+  EK_BOOL: if ty==types.BOOL: _literal(b,ty,ex.flag as uint,loc) else: none
+  EK_BINARY:
+   if ex.a in BO_LAND,BO_LOR: return mirv2_bridge_logic.short_circuit(b,ex,loc)
+   first=lower(b,ex.b) else return none
+   top=b.held.len
+   mirv2_bridge_logic.hold(b,first)
+   y=lower(b,ex.c) else return none
+   x=mirv2_bridge_logic.read(b,top,loc)
+   mirv2_bridge_logic.release(b,top)
+   binary(b,ex.a,ty,x,y,loc)
+  EK_CAST:
+   x=lower(b,ex.b) else return none
+   if !_integer_or_bool(ty)||!_integer_or_bool(b.m.code[x].ty): return none
+   b.m.add(ir.Inst{op=ir.INT_CAST =ty =x =loc})
+  EK_UNARY:
+   x=lower(b,ex.b) else return none
+   if b.m.code[x].ty!=ty: return none
+   if ex.a==UO_NOT&&ty==types.BOOL:
+    zero=_literal(b,ty,0,loc)
+    return binary(b,BO_EQ,ty,x,zero,loc)
+   if ex.a==UO_BNOT&&types.integer(ty):
+    ones=_literal(b,ty,0xffffffffffffffff,loc)
+    return binary(b,BO_XOR,ty,x,ones,loc)
+   if ex.a==UO_NEG&&types.integer(ty):
+    zero=_literal(b,ty,0,loc)
+    return binary(b,BO_SUB,ty,zero,x,loc)
+   none
+  _: none

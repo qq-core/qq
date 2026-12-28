@@ -1,0 +1,42 @@
+import ast
+import lex
+import prs
+import chk
+import mir2/ir
+import mir2/verify
+
+// The call in the loop crosses a branch with initialized locals and a backedge.
+test "MirV2 replays named calls across scalar loop edges":
+ src=r"mix(a,b int) int: a*10+b
+sum(n int) int:
+ k=n
+ tally int=0
+ while k>0:
+  if k%2==0: tally+=mix(b=k,a=tally)
+  else: tally+=k
+  k-=1
+ tally
+main() int: sum(4)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="scalar.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"app",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ use live=reach.compute(&sm,sm.main_fn,false)
+ use table=mirv2_bridge_calls.declare(&sm,live.fn_live[..])
+ count=0
+ backedge=false
+ calls=0
+ for i,needed in live.fn_live:
+  if !needed: continue
+  use body=ir.Mir{}
+  assert(mirv2_bridge.lower_body(&sm,i,&table,&body))
+  assert(verify.check_body(&body,&table,i)==none)
+  for bid,block in body.blocks:
+   if block.term.kind==ir.JUMP&&block.term.yes.target < bid: backedge=true
+  calls+=body.calls.len
+  count++
+ assert(count==3&&calls==2&&backedge)

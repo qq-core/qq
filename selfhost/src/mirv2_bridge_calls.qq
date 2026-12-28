@@ -1,0 +1,60 @@
+/// Bind verified function IDs to C11 declarations and stage arguments in source order.
+import ast.*
+import tys.*
+import mir2/ir
+import mir2/types
+import mir2/signatures
+import mirv2_bridge: Builder
+import mirv2_bridge_expr: scalar
+
+_eligible(sm *Sema,fid uint,f FnInfo) bool:
+ if f.recv!=NO||f.fallible||f.req_n!=0||f.ens_n!=0||f.is_test: return false
+ if f.cap_n!=0||f.has_trust||f.has_arena_trust||f.intrinsic!=.ordinary: return false
+ !drop_plan.fn_has_drops(sm,fid)&&!test_hooks.is_thread(&f)
+
+pkg declare(sm *Sema,live const []bool) signatures.Signatures uses alloc:
+ table=signatures.new(sm.fns.len)
+ use params=vec.new<uint>()
+ for fid,needed in live:
+  if !needed: continue
+  f=sm.fns[fid]
+  if !_eligible(sm,fid,f): continue
+  ret=scalar(f.ret)
+  if ret==types.VOID&&f.ret!=T_VOID: continue
+  params.clear()
+  for i in 0..f.par_n:
+   ty=scalar(sm.fparams[f.par_s+i].ty)
+   if ty==types.VOID: break
+   params.push(ty)
+  if params.len==f.par_n: table.define(fid,params[..],ret)
+ table
+
+// This table is built from checked declarations by declare. The emitter
+// hands the whole table to the independent replay before using its entries.
+pkg entry(table const *signatures.Signatures,fid uint) ?signatures.Signature:
+ if fid>=table.entries.len: return none
+ sig=table.entries[fid]
+ if sig.present: sig else: none
+
+pkg lower(b *Builder,ex Expr,ei ExprInfo,loc ir.SourceLoc) ?uint uses alloc mem:
+ sm=b.sm
+ callee=sm.einfo[ex.a]
+ if callee.rk!=RK_FN: return none
+ sig=entry(b.declarations,callee.r1) else return none
+ if ex.ival!=sig.params.count||ei.ord_n!=ex.ival: return none
+ if scalar(ei.ty)!=sig.result||(sig.result==types.VOID&&ei.ty!=T_VOID): return none
+ use order=vec.filled<uint>(ex.ival,NO)
+ top=b.held.len
+ for ai in 0..ex.ival:
+  pi=sm.arg_slot(ei.ord_s,ei.ord_n,ai)
+  if pi>=ex.ival||order[pi]!=NO: return none
+  arg=mirv2_bridge_expr.lower(b,sm.ctx.cargs[ex.d+ai].val) else return none
+  ty=b.declarations.param_types[sig.params.first+pi]
+  if b.m.code[arg].ty!=ty: return none
+  order[pi]=b.held.len
+  mirv2_bridge_logic.hold(b,arg)
+ for pi in 0..order.len:
+  if order[pi]==NO: return none
+  order[pi]=mirv2_bridge_logic.read(b,order[pi],loc)
+ mirv2_bridge_logic.release(b,top)
+ b.m.call(callee.r1,sig.result,order[..],loc)

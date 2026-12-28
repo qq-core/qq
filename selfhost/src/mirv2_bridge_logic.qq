@@ -1,0 +1,67 @@
+/// Keep pending expression values closed and lower conditional evaluation.
+import ast.*
+import tys.*
+import mir2/ir
+import mir2/types
+import mirv2_bridge: Builder,Held
+
+pkg hold(b *Builder,value uint) uses alloc:
+ b.held.push(Held{=value block=b.block slot=NO})
+
+pkg read(b *Builder,index uint,loc ir.SourceLoc) uint uses alloc:
+ saved=b.held[index]
+ if saved.block==b.block: return saved.value
+ b.load_slot(saved.slot,loc)
+
+// Expression lowering nests the lifetimes of pending values. Its temporary
+// slots are appended to the initialization list in that same order.
+pkg release(b *Builder,top uint):
+ while b.held.len>top:
+  if b.held[b.held.len-1].slot!=NO: b.initialized.len--
+  b.held.len--
+
+// Spill across an expression split only. Values that stay in one block need
+// no slot, and a value saved before an earlier split already has a home.
+_save(b *Builder,loc ir.SourceLoc) uses alloc:
+ for i in 0..b.held.len:
+  saved=b.held[i]
+  if saved.slot!=NO: continue
+  slot=b.m.slot(b.m.code[saved.value].ty)
+  b.store_slot(slot,saved.value,loc)
+  b.initialized.push(slot)
+  b.held[i].slot=slot
+
+pkg short_circuit(b *Builder,ex Expr,loc ir.SourceLoc) ?uint uses alloc mem:
+ lhs=b.condition(ex.b) else return none
+ src=b.block
+ _save(b,loc)
+ rhs_block=b.begin()
+ rhs=b.condition(ex.c) else return none
+ rhs_end=b.block
+ join=b.begin([types.BOOL])
+ b.jump(rhs_end,join,loc,[rhs])
+ if ex.a==BO_LAND: b.branch(src,lhs,rhs_block,join,loc,no_args=[lhs])
+ else: b.branch(src,lhs,join,rhs_block,loc,yes_args=[lhs])
+ b.m.blocks[join].first
+
+pkg trap_stmt(b *Builder,eid uint) ?bool uses alloc mem:
+ sm=b.sm
+ ex=sm.ctx.exprs[eid]
+ if ex.kind!=EK_CALL: return none
+ ci=sm.einfo[ex.a]
+ if ci.rk!=RK_BUILTIN||!(ci.r1 in BI_ASSERT,BI_TRAP): return none
+ if drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return false
+ loc=mirv2_bridge_expr.location(ex.file,ex.line,ex.col)
+ if ci.r1==BI_TRAP:
+  if ex.ival!=0: return false
+  b.m.finish(b.block,ir.Term{kind=ir.TRAP value=ir.TRAP_EXPLICIT =loc})
+  b.block=NO
+  return true
+ if ex.ival!=1: return false
+ value=b.condition(sm.ctx.cargs[ex.d].val) else return false
+ src=b.block
+ failure=b.begin()
+ b.m.finish(failure,ir.Term{kind=ir.TRAP value=ir.TRAP_ASSERT =loc})
+ next=b.begin()
+ b.branch(src,value,next,failure,loc)
+ true
