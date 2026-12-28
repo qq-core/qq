@@ -26,12 +26,12 @@ impl Checker<'_> {
     // Prefix statements use the narrower grammar without calls.
     fn setup_value(&self, arena: &Arena, id: ExprId, calls: bool) -> bool {
         if !self.number(id) { return false; }
+        if matches!(self.expr_res.get(&id), Some(ExprRes::TypeSize(_) | ExprRes::TypeAlign(_))) { return true; }
         let value = |v| self.setup_value(arena, v, calls);
         match *arena.get_expr(id).0 {
             Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Char(_) => true,
             Expr::Ident(_) | Expr::Field { .. } => matches!(self.expr_res.get(&id),
-                Some(ExprRes::Local(_) | ExprRes::Global(_) | ExprRes::Const(_) | ExprRes::FloatConst(_)
-                    | ExprRes::TypeSize(_) | ExprRes::TypeAlign(_))),
+                Some(ExprRes::Local(_) | ExprRes::Global(_) | ExprRes::Const(_) | ExprRes::FloatConst(_))),
             Expr::Call { ref args, .. } if matches!(self.expr_res.get(&id), Some(ExprRes::Builtin(Builtin::Cast(_)))) =>
                 matches!(args.as_slice(), [arg] if value(arg.value)),
             Expr::Unary { inner, .. } | Expr::Cast { inner, .. } => value(inner),

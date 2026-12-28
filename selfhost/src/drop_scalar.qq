@@ -27,6 +27,7 @@ _setup_value(sm *Sema,id uint,calls bool=false) bool:
  if e.kind in EK_IDENT,EK_FIELD: return sm.einfo[id].rk in RK_LOCAL,RK_GLOBAL,RK_CONST
  if e.kind==EK_CALL:
   ci=sm.einfo[e.a]
+  if ci.rk==RK_BUILTIN&&(ci.r1 in BI_SIZEOF,BI_ALIGNOF)&&sm.einfo[id].rk==RK_CONST: return true
   if ci.rk==RK_BUILTIN&&ci.r1==BI_CAST&&e.ival==1: return _setup_value(sm,sm.ctx.cargs[e.d].val,calls)
   return calls&&constructor_args(sm,id)
  if calls&&e.kind==EK_TRY:

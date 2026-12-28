@@ -309,6 +309,12 @@ main() int uses alloc state:
          profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
     Case("scalar_constructor_inputs_success", "temporal", "run", "pass", _SCALAR_INPUTS,
          profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("scalar_constructor_inputs_layout", "temporal", "check", "err:E105", _SCALAR_OWNER + """mk(n uint) Owner: Owner{n}
+build(n uint) Owner:
+ x=n*alignof(Owner)
+ mk(x+sizeof(Owner))
+probe(n uint) uint: build(n).tag
+""", must_contain=("implicit cleanup calling 'Owner.close' requires state",), selfhost_strict=True),
     Case("scalar_constructor_inputs_early_return", "temporal", "check", "warn:E131", _SCALAR_OWNER + """select(x,y uint) uint: x+y
 produce(src *Owner,ok bool) Owner!missing uses state:
  make(select(index(false)?,if ok: 1 else: return trust {load(src)}))
