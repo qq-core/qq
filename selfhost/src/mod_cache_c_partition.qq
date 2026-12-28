@@ -1,0 +1,178 @@
+/// Prepare the C11 translation units and common header for a native build.
+import pool.*
+
+_MIN_SPLIT=524288
+_NUM_UNITS=16
+_CHUNK_BYTES=16384
+_INLINE_MAX=320
+
+_line_end(s str,pos uint) uint:
+ i=pos;n=s.len
+ while i < n&&s[i]!='\n': i++
+ if i < n: i+1 else: n
+
+_fn_line_id(line str,is_def bool) uint:
+ if !str.starts_with(line,"static "): return ast.NO
+ if is_def:
+  if !str.ends_with(line," {\n"): return ast.NO
+ elif !str.ends_with(line,");\n"): return ast.NO
+ if i=str.find(line," qqf_"):
+  j=i+5;d=0;v=0
+  while j < line.len&&'0' <=line[j] <='9' {v=v * 10+((line[j] - '0') as uint);j++;d++}
+  if d > 0&&j < line.len&&line[j]=='(': return v
+ ast.NO
+
+_fn_external(src str) str:
+ n=if str.starts_with(src,"static inline "): 14 else: 7
+ src[n..]
+
+_write_unit(path str,data str) bool uses io alloc:
+ fs.write_atomic(path,data) !_: return false
+ true
+
+// Return zero when the source should stay in a single unit and minus one on a write error.
+pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>) int uses io alloc mem:
+ if c_src.len < _MIN_SPLIT: return 0
+ argc_pat="\nstatic int qq_argc; static char **qq_argv;\n"
+ argc_pos=str.find(c_src,argc_pat) else return 0
+ init_pat="\nstatic void qq_init(void) {\n"
+ init_pos=str.rfind(c_src,init_pat) else return 0
+ if init_pos <=argc_pos+argc_pat.len: return 0
+
+ use fn_s=vec.with_cap<uint>(512)
+ use fn_e=vec.with_cap<uint>(512)
+ use fn_id=vec.new<uint>()
+ pos=argc_pos+argc_pat.len
+ defs_end=init_pos+1
+ prefix="\nstatic "
+ max_id=0
+ while pos < defs_end:
+  // Include the preceding newline and bound each search to a small window.
+  stop=defs_end - pos;stop min=4096;stop+=pos
+  if next=str.find(c_src[pos - 1..stop],prefix): pos+=next
+  else:
+   if stop==defs_end: break
+   // Resume at the first newline that could start a prefix crossing stop.
+   pos=_line_end(c_src,stop - (prefix.len - 1))
+   continue
+  le=_line_end(c_src,pos)
+  fid=_fn_line_id(c_src[pos..le],true)
+  if fid!=ast.NO:
+   if fn_s.len > 0: fn_e.push(pos)
+   else: fn_id.reserve(512)
+   fn_s.push(pos);fn_id.push(fid)
+   if fid > max_id: max_id=fid
+  pos=le
+ if fn_s.len < 16: return 0
+ defs_start=fn_s[0]
+ fn_e.push(defs_end)
+
+ use hdr=str.buf_with_cap(131072)
+ use u0_pre=str.buf_with_cap(4096)
+ hdr.push(c_src[..argc_pos+1])
+ hdr.push("extern int qq_argc; extern char **qq_argv;\n")
+ u0_pre.push("int qq_argc; char **qq_argv;\n")
+
+ // Promote tiny functions without `qqit_` refs to `static inline` in `qq_common.h`
+ // so cross-TU hot helpers (`vec.clear`, `v_top`, `swar_eq`, etc.) inline freely.
+ use is_inl=vec.zeros<byte>(fn_s.len)
+ use inl_id=vec.zeros<byte>(max_id+1)
+ inl_n=0
+ if oflag!="-O0":
+  for fi..fn_s.len:
+   body=c_src[fn_s[fi]..fn_e[fi]]
+   small=_fn_external(body).len+7 <=_INLINE_MAX
+   if small&&!str.starts_with(body,c_link.SINGLE_FN)&&!str.contains(body,"qqit_"):
+    is_inl[fi]=1;inl_id[fn_id[fi]]=1;inl_n++
+
+ pos=argc_pos+argc_pat.len
+ while pos < defs_start:
+  le=_line_end(c_src,pos)
+  line=c_src[pos..le]
+  if str.starts_with(line,"static ")&&str.contains(line," qqg_")&&str.ends_with(line,";\n"):
+   hdr.push("extern ");hdr.push(line[7..])
+   u0_pre.push(line[7..])
+  elif str.starts_with(line,"static const union {")&&str.contains(line,"} qqc_"):
+   if eq=str.find(line," = {"):
+    // Name the union tag so `extern` in qq_common.h and the definition in u0.c have identical C11 types.
+    qpos=str.find(line,"} qqc_") ??0
+    tag=line[qpos+2..eq]
+    hdr.push("typedef ");hdr.push(line[13..qpos+1]);hdr.push(" ");hdr.push(tag)
+    hdr.push("_t;\nextern const ");hdr.push(tag);hdr.push("_t ");hdr.push(tag);hdr.push(";\n")
+    u0_pre.push("const ");u0_pre.push(tag);u0_pre.push("_t ");u0_pre.push(tag);u0_pre.push(line[eq..])
+   else: hdr.push(line)
+  elif str.starts_with(line,"static const qqi_slot qqiv_"):
+   if eq=str.find(line,"[] = "):
+    hdr.push("extern ");hdr.push(line[7..eq+2]);hdr.push(";\n")
+    u0_pre.push(line[7..])
+   else: hdr.push(line)
+  elif str.starts_with(line,"static ")&&str.contains(line," qqit_"):
+   u0_pre.push(line)
+  else:
+   pfid=_fn_line_id(line,false)
+   if pfid!=ast.NO:
+    if pfid < inl_id.len&&inl_id[pfid]!=0 {hdr.push("static inline ");hdr.push(_fn_external(line))}
+    else {hdr.push("extern ");hdr.push(_fn_external(line))}
+   else:
+    hdr.push(line)
+  pos=le
+
+ if inl_n > 0:
+  for fi..fn_s.len:
+   if is_inl[fi]!=0:
+    hdr.push("static inline ");hdr.push(_fn_external(c_src[fn_s[fi]..fn_e[fi]]))
+
+ // Group adjacent small functions into ~16 KiB chunks (preserving intra-module inlining)
+ // while keeping large functions isolated, then LPT-pack chunks across deterministic TUs
+ // so no single TU accumulates multiple huge functions and stalls clang -O2.
+ use ch_s=vec.with_cap<uint>(512)
+ use ch_e=vec.with_cap<uint>(512)
+ use ch_w=vec.with_cap<uint>(512)
+ cs=0;cw=0
+ for fi..fn_s.len:
+  if is_inl[fi]!=0: continue
+  fsz=_fn_external(c_src[fn_s[fi]..fn_e[fi]]).len+7
+  if fi > cs&&cw+fsz > _CHUNK_BYTES {ch_s.push(cs);ch_e.push(fi);ch_w.push(cw);cs=fi;cw=0}
+  cw+=fsz
+ if cs < fn_s.len {ch_s.push(cs);ch_e.push(fn_s.len);ch_w.push(cw)}
+
+ n_ch=ch_s.len
+ n_units=if n_ch < _NUM_UNITS: n_ch else: _NUM_UNITS
+ if n_units < 2: return 0
+ use ord=c_chunk_order.build(ch_w[..])
+
+ use loads=vec.zeros<uint>(n_units)
+ loads[0]=u0_pre.len+(c_src.len - defs_end)
+ use ch_tu=vec.zeros<uint>(n_ch)
+ for oi..n_ch:
+  ci=ord[oi];best=0;bl=loads[0]
+  for ui in 1..n_units:
+   if loads[ui] < bl {bl=loads[ui];best=ui}
+  ch_tu[ci]=best;loads[best]+=ch_w[ci]
+
+ hdr_path=join2(sp,stage_dir,"/qq_common.h")
+ if !_write_unit(hdr_path,hdr.as_str()): return -1
+
+ c_paths.reserve(n_units)
+ o_paths.reserve(n_units)
+ target=(defs_end - defs_start)/n_units
+ if target==0: target=1
+ use ubuf=str.buf_with_cap(target+65536)
+ for ui..n_units:
+  ubuf.clear()
+  ubuf.push(if ui==0: "#define QQ_SHARED\n" else: "#define QQ_SHARED extern\n#define QQ_SECONDARY\n")
+  ubuf.push("#include \"qq_common.h\"\n")
+  if ui==0: ubuf.push(u0_pre.as_str())
+  for ci..n_ch:
+   if ch_tu[ci]!=ui: continue
+   for k in ch_s[ci]..ch_e[ci]:
+    if is_inl[k]!=0: continue
+    // Remove internal linkage and inline hints for functions shared across split units.
+    ubuf.push(_fn_external(c_src[fn_s[k]..fn_e[k]]))
+  if ui==0: ubuf.push(c_src[defs_end..])
+  cp=join_su(sp,join2(sp,stage_dir,"/u"),ui,".c")
+  op=join_su(sp,join2(sp,stage_dir,"/u"),ui,".o")
+  if !_write_unit(cp,ubuf.as_str()): return -1
+  c_paths.push(cp)
+  o_paths.push(op)
+ n_units as int
