@@ -14,11 +14,13 @@ Use `qq dap --adapter gdb` or `qq dap --adapter lldb` to choose a debugger. The 
 
 Some LLDB 18 builds abort on disconnect. If you see that, switch to GDB or a newer LLDB.
 
+If `qq help dap` reports `unknown command 'dap'`, [try the example in GDB](#use-gdb-in-a-terminal). The Linux x86-64 SDK for qq 0.8.21 has no debug adapter. Its direct Linux builds record source lines but omit variable locations.
+
 ## Stop inside a function
 
-Open [examples/latency](../examples/latency/) and set a breakpoint on `line=str.buf_new()` in `report.qq`. Launch `main.qq` and step through the first request.
+Open [examples/latency](../examples/latency/) from the qq repository in your editor. Set a breakpoint on `line=str.buf_new()` in `report.qq`. Launch `main.qq` with the configuration below. You’ll stop in `summarize` before it reads the first request.
 
-Here’s a VS Code configuration for that folder. Put it in the `configurations` array of `.vscode/launch.json`.
+In VS Code, put this entry in the `configurations` array of `.vscode/launch.json`.
 
 ```json
 {
@@ -42,7 +44,9 @@ The compiler builds the test driver without running it. The debugger starts it a
 
 ## Read values
 
-At the breakpoint in `report.qq`, add `recent.len` to Watch. The program shows `4096`. The first call in the test shows `25`.
+In the `/checkout` demo, stop in `report.qq` and add `recent.len` to Watch. You’ll see `4096`. Continue to the end of the demo. The report says `matched=5`. Why the difference?
+
+`recent.len` tells you how many timings the slice can hold. In `main.qq`, `recent uint[WINDOW]` makes room for 4,096 timings. Only five requests match `/checkout`. The test uses `recent uint[25]`, so the same watch shows `25` on the first call.
 
 Expand vectors and slices to see elements. Maps show live entries. Look for `none` or `some(42)` on optionals and the active variant on enums, such as `Item.Pair(-7, "leaf")`.
 
@@ -52,7 +56,26 @@ Watches use the native debugger’s expression syntax. If a local name repeats o
 
 For a source build, keep `bin/qq` beside the matching `editors/` tree. You can also pass the absolute path to the printer directory with `qq dap --formatters DIR`.
 
-To debug outside an editor, run `qq build -g -O0 -t native -o app main.qq`. Open `app` in LLDB or GDB and load the script from a trusted copy of qq.
+## Use GDB in a terminal
+
+With Clang and GDB installed, run these commands from [examples/latency](../examples/latency/) in your copy of the qq repository.
+
+```sh
+qq build -g -O0 -t native -o app main.qq
+gdb -q ./app
+```
+
+At the GDB prompt, stop on the same line and look at the arguments to `summarize`.
+
+```gdb
+break report.qq:30
+run --demo /checkout
+info args
+```
+
+Find the slice with `len = 4096`. If GDB calls it `recent`, type `print recent.len`. With the Linux x86-64 SDK for qq 0.8.21 you’ll see `qqv_1`, so type `print qqv_1.len`. Both print `$1 = 4096`. Type `continue` to see the report, then `quit` to leave GDB.
+
+To use the value printers, start LLDB or GDB with the script from a trusted copy of qq.
 
 ```sh
 lldb -o 'command script import /path/to/qq/editors/vscode/qq_lldb.py' ./app
