@@ -16,7 +16,7 @@ Install **LSP** 2.11 or newer with Package Control and restart Sublime Text.
 
 `qq lsp` starts automatically for completion, hover, definitions, references, rename, diagnostics and formatting.
 
-For debugging, install **Debugger**, restart Sublime Text and [set up `qq dap`](../README.md#debug-a-program).
+For debugging, install **Debugger**, restart Sublime Text and [set up `qq dap`][debug].
 
 Save your project and choose **Debugger: Add Configuration** → **qq** → **qq current file**.
 
@@ -24,6 +24,10 @@ Switch to your saved source and set a breakpoint. The [template](qq.sublime-proj
 
 You can also set `args`, `cwd` or an exact `test` name. Relative `cwd` paths start in the saved file's directory.
 
+To [build without Clang on Linux][debug], add `"direct": true` to the launch configuration.
+
 ## Check highlighting
 
 Open [syntax_test_qq.qq](syntax_test_qq.qq) and choose **Tools → Build With → Syntax Tests**.
+
+[debug]: https://github.com/qq-core/qq/blob/main/editors/README.md#debug-a-program

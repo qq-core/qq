@@ -49,6 +49,7 @@ def plugin_loaded():
                 "args": {"type": "array", "items": {"type": "string"}},
                 "cwd": {"type": "string"},
                 "test": {"type": "string"},
+                "direct": {"type": "boolean", "default": False, "description": "Build without Clang on Linux."},
             }
             return {"launch": {"required": ["program"], "properties": fields}}
 

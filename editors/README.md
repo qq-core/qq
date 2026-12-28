@@ -19,9 +19,15 @@ Cursor and Windsurf can use the VSIX where the host supports it. Run commands, r
 
 ## Debug a program
 
-Run `qq help dap` to check your compiler. On a POSIX host, install Clang and either `lldb-dap` or GDB 14 or newer with Python and DAP support.
+Run `qq help dap` to check your compiler. On POSIX, install `lldb-dap` or GDB 14 or newer with Python and DAP support. The default build uses Clang.
 
 Set a breakpoint inside a function and launch the saved `.qq` file. The editor starts [`qq dap`](../docs/debugging.md), which builds a temporary native program.
+
+In the latency example, stop on `r=Report{}` in `report.qq`. Launch `main.qq` and [watch `recent.len`](../docs/debugging.md#read-values). It should read `4096`.
+
+On Linux x86-64, AArch64 and RISC-V 64, set `direct` to `true` to build without Clang. Use the default build for tests that link C code.
+
+Step past a declaration to inspect a local. If a breakpoint doesn’t bind, start the debugger in the project folder and leave `cwd` unset.
 
 ## Update the packages
 

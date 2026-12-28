@@ -83,7 +83,8 @@ def main():
         bindings(work, args.wit)
         component(work, sdk, bundle / "extension.wasm")
         grammar(work, sdk, bundle / "grammars/qq.wasm")
-        shutil.copy(HERE / "extension.toml", bundle)
+        for name in ("extension.toml", "README.md"):
+            shutil.copy(HERE / name, bundle)
         shutil.copy(HERE.parents[1] / "LICENSE", bundle)
         for name in ("languages", "debug_adapter_schemas", "icon_themes"):
             shutil.copytree(HERE / name, bundle / name)

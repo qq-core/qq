@@ -4,6 +4,8 @@
 
 ## Install
 
+Copy this directory to `~/.config/nvim/pack/local/start/qq`.
+
 For lazy.nvim, point this spec at your checkout.
 
 ```lua
@@ -31,7 +33,7 @@ Set `dap` or `treesitter` to `false` to turn either off.
 
 ## Try it
 
-Open [examples/latency/main.qq](../../examples/latency/main.qq). Press `K` on `summarize` for hover, `grr` for references or `grn` to rename it.
+Open [examples/latency/main.qq][example]. Press `K` on `summarize` for hover, `grr` for references or `grn` to rename it.
 
 Use `Ctrl-X Ctrl-O` in insert mode for completion and `:lua vim.lsp.buf.definition()` to jump to a definition.
 
@@ -47,13 +49,19 @@ Save before running a command. With `qq lsp` attached, `:QqFmt` also formats uns
 
 ## Debugging
 
-Install [nvim-dap](https://github.com/mfussenegger/nvim-dap) and [set up `qq dap`](../README.md#debug-a-program). Your existing adapter and launch settings take precedence.
+Install [nvim-dap](https://github.com/mfussenegger/nvim-dap) and [set up `qq dap`][debug]. Your existing adapter and launch settings take precedence.
 
 Set a breakpoint with `:lua require('dap').toggle_breakpoint()`, then run `:lua require('dap').continue()`.
 
+To [build without Clang on Linux][debug], launch the saved file with this command.
+
+```vim
+:lua require('dap').run({ name = 'Debug qq', type = 'qq', request = 'launch', program = '${file}', direct = true })
+```
+
 ## Highlighting and folding
 
-Build the [Tree-sitter parser](../tree-sitter-qq/) from the same checkout with the Tree-sitter CLI and a C compiler. On Linux or macOS, run this from the repository root.
+Build the [Tree-sitter parser][grammar] from the same checkout with the Tree-sitter CLI and a C compiler. On Linux or macOS, run this from the repository root.
 
 ```sh
 cd editors/tree-sitter-qq
@@ -74,3 +82,7 @@ From the repository root, run these with `qq` on PATH. The indentation test also
 nvim --headless --clean -l editors/nvim/test/indent.lua
 nvim --headless --clean -l editors/nvim/test/lsp.lua
 ```
+
+[debug]: https://github.com/qq-core/qq/blob/main/editors/README.md#debug-a-program
+[example]: https://github.com/qq-core/qq/blob/main/examples/latency/main.qq
+[grammar]: https://github.com/qq-core/qq/tree/main/editors/tree-sitter-qq

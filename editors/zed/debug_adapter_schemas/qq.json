@@ -8,6 +8,7 @@
     "cwd": { "type": "string", "description": "Working directory for the program." },
     "args": { "type": "array", "items": { "type": "string" } },
     "test": { "type": "string", "description": "Run a single test by its exact name." },
+    "direct": { "type": "boolean", "default": false, "description": "Build without Clang on Linux." },
     "stopOnEntry": { "type": "boolean" }
   }
 }
