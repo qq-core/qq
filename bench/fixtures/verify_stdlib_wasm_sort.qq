@@ -1,0 +1,33 @@
+import std/math
+import std/vec
+
+struct Row:
+ key byte[3]
+ payload Vec<uint>
+
+row_order(start word) uint uses alloc mem:
+ keys byte[3][6]=[[120,0,255],[97,2,0],[97,0,1],[122,1,2],[99,0,128],[111,1,129]]
+ rows=vec.with_cap<Row>(keys.len)
+ for i..keys.len:
+  rows.push(Row{key=keys[i] payload=vec.from<uint>([i+1,9-i])})
+ rows.sort_by_key(|row|row.key[(start as uint)..] as str)
+ result uint=0
+ for i..rows.len:
+  row=&rows[i]
+  id=row.payload[0]-1
+  for j..row.key.len:
+   if row.key[j]!=keys[id][j]: return 0
+  result=result*100+(id+1)*10+row.payload[1]
+ result
+
+float_bits(index word) uint uses alloc mem:
+ bits uint[8]=[
+  0x7ff8_0000_0000_0002,0x8000_0000_0000_0000,0xfff8_0000_0000_0001,0,
+  0x7ff0_0000_0000_0000,0xfff8_0000_0000_0002,0x7ff8_0000_0000_0001,0xfff0_0000_0000_0000
+ ]
+ values=vec.with_cap<f64>(bits.len)
+ for b in bits: values.push(math.f64_from_bits(b))
+ values.sort_by_key(|value|*value)
+ math.f64_bits(values[index as uint])
+
+main() {}
