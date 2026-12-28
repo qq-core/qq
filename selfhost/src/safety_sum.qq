@@ -91,24 +91,24 @@ direct_mask(fl *FlowCtx, id uint) uint:
  if k == EK_FIELD || k == EK_BINARY || k == EK_DEREF || k == EK_SLICE || k == EK_STRUCT || k == EK_ARRAY || k == EK_UNARY || k == EK_FSTR: return 0
  safety_close.direct_mask_ext(fl, id, false, 0)
 
-_if_flow(fl *FlowCtx, id uint, tail bool) uint uses alloc:
- sm = fl.sm; d = &sm.ctx.ifs[id]
+_if_flow(fl *FlowCtx,id uint,tail bool) uint uses alloc:
+ sm=fl.sm;d=&sm.ctx.ifs[id];cond=d.cond
+ th_s=d.th_s;th_n=d.th_n;el_s=d.el_s;el_n=d.el_n;eb_s=d.eb_s;eb_n=d.eb_n
  if d.has_bind:
-  cb = expr_flow(fl, d.cond)
-  if id < sm.if_var.len: safety_store.bind_projection(fl, sm.if_var[id], d.cond, cb, fl.last_a)
- elif sm.ctx.exprs[d.cond].kind > EK_DOTIDENT: expr_eff(fl, d.cond)
+  lid=if id < sm.if_var.len: sm.if_var[id] else: NO;cb=expr_flow(fl,cond)
+  if lid!=NO: safety_store.bind_projection(fl,lid,cond,cb,fl.last_a)
+ elif sm.ctx.exprs[cond].kind > EK_DOTIDENT: expr_eff(fl,cond)
  // A whole-slot write kills a close only on the branch that performs it.
- before = fl.close
- mb = stmts_flow(fl, d.th_s, d.th_n, tail); ma = fl.last_a; closed = fl.close
- for i..d.el_n:
-  fl.close = before
-  eid = d.el_s + i; el = &sm.ctx.elifs[eid]
-  if el.has_bind { ecb=expr_flow(fl,el.cond); if eid<sm.elif_var.len: safety_store.bind_projection(fl,sm.elif_var[eid],el.cond,ecb,fl.last_a) }
-  elif sm.ctx.exprs[el.cond].kind > EK_DOTIDENT: expr_eff(fl, el.cond)
-  before = fl.close
-  mb |= stmts_flow(fl, el.b_s, el.b_n, tail); ma |= fl.last_a; closed |= fl.close
- fl.close = before
- mb |= stmts_flow(fl, d.eb_s, d.eb_n, tail); fl.last_a |= ma; fl.close |= closed; mb
+ before=fl.close;mb=stmts_flow(fl,th_s,th_n,tail);ma=fl.last_a;closed=fl.close
+ for i..el_n:
+  fl.close=before;sm=fl.sm;eid=el_s+i;el=&sm.ctx.elifs[eid]
+  ec=el.cond;b_s=el.b_s;b_n=el.b_n
+  if el.has_bind:
+   lid=if eid < sm.elif_var.len: sm.elif_var[eid] else: NO;ecb=expr_flow(fl,ec)
+   if lid!=NO: safety_store.bind_projection(fl,lid,ec,ecb,fl.last_a)
+  elif sm.ctx.exprs[ec].kind > EK_DOTIDENT: expr_eff(fl,ec)
+  before=fl.close;mb|=stmts_flow(fl,b_s,b_n,tail);ma|=fl.last_a;closed|=fl.close
+ fl.close=before;mb|=stmts_flow(fl,eb_s,eb_n,tail);fl.last_a|=ma;fl.close|=closed;mb
 
 _match_flow(fl *FlowCtx, scrut, a_s, a_n uint, tail bool) uint uses alloc:
  sm = fl.sm; mb = expr_flow(fl, scrut); ma = fl.last_a; ab = 0; aa = 0
