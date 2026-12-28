@@ -17,8 +17,7 @@ CONST_FIELD_MOVE = CONST_MOVE + " and keep the owner alive"
 LEGACY_MOVE = "cannot move owning value out of indexed/dereferenced place; borrow with '&' instead"
 SCFG_MOVE = "cannot move owning value out of indexed/dereferenced place. Borrow with '&' instead"
 CONST_BUF_MOVE = "cannot move 'str.Buf' from 'const' storage. Borrow with '.as_str()' and keep the owner alive"
-FIELD_MOVE = ("cannot move owning field out of struct. Keep the value in a separate local "
-              "or use '.take()' on the field or its owning members where available")
+FIELD_MOVE = "cannot move owning field out of struct. Try '.take()' or 'mem.replace' on a live mutable field"
 FIELD = """import std/str
 import std/io
 struct Entry: key str.Buf
@@ -265,6 +264,8 @@ def run(stage0, selfhost):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run this test with Python assertions enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--selfhost", type=Path, default=ROOT / "bin/qq")

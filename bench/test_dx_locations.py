@@ -273,16 +273,18 @@ parse() Query uses alloc:
  p=Parser{Query{str.buf_from("result")}, str.buf_from("token")}
  return p.q
 """
-    field_move = ("cannot move owning field out of struct. Keep the value in a separate local "
-                  "or use '.take()' on the field or its owning members where available")
+    field_move = "cannot move owning field out of struct. Try '.take()' or 'mem.replace' on a live mutable field"
     for mode in ((), ("--safety-cfg-cutover",)):
         src.write_text(field_return, encoding="utf-8")
         rows = run("check", *mode)["errors"]
-        assert [(e["code"], e["line"], e["col"], e["msg"]) for e in rows] == [
-            ("E123", 6, 9, field_move)
-        ], (tool, mode, rows)
-        src.write_text(field_return.replace("return p.q", "return Query{p.q.name.take()}"), encoding="utf-8")
-        assert run("check", *mode, status=0)["ok"]
+        actual = [(e["code"], e["line"], e["col"], e["msg"]) for e in rows]
+        if actual != [("E123", 6, 9, field_move)]:
+            raise AssertionError((tool, mode, rows))
+        for head, value in (("", "Query{p.q.name.take()}"),
+                            ("import std/mem\n", 'mem.replace(&p.q, Query{str.buf_from("replacement")})')):
+            src.write_text(head + field_return.replace("return p.q", "return " + value), encoding="utf-8")
+            if not run("check", *mode, status=0)["ok"]:
+                raise AssertionError((tool, mode, value))
 
     src.write_text(VALID, encoding="utf-8")
     assert run("test", "-t", "interp", status=0)["passed"] == 1

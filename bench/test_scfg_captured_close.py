@@ -43,8 +43,7 @@ def cases():
         yield case("helper", record, "@retire(&r.inner); _=r.inner.n", field)
         yield case("deref", owner, "p=&o; @(*p).close()", captured if literal == "||" else
                    "cannot manually close element borrowed from 'self'")
-        field_move = ("cannot move owning field out of struct. Keep the value in a separate local "
-                      "or use '.take()' on the field or its owning members where available")
+        field_move = "cannot move owning field out of struct. Try '.take()' or 'mem.replace' on a live mutable field"
         yield case("by_value", owner, "finish(@o)", borrowed_move if literal == "||" else field_move)
         yield case("drop", owner, "@drop_val(&o)", captured)
         yield case("alias", owner, "p=&o; @p.close()", captured if literal == "||" else
@@ -114,6 +113,8 @@ def check(binaries, folder, name, marked, messages):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("Run this test with Python assertions enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--selfhost", type=Path, default=ROOT / "bin/qq")
