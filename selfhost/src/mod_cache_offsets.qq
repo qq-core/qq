@@ -1,0 +1,59 @@
+/// Compare parser byte offsets around a single changed string literal.
+import ast.*
+
+struct Splice: prefix,before_end,after_end uint
+
+_between(before,after str) ?Splice:
+ limit=before.len
+ limit min=after.len
+ left=0
+ while left<limit&&before[left]==after[left]: left++
+ a,b=(before.len,after.len)
+ while a>left&&b>left&&before[a-1]==after[b-1]:
+  a--
+  b--
+ if str.contains(before[left..a],"\n")||str.contains(after[left..b],"\n"): return none
+ Splice{prefix=left before_end=a after_end=b}
+
+Splice._matches(before,after uint) bool:
+ if before==0||after==0: return before==after
+ if before<=prefix&&after==before: return true
+ before>=before_end&&after>=after_end&&before-before_end==after-after_end
+
+// Normalize only absolute offsets. The parser comparison still checks
+// every other field, including the old line and column of each node.
+Splice._rows<T>(before const *Vec<T>,after *Vec<T>) bool:
+ if before.len!=after.len: return false
+ for i..before.len:
+  a=(*before)[i]
+  b=&(*after)[i]
+  if T.type_id==Decl.type_id:
+   if !_matches(a.end_at,b.end_at): return false
+   b.end_at=a.end_at
+  elif T.type_id==FnDecl.type_id:
+   if !_matches(a.err_at,b.err_at)||!_matches(a.eff_at,b.eff_at): return false
+   b.err_at=a.err_at
+   b.eff_at=a.eff_at
+  elif T.type_id==CallArg.type_id:
+   if !_matches(a.next,b.next): return false
+   b.next=a.next
+ true
+
+// The temporary parse is used only for equality. The later typed body
+// check must find the same literal in the edited program before reuse.
+pkg normalize(old const *Ctx,fresh *Ctx,edits *mod_cache_scalar_edit.Edits) bool uses alloc:
+ before=old.files[0].src
+ after=fresh.files[0].src
+ if before.len==after.len: return true
+ shift=_between(before,after) else return false
+ if !shift._rows(&old.decls,&fresh.decls)||!shift._rows(&old.fndecls,&fresh.fndecls): return false
+ if !shift._rows(&old.cargs,&fresh.cargs)||old.exprs.len!=fresh.exprs.len: return false
+ for i..old.exprs.len:
+  a=&old.exprs[i]
+  b=fresh.exprs[i]
+  if !shift._matches(a.end,b.end): return false
+  if a.kind==EK_STR&&b.kind==EK_STR&&a.s!=b.s:
+   if a.s.len==b.s.len||!edits.note_text(*a,b): return false
+   fresh.exprs[i].s=a.s
+  fresh.exprs[i].end=a.end
+ edits.resized()

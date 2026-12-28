@@ -9,11 +9,16 @@ import shutil
 import subprocess
 import tempfile
 
-from test_mod_cache_check import ROOT, change
+from test_mod_cache_bundle import ROOT, require
 
 
 PROVIDER = 'offset() uint:\n n=0\n if "on"=="on": n=1\n n\n'
 ENTRY = "import core\nmain() uint: core.offset()\n"
+
+
+def change(path, text):
+    path.write_text(text, encoding="utf-8")
+    os.utime(path, ns=(0, 0))
 
 
 class Build:
@@ -36,20 +41,20 @@ class Build:
                             "-o", self.out, self.main.name], settings)
         build = result.returncode, result.stdout, result.stderr
         if result.returncode:
-            assert not self.out.exists()
+            require(not self.out.exists(), "a failed build produced an executable")
             return build, None, None
         run = self.call([self.out], settings)
         return build, self.out.read_bytes(), (run.returncode, run.stdout, run.stderr)
 
     def compare(self, *flags, status=0, exit_code=None, trap=None):
         fresh, cached = self.build(False, *flags), self.build(True, *flags)
-        assert fresh[0] == cached[0] and fresh[0][0] == status, (fresh[0], cached[0])
-        assert fresh[1] == cached[1], "different executable bytes after replay"
-        assert fresh[2] == cached[2], (fresh[2], cached[2])
+        require(fresh[0] == cached[0] and fresh[0][0] == status, (fresh[0], cached[0]))
+        require(fresh[1] == cached[1], "different executable bytes after replay")
+        require(fresh[2] == cached[2], (fresh[2], cached[2]))
         if exit_code is not None:
-            assert fresh[2][0] == exit_code, fresh[2]
+            require(fresh[2][0] == exit_code, fresh[2])
         if trap is not None:
-            assert trap in fresh[2][2], fresh[2]
+            require(trap in fresh[2][2], fresh[2])
         return cached
 
     def records(self, pin=False):
@@ -64,12 +69,12 @@ class Build:
         change(self.main, "import core\nmain() uint:\n a uint[2]=[5,9]\n a[core.offset()-1]\n")
         self.compare(exit_code=5)
         seed = self.records(pin=True)
-        assert len(seed) == 3, "expected a graph and two module records"
+        require(len(seed) == 3, "expected a graph and two module records")
         self.compare(exit_code=5)
-        assert self.records() == seed, "unchanged build refreshed its records"
+        require(self.records() == seed, "unchanged build refreshed its records")
         change(self.core, PROVIDER.replace('"on"=="on"', '"no"=="on"'))
         self.compare(exit_code=1, trap=b"qq trap 0x05 (bounds) at main.qq:4")
-        assert self.records() == seed, "edited build did not replay the checked records"
+        require(self.records() == seed, "edited build did not replay the checked records")
 
     def fallback(self):
         self.compare(exit_code=1)
@@ -77,17 +82,48 @@ class Build:
         change(self.core, PROVIDER.replace("n=1", "n=2"))
         self.compare(exit_code=2)
         numeric = self.records(pin=True)
-        assert numeric.keys() == seed.keys() and numeric != seed
+        require(numeric.keys() == seed.keys() and numeric != seed,
+                "an unadmitted numeric edit reused the checked generation")
         change(self.core, PROVIDER.replace("n=1", "n=z"))
         result, _, _ = self.compare(status=1)
-        assert b"E108" in result[2] and b"undefined identifier 'z'" in result[2], result
-        assert self.records() == numeric, "failed checking changed the prior cache generation"
+        require(b"E108" in result[2] and b"undefined identifier 'z'" in result[2], result)
+        require(self.records() == numeric, "failed checking changed the prior cache generation")
         change(self.core, 'offset() uint: "two".len\n')
         self.compare(exit_code=3)
         seed = self.records(pin=True)
         change(self.core, 'offset() uint: "four".len\n')
         self.compare(exit_code=4)
-        assert self.records() != seed
+        require(self.records() != seed, "a folded literal length reused the checked generation")
+
+    def literal_width(self):
+        change(self.main, """import core
+main() uint:
+ a uint[4]=[7,11,13,17]
+ a[core.pick(core.label().len)]
+""")
+        source = 'label() str: "ab"\npick(i uint) uint: i\n'
+        change(self.core, source)
+        self.compare(exit_code=13)
+        seed = self.records(pin=True)
+        require(len(seed) == 3, f"expected three checked records, found {len(seed)}")
+
+        for text, code, trap in (("", 7, None), ("abcdef", 1, b"qq trap 0x05 (bounds) at main.qq:4"),
+                                 ("ab", 13, None)):
+            change(self.core, source.replace('"ab"', f'"{text}"'))
+            result = self.compare(exit_code=code, trap=trap)
+            require(self.records() == seed, "single string edit refreshed the checked generation")
+            require(self.build(False, "--verify-output") == result, "verified program differs after a string edit")
+
+        # The string resize moves the following argument on the same line.
+        source = source.replace('"ab"', 'select("ab", 0)') + 'select(s str, i uint) str: s\n'
+        change(self.core, source)
+        self.compare(exit_code=13)
+        seed = self.records(pin=True)
+        change(self.core, source.replace('"ab"', '"abc"'))
+        result = self.compare(exit_code=17)
+        require(self.records() != seed, "moved source positions reused the checked generation")
+        require(self.build(False, "--verify-output") == result,
+                "verified program differs after moving a source position")
 
     def source_sites(self):
         change(self.main, "import core\nmain() uint: core.offset()\n")
@@ -97,8 +133,8 @@ class Build:
         seed = self.records(pin=True)
         change(self.core, source.replace(" assert", "\n assert"))
         result = self.compare(exit_code=1, trap=b"qq trap 0x01 (assert) at core.qq:3")
-        assert self.records() != seed, "a source location edit reused the old native snapshot"
-        assert self.build(False, "--verify-output") == result
+        require(self.records() != seed, "a source location edit reused the old native snapshot")
+        require(self.build(False, "--verify-output") == result, "verified build differs from the cached build")
 
     def aggregate_helper_order(self):
         # The edited comparison can change which synthesized helper is allocated first.
@@ -122,23 +158,23 @@ hold(a,b A,c,d B) bool:
         change(self.core, source)
         self.compare(exit_code=5)
         seed = self.records(pin=True)
-        assert sum(path.suffix == ".graph" for path in seed) == 1
-        assert sum(path.suffix == ".qmi" for path in seed) >= 2
+        require(sum(path.suffix == ".graph" for path in seed) == 1, "expected one graph record")
+        require(sum(path.suffix == ".qmi" for path in seed) >= 2, "expected at least two module records")
         self.compare(exit_code=5)
-        assert self.records() == seed
+        require(self.records() == seed, "a replay refreshed the checked generation")
         change(self.core, source.replace("bool: a==b", "bool: c==d"))
         result = self.compare(exit_code=6)
-        assert self.records() != seed, "changed helper order reused the checked generation"
-        assert self.build(False, "--verify-output") == result
+        require(self.records() != seed, "changed helper order reused the checked generation")
+        require(self.build(False, "--verify-output") == result, "verified build differs from the cached build")
 
     def implicit_callers(self):
         change(self.main, "main() uint:\n a uint[2]=[5,9]\n a[core.offset()-1]\n")
         self.compare(exit_code=5)
         seed = self.records(pin=True)
-        assert len(seed) == 3
+        require(len(seed) == 3, "expected a graph and two module records")
         change(self.core, PROVIDER.replace('"on"=="on"', '"no"=="on"'))
         self.compare(exit_code=1, trap=b"qq trap 0x05 (bounds) at main.qq:3")
-        assert self.records() == seed
+        require(self.records() == seed, "a replay refreshed the checked generation")
 
     def interfaces(self):
         entry = ("import core\nmain() uint:\n p=core.Pair{a=11 b=12}\n"
@@ -153,26 +189,26 @@ hold(a,b A,c,d B) bool:
             core = core.replace(old, new)
             change(self.core, core)
             self.compare(exit_code=answer)
-            assert self.records() != records
+            require(self.records() != records, "an interface change reused the checked generation")
         records = self.records(pin=True)
         change(self.main, entry.replace("width<uint>", "width<byte>"))
         self.compare(exit_code=44)
-        assert self.records() != records
+        require(self.records() != records, "an interface change reused the checked generation")
 
     def damaged(self):
         self.compare(exit_code=1)
         original = {p: p.read_bytes() for p in self.records()}
-        assert len(original) == 3
+        require(len(original) == 3, "expected three records before checking truncated records")
         for path, contents in original.items():
             path.write_bytes(contents[: len(contents) // 2])
             self.compare(exit_code=1)
-            assert path.read_bytes() == contents, f"damaged {path.suffix} survived fallback"
+            require(path.read_bytes() == contents, f"damaged {path.suffix} survived fallback")
         second = self.root / "second"
         self.settings["QQ_CACHE_DIR"] = str(second)
         self.compare(exit_code=1)
-        assert {p.relative_to(self.cache): data for p, data in original.items()} == {
+        require({p.relative_to(self.cache): data for p, data in original.items()} == {
             p.relative_to(second): p.read_bytes() for p in second.rglob("*") if p.is_file()
-        }, "cold checked records were not deterministic"
+        }, "cold checked records were not deterministic")
 
     def image_and_flags(self):
         compiler = self.root / "qq"
@@ -189,30 +225,30 @@ hold(a,b A,c,d B) bool:
         os.utime(compiler, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
         self.compare(exit_code=1)
         next_image = self.records(pin=True)
-        assert len(next_image) == 2 * len(seed) and seed.items() <= next_image.items()
+        require(len(next_image) == 2 * len(seed) and seed.items() <= next_image.items(),
+                "compiler image did not select a separate generation")
         self.compare("--unchecked", exit_code=1)
         flags = self.records()
-        assert len(flags) == 3 * len(seed) and next_image.items() <= flags.items()
+        require(len(flags) == 3 * len(seed) and next_image.items() <= flags.items(),
+                "changed flags did not select a separate generation")
         for bypass in ("-g", "--strip-traps", "--warn-leaks", "--profile"):
             self.compare(bypass, exit_code=1)
-            assert self.records() == flags, f"{bypass} did not bypass the cache"
+            require(self.records() == flags, f"{bypass} did not bypass the cache")
 
         opted_in = self.build(True)
         self.settings.pop("QQ_CACHE_DIR")
-        assert self.build(True) == opted_in
-        assert not (self.root / ".cache").exists(), "build used the default check cache without opting in"
+        require(self.build(True) == opted_in, "the default cache selection changed the result")
+        require(not (self.root / ".cache").exists(), "build used the default check cache without opting in")
 
 
 def main():
-    if not __debug__:
-        raise SystemExit("module cache tests require Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
     if platform.system() != "Linux" or platform.machine() != "x86_64":
         print("SKIP direct build cache test requires x86-64 Linux")
         return
-    for case in ("replay", "fallback", "source_sites", "aggregate_helper_order", "implicit_callers",
+    for case in ("replay", "fallback", "literal_width", "source_sites", "aggregate_helper_order", "implicit_callers",
                  "interfaces", "damaged", "image_and_flags"):
         with tempfile.TemporaryDirectory(prefix="qq_build_modules_") as directory:
             trial = Build(Path(directory).resolve(), args.qq.resolve())

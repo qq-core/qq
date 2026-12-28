@@ -78,6 +78,7 @@ _same_native_parse(old const *ast.Ctx,name,source str,edits *mod_cache_scalar_ed
  fresh.files.push(ast.File{src=source})
  mid=_parse_module(&fresh,0,name)
  if fresh.errs!=0||mid!=0: return false
+ if !mod_cache_offsets.normalize(old,&fresh,edits): return false
  for f in Counts.fields:
   a=f.ptr(old)
   b=f.ptr(&fresh)

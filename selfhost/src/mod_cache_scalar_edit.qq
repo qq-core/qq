@@ -1,18 +1,29 @@
-/// Match each changed parser literal to one checked scalar expression.
+/// Match changed parser literals to their checked expressions.
 import ast: Expr
 
 struct Site: before,after uint,end word,seen bool
-pkg struct Edits: file,matched uint,sites Vec<Site>,positions map.U64Map
+struct TextSite:
+ pos,before_end,after_end uint
+ before,after Buf
+ noted,seen bool
+
+pkg struct Edits:
+ file,matched uint
+ sites Vec<Site>
+ positions map.U64Map
+ text TextSite
 
 _pos(e Expr) uint: (e.line<<32)|e.col
 
 pkg Edits.close() uses alloc:
  sites.close()
  positions.close()
+ text.before.close()
+ text.after.close()
 
 pkg Edits.note(before,after Expr) bool uses alloc:
  pos=_pos(before)
- if before.line==0||before.line>=1<<32||before.col>=1<<32||positions.has(pos): return false
+ if text.noted||before.line==0||before.line>=1<<32||before.col>=1<<32||positions.has(pos): return false
  positions.set(pos,sites.len)
  sites.push(Site{before=before.ival after=after.ival end=before.end})
  true
@@ -26,5 +37,26 @@ pkg Edits.consume(before,after Expr) bool:
  matched++
  true
 
-pkg Edits.changed() bool: sites.len!=0
-pkg Edits.complete() bool: matched==sites.len
+pkg Edits.note_text(before,after Expr) bool uses alloc:
+ if sites.len!=0||text.noted||before.line==0||before.line>=1<<32||before.col>=1<<32: return false
+ if _pos(before)!=_pos(after): return false
+ text.pos=_pos(before)
+ text.before_end=before.end
+ text.after_end=after.end
+ text.before.push(before.s)
+ text.after.push(after.s)
+ text.noted=true
+ true
+
+pkg Edits.consume_text(before,after Expr) bool:
+ if !text.noted||text.seen||before.file!=file||after.file!=file: return false
+ if _pos(before)!=text.pos||_pos(after)!=text.pos: return false
+ if before.end!=text.before_end||after.end!=text.after_end: return false
+ if before.s!=text.before.as_str()||after.s!=text.after.as_str(): return false
+ text.seen=true
+ true
+
+pkg Edits.changed() bool: sites.len!=0||text.noted
+pkg Edits.resized() bool: text.noted
+pkg Edits.numeric() bool: sites.len!=0
+pkg Edits.complete() bool: matched==sites.len&&text.noted==text.seen
