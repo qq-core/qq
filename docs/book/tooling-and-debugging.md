@@ -101,7 +101,48 @@ main() uses io:
 
 *Listing 3.5c. Call the function we found in the library.*
 
-Replace `typo.qq` with Listing 3.5c. Now `qq check typo.qq` succeeds and `qq run typo.qq` prints `2`. Let's return to `row.qq` and look inside that call.
+Replace `typo.qq` with Listing 3.5c. Now `qq check typo.qq` succeeds and `qq run typo.qq` prints `2`.
+
+## Which test ran?
+
+What happens when a row has no commas? Let's put the answer in the documentation for `separators`. Save Listing 3.5d as `main.qq` alongside `row.qq`. Can you spot both tests?
+
+```qq test
+import std/str
+
+/// Count the commas in one row.
+///
+/// ~~~qq test
+/// import main
+/// test "no commas":
+///  n=main.separators("abc")
+///  assert(n==0)
+/// ~~~
+separators(row str) uint:
+ str.count(row,",")
+
+test "empty middle field":
+ assert(separators("a,,c")==2)
+```
+
+*Listing 3.5d. Two tests for `separators`, one in a documentation comment.*
+
+Run `qq doc --no-deps main.qq`. Look for the example between the two lines of tildes. Notice how qq has removed the `///` from each line. Now run these commands and compare the test names.
+
+```sh
+qq test main.qq
+qq test --doc main.qq
+```
+
+Both commands report one passing test. The first runs `empty middle field`. The second runs `no commas`.
+
+Why write `main.separators` when `separators` is right below the comment? With `--doc`, qq [loads the example separately](../../selfhost/src/load_test_source.qq) and runs it with the interpreter. The prefix `main.` tells qq to look in `main.qq`. Here the call gives qq enough information to find the module even if you leave out `import main`.
+
+1. Change `n==0` to `n==1` on line 9. Try `qq check main.qq` and `qq test main.qq`. Both succeed. Now run `qq test --doc main.qq`. It reports `assert failed at main.qq:9`. There are no commas in `"abc"`.
+2. Leave the mistake in place and change `~~~qq test` to `~~~qq` on line 5. Run `qq test --doc main.qq` again. Look at the count. The command succeeds with `0 tests, 0 passed, 0 failed`. You can still see the example in `qq doc --no-deps main.qq`. The `qq` label names the language. Adding `test` tells qq to run the example.
+3. Restore `~~~qq test` and `n==0`. Run `qq test --doc main.qq` once more and check that `no commas` passes.
+
+Let's return to `row.qq` and look inside the call to `str.count`.
 
 ## See which code a call can reach
 
@@ -126,9 +167,38 @@ Did we exercise the eight-byte loop in our test? Look at line 11. It still passe
 
 The published v0.8.21 SDK and [the checkout used here](https://github.com/qq-core/qq/tree/960694cbc79b58e93d2a0a7a5c1af8512313bcbb) both print `qq 0.8.21` for `qq --version`. The checkout adds `qq pkg-audit` and `qq dap`. The help for each command tells you what your copy supports.
 
-A *coverage* report tells you which parts of the code ran during a test. Check `qq help test` for `--coverage`. On both versions above, `qq test --coverage row.qq` stops with `qq test: unknown flag --coverage`. In a moment we'll [watch the eight-byte read](#watch-the-eight-byte-read) in the debugger.
-
 If `qq pkg-audit --help` succeeds, you can [check a dependency's permissions](trust-and-auditing.md#check-a-dependency-before-granting-access) with `qq pkg-audit --json` in a project with a `qq.toml`. A project with no package dependencies can print `[]` and still reach the trusted code in `str.count`.
+
+### Which functions did the test enter?
+
+The safety report showed us where a call could go. A *coverage report* tells us which parts of our program ran during a test.
+
+Look for `--coverage` in `qq help test`. On the v0.8.21 SDK and the checkout above, `qq test --coverage row.qq` stops with `qq test: unknown flag --coverage`. If your copy lacks the flag, skip to [Hover before you save](#hover-before-you-save). We'll [watch the eight-byte read](#watch-the-eight-byte-read) in the debugger.
+
+[A later checkout](https://github.com/qq-core/qq/tree/a2b8dacdd9bb86c3a7d443310e167e06d4dc9c32) supports coverage and profiling. It still prints `qq 0.8.21`. We'll use this checkout for the coverage and allocation examples. If you have `--coverage` and Clang, try these commands with Listing 3.5a.
+
+```sh
+qq test --coverage -t native \
+  row.qq
+qq test --coverage -t native \
+  --json row.qq
+```
+
+The test passes. Why does the report say `Coverage: 1/2 measured sites (50%)`?
+
+With `-t native`, qq builds the test driver through C11. The compiler picks [function entries and tagged error sites](../../selfhost/src/cli_cov.qq) to measure. For each site, [the generated C](../../selfhost/src/cov_emit.qq) reserves one byte, initially zero. Each visit sets that byte to one. Calling the same function twice still marks just one entry.
+
+In `row.qq` we have two functions. Our test calls `separators` directly. Which function did we miss? Look under `uncovered` in the JSON report. You'll find `main` on line 6.
+
+1. Change the row in the test on line 11 to `"abcd,,fg"`. Will the eight-byte read change the percentage? Run the first command again. You still get 50%. We entered the same function in `row.qq`. The report leaves out the standard library, including `str.count`.
+2. Add `--min-coverage 51` before `row.qq`. The test still passes, but the command exits with status 1 and reports `Coverage is below 51%`. Try a minimum of 50. Now both the test and the coverage check pass.
+3. Restore Listing 3.5a so our inputs and line numbers agree.
+
+Now try `qq test --coverage -t native main.qq`. You get `Coverage: 1/1 measured sites (100%)`. Did both tests run? Read the name again. Only `empty middle field` ran. It called `separators`, the only function to measure in that file.
+
+Let's see if we can get 100% coverage with a failing test. Change `n==0` to `n==1` on line 9 of `main.qq`. Repeat the coverage command. You still get 100%. Now run `qq test --doc main.qq`. The assertion in `no commas` fails. The coverage report only tells us about the tests we ran. Restore `n==0` and check that `no commas` passes again.
+
+Can we collect coverage while [verifying the test driver](backends-and-targets.md#check-the-code-and-test-the-result)? On x86-64 Linux, try `qq test --coverage -t x86_64-linux --verify-output row.qq`. On this checkout, qq reports `qq test: --coverage requires the hosted C11 test target (-t native)`. Remove `--coverage` and the test passes. We need two runs because qq verifies the machine code it emits directly and collects coverage through C11.
 
 ## Hover before you save
 
@@ -254,8 +324,6 @@ readelf --debug-dump=decodedline row.prof
 
 `qq build --profile` enables release mode and keeps symbols and frame pointers on this target. It prepares the executable for a profiler. We haven't run `row.prof` yet, so we haven't measured anything.
 
-Does `qq profile` collect the measurements? On the v0.8.21 SDK and the checkout above, `qq help profile` reports `qq help: unknown command 'profile'`. We'll use Callgrind to collect the counts.
-
 Find `separators` in the output of `nm`. On one build it started at `0x4000f0`. Use the address from your own file in the next command.
 
 ```sh
@@ -293,16 +361,69 @@ With the v0.8.21 SDK and Valgrind 3.22 on x86-64 Linux, `separators` accounted f
 </svg>
 ```
 
-Try subtracting the first count from the second. The difference, 80, is the count for `str.count` on this input. Adding 80 to 95 would count the same work twice.
+In our example, 95 minus 15 leaves 80 instructions in `str.count`. Adding 80 to 95 would count the same work twice.
+
+Your compiler may give you different counts. Subtract the first count for `separators` from the second. Find the address of `str.count` in the output of `nm` and look it up in the second report. Does its count match your result?
 
 Instruction counts don't tell you how long each instruction took. For a speed comparison, run the program outside the profiler on representative input and check that the output still agrees.
+
+## Count the bytes in a copy
+
+We used `qq build --profile` to prepare an executable for Callgrind. Can qq collect measurements itself? Try `qq help profile`. On the v0.8.21 SDK and [the earlier checkout](#check-which-tools-you-have), you'll see `qq help: unknown command 'profile'`. If so, skip to the [rules](#rules).
+
+If you have `qq profile` on x86-64 or Arm64 Linux, try `qq profile row.qq`. This command builds and runs the program. Our program can finish before the first sample. If it does, you may see this message.
+
+> qq profile: no CPU samples. Use a longer CPU workload
+
+We can still count allocation requests. What happens if we copy the row into a buffer before we count the commas? Save Listing 3.5e as `copy.qq`.
+
+```qq run
+import std/str
+
+separators(row str) uint:
+ str.count(row,",")
+
+main() uses io alloc:
+ use text=str.buf_from("a,,c")
+ n=separators(text.as_str())
+ puts(f"{n}")
+```
+
+*Listing 3.5e. Count the commas in a copy of the row.*
+
+Run `qq run row.qq` and `qq run copy.qq`. Both print `2`. With `--allocations`, qq counts calls and requested bytes as the program runs. Choose new filenames for the recordings. The `--save` option won't overwrite a file.
+
+```sh
+qq profile --allocations \
+  --save row.json row.qq
+qq profile --allocations \
+  --save copy.json copy.qq
+qq profile --compare \
+  row.json copy.json
+```
+
+Find `requested_bytes` in the comparison. On x86-64 Linux we saw it go from 0 to 4. Each character in `"a,,c"` takes one byte. The buffer holds a copy of all four. The call to `text.as_str()` lets `separators` read those bytes without making another copy. The count leaves out the allocator's own bookkeeping.
+
+Try changing `"a,,c"` to `"a,c"` in `copy.qq`. Repeat the second command with `one.json` as the filename. Compare the two recordings again.
+
+```sh
+qq profile --compare \
+  row.json one.json
+```
+
+This time you get a message in place of a table.
+
+> qq profile: program output differs. Compare runs with identical stdout
+
+We saved a byte, but we lost a comma. Run `qq run copy.qq` to see the new answer, `1`. The [comparison](../../selfhost/src/prof_compare.qq) checks that the settings match and the two runs wrote the same bytes to standard output. Put the comma back in `copy.qq` and check that it prints `2` again.
 
 ## Rules
 
 - Use `qq view` to read unfamiliar syntax and `qq check` to check the calls.
-- A reachable call can take different paths. Test the inputs that select each one.
+- Read the test names and totals. `qq test --doc` can succeed without running a test.
+- A function can take different paths. Test the inputs that select each one, even if coverage already counts the function.
 - Save the version you want to debug. A hover can see unsaved text.
-- Match addresses to the exact executable you profiled.
+- Match addresses to the exact executable you profiled. Compare runs with the same settings and output.
 - Check whether a profile includes callees before adding up counts.
 
 ## Summary
