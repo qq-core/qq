@@ -15,7 +15,14 @@ pkg collect(sm *Sema,facts const *drop_fresh.Facts) uses alloc mem:
  use sites=map.u64_new()
  for i..sm.drops.pend_drops.len:
   p=sm.drops.pend_drops[i]
-  if drop_plan.pending_cf(sm,p.eid)!=NO: sites.set(p.eid,i)
+  if drop_plan.pending_cf(sm,p.eid)==NO: continue
+  // A borrowed branch keeps its own cleanup. Only a fresh result can be closed at the join.
+  if sm.ctx.exprs[p.eid].kind in EK_IF,EK_MATCH:
+   storage=sm.vec_buf_elem(p.ty)!=NO
+   if !drop_fresh.fresh_base(sm,facts,p.eid,storage):
+    _=sm.drops.pend_map.remove(p.eid)
+    continue
+  sites.set(p.eid,i)
  if sites.len==0: return
  for id..sm.einfo.len:
   info=sm.einfo[id]

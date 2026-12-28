@@ -10,12 +10,46 @@ pub(super) struct ScopedFrame {
 }
 
 impl Checker<'_> {
+    // The selected local moves into the result slot. Leave other arm locals
+    // and outer bindings on their original cleanup paths.
+    fn transfer_projection(&mut self, arena: &Arena, stmt: &Stmt) {
+        let mut tail = |body: &[StmtId]| {
+            if let Some((id, index)) = self.branch_owner(arena, body) {
+                let plan = &mut self.drops.implicit;
+                plan.owners[index].flag = true;
+                plan.record(id, index, false);
+            } else if let Some(&sid) = body.last() {
+                self.transfer_projection(arena, arena.get_stmt(sid).0);
+            }
+        };
+        let expr = if let Stmt::Expr(id) = stmt { Some(arena.get_expr(*id).0) } else { None };
+        match (stmt, expr) {
+            (Stmt::If { then_body, elifs, else_body, .. }, _)
+            | (_, Some(Expr::IfExpr { then_body, elifs, else_body, .. })) => {
+                tail(then_body);
+                for (_, _, body) in elifs { tail(body); }
+                tail(else_body);
+            }
+            (Stmt::Match { arms, .. }, _) | (_, Some(Expr::MatchExpr { arms, .. })) => {
+                for arm in arms { tail(&arm.body); }
+            }
+            (Stmt::Trust { body, .. }, _) => tail(body),
+            (_, Some(Expr::Catch { arms, inner, .. })) => {
+                for arm in arms { tail(&arm.body); }
+                self.transfer_projection(arena, &Stmt::Expr(*inner));
+            }
+            (_, Some(Expr::Try(inner) | Expr::Cast { inner, .. })) => self.transfer_projection(arena, &Stmt::Expr(*inner)),
+            _ => {}
+        }
+    }
+
     // Only a checked consumer turns a reachable lifetime end into a MIR cleanup.
     // A regular read can use its own value slot. A scoped view needs hidden storage.
-    pub(super) fn arm_projection(&mut self, frame: &mut ScopedFrame, owner: ExprId, scoped: bool, left: Option<ExprId>) {
+    pub(super) fn arm_projection(&mut self, arena: &Arena, frame: &mut ScopedFrame, owner: ExprId, scoped: bool, left: Option<ExprId>) {
         if !frame.producers.remove(&owner) { return; }
         let ty = self.expr_ty[owner.0 as usize];
         let Some(method) = self.drops.call(ty) else { return };
+        self.transfer_projection(arena, &Stmt::Expr(owner));
         self.drops.implicit.temps.insert(owner, (method, implicit::Temp::Pending));
         if scoped { frame.slots.push(ty); }
         if let Some(id) = left { frame.slots.push(self.expr_ty[id.0 as usize]); }
@@ -38,7 +72,7 @@ impl Checker<'_> {
         if !frame.producers.contains(&owner) { return; }
         let storage = self.vec_buf_elem(self.expr_ty[owner.0 as usize]).is_some();
         if self.fresh_base(arena, owner, storage, vc.facts) {
-            self.arm_projection(frame, owner, scoped.is_some(), None);
+            self.arm_projection(arena, frame, owner, scoped.is_some(), None);
         }
     }
 
@@ -58,7 +92,7 @@ impl Checker<'_> {
             self.view_param_type(source, callee, self.expr_res.get(&id), pi)
         } else { self.types.str_ };
         if self.fresh_owner_view(arena, (source, owner), target, false, vc.facts) {
-            self.arm_projection(frame, owner, false, None);
+            self.arm_projection(arena, frame, owner, false, None);
         }
     }
 

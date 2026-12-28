@@ -182,6 +182,12 @@ _fresh_tail(sm *Sema,facts const *Facts,s,n uint,storage,length bool,bound ?cons
  if n==0: return false
  if safety_util.block_exits(sm,s,n-1): return true
  ctx=sm.ctx;st=ctx.stmts[ctx.ids[s+n-1]]
+ // A local introduced by this arm transfers its storage at the join.
+ if st.kind==SK_EXPR&&ctx.exprs[st.a].kind==EK_IDENT&&sm.einfo[st.a].rk==RK_LOCAL:
+  for i..n-1:
+   sid=ctx.ids[s+i];k=ctx.stmts[sid].kind
+   if k!=SK_DECL&&(k!=SK_ASSIGN||!sm.sinfo[sid].is_new): continue
+   if sm.sinfo[sid].var_id==sm.einfo[st.a].r1: return owns_ty(sm,facts,sm.einfo[st.a].ty)
  if st.kind==SK_EXPR: return fresh_base(sm,facts,st.a,storage,length,bound)
  if st.kind in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT: return true
  if st.kind==SK_IF: return _fresh_if(sm,facts,st.a,storage,length,bound)

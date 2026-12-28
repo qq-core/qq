@@ -22,15 +22,19 @@ pub(in crate::check) struct Cleanup {
     pub owner: Owner,
     pub binding: Option<Binding>,
     pub producer: Option<ExprId>,
+    pub disarm: Vec<ExprId>,
+    pub writes: Vec<StmtId>,
 }
 
 pub(in crate::check) fn collect(c: &Checked, sm: &SourceMap, facts: &Facts, start: usize, fallible: &[bool], errors: &FxMap<ExprId, ErrSet>) -> Vec<Cleanup> {
     if !facts.flags.iter().any(|flags| flags & OWN != 0) { return Vec::new(); }
     let mut match_stmts = FxMap::default();
-    for (stmt, span) in &c.program.arena.stmts {
+    let mut assignments = FxMap::default();
+    for (i, (stmt, span)) in c.program.arena.stmts.iter().enumerate() {
+        if let Stmt::Assign { value, .. } = stmt && facts.owns(c.ty_of(*value)) { assignments.insert(*value, StmtId(i as u32)); }
         if let Stmt::Match { scrut, arms } = stmt { match_stmts.insert(*scrut, (span.start, arms.as_slice())); }
     }
-    let paths = Paths { c, sm, fallible, errors, match_stmts };
+    let paths = Paths { c, sm, fallible, errors, match_stmts, assignments };
     let mut result = Vec::new();
     for (fid, _, _, _, body) in &c.fn_bodies[start..] {
         if body.is_empty() || c.erased_generated.contains(fid) || c.drops.helpers.contains_key(fid) { continue; }
@@ -46,6 +50,7 @@ struct Paths<'a> {
     sm: &'a SourceMap,
     fallible: &'a [bool],
     errors: &'a FxMap<ExprId, ErrSet>,
+    assignments: FxMap<ExprId, StmtId>,
     match_stmts: FxMap<ExprId, (u32, &'a [crate::ast::MatchArm])>,
 }
 
@@ -116,7 +121,7 @@ enum Event {
     Step(ScfgOp, Option<usize>),
     Cleanup(ExprId, Option<usize>),
     Propagate,
-    Stranded(usize),
+    Stranded(usize, ExprId),
 }
 
 // A pending operand only needs cleanup if a later operand can exit before dispatch.
@@ -179,17 +184,19 @@ impl Operands {
             if !facts.owns(ty) { return; }
             if let Some(step) = source && step.kind == SC_MOVE
                 && let Some(slot) = local(cfg, step.src, c.fns[cfg.fn_id as usize].params.len()) {
-                events.push(Event::Stranded(slot));
+                events.push(Event::Stranded(slot, ExprId(id)));
                 return;
             }
             if root.is_none() && source.is_none() && !matches!(arena.get_expr(ExprId(id)).0,
-                Expr::Call { .. } | Expr::ArrayLit(_) | Expr::StructLit { .. } | Expr::FStr(_) | Expr::Ident(_))
+                Expr::Call { .. } | Expr::ArrayLit(_) | Expr::StructLit { .. } | Expr::FStr(_) | Expr::Ident(_) | Expr::IfExpr { .. } | Expr::MatchExpr { .. })
                 && !matches!(c.expr_res.get(&ExprId(id)), Some(ExprRes::EnumVal(..))) { return; }
             events.push(Event::Cleanup(ExprId(id), root));
         };
         if let Some(t) = self.completed.get_mut(o.dst as usize) { *t = index + 1; }
         if let Some(&Some(origin)) = self.drops.get(o.dst as usize) {
-            let id = if o.kind == SC_COPY && o.place == SC_NO && o.src != SC_NO { sources[o.src as usize] }
+            // The selected value outlives the arm. Its consumer reads the joined slot.
+            let joined = origin != SC_NO && origin == o.origin_expr && matches!(arena.get_expr(ExprId(origin)).0, Expr::IfExpr { .. } | Expr::MatchExpr { .. });
+            let id = if !joined && o.kind == SC_COPY && o.place == SC_NO && o.src != SC_NO { sources[o.src as usize] }
                 else if origin != SC_NO { origin } else { o.origin_expr };
             cleanup(id, None, None);
         }
@@ -298,6 +305,8 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
     let mut sources = vec![SC_NO; cfg.places.len()];
     let mut targets = vec![None; cfg.places.len()];
     let mut alias = vec![(SC_NO, None); size];
+    let mut stores = FxMap::<usize, Vec<StmtId>>::default();
+    let mut disarms = FxMap::<usize, Vec<ExprId>>::default();
     let mut extra = false;
     for (index, mut op) in cfg.ops.iter().copied().enumerate() {
         // Only carry an address across blocks if its binding has a unique write.
@@ -312,31 +321,43 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
             copied[op.dst as usize] = source;
             targets[op.dst as usize] = source.and_then(target);
         }
-        // A may-live exit suffices for effects, but an unconditional destructor
-        // needs an initialized local with no transfer or close on any path.
+        // Keep normal receiver reads and borrows live. Only whole-value transfers
+        // disarm a binding. Partial moves and replacement need separate field plans.
         let mut invalidate = |pid: u32| {
             if let Some(p) = cfg.places.get(pid as usize) && p.root_kind == SC_ROOT_LOCAL { sites[p.root as usize] = None; }
         };
-        match op.kind {
-            SC_MOVE => {
-                invalidate(op.src);
-                if slot(op.dst).and_then(|i| owners[i]).is_none_or(|owner| owner.span != site(op)) { invalidate(op.dst); }
+        let mut id = op.origin_expr;
+        let transfer = match op.kind {
+            SC_CLOSE => {
+                if slot(op.place).is_none() { invalidate(op.place); }
+                slot(op.place).map(|i| target(i).unwrap_or(i))
             }
-            SC_CLOSE | SC_CALL | SC_UNINIT | SC_SWAP => invalidate(op.place),
-            SC_BORROW if op.origin_expr == SC_NO || !matches!(c.program.arena.get_expr(ExprId(op.origin_expr)).0, Expr::Slice { .. }) => invalidate(op.place),
-            SC_COPY if op.flags != 0 => invalidate(op.place),
-            SC_COPY | SC_EXIT if op.src != SC_NO && op.place == SC_NO
-                && (op.kind == SC_COPY || op.subkind == SC_RETURN)
-                && facts.owns(if op.origin_expr == SC_NO { f.ret } else { c.ty_of(ExprId(op.origin_expr)) }) => {
-                if let Some(i) = copied[op.src as usize] { sites[i] = None; }
-            }
-            _ => {}
-        }
-        let close = match op.kind {
-            SC_CLOSE => slot(op.place).map(|i| target(i).unwrap_or(i)),
             SC_CALL => close_arg(paths, cfg, facts, op, &targets),
+            SC_MOVE => {
+                if slot(op.src).is_none() { invalidate(op.src); }
+                if let Some(i) = slot(op.dst) && op.subkind == 0 && op.target != 0 && op.target != SC_NO
+                    && let Some(&sid) = paths.assignments.get(&ExprId(id)) {
+                    stores.entry(i).or_default().push(sid);
+                } else if slot(op.dst).and_then(|i| owners[i]).is_none_or(|owner| owner.span != site(op)) { invalidate(op.dst); }
+                slot(op.src)
+            }
+            SC_COPY | SC_EXIT if op.src != SC_NO && op.place == SC_NO
+                // A named arm taken by value already used SC_MOVE. A projected branch only reads it.
+                && (op.kind == SC_EXIT && op.subkind == SC_RETURN || op.kind == SC_COPY
+                    && (id == SC_NO || !matches!(c.program.arena.get_expr(ExprId(id)).0, Expr::IfExpr { .. } | Expr::MatchExpr { .. })))
+                && facts.owns(if op.kind == SC_EXIT || id == SC_NO { f.ret } else { c.ty_of(ExprId(id)) }) => {
+                // Use the selected arm's expression, before control rejoins.
+                id = sources[op.src as usize];
+                copied[op.src as usize]
+            }
+            SC_UNINIT | SC_SWAP => { invalidate(op.place); None }
+            SC_COPY if op.flags != 0 => { invalidate(op.place); None }
             _ => None,
         };
+        if let Some(i) = transfer && owners[i].is_some() {
+            if id == SC_NO { sites[i] = None; }
+            else { disarms.entry(i).or_default().push(ExprId(id)); }
+        }
         if matches!(op.kind, SC_ASSIGN | SC_COPY) && let Some(i) = slot(op.dst) {
             alias[i] = (op.block, targets.get(op.src as usize).copied().flatten());
         }
@@ -344,9 +365,15 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
         let events = &mut by_block[op.block as usize];
         let before = events.len();
         operands.events(paths, cfg, facts, index, op, &sources, events);
+        // A later operand can still exit. Keep ownership until dispatch or
+        // construction completes so the early exit closes the pending value.
+        for &event in &events[before..] {
+            if let Event::Stranded(i, source) = event && let Some(ids) = disarms.get_mut(&i)
+                && let Some(id) = ids.iter_mut().rev().find(|e| **e == source) { *id = ExprId(op.origin_expr); }
+        }
         extra |= events.len() != before;
-        if close.is_some() || matches!(op.kind, SC_MOVE | SC_DROP | SC_TRUST | SC_EXIT | SC_COPY) {
-            events.push(Event::Step(op, close));
+        if transfer.is_some() || matches!(op.kind, SC_MOVE | SC_DROP | SC_TRUST | SC_EXIT) {
+            events.push(Event::Step(op, transfer));
         }
     }
     let mut scope = vec![false; size];
@@ -370,16 +397,16 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
         while let Some(block) = queue.pop() {
             let (mut live, mut trust) = inputs[block].unwrap();
             for &event in &by_block[block] {
-                let (op, close) = match event {
-                    Event::Step(op, close) => (op, close),
+                let (op, transfer) = match event {
+                    Event::Step(op, transfer) => (op, transfer),
                     Event::Propagate => { exits |= live; continue; }
-                    Event::Stranded(slot) => { exits |= mask(Some(slot)); continue; }
+                    Event::Stranded(slot, _) => { exits |= mask(Some(slot)); continue; }
                     Event::Cleanup(id, root) => {
                         if root.map_or(base != 0, |_| live & mask(root) == 0) { continue; }
                         let index = seen.entry(id).or_insert_with(|| {
                             out.push(Cleanup {
                                 owner: Owner::new(f.id, c.program.arena.get_expr(id).1, c.ty_of(id)),
-                                binding: None, producer: root.is_none().then_some(id),
+                                binding: None, producer: root.is_none().then_some(id), disarm: Vec::new(), writes: Vec::new(),
                             });
                             out.len() - 1
                         });
@@ -387,12 +414,11 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
                         continue;
                     }
                 };
+                live &= !mask(transfer);
                 match op.kind {
                     SC_TRUST if op.subkind == SC_TRUST_ENTER => trust += 1,
                     SC_TRUST => trust = trust.saturating_sub(1),
-                    SC_CLOSE | SC_CALL => live &= !mask(close),
                     SC_MOVE => {
-                        live &= !mask(slot(op.src));
                         let bit = mask(slot(op.dst));
                         if bit == 0 { continue; }
                         let i = base + bit.trailing_zeros() as usize;
@@ -401,18 +427,12 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
                         if live & bit != 0 { replaced |= bit; owner.trusted &= trust != 0; }
                         live |= bit;
                     }
-                    // A branch result moves the selected binding into the result temporary.
-                    SC_COPY if op.place == SC_NO && op.src != SC_NO => {
-                        let ty = if op.origin_expr == SC_NO { f.ret } else { c.ty_of(ExprId(op.origin_expr)) };
-                        if facts.owns(ty) { live &= !mask(copied[op.src as usize]); }
-                    }
                     SC_DROP if op.subkind == 0 && op.flags == 0 => {
                         let bit = mask(slot(op.place));
                         exits |= live & bit;
                         live &= !bit;
                     }
                     SC_EXIT if op.subkind == SC_RETURN => {
-                        if op.src != SC_NO && facts.owns(f.ret) { live &= !mask(copied[op.src as usize]); }
                         exits |= live & params;
                     }
                     SC_EXIT if op.subkind == SC_BRANCH => for target in [op.target2, op.target] {
@@ -432,11 +452,16 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
             let mut owner = owners[i].unwrap();
             if exits & (1 << (i - base)) != 0 { owner.trusted &= scope[i]; }
             let binding = if i < n { Some(Binding::Param(f.id, i)) }
-                else if let Some(sid) = sites[i] && replaced & (1 << (i - base)) == 0 {
-                    owner.exits = LIVE;
-                    Some(Binding::Local(sid, 0))
-                } else { None };
-            out.push(Cleanup { owner, binding, producer: None });
+                else { sites[i].map(|sid| Binding::Local(sid, 0)) };
+            let mut disarm = Vec::new();
+            let mut writes = Vec::new();
+            if binding.is_some() {
+                if exits & (1 << (i - base)) != 0 { owner.exits = LIVE; }
+                writes = stores.remove(&i).unwrap_or_default();
+                disarm = disarms.remove(&i).unwrap_or_default();
+                owner.flag = !disarm.is_empty();
+            }
+            out.push(Cleanup { owner, binding, producer: None, disarm, writes });
             pending &= pending - 1;
         }
     }

@@ -26,6 +26,123 @@ def fixtures():
  make(7).s[..][1..3].len
 """
         yield Case(f"slice_frame_{extra}", "temporal", "check", expected, code)
+    # The selected owner survives the arm, the index and the scalar load.
+    yield Case("joined_read", "temporal", "run", "pass", """mut trace=0
+struct Handle: n uint,text str
+Handle.close() uses state: trace=trace*10+n
+make(n uint) Handle: Handle{n,"ok"}
+pos() uint uses state { trace=trace*10+8; 0 }
+choice(flag bool) uses state:
+ assert((if flag: make(1) else: make(2)).n==(if flag: 1 else: 2))
+ assert(trace==(if flag: 1 else: 2))
+ trace=0
+ assert((if flag: make(3) else: make(4)).text[pos()]=='o')
+ assert(trace==(if flag: 83 else: 84))
+ trace=0
+ assert((match flag { true: make(5), false: make(6) }).n==(if flag: 5 else: 6))
+ assert(trace==(if flag: 5 else: 6))
+ trace=0
+main() uses state:
+ choice(true)
+ choice(false)
+ assert(make(7).text[pos()]=='o')
+ assert(trace==87)
+""", check_flags=("--warn-leaks",))
+    # A named arm stays live through the read and closes once at the end of its scope.
+    yield Case("borrowed_arm", "temporal", "run", "pass", """mut trace=0
+struct Handle: n uint,text str
+Handle.close() uses state: trace=trace*10+n
+make(n uint) Handle: Handle{n,"ok"}
+choice(flag bool) uses state:
+ keep=make(2)
+ assert((if flag: make(1) else: keep).text[0]=='o')
+ assert(trace==0 && keep.n==2)
+main() uses state:
+ choice(false)
+ assert(trace==2)
+""")
+    # A transfer on one path must leave the other path's exit cleanup armed.
+    yield Case("conditional_transfer", "temporal", "run", "pass", _SLICE_PACK + """take(x Pack) uses alloc state: x.close()
+finish(p *Pack) uses alloc state: p.close()
+choose(x Pack,first bool) Pack uses alloc state:
+ y=make(2)
+ if first: x else: y
+run(flag bool) uses alloc state:
+ x=make(3)
+ y=make(4)
+ if flag { take(x); finish(&y) }
+main() uses alloc state:
+ run(false)
+ assert(trace==43)
+ trace=0
+ run(true)
+ assert(trace==34)
+ trace=0
+ a=choose(make(1),true)
+ assert(trace==2)
+ a.close()
+ b=choose(make(1),false)
+ assert(trace==211)
+ b.close()
+ assert(trace==2112)
+""")
+    # A later argument can leave before the call takes the earlier owner.
+    yield Case("pending_transfer", "temporal", "run", "pass", _SLICE_PACK + """gate(ok bool) uint!bad { ok else bad; 4 }
+relay(x Pack,n uint) Pack: x
+run(ok bool)!bad uses alloc state:
+ x=make(7)
+ y=relay(x,gate(ok)?)
+ assert(trace==0)
+ y.close()
+main() uses alloc state:
+ run(false) catch {bad: {}}
+ assert(trace==7)
+ trace=0
+ run(true) catch {bad: assert(false)}
+ assert(trace==7)
+""")
+    # Branch-local owners move to the result and must survive the index expression.
+    yield Case("rebind", "temporal", "run", "pass", """mut trace=0
+struct Mark: n uint
+Mark.close() uses state: trace=trace*10+n
+outer(c bool) uses state:
+ a=Mark{3}
+ b=Mark{4}
+ v=(if c { a=Mark{5}; a } else { b=Mark{6}; b }).n+2
+ assert(trace==if c: 3 else: 4)
+ assert(v==if c: 7 else: 8)
+conditional(c bool) uses state:
+ a=Mark{1}
+ if c: a.close()
+ a=Mark{2}
+ assert(trace==1)
+main() uses state:
+ outer(true)
+ assert(trace==345)
+ trace=0
+ outer(false)
+ assert(trace==463)
+ trace=0
+ conditional(false)
+ assert(trace==12)
+ trace=0
+ conditional(true)
+ assert(trace==12)
+""", check_flags=("--warn-leaks",))
+    yield Case("local_tail", "temporal", "run", "pass", """mut trace=0
+struct Mark: n uint,text str
+Mark.close() uses state: trace=trace*10+n
+at() uint uses state {trace=trace*10+8;0}
+main() uses state:
+ for left in [true,false]:
+  trace=0
+  v=(if left { a=Mark{5,"x"}; a } else { b=Mark{6,"y"}; b }).text[at()]
+  assert(trace==if left: 85 else: 86)
+  assert(v==if left: 'x' else: 'y')
+  trace=0
+  n=(match left {true: {a=Mark{3,"x"};a},false: {b=Mark{4,"y"};b}}).n+2
+  assert(n==trace+2)
+""", check_flags=("--warn-leaks",))
     yield Case("slice_read", "temporal", "run", "pass", _SLICE_READ, check_flags=("--warn-leaks",))
     yield Case("slice_order", "temporal", "run", "pass", _SLICE_PACK + """pair() uses alloc state:
  named=make(1)

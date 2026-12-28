@@ -56,7 +56,7 @@ impl Checker<'_> {
                     && let Some(frame) = vc.scoped.as_deref_mut() && !frame.producers.is_empty() {
                     for right in [false, true] {
                         if let Some(temp) = self.comparison_temp(arena, id, right, vc.facts) {
-                            self.arm_projection(frame, temp.owner, true, temp.saved_left);
+                            self.arm_projection(arena, frame, temp.owner, true, temp.saved_left);
                         }
                     }
                 }

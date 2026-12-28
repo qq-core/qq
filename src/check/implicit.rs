@@ -39,7 +39,7 @@ pub(crate) fn borrowed_format(arena: &Arena, id: ExprId) -> Option<ExprId> {
 // A merged state can contain both possibilities. Never infer liveness by
 // negating the may-have-moved bit used to reject reads.
 pub(crate) const LIVE: u8 = 1;
-const DEAD: u8 = 2;
+pub(super) const DEAD: u8 = 2;
 
 pub(crate) type Arm = (ExprId, usize);
 
@@ -139,7 +139,7 @@ impl Plans {
         if !out.contains(&v) { out.push(v); }
     }
 
-    fn record(&mut self, id: ExprId, index: usize, live: bool) {
+    pub(super) fn record(&mut self, id: ExprId, index: usize, live: bool) {
         let changes = self.changes.entry(id).or_default();
         if !changes.contains(&(index, live)) { changes.push((index, live)); }
     }

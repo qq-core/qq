@@ -166,11 +166,19 @@ impl Checker<'_> {
                 CutoverInputs::Ready(facts) => break facts,
                 CutoverInputs::Resolve(owners) => owners,
             };
-            for scfg::drop_effects::Cleanup { mut owner, binding, producer } in owners {
+            for scfg::drop_effects::Cleanup { mut owner, binding, producer, disarm, writes } in owners {
                 owner.method = self.lookup_close_fn(arena, owner.ty, owner.span, true);
                 if owner.method.is_some() && let Some(id) = producer { frames.entry(owner.caller).or_default().producers.insert(id); }
                 let plan = &mut self.drops.implicit;
                 if let Some(site) = binding { plan.by_site.insert(site, plan.owners.len()); }
+                // A write closes the old value only while armed, then arms the new value.
+                for sid in writes {
+                    let bits = if owner.flag { implicit::LIVE | implicit::DEAD } else { implicit::LIVE };
+                    plan.writes.insert(implicit::Binding::Local(sid, 0), (plan.owners.len(), bits));
+                }
+                for id in disarm {
+                    plan.record(id, plan.owners.len(), false);
+                }
                 plan.owners.push(owner);
             }
             if self.fn_bodies.len() > end {

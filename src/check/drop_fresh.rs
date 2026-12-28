@@ -248,12 +248,29 @@ impl Checker<'_> {
         self.fresh_result(arena, id, storage, false, sum, &|_| false)
     }
 
+    // Resolve a binding in this arm, excluding assignments to an outer local.
+    pub(super) fn branch_owner(&self, arena: &Arena, body: &[StmtId]) -> Option<(ExprId, usize)> {
+        let (&last, prefix) = body.split_last()?;
+        let Stmt::Expr(id) = *arena.get_stmt(last).0 else { return None };
+        let ExprRes::Local(name) = self.expr_res.get(&id)? else { return None };
+        prefix.iter().rev().find_map(|&sid| {
+            let idx = *self.drops.implicit.by_site.get(&implicit::Binding::Local(sid, 0))?;
+            let local = match arena.get_stmt(sid).0 {
+                Stmt::DeclVar { name: n, .. } => n == name,
+                Stmt::Assign { target, .. } => matches!(self.expr_res.get(target), Some(ExprRes::Local(n)) if n == name),
+                _ => false,
+            };
+            local.then_some((id, idx))
+        })
+    }
+
     // Only the incoming payload is ours to move. A new binding with the same
     // name belongs to its own scope, and an outer fallback stays borrowed.
     fn fresh_tail(&self, arena: &Arena, body: &[StmtId], storage: bool,
                   length: bool, sum: &impl FreshOwnerFacts, bound: &dyn Fn(&str) -> bool) -> bool {
         let Some((&last, prefix)) = body.split_last() else { return false };
         if self.stmts_diverge(arena, prefix) { return true; }
+        if self.branch_owner(arena, body).is_some() { return true; }
         let visible = |p: &str| bound(p) && !prefix.iter().any(|&sid| match arena.get_stmt(sid).0 {
             Stmt::DeclVar { name, .. } | Stmt::UseBind { name, .. } => name == p,
             Stmt::Unpack { names, shadow: true, .. } => names.iter().any(|n| n == p),
