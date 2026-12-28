@@ -9,6 +9,7 @@ _BCRYPT=1
 _WINSOCK=2
 _CRT=3
 _NOT_CALLABLE=ast.NO-2
+_CRT_PROVIDER_REQUIRED=ast.NO-3
 
 struct Dll: stem str,names Vec<str>,tab,off uint
 struct Slot: dll,index uint
@@ -70,8 +71,10 @@ Providers.resolve(n str) uint:
  if legacy!=ast.NO&&pe_crt_exports.legacy(n):
   if ucrt&&with_ucrt: return ast.NO
   return legacy
- if ucrt: return _CRT
+ // An explicit CRT selection also applies to exports unique to one CRT.
+ if ucrt&&(legacy==ast.NO||with_ucrt): return _CRT
  if custom!=ast.NO: return custom
+ if ucrt||(legacy==ast.NO&&pe_crt_exports.legacy(n)): return _CRT_PROVIDER_REQUIRED
  if named==_CRT&&pe_crt_exports.ucrt_data(n): return _NOT_CALLABLE
  if named!=ast.NO&&named==legacy&&pe_crt_exports.legacy_data(n): return _NOT_CALLABLE
  named
@@ -96,6 +99,9 @@ Plan._bind(a *Asm,sm *tys.Sema,p Providers,slots *Vec<Slot>):
   d=p.resolve(n)
   if d>=dlls.len:
    if d==_NOT_CALLABLE: err=pool.join3(&sm.ctx.sp,"Windows data export '",n,"' is not callable")
+   elif d==_CRT_PROVIDER_REQUIRED:
+    suffix=if p.legacy==ast.NO: "' requires -lmsvcrt" else: "' requires -lucrtbase"
+    err=pool.join3(&sm.ctx.sp,"Windows C runtime export '",n,suffix)
    else: err=pool.join3(&sm.ctx.sp,"cannot select a Windows DLL for '",n,"', specify one provider with -l")
    return
   slots[i]=Slot{d,dlls[d].names.len}

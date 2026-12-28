@@ -83,6 +83,33 @@ main() int uses mem:
  0
 '''
 
+CRT_LEGACY = r'''extern atexit(callback fn()) i32 uses state
+
+mut called bool=false
+
+record() uses state: called=true
+
+main() int uses mem state: atexit(record) as int
+'''
+CRT_UNIVERSAL = r'''extern __acrt_iob_func(index word) *byte
+
+main() int uses mem: (__acrt_iob_func(1) as uint==0) as int
+'''
+CRT_SEEK = r'''extern struct CFile
+extern fopen(path,mode const *byte) *CFile
+extern _fseeki64(file *CFile,offset i64,origin i32) i32
+extern fgetc(file *CFile) i32
+extern fclose(file *CFile) i32
+
+main() int uses mem:
+ file=fopen("crt-seek.txt\0".ptr,"rb\0".ptr)
+ if file as uint==0: return 1
+ if _fseeki64(file,1,0)!=0: return 2
+ read=fgetc(file)
+ if fclose(file)!=0: return 3
+ (read!=98) as int
+'''
+
 
 def verify_iat(qq, directory, settings, data):
     hosts = ("x86_64-linux", "aarch64-linux", "aarch64", "riscv64-linux")
@@ -138,24 +165,29 @@ def check(args, directory):
     manifest.write_text('[package]\nname = "imports"\nversion = "1.0.0"\n\n'
                         '[link]\nlibs = ["kernel32", "UCRTBASE.dll", "shlwapi"]\n', encoding="ascii")
 
-    def compile_case(name, flags, expected):
+    def compile_case(name, flags, expected, *, exact_imports=None):
         out = directory / (name + ".exe")
         receipt = directory / (name + ".json")
         subprocess.run([*build, *flags, "--receipt", receipt, "-o", out, source], cwd=directory,
                        env=settings, check=True, timeout=30)
         meta = json.loads(receipt.read_bytes())
-        assert meta["target"] == TARGET and meta["backend_verified"], meta
-        assert meta["artifact_sha256"] == sha256(out.read_bytes()).hexdigest(), meta
-        assert meta["verified_syscalls"] == 0 and meta["verified_indirect_calls"] > 0, meta
-        if runner is not None:
+        if (meta["target"] != TARGET or not meta["backend_verified"]
+                or meta["artifact_sha256"] != sha256(out.read_bytes()).hexdigest()
+                or meta["verified_syscalls"] != 0 or meta["verified_indirect_calls"] <= 0):
+            raise RuntimeError((name, meta))
+        imports = _pe_imports(out)
+        if exact_imports is not None and {dll: set(names) for dll, names in imports.items()} != exact_imports:
+            raise RuntimeError((name, imports, exact_imports))
+        if runner is not None and expected is not None:
             # Wine services may outlive this program and keep a subprocess pipe open.
             with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
                 r = subprocess.run([*runner, out], cwd=directory, stdout=stdout, stderr=stderr, timeout=60)
                 stdout.seek(0)
                 stderr.seek(0)
                 output = stdout.read()
-                assert r.returncode == 0 and output == expected, (name, r.returncode, output, stderr.read())
-        return _pe_imports(out)
+                if r.returncode != 0 or output != expected:
+                    raise RuntimeError((name, r.returncode, output, stderr.read()))
+        return imports
 
     for name, flags in [("dev", []), ("release", ["--release", "-lc", "-lUCRT", "-lshlwapi.dll"])]:
         imports = compile_case(name, flags, b"ok")
@@ -249,6 +281,33 @@ main() int uses mem:
     res = subprocess.run([*build, "-lmsvcrt", "-lucrtbase", "-o", out, source], cwd=directory,
                          env=settings, capture_output=True, timeout=30)
     assert res.returncode and not out.exists() and b"_fpreset" in res.stderr, res.stderr
+    # Both CRTs have a separate stream state. Resolve an entire single-CRT call sequence there.
+    (directory / "crt-seek.txt").write_bytes(b"abc")
+    cases = (("msvcrt", "-lUCRTBASE.dll", "atexit", CRT_LEGACY),
+             ("ucrtbase", "-lMSVCRT.dll", "__acrt_iob_func", CRT_UNIVERSAL))
+    crt_out = directory / "wrong-crt.exe"
+    crt_receipt = directory / "wrong-crt.json"
+    runtime = {"kernel32.dll": {"ExitProcess"}}
+    for profile, flags in (("checked", []), ("release", ["--release"])):
+        for crt, wrong, symbol, text in cases:
+            source.write_text(text, encoding="ascii")
+            res = subprocess.run([*build, *flags, wrong, "--receipt", crt_receipt, "-o", crt_out, source],
+                                 cwd=directory, env=settings, capture_output=True, timeout=30)
+            message = f"Windows C runtime export '{symbol}' requires -l{crt}".encode()
+            if res.returncode == 0 or message not in res.stderr or crt_out.exists() or crt_receipt.exists():
+                raise RuntimeError((profile, crt, res.returncode, res.stderr))
+            exact = {**runtime, f"{crt}.dll": {symbol}}
+            compile_case(f"crt-{crt}-{profile}", [*flags, "-l" + crt], b"", exact_imports=exact)
+            # Disjoint exports are allowed if both CRTs are requested.
+            pair = ["-l" + crt, wrong] if not flags else [wrong, "-l" + crt]
+            compile_case(f"crt-pair-{crt}-{profile}", [*flags, *pair], b"", exact_imports=exact)
+            # An explicit custom DLL can still supply an unavailable name.
+            fallback = {**runtime, "custom.dll": {symbol}}
+            compile_case(f"crt-custom-{crt}-{profile}", [*flags, wrong, "-lcustom"], None, exact_imports=fallback)
+        source.write_text(CRT_SEEK, encoding="ascii")
+        exact = {**runtime, "msvcrt.dll": {"fopen", "_fseeki64", "fgetc", "fclose"}}
+        compile_case(f"crt-seek-{profile}", [*flags, "-lmsvcrt"], b"", exact_imports=exact)
+
     source.write_text(SQLITE, encoding="ascii")
     if not args.sqlite_dll:
         runner = None
