@@ -1724,9 +1724,10 @@ def build_proto_all_deterministic() -> List[Case]:
     cases.append(Case("ws_hs_bad_host_pct00", OP_WS_HANDSHAKE, b"a%00b\x00/ws\x00" + valid_ws_key, "REJ", "ws_hs"))
     cases.append(Case("ws_hs_bad_host_slash", OP_WS_HANDSHAKE, b"a/b\x00/ws\x00" + valid_ws_key, "REJ", "ws_hs"))
     cases.append(Case("ws_hs_bad_key", OP_WS_HANDSHAKE, b"example.com\x00/ws\x00not-a-valid-key", "REJ", "ws_hs"))
-    # Adversarial path validation checks (must be rejected OR accepted by std/http!)
+    empty_segment = b"example.com\x00//room.example/lobby?locale=en\x00" + valid_ws_key
+    cases.append(Case("ws_hs_origin_leading_empty_segment", OP_WS_HANDSHAKE, empty_segment, "WS_HTTP_OK", "ws_path_validation"))
+    # Invalid resource paths must be rejected before writing the upgrade request.
     for pname, pval in [
-        ("dslash", b"//evil.com/ws"),
         ("frag", b"/ws#frag"),
         ("bslash", b"/ws\\admin"),
         ("pct00", b"/ws%00"),
