@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check recovery from forwarded effects on signatures without a body."""
+"""Check which declaration or type owns a forwarded effect list."""
 
 import argparse
 import json
@@ -34,6 +34,29 @@ main() uint: 7
 """
 
 
+RETURN_SIGNATURES = """iface Visit:
+ apply(cb Fn() uint uses io) OwnedFn() uses alloc, ..cb
+ leaves() uint
+extern apply(cb fn() uint) ?OwnedFn() uses ..cb
+main() uint: 7
+"""
+
+ROUTED_RETURNS = (
+    ("OwnedFn()", "..f, alloc", "move || {}"),
+    ("?OwnedFn()", "alloc, ..f", "none"),
+    ("OwnedFn() ?OwnedFn()", "alloc ..f", "move || { none }"),
+    ("?fn() ?OwnedFn()", "alloc, ..f", "none"),
+    ("?OwnedFn() uses io", "alloc, ..f req true ens true", "none"),
+    ("OwnedFn() ?OwnedFn() uses io", "alloc, ..f", "move || { none }"),
+)
+
+TYPE_BOUNDARIES = (
+    "(OwnedFn() uses ..f)",
+    "OwnedFn(OwnedFn() uses alloc, ..f)",
+    "Wrap<OwnedFn() uses alloc, ..f>",
+)
+
+
 def check(exe: Path, source: Path) -> tuple[int, list[tuple]]:
     result = subprocess.run(
         [exe, "check", "--json", source.name],
@@ -50,15 +73,56 @@ def check(exe: Path, source: Path) -> tuple[int, list[tuple]]:
     ]
 
 
+def check_callable_returns(exe: Path, source: Path) -> None:
+    def spelling(result: str, effects: str, body: str) -> tuple[int, list[tuple]]:
+        body = body if body.startswith("\n") else " " + body
+        source.write_text(
+            f"make(f Fn() uses io) {result} uses {effects}:{body}\n"
+            "main() uint: 7\n",
+            encoding="utf-8",
+        )
+        rc, errors = check(exe, source)
+        return rc, [(code, msg) for code, _, _, msg, _ in errors]
+
+    for result, effects, body in ROUTED_RETURNS:
+        # A parenthesized result already gives the clause to the declaration.
+        expected = spelling(f"({result})", effects, body)
+        assert all(int(code[1:]) >= 100 for code, _ in expected[1]), expected
+        actual = spelling(result, effects, body)
+        assert actual == expected, (exe, result, effects, actual, expected)
+
+    result = "OwnedFn() ?OwnedFn() uses io"
+    body = "\n v=Vec<uint>{}\n v.push(7)\n 7"
+    expected = spelling(f"({result})", "alloc, ..f", body)
+    assert ("E116", f"type mismatch: expected '{result}', got 'uint'") in expected[1], expected
+    assert spelling(result, "alloc, ..f", body) == expected, (exe, expected)
+
+    source.write_text(
+        "keep(f OwnedFn() uses io) OwnedFn() uses io: f\nmain() uint: 7\n",
+        encoding="utf-8",
+    )
+    assert check(exe, source) == (0, []), exe
+
+    for result in TYPE_BOUNDARIES:
+        source.write_text(
+            f"struct Wrap<T>: value T\nmake(f Fn() uses io) {result}: trap()\n",
+            encoding="utf-8",
+        )
+        rc, errors = check(exe, source)
+        assert rc == 1 and any(int(code[1:]) < 100 for code, *_ in errors), (exe, result, errors)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    if not __debug__:
+        parser.error("This test requires Python assertions")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
     clean = re.sub(r"\.\. ?cb ", "", SIGNATURES)
     with tempfile.TemporaryDirectory(prefix="qq-forwarded-effect-context-") as tmp:
         source = Path(tmp) / "headers.qq"
-        for program in (SIGNATURES, BRACED, PIPE, clean):
+        for program in (SIGNATURES, BRACED, PIPE, RETURN_SIGNATURES, clean):
             source.write_text(program, encoding="utf-8")
             expected = [
                 ("E010", i, marker.start() + 1, MESSAGE, None)
@@ -74,7 +138,9 @@ def main() -> None:
             for exe in (args.qqc.resolve(), args.qq.resolve()):
                 actual = check(exe, source)
                 assert actual == (int(bool(expected)), expected), (exe, program, actual)
-    print("PASS forwarded-effect signature diagnostics in Stage 0 and Selfhost")
+        for exe in (args.qqc.resolve(), args.qq.resolve()):
+            check_callable_returns(exe, source)
+    print("PASS forwarded-effect declaration and callable boundaries in Stage 0 and Selfhost")
 
 
 if __name__ == "__main__":

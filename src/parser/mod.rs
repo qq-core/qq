@@ -28,6 +28,9 @@ const VE_MASK: usize = 3 << 18;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BlockMode { SingleInline, MultiInline }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TypePosition { Ordinary, CallableReturn, DeclarationReturn }
+
 #[derive(Clone, Copy)]
 pub(super) struct FrameOpts {
     pub(super) mode: BlockMode,
@@ -262,35 +265,35 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn parse_type(&mut self) -> TypeExpr { self.parse_type_in(false, false) }
-    fn parse_type_in(&mut self, named: bool, return_position: bool) -> TypeExpr {
+    pub(super) fn parse_type(&mut self) -> TypeExpr { self.parse_type_in(false, TypePosition::Ordinary) }
+    fn parse_type_in(&mut self, named: bool, position: TypePosition) -> TypeExpr {
         if !self.enter_nest() { return TypeExpr::Void; }
-        let r = self.parse_type_inner(named, return_position); self.depth -= 1; r
+        let r = self.parse_type_inner(named, position); self.depth -= 1; r
     }
 
-    fn parse_type_inner(&mut self, named: bool, return_position: bool) -> TypeExpr {
+    fn parse_type_inner(&mut self, named: bool, position: TypePosition) -> TypeExpr {
         if self.eat(&TokKind::Question) {
-            return TypeExpr::Opt(Box::new(self.parse_type_in(named, return_position)));
+            return TypeExpr::Opt(Box::new(self.parse_type_in(named, position)));
         }
         if self.eat(&TokKind::QLBrack) {
-            return TypeExpr::Opt(Box::new(self.parse_bracket_type(named, return_position)));
+            return TypeExpr::Opt(Box::new(self.parse_bracket_type(named, position)));
         }
         if self.eat(&TokKind::Const) {
             if self.eat(&TokKind::LBrack) {
                 self.expect(&TokKind::RBrack, "`]` in `const []T`");
-                return TypeExpr::Slice { is_const: true, inner: Box::new(self.parse_type_in(named, return_position)) };
+                return TypeExpr::Slice { is_const: true, inner: Box::new(self.parse_type_in(named, position)) };
             }
             self.expect(&TokKind::Star, "`*` or `[]` after `const`");
-            return TypeExpr::Ptr { is_const: true, inner: Box::new(self.parse_type_in(named, return_position)) };
+            return TypeExpr::Ptr { is_const: true, inner: Box::new(self.parse_type_in(named, position)) };
         }
         if self.eat(&TokKind::Star) {
             let is_const = self.eat(&TokKind::Const);
-            return TypeExpr::Ptr { is_const, inner: Box::new(self.parse_type_in(named, return_position)) };
+            return TypeExpr::Ptr { is_const, inner: Box::new(self.parse_type_in(named, position)) };
         }
-        if self.eat(&TokKind::LBrack) { return self.parse_bracket_type(named, return_position); }
+        if self.eat(&TokKind::LBrack) { return self.parse_bracket_type(named, position); }
         if self.at(&TokKind::Fn) || matches!(&self.cur().kind, TokKind::Ident(s) if s == "Fn" || s == "OwnedFn")
             && self.peek(1).kind == TokKind::LParen
-        { return self.parse_fn_ptr_type(named, return_position); }
+        { return self.parse_fn_ptr_type(named, position); }
         if self.eat(&TokKind::LParen) {
             let saved_td = self.tdepth(); self.set_tdepth(0);
             let elems = self.parse_csv(&TokKind::RParen, |p| Some(p.parse_type()));
@@ -325,11 +328,11 @@ impl Parser<'_> {
         base
     }
 
-    fn parse_bracket_type(&mut self, named: bool, return_position: bool) -> TypeExpr {
-        if self.eat(&TokKind::RBrack) { return TypeExpr::Slice { is_const: false, inner: Box::new(self.parse_type_in(named, return_position)) }; }
+    fn parse_bracket_type(&mut self, named: bool, position: TypePosition) -> TypeExpr {
+        if self.eat(&TokKind::RBrack) { return TypeExpr::Slice { is_const: false, inner: Box::new(self.parse_type_in(named, position)) }; }
         let len = self.parse_array_len();
         self.expect(&TokKind::RBrack, "`]`");
-        TypeExpr::Array { inner: Box::new(self.parse_type_in(named, return_position)), len }
+        TypeExpr::Array { inner: Box::new(self.parse_type_in(named, position)), len }
     }
 
     fn parse_array_len(&mut self) -> ArrayLen {

@@ -39,7 +39,7 @@ impl Parser<'_> {
         let (mut is_pkg, mut readonly) = (false, false);
         while !self.at_stmt_end() && !self.at(&TokKind::RBrace) && !(stop_at_rparen && self.at(&TokKind::RParen)) {
             if !pending.is_empty() && (self.eat(&TokKind::Colon) || self.starts_group_type(0)) {
-                let ty = self.parse_type_in(true, false);
+                let ty = self.parse_type_in(true, super::super::TypePosition::Ordinary);
                 drain_typed(&mut pending, ty, out, mk_field);
                 self.eat(&TokKind::Comma);
                 return;

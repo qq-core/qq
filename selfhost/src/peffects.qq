@@ -2,8 +2,22 @@
 
 import ast.*;import prs.*;import tok.*
 
+_effect_name_at(p *Parser,offset uint) bool:
+ tk=p.peek(offset)
+ tk.kind==TK_IDENT&&tk.text!="req"&&tk.text!="ens"&&p.peek_kind(offset+1)!=TK_LPAREN
+
 _at_effect_name(p *Parser) bool:
- p.at_id()&&!p.at_clause_kw("req",false)&&!p.at_clause_kw("ens",false)&&p.peek_kind(1)!=TK_LPAREN
+ !p.pending_eq&&_effect_name_at(p,0)
+
+// The forwarding marker belongs to the declaration, along with the preceding effects.
+pkg starts_forwarded_list(p *Parser) bool:
+ if p.pending_gt||p.pending_eq||!p.at(TK_USES): return false
+ offset=1
+ while true:
+  if p.peek_kind(offset)==TK_DOTDOT: return true
+  if !_effect_name_at(p,offset): return false
+  offset++
+  if p.peek_kind(offset) in TK_COMMA,TK_PIPE: offset++
 
 pkg parse(p *Parser,allow_forward bool) Span uses alloc mem io:
  if !p.eat(TK_USES): return Span{}

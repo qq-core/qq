@@ -393,7 +393,9 @@ Parser.try_targs() ?Span uses alloc mem io:
   if eat_tgt() { tdepth--; ctx.silent = mk.silent; return commit_ids(m) }
  none
 
-Parser.parse_ty(named bool=false, reserve_bang bool=false) uint uses alloc mem io:
+enum TypePosition: ordinary, callable_return, declaration_return
+
+Parser.parse_ty(named bool=false, position TypePosition=.ordinary) uint uses alloc mem io:
  if depth_hit || depth >= MAX_NEST { if !enter(): return add_te(ctx, TyExpr{kind=TE_NAMED s="uint"}) }
  else: depth++
  r = NO
@@ -403,20 +405,20 @@ Parser.parse_ty(named bool=false, reserve_bang bool=false) uint uses alloc mem i
    match k:
     TK_STAR:
      pos++; ic = eat(TK_CONST)
-     child = parse_ty(named,reserve_bang); r = add_te(ctx, TyExpr{kind=TE_PTR a=child flag=ic})
+     child = parse_ty(named,position); r = add_te(ctx, TyExpr{kind=TE_PTR a=child flag=ic})
     TK_LBRACK:
-     pos++; r = parse_brack_ty(named,reserve_bang)
+     pos++; r = parse_brack_ty(named,position)
     TK_CONST:
      pos++; sl = eat(TK_LBRACK)
      if sl: _=expect(TK_RBRACK, "`]` in `const []T`")
      else: _=expect(TK_STAR, "`*` or `[]` after `const`")
-     child = parse_ty(named,reserve_bang); r = add_te(ctx, TyExpr{kind=if sl: TE_SLICE else: TE_PTR a=child flag=true})
+     child = parse_ty(named,position); r = add_te(ctx, TyExpr{kind=if sl: TE_SLICE else: TE_PTR a=child flag=true})
     TK_QUESTION:
-     pos++; child = parse_ty(named,reserve_bang); r = add_te(ctx, TyExpr{kind=TE_OPT a=child})
+     pos++; child = parse_ty(named,position); r = add_te(ctx, TyExpr{kind=TE_OPT a=child})
     TK_QLBRACK:
-     pos++; child = parse_brack_ty(named,reserve_bang); r = add_te(ctx, TyExpr{kind=TE_OPT a=child})
+     pos++; child = parse_brack_ty(named,position); r = add_te(ctx, TyExpr{kind=TE_OPT a=child})
     TK_FN:
-     pos++; r = prs_closure.parse(self,false,named,false,reserve_bang)
+     pos++; r = prs_closure.parse(self,false,named,false,position)
     TK_LPAREN:
      pos++; m = sc.ids.len; std = tdepth; tdepth = 0
      while !at(TK_RPAREN) && !at_stmt_end() { bef = pos; ty = parse_ty(); sc.ids.push(ty); _=eat(TK_COMMA); if pos == bef: _=bump() }
@@ -427,7 +429,7 @@ Parser.parse_ty(named bool=false, reserve_bang bool=false) uint uses alloc mem i
     _: _ = 0
   elif (toks.ptr[pos].text in "Fn", "OwnedFn") && pos + 1 < toks.len && toks.ptr[pos + 1].kind == TK_LPAREN:
    owned = toks.ptr[pos].text == "OwnedFn"
-   pos++; r = prs_closure.parse(self,true,named,owned,reserve_bang)
+   pos++; r = prs_closure.parse(self,true,named,owned,position)
  if r == NO:
   first = expect_id("type name")
   md = ""; nm = first
@@ -453,7 +455,7 @@ Parser.parse_ty(named bool=false, reserve_bang bool=false) uint uses alloc mem i
    r = base
  depth--; r
 
-Parser.finish_arr_ty(inner uint,named bool=false,reserve_bang bool=false) uint uses alloc mem io:
+Parser.finish_arr_ty(inner uint,named bool=false,position TypePosition=.ordinary) uint uses alloc mem io:
  te=TyExpr{kind=TE_ARRAY a=inner}
  if at(TK_RBRACK) || at_stmt_end():
   perr("expected array length integer or constant", "E015")
@@ -469,17 +471,17 @@ Parser.finish_arr_ty(inner uint,named bool=false,reserve_bang bool=false) uint u
   leave_sub(sf); tdepth=std
   te.c=eid+1; te.flag=true
  _=expect(TK_RBRACK,"`]`")
- if inner==NO: te.a=parse_ty(named,reserve_bang)
+ if inner==NO: te.a=parse_ty(named,position)
  add_te(ctx,te)
 
-Parser.parse_brack_ty(named,reserve_bang bool) uint uses alloc mem io:
- if eat(TK_RBRACK) { child=parse_ty(named,reserve_bang); return add_te(ctx, TyExpr{kind=TE_SLICE a=child}) }
- finish_arr_ty(NO,named,reserve_bang)
+Parser.parse_brack_ty(named bool,position TypePosition) uint uses alloc mem io:
+ if eat(TK_RBRACK) { child=parse_ty(named,position); return add_te(ctx, TyExpr{kind=TE_SLICE a=child}) }
+ finish_arr_ty(NO,named,position)
 
-Parser.parse_opt_ret(named bool = false) uint uses alloc mem io:
+Parser.parse_opt_ret(named bool=false,position TypePosition=.declaration_return) uint uses alloc mem io:
  if pending_gt || pending_eq: return NO
  arr = eat(TK_ARROW)
- if arr || starts_ty(): return parse_ty(named,reserve_bang=true)
+ if arr || starts_ty(): return parse_ty(named,position)
  NO
 
 Parser.def_uint() uint uses alloc:

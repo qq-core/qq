@@ -16,9 +16,23 @@ impl Parser<'_> {
         self.parse_effect_list(EffectList::Function)
     }
 
-    fn at_effect_name(&self) -> bool {
-        self.at_ident() && !self.at_clause_kw("req", false) && !self.at_clause_kw("ens", false)
-            && self.peek(1).kind != TokKind::LParen
+    fn effect_name_at(&self, offset: usize) -> bool {
+        matches!(&self.peek(offset).kind, TokKind::Ident(name) if name != "req" && name != "ens")
+            && self.peek(offset + 1).kind != TokKind::LParen
+    }
+
+    fn at_effect_name(&self) -> bool { !self.pending_eq() && self.effect_name_at(0) }
+
+    // The forwarding marker belongs to the declaration, along with the preceding effects.
+    pub(in crate::parser) fn starts_forwarded_effect_list(&self) -> bool {
+        if !self.at(&TokKind::Uses) { return false; }
+        let mut offset = 1;
+        loop {
+            if self.peek(offset).kind == TokKind::DotDot { return true; }
+            if !self.effect_name_at(offset) { return false; }
+            offset += 1;
+            if matches!(self.peek(offset).kind, TokKind::Comma | TokKind::Pipe) { offset += 1; }
+        }
     }
 
     fn parse_effect_list(&mut self, kind: EffectList) -> Vec<String> {

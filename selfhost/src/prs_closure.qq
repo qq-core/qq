@@ -1,7 +1,7 @@
 /// Function pointer and language closure type syntax.
 import ast.*;import prs.*;import tok.*
 
-pkg parse(p *Parser,is_clos,named,owned,reserve_bang bool) uint uses alloc mem io:
+pkg parse(p *Parser,is_clos,named,owned bool,position TypePosition) uint uses alloc mem io:
  _=p.expect(TK_LPAREN,"`(`")
  m=p.sc.ids.len;std=p.tdepth;p.tdepth=0
  while !p.at(TK_RPAREN)&&!p.at_stmt_end():
@@ -11,10 +11,11 @@ pkg parse(p *Parser,is_clos,named,owned,reserve_bang bool) uint uses alloc mem i
   if p.pos==bef: _=p.bump()
  p.tdepth=std
  _=p.expect(TK_RPAREN,"`)`")
- rt=p.parse_opt_ret(named)
+ declaration=position==.declaration_return
+ rt=p.parse_opt_ret(named,if declaration: position else: .callable_return)
  sp=p.commit_ids(m)
  contract=0 as word
- if !reserve_bang&&!p.pending_gt&&p.at(TK_BANG):
+ if position==.ordinary&&!p.pending_gt&&p.at(TK_BANG):
   bang=p.bump()
   errors=err_syntax.CallableErrors{}
   if p.at_id()&&!(p.cur().ws&&(p.at_clause_kw("req",true)||p.at_clause_kw("ens",true))): errors=err_syntax.parse_set(p,stop_before_closure_block=true)
@@ -24,7 +25,8 @@ pkg parse(p *Parser,is_clos,named,owned,reserve_bang bool) uint uses alloc mem i
   contract=p.ctx.callable_errors.len as word
   p.ctx.callable_sites.push(err_syntax.CallableSite{index=p.ctx.callable_errors.len-1 at=SourceLoc{p.file bang.line bang.col}})
  if !is_clos: return add_te(p.ctx,TyExpr{kind=TE_FNPTR a=sp.s b=sp.n c=rt error_contract=contract})
- add_te(p.ctx,TyExpr{kind=TE_CLOSURE a=sp.s b=sp.n c=rt s=_effects(p,named) flag=owned error_contract=contract})
+ effects=if declaration&&peffects.starts_forwarded_list(p): "" else: _effects(p,named)
+ add_te(p.ctx,TyExpr{kind=TE_CLOSURE a=sp.s b=sp.n c=rt s=effects flag=owned error_contract=contract})
 
 _effects(p *Parser,named bool) str uses alloc mem io:
  if p.pending_gt||p.pending_eq||!p.eat(TK_USES): return ""

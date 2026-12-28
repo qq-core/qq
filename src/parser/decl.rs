@@ -203,7 +203,7 @@ impl Parser<'_> {
         }
         let (name, _) = self.expect_member_ident("interface method name");
         let params = self.parse_paren_params(false);
-        let ret = self.parse_opt_ret(false);
+        let ret = self.parse_opt_ret(false, super::TypePosition::DeclarationReturn);
         let suffix_bang = self.eat(&TokKind::Bang);
         if suffix_bang && self.at_ident() {
             let _ = self.parse_err_set();
@@ -317,7 +317,7 @@ impl Parser<'_> {
         };
         let (name, _) = self.expect_ident("extern function name");
         let params = self.parse_paren_params(false);
-        let ret = self.parse_opt_ret(false);
+        let ret = self.parse_opt_ret(false, super::TypePosition::DeclarationReturn);
         let effects = self.parse_effects(false, false);
         let (reqs, ens) = self.parse_contracts(false);
         Decl::ExternFn { name, link_name, params, ret, effects, reqs, ens, doc, span: self.span_from(start) }
@@ -334,10 +334,10 @@ impl Parser<'_> {
         Decl::Struct { is_pkg: false, name, type_params, packed, opaque: false, fields, doc, span: self.span_from(start) }
     }
 
-    pub(super) fn parse_opt_ret(&mut self, named: bool) -> Option<TypeExpr> {
+    pub(super) fn parse_opt_ret(&mut self, named: bool, position: super::TypePosition) -> Option<TypeExpr> {
         if self.pending_gt || self.pending_eq() { return None; }
         let arrow = self.eat(&TokKind::Arrow);
-        (arrow || self.starts_explicit_type()).then(|| self.parse_type_in(named, true))
+        (arrow || self.starts_explicit_type()).then(|| self.parse_type_in(named, position))
     }
 
     fn parse_contracts(&mut self, skip_nl: bool) -> (Vec<ExprId>, Vec<ExprId>) {
@@ -364,7 +364,7 @@ impl Parser<'_> {
             (None, Vec::new(), first, first_tp)
         };
         let params = self.parse_paren_params(true);
-        let ret = self.parse_opt_ret(false);
+        let ret = self.parse_opt_ret(false, super::TypePosition::DeclarationReturn);
         let mut err_set = None;
         if self.eat(&TokKind::Bang) {
             fallible = true;
@@ -447,7 +447,7 @@ impl Parser<'_> {
                 drain_typed(&mut pending, default_uint(), &mut out, mk_param);
             }
             if !pending.is_empty() && !use_fields && (self.eat(&TokKind::Colon) || self.starts_group_type(0)) {
-                let ty = self.parse_type_in(true, false);
+                let ty = self.parse_type_in(true, super::TypePosition::Ordinary);
                 drain_typed(&mut pending, ty, &mut out, mk_param);
                 self.maybe_parse_default(allow_defaults, &mut out);
                 self.eat(&TokKind::Comma);
@@ -457,7 +457,7 @@ impl Parser<'_> {
                 let (n, sp) = self.expect_ident("parameter name");
                 pending.push((n, use_fields, sp));
                 if self.eat(&TokKind::Colon) || self.starts_group_type(0) {
-                    let ty = self.parse_type_in(true, false);
+                    let ty = self.parse_type_in(true, super::TypePosition::Ordinary);
                     drain_typed(&mut pending, ty, &mut out, mk_param);
                     self.maybe_parse_default(allow_defaults, &mut out);
                 } else if self.at(&TokKind::Eq) {
