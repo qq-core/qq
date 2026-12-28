@@ -10,7 +10,9 @@ pkg fmt_json(sm *Sema, opts SigsOpts, sb *Buf) uses alloc mem:
   if !fm: sb.push_byte(',')
   fm = false; m = sm.ctx.mods[mi]; sb.push("{\"name\":"); push_jstr(sb, m.name)
   if opts.lines && m.file < sm.ctx.files.len { sb.push(",\"file\":"); push_jstr(sb, sm.ctx.files[m.file].path) }
-  _j_decls(sm,mi,m,opts,sb,&tmp);_j_fns(sm,mi,opts,sb,&tmp)
+  _j_decls(sm,mi,m,opts,sb,&tmp)
+  doc.j_externs(sm.ctx,m,opts,sb,&tmp,sm,mi)
+  _j_fns(sm,mi,opts,sb,&tmp)
   sigs_reexports.push(sm.ctx,m,opts,sb);sb.push_byte('}')
  sb.push("]}\n")
 

@@ -29,7 +29,8 @@ CASES = {
 def run(compiler, root, source, *flags):
     proc = subprocess.run([compiler, "sigs", "--no-std", *flags, source], cwd=root,
                           capture_output=True, text=True, timeout=20)
-    assert proc.returncode == 0 and not proc.stderr, (compiler, flags, proc)
+    if proc.returncode != 0 or proc.stderr:
+        raise AssertionError((compiler, flags, proc))
     return proc.stdout
 
 
@@ -44,14 +45,82 @@ def verify(compiler, root):
     rendered = tuple(sig(name, label) for name, label in want.items())
     for flags in ((), ("--no-deps",)):
         rows = run(compiler, root, source.name, *flags).splitlines()[1:]
-        assert tuple(rows) == rendered, (compiler, flags, rows, rendered)
+        if tuple(rows) != rendered:
+            raise AssertionError((compiler, flags, rows, rendered))
         replay = root / "roundtrip.qq"
         replay.write_text("".join(f"{row}: sizeof(T)\n" for row in rows), encoding="utf-8")
         for path in (source, replay):
             [module] = json.loads(run(compiler, root, path.name, "--json", *flags))["modules"]
             actual = {fn["name"]: fn["params"][0]["ty"] for fn in module["fns"]}
-            assert actual == want, (compiler, flags, path, actual, want)
+            if actual != want:
+                raise AssertionError((compiler, flags, path, actual, want))
     print(f"{compiler.name}: {len(CASES)} callable types in both signature modes")
+
+
+def check_extern_json(qq, qqc, root):
+    (root / "abi.qq").write_text("struct FfiCell: value u32\n", encoding="utf-8")
+    source = root / "externs.qq"
+    source.write_text('''import abi as renamed
+
+extern "native.fetch$1" fetch(src const *renamed.FfiCell, n usize, mode u32) *renamed.FfiCell uses io alloc mem
+extern "native_probe" probe(n uint) uint uses io req ( n < 9 ) && n > 0 ens ret < 9
+extern ready()
+extern "_native_visible" visible()
+extern "public_link" _local(hidden) uses io
+plain() uint: 7
+''', encoding="utf-8")
+
+    def params(**types):
+        return [{"name": name, "ty": ty} for name, ty in types.items()]
+
+    def expected(parsed, only_pub):
+        cell = "renamed.FfiCell" if parsed else "FfiCell"
+        rows = [
+            dict(name="fetch", link_name="native.fetch$1", line=3, ret=f"*{cell}",
+                 params=params(src=f"const *{cell}", n="usize" if parsed else "uint",
+                               mode="u32" if parsed else "word"),
+                 uses=["io", "alloc", "mem"] if parsed else ["mem", "alloc", "io"]),
+            dict(name="probe", link_name="native_probe", line=4, params=params(n="uint"),
+                 ret="uint", uses=["io"], req=["(n < 9) && (n > 0)"], ens=["ret < 9"]),
+            dict(name="ready", link_name="ready", line=5),
+            dict(name="visible", link_name="_native_visible", line=6),
+        ]
+        if parsed and not only_pub:
+            rows.append(dict(name="_local", link_name="public_link", line=7,
+                             params=params(hidden="uint"), uses=["io"]))
+        return rows
+
+    cases = (
+        (("--no-deps",), True, False, False),
+        (("--no-deps", "--pub"), True, True, False),
+        ((), False, False, True),
+        (("--pub",), False, True, True),
+        (("--no-deps", "--layout", "--pub"), False, True, False),
+    )
+    for flags, parsed, only_pub, include_abi in cases:
+        rows = json.loads(run(qq, root, source.name, "--json", "--lines", *flags))["modules"]
+        modules = {row["name"]: row for row in rows}
+        if modules.keys() != ({"externs", "abi"} if include_abi else {"externs"}):
+            raise AssertionError((flags, rows))
+        got, want = modules["externs"].get("externs"), expected(parsed, only_pub)
+        if got != want:
+            raise AssertionError((flags, want, got))
+        if [row["name"] for row in modules["externs"]["fns"]] != ["plain"]:
+            raise AssertionError((flags, rows))
+        if include_abi and "externs" in modules["abi"]:
+            raise AssertionError((flags, rows))
+
+    def abi(rows, effects_key):
+        return [(row["name"], row["link_name"], row.get("params", []), row.get("ret", "void"),
+                 row.get(effects_key, [])) for row in rows]
+
+    want = abi(expected(False, True), "uses")
+    for flags in (("--pub",), ("--no-deps", "--pub")):
+        rows = json.loads(run(qqc, root, source.name, "--json", *flags))["modules"]
+        got = abi(next(row["externs"] for row in rows if row["name"] == "externs"), "effects")
+        if got != want:
+            raise AssertionError((flags, want, got))
+    print(f"{qq.name}: {len(cases)} extern signature modes, {qqc.name}: two resolved ABI controls")
 
 
 def check_serve_aliases(qq, root, std):
@@ -105,14 +174,13 @@ def main():
     parser.add_argument("--qq", type=Path, required=True)
     parser.add_argument("--std", type=Path, default=Path("std"))
     args = parser.parse_args()
-    if not __debug__:
-        parser.error("requires Python assertions")
     os.environ["QQ_STD"] = str(args.std.resolve())
     os.environ["QQ_NO_CACHE"] = "1"
     with tempfile.TemporaryDirectory(prefix="qq_sigs_callables_") as tmp:
         root = Path(tmp)
         for compiler in (args.qqc.resolve(), args.qq.resolve()):
             verify(compiler, root)
+        check_extern_json(args.qq.resolve(), args.qqc.resolve(), root)
         check_serve_aliases(args.qq.resolve(), root, args.std.resolve())
 
 

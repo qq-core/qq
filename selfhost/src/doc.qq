@@ -269,15 +269,18 @@ j_struct(ctx *Ctx,dl Decl,opts SigsOpts,sb *Buf,al ?const *find.ErrAliases=none)
  _j_params(ctx,sb,dl.a,dl.b)
  if dl.flag: sb.push(",\"packed\":true")
  _j_fields(ctx,dl.c,dl.d,opts.only_pub,sb,al)
- jline(sb, dl.line, opts.lines); sb.push_byte('}')
+ jline(sb,dl.line,opts.lines);sb.push_byte('}')
 
-j_fparams(sm *tys.Sema, start, n, ret uint, sb,tmp *Buf) uses alloc mem:
+_j_param_name(sb *Buf,name str):
+ sb.push("{\"name\":");push_jstr(sb,name);sb.push(",\"ty\":")
+
+j_fparams(sm *tys.Sema,start,n,ret uint,sb,tmp *Buf) uses alloc mem:
  if n > 0:
   sb.push(",\"params\":[")
   for i..n:
    if i > 0: sb.push_byte(',')
-   p = sm.fparams[start + i]
-   sb.push("{\"name\":"); push_jstr(sb, p.name); sb.push(",\"ty\":"); push_jstr(sb, sm.fmt_ty(p.ty))
+   p=sm.fparams[start+i]
+   _j_param_name(sb,p.name);push_jstr(sb,sm.fmt_ty(p.ty))
    j_param_end(sm.ctx,sb,tmp,p.use_fields,if p.has_def: p.def_e else: NO)
   sb.push_byte(']')
  if ret != tys.T_VOID { sb.push(",\"ret\":"); push_jstr(sb, owned.fmt_result(sm,ret)) }
@@ -307,25 +310,60 @@ j_ifaces(ctx *Ctx, mi uint, ids []uint, opts SigsOpts, sb,tmp *Buf, checked ?*ty
   jline(sb, dl.line, opts.lines); sb.push_byte('}')
  if opened: sb.push_byte(']')
 
+_j_ast_params(ctx *Ctx,par_s,par_n,ret uint,sb,tmp *Buf,al ?const *find.ErrAliases=none):
+ if par_n > 0:
+  sb.push(",\"params\":[")
+  for i..par_n:
+   if i > 0: sb.push_byte(',')
+   p=ctx.params[par_s+i]
+   _j_param_name(sb,p.name);_j_te(ctx,p.ty,sb,al)
+   j_param_end(ctx,sb,tmp,p.use_fields,p.def_e)
+  sb.push_byte(']')
+ if !is_void_te(ctx,ret) {sb.push(",\"ret\":");_j_te(ctx,ret,sb,al)}
+
+_j_ast_uses(ctx const *Ctx,s,n uint,sb *Buf):
+ if n > 0 {sb.push(",\"uses\":[");for i..n {if i > 0: sb.push_byte(',');push_jstr(sb,ctx.strs[s+i])};sb.push_byte(']')}
+
+_j_extern_params(sm *tys.Sema,ex tys.ExtInfo,sb,tmp *Buf):
+ if ex.par_n > 0:
+  sb.push(",\"params\":[")
+  for i..ex.par_n:
+   if i > 0: sb.push_byte(',')
+   p=sm.ctx.params[ex.ast_par_s+i]
+   _j_param_name(sb,p.name);push_jstr(sb,sm.fmt_ty(sm.tids[ex.par_s+i]))
+   j_param_end(sm.ctx,sb,tmp,p.use_fields,p.def_e)
+  sb.push_byte(']')
+ if ex.ret!=tys.T_VOID {sb.push(",\"ret\":");push_jstr(sb,owned.fmt_result(sm,ex.ret))}
+
+pkg j_externs(ctx *Ctx,m Mod,opts SigsOpts,sb,tmp *Buf,checked ?*tys.Sema=none,mi uint=0) uses alloc mem:
+ opened=false
+ for i..m.decl_n:
+  dl=ctx.decls[m.decl_s+i]
+  if dl.kind!=DK_EXTERN||((opts.only_pub||checked!=none)&&!pub_decl(dl)): continue
+  xid=if sm=checked: sm.ext_map.get(key_mi(&ctx.sp,mi,dl.name)) ??NO else: NO
+  if checked!=none&&xid==NO: continue
+  j_open(sb,&opened,"externs");sb.push("{\"name\":");push_jstr(sb,dl.name)
+  sb.push(",\"link_name\":");push_jstr(sb,if dl.flag: dl.link else: dl.name)
+  if sm=checked:
+   ex=sm.externs[xid];_j_extern_params(sm,ex,sb,tmp);j_uses(sb,ex.eff)
+  else:
+   _j_ast_params(ctx,dl.a,dl.b,dl.ty,sb,tmp)
+   _j_ast_uses(ctx,dl.c,dl.d,sb)
+  if dl.val!=NO {c=ctx.ext_clauses[dl.val];j_contracts(ctx,c.req_s,c.req_n,c.ens_s,c.ens_n,sb,tmp)}
+  jline(sb,dl.line,opts.lines);sb.push_byte('}')
+ if opened: sb.push_byte(']')
+
 j_fn(ctx *Ctx,fd FnDecl,opts SigsOpts,sb,tmp *Buf,al ?const *find.ErrAliases=none) uses alloc:
  sb.push("{\"name\":\"")
  if fd.recv.len > 0 { push_json_esc(sb, fd.recv); sb.push_byte('.') }
  push_json_esc(sb, fd.name); sb.push_byte('"')
  _j_params(ctx,sb,fd.rtp_s,fd.rtp_n,fd.tp_s,fd.tp_n)
  types=if fd.tp_n+fd.rtp_n>0: none else: al
- if fd.par_n > 0:
-  sb.push(",\"params\":[")
-  for i..fd.par_n:
-   if i > 0: sb.push_byte(',')
-   p = ctx.params[fd.par_s + i]
-   sb.push("{\"name\":"); push_jstr(sb, p.name); sb.push(",\"ty\":"); _j_te(ctx, p.ty, sb,types)
-   j_param_end(ctx,sb,tmp,p.use_fields,p.def_e)
-  sb.push_byte(']')
- if !is_void_te(ctx, fd.ret) { sb.push(",\"ret\":"); _j_te(ctx, fd.ret, sb,types) }
- find.push_ast_errs_json(ctx, al, fd, sb)
- tm = scan_trust(ctx, fd.body_s, fd.body_n)
- if (tm & 1) != 0: sb.push(if (tm & 2) != 0: ",\"trust\":true,\"arena\":true" else: ",\"trust\":true")
- if fd.eff_n > 0 { sb.push(",\"uses\":["); for i..fd.eff_n { if i > 0: sb.push_byte(','); push_jstr(sb, ctx.strs[fd.eff_s + i]) }; sb.push_byte(']') }
+ _j_ast_params(ctx,fd.par_s,fd.par_n,fd.ret,sb,tmp,types)
+ find.push_ast_errs_json(ctx,al,fd,sb)
+ tm=scan_trust(ctx,fd.body_s,fd.body_n)
+ if (tm & 1)!=0: sb.push(if (tm & 2)!=0: ",\"trust\":true,\"arena\":true" else: ",\"trust\":true")
+ _j_ast_uses(ctx,fd.eff_s,fd.eff_n,sb)
  j_contracts(ctx,fd.req_s,fd.req_n,fd.ens_s,fd.ens_n,sb,tmp)
  jline(sb, fd.line, opts.lines); sb.push_byte('}')
 
@@ -370,12 +408,13 @@ _fmt_ast_json(ctx *Ctx, opts SigsOpts, sb *Buf, linked ?const *find.ErrAliases):
    if dl.b!=0: templates.set(dl.name,m.decl_s+di)
    j_open(sb,&ss,"structs"); j_struct(ctx,dl,opts,sb,if dl.b==0: aliases else: none)
   if ss: sb.push_byte(']')
-  j_ifaces(ctx, mi, ifaces.as_slice(), opts, sb, &tmp,none,aliases)
+  j_ifaces(ctx,mi,ifaces.as_slice(),opts,sb,&tmp,none,aliases)
+  j_externs(ctx,m,opts,sb,&tmp)
   for di..m.decl_n:
-   dl = ctx.decls[m.decl_s + di]
-   if dl.kind != DK_FN: continue
-   fd = ctx.fndecls[dl.a]
-   if opts.only_pub && !pub_fn(ctx,m,fd): continue
+   dl=ctx.decls[m.decl_s+di]
+   if dl.kind!=DK_FN: continue
+   fd=ctx.fndecls[dl.a]
+   if opts.only_pub&&!pub_fn(ctx,m,fd): continue
    if fd.recv.len>0&&fd.rtp_n==0:
     if idx=templates.get(fd.recv) { rec=ctx.decls[idx]; fd.rtp_s=rec.a; fd.rtp_n=rec.b }
    j_open(sb,&sf,"fns"); j_fn(ctx,fd,opts,sb,&tmp,if fd.tp_n>0||fd.rtp_n>0: &locals else: aliases)
