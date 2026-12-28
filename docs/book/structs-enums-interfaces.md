@@ -231,6 +231,20 @@ At each call, `&` supplies a pointer to the actual destination. The interface va
 
 An implementation must fit the interface's declared effects too. If `Display.accept` starts printing, the interface and its callers need to allow output. We'll see how to check that shortly.
 
+### Does the counter have to print?
+
+Let's watch the readings arrive. Save the example as `main.qq` and run `qq test main.qq`. Once the test passes, replace `Display.accept(n int): last=n` with `Display.accept(n int) uses io:`. Put `last=n` and `print_i(n)` on the next two lines, each indented one space.
+
+Run `qq check main.qq`. The compiler reports `error[E116]: method 'Display.accept' performs effect(s) 'io' not declared on 'Sink'`. Why does it point to `&screen`? That's where we ask qq to use the display as a `Sink`. The interface still promises that callers can use `accept` without allowing output.
+
+Under `iface Sink`, change the declaration to `accept(n int) uses io` and check again. This time you get `error[E105]: function 'replay' performs undeclared effect(s): io`. The call to `out.accept(n)` can now print.
+
+What if we pass only the counter? Put `//` before `replay(readings,&screen)` and run `qq check main.qq` again. You still get `E105`. The compiler checks the body of `replay` using the type of `out`. Any `Sink` can arrive here.
+
+Restore the call and add `uses io` just before the colon in the declaration of `replay`. Leave `Counter.accept` alone. Run `qq test main.qq` again. Both assertions pass. The interface allows a destination to print. The counter can still just count.
+
+We'll [follow an effect through a call](effects-and-capabilities.md#follow-an-effect-through-a-call) again when we look at helper functions.
+
 ## Leave the type to the caller
 
 Now we'd like a range that works with temperatures and with counts. The comparison stays the same. The type of its operands changes.
