@@ -1,0 +1,49 @@
+import std/_tls_aes as aes
+import std/_tls_record as tls
+import std/aead
+
+const _INNER=tls.MAX_PLAINTEXT+1
+const _WIRE=5+_INNER+16
+
+_key_len(suite half) uint:
+ if suite==tls.CS_AES_128_GCM_SHA256: 16 else: 32
+
+const _SUITES half[3]=[tls.CS_AES_128_GCM_SHA256,tls.CS_AES_256_GCM_SHA384,tls.CS_CHACHA20_POLY1305_SHA256]
+
+_peer_seal(suite half,key,iv,inner str,wire []byte)!badlen:
+ length=inner.len+16
+ header byte[5]=[0x17,3,3,(length>>8)&255,length&255]
+ tag byte[16]
+ if suite==tls.CS_CHACHA20_POLY1305_SHA256:
+  aead.seal_str(key,iv,header[..] as str,inner,wire[5..5+inner.len],tag[..])?
+ else:
+  aes.seal(key,iv,header[..] as str,inner,wire[5..5+inner.len],tag[..])?
+ for i..5: wire[i]=header[i]
+ for i..16: wire[5+inner.len+i]=tag[i]
+
+test "TLS record transmit counts the content byte and padding in its inner limit":
+ key byte[32];iv byte[12];plain byte[tls.MAX_PLAINTEXT];wire byte[_WIRE+1]
+ for suite in _SUITES:
+  key_len=_key_len(suite);seq=0
+  n=tls.encrypt_record_padded(&key,&iv,&seq,suite,key_len,tls.CT_APP_DATA,plain[..],0,wire[..])?
+  assert(n==_WIRE&&seq==1)
+  n=tls.encrypt_record_padded(&key,&iv,&seq,suite,key_len,tls.CT_APP_DATA,plain[..tls.MAX_PLAINTEXT-255],255,wire[..])?
+  assert(n==_WIRE&&seq==2)
+  wire[0]=0xa5;wire[_WIRE]=0x5a
+  bad=false
+  _=tls.encrypt_record_padded(&key,&iv,&seq,suite,key_len,tls.CT_APP_DATA,plain[..],1,wire[..]) !badlen {bad=true;0}
+  assert(bad&&seq==2&&wire[0]==0xa5&&wire[_WIRE]==0x5a)
+
+test "TLS record receive accepts the inner limit and rejects one extra padding byte":
+ key byte[32];iv byte[12];inner byte[_INNER+1];wire byte[_WIRE+1]
+ for suite in _SUITES:
+  key_len=_key_len(suite);seq=0;out byte[2]=[0xa5,0x5a]
+  inner[0]=tls.CT_APP_DATA
+  _peer_seal(suite,key[..key_len] as str,iv[..] as str,inner[.._INNER] as str,wire[.._WIRE])?
+  kind,n=tls.decrypt_record(&key,&iv,&seq,suite,key_len,wire[.._WIRE],out[..0])?
+  assert(kind==tls.CT_APP_DATA&&n==0&&seq==1&&out[0]==0xa5&&out[1]==0x5a)
+  seq=0
+  _peer_seal(suite,key[..key_len] as str,iv[..] as str,inner[..] as str,wire[..])?
+  bad=false
+  _,_=tls.decrypt_record(&key,&iv,&seq,suite,key_len,wire[..],out[..1]) !badrec {bad=true;(0,0)}
+  assert(bad&&seq==0&&out[0]==0xa5&&out[1]==0x5a)

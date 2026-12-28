@@ -8,6 +8,8 @@ const CT_ALERT byte=0x15;const CT_HANDSHAKE byte=0x16;const CT_APP_DATA byte=0x1
 const CS_AES_128_GCM_SHA256 half=0x1301;const CS_AES_256_GCM_SHA384 half=0x1302
 const CS_CHACHA20_POLY1305_SHA256 half=0x1303
 const MAX_PLAINTEXT=16384;const MAX_CIPHERTEXT=16640
+const _MAX_INNER=MAX_PLAINTEXT+1
+const _TAG_BYTES=16
 const _MAX_SEQ uint=0xffff_ffff_ffff_ffff
 
 _key_len_ok(cipher half,key_len uint) bool:
@@ -30,11 +32,11 @@ _encrypt(key *byte[32],iv *byte[12],seq *uint,
  if !_key_len_ok(cipher,key_len): fail badlen
  if (ctype<CT_ALERT||ctype>CT_APP_DATA||plain.len>MAX_PLAINTEXT||pad>255||
   ((ctype==CT_HANDSHAKE||ctype==CT_ALERT)&&plain.len==0)): fail badlen
- inner_len=plain.len+1+pad;enc_len=inner_len+16;total=5+enc_len
- if enc_len>MAX_CIPHERTEXT||wire.len<total: fail badlen
+ inner_len=plain.len+1+pad;enc_len=inner_len+_TAG_BYTES;total=5+enc_len
+ if inner_len>_MAX_INNER||wire.len<total: fail badlen
  hdr byte[5]=[0x17,0x03,0x03,(enc_len>>8)&255,enc_len&255]
  for i..5: wire[i]=hdr[i]
- nonce byte[12];_nonce(iv,*seq,&nonce);tag byte[16]
+ nonce byte[12];_nonce(iv,*seq,&nonce);tag byte[_TAG_BYTES]
  tail byte[256];tail[0]=ctype
  if cipher==CS_AES_128_GCM_SHA256||cipher==CS_AES_256_GCM_SHA384:
   _tls_aes.seal_parts((*key)[..key_len] as str,nonce[..] as str,hdr[..] as str,plain,tail[..1+pad] as str,
@@ -42,7 +44,7 @@ _encrypt(key *byte[32],iv *byte[12],seq *uint,
  else:
   aead.seal_parts((*key)[..] as str,nonce[..] as str,hdr[..] as str,plain,tail[..1+pad] as str,
    wire[5..5+inner_len],tag[..])?
- ot=wire[5+inner_len..total];for i..16: ot[i]=tag[i]
+ ot=wire[5+inner_len..total];for i.._TAG_BYTES: ot[i]=tag[i]
  *seq+=1;total
 
 /// Encrypts one TLS 1.3 record with optional zero padding.
@@ -65,8 +67,9 @@ decrypt_record_str(key *byte[32],iv *byte[12],seq *uint,
  if !_key_len_ok(cipher,key_len): fail badlen
  if record.len<22||record[0]!=0x17||record[1]!=0x03||record[2]!=0x03: fail badrec
  enc_len=read_u16_be(record,3)
- if enc_len<17||enc_len>MAX_CIPHERTEXT||5+enc_len!=record.len: fail badrec
- inner_len=enc_len-16;nonce byte[12];_nonce(iv,*seq,&nonce)
+ // The supported AEADs add exactly one tag to the encoded inner plaintext.
+ if enc_len<_TAG_BYTES+1||enc_len>_MAX_INNER+_TAG_BYTES||5+enc_len!=record.len: fail badrec
+ inner_len=enc_len-_TAG_BYTES;nonce byte[12];_nonce(iv,*seq,&nonce)
  aad=record[..5];ct=record[5..5+inner_len];tag=record[5+inner_len..]
  if cipher==CS_AES_128_GCM_SHA256||cipher==CS_AES_256_GCM_SHA384:
   ctype,n=_tls_aes.open_tls((*key)[..key_len] as str,nonce[..] as str,aad,ct,tag,out) catch {
