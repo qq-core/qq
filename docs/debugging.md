@@ -4,7 +4,9 @@ Start with a source file. The compiler builds a temporary native program with `-
 
 ## Setup
 
-On Linux, install Clang and either `lldb-dap` or GDB 14 or newer with Python and DAP support. Run `qq help dap` to check your compiler.
+On Linux, install `lldb-dap` or GDB 14 or newer with Python and DAP support. Run `qq help dap` to check your compiler.
+
+The default build uses Clang. On Linux x86-64, AArch64 or RISC-V 64, you can [build without Clang](#inspect-a-direct-linux-build).
 
 The [VS Code extension](../editors/vscode/README.md#debug-a-file-or-test) includes the value printers. Open a file in a trusted workspace and press F5.
 
@@ -100,8 +102,10 @@ The last parameter of `summarize` is `endpoint`. If you built `app` with the Lin
 
 ## Inspect a direct Linux build
 
-Run `qq build -g -O0 -t x86_64-linux -o app main.qq` and open `app` in GDB or LLDB. On AArch64 or RISC-V, use `aarch64-linux` or `riscv64-linux`.
+Add `"direct": true` to the launch configuration to build a program or one test without Clang. Use `cwd` if the program needs a different working directory.
 
-These builds skip Clang. Inspect boolean, integer and floating-point parameters and top-level locals. Step past a declaration to see its value.
+To debug from the command line, run `qq build -g -O0 -t x86_64-linux -o app main.qq` and open `app` in GDB or LLDB. On AArch64 or RISC-V, use `aarch64-linux` or `riscv64-linux`.
 
-Use the Clang build for strings, collections and other compound values. Optimized direct builds omit variable locations.
+Inspect parameters and locals declared in the outer block of a function. Step past a declaration to see its value.
+
+The same printers handle strings, vectors, slices, maps, optionals and enums. Optimised direct builds omit variable locations.
