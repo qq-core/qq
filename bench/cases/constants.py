@@ -303,6 +303,19 @@ main() uses div:
  assert(take(((x>>60)<<SHIFT)+(x&15))==143)
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
     ),
+    Case("const_mask_peer", "arith", "run", "pass", """const HIGH=0xff00_0000_0000_0000
+left(x uint) byte: (HIGH&x)>>56
+right(x uint) byte: (x&HIGH)>>56
+narrow(x uint) i8: (256&x)>>57
+compound(x int) int: (1+2)&x
+wider(x byte) uint: 256&x
+main():
+ x=0x8100_0000_0000_0100
+ assert(left(x)==0x81&&right(x)==0x81&&narrow(x)==0)
+ assert(compound(-1)==3&&wider(0xff)==0)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    _check("mask_peer_width", """small(x byte) byte: (256&x)>>56
+above(x uint) byte: 256&x""", "err:E116", min_count=2),
     _check("range_offset_unproven", """f(n uint) uses div:
  for x..n: dx int=x-320
  for x in n..3: dx int=x

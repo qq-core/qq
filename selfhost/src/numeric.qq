@@ -400,26 +400,26 @@ binary(fc *FnCtx, ex Expr, ein,peer uint) uint uses io alloc mem:
   if left==T_ERR || right==T_ERR: return T_ERR
   _=invalid_operands(fc,before,ex.file,ex.line,ex.col,left,right,true)
   return T_BOOL
- // Keep input widths until fits_result checks a bounded result.
  if op in BO_AND,BO_SHR,BO_REM: peer=cexpr.MODE_PEER
  ic = is_cmp(op); aexp = if !ic && ein != NO && (fc.sm.is_int(ein) || fc.sm.is_float(ein)): ein else: NO
+ mask=if op==BO_AND&&aexp!=NO&&aexp!=T_U64&&fc.sm.is_int(aexp): numeric_mask.oversized(fc,ex.b,aexp) else: 0
+ mask_peer=mask!=0&&rank(fc,ex.c)==FIXED
  a=if aexp==NO || aexp==T_F32 || aexp==T_F64: rank(fc,ex.b) else: FIXED
  b=if a==FIXED: a else: rank(fc,ex.c)
  if ic && a<=NEG && b<=NEG:
   neg=(a==NEG && _cmp_goal(fc,ex.b,T_U64,true)==T_I64) || (b==NEG && _cmp_goal(fc,ex.c,T_U64,true)==T_I64)
   aexp=if neg: T_I64 else: T_U64
- right=a<b || ((op in BO_EQ,BO_NE) && agg_eq.contextual(fc.sm.ctx,ex.b) && !agg_eq.contextual(fc.sm.ctx,ex.c))
- first=if right: ex.c else: ex.b
- second=if right: ex.b else: ex.c
- sr=if right: a else: b
- ft=check_expr_m(fc,first,aexp,peer)
- goal=if sr==INT_EXPR && right && !fc.sm.is_float(ft) && !fc.sm.is_opt(ft): NO elif ic && ft!=T_U64 && ft!=T_I64: _cmp_goal(fc,second,ft,false) else: ft
- st=check_expr_m(fc,second,goal,consts.MODE_CMP)
+ right=mask_peer||a<b||((op in BO_EQ,BO_NE)&&agg_eq.contextual(fc.sm.ctx,ex.b)&&!agg_eq.contextual(fc.sm.ctx,ex.c))
+ first,second,sr=if right: (ex.c,ex.b,a) else: (ex.b,ex.c,b)
+ ft=check_expr_m(fc,first,aexp,if mask_peer: consts.MODE_CMP else: peer)
+ goal=if mask_peer: numeric_mask.width(fc.sm,mask,aexp,ft)
+ elif sr==INT_EXPR&&right&&!fc.sm.is_float(ft)&&!fc.sm.is_opt(ft): NO
+ elif ic&&ft!=T_U64&&ft!=T_I64: _cmp_goal(fc,second,ft,false) else: ft
+ st=check_expr_m(fc,second,goal,if mask_peer: peer else: consts.MODE_CMP)
  bit=op in BO_AND,BO_OR,BO_XOR
  shift=op in BO_SHL,BO_SHR
  if ft==st && (if ic || bit: T_BOOL<=ft<=T_I64 else: T_U8<=ft<=T_I64): return if ic: T_BOOL else: ft
- lt=if right: st else: ft
- rt=if right: ft else: st
+ lt,rt=if right: (st,ft) else: (ft,st)
  if ic && (fc.sm.is_opt(lt) || fc.sm.is_opt(rt)):
   if fc.report && lt!=T_ERR && rt!=T_ERR: agg_eq.check_optional(fc.sm, ex, lt, rt)
   return T_BOOL

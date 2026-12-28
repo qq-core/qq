@@ -1,0 +1,18 @@
+import ast.*;import chk.*;import tys.*
+
+// A contextual destination should not reject a positive mask that fits its typed peer.
+pkg oversized(fc *FnCtx,id,goal uint) uint uses alloc mem io:
+ e=fc.sm.ctx.exprs[id];neg=e.kind==EK_UNARY&&e.a==UO_NEG
+ if neg {id=e.b;e=fc.sm.ctx.exprs[id]}
+ mag=e.ival
+ if e.kind!=EK_INT:
+  cid=consts.untyped_id(fc,id)
+  if cid==NO: return 0
+  c=fc.sm.consts[cid]
+  if c.is_float||c.ovf: return 0
+  mag=c.mag
+  neg=neg!=c.is_neg
+ if !neg&&mag>numeric.integer_max(fc.sm.tys[goal]): mag else: 0
+
+pkg width(sm *Sema,mask,goal,peer uint) uint:
+ if sm.is_int(peer)&&mask<=numeric.integer_max(sm.tys[peer]): peer else: goal

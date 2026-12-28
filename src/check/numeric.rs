@@ -315,19 +315,27 @@ impl Checker<'_> {
         let peer = if matches!(op, BinOp::And | BinOp::Shr | BinOp::Rem) { super::expr::MODE_PEER } else { peer };
         let is_cmp = op.is_cmp();
         let mut arith_exp = (!is_cmp).then_some(exp_in).flatten().filter(|&t| self.types.is_int(t) || self.types.is_float(t));
+        // A positive mask that exceeds the destination can still fit the typed peer.
+        let mask = arith_exp.filter(|_| op == BinOp::And)
+            .and_then(|t| self.integer_max(t)).filter(|&max| max < u64::MAX)
+            .and_then(|max| self.comparison_int(arena, ctx, lhs).filter(|n| !n.ovf && !n.neg && n.mag > max))
+            .map(|n| n.mag);
+        let mask_peer = mask.is_some() && self.rank(arena, ctx, rhs) == Rank::Fixed;
         let a = if arith_exp.is_none_or(|t| self.types.is_float(t)) { self.rank(arena, ctx, lhs) } else { Rank::Fixed };
         let b = if a == Rank::Fixed { a } else { self.rank(arena, ctx, rhs) };
         if is_cmp && a <= Rank::Negative && b <= Rank::Negative {
             let neg = |r, id| r == Rank::Negative && self.comparison_int(arena, ctx, id).is_some_and(|n| n.neg);
             arith_exp = Some(if neg(a, lhs) || neg(b, rhs) { self.types.i64_ } else { self.types.u64_ });
         }
-        let right_first = a < b || (matches!(op, BinOp::Eq | BinOp::Ne)
+        let right_first = mask_peer || a < b || (matches!(op, BinOp::Eq | BinOp::Ne)
             && agg_eq::contextual(arena, lhs, 0) && !agg_eq::contextual(arena, rhs, 0));
         let (first, second, sr) = if right_first { (rhs, lhs, a) } else { (lhs, rhs, b) };
-        let ft = self.check_expr_inner(arena, ctx, first, arith_exp, peer);
-        let sexp = if sr == Rank::IntExpr && right_first && !self.types.is_float(ft) && !self.types.is_opt(ft) { None }
+        let ft = self.check_expr_inner(arena, ctx, first, arith_exp, if mask_peer { MODE_CMP } else { peer });
+        let sexp = if mask_peer {
+            mask.filter(|&n| self.integer_max(ft).is_some_and(|max| n <= max)).map(|_| ft).or(arith_exp)
+        } else if sr == Rank::IntExpr && right_first && !self.types.is_float(ft) && !self.types.is_opt(ft) { None }
             else { Some(if is_cmp { self.cmp_goal(arena, ctx, second, ft, false) } else { ft }) };
-        let st = self.check_expr_inner(arena, ctx, second, sexp, MODE_CMP);
+        let st = self.check_expr_inner(arena, ctx, second, sexp, if mask_peer { peer } else { MODE_CMP });
         let (lt, rt) = if right_first { (st, ft) } else { (ft, st) };
         if is_cmp && (self.types.is_opt(lt) || self.types.is_opt(rt)) {
             let literal = arena.presence_operand(lhs, rhs).is_some();
