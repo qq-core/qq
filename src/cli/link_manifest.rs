@@ -46,7 +46,7 @@ fn parse(text: &str) -> Result<Option<Spec>, String> {
             let (key, tail) = pkg_lock::component(raw)?;
             top = false;
             active = key == "link";
-            if key.starts_with("link.") || (active && (repeated || !tail.is_empty())) {
+            if active && (repeated || !tail.is_empty()) {
                 return Err("link_bad_table".into());
             }
             if active && found {
@@ -63,7 +63,7 @@ fn parse(text: &str) -> Result<Option<Spec>, String> {
         }
         let (key, tail) = pkg_lock::component(&line[..eq])?;
         if top {
-            if key == "link" || key.starts_with("link.") {
+            if key == "link" {
                 return Err("link_bad_table".into());
             }
             continue;

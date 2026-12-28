@@ -36,7 +36,7 @@ parse(sp *Pool, text str, out *LinkSpec, err *str, dependency str="") bool uses 
   if str.starts_with(section, "link."):
    *err = "link_bad_table"
    return false
-  if doc.kind(i) == toml.TK_KV && section == "" && (key == "link" || str.starts_with(key, "link.")):
+  if doc.kind(i) == toml.TK_KV && section == "" && key == "link":
    *err = "link_bad_table"
    return false
   if doc.kind(i) == toml.TK_TABLE && section == "link": seen = true

@@ -17,7 +17,8 @@ LINK_CASE = "native test driver receives ordered link flags"
 
 def run(qqc: Path, args: list[str], cwd: Path, env: dict[str, str], code: int = 0):
     p = subprocess.run([str(qqc), *args], cwd=cwd, env=env, text=True, capture_output=True, timeout=60)
-    assert p.returncode == code, (args, p.returncode, p.stdout, p.stderr)
+    if p.returncode != code:
+        raise AssertionError((args, p.returncode, p.stdout, p.stderr))
     return p
 
 
@@ -109,14 +110,16 @@ def manifests(qq, qqc, root, source, tests, lib_dir, env):
     for tool in qq, qqc:
         run(tool, ["run", "-t", "native"], app, env)
 
-    # The description contains sample metadata. Only the actual table below it applies.
+    # Quoted dots and sample metadata in the description leave the link table alone.
     doc.write_text(
+        '"link.libs" = ["sample"]\n["link.notes".example]\nlibs = ["sample"]\n'
         '[package]\nname = "app"\ndescription = """\n[link]\nlibs = ["sample"]\n# end """\n'
         '[link]\nlibs = ["""qq\\\n    probe"""]\n'
         f"search = ['''\n../{lib_dir.name}''']\n"
     )
     report = json.loads(run(qq, ["safety", "--json", str(main)], root, env).stdout)
-    assert report["native_link"][0]["libs"] == ["qqprobe"], report
+    if report["native_link"][0]["libs"] != ["qqprobe"]:
+        raise AssertionError(report)
     for tool in qq, qqc:
         run(tool, ["run", "-t", "native", str(main)], root, env)
 
