@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"io"
 	"maps"
 	"os"
 	"slices"
@@ -9,14 +10,32 @@ import (
 	"strings"
 )
 
-func main() {
-	data, err := os.ReadFile(os.Args[1])
+func readText(path string) string {
+	file, err := os.Open(path)
 	if err != nil {
 		panic(err)
 	}
+	defer file.Close()
+
+	var text strings.Builder
+	if info, err := file.Stat(); err == nil {
+		if size := int(info.Size()); size > 0 && int64(size) == info.Size() {
+			text.Grow(size)
+		}
+	}
+	if _, err := io.Copy(&text, file); err != nil {
+		panic(err)
+	}
+	return text.String()
+}
+
+func main() {
+	data := readText(os.Args[1])
 	own := make(map[string]uint64)
-	for line := range strings.Lines(string(data)) {
-		line = strings.TrimSuffix(line, "\n")
+	for line := range strings.Lines(data) {
+		if n := len(line); line[n-1] == '\n' {
+			line = strings.TrimSuffix(line[:n-1], "\r")
+		}
 		i := strings.LastIndexByte(line, ' ')
 		if i < 0 {
 			panic("missing sample count")
