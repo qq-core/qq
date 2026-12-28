@@ -42,9 +42,37 @@ impl Walker<'_> {
         (start as u32, n as u32)
     }
 
+    // Indexing has no resolution entry. Preserve a projection only when its
+    // storage is reached through the receiver or a pointer or slice parameter.
+    // A by-value parameter can contain storage in the callee frame.
+    fn indexed_receiver(&mut self, id: ExprId) -> u32 {
+        let Expr::Index { base, checked: false, .. } = *self.expr(id) else { return SC_NO };
+        let mut base = base;
+        for _ in 0..64 {
+            match *self.expr(base) {
+                Expr::Field { base: inner, .. } | Expr::Index { base: inner, checked: false, .. }
+                | Expr::Deref(inner) => base = inner,
+                Expr::Ident(_) => {
+                    let borrowed = match self.c.expr_res.get(&base) {
+                        Some(ExprRes::SelfField(..)) => true,
+                        Some(ExprRes::Local(name)) if name == "self" && self.receiver_binding() => true,
+                        Some(ExprRes::Local(name)) => !self.bindings.iter().any(|(local, _)| *local == name)
+                            && self.params().iter().any(|(param, ty, _)| param == name
+                                && matches!(self.c.types.get(*ty), Ty::Ptr { .. } | Ty::Slice { .. })),
+                        _ => false,
+                    };
+                    return if borrowed { self.receiver_place(id) } else { SC_NO };
+                }
+                _ => return SC_NO,
+            }
+        }
+        SC_NO
+    }
+
     fn receiver(&mut self, base: ExprId) -> u32 {
         match self.c.expr_res.get(&base) {
-            None | Some(ExprRes::None | ExprRes::Fn(_) | ExprRes::MethodCall { .. } | ExprRes::Builtin(_)
+            None | Some(ExprRes::None) => self.indexed_receiver(base),
+            Some(ExprRes::Fn(_) | ExprRes::MethodCall { .. } | ExprRes::Builtin(_)
                 | ExprRes::ExternFn(_) | ExprRes::EnumVal(..) | ExprRes::Const(_) | ExprRes::FloatConst(_)
                 | ExprRes::ConstStr(_) | ExprRes::ConstArray(_)) => SC_NO,
             _ => self.receiver_place(base),

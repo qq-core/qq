@@ -25,6 +25,29 @@ _args(w *LowerWalk,eid uint) uint uses alloc mem io:
   w.cfg.values[st+i]=val
  st
 
+// Indexing has no resolution entry. Preserve only storage reached through
+// the receiver or a pointer or slice parameter.
+// A by-value parameter can contain storage in the callee frame.
+_indexed_receiver(w *LowerWalk,id uint) uint uses alloc:
+ sm=w.sm
+ if id>=sm.einfo.len: return NO
+ recv=sm.ctx.exprs[id]
+ if recv.kind!=EK_INDEX||recv.flag: return NO
+ base=recv.a
+ for depth..64:
+  if base>=sm.einfo.len: return NO
+  ex=sm.ctx.exprs[base]
+  if ex.kind in EK_FIELD,EK_DEREF||ex.kind==EK_INDEX&&!ex.flag:
+   base=ex.a
+   continue
+  if ex.kind!=EK_IDENT: return NO
+  ei=sm.einfo[base]
+  if ei.rk in RK_SELF,RK_SELF_FIELD: return receiver_place(w,id)
+  if ei.rk==RK_LOCAL&&ei.r1<param_count(sm,w.cfg.fn_id)&&ei.ty<sm.tys.len&&sm.tys[ei.ty].kind in K_PTR,K_SLICE:
+   return receiver_place(w,id)
+  return NO
+ NO
+
 // An explicit close consumes this operand's own cleanup entry in evaluation order.
 _take_close_temp(w *LowerWalk,eid uint) uint:
  i=w.temp_drops.len
@@ -49,6 +72,7 @@ pkg lower(w *LowerWalk,eid uint) uint uses alloc mem io:
   info=&w.sm.einfo[ex.a]
   if (info.rk==RK_METHOD&&info.r2==1)||(info.rk==RK_FN&&info.r1<w.sm.fns.len&&w.sm.fns[info.r1].recv!=NO):
    recv_p=mk_root(w,SC_ROOT_PARAM,0,0)
+ if recv_p==NO: recv_p=_indexed_receiver(w,recv)
  cal=scfg_lower.lower_expr(w,ex.a);arg_s=_args(w,eid);dst=mk_temp(w)
  if recv!=NO&&cal!=NO:
   is_tmp_r=recv_p!=NO&&w.cfg.places[recv_p].root_kind==SC_ROOT_TEMP

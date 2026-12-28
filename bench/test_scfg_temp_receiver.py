@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify temporary receiver cleanup diagnostics across both SCFG implementations."""
+"""Verify receiver storage and cleanup diagnostics across both SCFG implementations."""
 import argparse
 from collections import Counter
 import json
@@ -70,6 +70,34 @@ free() uint uses state:
  r=Result{cleanup=drop_val(&make(2)) pointer=borrow_value()}
  *r.pointer
 """}
+INDEXED_VIEWS = {
+    "indexed_receiver_field": ("""struct Entry: data Buf
+Entry.view() str: data.as_str()
+struct File: entries Vec<Entry>
+struct Plan: files Vec<File>
+Plan.text(fi, ei uint) str: files[fi].entries[ei].view()
+""", []),
+    "indexed_receiver_storage": ("""struct Item: n uint
+Item.address() const *uint: &n
+from_pointer(items *Item[2], i uint) const *uint: (*items)[i].address()
+from_slice(items []Item, i uint) const *uint: items[i].address()
+from_value(items Item[2], i uint) const *uint: items[i].address()
+from_local(i uint) const *uint:
+ items=[Item{1},Item{2}]
+ items[i].address()
+from_temporary(i uint) const *uint: [Item{1},Item{2}][i].address()
+from_rebound(items []Item, i uint) const *uint:
+ local=[Item{1},Item{2}]
+ items=local[..]
+ items[i].address()
+""", [("E122", 5, 1), ("E122", 6, 1), ("E122", 9, 1), ("E122", 10, 1)]),
+    "indexed_receiver_mutation": ("""struct Plan: files Vec<Buf>
+Plan.length(i uint) uint uses alloc:
+ saved=files[i].as_str()
+ files[i].push("x")
+ saved.len
+""", [("E130", 5, 2)]),
+}
 MATRIX_TERMS = ("temp_branch", "temp_recv", "receiver_format", "pending_receiver",
                 "projected_owner", "projected_temp")
 
@@ -121,6 +149,7 @@ def main(argv=None):
     selected = [(name, source, (), reject) for name, (source, reject) in CASES.items()]
     selected.extend((name, content, (), None) for group in (FORMATTED, EXPLICIT_CLOSE)
                     for name, content in group.items())
+    selected.extend((name, content, (), None) for name, (content, _) in INDEXED_VIEWS.items())
     forwarded = {"format_argument_external", "format_argument_forwarded", "format_argument_web"}
     selected.extend((case.name, case.code, case.check_flags, None) for case in build_cases()
                     if case.name in forwarded or any(term in case.name for term in MATRIX_TERMS))
@@ -150,6 +179,12 @@ def main(argv=None):
                         cutover[label] = check(binary, source, flags, environment, cutover=True)
                         if not cutover[label]["ok"]:
                             issues.append([label, "explicit temporary close", primary(cutover[label], source)])
+                    elif name in INDEXED_VIEWS:
+                        cutover[label] = check(binary, source, flags, environment, cutover=True)
+                        sites = [(row["code"], row["line"], row["col"])
+                                 for row in cutover[label].get("errors", [])]
+                        if sites != INDEXED_VIEWS[name][1]:
+                            issues.append([label, "indexed receiver storage", sites, INDEXED_VIEWS[name][1]])
                     elif name in FORMATTED or name in forwarded:
                         cutover[label] = check(binary, source, flags, environment, cutover=True)
                         ordinary = primary(data, source)
