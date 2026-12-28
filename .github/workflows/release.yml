@@ -188,7 +188,7 @@ jobs:
           set -euo pipefail
           export PATH="$GITHUB_WORKSPACE/bin:$PATH" QQ_STD="$GITHUB_WORKSPACE/std"
           npm ci --ignore-scripts --no-audit --no-fund
-          npm run package
+          npm --ignore-scripts=false run package
           node -e 'require("./test").checkReader(require("node:fs").readFileSync("dist/reader/app.wasm"))'
           mv qq.vsix "../../dist/qq-$REL_TAG.vsix"
 
