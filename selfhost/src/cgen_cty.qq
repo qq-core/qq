@@ -5,18 +5,28 @@ import tys.*
 _append(out *Buf,names const *Vec<str>,id uint) uses alloc mem:
  bf_w(out,names[id])
 
-pkg write(g *CGen,id uint) uses alloc mem:
+pkg write(g *CGen,id uint) uses alloc mem: _write(g,id,false)
+
+pkg write_expr(g *CGen,id uint) uses alloc mem: _write(g,id,true)
+
+_write(g *CGen,id uint,expr bool) uses alloc mem:
  if id==ast.NO||id==T_ERR||id==T_VOID:
-  w(g,"void")
+  if expr: ew(g,"void") else: w(g,"void")
   return
  // A type added after the cache was allocated still needs a spelling.
  if id>=g.ctys.len:
   out=Buf{}
-  mem.swap(&out,&g.out)
+  dst=if expr: &g.eb else: &g.out
+  mem.swap(&out,dst)
   out.push(cty(g,id))
-  mem.swap(&out,&g.out)
+  dst_after=if expr: &g.eb else: &g.out
+  mem.swap(&out,dst_after)
   return
  if g.ctys[id].len==0: _=cty(g,id)
- out=&g.out
  names=&g.ctys
- _append(out,names,id)
+ if expr:
+  out=&g.eb
+  _append(out,names,id)
+ else:
+  out=&g.out
+  _append(out,names,id)

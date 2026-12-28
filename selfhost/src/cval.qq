@@ -332,14 +332,14 @@ _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
  ltm = NO
  if trust { g.sm.ctx.exprs.ptr[eb].kind } > EK_NONE && !_is_pure_rhs(g, ec):
   m = g.eb.len; emit_expr(g, eb); ltm = next_tmp(g)
-  w(g, cty(g, lt)); wb(g, ' '); w_tm(g, ltm); wb(g, '='); eb_flush(g, m); w(g, ";\n")
+  cgen_cty.write(g,lt);wb(g,' ');w_tm(g,ltm);wb(g,'=');eb_flush(g,m);w(g,";\n")
  if (op == BO_EQ || op == BO_NE) && g.sm.is_str_like(lt) && g.sm.is_str_like(rt):
   if op == BO_NE: ew(g, "(!")
   cgen.string_eq(g, true); _emit_lhs(g, ltm, eb); ewb(g, ','); emit_expr(g, ec); ewb(g, ')')
   if op == BO_NE: ewb(g, ')')
   return
  if (op == BO_ADD || op == BO_SUB) && (g.sm.is_ptr(lt) || g.sm.is_ptr(rt)):
-  ew(g, "(("); ew(g, cty(g, ty)); ew(g, ")((uintptr_t)("); _emit_lhs(g, ltm, eb)
+  ew(g,"((");cgen_cty.write_expr(g,ty);ew(g,")((uintptr_t)(");_emit_lhs(g,ltm,eb)
   ew(g, if op == BO_ADD: ")+(uintptr_t)(" else: ")-(uintptr_t)("); emit_expr(g, ec); ew(g, ")))"); return
  op_ty = if is_cmp(op): g.sm.unify(lt, rt) else: ty
  t = g.sm.tys[op_ty]; same = lt == rt && lt == op_ty
@@ -391,14 +391,15 @@ _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
   else { ewb(g, '('); _emit_lhs(g, ltm, eb); ewb(g, ')'); ew(g, sym); ewb(g, '('); emit_expr(g, ec); ewb(g, ')') }
   if wrap: ewb(g, ')')
   return
- ew(g, "(("); ew(g, cty(g, op_ty)); ew(g, ")(("); _emit_lhs(g, ltm, eb); ewb(g, ')'); ew(g, sym); ewb(g, '('); emit_expr(g, ec); ew(g, ")))")
+ ew(g,"((");cgen_cty.write_expr(g,op_ty);ew(g,")((");_emit_lhs(g,ltm,eb);
+ ewb(g,')');ew(g,sym);ewb(g,'(');emit_expr(g,ec);ew(g,")))")
 
 _emit_chained(g *CGen, ex Expr):
  tm = next_tmp(g)
  w(g, "bool "); w_tm(g, tm); w(g, "=false;\n{\n")
  v0 = g.sm.ctx.ids[ex.a]; prev_t = g.sm.einfo[v0].ty; prev = next_tmp(g)
  m0 = g.eb.len; emit_expr(g, v0)
- w(g, cty(g, prev_t)); wb(g, ' '); w_tm(g, prev); wb(g, '='); eb_flush(g, m0); w(g, ";\n")
+ cgen_cty.write(g,prev_t);wb(g,' ');w_tm(g,prev);wb(g,'=');eb_flush(g,m0);w(g,";\n")
  for i..ex.d:
   vid = g.sm.ctx.ids[ex.a + i + 1]; op = g.sm.ctx.ids[ex.c + i]
   cur_t = g.sm.einfo[vid].ty; cur = next_tmp(g)
