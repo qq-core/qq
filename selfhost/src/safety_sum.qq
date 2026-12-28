@@ -140,11 +140,11 @@ _write_mask(fl *FlowCtx, id uint) uint uses alloc:
  b|fl.last_a
 
 stmts_flow(fl *FlowCtx, s, n uint, tail bool) uint uses alloc:
- sm = fl.sm; ctx = sm.ctx; lb = 0; la = 0; record=0
+ lb=0;la=0;record=0
  for i..n:
-  it = i + 1 == n; is_t = tail && it; sid = ctx.ids[s + i]; st = &ctx.stmts[sid]; k = st.kind
-  fl.record=if record!=0 && safety_projection.immediate(sm,sid): record else: 0
-  record=0
+  sm=fl.sm;ctx=sm.ctx;it=i+1==n;is_t=tail&&it
+  sid=ctx.ids[s+i];st=&ctx.stmts[sid];k=st.kind
+  fl.record=if record!=0&&safety_projection.immediate(sm,sid): record else: 0;record=0
   // Plain scalar bindings and discards cannot rebind pointers or run cleanup.
   if fl.record!=0:
    ty=NO
@@ -162,38 +162,38 @@ stmts_flow(fl *FlowCtx, s, n uint, tail bool) uint uses alloc:
    if is_t { if fl.in_arena_trust && fl.has_alloc && (vb & 1) != 0 { fl.ret |= vb & (~1); fl.ret_a |= va | 1 } else { fl.ret |= vb; fl.ret_a |= va } }
    lb = vb; la = va
   elif k == SK_ASSIGN:
-   sa = st.a; sc_ = st.c; s_lit = ctx.exprs[sc_].kind <= EK_NONE
-   rk=sm.einfo[sa].rk
-   first=ctx.exprs[sa].kind>EK_IDENT && reserve.target_first(sm,indirect_target(sm,sa))
-   pm=if first: _write_mask(fl,sa) else: 0
-   vb=if s_lit: 0 else: _binding_flow(fl,sc_,sm.einfo[sa].ty,rk==RK_LOCAL); va=if s_lit: 0 else: fl.last_a
+   sa=st.a;sc_=st.c;op=st.b;rhs_k=ctx.exprs[sc_].kind;s_lit=rhs_k <=EK_NONE
+   dst=&ctx.exprs[sa];sak=dst.kind;lhs=dst.a
+   ei=&sm.einfo[sa];rk=ei.rk;ty=ei.ty;r1=ei.r1
+   first=sak > EK_IDENT&&reserve.target_first(sm,indirect_target(sm,sa))
+   pm=if first: _write_mask(fl,sa) else: 0;am=0
+   vb=if s_lit: 0 else: _binding_flow(fl,sc_,ty,rk==RK_LOCAL);va=if s_lit: 0 else: fl.last_a
    if rk == RK_LOCAL:
-    li = sm.einfo[sa].r1
-    if li < 64: fl.rebound |= 1 << li
+    if r1 < 64: fl.rebound|=1 <<r1
     if !s_lit:
-     if st.b==AO_SET && ctx.exprs[sc_].kind==EK_STRUCT: record=sid+1
-     safety_store.track_flow_bind(fl, li, sc_)
-    if vb != 0 || va != 0 { add_env(fl, li, vb, va); dm = direct_mask(fl, sc_); _add_dir(fl, li, dm) }
-   elif rk == RK_CAPTURE && fl.in_lambda: safety_store.assign_cap_flow(fl, sm.einfo[sa].r1, sc_, vb, va)
+     if op==AO_SET&&rhs_k==EK_STRUCT: record=sid+1
+     safety_store.track_flow_bind(fl,r1,sc_)
+    if vb!=0||va!=0 {add_env(fl,r1,vb,va);dm=direct_mask(fl,sc_);_add_dir(fl,r1,dm)}
+   elif rk==RK_CAPTURE&&fl.in_lambda: safety_store.assign_cap_flow(fl,r1,sc_,vb,va)
    elif rk == RK_SELF_FIELD:
     if vb != 0 || va != 0 { safety_store.expand(fl, 1, vb); safety_store.expand_a(fl, 1, va) }
-    fl.mut_p |= 1
-    if fl.sum.has_any_ar && (fl.ar_m & 1) == 0 && !fl.in_arena_trust && (in_ar_place(sm, &fl.sum.is_ar, sa) || safety_close.ty_has_ar_c(sm, &fl.sum.has_ar, sm.einfo[sa].ty)): fl.ar_m |= 1
+    fl.mut_p|=1;am=1
    elif rk == RK_GLOBAL: fl.glob |= vb | va
    else:
-    lid = safety_store.inline_local(sm, sa)
-    sak = ctx.exprs[sa].kind
+    lid=safety_store.inline_local(fl.sm,sa)
     if !first: pm=_write_mask(fl,sa)
     if !s_lit: safety_store.propagate_indirect_flow(fl, sa, sc_, vb, va)
     if lid != NO:
      if vb != 0 || va != 0: add_env(fl, lid, vb, va)
     else:
      if !safety_flow.is_interior_target(fl, sa): fl.mut_p |= pm
-     if st.b == AO_SET && sak == EK_DEREF { dm = direct_mask(fl, ctx.exprs[sa].a); if dm != 0 && (dm & (dm - 1)) == 0: fl.close &= ~dm }
+     if op==AO_SET&&sak==EK_DEREF {dm=direct_mask(fl,lhs);if dm!=0&&(dm & (dm - 1))==0: fl.close&=~dm}
      if vb != 0 || va != 0:
       if safety_store.is_global_flow(fl, sa): fl.glob |= vb | va
       safety_store.expand(fl, pm, vb); safety_store.expand_a(fl, pm, va)
-     if pm != 0 && fl.sum.has_any_ar && (fl.ar_m & pm) != pm && !fl.in_arena_trust && (in_ar_place(sm, &fl.sum.is_ar, sa) || safety_close.ty_has_ar_c(sm, &fl.sum.has_ar, sm.einfo[sa].ty)): fl.ar_m |= pm
+     am=pm
+   if am!=0&&fl.sum.has_any_ar&&(fl.ar_m & am)!=am&&!fl.in_arena_trust:
+    if in_ar_place(fl.sm,&fl.sum.is_ar,sa)||safety_close.ty_has_ar_c(fl.sm,&fl.sum.has_ar,ty): fl.ar_m|=am
    lb = 0; la = 0
   elif k == SK_IF { lb = _if_flow(fl, st.a, is_t); la = fl.last_a }
   elif k == SK_RETURN:
@@ -205,9 +205,8 @@ stmts_flow(fl *FlowCtx, s, n uint, tail bool) uint uses alloc:
    fl.ret_close |= fl.close; fl.close = 0; lb = 0; la = 0
   elif k in SK_FAIL,SK_BREAK,SK_CONT { fl.ret_close |= fl.close; fl.close = 0; lb = 0; la = 0 }
   elif k == SK_DECL || k == SK_USE:
-   ve = if k == SK_DECL: st.b else: st.a
-   if ve != NO && (k == SK_USE || ctx.exprs[ve].kind > EK_NONE):
-    mb = _binding_flow(fl,ve,sm.sinfo[sid].var_ty,true); ma = fl.last_a; lid = sm.sinfo[sid].var_id
+   ve=if k==SK_DECL: st.b else: st.a;if ve!=NO&&(k==SK_USE||ctx.exprs[ve].kind > EK_NONE):
+    mb=_binding_flow(fl,ve,sm.sinfo[sid].var_ty,true);ma=fl.last_a;lid=fl.sm.sinfo[sid].var_id
     dm = if mb != 0 || ma != 0: direct_mask(fl, ve) else: 0
     if lid != NO { add_env(fl, lid, mb, ma); _add_dir(fl, lid, dm); safety_store.track_flow_bind(fl, lid, ve) }
     if k==SK_DECL && ctx.exprs[ve].kind==EK_STRUCT: record=sid+1
@@ -246,7 +245,8 @@ stmts_flow(fl *FlowCtx, s, n uint, tail bool) uint uses alloc:
    fl.ret_close |= fl.close; fl.close = before; lb = 0; la = 0
   elif k == SK_MATCH { lb = _match_flow(fl, st.a, st.b, st.c, is_t); la = fl.last_a }
   elif k == SK_WHILE { safety_store.loop_flow(fl, sid, 0, 0); lb = 0; la = 0 }
-  elif k == SK_FOR_RANGE { if ctx.exprs[st.a].kind > EK_DOTIDENT { expr_eff(fl, st.a) }; if ctx.exprs[st.b].kind > EK_DOTIDENT { expr_eff(fl, st.b) }; safety_store.loop_flow(fl, sid, 0, 0); lb = 0; la = 0 }
+  elif k==SK_FOR_RANGE {if ctx.exprs[st.a].kind > EK_DOTIDENT {expr_eff(fl,st.a)};
+   if fl.sm.ctx.exprs[st.b].kind > EK_DOTIDENT {expr_eff(fl,st.b)};safety_store.loop_flow(fl,sid,0,0);lb=0;la=0}
   elif k == SK_FOR_ITER { imb = expr_flow(fl, st.a); safety_store.loop_flow(fl, sid, imb, fl.last_a); lb = 0; la = 0 }
   elif k == SK_DEFER { _=stmts_flow(fl, st.a, st.b, false); lb = 0; la = 0 }
   elif k == SK_TRUST:
