@@ -320,9 +320,15 @@ Asm.chk19(imm int): if imm < -262144 || imm >= 262144 { overflow = true }
 fits26(imm int) bool: imm >= -33554432 && imm < 33554432
 Asm.chk26(imm int): if !fits26(imm) { overflow = true }
 Asm.patch_branch(idx uint,d int,tail bool):
- chk26(d)
+ if !fits26(d):
+  overflow=true
+  return
  words[idx]=if tail: encode_b(d) else: encode_bl(d)
-Asm.adr(rd uint, off int) uses alloc: emit(encode_adr(rd, off) as uint)
+pkg fits21(imm int) bool: imm>=-1048576&&imm < 1048576
+pkg adrp_pages(pc,target uint) int: ((target>>12) as int) - ((pc>>12) as int)
+Asm.adr(rd uint,off int) uses alloc:
+ if !fits21(off): overflow=true
+ emit(encode_adr(rd,off) as uint)
 Asm.b(imm int) uses alloc { chk26(imm); emit(encode_b(imm) as uint) }
 Asm.bl(imm int) uses alloc { chk26(imm); emit(encode_bl(imm) as uint) }
 Asm.b_cc(cc uint, imm int) uses alloc { chk19(imm); emit(encode_b_cond(cc, imm) as uint) }
@@ -349,8 +355,10 @@ Asm.align16() uses alloc: no_retarget = words.len
 Asm.bl_pos(target uint) uses alloc: bl((target as int) - (words.len as int))
 
 Asm.patch_adrp_add(idx, rd, pc, target uint):
- mask = ~0xfff
- pages = (((target & mask) as int) - ((pc & mask) as int)) >> 12
+ pages=adrp_pages(pc,target)
+ if !fits21(pages):
+  overflow=true
+  return
  words[idx] = encode_adrp(rd, pages)
  words[idx + 1] = (0x91000000 | ((target & 0xfff) << 10) | (rd << 5) | rd) as word
 

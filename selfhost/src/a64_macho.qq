@@ -98,12 +98,12 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
  // Wide ordinals above 0xfff0 are reserved. Each chained bind has a 24-bit import index.
  if l.dylibs.count>0xfff0||imps.len>=0xffffff: return str.buf_new()
  // 1. 12-byte ARM64 GOT stubs
- stubs = str.buf_with_cap(imps.len * 12)
- mask = ~0xfff
+ use stubs=str.buf_with_cap(imps.len * 12)
  for i..imps.len:
   svm = TEXT_VMADDR + l.stubs_off + i * 12
   gvm = TEXT_VMADDR + l.dc_off + i * 8
-  pages = (((gvm & mask) as int) - ((svm & mask) as int)) >> 12
+  pages=adrp_pages(svm,gvm)
+  if !fits21(pages): return str.buf_new()
   put32(&stubs, encode_adrp(16, pages) as uint)
   put32(&stubs, 0xf9400210 | (((gvm & 0xfff) / 8) << 10))
   put32(&stubs, 0xd61f0200)
@@ -204,7 +204,7 @@ pkg build_macho(l *MachoLayout,code_p const *byte,code_len uint,ro const *Buf,im
  ln0 = if cpg <= cs_off: cpg else: cs_off
  crypto.sha256(out.ptr as const *byte, ln0, (sig.ptr as uint + dig_off) as *byte)
  memcpy((out.ptr as uint + cs_off) as *byte, sig.ptr, sig.len)
- sig.close(); stubs.close(); got.close(); fixups.close(); le_pre.close()
+ sig.close();got.close();fixups.close();le_pre.close()
  out
 
 // --- Safe, deterministic AArch64 Identical Code Folding (ICF) + trap-island compaction ---
@@ -371,8 +371,10 @@ peep_tail(wp *word, tp *uint, fx_p *Fixup, sw, body, tot, sf, fx_n uint, has_jta
      wk = wp[q2] as uint
      if wp[q1] != wp[q2] || (wk & 0x18000000) == 0x10000000 || (wk & 0x3b000000) == 0x18000000 || wk == 0xd503201f: break
      best1 = q1; best2 = q2; p1 = q1; p2 = q2; cnt++
-    if cnt > 0:
-     wp[best1] = encode_b((best2 as int) - (best1 as int))
+    if cnt>0:
+     off=(best2 as int)-(best1 as int)
+     if !fits26(off): continue
+     wp[best1]=encode_b(off)
      for z in (best1 + 1)..(i + 1): wp[z] = 0
      tp[best2 >> 6] |= 1 << (best2 & 63); has_del = true
   if fx_n > sf:

@@ -1,0 +1,32 @@
+import a64_asm as arm
+
+test "AArch64 ADR and ADRP enforce signed 21-bit displacements":
+ pc=(1 <<33)+4094
+ for delta in [-1048577,-1048576,0,1048575,1048576]:
+  fits=delta>=-1048576&&delta < 1048576
+  use a=arm.asm_with_cap(3)
+  a.adr(3,delta)
+  assert(a.overflow==!fits)
+  if fits: assert(a.words[0]==arm.encode_adr(3,delta))
+  a.overflow=false
+  idx=a.reserve_pair()
+  target=((((pc>>12) as int)+delta) as uint) * 4096+32
+  a.patch_adrp_add(idx,3,pc,target)
+  assert(a.overflow==!fits)
+  if fits:
+   assert(a.words[idx]==arm.encode_adrp(3,delta))
+   assert(a.words[idx+1]==0x91008063)
+  else: assert(a.words[idx]==arm.NOP&&a.words[idx+1]==arm.NOP)
+
+test "AArch64 branch fixups reject offsets outside the signed field":
+ for tail in [false,true]:
+  for delta in [-33554433,-33554432,33554431,33554432]:
+   use a=arm.asm_with_cap(1)
+   idx=a.reserve()
+   fits=delta>=-33554432&&delta < 33554432
+   a.patch_branch(idx,delta,tail)
+   assert(a.overflow==!fits)
+   field=if delta<0: 0x02000000 else: 0x01ffffff
+   opcode=if tail: 0x14000000 else: 0x94000000
+   want=if !fits: arm.NOP else: (opcode|field) as word
+   assert(a.words[idx]==want)
