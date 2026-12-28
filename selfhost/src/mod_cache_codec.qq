@@ -157,6 +157,9 @@ pkg block<T>(s *Stream,sp *pool.Pool,v *Vec<T>,start,end uint) !short uses alloc
   else: s.out.push((*v)[start..end])
   return
  if s.reading:
+  if T.type_id==tys.ExprInfo.type_id:
+   // Even a sparse row starts with a four-byte code.
+   n<=s.input.remaining()/4 else short
   v.reserve(n)
   for _..n:
    if T.type_id==map.StrMap.type_id:
@@ -207,3 +210,34 @@ pkg checked(s *Stream,sp *pool.Pool,sm *tys.Sema,base *chk.Baseline) !short uses
   if f.name!="ctx"&&f.name!="einfo"&&f.name!="sinfo":
    table(s,sp,f.ptr(sm))?
  for f in chk.Baseline.fields: table(s,sp,f.ptr(base))?
+
+test "checked expression rows preserve compact and sparse defaults":
+ use sp=pool.pool_new()
+ first=tys.ExprInfo{ty=3 r1=7}
+ compact=tys.ExprInfo{ty=65535 rk=31 r1=1023 iface_impl=ast.NO}
+ wide=tys.ExprInfo{ty=70000 rk=32 r2=9 fallible=true}
+ use src=vec.new<tys.ExprInfo>()
+ src.push(compact)
+ src.push(wide)
+ src.push(compact)
+ use wire=Stream{out=str.buf_new()}
+ block(&wire,&sp,&src,0,2)?
+ block(&wire,&sp,&src,2,3)?
+ use input=reader(wire.out.as_str())
+ use rows=vec.with_cap<tys.ExprInfo>(1)
+ rows.push(first)
+ vector(&input,&sp,&rows)?
+ assert(input.input.remaining()==5)
+ vector(&input,&sp,&rows)?
+ assert(input.input.remaining()==0)
+ assert(rows.len==4&&rows[0]==first&&rows[1]==compact&&rows[2]==wide&&rows[3]==compact)
+
+test "checked expression rows reject a short frame before growing":
+ use sp=pool.pool_new()
+ first=tys.ExprInfo{ty=3 r1=7}
+ use rows=vec.with_cap<tys.ExprInfo>(1)
+ rows.push(first)
+ use input=reader("\x02\x07\x00\x00\x00")
+ rejected=false
+ vector(&input,&sp,&rows) !short {rejected=true}
+ assert(rejected&&rows.cap==1&&rows.len==1&&rows[0]==first)
