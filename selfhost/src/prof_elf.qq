@@ -175,6 +175,7 @@ _lines(img _Image,q const []_Query,sites []Site)!format uses alloc:
    row.file=_leb(s,&p,false)?
    row.file>0&&row.file<files.len else format
    continue
+  elif op==10: continue // DW_LNS_set_prologue_end leaves the source location unchanged.
   elif op>=13:
    (op-13)/14<=img.hi-row.pc else format
    row.pc+=(op-13)/14
