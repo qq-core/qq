@@ -1,6 +1,10 @@
 //! E134 at SDK boundaries. Send also informs cleanup and does not imply shared access.
 mod shared;
 pub(in crate::check) use shared::append_send_field;
+pub(in crate::check) use super::super::safety_util::sdk_types::{
+    box_elem, cell_generic_elem, has_interior_mut, is_cell_mod, is_cell_struct,
+    is_interior_mut_struct, is_no_sync_struct, is_sync_cell_struct, is_uninit_struct,
+};
 
 use super::*;
 
@@ -415,50 +419,9 @@ impl Checker<'_> {
     }
 }
 
-#[inline] pub(in super::super) fn is_cell_mod(m: ModMeta<'_>, mi: usize) -> bool { std_short_name(m, mi) == Some("cell") }
-pub(in super::super) fn is_no_sync_struct(types: &TypeArena, m: ModMeta<'_>, sid: StructId) -> bool {
-    types.structs.get(sid.0 as usize).is_some_and(|si| si.name == "NoSync" && is_cell_mod(m, si.module))
-}
-pub(in super::super) fn cell_generic_elem(types: &TypeArena, m: ModMeta<'_>, sid: StructId, want: &str) -> Option<TyId> {
-    types.structs.get(sid.0 as usize).and_then(|si| si.generic_origin.as_ref().and_then(|(orig_m, name, args)| {
-        (name == want && args.len() == 1 && is_cell_mod(m, *orig_m)).then_some(args[0])
-    }))
-}
-pub(in super::super) fn is_cell_struct(types: &TypeArena, m: ModMeta<'_>, sid: StructId) -> bool { cell_generic_elem(types, m, sid, "Cell").is_some() }
-pub(in super::super) fn is_sync_cell_struct(types: &TypeArena, m: ModMeta<'_>, sid: StructId) -> bool { cell_generic_elem(types, m, sid, "SyncCell").is_some() }
-pub(in super::super) fn is_interior_mut_struct(types: &TypeArena, m: ModMeta<'_>, sid: StructId) -> bool { is_cell_struct(types, m, sid) || is_sync_cell_struct(types, m, sid) }
-
-pub(in super::super) fn has_interior_mut(types: &TypeArena, m: ModMeta<'_>, ty: TyId, seen: &mut Vec<TyId>) -> bool {
-    if ty == NO_TY || seen.contains(&ty) { return false; }
-    seen.push(ty);
-    match *types.get(ty) {
-        Ty::Opt(i) | Ty::Array { inner: i, .. } => has_interior_mut(types, m, i, seen),
-        Ty::Struct(sid) => is_interior_mut_struct(types, m, sid)
-            || types.structs[sid.0 as usize].fields.iter().any(|f| has_interior_mut(types, m, f.ty, seen)),
-        Ty::Enum(eid) => types.enums[eid.0 as usize].variants.iter().any(|v| v.fields.iter().any(|(_, ft, _)| has_interior_mut(types, m, *ft, seen))),
-        _ => false,
-    }
-}
-
 pub(in super::super) fn is_writable_ptr(types: &TypeArena, m: ModMeta<'_>, ty: &Ty) -> bool {
     matches!(*ty, Ty::Ptr { is_const: false, .. })
         || matches!(*ty, Ty::Ptr { is_const: true, inner } if has_interior_mut(types, m, inner, &mut Vec::new()))
-}
-
-pub(in super::super) fn is_uninit_struct(types: &TypeArena, m: ModMeta<'_>, sid: StructId) -> bool {
-    types.structs.get(sid.0 as usize).is_some_and(|si| {
-        si.generic_origin.as_ref().is_some_and(|(orig_m, name, args)| {
-            name == "Uninit" && args.len() == 1 && std_short_name(m, *orig_m) == Some("mem")
-        })
-    })
-}
-
-pub(in super::super) fn box_elem(types: &TypeArena, m: ModMeta<'_>, ty: TyId) -> Option<TyId> {
-    let Ty::Struct(sid) = *types.get(ty) else { return None };
-    let si = types.structs.get(sid.0 as usize)?;
-    si.generic_origin.as_ref().and_then(|(orig_m, name, args)| {
-        (name == "Box" && args.len() == 1 && std_short_name(m, *orig_m) == Some("box")).then_some(args[0])
-    })
 }
 
 impl SafetySummaries {
