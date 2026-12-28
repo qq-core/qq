@@ -20,16 +20,16 @@ make_callback() (OwnedFn(uint) uint uses state) uses alloc state:
   token.digit+n
  }
 
-callback_value(n uint) uint!skip(uint) uses state:
+checked_index(n uint) uint!skip(uint) uses state:
  record(2)
  if n!=1: fail skip(0x1_0000_0007)
- 8
+ n
 
 call_callback(f OwnedFn(uint) uint uses state,n uint) uint uses alloc state: f(n)
 
 run_callback(n uint) uint!skip(uint) uses alloc state:
  defer: record(5)
- call_callback(make_callback(),callback_value(n)?)
+ call_callback(make_callback(),checked_index(n)?+7)
 
 emit_row(n uint) uint!wide(Row):
  if n!=1: fail wide(Row{7,0x8000_0000_0000_000b,13})
@@ -44,6 +44,43 @@ relay_deferred(n uint) uint!wide(Row) uses io state:
   sum=deferred_row() !side(row): row.left+row.middle+row.right
   print_u(sum)
  emit_row(n)?+mark.digit
+
+struct Slots: values uint[2]
+Slots.close() uses state:
+ record(3)
+ values[1]=0
+
+make_slots() Slots uses state:
+ trace=trace*10+1
+ Slots{[11,17]}
+
+project_slot(n uint) uint!skip(uint) uses state:
+ make_slots().values[checked_index(n)?]
+
+struct ProjectionResult: ok bool,value uint
+
+apply_projection<F>(f F,n uint) uint!skip(uint) uses state:
+ defer: record(5)
+ result=f(n)
+ if !result.ok: fail skip(result.value)
+ result.value
+
+borrowed_projection(n uint) uses io state:
+ trace=0
+ bias=7
+ f=|slot uint| {
+  defer: record(4)
+  value=project_slot(slot) !skip(payload): return ProjectionResult{false,payload}
+  record(6)
+  bias+=slot
+  ProjectionResult{true,value+bias}
+ }
+ result=apply_projection(f,n) !skip(payload):
+  record(7)
+  payload
+ print_u(result)
+ print_u(bias)
+ print_u(trace)
 
 main() int uses io alloc state:
  cap=Mark{6}
@@ -75,4 +112,5 @@ main() int uses io alloc state:
   99
  print_u(row_out)
  print_u(trace)
+ borrowed_projection(args_len())
  47

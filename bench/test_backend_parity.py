@@ -23,6 +23,7 @@ SOURCE = "bench/backend_parity.qq"
 TYPED_OPTIONAL = "bench/fixtures/backend_typed_optional.qq"
 FALLIBLE_MOVE = "bench/fixtures/backend_fallible_move.qq"
 LOOP_HEADERS = "bench/fixtures/backend_loop_headers.qq"
+TEMP_CLEANUP = "bench/fixtures/backend_temp_field_borrow.qq"
 # Match both production C linkers even on hosts with fused multiply-add.
 C11_FLAGS = ("-std=c11", "-O2", "-fno-strict-aliasing", "-ffp-contract=off")
 # The oracle is independent of the interpreter. A shared cleanup bug can affect every path.
@@ -220,16 +221,18 @@ def fallible_move_cases(_target, _release=True):
     # The first failure advances the capture from 6 to 7. Clearing the payload high bit gives 12.
     # The retry advances it to 9 on success or resets it to 0 on failure.
     # Both locals and the capture must have closed before the caller handles the propagated error.
+    # The borrowed callback copies its slot before closing the temporary (3). Its defer (4) runs
+    # before the generic caller's defer (5) and recovery (7) on failure. Only success changes the bias.
     return [
         # Record callback creation (1) and argument evaluation (2). The call records (4) on success.
         # The closure closes (3) before defer (5) and any caller recovery (6).
         # The deferred catch sums its own three words, then the owner closes (3).
         # Caller recovery sees the three pending words unchanged and records (6).
         ("caught error followed by success",
-         Outcome(47, b"2\n23\n229\n11\n12435\n4294967308\n44\n53\n")),
+         Outcome(47, b"2\n23\n229\n11\n12435\n4294967308\n44\n53\n25\n8\n123645\n")),
         ("caught error followed by propagation",
          Outcome(47, b"2\n220\n9223372036854775815\n19\n220\n4294967303\n99\n12356\n"
-                     b"4294967308\n7\n9223372036854775819\n13\n99\n536\n")),
+                     b"4294967308\n7\n9223372036854775819\n13\n99\n536\n4294967303\n7\n123457\n")),
     ]
 
 
@@ -243,6 +246,27 @@ def loop_header_cases(_target, _release=True):
          Outcome(47, b"143295437\n" * 2 + b"14328895437\n18432895437\n" + b"143295437\n" * 3)),
         ("run the inner bodies",
          Outcome(47, b"19543295437\n" * 2 + b"188954328895437\n1895432895437\n" + b"19543295437\n" * 3)),
+    ]
+
+
+def temp_cleanup_cases(_target, _release):
+    # Evaluate the owner (1) and later argument (3) in order. The callee reads it (5) before close (2).
+    # The later argument can skip the call. Close runs before defer (6) and any recovery (7).
+    # In the moved cases preserve each row word, including the exact negative zero or subnormal bits.
+    closed = 0x1_0000_0002 ^ 0x3ff0_0000_0000_0000 ^ 0x8000_0000_0000_0006
+    moved = (
+        ("some with negative zero", (4294967303, 9223372036854775808, 9223372036854775829), 13526),
+        ("later argument returns a wide error", (4294967299, 9223372036854775810, 9223372036854775817), 13267),
+        ("none after the close", (19,), 13526),
+        ("callee returns a wide error", (4294967306, 9223372036854775817, 9223372036854775838), 135267),
+        ("some with a negative subnormal", (4294967307, 9223372036854775809, 9223372036854775841), 13526),
+    )
+    return [
+        ("borrow returns a value", Outcome(47, b"7\n13526\n")),
+        ("later argument returns an error during borrow", Outcome(47, b"4294967301\n13267\n")),
+        ("callee returns an error after borrow", Outcome(47, b"9223372036854775810\n135267\n")),
+        *((label, Outcome(47, "".join(f"{word}\n" for word in (*words, closed, trace)).encode()))
+          for label, words, trace in moved),
     ]
 
 
@@ -305,8 +329,9 @@ def main():
         for label, source, cases, functions, globals_ in (
             ("primary", SOURCE, primary_cases, 28, 2),
             ("typed", TYPED_OPTIONAL, typed_optional_cases, 7, 0),
-            ("fallible-move", FALLIBLE_MOVE, fallible_move_cases, 11, 1),
+            ("fallible-move", FALLIBLE_MOVE, fallible_move_cases, 15, 1),
             ("loop-headers", LOOP_HEADERS, loop_header_cases, 5, 1),
+            ("temp-cleanup", TEMP_CLEANUP, temp_cleanup_cases, 13, 2),
         ):
             coverage = cutover(stage0, source, functions, globals_)
             if coverage != cutover(selfhost, source, functions, globals_):

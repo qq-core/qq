@@ -1,0 +1,81 @@
+import std/math
+
+mut trace=0
+mut closed=0
+struct Leaf: digit uint
+struct Row:
+ left uint
+ value f64
+ right uint
+
+record(digit uint) uses state: trace=trace*10+digit
+
+pack(tag,bits uint) Row:
+ Row{0x1_0000_0000+tag,math.f64_from_bits(bits),0x8000_0000_0000_0000+3*tag}
+
+Leaf.close() uses state:
+ record(digit)
+ marker=pack(digit,0x3ff0_0000_0000_0000)
+ closed=marker.left^math.f64_bits(marker.value)^marker.right
+ digit=0
+
+fresh() Leaf uses state:
+ trace=trace*10+1
+ Leaf{2}
+
+gate(n uint) uint!bad(uint) uses state:
+ record(3)
+ if n==2: fail bad(0x1_0000_0005)
+ n+4
+
+peek(p const *uint,n uint) uint!bad(uint) uses state:
+ record(5)
+ if n==7: fail bad(0x8000_0000_0000_0000+*p)
+ *p+n
+
+borrowed(n uint) uint!bad(uint) uses state:
+ defer: record(6)
+ peek(&fresh().digit,gate(n)?)?
+
+later(n uint) uint!wide(Row) uses state:
+ record(3)
+ if n==2: fail wide(pack(3,0x8000_0000_0000_0002))
+ n+4
+
+read(owner Leaf,n uint) ?Row!wide(Row) uses state:
+ record(5)
+ tag=owner.digit+n
+ if n==7: return none
+ if n==8: fail wide(pack(tag,0x8000_0000_0000_0009))
+ pack(tag,0x8000_0000_0000_0000+(if n==5: 0 else: 1))
+
+moved(n uint) ?Row!wide(Row) uses state:
+ defer: record(6)
+ maybe=read(fresh(),later(n)?)?
+ row=maybe?
+ row
+
+show_borrowed(n uint) uses io state:
+ value=borrowed(n) !bad(payload):
+  record(7)
+  payload
+ print_u(value)
+ print_u(trace)
+
+show_moved(n uint) uses io state:
+ item ?Row=moved(n) !wide(row):
+  record(7)
+  row
+ if row=item:
+  print_u(row.left)
+  print_u(math.f64_bits(row.value))
+  print_u(row.right)
+ else: print_u(19)
+ print_u(closed)
+ print_u(trace)
+
+main() int uses io state:
+ n=args_len()
+ if n<=3: show_borrowed(n)
+ else: show_moved(n-3)
+ 47
