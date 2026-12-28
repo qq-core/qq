@@ -29,7 +29,9 @@ For a released compiler, check out the [qq source](../../) at the tag matching `
 
 For a development build, package the extension from the same checkout as the compiler. Set `qq.executablePath` to that binary. Check `qq help dap` before using F5.
 
-Put that `qq` on PATH to build the reading pane’s parser. From `editors/vscode` with Node.js, Python 3.9 or later and the VS Code CLI installed, run
+Install Node.js 20.x or 22 and later, Python 3.9 or later and the VS Code CLI.
+
+Put that `qq` on PATH to build the reading pane’s parser. From `editors/vscode`, run
 
 ```sh
 npm ci
@@ -59,7 +61,9 @@ At the breakpoint, find the `[]uint` slice in Variables. Its length is `4096` fo
 
 The extension saves the file and starts `qq dap`. See [debugger setup](https://github.com/qq-core/qq/blob/main/docs/debugging.md) for launch options.
 
-On Linux x86-64, AArch64 or RISC-V 64, add `"direct": true` to build without Clang. Inspect parameters and outer locals, including strings, vectors, optionals and enums.
+On Linux x86-64, AArch64 or RISC-V 64, add `"direct": true` to a qq configuration in `.vscode/launch.json`. Select it and press F5 to build without Clang.
+
+You can inspect parameters and outer locals, including strings, vectors, optionals and enums.
 
 ## Read beside the source
 
