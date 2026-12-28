@@ -4,7 +4,7 @@
 
 ## Install
 
-Copy this directory to `~/.config/nvim/pack/local/start/qq`.
+Copy this directory to `pack/local/start/qq` inside your Neovim configuration directory. Find that directory with `:echo stdpath('config')`.
 
 For lazy.nvim, point this spec at your checkout.
 
@@ -70,7 +70,22 @@ mkdir -p ~/.config/nvim/parser
 tree-sitter build -o ~/.config/nvim/parser/qq.so
 ```
 
-For a custom configuration directory, replace `~/.config/nvim` with the path from `:echo stdpath('config')`.
+For Windows x64, add the Windows build of [LLVM MinGW](https://github.com/mstorsjo/llvm-mingw/releases) to PATH.
+
+Use the Tree-sitter CLI from [package.json](../tree-sitter-qq/package.json).
+
+In Command Prompt, run this from the repository root.
+
+```bat
+cd editors\tree-sitter-qq
+tree-sitter generate --js-runtime native
+set "CC=clang"
+set "CFLAGS=--target=x86_64-w64-windows-gnu"
+if not exist "%LOCALAPPDATA%\nvim\parser" mkdir "%LOCALAPPDATA%\nvim\parser"
+tree-sitter build -o "%LOCALAPPDATA%\nvim\parser\qq.dll"
+```
+
+If you use a custom configuration directory, put the parser in `parser` under the path from `:echo stdpath('config')`.
 
 Reopen the file for highlighting. To fold blocks, use `:setlocal foldmethod=expr foldexpr=v:lua.vim.treesitter.foldexpr()`.
 
