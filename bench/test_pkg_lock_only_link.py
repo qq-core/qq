@@ -111,8 +111,9 @@ def check_shared_snapshot(root, qq, qqc):
     second_doc = second / 'qq.toml'
     dep = f'[deps]\ncommon="{V}"\n'
     grant = '[allow-unsafe]\ncommon=["extern"]\n'
-    for doc in project.doc, second_doc:
-        doc.write_text(dep + grant)
+    dev = dep.replace('[deps]', '[dev-deps]')
+    project.doc.write_text(dep + grant)
+    second_doc.write_text(dev + grant)
 
     library = project.registry / 'pkgs' / f'common-{V}'
     with (library / 'qq.toml').open('a') as manifest:
@@ -133,7 +134,7 @@ def check_shared_snapshot(root, qq, qqc):
     settings = dict(project.config, QQ_CACHE=str(root / 'cold-cache'))
     del settings['QQ_REGISTRY']
     for allowed in True, False:
-        second_manifest = dep + (grant if allowed else '')
+        second_manifest = dev + (grant if allowed else '')
         second_doc.write_text(second_manifest)
         expected = {'ok': True, 'n': 1} if allowed else {'ok': False, 'err': 'link_requires_extern:common'}
         for tool in qq, qqc:
@@ -146,6 +147,63 @@ def check_shared_snapshot(root, qq, qqc):
     print('PASS workspace verifies one vendored package under each member grant', flush=True)
 
 
+def check_empty_owner(root, qq, qqc):
+    qqc = seed_copy(root, qqc, forward_to=qq)
+    child = root / 'child'
+    child.mkdir()
+    (child / 'qq.toml').write_text('')
+    (child / 'qq.lock').write_text('')
+    (root / 'qq.toml').write_text(f'[deps]\ncommon="{V}"\n')
+    settings = link_env(root)
+
+    # Link discovery skips the empty child manifest and must use the parent's lock.
+    for lock, error in ((False, 'missing_lock'), (True, 'not_locked:common')):
+        if lock:
+            (root / 'qq.lock').write_text('')
+        for tool in qq, qqc:
+            for command in 'pkg-verify', 'vendor':
+                package_result(tool, child, settings, command, expected=dict(ok=False, err=error))
+    print('PASS an empty manifest still uses its discovered owner for link checks', flush=True)
+
+
+def check_distant_workspace(root, qq, qqc):
+    qqc = seed_copy(root, qqc, forward_to=qq)
+    workspace = root / 'qq.toml'
+    member = root.joinpath(*(['d'] * 64))
+    workspace.write_text(f'[workspace]\nmembers=["{member.relative_to(root).as_posix()}"]\n')
+    member.mkdir(parents=True)
+    (member / 'qq.toml').write_text('name="listed"\n')
+    member_work = member.joinpath(*(['b'] * 63))
+    member_work.mkdir(parents=True)
+    project = root.joinpath(*(['a'] * 65))
+    project.mkdir(parents=True)
+    (project / 'qq.toml').write_text('name="unlisted"\n')
+    work = project.joinpath(*(['b'] * 63))
+    work.mkdir(parents=True)
+    settings = link_env(root)
+    expected = dict(ok=False, err='workspace_package_missing')
+
+    # At 128 ancestors the caller misses the workspace, but the project can see it.
+    for tool in qq, qqc:
+        for cwd in work.parent, work:
+            for command in 'pkg-verify', 'vendor':
+                package_result(tool, cwd, settings, command, expected=expected)
+        if (root / 'vendor').exists() or (project / 'vendor').exists():
+            raise AssertionError('rejected workspace created a vendor directory')
+
+    for tool in qq, qqc:
+        for command in 'pkg-verify', 'vendor':
+            package_result(tool, member_work, settings, command, expected=dict(ok=True, n=0))
+        if not (root / 'vendor').is_dir() or (member / 'vendor').exists():
+            raise AssertionError('listed member did not use the workspace vendor directory')
+
+    workspace.unlink()
+    for tool in qq, qqc:
+        for command in 'pkg-verify', 'vendor':
+            package_result(tool, work, settings, command, expected=dict(ok=True, n=0))
+    print('PASS workspace lookup from a distant working directory', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--qq', type=Path, default=ROOT / 'bin/qq')
@@ -155,6 +213,10 @@ def main():
         check(root, args.qq.resolve(), args.qqc.resolve())
     with link_directory('qq-shared-link-') as root:
         check_shared_snapshot(root, args.qq.resolve(), args.qqc.resolve())
+    with link_directory('qq-empty-owner-') as root:
+        check_empty_owner(root, args.qq.resolve(), args.qqc.resolve())
+    with link_directory('qq-distant-workspace-') as root:
+        check_distant_workspace(root, args.qq.resolve(), args.qqc.resolve())
 
 
 if __name__ == '__main__':

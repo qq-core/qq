@@ -1,7 +1,7 @@
 /// Strict declarative package link metadata with no build-script execution.
 
 import c_link;import pkg_cache;import pkg_link_stage;import pkg_link_stage.*;import pkg_manifest
-import pkg_lock;import pkg_paths;import pkg_policy;import pkg_resolve;import pkg_workspace
+import pkg_graph;import pkg_lock;import pkg_paths;import pkg_policy;import pkg_resolve;import pkg_workspace
 import pool.*;import source_path;import std/fs;import std/json;import std/map
 import std/toml
 
@@ -223,60 +223,30 @@ _resolve_specs(sp *Pool,specs const *Vec<LinkSpec>,dirs,libs *Vec<str>,
    if !_scan_flags(sp,flags,dirs,libs,err,dir): return _flag_error(sp,err,name,"--libs")
  true
 
-_verify_project_links(sp *Pool,project str,err *str,
- snapshots ?const *pkg_vendor.Manifests) bool uses io alloc mem state:
+struct VerifiedLock:
+ root,project str
+ pins const *Vec<pkg_lock.LockedPkg>
+ found,in_workspace bool
+ snapshots const *pkg_vendor.Manifests
+
+_verify_project_links(sp *Pool,lock VerifiedLock,err *str) bool uses io alloc mem state:
  specs=vec.new<LinkSpec>()
  stage_root=""
  defer: cleanup_stage(stage_root)
- file=pkg_cache.join_raw(sp,project,"qq.toml")
- _graph(sp,file,true,[],&specs,err,snapshots=snapshots)&&stage_specs(sp,&specs,&stage_root,err)
+ file=pkg_cache.join_raw(sp,lock.project,"qq.toml")
+ _graph(sp,file,true,[],&specs,err,verified=&lock)&&stage_specs(sp,&specs,&stage_root,err)
 
-// Validate bundle paths and snapshots without invoking pkg-config or compiling C.
-pkg verify_projects(sp *Pool,root str,err *str,snapshots ?const *pkg_vendor.Manifests=none) bool uses io alloc mem:
- if !_verify_project_links(sp,root,err,snapshots): return false
- members=vec.new<str>()
- if !pkg_workspace.read_members(sp,root,&members,err): return false
- for member in members:
-  if !_verify_project_links(sp,pkg_cache.join_raw(sp,root,member),err,snapshots): return false
- true
-
-/// Order dependents before the static archives that satisfy their references.
-_order(sp *Pool,pins const *Vec<pkg_lock.LockedPkg>,active *Vec<uint>,
- mounted const []pkg_policy.Grant,err *str) bool uses alloc mem:
- parents=vec.zeros<uint>(pins.len)
- seen=vec.zeros<bool>(pins.len)
- for i in *active: seen[i]=true
- cursor=0
- for phase..2:
-  if phase==1&&mounted.len>0:
-   // Include lock-only imports after the declarations and their dependencies.
-   extra=vec.zeros<bool>(pins.len)
-   for i..mounted.len:
-    name=mounted[i].name.as_str();pi=pkg_lock.find_pkg(pins,name)
-    if pi==ast.NO { *err=join2(sp,"not_locked:",name);return false}
-    if !seen[pi]: extra[pi]=true
-   for i..pins.len:
-    if extra[i] {seen[i]=true;active.push(i)}
-  while cursor<active.len:
-   pi=active[cursor];cursor++
-   for child in pins[pi].deps:
-    ci=pkg_lock.find_pkg(pins,child)
-    if ci==ast.NO { *err=join2(sp,"not_locked:",child);return false}
-    parents[ci]++
-    if !seen[ci] {seen[ci]=true;active.push(ci)}
- count=active.len
- ready=vec.new<uint>()
- for i in *active: if parents[i]==0: ready.push(i)
- active.clear()
- cursor=0
- while cursor<ready.len:
-  pi=ready[cursor];cursor++
-  active.push(pi)
-  for child in pins[pi].deps:
-   ci=pkg_lock.find_pkg(pins,child)
-   parents[ci]--
-   if parents[ci]==0: ready.push(ci)
- if active.len!=count { *err="link_cycle";return false}
+// The workspace walk checked each directory. Grants and C inputs still belong to each project.
+pkg verify_projects(sp *Pool,root str,projects const []str,pins const *Vec<pkg_lock.LockedPkg>,
+ found bool,snapshots const *pkg_vendor.Manifests,err *str) bool uses io alloc mem:
+ // A workspace has at least one member and the full list was checked.
+ in_workspace=projects.len>1
+ for project in projects:
+  mark=sp.mark()
+  lock=VerifiedLock{=root =project =pins =found =in_workspace =snapshots}
+  issue=""
+  if !_verify_project_links(sp,lock,&issue) { *err=issue;return false}
+  sp.rewind(mark)
  true
 
 // Follow the source loader's manifest walk before resolving a linked directory.
@@ -318,14 +288,21 @@ _permits_c(policy const *pkg_policy.Policy) bool:
 
 // Validate every active edge and grant before the first pkg-config invocation.
 _graph(sp *Pool,file str,include_dev bool,mounted const []pkg_policy.Grant,specs *Vec<LinkSpec>,err *str,
- allow_direct bool=false,snapshots ?const *pkg_vendor.Manifests=none) bool uses io alloc mem:
+ allow_direct bool=false,verified ?const *VerifiedLock=none) bool uses io alloc mem:
  win=source_path.on_windows()
  mf=_owner(sp,load.discover_manifest(sp,source_path.directory(sp,file,win),win))
  if mf.err.len>0 { *err=mf.err;return false}
  if !mf.found: return true
  project=mf.root
- root,msg=pkg_workspace.lock_root(sp,project)
- if msg.len>0 { *err=msg;return false}
+ // The command's search can miss a workspace visible from the project.
+ shared=verified
+ if lock=shared: if lock.project!=project: shared=none
+ root=""
+ if lock=shared: if lock.in_workspace: root=lock.root
+ if root.len==0:
+  root,msg=pkg_workspace.lock_root(sp,project)
+  if msg.len>0 { *err=msg;return false}
+  if lock=shared: if lock.root!=root: shared=none
  deps=vec.new<pkg_manifest.Dep>();dev=vec.new<pkg_manifest.Dep>()
  policy=pkg_policy.Policy{}
  if !pkg_manifest.parse_deps_str(sp,mf.text,&deps,err,&policy,dev_deps=&dev): return false
@@ -337,24 +314,27 @@ _graph(sp *Pool,file str,include_dev bool,mounted const []pkg_policy.Grant,specs
  if allow_direct&&!_needs_c(&specs[0])&&!_permits_c(&policy): return true
  if include_dev: pkg_manifest.merge_deps(sp,&deps,&dev)
  if deps.len==0&&mounted.len==0: return true
- pins=vec.new<pkg_lock.LockedPkg>();found=false
- if !pkg_lock.read_lockfile(sp,root,&pins,&found,err): return false
+ local=vec.new<pkg_lock.LockedPkg>();found=false
+ if lock=shared: found=lock.found
+ elif !pkg_lock.read_lockfile(sp,root,&local,&found,err): return false
  if !found:
   if allow_direct&&mounted.len==0&&!_needs_c(&specs[0]): return true
   *err="missing_lock"
   return false
+ pins const *Vec<pkg_lock.LockedPkg>=if lock=shared: lock.pins else: &local
+ snapshots ?const *pkg_vendor.Manifests=if lock=verified: lock.snapshots else: none
  active=vec.new<uint>()
  for dep in deps:
-  i=pkg_lock.find_pkg(&pins,dep.name)
+  i=pkg_lock.find_pkg(pins,dep.name)
   if i==ast.NO { *err=join2(sp,"not_locked:",dep.name);return false}
   if !pkg_resolve.check_direct(sp,root,project,dep,&pins[i],err): return false
   if active.len==0||active[active.len-1]!=i: active.push(i)
- if !_order(sp,&pins,&active,mounted,err): return false
+ if !pkg_graph.link_order(sp,pins,&active,mounted,err): return false
  routes=vec.new<load.PkgInfo>()
- pkg_resolve.path_routes(&pins,&deps,&routes)
+ pkg_resolve.path_routes(pins,&deps,&routes)
  for i in active:
   pin=&pins[i];text="";live=routes[i].via!=ast.NO
-  dir=pkg_resolve.selected_dir(sp,root,&pins,i,live,err,manifest=&text,snapshots=snapshots)
+  dir=pkg_resolve.selected_dir(sp,root,pins,i,live,err,manifest=&text,snapshots=snapshots)
   if dir.len==0: return false
   spec=new_spec()
   if !parse(sp,text,&spec,err,dir): return false

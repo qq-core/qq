@@ -254,13 +254,14 @@ _append_deps(sp *Pool,root,from str,out *Vec<pkg_manifest.Dep>,err *str,policy *
  local.read(sp,err) && local._append(sp,root,out,err,policy)
 
 _members(sp *Pool,root str,out *Vec<pkg_manifest.Dep>,err *str,policy *pkg_policy.Policy,
-         edited ?*Project=none) bool uses io alloc mem:
+ edited ?*Project=none,projects ?*Vec<str>=none) bool uses io alloc mem:
  members=vec.new<str>()
  if !read_members(sp,root,&members,err): return false
  if members.len>0 && edited==none: policy.track(sp,out,0)
  for member in members:
   dir=pkg_cache.join_raw(sp,root,member)
   if !_append_deps(sp,root,dir,out,err,policy,edited): return false
+  if dirs=projects: dirs.push(dir)
  true
 
 /// Collect both tables once, recording the edited project's range before sorting.
@@ -271,8 +272,10 @@ pkg Project.collect(sp *Pool,root str,out *Vec<pkg_manifest.Dep>,err *str,policy
  true
 
 /// Append dev and member dependencies to the root dependencies already parsed.
-pkg append_dev_graph(sp *Pool,root str,out,dev *Vec<pkg_manifest.Dep>,err *str,policy *pkg_policy.Policy) bool uses io alloc mem:
- _append_vec(sp,root,root,dev,out,err) && _members(sp,root,out,err,policy)
+pkg append_dev_graph(sp *Pool,root str,out,dev *Vec<pkg_manifest.Dep>,err *str,
+ policy *pkg_policy.Policy,projects ?*Vec<str>=none) bool uses io alloc mem:
+ if dirs=projects: dirs.push(root)
+ _append_vec(sp,root,root,dev,out,err)&&_members(sp,root,out,err,policy,projects=projects)
 
 /// Finds the nearest workspace and optionally the caller's first nonempty manifest.
 pkg discover_workspace(sp *Pool, start str, err *str, caller ?*str=none) str uses io alloc mem:

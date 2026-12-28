@@ -4,6 +4,7 @@ import pkg_cache
 import pkg_lock.*
 import pkg_manifest.*
 import pkg_paths
+import pkg_policy
 import pkg_resolve
 import pkg_workspace
 import pool.*
@@ -139,3 +140,42 @@ pkg why_path(sp *Pool,root,project,name str,pkgs const *Vec<LockedPkg>,out *Vec<
   return false
  *err=join2(sp,"unreachable:",name)
  false
+
+/// Order dependents before the static archives that satisfy their references.
+pkg link_order(sp *Pool,pins const *Vec<LockedPkg>,active *Vec<uint>,
+ mounted const []pkg_policy.Grant,err *str) bool uses alloc mem:
+ parents=vec.zeros<uint>(pins.len)
+ seen=vec.zeros<bool>(pins.len)
+ for i in *active: seen[i]=true
+ cursor=0
+ for phase..2:
+  if phase==1&&mounted.len>0:
+   // Include lock-only imports after the declarations and their dependencies.
+   extra=vec.zeros<bool>(pins.len)
+   for i..mounted.len:
+    name=mounted[i].name.as_str();pi=find_pkg(pins,name)
+    if pi==ast.NO { *err=join2(sp,"not_locked:",name);return false}
+    if !seen[pi]: extra[pi]=true
+   for i..pins.len:
+    if extra[i] {seen[i]=true;active.push(i)}
+  while cursor<active.len:
+   pi=active[cursor];cursor++
+   for child in pins[pi].deps:
+    ci=find_pkg(pins,child)
+    if ci==ast.NO { *err=join2(sp,"not_locked:",child);return false}
+    parents[ci]++
+    if !seen[ci] {seen[ci]=true;active.push(ci)}
+ count=active.len
+ ready=vec.new<uint>()
+ for i in *active: if parents[i]==0: ready.push(i)
+ active.clear()
+ cursor=0
+ while cursor<ready.len:
+  pi=ready[cursor];cursor++
+  active.push(pi)
+  for child in pins[pi].deps:
+   ci=find_pkg(pins,child)
+   parents[ci]--
+   if parents[ci]==0: ready.push(ci)
+ if active.len!=count { *err="link_cycle";return false}
+ true
