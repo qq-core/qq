@@ -5,6 +5,7 @@
 import argparse
 import json
 from pathlib import Path
+import shlex
 import tempfile
 
 from seed_fixture import seed_copy
@@ -52,6 +53,16 @@ def check_lookup_hint(compiler, sdk):
         raise AssertionError(toml)
 
 
+def check_thread_hint(card, query=''):
+    prefix, suffix = 'Replace the type parameters in `', '` to check Send and Sync.'
+    hints = [line for line in card.splitlines() if line.startswith(prefix)]
+    if not query and not hints:
+        return
+    if (not query or len(hints) != 1 or not hints[0].endswith(suffix)
+            or shlex.split(hints[0][len(prefix):-len(suffix)]) != ['qq', 'doc', query]):
+        raise AssertionError((query, card))
+
+
 def check_generic_thread_safety(compiler, sdk, local):
     base = 'std/owned_map.OwnedStrMap'
     capabilities = {'uint': 'Send, Sync', 'cell.NoSync': 'Send', 'str': '',
@@ -67,9 +78,11 @@ def check_generic_thread_safety(compiler, sdk, local):
         cards = result.stdout.strip().split('\n\n')
         if len(cards) != len(selectors):
             raise AssertionError(result)
-        if 'Pass concrete type arguments' in cards[0] or 'Thread safety:' in cards[0]:
+        check_thread_hint(cards[0], f'{base}<V>')
+        if 'Thread safety:' in cards[0]:
             raise AssertionError(cards[0])
         for arg, card in zip((*capabilities, *unresolved), cards[1:]):
+            check_thread_hint(card)
             label = capabilities.get(arg)
             wanted = [f'Thread safety: {label} for OwnedStrMap<{arg}>'] if label else []
             actual = [line for line in card.splitlines() if line.startswith('Thread safety:')]
@@ -77,6 +90,31 @@ def check_generic_thread_safety(compiler, sdk, local):
                 raise AssertionError((arg, wanted, card))
             if ('Could not resolve the type arguments' in card) != (arg in unresolved):
                 raise AssertionError((arg, card))
+
+        locked = 'std/par.Locked'
+        result = run(compiler, sdk, 'doc', *flags, locked, f'{locked}<uint>', f'{locked}<str>')
+        if result.returncode or result.stderr:
+            raise AssertionError(result)
+        bare, send, borrowed = result.stdout.strip().split('\n\n')
+        check_thread_hint(bare, f'{locked}<T>')
+        labels = [[line for line in card.splitlines() if line.startswith('Thread safety:')]
+                  for card in (bare, send, borrowed)]
+        if labels != [[], ['Thread safety: Send for Locked<uint>'], []]:
+            raise AssertionError(result)
+
+    quoted = "std/north/it's.Packet"
+    nested = local / 'north'
+    nested.mkdir(exist_ok=True)
+    (nested / "it's.qq").write_text('enum Packet<T,U>: Empty, Item(T,U)\n')
+    for flags in ((), ('--compact',)):
+        result = run(compiler, local, 'doc', *flags, quoted, f'{quoted}<uint,bool>')
+        if result.returncode or result.stderr:
+            raise AssertionError(result)
+        bare, concrete = result.stdout.strip().split('\n\n')
+        check_thread_hint(bare, f'{quoted}<T, U>')
+        check_thread_hint(concrete)
+        if 'Thread safety:' in bare or 'Thread safety: Send, Sync for Packet<uint,bool>' not in concrete:
+            raise AssertionError(result)
 
     file_type = f'{base}<fs.File>'
     alone = run(compiler, sdk, 'doc', '--compact', file_type)

@@ -177,7 +177,11 @@ def check(qq, qqc, root):
 
         tokens = ("Fault", "Ticket", "Ticket<uint>.get", "Ticket.value", "State.Busy", "Sink.write", "count")
         batch = tuple("std/facade." + token for token in tokens)
-        cards = tuple(checked(exe, "doc", "std/leaf." + token) for token in tokens)
+        cards = tuple(
+            checked(exe, "doc", "std/leaf." + token)
+            .replace("qq doc 'std/leaf.Ticket<T>'", "qq doc 'std/facade.Ticket<T>'")
+            for token in tokens
+        )
         for flags in ((), ("--compact",)):
             expected = "".join(f"{query}\n{card}" for query, card in zip(batch, cards))
             if not (checked(exe, "doc", *flags, *batch) == expected):

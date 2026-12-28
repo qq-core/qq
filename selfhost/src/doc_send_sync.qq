@@ -115,7 +115,14 @@ pkg append_symbol(sm *Sema,mi,scope,di uint,selector str,out *Buf) uses io alloc
   if badge.len>0: out.push(f"Thread safety: {badge}\n")
   return
  _,raw=str.split_once(selector,".") else return
- if raw==dl.name: return
+ if raw==dl.name:
+  out.push("Replace the type parameters in `qq doc '")
+  for b in selector:
+   if b=='\'': out.push("'\\''")
+   else: out.push_byte(b)
+  sigs.push_targs(sm.ctx,src.a,src.b,out)
+  out.push("'` to check Send and Sync.\n")
+  return
  ty=if scope==NO: NO else: _concrete_type(sm,mi,scope,dl,raw)
  if ty==NO:
   out.push("Could not resolve the type arguments for thread safety. Verify the type with qq check.\n")

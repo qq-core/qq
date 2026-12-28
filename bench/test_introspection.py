@@ -68,6 +68,7 @@ test "test_only": assert(OFFSET==5)
         raise AssertionError(documented)
     if not (documented.stdout == (
         "Signature: struct Pair<T> {first, second T}\n"
+        "Replace the type parameters in `qq doc 'std/doc_case.Pair<T>'` to check Send and Sync.\n"
         "Some fields are private to this module.\n"
         "Documentation: A public pair.\n"
         "Methods:\n  Pair<T>.get() T\n  Pair<T>.read() T\n\n"
