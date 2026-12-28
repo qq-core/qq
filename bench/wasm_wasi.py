@@ -108,6 +108,38 @@ def execute(wasmtime, wasm, arguments=(), environment=(), input=b"", status=0,
     return result.stdout
 
 
+def execute_node_files(node, wasm, directory, *, limit_resize=False):
+    source = """
+const assert = require('node:assert/strict')
+const { readFileSync } = require('node:fs')
+const { WASI } = require('node:wasi')
+const [file, folder, limitResize] = process.argv.slice(1)
+const wasi = new WASI({ version: 'preview1', preopens: { '/': folder }, returnOnExit: true })
+const host = wasi.wasiImport
+const pathOpen = host.path_open
+let guest, limited = false
+if (limitResize === '1') host.path_open = (...args) => {
+  if (!limited && args[7] === 1) {
+    // Leave the directory's rights intact and remove resize from newly opened handles.
+    const fd = args[0], info = 96
+    assert.equal(host.fd_fdstat_get(fd, info), 0)
+    const view = new DataView(guest.exports.memory.buffer)
+    const base = view.getBigUint64(info + 8, true)
+    const inherited = view.getBigUint64(info + 16, true)
+    assert.equal(host.fd_fdstat_set_rights(fd, base, inherited & ~0x400000n), 0)
+    limited = true
+  }
+  return pathOpen(...args)
+}
+const module = new WebAssembly.Module(readFileSync(file))
+guest = new WebAssembly.Instance(module, { wasi_snapshot_preview1: host })
+process.exitCode = wasi.start(guest)
+"""
+    result = run([node, "--no-warnings", "-e", source, str(wasm), str(directory), str(int(limit_resize))])
+    expected = (35, b"", b"") if limit_resize else (0, b"WASI_FILE_OK\n", b"")
+    assert (result.returncode, result.stdout, result.stderr) == expected, result
+
+
 def check_line_write(qq, wasmtime, root, release, node):
     short = "s" * 60 + "雪"
     long = "l" * 61 + "雪"
@@ -314,6 +346,9 @@ main() int uses io:
  denied = false
  _ = ro.pwrite("!", 0) !write { denied = true; 0 }
  if !denied: return 16
+ denied = false
+ ro.truncate(0) !io { denied = true }
+ if !denied: return 45
  ro.close()
  tr = fs.create("truncate.bin") !_ { return 17 }
  tr.write_all("stale") !_ { return 18 }
@@ -331,7 +366,6 @@ main() int uses io:
  denied = false
  _ = af.pwrite("!", 0) !write { denied = true; 0 }
  if !denied: return 24
- denied = false
  af.truncate(0) !_ { return 35 }
  af.close()
  ex = fs.create_excl("exclusive.bin") !_ { return 25 }
@@ -341,15 +375,24 @@ main() int uses io:
  puts("WASI_FILE_OK")
  0
 ''', release)
-    directory = root / "data"
-    directory.mkdir()
-    (directory / "sample.bin").write_bytes(b"abcdef")
-    (directory / "append.bin").write_bytes(b"old")
-    execute(wasmtime, files, directory=directory, stdout=b"WASI_FILE_OK\n")
-    assert (directory / "sample.bin").read_bytes() == b"abXdef"
-    assert (directory / "truncate.bin").stat().st_size == 0
-    assert (directory / "append.bin").read_bytes() == b""
-    assert (directory / "exclusive.bin").read_bytes() == b"x"
+    # Node enforces the descriptor's requested rights on resize.
+    for engine, runner in (("wasmtime", wasmtime), ("node", node), ("node-limited", node)):
+        if runner is None:
+            continue
+        limited = engine == "node-limited"
+        directory = root / engine
+        directory.mkdir()
+        (directory / "sample.bin").write_bytes(b"abcdef")
+        (directory / "append.bin").write_bytes(b"old")
+        if engine == "wasmtime":
+            execute(runner, files, directory=directory, stdout=b"WASI_FILE_OK\n")
+        else:
+            execute_node_files(runner, files, directory, limit_resize=limited)
+        assert (directory / "sample.bin").read_bytes() == b"abXdef"
+        assert (directory / "truncate.bin").stat().st_size == 0
+        assert (directory / "append.bin").read_bytes() == (b"olda" if limited else b"")
+        if not limited:
+            assert (directory / "exclusive.bin").read_bytes() == b"x"
 
     clocks, _ = build(qq, root, "clocks", '''
 main() uses io mem:

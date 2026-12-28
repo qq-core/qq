@@ -2,6 +2,8 @@
 import ast.*;import tys.*;import wasm_enc.*;import wasm_gen.*
 
 const _ERRNO_INTR=27
+const _ERRNO_NOTCAPABLE=76
+const _FD_FILESTAT_SET_SIZE=0x400000
 
 // Synchronous WASI calls use 0..127. Formatting uses 128..191.
 _cell(b *Buf,addr,loc uint):
@@ -179,6 +181,7 @@ _size(g *WGen,b *Buf):
 
 /// Open one path relative to the first preopened directory.
 _open(g *WGen,b *Buf):
+ resize=(g.wasi.used&(1<<wasm_wasi.W_SET_SIZE))!=0
  b.push_byte(2);b.push_byte(1);b.push_byte(I32);b.push_byte(1);b.push_byte(I64)
  lget(b,2);i32c(b,5);op(b,I32_GT_U)
  op(b,IF);op(b,VOID);i32c(b,-1);op(b,RET);op(b,END)
@@ -186,14 +189,23 @@ _open(g *WGen,b *Buf):
  // Request FD_FILESTAT_GET, FD_SEEK, FD_SYNC and FD_DATASYNC, plus READ or WRITE as needed.
  for flag,oflags in [0,9,1,1,5,0]:
   rights=if flag==0: 0x200017 elif flag==2||flag==5: 0x200057 else: 0x200055
-  // Ask for FD_FILESTAT_SET_SIZE only when a writable, non-append handle may need it.
-  if (flag in 1,2,4,5)&&(g.wasi.used&(1<<wasm_wasi.W_SET_SIZE))!=0: rights|=0x400000
+  // Resizing uses the same right on every writable handle, including append.
+  if flag!=0&&resize: rights|=_FD_FILESTAT_SET_SIZE
   lget(b,2);i32c_u(b,flag);op(b,I32_EQ);op(b,IF);op(b,VOID)
   i32c_u(b,oflags);lset(b,4);i64c(b,rights);lset(b,5);op(b,END)
+ if resize {op(b,LOOP);op(b,I32)}
  // path_open(dirfd, follow, path, len, oflags, rights, inheriting, fdflags, out_fd).
  i32c(b,3);i32c(b,1);lget(b,0);lget(b,1);lget(b,4);lget(b,5);i64c(b,0)
  i32c(b,1);i32c(b,0);lget(b,2);i32c(b,3);op(b,I32_EQ);op(b,SELECT)
  i32c(b,16);call(b,g.wasi.ids[wasm_wasi.W_PATH_OPEN])
+ if resize:
+  // A preopen can allow ordinary writes without allowing resize. Retry once with fewer rights.
+  // The WASI adapter does not use the POSIX mode argument, so local 3 holds the errno.
+  ltee(b,3);i32c(b,_ERRNO_NOTCAPABLE);op(b,I32_EQ);op(b,IF);op(b,VOID)
+  lget(b,5);i64c(b,_FD_FILESTAT_SET_SIZE);op(b,I64_AND);op(b,I64_EQZ);op(b,I32_EQZ)
+  op(b,IF);op(b,VOID)
+  lget(b,5);i64c(b,_FD_FILESTAT_SET_SIZE);op(b,I64_XOR);lset(b,5);br(b,2)
+  op(b,END);op(b,END);lget(b,3);op(b,END)
  op(b,IF);op(b,I32);i32c(b,0-1);op(b,ELSE);i32c(b,16);mem_op(b,I32_LD,2,0);op(b,END)
 
 /// Emit one adapter with the existing qq runtime signature.
