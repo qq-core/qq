@@ -2,6 +2,7 @@
 mod check_report;
 mod exports;
 
+use super::imports::LabelPolicy;
 use super::loader::{self, Timings, load_and_check_timed};
 use super::{Output, cache, fix, parse_stack_limit};
 use crate::check::CheckOpts;
@@ -117,7 +118,8 @@ pub(super) fn cmd_check(args: &[String], stdout: &mut Output) -> i32 {
             let mut local = Timings::default();
             let timings = if mixed { &mut local } else { &mut tm };
             // Capture input errors for mixed human output so they stay in package order.
-            let input = loader::load_inputs(roots, None, show_t.then_some(&mut *timings), &batch.edits, machine || mixed);
+            let labels = LabelPolicy { capture: machine || mixed, terminal_local: !machine };
+            let input = loader::load_inputs(roots, None, show_t.then_some(&mut *timings), &batch.edits, labels);
             let key = input.as_ref().ok().filter(|_| reuse).and_then(|i| cache::check_key(i, roots, opts));
             if key.as_ref().is_some_and(cache::Entry::clean) { continue; }
             let result = input.and_then(|i| loader::check_inputs(i, opts, show_t.then_some(timings), safety_shadow));

@@ -35,8 +35,9 @@ def check(qq, qqc, work):
         r = subprocess.run([tool, *args], cwd=work, input=stdin, capture_output=True, text=True,
                            env=dict(QQ_STD=str(sdk), QQ_NO_CACHE="1"), timeout=15)
         if plain:
-            assert r.returncode == code and not r.stdout, r
-            return r.stderr
+            output, other = (r.stdout, r.stderr) if "--compact" in args else (r.stderr, r.stdout)
+            assert r.returncode == code and not other, r
+            return output
         assert r.returncode == code and not r.stderr, r
         assert literal or str(work) not in r.stdout, r
         return json.loads(r.stdout)
@@ -46,6 +47,12 @@ def check(qq, qqc, work):
         rows = data["errors"]
         assert sorted(row["file"] for row in rows) == expected, rows
         assert all(row["code"] == "E105" and row["origin"]["file"] == row["file"] for row in rows), rows
+
+    def display_locations(tool, root, expected):
+        for flags, sep in (((), ": error[E105]"), (("--compact",), " E105 ")):
+            output = run(tool, "check", *flags, root, plain=True)
+            paths = sorted(line.split(sep, 1)[0] for line in output.splitlines() if sep in line)
+            assert paths == sorted(f"{name}:1:1" for name in expected), (tool, root, flags, output)
 
     (sdk / "stale.qq").write_bytes(b"read():\n x=1\n p=&x\n x=3\n _=*p\n")
     (work / "caller.qq").write_bytes(b"import std/stale\nmain(): stale.read()\n")
@@ -141,11 +148,15 @@ def check(qq, qqc, work):
             locations(run(tool, command, "--json", "app/main.qq"), expected)
         absolute = run(tool, "check", "--json", entry, literal=True)
         locations(absolute, [str(work / name) for name in expected])
+        display_locations(tool, "app/main.qq", expected)
+        display_locations(tool, entry, [(work / name).as_posix() for name in expected])
     if os.name == "posix":
         (app / "alias").symlink_to("local", target_is_directory=True)
         (app / "alias.qq").write_bytes(b"import alias/one/item\nmain() uses io: item.call()\n")
         for tool in tools:
-            locations(run(tool, "check", "--json", "app/alias.qq"), ["app/alias/one/item.qq", "app/alias/one/peer.qq"])
+            paths = ["app/alias/one/item.qq", "app/alias/one/peer.qq"]
+            locations(run(tool, "check", "--json", "app/alias.qq"), paths)
+            display_locations(tool, "app/alias.qq", paths)
 
     # Local imports and SDK modules can both resolve in the same graph.
     # Repeating the root must not promote the first import to a literal.

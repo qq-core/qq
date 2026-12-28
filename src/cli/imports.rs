@@ -1,6 +1,7 @@
 //! Select explicit imports and implicit peers within the importing module's search scope.
 use super::pkg_lock::{LookupError, Packages, Source};
 use super::project::{Manifest, is_safe_rel_import, safe_join_file_cached};
+use crate::ast::{Decl, ImportItems, Module};
 use crate::span::DiagBag;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
@@ -227,6 +228,28 @@ impl ImportQueue {
     }
 }
 
+pub(super) fn mod_name_of(path: &Path) -> String {
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("main")
+        .to_string()
+}
+
+pub(super) fn mod_shadows_prelude(m: &Module, sym: &str) -> bool {
+    m.decls.iter().any(|d| match d {
+        Decl::Struct { name, .. } | Decl::Enum { name, .. } | Decl::Iface { name, .. }
+        | Decl::Const { name, .. } | Decl::Global { name, .. } | Decl::ExternFn { name, .. }
+        | Decl::ErrAlias { name, .. } => name == sym,
+        Decl::Fn(f) => f.recv.is_none() && f.name == sym,
+        Decl::Test { .. } => false,
+    }) || m.imports.iter().any(|i| matches!(&i.items, ImportItems::List(ls) if ls.iter().any(|(n, _)| n == sym)))
+}
+
+pub(super) struct LabelPolicy {
+    pub capture: bool,
+    pub terminal_local: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Labels {
     pending: HashMap<PathBuf, PathBuf>,
@@ -238,18 +261,24 @@ pub(super) struct Labels {
 impl Labels {
     // Keep the first successful import spelling for diagnostics. A queued
     // literal root has priority even if an earlier root also imports it.
-    pub fn source_name(&mut self, path: &Path, literal: bool, local_json: bool) -> String {
+    pub fn source_name(&mut self, path: &Path, literal: bool, local_labels: bool, terminal: bool) -> String {
         self.dir = None;
-        if !local_json { return path.display().to_string(); }
+        if !local_labels { return path.display().to_string(); }
         let label = self.pending.remove(path).filter(|name| {
             // Two valid imports can exceed the symlink limit when joined.
             if literal { return false; }
-            if name.is_relative() && self.cwd.is_none() { self.cwd = std::env::current_dir().ok(); }
+            if name.is_relative() && self.cwd.is_none() {
+                // Canonical Windows paths usually have a verbatim prefix.
+                if cfg!(windows) && terminal { self.cwd = fs::canonicalize(".").ok(); }
+                if self.cwd.is_none() { self.cwd = std::env::current_dir().ok(); }
+            }
             path == name || self.cwd.as_ref().and_then(|d| path.strip_prefix(d).ok()) == Some(name)
                 || fs::canonicalize(name).is_ok_and(|p| p == path)
         });
         let name = label.as_deref().unwrap_or(path);
         self.dir = name.parent().map(Path::to_owned);
+        #[cfg(windows)]
+        if terminal && let Some(label) = label.as_deref() { return terminal_import_name(label); }
         name.display().to_string()
     }
 
@@ -261,4 +290,15 @@ impl Labels {
         }
         Source::local(path)
     }
+}
+
+#[cfg(windows)]
+fn terminal_import_name(path: &Path) -> String {
+    use std::path::{Component, Prefix};
+    // Verbatim and device paths have their own separator rules.
+    if matches!(path.components().next(), Some(Component::Prefix(p))
+        if !matches!(p.kind(), Prefix::Disk(_) | Prefix::UNC(..))) {
+        return path.display().to_string();
+    }
+    path.to_string_lossy().replace('\\', "/")
 }

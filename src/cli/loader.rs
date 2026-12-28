@@ -1,4 +1,5 @@
-use crate::ast::{Arena, Decl, ImportItems, Module, Program};
+use super::imports::{LabelPolicy, mod_name_of, mod_shadows_prelude};
+use crate::ast::{Arena, Module, Program};
 use crate::check::{self, CheckOpts, Checked};
 use crate::cli::pkg_lock::{Packages, Source};
 use crate::cli::project::{Manifest, find_std_dir, is_safe_rel_import, safe_join_file_cached, sdk_query_file};
@@ -11,7 +12,6 @@ use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-
 use std::time::{Duration, Instant};
 
 #[derive(Default, Clone, Copy)]
@@ -92,13 +92,6 @@ pub(super) fn query_inputs(mut files: Vec<PathBuf>, fix: bool) -> Result<(Vec<Pa
     Ok((files, None))
 }
 
-fn mod_name_of(path: &Path) -> String {
-    path.file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("main")
-        .to_string()
-}
-
 pub fn load_and_check(files: &[PathBuf]) -> Result<(SourceMap, Checked, DiagBag), (SourceMap, DiagBag)> {
     load_inner(files, CheckOpts::default(), None, None, &[], false, false)
 }
@@ -118,7 +111,7 @@ pub(super) fn input_error(sm: &mut SourceMap, diags: &mut DiagBag, msg: impl Int
 }
 
 fn load_inner(files: &[PathBuf], opts: CheckOpts, trusted_std: Option<&Path>, mut timings: Option<&mut Timings>, edits: &[super::fix::Edit], json: bool, shadow: bool) -> Result<(SourceMap, Checked, DiagBag), (SourceMap, DiagBag)> {
-    let input = load_inputs(files, trusted_std, timings.as_deref_mut(), edits, json)?;
+    let input = load_inputs_for(files, trusted_std, timings.as_deref_mut(), edits, json, false)?;
     check_inputs(input, opts, timings, shadow)
 }
 
@@ -130,11 +123,19 @@ pub(super) struct Inputs {
     fallback: Vec<(crate::span::FileId, Option<&'static str>)>,
 }
 
-pub(super) fn load_inputs(files: &[PathBuf], trusted_std: Option<&Path>, timings: Option<&mut Timings>, edits: &[super::fix::Edit], json: bool) -> Result<Inputs, (SourceMap, DiagBag)> {
-    load_inputs_for(files, trusted_std, timings, edits, json, false)
+pub(super) fn load_inputs(files: &[PathBuf], trusted_std: Option<&Path>, timings: Option<&mut Timings>,
+                          edits: &[super::fix::Edit], labels: LabelPolicy) -> Result<Inputs, (SourceMap, DiagBag)> {
+    load_inputs_with_labels(files, trusted_std, timings, edits, labels, false)
 }
 
 fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Option<&mut Timings>, edits: &[super::fix::Edit], json: bool, include_dev: bool) -> Result<Inputs, (SourceMap, DiagBag)> {
+    let labels = LabelPolicy { capture: json, terminal_local: false };
+    load_inputs_with_labels(files, trusted_std, timings, edits, labels, include_dev)
+}
+
+fn load_inputs_with_labels(files: &[PathBuf], trusted_std: Option<&Path>, timings: Option<&mut Timings>,
+                           edits: &[super::fix::Edit], LabelPolicy { capture: json, terminal_local }: LabelPolicy,
+                           include_dev: bool) -> Result<Inputs, (SourceMap, DiagBag)> {
     use super::imports::{Binding, ImportQueue, ResolvedImport};
     let fail = |mut sm: SourceMap, mut diags: DiagBag, mut msg: String, queue: &ImportQueue| {
         queue.first_failure(&mut diags, &mut msg);
@@ -243,7 +244,8 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
             }
         };
 
-        let label = search.labels.source_name(&path, literal, json && !in_sdk && owner.is_none());
+        let local_labels = (json || terminal_local) && !in_sdk && owner.is_none();
+        let label = search.labels.source_name(&path, literal, local_labels, terminal_local);
         if json && !in_sdk && label.starts_with("std/") { search.labels.local_std.push(sm.files.len()); }
         let fid = sm.add(label, Some(path.clone()), src);
         sm.files[fid.0 as usize].in_sdk = in_sdk;
@@ -399,16 +401,6 @@ fn assign_origins(modules: &mut [Module], sm: &SourceMap, sdk: Option<&Path>, or
             *groups.entry((m.is_std, owner, root)).or_insert((i + 1) as u32)
         });
     }
-}
-
-fn mod_shadows_prelude(m: &Module, sym: &str) -> bool {
-    m.decls.iter().any(|d| match d {
-        Decl::Struct { name, .. } | Decl::Enum { name, .. } | Decl::Iface { name, .. }
-        | Decl::Const { name, .. } | Decl::Global { name, .. } | Decl::ExternFn { name, .. }
-        | Decl::ErrAlias { name, .. } => name == sym,
-        Decl::Fn(f) => f.recv.is_none() && f.name == sym,
-        Decl::Test { .. } => false,
-    }) || m.imports.iter().any(|i| matches!(&i.items, ImportItems::List(ls) if ls.iter().any(|(n, _)| n == sym)))
 }
 
 #[derive(Clone, Copy, Default)]
