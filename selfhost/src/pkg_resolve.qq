@@ -128,20 +128,25 @@ pkg live_ancestor(sp *Pool,root,project str,pins const *Vec<LockedPkg>,deps cons
 
 // Source loading and link collection read the same verified directory.
 pkg selected_dir(sp *Pool,root str,pins const *Vec<LockedPkg>,li uint,live bool,err *str,
- routes ?*Vec<load.PkgInfo>=none,manifest ?*str=none) str uses io alloc mem:
+ routes ?*Vec<load.PkgInfo>=none,manifest ?*str=none,snapshots ?const *pkg_vendor.Manifests=none) str uses io alloc mem:
  p=&pins[li];base=""
  if str.starts_with(p.source,"path:"): base=pkg_paths.join(sp,root,p.source[5..])
  if live&&!pkg_cache.require_real_dir(sp,base,err): return ""
- dir=if live: base else: pkg_vendor.verified(sp,root,p.name,p.sha,err)
- if dir.len==0||!_check_manifest(sp,root,base,dir,pins,p,live,routes,err,manifest): return ""
+ dir=base;captured ?str=none
+ if !live:
+  if cache=snapshots: dir,captured=cache.find(sp,root,p.name,p.sha)
+  if captured==none: dir=pkg_vendor.verified(sp,root,p.name,p.sha,err)
+ if dir.len==0||!_check_manifest(sp,root,base,dir,pins,p,live,routes,err,manifest,captured): return ""
  dir
 
 _check_manifest(sp *Pool,root,base,dir str,pins const *Vec<LockedPkg>,parent const *LockedPkg,
- live bool,routes ?*Vec<load.PkgInfo>,err *str,manifest ?*str) bool uses io alloc mem:
+ live bool,routes ?*Vec<load.PkgInfo>,err *str,manifest ?*str,captured ?str) bool uses io alloc mem:
  scratch=pool_new();issue="";text=""
  children=vec.new<Dep>()
- if !read_deps(&scratch,dir,&children,&issue,raw=&text) { *err=sp.dup(issue);return false}
- if dst=manifest: *dst=sp.dup(text)
+ ok=if raw=captured: parse_deps_str(&scratch,raw,&children,&issue,none)
+ else: read_deps(&scratch,dir,&children,&issue,raw=&text)
+ if !ok { *err=sp.dup(issue);return false}
+ if dst=manifest: *dst=captured??sp.dup(text)
  i=0
  for d in children:
   while i<parent.deps.len&&str_lt(parent.deps[i],d.name): i++

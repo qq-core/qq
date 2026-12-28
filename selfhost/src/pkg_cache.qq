@@ -232,8 +232,11 @@ _collect_tree(sp *Pool,cur str,rel_pre str,out *Vec<TreeEnt>,err *str,depth uint
   else { *err=join2(sp,"non_regular:",ap);return false}
  true
 
+pkg struct ManifestCapture: limit uint,text ?str
+
 /// Deterministic canonical tree SHA-256 (`qq-tree-v1\n`, sorted rel paths). Rejects symlinks/non-regular.
-hash_trees(sp *Pool,root str,err *str,with_bundle bool) (str,str) uses io alloc mem:
+hash_trees(sp *Pool,root str,err *str,with_bundle bool,capture ?*ManifestCapture=none) (str,str) uses io alloc mem:
+ if c=capture: c.text=none
  if !require_real_dir(sp,root,err): return ("","")
  ents=vec.new<TreeEnt>()
  if !_collect_tree(sp,root,"",&ents,err): return ("","")
@@ -256,6 +259,7 @@ hash_trees(sp *Pool,root str,err *str,with_bundle bool) (str,str) uses io alloc 
    *err=join2(sp,"read:",e.abs)
    return ("","")
   data=buf.as_str()
+  if c=capture: if e.rel=="qq.toml"&&data.len<=c.limit: c.text=sp.dup(data)
   _put_le64(lb[..],data.len)
   st.update_bytes(lb[..])
   st.update_str(data)
@@ -273,8 +277,8 @@ hash_trees(sp *Pool,root str,err *str,with_bundle bool) (str,str) uses io alloc 
   bundle_hex=sp.take(&sb)
  (full,bundle_hex)
 
-hash_dir(sp *Pool,root str,err *str) str uses io alloc mem:
- full,_=hash_trees(sp,root,err,false)
+hash_dir(sp *Pool,root str,err *str,capture ?*ManifestCapture=none) str uses io alloc mem:
+ full,_=hash_trees(sp,root,err,false,capture)
  full
 
 hash_bundle_dir(sp *Pool,root str,err *str) str uses io alloc mem:
@@ -316,14 +320,19 @@ check_cache_parents(sp *Pool,allow_missing bool,err *str) str uses io alloc mem:
  base=join_raw(sp,r,"sha256")
  if pkg_cache_paths.check_parent(sp,base,allow_missing,err): base else: ""
 
-/// Only list may accept an absent cache entry as an empty path without an error.
-pkg verified_dir(sp *Pool,hash str,err *str,allow_missing bool=false) str uses io alloc mem:
+pkg pinned_dir(sp *Pool,hash str,err *str,allow_missing bool=false) str uses io alloc mem:
  if !is_valid_sha256(hash) { *err="bad_sha256";return ""}
  base=check_cache_parents(sp,allow_missing,err)
  if base.len==0: return ""
  dir=join_raw(sp,base,hash)
  if allow_missing&&fs.path_kind(dir)==fs.PK_MISSING: return ""
- got=hash_dir(sp,dir,err)
+ dir
+
+/// Only list may accept an absent cache entry as an empty path without an error.
+pkg verified_dir(sp *Pool,hash str,err *str,allow_missing bool=false,capture ?*ManifestCapture=none) str uses io alloc mem:
+ dir=pinned_dir(sp,hash,err,allow_missing)
+ if dir.len==0: return ""
+ got=hash_dir(sp,dir,err,capture)
  if got.len==0: return ""
  if got!=hash { *err=join2(sp,"sha_mismatch:",got[..12]);return ""}
  dir

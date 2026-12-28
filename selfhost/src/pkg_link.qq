@@ -2,6 +2,8 @@
 
 import c_link; import pkg_cache; import pkg_link_stage; import pkg_link_stage.*; import pkg_manifest; import pkg_lock; import pkg_paths; import pkg_policy; import pkg_resolve; import pkg_workspace; import pool.*; import source_path; import std/fs; import std/json; import std/map; import std/toml
 
+import pkg_vendor
+
 const MAX_LINK_ITEMS = 256
 
 pkg new_spec() LinkSpec: pkg_link_stage.new_spec()
@@ -213,20 +215,20 @@ _resolve_specs(sp *Pool, specs const *Vec<LinkSpec>, dirs, libs *Vec<str>, group
    if !_scan_flags(sp,flags,dirs,libs,err,dir): return _flag_error(sp,err,name,"--libs")
  true
 
-_verify_project_links(sp *Pool,project str,err *str) bool uses io alloc mem state:
+_verify_project_links(sp *Pool,project str,err *str,snapshots ?const *pkg_vendor.Manifests) bool uses io alloc mem state:
  specs=vec.new<LinkSpec>()
  stage_root=""
  defer: cleanup_stage(stage_root)
  file=pkg_cache.join_raw(sp,project,"qq.toml")
- _graph(sp,file,true,[],&specs,err)&&stage_specs(sp,&specs,&stage_root,err)
+ _graph(sp,file,true,[],&specs,err,snapshots=snapshots)&&stage_specs(sp,&specs,&stage_root,err)
 
 // Validate bundle paths and snapshots without invoking pkg-config or compiling C.
-pkg verify_projects(sp *Pool,root str,err *str) bool uses io alloc mem:
- if !_verify_project_links(sp,root,err): return false
+pkg verify_projects(sp *Pool,root str,err *str,snapshots ?const *pkg_vendor.Manifests=none) bool uses io alloc mem:
+ if !_verify_project_links(sp,root,err,snapshots): return false
  members=vec.new<str>()
  if !pkg_workspace.read_members(sp,root,&members,err): return false
  for member in members:
-  if !_verify_project_links(sp,pkg_cache.join_raw(sp,root,member),err): return false
+  if !_verify_project_links(sp,pkg_cache.join_raw(sp,root,member),err,snapshots): return false
  true
 
 /// Order dependents before the static archives that satisfy their references.
@@ -298,7 +300,7 @@ _permits_c(policy const *pkg_policy.Policy) bool:
 
 // Validate every active edge and grant before the first pkg-config invocation.
 _graph(sp *Pool,file str,include_dev bool,mounted const []pkg_policy.Grant,specs *Vec<LinkSpec>,err *str,
- allow_direct bool=false) bool uses io alloc mem:
+ allow_direct bool=false,snapshots ?const *pkg_vendor.Manifests=none) bool uses io alloc mem:
  mf=_owner(sp,file,source_path.on_windows())
  if mf.err.len>0 { *err=mf.err; return false }
  if !mf.found: return true
@@ -333,7 +335,7 @@ _graph(sp *Pool,file str,include_dev bool,mounted const []pkg_policy.Grant,specs
  pkg_resolve.path_routes(&pins,&deps,&routes)
  for i in active:
   pin=&pins[i]; text=""; live=routes[i].via!=ast.NO
-  dir=pkg_resolve.selected_dir(sp,root,&pins,i,live,err,manifest=&text)
+  dir=pkg_resolve.selected_dir(sp,root,&pins,i,live,err,manifest=&text,snapshots=snapshots)
   if dir.len==0: return false
   spec=new_spec()
   if !parse(sp,text,&spec,err,dir): return false

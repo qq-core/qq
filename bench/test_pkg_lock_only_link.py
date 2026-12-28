@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 from pkg_test_cases import require_cases
+from test_pkg_mvs import Project, V, run as run_json
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -95,6 +96,45 @@ def check(root, qq, qqc):
     print('PASS existing grants apply to link-only C packages and the shared lock is unchanged', flush=True)
 
 
+def check_shared_snapshot(root, qq, qqc):
+    project = Project(root, qq, qqc)
+    project.select('workspace/first', common=V)
+    workspace = project.app.parent
+    (workspace / 'qq.toml').write_text('[workspace]\nmembers=["first","second"]\n')
+    second = workspace / 'second'
+    second.mkdir()
+    second_doc = second / 'qq.toml'
+    dep = f'[deps]\ncommon="{V}"\n'
+    grant = '[allow-unsafe]\ncommon=["extern"]\n'
+    for doc in project.doc, second_doc:
+        doc.write_text(dep + grant)
+
+    library = project.registry / 'pkgs' / f'common-{V}'
+    with (library / 'qq.toml').open('a') as manifest:
+        manifest.write('[link]\nc_sources=["common.c"]\n')
+    (library / 'common.c').write_text('int common_value(void) { return 7; }\n')
+    lockfile = project.lock = workspace / 'qq.lock'
+    project.sync(common=V)
+    lock = lockfile.read_bytes()
+    vendored = run_json(qq, ['vendor'], workspace, project.config)
+    assert vendored.returncode == 0 and not vendored.stderr, vendored
+
+    project.registry.rename(root / 'offline-registry')
+    project.cache.rename(root / 'offline-cache')
+    settings = dict(project.config, QQ_CACHE=str(root / 'cold-cache'))
+    del settings['QQ_REGISTRY']
+    for allowed in True, False:
+        second_doc.write_text(dep + (grant if allowed else ''))
+        expected = {'ok': True, 'n': 1} if allowed else {'ok': False, 'err': 'link_requires_extern:common'}
+        for tool in qq, qqc:
+            for command in 'pkg-verify', 'vendor':
+                result = run_json(tool, [command], workspace, settings)
+                assert result.returncode == int(not allowed) and not result.stderr, result
+                assert json.loads(result.stdout) == expected, result
+    assert lockfile.read_bytes() == lock and not (root / 'cold-cache').exists()
+    print('PASS workspace verifies one vendored package under each member grant', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--qq', type=Path, default=ROOT / 'bin/qq')
@@ -102,6 +142,8 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='qq-lock-only-link-') as directory:
         check(Path(directory).resolve(), args.qq.resolve(), args.qqc.resolve())
+    with tempfile.TemporaryDirectory(prefix='qq-shared-link-') as directory:
+        check_shared_snapshot(Path(directory).resolve(), args.qq.resolve(), args.qqc.resolve())
 
 
 if __name__ == '__main__':

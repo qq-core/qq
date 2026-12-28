@@ -269,11 +269,12 @@ _cmd_verify(sp *Pool, root str, as_json,vendor bool) int uses io alloc mem state
    else: io.println("ok 0")
    return 0
  fails = 0
+ snapshots = pkg_vendor.new_manifests()
  sb = str.buf_new()
  if as_json: sb.push("{\"bad\":[")
  for i..pkgs.len:
   p = &pkgs[i]; ve = ""
-  if pkg_vendor.verified(sp,root,p.name,p.sha,&ve).len==0:
+  if !snapshots.record(sp,root,p.name,p.sha,&ve):
    if vendor: return _print_err(ve,as_json)
    if as_json:
     if fails > 0: sb.push_byte(',')
@@ -284,7 +285,7 @@ _cmd_verify(sp *Pool, root str, as_json,vendor bool) int uses io alloc mem state
  if fails > 0:
   if as_json { sb.push(f"],\"ok\":false,\"n\":{cnt}}}"); io.println(sb.as_str()) }
   return 1
- if !pkg_link.verify_projects(sp,root,&err): return _print_err(err,as_json)
+ if !pkg_link.verify_projects(sp,root,&err,&snapshots): return _print_err(err,as_json)
  ro = pkg_resolve.resolve_all(sp, root, &policy, &deps, &pkgs, true, true, true, true)
  if !ro.ok: return _print_err(ro.err, as_json)
  if vendor && !pkg_vendor.publish(sp,root,&pkgs,&err): return _print_err(err,as_json)

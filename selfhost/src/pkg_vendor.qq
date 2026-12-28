@@ -1,22 +1,60 @@
 /// A vendor directory stores the same immutable trees as the shared cache.
 
-import pkg_cache.*; import pkg_lock.*; import pool.*
+import pkg_cache.*; import pkg_lock.*; import pkg_manifest; import pool.*
 
-_matches_pin(sp *Pool,dir,name,sha str,err *str) bool uses io alloc mem:
- got=hash_dir(sp,dir,err)
+_matches_pin(sp *Pool,dir,name,sha str,err *str,capture ?*ManifestCapture=none) bool uses io alloc mem:
+ got=hash_dir(sp,dir,err,capture)
  if got.len==0: return false
  if got!=sha { *err=join2(sp,"vendor_drift:",name);return false}
  true
 
-/// A published package must match its pin even when a cache entry also exists.
-pkg verified(sp *Pool,root,name,sha str,err *str,allow_missing bool=false) str uses io alloc mem:
+_vendor_dir(sp *Pool,root,name str,err *str) str uses io alloc mem:
  base=join_raw(sp,root,"vendor")
- if fs.path_kind(base)!=fs.PK_MISSING:
-  if !require_real_dir(sp,base,err): return ""
-  dir=join_raw(sp,base,name)
-  if fs.path_kind(dir)!=fs.PK_MISSING:
-   return if _matches_pin(sp,dir,name,sha,err): dir else: ""
- verified_dir(sp,sha,err,allow_missing)
+ if fs.path_kind(base)==fs.PK_MISSING||!require_real_dir(sp,base,err): return ""
+ dir=join_raw(sp,base,name)
+ if fs.path_kind(dir)==fs.PK_MISSING: "" else: dir
+
+/// A published package must match its pin even when a cache entry also exists.
+pkg verified(sp *Pool,root,name,sha str,err *str,allow_missing bool=false,
+ capture ?*ManifestCapture=none) str uses io alloc mem:
+ dir=_vendor_dir(sp,root,name,err)
+ if (*err).len>0: return ""
+ if dir.len>0: return if _matches_pin(sp,dir,name,sha,err,capture): dir else: ""
+ verified_dir(sp,sha,err,allow_missing,capture)
+
+struct Snapshot: dir,sha,text str
+
+// These manifest bytes belong to one pkg-verify or vendor invocation.
+pkg struct Manifests:
+ index map.StrMap
+ entries Vec<Snapshot>
+ remaining uint
+
+pkg new_manifests() Manifests:
+ Manifests{index=map.str_new() entries=vec.new<Snapshot>() remaining=pkg_manifest.MAX_METADATA_BYTES}
+
+pkg Manifests.record(sp *Pool,root,name,sha str,err *str) bool uses io alloc mem:
+ scratch=pool_new();issue=""
+ capture=ManifestCapture{limit=remaining}
+ dir=verified(&scratch,root,name,sha,&issue,capture=&capture)
+ if dir.len==0 { *err=sp.dup(issue);return false}
+ if text=capture.text:
+  index.set(sp.dup(name),entries.len)
+  entries.push(Snapshot{dir=sp.dup(dir) sha=sp.dup(sha) text=sp.dup(text)})
+  remaining-=text.len
+ true
+
+pkg Manifests.find(sp *Pool,root,name,sha str) (str,?str) uses io alloc mem:
+ i=index.get(name) else: return ("",none)
+ entry=entries[i]
+ if entry.sha!=sha: return ("",none)
+ issue=""
+ dir=_vendor_dir(sp,root,name,&issue)
+ if issue.len>0: return ("",none)
+ if dir.len==0: dir=pinned_dir(sp,sha,&issue)
+ if dir!=entry.dir||!require_real_dir(sp,dir,&issue): return ("",none)
+ text ?str=entry.text
+ (dir,text)
 
 /// Stage each missing tree next to its destination and check the copied bytes.
 pkg publish(sp *Pool,root str,pins const *Vec<LockedPkg>,err *str) bool uses io alloc mem:
