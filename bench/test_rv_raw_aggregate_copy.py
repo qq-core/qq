@@ -14,6 +14,28 @@ ROOT = Path(__file__).resolve().parents[1]
 SIZES = (1, 2, 3, 4, 7, 8, 15, 16, 23, 24, 25, 31, 32)
 
 
+CHECKED_INDEX = """
+struct Triple: a,b,c byte
+packed struct Row: head byte, nums [2]uint, tail byte
+packed struct Result: head byte, num ?uint, tail byte
+
+pick(p const *Row,items const []Triple,i uint) bool:
+ r=Result{23,p.nums?[i],29}
+ if r.head!=23 || r.tail!=29: return false
+ t=items?[i]
+ if i>=2: return r.num==none && t==none
+ v=t ?? Triple{0,0,0}
+ (r.num ?? 0)==42 && v.a==4 && v.b==5 && v.c==6
+
+main() int:
+ row=Row{17,[13,42],19}
+ a=[Triple{1,2,3},Triple{4,5,6}]
+ if !(pick(&row,a[..],1) && pick(&row,a[..],2) && pick(&row,a[..],4294967297)): return 1
+ if row.head!=17 || row.tail!=19: return 2
+ 7
+"""
+
+
 def program():
     cases = ["payload(row, i uint) byte: (row * 53 + i * 29 + 17) as byte\n"]
     for n in SIZES:
@@ -178,6 +200,8 @@ check_large_zero():
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("This test requires assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
@@ -207,17 +231,27 @@ def main():
                     f"RV{bits} {profile} passed {len(SIZES) * 64} aligned-access copy checks, "
                     "misaligned packed fields, optional-sret clears, overlap, local aggregates and zeroing"
                 )
-        for flags in ([], ["--release"]):
-            profile = "release" if flags else "dev"
-            image = directory / f"rv64-linux-{profile}"
-            receipt = image.with_suffix(".json")
-            subprocess.run([args.qq.resolve(), "build", *flags, "-t", "riscv64-linux",
-                            "--verify-output", "--receipt", str(receipt), "-o", image, source],
-                           check=True, timeout=45, env=env)
-            proof = json.loads(receipt.read_text(encoding="utf-8"))
-            assert proof["backend_verified"] and proof["artifact_bytes"] == image.stat().st_size
-            assert run_elf_rv64(image) == (7, b"", b"")
-            print(f"RV64 Linux {profile} passed overlapping aggregate BI_STORE and live-argument checks")
+        checked_source = directory / "checked-index.qq"
+        checked_source.write_text(CHECKED_INDEX, encoding="utf-8")
+        for case, qq_source, align in (
+            ("copy", source, {}),
+            ("checked-index", checked_source, dict(aligned_reads=True, aligned_writes=True)),
+        ):
+            for flags in ([], ["--release"]):
+                profile = "release" if flags else "dev"
+                image = directory / f"rv64-linux-{profile}-{case}"
+                receipt = image.with_suffix(".json")
+                subprocess.run([args.qq.resolve(), "build", *flags, "-t", "riscv64-linux",
+                                "--verify-output", "--receipt", str(receipt), "-o", image, qq_source],
+                               check=True, timeout=45, env=env)
+                proof = json.loads(receipt.read_text(encoding="utf-8"))
+                if not proof["backend_verified"] or proof["artifact_bytes"] != image.stat().st_size:
+                    raise AssertionError(f"{image.name}: invalid backend verification receipt")
+                result = run_elf_rv64(image, **align)
+                if result != (7, b"", b""):
+                    raise AssertionError(f"{image.name}: unexpected execution result {result!r}")
+                print(f"RV64 Linux {profile} passed {case}")
+
 
 
 if __name__ == "__main__":

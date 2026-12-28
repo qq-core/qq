@@ -48,8 +48,10 @@ pkg emit_chk_idx(g *RGen, ex Expr, ty, dst uint) uses alloc mem:
  if bty.kind == K_ARRAY: g.a.li(T1, bty.b) else: ld_w_fp(g, T1, ls)
  skip = g.a.b_fwd(BR_GEU, A0, T1)
  ld_w_fp(g, T0, ps)
- esz = g.sm.ty_size(g.sm.unwrap_opt(ty)); emit_scale_add(&g.a, A0, T0, esz)
- fp_addr(g, T1, d); emit_copy(g, T1, A0, esz)
+ elem=g.sm.unwrap_opt(ty);esz=g.sm.ty_size(elem);emit_scale_add(&g.a,A0,T0,esz)
+ // An array index can advance by an odd stride. A slice points at separate storage.
+ offsets=if g.is_raw: 1 elif bty.kind==K_ARRAY: rv_inline_copy.place_offsets(g,ex.a,d|esz) else: d|g.sm.ty_align(elem)
+ fp_addr(g,T1,d);emit_copy(g,T1,A0,esz,offsets)
  g.a.li(T0, 1); fp_addr(g, T1, d); g.a.store_sz(T0, T1, esz as int, 1)
  if high != NO: g.a.patch_j_here(high)
  g.a.patch_j_here(skip); fp_addr(g, A0, d)
