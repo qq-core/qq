@@ -9,11 +9,11 @@ export QQ_BIN="$PWD/bin/qq"
 python3 -B bench/apps/run.py
 ```
 
-The runner uses `qq build --release`. It defaults to `bin/qq`. To reproduce the [published run](https://qq-lang.com/benchmarks/#method) on the recorded Linux host, use `GOTOOLCHAIN=go1.27.5 taskset -c 13 python3 -B bench/apps/run.py --runs 12 --rss --json`. Pick an available CPU on another host.
-
-Add `--json` for raw samples or `--only terrain` to run a single task. The other choices are `reports`, `stacks` and `links`.
+Use `--only terrain` to run a single task. The other choices are `reports`, `stacks` and `links`. For a quick check, try `--runs 1`. The current runner prints a comparison table only for complete blocks of 12 rounds. Add `--comparison` to reject a partial block before building.
 
 For peak resident memory on Linux, add `--rss` with GNU time installed. After timing, the runner starts each program once more under `time -f %M` and checks its output. Each reading comes from a separate process, so earlier children and the Python driver’s heap stay out of the peak. The unit is KiB.
+
+To repeat the [published run](https://qq-lang.com/benchmarks/#method), use the programs, runner and compiler from [qq 0.8.19 at `7edf94e`](https://github.com/qq-core/qq/tree/7edf94e51828426922f9b30fe16fcd9cbfa070f1). The programs and build flags have changed since then. On the recorded Linux host we ran `GOTOOLCHAIN=go1.27.5 taskset -c 13 python3 -B bench/apps/run.py --runs 12 --rss --json`. Pick an available CPU on another Linux host.
 
 ## Workloads
 
@@ -26,21 +26,25 @@ For peak resident memory on Linux, add `--rss` with GNU time installed. After ti
 
 ## What counts
 
-The runner builds each executable once. It runs `qq build --release --receipt qq.json source.qq -o qq` with the paths for each job. On Linux the default target is `native` with Clang at `-O3`. Rust uses `rustc --edition=2024 -F unsafe-code -O` and Go uses `go build -trimpath`. Rust’s `--remap-path-prefix` and Go’s `-trimpath` keep the checkout path out of the executable. Python uses the interpreter running the script. Each sample starts a fresh process. The clock includes startup, file input, computation, output through a pipe and exit. It excludes builds, fixture generation and output comparison.
+The runner builds each executable once. It runs `qq build --release --receipt qq.json source.qq -o qq` with the paths for each job. On Linux the default target is `native` with Clang at `-O3`. Rust uses `rustc --edition=2024 -C opt-level=3` and Go uses `go build -trimpath`. Rust’s `--remap-path-prefix` and Go’s `-trimpath` keep the checkout path out of the executable. Python uses the interpreter running the script.
+
+Each sample starts a fresh process. The clock includes startup, file input, computation, output through a pipe and exit. It excludes builds, fixture generation and output comparison.
 
 After one warmup per program we time 12 rounds by default. Each program runs once in every position per block of four rounds. Counting the transition from the last warmup run, each program follows every other program four times across the 12 rounds.
 
-The table shows median wall time. `--json` includes the order, times in nanoseconds, tool versions and SHA-256 digests. Compare the spread when times are close.
+The table shows median wall time. Compare the spread when times are close. Use `--json` for the order, times in nanoseconds, tool versions and SHA-256 digests. The current runner records the build commands in `build_argv` and the Go settings it overrides in `go_environment`.
 
 The runner checks each qq file with `qq safety --json`. We require zero application trust blocks, `uses mem` declarations, external functions, ownership errors and possible leaks. The runner checks `root_extern` for external declarations in the application. With an older compiler that omits this field, it requires zero across the whole import graph. The library can use `trust` internally. The JSON records the compiler digest, the source and executable digests and the executable size. Each program’s `sha256` covers the exact source file. The qq build receipt supplies `qq_source_sha256`, which also covers imported files. The runner checks the executable digest and size against the receipt. For Python the executable is the interpreter.
 
-In `reports` and `stacks`, qq uses `map.new` with OS-seeded SipHash-1-3 for string keys. Rust uses its default `HashMap`. In the request report, qq sorts latency values with a radix hybrid and Rust uses `sort_unstable`. Both sort stack paths in byte order.
+In `reports` and `stacks`, qq uses `map.new` with OS-seeded SipHash-1-3 for string keys. Rust uses its default `HashMap`. All four programs sort stack paths in byte order.
+
+The request report sorts latencies before it reads the percentiles. qq uses a radix hybrid. Rust uses `sort_unstable`, Go uses `slices.Sort` and Python uses `list.sort`. The times cover the whole program.
 
 Compare each job separately. Treat HTML as a check of these extractors on a fixed input. The HTML programs include URL and loopback code even though this run only reads a file. qq uses [std/html](../../std/html.qq) and `std/http`. Python uses `html.parser`. Go scans tags and uses `net/http`. Rust uses no external crates, so the file includes a tag scanner, JSON escaping and HTTP over TCP. Library source is outside the counts.
 
 For token counts, install Node.js and `js-tiktoken`. Set `QQ_TIKTOKEN_PATH` to the package directory if it’s outside this checkout’s `node_modules/`.
 
-The terminal shows whole-file counts, including comments, blank lines and both tests in `links.qq`. The JSON report splits `o200k_base` counts into `prod_o200k` and `test_o200k`. For the [README table](../../README.md#how-fast-is-qq), sum `qq_pretty_prod_o200k` for qq and `prod_o200k` for each other language across `reports`, `stacks` and `terrain`. This counts qq after `qq fmt --pretty` and the others as checked in. We compile the original files in every case. For prompts and retries, see [source cost per verified solution](../README.md#source-cost-per-verified-solution).
+The terminal shows whole-file counts, including comments, blank lines and both tests in `links.qq`. The JSON report splits `o200k_base` counts into `prod_o200k` and `test_o200k`. For the [README table](../../README.md#how-fast-is-qq), use the published revision above. Sum `qq_pretty_prod_o200k` for qq and `prod_o200k` for each other language across `reports`, `stacks` and `terrain`. This counts qq after `qq fmt --pretty` and the others as checked in. We compile the original files in every case. For prompts and retries, see [source cost per verified solution](../README.md#source-cost-per-verified-solution).
 
 ## Separate runners
 
