@@ -32,14 +32,22 @@ pkg enter_iteration(w *LowerWalk,sid,body,done uint,cond Lowered,seed,range_hi u
  st=w.sm.ctx.stmts[sid]
  if st.kind==SK_WHILE: test_branch(w,sid,st.a,cond,body,done,stmt=true)
  else:
+  ty=if st.kind==SK_FOR_ITER&&st.a<w.sm.einfo.len: w.sm.einfo[st.a].ty else: NO
+  empty=ty<w.sm.tys.len&&w.sm.tys[ty].kind==K_ARRAY&&w.sm.tys[ty].b==0
+  if empty:
+   // Finish source cleanup before lowering the unreachable item step and body.
+   flush_temp_drops(w,st.file,st.line,st.col)
+   stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,NO,NO,0,done,done,0)
+   w.block=body
   cond.place=mk_temp(w)
   stmt_op(w,SC_CALL,if st.kind==SK_FOR_RANGE: 5 else: 4,sid,cond.place,seed,NO,range_hi,0,0,0)
-  enter=if empty_range(w.sm,sid)??false: done else: body
-  lid=if sid<w.sm.sinfo.len: w.sm.sinfo[sid].var_id else: NO
-  exclusive=st.kind==SK_FOR_RANGE&&!st.flag&&st.f==0&&enter!=done&&lid!=NO
-  if exclusive&&w.sm.ctx.exprs[st.b].kind in EK_INT,EK_IDENT,EK_FIELD:
-   record_op(w,SC_EXIT,SC_BRANCH,st.b,st.file,st.line,st.col,0,NO,cond.place,NO,lid,enter,done,SC_RANGE_GUARD)
-  else: stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,cond.place,NO,0,enter,done,0)
+  if !empty:
+   enter=if empty_range(w.sm,sid)??false: done else: body
+   lid=if sid<w.sm.sinfo.len: w.sm.sinfo[sid].var_id else: NO
+   exclusive=st.kind==SK_FOR_RANGE&&!st.flag&&st.f==0&&enter!=done&&lid!=NO
+   if exclusive&&w.sm.ctx.exprs[st.b].kind in EK_INT,EK_IDENT,EK_FIELD:
+    record_op(w,SC_EXIT,SC_BRANCH,st.b,st.file,st.line,st.col,0,NO,cond.place,NO,lid,enter,done,SC_RANGE_GUARD)
+   else: stmt_op(w,SC_EXIT,SC_BRANCH,sid,NO,cond.place,NO,0,enter,done,0)
  w.block=body
  if st.kind==SK_WHILE&&st.flag&&sid<w.sm.sinfo.len:
   si=w.sm.sinfo[sid]

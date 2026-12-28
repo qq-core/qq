@@ -52,6 +52,14 @@ impl<'a> Walker<'a> {
         };
         let index = if let Loop::Range(_, _, name, _) = kind { self.bind(name) } else { SC_NO };
         if !paired { self.invariants(invs); }
+        let empty_iter = matches!(self.stmt_ref(sid).0, Stmt::ForIter { iter, .. }
+            if matches!(self.c.types.get(self.c.ty_of(*iter)), Ty::Array { len: 0, .. }));
+        if empty_iter {
+            // Finish source cleanup before lowering the unreachable item step and body.
+            self.flush(span, SC_NO);
+            self.stmt_op(sid, jump(done, done));
+            self.block = body_bb;
+        }
         let cond = match kind {
             Loop::While(e, bind) => self.optional_value(e, bind.is_some()),
             Loop::Range(..) | Loop::Iter(..) => {
@@ -67,7 +75,7 @@ impl<'a> Walker<'a> {
         };
         if let Loop::While(e, _) = kind {
             self.stmt_op(sid, cond.guard(e, body_bb, done));
-        } else {
+        } else if !empty_iter {
             let enter = if self.empty_range(sid) { done } else { body_bb };
             let mut edge = jump(enter, done).data(SC_NO, cond.place, SC_NO);
             if enter != done && invs.is_empty()

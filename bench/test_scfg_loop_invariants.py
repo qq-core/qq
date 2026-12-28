@@ -144,6 +144,85 @@ check() uses state:
 
     yield "named", "const END uint=0\n" + prefix + " for i..END if true inv Temp{1}.n==1: break\n _=*p\n", []
     yield from constant_guards()
+    yield from fixed_array_iteration()
+
+
+def fixed_array_iteration():
+    # Element count controls reachability even when every element takes zero bytes.
+    escape = """{prefix}f(p *uint, items {array}) *uint:
+ n=1
+ for _ in items: return &n
+ p
+"""
+    for name, prefix, array, expected in (
+        ("empty_array", "", "uint[0]", []),
+        ("one_element", "", "uint[1]", [("E122", 3, 18)]),
+        ("slice", "", "const []uint", [("E122", 3, 18)]),
+        ("zero_byte_elements", "struct Zero: empty byte[0]\n", "Zero[2]", [("E122", 4, 18)]),
+    ):
+        yield name, escape.format(prefix=prefix, array=array), expected
+
+    body = """mut visits=0
+visit() bool uses state:
+ visits+=1
+ true
+f(items uint[0]) uint uses state:
+ p=&visits
+ for _ in items{tail}
+ *p
+"""
+    yield "empty_array_body", body.format(tail=": visits+=1"), []
+    yield "empty_array_filter_and_invariant", body.format(tail=" if visit() inv visit(): break"), []
+
+    yield "empty_array_owning_item", """struct Temp: n uint
+Temp.close(): _=n
+f(items Temp[0]):
+ for it in items: _=it.n
+""", [("E123", 4, 2)]
+
+    yield "empty_array_source_read", """f():
+ a uint[0]
+ b uint[0]
+ p=&a
+ a=b
+ for _ in *p: break
+""", [("E130", 6, 12)]
+
+    yield "empty_array_source_effect", """mut visits=0
+items(n uint) uint[0] uses state:
+ visits+=n
+ out uint[0]
+ out
+f() uint uses state:
+ p=&visits
+ for _ in items(1): return 0
+ *p
+""", [("E130", 9, 3)]
+
+    yield "empty_array_source_field_cleanup", """struct Temp: amount uint, items uint[0]
+mut visits=0
+Temp.close() uses state: visits+=amount
+source() Temp:
+ z uint[0]
+ Temp{amount=3 items=z}
+f() uint uses state:
+ p=&visits
+ for _ in source().items: break
+ *p
+""", [("E130", 10, 3)]
+
+    yield "empty_array_source_scalar_cleanup", """struct Temp: amount uint
+mut visits=0
+Temp.close() uses state: visits+=amount
+source(amount uint) uint[0]:
+ _=amount
+ z uint[0]
+ z
+f() uint uses state:
+ p=&visits
+ for _ in source(Temp{3}.amount): break
+ *p
+""", [("E130", 11, 3)]
 
 
 def main():
