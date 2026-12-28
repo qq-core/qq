@@ -1,0 +1,43 @@
+/// Buffered TLS 1.3 requires the server credentials and a client pin.
+
+import std/ed25519
+import std/tls13
+
+_missing_buffered_key(sh str,client *tls13.ClientHand) bool uses alloc:
+ _=client.finish(sh) catch:
+  badlen: return true
+  _: return false
+ false
+
+test "buffered TLS rejects missing credentials and a wrong server pin":
+ seed byte[32];pk byte[32];ed25519.pk_from_seed(seed[..],pk[..])?
+ other_seed byte[32];other_seed[0]=1
+ wrong_pk byte[32];ed25519.pk_from_seed(other_seed[..],wrong_pk[..])?
+ use client=tls13.client_new("pinned.example",tls13.GROUP_X25519)
+ use server=tls13.server_new()
+ use ch=client.start()?
+ rejected=false
+ _=server.accept(ch.as_str()) !badlen: rejected=true
+ assert(rejected&&server.state==tls13.STATE_FAILED)
+ use good_server=tls13.server_new()
+ use flight=good_server.accept(ch.as_str(),seed[..] as str,pk[..] as str)?
+ assert(_missing_buffered_key(flight.as_str(),&client)&&client.state==tls13.STATE_FAILED)
+ use next_client=tls13.client_new("pinned.example",tls13.GROUP_X25519)
+ use next_server=tls13.server_new()
+ use next_ch=next_client.start()?
+ use next_flight=next_server.accept(next_ch.as_str(),seed[..] as str,pk[..] as str)?
+ wrong=false
+ _=next_client.finish(next_flight.as_str(),wrong_pk[..] as str) !badcert: wrong=true
+ assert(wrong&&next_client.state==tls13.STATE_FAILED)
+ assert(next_client.app_r.key_len==0&&next_client.app_w.key_len==0)
+
+test "buffered TLS rejects a public key that does not match its seed":
+ seed byte[32];pk byte[32];ed25519.pk_from_seed(seed[..],pk[..])?
+ other_seed byte[32];other_seed[0]=1
+ use client=tls13.client_new("pinned.example",tls13.GROUP_X25519)
+ use server=tls13.server_new()
+ use hello=client.start()?
+ rejected=false
+ _=server.accept(hello.as_str(),other_seed[..] as str,pk[..] as str) !badlen: rejected=true
+ assert(rejected&&server.state==tls13.STATE_FAILED)
+ assert(server.app_r.key_len==0&&server.app_w.key_len==0)

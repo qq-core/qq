@@ -1,0 +1,72 @@
+/// Owns bounded decrypted handshake fragments until they are consumed.
+
+import std/crypto
+import std/mem
+import std/str
+
+pkg struct Plain: data str.Buf
+
+// Size from the remaining wire length or the caller's smaller protocol limit.
+pkg with_cap(cap uint) Plain uses alloc: Plain{data=str.buf_with_cap(cap)}
+
+pkg Plain.len() uint: data.len
+pkg Plain.as_str() str: data.as_str()
+
+pkg Plain.push(part str) uses alloc:
+ // A new allocation would release a copy of the plaintext.
+ assert(data.len<=data.cap&&part.len<=data.cap-data.len)
+ data.push(part)
+
+// On growth, release the old allocation only after clearing its live bytes.
+pkg Plain.push_growing(part str,limit uint) uses alloc:
+ assert(data.len<=limit&&part.len<=limit-data.len)
+ need=data.len+part.len
+ if need>data.cap:
+  cap=if data.cap>limit/2: limit else: data.cap*2
+  cap max=64;cap min=limit;cap max=need
+  use next=str.buf_with_cap(cap)
+  next.push(data.as_str())
+  use previous=Plain{data=mem.replace(&data,next.take())}
+ push(part)
+
+_discard(data []byte,n uint) uint:
+ assert(n<=data.len)
+ if n==0: return data.len
+ keep=data.len-n
+ for i..keep: data[i]=data[n+i]
+ crypto.ct_zero_slice(data[keep..])
+ keep
+
+pkg Plain.discard(n uint):
+ keep=_discard(data[..],n)
+ data.truncate(keep)
+
+pkg Plain.close() uses alloc:
+ crypto.ct_zero_slice(data[..])
+ data.close()
+
+// An error may occur after the record layer starts writing its output.
+pkg clear_record_scratch(out []byte,ciphertext_len,tag_len,limit uint):
+ if ciphertext_len<=tag_len||ciphertext_len>limit: return
+ n=ciphertext_len-tag_len
+ n min=out.len
+ crypto.ct_zero_slice(out[..n])
+
+test "handshake fragment compaction wipes retired bytes before truncating":
+ for cut in [0,1,4,5]:
+  wire byte[5]=[1,2,3,4,5]
+  keep=_discard(wire[..],cut)
+  assert(keep==5-cut)
+  for i..keep: assert(wire[i]==(i+cut+1) as byte)
+  for i in keep..wire.len: assert(wire[i]==0)
+
+test "growing handshake fragments retain bytes and the exact capacity limit":
+ use flight=with_cap(7)
+ flight.push("1234567")
+ flight.discard(2)
+ flight.push_growing("abcdef",17)
+ assert(flight.data.cap==17&&flight.as_str()=="34567abcdef")
+ flight.push_growing("ABCDEF",17)
+ assert(flight.data.cap==17&&flight.as_str()=="34567abcdefABCDEF")
+ flight.discard(17)
+ assert(flight.len()==0&&flight.data.cap==17)

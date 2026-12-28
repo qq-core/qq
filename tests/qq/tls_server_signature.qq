@@ -42,5 +42,3 @@ test "authenticated TLS server selects a signature scheme from the client offer"
  assert(_accepts(supported.as_str(),seed[..] as str,pk[..] as str)?)
  assert(!_accepts(unsupported.as_str(),seed[..] as str,pk[..] as str)?)
  assert(!_accepts(absent.as_str(),seed[..] as str,pk[..] as str)?)
- assert(_accepts(unsupported.as_str(),"","")?)
- assert(_accepts(absent.as_str(),"","")?)

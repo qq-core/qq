@@ -1,0 +1,62 @@
+import std/bytes: read_u16_be
+import std/crypto
+import std/ed25519
+import std/str
+import std/tls13
+
+_fragment(tx *tls13.TrafficState,part str,out *str.Buf)!badlen|seqovf uses alloc:
+ wire byte[128]
+ n=tls13.encrypt_record_str(tx,tls13.CT_HANDSHAKE,part,wire[..])?
+ out.push(wire[..n] as str)
+
+_server_fragments(server *tls13.ServerHand,sh str) str.Buf!badlen|badrec|badtag|seqovf uses alloc:
+ first=5+read_u16_be(sh,3)
+ use reader=tls13.traffic_state(server.ks.server_hs_secret[..] as str)?
+ use writer=tls13.traffic_state(server.ks.server_hs_secret[..] as str)?
+ message byte[256]
+ defer crypto.ct_zero_slice(message[..])
+ kind,n=tls13.decrypt_record_str(&reader,sh[first..],message[..])?
+ assert(kind==tls13.CT_HANDSHAKE&&n==159)
+ use fragments=str.buf_from(sh[..first])
+ _fragment(&writer,message[..2] as str,&fragments)?
+ _fragment(&writer,message[2..53] as str,&fragments)?
+ _fragment(&writer,message[53..109] as str,&fragments)?
+ _fragment(&writer,message[109..n] as str,&fragments)?
+ fragments.take()
+
+test "fragmented pinned TLS handshakes preserve both transcripts":
+ seed byte[32];pk byte[32];ed25519.pk_from_seed(seed[..],pk[..])?
+ for group in [tls13.GROUP_X25519,tls13.GROUP_X25519_MLKEM768]:
+  use client=tls13.client_new("fragment.example",group)
+  use server=tls13.server_new()
+  use ch=client.start()?
+  use sh=server.accept(ch.as_str(),seed[..] as str,pk[..] as str)?
+  use fragments=_server_fragments(&server,sh.as_str())?
+  use cf=client.finish(fragments.as_str(),pk[..] as str)?
+  use reader=tls13.traffic_state(client.ks.client_hs_secret[..] as str)?
+  use writer=tls13.traffic_state(client.ks.client_hs_secret[..] as str)?
+  message byte[64]
+  defer crypto.ct_zero_slice(message[..])
+  kind,n=tls13.decrypt_record_str(&reader,cf.as_str(),message[..])?
+  assert(kind==tls13.CT_HANDSHAKE&&n==36)
+  fragments.clear()
+  _fragment(&writer,message[..17] as str,&fragments)?
+  _fragment(&writer,message[17..n] as str,&fragments)?
+  server.finish(fragments.as_str())?
+  client_hash byte[32];server_hash byte[32]
+  client.tr.hash(client_hash[..])?
+  server.tr.hash(server_hash[..])?
+  assert(client.state==2&&server.state==2)
+  assert(crypto.ct_eq_str(client_hash[..] as str,server_hash[..] as str))
+
+test "a failed protected fragment leaves the pinned handshake failed":
+ seed byte[32];pk byte[32];ed25519.pk_from_seed(seed[..],pk[..])?
+ use client=tls13.client_new("fragment.example",tls13.GROUP_X25519)
+ use server=tls13.server_new()
+ use ch=client.start()?
+ use sh=server.accept(ch.as_str(),seed[..] as str,pk[..] as str)?
+ use fragments=_server_fragments(&server,sh.as_str())?
+ fragments[fragments.len-1]^=1
+ bad_tag=false
+ use failed=client.finish(fragments.as_str(),pk[..] as str) catch {badtag: {bad_tag=true;str.buf_new()} _: str.buf_new()}
+ assert(bad_tag&&failed.len==0&&client.state==tls13.STATE_FAILED&&client.hs_r.seq==3)

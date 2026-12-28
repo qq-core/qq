@@ -34,15 +34,6 @@ test "tls_net loopback TCP X25519 authentication, badcert rejection, and EOF":
   _: TlsStream{conn=net.TcpStream{fd=-1} closed=true}
  }
  assert(rej_pk)
- // A server flight without a certificate must fail with `badcert`.
- c3=net.connect("127.0.0.1",port)?;s3=ln.accept()?
- ch3=client_start(&c3,"down.local",tls13.GROUP_X25519)?
- _sh3=server_start(&s3,"","",0)?;rej_down=false
- _=client_finish(c3,&ch3,pk[..] as str) catch {
-  badcert: {rej_down=true;TlsStream{conn=net.TcpStream{fd=-1} closed=true}}
-  _: TlsStream{conn=net.TcpStream{fd=-1} closed=true}
- }
- assert(rej_down)
  c4=net.connect("127.0.0.1",port)?;s4=ln.accept()?
  ch4=client_start(&c4,"eof.local",tls13.GROUP_X25519)?
  sh4=server_start(&s4,seed[..] as str,pk[..] as str,0)?
@@ -65,6 +56,18 @@ test "tls_net user_canceled before ServerHello":
  seed byte[32];pk byte[32];ed25519.pk_from_seed(seed[..],pk[..])?
  _=client_finish(c,&ch,pk[..] as str) !eof: got=true
  s.close();ln.close();assert(got)
+
+test "TLS TCP servers reject incomplete credentials before peer I/O":
+ key byte[32]
+ for i..3:
+  seed=if i==1: key[..] as str else: ""
+  pk=if i==2: key[..] as str else: ""
+  use sock=net.TcpStream{fd=-1}
+  start=false
+  _=server_start_timeout(&sock,seed,pk,tls13.GROUP_X25519,50) !badlen: start=true !_: start=false
+  accepted=false
+  _=accept_timeout(net.TcpStream{fd=-1},seed,pk,50) !badlen: accepted=true !_: accepted=false
+  assert(start&&accepted)
 
 test "TLS pinned clients reject invalid pin lengths before peer I/O":
  use ln=net.listen("127.0.0.1",0)?

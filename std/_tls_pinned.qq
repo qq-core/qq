@@ -2,15 +2,23 @@
 
 import std/_tls_cv as cv
 import std/bytes: read_u16_be,read_u24_be
+import std/crypto
 import std/ed25519
 import std/tls
 import std/tls_hs
 
 const HS_CERTIFICATE byte=0x0b
 const HS_CERT_VERIFY byte=0x0f
-const SIG_ED25519 half=cv.ED25519
+pkg const SIG_ED25519 half=cv.ED25519
 pkg const CERT_HS_BYTES=45
 pkg const CV_HS_BYTES=72
+
+pkg valid_key_lengths(seed,pk str) bool: seed.len==ed25519.SEED_BYTES&&pk.len==ed25519.PK_BYTES
+
+pkg offers_ed25519(schemes const []half) bool:
+ for scheme in schemes:
+  if scheme==SIG_ED25519: return true
+ false
 
 pkg cert_verify_input(tr_hash str,out []byte)!badlen:
  if tr_hash.len!=32&&tr_hash.len!=48||out.len!=98+tr_hash.len: fail badlen
@@ -31,9 +39,13 @@ pkg encode_cert(pk str,out []byte)!badlen:
 // Parses an RFC 8446 §4.4.2 `Certificate` handshake and returns its 32-byte Ed25519 public key.
 pkg parse_cert_pk(msg str) str!badcert: tls_hs.parse_cert_pk(msg) else badcert
 
+pkg verify_certificate(msg,pk str)!badcert:
+ peer=parse_cert_pk(msg)?
+ if !crypto.ct_eq_str(peer,pk): fail badcert
+
 // Signs `tr_hash` per RFC 8446 §4.4.3 and encodes a 72-byte Ed25519 `CertificateVerify` handshake.
 pkg encode_cert_verify(seed,pk,tr_hash str,out []byte)!badlen:
- if (seed.len!=ed25519.SEED_BYTES||pk.len!=ed25519.PK_BYTES||
+ if (!valid_key_lengths(seed,pk)||
   tr_hash.len!=32&&tr_hash.len!=48||out.len!=CV_HS_BYTES): fail badlen
  inp byte[146];cert_verify_input(tr_hash,inp[..98+tr_hash.len])?
  sig byte[64];ed25519.sign(seed,pk,inp[..98+tr_hash.len],sig[..])?

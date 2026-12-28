@@ -68,21 +68,22 @@ test "TLS 1.3 #67 multi-record and >16380B fragmented handshake parsing and hand
  assert(tls.parse_cert_list(frag_cert.as_str(), true)? == 1)
  // Bare >16380B Certificate handshake message also parses cleanly.
  assert(tls.parse_cert_list(cert_body.as_str(), true)? == 1)
+ seed byte[32];pk byte[32];ed25519.keygen(seed[..],pk[..])?
+ seed_str=seed[..] as str;pk_str=pk[..] as str
  // 4. Full TLS 1.3 handshake with fragmented ClientHello, ServerHello, and encrypted Finished.
  c = tls13.client_new("frag13.example", tls13.GROUP_X25519)
  s = tls13.server_new()
  ch_w = c.start()?
  frag_ch_w = _split_hs_records(ch_w.as_str()[5..], 17)
- sh_flight = s.accept(frag_ch_w.as_str())?
+ sh_flight=s.accept(frag_ch_w.as_str(),seed_str,pk_str)?
  sh_rl = read_u16_be(sh_flight.as_str(), 3)
  frag_flight = _split_hs_records(sh_flight.as_str()[5..5 + sh_rl], 19)
  frag_flight.push(sh_flight.as_str()[5 + sh_rl..])
- cf_w = c.finish(frag_flight.as_str())?
+ cf_w=c.finish(frag_flight.as_str(),pk_str)?
  s.finish(cf_w.as_str())?
  assert(c.state == 2 && s.state == 2)
  // 5. Loopback TCP tls_net handshake with fragmented ClientHello, ServerHello, and encrypted Finished.
  ln = net.listen("127.0.0.1", 0)?; port = ln.port()?
- seed byte[32]; pk byte[32]; ed25519.keygen(seed[..], pk[..])?
  c_tcp = net.connect("127.0.0.1", port)?; s_tcp = ln.accept()?
  cfg2=tls.default_config("netfrag.local")
  sigs2 half[1]=[tls_net.SIG_ED25519]
@@ -119,8 +120,8 @@ test "TLS 1.3 #67 multi-record and >16380B fragmented handshake parsing and hand
  c5 = tls13.client_new("fragfin.example", tls13.GROUP_X25519)
  s5 = tls13.server_new()
  ch5 = c5.start()?
- sh5 = s5.accept(ch5.as_str())?
- cf5 = c5.finish(sh5.as_str())?
+ sh5=s5.accept(ch5.as_str(),seed_str,pk_str)?
+ cf5=c5.finish(sh5.as_str(),pk_str)?
  // Re-encrypt client Finished split into two handshake records (20B + 16B).
  c5_dec byte[64]
  s5_r_copy = s5.hs_r
@@ -138,7 +139,7 @@ test "TLS 1.3 #67 multi-record and >16380B fragmented handshake parsing and hand
  c6 = tls13.client_new("alpnrej.example", tls13.GROUP_X25519)
  s6 = tls13.server_new()
  ch6 = c6.start()?
- sh6 = s6.accept(ch6.as_str())?
+ sh6=s6.accept(ch6.as_str(),seed_str,pk_str)?
  sh6_rl = read_u16_be(sh6.as_str(), 3)
  // Replace encrypted flight with EncryptedExtensions carrying unoffered ALPN "h2" + valid Finished.
  bad_ee = "\x08\x00\x00\x0b\x00\x09\x00\x10\x00\x05\x00\x03\x02h2"
@@ -153,7 +154,7 @@ test "TLS 1.3 #67 multi-record and >16380B fragmented handshake parsing and hand
  bad_flight = str.buf_with_cap(5 + sh6_rl + e6n)
  bad_flight.push(sh6.as_str()[..5 + sh6_rl]); bad_flight.push(e6[..e6n] as str)
  got_alpn_rej = false
- _ = c6.finish(bad_flight.as_str()) !badtls { got_alpn_rej = true; str.buf_new() } !_ { str.buf_new() }
+ _=c6.finish(bad_flight.as_str(),pk_str) !badtls {got_alpn_rej=true;str.buf_new()} !_ {str.buf_new()}
  assert(got_alpn_rej)
 
 test "TLS 1.3 #68 duplicate extensions and unoffered ALPN rejected in ee_ok":
@@ -222,12 +223,16 @@ test "TLS 1.3 #78 server key-share selection verifies group was offered in ch.gr
  es half[5] = [tls.EXT_SNI, tls.EXT_GROUPS, tls.EXT_SIG_ALGS, tls.EXT_SUP_VERS, tls.EXT_KEY_SHARE]
  cfg.set_versions(vs[..]); cfg.set_ciphers(cs[..]); cfg.set_groups(gs_only_p256[..]); cfg.set_key_shares(ks_x25519[..]); cfg.set_ext_order(es[..])
  rnd byte[32]; sid byte[32]; dk byte[32]; pk byte[32]
+ sigs half[1]=[tls_net.SIG_ED25519]
+ cfg.set_sig_algs(sigs[..])
+ seed byte[32];pin byte[32]
+ ed25519.pk_from_seed(seed[..],pin[..])?
  x25519.x25519_keygen(dk[..], pk[..])?
  ch_bad = tls.encode_client_hello(&cfg, rnd[..], sid[..], pk[..])?
  // 1. tls13.ServerHand.accept must reject unoffered key_share group.
  srv = tls13.server_new()
  rej13 = false
- _ = srv.accept(ch_bad.as_str()) !badtls { rej13 = true; str.buf_new() } !_ { str.buf_new() }
+ _=srv.accept(ch_bad.as_str(),seed[..] as str,pin[..] as str) !badtls: rej13=true
  assert(rej13)
  // 2. tls_net.server_start (both want_group=0 and want_group=X25519) must reject unoffered key_share group.
  ln = net.listen("127.0.0.1", 0)?; port = ln.port()?
@@ -235,7 +240,7 @@ test "TLS 1.3 #78 server key-share selection verifies group was offered in ch.gr
   c = net.connect("127.0.0.1", port)?; s = ln.accept()?
   _ = c.write_str(ch_bad.as_str())?
   rej_net = false
-  _ = tls_net.server_start(&s, "", "", wg) !badtls { rej_net = true; tls_net.ServerHandshake{tr=tls13.transcript_new()} } !_ { tls_net.ServerHandshake{tr=tls13.transcript_new()} }
+  _=tls_net.server_start(&s,seed[..] as str,pin[..] as str,wg) !badtls: rej_net=true
   assert(rej_net)
   c.close(); s.close()
  ln.close()

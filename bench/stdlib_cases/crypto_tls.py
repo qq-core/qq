@@ -10,47 +10,50 @@ def cases_crypto_tls() -> list[TortureCase]:
             skip_interp=True,
             expected_severity="P1_CRYPTO_WIRE",
             code="""import std/tls13
+import std/ed25519
 import std/str
 
-try_accept(ch str) bool uses alloc io:
+try_accept(ch,seed,pk str) bool uses alloc io:
  use s = tls13.server_new()
- r = s.accept(ch) !_: return false
+ r = s.accept(ch,seed,pk) !_: return false
  r.close()
  true
 
-try_cli_fin(sf str) bool uses alloc io:
+try_cli_fin(sf,pk str) bool uses alloc io:
  use c = tls13.client_new("example.com", 29)
  use _ch = c.start() !_: return false
- r = c.finish(sf) !_: return false
+ r = c.finish(sf,pk) !_: return false
  r.close()
  true
 
-try_srv_fin(cut uint) bool uses alloc io:
+try_srv_fin(cut uint,seed,pk str) bool uses alloc io:
  use c = tls13.client_new("example.com", 29)
  use ch = c.start() !_: return false
  use s = tls13.server_new()
- use sf = s.accept(ch.as_str()) !_: return false
- use cf = c.finish(sf.as_str()) !_: return false
+ use sf = s.accept(ch.as_str(),seed,pk) !_: return false
+ use cf = c.finish(sf.as_str(),pk) !_: return false
  if cut >= cf.len: return false
  s.finish(cf.as_str()[..cut]) !_: return false
  true
 
 main() uses alloc io:
+ key byte[32]; pubkey byte[32]; ed25519.pk_from_seed(key[..],pubkey[..]) !_: return
+ seed=key[..] as str; pk=pubkey[..] as str
  use cli = tls13.client_new("example.com", 29)
  use ch = cli.start() !_: { puts("BUG:cli_start"); return }
  use srv = tls13.server_new()
- use sf = srv.accept(ch.as_str()) !_: { puts("BUG:srv_accept"); return }
- use cf = cli.finish(sf.as_str()) !_: { puts("BUG:cli_finish"); return }
+ use sf = srv.accept(ch.as_str(),seed,pk) !_: { puts("BUG:srv_accept"); return }
+ use cf = cli.finish(sf.as_str(),pk) !_: { puts("BUG:cli_finish"); return }
  srv.finish(cf.as_str()) !_: { puts("BUG:srv_finish"); return }
 
  accepted = 0
  for cut..ch.len:
-  if try_accept(ch.as_str()[..cut]): accepted++
+  if try_accept(ch.as_str()[..cut],seed,pk): accepted++
  for cut..sf.len:
   if cut + 40 < sf.len && (cut & 7) != 0: continue
-  if try_cli_fin(sf.as_str()[..cut]): accepted++
+  if try_cli_fin(sf.as_str()[..cut],pk): accepted++
  for cut..cf.len:
-  if try_srv_fin(cut): accepted++
+  if try_srv_fin(cut,seed,pk): accepted++
 
  if accepted > 0:
   use m = str.buf_new(); m.push("BUG:accepted_truncated_tls13="); m.push_u64(accepted); puts(m.as_str())
@@ -126,30 +129,33 @@ main() uses alloc io:
             single_threaded=True,
             expected_severity="P1_CRYPTO_WIRE",
             code="""import std/tls13
+import std/ed25519
 import std/str
 
-try_finish(cli *tls13.ClientHand, sf str) bool uses alloc:
- r = cli.finish(sf) !_: return false
+try_finish(cli *tls13.ClientHand,sf,pk str) bool uses alloc:
+ r = cli.finish(sf,pk) !_: return false
  r.close()
  true
 
 main() uses alloc io:
  // Call ClientHand.finish() once with a corrupted flight (fails), then with the REAL valid flight.
  // BUG in std/tls13.qq:283-310: wipes dk and mutates transcript BEFORE validation while leaving state==1!
+ key byte[32]; pubkey byte[32]; ed25519.pk_from_seed(key[..],pubkey[..]) !_: return
+ seed=key[..] as str; pk=pubkey[..] as str
  use cli = tls13.client_new("example.com", 29)
  use ch = cli.start() !_: return
  use srv = tls13.server_new()
- use sf = srv.accept(ch.as_str()) !_: return
+ use sf = srv.accept(ch.as_str(),seed,pk) !_: return
 
  use bad_sf = str.buf_with_cap(sf.len)
  bad_sf.push(sf.as_str())
  bs = bad_sf[..]
  bs[bs.len - 1] = bs[bs.len - 1] ^ 1
 
- if try_finish(&cli, bad_sf.as_str()) { puts("BUG:accepted_corrupt_sf"); return }
+ if try_finish(&cli,bad_sf.as_str(),pk) { puts("BUG:accepted_corrupt_sf"); return }
 
  if cli.state == 1:
-  if !try_finish(&cli, sf.as_str()):
+  if !try_finish(&cli,sf.as_str(),pk):
    puts("BUG:client_hand_state_corrupted_on_failed_finish_left_state1")
    return
  puts("OK")

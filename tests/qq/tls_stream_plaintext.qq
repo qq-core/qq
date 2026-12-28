@@ -1,0 +1,108 @@
+import std/_tls_stream
+import std/bytes: read_u24_be
+import std/crypto
+import std/ed25519
+import std/net
+import std/str
+import std/tls13
+import std/tls_net
+
+_write_fragment(conn *net.TcpStream,tx *tls13.TrafficState,part str,dl uint,kind byte=tls13.CT_HANDSHAKE)!net|badlen|seqovf uses io alloc net:
+ wire byte[256]
+ n=tls13.encrypt_record_str(tx,kind,part,wire[..])?
+ _=conn.write_str_deadline(wire[..n] as str,dl)?
+
+_cancel_handshake(conn *net.TcpStream,tx *tls13.TrafficState,dl uint)!net|badlen|seqovf uses io alloc net:
+ canceled byte[2]=[tls_net.ALERT_WARNING,tls_net.ALERT_USER_CANCELED]
+ closed byte[2]=[tls_net.ALERT_WARNING,tls_net.ALERT_CLOSE_NOTIFY]
+ _write_fragment(conn,tx,canceled[..] as str,dl,tls13.CT_ALERT)?
+ _write_fragment(conn,tx,closed[..] as str,dl,tls13.CT_ALERT)?
+
+_read_encrypted(conn *net.TcpStream,rx *tls13.TrafficState,record,joined *str.Buf,dl uint)!net|eof|badrec|badlen|badtag|seqovf uses io alloc net:
+ ct,_=_tls_stream.read_rec_buf(conn,256,record,dl)?
+ assert(ct==tls13.CT_APP_DATA)
+ chunk byte[256]
+ defer crypto.ct_zero_slice(chunk[..])
+ kind,n=tls13.decrypt_record_str(rx,record.as_str(),chunk[..])?
+ assert(kind==tls13.CT_HANDSHAKE&&n>0)
+ joined.push(chunk[..n] as str)
+
+test "native TLS enforces record boundaries while reassembling handshake messages":
+ client_rejected=false;server_rejected=false
+ for scenario in [0,1,2,3,4,5,6]:
+  seed byte[32];pk byte[32]
+  defer crypto.ct_zero_slice(seed[..])
+  ed25519.pk_from_seed(seed[..],pk[..])?
+  use listener=net.listen("127.0.0.1",0)?
+  port=listener.port()?
+  ctcp=net.connect("127.0.0.1",port)?
+  stcp=listener.accept()?
+  use ch=tls_net.client_start(&ctcp,"fragments.example",tls13.GROUP_X25519)?
+  use sh=tls_net.server_start(&stcp,seed[..] as str,pk[..] as str,tls13.GROUP_X25519)?
+  dl=net.deadline_after(5000)?
+  use record=str.buf_new()
+  use head=str.buf_new()
+  for expected in [tls13.CT_HANDSHAKE,tls13.CT_CHANGE_CIPHER]:
+   ct,_=_tls_stream.read_rec_buf(&ctcp,256,&record,dl)?
+   assert(ct==expected)
+   head.push(record.as_str())
+  use srx=tls13.traffic_state(sh.ks.server_hs_secret[..] as str)?
+  use stx=tls13.traffic_state(sh.ks.server_hs_secret[..] as str)?
+  use server_plain=str.buf_new()
+  defer crypto.ct_zero_slice(server_plain[..])
+  for _..3: _read_encrypted(&ctcp,&srx,&record,&server_plain,dl)?
+  wire=server_plain.as_str()
+  after_ee=4+read_u24_be(wire,1)
+  after_cert=after_ee+4+read_u24_be(wire,after_ee+1)
+  assert(after_cert+2<wire.len)
+  _=stcp.write_str_deadline(head.as_str(),dl)?
+  // Each of these cuts leaves an incomplete header for the next record.
+  if scenario!=5:
+   _write_fragment(&stcp,&stx,wire[..2],dl)?
+   _write_fragment(&stcp,&stx,wire[2..after_ee+3],dl)?
+  if scenario==3||scenario==5:
+   _cancel_handshake(&stcp,&stx,dl)?
+   code=0
+   _=tls_net.client_finish_timeout(ctcp,&ch,pk[..] as str,5000) !badrec {code=1} !eof {code=2}
+   assert(ch.sid_len==0)
+   if scenario==3: client_rejected=code==1
+   else: assert(code==2)
+   continue
+  if scenario==1:
+   _write_fragment(&stcp,&stx,"early data",dl,tls13.CT_APP_DATA)?
+   rejected=false
+   _=tls_net.client_finish_timeout(ctcp,&ch,pk[..] as str,5000) !badrec: rejected=true
+   assert(rejected&&ch.sid_len==0)
+   continue
+  _write_fragment(&stcp,&stx,wire[after_ee+3..after_cert+2],dl)?
+  _write_fragment(&stcp,&stx,wire[after_cert+2..],dl)?
+  use client=tls_net.client_finish_timeout(ctcp,&ch,pk[..] as str,5000)?
+  use crx=tls13.traffic_state(sh.ks.client_hs_secret[..] as str)?
+  use ctx=tls13.traffic_state(sh.ks.client_hs_secret[..] as str)?
+  use client_plain=str.buf_new()
+  defer crypto.ct_zero_slice(client_plain[..])
+  ct,_=_tls_stream.read_rec_buf(&stcp,256,&record,dl)?
+  assert(ct==tls13.CT_CHANGE_CIPHER)
+  _=client.conn.write_str_deadline(record.as_str(),dl)?
+  _read_encrypted(&stcp,&crx,&record,&client_plain,dl)?
+  assert(client_plain.len==36)
+  if scenario!=6: _write_fragment(&client.conn,&ctx,client_plain.as_str()[..17],dl)?
+  if scenario==4||scenario==6:
+   _cancel_handshake(&client.conn,&ctx,dl)?
+   code=0
+   _=tls_net.server_finish_timeout(stcp,&sh,5000) !badrec {code=1} !eof {code=2}
+   if scenario==4: server_rejected=code==1
+   else: assert(code==2)
+   continue
+  if scenario==2:
+   _write_fragment(&client.conn,&ctx,"early data",dl,tls13.CT_APP_DATA)?
+   rejected=false
+   _=tls_net.server_finish_timeout(stcp,&sh,5000) !badtls: rejected=true
+   assert(rejected)
+   continue
+  _write_fragment(&client.conn,&ctx,client_plain.as_str()[17..],dl)?
+  use server=tls_net.server_finish_timeout(stcp,&sh,5000)?
+  client.write_all("ready")?
+  use buffer=str.buf_new()
+  assert(server.read_record(&buffer)?==5&&buffer.as_str()=="ready")
+ assert(client_rejected&&server_rejected)
