@@ -160,18 +160,8 @@ _emit_clib(sp *Pool, sm *tys.Sema, fl *Flags, out str) int:
  win = _win_host()
  hdr_p = if !fl.emit_hdr: "" elif fl.hdr_out.len > 0: fl.hdr_out else: c_hdr.default_hdr_out(sp, out,win)
  def_p = if !is_dll: "" elif fl.def_out.len > 0: fl.def_out else: c_hdr.replace_ext(sp, out, ".def",win)
- if hdr_p.len > 0 && !valid_output(hdr_p, fs.path_kind(hdr_p)): return 1
- if def_p.len > 0 && !valid_output(def_p, fs.path_kind(def_p)): return 1
- fold = win || _mac_host()
- imp_p = if win && is_dll && !source_only: c_hdr.replace_ext(sp, out, ".lib",true) else: ""
- if imp_p.len > 0 && !valid_output(imp_p, fs.path_kind(imp_p)): return 1
- dests str[4] = [out, hdr_p, def_p, imp_p]
- for i..dests.len:
-  if dests[i].len == 0: continue
-  dests[i]=clib_output_key(sp,dests[i],win)
-  for j..i:
-   if dests[i] == dests[j] || (fold && str.eq_ignore_ascii(dests[i], dests[j])):
-    io.eprint("qq build: conflicting library output paths: "); io.eprintln(dests[i]); return 2
+ status=cli_clib.check_destinations(sp,out,hdr_p,def_p,is_dll,source_only,win,win||_mac_host())
+ if status!=0: return status
  use plan = c_hdr.build_plan(sm)
  if plan.fids.len == 0 { io.eprintln("qq build: no C-ABI exportable public functions found in root module"); return 1 }
  c_src=c_hdr.emit_shared_c(sm,&plan,fl.release,fl.unchecked,fl.debug)

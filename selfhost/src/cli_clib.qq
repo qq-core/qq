@@ -1,0 +1,19 @@
+/// Validate the output paths for a C library before publishing any artifacts.
+import cli_aux: clib_output_key,valid_output
+import pool.*
+
+pkg check_destinations(sp *Pool,out,hdr,def str,dll,source_only,win,fold bool) int:
+ if hdr.len>0&&!valid_output(hdr,fs.path_kind(hdr)): return 1
+ if def.len>0&&!valid_output(def,fs.path_kind(def)): return 1
+ imp=if win&&dll&&!source_only: c_hdr.replace_ext(sp,out,".lib",true) else: ""
+ if imp.len>0&&!valid_output(imp,fs.path_kind(imp)): return 1
+ dests str[4]=[out,hdr,def,imp]
+ for i..dests.len:
+  if dests[i].len==0: continue
+  dests[i]=clib_output_key(sp,dests[i],win)
+  for j..i:
+   if dests[i]==dests[j]||(fold&&str.eq_ignore_ascii(dests[i],dests[j])):
+    io.eprint("qq build: conflicting library output paths: ")
+    io.eprintln(dests[i])
+    return 2
+ 0
