@@ -106,6 +106,13 @@ def check_debug_formatters(sdk: Path) -> None:
             raise AssertionError(name)
 
 
+def check_unicode_license(sdk: Path) -> None:
+    path = Path("std/UNICODE-LICENSE.txt")
+    bundled = sdk / path
+    if not bundled.is_file() or bundled.read_bytes() != (ROOT / path).read_bytes():
+        raise AssertionError(f"the SDK at {sdk} is missing the exact Unicode license")
+
+
 def check_update(version: str, env: dict[str, str]) -> Path:
     target = {("Darwin", "arm64"): "aarch64-macos", ("Linux", "x86_64"): "x86_64-linux",
               ("Linux", "aarch64"): "aarch64-linux"}[(platform.system(), platform.machine())]
@@ -138,6 +145,7 @@ esac
     shutil.unpack_archive(archive, WORK)
     bundle = WORK / f"qq-{tag}-{target}"
     check_debug_formatters(bundle)
+    check_unicode_license(bundle)
     for doc in (*bundle.glob("*.md"), *bundle.glob("*.txt")):
         for rel in re.findall(r"\]\(([^#):\s]+)(?=[#)])", doc.read_text(encoding="utf-8")):
             if not (bundle / rel).exists():
@@ -182,6 +190,7 @@ esac
         raise AssertionError("the update left the old release or its launcher behind")
     current = (PREFIX / "current").resolve(strict=True)
     check_debug_formatters(current)
+    check_unicode_license(current)
 
     def restage(marker: str) -> None:
         nonlocal current
@@ -429,6 +438,7 @@ def main() -> None:
     if (PREFIX / "LICENSE").read_bytes() != (ROOT / "LICENSE").read_bytes():
         raise AssertionError("the installed license differs from the source license")
     check_debug_formatters(PREFIX / "current")
+    check_unicode_license(PREFIX / "current")
     if list((PREFIX / "std").rglob(".DS_Store")):
         raise AssertionError("the installed SDK includes Finder metadata")
     if "OK:" not in install("--check"):

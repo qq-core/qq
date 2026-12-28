@@ -33,6 +33,7 @@ def main():
         "LICENSE", "STABILITY.md", "SPEC.md", "ai.txt", "llms.txt", "skills/qq/SKILL.md", installer,
     )}
     files.update((p.relative_to(ROOT).as_posix(), p) for p in (ROOT / "std").rglob("*.qq"))
+    files["std/UNICODE-LICENSE.txt"] = ROOT / "std/UNICODE-LICENSE.txt"
     if not windows:
         for file in ("qq_debug.py", "qq_lldb.py", "qq_gdb.py"):
             files[f"share/qq/debug/{file}"] = ROOT / "editors/vscode" / file
