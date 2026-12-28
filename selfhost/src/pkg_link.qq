@@ -280,8 +280,7 @@ _order(sp *Pool,pins const *Vec<pkg_lock.LockedPkg>,active *Vec<uint>,
  true
 
 // Follow the source loader's manifest walk before resolving a linked directory.
-_owner(sp *Pool,dir str,win bool) load.Manifest uses io alloc mem:
- mf=load.discover_manifest(sp,dir,win)
+_owner(sp *Pool,mf load.Manifest) load.Manifest uses io alloc mem:
  if mf.found&&mf.err.len==0:
   mf.root=pkg_cache.canon(sp,mf.root)
   if mf.root.len==0: mf.err="link_source_canon"
@@ -293,17 +292,18 @@ pkg audit_issue(sp *Pool,files const *Vec<str>) str uses io alloc mem:
  win=source_path.windows(files)
  first=source_path.directory(sp,files[0],win)
  use dirs=map.str_new()
- root=""
+ project=load.Manifest{};root=""
  for i in 1..files.len:
   dir=source_path.directory(sp,files[i],win)
   if dir==first||dirs.has(dir): continue
   if dirs.len==0:
-   owner=_owner(sp,first,win)
+   project=load.discover_manifest(sp,first,win)
+   owner=_owner(sp,project)
    if owner.err.len>0: return owner.err
    root=owner.root
   dirs.set(dir,1)
   use local=pool_new()
-  mf=_owner(&local,dir,win)
+  mf=_owner(&local,load.discover_manifest(&local,dir,win,fresh=&project))
   if mf.err.len>0: return sp.dup(mf.err)
   if mf.root!=root: return "qq safety requires files from one project"
  ""
@@ -320,7 +320,7 @@ _permits_c(policy const *pkg_policy.Policy) bool:
 _graph(sp *Pool,file str,include_dev bool,mounted const []pkg_policy.Grant,specs *Vec<LinkSpec>,err *str,
  allow_direct bool=false,snapshots ?const *pkg_vendor.Manifests=none) bool uses io alloc mem:
  win=source_path.on_windows()
- mf=_owner(sp,source_path.directory(sp,file,win),win)
+ mf=_owner(sp,load.discover_manifest(sp,source_path.directory(sp,file,win),win))
  if mf.err.len>0 { *err=mf.err;return false}
  if !mf.found: return true
  project=mf.root
