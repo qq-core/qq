@@ -12,17 +12,12 @@ main() i32 uses alloc io:
   return 2
  args=[sqlite.Param.text(arg(1))]
  ddl="CREATE TABLE IF NOT EXISTS visits(name TEXT PRIMARY KEY, total INTEGER NOT NULL CHECK(typeof(total)='integer'))"
- writes=[
-  sqlite.Command{sql=ddl},
-  sqlite.Command{sql="INSERT INTO visits(name,total) VALUES (?1,1) ON CONFLICT(name) DO UPDATE SET total=total+1" =args}
- ]
- count=sqlite.Command{sql="SELECT total FROM visits WHERE name=?1" =args}
- rows=sqlite.transaction_query(_DB,writes,count,_WAIT_MS) !_ {
+ upsert=r"INSERT INTO visits(name,total) VALUES (?1,1)
+  ON CONFLICT(name) DO UPDATE SET total=total+1 WHERE typeof(total)='integer'"
+ writes=[sqlite.Command{sql=ddl},sqlite.Command{sql=upsert =args}]
+ count=sqlite.Command{sql="SELECT total FROM visits WHERE name=?1 AND changes()=1" =args}
+ n=sqlite.transaction_integer(_DB,writes,count,_WAIT_MS) !_ {
   io.eprintln("Could not save and count the visit.")
-  return 1
- }
- n=rows.integer(0,0) else {
-  io.eprintln("Expected a whole number of visits.")
   return 1
  }
  io.println(f"{n}")

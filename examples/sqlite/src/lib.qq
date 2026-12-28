@@ -12,7 +12,7 @@ enum Param: null,integer(i64),text(str),real(f64),blob(const []byte)
 struct Command: sql str,args const []Param
 
 type _OpenOrPrepare=bad_path|open_failed|bad_sql|prepare_failed
-type _StatementError=bad_args|bad_text|wrong_mode|step_failed|unsupported_type
+type _StatementError=bad_args|bad_text|wrong_mode|step_failed|unsupported_type|bad_result
 
 /// A deferred constraint can fail at commit even when every statement succeeded.
 type Error=_OpenOrPrepare|_StatementError|foreign_keys_unavailable|commit_failed
@@ -233,7 +233,15 @@ transaction_with_timeout(path str,writes const []Command,busy_timeout_ms uint) !
 transaction_query(path str,writes const []Command,read Command,busy_timeout_ms uint=0) Rows!Error uses alloc io:
  _transaction(path,writes,read,busy_timeout_ms)?
 
-_transaction(path str,writes const []Command,read ?Command,busy_timeout_ms uint) Rows!Error uses alloc io:
+/// Commit only if the read returns one row with one INTEGER column.
+/// A missing row, extra rows or columns, NULL or another storage class fails with bad_result.
+transaction_integer(path str,writes const []Command,read Command,busy_timeout_ms uint=0) i64!Error uses alloc io:
+ n=0 as i64
+ _=_transaction(path,writes,read,busy_timeout_ms,&n)?
+ n
+
+_transaction(path str,writes const []Command,read ?Command,busy_timeout_ms uint,
+ integer ?*i64=none) Rows!Error uses alloc io:
  db=trust {_connect(path,_READWRITE|_CREATE,busy_timeout_ms)? }
  defer: trust {_=_close(db)}
  trust {_foreign_keys(db)? }
@@ -241,7 +249,7 @@ _transaction(path str,writes const []Command,read ?Command,busy_timeout_ms uint)
  committed=false
  defer {if !committed: trust {_=_control(db,"ROLLBACK")}}
  trust {_writes(db,writes)? }
- rows=if cmd=read: _query(db,cmd)? else: Rows{}
+ rows=if cmd=read: _query(db,cmd,integer)? else: Rows{}
  trust {_control(db,"COMMIT") !_: fail commit_failed}
  committed=true
  rows
@@ -277,19 +285,32 @@ query_with_timeout(path str,cmd Command,busy_timeout_ms uint) Rows!Error uses al
  defer: trust {_=_close(db)}
  _query(db,cmd)?
 
-_query(db *sqlite3,cmd Command) Rows!Error uses alloc io:
+_next(stmt *sqlite3_stmt) bool!Error uses io mem:
+ match _step(stmt):
+  _ROW: true
+  _DONE: false
+  _: fail step_failed
+
+_query(db *sqlite3,cmd Command,integer ?*i64=none) Rows!Error uses alloc io:
  stmt=trust {_statement(db,cmd)? }
  defer: trust {_=_finalize(stmt)}
  if trust {_readonly(stmt)==0||_columns(stmt)<=0}: fail wrong_mode
+ if out=integer:
+  // Check the storage class before SQLite converts or copies a value.
+  trust {
+   if !_next(stmt)?||_columns(stmt)!=1||_type(stmt,0)!=_INTEGER: fail bad_result
+   *out=_int(stmt,0)
+   if _next(stmt)?: fail bad_result
+  }
+  return Rows{}
  rows=Rows{}
  while true:
-  rc=trust {_step(stmt)}
-  if rc!=_ROW&&rc!=_DONE: fail step_failed
+  found=trust {_next(stmt)? }
   // SQLite can recompile the statement during step after a schema change.
   cols=trust {_columns(stmt)}
   if cols<=0||(rows._cols!=0&&rows._cols!=cols as uint): fail wrong_mode
   rows._cols=cols as uint
-  if rc==_DONE: break
+  if !found: break
   for i..rows._cols:
    c=trust {_cell(db,stmt,i as i32,&rows._pool)? }
    rows._cells.push(c)

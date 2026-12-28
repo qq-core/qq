@@ -128,6 +128,26 @@ def check_template(qq, compilers, root, env):
             if result.stdout.strip() != expected:
                 raise AssertionError((target, expected, result.stdout))
 
+        work = root / target
+        with closing(sqlite3.connect(work / "visits.sqlite", isolation_level=None)) as db:
+            # A pre-existing TEXT column can accept the write but cannot return an INTEGER.
+            db.execute("CREATE TABLE visits(name TEXT PRIMARY KEY, total TEXT)")
+            db.execute("INSERT INTO visits VALUES ('Ada','41')")
+            run([out, "Ada"], work, expected=1, env=env)
+            expect_rows(db, "SELECT total FROM visits", [("41",)])
+            db.execute("DROP TABLE visits")
+            db.execute("CREATE TABLE visits(name TEXT PRIMARY KEY, total INTEGER)")
+            # INTEGER affinity still allows nonnumeric text and blobs. Addition would coerce them.
+            for value in ("unknown", b"41"):
+                db.execute("INSERT INTO visits VALUES ('Ada',?)", (value,))
+                run([out, "Ada"], work, expected=1, env=env)
+                expect_rows(db, "SELECT total FROM visits", [(value,)])
+                db.execute("DELETE FROM visits")
+            db.execute("INSERT INTO visits VALUES ('Ada',41)")
+            db.execute("CREATE TRIGGER skip BEFORE UPDATE ON visits BEGIN SELECT RAISE(IGNORE); END")
+            run([out, "Ada"], work, expected=1, env=env)
+            expect_rows(db, "SELECT total FROM visits", [(41,)])
+
 
 def check_vendored(qq, compilers, package, version, env):
     root = package.parent
@@ -170,7 +190,7 @@ def check(qq: Path, seed: Path | None = None, cc: str | None = None):
         print("SKIP SQLite binding test requires the sqlite3 pkg-config package")
         return False
     with tempfile.TemporaryDirectory(prefix="qq-sqlite-") as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         package = root / "sqlite"
         shutil.copytree(ROOT / "examples" / "sqlite", package)
         client = make_client(root / "client", '{ path = "../sqlite" }', BOUNDARIES)

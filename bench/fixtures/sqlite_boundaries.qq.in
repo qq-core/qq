@@ -43,12 +43,16 @@ _protected_pragma(name,value str) bool uses alloc io:
   if after.integer(0,0)!=before.integer(0,0): return false
  true
 
-_deferred() bool uses alloc io:
+_deferred(integer bool) bool uses alloc io:
  writes=[
   sqlite.Command{sql="UPDATE qq_item SET amount=13"},
   sqlite.Command{sql="CREATE TABLE qq_ref(name TEXT REFERENCES qq_item(name) DEFERRABLE INITIALLY DEFERRED)"},
   sqlite.Command{sql="INSERT INTO qq_ref VALUES ('missing')"}
  ]
+ if integer:
+  count=sqlite.Command{sql="SELECT count(*) FROM qq_ref"}
+  _=sqlite.transaction_integer(_PATH,writes,count) !commit_failed: return true !_: return false
+  return false
  read=sqlite.Command{sql="SELECT name FROM qq_ref"}
  _=sqlite.transaction_query(_PATH,writes,read) !commit_failed: return true !_: return false
  false
@@ -90,6 +94,8 @@ _rebind() bool uses alloc io:
  defer: rows.close()
  empty=rows.blob(1,1) else return false
  if rows.len()!=3||rows.kind(1,0)!=sqlite.Kind.null||empty.len!=0: return false
+ last=rows.blob(2,1) else return false
+ if last as str!="A": return false
  if rows.text(0,0)!="first"||rows.text(2,0)!="first": return false
  // A short argument list must not retain the previous value of ?2.
  update="UPDATE qq_item SET amount=?1 WHERE name=?2"
@@ -97,6 +103,23 @@ _rebind() bool uses alloc io:
  changes=[sqlite.Command{sql=update =args},sqlite.Command{sql=update args=args[..1]}]
  sqlite.transaction(_PATH,changes) !bad_args: return true !_: return false
  false
+
+_integer_read() bool uses alloc io:
+ writes=[sqlite.Command{sql="UPDATE qq_item SET amount=91"}]
+ for sql in ["SELECT 1 WHERE 0","SELECT 1 UNION ALL SELECT 2","SELECT 1,2","SELECT NULL","SELECT '42'",
+  "SELECT CAST(X'FF' AS TEXT)","SELECT X'41'","SELECT 1.0"]:
+  _=sqlite.transaction_integer(_PATH,writes,sqlite.Command{=sql}) !bad_result: continue !_: return false
+  return false
+ late=sqlite.Command{sql="SELECT 1 UNION ALL SELECT abs(-9223372036854775808)"}
+ _=sqlite.transaction_integer(_PATH,writes,late) !step_failed: return _integer_after_rollback() !_: return false
+ false
+
+_integer_after_rollback() bool uses alloc io:
+ // The previous writes must have rolled back, including the one that failed on the second step.
+ writes=[sqlite.Command{sql="CREATE TEMP TABLE saved AS SELECT amount FROM qq_item WHERE name='Ada'"}]
+ read=sqlite.Command{sql="SELECT -4294967297 FROM saved WHERE amount=42"}
+ n=sqlite.transaction_integer(_PATH,writes,read) !_: return false
+ n==-4294967297
 
 _repeat_failure(sql str,ddl bool) bool uses alloc io:
  cmd=sqlite.Command{=sql}
@@ -206,6 +229,7 @@ main() i32 uses alloc io:
  if fresh.len()!=1||fresh.width()!=1||fresh.text(0,0)!="Ada": return 45
  if !_storage(): return 10
  if !_rebind(): return 54
+ if !_integer_read(): return 57
  if !_repeat_failure("CREATE TABLE qq_dup(n)",true): return 55
  if !_repeat_failure("INSERT INTO qq_item VALUES ('Eve', 1)",false): return 56
  if !_empty_results(): return 46
@@ -237,7 +261,7 @@ main() i32 uses alloc io:
  bad=[sqlite.Param.text(invalid[..] as str)]
  if _error(_PATH,sqlite.Command{sql="SELECT ?1" args=bad})!="bad_text": return 23
  if _reject("ROLLBACK")!="wrong_mode"||_reject("ATTACH 'missing/db' AS extra")!="wrong_mode": return 24
- if !_deferred(): return 25
+ if !_deferred(false)||!_deferred(true): return 25
  if !_bad_path("")||!_bad_path(":memory:")||!_bad_path("file:tmp?mode=memory"): return 26
  if !_control("INSERT INTO qq_item VALUES ('Eve', 9) RETURNING name"): return 27
  series="WITH n(x) AS(VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<512) SELECT printf('%04d',x) FROM n ORDER BY x"
