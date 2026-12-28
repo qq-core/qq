@@ -139,15 +139,18 @@ fold_field(sm *tys.Sema, eid uint) FldChain:
  if ex.kind == EK_DEREF: return FldChain{kind=3 base=ex.a off=off}
  FldChain{kind=4 base=cur off=off}
 
-_ld_uoff_sc(g *AGen, rd, br, off, ty uint) uses alloc:
- sz = g.sm.ty_size(ty)
- g.a.ldr_uoff(rd, br, sz, off)
- if g.sm.is_signed(ty):
-  if sz == 1: g.a.sxtb(rd, rd)
-  elif sz == 2: g.a.sxth(rd, rd)
-  elif sz == 4: g.a.sxtw(rd, rd)
+_ld_uoff_sc(g *AGen,rd,br,off,ty uint) uses alloc:
+ g.a.ldr_uoff(rd,br,g.sm.ty_size(ty),off)
+ if g.sm.is_signed(ty): mov_norm(g,rd,rd,ty)
 
-_uoff_ok(sz, off uint) bool: (sz == 1 || sz == 2 || sz == 4 || sz == 8) && off <= sz * 4095 && (off & (sz - 1)) == 0
+_uoff_ok(sz,off uint) bool: (sz in 1,2,4,8)&&off<=sz*4095&&(off&(sz-1))==0
+
+pkg field_base(g *AGen,br,off,sz uint) (uint,uint) uses alloc:
+ // A spilled base can occupy the only scratch register. Field offsets are bounded by the 1 GiB type limit.
+ while br==16&&off>0xffffff {g.a.add_imm_lsl12(16,16,4095);off-=0xfff000}
+ if _uoff_ok(sz,off): return (br,off)
+ g.a.add_sub_const(16,br,off,16,false)
+ (16,0)
 
 /// Emits collapsed field-chain address into `X0` (eliminating chained `add`s); returns `true` if handled.
 try_emit_field_addr(g *AGen, eid uint) bool uses alloc mem:

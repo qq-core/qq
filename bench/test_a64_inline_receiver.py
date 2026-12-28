@@ -116,6 +116,19 @@ main():
  b.replace(11)
  assert(b.pad==62&&b.n==expected)
 """, b""),
+    ("wide_offset", """struct Wide: marker uint, pad byte[16777208], value f64
+
+Wide.sample() f64:
+ defer { marker++ }
+ value+0.5
+
+main() uses alloc mem panic:
+ p=alloc(Wide.size) as *Wide
+ defer { free(p) }
+ p.marker=7; p.value=2.25
+ v=p.sample()
+ assert(v==2.75&&p.marker==8)
+""", b""),
 )
 
 

@@ -98,7 +98,11 @@ try_emit_simple(g *AGen, eid, rd uint) bool uses alloc:
    off = sm.sfields[sm.structs[sm.einfo[eid].r1].f_s + sm.einfo[eid].r2].off; lid = sm.einfo[ea].r1
    if sm.einfo[eid].r3 == 0:
     if is_sroa_loc(g, lid) { fl = a64_sroa.field_local(g, lid, sm.einfo[eid].r2); if fl != NO { ld_loc(g, rd, fl, et); return true } }
-    if is_ptr_param(g, lid) { pl = g.sp_ptr[lid]; br = g.loc_reg[pl]; if br == 0 { ld64_fp(g, 16, g.loc_off[pl]); br = 16 }; if _fld_ok(sm, et, off) { _ld_base_fld(g, br, off, et, rd) } else { g.a.add_sub_const(16, br, off, 16, false); _ld_base_fld(g, 16, 0, et, rd) }; return true }
-    ld_fp_scalar(g, rd, g.loc_off[lid] + off, et); return true
-   if _fld_ok(sm, et, off) { br = g.loc_reg[lid]; if br == 0 { ld64_fp(g, 16, g.loc_off[lid]); br = 16 }; _ld_base_fld(g, br, off, et, rd); return true }
+    if !is_ptr_param(g,lid) {ld_fp_scalar(g,rd,g.loc_off[lid]+off,et);return true}
+    lid=g.sp_ptr[lid]
+   elif !_fld_ok(sm,et,off): return false
+   br=g.loc_reg[lid]
+   if br==0 {ld64_fp(g,16,g.loc_off[lid]);br=16}
+   base,delta=a64_opt4.field_base(g,br,off,sm.ty_size(et))
+   _ld_base_fld(g,base,delta,et,rd);return true
  false
