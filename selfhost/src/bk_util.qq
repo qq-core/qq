@@ -27,7 +27,7 @@ pkg exportable(f const *FnInfo) bool:
  !f.is_priv && !pool.is_priv(f.name) && f.name!="main"
 
 // Inlining must use the same decision as emission, or it sees the -2 fallback body.
-pkg is_run_proc_stderr(sm *Sema, f *FnInfo) bool:
+pkg is_run_proc_stderr(sm const *Sema,f const *FnInfo) bool:
  if f.ret != T_I64 || f.par_n != 3 || f.name != "_run_proc_stderr" || f.recv != ast.NO || f.fallible: return false
  if f.req_n != 0 || f.ens_n != 0 || !safety_util.is_std_mod(sm.ctx, f.module): return false
  file = sm.ctx.mods[f.module].file
