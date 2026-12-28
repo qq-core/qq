@@ -124,6 +124,8 @@ def verify_iat(qq, directory, settings, data):
 
 
 def check(args, directory):
+    if not __debug__:
+        raise SystemExit("Win64 import checks require Python assertions")
     qq = args.qq.resolve()
     empty = directory / "empty"
     empty.mkdir()
