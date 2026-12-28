@@ -19,7 +19,7 @@ from measure import ROOT, host
 from mod_cache_workload import SELFHOST, generate, note_source
 
 
-SOURCE_DIRS = ('selfhost/src', 'selfhost/mir', 'std')
+SOURCE_DIRS = ('selfhost/src', 'selfhost/mir', 'selfhost/mir2', 'std')
 RECORDS = ('.ok', '.graph', '.qmi', '.obj')
 RELEASE_TARGET = 'x86_64-linux'
 BUILD_PHASES = re.compile(
