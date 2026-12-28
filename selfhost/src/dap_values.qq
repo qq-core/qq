@@ -1,0 +1,55 @@
+/// LLDB DAP can concatenate an enum's C enumerator with the qq summary,
+/// even when the summary hides the raw value in LLDB's command line.
+_field(src,key str) ?(uint,uint):
+ it=json.obj_iter(src)
+ while it.next_span_with_u64() as p:
+  if src[p.0..p.1]==key: return (p.2,p.3)
+ none
+
+// Match both the enum ID and variant spelling. Never replace this text in
+// user strings, expression names, output events or debugger extension fields.
+_summary(src str,field str,out *Buf) bool uses alloc:
+ span=_field(src,field) else return false
+ value=src[span.0..span.1]
+ if !str.starts_with(value,"\"qqev_")||!str.ends_with(value,"\""): return false
+ ty=json.obj_get(src,"type") else return false
+ if !str.starts_with(ty,"\"qqet_")||!str.ends_with(ty,"\""): return false
+ split=str.index_of_byte(ty[6..],'_') else return false
+ start=7+split
+ if start>=ty.len-1||start>=value.len||ty[6..start]!=value[6..start]: return false
+ space=str.index_of_byte(value,' ') else return false
+ if space<=start: return false
+ name=ty[start..ty.len-1]
+ variant=value[start..space]
+ label=value[space+1..value.len-1]
+ if label.len!=name.len+1+variant.len||label[name.len]!='.': return false
+ if !str.starts_with(label,name)||!str.ends_with(label,variant): return false
+ out.push(src[..span.0])
+ out.push_byte('"')
+ out.push(value[space+1..])
+ out.push(src[span.1..])
+ true
+
+pkg clean(raw str,out *Buf) bool uses alloc:
+ if !str.contains(raw,"qqev_"): return false
+ command=json.obj_get(raw,"command") else return false
+ if !(command in "\"variables\"","\"evaluate\"","\"setVariable\""): return false
+ span=_field(raw,"body") else return false
+ body=raw[span.0..span.1]
+ out.push(raw[..span.0])
+ if command=="\"variables\"":
+  list=_field(body,"variables") else return false
+  it=json.arr_iter(body[list.0..list.1])
+  out.push(body[..list.0])
+  out.push_byte('[')
+  first=true
+  while it.next() as v:
+   if !first: out.push_byte(',')
+   first=false
+   if !_summary(v,"value",out): out.push(v)
+  if !it.ok(): return false
+  out.push_byte(']')
+  out.push(body[list.1..])
+ elif !_summary(body,if command=="\"evaluate\"": "result" else: "value",out): return false
+ out.push(raw[span.1..])
+ true

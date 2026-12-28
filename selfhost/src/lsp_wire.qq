@@ -5,7 +5,7 @@ MAX_BODY = 16777216
 _MAX_HDR = 65536
 _IO_RETRIES = 8
 
-struct Reader: buf Buf, pos uint
+struct Reader: buf Buf,pos,body,fd uint
 
 Reader.close() uses alloc: buf.close()
 
@@ -22,35 +22,40 @@ Reader.fill(hint uint) bool uses io alloc mem:
  buf.reserve(want)
  tries = 0
  while true:
-  r = read_fd(0, (buf.ptr as uint + buf.len) as *byte, want)
+  r=read_fd(fd,(buf.ptr as uint+buf.len) as *byte,want)
   if r > 0 { buf.len += r as uint; return true }
   if r == 0: return false
   if r == -4 || ((r == -1 || r == -11) && tries < _IO_RETRIES) { tries++; continue }
   return false
  false
 
-Reader.read_msg(out *Buf) bool uses io alloc mem:
+// Return zero for a complete message, a positive read hint for a partial
+// frame or none for an invalid header. A poller can wait before each fill.
+pkg Reader.take_msg(out *Buf) ?uint uses alloc mem:
+ if body==0:
+  avail=buf.len - pos
+  if avail < 4: return 4096
+  if rel=str.find(buf.as_str()[pos..],"\r\n\r\n"):
+   if rel > _MAX_HDR: return none
+   body=_parse_hdr_len(buf.as_str()[pos..pos+rel])?
+   pos+=rel+4
+  elif avail > _MAX_HDR+3: return none
+  else: return 4096
+ if buf.len - pos < body: return body - (buf.len - pos)
  out.clear()
- clen = 0; has_len = false
- while true:
-  avail = buf.len - pos
-  if avail >= 4:
-   if rel = str.find(buf.as_str()[pos..], "\r\n\r\n"):
-    if rel > _MAX_HDR: return false
-    clen = _parse_hdr_len(buf.as_str()[pos..pos + rel]) else return false
-    has_len = true
-    pos += rel + 4
-    break
-  if avail > _MAX_HDR || !fill(4096): return false
- if !has_len || clen > MAX_BODY: return false
- while buf.len - pos < clen:
-  if !fill(clen - (buf.len - pos)): return false
- out.push(buf.as_str()[pos..pos + clen])
- pos += clen
- if pos == buf.len:
-  pos = 0; buf.clear()
+ out.push(buf.as_str()[pos..pos+body])
+ pos+=body
+ body=0
+ if pos==buf.len:
+  pos=0;buf.clear()
   if buf.cap > 1048576: buf.close()
- true
+ 0
+
+Reader.read_msg(out *Buf) bool uses io alloc mem:
+ while take_msg(out) as hint:
+  if hint==0: return true
+  if !fill(hint): return false
+ false
 
 _parse_clen(s str) ?uint:
  if s.len == 0: return none

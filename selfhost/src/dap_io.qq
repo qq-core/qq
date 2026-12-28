@@ -1,22 +1,40 @@
-/// Reuse the LSP byte reader. DAP envelopes use request_seq and command.
+/// One reader per pipe and one writer per destination. The debugger cannot
+/// interleave an event with a diagnostic from a failed qq build.
 import std/net
 
-_send(fd int,body str) bool:
- use header=str.buf_with_cap(32)
- header.push(f"Content-Length: {body.len}\r\n\r\n")
- io.write_all_fd(fd,header.as_str())&&io.write_all_fd(fd,body)
+struct _Output:
+ data Buf
+ sent uint
 
-_error(fd int,seq uint,command,reason str) bool:
+_Output.close() uses alloc: data.close()
+
+_Output.push(body str) uses alloc:
+ data.push(f"Content-Length: {body.len}\r\n\r\n")
+ data.push(body)
+
+// The pipes each have a single writer. A POSIX pipe accepts at least 512
+// bytes atomically when writable. Poll again before attempting a larger frame.
+_Output.flush(fd int) bool uses io:
+ n=data.len-sent
+ if n>512: n=512
+ if !io.write_all_fd(fd,data.as_str()[sent..sent+n]): return false
+ sent+=n
+ if sent==data.len {data.clear();sent=0}
+ true
+
+_Output.reply(seq uint,command str,reason str="") uses alloc:
  use out=Buf{}
  out.push(f"{{\"seq\":0,\"type\":\"response\",\"request_seq\":{seq},\"command\":")
  json.push_str(&out,command)
- out.push(",\"success\":false,\"message\":")
- json.push_str(&out,reason)
+ if reason.len==0: out.push(",\"success\":true")
+ else:
+  out.push(",\"success\":false,\"message\":")
+  json.push_str(&out,reason)
  out.push_byte('}')
- _send(fd,out.as_str())
+ push(out.as_str())
 
-_seq(raw str) ?uint:
- s=json.obj_get(raw,"seq")?
+_seq(raw str,key str="seq") ?uint:
+ s=json.obj_get(raw,key)?
  str.parse_u64_strict(s) !_: return none
 
 pkg unavailable(reason str) int:
@@ -24,73 +42,175 @@ pkg unavailable(reason str) int:
  use rd=lsp_wire.Reader{}
  use body=Buf{}
  if rd.read_msg(&body):
-  if seq=_seq(body.as_str()): _=_error(1,seq,"initialize",reason)
+  if seq=_seq(body.as_str()):
+   use out=_Output{}
+   out.reply(seq,"initialize",reason)
+   _=io.write_all_fd(1,out.data.as_str())
  1
 
-// LLDB through 20 can wait forever for its event thread on a disconnect
-// before target creation. Tell our parent to stop its unused child.
+// LLDB can wait for its event thread before a target exists. Tell the
+// parent to reap a debugger which never received a launch.
 _UNUSED=42
 
-_disconnect(seq uint) int:
- use out=Buf{}
- out.push(f"{{\"seq\":0,\"type\":\"response\",\"request_seq\":{seq},\"command\":\"disconnect\",\"success\":true}}")
- if _send(3,out.as_str()): _UNUSED else: 1
+struct _Session:
+ bin,backend,printer str
+ launch,config Buf
+ early,closing ?uint
+ started,eof bool
+ deadline uint
+ result ?int
+ client,tool _Output
+
+_Session.close() uses alloc:
+ launch.close()
+ config.close()
+ client.close()
+ tool.close()
+
+_Session._disconnect(raw str,seq uint):
+ deadline=os.now_ns()+2_000_000_000
+ if !started:
+  if !eof:
+   if id=_seq(launch.as_str()): client.reply(id,"launch","Disconnected before configuration finished.")
+   client.reply(seq,"disconnect")
+  result=_UNUSED
+  return
+ closing=seq
+ // An editor can vanish while the target is stopped. LLDB needs an explicit
+ // disconnect even when the client has closed its input without sending one.
+ if eof: tool.push("{\"seq\":0,\"type\":\"request\",\"command\":\"disconnect\",\"arguments\":{\"terminateDebuggee\":true}}")
+ else: tool.push(raw)
+
+_Session._request(raw str) bool:
+ if !json.validate(raw): return false
+ kind=json.obj_get_str(raw,"type") else return false
+ if kind.as_str()!="request" {tool.push(raw);return true}
+ cmd=json.obj_get_str(raw,"command") else return false
+ name=cmd.as_str()
+ seq=_seq(raw) else return false
+ gdb=backend!="lldb"
+ if name=="launch":
+  if started||launch.len>0:
+   client.reply(seq,name,"A debug session is already running.")
+   return true
+  args=json.obj_get(raw,"arguments") ??""
+  use issue=Buf{}
+  if !dap_launch.prepare(&launch,&issue,seq,args,bin,backend,printer):
+   client.reply(seq,name,issue.as_str())
+   launch.clear()
+   return true
+  if gdb&&config.len==0: return true
+ elif name=="configurationDone"&&gdb&&!started:
+  if config.len>0:
+   client.reply(seq,name,"Configuration is already complete.")
+   return true
+  config.push(raw)
+  // GDB 15 starts on launch. Its synchronous configuration reply can be
+  // delayed until the first stop if launch reaches it first.
+  if backend=="gdb15": tool.push(raw)
+  if launch.len==0:
+   if backend!="gdb15":
+    // Allow clients which wait for configuration before sending launch.
+    // Newer GDB and GDB 14 require the opposite order. Replay once.
+    early=seq
+    client.reply(seq,name)
+   return true
+ elif name=="disconnect":
+  _disconnect(raw,seq)
+  return true
+ else:
+  tool.push(raw)
+  return true
+ _stage(&tool,&launch)
+ if gdb&&backend!="gdb15": _stage(&tool,&config)
+ launch.clear()
+ config.clear()
+ started=true
+ true
+
+_stage(dst *_Output,src const *Buf) uses alloc: dst.push(src.as_str())
+
+_Session._event(raw str):
+ if early!=none||closing!=none:
+  if seq=_seq(raw,"request_seq"):
+   if early==seq {early=none;return}
+   if closing==seq: result=0
+ if eof: return
+ use clean=Buf{}
+ if backend=="lldb"&&dap_values.clean(raw,&clean): client.push(clean.as_str())
+ else: client.push(raw)
+
+_Session._timeout() int:
+ if deadline==0: return -1
+ now=os.now_ns()
+ if now>=deadline: return 0
+ ((deadline-now+999_999)/1_000_000) as int
+
+// LLDB may emit final events after its disconnect reply. Let it finish
+// writing before the worker closes the event pipe.
+_Session._drain() int:
+ _=close_fd(1)
+ use pending=net.poller()
+ pending.add(4,net.POLL_IN)
+ bytes byte[4096]
+ while true:
+  timeout=_timeout()
+  if timeout==0: return _UNUSED
+  count=pending.wait(timeout) !net: return 1
+  if count==0: return _UNUSED
+  if read_fd(4,&bytes[0],4096)<=0: return 0
+ 0
 
 pkg forward(bin,backend,printer str) int:
- gdb=backend!="lldb"
- use rd=lsp_wire.Reader{}
+ use session=_Session{=bin =backend =printer}
+ use editor=lsp_wire.Reader{}
+ use debugger=lsp_wire.Reader{fd=4}
  use msg=Buf{}
- use launch=Buf{}
  use pending=net.poller()
- pending.add(0,net.POLL_IN)
- // No write readiness requested. A closed debugger still reports a pipe error.
- pending.add(1,0)
- use config=Buf{}
- started=false
+ for _..4: pending.add(-1,0)
+ local_reply=false
  while true:
-  if rd.buf.len==rd.pos:
-   _=pending.wait(-1) !net: return 1
-   if pending.revents(1)!=0: return 0
-  if !rd.read_msg(&msg): return if started: 0 else: _UNUSED
-  raw=msg.as_str()
-  if !json.validate(raw): return 1
-  kind=json.obj_get_str(raw,"type") else return 1
-  if kind.as_str()!="request":
-   if !_send(1,raw): return 1
-   continue
-  cmd=json.obj_get_str(raw,"command") else return 1
-  name=cmd.as_str()
-  if name=="launch":
-   seq=_seq(raw) else return 1
-   if started||launch.len>0:
-    if !_error(3,seq,name,"A debug session is already running."): return 1
-    continue
-   args=json.obj_get(raw,"arguments") ??""
-   use issue=Buf{}
-   if !dap_launch.prepare(&launch,&issue,seq,args,bin,backend,printer):
-    if !_error(3,seq,name,issue.as_str()): return 1
-    launch.clear()
-    continue
-   if gdb&&config.len==0: continue
-  elif name=="configurationDone"&&gdb&&!started:
-   if config.len>0:
-    seq=_seq(raw) else return 1
-    if !_error(3,seq,name,"Configuration is already complete."): return 1
-    continue
-   config.push(raw)
-   if launch.len==0: continue
-  elif name=="disconnect"&&!started:
-   seq=_seq(raw) else return 1
-   return _disconnect(seq)
-  if launch.len>0&&(!gdb||config.len>0):
-   // GDB 15 runs on launch. Other versions start on configurationDone.
-   // Always send launch first, after registering the initial breakpoints.
-   if !_send(1,launch.as_str()): return 1
-   launch.clear()
-   started=true
-   if config.len>0&&!_send(1,config.as_str()): return 1
-   config.clear()
-   continue
-  if !_send(1,raw): return 1
-  if name=="disconnect": return 0
+  if rc=session.result:
+   if session.client.data.len==0:
+    if rc==0: return session._drain()
+    return rc
+  // Each direction can buffer one full frame. A local response can also
+  // follow an event, but must drain before generating another response.
+  a=0;b=0
+  if session.result==none:
+   if session.client.data.len==0:
+    b=debugger.take_msg(&msg) else return 1
+    if b==0:
+     session._event(msg.as_str())
+     if session.client.data.len==0: continue
+   if !local_reply&&session.closing==none&&session.tool.data.len==0:
+    a=editor.take_msg(&msg) else return 1
+    if a==0:
+     before=session.client.data.len
+     if !session._request(msg.as_str()): return 1
+     local_reply=session.client.data.len!=before
+     continue
+  // Watch for a hangup even if the debugger is not draining its request
+  // pipe. An editor that closed stdin may have left a last request buffered.
+  watch=a!=0||session.deadline==0
+  _=pending.set(0,if watch: 0 else: -1,if a!=0: net.POLL_IN else: 0)
+  _=pending.set(1,if b!=0: 4 else: -1,net.POLL_IN)
+  _=pending.set(2,if session.tool.data.len!=0: 1 else: -1,net.POLL_OUT)
+  _=pending.set(3,if session.client.data.len!=0: 3 else: -1,net.POLL_OUT)
+  timeout=session._timeout()
+  if timeout==0: return if session.eof||session.closing==none: _UNUSED else: 1
+  count=pending.wait(timeout) !net: return 1
+  if count==0: continue
+  if pending.revents(3)!=0:
+   if !session.client.flush(3): return 1
+   if session.client.data.len==0: local_reply=false
+  if pending.revents(2)!=0&&!session.tool.flush(1): return 1
+  if pending.revents(1)!=0&&!debugger.fill(b):
+   if debugger.body!=0||debugger.buf.len!=debugger.pos: return 1
+   return if session.closing!=none&&!session.eof: 1 else: 0
+  if pending.revents(0)!=0:
+   if a==0: session.deadline=os.now_ns()+2_000_000_000
+   elif !editor.fill(a):
+    session.eof=true
+    session._disconnect("",0)
  0

@@ -21,15 +21,18 @@ _push_args(out *Buf,raw str,is_test bool) bool:
  out.push_byte(']')
  it.ok()
 
-_lldb(out *Buf,printer str):
+_command(out *Buf,prefix,path str):
+ use cmd=Buf{}
+ cmd.push(prefix)
+ json.push_str(&cmd,path)
+ out.push_byte(',')
+ json.push_str(out,cmd.as_str())
+
+_lldb(out *Buf,printer,source_root str):
  out.push(",\"disableASLR\":false,\"initCommands\":[\"settings set target.disable-aslr false\"")
  out.push(",\"settings set symbols.enable-external-lookup false\"")
- if printer.len>0:
-  use cmd=Buf{}
-  cmd.push("command script import ")
-  json.push_str(&cmd,printer)
-  out.push_byte(',')
-  json.push_str(out,cmd.as_str())
+ if printer.len>0: _command(out,"command script import ",printer)
+ if source_root.len>0: _command(out,"settings set target.source-map . ",source_root)
  out.push_byte(']')
 
 pkg prepare(out,issue *Buf,seq uint,args,bin,backend,printer str) bool:
@@ -37,7 +40,8 @@ pkg prepare(out,issue *Buf,seq uint,args,bin,backend,printer str) bool:
  if !_valid_path(path.as_str())||!str.ends_with(path.as_str(),".qq"):
   return _fail(issue,"Set program to a .qq source file.")
  use sp=pool_new()
- cwd=pkg_cache.canon(&sp,".")
+ root=pkg_cache.canon(&sp,".")
+ cwd=root
  if json.obj_get(args,"cwd")!=none:
   dir=json.obj_get_str(args,"cwd") else return _fail(issue,"Expected a working directory.")
   if !_valid_path(dir.as_str()): return _fail(issue,"Expected a working directory.")
@@ -55,10 +59,25 @@ pkg prepare(out,issue *Buf,seq uint,args,bin,backend,printer str) bool:
  selector=if named.len>0: named else: line
  direct=json.obj_get(args,"direct") ??"false"
  if !(direct in "true","false"): return _fail(issue,"Expected true or false for direct.")
+ source_root=""
+ build_dir=""
+ if direct=="true":
+  // Keep the compiler's source root independent of the inferior's cwd.
+  // GDB searches --directory. LLDB needs every module under its source map.
+  src=pkg_cache.canon(&sp,src)
+  if src.len==0: return _fail(issue,"Cannot resolve the qq source file.")
+  if backend!="lldb": src=join2(&sp,"./",pkg_paths.relative(&sp,root,src))
+  else:
+   parent=str.path_dir(src)
+   mf=load.discover_manifest(&sp,parent)
+   source_root=if mf.found: mf.root else: parent
+   if source_root!=root: build_dir=source_root
+   if !_valid_path(source_root)||str.contains(source_root,"\x60"):
+    return _fail(issue,"Unsupported character in the debugger source directory.")
  stop=json.obj_get(args,"stopOnEntry") ??"false"
  if !(stop in "true","false"): return _fail(issue,"Expected true or false for stopOnEntry.")
  out.push(f"{{\"seq\":{seq},\"type\":\"request\",\"command\":\"launch\",\"arguments\":{{\"program\":")
- if backend=="gdb-cli":
+ if backend in "gdb-cli","gdb15":
   use filename=Buf{}
   json.push_str(&filename,bin)
   json.push_str(out,filename.as_str())
@@ -68,8 +87,8 @@ pkg prepare(out,issue *Buf,seq uint,args,bin,backend,printer str) bool:
   return _fail(issue,"Expected an array of strings for args.")
  if backend!="lldb": out.push(",\"stopAtBeginningOfMainSubprogram\":")
  else:
-  _lldb(out,printer)
+  _lldb(out,printer,source_root)
   out.push(",\"stopOnEntry\":")
  out.push(stop)
  out.push("}}")
- dap_build.build(src,bin,selector,direct=="true",issue)
+ dap_build.build(src,bin,selector,direct=="true",issue,build_dir)

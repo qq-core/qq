@@ -9,7 +9,7 @@ _target(direct bool) str:
  if machine==rv64_rt.EM_RISCV: return "riscv64-linux"
  ""
 
-pkg build(path,bin,selector str,direct bool,issue *Buf) bool:
+pkg build(path,bin,selector str,direct bool,issue *Buf,build_dir str) bool:
  target=_target(direct)
  if target.len==0:
   issue.push("Direct debugging requires Linux on x86-64, AArch64 or RISC-V 64.")
@@ -17,6 +17,8 @@ pkg build(path,bin,selector str,direct bool,issue *Buf) bool:
  use sp=pool_new()
  exe=cli_dap.compiler_path(&sp)
  use args=vec.new<str>()
+ if build_dir.len>0:
+  args.extend_slice(["/bin/sh","-c","cd \"$1\" && shift && exec \"$@\"","qq-dap-build",build_dir])
  if selector.len==0: args.extend_slice([exe,"build","-g","-O0","-t",target,"-o",bin,path])
  else: args.extend_slice([exe,"dap","--build-test",bin,path,selector,target])
  result=os.capture(args[..]) !_ {
