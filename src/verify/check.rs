@@ -143,7 +143,7 @@ impl StackInfo {
                     let nt = match tag[p.0 as usize] {
                         PtrTag::Exact(si, o) => if defs[dst.0 as usize] == 1 && let Some(c) = sconst[q.0 as usize]
                             && let Some(end) = u64::from(o).checked_add(c) && end < u64::from(bounds[si as usize])
-                            { PtrTag::Exact(si, end as u32) } else { aliased.fill(true); PtrTag::Dirty },
+                            { PtrTag::Exact(si, end as u32) } else { PtrTag::Dirty },
                         other => other,
                     };
                     changed |= merge_tag(&mut tag, &mut aliased, *dst, nt);
@@ -153,9 +153,17 @@ impl StackInfo {
                 _ => {}
             }}}
         }
-        let mark = |l: Local, al: &mut [bool]| if let PtrTag::Exact(si, _) = tag[l.0 as usize] { al[si as usize] = true; };
+        // A stack-derived address with an unknown offset may refer to any slot.
+        let mark = |l: Local, al: &mut [bool]| match tag[l.0 as usize] {
+            PtrTag::Exact(si, _) => al[si as usize] = true,
+            PtrTag::Dirty => al.fill(true),
+            PtrTag::None => {}
+        };
         let chk_opt = |l: Local, len: Option<u64>, al: &mut [bool]| {
-            let PtrTag::Exact(si, o) = tag[l.0 as usize] else { return };
+            let PtrTag::Exact(si, o) = tag[l.0 as usize] else {
+                mark(l, al);
+                return;
+            };
             match len.and_then(|k| u64::from(o).checked_add(k)) {
                 Some(end) if end <= u64::from(bounds[si as usize]) => {}
                 Some(end) => for (k, &so) in offs.iter().enumerate() { if u64::from(so) < end && u64::from(bounds[k]) > u64::from(o) { al[k] = true; } },
@@ -164,10 +172,9 @@ impl StackInfo {
         };
         for bb in &f.blocks {
             for inst in &bb.insts { match inst {
-                Inst::Copy(..) | Inst::Const(..) | Inst::StackAddr(..) | Inst::GlobalAddr(..) | Inst::GlobalDataAddr(..) | Inst::FnAddr(..) | Inst::Site { .. } | Inst::Trap { .. } => {}
-                Inst::Bin { op: MBinOp::Add, dst, a, b } if matches!(tag[dst.0 as usize], PtrTag::Exact(..)) => {
-                    if matches!(tag[a.0 as usize], PtrTag::Exact(..)) && matches!(tag[b.0 as usize], PtrTag::Exact(..)) { mark(*a, &mut aliased); mark(*b, &mut aliased); }
-                }
+                Inst::Copy(..) | Inst::Const(..) | Inst::StackAddr(..) | Inst::GlobalAddr(..)
+                | Inst::GlobalDataAddr(..) | Inst::FnAddr(..) | Inst::Site { .. } | Inst::Trap { .. }
+                | Inst::Bin { .. } | Inst::Un { .. } => {}
                 Inst::Load { addr, bytes, .. } => chk_opt(*addr, (*bytes > 0).then_some(u64::from(*bytes)), &mut aliased),
                 Inst::Store { addr, val, bytes, .. } => { mark(*val, &mut aliased); chk_opt(*addr, (*bytes > 0).then_some(u64::from(*bytes)), &mut aliased); }
                 Inst::MemCopy { dst, src, len } => { mark(*len, &mut aliased); chk_opt(*dst, sconst[len.0 as usize], &mut aliased); chk_opt(*src, sconst[len.0 as usize], &mut aliased); }
@@ -178,7 +185,9 @@ impl StackInfo {
                 }
                 _ => for_each_use(inst, |l| mark(l, &mut aliased)),
             }}
-            for_each_term_use(&bb.term, |l| mark(l, &mut aliased));
+            if matches!(bb.term, Term::Return { .. }) {
+                for_each_term_use(&bb.term, |l| mark(l, &mut aliased));
+            }
         }
         let slot_off = tag.into_iter().map(|t| match t { PtrTag::Exact(si, o) if !aliased[si as usize] => Some(o), _ => None }).collect();
         Self { slot_off, sconst }

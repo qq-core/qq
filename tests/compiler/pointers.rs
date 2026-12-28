@@ -108,3 +108,57 @@ fn arithmetic_and_slice_aliases() {
         "E132",
     );
 }
+
+fn stack_guard_preserved(unknown_address: bool, call: bool) -> bool {
+    use qq::mir::{BasicBlock, BlockId, Inst, Local, MBinOp, TRAP_ASSERT, Term};
+
+    let src = "observe(p *uint): _ = p\nprobe(n uint) uint:\n a uint[1]\n a[0] = n\n a[0]\n";
+    let (_, _, mut prog) = compile_src(src).expect("lower memory operation template");
+    let observe = prog.fns.iter().find(|f| f.name.ends_with("_observe")).unwrap().id;
+    let f = prog.fns.iter_mut().find(|f| f.name.ends_with("_probe")).unwrap();
+    let mut ops = f.blocks.iter().flat_map(|b| b.insts.iter());
+    let mut store = ops.find(|i| matches!(i, Inst::Store { .. })).unwrap().clone();
+    let mut load = ops.find(|i| matches!(i, Inst::Load { .. })).unwrap().clone();
+    let [offset, slot, base, addr, value, read, differs] = std::array::from_fn(|i| Local(i as u32));
+    if let Inst::Store { addr, val, .. } = &mut store { (*addr, *val) = (slot, value); }
+    if let Inst::Load { dst, addr, .. } = &mut load { (*dst, *addr) = (read, slot); }
+    let effect = if call {
+        Inst::Call { dst: None, err: None, func: observe, args: vec![addr] }
+    } else {
+        let mut write = store.clone();
+        if let Inst::Store { addr: dst, val, .. } = &mut write { (*dst, *val) = (addr, offset); }
+        write
+    };
+    let address = if unknown_address {
+        Inst::Bin { dst: addr, op: MBinOp::Sub, a: base, b: offset }
+    } else {
+        Inst::Copy(addr, base)
+    };
+    f.frame_size = 16;
+    f.locals = 7;
+    f.blocks = vec![
+        BasicBlock {
+            id: BlockId(0),
+            insts: vec![Inst::StackAddr(slot, 0), Inst::StackAddr(base, 8), Inst::Const(value, 1), store,
+                        address, effect, load, Inst::Bin { dst: differs, op: MBinOp::Ne, a: read, b: value }],
+            term: Term::Branch { cond: differs, then_bb: BlockId(1), else_bb: BlockId(2) },
+        },
+        BasicBlock { id: BlockId(1), insts: vec![Inst::Trap { code: TRAP_ASSERT }], term: Term::Unreachable },
+        BasicBlock { id: BlockId(2), insts: vec![], term: Term::Return { val: Some(read), err: None } },
+    ];
+    let id = f.id.0 as usize;
+    qq::verify::eliminate_proven_traps(&mut prog);
+    matches!(prog.fns[id].blocks[0].term, Term::Branch { .. })
+}
+
+#[test]
+fn stack_guard_keeps_unknown_address_writes_live() {
+    assert!(!stack_guard_preserved(false, false));
+    assert!(stack_guard_preserved(true, false));
+}
+
+#[test]
+fn stack_guard_keeps_unknown_address_escapes_live() {
+    assert!(!stack_guard_preserved(false, true));
+    assert!(stack_guard_preserved(true, true));
+}
