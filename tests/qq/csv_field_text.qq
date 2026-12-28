@@ -34,6 +34,27 @@ test "CSV text validation stops at the same field boundaries":
   b.push("\xc3\xa9,\x80,\x7f,\r\n")
   _parity(b.as_str())
 
+test "CSV shifted final word distinguishes input bytes from EOF":
+ for tail in 4..8:
+  full=str.repeat("a",8+tail)
+  scratch=str.buf_new()
+  r=csv.reader(full.as_str())
+  f=r.next_field(&scratch)? else trap()
+  assert(f.val==full.as_str()&&f.end_row&&r.pos==full.len)
+  _parity(full.as_str())
+  for lane..tail:
+   prefix=str.repeat("a",8+lane);suffix=str.repeat("a",tail-lane-1)
+   with_delim=str.buf_new();with_delim.push(prefix.as_str());with_delim.push(",");with_delim.push(suffix.as_str())
+   d=csv.reader(with_delim.as_str())
+   g=d.next_field(&scratch)? else trap()
+   assert(g.val==prefix.as_str()&&!g.end_row&&d.pos==prefix.len+1)
+   _parity(with_delim.as_str())
+  with_nul=str.buf_new();with_nul.push(full.as_str()[..full.len-1]);with_nul.push_byte(0)
+  bad=csv.reader(with_nul.as_str());malformed=false
+  h=bad.next_field(&scratch) !badquote {malformed=true;none}
+  assert(malformed&&h==none&&bad.pos==with_nul.len)
+  _parity(with_nul.as_str())
+
 test "CSV text consumes the field before switching to a row read":
  r=csv.reader("abcdefghij\x1f,\x7f,ok\r\nlast\n")
  scratch=str.buf_new()

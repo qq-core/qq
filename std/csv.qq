@@ -251,6 +251,15 @@ Reader._next_field<R>(scratch *str.Buf) ?R!badquote uses alloc:
    m=(_hit(x^pat)|mask)&(_ONES<<7)
    if m==0 {i+=8;continue}
    lane=ctz(m)>>3;i+=lane;c=(x>>(lane<<3)) as byte
+  elif n-i>=4&&n>=8:
+   left=n-i
+   x=str_scan.u64_at(src,n-8)>>((8-left)<<3)
+   mask=if R.kind=="tuple"&&plain: _hit(x^(_ONES*'"'))|cs.nonprintable_ascii(x) else: cs.field_stop_mask(x)
+   m=(_hit(x^pat)|mask)&(_ONES<<7)
+   if m==0 {i=n;break}
+   lane=ctz(m)>>3
+   if lane>=left {i=n;break} // The shifted-in zero marks EOF, not an input NUL.
+   i+=lane;c=(x>>(lane<<3)) as byte
   else: c=src[i]
   if c==d:
    pos=i+1;trailing=true
