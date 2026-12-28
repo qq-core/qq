@@ -40,7 +40,11 @@ _append(out *Buf,source,path,doc_uri,query str,win,extended bool) uses alloc mem
  local.files.push(File{path=local.sp.dup(path) src=source})
  toks=vec.new<tok.Tok>();use indents=vec.new<uint>()
  lex.Lexer{ctx=&local out=&toks indents=&indents}.scan()
- if local.errs!=0: return
+ // Unfinished strings still occupy a single literal token. Other lexer errors
+ // can change a declaration header by dropping an invalid character.
+ if local.errs!=0:
+  for di..local.diags.len:
+   if local.diags[di].code!="E003": return
  mod_name=local.sp.dup(str.path_stem(path))
  _=prs.parse_module(&local,mod_name,0,toks)
  if local.mods.len==0||local.mods[0].decl_n==0: return
