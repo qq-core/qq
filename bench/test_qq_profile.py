@@ -142,6 +142,17 @@ class Sampling(unittest.TestCase):
         self.assertEqual(sorted(int(s.rsplit(" ", 1)[1]) for s in out.read_text(encoding="utf-8").splitlines()),
                          [1, 2, 2, 3])
 
+    def test_focused_sample_warnings(self):
+        data = dict(self.data, samples=199, stacks=[[["qqf_1", "A!slow"], 99], [["qqf_1", "B!slow"], 100]])
+        empty = report.rank(data, 1, "missing")
+        self.assertIn("No definite matches for --focus", " ".join(empty["warnings"]))
+        sparse = report.rank(data, 1, "A!slow")
+        self.assertIn("Few samples matched --focus (99 of 199)", " ".join(sparse["warnings"]))
+        self.assertEqual(sparse["sample_resolution_pct"], 100 / 199)
+        self.assertEqual(report.rank(data, 1, "B!slow")["warnings"], [])
+        short = dict(self.data, warnings=["Few samples."])
+        self.assertEqual(report.rank(short, 1, "walk?")["warnings"], short["warnings"])
+
     def test_deep_unmapped_stack(self):
         out = self.folded
         r = report.rank(dict(self.data, stacks=[[["A!slow"] * 400, 13]]), 1, folded=out)
@@ -227,6 +238,7 @@ Total number in stack
         self.assertEqual([x["symbol"] for x in data["shared_symbols"][key]], ["qqf_1", "qqf_8"])
         focus = report.rank(data, 1, "walk?")
         self.assertEqual((focus["matched_samples"], focus["possible_shared_samples"]), (0, 7))
+        self.assertTrue(any("ambiguous" in w for w in focus["warnings"]))
         alias = data["shared_symbols"][key][0]
         alias["symbol"] = None
         with self.assertRaises(ValueError):

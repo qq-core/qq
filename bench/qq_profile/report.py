@@ -100,7 +100,7 @@ UNMAPPED = "[unmapped]"
 AMBIGUOUS = "[ambiguous]"
 
 
-def rank(profile, top, focus="", folded=None):
+def rank(profile, top, focus="", folded=None, *, comparison=False):
     direct = profile["method"] in ("linux.perf", "linux.sigprof")
     if profile["schema"] != SCHEMA or profile["unit"] != ("cpu_samples" if direct else "thread_samples"):
         raise ValueError("unrecognized profile schema or unit")
@@ -187,6 +187,11 @@ def rank(profile, top, focus="", folded=None):
     if focus:
         result["descendants"] = ranked(own, frames.keys() - keys)
         result["possible_shared_samples"] = possible
+        if not comparison:
+            if not matched:
+                warnings.append("No definite matches for --focus. Try a broader filter.")
+            elif matched < 100 <= total:
+                warnings.append(f"Few samples matched --focus ({matched} of {total}). Avoid ranking small differences.")
         if possible:
             warnings.append(f"{possible} additional samples may match shared code. Attribution is ambiguous.")
     for path in hottest:

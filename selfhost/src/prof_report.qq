@@ -278,7 +278,7 @@ _warning(b *Buf,msg str,first,as_json bool) uses alloc:
   pool.push_term_esc(b,msg)
   b.push_byte('\n')
 
-_warnings(p const *Profile,s const *_Summary,b *Buf,as_json bool) uses alloc:
+_warnings(p const *Profile,s const *_Summary,b *Buf,as_json,focused bool) uses alloc:
  if as_json: _begin(b,"warnings")
  it=json.arr_iter(p.warnings)
  first=true
@@ -293,6 +293,14 @@ _warnings(p const *Profile,s const *_Summary,b *Buf,as_json bool) uses alloc:
  if text!="":
   _warning(b,text,first,as_json)
   first=false
+ if focused&&s.matched==0:
+  _warning(b,"No definite matches for --focus. Try a broader filter.",first,as_json)
+  first=false
+ elif focused&&s.matched<100&&p.samples>=100:
+  msg.clear()
+  msg.push(f"Few samples matched --focus ({s.matched} of {p.samples}). Avoid ranking small differences.")
+  _warning(b,msg.as_str(),first,as_json)
+  first=false
  if s.possible>0:
   msg.clear()
   shared_warning(&msg,s.possible)
@@ -304,7 +312,7 @@ pkg render(p const *Profile,top uint,focus str,as_json bool,out,folded *Buf,expo
  _paths(p,&summary.paths,folded,export_stacks)
  if as_json: _metadata(p,&summary,focus!="",out)
  else: _text(p,&summary,out)
- _warnings(p,&summary,out,as_json)
+ _warnings(p,&summary,out,as_json,focus!="")
  _rows(p,&summary,"self",top,out,as_json)
  _rows(p,&summary,"inclusive",top,out,as_json)
  if focus!="": _rows(p,&summary,"descendants",top,out,as_json)

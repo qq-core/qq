@@ -103,7 +103,7 @@ def compare(before, after, top, focus=""):
         else:
             build.validate(p)
             # Validate every weight and native site before matching identities.
-            summary = report.rank(p, 1, focus)
+            summary = report.rank(p, 1, focus, comparison=True)
             if focus:
                 possible.append(summary["possible_shared_samples"])
         warnings.extend(f"{side} {s}" for s in summary["warnings"])
