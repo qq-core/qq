@@ -131,6 +131,46 @@ def check_output_modes(binary, root, env):
                 raise AssertionError("permission handling left a staged file")
 
 
+def check_linked_output(binary, root, env):
+    physical = root / "physical"
+    nested = physical / "nested"
+    nested.mkdir(parents=True)
+    link = root / "linked"
+    link.symlink_to(nested, target_is_directory=True)
+    plain = b"linked output parent\x00\xff" * 257
+    source = physical / "input"
+    source.write_bytes(plain)
+    archive = physical / "archive.gz"
+    done = run(binary, source, link / ".." / archive.name, env)
+    if done.returncode or done.stdout or done.stderr or decode_single_member(archive.read_bytes()) != plain:
+        raise AssertionError(f"compression through a linked parent failed: {done.stderr}")
+
+    output = nested / "output"
+    output.write_bytes(b"previous output")
+    done = subprocess.run([binary, "-d", archive, link / output.name], capture_output=True, env=env, timeout=20)
+    if done.returncode or done.stdout or done.stderr or output.read_bytes() != plain:
+        raise AssertionError(f"extraction through a linked parent failed: {done.stderr!r}")
+
+    final_link = nested / "output-link"
+    final_link.symlink_to(output.name)
+    for target in (link / ".." / source.name, link / final_link.name, f"{link}/trailing/"):
+        done = run(binary, source, target, env)
+        if done.returncode != 1 or done.stdout or not done.stderr or source.read_bytes() != plain:
+            raise AssertionError(f"invalid linked destination accepted: {target}: {done.stderr}")
+    if (not final_link.is_symlink() or os.readlink(final_link) != output.name
+            or final_link.read_bytes() != plain):
+        raise AssertionError("the final symlink or its referent changed")
+
+    archive.write_bytes(archive.read_bytes()[:-3])
+    done = subprocess.run([binary, "-d", archive, link / output.name], capture_output=True, env=env, timeout=20)
+    if done.returncode != 1 or done.stdout or not done.stderr or output.read_bytes() != plain:
+        raise AssertionError(f"failed extraction changed the published file: {done.stderr!r}")
+    if set(root.iterdir()) != {physical, link} or set(physical.iterdir()) != {nested, source, archive}:
+        raise AssertionError("compression through a linked parent wrote to the wrong directory")
+    if set(nested.iterdir()) != {output, final_link}:
+        raise AssertionError("linked output handling left a staged file")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--qq-bin", default=str(ROOT / "bin" / "qq"))
@@ -159,6 +199,8 @@ def main() -> int:
                     or proof.get("backend_verified") is not True):
                 raise AssertionError(f"missing x86-64 release verification: {proof}")
         check_output_modes(binary, root / "modes", child_env)
+        if sys.platform in ("linux", "darwin"):
+            check_linked_output(binary, root / "links", child_env)
         source = root / "input.bin"
         original = b"qq-gzip alias protection regression\n" * 5000
         source.write_bytes(original)

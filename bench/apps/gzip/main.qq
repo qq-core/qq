@@ -6,7 +6,10 @@ import std/fs
 import std/gzip
 import std/gzip_enc
 import std/io
+import std/path
 import std/str
+
+const _CREATE_ERROR="qq-gzip: cannot create output"
 
 _error(message str,status int=1) int uses io:
  eputs(message)
@@ -38,7 +41,8 @@ _transfer<W>(src *_Input,dst *W,decode bool,level,limit uint)!read|write|badgzip
  if decode: _=gzip.decompress_to(src,dst,limit)?
  else: _compress(src,dst,level)?
 
-_output(src *_Input,source ?str,target str,decode bool,level,limit uint) int!read|write|badgzip|bomb|crc uses io alloc:
+_output_at(src *_Input,source ?str,target str,decode bool,
+ level,limit uint) int!open|read|write|badgzip|bomb|crc uses io alloc:
  kind=fs.path_kind(target)
  mode=0o644
  if kind!=fs.PK_MISSING:
@@ -49,11 +53,21 @@ _output(src *_Input,source ?str,target str,decode bool,level,limit uint) int!rea
    info=fs.stat(target) !io: return _error("qq-gzip: cannot read output permissions")
    mode=info.mode&0o777
  // Atomic creation requires a nonzero mode. A staged file can be set to zero after opening.
- use dst=fs.atomic_file(target,if mode==0: 0o600 else: mode) !open|io: return _error("qq-gzip: cannot create output")
+ use dst=fs.atomic_file(target,if mode==0: 0o600 else: mode) !io: return _error(_CREATE_ERROR)
  if mode==0: dst.set_mode(0) !io|unsupported: return _error("qq-gzip: cannot set output permissions")
  _transfer(src,&dst,decode,level,limit)?
  dst.commit() !write|io: return _error("qq-gzip: cannot publish output")
  0
+
+_output(src *_Input,source ?str,target str,decode bool,level,limit uint) int!read|write|badgzip|bomb|crc uses io alloc:
+ _output_at(src,source,target,decode,level,limit) !open {
+  if !fs.dir_ops_supported()||target.len==0||target[target.len-1]=='/': return _error(_CREATE_ERROR)
+  // Resolve the parent in filesystem order and keep the final component for the atomic writer.
+  parent=fs.real_path(path.dir(target)) !io: return _error(_CREATE_ERROR)
+  resolved=path.join(parent.as_str(),path.base(target))
+  if resolved.as_str()==target: return _error(_CREATE_ERROR)
+  return _output_at(src,source,resolved.as_str(),decode,level,limit) !open: return _error(_CREATE_ERROR)
+ }
 
 _process(src *_Input,source,target ?str,decode bool,level,limit uint) int!read|write|badgzip|bomb|crc uses io alloc:
  if dst=target:
