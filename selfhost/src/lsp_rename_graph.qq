@@ -60,7 +60,14 @@ change_roots(params str,out *Vec<Buf>,win bool) bool uses alloc mem:
 // Bound workspace enumeration independently of the analysis of one import graph.
 pkg const MAX_DISCOVERY_PATHS=4096
 
-struct Dir: path Buf,depth uint
+struct Dir: path,physical Buf,depth uint
+
+_child_path(dir,leaf str) Buf uses alloc:
+ file=str.buf_with_cap(dir.len+leaf.len+1)
+ file.push(dir)
+ if dir.len==0||dir[dir.len-1]!='/': file.push_byte('/')
+ file.push(leaf)
+ file
 
 // A reference search can screen more bytes than it submits for analysis.
 // Rename still validates every root, including indirect generic callers.
@@ -83,17 +90,17 @@ Scan._accept(size uint,text str,problem *str) ?bool:
  selected+=size
  true
 
-Scan._candidate(path str,entries const *Vec<lsp_workspace.Document>,problem *str) ?bool uses alloc mem io:
+Scan._candidate(path,disk str,entries const *Vec<lsp_workspace.Document>,problem *str) ?bool uses alloc mem io:
  i=entries.len
  while i>0:
   i--
   if entries[i].path==path: return _accept(entries[i].text.len,entries[i].text,problem)
  if word.len==0:
-  size=fs.size(path) !_:
+  size=fs.size(disk) !_:
    *problem="cannot read workspace source"
    return none
   return _accept(size,"",problem)
- text=fs.read_limit(path,load_overlay.EDITOR_MAX_FILE_BYTES) catch:
+ text=fs.read_limit(disk,load_overlay.EDITOR_MAX_FILE_BYTES) catch:
   limit: { *problem="source exceeds the 1 MiB file limit";return none}
   _: { *problem="cannot read workspace source";return none}
  _accept(text.len,text.as_str(),problem)
@@ -102,46 +109,63 @@ Scan.files(ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,
  workspace const *Vec<Buf>,win bool,out *Vec<Buf>,problem *str,blocked ?*Buf=none) bool uses alloc mem io:
  dirs=vec.new<Dir>()
  if workspace.len>0:
-  for i..workspace.len: dirs.push(Dir{str.buf_from(workspace[i].as_str()) 0})
+  if workspace.len>MAX_DISCOVERY_PATHS:
+   *problem="workspace discovery exceeds the editor analysis limit";return false
+  // Give the active document's folder first choice of spelling for aliased roots.
+  active=if ctx.files.len==0: "" else: ctx.files[0].path
+  first=NO
+  for i..workspace.len:
+   if pkg_cache.path_within(active,workspace[i].as_str()): first=i
+  for i..workspace.len:
+   if i!=first: dirs.push(Dir{path=str.buf_from(workspace[i].as_str())})
+  if first!=NO: dirs.push(Dir{path=str.buf_from(workspace[first].as_str())})
  else:
   sp=pool.pool_new()
   dir=source_path.parent(ctx.files[0].path,win)
   mf=load.discover_manifest(&sp,dir,win)
   if mf.err.len>0 { *problem="cannot discover the project source directory";return false}
-  dirs.push(Dir{str.buf_from(if mf.found: mf.src_dir else: dir) 0})
+  dirs.push(Dir{path=str.buf_from(if mf.found: mf.src_dir else: dir)})
  names=pool.pool_new();seen=map.str_new()
  visited=0;count=0
  while item=dirs.pop():
   path=item.path.as_str()
-  if seen.has(path): continue
-  seen.set(names.dup(path),1)
+  // Resolve only the root for disk traversal. Keep the client path for overlays
+  // and locations. A link that ends the root is excluded like a child link.
+  if item.depth==0:
+   if fs.path_kind(path)!=fs.PK_DIR:
+    *problem="workspace root is not a local directory";return false
+   physical=fs.real_path(path) !_ { *problem="cannot list the workspace source directory";return false}
+   if physical.as_str()!=path: item.physical=physical
+  disk=if item.physical.len==0: path else: item.physical.as_str()
+  if seen.has(disk): continue
+  seen.set(names.dup(disk),1)
   visited++
   if visited>MAX_DISCOVERY_PATHS:
    *problem="workspace discovery exceeds the editor analysis limit";return false
-  if fs.path_kind(path)!=fs.PK_DIR:
+  if fs.path_kind(disk)!=fs.PK_DIR:
    *problem="workspace root is not a local directory";return false
-  listing=fs.list_dir(path) !_ { *problem="cannot list the workspace source directory";return false}
+  listing=fs.list_dir(disk) !_ { *problem="cannot list the workspace source directory";return false}
   listing.sort_names()
   for leaf,_ in listing:
    if leaf==".git"||(win&&str.eq_ignore_ascii(leaf,".git")): continue
    if references&&(pkg_cache.is_ignored(leaf)||leaf in ".local",".ruff_cache","node_modules"): continue
-   file=Buf{};file.push(path)
-   if path.len==0||path[path.len-1]!='/': file.push_byte('/')
-   file.push(leaf)
-   kind=fs.path_kind(file.as_str())
+   file=_child_path(path,leaf)
+   physical=if item.physical.len==0: Buf{} else: _child_path(disk,leaf)
+   target=if physical.len==0: file.as_str() else: physical.as_str()
+   kind=fs.path_kind(target)
    if kind==fs.PK_DIR:
     if item.depth>=128||visited+dirs.len>=MAX_DISCOVERY_PATHS:
      *problem="workspace discovery exceeds the editor analysis limit";return false
-    dirs.push(Dir{str.buf_from(file.as_str()) item.depth+1})
+    dirs.push(Dir{path=file =physical depth=item.depth+1})
    elif kind==fs.PK_FILE&&str.ends_with(leaf,".qq"):
     count++
     if count>MAX_DISCOVERY_PATHS:
      *problem="workspace discovery exceeds the editor analysis limit";return false
     if !paths_only:
-     keep=_candidate(file.as_str(),entries,problem) else {
+     keep=_candidate(file.as_str(),target,entries,problem) else {
       if b=blocked: b.push(file.as_str())
       return false
      }
      if !keep: continue
-    out.push(str.buf_from(file.as_str()))
+    out.push(file)
  true
