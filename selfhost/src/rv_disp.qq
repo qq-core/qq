@@ -1,0 +1,7 @@
+/// Displacement fields for RISC-V branches and direct jumps.
+import rv_common: enc_b,enc_j
+
+pkg branch(w uint,off int) uint: enc_b((w>>12) & 7,(w>>15) & 31,(w>>20) & 31,off)
+pkg relocate(w uint,off int,short bool) uint: if short: branch(w,off) else: enc_j((w>>7) & 31,off)
+pkg fits_branch(d int) bool: d>=-4096&&d <=4094
+pkg fits_jump(d int) bool: d>=-1048576&&d <=1048574

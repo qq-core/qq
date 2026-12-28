@@ -1,7 +1,7 @@
 /// Post-emit RISC-V (`RV64IMAFD` & `RV32IM`) function peephole optimizer,
 /// branch-over-jump shortener, FP-slot STLF, dead-code/copy-prop compactor, and safe ICF.
 
-import ast.*;import rv_common.*;import rv64_asm.*;import rv_bits;import rv_stlf
+import ast.*;import rv_common.*;import rv64_asm.*;import rv_bits;import rv_stlf;import rv_disp
 
 _is_scratch(r uint) bool: r==A0||(r>=T0&&r <=T5)
 
@@ -52,13 +52,12 @@ _cfg_opt(ws *word,tgt *uint,is_tgt *byte,is_fix const *byte,n uint) bool uses me
    if nl<n&&is_j(ws[nl] as uint)&&next_local(ws,is_tgt,is_fix,n,i)==nl&&t==next_live(ws,n,nl):
     tj=tgt[nl];while tj < n&&ws[tj]==PDEAD {tj++}
     diff=((tj as int) - (i as int)) * 4
-    if diff>=-4096&&diff <=4094:
-     f3=((w>>12) & 7)^1;rs1=(w>>15) & 31;rs2=(w>>20) & 31
-     ws[i]=enc_b(f3,rs1,rs2,0) as word;tgt[i]=tj;ws[nl]=PDEAD;chg=true;continue
+    if rv_disp.fits_branch(diff):
+     ws[i]=rv_disp.branch(w^0x1000,0) as word;tgt[i]=tj;ws[nl]=PDEAD;chg=true;continue
    if t < n&&is_fix[t]==0&&is_j(ws[t] as uint):
     t2=tgt[t];while t2 < n&&ws[t2]==PDEAD {t2++}
     diff=((t2 as int) - (i as int)) * 4
-    if t2!=t&&diff>=-4096&&diff <=4094 {tgt[i]=t2;chg=true}
+    if t2!=t&&rv_disp.fits_branch(diff) {tgt[i]=t2;chg=true}
  if chg: _retarget(ws,tgt,is_tgt,is_fix,n)
  // 4. Kill unreachable code after unconditional jump / ret / ebreak (stopping at targets or fixups)
  for i..n:
@@ -235,12 +234,9 @@ _opt_core(a *Asm,start,fx_start uint) uses alloc mem:
    w=wp[i] as uint
    if fp[i]==0:
     op=w & 0x7f
-    if op==0x63:
-     off=((nip[tgp[i]] as int) - (nip[i] as int)) * 4
-     w=enc_b((w>>12) & 7,(w>>15) & 31,(w>>20) & 31,off)
-    elif op==0x6f:
-     off=((nip[tgp[i]] as int) - (nip[i] as int)) * 4
-     w=enc_j((w>>7) & 31,off)
+    if op in 0x63,0x6f:
+     off=((nip[tgp[i]] as int)-(nip[i] as int))*4
+     w=rv_disp.relocate(w,off,op==0x63)
    wp[nip[i]]=w as word
   a.words.len=start+cur
   for fi in fx_start..a.fixups.len {a.fixups[fi].idx=start+nip[a.fixups[fi].idx - start]}
@@ -301,7 +297,7 @@ _lp_opt_one(a *Asm,start,fx_start,min_back uint) (bool,uint) uses alloc mem:
    if is_j(wb)&&hdr+2 < back&&back - hdr <=96&&fp[hdr]==0&&fp[hdr+1]==0:
     wh0=ws[hdr] as uint;wh1=ws[hdr+1] as uint;oph0=wh0 & 0x7f
     if (oph0 in 0x13,0x1b,0x33,0x3b,0x37,0x03)&&(wh1 & 0x7f)==0x63&&tgp[hdr+1]==back+1:
-     rot2=true;rot2_w0=wh0;rot2_b=enc_b(((wh1>>12) & 7)^1,(wh1>>15) & 31,(wh1>>20) & 31,0);chg=true
+     rot2=true;rot2_w0=wh0;rot2_b=rv_disp.branch(wh1^0x1000,0);chg=true
    if !rot2:
     chg=rv64_mem.lp_xform_body(ws,tgp,fmp,tp,fp,vp,n,hdr,back,fn_u,fn_fu,lp_rd,lp_wr,
      a.rv64,has_call,single_blk,has_st,&lo)
@@ -321,17 +317,13 @@ _lp_opt_one(a *Asm,start,fx_start,min_back uint) (bool,uint) uses alloc mem:
     if ws[k]==PDEAD||fp[k]!=0: continue
     w=ws[k] as uint;op=w & 0x7f
     if k==back&&rot2:
-     src=ops[k]+1;off=((opr[hdr+2] as int) - (src as int)) * 4;if off < -4096||off > 4094: return (false,back+1)
-     out[src]=enc_b((rot2_b>>12) & 7,(rot2_b>>15) & 31,(rot2_b>>20) & 31,off) as word;continue
+     src=ops[k]+1;off=((opr[hdr+2] as int) - (src as int)) * 4;if !rv_disp.fits_branch(off): return (false,back+1)
+     out[src]=rv_disp.branch(rot2_b,off) as word;continue
     if op==0x63||op==0x6f:
      t=tgp[k];dst=if k>=hdr&&k <=back&&t==hdr: out_in_hdr else: opr[t]
      off=((dst as int) - (ops[k] as int)) * 4
-     if op==0x63:
-      if off < -4096||off > 4094: return (false,back+1)
-      out[ops[k]]=enc_b((w>>12) & 7,(w>>15) & 31,(w>>20) & 31,off) as word
-     else:
-      if off < -1048576||off > 1048574: return (false,back+1)
-      out[ops[k]]=enc_j((w>>7) & 31,off) as word
+     if !(if op==0x63: rv_disp.fits_branch(off) else: rv_disp.fits_jump(off)): return (false,back+1)
+     out[ops[k]]=rv_disp.relocate(w,off,op==0x63) as word
    a.words.len=start;for k..out.len: a.words.push(out[k])
    for fi in fx_start..a.fixups.len:
     moved=false
