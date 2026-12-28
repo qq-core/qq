@@ -19,27 +19,50 @@ def numbers(count, i):
     return [i * (j + 17) ^ (1 << 63) for j in range(count)]
 
 
-def scalar(slots, order):
+def scalar(slots, order, result="uint"):
     names = [f"a{j}" for j in range(slots)]
     params = ",".join(names) + " uint"
     dest = ",".join(f"v{j}" for j in range(len(order))) + " uint"
     value = "+".join(f"v{j}*{2*j+1}" for j in range(len(order)))
     args = ",".join(f"(i*{j+17})^(1<<63)" for j in range(slots))
     moved = ",".join(names[j] for j in order)
+    fallible = result == "i32"
+    errors = " !empty" if fallible else ""
+    guard = " v0&4!=0 else empty\n" if fallible else ""
+    forward = "?" if fallible else ""
+    binding = "" if fallible else " target=relay\n"
+    call = f"relay({args}) !empty: (12345 as i32)" if fallible else f"target({args})"
+    if result == "uint":
+        output = f"  print_u({call})"
+    else:
+        output = f"  v={call}\n  print_u(v as uint)"
+    if fallible:
+        output += "\n  print_u(trace)"
     source = f"""mut trace uint=0
-sink({dest}) uint uses state:
+sink({dest}) {result}{errors} uses state:
  trace=trace*31+{value}
- trace
-relay({params}) uint uses state: sink({moved})
+{guard} trace{f" as {result}" if result != "uint" else ""}
+relay({params}) {result}{errors} uses state: sink({moved}){forward}
 main() uses io state:
- target=relay
- for i..{CASES}: print_u(target({args}))
+{binding} for i..{CASES}:
+{output}
 """
     trace, expected = 0, []
     for i in range(CASES):
         inputs = numbers(slots, i)
         trace = (trace * 31 + sum(inputs[p] * (2*j+1) for j, p in enumerate(order))) & MASK
-        expected.append(trace)
+        value = trace
+        if result == "word":
+            value &= 0xffff_ffff
+        if fallible:
+            value &= 0xffff_ffff
+            if value & 0x8000_0000:
+                value |= 0xffff_ffff_0000_0000
+            if not (inputs[order[0]] & 4):
+                value = 12345
+        expected.append(value)
+        if fallible:
+            expected.append(trace)
     return source, expected
 
 
@@ -66,10 +89,11 @@ main() uses io state:
     return source, expected
 
 
-def check(qq, runner, folder, name, source, values, selected):
+def check(qq, runner, folder, name, source, values, selected, release=True):
     src = folder / f"{name}.qq"
     src.write_text(source, encoding="utf-8")
-    build = ("build", "--release", "-t", TARGET, "--verify-output")
+    profile = ("--release",) if release else ()
+    build = ("build", *profile, "-t", TARGET, "--verify-output")
     mir, direct, native = (folder / f"{name}-{route}" for route in ("mir", "direct", "native"))
     receipt = mir.with_suffix(".json")
     rc, out, err, expired = run_cmd([qq, *build, "--mir", "--timings", "--receipt", receipt,
@@ -77,11 +101,11 @@ def check(qq, runner, folder, name, source, values, selected):
     picked = re.findall(r"^mir: (\d+) functions?$", err, re.M)
     if rc or expired or out or picked != [str(selected)]:
         raise ValueError(f"{src.name} expected {selected} MIR bodies, exit={rc} timeout={expired}\n{out}{err}")
-    verified_artifact(receipt.read_bytes(), mir, TARGET, True)
+    verified_artifact(receipt.read_bytes(), mir, TARGET, release)
     receipt = direct.with_suffix(".json")
     run(qq, *build, "--receipt", receipt, "-o", direct, src)
-    verified_artifact(receipt.read_bytes(), direct, TARGET, True)
-    run(qq, "build", "--release", "-t", "native", "-o", native, src)
+    verified_artifact(receipt.read_bytes(), direct, TARGET, release)
+    run(qq, "build", *profile, "-t", "native", "-o", native, src)
     if not selected and mir.read_bytes() != direct.read_bytes():
         raise ValueError(f"{src.name} fallback changed the direct image")
     if selected and mir.stat().st_size > direct.stat().st_size:
@@ -114,7 +138,11 @@ def main():
         check(qq, runner, folder, "wide-cycle", *scalar(64, wide), 1)
         check(qq, runner, folder, "sret", *aggregate(), 1)
         check(qq, runner, folder, "needs-slot", *scalar(8, (6, 2, 1, 3, 4, 5, 7, 0, 7)), 0)
-    print("MIR, direct and C11 agree for stack permutations, aggregate returns and wider callees")
+        for result in ("int", "word", "i32"):
+            for release in (False, True):
+                mode = "release" if release else "checked"
+                check(qq, runner, folder, f"{result}-{mode}", *scalar(9, PERMUTATION, result), 1, release)
+    print("MIR, direct and C11 agree for stack permutations, return types and wider callees")
 
 
 if __name__ == "__main__":
