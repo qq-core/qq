@@ -1,5 +1,6 @@
 //! Check that a nested scalar write finishes before the outer call uses the same slot.
 use super::*;
+use crate::ast::StmtId;
 
 fn scalar_body<'a>(c: &'a Checked, f: &crate::check::FnSig) -> Option<&'a [crate::ast::StmtId]> {
     if f.has_trust
@@ -298,4 +299,197 @@ fn scalar_effects(
         }
     }
     true
+}
+
+// The left slot is fixed before the right side runs. Only accept writes to
+// other inline fields of the same record, including inside direct helpers.
+pub(super) fn scalar_store(
+    c: &Checked,
+    cfg: &Scfg,
+    st: &State,
+    p: &ScfgPlace,
+    root: u64,
+    mut rhs: ExprId,
+) -> bool {
+    if st.saturated
+        || p.root_kind != SC_ROOT_PARAM
+        || p.projection_len != 1
+        || st
+            .deps
+            .iter()
+            .any(|d| d.physical() && root_only(d.place) == root)
+    {
+        return false;
+    }
+    let Some(pr) = cfg.projections.get(p.projection_start as usize) else {
+        return false;
+    };
+    if pr.kind != SC_PROJ_FIELD || pr.origin_expr == SC_NO {
+        return false;
+    }
+    let field = ExprId(pr.origin_expr);
+    let arena = &c.program.arena;
+    let Expr::Field { base, .. } = *arena.get_expr(field).0 else {
+        return false;
+    };
+    let ty = c.ty_of(base);
+    if !matches!(c.expr_res.get(&field), Some(ExprRes::FieldAccess(_, i)) if *i as u32 == pr.value)
+        || !is_scalar_ty(c, c.ty_of(field))
+        || !is_scalar_ty(c, c.ty_of(rhs))
+        || !matches!(c.types.get(ty), Ty::Ptr { inner, is_const: false }
+            if matches!(c.types.get(*inner), Ty::Struct(_)))
+        || !matches!(c.expr_res.get(&base), Some(ExprRes::Local(_)))
+        || expr_key(c, cfg, base, 0) != root
+        || !copy::incoming_parameter(c, cfg, st, base, root)
+    {
+        return false;
+    }
+    let literal = |id| matches!(arena.get_expr(id).0, Expr::Int(_));
+    for _ in 0..12 {
+        match arena.get_expr(rhs).0 {
+            Expr::Binary { lhs, rhs: next, .. } if literal(*lhs) => rhs = *next,
+            Expr::Binary { lhs, rhs: next, .. } if literal(*next) => rhs = *lhs,
+            Expr::Call { args, .. } => {
+                let Some(first) = args.first() else {
+                    return false;
+                };
+                if c.ty_of(first.value) != ty || expr_key(c, cfg, first.value, 0) != root {
+                    return false;
+                }
+                return ScalarStore {
+                    c,
+                    ty,
+                    field: pr.value,
+                    fuel: 256,
+                }
+                .value(rhs, 0);
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+struct ScalarStore<'a> {
+    c: &'a Checked,
+    ty: crate::types::TyId,
+    field: u32,
+    fuel: usize,
+}
+
+impl ScalarStore<'_> {
+    fn branch(
+        &mut self,
+        cond: ExprId,
+        yes: &[StmtId],
+        elifs: &[(Option<String>, ExprId, Vec<StmtId>)],
+        no: &[StmtId],
+        d: u8,
+    ) -> bool {
+        self.value(cond, d)
+            && self.block(yes, d + 1)
+            && self.block(no, d + 1)
+            && elifs.iter().all(|(bind, test, arm)| {
+                bind.is_none() && self.value(*test, d) && self.block(arm, d + 1)
+            })
+    }
+
+    fn owner(&self, id: ExprId) -> bool {
+        self.c.ty_of(id) == self.ty
+            && matches!(self.c.expr_res.get(&id), Some(ExprRes::Local(_)))
+            && matches!(self.c.program.arena.get_expr(id).0, Expr::Ident(_))
+    }
+
+    fn target(&self, id: ExprId) -> bool {
+        let c = self.c;
+        if !is_scalar_ty(c, c.ty_of(id)) {
+            return false;
+        }
+        match *c.program.arena.get_expr(id).0 {
+            Expr::Ident(_) => matches!(c.expr_res.get(&id), Some(ExprRes::Local(_))),
+            Expr::Field { base, .. } => {
+                self.owner(base)
+                    && matches!(c.expr_res.get(&id), Some(ExprRes::FieldAccess(_, i)) if *i as u32 != self.field)
+            }
+            _ => false,
+        }
+    }
+
+    fn block(&mut self, body: &[StmtId], d: u8) -> bool {
+        use crate::ast::Stmt;
+        if d > 24 || body.len() > self.fuel {
+            return false;
+        }
+        self.fuel -= body.len();
+        let c = self.c;
+        body.iter().all(|s| match c.program.arena.get_stmt(*s).0 {
+            Stmt::If {
+                cond_bind: None,
+                cond,
+                then_body,
+                elifs,
+                else_body,
+            } => self.branch(*cond, then_body, elifs, else_body, d),
+            Stmt::Assign { target, value, .. } => self.target(*target) && self.value(*value, d),
+            Stmt::IncDec { target, .. } => self.target(*target),
+            Stmt::Expr(v) | Stmt::Return(Some(v)) => self.value(*v, d),
+            _ => false,
+        })
+    }
+
+    fn value(&mut self, id: ExprId, d: u8) -> bool {
+        let c = self.c;
+        if d > 24 || self.fuel == 0 || !is_scalar_ty(c, c.ty_of(id)) {
+            return false;
+        }
+        self.fuel -= 1;
+        let n = d + 1;
+        match c.program.arena.get_expr(id).0 {
+            Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Char(_) => true,
+            Expr::Ident(_) => matches!(
+                c.expr_res.get(&id),
+                Some(ExprRes::Local(_) | ExprRes::Const(_) | ExprRes::FloatConst(_))
+            ),
+            Expr::Binary { lhs, rhs, .. } => self.value(*lhs, n) && self.value(*rhs, n),
+            Expr::Cast { inner, .. } | Expr::Unary { inner, .. } => self.value(*inner, n),
+            Expr::Field { .. } => self.target(id),
+            Expr::IfExpr {
+                cond_bind: None,
+                cond,
+                then_body,
+                elifs,
+                else_body,
+            } => self.branch(*cond, then_body, elifs, else_body, n),
+            Expr::Call { args, .. } => {
+                let resolved = super::super::super::summary::resolved_call(c, id.0);
+                if matches!(resolved, Some(ExprRes::Builtin(Builtin::AlignUp))) {
+                    return args.len() == 2 && args.iter().all(|a| self.value(a.value, n));
+                }
+                let Some(ExprRes::Fn(fid)) = resolved else {
+                    return false;
+                };
+                let Some(f) = c.fns.get(fid.0 as usize) else {
+                    return false;
+                };
+                if f.recv.is_some()
+                    || f.recv_enum.is_some()
+                    || args.len() != f.params.len()
+                    || args.len() >= 63
+                    || !is_scalar_ty(c, f.ret)
+                {
+                    return false;
+                }
+                let Some(body) = scalar_body(c, f) else {
+                    return false;
+                };
+                args.iter().zip(&f.params).enumerate().all(|(i, (a, p))| {
+                    a.name.is_none()
+                        && !p.2
+                        && c.ty_of(a.value) == p.1
+                        && (i == 0 && self.owner(a.value) || self.value(a.value, n))
+                }) && self.block(body, n)
+            }
+            _ => false,
+        }
+    }
 }

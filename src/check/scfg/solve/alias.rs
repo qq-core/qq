@@ -224,6 +224,7 @@ pub(super) fn lhs_alias(c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, dst:
     nested_mutations(c, cfg, st, sum, rhs, &mut muts, 0);
     let hit = |a: &u64| muts.writes.iter().any(|b| overlap(*a, *b));
     lhs.iter().any(hit) && (hit(&key) || !write::inline_slot(c, cfg, st, p, root, key))
+        && !(lhs.len() == 1 && muts.writes == [root] && reservation::scalar_store(c, cfg, st, p, root, rhs))
 }
 
 // A scalar view cannot supply a whole writable record. It can still be

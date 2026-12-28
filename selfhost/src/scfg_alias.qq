@@ -467,6 +467,8 @@ check_lhs_rhs_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const 
  if lkeys.len==0||(lkeys.len==1&&direct_reallocation(sm,cfg,&p,rhs_eid)): return false
  use rmuts=OperandEffects{}
  collect_nested_muts(sm,cfg,st,sum,rhs_eid,0,&rmuts)
+ if lkeys.len==1&&rmuts.writes.len==1&&rmuts.writes[0]==lrk&&scfg_reservation.scalar_store(sm,cfg,st,&p,lrk,rhs_eid):
+  return false
  for i..lkeys.len: for key in rmuts.writes:
   if keys_overlap(lkeys[i],key): return i==0||!scfg_table.inline_slot(sm,cfg,st,&p,lrk,lpk)
  false

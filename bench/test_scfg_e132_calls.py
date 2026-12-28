@@ -234,6 +234,11 @@ take(p *uint,n uint): *p+=n
 f(p *uint):
  pair(p,bump(p),p)
 """, True
+    if __package__:
+        from .test_scfg_e132_store_slots import scalar_stores
+    else:
+        from test_scfg_e132_store_slots import scalar_stores
+    yield from scalar_stores()
     yield "reserve_retained", """get(p *uint) *uint { *p+=1; p }
 take(p,q *uint): *p=*q
 f(p *uint):

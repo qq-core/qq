@@ -112,3 +112,86 @@ _scalar_effects(sm *Sema,s,n,d uint,budget *uint) bool:
    if !_scalar_method(sm,id,d+1,budget): return false
   elif !scfg_read.read_expr(sm,id,d,budget,true): return false
  true
+
+// Keep the selected parameter slot stable while the right side updates
+// other inline fields. Every direct helper shares the same bound.
+pkg scalar_store(sm *Sema,cfg const *Scfg,st const *ScfgState,p const *ScfgPlace,root,rhs uint) bool:
+ if st.saturated||p.root_kind!=SC_ROOT_PARAM||p.projection_n!=1||p.projection_s>=cfg.projections.len: return false
+ for x in st.deps: if dep_physical(x)&&key_root_only(x.place)==root: return false
+ pr=cfg.projections[p.projection_s];id=pr.origin_expr
+ if pr.kind!=SC_PROJ_FIELD||id>=sm.einfo.len||rhs>=sm.einfo.len: return false
+ e=sm.ctx.exprs[id];info=sm.einfo[id]
+ if e.kind!=EK_FIELD||info.rk!=RK_FIELD||info.r2!=pr.value||e.a>=sm.einfo.len: return false
+ if !is_scalar_ty(sm,info.ty)||!is_scalar_ty(sm,sm.einfo[rhs].ty): return false
+ base=sm.einfo[e.a];ty=base.ty
+ if !sm.is_ptr(ty)||sm.tys[ty].flag||sm.tys[sm.tys[ty].a].kind!=K_STRUCT: return false
+ if base.rk!=RK_LOCAL||local_root_key(sm,cfg.fn_id,base.r1)!=root: return false
+ if !scfg_ops.incoming_parameter(sm,cfg,st,e.a,root): return false
+ for i..12:
+  call=sm.ctx.exprs[rhs]
+  if call.kind==EK_BINARY&&sm.ctx.exprs[call.b].kind==EK_INT: rhs=call.c
+  elif call.kind==EK_BINARY&&sm.ctx.exprs[call.c].kind==EK_INT: rhs=call.b
+  elif call.kind==EK_CALL&&call.ival!=0:
+   a=sm.ctx.cargs[call.d].val
+   if a>=sm.einfo.len||sm.einfo[a].ty!=ty||sm.einfo[a].rk!=RK_LOCAL||sm.einfo[a].r1!=base.r1: return false
+   scan=ScalarStore{sm,ty,pr.value,256}
+   return scan.value(rhs,0)
+  else: return false
+ false
+
+struct ScalarStore: sm *Sema,ty,field,fuel uint
+
+ScalarStore.owner(id uint) bool:
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
+ r=sm.einfo[id];r.rk==RK_LOCAL&&r.ty==ty
+
+ScalarStore.target(id uint) bool:
+ if id>=sm.einfo.len||!is_scalar_ty(sm,sm.einfo[id].ty): return false
+ e=sm.ctx.exprs[id];r=sm.einfo[id]
+ if e.kind==EK_IDENT: return r.rk==RK_LOCAL
+ e.kind==EK_FIELD&&r.rk==RK_FIELD&&r.r2!=field&&owner(e.a)
+
+ScalarStore.branch(id,d uint) bool:
+ b=sm.ctx.ifs[id]
+ if b.has_bind||!value(b.cond,d)||!block(b.th_s,b.th_n,d+1)||!block(b.eb_s,b.eb_n,d+1): return false
+ for j..b.el_n:
+  a=sm.ctx.elifs[b.el_s+j]
+  if a.has_bind||!value(a.cond,d)||!block(a.b_s,a.b_n,d+1): return false
+ true
+
+ScalarStore.block(s,n,d uint) bool:
+ if d>24||n>fuel: return false
+ fuel-=n
+ for i..n:
+  st=sm.ctx.stmts[sm.ctx.ids[s+i]];k=st.kind
+  if k==SK_IF:
+   if !branch(st.a,d): return false
+  elif k in SK_ASSIGN,SK_INCDEC:
+   if !target(st.a)||k==SK_ASSIGN&&!value(st.c,d): return false
+  elif !(k in SK_EXPR,SK_RETURN)||!value(st.a,d): return false
+ true
+
+ScalarStore.value(id,d uint) bool:
+ if d>24||fuel==0||id>=sm.einfo.len||!is_scalar_ty(sm,sm.einfo[id].ty): return false
+ fuel--
+ e=sm.ctx.exprs[id];k=e.kind;n=d+1
+ if k in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR: return true
+ if k==EK_IDENT: return sm.einfo[id].rk in RK_LOCAL,RK_CONST
+ if k==EK_BINARY: return value(e.b,n)&&value(e.c,n)
+ if k in EK_CAST,EK_UNARY: return value(e.b,n)
+ if k==EK_FIELD: return target(id)
+ if k==EK_IF: return branch(e.a,n)
+ if k!=EK_CALL||e.a>=sm.einfo.len: return false
+ ce=sm.einfo[e.a]
+ if ce.rk==RK_BUILTIN&&ce.r1==BI_ALIGN_UP:
+  return e.ival==2&&value(sm.ctx.cargs[e.d].val,n)&&value(sm.ctx.cargs[e.d+1].val,n)
+ if ce.rk!=RK_FN: return false
+ fid=resolved_callee_fid(sm,id)
+ if fid>=sm.fns.len: return false
+ f=sm.fns[fid]
+ if f.recv!=NO||f.par_n!=e.ival||e.ival>=63||!is_scalar_ty(sm,f.ret)||!_scalar_body(f): return false
+ for i..e.ival:
+  a=sm.ctx.cargs[e.d+i];p=sm.fparams[f.par_s+i]
+  if a.has_name||p.has_def||p.use_fields||a.val>=sm.einfo.len||sm.einfo[a.val].ty!=p.ty: return false
+  if !(i==0&&owner(a.val))&&!value(a.val,n): return false
+ block(f.body_s,f.body_n,n)
