@@ -1,0 +1,160 @@
+/// Track source slots and local aliases during intra-aggregate summary traversal.
+import ast.*;import safety_state.*;import safety_util.*;import tys.*
+import safety_sum;import safety_intra.*;import safety_intra_apply.*
+
+pkg struct LocalSlotSource: vid,sl,off,sz uint,ar bool
+pkg struct LocalSlotAlias: vid,sl,off uint
+pkg struct DeferredBlock: s,n uint
+
+pkg struct IntraScan:
+ sm *Sema;sum *safety_sum.SafetySum;mask,branch uint;ci_of uint[64]
+ cur *Vec<SlotBuf>;ret_acc *Vec<Vec<IntraSumEdge>>
+ aliases *Vec<LocalSlotAlias>;loc_srcs *Vec<LocalSlotSource>;defers *Vec<DeferredBlock>
+ work,iwork *Vec<uint>;has_ifc,found_edge,hit_cyc,edge_only bool
+
+_root_slot_off(sc *IntraScan,id uint) (uint,uint):
+ sm=sc.sm;if id==NO||id>=sm.einfo.len: return (NO,0)
+ ei=&sm.einfo[id]
+ if ei.rk==RK_SELF&&(sc.mask & 1)!=0: return (0,0)
+ if ei.rk==RK_LOCAL:
+  if ei.r1 < 63&&(sc.mask & (1 <<(ei.r1+1)))!=0: return (ei.r1+1,0)
+  for a in *sc.aliases: if a.vid==ei.r1: return (a.sl,a.off)
+ (NO,0)
+
+pkg root_slot(sc *IntraScan,id uint) uint {sl,o=_root_slot_off(sc,id);if sl!=NO&&o==0: sl else: NO}
+
+pkg slot_inline_m(sc *IntraScan,id_in,mask uint) (uint,uint,uint):
+ sm=sc.sm;id=id_in;off=0;has=false;ctx=sm.ctx;leaf_ty=if id < sm.einfo.len: sm.einfo[id].ty else: NO
+ for _d..32:
+  if id==NO||id>=ctx.exprs.len: return (NO,0,0)
+  ei=&sm.einfo[id]
+  if ei.rk==RK_SELF_FIELD&&(mask & 1)!=0:
+   sf=sm.sfields[sm.structs[ei.r1].f_s+ei.r2]
+   return (0,sf.off+off,ty_size(sm,if !has: sf.ty else: leaf_ty))
+  if ei.rk==RK_SELF||ei.rk==RK_LOCAL:
+   sl,bo=_root_slot_off(sc,id)
+   if sl!=NO&&(mask & (1 <<sl))!=0&&bo!=ANY_OFF&&(has||bo > 0):
+    ty=if !has: peel_ptr_ty(sm,sm.einfo[id].ty) else: leaf_ty
+    return (sl,bo+off,ty_size(sm,ty))
+   return (NO,0,0)
+  ex=&ctx.exprs[id];k=ex.kind
+  if k==EK_FIELD:
+   if ei.rk!=RK_FIELD: return (NO,0,0)
+   sf=sm.sfields[sm.structs[ei.r1].f_s+ei.r2]
+   if !has: leaf_ty=sf.ty
+   off+=sf.off;has=true;bt=sm.einfo[ex.a].ty
+   if bt!=NO&&sm.is_ptr(bt):
+    sl,bo=_root_slot_off(sc,ex.a)
+    return if sl!=NO&&(mask & (1 <<sl))!=0&&bo!=ANY_OFF: (sl,bo+off,ty_size(sm,leaf_ty)) else: (NO,0,0)
+   id=ex.a
+  elif k in EK_ADDROF,EK_TRY: id=ex.a
+  elif k==EK_CAST: id=ex.b
+  elif k==EK_DEREF&&has: id=ex.a
+  else: return (NO,0,0)
+ (NO,0,0)
+
+_slot_inline(sc *IntraScan,id,sl uint) (uint,uint):
+ rsl,o,sz=slot_inline_m(sc,id,1 <<sl)
+ if rsl!=NO: (o,sz) else: (NO,0)
+
+pkg expr_ret_slot(sc *IntraScan,id_in uint,d uint) (uint,uint):
+ if d > 16||id_in==NO: return (NO,0)
+ sm=sc.sm;ctx=sm.ctx;e=peel_casts(ctx,id_in);ek=ctx.exprs[e].kind;b=unwrap_addr(ctx,e)
+ sl0,o0=_root_slot_off(sc,b);if sl0!=NO: return (sl0,o0)
+ fsl,fo,_=slot_inline_m(sc,b,sc.mask)
+ if fsl!=NO: return if ek==EK_ADDROF: (fsl,fo) else: (NO,0)
+ ex=&ctx.exprs[e]
+ if ek in EK_FIELD,EK_INDEX,EK_DEREF,EK_TRY:
+  if ((ek in EK_FIELD,EK_INDEX)&&sm.is_ptr(sm.einfo[ex.a].ty)&&ctx.exprs[id_in].kind!=EK_ADDROF&&
+   !sc.sum.is_owning_ty(sm,peel_ptr_ty(sm,sm.einfo[e].ty))):
+   return (NO,0)
+  bsl,_=expr_ret_slot(sc,ex.a,d+1);return if bsl!=NO: (bsl,ANY_OFF) else: (NO,0)
+ if ek==EK_CALL:
+  cei=&sm.einfo[ex.a]
+  if cei.rk!=RK_FN&&cei.rk!=RK_METHOD: return (NO,0)
+  fid=cei.r1;fm=sc.sum.ret_b[fid]|sc.sum.ret_a[fid]
+  if cei.rk==RK_METHOD&&cei.r2==0&&(fm & 1)!=0:
+   rsl,_=expr_ret_slot(sc,ctx.exprs[ex.a].a,d+1);if rsl!=NO: return (rsl,ANY_OFF)
+  for ai..ex.ival:
+   pi=arg_to_param(sm,e,ai)
+   if pi>=63||(fm & (1 <<(pi+1)))!=0:
+    asl,_=expr_ret_slot(sc,ctx.cargs[ex.d+ai].val,d+1);if asl!=NO: return (asl,ANY_OFF)
+ (NO,0)
+
+_collect_slot_args(sc *IntraScan,id,rb,ra,sl uint,out *Vec<IntraSrc>,d uint) uses alloc:
+ sm=sc.sm;ex=&sm.ctx.exprs[id];ed=ex.d;eival=ex.ival
+ for ai..eival:
+  pi=arg_to_param(sm,id,ai);bit=1 <<(if pi>=63: 63 else: pi+1)
+  if pi>=63||((rb|ra) & bit)!=0:
+   ao=pi < 63&&(rb & bit)==0;av=sm.ctx.cargs[ed+ai].val
+   if sm.ctx.exprs[av].kind==EK_ADDROF:
+    ia=sm.ctx.exprs[av].a;o,sz=_slot_inline(sc,ia,sl)
+    if o!=NO&&src_owns(sm,sc.sum,sm.einfo[ia].ty) {push_src(out,o,sz,ao);continue}
+   use sub=vec.new<IntraSrc>();collect_slot_srcs(sc,av,sl,&sub,d+1)
+   for s in sub: push_src(out,s.off,s.sz,s.ar||ao)
+
+pkg collect_slot_srcs(sc *IntraScan,id,sl uint,out *Vec<IntraSrc>,d uint) uses alloc:
+ sm=sc.sm;if d > 16||id==NO||!is_escape_expr_ty(sm,id): return
+ ctx=sm.ctx;ex=&ctx.exprs[id];k=ex.kind
+ if k==EK_ADDROF:
+  o,sz=_slot_inline(sc,ex.a,sl)
+  if o!=NO: push_src(out,o,sz,false) else: collect_slot_srcs(sc,ex.a,sl,out,d+1)
+ elif k in EK_SLICE,EK_INDEX:
+  o,sz=_slot_inline(sc,ex.a,sl)
+  if o!=NO&&src_owns(sm,sc.sum,sm.einfo[ex.a].ty): push_src(out,o,sz,false)
+  collect_slot_srcs(sc,ex.a,sl,out,d+1)
+ elif k==EK_FIELD:
+  if ex.s=="ptr" {o,sz=_slot_inline(sc,ex.a,sl);if o!=NO: push_src(out,o,sz,false)}
+  if !sc.edge_only:
+   o,sz=_slot_inline(sc,id,sl)
+   if o!=NO:
+    for e in (*sc.cur)[sc.ci_of[sl]].es: if ranges_overlap(e.dst,e.dst_sz,o,sz): push_src(out,e.src,e.src_sz,e.arena)
+  collect_slot_srcs(sc,ex.a,sl,out,d+1)
+ elif k==EK_IDENT:
+  ei=&sm.einfo[id]
+  if ei.rk==RK_LOCAL:
+   for l in *sc.loc_srcs: if l.vid==ei.r1&&l.sl==sl: push_src(out,l.off,l.sz,l.ar)
+  elif !sc.edge_only&&ei.rk==RK_SELF_FIELD&&sl==0:
+   o,sz=_slot_inline(sc,id,0)
+   if o!=NO:
+    for e in (*sc.cur)[sc.ci_of[0]].es: if ranges_overlap(e.dst,e.dst_sz,o,sz): push_src(out,e.src,e.src_sz,e.arena)
+ elif k in EK_TRY,EK_DEREF: collect_slot_srcs(sc,ex.a,sl,out,d+1)
+ elif k==EK_CAST: collect_slot_srcs(sc,ex.b,sl,out,d+1)
+ elif k==EK_COALESCE {collect_slot_srcs(sc,ex.a,sl,out,d+1);collect_slot_srcs(sc,ex.b,sl,out,d+1)}
+ elif k==EK_BINARY&&(ex.a in BO_ADD,BO_SUB):
+  collect_slot_srcs(sc,ex.b,sl,out,d+1);collect_slot_srcs(sc,ex.c,sl,out,d+1)
+ elif k==EK_CALL:
+  cei=&sm.einfo[ex.a]
+  if cei.rk==RK_METHOD:
+   fid=cei.r1;rb=sc.sum.ret_b[fid];ra=sc.sum.ret_a[fid]
+   if cei.r2==0&&((rb|ra) & 1)!=0:
+    rv=ctx.exprs[ex.a].a;o,sz=_slot_inline(sc,rv,sl)
+    if o!=NO&&src_owns(sm,sc.sum,sm.einfo[rv].ty): push_src(out,o,sz,(rb & 1)==0)
+   _collect_slot_args(sc,id,rb,ra,sl,out,d)
+  elif cei.rk==RK_FN: _collect_slot_args(sc,id,sc.sum.ret_b[cei.r1],sc.sum.ret_a[cei.r1],sl,out,d)
+
+pkg set_flag(sc *IntraScan,sl uint,bit byte):
+ b=&(*sc.cur)[sc.ci_of[sl]]
+ if (bit & 1)!=0&&b.es.len > 0: inv_edges(&b.es,ANY_OFF,0,(bit & 2)!=0)
+ nf=b.fl|bit
+ if (nf & 4)!=0&&(b.fl & 4)==0: b.rs.clear()
+ if (nf & 3)==3&&(b.fl & 3)!=3: b.ms.clear()
+ b.fl=nf
+
+pkg bind_local(sc *IntraScan,vid,val uint) uses alloc:
+ if sc.aliases.len > 0:
+  w=0
+  for i..sc.aliases.len {if (*sc.aliases)[i].vid!=vid { (*sc.aliases)[w]=(*sc.aliases)[i];w++}}
+  sc.aliases.truncate(w)
+ if sc.loc_srcs.len > 0:
+  w=0
+  for i..sc.loc_srcs.len {if (*sc.loc_srcs)[i].vid!=vid { (*sc.loc_srcs)[w]=(*sc.loc_srcs)[i];w++}}
+  sc.loc_srcs.truncate(w)
+ if !is_escape_expr_ty(sc.sm,val): return
+ rsl,roff=expr_ret_slot(sc,val,0)
+ if rsl!=NO {sc.aliases.push(LocalSlotAlias{vid rsl roff});return}
+ m=sc.mask
+ while m!=0:
+  sl=ctz(m);m&=m - 1
+  use srcs=vec.new<IntraSrc>();collect_slot_srcs(sc,val,sl,&srcs,0)
+  for s in srcs: sc.loc_srcs.push(LocalSlotSource{vid sl s.off s.sz s.ar})
