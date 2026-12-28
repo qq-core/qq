@@ -4,6 +4,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -11,11 +12,45 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 STRICT_FLAGS = ("-pedantic-errors", "-Wall", "-Wextra", "-Werror")
+FIRST_API = """\
+read_first(x readings.Reading) int: x.value + 11
+QQ_STR_DEFINED(n int) int: n + 1
+QQ_SLICE_u8_DEFINED(n int) int: n + 2
+QQ_CSLICE_i64_DEFINED(n int) int: n + 3
+"""
+SECOND_API = """\
+read_second(x readings.Reading) int: x.value * 3
+text_size(text str) uint: text.len
+byte_size(data []byte) uint: data.len
+integer_size(data const []int) uint: data.len
+"""
 SHARED_CALLS = """\
+#if !defined(QQ_STR_DEFINED) || !defined(QQ_SLICE_u8_DEFINED) || !defined(QQ_CSLICE_i64_DEFINED)
+#error Missing shared view guards
+#endif
 int main(void) {
     readings_Reading reading = {7};
+    uint8_t data[] = {'a', 'b'};
+    qq_str text = {data, sizeof(data)};
+    qq_slice_u8 bytes = {data, sizeof(data)};
+    int64_t words[] = {13, 17, 19};
+    qq_cslice_i64 integers = {words, 3};
     return sizeof(reading) != sizeof(int64_t)
-        || read_first(reading) != 18 || read_second(reading) != 21;
+        || read_first(reading) != 18 || read_second(reading) != 21
+        || QQ_STR_DEFINED(31) != 32 || QQ_SLICE_u8_DEFINED(31) != 33
+        || QQ_CSLICE_i64_DEFINED(31) != 34
+        || text_size(text) != 2 || byte_size(bytes) != 2 || integer_size(integers) != 3;
+}
+"""
+RECORD_IDENTIFIER = """\
+#ifndef GUARD
+#error Missing shared record guard
+#endif
+typedef struct { int GUARD; } Reader;
+int main(void) {
+    readings_Reading reading = {7};
+    Reader reader = {0};
+    return reader.GUARD || read_first(reading) != 18 || read_second(reading) != 21;
 }
 """
 CONFLICT_CONTROL = """\
@@ -80,7 +115,12 @@ def consumers(root: Path, settings: dict[str, str], archives: list[Path], tool: 
     check("conflict_before", (conflict, first), reject=True)
     check("first_then_second", (first, second), SHARED_CALLS)
     check("second_then_first", (second, first), SHARED_CALLS)
-    print(f"PASS {tool} {standard} shared record composition and conflict checks")
+    header = first.with_suffix(".h").read_text(encoding="utf-8")
+    record_guard = re.search(r"^#ifndef (QQ_ABI_RECORD_[0-9a-f]+)$", header, re.MULTILINE)
+    if record_guard is None:
+        raise AssertionError(f"Missing shared record guard in {first.with_suffix('.h')}")
+    check("record_guard_identifier", (first, second), RECORD_IDENTIFIER.replace("GUARD", record_guard[1]))
+    print(f"PASS {tool} {standard} shared records, guard names and conflict checks")
 
 
 def build_dll_header(qq: Path, root: Path, settings: dict[str, str], name: str, api: str) -> Path:
@@ -177,8 +217,8 @@ def main() -> None:
         if sys.platform.startswith("linux"):
             relocated_shared_library(qq, root, settings, clang)
         archives = [
-            build_library(qq, root, settings, "first", "int", "read_first(x readings.Reading) int: x.value + 11"),
-            build_library(qq, root, settings, "second", "int", "read_second(x readings.Reading) int: x.value * 3"),
+            build_library(qq, root, settings, "first", "int", FIRST_API),
+            build_library(qq, root, settings, "second", "int", SECOND_API),
             build_library(qq, root, settings, "conflict", "f64", "read_conflict(x readings.Reading) f64: x.value"),
         ]
         dll_headers = (
