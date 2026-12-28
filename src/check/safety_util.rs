@@ -439,7 +439,7 @@ impl Checker<'_> {
             (Ty::Slice { inner: a, .. } | Ty::Array { inner: a, .. }, Ty::Slice { inner: b, is_const }) if a == b && (*is_const || !is_c && self.types.can_widen(from, to)) => true,
             (Ty::Ptr { is_const: false, inner: a }, Ty::Ptr { is_const: true, inner: b }) if a == b => true,
             (_, Ty::Opt(i)) if *i == from => true,
-            _ => false,
+            _ => matches!(ft, Ty::Closure { .. }) && matches!(tt, Ty::Closure { .. } | Ty::Opt(_)) && self.types.can_widen(from, to),
         };
         !safe
     }

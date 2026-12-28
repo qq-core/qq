@@ -32,7 +32,30 @@ def _io_limit(name, code, count=1):
     return Case(name, "cap", "check", "err:E105", _RECEIPT + code,
                 must_contain=_IO_ERROR, min_count=count, selfhost_strict=True)
 
+def _stored_cleanup(form, body, allows=False):
+    effects = " uses alloc" if allows else ""
+    code = f"""struct Receipt: n uint
+Receipt.close() uses alloc: _=n
+main(){effects}:
+ n=7
+ f=|| {{ r=Receipt{{n}}; n }}
+{body}
+"""
+    check = "pass" if allows else "err:E105"
+    required = () if allows else ("closure performs undeclared effect(s): alloc",)
+    return Case(f"closure_stored_cleanup_{form}", "cap", "check", check, code,
+                must_contain=required, selfhost_strict=True)
+
 CASES = [
+    *(_stored_cleanup(form, body) for form, body in (
+        ("address", " p=&f\n _=p"),
+        ("cast", " g=f as Fn() uint\n _=g"),
+        ("fallback", " empty ?Fn() uint=none\n g=empty??f\n _=g"),
+        ("array", " a=[f]\n _=a"),
+        ("tuple", " t=(f,0)\n _=t"),
+    )),
+    _stored_cleanup("widened_cast", " g=f as Fn() uint uses alloc\n _=g()", allows=True),
+    _stored_cleanup("widened_array", " g Fn() uint uses alloc=|| n\n a=[f,g]\n _=a", allows=True),
     Case(
         "closure_initializer_origin", "cap", "check", "err:E116",
         """struct Check: run Fn() bool

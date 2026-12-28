@@ -188,9 +188,27 @@ impl Checker<'_> {
         let view = self.types.is_slice_like(self.types.unwrap_opts(et));
         for &el in elems {
             let ty = self.expr_ty[el.0 as usize];
+            self.closure_store(arena, ctx, el, et);
             if ty != et || view { self.check_compat_expr(arena, ctx, el, ty, et, arena.get_expr(el).1); }
         }
         self.types.array(et, elems.len() as u64)
+    }
+
+    pub(super) fn check_tuple_lit(&mut self, arena: &Arena, ctx: &mut FnCtx, fields: &[LitField], expected: Option<TyId>, span: Span) -> TyId {
+        let tuple = self.unwrap_exp(expected).and_then(|ty| self.tuple_sid(ty))
+            .filter(|sid| self.types.structs[sid.0 as usize].fields.len() == fields.len());
+        let mut tys = Vec::with_capacity(fields.len());
+        for (i, lf) in fields.iter().enumerate() {
+            let exp_i = tuple.map(|sid| self.types.structs[sid.0 as usize].fields[i].ty);
+            let vt = self.check_expr(arena, ctx, lf.value, exp_i);
+            let fty = if let Some(et) = exp_i {
+                self.check_compat_expr(arena, ctx, lf.value, vt, et, arena.get_expr(lf.value).1);
+                et
+            } else { vt };
+            self.closure_store(arena, ctx, lf.value, fty);
+            tys.push(fty);
+        }
+        self.intern_tuple(&tys, span)
     }
 
     pub(in crate::check) fn check_trust_block(&mut self, arena: &Arena, ctx: &mut FnCtx, is_arena: bool, body: &[StmtId], tail_exp: Option<TyId>) -> TyId {

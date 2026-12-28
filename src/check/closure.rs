@@ -323,6 +323,16 @@ impl Checker<'_> {
         }
     }
 
+    // A stored callback must account for effects discovered during checking.
+    pub(super) fn closure_store(&mut self, arena: &Arena, ctx: &FnCtx, id: ExprId, to: TyId) {
+        if !ctx.report { return; }
+        let from = self.expr_ty[id.0 as usize];
+        if !matches!(self.types.get(from), Ty::Closure { .. }) { return; }
+        let Ty::Closure { effects, .. } = *self.types.get(self.types.unwrap_opts(to)) else { return };
+        let src = self.origins(arena, ctx, id, from);
+        self.closure_bounds.bind(src, 0, effects);
+    }
+
     pub(super) fn closure_assignment(&mut self, arena: &Arena, ctx: &mut FnCtx, target: Option<ExprId>, value: ExprId, from: TyId, to: TyId) {
         if !ctx.report || !matches!(self.types.get(from), Ty::Closure { .. }) || !self.types.can_widen(from, to) { return; }
         let dst = target.map_or(0, |e| ctx.closure_origin(arena, e));

@@ -42,6 +42,7 @@ pkg check_tuple_lit(fc *FnCtx, id uint, ex Expr, ein uint) uint uses alloc mem i
   lf = sm.ctx.lfields[ex.b + i]
   ef = if sid == NO: NO else: sm.sfields[sm.structs[sid].f_s + i].ty
   vt = cexpr.check_expr(fc, lf.val, ef)
+  closure.store(fc,lf.val,if ef==NO: vt else: ef)
   if sid == NO: es.push(vt)
   else: _=ccall.check_iface_box(fc, lf.val, vt, ef, ex.file, lf.line, lf.col)
  st = ein

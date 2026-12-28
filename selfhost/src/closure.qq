@@ -308,6 +308,16 @@ pkg known_callee(sm const *Sema, id,n uint) uint:
   return target
  NO
 
+// A stored callback must account for effects discovered during checking.
+pkg store(fc *FnCtx,id,to uint) uses alloc:
+ if !fc.report: return
+ sm=fc.sm
+ if sm.tys[sm.einfo[id].ty].kind!=K_CLOSURE: return
+ t=sm.tys[sm.unwrap_opts(to)]
+ if t.kind==K_CLOSURE:
+  src=_origin(fc,id)
+  _bind(fc,src,0,clos_eff(t))
+
 check_use(fc *FnCtx, id,fr,to uint, target uint=NO,via word=0,bound uint=NO,returned uint=NO) uses alloc:
  sm=fc.sm
  if to==NO || via!=0:

@@ -190,22 +190,6 @@ impl Checker<'_> {
         self.types.structs[sid.0 as usize].name.starts_with("__tup$").then_some(sid)
     }
 
-    pub(super) fn check_tuple_lit(&mut self, arena: &Arena, ctx: &mut FnCtx, fields: &[LitField], expected: Option<TyId>, span: Span) -> TyId {
-        let tuple = self.unwrap_exp(expected).and_then(|ty| self.tuple_sid(ty))
-            .filter(|sid| self.types.structs[sid.0 as usize].fields.len() == fields.len());
-        let mut tys = Vec::with_capacity(fields.len());
-        for (i, lf) in fields.iter().enumerate() {
-            let exp_i = tuple.map(|sid| self.types.structs[sid.0 as usize].fields[i].ty);
-            let vt = self.check_expr(arena, ctx, lf.value, exp_i);
-            let fty = if let Some(et) = exp_i {
-                self.check_compat_expr(arena, ctx, lf.value, vt, et, arena.get_expr(lf.value).1);
-                et
-            } else { vt };
-            tys.push(fty);
-        }
-        self.intern_tuple(&tys, span)
-    }
-
     pub(super) fn check_unpack(&mut self, arena: &Arena, ctx: &mut FnCtx, names: &[String], value: ExprId, shadow: bool, span: Span) {
         let vt = self.check_expr(arena, ctx, value, None);
         let fields = self.tuple_sid(vt).map_or(&[][..], |sid| self.types.structs[sid.0 as usize].fields.as_slice());

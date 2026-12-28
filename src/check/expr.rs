@@ -163,7 +163,9 @@ impl Checker<'_> {
             }
             Expr::Cast { ty, inner } => {
                 let tt = self.resolve_type_ctx(arena, ctx, ty, span);
-                self.check_cast(arena, ctx, *inner, tt, span)
+                let to = self.check_cast(arena, ctx, *inner, tt, span);
+                self.closure_store(arena, ctx, *inner, to);
+                to
             }
             Expr::StructLit { ty, fields } => self.check_struct_lit(arena, ctx, ty.as_ref(), fields, (expected, mode == MODE_STMT), id),
             Expr::IfExpr { cond_bind, cond, then_body, elifs, else_body } => {
@@ -239,10 +241,15 @@ impl Checker<'_> {
                 if *propagate { self.propagate_errors(ctx, &rem, span); } else if unknown || !rem.is_empty() { self.set_expr_err(id, rem); }
                 it
             }
-            Expr::Coalesce { lhs, rhs } => self.check_coalesce(arena, ctx, id, (*lhs, *rhs), expected, (mode & MODE_CAUGHT, peer)),
+            Expr::Coalesce { lhs, rhs } => {
+                let ty = self.check_coalesce(arena, ctx, id, (*lhs, *rhs), expected, (mode & MODE_CAUGHT, peer));
+                self.closure_store(arena, ctx, *rhs, ty);
+                ty
+            }
             Expr::AddrOf(inner) => {
                 let it = self.check_expr(arena, ctx, *inner, None);
                 self.retire_local_fn(arena, ctx, *inner);
+                self.closure_store(arena, ctx, *inner, it);
                 if ctx.report && self.is_private_atomic_global_place(arena, ctx, *inner) {
                     self.diags.error("E114", span, "cannot take address of a private sync.Atomic global, call atomic methods directly");
                 }

@@ -3,6 +3,11 @@ import ast.*; import cexpr.*; import tys.*
 
 _check_cast_operand(fc *chk.FnCtx,value,from,to uint) uses alloc mem io:
  sm=fc.sm
+ if from!=NO&&to!=NO&&from!=to&&sm.tys[from].kind==K_CLOSURE:
+  kind=sm.tys[to].kind
+  if (kind in K_CLOSURE,K_OPT)&&sm.can_widen(from,to):
+   sm.einfo[value].mem_ops&=~MEM_CAST
+   return
  if from==T_VOID && to!=NO:
   payload=sm.unwrap_opts(to)
   if payload!=T_VOID:
