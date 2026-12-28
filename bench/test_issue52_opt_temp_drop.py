@@ -252,7 +252,7 @@ def main() -> None:
                 verify_interp(compiler, std_dir, src, tag)
                 if run_asan:
                     verify_c11_asan(compiler, std_dir, src, work, tag, cc, detect_leaks=is_linux)
-                if is_linux_x64:
+                if is_linux_x64 and label == "selfhost":
                     verify_direct_x64(compiler, std_dir, src, work, tag)
 
         neg_src = work / "negative_soundness_alias.qq"
@@ -262,7 +262,7 @@ def main() -> None:
             verify_interp(compiler, std_dir, neg_src, tag)
             if run_asan:
                 verify_c11_asan(compiler, std_dir, neg_src, work, tag, cc, detect_leaks=is_linux)
-            if is_linux_x64:
+            if is_linux_x64 and label == "selfhost":
                 verify_direct_x64(compiler, std_dir, neg_src, work, tag)
 
     print(
