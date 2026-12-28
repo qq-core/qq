@@ -53,6 +53,8 @@ At the breakpoint, find the `[]uint` slice in Variables. Its length is `4096` fo
 
 The extension saves the file and starts `qq dap`. See [debugger setup](https://github.com/qq-core/qq/blob/main/docs/debugging.md) for launch options.
 
+On Linux, add `"direct": true` to a qq launch configuration to build without Clang. You can inspect scalar parameters and outer locals on x86-64, AArch64 and RISC-V 64.
+
 ## Read beside the source
 
 Click the book in the status bar or run **qq: Read As…**. Pick Python, JavaScript with types, or Go. The right pane follows you across `.qq` files. Scroll either side or press F12 on a call to jump to the qq definition. With unsaved edits, choose **Compare changes** to review the saved and current versions in the same style.

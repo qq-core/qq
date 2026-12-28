@@ -18,7 +18,7 @@ _select(sm *tys.Sema,selector str) bool:
   else: sm.fns[i].is_test=false
  found
 
-pkg build(out,path,selector str) int:
+pkg build(out,path,selector,target str) int:
  if fs.path_kind(out)!=fs.PK_MISSING: return 1
  ctx=ast.ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
  use files=vec.new<str>()
@@ -33,17 +33,24 @@ pkg build(out,path,selector str) int:
   io.eprintln("qq dap: expected exactly one matching test in the selected file")
   return 1
  use sp=pool_new()
+ test_hooks.install(&sm,true)
+ drop_emit.materialize_views(&sm)
+ plan=pkg_link.Plan{}
+ if !plan.read(&sp,path,true,ctx.grants[..]): return 1
+ if target!="native":
+  if !(target in "x86_64-linux","aarch64-linux","riscv64-linux"): return 1
+  if plan.has_inputs():
+   io.eprintln("qq dap: omit direct to debug tests with C link inputs")
+   return 1
+  debug=trap_table.Options{trace=true}
+  return receipt.emit_native(&sp,&sm,ast.NO,target,false,true,false,out,debug,&files)
  use dirs=vec.new<str>()
  use libs=vec.new<str>()
  groups=vec.new<SourceGroup>()
  defer: close_groups(&groups)
  stage=""
  defer: pkg_link.cleanup_stage(stage)
- plan=pkg_link.Plan{}
- if !plan.read(&sp,path,true,ctx.grants[..]): return 1
  if !plan.collect(&sp,path,&dirs,&libs,&groups,&stage): return 1
- test_hooks.install(&sm,true)
- drop_emit.materialize_views(&sm)
  src=cgen.emit_c_ex(&sm,ast.NO,false,true,false,debug=true)
  mac=fs.is_dir("/System/Library/CoreServices")
  if c_link.compile_c(&sp,src,out,"0","native",mac,os.is_windows(),dirs[..],libs[..],groups[..],stage,false,true): 0 else: 1

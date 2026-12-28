@@ -75,6 +75,7 @@
             "cwd": { "type": "string", "description": "Working directory for the program." },
             "stopOnEntry": { "type": "boolean", "default": false, "description": "Pause when the program starts." },
             "test": { "type": "string", "description": "Debug just the test with this name." },
+            "direct": { "type": "boolean", "default": false, "description": "Build without Clang on Linux. Inspect scalar parameters and locals." },
             "adapter": { "type": "string", "enum": ["auto", "lldb", "gdb"], "default": "auto", "description": "Use lldb-dap or GDB with DAP support." }
           }
         }

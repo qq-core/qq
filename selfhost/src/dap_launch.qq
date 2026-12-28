@@ -53,6 +53,8 @@ pkg prepare(out,issue *Buf,seq uint,args,bin,backend,printer str) bool:
   n=str.parse_u64_strict(line) !_: return _fail(issue,"Expected a test declaration line.")
   if n==0: return _fail(issue,"Test lines start at 1.")
  selector=if named.len>0: named else: line
+ direct=json.obj_get(args,"direct") ??"false"
+ if !(direct in "true","false"): return _fail(issue,"Expected true or false for direct.")
  stop=json.obj_get(args,"stopOnEntry") ??"false"
  if !(stop in "true","false"): return _fail(issue,"Expected true or false for stopOnEntry.")
  out.push(f"{{\"seq\":{seq},\"type\":\"request\",\"command\":\"launch\",\"arguments\":{{\"program\":")
@@ -70,4 +72,4 @@ pkg prepare(out,issue *Buf,seq uint,args,bin,backend,printer str) bool:
   out.push(",\"stopOnEntry\":")
  out.push(stop)
  out.push("}}")
- dap_build.build(src,bin,selector,issue)
+ dap_build.build(src,bin,selector,direct=="true",issue)
