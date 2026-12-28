@@ -56,7 +56,40 @@ _double_mod(a *uint[128],k *RsaKey):
   v=((*a)[i]<<1)|carry; (*a)[i]=v&_MASK32; carry=v>>32
  if carry>0||_ge(a,&k.n,k.limbs): _sub(a,&k.n,k.limbs)
 
+// Reduce a shifted by one whole radix with normalized long division. The
+// quotient digits are temporary and the low limbs become the Montgomery input.
+_to_mont_words(a *uint[128],k *RsaKey):
+ n=k.limbs
+ digits uint[256]
+ for i..n: digits[n+i]=(*a)[i]
+ high=k.n[n-1]; next=k.n[n-2]; pos=n
+ while pos>0:
+  pos-=1
+  top=digits[pos+n]
+  numerator=(top<<32)|digits[pos+n-1]
+  q=numerator/high; q min=_MASK32
+  if q==0: continue
+  rem=numerator-q*high
+  while rem<_BASE&&q*next>((rem<<32)|digits[pos+n-2]):
+   q-=1; rem+=high
+  carry=0
+  for i..n:
+   product=q*k.n[i]+carry
+   low=product&_MASK32; digit=digits[pos+i]
+   digits[pos+i]=(_BASE+digit-low)&_MASK32
+   carry=(product>>32)+(if digit<low: 1 else: 0)
+  // The two leading divisor limbs bound any remaining overestimate to one.
+  if top<carry:
+   carry=0
+   for i..n:
+    sum=digits[pos+i]+k.n[i]+carry
+    digits[pos+i]=sum&_MASK32; carry=sum>>32
+ for i..n: (*a)[i]=digits[i]
+
 _to_mont(a *uint[128],k *RsaKey):
+ if k.bits%32==0:
+  _to_mont_words(a,k)
+  return
  for _..(32*k.limbs): _double_mod(a,k)
 
 _mont_mul(a *uint[128],b *uint[128],k *RsaKey) uint[128]:
@@ -252,3 +285,18 @@ test "RSA-PSS rejects nonzero prefix for 2049-bit modulus":
  msg="2049-bit RSA-PSS skipped-prefix regression"
  assert(verify_pss_sha256(spki.as_str(),msg,valid.as_str()))
  assert(!verify_pss_sha256(spki.as_str(),msg,bad.as_str()))
+
+test "RSA radix conversion covers clamp and add-back at the modulus limit":
+ key=RsaKey{limbs=128 bits=4096}
+ key.n[0]=1
+ key.n[127]=0x8000_0000
+ last=key.n
+ last[0]=0
+ _to_mont(&last,&key)
+ assert(last[0]==2)
+ for i in 1..128: assert(last[i]==0)
+ truncated uint[128]
+ truncated[126]=0x8000_0000
+ _to_mont(&truncated,&key)
+ assert(truncated[0]==1&&truncated[127]==0x7fff_ffff)
+ for i in 1..127: assert(truncated[i]==0)
