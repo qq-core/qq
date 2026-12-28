@@ -102,8 +102,10 @@ _enums() uses alloc state panic:
  assert(_ticket_drops[0]==0&&_ticket_drops[1]==0)
 
 mut _protected_drops sync.Atomic=sync.atomic(0)
-struct _ProtectedZero:
-_ProtectedZero.close() uses sync: _=_protected_drops.inc()
+struct _ProtectedZero: _align uint[0]
+_ProtectedZero.close() uses sync:
+ assert(trust {((self as uint)&(_ProtectedZero.align-1))==0})
+ _=_protected_drops.inc()
 struct _ProtectedRecord: val cell.SyncCell<_ProtectedZero>
 
 _protected_zero() cell.SyncCell<_ProtectedZero>: trust {cell.sync_cell(_ProtectedZero{})}
@@ -127,6 +129,7 @@ _protected_retirement<T>(make fn() T) uses alloc sync:
  assert(_protected_drops.load()==6)
 
 check() uses alloc state panic sync:
+ assert(_ProtectedZero.align==uint.align)
  _protected_retirement<cell.SyncCell<_ProtectedZero>>(_protected_zero)
  _protected_retirement<_ProtectedRecord>(_protected_record)
  _owners()

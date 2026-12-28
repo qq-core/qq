@@ -133,21 +133,29 @@ pkg storage<T>(n uint) *T uses alloc:
  assert(n<=~0/T.size)
  trust {if n==0: 0 as *T else: alloc(n*T.size) as *T}
 
-_drop_at<T>(p *T,i uint):
+// For stored T, p is the allocation base and i names a live T in that allocation.
+// For zero-sized T, p is aligned scratch at index zero. The caller supplies one logical owner.
+_drop_at<T,S>(p *S,i uint):
+ drop_val(trust {(p as *T)+i*T.size})
+
+// Every element in [start, end) is initialized and exclusively owned by the caller.
+// For nonzero T.size, each indexed slot is aligned and in the same allocation as p.
+pkg drop_range<T>(p *T,start,end uint):
  if T.size==0:
-  // A zero-sized logical owner has no backing bytes. Use an aligned storage slot for its destructor.
-  spare mem.Uninit<T>
-  drop_val(trust {spare.as_ptr()})
- else: drop_val(trust {p+i*T.size})
+  // A zero-sized logical owner needs only an aligned address for its destructor.
+  for _ in start..end:
+   spare mem.Uninit<T>
+   _drop_at<T,mem.Uninit<T>>(&spare,0)
+ else:
+  for i in start..end: _drop_at<T,T>(p,i)
 
-pkg drop_range<T>(p *T,start,n uint):
- for i in start..n: _drop_at(p,i)
-
-// The caller clears its descriptor first and passes a local snapshot.
+// The caller clears its descriptor first and passes a writable local snapshot.
+// Its pointer is null or the allocation base. A zero-sized T has no allocation.
+// Only [start, end) holds live values, each exclusively owned.
 // Destructors run with their declared effects before the allocation is freed.
-pkg retire<T>(s **T,start,n uint) uses alloc:
- assert(start<=n)
- if T.has_close: drop_range(*s,start,n)
+pkg retire<T>(s **T,start,end uint) uses alloc:
+ assert(start<=end)
+ if T.has_close: drop_range(*s,start,end)
  if T.size!=0: dispose(s)
  else: assert((*s as uint)==0)
 
