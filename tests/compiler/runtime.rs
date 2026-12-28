@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use crate::common::run_output_retry_etxtbsy;
 use crate::common::{TempDir, compile_src, run_all_backends};
 use qq::backend::c11;
 use qq::interp;
@@ -493,8 +495,12 @@ fn seed_forwards_coverage_flags() {
     let qq = dir.write("bin/qq", "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 19\n");
     std::fs::set_permissions(qq, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     let seed = dir.0.join("bin/qqc");
-    std::fs::copy(env!("CARGO_BIN_EXE_qqc"), &seed).unwrap();
+    if std::fs::hard_link(env!("CARGO_BIN_EXE_qqc"), &seed).is_err() {
+        std::fs::copy(env!("CARGO_BIN_EXE_qqc"), &seed).unwrap();
+    }
     let args = ["test", "-t", "native", "main.qq", "--coverage", "--min-coverage=83", "--lcov", "report one.info"];
-    let result = Command::new(seed).current_dir(&dir.0).args(args).output().unwrap();
+    let mut cmd = Command::new(&seed);
+    cmd.current_dir(&dir.0).args(args);
+    let result = run_output_retry_etxtbsy(&mut cmd);
     assert_eq!((result.status.code(), result.stdout), (Some(19), (args.join("\n") + "\n").into_bytes()));
 }

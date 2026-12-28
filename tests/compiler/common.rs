@@ -278,3 +278,22 @@ abs_i(x int) int: if x < 0: -x else: x
 min_u(a, b) uint: if a < b: a else: b
 clamp_u(x, lo, hi) uint: if x < lo: lo elif x > hi: hi else: x
 ";
+
+#[cfg(unix)]
+pub fn run_output_retry_etxtbsy(cmd: &mut std::process::Command) -> std::process::Output {
+    for attempt in 0..20 {
+        match cmd.output() {
+            Ok(out) => {
+                let child_busy = out.status.code() == Some(1)
+                    && String::from_utf8_lossy(&out.stderr).contains("Text file busy");
+                if !child_busy || attempt == 19 {
+                    return out;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 19 => {}
+            Err(e) => panic!("run command failed: {e}"),
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    unreachable!()
+}
