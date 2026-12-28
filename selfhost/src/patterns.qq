@@ -90,8 +90,8 @@ pkg check_match(fc *chk.FnCtx, scrut, a_s, a_n, tail_exp uint, is_expr bool) uin
  if st != NO && st != T_ERR && fc.sm.is_ptr(st) && fc.sm.tys[fc.sm.tys[st].a].kind == K_ENUM: st = fc.sm.tys[st].a
  sv = is_expr || (tail_exp != NO && tail_exp != T_VOID); rc = sv || fc.in_inf_ret_tail
  mark=ctx.diags.len
- // Terminal output must wait until the arm result tells us whether the empty body is valid.
- buffer=fc.report && !sv && !ctx.quiet
+ // Terminal output waits for match arm hints that need the checked types.
+ buffer=fc.report&&!ctx.quiet&&(!sv||match_body_diag.has_candidate(ctx,a_s,a_n))
  if buffer: ctx.quiet=true
  infer=rc&&optional_branch.can_infer(fc,tail_exp)
  res=optional_branch.start(fc.sm,T_VOID,0,0,infer)
@@ -129,8 +129,10 @@ pkg check_match(fc *chk.FnCtx, scrut, a_s, a_n, tail_exp uint, is_expr bool) uin
   if ctx.errs==before:
    rt=if tail_exp==NO||(infer&&fc.sm.is_opt(result)): result else: tail_exp
    check_coverage(fc,scrut,st,a_s,a_n,rt,rc)
-  elif !sv && (!rc || (result in T_VOID,T_ERR) && (!fc.has_inf || fc.inf_ret in T_VOID,T_ERR)):
-   _hint_empty_match_arms(ctx,a_s,a_n,mark)
+  else:
+   match_body_diag.hint(fc.sm,a_s,a_n,mark)
+   if !sv&&(!rc||(result in T_VOID,T_ERR)&&(!fc.has_inf||fc.inf_ret in T_VOID,T_ERR)):
+    _hint_empty_match_arms(ctx,a_s,a_n,mark)
  if buffer:
   ctx.quiet=false
   for i in mark..ctx.diags.len: diag_columns.print_error(ctx,i)

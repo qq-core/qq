@@ -240,6 +240,7 @@ impl Checker<'_> {
         if !ctx.report { return res; }
         let diags = &mut self.diags.items[before..];
         if diags.iter().any(|d| d.level == Level::Error) {
+            match_body::hint(self.sm, arena, arms, &self.expr_ty, self.types.void, self.types.error, diags);
             let void_or_error = [self.types.void, self.types.error];
             if !strict_void && (!req_c || void_or_error.contains(&res)
                 && ctx.inferred_ret.is_none_or(|ty| void_or_error.contains(&ty)))
@@ -489,6 +490,7 @@ pub(super) fn bindings(p: &Pattern, en: &EnumInfo, f: &mut impl FnMut(usize, &st
     for (i, (b, ty)) in binding_layout(p, en).enumerate() { if b != "_" { f(i, b, ty); } }
 }
 
+mod match_body;
 mod optional_branch;
 mod peer;
 

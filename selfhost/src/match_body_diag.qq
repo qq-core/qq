@@ -1,0 +1,66 @@
+import ast.*
+import tys.*
+
+_HINT=" (remove ':' before '{ ... }' to write a match arm block)"
+
+// Limit terminal buffering to arms whose anonymous literal could be a block.
+_candidate(ctx const *Ctx,arm MatchArm) uint:
+ if arm.b_n!=1: return NO
+ stmt=ctx.stmts[ctx.ids[arm.b_s]]
+ if stmt.kind!=SK_EXPR: return NO
+ lit=ctx.exprs[stmt.a]
+ if lit.kind!=EK_STRUCT||lit.a!=NO||lit.flag||lit.c!=2||lit.line!=arm.line||lit.col <=arm.col: return NO
+ first=ctx.lfields[lit.b];last=ctx.lfields[lit.b+1]
+ if first.has_name||last.has_name||last.line <=first.line: return NO
+ if ctx.exprs[first.val].kind!=EK_CALL||ctx.exprs[last.val].kind!=EK_CALL: NO else: stmt.a
+
+pkg has_candidate(ctx const *Ctx,start,count uint) bool:
+ for i in start..start+count: if _candidate(ctx,ctx.arms[i])!=NO: return true
+ false
+
+pkg hint(sm *Sema,start,count,mark uint) uses alloc:
+ ctx=sm.ctx
+ for i in start..start+count:
+  id=_candidate(ctx,ctx.arms[i])
+  if id==NO: continue
+  lit=ctx.exprs[id]
+  first=ctx.lfields[lit.b];last=ctx.lfields[lit.b+1]
+  ty=sm.einfo[id].ty
+  if ty in NO,T_VOID,T_ERR: continue
+  if sm.einfo[first.val].ty!=T_VOID||sm.einfo[last.val].ty!=ty: continue
+  a=ctx.exprs[first.val]
+  b=ctx.exprs[last.val]
+  if !_looks_like_block(ctx,lit,a,b,first,last): continue
+  for j in mark..ctx.diags.len:
+   d=ctx.diags[j]
+   if d.code!="E116"||d.file!=a.file||d.line!=a.line||d.col!=a.col: continue
+   if str.starts_with(d.msg,"type mismatch: expected '")&&str.ends_with(d.msg,"', got 'void'"):
+    msg=f"{d.msg}{_HINT}"
+    text=ctx.sp.take(&msg)
+    ctx.diags[j].msg=text
+    break
+
+_call_start(ctx const *Ctx,call Expr,field LitField,file uint) ?uint:
+ if call.kind!=EK_CALL||call.file!=file||call.end==0: return none
+ callee=ctx.exprs[call.a]
+ while callee.kind==EK_FIELD: callee=ctx.exprs[callee.a]
+ if callee.kind!=EK_IDENT||callee.s=="with"||callee.file!=file||callee.line!=field.line||callee.col!=field.col: return none
+ suggest.name_start(ctx,callee)
+
+_looks_like_block(ctx const *Ctx,lit,a,b Expr,fa,fb LitField) bool:
+ first=_call_start(ctx,a,fa,lit.file) else return false
+ last=_call_start(ctx,b,fb,lit.file) else return false
+ raw=ctx.files[lit.file].src
+ end=a.end as uint
+ last_end=b.end as uint
+ if first>=end||end > last||last>=last_end||last_end>=raw.len: return false
+ if raw[end-1]!=')'||raw[last_end-1]!=')': return false
+ gap=raw[end..last]
+ if str.trim(gap)!=""||!str.contains(gap,"\n"): return false
+ if !str.starts_with(str.trim_left(raw[last_end..]),"}"): return false
+ head=str.trim_right(raw[..first])
+ if !str.ends_with(head,"{"): return false
+ prefix=head[..head.len - 1]
+ j=prefix.len
+ while j > 0&&prefix[j - 1] in ' ','\t': j--
+ j > 0&&prefix[j - 1]==':'

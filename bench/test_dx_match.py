@@ -181,6 +181,65 @@ def check_empty_arm_output(exe, source, sites, message, env):
         assert result.returncode == 1 and lines == expected, (exe, cmd, result)
 
 
+def braced_record_cases():
+    body = '''struct Pair:
+ x uint
+ y uint
+mark() {}
+make() Pair: Pair{10 20}
+pick(x bool) Pair:
+ match x:
+  true: {
+   mark()
+   make()
+  }
+  false: make()
+main() int:
+ p = pick(true)
+ if p.x == 10 && p.y == 20: return 0
+ 1
+'''
+    pair = "type mismatch: expected 'uint', got 'Pair'"
+    void = "type mismatch: expected 'uint', got 'void'"
+    hint = " (remove ':' before '{ ... }' to write a match arm block)"
+    ordinary = [(9, 4, void), (10, 4, pair)]
+    yield "record_mistaken_for_arm", body, [(9, 4, void + hint), (10, 4, pair)]
+    yield "record_arm_repaired", body.replace("true: {", "true {"), []
+    for name, field in (("separator", "mark()"), ("trailing_comma", "make()")):
+        yield "record_arm_" + name, body.replace(f"   {field}\n", f"   {field},\n"), ordinary
+    yield "record_arm_with_call", body.replace("pick(x", "with(n uint) Pair: Pair{n 20}\npick(x").replace(
+        "   make()", "   with(10)"), [(10, 4, void), (11, 4, pair)]
+    yield "valid_positional_arm", body.replace("mark() {}", "mark() uint: 10").replace(
+        "   make()", "   20"), []
+
+
+def check_braced_records(exe, root, env):
+    for name, text, expected in braced_record_cases():
+        source = root / (name + ".qq")
+        source.write_text(text, encoding="utf-8")
+        for mode in ([], ["--safety-cfg-cutover"]):
+            result = subprocess.run([exe, "check", *mode, "--json", "--fix", "--dry-run", source.name],
+                                    cwd=root, env=env, capture_output=True, text=True, timeout=20)
+            report = json.loads(result.stdout)
+            sites = [(d["code"], d["line"], d["col"], d["msg"]) for d in report.get("errors", [])]
+            want = [("E116", line, col, msg) for line, col, msg in expected]
+            actual = (result.returncode, sites, report.get("edits", []))
+            if actual != (int(bool(expected)), want, []):
+                raise AssertionError((exe, name, mode, actual, want))
+        if name == "record_mistaken_for_arm":
+            plain = subprocess.run([exe, "check", source.name], cwd=root, env=env,
+                                   capture_output=True, text=True, timeout=20)
+            errors = [line for line in plain.stderr.splitlines() if ": error[E116]: " in line]
+            want = [f"{source.name}:{line}:{col}: error[E116]: {msg}" for line, col, msg in expected]
+            if (plain.returncode, errors) != (1, want):
+                raise AssertionError((exe, name, plain))
+        if not expected:
+            run = subprocess.run([exe, "run", "-t", "interp", source.name], cwd=root, env=env,
+                                 capture_output=True, text=True, timeout=20)
+            if (run.returncode, run.stdout, run.stderr) != (0, "", ""):
+                raise AssertionError((exe, name, run))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -188,6 +247,8 @@ def main():
     args = parser.parse_args()
     env = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
     with tempfile.TemporaryDirectory(prefix="qq-match-") as td:
+        for exe in (args.qqc.resolve(), args.qq.resolve()):
+            check_braced_records(exe, Path(td), env)
         for name, text, expected in cases():
             source = Path(td) / f"{name}.qq"
             source.write_text(text, encoding="utf-8")
