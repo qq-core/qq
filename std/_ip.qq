@@ -47,10 +47,9 @@ _ipv6_side(host str,start,end uint,out *byte[16],at *uint,allow_v4 bool) bool:
    ip byte[16];if !_ipv4(host[p..q],&ip): return false
    (*out)[*at]=ip[0];(*out)[*at+1]=ip[1];(*out)[*at+2]=ip[2];(*out)[*at+3]=ip[3];*at+=4
   else:
-   if g=_hex_group(host,p,q):
-    if *at>14: return false
-    (*out)[*at]=(g>>8) as byte;(*out)[*at+1]=g as byte;*at+=2
-   else: return false
+   let g=_hex_group(host,p,q) else: return false
+   if *at>14: return false
+   (*out)[*at]=(g>>8) as byte;(*out)[*at+1]=g as byte;*at+=2
   p=q+1
  if end>start&&host[end-1]==':': return false
  true
@@ -63,15 +62,12 @@ _ipv6(host str,out *byte[16]) bool:
    if split!=none: return false
    split=i;i++
   i++
+ if s=split: return _ipv6_parts(host,s,out)
+ if host[0]==':'||host[host.len-1]==':': return false
  left byte[16];ln=0
- if split==none:
-  if host[0]==':'||host[host.len-1]==':': return false
-  if !_ipv6_side(host,0,host.len,&left,&ln,true)||ln!=16: return false
-  for j..16: (*out)[j]=left[j]
-  return true
- if s=split:
-  return _ipv6_parts(host,s,out)
- false
+ if !_ipv6_side(host,0,host.len,&left,&ln,true)||ln!=16: return false
+ for j..16: (*out)[j]=left[j]
+ true
 
 _ipv6_parts(host str,s uint,out *byte[16]) bool:
  left byte[16];right byte[16];ln=0;rn=0
