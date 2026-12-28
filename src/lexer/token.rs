@@ -197,10 +197,21 @@ pub(crate) static EOF_TOKEN: Token = Token {
     nl_before: false,
 };
 
+fn before_struct(rest: &[u8]) -> bool {
+    let start = rest.iter().take_while(|b| matches!(b, b' ' | b'\t')).count();
+    rest[start..].strip_prefix(b"struct").is_some_and(|tail| {
+        !tail.first().is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+    })
+}
+
 pub(crate) fn keyword_or_ident(w: &str) -> TokKind {
+    keyword_or_ident_at(w, &[])
+}
+
+pub(super) fn keyword_or_ident_at(w: &str, rest: &[u8]) -> TokKind {
     match w {
         "struct" => TokKind::Struct,
-        "packed" => TokKind::Packed,
+        "packed" if before_struct(rest) => TokKind::Packed,
         "enum" => TokKind::Enum,
         "iface" => TokKind::Iface,
         "type" => TokKind::Type,
@@ -231,6 +242,16 @@ pub(crate) fn keyword_or_ident(w: &str) -> TokKind {
         "none" => TokKind::None,
         "test" => TokKind::Test,
         _ => TokKind::Ident(w.to_string()),
+    }
+}
+
+#[test]
+fn contextual_packed() {
+    for rest in [b" struct".as_slice(), b"\tstruct Wire", b"  struct:"] {
+        assert_eq!(keyword_or_ident_at("packed", rest), TokKind::Packed);
+    }
+    for rest in [b"".as_slice(), b" struct2", b" struct_", b" // struct\nstruct", b"\r\nstruct"] {
+        assert_eq!(keyword_or_ident_at("packed", rest), TokKind::Ident("packed".into()));
     }
 }
 

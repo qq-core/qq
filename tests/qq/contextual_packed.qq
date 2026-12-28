@@ -1,0 +1,17 @@
+pub packed struct Wire: tag byte,n uint
+pkg packed struct Pair<T>: tag byte,n T
+struct Record: packed uint
+
+_pair() (uint,uint): (1,2)
+
+struct2=3
+
+packed() uint:
+ packed=struct2
+ packed
+
+test "packed is an identifier outside a packed struct header":
+ assert(packed()==3)
+ a,packed=_pair()
+ assert(a+packed+Record{packed=4}.packed==7)
+ assert(Wire.size==9&&Pair<uint>.size==9)

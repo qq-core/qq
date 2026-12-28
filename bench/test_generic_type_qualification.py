@@ -6,6 +6,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+if not __debug__:
+    raise SystemExit('generic type qualification checks require Python assertions')
+
 ROOT = Path(__file__).resolve().parents[1]
 SDK = '''import std/owned_map
 import std/str
@@ -68,6 +71,7 @@ def check(work, compilers):
 
     sdk(SDK)
     sdk(SDK.replace('import std/owned_map', 'import std/owned_map as dict'), 'dict')
+    sdk(SDK.replace('import std/owned_map', 'import std/owned_map as packed'), 'packed')
     sdk(SDK.replace('import std/owned_map', 'import std/owned_map as z\nimport std/owned_map as a'), 'a')
     sdk(SDK.replace('r.key, 1', 'missing, 1'), extra=('E108',), fixed=('E108',))
     sdk(SDK.replace('r.key, 1', 'r.key, "bad"'), extra=('E116',), fixed=('E116',))

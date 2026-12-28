@@ -4,7 +4,7 @@ pub mod token;
 pub use token::{TokKind, Token};
 
 use crate::span::{DiagBag, FileId, Span};
-use token::{keyword_or_ident, match_punct, prev_allows_qlbrack};
+use token::{keyword_or_ident_at, match_punct, prev_allows_qlbrack};
 
 struct Lexer<'a> {
     file: FileId,
@@ -240,7 +240,7 @@ impl Lexer<'_> {
             self.push_tok(kind, start, self.i);
             return;
         }
-        self.push_tok(keyword_or_ident(word), start, self.i);
+        self.push_tok(keyword_or_ident_at(word, &self.bytes[self.i..]), start, self.i);
     }
 
     fn lex_punct(&mut self) {

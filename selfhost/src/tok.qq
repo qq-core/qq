@@ -149,4 +149,10 @@ pkg source_identifier(name str) bool:
  w uint=0
  for i..name.len: w |= (name[i] as uint) << (i<<3)
  w <<= (8-name.len)<<3
- KW_WORDS[(w*KW_HASH)>>58]!=w
+ h=(w*KW_HASH)>>58
+ KW_WORDS[h]!=w||KW_KINDS[h]==TK_PACKED
+
+pkg packed_head(s str,at uint) bool:
+ while at<s.len&&(s[at] in ' ','\t'): at++
+ end=at+6
+ end<=s.len&&s[at..end]=="struct"&&(end==s.len||!str.is_alnum(s[end]))

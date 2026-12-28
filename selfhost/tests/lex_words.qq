@@ -1,8 +1,13 @@
 import ast; import lex; import tok
 
-test "keyword and comment word scans accept every source alignment and short tail":
+test "word and comment scans accept every source alignment and short tail":
  words="in import struct trust catch match const as mut false for defer return while break uses type elif continue packed fn if enum extern none true else fail iface pub test"
- kinds=[tok.TK_IN,tok.TK_IMPORT,tok.TK_STRUCT,tok.TK_TRUST,tok.TK_CATCH,tok.TK_MATCH,tok.TK_CONST,tok.TK_AS,tok.TK_MUT,tok.TK_FALSE,tok.TK_FOR,tok.TK_DEFER,tok.TK_RETURN,tok.TK_WHILE,tok.TK_BREAK,tok.TK_USES,tok.TK_TYPE,tok.TK_ELIF,tok.TK_CONTINUE,tok.TK_PACKED,tok.TK_FN,tok.TK_IF,tok.TK_ENUM,tok.TK_EXTERN,tok.TK_NONE,tok.TK_TRUE,tok.TK_ELSE,tok.TK_FAIL,tok.TK_IFACE,tok.TK_PUB,tok.TK_TEST]
+ kinds=[
+  tok.TK_IN,tok.TK_IMPORT,tok.TK_STRUCT,tok.TK_TRUST,tok.TK_CATCH,tok.TK_MATCH,tok.TK_CONST,tok.TK_AS,
+  tok.TK_MUT,tok.TK_FALSE,tok.TK_FOR,tok.TK_DEFER,tok.TK_RETURN,tok.TK_WHILE,tok.TK_BREAK,tok.TK_USES,
+  tok.TK_TYPE,tok.TK_ELIF,tok.TK_CONTINUE,tok.TK_IDENT,tok.TK_FN,tok.TK_IF,tok.TK_ENUM,tok.TK_EXTERN,
+  tok.TK_NONE,tok.TK_TRUE,tok.TK_ELSE,tok.TK_FAIL,tok.TK_IFACE,tok.TK_PUB,tok.TK_TEST
+ ]
  use split=str.split_byte(words,' ')
  for offset..8:
   use source=str.buf_new()
@@ -22,6 +27,12 @@ test "keyword and comment word scans accept every source alignment and short tai
    _comment(source.as_str()[offset..],false)
    source.push("\nmain   ")
    _comment(source.as_str()[offset..],true)
+
+test "packed is a keyword only when followed by struct on the same line":
+ _keywords("packed struct packed\tstruct",[tok.TK_PACKED,tok.TK_STRUCT,tok.TK_PACKED,tok.TK_STRUCT][..])
+ _keywords("packed struct2 packed struct_ packedstruct",[tok.TK_IDENT,tok.TK_IDENT,tok.TK_IDENT,tok.TK_IDENT,tok.TK_IDENT][..])
+ _keywords("packed // struct\nstruct",[tok.TK_IDENT,tok.TK_NL,tok.TK_STRUCT][..])
+ _keywords("packed\r\nstruct",[tok.TK_IDENT,tok.TK_NL,tok.TK_STRUCT][..])
 
 _keywords(src str,kinds const []uint) uses alloc mem io:
  use ctx=ast.ctx_new()

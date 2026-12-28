@@ -162,8 +162,9 @@ Lexer._run_fast(sp const *byte, n, lim uint) uint uses mem:
      h = (w * KW_HASH) >> 58
      if KW_WORDS.ptr[h] == w:
       tk0 = KW_KINDS.ptr[h] as uint
-      trust { rt = tp_u as *_RawTok; rt.hdr = tk0 | (fl & 256); rt.start = st; rt.len = wl; rt.ival = 0; rt.line = ln; rt.col = st - ls1; rt.tptr = 0; rt.tlen = 0 }
-      tp_u += Tok.size; fl = tk0; continue
+      if tk0!=TK_PACKED||tok.packed_head(src,ci):
+       trust {rt=tp_u as *_RawTok;rt.hdr=tk0|(fl & 256);rt.start=st;rt.len=wl;rt.ival=0;rt.line=ln;rt.col=st - ls1;rt.tptr=0;rt.tlen=0}
+       tp_u+=Tok.size;fl=tk0;continue
     trust { rt = tp_u as *_RawTok; rt.hdr = TK_IDENT | (fl & 256); rt.start = st; rt.len = wl; rt.ival = 0; rt.line = ln; rt.col = st - ls1; rt.tptr = (sp as uint) + st; rt.tlen = wl }
     tp_u += Tok.size; fl = TK_IDENT; continue
    if ci < n && sp[ci] == '"' && (ch == 'f' || ch == 'r') { ci = st; res = 2; break }
