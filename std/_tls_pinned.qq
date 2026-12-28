@@ -36,10 +36,7 @@ pkg encode_cert_verify(seed,pk,tr_hash str,out []byte)!badlen:
  if (seed.len!=ed25519.SEED_BYTES||pk.len!=ed25519.PK_BYTES||
   tr_hash.len!=32&&tr_hash.len!=48||out.len!=CV_HS_BYTES): fail badlen
  inp byte[146];cert_verify_input(tr_hash,inp[..98+tr_hash.len])?
- sd byte[32];kb byte[32];sig byte[64]
- for i..32 {sd[i]=seed[i];kb[i]=pk[i]}
- ed25519.sign(sd[..],kb[..],inp[..98+tr_hash.len],sig[..])?
- for i..32: sd[i]=0
+ sig byte[64];ed25519.sign(seed,pk,inp[..98+tr_hash.len],sig[..])?
  out[0]=HS_CERT_VERIFY;out[1]=0;out[2]=0;out[3]=68
  out[4]=((SIG_ED25519 as uint)>>8)&255;out[5]=(SIG_ED25519 as uint)&255
  out[6]=0;out[7]=ed25519.SIG_BYTES as byte
@@ -56,7 +53,8 @@ pkg verify_cert_verify(msg,pinned_pk,tr_hash str)!badcert:
  if !ed25519.verify(pkb[..],inp[..98+tr_hash.len],sigb[..]): fail badcert
 
 test "tls_net RFC 8446 §4.4.3 CertificateVerify framing and tamper rejection":
- seed byte[32];pk byte[32];ed25519.keygen(seed[..],pk[..])?
+ seed byte[32];pk byte[32];for i..32: seed[i]=i as byte
+ ed25519.pk_from_seed(seed[..],pk[..])?
  h byte[32];for i..32 {h[i]=(i*9+5) as byte}
  inp byte[130];cert_verify_input(h[..] as str,inp[..])?
  for i..64: assert(inp[i]==0x20)
@@ -71,6 +69,9 @@ test "tls_net RFC 8446 §4.4.3 CertificateVerify framing and tamper rejection":
  encode_cert_verify(seed[..] as str,pk[..] as str,h384[..] as str,cv384[..])?
  verify_cert_verify(cv384[..] as str,pk[..] as str,h384[..] as str)?
  bad_pk byte[32];for i..32 {bad_pk[i]=pk[i]};bad_pk[0]^=1
+ got_sign=false;encode_cert_verify(seed[..] as str,bad_pk[..] as str,h[..] as str,cv[..]) !badlen: got_sign=true
+ assert(got_sign)
+ verify_cert_verify(cv[..] as str,pk[..] as str,h[..] as str)?
  got_pk=false;verify_cert_verify(cv[..] as str,bad_pk[..] as str,h[..] as str) !badcert: got_pk=true
  cv[20]^=0x80;got_sig=false;verify_cert_verify(cv[..] as str,pk[..] as str,h[..] as str) !badcert: got_sig=true
  cv[20]^=0x80;cv[5]=0x08;got_alg=false
