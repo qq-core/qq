@@ -214,7 +214,7 @@ impl Checker<'_> {
                 let it_slice = self.types.is_slice_like(self.types.unwrap_opts(it));
                 let mut fl = u8::from(self.const_arr_exprs.contains(inner)) | (u8::from(self.packed_arr_exprs.contains(inner)) << 1);
                 for (ai, arm) in arms.iter().enumerate() {
-                    let bind_ty = self.catch_ty(arm, &rem, span, ctx.report);
+                    let bind_ty = self.catch_ty(arm, &rem, *inner, &arms[..ai], span, ctx.report);
                     if !arm.is_payload { self.discard_errors(arena, ctx, &rem, Some((ai, arm)), id); }
                     else if ctx.report { self.drops.implicit.catch_types.insert((id, ai), bind_ty); }
                     if arm.tags.is_empty() { rem.clear(); unknown = false; }

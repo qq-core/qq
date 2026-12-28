@@ -289,11 +289,66 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn catch_ty(&mut self, arm: &CatchArm, rem: &ErrSet, span: Span, report: bool) -> TyId {
+    fn unavailable_catch_tag(&self, tag: &str, rem: &ErrSet, inner: ExprId, earlier: &[CatchArm]) -> String {
+        let original = self.expr_err.get(&inner);
+        let open = self.expr_has_err[inner.0 as usize] && original.is_none_or(ErrSet::is_empty);
+        if original.is_some_and(|set| set.contains(tag))
+            || (open && earlier.iter().any(|arm| arm.tags.is_empty() || arm.tags.iter().any(|name| name == tag)))
+        {
+            return format!("error tag '{tag}' was already handled by an earlier arm");
+        }
+        if open {
+            return format!("cannot bind a payload for '{tag}' without a known payload type");
+        }
+        let mut message = format!("error tag '{tag}' is not raised by this expression");
+        if !rem.is_empty() {
+            let available = rem.iter().map(String::as_str).collect::<Vec<_>>().join("|");
+            message.push_str(&format!(". Available tags are '{available}'"));
+        }
+        message
+    }
+
+    fn catch_payload_mismatch(&self, (first, expected): (&str, TyId), (tag, actual): (&str, TyId)) -> String {
+        if expected == self.types.error || actual == self.types.error {
+            return "a payload binding requires every matched tag to carry the same payload type".into();
+        }
+        let (mut a, mut b) = (self.types.display(expected), self.types.display(actual));
+        if a == b {
+            let module = |mi: usize| self.modules.get(mi).map(|m| m.name.as_str());
+            (a, b) = (self.types.display_qualified(expected, &module), self.types.display_qualified(actual, &module));
+        }
+        format!("'{first}({a})' and '{tag}({b})' have different payload types. Give them separate catch arms")
+    }
+
+    pub(super) fn catch_ty(
+        &mut self, arm: &CatchArm, rem: &ErrSet, inner: ExprId, earlier: &[CatchArm], span: Span, report: bool,
+    ) -> TyId {
         if !arm.is_payload { return self.types.str_; }
-        let first = arm.tags.first().and_then(|tag| rem.payload(tag));
-        if let Some(ty) = first && arm.tags.iter().all(|t| rem.payload(t) == first) { return ty; }
-        if report { self.diags.error("E116", span, "a payload binding requires every matched tag to carry the same payload type"); }
+        let mut first = None;
+        for tag in &arm.tags {
+            let Some((Some(ty), _)) = rem.member(tag) else {
+                if report {
+                    let message = if rem.contains(tag) {
+                        let hint = if arm.tags.len() == 1 { "Remove the payload binding" }
+                            else { "Give this tag a separate arm without a payload binding" };
+                        format!("error tag '{tag}' carries no payload. {hint}")
+                    } else { self.unavailable_catch_tag(tag, rem, inner, earlier) };
+                    self.diags.error("E116", span, message);
+                }
+                return self.types.error;
+            };
+            if let Some(previous @ (_, expected)) = first {
+                if expected == ty { continue; }
+                if report {
+                    let message = self.catch_payload_mismatch(previous, (tag, ty));
+                    self.diags.error("E116", span, message);
+                }
+                return self.types.error;
+            }
+            first = Some((tag.as_str(), ty));
+        }
+        if let Some((_, ty)) = first { return ty; }
+        if report { self.diags.error("E116", span, "a payload binding requires a named error tag"); }
         self.types.error
     }
 }

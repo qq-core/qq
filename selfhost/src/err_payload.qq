@@ -362,20 +362,28 @@ pkg discard_all(fc *FnCtx,ii ExprInfo,e Expr) uses alloc mem io:
  if fc.sm.err_schema.len==0: return
  for j..ii.err_n: discard(fc,ty(fc.sm,ii.err_s+j),e)
 
-pkg catch_type(fc *FnCtx,ii ExprInfo,rem const *Vec<str>,a CatchArm,e Expr) uint uses alloc mem io:
+pkg catch_type(fc *FnCtx,ii ExprInfo,rem const *Vec<str>,a CatchArm,e Expr,ai uint) uint uses alloc mem io:
  if !a.is_payload: return T_STR
- first=NO
+ first=NO;first_tag=""
  for i..a.tag_n:
   tag=fc.sm.ctx.strs[a.tag_s+i]
   in_rem=false
   for r in *rem: if r==tag {in_rem=true;break}
   t=if in_rem: named(fc.sm,ii.err_s,ii.err_n,tag) else: NO
-  if t==NO||(first!=NO&&t!=first) {first=NO;break}
-  first=t
+  if t==NO||(first!=NO&&t!=first):
+   if fc.report:
+    sm=fc.sm
+    msg=if !in_rem: err_payload_diag.unavailable_catch_tag(sm,ii,rem,tag,e.b,ai)
+    elif t==NO:
+     hint=if a.tag_n==1: "Remove the payload binding" else: "Give this tag a separate arm without a payload binding"
+     text=f"error tag '{tag}' carries no payload. {hint}"
+     sm.ctx.sp.take(&text)
+    else: err_payload_diag.catch_payload_mismatch(sm,first_tag,tag,first,t)
+    err_code(sm.ctx,"E116",e.file,e.line,e.col,msg)
+   return T_ERR
+  if first==NO {first=t;first_tag=tag}
  if first!=NO: return first
- if fc.report:
-  err_code(fc.sm.ctx,"E116",e.file,e.line,e.col,
-   "a payload binding requires every matched tag to carry the same payload type")
+ if fc.report: err_code(fc.sm.ctx,"E116",e.file,e.line,e.col,"a payload binding requires a named error tag")
  T_ERR
 
 // An uninstantiated generic can contain a payload without a checked error set.

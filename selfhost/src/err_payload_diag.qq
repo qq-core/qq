@@ -59,3 +59,32 @@ pkg missing(fc *FnCtx,fid uint) bool uses alloc mem io:
   err_fix_at(sm.ctx,"E104",f.file,f.line,f.col,msg,FX_ADD_ERR,fd.err_at as uint,ms)
  else: err_code(sm.ctx,"E104",f.file,f.line,f.col,msg)
  true
+
+pkg unavailable_catch_tag(sm *Sema,ii ExprInfo,rem const *Vec<str>,tag str,start,ai uint) str:
+ open=ii.fallible&&ii.err_n==0
+ handled=err_payload.find_slot(sm,ii.err_s,ii.err_n,tag)!=NO
+ if open:
+  for j..ai-start:
+   if sm.ctx.catch_has(sm.ctx.carms[start+j],tag) {handled=true;break}
+ if handled:
+  return pool.join3(&sm.ctx.sp,"error tag '",tag,"' was already handled by an earlier arm")
+ if open:
+  return pool.join3(&sm.ctx.sp,"cannot bind a payload for '",tag,"' without a known payload type")
+ msg=f"error tag '{tag}' is not raised by this expression"
+ if rem.len>0:
+  msg.push(". Available tags are '")
+  for i..rem.len:
+   if i>0: msg.push_byte('|')
+   msg.push(rem[i])
+  msg.push_byte('\'')
+ sm.ctx.sp.take(&msg)
+
+pkg catch_payload_mismatch(sm *Sema,first_tag,tag str,first,t uint) str:
+ if first==T_ERR||t==T_ERR: return "a payload binding requires every matched tag to carry the same payload type"
+ a=_display_member(sm,first);b=_display_member(sm,t)
+ if a.as_str()==b.as_str():
+  a=_display_member(sm,first,qualified=true)
+  b=_display_member(sm,t,qualified=true)
+ left=a.as_str();right=b.as_str()
+ msg=f"'{first_tag}({left})' and '{tag}({right})' have different payload types. Give them separate catch arms"
+ sm.ctx.sp.take(&msg)

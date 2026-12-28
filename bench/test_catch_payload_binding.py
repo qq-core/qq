@@ -28,6 +28,32 @@ g() uint: read() !bad(p): p.0 !other(p): p.1
 h() uint: read() catch {bad: 0, other(p): p.1}
 """
 
+SCHEMA = "type Read=wide(byte)|bad(uint)|missing\nread() uint!Read: fail bad(41)\n"
+OPEN = "opaque() uint!: 7\n"
+PAYLOAD_TYPES = (
+    (SCHEMA + "f() uint: @read() catch {bda(n): n, _: 0}\n",
+     "error tag 'bda' is not raised by this expression. Available tags are 'bad|missing|wide'"),
+    (SCHEMA + "f() uint: @read() catch {bad: 0, bda(n): n, _: 0}\n",
+     "error tag 'bda' is not raised by this expression. Available tags are 'missing|wide'"),
+    (SCHEMA + "f() uint: @read() catch {bad: 0, bad(n): n, _: 0}\n",
+     "error tag 'bad' was already handled by an earlier arm"),
+    (SCHEMA + "f() uint: @read() catch {missing(n): n, _: 0}\n",
+     "error tag 'missing' carries no payload. Remove the payload binding"),
+    (SCHEMA + "f() uint: @read() catch {bad(n)|missing(n): n, _: 0}\n",
+     "error tag 'missing' carries no payload. Give this tag a separate arm without a payload binding"),
+    (SCHEMA + "f() uint: @read() !bad(n)|wide(n): n !_: 0\n",
+     "'bad(uint)' and 'wide(byte)' have different payload types. Give them separate catch arms"),
+    (OPEN + "f() uint: @opaque() catch {other: 0, bad(n): n, _: 0}\n",
+     "cannot bind a payload for 'bad' without a known payload type"),
+    (OPEN + "f() uint: @opaque() catch {bad as name: name.len, bad(n): n, _: 0}\n",
+     "error tag 'bad' was already handled by an earlier arm"),
+    (OPEN + "f() uint: @opaque() catch {_: 0, bad(n): n}\n",
+     "error tag 'bad' was already handled by an earlier arm"),
+    ("import left\nimport right\nread() uint!bad(left.Code)|wide(right.Code): fail bad(left.Code{41})\n"
+     "f() uint: @read() catch {bad(n)|wide(n): n.value}\n",
+     "'bad(left.Code)' and 'wide(right.Code)' have different payload types. Give them separate catch arms"),
+)
+
 FALLBACKS = """flag(ok bool) bool!bad:
  if !ok: fail bad
  true
@@ -43,6 +69,7 @@ choose(n uint,yes bool) uint: if yes: n else: 0
 first() uint: 7 !next(a,b): a>b else fail bad
 first_if(flag bool) uint: return if flag: 7 else: 8 !next_if(a,b): a>b else fail bad
 first_trust() uint: return trust: 7 !next_trust(a,b): a>b else fail bad
+bare() uint!missing: fail missing
 main() uses alloc:
  assert(select(true,1,2)==7)
  assert(select(false,3,2)==7)
@@ -50,6 +77,7 @@ main() uses alloc:
  assert(choose(7 !pred(1,2))==7)
  assert(choose(7 !pred(2,1))==0)
  assert(first()==7 && first_if(false)==8 && first_trust()==7)
+ assert((bare() catch {missing as name: name.len})==7)
  failed=0
  next(0,1) catch {bad: failed+=1}
  next_if(0,1) catch {bad: failed+=2}
@@ -89,17 +117,35 @@ def check(exe, directory):
         expected = [("E010", source.name, line, col, msg) for (line, col), msg in
                     zip(locations(marked), messages, strict=True)]
         errors = [(d["code"], d["file"], d["line"], d["col"], d["msg"]) for d in report.get("errors", ())]
-        assert result.returncode == 1 and errors == expected, (exe, name, result, errors, expected)
+        if result.returncode != 1 or errors != expected:
+            raise AssertionError((exe, name, result, errors, expected))
+
+    for name in ("left", "right"):
+        (directory / f"{name}.qq").write_text("struct Code: value uint\n", encoding="utf-8")
+    source = directory / "payload_types.qq"
+    for marked, message in PAYLOAD_TYPES:
+        source.write_text(marked.replace("@", ""), encoding="utf-8")
+        result = run(source, "check", "--json", "--no-cache")
+        line, col = next(locations(marked))
+        errors = json.loads(result.stdout).get("errors", ())
+        actual = [(d["code"], d["file"], d["line"], d["col"], d["msg"]) for d in errors]
+        expected = [("E116", source.name, line, col, message)]
+        if result.returncode != 1 or actual != expected:
+            raise AssertionError((exe, marked, result, expected))
 
     source = directory / "valid.qq"
-    source.write_text(HEAD + VALID, encoding="utf-8")
+    source.write_text(HEAD + VALID + SCHEMA.replace("read()", "read_mixed()")
+                      + "mixed() uint: read_mixed() catch {bad(n): n, missing: 0, wide(n): n as uint}\n",
+                      encoding="utf-8")
     result = run(source, "check", "--json", "--no-cache")
-    assert result.returncode == 0 and json.loads(result.stdout)["ok"], (exe, result)
+    if result.returncode != 0 or not json.loads(result.stdout)["ok"]:
+        raise AssertionError((exe, result))
 
     source = directory / "fallbacks.qq"
     source.write_text(FALLBACKS, encoding="utf-8")
     result = run(source, "run", "-t", "interp")
-    assert result.returncode == 0 and not result.stdout and not result.stderr, (exe, result)
+    if result.returncode != 0 or result.stdout or result.stderr:
+        raise AssertionError((exe, result))
 
 
 def main():
@@ -110,7 +156,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq-catch-binding-") as raw:
         for exe in (args.qqc.resolve(), args.qq.resolve()):
             check(exe, Path(raw))
-    print("PASS caught payload binding recovery and ordinary fallback controls in both compilers")
+    print("PASS catch payload diagnostics and ordinary fallback controls in both compilers")
 
 
 if __name__ == "__main__":

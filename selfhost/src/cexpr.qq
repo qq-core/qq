@@ -467,7 +467,7 @@ _check_catch(fc *FnCtx, id uint, ex Expr, exp, mode uint) uint:
  has_wild = false
  for i..ex.c:
   ai = ex.b + i; ca = fc.sm.ctx.carms[ai]
-  bind_ty=err_payload.catch_type(fc,ii,&rem,ca,ex)
+  bind_ty=err_payload.catch_type(fc,ii,&rem,ca,ex,ai)
   if !ca.is_payload&&fc.sm.err_schema.len>0:
    for tag in rem: if fc.sm.ctx.catch_has(ca,tag): err_payload.discard(fc,err_payload.named(fc.sm,ii.err_s,ii.err_n,tag),ex)
   if !ca.is_payload&&ca.bind.len > 0: safety_chk.record_catch_cands(fc.sm, ai, ca, ii, i)
