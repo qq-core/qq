@@ -128,7 +128,6 @@ Vec<T>.get(i uint) T:
  if T.has_close: comptime_error("Vec.get cannot copy an owning element. Use 'ref(i)' to borrow or 'at(i)' for an optional borrow")
  assert(i<len)
  self[i]
-Vec<T>._elem_ptr(i uint,z *uint) *T: trust { (if T.size==0: z as *T else: ptr)+i*T.size}
 
 /// Replace element `i` with `val`, swapping it in before dropping the old owner. Requires `i<len`.
 Vec<T>.set(i uint,val T):
@@ -219,30 +218,27 @@ Vec<T>.close() uses alloc:
  slot.retire(&p,0,n)
 /// Borrow elements in order and return the first index matching `pred`, or `none`.
 Vec<T>.find_by(pred Fn(const *T) bool) ?uint:
- z uint=0
- for i..len: if pred(_elem_ptr(i,&z) as const *T): return i
+ for i..len: if pred(ref_mut(i) as const *T): return i
  none
 /// Stop at the first match for `pred`. An empty vector returns `false`.
 Vec<T>.any(pred Fn(const *T) bool) bool: find_by(pred)!=none
 /// Stop at the first element that fails `pred`. An empty vector returns `true`.
 Vec<T>.all(pred Fn(const *T) bool) bool:
- z uint=0
- for i..len: if !pred(_elem_ptr(i,&z) as const *T): return false
+ for i..len: if !pred(ref_mut(i) as const *T): return false
  true
 /// Keeps elements matching `pred(&elem)` in order. Drops removed owners.
 Vec<T>.retain(pred Fn(const *T) bool):
- z uint=0;w=0;n=len
- while w<n&&pred(_elem_ptr(w,&z) as const *T): w++
+ w=0;n=len
+ while w<n&&pred(ref_mut(w) as const *T): w++
  if w==n: return
  if !T.has_close:
   for r in w+1..n:
-   pr=_elem_ptr(r,&z)
-   if pred(pr as const *T) {if T.size>0 {trust {memcpy(ptr+w*T.size,pr,T.size)}};w++}
+   pr=ref_mut(r) as const *T
+   if pred(pr) {if T.size>0 {trust {memcpy(ptr+w*T.size,pr,T.size)}};w++}
   len=w;return
  // Partition kept elements to the prefix first, update len, then drop the removed tail.
  for r in w+1..n:
-  pr=_elem_ptr(r,&z)
-  if pred(pr as const *T) {slot.swap_at(self[..],w,r);w++}
+  if pred(ref_mut(r) as const *T) {slot.swap_at(self[..],w,r);w++}
  len=w;slot.drop_range(ptr,w,n)
 
 /// In-place O(n log n) branchless block-introsort (zero allocation).
