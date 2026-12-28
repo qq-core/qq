@@ -14,8 +14,8 @@ Cache.clear() uses alloc:
 Cache.close() uses alloc:
  drop_val(&flows);costs.close();text.close();inlay.close();comments.close()
 
-pkg Cache.seed_comments(file uint,src str,lines const *sigs.LineIdx,tokens const []tok.Tok) uses alloc:
- comments.at(file).seed(src,lines,tokens)
+pkg Cache.seed_comments(file uint,li const *sigs.LineIdx,toks const []tok.Tok,need_spans bool) uses alloc:
+ comments.at(file).seed_spans(li,toks,need_spans)
 
 _row(out *Buf,label,raw str) uses alloc:
  out.push("| ");out.push(label);out.push(" | `")

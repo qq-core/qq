@@ -291,7 +291,9 @@ Docs._identifier(ln,off,width uint) bool uses alloc mem io:
  if idents.len==0&&parsed:
   src=ctx.files[0].src
   toks=lex.lex_vec(ctx,0,src)
-  analysis.seed_comments(0,src,&li,toks[..])
+  if analysis.comments.needs_seed(0):
+   need_spans=doc_comments.may_need_literal_spans(sm.ctx.files[0].src)
+   analysis.seed_comments(0,&li,toks[..],need_spans)
   for t in toks: if t.kind==tok.TK_IDENT: idents.push(t.start)
  at=li.offs[ln]+off;word=ctx.files[0].src[at..at+width];lo=0;hi=idents.len
  while lo<hi:

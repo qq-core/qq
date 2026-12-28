@@ -8,22 +8,25 @@ pkg struct Index:
 
 Index.close() uses alloc: spans.close()
 
-_possible(src str) bool: str.contains(src,"r\"")||str.contains(src,"f\"")
+pkg may_need_literal_spans(src str) bool: str.contains(src,"r\"")||str.contains(src,"f\"")
 
 Index._collect(li const *sigs.LineIdx,tokens const []tok.Tok) uses alloc:
  for t in tokens:
   if (t.kind in tok.TK_STR,tok.TK_FSTR)&&t.line<li.offs.len&&t.start+t.len>li.offs[t.line]:
    spans.push(Span{t.start t.start+t.len})
 
-pkg Index.seed(src str,li const *sigs.LineIdx,tokens const []tok.Tok) uses alloc:
+pkg Index.seed_spans(li const *sigs.LineIdx,tokens const []tok.Tok,need_spans bool) uses alloc:
  if ready: return
  ready=true
- if _possible(src): _collect(li,tokens)
+ if need_spans: _collect(li,tokens)
+
+pkg Index.seed(src str,li const *sigs.LineIdx,tokens const []tok.Tok) uses alloc:
+ if !ready: seed_spans(li,tokens,may_need_literal_spans(src))
 
 Index._load(src str,li const *sigs.LineIdx) uses alloc mem io:
  if ready: return
  ready=true
- if !_possible(src): return
+ if !may_need_literal_spans(src): return
  // Keep lexer diagnostics separate from the caller's checked snapshot.
  use local=ast.Ctx{silent=true}
  local.files.push(ast.File{=src})
@@ -61,6 +64,8 @@ pkg struct Cache: slots Vec<Index>
 
 pkg Cache.clear() uses alloc: slots.clear()
 Cache.close() uses alloc: slots.close()
+
+pkg Cache.needs_seed(file uint) bool: file>=slots.len||!slots[file].ready
 
 pkg Cache.at(file uint) *Index uses alloc:
  while slots.len<=file: slots.push(Index{})
