@@ -185,8 +185,53 @@ def check_propagation_repairs(compilers, path, settings, flags):
             assert result.returncode == 0 and not result.stderr, (name, exe, result)
 
 
+NOMINAL_REPAIRS = (
+    ("action() uint!bad(Detail): CALL", 3, "The caller's declared error set does not cover every tag and payload type"),
+    ("action(flag bool) uint:\n if flag: fail bad(Detail{1})\n CALL", 5,
+     "This body uses the same error tag with an incompatible payload"),
+    ("action():\n cb Fn() uint!bad(Detail) = || CALL\n _=cb", 4,
+     "The callback's error set does not cover every tag and payload type"),
+    ("action() uses alloc:\n cb OwnedFn() uint!bad(Detail) = move || { CALL }\n _=cb", 4,
+     "The callback's error set does not cover every tag and payload type"),
+    ("action() uint!bad(dep.Detail): CALL", 3, ""),
+)
+
+
+def check_nominal_payload(exe, path, settings, flags):
+    for body, line, reason in NOMINAL_REPAIRS:
+        template = f"import dep\nstruct Detail: value uint\n{body}\n"
+        source = template.replace("CALL", "dep.read()")
+        path.write_text(source, encoding="utf-8")
+        code, actual_line, message, fix = run(exe, path, settings, *flags, "--fix", "--dry-run")
+        expected = "unhandled error(s) 'bad(Detail)'"
+        if reason:
+            expected += f". Use 'catch' here. {reason}. 'bad(dep.Detail)' conflicts with 'bad(nominal.Detail)'"
+            if fix:
+                raise AssertionError((exe, body, fix))
+            path.write_text(template.replace("CALL", "dep.read()?"), encoding="utf-8")
+            if run(exe, path, settings, *flags)[0] != "E116":
+                raise AssertionError((exe, body))
+            repaired = template.replace("CALL", "dep.read() catch {bad: 0}")
+        else:
+            expected += f": {TIP}"
+            if not fix:
+                raise AssertionError((exe, body))
+            lo, hi = fix["p"]
+            if source[lo:hi] != "dep.read()" or fix["old"] != "dep.read()" or fix["new"] != "dep.read()?":
+                raise AssertionError((exe, fix))
+            repaired = source[:lo] + fix["new"] + source[hi:]
+        if (code, actual_line, message) != ("E112", line, expected):
+            raise AssertionError((exe, body, message))
+        path.write_text(repaired, encoding="utf-8")
+        result = check(exe, path, settings, *flags)
+        if result.returncode != 0 or result.stderr:
+            raise AssertionError((exe, body, result))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    if not __debug__:
+        parser.error("This test requires Python assertions")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
@@ -212,11 +257,15 @@ def main() -> None:
                 if fix:
                     assert fix["new"] == fix["old"] + "?", (exe, name, fix)
         path = root / "declared_caller.qq"
+        (root / "dep.qq").write_text(
+            "struct Detail: value uint\nread() uint!bad(Detail): fail bad(Detail{1})\n", encoding="utf-8",
+        )
         for flags in ((), ("--safety-cfg-cutover",)):
             for exe in compilers:
                 check_declared_caller(exe, path, settings, flags)
+                check_nominal_payload(exe, root / "nominal.qq", settings, flags)
             check_propagation_repairs(compilers, root / "propagation.qq", settings, flags)
-    count = len(CASES) + len(DECLARED_CALLERS) + len(CALLBACK_REPAIRS) + len(INFERRED_REPAIRS)
+    count = sum(map(len, (CASES, DECLARED_CALLERS, CALLBACK_REPAIRS, INFERRED_REPAIRS, NOMINAL_REPAIRS)))
     print(f"PASS {count} E112 cases in both compilers")
 
 

@@ -73,38 +73,42 @@ pkg remember_callback_error_type(fc *FnCtx,id,actual,expected uint,owned bool) u
  if constraint==NO: _=sm.erased.callback_error_types.remove(fid)
  else: sm.erased.callback_error_types.set(fid,constraint)
 
-_errors_outside_contract(sm const *Sema,start,count,allowed_start,allowed_count uint,closed bool=true) bool:
+_propagation_reason(sm *Sema,start,count,allowed_start,allowed_count uint,
+ reason str,closed bool=true) str uses alloc mem:
  for i..count:
-  slot=start+i
-  declared=find_slot(sm,allowed_start,allowed_count,sm.strs[slot])
-  if declared==NO&&!closed: continue
-  if declared!=NO:
-   expected=ty(sm,declared);actual=ty(sm,slot)
-   if actual==expected||actual==T_ERR||expected==T_ERR: continue
-  return true
- false
+  slot=start+i;tag=sm.strs[slot]
+  declared=find_slot(sm,allowed_start,allowed_count,tag)
+  if declared==NO:
+   if closed: return reason
+   continue
+  expected=ty(sm,declared);actual=ty(sm,slot)
+  if actual!=expected&&actual!=T_ERR&&expected!=T_ERR:
+   return err_payload_diag.propagation_reason(sm,reason,tag,actual,expected)
+ ""
 
-_callback_propagation_refusal(sm const *Sema,expected,start,count uint) str:
+_callback_propagation_refusal(sm *Sema,expected,start,count uint) str uses alloc mem:
  borrowed=sm.tys[expected].kind in K_CLOSURE,K_FNPTR
  contract=if borrowed: borrowed_call.contract(sm,expected) else: erased.contract(sm,expected)
  if c=contract:
-  if c.closed&&(c.n==0||_errors_outside_contract(sm,start,count,c.start,c.n)):
-   return "The callback's error set does not cover every tag and payload type"
+  if c.closed:
+   reason="The callback's error set does not cover every tag and payload type"
+   if c.n==0: return reason
+   return _propagation_reason(sm,start,count,c.start,c.n,reason)
  elif borrowed||erased.signature(sm,expected)!=NO:
   return "This callback cannot propagate errors"
  ""
 
-pkg propagation_refusal(sm const *Sema,fid,start,count uint) str:
+pkg propagation_refusal(sm *Sema,fid,start,count uint) str uses alloc mem:
  if fid==NO: return ""
  if expected=sm.erased.callback_error_types.get(fid):
   reason=_callback_propagation_refusal(sm,expected,start,count)
   if reason.len!=0: return reason
  f=sm.fns[fid]
- if f.has_err_exp&&_errors_outside_contract(sm,start,count,f.exp_e_s,f.exp_e_n):
-  return "The caller's declared error set does not cover every tag and payload type"
- elif !f.has_err_exp&&_errors_outside_contract(sm,start,count,f.err_s,f.err_n,closed=false):
-  return "This body uses the same error tag with an incompatible payload"
- ""
+ if f.has_err_exp:
+  reason="The caller's declared error set does not cover every tag and payload type"
+  return _propagation_reason(sm,start,count,f.exp_e_s,f.exp_e_n,reason)
+ _propagation_reason(sm,start,count,f.err_s,f.err_n,
+  "This body uses the same error tag with an incompatible payload",closed=false)
 
 _merge(sm *Sema,items *Vec<Raised>,tag str,t uint,at SourceLoc,report bool=true):
  idx=_find(items[..],tag)

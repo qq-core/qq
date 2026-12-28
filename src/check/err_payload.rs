@@ -24,13 +24,18 @@ impl<'a> Visit<'a> for Initializer<'a> {
 }
 
 impl Checker<'_> {
+    pub(super) fn qualified_payload_labels(&self, actual: TyId, expected: TyId) -> Option<(String, String)> {
+        let module = |mi: usize| self.modules.get(mi).map(|m| m.name.as_str());
+        let a = self.types.display_qualified(actual, &module);
+        let b = self.types.display_qualified(expected, &module);
+        (a != b).then_some((a, b))
+    }
+
     fn conflict(&mut self, tag: &str, prev: (Option<TyId>, Span), ty: Option<TyId>, span: Span) {
         let (mut actual, mut previous) = (ty.map(|t| self.types.display(t)), prev.0.map(|t| self.types.display(t)));
-        if let (Some(a), Some(b)) = (ty, prev.0) && actual == previous {
-            let module = |mi: usize| self.modules.get(mi).map(|m| m.name.as_str());
-            let (a, b) = (self.types.display_qualified(a, &module), self.types.display_qualified(b, &module));
-            if a != b { (actual, previous) = (Some(a), Some(b)); }
-        }
+        if let (Some(a), Some(b)) = (ty, prev.0) && actual == previous
+            && let Some((a, b)) = self.qualified_payload_labels(a, b)
+        { (actual, previous) = (Some(a), Some(b)); }
         let label = |name: Option<String>| name.map_or_else(|| tag.to_owned(), |name| format!("{tag}({name})"));
         let loc = self.sm.get(prev.1.file);
         let line = loc.line_number(prev.1.start);

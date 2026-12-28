@@ -13,6 +13,16 @@ _display_member(sm *Sema,t uint,qualified bool=false) Buf:
  if t==NO: return Buf{}
  str.buf_from(ty_text.format(sm,t,none,none,qualified))
 
+pkg propagation_reason(sm *Sema,reason,tag str,actual,expected uint) str uses alloc mem:
+ if actual==NO||expected==NO: return reason
+ a=_display_member(sm,actual);b=_display_member(sm,expected)
+ if a.as_str()!=b.as_str(): return reason
+ a=_display_member(sm,actual,qualified=true);b=_display_member(sm,expected,qualified=true)
+ if a.as_str()==b.as_str(): return reason
+ msg=Buf{};msg.push(reason);msg.push(". '");write_member(&msg,tag,a.as_str())
+ msg.push("' conflicts with '");write_member(&msg,tag,b.as_str());msg.push_byte('\'')
+ sm.ctx.sp.take(&msg)
+
 pkg conflict(sm *Sema,prev err_payload.Raised,t uint,at SourceLoc):
  if prev.ty==t||prev.ty==T_ERR||t==T_ERR: return
  actual=_display_member(sm,t)
