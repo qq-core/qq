@@ -82,7 +82,7 @@ _expr(sm *Sema,root,key uint) ?Location:
  // An owned closure's implicit fields refer to the original lexical bindings.
  if (k in RK_LOCAL,RK_CAPTURE)||(k==RK_SELF_FIELD&&owned.invoke(sm,id)!=NO):
   start=lsp_complete.local_start(sm,root,key) else return none
-  return Location{ctx.mods[root].file start start+ctx.exprs[key].s.len NO}
+  return Location{sm.ctx.mods[root].file start start+sm.ctx.exprs[key].s.len NO}
  if k in RK_FN,RK_FNVAL,RK_METHOD:
   f=sm.fns[id]
   if f.decl==0: return none
@@ -111,12 +111,13 @@ _expr(sm *Sema,root,key uint) ?Location:
 // Point lookup and references share checked bindings.
 struct Search:
  word str
+ address uint
  target,hit Location
  ambiguous,conflict,dependent,editing,structural,handled_bound,checked_bound,rename_lookup bool
  seen map.U64Map
  positions Vec<uint>
 
-Search.wants(name str) bool uses mem: if target.file==NO: name.ptr==word.ptr else: name==word
+Search.wants(name str) bool uses mem: if target.file==NO: (name.ptr as uint)==address else: name==word
 
 Search.unknown(ctx const *Ctx,fi uint,name str) uses alloc mem:
  if !editing: return
@@ -152,9 +153,9 @@ _label(sm *Sema,root,callee,arg uint) ?Location:
    loc=bound_name(sm,root,"",ex.s,imports.PK_CALLABLE)
   elif ex.kind==EK_FIELD:
    mi=lsp_complete.qualifier(sm,root,ex.a)
-   if mi!=NO: loc=_decl(sm,root,mi,ex.s,imports.PK_CALLABLE)
-  if loc==none: return none
-  target=loc ??Location{}
+   if mi!=NO: loc=_decl(sm,root,mi,sm.ctx.exprs[callee].s,imports.PK_CALLABLE)
+  target=loc else return none
+  ctx=sm.ctx;name=ctx.cargs[arg].name
   src=ctx.files[target.file].src
   ptr=(src.ptr as uint)+target.start
   for d in ctx.decls:
@@ -255,21 +256,21 @@ Search._patterns(sm *Sema,mi,scrut,start,n uint):
     if loc=_loc(ctx,ctx.mods[en.module].file,tag): record(ctx,fi,nm,loc)
 
 Search._statement(sm *Sema,root,i uint):
- ctx=sm.ctx
- st=&ctx.stmts[i]
- fi=st.file
+ st=&sm.ctx.stmts[i];fi=st.file
  if st.kind==SK_MATCH: _patterns(sm,root,st.a,st.b,st.c)
  elif st.kind==SK_UNPACK:
-  for j..st.b:
-   nm=ctx.strs[st.a+j]
+  names=st.a;n=st.b;rhs=st.c
+  for j..n:
+   ctx=sm.ctx;nm=ctx.strs[names+j]
    if !wants(nm)||nm=="_": continue
-   if i>=sm.sinfo.len||sm.sinfo[i].extra!=st.b||st.c>=ctx.exprs.len:
+   if i>=sm.sinfo.len||sm.sinfo[i].extra!=n||rhs>=ctx.exprs.len:
     unknown(ctx,fi,nm);continue
-   si=sm.sinfo[i]
-   if sm.unpack_new(si,j):
+   if sm.unpack_new(sm.sinfo[i],j):
     if loc=_loc(ctx,fi,nm): record(ctx,fi,nm,loc)
-   elif at=lsp_complete.local_start(sm,root,st.c,nm):
-    record(ctx,fi,nm,Location{fi at at+nm.len NO})
+    continue
+   at=lsp_complete.local_start(sm,root,rhs,nm)
+   ctx=sm.ctx;nm=ctx.strs[names+j]
+   if start=at: record(ctx,fi,nm,Location{fi start start+nm.len NO})
    else: unknown(ctx,fi,nm)
 
 Search._type_name(sm const *Sema,root uint,name str,at uint=NO):
@@ -310,9 +311,9 @@ Search._expression(sm *Sema,root,i uint):
    if rk==RK_ENUM_VAL||((rk in RK_CONST,RK_CONST_STR)||lsp_lookup.generic_source(ctx,ctx.mods[root],e))&&reflect.is_any_ty_prop(e.s):
     _type_operand(sm,root,base_id)
   ctx=sm.ctx;e=ctx.exprs[i]
-  if base_id<ctx.exprs.len&&lsp_lookup.generic_source(ctx,ctx.mods[root],e):
+  if base_id<ctx.exprs.len:
    base=ctx.exprs[base_id]
-   if base.kind==EK_IDENT&&wants(base.s):
+   if base.kind==EK_IDENT&&wants(base.s)&&lsp_lookup.generic_source(ctx,ctx.mods[root],e):
     shadow,_,typ=lsp_complete.lexical(sm,root,base_id,base.s)
     if !shadow&&typ!=5&&typ!=6&&!reflect.has_non_fn_val(sm,root,base.s,true)&&_enum_member(sm,root,base.s,e.s)!=none:
      if owner=bound_name(sm,root,"",base.s,imports.PK_TYPE): record(ctx,fi,base.s,owner)
@@ -399,9 +400,7 @@ _specialized_enum_member(sm const *Sema,root,key,n uint,nm str,called bool=false
  none
 
 _untyped(sm *Sema,root,i,at uint,specialized bool) ?Location:
- ctx=sm.ctx
- m=ctx.mods[root]
- e=ctx.exprs[i]
+ ctx=sm.ctx;m=ctx.mods[root];e=ctx.exprs[i]
  if e.kind==EK_IDENT:
   if lsp_lookup.generic_source(ctx,m,e):
    shadow,start,kind=lsp_complete.lexical(sm,root,i,e.s)
@@ -410,6 +409,7 @@ _untyped(sm *Sema,root,i,at uint,specialized bool) ?Location:
   return bound_name(sm,root,"",e.s,imports.PK_VALUE)
  if e.kind!=EK_FIELD||e.a>=ctx.exprs.len||pool.is_priv(e.s): return none
  mod=lsp_complete.qualifier(sm,root,e.a)
+ ctx=sm.ctx;m=ctx.mods[root];e=ctx.exprs[i]
  if mod!=NO: return _decl(sm,root,mod,e.s,imports.PK_ANY)
  base=ctx.exprs[e.a]
  di=lsp_lookup.enclosing(ctx,m,e.line,e.col)
@@ -419,36 +419,39 @@ _untyped(sm *Sema,root,i,at uint,specialized bool) ?Location:
  if base.kind==EK_IDENT:
   _,_,kind=lsp_complete.lexical(sm,root,e.a,base.s)
   if kind!=5&&kind!=6&&!reflect.has_non_fn_val(sm,root,base.s,true): return _enum_member(sm,root,base.s,e.s)
- if base.kind==EK_FIELD:
-  if owner=lsp_complete.qualifier(sm,root,base.a): return _enum_member(sm,root,base.s,e.s,module=owner)
- if specialized&&base.kind==EK_GENERIC_REF: return _specialized_enum_member(sm,root,base.a,base.c,e.s)
+ elif base.kind==EK_FIELD:
+  base_id=e.a
+  if owner=lsp_complete.qualifier(sm,root,base.a):
+   return _enum_member(sm,root,sm.ctx.exprs[base_id].s,sm.ctx.exprs[i].s,module=owner)
+ elif specialized&&base.kind==EK_GENERIC_REF: return _specialized_enum_member(sm,root,base.a,base.c,e.s)
  none
 
-Search._error_alias(sm *Sema,root uint,site err_syntax.AliasSite):
- if site.file!=sm.ctx.mods[root].file||!wants(site.name): return
- if loc=bound_name(sm,root,site.qual,site.name,imports.PK_ERRALIAS): record(sm.ctx,site.file,site.name,loc)
+Search._error_alias(sm const *Sema,root,id uint):
+ ctx const *Ctx=sm.ctx;site=ctx.error_alias_sites[id]
+ if site.file!=ctx.mods[root].file||!wants(site.name): return
+ if loc=bound_name(sm,root,site.qual,site.name,imports.PK_ERRALIAS): record(ctx,site.file,site.name,loc)
 
 Search.scan(sm *Sema,root uint) uses alloc mem io:
  if target.file!=NO: lsp_bounds.document(sm,root,self)
- ctx=sm.ctx;fi=ctx.mods[root].file
- for i..ctx.exprs.len: if ctx.exprs[i].file==fi: _expression(sm,root,i)
+ fi=sm.ctx.mods[root].file
+ for i..sm.ctx.exprs.len: if sm.ctx.exprs[i].file==fi: _expression(sm,root,i)
  if target.file==NO&&hit.file!=NO: return
- for i..ctx.stmts.len: if ctx.stmts[i].file==fi: _statement(sm,root,i)
+ for i..sm.ctx.stmts.len: if sm.ctx.stmts[i].file==fi: _statement(sm,root,i)
  _names(sm,root)
- for site in ctx.error_alias_sites: _error_alias(sm,root,site)
+ for i..sm.ctx.error_alias_sites.len: _error_alias(sm,root,i)
 scan_all(sm *Sema,queries *Vec<Search>) uses alloc mem io:
  lsp_bounds.graph(sm,queries)
- ctx=sm.ctx
- for i..ctx.exprs.len:
-  fi=ctx.exprs[i].file
+ for i..sm.ctx.exprs.len:
+  fi=sm.ctx.exprs[i].file
   if fi<queries.len&&queries[fi].word.len>0: queries[fi]._expression(sm,fi,i)
- for i..ctx.stmts.len:
-  fi=ctx.stmts[i].file
+ for i..sm.ctx.stmts.len:
+  fi=sm.ctx.stmts[i].file
   if fi<queries.len&&queries[fi].word.len>0: queries[fi]._statement(sm,fi,i)
  for i..queries.len:
   if queries[i].word.len>0: queries[i]._names(sm,i)
- for site in ctx.error_alias_sites:
-  if site.file<queries.len&&queries[site.file].word.len>0: queries[site.file]._error_alias(sm,site.file,site)
+ for i..sm.ctx.error_alias_sites.len:
+  fi=sm.ctx.error_alias_sites[i].file
+  if fi<queries.len&&queries[fi].word.len>0: queries[fi]._error_alias(sm,fi,i)
 
 Search._names(sm const *Sema,root uint):
  ctx const *Ctx=sm.ctx
@@ -487,10 +490,10 @@ resolve(sm *Sema,root,off uint,rename_lookup bool=false) ?Location uses alloc me
  if off>=src.len||!str.is_alnum(src[off]): return none
  at=off
  while at>0&&str.is_alnum(src[at-1]): at--
- word_src=src[at..]
- q=Search{word=word_src target=Location{file=NO} hit=Location{file=NO} =rename_lookup}
+ q=Search{address=(src[at..].ptr as uint) target=Location{file=NO} hit=Location{file=NO} =rename_lookup}
  q.scan(sm,root)
  if q.ambiguous: return none
  if q.hit.file!=NO: return q.hit
- name=lsp_lookup.declaration_name(ctx,m,word_src) else return none
+ ctx=sm.ctx;m=ctx.mods[root]
+ name=lsp_lookup.declaration_name(ctx,m,ctx.files[m.file].src[at..]) else return none
  _loc(ctx,m.file,name)
