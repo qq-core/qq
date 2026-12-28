@@ -22,8 +22,8 @@ SOURCES = {
 }
 MANIFESTS = ["rust/Cargo.toml", "rust/Cargo.lock", "blood/package.blood", "blood/package.lock"]
 TESTS = ["fixtures.py", "checks.py"]
-DRIVER = ["build.py", "run.py", "sample.c", "../flagship.py", "../runtime.py", "../../measure.py",
-          "../../agent_cost/compare_langs.py", "isolation.py", *TESTS]
+DRIVER = ["build.py", "run.py", "sample.c", "../sibling_counters.h", "../flagship.py", "../runtime.py",
+          "../../measure.py", "../../agent_cost/compare_langs.py", "isolation.py", *TESTS]
 
 
 def source_files(vs_rg):

@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 import hash_report
+import hash_isolation
 from fixtures import MANIFEST_UMASK, check_release, check_worker_count, manifest_matches
 from hash_build import (GRAPH_COUNTS, HERE, REPO, ROOT_CHECKS, build_all, execute, go_toolchain, host_info, online_cpus,
                         qq_command, runtime_libraries, source_snapshot, source_tokens, verify_qq_build)
@@ -38,13 +39,9 @@ def check_rounds(rounds, block):
         raise ValueError(f"rounds must be at least nine and a multiple of {block}")
 
 
-def run_binary(work, binary, root, dst, workers, mode, timeout=60, env=None):
-    done = subprocess.run([work / "timer", binary, root, dst, str(workers), mode],
-                          capture_output=True, text=True, timeout=timeout, env=env, umask=MANIFEST_UMASK)
-    if done.returncode or done.stderr or done.stdout.count(" ") != 2:
-        raise RuntimeError(f"{binary.name} {mode} failed rc={done.returncode}: {done.stderr} {done.stdout}")
-    ns, rss, faults = (int(x) for x in done.stdout.split())
-    return ns, rss, faults
+def run_binary(work, binary, root, dst, workers, mode, timeout=60, env=None, *, siblings=()):
+    return hash_isolation.run_timer([work / "timer", binary, root, dst, str(workers), mode],
+                                   siblings=siblings, timeout=timeout, env=env, umask=MANIFEST_UMASK)
 
 
 def check_all(work, programs):
@@ -60,7 +57,7 @@ def check_all(work, programs):
                 for mode in MODES:
                     dst.write_bytes(b"old-manifest")
                     timeout = 600 if variant == "large" else 60
-                    ns, rss, _ = run_binary(work, binary, root, dst, workers, mode, timeout)
+                    ns, rss, _, _ = run_binary(work, binary, root, dst, workers, mode, timeout)
                     if not manifest_matches(dst, expected) or list(directory.iterdir()) != [dst]:
                         raise AssertionError((name, variant, workers, mode, ns, rss))
             for bad_mode in ("durable", "--sync", ""):
@@ -269,6 +266,9 @@ def measure(args):
               "rounds": rounds, "schedule": f"Williams-{size}", "seed": seed, "host": measurement_host,
               "reference_sha256": info["fixtures"][variant]["manifest_sha256"],
               "input_bytes": info["fixtures"][variant]["input_bytes"], "samples": [], "vmhwm_kib": {}}
+    topology = hash_isolation.read_topology(effective_cpus)
+    siblings = hash_isolation.sibling_cpus(effective_cpus, topology)
+    report["cpu_topology"] = topology
     overrides = thread_environment(state["group"], args.workers)
     report["thread_environment"] = overrides
     report["manifest_umask"] = f"{MANIFEST_UMASK:04o}"
@@ -291,24 +291,32 @@ def measure(args):
             for position, index in enumerate(row):
                 name, mode = cases[index]
                 dst.write_bytes(b"previous")
-                ns, rss, faults = run_binary(work, work / "bin" / name, root, dst,
-                                             args.workers, mode, timeout=180, env=child_env)
+                ns, rss, faults, evidence = run_binary(work, work / "bin" / name, root, dst, args.workers, mode,
+                                                       timeout=180, env=child_env, siblings=siblings)
                 if not manifest_matches(dst, expected) or list(Path(td).iterdir()) != [dst]:
                     raise AssertionError((round_no, name, mode, "incorrect manifest or temporary leak"))
                 sample = {"round": round_no, "position": position,
                           "binary": name, "mode": mode, "ns": ns,
                           "rss_kib": rss, "minor_faults": faults}
+                if siblings:
+                    sample["sibling_counters"] = evidence
                 report["samples"].append(sample)
+        if hash_isolation.read_topology(effective_cpus) != topology:
+            raise ValueError("CPU topology changed during measurement")
         if storage(root, dst.parent) != report["storage"]:
             raise ValueError("measurement mounts changed while sampling")
     validate_sample_coverage(report)
+    verdict = hash_isolation.assess(report)
     if digest(work / "prepared.json") != state["prepared_sha256"]:
         raise ValueError("prepared metadata changed during measurement")
     verified_binaries(work, info, live_runtime=True)
     verified_reference(work, info, variant)
+    if args.require_isolation:
+        hash_isolation.require_qualified(verdict, f"{variant}-w{args.workers}")
     result_name = hash_report.write_report(work, report)
     print(work / "results" / result_name)
-    print_summary(report)
+    if hash_isolation.announce(verdict):
+        print_summary(report)
 
 
 def print_summary(data):
@@ -434,13 +442,17 @@ def report(args):
         if variant not in checked:
             verified_reference(work, prepared, variant)
             checked.add(variant)
-        results.append((name, data))
-    for path, data in results:
+        verdict = hash_isolation.assess(data)
+        if args.require_isolation:
+            hash_isolation.require_qualified(verdict, name)
+        results.append((name, data, verdict))
+    for path, data, verdict in results:
         host, mounts = data["host"], data["storage"]
         print(f"{Path(path).stem} ref={data['reference_sha256']} rounds={data['rounds']} cpus={data['cpus']} "
               f"host={host['cpu_model']} {host['system']} input_fs={mounts['input_root']['filesystem']} "
               f"output_fs={mounts['output']['filesystem']}")
-        print_summary(data)
+        if hash_isolation.announce(verdict):
+            print_summary(data)
     print(f"prepared_host={prepared['host']['cpu_model']} {prepared['host']['system']}")
     print(f"compiler={prepared['qq_compiler']['version']} base={prepared['base']} "
           f"compiler_sha256={prepared['qq_compiler']['sha256']}")
@@ -469,15 +481,17 @@ def main():
                    help="build this reference locally when using --reuse-references. Repeat for each local build")
     for builder in (smoke, p):
         builder.add_argument("--qq", type=Path, default=Path(os.environ.get("QQ_BIN", REPO / "bin" / "qq")))
-    p = sub.add_parser("measure")
-    p.add_argument("work", type=Path)
-    p.add_argument("variant", choices=VARIANTS)
-    p.add_argument("--workers", type=int, choices=range(1, 65), default=1)
-    p.add_argument("--cpus", type=lambda s: [int(x) for x in s.split(",")], default=[28])
-    p.add_argument("--rounds", type=int,
-                   help="at least nine and a multiple of twice the number of programs")
-    p = sub.add_parser("report")
-    p.add_argument("work", type=Path)
+    timed = sub.add_parser("measure")
+    timed.add_argument("work", type=Path)
+    timed.add_argument("variant", choices=VARIANTS)
+    timed.add_argument("--workers", type=int, choices=range(1, 65), default=1)
+    timed.add_argument("--cpus", type=lambda s: [int(x) for x in s.split(",")], default=[28])
+    timed.add_argument("--rounds", type=int, help="at least nine and a multiple of twice the number of programs")
+    replay = sub.add_parser("report")
+    replay.add_argument("work", type=Path)
+    for command in (timed, replay):
+        command.add_argument("--require-isolation", action="store_true",
+                             help="fail if a result does not pass the sibling CPU counter checks")
     args = parser.parse_args()
     {"check": check, "prepare": prepare, "measure": measure, "report": report}[args.action](args)
 

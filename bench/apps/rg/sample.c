@@ -3,8 +3,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
-#include <inttypes.h>
-#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +12,8 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "../sibling_counters.h"
 
 static int cold;
 static size_t page_size, files, pages, resident;
@@ -62,72 +62,13 @@ static uint64_t now(void) {
     return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
-struct sibling {
-    int cpu;
-    uint64_t busy[2], runtime[2];
-};
-
-static int collect(struct sibling *siblings, size_t count, int side, int scheduler) {
-    FILE *stat = fopen(scheduler ? "/proc/schedstat" : "/proc/stat", "re");
-    if (!stat) return 0;
-    int version;
-    if (scheduler && (fscanf(stat, "version %d", &version) != 1 || version < 15 || version > 17)) {
-        fclose(stat);
-        return 0;
-    }
-    char *line = NULL;
-    size_t cap = 0, i = 0;
-    while (i < count && getline(&line, &cap, stat) >= 0) {
-        int cpu, offset;
-        if (strncmp(line, "cpu", 3) || line[3] < '0' || line[3] > '9' ||
-            sscanf(line, "cpu%d%n", &cpu, &offset) != 1 || cpu != siblings[i].cpu) continue;
-        uint64_t v[8];
-        int n = sscanf(line + offset,
-                       " %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64
-                       " %" SCNu64 " %" SCNu64 " %" SCNu64 " %" SCNu64,
-                       &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]);
-        if (scheduler) {
-            // The seventh per-CPU schedstat field is cumulative task runtime in ns.
-            if (n < 7) break;
-            siblings[i].runtime[side] = v[6];
-        } else {
-            // Exclude idle and iowait. Guest time is already included in user and nice.
-            if (n != 8) break;
-            siblings[i].busy[side] = v[0] + v[1] + v[2] + v[5] + v[6] + v[7];
-        }
-        i++;
-    }
-    free(line);
-    fclose(stat);
-    return i == count;
-}
-
-static int capture(struct sibling *siblings, size_t count, int side, uint64_t *bounds) {
-    bounds[0] = now();
-    int ok = collect(siblings, count, side, 0) && collect(siblings, count, side, 1);
-    bounds[1] = now();
-    return ok;
-}
-
-static int set_cpus(struct sibling *siblings, size_t count, char **args) {
-    for (size_t i = 0; i < count; i++) {
-        char *tail;
-        errno = 0;
-        long cpu = strtol(args[i], &tail, 10);
-        if (errno || tail == args[i] || *tail || cpu < 0 || cpu > INT_MAX ||
-            (i && cpu <= siblings[i - 1].cpu)) return 0;
-        siblings[i].cpu = (int)cpu;
-    }
-    return 1;
-}
-
 static int measure(char **args, struct sibling *siblings, size_t count) {
     long system_page_size = sysconf(_SC_PAGESIZE);
     if (system_page_size <= 0) return 125;
     page_size = (size_t)system_page_size;
     if (nftw(".", prepare, 32, FTW_PHYS) || !pages) return 125;
     uint64_t before[2], after[2];
-    int observed = count && capture(siblings, count, 0, before);
+    int observed = count && capture(siblings, count, 0, before, now);
     uint64_t start = now();
     pid_t pid = fork();
     if (pid < 0) return 125;
@@ -140,21 +81,11 @@ static int measure(char **args, struct sibling *siblings, size_t count) {
     struct rusage u;
     if (wait4(pid, &status, 0, &u) != pid) return 125;
     uint64_t end = now();
-    observed = observed && capture(siblings, count, 1, after);
+    observed = observed && capture(siblings, count, 1, after, now);
     if (!WIFEXITED(status) || WEXITSTATUS(status)) return 1;
     fprintf(stderr, "%" PRIu64 " %ld %ld %ld %zu %zu %zu\n",
             end - start, u.ru_maxrss, u.ru_nivcsw, u.ru_inblock, files, pages, resident);
-    if (observed) {
-        fprintf(stderr, "%" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
-                before[0], before[1], start, end, after[0], after[1]);
-        for (size_t i = 0; i < count; i++) {
-            const struct sibling *s = &siblings[i];
-            fprintf(stderr, "%d %" PRIu64 " %" PRIu64 " %" PRIu64 " %" PRIu64 "\n",
-                    s->cpu, s->busy[0], s->runtime[0], s->busy[1], s->runtime[1]);
-        }
-    } else if (count) {
-        fputs("unavailable\n", stderr);
-    }
+    write_counters(stderr, observed, siblings, count, before, start, end, after);
     return 0;
 }
 
@@ -162,13 +93,11 @@ int main(int argc, char **argv) {
     if (argc < 3 || (strcmp(argv[1], "cold") && strcmp(argv[1], "warm"))) return 125;
     cold = !strcmp(argv[1], "cold");
     if (strcmp(argv[2], "--siblings")) return measure(argv + 2, NULL, 0);
-    int end = 3;
-    while (end < argc && strcmp(argv[end], "--")) end++;
-    if (end == 3 || end >= argc - 1) return 125;
-    size_t count = (size_t)(end - 3);
-    struct sibling *siblings = calloc(count, sizeof(*siblings));
+    char **args = argv + 3;
+    size_t count;
+    struct sibling *siblings = sibling_args(&args, &count);
     if (!siblings) return 125;
-    int status = set_cpus(siblings, count, argv + 3) ? measure(argv + end + 1, siblings, count) : 125;
+    int status = measure(args, siblings, count);
     free(siblings);
     return status;
 }

@@ -22,7 +22,8 @@ class ReportTest(unittest.TestCase):
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         work = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-        self.args = SimpleNamespace(work=work, variant="small", workers=1, cpus=[0], rounds=run.BLOCK)
+        self.args = SimpleNamespace(work=work, variant="small", workers=1, cpus=[0],
+                                    rounds=run.BLOCK, require_isolation=False)
         self.meta = work / "prepared.json"
         self.result = work / "results/small-w1.json"
         self.receipt = work / "results/small-w1.receipt.json"
@@ -87,10 +88,10 @@ class ReportTest(unittest.TestCase):
         command[2].chmod(0o600)
         return subprocess.CompletedProcess(command, 0, b"", b""), 4096
 
-    def sample(self, work, binary, root, dst, workers, mode, timeout, env=None):
+    def sample(self, work, binary, root, dst, workers, mode, timeout, env=None, *, siblings=()):
         dst.write_bytes(b"manifest")
         dst.chmod(0o600)
-        return 1, 65_535, 0
+        return 1, 65_535, 0, None
 
     def test_measure_records_mounts_and_preserves_results_on_remount(self):
         dev = self.entry.parent.stat().st_dev
@@ -178,7 +179,7 @@ class ReportTest(unittest.TestCase):
         self.assertFalse(self.receipt.exists())
 
     def test_rejects_correct_manifest_bytes_with_wrong_permissions(self):
-        def publish_public(work, binary, root, dst, workers, mode, timeout, env=None):
+        def publish_public(work, binary, root, dst, workers, mode, timeout, env=None, *, siblings=()):
             sample = self.sample(work, binary, root, dst, workers, mode, timeout, env)
             dst.chmod(0o644)
             return sample

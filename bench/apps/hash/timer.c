@@ -1,11 +1,10 @@
 #define _GNU_SOURCE
-#include <errno.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#include "../sibling_counters.h"
 
 static long long monotonic_ns(void) {
     struct timespec value;
@@ -13,14 +12,21 @@ static long long monotonic_ns(void) {
     return (long long)value.tv_sec * 1000000000LL + value.tv_nsec;
 }
 
-int main(int argc, char **argv) {
-    if (argc < 2) return 2;
+static uint64_t snapshot_ns(void) {
+    long long time = monotonic_ns();
+    if (time < 0) _exit(3);
+    return (uint64_t)time;
+}
+
+static int measure(char **args, struct sibling *siblings, size_t count) {
+    uint64_t before[2], after[2];
+    int observed = count && capture(siblings, count, 0, before, snapshot_ns);
     long long start = monotonic_ns();
     if (start < 0) return 3;
     pid_t child = fork();
     if (child < 0) return 4;
     if (child == 0) {
-        execv(argv[1], argv + 1);
+        execv(args[0], args);
         _exit(127);
     }
     int status = 0;
@@ -30,7 +36,21 @@ int main(int argc, char **argv) {
     }
     long long end = monotonic_ns();
     if (end < start) return 6;
+    observed = observed && capture(siblings, count, 1, after, snapshot_ns);
     printf("%lld %ld %ld\n", end - start, usage.ru_maxrss, usage.ru_minflt);
+    write_counters(stdout, observed, siblings, count, before, (uint64_t)start, (uint64_t)end, after);
     if (WIFEXITED(status)) return WEXITSTATUS(status);
     return 7;
+}
+
+int main(int argc, char **argv) {
+    if (argc < 2) return 2;
+    if (strcmp(argv[1], "--siblings")) return measure(argv + 1, NULL, 0);
+    char **args = argv + 2;
+    size_t count;
+    struct sibling *siblings = sibling_args(&args, &count);
+    if (!siblings) return 2;
+    int status = measure(args, siblings, count);
+    free(siblings);
+    return status;
 }
