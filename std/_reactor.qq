@@ -129,13 +129,14 @@ pkg signal_wait_fd() int uses net:
  _control(_SIGNAL,-1,&scratch,0,0)
 
 // If a kernel rejects a descriptor, keep poll semantics for the entire set.
-Queue._sync() uses net io:
+Queue._sync(need_poll bool) bool uses net io:
  if _reset { _release(); _reset=false }
  if _serial+_groups.len>0x0fff_ffff: _repair()
  scratch uint[1]
  if _signal_fd<0:
   fd=signal_wait_fd()
   if fd>=0: _signal_fd=fd
+ if !need_poll&&_signal_fd<0: return false
  if _handle==0&&!_fallback:
   fd=_control(_OPEN,-1,&scratch,0,0)
   if fd<0: _fallback=true
@@ -164,6 +165,7 @@ Queue._sync() uses net io:
    if r<0: _fallback=true
    else: _groups[g].armed=true
  if _fallback: _release()
+ true
 
 Queue._record(i,mask uint):
  if _results[i]==0:
@@ -252,8 +254,7 @@ _remaining_ms(start uint,timeout int) int!net uses io net:
 pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
  for i.._count: _results[_ready[i]]=0
  _count=0;_interrupted=false;_woken=false
- _sync()
- if _fds.len==0&&_signal_fd<0&&_wake_fd<0&&timeout==0: return 0
+ if !_sync(timeout!=0||_fds.len!=0||_wake_fd>=0): return 0
  if _fallback: return _poll(timeout)?
  buf uint[_BATCH*2]
  ms=timeout

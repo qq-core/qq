@@ -1,10 +1,21 @@
+import std/fs
 import std/net
+import std/os
+
+_fd_count() ?uint uses alloc io:
+ path=f"/proc/{os.pid()}/fd"
+ entries=fs.list_dir(path.as_str()) !io: return none
+ entries.len()
 
 main() int uses alloc io net sync:
  p=net.poller()
+ open_fds=_fd_count()
+ if p.wait(0)?!=0||_fd_count()!=open_fds: return 1
  start=clock_ns()
  ready=p.wait(20)?
  elapsed=clock_ns()-start
+ if ready!=0||elapsed<10_000_000: return 2
+ p.clear()
+ if p.wait(0)?!=0||_fd_count()!=open_fds: return 3
  p.close()
- if ready!=0||elapsed<10_000_000: return 1
  0
