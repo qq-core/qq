@@ -2,8 +2,10 @@
 """Check compact SDK guide rows for parsing and replacing text."""
 
 import argparse
+import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -111,13 +113,21 @@ NOTES = {
 }
 
 
+def require(condition: bool, detail: object) -> None:
+    if not condition:
+        raise AssertionError(detail)
+
+
 def check(qq: Path, std: Path) -> None:
-    def invoke(*args: str) -> subprocess.CompletedProcess[str]:
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [str(qq), "guide", *args],
+            [str(qq), *args],
             env=dict(os.environ, QQ_STD=str(std)),
             capture_output=True, text=True, timeout=20,
         )
+
+    def invoke(*args: str) -> subprocess.CompletedProcess[str]:
+        return run("guide", *args)
 
     def guide(*modules: str) -> subprocess.CompletedProcess[str]:
         return invoke("std", *modules)
@@ -125,11 +135,11 @@ def check(qq: Path, std: Path) -> None:
     singles = {}
     for name, signatures in SIGNATURES.items():
         p = guide(name)
-        assert p.returncode == 0 and not p.stderr, p
+        require(p.returncode == 0 and not p.stderr, p)
         row, = p.stdout.splitlines()
         header, *items = row.split("  ")
-        assert header == f"std/{name}" and set(signatures) <= set(items), p
-        assert len(row.encode()) <= 1200, p
+        require(header == f"std/{name}" and set(signatures) <= set(items), p)
+        require(len(row.encode()) <= 1200, p)
         singles[name] = p.stdout
 
     order = ("csv", "gzip_enc", "yaml", "toml", "xml", "regex", "gzip", "json", "mem")
@@ -138,52 +148,79 @@ def check(qq: Path, std: Path) -> None:
         "toml.qq", "std/toml", "toml", "std/xml.qq", "std/regex", "xml", "std/yaml.qq", "gzip", "json",
         "std/mem.qq", "mem", "std/mem",
     )
-    assert batch.returncode == 0 and not batch.stderr, batch
-    assert batch.stdout == "".join(singles[name] for name in order), batch
+    require(batch.returncode == 0 and not batch.stderr, batch)
+    require(batch.stdout == "".join(singles[name] for name in order), batch)
 
     sync = guide("sync")
-    assert sync.returncode == 0 and not sync.stderr and sync.stdout.startswith("std/sync  "), sync
+    require(sync.returncode == 0 and not sync.stderr and sync.stdout.startswith("std/sync  "), sync)
     par = invoke("par")
-    assert par.returncode == 0 and not par.stderr and par.stdout == singles["par"], par
+    require(par.returncode == 0 and not par.stderr and par.stdout == singles["par"], par)
     direct = invoke("std/par.qq", "sync", "par", "std/sync")
-    assert direct.returncode == 0 and not direct.stderr, direct
-    assert direct.stdout == singles["par"] + sync.stdout, direct
+    require(direct.returncode == 0 and not direct.stderr, direct)
+    require(direct.stdout == singles["par"] + sync.stdout, direct)
 
     for args in (("concurrency",), ("std", "concurrency"), ("par", "concurrency", "sync", "concurrency")):
         topic = invoke(*args)
-        assert (topic.returncode, topic.stdout, topic.stderr) == (0, direct.stdout, ""), topic
+        require((topic.returncode, topic.stdout, topic.stderr) == (0, direct.stdout, ""), topic)
     ordered = invoke("sync", "concurrency")
-    assert (ordered.returncode, ordered.stdout, ordered.stderr) == (0, sync.stdout + par.stdout, ""), ordered
+    require((ordered.returncode, ordered.stdout, ordered.stderr) == (0, sync.stdout + par.stdout, ""), ordered)
     mixed = invoke("concurrency", "tomll")
-    assert mixed.returncode == 2 and mixed.stdout == direct.stdout and "Did you mean std/toml" in mixed.stderr, mixed
+    require(mixed.returncode == 2 and mixed.stdout == direct.stdout and "Did you mean std/toml" in mixed.stderr, mixed)
 
     all_rows = guide()
-    assert all_rows.returncode == 0 and not all_rows.stderr, all_rows
+    require(all_rows.returncode == 0 and not all_rows.stderr, all_rows)
     topics = subprocess.run(
         [str(qq), 'guide'], env=dict(os.environ, QQ_STD=str(std / '.missing-guide-sdk')),
         capture_output=True, text=True, timeout=20,
     )
-    assert topics.returncode == 0 and not topics.stderr and len(topics.stdout) < 350, topics
+    require(topics.returncode == 0 and not topics.stderr and len(topics.stdout) < 350, topics)
     usage, heading, names, spec = topics.stdout.splitlines()
-    assert usage == 'usage: qq guide [std] [mod...]' and heading == 'SDK topics for qq guide std', topics
-    assert spec == 'For language syntax, see https://qq-lang.com/reference/', topics
+    require(usage == 'usage: qq guide [std] [mod...]' and heading == 'SDK topics for qq guide std', topics)
+    require(spec == 'For language syntax, see https://qq-lang.com/reference/', topics)
     modules = [row.split()[0].removeprefix('std/') for row in all_rows.stdout.splitlines()]
-    assert names.split() == modules + ['concurrency'], topics
+    require(names.split() == modules + ['concurrency'], topics)
     for name, note in NOTES.items():
         row, = (line for line in all_rows.stdout.splitlines() if line.startswith(f"std/{name}  "))
-        assert singles[name] == f"{row}  {note}\n", all_rows
+        require(singles[name] == f"{row}  {note}\n", all_rows)
 
     for typo, module in (("yml", "yaml"), ("tomll", "toml"), ("regx", "regex"), ("xmll", "xml"), ("cv", "csv")):
         p = guide("yaml", typo)
-        assert p.returncode == 2 and p.stdout == singles["yaml"], p
-        assert f"Did you mean std/{module}" in p.stderr, p
+        require(p.returncode == 2 and p.stdout == singles["yaml"], p)
+        require(f"Did you mean std/{module}" in p.stderr, p)
         direct = invoke("yaml", typo)
-        assert (direct.returncode, direct.stdout, direct.stderr) == (p.returncode, p.stdout, p.stderr), direct
+        require((direct.returncode, direct.stdout, direct.stderr) == (p.returncode, p.stdout, p.stderr), direct)
+
+    def suggested_find(query: str) -> list[str]:
+        hint = guide(query)
+        require(hint.returncode == 2 and not hint.stdout, hint)
+        commands = hint.stderr.split("`")[1:-1:2]
+        require(len(commands) == 1, hint)
+        command = shlex.split(commands[0])
+        require(command == ["qq", "find", query], hint)
+        return command[1:]
+
+    search = suggested_find("streaming compression")
+    suggested_find("streaming" + " " * 64 + "compression")
+    suggested_find("parse_rfc3339 timestamp")
+    result = run(*search, "--json")
+    require(result.returncode == 0 and not result.stderr, result)
+    hits = json.loads(result.stdout)
+    selector = next((f"std/{hit['mod']}.{hit['name']}" for hit in hits
+                     if (hit["mod"], hit["name"]) == ("gzip_enc", "encoder")), "")
+    require(bool(selector), hits)
+    card = run("doc", selector)
+    require(card.returncode == 0 and not card.stderr, card)
+    require("Signature: encoder(level uint = 6) Encoder" in card.stdout.splitlines(), card)
+
+    for arg in ("", "  ", 'read "line"', "read $line", "read\tline", "read, line",
+                "std/streaming compression", "streaming compression.qq"):
+        miss = guide(arg)
+        expected = (f"qq guide std: no selection for '{arg}'. "
+                    "Use qq doc --compact <mod> for an SDK module summary.\n")
+        require((miss.returncode, miss.stdout, miss.stderr) == (2, "", expected), miss)
 
 
 def main() -> None:
-    if not __debug__:
-        raise SystemExit("Guide checks require Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--std", type=Path, default=ROOT / "std")

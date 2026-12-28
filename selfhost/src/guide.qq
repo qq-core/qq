@@ -3,6 +3,18 @@ import ast.*;import cli_aux.*;import pool.*
 
 struct _Group: name,keys,note str
 
+// Plain words can be copied as one quoted find argument.
+_search_phrase(arg str) bool:
+ words=0
+ in_word=false
+ for b in arg:
+  if b==' ': in_word=false
+  elif !str.is_alnum(b)&&b!='_': return false
+  elif !in_word:
+   words++
+   in_word=true
+ words>=2
+
 _miss(rows []_Group,arg,name str) int uses io alloc mem:
  use sp=pool_new()
  dir=find_cli_std_dir(&sp)
@@ -21,6 +33,8 @@ _miss(rows []_Group,arg,name str) int uses io alloc mem:
   cli_sdk_hint.append(&msg,names[..hints.len])
  if msg.len==before&&cli_sdk_hint.is_module_name(name):
   cli_sdk_hint.append_search_hint(&msg,name)
+ elif msg.len==before&&_search_phrase(arg):
+  cli_sdk_hint.append_search_hint(&msg,f"\"{arg}\"")
  else:
   msg.push(" Use qq doc --compact <mod> for an SDK module summary.")
  io.eprintln(msg.as_str())
