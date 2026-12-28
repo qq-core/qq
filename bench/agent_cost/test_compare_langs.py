@@ -1,4 +1,4 @@
-"""Offline renderer checks. Run with python3 bench/agent_cost/test_compare_langs.py."""
+"""Offline comparison and renderer checks. Run with python3 bench/agent_cost/test_compare_langs.py."""
 import json
 import subprocess
 import tempfile
@@ -34,9 +34,30 @@ def report(tokens=True, tools=()):
 
 class ReportTests(unittest.TestCase):
     def test_inconsistent_output(self):
-        runs = [subprocess.CompletedProcess([], 0, out) for out in (b"1", b"2")]
-        with patch("subprocess.run", side_effect=runs), self.assertRaisesRegex(ValueError, "stdout"):
-            timed_run(["fixture"], runs=2, warmup=0)
+        for outputs, warmup in (((b"1", b"2"), 0), ((b"42\n", b" 42\t"), 0), ((b"42\n", b"42\r\n"), 1)):
+            runs = [subprocess.CompletedProcess([], 0, out) for out in outputs]
+            with self.subTest(outputs=outputs, warmup=warmup), patch("subprocess.run", side_effect=runs), \
+                    self.assertRaisesRegex(ValueError, "stdout changed across runs"):
+                timed_run(["fixture"], runs=2 - warmup, warmup=warmup)
+
+    def test_cross_language_stdout_before_display(self):
+        def invoke(cmd, **kwargs):
+            if cmd[0] == "qq":
+                Path(cmd[cmd.index("-o") + 1]).write_bytes(b"executable")
+                return subprocess.CompletedProcess(cmd, 0, b"")
+            if cmd[0] == "python3":
+                return subprocess.CompletedProcess(cmd, 0, b"42\r\n")
+            return subprocess.CompletedProcess(cmd, 0, b"42\n")
+
+        safety = report()["tasks"][0]["qq_safety"]
+        with patch.object(compare, "check_qq_task", return_value=safety), \
+                patch.object(compare, "tokenize_batch", return_value=None), \
+                patch.object(compare, "qq_build_receipt", return_value={}), \
+                patch.object(compare, "file_sha256", return_value="fixture"), \
+                patch("shutil.which", side_effect=lambda name: name if name == "python3" else None), \
+                patch("subprocess.run", side_effect=invoke), \
+                self.assertRaisesRegex(ValueError, r"01_tot python printed .* expected"):
+            compare.run_suite("qq", compile_runs=1, exec_runs=1, warmup=0)
 
     def test_required_counts(self):
         for diff, error in (('{"total":0,"passed":0,"failed":0}', "qq d"),
@@ -66,7 +87,7 @@ class ReportTests(unittest.TestCase):
                     receipt = dict(release=True, target="x86_64-linux", artifact_sha256=file_sha256(path))
                     return subprocess.CompletedProcess(cmd, 0, json.dumps(receipt))
                 self.assertEqual(len(cmd), 6)
-            return subprocess.CompletedProcess(cmd, 0, b"ok")
+            return subprocess.CompletedProcess(cmd, 0, b"ok\n")
 
         safety = report()["tasks"][0]["qq_safety"]
         with patch.object(compare, "check_qq_task", return_value=safety), \
@@ -83,6 +104,7 @@ class ReportTests(unittest.TestCase):
         for task in data["tasks"]:
             self.assertEqual(list(task["langs"]), ["qq"])
             self.assertEqual(task["qq_build_receipt"]["target"], "x86_64-linux")
+            self.assertEqual(task["stdout"], "ok")
 
     def test_build_receipt_must_match_the_timed_executable(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -115,6 +137,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("| `qq` (incl. `test`) | — | — | 45 | 3 | — |", text)
         self.assertIn("unavailable", text)
         self.assertIn("Matched stdout", text)
+        self.assertIn("must match byte for byte across runs and languages", text)
         self.assertNotIn("source totaled", text)
         self.assertNotIn("None", text)
 
