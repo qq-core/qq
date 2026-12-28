@@ -396,6 +396,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("release trap checks require Python assertions")
     os.environ["QQ_STD"] = str(ROOT / "std")
     compilers = [cc for cc in ("gcc", "clang") if shutil.which(cc)] or ["cc"]
     watch = run(args.qq.resolve(), "test", "--json", "--release", "--no-cache", "-t", "native",
