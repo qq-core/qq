@@ -1,8 +1,24 @@
 """Find expected test cases and standalone program entry points before running them."""
 from collections import Counter
+import hashlib
 import json
 import re
 import subprocess
+
+
+def inventory(root, sdk):
+    """Fingerprint the source suites independently of checkout and SDK locations."""
+    digest = hashlib.sha256()
+    for name, folder, suffixes in (
+        ("std", sdk, {".qq"}), ("tests", root / "tests", {".qq"}), ("selfhost", root / "selfhost", {".qq"}),
+        ("bench/apps", root / "bench/apps", {".qq", ".py"}), ("bench/cases", root / "bench/cases", {".py"}),
+    ):
+        for path in sorted(folder.rglob("*"), key=lambda item: item.as_posix()):
+            if path.suffix in suffixes or path.name == "qq.toml":
+                key = name + "/" + path.relative_to(folder).as_posix()
+                digest.update(key.encode("utf-8") + b"\0")
+                digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def has_main(compiler, source, child):

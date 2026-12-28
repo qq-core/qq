@@ -1,6 +1,7 @@
 """Run standalone test programs with their input, signal and output contracts."""
 from __future__ import annotations
 
+from pathlib import Path
 import subprocess
 import sys
 
@@ -16,9 +17,14 @@ REACTOR_SIGNALS = {"reactor_signal", "reactor_signal_fallback", "reactor_timer_c
 POSIX_ONLY = LOWER_READY | UPPER_READY | REACTOR_SIGNALS | {"reactor_del_linux"}
 
 
+def _fixture(source):
+    # Platform exceptions and special inputs belong to individual files.
+    return source.stem if source.parent == Path("tests/qq") else ""
+
+
 def runnable(source, target):
-    name = source.stem
-    if name == "wasm_par_start":
+    name = _fixture(source)
+    if source == Path("tests/wasm_par_start.qq"):
         return False  # Requires the wasm32 thread_spawn stub.
     if name in ("signal_accept_collision", signals.ACCEPT_TERMINAL):
         return target.endswith("-linux")  # The fixtures require /proc or Linux poll flags.
@@ -29,7 +35,7 @@ def runnable(source, target):
 
 
 def exercise(source, target, command, folder):
-    name = source.stem
+    name = _fixture(source)
     if name == ranges.SOURCE.stem:
         return ranges.exercise_locks(command, target, folder)
     if name == locks.SOURCE.stem:

@@ -73,6 +73,17 @@ def reports(work):
     assert result["counts"]["riscv64-linux/tests"] == {"passed": 6, "total": 24}, result
     assert [g["name"] for g in result["gaps"] if g["cluster"] == "incomplete test report"] == [path + " / two"]
 
+    # A file-level failure is a single synthetic row even with many real cases.
+    # A verified driver cannot use that convention to omit a user test.
+    report = tracker.Report("qq", work, {"riscv64-linux": ()})
+    for phase, built in (("<check>", False), ("<parse>", False), ("<check>", True), ("<other>", False)):
+        rows = dict(total=1, passed=0, failed=1, cases=[dict(two, name=phase)])
+        response = CompletedProcess([], 1, payload(rows, built=built), b"error[E130]: bad input")
+        with patch.object(tracker.subprocess, "run", return_value=response):
+            tracker.run_tests(report, "riscv64-linux", "tests", [source], {})
+    assert report.result()["clusters"] == {"diagnostic/E130": 4, "invalid test report": 4}, report.gaps
+    assert [g["name"] for g in report.gaps] == [path + " / " + name for name in ("one", "two")] * 4
+
     # The same case totals can come from a compiler that never verified a driver.
     complete = json.loads(payload(valid))
     invalid = [{k: v for k, v in complete.items() if k != key}
@@ -251,7 +262,7 @@ def wine_cleanup(work):
     # Losing a command helper must fail the sweep without erasing hundreds of results.
     target = tracker.WINDOWS
     args = argparse.Namespace(bin=Path(sys.executable), wine=Path(sys.executable),
-                              std=work, target=[target], dev=False)
+                              std=work, target=[target], dev=False, suite=["tests"], filter=[])
 
     def finished(args, report):
         assert report.drive == work / "drive_c"
@@ -267,6 +278,27 @@ def wine_cleanup(work):
         proc.kill.assert_called_once()
         assert result["clusters"] == {"wine helper": 1}, result
         assert result["counts"][target + "/tests"] == {"passed": 1, "total": 1}, result
+
+
+def source_change(work):
+    # A file can gain a new test while a long sweep runs, with an unchanged compiler.
+    path = work / "tests" / "local.qq"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text('test "before": assert(true)\n', encoding="utf-8")
+    args = argparse.Namespace(bin=Path(sys.executable), wine=None, std=work / "std", dev=False,
+                              target=["x86_64-linux"], suite=["tests"], filter=[])
+
+    def change(args, report):
+        path.write_text('test "after": assert(true)\n', encoding="utf-8")
+
+    with patch.object(tracker, "ROOT", work), patch.object(tracker, "sweep", change), \
+            patch.object(tracker, "direct_runner", return_value=()):
+        try:
+            tracker.analyze(args)
+        except ValueError as error:
+            assert "source inventory changed" in str(error), error
+        else:
+            raise AssertionError("accepted a change of test sources")
 
 
 def cross_prefix(work):
@@ -353,12 +385,30 @@ def smoke(qq, work):
     tracker.run_tests(mixed, target, "tests", [source], os.environ)
     assert mixed.result()["clusters"] == {"ambiguous test output": 1, "trap/0x01": 1}, mixed.result()
 
+    # Only the root fixture requires the wasm thread stub. A namesake elsewhere
+    # must run and expose its nonzero exit instead of becoming a build-only pass.
+    nested = work / "tests" / "qq" / "nested" / "wasm_par_start.qq"
+    nested.parent.mkdir(parents=True)
+    nested.write_text("main() int: 19\n", encoding="utf-8")
+    programs = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
+    with patch.object(tracker, "ROOT", work):
+        tracker.run_programs(programs, target, [nested], os.environ)
+    assert not programs.build_only and len(programs.gaps) == 1, programs.gaps
+    assert "exit 19" in programs.gaps[0]["detail"], programs.gaps
+
     # The Linux CI job must exercise both an inline driver and a verified executable.
     args = argparse.Namespace(bin=qq.resolve(), target=["x86_64-linux"], std=tracker.ROOT / "std", wine=None,
                               suite=["tests"], dev=False,
                               filter=["drop_live_cleanup_order.qq", "numeric_runtime_edges.qq", "fs_range_lock.qq"])
     result = tracker.analyze(args)
     assert not result["gaps"] and not result["blocked"], result
+    assert result["inventory_sha256"] == tracker.inventory(tracker.ROOT, args.std)
+    args.suite, args.filter = ["compiler-tests"], ["verify_mc_x64_cmov_test.qq"]
+    unit = tracker.analyze(args)
+    assert not unit["gaps"] and not unit["blocked"], unit
+    driver = tracker.ROOT / "selfhost" / "src" / args.filter[0]
+    count = sum(tracker.declared_tests(driver).values())
+    assert count and unit["counts"] == {target + "/compiler-tests": {"total": count, "passed": count}}, unit
     assert result["counts"] == {
         "x86_64-linux/" + key: {"passed": count, "total": count}
         for key, count in (("tests", 1), ("test program builds", 2), ("test program runs", 2))
@@ -376,6 +426,7 @@ if __name__ == "__main__":
         unavailable(Path(tmp))
         wine_cleanup(Path(tmp))
         cross_prefix(Path(tmp))
+        source_change(Path(tmp))
         if args.qq:
             smoke(args.qq.resolve(), Path(tmp))
     print("PASS direct coverage accounting and explicit runtime targets")

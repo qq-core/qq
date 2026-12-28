@@ -21,21 +21,23 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bench"))
 
-from direct_host import direct_runner, unique_fields, verified_artifact, wine_drive
+from direct_host import direct_runner, verified_artifact, wine_drive
 import safety_matrix as matrix
 if __package__:
     from .direct_apps import APPS, for_target
-    from .direct_discovery import declared_tests, has_main
+    from .direct_discovery import declared_tests, has_main, inventory
+    from .direct_report import Report, excerpt, parse_tests
     from . import direct_programs, direct_qemu
 else:
     from direct_apps import APPS, for_target
-    from direct_discovery import declared_tests, has_main
+    from direct_discovery import declared_tests, has_main, inventory
+    from direct_report import Report, excerpt, parse_tests
     import direct_programs, direct_qemu
 
 TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux", "aarch64", "x86_64-windows")
 WINDOWS = "x86_64-windows"
 MAIN = "selfhost/src/main.qq"
-SUITES = ("tests", "std", "apps", "safety", "selfhost")
+SUITES = ("tests", "std", "apps", "safety", "selfhost", "compiler-tests")
 VERIFY = "error[verify-output]:"
 LOADER = re.compile(r"qemu-[\w-]+: Could not open '/[^'\n]*/ld[^'/\n]*': No such file or directory")
 
@@ -61,79 +63,6 @@ def classify(error, default):
     if codes:
         return "diagnostic/" + "+".join(codes)
     return "timeout" if "timed out" in detail.lower() else default
-
-
-def excerpt(text, half=400):
-    return text if len(text) <= 2 * half else text[:half - 5] + "\n...\n" + text[-half:]
-
-
-class Report:
-    def __init__(self, compiler, sdk, targets, release=True, drive=None):
-        self.compiler = str(compiler)
-        self.sdk = sdk
-        self.targets = targets
-        self.release = release
-        self.drive = drive
-        self.driver_dir = None
-        self.flags = ("--release",) if release else ()
-        self.driver_hashes = {}
-        self.build_only = {}
-        self.blocked = {}
-        self.counts = {}
-        self.gaps = []
-
-    def record(self, target, suite, name, failure="", detail=""):
-        key = f"{target}/{suite}"
-        counts = self.counts.setdefault(key, {"total": 0, "passed": 0})
-        counts["total"] += 1
-        if failure:
-            self.gaps.append(dict(target=target, suite=suite, name=name, cluster=failure, detail=excerpt(detail)))
-        else:
-            counts["passed"] += 1
-
-    def block(self, target, suite, name, reason):
-        # One missing runner or failed build is one root gap. Keep every dependent
-        # execution visible without counting it as another build failure.
-        self.blocked.setdefault(f"{target}/{suite}", []).append(dict(name=name, reason=reason))
-
-    def result(self):
-        grouped = Counter(g["cluster"] for g in self.gaps)
-        ranked = dict(sorted(grouped.items(), key=lambda kv: (-kv[1], kv[0])))
-        return dict(compiler=self.compiler, std=str(self.sdk), runners=self.targets, test_compilers=self.driver_hashes,
-                    release=self.release, counts=self.counts, build_only=self.build_only, blocked=self.blocked,
-                    clusters=ranked, gaps=self.gaps)
-
-
-def parse_tests(p, path, target, release):
-    """A missing row or contradictory process status must not turn into a passing file."""
-    data = json.loads(p.stdout, object_pairs_hook=unique_fields)
-    if not isinstance(data, dict):
-        raise ValueError("expected a test report")
-    drivers = data.get("verified_drivers")
-    if (data.get("target") != target or data.get("release") is not release
-            or type(drivers) is not int or drivers not in (0, 1)
-            or data.get("backend_verified", False) is not bool(drivers)):
-        raise ValueError("missing or inconsistent test driver verification")
-    # Child output shares the compiler's stderr and can contain example diagnostics.
-    cases = data.get("cases", [])
-    if not isinstance(cases, list) or not all(
-            isinstance(row, dict) and row.get("file") == path and isinstance(row.get("name"), str)
-            and isinstance(row.get("ok"), bool) and not (row["ok"] and row.get("skipped"))
-            and isinstance(row.get("skipped", False), bool) and isinstance(row.get("detail", ""), str)
-            for row in cases):
-        raise ValueError("malformed test case")
-    if any(type(data.get(key, 0)) is not int for key in ("total", "passed", "failed", "skipped")):
-        raise ValueError("malformed counts")
-    passed = sum(row["ok"] and not row.get("skipped") for row in cases)
-    skipped = sum(bool(row.get("skipped")) for row in cases)
-    failed = len(cases) - passed - skipped
-    if (data["total"], data["passed"], data["failed"], data.get("skipped", 0), p.returncode) != (
-            len(cases), passed, failed, skipped, int(bool(failed))):
-        raise ValueError("inconsistent test counts or exit status")
-    # A single file can produce a failed build, an empty selection or one verified driver.
-    if (drivers and not cases) or (not drivers and (passed or skipped)):
-        raise ValueError("verified driver count contradicts test results")
-    return cases, bool(drivers)
 
 
 def case_failure(detail, verified):
@@ -194,6 +123,12 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
         stderr = p.stderr.decode(errors="replace").strip()
         try:
             cases, verified = parse_tests(p, path, target, report.release)
+            # The compiler can fail before selecting cases. Such a row names the
+            # failing phase, so charge the original diagnostic to each affected test.
+            if not verified and len(cases) == 1 and cases[0]["name"] in ("<parse>", "<check>", "<compile>", "<link>"):
+                detail = cases[0].get("detail") or stderr
+                driver_error(report, target, suite, label, expected, detail, classify(detail, cases[0]["name"][1:-1]))
+                continue
             actual = Counter(case["name"] for case in cases)
             extra = actual - expected
             if extra:
@@ -284,15 +219,17 @@ def run_binary(report, target, family, source, oracle, child):
 
 def run_programs(report, target, paths, child):
     for path in paths:
-        source = path.relative_to(ROOT).as_posix()
+        fixture = path.relative_to(ROOT)
+        source = fixture.as_posix()
         try:
             if not has_main(report.compiler, path, child):
                 continue
         except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError) as e:
             report.record(target, "entry discovery", source, classify(e, "sigs"), str(e))
             continue
-        if direct_programs.runnable(path, target):
-            run_binary(report, target, "test program", source, partial(direct_programs.exercise, path, target), child)
+        if direct_programs.runnable(fixture, target):
+            oracle = partial(direct_programs.exercise, fixture, target)
+            run_binary(report, target, "test program", source, oracle, child)
         else:
             report.build_only.setdefault(target, []).append(source)
             run_binary(report, target, "other platform", source, None, child)
@@ -381,6 +318,7 @@ def analyze(args):
     if not targets:
         raise ValueError("no runnable direct target")
     digest = hashlib.sha256(args.bin.read_bytes()).hexdigest()
+    sources = inventory(ROOT, args.std)
     report = Report(args.bin, args.std, targets, release=not args.dev)
     failure = partial(report.record, WINDOWS, "execution", "Wine helper", "wine helper")
     roots = direct_qemu.sysroots(targets, getattr(args, "qemu_sysroot", ()))
@@ -391,7 +329,10 @@ def analyze(args):
     report.targets = targets
     if digest != hashlib.sha256(args.bin.read_bytes()).hexdigest():
         raise ValueError("compiler changed during the run")
-    return dict(compiler_sha256=digest, qemu_sysroots=roots, **report.result())
+    if sources != inventory(ROOT, args.std):
+        raise ValueError("source inventory changed during the run")
+    return dict(compiler_sha256=digest, inventory_sha256=sources, qemu_sysroots=roots,
+                suites=args.suite or SUITES, filters=args.filter or [], **report.result())
 
 
 def sweep(args, report):
@@ -409,9 +350,11 @@ def sweep(args, report):
             report.record(target, "execution", target, "missing runner")
         selfhost = "selfhost" in suites and selected(MAIN)
         groups = {}
-        for group, root in (("tests", ROOT / "tests"), ("std", args.std)):
+        for group, root in (("tests", ROOT / "tests"), ("std", args.std), ("compiler-tests", ROOT / "selfhost")):
             if group in suites:
                 groups[group] = [p for p in sorted(root.rglob("*.qq")) if selected(p.relative_to(root).as_posix())]
+                if group == "compiler-tests":
+                    groups[group] = [p for p in groups[group] if declared_tests(p)]
                 if not groups[group] and not args.filter:
                     raise ValueError(f"no sources in {root}")
         # The Windows test driver launches PE children through CreateProcess.
@@ -480,6 +423,7 @@ def main():
         print(json.dumps(result, indent=2))
     else:
         print("compiler", result["compiler_sha256"], "dev" if args.dev else "release")
+        print("source inventory", result["inventory_sha256"])
         for name, runner in result["runners"].items():
             print(name, "unavailable" if runner is None else " ".join(runner) or "native")
         for target, prefix in result["qemu_sysroots"].items():
