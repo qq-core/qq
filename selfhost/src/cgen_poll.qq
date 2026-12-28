@@ -130,7 +130,7 @@ static int64_t qq_poll(uint64_t fp, uint64_t ep, uint64_t rp, uint64_t n, uint64
 #endif
     size_t slots = (size_t)n + (signal_fd >= 0);
     struct qq_poll_buf *tmp = NULL;
-    struct pollfd small[QQ_POLL_INLINE], *pf = small;
+    struct pollfd stack_fds[QQ_POLL_INLINE], *pf = stack_fds;
 #ifdef QQ_POLL_GROUPED
     size_t buckets = qq_poll_buckets(slots);
     uint32_t small_map[QQ_POLL_INLINE], small_table[2 * QQ_POLL_INLINE];
