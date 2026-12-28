@@ -312,7 +312,7 @@ _wake_accept(ln *TcpListener,nonce byte[16],end uint) TcpStream!net uses io net:
 
 struct _PollWake: rx,tx TcpStream
 
-/// A wake sender for one Poller. Clone the sender before moving it to a worker.
+/// A `Send` wake handle for one `Poller`. Clone it for additional workers.
 struct PollWaker: _state par.SharedLock<_PollWake>
 
 /// Adds another sender for the same poller.
@@ -333,6 +333,7 @@ PollWaker.close() uses alloc io sync: _state.close()
 
 /// Reuses kernel readiness registrations on Linux and kqueue hosts.
 /// Keep descriptors open until they are removed. Other targets use poll.
+/// Keep a `Poller` on the thread that creates it. To wake it from a worker, pass the `PollWaker` from `poller_with_waker()`.
 struct Poller: _q reactor.Queue,_waker cell.Cell<?PollWaker>
 
 /// Creates an empty set of descriptors to poll together.
