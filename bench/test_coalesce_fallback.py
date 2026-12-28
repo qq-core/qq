@@ -205,6 +205,20 @@ main() uint uses panic:
  assert(guard_exit(none)==15 && guard_exit(true)==16 && guard_exit(false)==17)
  0
 """
+BRACE_MISTAKE = """import std/str
+reject(out *str.Buf)!missing uses alloc:
+ out.push("missing")
+ fail missing
+read(x ?str,out *str.Buf) str!missing uses alloc:
+ x ?? { reject(out)? }
+"""
+BRACE_REPAIR = BRACE_MISTAKE.replace("reject(out)? }", "reject(out)?; fail missing }") + """value(x ?uint) uint: x ?? 17
+main() uses alloc panic:
+ assert(value(none)==17)
+ out=str.buf_new()
+ assert((read("present",&out) !missing: "bad")=="present" && out.len==0)
+ assert((read(none,&out) !missing: "caught")=="caught" && out.as_str()=="missing")
+"""
 PAYLOAD = """add(a,b uint) uint: a+b
 read(n ?uint) uint!bad(uint): add(n ?? fail bad(add(3,4)),1)
 braced(n ?uint) uint!bad(uint): add(n ?? { fail bad(add(3,4)) },1)
@@ -419,6 +433,31 @@ def check_non_optional_left(compilers: tuple[Path, Path], root: Path) -> None:
             assert (proc.returncode, proc.stdout, proc.stderr) == (0, "", ""), (exe, proc)
 
 
+def check_brace_diagnostic(compilers: tuple[Path, Path], root: Path) -> None:
+    source = root / "braced_fallback.qq"
+    message = "'??' needs a fallback value or a braced block with a direct exit such as 'fail tag'"
+    value = "value(x ?uint) uint: x ?? {17}"
+    fields = ("fields(x ?uint) uint: x ?? {1,2}", "named(x ?uint) uint: x ?? {n=1}",
+              'wrong(x ?uint) uint: x ?? {"str"}')
+    sites = [(6, 7, message), (7, value.index("{") + 1, message + ". For a value, remove the braces")]
+    sites.extend((i, expr.index("{") + 1, message) for i, expr in enumerate(fields, 8))
+    expected = [{"level": "error", "code": "E116", "file": source.name, "line": line, "col": col, "msg": msg}
+                for line, col, msg in sites]
+    source.write_text(BRACE_MISTAKE + "\n".join((value, *fields)) + "\n", encoding="utf-8")
+    for mode in ((), ("--safety-cfg-cutover",)):
+        for exe in compilers:
+            proc = run(exe, source, "check", *mode, "--json")
+            report = json.loads(proc.stdout)
+            if (proc.returncode, report["ok"], report["errors"], proc.stderr) != (1, False, expected, ""):
+                raise AssertionError((exe, mode, proc))
+    source.write_text(BRACE_REPAIR, encoding="utf-8")
+    for exe in compilers:
+        for target in ("interp", "native"):
+            proc = run(exe, source, "run", "-t", target)
+            if (proc.returncode, proc.stdout, proc.stderr) != (0, "", ""):
+                raise AssertionError((exe, target, proc))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -426,7 +465,9 @@ def main() -> None:
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-coalesce-fallback-") as raw:
         root = Path(raw)
-        check_non_optional_left((args.qqc.resolve(), args.qq.resolve()), root)
+        compilers = (args.qqc.resolve(), args.qq.resolve())
+        check_non_optional_left(compilers, root)
+        check_brace_diagnostic(compilers, root)
         programs = []
         for name, text in (("runtime", RUNTIME), ("braced", BRACED), ("literal_none", LITERAL_NONE)):
             program = root / f"{name}.qq"

@@ -18,11 +18,31 @@ _vec_get_hint(sm *Sema,e Expr,ty uint) str:
   ". Vec.get traps out of bounds. Use '(v?)?[i]' for an optional copy"
  else: ". Vec.get traps out of bounds. Use 'v?[i]' for an optional copy"
 
+BRACED_FALLBACK=256
+
+pkg brace_error(sm *Sema,e Expr,st,mode uint) bool uses alloc mem io:
+ if e.a!=NO||(mode&BRACED_FALLBACK)==0||(st!=NO&&sm.tys[st].kind==K_ARRAY): return false
+ ctx=sm.ctx
+ if e.file>=ctx.files.len||e.col==0: return false
+ i=0
+ for line in str.lines(ctx.files[e.file].src):
+  i++
+  if i!=e.line: continue
+  if e.col>line.len||line[e.col-1]!='{': return false
+  msg="'??' needs a fallback value or a braced block with a direct exit such as 'fail tag'"
+  if e.c==1:
+   field=ctx.lfields[e.b];value=sm.einfo[field.val].ty
+   if !field.has_name&&(st==NO||value==st)&&!(value in NO,T_ERR,T_VOID):
+    msg=pool.join2(&ctx.sp,msg,". For a value, remove the braces")
+  err_code(ctx,"E116",e.file,e.line,e.col,msg)
+  return true
+ false
+
 pkg check(fc *FnCtx,ex Expr,exp,mode,peer uint) uint uses alloc mem io:
- sm=fc.sm;ctx=sm.ctx
+ sm=fc.sm;ctx=sm.ctx;fallback_mode=mode|BRACED_FALLBACK
  literal_none=ctx.exprs[ex.a].kind==EK_NONE
  if literal_none&&exp==NO:
-  fallback=cexpr.check_expr_m(fc,ex.b,NO,mode)
+  fallback=cexpr.check_expr_m(fc,ex.b,NO,fallback_mode)
   want=sm.mk_opt(fallback)
   _=cexpr.check_expr(fc,ex.a,want)
   return fallback
@@ -34,12 +54,12 @@ pkg check(fc *FnCtx,ex Expr,exp,mode,peer uint) uint uses alloc mem io:
   payload=sm.unwrap_opt(exp)
   // Keep the payload context for generic calls and nested optional literals.
   rhs_hint=if ctx.exprs[ex.b].kind==EK_NONE&&!sm.is_opt(payload): exp else: payload
-  fallback=cexpr.check_expr_m(fc,ex.b,rhs_hint,mode)
+  fallback=cexpr.check_expr_m(fc,ex.b,rhs_hint,fallback_mode)
   if fallback==exp: hint=sm.mk_opt(exp)
  left=cexpr.check_expr_m(fc,ex.a,hint,peer)
  inner=sm.unwrap_opt(left)
- if !contextual: fallback=cexpr.check_expr_m(fc,ex.b,inner,mode)
  has_payload=sm.is_opt(left)
+ if !contextual: fallback=cexpr.check_expr_m(fc,ex.b,inner,if has_payload: fallback_mode else: mode)
  if fc.report&&!has_payload:
   if left!=T_ERR&&left!=NO:
    e=ctx.exprs[ex.a]

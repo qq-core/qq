@@ -1,7 +1,7 @@
-use super::MODE_PEER;
+use super::{MODE_BRACED_FALLBACK, MODE_PEER};
 use crate::ast::{Arena, AssignOp, ExprId, LitField, StmtId, TypeExpr};
 use crate::check::collect::Checker;
-use crate::check::fx::{FnCtx, ImplicitField, MODE_CALLEE, MODE_VAL};
+use crate::check::fx::{FnCtx, ImplicitField, MODE_CALLEE, MODE_STMT, MODE_VAL, NO_TY};
 use crate::check::ExprRes;
 use crate::span::Span;
 use crate::types::{Effects, StructId, Ty, TyId};
@@ -93,7 +93,9 @@ impl Checker<'_> {
         None
     }
 
-    pub(super) fn check_struct_lit(&mut self, arena: &Arena, ctx: &mut FnCtx, ty: Option<&TypeExpr>, fields: &[LitField], (expected, stmt): (Option<TyId>, bool), id: ExprId) -> TyId {
+    pub(super) fn check_struct_lit(&mut self, arena: &Arena, ctx: &mut FnCtx, ty: Option<&TypeExpr>,
+        fields: &[LitField], (expected, mode): (Option<TyId>, u8), id: ExprId) -> TyId {
+        let stmt = mode == MODE_STMT;
         let span = arena.get_expr(id).1;
         if matches!(ty, Some(TypeExpr::Tuple(v)) if v.is_empty()) {
             return self.check_tuple_lit(arena, ctx, fields, expected, span);
@@ -125,6 +127,20 @@ impl Checker<'_> {
                     } else {
                         format!("expected '{array}' (use '[...]' for array elements)")
                     };
+                    self.diags.error("E116", span, msg);
+                } else if ty.is_none() && mode & MODE_BRACED_FALLBACK != 0
+                    && self.sm.files.get(span.file.0 as usize)
+                        .and_then(|f| f.src.as_bytes().get(span.start as usize)) == Some(&b'{') {
+                    let mut msg =
+                        "'??' needs a fallback value or a braced block with a direct exit such as 'fail tag'"
+                            .to_owned();
+                    if let [field] = fields && field.name.is_none() {
+                        let value = self.expr_ty[field.value.0 as usize];
+                        if value != NO_TY && value != self.types.error && value != self.types.void
+                            && (untyped || value == st) {
+                            msg.push_str(". For a value, remove the braces");
+                        }
+                    }
                     self.diags.error("E116", span, msg);
                 } else {
                     self.diags.error("E116", span, "struct literal requires a struct type");

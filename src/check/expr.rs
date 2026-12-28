@@ -8,6 +8,7 @@ use super::*;
 
 // A peer guides arithmetic, but cannot force a generic call to narrow.
 pub(super) const MODE_PEER: u8 = 32;
+const MODE_BRACED_FALLBACK: u8 = 128;
 
 impl Checker<'_> {
     #[inline] pub(super) fn check_expr(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, expected: Option<TyId>) -> TyId {
@@ -167,7 +168,8 @@ impl Checker<'_> {
                 self.closure_store(arena, ctx, *inner, to);
                 to
             }
-            Expr::StructLit { ty, fields } => self.check_struct_lit(arena, ctx, ty.as_ref(), fields, (expected, mode == MODE_STMT), id),
+            Expr::StructLit { ty, fields } =>
+                self.check_struct_lit(arena, ctx, ty.as_ref(), fields, (expected, mode), id),
             Expr::IfExpr { cond_bind, cond, then_body, elifs, else_body } => {
                 let p = IfParts { cond_bind, cond: *cond, then_body, elifs, else_body };
                 let r = self.check_if(arena, ctx, &p, expected, None);

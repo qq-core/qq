@@ -112,7 +112,7 @@ check_expr_m(fc *FnCtx, id uint, exp uint, mode uint) uint uses alloc mem io:
    elif ein == T_STR && et == T_U8: ty = T_STR
    else: ty = safety_chk.check_slice_arr(fc, id, ex.a, bt, et, ein, ex)
  elif k == EK_STRUCT:
-  ty = if ex.flag: tuple_chk.check_tuple_lit(fc, id, ex, ein) else: _check_struct_lit(fc, id, ex, ein, mode==_MODE_STMT)
+  ty=if ex.flag: tuple_chk.check_tuple_lit(fc,id,ex,ein) else: _check_struct_lit(fc,id,ex,ein,mode)
  elif k == EK_ARRAY:
   ty = iter_desugar.check_vec_lit(fc, id, ex, ein)
   if ty == NO: ty = _check_arr_lit(fc, ex, ein)
@@ -398,13 +398,14 @@ _check_field(fc *FnCtx, id uint, ex Expr, ein, mode uint) uint:
  if fc.report && bt != T_ERR: suggest.member(fc,ex,bt,as_cal)
  infer.projection(fc,bt)
 
-_check_struct_lit(fc *FnCtx, id uint, ex Expr, ein uint, stmt bool) uint:
+_check_struct_lit(fc *FnCtx,id uint,ex Expr,ein,mode uint) uint:
  st = if ex.a != NO: mono.resolve_ty(fc.sm, fc.module, ex.a, fc.sub_s, fc.sub_n, ex.file, ex.line, ex.col, fc.report) else: ein
  if st == NO || fc.sm.tys[st].kind != K_STRUCT || fc.sm.source_record(st) == NO:
-  scope = fc.report && stmt && ex.a==NO && ein==NO && suggest.scope_error(fc.sm.ctx,ex)
+  scope=fc.report&&mode==_MODE_STMT&&ex.a==NO&&ein==NO&&suggest.scope_error(fc.sm.ctx,ex)
   before = fc.sm.ctx.errs
   for i..ex.c: _=check_expr(fc, fc.sm.ctx.lfields[ex.b + i].val, T_ERR)
-  if fc.report && !scope && st!=T_ERR: suggest.literal_error(fc.sm,id,ex,st,ein==NO && ex.a==NO && before==fc.sm.ctx.errs,stmt)
+  if fc.report&&!scope&&st!=T_ERR&&!coalesce_chk.brace_error(fc.sm,ex,st,mode):
+   suggest.literal_error(fc.sm,id,ex,st,ein==NO&&ex.a==NO&&before==fc.sm.ctx.errs,mode==_MODE_STMT)
   return T_ERR
  sid=fc.sm.tys[st].a; safety_chk.check_foreign_struct_lit(fc,sid,ex)
  si=fc.sm.structs[sid]; n=ex.c; os=0; seen=0
