@@ -120,7 +120,17 @@ _scan_s(g *WGen,s,n uint,fid uint=NO,tail bool=false):
   elif k==SK_IF: _scan_if(g,st.a,fid,last)
   elif k==SK_WHILE {g.scan_d++;_scan_e(g,st.a);if st.flag {_rec(g,si.var_id,si.var_ty);_wr(g,si.var_id,2)};_scan_header(g,st);_scan_s(g,st.b,st.c,fid);g.scan_d--}
   elif k==SK_FOR_RANGE {_scan_e(g,st.a);_scan_e(g,st.b);_rec(g,si.var_id,T_U64);_wr(g,si.var_id,2);g.scan_d++;_scan_header(g,st,st.filter);_scan_s(g,st.c,st.d,fid);g.scan_d--}
-  elif k==SK_FOR_ITER {_scan_e(g,st.a);if st.flag {_rec(g,si.var2_id,T_U64);_wr(g,si.var2_id,2)};_rec(g,si.var_id,si.var_ty);_wr(g,si.var_id,2);g.scan_d++;_scan_header(g,st,st.b);_scan_s(g,st.c,st.d,fid);g.scan_d--}
+  elif k==SK_FOR_ITER:
+   _scan_e(g,st.a)
+   if st.flag:
+    _rec(g,si.var2_id,T_U64)
+    _wr(g,si.var2_id,2)
+   _rec(g,si.var_id,si.var_ty)
+   _wr(g,si.var_id,2)
+   g.scan_d++
+   _scan_header(g,st,st.b)
+   _scan_s(g,st.c,st.d,fid)
+   g.scan_d--
   elif k==SK_MATCH: _scan_m(g,st.a,st.b,st.c,fid,last)
   elif k==SK_DEFER||k==SK_TRUST: _scan_s(g,st.a,st.b,fid,last)
 
