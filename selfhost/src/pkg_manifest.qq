@@ -263,7 +263,16 @@ _parse_dep_val(sp *Pool,name,raw,val str) Dep uses alloc:
  if ver.len > 0: return Dep{=name kind=SPEC_VER val=ver}
  bad
 
-sort_deps(v *Vec<Dep>): v.sort_by(|a,b|str.cmp(a.name,b.name))
+// Equal names can have different requirements or spellings of the same path.
+// The first one supplies the source in the lock, even when a sort reorders ties.
+sort_deps(v *Vec<Dep>):
+ v.sort_by(|a,b| {
+  order=str.cmp(a.name,b.name)
+  if order!=0: order
+  elif a.kind!=b.kind: (a.kind as int)-(b.kind as int)
+  elif a.val!=b.val: str.cmp(a.val,b.val)
+  else: str.cmp(a.rev,b.rev)
+ })
 
 // Workspace members may supply different requirements for the same package.
 pkg sort_roots(deps *Vec<Dep>) str:

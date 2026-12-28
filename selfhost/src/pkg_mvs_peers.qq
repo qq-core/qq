@@ -1,0 +1,295 @@
+/// Recover registry choices from surviving bounds and parent order.
+
+import pkg_manifest.*;import pkg_mvs;import pkg_resolve;import pool
+
+pkg struct VersionMove: item,release uint
+
+// Mark each memo row unseen (0), queued (1), or awaiting bounds (slot + 2).
+struct RangeWalk: reached,pending Vec<uint>,bounds Vec<Vec<str>>
+RangeWalk.close() uses alloc {reached.close();pending.close();bounds.close()}
+
+RangeWalk.edges(edges const *Vec<Dep>,active const *map.StrMap) uses alloc:
+ for d in *edges:
+  row=active.get(d.name) else continue
+  if row==ast.NO: continue
+  slot=reached[row]
+  if slot==0 {reached[row]=1;pending.push(row)}
+  elif slot>=2&&d.kind==SPEC_VER: bounds[slot-2].push(str.trim(d.val))
+
+pkg range_trials(plan const *pkg_mvs.Plan,group const []uint,roots const *Vec<Dep>,
+ memo const *Vec<pkg_resolve.Prepared>,active const *map.StrMap,
+ trials *Vec<VersionMove>,err *str,held uint=0) bool uses io alloc:
+ if !plan.budget.check(err): return false
+ walk=RangeWalk{reached=vec.zeros<uint>(memo.len)}
+ for j..group.len:
+  if row=active.get(plan.items[group[j]].name): if row!=ast.NO: walk.reached[row]=j+2
+  walk.bounds.push(vec.new<str>())
+ walk.edges(roots,active)
+ held_rows=vec.zeros<bool>(group.len);head=0;start=trials.len
+ while true:
+  while head<walk.pending.len:
+   if !plan.budget.check(err): return false
+   walk.edges(&memo[walk.pending[head]].children,active);head++
+  trials.truncate(start)
+  for j..group.len:
+   bounds=&walk.bounds[j]
+   if bounds.len==0: continue
+   if !plan.budget.check(err): return false
+   i=group[j];s=&plan.items[i]
+   if held_rows[j]:
+    if !s.accepts(bounds) {trials.truncate(start);return plan.budget.check(err)}
+    bounds.clear();continue
+   pool.sort_strs(bounds);pool.dedup_strs(bounds)
+   next=1
+   if !s.pin_matches(bounds):
+    best=if bounds.len==s.reqs.len: ast.NO else: s.best(bounds)
+    if best==ast.NO {trials.truncate(start);return plan.budget.check(err)}
+    next=best+2
+   if next!=s.selected: trials.push(VersionMove{item=i release=next})
+   elif group.len>1&&(held==j+1||!s.has_index_alternative(bounds)):
+    // Keep collecting later incoming bounds even after expanding this parent.
+    if row=active.get(s.name): if row!=ast.NO {bounds.clear();held_rows[j]=true;walk.pending.push(row)}
+  if head==walk.pending.len: return plan.budget.check(err)
+
+// Zero is unused, ast.NO reserves a parent and other entries store a release.
+struct PeerMoves: rows Vec<uint>
+
+PeerMoves.close() uses alloc: rows.close()
+
+PeerMoves.add(parent uint,moves const []VersionMove):
+ if moves.len==0: return
+ if rows[parent]!=0: return
+ for m in moves:
+  if m.item==parent||(rows[m.item]!=0&&rows[m.item]!=m.release): return
+ rows[parent]=ast.NO
+ for m in moves: rows[m.item]=m.release
+
+PeerMoves.batch(group const []uint) Vec<uint> uses alloc:
+ batch=vec.new<uint>()
+ for i in group: if rows[i]!=0&&rows[i]!=ast.NO: batch.push(i)
+ batch
+
+PeerMoves.matches(moves const []VersionMove,count uint) bool:
+ if moves.len!=count: return false
+ for m in moves: if rows[m.item]!=m.release: return false
+ true
+
+pkg struct PeerSearch: examined uint,group Vec<uint>
+
+PeerSearch.close() uses alloc: group.close()
+
+// Recheck the whole batch with every surviving parent's constraints.
+pkg peer_moves(plan const *pkg_mvs.Plan,group const []uint,roots const *Vec<Dep>,
+ memo const *Vec<pkg_resolve.Prepared>,active const *map.StrMap,err *str) Vec<VersionMove> uses io alloc:
+ peers=PeerMoves{rows=vec.zeros<uint>(plan.items.len)}
+ trials=vec.new<VersionMove>()
+ for j..group.len:
+  moves=vec.new<VersionMove>()
+  if !range_trials(plan,group,roots,memo,active,&moves,err,j+1): return vec.new<VersionMove>()
+  peers.add(group[j],moves[..])
+  if moves.len>trials.len: trials=moves
+ batch=peers.batch(group)
+ if batch.len>trials.len:
+  moves=vec.new<VersionMove>()
+  if !range_trials(plan,batch[..],roots,memo,active,&moves,err): return vec.new<VersionMove>()
+  if peers.matches(moves[..],batch.len): trials=moves
+ trials
+
+// Each prepared parent contributes bounds only when its release is chosen.
+// Root bounds have no parent bit. Cache each intersection across orderings.
+struct ParentBound: source uint,req str
+struct Incoming:
+ item,sources,prepared uint
+ bounds Vec<ParentBound>
+ choices map.U64Map
+
+Incoming.close() uses alloc {bounds.close();choices.close()}
+
+Incoming.pick(s const *pkg_mvs.Selection,picked uint,work *uint) ?uint uses alloc:
+ key=sources&picked
+ if choice=choices.get(key): return choice
+ if bounds.len> *work: return none
+ *work-=bounds.len
+ reqs=vec.new<str>()
+ for b in bounds: if b.source==0||b.source&key!=0: reqs.push(b.req)
+ pool.sort_strs(&reqs);pool.dedup_strs(&reqs)
+ choice=1
+ if !s.pin_matches(&reqs):
+  cost=s.vers.len*reqs.len
+  // A missing index is different from a previous failed index read.
+  if cost==0: return if s.index_error.len>0: ast.NO else: 0
+  if cost> *work: return none
+  *work-=cost
+  best=s.best(&reqs)
+  choice=if best==ast.NO: ast.NO else: best+2
+ choices.set(key,choice)
+ choice
+
+struct ParentRelease: ver str,children uint
+// Local bit sets cover at most 64 participating names and 64 prepared releases.
+// Outside this bound the ordinary resolver continues with its existing limits.
+struct ParentOrder:
+ slots Vec<uint>
+ items Vec<Incoming>
+ releases Vec<ParentRelease>
+ seen map.U64Map
+ path,probe Vec<VersionMove>
+ work uint
+ deferred bool
+
+ParentOrder.close() uses alloc:
+ slots.close();items.close();releases.close();seen.close();path.close();probe.close()
+
+// A settled tree has only one parent-first selection. Omit it until a new
+// manifest connects it to a dispute. Keep every possible cycle, even where
+// all current bounds match. A different order can expose an unread release.
+ParentOrder.index(plan const *pkg_mvs.Plan,memo const *Vec<pkg_resolve.Prepared>) bool uses alloc:
+ n=plan.items.len
+ if n>MAX_RESOLVE_PACKAGES: return false
+ near=vec.new<Vec<uint>>()
+ for _..n: near.push(vec.new<uint>())
+ count=0
+ for pos..memo.len:
+  row=&memo[pos]
+  count+=row.children.len
+  if count>MAX_RESOLVE_EDGES: return false
+  if row.it.kind!=SPEC_VER: continue
+  i=plan.ids.get(row.it.name) else return false
+  for d in row.children:
+   if d.kind!=SPEC_VER: return false
+   j=plan.ids.get(d.name) else return false
+   near[i].push(j);near[j].push(i)
+ slots.grow_fill(n,0)
+ pending=vec.new<uint>()
+ for start..n:
+  if slots[start]!=0: continue
+  pending.clear();pending.push(start);slots[start]=ast.NO
+  head=0;degree=0;uncertain=false
+  while head<pending.len:
+   i=pending[head];head++
+   s=&plan.items[i]
+   if s.checked!=s.reqs.len||s.failed.len!=0: uncertain=true
+   degree+=near[i].len
+   for j in near[i]:
+    if slots[j]==0 {slots[j]=ast.NO;pending.push(j)}
+  if !uncertain&&degree/2<pending.len: continue
+  for i in pending: slots[i]=1
+ for i..n:
+  if slots[i]==ast.NO {slots[i]=0;continue}
+  if items.len==64: return false
+  items.push(Incoming{item=i choices=map.u64_new()})
+  slots[i]=items.len
+ items.len!=0
+
+// Prepared rows and registry metadata only grow. Check the exact group too,
+// since another pass may have settled a different set of independent trees.
+PeerSearch.repeated(items const *Vec<Incoming>,stamp uint) bool uses alloc:
+ same=examined==stamp&&group.len==items.len
+ if same:
+  for i..items.len: if group[i]!=items[i].item {same=false;break}
+ if same: return true
+ examined=stamp;group.clear()
+ for i..items.len: group.push(items[i].item)
+ false
+
+ParentOrder.add(plan const *pkg_mvs.Plan,edges const *Vec<Dep>,source uint) ?uint uses alloc:
+ needed=0
+ for d in *edges:
+  if d.kind!=SPEC_VER:
+   if source!=0: return none
+   continue
+  id=plan.ids.get(d.name) else return none
+  if slots[id]==0: continue
+  i=slots[id]-1
+  needed|=1 <<i
+  items[i].sources|=source
+  items[i].bounds.push(ParentBound{=source req=str.trim(d.val)})
+ needed
+
+// Prefer a prepared solution, then an indexed release, then a pin whose
+// replacement requires an index. Save only the first prefix at each priority.
+ParentOrder.remember(c VersionMove,can_probe bool) uses alloc:
+ if !can_probe {deferred=true;return}
+ if probe.len>0:
+  if c.release==0||probe[probe.len-1].release!=0: return
+  probe.clear()
+ for m in path: probe.push(m)
+ probe.push(c)
+
+// Some reachable package must come next with every parent already fixed.
+// Its minimum is final. The set of prepared parents determines all bounds
+// and the remaining package names, regardless of how we got here.
+ParentOrder.walk(plan const *pkg_mvs.Plan,
+ picked,done,needed uint,err *str) ?bool uses io alloc:
+ if needed==0: return true
+ if seen.has(picked): return false
+ if seen.len>=MAX_RESOLVE_PACKAGES||!plan.budget.check(err): return none
+ seen.set(picked,1)
+ pending=needed;can_probe=true
+ candidates=vec.new<VersionMove>()
+ while pending!=0:
+  i=ctz(pending);pending&=pending-1
+  choice=items[i].pick(&plan.items[items[i].item],picked,&work) else return none
+  if choice==ast.NO: return false
+  // Only known parents can displace an unavailable lock pin. Do not fetch
+  // a speculative child while this prefix still relies on the missing pin.
+  if choice==1&&plan.items[items[i].item].failure(1)!=ast.NO: can_probe=false
+  candidates.push(VersionMove{item=i release=choice})
+ // Further parents cannot make an incompatible pin fit this prefix.
+ for c in candidates:
+  if c.release==0:
+   remember(c,can_probe)
+   return false
+ for c in candidates:
+  i=c.item
+  s=&plan.items[items[i].item]
+  if s.failure(c.release)!=ast.NO: continue
+  v=if c.release==1: s.pin else: s.vers[c.release-2].num
+  matches=items[i].prepared
+  while matches!=0:
+   row=ctz(matches)
+   if releases[row].ver==v: break
+   matches&=matches-1
+  if matches==0:
+   remember(c,can_probe)
+   continue
+  row=ctz(matches);bit=1 <<i
+  children=releases[row].children
+  if children&(done|bit)!=0: continue
+  path.push(c)
+  found=walk(plan,picked|(1 <<row),done|bit,(needed^bit)|children,err) else return none
+  if found: return true
+  _=path.pop()
+ false
+
+PeerSearch.reconsider(plan *pkg_mvs.Plan,roots const *Vec<Dep>,memo const *Vec<pkg_resolve.Prepared>,
+ active const *map.StrMap,err *str) ?bool uses io alloc:
+ if str.starts_with(*err,"resolve_limit_"): return none
+ order=ParentOrder{seen=map.u64_new() work=MAX_RESOLVE_EDGES*8}
+ if !order.index(plan,memo)||repeated(&order.items,memo.len+plan.metadata): return none
+ direct=order.add(plan,roots,0) else return none
+ for pos..memo.len:
+  row=&memo[pos]
+  source=0
+  if row.it.kind==SPEC_VER:
+   i=plan.ids.get(row.it.name) else return none
+   if order.slots[i]==0: continue
+   if order.releases.len==64: return none
+   source=1 <<order.releases.len
+   order.items[order.slots[i]-1].prepared|=source
+  elif (active.get(row.it.name) ??ast.NO)!=pos: return none
+  kids=order.add(plan,&memo[pos].children,source) else return none
+  if source==0: direct|=kids
+  else: order.releases.push(ParentRelease{ver=memo[pos].ver children=kids})
+ complete=order.walk(plan,0,0,direct,err)
+ if !plan.budget.check(err): return false
+ // A skipped probe leaves the search open. Let the ordinary walk try pending
+ // indexes and saved alternatives before reporting an unsatisfied graph.
+ if !(complete ??false)&&order.probe.len==0: return if order.deferred: none else: complete
+ // All proposed releases go back through source, cycle and budget checks.
+ moves=if complete ??false: order.path[..] else: order.probe[..]
+ for m in moves:
+  plan.items[order.items[m.item].item].selected=m.release
+  if m.release==0: plan.pending_first=true
+ *err=""
+ true

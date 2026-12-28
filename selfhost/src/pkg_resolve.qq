@@ -283,7 +283,7 @@ _prepare(sp *Pool,root,registry str,plan *Plan,si uint,pins const *Vec<LockedPkg
    *err=join2(sp,"lock_deps_mismatch:",it.name);return false
  true
 
-_lookup(memo const *Vec<Prepared>,it QItem,ver str) uint:
+_lookup(memo const []Prepared,it QItem,ver str) uint:
  for i..memo.len:
   old=memo[i].it
   if old.name!=it.name||old.kind!=it.kind: continue
@@ -297,6 +297,8 @@ _lookup(memo const *Vec<Prepared>,it QItem,ver str) uint:
 _pass(sp *Pool,root,registry str,deps const *Vec<Dep>,pins const *Vec<LockedPkg>,
  use_pins,use_cache,strict,locked bool,plan *Plan,memo *Vec<Prepared>,
  active *map.StrMap,err *str,edit ?const *pkg_publish.Edit) bool uses io alloc mem state:
+ // The active map covers every source prepared during this pass.
+ previous=memo.len
  active.clear();plan.reset()
  q=vec.new<QItem>()
  for d in *deps:
@@ -380,7 +382,7 @@ _pass(sp *Pool,root,registry str,deps const *Vec<Dep>,pins const *Vec<LockedPkg>
   if si!=ast.NO:
    ver=plan.items[si].version()
    if ver.len==0 {active.set(sp.dup(it.name),ast.NO);pending.push(pos);continue}
-  idx=_lookup(memo,it,ver)
+  idx=_lookup(memo[..previous],it,ver)
   if idx==ast.NO&&(si==ast.NO||!plan.preparation_failed(si)):
    if memo.len>=MAX_RESOLVE_EDGES { *err="resolve_limit_edges";return false}
    p=Prepared{=it deps=vec.new<str>() index_deps=vec.new<str>() children=vec.new<Dep>()}
@@ -417,7 +419,7 @@ resolve_all(sp *Pool,root str,policy const *pkg_policy.Policy,deps *Vec<Dep>,pin
    rounds.restore_range_error(sp,&ro.err)
    return ro
   if plan.retry:
-   if !rounds.apply(&plan,deps,memo.len,&ro.err):
+   if !rounds.apply(&plan,deps,&memo,&active,&ro.err):
     rounds.restore_range_error(sp,&ro.err)
     return ro
    continue
@@ -433,7 +435,7 @@ resolve_all(sp *Pool,root str,policy const *pkg_policy.Policy,deps *Vec<Dep>,pin
    ro.pkgs.push(memo[i].lock_row(sp))
   if ro.pkgs.len!=active.len {ro.err="resolve_no_progress";return ro}
   if !_check_cycles(&ro.pkgs,&pm,&ro.err):
-   if !rounds.alternate(&plan,deps,&ro.err,with_ranges=true):
+   if locked||!rounds.recover(sp,&plan,deps,&memo,&active,&ro.err):
     rounds.restore_range_error(sp,&ro.err)
     return ro
    ro.pkgs.clear();ro.cached=0;ro.fetched=0

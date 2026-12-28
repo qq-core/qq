@@ -1,0 +1,206 @@
+"""Cases where a temporary parent or cycle hides a valid minimum assignment."""
+import tomllib
+
+from pkg_mvs_fixture import V, manifest, package
+
+MID, HIGH = "1.1.0", "1.2.0"
+
+
+def populate(p, rows):
+    for name, releases in rows.items():
+        for i, deps in enumerate(releases):
+            package(p.registry, name, (V, MID, HIGH)[i], **deps)
+
+
+def prepared_choices(p):
+    # Moving one parent alone cannot retire both the peer cycle and its incompatible target.
+    graph = {
+        "left": ({"peer": MID}, {}),
+        "peer": ({"left": MID, "target": MID}, {}),
+        "proxy": ({}, {"left": MID}, {}),
+        "relay": ({"proxy": MID}, {"proxy": HIGH}),
+        "router": ({"relay": MID}, {}),
+        "target": ({}, {}),
+    }
+    want = {"left": V, "peer": MID, "proxy": HIGH, "relay": MID, "router": V, "target": V}
+
+    def verify(client):
+        p.select(client, **(dict.fromkeys(want, "^1.0.0") | {"target": V}))
+        p.sync_checked(**want)
+        p.stable_tidy(fresh=True)
+
+    populate(p, graph)
+    verify("initial")
+
+    # A retired proxy must not force an index read for the compatible cached pin.
+    populate(p, {"zeta": ({}, {})})
+    for name in ("pinned", "upgrade"):
+        p.select(name, zeta=V)
+        p.sync(zeta=V)
+    index = p.registry / "index/zeta.toml"
+    saved = index.rename(p.base / "offline-index")
+    proxy = p.registry / f"pkgs/proxy-{V}/qq.toml"
+    proxy.write_text(manifest("proxy", V, {"zeta": MID}))
+    p.select("pinned", zeta="^1.0.0", **(dict.fromkeys(want, "^1.0.0") | {"target": V}))
+    p.sync_checked(zeta=V, **want)
+    proxy.write_text(manifest("proxy", V, {}))
+
+    # The surviving parent, on the other hand, requires the index to replace that pin.
+    left = p.registry / f"pkgs/left-{V}/qq.toml"
+    left.write_text(manifest("left", V, {"peer": MID, "zeta": MID}))
+    p.select("upgrade", zeta="^1.0.0", **(dict.fromkeys(want, "^1.0.0") | {"target": V}))
+    p.cmd("sync", fail="no_range:target")
+    saved.rename(index)
+    p.sync_checked(zeta=MID, **want)
+    left.write_text(manifest("left", V, {"peer": MID}))
+
+    # A single parent would suggest bridge 1.1.0. Both require the already prepared 1.2.0.
+    populate(p, {"alpha": ({"bridge": ">=1.1.0"}, {}), "bridge": ({}, {}, {}),
+                 "client": ({"bridge": ">=1.2.0"}, {}), "stale": ({"stale": V}, {})})
+    want.update(alpha=V, bridge=HIGH, client=V, stale=MID)
+    parent = p.registry / f"pkgs/router-{V}/qq.toml"
+    parent.write_text(manifest("router", V, {"relay": MID, "stale": MID}))
+    unused = p.registry / f"pkgs/bridge-{MID}"
+    marker = "value() int: 215877\n"
+    selected = "value() int: 215878\n"
+    (unused / "lib.qq").write_text(marker)
+    (p.registry / f"pkgs/bridge-{HIGH}/lib.qq").write_text(selected)
+    verify("available")
+    cached = {src.read_text() for src in p.cache.rglob("lib.qq")}
+    if selected not in cached or marker in cached:
+        raise AssertionError("unexpected set of cached bridge releases")
+    unused.rename(p.base / "unavailable")
+    verify("missing")
+
+
+def joined_components(p):
+    # A new release can join two groups. Unrelated trees must not crowd out that choice.
+    populate(p, {"anchor": ({"branch": MID, "forward": ">=1.1.0"}, {}),
+                 "branch": ({"anchor": MID, "forward": ">=1.2.0"}, {}),
+                 "chain": ({}, {"anchor": MID}, {}), "driver": ({"chain": MID}, {"chain": HIGH}),
+                 "entrypoint": ({"driver": MID, "ring": MID}, {}), "ring": ({"ring": V}, {}),
+                 "pivot": ({"yard": MID}, {}), "yard": ({}, {}), "forward": ({}, {}, {})})
+    trees = dict.fromkeys((f"z{i:02d}" for i in range(64)), V)
+    for name in trees:
+        package(p.registry, name, common=V)
+    releases = {"anchor": V, "branch": MID, "chain": HIGH, "driver": MID, "entrypoint": V,
+                "ring": MID, "pivot": MID, "yard": V, "forward": MID}
+    roots = dict.fromkeys(releases | trees, "^1.0.0") | {"yard": V}
+    p.select("disjoint", **roots)
+    p.cmd("sync", fail="no_range:ring")
+    bridge = p.registry / f"pkgs/forward-{MID}/qq.toml"
+    bridge.write_text(manifest("forward", MID, {"pivot": MID}))
+    p.select("joined", **roots)
+    p.sync(common=V, **releases, **trees)
+
+
+def terminal_choices(p):
+    # A temporary chain upgrades left, closing a cycle through peer. The final chain needs neither upgrade.
+    populate(p, {
+        "left": ({"peer": MID}, {"peer": V}),
+        "peer": ({"left": MID}, {}),
+        "proxy": ({}, {"left": MID}, {}),
+        "relay": ({"proxy": MID}, {"proxy": HIGH}),
+        "router": ({"relay": MID}, {}),
+    })
+    want = {"left": V, "peer": MID, "proxy": HIGH, "relay": MID, "router": V}
+    roots = dict.fromkeys(want, "^1.0.0")
+    p.select("cycle", **roots)
+    p.sync_checked(**want)
+    p.select("forced", **(roots | {"left": MID}))
+    p.cmd("sync", fail="cycle")
+
+    # The same parent can request an unavailable transitive release. Keep the error if that parent is required.
+    left = p.registry / f"pkgs/left-{MID}/qq.toml"
+    peer = p.registry / f"pkgs/peer-{V}/qq.toml"
+    left.write_text(manifest("left", MID, {}))
+    peer.write_text(manifest("peer", V, {"left": MID, "target": MID}))
+    package(p.registry, "target")
+    p.select("retired", **roots)
+    p.sync_checked(**want)
+    p.select("required", **(roots | {"peer": V}))
+    p.cmd("sync", fail=f"no_ver:{MID}")
+
+    # A missing checkout can mask the separate range retry that drops the unreachable parent.
+    package(p.registry, "target", MID)
+    (p.registry / f"pkgs/target-{MID}").rename(p.base / "unavailable")
+    populate(p, {"ring": ({"ring": V}, {})})
+    router = p.registry / f"pkgs/router-{V}/qq.toml"
+    router.write_text(manifest("router", V, {"relay": MID, "ring": MID}))
+    p.select("masked", ring="^1.0.0", **roots)
+    p.sync_checked(ring=MID, **want)
+
+
+def deferred_indexes(p):
+    # The initial bounds select leaf 1.1.0 and leave carrier pointing to itself.
+    # Letting bridge select leaf first exposes the minimum that raises carrier and removes the cycle.
+    populate(p, {
+        "bridge": ({"carrier": "latest", "leaf": "^1.0.0"}, {}),
+        "carrier": ({"leaf": MID, "carrier": V}, {}),
+        "leaf": ({"carrier": MID}, {}),
+    })
+    p.select("deferred", bridge="^1.0.0", carrier="^1.0.0")
+    p.sync_checked(bridge=V, carrier=MID, leaf=V)
+
+    # A repeating choice must let a waiting index through. That index can settle the choice.
+    populate(p, {"origin": ({"origin": MID}, {})})
+    trees = dict.fromkeys((f"side{i}" for i in range(6)), V)
+    for name in trees:
+        populate(p, {name: ({"common": V}, {"common": V})})
+    roots = dict.fromkeys(trees, "^1.0.0")
+    p.select("oscillating", origin="^1.0.0", **roots)
+    p.cmd("sync", fail="resolve_mvs_cycle")
+    shared = p.registry / f"pkgs/common-{V}/qq.toml"
+    shared.write_text(manifest("common", V, {"origin": MID}))
+    p.select("settled", origin="^1.0.0", **roots)
+    p.sync_checked(origin=MID, common=V, **trees)
+
+
+def deferred_pins(p):
+    # An unavailable pin can only be replaced after the surviving peer brings in helper.
+    populate(p, {"base": ({}, {}), "helper": ({}, {"base": MID}),
+                 "left": ({"right": MID, "helper": MID}, {}), "right": ({"left": MID}, {})})
+    bounds = "^1.0.0"
+    roots = dict.fromkeys(("base", "left", "right"), bounds)
+    cases = ("pending", "pinned", "indexed")
+    for client in (*cases, "stalled"):
+        pins = {"base": V}
+        if client == "pinned":
+            pins["helper"] = V
+        p.select(client, **pins)
+        p.sync(**pins)
+        cached, = (f for f in p.cache.rglob("qq.toml") if tomllib.loads(f.read_text())["name"] == "base")
+        cached.parent.rename(p.app / "saved-base")
+    (p.registry / f"pkgs/base-{V}").rename(p.base / "missing-base")
+
+    # First try an unread index, then an incompatible cached pin for the same helper.
+    for client in cases:
+        if client == "indexed":
+            # Both peers constrain helper, so the index is known but the required release is not prepared.
+            right = p.registry / f"pkgs/right-{V}/qq.toml"
+            right.write_text(manifest("right", V, {"left": MID, "helper": V}))
+            roots["helper"] = bounds
+        p.select(client, **roots)
+        p.sync_checked(base=MID, helper=MID, left=V, right=MID)
+        p.cmd("pkg-verify")
+
+    # Only after the peers enter recovery does bridge expose the unavailable base pin.
+    populate(p, {"east": ({"west": MID, "bridge": V, "leaf": MID}, {}),
+                 "west": ({"east": MID, "bridge": V}, {}),
+                 "bridge": ({"leaf": bounds, "base": bounds},), "leaf": ({"base": MID}, {})})
+    p.select("stalled", east=bounds, west=bounds)
+    p.sync_checked(base=MID, bridge=V, east=MID, leaf=V, west=V)
+
+
+def failed_edge_budget(p):
+    # Two roots and three children leave 4091 slots for a failed release's sparse edges.
+    populate(p, {"receiver": ({"receiver": V, "missing": V}, {}), "floor": ({"receiver": MID},)})
+    for count in (4091, 4092):
+        package(p.registry, "missing", V, deps=[f"leaf@1.0.{i}" for i in range(count)])
+        (p.registry / f"pkgs/missing-{V}").rename(p.base / f"absent-{count}")
+        p.select(str(count), receiver="^1.0.0", floor=V)
+        if count == 4091:
+            p.sync(receiver=MID, floor=V)
+        else:
+            p.cmd("sync", fail="resolve_limit_edges")
+        (p.registry / "index/missing.toml").unlink()

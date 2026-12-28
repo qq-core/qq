@@ -1,101 +1,23 @@
-#!/usr/bin/env python3
 """Resolve intersecting package ranges offline and replay the locks in both compilers."""
 import argparse
 import itertools
-import json
 import os
-from pathlib import Path
-import re
 import subprocess
 import tempfile
+from pathlib import Path
 
+from pkg_mvs_fixture import ROOT, Project, V, manifest, package, run
 from test_pkg_mvs_artifacts import check_provisional_artifacts
+from test_pkg_mvs_peers import (
+    deferred_indexes,
+    deferred_pins,
+    failed_edge_budget,
+    joined_components,
+    prepared_choices,
+    terminal_choices,
+)
 
-ROOT = Path(__file__).resolve().parents[1]
-V = "1.0.0"
-
-
-def run(qq, args, app, env):
-    return subprocess.run([str(qq), *args, "--json"], cwd=app, env=env,
-                          text=True, capture_output=True, timeout=30)
-
-
-def manifest(name, version, deps, extra=""):
-    text = f'name = "{name}"\nversion = "{version}"\n' + extra
-    if deps:
-        text += "[deps]\n" + "".join(f'{key} = "{req}"\n' for key, req in deps.items())
-    return text
-
-
-def package(registry, name, version=V, deps=(), **requires):
-    root = registry / "pkgs" / f"{name}-{version}"
-    root.mkdir(parents=True)
-    (root / "qq.toml").write_text(manifest(name, version, requires))
-    (root / "lib.qq").write_text("value() int: 1\n")
-    with (registry / "index" / f"{name}.toml").open("a") as idx:
-        idx.write(f'[[version]]\nnum = "{version}"\nsource = "dir:pkgs/{name}-{version}"\n')
-        idx.write(f'deps = {json.dumps(deps)}\n\n')
-
-
-class Project:
-    def __init__(self, base, qq, qqc):
-        self.base, self.qq, self.qqc = base, qq, qqc
-        self.registry = base / "registry"
-        (self.registry / "index").mkdir(parents=True)
-        for version in ("1.9.0", "1.8.0", "1.5.0", V):
-            package(self.registry, "common", version)
-
-    def select(self, app="app", **deps):
-        # Each fresh client has its own package cache and home.
-        self.app = self.base / app
-        (self.app / "src").mkdir(parents=True, exist_ok=True)
-        self.lock, self.doc = self.app / "qq.lock", self.app / "qq.toml"
-        self.doc.write_text(manifest("app", "0.1.0", deps, 'entry = "src/main.qq"\n'))
-        imports = "".join(f"import {name}\n" for name in deps)
-        body = " + ".join(f"{name}.value()" for name in deps)
-        (self.app / "src/main.qq").write_text(f"{imports}main() int: {body}\n")
-        self.cache = self.app / "cache"
-        self.config = dict(HOME=str(self.app), QQ_HOME=str(self.app / "home"), TMPDIR=str(self.base),
-                           QQ_CACHE=str(self.cache), QQ_CACHE_DIR=str(self.app / "checks"),
-                           QQ_STD=str(ROOT / "std"), QQ_REGISTRY=self.registry.as_uri())
-
-    def snapshot(self):
-        return [(p.stat().st_mtime_ns, p.read_bytes()) if p.exists() else None for p in (self.doc, self.lock)]
-
-    def cmd(self, *args, fail="", tool=None):
-        before = self.snapshot()
-        result = run(tool or self.qq, args, self.app, self.config)
-        assert not result.stderr and result.returncode == int(bool(fail)), (self.doc.read_text(), result)
-        row = json.loads(result.stdout)
-        assert row["ok"] == (not fail), row
-        if args[0] == "sync":
-            if fail:
-                assert row["err"] == fail, (fail, row)
-            elif "--locked" in args:
-                assert row["fetched"] == 0, row
-        elif fail:
-            assert fail in row["errors"][0]["msg"], row
-        if fail or (args != ("sync",) and args[0] not in ("add", "tidy")):
-            assert before == self.snapshot(), (args, "rewrote manifest or lock")
-
-    def sync(self, **expected):
-        self.cmd("sync")
-        self.expect_lock(**expected)
-
-    def sync_checked(self, **expected):
-        self.sync(**expected)
-        self.check()
-
-    def expect_lock(self, **expected):
-        text = self.lock.read_text()
-        rows = re.findall(r'^name = "([^"]+)"\nversion = "([^"]+)"$', text, re.MULTILINE)
-        assert len(rows) == text.count("[[pkg]]") == len(expected) and dict(rows) == expected, (
-            self.doc.read_text(), expected, rows)
-        self.cmd("sync", "--locked")
-
-    def check(self, fail=""):
-        for tool in self.qq, self.qqc:
-            self.cmd("check", tool=tool, fail=fail)
+__all__ = ["ROOT", "Project", "V", "manifest", "package", "run"]
 
 
 def intersections(p):
@@ -103,7 +25,7 @@ def intersections(p):
     for i, order in enumerate(itertools.permutations(bounds)):
         # Vary the bounds attached to each name even if discovery sorts the roots.
         deps = {f"node{i}{j}": V for j in range(3)}
-        for name, req in zip(deps, order):
+        for name, req in zip(deps, order, strict=True):
             package(p.registry, name, deps=["common@" + req])
         p.select(f"app{i}", **deps)
         p.sync(**deps, common="1.8.0")
@@ -154,10 +76,12 @@ def retired_source(p):
         child.write_text(manifest("child", "1.1.0", {}) + f"[deps]\ncommon={req}\n")
         local = p.base / owner
         local.mkdir()
-        (local / "qq.toml").write_text(f'name="{owner}"\nversion="{V}"\n[deps]\ncommon={{path="../registry/pkgs/common-{V}"}}\n')
+        (local / "qq.toml").write_text(
+            f'name="{owner}"\nversion="{V}"\n[deps]\ncommon={{path="../registry/pkgs/common-{V}"}}\n'
+        )
         (local / "lib.qq").write_text("value() int: 1\n")
 
-        def select(client, **deps):
+        def select(client, owner=owner, **deps):
             p.select(owner + client, **deps, **{owner: V})
             p.config["PATH"] = str(empty)
             doc = p.doc.read_text().replace(f'{owner} = "{V}"', f'{owner} = {{path="../{owner}"}}')
@@ -178,7 +102,7 @@ def retired_source(p):
 def sparse(p):
     package(p.registry, "alpha", deps=["common@^1.0.0"])
     package(p.registry, "beta", deps=["common@>=1.5.0 <1.9.0"])
-    cases = ((dict(common=">=1.5.0 <1.9.0"), "lock_mvs_conflict:common"), (dict(beta=V), "not_locked:beta"))
+    cases = (({"common": ">=1.5.0 <1.9.0"}, "lock_mvs_conflict:common"), ({"beta": V}, "not_locked:beta"))
     for i, (added, reason) in enumerate(cases):
         warm = f"warm{i}"
         p.select(warm, alpha=V)
@@ -191,6 +115,51 @@ def sparse(p):
         p.sync_checked(alpha=V, **want)
         p.select(f"fresh{i}", alpha=V, **added)
         p.sync_checked(alpha=V, **want)
+
+    # Either peer can raise the other. The sparse array order must not choose which one.
+    for name, peer in (("left", "right"), ("right", "left")):
+        package(p.registry, name, deps=[f"{peer}@1.1.0"])
+        package(p.registry, name, "1.1.0")
+    package(p.registry, "hub", deps=["left@^1.0.0", "right@^1.0.0"])
+    p.select("forward", hub=V)
+    p.sync(hub=V, left=V, right="1.1.0")
+    first = p.lock.read_bytes()
+    index = p.registry / "index/hub.toml"
+    prefix = index.read_text().split("deps =", 1)[0]
+    index.write_text(prefix + 'deps = ["right@^1.0.0", "left@^1.0.0"]\n')
+    p.select("reverse", hub=V)
+    p.query("tidy")
+    if p.lock.read_bytes() != first:
+        raise AssertionError("sparse dependency order changed the lock")
+
+    # The direct edge already occupies one of the 4096 traversal slots.
+    package(p.registry, "wide", deps=["common@^1.0.0"] * 4096)
+    p.select("duplicate-edges", wide=V)
+    p.cmd("sync", fail="resolve_limit_edges")
+
+
+def workspace_order(p):
+    p.select(units=V)
+    for name in ("left", "right", "units"):
+        (p.app / name).mkdir()
+    (p.app / "units/qq.toml").write_text(manifest("units", V, {}))
+    (p.app / "units/lib.qq").write_text("value() int: 1\n")
+    (p.app / "left/qq.toml").write_text('[deps]\nunits={path="../units"}\n')
+    # Beyond the small-sort cutoff, equal names can change places in the partition.
+    deps = {f"dep{i}": V for i in range(19)}
+    for name in deps:
+        package(p.registry, name)
+    (p.app / "right/qq.toml").write_text(manifest("right", V, deps))
+    locks = []
+    for members in ('"left","right"', '"right","left"'):
+        p.doc.write_text('[deps]\nunits={path="./units"}\n' + f'[workspace]\nmembers=[{members}]\n')
+        p.lock.unlink(missing_ok=True)
+        p.query("tidy")
+        locks.append(p.lock.read_bytes())
+        p.expect_lock(**deps, units=V)
+        p.check()
+    if locks[0] != locks[1]:
+        raise AssertionError("workspace member order changed the lock")
 
 
 def ceiling(p):
@@ -240,7 +209,7 @@ def latest(p):
     p.select("highest", common="latest")
     p.sync_checked(common="1.9.0")
     package(p.registry, "alpha", deps=["common", "common@latest"])
-    for client, direct in (("implicit", {}), ("both", dict(common=" latest "))):
+    for client, direct in (("implicit", {}), ("both", {"common": " latest "})):
         p.select(client, alpha=V, **direct)
         p.sync_checked(alpha=V, common="1.9.0")
 
@@ -308,7 +277,8 @@ def locked(p):
     offline.rename(p.registry)
     p.cache.rename(p.base / "saved-cache")
     p.cmd("sync", "--locked", fail="cache_missing")
-    assert not list(p.cache.rglob("lib.qq"))
+    if any(p.cache.rglob("lib.qq")):
+        raise AssertionError("locked sync restored an unavailable cache entry")
 
 
 def metadata(p):
@@ -318,7 +288,8 @@ def metadata(p):
     p.sync(alpha=V, common="1.5.0")
     original = p.lock.read_text()
     edge = 'index_deps = ["common@<2.0.0", "common@>=1.5.0"]\n'
-    assert edge in original, original
+    if edge not in original:
+        raise AssertionError(original)
     for text, err in (
         (original.replace('version = "1.5.0"', 'version = "1.8.0"'), "lock_version_mismatch:common"),
         (original.replace("common@>=1.5.0", "common@>=1.8.0"), "lock_mvs_conflict:common"),
@@ -441,9 +412,11 @@ def active_paths(p):
     def expect(code):
         before = p.snapshot()
         runs = [subprocess.run([tool, "run", "-t", "interp", "src/main.qq"], cwd=p.app, env=p.config,
-                               capture_output=True, timeout=30) for tool in (p.qq, p.qqc)]
-        assert all(r.returncode == code and not r.stdout and not r.stderr for r in runs), (code, runs)
-        assert p.snapshot() == before
+                               capture_output=True, timeout=30, check=False) for tool in (p.qq, p.qqc)]
+        if any(r.returncode != code or r.stdout or r.stderr for r in runs):
+            raise AssertionError((code, runs))
+        if p.snapshot() != before:
+            raise AssertionError("running with a live dependency rewrote the manifest or lock")
 
     expect(7)
     stamp = leaf.stat()
@@ -474,6 +447,7 @@ def active_paths(p):
     root.rename(p.registry / "offline")
     expect(7)
 
+
 def conflicts(p):
     package(p.registry, "alpha", deps=["common@<1.5.0"])
     package(p.registry, "beta", deps=["common@>=1.8.0"])
@@ -484,17 +458,21 @@ def conflicts(p):
     p.select(first=V)
     p.cmd("sync", fail="cycle")
 
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
-    suites = (intersections, retired, provisional, retired_source, sparse, ceiling, mixed, latest, pins,
-              add, versions, locked, metadata, mounted, origins, active_paths, conflicts)
+    suites = (intersections, retired, provisional, retired_source, sparse, workspace_order, ceiling, mixed, latest,
+              pins, add, versions, locked, metadata, mounted, origins, active_paths,
+              prepared_choices, joined_components, terminal_choices, deferred_indexes, deferred_pins,
+              failed_edge_budget, conflicts)
     for case in suites:
         with tempfile.TemporaryDirectory(prefix="qq-mvs-") as d:
             case(Project(Path(d).resolve(), args.qq.resolve(), args.qqc.resolve()))
         print(case.__name__, "PASS")
+
 
 if __name__ == "__main__":
     main()
