@@ -38,7 +38,7 @@ jobs:
           from pathlib import Path
 
           over = []
-          for root in ("src", "selfhost/src", "selfhost/mir", "std", "examples", "tests", "bench"):
+          for root in ("src", "selfhost/src", "selfhost/mir", "selfhost/mir2", "std", "examples", "tests", "bench"):
               p = Path(root)
               if not p.exists():
                   continue
