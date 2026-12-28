@@ -16,16 +16,16 @@ Check `qq --version` and use the project SDK. Start at the task file or `qq.toml
 - File-scope constants use `const X:uint=1`. Local types follow the name. `rbuf byte[16384]` is a zeroed array. List each array element.
 - `opt ?? v` uses `v` on `none`. Exit with `return v`, `fail tag`, `break` or `continue` after `??`. Run setup before the exit in `opt ?? { ... }`.
 - `enum E: a b(uint)`. Match payloads. Same-type fieldless enums support `==`/`!=`. `a|b` needs identical bindings. `_: {}` is an empty statement arm. `opt==none` avoids moving. Unwrap `?T` with `if x=opt:` or `opt?`.
-- Use `type E=a|b`, `R!E` and `fail tag`. Propagate with `return f()?` or final `f()?` even when sets match. `!_: ...` catches any tag. E112 means unhandled. Raise `bad(uint)` with `fail bad(3)`. Bind it with `!bad(n): n`. `fail` moves owner payloads. Handlers own bound payloads. Fallible callbacks need a nonempty set (`Fn() uint!E`). Catch expected tags with `continue` in loops.
+- `type E=a|b`, `R!E`, `fail tag`. Propagate with `f()?` even when sets match. `!_: ...` catches any tag. E112 means unhandled. For `bad(uint)`, raise `fail bad(3)` and bind with `!bad(n): n`. Raising moves owner payloads. Handlers own bound payloads. Convert errors to `none` in `maybe() ?uint: read() catch return none`. Fallible callbacks need tags (`Fn() uint!E`). Catch expected tags with `continue` in loops.
 - Compare `str` with `==`. Use multiline raw `r"..."` and string or byte range patterns in `match`. `f"{x:08x}"` makes a `Buf` and needs `uses alloc`. See `return_from` in `qq ownership NAME --json FILE`.
 
 ## Ownership and effects
 
-- `s str=buf` borrows a `Buf`, `s=buf` moves it. Finish using views before changing their owner. A method's view can borrow the whole record. `close()` replaces field cleanup.
+- `s str=buf` borrows a `Buf`, `s=buf` moves it. Passing an owner by value moves it even on error. Finish using views before changing their owner. A method's view can borrow the whole record. `close()` replaces field cleanup.
 - Plain bindings can close, reassign or move early. For E123, import `std/mem`. `mem.swap(&p.a,&p.b)` swaps distinct fields. `old=mem.replace(&p.field,v)` returns the old value. Neither needs `uses mem`. Use `.take()` to transfer storage.
 - E130 and E132 describe borrow conflicts. Run `qq ownership NAME --full --json FILE` for their binding details.
 - Public callers declare effects such as `uses io alloc`. Raw pointer arithmetic and loads need `mem` or `trust`. `trust` masks only `mem`.
-- Values crossing threads must be `Send`. Values in `par.shared` also need `Sync` (E134). Share a `Chan<T>` with `par.shared(sync.chan<T>(cap))`. Clone the handle per worker and use `.as_ref()` for channel operations. Use `par.shared_lock(v)` for `with_mut` or a named `.lock()` guard. Finish using `.as_mut()` before calling `.close()` on the guard.
+- Values crossing threads must be `Send`. Values in `par.shared` also need `Sync` (E134). Share a `Chan<T>` with `par.shared(sync.chan<T>(cap))`. Clone the handle per worker and use `.as_ref()` for channel operations. Use `par.shared_lock(v)` with `.mutate()` for updates or `.with_mut()` to return a `Send` value.
 - `group.go(run_job, .{title=title body=body})?` moves a job to a worker. In the worker, `job.title.take()` transfers a `Buf`. `use group=par.scope()` joins on scope exit.
 - `url.decode(s)?` from `std/url` decodes percent escapes and keeps `+`. `str.is_utf8(s)` checks UTF-8. `json.obj_iter` yields raw keys. `fs.DirList` names borrow the list.
 
