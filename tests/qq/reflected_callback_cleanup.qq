@@ -1,0 +1,16 @@
+struct _Wrapper<T>:
+ value T
+
+_apply<T>(f OwnedFn(uint) uint,data uint[1+((T.kind=="closure") as uint)+(T.has_close as uint)]) uint uses alloc:
+ use owned=f
+ owned(data[data.len-1])
+
+_run_reflected_callback() uses alloc:
+ a=_apply<uint>(move|v uint| {v+2},[7])
+ b=_apply<_Wrapper<OwnedFn(uint) uint>>(move|v uint| {v+3},[5,8])
+ c=_apply<OwnedFn(byte) uint>(move|v uint| {v+4},[1,2,3])
+ assert(a==9&&b==11&&c==7)
+
+main() uses alloc: _run_reflected_callback()
+
+test "cleanup reflection preserves the owned callback specialization": _run_reflected_callback()

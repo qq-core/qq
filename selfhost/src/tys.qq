@@ -121,6 +121,7 @@ struct Sema:
  fn_mdepth, fn_inst, st_mdepth, en_mdepth, mono_rep, lam_map, seen_e114, std_recv_mem, closure_arena, closure_borrow map.U64Map; closure_intra Vec<ClosureIntra>; inst_locs Vec<SourceLoc>; tup_map map.StrMap; drops drop_plan.Drops
  fhash_tab Vec<half>;legacy_safety_runs uint;has_lowercase_type,preserve_calls bool
  highest_type uint;type_limits Vec<word>
+ close_decls_ready bool
  callback_sites Vec<uint>; fn_pointer_hints fn_pointer_hint.Hints
 
 sema_new(ctx *Ctx) Sema uses alloc mem:
@@ -144,6 +145,8 @@ Sema.reset() uses alloc mem:
  legacy_safety_runs=0; has_lowercase_type=false
  highest_type=0
  _seed_types(self)
+ close_decls_ready=false
+
 Sema.set_inst(fid, fi, ln, col uint) uses alloc:
  loc = if cur_inst_line != 0: SourceLoc{cur_inst_file, cur_inst_line, cur_inst_col} elif ln != 0: SourceLoc{fi, ln, col} else: return
  fn_inst.set(fid, inst_locs.len + 1); inst_locs.push(loc)

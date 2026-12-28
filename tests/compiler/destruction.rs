@@ -61,6 +61,14 @@ main() uint uses state:
 }
 
 #[test]
+fn reflected_cleanup_preserves_callback_ids() {
+    let src = include_str!("../qq/reflected_callback_cleanup.qq");
+    let (_, checked, prog) = compile_src(src).unwrap();
+    for (i, f) in checked.fns.iter().enumerate() { assert_eq!(f.id.0 as usize, i, "{}", f.name); }
+    run_all_backends("reflected_callback", &prog, 0, None);
+}
+
+#[test]
 fn cleanup_paths_count_toward_stack_limit() {
     let prefix = "\
 struct Leaf: n uint

@@ -258,7 +258,7 @@ impl Checker<'_> {
             Ty::Float { .. } => "float", Ty::Bool => "bool", Ty::Void => "void", Ty::Str => "str",
             Ty::Bytes => "bytes", Ty::Slice { .. } => "slice", Ty::Array { .. } => "array",
             Ty::Ptr { .. } => "ptr", Ty::Opt(_) => "opt",
-            Ty::Struct(sid) if self.types.owned_invoke(sid).is_some() => "closure",
+            Ty::Struct(_) if self.types.source_record(ty).is_none() => "closure",
             Ty::Struct(sid) => if self.types.structs[sid.0 as usize].name.starts_with("__tup$") { "tuple" } else { "struct" },
             Ty::Enum(_) => "enum", Ty::Iface(_) => "iface", Ty::FnPtr { .. } => "fn",
             Ty::Closure { .. } => "closure", Ty::Error => "error",

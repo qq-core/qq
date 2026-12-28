@@ -214,6 +214,7 @@ reg_vals_fns(sm *Sema,dup const []bool) uses alloc mem io:
    idx=start+di
    if idx < dup.len&&dup[idx]: continue
    _reg_val_fn(sm,mi,idx,kb[..])
+ sm.close_decls_ready=true
  sm.sync_tables()
  for fi..sm.fns.len: validate_fn_defaults(sm,fi)
 

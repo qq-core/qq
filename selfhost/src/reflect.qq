@@ -117,38 +117,42 @@ ty_kind_str(sm *Sema, ty uint) str:
 pkg type_prop_layout(sm *Sema,ty uint,prop str,where Expr,report bool) bool uses alloc mem io:
  !(prop in "size","align","field_count") || ffi_ty.value_type(sm,ty,where.file,where.line,where.col,report)!=T_ERR
 
-eval_ty_prop_const(sm *Sema, ty uint, prop str, reflected bool=false) consts.CVal uses alloc mem:
- if ty == NO || ty == T_ERR || ty >= sm.tys.len: return consts.CVal{}
- t = sm.tys[ty]
- if !reflected && t.kind == K_ENUM && sm.var_idx(t.a, prop) != NO: return consts.CVal{}
- if prop == "type_id": return consts.CVal{ok=true ty=T_U64 val=ty}
- if prop == "size": return consts.CVal{ok=true ty=T_U64 val=sm.ty_size(ty)}
- elif prop == "align": return consts.CVal{ok=true ty=T_U64 val=sm.ty_align(ty)}
- elif prop == "name": return consts.CVal{ok=true ty=T_STR val=NO ftxt=sm.fmt_ty(ty)}
- elif prop == "kind": return consts.CVal{ok=true ty=T_STR val=NO ftxt=ty_kind_str(sm, ty)}
- elif prop == "field_count":
-  count = if t.kind == K_STRUCT && sm.source_record(ty) != NO: sm.structs[t.a].f_n else: 0
+_close_prop(sm *Sema,ty uint) consts.CVal uses alloc mem io:
+ consts.CVal{ok=true ty=T_BOOL val=if drop_plan.type_has_close(sm,ty): 1 else: 0}
+
+eval_ty_prop_const(sm *Sema,ty uint,prop str,reflected bool=false) consts.CVal uses alloc mem io:
+ if ty==NO||ty==T_ERR||ty>=sm.tys.len: return consts.CVal{}
+ t=sm.tys[ty]
+ if !reflected&&t.kind==K_ENUM&&sm.var_idx(t.a,prop)!=NO: return consts.CVal{}
+ if prop=="type_id": return consts.CVal{ok=true ty=T_U64 val=ty}
+ if prop=="size": return consts.CVal{ok=true ty=T_U64 val=sm.ty_size(ty)}
+ elif prop=="align": return consts.CVal{ok=true ty=T_U64 val=sm.ty_align(ty)}
+ elif prop=="name": return consts.CVal{ok=true ty=T_STR val=NO ftxt=sm.fmt_ty(ty)}
+ elif prop=="kind": return consts.CVal{ok=true ty=T_STR val=NO ftxt=ty_kind_str(sm,ty)}
+ elif prop=="has_close"&&reflected&&sm.close_decls_ready: return _close_prop(sm,ty)
+ elif prop=="field_count":
+  count=if t.kind==K_STRUCT&&sm.source_record(ty)!=NO: sm.structs[t.a].f_n else: 0
   return consts.CVal{ok=true ty=T_U64 val=count}
- elif prop == "variant_count": return consts.CVal{ok=true ty=T_U64 val=if t.kind == K_ENUM: sm.enums[t.a].v_n else: 0}
- elif prop == "is_plain_enum": return consts.CVal{ok=true ty=T_BOOL val=if t.kind == K_ENUM && !sm.enums[t.a].is_tagged: 1 else: 0}
- elif prop == "is_signed": return consts.CVal{ok=true ty=T_BOOL val=if t.kind == K_INT && t.flag: 1 else: 0}
- elif prop == "is_pointer": return consts.CVal{ok=true ty=T_BOOL val=if t.kind == K_PTR: 1 else: 0}
- elif prop == "is_int": return consts.CVal{ok=true ty=T_BOOL val=if t.kind == K_INT: 1 else: 0}
- elif prop == "is_float": return consts.CVal{ok=true ty=T_BOOL val=if t.kind == K_FLOAT: 1 else: 0}
+ elif prop=="variant_count": return consts.CVal{ok=true ty=T_U64 val=if t.kind==K_ENUM: sm.enums[t.a].v_n else: 0}
+ elif prop=="is_plain_enum":
+  return consts.CVal{ok=true ty=T_BOOL val=if t.kind==K_ENUM&&!sm.enums[t.a].is_tagged: 1 else: 0}
+ elif prop=="is_signed": return consts.CVal{ok=true ty=T_BOOL val=if t.kind==K_INT&&t.flag: 1 else: 0}
+ elif prop=="is_pointer": return consts.CVal{ok=true ty=T_BOOL val=if t.kind==K_PTR: 1 else: 0}
+ elif prop=="is_int": return consts.CVal{ok=true ty=T_BOOL val=if t.kind==K_INT: 1 else: 0}
+ elif prop=="is_float": return consts.CVal{ok=true ty=T_BOOL val=if t.kind==K_FLOAT: 1 else: 0}
  consts.CVal{}
 
 // A concrete enum can shadow a property. A type parameter or f.type always asks for metadata.
-eval_ty_prop(fc *chk.FnCtx, ty uint, prop str, base uint, via_field bool=false) consts.CVal uses alloc mem io:
- sm = fc.sm
- if ty >= sm.tys.len || ty == T_ERR || !type_prop_layout(sm,ty,prop,sm.ctx.exprs[base],fc.report): return consts.CVal{}
- t = sm.tys[ty]
- if !via_field && t.kind == K_ENUM && sm.var_idx(t.a, prop) != NO:
-  b = sm.ctx.exprs[base]
-  if b.kind != EK_IDENT: return consts.CVal{}
-  if parse_rf_ty(b.s) == NO && mono.subst_lookup(sm, fc.sub_s, fc.sub_n, b.s) == NO: return consts.CVal{}
- if prop == "has_close":
-  return consts.CVal{ok=true ty=T_BOOL val=if drop_plan.has_close(fc, ty): 1 else: 0}
- eval_ty_prop_const(sm, ty, prop, true)
+eval_ty_prop(fc *chk.FnCtx,ty uint,prop str,base uint,via_field bool=false) consts.CVal uses alloc mem io:
+ sm=fc.sm
+ if ty>=sm.tys.len||ty==T_ERR||!type_prop_layout(sm,ty,prop,sm.ctx.exprs[base],fc.report): return consts.CVal{}
+ t=sm.tys[ty]
+ if !via_field&&t.kind==K_ENUM&&sm.var_idx(t.a,prop)!=NO:
+  b=sm.ctx.exprs[base]
+  if b.kind!=EK_IDENT: return consts.CVal{}
+  if parse_rf_ty(b.s)==NO&&mono.subst_lookup(sm,fc.sub_s,fc.sub_n,b.s)==NO: return consts.CVal{}
+ if prop=="has_close": return _close_prop(sm,ty)
+ eval_ty_prop_const(sm,ty,prop,true)
 
 is_member_list(s str) bool: s in "fields", "variants"
 

@@ -255,61 +255,65 @@ _new_helper(fc *chk.FnCtx, ty, fi, ln, col uint, calls *Vec<uint>) uint uses all
  d.h_map.set(fid, hi)
  fid
 
-_derive(fc *chk.FnCtx, ty uint, ch_pool *Vec<uint>, cs, cn uint, mat bool, fi, ln, col uint) uses alloc mem:
- sm = fc.sm; d = &sm.drops
- use calls = vec.new<uint>()
+_derive(sm *Sema,ty uint,ch_pool *Vec<uint>,cs,cn uint,fc ?*chk.FnCtx,fi,ln,col uint) uses alloc mem:
+ d=&sm.drops
+ use calls=vec.new<uint>()
  for i..cn:
-  ct = ch_pool[cs + i]
-  st = if ct < d.by_ty.len: d.by_ty[ct] else: CL_TRIVIAL
-  if st == CL_TRIVIAL: continue
-  if !mat { _set(d, ty, CL_NEEDED, NO); return }
-  if st == CL_CALL: calls.push(d.call_fn[ct])
-  else { _set(d, ty, st, NO); return }
- if calls.len == 0 { _set(d, ty, CL_TRIVIAL, NO); return }
+  ct=ch_pool[cs+i]
+  st=if ct < d.by_ty.len: d.by_ty[ct] else: CL_TRIVIAL
+  if st==CL_TRIVIAL: continue
+  if fc==none {_set(d,ty,CL_NEEDED,NO);return}
+  if st==CL_CALL: calls.push(d.call_fn[ct])
+  else {_set(d,ty,st,NO);return}
+ if calls.len==0 {_set(d,ty,CL_TRIVIAL,NO);return}
+ ctx=fc else return
  _sort_dedup(&calls)
- fid = _new_helper(fc, ty, fi, ln, col, &calls)
- _set(d, ty, CL_CALL, fid)
+ fid=_new_helper(ctx,ty,fi,ln,col,&calls)
+ _set(d,ty,CL_CALL,fid)
 
 // Resolve children before deriving the enclosing cleanup. A first visit has no span.
 struct _Visit: ty, first, count uint
 
-_resolve(fc *chk.FnCtx, ty uint, mat bool, fi, ln, col uint) byte uses alloc mem io:
- if ty == NO || ty == T_ERR: return CL_TRIVIAL
- sm = fc.sm
- if ty < sm.drops.by_ty.len { st0 = sm.drops.by_ty[ty]; if st0 != CL_UNKNOWN && (!mat || st0 != CL_NEEDED): return st0 }
- work = vec.new<_Visit>(); ch_pool = vec.new<uint>()
+_resolve(sm *Sema,ty uint,fc ?*chk.FnCtx,fi,ln,col uint) byte uses alloc mem io:
+ if ty==NO||ty==T_ERR: return CL_TRIVIAL
+ mat=fc!=none
+ if ty < sm.drops.by_ty.len {st0=sm.drops.by_ty[ty];if st0!=CL_UNKNOWN&&(!mat||st0!=CL_NEEDED): return st0}
+ work=vec.new<_Visit>();ch_pool=vec.new<uint>()
  work.push(_Visit{ty NO 0})
  while true:
-  visit = work.pop() else break
-  cur = visit.ty
-  if cur == NO: continue
-  if visit.first != NO { _derive(fc, cur, &ch_pool, visit.first, visit.count, mat, fi, ln, col); continue }
-  if cur < sm.drops.by_ty.len { st0 = sm.drops.by_ty[cur]; if st0 != CL_UNKNOWN && (!mat || st0 != CL_NEEDED): continue }
-  st, cf = _declared_close(sm, cur)
-  if st == CL_NEEDED && mat:
-   t = sm.tys[cur]; rid = if t.kind == K_STRUCT: t.a else: RECV_ENUM | t.a
-   os = sm.ctx.silent; if fc.in_fp: sm.ctx.silent = fc.old_sil
-   mf = mono.lookup_method(sm, rid, "close", vec.new<uint>(), fi, ln, col, false)
-   sm.ctx.silent = os
-   if mf == NO { st = CL_LIMIT; cf = NO } else { st = CL_CALL; cf = mf }
-  _set(&sm.drops, cur, st, cf)
-  if st == CL_TRIVIAL:
-   c0 = ch_pool.len; _push_children(sm, cur, &ch_pool); cn0 = ch_pool.len - c0
+  visit=work.pop() else break
+  cur=visit.ty
+  if cur==NO: continue
+  if visit.first!=NO {_derive(sm,cur,&ch_pool,visit.first,visit.count,fc,fi,ln,col);continue}
+  if cur < sm.drops.by_ty.len {st0=sm.drops.by_ty[cur];if st0!=CL_UNKNOWN&&(!mat||st0!=CL_NEEDED): continue}
+  st,cf=_declared_close(sm,cur)
+  if st==CL_NEEDED:
+   if ctx=fc:
+    t=sm.tys[cur];rid=if t.kind==K_STRUCT: t.a else: RECV_ENUM|t.a
+    os=sm.ctx.silent;if ctx.in_fp: sm.ctx.silent=ctx.old_sil
+    mf=mono.lookup_method(sm,rid,"close",vec.new<uint>(),fi,ln,col,false)
+    sm.ctx.silent=os
+    if mf==NO {st=CL_LIMIT;cf=NO} else {st=CL_CALL;cf=mf}
+  _set(&sm.drops,cur,st,cf)
+  if st==CL_TRIVIAL:
+   c0=ch_pool.len;_push_children(sm,cur,&ch_pool);cn0=ch_pool.len - c0
    if cn0 > 0:
     work.push(_Visit{cur c0 cn0})
     for i..cn0: work.push(_Visit{ch_pool[c0+i] NO 0})
  if ty < sm.drops.by_ty.len: sm.drops.by_ty[ty] else: CL_TRIVIAL
 
-has_close(fc *chk.FnCtx, ty uint) bool uses alloc mem io:
- _resolve(fc, ty, false, 0, 0, 0) != CL_TRIVIAL
+pkg type_has_close(sm *Sema,ty uint) bool uses alloc mem io:
+ _resolve(sm,ty,none,0,0,0)!=CL_TRIVIAL
 
-lookup_close_fn(fc *chk.FnCtx, ty, fi, ln, col uint) uint uses alloc mem io:
- st = _resolve(fc, ty, true, fi, ln, col)
- if st == CL_CALL: return fc.sm.drops.call_fn[ty]
- if st == CL_UNBOUND && fc.report:
-  err_code(fc.sm.ctx, "E116", fi, ln, col, "automatic cleanup cannot infer type arguments for 'close()'")
- elif st == CL_LIMIT:
-  mono.emit_mono_limit(fc.sm, fi, ln, col, fc.report)
+has_close(fc *chk.FnCtx,ty uint) bool uses alloc mem io: type_has_close(fc.sm,ty)
+
+lookup_close_fn(fc *chk.FnCtx,ty,fi,ln,col uint) uint uses alloc mem io:
+ st=_resolve(fc.sm,ty,fc,fi,ln,col)
+ if st==CL_CALL: return fc.sm.drops.call_fn[ty]
+ if st==CL_UNBOUND&&fc.report:
+  err_code(fc.sm.ctx,"E116",fi,ln,col,"automatic cleanup cannot infer type arguments for 'close()'")
+ elif st==CL_LIMIT:
+  mono.emit_mono_limit(fc.sm,fi,ln,col,fc.report)
  NO
 
 resolve_close(fc *chk.FnCtx, cfs *Vec<uint>, ty, fi, ln, col uint, tf bool=false) uint uses alloc mem io:

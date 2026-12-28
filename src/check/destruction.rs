@@ -27,12 +27,12 @@ impl Destructors {
 }
 
 impl Checker<'_> {
-    // A method with value arguments is unrelated. Receiver type arguments come from
-    // the concrete type, but extra method type arguments cannot be inferred here.
+    // Cleanup uses a zero-argument close with receiver type arguments from the concrete type.
     fn declared_close(&self, recv: &Ty) -> Cleanup {
         let (direct, origin, module, name) = match *recv {
             Ty::Struct(id) => {
                 let s = &self.types.structs[id.0 as usize];
+                if s.erased_signature.is_some() && s.owned_invoke.is_none() { return Cleanup::Needed; }
                 (self.method_map[id.0 as usize].get("close"), &s.generic_origin, s.module, &s.name)
             }
             Ty::Enum(id) => {
@@ -144,7 +144,7 @@ impl Checker<'_> {
     }
 
     fn resolve_cleanup(&mut self, arena: Option<&Arena>, ty: TyId, site: Option<Span>) -> Cleanup {
-        self.prepare_erased();
+        if site.is_some() { self.prepare_erased(); }
         let resolved = |known| site.is_none() || known != Cleanup::Needed;
         if let Some(&known) = self.drops.by_type.get(&ty) && resolved(known) { return known; }
         // Postorder traversal. A provisional Trivial entry breaks invalid cycles.
