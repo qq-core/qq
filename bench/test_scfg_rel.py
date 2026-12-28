@@ -25,6 +25,10 @@ back(t []uint,p *uint): if t.len>0: t[0]=*p
 keep(t []uint,p *uint) *uint: p
 pick(a,b *uint) *uint: a
 three(a,b,c *uint): *a=*b+*c
+exchange(a,b *f64):
+ t=*a
+ *a=*b
+ *b=t
 set(a *uint, b uint) uint:
  *a=b
  b
@@ -36,6 +40,11 @@ MERGE = "merge(s[..i],s[j..])"
 CHAIN = "a<=b<=c<=d<=e<=f<=g && g<=h && a!=b"
 PRESSURE = "(((i<=s.len && i!=s.len) && (j<=s.len && j!=s.len)) && ((i<=k && j<=k) && (i<k && i==j)))"
 ACCEPT = (
+    f"if s[i]>s[j]: {SWAP}",
+    "if s[i]==s[j]: return\n swap(&s[j],&s[i])",
+    f"if !(s[j]<=s[i]) && flag: {SWAP}",
+    f"if s[i]!=s[j] || i>j: {SWAP}",
+    f"if {CHAIN} && d!=e:\n  if s[i]!=s[j]: swap(&s[b],&s[e])",
     f"if i<j<s.len:\n  if s[i]>=s[j]: {SWAP}",
     f"if i<j<s.len && s[i]>s[j]: {SWAP}",
     "for i in 1..s.len:\n  if s[i]<s[0]: swap(&s[i],&s[0])",
@@ -128,6 +137,24 @@ ACCEPT = (
     "for t..j: swap(&s[t],&s[j])\n j=0",
 )
 REJECT = (
+    f"if s[i]>=s[j]: {SWAP}",
+    f"if !(s[i]<s[j]): {SWAP}",
+    f"if s[i]!=s[j] || flag: {SWAP}",
+    f"if s[i]!=s[j]:\n  j=i\n  {SWAP}",
+    "if s[i]!=s[j]: swap(&s[i],&s[i])",
+    f"if s[i]!=s[i]: {SWAP}",
+    "if s[i]!=s[j]: swap(&s[i+1],&s[j+1])",
+    "if s[i]!=s[j]: _=pick(&s[i],&s[j])",
+    f"if s[i]!=s[j]:\n  s[0]=2\n  {SWAP}",
+    f"q=&s[i]\n _=*q\n if s[i]!=s[j]: {SWAP}",
+    "if s[i]!=s[j]: front(&s[i],s[j..])",
+    f"if s[i]!=s[k]: {SWAP}",
+    f"p=&i\n _=*p\n if s[i]!=s[j]: {SWAP}",
+    f"if s[i]!=s[set(&i,j)]: {SWAP}",
+    f"t=s\n if t[i]!=s[j]: {SWAP}",
+    f"if s?[i]!=s?[j]: {SWAP}",
+    "t f64[4]\n if t[i]!=t[j]: exchange(&t[i],&t[j])",
+    "t f64[4]\n if !(t[i]<=t[j]): exchange(&t[i],&t[j])",
     f"if i<j<s.len:\n  if s[set(&i,j)]>=s[j]: {SWAP}",
     f"if i<=j<s.len:\n  if s[i]>=s[j]: {SWAP}",
     f"if i<j || s[i]>=s[j]: {SWAP}",

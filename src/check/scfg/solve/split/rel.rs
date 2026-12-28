@@ -36,6 +36,7 @@ struct Guard<'a> {
     cfg: &'a Scfg,
     st: &'a State,
     root: u64,
+    query: Option<(u64, u64)>,
     writes: [u64; 8],
     writes_len: usize,
 }
@@ -132,11 +133,24 @@ impl Guard<'_> {
         true
     }
 
-    // Comparing elements preserves a known index order without establishing one.
-    fn element(&self, id: ExprId) -> bool {
-        let Expr::Index { base, idx, .. } = *self.c.program.arena.get_expr(id).0 else { return false };
-        scalar_base(self.c, self.cfg, base, true).is_some_and(|(k, _)| k == self.root && self.unchanged(k))
-            && self.operand(idx).is_some()
+    // A pure element read can preserve an earlier guard. Only plain integer
+    // reads at stable local indices can also distinguish the queried points.
+    fn element(&self, id: ExprId) -> Option<u64> {
+        let Expr::Index { base, idx, checked } = *self.c.program.arena.get_expr(id).0 else { return None };
+        let (k, _) = scalar_base(self.c, self.cfg, base, true)?;
+        if k != self.root || !self.unchanged(k) { return None; }
+        let x = self.operand(idx)?;
+        if checked || !x.variable || !matches!(self.c.program.arena.get_expr(idx).0, Expr::Ident(_))
+            || !matches!(self.c.types.get(self.c.ty_of(id)), Ty::Int { .. }) { return Some(u64::MAX); }
+        Some(x.val)
+    }
+
+    fn pair(&self, a: u64, b: u64) -> bool {
+        if a == u64::MAX || b == u64::MAX || a == b || self.st.saturated || self.st.trust != 0 { return false; }
+        if self.query != Some((a, b)) && self.query != Some((b, a)) { return false; }
+        // The call's own address temporaries are expected. Exclude stored aliases.
+        !self.st.deps.iter().any(|d| root_only(d.place) == self.root
+            || (root_only(d.target) == self.root && root_kind(d.place) != SC_ROOT_TEMP))
     }
 
     // Every leaf must be pure, including the right operand of a short circuit.
@@ -174,7 +188,16 @@ impl Guard<'_> {
             proof.forked = true;
             return self.assume(proof, if right { rhs } else { lhs }, truth, depth - 1, right);
         }
-        if op.is_cmp() && self.element(lhs) && self.element(rhs) { return Some(()); }
+        if op.is_cmp() && let Some(a) = self.element(lhs) {
+            let b = self.element(rhs)?;
+            use BinOp::*;
+            if matches!((op, truth), (Ne | Lt | Gt, true) | (Eq | Le | Ge, false)) && self.pair(a, b) {
+                let x = proof.slot(Bound { val: a, variable: true })?;
+                let y = proof.slot(Bound { val: b, variable: true })?;
+                proof.facts.assume(x, Rel::Ne, y);
+            }
+            return Some(());
+        }
         self.compare(proof, op, lhs, rhs, truth)
     }
 
@@ -259,7 +282,9 @@ pub(super) fn prove(c: &Checked, cfg: &Scfg, st: &State, a: &Region, b: &Region)
     let mut stop = end;
     let mut proof = Proof::default();
     let mut other = proof;
-    let mut guard = Guard { c, cfg, st, root, writes: [0; 8], writes_len: 0 };
+    let query = (a.point && b.point && a.offset == 0 && b.offset == 0 && a.lo.variable && b.lo.variable)
+        .then_some((a.lo.val, b.lo.val));
+    let mut guard = Guard { c, cfg, st, root, query, writes: [0; 8], writes_len: 0 };
     // Count only guards so early exits can add unconditional jumps.
     // Each step strictly decreases stop within a window of 256 operations.
     let mut remaining = 8;

@@ -28,6 +28,7 @@ struct Guard:
  cfg const *Scfg
  st const *ScfgState
  root uint
+ first,second uint
  writes uint[8]
  writes_n uint
 
@@ -87,15 +88,26 @@ Guard._stable_limit(key,done,at uint) bool:
 Guard._stable(bound ScfgBound,edge ScfgOp,at uint) bool:
  !bound.is_var||(!st.is_addressed(bound.val)&&_stable_limit(bound.val,edge.target2,at))
 
-// The pair already identifies a built-in scalar sequence. Reading two
-// elements cannot change an index and says nothing about their order.
-Guard._element(id uint) bool:
- if id>=sm.ctx.exprs.len: return false
+// A pure element read can preserve an earlier guard. Only plain integer
+// reads at stable local indices can also distinguish the queried points.
+Guard._element(id uint) ?uint:
+ if id>=sm.ctx.exprs.len||id>=sm.einfo.len: return none
  e=sm.ctx.exprs[id]
- if e.kind!=EK_INDEX||e.a>=sm.einfo.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return false
+ if e.kind!=EK_INDEX||e.a>=sm.einfo.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return none
  b=sm.einfo[e.a]
- if b.rk!=RK_LOCAL||local_root_key(sm,cfg.fn_id,b.r1)!=root||!_unchanged(root): return false
- _operand(e.b)!=none
+ if b.rk!=RK_LOCAL||local_root_key(sm,cfg.fn_id,b.r1)!=root||!_unchanged(root): return none
+ x=_operand(e.b) else return none
+ ty=sm.einfo[id].ty
+ if e.flag||!x.is_var||sm.ctx.exprs[e.b].kind!=EK_IDENT||ty>=sm.tys.len||!sm.is_int(ty): return NO
+ x.val
+
+Guard._pair(a,b uint) bool:
+ if a==NO||b==NO||a==b||st.saturated||st.trust_depth!=0: return false
+ if !((first==a&&second==b)||(first==b&&second==a)): return false
+ // The call's own address temporaries are expected. Exclude stored aliases.
+ for d in st.deps:
+  if key_root_only(d.place)==root||(key_root_only(d.target)==root&&key_root_kind(d.place)!=SC_ROOT_TEMP): return false
+ true
 
 // Require every leaf to be pure, even on the right of a short circuit.
 Guard._assume(p *Proof, id uint, truth bool, depth uint, right bool) bool:
@@ -121,7 +133,15 @@ Guard._assume(p *Proof, id uint, truth bool, depth uint, right bool) bool:
   if p.forked: return false
   p.forked=true
   return _assume(p,if right: e.c else: e.b,truth,depth-1,right)
- if is_cmp(e.a)&&_element(e.b)&&_element(e.c): return true
+ if is_cmp(e.a):
+  if a=_element(e.b):
+   b=_element(e.c) else return false
+   op=if truth: e.a else: verify_rel.inv_bo(e.a)
+   if (op in BO_NE,BO_LT,BO_GT)&&_pair(a,b):
+    x=p._slot(ScfgBound{val=a is_var=true});y=p._slot(ScfgBound{val=b is_var=true})
+    if x==NO||y==NO: return false
+    p.facts.assume(x,R_NE,y)
+   return true
  _compare(p,e.a,e.b,e.c,truth)
 
 // Cross only a pure guard's own short-circuit joins. Each left edge
@@ -206,6 +226,7 @@ pkg prove(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b Region) bool:
  end=st.current_op-1; stop=end; block=cfg.ops[end].block
  use p=Proof{}; other=Proof{}
  g=Guard{=sm cfg st root}
+ if a.point&&b.point&&a.offset==0&&b.offset==0&&a.lo.is_var&&b.lo.is_var {g.first=a.lo.val;g.second=b.lo.val}
  // Count only guards so early exits can add unconditional jumps.
  // Each step strictly decreases stop within a window of 256 operations.
  remaining=8
