@@ -432,8 +432,7 @@ try_assign_opt(g *AGen, st Stmt, tt uint) bool uses alloc mem:
      a64_expr.emit_val(g, ae.b, 0); vr = pinned_of(g, st.c)
      if vr == 0 { si = small_imm(g.sm, st.c); if si == 0 { vr = 31 } elif si <= 0xfff { g.a.movz(17, si, 0); vr = 17 } else { _= try_emit_simple(g, st.c, 17); vr = 17 } }
      g.a.str_reg(vr, bp, 0, sz); return true
-    if g.esp < g.esp_lim && is_call_free(g.sm, g.cur_fn, st.c):
-     ir=9+g.esp;p0=g.a.pos();a64_expr.emit_val(g,ae.b,0);a64_opt3.mov_from_x0(&g.a,ir,p0);g.esp++;a64_opt5.emit_store_input(g,st.c,tt);g.esp--;g.a.str_reg(0,bp,ir,sz);return true
+    return a64_opt5.try_emit_pinned_indexed_store(g,ae.b,st.c,bp,tt,sz)
  false
 
 _is_idx_ok(g *AGen, eid uint) bool:
