@@ -1,6 +1,6 @@
 """Exercise checkpoint counters and recovery after interrupted writes."""
 
-from contextlib import closing, ExitStack
+from contextlib import closing, contextmanager, ExitStack
 import fcntl
 import os
 import struct
@@ -259,3 +259,82 @@ def interrupted_publication(fixture, progress, check, update, probe):
         writer.execute(update)
         check(reader, 2)
         return "truncate", result, image, 0
+
+
+def _put(file, data, offset=0):
+    if os.pwrite(file.fileno(), data, offset) != len(data):
+        raise ValueError("could not restore interrupted restart bytes")
+
+
+@contextmanager
+def restarted_fixture(fixture, update, check, contents, done=257, attempt=257):
+    # SQLite publishes two empty headers before clearing the old counters.
+    # Recreate that boundary with real SQLite images and a database-only reader.
+    with fixture() as (path, writer, reader, peer, source, log, index):
+        writer.execute("PRAGMA synchronous=NORMAL")
+        writer.executemany(update, [()] * 257)
+        unbackfilled = contents(source)
+        if writer.execute("PRAGMA wal_checkpoint(FULL)").fetchone() != (0, 257, 257):
+            raise ValueError("expected a fully backfilled WAL")
+        reader.execute("BEGIN")
+        check(reader, 257)
+        files = source, log, index
+        _, retained, previous = map(contents, files)
+        if writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() != (0, 0, 0):
+            raise ValueError("could not prepare a restarted index")
+        finished = contents(index)
+        if finished[:48] != finished[48:96] or any(finished[16:20]):
+            raise ValueError("expected matching empty WAL index headers")
+        _put(log, retained)
+        _put(index, struct.pack("<I", done) + previous[100:120], 96)
+        _put(index, struct.pack("<I", attempt), 128)
+        yield path, writer, reader, peer, files, unbackfilled, finished
+
+
+def _later_commit(path, base, raw, update, check, connect):
+    other = path.with_name("later.db")
+    wal = other.with_name(other.name + "-wal")
+    other.write_bytes(base)
+    wal.write_bytes(raw)
+    with closing(connect(other)) as db:
+        db.execute(update)
+        check(db, 258)
+        extended = wal.read_bytes()
+        if len(extended) <= len(raw) or not extended.startswith(raw):
+            raise ValueError("expected SQLite to append a commit in the retained generation")
+    return extended
+
+
+def restarted_index(fixture, probe, update, check, connect, contents):
+    layouts = ((257, 257), (256, 257), (0, 257), (0, 256), (0, 0))
+    for done, attempt in layouts:
+        with restarted_fixture(fixture, update, check, contents, done, attempt) as state:
+            path, writer, reader, peer, files, unbackfilled, finished = state
+            base = contents(files[0])
+            if (done, attempt) == layouts[0]:
+                # The restart metadata can agree while a committed page is missing.
+                if unbackfilled == base or len(unbackfilled) != len(base):
+                    raise ValueError("expected equal-length main images with different page bytes")
+                def unchanged(expected):
+                    before = tuple(map(contents, files))
+                    if probe(path, code=expected) != ((1, -1, -1) if expected == 0 else None):
+                        raise ValueError("unverified restart was accepted")
+                    if tuple(map(contents, files)) != before:
+                        raise ValueError("unverified restart changed the files")
+
+                raw = contents(files[1])
+                _put(files[1], _later_commit(path, unbackfilled, raw, update, check, connect))
+                unchanged(0)
+                os.ftruncate(files[1].fileno(), len(raw))
+                _put(files[0], unbackfilled)
+                unchanged(3)
+                _put(files[0], base)
+            if probe(path) != (0, 0, 0) or tuple(map(contents, files)) != (base, b"", finished):
+                raise ValueError(f"could not finish the empty WAL index with counters {(done, attempt)}")
+            check(reader, 257)
+            writer.execute(update)
+            check(reader, 257)
+            check(peer, 258)
+            reader.rollback()
+            check(reader, 258)
+    return len(layouts)

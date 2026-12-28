@@ -117,3 +117,28 @@ def retire_empty(probe, fixture, update, check, connect, contents):
 
         checkpoint_counters.recovered_index(fixture, retry, check, update, connect)
     return len(stops)
+
+
+def finish_restart(probe, fixture, update, check, contents):
+    # Keep the retained commit until the database is synced and both counters are cleared.
+    stops = ("fsync:1:fail", "pwrite:6:kill", "ftruncate:1:fail", "fsync:2:kill")
+    for spec in stops:
+        with checkpoint_counters.restarted_fixture(fixture, update, check, contents) as state:
+            path, _, reader, _, files, _, finished = state
+            base, wal, pending = map(contents, files)
+            log, index = (Path(file.name) for file in files[1:])
+            # The sixth write clears ATTEMPT after the reader marks and DONE.
+            tried = finished[:128] + pending[128:132] + finished[132:]
+            points = {"fsync:1:fail": (path, 5, wal, pending),
+                      "pwrite:6:kill": (index, 86, wal, tried),
+                      "ftruncate:1:fail": (log, 5, wal, finished),
+                      "fsync:2:kill": (log, 86, b"", finished)}
+            target, code, raw, header = points[spec]
+            probe(path, spec=spec, code=code, target=target)
+            if tuple(map(contents, files)) != (base, raw, header):
+                raise ValueError(f"restart retry left unexpected files at {spec}")
+            check(reader, 257)
+            if probe(path, fault=None) != (0, 0, 0) or tuple(map(contents, files)) != (base, b"", finished):
+                raise ValueError(f"could not finish the interrupted restart after {spec}")
+            check(reader, 257)
+    return len(stops)

@@ -95,22 +95,29 @@ _published(log,shm *fs.File,h wal.Snapshot,writer bool) Vec<byte>!ix.Err uses io
  ix.matches(h,last) else corrupt
  data
 
+enum _Retained: uncommitted restarted committed
+
 // A crash can leave the old WAL after publication of the empty index.
-// Verify any surviving commits before truncation. Return true if none remain.
-_empty(db,log *fs.File,matching_index bool=false) bool!ix.Err uses io alloc:
+// Verify any surviving commits before truncation.
+_empty(db,log *fs.File,matching_index bool=false,info ix.Info=ix.Info{}) _Retained!ix.Err uses io alloc:
  base=_base(db)?
  base.frames==0 else unsupported
+ stale=info.stale()
  n=log.size()?
- if n<=32: return true
+ if n<=32:
+  !stale else busy
+  return .uncommitted
  data=_prefix(log,n)?
  raw=data[..] as str
  // SQLite may already have rebuilt an empty index after a torn WAL restart.
- // With two different index headers, require an intact WAL before resuming.
- h=if matching_index: wal.recover(raw)? else: wal.scan(raw)?
- if h.frames==0: return true
+ // Mismatched headers and stale counters require an intact WAL.
+ h=if matching_index&&!stale: wal.recover(raw)? else: wal.scan(raw)?
+ restarted=matching_index&&info.restarted(h)
+ !stale||restarted else busy
+ if h.frames==0: return .uncommitted
  _=_pages(db,raw,h,h.frames)?
  db.sync()?
- false
+ if restarted: .restarted else: .committed
 
 _apply(db,log,shm *fs.File,info ix.Info,end uint,writer bool)!ix.Err uses io alloc:
  h=info.h
@@ -134,7 +141,7 @@ _backfill(db,log,shm *fs.File,info ix.Info,writer bool) uint!ix.Err uses io allo
  h=info.h
  // There is nothing to backfill. Modes that can retire the WAL verify
  // completed pages after locking out readers of the previous generation.
- if h.frames==info.done: return info.done
+ if h.frames<=info.done: return h.frames
  end=ix.safe(shm,h.frames)?
  if end<=info.done: return info.done
  // Slot zero readers use only the database file. A writer can restart
@@ -165,25 +172,33 @@ _resume(db,log,shm *fs.File,allowed bool) Progress!ix.Err uses io alloc:
  _truncate(log,shm,true)?
  Progress{}
 
+_retire_empty(db,log,shm *fs.File,info ix.Info)!ix.Err uses io alloc:
+ lock.take(shm,lock.RECOVER,1,true)?
+ retained=_empty(db,log,true,info)?
+ if retained==.committed: return _truncate(log,shm)?
+ if retained==.restarted: ix.finish_restart(shm,info)?
+ // Keep the two matching empty header copies intact.
+ _clear(log)?
+
 _live(db,log,shm *fs.File,mode Mode) Progress!ix.Err uses io alloc:
  blocked=false
  if mode!=.passive:
   // A busy writer still permits passive progress over the published prefix.
   lock.take(shm,lock.WRITE,1,true) !busy: blocked=true !io: fail io
- info=ix.read(shm) catch {busy: return _resume(db,log,shm,mode==.truncate&&!blocked)?}?
+ retiring=mode==.truncate&&!blocked
+ info=ix.read(shm,retiring) catch {busy: return _resume(db,log,shm,retiring)?}?
  done=_backfill(db,log,shm,info,mode!=.passive&&!blocked)?
  out=Progress{frames=info.h.frames as int done=done as int}
  if blocked||done<info.h.frames: out.busy=mode!=.passive
  elif mode==.restart||mode==.truncate:
   lock.take(shm,lock.READER+1,4,true) !busy {
+   !info.stale() else busy
    out.busy=true
    return out
   } !io: fail io
   if done>0&&done==info.done: _apply(db,log,shm,info,done,true)?
   if mode==.truncate:
-   if info.h.frames==0&&_empty(db,log,true)?:
-    // Keep the already empty index intact across interrupted WAL retirement.
-    _clear(log)?
+   if info.h.frames==0: _retire_empty(db,log,shm,info)?
    else: _truncate(log,shm)?
    return Progress{}
  out

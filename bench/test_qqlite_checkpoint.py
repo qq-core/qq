@@ -463,6 +463,8 @@ def main():
         false_progress(exe, folder)
         total = 10 + compare(exe, folder, shrink) + compare(exe, folder, spill)
         total += compare(exe, folder, counters)
+        total += checkpoint_counters.restarted_index(
+            partial(live, folder), partial(invoke, exe, mode="truncate"), UPDATE, check, connection, contents)
         recovered = empty_wal(exe, folder)
         for size in (512, 4096, 65536):
             total += compare(exe, folder, scenario, size)
@@ -475,6 +477,7 @@ def main():
             probe = partial(invoke, exe, mode="truncate", fault=fault)
             fixture = partial(live, folder)
             faults = checkpoint_faults.retire_empty(probe, fixture, UPDATE, check, connection, contents)
+            faults += checkpoint_faults.finish_restart(probe, fixture, UPDATE, check, contents)
             faults += checkpoint_faults.offline(probe, folder)
             faults += checkpoint_faults.live(probe, fixture, UPDATE, check, contents)
             for action in ("kill", "tear"):

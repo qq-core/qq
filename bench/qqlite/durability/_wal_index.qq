@@ -15,7 +15,9 @@ pkg const ATTEMPT=128
 
 pkg struct Info:
  h wal.Snapshot
- done uint
+ done,attempt uint
+
+pkg Info.stale() bool: h.frames==0&&(done!=0||attempt!=0)
 
 _intact(header str) bool:
  a,b=wal.checksum(header[..40])
@@ -39,7 +41,7 @@ pkg interrupted(f *fs.File) bool!io uses io:
   if b[i+1..]==a[i+1..]: return _intact(a)
  false
 
-_decode(raw str) Info!Err:
+_decode(raw str,retiring bool=false) Info!Err:
  raw.len>=136 else corrupt
  raw[..48]==raw[48..96] else busy
  // The first opener may still be reconstructing an empty index.
@@ -56,26 +58,40 @@ _decode(raw str) Info!Err:
   frames<=((1<<30)-32)/(size+24) else toolarge
  done=bytes.read_u32_le(raw,DONE)
  tried=bytes.read_u32_le(raw,ATTEMPT)
- // On restart SQLite publishes mxFrame=0 before clearing the old nBackfill.
- if frames==0&&(done!=0||tried!=0): fail busy
- // ATTEMPT is a hint for SQLite snapshot validation. Checkpoint progress
- // uses DONE and verifies the skipped pages before writing or retiring the WAL.
- done<=frames&&bytes.read_u32_le(raw,_MARK)==0 else corrupt
+ // Only TRUNCATE with the writer lock can inspect an unfinished restart.
+ if frames==0:
+  retiring||done==0&&tried==0 else busy
+ else: done<=frames else corrupt
+ bytes.read_u32_le(raw,_MARK)==0 else corrupt
  h=wal.Snapshot{=size =frames =pages big=raw[13]!=0
   s1=bytes.read_u32_le(raw,24) s2=bytes.read_u32_le(raw,28)
   salt1=bytes.read_u32_be(raw,32) salt2=bytes.read_u32_be(raw,36)}
- Info{h done}
+ Info{h done attempt=tried}
 
-pkg read(f *fs.File) Info!Err uses io:
+pkg read(f *fs.File,retiring bool=false) Info!Err uses io:
  raw byte[136]
  f.pread_exact(raw[..],0) !read: fail io !eof: fail busy
- _decode(raw)?
+ _decode(raw,retiring)?
 
 pkg same(a,b wal.Snapshot) bool:
  a.size==b.size&&a.salt1==b.salt1&&a.salt2==b.salt2&&a.big==b.big
 
 pkg matches(a,b wal.Snapshot) bool:
  same(a,b)&&a.frames==b.frames&&a.pages==b.pages&&a.s1==b.s1&&a.s2==b.s2
+
+// A short little-endian counter write may have cleared only its low bytes.
+_clearing(value,old uint) bool:
+ if value==0: return true
+ for i in 0..4:
+  shift=8*i
+  if value==((old>>shift)<<shift): return true
+ false
+
+// SQLite retains the page geometry and last commit checksum across a restart.
+pkg Info.restarted(old wal.Snapshot) bool:
+ (h.frames==0&&old.frames>0&&h.size==old.size&&h.pages==old.pages&&h.big==old.big&&
+ h.s1==old.s1&&h.s2==old.s2&&h.salt1==((old.salt1+1)&_UNUSED)&&
+ ((attempt==old.frames&&_clearing(done,old.frames))||(done==0&&_clearing(attempt,old.frames))))
 
 pkg put(f *fs.File,off,value uint)!io uses io:
  data byte[4]
@@ -123,9 +139,18 @@ pkg reset(f *fs.File,retry bool)!io|busy uses io:
 _publish(f *fs.File,raw str)!io uses io:
  put(f,DONE,0)?
  put(f,ATTEMPT,0)?
+ _reset_marks(f)?
+ f.pwrite_all(raw,0) !write: fail io
+
+_reset_marks(f *fs.File)!io uses io:
  put(f,_MARK+4,0)?
  for i in 2..5: put(f,_MARK+4*i,_UNUSED)?
- f.pwrite_all(raw,0) !write: fail io
+
+// Make the reader marks safe before counters can both appear cleared.
+pkg finish_restart(f *fs.File,info Info)!io uses io:
+ _reset_marks(f)?
+ if info.done!=0: put(f,DONE,0)?
+ if info.attempt!=0: put(f,ATTEMPT,0)?
 
 // Captured from a SQLite 3.55.0 WAL with one committed frame and 64 KiB pages.
 // The salts retain disk byte order, but the frame checksum is native.
