@@ -311,11 +311,67 @@ Follow the three borrows in order.
 
 If you need the value as it was before a push, copying a number with `first=seats[0]` also works. If you save an index to look it up again, check that it still identifies the item you meant. Removing an earlier element can change that.
 
+## Read a hold or take it
+
+In [Listing 1.4a](optionals-and-errors.md#keep-zero), you used `if` to read an optional byte. You could copy that byte. What happens when the optional contains [a hold on a seat](ownership-and-cleanup.md#watch-cleanup-happen)?
+
+Our booking desk can hold one seat at a time. Let's print the seat number. This time we'll have `close` print `released` so we can tell when the seat becomes available again.
+
+```qq expect-error: E123
+struct Hold: seat str
+
+Hold.close() uses io: puts("released")
+
+struct Desk: hold ?Hold
+
+main() uses io:
+ desk=Desk{Hold{"1A"}}
+ if h=desk.hold: puts(h.seat)
+```
+
+*Listing 2.2l. Try to read a hold directly from a field*
+
+```text
+main.qq:9:7: error[E123]: cannot move this owning optional. For read-only access, bind a const pointer to the record ('p const *Record'), then use 'if value = p.field:'
+```
+
+Notice where the compiler points on line 9. The body only reads the seat number, but `if h=desk.hold` asks to move the hold out of a field. The desk still has to clean up that field. If we take the hold, we need to leave something in its place.
+
+Let's look up the seat first and then take the hold from the desk. Which word will you see first, `released` or `empty`?
+
+```qq run
+import std/opt
+
+struct Hold: seat str
+
+Hold.close() uses io: puts("released")
+
+struct Desk: hold ?Hold
+
+main() uses io:
+ desk=Desk{Hold{"1A"}}
+ r const *Desk=&desk
+ if h=r.hold: puts(h.seat)
+ if mine=opt.take(&desk.hold): puts(mine.seat)
+ if desk.hold==none: puts("empty")
+ else: puts("held")
+```
+
+*Listing 2.2m. Borrow the hold, then take it and leave the field empty*
+
+You'll see `1A`, `1A`, `released` and `empty`. Let's follow the two bindings.
+
+1. On line 12, `if h=r.hold` borrows the hold through `r`, a read-only pointer to the desk. We print `h.seat`. The desk still owns the hold when the body ends.
+2. We've finished reading through `r`, so on line 13 we can give `opt.take` a writable pointer to the field. It leaves `none` there and returns the old optional. This time `mine` owns the hold. We print the seat again and `mine` closes at the end of the `if` body.
+
+Try replacing just `opt.take(&desk.hold)` with `r.hold`. You still see `1A` twice. Now the last two lines are `held` and `released`. Both reads leave the hold with the desk, which releases it when `main` returns.
+
 ## Rules
 
 - Use `const *T` for a read and `*T` when you also need to write. For a sequence, use `const []T` or `[]T`.
 - Finish using views before an operation that might invalidate them. Borrow again afterwards if you need the new data.
 - Give a call separate fields or adjacent ranges when it needs to write through one of several arguments.
+- To read an owning optional field, use `if` through a `const` pointer to the record. To take the value and leave `none`, use `opt.take` from `std/opt`.
 
 ## Summary
 
