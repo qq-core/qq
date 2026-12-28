@@ -34,6 +34,6 @@ Use `qq check --warn-leaks --dead FILE`, `qq test -t interp --strict-borrows FIL
 
 ## More
 
-Version 0.8.23 added `qq dap` Linux debugging and VS Code F5/Debug Test, owned error payloads and fallible callbacks, `std/net_udp`, `qq profile` save/report/compare, direct ARM64 macOS scalar and Linux x64 floating-point callbacks, `qq find` struct fields, `qq guide` parser lookups and LSP test symbols. See the [release notes](https://github.com/qq-core/qq/releases/tag/v0.8.23).
+Run `qq help dap` to check for the [debug adapter](docs/debugging.md) before using F5 or Debug Test in VS Code. On x86-64 or ARM64 Linux, use `qq profile` to [save a run and compare two builds](bench/qq_profile/README.md). See the [release notes](https://github.com/qq-core/qq/releases/tag/v0.8.23).
 
 [Cheatsheet](ai.txt) covers syntax and effects. [Skill](skills/qq/SKILL.md) covers editing and testing. [Language rules](SPEC.md) and [module stability](STABILITY.md) describe current contracts.

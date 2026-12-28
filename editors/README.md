@@ -16,7 +16,7 @@ In VS Code, Seti shows the qq mark on `.qq` files. Choose **qq File Icons** to m
 
 We tested the VSIX on Linux with VS Code 1.151.1, Cursor 3.36.4 and Devin Desktop 3.18.13, the [Windsurf download](https://windsurf.com/download).
 
-Debugger support starts in qq 0.8.23. On 0.8.21, update both the compiler and the VSIX to use F5.
+For F5 in VS Code, use the compiler and VSIX from the same release. If you use qq 0.8.21, update both.
 
 ## Debug a program
 

@@ -39,7 +39,7 @@ This document defines the stability tiers, machine-readable JSON schemas, persis
 | `qqc check --jsonl` legacy stream & compiler-specific diagnostic `fix`/`level` fields | `Evolving` | `bench/fix_edits.py` |
 | `qq lsp`, module and single-symbol `qq doc`, `qq audit --json`, `qq sym --json`, human text layouts | `Evolving` | `bench/lsp_session.py`, `bench/test_doc_html.py`, `bench/repro_check.py` |
 | Incremental LSP document sync, inlay hints, and workspace symbols | `Evolving` | `bench/test_lsp_incremental.py`, `bench/lsp_session.py` |
-| Implicit cleanup effect checking | `Evolving` | `bench/test_scfg_drop_effects.py`, `bench/safety_matrix.py` |
+| Implicit cleanup effect checking | `Evolving` | `bench/safety_matrix.py -k effect_nested_cleanup -k array_projection_close_effect` |
 | `-g` / `--debug` output and trap frames | `Evolving` | `bench/test_debuginfo.py`, `bench/test_a64_traps.py`, `bench/test_c11_traps.py` |
 | `x86_64-windows` execution, `aarch64-raw`/`x86_64-raw`, SMT `.smt2` export format | `Experimental` | `bench/x64_runtime.py`, `bench/validate_bins.py` |
 
