@@ -380,8 +380,12 @@ _desugar(fc *chk.FnCtx, sid uint, via_iter bool) uses alloc mem io:
  _wrap(sm,sid,bs,ctx.ids.len-bs)
 
 check_for_iter(fc *chk.FnCtx, sid, tail_exp uint) uint uses alloc mem io:
- sm = fc.sm; ctx = sm.ctx; st = ctx.stmts[sid]; before = ctx.errs
- it = cexpr.check_expr(fc, st.a, NO)
+ before=fc.sm.ctx.errs
+ source=fc.sm.ctx.stmts[sid].a
+ it=cexpr.check_expr(fc,source,NO)
+ sm=fc.sm
+ ctx=sm.ctx
+ st=ctx.stmts[sid]
  et = sm.vec_buf_elem(it)
  if et == NO && !sm.is_ptr(it): et = sm.elem_ty(it)
  if et != NO:
