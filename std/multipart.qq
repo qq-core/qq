@@ -100,11 +100,11 @@ _delim(s,b str,n uint) ?str!badmultipart:
 /// No preamble or epilogue.
 /// A missing Content-Type fails with `badmultipart`.
 reader(body str,content_type ?str) Reader!badmultipart:
- ct=content_type else badmultipart
- p=_params(ct,"multipart/form-data") else badmultipart
- b=p.boundary else badmultipart
- n=_boundary_len(b) else badmultipart
- rest=_delim(body,b,n)? else badmultipart
+ let ct=content_type else: fail badmultipart
+ let p=_params(ct,"multipart/form-data") else: fail badmultipart
+ let b=p.boundary else: fail badmultipart
+ let n=_boundary_len(b) else: fail badmultipart
+ let rest=_delim(body,b,n)? else: fail badmultipart
  Reader{_body=body _pos=body.len-rest.len _boundary=b _decoded_len=n}
 
 _headers(s str,part *Part) ?uint:
@@ -143,7 +143,7 @@ Reader.next() ?Part!badmultipart:
  s=_body[_pos..]
  if s.len==0: return none
  part=Part{}
- start=_headers(s,&part) else badmultipart
+ let start=_headers(s,&part) else: fail badmultipart
  i=start
  // The CRLF after the headers can belong to an immediate delimiter.
  if i<s.len&&s[i]=='-':
