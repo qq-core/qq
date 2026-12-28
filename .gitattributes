@@ -1,0 +1,7 @@
+# Keep release inputs identical across Git checkouts.
+/editors/** text=auto eol=lf
+/LICENSE text eol=lf
+/selfhost/src/builtin_names.qq text eol=lf
+/selfhost/src/lex.qq text eol=lf
+/selfhost/src/tok.qq text eol=lf
+/selfhost/src/tys.qq text eol=lf
