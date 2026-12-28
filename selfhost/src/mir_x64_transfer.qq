@@ -2,7 +2,7 @@
 /// Calls with continuations preserve their nonvolatile homes.
 import mir/mir_transfer;import mir/mir_sequence;import x64_asm.*;import mir_bridge: Body
 
-import ast;import mir/mir_alloc;import mir/mir_locations;import mir/mir_x64;import mir/mir_ir: ABSENT
+import ast;import mir/mir_alloc;import mir/mir_locations;import mir/mir_x64;import mir/mir_ir: ABSENT,LIT
 
 struct Out: core mir_x64.Emit,kept uint
 Out.close() uses alloc: core.close()
@@ -58,6 +58,12 @@ Out.finish(fid,size uint) ?Body uses alloc:
 _stack_off(i uint) int: ((i-5)*8) as int
 _stack_reg(i uint) uint: if i<6: x64_rt_linux.arg_reg(false,i) else: R11
 
+// A literal can reuse an incoming home after its argument is dead.
+Out.stack_literal(dst,n uint) uses alloc:
+ if dst<6 {core.literal(_stack_reg(dst),n);return}
+ core.literal(R10,n)
+ core.a.store(RSP,_stack_off(dst),R10,8)
+
 // R11 holds the allocator's cycle cell. Stack-to-stack moves use R10.
 Out.stack_copy(mv mir_alloc.Move,incoming uint) uses alloc:
  from_stack=mv.src>=6&&mv.src<incoming
@@ -69,17 +75,19 @@ Out.stack_copy(mv mir_alloc.Move,incoming uint) uses alloc:
  elif to_stack: core.a.store(RSP,_stack_off(mv.dst),_stack_reg(mv.src),8)
  else: core.copy(_stack_reg(mv.dst),_stack_reg(mv.src))
 
-// The callee must fit above the original return address. With only
-// parameters in the first block, the plan has a single edge to emit.
+// The callee must fit above the original return address. Emit only
+// literal assignments and the copies planned for the single edge.
 _stack(sm const *tys.Sema,fid,size,target uint) ?Body uses alloc:
  use m=mir_bridge_tail.lower(sm,fid,target,64) else return none
  b=m.blocks[0]
  n=b.params
- if n<=6||b.end!=n||m.blocks[1].params>n: return none
+ if n<=6||m.blocks[1].params>n: return none
+ for i in n..b.end: if m.code[i].op!=LIT: return none
  use p=mir_alloc.allocate(&m,n,transfer=true) else return none
  if p.regs!=n||p.slots!=0||!mir_locations.valid(&m,&p,transfer=true): return none
  if !mir_bridge_tail.matches(sm,&m,target,fid): return none
  use out=Out{}
+ for i in n..b.end: out.stack_literal(p.steps[i].dst,m.code[i].x)
  for mv in p.moves: out.stack_copy(mv,n)
  out.transfer(target)
  out.finish(fid,size)
