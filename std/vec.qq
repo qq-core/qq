@@ -124,6 +124,7 @@ Vec<T>.ref_mut(i uint) *T:
  if T.size==0&&i<len: return trust { &len as *T}
  &self[i]
 /// Copy non-owning element `i`, asserting `i<len`. Use `at(i)` to borrow an owner.
+/// For non-owning elements, optional indexing with `v?[i]` returns a copy or `none` if `i` is out of bounds.
 Vec<T>.get(i uint) T:
  if T.has_close: comptime_error("Vec.get cannot copy an owning element. Use 'ref(i)' to borrow or 'at(i)' for an optional borrow")
  assert(i<len)
