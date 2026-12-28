@@ -10,6 +10,7 @@ import tempfile
 
 from direct_host import direct_runner
 from mir_programs import build_driver, exercise, programs
+from mir_wasm_exports import check as check_wasm_exports
 from test_shared_mir import DATA, MASK, ROOT, SOURCE, expected, run
 from test_verify_programs import source_facts, verify as verify_program
 from verify_output import PROBE_QQ, parse_elf64_text, text_entry_word
@@ -350,6 +351,8 @@ def main():
         facts = {}
         for mode in ("wasi", "wasm"):
             complete(tmp, args.qq.resolve(), verifier, args.wasmtime, driver, mode, facts)
+        check_wasm_exports(tmp, args.qq.resolve(), driver,
+                           lambda target, path, count: verify(verifier, target, path, count), args.wasmtime)
 
 
 if __name__ == "__main__":

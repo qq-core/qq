@@ -14,7 +14,7 @@ DRIVER = """import ast;import load;import chk;import err_runtime;import drop_emi
 import cgen;import wasm_gen;import std/vec
 
 main() int uses io alloc mem:
- if os.argc()!=5: return 2
+ if os.argc()<5: return 2
  use ctx=ast.ctx_new()
  use files=vec.new<str>()
  files.push(os.argv(1))
@@ -26,6 +26,7 @@ main() int uses io alloc mem:
  mir ?*uint=if os.argv(3)=="mir": &count else: none
  if os.argv(2) in "wasm","wasi":
   use names=vec.new<str>()
+  for i in 5..os.argc(): names.push(os.argv(i))
   use out=wasm_gen.emit_wasm_ex(&sm,sm.main_fn,true,false,false,false,names,os.argv(2)=="wasi",mir=mir)
   if !out.ok {io.eprintln(out.err);return 1}
   fs.write_all(os.argv(4),out.data.as_str()) !_: return 2
