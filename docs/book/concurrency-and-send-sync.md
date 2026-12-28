@@ -246,7 +246,11 @@ The protected value must be `Send`. A lock lets you share a `Send` value that la
 
 A data race occurs when different threads access the same memory without synchronisation and at least one writes. The lock prevents that here. There's still a way to get the booking wrong. Imagine calling `left.get()` and later `left.set(0)`. Each call takes the lock separately. Both desks could read `1` before either writes `0`. To sell just one ticket you need the check and the update under the same guard.
 
-Try starting with two seats by changing the argument to `par.shared_lock<uint>(2)`. You should see `sold` twice and then `0`. The two workers can now both succeed, but only one of them can change the count at a time.
+Try Listing 2.5g with two seats. Set `left=par.shared_lock<uint>(2)`. Can the second desk sell its seat before the first desk prints `sold`?
+
+Yes. The guard closes when `reserve` returns. The desks still take turns selling seats, but they can print at the same time. On x86-64 Linux, run `qq run -t x86_64-linux main.qq` a few times. You might see `soldsold` on one line followed by a blank line. Both calls to `puts` can write the word before either writes its newline.
+
+Why does `0` still come last? `group.wait()` waits for both workers to finish printing. If you need one line per sale, [give one worker the job of printing](#pass-tickets-down-a-channel).
 
 What if the first worker starts and the second fails to start? The `?` would return early, before `group.wait()`. Closing the scope joins any workers still running. A scope still requires `Send` arguments.
 
