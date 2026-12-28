@@ -1,14 +1,23 @@
 /// Publish staged source bytes with the requested mode where supported.
 import pool.*
 
-_open_stage(path str,resolve_parent bool) fs.AtomicFile!open|io uses io alloc mem:
+_resolve_output_parent(path str) str.Buf!open uses io alloc:
+ if !fs.dir_ops_supported(): fail open
+ name=path_base(path)
+ if name.len==0||name in ".","..": fail open
+ // Resolve the parent for a named CLI output and keep the final path component.
+ dir=fs.real_path(str.path_dir(path)) !io: fail open
+ if dir.len==0 {dir.close();fail open}
+ if dir.as_str()[dir.len-1]!='/': dir.push_byte('/')
+ dir.push(name)
+ dir
+
+_open_stage(path str,resolve_parent bool) fs.AtomicFile!open|io uses io alloc:
  stage=fs.atomic_file(path) !open {
-  // Resolve only the parent when an existing symlink or dot-dot blocks the descriptor walk.
-  if !resolve_parent||!fs.dir_ops_supported(): fail open
-  use sp=pool_new()
-  dir=pkg_cache.canon(&sp,str.path_dir(path))
-  if dir.len==0: fail open
-  return fs.atomic_file(pkg_cache.join_raw(&sp,dir,path_base(path)))?
+  if !resolve_parent: fail open
+  use resolved=_resolve_output_parent(path)?
+  if resolved.as_str()==path: fail open
+  return fs.atomic_file(resolved.as_str())?
  } !io: fail io
  stage
 
@@ -17,3 +26,10 @@ pkg publish(path,data str,mode uint,resolve_parent bool=false)!open|write|io use
  stage.write_all(data)?
  stage.set_mode(mode) !unsupported {} !io: fail io
  stage.commit()?
+
+pkg publish_output(path,data str,mode uint,exec_bit bool)!open|write|io uses io alloc:
+ fs.write_atomic_ex(path,data,mode,exec_bit,true) !open {
+  use resolved=_resolve_output_parent(path)?
+  if resolved.as_str()==path: fail open
+  return fs.write_atomic_ex(resolved.as_str(),data,mode,exec_bit,true)?
+ } !write: fail write !io: fail io
