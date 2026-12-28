@@ -2,6 +2,7 @@
 """Observe the poll budgets for idle UDP receives with and without cancellation."""
 
 import argparse
+from contextlib import contextmanager, suppress
 import os
 import platform
 from pathlib import Path
@@ -17,6 +18,8 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "tests" / "qq" / "net_udp_cancel_linux.qq"
+MODES = ("cancel", "deadline")
+READY = re.compile(rb"wait (\d{1,5}) (\d{1,5})\n")
 
 
 def observe_poll(child):
@@ -32,7 +35,7 @@ def observe_poll(child):
                     data[event.data].extend(chunk)
                 else:
                     s.unregister(event.fileobj)
-            marker = re.fullmatch(rb"wait (\d+) (\d+)\n", data["out"])
+            marker = READY.fullmatch(data["out"])
             if marker:
                 port, control = marker.groups()
                 # Match the endpoint because the interpreters have their own descriptor tables.
@@ -50,37 +53,86 @@ def requested_ns(args, trace):
     raise AssertionError(f"UDP poll did not report a finite budget\n{trace[-4000:]!r}")
 
 
-def exercise(command, modes=("cancel", "deadline"), *, check_budget=True):
-    for mode in modes:
-        with subprocess.Popen(
-            ["strace", "-f", "-qq", "-yy", "-e", "trace=poll,ppoll", *command, mode],
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            cwd=ROOT, start_new_session=True,
-        ) as child:
-            try:
-                port, control, pattern, initial = observe_poll(child)
-                if mode == "cancel":
-                    if not control or control == port:
-                        raise AssertionError(f"Unexpected UDP cancellation port {control}")
-                    target, payload = control, b"c"
-                else:
-                    if control:
-                        raise AssertionError(f"Unexpected UDP cancellation port {control}")
-                    target, payload = port, b"ok"
-                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
-                    peer.sendto(payload, ("127.0.0.1", target))
-                out, trace = child.communicate(timeout=5)
-                if child.returncode or out:
-                    raise AssertionError(f"UDP {mode} exited {child.returncode}\n{out!r}\n{trace[-4000:]!r}")
-                if mode == "deadline" or check_budget:
-                    wait_ns = requested_ns(pattern, initial + trace)
-                    lo, hi = (0, 10_000_000) if mode == "cancel" else (10_000_000, 30_000_000_000)
-                    if not lo < wait_ns <= hi:
-                        raise AssertionError(f"UDP {mode} requested {wait_ns} ns, expected ({lo}, {hi}]")
-            finally:
-                if child.poll() is None:
+@contextmanager
+def running(command, cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE):
+    with subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                          start_new_session=os.name == "posix") as child:
+        try:
+            yield child
+        except BaseException:
+            if os.name == "posix":
+                with suppress(ProcessLookupError):
                     os.killpg(child.pid, signal.SIGKILL)
-                    child.wait()
+            else:
+                child.kill()
+            raise
+
+
+def reply(mode, port, control):
+    if not 0 < port <= 65535 or not 0 <= control <= 65535:
+        raise AssertionError(f"Invalid UDP ports {port}, {control}")
+    if mode == "cancel":
+        if not control or control == port:
+            raise AssertionError(f"Unexpected UDP cancellation port {control}")
+        target, payload = control, b"c"
+    else:
+        if control:
+            raise AssertionError(f"Unexpected UDP cancellation port {control}")
+        target, payload = port, b"ok"
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as peer:
+        peer.sendto(payload, ("127.0.0.1", target))
+
+
+def wait_marker(child, out):
+    # Files support partial reads on hosts where selectors cannot watch pipes.
+    end = time.monotonic() + 10
+    with out.open("rb") as reader:
+        line = b""
+        while len(line) < 64 and b"\n" not in line:
+            chunk = reader.read(64 - len(line))
+            if chunk:
+                line += chunk
+            elif child.poll() is not None:
+                break
+            elif time.monotonic() >= end:
+                raise TimeoutError(f"No UDP ready marker, got {line!r}")
+            else:
+                time.sleep(0.01)
+    return READY.fullmatch(line)
+
+
+def exercise_program(command, folder):
+    out, err = folder / "udp.out", folder / "udp.err"
+    for mode in MODES:
+        with out.open("wb") as stdout, err.open("wb") as stderr, \
+                running([*command, mode], folder, stdout, stderr) as child:
+            marker = wait_marker(child, out)
+            sent = marker and child.poll() is None
+            if sent:
+                reply(mode, int(marker[1]), int(marker[2]))
+                child.wait(timeout=5)
+            with out.open("rb") as result, err.open("rb") as log:
+                line = result.read(64)
+                log.seek(max(0, err.stat().st_size - 4000))
+                detail = log.read(4000)
+            if not sent or child.returncode or line != marker[0] or detail:
+                raise AssertionError(f"UDP {mode} exit {child.returncode}\n{line!r}\n{detail!r}")
+
+
+def exercise(command, modes=MODES, *, check_budget=True):
+    for mode in modes:
+        trace_command = ["strace", "-f", "-qq", "-yy", "-e", "trace=poll,ppoll", *command, mode]
+        with running(trace_command, ROOT) as child:
+            port, control, pattern, initial = observe_poll(child)
+            reply(mode, port, control)
+            out, trace = child.communicate(timeout=5)
+            if child.returncode or out:
+                raise AssertionError(f"UDP {mode} exited {child.returncode}\n{out!r}\n{trace[-4000:]!r}")
+            if mode == "deadline" or check_budget:
+                wait_ns = requested_ns(pattern, initial + trace)
+                lo, hi = (0, 10_000_000) if mode == "cancel" else (10_000_000, 30_000_000_000)
+                if not lo < wait_ns <= hi:
+                    raise AssertionError(f"UDP {mode} requested {wait_ns} ns, expected ({lo}, {hi}]")
 
 
 def main():

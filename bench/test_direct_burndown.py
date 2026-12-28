@@ -447,7 +447,8 @@ def smoke(qq, work):
     # The Linux CI job must exercise both an inline driver and a verified executable.
     args = argparse.Namespace(bin=qq.resolve(), target=["x86_64-linux"], std=tracker.ROOT / "std", wine=None,
                               suite=["tests"], dev=False,
-                              filter=["drop_live_cleanup_order.qq", "numeric_runtime_edges.qq", "fs_range_lock.qq"])
+                              filter=["drop_live_cleanup_order.qq", "numeric_runtime_edges.qq", "fs_range_lock.qq",
+                                      "net_udp_cancel_linux.qq"])
     result = tracker.analyze(args)
     if not (not result["gaps"] and not result["blocked"]):
         raise AssertionError(result)
@@ -463,7 +464,7 @@ def smoke(qq, work):
         raise AssertionError(unit)
     if result["counts"] != {
         "x86_64-linux/" + key: {"passed": count, "total": count}
-        for key, count in (("tests", 1), ("test program builds", 2), ("test program runs", 2))
+        for key, count in (("tests", 1), ("test program builds", 3), ("test program runs", 3))
     }:
         raise AssertionError(result)
 

@@ -63,6 +63,9 @@ def exercise(source, target, command, folder):
     if name in REACTOR_SIGNALS:
         import test_reactor
         return test_reactor.exercise(command, name)
+    if name == "net_udp_cancel_linux":
+        from test_udp_cancel import exercise_program
+        return exercise_program(command, folder)
     if name == numeric.SOURCE.stem:
         return numeric.compare(command, name, numeric.EXPECTED)
     if name == numeric.FUZZ_SOURCE.stem:
