@@ -82,7 +82,7 @@ can_inline_c(g *CGen, eid uint) bool:
   op = trust { sm.ctx.exprs.ptr[eid].a }; eb = trust { sm.ctx.exprs.ptr[eid].b }; ec = trust { sm.ctx.exprs.ptr[eid].c }
   // A checked division with a source location needs its own C statement.
   if g.has_lines()&&op in BO_DIV,BO_REM: return false
-  if op == BO_LAND || op == BO_LOR: return can_inline_c(g, eb) && can_inline_c(g, ec)
+  if op in BO_LAND,BO_LOR: return g.coverage==none&&can_inline_c(g,eb)&&can_inline_c(g,ec)
   return can_inline_c(g, eb) && can_inline_c(g, ec) && (trust { sm.ctx.exprs.ptr[eb].kind } <= EK_NONE || is_pure_expr(g, ec))
  if k == EK_FIELD:
   if rk == RK_SLICE_LEN: return trust { sm.einfo.ptr[eid].r1 } != NO || can_inline_c(g, trust { sm.ctx.exprs.ptr[eid].a })

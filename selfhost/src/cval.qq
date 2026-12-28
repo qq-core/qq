@@ -277,7 +277,7 @@ _emit_expr(g *CGen,eid uint,wrap bool) uses alloc mem:
    w_tm(g, tm); w(g, ".d["); wu(g, i); w(g, "]="); eb_flush(g, m); w(g, ";\n")
   if g.clean.len>cb: drop_array.finish(g.sm,eid,&g.clean,cb)
   emit_expr_acts(g,eid);ew_tm(g,tm);return
- if k == EK_IF && ei.ty != T_VOID:
+ if k==EK_IF&&ei.ty!=T_VOID&&g.coverage==none:
   d = g.sm.ctx.ifs[ex.a]
   if !d.has_bind && d.el_n == 0 && d.th_n == 1 && d.eb_n == 1 && _is_scalar_ty(g, ei.ty):
    ts = g.sm.ctx.stmts[g.sm.ctx.ids[d.th_s]]; es = g.sm.ctx.stmts[g.sm.ctx.ids[d.eb_s]]
@@ -290,7 +290,7 @@ _emit_expr(g *CGen,eid uint,wrap bool) uses alloc mem:
   ii = g.sm.einfo[ex.a]
   if rk == RK_OPT_TRY:
    m = g.eb.len; emit_expr(g, ex.a); ot = next_tmp(g)
-   w(g, cty(g, ei.r1)); wb(g, ' '); w_tm(g, ot); wb(g, '='); eb_flush(g, m); w(g, ";\nif(!"); w_tm(g, ot); w(g, ".ok){\n")
+   w(g,cty(g,ei.r1));wb(g,' ');w_tm(g,ot);wb(g,'=');eb_flush(g,m);w(g,";\nif(!");cov_emit.temp(g,ex.a,ot,ei.r1);w(g,"){\n")
    cbody.emit_opt_none_ret(g); w(g, "}\n"); emit_expr_acts(g, eid)
    if ei.ty != T_VOID:
     if g.sm.ty_size(ei.ty) == 0 { ew(g, "(("); ew(g, cty(g, ei.ty)); ew(g, "){0})") }
@@ -302,7 +302,7 @@ _emit_expr(g *CGen,eid uint,wrap bool) uses alloc mem:
   cbody.emit_fail_rt(g,rt,ex.file,ex.line);w(g,"}\n");emit_expr_acts(g,eid)
   if ii.ty != T_VOID { ew_tm(g, rt); ew(g, ".v") }
   return
- if k == EK_CATCH { ccatch.emit(g,eid,ex,ei); return }
+ if k==EK_CATCH {ccatch.emit(g,eid,ex,ei);return}
  if k == EK_COALESCE { cgen_opt.emit_coalesce(g, ex.a, ex.b, ei.ty); return }
  ewb(g, '0')
 
@@ -318,13 +318,13 @@ _is_pure_rhs(g *CGen, eid uint) bool:
 _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
  if op == BO_OR && g.release && cgen_load.emit(g, eid, eb, ec, ty): return
  if op == BO_LAND || op == BO_LOR:
-  if op == BO_LOR && copt.try_field_order(g, eid): return
-  if can_inline_c(g, ec):
+  if g.coverage==none&&op==BO_LOR&&copt.try_field_order(g,eid): return
+  if g.coverage==none&&can_inline_c(g,ec):
    ew(g, "(("); emit_truthy(g, eb); ew(g, if op == BO_LAND: ")&&(" else: ")||("); emit_truthy(g, ec); ew(g, "))"); return
   tm = next_tmp(g)
   w(g, "bool "); w_tm(g, tm); w(g, if op == BO_LAND: "=false;\n{\n" else: "=true;\n{\n")
   ml = g.eb.len; if op == BO_LAND: emit_cond(g, eb) else: emit_truthy(g, eb)
-  w(g, if op == BO_LAND: "if(" else: "if(!("); eb_flush(g, ml); w(g, if op == BO_LAND: "){\n" else: ")){\n")
+  w(g,if op==BO_LAND: "if(" else: "if(!(");cov_emit.flush(g,eb,ml);w(g,if op==BO_LAND: "){\n" else: ")){\n")
   mr = g.eb.len; emit_truthy(g, ec)
   w_tm(g, tm); wb(g, '='); eb_flush(g, mr); w(g, ";\n}\n}\n"); ew_tm(g, tm); return
  lt = trust { g.sm.einfo.ptr[eb].ty }; rt = trust { g.sm.einfo.ptr[ec].ty }
@@ -422,14 +422,17 @@ _emit_chained(g *CGen, ex Expr):
   ml = g.eb.len; ew_tm(g, prev); nl = g.eb.len - ml
   mr = g.eb.len; ew_tm(g, cur); nr = g.eb.len - mr
   if i + 1 == ex.d { w_tm(g, tm); wb(g, '='); w_bin_spans(g, op, g.sm.unify(prev_t, cur_t), ml, nl, mr, nr); w(g, ";\n") }
-  else { w(g, "if("); w_bin_spans(g, op, g.sm.unify(prev_t, cur_t), ml, nl, mr, nr); w(g, "){\n") }
+  else:
+   w(g,"if(");active=cov_emit.open_branch(g,vid)
+   w_bin_spans(g,op,g.sm.unify(prev_t,cur_t),ml,nl,mr,nr)
+   w(g,if active: ")){\n" else: "){\n")
   g.eb.len = ml; prev = cur; prev_t = cur_t
  for _i..ex.d - 1: w(g, "}\n")
  w(g, "}\n"); ew_tm(g, tm)
 
 _emit_in(g *CGen, ex Expr):
  vt = g.sm.einfo[ex.a].ty
- if !g.sm.is_str_like(vt) && ex.c > 0:
+ if g.coverage==none&&!g.sm.is_str_like(vt)&&ex.c>0:
   all_in = true
   for i..ex.c { if !can_inline_c(g, g.sm.ctx.ids[ex.b + i]) { all_in = false; break } }
   if all_in:
@@ -453,10 +456,11 @@ _emit_in(g *CGen, ex Expr):
   w(g, "if(!"); w_tm(g, tm); w(g, "){\n")
   iid = g.sm.ctx.ids[ex.b + i]; it = g.sm.einfo[iid].ty; ct = g.sm.unify(vt, it)
   mi = g.eb.len; emit_expr(g, iid)
-  w(g, "if(")
+  w(g,"if(");active=i+1<ex.c&&cov_emit.open_branch(g,iid)
   if g.sm.is_str_like(vt) { cgen.string_eq(g, false); w_tm(g, tv); wb(g, ','); eb_flush(g, mi); wb(g, ')') }
   elif g.sm.tys[ct].kind == K_INT && (vt != ct || it != ct) { w(g, "(("); w(g, cty(g, ct)); w(g, ")("); w_tm(g, tv); w(g, "))==(("); w(g, cty(g, ct)); w(g, ")("); eb_flush(g, mi); w(g, "))") }
   else { w_tm(g, tv); w(g, "=="); eb_flush(g, mi) }
+  if active: wb(g,')')
   w(g, ")"); w_tm(g, tm); w(g, "=true;\n}\n")
  ew_tm(g, tm)
 

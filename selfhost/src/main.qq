@@ -101,8 +101,8 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
   elif allow_out && str.starts_with(a, "--emit-def="):
    if a.len <= 11 { _ = err_arg(sub, "--emit-def"); fl.target = "ERR"; return fl }
    fl.emit_def = true; fl.def_out = a[11..]
-  elif is_test && cli_coverage_flags.is_option(a):
-   if !cli_coverage_flags.parse(&fl.coverage,a,&i,n) { fl.target="ERR"; return fl }
+  elif is_test&&cli_coverage_flags.is_option(a):
+   if !cli_coverage_flags.parse(&fl.coverage,a,&i,n) {fl.target="ERR";return fl}
   elif is_test && a=="--affected":
    if fl.affected.len>0 || i+1>=n || os.argv(i+1).len==0 || str.starts_with(os.argv(i+1),"-"):
     io.eprintln("qq test: expected one symbol after --affected")
@@ -342,10 +342,7 @@ _cmd_test(st,n uint,cmd str) int:
  if cmd!="test": fl.fail_only=true
  if cmd=="d": fl.diff=true
  if fl.affected.len>0 && fl.files.len>1 { io.eprintln("qq test --affected: specify one root file"); return 2 }
- if fl.target=="ERR": return 2
- if fl.coverage.enabled && !fl.has_tgt: fl.target="native"
- compatible=!fl.doc_tests && !fl.diff && !fl.trace && fl.interleave==0 && !fl.strict_borrows
- if !cli_coverage_flags.validate(&fl.coverage,fl.target,compatible,!fl.freestanding): return 2
+ if fl.target=="ERR"||!cli_coverage_flags.configure(&fl): return 2
  if fl.verify_out&&(!fl.has_tgt||!receipt.is_native(fl.target)||fl.doc_tests||fl.trace):
   io.eprintln("qq test: --verify-output requires a direct native -t target without --doc or --trace")
   return 2
@@ -486,7 +483,7 @@ _cmd_test(st,n uint,cmd str) int:
     if !ok && fail_d.len > 0 { io.print("\"  ["); io.print(fail_d.as_str()); io.println("]") } else: io.println("\"")
     if div.diverged: diff_trace.print_div(&sm, &div)
  if fl.workspace && fl.affected.len>0 && !matched && failed==0:
-  total++; failed++; report.complete=false
+  total++;failed++;report.complete=false
   _=query_error(fl.affected,"function not found",false)
   if fl.as_json: cli_test_output.push_case(&jb,&jcnt,fl.files[0],"<affected>",false,false)
  use extra=str.buf_new()

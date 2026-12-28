@@ -10,7 +10,7 @@ _mk_s(p *Parser, k byte, ln, col, a, b, c uint) uint uses alloc mem:
  if id == p.ctx.stmts.cap: p.ctx.stmts.reserve(1)
  sp = &p.ctx.stmts.ptr[id]
  sp.kind = k; sp.file = p.file; sp.line = ln; sp.col = col; sp.a = a; sp.b = b; sp.c = c; sp.d = 0; sp.e = 0; sp.f = 0; sp.s = ""; sp.s2 = ""; sp.flag = false
- sp.filter = NO
+ sp.filter=NO;sp.implicit=false
  p.ctx.stmts.len = id + 1; id
 
 _mk_ss(p *Parser, k byte, ln, col, a, b uint, s str) uint uses alloc mem:
@@ -18,7 +18,7 @@ _mk_ss(p *Parser, k byte, ln, col, a, b uint, s str) uint uses alloc mem:
  if id == p.ctx.stmts.cap: p.ctx.stmts.reserve(1)
  sp = &p.ctx.stmts.ptr[id]
  sp.kind = k; sp.file = p.file; sp.line = ln; sp.col = col; sp.a = a; sp.b = b; sp.c = 0; sp.d = 0; sp.e = 0; sp.f = 0; sp.s = s; sp.s2 = ""; sp.flag = false
- sp.filter = NO
+ sp.filter=NO;sp.implicit=false
  p.ctx.stmts.len = id + 1; id
 
 _mk_sf(p *Parser, k byte, ln, col, a, b uint, fl bool) uint uses alloc mem:
@@ -26,7 +26,7 @@ _mk_sf(p *Parser, k byte, ln, col, a, b uint, fl bool) uint uses alloc mem:
  if id == p.ctx.stmts.cap: p.ctx.stmts.reserve(1)
  sp = &p.ctx.stmts.ptr[id]
  sp.kind = k; sp.file = p.file; sp.line = ln; sp.col = col; sp.a = a; sp.b = b; sp.c = 0; sp.d = 0; sp.e = 0; sp.f = 0; sp.s = ""; sp.s2 = ""; sp.flag = fl
- sp.filter = NO
+ sp.filter=NO;sp.implicit=false
  p.ctx.stmts.len = id + 1; id
 
 parse_block(p *Parser) Span uses alloc mem io: _parse_body(p, 0, false, false)

@@ -406,6 +406,13 @@ _catch_payload_binding(p *Parser,tag str,malformed *bool) ?str uses alloc mem io
  else: err_code(p.ctx,"E010",p.file,ol,oc,"expected a payload binding name followed by '):'")
  none
 
+// Keep one-byte source markers in existing word-sized offset fields.
+pkg marker_end(start uint) word: if start<NO: (start+1) as word else: 0
+
+pkg postfix_try(p *Parser,operand,ln,col uint) uint uses alloc mem:
+ end=marker_end(p.toks[p.pos].start);p.pos++
+ add_e(p.ctx,Expr{kind=EK_TRY file=p.file line=ln =col a=operand =end})
+
 pkg catch_arm(p *Parser) ?CatchArm uses alloc mem io:
  mark=p.sc.strs.len;wild=false;malformed=false;arm=CatchArm{}
  while p.at_id():
@@ -417,7 +424,7 @@ pkg catch_arm(p *Parser) ?CatchArm uses alloc mem io:
   if name.len>0 { arm.bind=name; arm.is_payload=true }
   if tag=="_":
    if !wild&&(p.sc.strs.len!=mark||p.at(TK_PIPE)): err_code(p.ctx,"E010",p.file,pos.line,pos.col,"wildcard '_' must stand alone in a catch arm")
-   wild=true; p.sc.strs.truncate(mark)
+   wild=true;arm.wild_end=marker_end(pos.start);p.sc.strs.truncate(mark)
   elif !wild: p.sc.strs.push(tag)
   if !p.eat(TK_PIPE): break
   if !p.at_id() { _=p.expect_id("error tag"); break }

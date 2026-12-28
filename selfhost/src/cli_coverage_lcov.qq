@@ -1,4 +1,4 @@
-/// Project the measured source sites onto LCOV function entries and lines.
+/// Project measured sites onto LCOV functions, branches and lines.
 import cli_cov.*
 
 _name(out *Buf,name str) uses alloc:
@@ -13,6 +13,51 @@ _name(out *Buf,name str) uses alloc:
 _count(out *Buf,key str,value uint) uses alloc:
  out.push(key);out.push_u64(value);out.push_byte('\n')
 
+// Arms and fallback operands keep their own lines but share the decision block.
+_line(s const *Site) uint: if s.decision_line==0: s.line else: s.decision_line
+_col(s const *Site) uint: if s.decision_line==0: s.col else: s.decision_col
+
+_decision(a,b const *Site) int:
+ if _line(a)!=_line(b): return (_line(a) as int)-(_line(b) as int)
+ if _col(a)!=_col(b): return (_col(a) as int)-(_col(b) as int)
+ if a.function!=b.function: return str.cmp(a.function,b.function)
+ str.cmp(a.kind,b.kind)
+
+_branches(out *Buf,rows const []Site,tested *Vec<uint>) uses alloc mem:
+ use edges=vec.new<uint>()
+ reorder=false
+ for i,s in rows:
+  if !(s.kind in "match_arm","branch"): continue
+  if s.decision_line!=0: reorder=true
+  edges.push(i)
+ // Restore decision order for nested matches and multiline operands.
+ if reorder:
+  edges.sort_by(|a,b| {
+   cmp=_decision(&rows[*a],&rows[*b])
+   if cmp!=0: cmp
+   elif rows[*a].kind=="branch": str.cmp(rows[*a].outcome,rows[*b].outcome)
+   else: (*a as int)-(*b as int)
+  })
+ i=0;block=0;hit=0
+ while i<edges.len:
+  start=i
+  first=&rows[edges[i]]
+  seen=false
+  while i<edges.len&&_decision(first,&rows[edges[i]])==0:
+   seen|=rows[edges[i]].hit
+   i++
+  for j in start..i:
+   edge=&rows[edges[j]]
+   taken=edge.hit
+   if taken: hit++
+   // A taken fallback also evaluated its condition on the earlier line.
+   if taken&&edge.kind=="branch"&&edge.decision_line!=0: tested.push(edge.decision_line)
+   out.push("BRDA:");out.push_u64(_line(first));out.push_byte(',')
+   out.push_u64(block);out.push_byte(',');out.push_u64(j-start)
+   out.push(if taken: ",1\n" elif seen: ",0\n" else: ",-\n")
+  block++
+ _count(out,"BRF:",edges.len);_count(out,"BRH:",hit)
+
 _record(out *Buf,rows const []Site) uses alloc mem:
  out.push("SF:");out.push(rows[0].file);out.push_byte('\n')
  found=0;hit=0
@@ -25,12 +70,15 @@ _record(out *Buf,rows const []Site) uses alloc mem:
   out.push(if s.hit: "FNDA:1," else: "FNDA:0,");_name(out,s.function)
   if s.hit: hit++
  _count(out,"FNF:",found);_count(out,"FNH:",hit)
- i=0;found=0;hit=0
+ use tested=vec.new<uint>()
+ _branches(out,rows,&tested)
+ i=0;j=0;found=0;hit=0
  while i<rows.len:
   line=rows[i].line
-  covered=false
+  while j<tested.len&&tested[j]<line: j++
+  covered=j<tested.len&&tested[j]==line
   while i<rows.len&&rows[i].line==line:
-   covered|=rows[i].hit
+   covered|=rows[i].hit&&!rows[i].skips_line
    i++
   found++
   if covered: hit++

@@ -41,10 +41,18 @@ pkg Report.prepare(plan *Plan,sm *tys.Sema) uses alloc mem io:
 Report._add(site Site) uses alloc mem io:
  p=_file(site.file)
  name=_intern(site.function);kind=_intern(site.kind);err=_intern(site.error);outcome=_intern(site.outcome)
- sites.push(Site{file=files[p] function=strings[name] kind=strings[kind] error=strings[err] outcome=strings[outcome] line=site.line col=site.col hit=site.hit})
+ sites.push(Site{file=files[p] function=strings[name] kind=strings[kind] error=strings[err] outcome=strings[outcome]
+  line=site.line col=site.col hit=site.hit skips_line=site.skips_line
+  decision_line=site.decision_line decision_col=site.decision_col})
 
 pkg Report.merge(plan const *Plan) uses alloc mem io:
  for site in plan.sites: _add(site)
+ // A declaration is covered if any specialization ran. Share its entry probe.
+ for inst in plan.instances:
+  site=plan.sites[inst.entry]
+  site.kind="function"
+  site.function=inst.declaration
+  _add(site)
 
 _num(a,b uint) int: if a==b: 0 elif a<b: -1 else: 1
 
@@ -115,7 +123,7 @@ Report._append_json(out *Buf,minimum ?uint,artifact ?bool) uses alloc mem:
   out.push(if !complete: "null" elif meets(c.hit,c.total,n): "true" else: "false")
  if written=artifact: out.push(if written: ",\"lcov_written\":true" else: ",\"lcov_written\":false")
  out.push(",\"by_kind\":{")
- kinds str[2]=["function","error"]
+ kinds str[6]=["function","statement","branch","error","match_arm","instantiation"]
  for i,kind in kinds:
   if i>0: out.push_byte(',')
   by=Counts{}

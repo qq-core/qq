@@ -37,7 +37,7 @@ _emit_invs(g *CGen, st Stmt):
 
 _emit_while_cond(g *CGen, eid uint) uses alloc mem:
  ex = g.sm.ctx.exprs[eid]
- if ex.kind == EK_BINARY && ex.a == BO_LAND && !g.sm.is_opt(g.sm.einfo[eid].ty):
+ if g.coverage==none&&ex.kind==EK_BINARY&&ex.a==BO_LAND&&!g.sm.is_opt(g.sm.einfo[eid].ty):
   _emit_while_cond(g, ex.b)
   _emit_while_cond(g, ex.c)
   return
@@ -45,8 +45,9 @@ _emit_while_cond(g *CGen, eid uint) uses alloc mem:
  w(g, "if(!("); eb_flush(g, m); w(g, "))break;\n")
 
 emit_while(g *CGen, sid uint, st Stmt, si tys.StmtInfo) uses alloc mem:
- if copt.try_emit_strided_byte_fill(g, st): return
- copt.emit_scan_prefix(g, st)
+ if g.coverage==none:
+  if copt.try_emit_strided_byte_fill(g,st): return
+  copt.emit_scan_prefix(g,st)
  w(g, "while(1){\n")
  if !st.flag: _emit_invs(g, st)
  ct = g.sm.einfo[st.a].ty
@@ -56,6 +57,7 @@ emit_while(g *CGen, sid uint, st Stmt, si tys.StmtInfo) uses alloc mem:
   w(g, cty(g, ct)); wb(g, ' '); w_tm(g, ctm); wb(g, '='); eb_flush(g, m); w(g, ";\nif(!(")
   w_truthy_tm(g, ctm, ct); w(g, "))break;\n")
  else: _emit_while_cond(g, st.a)
+ cov_emit.loop(g,sid,true)
  outer = _enter(g); w(g, "{\n")
  if st.flag:
   emit_stmt_acts(g, sid)
@@ -70,13 +72,16 @@ emit_while(g *CGen, sid uint, st Stmt, si tys.StmtInfo) uses alloc mem:
   _emit_invs(g, st)
   emit_cleanups(g, g.jumps.base); g.clean.len = g.jumps.base
  w(g, "}\n}\n")
+ cov_emit.loop(g,sid,false)
  _leave(g, outer)
 
-_body(g *CGen, st Stmt, filter uint, post bool) Targets:
+// A break jumps over the natural exit probe to the stop label in _leave.
+_body(g *CGen,sid uint,st Stmt,filter uint,post bool) Targets:
+ cov_emit.loop(g,sid,true)
  if filter != NO:
   m = g.eb.len
   emit_expr(g, filter)
-  w(g, "if(!("); eb_flush(g, m); w(g, "))continue;\n")
+  w(g,"if(!(");cov_emit.flush(g,filter,m);w(g,"))continue;\n")
  outer = _enter(g)
  if post: _emit_invs(g, st)
  emit_block(g, st.c, st.d)
@@ -84,7 +89,7 @@ _body(g *CGen, st Stmt, filter uint, post bool) Targets:
  if post: _emit_invs(g, st)
  outer
 
-emit_range(g *CGen, st Stmt, si tys.StmtInfo) uses alloc mem:
+emit_range(g *CGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
  // The upper bound can mutate a local read by the lower bound.
  iv = si.var_id; lo_t = if st.flag: next_tmp(g) else: iv; et = next_tmp(g)
  m = g.eb.len; emit_coerce(g, st.a, tys.T_U64)
@@ -102,14 +107,16 @@ emit_range(g *CGen, st Stmt, si tys.StmtInfo) uses alloc mem:
    w(g, ";for(;;"); w_lv(g, iv); w(g, "++){\n"); _emit_invs(g, st); w(g, "if("); w_lv(g, iv); w(g, ">="); w_tm(g, et); w(g, ")break;\n")
   else:
    w(g, ";\n")
-   if st.filter == NO: copt.try_range_opt(g, st, si, et)
-   if st.filter == NO && !g.trace && !g.unchecked && copt_hoist.try_hoist_range(g, st, si, et) { w(g, "}\n"); return }
+   if st.filter==NO&&g.coverage==none:
+    copt.try_range_opt(g,st,si,et)
+    if !g.trace&&!g.unchecked&&copt_hoist.try_hoist_range(g,st,si,et) {w(g,"}\n");return}
    w(g, "for(;"); w_lv(g, iv); wb(g, '<'); w_tm(g, et); wb(g, ';'); w_lv(g, iv); w(g, "++){\n")
- outer = _body(g, st, st.filter, st.flag || st.filter != NO)
+ outer=_body(g,sid,st,st.filter,st.flag||st.filter!=NO)
  w(g, if st.flag: "}}}\n" else: "}}\n")
+ cov_emit.loop(g,sid,false)
  _leave(g, outer)
 
-emit_iter(g *CGen, st Stmt, si tys.StmtInfo) uses alloc mem:
+emit_iter(g *CGen,sid uint,st Stmt,si tys.StmtInfo) uses alloc mem:
  it_ty = g.sm.einfo[st.a].ty; m = g.eb.len; emit_expr(g, st.a); it_t = next_tmp(g)
  idx_rk = if st.flag: 1 else: 2
  idx_id = if st.flag: si.var2_id else: next_tmp(g)
@@ -131,6 +138,7 @@ emit_iter(g *CGen, st Stmt, si tys.StmtInfo) uses alloc mem:
  else:
   if vbe != NO { w_tm(g, pt_v); wb(g, '[') } else { w_tm(g, it_t); w(g, if ity.kind == tys.K_ARRAY: ".d[" else: ".ptr[") }
   w_rvar(g, idx_rk, idx_id); w(g, "];\n")
- outer = _body(g, st, st.b, true)
+ outer=_body(g,sid,st,st.b,true)
  w(g, "}}\n")
+ cov_emit.loop(g,sid,false)
  _leave(g, outer)

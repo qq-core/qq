@@ -275,6 +275,7 @@ struct CatchArm:
  tag_s, tag_n uint // Span in Ctx.strs. An empty span is a wildcard.
  bind str
  is_payload bool
+ wild_end word // Byte after a wildcard tag, zero for an implicit catch.
  b_s, b_n uint
 
 struct CallArg:
@@ -297,7 +298,7 @@ struct Expr:
  ival uint
 
 struct Stmt:
- kind byte, flag bool, filter word // SK_FOR_RANGE condition or NO. SK_FOR_ITER keeps its condition in b.
+ kind byte,flag,implicit bool,filter word // SK_FOR_RANGE condition or NO. SK_FOR_ITER keeps its condition in b.
  a, b, c, d, e, f, file, line, col uint
  s, s2 str
 

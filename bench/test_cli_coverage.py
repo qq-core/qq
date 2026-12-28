@@ -9,6 +9,10 @@ import subprocess
 import tempfile
 
 
+if not __debug__:
+    raise SystemExit("coverage checks require Python assertions")
+
+
 ENTRIES = """\
 import std/io
 import std/os
@@ -112,10 +116,12 @@ def check_entries(invoke, root):
     result = invoke('--coverage', '--min-coverage', '66', '--lcov', LCOV)
     base = coverage_report(result, selected=2, cases=PASS_CASES)
     assert 'coverage fixture output' in result.stderr, result
-    assert (base['hit'], base['total'], base['minimum'], base['minimum_met']) == (2, 3, 66, True), base
+    assert (base['hit'], base['total'], base['minimum'], base['minimum_met']) == (4, 6, 66, True), base
     assert 66 <= base['percent'] < 67, base
     assert kind_counts(base, 'function') == (2, 3) and kind_counts(base, 'error') == (0, 0), base
-    assert {(kind, fn, line) for kind, fn, line, _ in points(base, ENTRIES_SOURCE)} == {('function', 'unused', 6)}, base
+    assert {(kind, fn, line) for kind, fn, line, _ in points(base, ENTRIES_SOURCE)} == {
+        ('function', 'unused', 6), ('statement', 'unused', 6),
+    }, base
     text = artifact.read_text(encoding='utf-8')
     check_lcov(text)
 
@@ -127,13 +133,14 @@ def check_entries(invoke, root):
 
     artifact.unlink()
     high = coverage_report(invoke('--coverage', '--min-coverage=67', f'--lcov={LCOV}'), code=1, selected=2, cases=PASS_CASES)
-    assert (high['hit'], high['total'], high['minimum'], high['minimum_met']) == (2, 3, 67, False), high
+    assert (high['hit'], high['total'], high['minimum'], high['minimum_met']) == (4, 6, 67, False), high
     assert artifact.read_text(encoding='utf-8') == text
 
     filtered = coverage_report(invoke('--coverage', '-k', 'second'), selected=1, cases=PASS_CASES[1:])
-    assert (filtered['hit'], filtered['total']) == (1, 3), filtered
+    assert (filtered['hit'], filtered['total']) == (2, 6), filtered
     assert {(kind, fn, line) for kind, fn, line, _ in points(filtered, ENTRIES_SOURCE)} == {
         ('function', 'first', 4), ('function', 'unused', 6),
+        ('statement', 'first', 4), ('statement', 'unused', 6),
     }, filtered
 
     empty = coverage_report(
@@ -151,7 +158,7 @@ def check_failures(invoke, root):
         invoke('--coverage', '-k', 'ordinary failure', '--min-coverage=1', f'--lcov={LCOV}'),
         code=1, selected=1, failed=1, cases=[('ordinary failure', False)],
     )
-    assert (failed['hit'], failed['total'], failed['minimum_met']) == (1, 3, True), failed
+    assert (failed['hit'], failed['total'], failed['minimum_met']) == (2, 6, True), failed
     old = artifact.read_bytes()
     result = invoke('--coverage', '-k', 'early exit', '--min-coverage=0', f'--lcov={LCOV}')
     assert result.returncode == 1, result
@@ -243,8 +250,9 @@ def check_workspace(compiler, root, sdk):
     for selected, flags in [(2, []), (1, ['-k', 'client'])]:
         result = run(compiler, root, sdk, '--coverage', '--lcov', LCOV, *flags, source='--workspace')
         data = coverage_report(result, selected=selected)
-        assert (data['hit'], data['total']) == (selected, 3), data
-        assert [site['function'] for site in data['uncovered']] == (['unused'] if selected == 2 else ['left', 'unused'])
+        assert (data['hit'], data['total']) == (selected * 2, 6), data
+        missing = {site['function'] for site in data['uncovered']}
+        assert missing == ({'unused'} if selected == 2 else {'left', 'unused'}), data
         records = (root / LCOV).read_text(encoding='utf-8').splitlines()
         assert [Path(s[3:]).resolve() for s in records if s.startswith('SF:')] == [shared.resolve()]
         assert 'FNF:3' in records and f'FNH:{selected}' in records, records

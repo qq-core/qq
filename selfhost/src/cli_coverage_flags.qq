@@ -34,10 +34,13 @@ pkg parse(options *Options,arg str,index *uint,end uint) bool uses io:
   options.lcov=value
  true
 
-pkg validate(options const *Options,target str,compatible,hosted bool) bool uses io:
- if !options.enabled:
-  if options.minimum!=none||options.lcov.len>0: return _error("--min-coverage and --lcov require --coverage")
+pkg configure(fl *main.Flags) bool uses io:
+ if !fl.coverage.enabled:
+  if fl.coverage.minimum!=none||fl.coverage.lcov.len>0: return _error("--min-coverage and --lcov require --coverage")
   return true
- if target!="native"||!hosted: return _error("--coverage requires the hosted C11 test target (-t native)")
- if !compatible: return _error("--coverage cannot be combined with --doc, --diff, --trace, --interleave or --strict-borrows")
+ if !fl.has_tgt: fl.target="native"
+ if fl.freestanding||fl.target!="native":
+  return _error("--coverage requires the hosted C11 test target (-t native)")
+ if fl.doc_tests||fl.diff||fl.trace||fl.interleave!=0||fl.strict_borrows:
+  return _error("--coverage cannot be combined with --doc, --diff, --trace, --interleave or --strict-borrows")
  true

@@ -165,7 +165,10 @@ _walk_e(w *Walk, id uint) bool:
    ii = sm.iimpls[ei.iface_impl]
    for k..ii.fids_n: _mark_fn(w, sm.tids[ii.fids_s + k])
  if k <= EK_DOTIDENT: return false
- if k in EK_TRY,EK_CATCH,EK_LAMBDA: if ids=w.expr_ids: ids.push(id)
+ if ids=w.expr_ids:
+  if k in EK_TRY,EK_CATCH,EK_IF,EK_MATCH,EK_COALESCE,EK_CHAINED,EK_IN: ids.push(id)
+  elif k==EK_BINARY&&(ex.a in BO_LAND,BO_LOR): ids.push(id)
+  elif sm.lam_map.has(id): ids.push(id)
  if u = w.usage:
   if k == EK_BINARY && (ex.a in BO_DIV, BO_REM): u.divide = true
   elif k == EK_CATCH: u.catches = true

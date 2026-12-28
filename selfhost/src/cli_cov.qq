@@ -4,16 +4,18 @@ import std/sort
 
 struct Site:
  file,function,kind,error,outcome str
- line,col uint
- hit bool
+ line,col,decision_line,decision_col uint
+ hit,skips_line bool
 
 struct Errors: start,count uint
+struct Instance: entry uint,declaration str
 
 struct Plan:
  strings pool.Pool
  file,function str
  sites Vec<Site>
- functions,failures Vec<uint>
+ functions,failures,statements,branches,loops,arms Vec<uint>
+ instances Vec<Instance>
  errors Vec<Errors>
 
 pkg new() Plan: Plan{strings=pool.pool_new()}
@@ -23,6 +25,11 @@ Plan.close() uses alloc:
  strings.close()
  functions.close()
  failures.close()
+ statements.close()
+ branches.close()
+ loops.close()
+ arms.close()
+ instances.close()
  errors.close()
 
 // Keep the inventory independent of reachability. Otherwise removing the only
@@ -32,11 +39,16 @@ Plan.prepare(sm *tys.Sema) uses alloc mem:
  functions.grow_fill(sm.fns.len,NO)
  failures.grow_fill(ctx.stmts.len,NO)
  errors.grow_fill(ctx.exprs.len,Errors{})
+ statements.grow_fill(ctx.stmts.len,NO)
+ branches.grow_fill(ctx.exprs.len,NO)
+ loops.grow_fill(ctx.stmts.len,NO)
+ arms.grow_fill(ctx.arms.len,NO)
  use lp=pool.pool_new()
  use labels=map.str_new()
  // A type must keep its module even when a different test root adds a namesake.
  for decl in ctx.decls:
   if decl.kind in DK_STRUCT,DK_ENUM,DK_IFACE: labels.set(lp.dup(decl.name),1)
+ use instantiated=vec.zeros<bool>(ctx.fndecls.len)
  use lambdas=vec.zeros<bool>(sm.fns.len)
  use name=str.buf_new()
  use lines=sigs.LineIdx{}
@@ -63,11 +75,38 @@ Plan.prepare(sm *tys.Sema) uses alloc mem:
   function=strings.dup(name.as_str()[ctx.mods[f.module].name.len+1..])
   entry=add("function",f.line,f.col)
   functions[fid]=entry
-  for sid in stmts: statement(sid,ctx.stmts[sid],ctx.files[prev].src,&lines)
+  if f.is_mono:
+   decl=function
+   if f.decl!=0:
+    index=(f.decl as uint)-1
+    instantiated[index]=true
+    decl=template_name(&ctx.fndecls[index])
+   elif end=str.find(function,">"): decl=function[..end+1]
+   instances.push(Instance{entry decl})
+   sites[entry].kind="instantiation"
+  for sid in stmts: statement(ctx,sid,ctx.files[prev].src,&lines)
   for eid in exprs:
-   if ctx.exprs[eid].kind==EK_LAMBDA:
-    if fn_id=sm.lam_map.get(eid): lambdas[fn_id]=true
-   else: errors_at(sm,eid,ctx.files[prev].src,&lines)
+   // Owned closure conversion rewrites the literal to a record or a factory call.
+   if fn_id=sm.lam_map.get(eid): lambdas[fn_id]=true
+   else: expression(sm,eid,ctx.files[prev].src,&lines)
+ // A template that was never instantiated still has a declaration. It has
+ // no checked body or concrete instantiation to count.
+ for unit in ctx.mods:
+  if unit.is_std: continue
+  for i in unit.decl_s..unit.decl_s+unit.decl_n:
+   d=ctx.decls[i]
+   if d.kind!=DK_FN||instantiated[d.a]: continue
+   fd=&ctx.fndecls[d.a]
+   if fd.tp_n==0&&fd.rtp_n==0: continue
+   if fd.file>=ctx.files.len||fd.line==0: continue
+   if fd.file!=prev:
+    prev=fd.file
+    file=strings.dup(ctx.files[prev].path)
+   function=template_name(fd)
+   _=add("function",fd.line,fd.col)
+
+Plan.template_name(fd const *FnDecl) str uses alloc mem:
+ if fd.recv.len>0: pool.join3(&strings,fd.recv,".",fd.name) else: strings.dup(fd.name)
 
 // A child writes a version and exactly one byte per site. Validate the entire
 // result before merging so a partial write cannot count towards a threshold.
@@ -92,17 +131,130 @@ Plan.tag(src str,lines *sigs.LineIdx,tag str,line,col uint,outcome str) uses all
  at=(tag.ptr as uint)-(src.ptr as uint)
  error_at(src,lines,tag,line,col,outcome,if tag.len>0&&at<src.len&&tag.len<=src.len-at: at else: NO)
 
-Plan.error_at(src str,lines *sigs.LineIdx,tag str,line,col uint,outcome str,at uint) uses alloc mem:
- if at<src.len:
-  if lines.offs.len==0: sigs.build_lines_into(src,lines)
-  ln=sort.upper_bound(lines.offs[..],at)
-  _=add("error",ln,at-lines.offs[ln-1]+1,tag,outcome)
- else: _=add("error",line,col,tag,outcome)
+_location(src str,lines *sigs.LineIdx,line,col,at uint) (uint,uint) uses alloc mem:
+ if at>=src.len: return (line,col)
+ if lines.offs.len==0: sigs.build_lines_into(src,lines)
+ ln=sort.upper_bound(lines.offs[..],at)
+ (ln,at-lines.offs[ln-1]+1)
 
-Plan.statement(sid uint,st Stmt,src str,lines *sigs.LineIdx) uses alloc mem:
- if st.kind==SK_FAIL||(st.kind==SK_GUARD&&st.b==GK_FAIL):
+Plan.error_at(src str,lines *sigs.LineIdx,tag str,line,col uint,outcome str,at uint) uses alloc mem:
+ ln,column=_location(src,lines,line,col,at)
+ _=add("error",ln,column,tag,outcome)
+
+// The first site of a pair is the true outcome of the tested value.
+Plan.pair(line,col uint,yes str="true",no str="false") uint uses alloc:
+ id=add("branch",line,col,outcome=yes)
+ _=add("branch",line,col,outcome=no)
+ id
+
+Plan.decision(eid,line,col uint,yes str="true",no str="false",skip_if ?bool=none) uses alloc:
+ if line==0||col==0||branches[eid]!=NO: return
+ start=pair(line,col,yes,no)
+ branches[eid]=start
+ // A lazy decision is located at the operand it can skip. Only the
+ // outcome that evaluates that operand contributes a line hit.
+ if b=skip_if: sites[if b: start else: start+1].skips_line=true
+
+Plan.condition(ctx const *Ctx,eid uint) uses alloc:
+ if eid==NO: return
+ e=ctx.exprs[eid]
+ decision(eid,e.line,e.col)
+
+// A conditional assignment or return has no separate statement for its value.
+// Keep the decision at the condition and locate the taken fallback at its operand.
+Plan.fallback(ctx const *Ctx,cond,value uint) uses mem:
+ if value==NO||branches[cond]==NO: return
+ rhs=ctx.exprs[value]
+ edge=&sites[branches[cond]+1]
+ if rhs.line==0||rhs.col==0||rhs.line==edge.line: return
+ edge.decision_line=edge.line;edge.decision_col=edge.col
+ edge.line=rhs.line;edge.col=rhs.col
+
+Plan.if_sites(ctx const *Ctx,id uint) uses alloc:
+ d=ctx.ifs[id]
+ // An iterator borrowing a fallback lowers ?? to a binding with an implicit break.
+ if d.bind=="$v"&&d.eb_n==1:
+  fallback=ctx.stmts[ctx.ids[d.eb_s]]
+  if fallback.implicit&&fallback.kind==SK_BREAK:
+   decision(d.cond,fallback.line,fallback.col,"some","none",skip_if=true)
+   return
+ condition(ctx,d.cond)
+ for i..d.el_n: condition(ctx,ctx.elifs[d.el_s+i].cond)
+
+Plan.match_sites(ctx const *Ctx,start,n,line,col uint) uses alloc:
+ for i in start..start+n:
+  arm=ctx.arms[i]
+  if arms[i]!=NO||arm.line==0||arm.col==0: continue
+  // Reflection wraps expanded blocks in a synthetic single-arm match.
+  if arm.line==line&&arm.col==col: continue
+  id=add("match_arm",arm.line,arm.col)
+  arms[i]=id
+  sites[id].decision_line=line
+  sites[id].decision_col=col
+
+// Parentheses can put a handler's value on a later line. Use the same
+// operand location before and after iterator owner lowering.
+_statement_start(ctx const *Ctx,st Stmt) (uint,uint):
+ if st.kind==SK_EXPR&&st.a!=NO:
+  value=ctx.exprs[st.a]
+  if value.file==st.file&&value.line>=st.line&&value.col!=0: return (value.line,value.col)
+ (st.line,st.col)
+
+Plan.statement(ctx const *Ctx,sid uint,src str,lines *sigs.LineIdx) uses alloc mem:
+ st=ctx.stmts[sid]
+ if st.implicit||st.line==0||st.col==0||statements[sid]!=NO: return
+ k=st.kind
+ statements[sid]=sites.len
+ ln,column=_statement_start(ctx,st)
+ _=add("statement",ln,column)
+ if k==SK_IF: if_sites(ctx,st.a)
+ elif k==SK_MATCH: match_sites(ctx,st.b,st.c,st.line,st.col)
+ elif k==SK_GUARD:
+  condition(ctx,st.a)
+  if st.b==GK_RETURN: fallback(ctx,st.a,st.c)
+ elif k==SK_ASSIGN&&st.b==AO_QQ:
+  decision(st.a,st.line,st.col,"some","none")
+  fallback(ctx,st.a,st.c)
+ elif k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
+  first=pair(st.line,st.col,"body","exit")
+  loops[sid]=first
+  if k==SK_FOR_RANGE: condition(ctx,st.filter)
+  elif k==SK_FOR_ITER: condition(ctx,st.b)
+ if k==SK_FAIL||(k==SK_GUARD&&st.b==GK_FAIL):
   failures[sid]=sites.len
   tag(src,lines,st.s,st.line,st.col,"fail")
+
+Plan.expression(sm const *tys.Sema,id uint,src str,lines *sigs.LineIdx) uses alloc mem:
+ ctx=sm.ctx;ex=ctx.exprs[id];k=ex.kind
+ if ex.line==0||ex.col==0: return
+ if k==EK_IF:
+  // The generated owner selection repeats the optional or catch decision.
+  d=ctx.ifs[ex.a]
+  predicate=ctx.exprs[d.cond]
+  if !d.has_bind&&predicate.kind==EK_MATCH&&predicate.line==ex.line&&predicate.col==ex.col: return
+  if_sites(ctx,ex.a)
+ elif k==EK_MATCH: match_sites(ctx,ex.b,ex.c,ex.line,ex.col)
+ elif k==EK_BINARY:
+  // The right operand identifies the skipped expression even in a chain.
+  rhs=ctx.exprs[ex.c]
+  if ex.a==BO_LAND: decision(ex.b,rhs.line,rhs.col,"rhs","skip",skip_if=false)
+  else: decision(ex.b,rhs.line,rhs.col,"skip","rhs",skip_if=true)
+ elif k==EK_IN||k==EK_CHAINED:
+  start=if k==EK_IN: ex.b else: ex.a+1
+  n=if k==EK_IN: ex.c else: ex.d
+  for i in 1..n:
+   rhs=ctx.exprs[ctx.ids[start+i]]
+   left=ctx.ids[start+i-1]
+   if k==EK_IN: decision(left,rhs.line,rhs.col,"skip","rhs",skip_if=true)
+   else: decision(left,rhs.line,rhs.col,"rhs","skip",skip_if=false)
+ elif k==EK_COALESCE:
+  if sm.is_opt(sm.einfo[ex.a].ty):
+   rhs=ctx.exprs[ex.b]
+   decision(ex.a,rhs.line,rhs.col,"some","none",skip_if=true)
+ elif k==EK_TRY&&sm.einfo[id].rk==tys.RK_OPT_TRY:
+  ln,column=_location(src,lines,ex.line,ex.col,if ex.end==0: NO else: (ex.end as uint)-1)
+  decision(ex.a,ln,column,"some","none")
+ else: errors_at(sm,id,src,lines)
 
 Plan.errors_at(sm const *tys.Sema,id uint,src str,lines *sigs.LineIdx) uses alloc mem:
  ex=sm.ctx.exprs[id]
@@ -116,10 +268,12 @@ Plan.errors_at(sm const *tys.Sema,id uint,src str,lines *sigs.LineIdx) uses allo
    for i..ex.c:
     arm=sm.ctx.carms[ex.b+i]
     if arm.tag_n==0:
-     if arm.b_n==0: _=add("error",ex.line,ex.col,name,"catch")
+     if arm.wild_end>0: error_at(src,lines,name,ex.line,ex.col,"catch",(arm.wild_end as uint)-1)
+     elif arm.b_n==0: _=add("error",ex.line,ex.col,name,"catch")
      else:
       st=sm.ctx.stmts[sm.ctx.ids[arm.b_s]]
-      _=add("error",st.line,st.col,name,"catch")
+      ln,column=_statement_start(sm.ctx,st)
+      _=add("error",ln,column,name,"catch")
      handled=true
     else:
      for k..arm.tag_n:
@@ -128,7 +282,6 @@ Plan.errors_at(sm const *tys.Sema,id uint,src str,lines *sigs.LineIdx) uses allo
     if handled: break
   if !handled&&(ex.kind==EK_TRY||ex.flag):
    // Chained calls can start at the same byte. Distinguish each propagation.
-   at=sm.ctx.exprs[ex.a].end as uint
-   if at==0||at>=src.len||src[at]!='?': at=NO
+   at=if ex.end==0: NO else: (ex.end as uint)-1
    error_at(src,lines,name,ex.line,ex.col,"propagate",at)
  errors[id]=Errors{start sites.len-start}

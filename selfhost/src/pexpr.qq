@@ -33,8 +33,8 @@ parse_expr(p *Parser) uint uses alloc mem io:
   k = p.toks.ptr[p.pos].kind
   if k == TK_CATCH:
    p.pos++; cs = _parse_catch_arms(p); pr = p.eat(TK_QUESTION); le = &p.ctx.exprs.ptr[lhs]
-   ln = le.line; col = le.col
-   lhs = add_e(p.ctx, Expr{kind=EK_CATCH file=p.file line=ln =col a=lhs b=cs.s c=cs.n flag=pr})
+   ln=le.line;col=le.col;end=if pr: phead.marker_end(p.toks[p.pos-1].start) else: 0
+   lhs=add_e(p.ctx,Expr{kind=EK_CATCH file=p.file line=ln =col a=lhs b=cs.s c=cs.n flag=pr =end})
  p.in_list_item = outer
  p.depth--; lhs
 
@@ -239,8 +239,8 @@ _parse_postfix(p *Parser, skipped uint = 0) uint:
   match k:
    TK_DOT | TK_QDOT:
     if !tight && p.at_dot_record(): break
-    p.pos++
-    if k == TK_QDOT: e = _mk_e3(p, EK_TRY, ln, col, e, 0, 0)
+    if k==TK_QDOT: e=phead.postfix_try(p,e,ln,col)
+    else: p.pos++
     member = if p.pos < p.toks.len: p.toks[p.pos].kind else: TK_EOF
     nm = if member == TK_IDENT: p.bump_str()
     elif member == TK_INT:
@@ -262,8 +262,7 @@ _parse_postfix(p *Parser, skipped uint = 0) uint:
     nx = _try_gen_post(p, e, ln, col)
     if nx == NO: break
     e = nx
-   TK_QUESTION:
-    p.pos++; e = _mk_e3(p, EK_TRY, ln, col, e, 0, 0)
+   TK_QUESTION: e=phead.postfix_try(p,e,ln,col)
    TK_QLBRACK:
     e = _parse_idx(p, e, true, ln, col)
    TK_BANG:

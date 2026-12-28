@@ -8,9 +8,9 @@ pkg emit_coalesce(g *CGen,lhs,rhs,ty uint) uses alloc mem:
  m=g.eb.len;cval.emit_expr(g,lhs);tm=next_tmp(g);ot=next_tmp(g)
  w(g,cty(g,lt));wb(g,' ');w_tm(g,ot);wb(g,'=');eb_flush(g,m);w(g,";\n")
  if ty==T_VOID:
-  w(g,"if(!");w_tm(g,ot);w(g,".ok){\n")
+  w(g,"if(!");cov_emit.temp(g,lhs,ot,lt);w(g,"){\n")
   cval.emit_discard(g,rhs);w(g,"}\n");return
- w(g,cty(g,ty));wb(g,' ');w_tm(g,tm);w(g,"={0};\nif(");w_tm(g,ot);w(g,".ok){")
+ w(g,cty(g,ty));wb(g,' ');w_tm(g,tm);w(g,"={0};\nif(");cov_emit.temp(g,lhs,ot,lt);w(g,"){")
  if g.sm.ty_size(ty) > 0 {w_tm(g,tm);wb(g,'=');w_tm(g,ot);w(g,".v;")}
  w(g,"}else{\n")
  mr=g.eb.len;cval.emit_coerce(g,rhs,ty)

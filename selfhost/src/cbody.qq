@@ -20,6 +20,7 @@ emit_fn_body(g *CGen, fid uint) uses alloc mem:
   for i..f.body_n - 1: emit_stmt(g, g.sm.ctx.ids[f.body_s + i])
   lsid = g.sm.ctx.ids[f.body_s + f.body_n - 1]; lst = g.sm.ctx.stmts[lsid]
   if lst.kind == SK_EXPR || lst.kind == SK_IF || lst.kind == SK_MATCH || lst.kind == SK_TRUST:
+   if plan=g.coverage: cov_emit.probe(g,plan.statements[..],lsid)
    if g.trace: diff_trace.c_emit_line(g, lst.line)
    if g.has_lines(): cgen_trap.mark(g,f.file,lst.line)
    if lst.kind == SK_EXPR { _emit_return(g, lst.a); return }
@@ -112,6 +113,7 @@ emit_block_val(g *CGen, s uint, n uint, rk, rid uint, rty uint, bbase uint = ast
   if g.trace: diff_trace.c_emit_line(g, lst.line)
   // A terminating prefix leaves no value to assign to the destination.
   if rty != tys.T_VOID && rk != 0 && !safety_util.block_exits(g.sm, s, n - 1):
+   if lst.kind in SK_EXPR,SK_IF,SK_MATCH,SK_TRUST: if plan=g.coverage: cov_emit.probe(g,plan.statements[..],lsid)
    if lst.kind == SK_EXPR:
     sk = drop_plan.ret_skip_lid(g.sm, g.cur_fn, lst.a); m = g.eb.len; emit_coerce(g, lst.a, rty)
     if g.eb.len > m { w_rvar(g, rk, rid); wb(g, '='); eb_flush(g, m); w(g, ";\n") }
@@ -156,6 +158,7 @@ _emit_local(g *CGen, eid, lid, ty uint, implicit bool=true):
 emit_stmt(g *CGen, sid uint) uses alloc mem:
  st = g.sm.ctx.stmts[sid]; si = g.sm.sinfo[sid]; k = st.kind
  if g.has_lines()&&g.cur_fn!=NO: cgen_trap.mark(g,g.sm.fns[g.cur_fn].file,st.line)
+ if plan=g.coverage: cov_emit.probe(g,plan.statements[..],sid)
  if g.trace: diff_trace.c_emit_line(g, st.line)
  if k == SK_EXPR { emit_discard(g, st.a); return }
  if k == SK_DECL { _emit_local(g, st.b, si.var_id, si.var_ty); return }
@@ -169,13 +172,13 @@ emit_stmt(g *CGen, sid uint) uses alloc mem:
   eb_span_w(g, ml, nl); wb(g, '='); w_bin_spans(g, op, tt, ml, nl, mr, 1); w(g, ";\n")
   g.eb.len = ml; emit_stmt_acts(g, sid); return
  if k == SK_RETURN { _emit_return(g, st.a); return }
- if k == SK_FAIL:
+ if k==SK_FAIL:
   if plan=g.coverage: cov_emit.probe(g,plan.failures[..],sid)
   emit_fail_u(g,pool.fnv1a_32(st.s));return
  if k == SK_GUARD:
   m = g.eb.len; emit_truthy(g, st.a)
-  w(g, "if(!("); eb_flush(g, m); w(g, ")){\n")
-  if st.b == GK_FAIL:
+  w(g,"if(!(");cov_emit.flush(g,st.a,m);w(g,")){\n")
+  if st.b==GK_FAIL:
    if plan=g.coverage: cov_emit.probe(g,plan.failures[..],sid)
    emit_fail_u(g,pool.fnv1a_32(st.s))
   elif st.b == GK_RETURN: _emit_return(g, st.c)
@@ -184,8 +187,8 @@ emit_stmt(g *CGen, sid uint) uses alloc mem:
  if k == SK_BREAK || k == SK_CONT { cloop.jump(g, k == SK_BREAK); return }
  if k == SK_IF { emit_if_val(g, st.a, 0, 0, tys.T_VOID); return }
  if k == SK_WHILE { cloop.emit_while(g, sid, st, si); return }
- if k == SK_FOR_RANGE { cloop.emit_range(g, st, si); return }
- if k == SK_FOR_ITER { cloop.emit_iter(g, st, si); return }
+ if k==SK_FOR_RANGE {cloop.emit_range(g,sid,st,si);return}
+ if k==SK_FOR_ITER {cloop.emit_iter(g,sid,st,si);return}
  if k == SK_TRUST { emit_block(g, st.a, st.b); return }
  if k == SK_MATCH { emit_match_val(g, st.a, st.b, st.c, 0, 0, tys.T_VOID); return }
  if k == SK_DEFER { emit_stmt_acts(g, sid); g.clean.push(Cleanup{is_use=false is_ptr=false s=st.a n=st.b lid=0 cfid=NO flag_lid=0}); return }
@@ -314,7 +317,7 @@ _emit_assign(g *CGen, sid uint, st Stmt, si tys.StmtInfo):
   mr = g.eb.len; emit_coerce(g, st.c, tt); nr = g.eb.len - mr
   eb_span_w(g, ml, nl); wb(g, '='); eb_span_w(g, mr, nr); w(g, ";\n"); g.eb.len = ml; emit_stmt_acts(g, sid); return
  if st.b == AO_QQ:
-  w(g, "if(!("); eb_span_w(g, ml, nl); w(g, ").ok){\n")
+  w(g,"if(!");cov_emit.present(g,st.a,ml,nl);w(g,"){\n")
   ut = g.sm.unwrap_opt(tt); mr = g.eb.len; emit_coerce(g, st.c, ut); nr = g.eb.len - mr
   if g.sm.ty_size(ut) == 0:
    if nr > 0 { w(g, "(void)("); eb_span_w(g, mr, nr); w(g, ");") }
@@ -335,19 +338,19 @@ emit_if_val(g *CGen, id uint, rk, rid uint, rty uint) uses alloc mem:
  d = g.sm.ctx.ifs[id]; w(g, "{\n"); ct = g.sm.einfo[d.cond].ty; b0 = g.clean.len
  if d.has_bind:
   m = g.eb.len; emit_expr(g, d.cond); ctm = next_tmp(g)
-  w(g, cty(g, ct)); wb(g, ' '); w_tm(g, ctm); wb(g, '='); eb_flush(g, m); w(g, ";\nif("); w_truthy_tm(g, ctm, ct); w(g, "){\n")
+  w(g,cty(g,ct));wb(g,' ');w_tm(g,ctm);wb(g,'=');eb_flush(g,m);w(g,";\nif(");cov_emit.temp(g,d.cond,ctm,ct);w(g,"){\n")
   fl = drop_plan.branch_act(g.sm, drop_plan.BR_IF, id); if fl != NO: w_flag_set(g, fl, 0)
   vid = g.sm.if_var[id]; cgen_opt.bind_cond(g, ct, vid, g.sm.if_ty[id], ctm); push_imp(g, vid, true)
- else { m = g.eb.len; emit_cond(g, d.cond); w(g, "if("); eb_flush(g, m); w(g, "){\n") }
+ else {m=g.eb.len;emit_cond(g,d.cond);w(g,"if(");cov_emit.flush(g,d.cond,m);w(g,"){\n")}
  emit_block_val(g, d.th_s, d.th_n, rk, rid, rty, b0); wb(g, '}')
  for i..d.el_n:
   eid = d.el_s + i; el = g.sm.ctx.elifs[eid]; w(g, "else{\n"); ect = g.sm.einfo[el.cond].ty; eb0 = g.clean.len
   if el.has_bind:
    m = g.eb.len; emit_expr(g, el.cond); ctm = next_tmp(g)
-   w(g, cty(g, ect)); wb(g, ' '); w_tm(g, ctm); wb(g, '='); eb_flush(g, m); w(g, ";\nif("); w_truthy_tm(g, ctm, ect); w(g, "){\n")
+   w(g,cty(g,ect));wb(g,' ');w_tm(g,ctm);wb(g,'=');eb_flush(g,m);w(g,";\nif(");cov_emit.temp(g,el.cond,ctm,ect);w(g,"){\n")
    fl = drop_plan.branch_act(g.sm, drop_plan.BR_ELIF, eid); if fl != NO: w_flag_set(g, fl, 0)
    vid = g.sm.elif_var[eid]; cgen_opt.bind_cond(g, ect, vid, g.sm.elif_ty[eid], ctm); push_imp(g, vid, true)
-  else { m = g.eb.len; emit_cond(g, el.cond); w(g, "if("); eb_flush(g, m); w(g, "){\n") }
+  else {m=g.eb.len;emit_cond(g,el.cond);w(g,"if(");cov_emit.flush(g,el.cond,m);w(g,"){\n")}
   emit_block_val(g, el.b_s, el.b_n, rk, rid, rty, eb0); wb(g, '}')
  if d.eb_n > 0 { w(g, "else"); emit_block_val(g, d.eb_s, d.eb_n, rk, rid, rty) }
  for _i..d.el_n: wb(g, '}')
@@ -369,6 +372,7 @@ emit_match_val(g *CGen, scrut, a_s, a_n uint, rk, rid uint, rty uint) uses alloc
   if ar.p_n == 0: wb(g, '0')
   else: for j..ar.p_n { if j > 0: w(g, "||"); _emit_pat_cond(g, st, sty, ar.p_s + j) }
   w(g, "){\n")
+  if plan=g.coverage: cov_emit.probe(g,plan.arms[..],arm_idx)
   fl = drop_plan.branch_act(g.sm, drop_plan.BR_MATCH, arm_idx); if fl != NO: w_flag_set(g, fl, 0)
   if ar.p_n == 1:
    pi = g.sm.pinfo[ar.p_s]

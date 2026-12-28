@@ -171,7 +171,8 @@ _named_fallback(sm *Sema, ex Expr) uint:
 // Failure breaks before the owner is assigned. The fallback stays borrowed.
 _bind_fallback(ctx *Ctx, source _Owner, name str) uses alloc:
  id=source.value; ex=ctx.exprs[id]; fi=ex.file; ln=ex.line; col=ex.col
- stop=add_s(ctx,Stmt{kind=SK_BREAK file=fi line=ln =col})
+ rhs=ctx.exprs[source.fallback]
+ stop=add_s(ctx,Stmt{kind=SK_BREAK file=fi line=rhs.line col=rhs.col})
  eb=ctx.ids.len; ctx.ids.push(stop)
  if ex.kind==EK_CATCH:
   branch=ctx.carms[ex.b]; branch.b_s=eb
@@ -210,6 +211,10 @@ _bind_fallback(ctx *Ctx, source _Owner, name str) uses alloc:
  other=add_s(ctx,Stmt{kind=SK_EXPR file=fi line=ln =col a=fallback})
  th=ctx.ids.len; ctx.ids.push(chosen); ctx.ids.push(other)
  iff=ctx.ifs.len; ctx.ifs.push(IfData{=cond th_s=th th_n=1 eb_s=th+1 eb_n=1})
+ // Only an explicit catch body contributes a statement. Its replacement
+ // break marks entry into the original fallback at the same source location.
+ for sid in stop..ctx.stmts.len: ctx.stmts[sid].implicit=true
+ if ex.kind==EK_CATCH: ctx.stmts[stop].implicit=false
  ctx.save_expr(site)
  ctx.exprs[site]=Expr{kind=EK_IF file=fi line=ln =col a=iff}
 
@@ -296,7 +301,7 @@ _bind_owner(sm *Sema, source _Owner, loop *Stmt) uint uses alloc:
   sm.einfo[site]=ExprInfo{ty=sm.einfo[site].ty iface_impl=NO}
   tn=pool.join_u(&ctx.sp,"__rf$",sm.einfo[id].ty)
   te=add_te(ctx,TyExpr{kind=TE_NAMED s=tn})
-  return add_s(ctx,Stmt{kind=SK_DECL file=fi line=ln =col s=name a=te b=NO})
+  return add_s(ctx,Stmt{kind=SK_DECL implicit=true file=fi line=ln =col s=name a=te b=NO})
  init,read=_bind(ctx,name,id,fi,ln,col)
  if source.parent!=NO:
   p=source.parent; ctx.save_expr(p)
@@ -314,7 +319,7 @@ _bind_owner(sm *Sema, source _Owner, loop *Stmt) uint uses alloc:
   arm=ctx.arms.len; ctx.arms.push(MatchArm{p_s=ps p_n=1 b_s=bs b_n=2 line=ln =col})
   z=add_e(ctx,Expr{kind=EK_INT file=fi line=ln =col ival=0})
   read=add_e(ctx,Expr{kind=EK_MATCH file=fi line=ln =col a=z b=arm c=1})
-  init=add_s(ctx,Stmt{kind=SK_DECL file=fi line=ln =col s=name a=te b=NO})
+  init=add_s(ctx,Stmt{kind=SK_DECL implicit=true file=fi line=ln =col s=name a=te b=NO})
   if a<ctx.parsed_stmts: ctx.saved_stmts.push(stmt_shape(a,ctx.stmts[a]))
   ctx.stmts[a].a=read
  elif source.parent==NO: loop.a=read
