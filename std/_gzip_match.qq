@@ -24,8 +24,8 @@ pkg hash<H>(s str,p uint) uint: slot<H>(hash_key(s,p))
 _shift_head<H,R,P>(s str,base,pos,shift uint,head,prev const []u32,stop uint) uint:
  q=pos+shift
  if P.size!=2: return head[hash<H>(s,q)] as uint
- v=if q<stop: prev[(base+q)&(R.size/4-1)] as uint else: head[hash<H>(s,q)] as uint
- while v>base+pos: v=prev[(v-1)&(R.size/4-1)] as uint
+ v=if q<stop: prev[(base+q+1)&(R.size/4-1)] as uint else: head[hash<H>(s,q)] as uint
+ while v>base+pos: v=prev[v&(R.size/4-1)] as uint
  v
 
 // Start a full search at the first distinct byte after a run when available.
@@ -45,7 +45,7 @@ pkg best<H,R,P>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain,sto
     while k<run&&s[local+k]==s[pos]: k++
     if k>ml&&k>=3 {ml=k;dist=absolute-cand}
     if ml==run: break
-    v=prev[cand&(R.size/4-1)] as uint
+    v=prev[v&(R.size/4-1)] as uint
   if ml==lim: return (ml,dist)
   if run<lim:
    shift=run-2
@@ -64,7 +64,7 @@ pkg best<H,R,P>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain,sto
   cand=v-1-shift
   if P.size!=2&&absolute-cand>WINDOW_SIZE: break
   local=if (P.size==2): v-origin else: cand-base
-  next_link=if (P.size==2): prev[(v-1)&(R.size/4-1)] as uint else: 0
+  next_link=if (P.size==2): prev[v&(R.size/4-1)] as uint else: 0
   // cand precedes pos, so its prefix has a fourth byte available.
   if (ml==0||bytes.read_u32_le(s,local+ml-3)==end)&&(bytes.read_u32_le(s,local)&0xffffff)==key:
    // Only the final zero to seven bytes need individual comparisons.
@@ -81,7 +81,7 @@ pkg best<H,R,P>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain,sto
     ml=k;dist=if (P.size==2): pos-local else: absolute-cand
     if k==lim: break
     end=bytes.read_u32_le(s,pos+ml-3)
-  v=if (P.size==2): next_link else: prev[(cand+shift)&(R.size/4-1)] as uint
+  v=if (P.size==2): next_link else: prev[v&(R.size/4-1)] as uint
   chain--
  (ml,dist)
 
@@ -115,11 +115,12 @@ pkg saved_best<R>(s str,base,pos,v,ml,prefix uint,prev const []u32) (uint,uint):
     end=bytes.read_u32_le(s,pos+ml - 3)
   chain--
   if chain==0: break
-  v=prev[(v - 1) & (R.size/4 - 1)] as uint
+  v=prev[v & (R.size/4 - 1)] as uint
   if v < oldest: break
  (ml,dist)
 
 // Each search starts at its own link or the next position's link.
+// A one-based link also indexes the ring entry for its predecessor.
 // Prepare the saved heads in input order for one bounded range of positions.
 pkg prescan<H,R>(s str,first,stop,base uint,table []u32):
  if first==stop: return
@@ -130,11 +131,11 @@ pkg prescan<H,R>(s str,first,stop,base uint,table []u32):
  key=(s[first] as uint)|((s[first+1] as uint)<<8)
  // A span ends at either the ring wrap or the final complete triple.
  while p<stop:
-  at=(base+p)&rm
+  next=base+p+1
+  at=next&rm
   count=rs-at;count min=stop-p
   ring=tail[at..at+count]
   incoming=s[p+2..p+2+count]
-  next=base+p+1
   for i..count:
    key|=(incoming[i] as uint)<<16
    h=((key*_HASH_MUL)>>shift)&hm
@@ -151,7 +152,9 @@ _test_prescan(s str,first,stop,base uint):
   absolute=base+p
   key=(s[p] as uint)|((s[p+1] as uint)<<8)|((s[p+2] as uint)<<16)
   h=slot<u32[8]>(key)
-  want[8+(absolute&15)]=want[h];want[h]=(absolute+1) as u32
+  ref=absolute+1
+  want[8+(ref&15)]=want[h]
+  want[h]=ref as u32
  prescan<u32[8],u32[16]>(s,first,stop,base,got[..])
  for i..24: assert(got[i]==want[i])
 
@@ -169,11 +172,12 @@ test "gzip scan word groups preserve colliding links across a ring wrap":
  // Preserve distinct colliding triples when the next call reaches the input end.
  s="\xef\x12\x80\x48\x42\x81"
  use table=vec.zeros<u32>(24)
- table[0]=7;table[10]=0x1234
+ table[0]=7
+ table[11]=0x1234
  prescan<u32[8],u32[16]>(s,1,3,14,table[..])
- assert(table[0]==17&&table[23]==7&&table[8]==16&&table[9]==0&&table[10]==0x1234)
+ assert(table[0]==17&&table[23]==0&&table[8]==7&&table[9]==16&&table[10]==0&&table[11]==0x1234)
  prescan<u32[8],u32[16]>(s,3,4,14,table[..])
- assert(table[0]==18&&table[23]==7&&table[8]==16&&table[9]==17&&table[10]==0x1234)
+ assert(table[0]==18&&table[23]==0&&table[8]==7&&table[9]==16&&table[10]==17&&table[11]==0x1234)
 
 test "gzip prescan recovers the shifted head at its frontier":
  s="abcdefghijklmnopabcdefghijklmnop"
@@ -198,7 +202,7 @@ test "gzip scanned chains keep the exact window predecessor across ring wrap":
   key=hash_key(s,pos)
   for shift in [0,1]:
    // Put the near link in the last ring slot for either search.
-   base=SCAN_SIZE-1-near-shift
+   base=SCAN_SIZE-2-near-shift
    use prev=vec.zeros<u32>(SCAN_SIZE)
    prev[SCAN_SIZE-1]=(base+old+shift+1) as u32
    v=base+near+shift+1
@@ -207,7 +211,7 @@ test "gzip scanned chains keep the exact window predecessor across ring wrap":
     n,d=best<u32[1],u32[SCAN_SIZE],byte[2]>(s,base,pos,6,v,0,key,head[..],prev[..],FAST_CHAIN)
    else:
     // The three equal leading bytes shift the saved search by one.
-    prev[(base+pos+1)&(SCAN_SIZE-1)]=v as u32
+    prev[(base+pos+2)&(SCAN_SIZE-1)]=v as u32
     n,d=best<u32[1],u32[SCAN_SIZE],byte[2]>(s,base,pos,6,v-1,0,key,head[..],prev[..],MID_CHAIN,pos+2)
    if old==1: assert(n==6&&d==WINDOW_SIZE)
    else: assert(n==4&&d==pos-near)
@@ -223,7 +227,7 @@ test "gzip saved lookahead verifies overlapping match sources":
  use table=vec.zeros<u32>(80)
  prescan<u32[16],u32[64]>(s,0,q+1,base,table[..])
  prev=table[16..]
- v=prev[(base+q) & 63] as uint
+ v=prev[(base+q+1) & 63] as uint
  assert(v==base+q - 4+1)
  n,d=saved_best<u32[64]>(s,base,pos,v,threshold,prefix,prev)
  assert(n==lim&&d==4)

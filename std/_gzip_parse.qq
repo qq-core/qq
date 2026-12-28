@@ -51,11 +51,12 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
   match_end=parse_end;match_end min=scan_end
   while pos<match_end:
    ml=pending;dist=pending_d;pending=0;pending_d=0
-   absolute=base+pos
+   ref=base+pos+1
    if ml==0:
-    v=prev[absolute&(gm.SCAN_SIZE-1)] as uint;budget=if P.size>0: gm.MID_CHAIN else: gm.FAST_CHAIN
+    v=prev[ref&(gm.SCAN_SIZE-1)] as uint
+    budget=if P.size>0: gm.MID_CHAIN else: gm.FAST_CHAIN
     // Each link points to an earlier input position. Zero is the empty link.
-    oldest=if absolute>=gm.WINDOW_SIZE: absolute+1-gm.WINDOW_SIZE else: 1
+    oldest=if ref>gm.WINDOW_SIZE: ref-gm.WINDOW_SIZE else: 1
     while v>=oldest&&budget>0:
      if s[v-1-base]==s[pos]:
       lim=if n-pos>258: 258 else: n-pos
@@ -63,7 +64,8 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
       if P.size==0: ml,dist=gm.best<u32[1],u32[gm.SCAN_SIZE],byte[0]>(s,base,pos,lim,v,0,key,head,prev,budget)
       else: ml,dist=gm.best<H,u32[gm.SCAN_SIZE],byte[2]>(s,base,pos,lim,v,0,key,head,prev,budget,stop)
       break
-     v=prev[(v-1)&(gm.SCAN_SIZE-1)] as uint;budget--
+     v=prev[v&(gm.SCAN_SIZE-1)] as uint
+     budget--
      if H.size/4==SMALL_HEADS: collisions++
    if P.size>0:
     if 3<=ml<=4&&prefer_literals(s,pos,ml,dist,used,lf): ml=0
@@ -80,11 +82,11 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
       d=0
       if saved:
        // The saved predecessor sits at the end of the current match.
-       v=prev[(base+boundary) & (gm.SCAN_SIZE - 1)] as uint
+       v=prev[(base+boundary+1) & (gm.SCAN_SIZE - 1)] as uint
        k,d=gm.saved_best<u32[gm.SCAN_SIZE]>(s,base,next,v,ml+1,prefix,prev)
       else:
-       v=prev[(absolute+1) & (gm.SCAN_SIZE - 1)] as uint
-       if v > 0&&absolute+2 - v <=gm.WINDOW_SIZE:
+       v=prev[(ref+1) & (gm.SCAN_SIZE - 1)] as uint
+       if v > 0&&ref+1 - v <=gm.WINDOW_SIZE:
         lim=if n - pos > 259: 258 else: n - next
         chain=if deep: gm.MID_LOOK else: gm.FAST_CHAIN
         key=gm.hash_key(s,next)
@@ -102,8 +104,8 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
          pending_d=d
         ml=0
    elif 3<=ml<32&&n-pos>ml+2:
-    v=prev[(absolute+1)&(gm.SCAN_SIZE-1)] as uint
-    if v>0&&absolute+2-v<=gm.WINDOW_SIZE:
+    v=prev[(ref+1)&(gm.SCAN_SIZE-1)] as uint
+    if v>0&&ref+1-v<=gm.WINDOW_SIZE:
      lim=if n-pos>259: 258 else: n-pos-1
      k,d=gm.best<u32[1],u32[gm.SCAN_SIZE],byte[0]>(s,base,pos+1,lim,v,ml+1,gm.hash_key(s,pos+1),head,prev,gm.FAST_CHAIN)
      if d!=0&&(k>ml+1||d<=dist*4) {pending=k;pending_d=d;ml=0}
@@ -122,8 +124,8 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
      // saved head is too old, both it and the following byte are literals.
      next=pos+1
      if next+1<parse_end:
-      at=base+next
-      oldest=if at>=gm.WINDOW_SIZE: at+1-gm.WINDOW_SIZE else: 1
+      at=base+next+1
+      oldest=if at>gm.WINDOW_SIZE: at-gm.WINDOW_SIZE else: 1
       if (prev[at&(gm.SCAN_SIZE-1)] as uint)<oldest: count=3
      for j..count:
       b=s[pos+j] as uint;tokens[used+1+j]=b as u32;lf[b]++
