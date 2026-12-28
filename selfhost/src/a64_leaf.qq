@@ -108,6 +108,8 @@ pkg ViewArgs.plan(g *AGen,av,pi,nlocals uint) bool:
 // Byte packing can collapse into a single load. Give an OR tail the same budget after a guard.
 _tail_limit(sm *Sema, id, used, limit uint) uint:
  e = sm.ctx.exprs[id]
+ // A nested call costs at least three nodes, leaving its own 28-node cap intact.
+ if used==0&&e.kind==EK_BINARY&&e.a==BO_LOR: return 29
  if e.kind == EK_BINARY && e.a == BO_OR: used + 72 else: limit
 
 /// Up to six statements, or fourteen for a single f64 argument.

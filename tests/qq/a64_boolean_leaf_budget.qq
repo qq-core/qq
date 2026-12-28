@@ -1,0 +1,28 @@
+_hit(x uint) bool: x==0||x==9
+_pred(a,b uint) bool: _hit(a)||_hit(b)||42/a+b==2*a
+
+mut _source uint=3
+
+_inner() bool uses state:
+ z=_source
+ !(z==1||z==3||z==5||z==7||z==9||z==11||z==13)
+
+_wrap(flag bool) bool uses state: flag||_inner()
+
+_probe(keep uint,flag bool) uint uses state:
+ if _wrap(flag): return keep+1
+ keep+2
+
+_check() uses state:
+ assert(_pred(0,7))
+ assert(_pred(7,0))
+ assert(_pred(7,8))
+ assert(!_pred(7,7))
+ assert(_probe(100,false)==102)
+ assert(_probe(100,true)==101)
+ _source=4
+ assert(_probe(100,false)==101)
+
+test "boolean leaf inlining keeps nested calls and short circuit safe": _check()
+
+main() uses state: _check()
