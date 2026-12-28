@@ -68,28 +68,6 @@ _foreign_std_field(sc _Scan, target uint) (uint, str, SourceLoc) uses alloc mem:
   else: return (NO, "", SourceLoc{})
  (NO, "", SourceLoc{})
 
-_is_packed_place(sm *Sema, id uint) bool:
- cur = id
- for _..32:
-  if cur == NO || cur >= sm.ctx.exprs.len: return false
-  ex = sm.ctx.exprs[cur]; k = ex.kind
-  if k == EK_FIELD:
-   bt = sm.einfo[ex.a].ty; sid = sm.struct_of(bt)
-   if sid != NO && sm.structs[sid].is_packed: return true
-   if bt != NO && sm.is_ptr(bt): return false
-   cur = ex.a
-  elif k == EK_INDEX:
-   bt = sm.einfo[ex.a].ty
-   if bt == NO || sm.tys[bt].kind != K_ARRAY: return false
-   cur = ex.a
-  elif k == EK_IDENT:
-   ei = sm.einfo[cur]
-   if ei.rk == RK_SELF_FIELD: return sm.structs[ei.r1].is_packed
-   if ei.rk == RK_WITH_FIELD: return sm.structs[ei.r4].is_packed
-   return false
-  else: return false
- false
-
 _STD_METHOD_HINT=". Use a public method on the struct when it provides the needed operation"
 
 _lval_mem(sc _Scan, target uint, ptr_arith bool, loc SourceLoc, in_trust bool) _Hit uses alloc mem:
@@ -272,7 +250,7 @@ _scan_expr(sc _Scan, id uint, in_trust bool) _Hit uses alloc mem:
      msg=f"writing field '{fnm}' of protected std struct '{label}' requires mem"
      return _Hit{true,floc,ctx.sp.take(&msg)}
    it = sm.einfo[ex.a].ty
-   if (ei.mem_ops & MEM_UNALIGNED) != 0 || (it != NO && sm.ty_align(it) > 1 && _is_packed_place(sm, ex.a)):
+   if (ei.mem_ops & MEM_UNALIGNED)!=0||(it!=NO&&sm.ty_align(it) > 1&&safety_flags.packed_place(sm,ex.a)):
     return _Hit{true, loc, "taking address of unaligned packed field requires mem"}
   return _scan_expr(sc, ex.a, in_trust)
  if k == EK_STRUCT:
