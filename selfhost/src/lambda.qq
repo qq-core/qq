@@ -1,167 +1,176 @@
 /// Lambdas, generic function/type refs, iface auto-mono, and `std/par` thread checks.
 
-import ast.*; import chk.*; import safety_capture; import tys.*
-is_par_mod(ctx *Ctx, mi uint) bool: safety_util.std_short_name(ctx, mi) == "par"
+import ast.*;import chk.*;import safety_capture;import tys.*;import lambda_capture_flow
+is_par_mod(ctx *Ctx,mi uint) bool: safety_util.std_short_name(ctx,mi)=="par"
 
-is_send_container(sm *Sema, ty uint) bool:
- if ty == NO || ty == T_ERR: return false
- t = sm.tys[ty]
- if t.kind != K_STRUCT: return false
- si = sm.structs[t.a]
+is_send_container(sm *Sema,ty uint) bool:
+ if ty==NO||ty==T_ERR: return false
+ t=sm.tys[ty]
+ if t.kind!=K_STRUCT: return false
+ si=sm.structs[t.a]
  if !si.is_mono: return false
- nm = si.orig_name
- if nm == "Chan" && si.orig_n == 1 && safety_util.is_sync_mod(sm.ctx, si.orig_mod): return true
- if nm == "SyncCell" && si.orig_n == 1 && safety_flags.is_cell_mod(sm.ctx, si.orig_mod): return true
- is_par_mod(sm.ctx, si.orig_mod) && (nm == "Future" || nm == "Locked" || nm == "Shared" || nm == "SharedLock" || nm == "OneShot" || nm == "VoidJob" || nm == "FnJob" || nm == "JoinBox")
+ nm=si.orig_name
+ if nm=="Chan"&&si.orig_n==1&&safety_util.is_sync_mod(sm.ctx,si.orig_mod): return true
+ if nm=="SyncCell"&&si.orig_n==1&&safety_flags.is_cell_mod(sm.ctx,si.orig_mod): return true
+ is_par_mod(sm.ctx,si.orig_mod)&&(nm=="Future"||nm=="Locked"||nm=="Shared"||nm=="SharedLock"||
+  nm=="OneShot"||nm=="VoidJob"||nm=="FnJob"||nm=="JoinBox")
 
-send_container_all_send(sm *Sema, ty uint, seen *Vec<uint>) bool uses alloc:
- si = sm.structs[sm.tys[ty].a]
+send_container_all_send(sm *Sema,ty uint,seen *Vec<uint>) bool uses alloc:
+ si=sm.structs[sm.tys[ty].a]
  for i..si.orig_n:
-  if !safety_util.is_send_ty(sm, sm.tids[si.orig_s + i], seen): return false
+  if !safety_util.is_send_ty(sm,sm.tids[si.orig_s+i],seen): return false
  true
 
-send_container_escape(sm *Sema, ty uint) bool uses alloc:
- si = sm.structs[sm.tys[ty].a]
+send_container_escape(sm *Sema,ty uint) bool uses alloc:
+ si=sm.structs[sm.tys[ty].a]
  for i..si.orig_n:
-  if safety_util.is_escape_ty0(sm, sm.tids[si.orig_s + i]): return true
+  if safety_util.is_escape_ty0(sm,sm.tids[si.orig_s+i]): return true
  false
 
-_thread_error(sc *safety_state.SCtx, ty, fi, ln, col uint, prefix, suffix str) bool uses alloc mem io:
+_thread_error(sc *safety_state.SCtx,ty,fi,ln,col uint,prefix,suffix str) bool uses alloc mem io:
  safety_thread.emit_typed(sc,ty,fi,ln,col,prefix,suffix)
 
-check_thread_type(sc *safety_state.SCtx, ty, fi, ln, col, mode uint, callee uint=NO) bool uses alloc mem io:
+check_thread_type(sc *safety_state.SCtx,ty,fi,ln,col,mode uint,callee uint=NO) bool uses alloc mem io:
  safety_thread.check_type(sc,ty,fi,ln,col,mode,callee)
 
-_par_worker_state(sc *safety_state.SCtx, fid, call_id uint, bn str, fi, ln, col uint) uses alloc mem io:
- sm = sc.sm
- if sm.globals.len == 0 || !(bn in "go","go_void","pool_submit","for_each","map","reduce","join","join2"): return
- f = sm.fns[fid]; bad = false
- if call_id != NO:
-  ex = sm.ctx.exprs[call_id]
+_par_worker_state(sc *safety_state.SCtx,fid,call_id uint,bn str,fi,ln,col uint) uses alloc mem io:
+ sm=sc.sm
+ if sm.globals.len==0||!(bn in "go","go_void","pool_submit","for_each","map","reduce","join","join2"): return
+ f=sm.fns[fid];bad=false
+ if call_id!=NO:
+  ex=sm.ctx.exprs[call_id]
   for ai..ex.ival:
-   pi = safety_util.arg_to_param(sm, call_id, ai)
-   if pi >= f.par_n: continue
-   pt = sm.fparams[f.par_s + pi].ty
-   if sm.tys[pt].kind != K_FNPTR: continue
-   av = sm.ctx.cargs[ex.d + ai].val
-   bad = if sm.einfo[av].rk == RK_FNVAL: (safety_util.fn_eff(sm.fns[sm.einfo[av].r1]) & EFF_STATE) != 0 else: safety_flags.fnptr_uses_state(sm, pt)
+   pi=safety_util.arg_to_param(sm,call_id,ai)
+   if pi>=f.par_n: continue
+   pt=sm.fparams[f.par_s+pi].ty
+   if sm.tys[pt].kind!=K_FNPTR: continue
+   av=sm.ctx.cargs[ex.d+ai].val
+   bad=if sm.einfo[av].rk==RK_FNVAL: (safety_util.fn_eff(
+    sm.fns[sm.einfo[av].r1]) & EFF_STATE)!=0 else: safety_flags.fnptr_uses_state(sm,pt)
    if bad: break
  else:
   for pi..f.par_n:
-   pt = sm.fparams[f.par_s + pi].ty
-   if sm.tys[pt].kind == K_FNPTR && safety_flags.fnptr_uses_state(sm, pt) { bad = true; break }
- if bad && safety_util.set_has_add(&sc.seen_e134, (fi << 36) ^ (ln << 12) ^ col):
-  msg = trust { pool.join3(&sm.ctx.sp, "'par.", bn, "' worker cannot access mutable global state ('uses state') across threads") }
-  err_code(sm.ctx, "E134", fi, ln, col, msg)
+   pt=sm.fparams[f.par_s+pi].ty
+   if sm.tys[pt].kind==K_FNPTR&&safety_flags.fnptr_uses_state(sm,pt) {bad=true;break}
+ if bad&&safety_util.set_has_add(&sc.seen_e134,(fi <<36)^(ln <<12)^col):
+  msg=trust {pool.join3(&sm.ctx.sp,"'par.",bn,
+   "' worker cannot access mutable global state ('uses state') across threads")}
+  err_code(sm.ctx,"E134",fi,ln,col,msg)
 
 // A discarded result stays on the worker. Only its cleanup runs there.
-pkg worker_cleanup_uses_state(sm *Sema, name str, recv uint, sub Subst) bool uses alloc mem:
- if sub.name!="F" || !((name=="spawn" && recv!=NO) || (name=="pool_spawn" && recv==NO)): return false
+pkg worker_cleanup_uses_state(sm *Sema,name str,recv uint,sub Subst) bool uses alloc mem:
+ if sub.name!="F"||!((name=="spawn"&&recv!=NO)||(name=="pool_spawn"&&recv==NO)): return false
  if !owned.is_closure(sm,sub.ty): return false
  target=owned.invoke(sm,sm.tys[sub.ty].a)
  close=drop_plan.call_of(&sm.drops,sm.fns[target].ret)
- close!=NO && (safety_util.fn_eff(sm.fns[close]) & EFF_STATE)!=0
+ close!=NO&&(safety_util.fn_eff(sm.fns[close]) & EFF_STATE)!=0
 
-check_par_call_send(sc *safety_state.SCtx, fid, call_id, fi, ln, col uint) uses alloc mem io:
- if sc.in_trust || sc.fn_has_mem || sc.skip_send: return
- sm = sc.sm; f = sm.fns[fid]
- if !is_par_mod(sm.ctx, f.module) || f.sub_n == 0: return
- bn = f.name
- if p = str.index_of_byte(bn, '$'): bn = bn[0..p]
- worker = bn in "go","go_void","spawn","pool_submit","pool_spawn"
- if !worker && !(bn in "for_each","map","reduce","join","join2","shared","shared_lock","locked","oneshot","with","with_mut"): return
+check_par_call_send(sc *safety_state.SCtx,fid,call_id,fi,ln,col uint) uses alloc mem io:
+ if sc.in_trust||sc.fn_has_mem||sc.skip_send: return
+ sm=sc.sm;f=sm.fns[fid]
+ if !is_par_mod(sm.ctx,f.module)||f.sub_n==0: return
+ bn=f.name
+ if p=str.index_of_byte(bn,'$'): bn=bn[0..p]
+ worker=bn in "go","go_void","spawn","pool_submit","pool_spawn"
+ if !worker&&!(bn in "for_each","map","reduce",
+  "join","join2","shared","shared_lock","locked","oneshot","with","with_mut"): return
  for i..f.sub_n:
-  bt = sm.substs[f.sub_s + i].ty
-  if !safety_util.is_send_ty0(sm, bt):
-   t = sm.tys[bt]
-   if t.kind == K_STRUCT && owned.invoke(sm, t.a) != NO && erased.signature(sm,bt)==NO:
-    si = sm.structs[t.a]
+  bt=sm.substs[f.sub_s+i].ty
+  if !safety_util.is_send_ty0(sm,bt):
+   t=sm.tys[bt]
+   if t.kind==K_STRUCT&&owned.invoke(sm,t.a)!=NO&&erased.signature(sm,bt)==NO:
+    si=sm.structs[t.a]
     for j..si.f_n:
-     field = sm.sfields[si.f_s + j]
-     if !safety_util.is_send_ty0(sm, field.ty):
-      detail = f"'par.{bn}' requires a Send closure, capture '{field.name}' has type '"
-      _ = _thread_error(sc, field.ty, fi, ln, col, detail.as_str(), "'")
+     field=sm.sfields[si.f_s+j]
+     if !safety_util.is_send_ty0(sm,field.ty):
+      detail=f"'par.{bn}' requires a Send closure, capture '{field.name}' has type '"
+      _=_thread_error(sc,field.ty,fi,ln,col,detail.as_str(),"'")
       return
-   prefix = trust { pool.join3(&sm.ctx.sp, "'par.", bn, "' requires a Send type argument, got '") }
-   if worker: safety_thread.emit_worker_send(sc, bt, fi, ln, col, prefix)
-   else: _ = _thread_error(sc, bt, fi, ln, col, prefix, "'")
+   prefix=trust {pool.join3(&sm.ctx.sp,"'par.",bn,"' requires a Send type argument, got '")}
+   if worker: safety_thread.emit_worker_send(sc,bt,fi,ln,col,prefix)
+   else: _=_thread_error(sc,bt,fi,ln,col,prefix,"'")
    return
  for i..f.sub_n:
-  sub = sm.substs[f.sub_s+i]
-  shared = (bn in "shared","for_each","reduce") || (bn=="map" && sub.name=="T")
-  if check_thread_type(sc, sub.ty, fi, ln, col, if shared: 3 else: 2): return
-  if worker_cleanup_uses_state(sm,bn,f.recv,sub) && safety_util.set_has_add(&sc.seen_e134,(fi<<36)^(ln<<12)^col):
-   err_code(sm.ctx,"E134",fi,ln,col,"worker result cleanup cannot access mutable global state ('uses state') across threads")
+  sub=sm.substs[f.sub_s+i]
+  shared=(bn in "shared","for_each","reduce")||(bn=="map"&&sub.name=="T")
+  if check_thread_type(sc,sub.ty,fi,ln,col,if shared: 3 else: 2): return
+  if worker_cleanup_uses_state(sm,bn,f.recv,sub)&&safety_util.set_has_add(&sc.seen_e134,(fi<<36)^(ln<<12)^col):
+   err_code(sm.ctx,"E134",fi,ln,col,
+    "worker result cleanup cannot access mutable global state ('uses state') across threads")
    return
- _par_worker_state(sc, fid, call_id, bn, fi, ln, col)
+ _par_worker_state(sc,fid,call_id,bn,fi,ln,col)
 
-ensure_iface_methods(sm *Sema, sid, iid, fi, ln, col uint) uses alloc mem io:
- if sid >= sm.structs.len || !sm.structs[sid].is_mono: return
- inf = sm.ifaces[iid]
+ensure_iface_methods(sm *Sema,sid,iid,fi,ln,col uint) uses alloc mem io:
+ if sid>=sm.structs.len||!sm.structs[sid].is_mono: return
+ inf=sm.ifaces[iid]
  for j..inf.im_n:
-  mn = sm.imethods[inf.im_s + j].name; kb byte[128]
-  if !sm.method_map.has(pool.key_mi_buf(kb, sid, mn, &sm.ctx.sp)):
-   _=mono.lookup_method(sm, sid, mn, vec.new<uint>(), fi, ln, col, false)
+  mn=sm.imethods[inf.im_s+j].name;kb byte[128]
+  if !sm.method_map.has(pool.key_mi_buf(kb,sid,mn,&sm.ctx.sp)):
+   _=mono.lookup_method(sm,sid,mn,vec.new<uint>(),fi,ln,col,false)
 
-resolve_generic_type_node(fc *FnCtx, ex Expr) uint uses alloc mem io:
- sm = fc.sm; be = sm.ctx.exprs[ex.a]; tmi = fc.module; nm = ""
- if be.kind == EK_IDENT:
-  nm = be.s; kb byte[128]
-  lk = pool.key_mi_buf(kb, fc.module, nm, &sm.ctx.sp)
-  if !sm.gstruct_map.has(lk) && !sm.genum_map.has(lk):
+resolve_generic_type_node(fc *FnCtx,ex Expr) uint uses alloc mem io:
+ sm=fc.sm;be=sm.ctx.exprs[ex.a];tmi=fc.module;nm=""
+ if be.kind==EK_IDENT:
+  nm=be.s;kb byte[128]
+  lk=pool.key_mi_buf(kb,fc.module,nm,&sm.ctx.sp)
+  if !sm.gstruct_map.has(lk)&&!sm.genum_map.has(lk):
    itmi=imports.imported(sm,fc.module,nm,imports.PK_GTYPE)
-   if itmi == imports.IMP_AMBIG: return NO
-   if itmi != NO: tmi = itmi
+   if itmi==imports.IMP_AMBIG: return NO
+   if itmi!=NO: tmi=itmi
    else:
-    ptmi = imports.resolve_prelude(sm, fc.module, nm, imports.PK_GTYPE)
-    if ptmi != NO: tmi = ptmi
- elif be.kind == EK_FIELD:
-  tmi = reexport.prefix(fc, be.a, be.s)
-  if tmi == NO: return NO
-  nm = be.s
+    ptmi=imports.resolve_prelude(sm,fc.module,nm,imports.PK_GTYPE)
+    if ptmi!=NO: tmi=ptmi
+ elif be.kind==EK_FIELD:
+  tmi=reexport.prefix(fc,be.a,be.s)
+  if tmi==NO: return NO
+  nm=be.s
  else: return NO
- gk = pool.key_mi(&sm.ctx.sp, tmi, nm)
- if !sm.gstruct_map.has(gk) && !sm.genum_map.has(gk): return NO
- rargs = vec.with_cap<uint>(ex.c)
+ gk=pool.key_mi(&sm.ctx.sp,tmi,nm)
+ if !sm.gstruct_map.has(gk)&&!sm.genum_map.has(gk): return NO
+ rargs=vec.with_cap<uint>(ex.c)
  for i..ex.c:
-  rargs.push(mono.resolve_ty(sm, fc.module, sm.ctx.ids[ex.b + i], fc.sub_s, fc.sub_n, ex.file, ex.line, ex.col, fc.report, opaque_ok=true))
+  rargs.push(mono.resolve_ty(sm,fc.module,sm.ctx.ids[ex.b+i],fc.sub_s,fc.sub_n,
+   ex.file,ex.line,ex.col,fc.report,opaque_ok=true))
  if sm.gstruct_map.has(gk):
-  mono.check_priv(sm, fc.module, tmi, nm, ex.file, ex.line, ex.col, fc.report)
-  sid = mono.inst_struct(sm, tmi, nm, rargs, ex.file, ex.line, ex.col, fc.report)
-  return if sid == NO: T_ERR else: sm.mk_struct(sid)
+  mono.check_priv(sm,fc.module,tmi,nm,ex.file,ex.line,ex.col,fc.report)
+  sid=mono.inst_struct(sm,tmi,nm,rargs,ex.file,ex.line,ex.col,fc.report)
+  return if sid==NO: T_ERR else: sm.mk_struct(sid)
  if sm.genum_map.has(gk):
-  mono.check_priv(sm, fc.module, tmi, nm, ex.file, ex.line, ex.col, fc.report)
-  eid = mono.inst_enum(sm, tmi, nm, rargs, ex.file, ex.line, ex.col, fc.report)
-  return if eid == NO: T_ERR else: sm.mk_enum(eid)
+  mono.check_priv(sm,fc.module,tmi,nm,ex.file,ex.line,ex.col,fc.report)
+  eid=mono.inst_enum(sm,tmi,nm,rargs,ex.file,ex.line,ex.col,fc.report)
+  return if eid==NO: T_ERR else: sm.mk_enum(eid)
  rargs.close()
  NO
 
-check_generic_ref(fc *FnCtx, id uint, ex Expr, as_cal bool, ein uint=NO) uint uses alloc mem io:
- sm = fc.sm; be = sm.ctx.exprs[ex.a]; tmi = NO; nm = ""
- if be.kind == EK_IDENT:
+check_generic_ref(fc *FnCtx,id uint,ex Expr,as_cal bool,ein uint=NO) uint uses alloc mem io:
+ sm=fc.sm;be=sm.ctx.exprs[ex.a];tmi=NO;nm=""
+ if be.kind==EK_IDENT:
   kb byte[128]
-  if sm.gfn_map.has(pool.key_mi_buf(kb, fc.module, be.s, &sm.ctx.sp)) { tmi = fc.module; nm = be.s }
+  if sm.gfn_map.has(pool.key_mi_buf(kb,fc.module,be.s,&sm.ctx.sp)) {tmi=fc.module;nm=be.s}
   else:
-   gtmi = imports.resolve_imported(sm, fc.module, be.s, imports.PK_GFN, be.file, be.line, be.col, fc.report, fc)
-   if gtmi < imports.IMP_AMBIG { tmi = gtmi; nm = be.s }
- elif be.kind == EK_FIELD:
-  mt = reexport.prefix(fc, be.a, be.s); kb byte[128]
-  if mt != NO && sm.gfn_map.has(pool.key_mi_buf(kb, mt, be.s, &sm.ctx.sp)) { tmi = mt; nm = be.s }
- if tmi == NO:
-  if fc.report: err_code(sm.ctx, "E108", ex.file, ex.line, ex.col, "generic type arguments require a generic function or type")
+   gtmi=imports.resolve_imported(sm,fc.module,be.s,imports.PK_GFN,be.file,be.line,be.col,fc.report,fc)
+   if gtmi < imports.IMP_AMBIG {tmi=gtmi;nm=be.s}
+ elif be.kind==EK_FIELD:
+  mt=reexport.prefix(fc,be.a,be.s);kb byte[128]
+  if mt!=NO&&sm.gfn_map.has(pool.key_mi_buf(kb,mt,be.s,&sm.ctx.sp)) {tmi=mt;nm=be.s}
+ if tmi==NO:
+  if fc.report:
+   err_code(sm.ctx,"E108",ex.file,ex.line,ex.col,"generic type arguments require a generic function or type")
   return T_ERR
- targs = vec.with_cap<uint>(ex.c)
+ targs=vec.with_cap<uint>(ex.c)
  for i..ex.c:
-  targs.push(mono.resolve_ty(sm, fc.module, sm.ctx.ids[ex.b + i], fc.sub_s, fc.sub_n, ex.file, ex.line, ex.col, fc.report, opaque_ok=true))
- fid = ccall.inst_fn_c(fc, tmi, nm, targs, ex.file, ex.line, ex.col)
- if fid == NO: return T_ERR
+  targs.push(mono.resolve_ty(sm,fc.module,sm.ctx.ids[ex.b+i],fc.sub_s,fc.sub_n,
+   ex.file,ex.line,ex.col,fc.report,opaque_ok=true))
+ fid=ccall.inst_fn_c(fc,tmi,nm,targs,ex.file,ex.line,ex.col)
+ if fid==NO: return T_ERR
  if as_cal:
-  fc.record_caller(fid); sm.einfo[id].rk = RK_FN; sm.einfo[id].r1 = fid
+  fc.record_caller(fid);sm.einfo[id].rk=RK_FN;sm.einfo[id].r1=fid
   return sm.fns[fid].ret
- erased.fn_value(fc, id, fid, ein)
+ erased.fn_value(fc,id,fid,ein)
 
-lam_fctx(sm *Sema, fid, mi, ss, sn uint, in_pr bool) FnCtx uses alloc mem:
- FnCtx{=sm fn_id=fid module=mi recv=NO sub_s=ss sub_n=sn scopes=vec.with_cap<ScopeVar>(8) inf_ret=T_VOID in_probe=in_pr ret_lid=NO edge_seen=map.u64_new()}
+lam_fctx(sm *Sema,fid,mi,ss,sn uint,in_pr bool) FnCtx uses alloc mem:
+ FnCtx{=sm fn_id=fid module=mi recv=NO sub_s=ss sub_n=sn scopes=vec.with_cap<ScopeVar>(8)
+  inf_ret=T_VOID in_probe=in_pr ret_lid=NO edge_seen=map.u64_new()}
 
 // A literal can be checked before inference chooses its calling convention.
 pkg reuse_callback(sm *Sema,id,arity uint) ?uint uses alloc:
@@ -173,8 +182,8 @@ pkg reuse_callback(sm *Sema,id,arity uint) ?uint uses alloc:
  alternate
 
 // Only a scoped closure has a hidden environment parameter.
-pkg register(fc *FnCtx, id uint, ex Expr, name str, ptys const []uint, er uint=NO, recv uint=NO, env uint=NO) uint uses alloc:
- sm = fc.sm; fid = sm.fns.len; ps = sm.fparams.len
+pkg register(fc *FnCtx,id uint,ex Expr,name str,ptys const []uint,er uint=NO,recv uint=NO,env uint=NO) uint uses alloc:
+ sm=fc.sm;fid=sm.fns.len;ps=sm.fparams.len
  body=ex.c
  if recv==NO:
   if active=sm.lam_map.get(id):
@@ -197,8 +206,8 @@ pkg register(fc *FnCtx, id uint, ex Expr, name str, ptys const []uint, er uint=N
  sm.fns.push(FnInfo{module=fc.module file=ex.file line=ex.line col=ex.col recv=recv
   name=name par_s=ps par_n=sm.fparams.len-ps ret=if er==NO: T_VOID else: er
   ret_inf=er==NO is_priv=true is_mono=fc.sub_n!=0 sub_s=ss sub_n=fc.sub_n body_s=body body_n=ex.d ret_lid=NO})
- sm.lam_map.set(id, fid)
- if sm.cur_inst_line != 0: sm.set_inst(fid, 0, 0, 0)
+ sm.lam_map.set(id,fid)
+ if sm.cur_inst_line!=0: sm.set_inst(fid,0,0,0)
  fid
 
 // Reused lambdas can receive new inputs when an enclosing generic call settles.
@@ -220,278 +229,222 @@ pkg refresh_inputs(fc *FnCtx,fid uint,ptys const []uint,ret,off uint=0,caps uint
   sm.fns[fid].cap_s=caps;sm.fns[fid].cap_n=count
  if changed&&fc.in_fp: fc.lambda_inputs.push(fid)
 
-check_lambda(fc *FnCtx, id uint, ex Expr, exp uint) uint uses alloc mem io:
- sm = fc.sm; ep_s = 0; ep_n = 0; er = NO; has_clos = false; ee = 0; is_fp_exp = false
- hint=if ex.flag && exp!=NO && !(fc.in_probe && sm.tys[exp].kind==K_CLOSURE): erased.signature(sm,sm.unwrap_opts(exp)) else: exp
+check_lambda(fc *FnCtx,id uint,ex Expr,exp uint) uint uses alloc mem io:
+ sm=fc.sm;ep_s=0;ep_n=0;er=NO;has_clos=false;ee=0;is_fp_exp=false
+ hint=if ex.flag&&exp!=NO&&!(fc.in_probe&&sm.tys[exp].kind==K_CLOSURE): erased.signature(
+  sm,sm.unwrap_opts(exp)) else: exp
  if hint!=NO:
-  et = sm.tys[sm.unwrap_opts(hint)]
-  if et.kind == K_FNPTR { ep_s = et.a; ep_n = et.b; is_fp_exp = true; if et.c != NO && et.c != T_ERR { er = et.c } }
-  elif et.kind == K_CLOSURE { ep_s = et.a; ep_n = et.b; has_clos = true; ee = clos_eff(et); rt0 = clos_ret(et); if rt0 != NO && rt0 != T_ERR { er = rt0 } }
- ptys = vec.with_cap<uint>(ex.b); missing = false; report_arity = true
+  et=sm.tys[sm.unwrap_opts(hint)]
+  if et.kind==K_FNPTR {ep_s=et.a;ep_n=et.b;is_fp_exp=true;if et.c!=NO&&et.c!=T_ERR {er=et.c}}
+  elif et.kind==K_CLOSURE:
+   ep_s=et.a;ep_n=et.b;has_clos=true;ee=clos_eff(et);rt0=clos_ret(et)
+   if rt0!=NO&&rt0!=T_ERR: er=rt0
+ ptys=vec.with_cap<uint>(ex.b);missing=false;report_arity=true
  for i..ex.b:
-  lp = sm.ctx.lam_params[ex.a + i]; pt = T_ERR
-  if lp.ty != NO:
-   pt = mono.resolve_ty(sm, fc.module, lp.ty, fc.sub_s, fc.sub_n, ex.file, lp.line, lp.col, fc.report)
-  elif i < ep_n && sm.tids[ep_s + i] != NO && sm.tids[ep_s + i] != T_ERR:
-   pt = sm.tids[ep_s + i]
-  elif fc.report && (has_clos || is_fp_exp) && i >= ep_n:
-   missing = true
+  lp=sm.ctx.lam_params[ex.a+i];pt=T_ERR
+  if lp.ty!=NO:
+   pt=mono.resolve_ty(sm,fc.module,lp.ty,fc.sub_s,fc.sub_n,ex.file,lp.line,lp.col,fc.report)
+  elif i < ep_n&&sm.tids[ep_s+i]!=NO&&sm.tids[ep_s+i]!=T_ERR:
+   pt=sm.tids[ep_s+i]
+  elif fc.report&&(has_clos||is_fp_exp)&&i>=ep_n:
+   missing=true
    if report_arity:
-    msg = f"wrong number of closure parameters. Expected {ep_n}, found {ex.b}"
-    err_code(sm.ctx, "E116", ex.file, lp.line, lp.col, sm.ctx.sp.take(&msg))
-    report_arity = false
+    msg=f"wrong number of closure parameters. Expected {ep_n}, found {ex.b}"
+    err_code(sm.ctx,"E116",ex.file,lp.line,lp.col,sm.ctx.sp.take(&msg))
+    report_arity=false
   else:
-   missing = true
-   if fc.report: err_code(sm.ctx, "E116", ex.file, lp.line, lp.col, pool.join3(&sm.ctx.sp, "cannot infer type for lambda parameter '", lp.name, "'; add a type annotation"))
+   missing=true
+   if fc.report:
+    msg=pool.join3(&sm.ctx.sp,"cannot infer type for lambda parameter '",lp.name,"' (add a type annotation)")
+    err_code(sm.ctx,"E116",ex.file,lp.line,lp.col,msg)
   ptys.push(pt)
- if missing { ptys.close(); return T_ERR }
+ if missing {ptys.close();return T_ERR}
  if ex.flag: return owned.check_literal(fc,id,ex,ptys[..],if er==T_VOID: NO else: er)
  if !is_fp_exp:
-  caps = capture.find_captures(fc, ex)
-  if has_clos || caps.len > 0:
+  caps=capture.find_captures(fc,ex)
+  if has_clos||caps.len > 0:
    sm=fc.sm
    slot=if has_clos: sm.unwrap_opts(hint) else: NO
-   if slot!=NO && !sm.tys[slot].flag: slot=NO
-   if slot!=NO && !borrowed_call.matches(sm,slot,ptys[..]):
+   if slot!=NO&&!sm.tys[slot].flag: slot=NO
+   if slot!=NO&&!borrowed_call.matches(sm,slot,ptys[..]):
     if fc.report: err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"lambda parameters do not match the fallible Fn type")
     return T_ERR
-   return capture.check_closure_lambda(fc, id, ex, ptys, caps, er, has_clos, ee, slot)
+   return capture.check_closure_lambda(fc,id,ex,ptys,caps,er,has_clos,ee,slot)
   caps.close()
  sm=fc.sm
  if fc.in_probe:
-  lctx = lam_fctx(sm, NO, fc.module, fc.sub_s, fc.sub_n, true)
-  for i..ex.b { _=lctx.define(sm.ctx.lam_params[ex.a + i].name, ptys[i]) }
+  lctx=lam_fctx(sm,NO,fc.module,fc.sub_s,fc.sub_n,true)
+  for i..ex.b {_=lctx.define(sm.ctx.lam_params[ex.a+i].name,ptys[i])}
   bt=check_block(&lctx,ex.c,ex.d,er);sm=fc.sm
-  rty = if er != NO: er else: bt
-  if !fc.in_fp || er!=NO || !infer.contains_void(sm,rty):
-   ps = sm.push_tids(&ptys); pn = ptys.len; ptys.close()
-   return sm.mk_fnptr(ps, pn, rty)
- fid = NO
+  rty=if er!=NO: er else: bt
+  if !fc.in_fp||er!=NO||!infer.contains_void(sm,rty):
+   ps=sm.push_tids(&ptys);pn=ptys.len;ptys.close()
+   return sm.mk_fnptr(ps,pn,rty)
+ fid=NO
  if ex_f=reuse_callback(sm,id,ex.b):
   fid=ex_f;refresh_inputs(fc,fid,ptys[..],er)
  else:
-  nm = pool.join_u(&sm.ctx.sp, "__lam_", sm.fns.len)
-  fid = register(fc, id, ex, nm, ptys[..], er)
-  if fc.in_probe && infer.defer_callback(fc,fid) { ptys.close(); return T_VOID }
+  nm=pool.join_u(&sm.ctx.sp,"__lam_",sm.fns.len)
+  fid=register(fc,id,ex,nm,ptys[..],er)
+  if fc.in_probe&&infer.defer_callback(fc,fid) {ptys.close();return T_VOID}
   sm=fc.sm
-  lctx = lam_fctx(sm, fid, fc.module, fc.sub_s, fc.sub_n, false); lctx.in_inf_ret_tail = er == NO
+  lctx=lam_fctx(sm,fid,fc.module,fc.sub_s,fc.sub_n,false);lctx.in_inf_ret_tail=er==NO
   lctx.note_fn_pointer_misses=is_fp_exp
-  for i..ex.b { _=lctx.define(sm.ctx.lam_params[ex.a + i].name, ptys[i]) }
+  for i..ex.b {_=lctx.define(sm.ctx.lam_params[ex.a+i].name,ptys[i])}
   bt=check_block(&lctx,sm.fns[fid].body_s,ex.d,er);sm=fc.sm
   if lctx.fn_pointer_misses.len>0:
    start=sm.fn_pointer_hints.sites.len
    for site in lctx.fn_pointer_misses: fn_pointer_hint.record(fc,site)
    fc.sm.fn_pointer_hints.bind(fid,start)
-  rty = if er != NO: er elif lctx.has_inf: (if bt != T_VOID && bt != T_ERR: sm.unify(lctx.inf_ret, bt) else: lctx.inf_ret) else: bt
-  sm.fns[fid].ret = rty; sm.fns[fid].inf_eff = lctx.eff
+  rty=if er!=NO: er elif lctx.has_inf: (if bt!=T_VOID&&bt!=T_ERR: sm.unify(lctx.inf_ret,bt) else: lctx.inf_ret) else: bt
+  sm.fns[fid].ret=rty;sm.fns[fid].inf_eff=lctx.eff
  ptys.close()
- fc.record_call(fid); safety_util.apply_effects(fc,fid,false)
+ fc.record_call(fid);safety_util.apply_effects(fc,fid,false)
  ptr=borrowed_call.pointer(fc,id,fid,exp)
  if ptr!=NO: return ptr
  sm=fc.sm
- if fc.report && (sm.fns[fid].fallible || sm.fns[fid].err_n>0):
-  err_code(sm.ctx, "E116", ex.file, ex.line, ex.col, "cannot convert fallible lambda to function pointer")
+ if fc.report&&(sm.fns[fid].fallible||sm.fns[fid].err_n>0):
+  err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,"cannot convert fallible lambda to function pointer")
  sm.set_callback(id,RK_FNVAL,fid)
- infer.fn_ptr_ty(fc, fid)
+ infer.fn_ptr_ty(fc,fid)
 
-_gather_cap(st *safety_state.State, vids *Vec<uint>, loc_src *Vec<byte>, cn, mb, ma, addr_caps uint, ob, oa *Vec<uint>) bool uses alloc:
- ls = false
- for si..cn:
-  b = safety_store.cap_bit(si); sv = vids[si]
-  if (mb & b) != 0:
-   if sv != NO:
-    if (addr_caps & b) != 0: safety_util.push_u_uniq(ob, sv)
-    for bi..st.borrows.len { if st.borrows[bi].src == sv: safety_util.push_u_uniq(ob, st.borrows[bi].own) }
-    for ai..st.arena.len { if st.arena[ai].src == sv: safety_util.push_u_uniq(oa, st.arena[ai].own) }
-   if loc_src[si] != 0: ls = true
-  if (ma & b) != 0:
-   if sv != NO:
-    safety_util.push_u_uniq(oa, sv)
-    for bi..st.borrows.len { if st.borrows[bi].src == sv: safety_util.push_u_uniq(oa, st.borrows[bi].own) }
-    for ai..st.arena.len { if st.arena[ai].src == sv: safety_util.push_u_uniq(oa, st.arena[ai].own) }
-   if loc_src[si] != 0: ls = true
- ls
-
-_add_cap_own(st *safety_state.State, tv uint, ob, oa *Vec<uint>) uses alloc:
- if tv >= st.flags.len: return
- for i..ob.len { if ob[i] != tv: safety_state.state_add_borrow(st, tv, ob[i]) }
- for i..oa.len { if oa[i] != tv: safety_state.state_add_arena(st, tv, oa[i]) }
-
-_is_esc_vid(sc *safety_state.SCtx, st *safety_state.State, v uint) bool:
- safety_borrow.is_ref_or_pal(sc, st, v) || safety_index.has_glob_alias(st, v)
-
-safety_lambda(sc *safety_state.SCtx, id, fi, ln, col uint, st *safety_state.State) bool uses alloc mem io:
- sm = sc.sm; ctx = sm.ctx; ei = &sm.einfo[id]; thunk = ei.r1; cs = sm.fns[thunk].cap_s; cn = sm.fns[thunk].cap_n; safety_capture.record_capture_edges(sm, sc, st, thunk, cs, cn)
+safety_lambda(sc *safety_state.SCtx,id,fi,ln,col uint,st *safety_state.State) bool uses alloc mem io:
+ sm=sc.sm;ctx=sm.ctx;ei=&sm.einfo[id];thunk=ei.r1;cs=sm.fns[thunk].cap_s;cn=sm.fns[thunk].cap_n
+ safety_capture.record_capture_edges(sm,sc,st,thunk,cs,cn)
  for ci..cn:
-  cp = sm.caps[cs + ci]
-  if !cp.is_self && cp.outer_cap == NO && cp.outer_lid < st.flags.len:
+  cp=sm.caps[cs+ci]
+  if !cp.is_self&&cp.outer_cap==NO&&cp.outer_lid < st.flags.len:
    safety_split.address(sc,st,cp.outer_lid,cp.ty)
-   fl = st.flags[cp.outer_lid]
-   if (fl & safety_state.FL_CLOSED) != 0: safety_state.emit_e123(sc, id, fi, ln, col, trust { pool.join3(&ctx.sp, "closure captures closed/freed variable '", cp.name, "'") })
-   elif (fl & safety_state.FL_MOVED) != 0: safety_state.emit_e123(sc, id, fi, ln, col, trust { pool.join3(&ctx.sp, "closure captures moved owning value '", cp.name, "'") })
-   elif cp.outer_lid < st.inv_own.len && st.inv_own[cp.outer_lid].own != NO:
-    inv = st.inv_own[cp.outer_lid]
-    msg = safety_names.stale_use_msg(sc,inv.reported,cp.name)
-    safety_state.emit_e130(sc, id, fi, ln, col, msg, inv.mutation, cp.outer_lid)
- if thunk < sc.sum.cap_flows.idx.len && sc.sum.cap_flows.idx[thunk] != NO && cn > 0:
-  cf = sc.sum.cap_flows.meta[sc.sum.cap_flows.idx[thunk]]; cf_s = cf.start
-  use vids = vec.with_cap<uint>(cn); use esc_dst = vec.with_cap<byte>(cn); use loc_src = vec.with_cap<byte>(cn)
-  for ci..cn:
-   cp = sm.caps[cs + ci]; cty = cp.ty
-   is_p = cty != NO && sm.is_ptr(cty); can_r = cty != NO && safety_index.can_receive_escape(sm, cty)
-   v = if cp.is_self: sc.self_vid elif cp.outer_cap != NO: safety_arena.cap_vid(sc, cp.outer_cap) else: cp.outer_lid
-   ed = cp.is_self || cp.outer_cap != NO || (can_r && v != NO && _is_esc_vid(sc, st, v))
-   ls = !cp.is_self && (((cf.addr_caps & safety_store.cap_bit(ci)) != 0 && !is_p) || (v != NO && v < st.flags.len && (st.flags[v] & safety_state.FL_ALIAS) != 0))
-   vids.push(v); esc_dst.push(if ed: 1 else: 0); loc_src.push(if ls: 1 else: 0)
-  for si..cn:
-   b = safety_store.cap_bit(si)
-   if loc_src[si] != 0 && (cf.glob_src & b) != 0:
-    safety_state.emit_e122(sc, fi, ln, col, "cannot store reference to local stack variable into global variable inside closure (dangling pointer)")
-   if loc_src[si] != 0 && (cf.param_src & b) != 0:
-    safety_state.emit_e122(sc, fi, ln, col, "cannot store reference to local stack variable into dereferenced parameter inside closure (dangling pointer)")
-  use ob = vec.new<uint>(); use oa = vec.new<uint>(); use tgts = vec.new<uint>()
-  for di..cn:
-   if di >= cf.n: break
-   ib = sc.sum.cap_flows.ib[cf_s + di]; ia = sc.sum.cap_flows.ia[cf_s + di]
-   if ib != 0 || ia != 0:
-    ob.clear(); oa.clear(); ls = _gather_cap(st, &vids, &loc_src, cn, ib, ia, cf.addr_caps, &ob, &oa)
-    if ls && esc_dst[di] != 0:
-     safety_state.emit_e122(sc, fi, ln, col, "cannot store reference to local stack variable into dereferenced parameter inside closure (dangling pointer)")
-    dv = vids[di]
-    if dv != NO:
-     tgts.clear(); tgts.push(dv)
-     for bi..st.borrows.len { e = st.borrows[bi]; if e.src == dv && !e.inherited && (e.own & safety_state.SLICE_PARAM) == 0 && !safety_glob.is_global_owner(e.own): safety_util.push_u_uniq(&tgts, e.own) }
-     for ti..tgts.len:
-      tv = tgts[ti]; _add_cap_own(st, tv, &ob, &oa)
-      if ls:
-       if tv != dv && _is_esc_vid(sc, st, tv):
-        safety_state.emit_e122(sc, fi, ln, col, "cannot store reference to local stack variable into dereferenced parameter inside closure (dangling pointer)")
-       if tv < st.flags.len: st.flags[tv] |= safety_state.FL_ALIAS
-   wb = sc.sum.cap_flows.wb[cf_s + di]; wa = sc.sum.cap_flows.wa[cf_s + di]
-   if wb != 0 || wa != 0:
-    ob.clear(); oa.clear(); ls = _gather_cap(st, &vids, &loc_src, cn, wb, wa, cf.addr_caps, &ob, &oa)
-    if sm.caps[cs + di].outer_cap != NO:
-     for si..cn:
-      if ((wb | wa) & safety_store.cap_bit(si)) != 0 && loc_src[si] != 0 && sm.caps[cs + si].outer_cap == NO:
-       safety_state.emit_e122(sc, fi, ln, col, "cannot store reference to local stack variable into captured outer variable (dangling pointer)")
-    dv = vids[di]
-    if dv != NO { _add_cap_own(st, dv, &ob, &oa); if ls && dv < st.flags.len { st.flags[dv] |= safety_state.FL_ALIAS } }
+   fl=st.flags[cp.outer_lid]
+   if (fl & safety_state.FL_CLOSED)!=0:
+    safety_state.emit_e123(sc,id,fi,ln,col,
+    trust {pool.join3(&ctx.sp,"closure captures closed/freed variable '",cp.name,"'")})
+   elif (fl & safety_state.FL_MOVED)!=0:
+    safety_state.emit_e123(sc,id,fi,ln,col,
+    trust {pool.join3(&ctx.sp,"closure captures moved owning value '",cp.name,"'")})
+   elif cp.outer_lid < st.inv_own.len&&st.inv_own[cp.outer_lid].own!=NO:
+    inv=st.inv_own[cp.outer_lid]
+    msg=safety_names.stale_use_msg(sc,inv.reported,cp.name)
+    safety_state.emit_e130(sc,id,fi,ln,col,msg,inv.mutation,cp.outer_lid)
+ if thunk < sc.sum.cap_flows.idx.len&&sc.sum.cap_flows.idx[thunk]!=NO&&cn > 0:
+  lambda_capture_flow.apply(sc,st,thunk,cs,cn,fi,ln,col)
  cn > 0
 
-cap_masks(sc *safety_state.SCtx, thunk uint) (uint, uint, uint):
- if thunk < sc.sum.cap_flows.idx.len && sc.sum.cap_flows.idx[thunk] != NO:
-  cf = sc.sum.cap_flows.meta[sc.sum.cap_flows.idx[thunk]]
-  return (cf.mut_caps, cf.rebind_caps, cf.arena_caps)
- (~0, ~0, ~0)
+cap_masks(sc *safety_state.SCtx,thunk uint) (uint,uint,uint):
+ if thunk < sc.sum.cap_flows.idx.len&&sc.sum.cap_flows.idx[thunk]!=NO:
+  cf=sc.sum.cap_flows.meta[sc.sum.cap_flows.idx[thunk]]
+  return (cf.mut_caps,cf.rebind_caps,cf.arena_caps)
+ (~0,~0,~0)
 
-closure_mut_owners(sc *safety_state.SCtx, id uint, st *safety_state.State, mb, ma *Vec<uint>) uses alloc:
- sm = sc.sm; ei = &sm.einfo[id]
- if ei.rk != RK_CLOSURE: return
- mc, rc, ac = cap_masks(sc, ei.r1); cs = ei.r3; cn = ei.r4
+closure_mut_owners(sc *safety_state.SCtx,id uint,st *safety_state.State,mb,ma *Vec<uint>) uses alloc:
+ sm=sc.sm;ei=&sm.einfo[id]
+ if ei.rk!=RK_CLOSURE: return
+ mc,rc,ac=cap_masks(sc,ei.r1);cs=ei.r3;cn=ei.r4
  for ci..cn:
-  b = safety_store.cap_bit(ci); ind = (mc & b) != 0; reb = (rc & b) != 0; ar = (ac & b) != 0
-  if !ind && !reb && !ar: continue
-  cp = sm.caps[cs + ci]
-  v = if cp.is_self: sc.self_vid elif cp.outer_cap != NO: safety_arena.cap_vid(sc, cp.outer_cap) else: cp.outer_lid
-  if v == NO: continue
-  ext = cp.ty != NO && safety_arena.has_ext_mut_ptr0(sm, cp.ty)
-  if ind || reb:
-   safety_util.push_u_uniq(mb, v)
-   if ind && ext: safety_borrow.collect_mut_targets(sc, v, st, mb)
+  b=safety_store.cap_bit(ci);ind=(mc & b)!=0;reb=(rc & b)!=0;ar=(ac & b)!=0
+  if !ind&&!reb&&!ar: continue
+  cp=sm.caps[cs+ci]
+  v=if cp.is_self: sc.self_vid elif cp.outer_cap!=NO: safety_arena.cap_vid(sc,cp.outer_cap) else: cp.outer_lid
+  if v==NO: continue
+  ext=cp.ty!=NO&&safety_arena.has_ext_mut_ptr0(sm,cp.ty)
+  if ind||reb:
+   safety_util.push_u_uniq(mb,v)
+   if ind&&ext: safety_borrow.collect_mut_targets(sc,v,st,mb)
   if ar:
-   safety_util.push_u_uniq(ma, v)
-   if ind && ext: safety_borrow.collect_mut_targets(sc, v, st, ma)
-   for e in st.arena { if e.src == v: safety_util.push_u_uniq(ma, e.own) }
-closure_mutates_owner(sc *safety_state.SCtx, id, root uint, st *safety_state.State) bool uses alloc:
- sm = sc.sm; ei = &sm.einfo[id]
- if ei.rk != RK_CLOSURE: return true
- mc, rc, _ = cap_masks(sc, ei.r1); cs = ei.r3; cn = ei.r4
+   safety_util.push_u_uniq(ma,v)
+   if ind&&ext: safety_borrow.collect_mut_targets(sc,v,st,ma)
+   for e in st.arena {if e.src==v: safety_util.push_u_uniq(ma,e.own)}
+closure_mutates_owner(sc *safety_state.SCtx,id,root uint,st *safety_state.State) bool uses alloc:
+ sm=sc.sm;ei=&sm.einfo[id]
+ if ei.rk!=RK_CLOSURE: return true
+ mc,rc,_=cap_masks(sc,ei.r1);cs=ei.r3;cn=ei.r4
  for ci..cn:
-  b = safety_store.cap_bit(ci); ind = (mc & b) != 0; reb = (rc & b) != 0
-  if !ind && !reb: continue
-  cp = sm.caps[cs + ci]
-  v = if cp.is_self: sc.self_vid elif cp.outer_cap != NO: safety_arena.cap_vid(sc, cp.outer_cap) else: cp.outer_lid
-  if v == NO: continue
-  if v == root: return true
-  if ind && cp.ty != NO && safety_arena.has_ext_mut_ptr0(sm, cp.ty):
-   use tgts = vec.new<uint>(); safety_borrow.collect_mut_targets(sc, v, st, &tgts)
-   if safety_util.has_u(&tgts, root): return true
+  b=safety_store.cap_bit(ci);ind=(mc & b)!=0;reb=(rc & b)!=0
+  if !ind&&!reb: continue
+  cp=sm.caps[cs+ci]
+  v=if cp.is_self: sc.self_vid elif cp.outer_cap!=NO: safety_arena.cap_vid(sc,cp.outer_cap) else: cp.outer_lid
+  if v==NO: continue
+  if v==root: return true
+  if ind&&cp.ty!=NO&&safety_arena.has_ext_mut_ptr0(sm,cp.ty):
+   use tgts=vec.new<uint>();safety_borrow.collect_mut_targets(sc,v,st,&tgts)
+   if safety_util.has_u(&tgts,root): return true
  false
 
-invalidate_closure_call(sc *safety_state.SCtx, callee, key, fi, ln, col uint, st *safety_state.State) uses alloc mem io:
- sm = sc.sm
- if sm.ctx.exprs[callee].kind == EK_LAMBDA && sm.einfo[callee].rk == RK_CLOSURE:
-  use mb = vec.new<uint>(); use ma = vec.new<uint>()
-  closure_mut_owners(sc, callee, st, &mb, &ma)
-  for o in mb: safety_state.invalidate_owner(sc, st, o, NO, key, fi, ln, col)
-  if st.arena.len > 0: for o in ma: safety_state.invalidate_arena_owner(st, o, fi, ln, col, NO)
+invalidate_closure_call(sc *safety_state.SCtx,callee,key,fi,ln,col uint,st *safety_state.State) uses alloc mem io:
+ sm=sc.sm
+ if sm.ctx.exprs[callee].kind==EK_LAMBDA&&sm.einfo[callee].rk==RK_CLOSURE:
+  use mb=vec.new<uint>();use ma=vec.new<uint>()
+  closure_mut_owners(sc,callee,st,&mb,&ma)
+  for o in mb: safety_state.invalidate_owner(sc,st,o,NO,key,fi,ln,col)
+  if st.arena.len > 0: for o in ma: safety_state.invalidate_arena_owner(st,o,fi,ln,col,NO)
   return
- cvid = safety_state.local_root_vid(sm, callee)
- if cvid != NO:
-  m = sc.tmp_u.len
-  for e in st.borrows { if e.src == cvid && !e.inherited: sc.tmp_u.push(e.own) }
+ cvid=safety_state.local_root_vid(sm,callee)
+ if cvid!=NO:
+  m=sc.tmp_u.len
+  for e in st.borrows {if e.src==cvid&&!e.inherited: sc.tmp_u.push(e.own)}
   for i in m..sc.tmp_u.len:
-   o = sc.tmp_u[i]
-   safety_state.invalidate_owner(sc, st, o, cvid, key, fi, ln, col)
-   if st.arena.len > 0: safety_state.invalidate_arena_owner(st, o, fi, ln, col, cvid)
-  sc.tmp_u.truncate(m); return
- use c_own = safety_borrow.expr_owners(sc, callee, st)
+   o=sc.tmp_u[i]
+   safety_state.invalidate_owner(sc,st,o,cvid,key,fi,ln,col)
+   if st.arena.len > 0: safety_state.invalidate_arena_owner(st,o,fi,ln,col,cvid)
+  sc.tmp_u.truncate(m);return
+ use c_own=safety_borrow.expr_owners(sc,callee,st)
  for o in c_own.b:
-  safety_state.invalidate_owner(sc, st, o, cvid, key, fi, ln, col)
-  if st.arena.len > 0: safety_state.invalidate_arena_owner(st, o, fi, ln, col, cvid)
- if st.arena.len > 0: for o in c_own.a: safety_state.invalidate_arena_owner(st, o, fi, ln, col, cvid)
+  safety_state.invalidate_owner(sc,st,o,cvid,key,fi,ln,col)
+  if st.arena.len > 0: safety_state.invalidate_arena_owner(st,o,fi,ln,col,cvid)
+ if st.arena.len > 0: for o in c_own.a: safety_state.invalidate_arena_owner(st,o,fi,ln,col,cvid)
 
-invalidate_lambda_target(sc *safety_state.SCtx, id, key, fi, ln, col uint, st *safety_state.State) uses alloc mem io:
- use mb = vec.new<uint>(); use ma = vec.new<uint>()
- closure_mut_owners(sc, id, st, &mb, &ma)
- if mb.len > 0: safety_rows.invalidate(sc, st, NO, fi, ln, col)
- for o in mb: safety_state.invalidate_owner(sc, st, o, NO, key, fi, ln, col)
+invalidate_lambda_target(sc *safety_state.SCtx,id,key,fi,ln,col uint,st *safety_state.State) uses alloc mem io:
+ use mb=vec.new<uint>();use ma=vec.new<uint>()
+ closure_mut_owners(sc,id,st,&mb,&ma)
+ if mb.len > 0: safety_rows.invalidate(sc,st,NO,fi,ln,col)
+ for o in mb: safety_state.invalidate_owner(sc,st,o,NO,key,fi,ln,col)
 
-invalidate_closure_arena(sc *safety_state.SCtx, target, fi, ln, col uint, st *safety_state.State) bool uses alloc:
- sm = sc.sm; ex = &sm.ctx.exprs[target]; ty = sm.einfo[target].ty
- if ex.kind == EK_LAMBDA && sm.einfo[target].rk == RK_CLOSURE:
-  if st.arena.len == 0: return true
-  use mb = vec.new<uint>(); use ma = vec.new<uint>()
-  closure_mut_owners(sc, target, st, &mb, &ma)
-  for o in ma: safety_state.invalidate_arena_owner(st, o, fi, ln, col, NO)
+invalidate_closure_arena(sc *safety_state.SCtx,target,fi,ln,col uint,st *safety_state.State) bool uses alloc:
+ sm=sc.sm;ex=&sm.ctx.exprs[target];ty=sm.einfo[target].ty
+ if ex.kind==EK_LAMBDA&&sm.einfo[target].rk==RK_CLOSURE:
+  if st.arena.len==0: return true
+  use mb=vec.new<uint>();use ma=vec.new<uint>()
+  closure_mut_owners(sc,target,st,&mb,&ma)
+  for o in ma: safety_state.invalidate_arena_owner(st,o,fi,ln,col,NO)
   return true
- if ty != NO && sm.tys[ty].kind == K_CLOSURE:
-  v = safety_state.local_root_vid(sm, target)
-  if v != NO:
-   if st.intra_e.len > 0: safety_intra.invalidate_target(sc, target, true, st, fi, ln, col)
+ if ty!=NO&&sm.tys[ty].kind==K_CLOSURE:
+  v=safety_state.local_root_vid(sm,target)
+  if v!=NO:
+   if st.intra_e.len > 0: safety_intra.invalidate_target(sc,target,true,st,fi,ln,col)
    if st.arena.len > 0:
-    m = sc.tmp_u.len
-    for e in st.borrows { if e.src == v && !e.inherited: sc.tmp_u.push(e.own) }
-    for i in m..sc.tmp_u.len: safety_state.invalidate_arena_owner(st, sc.tmp_u[i], fi, ln, col, v)
+    m=sc.tmp_u.len
+    for e in st.borrows {if e.src==v&&!e.inherited: sc.tmp_u.push(e.own)}
+    for i in m..sc.tmp_u.len: safety_state.invalidate_arena_owner(st,sc.tmp_u[i],fi,ln,col,v)
     sc.tmp_u.truncate(m)
    return true
  false
 
-push_closure_borrows(sc *safety_state.SCtx, grp, id uint, rm bool, st *safety_state.State, to_mut, is_recv bool) bool uses alloc:
- sm = sc.sm; ty = sm.einfo[id].ty
- if ty == NO || sm.tys[ty].kind != K_CLOSURE: return false
- if sm.ctx.exprs[id].kind == EK_LAMBDA && sm.einfo[id].rk == RK_CLOSURE:
-  use mb = vec.new<uint>(); use ma = vec.new<uint>()
-  closure_mut_owners(sc, id, st, &mb, &ma)
-  use ow = safety_borrow.expr_owners(sc, id, st)
+push_closure_borrows(sc *safety_state.SCtx,grp,id uint,rm bool,
+ st *safety_state.State,to_mut,is_recv bool) bool uses alloc:
+ sm=sc.sm;ty=sm.einfo[id].ty
+ if ty==NO||sm.tys[ty].kind!=K_CLOSURE: return false
+ if sm.ctx.exprs[id].kind==EK_LAMBDA&&sm.einfo[id].rk==RK_CLOSURE:
+  use mb=vec.new<uint>();use ma=vec.new<uint>()
+  closure_mut_owners(sc,id,st,&mb,&ma)
+  use ow=safety_borrow.expr_owners(sc,id,st)
   for o in ow.b:
-   pb = safety_state.PlaceBorrow{grp=grp rk=safety_glob.owner_rk(o) pid=0 is_mut=rm && safety_util.has_u(&mb, o)}
+   pb=safety_state.PlaceBorrow{grp=grp rk=safety_glob.owner_rk(o) pid=0 is_mut=rm&&safety_util.has_u(&mb,o)}
    if to_mut: sc.al_muts.push(pb) else: sc.al_grps.push(pb)
   return true
- v = safety_state.local_root_vid(sm, id)
- if v == NO: return false
- if is_recv: safety_alias.push_keys(sc, grp, id, rm, st, to_mut)
+ v=safety_state.local_root_vid(sm,id)
+ if v==NO: return false
+ if is_recv: safety_alias.push_keys(sc,grp,id,rm,st,to_mut)
  else:
-  pb0 = safety_state.PlaceBorrow{grp=grp rk=v pid=0 is_mut=rm}
+  pb0=safety_state.PlaceBorrow{grp=grp rk=v pid=0 is_mut=rm}
   if to_mut: sc.al_muts.push(pb0) else: sc.al_grps.push(pb0)
- if v < st.flags.len && (st.flags[v] & safety_state.FL_EDGED) != 0:
+ if v < st.flags.len&&(st.flags[v] & safety_state.FL_EDGED)!=0:
   for e in st.borrows:
-   if e.src == v:
-    pb = safety_state.PlaceBorrow{grp=grp rk=safety_glob.owner_rk(e.own) pid=0 is_mut=rm && !e.inherited}
+   if e.src==v:
+    pb=safety_state.PlaceBorrow{grp=grp rk=safety_glob.owner_rk(e.own) pid=0 is_mut=rm&&!e.inherited}
     if to_mut: sc.al_muts.push(pb) else: sc.al_grps.push(pb)
   if !is_recv:
    for e in st.glob_alias:
-    if e.src == v:
-     pb = safety_state.PlaceBorrow{grp=grp rk=safety_glob.glob_rk(e.own) pid=0 is_mut=rm}
+    if e.src==v:
+     pb=safety_state.PlaceBorrow{grp=grp rk=safety_glob.glob_rk(e.own) pid=0 is_mut=rm}
      if to_mut: sc.al_muts.push(pb) else: sc.al_grps.push(pb)
  true

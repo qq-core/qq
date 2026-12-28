@@ -1,0 +1,82 @@
+/// Apply the borrow and arena effects of a closure to its captures.
+import ast.*
+
+_INDIRECT="cannot store reference to local stack variable into dereferenced parameter inside closure (dangling pointer)"
+
+_gather_cap(st *safety_state.State,vids *Vec<uint>,loc_src *Vec<byte>,cn,mb,ma,
+ addr_caps uint,ob,oa *Vec<uint>) bool uses alloc:
+ ls=false
+ for si..cn:
+  b=safety_store.cap_bit(si);sv=vids[si]
+  if (mb & b)!=0:
+   if sv!=NO:
+    if (addr_caps & b)!=0: safety_util.push_u_uniq(ob,sv)
+    for bi..st.borrows.len {if st.borrows[bi].src==sv: safety_util.push_u_uniq(ob,st.borrows[bi].own)}
+    for ai..st.arena.len {if st.arena[ai].src==sv: safety_util.push_u_uniq(oa,st.arena[ai].own)}
+   if loc_src[si]!=0: ls=true
+  if (ma & b)!=0:
+   if sv!=NO:
+    safety_util.push_u_uniq(oa,sv)
+    for bi..st.borrows.len {if st.borrows[bi].src==sv: safety_util.push_u_uniq(oa,st.borrows[bi].own)}
+    for ai..st.arena.len {if st.arena[ai].src==sv: safety_util.push_u_uniq(oa,st.arena[ai].own)}
+   if loc_src[si]!=0: ls=true
+ ls
+
+_add_cap_own(st *safety_state.State,tv uint,ob,oa *Vec<uint>) uses alloc:
+ if tv>=st.flags.len: return
+ for i..ob.len {if ob[i]!=tv: safety_state.state_add_borrow(st,tv,ob[i])}
+ for i..oa.len {if oa[i]!=tv: safety_state.state_add_arena(st,tv,oa[i])}
+
+_is_esc_vid(sc *safety_state.SCtx,st *safety_state.State,v uint) bool:
+ safety_borrow.is_ref_or_pal(sc,st,v)||safety_index.has_glob_alias(st,v)
+
+pkg apply(sc *safety_state.SCtx,st *safety_state.State,thunk,cs,cn,fi,ln,col uint) uses alloc mem io:
+ sm=sc.sm
+ cf=sc.sum.cap_flows.meta[sc.sum.cap_flows.idx[thunk]];cf_s=cf.start
+ use vids=vec.with_cap<uint>(cn);use esc_dst=vec.with_cap<byte>(cn);use loc_src=vec.with_cap<byte>(cn)
+ for ci..cn:
+  cp=sm.caps[cs+ci];cty=cp.ty
+  is_p=cty!=NO&&sm.is_ptr(cty);can_r=cty!=NO&&safety_index.can_receive_escape(sm,cty)
+  v=if cp.is_self: sc.self_vid elif cp.outer_cap!=NO: safety_arena.cap_vid(sc,cp.outer_cap) else: cp.outer_lid
+  ed=cp.is_self||cp.outer_cap!=NO||(can_r&&v!=NO&&_is_esc_vid(sc,st,v))
+  ls=!cp.is_self&&(((cf.addr_caps & safety_store.cap_bit(ci))!=0&&!is_p)||
+   (v!=NO&&v < st.flags.len&&(st.flags[v] & safety_state.FL_ALIAS)!=0))
+  vids.push(v);esc_dst.push(if ed: 1 else: 0);loc_src.push(if ls: 1 else: 0)
+ for si..cn:
+  b=safety_store.cap_bit(si)
+  if loc_src[si]!=0&&(cf.glob_src & b)!=0:
+   safety_state.emit_e122(sc,fi,ln,col,
+    "cannot store reference to local stack variable into global variable inside closure (dangling pointer)")
+  if loc_src[si]!=0&&(cf.param_src & b)!=0:
+   safety_state.emit_e122(sc,fi,ln,col,_INDIRECT)
+ use ob=vec.new<uint>();use oa=vec.new<uint>();use tgts=vec.new<uint>()
+ for di..cn:
+  if di>=cf.n: break
+  ib=sc.sum.cap_flows.ib[cf_s+di];ia=sc.sum.cap_flows.ia[cf_s+di]
+  if ib!=0||ia!=0:
+   ob.clear();oa.clear();ls=_gather_cap(st,&vids,&loc_src,cn,ib,ia,cf.addr_caps,&ob,&oa)
+   if ls&&esc_dst[di]!=0:
+    safety_state.emit_e122(sc,fi,ln,col,_INDIRECT)
+   dv=vids[di]
+   if dv!=NO:
+    tgts.clear();tgts.push(dv)
+    for bi..st.borrows.len:
+     e=st.borrows[bi]
+     if (e.src==dv&&!e.inherited&&(e.own & safety_state.SLICE_PARAM)==0&&
+      !safety_glob.is_global_owner(e.own)): safety_util.push_u_uniq(&tgts,e.own)
+    for ti..tgts.len:
+     tv=tgts[ti];_add_cap_own(st,tv,&ob,&oa)
+     if ls:
+      if tv!=dv&&_is_esc_vid(sc,st,tv):
+       safety_state.emit_e122(sc,fi,ln,col,_INDIRECT)
+      if tv < st.flags.len: st.flags[tv]|=safety_state.FL_ALIAS
+  wb=sc.sum.cap_flows.wb[cf_s+di];wa=sc.sum.cap_flows.wa[cf_s+di]
+  if wb!=0||wa!=0:
+   ob.clear();oa.clear();ls=_gather_cap(st,&vids,&loc_src,cn,wb,wa,cf.addr_caps,&ob,&oa)
+   if sm.caps[cs+di].outer_cap!=NO:
+    for si..cn:
+     if ((wb|wa) & safety_store.cap_bit(si))!=0&&loc_src[si]!=0&&sm.caps[cs+si].outer_cap==NO:
+      safety_state.emit_e122(sc,fi,ln,col,
+       "cannot store reference to local stack variable into captured outer variable (dangling pointer)")
+   dv=vids[di]
+   if dv!=NO {_add_cap_own(st,dv,&ob,&oa);if ls&&dv < st.flags.len {st.flags[dv]|=safety_state.FL_ALIAS}}
