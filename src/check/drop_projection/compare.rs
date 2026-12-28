@@ -24,7 +24,7 @@ pub(in crate::check) struct ComparisonTemp {
 }
 
 impl Checker<'_> {
-    pub(super) fn argument_view_receiver(&self, arena: &Arena, arg: ExprId, facts: &impl ComparisonFacts) -> Option<(ExprId, bool)> {
+    pub(in crate::check) fn argument_view_receiver(&self, arena: &Arena, arg: ExprId, facts: &impl ComparisonFacts) -> Option<(ExprId, bool)> {
         if self.expr_ty[arg.0 as usize] != self.types.str_
             || !matches!(arena.get_expr(arg).0, Expr::Call { args, .. } if args.is_empty()) { return None; }
         let &ExprRes::MethodCall { func, recv } = self.expr_res.get(&arg)? else { return None };

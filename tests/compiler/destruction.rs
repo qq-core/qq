@@ -224,6 +224,22 @@ main() uint uses state:
 }
 
 #[test]
+fn cutover_byte_membership_cleanup() {
+    let dir = crate::common::TempDir::new("byte_membership_cleanup");
+    let main = dir.write("main.qq", include_str!("fixtures/byte_membership_cleanup.qq"));
+    let std_path = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/std"));
+    let opts = CheckOpts { safety_cfg_cutover: true, ..Default::default() };
+    let (sm, checked, diags) = qq::cli::load_and_check_opts_std(&[main], opts, Some(std_path))
+        .unwrap_or_else(|(sm, diags)| panic!("{}", diags.render_human(&sm)));
+    assert!(!diags.has_errors(), "{}", diags.render_human(&sm));
+    for release in [false, true] {
+        let mut prog = qq::mir::lower_opts(&checked, release, false);
+        qq::mir::optimize(&mut prog);
+        run_all_backends("byte_membership_cleanup", &prog, 0, None);
+    }
+}
+
+#[test]
 fn binding_invariant_cleanup_follows_each_exit() {
     let body = "\
 mark(n uint) uses state: trace=trace*10+n

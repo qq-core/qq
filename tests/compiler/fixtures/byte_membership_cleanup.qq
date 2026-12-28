@@ -1,0 +1,18 @@
+import std/str
+mut trace uint=0
+struct Handle: storage str.Buf,tag uint
+Handle.close() uses alloc state:
+ trace=trace*10+tag
+ storage.close()
+Handle.view() str: storage.as_str()
+make(tag uint,text str) Handle uses alloc: Handle{str.buf_from(text),tag}
+probe(expected uint,text str) str uses state:
+ assert(trace==expected)
+ text
+main() int uses alloc state:
+ if !(make(1,"abc").view() in "xyz",probe(0,"abc"),make(9,"abc").view()): return 1
+ if trace!=1: return 2
+ if !("abc" in make(2,"xyz").view(),probe(12,"abc"),make(9,"abc").view()): return 3
+ if trace!=12: return 4
+ if !(make(3,"abc").view() in make(4,"xyz").view(),probe(124,"abc")): return 5
+ if trace==1243: 0 else: 6

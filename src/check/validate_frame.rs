@@ -79,6 +79,14 @@ impl Checker<'_> {
     pub(super) fn projection_argument(&mut self, arena: &Arena, arg: ExprId, vc: &mut ValidationCtx<'_>, call: Option<(ExprId, ExprId, usize)>) {
         let Some(frame) = vc.scoped.as_deref_mut() else { return };
         if vc.dead || frame.producers.is_empty() { return; }
+        // The byte getter borrows from its receiver without a coercion.
+        if call.is_none()
+            && let Some((owner, true)) = self.argument_view_receiver(arena, arg, vc.facts)
+            && frame.producers.contains(&owner)
+        {
+            self.arm_projection(arena, frame, owner, false, None);
+            return;
+        }
         let (source, owner) = self.view_parts(arena, arg);
         if !frame.producers.contains(&owner) { return; }
         let target = if let Some((id, callee, pi)) = call {
