@@ -253,10 +253,11 @@ _qualifier_shadowed(sm *Sema, mi uint, name str, scope ?*chk.FnCtx) bool uses al
  if imported(sm,mi,name,PK_BODY_ASSIGN)!=NO: return true
  resolve_prelude(sm,mi,name,PK_TYPE)!=NO || resolve_prelude(sm,mi,name,PK_GTYPE)!=NO
 
-// Choose a spelling that resolves to the same declaration in the edited signature.
-pkg type_repair_name(sm *Sema,from,owner uint,name str) ?str uses alloc mem:
+// Choose the qualifier that resolves to the same declaration in the edited signature.
+// An empty qualifier is local. None means the declaration has no usable spelling.
+pkg type_repair_qualifier(sm const *Sema,from,owner uint,name str) ?str uses alloc mem:
  if owner>=sm.ctx.mods.len || !tok.source_identifier(name) || hidden(sm.ctx,from,owner,name): return none
- if owner==from: return if scalar_by_name(name)==NO: name else: none
+ if owner==from: return if scalar_by_name(name)==NO: "" else: none
  m=sm.ctx.mods[from]; chosen=""
  for i..m.imp_n:
   imp=sm.ctx.imports[m.imp_s+i]
@@ -267,7 +268,7 @@ pkg type_repair_name(sm *Sema,from,owner uint,name str) ?str uses alloc mem:
  if chosen.len==0:
   chosen=sm.ctx.mods[owner].name
   if !tok.source_identifier(chosen) || sm.lookup_member_mod(from,chosen,name)!=owner: return none
- join3(&sm.ctx.sp,chosen,".",name)
+ chosen
 
 // Only explicit nongeneric signatures use the suggested type for recovery.
 pkg missing_generic_module(sm *Sema, mi uint, nm str, arity, fi, ln, col uint, rep, recover bool) uint uses alloc mem io:

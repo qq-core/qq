@@ -2,13 +2,32 @@
 import tys.*
 import erased: contract, signature
 
-_spelling(sm *Sema, mi uint, name str, labels ?*map.StrMap, qualified bool, source ?uint) str:
- if from=source: return imports.type_repair_name(sm,from,mi,name) ?? "<err>"
- ctx=sm.ctx
- if qualified && mi<ctx.mods.len: return pool.join3(&ctx.sp,ctx.mods[mi].name,".",name)
- if index = labels:
-  if (index.get(name) ?? 0) != 0: return pool.join3(&ctx.sp, ctx.mods[mi].name, ".", name)
- name
+struct Spelling: qualifier ?str,name str
+
+_spelling(sm const *Sema,mi uint,name str,labels ?*map.StrMap,qualified bool,source ?uint) Spelling:
+ if from=source:
+  if q=imports.type_repair_qualifier(sm,from,mi,name):
+   if q.len>0: return Spelling{qualifier=q name=name}
+   return Spelling{name=name}
+  return Spelling{name="<err>"}
+ if qualified&&mi<sm.ctx.mods.len: return Spelling{qualifier=sm.ctx.mods[mi].name name=name}
+ if index=labels:
+  if (index.get(name)??0)!=0: return Spelling{qualifier=sm.ctx.mods[mi].name name=name}
+ Spelling{name=name}
+
+_render_spelling(sp *pool.Pool,text Spelling) str uses alloc mem:
+ if q=text.qualifier: return pool.join3(sp,q,".",text.name)
+ text.name
+
+_generic_head(text Spelling) str.Buf uses alloc:
+ sb=str.buf_new()
+ if q=text.qualifier:
+  n=q.len+text.name.len
+  assert(n>=q.len&&n+2>=n)
+  sb.reserve(n+2)
+  sb.push(q);sb.push_byte('.')
+ sb.push(text.name)
+ sb
 
 // An optional return or a type argument must have a recognizable type head.
 _starts_type_for_repair(text str) bool:
@@ -26,9 +45,8 @@ _starts_type_for_repair(text str) bool:
  if (head in "fn","const")||pool.is_scalar_name(head): return true
  n<rest.len&&(rest[n]=='['||rest[n]=='.'&&pool.is_upper(rest[n+1..]))
 
-_inst_name(sm *Sema, name str, start,n uint, labels ?*map.StrMap, closure ?*bool, qualified bool, source ?uint) str:
- sb = str.buf_new()
- sb.push(name)
+_inst_name(sm *Sema,sb *str.Buf,start,n uint,labels ?*map.StrMap,closure ?*bool,
+ qualified bool,source ?uint) str uses alloc mem:
  sb.push_byte('<')
  for i..n:
   if i > 0: sb.push(", ")
@@ -36,7 +54,7 @@ _inst_name(sm *Sema, name str, start,n uint, labels ?*map.StrMap, closure ?*bool
   if source!=none&&!_starts_type_for_repair(arg) {sb.close();return "<err>"}
   sb.push(arg)
  sb.push_byte('>')
- sm.ctx.sp.take(&sb)
+ sm.ctx.sp.take(sb)
 
 _scalar_text(id uint) str:
  match id {
@@ -92,9 +110,12 @@ pkg format(use sm *Sema, id uint, labels ?*map.StrMap, closure ?*bool,
      *found = true
      return owned.fmt_invoke(sm, si.invoke_plus_one-1)
    if si.is_mono:
-    name = _spelling(sm, si.orig_mod, si.orig_name, labels, qualified, source)
-    return _inst_name(sm, name, si.orig_s, si.orig_n, labels, closure, qualified, source)
-   if !str.starts_with(si.name, "__tup$"): return _spelling(sm, si.module, si.name, labels, qualified, source)
+    text=_spelling(sm,si.orig_mod,si.orig_name,labels,qualified,source)
+    sb=_generic_head(text)
+    return _inst_name(sm,&sb,si.orig_s,si.orig_n,labels,closure,qualified,source)
+   if !str.starts_with(si.name,"__tup$"):
+    text=_spelling(sm,si.module,si.name,labels,qualified,source)
+    return _render_spelling(&ctx.sp,text)
    sb = str.buf_new()
    sb.push_byte('(')
    for i..si.f_n:
@@ -105,10 +126,14 @@ pkg format(use sm *Sema, id uint, labels ?*map.StrMap, closure ?*bool,
   K_ENUM:
    en = enums[t.a]
    if en.is_mono:
-    name = _spelling(sm, en.orig_mod, en.orig_name, labels, qualified, source)
-    return _inst_name(sm, name, en.orig_s, en.orig_n, labels, closure, qualified, source)
-   _spelling(sm, en.module, en.name, labels, qualified, source)
-  K_IFACE: _spelling(sm, ifaces[t.a].module, ifaces[t.a].name, labels, qualified, source)
+    text=_spelling(sm,en.orig_mod,en.orig_name,labels,qualified,source)
+    sb=_generic_head(text)
+    return _inst_name(sm,&sb,en.orig_s,en.orig_n,labels,closure,qualified,source)
+   text=_spelling(sm,en.module,en.name,labels,qualified,source)
+   _render_spelling(&ctx.sp,text)
+  K_IFACE:
+   text=_spelling(sm,ifaces[t.a].module,ifaces[t.a].name,labels,qualified,source)
+   _render_spelling(&ctx.sp,text)
   K_FNPTR | K_CLOSURE:
    head=if t.kind==K_CLOSURE: "Fn(" else: "fn("
    _callable(sm,t,head,labels,closure,qualified,source,borrowed_call.contract(sm,id))
