@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from run import BLOCK, TIERS, checks, ensure_coverage, measure, order, read_coverage, read_prepared
+from run import BLOCK, TIERS, checks, ensure_coverage, main, measure, order, read_coverage, read_prepared
 from run import report, write_rows
 
 
@@ -46,13 +46,13 @@ class CoverageTest(TestCase):
         with self.assertRaisesRegex(ValueError, "different measurement cohort"):
             read_coverage(self.work, self.info, {**self.cohort, "host": {"cpus": [14, 15]}})
 
-    def saved_rounds(self, cohort, mode, count):
+    def saved_rounds(self, cohort, mode, count, programs=checks.REPO):
         rows = []
         for index in range(count):
             samples = [dict(name=name, ns=1000000, peak_kib=800, involuntary_switches=0,
-                            input_blocks=0, pages=100, resident=100) for name in order(checks.REPO, index)]
+                            input_blocks=0, pages=100, resident=100) for name in order(programs, index)]
             rows.append(dict(cohort=cohort, index=index, mode=mode, query="literal", cache="warm",
-                             samples=samples, vmhwm_kib=dict.fromkeys(checks.REPO, 900)))
+                             samples=samples, vmhwm_kib=dict.fromkeys(programs, 900)))
         return rows
 
     def test_resume_rejects_oversized_unselected_case(self):
@@ -106,3 +106,30 @@ class CoverageTest(TestCase):
         summary = json.loads(combined.read_bytes())
         self.assertEqual(summary["full_tree_coverage"], coverage)
         self.assertEqual(list(summary["full_tree_coverage"]), list(TIERS))
+        self.assertEqual(summary["comparisons"], {"byte": "ripgrep", "repo": "ripgrep"})
+
+    def test_prepare_defaults_to_ripgrep_and_keeps_local_references_explicit(self):
+        with patch("run.prepare") as prepare:
+            for options, vs_rg in (([], True), (["--vs-rg"], True), (["--local-references"], False)):
+                with self.subTest(options=options), patch("sys.argv", ["run.py", "prepare", str(self.work), *options]):
+                    main()
+                    self.assertIs(prepare.call_args.args[0].vs_rg, vs_rg)
+
+    def test_report_labels_local_and_ripgrep_tiers_separately(self):
+        prepared = self.work / "prepared.json"
+        prepared.write_text(json.dumps(dict(self.info, vs_rg=False, programs=dict.fromkeys(checks.BYTE),
+                                           corpus={"cache_pages": dict(page_size=4096, byte=100, repo=100)})))
+        _, prepared_sha256 = read_prepared(prepared)
+        cohort = dict(host=dict(self.cohort["host"], pagesize=4096), prepared_sha256=prepared_sha256,
+                      rounds=dict.fromkeys(TIERS, BLOCK), runtime={})
+        runs = self.work / "runs"
+        for mode, names in TIERS.items():
+            write_rows(runs / f"{mode}-literal-warm.jsonl", self.saved_rounds(cohort, mode, BLOCK, names))
+        coverage = {mode: dict(programs=list(names), workers=2) for mode, names in TIERS.items()}
+        write_rows(runs / "coverage.json", [dict(cohort=cohort, tiers=coverage)])
+        args = Namespace(work=self.work, tier=None, query="literal", cache="warm")
+        with patch("run.verify"), patch("run.check_runtime"), redirect_stdout(StringIO()) as output:
+            report(args)
+        self.assertIn("The byte tier is diagnostic.", output.getvalue())
+        summary = json.loads((self.work / "summary-all-literal-warm.json").read_bytes())
+        self.assertEqual(summary["comparisons"], {"byte": "local-references", "repo": "ripgrep"})

@@ -335,7 +335,9 @@ def report(args):
                          f"IQR {q3-q1:7.2f}  wait4 {peak} KiB ({len(rss)}/{len(data)})  "
                          f"separate VmHWM {vmhwm} KiB")
     labels = ["-".join(case) for case in selected]
-    out = dict(cohort=cohort, cases=labels, results=results, cache_pages=cache_pages,
+    comparisons = {mode: "ripgrep" if names == checks.REPO else "local-references"
+                   for mode, names in tiers(info).items() if mode in selected_tiers}
+    out = dict(cohort=cohort, cases=labels, comparisons=comparisons, results=results, cache_pages=cache_pages,
                full_tree_coverage={mode: coverage[mode] for mode in selected_tiers},
                residency="Fractions cover the full tree. Each tier sets its own cache limit.",
                vmhwm="One untimed run per case without cache control")
@@ -344,6 +346,8 @@ def report(args):
         suffix = f"-{args.tier or 'all'}-{args.query or 'all'}-{args.cache or 'all'}"
         print(f"Selected cases only ({rounds} rounds each): {', '.join(labels)}")
     (work / f"summary{suffix}.json").write_text(json.dumps(out, indent=2) + "\n")
+    if "local-references" in comparisons.values():
+        print("The byte tier is diagnostic. The local implementations use different regex prefilters.")
     print("\n".join(lines))
 
 
@@ -356,10 +360,18 @@ def main():
             p.add_argument("work", type=Path)
         if action in ("check", "prepare"):
             p.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
-            p.add_argument("--vs-rg", action="store_true", help="Compare qq with installed ripgrep only")
+        if action == "check":
+            p.add_argument("--vs-rg", action="store_true", help="Also check the installed ripgrep")
         if action == "prepare":
+            p.description = "Prepare qq and installed ripgrep for both search tiers."
+            mode = p.add_mutually_exclusive_group()
+            mode.add_argument("--local-references", dest="vs_rg", action="store_false",
+                              help="Include local implementations for diagnostic timing")
+            mode.add_argument("--vs-rg", action="store_true", help=argparse.SUPPRESS)
+            p.set_defaults(vs_rg=True)
             p.add_argument("--archive", type=Path)
-            p.add_argument("--pcre2-header", type=Path, default=Path("/usr/include/pcre2.h"))
+            p.add_argument("--pcre2-header", type=Path, default=Path("/usr/include/pcre2.h"),
+                           help="PCRE2 include path for --local-references")
         if action in ("measure", "report"):
             p.add_argument("--tier", choices=TIERS)
             p.add_argument("--query", choices=fixtures.QUERIES)
