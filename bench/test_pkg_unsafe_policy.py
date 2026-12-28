@@ -3,10 +3,11 @@
 import argparse
 import json
 import os
-import select
 from pathlib import Path
 import subprocess
 import tempfile
+
+from pkg_unsafe_policy_sessions import sessions, shrink, snapshots
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -37,11 +38,14 @@ class Project:
     def run(self, *args, tool=None, fail=()):
         cmd = [tool or self.qq, *args, "--json"]
         r = subprocess.run(cmd, cwd=self.app, text=True, capture_output=True, env=self.config, timeout=30)
-        assert r.returncode == int(bool(fail)) and not r.stderr, (cmd, r)
+        if r.returncode != int(bool(fail)) or r.stderr:
+            raise AssertionError((cmd, r))
         row = json.loads(r.stdout)
-        assert all(word in r.stdout for word in fail), (cmd, fail, row)
+        if not all(word in r.stdout for word in fail):
+            raise AssertionError((cmd, fail, row))
         if fail and args[0] == "check" and "[allow-unsafe]" in fail:
-            assert row["errors"][0]["code"] == "E105", row
+            if row["errors"][0]["code"] != "E105":
+                raise AssertionError(row)
         return row
 
     def both(self, *fail):
@@ -50,6 +54,10 @@ class Project:
 
     def snapshot(self):
         return [(p.stat().st_mtime_ns, p.read_bytes()) if p.exists() else None for p in (self.doc, self.pin)]
+
+    def unchanged(self, before):
+        if self.snapshot() != before:
+            raise AssertionError("qq.toml or qq.lock changed")
 
 
 def policy(p):
@@ -65,12 +73,13 @@ def policy(p):
     before = p.snapshot()
     for cmd in [("add", "--dry-run"), ("get",), ("add", "--allow-effects=mem,trust")]:
         p.run(*cmd, "calc@1.0.0", fail=deny)
-        assert before == p.snapshot()
+        p.unchanged(before)
     grant = r'"l\u0065af" = ["tr\u0075st",] # decoded' + "\n"
     p.doc.write_text(base + grant)
     p.run("add", "calc@1.0.0")
     text = p.doc.read_text()
-    assert grant in text
+    if grant not in text:
+        raise AssertionError(text)
     p.run("sync", "--locked", "--allow-effects=pure", fail=("effect_denied",))
     p.run("pkg-verify")
     p.both()
@@ -82,7 +91,7 @@ def policy(p):
     for cmd in [("sync","--locked"), ("pkg-verify",), ("tidy",), ("safety",)]:
         p.run(*cmd,fail=deny)
     p.both(*deny)
-    assert before == p.snapshot()
+    p.unchanged(before)
     for malformed in ['leaf=["other"]', 'leaf=["trust",,"mem"]', grant+'leaf=[]', '[allow-unsafe]']:
         p.doc.write_text(text.replace(grant,malformed+"\n"))
         p.run("sync","--locked",fail=("allow_unsafe",))
@@ -90,7 +99,9 @@ def policy(p):
     p.doc.write_text(text)
     p.both()
     p.run("rm", "calc")
-    assert grant in p.doc.read_text()
+    text = p.doc.read_text()
+    if grant not in text:
+        raise AssertionError(text)
 
 
 def independent(p):
@@ -100,7 +111,8 @@ def independent(p):
     base = 'name="client"\n[deps]\ncalc="1.0.0"\n[allow-unsafe]\n'
     p.doc.write_text(base + 'calc=["mem"]\n')
     p.run("sync", fail=("calc","extern","read","[allow-unsafe]"))
-    assert not p.pin.exists()
+    if p.pin.exists():
+        raise AssertionError("denied sync wrote qq.lock")
     p.doc.write_text(base + 'calc=["extern","mem"]\n')
     p.run("sync")
     p.both()
@@ -111,7 +123,8 @@ def independent(p):
     # Preserve the existing extern grant in the suggested repair.
     for tool in p.qq, p.seed:
         error = p.run("check", tool=tool, fail=("unsafe_policy",))["errors"][0]
-        assert 'calc = ["mem", "extern"]' in error["msg"], error
+        if 'calc = ["mem", "extern"]' not in error["msg"]:
+            raise AssertionError(error)
 
 
 def mmio(p):
@@ -132,7 +145,8 @@ def mmio(p):
     p.both(*deny)
     for tool in p.qq, p.seed:
         error = p.run("check", tool=tool, fail=deny)["errors"][0]["msg"]
-        assert 'calc = ["mem", "mmio"]' in error, error
+        if 'calc = ["mem", "mmio"]' not in error:
+            raise AssertionError(error)
     p.doc.write_text(base + '[allow-unsafe]\ncalc=["mmio"]\n')
     p.both("leaf", *deny)
     p.doc.write_text(base + '[allow-unsafe]\ncalc=["mmio"]\nleaf=["mmio"]\n')
@@ -141,46 +155,6 @@ def mmio(p):
     p.both()
     p.doc.write_text(base + '[allow-unsafe]\ncalc=["all"]\nleaf=["all"]\n')
     p.both()
-
-
-def snapshots(p):
-    dep = p.package("calc", 'value() uint: "trust { extern }".len\n')
-    extra = dep / "src/extra.qq"
-    dirty = '_unused<T>(x T) T: trust { x }\n'
-    clean = dirty.replace('trust { x }', 'x'.ljust(11))
-    extra.write_text(dirty)
-    base = 'name="client"\n[deps]\ncalc={path="../registry/dist/calc"}\n'
-    (p.src / "main.qq").write_text("import calc\nmain() uint: calc.value()\n")
-    p.doc.write_text(base)
-    deny = ("calc", "trust", "_unused", "[allow-unsafe]")
-    p.run("sync", fail=deny)
-    grant = '[allow-unsafe]\ncalc=["trust"]\n'
-    p.doc.write_text(base + grant)
-    p.run("sync")
-    pin = p.pin.read_bytes()
-    (dep / "src/lib.qq").write_text("changed() uint: 0\n")
-    p.both("E108", "value")
-    p.run("sync", "--locked", fail=("drift:calc",))
-    (dep / "src/lib.qq").write_text("value() uint: 8\n")
-    p.doc.write_text(base)
-    before = extra.stat()
-
-    def edit():
-        # Recheck the loaded path's unused modules even if the lock and timestamps match.
-        for text in (clean, dirty, clean):
-            extra.write_text(text)
-            os.utime(extra, ns=(before.st_atime_ns, before.st_mtime_ns))
-            p.both(*(() if text == clean else deny))
-            yield text == clean
-    replay(p, edit)
-    assert p.pin.read_bytes() == pin
-
-    # With no manifest path, use the pinned copy, including its unused modules.
-    p.doc.write_text('name="client"\n')
-    p.pin.write_text(p.pin.read_text().replace('"mem trust"', '"pure"'))
-    p.both(*deny)
-    (next((p.cache / "sha256").iterdir()) / "src/extra.qq").write_text("")
-    p.both("integrity")
 
 
 def aliases(p):
@@ -236,7 +210,8 @@ def source_tree(p):
     main.write_text("import calc\nmain() uint: calc.value()\n")
     (root / "lib.qq").write_text("import target/added\nvalue() uint: added.value()\n")
     p.both("E108", "target/added")
-    assert pin == p.pin.read_bytes()
+    if p.pin.read_bytes() != pin:
+        raise AssertionError("checking the source tree changed qq.lock")
 
 
 def bindings(p):
@@ -252,7 +227,8 @@ def bindings(p):
         for tool in p.qq, p.seed:
             r = subprocess.run([tool, "run", "-t", "interp", "src/main.qq"], cwd=p.app,
                                env=p.config, capture_output=True, timeout=20)
-            assert r.returncode == code and not r.stderr, r
+            if r.returncode != code or r.stderr:
+                raise AssertionError((code, r))
 
 
 def memory(p):
@@ -368,67 +344,6 @@ def boundaries(p):
         p.both("bad_manifest")
 
 
-def replay(p, edit):
-    for entry in ([], ["src/main.qq"]):
-        cmd = [p.qq, "serve", *entry]
-        with subprocess.Popen(cmd, cwd=p.app, env=p.config, stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
-            try:
-                for ok in edit():
-                    cold = subprocess.run(cmd, input=b"c\n", cwd=p.app, env=p.config,
-                                          capture_output=True, check=True, timeout=10)
-                    proc.stdin.write(b"c\n")
-                    proc.stdin.flush()
-                    assert select.select([proc.stdout], [], [], 10)[0], entry
-                    row = proc.stdout.readline()
-                    assert row == cold.stdout and json.loads(row)["ok"] == ok, (entry, row, cold)
-                assert proc.communicate(timeout=10) == (b"", b"") and proc.returncode == 0
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-
-
-def sessions(p):
-    # This project has no lock file. Its first path grant arrives in a live session.
-    lib = p.app / "lib"
-    lib.mkdir()
-    (lib / "calc.qq").write_text("value() uint: trust { 7 }\n")
-    (p.src / "main.qq").write_text("import calc\nmain() uint: calc.value()\n")
-    base = 'name="client"\nsrc_dir="lib"\n'
-    dep = base + '[deps]\ncalc={path="lib"}\n'
-    grant = dep + '["allow-unsafe"]\ncalc=[\n "trust", # explicit grant\n]\n'
-    p.doc.write_text(base)
-    before = p.doc.stat()
-
-    def edit():
-        for text, ok in ((base, True), (dep, False), (grant, True),
-                         (grant.replace("trust", "other"), False), (grant, True),
-                         (grant.replace("calc=[", "xalc=["), False), (base, True)):
-            p.doc.write_text(text)
-            os.utime(p.doc, ns=(before.st_atime_ns, before.st_mtime_ns))
-            p.both(*(() if ok else ("allow_unsafe",) if "other" in text else ("[allow-unsafe]",)))
-            yield ok
-    replay(p, edit)
-
-
-def shrink(p):
-    # Reusing a prefix must discard grants for modules outside the new graph.
-    for name in "calc", "other":
-        p.package(name, "value() uint: 7\n")
-    p.doc.write_text('[deps]\ncalc="1.0.0"\nother="1.0.0"\n')
-    p.run("sync")
-    src = p.src / "main.qq"
-    src.write_text("main() uint: 0\n")
-
-    def edit():
-        for names in (["calc", "other"], ["calc"], [], ["other", "calc"], ["other"]):
-            imports = "".join(f"import {n}\n" for n in names)
-            expr = "+".join(f"{n}.value()" for n in names) or "0"
-            src.write_text(f"{imports}main() uint: {expr}\n")
-            yield True
-    replay(p, edit)
-
-
 def member_policy(p):
     # A shared lock does not give the root or another member authority over this application.
     p.package("leaf", "read() uint: trust arena { 7 }\n")
@@ -452,15 +367,18 @@ def member_policy(p):
     before = p.snapshot()
     for args in (("sync", "--locked"), ("pkg-verify",), ("add", "plain@1.0.0")):
         row = p.run(*args, fail=("unsafe_policy", "b/qq.toml"))
-        assert 'leaf = ["trust", "mem"]' in row["err"], row
-        assert before == p.snapshot()
+        if 'leaf = ["trust", "mem"]' not in row["err"]:
+            raise AssertionError(row)
+        p.unchanged(before)
     other.write_text('name="b"\n' + dev + grant)
     p.run("sync", "--locked")
     # The removed dependency no longer needs a grant in a. The dev edge in b remains.
     first.write_text('name="a"\n' + deps)
     p.app = first.parent
     p.run("rm", "calc")
-    assert 'name = "leaf"' in p.pin.read_text() and 'name = "calc"' not in p.pin.read_text()
+    lock = p.pin.read_text()
+    if 'name = "leaf"' not in lock or 'name = "calc"' in lock:
+        raise AssertionError(lock)
     p.run("sync", "--locked")
 
 
@@ -531,7 +449,7 @@ def forwarded(p):
         p.both()
         before = p.snapshot()
         p.run("sync", "--locked", "--allow-effects=pure", fail=("calc", "effect_denied:mem"))
-        assert before == p.snapshot()
+        p.unchanged(before)
         p.doc.write_text(base + '[allow-unsafe]\nbridge=["mem"]\n')
         p.both(*deny)
         p.run("sync", "--locked", fail=deny)
@@ -549,7 +467,9 @@ def main():
     ap.add_argument("--qq", type=Path, default=ROOT/"bin/qq")
     ap.add_argument("--qqc", type=Path, default=ROOT/"target/release/qqc")
     args = ap.parse_args()
-    for group in policy, forwarded, member_policy, independent, mmio, wildcard_import_builtin_policy, snapshots, aliases, source_tree, bindings, memory, shadowed, boundaries, sessions, shrink:
+    groups = (policy, forwarded, member_policy, independent, mmio, wildcard_import_builtin_policy,
+              snapshots, aliases, source_tree, bindings, memory, shadowed, boundaries, sessions, shrink)
+    for group in groups:
         with tempfile.TemporaryDirectory() as d:
             group(Project(Path(d), args.qq.resolve(), args.qqc.resolve()))
         print(group.__name__, "PASS")
