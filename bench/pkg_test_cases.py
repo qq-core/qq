@@ -4,12 +4,17 @@ import json
 
 def require_cases(result, files, name):
     """Each file declares exactly one test with the same name."""
-    assert result.returncode == 0, result
+    if result.returncode != 0:
+        raise AssertionError(result)
     report = json.loads(result.stdout)
     cases = report["cases"]
     expected = sorted(str(file) for file in files)
-    assert report["total"] == report["passed"] == len(expected) > 0, report
-    assert report["failed"] == 0 and not report.get("skipped"), report
-    assert sorted(case["file"] for case in cases) == expected, (expected, report)
-    assert all(case["name"] == name and case["ok"] is True and not case.get("skipped")
-               for case in cases), (name, report)
+    if not expected or report["total"] != len(expected) or report["passed"] != len(expected):
+        raise AssertionError(report)
+    if report["failed"] != 0 or report.get("skipped"):
+        raise AssertionError(report)
+    if sorted(case["file"] for case in cases) != expected:
+        raise AssertionError((expected, report))
+    for case in cases:
+        if case["name"] != name or case["ok"] is not True or case.get("skipped"):
+            raise AssertionError((name, report))
