@@ -3,6 +3,7 @@ import rv_common: A0,A7,T0,ZERO,BR_NE,BR_LTU
 import std/bytes;import std/fs;import std/io;import std/map;import std/os
 
 const VERSION=3000000
+const VERSION_LIBRARY="libqq_elf_versions.so.1"
 const ONE_BITS=0x3ff0000000000000
 
 _x64(img *elf_dyn.Image) Buf uses alloc mem:
@@ -122,12 +123,28 @@ main() int uses alloc io mem:
   "aarch64-linux": elf64.EM_AARCH64
   "riscv64-linux": rv64_rt.EM_RISCV
   _: return 2
+ mode=if os.argc()==4: os.argv(3) else: ""
  use img=elf_dyn.Image{}
  use seen=map.str_new()
  for name in ["abs","cos","sqlite3_libversion_number"]: _=img.intern(&seen,name)
- libs=["sqlite3","m","c","sqlite3"]
- _=img.finish(&seen,libs[..],machine)
- if os.argc()==4&&os.argv(3)=="environment": img.add_environment()
+ if mode in "versioned","unversioned":
+  if machine==rv64_rt.EM_RISCV: return 2
+  libs=[VERSION_LIBRARY,"sqlite3","m","c","sqlite3"]
+  _=img.finish(&seen,libs[..],machine)
+ else:
+  libs=["sqlite3","m","c","sqlite3"]
+  _=img.finish(&seen,libs[..],machine)
+ if mode=="versioned":
+  glibc=if machine==elf64.EM_AARCH64: "GLIBC_2.17" else: "GLIBC_2.2.5"
+  marker=img.intern(&seen,"qq_elf_version_marker")
+  exit=img.intern(&seen,"exit")
+  start=img.intern(&seen,"__libc_start_main")
+  if !img.require_version(0,VERSION_LIBRARY,"QQ_2"): return 3
+  if !img.require_version(1,"libm.so.6",glibc): return 3
+  if !img.require_version(marker,VERSION_LIBRARY,"QQ_1"): return 3
+  if !img.require_version(exit,"libc.so.6",glibc): return 3
+  if !img.require_version(start,"libc.so.6",glibc): return 3
+ if mode in "environment","versioned": img.add_environment()
  use image=match machine:
   elf64.EM_AARCH64: _arm(&img)
   rv64_rt.EM_RISCV: _rv64(&img)

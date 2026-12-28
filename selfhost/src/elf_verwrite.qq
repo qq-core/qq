@@ -1,0 +1,101 @@
+/// ELF64 version requirements on undefined dynamic symbols.
+import a64_asm: put16,put32,put64
+import elf64: BASE_VA,align_up,pad_off,put_shdr_ex,sysv_hash
+
+pkg const DT_VERSYM=0x6ffffff0
+pkg const DT_VERNEED=0x6ffffffe
+pkg const DT_VERNEEDNUM=0x6fffffff
+pkg const SHT_VERNEED=0x6ffffffe
+pkg const SHT_VERSYM=0x6fffffff
+pkg const FIRST_VERSION=2
+pkg const VERSION_LIMIT=0x8000
+
+struct Provider: file,first,last,count uint
+struct Version: name,hash,next uint
+
+pkg struct Table:
+ ids Vec<uint>
+ providers Vec<Provider>
+ versions Vec<Version>
+ sym,need,symbol_count uint
+
+pkg Table.active() bool: versions.len!=0
+
+_matches(names str,off uint,version str) bool:
+ version.len<names.len-off&&names[off..off+version.len]==version&&names[off+version.len]==0
+
+// The local version index is two plus the auxiliary record's storage index.
+pkg Table.require(names *Buf,symbol,file uint,version str) bool uses alloc:
+ if version.len==0||str.contains(version,"\0"): return false
+ if symbol<ids.len&&ids[symbol]!=0: return false
+ p=0
+ while p<providers.len&&providers[p].file!=file: p++
+ link=if p<providers.len: providers[p].first else: 0
+ while link!=0:
+  entry=versions[link-1]
+  if _matches(names.as_str(),entry.name,version):
+   ids.grow_zeros(symbol+1)
+   ids[symbol]=link+1
+   return true
+  link=entry.next
+ if versions.len>=VERSION_LIMIT-FIRST_VERSION: return false
+ if p==providers.len: providers.push(Provider{=file})
+ link=versions.len+1
+ versions.push(Version{name=names.len hash=sysv_hash(version)})
+ names.push(version)
+ names.push_byte(0)
+ last=providers[p].last
+ if last!=0: versions[last-1].next=link
+ else: providers[p].first=link
+ providers[p].last=link
+ providers[p].count++
+ ids.grow_zeros(symbol+1)
+ ids[symbol]=link+1
+ true
+
+pkg Table.layout(off,count uint) uint:
+ if !active(): return off
+ symbol_count=count
+ sym=align_up(off,2)
+ need=align_up(sym+2*count,4)
+ need+16*(providers.len+versions.len)
+
+pkg Table.payload(out *Buf) uses alloc:
+ if !active(): return
+ pad_off(out,sym)
+ put16(out,0)
+ for i..symbol_count-1:
+  id=if i<ids.len: ids[i] else: 0
+  put16(out,if id!=0: id else: 1)
+ pad_off(out,need)
+ for i..providers.len:
+  p=providers[i]
+  put16(out,1)
+  put16(out,p.count)
+  put32(out,p.file)
+  put32(out,16)
+  put32(out,if i+1<providers.len: 16*(1+p.count) else: 0)
+  link=p.first
+  while link!=0:
+   v=versions[link-1]
+   put32(out,v.hash)
+   put16(out,0)
+   put16(out,link+1)
+   put32(out,v.name)
+   put32(out,if v.next!=0: 16 else: 0)
+   link=v.next
+
+pkg Table.tags(out *Buf) uses alloc:
+ if !active(): return
+ put64(out,DT_VERSYM);put64(out,BASE_VA+sym)
+ put64(out,DT_VERNEED);put64(out,BASE_VA+need)
+ put64(out,DT_VERNEEDNUM);put64(out,providers.len)
+
+pkg Table.names(out *Buf) uses alloc:
+ if active(): out.push(".gnu.version\0.gnu.version_r\0")
+
+pkg Table.sections(out *Buf,name,sym_index,str_index uint) uses alloc:
+ if !active(): return
+ put_shdr_ex(out,name,SHT_VERSYM,2,BASE_VA+sym,sym,2*symbol_count,sym_index,0,2,2)
+ bytes=16*(providers.len+versions.len)
+ put_shdr_ex(out,name+13,SHT_VERNEED,2,BASE_VA+need,need,bytes,str_index,providers.len,4,0)

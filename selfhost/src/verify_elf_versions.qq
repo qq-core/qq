@@ -1,0 +1,67 @@
+/// Verify the version records addressed by ELF64 symbol relocations.
+import elf64: dynstr_name,sysv_hash
+import elf_verwrite: FIRST_VERSION,VERSION_LIMIT
+import std/bytes: read_u16_le,read_u32_le
+
+pkg struct Error: msg str,at uint
+pkg struct Tables: sym,sym_size,need,need_size,providers uint
+
+pkg struct Names:
+ used uint
+ offsets Vec<byte>
+
+pkg Names.mark(at,len uint) bool:
+ if len==0: return false
+ index=at>>3
+ bit=(1<<(at&7)) as byte
+ if offsets[index]&bit!=0: return false
+ offsets[index]|=bit
+ used+=len+1
+ true
+
+_bad(msg str,at uint) Error: Error{=msg =at}
+
+pkg Tables.check(d,strings str,libs const *map.StrMap,symbols uint,seen *Names) Error uses alloc:
+ if sym_size!=symbols*2||read_u16_le(d,sym)!=0: return _bad("invalid ELF64 version symbol table",sym)
+ records=need_size/16
+ if need_size%16!=0||providers==0||providers>records/2||records-providers>VERSION_LIMIT-FIRST_VERSION:
+  return _bad("invalid ELF64 version requirement count",need)
+ use ids=vec.zeros<byte>(FIRST_VERSION+records-providers)
+ use files=map.u64_new()
+ use names=map.str_new()
+ p=need
+ end=need+need_size
+ for i..providers:
+  if end-p<16: return _bad("truncated ELF64 version requirement",p)
+  count=read_u16_le(d,p+2)
+  file=read_u32_le(d,p+4)
+  name=dynstr_name(strings,file)
+  record_size=16*(1+count)
+  next=if i+1<providers: record_size else: 0
+  if (read_u16_le(d,p)!=1||name.len==0||(libs.get(name) ??0)!=file||files.has(file)||count==0||
+   record_size>end-p||read_u32_le(d,p+8)!=16||read_u32_le(d,p+12)!=next):
+   return _bad("invalid ELF64 version requirement",p)
+  files.set(file,1)
+  names.clear()
+  p+=16
+  for j..count:
+   id=read_u16_le(d,p+6)
+   at=read_u32_le(d,p+8)
+   version=dynstr_name(strings,at)
+   tail=if j+1<count: 16 else: 0
+   if (!seen.mark(at,version.len)||names.has(version)||read_u32_le(d,p)!=sysv_hash(version)||read_u16_le(d,p+4)!=0||
+    id<FIRST_VERSION||id>=ids.len||ids[id]!=0||read_u32_le(d,p+12)!=tail):
+    return _bad("invalid ELF64 auxiliary version",p)
+   names.set(version,1)
+   ids[id]=1
+   p+=16
+ if p!=end: return _bad("trailing ELF64 version requirements",p)
+ for i..symbols-1:
+  at=sym+2*(i+1)
+  id=read_u16_le(d,at)
+  if id==1: continue
+  if id<FIRST_VERSION||id>=ids.len||ids[id]==0: return _bad("invalid ELF64 import version index",at)
+  ids[id]=2
+ for i in FIRST_VERSION..ids.len:
+  if ids[i]!=2: return _bad("unused ELF64 import version",need)
+ Error{}

@@ -72,6 +72,18 @@ pkg put_sym(b *Buf, name_off, info, shndx, val, sz uint):
  put64(b, val); put64(b, sz)
 _put_sym(b *Buf, name_off, info, shndx, val, sz uint): put_sym(b,name_off,info,shndx,val,sz)
 
+pkg sysv_hash(name str) uint:
+ h=0
+ for c in name:
+  h=(h<<4)+(c as uint)
+  h=(h^((h&0xf0000000)>>24))&0xfffffff
+ h
+
+pkg dynstr_name(strings str,at uint) str:
+ if at==0||at>=strings.len||strings[at-1]!=0: return ""
+ n=str.index_of_byte(strings[at..],0) ??0
+ strings[at..at+n]
+
 _build_shstrtab(with_syms bool) Buf:
  s = str.buf_with_cap(if with_syms: 56 else: 40)
  s.push_byte(0)

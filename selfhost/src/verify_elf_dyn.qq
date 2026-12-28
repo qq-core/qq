@@ -1,5 +1,8 @@
 /// Check the loader's view of each ELF64 import before allowing calls outside .text.
 import std/bytes: read_u16_le,read_u32_le,read_u64_le
+import elf64: dynstr_name,sysv_hash
+import verify_elf_versions: Names
+import elf_verwrite: DT_VERSYM,DT_VERNEED,DT_VERNEEDNUM,SHT_VERSYM,SHT_VERNEED
 
 pkg struct Plt: start,end uint,err str,off uint
 
@@ -21,15 +24,18 @@ _FRAME=8
 _UNWIND=9
 _ENV_RELA=10
 _ENV_GOT=11
-_SECTION_COUNT=12
-const _TYPES byte[_SECTION_COUNT]=[1,1,11,3,5,4,6,1,1,1,4,1]
-const _FLAGS byte[_SECTION_COUNT]=[6,2,2,2,2,0x42,3,3,2,2,2,3]
-const _ALIGN byte[_SECTION_COUNT]=[4,1,8,1,4,8,8,8,8,4,8,8]
+_VERSYM=12
+_VERNEED=13
+_SECTION_COUNT=14
+const _TYPES uint[_SECTION_COUNT]=[1,1,11,3,5,4,6,1,1,1,4,1,SHT_VERSYM,SHT_VERNEED]
+const _FLAGS byte[_SECTION_COUNT]=[6,2,2,2,2,0x42,3,3,2,2,2,3,2,2]
+const _ALIGN byte[_SECTION_COUNT]=[4,1,8,1,4,8,8,8,8,4,8,8,2,4]
 
 struct Section: hdr,idx,off,size uint
 struct Image: tab Section[_SECTION_COUNT],bss,bss_size,page,stride uint
 
 Image.has_environment() bool: tab[_ENV_RELA].hdr!=0
+Image.has_versions() bool: tab[_VERSYM].hdr!=0
 
 // The section names are bounded even when offsets alias one another.
 _index(name str) uint:
@@ -45,6 +51,8 @@ _index(name str) uint:
  if str.starts_with(name,".eh_frame_hdr\0"): return _UNWIND
  if str.starts_with(name,".rela.dyn\0"): return _ENV_RELA
  if str.starts_with(name,".got\0"): return _ENV_GOT
+ if str.starts_with(name,".gnu.version\0"): return _VERSYM
+ if str.starts_with(name,".gnu.version_r\0"): return _VERNEED
  _SECTION_COUNT
 
 _sections(d str,img *Image,text_off,text_sz uint) Plt:
@@ -88,6 +96,7 @@ _sections(d str,img *Image,text_off,text_sz uint) Plt:
  if (img.tab[_FRAME].hdr==0)!=(img.tab[_UNWIND].hdr==0): return _bad("incomplete ELF64 unwind sections",sh)
  if img.has_environment()!=(img.tab[_ENV_GOT].hdr!=0):
   return _bad("incomplete ELF64 data import sections",sh)
+ if img.has_versions()!=(img.tab[_VERNEED].hdr!=0): return _bad("incomplete ELF64 version sections",sh)
  for i..img.tab.len:
   a=img.tab[i]
   if i>=_FRAME&&a.hdr==0: continue
@@ -115,6 +124,13 @@ _sections(d str,img *Image,text_off,text_sz uint) Plt:
    return _bad("invalid ELF64 .rela.dyn header",env.hdr)
   got=img.tab[_ENV_GOT]
   if got.size!=8||read_u64_le(d,got.hdr+56)!=8: return _bad("invalid ELF64 data GOT size",got.hdr)
+ if img.has_versions():
+  v=img.tab[_VERSYM].hdr
+  if read_u32_le(d,v+40)!=sym.idx||read_u32_le(d,v+44)!=0||read_u64_le(d,v+56)!=2:
+   return _bad("invalid ELF64 .gnu.version header",v)
+  v=img.tab[_VERNEED].hdr
+  if read_u32_le(d,v+40)!=names_id||read_u64_le(d,v+56)!=0:
+   return _bad("invalid ELF64 .gnu.version_r header",v)
  Plt{}
 
 // The last header maps the unwind index, or is entirely zero in stripped images.
@@ -204,21 +220,7 @@ _segments(d str,img const *Image,ph,text_off,text_sz uint) Plt:
   if s.off<lo||s.off+s.size>hi: return _bad("unmapped ELF64 import section",s.hdr)
  _unwind(d,img,ph+_PH_SIZE-56)
 
-// Each distinct symbol or library has a complete entry in .dynstr.
-// Stop at the first duplicate, so aliased names cannot cause repeated scans.
-_name(strings str,at uint) str:
- if at==0||at>=strings.len||strings[at-1]!=0: return ""
- n=str.index_of_byte(strings[at..],0) ??0
- strings[at..at+n]
-
-_hash(name str) uint:
- h=0
- for ch in name:
-  h=(h<<4)+(ch as uint)
-  h=(h&0x0fffffff)^((h&0xf0000000)>>24)
- h
-
-_symbols(d,strings str,img const *Image,n uint,used *uint) Plt uses alloc:
+_symbols(d,strings str,img const *Image,n uint,seen *Names) Plt uses alloc:
  sym=img.tab[_SYM]
  table=img.tab[_HASH]
  if sym.size!=(n+1)*24||table.size<12: return _bad("invalid ELF64 dynamic symbol count",sym.hdr)
@@ -243,20 +245,20 @@ _symbols(d,strings str,img const *Image,n uint,used *uint) Plt uses alloc:
    info=if env: 0x11 else: 0x12
    if read_u32_le(d,p+4)!=info||read_u64_le(d,p+8)!=0||read_u64_le(d,p+16)!=0:
     return _bad("invalid undefined ELF64 import",p)
-   name=_name(strings,read_u32_le(d,p))
+   name_at=read_u32_le(d,p)
+   name=dynstr_name(strings,name_at)
    if env&&name!=elf_dyn.ENVIRON: return _bad("invalid ELF64 environment import",p)
-   if name.len==0||!str.is_alpha(name[0])||names.has(name): return _bad("invalid ELF64 import name",p)
+   if !seen.mark(name_at,name.len)||!str.is_alpha(name[0])||names.has(name): return _bad("invalid ELF64 import name",p)
    for ch in name:
     if !str.is_alnum(ch)&&!(ch in '.','$'): return _bad("invalid ELF64 import name",p)
-   if _hash(name)%buckets!=b: return _bad("ELF64 symbol in wrong hash bucket",at)
+   if sysv_hash(name)%buckets!=b: return _bad("ELF64 symbol in wrong hash bucket",at)
    names.set(name,1)
-   *used=*used+name.len+1
    at=links+4*id
    id=read_u32_le(d,at)
  if names.len!=n||!names.has("__libc_start_main"): return _bad("incomplete ELF64 symbol table",sym.off)
  Plt{}
 
-_tag(img const *Image,t uint) uint:
+_tag(d str,img const *Image,t uint) uint:
  match t:
   2: img.tab[_RELA].size
   3: _BASE+img.tab[_GOT].off
@@ -271,9 +273,19 @@ _tag(img const *Image,t uint) uint:
   20: 7
   23: _BASE+img.tab[_RELA].off
   21|24: 0
+  DT_VERSYM: _BASE+img.tab[_VERSYM].off
+  DT_VERNEED: _BASE+img.tab[_VERNEED].off
+  DT_VERNEEDNUM: read_u32_le(d,img.tab[_VERNEED].hdr+44)
   _: 0xffffffffffffffff
 
-_dynamic(d,strings str,img const *Image,used *uint) Plt uses alloc:
+_tag_bit(tag uint) uint:
+ match tag:
+  DT_VERSYM: 25
+  DT_VERNEED: 26
+  DT_VERNEEDNUM: 27
+  _: tag
+
+_dynamic(d,strings str,img const *Image,n uint,names *Names) Plt uses alloc:
  dyn=img.tab[_DYN]
  seen=0
  use libs=map.str_new()
@@ -284,20 +296,28 @@ _dynamic(d,strings str,img const *Image,used *uint) Plt uses alloc:
   if i+1==dyn.size/16:
    if tag!=0||value!=0: return _bad("missing ELF64 DT_NULL",at)
   elif tag==1:
-   name=_name(strings,value)
-   if name.len==0||libs.has(name): return _bad("invalid ELF64 DT_NEEDED",at)
+   name=dynstr_name(strings,value)
+   if !names.mark(value,name.len)||libs.has(name): return _bad("invalid ELF64 DT_NEEDED",at)
    for ch in name:
     if !str.is_alnum(ch)&&!(ch in '.','-','+'): return _bad("invalid ELF64 DT_NEEDED",at)
-   libs.set(name,1)
-   *used=*used+name.len+1
+   libs.set(name,value)
   else:
    if (tag in 7,8,9)&&!img.has_environment(): return _bad("unexpected ELF64 data relocation tag",at)
-   expect=_tag(img,tag)
-   if expect==0xffffffffffffffff||expect!=value||seen&(1<<tag)!=0:
+   if (tag in DT_VERSYM,DT_VERNEED,DT_VERNEEDNUM)&&!img.has_versions():
+    return _bad("unexpected ELF64 version tag",at)
+   expect=_tag(d,img,tag)
+   bit=_tag_bit(tag)
+   if expect==0xffffffffffffffff||expect!=value||seen&(1<<bit)!=0:
     return _bad("invalid ELF64 dynamic tag or value",at)
-   seen|=1<<tag
- count=if img.has_environment(): 14 else: 11
+   seen|=1<<bit
+ count=11+(if img.has_environment(): 3 else: 0)+(if img.has_versions(): 3 else: 0)
  if !libs.has("libc.so.6")||popcnt(seen)!=count: return _bad("incomplete ELF64 dynamic table",dyn.off)
+ if img.has_versions():
+  s=img.tab[_VERSYM];v=img.tab[_VERNEED]
+  tables=verify_elf_versions.Tables{sym=s.off sym_size=s.size need=v.off need_size=v.size
+   providers=read_u32_le(d,v.hdr+44)}
+  ver=tables.check(d,strings,&libs,n,names)
+  if ver.msg.len>0: return _bad(ver.msg,ver.at)
  Plt{}
 
 _stub(d str,pc,target,machine uint) bool:
@@ -350,17 +370,17 @@ _slots(d str,img const *Image,text_off,text_sz,machine uint) Plt uses alloc:
  tab=img.tab[_STR]
  strings=d[tab.off..tab.off+tab.size]
  if strings[0]!=0: return _bad("invalid ELF64 dynamic string table",tab.off)
- used=1
+ use names=Names{used=1 offsets=vec.zeros<byte>((strings.len+7)/8)}
  sym_n=n
  if img.has_environment():
   sym_n++
   env=_environment(d,img,sym_n,machine)
   if env.err.len>0: return env
- syms=_symbols(d,strings,img,sym_n,&used)
+ syms=_symbols(d,strings,img,sym_n,&names)
  if syms.err.len>0: return syms
- dyn=_dynamic(d,strings,img,&used)
+ dyn=_dynamic(d,strings,img,sym_n+1,&names)
  if dyn.err.len>0: return dyn
- if used!=strings.len: return _bad("inconsistent ELF64 dynamic string table",tab.off)
+ if names.used!=strings.len: return _bad("inconsistent ELF64 dynamic string table",tab.off)
  Plt{start=plt.off-text_off end=plt.off+plt.size-text_off}
 
 pkg check(data str,machine,text_off,text_sz,text_va uint) Plt uses alloc:

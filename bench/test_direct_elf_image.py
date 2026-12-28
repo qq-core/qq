@@ -19,11 +19,12 @@ LOADERS = {
     "riscv64-linux": "/lib/ld-linux-riscv64-lp64d.so.1",
 }
 TARGETS = tuple(LOADERS)
+VERSION_LIBRARY = "libqq_elf_versions.so.1"
 
 
-def _run(args, settings):
+def _run(args, settings, expected=0):
     result = subprocess.run(args, env=settings, capture_output=True, timeout=60)
-    assert result.returncode == 0, (args, result.returncode, result.stdout, result.stderr)
+    assert result.returncode == expected, (args, result.returncode, result.stdout, result.stderr)
     return result.stdout
 
 
@@ -47,25 +48,39 @@ def dynamic_runner(target, root, sysroot=None, libdir=None):
     return None
 
 
-def _section_offset(data, section):
+def _section_header(data, section):
     sh, = struct.unpack_from("<Q", data, 40)
     step, count, names = struct.unpack_from("<HHH", data, 58)
     strings, = struct.unpack_from("<Q", data, sh + names * step + 24)
     for slot in range(sh, sh + step * count, step):
         name = strings + struct.unpack_from("<I", data, slot)[0]
         if data[name:data.index(0, name)] == section:
-            return struct.unpack_from("<Q", data, slot + 24)[0]
+            return slot
     raise AssertionError(f"Missing section {section!r}")
 
 
-def _inspect(exe, target, settings, environment=False):
+def _section_offset(data, section):
+    return struct.unpack_from("<Q", data, _section_header(data, section) + 24)[0]
+
+
+def _inspect(exe, target, settings, environment=False, versioned=False):
     if readelf := shutil.which("readelf"):
-        report = _run([readelf, "-W", "-l", "-d", "-r", "-s", "-S", exe], settings).decode()
+        report = _run([readelf, "-W", "-l", "-d", "-r", "-s", "-S", "-V", exe], settings).decode()
         for name in ("GNU_RELRO", "BIND_NOW", ".dynsym", ".dynstr", ".hash", ".rela.plt", ".got.plt"):
             assert name in report, (target, name, report)
         needed = [row.split("[", 1)[1].split("]", 1)[0] for row in report.splitlines() if "(NEEDED)" in row]
-        assert sorted(needed) == ["libc.so.6", "libm.so.6", "libsqlite3.so.0"], (target, needed)
-        symbols = {row.split()[4] for row in report.splitlines() if "JUMP_SLOT" in row}
+        libraries = ["libc.so.6", "libm.so.6", "libsqlite3.so.0"]
+        if versioned:
+            libraries.append(VERSION_LIBRARY)
+            glibc = "GLIBC_2.17" if target == "aarch64-linux" else "GLIBC_2.2.5"
+            versions = ("abs@QQ_2", "qq_elf_version_marker@QQ_1", f"cos@{glibc}", f"exit@{glibc}",
+                        f"__libc_start_main@{glibc}", "VERSYM")
+            for value in versions:
+                assert value in report, (target, value, report)
+            groups = next(row.split()[-1] for row in report.splitlines() if "(VERNEEDNUM)" in row)
+            assert groups == "3", (target, groups, report)
+        assert sorted(needed) == sorted(libraries), (target, needed)
+        symbols = {row.split()[4].split("@", 1)[0] for row in report.splitlines() if "JUMP_SLOT" in row}
         assert {"abs", "cos", "sqlite3_libversion_number"} <= symbols, (target, symbols)
         bindings = [row.split()[4] for row in report.splitlines() if "GLOB_DAT" in row]
         assert bindings == (["__environ"] if environment else []), (target, bindings)
@@ -74,6 +89,77 @@ def _inspect(exe, target, settings, environment=False):
         dump = _run([tool, "-d", "--section=.plt", exe], settings)
         mnemonic = {"x86_64-linux": b"jmp", "aarch64-linux": b"adrp", "riscv64-linux": b"auipc"}
         assert mnemonic[target] in dump, (target, dump)
+
+
+def _version_cases(generator, target, work, settings, runner):
+    good = work / f"{target}-versioned"
+    _run([generator, target, good, "versioned"], settings)
+    good.chmod(0o700)
+    _inspect(good, target, settings, environment=True, versioned=True)
+    data = good.read_bytes()
+    sym = _section_offset(data, b".gnu.version")
+    # The two libc symbols share a version record while libm has its own.
+    entry, _, cosine, _, start, _, exit_, environ = struct.unpack_from("<8H", data, sym)
+    assert entry == 0 and environ == 1 and start == exit_ and start >= 2 and start != cosine
+    need = _section_offset(data, b".gnu.version_r")
+    header = _section_header(data, b".gnu.version_r")
+    dynamic, length = struct.unpack_from("<QQ", data, _section_header(data, b".dynamic") + 24)
+    versym = next(at for at in range(dynamic, dynamic + length, 16)
+                  if struct.unpack_from("<Q", data, at)[0] == 0x6FFFFFF0)
+    malformed = work / f"{target}-bad-version"
+    cases = ((sym, 1, b"version symbol table"), (sym + 3, 0x80, b"import version index"),
+             (need + 4, 1, b"version requirement"), (need + 8, 1, b"version requirement"),
+             (need + 12, 1, b"version requirement"), (need + 16, 1, b"auxiliary version"),
+             (need + 20, 1, b"auxiliary version"), (need + 28, 1, b"auxiliary version"),
+             (header + 40, 1, b".gnu.version_r header"), (versym + 8, 1, b"dynamic tag or value"))
+    def reject(changed, reason):
+        malformed.write_bytes(changed)
+        result = subprocess.run([generator, target, malformed, "verify"], env=settings, capture_output=True, timeout=20)
+        assert result.returncode == 1 and reason in result.stderr, (target, result)
+
+    for at, mask, reason in cases:
+        changed = bytearray(data)
+        changed[at] ^= mask
+        reject(changed, reason)
+    libm = need + struct.unpack_from("<I", data, need + 12)[0]
+    libc = libm + struct.unpack_from("<I", data, libm + 12)[0]
+    # These providers name the same version, but their string entries are distinct.
+    changed = bytearray(data)
+    changed[libc + 24:libc + 28] = data[libm + 24:libm + 28]
+    reject(changed, b"auxiliary version")
+    cc = shutil.which(f"{target}-gnu-gcc")
+    clang = shutil.which("clang")
+    if runner is None or (not cc and (not clang or not shutil.which("ld.lld"))):
+        print(f"PASS {target} version tables and verifier rejection, SKIP execution without loader or fixture compiler")
+        return
+    commands = [cc] if cc else [clang, f"--target={target}-gnu", "-fuse-ld=lld"]
+    directory = work / f"{target}-versions"
+    directory.mkdir()
+    source = directory / "versions.c"
+    source.write_text('int old_abs(int n) { return -n - 1; }\n'
+                      'int new_abs(int n) { return -n; }\n'
+                      'int qq_elf_version_marker(void) { return 0; }\n'
+                      '__asm__(".symver old_abs,abs@QQ_1");\n'
+                      '__asm__(".symver new_abs,abs@@QQ_2");\n', encoding="ascii")
+    layout = directory / "versions.map"
+    layout.write_text("QQ_1 { global: qq_elf_version_marker; };\nQQ_2 {};\n", encoding="ascii")
+    library = directory / VERSION_LIBRARY
+    # The C driver builds the provider only. Both consumers come from the ELF writer.
+    _run([*commands, "-shared", "-fPIC", "-nostdlib", f"-Wl,-soname,{VERSION_LIBRARY}",
+          f"-Wl,--version-script={layout}", "-o", library, source], None)
+    plain = work / f"{target}-unversioned"
+    _run([generator, target, plain, "unversioned"], settings)
+    plain.chmod(0o700)
+    execution = settings
+    if runner:
+        flag, existing = runner[-1].split("=", 1)
+        assert flag == "LD_LIBRARY_PATH", runner
+        runner = (*runner[:-1], f"LD_LIBRARY_PATH={directory}:{existing}")
+    else:
+        execution = dict(settings, LD_LIBRARY_PATH=str(directory))
+    _run([*runner, plain], execution, expected=1)
+    _run([*runner, good], execution)
+    print(f"PASS {target} default symbol version and eleven verifier rejection cases")
 
 
 def _exercise(generator, target, args, work, settings):
@@ -117,6 +203,8 @@ def _exercise(generator, target, args, work, settings):
         reject(got, 1, b"environment slot", image)
     arch = target.split("-")[0]
     runner = dynamic_runner(target, ROOT, getattr(args, arch + "_sysroot", None), getattr(args, arch + "_libs", None))
+    if target != "riscv64-linux":
+        _version_cases(generator, target, work, settings, runner)
     if runner is None:
         print(f"PASS {target} ELF inspection and verifier rejection, SKIP execution without a hosted runner")
         return
