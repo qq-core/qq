@@ -72,6 +72,9 @@ CASES = (
     ("postcondition", b"18\n", 3),
     # On success, defer sees both the creation and close of the temporary (19 * 10 + 19).
     ("contract success", b"19\n209\n20\n", None),
+    # Both ends have the same low 32 bits. Only the first fits in the view.
+    ("slice end at view length", b"2\n", None),
+    ("wide slice end", b"", 5),
 )
 
 
@@ -144,7 +147,9 @@ def diagnostics(target, argc, code, lines, release):
     def line(prefix):
         return next(i for i, text in enumerate(lines, 1) if text.startswith(prefix))
 
-    if code in (2, 3):
+    if argc == 21:
+        name, caller, site = "slice_end", line("  print_u(slice_end("), line(" s[1..hi].len")
+    elif code in (2, 3):
         name, caller, site = "contract", line("  print_u(contract("), line("contract(n ")
     elif argc in (15, 16):
         name, caller, site = "select_byte", line("  print_u(pick("), line(" ((view[i]")
@@ -273,7 +278,7 @@ def main():
         direct = direct_runner("x86_64-linux", ROOT) == ()
         probe = build_probe(selfhost, ROOT, tmp, os.environ, direct=direct)
         for label, source, cases, functions, globals_ in (
-            ("primary", SOURCE, primary_cases, 27, 2),
+            ("primary", SOURCE, primary_cases, 28, 2),
             ("typed", TYPED_OPTIONAL, typed_optional_cases, 7, 0),
             ("fallible-move", FALLIBLE_MOVE, fallible_move_cases, 8, 1),
         ):

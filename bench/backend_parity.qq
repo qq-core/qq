@@ -175,13 +175,19 @@ contract(n uint) uint uses io state req n!=17 ens ret!=19:
  print_u(n)
  make(n).tag+1
 
+slice_end(s const []uint,hi uint) uint:
+ s[1..hi].len
+
 main() int!missing uses io state panic:
  n=args_len()
+ xs=[2,3,5,7]
+ if n>=20:
+  print_u(slice_end(xs[..3],3+((n-20)<<32)))
+  return 47
  if n>=17:
   print_u(contract(n))
   return 47
  apply fn(str,uint,uint,uint) uint=mix
- xs=[2,3,5,7]
  if n<=2||n>=15:
   data byte[7]
   for i..7: data[i]=(i*37+n) as byte
