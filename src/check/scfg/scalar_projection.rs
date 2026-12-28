@@ -451,8 +451,22 @@ impl Scan<'_> {
                 }
                 Stmt::Match { scrut, arms } => self.match_arms(*scrut, arms, observe, depth),
                 Stmt::Break | Stmt::Continue => {}
-                Stmt::ForIter { .. }
-                | Stmt::Defer(_)
+                Stmt::ForIter { idx_var, var, iter, filter, invs, body } => {
+                    if !invs.is_empty() {
+                        self.unsupported = true;
+                        break;
+                    }
+                    self.block_name(var);
+                    if let Some(index) = idx_var {
+                        self.block_name(index);
+                    }
+                    self.expr(*iter, false, depth);
+                    if let Some(filter) = filter {
+                        self.expr(*filter, true, depth);
+                    }
+                    self.block(body, true, depth);
+                }
+                Stmt::Defer(_)
                 | Stmt::Trust { .. }
                 | Stmt::With(_)
                 | Stmt::Unpack { .. } => self.unsupported = true,

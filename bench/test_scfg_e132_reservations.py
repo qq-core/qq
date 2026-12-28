@@ -1,9 +1,10 @@
-"""Check whether a scalar argument finishes before the outer call uses its pointer."""
+"""Check when a scalar argument or field can be evaluated without keeping its backing live."""
 
 
 def argument_evaluations():
     yield from completed_scalar()
     yield from scalar_outputs()
+    yield from scalar_iterations()
 
 
 def completed_scalar():
@@ -157,3 +158,43 @@ f(dst bytes,n uint):
         ("effect", "next(dst)+1", True),
     ):
         yield "output_" + name, calc + f" write(dst,r,{expr})\n", conflict
+
+
+def scalar_iterations():
+    setup = """struct Row: s str,n uint
+read(v Row) uint: v.s.len
+write(dst bytes,r Row):
+ dst[0]=65
+ xs=[1,2]
+"""
+    caller = """f(dst bytes):
+ v=Row{dst[..] as str,1}
+ write(dst,v)
+"""
+    for name, loop, conflict in (
+        ("body", "for x in xs: _=x+r.n", False),
+        ("filter", "for i,x in xs if r.n!=0: _=x+i", False),
+        ("payload", "for x in r.s: _=r.n", True),
+        ("predicate", "for x in xs if r.s.len!=0: _=x+r.n", True),
+        ("iterate_read", "for x in xs: _=r.s.len+x", True),
+        ("forward", "for x in xs: _=read(r)+x", True),
+        ("deferred", "for x in xs { defer { _=r.s.len }; _=x+r.n }", True),
+        ("invariant", "for x in xs inv r.s.len>0: _=x+r.n", True),
+        ("element_shadow", "_=r.n\n for r in xs: _=r", True),
+        ("index_shadow", "_=r.n\n for r,x in xs: _=x", True),
+    ):
+        yield "iteration_" + name, setup + " " + loop + "\n" + caller, conflict
+
+    row = """import std/vec
+struct Row: s str,n uint
+struct Table: rows Vec<Row>
+read(r Row) uint: r.s.len
+write(t *Table,r Row) uses alloc:
+ t.rows.clear()
+ xs=[r.n,2]
+"""
+    run = """f(t *Table) uses alloc:
+ write(t,t.rows[0])
+"""
+    for name, value, conflict in (("indexed", "r.n", False), ("indexed_view", "read(r)", True)):
+        yield "iteration_" + name, row + f" for x in xs: _=x+{value}\n" + run, conflict

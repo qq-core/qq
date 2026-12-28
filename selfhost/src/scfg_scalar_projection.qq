@@ -180,6 +180,12 @@ _block(w *Scan,s,n uint,observe_tail bool,depth uint) uses alloc:
    _block_name(w,st.s)
    _expr(w,st.a,true,next);_expr(w,st.b,true,next);_expr(w,st.filter as uint,true,next)
    _block(w,st.c,st.d,true,next)
+  elif k==SK_FOR_ITER:
+   if st.f!=0 {w.unsupported=true;return}
+   _block_name(w,st.s)
+   if st.flag: _block_name(w,st.s2)
+   _expr(w,st.a,false,next);_expr(w,st.b,true,next)
+   _block(w,st.c,st.d,true,next)
   elif !(k in SK_BREAK,SK_CONT): w.unsupported=true
 
 _eligible(sm const *Sema,f const *FnInfo,i uint) bool:
