@@ -76,15 +76,17 @@ _propagate_types(ctx const *Ctx, m Mod, tdecls const *Vec<uint>, tmap const *map
 // Computes which public types (struct/enum/iface) in `m` belong to the public API surface.
 // Keeps documented types, types reachable from public free functions, and user-facing
 // types with public methods (excluding private pointer backing boxes and internal dispatch jobs).
-_compute_pub_types(ctx const *Ctx, m Mod, src str, li const *LineIdx, comments *doc_comments.Index, tmap *map.StrMap, keep *Vec<byte>) uses alloc mem io:
+_compute_pub_types(ctx const *Ctx,m Mod,src str,li const *LineIdx,comments *doc_comments.Index,
+ keep *Vec<byte>) map.StrMap uses alloc mem io:
  use tdecls = vec.new<uint>()
+ tmap=map.str_new()
  for di..m.decl_n:
   idx = m.decl_s + di; dl = ctx.decls[idx]
   if !(dl.kind in DK_STRUCT, DK_ENUM, DK_IFACE) || !pub_decl(dl): continue
   if !tmap.has(dl.name):
    tmap.set(dl.name, tdecls.len); tdecls.push(idx)
  n = tdecls.len
- if n == 0: return
+ if n==0: return tmap
  keep.grow_zeros(n)
  free_fns = 0
  for di..m.decl_n:
@@ -93,11 +95,11 @@ _compute_pub_types(ctx const *Ctx, m Mod, src str, li const *LineIdx, comments *
   fd = ctx.fndecls[dl.a]
   if !pub_fn(ctx, m, fd) || fd.recv.len > 0: continue
   free_fns++
-  _mark_fn_sig(ctx, fd, tmap, keep)
+  _mark_fn_sig(ctx,fd,&tmap,keep)
  for i..n:
   dl = ctx.decls[tdecls[i]]
   if src.len > 0 && comments.above(src, li, dl.line, dl.col) < dl.line: (*keep)[i] = 1
- _propagate_types(ctx, m, &tdecls, tmap, keep)
+ _propagate_types(ctx,m,&tdecls,&tmap,keep)
  // Mark types only pointed to by pointer fields of kept structs (e.g. ArcBox, PoolState).
  use ptr_back = vec.zeros<byte>(n)
  for i..n:
@@ -106,7 +108,7 @@ _compute_pub_types(ctx const *Ctx, m Mod, src str, li const *LineIdx, comments *
   if dl.kind != DK_STRUCT: continue
   for fi..dl.d:
    fl = ctx.fields[dl.c + fi]
-   if fl.is_public(): _mark_ptr_targets(ctx, fl.ty, tmap, &ptr_back)
+   if fl.is_public(): _mark_ptr_targets(ctx,fl.ty,&tmap,&ptr_back)
  // Collect method names declared by unkept local interfaces (internal dispatch trampolines).
  use ifc_methods = map.str_new()
  for i..n:
@@ -129,7 +131,8 @@ _compute_pub_types(ctx const *Ctx, m Mod, src str, li const *LineIdx, comments *
   if (*keep)[i] != 0 || ptr_back[i] != 0: continue
   if free_fns == 0 || (has_pub_m[i] != 0 && (ifc_methods.len == 0 || has_other_m[i] != 0)):
    (*keep)[i] = 1
- _propagate_types(ctx, m, &tdecls, tmap, keep)
+ _propagate_types(ctx,m,&tdecls,&tmap,keep)
+ tmap
 
 _is_internal_qual(mod, name str) bool:
  if is_priv(name): return true
@@ -266,8 +269,8 @@ _fmt_std_json(ctx *Ctx, show_all bool, sb *Buf) uses alloc mem io:
   src = if has_src: ctx.files[m.file].src else: ""
   use li = build_lines(src); use comments = doc_comments.Index{}
   first_ln = if m.decl_n > 0: ctx.decls[m.decl_s].line else: 0
-  use tmap = map.str_new(); use keep = vec.new<byte>()
-  if !show_all: _compute_pub_types(ctx, m, src, &li, &comments, &tmap, &keep)
+  use keep=vec.new<byte>()
+  use tmap=if show_all: map.str_new() else: _compute_pub_types(ctx,m,src,&li,&comments,&keep)
   sb.push("{\"name\":"); push_jstr(sb, m.name)
   if has_src { sb.push(",\"file\":"); source_path.json_file(sb,ctx,m.file,true) }
   if has_src: _push_jmod_doc(src, &li, first_ln, &dtmp, sb)
@@ -363,8 +366,8 @@ format_std_modules(ctx *Ctx, as_json, show_all bool) Buf uses alloc mem io:
   first_ln = if m.decl_n > 0: ctx.decls[m.decl_s].line else: 0
   if has_src: _push_mod_doc_text(src, &li, first_ln, &sb)
   sigs_reexports.push(ctx,m,opts,&sb)
-  use tmap = map.str_new(); use keep = vec.new<byte>()
-  if !show_all: _compute_pub_types(ctx, m, src, &li, &comments, &tmap, &keep)
+  use keep=vec.new<byte>()
+  use tmap=if show_all: map.str_new() else: _compute_pub_types(ctx,m,src,&li,&comments,&keep)
   for di..m.decl_n:
    dl = ctx.decls[m.decl_s + di]
    if dl.kind == DK_FN || dl.kind == DK_TEST: continue
