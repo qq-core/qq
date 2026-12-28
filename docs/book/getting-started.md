@@ -90,7 +90,7 @@ test "count the reading on the limit":
 
 The test puts a reading on either side of the limit and one exactly on it. The second call uses an empty slice of the same array. It checks that the count starts at zero even when the loop body never runs.
 
-When you run `qq test`, look for the test's name beside `PASS` or `FAIL`. If you see `FAIL`, run `qq test -t interp main.qq`. The interpreter gives you the filename and line number of the assertion that failed.
+We haven't created a project yet, so include `main.qq` in each command.
 
 ```sh
 qq test main.qq
@@ -98,9 +98,13 @@ qq run main.qq
 qq build --release -o count main.qq
 ```
 
-The test passes. Change `>=` to `>` in `at_least` and run `qq test main.qq` again. Notice which assertion fails. We expected two readings, but the function counted only 21. The empty slice still gives us zero.
+Look for `PASS` beside the test's name. Now change `>=` to `>` in `at_least` and run `qq test main.qq` again. You'll see `FAIL`. We have two assertions in that test. Which one failed?
 
-Restore `>=` and run the three commands again. The last command writes an executable. On Linux or macOS, run `./count` to see the same `2`.
+Run `qq test -t interp main.qq` to ask the interpreter. If you copied Listing 1.1d as written, you'll see `assert failed at main.qq:13`. That's the first assertion. We expected two readings, but only 21 is greater than 20.
+
+What about the empty slice? Leave `>` in place, swap the two `assert` lines and run `qq test -t interp main.qq` again. Now the same assertion fails on line 14. That tells us the check for an empty slice passed.
+
+Put the assertions back in their original order, restore `>=` and run the three commands above again. The test passes. The last command writes an executable. On Linux or macOS, run `./count` to see the same `2`.
 
 ### Read your function's documentation
 
