@@ -23,6 +23,8 @@ from torture_output import run_cmd
 ROOT = Path(__file__).resolve().parents[1]
 OWNERSHIP = ("tests/qq/owned_fn.qq", "tests/qq/packed_index.qq",
              "tests/qq/container_swap_before_drop.qq", "tests/qq/threading.qq")
+CLANG_SENSITIVE = frozenset(("test_clang_plan", "test_pkg_config_fallback", "test_pkg_link",
+                             "test_sqlite_binding", "test_stage0_link_args"))
 
 
 def expected_test_cases(paths: tuple[str, ...]) -> Counter[tuple[str, str]]:
@@ -147,10 +149,14 @@ def main() -> int:
                                 "x86_64-linux", "tests/qq/http_framing.qq"]
         jobs["TMPDIR alias"] = [qq, "test", "--json", "-t", "wasm32", "--release", "tests/qq/fs_module.qq"]
         registry.discover(jobs)
+        # These suites exercise host compiler and linker selection.
+        uncached = dict(settings, QQ_CLANG_CACHE="0")
 
         def run(item):
             name, cmd = item
-            env = dict(settings, TMPDIR=str(alias)) if name == "TMPDIR alias" else settings
+            env = uncached if name in CLANG_SENSITIVE else settings
+            if name == "TMPDIR alias":
+                env = dict(env, TMPDIR=str(alias))
             t0 = time.monotonic()
             rc, out, err, expired = run_cmd(cmd, 120, ROOT, env)
             if expired or rc:
