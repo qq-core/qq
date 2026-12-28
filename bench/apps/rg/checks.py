@@ -192,6 +192,11 @@ def check_ignore_rules(folder, programs):
         "src/sub/drop.gen": 0, "src/keep.gen": 1, "src/sub/keep.gen": 1, "keep.gen": 0,
         "src/dir-marker/hide.c": 0, "other/dir-marker": 1,
         "src/dir-path/hide.c": 0, "other/src/dir-path/keep.c": 1,
+        "lex[.txt": 0, "src/lex[.txt": 1, "src/open[one.log": 0, "src/open-one.log": 1,
+        "cache[dir/child.txt": 0, "other/cache[dir/child.txt": 1,
+        "pair-b[.in": 0, "pair-x[.in": 0, "pair-c[.in": 1,
+        "pick[.c": 0, "pick.b": 0, "pick.c": 1,
+        "keep[note.txt": 1, "drop[note.txt": 0, "bad[z-.txt": 1,
     }
     with TemporaryDirectory(dir=folder) as scratch:
         root = Path(scratch)
@@ -201,6 +206,8 @@ def check_ignore_rules(folder, programs):
             b"src/{foo.c\nsrc/foo}.c\n/root{foo.c\nsrc/{a,{b,c}\nsrc/[{}]class.c\n"
             b"posix/file[[:digit:]].log\nslot[![:digit:]].log\n"
             b"src/path-empty{{},yes}.c\nsrc/path-all{{,}{,},}.c\n"
+            b"/lex[.txt\nsrc/open[*.log\n/cache[dir/\npair-[bx][.in\npick{[.c,.b}\n"
+            b"*note*.txt\n!keep[note.txt\nbad[z-.txt\n"
         )
         long_tail = b"{a,b}.txt"
         with (root / ".gitignore").open("ab") as ignore:

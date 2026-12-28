@@ -6,6 +6,7 @@ import std/os
 import std/par
 import std/path
 import std/str
+import std/unicode
 import std/vec
 
 enum _RuleKind: leaf_glob,path_glob,literal,suffix
@@ -159,14 +160,86 @@ _load(rules *vec.Vec<Rule>,path str,base,priority uint)!io uses io alloc:
   path_rule=str.index_of_byte(line,'/')!=none
   if line.len!=0&&line[0]=='/': line=line[1..]
   if line.len!=0:
-   braces=str.index_of_byte(line,'{')!=none||str.index_of_byte(line,'}')!=none
-   pattern,expand=if braces {_ignore_braces(line) else {continue}} else: (str.buf_from(line),false)
+   pattern,expand=_ignore_pattern(line) else continue
    // A terminal double star matches descendants of the directory.
    if str.ends_with(line,"/**"): pattern.push("/*")
    offset=if path_rule: base else: 0
    kind=_rule_kind(pattern,path_rule||expand)
    if kind==.suffix: pattern.drain_prefix(1)
    rules.push(Rule{=pattern base=offset priority kind dir allow})
+
+_ignore_pattern(s str) ?(str.Buf,bool) uses alloc:
+ quoted=_quote_unclosed_classes(s)
+ pat=if q=opt.as_ref(&quoted): q.as_str() else: s
+ if str.index_of_byte(pat,'{')!=none||str.index_of_byte(pat,'}')!=none: return _ignore_braces(pat)
+ if q=opt.take(&quoted): return (q,false)
+ (str.buf_from(s),false)
+
+// The last range start is needed only if a dash follows this atom.
+_ignore_named_atom(s str,start uint) ?(uint,uint):
+ i=start+2
+ while i<s.len&&i-start<10&&'a'<=s[i]&&s[i]<='z': i++
+ if s.len-i<2||s[i]!=':'||s[i+1]!=']': return none
+ lo=match s[start+2..i]:
+  "alnum","alpha","lower","xdigit": 'a'
+  "blank","print","space": ' '
+  "cntrl": 127
+  "digit": '0'
+  "graph": '!'
+  "punct": '{'
+  "upper": 'A'
+  _: '['
+ return (i+2,lo as uint)
+
+// Return the end of a closed class, zero at EOF, or none for an invalid range.
+_ignore_class_end(s str,i uint) ?uint:
+ i++
+ if i<s.len&&(s[i] in '!','^'): i++
+ first=true
+ dash=false
+ lo uint=0
+ while i<s.len:
+  start=i
+  cp=unicode.next(s,&i) !badutf8: return none
+  c=cp else return none
+  if c==']' as uint&&!first: return i
+  if c=='-' as uint&&!first&&!dash {dash=true;continue}
+  if dash:
+   if c<lo: return none
+   dash=false
+  else:
+   lo=c
+   if c=='[' as uint&&i<s.len&&s[i]==':':
+    if atom=_ignore_named_atom(s,start):
+     end,last=atom
+     i=end;lo=last
+  first=false
+ 0
+
+// After reaching EOF inside a class, ripgrep treats later openers as literal too.
+_quote_unclosed_classes(s str) ?str.Buf uses alloc:
+ if str.index_of_byte(s,'[')==none: return none
+ i=0
+ while i<s.len:
+  c=s[i]
+  if c=='\\': i+=2
+  elif c=='[':
+   end=_ignore_class_end(s,i) else return none
+   if end==0: break
+   i=end
+  else: i++
+ if i>=s.len: return none
+ out=str.buf_with_cap(s.len+1)
+ start=0
+ while i<s.len:
+  if s[i]=='\\' {i+=2;continue}
+  if s[i]=='[':
+   out.push(s[start..i])
+   out.push_byte('\\')
+   start=i
+  i++
+ out.push(s[start..])
+ out
 
 struct IgnoreBrace: open,arm uint
 
