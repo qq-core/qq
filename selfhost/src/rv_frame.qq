@@ -6,8 +6,8 @@ import rv_common: alloc_tmp,alloc_tmp_ty,alloc_w,enc_i,enc_j,enc_r,enc_s,enc_u,p
 alloc_locals_ex(g *RGen,hs,has_self bool) uses alloc:
  ws=if g.a.rv64: 8 else: 4;base=(2+g.n_saved) * ws
  g.tcur=base;g.tmax=base;g.tpin=base;g.sret_off=0;g.self_off=0
- if hs&&g.sret_reg==0 {g.sret_off=alloc_w(g)}
- if has_self&&g.self_reg==0 {g.self_off=alloc_tmp(g,8,8)}
+ if hs&&g.sret_reg==0 {off=alloc_w(g);g.sret_off=off}
+ if has_self&&g.self_reg==0 {off=alloc_tmp(g,8,8);g.self_off=off}
  for i..g.loc_ty.len:
   if g.loc_ty[i]==NO||(i < g.loc_reg.len&&g.loc_reg[i]!=0): g.loc_off.push(0)
   else {lo=alloc_tmp_ty(g,g.loc_ty[i]);g.loc_off.push(lo)}
