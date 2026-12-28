@@ -9,11 +9,12 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner
+from elf64_text import text_entry_range
 from mir_programs import build_driver, exercise, programs
 from mir_wasm_exports import check as check_wasm_exports
 from test_shared_mir import DATA, MASK, ROOT, SOURCE, expected, run
 from test_verify_programs import source_facts, verify as verify_program
-from verify_output import PROBE_QQ, parse_elf64_text, text_entry_word
+from verify_receipts import PROBE_QQ
 from wasm_parity import HOST, HOST_START, function_count, hosted, quoted, run_wast
 from wasm_wasi import imports
 
@@ -200,8 +201,8 @@ def verify(verifier, target, path, functions):
 
 def leaves(exe):
     data = exe.read_bytes()
-    off, _ = parse_elf64_text(data)
-    return data[off + 4:off + 4 * text_entry_word(data)]
+    start, entry = text_entry_range(data)
+    return data[start + 4:entry]
 
 
 def assemble(build, asm, exe, trap, body, caller):
@@ -345,16 +346,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--wasmtime", default=shutil.which("wasmtime"))
+    parser.add_argument("--native-only", action="store_true", help="run only the AArch64 and RV64 gates")
     args = parser.parse_args()
-    if not __debug__:
-        parser.error("ELF checks require Python assertions")
-    if not args.wasmtime:
-        parser.error("Wasmtime is required to run typed Wasm calls")
+    if not args.native_only:
+        if not __debug__:
+            parser.error("Wasm metadata checks require Python assertions")
+        if not args.wasmtime:
+            parser.error("Wasmtime is required to run typed Wasm calls")
     if direct_runner("x86_64-linux", ROOT) != ():
         parser.error("the MIR probe requires an x86-64 Linux host")
     with tempfile.TemporaryDirectory(prefix="qq_typed_") as td:
         tmp = Path(td).resolve()
-        check_wast_counts(tmp, args.wasmtime)
+        if not args.native_only:
+            check_wast_counts(tmp, args.wasmtime)
         verifier, driver = tmp / "verify", tmp / "check_mir.qq"
         driver.write_text(PROBE_QQ)
         build = (args.qq.resolve(), "build", "--release", "--verify-output", "-t", "x86_64-linux")
@@ -371,6 +375,8 @@ def main():
             if runner is None:
                 parser.error(f"need a runner for {target}")
             native(tmp, verifier, probe, src, rows, arch, target, regs, caller, flags, runner)
+        if args.native_only:
+            return
         wasm(tmp, verifier, probe, src, rows, args.wasmtime)
         driver = build_driver(args.qq.resolve(), tmp)
         facts = {}

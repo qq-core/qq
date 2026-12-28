@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from elf64_text import parse_elf64_text, text_entry_word
 from verify_receipts import PROBE_QQ, build_probe, build_receipt, check_receipt_schema, replay_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -127,36 +128,6 @@ def parse_macho_text(data: bytes):
                     return foff, sz
         off += csz
     raise AssertionError("Mach-O __text not found")
-
-
-def parse_elf64_text(data: bytes):
-    shoff = struct.unpack_from("<Q", data, 40)[0]
-    shent, shnum, shstr = struct.unpack_from("<HHH", data, 58)
-    st_off, st_sz = struct.unpack_from("<QQ", data, shoff + shstr * shent + 24)
-    for i in range(shnum):
-        sh = shoff + i * shent
-        nm = struct.unpack_from("<I", data, sh)[0]
-        if data[st_off + nm:st_off + nm + 6] == b".text\x00":
-            foff, fsz = struct.unpack_from("<QQ", data, sh + 24)
-            return foff, fsz
-    raise AssertionError("ELF64 .text not found")
-
-
-def text_entry_word(raw: bytes) -> int:
-    entry = struct.unpack_from("<Q", raw, 24)[0]
-    shoff = struct.unpack_from("<Q", raw, 40)[0]
-    shent, shnum, shstr = struct.unpack_from("<HHH", raw, 58)
-    shstr_off, shstr_size = struct.unpack_from("<QQ", raw, shoff + shstr * shent + 24)
-    for i in range(shnum):
-        sh = shoff + i * shent
-        name_off = struct.unpack_from("<I", raw, sh)[0]
-        if name_off < shstr_size and raw[shstr_off + name_off:shstr_off + shstr_size].split(b"\0", 1)[0] == b".text":
-            text_va = struct.unpack_from("<Q", raw, sh + 16)[0]
-            text_size = struct.unpack_from("<Q", raw, sh + 32)[0]
-            if not (text_va <= entry < text_va + text_size and (entry - text_va) % 4 == 0):
-                raise AssertionError("ELF64 entry is outside .text or misaligned")
-            return (entry - text_va) // 4
-    raise AssertionError("ELF64 .text section not found")
 
 
 def parse_pe_text(data: bytes):
