@@ -119,7 +119,7 @@ hybrid_encaps_derand_str(ek,m,xsk str,ct,ss []byte)!badlen|badkey|loworder:
  if !ek_ok: fail badkey
  ok=true
  x25519_str(xsk,ek[pq.EK_BYTES..HYBRID_EK_BYTES],ss[pq.SS_BYTES..HYBRID_SS_BYTES]) catch { badlen: fail badlen loworder: ok=false }
- if !ok { for i..HYBRID_SS_BYTES { ss[i]=0 }; for i..HYBRID_CT_BYTES { ct[i]=0 }; fail loworder }
+ if !ok { crypto.ct_zero_slice(ss); for i..HYBRID_CT_BYTES { ct[i]=0 }; fail loworder }
  x25519_base_str(xsk,ct[pq.CT_BYTES..HYBRID_CT_BYTES])?
 
 /// Deterministic TLS 1.3 `X25519MLKEM768` hybrid encapsulation (`ct = mlkem_ct || x25519_pk`, `ss = mlkem_ss || x25519_ss`).
@@ -128,7 +128,7 @@ hybrid_encaps_derand(ek,m,xsk,ct,ss []byte)!badlen|badkey|loworder:
  pq.mlkem768_encaps_derand(ek[..pq.EK_BYTES],m,ct[..pq.CT_BYTES],ss[..pq.SS_BYTES])?
  ok=true
  x25519(xsk,ek[pq.EK_BYTES..HYBRID_EK_BYTES],ss[pq.SS_BYTES..HYBRID_SS_BYTES]) catch { badlen: fail badlen loworder: ok=false }
- if !ok { for i..HYBRID_SS_BYTES { ss[i]=0 }; for i..HYBRID_CT_BYTES { ct[i]=0 }; fail loworder }
+ if !ok { crypto.ct_zero_slice(ss); for i..HYBRID_CT_BYTES { ct[i]=0 }; fail loworder }
  x25519_base(xsk,ct[pq.CT_BYTES..HYBRID_CT_BYTES])?
 
 /// TLS 1.3 `X25519MLKEM768` hybrid decapsulation with read-only `str` inputs (no `E132`).
@@ -142,7 +142,7 @@ hybrid_decaps_str(dk,ct str,ss []byte)!badlen|badkey|loworder:
  if !dk_ok: fail badkey
  ok=true
  x25519_str(dk[pq.DK_BYTES..HYBRID_DK_BYTES],ct[pq.CT_BYTES..HYBRID_CT_BYTES],ss[pq.SS_BYTES..HYBRID_SS_BYTES]) catch { badlen: fail badlen loworder: ok=false }
- if !ok { for i..HYBRID_SS_BYTES { ss[i]=0 }; fail loworder }
+ if !ok { crypto.ct_zero_slice(ss); fail loworder }
 
 /// TLS 1.3 `X25519MLKEM768` hybrid decapsulation (`ss = mlkem_ss || x25519_ss`).
 hybrid_decaps(dk,ct,ss []byte)!badlen|badkey|loworder:
@@ -150,7 +150,7 @@ hybrid_decaps(dk,ct,ss []byte)!badlen|badkey|loworder:
  pq.mlkem768_decaps(dk[..pq.DK_BYTES],ct[..pq.CT_BYTES],ss[..pq.SS_BYTES])?
  ok=true
  x25519(dk[pq.DK_BYTES..HYBRID_DK_BYTES],ct[pq.CT_BYTES..HYBRID_CT_BYTES],ss[pq.SS_BYTES..HYBRID_SS_BYTES]) catch { badlen: fail badlen loworder: ok=false }
- if !ok { for i..HYBRID_SS_BYTES { ss[i]=0 }; fail loworder }
+ if !ok { crypto.ct_zero_slice(ss); fail loworder }
 
 /// Randomized TLS 1.3 `X25519MLKEM768` hybrid keypair generation via OS CSPRNG.
 hybrid_keygen(ek,dk []byte)!badlen|rand uses io:
@@ -280,8 +280,20 @@ test "x25519 low-order rejection, non-canonical reduction, and X25519MLKEM768 hy
  hybrid_encaps_str(ek[..] as str,hct[..],hss1[..])?
  hybrid_decaps_str(dk[..] as str,hct[..] as str,hss2[..])?
  for i..64: assert(hss1[i]==hss2[i])
+ for i..32: hct[pq.CT_BYTES+i]=0
+ got_lo=false
+ hybrid_decaps_str(dk[..] as str,hct[..] as str,hss2[..]) !loworder: got_lo=true
+ assert(got_lo)
+ for b in hss2: assert(b==0)
  // Low-order X25519 peer ek in hybrid encaps must fail `loworder` and zero both `ss` and `ct`.
  for i..32: ek[1184+i]=0
  got_lo=false; hybrid_encaps(ek[..],hct[..],hss1[..]) catch { loworder: got_lo=true _: {} }
  cz byte=0; for i..1120 { cz|=hct[i] }; for i..64 { cz|=hss1[i] }
  assert(got_lo&&cz==0)
+ for i..HYBRID_CT_BYTES: hct[i]=255
+ for i..HYBRID_SS_BYTES: hss1[i]=255
+ got_lo=false
+ hybrid_encaps_str(ek[..] as str,hct[..],hss1[..]) !loworder: got_lo=true
+ assert(got_lo)
+ for b in hct: assert(b==0)
+ for b in hss1: assert(b==0)
