@@ -177,6 +177,7 @@ def check_ignore_rules(folder, programs):
         "src/cache-tmp": 1, "src/cache-{tmp,build}/keep.c": 1,
         "empty.c": 1, "src/empty.c": 1, "src/emptyyes.c": 0,
         "all.c": 0, "src/all.c": 0, "src/allz.c": 1,
+        "src/path-empty.c": 1, "src/path-emptyyes.c": 0, "src/path-all.c": 0,
         "keep.qq": 0, "src/sub/keep.qq": 1, "other/sub/keep.qq": 0,
         "src/a.txt": 0, "src/b.txt": 0, "src/c.txt": 1,
         "qC2.log": 0, "qq2.log": 1, "src/q92.log": 1,
@@ -197,6 +198,7 @@ def check_ignore_rules(folder, programs):
             b"*.tmp\n*.{qq,rs}\n!main.{qq,rs}\n\\{literal,value\\}.c\ncache-{tmp,build}/\n"
             b"src/{foo.c\nsrc/foo}.c\n/root{foo.c\nsrc/{a,{b,c}\nsrc/[{}]class.c\n"
             b"posix/file[[:digit:]].log\nslot[![:digit:]].log\n"
+            b"src/path-empty{{},yes}.c\nsrc/path-all{{,}{,},}.c\n"
         )
         long_tail = b"{a,b}.txt"
         with (root / ".gitignore").open("ab") as ignore:
