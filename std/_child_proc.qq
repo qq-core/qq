@@ -1,15 +1,15 @@
 /// Internal process and directional stream owners for the debugger transport.
 
-import std/fs
+import std/io
 import std/str
 import std/vec
 
 /// Owns a process handle independently of its streams.
 struct Process: _handle uint
 /// Writes to the child's stdin.
-struct Input: _pipe fs.File
+struct Input: _pipe _Pipe
 /// Reads one of the child's output streams.
-struct Output: _pipe fs.File
+struct Output: _pipe _Pipe
 
 // Hosted Windows emitters replace these definitions. Other targets keep the fallback.
 // ptrs and lens describe executable, cwd, then n argv entries. The slots hold borrowed UTF-8 spans.
@@ -35,9 +35,14 @@ _spawn_words(words []uint,exe,cwd str,argv const []str,out *uint[4]) int uses io
   for i,a in argv {words[i+2]=a.ptr as uint;words[count+i+2]=a.len}
   _spawn(words.ptr,&words[count],argv.len,out)
 
-_open_pipe(fd uint) fs.File:
- // The runtime transfers a live descriptor with no positional operations at this boundary.
- trust {fs.File{fd=fd as int open=true}}
+// A successful spawn transfers each live descriptor once. Zero is valid.
+struct _Pipe: fd int,open bool
+_open_pipe(fd uint) _Pipe: _Pipe{fd=fd as int open=true}
+
+_Pipe.close() uses io:
+ if open&&fd>=0:
+  closing=fd;fd=-1;open=false
+  _=close_fd(closing as uint)
 
 /// Starts `exe` using the supplied full `argv` and working directory. Empty `cwd` inherits the parent's directory.
 /// Returns independently owned process, stdin, stdout and stderr in this order.
@@ -83,10 +88,14 @@ Process.close() uses io:
   _close(p)
 
 /// Writes up to `data.len` bytes. Returns the number of bytes written.
-Input.write(data const []byte) uint!write uses io: _pipe.write(data)?
+Input.write(data const []byte) uint!write uses io:
+ _pipe.open&&_pipe.fd>=0 else write
+ io.write_some_fd(_pipe.fd as uint,data)?
 /// Closes the child's input stream.
 Input.close() uses io: _pipe.close()
 /// Reads up to `buf.len` bytes. Returns zero at EOF.
-Output.read_into(buf bytes) uint!read uses io: _pipe.read_into(buf)?
+Output.read_into(buf bytes) uint!read uses io:
+ _pipe.open&&_pipe.fd>=0 else read
+ io.read_bytes_fd(_pipe.fd as uint,buf)?
 /// Closes the child's output stream.
 Output.close() uses io: _pipe.close()
