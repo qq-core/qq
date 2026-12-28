@@ -19,6 +19,12 @@ def snapshot(path):
     return path.read_bytes(), path.stat().st_mtime_ns
 
 
+def check_snapshot(path, expected):
+    actual = snapshot(path)
+    if actual != expected:
+        raise AssertionError((path, expected, actual))
+
+
 class Project:
     def __init__(self, root):
         self.root = root
@@ -52,9 +58,11 @@ class Project:
 
     def package(self, compiler, *args, count, workspace=False):
         result = self.run(compiler, *args, "--json", workspace=workspace)
-        assert result.returncode == 0 and not result.stderr, result
+        if result.returncode != 0 or result.stderr:
+            raise AssertionError(result)
         report = json.loads(result.stdout)
-        assert report["ok"] and report["n"] == count, report
+        if not report["ok"] or report["n"] != count:
+            raise AssertionError(report)
         return report
 
 
@@ -67,14 +75,20 @@ def editor_reset(qq, p, source):
         client = Client(proc)
         client.call("initialize", {})
         client.send("initialized", {})
-        assert not client.edit("Open", source, 1, local)
+        if diagnostics := client.edit("Open", source, 1, local):
+            raise AssertionError(diagnostics)
         diagnostics = client.edit("Open", "main() i32!right.Missing: 0\n", 1, virtual)
-        assert [(d["code"], d["message"]) for d in diagnostics] == [
+        if [(d["code"], d["message"]) for d in diagnostics] != [
             ("E108", "unknown module 'right' in error set")
-        ], diagnostics
-        assert not client.edit("Close", uri=virtual)
-        assert not client.edit("Save", v=1, uri=local)
-        assert client.call("shutdown", None) is None
+        ]:
+            raise AssertionError(diagnostics)
+        if diagnostics := client.edit("Close", uri=virtual):
+            raise AssertionError(diagnostics)
+        if diagnostics := client.edit("Save", v=1, uri=local):
+            raise AssertionError(diagnostics)
+        reply = client.call("shutdown", None)
+        if reply is not None:
+            raise AssertionError(("shutdown reply", reply))
         client.send("exit", None)
 
 
@@ -102,13 +116,15 @@ def aliases(qq, qqc, p):
     p.package(qq, "sync", count=2)
     pinned = snapshot(p.lock)
     trees = list((p.cache / "sha256").iterdir())
-    assert len(trees) == 1 and trees[0].is_dir(), trees
+    if len(trees) != 1 or not trees[0].is_dir():
+        raise AssertionError(trees)
     p.package(qq, "vendor", count=2, workspace=True)
     offline_vendor = p.vendor.rename(p.root / "offline-vendor")
     p.registry.rename(p.root / "offline-registry")
 
     report = p.package(qq, "sync", "--locked", count=2)
-    assert report["cached"] == 2 and report["fetched"] == 0, report
+    if report["cached"] != 2 or report["fetched"] != 0:
+        raise AssertionError(report)
     for name in ("left", "right"):
         expect(f"offline cache implicit {name}", f"main() i32: {name}.value()\n", 7)
     imports = "import left\nimport right\n"
@@ -118,16 +134,23 @@ def aliases(qq, qqc, p):
     state = "main() i32 uses state:\n left.set_value(23)\n right.current()\n"
     expect("offline cache explicit shared state", imports + state, 23)
     expect("offline cache implicit shared state", state, 23)
-    assert snapshot(p.manifest) == declared and snapshot(p.lock) == pinned
+    check_snapshot(p.manifest, declared)
+    check_snapshot(p.lock, pinned)
     if os.name != "nt" and not failures:
         editor_reset(qq, p, value)
 
     offline_vendor.rename(p.vendor)
     p.cache.rename(p.root / "offline-cache")
-    assert all((p.vendor / name).is_dir() for name in ("left", "right"))
+    for name in ("left", "right"):
+        if not (p.vendor / name).is_dir():
+            raise AssertionError(("missing vendor directory", name))
     expect("offline vendor implicit aliases", value, 14)
-    assert snapshot(p.manifest) == declared and snapshot(p.lock) == pinned and not p.cache.exists()
-    assert not failures, "\n".join(failures)
+    check_snapshot(p.manifest, declared)
+    check_snapshot(p.lock, pinned)
+    if p.cache.exists():
+        raise AssertionError(("offline replay created a cache", p.cache))
+    if failures:
+        raise AssertionError("\n".join(failures))
 
 
 def cache_toggle(qq, qqc, p):
@@ -142,7 +165,9 @@ def cache_toggle(qq, qqc, p):
     p.package(qq, "sync", count=3)
     p.registry.rename(p.root / "offline-registry")
     pinned, source = snapshot(p.lock), snapshot(p.main)
-    assert len(list((p.cache / "sha256").iterdir())) == 2
+    trees = list((p.cache / "sha256").iterdir())
+    if len(trees) != 2:
+        raise AssertionError(trees)
     failures = []
 
     def check(compiler, label, *flags, hidden=False):
@@ -169,39 +194,53 @@ def cache_toggle(qq, qqc, p):
         p.manifest.write_text(LEFT)
         warm = check(compiler, "visible alias before cache toggle")
         markers = list(checks.rglob("*.ok"))
-        if warm is not None and on_linux:
-            assert len(markers) == 1, (compiler, markers)
+        if warm is not None and on_linux and len(markers) != 1:
+            raise AssertionError((compiler, markers))
         if markers:
             marker, = markers
             os.utime(marker, ns=(0, 0))
-            assert check(compiler, "warm visible alias") == warm
-            assert marker.stat().st_mtime_ns == 0
+            replay = check(compiler, "warm visible alias")
+            if replay != warm:
+                raise AssertionError((compiler, warm, replay, failures))
+            if marker.stat().st_mtime_ns != 0:
+                raise AssertionError(("check cache marker was rewritten", marker))
 
         # Selfhost requires /proc/self/exe to enable these caches.
         has_checked_cache = stage == "selfhost" and on_linux and warm is not None
         if has_checked_cache:
             records = checked_records(checks)
-            assert {path.suffix for path in records} == {".graph", ".qmi"}, records
+            if {path.suffix for path in records} != {".graph", ".qmi"}:
+                raise AssertionError(records)
             stamp = p.main.stat()
             p.main.write_text(body.replace("+1\n", "+2\n"))
-            assert check(compiler, "checked alias replay") == check(compiler, "fresh alias check", "--no-cache") == warm
-            assert checked_records(checks) == records
+            replay = check(compiler, "checked alias replay")
+            fresh = check(compiler, "fresh alias check", "--no-cache")
+            if replay != fresh or fresh != warm:
+                raise AssertionError((compiler, warm, fresh, replay, failures))
+            if checked_records(checks) != records:
+                raise AssertionError(("checked records changed after replay", checks))
             p.main.write_bytes(source[0])
             os.utime(p.main, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
 
         p.manifest.write_text(LEFT + f'[dev-deps]\nright = "{VERSION}"\n')
         fresh = check(compiler, "dev-only alias with cache disabled", "--no-cache", hidden=True)
         replay = check(compiler, "dev-only alias with cache enabled", hidden=True)
-        assert fresh is None or replay is None or fresh == replay, (compiler, fresh, replay)
+        if fresh is not None and replay is not None and fresh != replay:
+            raise AssertionError((compiler, fresh, replay))
         if has_checked_cache:
             # Bypass the whole-check marker and try the previously checked graph.
             for marker in checks.rglob("*.ok"):
                 marker.unlink()
-            assert check(compiler, "dev-only alias without marker", hidden=True) == fresh
-            assert checked_records(checks) == records
-        assert snapshot(p.lock) == pinned and snapshot(p.main) == source
+            replay = check(compiler, "dev-only alias without marker", hidden=True)
+            if replay != fresh:
+                raise AssertionError((compiler, fresh, replay, failures))
+            if checked_records(checks) != records:
+                raise AssertionError(("checked records changed after replay", checks))
+        check_snapshot(p.lock, pinned)
+        check_snapshot(p.main, source)
 
-    assert not failures, "\n".join(failures)
+    if failures:
+        raise AssertionError("\n".join(failures))
 
 
 def main():
