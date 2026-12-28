@@ -269,7 +269,7 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix="qq-elf-search-") as directory:
         for target in dict.fromkeys(args.target or TARGETS):
-            exercise(args.qq.resolve(), clang, readelf, target, Path(directory) / target,
+            exercise(args.qq.resolve(), clang, readelf, target, Path(directory).resolve() / target,
                      args.aarch64_sysroot if target == "aarch64-linux" else None)
 
 

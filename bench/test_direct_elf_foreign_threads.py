@@ -131,7 +131,7 @@ def main():
             if tools is None:
                 print(f'SKIP {target} needs a glibc runner, C compiler and disassembler')
                 continue
-            exercise(args.qq.resolve(), target, tools, Path(directory) / target)
+            exercise(args.qq.resolve(), target, tools, Path(directory).resolve() / target)
 
 
 if __name__ == '__main__':
