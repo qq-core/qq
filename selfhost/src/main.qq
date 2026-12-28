@@ -352,7 +352,8 @@ _cmd_test(st,n uint,cmd str) int:
  if fl.trace && !diff_trace.trace_target_ok(fl.target) { io.eprint("qq test --trace: unsupported target "); io.eprintln(fl.target); return 2 }
  ws=test_roots.Workspace{}; matched=false
  use selected=vec.new<str>()
- test_files=cli_test_paths.select(&paths,&fl,&ws,&selected) ??return 2
+ expanded=cli_test_paths.select(&paths,fl.files[..],fl.workspace,fl.affected,&ws,&selected) ??return 2
+ test_files=if expanded: &selected else: &fl.files
  if fl.doc_tests: return cli_doc_test.run(test_files,&fl)
  wasm = _is_wasm(fl.target) || _is_web(fl.target)
  use_interp = fl.target == "interp"
@@ -481,7 +482,7 @@ _cmd_test(st,n uint,cmd str) int:
  if fl.workspace && fl.affected.len>0 && !matched && failed==0:
   total++;failed++;report.complete=false
   _=query_error(fl.affected,"function not found",false)
-  if fl.as_json: cli_test_output.push_case(&jb,&jcnt,fl.files[0],"<affected>",false,false)
+  if fl.as_json: cli_test_output.push_case(&jb,&jcnt,test_files[0],"<affected>",false,false)
  use extra=str.buf_new()
  coverage_ok=report.finish(&fl.coverage,fl.as_json,&extra)
  if fl.verify_out&&fl.as_json: cli_test_output.verified(&extra,&fl,verified,report.complete)
