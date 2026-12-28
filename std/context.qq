@@ -7,20 +7,26 @@ import std/sync
 import std/time
 import std/vec
 
-// Active watches form a list. Empty slots reuse `next` for the free list.
+struct _CancelLink: flag,branch sync.Atomic,parent ?par.Shared<_CancelLink>
+
 struct _WatchSlot:
  ready ?par.Shared<sync.Chan<byte>>
  next,prev uint
 
+// A branch represents a cancellation token with an active waiter or watch below it.
+struct _WatchBranch:
+ signal ?par.SharedLock<bool>
+ first_watch,first_child,parent,next,prev,waiters uint
+
 struct _WaitHub:
  watches vec.Vec<_WatchSlot>
- first,free uint
+ branches vec.Vec<_WatchBranch>
+ free_watch,free_branch uint
 
 pkg struct CancelWatch:
- _hub par.SharedLock<_WaitHub>
+ _owner par.Shared<_ContextState>
  _slot uint
 
-struct _CancelLink: flag sync.Atomic,parent ?par.Shared<_CancelLink>
 // Context metadata is immutable. The flag and wake hub manage their own synchronization.
 struct _ContextState:
  deadline ?time.Instant
@@ -29,11 +35,12 @@ struct _ContextState:
  owns_cancel bool
 struct Context: _state par.Shared<_ContextState>
 
-_hub() par.SharedLock<_WaitHub> uses alloc sync: par.shared_lock(_WaitHub{watches=vec.new<_WatchSlot>()})
+_hub() par.SharedLock<_WaitHub> uses alloc sync:
+ par.shared_lock(_WaitHub{watches=vec.new<_WatchSlot>() branches=vec.new<_WatchBranch>()})
 
 _new(dl ?time.Instant,parent ?par.Shared<_CancelLink>,
  hub par.SharedLock<_WaitHub>,owns_cancel bool) Context uses alloc sync:
- chain ?par.Shared<_CancelLink>=if owns_cancel: par.shared(_CancelLink{flag=sync.atomic(0) =parent}) else: parent
+ chain ?par.Shared<_CancelLink>=if owns_cancel: par.shared(_CancelLink{flag=sync.atomic(0) branch=sync.atomic(0) =parent}) else: parent
  Context{_state=par.shared(_ContextState{deadline=dl =chain =hub =owns_cancel})}
 
 /// Create a context with no deadline or cancellation parent.
@@ -85,68 +92,164 @@ Context.remaining() ?time.Dur uses io:
  if dl=deadline(): return dl.since(time.now())
  none
 
-// Watch indices are one-based. Zero ends the free list or denotes a closed watch.
-_WaitHub._insert(ready par.Shared<sync.Chan<byte>>) uint uses alloc:
- id=free
- entry=_WatchSlot{=ready next=first}
+// Indices are one-based. Empty slots reuse their next field.
+_WaitHub._allocate_branch() uint uses alloc:
+ id=free_branch
+ if id==0:
+  branches.push(_WatchBranch{})
+  return branches.len
+ free_branch=branches.ref(id - 1).next
+ branches.set(id - 1,_WatchBranch{})
+ id
+
+_WaitHub._attach(id,parent uint):
+ if id==0: return
+ head=branches.ref(parent - 1).first_child
+ branches.ref_mut(parent - 1).first_child=id
+ b=branches.ref_mut(id - 1)
+ b.parent=parent
+ b.next=head
+ if head!=0: branches.ref_mut(head - 1).prev=id
+
+// Each live waiter or watch pins its chain and its branch.
+_WaitHub._branch(chain0 const *?par.Shared<_CancelLink>) uint uses alloc sync:
+ chain=opt.as_ref(chain0)
+ first,child=(0,0)
+ while true:
+  link=chain else: break
+  token=link.as_ref()
+  id=token.branch.load()
+  if id!=0:
+   _attach(child,id)
+   return if first==0: id else: first
+  b=_allocate_branch()
+  token.branch.store(b)
+  _attach(child,b)
+  if first==0: first=b
+  child=b
+  chain=opt.as_ref(&token.parent)
+ first
+
+_WaitHub._free_branch(id uint) uint uses alloc sync:
+ b=branches.ref(id - 1)
+ parent,next,prev=(b.parent,b.next,b.prev)
+ if prev!=0: branches.ref_mut(prev - 1).next=next
+ elif parent!=0: branches.ref_mut(parent - 1).first_child=next
+ if next!=0: branches.ref_mut(next - 1).prev=prev
+ _old=branches.replace(id - 1,_WatchBranch{next=free_branch})
+ free_branch=id
+ parent
+
+_WaitHub._prune(id uint,chain0 const *?par.Shared<_CancelLink>) uses alloc sync:
+ b=id
+ chain=opt.as_ref(chain0)
+ while b!=0:
+  entry=branches.ref(b - 1)
+  if entry.first_watch!=0||entry.first_child!=0||entry.waiters!=0: return
+  link=chain else: break
+  token=link.as_ref()
+  token.branch.store(0)
+  b=_free_branch(b)
+  chain=opt.as_ref(&token.parent)
+
+_WaitHub._insert(ready par.Shared<sync.Chan<byte>>,chain const *?par.Shared<_CancelLink>) uint uses alloc sync:
+ parent=_branch(chain)
+ if parent==0: return 0
+ head=branches.ref(parent - 1).first_watch
+ entry=_WatchSlot{=ready next=head}
+ id=free_watch
  if id==0:
   watches.push(entry)
   id=watches.len
  else:
-  free=watches.ref(id - 1).next
+  free_watch=watches.ref(id - 1).next
   watches.set(id - 1,entry)
- if first!=0: watches.ref_mut(first - 1).prev=id
- first=id
+ if head!=0: watches.ref_mut(head - 1).prev=id
+ branches.ref_mut(parent - 1).first_watch=id
  id
 
+_register_watch(hub const *par.SharedLock<_WaitHub>,chain const *?par.Shared<_CancelLink>,ready par.Shared<sync.Chan<byte>>) uint uses alloc sync:
+ use g=hub.lock()
+ g.as_mut()._insert(ready,chain)
+
 // Recheck cancellation after registering and after each notification.
-pkg Context.watch_cancel(ready par.Shared<sync.Chan<byte>>) CancelWatch uses alloc sync:
- hub=_state.as_ref().hub.clone()
- g=hub.lock()
- slot=g.as_mut()._insert(ready)
- g.close()
- CancelWatch{_hub=hub _slot=slot}
+pkg watch_cancel(ctx const *Context,ready par.Shared<sync.Chan<byte>>) CancelWatch uses alloc sync:
+ owner=ctx._state.clone()
+ state=owner.as_ref()
+ id=_register_watch(&state.hub,&state.chain,ready)
+ CancelWatch{_owner=owner _slot=id}
 
-_WatchSlot._take() ?sync.Chan<byte> uses alloc sync:
- if p=opt.as_mut(&ready): return p.take_last()
- none
-
-_WaitHub._remove(id uint) ?sync.Chan<byte> uses alloc sync:
- prev=watches.ref(id - 1).prev
- next=watches.ref(id - 1).next
- old=watches.ref_mut(id - 1)._take()
- watches.set(id - 1,_WatchSlot{next=free})
- free=id
- if prev==0: first=next
- else: watches.ref_mut(prev - 1).next=next
+_WaitHub._remove(id uint,chain const *?par.Shared<_CancelLink>) _WatchSlot uses alloc sync:
+ link=opt.as_ref(chain) else: return _WatchSlot{}
+ parent=link.as_ref().branch.load()
+ entry=watches.ref(id - 1)
+ next,prev=(entry.next,entry.prev)
+ if prev!=0: watches.ref_mut(prev - 1).next=next
+ else: branches.ref_mut(parent - 1).first_watch=next
  if next!=0: watches.ref_mut(next - 1).prev=prev
+ old=watches.replace(id - 1,_WatchSlot{next=free_watch})
+ free_watch=id
+ _prune(parent,chain)
  old
+
+_take_watch(hub const *par.SharedLock<_WaitHub>,chain const *?par.Shared<_CancelLink>,id uint) _WatchSlot uses alloc sync:
+ use g=hub.lock()
+ g.as_mut()._remove(id,chain)
 
 CancelWatch.close() uses alloc sync:
  id=_slot
+ if id!=0:
+  _slot=0
+  state=_owner.as_ref()
+  _old=_take_watch(&state.hub,&state.chain,id)
+ _owner.close()
+
+_WaitHub._join_branch(chain const *?par.Shared<_CancelLink>) (uint,par.SharedLock<bool>) uses alloc sync:
+ id=_branch(chain)
+ if id==0: return (0,par.shared_lock(false))
+ b=branches.ref_mut(id - 1)
+ b.waiters++
+ if waiting=opt.as_ref(&b.signal): return (id,waiting.clone())
+ signal=par.shared_lock(false)
+ _old=opt.replace<par.SharedLock<bool>>(&b.signal,signal.clone())
+ (id,signal)
+
+_register_waiter(hub const *par.SharedLock<_WaitHub>,chain const *?par.Shared<_CancelLink>) (uint,par.SharedLock<bool>) uses alloc sync:
+ use g=hub.lock()
+ g.as_mut()._join_branch(chain)
+
+_unregister_waiter(hub const *par.SharedLock<_WaitHub>,chain const *?par.Shared<_CancelLink>,id uint) uses alloc sync:
  if id==0: return
- _slot=0
- g=_hub.lock()
- old=g.as_mut()._remove(id)
- g.close()
- if queue=old: queue.close()
- _hub.close()
+ use g=hub.lock()
+ g.as_mut()._leave_branch(id,chain)
 
-_notify_watch(slot const *_WatchSlot) uses sync:
- if p=opt.as_ref(&slot.ready): _=p.as_ref().try_send(1)
+_WaitHub._leave_branch(id uint,chain const *?par.Shared<_CancelLink>) uses alloc sync:
+ branches.ref_mut(id - 1).waiters--
+ _prune(id,chain)
 
-_WaitHub._notify() uses sync:
- id=first
+_WaitHub._notify(root uint) uses sync:
+ if root==0: return
+ id=root
  while id!=0:
-  entry=watches.ref(id - 1)
-  id=entry.next
-  _notify_watch(entry)
+  b=branches.ref_mut(id - 1)
+  child,head=(b.first_child,b.first_watch)
+  if b.waiters!=0: if signal=opt.as_mut(&b.signal): signal.set(true)
+  watch=head
+  while watch!=0:
+   entry=watches.ref(watch - 1)
+   watch=entry.next
+   if q=opt.as_ref(&entry.ready): _=q.as_ref().try_send(1)
+  if child!=0:
+   id=child
+   continue
+  // Walk back to the next sibling, stopping at the canceled branch.
+  while id!=root&&branches.ref(id - 1).next==0: id=branches.ref(id - 1).parent
+  if id==root: return
+  id=branches.ref(id - 1).next
 
-_wake_cancel(s const *_ContextState) uses sync:
- g=s.hub.lock()
- g.as_mut()._notify()
- g.close()
- s.hub.wake_all()
+_wake_cancel(s const *_ContextState,node const *_CancelLink) uses sync:
+ use g=s.hub.lock()
+ g.as_mut()._notify(node.branch.load())
 
 /// Cancel a context created by `with_cancel`. The call that sets the flag
 /// wakes waiters on this context and its descendants.
@@ -154,8 +257,9 @@ Context.cancel() uses sync:
  s=_state.as_ref()
  if !s.owns_cancel: return
  if link=opt.as_ref(&s.chain):
-  flag=&link.as_ref().flag
-  if flag.load()==0&&flag.cas(0,1)==0: _wake_cancel(s)
+  node=link.as_ref()
+  flag=&node.flag
+  if flag.load()==0&&flag.cas(0,1)==0: _wake_cancel(s,node)
 
 /// Return true if this context or an ancestor has been canceled.
 Context.is_canceled() bool uses sync:
@@ -178,10 +282,15 @@ Context.is_expired() bool uses io:
 Context.done() bool uses io sync: is_canceled()||is_expired()
 
 /// Wait until this context or an ancestor is canceled.
-/// The condition-variable loop and shared wake hub prevent missed wakeups.
-Context.wait_cancelled() uses alloc sync:
- hub=_state.as_ref().hub.clone()
- hub.wait_signal(||!self.is_canceled())
+Context.wait_cancelled() uses alloc sync: _wait_cancelled(none)
+
+Context._wait_cancelled(announced ?const *sync.Atomic) uses alloc sync:
+ if announced==none&&is_canceled(): return
+ state=_state.as_ref()
+ id,signal=_register_waiter(&state.hub,&state.chain)
+ defer _unregister_waiter(&state.hub,&state.chain,id)
+ if p=announced: _=p.inc()
+ if !is_canceled(): signal.wait_while(|ready|!*ready)
 
 /// Check cancellation before deadline expiry.
 Context.err()!canceled|deadline uses io sync:
@@ -200,16 +309,8 @@ _CancelLink.close() uses alloc sync:
 _wait_context(c Context) uses alloc sync: c.wait_cancelled()
 struct _WaitContextArg: ctx Context,ready par.Shared<sync.Atomic>
 _wait_context_ready(a _WaitContextArg) uses alloc sync:
- announced=sync.atomic(0)
- hub=a.ctx._state.as_ref().hub.clone()
- // Announce under the hub lock so a notifier cannot pass the waiter before it sleeps.
- hub.wait_signal(|| {
-  if a.ctx.is_canceled() {false}
-  else {
-   if announced.xchg(1)==0 {_=a.ready.as_ref().inc()}
-   true
-  }
- })
+ ctx=a.ctx.clone()
+ ctx._wait_cancelled(a.ready.as_ref())
 _cancel_context(c Context) uses alloc sync: c.cancel()
 _shared_context_read(c par.Shared<Context>) uses alloc sync:
  local=c.as_ref().clone()
@@ -268,8 +369,10 @@ test "ancestor cancellation wakes a child waiter":
 test "deep context chains retain cancellation ancestors":
  root=with_cancel(none)
  ctx=_deep_context(&root,256)
+ use ready=par.shared(sync.chan<byte>(1))
+ use watch=watch_cancel(&ctx,ready.clone())
  root.cancel()
- assert(ctx.is_canceled())
+ assert(ctx.is_canceled()&&ready.as_ref().try_recv()==1)
 
 test "background, earliest deadline, and timeout saturation":
  bg=background()
@@ -300,14 +403,14 @@ test "cancellation notifies only live watch slots after reuse":
  use middle=par.shared(sync.chan<byte>(1))
  use last=par.shared(sync.chan<byte>(1))
  use reused=par.shared(sync.chan<byte>(1))
- w1=child.watch_cancel(first.clone())
- w2=child.watch_cancel(middle.clone())
- w3=child.watch_cancel(last.clone())
+ w1=watch_cancel(&child,first.clone())
+ w2=watch_cancel(&child,middle.clone())
+ w3=watch_cancel(&child,last.clone())
  w2.close()
  assert(middle.strong_count()==1)
- w4=child.watch_cancel(reused.clone())
+ w4=watch_cancel(&child,reused.clone())
  sibling.cancel()
- assert(first.as_ref().try_recv()==1&&last.as_ref().try_recv()==1&&reused.as_ref().try_recv()==1)
+ assert(first.as_ref().try_recv()==none&&last.as_ref().try_recv()==none&&reused.as_ref().try_recv()==none)
  assert(middle.as_ref().try_recv()==none&&!child.is_canceled())
  w4.close()
  w1.close()
@@ -316,3 +419,26 @@ test "cancellation notifies only live watch slots after reuse":
  assert(first.as_ref().try_recv()==none&&reused.as_ref().try_recv()==none)
  w3.close()
  assert(last.strong_count()==1)
+
+test "cancel only notifies descendants":
+ use root=with_cancel(none)
+ use first=with_cancel(&root)
+ use peer=with_cancel(&root)
+ use removed=with_cancel(&first)
+ use replacement=with_cancel(&first)
+ use child=with_deadline(&replacement,time.Instant{ns=0})
+ use leaf=with_cancel(&peer)
+ use in_scope=par.shared(sync.chan<byte>(1))
+ use other_scope=par.shared(sync.chan<byte>(1))
+ stale=watch_cancel(&removed,in_scope.clone())
+ stale.close()
+ use local_watch=watch_cancel(&child,in_scope.clone())
+ use peer_watch=watch_cancel(&leaf,other_scope.clone())
+ removed.cancel()
+ assert(in_scope.as_ref().try_recv()==none&&other_scope.as_ref().try_recv()==none)
+ first.cancel()
+ assert(child.is_canceled()&&!leaf.is_canceled())
+ assert(in_scope.as_ref().try_recv()==1)
+ assert(other_scope.as_ref().try_recv()==none)
+ root.cancel()
+ assert(leaf.is_canceled()&&other_scope.as_ref().try_recv()==1)

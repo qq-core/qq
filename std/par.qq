@@ -166,11 +166,6 @@ SharedLock<T>.wait_while(ready Fn(const *T) bool uses alloc sync) uses alloc syn
  assert((p as uint)!=0);p.mu.lock()
  while (ready)((&p.val) as const *T) {p.cv.ensure();p.cv.wait(&p.mu)}
  p.mu.unlock()
-// Cancellation waits use only the wake signal and never borrow the protected value.
-pkg SharedLock<T>.wait_signal(ready Fn() bool uses alloc sync) uses alloc sync:
- assert((p as uint)!=0);p.mu.lock()
- while (ready)() {p.cv.ensure();p.cv.wait(&p.mu)}
- p.mu.unlock()
 /// Wake all condition waiters without changing the value. Release any `lock()` guard first.
 SharedLock<T>.wake_all() uses sync:
  assert((p as uint)!=0)

@@ -25,6 +25,7 @@ EXPECTED = Counter((SOURCE, name) for name in (
     "deep context chains retain cancellation ancestors",
     "background, earliest deadline, and timeout saturation",
     "cancellation notifies only live watch slots after reuse",
+    "cancel only notifies descendants",
 ))
 
 CANCEL = "tests/qq/context_no_alloc.qq"
@@ -106,7 +107,16 @@ def cutover_check(compiler: Path, source: str, cwd: Path,
     return report
 
 
-def check_cancel_cutover(compilers: tuple[Path, Path]) -> None:
+def check_cancel_const(compilers: tuple[Path, Path]) -> None:
+    for compiler in compilers:
+        result = subprocess.run(
+            [compiler.resolve(), "check", "--no-cache", "--json", CANCEL],
+            cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")),
+            capture_output=True, text=True, timeout=30,
+        )
+        if result.returncode or result.stderr or json.loads(result.stdout).get("ok") is not True:
+            raise ValueError(f"{compiler.name} ordinary check failed for {CANCEL}\n"
+                             f"{result.stdout}{result.stderr}")
     controls = (
         ("channels.qq", CHANNELS, [("E114", 13, 2), ("E114", 14, 4)]),
         ("guard.qq", GUARD, []),
@@ -178,7 +188,7 @@ def main() -> int:
         (args.qq, "Selfhost strict interp", "interp", True),
     )
     try:
-        check_cancel_cutover((args.qqc, args.qq))
+        check_cancel_const((args.qqc, args.qq))
         print("PASS context cancellation, channel const checks and SharedLock guards on both compilers", flush=True)
         for compiler, label, target, strict in runs:
             count = check(compiler, target, strict, (SOURCE,), EXPECTED)
