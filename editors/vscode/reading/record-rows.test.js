@@ -231,4 +231,40 @@ next(x uint) uint:
     assert.match(result.text, /const n =\n +\(\{ low: pair\.high, high: pair\.low \} as Pair\)\.low/)
   }
   if (style !== 3) assert.match(text, /Pair\(x, 4\)/)
+  else goGenericFixedArray(read, preview)
+}
+
+function goGenericFixedArray(read, preview) {
+  const fixture = `struct Shelf<T>: items T[2], count uint
+plain() Shelf<byte>: Shelf<byte>{items=[1,2]}
+partial(first byte) Shelf<byte>: Shelf<byte>{[first,2]}
+multiline(first byte) Shelf<byte>:
+ Shelf<byte>{
+  items=[
+   first, // The value remains on this row. 🌿
+   2,
+  ],
+ }
+preserve<T>(first,second T) Shelf<T>: Shelf<T>{items=[first,second]}
+layer<T>(a,b,c,d T) Shelf<T[2]>: Shelf<T[2]>{items=[[a,b],[c,d]]}
+`
+  for (const source of [fixture, fixture.replaceAll('\n', '\r\n')]) {
+    const { sites, ...view } = read(source, 3)
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(preview(source, 3), view)
+    assert.match(view.text, /return Shelf\[byte\]\{items: \[2\]byte\{1, 2\}\}/)
+    assert.match(view.text, /items: \[2\]byte\{\s+first, \/\/ The value remains on this row/)
+    assert.match(view.text, /return Shelf\[byte\]\{items: \[2\]byte\{first, 2\}\}/)
+    assert.match(view.text, /return Shelf\[T\]\{items: \[2\]T\{first, second\}\}/)
+    assert.match(view.text, /return Shelf\[\[2\]T\]\{items: \[2\]\[2\]T\{\[2\]T\{a, b\}, \[2\]T\{c, d\}\}\}/)
+    const row = (text, at) => text.slice(0, at).split('\n').length
+    const start = source.indexOf('first, // The value')
+    const links = sites.filter(site => site.start === start)
+    assert.equal(links.length, 1)
+    assert.equal(links[0].value, 'first')
+    assert.equal(view.lines[row(view.text, links[0].at) - 1], row(source, start))
+    for (const type of view.text.matchAll(/(?:\[2\])+(?:byte|T)(?=\{)/g)) {
+      assert.ok(sites.every(site => site.at < type.index || site.at >= type.index + type[0].length), type[0])
+    }
+  }
 }

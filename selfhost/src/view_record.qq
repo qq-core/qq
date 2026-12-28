@@ -226,14 +226,18 @@ _body(use v *View,e Expr,outer,annotation,local_record uint) uses alloc:
   f=lfields[e.b+i]
   if wide {v.before(f.line);v.line(seen)} elif i>0: v.put(", ")
   value=exprs[f.val]
+  array_owner=lang==GO&&!concrete&&value.kind==EK_ARRAY&&view_specialize.array_owner(v,e.a)
   field_name=if slots: fields[decls[local].c+i].name else: f.name
   expected=if slots: fields[decls[local].c+i].ty else: NO
+  element=NO
   if !slots&&(mixed&&!f.has_name||view_names.contextual(tree,value)):
-   field ?Field=if go_decl!=NO: fields[decls[go_decl].c+i]
-   else: view_names.local_field(tree,e.a,f.name,if f.has_name: NO else: i)
-   if item=field:
+   decl=if go_decl!=NO: go_decl else: view_names.local_record(tree,e.a)
+   if item=view_names.declared_field(tree,decl,f.name,if f.has_name: NO else: i):
     if !f.has_name: field_name=item.name
     if concrete: expected=item.ty
+    elif array_owner:
+     if actual=view_specialize.record_array_element(tree,e.a,item.ty,decl):
+      expected=item.ty;element=actual
    elif mixed&&!f.has_name: field_name=view_names.generated(v,"qq_slot",i)
   same=value.kind==EK_IDENT&&value.line==f.line&&value.col==f.col
   shorthand=lang==JS&&same&&value.s!="self"&&(!mixed||value.s==field_name)
@@ -253,7 +257,8 @@ _body(use v *View,e Expr,outer,annotation,local_record uint) uses alloc:
    v.put(if lang==PY: "=" else: ": ");v.align(field_len,align)
   next=split&&value.line>seen&&value.line<=close
   if next {depth++;v.before(value.line);v.line(seen)}
-  v.expr(f.val,expected=expected)
+  if element==NO: v.expr(f.val,expected=expected)
+  elif !raw: view_lit.array(v,value,expected,element=element)
   if next: depth--
   if wide: v.put(",")
  field_buf.close()

@@ -1,4 +1,4 @@
-/// Bind signature types from explicit arguments of a plain local call.
+/// Bind types from explicit arguments of local calls and record literals.
 import ast.*
 import view_expr.*
 
@@ -19,3 +19,16 @@ pkg resolve(ctx const *Ctx,args Args,id uint) uint:
  for i..args.count:
   if ctx.strs[args.names+i]==name: return ctx.ids[args.values+i]
  id
+
+pkg array_owner(use v *View,owner uint) bool:
+ t=tree.tys[owner]
+ t.kind==TE_GENERIC&&t.s.len==0&&!view_names.type_parameter(v,t.s2)
+
+pkg record_array_element(ctx const *Ctx,owner,field,decl uint) ?uint:
+ with ctx
+ a=tys[field]
+ if decl>=decls.len||a.kind!=TE_ARRAY||a.flag||tys[a.a].kind!=TE_NAMED: return none
+ t=tys[owner];d=&decls[decl]
+ if d.b!=t.b: return none
+ actual=resolve(ctx,Args{d.a t.a t.b},a.a)
+ if actual==a.a: none else: actual
