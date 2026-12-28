@@ -209,6 +209,53 @@ def exercise(qq, base):
     assert rows() == prior
 
 
+
+def exercise_reachable_headers(qq, base):
+    root = base / "reachable"
+    root.mkdir()
+    (root / "other").mkdir()
+    (root / "qq.toml").write_text(MANIFEST.format(sources='["left.c"]'))
+    (root / "left.c").write_text(LEFT)
+    source, header, leaf = (root / name for name in ("test.qq", "answer.h", "leaf.h"))
+    large = "/*" + " " * (1 << 20) + "*/\n"
+    # The unrelated include directory must not admit a small local header.
+    (root / "other/answer.h").write_text(large + "enum { ANSWER = 71 };\n")
+    leaf.write_text("enum { ANSWER = 19 };\n")
+    header.write_text('#include "leaf.h"\n')
+    cache = base / "reachable-cache"
+    settings = dict(HOME=str(base), PATH="/usr/bin:/bin", TMPDIR=str(base),
+                    QQ_CACHE_DIR=str(cache), QQ_STD=str(ROOT / "std"))
+
+    def test(value, *flags):
+        source.write_text(f'extern "left" l() int uses io\ntest "header": assert(l()=={value})\n')
+        proc = subprocess.run([qq, "test", "--release", "-t", "native", *flags, source],
+                              cwd=root, env=settings, capture_output=True, timeout=35)
+        if proc.returncode or proc.stderr or b"1 tests, 1 passed, 0 failed" not in proc.stdout:
+            raise RuntimeError((proc.returncode, proc.stdout, proc.stderr))
+        return proc.stdout
+
+    def records():
+        return {p: (p.stat().st_ino, p.stat().st_mtime_ns) for p in cache.rglob("*.obj")}
+
+    test(19)
+    if records():
+        raise RuntimeError("an unreferenced large header admitted the small bundle")
+    leaf.write_text(large + leaf.read_text())
+    if test(19) != test(19, "--no-cache"):
+        raise RuntimeError("large nested include changed test output")
+    before = records()
+    if len(before) != 1:
+        raise RuntimeError("large nested include did not admit the object cache")
+    test(19)
+    if records() != before:
+        raise RuntimeError("unchanged nested include rewrote the cached object")
+    same_stamp_edit(leaf, b"19", b"37")
+    if test(37) != test(37, "--no-cache"):
+        raise RuntimeError("an edited nested include changed cached test output")
+    after = records()
+    if len(after) != 2 or before.items() - after.items():
+        raise RuntimeError("same-size nested include edit did not create a new object")
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
@@ -218,6 +265,7 @@ def main():
         return
     with tempfile.TemporaryDirectory() as tmp:
         exercise(args.qq.resolve(), Path(tmp).resolve())
+        exercise_reachable_headers(args.qq.resolve(), Path(tmp).resolve())
     print("PASS native test reuse, invalidation and ordinary compilation for staged C objects")
 
 

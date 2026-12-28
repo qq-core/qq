@@ -4,19 +4,36 @@ import pkg_link_stage
 
 _MAX_INPUT=16<<20
 _MIN_FILES=16
+_PROBE_BYTES=1<<20
+_PROBE_LOOKUPS=128
+
+struct _Probe: paths Vec<str>,lookups uint
+
+_Probe.close() uses alloc: paths.close()
 
 // Loading and hashing the toolchain can cost more than a small bundle.
-pkg worth_probing(groups const []pkg_link_stage.SourceGroup) bool uses io:
+pkg worth_probing(groups const []pkg_link_stage.SourceGroup) bool uses io alloc mem:
  n=0
  for i..groups.len: n+=groups[i].sources.len
  if n>=_MIN_FILES: return true
+ if n==0: return false
  total=0
  for i..groups.len:
   for path in groups[i].sources:
    size=fs.size(path) !_: return false
-   if size>=1<<20: return true
+   if size>=_PROBE_BYTES-total: return true
    total+=size
- total>=1<<20
+ // Count distinct reachable files here. The full object lookup still validates every input.
+ use sp=pool_new()
+ use probe=_Probe{paths=vec.with_cap<str>(n) lookups=_PROBE_LOOKUPS}
+ hash=crypto.sha256_init()
+ budget=_PROBE_BYTES
+ for i..groups.len:
+  group=&groups[i]
+  for path in group.sources:
+   _=_inputs(&sp,&hash,group.root,path,group.include_dirs[..],&budget,0,probe=&probe)
+   if budget==0: return true
+ false
 
 // Restrict header names to ordinary relative paths entirely inside the stage.
 _header_name(name str) bool:
@@ -39,16 +56,25 @@ _header(sp *Pool,local_dir,name str,dirs const []str) str uses io alloc mem:
  ""
 
 // Admit literal staged includes and ordinary macro guards. Scan each potentially active include.
-_inputs(sp *Pool,h *crypto.Sha256,root,src str,dirs const []str,budget *uint,depth uint) bool uses io alloc mem:
+_inputs(sp *Pool,h *crypto.Sha256,root,src str,dirs const []str,budget *uint,depth uint,
+ probe ?*_Probe=none) bool uses io alloc mem:
  if depth>16||!pkg_cache.path_within(src,root): return false
+ if p=probe:
+  for path in p.paths: if path==src: return true
+  p.paths.push(sp.dup(src))
+  size=fs.size(src) !_: return false
+  if size>=*budget:
+   *budget=0
+   return false
  use raw=fs.read_limit(src,*budget) !_: return false
  if raw.len==0: return false
  *budget-=raw.len
  data=raw.as_str()
  for token in ["??","%:","\\","\0","__","asm","_Pragma","##"]:
   if str.contains(data,token): return false
- mod_cache_io.field(h,src[root.len..])
- mod_cache_io.field(h,data)
+ if probe==none:
+  mod_cache_io.field(h,src[root.len..])
+  mod_cache_io.field(h,data)
  for line in str.lines(data):
   if !str.contains(line,"#"): continue
   s=str.trim(line)
@@ -66,9 +92,13 @@ _inputs(sp *Pool,h *crypto.Sha256,root,src str,dirs const []str,budget *uint,dep
   if !quote&&!(rest[0]=='<'&&rest[rest.len-1]=='>'): return false
   name=rest[1..rest.len-1]
   if !_header_name(name): return false
+  if p=probe:
+   slots=dirs.len+(quote as uint)
+   if slots>p.lookups: return false
+   p.lookups-=slots
   local_dir=if quote: str.path_dir(src) else: ""
   path=_header(sp,local_dir,name,dirs)
-  if path.len==0||!_inputs(sp,h,root,path,dirs,budget,depth+1): return false
+  if path.len==0||!_inputs(sp,h,root,path,dirs,budget,depth+1,probe): return false
  true
 
 // Cache known code generation flags only. Other flags may let Clang consume external inputs.
