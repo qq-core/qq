@@ -375,7 +375,7 @@ _scan_stmts(g *AGen, sc *_Scan, s, n, depth uint, tail bool=false):
    if !st.flag && st.c == 2: sc.keep_esp5 = true
    sc.pt++; lp_s = sc.pt; olc = sc.loop_cl; owc = sc.cl_depth
    _scan_if_cond(g, sc, st.a, depth + 1, st.flag)
-   if st.flag { _big_call(g, sc, si.var_ty); _rec(g, sc, si.var_id, si.var_ty, wi); _drop_push(g, sc, si.var_id) }
+   if st.flag {_big_call(g,sc,g.sm.einfo[st.a].ty);_rec(g,sc,si.var_id,si.var_ty,wi);_drop_push(g,sc,si.var_id)}
    if !g.release { for q..st.f: _scan_e(g, sc, g.sm.ctx.ids[st.e + q], depth + 1) }
    sc.loop_cl = sc.cl_depth; _scan_stmts(g, sc, st.b, st.c, depth + 1); sc.loop_cl = olc
    if sc.cl_depth > owc { _call_pt(g, sc); sc.cl_depth = owc }

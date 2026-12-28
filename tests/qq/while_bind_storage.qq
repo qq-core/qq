@@ -1,0 +1,20 @@
+// The optional tag takes this loop's copy over the 128-byte inline limit.
+struct Wide:
+ first uint
+ gap uint[14]
+ last uint
+
+read_many(src ?Wide,tail uint) uint:
+ n=tail
+ for _..16:
+  while src as item:
+   n+=item.first+item.last
+   break
+ n
+
+test "a live sum survives copying a wide optional loop condition":
+ w Wide
+ w.first=11
+ w.last=31
+ assert(read_many(w,1)==673)
+ assert(read_many(none,9)==9)
