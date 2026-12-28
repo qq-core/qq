@@ -4,7 +4,7 @@ There's one seat left on the ferry. The two ticket desks can both see it. What s
 
 We'll start with a smaller job. Give a worker a passenger's name and ask it to count the bytes. As you work through the examples, keep asking who else can still reach the data.
 
-Run these programs on a target with OS threads, such as x86-64 Linux. The single-threaded `wasm32` target returns `!thread` when you try to start a worker.
+Run the worker examples on a target with OS threads, such as x86-64 Linux.
 
 ## Move a job to a worker
 
@@ -83,6 +83,12 @@ Run `qq check main.qq`. You'll get `E134` at `par.go` again. In the v0.8.21 rele
 Read `[]` as “look inside one element”. Even if the message stops at `tickets`, you can follow the path yourself. The vector owns its tickets. Does each ticket own its name?
 
 Each ticket still borrows its name. Apply the fix from Listing 2.5b. Change the field to `name str.Buf` and put `Ticket{name}` in the vector. Now `qq check main.qq` succeeds and `qq run main.qq` prints `5`.
+
+### Try the worker on WebAssembly
+
+Save Listing 2.5b as `main.qq` again and run `qq check main.qq`. The check succeeds. Now try `qq run -t wasm32 main.qq`. At run time, `par.go` returns the `thread` error and `?` passes it out of `main`. You'll see `qq error: thread`.
+
+The [WASI target](backends-and-targets.md#give-webassembly-a-host) also has no thread support. Build the same listing with `qq build -t wasm32-wasi -o app.wasm main.qq`. The build stops with `wasm32-wasi: unsupported builtin thread_join`. Both v0.8.21 and the source build give these results.
 
 ## Keep a handle in each thread
 
