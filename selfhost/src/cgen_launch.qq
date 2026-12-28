@@ -122,7 +122,7 @@ static int qq_launch(pid_t *pid, char **av, int out, int err) {
  if (posix_spawn_file_actions_init(&actions) != 0) return -3;
  int rc = -3;
  if (posix_spawn_file_actions_adddup2(&actions, out, 1) == 0 &&
-     posix_spawn_file_actions_adddup2(&actions, err, 2) == 0) {
+     (err < 0 || posix_spawn_file_actions_adddup2(&actions, err, 2) == 0)) {
   int status = qq_search_path(pid, av, path, &actions);
   // Some implementations allocate a status pipe inside posix_spawn.
   if (status != EMFILE && status != ENFILE) rc = status ? -1 : 0;
@@ -135,7 +135,7 @@ static int qq_launch(pid_t *pid, char **av, int out, int err) {
  if (qq_pipe_cloexec(xp) != 0) return -3;
  *pid = fork();
  if (*pid == 0) {
-  if (out < 0 || (qq_launch_dup(out, 1) >= 0 && qq_launch_dup(err, 2) >= 0))
+  if (out < 0 || (qq_launch_dup(out, 1) >= 0 && (err < 0 || qq_launch_dup(err, 2) >= 0)))
    qq_search_path(NULL, av, path, NULL);
   char byte = 1;
   ssize_t n;
@@ -158,9 +158,9 @@ static void qq_free_argv(char **av, uint64_t argc) {
  for (uint64_t i = 0; i < argc; i++) free(av[i]);
  free(av);
 }
-static inline int64_t qq_run_argv(char **av, uint64_t argc) {
+static inline int64_t qq_run_argv(char **av, uint64_t argc, int out) {
  pid_t pid;
- int rc = qq_launch(&pid, av, -1, -1);
+ int rc = qq_launch(&pid, av, out, -1);
  qq_free_argv(av, argc);
  if (rc) return -1;
  int st;

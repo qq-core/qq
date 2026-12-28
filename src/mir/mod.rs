@@ -331,6 +331,12 @@ pub struct BasicBlock {
     pub term: Term,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdProc {
+    Capture,
+    RunStderr,
+}
+
 #[derive(Debug, Clone)]
 pub struct MirFn {
     pub id: FnId,
@@ -342,7 +348,7 @@ pub struct MirFn {
     pub fallible: bool,
     pub returns_val: bool,
     pub has_sret: bool,
-    pub is_std_capture: bool,
+    pub std_proc: Option<StdProc>,
     pub sret_size: u32,
     pub frame_size: u32,
     pub locals: u32,

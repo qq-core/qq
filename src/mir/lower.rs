@@ -219,10 +219,11 @@ impl<'a> Lowerer<'a> {
         if self.frame_overflow || fs > MAX_TYPE_BYTES {
             return Err(format!("function '{name}' stack frame exceeds 1 GiB"));
         }
-        let is_std_capture = crate::backend::c11::is_std_os_capture_sig(self.c, self.sig);
+        let std_proc = crate::backend::c11::std_proc_kind(self.c, self.sig);
         Ok(MirFn {
             id: self.sig.id, source: self.sig.id, intrinsic: self.sig.intrinsic, name, params: self.params, fallible: self.fallible,
-            returns_val, has_sret: self.sret_local.is_some(), is_std_capture, sret_size: if self.sret_local.is_some() { self.c.types.layout(self.sig.ret).size as u32 } else { 0 }, frame_size: fs as u32, locals: self.locals, blocks: self.blocks,
+            returns_val, has_sret: self.sret_local.is_some(), std_proc,
+            sret_size: if self.sret_local.is_some() { self.c.types.layout(self.sig.ret).size as u32 } else { 0 }, frame_size: fs as u32, locals: self.locals, blocks: self.blocks,
         })
     }
 }

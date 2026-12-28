@@ -1,21 +1,25 @@
 use crate::check::{Checked, FnSig};
-use crate::mir::{MirFn, MirProgram};
-use crate::types::Ty;
+use crate::mir::{MirFn, MirProgram, StdProc};
+use crate::types::{Effects, Ty, TyId};
+
+fn is_std_os(c: &Checked, sig: &FnSig) -> bool {
+    let m = &c.program.modules[sig.module];
+    m.is_std && (m.name == "os" || m.name == "std_os" || m.name.starts_with("std_os_"))
+}
+
+fn is_mut_u64(c: &Checked, ty: TyId) -> bool {
+    matches!(*c.types.get(ty), Ty::Ptr { is_const: false, inner } if inner == c.types.u64_)
+}
 
 /// Recognizes `std/os._capture_proc(ptrs, lens *uint, n, max_bytes uint, out *[5]uint) int`.
-pub(crate) fn is_std_os_capture_sig(c: &Checked, sig: &FnSig) -> bool {
-    let m = &c.program.modules[sig.module];
-    if !m.is_std || sig.name != "_capture_proc" || sig.recv.is_some() || sig.recv_enum.is_some() || sig.fallible || sig.params.len() != 5 {
-        return false;
-    }
-    if m.name != "os" && m.name != "std_os" && !m.name.starts_with("std_os_") {
+fn is_std_os_capture_sig(c: &Checked, sig: &FnSig) -> bool {
+    if sig.params.len() != 5 {
         return false;
     }
     if sig.ret != c.types.i64_ || sig.params[2].1 != c.types.u64_ || sig.params[3].1 != c.types.u64_ {
         return false;
     }
-    let is_mut_u64 = |ty| matches!(*c.types.get(ty), Ty::Ptr { is_const: false, inner } if inner == c.types.u64_);
-    if !is_mut_u64(sig.params[0].1) || !is_mut_u64(sig.params[1].1) {
+    if !is_mut_u64(c, sig.params[0].1) || !is_mut_u64(c, sig.params[1].1) {
         return false;
     }
     matches!(
@@ -24,23 +28,45 @@ pub(crate) fn is_std_os_capture_sig(c: &Checked, sig: &FnSig) -> bool {
     )
 }
 
-pub(crate) fn is_capture_proc(f: &MirFn) -> bool {
-    f.is_std_capture
+pub(crate) fn std_proc_kind(c: &Checked, sig: &FnSig) -> Option<StdProc> {
+    if !matches!(sig.name.as_str(), "_capture_proc" | "_run_proc_stderr") || !is_std_os(c, sig)
+        || sig.recv.is_some() || sig.recv_enum.is_some() || sig.fallible
+    {
+        return None;
+    }
+    if sig.name == "_capture_proc" {
+        return is_std_os_capture_sig(c, sig).then_some(StdProc::Capture);
+    }
+    let [(_, ptrs, _), (_, lens, _), (_, n, _)] = sig.params.as_slice() else { return None };
+    let signature = sig.ret == c.types.i64_ && is_mut_u64(c, *ptrs) && ptrs == lens && *n == c.types.u64_
+        && sig.declared_effects == Effects::IO.union(Effects::MEM);
+    let no_contract = c.fn_bodies.get(sig.id.0 as usize)
+        .is_some_and(|(id, _, reqs, ens, _)| *id == sig.id && reqs.is_empty() && ens.is_empty());
+    (signature && no_contract).then_some(StdProc::RunStderr)
 }
 
-pub(crate) fn has_capture_proc(prog: &MirProgram, live: &[bool]) -> bool {
-    prog.fns.iter().enumerate().any(|(i, f)| live[i] && is_capture_proc(f))
-}
+pub(crate) fn is_capture_proc(f: &MirFn) -> bool { f.std_proc == Some(StdProc::Capture) }
 
 pub(crate) fn emit_capture_body(s: &mut String, f: &MirFn, fpp: &[bool]) {
     s.push_str("{\n return (uint64_t)qq_capture_proc(");
+    emit_proc_args(s, f, fpp);
+    s.push_str(");\n}\n");
+}
+
+pub(super) fn emit_std_proc_guard(s: &mut String, f: &MirFn, fpp: &[bool]) {
+    if f.std_proc != Some(StdProc::RunStderr) { return; }
+    s.push_str("#ifdef __APPLE__\n return (uint64_t)qq_run_proc_to(");
+    emit_proc_args(s, f, fpp);
+    s.push_str(",STDERR_FILENO);\n#endif\n");
+}
+
+fn emit_proc_args(s: &mut String, f: &MirFn, fpp: &[bool]) {
     for (i, &p) in f.params.iter().enumerate() {
         if i > 0 { s.push(','); }
         if fpp[i] { s.push_str("(uint64_t)(uintptr_t)"); }
         s.push('r');
         super::push_u64(s, u64::from(p.0));
     }
-    s.push_str(");\n}\n");
 }
 
 /// C11 `qq_chmod_exec`: preserves existing permission bits, sets execute bits only where
@@ -110,7 +136,7 @@ static int64_t qq_chmod_exec(uint64_t p, uint64_t n) {
 /// Adapt integer guest addresses to the shared POSIX runner.
 pub(super) fn emit_process_runtime(s: &mut String, run: bool, capture: bool) {
     if run {
-        s.push_str(r"static uint64_t qq_run_proc(uint64_t ptrs, uint64_t lens, uint64_t argc) {
+        s.push_str(r"static uint64_t qq_run_proc_to(uint64_t ptrs, uint64_t lens, uint64_t argc, int out) {
  if (!argc) return UINT64_MAX;
  if (QQ_UNLIKELY(argc >= SIZE_MAX / sizeof(char*) - 1)) qq_trap(0x12);
  char **av = (char**)malloc(((size_t)argc + 1) * sizeof(char*));
@@ -122,8 +148,9 @@ pub(super) fn emit_process_runtime(s: &mut String, run: bool, capture: bool) {
   av[i] = qq_cstr(pi, li);
  }
  av[argc] = NULL;
- return (uint64_t)qq_run_argv(av, argc);
+ return (uint64_t)qq_run_argv(av, argc, out);
 }
+#define qq_run_proc(ptrs, lens, argc) qq_run_proc_to((ptrs), (lens), (argc), -1)
 ");
     }
     if !capture { return; }

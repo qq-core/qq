@@ -36,6 +36,7 @@ pub(crate) fn emit_fn(s: &mut String, prog: &MirProgram, f: &MirFn, ptr_params: 
     let sk = if fpp.first() == Some(&false) { super::rt::std_sqrt_kind(prog, f) } else { 0 };
     emit_sig(s, prog, f, fpp);
     s.push_str("{\n");
+    super::rt_proc::emit_std_proc_guard(s, f, fpp);
     if f.name == MirFn::TEST_THREAD { s.push_str(" static _Thread_local char key; return (uint64_t)(uintptr_t)&key;\n}\n"); return; }
     if f.intrinsic == Some(Intrinsic::Crc32Ieee) && !fpp[0] { super::crc32::emit_pclmul_guard(s, f.params[0], f.params[1], fpp[1]); }
     if sk != 0 {

@@ -22,10 +22,20 @@ _is_capture_proc(sm const *Sema,f const *FnInfo) bool:
  out=sm.tys[op].a
  sm.tys[out].kind==K_ARRAY&&sm.tys[out].a==T_U64&&sm.tys[out].b==5
 
-pkg has_capture_proc(sm const *Sema,r const *reach.Reach) bool:
+pkg runtime_needs(sm *Sema,r const *reach.Reach) (bool,bool):
+ capture,redirect=(false,false)
  for i..sm.fns.len:
-  if r.fn_live[i]&&is_capture_proc(sm,&sm.fns[i]): return true
- false
+  if !r.fn_live[i]: continue
+  f=sm.fns[i]
+  capture=capture||is_capture_proc(sm,&f)
+  redirect=redirect||bk_util.is_run_proc_stderr(sm,&f)
+  if capture&&redirect: break
+ (capture,redirect)
+
+pkg emit_run_stderr_guard(g *CGen,id uint) uses alloc mem:
+ f=g.sm.fns[id]
+ if bk_util.is_run_proc_stderr(g.sm,&f):
+  w(g,"#ifdef __APPLE__\nreturn qq_run_proc_to(qqv_0,qqv_1,qqv_2,STDERR_FILENO);\n#endif\n")
 
 pkg emit_chmod_exec(g *CGen) uses alloc mem:
  w(g,"static int64_t qq_chmod_exec(qqt_str s){\n")
@@ -83,15 +93,16 @@ pkg end_darwin_exe_path(g *CGen,active bool) uses alloc mem:
  if active: w(g,"#endif\n")
 
 pkg emit_run_proc(g *CGen) uses alloc mem:
- w(g,r"static int64_t qq_run_proc(uint64_t *ptrs, uint64_t *lens, uint64_t argc) {
+ w(g,r"static int64_t qq_run_proc_to(uint64_t *ptrs, uint64_t *lens, uint64_t argc, int out) {
  if (!argc) return -1;
  if (QQ_UNLIKELY(argc >= SIZE_MAX / sizeof(char*) - 1)) qq_trap(0x12);
  char **av = (char**)malloc(((size_t)argc + 1) * sizeof(char*));
  if (QQ_UNLIKELY(!av)) qq_trap(0x12);
  for (uint64_t i = 0; i < argc; i++) av[i] = qq_cstr((qqt_str){(uint8_t*)(uintptr_t)ptrs[i], lens[i]});
  av[argc] = NULL;
- return qq_run_argv(av, argc);
+ return qq_run_argv(av, argc, out);
 }
+#define qq_run_proc(ptrs, lens, argc) qq_run_proc_to((ptrs), (lens), (argc), -1)
 ")
 
 pkg emit_capture_proc(g *CGen) uses alloc mem:

@@ -15,6 +15,7 @@ struct CGen:
  release,unchecked,trace,debug,need_div,need_idx,need_slice,need_trap,need_stdio,need_cstr,need_capture bool
  need_eq, need_shrs, need_f2i, need_f2u, load32, load64, load_crc bool
  crc_operand uint
+ need_run_stderr bool
  clean Vec<Cleanup>
  ctys, debug_paths Vec<str>
  callbacks Vec<uint>
@@ -138,8 +139,10 @@ pkg emit_with_abi(sm *Sema,abi Vec<str>,entry uint,release,is_test,unchecked boo
  usage = reach.Usage{costs=costs[..] addressed=vec.zeros<bool>(sm.fns.len)}
  r=reach.compute(sm,entry,is_test,roots=exports,callbacks=if release&&!trace: &callbacks else: none,usage=&usage)
  const_self = cgen_self.compute(sm, &r)
+ need_capture,need_run_stderr=cgen_proc.runtime_needs(sm,&r)
+ if need_run_stderr: usage.builtins[BI_RUN_PROC]=true
  g = CGen{=sm =abi =usage out=str.buf_with_cap(cap) eb=str.buf_with_cap(65536) cur_fn=NO crc_operand=NO
-  =release =unchecked =trace =debug =coverage need_capture=cgen_proc.has_capture_proc(sm, &r)
+  =release =unchecked =trace =debug =coverage =need_capture =need_run_stderr
   clean=vec.new<Cleanup>() =ctys =callbacks elid=vec.new<bool>() con=verify_contract.con_elid_new()
   =const_self aoff=vec.with_cap<uint>(32) alen=vec.with_cap<uint>(32) clos_lids=vec.new<uint>()}
  g.traps.on=release&&!debug&&!trace&&!strip_traps
@@ -483,6 +486,7 @@ _emit_fn_defs(sm *Sema,g *CGen,r *reach.Reach,mir ?*uint):
   _emit_fn_sig(g, i); w(g, " {\n")
   if g.need_capture && cgen_proc.is_capture_proc(g.sm, &g.sm.fns[i]):
    w(g, "return qq_capture_proc(qqv_0,qqv_1,qqv_2,qqv_3,qqv_4);\n}\n"); continue
+  if g.need_run_stderr: cgen_proc.emit_run_stderr_guard(g,i)
   if g.sm.fns[i].intrinsic==.crc32_ieee: cgen_isa.emit_crc32_pclmul_guard(g)
   if n=mir:
    if mir_c11.select(g,i) {(*n)++;w(g,"}\n");continue}
