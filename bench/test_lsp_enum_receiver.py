@@ -125,6 +125,29 @@ def check_uninstantiated(qq, cache):
             equal(reply.get("error", {}).get("code"), -32803, reply)
 
 
+def check_long_receiver(qq, cache):
+    # A long type name uses the allocated lookup key instead of the stack buffer.
+    name = "Receiver" + "Segment" * 20
+    files = {
+        "model.qq": f"enum {name}<T>: One(T), Two\n",
+        "bridge.qq": f"pub import model: {name}\n",
+    }
+    for path, statement, receiver in (
+        ("qualified.qq", "import bridge as real", f"real.{name}"),
+        ("wildcard.qq", "import bridge.*", name),
+    ):
+        files[path] = (f"{statement}\n"
+                       f"read<T>(x T) {receiver}<T>: {receiver}<T>.One(x)\n"
+                       f"empty<T>() {receiver}<T>: {receiver}<T>.Two\n")
+    with _rename_workspace(qq, cache, files) as (root, client):
+        for version, path in enumerate(("qualified.qq", "wildcard.qq"), 1):
+            edit(client, "Open", (root / path).as_uri(), files[path], version)
+            for row, token in enumerate(("One", "Two"), 1):
+                use = site(root, files, path, row, token)
+                target = site(root, files, "model.qq", 0, token)
+                equal(definition(client, use), target, ("long receiver definition", path, token))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -134,6 +157,7 @@ def main():
         check_checked(qq, cache)
         check_unrelated(qq, cache)
         check_uninstantiated(qq, cache)
+        check_long_receiver(qq, cache)
     print("LSP specialized enum receiver checks passed")
 
 

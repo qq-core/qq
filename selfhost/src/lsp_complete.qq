@@ -354,8 +354,8 @@ _loaded(sm const *Sema,name str) uint:
  target
 
 // A partial module path can still identify an import before registration.
-qualifier(sm *Sema,root,key uint) uint uses alloc mem:
- ctx=sm.ctx
+qualifier(sm const *Sema,root,key uint) uint uses alloc mem:
+ ctx const *Ctx=sm.ctx
  if key>=ctx.exprs.len||root>=ctx.mods.len: return NO
  m=ctx.mods[root]
  base=ctx.exprs[key]

@@ -156,26 +156,27 @@ depth0_ctrl(ctx *Ctx,s,n uint) (bool,bool):
  w=ast_control.Walk{ctx scope=.expansion};m=w.block(s,n)
  ((m&ast_control.BREAK)!=0,(m&ast_control.CONTINUE)!=0)
 
-_declares_value(sm *Sema, mi uint, nm str) bool:
+_declares_value(sm const *Sema,mi uint,nm str) bool:
  m=sm.ctx.mods[mi]
  for i..m.decl_n:
   d=sm.ctx.decls[m.decl_s+i]
-  if d.name==nm && (d.kind in DK_CONST,DK_GLOBAL): return true
+  if d.name==nm&&(d.kind in DK_CONST,DK_GLOBAL): return true
  false
 
-pkg has_non_fn_val(sm *Sema, mi uint, nm str, early bool=false) bool uses alloc mem io:
- kb byte[128]; lk = key_mi_buf(kb, mi, nm, &sm.ctx.sp)
- if sm.glob_map.has(lk) || sm.const_map.has(lk) || sm.const_arr_map.has(lk): return true
+pkg has_non_fn_val(sm const *Sema,mi uint,nm str,early bool=false) bool uses alloc mem io:
+ use key=pool.LookupKey{}
+ lk=key.make(mi,nm)
+ if sm.glob_map.has(lk)||sm.const_map.has(lk)||sm.const_arr_map.has(lk): return true
  if imports.imported(sm,mi,nm,imports.PK_ASSIGN) < imports.IMP_AMBIG: return true
  // Module constants are evaluated before globals and fixed arrays enter the value maps.
  if !early: return false
  if _declares_value(sm,mi,nm): return true
- if mi>=sm.has_imp.len || sm.has_imp[mi]==0 || pool.is_priv(nm): return false
- for head in [sm.sel_head.get(lk) ?? NO,sm.glob_head[mi]]:
+ if mi>=sm.has_imp.len||sm.has_imp[mi]==0||pool.is_priv(nm): return false
+ for head in [sm.sel_head.get(lk) ??NO,sm.glob_head[mi]]:
   cur=head
   while cur!=NO:
    node=sm.imp_nodes[cur]
-   if _declares_value(sm,node.tmi,nm) && !imports.hidden(sm.ctx,mi,node.tmi,nm): return true
+   if _declares_value(sm,node.tmi,nm)&&!imports.hidden(sm.ctx,mi,node.tmi,nm): return true
    cur=node.next
  false
 

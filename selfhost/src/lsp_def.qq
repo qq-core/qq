@@ -356,24 +356,27 @@ Search._expression(sm *Sema,root,i uint):
    else: unknown(ctx,m.file,f.name)
 
 // A generic body can name an enum variant before any specialization exists.
-_specialized_enum_member(sm *Sema,root,key,n uint,nm str,called bool=false) ?Location:
- ctx=sm.ctx
- if key>=ctx.exprs.len||pool.is_priv(nm): return none
- ty=ctx.exprs[key]
+_specialized_enum_member(sm const *Sema,root,key,n uint,nm str,called bool=false) ?Location:
+ if key>=sm.ctx.exprs.len||pool.is_priv(nm): return none
  owner=root
- if ty.kind==EK_IDENT:
+ form=sm.ctx.exprs[key].kind
+ if form==EK_FIELD:
+  base=sm.ctx.exprs[key].a
+  owner=lsp_complete.qualifier(sm,root,base)
+  if owner==NO: return none
+ elif form!=EK_IDENT: return none
+ ctx const *Ctx=sm.ctx
+ ty=ctx.exprs[key]
+ if form==EK_IDENT:
   shadow,_,kind=lsp_complete.lexical(sm,root,key,ty.s)
   if shadow&&kind!=25||reflect.has_non_fn_val(sm,root,ty.s,true): return none
   if called&&sm.lookup_mod(root,ty.s)!=NO: return none
   if !imports.has_sym(sm,root,ty.s,imports.PK_GENUM): owner=imports.imported(sm,root,ty.s,imports.PK_GENUM)
- elif ty.kind==EK_FIELD:
-  owner=lsp_complete.qualifier(sm,root,ty.a)
-  if owner==NO||reflect.has_non_fn_val(sm,root,ctx.exprs[ty.a].s,true): return none
- else: return none
+ elif reflect.has_non_fn_val(sm,root,ctx.exprs[ty.a].s,true): return none
  owner=sm.exports.owner(owner,ty.s)
  if owner>=ctx.mods.len||imports.hidden(ctx,root,owner,ty.s): return none
- kb byte[128]
- g=sm.genum_map.get(pool.key_mi_buf(kb,owner,ty.s,&ctx.sp)) else return none
+ use lookup=pool.LookupKey{}
+ g=sm.genum_map.get(lookup.make(owner,ty.s)) else return none
  d=ctx.decls[sm.genums[g].decl_idx]
  if n!=d.b: return none
  for j..d.d:
