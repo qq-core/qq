@@ -168,6 +168,8 @@ def controls(probe, cwd, data, corrupt):
 
 
 def check(qq, cwd):
+    if not __debug__:
+        raise SystemExit("Mach-O import checks require Python assertions")
     source = cwd / "main.qq"
     source.write_text(CLIENT)
     exe, receipt = cwd / "app", cwd / "receipt.json"
