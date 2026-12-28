@@ -30,7 +30,8 @@ pkg requested(cmd str,start,end uint) bool uses io:
   arg=os.argv(i)
   if arg=="--": return false
   if arg in "-h","--help": return true
-  if tests&&(arg in "-t","--target","-k","--filter","--affected","-L","-l","--min-coverage","--lcov"): i++
+  if cmd=="doc"&&arg=="-o": i++
+  elif tests&&(arg in "-t","--target","-k","--filter","--affected","-L","-l","--min-coverage","--lcov"): i++
   i++
  false
 

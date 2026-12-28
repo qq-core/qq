@@ -140,10 +140,13 @@ pkg load_docs(sp *Pool,ctx *ast.Ctx,files *Vec<str>) bool uses io alloc mem:
  if !str.starts_with(msg,prefix): return false
  arg=msg[prefix.len..]
  want=_selector(arg)
- if want.len==0||fs.path_kind(arg)!=fs.PK_MISSING: return false
+ if (want.len==0&&!is_module_name(arg))||fs.path_kind(arg)!=fs.PK_MISSING: return false
  for f in *files:
-  if f!=arg: continue
+  if source_path.input(sp,f,ctx.source_windows)!=arg: continue
+  if f!=arg: break
   dir=cli_aux.find_cli_std_dir(sp)
-  if dir.len>0: from_dir(sp,dir,want,search_fallback=true)
+  if want.len>0:
+   if dir.len>0: from_dir(sp,dir,want,search_fallback=true)
+  elif module_exists(sp,dir,arg): io.eprintln(f"Use qq doc --compact std/{arg} for the SDK module.")
   break
  false

@@ -84,7 +84,9 @@ pkg doc() uses io:
   "Generate Markdown or a searchable offline HTML page. Explicit std/ modules list only those modules by default. ",
   "Use --deps to include dependencies. Use --compact for concise module listings or name ",
   "public SDK symbols for their signatures, effects, error triggers, docs and methods.\n",
-  "  ex: qq doc --html -o api.html std/fs std/vec\n",
+  "  ex: qq doc --compact std/fs std/vec\n",
+  "      qq doc std/fs.write_atomic\n",
+  "      qq doc --html -o api.html std/fs std/vec\n",
  ],io.print)
 
 pkg lint() uses io:

@@ -182,6 +182,7 @@ def check(qq, qqc, sdk, root):
                 raise AssertionError(rootless)
             if not (rootless.stderr == f'qq doc: public symbol not found: {malformed}\n'):
                 raise AssertionError(rootless)
+        check_sdk_module_hint(compiler, sdk, local)
         module, symbol = 'std/regex', queries[0]
         dc = run(compiler, sdk, 'doc', symbol)
         if not (dc.returncode == 0 and not dc.stderr):
@@ -230,6 +231,17 @@ def check(qq, qqc, sdk, root):
         output = run(compiler, local, 'doc', 'route.qq', '-o', '--compact', cwd=local)
         if not (output.returncode == 0 and 'literal()' in (local / '--compact').read_text()):
             raise AssertionError(output)
+        markdown = (local / '--compact').read_bytes()
+        help_output = local / '--help'
+        saved = run(compiler, local, 'doc', 'route.qq', '-o', '--help', cwd=local)
+        if (saved.returncode, saved.stdout, saved.stderr) != (0, '', '') or not help_output.is_file():
+            raise AssertionError(saved)
+        if help_output.read_bytes() != markdown:
+            raise AssertionError(help_output)
+        help_output.unlink()
+        after_value = run(compiler, local, 'doc', '-o', '--', '--help', cwd=local)
+        if (after_value.returncode, after_value.stdout, after_value.stderr) != (0, help_page.stdout, ''):
+            raise AssertionError(after_value)
         (local / '--compact').unlink()
         conflict = run(compiler, local, 'doc', 'route.qq', '-o', '--compact', '--compact', cwd=local)
         if not (conflict.returncode == 2 and not (local / '--compact').exists()):
@@ -311,6 +323,29 @@ struct Slot<T>: value T
     expected = f"std/wide_iface\n  {signature}\n  count(s str) uint\n"
     if (whole.returncode, whole.stderr, whole.stdout) != (0, "", expected):
         raise AssertionError(whole)
+
+
+def check_sdk_module_hint(compiler, sdk, local):
+    with tempfile.TemporaryDirectory(dir=local) as temp:
+        root = Path(temp)
+        hint = 'Use qq doc --compact std/fs for the SDK module.\n'
+        missing = run(compiler, sdk, 'doc', '--compact', 'fs', cwd=root)
+        if (missing.returncode, missing.stdout) != (1, '') or not missing.stderr.endswith(hint):
+            raise AssertionError(missing)
+        for paths in (('./fs',), ('./fs', 'fs'), ('no_sdk_module_here',)):
+            miss = run(compiler, sdk, 'doc', '--compact', *paths, cwd=root)
+            if (miss.returncode, miss.stdout) != (1, '') or 'SDK module' in miss.stderr:
+                raise AssertionError(miss)
+        (root / 'fs').write_text('local_choice() uint: 1\n', encoding='utf-8')
+        local_card = run(compiler, sdk, 'doc', '--compact', 'fs', cwd=root)
+        if local_card.returncode or local_card.stderr or 'local_choice() uint' not in local_card.stdout:
+            raise AssertionError(local_card)
+        sdk_card = run(compiler, sdk, 'doc', '--compact', 'std/fs', cwd=root)
+        if sdk_card.returncode or sdk_card.stderr or not sdk_card.stdout.startswith('std/fs\n'):
+            raise AssertionError(sdk_card)
+        help_page = run(compiler, sdk, 'doc', '--help', cwd=root)
+        if help_page.returncode or help_page.stderr or 'qq doc --compact std/fs std/vec' not in help_page.stdout:
+            raise AssertionError(help_page)
 
 
 if __name__ == '__main__':
