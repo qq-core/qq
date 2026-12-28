@@ -153,7 +153,8 @@ def text_entry_word(raw: bytes) -> int:
         if name_off < shstr_size and raw[shstr_off + name_off:shstr_off + shstr_size].split(b"\0", 1)[0] == b".text":
             text_va = struct.unpack_from("<Q", raw, sh + 16)[0]
             text_size = struct.unpack_from("<Q", raw, sh + 32)[0]
-            assert text_va <= entry < text_va + text_size and (entry - text_va) % 4 == 0
+            if not (text_va <= entry < text_va + text_size and (entry - text_va) % 4 == 0):
+                raise AssertionError("ELF64 entry is outside .text or misaligned")
             return (entry - text_va) // 4
     raise AssertionError("ELF64 .text section not found")
 
@@ -179,11 +180,15 @@ def run_probe(probe_exe: Path, tgt: str, data: bytes, td: Path, name: str, expec
         cmd.append(str(code_len))
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
     if expect_sub is None:
-        assert r.returncode == 0, f"[{tgt}:{name}] expected PASS, got {r.stderr.strip()}"
+        if r.returncode != 0:
+            raise AssertionError(f"[{tgt}:{name}] expected PASS, got {r.stderr.strip()}")
         return r.stdout.strip()
-    assert r.returncode != 0, f"[{tgt}:{name}] expected failure, got PASS: {r.stdout}"
-    assert "error[verify-output]:" in r.stderr and "at offset 0x" in r.stderr, (tgt, name, r.stderr)
-    assert expect_sub.lower() in r.stderr.lower(), f"[{tgt}:{name}] expected '{expect_sub}', got: {r.stderr.strip()}"
+    if r.returncode == 0:
+        raise AssertionError(f"[{tgt}:{name}] expected failure, got PASS: {r.stdout}")
+    if not ("error[verify-output]:" in r.stderr and "at offset 0x" in r.stderr):
+        raise AssertionError((tgt, name, r.stderr))
+    if expect_sub.lower() not in r.stderr.lower():
+        raise AssertionError(f"[{tgt}:{name}] expected '{expect_sub}', got: {r.stderr.strip()}")
     return r.stderr.strip()
 
 
@@ -659,12 +664,14 @@ def check_rv64_fp_rtz(qq, env, td, probe_exe):
     )
     rv_fp_out = td / "rv64_fcvt"
     rv_fp_receipt = build_receipt(qq, probe_exe, "riscv64-linux", rv_fp, rv_fp_out, env)
-    assert rv_fp_receipt["verified_indirect_calls"] > 0, rv_fp_receipt
+    if rv_fp_receipt["verified_indirect_calls"] <= 0:
+        raise AssertionError(rv_fp_receipt)
     fp_raw = rv_fp_out.read_bytes()
     fp_off, fp_size = parse_elf64_text(fp_raw)
     fp_words = [struct.unpack_from("<I", fp_raw, fp_off + i * 4)[0] for i in range(fp_size // 4)]
-    assert any((w & 0x7F) == 0x53 and (w >> 25) == 0x60 and ((w >> 12) & 7) == 1
-               and ((w >> 20) & 31) == 2 for w in fp_words), "missing FCVT.L.S with RTZ rounding"
+    if not any((w & 0x7F) == 0x53 and (w >> 25) == 0x60 and ((w >> 12) & 7) == 1
+               and ((w >> 20) & 31) == 2 for w in fp_words):
+        raise AssertionError("missing FCVT.L.S with RTZ rounding")
 
 
 def check_rv64_sync_atomic(qq, env, td, probe_exe):
@@ -686,7 +693,8 @@ def check_rv64_sync_atomic(qq, env, td, probe_exe):
     amo_idx = next((i for i, w in enumerate(words)
                     if (w & 0x7F) == 0x2F and ((w >> 12) & 7) == 3
                     and ((w >> 27) & 31) == 1 and ((w >> 25) & 3) == 3), None)
-    assert amo_idx is not None, "missing AMOSWAP.D.AQRL from sync runtime"
+    if amo_idx is None:
+        raise AssertionError("missing AMOSWAP.D.AQRL from sync runtime")
     bad = bytearray(raw)
     amo = words[amo_idx]
     struct.pack_into("<I", bad, off + amo_idx * 4, (amo & ~(31 << 27)) | (5 << 27))
@@ -1178,12 +1186,14 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
     elf("unproved_decimal_digit_stack_loop", bytes(wrong_decimal_divisor), "write overlaps return address")
     wrong_decimal_shift = bytearray(decimal_digit_loop)
     shift_at = wrong_decimal_shift.rfind(bytes.fromhex("48 c1 ea 03"))
-    assert shift_at >= 0
+    if shift_at < 0:
+        raise AssertionError("missing shift in the indexed address fixture")
     wrong_decimal_shift[shift_at + 3] = 2
     elf("wrong_decimal_quotient_shift", bytes(wrong_decimal_shift), "write overlaps return address")
     wrong_decimal_mul = bytearray(decimal_digit_loop)
     mul_at = wrong_decimal_mul.rfind(bytes.fromhex("49 f7 e7"))
-    assert mul_at >= 0
+    if mul_at < 0:
+        raise AssertionError("missing multiply in the indexed address fixture")
     wrong_decimal_mul[mul_at + 2] = 0xe6
     elf("wrong_decimal_quotient_multiplier", bytes(wrong_decimal_mul), "write overlaps return address")
     nonterminating_digit_loop = bytearray(decimal_digit_loop)
@@ -1201,7 +1211,8 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
     store_at = decimal_digit_loop.index(bytes.fromhex("41 88 04 3c"))
     bypass_size = 6
     bypass_disp = store_at + bypass_size - (init_at + 2)
-    assert -128 <= bypass_disp < 128
+    if not (-128 <= bypass_disp < 128):
+        raise AssertionError("fixture branch displacement exceeds rel8")
     alternate_body_entry = (
         decimal_digit_loop[:init_at]
         + bytes((0x74, bypass_disp, 0x90, 0x90, 0x90, 0x90))
@@ -1396,10 +1407,12 @@ def check_x64_frames(probe_exe: Path, td: Path) -> None:
 
 
 def mutate_rv32(probe_exe: Path, raw: bytes, code_len: int, td: Path):
-    assert 0 < code_len <= len(raw) and code_len % 4 == 0
+    if not (0 < code_len <= len(raw) and code_len % 4 == 0):
+        raise AssertionError(f"invalid RV32 fixture code size {code_len}")
     # A raw image carries no section table. The exact linker-provided prefix is code.
     # An illegal word at the first rodata byte must stay outside the decode range.
-    assert code_len + 4 <= len(raw), "RV32 fixture needs appended rodata/global bytes"
+    if code_len + 4 > len(raw):
+        raise AssertionError("RV32 fixture needs appended rodata/global bytes")
     data = bytearray(raw)
     data[code_len:code_len + 4] = struct.pack("<I", 0x0000001B)
     run_probe(probe_exe, "riscv32-raw", bytes(data), td, "rodata_is_not_code", None, code_len)
@@ -1511,7 +1524,8 @@ def mutate_x64(probe_exe: Path, tgt: str, raw: bytes, foff: int, fsz: int, td: P
                         break
             if call_off is not None:
                 break
-    assert call_off is not None, f"no call rel32 found in {tgt}"
+    if call_off is None:
+        raise AssertionError(f"no call rel32 found in {tgt}")
 
     # (b) Out-of-bounds direct branch target
     run_probe(probe_exe, tgt, patch_bytes(call_off + 1, struct.pack("<i", len(code) + 4096)), td, "oob_branch", "out of bounds")
@@ -1525,7 +1539,8 @@ def mutate_x64(probe_exe: Path, tgt: str, raw: bytes, foff: int, fsz: int, td: P
 
     # (d) Unbalanced stack frame before `ret`: replace `5d c3` (`pop rbp; ret`) with `90 c3` (`nop; ret`)
     ret_idx = code.find(b"\x5d\xc3")
-    assert ret_idx >= 0, f"no pop rbp; ret found in {tgt}"
+    if ret_idx < 0:
+        raise AssertionError(f"no pop rbp; ret found in {tgt}")
     run_probe(probe_exe, tgt, patch_bytes(ret_idx, b"\x90\xc3"), td, "unbalanced_ret", "unbalanced rsp")
 
     # (e) Missing callee-saved register restore before `ret` while keeping RSP balanced:
@@ -1553,14 +1568,16 @@ def mutate_x64(probe_exe: Path, tgt: str, raw: bytes, foff: int, fsz: int, td: P
                 if imm <= 112 and code[i + 4] == 0x5B:
                     mut_e = patch_bytes(i, b"\x48\x83\xc4" + struct.pack("<b", imm + 8) + b"\x90")
                     break
-    assert mut_e is not None, f"no callee-saved epilogue found in {tgt}"
+    if mut_e is None:
+        raise AssertionError(f"no callee-saved epilogue found in {tgt}")
     run_probe(probe_exe, tgt, mut_e, td, "missing_cs_restore", "unrestored callee-saved")
 
     # (f) Win64 PE32+ 32-byte shadow-space check on `call [rip + iat]` (`FF 15 disp32`)
     if is_pe:
         # Find `55 48 89 e5 48 83 ec 20` (`push rbp; mov rbp, rsp; sub rsp, 32`) followed by `ff 15`
         sh_idx = code.find(b"\x55\x48\x89\xe5\x48\x83\xec\x20")
-        assert sh_idx >= 0, "no Win64 32B shadow-space prologue found in PE32+"
+        if sh_idx < 0:
+            raise AssertionError("no Win64 32B shadow-space prologue found in PE32+")
         # Shrink shadow space from 32 (0x20) to 16 (0x10) — still 16B aligned, but violates 32B Win64 shadow space!
         run_probe(probe_exe, tgt, patch_bytes(sh_idx + 7, b"\x10"), td, "win64_shadow_space", "shadow space")
     else:
@@ -1572,7 +1589,8 @@ def mutate_x64(probe_exe: Path, tgt: str, raw: bytes, foff: int, fsz: int, td: P
 
     # (h) Ret after `and rsp, -16`, `ret imm16` (`C2 08 00`), untracked `mov rsp, rax`, and `pop rsp`
     fn_pos = tgt_off
-    assert fn_pos + 6 <= len(code), f"target function too short in {tgt}"
+    if fn_pos + 6 > len(code):
+        raise AssertionError(f"target function too short in {tgt}")
     run_probe(probe_exe, tgt, patch_bytes(fn_pos, b"\x48\x83\xe4\xf0\xc3"), td, "and_rsp_ret", "and rsp")
     run_probe(probe_exe, tgt, patch_bytes(fn_pos, b"\xc2\x08\x00\x90\x90"), td, "ret_imm16", "non-zero immediate")
     run_probe(probe_exe, tgt, patch_bytes(fn_pos, b"\x48\x89\xc4\xc3\x90"), td, "untracked_mov_rsp", "untracked rsp")
@@ -1658,31 +1676,51 @@ def mutate_x64(probe_exe: Path, tgt: str, raw: bytes, foff: int, fsz: int, td: P
               td, "reserved_bsf_prefix", "illegal")
 
 
-COMPILERS = {
+COMPILER_TARGETS = {
     "x64": ("x86_64-windows", "x86_64-linux"),
     "a64-rv64": ("aarch64-linux", "aarch64", "riscv64-linux"),
 }
+COMPILER_GROUPS = {
+    name if release else f"{name}-dev": (targets, release)
+    for name, targets in COMPILER_TARGETS.items()
+    for release in (True, False)
+}
+
+
+def replay_compiler(qq, probe, target, output, env, release):
+    source = ROOT / "selfhost/src/main.qq"
+    proof = replay_receipt(qq, probe, target, source, output, env, release=release)
+
+    # A build without either flag takes the ordinary CLI path.
+    ordinary = output.with_name(output.name + "_ordinary")
+    args = ["--release"] if release else []
+    subprocess.run([qq, "build", *args, "-t", target, "-o", ordinary, source], env=env, check=True, timeout=60)
+    if ordinary.read_bytes() != output.read_bytes():
+        raise ValueError(f"{target} {output} ordinary compiler build differs from verified output")
+    return proof
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
-    ap.add_argument("--group", choices=("fixtures", *COMPILERS), help="run one part of the full verification suite")
+    ap.add_argument("--group", choices=("fixtures", *COMPILER_GROUPS), help="run a verification suite group")
     args = ap.parse_args()
-    if not __debug__:
-        ap.error("verification checks require Python assertions")
     qq = str(args.qq.resolve())
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
 
     with tempfile.TemporaryDirectory() as td_s:
-        td = Path(td_s)
+        td = Path(td_s).resolve()
         probe_exe = build_probe(qq, ROOT, td, env)
-        for group, targets in COMPILERS.items():
-            if args.group is None or args.group == group:
-                for target in targets:
-                    proof = build_receipt(qq, probe_exe, target, ROOT / "selfhost/src/main.qq", td / target, env)
-                    print(f"  PASS {target:15s}: replayed compiler with {proof['verified_functions']} functions")
-        if args.group in COMPILERS:
+        for group, (targets, release) in COMPILER_GROUPS.items():
+            if args.group is not None and args.group != group:
+                continue
+            profile = "release" if release else "dev"
+            for target in targets:
+                output = td / f"{target}-{profile}"
+                proof = replay_compiler(qq, probe_exe, target, output, env, release)
+                print(f"  PASS {target:15s} {profile:7s} compiler bytes match and receipt replay agrees "
+                      f"({proof['verified_functions']} functions)")
+        if args.group in COMPILER_GROUPS:
             return
 
         dir_a = td / "dir_alpha"
@@ -1703,11 +1741,15 @@ def main():
             source = src_rv32 if tgt == "riscv32-raw" else src_a
             tail = struct.pack("<QQ", 7, 9) if tgt == "riscv32-raw" else b""
             d = replay_receipt(qq, probe_exe, tgt, source, out, env, raw_data=tail)
-            assert d["bounds_proved"] >= 1, d
-            assert d["reachable_trust_count"] == 0, d
-            assert d["reachable_extern_count"] == 0, d
+            if d["bounds_proved"] < 1:
+                raise AssertionError(d)
+            if d["reachable_trust_count"] != 0:
+                raise AssertionError(d)
+            if d["reachable_extern_count"] != 0:
+                raise AssertionError(d)
             if tgt == "riscv64-linux":
-                assert d["verified_syscalls"] > 0, d
+                if d["verified_syscalls"] <= 0:
+                    raise AssertionError(d)
             raw = out.read_bytes()
             if tgt == "aarch64":
                 foff, fsz = parse_macho_text(raw)
@@ -1723,7 +1765,8 @@ def main():
                 mutate_x64(probe_exe, tgt, raw, foff, fsz, td, is_pe=True)
             elif tgt == "riscv64-linux":
                 foff, fsz = parse_elf64_text(raw)
-                assert fsz == 4 * d["verified_instructions"], (tgt, fsz, d)
+                if fsz != 4 * d["verified_instructions"]:
+                    raise AssertionError((tgt, fsz, d))
                 mutate_rv64(probe_exe, raw, foff, fsz, td)
             elif tgt == "riscv32-raw":
                 mutate_rv32(probe_exe, raw, len(raw) - len(tail), td)
@@ -1775,7 +1818,8 @@ def main():
         for tgt in ("x86_64-linux", "x86_64-windows"):
             out = td / f"encoding_{tgt}"
             d = replay_receipt(qq, probe_exe, tgt, enc_src, out, env)
-            assert d["bounds_proved"] >= 1, d
+            if d["bounds_proved"] < 1:
+                raise AssertionError(d)
             print(f"  PASS {tgt:15s}: std/encoding Base64 decode APIs verified!")
 
         check_x64_frames(probe_exe, td)
@@ -1790,26 +1834,32 @@ def main():
         build_receipt(qq, probe_exe, "aarch64", src_a, out_a, env, receipt=rcp_a)
         build_receipt(qq, probe_exe, "aarch64", src_b, out_b, env, receipt=rcp_b)
         txt_a, txt_b = rcp_a.read_text(), rcp_b.read_text()
-        assert txt_a == txt_b, f"receipt mismatch:\n{txt_a}\nvs\n{txt_b}"
+        if txt_a != txt_b:
+            raise AssertionError(f"receipt mismatch:\n{txt_a}\nvs\n{txt_b}")
         for forbidden in ("dir_alpha", "dir_beta", str(td), "/Users/", "/tmp/", "/var/"):
-            assert forbidden not in txt_a, f"path leak in receipt: {forbidden}"
+            if forbidden in txt_a:
+                raise AssertionError(f"path leak in receipt: {forbidden}")
         out_stdout = td / "det_stdout"
         stdout_r = subprocess.run(
             [qq, "build", "--release", "-t", "aarch64", "--verify-output", "--receipt", "-", "-o", out_stdout, src_a],
             env=env, capture_output=True, text=True, check=True, timeout=60,
         )
-        assert out_stdout.read_bytes() == out_a.read_bytes() == out_b.read_bytes()
-        assert stdout_r.stdout == txt_a, "stdout `--receipt -` differs from file receipt"
+        if not (out_stdout.read_bytes() == out_a.read_bytes() == out_b.read_bytes()):
+            raise AssertionError("compiler files differ between receipt output modes")
+        if stdout_r.stdout != txt_a:
+            raise AssertionError("stdout `--receipt -` differs from file receipt")
 
         # 4. Trust axiom count accuracy
         tsrc = td / "trust_prog.qq"
         tsrc.write_text(TRUST_PROG)
         dt = build_receipt(qq, probe_exe, "aarch64", tsrc, td / "trust_out", env)
-        assert dt["reachable_trust_count"] >= 1, dt
+        if dt["reachable_trust_count"] < 1:
+            raise AssertionError(dt)
 
         # 5. Unsupported target with `--verify-output` exits non-zero
         bad_r = subprocess.run([qq, "build", "-t", "c11", "--verify-output", "-o", str(td / "a.c"), str(src_a)], env=env, capture_output=True, text=True)
-        assert bad_r.returncode == 2, (bad_r.returncode, bad_r.stderr)
+        if bad_r.returncode != 2:
+            raise AssertionError((bad_r.returncode, bad_r.stderr))
 
         descending_src = td / "descending_index.qq"
         descending_src.write_text(DESCENDING_INDEX_PROG)
@@ -1818,7 +1868,8 @@ def main():
             build_receipt(qq, probe_exe, tgt, descending_src, exe, env)
             if tgt == "x86_64-linux":
                 output = subprocess.check_output([str(exe)], env=env, timeout=10)
-                assert output == b"123456789012345\n-0.03125\n1.25e-08\n", output
+                if output != b"123456789012345\n-0.03125\n1.25e-08\n":
+                    raise AssertionError(output)
             print(f"  PASS {tgt} bounded register indices and descending stack writes")
 
     print("ALL adversarial verification & receipt checks PASSED!")

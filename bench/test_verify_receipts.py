@@ -7,7 +7,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from verify_output import run_probe
 from verify_receipts import check_receipt_schema, replay_counts
 
 
@@ -93,6 +95,29 @@ class ReceiptSchema(unittest.TestCase):
                 self.artifact.write_bytes(data)
                 with self.assertRaisesRegex(ValueError, message):
                     replay_counts(probe, "riscv32-raw", self.artifact, self.verified, raw_data=suffix)
+
+
+class VerifierProbeResult(unittest.TestCase):
+    def test_rejection_must_match_verifier_diagnostic(self):
+        expected = "invalid instruction"
+        diagnostic = f"error[verify-output]: {expected} at offset 0x4"
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            for status, stderr, failure in (
+                (1, diagnostic, None),
+                (0, "", "expected failure"),
+                (1, "read error", "read error"),
+                (1, diagnostic.replace(expected, "invalid section"), expected),
+            ):
+                with self.subTest(status=status, stderr=stderr):
+                    result = subprocess.CompletedProcess([], status, "OK", stderr)
+                    with patch("verify_output.subprocess.run", return_value=result):
+                        args = (tmp / "probe", "x86_64-linux", b"fixture", tmp, "result", expected)
+                        if failure is None:
+                            self.assertEqual(run_probe(*args), diagnostic)
+                        else:
+                            with self.assertRaisesRegex(AssertionError, failure):
+                                run_probe(*args)
 
 
 if __name__ == "__main__":
