@@ -119,6 +119,7 @@ Scan.files(ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,
   listing=fs.list_dir(path) !_ { *problem="cannot list the workspace source directory";return false}
   listing.sort_names()
   for leaf,_ in listing:
+   if leaf==".git"||(win&&str.eq_ignore_ascii(leaf,".git")): continue
    if references&&(pkg_cache.is_ignored(leaf)||leaf in ".local",".ruff_cache","node_modules"): continue
    file=Buf{};file.push(path)
    if path.len==0||path[path.len-1]!='/': file.push_byte('/')
