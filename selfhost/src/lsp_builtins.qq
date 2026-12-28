@@ -115,7 +115,7 @@ Info.label(bid uint,out *Buf) uses alloc:
  if effects!=0 {out.push(" uses ");sigs.push_eff(out,effects,' ')}
 
 // Recovery has a parsed callee but may lack type information. Never steal a binding.
-resolve(sm *Sema,root,key uint) uint uses alloc mem:
+resolve(sm const *Sema,root,key uint) uint uses alloc mem:
  if key<sm.einfo.len:
   ci=sm.einfo[key]
   if ci.rk==RK_BUILTIN: return ci.r1
@@ -132,7 +132,7 @@ resolve(sm *Sema,root,key uint) uint uses alloc mem:
   if sym.exposes(ctx,ctx.imports[m.imp_s+i],cal.s): return 0
  bid
 
-at(sm *Sema,root uint,word str) uint uses alloc mem:
+at(sm const *Sema,root uint,word str) uint uses alloc mem:
  if builtin_id(word)==0&&scalar_by_name(word)==NO: return 0
  ctx=sm.ctx
  if root>=ctx.mods.len: return 0
