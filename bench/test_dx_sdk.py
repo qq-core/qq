@@ -9,9 +9,11 @@ import tempfile
 
 if __package__:
     from .cases.guards import CASES
+    from .cases.modules import CASES as MODULE_CASES
     from .query_session import same, session
 else:
     from cases.guards import CASES
+    from cases.modules import CASES as MODULE_CASES
     from query_session import same, session
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -297,6 +299,38 @@ def check_serve_reparse(qq, work):
         assert {r["file"] for r in json.loads(same(query, refs))["out"]} == {"main.qq", "std/choose.qq"}
 
 
+def check_serve_call_views(qq, work):
+    work.mkdir()
+    case = next(c for c in MODULE_CASES if c.name == "qualified_temporary_summary_messages")
+    inline = case.code.replace("import archive/messages as archive\n", "")
+    named = inline.replace("[card.finish()]", "[part.as_str()]")
+    named = named.replace(" msg.add_raw", " part=card.finish()\n msg.add_raw")
+    retained = dict(case.extra_files)["archive/messages.qq"]
+    copying = retained.replace(" saved=parts[0]\n", " // copy inputs\n")
+    if len(copying) != len(retained) or copying == retained:
+        raise AssertionError("The callee edits must preserve source size")
+    caller, callee = work / "main.qq", work / "messages.qq"
+    caller.write_text(named, encoding="utf-8")
+    callee.write_text(copying, encoding="utf-8")
+    # Enter incremental checking without a view plan, then invalidate that plan by editing the callee.
+    accepted, rejected = set(), {(caller.name, "E122")}
+    revisions = ((caller, named, accepted), (caller, inline, accepted), (callee, retained, rejected),
+                 (callee, copying, accepted), (caller, named, accepted))
+    with session(qq, work, caller.name, raw=True) as query:
+        for path, source, expected in revisions:
+            stamp = path.stat()
+            path.write_text(source, encoding="utf-8")
+            if path == callee:
+                os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            live, fresh = query("c"), query("c", fresh=True)
+            if live != fresh:
+                raise AssertionError((path.name, live, fresh))
+            result = json.loads(live)
+            sites = {(row["file"], row["code"]) for row in result.get("errors", ())}
+            if result["ok"] != (not expected) or sites != expected:
+                raise AssertionError((path.name, expected, result))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -307,4 +341,5 @@ if __name__ == "__main__":
         check(*tools, Path(tmp).resolve())
         check_modules(*tools, Path(tmp).resolve() / "modules")
         check_serve_reparse(tools[0], Path(tmp).resolve() / "reshape")
+        check_serve_call_views(tools[0], Path(tmp).resolve() / "temporary-call-views")
     print("SDK diagnostic and repair paths passed")
