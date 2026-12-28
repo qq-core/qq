@@ -294,7 +294,11 @@ impl Checker<'_> {
             else if let Some((arena, left, right)) = join && operands.iter().all(|&ty| self.is_byte_cmp_ty(ty)) {
                 if matches!(arena.get_expr(left).0, Expr::Str(_)) && matches!(arena.get_expr(right).0, Expr::Str(_)) {
                     "cannot join string literals with '+'. Use one literal for str or interpolate both in 'f\"{a}{b}\"' for str.Buf (uses alloc)"
-                } else { "'+' can't join byte views. Use 'f\"{a}{b}\"' for a str.Buf (uses alloc)" }
+                } else {
+                    "cannot join byte views with '+'. Use one literal for constants or \
+                     'f\"{a}{b}\"' at runtime (uses alloc). Bind or return the str.Buf and \
+                     borrow with '.as_str()'. Without alloc, copy into a caller's buffer"
+                }
             } else if logical { "logical operators require scalar operands" }
             else { "arithmetic and bitwise operators require numeric operands" };
         self.diags.error("E116", span, msg);
