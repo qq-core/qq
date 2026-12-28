@@ -1,0 +1,67 @@
+/// Resolve inline field paths for alias comparisons and deep slot recovery.
+import ast.*
+import tys.*
+import scfg_ir.*
+import scfg_state.*
+
+pkg string_vector(sm *Sema,base uint) bool:
+ if base>=sm.einfo.len: return false
+ ty=sm.einfo[base].ty
+ ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&sm.vec_buf_elem(ty)==T_STR
+
+struct FieldPath: leaf,n uint
+
+// Only traverse inline fields. A pointer may supply the root but a pointer
+// loaded from a field can lead back into a different part of the aggregate.
+_fields(sm *Sema,id uint,path *FieldPath) bool uses alloc:
+ if id>=sm.ctx.exprs.len: return false
+ if sm.ctx.exprs[id].kind==EK_ADDROF: id=sm.ctx.exprs[id].a
+ if id>=sm.einfo.len: return false
+ if sm.ctx.exprs[id].kind==EK_INDEX:
+  base=sm.ctx.exprs[id].a
+  if !string_vector(sm,base): return false
+  id=base
+ path.leaf=id
+ while id<sm.ctx.exprs.len&&id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_FIELD:
+  ex=sm.ctx.exprs[id];ei=sm.einfo[id]
+  if ex.a>=sm.einfo.len||ei.rk!=RK_FIELD: return false
+  bt=sm.einfo[ex.a].ty
+  if bt>=sm.tys.len||(ex.s=="ptr"&&ei.r2==0&&sm.vec_buf_elem(bt)!=NO): return false
+  t=sm.tys[bt]
+  if t.kind==K_PTR:
+   if !(sm.einfo[ex.a].rk in RK_LOCAL,RK_SELF)||t.a>=sm.tys.len||sm.tys[t.a].kind!=K_STRUCT: return false
+  elif t.kind!=K_STRUCT: return false
+  path.n++;id=ex.a
+ if id>=sm.einfo.len: return false
+ // An unqualified receiver or use field is the first path component.
+ root=sm.einfo[id]
+ if root.rk in RK_LOCAL,RK_GLOBAL,RK_SELF: return true
+ if !(root.rk in RK_SELF_FIELD,RK_WITH_FIELD): return false
+ path.n++;true
+
+pkg has_path(sm *Sema,id uint) bool uses alloc:
+ path=FieldPath{}
+ _fields(sm,id,&path)
+
+// For a deep address, recover the slot from its own borrow operation.
+pkg deep_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,pid uint) uint uses alloc:
+ path=FieldPath{}
+ if pid==NO||!_fields(sm,id,&path): return NO
+ i=st.current_op;i min=cfg.ops.len
+ while i>0:
+  i--;o=cfg.ops[i]
+  if o.kind!=SC_BORROW||o.origin_expr!=id||o.dst!=pid: continue
+  k=place_key(cfg,o.place)
+  return if key_root_kind(k)!=SC_ROOT_TEMP&&saturated_path(k): k else: NO
+ NO
+
+pkg disjoint_fields(sm *Sema,left,right uint) bool uses alloc:
+ x=FieldPath{};y=FieldPath{}
+ if !_fields(sm,left,&x)||!_fields(sm,right,&y): return false
+ // Compare fields at equal depth. A prefix still overlaps.
+ while x.n>y.n {x.leaf=sm.ctx.exprs[x.leaf].a;x.n--}
+ while y.n>x.n {y.leaf=sm.ctx.exprs[y.leaf].a;y.n--}
+ for i..x.n:
+  if sm.einfo[x.leaf].r2!=sm.einfo[y.leaf].r2: return true
+  x.leaf=sm.ctx.exprs[x.leaf].a;y.leaf=sm.ctx.exprs[y.leaf].a
+ false

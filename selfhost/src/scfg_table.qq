@@ -1,5 +1,6 @@
 /// Direct field paths and indexed table reads at operand evaluation.
 import scfg_read;import safety_arena;import safety_util;import scfg_table_value
+import scfg_table_path
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*;import std/vec
 
 // The scalar slot lives in a local copy even when a sibling borrows a table.
@@ -143,47 +144,8 @@ pkg inline_address(sm *Sema,eid uint) bool:
  ex=sm.ctx.exprs[eid]
  ex.kind==EK_ADDROF&&ex.a<sm.einfo.len&&(_storage_type(sm,sm.einfo[ex.a].ty) & ~BYTE_DATA)==0
 
-struct FieldPath: leaf,n uint
-
-// Only traverse inline fields. A pointer may supply the root but a pointer
-// loaded from a field can lead back into a different part of the aggregate.
-_fields(sm *Sema,id uint,path *FieldPath) bool uses alloc:
- if id>=sm.ctx.exprs.len: return false
- if sm.ctx.exprs[id].kind==EK_ADDROF: id=sm.ctx.exprs[id].a
- if id>=sm.einfo.len: return false
- if sm.ctx.exprs[id].kind==EK_INDEX:
-  base=sm.ctx.exprs[id].a
-  if !_string_vector(sm,base): return false
-  id=base
- path.leaf=id
- while id<sm.ctx.exprs.len&&id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_FIELD:
-  ex=sm.ctx.exprs[id];ei=sm.einfo[id]
-  if ex.a>=sm.einfo.len||ei.rk!=RK_FIELD: return false
-  bt=sm.einfo[ex.a].ty
-  if bt>=sm.tys.len||(ex.s=="ptr"&&ei.r2==0&&sm.vec_buf_elem(bt)!=NO): return false
-  t=sm.tys[bt]
-  if t.kind==K_PTR:
-   if !(sm.einfo[ex.a].rk in RK_LOCAL,RK_SELF)||t.a>=sm.tys.len||sm.tys[t.a].kind!=K_STRUCT: return false
-  elif t.kind!=K_STRUCT: return false
-  path.n++;id=ex.a
- if id>=sm.einfo.len: return false
- // An unqualified receiver or use field is the first path component.
- root=sm.einfo[id]
- if root.rk in RK_LOCAL,RK_GLOBAL,RK_SELF: return true
- if !(root.rk in RK_SELF_FIELD,RK_WITH_FIELD): return false
- path.n++;true
-
-// For a deep address, recover the slot from its own borrow operation.
 pkg deep_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,pid uint) uint uses alloc:
- path=FieldPath{}
- if pid==NO||!_fields(sm,id,&path): return NO
- i=st.current_op;i min=cfg.ops.len
- while i>0:
-  i--;o=cfg.ops[i]
-  if o.kind!=SC_BORROW||o.origin_expr!=id||o.dst!=pid: continue
-  k=place_key(cfg,o.place)
-  return if key_root_kind(k)!=SC_ROOT_TEMP&&saturated_path(k): k else: NO
- NO
+ scfg_table_path.deep_slot(sm,cfg,st,id,pid)
 
 struct Address: bits,member uint
 
@@ -261,15 +223,7 @@ pkg shared_target(sm *Sema,left,right uint,hit bool,writes uint,returns bool,fie
  x.ty!=y.ty||x.rk!=RK_FIELD||y.rk!=RK_FIELD||(x.r1==y.r1&&x.r2==y.r2)
 
 pkg disjoint_fields(sm *Sema,left,right uint) bool uses alloc:
- x=FieldPath{};y=FieldPath{}
- if !_fields(sm,left,&x)||!_fields(sm,right,&y): return false
- // Compare fields at equal depth. A prefix still overlaps.
- while x.n>y.n {x.leaf=sm.ctx.exprs[x.leaf].a;x.n--}
- while y.n>x.n {y.leaf=sm.ctx.exprs[y.leaf].a;y.n--}
- for i..x.n:
-  if sm.einfo[x.leaf].r2!=sm.einfo[y.leaf].r2: return true
-  x.leaf=sm.ctx.exprs[x.leaf].a;y.leaf=sm.ctx.exprs[y.leaf].a
- false
+ scfg_table_path.disjoint_fields(sm,left,right)
 
 pkg struct ScfgSlotRef: base,index uint,valid bool
 
@@ -289,8 +243,7 @@ pkg indexed_slot(sm *Sema,eid uint) ScfgSlotRef uses alloc:
   if ix.kind!=EK_INT||bt>=sm.tys.len: return ScfgSlotRef{}
   bk=sm.tys[bt].kind
   if !(bk in K_ARRAY,K_SLICE,K_BYTES)&&sm.vec_buf_elem(bt)==NO: return ScfgSlotRef{}
-  path=FieldPath{}
-  if !(sm.ctx.exprs[ex.a].kind in EK_IDENT,EK_FIELD)||!_fields(sm,ex.a,&path): return ScfgSlotRef{}
+  if !(sm.ctx.exprs[ex.a].kind in EK_IDENT,EK_FIELD)||!scfg_table_path.has_path(sm,ex.a): return ScfgSlotRef{}
   return ScfgSlotRef{base=ex.a index=ix.ival valid=true}
  ScfgSlotRef{}
 
@@ -316,10 +269,7 @@ pkg independent_rows(sm *Sema,ty uint,text_write bool) bool:
  bits=_storage_type(sm,ty)
  bits==0||(!text_write&&bits==STRINGS)
 
-_string_vector(sm *Sema,base uint) bool:
- if base>=sm.einfo.len: return false
- ty=sm.einfo[base].ty
- ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&sm.vec_buf_elem(ty)==T_STR
+_string_vector(sm *Sema,base uint) bool: scfg_table_path.string_vector(sm,base)
 
 // Indexing reads the row during argument evaluation. Its copy carries
 // no usable loan when the formal only reads scalar fields.
@@ -398,9 +348,9 @@ _inline_store(sm *Sema,id,slot,src,writes uint,budget *uint) bool:
 // Reject pointers loaded from fields, even if the field numbers match.
 _inline_record(sm *Sema,id uint) bool uses alloc:
  if id>=sm.einfo.len: return false
- info=sm.einfo[id];path=FieldPath{}
+ info=sm.einfo[id]
  if info.rk in RK_SELF,RK_LOCAL: return true
- info.ty<sm.tys.len&&sm.tys[info.ty].kind==K_STRUCT&&_fields(sm,id,&path)
+ info.ty<sm.tys.len&&sm.tys[info.ty].kind==K_STRUCT&&scfg_table_path.has_path(sm,id)
 
 // A shared slice of an inline array only conflicts with writes to that field.
 pkg inline_projection(sm *Sema,call uint,cs ScfgFnSum,left,right uint,first bool) bool uses alloc:
