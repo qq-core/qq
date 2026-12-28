@@ -484,6 +484,61 @@ Save the working version and run `qq ownership post --json main.qq`. Here's how 
 
 When you trace a borrow across a call, check both ways out. A function can return a view or leave it in an argument.
 
+## When does the last read finish?
+
+The desk needs a stub that says `Copy for Cocoa`. Let's append the name from the ticket to the stub, then clear the ticket for the next passenger. Before you run `qq check main.qq`, see if you can spot the mistake in the call to `label`.
+
+```qq expect-error: E132
+import std/str
+
+struct Desk:
+ ticket str.Buf
+ stub str.Buf
+
+label(dst *str.Buf,name str) uses alloc: dst.push(name)
+
+main() uses alloc io:
+ desk=Desk{str.buf_from("1A Cocoa"),str.buf_from("Copy for ")}
+ name=desk.ticket.as_str()[3..]
+ label(&desk.ticket,name)
+ desk.ticket.clear()
+ puts(desk.stub)
+```
+
+*Listing 2.3q. Append a name to a ticket stub*
+
+```text
+main.qq:12:21: error[E132]: cannot borrow 'desk' as mutable while also borrowed in the same call
+main.qq:12:8: note: conflicting operand here
+```
+
+Line 12 is the last use of `name`. Why doesn't that help? Follow the two arguments back to their storage. At column 8 we give `label` permission to change `desk.ticket`. At column 21 we pass `name`, a view into that same buffer. Passing the view doesn't copy the bytes. The call still needs to read them as it appends to the buffer.
+
+We meant to write to the stub. Change just the first argument.
+
+```qq run
+import std/str
+
+struct Desk:
+ ticket str.Buf
+ stub str.Buf
+
+label(dst *str.Buf,name str) uses alloc: dst.push(name)
+
+main() uses alloc io:
+ desk=Desk{str.buf_from("1A Cocoa"),str.buf_from("Copy for ")}
+ name=desk.ticket.as_str()[3..]
+ label(&desk.stub,name)
+ desk.ticket.clear()
+ puts(desk.stub)
+```
+
+*Listing 2.3r. Read from the ticket and write to the stub*
+
+Save this version and try `qq run main.qq`. You'll see `Copy for Cocoa`. Run `qq ownership label --json main.qq` and look for `"may_mutate":["dst"]`. Now `dst` points to `desk.stub`. Each buffer owns its own bytes. Once `label` has copied the name, we can clear the ticket.
+
+Try adding `puts(name)` just after `desk.ticket.clear()`. Run `qq check main.qq` again. This time you'll get `E130` at the new read. The two arguments to `label` are fine. It's the clear on line 13 that invalidates `name` before you read it on line 14. Move `puts(name)` just above the clear and you'll see `Cocoa` followed by `Copy for Cocoa`.
+
 ## Where the proof stops
 
 The checker can keep paths your program never takes. It can lose detail when a call target is unknown or two sources meet. There's a size limit too. Write summaries have 64 slots, one for the receiver. Beyond 63 explicit parameters, information is merged. `qq ownership` itself reports on functions with up to 63 explicit parameters.
@@ -493,6 +548,7 @@ The checker can keep paths your program never takes. It can lose detail when a c
 - At a join, check every incoming path that can reach the use. A path that returns earlier never reaches the join.
 - Follow a pointer to its possible targets and a view to its backing storage. Look at the fields a method reads and writes.
 - Count the next iteration and deferred work when you look for the last use.
+- For `E132`, compare the arguments in one call. For `E130`, trace the borrow from the change to the later use.
 
 ## Summary
 

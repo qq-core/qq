@@ -70,7 +70,7 @@ main() uses alloc io: show(2)
 
 *Listing 1.5c. Building a line and writing it*
 
-`message` produces an owned buffer and needs `alloc`. You could call it in a test without printing anything. `show` calls `message` and then `puts`, so it declares both effects. `text` closes at the end of `show`. Cleanup counts towards a function's effects too. In a generic function that drops a value of type `T`, the compiler can work out the cleanup effects once it knows `T`. Those effects reach the caller.
+You'll see `2 readings`. The call to `message` builds the line in a buffer and needs `alloc`. You could call it in a test without printing anything. The call to `puts` needs `io`. Since `show` does both jobs, it declares both effects. At the end of `show`, qq closes `text` for you.
 
 When all you need is a number, `print_u(n)` only needs `io`. Pick the version that produces the output you need. An effect describes what the function may do. It won't tell you how many allocations occurred on a particular run.
 
@@ -184,7 +184,7 @@ Here are four more effects you'll see when reading systems code.
 - `panic` covers a call to `trap()`. A function can still hit a bounds check without declaring `panic`.
 - `mmio` marks low-level operations such as access to memory-mapped devices.
 
-The compiler also tracks `div` for information. You can see it in a cost report without having to declare it at the public boundary.
+Try `qq cost --fn message --json main.qq` on Listing 1.5c. You'll see `"inferred_effects":["alloc","div"]`. Formatting a number can involve division. The compiler reports `div` for information, so you can leave it out of the declaration.
 
 ### Count across calls
 
@@ -248,6 +248,51 @@ test "a packet needs a second byte":
 
 We can now check the entire operation without a raw pointer. If you do need a `trust` block, it masks only `mem`. Other effects, including allocation and output, still reach the caller. The [specification](../../SPEC.md#declarations) lists the operations that require `mem`.
 
+## Who closes the buffer?
+
+Let's go back to Listing 1.5c. This time `main` builds the line and `show` just calls `puts`. Can we leave `alloc` off `show` now?
+
+```qq expect-error: E105
+message(n uint) Buf uses alloc: f"{n} readings"
+
+show(text Buf) uses io: puts(text)
+
+main() uses alloc io:
+ text=message(2)
+ show(text)
+```
+
+*Listing 1.5n. Passing the buffer to `show`*
+
+Save the program as `main.qq` and run `qq check main.qq`. Which part of `show` needs `alloc`?
+
+```text
+main.qq:3:1: error[E105]: function 'show' performs undeclared effect(s): alloc
+main.qq:3:6: note: implicit cleanup calling 'str.Buf.close' requires alloc
+```
+
+The note points at the parameter `text`. Passing a `Buf` by value makes `show` responsible for closing it. The call to `close` needs `alloc` even though `main` built the line.
+
+We only need to read the line. Let's change the parameter type to `str` and leave the buffer in `main`.
+
+```qq run
+message(n uint) Buf uses alloc: f"{n} readings"
+
+show(text str) uses io: puts(text)
+
+main() uses alloc io:
+ text=message(2)
+ show(text)
+```
+
+*Listing 1.5o. Borrowing the line for one call*
+
+Save this version and try `qq run main.qq`. It prints `2 readings`. Now `show` borrows the text and `main` closes the buffer. Run `qq cost --fn show --json main.qq`. You'll see `"inferred_effects":["io"]`.
+
+What if you want `show` to take the buffer? Change its parameter back to `text Buf` and give it `uses io alloc`. The output stays the same. Run the cost command again. This time you'll see `"inferred_effects":["alloc","io"]` because `show` closes the buffer.
+
+Cleanup also counts in a generic function. Once the compiler knows what `T` is, it can include the effects of closing a value of that type. Those effects reach the caller too.
+
 ## Rules
 
 - Declare effects on public functions and interface methods. Include effects that reach you through helpers and cleanup.
@@ -256,6 +301,6 @@ We can now check the entire operation without a raw pointer. If you do need a `t
 
 ## Summary
 
-You followed `io` from a printing function back to its caller. You also replaced a raw pointer with a slice and gave the caller a way to handle a short packet.
+You followed `io` through a helper and `alloc` through a call to `close`. You also replaced a raw pointer with a slice and gave the caller a way to handle a short packet.
 
 So far we've called a function by name. Next we'll [pass the rule itself to a loop](closures-and-modules.md) and see how the caller accounts for a callback's effects.

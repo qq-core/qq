@@ -62,11 +62,27 @@ This prints `5`. Let's follow the buffer through the call.
 2. `par.go` takes `job`. If the thread fails to start, `par.go` drops the job and returns `!thread`. Either way, `main` has given up the buffer.
 3. On success, `byte_count` reads the length and closes the buffer on return. That's why it now declares `uses alloc`.
 
+Remember [who closes the buffer](effects-and-capabilities.md#who-closes-the-buffer)? Remove `uses alloc` from `byte_count` alone and run `qq check main.qq`. The `E105` note points to `job` on line 7 and says `implicit cleanup of 'Job' requires alloc`. Follow the fields down to the buffer, just as you did for the borrowed name. Put `uses alloc` back before you run the program.
+
 Try replacing `"Cocoa"` with `"Zoë"`. How many bytes will the worker count? You get `4`. The last letter takes two bytes in UTF-8.
 
 The result crosses the same boundary in the other direction. Here it's a `uint`, so the caller gets a `par.Future<uint>`. Both argument and result must be `Send`. Join once to collect the result. If you let the future go out of scope without joining, its cleanup waits for the worker and drops the result.
 
 The check follows record fields, enum payloads, tuples, optionals and array elements. Making the ticket in Listing 2.5a optional would still leave a borrowed name inside `?Ticket`. Some values have to stay on their original thread for other reasons. A handle with an `os.ThreadBound` field fails the same check even if it has no borrowed data.
+
+### Follow a field path through a vector
+
+What if we send a batch of tickets? Start with the borrowed name in Listing 2.5a and make three changes.
+
+1. Give `Job` a field `tickets Vec<Ticket>` in place of `ticket Ticket`.
+2. Change the worker to `byte_count(job Job) uint uses alloc: job.tickets[0].name.len`. The worker will have a vector to close.
+3. Put one ticket in the vector with `job=Job{[Ticket{name.as_str()}]}`.
+
+Run `qq check main.qq`. You'll get `E134` at `par.go` again. In the v0.8.21 release the message ends with `Field 'tickets' has type 'Vec<Ticket>'.` If you build qq from the current source, you'll see `Field 'tickets[].name' has type 'str'.`
+
+Read `[]` as “look inside one element”. Even if the message stops at `tickets`, you can follow the path yourself. The vector owns its tickets. Does each ticket own its name?
+
+Each ticket still borrows its name. Apply the fix from Listing 2.5b. Change the field to `name str.Buf` and put `Ticket{name}` in the vector. Now `qq check main.qq` succeeds and `qq run main.qq` prints `5`.
 
 ## Keep a handle in each thread
 
@@ -265,7 +281,7 @@ main() uses alloc sync io:
 
 *Listing 2.5i. Taking a snapshot under the guard*
 
-This prints `1`. The snapshot tells you what was available when you looked. Use `reserve` to make a sale.
+This prints `1`. The last read through `seats` is now on line 7, before the guard closes. Line 9 prints the copy in `remaining`. It tells you how many seats were available when you looked. Use `reserve` to make a sale.
 
 ## Pass tickets down a channel
 
