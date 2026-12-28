@@ -23,6 +23,7 @@ struct Owner: tag uint,arr uint[2]
 
 Owner.close() uses state:
  trace=trace*10+tag
+ tag=0
  arr[0]=0
  arr[1]=0
 
@@ -234,4 +235,8 @@ main() int!missing uses io state panic:
  for k in n..2*n: projection(k)
  print_u(loop_cleanup(n))
  print_u(named_owner_cleanup(n))
+ trace=0
+ picked=[make(4),make(6)][record(n)-1].tag
+ print_u(trace)
+ print_u(picked)
  47

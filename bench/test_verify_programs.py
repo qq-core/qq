@@ -111,8 +111,11 @@ def app_samples(tmp, source):
                     f"c\t101\t51\t{101 * size}\t{limit - 51}\t{limit - 6}\t{limit - 2}\n"
                     "z\t2\t1\t11\t20\t30\t30\n").encode()
     elif source == "bench/apps/stacks/stacks.qq":
-        data = b"b;x 2\nb 3\na 1\nb;x 4\n"
-        expected = b"a\t1\t1\nb\t9\t3\nb;x\t6\t6\n"
+        # Two leaves share an unsampled parent. A sibling starts with the same bytes as that parent.
+        wide = 1 << 63
+        data = f"b;x 2\nb 3\na 1\nb;x 4\nb;y;hot loop {wide}\nb;yy 7\nb;y;z 5\n".encode()
+        expected = (f"a\t1\t1\nb\t{wide + 21}\t3\nb;x\t6\t6\nb;y\t{wide + 5}\t0\n"
+                    f"b;y;hot loop\t{wide}\t{wide}\nb;y;z\t5\t5\nb;yy\t7\t7\n").encode()
     elif source == "bench/apps/terrain/terrain.qq":
         # The top-right path takes the cheap detour. The right edge crosses the bucket cycle.
         # Wrapping that edge into the next row would reach the isolated bottom-left cell.

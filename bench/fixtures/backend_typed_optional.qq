@@ -9,13 +9,16 @@ relay_case(n uint) ?uint!bad(uint):
 
 struct Row: a,b,c uint
 
-read_row(n uint) ?Row!bad(uint):
+read_row(n uint) ?Row!bad(uint)|wide(Row):
  if n==2: return none
  if n==3: fail bad(0x8000_0000_0000_0009+n)
+ if n==4: fail wide(Row{7*n,0x1_0000_0000,n})
  Row{n,0x0000_0001_0000_0003+n,7*n}
 
+recover_row(r Row) uint: r.b+r.a*10+r.c
+
 relay_row(n uint) ?Row!bad(uint):
- maybe=read_row(n)?
+ maybe=read_row(n) catch {wide(r): Row{r.c,recover_row(r),r.a}}?
  row=maybe?
  Row{row.c,row.b,row.a+10}
 
@@ -32,5 +35,14 @@ main() int uses io:
   print_u(row.a)
   print_u(row.b)
   print_u(row.c)
+  a=0
+  b=100
+  up Fn(uint) uint=|x| {a+=x;a}
+  down Fn(uint) uint=|x| {b-=x;b}
+  f=if n==1: up else: down
+  print_u(f(row.a))
+  print_u(f(row.c))
+  print_u(a)
+  print_u(b)
  else: print_u(31)
  47

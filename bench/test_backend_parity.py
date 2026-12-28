@@ -45,9 +45,14 @@ CLEANUP = (b"1981282383\n", b"19812982383484\n")
 # Evaluate arguments in source order (2127), read them in parameter order (1270), then close (721).
 # If the index fails, close only the earlier arguments (12) before defer (8) and the catch (9).
 NAMED = (b"212712707218\n", b"2121289\n")
+# Construct both owners (46), record the argument count (1 or 2) and close in reverse order (64).
+# Read the trace immediately after the projection. Closing clears the selected tag.
+PROJECTED = (b"46164\n4\n", b"46264\n6\n")
 CASES = (
-    ("success", LEFT + b"-9223372036854775808\n0\n0\n-4\n" + FLOATS + SUCCESS + CLEANUP[0] + NAMED[0], None),
-    ("early return", RIGHT + b"4611686018427387904\n0\n1\n-2\n" + FLOATS + RECOVERED + CLEANUP[1] + NAMED[1], None),
+    ("success", LEFT + b"-9223372036854775808\n0\n0\n-4\n" + FLOATS + SUCCESS
+                + CLEANUP[0] + NAMED[0] + PROJECTED[0], None),
+    ("early return", RIGHT + b"4611686018427387904\n0\n1\n-2\n" + FLOATS + RECOVERED
+                     + CLEANUP[1] + NAMED[1] + PROJECTED[1], None),
     ("assert", b"", 1),
     ("index", b"", 5),
     ("division", b"", 16),
@@ -89,8 +94,8 @@ def cutover(compiler, path, min_functions, expected_globals):
     _, empty, checked = functions[source]
     if empty or checked < min_functions or globals_[source] != expected_globals:
         raise ValueError(f"{compiler} incomplete coverage of {path}: {functions[source]}, {globals_[source]} globals")
-    # The instantiated retry and its closure are checked in addition to the declared functions.
-    if path == FALLIBLE_MOVE and marker["fns_checked"] < checked + 2:
+    # Also check the two row callbacks or the instantiated retry and its closure.
+    if path in (TYPED_OPTIONAL, FALLIBLE_MOVE) and marker["fns_checked"] < checked + 2:
         raise ValueError(f"{compiler} missing closure or generic coverage for {path}")
     return functions, globals_, marker["fns_checked"]
 
@@ -186,12 +191,13 @@ def release_cases(target):
 
 
 def typed_optional_cases(_target):
-    # Check scalar and aggregate return areas and distinct payloads across consecutive handlers.
+    # The wide error carries (28, 2**32, 4). Recovery adds 284 to the middle word.
+    # Call the selected closure on the outer words, then check both captures.
     return [
-        ("present zero and row", Outcome(47, b"0\n7\n4294967300\n11\n")),
+        ("present zero and row", Outcome(47, b"0\n7\n4294967300\n11\n7\n18\n18\n100\n")),
         ("absent scalar and row", Outcome(47, b"23\n31\n")),
         ("propagated scalar and row errors", Outcome(47, b"9223372036854775816\n9223372036854775820\n")),
-        ("locally handled scalar error and row", Outcome(47, b"19\n28\n4294967303\n14\n")),
+        ("locally handled scalar and row errors", Outcome(47, b"19\n28\n4294967580\n14\n72\n58\n0\n58\n")),
     ]
 
 
@@ -249,7 +255,7 @@ def main():
         probe = build_probe(selfhost, ROOT, tmp, os.environ, direct=direct)
         for label, source, cases, functions, globals_ in (
             ("primary", SOURCE, release_cases, 27, 2),
-            ("typed", TYPED_OPTIONAL, typed_optional_cases, 6, 0),
+            ("typed", TYPED_OPTIONAL, typed_optional_cases, 7, 0),
             ("fallible-move", FALLIBLE_MOVE, fallible_move_cases, 3, 1),
         ):
             coverage = cutover(stage0, source, functions, globals_)
