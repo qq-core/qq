@@ -24,8 +24,8 @@ CHUNK = MIB
 sys.path.insert(0, str(ROOT / "bench"))
 from apps.flagship import check_qq, digest, mount_identity, source_revision
 from apps.gzip.commands import LEVELS, REFERENCE_ENCODERS, gnu_args, inline_stage, native_args, python_codec
-from apps.gzip.measurements import (OUTPUT_MODE, ROUND_TRANSITIONS, balance_block, compare, schedule_kind, summarize,
-                                    verify, write_report)
+from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, ROUND_TRANSITIONS, balance_block, compare,
+                                    comparison_ready, schedule_kind, summarize, verify, write_report)
 from apps.runtime import capture_runtime
 
 
@@ -291,11 +291,12 @@ def main() -> int:
     count = 2 + len(reference_bins) + (len(python_probes(args)) if inline_codecs else 1)
     kind = schedule_kind(count)
     block = balance_block(count, kind)
-    min_comparison_rounds = 9
-    default_runs = ((min_comparison_rounds + block - 1) // block) * block
+    default_runs = ((MIN_COMPARISON_ROUNDS + block - 1) // block) * block
     runs = args.runs or default_runs
-    if args.comparison and (runs < min_comparison_rounds or runs % block):
-        ap.error(f"--comparison requires at least nine rounds in complete blocks of {block} for {count} programs. "
+    ready = comparison_ready(runs, block)
+    if args.comparison and not ready:
+        ap.error(f"--comparison requires at least {MIN_COMPARISON_ROUNDS} rounds in complete blocks of "
+                 f"{block} for {count} programs. "
                  f"Use --runs {default_runs} or omit --runs.")
     qq = pathlib.Path(args.qq_bin).resolve()
     if not qq.is_file():
@@ -420,9 +421,10 @@ def main() -> int:
                 or any(hashes[name] != digest(path) for name, path in inputs.items())
                 or digest(source) != source_sha or (args.decode and digest(corpus) != expected_sha)):
             raise RuntimeError("benchmark input, executable, harness or codec module changed during the run")
-        summary = summarize(results, jobs, expected_size, args.decode) if runs >= min_comparison_rounds else None
-        if summary is None:
-            print("Smoke check passed. Use at least nine rounds for a comparison.")
+        summary = summarize(results, jobs, expected_size, args.decode) if ready else None
+        if not ready:
+            print(f"Smoke check passed. Use at least {MIN_COMPARISON_ROUNDS} rounds in complete blocks of {block} "
+                  "for a comparison.")
         if args.json:
             if storage != measurement_storage(corpus, source, temp):
                 raise RuntimeError("benchmark mounts changed during the run")

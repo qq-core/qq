@@ -20,6 +20,7 @@ MIB = 1024 * 1024
 CHUNK = MIB
 OUTPUT_UMASK = 0o077
 OUTPUT_MODE = 0o600
+MIN_COMPARISON_ROUNDS = 9
 WILLIAMS = "williams"
 ROUND_TRANSITIONS = "round-transitions"
 _TRANSITION_CYCLES = {3: 6, 4: 12}
@@ -33,6 +34,10 @@ def balance_block(count, kind):
     if kind == ROUND_TRANSITIONS:
         return _TRANSITION_CYCLES[count]
     return count * (1 + count % 2)
+
+
+def comparison_ready(runs, block):
+    return runs >= MIN_COMPARISON_ROUNDS and runs % block == 0
 
 
 def schedule(programs, runs, kind):

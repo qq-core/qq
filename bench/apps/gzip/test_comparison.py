@@ -59,10 +59,12 @@ class Comparison(unittest.TestCase):
         inline = ("qq", "gzip", "python-zlib")
         native = ("qq", "gzip", "zlib-ng-native", "flate2-rust-backend")
         cases = (
-            (["--comparison"], 12, inline),
+            (["--comparison"], 12, inline, True),
             (["--comparison", "--runs", "24", "--zlib-ng-native-bin", sys.executable,
-              "--flate2-rust-bin", sys.executable], 24, native),
-            (["--runs", "3"], 3, inline),
+              "--flate2-rust-bin", sys.executable], 24, native, True),
+            (["--runs", "3"], 3, inline, False),
+            (["--runs", "9", "--zlib-ng-native-bin", sys.executable,
+              "--flate2-rust-bin", sys.executable], 9, native, False),
         )
 
         def build(qq, binary, child_env):
@@ -72,7 +74,7 @@ class Comparison(unittest.TestCase):
         def make_corpus(path, *args):
             path.write_bytes(b"test input")
 
-        for options, rounds, programs in cases:
+        for options, rounds, programs, comparison in cases:
             with self.subTest(options=options), TemporaryDirectory() as directory:
                 scratch = Path(directory) / "run"
                 scratch.mkdir()
@@ -86,7 +88,7 @@ class Comparison(unittest.TestCase):
                 compare.assert_called_once()
                 self.assertEqual(tuple(compare.call_args.args[0]), programs)
                 self.assertEqual(compare.call_args.args[1], rounds)
-                self.assertEqual(summarize.call_count, int(rounds >= 9))
+                self.assertEqual(summarize.call_count, int(comparison))
 
 
 if __name__ == "__main__":

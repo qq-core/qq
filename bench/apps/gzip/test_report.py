@@ -91,6 +91,21 @@ class GzipReportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "warmup order mismatch"):
             replay(report)
 
+    def test_partial_block_replays_without_showing_comparison_medians(self):
+        report = recorded(rounds=9, schema=2, four_arms=True)
+        expected = dict(operation="decompress", rounds=9, balanced=False, summary=None)
+        report["summary"] = None
+        self.assertEqual(replay(report), expected)
+
+        # A report written by the earlier runner can include the exact partial summary.
+        metrics = dict(output_bytes=240, q1_wall_ns=108, median_wall_ns=116, q3_wall_ns=124,
+                       bytes_per_second=1e9 * 240 / 116, vmhwm_kib=None)
+        report["summary"] = {name: metrics.copy() for name in report["programs"]}
+        self.assertEqual(replay(report), expected)
+        report["summary"]["qq"]["q3_wall_ns"] += 1
+        with self.assertRaisesRegex(ValueError, "summary differs"):
+            replay(report)
+
     def test_replay_checks_the_permissions_of_each_publication(self):
         report = recorded(schema=2, four_arms=True)
         legacy = replay(report)

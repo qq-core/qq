@@ -11,8 +11,8 @@ if __name__ == "__main__":
 
 from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, gnu_args, inline_stage,
                                 native_args, python_codec)
-from apps.gzip.measurements import (OUTPUT_MODE, OUTPUT_UMASK, WILLIAMS, balance_block, schedule,
-                                    schedule_kind, summary_rows)
+from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, OUTPUT_UMASK, WILLIAMS, balance_block,
+                                    comparison_ready, schedule, schedule_kind, summary_rows)
 from apps.runtime import validate_runtime
 
 
@@ -174,9 +174,14 @@ def replay(report):
                 peak = sample["vmhwm_kib"]
                 require("wall_ns" not in sample and (peak is None or positive(peak)), f"{label} {name} invalid VmHWM")
 
-    summary = summary_rows(report, names, source["bytes"]) if len(rounds) >= 9 else None
-    require(summary == report["summary"], "summary differs from saved samples")
-    return dict(operation=operation, rounds=len(rounds), balanced=report["balanced"], summary=summary)
+    ready = comparison_ready(len(rounds), block)
+    # Earlier standalone reports can contain verified medians for an incomplete block.
+    saved = report["summary"]
+    present = ready or (saved is not None and len(rounds) >= MIN_COMPARISON_ROUNDS)
+    summary = summary_rows(report, names, source["bytes"]) if present else None
+    require(summary == saved, "summary differs from saved samples")
+    return dict(operation=operation, rounds=len(rounds), balanced=report["balanced"],
+                summary=summary if ready else None)
 
 
 def main():
