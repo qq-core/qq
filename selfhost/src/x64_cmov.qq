@@ -49,9 +49,9 @@ try_or_load_to(g *XGen, lhs, rhs, cty, rd uint) bool uses alloc mem:
 
 try_or_load(g *XGen, lhs, rhs, cty uint) bool uses alloc mem: try_or_load_to(g, lhs, rhs, cty, RAX)
 
-_match_or_load_fn(sm *Sema, f FnInfo) (uint, bool):
+_match_or_load_fn(sm *Sema,f FnInfo,view bool=false) (uint,bool):
  if f.body_n != 1 || f.par_n != 2 || f.nlocals != 2 || f.recv != NO || f.fallible || f.req_n != 0 || f.ens_n != 0: return (0, false)
- if sm.tys[sm.fparams[f.par_s].ty].kind != K_PTR || sm.fparams[f.par_s + 1].ty != T_U64: return (0, false)
+ if (!view&&sm.tys[sm.fparams[f.par_s].ty].kind!=K_PTR)||sm.fparams[f.par_s+1].ty!=T_U64: return (0,false)
  st = sm.ctx.stmts[sm.ctx.ids[f.body_s]]; if st.kind == SK_TRUST && st.b == 1: st = sm.ctx.stmts[sm.ctx.ids[st.a]]
  be = if st.kind == SK_EXPR: st.a elif st.kind == SK_RETURN && st.a != NO: st.a else: NO
  if be == NO: return (0, false)
@@ -71,14 +71,39 @@ _match_or_load_call(sm *Sema, eid uint) (uint, uint, uint, uint, bool):
  if w == 0: return (0, 0, 0, 0, false)
  (sm.call_arg(eid, 0), sm.call_arg(eid, 1), w, f.ret, big)
 
-/// Inlines `u32_le`/`u64_le` leaf calls directly into `mov rd, [base + idx + disp]` with zero temp-reg/stack spills.
-try_inline_or_load_call(g *XGen, f FnInfo, ex Expr, ei ExprInfo, rd uint) bool uses alloc mem:
- if ex.ival != 2 || ei.ord_s != 0: return false
- w, big = _match_or_load_fn(g.sm, f)
- if w == 0: return false
- a0 = g.sm.ctx.cargs[ex.d].val; a1 = g.sm.ctx.cargs[ex.d + 1].val
- if drop_plan.has_temp(g.sm, a0) || drop_plan.has_temp(g.sm, a1) || drop_plan.expr_acts(g.sm, a0).1 != 0 || drop_plan.expr_acts(g.sm, a1).1 != 0: return false
- _emit_or_load_call_to(g, a0, a1, w, big, rd, R11, R10)
+// An elided slice with exactly one word proves the bounds of every byte in the load.
+_slice_word(g *XGen,s Expr,w,rd uint,big bool) bool uses alloc:
+ sm=g.sm
+ if n=bk_util.slice_width_expr(sm,s):
+  width=sm.ctx.exprs[n];base=sm.einfo[s.a]
+  if width.kind!=EK_INT||width.ival!=w||!sm.is_str_like(base.ty): return false
+  if sm.ctx.exprs[s.a].kind!=EK_IDENT||base.rk!=RK_LOCAL: return false
+  br=R11
+  if x64_sroa.is_sp_param(g,base.r1):
+   ptr=g.sp_ptr[base.r1];br=g.loc_reg[ptr]
+   if br==0 {ld_loc(g,R11,ptr,T_U64);br=R11}
+  else: ld64_fp(g,R11,g.loc_off[base.r1])
+  ir=pinned_read(g,s.b)
+  if ir==0 {ld_loc(g,R10,sm.einfo[s.b].r1,T_U64);ir=R10}
+  g.a.load_idx(rd,br,ir,0,0,w)
+  if big {if w==4: g.a.bswap32(rd) else: g.a.bswap64(rd)}
+  return true
+ false
+
+/// Inline a packed load from a pointer or a verified fixed-width byte slice.
+try_inline_or_load_call(g *XGen,f FnInfo,ex Expr,ei ExprInfo,rd uint) bool uses alloc mem:
+ if ex.ival!=2||ei.ord_s!=0||f.par_n!=2: return false
+ sm=g.sm;a0=sm.ctx.cargs[ex.d].val;a1=sm.ctx.cargs[ex.d+1].val
+ view=sm.ctx.exprs[a0].kind==EK_SLICE
+ if view:
+  if !g.release||g.debug||g.is_raw||g.unchecked||!is_elid(g,a0): return false
+  if !sm.is_str_like(sm.einfo[a0].ty)||sm.fparams[f.par_s].ty!=sm.einfo[a0].ty: return false
+  if sm.ctx.exprs[a1].kind!=EK_INT||sm.ctx.exprs[a1].ival!=0: return false
+ w,big=_match_or_load_fn(sm,f,view)
+ if w==0||drop_plan.has_temp(sm,a0)||drop_plan.has_temp(sm,a1): return false
+ if drop_plan.expr_acts(sm,a0).1!=0||drop_plan.expr_acts(sm,a1).1!=0: return false
+ if view: return _slice_word(g,sm.ctx.exprs[a0],w,rd,big)
+ _emit_or_load_call_to(g,a0,a1,w,big,rd,R11,R10)
 
 _emit_or_load_call_to(g *XGen, ptr_e, off_e, w uint, big bool, rd, tbase, tidx uint) bool uses alloc:
  sm = g.sm; bp = pinned_read(g, ptr_e)
