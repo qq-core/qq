@@ -15,6 +15,54 @@ else:
 
 
 def cases():
+    receiver = """struct Data: x uint
+struct View: p const *Data
+Data.view() View: View{p=self}
+make(n uint) Data: Data{x=n}
+"""
+    yield "temporary_receiver_return", [("E122", 5, 1)], receiver + "escape() View: make(1).view()\n"
+    yield "temporary_receiver_external", [], receiver + """View.get() const *Data: p
+wrap(p const *Data) View: View{p=p}
+pass(p const *Data) const *Data: p
+forward(p const *Data) const *Data: wrap(p).get()
+borrow(p const *Data) View: p.view()
+deref(p const *Data) View: (*pass(p)).view()
+deref_cast(p const *Data) View: ((*pass(p)) as Data).view()
+read() uint:
+ v=make(1).view()
+ v.p.x
+"""
+    yield "temporary_enum_receiver_return", [("E122", 5, 1)], """enum Data: empty,value(uint)
+struct View: p const *Data
+Data.view() View: View{p=self}
+make(n uint) Data: Data.value(n)
+escape() View: make(1).view()
+"""
+    yield "temporary_enum_receiver_cast", [("E122", 5, 1)], """enum Data: empty,value(uint)
+struct View: p const *Data
+Data.view() View: View{p=self}
+make(n uint) Data: Data.value(n)
+escape() View: (make(1) as Data).view()
+"""
+    owned = """import std/str
+struct Data: x uint
+make(n uint) Data: Data{x=n}
+"""
+    yield "temporary_receiver_owned_view", [("E122", 6, 1)], owned + """struct View: b str.Buf,p const *Data
+Data.view() View uses alloc: View{b=str.buf_from("view"),p=self}
+escape() View uses alloc: make(1).view()
+"""
+    yield "temporary_receiver_owned_field_view", [("E122", 6, 1)], owned + """struct View: b str.Buf,p const *uint
+Data.view() View uses alloc: View{b=str.buf_from("view"),p=&self.x}
+escape() View uses alloc: make(1).view()
+"""
+    yield "temporary_receiver_owned_external", [], """import std/str
+struct Data: p const *uint
+struct View: b str.Buf,p const *uint
+Data.view() View uses alloc: View{b=str.buf_from("view"),p=self.p}
+wrap(p const *uint) Data: Data{p=p}
+forward(p const *uint) View uses alloc: wrap(p).view()
+"""
     yield "literal_length_dead", [], """f(p *uint) *uint:
  v=1
  if "abc".len!=3: return &v

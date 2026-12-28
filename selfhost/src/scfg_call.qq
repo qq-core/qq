@@ -32,6 +32,24 @@ _non_owning_record(sm *Sema,eid uint) bool:
  if ty<sm.tys.len&&sm.tys[ty].kind==K_PTR: ty=sm.tys[ty].a
  ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&!scfg_call_effect.owns_type(sm,ty)&&!scfg_call_loans.inline_storage(sm,ty)
 
+_materialized_receiver(sm *Sema,eid uint) bool:
+ if eid>=sm.einfo.len: return false
+ ty=sm.einfo[eid].ty
+ if ty>=sm.tys.len||!(sm.tys[ty].kind in K_STRUCT,K_ENUM): return false
+ while eid<sm.ctx.exprs.len:
+  ex=sm.ctx.exprs[eid]
+  if ex.kind==EK_CAST:
+   if ex.b>=sm.einfo.len: return false
+   if sm.einfo[ex.b].ty!=sm.einfo[eid].ty: return true
+   eid=ex.b;continue
+  if !(ex.kind in EK_FIELD,EK_INDEX,EK_DEREF): return true
+  if ex.a>=sm.einfo.len||ex.kind==EK_DEREF: return false
+  base=sm.einfo[ex.a].ty
+  if base>=sm.tys.len: return false
+  if !(ex.kind==EK_FIELD&&sm.tys[base].kind==K_STRUCT||ex.kind==EK_INDEX&&sm.tys[base].kind==K_ARRAY): return false
+  eid=ex.a
+ false
+
 _preserve_pointer_return(sm *Sema,eid uint) bool:
  if eid>=sm.einfo.len||sm.einfo[eid].ty>=sm.tys.len||sm.tys[sm.einfo[eid].ty].kind!=K_PTR: return false
  sm.vec_buf_elem(sm.tys[sm.einfo[eid].ty].a)!=NO
@@ -342,6 +360,10 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
       owner=place_key(cfg,op.place);anchored=false
       for d in st.deps {if d.place==dk&&d.target==owner&&dep_lifetime(d) {anchored=true;break}}
       if !anchored: _=st.add_dep(dk,owner,0,op.span,3 as byte)
+    // A return can borrow inline receiver storage even when it also owns a value.
+    owner=place_key(cfg,op.place)
+    if (efid!=NO&&(cs.ret_b & 1)!=0&&cs.ret_self_anchor!=0&&key_root_kind(owner)==SC_ROOT_TEMP&&
+     _materialized_receiver(sm,recv_e)): _=st.add_dep(dk,owner,0,op.span,0,1)
    if has_call:
     ex0=sm.ctx.exprs[eid]
     for i..arg_n:

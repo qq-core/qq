@@ -128,6 +128,19 @@ fn non_owning_record(c: &Checked, facts: &Facts, id: ExprId) -> bool {
     matches!(c.types.get(ty), Ty::Struct(_)) && !facts.owns(ty) && !receiver::inline_storage(c, ty, 0)
 }
 
+fn materialized_receiver(c: &Checked, mut id: ExprId) -> bool {
+    if !matches!(c.types.get(c.ty_of(id)), Ty::Struct(_) | Ty::Enum(_)) { return false; }
+    loop {
+        match *c.program.arena.get_expr(id).0 {
+            Expr::Field { base, .. } if matches!(c.types.get(c.ty_of(base)), Ty::Struct(_)) => id = base,
+            Expr::Index { base, .. } if matches!(c.types.get(c.ty_of(base)), Ty::Array { .. }) => id = base,
+            Expr::Cast { inner, .. } if c.ty_of(inner) == c.ty_of(id) => id = inner,
+            Expr::Deref(_) | Expr::Field { .. } | Expr::Index { .. } => return false,
+            _ => return true,
+        }
+    }
+}
+
 fn preserve_pointer_return(c: &Checked, eid: u32) -> bool {
     expr_ty(c, eid).is_some_and(|ty| matches!(c.types.get(ty), Ty::Ptr { inner, .. } if c.vec_buf_elem(*inner).is_some()))
 }
@@ -327,6 +340,12 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                     if allow_temp && !owns_return && kind == 0 && !st.deps.iter().any(|d| d.place == dk && d.target == owner && d.lifetime()) {
                         let _ = add_dep(st, Dep { place: dk, target: owner, origin: op.span, kind: 3, ..Dep::default() });
                     }
+                }
+                // A return can borrow inline receiver storage even when it also owns a value.
+                let owner = place_key(cfg, op.place);
+                if callee.is_some() && cs.ret_b & 1 != 0 && cs.ret_self_anchor != 0 && root_kind(owner) == SC_ROOT_TEMP
+                    && recv.is_some_and(|id| materialized_receiver(c, id)) {
+                    let _ = add_dep(st, Dep { place: dk, target: owner, origin: op.span, address: true, ..Dep::default() });
                 }
             }
             for (i, arg) in args.clone().enumerate().take(op.target as usize) {
