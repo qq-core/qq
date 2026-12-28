@@ -229,13 +229,18 @@ _j_params(ctx *Ctx,sb *Buf,ts,tn uint,us uint=0,un uint=0):
   push_jstr(sb,ctx.strs[if i<tn: ts+i else: us+i-tn])
  sb.push_byte(']')
 
+// Keep source indexes when the public view omits preceding fields.
+pkg j_field_header(f Field,index ?uint,sb *Buf):
+ sb.push("{\"name\":");push_jstr(sb,f.name)
+ field_json_scope(f,sb)
+ if i=index {sb.push(",\"index\":");sb.push_u64(i)}
+
 _j_fields(ctx *Ctx, start, n uint, only_pub bool, sb *Buf,al ?const *find.ErrAliases=none):
- ff = false
+ ff=false;omitted=false
  for i..n:
   fl = ctx.fields[start + i]
-  if only_pub && !fl.is_public(): continue
-  j_open(sb, &ff, "fields"); sb.push("{\"name\":"); push_jstr(sb, fl.name)
-  field_json_scope(fl,sb)
+  if only_pub&&!fl.is_public() {omitted=true;continue}
+  j_open(sb,&ff,"fields");j_field_header(fl,if omitted: i else: none,sb)
   sb.push(",\"ty\":"); _j_te(ctx, fl.ty, sb,al); sb.push_byte('}')
  if ff: sb.push_byte(']')
 

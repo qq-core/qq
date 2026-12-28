@@ -209,6 +209,24 @@ visible(x api.Box<uint>,y api.Names,z api.Record,u api.Unit) uint:
             assert names == ([("n", 0), ("last", 24)] if public else
                              [("n", 0), ("stamp", 8), ("count", 16), ("last", 24)]), names
             assert [f["name"] for f in structs["Box"] if f.get("pkg")] == ([] if public else ["item"])
+
+        # A private field move changes the meaning of an existing positional literal.
+        for moved, fields in ((False, "n,_hidden"), (True, "_hidden,n")):
+            expected = [{"name": "n"} | ({"index": 1} if moved else {})]
+            source = f"struct Row: {fields} uint\nstruct Generic<T>: {fields} T\n"
+            (folder / "api.qq").write_text(source, encoding="utf-8")
+            for record in ("Row", "Generic<uint>"):
+                check(f"import api\nf() api.{record}: api.{record}{{7}}\n", "E113" if moved else (),
+                      "_hidden" if moved else None)
+                check(f"import api\nf() api.{record}: api.{record}{{n=7}}\n")
+            for flags in (("--no-deps",), ("--no-deps", "--layout")):
+                output = signatures("--pub", "--json", *flags)
+                structs = {s["name"]: s["fields"] for s in json.loads(output)["modules"][0]["structs"]}
+                for record in ("Row", "Generic"):
+                    public = [{k: v for k, v in field.items() if k in ("name", "index")}
+                              for field in structs[record]]
+                    if public != expected:
+                        raise AssertionError((record, flags, public, expected))
     print("PASS module and package field access, initialization, reflection and signatures in both compilers")
 
 

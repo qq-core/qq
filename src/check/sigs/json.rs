@@ -77,7 +77,7 @@ impl Checked {
                         }
                         if !variants.is_empty() { parts.push(format!("\"variants\":{vs}")); }
                         let payloads: Vec<_> = variants.iter().filter(|v| !v.fields.is_empty()).map(|v| {
-                            format!("{{{},\"fields\":[{}]}}", json_kv("name", &v.name), json_fields(&self.program.arena, &v.fields).join(","))
+                            format!("{{{},\"fields\":[{}]}}", json_kv("name", &v.name), json_ast_fields(&self.program.arena, &v.fields, false).join(","))
                         }).collect();
                         if !payloads.is_empty() { parts.push(format!("\"payloads\":[{}]", payloads.join(","))); }
                         enums.push(self.json_item(mi, name, &parts.join(",")));
@@ -88,12 +88,12 @@ impl Checked {
                         let fs: Vec<_> = if type_params.is_empty() {
                             let Some(si) = self.types.structs.iter().find(|s| s.module == mi && s.name == *name) else { continue };
                             if opts.layout { parts.push(format!("\"size\":{},\"align\":{}", si.layout.size, si.layout.align)); }
-                            si.fields.iter().zip(fields).filter(|(_, d)| !opts.only_pub || d.is_public()).map(|(f, d)| {
-                                json_field(d, &self.field_type(&d.ty, f.ty), opts.layout.then_some(f.offset))
-                            }).collect()
+                            json_fields(fields.iter().zip(&si.fields), opts.only_pub, |d, f| {
+                                (self.field_type(&d.ty, f.ty), opts.layout.then_some(f.offset))
+                            })
                         } else {
                             parts.push(format!("\"type_params\":{}", json_str_arr(type_params.iter().map(String::as_str))));
-                            json_fields(&self.program.arena, fields.iter().filter(|f| !opts.only_pub || f.is_public()))
+                            json_ast_fields(&self.program.arena, fields, opts.only_pub)
                         };
                         if !fs.is_empty() { parts.push(format!("\"fields\":[{}]", fs.join(","))); }
                         structs.push(self.json_item(mi, name, &parts.join(",")));
@@ -179,15 +179,26 @@ fn json_str_arr<'a>(items: impl IntoIterator<Item = &'a str>) -> String {
 
 fn json_kv(k: &str, v: &str) -> String { format!("\"{k}\":\"{}\"", json_esc(v)) }
 
-fn json_fields<'a>(arena: &Arena, fields: impl IntoIterator<Item = &'a FieldDecl>) -> Vec<String> {
-    fields.into_iter().map(|f| json_field(f, &fmt_type_expr(arena, &f.ty), None)).collect()
+fn json_ast_fields(arena: &Arena, fields: &[FieldDecl], only_pub: bool) -> Vec<String> {
+    json_fields(fields.iter().map(|f| (f, ())), only_pub, |f, ()| (fmt_type_expr(arena, &f.ty), None))
 }
 
-fn json_field(f: &FieldDecl, ty: &str, offset: Option<u64>) -> String {
+fn json_fields<'a, T>(fields: impl IntoIterator<Item = (&'a FieldDecl, T)>, only_pub: bool,
+    describe: impl Fn(&FieldDecl, T) -> (String, Option<u64>)) -> Vec<String> {
+    let mut omitted = false;
+    fields.into_iter().enumerate().filter_map(|(i, (f, ty))| {
+        if only_pub && !f.is_public() { omitted = true; return None; }
+        let (ty, offset) = describe(f, ty);
+        Some(json_field(f, &ty, offset, omitted.then_some(i)))
+    }).collect()
+}
+
+fn json_field(f: &FieldDecl, ty: &str, offset: Option<u64>, index: Option<usize>) -> String {
     let scope = if f.is_pkg { ",\"pkg\":true" } else { "" };
     let readonly = if f.readonly { ",\"readonly\":true" } else { "" };
+    let idx = index.map(|n| format!(",\"index\":{n}")).unwrap_or_default();
     let off = offset.map(|n| format!(",\"offset\":{n}")).unwrap_or_default();
-    format!("{{{}{scope}{readonly}{off},{}}}", json_kv("name", &f.name), json_kv("ty", ty))
+    format!("{{{}{scope}{readonly}{idx}{off},{}}}", json_kv("name", &f.name), json_kv("ty", ty))
 }
 
 fn json_param(name: &str, ty: &str, uf: bool, default: Option<String>) -> String {
