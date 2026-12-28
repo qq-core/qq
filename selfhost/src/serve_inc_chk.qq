@@ -242,7 +242,7 @@ _recheck_body(sm *Sema, base *chk.Baseline, mk SemaMark, old_fns const *Vec<_Old
   chg = false
   for i..fids.len:
    fid = fids[i]
-   if chk.infer_fn(&fc, fid): chg = true
+   if infer_bodies.infer_fn(&fc,fid): chg=true
    saw_diag[i] = if fc.need_rep: 1 else: 0
   if !chg { conv = true; break }
  fc.in_fp = false; fc.sm.ctx.silent = old_sil; fc.old_sil = old_sil

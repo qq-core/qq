@@ -90,7 +90,7 @@ check_into(sm *Sema,warn_leaks,freestanding,has_sl bool,stack_limit uint,flows ?
  fc = _new_fctx(sm); saw_diag = vec.zeros<byte>(fc.sm.fns.len)
  fc.collect_views=safety_cfg_cutover
  old_sil = fc.sm.ctx.silent; fc.old_sil = old_sil; fc.sm.ctx.silent = true; fc.in_fp = true; mr0 = fc.sm.mono_rep.len
- ok = _infer_bodies(&fc, &saw_diag, base=base)
+ ok=infer_bodies.run(&fc,&saw_diag,base=base)
  any_mono = fc.sm.mono_rep.len > mr0
  if any_mono: fc.sm.mono_rep.clear()
  if base!=none: mod_cache_check.note_final_pass(&fc.sm.type_limits,&saw_diag,any_mono)
@@ -189,22 +189,24 @@ resolve_drops(fc *FnCtx, from, end uint, ui=0, pi=0, rep0=0) uses alloc mem io:
   sm.drops.fn_cf_s[fi] = sm.drops.fn_cfs.len; sm.drops.fn_cf_n[fi] = cfs.len
   for ci..cfs.len: sm.drops.fn_cfs.push(cfs[ci])
 
-// A silent pass can request a final check without emitting an error (e.g. interface boxing).
-pkg infer_fn(fc *FnCtx, fi uint) bool:
- sm=fc.sm;pe=sm.ctx.errs;d0=sm.ctx.diags.len;types=sm.tys.len
- sm.mono_limit_hit = false; sm.fns[fi].pending_global = false
- first=fc.closure_pairs.len; changed = check_fn(fc, fi)
- closure_init.finish(fc,fi,first)
- if fc.note_type_limits: mod_cache_check.note_types(&sm.type_limits,fi,types,sm.tys.len)
- real = pe + (sm.ctx.diags.len - d0)
- fc.need_rep = fc.need_rep || sm.ctx.errs > real || sm.mono_limit_hit
- sm.ctx.errs = real
+// A changed global can affect any body. Record each revision before rescheduling.
+pkg infer_roots(fc *FnCtx,revs *Vec<uint>,has_ext bool) ?bool uses alloc mem io:
+ sm=fc.sm;changed=false
+ for gi..sm.globals.len:
+  g=sm.globals[gi]
+  if g.val==NO: continue
+  gt=_check_global(fc,gi,false)
+  if !g.ty_inf||gt==sm.globals[gi].ty: continue
+  sm.globals[gi].ty=gt
+  if !call_graph.record_revision(sm,revs,gi,g.file,g.line,g.col,fc.old_sil): return none
+  changed=true
+ if has_ext: _check_externs(fc,false)
  changed
 
 pkg infer_new_suffix(fc *FnCtx, from uint) bool uses alloc mem io:
  sm = fc.sm; use replay = vec.zeros<byte>(sm.fns.len)
  mr0 = sm.mono_rep.len; sm.ctx.silent = true; fc.in_fp = true
- ok = _infer_bodies(fc, &replay, from)
+ ok=infer_bodies.run(fc,&replay,from)
  any_mr = sm.mono_rep.len > mr0; if any_mr: sm.mono_rep.clear()
  sm.ctx.silent = fc.old_sil; fc.in_fp = false
  if !ok: return false
@@ -227,57 +229,6 @@ _recheck(fc *FnCtx, replay const *Vec<byte>, fi uint, all bool) uses alloc mem i
  while fi < fc.sm.fns.len:
   if all || fi >= replay.len || replay[fi] != 0: _=check_fn(fc, fi)
   fi++
-
-_infer_bodies(fc *FnCtx, saw_diag *Vec<byte>, from uint=0, base ?*Baseline=none) bool uses alloc mem io:
- fc.infer_from=from; fc.has_callbacks=false
- sm = fc.sm; ng = sm.globals.len; has_ext = false
- for xi..sm.externs.len { ex = sm.externs[xi]; if ex.req_n != 0 || ex.ens_n != 0 { has_ext = true; break } }
- roots = from==0 && (ng != 0 || has_ext)
- use dirty = vec.filled<byte>(sm.fns.len, 1)
- use revs = vec.zeros<uint>(ng + sm.fns.len)
- if base!=none: fc.note_type_limits=true
- use pending = vec.new<uint>(); phead = 0; next = from; layouts = 0
- while true:
-  chg = false
-  for gi..(if roots: ng else: 0):
-   g = sm.globals[gi]
-   if g.val != NO:
-    gt = _check_global(fc, gi, false)
-    if g.ty_inf && gt != sm.globals[gi].ty:
-     sm.globals[gi].ty = gt
-     if !call_graph.record_revision(sm, &revs, gi, g.file, g.line, g.col, fc.old_sil): return false
-     chg = true
-  if chg && next != 0 { for di..dirty.len: dirty[di] = 1; pending.len = 0; next = 0 }
-  if roots && has_ext: _check_externs(fc, false)
-  while next < sm.fns.len || phead < pending.len:
-   while dirty.len < sm.fns.len: dirty.push(1)
-   while saw_diag.len < sm.fns.len: saw_diag.push(0)
-   fi = if next < sm.fns.len { next++; next - 1 } else { phead++; pending[phead - 1] }
-   dirty[fi] = 0
-   if drop_plan.is_helper(sm, fi): continue
-   before = sm.fns.len
-   changed = infer_fn(fc, fi)
-   if b = base:
-    // Only reuse specializations available before this body's first inference pass.
-    b.fn_limit.grow_fill(fi + 1, before as word)
-    if sm.fns.len != before: b.fn_limit[fi] = 0
-   if changed:
-    f0 = sm.fns[fi]
-    if !call_graph.record_revision(sm, &revs, ng + fi, f0.file, f0.line, f0.col, fc.old_sil): return false
-    chg = true; call_graph.enqueue_callers(fc, fi, &dirty, &pending)
-   saw_diag[fi] = if fc.need_rep: 1 else: 0
-  pending.len = 0; phead = 0
-  more = (roots && chg) || infer.resume_callbacks(fc,&dirty,&pending)
-  if (more || from!=0) && coll.step_mono_se(sm,fc.ms0,fc.me0,false):
-   layouts++
-   if layouts > sm.structs.len + sm.enums.len:
-    sm.ctx.silent=fc.old_sil
-    _=layout.valid(sm,0)
-    return false
-   for di in from..dirty.len: dirty[di]=1
-   pending.clear(); next=from
-  elif !more:
-   call_graph.propagate_effects(fc); if !closure_init.resume(fc,&dirty,&pending): return true
 
 _new_fctx(sm *Sema) FnCtx uses alloc mem:
  nf = sm.fns.len; cap_m = if nf > 64: nf * 3 + sm.ctx.cargs.len / 8 else: 0

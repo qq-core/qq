@@ -1,0 +1,57 @@
+/// Revisit bodies affected by new return types, specializations and callbacks.
+import chk.*
+
+// A silent pass can request a final check without emitting an error (e.g. interface boxing).
+pkg infer_fn(fc *FnCtx,fi uint) bool:
+ sm=fc.sm;pe=sm.ctx.errs;d0=sm.ctx.diags.len;types=sm.tys.len
+ sm.mono_limit_hit=false;sm.fns[fi].pending_global=false
+ first=fc.closure_pairs.len;changed=check_fn(fc,fi)
+ closure_init.finish(fc,fi,first)
+ if fc.note_type_limits: mod_cache_check.note_types(&sm.type_limits,fi,types,sm.tys.len)
+ real=pe+(sm.ctx.diags.len - d0)
+ fc.need_rep=fc.need_rep||sm.ctx.errs > real||sm.mono_limit_hit
+ sm.ctx.errs=real
+ changed
+
+pkg run(fc *FnCtx,saw_diag *Vec<byte>,from uint=0,base ?*Baseline=none) bool uses alloc mem io:
+ fc.infer_from=from;fc.has_callbacks=false
+ sm=fc.sm;ng=sm.globals.len;has_ext=false
+ for xi..sm.externs.len {ex=sm.externs[xi];if ex.req_n!=0||ex.ens_n!=0 {has_ext=true;break}}
+ roots=from==0&&(ng!=0||has_ext)
+ use dirty=vec.filled<byte>(sm.fns.len,1)
+ use revs=vec.zeros<uint>(ng+sm.fns.len)
+ if base!=none: fc.note_type_limits=true
+ use pending=vec.new<uint>();phead=0;next=from;layouts=0
+ while true:
+  chg=false
+  if roots: chg=chk.infer_roots(fc,&revs,has_ext) else return false
+  if chg&&next!=0 {for di..dirty.len: dirty[di]=1;pending.len=0;next=0}
+  while next < sm.fns.len||phead < pending.len:
+   while dirty.len < sm.fns.len: dirty.push(1)
+   while saw_diag.len < sm.fns.len: saw_diag.push(0)
+   fi=if next < sm.fns.len {next++;next - 1} else {phead++;pending[phead - 1]}
+   dirty[fi]=0
+   if drop_plan.is_helper(sm,fi): continue
+   before=sm.fns.len
+   changed=infer_fn(fc,fi)
+   if b=base:
+    // Only reuse specializations available before this body's first inference pass.
+    b.fn_limit.grow_fill(fi+1,before as word)
+    if sm.fns.len!=before: b.fn_limit[fi]=0
+   if changed:
+    f0=sm.fns[fi]
+    if !call_graph.record_revision(sm,&revs,ng+fi,f0.file,f0.line,f0.col,fc.old_sil): return false
+    chg=true;call_graph.enqueue_callers(fc,fi,&dirty,&pending)
+   saw_diag[fi]=if fc.need_rep: 1 else: 0
+  pending.len=0;phead=0
+  more=(roots&&chg)||infer.resume_callbacks(fc,&dirty,&pending)
+  if (more||from!=0)&&coll.step_mono_se(sm,fc.ms0,fc.me0,false):
+   layouts++
+   if layouts > sm.structs.len+sm.enums.len:
+    sm.ctx.silent=fc.old_sil
+    _=layout.valid(sm,0)
+    return false
+   for di in from..dirty.len: dirty[di]=1
+   pending.clear();next=from
+  elif !more:
+   call_graph.propagate_effects(fc);if !closure_init.resume(fc,&dirty,&pending): return true
