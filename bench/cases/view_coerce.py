@@ -94,23 +94,30 @@ main()!empty uses alloc:
     ),
     Case(
         "d1_array_owners_unwind", "temporal", "run", "pass",
-        _HDR + """piece(s str,stop bool) str.Buf!bad uses alloc:
+        _HDR + """mut closed=0
+struct Marker: count uint
+Marker.close() uses state: closed+=count
+piece(s str,stop bool) str.Buf!bad uses alloc:
  if stop: fail bad
  str.buf_from(s)
+nested(parts const []str,stop bool) str.Buf!bad uses alloc:
+ assert(parts[0]=="ccc")
+ if stop: fail bad
+ str.buf_from(parts[0])
 last(stop bool) uint!bad:
  if stop: fail bad
  7
-read(a const []str,b const []str,n uint,stop bool) uint!bad:
+read(a const []str,b const []str,n uint,stop bool,marker Marker) uint!bad uses state:
  assert(a[0]=="a"&&b[0]=="bb"&&b[1]=="ccc"&&n==7)
  if stop: fail bad
  a[0].len+b[1].len+n
-run(step uint) uint!bad uses alloc:
- read([piece("a",step==1)?],[piece("bb",step==2)?,piece("ccc",step==3)?],last(step==4)?,step==5)?
-main() uses alloc:
- for step..6:
+run(step uint) uint!bad uses alloc state:
+ read(marker=Marker{1},a=[piece("a",step==1)?],b=[piece("bb",step==2)?,nested([piece("ccc",step==3)?],step==4)?],n=last(step==5)?,stop=step==6)?
+main() uses alloc state:
+ for step..7:
   got=run(step) catch {bad: 0}
   expected=if step==0: 11 else: 0
-  assert(got==expected)
+  assert(got==expected&&closed==step+1)
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
     ),
     Case("d1_array_owners_named_keep", "temporal", "check", "err:E122",
