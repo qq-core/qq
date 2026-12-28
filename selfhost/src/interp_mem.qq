@@ -303,22 +303,24 @@ _read_tag(vm *Vm, addr, size uint) uint uses mem:
  if size == 1: data[o] as uint elif size == 2: bytes.read_u16_le(data, o) else: bytes.read_u32_le(data, o)
 
 _walk_init(vm *Vm, base, root uint, checking bool) uses alloc mem:
- sm = vm.sm
- if root >= sm.tys.len || vm.flow != FL_NONE: return
- k = sm.tys[root].kind
+ if root>=vm.sm.tys.len||vm.flow!=FL_NONE: return
+ k=vm.sm.tys[root].kind
  if checking:
-  n = sm.ty_size(root)
+  n=vm.sm.ty_size(root)
   _ = mem_r(vm, base, n)
   if vm.flow != FL_NONE: return
   if !(k in K_STRUCT,K_ARRAY,K_ENUM,K_OPT) { check_init(vm, base, n); return }
  else:
   if !(k in K_STRUCT,K_ARRAY,K_ENUM): return
-  if vm.slot_free.len == 0: vm.slot_free.grow_zeros(sm.tys.len)
+  if vm.slot_free.len==0:
+   types=vm.sm.tys.len
+   vm.slot_free.grow_zeros(types)
   if vm.slot_free[root] != 0: return
  slots = 0
  vm.init_work.push(InitPart{addr=base ty=root})
  while part = vm.init_work.pop():
   if vm.flow != FL_NONE: break
+  sm=vm.sm
   ty = part.ty; addr = part.addr; t = sm.tys[ty]; sz = sm.ty_size(ty)
   if sz == 0: continue
   if (t.kind == K_STRUCT && safety_flags.is_uninit_struct(sm, t.a)) || (t.kind == K_ARRAY && safety_flags.is_uninit_ty(sm, t.a)):
@@ -348,6 +350,7 @@ _walk_init(vm *Vm, base, root uint, checking bool) uses alloc mem:
    en = sm.enums[t.a]; tag = 0; tsz = en.tag_size()
    if checking:
     tag = _read_tag(vm, addr, tsz)
+    sm=vm.sm
     if vm.flow != FL_NONE: break
    if tag >= en.v_n: continue
    v = sm.evars[en.v_s + tag]
