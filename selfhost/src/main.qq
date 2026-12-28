@@ -366,6 +366,7 @@ _cmd_test(st,n uint,cmd str) int:
  if !_check_link_flags("test",link_target,&fl): return 2
  auto_link=_auto_c_link(&fl)
  total = 0; failed = 0; skips=0; jcnt = 0
+ verified=0
  use jb = str.buf_with_cap(if fl.as_json: 256 else: 0)
  use roots = map.str_new()
  check_paths=source_path.may_repeat(test_files)
@@ -438,9 +439,12 @@ _cmd_test(st,n uint,cmd str) int:
   bin=if use_interp: "" else: tmp_path(&sp,"tst",if wasm: ".wasm" elif _win_host(): ".exe" else: "")
   js_p = ""; dbin = ""; tr_p = if fl.trace: tmp_path(&sp, "trc", ".bin") else: ""
   entry_id = if run_main: sm.main_fn else: ast.NO
-  bok=if use_interp: true else: _emit_target(&sp,&sm,entry_id,target,"0",fl.release,!run_main,fl.unchecked,
-   bin,[],dirs[..],libs[..],groups[..],stage_root,fl.trace,&js_p,fl.simd,reuse=reuse,
+  redirected=fl.verify_out&&target!=fl.target
+  if redirected: io.eprintln("qq test: --verify-output requires the requested direct target")
+  bok=if redirected: false elif use_interp: true else: _emit_target(&sp,&sm,entry_id,target,"0",fl.release,
+   !run_main,fl.unchecked,bin,[],dirs[..],libs[..],groups[..],stage_root,fl.trace,&js_p,fl.simd,fl.debug,reuse=reuse,
    verify_out=fl.verify_out,link=&direct,coverage=if fl.coverage.enabled: &coverage else: none)==0
+  if bok&&fl.verify_out: verified++
   if bok&&fl.diff&&compare.len>0:
    dbin = tmp_path(&sp, "tdf", if _win_host(): ".exe" else: "")
    if _emit_target(&sp,&sm,ast.NO,compare,"0",fl.release,true,fl.unchecked,dbin,[],dirs[..],libs[..],groups[..],
@@ -483,5 +487,6 @@ _cmd_test(st,n uint,cmd str) int:
   if fl.as_json: cli_test_output.push_case(&jb,&jcnt,fl.files[0],"<affected>",false,false)
  use extra=str.buf_new()
  coverage_ok=report.finish(&fl.coverage,fl.as_json,&extra)
+ if fl.verify_out&&fl.as_json: cli_test_output.verified(&extra,&fl,verified,report.complete)
  status=cli_test_output.finish(&jb,total,failed,skips,fl.as_json,fl.fail_only,extra.as_str())
  if coverage_ok: status else: 1

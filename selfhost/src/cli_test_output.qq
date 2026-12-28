@@ -8,6 +8,15 @@ pkg push_case(jb *Buf,cnt *uint,fpath,tname str,ok,skipped bool,detail str="") u
  if skipped: jb.push(",\"skipped\":true")
  jb.push(if ok&&!skipped: ",\"ok\":true}" else: ",\"ok\":false}")
 
+// One driver can contain many tests. Empty selections and failed builds have no verified artifact.
+pkg verified(out *Buf,fl const *main.Flags,drivers uint,complete bool) uses alloc:
+ out.push(",\"target\":")
+ sigs.push_jstr(out,receipt.canon_target(fl.target))
+ out.push(if fl.release: ",\"release\":true" else: ",\"release\":false")
+ out.push(",\"verified_drivers\":")
+ out.push_u64(drivers)
+ if complete&&drivers>0: out.push(",\"backend_verified\":true")
+
 pkg finish(jb *Buf,total,failed,skips uint,as_json,fail_only bool,extra str="") int uses alloc io:
  passed=total-failed-skips
  use sb=str.buf_with_cap(128)

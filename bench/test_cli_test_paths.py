@@ -12,6 +12,11 @@ from direct_host import direct_runner
 from seed_fixture import seed_copy
 
 
+def require(ok, detail='unexpected test directory results'):
+    if not ok:
+        raise AssertionError(detail)
+
+
 def put(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding='utf-8')
@@ -33,74 +38,96 @@ def check(compiler, root, sdk, *, forwarded=None):
         )
 
     def cases(proc, *, passed, failed=0):
-        assert proc.returncode == int(failed > 0), proc
+        require(proc.returncode == int(failed > 0), proc)
         report = json.loads(proc.stdout)
-        assert (report['total'], report['passed'], report['failed']) == (passed + failed, passed, failed), proc
+        require((report['total'], report['passed'], report['failed']) == (passed + failed, passed, failed), proc)
         return [(Path(case['file']).name, case['name'], case['ok']) for case in report.get('cases', [])]
 
     expected = [('nested.qq', 'sibling', True), ('alpha.qq', 'nested', True), ('zeta.qq', 'leaf', True)]
-    assert cases(run('specs'), passed=3) == expected
-    assert cases(run('specs', target='native'), passed=3) == expected
+    require(cases(run('specs'), passed=3) == expected)
+    require(cases(run('specs', target='native'), passed=3) == expected)
     if forwarded is None:
         for target, flags in (('native', ()), ('interp', ()), ('x86_64-linux', ('--doc',)),
                               ('x86_64-linux', ('--trace',))):
             rejected = run('specs', '--verify-output', *flags, target=target)
-            assert rejected.returncode == 2 and '--verify-output' in rejected.stderr, rejected
+            require(rejected.returncode == 2 and '--verify-output' in rejected.stderr, rejected)
         for target in ('x86_64-linux', 'aarch64-linux', 'riscv64-linux', 'aarch64', 'x86_64-windows'):
             if direct_runner(target, sdk.parent, test_driver=True) is not None:
                 actual = run('specs', '-k', 'nested', '--verify-output', '--release', target=target)
-                assert cases(actual, passed=1) == expected[1:2], actual
-    assert cases(run('x.qq', 'specs', 'specs/nested', 'specs/zeta.qq'), passed=4) == [
+                require(cases(actual, passed=1) == expected[1:2], actual)
+                proof = json.loads(actual.stdout)
+                require(proof.get('target') == target and proof.get('release') is True, proof)
+                require(proof.get('backend_verified') is True and proof.get('verified_drivers') == 1, proof)
+                no_match = run('specs', '-k', 'absent', '--verify-output', target=target)
+                require(cases(no_match, passed=0) == [], no_match)
+                proof = json.loads(no_match.stdout)
+                require(proof.get('verified_drivers') == 0 and not proof.get('backend_verified'), proof)
+    require(cases(run('x.qq', 'specs', 'specs/nested', 'specs/zeta.qq'), passed=4) == [
         ('x.qq', 'explicit', True), *expected,
-    ]
-    assert cases(run('specs', '-k', 'nested'), passed=1) == expected[1:2]
+    ])
+    require(cases(run('specs', '-k', 'nested'), passed=1) == expected[1:2])
 
     put(root / 'specs' / 'beta.qq', 'test "reported failure": assert(false)\n')
-    assert cases(run('specs', '--fail-only'), passed=3, failed=1) == [
+    if forwarded is None:
+        put(root / 'pair.qq', 'test "first": assert(true)\ntest "second": assert(true)\n')
+        put(root / 'invalid.qq', 'bad() int: "wrong type"\n')
+        for target in ('x86_64-linux', 'aarch64-linux', 'riscv64-linux'):
+            if direct_runner(target, sdk.parent, test_driver=True) is None:
+                continue
+            actual = run('pair.qq', 'specs', '-g', '--verify-output', target=target)
+            require(len(cases(actual, passed=5, failed=1)) == 6, actual)
+            proof = json.loads(actual.stdout)
+            require(proof.get('release') is False and proof.get('backend_verified') is True, proof)
+            require(proof.get('verified_drivers') == 5 and 'beta.qq:1' in actual.stderr, actual)
+            partial = run('pair.qq', 'invalid.qq', '--verify-output', target=target)
+            require(len(cases(partial, passed=2, failed=1)) == 3, partial)
+            proof = json.loads(partial.stdout)
+            require(proof.get('verified_drivers') == 1 and not proof.get('backend_verified'), proof)
+    require(cases(run('specs', '--fail-only'), passed=3, failed=1) == [
         ('beta.qq', 'reported failure', False),
-    ]
+    ])
     (root / 'specs' / 'beta.qq').unlink()
 
     # An empty requested directory stays distinct from implicit project discovery.
     (root / 'empty.qq').mkdir()
-    assert cases(run('empty.qq'), passed=0) == []
+    require(cases(run('empty.qq'), passed=0) == [])
     manifest = run()
-    assert manifest.returncode == 2, manifest
+    require(manifest.returncode == 2, manifest)
 
     delegated = forwarded or compiler
     affected = run('--affected', 'nested', 'specs', driver=delegated)
-    assert affected.returncode == 2 and 'specify one root file' in affected.stderr, affected
+    require(affected.returncode == 2 and 'specify one root file' in affected.stderr, affected)
     workspace = run('--workspace', 'specs', driver=delegated)
-    assert workspace.returncode == 2 and 'do not pass explicit files' in workspace.stderr, workspace
+    require(workspace.returncode == 2 and 'do not pass explicit files' in workspace.stderr, workspace)
 
     if os.name != 'nt':
         (root / 'specs' / 'linked-child').symlink_to(root / 'other', target_is_directory=True)
         (root / 'specs' / 'linked.qq').symlink_to(root / 'other' / 'hidden.qq')
         (root / 'linked').symlink_to(root / 'specs', target_is_directory=True)
-        assert cases(run('specs'), passed=3) == expected
+        require(cases(run('specs'), passed=3) == expected)
         for path in ('linked', 'linked/', 'linked/nested'):
             result = run(path)
-            assert result.returncode != 0 and 'alpha.qq' not in result.stdout, result
+            require(result.returncode != 0 and 'alpha.qq' not in result.stdout, result)
 
     # Explicit arguments keep their existing semantics when a directory is also present.
-    assert cases(run(*(['x.qq'] * 4095), 'specs/nested', 'specs'), passed=4) == [
+    require(cases(run(*(['x.qq'] * 4095), 'specs/nested', 'specs'), passed=4) == [
         ('x.qq', 'explicit', True), expected[1], expected[0], expected[2],
-    ]
+    ])
 
     many = root / 'many'
     many.mkdir()
     for i in range(4096):
         (many / f't{i}.qq').touch()
     limit = run('many', 'specs/nested')
-    assert limit.returncode == 2 and not limit.stdout and '4096' in limit.stderr, limit
+    require(limit.returncode == 2 and not limit.stdout and '4096' in limit.stderr, limit)
 
     # A file beneath the last allowed directory is visible before deeper directories fail.
     boundary = (root / 'deep').joinpath(*(['d'] * 64))
     put(boundary / 'last.qq', 'test "depth boundary": assert(1==1)\n')
-    assert cases(run('deep'), passed=1) == [('last.qq', 'depth boundary', True)]
+    require(cases(run('deep'), passed=1) == [('last.qq', 'depth boundary', True)])
     (boundary / 'd').mkdir()
     limit = run('x.qq', 'deep')
-    assert limit.returncode == 2 and not limit.stdout and '64 levels' in limit.stderr, limit
+    require(limit.returncode == 2 and not limit.stdout and '64 levels' in limit.stderr, limit)
 
 
 def main():
