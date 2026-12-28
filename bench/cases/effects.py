@@ -540,6 +540,21 @@ f() uses mem: cf()
         selfhost_strict=True,
     ),
     Case(
+        "freestanding_callback_wrapper", "cap", "check", "err:E135",
+        """__fnclos_user() uint uses io:
+ print_u(5)
+ 5
+consume(f Fn() uint uses io) uint uses io: f()
+main() uint uses io: consume(__fnclos_user)
+""",
+        check_flags=("--freestanding",),
+        must_contain=tuple(f"function '{name}' uses disallowed effect(s) 'io'"
+                           for name in ("__fnclos_user", "consume", "main")),
+        must_not_contain_re=r"function '__fnclos_\d+'",
+        min_count=3,
+        selfhost_strict=True,
+    ),
+    Case(
         "c9_sys_builtins_mem_err", "cap", "check", "err:E105",
         """w(x uint): _ = x
 f1(p const *byte) uses io: _ = write_fd(1, p, 0)

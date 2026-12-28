@@ -378,7 +378,7 @@ check_freestanding(sm *Sema, freestanding bool) uses alloc mem io:
  if !freestanding: return
  use hits=vec.new<_FsHit>()
  for fi..sm.fns.len:
-  if drop_plan.is_helper(sm, fi): continue
+  if sm.fns[fi].erased_helper || drop_plan.is_helper(sm, fi): continue
   f = sm.fns[fi]; ef = if f.is_test: f.inf_eff else: fn_eff(f); bad = ef & FS_FORBID
   if bad!=0 || f.calls_extern:
    hits.push(.{file=f.file line=f.line col=f.col =bad name=fn_disp(sm,f) calls_extern=f.calls_extern})
