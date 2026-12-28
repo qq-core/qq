@@ -339,13 +339,15 @@ _invalidate_field(sc *SCtx,st *State,own,skip,key,fi,ln,col,field uint,implicit 
  if sp && safety_index.copied_ptr(sc.sm, via): return
  raw = own & (~(SLICE_PARAM | ROW_TABLE))
  chain=NO
+ names ?safety_names.GuardWriter=none
  for i..st.borrows.len:
   e = st.borrows[i]
   if e.src == own || e.src == raw || e.src == skip || e.src == guard_vid || e.own != own || (sp && !safety_index.reads_const_view(sc,e.src,own)): continue
   if field!=0 && e.field!=0 && safety_rows.survives(sc,st,field,e): continue
   if safety_field.separate_storage(st,skip,e.src,true) || safety_split.separate_writer(sc,st,skip,slice_id,e.src,key,via,&chain): continue
   inv=if implicit: invalidated(own) else: invalidated(own,fi,ln,col)
-  inv.reported=safety_names.view_writer(sc,st,e,if guard_vid==NO: skip else: guard_vid)
+  if names==none: names=safety_names.guard_writer(sc,st,skip,guard_vid,own)
+  if current=names: inv.reported=safety_names.view_writer(sc,st,e,current)
   _=state_set_inv(st,e.src,inv,true)
 
 invalidate_arena_owner(st *State, own uint, fi uint=0, ln uint=0, col uint=0, skip uint=NO) uses alloc:

@@ -29,9 +29,9 @@ pub(super) struct Invalidation { pub own: VarId, pub reported: VarId, pub mutati
 
 // Keep the first site for each writer without changing the owner used by flow checks.
 pub(super) fn record_invalidation(
-    map: &mut FxMap<VarId, Invalidation>, src: VarId, own: VarId, mutation: Option<Span>, guard: Option<VarId>,
+    map: &mut FxMap<VarId, Invalidation>, src: VarId, own: VarId, mutation: Option<Span>, reported: Option<VarId>,
 ) {
-    let next = Invalidation { own, reported: guard.unwrap_or(own), mutation };
+    let next = Invalidation { own, reported: reported.unwrap_or(own), mutation };
     let prev = map.entry(src).or_insert(next);
     if prev.reported == next.reported { prev.own = own; } else { *prev = next; }
 }
@@ -273,6 +273,7 @@ impl Checker<'_> {
         let (sp, raw) = (owner & SLICE_PARAM != 0, owner & !(SLICE_PARAM | ROW_TABLE));
         if sp && via.is_some_and(|t| self.copied_pointer(t)) { return; }
         let mut chain = None;
+        let mut guard_writer = None;
         st.independent.remove(&owner);
         for (&s, owners) in &st.borrows {
             if s == owner || s == raw || !owners.contains(&owner) || (sp && !st.reads_const_view(s, owner)) { continue; }
@@ -282,8 +283,9 @@ impl Checker<'_> {
                 if self.separate_slices(sc, st, w, s, key, ctx, &mut chain) { continue; }
             }
             if let Some(f) = field && let Some(&g) = st.fields.get(&(s, owner)) && super::safety_field::disjoint(f, g) { if owner < 64 && super::safety_field::param_vec(g) { st.param_views |= 1 << owner; } continue; }
-            let guard = self.view_guard(sc, st, writer, s, owner);
-            record_invalidation(&mut st.invalidated, s, owner, (!implicit).then_some(span), guard);
+            let writer = *guard_writer.get_or_insert_with(|| self.guard_writer(sc, st, writer, owner));
+            let reported = self.view_writer(sc, st, writer, owners);
+            record_invalidation(&mut st.invalidated, s, owner, (!implicit).then_some(span), reported);
         }
     }
 

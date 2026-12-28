@@ -1,11 +1,20 @@
 //! Resolve close paths at the binding site so a later shadow cannot retarget a `with`.
-use super::{collect::Checker, fx::NO_TY, safety_alias::Writer, safety_state::*, *};
+use super::{collect::Checker, fx::{FxSet, NO_TY}, safety_alias::Writer, safety_state::*, *};
 
 #[derive(Clone)]
 pub(super) struct BoundPlace {
     pub vid: VarId,
     pub path: String,
     dynamic: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum GuardWriter { None, Direct(VarId), Projected(VarId) }
+
+// Name the lock only when its recorded source is unambiguous.
+fn lock_source(st: &State, guard: VarId) -> Option<VarId> {
+    let roots = st.borrows.get(&guard)?;
+    (roots.len() == 1).then(|| roots.iter().next().copied()).flatten()
 }
 
 impl Checker<'_> {
@@ -60,13 +69,51 @@ impl Checker<'_> {
             .is_some_and(|(m, n, _)| n == "LockGuard" && super::lambda::is_par_mod(self.mod_meta(), *m))
     }
 
-    // A guard write reaches both the guard and its lock. Only a view through
-    // this guard should name it. Direct lock borrows keep the lock as writer.
-    pub(super) fn view_guard(&self, sc: &SCtx, st: &State, writer: Option<Writer>, view: VarId, owner: VarId) -> Option<VarId> {
-        let Writer::Local(v, guard) = writer? else { return None };
-        let g = guard.unwrap_or(v);
-        if !self.is_lock_guard(sc.var_ty(g)) || !st.borrows.get(&view)?.contains(&g) { return None; }
-        (g == owner || st.borrows.get(&g).is_some_and(|roots| roots.contains(&owner))).then_some(g)
+    // Look for guard paths once per invalidation, and only when a view is affected.
+    pub(super) fn guard_writer(&self, sc: &SCtx, st: &State, writer: Option<Writer>, owner: VarId) -> GuardWriter {
+        let Some(Writer::Local(v, guard)) = writer else { return GuardWriter::None };
+        let direct = guard.unwrap_or(v);
+        if self.is_lock_guard(sc.var_ty(direct)) {
+            if st.borrows.get(&direct).is_some_and(|xs| xs.contains(&owner)) {
+                return GuardWriter::Direct(direct);
+            }
+        } else if guard.is_none() && st.borrows.get(&v).is_some_and(|roots| roots.iter().any(|&g| {
+            !st.inherited.contains(&(v, g)) && self.is_lock_guard(sc.var_ty(g))
+        })) {
+            return GuardWriter::Projected(v);
+        }
+        GuardWriter::None
+    }
+
+    // Inspect the writer and view together so the reported name is independent
+    // of which overlapping borrow root caused this invalidation.
+    pub(super) fn view_writer(
+        &self, sc: &SCtx, st: &State, writer: GuardWriter, view: &FxSet<VarId>,
+    ) -> Option<VarId> {
+        let v = match writer {
+            GuardWriter::None => return None,
+            GuardWriter::Direct(g) => return view.contains(&g).then_some(g),
+            GuardWriter::Projected(v) => v,
+        };
+        let origins = st.borrows.get(&v)?;
+        let protects = |g| st.borrows.get(&g);
+        let relevant = origins.iter().copied().filter(|&g| {
+            !st.inherited.contains(&(v, g)) && self.is_lock_guard(sc.var_ty(g))
+                && (view.contains(&g) || protects(g).is_some_and(|roots| !roots.is_disjoint(view)))
+        });
+        let mut guards = relevant.clone();
+        let first = guards.next()?;
+        if origins.iter().any(|r| view.contains(r) && !relevant.clone().any(|g| {
+            g == *r || protects(g).is_some_and(|roots| roots.contains(r))
+        })) {
+            return Some(v);
+        }
+        let Some(second) = guards.next() else {
+            return Some(if view.contains(&first) { first } else { lock_source(st, first).unwrap_or(v) });
+        };
+        let base = lock_source(st, first).filter(|&root| lock_source(st, second) == Some(root)
+            && guards.all(|g| lock_source(st, g) == Some(root)));
+        Some(base.unwrap_or(v))
     }
 
     pub(super) fn stale_use_msg(&self, sc: &SCtx, reported: VarId, name: &str) -> String {

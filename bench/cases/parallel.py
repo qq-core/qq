@@ -1,5 +1,6 @@
 """Check Send and Sync at std/par call sites and model sequential handle lifetimes."""
 from . import ALL_RT_INTERP_PROFILES, Case
+from .guard_diagnostics import CASES as GUARD_CASES
 from .parallel_sync import CASES as SYNC_CASES, _BOUND, _CELL, _check
 
 
@@ -331,6 +332,7 @@ append(sl *par.SharedLock<vec.Vec<uint>>) uses alloc sync panic:
     _check("guard_transfer", """f(s par.SharedLock<uint>) uses alloc sync panic:
  g=s.lock()
  _=par.go_void(|x| { _=x.get() },g) !thread: return""", "err:E134"),
+    *GUARD_CASES,
     *SYNC_CASES,
 ]
 

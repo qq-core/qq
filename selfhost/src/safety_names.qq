@@ -111,16 +111,65 @@ pkg is_lock_guard(sm *Sema,ty uint) bool:
 _guard(sc *SCtx,g uint) bool:
  g<sc.var_ty.len && sc.var_ty[g]!=0 && is_lock_guard(sc.sm,sc.var_ty[g]-1)
 
-// Only name a guard if the view borrows it and the write came through it.
-// A direct borrow of the lock has no such edge.
-pkg view_writer(sc *SCtx,st *State,e BEdge,g uint) uint:
- if g==e.own || !_guard(sc,g): return e.own
- through=false; root=false
+_borrows(st const *State,src,owner uint) bool:
  for b in st.borrows:
-  if b.src==e.src && b.own==g: through=true
-  if b.src==g && b.own==e.own: root=true
-  if through && root: return g
- e.own
+  if b.src==src&&b.own==owner: return true
+ false
+
+// Name the lock only when its recorded source is unambiguous.
+_lock_source(st const *State,guard uint) uint:
+ root=NO
+ for b in st.borrows:
+  if b.src!=guard: continue
+  if root!=NO: return NO
+  root=b.own
+ root
+
+_guard_edge(sc *SCtx,b BEdge,writer uint) bool:
+ b.src==writer&&!b.inherited&&_guard(sc,b.own)
+
+pkg struct GuardWriter: direct,projected uint
+
+pkg guard_writer(sc *SCtx,st const *State,writer,guard,owner uint) GuardWriter:
+ direct=if guard==NO: writer else: guard
+ if _guard(sc,direct):
+  return GuardWriter{if _borrows(st,direct,owner): direct else: NO,NO}
+ if guard==NO&&writer<st.flags.len&&(st.flags[writer]&FL_EDGED)!=0:
+  for b in st.borrows:
+   if _guard_edge(sc,b,writer): return GuardWriter{NO writer}
+ GuardWriter{NO NO}
+
+_relevant(st const *State,guard,view uint) bool:
+ if _borrows(st,view,guard): return true
+ for b in st.borrows:
+  if b.src==guard&&_borrows(st,view,b.own): return true
+ false
+
+// Inspect the writer and view together so the reported name is independent
+// of which overlapping borrow root caused this invalidation.
+pkg view_writer(sc *SCtx,st const *State,e BEdge,names GuardWriter) uint:
+ if names.direct!=NO&&_borrows(st,e.src,names.direct): return names.direct
+ writer=names.projected
+ if writer==NO: return e.own
+ first=NO;base=NO;multiple=false
+ for b in st.borrows:
+  if !_guard_edge(sc,b,writer)||!_relevant(st,b.own,e.src): continue
+  if first==NO: first=b.own
+  else:
+   if !multiple: base=_lock_source(st,first)
+   multiple=true
+   if base!=NO&&base!=_lock_source(st,b.own): base=NO
+ if first==NO: return e.own
+ for b in st.borrows:
+  if b.src!=writer||!_borrows(st,e.src,b.own): continue
+  covered=false
+  for r in st.borrows:
+   if _guard_edge(sc,r,writer)&&(b.own==r.own||_borrows(st,r.own,b.own)) {covered=true;break}
+  if !covered: return writer
+ if multiple: return if base!=NO: base else: writer
+ if _borrows(st,e.src,first): return first
+ root=_lock_source(st,first)
+ if root!=NO: root else: writer
 
 pkg stale_use_msg(sc *SCtx,reported uint,name str) str uses alloc mem:
  msg=invalidation_msg(sc,reported,name)
