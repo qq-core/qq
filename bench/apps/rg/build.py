@@ -8,7 +8,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-sys.path.insert(0, str(ROOT / "bench"))
+BENCH = str(ROOT / "bench")
+if BENCH not in sys.path:
+    sys.path.append(BENCH)
 from apps.flagship import (APPS, build_qq, cargo_release, compile_one, digest, go_release_env, source_revision,
                            source_sizes, source_snapshot)
 from measure import require_tools, run
