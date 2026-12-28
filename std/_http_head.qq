@@ -31,12 +31,12 @@ pkg check_extra_hdrs(eh str,mode,body_len uint,want_len bool,
  while i < eh.len:
   hcnt++
   if hcnt > MAX_FIELDS: return 0
-  h=field(eh,eh.len,&i) else return 0
+  let h=field(eh,eh.len,&i) else: return 0
   if !(h.name_len in 4,7,10,14,17): continue
   nm=eh[h.name_off..h.name_off+h.name_len];vl=eh[h.val_off..h.val_off+h.val_len]
   if nm.len==14&&str.eq_ignore_ascii(nm,"content-length"):
    if mode!=2||(fl & 16)!=0: return 0
-   cv=http_wire.decimal(vl) else return 0
+   let cv=http_wire.decimal(vl) else: return 0
    if cv!=body_len: return 0
    fl|=16
   elif nm.len==10&&str.eq_ignore_ascii(nm,"connection"):
@@ -103,7 +103,7 @@ pkg unfold_response(raw *str.Buf,end uint) uint:
  tab=str.find(s[..lim],"\r\n\t") ??end
  first=if space < tab: space else: tab
  if first==end: return end
- status=str.find(s[..first+2],"\r\n") else return end
+ let status=str.find(s[..first+2],"\r\n") else: return end
  if status==first: return end
  _compact_response(raw,end,first)
 
