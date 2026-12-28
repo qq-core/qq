@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import run
+from test_qq_receipt import elf_header
 
 class ReportTest(unittest.TestCase):
     def setUp(self):
@@ -38,21 +39,22 @@ class ReportTest(unittest.TestCase):
         stripped.mkdir()
         for name in run.BIN_NAMES:
             binary = work / "bin" / name
-            binary.write_text(name)
+            binary.write_bytes(elf_header(62) if name == "qq" else name.encode())
             copy = stripped / name
             copy.write_text(name.upper())
             binaries[name] = dict(sha256=run.digest(binary), runtime_libraries={}, build_ns=1,
                                   stripped_sha256=run.digest(copy), stripped_bytes=copy.stat().st_size)
         self.build_receipt = work / "qq.json"
         proof = dict(schema=1, compiler="test", target="native", release=True, source_sha256="0" * 64,
-                     artifact_sha256=binaries["qq"]["sha256"], artifact_bytes=2,
+                     artifact_sha256=binaries["qq"]["sha256"], artifact_bytes=(work / "bin/qq").stat().st_size,
                      bounds_proved=1, bounds_retained=2, reachable_trust_count=8, reachable_extern_count=0,
                      backend_verified=False, verified_functions=0, verified_instructions=0,
                      verified_branches=0, verified_syscalls=0, verified_indirect_calls=0)
         self.build_receipt.write_text(json.dumps(proof))
         command = ["$QQ_BIN", "build", "--release", "$REPO/bench/apps/hash/hash.qq",
                    "--receipt", "$WORK/qq.json", "-o", "$WORK/bin/qq"]
-        binaries["qq"].update(command=shlex.join(command), bytes=2, receipt_sha256=run.digest(self.build_receipt))
+        binaries["qq"].update(command=shlex.join(command), bytes=proof["artifact_bytes"],
+                              receipt_sha256=run.digest(self.build_receipt))
         go = ["$GOROOT/bin/go", "build", "-p", "2", "-trimpath", "-o", "$WORK/bin/go", "$REPO/bench/apps/hash/hash.go"]
         binaries["go"].update(command=shlex.join(go), go_environment=dict(
             GOENV="off", GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local", GOROOT="$GOROOT"))

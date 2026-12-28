@@ -43,23 +43,45 @@ class QqReceiptTest(unittest.TestCase):
         verify(self.build, self.manifest)
         verify_qq_receipt(self.build, self.manifest)
 
-    def save_direct(self, machine):
+    def save_elf(self, machine, target="x86_64-linux"):
         unstripped = self.build / "qq.unstripped"
         image = bytearray(64)
         image[:7] = b"\x7fELF\x02\x01\x01"
         image[18:20] = machine.to_bytes(2, "little")
         unstripped.write_bytes(image)
-        self.proof.update(target="x86_64-linux", artifact_bytes=len(image), artifact_sha256=digest(unstripped))
+        self.proof.update(target=target, artifact_bytes=len(image), artifact_sha256=digest(unstripped))
         self.save_receipt()
 
     def test_direct_receipt_replays_on_another_architecture(self):
         self.row["build_host"] = {"os": "Linux", "machine": "x86_64"}
-        self.save_direct(62)
+        self.save_elf(62)
         with patch("platform.system", return_value="Linux"), patch("platform.machine", return_value="aarch64"):
             verify(self.build, self.manifest)
             verify_qq_receipt(self.build, self.manifest)
             with self.assertRaisesRegex(ValueError, "differs from the measurement host"):
                 verify(self.build, self.manifest, live=True)
+
+    def test_native_receipt_agrees_with_the_saved_host_and_executable(self):
+        self.save_elf(62, target="native")
+        self.row["build_host"] = {"os": "Linux", "machine": "x86_64"}
+        with patch("platform.system", return_value="Linux"), patch("platform.machine", return_value="aarch64"):
+            for check in (verify, verify_qq_receipt):
+                check(self.build, self.manifest)
+            self.row["build_host"]["machine"] = "aarch64"
+            for check in (verify, verify_qq_receipt):
+                with self.subTest(reader=check.__name__):
+                    with self.assertRaisesRegex(ValueError, "wrong artifact format or CPU for aarch64-linux"):
+                        check(self.build, self.manifest)
+
+    def test_native_receipt_rejects_unsupported_recorded_hosts(self):
+        self.save_elf(62, target="native")
+        for system, machine in (("linux", "aarch64"), ("FakeOS", "FakeCPU"), ("Linux", "riscv64"),
+                                ("Darwin", "x86_64"), ("Windows", "AMD64")):
+            self.row["build_host"] = {"os": system, "machine": machine}
+            for check in (verify, verify_qq_receipt):
+                with self.subTest(system=system, machine=machine, reader=check.__name__):
+                    with self.assertRaisesRegex(ValueError, "unsupported recorded native build host"):
+                        check(self.build, self.manifest)
 
     def test_direct_receipt_agrees_with_the_saved_host_and_executable(self):
         cases = ((None, 62, "missing or invalid qq build host"),
@@ -68,7 +90,7 @@ class QqReceiptTest(unittest.TestCase):
         for host, machine, error in cases:
             if host is not None:
                 self.row["build_host"] = {"os": "Linux", "machine": host}
-            self.save_direct(machine)
+            self.save_elf(machine)
             for check in (verify, verify_qq_receipt):
                 with self.subTest(host=host, machine=machine, reader=check.__name__):
                     with self.assertRaisesRegex(ValueError, error):

@@ -27,7 +27,11 @@ def check_release_receipt(proof, artifact, *, host=None, verified=False):
     check_receipt_schema(proof, artifact, target, verified)
     if proof["release"] is not True:
         raise ValueError("expected a qq release receipt")
-    if target != "native":
-        with artifact.open("rb") as image:
-            if not matches_target(image.read(64), target):
-                raise ValueError(f"wrong artifact format or CPU for {target}")
+    if target == "native" and host is None:
+        return  # Older native receipts did not record a build host.
+    image_target = direct if target == "native" else target
+    if image_target is None:
+        raise ValueError(f"unsupported recorded native build host {system} {machine}")
+    with artifact.open("rb") as image:
+        if not matches_target(image.read(64), image_target):
+            raise ValueError(f"wrong artifact format or CPU for {image_target}")

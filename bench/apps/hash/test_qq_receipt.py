@@ -44,13 +44,21 @@ class HashReleaseReceiptTest(unittest.TestCase):
         self.program.update(sha256=expected, bytes=len(image), receipt_sha256=digest(path))
 
     def test_native_and_direct_release_receipts(self):
-        cases = (("x86_64", "native", elf_header(62)), ("x86_64", "x86_64-linux", elf_header(62)),
-                 ("aarch64", "aarch64-linux", elf_header(183)))
+        cases = (("AMD64", "native", elf_header(62)), ("arm64", "native", elf_header(183)),
+                 ("x86_64", "x86_64-linux", elf_header(62)), ("aarch64", "aarch64-linux", elf_header(183)))
         with patch("platform.system", return_value="Darwin"), patch("platform.machine", return_value="arm64"):
             for machine, target, image in cases:
                 with self.subTest(target=target):
                     self.host["machine"] = machine
                     self.save(target, image)
+                    verify_qq_build(self.work, self.info)
+
+    def test_native_receipt_rejects_unsupported_recorded_hosts(self):
+        self.save("native", b"not an executable")
+        for system, machine in (("Linux", "riscv64"), ("Windows", "AMD64")):
+            self.host.update(os=system, machine=machine)
+            with self.subTest(system=system, machine=machine):
+                with self.assertRaisesRegex(ValueError, "unsupported recorded native build host"):
                     verify_qq_build(self.work, self.info)
 
     def test_rechecks_actual_image_and_build_receipt(self):
