@@ -52,6 +52,27 @@ run():
     yield "storage_sibling", group + " b.slot.close()\n", cleanup
     yield "storage_parent", group + " b.child.p.close()\n", [("E123", 10, 2), *cleanup]
 
+    # A deep replacement must distinguish the closed field from a live sibling.
+    types = """struct Item: n uint
+Item.close(): n=0
+struct Leaf: first,other Item
+struct Wrap<T>: inner T
+"""
+    for depth in (7, 8):
+        wrappers = depth - 1
+        ty = "Wrap<" * wrappers + "Leaf" + ">" * wrappers
+        place = "b" + ".inner" * wrappers
+        close = f" {place}.first.close()\n"
+        read = f" {place}.first.n\n"
+        replace = f"{place}.first=Item{{}}\n"
+        head = types + f"run(b *{ty}) uint:\n" + close
+        yield f"deep_replace_{depth}", head + " " + replace + read, []
+        yield f"deep_sibling_{depth}", head + f" {place}.other=Item{{}}\n" + read, [("E123", 7, 2), ("E123", 8, 2)]
+        if depth == 8:
+            branch = types + f"run(b *{ty},choose bool) uint:\n" + close + " if choose: " + replace
+            yield "deep_join_one", branch + read, [("E123", 8, 2)]
+            yield "deep_join_both", branch + " else: " + replace + read, []
+
     # A concrete field beyond bit 63 still participates in a summarized cleanup or write.
     pad = padding(256)
     watch = f"import std/vec\nstruct Watch: {pad} uint, p *vec.Vec<uint>\n"

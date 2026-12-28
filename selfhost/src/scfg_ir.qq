@@ -164,13 +164,27 @@ pkg key_is_local_or_temp(k uint) bool: key_root_kind(k) in SC_ROOT_LOCAL,SC_ROOT
 // Bit 52 marks uncertainty independently of the encoded field indices.
 const _FIELD_DIGITS=0x0fffffff
 const _SUFFIX_FIELD=1 <<29
+// Four wide fields exhaust the payload. Tag five can encode an exact path
+// with more small indices using a leading sentinel and Elias gamma codes.
+const _DEEP_PATH=5 * _SUFFIX_FIELD
+// The storage reader can recover up to eight field steps.
+const _DEEP_FIELD_LIMIT=8
 const _SATURATED_PATH=0xffffffff <<24
 
 pkg saturated_path(key uint) bool: (key & _SATURATED_PATH)==_SATURATED_PATH
 pkg key_field_tag(k uint) uint: (k>>24) & 0xefffffff
 
+_deep_path(tag uint) bool: (tag & ~_FIELD_DIGITS)==_DEEP_PATH
+_deep_parent(bits uint) uint: bits>>(2*ctz(bits)+1)
+
 pkg parent_tag(tag uint) uint:
+ // A saturated path has no exact parent.
+ if tag>(_DEEP_PATH|_FIELD_DIGITS): return 0
  if tag<_SUFFIX_FIELD: return (tag - 1)/31
+ if _deep_path(tag):
+  bits=_deep_parent(tag & _FIELD_DIGITS)
+  if compact=_compact_tag(bits): return compact
+  return _DEEP_PATH|bits
  digits=tag & _FIELD_DIGITS
  while (digits & 64)!=0: digits>>=7
  ((tag & ~_FIELD_DIGITS) - _SUFFIX_FIELD)|(digits>>7)
@@ -178,6 +192,9 @@ pkg parent_tag(tag uint) uint:
 pkg last_field(tag uint) uint:
  if tag<_SUFFIX_FIELD: return (tag - 1)%31
  digits=tag & _FIELD_DIGITS
+ if _deep_path(tag):
+  zeros=ctz(digits);top=1 <<zeros
+  return top+((digits>>(zeros+1)) & (top - 1)) - 1
  field=digits & 63
  while (digits & 64)!=0:
   digits>>=7
@@ -204,23 +221,49 @@ pkg keys_overlap(a, b uint) bool:
  while child>parent: child=parent_tag(child)
  child==parent
 
-pkg compose_field_key(base, fidx uint) uint:
- if base==NO: return NO
- tag=key_field_tag(base);root=key_root_only(base);wild=base & (1<<52)
- next=0
+_compact_field(tag,fidx uint) ?uint:
  if tag<_SUFFIX_FIELD&&fidx<31:
   next=tag*31+fidx+1
-  if next>_FIELD_DIGITS: return root|_SATURATED_PATH
- else:
-  digits=tag & _FIELD_DIGITS
-  rest=fidx;more=0
-  while true:
-   if digits>(_FIELD_DIGITS>>7): return root|_SATURATED_PATH
-   digits=(digits<<7)|(rest & 63)|more
-   rest>>=6
-   if rest==0: break
-   more=64
-  next=((tag & ~_FIELD_DIGITS)+_SUFFIX_FIELD)|digits
+  return if next<=_FIELD_DIGITS: next else: none
+ digits=tag & _FIELD_DIGITS
+ rest=fidx;more=0
+ while true:
+  if digits>(_FIELD_DIGITS>>7): return none
+  digits=(digits<<7)|(rest & 63)|more
+  rest>>=6
+  if rest==0: return ((tag & ~_FIELD_DIGITS)+_SUFFIX_FIELD)|digits
+  more=64
+
+_compact_tag(bits uint) ?uint:
+ if bits==1: return 0
+ parent=_compact_tag(_deep_parent(bits)) else return none
+ _compact_field(parent,last_field(_DEEP_PATH|bits))
+
+_extend_field(tag,fidx uint) ?uint:
+ bits=0;used=0
+ while true:
+  if fidx>=_FIELD_DIGITS: return none
+  value=fidx+1;zeros=63-clz(value);width=2*zeros+1
+  if used+width>=28: return none
+  top=1 <<zeros
+  bits|=(((value - top)<<(zeros+1))|top)<<used
+  used+=width
+  if _deep_path(tag):
+   prefix=tag & _FIELD_DIGITS
+   remaining=prefix
+   for _..(_DEEP_FIELD_LIMIT - 1):
+    if remaining==1: break
+    remaining=_deep_parent(remaining)
+   return if remaining==1&&prefix<=(_FIELD_DIGITS>>used): _DEEP_PATH|(prefix<<used)|bits else: none
+  if tag==0: return _DEEP_PATH|(1 <<used)|bits
+  fidx=last_field(tag);tag=parent_tag(tag)
+
+pkg compose_field_key(base,fidx uint) uint:
+ if base==NO||saturated_path(base): return base
+ tag=key_field_tag(base);root=key_root_only(base);wild=base & (1<<52)
+ if tag<_DEEP_PATH:
+  if compact=_compact_field(tag,fidx): return root|wild|(compact<<24)
+ next=_extend_field(tag,fidx) else return root|_SATURATED_PATH
  root|wild|(next<<24)
 
 /// Map a dependency place `place` from `src` (whole root or nested field) onto `dst`.
@@ -235,9 +278,10 @@ pkg copy_dep_place(place, dst, src uint) uint:
   return dro | (place & 0x00ffffff00000000) | (place & 0x00000000ff000000) | (dst & (1 << 52))
  if ((place | src) & (1 << 52))!=0: return dst | (1 << 52)
  pt=key_field_tag(place)
- sfx uint[8]; slen=0
+ // Keep the same suffix-copy bound as Stage 0.
+ sfx uint[6];slen=0
  while pt>st0:
-  if slen==8: return dst | (1 << 52)
+  if slen==6: return dst|(1 <<52)
   sfx[slen]=last_field(pt)
   pt=parent_tag(pt)
   slen++

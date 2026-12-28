@@ -66,13 +66,27 @@ pub fn slot_bit(slot: usize) -> u64 { 1u64 << slot.min(63) }
 // Bit 52 marks uncertainty independently of the encoded field indices.
 const FIELD_DIGITS: u64 = 0x0fff_ffff;
 const SUFFIX_FIELD: u64 = 1 << 29;
+// Four wide fields exhaust the payload. Tag five can encode an exact path
+// with more small indices using a leading sentinel and Elias gamma codes.
+const DEEP_PATH: u64 = 5 * SUFFIX_FIELD;
+// The Selfhost storage reader can recover up to eight field steps.
+const DEEP_FIELD_LIMIT: usize = 8;
 const SATURATED_PATH: u64 = 0xffff_ffff << 24;
 
 pub(super) fn saturated_path(key: u64) -> bool { key & SATURATED_PATH == SATURATED_PATH }
 pub(super) fn field_tag(key: u64) -> u64 { (key >> 24) & 0xefff_ffff }
 
+fn deep_path(tag: u64) -> bool { tag & !FIELD_DIGITS == DEEP_PATH }
+fn deep_parent(bits: u64) -> u64 { bits >> (2 * bits.trailing_zeros() + 1) }
+
 pub(super) fn parent_tag(tag: u64) -> u64 {
+    // A saturated path has no exact parent.
+    if tag > (DEEP_PATH | FIELD_DIGITS) { return 0; }
     if tag < SUFFIX_FIELD { return (tag - 1) / 31; }
+    if deep_path(tag) {
+        let bits = deep_parent(tag & FIELD_DIGITS);
+        return compact_tag(bits).unwrap_or(DEEP_PATH | bits);
+    }
     let mut digits = tag & FIELD_DIGITS;
     while digits & 64 != 0 { digits >>= 7; }
     ((tag & !FIELD_DIGITS) - SUFFIX_FIELD) | (digits >> 7)
@@ -81,6 +95,11 @@ pub(super) fn parent_tag(tag: u64) -> u64 {
 pub(super) fn last_field(tag: u64) -> u64 {
     if tag < SUFFIX_FIELD { return (tag - 1) % 31; }
     let mut digits = tag & FIELD_DIGITS;
+    if deep_path(tag) {
+        let zeros = digits.trailing_zeros();
+        let top = 1 << zeros;
+        return top + ((digits >> (zeros + 1)) & (top - 1)) - 1;
+    }
     let mut field = digits & 63;
     while digits & 64 != 0 {
         digits >>= 7;
@@ -100,29 +119,90 @@ pub(super) fn first_field_bit(key: u64) -> u64 {
     }
 }
 
+fn compact_field(tag: u64, field: u64) -> Option<u64> {
+    if tag < SUFFIX_FIELD && field < 31 {
+        let next = tag * 31 + field + 1;
+        return (next <= FIELD_DIGITS).then_some(next);
+    }
+    let mut digits = tag & FIELD_DIGITS;
+    let mut rest = field;
+    let mut more = 0;
+    loop {
+        if digits > FIELD_DIGITS >> 7 { return None; }
+        digits = (digits << 7) | (rest & 63) | more;
+        rest >>= 6;
+        if rest == 0 { return Some(((tag & !FIELD_DIGITS) + SUFFIX_FIELD) | digits); }
+        more = 64;
+    }
+}
+
+fn compact_tag(bits: u64) -> Option<u64> {
+    if bits == 1 { return Some(0); }
+    compact_field(compact_tag(deep_parent(bits))?, last_field(DEEP_PATH | bits))
+}
+
+fn extend_field(mut tag: u64, mut field: u64) -> Option<u64> {
+    let (mut bits, mut used) = (0, 0);
+    loop {
+        if field >= FIELD_DIGITS { return None; }
+        let value = field + 1;
+        let zeros = value.ilog2();
+        let width = 2 * zeros + 1;
+        if used + width >= 28 { return None; }
+        let top = 1 << zeros;
+        bits |= (((value - top) << (zeros + 1)) | top) << used;
+        used += width;
+        if deep_path(tag) {
+            let prefix = tag & FIELD_DIGITS;
+            let mut remaining = prefix;
+            for _ in 1..DEEP_FIELD_LIMIT {
+                if remaining == 1 { break; }
+                remaining = deep_parent(remaining);
+            }
+            return (remaining == 1 && prefix <= FIELD_DIGITS >> used)
+                .then_some(DEEP_PATH | (prefix << used) | bits);
+        }
+        if tag == 0 { return Some(DEEP_PATH | (1 << used) | bits); }
+        field = last_field(tag);
+        tag = parent_tag(tag);
+    }
+}
+
 pub(super) fn compose_field(base: u64, field: u64) -> u64 {
-    if base == u64::MAX { return base; }
+    if saturated_path(base) { return base; }
     let tag = field_tag(base);
     let root = base & !SATURATED_PATH;
     let wild = base & (1 << 52);
-    let next = if tag < SUFFIX_FIELD && field < 31 {
-        let next = tag * 31 + field + 1;
-        if next > FIELD_DIGITS { return root | SATURATED_PATH; }
-        next
+    let next = if tag < DEEP_PATH {
+        compact_field(tag, field).or_else(|| extend_field(tag, field))
     } else {
-        let mut digits = tag & FIELD_DIGITS;
-        let mut rest = field;
-        let mut more = 0;
-        loop {
-            if digits > FIELD_DIGITS >> 7 { return root | SATURATED_PATH; }
-            digits = (digits << 7) | (rest & 63) | more;
-            rest >>= 6;
-            if rest == 0 { break; }
-            more = 64;
-        }
-        ((tag & !FIELD_DIGITS) + SUFFIX_FIELD) | digits
+        extend_field(tag, field)
     };
-    root | wild | (next << 24)
+    next.map_or(root | SATURATED_PATH, |tag| root | wild | (tag << 24))
+}
+
+#[cfg(test)]
+#[test]
+fn extended_paths_recover_compact_and_extended_parents() {
+    let root = (SC_ROOT_LOCAL as u64) << 56 | 17;
+    for fields in [&[0; 8][..], &[63, 0, 0, 0, 0], &[0, 1, 0, 2, 0, 1, 0, 3]] {
+        let mut key = root;
+        for &field in fields {
+            let next = compose_field(key, field);
+            let tag = field_tag(next);
+            assert!(!saturated_path(next) && tag > field_tag(key));
+            assert_eq!(parent_tag(tag), field_tag(key));
+            assert_eq!(last_field(tag), field);
+            assert_eq!(first_field_bit(next), slot_bit(fields[0] as usize));
+            key = next;
+        }
+        assert!(deep_path(field_tag(key)));
+    }
+    let limit = (0..DEEP_FIELD_LIMIT).fold(root, |key, _| compose_field(key, 0));
+    let saturated = compose_field(limit, 0);
+    assert!(saturated_path(saturated));
+    assert_eq!(parent_tag(field_tag(saturated)), 0);
+    assert_eq!(compose_field(saturated, 0), saturated);
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
