@@ -136,3 +136,9 @@ test "Thumb stack state protects the saved link including partial stores":
  release=clobber.path.step(ThumbOp{kind=TH_NEXT arg=-12})
  assert(release.err==""&&release.path.saved==0)
  assert(release.path.step(ThumbOp{kind=TH_RETURN}).err=="Thumb return has no known entry link")
+
+test "Thumb verifies Clang stack aggregate transfers without writeback":
+ use image=_image([0xb084,0xe88d,0x000f,0xe89d,0x000f,0xb004,0x4770])
+ use budget=StackBudget{limit=16}
+ result=verify_raw(image.as_str(),image.len,&budget)
+ assert(result.ok&&budget.peak==16)

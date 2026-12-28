@@ -26,6 +26,7 @@ _next_lr() ThumbOp: ThumbOp{kind=TH_NEXT lr_write=true}
 _sign(n,bits uint) int {s=1 <<(bits - 1);((n^s) as int) - (s as int)}
 _gpr(n uint) bool: n!=13&&n!=15
 _saved_bytes(regs uint) int: (popcnt(regs)*4) as int
+_lr_lane(regs uint) ?uint: if (regs & 0x4000)!=0: popcnt(regs & 0x3fff) * 4 else: none
 _sp_access(change,off int,n,rt uint,store bool) ThumbOp:
  _step(change,off,n,store,if n==4&&rt==14: 0 else: none,!store&&rt==14)
 
@@ -145,13 +146,13 @@ _load_store(h,k uint) ThumbOp:
 _stack_multiple(h,k uint) ThumbOp:
  if h==0xe92d:
   if popcnt(k)<2||(k & 0xa000)!=0: return ThumbOp{}
-  n=_saved_bytes(k);link=if (k & 0x4000)!=0: popcnt(k & 0x3fff)*4 else: none
+  n=_saved_bytes(k);link=_lr_lane(k)
   return _step(n,-n,n as uint,true,link)
  if h==0xe8bd:
   if popcnt(k)<2||(k & 0x2000)!=0: return ThumbOp{}
   pc=(k & 0x8000)!=0;lr=(k & 0x4000)!=0
   if pc&&lr: return ThumbOp{}
-  n=_saved_bytes(k);link=if pc: popcnt(k & 0x7fff)*4 elif lr: popcnt(k & 0x3fff)*4 else: none
+  n=_saved_bytes(k);link=if pc: popcnt(k & 0x7fff)*4 else: _lr_lane(k)
   return if pc: _return(-n,0,n as uint,link) else: _step(-n,0,n as uint,false,link,lr)
  ThumbOp{}
 
@@ -220,8 +221,11 @@ extended(h,k uint) ThumbOp:
   return if load&&(rt==14||rd==14): _next_lr() else: _next()
  // LDMIA and STMIA without writeback, as used for record copies.
  if (h & 0xfff0) in 0xe880,0xe890:
-  if !_gpr(rn)||popcnt(k)<2||(k & 0xa000)!=0: return ThumbOp{}
-  return if (h & 0x10)!=0&&(k & 0x4000)!=0: _next_lr() else: _next()
+  if rn==15||popcnt(k) < 2||(k & 0xa000)!=0: return ThumbOp{}
+  load=(h & 0x10)!=0
+  writes_lr=load&&(k & 0x4000)!=0
+  if rn==13: return _step(0,0,_saved_bytes(k) as uint,!load,_lr_lane(k),writes_lr)
+  return if writes_lr: _next_lr() else: _next()
  if h==0xe92d||h==0xe8bd: return _stack_multiple(h,k)
  if (h & 0xfe00)==0xf800: return _load_store(h,k)
  ThumbOp{}
