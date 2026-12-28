@@ -15,7 +15,7 @@ from pathlib import Path
 from direct_linux import programs, started
 
 ACCEPT_TERMINAL = "signal_accept_terminal_linux"
-READY_CASES = ("signal_linux", "signal_waiters_linux", "signal_accept_linux", "signal_net_read_deadline_linux")
+READY_CASES = ("signal_linux", "signal_waiters_linux", "signal_accept_linux", "signal_net_read_deadline_linux", "net_udp_signal_linux")
 CASES = (*READY_CASES, ACCEPT_TERMINAL, "signal_sleep_linux")
 
 

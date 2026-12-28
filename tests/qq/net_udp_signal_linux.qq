@@ -1,0 +1,23 @@
+import std/context
+import std/net
+import std/signal
+
+main() int uses alloc io net sync:
+ use s=net.udp_bind("127.0.0.1",0)?
+ addr=s.local_addr()?
+ ctx=context.background()
+ buf byte[1]=['q']
+ if !signal.install(): return 90
+ // Installation alone must not turn an ordinary timeout into an interruption.
+ idle=false
+ _=s.receive_from(buf[..],net.deadline_after(2)?) !deadline {idle=true;net.Datagram{}} !net {return 96}
+ if !idle: return 97
+ puts("READY")
+ interrupted=0
+ _=s.receive_from(buf[..],net.deadline_after(10_000)?) !deadline {return 91} !net {interrupted++;net.Datagram{}}
+ sig=signal.take()
+ if sig==0: return 92
+ // Taking the signal number does not drain the process-wide wake descriptor.
+ _=s.receive_from_context(buf[..],&ctx) !deadline {return 93} !canceled {return 94} !net {interrupted++;net.Datagram{}}
+ if interrupted!=2||buf[0]!='q'||s.local_addr()?!=addr||signal.take()!=0: return 95
+ sig

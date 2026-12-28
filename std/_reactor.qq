@@ -124,13 +124,17 @@ _control(op uint,q int,tmp *uint[1],flags uint,fd int) int uses net:
  assert(op==_OPEN||op==_SET||op==_SIGNAL)
  trust {sys_reactor(op,q,&(*tmp)[0],flags,fd)}
 
+pkg signal_wait_fd() int uses net:
+ scratch uint[1]
+ _control(_SIGNAL,-1,&scratch,0,0)
+
 // If a kernel rejects a descriptor, keep poll semantics for the entire set.
 Queue._sync() uses net io:
  if _reset { _release(); _reset=false }
  if _serial+_groups.len>0x0fff_ffff: _repair()
  scratch uint[1]
  if _signal_fd<0:
-  fd=_control(_SIGNAL,-1,&scratch,0,0)
+  fd=signal_wait_fd()
   if fd>=0: _signal_fd=fd
  if _handle==0&&!_fallback:
   fd=_control(_OPEN,-1,&scratch,0,0)

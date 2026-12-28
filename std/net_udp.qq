@@ -1,5 +1,6 @@
 /// Datagram adapters for std/net. No socket operation retains the caller's storage.
 import std/net
+import std/_reactor as reactor
 import std/context
 import std/_dns_ipv6 as ipv6
 import std/str
@@ -55,6 +56,7 @@ UdpSocket.try_receive_from(buf bytes) Datagram!net|wouldblock uses io net:
   return packet
  fail wouldblock
 /// Send or receive one packet before an absolute monotonic deadline. The default budget is 30 seconds.
+/// An idle wait interrupted by a POSIX shutdown signal returns net and leaves the socket open.
 UdpSocket.send(data const []byte,deadline_ns ?uint=none) uint!net|deadline uses io net: _send(self,data,none,deadline_ns)?
 UdpSocket.send_to(data const []byte,peer UdpAddr,deadline_ns ?uint=none) uint!net|deadline uses io net: _send(self,data,peer,deadline_ns)?
 UdpSocket.receive(buf bytes,deadline_ns ?uint=none) Datagram!net|deadline uses io net {_connected() else net;receive_from(buf,deadline_ns)? }
@@ -194,6 +196,10 @@ _wait(s *UdpSocket,events uint,ms int)!net|deadline uses net:
  ms>0 else deadline
  ready=s.poll_events(events,ms)?
  (ready&(net.POLL_ERR|net.POLL_HUP))==0 else net
+ if ready==0:
+  // A shutdown wake looks like a timeout but stays readable even after signal.take().
+  fd=reactor.signal_wait_fd()
+  if fd>=0: net.poll_one(fd,net.POLL_IN,0)?==0 else net
 
 _send(s *UdpSocket,data const []byte,peer ?UdpAddr,deadline_ns ?uint) uint!net|deadline uses io net:
  end=_budget(deadline_ns)?
