@@ -70,4 +70,5 @@ _work(n uint) uses io alloc:
   }
   const shadow = read('import std/str\n_f(name str,flag bool) uses io alloc:\n if flag:\n  use name=str.buf_from(name)\n  puts(name)\n puts(name)\n', style)
   assert.ok(!shadow.paused && shadow.mixed === (style !== 3), shadow.text)
+  if (style === 3) require('./go-loop-cleanup.test')(read, preview)
 }

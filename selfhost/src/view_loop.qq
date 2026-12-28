@@ -5,6 +5,7 @@ import view_names
 import view_place
 import view_sites
 import view_block
+import view_cleanup
 
 // In a two-name loop the first name is a sequence index or part of the yielded pair.
 _INDEXED=0
@@ -421,7 +422,9 @@ render(use v *View,s Stmt) uses alloc:
   if guard_exit==NO {v.before(exprs[guard].line);v.line(seen)}
   view_block.emit_unless(v,guard);v.line(seen);v.put("continue");v.end_block()
  view_block.emit_invariants(v,s)
- view_block.emit_body(v,s.c,s.d)
+ if lang==GO&&range&&view_cleanup.go_loop_body(v,s.c,s.d):
+  view_block.emit_body(v,s.c,s.d,cleanup_mode=view_cleanup.GO_LOOP+source_names.len)
+ else: view_block.emit_body(v,s.c,s.d)
  names.truncate(mark);v.end_block()
  if guard_exit!=NO:
   v.line(seen);v.put("if ")

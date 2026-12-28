@@ -2,6 +2,11 @@
 import ast.*
 import view_expr.*
 
+// The loop mode records the start of its registrations in source_names.
+FUNCTION=1
+GO_LOOP=2
+_ACTION="qq_cleanup"
+
 struct ScalarResult: callee uint,plain bool
 struct State: stack uint,scalar [4]ScalarResult
 
@@ -190,7 +195,7 @@ _value(use v *View,st Stmt,written bool,held uint=NO) uses alloc:
  if !v.available("len",true)||view_names.type_parameter(v,"len"): v.put("qq.")
  v.expr(st.a);v.put(")")
 
-pkg resource(use v *View,cleanup *State,id,start,count uint,fn_body,written bool) uses alloc:
+pkg resource(use v *View,cleanup *State,id,start,count,mode uint,written bool) uses alloc:
  with tree
  st=stmts[id]
  // Python would overwrite the outer binding. A JS initializer would read an
@@ -236,13 +241,15 @@ pkg resource(use v *View,cleanup *State,id,start,count uint,fn_body,written bool
   if *stack!=NO: v.put(")")
  else:
   if held==NO {view_try.resource(v,st);v.line(seen)}
+  if mode>=GO_LOOP:
+   _register(v,id);_unlinked(v,st.s);v.put(".close");return
   // Go defer lasts until the function returns, even inside a loop.
-  if fn_body: v.put("defer ")
+  if mode==FUNCTION: v.put("defer ")
   else {v.helper("onBlockExit");v.put("func() { ")}
   _unlinked(v,st.s);v.put(".close()")
-  if !fn_body: v.put(" })")
+  if mode!=FUNCTION: v.put(" })")
 
-pkg deferred(use v *View,cleanup *State,id uint,fn_body bool) uses alloc:
+pkg deferred(use v *View,cleanup *State,id,mode uint) uses alloc:
  st=tree.stmts[id];stack=&cleanup.stack
  if lang!=GO: _stack(v,stack,id)
  if lang==PY:
@@ -255,7 +262,78 @@ pkg deferred(use v *View,cleanup *State,id uint,fn_body bool) uses alloc:
   return
  if lang==JS {v.put(source_names[*stack]);v.put(".defer(() =>")}
  else:
-  if fn_body: v.put("defer ") else: v.helper("onBlockExit")
+  if mode>=GO_LOOP: _register(v,id)
+  elif mode==FUNCTION: v.put("defer ")
+  else: v.helper("onBlockExit")
   v.put("func()")
  v.begin();view_block.render(v,st.a,st.b);v.end_block()
- v.put(if lang==GO&&fn_body: "()" else: ")")
+ if mode>=GO_LOOP: return
+ v.put(if lang==GO&&mode==FUNCTION: "()" else: ")")
+
+_register(use v *View,id uint) uses alloc:
+ slot=source_names.len;source_names.push(view_names.generated(v,_ACTION,id))
+ view_scope.synthetic(v,source_names[slot]);v.put(" := ")
+
+// A failing action stops the sequence. Go continues running defers during a panic.
+pkg finish(use v *View,mode uint) uses alloc:
+ start=mode-GO_LOOP
+ if start>=source_names.len: return
+ v.pending_comment()
+ n=source_names.len;others=false
+ for i..n-start:
+  name=source_names[n-1-i]
+  if !str.starts_with(name,_ACTION) {others=true;continue}
+  v.line(seen);view_scope.synthetic(v,name);v.put("()")
+ // These names are local to this loop. Leave other generated names intact.
+ keep=start
+ if others:
+  for i in start..n:
+   name=source_names[i]
+   if str.starts_with(name,_ACTION): continue
+   source_names[keep]=name;keep++
+ source_names.truncate(keep)
+
+_go_loop_resource(use v *View,e Expr) bool:
+ if e.kind!=EK_STRUCT||e.a>=tree.tys.len: return false
+ t=tree.tys[e.a]
+ if t.kind!=TE_NAMED||view_names.type_parameter(v,t.s): return false
+ owner=view_names.record(tree,e.a)
+ if owner.len==0: return false
+ for f in tree.fndecls:
+  if f.recv==owner&&f.name=="close":
+   return f.par_n==0&&f.tp_n==0&&f.rtp_n==0&&!f.fallible&&sigs.is_void_te(tree,f.ret)
+ false
+
+_shadows_namespace(ctx const *Ctx,start,count uint,ns str) bool:
+ with ctx
+ for i..count:
+  st=stmts[ids[start+i]]
+  if (st.kind in SK_DECL,SK_USE)&&st.s==ns: return true
+  if st.kind==SK_ASSIGN&&exprs[st.a].kind==EK_IDENT&&exprs[st.a].s==ns: return true
+  if st.kind==SK_UNPACK: for j..st.b: if strs[st.a+j]==ns: return true
+ false
+
+// Resolve just these buffer constructors through an explicit std import.
+_go_buffer(use v *View,e Expr,start,count uint) bool:
+ if e.kind!=EK_CALL||view_scope.implicit(v): return false
+ callee=tree.exprs[e.a]
+ if callee.kind!=EK_FIELD||!(callee.s in "buf_new","buf_from","buf_with_cap","repeat"): return false
+ ns=tree.exprs[callee.a]
+ if ns.kind!=EK_IDENT||view_names.std_module(v,ns.s,callee.s,explicit_only=true)!="str": return false
+ !_shadows_namespace(tree,start,count,ns.s)
+
+// Only direct registrations may be called at the end of the iteration.
+pkg go_loop_body(use v *View,start,count uint) bool:
+ if count==0: return false
+ with tree
+ first=stmts[ids[start]]
+ if !(first.kind in SK_DEFER,SK_USE)||!view_trust.cleanup_scope(tree,start,count): return false
+ registered=false
+ for i..count:
+  st=stmts[ids[start+i]]
+  if st.kind==SK_DEFER: registered=true
+  elif st.kind==SK_USE&&!view_lit.constant(tree,st.a):
+   e=exprs[st.a]
+   if !_go_loop_resource(v,e)&&!_go_buffer(v,e,start,i): return false
+   registered=true
+ registered

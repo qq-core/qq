@@ -6,15 +6,25 @@ import view_block
 import view_layout
 import view_names
 
-struct _Scope: ctx const *Ctx,in_test,callback bool
+struct _Scope: ctx const *Ctx,in_test,callback,cleanup bool,budget uint
 
 // A callback may return locally. Keep an untyped error or optional exit in qq.
 pkg callback_exits(ctx const *Ctx,e Expr) bool:
  scope=_Scope{ctx callback=true}
  scope.block(e.c,e.d,0)
 
+// Cleanup calls at the end of a Go loop cannot cover early exits.
+pkg cleanup_scope(ctx const *Ctx,start,count uint) bool:
+ scope=_Scope{ctx cleanup=true budget=128}
+ scope.block(start,count,0,direct=true)
+
 _Scope.expr(id uint) bool:
  if id==NO: return true
+ kind=ctx.exprs[id].kind
+ if cleanup:
+  if budget==0||kind in EK_CATCH,EK_LAMBDA,EK_TRUST: return false
+  budget--
+ if kind<=EK_DOTIDENT: return true
  e=ctx.exprs[id]
  // In a test, a missing value fails the test even inside the helper.
  if e.kind==EK_TRY: return in_test&&expr(e.a)
@@ -64,9 +74,15 @@ pkg rows(use v *View,e Expr) (uint,uint):
  if (row==NO&&close==NO)||close<=seen: return (NO,NO)
  (row,close)
 
-_Scope.block(start,count,loops uint) bool:
+_Scope.block(start,count,loops uint,direct bool=false) bool:
  for i..count:
   st=ctx.stmts[ctx.ids[start+i]]
+  if cleanup:
+   if budget==0||st.kind==SK_TRUST||!direct&&(st.kind in SK_DEFER,SK_USE): return false
+   // An ordinary binding can also register a close at scope exit.
+   if st.kind in SK_DECL,SK_UNPACK: return false
+   if st.kind==SK_ASSIGN&&st.b in AO_SET,AO_QQ&&!view_lit.constant(ctx,st.c): return false
+   budget--
   if st.kind==SK_RETURN:
    if !callback||st.a==NO||!view_go.predicate(ctx.exprs[st.a])||!expr(st.a): return false
    continue

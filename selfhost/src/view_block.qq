@@ -85,15 +85,14 @@ emit_invariants(use v *View,s Stmt) uses alloc:
  for i..s.f:
   id=tree.ids[s.e+i];v.before(tree.exprs[id].line);v.line(seen)
   v.put(if lang==PY: "# invariant " else: "// invariant ");v.expr(id)
-emit_body(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO) uses alloc:
- _block(v,start,count,tail,bind,dest)
+emit_body(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,cleanup_mode uint=0) uses alloc:
+ _block(v,start,count,tail,bind,dest,cleanup_mode)
 exits(ctx const *Ctx,start,count uint) bool:
  count>0&&(ctx.stmts[ctx.ids[start+count-1]].kind in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT)
 pkg optional_exit(ctx const *Ctx,e Expr) bool:
  if e.kind!=EK_IF: return false
  b=ctx.ifs[e.a]
  b.bind=="$v"&&exits(ctx,b.eb_s,b.eb_n)
-
 // An optional return type may wrap the payload again. A nested optional
 // still loses one layer when its outer value is present.
 _depth(ctx const *Ctx,id uint) uint:
@@ -343,10 +342,10 @@ _fail(use v *View,tag str):
  v.put(if lang==PY: "raise " else: "throw { tag: \"");v.put(tag)
  if lang==JS: v.put("\" }")
 render(use v *View,start,count uint,tail bool=false) uses alloc:
- if lang!=PY||(globals.len==0&&py_captures.len==0): return _block(v,start,count,tail,fn_body=true)
+ if lang!=PY||(globals.len==0&&py_captures.len==0): return _block(v,start,count,tail,cleanup_mode=view_cleanup.FUNCTION)
  view_layout.flush(v)
  pos=out.len;row=lines.len;mark=py_writes.len;nmark=py_nonlocals.len
- _block(v,start,count,tail,fn_body=true)
+ _block(v,start,count,tail,cleanup_mode=view_cleanup.FUNCTION)
  if py_writes.len>mark||py_nonlocals.len>nmark:
   if !raw: view_py.rebind(v,pos,row,mark,nmark)
   py_writes.truncate(mark);py_nonlocals.truncate(nmark)
@@ -387,7 +386,7 @@ _let_else(use v *View,st Stmt,written bool):
  _block(v,b.eb_s,b.eb_n);v.end_block()
  if !discard: names.push(_binding(v,name,st.b,NO))
 
-_block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,fn_body bool=false,tuple ?_Tuple=none):
+_block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,cleanup_mode uint=0,tuple ?_Tuple=none):
  with tree
  if count==0&&tuple!=none {raw=true;return}
  mark=names.len;scope=view_scope.State{}
@@ -472,10 +471,10 @@ _block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,fn_
   elif k in SK_FOR_RANGE,SK_FOR_ITER,SK_WHILE: view_loop.render(v,st)
   elif k==SK_UNPACK: _unpack(v,st,written)
   elif k==SK_TRUST: _trust(v,st.a,st.b,st.flag,last,dest)
-  elif k==SK_DEFER: view_cleanup.deferred(v,&cleanup,id,fn_body)
+  elif k==SK_DEFER: view_cleanup.deferred(v,&cleanup,id,cleanup_mode)
   elif k==SK_WITH: view_scope.open(v,st.a,i+1==count,&scope)
   elif k==SK_USE:
-   view_cleanup.resource(v,&cleanup,id,start+i+1,count-i-1,fn_body,written)
+   view_cleanup.resource(v,&cleanup,id,start+i+1,count-i-1,cleanup_mode,written)
    names.push(_binding(v,st.s,st.a,view_names.go_vec_element_expr(v,st.a)))
   elif k==SK_GUARD:
    _unless(v,st.a);v.line(seen)
@@ -493,6 +492,7 @@ _block(use v *View,start,count uint,tail bool=false,bind str="",dest uint=NO,fn_
   elif k==SK_BREAK: v.put("break")
   elif k==SK_FAIL: _fail(v,st.s)
   else: raw=true
+ if cleanup_mode>=view_cleanup.GO_LOOP: view_cleanup.finish(v,cleanup_mode)
  if lang==PY&&depth>level: v.end_block()
  while lang==GO&&depth>level: v.end_block()
  names.truncate(mark);view_scope.restore(v,scope)
