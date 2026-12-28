@@ -18,6 +18,19 @@ f():
     ):
         yield "nested_" + name, nested + f" y=2\n see(&x,({expr}))\n", bad
 
+    catch = """copy_value_or_fail(a *uint,b const *uint) uint!same:
+ saved=*a
+ *a=*b
+ if saved==0: fail same
+ saved
+f(s []uint,i,j uint):
+"""
+    call = "_=copy_value_or_fail(&s[i],&s[j]) !same: 0"
+    yield "catch_guarded", catch + f" if i<j: {call}\n", False
+    yield "catch_guarded_after_return", catch + f" if i>=j: return\n {call}\n", False
+    yield "catch_weak_guard", catch + f" if i<=j: {call}\n", (13,)
+    yield "catch_changed_index", catch + f" if i<j:\n  i=j\n  {call}\n", (5,)
+
 
 def output_order():
     row = """struct Row: view str,n uint

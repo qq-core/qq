@@ -1,6 +1,6 @@
 /// Replay dominating scalar guards in the verifier's relational domain.
-import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*
-import verify_rel; import verify_smt.*
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*
+import verify_rel;import verify_smt.*
 
 // A slice excludes its upper endpoint. A point includes it.
 pkg struct Region: root uint,lo,hi ScfgBound,point bool,offset uint
@@ -13,7 +13,7 @@ struct Proof:
 
 Proof._slot(key ScfgBound) uint:
  n=len
- for i..n: if keys[i].is_var==key.is_var && keys[i].val==key.val: return i
+ for i..n: if keys[i].is_var==key.is_var&&keys[i].val==key.val: return i
  if n==8: return NO
  // Local keys and literal values never share an identity.
  if !key.is_var:
@@ -21,7 +21,7 @@ Proof._slot(key ScfgBound) uint:
    if keys[i].is_var: continue
    if keys[i].val<key.val: facts.assume(i,R_LTU,n)
    else: facts.assume(n,R_LTU,i)
- keys[n]=key; len++; n
+ keys[n]=key;len++;n
 
 struct Guard:
  sm *Sema
@@ -37,40 +37,43 @@ Guard._unchanged(key uint) bool:
  true
 
 Guard._cross(op ScfgOp) bool:
+ if op.kind==SC_UNINIT&&op.subkind==0&&op.flags==1&&op.dst==NO&&op.src==NO:
+  // Resetting the state of a temporary leaves source storage unchanged.
+  return op.place<cfg.places.len&&cfg.places[op.place].root_kind==SC_ROOT_TEMP&&cfg.places[op.place].projection_n==0
  if op.dst>=cfg.places.len: return false
  d=cfg.places[op.dst]
  if d.projection_n!=0: return false
  if d.root_kind==SC_ROOT_TEMP: return op.kind in SC_COPY,SC_ASSIGN,SC_BORROW
- if d.root_kind!=SC_ROOT_LOCAL || op.flags!=0 || op.origin_expr>=sm.einfo.len: return false
+ if d.root_kind!=SC_ROOT_LOCAL||op.flags!=0||op.origin_expr>=sm.einfo.len: return false
  if op.kind==SC_COPY:
-  if op.subkind!=0 || op.place!=NO: return false
- elif op.kind!=SC_ASSIGN || op.subkind!=AO_SET || op.place!=op.dst: return false
+  if op.subkind!=0||op.place!=NO: return false
+ elif op.kind!=SC_ASSIGN||op.subkind!=AO_SET||op.place!=op.dst: return false
  ty=sm.einfo[op.origin_expr].ty
- if ty>=sm.tys.len || !(sm.tys[ty].kind in K_BOOL,K_INT,K_FLOAT): return false
+ if ty>=sm.tys.len||!(sm.tys[ty].kind in K_BOOL,K_INT,K_FLOAT): return false
  key=root_key(cfg,op.dst)
  if st.is_addressed(key): return false
  // Earlier guards see the previous value of this local.
  if !_unchanged(key): return true
  if writes_n==8: return false
- writes[writes_n]=key; writes_n++
+ writes[writes_n]=key;writes_n++
  true
 
 Guard._operand(id uint) ?ScfgBound:
- if id>=sm.einfo.len || sm.einfo[id].ty!=T_U64: return none
- e=sm.ctx.exprs[id]; ei=sm.einfo[id]
+ if id>=sm.einfo.len||sm.einfo[id].ty!=T_U64: return none
+ e=sm.ctx.exprs[id];ei=sm.einfo[id]
  if e.kind==EK_INT: return ScfgBound{val=e.ival}
- if e.kind==EK_IDENT && ei.rk==RK_CONST: return ScfgBound{val=ei.r1}
- if e.kind==EK_IDENT && ei.rk==RK_LOCAL:
+ if e.kind==EK_IDENT&&ei.rk==RK_CONST: return ScfgBound{val=ei.r1}
+ if e.kind==EK_IDENT&&ei.rk==RK_LOCAL:
   k=local_root_key(sm,cfg.fn_id,ei.r1)
-  if !st.is_addressed(k) && _unchanged(k): return ScfgBound{val=k is_var=true}
- if e.kind==EK_FIELD && ei.rk==RK_SLICE_LEN && e.a<sm.einfo.len:
+  if !st.is_addressed(k)&&_unchanged(k): return ScfgBound{val=k is_var=true}
+ if e.kind==EK_FIELD&&ei.rk==RK_SLICE_LEN&&e.a<sm.einfo.len:
   b=sm.einfo[e.a]
-  if b.rk==RK_LOCAL && local_root_key(sm,cfg.fn_id,b.r1)==root && _unchanged(root):
+  if b.rk==RK_LOCAL&&local_root_key(sm,cfg.fn_id,b.r1)==root&&_unchanged(root):
    return ScfgBound{val=root is_var=true}
  none
 
 Guard._whole(pid,key uint) bool:
- pid<cfg.places.len && cfg.places[pid].projection_n==0 && root_key(cfg,pid)==key
+ pid<cfg.places.len&&cfg.places[pid].projection_n==0&&root_key(cfg,pid)==key
 
 Guard._stable_limit(key,done,at uint) bool:
  // Both endpoints are captured once. Scan all operations lowered before the
@@ -78,11 +81,11 @@ Guard._stable_limit(key,done,at uint) bool:
  for i in at+1..cfg.ops.len:
   op=cfg.ops[i]
   if op.block==done: break
-  if i-at>256 || op.kind==SC_TRUST || root_key(cfg,op.dst)==key: return false
-  if op.kind==SC_SWAP && (root_key(cfg,op.src)==key || root_key(cfg,op.place)==key): return false
-  if (op.kind in SC_CALL,SC_CLOSE,SC_UNINIT) && _whole(op.place,key): return false
-  if op.kind==SC_BORROW && _whole(op.place,key):
-   if op.subkind==3 || (op.origin_expr<sm.ctx.exprs.len && sm.ctx.exprs[op.origin_expr].kind==EK_ADDROF): return false
+  if i-at>256||op.kind==SC_TRUST||root_key(cfg,op.dst)==key: return false
+  if op.kind==SC_SWAP&&(root_key(cfg,op.src)==key||root_key(cfg,op.place)==key): return false
+  if (op.kind in SC_CALL,SC_CLOSE,SC_UNINIT)&&_whole(op.place,key): return false
+  if op.kind==SC_BORROW&&_whole(op.place,key):
+   if op.subkind==3||(op.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[op.origin_expr].kind==EK_ADDROF): return false
  true
 
 Guard._stable(bound ScfgBound,edge ScfgOp,at uint) bool:
@@ -110,24 +113,24 @@ Guard._pair(a,b uint) bool:
  true
 
 // Require every leaf to be pure, even on the right of a short circuit.
-Guard._assume(p *Proof, id uint, truth bool, depth uint, right bool) bool:
- if depth==0 || id>=sm.ctx.exprs.len: return false
+Guard._assume(p *Proof,id uint,truth bool,depth uint,right bool) bool:
+ if depth==0||id>=sm.ctx.exprs.len: return false
  e=sm.ctx.exprs[id]
  // A local flag contributes no ordering fact and cannot change an index.
  if e.kind==EK_IDENT&&id<sm.einfo.len&&sm.einfo[id].ty==T_BOOL&&sm.einfo[id].rk==RK_LOCAL: return true
- if e.kind==EK_UNARY && e.a==UO_NOT: return _assume(p,e.b,!truth,depth-1,right)
+ if e.kind==EK_UNARY&&e.a==UO_NOT: return _assume(p,e.b,!truth,depth-1,right)
  if e.kind==EK_CHAINED:
-  if e.d>6 || e.b!=e.d+1: return false
+  if e.d>6||e.b!=e.d+1: return false
   if !truth:
-   if e.d!=2 || p.forked: return false
+   if e.d!=2||p.forked: return false
    p.forked=true
   for i..e.d:
-   if !truth && i!=right as uint: continue
+   if !truth&&i!=right as uint: continue
    if !_compare(p,sm.ctx.ids[e.c+i],sm.ctx.ids[e.a+i],sm.ctx.ids[e.a+i+1],truth): return false
   return true
  if e.kind!=EK_BINARY: return false
- if (e.a==BO_LAND && truth) || (e.a==BO_LOR && !truth):
-  return _assume(p,e.b,truth,depth-1,right) && _assume(p,e.c,truth,depth-1,right)
+ if (e.a==BO_LAND&&truth)||(e.a==BO_LOR&&!truth):
+  return _assume(p,e.b,truth,depth-1,right)&&_assume(p,e.c,truth,depth-1,right)
  // Check at most two independent alternatives and require both to be pure.
  if e.a in BO_LAND,BO_LOR:
   if p.forked: return false
@@ -147,60 +150,60 @@ Guard._assume(p *Proof, id uint, truth bool, depth uint, right bool) bool:
 // Cross only a pure guard's own short-circuit joins. Each left edge
 // names the exact expression and the unique entry to the RHS block.
 Guard._start(expr,from,pos,end uint) (uint,uint):
- id=expr; block=from; stop=pos
+ id=expr;block=from;stop=pos
  while id<sm.ctx.exprs.len:
   e=sm.ctx.exprs[id]
-  if e.kind==EK_UNARY && e.a==UO_NOT { id=e.b; continue }
-  if e.kind!=EK_BINARY || !(e.a in BO_LAND,BO_LOR): return (block,stop)
-  if block>=cfg.blocks.len || cfg.blocks[block].incoming!=NO: break
+  if e.kind==EK_UNARY&&e.a==UO_NOT {id=e.b;continue}
+  if e.kind!=EK_BINARY||!(e.a in BO_LAND,BO_LOR): return (block,stop)
+  if block>=cfg.blocks.len||cfg.blocks[block].incoming!=NO: break
   found=false
-  while stop>0 && end-stop<256:
-   stop--; op=cfg.ops[stop]
-   if op.kind!=SC_EXIT || op.subkind!=SC_BRANCH || op.flags!=0 || op.origin_expr!=id: continue
-   if op.target2!=block || op.target==block: continue
-   if op.target>=cfg.blocks.len || cfg.blocks[op.target].incoming!=stop+1: break
-   if op.block>=cfg.blocks.len || cfg.blocks[op.block].terminator_op!=stop: break
-   block=op.block; id=e.b; found=true; break
+  while stop>0&&end-stop<256:
+   stop--;op=cfg.ops[stop]
+   if op.kind!=SC_EXIT||op.subkind!=SC_BRANCH||op.flags!=0||op.origin_expr!=id: continue
+   if op.target2!=block||op.target==block: continue
+   if op.target>=cfg.blocks.len||cfg.blocks[op.target].incoming!=stop+1: break
+   if op.block>=cfg.blocks.len||cfg.blocks[op.block].terminator_op!=stop: break
+   block=op.block;id=e.b;found=true;break
   if !found: break
  (NO,0)
 
-Guard._compare(p *Proof, cmp, lhs, rhs uint, truth bool) bool:
+Guard._compare(p *Proof,cmp,lhs,rhs uint,truth bool) bool:
  if !is_cmp(cmp): return false
  x=_operand(lhs) else return false
  y=_operand(rhs) else return false
- a=p._slot(x); b=p._slot(y)
- if a==NO || b==NO: return false
+ a=p._slot(x);b=p._slot(y)
+ if a==NO||b==NO: return false
  op=if truth: cmp else: verify_rel.inv_bo(cmp)
  if op in BO_GT,BO_GE: p.facts.assume(b,if op==BO_GT: R_LTU else: R_LEU,a)
  else: p.facts.assume(a,verify_rel.bo_rel(op,false),b)
  true
 
 _available(st const *ScfgState,a,b ScfgBound) bool:
- if (!a.is_var && !b.is_var) || a.val==~0 || b.val==~0: return false
- !(a.is_var && st.is_addressed(a.val)) && !(b.is_var && st.is_addressed(b.val))
+ if (!a.is_var&&!b.is_var)||a.val==~0||b.val==~0: return false
+ !(a.is_var&&st.is_addressed(a.val))&&!(b.is_var&&st.is_addressed(b.val))
 
 // Equal endpoints leave no element to borrow from a half-open range.
 _empty(p Proof,st const *ScfgState,s Region) bool:
- if s.point || !_available(st,s.lo,s.hi): return false
- x=p._slot(s.lo); y=p._slot(s.hi)
- if x==NO || y==NO || p.facts.contradiction(): return false
- p.facts.proves(x,y,false) && p.facts.proves(y,x,false)
+ if s.point||!_available(st,s.lo,s.hi): return false
+ x=p._slot(s.lo);y=p._slot(s.hi)
+ if x==NO||y==NO||p.facts.contradiction(): return false
+ p.facts.proves(x,y,false)&&p.facts.proves(y,x,false)
 
 // Query slots are local to this direction and this alternative.
 _before(p Proof,st const *ScfgState,lhs,rhs Region) bool:
- a=lhs.hi; b=rhs.lo
+ a=lhs.hi;b=rhs.lo
  if !_available(st,a,b): return false
- same=a.is_var==b.is_var && a.val==b.val
- if lhs.point && same: return false
+ same=a.is_var==b.is_var&&a.val==b.val
+ if lhs.point&&same: return false
  upper=if same: ScfgBound{val=lhs.root is_var=true} else: b
- x=p._slot(a); y=p._slot(upper)
- if x==NO || y==NO || p.facts.contradiction(): return false
- (!lhs.point || p.facts.proves(x,y,true)) && ((lhs.point && rhs.point) || p.facts.proves(x,y,false))
+ x=p._slot(a);y=p._slot(upper)
+ if x==NO||y==NO||p.facts.contradiction(): return false
+ (!lhs.point||p.facts.proves(x,y,true))&&((lhs.point&&rhs.point)||p.facts.proves(x,y,false))
 
 _disjoint(p const *Proof,st const *ScfgState,a,b Region) bool:
  if _before(*p,st,a,b): return true
- if a.point && b.point: return false
- _before(*p,st,b,a) || _empty(*p,st,a) || _empty(*p,st,b)
+ if a.point&&b.point: return false
+ _before(*p,st,b,a)||_empty(*p,st,a)||_empty(*p,st,b)
 
 Guard._range_disjoint(p Proof,a,b Region,index uint,hi ScfgBound,edge ScfgOp,at uint) bool:
  i=p._slot(ScfgBound{val=index is_var=true})
@@ -221,31 +224,31 @@ Guard._range_disjoint(p Proof,a,b Region,index uint,hi ScfgBound,edge ScfgOp,at 
  _disjoint(&p,st,a,b)
 
 pkg prove(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b Region) bool:
- if st.current_op==0 || st.current_op>cfg.ops.len: return false
+ if st.current_op==0||st.current_op>cfg.ops.len: return false
  root=a.root
- end=st.current_op-1; stop=end; block=cfg.ops[end].block
- use p=Proof{}; other=Proof{}
+ end=st.current_op-1;stop=end;block=cfg.ops[end].block
+ use p=Proof{};other=Proof{}
  g=Guard{=sm cfg st root}
  if a.point&&b.point&&a.offset==0&&b.offset==0&&a.lo.is_var&&b.lo.is_var {g.first=a.lo.val;g.second=b.lo.val}
  // Count only guards so early exits can add unconditional jumps.
  // Each step strictly decreases stop within a window of 256 operations.
  remaining=8
  while remaining!=0:
-  if block==cfg.entry || block>=cfg.blocks.len: break
+  if block==cfg.entry||block>=cfg.blocks.len: break
   incoming=cfg.blocks[block].incoming
-  if incoming==0 || incoming>stop || end-incoming>=256: break
+  if incoming==0||incoming>stop||end-incoming>=256: break
   for i in incoming..stop:
    op=cfg.ops[i]
-   if op.block!=block || op.kind==SC_CHECK_SEND: continue
+   if op.block!=block||op.kind==SC_CHECK_SEND: continue
    if !g._cross(op): return false
-  stop=incoming-1; edge=cfg.ops[stop]
-  if edge.kind!=SC_EXIT || edge.subkind!=SC_BRANCH || (block!=edge.target && block!=edge.target2): break
-  if edge.block>=cfg.blocks.len || cfg.blocks[edge.block].terminator_op!=stop: break
+  stop=incoming-1;edge=cfg.ops[stop]
+  if edge.kind!=SC_EXIT||edge.subkind!=SC_BRANCH||(block!=edge.target&&block!=edge.target2): break
+  if edge.block>=cfg.blocks.len||cfg.blocks[edge.block].terminator_op!=stop: break
   if edge.target!=edge.target2:
    remaining--
-   if edge.flags==SC_RANGE_GUARD && block==edge.target:
+   if edge.flags==SC_RANGE_GUARD&&block==edge.target:
     index=local_root_key(sm,cfg.fn_id,edge.aux)
-    if edge.aux>0x00ffffff || key_root_kind(index)!=SC_ROOT_LOCAL || st.is_addressed(index) || !g._unchanged(index): break
+    if edge.aux>0x00ffffff||key_root_kind(index)!=SC_ROOT_LOCAL||st.is_addressed(index)||!g._unchanged(index): break
     // A pure end expression preserves the captured start even when taking
     // an element address hides the length from the upper-bound proof.
     hi=g._operand(edge.origin_expr) else break
@@ -255,9 +258,9 @@ pkg prove(sm *Sema,cfg const *Scfg,st const *ScfgState,a,b Region) bool:
    truth=block==edge.target
    if !p.forked: other=p
    if !g._assume(&p,edge.aux,truth,6,false): break
-   if p.forked && !g._assume(&other,edge.aux,truth,6,true): break
-   if _disjoint(&p,st,a,b) && (!p.forked || _disjoint(&other,st,a,b)): return true
+   if p.forked&&!g._assume(&other,edge.aux,truth,6,true): break
+   if _disjoint(&p,st,a,b)&&(!p.forked||_disjoint(&other,st,a,b)): return true
    start=g._start(edge.aux,edge.block,stop,end)
-   block=start.0; stop=start.1
+   block=start.0;stop=start.1
   else: block=edge.block
  false

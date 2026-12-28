@@ -45,6 +45,11 @@ impl Guard<'_> {
     fn unchanged(&self, key: u64) -> bool { !self.writes[..self.writes_len].contains(&key) }
 
     fn cross(&mut self, op: ScfgOp) -> Option<()> {
+        if op.kind == SC_UNINIT && op.subkind == 0 && op.flags == 1 && op.dst == SC_NO && op.src == SC_NO {
+            // Resetting the state of a temporary leaves source storage unchanged.
+            let place = self.cfg.places.get(op.place as usize)?;
+            return (place.root_kind == SC_ROOT_TEMP && place.projection_len == 0).then_some(());
+        }
         let dst = self.cfg.places.get(op.dst as usize)?;
         if dst.projection_len != 0 { return None; }
         if dst.root_kind == SC_ROOT_TEMP {
