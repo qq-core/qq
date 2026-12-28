@@ -22,8 +22,10 @@ The `wasm32` artifact imports qq host functions. `qq run -t wasm32` supplies the
 
 ## Benchmark
 
-`python3 examples/flexgrep/bench.py --runs 51` validates counts, regex match records and matching paths against ripgrep on a generated corpus, then times count mode. It requires a built `target/flexgrep` binary and `rg` on `PATH`.
+Build `target/flexgrep` as above and put `rg` on your `PATH`. Run `python3 examples/flexgrep/bench.py --runs 12` to compare per-file counts for the literal `needle` across 64 generated text files (262,144 lines).
 
-On 2026-12-25, `qq 0.8.18` at `e1f3f15c` built flexgrep with `qq build --release` on an Intel Core i9-14900K running Linux 6.8.0-31-generic. The default build used Ubuntu Clang 18.1.3 at `-O3`. The benchmark ran on CPUs 12–15 and interleaved 51 warm-cache runs after checking the same corpus with both programs. Median count time was 3.181 ms for flexgrep and 3.252 ms for ripgrep 16.0.0. Both include process startup and exclude compilation.
+Both programs search with one worker and a 16 MiB file limit. The runner uses `rg --no-config --no-ignore --hidden --no-unicode -j1` for the ASCII input. The expected counts include a hidden file, a file named in an ignore rule and a file with zero matches. Both programs skip a binary file and an oversized file.
 
-This is an initial search utility. It does not implement ripgrep's ignore-file rules, glob filters, multiline matching or parallel directory scan.
+The runner checks counts, regex matches and matching paths before timing. It alternates which program goes first and checks every timed count. The medians include process startup and file reads with a warm filesystem cache. Compilation happens separately. Use `--runs 1` for a quick check without a timing report.
+
+This example leaves out ripgrep’s ignore rules, glob filters, multiline matching and parallel directory scans.
