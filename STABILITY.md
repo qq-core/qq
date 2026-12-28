@@ -81,7 +81,7 @@ Each public module in `std/` has an API stability tier. These tiers describe API
 
 [`std/gzip`](std/gzip.qq) verifies concatenated gzip members as a stream and can enforce a decoded-byte limit without retaining the full decoded output. The `qq-gzip` example exposes this as `-t INPUT|- [MAX_BYTES]`.
 
-[`std/tls_net`](std/tls_net.qq) supports TLS 1.3 with either pinned raw Ed25519 server keys or WebPKI X.509 validation. WebPKI accepts RSA PKCS#1, RSA-PSS, ECDSA P-256/P-384 and Ed25519 certificate signatures. TLS `CertificateVerify` accepts RSA-PSS, ECDSA P-256/P-384 and Ed25519. WebPKI uses system trust, a PEM CA bundle or an OpenSSL hash directory. [`std/http_tls`](std/http_tls.qq) uses WebPKI validation for HTTPS. With a nonempty `server_pk`, raw-key `dial` verifies the pin without validating hostnames or certificate chains. An empty key disables authentication in this raw-key mode. The hybrid `X25519MLKEM768` exchange uses the [`std/pq`](std/pq.qq) module.
+[`std/tls_net`](std/tls_net.qq) supports TLS 1.3 with either pinned raw Ed25519 server keys or WebPKI X.509 validation. WebPKI accepts RSA PKCS#1, RSA-PSS, ECDSA P-256/P-384 and Ed25519 certificate signatures. TLS `CertificateVerify` accepts RSA-PSS, ECDSA P-256/P-384 and Ed25519. WebPKI uses system trust, a PEM CA bundle or an OpenSSL hash directory. [`std/http_tls`](std/http_tls.qq) uses WebPKI validation for HTTPS. When you call `dial_x25519` or `dial_pq`, pass the server’s 32-byte Ed25519 public key as `server_pk`. The client checks the pin without validating a hostname or certificate chain. `dial_pq` uses the hybrid `X25519MLKEM768` exchange from [`std/pq`](std/pq.qq).
 
 ## Debug information and traps (`Evolving`)
 
