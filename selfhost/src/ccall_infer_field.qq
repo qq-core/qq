@@ -1,0 +1,27 @@
+/// Implicit generic calls with a qualified callee.
+
+import ast.*;import tys.*
+
+pkg probe(fc *chk.FnCtx,id uint,ex Expr,exp uint,literal_hint bool) ?uint uses alloc mem io:
+ cid=ex.a
+ base=fc.sm.ctx.exprs[cid].a
+ // Resolve enum constructors before module functions and receiver methods.
+ if fc.sm.genums.len!=0:
+  g=infer.enum_base(fc,base)
+  if g!=NO: return infer.enum_call(fc,id,ex,fc.sm.ctx.exprs[cid],g,exp,vec.new<uint>())
+ if fc.sm.may_be_gfn(fc.sm.ctx.exprs[cid].s):
+  mi=reexport.prefix(fc,base,fc.sm.ctx.exprs[cid].s)
+  name=fc.sm.ctx.exprs[cid].s
+  if mi!=NO&&imports.has_sym(fc.sm,mi,name,imports.PK_GFN):
+   return infer.infer_gen_call(fc,id,ex,mi,name,exp,literal_hint)
+ name=fc.sm.ctx.exprs[cid].s
+ if fc.sm.may_be_poly_m(name)&&reexport.prefix(fc,base,name)==NO:
+  sr=fc.report;se=fc.eff;srl=fc.raised.len;fc.report=false
+  bt0=cexpr.check_expr(fc,base,NO)
+  fc.report=sr;fc.eff=se;fc.raised.len=srl
+  sid0=fc.sm.source_record(bt0);eid0=fc.sm.enum_of(bt0)
+  rid0=if sid0!=NO: sid0 elif eid0!=NO: RECV_ENUM|eid0 else: NO
+  if rid0!=NO:
+   mt=infer.try_infer_method_call(fc,id,ex,rid0,false,fc.sm.ctx.exprs[cid].s,exp,literal_hint)
+   if mt!=NO: return mt
+ none

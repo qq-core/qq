@@ -48,41 +48,37 @@ _generic_module(fc *chk.FnCtx,ce Expr) uint:
  mi=if imports.has_sym(sm,fc.module,ce.s,imports.PK_CALLABLE): fc.module else: imports.resolve_imported(sm,fc.module,ce.s,imports.PK_CALLABLE,ce.file,ce.line,ce.col,false)
  if mi<imports.IMP_AMBIG && imports.has_sym(sm,mi,ce.s,imports.PK_GFN): mi else: NO
 
+_infer_bare_call(fc *chk.FnCtx,id uint,ex Expr,exp uint,literal_hint,gf,gm bool) ?uint uses alloc mem io:
+ cid=ex.a
+ if _local_callee(fc,fc.sm.ctx.exprs[cid].s): return none
+ if gm:
+  mt=infer.try_infer_method_call(fc,id,ex,fc.recv,true,fc.sm.ctx.exprs[cid].s,exp,literal_hint)
+  if mt!=NO: return mt
+ if gf:
+  ce=fc.sm.ctx.exprs[cid]
+  if !_has_method(fc,ce.s):
+   mi=_generic_module(fc,ce)
+   if mi!=NO: return infer.infer_gen_call(fc,id,ex,mi,fc.sm.ctx.exprs[cid].s,exp,literal_hint)
+ none
+
 check_call(fc *chk.FnCtx, id uint, ex Expr, exp uint, literal_hint bool) uint uses alloc mem io:
  // Handle explicit generic calls (`f<T>(...)`, `mod.f<T>(...)`, `x.m<T>(...)`)
  if ex.c > 0:
   return _check_gen_call(fc, id, ex)
- // Check un-annotated generic function call (`identity(99)`) before check_expr_raw
- ce = fc.sm.ctx.exprs[ex.a]
- if ce.kind==EK_FIELD&&fc.sm.genums.len!=0:
-  g=infer.enum_base(fc,ce.a)
-  if g!=NO: return infer.enum_call(fc,id,ex,ce,g,exp,vec.new<uint>())
- if ce.kind==EK_IDENT:
-  gf=fc.sm.may_be_gfn(ce.s)
-  gm=fc.recv!=NO && fc.sm.may_be_poly_m(ce.s)
-  if (gf || gm) && !_local_callee(fc,ce.s):
-   if gm:
-    mt=infer.try_infer_method_call(fc,id,ex,fc.recv,true,ce.s,exp,literal_hint)
-    if mt!=NO: return mt
-   if gf && !_has_method(fc,ce.s):
-    mi=_generic_module(fc,ce)
-    if mi!=NO: return infer.infer_gen_call(fc,id,ex,mi,ce.s,exp,literal_hint)
- elif ce.kind==EK_FIELD:
-  if fc.sm.may_be_gfn(ce.s):
-   mi=reexport.prefix(fc,ce.a, ce.s)
-   if mi!=NO && imports.has_sym(fc.sm,mi,ce.s,imports.PK_GFN): return infer.infer_gen_call(fc,id,ex,mi,ce.s,exp,literal_hint)
-  if fc.sm.may_be_poly_m(ce.s) && reexport.prefix(fc,ce.a, ce.s)==NO:
-   sr = fc.report; se = fc.eff; srl = fc.raised.len; fc.report = false
-   bt0 = check_expr(fc, ce.a, NO)
-   fc.report = sr; fc.eff = se; fc.raised.len = srl
-   sid0 = fc.sm.source_record(bt0); eid0 = fc.sm.enum_of(bt0)
-   rid0 = if sid0 != NO: sid0 elif eid0 != NO: RECV_ENUM | eid0 else: NO
-   if rid0!=NO:
-    mt = infer.try_infer_method_call(fc, id, ex, rid0, false, ce.s, exp, literal_hint)
-    if mt != NO: return mt
+ // Try implicit type arguments before checking the callee as a value.
+ cid=ex.a
+ kind=fc.sm.ctx.exprs[cid].kind
+ if kind==EK_IDENT:
+  name=fc.sm.ctx.exprs[cid].s
+  gf=fc.sm.may_be_gfn(name)
+  gm=fc.recv!=NO&&fc.sm.may_be_poly_m(name)
+  if gf||gm:
+   if inferred=_infer_bare_call(fc,id,ex,exp,literal_hint,gf,gm): return inferred
+ elif kind==EK_FIELD:
+  if inferred=ccall_infer_field.probe(fc,id,ex,exp,literal_hint): return inferred
  // Infer a function-producing call independently of the outer result type.
  before=fc.sm.ctx.errs
- ct = check_expr_m(fc, ex.a, if ce.kind == EK_CALL: NO else: exp, 1)
+ ct=check_expr_m(fc,cid,if kind==EK_CALL: NO else: exp,1)
  ci = fc.sm.einfo[ex.a]
  rk = ci.rk
  if rk == RK_FN || rk == RK_METHOD:
