@@ -48,6 +48,18 @@ class IsolationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid sibling counters for CPU 28"):
             isolation.deltas(dict(evidence, counters={"28": [0, 0, limit + 1, limit]}), [28], 1)
 
+    def test_clock_rate_cannot_dilute_busy_ticks(self):
+        rows = [dict(index=0, samples=[sample("qq", busy=6), sample("rg")])]
+        expected = [dict(round=1, program="qq", cpus=[28])]
+        self.assertEqual(isolation.assess(rows, HOST)["samples_over_limit"], expected)
+        for ticks in (None, 0, -1, True, 100.0, 101, 1000, 1 << 63, isolation.MAX_COUNTER):
+            with self.subTest(ticks=ticks):
+                host = dict(HOST, clock_ticks=ticks)
+                self.assertIsNone(isolation.siblings(host))
+                self.assertEqual(isolation.assess(rows, host)["status"], "diagnostic")
+                with self.assertRaisesRegex(ValueError, "Unexpected Linux clock tick rate"):
+                    isolation.over_limit({28: (6, 0)}, NS, ticks, isolation.SAMPLE_PERCENT)
+
     def test_qualification_cannot_dilute_one_programs_contention(self):
         at_limit = [dict(index=i, samples=[sample("qq", busy=1, runtime=10_000_000), sample("rg")])
                     for i in range(2)]

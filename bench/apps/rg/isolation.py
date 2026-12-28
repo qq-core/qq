@@ -8,6 +8,8 @@ MAX_CPU_ID = (1 << 31) - 1
 MAX_CPU_DIGITS = len(str(MAX_CPU_ID))
 MAX_COUNTER = (1 << 64) - 1
 MAX_COUNTER_DIGITS = len(str(MAX_COUNTER))
+# /proc/stat exports CPU time at the fixed Linux x86-64 userspace clock rate.
+LINUX_CLOCK_TICKS = 100
 # Bound topology expansion independently of the host replaying the receipt.
 MAX_TOPOLOGY_CPUS = 8192
 COUNTER_NOTE = ("/proc/stat rounds CPU time to clock ticks. /proc/schedstat charges task runtime when tasks "
@@ -16,6 +18,10 @@ COUNTER_NOTE = ("/proc/stat rounds CPU time to clock ticks. /proc/schedstat char
 
 def is_u64(value):
     return type(value) is int and 0 <= value <= MAX_COUNTER
+
+
+def valid_clock_ticks(value):
+    return type(value) is int and value == LINUX_CLOCK_TICKS
 
 
 def valid_measured_cpus(cpus):
@@ -49,7 +55,7 @@ def siblings(host):
     cpus, lists = host.get("cpus"), host.get("siblings")
     ticks = host.get("clock_ticks")
     if (not valid_measured_cpus(cpus) or not isinstance(lists, list) or len(cpus) != len(lists)
-            or not is_u64(ticks) or ticks == 0):
+            or not valid_clock_ticks(ticks)):
         return None
     seen = set()
     for cpu, listed in zip(cpus, lists):
@@ -120,6 +126,8 @@ def round_windows(samples, cpus):
 
 
 def over_limit(counters, ns, ticks, percent):
+    if not valid_clock_ticks(ticks):
+        raise ValueError("Unexpected Linux clock tick rate in the saved observations")
     # Use the timed interval as the denominator even though the snapshots enclose it.
     return [cpu for cpu, (busy, runtime) in counters.items()
             if 100 * runtime > percent * ns or 100_000_000_000 * busy > percent * ticks * ns]
