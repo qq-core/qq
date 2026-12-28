@@ -6,11 +6,11 @@ import argparse
 import os
 import re
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
 from validate_bins import _objdump_cmd
+from x64_simd_updates import run_indexed_updates
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -418,6 +418,7 @@ def main():
 
     with tempfile.TemporaryDirectory() as td_s:
         td = Path(td_s)
+        run_indexed_updates(qq, td, env, run_cmd)
         prog = td / "simd_torture.qq"
         prog.write_text(SIMD_PROG)
 

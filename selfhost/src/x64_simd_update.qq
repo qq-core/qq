@@ -1,0 +1,79 @@
+/// Scalar integer updates after a vector store. The guard keeps each update
+/// in bounds and disjoint from the vector accesses. Repeated indices are allowed.
+
+import ast.*
+import tys.*
+import x64_asm.*
+import x64_gen.*
+import x64_fp.*
+import x64_simd_enc.*
+
+pkg struct IndexedUpdate:
+ seq SeqRef
+ index,alu uint
+ imm int
+
+pkg parse(g *XGen,sid,ilid,lane_ty uint) IndexedUpdate:
+ sm=g.sm
+ st=sm.ctx.stmts[sid]
+ if drop_plan.stmt_acts(sm,sid).1 > 0||drop_plan.has_temp(sm,st.a):
+  return IndexedUpdate{}
+ seq=parse_index_seq(g,st.a,ilid)
+ if !seq.ok||seq.ckind==0||sm.tys[seq.ety].kind!=K_INT:
+  return IndexedUpdate{}
+ alu=if st.flag: ALU_ADD else: ALU_SUB
+ imm=1 as int
+ if st.kind==SK_ASSIGN:
+  if drop_plan.has_temp(sm,st.c)||drop_plan.expr_acts(sm,st.c).1 > 0:
+   return IndexedUpdate{}
+  if st.b==AO_ADD: alu=ALU_ADD
+  elif st.b==AO_SUB: alu=ALU_SUB
+  elif st.b==AO_AND: alu=ALU_AND
+  elif st.b==AO_OR: alu=ALU_OR
+  elif st.b==AO_XOR: alu=ALU_XOR
+  else: return IndexedUpdate{}
+  c=bk_util.const_u64(sm,st.c)
+  if !c.ok: return IndexedUpdate{}
+  v=bk_util.norm_const(c.v,sm.tys[seq.ety])
+  imm=(v as i32) as int
+  if seq.esz==8&&(imm as uint)!=v: return IndexedUpdate{}
+ elif st.kind!=SK_INCDEC: return IndexedUpdate{}
+ ix=sm.ctx.exprs[st.a].b
+ if drop_plan.expr_acts(sm,ix).1 > 0||drop_plan.has_temp(sm,ix):
+  return IndexedUpdate{}
+ if sm.ctx.exprs[ix].kind==EK_CAST&&sm.einfo[ix].ty==T_U64:
+  ix=sm.ctx.exprs[ix].b
+ if sm.einfo[ix].ty!=lane_ty: return IndexedUpdate{}
+ IndexedUpdate{seq=seq index=ix alu=alu imm=imm}
+
+pkg endpoints(g *XGen,u IndexedUpdate,first,limit,base_slot,end_slot uint,sk *Vec<uint>) uses alloc:
+ // The index proof bounds both endpoints to [0, 2^32]. Scaling cannot wrap.
+ g.a.mov_ri64(RDX,limit)
+ emit_seq_base_chk(g,u.seq,true,sk)
+ st64_fp(g,RAX,base_slot)
+ g.a.mov_ri64(R11,limit * u.seq.esz)
+ g.a.add(R11,RAX)
+ sk.push(g.a.jcc_rel32(CC_B))
+ st64_fp(g,R11,end_slot)
+ g.a.mov_ri64(R11,first * u.seq.esz)
+ g.a.add(R11,RAX)
+ st64_fp(g,R11,end_slot - 8)
+
+/// Conflicts with the half-open interval in [RAX, R11). Clobbers RCX.
+pkg guard(g *XGen,end_slot uint,sk *Vec<uint>) uses alloc:
+ ld64_fp(g,RCX,end_slot)
+ g.a.cmp(RCX,RAX)
+ before=g.a.jcc_rel32(CC_BE)
+ ld64_fp(g,RCX,end_slot - 8)
+ g.a.cmp(R11,RCX)
+ sk.push(g.a.jcc_rel32(CC_A))
+ g.a.patch_here(before)
+
+pkg emit(g *XGen,u IndexedUpdate,index_reg,temp,base_slot uint) uses alloc:
+ fp_addr(g,RAX,temp)
+ st_ups(&g.a,RAX,0,index_reg)
+ ld64_fp(g,RAX,base_slot)
+ scale=ctz64(u.seq.esz)
+ for lane..4:
+  g.a.load(RDX,RBP,0 - ((temp - lane * 4) as int),4)
+  x64_rmw.emit_rmw_imm(&g.a,u.alu,RAX,RDX,scale,true,0,u.imm,u.seq.esz)
