@@ -3,7 +3,7 @@ import a64_linux.*;import a64_asm.*;import ast: NO
 
 _error(err str) LinkOut: LinkOut{ok=false =err buf=str.buf_new()}
 
-_imports(g *a64_gen.AGen,libs const []str) uint uses alloc:
+_imports(g *a64_gen.AGen,libs const []str,threads *linux_pthread.Plan) uint uses alloc:
  if g.sm.externs.len==0&&libs.len==0: return NO
  use seen=map.str_new()
  for i..g.a.fixups.len:
@@ -11,7 +11,8 @@ _imports(g *a64_gen.AGen,libs const []str) uint uses alloc:
   if fx.kind==FX_EXT:
    id=g.dyn.intern(&seen,g.sm.externs[fx.a].link)
    g.a.fixups[i].a=id
- start=g.dyn.finish(&seen,libs,elf64.EM_AARCH64)
+ start=threads.finish(&g.dyn,&seen,libs,elf64.EM_AARCH64,
+  has_rt(g.rt_used,a64_rt.RT_TH_SPAWN),has_rt(g.rt_used,a64_rt.RT_TH_JOIN),g.need_signal)
  if start!=NO&&has_rt(g.rt_used,a64_rt.RT_EXIT):
   exit_id=g.dyn.intern(&seen,"exit")
   for i..g.a.fixups.len:
@@ -58,13 +59,12 @@ pkg finish(g *a64_gen.AGen,entry uint,is_test bool,opt trap_table.Options,libs c
  if g.has_err||g.a.overflow: return _error("aarch64: frame/branch out of range")
  if !a64_linux_callback.prepare(g):
   return _error("aarch64-linux direct externs require plain C values or integer and pointer callbacks")
- start=_imports(g,libs)
- if start!=NO&&has_rt(g.rt_used,a64_rt.RT_TH_SPAWN):
-  return _error("aarch64-linux dynamic images do not support qq thread spawning")
+ threads=linux_pthread.Plan{}
+ start=_imports(g,libs,&threads)
  need_fmt=is_test||(entry!=NO&&g.sm.fns[entry].fallible)
  use lrt=emit_linux_runtime(&g.a,g.glob_sz,g.rt_used,g.hwc_off,g.a.bt.plain(g.has_trap,opt.detailed()),
   need_fmt||g.a.bt.bounds,g.need_cap,g.need_fs_at,g.need_signal,g.need_reactor,
-  g.need_cv_wait_timeout,&g.ro)
+  g.need_cv_wait_timeout,&g.ro,threads)
  if !lrt.ok: return _error(lrt.err)
  if g.a.bt.compact&&g.has_trap: a64_trap.emit_compact(&g.a,g.sm,&g.ro)
  if opt.detailed()&&g.has_trap: lrt.rt.trap_pos=a64_trap.emit_runtime(g,lrt.rt.fmt_pos)

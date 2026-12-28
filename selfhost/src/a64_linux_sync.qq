@@ -116,6 +116,17 @@ _Sync.wake(cnt uint) uint uses alloc:
  a.patch_cbz_here(j_null, 0); a.ret()
  p
 
+pkg ready_futex(a *Asm,wake bool) uses alloc:
+ if wake: _futex_sys(a,9,_FUTEX_WAKE_PRIV,1,true)
+ else: _futex_sys(a,9,_FUTEX_WAIT_PRIV,0,true)
+
+pkg enable_mt(a *Asm,mt_off uint) uses alloc:
+ if mt_off!=ast.NO:
+  emit_glob_addr(a,9,mt_off)
+  a.ldr_uoff(10,9,4,0);j_mt=a.reserve()
+  a.movz(10,1,0);_stlr32(a,10,9)
+  a.patch_cbnz_here(j_mt,10)
+
 /// `thread_spawn(fn_ptr, arg) -> handle`: maps a guarded 2 MiB stack with 64B TCB at top `{ctid u32, pad u32, base u64, len u64, fn u64, arg u64}`,
 /// calls ARM64 Linux `SYS_clone(flags, stack, ptid, tls=0, ctid)`, runs `fn_ptr(arg)` in child, and exits thread via `SYS_exit`.
 _emit_th_spawn(a *Asm,mt_off,free_pos uint,signals bool) uint uses alloc:
@@ -135,11 +146,7 @@ _emit_th_spawn(a *Asm,mt_off,free_pos uint,signals bool) uint uses alloc:
  a.stp_off(19, 20, 21, 24) // [tcb+24] = fn_ptr, [tcb+32] = arg
  a.mov_imm64(1, THREAD_GUARD); a.movz(2, 0, 0); svc(a, SYS_MPROTECT)
  j_guard = a.reserve()
- if mt_off != ast.NO:
-  emit_glob_addr(a, 9, mt_off)
-  a.ldr_uoff(10, 9, 4, 0); j_mt = a.reserve()
-  a.movz(10, 1, 0); _stlr32(a, 10, 9)
-  a.patch_cbnz_here(j_mt, 10)
+ enable_mt(a,mt_off)
  // ARM64 CONFIG_CLONE_BACKWARDS: clone(x0=flags, x1=child_stack, x2=ptid, x3=tls, x4=ctid).
  a.mov_imm64(0, _CLONE_FLAGS); a.mov_reg(1, 21); a.mov_reg(2, 21); a.movz(3, 0, 0); a.mov_reg(4, 21)
  svc(a, SYS_CLONE)

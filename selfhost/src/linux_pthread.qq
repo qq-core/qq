@@ -1,0 +1,33 @@
+/// Plan libc worker imports only for hosted Linux executables.
+import ast: NO
+
+// The handle holds the callback, argument, pthread_t and readiness word.
+// The optional signal stack follows it and lives until pthread_join returns.
+pkg const TID=16
+pkg const READY=24
+pkg const RECORD=32
+
+pkg struct Plan:
+ spawn,join,signals bool
+ create,wait,alloc_id,free_id uint
+
+pkg Plan.size() uint: RECORD+(if signals: linux_abi.SIG_STACK_SIZE else: 0)
+
+pkg Plan.finish(image *elf_dyn.Image,seen *map.StrMap,libs const []str,arch uint,
+ starts,joins,need_signal bool) uint uses alloc:
+ if !image.active()&&libs.len==0: return NO
+ if !starts&&!joins: return image.finish(seen,libs,arch)
+ spawn=starts
+ signals=spawn&&need_signal
+ // A failed sigaltstack needs a join even if the program never calls thread_join.
+ join=joins||signals
+ if spawn:
+  create=image.intern(seen,"pthread_create")
+  alloc_id=image.intern(seen,"malloc")
+ if join: wait=image.intern(seen,"pthread_join")
+ free_id=image.intern(seen,"free")
+ // Older glibc releases resolve pthread symbols from a separate library.
+ use deps=vec.with_cap<str>(libs.len+1)
+ for lib in libs: deps.push(lib)
+ deps.push("pthread")
+ image.finish(seen,deps[..],arch)
