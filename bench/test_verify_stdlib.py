@@ -14,12 +14,18 @@ from test_stdlib_inline import ROOT, check, linux_runnable
 BATCHES = (
     ("std", dict(_map_transfer_test=1, box=3, cell=2, collections=3, map=1, map_hash=2,
                  mem=3, owned_map=3, sort=4, vec=2)),
-    ("std", dict(math=1, math3d=4, gfx=4, ui=4, cli=7)),
+    ("std", dict(math=1, math3d=4, gfx=4, ui=4, cli=7, web=2)),
     ("std", dict(_csv_scan=1, cookies=2, csv=1, encoding=5, html=6, json_builder=2, json_ext=1,
                  multipart=4, template=3, template_html=4, toml_idx=1, xml=4)),
     ("std", dict(_unicode_case=4, _unicode_grapheme=2, _unicode_nfc=2, unicode=8, path=6, url=4)),
-    ("std", dict(_deflate_zlib=1, _gzip_huff_enc=1, _zstd_block=3, _zstd_xxh=1, _zstd_sequences=3,
+    ("std", dict(_deflate_zlib=1, _gzip_dynamic=10, _gzip_huff_enc=1, _gzip_match=3, _gzip_parse=2,
                  gzip=4, png=2, tar=4, zip=6, hpack=3)),
+    ("std", dict(_zstd_block=3, _zstd_encode=1, _zstd_frame=1, _zstd_fse_enc=2,
+                 _zstd_huff=1, _zstd_sequences=3, _zstd_xxh=1)),
+    # test_stdlib_qq_fixtures already verifies _http_head on these targets.
+    ("std", dict(http=1, _http_te=1, _url_host=1, dns=5, http_frame=6, http_host=3, http_wire=5, ws=7)),
+    ("std", dict(rand=1, time=7, uuid=3, log=1, io=1, testing=1, fs=1, _fs_mkdir=1, fs_walk=1)),
+    ("std", {"async": 1, "bufio": 3, "fs_ops": 2, "glob": 2, "kv": 1, "sync": 1}),
     ("tests/qq", dict(csv_core=2, math_ieee=2, regex_semantics=1, template_render=3)),
     ("tests/qq", dict(deque_cap_probe=5, gfx_draw_list=1, owned_map_ordering=4, yaml_document=10)),
 )
@@ -41,21 +47,36 @@ def inventory():
         if any(count != 1 for count in expected.values()):
             raise ValueError(f"duplicate inline cases in {sources}")
         yield sources, expected
-    if len(seen) < 51:
+    if len(seen) < 82:
         raise ValueError(f"incomplete std inventory with only {len(seen)} sources")
+
+
+def owner_batch():
+    # The middle file has tests but none match. Three inputs must yield two verified
+    # drivers, with multiple cases per driver and gaps in the original test indices.
+    channel, pool, par = sources = ("std/channel.qq", "std/sync_pool.qq", "std/par.qq")
+    names = expected_test_cases(sources)
+    chosen = Counter({case: count for case, count in names.items() if "owner" in case[1]})
+    counts = Counter(path for path, _ in chosen)
+    if counts[channel] < 2 or counts[par] < 2 or counts[pool] or not any(path == pool for path, _ in names):
+        raise ValueError(f"expected owner transfers in channel and par only, got {counts}")
+    if any(count != 1 for count in chosen.values()):
+        raise ValueError(f"duplicate owner cases in {sources}")
+    return ("-k", "owner", *sources), chosen
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
     args = parser.parse_args()
-    batches = tuple(inventory())
+    batches = (*inventory(), owner_batch())
+    drivers = sum(len({path for path, _ in expected}) for _, expected in batches)
     for target in TARGETS:
         if not linux_runnable(target):
             raise ValueError(f"missing native host or emulator for {target}")
-        count = sum(check(args.qq, target, False, sources, expected, verify=True)
-                    for sources, expected in batches)
-        print(f"PASS {target} {count} std cases with --verify-output", flush=True)
+        count = sum(check(args.qq, target, False, selection, expected, verify=True)
+                    for selection, expected in batches)
+        print(f"PASS {target} {count} std cases across {drivers} verified drivers", flush=True)
 
 
 if __name__ == "__main__":

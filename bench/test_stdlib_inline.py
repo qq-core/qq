@@ -129,6 +129,14 @@ def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=E
         raise ValueError(f"{compiler.name} {target} emitted malformed test JSON: {error}\n{result.stdout}") from error
     if any(type(value) is not int for value in (total, passed, failed, skipped)):
         raise ValueError(f"{compiler.name} {target} emitted non-integer test counts: {report}")
+    if verify:
+        # Each selected source emits one driver, even when several cases share it.
+        drivers = len({path for path, _ in expected})
+        count = report.get("verified_drivers")
+        if (report.get("target") != target or report.get("release") is not True
+                or report.get("backend_verified") is not True
+                or type(count) is not int or count != drivers or not drivers):
+            raise ValueError(f"{compiler.name} {target} expected {drivers} verified release drivers: {report}")
     expected_total = sum(expected.values())
     if (actual != expected or total != expected_total or passed != expected_total
             or failed != 0 or skipped != 0
