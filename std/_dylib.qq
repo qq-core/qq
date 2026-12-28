@@ -1,7 +1,11 @@
 /// Process-lifetime library handles for the SDK. Paths and symbol names include a trailing NUL.
 import std/str
+import std/sync
 
 const _RTLD_LAZY i32=1
+const _LOADING=1
+const _FAILED=2
+const _READY=3
 
 extern "LoadLibraryA" _win_library_open(path const *byte) *byte uses io
 extern "GetProcAddress" _win_library_symbol(handle *byte,name const *byte) *byte uses io
@@ -21,3 +25,22 @@ pkg open(path str) *byte uses io mem:
 pkg symbol(handle *byte,name str) *byte uses io mem:
  if handle as uint==0||!_terminated(name): return 0 as *byte
  _sys_library_symbol(handle,name.ptr)
+
+// The zero-initialized guard publishes one immutable result for the process.
+pkg struct Init: _state sync.Atomic
+pkg init() Init: Init{_state=sync.atomic(0)}
+
+// Returns (owns initialization, cached success). Sleep only while the owner is in the loader.
+pkg Init.begin() (bool,bool) uses sync:
+ s=_state.load()
+ if s==0:
+  s=_state.cas(0,_LOADING)
+  if s==0: return (true,false)
+ while s==_LOADING:
+  sleep_ns(100_000)
+  s=_state.load()
+ (false,s==_READY)
+
+// Publish every table write before allowing readers to use it.
+pkg Init.finish(ok bool) uses sync: _state.store(if ok: _READY else: _FAILED)
+pkg Init.ready() bool uses sync: _state.load()==_READY

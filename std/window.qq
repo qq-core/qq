@@ -54,12 +54,12 @@ _gpu_render(m *metal.MetalCtx,dl const *gfx.DrawList,bg word,px *vec.Vec<byte>) 
 }
 
 /// Returns whether the AppKit runtime can be loaded.
-available() bool uses io state: window_macos.available()
+available() bool uses io state sync: window_macos.available()
 
 /// Checks AppKit classes, Metal presentation and geometry calls without opening a window.
-appkit_probe() bool uses alloc io state: window_macos.appkit_probe()
+appkit_probe() bool uses alloc io state sync: window_macos.appkit_probe()
 
-Window._sync_buffers() uses alloc io:
+Window._sync_buffers() uses alloc io sync:
  if w==0||h==0||w > _MAX_DIM||h > _MAX_DIM: return
  dim_chg=_buf_w!=w||_buf_h!=h
  if !dim_chg&&_buf_scale==_scale: return
@@ -74,14 +74,14 @@ Window._sync_buffers() uses alloc io:
  if !_headless: _mac.sync(w,h,_scale,dim_chg)
 
 /// Opens a headless offscreen window (GPU via `std/metal` or CPU via `std/gfx`).
-open_headless(title str,w,h uint,use_gpu bool=true) Window!WinErr uses alloc io state:
+open_headless(title str,w,h uint,use_gpu bool=true) Window!WinErr uses alloc io state sync:
  _=title
  if w==0||h==0||w > _MAX_DIM||h > _MAX_DIM: fail bad_size
  win=Window{=w, =h,_scale=1.0,_headless=true,_use_gpu=use_gpu}
  win._sync_buffers();win
 
 /// Opens a native macOS AppKit + `CAMetalLayer` window (or headless when `QQ_WINDOW_HEADLESS=1`).
-open(title str,w,h uint,use_gpu bool=true) Window!WinErr uses alloc io state:
+open(title str,w,h uint,use_gpu bool=true) Window!WinErr uses alloc io state sync:
  if w==0||h==0||w > _MAX_DIM||h > _MAX_DIM: fail bad_size
  if _wants_headless(): return open_headless(title,w,h,use_gpu)?
  if !available(): fail no_backend
@@ -198,7 +198,7 @@ Window.running() bool uses io state:
  !_closed
 
 /// Renders and presents `dl` via `std/metal` GPU (or `std/gfx` CPU fallback) to the window.
-Window.present(dl const *gfx.DrawList,clear_rgba word=_DEFAULT_BG) uses alloc io state:
+Window.present(dl const *gfx.DrawList,clear_rgba word=_DEFAULT_BG) uses alloc io state sync:
  _sync_buffers();_last_raw=false
  if _metal_ok&&!_gpu_render(&_metal,dl,clear_rgba,&_px): _metal_ok=false
  crc word=0
@@ -212,7 +212,7 @@ Window.present(dl const *gfx.DrawList,clear_rgba word=_DEFAULT_BG) uses alloc io
  _last_crc=crc;_frames++
 
 /// Presents raw RGBA8 pixels (`w * h * 4` bytes) directly, decoupled from `std/gfx` and `std/ui`.
-Window.present_rgba(rgba []byte) uses alloc io state:
+Window.present_rgba(rgba []byte) uses alloc io state sync:
  _sync_buffers();need=w * h * 4
  if rgba.len < need: return
  if _px.len!=need {_px.close();_px=vec.zeros<byte>(need)}
@@ -224,12 +224,12 @@ Window.present_rgba(rgba []byte) uses alloc io state:
 Window.readback_rgba() []byte: if _last_raw||_metal_ok: _px.as_slice() else: _fb.as_bytes()
 
 /// Reads UTF-8 text from the clipboard (in-memory in headless mode, `NSPasteboard` on desktop).
-Window.clipboard_get() str.Buf uses alloc io state:
+Window.clipboard_get() str.Buf uses alloc io state sync:
  if !_headless: return _mac.clipboard_get()
  out=str.buf_new();out.push(_clip.as_str());out
 
 /// Writes UTF-8 text to the clipboard, using an in-memory clipboard in headless mode.
-Window.clipboard_set(s str) bool uses alloc io state:
+Window.clipboard_set(s str) bool uses alloc io state sync:
  if !_headless: return _mac.clipboard_set(s)
  _clip.clear();_clip.push(s);true
 

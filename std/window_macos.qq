@@ -1,6 +1,7 @@
 /// AppKit and Metal presentation for `std/window`.
 
 import std/metal
+import std/_dylib
 import std/str
 
 const _MAX_DIM uint = 16384
@@ -20,13 +21,15 @@ struct _CGSize: w, h f64
 struct _CGRect: x, y, w, h f64
 
 struct _WinRt:
- tried, ok, app_ready bool
  k_rl_mode, k_pb_str uint
  s_alloc, s_init, s_utf8 uint
  s_msig, s_inv_sig, s_set_tgt, s_set_sel, s_set_arg, s_invoke, s_get_ret uint
  s_next_ev, s_send_ev, s_ev_type, s_ev_loc, s_rep uint
 
 mut _wrt _WinRt
+mut _wrt_init _dylib.Init=_dylib.init()
+// Native window creation runs on the AppKit thread.
+mut _app_ready bool
 
 _inv_begin(obj, sel uint) uint uses mem:
  if obj == 0 || sel == 0: return 0
@@ -39,27 +42,34 @@ _inv_begin(obj, sel uint) uint uses mem:
 _inv_get(obj, sel, out_ptr uint) bool uses mem { inv = _inv_begin(obj, sel); if inv == 0 { return false }; _ = metal.msg0(inv, _wrt.s_invoke); _ = metal.msg1(inv, _wrt.s_get_ret, out_ptr); true }
 _inv_set1(obj, sel, arg_ptr uint) bool uses mem { inv = _inv_begin(obj, sel); if inv == 0 { return false }; _ = metal.msg2(inv, _wrt.s_set_arg, arg_ptr, 2); _ = metal.msg0(inv, _wrt.s_invoke); true }
 
-_ensure_rt() bool uses io:
+_ensure_rt() bool uses io sync:
  trust:
-  if _wrt.tried: return _wrt.ok
-  _wrt.tried = true
-  if !metal.objc_ensure(): return false
-  hf = metal.dlopen("/System/Library/Frameworks/Foundation.framework/Foundation\0")
-  ha = metal.dlopen("/System/Library/Frameworks/AppKit.framework/AppKit\0")
-  hq = metal.dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore\0")
-  if (hf as uint) == 0 || (ha as uint) == 0 || (hq as uint) == 0: return false
-  rl = metal.dlsym(hf, "NSDefaultRunLoopMode\0") as const *uint
-  pb = metal.dlsym(ha, "NSPasteboardTypeString\0") as const *uint
-  if (rl as uint) == 0 || (pb as uint) == 0: return false
-  _wrt.k_rl_mode = load(rl); _wrt.k_pb_str = load(pb)
-  _wrt.s_alloc = metal.sel("alloc\0"); _wrt.s_init = metal.sel("init\0"); _wrt.s_utf8 = metal.sel("UTF8String\0")
-  _wrt.s_msig = metal.sel("methodSignatureForSelector:\0"); _wrt.s_inv_sig = metal.sel("invocationWithMethodSignature:\0")
-  _wrt.s_set_tgt = metal.sel("setTarget:\0"); _wrt.s_set_sel = metal.sel("setSelector:\0")
-  _wrt.s_set_arg = metal.sel("setArgument:atIndex:\0"); _wrt.s_invoke = metal.sel("invoke\0"); _wrt.s_get_ret = metal.sel("getReturnValue:\0")
-  _wrt.s_next_ev = metal.sel("nextEventMatchingMask:untilDate:inMode:dequeue:\0")
-  _wrt.s_send_ev = metal.sel("sendEvent:\0"); _wrt.s_ev_type = metal.sel("type\0"); _wrt.s_ev_loc = metal.sel("locationInWindow\0")
-  _wrt.s_rep = metal.sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:\0")
-  _wrt.ok = true; true
+  owner,cached=_wrt_init.begin()
+  if !owner: return cached
+  ok=_load_rt()
+  _wrt_init.finish(ok)
+  ok
+
+_load_rt() bool uses io mem state:
+ if !metal.objc_ensure(): return false
+ hf=metal.dlopen("/System/Library/Frameworks/Foundation.framework/Foundation\0")
+ ha=metal.dlopen("/System/Library/Frameworks/AppKit.framework/AppKit\0")
+ hq=metal.dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore\0")
+ if (hf as uint)==0||(ha as uint)==0||(hq as uint)==0: return false
+ rl=metal.dlsym(hf,"NSDefaultRunLoopMode\0") as const *uint
+ pb=metal.dlsym(ha,"NSPasteboardTypeString\0") as const *uint
+ if (rl as uint)==0||(pb as uint)==0: return false
+ _wrt=_WinRt{
+  k_rl_mode=load(rl) k_pb_str=load(pb)
+  s_alloc=metal.sel("alloc\0") s_init=metal.sel("init\0") s_utf8=metal.sel("UTF8String\0")
+  s_msig=metal.sel("methodSignatureForSelector:\0") s_inv_sig=metal.sel("invocationWithMethodSignature:\0")
+  s_set_tgt=metal.sel("setTarget:\0") s_set_sel=metal.sel("setSelector:\0")
+  s_set_arg=metal.sel("setArgument:atIndex:\0") s_invoke=metal.sel("invoke\0") s_get_ret=metal.sel("getReturnValue:\0")
+  s_next_ev=metal.sel("nextEventMatchingMask:untilDate:inMode:dequeue:\0")
+  s_send_ev=metal.sel("sendEvent:\0") s_ev_type=metal.sel("type\0") s_ev_loc=metal.sel("locationInWindow\0")
+  s_rep=metal.sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:\0")
+ }
+ true
 
 _blit_msl() str.Buf uses alloc:
  sb = str.buf_with_cap(512)
@@ -113,10 +123,10 @@ _blit_native(layer, tex, q, pipe, rpd, w, h uint, rgba const []byte) uses io:
   metal.pool_pop(pool)
 
 /// Returns `true` if macOS AppKit, QuartzCore, and Metal frameworks are loadable.
-pkg available() bool uses io state: _ensure_rt()
+pkg available() bool uses io state sync: _ensure_rt()
 
 /// Headless-safe probe verifying AppKit classes, `CAMetalLayer`, BGRA8 blit pipeline, and ARM64 `NSInvocation` ABI.
-pkg appkit_probe() bool uses alloc io state:
+pkg appkit_probe() bool uses alloc io state sync:
  if !_ensure_rt(): return false
  bsrc = _blit_msl()
  trust:
@@ -139,10 +149,10 @@ pkg appkit_probe() bool uses alloc io state:
   metal.pool_pop(pool); ok
 
 pkg Host.close() uses io:
+ if _nswin==0: return
  trust:
-  if !_wrt.ok: return
   pool = metal.pool_push()
-  if _nswin != 0 { _ = metal.msg0(_nswin, metal.sel("close\0")); metal.release(_nswin); _nswin = 0 }
+  _=metal.msg0(_nswin,metal.sel("close\0"));metal.release(_nswin);_nswin=0
   metal.release(_layer); _layer = 0; metal.release(_bl_rpd); _bl_rpd = 0; metal.release(_bl_tex); _bl_tex = 0
   metal.release(_bl_pipe); _bl_pipe = 0; metal.release(_bl_queue); _bl_queue = 0; metal.release(_bl_dev); _bl_dev = 0
   metal.pool_pop(pool)
@@ -164,7 +174,11 @@ Host._init_native(title str) bool uses alloc io:
   pool = metal.pool_push(); good = false
   app = metal.msg0(metal.cls("NSApplication\0"), metal.sel("sharedApplication\0"))
   if app != 0:
-   if !_wrt.app_ready { _ = metal.msg1(app, metal.sel("setActivationPolicy:\0"), 0); _ = metal.msg0(app, metal.sel("finishLaunching\0")); _ = metal.msg1(app, metal.sel("activateIgnoringOtherApps:\0"), 1); _wrt.app_ready = true }
+   if !_app_ready:
+    _=metal.msg1(app,metal.sel("setActivationPolicy:\0"),0)
+    _=metal.msg0(app,metal.sel("finishLaunching\0"))
+    _=metal.msg1(app,metal.sel("activateIgnoringOtherApps:\0"),1)
+    _app_ready=true
    raw = metal.msg0(metal.cls("NSWindow\0"), _wrt.s_alloc)
    inv = _inv_begin(raw, metal.sel("initWithContentRect:styleMask:backing:defer:\0"))
    win_id uint = 0
@@ -198,7 +212,8 @@ Host._init_native(title str) bool uses alloc io:
     metal.release(layer); metal.release(rpd); metal.release(pipe); metal.release(q); metal.release(dev)
   metal.pool_pop(pool); good
 
-pkg open(title str, w, h uint) ?Host uses alloc io:
+pkg open(title str,w,h uint) ?Host uses alloc io sync:
+ if !_ensure_rt(): return none
  out = Host{=w =h _scale=1}
  if !out._init_native(title): return none
  out
@@ -217,7 +232,7 @@ pkg Host.set_title(title str) uses alloc io state:
 
 pkg Host.pump<T>(out *T) uses io:
  trust:
-  if _app == 0 || _nswin == 0 || !_wrt.ok: return
+  if _app==0||_nswin==0: return
   pool = metal.pool_push()
   while true:
    ev = metal.msg4(_app, _wrt.s_next_ev, _EVENT_MASK_ANY, 0, _wrt.k_rl_mode, 1)
@@ -259,10 +274,10 @@ pkg Host.pump<T>(out *T) uses io:
    if _inv_get(_nswin, metal.sel("backingScaleFactor\0"), &sc as uint) && sc >= 0.5 && sc <= 8.0: _scale = sc as f32
   metal.pool_pop(pool)
 
-pkg Host.clipboard_get() str.Buf uses alloc io state:
+pkg Host.clipboard_get() str.Buf uses alloc io state sync:
  out = str.buf_new()
  trust:
-  if !_wrt.ok: return out
+  if !_wrt_init.ready(): return out
   pool = metal.pool_push(); pb = metal.msg0(metal.cls("NSPasteboard\0"), metal.sel("generalPasteboard\0"))
   ns = if pb != 0: metal.msg1(pb, metal.sel("stringForType:\0"), _wrt.k_pb_str) else: 0
   if ns != 0:
@@ -271,10 +286,10 @@ pkg Host.clipboard_get() str.Buf uses alloc io state:
   metal.pool_pop(pool); out
 
 /// Writes UTF-8 text to the macOS pasteboard.
-pkg Host.clipboard_set(s str) bool uses alloc io state:
+pkg Host.clipboard_set(s str) bool uses alloc io state sync:
  tmp = str.buf_with_cap(s.len + 1); tmp.push(s); tmp.push_byte(0)
  trust:
-  if !_wrt.ok: return false
+  if !_wrt_init.ready(): return false
   pool = metal.pool_push(); ok = false; pb = metal.msg0(metal.cls("NSPasteboard\0"), metal.sel("generalPasteboard\0"))
   if pb != 0:
    ns = metal.ns_str(tmp.ptr as uint)

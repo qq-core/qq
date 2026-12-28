@@ -13,7 +13,7 @@ import tempfile
 
 from direct_host import direct_runner
 from emu_smoke import _pe_imports
-from verify_output import PROBE_QQ, run_probe
+from verify_output import PROBE_QQ
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-windows"
@@ -111,6 +111,11 @@ main() int uses mem:
 '''
 
 
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def verify_iat(qq, directory, settings, data):
     hosts = ("x86_64-linux", "aarch64-linux", "aarch64", "riscv64-linux")
     host = TARGET if os.name == "nt" else next((t for t in hosts if direct_runner(t, ROOT) == ()), None)
@@ -123,7 +128,19 @@ def verify_iat(qq, directory, settings, data):
     subprocess.run([qq, "build", "--release", "-t", host, "-o", probe,
                     src / "receipt.qq", src / "verify_mc_x64.qq", driver],
                    cwd=directory, env=settings, check=True, timeout=60)
-    run_probe(probe, TARGET, data, directory, "valid", None)
+
+    def check_probe(image, name, diagnostic=None):
+        artifact = directory / f"probe_{name}.bin"
+        artifact.write_bytes(image)
+        result = subprocess.run([probe, TARGET, artifact], capture_output=True, text=True, timeout=10)
+        if diagnostic is None:
+            require(result.returncode == 0, (name, result.returncode, result.stderr))
+        else:
+            require(result.returncode != 0 and diagnostic in result.stderr.lower()
+                    and "error[verify-output]:" in result.stderr and "at offset 0x" in result.stderr,
+                    (name, result.returncode, result.stdout, result.stderr))
+
+    check_probe(data, "valid")
 
     pe, = struct.unpack_from("<I", data, 0x3C)
     count, = struct.unpack_from("<H", data, pe + 6)
@@ -136,23 +153,21 @@ def verify_iat(qq, directory, settings, data):
     first = offset + iat - base
     changed = bytearray(data)
     changed[first] ^= 2
-    run_probe(probe, TARGET, changed, directory, "iat_mismatch", "lookup and address tables differ")
+    check_probe(changed, "iat_mismatch", "lookup and address tables differ")
 
     # The DLL terminator lies inside the IAT directory but carries no callable address.
-    assert data[first + size - 8:first + size] == bytes(8)
+    require(data[first + size - 8:first + size] == bytes(8), "IAT terminator is not zero")
     length, rva, text = sections[b".text"]
     pc = next(i for i in range(text, text + length - 5)
               if data[i:i + 2] == b"\xff\x15"
               and iat <= rva + i - text + 6 + struct.unpack_from("<i", data, i + 2)[0] < iat + size)
     changed = bytearray(data)
     struct.pack_into("<i", changed, pc + 2, iat + size - 8 - (rva + pc - text + 6))
-    run_probe(probe, TARGET, changed, directory, "iat_terminator", "call targets import terminator")
+    check_probe(changed, "iat_terminator", "call targets import terminator")
     return True
 
 
 def check(args, directory):
-    if not __debug__:
-        raise SystemExit("Win64 import checks require Python assertions")
     qq = args.qq.resolve()
     empty = directory / "empty"
     empty.mkdir()
@@ -191,12 +206,12 @@ def check(args, directory):
 
     for name, flags in [("dev", []), ("release", ["--release", "-lc", "-lUCRT", "-lshlwapi.dll"])]:
         imports = compile_case(name, flags, b"ok")
-        assert set(imports) == {"kernel32.dll", "ucrtbase.dll", "shlwapi.dll"}, imports
-        assert imports["kernel32.dll"].count("GetCurrentProcessId") == 1, imports
-        assert {"GetModuleHandleW", "GetProcessHeap"} <= set(imports["kernel32.dll"]), imports
+        require(set(imports) == {"kernel32.dll", "ucrtbase.dll", "shlwapi.dll"}, imports)
+        require(imports["kernel32.dll"].count("GetCurrentProcessId") == 1, imports)
+        require({"GetModuleHandleW", "GetProcessHeap"} <= set(imports["kernel32.dll"]), imports)
         crt = {"sqrt", "abs", "_getpid", "acoshl", "fegetround", "fesetround"}
-        assert set(imports["ucrtbase.dll"]) == crt, imports
-        assert imports["shlwapi.dll"] == ["PathCombineA"], imports
+        require(set(imports["ucrtbase.dll"]) == crt, imports)
+        require(imports["shlwapi.dll"] == ["PathCombineA"], imports)
 
     manifest.unlink()
     checked = verify_iat(qq, directory, settings, (directory / "release.exe").read_bytes())
@@ -205,12 +220,12 @@ def check(args, directory):
     for providers in (["-lfirst", "-lsecond"], ["-lsqlite3"]):
         res = subprocess.run([*build, *providers, "-o", out, source], cwd=directory,
                              env=settings, capture_output=True, timeout=30)
-        assert res.returncode and not out.exists() and b"PathCombineA" in res.stderr, res.stderr
+        require(res.returncode and not out.exists() and b"PathCombineA" in res.stderr, res.stderr)
 
     source.write_text("extern unknown_provider() i32\nmain() int uses mem: unknown_provider() as int\n")
     res = subprocess.run([*build, "-lshlwapi", "-lkernel32", "-o", out, source], cwd=directory,
                          env=settings, capture_output=True, timeout=30)
-    assert res.returncode and not out.exists() and b"unknown_provider" in res.stderr, res.stderr
+    require(res.returncode and not out.exists() and b"unknown_provider" in res.stderr, res.stderr)
 
     # A linker alias, a data export and an x86 export cannot resolve a Win64 call.
     ucrt_names = ("getpid", "_wctype", "_o__CIacos", "_NLG_Dispatch2")
@@ -220,7 +235,7 @@ def check(args, directory):
             res = subprocess.run([*build, "-l" + library, "-lshlwapi", "-o", out, source], cwd=directory,
                                  env=settings, capture_output=True, timeout=30)
             diagnostic = f"cannot select a Windows DLL for '{symbol}'".encode()
-            assert res.returncode and not out.exists() and diagnostic in res.stderr, res.stderr
+            require(res.returncode and not out.exists() and diagnostic in res.stderr, res.stderr)
 
     # No builtins use these imports. The providers must still be unambiguous.
     source.write_text(r'''extern GetModuleHandleW(name uint) uint
@@ -259,28 +274,28 @@ main() int uses mem:
     imports = compile_case("system", ["-lKERNEL32.dll", "-lUCRT", "-lc", "-lws2_32", "-lshlwapi"], b"")
     core = {"GetModuleHandleW", "GetSystemDirectoryW", "GetComputerNameA", "SetConsoleCtrlHandler",
             "CreateEventW", "SetEvent", "ResetEvent", "WaitForSingleObject", "CloseHandle"}
-    assert core <= set(imports["kernel32.dll"]) and "shlwapi.dll" not in imports, imports
-    assert set(imports["ucrtbase.dll"]) == {"memcpy_s", "wcscpy", "wcsncat_s"}, imports
-    assert imports["ws2_32.dll"] == ["inet_addr"], imports
+    require(core <= set(imports["kernel32.dll"]) and "shlwapi.dll" not in imports, imports)
+    require(set(imports["ucrtbase.dll"]) == {"memcpy_s", "wcscpy", "wcsncat_s"}, imports)
+    require(imports["ws2_32.dll"] == ["inet_addr"], imports)
     # This documented kernel32 export is missing from Wine 9.0. Inspect the file without running it.
     source.write_text("extern GetConsoleHistoryInfo(info uint) i32\nextern GetDesktopWindow() uint\n"
                       "main() int uses mem: (GetDesktopWindow()!=0&&GetConsoleHistoryInfo(0)!=0) as int\n")
     subprocess.run([*build, "-lkernel32", "-luser32", "-o", out, source], cwd=directory,
                    env=settings, check=True, timeout=30)
     sdk_imports = _pe_imports(out)
-    assert "GetConsoleHistoryInfo" in sdk_imports["kernel32.dll"], sdk_imports
-    assert sdk_imports["user32.dll"] == ["GetDesktopWindow"], sdk_imports
+    require("GetConsoleHistoryInfo" in sdk_imports["kernel32.dll"], sdk_imports)
+    require(sdk_imports["user32.dll"] == ["GetDesktopWindow"], sdk_imports)
     out.unlink()
     source.write_text("extern _set_errno(value i32) i32\nextern _errno() *i32\nextern _fpreset()\n"
                       "main() int uses mem:\n _fpreset()\n if _set_errno(22)!=0: return 2\n"
                       " if *_errno()!=22: return 3\n 0\n")
     for dll in ("UCRTBASE.dll", "MSVCRT.dll"):
         imports = compile_case(dll.lower(), ["--release", "-lkernel32", "-l" + dll], b"")
-        assert set(imports) == {"kernel32.dll", dll.lower()}, imports
-        assert set(imports[dll.lower()]) == {"_set_errno", "_errno", "_fpreset"}, imports
+        require(set(imports) == {"kernel32.dll", dll.lower()}, imports)
+        require(set(imports[dll.lower()]) == {"_set_errno", "_errno", "_fpreset"}, imports)
     res = subprocess.run([*build, "-lmsvcrt", "-lucrtbase", "-o", out, source], cwd=directory,
                          env=settings, capture_output=True, timeout=30)
-    assert res.returncode and not out.exists() and b"_fpreset" in res.stderr, res.stderr
+    require(res.returncode and not out.exists() and b"_fpreset" in res.stderr, res.stderr)
     # Both CRTs have a separate stream state. Resolve an entire single-CRT call sequence there.
     (directory / "crt-seek.txt").write_bytes(b"abc")
     cases = (("msvcrt", "-lUCRTBASE.dll", "atexit", CRT_LEGACY),
@@ -318,16 +333,16 @@ main() int uses mem:
         if args.sqlite_dll:
             shutil.copyfile(args.sqlite_dll, directory / dll)
         imports = compile_case(name, [*flags, "-lshlwapi"], b"")
-        assert set(imports[dll]) == expected, imports
-        assert set(imports["ucrtbase.dll"]) == {"qsort", "ldexp", "toupper", "isdigit"}, imports
-        assert imports["shlwapi.dll"] == ["PathIsRelativeA"], imports
+        require(set(imports[dll]) == expected, imports)
+        require(set(imports["ucrtbase.dll"]) == {"qsort", "ldexp", "toupper", "isdigit"}, imports)
+        require(imports["shlwapi.dll"] == ["PathIsRelativeA"], imports)
 
     # Similar spelling does not make a user export part of a system DLL.
     runner = None
     source.write_text('extern BCryptcustom(out uint) i32\nextern WSAcustom() i32\n'
                       'main() int uses mem: (BCryptcustom(0)+WSAcustom()) as int\n')
     imports = compile_case("explicit", ["--release", "-lshlwapi", "-lkernel32", "-lcustom"], b"")
-    assert imports == {"kernel32.dll": ["ExitProcess"], "custom.dll": ["BCryptcustom", "WSAcustom"]}, imports
+    require(imports == {"kernel32.dll": ["ExitProcess"], "custom.dll": ["BCryptcustom", "WSAcustom"]}, imports)
 
     # The SDK bridge and a user's identical declaration need different providers.
     source.write_text(r'''import std/metal
@@ -335,16 +350,16 @@ extern "LoadLibraryA" _win_library_open(path const *byte) *byte uses io
 extern "GetProcAddress" _win_library_symbol(handle *byte,name const *byte) *byte uses io
 extern "dlopen" _sys_library_open(path const *byte,mode i32) *byte uses io
 extern "dlsym" _sys_library_symbol(handle *byte,name const *byte) *byte uses io
-main() int uses io state mem:
+main() int uses io state mem sync:
  if metal.available(): return 1
  h=_sys_library_open("input\0".ptr,123)
  ((_sys_library_symbol(h,"sym\0".ptr) as uint)!=789) as int
 ''')
     res = subprocess.run([*build, "-o", out, source], cwd=directory, env=settings, capture_output=True, timeout=30)
-    assert res.returncode and not out.exists() and b"dlopen" in res.stderr, res.stderr
+    require(res.returncode and not out.exists() and b"dlopen" in res.stderr, res.stderr)
     imports = compile_case("mixed", ["--release", "-lcustom"], b"")
-    assert {"LoadLibraryA", "GetProcAddress"} <= set(imports["kernel32.dll"]), imports
-    assert set(imports["custom.dll"]) == {"dlopen", "dlsym"}, imports
+    require({"LoadLibraryA", "GetProcAddress"} <= set(imports["kernel32.dll"]), imports)
+    require(set(imports["custom.dll"]) == {"dlopen", "dlsym"}, imports)
 
     # The session extension belongs to SQLite itself. A loadable extension has a separate entry point.
     runner = None
@@ -354,15 +369,15 @@ main() int uses io state mem:
                       "main() int uses mem:\n group uint=0\n if sqlite3changegroup_new(&group)!=0: return 1\n"
                       " sqlite3changegroup_delete(group)\n sqlite3_spellfix_init(0,0,0) as int\n")
     imports = compile_case("extension", ["-lsqlite3", "-lspellfix"], b"")
-    assert set(imports["sqlite3.dll"]) == {"sqlite3changegroup_new", "sqlite3changegroup_delete"}, imports
-    assert imports["spellfix.dll"] == ["sqlite3_spellfix_init"], imports
+    require(set(imports["sqlite3.dll"]) == {"sqlite3changegroup_new", "sqlite3changegroup_delete"}, imports)
+    require(imports["spellfix.dll"] == ["sqlite3_spellfix_init"], imports)
     source.write_text("extern sqlite3_libversion_number() i32\nextern sqlite3_sibling_version() i32\n"
                       "main() int uses mem: (sqlite3_libversion_number()+sqlite3_sibling_version()) as int\n")
     subprocess.run([*build, "-lspellfix", "-lsqlite3", "-o", out, source], cwd=directory,
                    env=settings, check=True, timeout=30)
     imports = _pe_imports(out)
-    assert imports["sqlite3.dll"] == ["sqlite3_libversion_number"], imports
-    assert imports["spellfix.dll"] == ["sqlite3_sibling_version"], imports
+    require(imports["sqlite3.dll"] == ["sqlite3_libversion_number"], imports)
+    require(imports["spellfix.dll"] == ["sqlite3_sibling_version"], imports)
     out.unlink()
 
     # This inspection also runs on hosts whose Kernel32 does not export GetTempPath2.
@@ -390,10 +405,11 @@ main() int uses io mem:
     manifest.write_text('[package]\nname="imports"\nversion="1.0.0"\n[link]\npkg_config=["sqlite3"]\n')
     source.write_text("extern abs(n i32) i32\nmain() int: 0\n")
     imports = compile_case("unused", [], b"")
-    assert imports == {"kernel32.dll": ["ExitProcess"]}, imports
+    require(imports == {"kernel32.dll": ["ExitProcess"]}, imports)
     source.write_text("extern abs(n i32) i32\nmain() int uses mem: abs(-9) as int\n")
     res = subprocess.run([*build, "-o", out, source], cwd=directory, env=settings, capture_output=True, timeout=30)
-    assert res.returncode and not out.exists() and b"direct targets support [link] libs only" in res.stderr, res.stderr
+    require(res.returncode and not out.exists() and b"direct targets support [link] libs only" in res.stderr,
+            res.stderr)
     return checked
 
 

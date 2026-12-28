@@ -26,6 +26,7 @@ type MetalErr = no_device | no_queue | shader_err | pipeline_err | alloc_err | b
 /// Offscreen Metal GPU instanced-SDF renderer.
 struct MetalCtx:
  w, h uint
+ // A nonzero device is installed only after the runtime table is published.
  _dev, _queue, _clear_pipe, _sdf_pipe uint
  _font_buf, _rect_buf, _rect_ptr, _rect_cap, _tex, _rpd uint
 
@@ -42,20 +43,23 @@ struct _FnM4: f fn(uint, uint, uint, uint, uint, uint) uint
 struct _FnM4v: f fn(uint, uint, uint, uint, uint, uint)
 
 struct _Rt:
- tried, ok bool
  p_msg, p_cls, p_sel, p_dev, p_push, p_pop uint
  s_rel, s_name, s_utf8, s_str_utf8, s_cmd, s_enc, s_pipe uint
  s_vb, s_fb, s_vbuf, s_fbuf, s_draw, s_draw_i uint
  s_end, s_com, s_wait, s_getb, s_cont, s_buf uint
 
 mut _rt _Rt
+mut _rt_init _dylib.Init=_dylib.init()
 
 /// Opens a library at a NUL-terminated path with lazy symbol binding.
 pkg dlopen(path str) *byte uses io mem: _dylib.open(path)
 /// Looks up a NUL-terminated symbol name in an open library.
 pkg dlsym(handle *byte,sym str) *byte uses io mem: _dylib.symbol(handle,sym)
+_register_sel(p uint,name str) uint uses mem: load(&p as const *_Fn1).f(name.ptr as uint)
+
+// Bridge calls require successful initialization on entry to the caller.
 /// Registers a NUL-terminated selector name after `objc_ensure()` succeeds.
-pkg sel(name str) uint uses mem state { p = _rt.p_sel; load(&p as const *_Fn1).f(name.ptr as uint) }
+pkg sel(name str) uint uses mem state: _register_sel(_rt.p_sel,name)
 /// Looks up an Objective-C class by NUL-terminated name after `objc_ensure()` succeeds.
 pkg cls(name str) uint uses mem state { p = _rt.p_cls; load(&p as const *_Fn1).f(name.ptr as uint) }
 /// Opens an autorelease pool and returns the token for `pool_pop`.
@@ -82,43 +86,50 @@ pkg release(h uint) uses mem state { if h != 0: _ = msg0(h, _rt.s_rel) }
 pkg ns_str(cstr uint) uint uses mem state: msg1(cls("NSString\0"), _rt.s_str_utf8, cstr)
 
 /// Ensures the macOS ObjC/Foundation/Metal runtime bridge is loaded.
-pkg objc_ensure() bool uses io state:
+pkg objc_ensure() bool uses io state sync:
  trust:
-  if _rt.tried: return _rt.ok
-  _rt.tried = true
-  h_objc = dlopen("/usr/lib/libobjc.A.dylib\0")
-  h_fnd = dlopen("/System/Library/Frameworks/Foundation.framework/Foundation\0")
-  h_mtl = dlopen("/System/Library/Frameworks/Metal.framework/Metal\0")
-  if (h_objc as uint) == 0 || (h_fnd as uint) == 0 || (h_mtl as uint) == 0: return false
-  _rt.p_msg = dlsym(h_objc, "objc_msgSend\0") as uint
-  _rt.p_cls = dlsym(h_objc, "objc_getClass\0") as uint
-  _rt.p_sel = dlsym(h_objc, "sel_registerName\0") as uint
-  _rt.p_push = dlsym(h_objc, "objc_autoreleasePoolPush\0") as uint
-  _rt.p_pop = dlsym(h_objc, "objc_autoreleasePoolPop\0") as uint
-  _rt.p_dev = dlsym(h_mtl, "MTLCreateSystemDefaultDevice\0") as uint
-  if _rt.p_msg == 0 || _rt.p_cls == 0 || _rt.p_sel == 0 || _rt.p_push == 0 || _rt.p_pop == 0 || _rt.p_dev == 0:
-   return false
-  _rt.s_rel = sel("release\0")
-  _rt.s_name = sel("name\0")
-  _rt.s_utf8 = sel("UTF8String\0")
-  _rt.s_str_utf8 = sel("stringWithUTF8String:\0")
-  _rt.s_cmd = sel("commandBuffer\0")
-  _rt.s_enc = sel("renderCommandEncoderWithDescriptor:\0")
-  _rt.s_pipe = sel("setRenderPipelineState:\0")
-  _rt.s_vb = sel("setVertexBytes:length:atIndex:\0")
-  _rt.s_fb = sel("setFragmentBytes:length:atIndex:\0")
-  _rt.s_vbuf = sel("setVertexBuffer:offset:atIndex:\0")
-  _rt.s_fbuf = sel("setFragmentBuffer:offset:atIndex:\0")
-  _rt.s_draw = sel("drawPrimitives:vertexStart:vertexCount:\0")
-  _rt.s_draw_i = sel("drawPrimitives:vertexStart:vertexCount:instanceCount:\0")
-  _rt.s_end = sel("endEncoding\0")
-  _rt.s_com = sel("commit\0")
-  _rt.s_wait = sel("waitUntilCompleted\0")
-  _rt.s_getb = sel("getBytes:bytesPerRow:fromRegion:mipmapLevel:\0")
-  _rt.s_cont = sel("contents\0")
-  _rt.s_buf = sel("newBufferWithLength:options:\0")
-  _rt.ok = true
-  true
+  owner,cached=_rt_init.begin()
+  if !owner: return cached
+  ok=_load_objc()
+  _rt_init.finish(ok)
+  ok
+
+_load_objc() bool uses io mem state:
+ h_objc=dlopen("/usr/lib/libobjc.A.dylib\0")
+ h_fnd=dlopen("/System/Library/Frameworks/Foundation.framework/Foundation\0")
+ h_mtl=dlopen("/System/Library/Frameworks/Metal.framework/Metal\0")
+ if (h_objc as uint)==0||(h_fnd as uint)==0||(h_mtl as uint)==0: return false
+ rt=_Rt{
+  p_msg=dlsym(h_objc,"objc_msgSend\0") as uint
+  p_cls=dlsym(h_objc,"objc_getClass\0") as uint
+  p_sel=dlsym(h_objc,"sel_registerName\0") as uint
+  p_push=dlsym(h_objc,"objc_autoreleasePoolPush\0") as uint
+  p_pop=dlsym(h_objc,"objc_autoreleasePoolPop\0") as uint
+  p_dev=dlsym(h_mtl,"MTLCreateSystemDefaultDevice\0") as uint
+ }
+ p=rt.p_sel
+ if rt.p_msg==0||rt.p_cls==0||p==0||rt.p_push==0||rt.p_pop==0||rt.p_dev==0: return false
+ rt.s_rel=_register_sel(p,"release\0")
+ rt.s_name=_register_sel(p,"name\0")
+ rt.s_utf8=_register_sel(p,"UTF8String\0")
+ rt.s_str_utf8=_register_sel(p,"stringWithUTF8String:\0")
+ rt.s_cmd=_register_sel(p,"commandBuffer\0")
+ rt.s_enc=_register_sel(p,"renderCommandEncoderWithDescriptor:\0")
+ rt.s_pipe=_register_sel(p,"setRenderPipelineState:\0")
+ rt.s_vb=_register_sel(p,"setVertexBytes:length:atIndex:\0")
+ rt.s_fb=_register_sel(p,"setFragmentBytes:length:atIndex:\0")
+ rt.s_vbuf=_register_sel(p,"setVertexBuffer:offset:atIndex:\0")
+ rt.s_fbuf=_register_sel(p,"setFragmentBuffer:offset:atIndex:\0")
+ rt.s_draw=_register_sel(p,"drawPrimitives:vertexStart:vertexCount:\0")
+ rt.s_draw_i=_register_sel(p,"drawPrimitives:vertexStart:vertexCount:instanceCount:\0")
+ rt.s_end=_register_sel(p,"endEncoding\0")
+ rt.s_com=_register_sel(p,"commit\0")
+ rt.s_wait=_register_sel(p,"waitUntilCompleted\0")
+ rt.s_getb=_register_sel(p,"getBytes:bytesPerRow:fromRegion:mipmapLevel:\0")
+ rt.s_cont=_register_sel(p,"contents\0")
+ rt.s_buf=_register_sel(p,"newBufferWithLength:options:\0")
+ _rt=rt
+ true
 
 _msl_source() str.Buf uses alloc:
  sb = str.buf_with_cap(3072)
@@ -185,7 +196,7 @@ _make_pipe(dev, lib uint, vname, fname str, blend bool) uint uses mem:
  pipe
 
 /// Returns `true` if a Metal GPU device is available on this host.
-available() bool uses io state:
+available() bool uses io state sync:
  if !objc_ensure(): return false
  trust:
   pool = pool_push()
@@ -197,7 +208,7 @@ available() bool uses io state:
 
 /// Deterministically releases all retained Metal GPU objects owned by `self`.
 MetalCtx.close() uses alloc io state:
- if _dev==0||!objc_ensure(): return
+ if _dev==0: return
  trust:
   pool = pool_push()
   release(_rpd); _rpd = 0
@@ -211,7 +222,7 @@ MetalCtx.close() uses alloc io state:
   pool_pop(pool)
 
 /// Initializes an offscreen `w x h` RGBA8 Metal GPU instanced-SDF renderer.
-init(w, h uint) MetalCtx!MetalErr uses alloc io state:
+init(w,h uint) MetalCtx!MetalErr uses alloc io state sync:
  if w == 0 || h == 0 || w > _MAX_DIM || h > _MAX_DIM: fail bad_size
  if !objc_ensure(): fail no_device
  src = _msl_source()
@@ -269,7 +280,7 @@ init(w, h uint) MetalCtx!MetalErr uses alloc io state:
 /// Returns the name of the active Apple GPU.
 MetalCtx.device_name() str.Buf uses alloc io state:
  out = str.buf_new()
- if _dev == 0 || !objc_ensure(): return out
+ if _dev==0: return out
  trust:
   pool = pool_push()
   ns = msg0(_dev, _rt.s_name)

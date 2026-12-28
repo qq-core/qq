@@ -99,7 +99,7 @@ compare_rgba(gpu,cpu const []byte) Parity:
   mx max=pm
  Parity{total_px=n_px within3_px=w3 exact_px=ex max_diff=mx}
 
-_bench_present(win *window.Window,dl const *gfx.DrawList) uint uses alloc io:
+_bench_present(win *window.Window,dl const *gfx.DrawList) uint uses alloc io sync:
  for _..3: win.present(dl)
  samples uint[15]
  for r..15:
@@ -111,7 +111,7 @@ _bench_present(win *window.Window,dl const *gfx.DrawList) uint uses alloc io:
 
 /// Runs a deterministic scripted session through the exact `while win.running():` loop.
 run_scripted_session(use_gpu bool,
- rendered_gpu ?*bool=none) (word,word,uint,f64,uint,uint,uint,word)!DemoErr uses alloc io state:
+ rendered_gpu ?*bool=none) (word,word,uint,f64,uint,uint,uint,word)!DemoErr uses alloc io state sync:
  win=window.open_headless("Ridgeline",320,240,use_gpu)?
  u=ui.new(512)
  scene_dl=gfx.draw_list_new(256)
@@ -161,7 +161,7 @@ run_scripted_session(use_gpu bool,
  if gpu=rendered_gpu: *gpu=win.uses_gpu()
  (ui_crc,scene_crc,scene,sun_height,win.frame_count(),u.rect_count(),med_ns,ev_mask)
 
-run_demo() !DemoErr uses alloc io state:
+run_demo() !DemoErr uses alloc io state sync:
  win=window.open("Ridgeline",640,400)?
  if !win.is_headless():
   // Interactive macOS desktop mode: live AppKit + Metal window until closed or Esc pressed.
@@ -201,7 +201,7 @@ run_demo() !DemoErr uses alloc io state:
  out.push(f" ui_crc=0x{ui_crc:08x} scene_crc=0x{scene_crc:08x}")
  io.println(out)
 
-main() int uses alloc io state:
+main() int uses alloc io state sync:
  run_demo() !_ {eputs("window_ui: demo failed");return 1}
  0
 
