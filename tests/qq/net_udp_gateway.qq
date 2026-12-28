@@ -1,4 +1,5 @@
 import std/async
+import std/ed25519
 import std/net
 import std/par
 import std/sync
@@ -69,8 +70,11 @@ test "one task alternates UDP reads and WebSocket pongs on different descriptors
  left=net.connect("127.0.0.1",ln.port()?)?
  right=ln.accept()?
  ch=tls_net.client_start(&left,"localhost",tls13.GROUP_X25519)?
- sh=tls_net.server_start(&right,"","",tls13.GROUP_X25519)?
- c=tls_io.stream(tls_net.client_finish(left,&ch,"")?)?
+ seed byte[32]
+ pk byte[32]
+ ed25519.pk_from_seed(seed[..],pk[..])?
+ sh=tls_net.server_start(&right,seed[..] as str,pk[..] as str,tls13.GROUP_X25519)?
+ c=tls_io.stream(tls_net.client_finish(left,&ch,pk[..] as str)?)?
  s=tls_io.stream(tls_net.server_finish(right,&sh)?)?
  a=net.udp_bind("::1",0)?
  b=net.udp_bind("::1",0)?
