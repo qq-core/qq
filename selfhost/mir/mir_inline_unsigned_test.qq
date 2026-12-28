@@ -1,0 +1,36 @@
+import ast;import lex;import prs;import chk;import mir_lower;import mir_ir.*
+import mir_opt;import mir_alloc;import mir_run;import mir_owner
+
+test "narrow inline calls keep source order and wrap each declared width":
+ src=r"pack(x byte,y half,z word=0xffff_ffff) word:
+ x++;y++;z++
+ if x==0: return z
+ ((x as word)<<16)|(y as word)|z
+run(s str,i,n,d uint) uint:
+ a=pack(y=(n/d) as half,x=s[i])
+ b=pack(n&255,n as byte,n as word)
+ ((a as uint)<<32)|(b as uint)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="narrow.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"narrow",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(sm.ctx.errs==0&&sm.fns.len==2)
+ use m=mir_lower.lower(&sm,1,mir_owner.Shape{}) else {assert(false);return}
+ use o=mir_opt.optimize(&m) else {assert(false);return}
+ for g in [&m,&o]:
+  for regs in [0,1,2,8]:
+   use p=mir_alloc.allocate(g,regs) else {assert(false);return}
+   for i..4:
+    for n in [0,254,255,256,65535,0xffff_ffff,~0]:
+     for d..3:
+      v=mir_run.run(g,&p,[0,i,n,d],["\x00\x7f\xff"],64)
+      want=if d==0: DIV_ZERO elif i==3: BOUNDS else: DONE
+      assert(v.status==want)
+      if want==DONE:
+       x=if i==0: 1 elif i==1: 128 else: 0
+       a=if x==0: 0 else: (x<<16)|((n/d+1)&65535)
+       low=(n+1)&255
+       tail=if low==0: 0 else: (low<<16)|((n&255)+1)
+       assert(v.value==((a<<32)|tail|((n+1)&0xffff_ffff)))

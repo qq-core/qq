@@ -7,7 +7,10 @@ pkg checked(sm const *Sema,fid uint) bool:
  fid<sm.drops.fn_has_drop.len&&sm.drops.fn_has_drop[fid]==0
 
 pkg supported(f FnInfo,result uint,option bool=false) bool:
- (option||(result in T_U64,T_BOOL))&&!f.fallible&&f.recv==NO&&f.cap_n==0&&f.req_n==0&&f.ens_n==0&&f.par_n<=f.nlocals
+ (option||(result in T_U64,T_BOOL))&&_body(f)
+
+_body(f FnInfo) bool:
+ !f.fallible&&f.recv==NO&&f.cap_n==0&&f.req_n==0&&f.ens_n==0&&f.par_n<=f.nlocals
 
 pkg struct Call:
  fid,start,base,args,order,count,fallback uint
@@ -26,7 +29,9 @@ pkg begin(sm const *Sema,w *Walk,ex Expr,info ExprInfo,budget uint) ?Call uses a
   if ex.kind!=EK_CALL||info.fallible||!sm.is_opt(info.ty)||sm.unwrap_opt(info.ty)!=result: return none
  fid=mir_bridge_calls.direct(sm,ex,info.ty,budget-w.expanded) else return none
  f=sm.fns[fid]
- if !supported(f,result)||!checked(sm,fid): return none
+ // Inlined values stay in MIR words. No narrow ABI result is required.
+ payload=if fallback==NO: value_type(sm,result) else: scalar_type(sm,result)
+ if !(payload in NUM,BIT)||!_body(f)||!checked(sm,fid): return none
  if fallback==NO:
   tail=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-1]]
   if !(tail.kind in SK_RETURN,SK_EXPR,SK_IF,SK_MATCH): return none
@@ -34,15 +39,14 @@ pkg begin(sm const *Sema,w *Walk,ex Expr,info ExprInfo,budget uint) ?Call uses a
  w.depth++
  start=w.locals.len
  for _..f.par_n: w.locals.push(ABSENT)
- Call{=fid =start base=w.base args=ex.d order=info.ord_s count=info.ord_n =fallback outer=w.returns payload=scalar_type(sm,result)}
+ Call{=fid =start base=w.base args=ex.d order=info.ord_s count=info.ord_n =fallback outer=w.returns =payload}
 
 // Evaluate in source order, but fill the declared parameter slot.
 pkg Call.parameter(sm const *Sema,w const *Walk,i uint) ?(uint,byte):
  f=sm.fns[fid]
  p=sm.arg_slot(order,count,i)
  if p>=f.par_n||w.locals[start+p]!=ABSENT: return none
- ty=sm.fparams[f.par_s+p].ty
- t=if w.payload!=0: value_type(sm,ty) else: scalar_type(sm,ty)
+ t=value_type(sm,sm.fparams[f.par_s+p].ty)
  if t==0: return none
  (start+p,t)
 
