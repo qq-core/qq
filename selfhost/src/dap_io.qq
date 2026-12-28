@@ -55,14 +55,16 @@ _UNUSED=42
 struct _Session:
  bin,backend,printer str
  launch,config Buf
+ entry dap_entry.Start
  early,closing ?uint
- started,eof bool
+ started,eof,configured bool
  deadline uint
  result ?int
  client,tool _Output
 
 _Session.close() uses alloc:
  launch.close()
+ entry.close()
  config.close()
  client.close()
  tool.close()
@@ -72,14 +74,26 @@ _Session._disconnect(raw str,seq uint):
  if !started:
   if !eof:
    if id=_seq(launch.as_str()): client.reply(id,"launch","Disconnected before configuration finished.")
+   if !configured&&early==none:
+    if id=_seq(config.as_str()): client.reply(id,"configurationDone","Disconnected before configuration finished.")
    client.reply(seq,"disconnect")
   result=_UNUSED
   return
  closing=seq
  // An editor can vanish while the target is stopped. LLDB needs an explicit
  // disconnect even when the client has closed its input without sending one.
- if eof: tool.push("{\"seq\":0,\"type\":\"request\",\"command\":\"disconnect\",\"arguments\":{\"terminateDebuggee\":true}}")
+ if eof:
+  tool.push("{\"seq\":0,\"type\":\"request\",\"command\":\"disconnect\",\"arguments\":{\"terminateDebuggee\":true}}")
  else: tool.push(raw)
+
+// The adapter has no program yet. Release the output path for a retry.
+_Session._discard(reason str):
+ if id=_seq(launch.as_str()): client.reply(id,"launch",reason)
+ _=fs.remove(bin)
+ launch.clear()
+ entry.setup.clear()
+ entry.active=false
+ entry.id=0
 
 _Session._request(raw str) bool:
  if !json.validate(raw): return false
@@ -88,19 +102,30 @@ _Session._request(raw str) bool:
  cmd=json.obj_get_str(raw,"command") else return false
  name=cmd.as_str()
  seq=_seq(raw) else return false
- gdb=backend!="lldb"
  if name=="launch":
   if started||launch.len>0:
    client.reply(seq,name,"A debug session is already running.")
    return true
   args=json.obj_get(raw,"arguments") ??""
   use issue=Buf{}
-  if !dap_launch.prepare(&launch,&issue,seq,args,bin,backend,printer):
+  if !dap_launch.prepare(&launch,&issue,seq,args,bin,backend,printer,&entry):
    client.reply(seq,name,issue.as_str())
    launch.clear()
    return true
-  if gdb&&config.len==0: return true
- elif name=="configurationDone"&&gdb&&!started:
+ elif (name=="cancel"&&!started&&launch.len>0&&
+  _seq(json.obj_get(raw,"arguments") ??"","requestId")==_seq(launch.as_str())):
+  _discard("cancelled")
+  client.reply(seq,name)
+  if entry.pending:
+   // GDB may already own a one-shot breakpoint for the cancelled program.
+   // End this session before it can launch or reuse the breakpoint.
+   if !configured&&early==none:
+    if id=_seq(config.as_str()): client.reply(id,"configurationDone","cancelled")
+   client.push("{\"seq\":0,\"type\":\"event\",\"event\":\"terminated\"}")
+   deadline=os.now_ns()+2_000_000_000
+   result=_UNUSED
+  return true
+ elif name=="configurationDone"&&!started:
   if config.len>0:
    client.reply(seq,name,"Configuration is already complete.")
    return true
@@ -111,7 +136,7 @@ _Session._request(raw str) bool:
   if launch.len==0:
    if backend!="gdb15":
     // Allow clients which wait for configuration before sending launch.
-    // Newer GDB and GDB 14 require the opposite order. Replay once.
+    // LLDB, newer GDB and GDB 14 need launch first. Replay once.
     early=seq
     client.reply(seq,name)
    return true
@@ -121,22 +146,46 @@ _Session._request(raw str) bool:
  else:
   tool.push(raw)
   return true
+ _start()
+ true
+
+_Session._start():
+ if backend!="lldb"&&config.len==0: return
+ // Defer installation until configuration arrives. Cancelling a held launch
+ // must not leave its one-shot breakpoint in the next program.
+ if entry.setup.len>0:
+  _stage(&tool,&entry.setup)
+  entry.pending=true
+  return
  _stage(&tool,&launch)
- if gdb&&backend!="gdb15": _stage(&tool,&config)
+ if backend!="gdb15"&&config.len!=0: _stage(&tool,&config)
  launch.clear()
  config.clear()
  started=true
- true
 
 _stage(dst *_Output,src const *Buf) uses alloc: dst.push(src.as_str())
 
 _Session._event(raw str):
+ if !started&&backend=="gdb15"&&json.obj_get(raw,"command")=="\"configurationDone\"":
+  configured=true
+ if entry.pending&&_seq(raw,"request_seq")==0&&json.obj_get(raw,"command")=="\"evaluate\"":
+  entry.pending=false
+  entry.setup.clear()
+  if json.obj_get(raw,"success")=="true": _start()
+  else:
+   _discard("Could not set the entry breakpoint.")
+   if backend!="gdb15"&&early==none:
+    if id=_seq(config.as_str()) {early=id;client.reply(id,"configurationDone")}
+  return
  if early!=none||closing!=none:
   if seq=_seq(raw,"request_seq"):
    if early==seq {early=none;return}
    if closing==seq: result=0
  if eof: return
  use clean=Buf{}
+ if entry.active&&entry.event(raw,&clean):
+  if clean.len>0: client.push(clean.as_str())
+  return
  if dap_values.clean(raw,&clean,backend=="lldb"): client.push(clean.as_str())
  else: client.push(raw)
 

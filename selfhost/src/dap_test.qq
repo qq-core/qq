@@ -1,21 +1,40 @@
 /// Build one checked test with the normal test hooks and package link inputs.
 import pkg_link_stage.*;import pool.*
 
-_select(sm *tys.Sema,selector str) bool:
- by_name=str.starts_with(selector,"\"")
- name=Buf{}
- if by_name:
-  p=json.parser(selector)
-  if !p.parse_str(&name)||p.pos!=selector.len: return false
- line=if by_name: 0 else: str.parse_u64(selector) !_: return false
- found=false
+// A test can share its name or even its declaration line with another test.
+pkg struct Selection:
+ name Buf
+ line,col uint
+
+pkg Selection.close() uses alloc: name.close()
+
+pkg Selection.read(raw str) bool:
+ if str.starts_with(raw,"\""):
+  p=json.parser(raw)
+  return p.parse_str(&name)&&p.pos==raw.len
+ if sep=str.index_of_byte(raw,':'):
+  col=str.parse_u64_strict(raw[sep+1..]) !_: return false
+  if col==0: return false
+  raw=raw[..sep]
+ line=str.parse_u64_strict(raw) !_: return false
+ line!=0
+
+pkg Selection.matches(label str,row,column uint) bool:
+ if line==0: return name.as_str()==label
+ line==row&&(col==0||col==column)
+
+_select(sm *tys.Sema,selector str) ?uint:
+ use pick=Selection{}
+ if !pick.read(selector): return none
+ found=ast.NO
  for i..sm.fns.len:
   f=sm.fns[i]
   if !f.is_test: continue
-  if f.module==0&&(if by_name: f.name==name.as_str() else: f.line==line):
-   if found: return false
-   found=true
+  if f.module==0&&pick.matches(f.name,f.line,f.col):
+   if found!=ast.NO: return none
+   found=i
   else: sm.fns[i].is_test=false
+ if found==ast.NO: return none
  found
 
 pkg build(out,path,selector,target str) int:
@@ -29,7 +48,7 @@ pkg build(out,path,selector,target str) int:
  if issue=err_runtime.prepare_issue(&sm):
   io.eprintln(f"qq dap: {issue} are not yet supported in test drivers")
   return 1
- if !_select(&sm,selector):
+ fid=_select(&sm,selector) else:
   io.eprintln("qq dap: expected exactly one matching test in the selected file")
   return 1
  use sp=pool_new()
@@ -55,4 +74,9 @@ pkg build(out,path,selector,target str) int:
  if !plan.collect(&sp,path,&dirs,&libs,&groups,&stage): return 1
  src=cgen.emit_c_ex(&sm,ast.NO,false,true,false,debug=true)
  mac=fs.is_dir("/System/Library/CoreServices")
- if c_link.compile_c(&sp,src,out,"0","native",mac,os.is_windows(),dirs[..],libs[..],groups[..],stage,false,true): 0 else: 1
+ if !c_link.compile_c(&sp,src,out,"0","native",mac,os.is_windows(),dirs[..],libs[..],groups[..],stage,false,true):
+  return 1
+ // The parent captures this ID. C11 can map two source names to the same
+ // symbol prefix when a test shares a line with a global initializer.
+ print_u(fid)
+ 0

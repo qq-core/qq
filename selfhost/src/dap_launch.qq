@@ -28,14 +28,43 @@ _command(out *Buf,prefix,path str):
  out.push_byte(',')
  json.push_str(out,cmd.as_str())
 
-_lldb(out *Buf,printer,source_root str):
+// The compiler records installed modules as std/... and direct sources
+// relative to the build directory. LLDB matches the first applicable pair.
+// Use an explicit command because lldb-dap drops embedded quotes from sourceMap.
+_sources(out *Buf,sdk,root str):
+ use cmd=Buf{}
+ cmd.push("settings set target.source-map")
+ installed=_valid_path(sdk)&&!str.contains(sdk,"\x60")
+ if installed:
+  cmd.push(" std ")
+  json.push_str(&cmd,sdk)
+ elif root.len==0: return
+ if root.len>0:
+  cmd.push(" . ")
+  json.push_str(&cmd,root)
+  use rel=Buf{}
+  dir=root
+  while dir!="/":
+   parent=str.path_dir(dir)
+   if parent==dir: break
+   dir=parent
+   if rel.len>0: rel.push_byte('/')
+   rel.push("..")
+   cmd.push_byte(' ')
+   cmd.push(rel.as_str())
+   cmd.push_byte(' ')
+   json.push_str(&cmd,dir)
+ out.push_byte(',')
+ json.push_str(out,cmd.as_str())
+
+_lldb(out *Buf,printer,source_root,sdk str):
  out.push(",\"disableASLR\":false,\"initCommands\":[\"settings set target.disable-aslr false\"")
  out.push(",\"settings set symbols.enable-external-lookup false\"")
  if printer.len>0: _command(out,"command script import ",printer)
- if source_root.len>0: _command(out,"settings set target.source-map . ",source_root)
+ _sources(out,sdk,source_root)
  out.push_byte(']')
 
-pkg prepare(out,issue *Buf,seq uint,args,bin,backend,printer str) bool:
+pkg prepare(out,issue *Buf,seq uint,args,bin,backend,printer str,entry *dap_entry.Start) bool:
  path=json.obj_get_str(args,"program") else return _fail(issue,"Set program to a .qq source file.")
  if !_valid_path(path.as_str())||!str.ends_with(path.as_str(),".qq"):
   return _fail(issue,"Set program to a .qq source file.")
@@ -57,6 +86,11 @@ pkg prepare(out,issue *Buf,seq uint,args,bin,backend,printer str) bool:
   n=str.parse_u64_strict(line) !_: return _fail(issue,"Expected a test declaration line.")
   if n==0: return _fail(issue,"Test lines start at 1.")
  selector=if named.len>0: named else: line
+ if col=json.obj_get(args,"testColumn"):
+  if line.len==0: return _fail(issue,"Set testLine when using testColumn.")
+  column=str.parse_u64_strict(col) !_: return _fail(issue,"Expected a test declaration column.")
+  if column==0: return _fail(issue,"Test columns start at 1.")
+  selector=join3(&sp,line,":",col)
  direct=json.obj_get(args,"direct") ??"false"
  if !(direct in "true","false"): return _fail(issue,"Expected true or false for direct.")
  source_root=""
@@ -85,10 +119,10 @@ pkg prepare(out,issue *Buf,seq uint,args,bin,backend,printer str) bool:
  out.push(",\"cwd\":");json.push_str(out,cwd)
  if !_push_args(out,json.obj_get(args,"args") ??"[]",selector.len>0):
   return _fail(issue,"Expected an array of strings for args.")
- if backend!="lldb": out.push(",\"stopAtBeginningOfMainSubprogram\":")
- else:
-  _lldb(out,printer,source_root)
-  out.push(",\"stopOnEntry\":")
- out.push(stop)
+ fid=dap_build.build(src,bin,selector,direct=="true",issue,build_dir) else return false
+ if backend=="lldb": _lldb(out,printer,source_root,load.find_trusted_std_dir(&sp))
+ if stop=="true"&&!entry.prepare(out,pkg_cache.canon(&sp,src),selector,backend=="lldb",direct=="true",fid):
+  _=fs.remove(bin)
+  return _fail(issue,"Cannot find a source location for the entry breakpoint.")
  out.push("}}")
- dap_build.build(src,bin,selector,direct=="true",issue,build_dir)
+ true

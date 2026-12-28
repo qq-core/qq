@@ -1,0 +1,266 @@
+/// Break once at the first qq statement in main or the selected test.
+import ast.*
+
+// A discarded constant can have no line table entry. Do not skip calls,
+// memory accesses or operators that can still fail at run time.
+_inert(ctx const *Ctx,id uint,depth uint=0) bool:
+ if depth>=128: return false
+ e=ctx.exprs[id]
+ if e.kind==EK_BINARY:
+  if e.a in BO_DIV,BO_REM: return false
+  return _inert(ctx,e.b,depth+1)&&_inert(ctx,e.c,depth+1)
+ if e.kind==EK_CAST||e.kind==EK_UNARY&&(e.a in UO_NEG,UO_NOT,UO_BNOT): return _inert(ctx,e.b,depth+1)
+ e.kind in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR,EK_STR
+
+_literal(ctx const *Ctx,id uint) ?bool:
+ inverted=false
+ e=ctx.exprs[id]
+ while e.kind==EK_UNARY&&e.a==UO_NOT:
+  inverted=!inverted
+  e=ctx.exprs[e.b]
+ if e.kind!=EK_BOOL: return none
+ e.flag!=inverted
+
+_branch(ctx const *Ctx,branch IfData) ?(uint,uint):
+ take=_literal(ctx,branch.cond) else return none
+ if take: return (branch.th_s,branch.th_n)
+ for i..branch.el_n:
+  alt=ctx.elifs[branch.el_s+i]
+  yes=_literal(ctx,alt.cond) else return none
+  if yes: return (alt.b_s,alt.b_n)
+ (branch.eb_s,branch.eb_n)
+
+_first(ctx const *Ctx,start,n,line uint,on_return uint=NO) uint:
+ fallback=line
+ deferred=NO
+ for i..n:
+  sid=ctx.ids[start+i]
+  st=ctx.stmts[sid]
+  if st.kind==SK_DEFER {deferred=sid;continue}
+  // A bare return runs its cleanups before the first return instruction.
+  // Asking for its line can move a breakpoint to an unrelated function.
+  if st.kind==SK_RETURN&&st.a==NO:
+   if deferred==NO: deferred=on_return
+   if deferred!=NO: break
+  if st.kind in SK_TRUST,SK_IF:
+   body=st.a;count=st.b
+   if st.kind==SK_IF:
+    block=_branch(ctx,ctx.ifs[st.a]) else return st.line
+    body=block.0;count=block.1
+   pos=_first(ctx,body,count,0,if deferred==NO: on_return else: deferred)
+   if pos!=0: return pos
+   continue
+  if st.kind==SK_ASSIGN&&ctx.exprs[st.a].kind==EK_IDENT&&ctx.exprs[st.a].s=="_"&&_inert(ctx,st.c):
+   if line!=0: fallback=st.line
+   continue
+  return st.line
+ // Only defers remain, so the last one runs first.
+ if deferred==NO: return fallback
+ last=ctx.stmts[deferred]
+ _first(ctx,last.a,last.b,last.line)
+
+// A single source line can contain several functions. A file breakpoint
+// there can stop in an initializer before main or the test driver.
+_shared(ctx const *Ctx,id,pos uint) bool:
+ d=ctx.decls[id]
+ if id+1<ctx.decls.len:
+  next=ctx.decls[id+1]
+  if next.file==d.file&&next.line==pos: return true
+ if id==0||pos!=d.line: return false
+ prev=ctx.decls[id-1]
+ prev.file==d.file&&str.count(ctx.files[d.file].src[..prev.end_at],"\n")+1==pos
+
+// A method on a root type can have the same display name as an imported
+// main. Its ELF symbol can then include an extra function ID.
+_ambiguous(ctx const *Ctx,module str) bool:
+ root=ctx.mods[0]
+ for i..root.decl_n:
+  d=ctx.decls[root.decl_s+i]
+  if d.kind==DK_FN&&d.name=="main"&&ctx.fndecls[d.a].recv==module: return true
+ false
+
+// Match the compiler's module order. Usually the launch file contains main,
+// so avoid loading the import graph unless the entry point lives elsewhere.
+_location(sp *pool.Pool,path,selector str,symbol *Buf,direct,lldb bool) (str,uint):
+ use files=vec.new<str>()
+ files.push(path)
+ use pick=dap_test.Selection{}
+ if selector.len!=0&&!pick.read(selector): return ("",0)
+ for attempt..2:
+  ctx=ast.ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
+  if attempt==0:
+   if !cli_aux.parse_files_only(&ctx,&files): break
+  elif selector.len!=0||!load.load_files(&ctx,&files): break
+  for mi..ctx.mods.len:
+   m=ctx.mods[mi]
+   for i..m.decl_n:
+    d=ctx.decls[m.decl_s+i]
+    if selector.len==0:
+     if d.kind!=DK_FN||d.name!="main": continue
+     f=ctx.fndecls[d.a]
+     if f.recv.len!=0||f.tp_n!=0: continue
+     file=if attempt==0: path else: pkg_cache.canon(sp,ctx.files[d.file].path)
+     by_name=direct&&(mi==0||!_ambiguous(&ctx,m.name)&&(!lldb||!str.contains(m.name,"\x60")))
+     pos=if by_name: d.line else: _first(&ctx,f.body_s,f.body_n,d.line)
+     if by_name||!direct&&_shared(&ctx,m.decl_s+i,pos):
+      if mi!=0:
+       if direct: trap_table.append_clean(symbol,m.name)
+       else: symbol.push(m.name)
+       symbol.push_byte('.')
+      symbol.push("main")
+     return (file,pos)
+    elif d.kind==DK_TEST:
+     if pick.matches(d.name,d.line,d.col):
+      if direct:
+       symbol.push("test.")
+       trap_table.append_clean(symbol,d.name)
+       return (path,d.line)
+      pos=_first(&ctx,d.a,d.b,d.line)
+      if !direct&&_shared(&ctx,m.decl_s+i,pos):
+       symbol.push("test \"");symbol.push(d.name);symbol.push_byte('"')
+      return (path,pos)
+ ("",0)
+
+// Match cgen's final 96 bytes of the qualified name and numeric function ID.
+_pattern(symbol str,out *Buf,fid uint) uses alloc:
+ out.push("^_?[.]qq[.]")
+ if fid!=NO:
+  out.push(".*[.]")
+  out.push_u64(fid)
+  out.push_byte('$')
+  return
+ start=if symbol.len>96: symbol.len-96 else: 0
+ for c in symbol[start..]:
+  if c=='.': out.push("[.]")
+  else: out.push_byte(if str.is_alnum(c): c else: '_')
+ out.push("[.][0-9]+$")
+
+// LLDB interprets backticks even in quoted arguments. A single selected
+// test needs no command substitution to match its symbol.
+_direct_pattern(symbol str,out *Buf) uses alloc:
+ out.push_byte('^')
+ for c in symbol:
+  if c=='\x60' {out.push_byte('.');continue}
+  if str.index_of_byte(".^$[](){}*+?|\\",c)!=none: out.push_byte('\\')
+  out.push_byte(c)
+ out.push_byte('$')
+
+pkg struct Start:
+ setup Buf
+ pending,active bool
+ id int
+
+pkg Start.close() uses alloc: setup.close()
+
+pkg Start.prepare(out *Buf,src,selector str,lldb,direct bool,fid uint) bool:
+ use sp=pool.pool_new()
+ use symbol=Buf{}
+ path,line=_location(&sp,src,selector,&symbol,direct,lldb)
+ if line==0||path.len==0: return false
+ // Direct builds name the entry function. Use its first instruction after
+ // the prologue, even when the first statement was folded or shares a line.
+ by_name=direct&&symbol.len!=0
+ use cmd=Buf{}
+ if lldb:
+  cmd.push("?breakpoint set --one-shot true ")
+  if by_name&&str.contains(symbol.as_str(),"\x60"):
+   use pattern=Buf{}
+   _direct_pattern(symbol.as_str(),&pattern)
+   cmd.push("--func-regex ")
+   json.push_str(&cmd,pattern.as_str())
+  elif by_name:
+   cmd.push("--name ")
+   json.push_str(&cmd,symbol.as_str())
+  elif !direct&&symbol.len!=0:
+   cmd.push("--func-regex ")
+   use pattern=Buf{}
+   _pattern(symbol.as_str(),&pattern,fid)
+   json.push_str(&cmd,pattern.as_str())
+  else:
+   if str.contains(path,"\x60"): return false
+   cmd.push("--file ")
+   json.push_str(&cmd,path)
+   cmd.push(f" --line {line}")
+  out.push(",\"preRunCommands\":[")
+  json.push_str(out,cmd.as_str())
+  out.push_byte(']')
+ else:
+  // GDB starts on launch in some versions. Install a pending breakpoint first.
+  // The internal ID is negative, separate from the editor's source breakpoints.
+  if !direct&&symbol.len!=0:
+   use pattern=Buf{}
+   _pattern(symbol.as_str(),&pattern,fid)
+   cmd.push("python type('Entry',(gdb.Breakpoint,),{'stop':lambda self:")
+   cmd.push("bool(__import__('re').match(")
+   json.push_str(&cmd,pattern.as_str())
+   cmd.push(",gdb.newest_frame().name() or ''))})(")
+  else: cmd.push("python gdb.Breakpoint(")
+  if by_name:
+   cmd.push("function=")
+   json.push_str(&cmd,symbol.as_str())
+  else:
+   cmd.push("source=")
+   json.push_str(&cmd,path)
+   cmd.push(f",line={line}")
+  cmd.push(",internal=True,temporary=True)")
+  setup.push("{\"seq\":0,\"type\":\"request\",\"command\":\"evaluate\",")
+  setup.push("\"arguments\":{\"context\":\"repl\",\"expression\":")
+  json.push_str(&setup,cmd.as_str())
+  setup.push("}}")
+ active=true
+ true
+
+// Preserve all adapter fields other than the internal breakpoint and stop reason.
+// A source breakpoint on this same line still belongs to the editor.
+_stop(raw str,id int,out *Buf) bool uses alloc:
+ it=json.obj_iter(raw)
+ while it.next_span_with_u64() as span:
+  if raw[span.0..span.1]!="body": continue
+  body=raw[span.2..span.3]
+  list=json.obj_get(body,"hitBreakpointIds") else return false
+  ids=json.arr_iter(list)
+  use keep=Buf{}
+  seen=false
+  while ids.next() as item:
+   n=str.parse_i64_strict(item) !_: return false
+   if n==id {seen=true;continue}
+   if keep.len!=0: keep.push_byte(',')
+   keep.push(item)
+  if !seen||!ids.ok(): return false
+  out.push(raw[..span.2])
+  out.push("{\"reason\":")
+  if keep.len==0: out.push("\"entry\"")
+  else:
+   out.push("\"breakpoint\",\"hitBreakpointIds\":[")
+   out.push_buf(&keep)
+   out.push_byte(']')
+  fields=json.obj_iter(body)
+  while fields.next() as field:
+   if field.0 in "reason","hitBreakpointIds": continue
+   if keep.len==0&&field.0=="description": continue
+   out.push(",\"");out.push(field.0);out.push("\":");out.push(field.1)
+  out.push_byte('}')
+  out.push(raw[span.3..])
+  return true
+ false
+
+pkg Start.event(raw str,out *Buf) bool uses alloc:
+ kind=json.obj_get(raw,"event") else return false
+ if kind=="\"stopped\"":
+  // LLDB has removed the one-shot breakpoint by the time it constructs the
+  // stop. It reports ID zero, or the editor's ID if the line is shared.
+  if !_stop(raw,id,out): return false
+  if id==0: active=false
+  return true
+ if kind!="\"breakpoint\"": return false
+ body=json.obj_get(raw,"body") else return false
+ point=json.obj_get(body,"breakpoint") else return false
+ s=json.obj_get(point,"id") else return false
+ n=str.parse_i64_strict(s) !_: return false
+ if n>=0: return false
+ if id==0:
+  if !pending: return false
+  id=n
+ if id!=n: return false
+ if json.obj_get(body,"reason")=="\"removed\"": active=false
+ true

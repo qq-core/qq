@@ -9,11 +9,11 @@ _target(direct bool) str:
  if machine==rv64_rt.EM_RISCV: return "riscv64-linux"
  ""
 
-pkg build(path,bin,selector str,direct bool,issue *Buf,build_dir str) bool:
+pkg build(path,bin,selector str,direct bool,issue *Buf,build_dir str) ?uint:
  target=_target(direct)
  if target.len==0:
   issue.push("Direct debugging requires Linux on x86-64, AArch64 or RISC-V 64.")
-  return false
+  return none
  use sp=pool_new()
  exe=cli_dap.compiler_path(&sp)
  use args=vec.new<str>()
@@ -23,9 +23,15 @@ pkg build(path,bin,selector str,direct bool,issue *Buf,build_dir str) bool:
  else: args.extend_slice([exe,"dap","--build-test",bin,path,selector,target])
  result=os.capture(args[..]) !_ {
   issue.push("Could not run the qq compiler.")
-  return false
+  return none
  }
- if result.ok()&&fs.is_file(bin): return true
+ if result.ok()&&fs.is_file(bin):
+  if selector.len==0||direct: return ast.NO
+  return str.parse_u64_strict(str.trim(result.stdout.as_str())) !_ {
+   _=fs.remove(bin)
+   issue.push("Could not read the selected test ID.")
+   return none
+  }
  issue.push("The qq debug build failed.")
  if result.stderr.len>0 {issue.push("\n");issue.push(str.trim_right(result.stderr.as_str()))}
- false
+ none

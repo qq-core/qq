@@ -3,6 +3,7 @@
 import argparse
 import os
 import platform
+import subprocess
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
@@ -112,6 +113,71 @@ test "selected":
             client.finish(thread)
 
 
+def dependencies(opts, folder):
+    # All three modules share a basename. A package path can climb one or
+    # more levels out of the source root before descending into a dependency.
+    project = folder / "packages/team/app"
+    sources = (project / "src", project.parent / "shared", project.parent.parent / "outer")
+    for root in sources:
+        root.mkdir(parents=True)
+        (root / "lib.qq").write_text("twice(n uint) uint:\n result=n+n\n result\n", encoding="utf-8")
+        if root != sources[0]:
+            (root / "qq.toml").write_text(f'name="{root.name}"\nversion="0.1.0"\n', encoding="utf-8")
+    (project / "qq.toml").write_text(
+        'name="app"\nversion="0.1.0"\nentry="src/main.qq"\nsrc="src"\n'
+        '[deps]\nshared={path="../shared"}\nouter={path="../../outer"}\n',
+        encoding="utf-8",
+    )
+    entry = sources[0] / "main.qq"
+    entry.write_text(
+        'import lib as here\nimport shared\nimport outer\n\ntest "paths":\n'
+        " assert(here.twice(2)==4)\n assert(shared.twice(3)==6)\n assert(outer.twice(4)==8)\n",
+        encoding="utf-8",
+    )
+    subprocess.run([opts.qq, "sync"], cwd=project, check=True, timeout=15)
+    for value, directory in enumerate(sources, 2):
+        with session(opts, folder) as client:
+            thread, top = client.stop_at(str(entry), directory / "lib.qq", 2, test="paths", direct=True)
+            assert int(client.watch(top, "n")) == value
+            client.finish(thread)
+
+
+def standard_library(opts, folder):
+    # The recorded std/ path belongs to the SDK even when a stale local
+    # copy exists. A step without a breakpoint must also open the right file.
+    source = folder / "step/main.qq"
+    source.parent.mkdir()
+    source.write_text(
+        "import std/str\nmain() uses io:\n a=arg(0)\n assert(str.eq_ignore_ascii(a,a))\n",
+        encoding="utf-8",
+    )
+    decoy = folder / "std/str.qq"
+    decoy.parent.mkdir()
+    decoy.write_text("stale\n", encoding="utf-8")
+    step_into(opts, folder, source, "str.qq")
+
+    # An actual project entry can have the same relative path as the
+    # installed module it imports. Check both stack frames after the step.
+    entry = folder / "std/fs.qq"
+    entry.write_text(
+        "import std/fs as sdk\nmain() uses io:\n a=arg(0)\n print_u(sdk.path_kind(a) as uint)\n",
+        encoding="utf-8",
+    )
+    step_into(opts, folder, entry, "fs.qq")
+
+
+def step_into(opts, folder, source, module):
+    sdk = ROOT / "std"
+    with patch.dict(os.environ, QQ_STD=str(sdk)), session(opts, folder) as client:
+        thread, _ = client.stop_at(str(source), source, 4, direct=True)
+        client.request("stepIn", threadId=thread)
+        assert client.event("stopped")["reason"] == "step"
+        frames = client.request("stackTrace", threadId=thread)["stackFrames"]
+        assert Path(frames[0]["source"]["path"]).samefile(sdk / module), frames
+        assert Path(frames[1]["source"]["path"]).samefile(source), frames
+        client.finish(thread)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -131,6 +197,8 @@ def main():
             debug(opts, src, testLine=12)
             working_directory(opts, Path(td))
             package(opts, Path(td))
+            dependencies(opts, Path(td))
+            standard_library(opts, Path(td))
             with session(opts, src.parent) as client:
                 seq = client.send("launch", program=src.name, direct="true")
                 reply = client.wait("request_seq", seq)
