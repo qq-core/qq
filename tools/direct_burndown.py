@@ -195,9 +195,13 @@ def runtime_temp(drive, folder):
             os.environ["TMPDIR"] = saved
 
 
+def artifact_directory(drive=None):
+    return tempfile.TemporaryDirectory(dir=drive or Path(tempfile.gettempdir()).resolve())
+
+
 def run_binary(report, target, family, source, oracle, child):
     drive = report.drive if target == WINDOWS else None
-    with tempfile.TemporaryDirectory(dir=drive) as work:
+    with artifact_directory(drive) as work:
         folder = Path(work)
         binary = build(report, target, family + " builds", source, folder, child)
         runner = report.targets[target]
@@ -281,12 +285,17 @@ def matrix_failure(result, *, direct=False):
         return "trap/" + trap[1]
     if phase == "exit0":
         return "safety runtime"
+    if direct and phase and LOADER.search(result.detail):
+        return "missing loader"
+    if phase.startswith("trap-exit("):
+        return "trap exit status"
     if direct and phase:
-        return "missing loader" if LOADER.search(result.detail) else "safety runtime"
+        return "safety runtime"
     return classify(result.detail, result.summary)
 
 
 def run_matrix(report, cases, child, work):
+    work = str(Path(work).resolve())
     for case in cases:
         modes, controls = profiles(case)
         for idx, (kind, control) in enumerate(controls):
@@ -380,13 +389,13 @@ def sweep(args, report):
                     file, oracle = for_target(name, target)
                     run_binary(report, target, "app", f"bench/apps/{name}/{file}", oracle, child)
         if selfhost:
-            with tempfile.TemporaryDirectory() as work:
+            with artifact_directory() as work:
                 build(report, target, "selfhost", MAIN, Path(work), child)
     if "safety" in suites:
         cases = [c for c in matrix.build_cases() if selected(c.name)]
         if len({c.name for c in cases}) != len(cases):
             raise ValueError("duplicate safety case name")
-        with tempfile.TemporaryDirectory() as work:
+        with artifact_directory() as work:
             run_matrix(report, cases, child, work)
     if not report.blocked and not any(not key.endswith(("/test compiler", "/execution")) for key in report.counts):
         raise ValueError("no matching cases")

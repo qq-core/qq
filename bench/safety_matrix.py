@@ -238,11 +238,14 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
                 failures.append(f"{pname}:{tag}")
                 details.append(f"[{pname}] expected exit 0, got {tag}:\n{rout}")
         else:
-            tc = _parse_trap(rp.stderr)
             if rp.returncode == 0:
                 failures.append(f"{pname}:exit0")
                 details.append(f"[{pname}] expected trap 0x{want_trap:02x}, got exit 0:\n{rout}")
-            elif tc != want_trap:
+            elif rp.returncode != 1:
+                tag = _fmt_rc(rp.returncode)
+                failures.append(f"{pname}:trap-exit({tag})")
+                details.append(f"[{pname}] expected trap 0x{want_trap:02x} with exit 1, got {tag}:\n{rout}")
+            elif (tc := _parse_trap(rp.stderr)) != want_trap:
                 tag = f"0x{tc:02x}" if tc is not None else _fmt_rc(rp.returncode)
                 failures.append(f"{pname}:got {tag}")
                 details.append(f"[{pname}] expected trap 0x{want_trap:02x}, got {tag}:\n{rout}")

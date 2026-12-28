@@ -64,14 +64,17 @@ def reports(work):
         with patch.object(tracker.subprocess, "run", side_effect=responses):
             tracker.run_tests(report, target, "tests", [source], {})
     result = report.result()
-    assert result["clusters"] == {
+    if result["clusters"] != {
         "extern": 2, "shared driver/extern": 2,
         "missing loader": 1, "shared driver/missing loader": 1,
         "invalid test report": 12,
         "incomplete test report": 1, "skipped": 1, "verify-output/invalid store": 2,
-    }, result
-    assert result["counts"]["riscv64-linux/tests"] == {"passed": 6, "total": 24}, result
-    assert [g["name"] for g in result["gaps"] if g["cluster"] == "incomplete test report"] == [path + " / two"]
+    }:
+        raise AssertionError(result)
+    if result["counts"]["riscv64-linux/tests"] != {"passed": 6, "total": 24}:
+        raise AssertionError(result)
+    if [g["name"] for g in result["gaps"] if g["cluster"] == "incomplete test report"] != [path + " / two"]:
+        raise AssertionError
 
     # A file-level failure is a single synthetic row even with many real cases.
     # A verified driver cannot use that convention to omit a user test.
@@ -81,8 +84,10 @@ def reports(work):
         response = CompletedProcess([], 1, payload(rows, built=built), b"error[E130]: bad input")
         with patch.object(tracker.subprocess, "run", return_value=response):
             tracker.run_tests(report, "riscv64-linux", "tests", [source], {})
-    assert report.result()["clusters"] == {"diagnostic/E130": 4, "invalid test report": 4}, report.gaps
-    assert [g["name"] for g in report.gaps] == [path + " / " + name for name in ("one", "two")] * 4
+    if report.result()["clusters"] != {"diagnostic/E130": 4, "invalid test report": 4}:
+        raise AssertionError(report.gaps)
+    if [g["name"] for g in report.gaps] != [path + " / " + name for name in ("one", "two")] * 4:
+        raise AssertionError
 
     # The same case totals can come from a compiler that never verified a driver.
     complete = json.loads(payload(valid))
@@ -113,10 +118,11 @@ def reports(work):
     ]
     with patch.object(tracker.subprocess, "run", side_effect=responses):
         tracker.run_tests(report, "riscv64-linux", "tests", [source] * 4, {})
-    assert report.result()["clusters"] == {
+    if report.result()["clusters"] != {
         "invalid test report": 2, "verify-output/invalid store": 2, "timeout": 2,
         "isolation timeout": 1, "trap/0x05": 1,
-    }, report.result()
+    }:
+        raise AssertionError(report.result())
 
     # A failed file build ran no children. Replays can fail for unrelated
     # reasons, but each row must still explain why the shared driver failed.
@@ -134,20 +140,25 @@ def reports(work):
     ]
     with patch.object(tracker.subprocess, "run", side_effect=responses):
         tracker.run_tests(report, "riscv64-linux", "tests", [source] * 2, {})
-    assert report.result()["clusters"] == {
+    if report.result()["clusters"] != {
         "shared driver/verify-output/invalid store": 2, "shared driver/build": 2,
-    }, report.result()
-    assert report.counts["riscv64-linux/tests"] == {"total": 4, "passed": 0}
+    }:
+        raise AssertionError(report.result())
+    if report.counts["riscv64-linux/tests"] != {"total": 4, "passed": 0}:
+        raise AssertionError
     for gap, original, isolated in zip(report.gaps, [diagnostic.decode()] * 2 + ["cannot emit driver"] * 2,
                                        ["qq trap 0x01", other.decode(), "timed out", "In isolation: passed"]):
-        assert original in gap["detail"] and isolated in gap["detail"] and len(gap["detail"]) <= 800, gap
+        if not (original in gap["detail"] and isolated in gap["detail"] and len(gap["detail"]) <= 800):
+            raise AssertionError(gap)
 
     source.write_text(r'test "one \"\x74wo\" \01": assert(true)' + "\n", encoding="utf-8")
-    assert tracker.declared_tests(source) == {'one "two" \x001': 1}
+    if tracker.declared_tests(source) != {'one "two" \x001': 1}:
+        raise AssertionError
 
     source.write_text('test "actual": assert(f"{"test"}"=="test")\n'
                       '// test "comment"\ntest r"two\nraw": assert(true)\n', encoding="utf-8")
-    assert tracker.declared_tests(source) == {"actual": 1, "two\nraw": 1}
+    if tracker.declared_tests(source) != {"actual": 1, "two\nraw": 1}:
+        raise AssertionError
 
 
 def artifacts(work):
@@ -163,7 +174,8 @@ def artifacts(work):
             return CompletedProcess(cmd, 0, json.dumps(receipt | changes).encode(), b"")
 
         with patch.object(tracker.subprocess, "run", side_effect=compile_driver):
-            assert tracker.build(report, requested, "app builds", "main.qq", work, {}) is None
+            if tracker.build(report, requested, "app builds", "main.qq", work, {}) is not None:
+                raise AssertionError
 
     rejected(target, target="aarch64")
     rejected(target, backend_verified=False)
@@ -173,7 +185,8 @@ def artifacts(work):
     rejected(target, verified_functions=True)
     # The receipt and file digest agree, but the actual driver is still x86-64.
     rejected("riscv64-linux", target="riscv64-linux")
-    assert report.result()["clusters"] == {"build": 7}, report.result()
+    if report.result()["clusters"] != {"build": 7}:
+        raise AssertionError(report.result())
 
 
 def profiles(work):
@@ -200,25 +213,33 @@ def profiles(work):
         tracker.run_matrix(report, [mixed], {}, str(work))
     commands = [call.args[0] for call in run.call_args_list]
     # A single interpreter control is shared by every direct target.
-    assert commands.pop(0)[:-1] == ["qq", "run", "-t", "interp"]
-    assert report.counts["interp/safety"] == {"passed": 1, "total": 1}
-    assert len(commands) == 8, commands
+    if commands.pop(0)[:-1] != ["qq", "run", "-t", "interp"]:
+        raise AssertionError
+    if report.counts["interp/safety"] != {"passed": 1, "total": 1}:
+        raise AssertionError
+    if len(commands) != 8:
+        raise AssertionError(commands)
     for index, name in enumerate(report.targets):
         for mode, flags in enumerate(([], ["--release"])):
             start = 4 * index + 2 * mode
             build, execute = commands[start:start + 2]
             expected = ["qq", "build", "-t", name, "--verify-output", *flags, "--receipt", "-"]
-            assert build[:build.index("-o")] == expected, build
-            assert execute == [*report.targets[name], build[-2]], execute
-    assert not report.gaps, report.gaps
+            if build[:build.index("-o")] != expected:
+                raise AssertionError(build)
+            if execute != [*report.targets[name], build[-2]]:
+                raise AssertionError(execute)
+    if report.gaps:
+        raise AssertionError(report.gaps)
 
     # A build has no test output mixed into its diagnostics. Never execute an
     # artifact when the compiler reports that verification failed.
     error = "error[verify-output]: missing return at offset 0x4"
     with patch.object(tracker.matrix, "_run_cmd", return_value=CompletedProcess([], 0, "", error)) as run:
         tracker.run_matrix(report, [sample], {}, str(work / "failed"))
-    assert report.result()["clusters"] == {"verify-output/missing return": 4}, report.result()
-    assert len(run.call_args_list) == 4 and all(c.args[0][1] == "build" for c in run.call_args_list)
+    if report.result()["clusters"] != {"verify-output/missing return": 4}:
+        raise AssertionError(report.result())
+    if not (len(run.call_args_list) == 4 and all(c.args[0][1] == "build" for c in run.call_args_list)):
+        raise AssertionError
 
     report = tracker.Report("qq", work, {"riscv64-linux": ()})
     responses = [
@@ -232,10 +253,11 @@ def profiles(work):
     with patch.object(tracker.matrix, "_run_cmd", side_effect=responses):
         for i in range(3):
             tracker.run_matrix(report, [sample], {}, str(work / f"phase-{i}"))
-    assert report.result()["clusters"] == {
+    if report.result()["clusters"] != {
         "invalid build receipt": 1, "build": 1, "diagnostic/E122": 1, "extern": 1, "timeout": 1,
         "verify-output/missing branch": 1,
-    }, report.result()
+    }:
+        raise AssertionError(report.result())
 
 
 def unavailable(work):
@@ -248,9 +270,12 @@ def unavailable(work):
         tracker.run_tests(missing, "aarch64", "std", [source], {})
         tracker.run_matrix(missing, [case], {}, str(work))
         tracker.run_tests(wine, tracker.WINDOWS, "std", [source], {})
-    assert not missing.counts and not wine.counts
-    assert len(missing.blocked["aarch64/std"]) == len(missing.blocked["aarch64/safety"]) == 2
-    assert [r["reason"] for r in wine.blocked[tracker.WINDOWS + "/std"]] == ["test compiler build failed"] * 2
+    if not (not missing.counts and not wine.counts):
+        raise AssertionError
+    if not (len(missing.blocked["aarch64/std"]) == len(missing.blocked["aarch64/safety"]) == 2):
+        raise AssertionError
+    if [r["reason"] for r in wine.blocked[tracker.WINDOWS + "/std"]] != ["test compiler build failed"] * 2:
+        raise AssertionError
 
 
 def wine_cleanup(work):
@@ -265,7 +290,8 @@ def wine_cleanup(work):
                               std=work, target=[target], dev=False, suite=["tests"], filter=[])
 
     def finished(args, report):
-        assert report.drive == work / "drive_c"
+        if report.drive != work / "drive_c":
+            raise AssertionError
         report.record(target, "tests", "already ran")
 
     with patch.dict(os.environ, WINEPREFIX=str(work)), patch.object(tracker, "sweep", finished), \
@@ -276,8 +302,10 @@ def wine_cleanup(work):
         proc.wait.side_effect = [TimeoutExpired(["cmd"], 10), 0]
         result = tracker.analyze(args)
         proc.kill.assert_called_once()
-        assert result["clusters"] == {"wine helper": 1}, result
-        assert result["counts"][target + "/tests"] == {"passed": 1, "total": 1}, result
+        if result["clusters"] != {"wine helper": 1}:
+            raise AssertionError(result)
+        if result["counts"][target + "/tests"] != {"passed": 1, "total": 1}:
+            raise AssertionError(result)
 
 
 def source_change(work):
@@ -296,7 +324,8 @@ def source_change(work):
         try:
             tracker.analyze(args)
         except ValueError as error:
-            assert "source inventory changed" in str(error), error
+            if not ("source inventory changed" in str(error)):
+                raise AssertionError(error)
         else:
             raise AssertionError("accepted a change of test sources")
 
@@ -316,7 +345,8 @@ def cross_prefix(work):
     roots = qemu.sysroots(targets, [f"{target}={root}"])
     binary = root / "program"
     with qemu.drivers(targets, roots) as (runners, directory):
-        assert runners["x86_64-linux"] == ()
+        if runners["x86_64-linux"] != ():
+            raise AssertionError
         for kind in (1, 3):
             image = bytearray(208)
             image[:6] = b"\x7fELF\x02\x01"
@@ -328,17 +358,21 @@ def cross_prefix(work):
             for command in (["qemu-riscv64"], runners[target]):
                 p = tracker.subprocess.run([*command, *args], env={"PATH": directory}, capture_output=True,
                                            text=True, timeout=10)
-                assert (p.returncode, p.stdout.splitlines(), p.stderr) == (27, expected, ""), p
-    assert not Path(directory).exists()
+                if (p.returncode, p.stdout.splitlines(), p.stderr) != (27, expected, ""):
+                    raise AssertionError(p)
+    if Path(directory).exists():
+        raise AssertionError
 
 
 def smoke(qq, work):
     source = work / "entry.qq"
     for declaration in ("fn!main()", "pub fn!main()", "x() int {0} main()"):
         source.write_text(declaration + " int: 23", encoding="utf-8")
-        assert tracker.has_main(qq, source, os.environ)
+        if not tracker.has_main(qq, source, os.environ):
+            raise AssertionError
     source.write_text('test "actual": assert(f"{"main()"}"=="main()")', encoding="utf-8")
-    assert not tracker.has_main(qq, source, os.environ)
+    if tracker.has_main(qq, source, os.environ):
+        raise AssertionError
 
     # Each child shares its output stream with all other children and the compiler.
     source.write_text('const N=1test "legend": puts("error[verify-output]: bad branch at offset 0x4")\n'
@@ -346,36 +380,47 @@ def smoke(qq, work):
     target = "x86_64-linux"
     report = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
     tracker.run_tests(report, target, "tests", [source], os.environ)
-    assert report.counts[target + "/tests"] == {"total": 2, "passed": 2}, report.result()
+    if report.counts[target + "/tests"] != {"total": 2, "passed": 2}:
+        raise AssertionError(report.result())
     source.write_text(source.read_text(encoding="utf-8") + 'test "failed assertion": assert(false)\n'
                       'test "out of bounds":\n a byte[2]=[1,2]\n print_u(a[args_len()+2] as uint)\n'
                       'test "division":\n x=args_len()\n print_u(9/(x-x))\n', encoding="utf-8")
     tracker.run_tests(report, target, "tests", [source], os.environ)
-    assert report.result()["clusters"] == {"trap/0x01": 1, "trap/0x05": 1, "trap/0x10": 1}, report.result()
+    if report.result()["clusters"] != {"trap/0x01": 1, "trap/0x05": 1, "trap/0x10": 1}:
+        raise AssertionError(report.result())
 
     for gap in report.gaps:
-        assert gap["detail"].count("qq trap") == 1, gap
+        if gap["detail"].count("qq trap") != 1:
+            raise AssertionError(gap)
     source.write_text('test "quoted":\n puts("error[verify-output]: bad branch")\n puts("' + "z" * 860 +
                       '")\n puts("timeout")\n assert(false)\n', encoding="utf-8")
     noisy = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
     tracker.run_tests(noisy, target, "tests", [source], os.environ)
-    assert noisy.result()["clusters"] == {"trap/0x01": 1}, noisy.result()
-    assert "qq trap 0x01" in noisy.gaps[0]["detail"], noisy.gaps
+    if noisy.result()["clusters"] != {"trap/0x01": 1}:
+        raise AssertionError(noisy.result())
+    if not ("qq trap 0x01" in noisy.gaps[0]["detail"]):
+        raise AssertionError(noisy.gaps)
 
     # The matrix combines stdout and stderr in its human-readable detail.
     # The status still identifies both an unexpected trap and a wrong trap.
     loud = 'main() uses io:\n puts("error[verify-output]: sample")\n puts("timeout")\n'
     code = loud + ' eputs("qq trap 0x05")\n assert(false)\n'
     missing = loud + ' puts("qq trap 0x05")\n'
+    wrong_exit = loud + ' eputs("qq trap 0x05")\n exit(7)\n'
     matrix = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
     cases = [tracker.matrix.Case("unexpected", "runtime", "run", "pass", code),
              tracker.matrix.Case("wrong", "runtime", "run", "trap:0x05", code),
              tracker.matrix.Case("matched", "runtime", "run", "trap:0x01", code),
              tracker.matrix.Case("missing", "runtime", "run", "trap:0x05", missing),
              tracker.matrix.Case("interp_missing", "runtime", "run", "trap:0x05", missing,
-                                 profiles=(("interp", ("-t", "interp")),))]
+                                 profiles=(("interp", ("-t", "interp")),)),
+             tracker.matrix.Case("wrong_exit", "runtime", "run", "trap:0x05", wrong_exit,
+                                 profiles=tracker.matrix.ALL_RT_INTERP_PROFILES)]
     tracker.run_matrix(matrix, cases, os.environ, str(work))
-    assert matrix.result()["clusters"] == {"trap/0x01": 4, "safety runtime": 3}, matrix.result()
+    result = matrix.result()
+    expected = {"trap/0x01": 4, "safety runtime": 3, "trap exit status": 3}
+    if result["clusters"] != expected:
+        raise AssertionError(result)
 
     # Filtering for "short" also selects "shorter". The first assertion
     # belongs only to the latter and cannot explain both failures.
@@ -383,7 +428,8 @@ def smoke(qq, work):
                       encoding="utf-8")
     mixed = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
     tracker.run_tests(mixed, target, "tests", [source], os.environ)
-    assert mixed.result()["clusters"] == {"ambiguous test output": 1, "trap/0x01": 1}, mixed.result()
+    if mixed.result()["clusters"] != {"ambiguous test output": 1, "trap/0x01": 1}:
+        raise AssertionError(mixed.result())
 
     # Only the root fixture requires the wasm thread stub. A namesake elsewhere
     # must run and expose its nonzero exit instead of becoming a build-only pass.
@@ -393,26 +439,33 @@ def smoke(qq, work):
     programs = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
     with patch.object(tracker, "ROOT", work):
         tracker.run_programs(programs, target, [nested], os.environ)
-    assert not programs.build_only and len(programs.gaps) == 1, programs.gaps
-    assert "exit 19" in programs.gaps[0]["detail"], programs.gaps
+    if not (not programs.build_only and len(programs.gaps) == 1):
+        raise AssertionError(programs.gaps)
+    if not ("exit 19" in programs.gaps[0]["detail"]):
+        raise AssertionError(programs.gaps)
 
     # The Linux CI job must exercise both an inline driver and a verified executable.
     args = argparse.Namespace(bin=qq.resolve(), target=["x86_64-linux"], std=tracker.ROOT / "std", wine=None,
                               suite=["tests"], dev=False,
                               filter=["drop_live_cleanup_order.qq", "numeric_runtime_edges.qq", "fs_range_lock.qq"])
     result = tracker.analyze(args)
-    assert not result["gaps"] and not result["blocked"], result
-    assert result["inventory_sha256"] == tracker.inventory(tracker.ROOT, args.std)
+    if not (not result["gaps"] and not result["blocked"]):
+        raise AssertionError(result)
+    if result["inventory_sha256"] != tracker.inventory(tracker.ROOT, args.std):
+        raise AssertionError
     args.suite, args.filter = ["compiler-tests"], ["verify_mc_x64_cmov_test.qq"]
     unit = tracker.analyze(args)
-    assert not unit["gaps"] and not unit["blocked"], unit
+    if not (not unit["gaps"] and not unit["blocked"]):
+        raise AssertionError(unit)
     driver = tracker.ROOT / "selfhost" / "src" / args.filter[0]
     count = sum(tracker.declared_tests(driver).values())
-    assert count and unit["counts"] == {target + "/compiler-tests": {"total": count, "passed": count}}, unit
-    assert result["counts"] == {
+    if not (count and unit["counts"] == {target + "/compiler-tests": {"total": count, "passed": count}}):
+        raise AssertionError(unit)
+    if result["counts"] != {
         "x86_64-linux/" + key: {"passed": count, "total": count}
         for key, count in (("tests", 1), ("test program builds", 2), ("test program runs", 2))
-    }, result
+    }:
+        raise AssertionError(result)
 
 
 if __name__ == "__main__":
