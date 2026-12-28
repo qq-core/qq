@@ -6,7 +6,7 @@ qq is a general-purpose programming language for coding agents. The goal is to g
 
 Start with the [qq guide](https://qq-lang.com/guide/) or browse the [documentation](https://qq-lang.com/docs/). The [qq Manifesto](MANIFESTO.md) explains the design goals behind the language.
 
-A one-liner gets expensive if your agent has to write it three times. When agents keep making the [same mistake](bench/agent_cost/friction.md), we look at what we can change in the language or the compiler.
+A one-liner gets expensive if your agent has to write it three times. If a loop compiles until you move it into a helper, [show us both versions](bench/agent_cost/friction.md#priorities-for-new-reports).
 
 Give your agent [llms.txt](llms.txt), [skills/qq/SKILL.md](skills/qq/SKILL.md) and `qq guide std` together. Then ask it to try one real task from your project and see where it gets stuck.
 
@@ -43,11 +43,13 @@ We [timed three programs](https://qq-lang.com/benchmarks/) on synthetic inputs. 
 | Go | 124.25 | 28.20 | 6.05 | 1,310 |
 | Python | 547.61 | 147.44 | 83.82 | 844 |
 
-We built qq at [`7edf94e`](https://github.com/qq-core/qq/tree/7edf94e51828426922f9b30fe16fcd9cbfa070f1) and ran `qq build --release`. On Linux the default `native` target uses Clang `-O3` with runtime checks enabled. Times are medians of 12 runs after one warmup on an Intel Core i9-14900K (Linux x86-64, CPU 13). They include startup, file I/O and exit. For the request report, qq sorts latencies with a radix hybrid and Rust uses `sort_unstable`.
+We built each qq program with `qq build --release` using [qq 0.8.19](https://github.com/qq-core/qq/tree/7edf94e51828426922f9b30fe16fcd9cbfa070f1). The default Linux target used Clang `-O3` with bounds checks enabled. All four programs wrote identical output for each task.
+
+Times are medians of 12 runs after one warmup on an Intel Core i9-14900K (Linux x86-64, CPU 13). They include startup, file I/O and exit. For the request report, qq sorted latencies with a radix hybrid. Rust used `sort_unstable`, Go used `slices.Sort` and Python used `list.sort`.
 
 We counted production code with `o200k_base`, excluding tests and libraries. We used `qq fmt --pretty` for qq and the checked-in formatting for the others.
 
-[Raw samples](https://qq-lang.com/results.json) · [Run it yourself](bench/apps/README.md)
+[Raw samples](https://qq-lang.com/results.json) · [Run the measured programs](https://github.com/qq-core/qq/blob/7edf94e51828426922f9b30fe16fcd9cbfa070f1/bench/apps/README.md)
 
 ### Coding agent effort
 
@@ -55,7 +57,9 @@ The [seven shared-task results](bench/agent_cost/RESULTS.md) count source and me
 
 The [three earlier agent trials](https://qq-lang.com/benchmarks/#agents) used qq v0.8.17 and also recorded input and output tokens. The qq sessions starting with `ai.txt` took 140 build turns in total. Rust took 76, Go took 43 and Blood took 203. The three qq sessions starting with `SKILL.md` took 154 and are shown separately. There was one session per task and setup. The reports omit the model and effort settings, and the token counts alone cannot establish cost.
 
-In the [15-application comparison](bench/agent_cost/friction.md#building-15-applications), qq used fewer production source tokens than Rust and Go on 11 tasks each. Rust and Go each took fewer build turns than qq on all 15. The table uses one session per task and language. See the [per-task counts](bench/agent_cost/paired-application-records.csv) for model output tokens and the build turns from the separate standalone-guide sessions.
+In the [15-application comparison](bench/agent_cost/friction.md#building-15-applications), qq used fewer production source tokens than Rust and Go on 11 tasks each. Rust and Go each took fewer build turns than qq on all 15. Mean model output per task was 19.8% higher for qq than for Rust (47,637 tokens against 39,769).
+
+Each setup ran once per task. These figures use the qq sessions that started with the project documentation. The [per-task counts](bench/agent_cost/paired-application-records.csv) also give build turns for a second qq group that used the standalone guide. The records omit the model, effort setting, input tokens and elapsed time, so we can’t compare total cost or time to a working program.
 
 ### More benchmarks
 
@@ -86,7 +90,7 @@ For something bigger, [find slow requests in a log](examples/latency/main.qq), [
 
 The [compiler](selfhost/src/) is written in qq and [builds itself](selfhost/bootstrap.sh). It [targets](SPEC.md#compilers--targets) macOS (Apple Silicon), Linux (x86-64, ARM64, RISC-V) and Windows (x86-64). You can also build for the browser, WASI or bare metal.
 
-Try cross-compiling from the repository root. Even on x86-64 Linux, `qq build --release -t aarch64-linux -o hello-arm64 examples/hello.qq` writes an ARM64 Linux executable directly. Use `-t native` to build for your own machine with Clang.
+Try cross-compiling from the repository root. Even on x86-64 Linux, `qq build --release -t aarch64-linux -o hello-arm64 examples/hello.qq` writes an ARM64 Linux executable directly. Use `-t native` to compile the generated C with Clang for your own machine. Use `qq build -t c11 examples/hello.qq` to save the C source in `a.c`.
 
 qq is experimental. [See what’s stable](STABILITY.md#surface-classification-matrix) and pin the compiler and standard library to the same revision.
 

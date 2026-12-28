@@ -502,7 +502,7 @@ Root tests run by default. `--affected` also runs imported tests reached by `imp
 
 Use `qq build --release greeting.qq` to build an executable for the default target. Pass `-t` when you need a specific output format. Use `qq run -t interp greeting.qq` to run with the built-in interpreter. To run a WASI program, build the module and pass it to a WASI runtime.
 
-- **Primary compiler (`bin/qq`):** written in [qq](selfhost/src/) and builds itself. Emits 12 direct binary/web targets (zero `clang`/`ld`/`codesign`/`npm`), native C-ABI libraries (`-t dylib`/`-t so`/`-t staticlib`/`-t dll` + `--emit-header`/`--emit-def`), portable C11/`native`, and a built-in reference interpreter:
+The [primary compiler](selfhost/src/) is written in qq and builds itself. It can emit binaries and WebAssembly directly, generate C, build executables and libraries through a C toolchain or run programs in the interpreter.
 
 ### Hosted binaries
 
@@ -531,7 +531,8 @@ Use `qq build --release greeting.qq` to build an executable for the default targ
 ### Library outputs, C and the interpreter
 
 - **`dylib` / `so` / `staticlib` / `dll`** — native C-ABI libraries: shared libraries (`lib<stem>.dylib` / `lib<stem>.so`), reproducible static archives (`-t staticlib` → `lib<stem>.a` with symbol isolation so multiple `qq` archives link into one executable with 0 duplicate symbols), and Windows DLLs (`-t dll` → `<stem>.dll` + `QQ_API`/`QQ_EXPORT` + `DllMain` + `--emit-def[=path]` `.def` export table), all with C11/C++11 ABI header (`--emit-header[=path]` / `--header <path>`), `-fvisibility=hidden` default-export wrappers, `__attribute__((constructor))` / `DllMain` runtime initialization, `_Static_assert` layout checks, macOS `@rpath` + `-Wl,-reproducible` / Linux `-Wl,-soname`, callable from C, C++, and Python `ctypes` without requiring `main()`
-- **`native` / `c11`** — header-free strict-aliasing-safe ISO C11 (`-pedantic-errors` clean `iface` vtable thunks) → `clang -O0..-O3 -ffp-contract=off` (strict IEEE-754 bit-exact parity across macOS, Linux, Windows, incl. hardware `__builtin_sqrt`/`__builtin_sqrtf` with canonical qNaN parity)
+- **`c11`** writes C source without invoking Clang. For example, `qq build -t c11 greeting.qq` writes `a.c`. The generated code uses system headers and compiler extensions.
+- **`native`** compiles that C source with Clang and links an executable for the host. The driver passes `-std=c11 -fno-strict-aliasing -ffp-contract=off` and suppresses incompatible pointer diagnostics with `-Wno-incompatible-pointer-types` and `-Wno-incompatible-pointer-types-discards-qualifiers`. By default, `qq build -t native` uses `-O2`, or `-O3` with `--release`.
 - **`interp`** runs the reference interpreter used by `qq d` and `qq test --diff`. CLI runs and tests can access host files, the network and processes. The interpreter checks memory accesses and detects data races (`0x25`), deadlocks (`0x26`) and uninitialised reads (`0x28`). Use `--interleave[=N]` to vary thread schedules and `--strict-borrows` or `QQ_STRICT_BORROWS=1` to check pointer aliasing and provenance (`0x27`).
 
 ### Verifying output
@@ -549,4 +550,4 @@ Use `qq build --release greeting.qq` to build an executable for the default targ
 - **Windows runtime.** `x86_64-windows` uses Winsock for IPv4 hostname lookup and supports `print_f`, real native `kernel32.dll` OS threads/SRWLOCK/CONDITION_VARIABLE (`std/sync` + `std/par`), OS-authenticated `GetModuleFileNameA` `argv(0)` resolution, stdio-inheriting `CreateProcessA`, and ANSI path/arg APIs.
 - **WebAssembly threads and host calls.** `wasm32` is single-threaded and supports 64-bit atomics. `thread_spawn` returns zero, so `par.go` and `par.go_void` release the argument and return `!thread`. Joining, waiting on a condition variable, timed condition waits, sleeping, TCP and polling trap `0x1f`.
 - **Interpreter stubs.** In `interp`, `sys_reactor` returns `-3`, signal install and take are stubs, and `asm_u32` traps `0x1f`. `comptime_error` is resolved at compile time. An `extern` call traps `0x1f` in the self-hosted interpreter and `0x30` in Stage 0.
-- **Hardware instructions.** Hardware `crc32*` and `sha256_block` dispatch cleanly via runtime feature checks on AArch64 and x86-64 (C11 guards `<arm_neon.h>`/`__ARM_FEATURE_CRC32`/`__ARM_FEATURE_SHA2` and CPUID-probed x86-64 SHA-NI with scalar/table fallbacks).
+- **Hardware instructions.** In generated C, the C compiler selects the Arm implementations of `crc32*` and `sha256_block` using `__ARM_FEATURE_CRC32` and `__ARM_FEATURE_SHA2`. On x86-64, generated code can check CPU features at runtime. Software fallbacks are available for both operations.
