@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that accepted streams start in blocking mode."""
+"""Check blocking accepts and the Win64 TCP_NODELAY setting on both endpoints."""
 
 import argparse
 import os
@@ -32,6 +32,42 @@ main() int uses alloc io net sync:
  io.println("read")
  0
 """
+
+
+WINDOWS_OPTIONS = """import std/net
+
+extern getsockopt(s uint,level,name i32,value,size *word) i32
+
+_nodelay(fd int) bool uses mem:
+ value word=0
+ size word=4
+ // The Win64 runtime marks SOCKET values with bit 62.
+ s=(fd as uint)^(1<<62)
+ // Wine returns a single byte for this BOOL. The Windows API also allows a four-byte result.
+ assert(getsockopt(s,6,1,&value,&size)==0&&(size==1||size==4))
+ value!=0
+
+main() int uses io net mem:
+ use ln=net.listen("127.0.0.1",0)?
+ ln.set_nonblock(true)?
+ port=ln.port()?
+ missing=0
+ for i..2:
+  use tx=if i==0: net.connect("127.0.0.1",port)? else: net.connect_timeout("127.0.0.1",port,3000)?
+  if !ln.poll_read(3000): return 16
+  use rx=ln.accept()?
+  if !_nodelay(tx.fd): missing|=1<<(i*2)
+  if !_nodelay(rx.fd): missing|=2<<(i*2)
+ missing as int
+"""
+
+
+def windows_options(qq, root, runner, flags):
+    src, exe = root / "options.qq", root / "options.exe"
+    src.write_text(WINDOWS_OPTIONS, encoding="ascii")
+    build([qq, "build", "-t", "x86_64-windows", "--verify-output", "-lws2_32", *flags, "-o", exe, src])
+    subprocess.run([*runner, exe], cwd=root, check=True, timeout=60)
+    print(f"PASS x86_64-windows TCP_NODELAY {'release' if flags else 'checked'}", flush=True)
 
 
 def fixture(path, signals=False):
@@ -95,6 +131,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", required=True, type=Path)
     parser.add_argument("--qqc", type=Path)
+    parser.add_argument("--wine", type=Path, help="also run Win64 stream checks under Wine")
     args = parser.parse_args()
     qq = args.qq.resolve()
     compilers = [("Selfhost", qq)]
@@ -114,6 +151,9 @@ def main():
     }.get((system, arch))
     with tempfile.TemporaryDirectory(prefix="qq-accept-mode-") as temp:
         root = Path(temp)
+        if target == "x86_64-windows" or args.wine:
+            for flags in ([], ["--release"]):
+                windows_options(qq, root, [args.wine.resolve()] if args.wine else [], flags)
         for signals in (False, True) if system != "Windows" else (False,):
             mode = "signal" if signals else "plain"
             src = root / "accept.qq"
@@ -129,6 +169,10 @@ def main():
                         build([compiler, "build", "-t", "c11", *flags, "-o", c_source, src])
                         build(["cc", "-std=c11", "-O2", c_source, "-pthread", "-lm", "-o", binary])
                         test(f"{label} C11 {mode} {profile}", [binary])
+                if args.wine and not signals:
+                    win = root / "accept.exe"
+                    build([qq, "build", "-t", "x86_64-windows", "--verify-output", *flags, "-o", win, src])
+                    test(f"x86_64-windows plain {profile}", [args.wine.resolve(), win])
                 if target is not None and (not signals or system == "Linux"):
                     binary = root / ("direct.exe" if system == "Windows" else "direct")
                     build([qq, "build", "-t", target, "--verify-output", *flags, "-o", binary, src])

@@ -60,17 +60,26 @@ pkg tag(a *Asm, ws *Vec<str>):
  a.mov_rr(RCX, RAX); call_ws(a, ws, "closesocket"); a.mov_ri64(RAX, U64_MAX)
  a.patch_here(j_fail); a.patch_here(j_done)
 
-_accept(a *Asm, ws *Vec<str>) uint:
- p = prolog(a, 0, 0, 0, 0, 48)
- j_bad = untag(a); a.xor32(RDX, RDX); a.xor32(R8, R8)
- call_ws(a, ws, "accept"); a.cmp_i(RAX, -1); j_failed = a.jcc_rel32(CC_E)
- // Winsock sockets accepted from a nonblocking listener inherit its mode.
- a.store(RSP, 40, RAX, 8); a.mov_rr(RCX, RAX); a.xor32(RDX, RDX); a.store(RSP, 32, RDX, 4)
- fionbio(a, ws, 32); a.test32_i(RAX, 0xffffffff); j_blocking = a.jcc_rel32(CC_E)
- a.load(RCX, RSP, 40, 8); call_ws(a, ws, "closesocket"); a.mov_ri64(RAX, U64_MAX); j_closed = a.jmp_rel32()
- a.patch_here(j_blocking); a.load(RAX, RSP, 40, 8); tag(a, ws)
- a.patch_here(j_failed); a.patch_here(j_closed)
- _bad(a, j_bad); epilog(a, 0, 0, 0, 0)
+// RBX holds the raw SOCKET. TCP_NODELAY takes a four-byte BOOL and a fifth stack argument.
+_nodelay(a *Asm,ws *Vec<str>):
+ a.mov_rr(RCX,RBX);a.mov_ri64(RDX,6);a.mov_ri64(R8,1) // IPPROTO_TCP, TCP_NODELAY
+ a.store(RSP,40,R8,4);a.lea(R9,RSP,40)
+ a.mov_ri64(RAX,4);a.store(RSP,32,RAX,8)
+ call_ws(a,ws,"setsockopt")
+
+_accept(a *Asm,ws *Vec<str>) uint:
+ p=prolog(a,1,RBX,0,0,56)
+ bad=untag(a);a.xor32(RDX,RDX);a.xor32(R8,R8)
+ call_ws(a,ws,"accept");a.cmp_i(RAX,-1);failed=a.jcc_rel32(CC_E)
+ // A child inherits the listener's mode. Publish only a configured blocking stream.
+ a.mov_rr(RBX,RAX);_set_mode(a,ws,0)
+ a.test32_i(RAX,0xffffffff);mode=a.jcc_rel32(CC_NE)
+ _nodelay(a,ws);a.test32_i(RAX,0xffffffff);ready=a.jcc_rel32(CC_E)
+ a.patch_here(mode);a.mov_rr(RCX,RBX);call_ws(a,ws,"closesocket")
+ a.mov_ri64(RAX,U64_MAX);closed=a.jmp_rel32()
+ a.patch_here(ready);a.mov_rr(RAX,RBX);tag(a,ws)
+ a.patch_here(failed);a.patch_here(closed)
+ _bad(a,bad);epilog(a,1,RBX,0,0)
  p
 
 pkg fionbio(a *Asm, ws *Vec<str>, off int):
@@ -184,13 +193,12 @@ _open(a *Asm, ws *Vec<str>, path_pos, free_pos uint, listen bool, clock_pos uint
  call_ws(a, ws, if listen: "bind" else: "connect")
  if timed: _finish_connect(a, ws, clock_pos)
  a.test32_i(RAX, 0xffffffff); j_bind = a.jcc_rel32(CC_NE)
- j_listen = 0
  if listen:
-  a.mov_rr(RCX, RBX); a.mov_ri64(RDX, 128); call_ws(a, ws, "listen")
-  a.test32_i(RAX, 0xffffffff); j_listen = a.jcc_rel32(CC_NE)
- a.mov_rr(RAX, RBX); tag(a, ws); j_done = a.jmp_rel32()
- a.patch_here(j_bind)
- if listen: a.patch_here(j_listen)
+  a.mov_rr(RCX,RBX);a.mov_ri64(RDX,128);call_ws(a,ws,"listen")
+ else: _nodelay(a,ws)
+ a.test32_i(RAX,0xffffffff);setup=a.jcc_rel32(CC_NE)
+ a.mov_rr(RAX,RBX);tag(a,ws);j_done=a.jmp_rel32()
+ a.patch_here(j_bind);a.patch_here(setup)
  if timed { a.patch_here(j_clock); a.patch_here(j_mode) }
  a.mov_rr(RCX, RBX); call_ws(a, ws, "closesocket")
  if timed: a.patch_here(j_limit)
