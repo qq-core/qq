@@ -12,6 +12,7 @@ mod formatting;
 mod language;
 mod limits;
 mod loader;
+mod module_resolution;
 mod pointers;
 mod qualified_err_alias;
 mod resources;

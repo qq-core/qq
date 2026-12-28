@@ -91,10 +91,8 @@ _same_edges(ctx const *Ctx,tmp *Ctx,refs_mask byte,prelude,fi uint,peers ?const 
  peer_names=peers else return true
  tm.name = m.name
  if imports.collect_prelude_refs(tmp, tm, refs_mask) != prelude: return false
- use seen = map.str_new()
- for i..fi + 1: seen.set(ctx.mods[i].name, 1)
  use marks = map.str_new(); use miss = map.str_new(); use refs = vec.new<str>()
- ra = query_cache.RefAcc{ctx=tmp seen=&seen rmap=&marks miss=&miss out=&refs gen=1 << 32}
+ ra=query_cache.RefAcc{ctx=tmp rmap=&marks miss=&miss out=&refs gen=1<<32}
  query_cache.collect(&ra, tm, 0, 0, 0)
  peer_refs.prune(&ra, tmp.mods[0], peer_refs.Start{})
  if refs.len != peer_names.len: return false

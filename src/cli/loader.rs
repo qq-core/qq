@@ -7,7 +7,7 @@ use crate::lexer;
 use crate::mir::{self, MirProgram};
 use crate::parser;
 use crate::span::{DiagBag, PackageAlias, SourceMap, json_esc};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -151,7 +151,7 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
     let mut modules: Vec<Module> = Vec::new();
     let mut seen_paths = HashMap::new();
     let mut origins: Vec<Origin> = Vec::new();
-    let mut seen_names = HashMap::new();
+    let mut seen_names = HashSet::new();
     let mut queue = ImportQueue::with_capacity(files.len());
     for path in files {
         // Explicit roots follow the same regular-file rule as imports.
@@ -214,7 +214,7 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
         }
         let mut mod_name = owner.as_ref().filter(|_| entry).cloned().unwrap_or_else(|| mod_name_of(&path));
         let mut suffix = mi;
-        if seen_names.contains_key(&mod_name) {
+        if seen_names.contains(&mod_name) {
             let parent = path.parent().and_then(Path::file_name).and_then(|s| s.to_str());
             let prefix = if is_std { "std" } else {
                 parent.filter(|s| !s.starts_with(|c: char| c.is_ascii_digit())
@@ -222,13 +222,13 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
             };
             let base = format!("{prefix}_{mod_name}");
             mod_name.clone_from(&base);
-            while seen_names.contains_key(&mod_name) {
+            while seen_names.contains(&mod_name) {
                 mod_name = format!("{base}_{suffix}");
                 suffix += 1;
             }
         }
         // Reserve the numbered name before using the prelude key for semantic lookup.
-        seen_names.insert(mod_name.clone(), owner.is_none());
+        seen_names.insert(mod_name.clone());
         if suffix != mi && is_std && let Some(key) = prelude { mod_name = key.into(); }
 
         // Use the exact source bytes that participated in the package hash.
@@ -293,24 +293,24 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
             }
         }
 
-        let refs = super::peer_refs::collect(&arena, &m);
+        let (refs, has_fstr) = super::peer_refs::collect(&arena, &m);
         if let Some(ref sd) = std_dir {
-            for (sym, file) in [("Vec", "vec.qq"), ("Buf", "str.qq")] {
-                if refs.contains(sym) && !mod_shadows_prelude(&m, sym)
-                    && let Ok(Some(p)) = safe_join_file_cached(sd, file, &mut search.canons)
+            for (need, file) in [
+                (refs.contains("Vec") && !mod_shadows_prelude(&m, "Vec"), "vec.qq"),
+                (has_fstr || (refs.contains("Buf") && !mod_shadows_prelude(&m, "Buf")), "str.qq"),
+            ] {
+                if need && let Ok(Some(p)) = safe_join_file_cached(sd, file, &mut search.canons)
                 { queue.push(Source::local(p), None); }
             }
         }
         for r in refs {
-            if r.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
-                || owner.is_none() && seen_names.get(r) == Some(&true) { continue; }
+            if r.as_bytes().first().is_some_and(u8::is_ascii_uppercase) { continue; }
             match search.peer(r, cur_dir, owner.as_deref(), in_sdk) {
                 Ok(Some(p)) => {
                     queue.accept(&search, &p);
-                    let bind_peer = search.packages.loaded_lock();
                     if let Some(&target) = seen_paths.get(&p.path) {
-                        if bind_peer { sm.package_aliases.push(PackageAlias { from: mi, name: r.to_owned(), target }); }
-                    } else { queue.push(p, bind_peer.then(|| Binding::Package(mi, r.to_owned()))); }
+                        sm.package_aliases.push(PackageAlias { from: mi, name: r.to_owned(), target });
+                    } else { queue.push(p, Some(Binding::Package(mi, r.to_owned()))); }
                 }
                 Ok(None) => {}
                 Err(e) if e.ancestor => queue.defer(r, Some(Binding::Package(mi, r.to_owned())), e.message, diags.items.len()),

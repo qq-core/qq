@@ -88,16 +88,21 @@ struct Peer: from uint,path,name str
 pkg struct Alias: from,target uint,name str
 
 Retries._record_binding(sp *Pool,to *Vec<load.Binding>,ir load.ImpRes,
- selector str,slot,from uint,packages bool) uses alloc mem:
+ selector str,slot,from uint) uses alloc mem:
  if slot!=ast.NO: to.push(load.Binding{=slot path=ir.item.canon})
- elif packages&&from!=ast.NO&&ir.st==load.ST_OK:
+ elif from!=ast.NO&&ir.st==load.ST_OK:
   peers.push(Peer{=from path=ir.item.canon name=sp.dup(selector)})
 
-_same_aliases(a,b const []Alias) bool:
- if a.len!=b.len: return false
- for i..a.len:
-  if a[i].from!=b[i].from||a[i].name!=b[i].name||a[i].target!=b[i].target: return false
- true
+pkg Retries.same_aliases(ctx const *ast.Ctx,seen const *map.StrMap) bool:
+ i=0
+ for b in peers:
+  target=seen.get(b.path) ??ast.NO
+  if target!=ast.NO&&(locked_module(ctx,target)||ctx.mods[target].name!=b.name):
+   if i>=ctx.package_aliases.len: return false
+   a=ctx.package_aliases[i]
+   if a.from!=b.from||a.target!=target||a.name!=b.name: return false
+   i++
+ i==ctx.package_aliases.len
 
 pkg clear_aliases(ctx *ast.Ctx) uses alloc mem:
  if ctx.package_aliases.len==0: return
@@ -111,11 +116,10 @@ pkg clear_namespace(ctx *ast.Ctx) uses alloc mem:
 pkg locked_module(ctx const *ast.Ctx,idx uint) bool:
  idx<ctx.package_modules.len&&ctx.package_modules[idx]
 
-pkg Retries.name_scope(i uint,locked bool) uint uses alloc:
- if !locked: return query_cache.GLOBAL_NAME
+pkg Retries.mark_locked(i uint,locked bool) uses alloc:
+ if !locked: return
  modules.grow_fill(i+1,false)
  modules[i]=true
- query_cache.LOCKED_NAME
 
 Retries._bind_modules(ctx *ast.Ctx,plan *query_cache.Plan) uses alloc:
  same=modules.len==ctx.package_modules.len
@@ -129,16 +133,12 @@ Retries._bind_modules(ctx *ast.Ctx,plan *query_cache.Plan) uses alloc:
 
 // Keep implicit package names local to the module that resolved them.
 Retries._bind_aliases(ctx *ast.Ctx,seen const *map.StrMap,plan *query_cache.Plan) uses alloc mem:
- if peers.len==0&&ctx.package_aliases.len==0: return
- aliases=vec.new<Alias>()
+ if same_aliases(ctx,seen): return
+ clear_aliases(ctx)
  for b in peers:
   target=seen.get(b.path) ??ast.NO
   if target!=ast.NO&&(locked_module(ctx,target)||ctx.mods[target].name!=b.name):
-   aliases.push(Alias{from=b.from =target name=b.name})
- if _same_aliases(aliases[..],ctx.package_aliases[..]): return
- clear_aliases(ctx)
- for a in aliases:
-  ctx.package_aliases.push(Alias{from=a.from target=a.target name=ctx.package_alias_pool.dup(a.name)})
+   ctx.package_aliases.push(Alias{from=b.from =target name=ctx.package_alias_pool.dup(b.name)})
  plan.changed=true
 
 Retries.record(ctx *ast.Ctx,sp *Pool,sc *load.Scope,ir load.ImpRes,
@@ -154,7 +154,7 @@ Retries.record(ctx *ast.Ctx,sp *Pool,sc *load.Scope,ir load.ImpRes,
   q.push(load.QMod{pkg_idx=ast.NO})
   return true
  _confirm(self,sc.ps,ir.selected)
- _record_binding(sp,bindings,ir,selector,slot,from,sc.ps.loaded)
+ _record_binding(sp,bindings,ir,selector,slot,from)
  if ir.st==load.ST_OK&&ir.item.path.len>0: q.push(ir.item)
  true
 
@@ -177,7 +177,7 @@ Retries.resume(ctx *ast.Ctx,sp *Pool,cfg load.ScopeCfg,sc *load.Scope,
  sc.ps.live_imports.clear()
  ir=load.resolve_pkg_imp(sp,cfg,sc,name,rest,d.slot!=ast.NO,d.selector,true)
  if ir.st!=load.ST_OK||ir.selected!=d.pin+1: return load.ImpRes{st=load.ST_ERR}
- _record_binding(sp,bindings,ir,d.selector,d.slot,d.from,true)
+ _record_binding(sp,bindings,ir,d.selector,d.slot,d.from)
  _confirm(self,sc.ps,ir.selected)
  first++
  target=if _waiting(self): queue[first].diags else: ctx.diags.len

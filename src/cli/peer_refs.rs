@@ -3,7 +3,7 @@ use crate::ast::{Arena, Decl, ErrSetExpr, Expr, ExprId, FieldDecl, FnDecl, Modul
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 // Keep peer order deterministic and visit only expressions reachable from this module.
-pub(super) fn collect<'a>(arena: &'a Arena, module: &'a Module) -> BTreeSet<&'a str> {
+pub(super) fn collect<'a>(arena: &'a Arena, module: &'a Module) -> (BTreeSet<&'a str>, bool) {
     let mut top_names = HashSet::new();
     let mut structs: HashMap<&'a str, &'a [FieldDecl]> = HashMap::new();
     for d in &module.decls {
@@ -13,13 +13,13 @@ pub(super) fn collect<'a>(arena: &'a Arena, module: &'a Module) -> BTreeSet<&'a 
             _ => {}
         }
     }
-    let mut w = Peers { arena, structs, top_names, refs: BTreeSet::new(), names: Vec::new(), fields: Vec::new(), in_const: false };
+    let mut w = Peers { arena, structs, top_names, refs: BTreeSet::new(), has_fstr: false, names: Vec::new(), fields: Vec::new(), in_const: false };
     w.declarations(module);
     for imp in &module.imports {
         let n = imp.path.rsplit('/').next().unwrap_or_default();
         w.refs.remove(imp.alias.as_deref().unwrap_or_else(|| n.strip_suffix(".qq").unwrap_or(n)));
     }
-    w.refs
+    (w.refs, w.has_fstr)
 }
 
 struct Peers<'a> {
@@ -27,6 +27,7 @@ struct Peers<'a> {
     structs: HashMap<&'a str, &'a [FieldDecl]>,
     top_names: HashSet<&'a str>,
     refs: BTreeSet<&'a str>,
+    has_fstr: bool,
     names: Vec<&'a str>,
     fields: Vec<&'a str>,
     in_const: bool,
@@ -168,7 +169,7 @@ impl<'a> Visit<'a> for Peers<'a> {
                     self.type_arg(*base);
                 } else { self.expr(*base); }
             }
-            Expr::FStr(_) => { self.refs.insert("str"); self.children(e); }
+            Expr::FStr(_) => { self.has_fstr = true; self.children(e); }
             Expr::Call { callee, args, type_args } if type_args.is_empty() && args.len() == 1
                 && matches!(self.arena.get_expr(*callee).0, Expr::Ident(n) if matches!(n.as_str(), "sizeof" | "alignof")) => {
                 self.type_arg(args[0].value);

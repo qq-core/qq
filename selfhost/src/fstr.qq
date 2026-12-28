@@ -80,6 +80,7 @@ _literal_pos(src str, at, end, ln, col uint) (uint, uint):
  (ln, col)
 
 parse_fstr(p *prs.Parser,ln,col uint) uint uses alloc mem io:
+ p.sc.prelude|=4
  ctx=p.ctx; pos=p.toks[p.pos].start; len=p.toks[p.pos].len
  raw=p.bump_str()
  original,prefix=fstr_source.original(ctx,p.file,pos,len,raw)

@@ -161,12 +161,10 @@ Plan._replace(ctx *Ctx,src str) bool uses alloc mem io:
   root.imports[i].target=ctx.imports[i].target
  m=root.mods[0]; m.name=ctx.mods[0].name
  if imports.collect_prelude_refs(&root,m,psc.prelude)!=e.prelude: return false
- seen=map.str_new(); seen.set(ctx.mods[0].name,GLOBAL_NAME)
  marks=map.str_new(); miss=map.str_new(); refs=vec.new<str>()
- ra=RefAcc{ctx=&root seen=&seen rmap=&marks miss=&miss out=&refs gen=1<<32}
+ ra=RefAcc{ctx=&root rmap=&marks miss=&miss out=&refs gen=1<<32}
  collect(&ra,m,0,0,0)
  peer_refs.prune(&ra,root.mods[0],peer_refs.Start{})
- seen.close()
  if refs.len!=e.n: return false
  for i..e.n: if names[i]!=refs[i]: return false
  same=true
@@ -212,15 +210,12 @@ Plan._reshape(ctx,root *Ctx,toks Vec<tok.Tok>,ind Vec<uint>,psc *prs.Scratch) bo
  for i..targets.len: ctx.imports[i].target=targets[i]
  true
 
-// All loaded names are reserved. Only ordinary names can skip peer resolution.
-GLOBAL_NAME=1
-LOCKED_NAME=2
 struct RefAcc:
  ctx const *Ctx
- seen,rmap,miss *map.StrMap
+ rmap,miss *map.StrMap
  out *Vec<str>
  gen uint
- fm,locked bool
+ fm bool
 
 collect(ra *RefAcc, m Mod, pe, ps_s, pp uint) uses alloc mem:
  en = ra.ctx.exprs.len; done1 = 0
@@ -253,7 +248,6 @@ collect(ra *RefAcc, m Mod, pe, ps_s, pp uint) uses alloc mem:
    elif k == EK_LAMBDA:
     eb = ra.ctx.exprs.ptr[ei].b
     if eb > 0 { ea = ra.ctx.exprs.ptr[ei].a; for li..eb { lt = ra.ctx.lam_params.ptr[ea + li].ty; if lt != NO: _collect_te(ra, lt) } }
-   elif k == EK_FSTR: _add_ref(ra, "str")
  pn = ra.ctx.pats.len
  for pi in pp..pn:
   if ra.ctx.pats.ptr[pi].kind == PK_VAR && ra.ctx.pats.ptr[pi].b_n == 0 && !ra.ctx.pats.ptr[pi].dot:
@@ -285,7 +279,7 @@ _add_ref_done(ra *RefAcc, s str, field bool) bool uses alloc:
  n = ra.rmap.get(s) ?? 0
  if n == ra.gen: return true
  if n < ra.gen:
-  if (!ra.locked && (ra.seen.get(s) ?? 0)==GLOBAL_NAME) || (ra.fm && ra.miss.has(s)):
+  if ra.fm&&ra.miss.has(s):
    ra.rmap.set(s,ra.gen)
    return true
   ra.out.push(s); n = ra.gen + 1
