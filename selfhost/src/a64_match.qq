@@ -74,7 +74,7 @@ _emit_other(g *AGen,scrut,sty,a_s,a_n,rslot,rty uint) uses alloc mem:
   sslot=alloc_tmp_ty(g,sty);a64_expr.emit_val(g,scrut,if is_scalar(g.sm,sty): 0 else: sslot);
   if is_scalar(g.sm,sty): st_fp_scalar(g,0,sslot,sty)
   if all_sh {a64_opt2.load_str_slot(g,sslot);pr=14;lr=15}
- eb=g.scr.len;hit_w=false
+ eb=g.scr.len;hit_w=false;skip=NO
  for i..a_n:
   ar=g.sm.ctx.arms[a_s+i]
   if a64_opt2.arm_is_wild(g.sm,ar,false):
@@ -82,13 +82,24 @@ _emit_other(g *AGen,scrut,sty,a_s,a_n,rslot,rty uint) uses alloc mem:
    a64_stmt.emit_block_val(g,ar.b_s,ar.b_n,rslot,rty);hit_w=true;break
   if ar.p_n==0: continue
   hb=g.brs.len;for j..(ar.p_n - 1): _emit_str_pat_br(g,sslot,ar.p_s+j,pr,lr,is_sl,true)
-  mb=g.brs.len;_emit_str_pat_br(g,sslot,ar.p_s+ar.p_n - 1,pr,lr,is_sl,false)
+  mb=g.brs.len;ps="";more=false
+  if all_sh&&ar.p_n==1: _=bk_util.pat_str(g.sm,ar.p_s,&ps)
+  if ps.len!=0&&ps.len<=8&&i+1<a_n:
+   next=g.sm.ctx.arms[a_s+i+1];other=""
+   more=next.p_n==1&&bk_util.pat_str(g.sm,next.p_s,&other)&&other.len==ps.len
+  if more&&skip==NO:
+   // A length miss can span several arm bodies. Nearby targets fold to one conditional branch.
+   g.a.cmp_imm(lr,ps.len);g.a.b_cc(a64_asm.CC_EQ,2);skip=g.a.reserve()
+   a64_opt5.load_short_str(&g.a,pr,ps.len)
+  if skip!=NO: g.brs.push(a64_opt5.cmp_loaded_str(&g.a,pr,ps,false))
+  else: _emit_str_pat_br(g,sslot,ar.p_s+ar.p_n - 1,pr,lr,is_sl,false)
   nm=g.brs.len - mb;m0=if nm>=1: g.brs[mb] else: 0;m1=if nm>=2: g.brs[mb+1] else: 0;g.brs.len=mb
   a64_opt.patch_br_list_here(g,hb)
   _emit_drops(g,a_s+i,sslot,sty,ar.p_n)
   a64_stmt.emit_block_val(g,ar.b_s,ar.b_n,rslot,rty)
   if i+1 < a_n||need_def: g.scr.push(g.a.reserve())
   if nm>=1 {a64_opt.patch_br_word(&g.a,m0,g.a.words.len)};if nm>=2 {a64_opt.patch_br_word(&g.a,m1,g.a.words.len)}
+  if skip!=NO&&!more {g.a.patch_b_here(skip);skip=NO}
  if !hit_w&&need_def: g.a.movz(0,0,0)
  for i in eb..g.scr.len: g.a.patch_b_here(g.scr[i])
  g.scr.len=eb

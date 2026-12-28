@@ -395,14 +395,34 @@ _lit_u32(s str, o uint) uint: (s[o] as uint) | ((s[o + 1] as uint) << 8) | ((s[o
 emit_short_str_cmp(g *AGen, pr, lr uint, s str, eq_j bool) uses alloc:
  ln = s.len; if ln == 0 { g.brs.push((g.a.reserve() << 10) | ((if eq_j: 16 else: 17) << 5) | lr); return }
  g.a.cmp_imm(lr, ln); j_no = if eq_j: g.a.reserve() else { g.brs.push((g.a.reserve() << 10) | (CC_NE << 5)); NO }
- if ln == 1 { g.a.ldr_uoff(16, pr, 1, 0); g.a.cmp_imm(16, s[0] as uint) }
- elif ln == 2 { g.a.ldr_uoff(16, pr, 2, 0); v = (s[0] as uint) | ((s[1] as uint) << 8); if v <= 0xfff: g.a.cmp_imm(16, v) else { g.a.movz(17, v, 0); g.a.cmp(16, 17) } }
- elif ln == 3 { g.a.ldr_uoff(16, pr, 2, 0); g.a.ldr_uoff(17, pr, 1, 2); g.a.rrr_shift(0xaa000000, 16, 16, 17, 0, 16); g.a.mov_imm64(17, (s[0] as uint) | ((s[1] as uint) << 8) | ((s[2] as uint) << 16)); g.a.cmp(16, 17) }
- elif ln == 4 { g.a.ldr_uoff(16, pr, 4, 0); g.a.mov_imm64(17, _lit_u32(s, 0)); g.a.cmp(16, 17) }
- elif ln < 8 { g.a.ldr_uoff(16, pr, 4, 0); g.a.ldur_w(17, pr, 4, (ln - 4) as int); g.a.rrr_shift(0xaa000000, 16, 16, 17, 0, 32); g.a.mov_imm64(17, _lit_u32(s, 0) | (_lit_u32(s, ln - 4) << 32)); g.a.cmp(16, 17) }
- else { g.a.ldr_uoff(16, pr, 8, 0); g.a.mov_imm64(17, _lit_u32(s, 0) | (_lit_u32(s, 4) << 32)); g.a.cmp(16, 17) }
- if ln > 8: a64_opt2.cmp_lit_tail(&g.a, pr, s)
- g.brs.push((g.a.reserve() << 10) | ((if eq_j: CC_EQ else: CC_NE) << 5)); if j_no != NO: g.a.patch_cc_here(j_no, CC_NE)
+ load_short_str(&g.a, pr, ln)
+ g.brs.push(cmp_loaded_str(&g.a, pr, s, eq_j))
+ if j_no != NO: g.a.patch_cc_here(j_no, CC_NE)
+
+pkg load_short_str(a *Asm,pr,ln uint) uses alloc:
+ if ln==3:
+  a.ldr_uoff(16,pr,2,0)
+  a.ldr_uoff(17,pr,1,2)
+  a.rrr_shift(0xaa000000,16,16,17,0,16)
+ elif ln>4&&ln<8:
+  a.ldr_uoff(16,pr,4,0)
+  a.ldur_w(17,pr,4,(ln-4) as int)
+  a.rrr_shift(0xaa000000,16,16,17,0,32)
+ else: a.ldr_uoff(16,pr,if ln>8: 8 else: ln,0)
+
+pkg cmp_loaded_str(a *Asm,pr uint,s str,eq_j bool) uint uses alloc:
+ ln=s.len
+ if ln==1: a.cmp_imm(16,s[0] as uint)
+ elif ln==2:
+  v=(s[0] as uint)|((s[1] as uint)<<8)
+  if v<=0xfff: a.cmp_imm(16,v)
+  else {a.movz(17,v,0);a.cmp(16,17)}
+ else:
+  v=if ln==3: (s[0] as uint)|((s[1] as uint)<<8)|((s[2] as uint)<<16) else: _lit_u32(s,0)
+  if ln>4: v|=_lit_u32(s,if ln<8: ln-4 else: 4)<<32
+  a.mov_imm64(17,v);a.cmp(16,17)
+ if ln>8: a64_opt2.cmp_lit_tail(a,pr,s)
+ (a.reserve()<<10)|((if eq_j: CC_EQ else: CC_NE)<<5)
 
 /// Emits inline short-circuit branch(es) for `s ==/!= "const"` (`len <= 8`) onto `g.brs` with zero `RT_STR_EQ` calls.
 try_br_short_str(g *AGen, op, lhs, rhs uint, on_true bool) bool uses alloc mem:

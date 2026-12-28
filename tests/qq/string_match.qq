@@ -68,3 +68,28 @@ test "narrow suffixes reject same-length near misses":
  for key in ["012345678","01234567x","0123456789","01234567x9","012345678x"]:
   assert((match key {"012345678": true,_: false})==(key=="012345678"))
   assert((match key {"0123456789": true,_: false})==(key=="0123456789"))
+
+test "adjacent string arms share a width without changing the selected value":
+ calls=0
+ for i,s in ["!x","!y","!é","!a\0","!abc","!abd","!abcd","!abce","!abcde","!abcdf","!abcdg",
+  "!abcdef","!abcdeg","!abcdefg","!abcdefh","!abcdefgh","!abcdefgi","!z","!abcqf","!","!abcdefghx"]:
+  hit=match take(s,&calls):
+   "x": 0
+   "y": 1
+   "é": 2
+   "a\0": 3
+   "abc": 4
+   "abd": 5
+   "abcd": 6
+   "abce": 7
+   "abcde": 8
+   "abcdf": 9
+   "abcdg": 10
+   "abcdef": 11
+   "abcdeg": 12
+   "abcdefg": 13
+   "abcdefh": 14
+   "abcdefgh": 15
+   "abcdefgi": 16
+   _: 17
+  assert(calls==i+1&&hit==(if i<17: i else: 17))
