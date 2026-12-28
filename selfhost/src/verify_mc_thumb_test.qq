@@ -120,7 +120,17 @@ test "Thumb link facts distinguish narrow loads, foreign bases and read-only ope
  assert(extended(0xfb00,0x3e11).lr_write)
  for pair in [[0xf1b5,0x0f80],[0xeb15,0x0f0c],[0xea15,0x0f0c],[0xf095,0x0f40]]:
   assert(extended(pair[0],pair[1]).kind==TH_NEXT)
- for h in [0x4718,0x4798]: assert(narrow(h).kind==TH_BAD)
+ assert(narrow(0x4718).kind==TH_BAD)
+
+test "Thumb register calls require a known destination":
+ for opcode in [0x4780,0x4798,0x47b0,0x47f0]:
+  use image=_image([opcode,0x4770])
+  result=verify_raw(image.as_str(),image.len)
+  assert(!result.ok&&result.err_off==0x4c&&result.err=="cannot verify indirect Thumb call")
+ for opcode in [0x4730,0x47b1,0x47e8,0x47f8]:
+  use image=_image([opcode,0x4770])
+  result=verify_raw(image.as_str(),image.len)
+  assert(!result.ok&&result.err_off==0x4c&&result.err=="invalid or unsupported Thumb instruction")
 
 test "Thumb APSR forms precede wide branch decoding and track LR writes":
  for rd in [0,2,12,14]:

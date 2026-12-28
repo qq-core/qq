@@ -5,7 +5,7 @@
 import verify_mc_a64: McVerifyRes
 import verify_mc_thumb_decode: ThumbOp,wide,narrow,extended
 import verify_mc_thumb_decode: TH_BAD,TH_NEXT,TH_JUMP,TH_COND,TH_CALL,TH_RETURN,TH_TRAP,TH_LITERAL,TH_IT
-import verify_mc_thumb_decode: TH_SP_UNKNOWN
+import verify_mc_thumb_decode: TH_INDIRECT_CALL,TH_SP_UNKNOWN
 
 _VECTOR_LEN=64
 _MAX_IMAGE=4 <<20
@@ -90,6 +90,7 @@ _boundaries(data str,code_len uint,mark *Vec<byte>) McVerifyRes uses mem:
   if size==4&&mark[i+1]!=0: return _fail("Thumb instruction overlaps literal data",at)
   op=_decode(data,at,w)
   if op.kind==TH_BAD: return _fail("invalid or unsupported Thumb instruction",at)
+  if op.kind==TH_INDIRECT_CALL: return _fail("cannot verify indirect Thumb call",at)
   if it!=0:
    if !(op.kind in TH_NEXT,TH_LITERAL)&&!(it==1&&op.kind==TH_RETURN):
     return _fail("unsupported instruction in Thumb IT block",at)
