@@ -13,7 +13,7 @@ Put `llms.txt` at the library repository root. Keep it to 30 lines and 1,500 UTF
 
 Start with [ai.txt](ai.txt) for imports, ownership rules and checked examples. Consumers import `<package>/<module>`.
 
-After `qq sync` in a consumer, use `qq info --json <package>` for signatures. With a package checkout, use `qq doc --compact --all <path-to-module.qq>`.
+After `qq sync` in a consumer, look for `sigs` in `qq info --json <package>`. With a package checkout, use `qq doc --compact --all <path-to-module.qq>`.
 
 ## Tasks
 
@@ -32,15 +32,17 @@ Put `ai.txt` beside `llms.txt`. Keep it to 250 lines and 10 KB (10,000 UTF-8 byt
 
 ## Look up declarations with qq 0.8.21
 
-With a package checkout, pass an explicit source path to `qq doc --compact --all`. From a consumer that declares the dependency, run `qq sync` before `qq info --json <package>`. The JSON has a flat list of signatures. It may omit details you need for a particular call.
+With a package checkout, pass an explicit source path to `qq doc --compact --all`. From a consumer that declares the dependency, run `qq sync` before `qq info --json <package>`. When present, `sigs` is a flat list of signatures. A package that exports only a constant can omit `sigs` entirely.
 
-Named package selectors such as `qq doc <package>/<module>` and `qq doc <package>/<module>.<symbol>`, and module filtering with `qq info --json --module <module> <package>`, are planned routes. The commands below use the routes available in 0.8.21.
+For a dependency, `qq doc` needs the source path. A name such as `select_view/lib` in the example below is an import path. Passing it to `qq doc` from the consumer makes qq look for a file there. `qq info` has no `--module` filter in this release.
 
 ## Check the recipes before publishing
 
-Extract each recipe into a separate consumer with the package version recorded in `qq.lock`. For a path dependency, pin the checkout as well. Run `qq check` on the consumer source and execute every recipe with strict borrow checks. Keep each recipe in a typed function even if its caller is a test. Assert behaviour that would change if the example were wrong.
+Test the recipes from a separate consumer. Record the dependency in `qq.lock` and pin the checkout for a path dependency. On later runs, use `qq sync --locked` to catch changes before testing. Keep each recipe in a typed function and call it from a named test. Assert behaviour that would change if the example were wrong.
 
-For source documentation, attach a fence marked `qq test` to a declaration. Run `qq test --doc --json -t interp --strict-borrows` on that source file to type-check and execute the marked fences. Require the reported total to match the number of recipes and every case to pass. Exit status alone does not show whether a fence was picked up. You can also extract Markdown examples into ordinary test source and run them without `--doc`. Check the expected count there as well.
+For source documentation, attach a fence marked `qq test` to a declaration. `qq check` checks the surrounding source. Run `qq test --doc --json -t interp --strict-borrows` on the file to check and execute the examples inside the comments.
+
+For a Markdown recipe, copy its contents into a separate `.qq` file in the consumer. Run `qq check` and the same test command without `--doc`. In both cases compare `total` with the number of named tests you expect and require every case to pass. One fence can contain two tests. A command that finds no tests can still exit successfully.
 
 ### A local example
 
@@ -96,6 +98,8 @@ qq info --json select_view
 qq check --no-cache src/main.qq
 qq test --doc --json -t interp --strict-borrows src/main.qq
 ```
+
+Try changing `select.pick` to `select.unknown` in the comment. Run the last two commands again. The first still passes. The second reports `E108` because the example calls a function the package doesn't export. Restore `select.pick` and check that `total` and `passed` are both 1.
 
 ## What informed this format
 

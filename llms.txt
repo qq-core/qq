@@ -14,11 +14,15 @@ payload(packet str) str!short:
  n=r.u16_be()?
  r.take_str(n)?
 
-test "read a length-prefixed payload":
- assert(payload("\x00\x02ok")?=="ok")
+test "read the announced number of bytes":
+ assert(payload("\x00\x02ok!")?=="ok")
+ _=payload("\x00") catch short: return
+ assert(false)
 ```
 
-Save as `frame.qq`. Run `qq test -t interp frame.qq` and `qq ownership payload --json frame.qq`. The result borrows from `packet`. Check `return_from`. See [frames.qq](examples/frames.qq).
+Save as `frame.qq`. Run `qq test -t interp frame.qq`. The first packet asks for two bytes, leaving `!` unread. The second ends halfway through the length field. The test expects `short`. If the read succeeds, the assertion fails.
+
+Run `qq ownership payload --json frame.qq`. Look for `"return_from":["packet"]`. The result borrows from `packet`. To reject trailing bytes too, see `decode` in [frames.qq](examples/frames.qq).
 
 ## Find APIs and verify
 
