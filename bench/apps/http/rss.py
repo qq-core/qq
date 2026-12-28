@@ -1,0 +1,211 @@
+"""Sample Linux server RSS in separate runs of the checked HTTP workload."""
+
+import argparse
+from contextlib import contextmanager
+from functools import partial
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import resource
+import shutil
+from statistics import median
+from threading import Event, Thread
+from time import monotonic_ns
+
+import load
+import run
+from check import PROFILES, bodies, require, workload
+
+
+@contextmanager
+def server_proc(launcher, exe):
+    children = Path(f"/proc/{launcher}/task/{launcher}/children").read_text().split()
+    require(len(children) == 1 and children[0].isdecimal(), "expected a single server child")
+    # Keep the proc directory open so exit and PID reuse cannot switch the sampled process.
+    proc = os.open(Path("/proc") / children[0], os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        require(Path(os.readlink("exe", dir_fd=proc)) == exe.resolve(strict=True), "unexpected server executable")
+        yield proc
+    finally:
+        os.close(proc)
+
+
+def read_rss(proc):
+    start = monotonic_ns()
+    fd = os.open("smaps_rollup", os.O_RDONLY, dir_fd=proc)
+    with os.fdopen(fd, encoding="ascii") as file:
+        for line in file:
+            if line.startswith("Rss:"):
+                _, value, unit = line.split()
+                require(unit == "kB" and value.isdecimal() and int(value) > 0, "invalid server RSS")
+                return [start, monotonic_ns(), int(value)]
+    raise ValueError("server smaps_rollup has no RSS reading")
+
+
+@contextmanager
+def observe(launcher, *, exe, cpu, interval_ms, trace):
+    ready, stop = Event(), Event()
+    points, errors = [], []
+
+    def collect():
+        try:
+            os.sched_setaffinity(0, {cpu})
+            with server_proc(launcher, exe) as proc:
+                points.append(read_rss(proc))
+                ready.set()
+                while not stop.wait(interval_ms / 1000):
+                    points.append(read_rss(proc))
+                points.append(read_rss(proc))
+        except Exception as error:
+            errors.append(error)
+            ready.set()
+
+    def check_error():
+        if errors:
+            raise RuntimeError("could not sample server RSS") from errors[0]
+
+    worker = Thread(target=collect, daemon=True)
+    worker.start()
+    try:
+        require(ready.wait(10), "server RSS sampler did not start")
+        check_error()
+        trace["batch_start_ns"] = monotonic_ns()
+        yield
+        trace["batch_end_ns"] = monotonic_ns()
+    finally:
+        stop.set()
+        worker.join(10)
+    require(not worker.is_alive(), "server RSS sampler did not stop")
+    check_error()
+    trace["points"] = points
+
+
+def summarize_trace(trace):
+    start, end, points = (trace[k] for k in ("batch_start_ns", "batch_end_ns", "points"))
+    require(type(start) is int and type(end) is int and start < end, "invalid RSS batch interval")
+    require(isinstance(points, list) and len(points) >= 2, "missing server RSS observations")
+    last = 0
+    for point in points:
+        require(isinstance(point, list) and len(point) == 3 and all(type(n) is int for n in point),
+                "invalid RSS observation")
+        before, after, kib = point
+        require(0 < before and last <= before <= after and kib > 0, "invalid RSS observation order or value")
+        last = after
+    require(points[0][1] <= start and end <= points[-1][0], "RSS observations must bracket the batch")
+    batch_samples = sum(start <= before and after <= end for before, after, _ in points[1:-1])
+    require(batch_samples > 0, "no RSS observations completed during the batch")
+    return dict(samples=len(points), batch_samples=batch_samples, sampled_max_kib=max(point[2] for point in points),
+                max_read_ns=max(after - before for before, after, _ in points),
+                max_interval_ns=max(right[0] - left[0] for left, right in zip(points, points[1:])))
+
+
+def capture(args):
+    build, out = args.build.resolve(), args.out.resolve()
+    require(not out.exists(), "use a new RSS output directory")
+    require(type(args.interval_ms) is int and args.interval_ms > 0, "RSS interval must be positive")
+    hw = run.hardware(args.server_cpus, args.load_cpus)
+    require(args.observer_cpu in os.sched_getaffinity(0)
+            and args.observer_cpu not in args.server_cpus + args.load_cpus, "choose a separate observer CPU")
+    siblings = run.physical(args.observer_cpu)
+    hw.update(observer_cpu=args.observer_cpu, observer_siblings=siblings,
+              observer_shares_core=siblings in hw["siblings"])
+    workers = len(args.server_cpus)
+    load_workers = args.load_workers if args.load_workers is not None else len(args.load_cpus)
+    require(load_workers > 0, "load worker count must be positive")
+    require(resource.getrlimit(resource.RLIMIT_NOFILE)[0] >= args.connections + 128, "raise the open file limit")
+    manifest_path = build / "build.json"
+    raw_manifest = manifest_path.read_bytes()
+    manifest = run.parse_build_json(raw_manifest)
+    run.verify(build, manifest)
+    names = list(manifest["arms"])
+    require(names, "expected at least one server")
+    oha = Path(shutil.which(args.oha) or args.oha).resolve(strict=True)
+    programs = run.runtime_programs(build, names, oha)
+    runtime = run.capture_runtime(programs, extra_variables=run.RUNTIME_VARIABLES)
+    tool = run.tool(oha)
+    hashes = {name: manifest["arms"][name]["binary_sha256"] for name in names}
+    hashes.update(measure=manifest["launcher_sha256"], oha=tool["sha256"])
+    rounds = 1 if args.smoke else run.default_rounds(names)
+    requests = 12_000 if args.smoke else args.requests
+    require(requests > args.connections, "requests must exceed connections")
+    tasks_by_round = [workload(args.profile, i) for i in range(rounds)]
+    cases = [(tasks, bodies(tasks, args.profile)) for tasks in tasks_by_round]
+    settings = dict(hardware=hw, build_sha256=sha256(raw_manifest).hexdigest(),
+                    sampler_sha256=run.digest(Path(__file__)), oha=tool, runtime=runtime,
+                    programs=names, binary_sha256=hashes, connections=args.connections,
+                    load_workers=load_workers, interval_ms=args.interval_ms, profile=args.profile,
+                    rounds=rounds, requests=requests, smoke=args.smoke)
+    out.mkdir(parents=True)
+    for i, (_, data) in enumerate(cases):
+        run.inputs(out, i).write_bytes(data)
+    settings["inputs"] = [run.digest(run.inputs(out, i)) for i in range(rounds)]
+    run.save(out / "rss-settings.json", settings)
+    measure = build / "measure"
+    controls = {name: load.validate(measure, build / name, args.server_cpus, cases) for name in names}
+    require(len(set(controls.values())) == 1, "server control responses differ")
+    run.save(out / "rss-controls.json", controls)
+    results = {name: [] for name in names}
+    jobs = run.schedule(names, [args.connections], [workers], rounds)
+    with (out / "rss-observations.ndjson").open("x") as stream:
+        for index, (i, connections, _, name) in enumerate(jobs):
+            tasks, _ = cases[i]
+            body = run.inputs(out, i)
+            trace = {}
+            exe = build / name
+            monitor = partial(observe, exe=exe, cpu=args.observer_cpu, interval_ms=args.interval_ms, trace=trace)
+            live = run.runtime_programs(build, (name,), oha)
+            run.check_batch_runtime(live, runtime, hashes)
+            require(run.digest(body) == settings["inputs"][i], "load inputs changed")
+            raw = run.raw_file(out, index)
+            sample = load.sample(measure, exe, args.server_cpus, oha, args.load_cpus, load_workers,
+                                 tasks, body, connections, requests, raw, observe=monitor)
+            run.check_batch_runtime(live, runtime, hashes)
+            require(run.digest(body) == settings["inputs"][i], "load inputs changed")
+            summary = summarize_trace(trace)
+            results[name].append(summary)
+            checks = {k: sample[k] for k in ("hits", "requests", "response_bytes", "raw_sha256", *load.RSS)}
+            print(json.dumps(dict(index=index, round=i, program=name, **checks, **trace, **summary)),
+                  file=stream, flush=True)
+    run.verify(build, manifest)
+    require(run.digest(manifest_path) == settings["build_sha256"]
+            and run.digest(Path(__file__)) == settings["sampler_sha256"], "memory run sources changed")
+    require(run.digest(oha) == hashes["oha"], "load generator changed during run")
+    summaries = {name: dict(runs=len(rows), min_samples=min(row["samples"] for row in rows),
+                            min_batch_samples=min(row["batch_samples"] for row in rows),
+                            median_sampled_max_kib=median(row["sampled_max_kib"] for row in rows),
+                            max_interval_ns=max(row["max_interval_ns"] for row in rows))
+                 for name, rows in results.items()}
+    note = ("Samples bracket the checked HTTP batch, including the probes around the load command. "
+            "Sampled RSS can miss peaks between reads. These runs are separate from performance timing.")
+    if hw["observer_shares_core"]:
+        note += " The observer shares a physical core with the server or load client."
+    if args.smoke:
+        note += " This smoke run has one round."
+    run.save(out / "rss-summary.json", dict(programs=summaries, note=note))
+    print(note)
+    for name, values in summaries.items():
+        print(f'{name}  {values["median_sampled_max_kib"]:g} KiB median sampled maximum  '
+              f'{values["min_batch_samples"]} minimum in-batch samples  '
+              f'{values["max_interval_ns"] / 1e6:.2f} ms longest sample interval')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--oha", default="oha")
+    parser.add_argument("--server-cpus", nargs="+", type=int, required=True)
+    parser.add_argument("--load-cpus", nargs="+", type=int, required=True)
+    parser.add_argument("--load-workers", type=int)
+    parser.add_argument("--observer-cpu", type=int, required=True)
+    parser.add_argument("--connections", type=int, choices=run.CONNECTIONS, required=True)
+    parser.add_argument("--profile", choices=PROFILES, default="spread")
+    parser.add_argument("--requests", type=int, default=100_000)
+    parser.add_argument("--interval-ms", type=int, default=5)
+    parser.add_argument("--smoke", action="store_true", help="sample one short validation round")
+    capture(parser.parse_args())
+
+
+if __name__ == "__main__":
+    main()

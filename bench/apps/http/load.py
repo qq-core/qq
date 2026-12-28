@@ -50,11 +50,16 @@ def port_line(pipe, timeout=10):
 
 
 @contextmanager
-def server(measure, exe, cpus, result):
+def server(measure, exe, cpus, result, *, observe=None):
     cmd = ["taskset", "-c", cpu_list(cpus), measure, str(os.getpid()), exe, str(len(cpus))]
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
     try:
-        yield port_line(proc.stdout)
+        port = port_line(proc.stdout)
+        if observe is None:
+            yield port
+        else:
+            with observe(proc.pid):
+                yield port
         proc.terminate()
         out = proc.communicate(timeout=5)[0].split()
         require(proc.returncode == 0 and len(out) == len(RSS) + 1 and out[0] == b"RSS_KIB", (proc.returncode, out))
@@ -194,12 +199,13 @@ def verify_client_usage(row):
 
 
 def sample(measure, exe, cpus, oha, load_cpus, load_workers, tasks, inputs, connections, requests, raw,
-           *, window_ms=None):
+           *, window_ms=None, observe=None):
     result = dict(server_cpus=cpus, load_cpus=load_cpus)
+    server_args = {} if observe is None else {"observe": observe}
     body = ["-Z", inputs] if len(tasks) > 1 else ["-d", usage(*tasks[0]).decode("ascii")]
     output = failure = None
     try:
-        with server(measure, exe, cpus, result) as port:
+        with server(measure, exe, cpus, result, **server_args) as port:
             probe(port, tasks)
             cmd = ["taskset", "-c", cpu_list(load_cpus), oha, "--worker-threads", str(load_workers),
                    "--no-tui", "--no-color", "--http-version", "1.1", "--redirect", "0", "--output-format", "csv",
