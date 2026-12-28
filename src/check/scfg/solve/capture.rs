@@ -316,6 +316,11 @@ impl Call<'_> {
             let Some(ExprRes::Closure { thunk, captures }) = self.c.expr_res.get(&ExprId(first.origin_expr)) else { continue };
             let fid = thunk.0 as usize;
             let Some(&cs) = self.sum.fns.get(fid) else { continue };
+            // A hidden argument can refer to a global also written by this thunk.
+            // The write mask identifies whole globals and has no field paths.
+            let global_writes = if self.emit && !indirect && !nested && !cs.glob_all && cs.glob_mut != u64::MAX {
+                cs.glob_mut
+            } else { 0 };
             let base = self.c.fns[fid].params.len() + 1;
             let mut keys = Vec::new();
             for i in 0..captures.len() {
@@ -323,6 +328,18 @@ impl Call<'_> {
                 if cap.origin_expr != first.origin_expr { break; }
                 keys.push(cap.key);
                 let effect = self.sum.slot_facts(cs, base + i);
+                if global_writes != 0 {
+                    for d in &self.st.deps {
+                        if d.place != cap.key || !d.physical() || root_kind(d.target) != SC_ROOT_GLOBAL
+                            || d.target != root_only(d.target) { continue; }
+                        let index = d.target & 0x00ff_ffff;
+                        if index < 63 && global_writes & (1 << index) != 0 {
+                            let span = self.op.span;
+                            emit(self.out, diag(DIAG_ALIAS_MUT, cfg, root_only(d.target), span, span, span));
+                            break;
+                        }
+                    }
+                }
                 self.writes(cap.key, active, effect, fid, (base + i) as u32);
                 if effect.glob_p { self.forward(u64::MAX, cap.key, false, false); }
                 if !indirect && !nested && (effect.ret_b || effect.ret_a) {

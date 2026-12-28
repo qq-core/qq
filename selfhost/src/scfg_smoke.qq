@@ -1,27 +1,28 @@
 /// Deterministic replay smoke gate and shadow Safety CFG solver runner.
-import scfg_inputs; import ast.*; import tys.*; import scfg_lower.*; import scfg_ir.*; import scfg_state.*; import scfg_solve.*; import scfg_sum_util.*; import scfg_sum.*; import scfg_sum_close.*
-import scfg_close_effects; import scfg_captured_close; import scfg_global; import sigs; import pool; import source_path; import std/vec; import std/str; import std/os; import std/io
+import scfg_inputs;import ast.*;import tys.*;import scfg_lower.*;import scfg_ir.*;import scfg_state.*
+import scfg_solve.*;import scfg_sum_util.*;import scfg_sum.*;import scfg_sum_close.*
+import scfg_close_effects;import scfg_captured_close;import scfg_global;import sigs;import pool;import source_path;import std/vec;import std/str;import std/os;import std/io
 import scfg_send_diagnostic
 import scfg_replacement
 import scfg_close_table
 
-SHADOW_FINDING_LIMIT = 1024
+SHADOW_FINDING_LIMIT=1024
 
 struct ScfgShadowReport:
- ok, replay_ok, summaries_converged, state_saturated, findings_truncated bool
- fns_total, fns_lowered, fns_failed, fns_solved, fns_converged, fns_widened uint
- globals_total, globals_lowered, globals_failed, globals_solved, globals_converged, globals_widened uint
- blocks_total, ops_total, iters_total, elapsed_ns uint
+ ok,replay_ok,summaries_converged,state_saturated,findings_truncated bool
+ fns_total,fns_lowered,fns_failed,fns_solved,fns_converged,fns_widened uint
+ globals_total,globals_lowered,globals_failed,globals_solved,globals_converged,globals_widened uint
+ blocks_total,ops_total,iters_total,elapsed_ns uint
  replay_digest uint
- group_digest, group_ops Vec<uint>
+ group_digest,group_ops Vec<uint>
  diags Vec<ScfgDiag>
  messages Vec<str>
 
 ScfgShadowReport.close() uses alloc:
- group_digest.close(); group_ops.close(); diags.close(); messages.close()
+ group_digest.close();group_ops.close();diags.close();messages.close()
 
 // Resolve names from the typed place. A closure can capture several roots at one site.
-pkg owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
+pkg owner_message(sm *Sema,cfg const *Scfg,d ScfgDiag) str uses alloc mem:
  k=d.kind
  if k==SC_DIAG_MANAGED_MOVE:
   for op in cfg.ops:
@@ -36,7 +37,7 @@ pkg owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
   return if msg.len==0: diag_msg(k) else: msg
  if k==SC_DIAG_BORROW_CLEANUP:
   for op in cfg.ops:
-   if op.kind==SC_COPY && op.src==op.place && place_key(cfg,op.src)==d.place && op.origin_expr<sm.einfo.len && sm.einfo[op.origin_expr].rk==RK_LOCAL:
+   if op.kind==SC_COPY&&op.src==op.place&&place_key(cfg,op.src)==d.place&&op.origin_expr<sm.einfo.len&&sm.einfo[op.origin_expr].rk==RK_LOCAL:
     name=sm.ctx.exprs[op.origin_expr].s
     return safety_names.borrowed_cleanup_msg(&sm.ctx.sp,name)
  if k==SC_DIAG_ESCAPE&&d.primary==d.origin&&d.primary==d.invalidation&&key_root_kind(d.place)==SC_ROOT_LOCAL:
@@ -47,13 +48,23 @@ pkg owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
    recv=sm.einfo[sm.ctx.exprs[ce].a]
    if recv.rk==RK_LOCAL&&recv.ty<sm.tys.len&&sm.tys[recv.ty].kind==K_STRUCT:
     return "method may store a reference to the local receiver in a global (use a global receiver or copy the data)"
- if k==SC_DIAG_VIEW_MUT && key_root_kind(d.place)==SC_ROOT_GLOBAL && (d.place & 0x00ffffff)<sm.globals.len:
+ if k==SC_DIAG_VIEW_MUT&&key_root_kind(d.place)==SC_ROOT_GLOBAL&&(d.place & 0x00ffffff)<sm.globals.len:
   glob=sm.globals[d.place & 0x00ffffff].name
   for op in cfg.ops:
-   if op.span==d.primary && op.kind==SC_COPY && op.src==op.place && op.origin_expr<sm.einfo.len && sm.einfo[op.origin_expr].rk in RK_LOCAL,RK_SELF:
+   if op.span==d.primary&&op.kind==SC_COPY&&op.src==op.place&&op.origin_expr<sm.einfo.len&&sm.einfo[op.origin_expr].rk in RK_LOCAL,RK_SELF:
     name=sm.ctx.exprs[op.origin_expr].s
-    msg=f"use of '{name}' invalidated by mutation of '{glob}'"; return sm.ctx.sp.take(&msg)
+    msg=f"use of '{name}' invalidated by mutation of '{glob}'";return sm.ctx.sp.take(&msg)
   return pool.join3(&sm.ctx.sp,"use of view invalidated by mutation of '",glob,"'")
+ if k==SC_DIAG_ALIAS_MUT&&key_root_kind(d.place)==SC_ROOT_GLOBAL&&d.place==key_root_only(d.place):
+  i=d.place & 0x00ffffff
+  if i<sm.globals.len:
+   for op in cfg.ops:
+    if op.kind!=SC_CALL||op.span!=d.primary: continue
+    ce=call_callee_expr(sm,op.origin_expr)
+    if ce>=sm.einfo.len: continue
+    ty=sm.einfo[ce].ty
+    if ty<sm.tys.len&&sm.tys[ty].kind==K_CLOSURE:
+     return pool.join3(&sm.ctx.sp,"cannot borrow '",sm.globals[i].name,"' as mutable while also borrowed in the same call")
  // Partial transfers carry both the binding and the field close.
  if (k in SC_DIAG_CLOSED,SC_DIAG_DBL_CLOSE)&&d.origin.line!=0:
   if d.place!=key_root_only(d.place): return "cannot replace a field with a closed subfield"
@@ -95,9 +106,9 @@ pkg owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  if k==SC_DIAG_REPLACE: return scfg_replacement.message(sm,cfg,d)
  if k in SC_DIAG_CONDITIONAL_CLOSE,SC_DIAG_CLEANUP_MUT,SC_DIAG_MANAGED_CLOSE: return scfg_close_effects.message(sm,cfg,d)
  if k==SC_DIAG_DBL_CLOSE:
-  for o in cfg.ops { if o.kind==SC_CALL && o.span==d.primary: return scfg_close_effects.message(sm,cfg,d) }
+  for o in cfg.ops {if o.kind==SC_CALL&&o.span==d.primary: return scfg_close_effects.message(sm,cfg,d)}
  if k in SC_DIAG_CAPTURE_CLOSE,SC_DIAG_CAPTURE_ELEMENT,SC_DIAG_CAPTURE_MOVE: return scfg_captured_close.message(sm,cfg,d)
- if !(k in SC_DIAG_CLOSED,SC_DIAG_MOVED,SC_DIAG_DBL_CLOSE,SC_DIAG_CLOSE_MOVED) || !(key_root_kind(d.place) in SC_ROOT_LOCAL,SC_ROOT_PARAM): return diag_msg(k)
+ if !(k in SC_DIAG_CLOSED,SC_DIAG_MOVED,SC_DIAG_DBL_CLOSE,SC_DIAG_CLOSE_MOVED)||!(key_root_kind(d.place) in SC_ROOT_LOCAL,SC_ROOT_PARAM): return diag_msg(k)
  // A projected close can name a local only when it proves the whole owner.
  if k==SC_DIAG_CLOSED:
   indexed=false
@@ -115,16 +126,16 @@ pkg owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  if close:
   direct=false
   for o in cfg.ops:
-   if o.kind==SC_CLOSE && o.span==d.primary && place_key(cfg,o.place)==d.place && cfg.places[o.place].projection_n==0 { direct=true; break }
+   if o.kind==SC_CLOSE&&o.span==d.primary&&place_key(cfg,o.place)==d.place&&cfg.places[o.place].projection_n==0 {direct=true;break}
   if !direct: return diag_msg(k)
  for op in cfg.ops:
-  if (!close && op.span!=d.primary) || op.origin_expr>=sm.einfo.len: continue
+  if (!close&&op.span!=d.primary)||op.origin_expr>=sm.einfo.len: continue
   ei=sm.einfo[op.origin_expr]
-  if op.kind==SC_COPY && op.src==op.place && place_key(cfg,op.src)==d.place && ei.rk in RK_LOCAL,RK_SELF:
+  if op.kind==SC_COPY&&op.src==op.place&&place_key(cfg,op.src)==d.place&&ei.rk in RK_LOCAL,RK_SELF:
    text=if k==SC_DIAG_CLOSED: "use of closed/freed variable" elif k==SC_DIAG_DBL_CLOSE: "double-close of already-closed" else: diag_msg(k)
    name=sm.ctx.exprs[op.origin_expr].s
-   msg=f"{text} '{name}'"; return sm.ctx.sp.take(&msg)
-  if !close && op.kind==SC_BORROW && op.subkind==3 && place_key(cfg,op.place)==d.place && ei.rk==RK_CLOSURE && op.aux<ei.r4:
+   msg=f"{text} '{name}'";return sm.ctx.sp.take(&msg)
+  if !close&&op.kind==SC_BORROW&&op.subkind==3&&place_key(cfg,op.place)==d.place&&ei.rk==RK_CLOSURE&&op.aux<ei.r4:
    name=sm.caps[ei.r3+op.aux].name
    text=if k==SC_DIAG_MOVED: "closure captures moved owning value '" else: "closure captures closed/freed variable '"
    return pool.join3(&sm.ctx.sp,text,name,"'")
@@ -133,44 +144,47 @@ pkg owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
 _digest(c const *Scfg) uint:
  h=2166136261
  for i..c.ops.len:
-  o=c.ops[i]; h=(h^o.kind)*16777619; h=(h^o.subkind)*16777619
+  o=c.ops[i];h=(h^o.kind)*16777619;h=(h^o.subkind)*16777619
   h=(h^o.span.file)*16777619
-  h=(h^o.span.line)*16777619; h=(h^o.span.col)*16777619
+  h=(h^o.span.line)*16777619;h=(h^o.span.col)*16777619
   // Cleanup type indices are private to each compiler.
-  target=if o.kind==SC_MOVE || (o.kind==SC_DROP && o.subkind!=1): 0 else: o.target
-  h=(h^target)*16777619; h=(h^o.target2)*16777619
+  target=if o.kind==SC_MOVE||(o.kind==SC_DROP&&o.subkind!=1): 0 else: o.target
+  h=(h^target)*16777619;h=(h^o.target2)*16777619
  h
 
 _is_replay_group(mn str) uint:
- if mn=="prs": 0 elif mn=="load": 1 elif mn=="lsp": 2 elif mn=="mem" || mn=="arena": 3 else: NO
+ if mn=="prs": 0 elif mn=="load": 1 elif mn=="lsp": 2 elif mn=="mem"||mn=="arena": 3 else: NO
 
 // Generated OwnedFn helpers retain a source file even when their module is synthetic.
-_shadow_module(ctx const *Ctx, f const *FnInfo) uint:
- if !f.erased_helper || f.file>=ctx.files.len: return f.module
- if f.file<ctx.mods.len && ctx.mods[f.file].file==f.file: return f.file
+_shadow_module(ctx const *Ctx,f const *FnInfo) uint:
+ if !f.erased_helper||f.file>=ctx.files.len: return f.module
+ if f.file<ctx.mods.len&&ctx.mods[f.file].file==f.file: return f.file
  for mi,m in ctx.mods: if m.file==f.file: return mi
  f.module
 
-_shadow_function(sm const *Sema, fid uint, wanted const *map.StrMap, full bool) uint:
+_shadow_function(sm const *Sema,fid uint,wanted const *map.StrMap,full bool) uint:
  f=&sm.fns[fid]
  if f.body_n==0: return NO
  mi=_shadow_module(sm.ctx,f)
  if mi>=sm.ctx.mods.len: return NO
  m=&sm.ctx.mods[mi]
- explicit_sdk_root=(m.is_std || m.sdk_fallback) && m.file<sm.ctx.files.len && wanted.has(sm.ctx.files[m.file].path)
- if full && _is_replay_group(m.name)==NO && !explicit_sdk_root: return NO
- if !full && m.is_std && !explicit_sdk_root: return NO
+ explicit_sdk_root=(m.is_std||m.sdk_fallback)&&m.file<sm.ctx.files.len&&wanted.has(sm.ctx.files[m.file].path)
+ if full&&_is_replay_group(m.name)==NO&&!explicit_sdk_root: return NO
+ if !full&&m.is_std&&!explicit_sdk_root: return NO
  mi
 
-_shadow_global(ctx const *Ctx, mi uint, wanted const *map.StrMap, full bool) bool:
- if full || mi>=ctx.mods.len: return true
+_shadow_global(ctx const *Ctx,mi uint,wanted const *map.StrMap,full bool) bool:
+ if full||mi>=ctx.mods.len: return true
  m=&ctx.mods[mi]
- !m.is_std || (m.file<ctx.files.len && wanted.has(ctx.files[m.file].path))
+ !m.is_std||(m.file<ctx.files.len&&wanted.has(ctx.files[m.file].path))
 
 /// Replay the four compiler groups on Selfhost, otherwise include explicit roots and user modules.
-shadow_run(sm *Sema, roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
+shadow_run(sm *Sema,roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
  t0=os.now_ns()
- rep=ScfgShadowReport{ok=true replay_ok=true replay_digest=2166136261 group_digest=vec.zeros<uint>(4) group_ops=vec.zeros<uint>(4) diags=vec.new<ScfgDiag>() messages=vec.new<str>()}
+ rep=ScfgShadowReport{
+  ok=true replay_ok=true summaries_converged=true replay_digest=2166136261
+  group_digest=vec.zeros<uint>(4) group_ops=vec.zeros<uint>(4) diags=vec.new<ScfgDiag>() messages=vec.new<str>()
+ }
  use sum=build_summaries(sm)
  use inputs=scfg_inputs.inputs()
  rep.summaries_converged=sum.converged
@@ -183,21 +197,21 @@ shadow_run(sm *Sema, roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
   if mi>=sm.ctx.mods.len: continue
   g=_is_replay_group(sm.ctx.mods[mi].name)
   if g!=NO: has_grp[g]=1
- full_selfhost=has_grp[0]!=0 && has_grp[1]!=0 && has_grp[2]!=0 && has_grp[3]!=0
+ full_selfhost=has_grp[0]!=0&&has_grp[1]!=0&&has_grp[2]!=0&&has_grp[3]!=0
  use wanted=source_path.roots(&sm.ctx.sp,roots)
  if sm.erased.sites.len!=0:
   use selected=ErasedSelection{functions=vec.zeros<byte>(sm.fns.len) global_files=vec.zeros<byte>(sm.ctx.files.len)}
   for site in sm.erased.sites:
    fid=site.origin_fn
-   if fid<sm.fns.len && _shadow_function(sm,fid,&wanted,full_selfhost)!=NO: selected.functions[fid]=1
+   if fid<sm.fns.len&&_shadow_function(sm,fid,&wanted,full_selfhost)!=NO: selected.functions[fid]=1
   for g in sm.globals:
-   if g.module>=sm.ctx.mods.len || !_shadow_global(sm.ctx,g.module,&wanted,full_selfhost): continue
+   if g.module>=sm.ctx.mods.len||!_shadow_global(sm.ctx,g.module,&wanted,full_selfhost): continue
    file=sm.ctx.mods[g.module].file
    if file<selected.global_files.len: selected.global_files[file]=1
   erased_findings(sm,&sum,&rep.diags,SHADOW_FINDING_LIMIT+1,&selected)
-  if rep.diags.len>SHADOW_FINDING_LIMIT { rep.diags.truncate(SHADOW_FINDING_LIMIT); rep.findings_truncated=true; rep.ok=false }
+  if rep.diags.len>SHADOW_FINDING_LIMIT {rep.diags.truncate(SHADOW_FINDING_LIMIT);rep.findings_truncated=true;rep.ok=false}
   for i..rep.diags.len: rep.messages.push(diag_msg(rep.diags[i].kind))
- seen=vec.zeros<byte>(4); replay_checked=0
+ seen=vec.zeros<byte>(4);replay_checked=0
  for fid in 0..sm.fns.len:
   mi=_shadow_function(sm,fid,&wanted,full_selfhost)
   if mi==NO: continue
@@ -205,16 +219,16 @@ shadow_run(sm *Sema, roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
   rep.fns_total++
   a=lower_fn(sm,fid,&sum)
   if a.failed:
-   rep.fns_failed++; rep.ok=false; a.close(); continue
+   rep.fns_failed++;rep.ok=false;a.close();continue
   rep.fns_lowered++
   rep.blocks_total+=a.blocks.len
   rep.ops_total+=a.ops.len
   b=lower_fn(sm,fid,&sum)
-  same=!b.failed && _digest(&a)==_digest(&b) && a.blocks.len==b.blocks.len
-  if !same { rep.replay_ok=false; rep.ok=false }
+  same=!b.failed&&_digest(&a)==_digest(&b)&&a.blocks.len==b.blocks.len
+  if !same {rep.replay_ok=false;rep.ok=false}
   else {
-   if grp!=NO && seen[grp]==0: {
-    d=_digest(&a); rep.group_digest[grp]=d; rep.group_ops[grp]=a.ops.len
+   if grp!=NO&&seen[grp]==0 {
+    d=_digest(&a);rep.group_digest[grp]=d;rep.group_ops[grp]=a.ops.len
     rep.replay_digest=(rep.replay_digest^d)*16777619
     rep.replay_digest=(rep.replay_digest^a.ops.len)*16777619
     rep.replay_digest=(rep.replay_digest^a.blocks.len)*16777619
@@ -224,17 +238,17 @@ shadow_run(sm *Sema, roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
   }
   b.close()
   inputs.install(&a)
-  sr=solve_with_inputs(sm, &a, &sum, &inputs)
+  sr=solve_with_inputs(sm,&a,&sum,&inputs)
   rep.fns_solved++
   rep.iters_total+=sr.iterations
   if sr.converged: rep.fns_converged++
   if sr.saturated: rep.state_saturated=true
-  if sr.widened { rep.fns_widened++; rep.ok=false }
+  if sr.widened {rep.fns_widened++;rep.ok=false}
   for i..sr.diags.len:
-   if rep.diags.len==SHADOW_FINDING_LIMIT { rep.findings_truncated=true; rep.ok=false; break }
+   if rep.diags.len==SHADOW_FINDING_LIMIT {rep.findings_truncated=true;rep.ok=false;break}
    rep.messages.push(owner_message(sm,&a,sr.diags[i]))
    rep.diags.push(sr.diags[i])
-  sr.close(); a.close()
+  sr.close();a.close()
  use sources=scfg_global.GlobalLines{}
  for gi..sm.globals.len:
   g=sm.globals[gi]
@@ -242,94 +256,94 @@ shadow_run(sm *Sema, roots const *Vec<str>) ScfgShadowReport uses alloc mem io:
   rep.globals_total++
   a=sources.lower_global(sm,gi)
   if a.failed:
-   rep.globals_failed++; rep.ok=false; a.close(); continue
+   rep.globals_failed++;rep.ok=false;a.close();continue
   b=sources.lower_global(sm,gi)
-  if b.failed || _digest(&a)!=_digest(&b) || a.blocks.len!=b.blocks.len:
-   rep.replay_ok=false; rep.ok=false
+  if b.failed||_digest(&a)!=_digest(&b)||a.blocks.len!=b.blocks.len:
+   rep.replay_ok=false;rep.ok=false
   b.close()
   rep.globals_lowered++
   rep.blocks_total+=a.blocks.len
   rep.ops_total+=a.ops.len
   sr=solve_cfg(sm,&a,&sum)
-  rep.globals_solved++; rep.iters_total+=sr.iterations
+  rep.globals_solved++;rep.iters_total+=sr.iterations
   if sr.converged: rep.globals_converged++
   if sr.saturated: rep.state_saturated=true
-  if sr.widened { rep.globals_widened++; rep.ok=false }
+  if sr.widened {rep.globals_widened++;rep.ok=false}
   for i..sr.diags.len:
-   if rep.diags.len==SHADOW_FINDING_LIMIT { rep.findings_truncated=true; rep.ok=false; break }
+   if rep.diags.len==SHADOW_FINDING_LIMIT {rep.findings_truncated=true;rep.ok=false;break}
    rep.diags.push(sr.diags[i])
-  sr.close(); a.close()
+  sr.close();a.close()
  // Initializers can provide all coverage when there are no function bodies.
- missing_group=full_selfhost && (seen[0]==0 || seen[1]==0 || seen[2]==0 || seen[3]==0)
- missing_body=replay_checked==0 && (rep.fns_total!=0 || rep.globals_solved==0)
- if rep.ops_total==0 || missing_group || missing_body:
-  rep.replay_ok=false; rep.ok=false
- has_grp.close(); seen.close()
+ missing_group=full_selfhost&&(seen[0]==0||seen[1]==0||seen[2]==0||seen[3]==0)
+ missing_body=replay_checked==0&&(rep.fns_total!=0||rep.globals_solved==0)
+ if rep.ops_total==0||missing_group||missing_body:
+  rep.replay_ok=false;rep.ok=false
+ has_grp.close();seen.close()
  rep.elapsed_ns=os.now_ns()-t0
  rep
 
-_rel_path(fp, cwd str) str:
- if cwd.len>0 && fp.len>cwd.len && str.starts_with(fp, cwd) && (fp[cwd.len]=='/' || fp[cwd.len]=='\\'):
+_rel_path(fp,cwd str) str:
+ if cwd.len>0&&fp.len>cwd.len&&str.starts_with(fp,cwd)&&(fp[cwd.len]=='/'||fp[cwd.len]=='\\'):
   return fp[cwd.len+1..]
  fp
 
-_push_span_json(sb *Buf, ctx const *Ctx, cwd str, sp ScfgSpan) uses alloc:
+_push_span_json(sb *Buf,ctx const *Ctx,cwd str,sp ScfgSpan) uses alloc:
  sb.push("{\"file\":")
- fp=if sp.file<ctx.files.len: _rel_path(ctx.files[sp.file].path, cwd) else: ""
- sigs.push_jstr(sb, fp)
- sb.push(",\"line\":"); sb.push_u64(sp.line)
- sb.push(",\"col\":"); sb.push_u64(sp.col)
+ fp=if sp.file<ctx.files.len: _rel_path(ctx.files[sp.file].path,cwd) else: ""
+ sigs.push_jstr(sb,fp)
+ sb.push(",\"line\":");sb.push_u64(sp.line)
+ sb.push(",\"col\":");sb.push_u64(sp.col)
  sb.push_byte('}')
 
-format_shadow_json(ctx const *Ctx, rep const *ScfgShadowReport, sb *Buf) uses alloc mem io:
+format_shadow_json(ctx const *Ctx,rep const *ScfgShadowReport,sb *Buf) uses alloc mem io:
  use cwd_b=os.cwd() !_: str.buf_new()
  cwd=cwd_b.as_str()
- sb.push("{\"ok\":"); sb.push(if rep.ok: "true" else: "false")
- sb.push(",\"replay_ok\":"); sb.push(if rep.replay_ok: "true" else: "false")
- sb.push(",\"summaries_converged\":"); sb.push(if rep.summaries_converged: "true" else: "false")
- sb.push(",\"digest\":\""); sb.push_hex(rep.replay_digest); sb.push_byte('"')
- sb.push(",\"state_saturated\":"); sb.push(if rep.state_saturated: "true" else: "false")
- sb.push(",\"findings_truncated\":"); sb.push(if rep.findings_truncated: "true" else: "false")
+ sb.push("{\"ok\":");sb.push(if rep.ok: "true" else: "false")
+ sb.push(",\"replay_ok\":");sb.push(if rep.replay_ok: "true" else: "false")
+ sb.push(",\"summaries_converged\":");sb.push(if rep.summaries_converged: "true" else: "false")
+ sb.push(",\"digest\":\"");sb.push_hex(rep.replay_digest);sb.push_byte('"')
+ sb.push(",\"state_saturated\":");sb.push(if rep.state_saturated: "true" else: "false")
+ sb.push(",\"findings_truncated\":");sb.push(if rep.findings_truncated: "true" else: "false")
  sb.push(",\"groups\":[")
  for i..4:
   if i>0: sb.push_byte(',')
-  sb.push("{\"name\":"); sigs.push_jstr(sb,if i==0: "prs" elif i==1: "load" elif i==2: "lsp" else: "arena")
-  sb.push(",\"digest\":\""); sb.push_hex(rep.group_digest[i]); sb.push_byte('"')
-  sb.push(",\"ops\":"); sb.push_u64(rep.group_ops[i]); sb.push_byte('}')
+  sb.push("{\"name\":");sigs.push_jstr(sb,if i==0: "prs" elif i==1: "load" elif i==2: "lsp" else: "arena")
+  sb.push(",\"digest\":\"");sb.push_hex(rep.group_digest[i]);sb.push_byte('"')
+  sb.push(",\"ops\":");sb.push_u64(rep.group_ops[i]);sb.push_byte('}')
  sb.push_byte(']')
- sb.push(",\"fns_total\":"); sb.push_u64(rep.fns_total)
- sb.push(",\"fns_lowered\":"); sb.push_u64(rep.fns_lowered)
- sb.push(",\"fns_failed\":"); sb.push_u64(rep.fns_failed)
- sb.push(",\"fns_solved\":"); sb.push_u64(rep.fns_solved)
- sb.push(",\"fns_converged\":"); sb.push_u64(rep.fns_converged)
- sb.push(",\"fns_widened\":"); sb.push_u64(rep.fns_widened)
- sb.push(",\"blocks\":"); sb.push_u64(rep.blocks_total)
- sb.push(",\"ops\":"); sb.push_u64(rep.ops_total)
- sb.push(",\"iterations\":"); sb.push_u64(rep.iters_total)
- sb.push(",\"elapsed_ms\":"); sb.push_u64(rep.elapsed_ns / 1000000)
- sb.push(",\"findings_count\":"); sb.push_u64(rep.diags.len)
- sb.push(",\"globals_total\":"); sb.push_u64(rep.globals_total)
- sb.push(",\"globals_lowered\":"); sb.push_u64(rep.globals_lowered)
- sb.push(",\"globals_failed\":"); sb.push_u64(rep.globals_failed)
- sb.push(",\"globals_solved\":"); sb.push_u64(rep.globals_solved)
- sb.push(",\"globals_converged\":"); sb.push_u64(rep.globals_converged)
- sb.push(",\"globals_widened\":"); sb.push_u64(rep.globals_widened)
+ sb.push(",\"fns_total\":");sb.push_u64(rep.fns_total)
+ sb.push(",\"fns_lowered\":");sb.push_u64(rep.fns_lowered)
+ sb.push(",\"fns_failed\":");sb.push_u64(rep.fns_failed)
+ sb.push(",\"fns_solved\":");sb.push_u64(rep.fns_solved)
+ sb.push(",\"fns_converged\":");sb.push_u64(rep.fns_converged)
+ sb.push(",\"fns_widened\":");sb.push_u64(rep.fns_widened)
+ sb.push(",\"blocks\":");sb.push_u64(rep.blocks_total)
+ sb.push(",\"ops\":");sb.push_u64(rep.ops_total)
+ sb.push(",\"iterations\":");sb.push_u64(rep.iters_total)
+ sb.push(",\"elapsed_ms\":");sb.push_u64(rep.elapsed_ns/1000000)
+ sb.push(",\"findings_count\":");sb.push_u64(rep.diags.len)
+ sb.push(",\"globals_total\":");sb.push_u64(rep.globals_total)
+ sb.push(",\"globals_lowered\":");sb.push_u64(rep.globals_lowered)
+ sb.push(",\"globals_failed\":");sb.push_u64(rep.globals_failed)
+ sb.push(",\"globals_solved\":");sb.push_u64(rep.globals_solved)
+ sb.push(",\"globals_converged\":");sb.push_u64(rep.globals_converged)
+ sb.push(",\"globals_widened\":");sb.push_u64(rep.globals_widened)
  sb.push(",\"findings\":[")
  for i..rep.diags.len:
   if i>0: sb.push_byte(',')
   d=rep.diags[i]
-  sb.push("{\"code\":"); sigs.push_jstr(sb, diag_code(d.kind))
-  sb.push(",\"fn_id\":"); sb.push_u64(d.fn_id)
-  sb.push(",\"primary\":"); _push_span_json(sb, ctx, cwd, d.primary)
-  sb.push(",\"origin\":"); _push_span_json(sb, ctx, cwd, d.origin)
-  sb.push(",\"invalidation\":"); _push_span_json(sb, ctx, cwd, d.invalidation)
-  sb.push(",\"msg\":"); sigs.push_jstr(sb, if i<rep.messages.len: rep.messages[i] else: diag_msg(d.kind))
+  sb.push("{\"code\":");sigs.push_jstr(sb,diag_code(d.kind))
+  sb.push(",\"fn_id\":");sb.push_u64(d.fn_id)
+  sb.push(",\"primary\":");_push_span_json(sb,ctx,cwd,d.primary)
+  sb.push(",\"origin\":");_push_span_json(sb,ctx,cwd,d.origin)
+  sb.push(",\"invalidation\":");_push_span_json(sb,ctx,cwd,d.invalidation)
+  sb.push(",\"msg\":");sigs.push_jstr(sb,if i<rep.messages.len: rep.messages[i] else: diag_msg(d.kind))
   sb.push_byte('}')
  sb.push("]}")
 
-shadow_emit(sm *Sema, as_json bool, sb *Buf, roots const *Vec<str>) bool uses alloc mem io:
+shadow_emit(sm *Sema,as_json bool,sb *Buf,roots const *Vec<str>) bool uses alloc mem io:
  use sr=shadow_run(sm,roots)
- if as_json: format_shadow_json(sm.ctx, &sr, sb)
+ if as_json: format_shadow_json(sm.ctx,&sr,sb)
  elif sr.ok: io.eprintln("Safety CFG shadow passed")
  else: io.eprintln("Safety CFG shadow failed")
  sr.ok

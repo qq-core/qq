@@ -46,6 +46,14 @@ pub(crate) fn owner_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String>
         }
         return Some(format!("use of view invalidated by mutation of '{global}'"));
     }
+    if d.kind == DIAG_ALIAS_MUT && root_kind(d.place) == SC_ROOT_GLOBAL && d.place == root_only(d.place)
+        && cfg.ops.iter().any(|op| op.kind == SC_CALL && op.span == d.primary
+            && c.program.arena.exprs.get(op.origin_expr as usize).is_some_and(|(expr, _)| {
+                matches!(expr, Expr::Call { callee, .. } if matches!(c.types.get(c.ty_of(*callee)), Ty::Closure { .. }))
+            })) {
+        let global = &c.globals.get((d.place & 0x00ff_ffff) as usize)?.name;
+        return Some(format!("cannot borrow '{global}' as mutable while also borrowed in the same call"));
+    }
     // Partial transfers carry both the binding and the field close.
     if matches!(d.kind, DIAG_CLOSED | DIAG_DBL_CLOSE) && d.origin.line != 0 {
         if d.place != root_only(d.place) {
