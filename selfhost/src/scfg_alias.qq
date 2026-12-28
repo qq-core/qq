@@ -370,7 +370,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
    scfg_table.reads(sm,cfg,st,ae,&nested.reads)
    for key in nested.reads: vals.push(_Place{key,g,ae,false,false,false})
    if dep_m!=0&&op.place!=NO&&arg.kind==EK_SLICE&&scfg_table.receiver_borrows(sm,cfg,st,op,ae,apk): return true
-   if !am&&kind==K_STRUCT&&scfg_alias_proof.scalar_copy(sm,cfg,st,sum,op,ae,pi,apk) {g++;continue}
+   if !am&&(kind in K_STRUCT,K_STR)&&scfg_alias_proof.scalar_copy(sm,cfg,st,sum,op,ae,pi,apk) {g++;continue}
    indexed=scfg_table.indexed_strings(sm,cfg,st,ae,ak,apk)
    record=kind==K_PTR&&sm.tys[sm.tys[at].a].kind==K_STRUCT
    slot_only=false;prove=record&&am&&!st.saturated

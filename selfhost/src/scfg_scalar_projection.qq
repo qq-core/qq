@@ -1,4 +1,4 @@
-/// Positive facts for by-value record formals used only through scalar reads.
+/// Positive facts for by-value formals used only through scalar reads.
 import ast.*;import tys.*;import std/vec;import scfg_ir
 
 _BLOCKED=0 as byte
@@ -49,6 +49,9 @@ _projection(w *Scan,eid uint) uint:
  sm=w.sm;id=eid
  while sm.ctx.exprs[id].kind==EK_FIELD:
   base=sm.ctx.exprs[id].a;ei=sm.einfo[id]
+  if ei.rk==RK_SLICE_LEN&&base<sm.einfo.len&&base<sm.ctx.exprs.len&&sm.einfo[base].ty==T_STR:
+   id=base
+   break
   if ei.rk!=RK_FIELD||ei.r3!=0||ei.r1>=sm.structs.len||base>=sm.einfo.len||base>=sm.ctx.exprs.len: return NO
   bt=sm.einfo[base].ty
   if bt>=sm.tys.len||sm.tys[bt].kind!=K_STRUCT||sm.tys[bt].a!=ei.r1: return NO
@@ -192,7 +195,8 @@ _eligible(sm const *Sema,f const *FnInfo,i uint) bool:
  p=sm.fparams[f.par_s+i]
  if p.use_fields||p.has_def||p.name=="_"||p.ty>=sm.tys.len: return false
  ty=sm.tys[p.ty]
- if ty.kind!=K_STRUCT||sm.structs[ty.a].is_opaque||p.ty>=sm.non_copy.len||sm.non_copy[p.ty]!=0: return false
+ record=ty.kind==K_STRUCT&&!sm.structs[ty.a].is_opaque
+ if (!record&&p.ty!=T_STR)||p.ty>=sm.non_copy.len||sm.non_copy[p.ty]!=0: return false
  for j..f.par_n:
   if j!=i&&sm.fparams[f.par_s+j].name==p.name: return false
  true

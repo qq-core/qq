@@ -1,4 +1,4 @@
-//! Positive facts for by-value record formals used only through scalar reads.
+//! Positive facts for by-value formals used only through scalar reads.
 use super::super::Facts;
 use crate::ast::{AssignOp, Decl, Expr, ExprId, FPart, GuardAction, Stmt, StmtId};
 use crate::check::{Checked, ExprRes, FnSig, fx::FxSet};
@@ -69,7 +69,7 @@ impl ScalarProjections {
             states.clear();
             states.extend(sig.params.iter().enumerate().map(|(i, (name, ty, implicit))| {
                 let record = matches!(c.types.get(*ty), Ty::Struct(sid) if !c.types.structs[sid.0 as usize].opaque);
-                if record
+                if (record || *ty == c.types.str_)
                     && !facts.moves(*ty)
                     && !implicit
                     && name != "_"
@@ -149,8 +149,11 @@ impl Scan<'_> {
     fn projection(&self, mut id: ExprId) -> Option<usize> {
         let mut projected = false;
         while let Expr::Field { base, .. } = self.c.program.arena.get_expr(id).0 {
-            let ExprRes::FieldAccess(sid, field) = self.c.expr_res.get(&id)? else {
-                return None;
+            projected = true;
+            let (sid, field) = match self.c.expr_res.get(&id)? {
+                ExprRes::FieldAccess(sid, field) => (sid, field),
+                ExprRes::SliceLen if self.c.ty_of(*base) == self.c.types.str_ => { id = *base; break; }
+                _ => return None,
             };
             if self.c.types.get(self.c.ty_of(*base)) != &Ty::Struct(*sid) {
                 return None;
@@ -159,7 +162,6 @@ impl Scan<'_> {
             if record.opaque || record.fields.get(*field)?.ty != self.c.ty_of(id) {
                 return None;
             }
-            projected = true;
             id = *base;
         }
         if !projected {

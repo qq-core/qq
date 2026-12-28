@@ -263,7 +263,7 @@ pub(super) fn scalar_copy(
     arg: super::super::super::args::ActualArg,
 ) -> bool {
     let ty = c.ty_of(arg.expr);
-    if !matches!(c.types.get(ty), Ty::Struct(_)) || st.saturated
+    if !matches!(c.types.get(ty), Ty::Struct(_) | Ty::Str) || st.saturated
         || !matches!(c.expr_res.get(&arg.expr), Some(ExprRes::Local(_))) || facts.owns(ty) || facts.moves(ty) {
         return false;
     }

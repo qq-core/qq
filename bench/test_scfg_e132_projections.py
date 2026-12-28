@@ -106,6 +106,7 @@ f(t *Table,v Row) uint uses alloc:
 
 
 def scalar_reads():
+    yield from string_lengths()
     yield from indexed_scalar_rows()
     prelude = """struct View: data str,n uint
 """
@@ -418,3 +419,22 @@ outer(v *View) bool:
         ("defer", 'f *Row=&v.rows[0]; defer { f.name="" }', True),
     ):
         yield "typed_read_" + name, setup + " " + binding + "\n" + caller, conflict
+
+
+def string_lengths():
+    batch = """import std/vec
+struct Batch: names vec.Vec<str>, sizes vec.Vec<uint>
+"""
+    helper = """save(b *Batch,s str) uses alloc: b.sizes.push(s.len)
+"""
+    probe = """probe(b *Batch) uses alloc:
+ s=b.names[0]
+ save(b,s)
+"""
+    yield "string_length", batch + helper + probe, False
+    named = probe.replace("save(b,s)", "save(s=s,b=b)")
+    relay = helper.replace("s.len", "size(s)")
+    yield "string_length_forwarded", batch + "size(s str) uint: s.len\n" + relay + named, False
+    yield "string_length_with_byte_read", batch + "size(s str) uint: s.len+s[0] as uint\n" + relay + named, True
+    addressed = probe.replace(" save(b,s)", " _=look(&s)\n save(b,s)")
+    yield "string_length_addressed", batch + "look(s const *str) uint: (*s).len\n" + helper + addressed, True
