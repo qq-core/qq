@@ -107,7 +107,7 @@ _read_str(s str,p *uint,pool *str.Buf,mode uint,ln ?*uint=none) ?_Span uses allo
   if c==q:
    // Three opening quotes form a multiline value. Keys have no line cursor.
    if i==*p+1&&n-i>=2&&s[i+1]==q:
-    line=ln else return none
+    let line=ln else: return none
     multi=true;i+=2
     if i<n&&(s[i]=='\n'||s[i]=='\r'): i=scalar.newline(s,i,line)?
     st=i;continue
@@ -124,7 +124,7 @@ _read_str(s str,p *uint,pool *str.Buf,mode uint,ln ?*uint=none) ?_Span uses allo
    return _Span{off=saved len=pool.len-saved borrowed=false}
   if (scalar.CH[c as uint]&4)!=0:
    if !multi||(c!='\n'&&c!='\r'): return none
-   line=ln else return none
+   let line=ln else: return none
    if c=='\r':
     if mode!=_SKIP&&i>st: pool.push(s[st..i])
     st=i+1
@@ -215,7 +215,8 @@ _scan_arr(s str,p,ln *uint,pool *str.Buf,depth uint) bool uses alloc:
   cur=*p;if cur>=n: return false
   c=s[cur]
   if c==']' { *p=cur+1;return true}
-  if c=='"'||c=='\'': _=_read_str(s,p,pool,_SKIP,ln) else return false
+  if c=='"'||c=='\'':
+   if _read_str(s,p,pool,_SKIP,ln)==none: return false
   elif c=='[' {if !_scan_arr(s,p,ln,pool,depth+1): return false}
   elif c=='{' {if !_group(s,p,ln,pool,depth+1,none): return false}
   else {e=scalar.scan_bare_in_group(s,cur);if e==cur: return false;*p=e}
@@ -238,12 +239,14 @@ _group(s str,p,ln *uint,pool *str.Buf,depth uint,fields ?*vec.Vec<_Entry>,select
   if cur>=n: return false
   if s[cur]=='}' {if keys.sn>0||keys.parts.len>0: return false;break}
   *p=cur;ko=pool.len
-  _=keys._read(s,p,pool,0,TK_KV,selector) else return false
+  if keys._read(s,p,pool,0,TK_KV,selector)==none: return false
   cur=*p;if cur>=n||s[cur]!='=': return false
   cur=scalar.skip_hws(s,cur+1)
   if cur>=n: return false
   *p=cur;kl=pool.len-ko;start=cur;c=s[start]
-  val=if c=='"'||c=='\'': _read_str(s,p,pool,mode,ln) else return false
+  val=if c=='"'||c=='\'':
+   if span=_read_str(s,p,pool,mode,ln): span
+   else: return false
   else:
    if c=='[' {if !_scan_arr(s,p,ln,pool,depth+1): return false}
    elif c=='{' {if !_group(s,p,ln,pool,depth+1,none): return false}
@@ -381,7 +384,7 @@ _arr_into(raw str,out *vec.Vec<str>,pool *str.Buf) bool uses alloc:
  while true:
   if !scalar.skip_ws_nl(raw,&p,&ln)||p>=raw.len: return false
   if raw[p]==']' {p++;break}
-  span=_read_str(raw,&p,pool,_BORROW,&ln) else return false
+  let span=_read_str(raw,&p,pool,_BORROW,&ln) else: return false
   spans.push(span)
   if !scalar.skip_ws_nl(raw,&p,&ln)||p>=raw.len: return false
   if raw[p]==']' {p++;break}
