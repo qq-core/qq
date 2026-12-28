@@ -157,7 +157,7 @@ The audit counts source declarations and calls, including unused code. Its JSON 
 - For generic specializations and results containing owned closures, `return_type` shows the checked result. For example, two `par.spawn` calls can return `Future<uint>` and `Thread`. The exact `name` selects a specialization even when two results share a display label.
 - `FnCost` base fields: `{"file": str, "line": uint, "col": uint, "kind": "fn"|"lambda"|"test", "name": str, "inferred_effects": [str], "frame_est_bytes": uint, "stack_est_bytes": uint|null, "alloc_sites": uint, "realloc_sites": uint, "has_indirect_call": bool, "calls_extern": bool}`.
 - `"stack_est_bytes"` uses the `--stack-limit` static call-chain model (excluding runtime startup and `extern` frames) and becomes `null` on recursion or unresolved indirect calls. `"alloc_sites"` and `"realloc_sites"` count direct builtin call sites in the function body, not runtime execution counts or callee allocations.
-- On check error, emits `{"ok": false, "errors": [Diag]}` with exit `1`.
+- If checking fails, `qq cost --json` exits with status `1` and returns `{"ok":false,"errors":[Diag]}`. When the only errors concern ownership or undeclared effects (`E105`), the report also includes the `functions` array. Check `ok` before using the estimates.
 
 ### `qq impact NAME [--tests] [--count] --json` (`Stable v0.7+`)
 
@@ -177,7 +177,10 @@ The audit counts source declarations and calls, including unused code. Its JSON 
 - Optional `may_store` lists parameter dependencies the checker found for writes through an input. For `View.set(s str): src=s`, the entry `{"into":"self","from":["s"]}` means the receiver may retain a view of `s`. `arena_from` identifies arena sources within `from` when present. Destinations and sources follow declaration order. A missing entry does not prove that a parameter cannot escape.
 - Optional `scalar_only` lists inputs whose mutations the checker confined to scalar fields. Optional `return_field` names the receiver field that supplies a returned byte view. For example, `qq ownership Reader.take --json std/bytes.qq` reports `"scalar_only":["self"]` and `"return_field":"src"`. A missing key means the checker offers no such proof. A caller must still preserve the storage that backs the view.
 - For generics, copy the exact `name` from a `qq cost --fn NAME` row, for example `qq ownership 'main.id<uint>' --full --json main.qq`. The signature retains the declared type parameters. Ownership and cost reflect the checked type arguments. Quote the label as one shell argument. In `qq serve`, use the label directly, including any spaces within type arguments.
-- Qualify ambiguous names with the receiver or module. Missing or ambiguous names, bare generic declarations, unavailable summaries and functions with more than 63 explicit parameters return `{"ok":false,"err":str,"query":str}` with status 1. When type checking succeeds and the only errors are ownership diagnostics, a computed summary remains available. The query exits with status 0 and adds `ownership_errors`, the number of diagnostics in the loaded program. Run `qq check` to see them. Other check failures return the usual diagnostic envelope. Invalid arguments exit with status 2.
+- Qualify ambiguous names with the receiver or module. Missing or ambiguous names, bare generic declarations, unavailable summaries and functions with more than 63 explicit parameters return `{"ok":false,"err":str,"query":str}` with status 1. Invalid arguments exit with status 2.
+- When the only errors concern ownership or undeclared effects, you can still request a computed summary. The query returns `"ok":true` and exits with status 0. The optional fields `ownership_errors` and `effect_errors` count ownership diagnostics and `E105` diagnostics across the loaded program. A zero count is omitted. Other check failures return the usual diagnostic envelope with status 1.
+
+Try both queries on [Listing 3.1b](docs/book/compiler-pipeline.md#try-changing-the-bytes) saved as `invalid.qq`. Run `qq cost --fn main --json invalid.qq`. You get a cost estimate and `E130`. Now run `qq ownership main --full --json invalid.qq`. The summary has `"ok":true` and `"ownership_errors":1`. Run `qq check invalid.qq` to see where the append invalidated the view.
 
 ### `qq find [--all] TERMS... --json` (`Evolving`)
 
@@ -193,7 +196,8 @@ The audit counts source declarations and calls, including unused code. Its JSON 
 
 ### `qq sigs --json` / `qq s --json` (`Stable v0.7+`)
 
-- `qq s --json` and `qq sigs --no-deps --json` parse only the requested roots, without inferring return types or effects. They include `_` and `pkg` declarations unless given `--pub`. `qq sigs --json` and `qq s --layout --json` type-check and omit private and package-only functions. For inferred effects, including those of private helpers, use `qq cost --json`.
+- `qq s --json` and `qq sigs --no-deps --json` list only the files you requested. They skip type checking and include `_` and `pkg` declarations unless you pass `--pub`. They can read imported files to expand an error alias. If an imported file is missing or fails to parse, you may see the alias as written in the source.
+- `qq sigs --json` and `qq s --layout --json` check the program and omit private and package-only functions. For inferred effects, including those of private helpers, use `qq cost --json`.
 - Stage 0 `qqc sigs --no-deps` still checks dependencies and limits the output to the requested roots. `qqc s` delegates to `qq`.
 - The result is `{"modules": [ModSig]}`. Each `ModSig` has `"name": str`, optional `"file": str` (with `--lines`), and optional arrays `"consts"`, `"globals"`, `"enums"`, `"structs"`, `"ifaces"`, `"err_aliases"` and `"fns"`.
 - Each `"enums"` entry contains `{"name": str, "variants": [str]}` with optional `"tagged": true`, `"non_exhaustive": true`, `"type_params": [str]`, `"payloads": [{"name": str, "fields": [{"name": str, "ty": str}]}]` (payload metadata is additive while `"variants"` stays a flat list of names), optional `"size": uint` / `"align": uint` (with `--layout`), and optional `"line": uint` (with `--lines`).
@@ -235,9 +239,15 @@ A global initializer must handle a typed error with `catch`. If one escapes `mai
 
 ### `qq map --json` / `qq m --json` (`Stable v0.7+`)
 
-- Envelope: `{"mods": [ModMap]}`.
-- Full mode (`qq map --json`): each `ModMap` includes `"m": str` (module name), optional `"e": [str]` (imported module names, omitted with `--no-edges`), optional `"S": [str]` (structs), optional `"E": [str]` (enums), optional `"fn": [{"n": str, "a": uint, "r"?: str, "err"?: str, "u"?: str}]` (function/method name, arity, return type, error tags or `"*"`, comma-joined effects), and optional `"l": {name: line}` (with `--lines`).
-- Summary mode (`qq map --summary --json` / `qq m --json`): `"S"`, `"E"`, and `"fn"` hold integer declaration counts instead of symbol arrays.
+`qq m` is short for `qq map --summary`. It parses the files it finds and counts public structs, enums, functions and methods. The full map and summaries with `--json` or `--dead` also run the checker. A plain summary can succeed while `qq m --json` reports an unknown module or an undefined function.
+
+On success, both JSON forms return `{"mods":[ModMap]}`. Each entry has a module name `"m": str` and can list dependencies in `"e": [str]`. Use `--no-edges` to omit `e`. With `--dead`, the outer object can also include a text report in `dead`.
+
+- `qq map --json` lists public structs in `S`, enums in `E`, constants in `C` and functions and methods in `fn`. Empty arrays are omitted. With `--lines`, the optional object `l` maps each name to its one-based declaration line.
+- Each entry in `fn` has the form `{"n": str, "a": uint, "r"?: str, "err"?: str, "u"?: str}`. The name `n` includes the receiver for methods. The arity `a` excludes the receiver. Optional fields give the result type `r`, error tags or `"*"` in `err` and comma-separated declared effects in `u`.
+- `qq m --json` gives the counts `S`, `E` and `fn`. It omits zero counts, constants and line numbers, even with `--lines`.
+
+Try `qq map --lines --json -m report examples/latency/main.qq` from the repository root. Look for `WINDOW` in `C` and `"summarize":28` in `l`. The declaration starts on line 28. The [debugger example](docs/debugging.md) stops inside the function on line 30. Now run `qq m --lines --json -m report examples/latency/main.qq`. You get two structs and three functions, including the two methods.
 
 ### `qq verify --json` / `qq v --json` (`Stable v0.7+`)
 
@@ -294,19 +304,27 @@ Treat a nonzero exit as failure. Reported errors use `{"ok":false,"err":str}`. D
 
 `qq serve [files...]` runs a single read-only query process until `stdin` reaches EOF. While inputs are unchanged, it can reuse checked results and the reverse call graph. After a source edit, it can reuse parsed modules. The next semantic query rechecks the changed program.
 
-- **Framing** uses line-delimited UTF-8 over `stdin` and `stdout`. Lines end in `\n`. The server also accepts `\r\n`. The maximum request line length is `4096` bytes excluding `\n`. Every request produces exactly one single-line JSON reply terminated by `\n`. Closing `stdin` (EOF) flushes pending replies and exits with status `0`.
-- **Supported requests:**
-  - `c` — returns the exact `qq c --json` object (`{"ok":true}` or `{"ok":false,"errors":[...]}`).
-  - `safety` — returns the exact `qq safety --json` object.
+- **Framing** uses one plain UTF-8 request per line on `stdin`. End each line with `\n` or `\r\n`. The limit is 4096 bytes per request, including any `\r` but excluding `\n`. Each request gets one JSON object on `stdout` followed by `\n`. Closing `stdin` (EOF) also submits a final nonempty line without a newline. The server flushes pending replies and exits with status `0`.
+- **Project selection** starts in the working directory when you run `qq serve` without file names. For each project query, qq looks for `qq.toml` there and then in parent directories. If you add a closer manifest, the next query uses its entry file. A missing manifest or entry file gives `{"ok":false,"err":str}`. You can still use `find`.
+- **Supported requests**
+  - `c` returns the exact `qq c --json` object.
+  - `safety` returns the exact [`qq safety --json`](#qq-safety---json-stable-v07) object. If the program parses but fails type checking, you still get the source counts and diagnostics. Fields such as `unchecked_operations` and `unresolved_obligations` are `null`.
   - `cost [--fn NAME]` returns the corresponding `qq cost --json` object.
-  - `s` — returns `{"ok":true,"out": str}` containing `qq s` (signatures of requested root files, parse-only).
-  - `x NAME [-b N | --bytes N]` — returns `{"ok":true,"out": str}` containing `qq x NAME` (definition, callees, references), capped to `N` UTF-8 bytes (`N >= 4`). The suffix `...\n` marks truncation.
-  - `refs NAME [--count]` — returns `{"ok":true,"out":[...]}` with the same direct reference rows as `qq refs NAME --json`. Each row has `file`, `line`, `col`, `in` and `src`. With `--count`, `out` is the number of rows. A missing name gives an empty list or zero. Reference searches need a successful parse and work even when type checking fails.
-  - `impact NAME [--tests] [--count]` — returns `{"ok":true,"out": [ImpactRow]}` or `{"ok":true,"out": uint}` (with `--count`).
+  - `s` returns `{"ok":true,"out": str}` with the signatures of the requested files. You can still read their signatures when an imported file has a syntax error.
+  - `x NAME [-b N | --bytes N]` returns `{"ok":true,"out": str}` with the definition, callees and references from `qq x NAME`. The optional limit is `N` UTF-8 bytes (`N >= 4`). The suffix `...\n` marks truncation. A missing name gives `{"ok":false,"err":"not found"}`.
+  - `refs NAME [--count]` returns `{"ok":true,"out":[...]}` with the same direct reference rows as `qq refs NAME --json`. Each row has `file`, `line`, `col`, `in` and `src`. With `--count`, `out` is the number of rows. A missing name gives an empty list or zero.
+  - `impact NAME [--tests] [--count]` returns `{"ok":true,"out": [ImpactRow]}` or `{"ok":true,"out": uint}` (with `--count`).
   - `ownership NAME [--full]` returns the corresponding `qq ownership` JSON object directly (`Evolving`).
   - `find TERMS...` returns `{"ok":true,"out":[...]}` with the same ranked rows as `qq find --json`. Send plain whitespace-separated terms, for example `find parse decimal`. The search covers the entire standard library even if the project fails to load. The session reuses the index only while module paths and file contents still match. Missing terms or flags return `{"ok":false,"err":"expected find TERMS..."}`.
-- **Error replies** for oversized lines use `{"ok":false,"err":"request exceeds 4096 bytes"}`. Invalid UTF-8 lines return `{"ok":false,"err":"invalid UTF-8 request"}`. Malformed commands return `{"ok":false,"err":"expected c | safety | cost [--fn Name] | s | x Name [-b N] | refs Name [--count] | impact Name [--tests] [--count] | ownership Name [--full] | find TERMS..."}`. Missing or ambiguous `impact` or `cost --fn` symbols return `{"ok":false,"err": str, "query"?: str}`. Check or parse failures return `{"ok":false,"errors":[...]}` matching `qq c --json`.
-- **Fresh-process equivalence** holds across file edits. After decoding a reply and accounting for the wrappers above, its result MUST match a fresh `qq` invocation. Compare the exact CLI text for `s` and `x`, and decoded JSON values for structured queries. `bench/query_session.py` checks same-mtime rewrites, symlink swaps, manifest edits and added or removed peer modules.
+- **Error replies** for oversized lines use `{"ok":false,"err":"request exceeds 4096 bytes"}`. Invalid UTF-8 lines return `{"ok":false,"err":"invalid UTF-8 request"}`. Malformed commands return `{"ok":false,"err":"expected c | safety | cost [--fn Name] | s | x Name [-b N] | refs Name [--count] | impact Name [--tests] [--count] | ownership Name [--full] | find TERMS..."}`. Missing or ambiguous `impact` or `cost --fn` symbols return `{"ok":false,"err": str, "query"?: str}`.
+- **Source errors** depend on which files the request needs. If qq can't read or parse a required source file, the reply is `{"ok":false,"errors":[...]}`. Once the files parse, `s`, `x` and `refs` can answer even when type checking fails.
+- **Fresh-process equivalence** means that each decoded reply MUST match a fresh `qq` invocation, even after an edit. Remove the wrappers above and compare the exact CLI text for `s` and `x` and decoded JSON values for structured queries. `bench/query_session.py` checks edits that preserve modification times, symlink swaps, manifest edits and added or removed peer modules.
+
+To see which errors a callback can return, try the [callback version of the typed error example](#typed-error-payloads-evolving) with a compiler built from this checkout. Move the first line of `offset.qq` into `faults.qq` and put `import faults: Read` in its place. Run `qq serve offset.qq` and send `s`. If the reply shows `Read` where `qq s offset.qq` expands it, run `qq s --layout --json offset.qq` in your shell to check the program and see the tags. The parameter `f` of `recover` has type `Fn() uint!bad(uint)|eof`.
+
+Save [Listing 3.5a](docs/book/tooling-and-debugging.md#find-the-operation) as `row.qq` and run `qq serve row.qq`. Type `c` and `refs separators --count` on separate lines. You'll get `{"ok":true}` and `{"ok":true,"out":2}`. One call is in `main` and the other is in the test.
+
+Leave the server running. In `main`, change `separators` to `separatrs` and save. Send the same two requests. Now `c` reports `E108` with the message `undefined function 'separatrs' (try 'separators')`. The reply to `refs separators --count` is `{"ok":true,"out":1}`. It still finds the call in the test. Restore the missing `o` and save. Both requests give their original replies again.
 
 ## Editor Refactoring (`Evolving`)
 
