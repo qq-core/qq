@@ -4,7 +4,7 @@
 
 qq is a general-purpose programming language for coding agents. The goal is to get to tested code in less time, with fewer tokens.
 
-Read the [qq Manifesto](MANIFESTO.md) for the design goals behind the language.
+Start with [The qq Book](docs/book/README.md). You'll count how many temperature readings reach 20 degrees and write a test that catches the difference between `>` and `>=`. The [qq Manifesto](MANIFESTO.md) explains the design goals behind the language.
 
 A one-liner gets expensive if your agent has to write it three times. When agents keep making the [same mistake](bench/agent_cost/friction.md), we look at what we can change in the language or the compiler.
 
