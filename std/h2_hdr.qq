@@ -118,7 +118,7 @@ pkg valid_req(method,authority,scheme,path,body str,hdr_buf str,hdrs *vec.Vec<hp
    if has_host||!http_host.matches_target(vl,authority,false,dp): return false
    has_host=true
   if nm.len==14&&str.eq_ignore_ascii(nm,"content-length"):
-   cv=http_wire.decimal(vl) else return false
+   let cv=http_wire.decimal(vl) else: return false
    if has_cl||(if is_conn: cv!=0 else: cv!=body.len): return false
    has_cl=true
   if (http_wire.token(nm,0,nm.len)??0)!=nm.len: return false
@@ -131,7 +131,8 @@ _fields(dt *hpack.DynTable,block str,limit uint,buf *str.Buf,
  if dt.max_size>dt.hard_max&&(block.len==0||(block[0]&0xe0)!=0x20): return false
  if floor=required_floor:
   if block.len==0||(block[0]&0xe0)!=0x20: return false
-  pos=0;sz=hpack.dec_int(block,&pos,5) else return false
+  pos=0
+  let sz=hpack.dec_int(block,&pos,5) else: return false
   if sz>floor: return false
  max_hdrs=limit/32
  // The largest accepted SETTINGS_MAX_HEADER_LIST_SIZE is 262144.
@@ -157,12 +158,12 @@ pkg finish_hdrs(dt *hpack.DynTable,max_hdr_list uint,hblk str,hdr_es bool,method
   if nm.len==0||!valid_h2_val(vl): return false
   if nm[0]==':':
    if seen_reg||nm!=":status"||st_cnt>0: return false
-   sv=parse_status3(vl) else return false
+   let sv=parse_status3(vl) else: return false
    st_cnt=1;st_val=sv
   else:
    if !valid_h2_name(nm)||is_conn_hdr_low(nm)||nm=="te": return false
    if nm=="content-length":
-    cv=http_wire.decimal(vl) else return false
+    let cv=http_wire.decimal(vl) else: return false
     if hcl&&cv!=clv: return false
     hcl=true;clv=cv
    seen_reg=true
@@ -210,7 +211,7 @@ pkg validate_req_headers(pool str,hdrs *vec.Vec<hpack.Hdr>) bool:
     if has_host||!http_host.valid(vl): return false
     has_host=true;host_v=vl
    if nm=="content-length":
-    cv=http_wire.decimal(vl) else return false
+    let cv=http_wire.decimal(vl) else: return false
     if has_cl&&cv!=cl_v: return false
     has_cl=true;cl_v=cv
    seen_reg=true
