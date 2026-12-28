@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify direct POSIX and WebAssembly descriptor width checks."""
+"""Run descriptor-width checks on verified Linux and WebAssembly images."""
 
 from __future__ import annotations
 
@@ -10,7 +10,10 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+from direct_host import direct_runner
+from direct_linux import ROOT, TARGETS
+from verify_receipts import build_probe, replay_receipt
+from verify_wasm_node import build_launcher, node_command
 
 POSIX_FD_SRC = """import std/io
 import std/log
@@ -227,86 +230,7 @@ main() int uses io mem alloc sync:
 """
 
 
-def check_clean_run(label: str, proc: subprocess.CompletedProcess[str]) -> None:
-    if proc.returncode != 0 or proc.stdout != "" or proc.stderr != "":
-        raise RuntimeError(
-            f"{label} failed (rc={proc.returncode})\n"
-            f"stdout={proc.stdout!r}\nstderr={proc.stderr!r}"
-        )
-
-
-def run_posix_target(compiler: Path, target: str, runner: list[str], temp: Path) -> None:
-    env = {**os.environ, "QQ_STD": str(ROOT / "std")}
-    cases = [
-        ("fd_width", POSIX_FD_SRC, [str(temp / f"{target}_fd.dat")]),
-        ("signal_accept", SIGNAL_ACCEPT_SRC, []),
-    ]
-    for name, src_text, extra_args in cases:
-        qq_file = temp / f"{target}_{name}.qq"
-        bin_file = temp / f"{target}_{name}.bin"
-        qq_file.write_text(src_text, encoding="utf-8")
-        build = subprocess.run(
-            [str(compiler), "build", "-t", target, "-o", str(bin_file), str(qq_file)],
-            cwd=ROOT,
-            env=env,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        if build.returncode != 0:
-            raise RuntimeError(
-                f"{target} {name} build failed:\n{build.stdout}{build.stderr}"
-            )
-        run = subprocess.run(
-            [*runner, str(bin_file), *extra_args],
-            cwd=temp,
-            env=env,
-            text=True,
-            capture_output=True,
-            timeout=30,
-            check=False,
-        )
-        check_clean_run(f"{target}/{name}", run)
-
-
-def run_wasm32(compiler: Path, temp: Path) -> None:
-    env = {**os.environ, "QQ_STD": str(ROOT / "std")}
-    qq_file = temp / "wasm32_fd.qq"
-    qq_file.write_text(WASM_FD_SRC, encoding="utf-8")
-    data_path = temp / "wasm32_fd.dat"
-    run = subprocess.run(
-        [str(compiler), "run", "-t", "wasm32", str(qq_file), "--", str(data_path)],
-        cwd=temp,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=30,
-        check=False,
-    )
-    check_clean_run("wasm32/fd_width", run)
-
-
-def run_wasm32_wasi(compiler: Path, runtime: tuple[str, str], temp: Path) -> None:
-    env = {**os.environ, "QQ_STD": str(ROOT / "std")}
-    qq_file = temp / "wasi_fd.qq"
-    wasm_file = temp / "wasi_fd.wasm"
-    qq_file.write_text(WASM_FD_SRC, encoding="utf-8")
-    build = subprocess.run(
-        [str(compiler), "build", "-t", "wasm32-wasi", "-o", str(wasm_file), str(qq_file)],
-        cwd=ROOT,
-        env=env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if build.returncode != 0:
-        raise RuntimeError(f"wasm32-wasi build failed:\n{build.stdout}{build.stderr}")
-    if runtime[0] == "wasmtime":
-        command = [runtime[1], f"--dir={temp}::.", str(wasm_file), "wasi_fd.dat"]
-    else:
-        node_runner = temp / "wasi-runner.cjs"
-        node_runner.write_text(
-            """\
+WASI_RUNNER = """\
 const fs = require("node:fs");
 const { WASI } = require("node:wasi");
 const wasmPath = process.argv[2];
@@ -315,75 +239,112 @@ const wasi = new WASI({ version: "preview1", args: [wasmPath, ...process.argv.sl
 WebAssembly.instantiate(fs.readFileSync(wasmPath), { wasi_snapshot_preview1: wasi.wasiImport })
   .then(({ instance }) => { process.exitCode = wasi.start(instance); })
   .catch((error) => { console.error(error); process.exitCode = 1; });
-""",
-            encoding="utf-8",
-        )
-        command = [runtime[1], "--no-warnings", str(node_runner), str(wasm_file), "wasi_fd.dat"]
-    run = subprocess.run(
-        command,
-        cwd=temp,
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=30,
-        check=False,
-    )
-    check_clean_run("wasm32-wasi/fd_width", run)
+"""
+
+
+def check_clean_run(label, command, work, settings):
+    run = subprocess.run(command, cwd=work, env=settings, capture_output=True, timeout=30)
+    if (run.returncode, run.stdout, run.stderr) != (0, b"", b""):
+        raise ValueError(f"{label} failed: exit {run.returncode}, stdout={run.stdout!r}, stderr={run.stderr!r}")
+
+
+def checked_images(compiler, probe, target, source, folder, settings):
+    for profile, release in (("dev", False), ("release", True)):
+        work = folder / profile
+        work.mkdir(parents=True)
+        binary = work / ("checked.wasm" if target.startswith("wasm32") else "checked")
+        replay_receipt(compiler, probe, target, source, binary, settings, release=release, cwd=ROOT)
+        yield profile, work, binary
+
+
+def run_posix_target(compiler, probe, target, runner, folder, settings):
+    for name, text in (("fd_width", POSIX_FD_SRC), ("signal_accept", SIGNAL_ACCEPT_SRC)):
+        case = folder / name
+        case.mkdir(parents=True)
+        source = case / f"{name}.qq"
+        source.write_text(text, encoding="utf-8")
+        for profile, work, image in checked_images(compiler, probe, target, source, case, settings):
+            label = f"{target}/{name}/{profile}"
+            if runner is not None:
+                data = work / "fd.dat"
+                args = (data,) if name == "fd_width" else ()
+                check_clean_run(label, [*runner, image, *args], work, settings)
+                if data.exists():
+                    raise ValueError(f"{label} left its test file behind")
+            report(label, runner is not None)
+
+
+def check_wasm_file(label, command, work, settings):
+    name = "fd.dat"
+    check_clean_run(label, [*command, name], work, settings)
+    if (work / name).read_bytes() != b"abcdef":
+        raise ValueError(f"{label} did not preserve the descriptor's file contents")
+
+
+def run_wasm32(compiler, probe, source, folder, settings, node):
+    launcher = build_launcher(compiler, folder, settings) if node else None
+    if launcher is not None:
+        work = folder / "cli"
+        work.mkdir()
+        check_wasm_file("wasm32/qq run", [compiler, "run", "-t", "wasm32", source, "--"], work, settings)
+    for profile, work, image in checked_images(compiler, probe, "wasm32", source, folder, settings):
+        label = f"wasm32/fd_width/{profile}"
+        if launcher is not None:
+            check_wasm_file(label, node_command(launcher, image, work, settings), work, settings)
+        report(label, launcher is not None)
+
+
+def run_wasm32_wasi(compiler, probe, source, folder, settings, wasmtime, node):
+    launcher = None
+    if not wasmtime and node:
+        launcher = folder / "wasi-runner.cjs"
+        launcher.write_text(WASI_RUNNER, encoding="utf-8")
+    for profile, work, image in checked_images(compiler, probe, "wasm32-wasi", source, folder, settings):
+        label = f"wasm32-wasi/fd_width/{profile}"
+        if wasmtime:
+            check_wasm_file(label, [wasmtime, "run", f"--dir={work}::.", image], work, settings)
+        elif launcher is not None:
+            check_wasm_file(label, [node, "--no-warnings", launcher, image], work, settings)
+        report(label, bool(wasmtime or launcher))
+
+
+def report(label, ran):
+    print(f"PASS {label} verified " + ("and ran" if ran else "(build only, no runner)"), flush=True)
+
+
+def find_wasmtime():
+    if path := shutil.which("wasmtime"):
+        return path
+    home = Path.home() / ".wasmtime/bin/wasmtime"
+    return home if home.is_file() and os.access(home, os.X_OK) else None
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--qq", "--selfhost", dest="qq", default=str(ROOT / "bin" / "qq"))
-    parser.add_argument("--require-wasi", action="store_true",
-                        help="fail if wasm32-wasi cannot be executed")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", "--selfhost", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--require-wasi", action="store_true", help="fail if wasm32-wasi cannot be executed")
     args = parser.parse_args()
 
-    compiler = Path(args.qq)
-    if not compiler.exists():
-        raise SystemExit(f"missing compiler: {compiler}")
+    compiler = args.qq.resolve()
+    if not compiler.is_file():
+        parser.error(f"missing compiler: {compiler}")
+    node, wasmtime = shutil.which("node"), find_wasmtime()
+    if args.require_wasi and not (wasmtime or node):
+        parser.error("wasm32-wasi execution needs Wasmtime or Node.js")
 
-    ran: list[str] = []
+    settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
     with tempfile.TemporaryDirectory(prefix="qq_fd_width_direct_") as td:
-        temp = Path(td)
-        run_posix_target(compiler, "x86_64-linux", [], temp)
-        ran.append("x86_64-linux")
-
-        qemu_a64 = shutil.which("qemu-aarch64")
-        if qemu_a64:
-            run_posix_target(compiler, "aarch64-linux", [qemu_a64], temp)
-            ran.append("aarch64-linux")
-
-        qemu_rv64 = shutil.which("qemu-riscv64")
-        if qemu_rv64:
-            run_posix_target(compiler, "riscv64-linux", [qemu_rv64], temp)
-            ran.append("riscv64-linux")
-
-        if shutil.which("node"):
-            run_wasm32(compiler, temp)
-            ran.append("wasm32")
-
-        wasmtime = shutil.which("wasmtime")
-        if not wasmtime:
-            home_wasmtime = Path.home() / ".wasmtime" / "bin" / "wasmtime"
-            try:
-                if home_wasmtime.is_file():
-                    wasmtime = str(home_wasmtime)
-            except OSError:
-                wasmtime = None
-        wasi_runtime = ("wasmtime", wasmtime) if wasmtime else None
-        if not wasi_runtime:
-            node = shutil.which("node")
-            if node:
-                wasi_runtime = ("node", node)
-        if wasi_runtime:
-            run_wasm32_wasi(compiler, wasi_runtime, temp)
-            ran.append("wasm32-wasi")
-        elif args.require_wasi:
-            raise RuntimeError("wasm32-wasi coverage required but neither wasmtime nor node is available")
-        else:
-            print("SKIP: wasm32-wasi needs wasmtime or node", flush=True)
-
-    print(f"OK: direct POSIX and WASM fd width checks passed ({', '.join(ran)})")
+        temp = Path(td).resolve()
+        probe = build_probe(compiler, ROOT, temp, settings)
+        for target in TARGETS:
+            run_posix_target(compiler, probe, target, direct_runner(target, ROOT), temp / target, settings)
+        source = temp / "fd_wasm.qq"
+        source.write_text(WASM_FD_SRC, encoding="utf-8")
+        node_folder, wasi_folder = temp / "wasm32", temp / "wasm32-wasi"
+        node_folder.mkdir()
+        wasi_folder.mkdir()
+        run_wasm32(compiler, probe, source, node_folder, settings, node)
+        run_wasm32_wasi(compiler, probe, source, wasi_folder, settings, wasmtime, node)
     return 0
 
 
