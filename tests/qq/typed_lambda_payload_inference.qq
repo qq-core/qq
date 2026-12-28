@@ -1,0 +1,42 @@
+import std/str
+import std/vec
+
+mut _closed uint=0
+
+struct Text: value str.Buf
+struct List: value vec.Vec<uint>
+
+Text.close() uses alloc state:
+ _closed=_closed*10+1
+ value.close()
+
+List.close() uses alloc state:
+ _closed=_closed*10+2
+ value.close()
+
+identity<T>(value T) T: value
+
+read<T>(cb Fn() uint!bad(T) uses alloc) uint!detail(T) uses alloc:
+ cb() catch {bad(value): fail detail(value)}
+
+wrap<T>(cb Fn() uint!bad(T) uses alloc) uint!detail(T) uses alloc:
+ read(||identity(cb()?))?
+
+raw<T>(cb fn() uint!bad(T)) uint!bad(T): cb()?
+
+text() uint!bad(Text) uses alloc: fail bad(Text{str.buf_from("four")})
+list() uint!bad(List) uses alloc: fail bad(List{vec.from<uint>([3,5,7])})
+
+exercise() uses alloc state panic:
+ _closed=0
+ n=wrap<Text>(text) catch detail(item): item.value.len
+ assert(n==4&&_closed==1)
+ n=wrap<List>(list) catch detail(item): item.value[2]
+ assert(n==7&&_closed==12)
+ n=raw(||text()?) catch bad(item): item.value.len
+ assert(n==4&&_closed==121)
+ n=raw(||list()?) catch _: 99
+ assert(n==99&&_closed==1212)
+
+test "lambdas infer owning error payloads through generic callbacks":
+ exercise()

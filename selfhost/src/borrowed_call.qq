@@ -50,6 +50,20 @@ pkg intern(sm *Sema,ps,pn,ret,eff uint,at SourceLoc,report bool,tags Vec<str>,it
  sm.erased.borrowed.contracts.set(ty,idx)
  ty
 
+// The concrete slot is checked after generic arguments have been inferred.
+pkg probe_type(context_in chk.FnCtx,at SourceLoc,ptys Vec<uint>,ret,eff uint,raw bool) uint uses alloc mem io:
+ fc=context_in;tags=fc.raised.take();items=fc.raised_types.take()
+ sm=fc.sm;ps=sm.push_tids(&ptys);pn=ptys.len
+ has_payload=false
+ for item in items:
+  if item.ty==NO||item.ty==T_ERR: continue
+  has_payload=true;break
+ if has_payload:
+  pool.sort_strs(&tags)
+  ty=intern(sm,ps,pn,ret,eff,at,false,tags,items,raw)
+  if ty!=T_ERR: return ty
+ if raw: sm.mk_fnptr(ps,pn,ret) else: sm.mk_closure(ps,pn,ret,eff)
+
 pkg matches(sm const *Sema,ty uint,params const []uint) bool:
  t=sm.tys[ty]
  if t.b!=params.len: return false

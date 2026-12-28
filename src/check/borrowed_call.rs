@@ -44,6 +44,15 @@ impl Checker<'_> {
         self.types.intern(ty)
     }
 
+    // A generic callback slot may need the lambda's errors to resolve its types.
+    pub(super) fn probe_callback_type(&mut self, sig: TyId, errs: ErrSet, span: Span) -> TyId {
+        if errs.has_payloads() && errs.iter().all(|tag| errs.payload(tag) != Some(self.types.error)) {
+            let typed = self.borrowed_type(sig, Some(CallableErrors::Closed(errs)), span, false);
+            if typed != self.types.error { return typed; }
+        }
+        sig
+    }
+
     // The caller and every adapter use the slot's schema. A narrower source
     // can have different tag positions and a different set of payload types.
     pub(super) fn callback_result(&mut self, ret: TyId, errors: &ErrSet, span: Span) -> TyId {

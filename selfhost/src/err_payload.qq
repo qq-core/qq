@@ -268,9 +268,9 @@ _raise(fc *FnCtx,tag str,t uint,at SourceLoc):
       err_code(sm.ctx,"E116",at.file,at.line,at.col,sm.ctx.sp.take(&msg))
      else: err_payload_diag.conflict(sm,prev,t,at)
      return
- if fc.in_probe||!fc.report {fc.add_err(tag);return}
+ if (fc.in_probe||!fc.report)&&!fc.lambda_probe_errors {fc.add_err(tag);return}
  if fc.raised_types.len>fc.raised.len: fc.raised_types.truncate(fc.raised.len)
- _merge(sm,&fc.raised_types,tag,t,at)
+ _merge(sm,&fc.raised_types,tag,t,at,fc.report&&!fc.in_probe)
  fc.add_err(tag)
 
 pkg fail_value(fc *FnCtx,st Stmt) uses alloc mem io:

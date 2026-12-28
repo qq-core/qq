@@ -164,7 +164,8 @@ impl Checker<'_> {
             let bt = self.check_block(arena, &mut lctx, body, exp_ret);
             let rty = exp_ret.unwrap_or_else(|| lctx.inferred_ret.unwrap_or(bt));
             if exp_ret.is_some() || !self.contains_void(rty) {
-                return self.types.fn_ptr(ptys, rty);
+                let sig = self.types.fn_ptr(ptys, rty);
+                return if exp_fnptr { self.probe_callback_type(sig, lctx.raised_errs, span) } else { sig };
             }
         }
         let key = (id, super::closure::LambdaKind::Pointer);

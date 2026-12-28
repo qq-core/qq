@@ -24,7 +24,7 @@ struct FnCtx:
  sm *Sema
  fn_id, module, recv, sub_s, sub_n, cap_s, cap_n, ms0, me0, infer_from uint
  scopes Vec<ScopeVar>
- callback_arguments Vec<callback_diag.Argument>; track_callback_arguments bool
+ callback_arguments Vec<callback_diag.Argument>;track_callback_arguments,lambda_probe_errors bool
  depth uint
  names scope_index.Index
  withs Vec<WithVar>

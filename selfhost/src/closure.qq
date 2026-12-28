@@ -82,7 +82,7 @@ _arm(fc *FnCtx, prev Arm, s,n uint) Arm uses alloc:
  // An outer hint also applies to literals inside nested branches.
  literals=arm.src.literals
  if prev.infer_peers && !arm.infer_peers && literals!=0:
-  if fc.report: _bind(fc,Sources{literals,literals},prev.src.all,clos_eff(sm.tys[a]))
+  if fc.report {_bind(fc,Sources{literals,literals},prev.src.all,clos_eff(sm.tys[a]));sm=fc.sm}
   if literals==arm.src.all: return prev
  // A later arm with no hint belongs to a discarded statement.
  if fc.report && !arm.infer_peers:

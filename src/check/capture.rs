@@ -105,7 +105,9 @@ impl Checker<'_> {
             let bt = self.check_block(arena, &mut lctx, body, exp_ret);
             let rty = exp_ret.unwrap_or_else(|| lctx.inferred_ret.unwrap_or(bt));
             if exp_ret.is_some() || !self.contains_void(rty) {
-                return slot.unwrap_or_else(|| self.types.closure(ptys, rty, exp_eff.unwrap_or(lctx.used_effects)));
+                if let Some(slot) = slot { return slot; }
+                let sig = self.types.closure(ptys, rty, exp_eff.unwrap_or(lctx.used_effects));
+                return if exp_eff.is_some() { self.probe_callback_type(sig, lctx.raised_errs, span) } else { sig };
             }
         }
         let key = (id, super::closure::LambdaKind::Scoped);

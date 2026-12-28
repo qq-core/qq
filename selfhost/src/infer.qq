@@ -239,6 +239,8 @@ _infer_targs(fc *FnCtx,ex *Expr,fd *FnDecl,exp,mi uint,
  narg=ctx.explicit_args(ex)
  targs=vec.filled<uint>(tn,NO)
  sr=fc.report;sp=fc.in_probe;se=fc.eff;srl=fc.raised.len
+ // Argument probes must leave the enclosing lambda's error schema intact.
+ probe_errors=fc.lambda_probe_errors;fc.lambda_probe_errors=false
  seh=if fc.fn_id!=NO&&fc.fn_id < fc.eff_head.len: fc.eff_head[fc.fn_id] else: NO
  context=literal_hint&&exp!=NO&&fd.ret!=NO
  fc.report=false;fc.in_probe=true;has_lam=false;delayed=false;pending=false
@@ -276,6 +278,7 @@ _infer_targs(fc *FnCtx,ex *Expr,fd *FnDecl,exp,mi uint,
    if at==T_VOID||_pending_owned(fc,pt,at) {pending=true;continue}
    if pt!=NO: unify_type(sm,pt,at,ts,tn,&targs)
  fc.report=sr;fc.in_probe=sp;fc.eff=se;fc.raised.len=srl
+ fc.lambda_probe_errors=probe_errors
  if fc.fn_id!=NO&&fc.fn_id < fc.eff_head.len: fc.eff_head[fc.fn_id]=seh
  if pending {targs.close();return none}
  if recover_lambda&&has_lam&&narg==1&&fd.par_n==1: infer_lambda_recovery.preserve_error(sm,ctx,ex,fd,&targs)

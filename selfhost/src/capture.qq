@@ -177,7 +177,7 @@ check_closure_lambda(fc *FnCtx,id uint,ex Expr,ptys_in Vec<uint>,caps_in Vec<Cap
  env_pty=sm.mk_ptr(false,T_U8)
  if fc.in_probe:
   lctx=lambda.lam_fctx(sm,NO,fc.module,fc.sub_s,fc.sub_n,true)
-  lctx.cap_s=cs;lctx.cap_n=cn
+  lctx.cap_s=cs;lctx.cap_n=cn;lctx.lambda_probe_errors=has_ee&&slot==NO
   _=lctx.define("__env",env_pty)
   for i..ex.b {_=lctx.define(sm.ctx.lam_params[ex.a+i].name,ptys[i])}
   bt=check_block(&lctx,ex.c,ex.d,er)
@@ -185,8 +185,11 @@ check_closure_lambda(fc *FnCtx,id uint,ex Expr,ptys_in Vec<uint>,caps_in Vec<Cap
   rty=if er!=NO: er elif lctx.has_inf: (if bt!=T_VOID&&bt!=T_ERR: sm.unify(lctx.inf_ret,bt) else: lctx.inf_ret) else: bt
   ef=if has_ee: ee else: lctx.eff
   if !fc.in_fp||er!=NO||!infer.contains_void(sm,rty):
+   if slot!=NO {ptys.close();return slot}
+   if lctx.raised_types.len!=0:
+    return borrowed_call.probe_type(lctx,SourceLoc{ex.file ex.line ex.col},ptys,rty,ef,false)
    ps=sm.push_tids(&ptys);pn=ptys.len;ptys.close()
-   return if slot!=NO: slot else: sm.mk_closure(ps,pn,rty,ef)
+   return sm.mk_closure(ps,pn,rty,ef)
  fid=NO
  if ex_f=lambda.reuse_callback(sm,id,ex.b+1):
   fid=ex_f;lambda.refresh_inputs(fc,fid,ptys[..],er,1,cs,cn)

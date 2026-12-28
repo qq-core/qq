@@ -274,10 +274,13 @@ check_lambda(fc *FnCtx,id uint,ex Expr,exp uint) uint uses alloc mem io:
  sm=fc.sm
  if fc.in_probe:
   lctx=lam_fctx(sm,NO,fc.module,fc.sub_s,fc.sub_n,true)
+  lctx.lambda_probe_errors=is_fp_exp
   for i..ex.b {_=lctx.define(sm.ctx.lam_params[ex.a+i].name,ptys[i])}
   bt=check_block(&lctx,ex.c,ex.d,er);sm=fc.sm
   rty=if er!=NO: er else: bt
   if !fc.in_fp||er!=NO||!infer.contains_void(sm,rty):
+   if lctx.raised_types.len!=0:
+    return borrowed_call.probe_type(lctx,SourceLoc{ex.file ex.line ex.col},ptys,rty,0,true)
    ps=sm.push_tids(&ptys);pn=ptys.len;ptys.close()
    return sm.mk_fnptr(ps,pn,rty)
  fid=NO
