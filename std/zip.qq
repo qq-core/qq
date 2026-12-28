@@ -60,7 +60,7 @@ _end(s str) uint!badzip:
  lo=p-span
  hay=s[lo..p+4]
  while true:
-  q=str.rfind(hay,"PK\x05\x06") else break
+  let q=str.rfind(hay,"PK\x05\x06") else: break
   p=lo+q
   if bytes.read_u16_le(s,p+20)==s.len-p-22:
    off=bytes.read_u32_le(s,p+16)

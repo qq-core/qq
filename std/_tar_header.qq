@@ -5,7 +5,7 @@ import std/_core_unsafe
 import std/str_scan: u64_at
 
 pkg cstr_len(f str) uint:
- i=str.index_of_byte(f,0) else return f.len
+ let i=str.index_of_byte(f,0) else: return f.len
  // Keep embedded NULs visible to path validation.
  j=i+1
  while j<=f.len&&f.len-j>=8:
@@ -51,7 +51,8 @@ pkg read(h str) ?(uint,uint,bool):
  want_chk=if (cd&0x0000_f8f8_f8f8_f8f8)==0&&(t6==0||t6==32)&&(t7==0||t7==32):
   _swar_oct8(cd<<16)
  else:
-  (_parse_octal(h[148..156],false) else return none)
+  let value=_parse_octal(h[148..156],false) else: return none
+  value
  pairs=acc+(acc>>16)
  sum=(pairs&0xffff)+((pairs>>32)&0xffff)
  c0=(wcw&mask)+((wcw>>8)&mask)
@@ -63,13 +64,15 @@ pkg read(h str) ?(uint,uint,bool):
  mode=if (md&0x00f8_f8f8_f8f8_f8f8)==0&&(mt==0||mt==32):
   _swar_oct8(md<<8)
  else:
-  (_parse_octal(h[100..108],true) else return none)
+  let value=_parse_octal(h[100..108],true) else: return none
+  value
  sh=u64_at(h,124)&0xffff_ffff;sl=u64_at(h,128)
  st=sl>>56;dh=sh^0x3030_3030;dl=(sl&0x00ff_ffff_ffff_ffff)^0x0030_3030_3030_3030
  size=if ((dh|dl)&0x00f8_f8f8_f8f8_f8f8)==0&&(st==0||st==32):
   if dh==0: _swar_oct8(dl<<8) else: (_swar_oct8(dh<<32)<<21)|_swar_oct8(dl<<8)
  else:
-  (_parse_octal(h[124..136],false) else return none)
+  let value=_parse_octal(h[124..136],false) else: return none
+  value
  return (mode,size,false)
 
 pkg zeros(b *str.Buf,n uint) uses alloc: _core_unsafe.append_zeroes(b,n)

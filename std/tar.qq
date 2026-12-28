@@ -192,12 +192,11 @@ Writer._add(name str,data str,is_dir bool,mode uint)!badtar uses alloc:
   // Count the directory slash in the 100-byte name.
   lo=plen-101;lo max=1
   hi=end-1;hi min=156
-  rel=str.last_index_of_byte(name[lo..hi],'/') else {
+  let rel=str.last_index_of_byte(name[lo..hi],'/') else:
    // For a directory the prefix separator itself can supply the trailing slash.
    is_dir&&end<=155 else badtar
    header.emit(&buf,"",short_nm,'5',mode,data)
    return
-  }
   split=lo+rel
   pre=name[..split];short_nm=name[split+1..end]
  header.emit(&buf,short_nm,pre,if is_dir: '5' else: '0',mode,data,is_dir)
