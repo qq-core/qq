@@ -317,6 +317,9 @@ unescape_attr(s str) Buf!bad_xml uses alloc {out=str.buf_with_cap(s.len);unescap
 escape_into(s str,out *Buf) uses alloc:
  run=0;i=0;n=s.len
  while i < n:
+  if n-i>=8&&0x40<=s[i]<0x80:
+   i=xn.skip_escape_ascii(s,i)
+   if i==n: break
   c=s[i]
   if c < 0x80:
    rep=match c:

@@ -118,3 +118,15 @@ pkg validate_refs(s str)!bad_xml:
  while i<s.len:
   off=str.index_of_byte(s[i..],'&') else return
   i+=off;i,_=reference(s,i+1)?
+
+// Advance through word-sized runs that can be copied without escaping.
+pkg skip_escape_ascii(s str,i uint) uint:
+ while s.len-i>=8:
+  w=ss.u64_at(s,i)
+  hits=(w|(w-0x2020_2020_2020_2020))&0x8080_8080_8080_8080
+  hits|=mh.swar_eq(w&0xfdfd_fdfd_fdfd_fdfd,0x3c3c_3c3c_3c3c_3c3c)
+  hits|=mh.swar_eq(w&0xfefe_fefe_fefe_fefe,0x2626_2626_2626_2626)
+  hits|=mh.swar_eq(w,0x2222_2222_2222_2222)
+  if hits!=0: return i+(ctz(hits)>>3)
+  i+=8
+ i
