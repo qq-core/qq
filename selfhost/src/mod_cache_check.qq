@@ -95,12 +95,7 @@ _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
   disk.write(sp,key,"graph",unit.out.as_str(),&dir)
 
 _load_rows(sp *Pool,rows const *Vec<Row>,sm *tys.Sema,parser *mod_cache_restore.Parser,
- plan const *query_cache.Plan,fi uint,changed,key str,dir const *check_cache.Entry) bool uses io alloc mem:
- if fi!=ast.NO&&rows[fi].blocked.len!=0:
-  prefix=bytes.reader(changed)
-  n=codec.get(&prefix) !_: return false
-  text=prefix.take_str(n) !_: return false
-  if mod_cache_restore.edits_inferred_body(sm.ctx,fi,text,rows[fi].blocked): return false
+ plan const *query_cache.Plan,fi uint,text,payload,key str,dir const *check_cache.Entry) bool uses io alloc mem:
  lo=query_cache.Counts{}
  parser.capture(sm.ctx,fi)
  sm.ctx.quiet=true
@@ -109,13 +104,15 @@ _load_rows(sp *Pool,rows const *Vec<Row>,sm *tys.Sema,parser *mod_cache_restore.
  for i,row in *rows:
   use raw=if i==fi: str.buf_new() else:
    disk.ModuleSlot{graph=key index=i}.read(sp,row.record,_MAX_UNIT,dir)
-  unit=if i==fi: changed else: raw.as_str()
+  unit=if i==fi: payload else: raw.as_str()
   if unit.len==0: return false
   use s=codec.reader(unit)
-  n=codec.get(&s.input) !_: return false
-  text=s.input.take_str(n) !_: return false
   hi=row.end
-  if i==fi&&!parser.replace(sm.ctx,lo,hi,plan.boundaries[i],sp.dup(text)): return false
+  if i==fi:
+   if !parser.replace(sm.ctx,lo,hi,plan.boundaries[i],sp.dup(text)): return false
+  else:
+   n=codec.get(&s.input) !_: return false
+   _=s.input.take_str(n) !_: return false
   mod_cache_restore.changes(&s,sp,sm.ctx,&parser.prefix,lo,hi) !_: return false
   codec.vector(&s,sp,&sm.einfo) !_: return false
   codec.vector(&s,sp,&sm.sinfo) !_: return false
@@ -156,12 +153,15 @@ Checked._replay(plan const *query_cache.Plan,sp *Pool,key str,native bool) bool 
  use changed=if fi==ast.NO: str.buf_new() else:
   disk.ModuleSlot{graph=key index=fi}.read(sp,rows[fi].record,_MAX_UNIT,&dir)
  use edits=mod_cache_scalar_edit.Edits{file=fi}
+ text,payload=("","")
  if fi!=ast.NO:
-  src=bytes.reader(changed.as_str())
+  data=changed.as_str()
+  src=bytes.reader(data)
   n=codec.get(&src) !_: return false
   text=src.take_str(n) !_: return false
-  if !mod_cache_restore.same_declarations(ctx,fi,text,if native: &edits else: none): return false
- if !_load_rows(sp,&rows,&live.sm,&parser,plan,fi,changed.as_str(),key,&dir): return false
+  if !mod_cache_restore.preflight(ctx,fi,text,rows[fi].blocked,if native: &edits else: none): return false
+  payload=data[src.pos..]
+ if !_load_rows(sp,&rows,&live.sm,&parser,plan,fi,text,payload,key,&dir): return false
  _shared(&s,sp,&live.sm,&base,query_cache.Counts{}) !_: return false
  if s.input.remaining()!=0||!base.valid||live.sm.ctx.mods.len!=rows.len: return false
  live.sm.ctx.quiet=parser.quiet
