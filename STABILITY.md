@@ -94,9 +94,15 @@ Use `--profile` for a release build with symbols and frame pointers on supported
 
 ## Exit-Code Contract (`Stable v0.7+`)
 
+Save [Listing 3.5a](docs/book/tooling-and-debugging.md#find-the-operation) as `row.qq`. Run `qq verify --root-only --json row.qq` and `qq test -t interp --json row.qq`. Both exit with status `0`. In the verification report, look for `"file":"row.qq"` and `"line":11`. The verifier reports `"status":"unknown"` for the assertion. The interpreter runs the test and reports `"passed":1`.
+
+Change `==2` to `==3` and run both commands again. The verifier still reports `unknown` and exits with `0`. The test fails and `qq test` exits with `1`. Put `==2` back and rerun the test.
+
+Add `spare() uint: 1` at the end of `row.qq`, with one trailing space and a final newline. Run [`qq lint --fix --json row.qq`](#qq-lint---fix---json-evolving). It removes the space (`"fixed":1`) and exits with `1`. Look for `L001` in `warnings`. Nothing calls `spare`. Remove the function and run the command again. It exits with `0`.
+
 These codes cover the stable command surface. [Package commands](#package-manager-json-commands-evolving) can also exit `1` for usage errors.
 
-- `0` — Success: clean check, passing (or passing + skipped) test run, verification with `disproved == 0`, valid package verification, or clean `qq serve` shutdown on `stdin` EOF.
+- `0` means the command succeeded. This includes a clean check, successful package verification and a clean `qq serve` shutdown when its input closes. A test run with no failures succeeds even if no tests match or all are skipped. Check `total`, `passed` and the optional `skipped` count when you filter by name. Verification succeeds when `disproved` is zero, even if some obligations are `unknown` or `assumed`.
 - `1` — Operational or program failure: lex/parse/type/safety/check errors, failed tests, files needing formatting under `qq fmt --check`, `disproved > 0` verification obligations, missing/unreadable source files, missing/ambiguous symbol query (`qq impact`, `qq sym`), failed package verification, or failed atomic `--fix` write/rollback.
 - `2` — Invocation or CLI error: unknown flags, missing required arguments, invalid integer limits (for example `--stack-limit` overflow or missing value), or incompatible flag combinations (for example `--atomic` without `--fix`, or `--atomic --dry-run --fix`). When `--json` is passed to `check`/`c`, `safety`, `cost`, `sigs`/`s`, `map`/`m`, or `verify`/`v`, exit `2` emits `{"ok":false,"errors":[{"code":"E001","file":"<input>","line":1,"col":1,"msg":"..."}]}` on `stdout` with empty `stderr`.
 - On success, structured `qq` commands with `--json` emit one JSON value on `stdout`. Timings and child test logs go to `stderr`, which stays empty for clean checks without timings and the exit-2 errors above. On failure, consult the command’s error format before decoding.
