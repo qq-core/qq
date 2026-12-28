@@ -19,7 +19,8 @@ _output(sm const *Sema,t uint) bool:
 _result(sm const *Sema,t uint) byte:
  if t==T_VOID: return UNIT
  if t==T_BOOL: return BIT
- if t==T_U64: return NUM
+ // A terminal jump forwards the callee result without evaluating it.
+ if t<sm.tys.len&&sm.is_int(t): return NUM
  // Forward the first slot unchanged. A failing call returns its tag
  // without storing a result. Payload errors still need the caller.
  if _output(sm,t): return UNIT

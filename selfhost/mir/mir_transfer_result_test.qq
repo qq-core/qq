@@ -1,0 +1,32 @@
+import ast;import lex;import prs;import chk;import mir_ir.*;import mir_alloc;import mir_locations
+
+case_text() str:
+ r"signed(k uint) int: ~((k>>1) as int)
+forward(k uint) int: return signed(k)
+convert(k uint) uint: signed(k) as uint
+narrow(k uint) word: k as word
+small(k uint) word: narrow(k)
+checked(k uint) i32 !empty:
+ k!=0 else empty
+ k as i32
+propagate(k uint) i32 !empty: checked(k)?
+local(k uint) i32: checked(k) !empty: 17
+"
+
+test "terminal integer results keep the exact checked return type and error route":
+ src=case_text()
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="result.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"result",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==8)
+ for caller in [1,4,6]:
+  use m=mir_bridge_tail.lower(&sm,caller,caller-1,6) else {assert(false);return}
+  use p=mir_alloc.allocate(&m,6,transfer=true) else {assert(false);return}
+  assert(mir_locations.valid(&m,&p,transfer=true))
+  assert(m.result==NUM&&m.blocks[1].term.kind==TAIL)
+  assert(mir_bridge_tail.matches(&sm,&m,caller-1,caller))
+  if caller==1: assert(!mir_bridge_tail.matches(&sm,&m,0,2))
+ assert(mir_bridge_tail.lower(&sm,2,0,6)==none)
+ assert(mir_bridge_tail.lower(&sm,7,5,6)==none)
