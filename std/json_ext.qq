@@ -240,12 +240,11 @@ pkg strict_uint(s str) ?uint:
  v=str.parse_u64_strict(s) !_: return none
  v
 
-// The sum can wrap after 19 digits. Check the 20-digit boundary with the strict parser.
 pkg pair_uint_end(s str,p uint,out *?uint) uint:
  n=s.len
  if p>=n: return 0
  c=s[p]
- if c-'0'>9: return pair_plain_end(s,p)
+ if c-'0'>9: return 0
  if c=='0' { *out=0;return p+1}
  i=p+1;v=(c-'0') as uint
  if n-p>=8:
@@ -261,8 +260,9 @@ pkg pair_uint_end(s str,p uint,out *?uint) uint:
   d=(s[i]-'0') as uint
   if d>9: break
   v=v*10+d;i++
+ // A 20-digit uint starts with 1. Such a number wraps to less than 10^19 on overflow.
  if i-p<=19: *out=v
- elif i-p==20: *out=strict_uint(s[p..i])
+ elif i-p==20&&c=='1'&&v>=dec.SCALE19: *out=v
  i
 
 // The compact paths pass an in-bounds offset in a document of at least eight bytes.

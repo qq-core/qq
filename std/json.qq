@@ -324,7 +324,7 @@ ObjIter._next_span<R>() R:
    v=e+2
    if v<n:
     number=if R.kind=="bool": false else: (none as ?uint)
-    end=if R.kind=="bool": jx.pair_plain_end(s,v) else: jx.pair_uint_end(s,v,&number)
+    end=if R.kind=="bool"||s[v]-'0'>9: jx.pair_plain_end(s,v) else: jx.pair_uint_end(s,v,&number)
     if end!=0&&end<n:
      if s[end]==','&&n-end>1&&s[end+1]=='"':
       _ks=start;_ke=e;_vs=v;_ve=end;_special=false;_pos=end+1
