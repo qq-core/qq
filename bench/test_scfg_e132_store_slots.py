@@ -51,3 +51,29 @@ f(p *Pair):
 """
     indirect += shape.replace(" p.next\n", " g=id\n g(p.next)\n")
     yield "store_indirect_call", indirect, True
+
+    frame = """struct Frame: dst,next uint, error str
+set_error(f *Frame, msg str):
+ if f.error.len == 0: f.error=msg
+reserve(f *Frame,n uint) uint:
+ if n>16 {set_error(f,"overflow");return f.next}
+ f.next+=n
+ f.next
+update(f *Frame,n uint):
+ f.dst=reserve(f,n)
+"""
+    yield "frame_slot_static_error", frame, False
+    wide = frame.replace("struct Frame:", "struct Layout: wide bool\nstruct Frame: layout Layout,")
+    wide = wide.replace(" if n>16", " n+=if f.layout.wide: 2 else: 1\n if n>16")
+    wrap = "reserve_wrapped(f *Frame,n uint) uint: reserve(f,n)\n"
+    wide = wide.replace("update(f", wrap + "update(f").replace(" f.dst=reserve(f,n)", " f.dst=reserve_wrapped(f,n)")
+    yield "frame_slot_inline_projection", wide, False
+    yield "frame_slot_same_field", frame.replace(" f.next+=n", " f.dst+=n"), True
+    yield "frame_slot_whole_record", frame.replace(" f.next+=n", " *f=Frame{next=n}"), True
+    overwrites = frame.replace("dst,next uint", "dst,next uint, ptr *uint").replace(" f.next+=n", " *f.ptr+=n")
+    yield "frame_slot_indirect_write", overwrites, True
+    yield "frame_slot_indirect_projection", wide.replace("layout Layout", "layout *Layout"), True
+    dynamic = frame.replace("n uint) uint:", "n uint,msg str) uint:").replace("update(f *Frame,n uint)",
+                                                                           "update(f *Frame,n uint,msg str)")
+    dynamic = dynamic.replace('set_error(f,"overflow")', 'set_error(f,msg)').replace('reserve(f,n)', 'reserve(f,n,msg)')
+    yield "frame_slot_dynamic_error", dynamic, True

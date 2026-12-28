@@ -377,6 +377,8 @@ struct ScalarStore<'a> {
     fuel: usize,
 }
 
+mod fields;
+
 impl ScalarStore<'_> {
     fn branch(
         &mut self,
@@ -439,10 +441,11 @@ impl ScalarStore<'_> {
 
     fn value(&mut self, id: ExprId, d: u8) -> bool {
         let c = self.c;
-        if d > 24 || self.fuel == 0 || !is_scalar_ty(c, c.ty_of(id)) {
+        if d > 24 || self.fuel == 0 {
             return false;
         }
         self.fuel -= 1;
+        if !is_scalar_ty(c, c.ty_of(id)) { return fields::set_literal(self, id, d); }
         let n = d + 1;
         match c.program.arena.get_expr(id).0 {
             Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Char(_) => true,
@@ -452,7 +455,7 @@ impl ScalarStore<'_> {
             ),
             Expr::Binary { lhs, rhs, .. } => self.value(*lhs, n) && self.value(*rhs, n),
             Expr::Cast { inner, .. } | Expr::Unary { inner, .. } => self.value(*inner, n),
-            Expr::Field { .. } => self.target(id),
+            Expr::Field { .. } => fields::read(self, id, d),
             Expr::IfExpr {
                 cond_bind: None,
                 cond,

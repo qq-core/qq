@@ -171,15 +171,56 @@ ScalarStore.block(s,n,d uint) bool:
   elif !(k in SK_EXPR,SK_RETURN)||!value(st.a,d): return false
  true
 
+ScalarStore.sibling(id,d uint) bool:
+ while d<=24&&id<sm.einfo.len:
+  e=sm.ctx.exprs[id];r=sm.einfo[id]
+  if e.kind!=EK_FIELD||r.rk!=RK_FIELD||e.a>=sm.einfo.len: return false
+  if owner(e.a): return r.r2!=field
+  t=sm.tys[sm.einfo[e.a].ty]
+  if t.kind!=K_STRUCT||sm.structs[t.a].is_opaque||fuel==0: return false
+  fuel--;d++;id=e.a
+ false
+
+ScalarStore.field_value(id,d uint) bool:
+ if sm.einfo[id].rk==RK_SLICE_LEN:
+  base=sm.ctx.exprs[id].a
+  return base<sm.einfo.len&&sm.einfo[base].ty==T_STR&&sibling(base,d+1)
+ sibling(id,d)
+
+// A literal string can replace a sibling descriptor without retaining an input view.
+ScalarStore.set_literal(id,d uint) bool:
+ if sm.einfo[id].ty!=T_VOID||d>=24||fuel==0: return false
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_CALL||e.ival!=2||e.a>=sm.einfo.len||sm.einfo[e.a].rk!=RK_FN: return false
+ a=sm.ctx.cargs[e.d];b=sm.ctx.cargs[e.d+1]
+ if a.has_name||b.has_name||!owner(a.val)||b.val>=sm.einfo.len: return false
+ if sm.ctx.exprs[b.val].kind!=EK_STR||sm.einfo[b.val].ty!=T_STR: return false
+ fid=resolved_callee_fid(sm,id)
+ if fid>=sm.fns.len: return false
+ f=sm.fns[fid]
+ if f.recv!=NO||f.ret!=T_VOID||f.par_n!=2||!_scalar_body(f)||f.body_n!=1: return false
+ p=sm.fparams[f.par_s];q=sm.fparams[f.par_s+1]
+ if p.ty!=ty||q.ty!=T_STR||p.use_fields||q.use_fields||p.has_def||q.has_def: return false
+ st=sm.ctx.stmts[sm.ctx.ids[f.body_s]];fuel--
+ if st.kind==SK_IF:
+  k=sm.ctx.ifs[st.a]
+  if k.has_bind||k.el_n!=0||k.eb_n!=0||k.th_n!=1||!value(k.cond,d+1)||fuel==0: return false
+  st=sm.ctx.stmts[sm.ctx.ids[k.th_s]];fuel--
+ if st.kind!=SK_ASSIGN||st.b!=AO_SET||st.a>=sm.einfo.len||st.c>=sm.einfo.len: return false
+ if sm.einfo[st.a].ty!=T_STR||sm.einfo[st.c].ty!=T_STR||sm.einfo[st.c].rk!=RK_LOCAL: return false
+ x=sm.ctx.exprs[st.c]
+ x.kind==EK_IDENT&&x.s==q.name&&sibling(st.a,d+1)
+
 ScalarStore.value(id,d uint) bool:
- if d>24||fuel==0||id>=sm.einfo.len||!is_scalar_ty(sm,sm.einfo[id].ty): return false
+ if d>24||fuel==0||id>=sm.einfo.len: return false
  fuel--
+ if !is_scalar_ty(sm,sm.einfo[id].ty): return set_literal(id,d)
  e=sm.ctx.exprs[id];k=e.kind;n=d+1
  if k in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR: return true
  if k==EK_IDENT: return sm.einfo[id].rk in RK_LOCAL,RK_CONST
  if k==EK_BINARY: return value(e.b,n)&&value(e.c,n)
  if k in EK_CAST,EK_UNARY: return value(e.b,n)
- if k==EK_FIELD: return target(id)
+ if k==EK_FIELD: return field_value(id,d)
  if k==EK_IF: return branch(e.a,n)
  if k!=EK_CALL||e.a>=sm.einfo.len: return false
  ce=sm.einfo[e.a]
