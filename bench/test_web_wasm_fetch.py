@@ -6,11 +6,10 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
 
 from direct_host import direct_runner
 from verify_receipts import build_probe
-from verify_web_bundle import check_bundles
+from verify_web_bundle import bundle_workspace, check_bundles
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """import std/web
@@ -158,8 +157,7 @@ def main():
     args = parser.parse_args()
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
     qq = args.qq.resolve()
-    with tempfile.TemporaryDirectory(prefix="qq-web-wasm-fetch-") as tmp:
-        work = Path(tmp)
+    with bundle_workspace("qq-web-wasm-fetch-") as work:
         source = work / "fetch.qq"
         source.write_text(SOURCE, encoding="utf-8")
         probe = build_probe(qq, ROOT, work, settings, direct=direct_runner("x86_64-linux", ROOT) == ())

@@ -6,11 +6,10 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import tempfile
 
 from direct_host import direct_runner, unique_fields
 from verify_receipts import build_probe
-from verify_web_bundle import check_bundles
+from verify_web_bundle import bundle_workspace, check_bundles
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -91,8 +90,7 @@ def observe(node, app, assertions, gpu):
 
 def check_boot(qq, node="node"):
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
-    with tempfile.TemporaryDirectory(prefix="qq-verified-web-apps-") as temp:
-        work = Path(temp)
+    with bundle_workspace("qq-verified-web-apps-") as work:
         probe = build_probe(qq, ROOT, work, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
         counter = work / "web_counter.qq"
         source = ROOT / "examples/web_counter.qq"
