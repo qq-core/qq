@@ -41,6 +41,28 @@ checked_mul_i64(a,b int) ?int: a*b
     assert p.returncode == 1 and not p.stdout and "math.max_u" in p.stderr, p
 
 
+def check_ref_positions(run, wd, forward):
+    with tempfile.TemporaryDirectory(dir=wd) as tmp:
+        source = Path(tmp) / "selector-sites.qq"
+        source.write_bytes((
+            "struct Thing: target uint\n"
+            "enum Choice: Hit\n"
+            "multiline(t Thing) uint:\n (t.\n  target)\n"
+            'render(t Thing) str: f"😀 {t.target}"\n'
+            r'render_quoted(t Thing) str: f"{if str.len(\"é\")>0: t.target else: 0}"' "\n"
+            "variant() Choice: .Hit\n"
+            "option(t ?Thing) ?uint: t?.target\n"
+            "generic(t Thing) uint: t<uint>.target()\n"
+        ).replace("\n", "\r\n").encode())
+        cases = {"Thing.target": [(5, 3), (6, 32), (7, 56), (9, 28), (10, 32)],
+                 "Choice.Hit": [(8, 20)]}
+        for query, expected in cases.items():
+            args = ("refs", query, "--json", source)
+            rows = run(*args)
+            assert rows == run(*args, exe=forward), rows
+            assert [(r["line"], r["col"]) for r in rows] == expected, rows
+
+
 def check(qq, qqc, wd):
     def run(*args, std=wd, status=0, exe=qq):
         p = subprocess.run([exe, *args], cwd=wd, env=dict(os.environ, QQ_STD=str(std)),
@@ -56,6 +78,7 @@ def check(qq, qqc, wd):
                 yield cmd, partial(run, *cmd, exe=qqc)
 
     forward = seed_copy(wd, qqc, forward_to=qq) if qqc else qq
+    check_ref_positions(run, wd, forward)
     check_contracts(run, qqc, qq)
     check_words(forward, wd)
     check_calls(forward, wd)

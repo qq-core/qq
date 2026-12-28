@@ -13,8 +13,9 @@ struct RW:
  hits *Vec<RefHit>,cals *Vec<CalRef>
 
 _res_alias(w const *RW,nm str) str: if v=w.aliases.get(nm): w.avals[v-1] else: nm
-_add_hit(w *RW,fi,ln,col uint) uses alloc:
- if ln>0&&fi<w.ctx.files.len: w.hits.push(RefHit{=fi line=ln =col encl=w.encl})
+_add_hit(w *RW,fi,ln,col uint,offset uint=NO) uses alloc:
+ if (ln>0||offset!=NO)&&fi<w.ctx.files.len:
+  w.hits.push(RefHit{=fi line=if offset==NO: ln else: 0 col=if offset==NO: col else: offset encl=w.encl})
 
 _has_tp(w const *RW,s,n uint) bool:
  for i..n: if w.ctx.strs[s+i]==w.q_name: return true
@@ -123,11 +124,14 @@ _rw_e(w *RW,id,d uint,types uint=NO) uses alloc:
    else:
     if !w.bare_mod_ok||(types!=NO&&w.cur_mod!=w.q_qual&&w.scope.generic_fn(leaf.s,true)): return
     if w.scope.hint(leaf.s,types)!=none||w.scope.member(leaf.s,types): return
-  fi=leaf.file;ln,col=w.scope.name_pos(*leaf);_add_hit(w,fi,ln,col)
+  site=if k==EK_DOTIDENT: suggest.name_start(w.ctx,*leaf) ??NO else: NO
+  fi=leaf.file;ln=leaf.line;col=leaf.col;_add_hit(w,fi,ln,col,site)
   return
  ex=w.ctx.exprs[id]
  if k==EK_FIELD:
-  if w.mode==0&&_match_field(w,&ex) {ln,col=w.scope.name_pos(ex);_add_hit(w,ex.file,ln,col)}
+  if w.mode==0&&_match_field(w,&ex):
+   site=suggest.name_start(w.ctx,ex) ??NO
+   _add_hit(w,ex.file,ex.line,ex.col,site)
   if w.values&&types==NO&&w.ctx.exprs[ex.a].kind==EK_IDENT:
    q=w.ctx.exprs[ex.a].s
    if w.scope.hint(q)==none:
@@ -205,6 +209,17 @@ _compare(rank const *Vec<uint>,a,b const *RefHit) int:
  if a.fi!=b.fi: return (rank[a.fi] as int)-(rank[b.fi] as int)
  if a.line!=b.line: return (a.line as int)-(b.line as int)
  (a.col as int)-(b.col as int)
+
+// A zero line keeps the source offset in col until the walk is done.
+_resolve_sites(ctx const *Ctx,v *Vec<RefHit>) uses alloc:
+ fi=NO;use li=LineIdx{}
+ for i..v.len:
+  if v[i].line!=0: continue
+  if fi!=v[i].fi:
+   fi=v[i].fi
+   build_lines_into(ctx.files[fi].src,&li)
+  ln,col=sym.line_pos(&li,v[i].col)
+  v[i].line=ln;v[i].col=col
 
 _sort_dedup_hits(ctx const *Ctx,v *Vec<RefHit>,order *Vec<uint>) uses alloc:
  if v.len<=1: return
@@ -286,6 +301,7 @@ collect_refs(wsp *Pool,ctx const *Ctx,query str,hits *Vec<RefHit>) uses alloc me
     for ii..dl.b:
      im=ctx.imethods[dl.a+ii];_rw_ty(&w,im.ret,im.line,im.col);_rw_params(&w,im.par_s,im.par_n)
    elif k==DK_TEST {w.encl="test";w.scope.clear();_rw_ss(&w,dl.a,dl.b,0)}
+ _resolve_sites(ctx,hits)
  _sort_dedup_hits(ctx,hits,&visit)
 
 _rw_params(w *RW,s,n uint) uses alloc:

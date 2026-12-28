@@ -186,7 +186,6 @@ RefScope._guess(ex Expr,aliases const *map.StrMap) str uses mem:
 struct Hint: name, ty str, prev uint, guessed bool, tid word
 struct RefScope:
  ctx const *Ctx, file uint, pool_visible bool
- lines LineIdx, line_file uint
  receiver, value str
  defs Vec<Hint>
  names, params, structs, funcs, members map.StrMap
@@ -195,15 +194,16 @@ struct RefScope:
 ref_scope(ctx const *Ctx) RefScope:
  RefScope{=ctx names=map.str_new() params=map.str_new() structs=map.str_new() funcs=map.str_new() members=map.str_new()}
 
-// A dotted expression starts at its receiver, possibly on an earlier line.
+pkg line_pos(lines const *LineIdx,at uint) (uint,uint):
+ ln=sort.upper_bound(lines.offs[..],at)
+ (ln,at-lines.offs[ln-1]+1)
+
 RefScope.name_pos(ex Expr) (uint,uint) uses alloc:
  if ex.kind==EK_IDENT: return (ex.line,ex.col)
  at=suggest.name_start(ctx,ex) else return (ex.line,ex.col)
- if lines.offs.len==0 || line_file!=ex.file:
-  build_lines_into(ctx.files[ex.file].src,&lines)
-  line_file=ex.file
- ln=sort.upper_bound(lines.offs[..],at)
- (ln,at-lines.offs[ln-1]+1)
+ use lines=LineIdx{}
+ build_lines_into(ctx.files[ex.file].src,&lines)
+ line_pos(&lines,at)
 
 RefScope.generic_fn(nm str,local bool=false) bool uses mem:
  id=funcs.get(nm) ?? NO
