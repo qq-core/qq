@@ -14,13 +14,31 @@ from seed_fixture import seed_copy
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = "qq-fixture-sdk"
+HEADERS = f"--cflags-only-I {MODULE}"
+LIBS = f"--libs {MODULE}"
 
 
 def run(tool, args, cwd, env, *, error=""):
     result = subprocess.run([str(tool), *args], cwd=cwd, env=env,
                             text=True, capture_output=True, timeout=60)
-    assert result.returncode == int(bool(error)) and error in result.stderr, result
+    if result.returncode != int(bool(error)) or error not in result.stderr:
+        raise AssertionError((result, error))
     return result
+
+
+def check_json(tool, args, cwd, env, *, count=None):
+    report = json.loads(run(tool, args, cwd, env).stdout)
+    if report.get("ok") is not True or (count is not None and report.get("n") != count):
+        raise AssertionError((tool, args, report))
+    return report
+
+
+def check_queries(trace, *expected):
+    actual = trace.read_text().splitlines() if trace.exists() else None
+    if actual != (list(expected) if expected else None):
+        raise AssertionError(("pkg-config queries", expected, actual))
+    if expected:
+        trace.unlink()
 
 
 def make_sdk(root, cc, ar):
@@ -78,22 +96,23 @@ def check_offline(qq, seed, root, env, trace):
     )
     repo = dict(env, QQ_REGISTRY=registry.as_uri())
     for command in ("sync", "vendor"):
-        assert json.loads(run(qq, [command, "--json"], app, repo).stdout)["ok"]
-    assert not trace.exists()
+        check_json(qq, [command, "--json"], app, repo, count=1)
+        check_queries(trace)
     original_lock = (app / "qq.lock").read_bytes()
     shutil.rmtree(registry)
     cold = dict(repo, QQ_CACHE=str(root / "cold-cache"))
     for tool in (qq, seed):
-        assert json.loads(run(tool, ["pkg-verify", "--json"], app, cold).stdout)["ok"]
-        assert not trace.exists()
+        check_json(tool, ["pkg-verify", "--json"], app, cold, count=1)
+        check_queries(trace)
         run(tool, ["run", "-t", "native", "src/main.qq"], app, cold)
-        assert sorted(trace.read_text().splitlines()) == [f"--cflags-only-I {MODULE}", f"--libs {MODULE}"]
-        trace.unlink()
+        check_queries(trace, HEADERS, LIBS)
     header = app / "vendor/bridge/headers/qq_fixture_local.h"
     header.write_text("#define BRIDGE_OFFSET 20\n")
     for tool, error in ((qq, "vendor_drift:bridge"), (seed, "sha_mismatch")):
         run(tool, ["run", "-t", "native", "src/main.qq"], app, cold, error=error)
-        assert not trace.exists() and (app / "qq.lock").read_bytes() == original_lock
+        check_queries(trace)
+        if (app / "qq.lock").read_bytes() != original_lock:
+            raise AssertionError(f"{tool} changed the offline lock after a vendored header edit")
     print("PASS paired offline linking and locked vendored headers")
 
 
@@ -101,7 +120,8 @@ def check_link_preflight(qq, seed, app, manifest, env, trace):
     tools = app.parent / "link-tools"
     tools.mkdir()
     real_clang = shutil.which("clang", path=env["PATH"])
-    assert real_clang
+    if not real_clang:
+        raise AssertionError("Clang is required to check native link preflight")
     compiled = tools / "clang-ran"
     clang = tools / "clang"
     clang.write_text(
@@ -115,17 +135,19 @@ def check_link_preflight(qq, seed, app, manifest, env, trace):
     args = ["run", "-t", "native", "src/main.qq"]
     for tool in (qq, seed):
         run(tool, args, app, settings)
-        assert any(line.endswith("/bridge.c") for line in compiled.read_text().splitlines())
+        clang_args = compiled.read_text().splitlines() if compiled.exists() else []
+        if not any(arg.endswith("/bridge.c") for arg in clang_args):
+            raise AssertionError((tool, "missing bridge.c", clang_args))
         compiled.unlink()
-        trace.unlink()
+        check_queries(trace, HEADERS, LIBS)
         manifest.write_text(original + 'pkg_config = ["qq-fixture-missing-sdk"]\n')
         try:
             run(tool, args, app, settings, error="link_pkg_config_failed:qq-fixture-missing-sdk")
-            assert not compiled.exists(), (tool, compiled.read_text())
-            assert trace.read_text().splitlines()[-1] == "--libs qq-fixture-missing-sdk"
+            if compiled.exists():
+                raise AssertionError((tool, "ran Clang before link preflight", compiled.read_text()))
+            check_queries(trace, HEADERS, LIBS, "--libs qq-fixture-missing-sdk")
         finally:
             manifest.write_text(original)
-            trace.unlink(missing_ok=True)
     print("PASS missing SDK reported before either compiler runs Clang")
 
 
@@ -149,7 +171,7 @@ def check(qq, qqc, pkg_config, cc, ar, root):
     trace = root / "queries"
     wrapper = tools / "pkg-config"
     wrapper.write_text(
-        '#!/bin/sh\nprintf "%s %s\\n" "$1" "$2" >> "$QQ_TEST_QUERY_LOG"\n'
+        '#!/bin/sh\nprintf "%s\\n" "$*" >> "$QQ_TEST_QUERY_LOG"\n'
         'if [ "$1" = "--cflags-only-I" ] && [ -n "$QQ_TEST_INCLUDE_OUTPUT" ]; then\n'
         '  printf "%s\\n" "$QQ_TEST_INCLUDE_OUTPUT"\n  exit 0\nfi\n'
         'if [ "$1" = "--libs" ] && [ -n "$QQ_TEST_LIB_OUTPUT" ]; then\n'
@@ -167,34 +189,35 @@ def check(qq, qqc, pkg_config, cc, ar, root):
     no_bundle.mkdir()
     (no_bundle / "main.qq").write_text("main() int: 0\n")
     (no_bundle / "qq.toml").write_text(f'[link]\npkg_config_headers = ["{MODULE}"]\n')
-    for tool in (qq, seed):
+    for index, tool in enumerate((qq, seed)):
         run(tool, ["run", "-t", "native", "main.qq"], no_bundle, env,
             error="link_headers_require_c_sources")
-        assert not trace.exists()
+        check_queries(trace)
         for cmd in (["sync", "--json"], ["pkg-verify", "--json"]):
-            report = json.loads(run(tool, cmd, app, env).stdout)
-            assert report["ok"] and report["n"] == 2, report
-        report = json.loads(run(tool, ["safety", "--json", "src/main.qq"], app, env).stdout)
-        assert report["ok"], report
-        assert {row["package"]: row["pkg_config_headers"] for row in report["native_link"]} == {
-            "first": [MODULE], "second": [MODULE],
-        }, report
-        dll_source = root / f"only-{tool.name}.c"
-        run(tool, ["build", "-t", "dll", "--emit-header", "--emit-def", "-o", str(dll_source), "src/lib.qq"], first, env)
-        assert all(dll_source.with_suffix(ext).is_file() for ext in (".c", ".h", ".def"))
-        assert not trace.exists(), trace.read_text() if trace.exists() else ""
+            check_json(tool, cmd, app, env, count=2)
+            check_queries(trace)
+        report = check_json(tool, ["safety", "--json", "src/main.qq"], app, env)
+        headers = sorted((row["package"], row["pkg_config_headers"]) for row in report["native_link"])
+        if headers != [("first", [MODULE]), ("second", [MODULE])]:
+            raise AssertionError((tool, report["native_link"]))
+        check_queries(trace)
+        dll_source = root / f"only-{index}.c"
+        run(tool, ["build", "-t", "dll", "--emit-header", "--emit-def", "-o", str(dll_source), "src/lib.qq"],
+            first, env)
+        for ext in (".c", ".h", ".def"):
+            output = dll_source.with_suffix(ext)
+            if not output.is_file() or not output.stat().st_size:
+                raise AssertionError((tool, "missing or empty output", output))
+        check_queries(trace)
         run(tool, ["run", "-t", "native", "src/main.qq"], app, env)
-        assert sorted(trace.read_text().splitlines()) == [f"--cflags-only-I {MODULE}", f"--libs {MODULE}"]
-        trace.unlink()
+        check_queries(trace, HEADERS, LIBS)
         split = dict(env, QQ_TEST_INCLUDE_OUTPUT=f'-I {shlex.quote(str(sdk / "include"))} -I ./ -I ./headers/',
                      QQ_TEST_LIB_OUTPUT=f'-L {shlex.quote(str(sdk / "lib"))} -l qq_fixture_sdk')
         run(tool, ["run", "-t", "native", "src/main.qq"], app, split)
-        assert sorted(trace.read_text().splitlines()) == [f"--cflags-only-I {MODULE}", f"--libs {MODULE}"]
-        trace.unlink()
-        archive = root / f"lib-{tool.name}.a"
+        check_queries(trace, HEADERS, LIBS)
+        archive = root / f"lib-{index}.a"
         run(tool, ["build", "-t", "staticlib", "--emit-header", "-o", str(archive), "src/lib.qq"], first, env)
-        assert trace.read_text().splitlines() == [f"--cflags-only-I {MODULE}"]
-        trace.unlink()
+        check_queries(trace, HEADERS)
         consumer, out = root / "consumer.c", root / "consumer"
         consumer.write_text(f'#include "{archive.with_suffix(".h").name}"\n'
                             'int main(void) { return value() == 42 ? 0 : 1; }\n')
@@ -206,14 +229,12 @@ def check(qq, qqc, pkg_config, cc, ar, root):
                              ("-I", "link_pkg_config_unsupported:-I")):
             run(tool, ["run", "-t", "native", "src/main.qq"], app,
                 dict(env, QQ_TEST_INCLUDE_OUTPUT=flags), error=error)
-            assert trace.read_text().splitlines() == [f"--cflags-only-I {MODULE}"]
-            trace.unlink()
+            check_queries(trace, HEADERS)
         for flags, error in (("-L", "link_pkg_config_unsupported:-L"),
                              ("-l ''", "link_pkg_config_bad_lib")):
             run(tool, ["run", "-t", "native", "src/main.qq"], app,
                 dict(env, QQ_TEST_LIB_OUTPUT=flags), error=error)
-            assert trace.read_text().splitlines() == [f"--cflags-only-I {MODULE}", f"--libs {MODULE}"]
-            trace.unlink()
+            check_queries(trace, HEADERS, LIBS)
         print(f"PASS {tool.name} custom SDK, per-package headers, static archive and audit")
     check_link_preflight(qq, seed, app, second / "qq.toml", env, trace)
     check_offline(qq, seed, root, env, trace)
@@ -234,7 +255,7 @@ def main():
         print("SKIP requires POSIX, pkg-config, a C compiler and ar")
         return
     with tempfile.TemporaryDirectory(prefix="qq-pkg-config-headers-") as tmp:
-        check(args.qq.resolve(), args.qqc.resolve(), pkg_config, cc, ar, Path(tmp))
+        check(args.qq.resolve(), args.qqc.resolve(), pkg_config, cc, ar, Path(tmp).resolve())
 
 
 if __name__ == "__main__":

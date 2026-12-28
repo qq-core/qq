@@ -3,9 +3,17 @@ import json
 import os
 import subprocess
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@contextmanager
+def link_directory(prefix):
+    # TemporaryDirectory retains aliases in TMPDIR. Cache and output paths need physical parents.
+    with tempfile.TemporaryDirectory(prefix=prefix) as tmp:
+        yield Path(tmp).resolve()
 
 
 def link_env(root):
@@ -51,8 +59,7 @@ def check_manifests(qq):
         ('[link]\nc_sources = []\n', "link_empty"),
         ('[link]\nlibs = []\n', "link_empty"),
     ]
-    with tempfile.TemporaryDirectory(prefix="qq-link-verify-") as tmp:
-        root = Path(tmp)
+    with link_directory("qq-link-verify-") as root:
         env = link_env(root)
         for body, expected in invalid_manifests:
             (root / "qq.toml").write_text(body)
@@ -62,8 +69,7 @@ def check_manifests(qq):
 
 
 def check_bundled_paths(qq):
-    with tempfile.TemporaryDirectory(prefix="qq-link-bundled-paths-") as tmp:
-        root = Path(tmp)
+    with link_directory("qq-link-bundled-paths-") as root:
         (root / "src").mkdir()
         (root / "include").mkdir()
         (root / "src/bridge.c").write_text("int bridge(void) { return 1; }\n")
@@ -131,8 +137,7 @@ def check_bundled_paths(qq):
 
 
 def check_dependency_grants(qq):
-    with tempfile.TemporaryDirectory(prefix="qq-link-dep-verify-") as tmp:
-        root = Path(tmp)
+    with link_directory("qq-link-dep-verify-") as root:
         app = root / "app"
         dep = root / "dep"
         app.mkdir()

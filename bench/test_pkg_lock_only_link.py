@@ -2,25 +2,23 @@
 """Link an imported lock-only package and its bundled C dependency offline."""
 import argparse
 import json
-import os
 from pathlib import Path
-import subprocess
-import tempfile
+import tomllib
 
+from pkg_link_cases import ROOT, link_directory, link_env, run
 from pkg_test_cases import require_cases
 from seed_fixture import seed_copy
-from test_pkg_mvs import Project, V, run as run_json
-
-ROOT = Path(__file__).resolve().parents[1]
+from test_pkg_mvs import Project, V
 
 
-def _require_assertions():
-    if not __debug__:
-        raise SystemExit('package link checks require Python assertions')
+def package_result(tool, cwd, settings, *args, expected):
+    result = run(tool, [*args, '--json'], cwd, settings, int(not expected['ok']))
+    report = json.loads(result.stdout)
+    if result.stderr or report.get('ok') is not expected['ok'] or report != expected:
+        raise AssertionError((expected, result))
 
 
 def check(root, qq, qqc):
-    _require_assertions()
     ws = root / 'workspace'
     app, other = ws / 'app', ws / 'other'
     adapter, bridge = root / 'adapter', root / 'cbridge'
@@ -53,23 +51,19 @@ def check(root, qq, qqc):
                                      ' assert(adapter.value()==42 && fixture.value()==17)\n')
     src = app / 'main.qq'
     cache = root / 'cache'
-    settings = dict(os.environ, QQ_HOME=str(root / 'home'), QQ_CACHE=str(cache),
-                    QQ_CACHE_DIR=str(root / 'checks'), QQ_STD=str(ROOT / 'std'))
+    settings = dict(link_env(root), QQ_CACHE_DIR=str(root / 'checks'))
 
-    def run(tool, *args, status=0):
-        result = subprocess.run([tool, *args], cwd=app, env=settings, capture_output=True,
-                                text=True, timeout=60)
-        assert result.returncode == status, (tool, args, result)
-        return result
+    def command(tool, *args, status=0):
+        return run(tool, list(args), app, settings, status)
 
     def program(answer):
         src.write_text(f'import adapter\nmain() i32 uses io mem: if adapter.value()=={answer}: 0 else: 3\n')
 
     def link(tool):
-        run(tool, 'run', '-t', 'native')
+        command(tool, 'run', '-t', 'native')
 
-    assert json.loads(run(qq, 'sync', '--json').stdout)['n'] == 5
-    assert json.loads(run(qq, 'vendor', '--json').stdout)['n'] == 5
+    package_result(qq, app, settings, 'sync', expected=dict(ok=True, n=5, cached=0, fetched=5))
+    package_result(qq, app, settings, 'vendor', expected=dict(ok=True, n=5))
     pinfile = ws / 'qq.lock'
     lock = pinfile.read_bytes()
     manifest.write_text(app_base + grants + active)
@@ -84,27 +78,29 @@ def check(root, qq, qqc):
         path.rename(root / f'{path.name}-offline')
     program(42)
     for tool in qq, qqc:
-        run(tool, 'check', 'main.qq')
+        command(tool, 'check', 'main.qq')
         link(tool)
     (root / 'fixture-offline').rename(fixture)
     for tool in qq, qqc:
-        tests = run(tool, 'test', '-t', 'native', '--json', 'link_test.qq')
+        tests = command(tool, 'test', '-t', 'native', '--json', 'link_test.qq')
         require_cases(tests, ('link_test.qq',), 'offline native inputs')
-    report = json.loads(run(qq, 'safety', '--json', 'main.qq').stdout)
-    assert [s['package'] for s in report['native_link']] == ['cbridge'], report
+    report = json.loads(command(qq, 'safety', '--json', 'main.qq').stdout)
+    if report.get('ok') is not True or [s['package'] for s in report['native_link']] != ['cbridge']:
+        raise AssertionError(report)
     print('PASS lock-only import links vendored C and activates only its own test dependency', flush=True)
 
     manifest.write_text(app_base + grants.replace('cbridge=["extern"]\n', ''))
     for tool in qq, qqc:
-        run(tool, 'check', 'main.qq')
-        result = run(tool, 'run', '-t', 'native', status=1)
-        assert 'link_requires_extern:cbridge' in result.stderr, result
-    assert pinfile.read_bytes() == lock and not (app / 'qq.lock').exists()
+        command(tool, 'check', 'main.qq')
+        result = command(tool, 'run', '-t', 'native', status=1)
+        if 'link_requires_extern:cbridge' not in result.stderr:
+            raise AssertionError(result)
+    if pinfile.read_bytes() != lock or (app / 'qq.lock').exists():
+        raise AssertionError('native link changed the shared lock or created a member lock')
     print('PASS existing grants apply to link-only C packages and the shared lock is unchanged', flush=True)
 
 
 def check_shared_snapshot(root, qq, qqc):
-    _require_assertions()
     qqc = seed_copy(root, qqc, forward_to=qq)
     project = Project(root, qq, qqc)
     project.select('workspace/first', common=V)
@@ -122,25 +118,31 @@ def check_shared_snapshot(root, qq, qqc):
     with (library / 'qq.toml').open('a') as manifest:
         manifest.write('[link]\nc_sources=["common.c"]\n')
     (library / 'common.c').write_text('int common_value(void) { return 7; }\n')
-    lockfile = project.lock = workspace / 'qq.lock'
-    project.sync(common=V)
+    lockfile = workspace / 'qq.lock'
+    package_result(qq, project.app, project.config, 'sync', expected=dict(ok=True, n=1, cached=0, fetched=1))
     lock = lockfile.read_bytes()
-    vendored = run_json(qq, ['vendor'], workspace, project.config)
-    assert vendored.returncode == 0 and not vendored.stderr, vendored
+    pins = [(p['name'], p['version']) for p in tomllib.loads(lock.decode())['pkg']]
+    if pins != [('common', V)]:
+        raise AssertionError(pins)
+    package_result(qq, project.app, project.config, 'sync', '--locked',
+                   expected=dict(ok=True, n=1, cached=1, fetched=0))
+    package_result(qq, workspace, project.config, 'vendor', expected=dict(ok=True, n=1))
 
     project.registry.rename(root / 'offline-registry')
     project.cache.rename(root / 'offline-cache')
     settings = dict(project.config, QQ_CACHE=str(root / 'cold-cache'))
     del settings['QQ_REGISTRY']
     for allowed in True, False:
-        second_doc.write_text(dep + (grant if allowed else ''))
+        second_manifest = dep + (grant if allowed else '')
+        second_doc.write_text(second_manifest)
         expected = {'ok': True, 'n': 1} if allowed else {'ok': False, 'err': 'link_requires_extern:common'}
         for tool in qq, qqc:
             for command in 'pkg-verify', 'vendor':
-                result = run_json(tool, [command], workspace, settings)
-                assert result.returncode == int(not allowed) and not result.stderr, result
-                assert json.loads(result.stdout) == expected, result
-    assert lockfile.read_bytes() == lock and not (root / 'cold-cache').exists()
+                package_result(tool, workspace, settings, command, expected=expected)
+                if project.doc.read_text() != dep + grant or second_doc.read_text() != second_manifest:
+                    raise AssertionError((tool, command, 'changed a member manifest'))
+                if lockfile.read_bytes() != lock or (root / 'cold-cache').exists():
+                    raise AssertionError((tool, command, 'changed the shared lock or cold cache'))
     print('PASS workspace verifies one vendored package under each member grant', flush=True)
 
 
@@ -149,11 +151,10 @@ def main():
     parser.add_argument('--qq', type=Path, default=ROOT / 'bin/qq')
     parser.add_argument('--qqc', type=Path, default=ROOT / 'target/release/qqc')
     args = parser.parse_args()
-    _require_assertions()
-    with tempfile.TemporaryDirectory(prefix='qq-lock-only-link-') as directory:
-        check(Path(directory).resolve(), args.qq.resolve(), args.qqc.resolve())
-    with tempfile.TemporaryDirectory(prefix='qq-shared-link-') as directory:
-        check_shared_snapshot(Path(directory).resolve(), args.qq.resolve(), args.qqc.resolve())
+    with link_directory('qq-lock-only-link-') as root:
+        check(root, args.qq.resolve(), args.qqc.resolve())
+    with link_directory('qq-shared-link-') as root:
+        check_shared_snapshot(root, args.qq.resolve(), args.qqc.resolve())
 
 
 if __name__ == '__main__':

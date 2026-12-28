@@ -4,10 +4,9 @@ import argparse
 import os
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+from pkg_link_cases import ROOT, link_directory
 
 
 def run(qq: Path, args: list[str], cwd: Path, env: dict[str, str], code: int = 0):
@@ -23,8 +22,7 @@ def diagnostic(result, reason, hint):
 
 
 def check_text_output(qq: Path, compiler: str, linker: str) -> None:
-    with tempfile.TemporaryDirectory(prefix="qq-link-pkg-config-text-") as tmp:
-        base = Path(tmp)
+    with link_directory("qq-link-pkg-config-text-") as base:
         root = base / "app"
         root.mkdir()
         manifest = root / "qq.toml"
@@ -82,8 +80,7 @@ def check(qq: Path, *, require_native_tools: bool = False) -> None:
     if require_native_tools and not (compiler and linker):
         raise SystemExit("paired pkg-config checks require clang and ld")
     if shutil.which("pkg-config") or shutil.which("pkgconf"):
-        with tempfile.TemporaryDirectory(prefix="qq-link-header-only-") as tmp:
-            root = Path(tmp)
+        with link_directory("qq-link-header-only-") as root:
             env = dict(os.environ, QQ_HOME=str(root / "home"), QQ_CACHE=str(root / "cache"),
                        QQ_STD=str(ROOT / "std"), PKG_CONFIG_LIBDIR=str(root), PKG_CONFIG_PATH="")
             (root / "qq.toml").write_text('[link]\npkg_config = ["qq-headers"]\n')
@@ -95,8 +92,7 @@ def check(qq: Path, *, require_native_tools: bool = False) -> None:
 
     if compiler and linker:
         check_text_output(qq, compiler, linker)
-        with tempfile.TemporaryDirectory(prefix="qq-link-pkgconf-fallback-") as tmp:
-            root = Path(tmp)
+        with link_directory("qq-link-pkgconf-fallback-") as root:
             env = dict(os.environ, QQ_HOME=str(root / "home"), QQ_CACHE=str(root / "cache"), QQ_STD=str(ROOT / "std"))
             (root / "qq.toml").write_text('[link]\npkg_config = ["probe"]\n')
             (root / "src").mkdir()
@@ -114,8 +110,7 @@ def check(qq: Path, *, require_native_tools: bool = False) -> None:
             if not marker.exists():
                 raise AssertionError("pkgconf fallback was not queried")
 
-        with tempfile.TemporaryDirectory(prefix="qq-link-pkg-config-unlaunchable-") as tmp:
-            root = Path(tmp)
+        with link_directory("qq-link-pkg-config-unlaunchable-") as root:
             env = dict(os.environ, QQ_HOME=str(root / "home"), QQ_CACHE=str(root / "cache"), QQ_STD=str(ROOT / "std"))
             (root / "qq.toml").write_text('[link]\npkg_config = ["probe"]\n')
             (root / "src").mkdir()
@@ -136,8 +131,7 @@ def check(qq: Path, *, require_native_tools: bool = False) -> None:
             if not marker.exists():
                 raise AssertionError("pkgconf did not replace an unlaunchable pkg-config")
 
-    with tempfile.TemporaryDirectory(prefix="qq-link-pkg-config-failure-") as tmp:
-        root = Path(tmp)
+    with link_directory("qq-link-pkg-config-failure-") as root:
         env = dict(os.environ, QQ_HOME=str(root / "home"), QQ_CACHE=str(root / "cache"), QQ_STD=str(ROOT / "std"))
         (root / "qq.toml").write_text('[link]\npkg_config = ["probe"]\n')
         (root / "src").mkdir()
@@ -157,8 +151,7 @@ def check(qq: Path, *, require_native_tools: bool = False) -> None:
         if marker.exists():
             raise AssertionError("pkgconf masked a launched pkg-config failure")
 
-    with tempfile.TemporaryDirectory(prefix="qq-link-pkgconf-failure-") as tmp:
-        root = Path(tmp)
+    with link_directory("qq-link-pkgconf-failure-") as root:
         env = dict(os.environ, QQ_HOME=str(root / "home"), QQ_CACHE=str(root / "cache"), QQ_STD=str(ROOT / "std"))
         (root / "qq.toml").write_text('[link]\npkg_config = ["probe"]\n')
         (root / "src").mkdir()
@@ -175,8 +168,7 @@ def check(qq: Path, *, require_native_tools: bool = False) -> None:
         if not marker.exists():
             raise AssertionError("pkgconf fallback was not launched")
 
-    with tempfile.TemporaryDirectory(prefix="qq-link-pkg-tools-missing-") as tmp:
-        root = Path(tmp)
+    with link_directory("qq-link-pkg-tools-missing-") as root:
         env = dict(os.environ, QQ_HOME=str(root / "home"), QQ_CACHE=str(root / "cache"),
                    QQ_STD=str(ROOT / "std"), PATH="")
         (root / "qq.toml").write_text('[link]\npkg_config = ["probe"]\n')

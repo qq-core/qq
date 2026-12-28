@@ -3,9 +3,14 @@ import subprocess
 import sys
 
 
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def coff_archive_members(path):
     data = path.read_bytes()
-    assert data.startswith(b"!<arch>\n"), path
+    require(data.startswith(b"!<arch>\n"), path)
     members = []
     offset = 8
     while offset + 60 <= len(data):
@@ -22,6 +27,7 @@ def coff_archive_members(path):
 
 def check_bundled_c_library(qq, cc, root, env, *, windows=sys.platform == "win32", run=subprocess.run):
     root.mkdir()
+    root = root.resolve()
     (root / "src").mkdir()
     (root / "qq.toml").write_text(
         'name = "static-bundle"\nversion = "0.1.0"\n'
@@ -59,13 +65,13 @@ def check_bundled_c_library(qq, cc, root, env, *, windows=sys.platform == "win32
             [str(qq), "build", "-t", target, "--emit-header", "-o", str(library), "src/lib.qq"],
             cwd=root, env=env, text=True, capture_output=True, timeout=60,
         )
-        assert result.returncode == 0, (qq, target, result.stdout, result.stderr)
+        require(result.returncode == 0, (qq, target, result.stdout, result.stderr))
         header = library.with_suffix(".h")
-        assert library.is_file() and header.is_file(), (library, header)
+        require(library.is_file() and header.is_file(), (library, header))
         if windows:
             members = coff_archive_members(library)
-            assert members and any("qq_bundle_0.o" in member for member, _ in members), members
-            assert all(timestamp == 0 for _, timestamp in members), members
+            require(members and any("qq_bundle_0.o" in member for member, _ in members), members)
+            require(all(timestamp == 0 for _, timestamp in members), members)
         consumer.write_text(
             f'#include "{header.name}"\nint main(void) {{ return bundle_total() == 42 ? 0 : 1; }}\n',
             encoding="utf-8",
@@ -74,6 +80,6 @@ def check_bundled_c_library(qq, cc, root, env, *, windows=sys.platform == "win32
             [str(cc), "-std=c11", str(consumer), str(library), *flags, "-o", str(binary)],
             cwd=root, env=consumer_env, text=True, capture_output=True, timeout=60,
         )
-        assert built.returncode == 0, (qq, target, built.stdout, built.stderr)
+        require(built.returncode == 0, (qq, target, built.stdout, built.stderr))
         executed = run([str(binary)], cwd=root, env=consumer_env, capture_output=True, timeout=30)
-        assert executed.returncode == 0, (qq, target, executed.returncode, executed.stderr)
+        require(executed.returncode == 0, (qq, target, executed.returncode, executed.stderr))

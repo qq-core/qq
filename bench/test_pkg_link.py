@@ -5,10 +5,11 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 
-from pkg_link_cases import ROOT, check_bundled_paths, check_dependency_grants, check_manifests, link_env, run
+from pkg_link_cases import (
+    ROOT, check_bundled_paths, check_dependency_grants, check_manifests, link_directory, link_env, run,
+)
 from pkg_test_cases import require_cases
 
 
@@ -25,8 +26,7 @@ def refresh_lock(qq, app, env, previous):
 
 
 def check_sqlite(qq, qqc):
-    with tempfile.TemporaryDirectory(prefix="qq-link-") as tmp:
-        root = Path(tmp)
+    with link_directory("qq-link-") as root:
         app = root / "app with spaces"
         lib = root / "db with spaces"
         app.mkdir()
@@ -118,8 +118,7 @@ def check_sqlite(qq, qqc):
 
 
 def check_workspace(qq):
-    with tempfile.TemporaryDirectory(prefix="qq-link-workspace-") as tmp:
-        root = Path(tmp)
+    with link_directory("qq-link-workspace-") as root:
         app = root / "apps" / "app"
         app.mkdir(parents=True)
         (root / "qq.toml").write_text('[workspace]\nmembers = ["apps/app"]\n')
@@ -141,8 +140,7 @@ def check_workspace(qq):
         run(qq, ["build", "-t", "native", "-o", str(output)], app, env)
         run(output, [], app, env)
 
-    with tempfile.TemporaryDirectory(prefix="qq-link-workspace-transitive-") as tmp:
-        root = Path(tmp)
+    with link_directory("qq-link-workspace-transitive-") as root:
         app = root / "apps" / "app"
         middle = root / "libs" / "middle"
         leaf = root / "libs" / "leaf"
@@ -190,8 +188,7 @@ def check_workspace(qq):
 
 
 def check_test_roots(qq):
-    with tempfile.TemporaryDirectory(prefix="qq-link-test-roots-") as tmp:
-        root = Path(tmp)
+    with link_directory("qq-link-test-roots-") as root:
         env = link_env(root)
         files = []
         for name in ("one", "two"):
@@ -211,8 +208,7 @@ def check_test_roots(qq):
         result = run(qq, ["test", "--json", "-t", "native", *files], root, env=env)
         require_cases(result, files, "native test root receives link metadata")
 
-    with tempfile.TemporaryDirectory(prefix="qq-link-test-c-source-cache-") as tmp:
-        root = Path(tmp)
+    with link_directory("qq-link-test-c-source-cache-") as root:
         (root / "include").mkdir()
         env = link_env(root)
         (root / "main.qq").write_text(
@@ -237,8 +233,7 @@ def check_test_roots(qq):
 
 
 def check_unlocked(qq, qqc):
-    with tempfile.TemporaryDirectory(prefix="qq-link-unlocked-") as tmp:
-        root = Path(tmp)
+    with link_directory("qq-link-unlocked-") as root:
         app = root / "app"
         dep = root / "dep"
         app.mkdir()
@@ -269,8 +264,7 @@ def check_unlocked(qq, qqc):
 
 
 def check_dev_link(qq):
-    with tempfile.TemporaryDirectory(prefix="qq-link-dev-dep-") as tmp:
-        root = Path(tmp)
+    with link_directory("qq-link-dev-dep-") as root:
         app = root / "apps" / "app"
         fixture = root / "tools" / "fixture"
         app.mkdir(parents=True)
@@ -345,8 +339,7 @@ def check_dev_link(qq):
 
 
 def check_config_flags(qq):
-    with tempfile.TemporaryDirectory(prefix="qq-link-flags-") as tmp:
-        root = Path(tmp)
+    with link_directory("qq-link-flags-") as root:
         env = link_env(root)
         (root / "qq.toml").write_text('[link]\npkg_config = ["untrusted"]\n')
         (root / "src").mkdir()

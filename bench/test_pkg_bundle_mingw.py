@@ -4,11 +4,10 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
 
+from bundled_c_fixture import require
+from pkg_link_cases import ROOT, link_directory
 from seed_fixture import seed_copy
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def bundle_stage_roots(calls):
@@ -18,10 +17,9 @@ def bundle_stage_roots(calls):
 
 def check_graph_root_stage_isolation(qq: Path, qqc: Path) -> None:
     clang = shutil.which("clang")
-    assert clang, "clang is required to observe bundle staging paths"
+    require(clang, "clang is required to observe bundle staging paths")
     for initial_tool, name in ((qq, "selfhost"), (None, "stage0")):
-        with tempfile.TemporaryDirectory(prefix=f"qq-link-graph-stage-{name}-") as tmp:
-            root = Path(tmp)
+        with link_directory(f"qq-link-graph-stage-{name}-") as root:
             app, db, extra = root / "app", root / "db", root / "extra"
             for package in (app, db, extra):
                 (package / "src").mkdir(parents=True)
@@ -54,16 +52,16 @@ def check_graph_root_stage_isolation(qq: Path, qqc: Path) -> None:
                        QQ_STD=str(ROOT / "std"))
             sync = subprocess.run([str(qq), "sync", "--json"], cwd=app, env=env,
                                   text=True, capture_output=True, timeout=60)
-            assert sync.returncode == 0, (name, sync.stdout, sync.stderr)
+            require(sync.returncode == 0, (name, sync.stdout, sync.stderr))
             for bad in ("CONIN$.c", "src/CONOUT$.c", "src/CLOCK$.c", "src/COM¹.c", "src/LPT².c"):
                 manifest.write_text(valid_manifest + f'\n[link]\nc_sources = ["{bad}"]\n')
                 rejected = subprocess.run(
                     [str(tool), "build", "-t", "native", "-o", str(app / "bad"), "src/main.qq"],
                     cwd=app, env=env, text=True, capture_output=True, timeout=30,
                 )
-                assert rejected.returncode == 1 and f"link_bad_c_sources:{bad}" in rejected.stdout + rejected.stderr, (
+                require(rejected.returncode == 1 and f"link_bad_c_sources:{bad}" in rejected.stdout + rejected.stderr, (
                     name, bad, rejected.stdout, rejected.stderr
-                )
+                ))
             manifest.write_text(valid_manifest)
             temp = extra / "compiler-temp"
             temp.mkdir()
@@ -90,19 +88,18 @@ def check_graph_root_stage_isolation(qq: Path, qqc: Path) -> None:
                             and Path(call[call.index("-c") + 1]).name in {"db.c", "extra.c"}]
             stages = bundle_stage_roots(bundle_calls)
             roots = [path.resolve() for path in (app, db, extra)]
-            assert built.returncode == 0 and len(stages) == 2, (name, built, bundle_calls)
-            assert all(not stage.is_relative_to(package) for stage in stages for package in roots), stages
-            assert all(not stage.exists() for stage in stages) and not list(temp.iterdir()), stages
-            assert not leak.exists(), "root .env files reached the bundle staging directory"
+            require(built.returncode == 0 and len(stages) == 2, (name, built, bundle_calls))
+            require(all(not stage.is_relative_to(package) for stage in stages for package in roots), stages)
+            require(all(not stage.exists() for stage in stages) and not list(temp.iterdir()), stages)
+            require(not leak.exists(), "root .env files reached the bundle staging directory")
             ran = subprocess.run([str(output)], cwd=app, env=env, capture_output=True, timeout=30)
-            assert ran.returncode == 0, (name, ran.returncode, ran.stderr)
+            require(ran.returncode == 0, (name, ran.returncode, ran.stderr))
 
 
 def non_link_outputs(qq: Path, qqc: Path) -> None:
     cc = shutil.which("cc") or shutil.which("clang")
-    assert cc, "a C compiler is required for the archive consumer"
-    with tempfile.TemporaryDirectory(prefix="qq-bundle-non-link-") as tmp:
-        root = Path(tmp)
+    require(cc, "a C compiler is required for the archive consumer")
+    with link_directory("qq-bundle-non-link-") as root:
         package, tools, trace = root / "package", root / "tools", root / "pkg-config.log"
         package.mkdir()
         tools.mkdir()
@@ -128,36 +125,36 @@ def non_link_outputs(qq: Path, qqc: Path) -> None:
             manifest.write_text(spec)
             emitted = package / f"{name}.c"
             p = build(tool, "dll", emitted, "--emit-header", "--emit-def")
-            assert p.returncode == 0 and not trace.exists(), (name, p)
-            assert all(emitted.with_suffix(ext).is_file() for ext in (".c", ".h", ".def")), name
+            require(p.returncode == 0 and not trace.exists(), (name, p))
+            require(all(emitted.with_suffix(ext).is_file() for ext in (".c", ".h", ".def")), name)
             archive, consumer = package / f"lib-{name}.a", package / "consumer.c"
             p = build(tool, "staticlib", archive, "--emit-header")
-            assert p.returncode == 0 and archive.is_file() and not trace.exists(), (name, p)
+            require(p.returncode == 0 and archive.is_file() and not trace.exists(), (name, p))
             consumer.write_text(f'#include "{archive.with_suffix(".h").name}"\n'
                                 'int main(void) { return answer() == 42 ? 0 : 1; }\n')
             exe = package / "consumer"
             p = subprocess.run([cc, str(consumer), str(archive), "-lm", "-o", str(exe)],
                                text=True, capture_output=True, timeout=60)
-            assert p.returncode == 0, (name, p)
-            assert subprocess.run([str(exe)], timeout=30).returncode == 0, name
+            require(p.returncode == 0, (name, p))
+            ran = subprocess.run([str(exe)], timeout=30)
+            require(ran.returncode == 0, (name, ran.returncode))
 
             dll = package / f"{name}.dll"
             p = build(tool, "dll", dll)
-            assert p.returncode == 1 and "link_pkg_config_failed:bundle-probe" in p.stderr, (name, p)
-            assert not dll.exists() and trace.read_text() == "--libs bundle-probe\n", name
+            require(p.returncode == 1 and "link_pkg_config_failed:bundle-probe" in p.stderr, (name, p))
+            require(not dll.exists() and trace.read_text() == "--libs bundle-probe\n", name)
             trace.unlink()
             manifest.write_text(spec.replace('"bridge.c"', '"../bridge.c"'))
             rejected = package / f"{name}-bad.c"
             p = build(tool, "dll", rejected)
-            assert p.returncode == 1 and "link_bad_c_sources:../bridge.c" in p.stderr, (name, p)
-            assert not rejected.exists() and not trace.exists(), name
+            require(p.returncode == 1 and "link_bad_c_sources:../bridge.c" in p.stderr, (name, p))
+            require(not rejected.exists() and not trace.exists(), name)
 
 
 def check_windows_clock(qq: Path, qqc: Path) -> None:
     cc = shutil.which("cc") or shutil.which("clang")
-    assert cc, "a C compiler is required for the Windows clock probe"
-    with tempfile.TemporaryDirectory(prefix="qq-mingw-clock-") as tmp:
-        root = Path(tmp)
+    require(cc, "a C compiler is required for the Windows clock probe")
+    with link_directory("qq-mingw-clock-") as root:
         env = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_HOME=str(root / "home"),
                    QQ_CACHE=str(root / "cache"), QQ_CACHE_DIR=str(root / "checks"))
         src = root / "clock.qq"
@@ -199,7 +196,7 @@ def check_windows_clock(qq: Path, qqc: Path) -> None:
         if shutil.which("x86_64-w64-mingw32-gcc"):
             dll = root / "qq-clock.dll"
             subprocess.run([qq, "build", "-t", "dll", "-o", dll, src], cwd=root, env=env, check=True, timeout=60)
-            assert dll.read_bytes().startswith(b"MZ")
+            require(dll.read_bytes().startswith(b"MZ"), dll)
 
 
 def check(qq: Path, qqc: Path) -> None:
@@ -208,8 +205,7 @@ def check(qq: Path, qqc: Path) -> None:
     check_windows_clock(qq, qqc)
     non_link_outputs(qq, qqc)
     for initial_tool, name in ((qq, "selfhost"), (None, "stage0")):
-        with tempfile.TemporaryDirectory(prefix=f"qq-mingw-debug-{name}-") as tmp:
-            root = Path(tmp)
+        with link_directory(f"qq-mingw-debug-{name}-") as root:
             fake_bin, log = root / "fake-bin", root / "args.log"
             temp_base = root / "compiler-temp"
             fake_bin.mkdir()
@@ -250,14 +246,14 @@ def check(qq: Path, qqc: Path) -> None:
                 cwd=package, env=env, text=True, capture_output=True, timeout=60,
             )
             calls = [part.splitlines() for part in log.read_text().split("__QQ_CALL__\n")[1:]]
-            assert result.returncode == 0 and len(calls) == 2, (name, result, calls)
-            assert "-c" in calls[0] and "-shared" in calls[1], (name, calls)
-            assert all("-fdebug-compilation-dir=." not in call for call in calls), (name, calls)
-            assert all(any(arg.startswith("-fdebug-prefix-map=") for arg in call) for call in calls), calls
+            require(result.returncode == 0 and len(calls) == 2, (name, result, calls))
+            require("-c" in calls[0] and "-shared" in calls[1], (name, calls))
+            require(all("-fdebug-compilation-dir=." not in call for call in calls), (name, calls))
+            require(all(any(arg.startswith("-fdebug-prefix-map=") for arg in call) for call in calls), calls)
             stage_roots = bundle_stage_roots(calls)
-            assert len(stage_roots) == 1, (name, calls)
-            assert (package / "out.dll").is_file() and not list(temp_base.iterdir()), name
-            assert all(not path.exists() for path in stage_roots), (name, stage_roots)
+            require(len(stage_roots) == 1, (name, calls))
+            require((package / "out.dll").is_file() and not list(temp_base.iterdir()), name)
+            require(all(not path.exists() for path in stage_roots), (name, stage_roots))
             log.unlink()
             env["QQ_FAKE_GCC_FAIL"] = "1"
             failed = subprocess.run(
@@ -266,9 +262,9 @@ def check(qq: Path, qqc: Path) -> None:
                 cwd=package, env=env, text=True, capture_output=True, timeout=60,
             )
             failure_calls = [part.splitlines() for part in log.read_text().split("__QQ_CALL__\n")[1:]]
-            assert failed.returncode != 0 and len(failure_calls) == 2, (name, failed, failure_calls)
+            require(failed.returncode != 0 and len(failure_calls) == 2, (name, failed, failure_calls))
             failed_roots = bundle_stage_roots(failure_calls)
-            assert len(failed_roots) == 1, (name, failure_calls)
-            assert not list(temp_base.iterdir()) and not (package / "out-fail.dll").exists(), name
-            assert all(not path.exists() for path in failed_roots), (name, failed_roots)
+            require(len(failed_roots) == 1, (name, failure_calls))
+            require(not list(temp_base.iterdir()) and not (package / "out-fail.dll").exists(), name)
+            require(all(not path.exists() for path in failed_roots), (name, failed_roots))
     check_graph_root_stage_isolation(qq, qqc)
