@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Compare POSIX launch, capture and interrupted waits on the direct macOS target."""
 import argparse
+import json
 import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -29,6 +31,53 @@ main() int uses io alloc sync:
  io.println(f"{rc} {pending}")
  0
 '''
+
+
+NATIVE_TEST = '''import os
+
+loader_path_matches() bool uses io:
+ os.env_or("DYLD_LIBRARY_PATH","")==os.env_or("QQ_TEST_LOADER_PATH","unset")
+
+test "native child keeps its caller-supplied library path":
+ io.println("native-child stdout")
+ io.eprintln("native-child stderr")
+ assert(loader_path_matches())
+'''
+
+
+def native_test_output(qq, work, settings):
+    src = work / "loader_path.qq"
+    src.write_text(NATIVE_TEST, encoding="utf-8")
+    libs = work / "native-test-libs"
+    libs.mkdir()
+    child_env = dict(settings, DYLD_LIBRARY_PATH=str(libs), QQ_TEST_LOADER_PATH=str(libs))
+    for covered in (False, True):
+        for json_mode in (False, True):
+            flags = ["--json"] if json_mode else []
+            lcov = work / f"native-loader-{int(json_mode)}.lcov"
+            if covered:
+                flags += ["--coverage", "--lcov", str(lcov)]
+            command = [qq, "test", "-t", "native", "--no-cache", *flags, src]
+            result = subprocess.run(command, cwd=work, env=child_env, capture_output=True, timeout=60)
+            if result.returncode != 0:
+                raise AssertionError(result)
+            child_stdout = b"native-child stdout\n"
+            child_stderr = b"native-child stderr\n"
+            if json_mode:
+                report = json.loads(result.stdout)
+                if (report["total"], report["passed"], report["failed"]) != (1, 1, 0):
+                    raise AssertionError(result)
+                if result.stderr.count(child_stdout) != 1 or result.stderr.count(child_stderr) != 1:
+                    raise AssertionError(result)
+                if covered:
+                    coverage = report["coverage"]
+                    if (coverage["complete"], coverage["lcov_written"]) != (True, True):
+                        raise AssertionError(result)
+            elif result.stdout.count(child_stdout) != 1 or result.stderr.count(child_stderr) != 1:
+                raise AssertionError(result)
+            if covered and "loader_path_matches" not in lcov.read_text(encoding="utf-8"):
+                raise AssertionError(f"Missing test coverage in {lcov}")
+    print("PASS native test child environment, JSON streams and LCOV")
 
 
 def interrupted(prefix, mode, work, settings):
@@ -89,7 +138,7 @@ def main():
     qq = args.qq.resolve()
     settings = dict(os.environ, QQ_STD=str(args.std.resolve()))
     with tempfile.TemporaryDirectory() as tmp:
-        work = Path(tmp)
+        work = Path(tmp).resolve()
         src = work / "proc.qq"
         src.write_text(PROGRAM)
         for directory, code in (("plain", 53), ("ok", 32), ("denied", 33), (".", 34)):
@@ -97,7 +146,8 @@ def main():
             f.parent.mkdir(exist_ok=True)
             f.write_text(("" if directory == "plain" else "#!/bin/sh\n") + f"exit {code}\n")
             f.chmod(0o600 if directory == "denied" else 0o700)
-        for target in args.targets.split(","):
+        targets = args.targets.split(",")
+        for target in targets:
             if target == "interp":
                 # The interpreter has no OS signal handler.
                 exercise([qq, "run", "-t", target, "--strict-borrows", src, "--"], work, settings, False)
@@ -114,6 +164,8 @@ def main():
                                cwd=work, env=settings, check=True, timeout=60)
                 exercise([*runner, binary], work, settings, True)
                 print("PASS", target, profile, "launch, capture and interrupted waits")
+        if sys.platform == "darwin" and any(target in ("aarch64", "a64", "native") for target in targets):
+            native_test_output(qq, work, settings)
 
 
 if __name__ == "__main__":
