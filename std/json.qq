@@ -417,17 +417,16 @@ ArrIter.ok() bool: !_err
 /// Advances to the next raw JSON element slice, or returns `none` at end or on malformed JSON.
 ArrIter.next() ?str:
  if _done: return none
- p=_pos;n=_src.len;vs=0;ve=0
- trust:
-  ptr=_src.ptr as const *byte
-  if p<n&&ptr[p]<=0x20: p=_ws(_src,p)
-  vs=p;p=skip_at(_src,p,_MAX_DEPTH-1) !_: return _fail()
-  ve=p;if p<n&&ptr[p]<=0x20: p=_ws(_src,p)
-  if p>=n: return _fail()
-  sep=ptr[p]
-  if sep==',' {p++;if p<n&&ptr[p]<=0x20 {p=_ws(_src,p)};if p>=n||ptr[p]==']': return _fail()}
-  elif sep==']' {p++;if p<n&&ptr[p]<=0x20 {p=_ws(_src,p)};if p!=n {return _fail()};_done=true}
-  else: return _fail()
+ // The constructor and each successful comma step leave _pos after whitespace.
+ vs=_pos
+ p=skip_at(_src,vs,_MAX_DEPTH-1) !_: return _fail()
+ n=_src.len
+ ve=p;if p<n&&_src[p]<=0x20: p=_ws(_src,p)
+ if p>=n: return _fail()
+ sep=_src[p]
+ if sep==',' {p++;if p<n&&_src[p]<=0x20 {p=_ws(_src,p)};if p>=n||_src[p]==']': return _fail()}
+ elif sep==']' {p++;if p<n&&_src[p]<=0x20 {p=_ws(_src,p)};if p!=n {return _fail()};_done=true}
+ else: return _fail()
  _pos=p;_src[vs..ve]
 /// Returns the element count of a strictly valid top-level JSON array (or `none`).
 arr_len(json str) ?uint:
