@@ -7,6 +7,19 @@ import std/crypto; import std/sha512; import std/tls13
 const HASH_BYTES = 48
 const _ZERO48 byte[48] = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
 
+// RFC 8446 §7.1 uses a fixed digest for the empty context and a fixed
+// early secret when no PSK is supplied.
+const _EMPTY_HASH byte[48] = [
+ 0x38,0xb0,0x60,0xa7,0x51,0xac,0x96,0x38,0x4c,0xd9,0x32,0x7e,0xb1,0xb1,0xe3,0x6a,
+ 0x21,0xfd,0xb7,0x11,0x14,0xbe,0x07,0x43,0x4c,0x0c,0xc7,0xbf,0x63,0xf6,0xe1,0xda,
+ 0x27,0x4e,0xde,0xbf,0xe7,0x6f,0x65,0xfb,0xd5,0x1a,0xd2,0xf1,0x48,0x98,0xb9,0x5b,
+]
+const _EMPTY_PSK_SECRET byte[48] = [
+ 0x7e,0xe8,0x20,0x6f,0x55,0x70,0x02,0x3e,0x6d,0xc7,0x51,0x9e,0xb1,0x07,0x3b,0xc4,
+ 0xe7,0x91,0xad,0x37,0xb5,0xc3,0x82,0xaa,0x10,0xba,0x18,0xe2,0x35,0x7e,0x71,0x69,
+ 0x71,0xf9,0x36,0x2f,0x2c,0x2f,0xe2,0xa7,0x6b,0xfd,0x78,0xdf,0xec,0x4e,0xa9,0xb5,
+]
+
 _hmac384(key,msg str,out []byte)!badlen:
  if out.len!=HASH_BYTES: fail badlen
  pad byte[128]; inner byte[48]
@@ -63,10 +76,9 @@ struct KeySchedule:
 /// Derives the SHA-384 handshake schedule through a mutable pointer.
 derive_handshake_into(ks *KeySchedule,shared_secret,transcript_hash str)!badlen:
  if shared_secret.len==0||transcript_hash.len!=HASH_BYTES: fail badlen
- empty byte[48];s=sha512.init384();s.finish384(empty[..])?
  der byte[48];defer crypto.ct_zero_slice(der[..])
  es=(*ks).early_secret
- derive_secret(es[..] as str,"derived",empty[..] as str,der[..])?
+ derive_secret(es[..] as str,"derived",_EMPTY_HASH[..] as str,der[..])?
  hkdf_extract(der[..] as str,shared_secret,(*ks).handshake_secret[..])?
  hs=(*ks).handshake_secret
  derive_secret(hs[..] as str,"c hs traffic",transcript_hash,(*ks).client_hs_secret[..])?
@@ -75,10 +87,9 @@ derive_handshake_into(ks *KeySchedule,shared_secret,transcript_hash str)!badlen:
 /// Derives SHA-384 application traffic secrets through a mutable pointer.
 derive_master_into(ks *KeySchedule,transcript_hash str)!badlen:
  if transcript_hash.len!=HASH_BYTES: fail badlen
- empty byte[48];s=sha512.init384();s.finish384(empty[..])?
  der byte[48];defer crypto.ct_zero_slice(der[..])
  hs=(*ks).handshake_secret
- derive_secret(hs[..] as str,"derived",empty[..] as str,der[..])?
+ derive_secret(hs[..] as str,"derived",_EMPTY_HASH[..] as str,der[..])?
  hkdf_extract(der[..] as str,_ZERO48[..] as str,(*ks).master_secret[..])?
  ms=(*ks).master_secret
  derive_secret(ms[..] as str,"c ap traffic",transcript_hash,(*ks).client_app_secret[..])?
@@ -95,8 +106,8 @@ KeySchedule.close(): clear()
 
 /// Initializes an empty-PSK SHA-384 TLS 1.3 schedule.
 key_schedule_init(psk str) KeySchedule!badlen:
- ks=KeySchedule{}; ikm=if psk.len==0: _ZERO48[..] as str else: psk
- hkdf_extract("",ikm,ks.early_secret[..])?; ks
+ if psk.len==0: return KeySchedule{early_secret=_EMPTY_PSK_SECRET}
+ ks=KeySchedule{}; hkdf_extract("",psk,ks.early_secret[..])?; ks
 
 /// Derives the handshake secret and both handshake traffic secrets.
 KeySchedule.derive_handshake(shared_secret,transcript_hash str)!badlen:
@@ -154,3 +165,13 @@ test "TLS SHA-384 handshake key schedule matches independent reference":
  st=traffic_state(ks.server_hs_secret[..] as str)?
  testing.ok(st.key[..] as str=="\x63\x3a\xa4\x3f\x48\x25\xc5\xe5\x6a\x31\x8d\x6b\xa7\x71\xdd\xcc\x48\x49\x7b\xbd\x6c\xfe\x8a\x92\xb1\x2d\x0b\x26\xb0\xce\x2d\x60","TLS AES-256-GCM handshake key")
  testing.ok(st.iv[..] as str=="\xa6\xcd\x60\x87\xfe\x3b\xbb\x54\x46\x4d\x14\xc5","TLS AES-256-GCM handshake IV")
+
+
+test "TLS SHA-384 derives the early secret for a nonempty PSK":
+ ks=key_schedule_init("example test PSK")?
+ expected byte[48] = [
+  0x32,0x32,0xa2,0x31,0xa8,0x4e,0xfa,0x24,0x47,0x77,0xc4,0x19,0x33,0x4f,0x9e,0x99,
+  0x59,0xb4,0x27,0x16,0xd3,0xf7,0xc3,0xff,0x07,0x7b,0x5b,0x40,0x6c,0xd5,0x9e,0xa0,
+  0x45,0x91,0x04,0x31,0xb6,0x14,0x7b,0xe4,0x38,0x7c,0x3a,0x4d,0x37,0x14,0xad,0x30,
+ ]
+ assert(ks.early_secret[..] as str==expected[..] as str)
