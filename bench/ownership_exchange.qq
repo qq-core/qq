@@ -144,8 +144,55 @@ check() uses alloc state panic sync:
  assert(opt.replace(&outer,inner)==none)
  moved=opt.take(&outer) else trap()
  assert(outer==none&&moved==none)
+ _tagged_exchange()
+ for count in _closed: assert(count==2)
 
 out_of_bounds() uses alloc state panic:
  v=vec.with_cap<_Zero>(2)
  v.push(_Zero{})
  _=v.replace(1,_Zero{})
+
+// Each variant has a different payload layout and a different structural drop path.
+enum _Choice:
+ Empty
+ Item(_Owner)
+ Rows(vec.Vec<_Owner>)
+
+_choice_item(c const *_Choice,id byte,text str) uses panic:
+ match c:
+  .Item(v): _check(&v,id,text)
+  _: assert(false)
+
+_choice_rows(c const *_Choice,first,second byte) uses panic:
+ match c:
+  .Rows(v):
+   assert(v.len==2)
+   _check(&v[0],first,"left")
+   _check(&v[1],second,"right")
+  _: assert(false)
+
+_rows(first,second byte) _Choice uses alloc:
+ v=vec.with_cap<_Owner>(2)
+ v.push(_owner(first,"left"))
+ v.push(_owner(second,"right"))
+ .Rows(v)
+
+_tagged_exchange() uses alloc state panic:
+ a=_Choice.Item(_owner(0,"old"));b=_rows(1,2)
+ mem.swap(&a,&b)
+ _choice_rows(&a,1,2);_choice_item(&b,0,"old")
+ old=mem.replace(&a,_Choice.Empty)
+ parent=vec.with_cap<_Choice>(1)
+ parent.push(old)
+ taken=parent.replace(0,b)
+ _choice_rows(&taken,1,2);_choice_item(&parent[0],0,"old")
+ slot ?_Choice=.Item(_owner(3,"first"))
+ prior=opt.replace(&slot,_rows(4,5)) else trap()
+ _choice_item(&prior,3,"first")
+ present=opt.as_ref(&slot) else trap()
+ _choice_rows(present,4,5)
+ current=opt.take(&slot) else trap()
+ _choice_rows(&current,4,5)
+ assert(slot==none&&opt.take(&slot)==none)
+ assert(opt.replace(&slot,_Choice.Item(_owner(6,"last")))==none)
+ for count in _closed: assert(count==1)
