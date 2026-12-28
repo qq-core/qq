@@ -22,7 +22,7 @@ Tested on Linux with Zed 1.33.0, Tree-sitter 0.27.3, wit-bindgen 0.64.1 and WASI
 
 ## Install
 
-Quit Zed. Copy the built `editors/zed/dist/qq` directory into Zed's installed extensions directory.
+Quit Zed. If there's already a `qq` folder at the path below, move it out of `installed`. Copy the built `editors/zed/dist/qq` folder into `installed`.
 
 | System | Default destination for the bundle |
 | --- | --- |
