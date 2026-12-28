@@ -278,9 +278,23 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
         && (cs.close_p | cs.close_borrow | cs.reset_p | cs.invoke_p) == 0
         && callee.is_some_and(|f| sum.close_paths.get(f as usize).is_some_and(Vec::is_empty))
         && super::super::summary::call_store_edges(c, sum, op.origin_expr).is_empty();
+    let inline_write = |st: &mut State, i, pi: usize, expr| {
+        let slot = sum.slot_facts(cs, pi + 1);
+        if !slot.mut_p || slot.close_p { return false; }
+        let paths = sum.call_field_writes(c, op.origin_expr, (pi + 1) as u32);
+        if paths.paths().is_empty() || arena_ty(c, c.ty_of(expr))
+            || !parameter::precise(c, cfg, st, arg_place(i), expr) { return false; }
+        let key = place_key(cfg, arg_place(i));
+        if !parameter::mutate_inline(st, key, paths.paths(), op.span, shared && swap, expr_key(c, cfg, expr, 0)) {
+            return false;
+        }
+        st.kill_splits(key);
+        true
+    };
     let argument_effects = |st: &mut State, out: &mut Vec<Diag>| {
         if (cs.mut_p | cs.scalar_mut | cs.close_p) & !1 == 0 { return; }
         for (i, arg) in args.clone().enumerate().take(op.target as usize) {
+            if inline_write(st, i, arg.param.unwrap_or(i), arg.expr) { continue; }
             let pi = arg.param.unwrap_or(i);
             let slot = sum.slot_facts(cs, pi + 1);
             if slot.close_p && callee.is_some() && matches!(c.types.get(c.ty_of(arg.expr)), Ty::Ptr { .. } | Ty::Iface(_))

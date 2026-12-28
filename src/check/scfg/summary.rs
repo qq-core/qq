@@ -7,6 +7,7 @@ use crate::types::{Effects, FnId, Ty, TyId};
 
 mod erased;
 mod stable_records;
+pub(super) mod field_writes;
 pub(super) use erased::{DIAG_ERASED_CLEANUP, DIAG_ERASED_INVOKE, erased_findings, selected_erased_findings};
 
 #[path = "summary_slots.rs"] mod slots;
@@ -77,6 +78,7 @@ pub(super) struct CaptureWrite { pub slot: u32, pub expr: u32, pub flags: u16, p
 pub(crate) struct Summary {
     pub(super) scalar_projections: scalar_projection::ScalarProjections,
     pub(super) slots: SlotTable,
+    pub(super) field_writes: field_writes::FieldWriteTable,
     externs: Vec<FnSummary>,
     pub(super) return_globals: Vec<Vec<super::solve::ReturnGlobal>>,
     pub converged: bool,
@@ -311,6 +313,7 @@ pub(crate) fn build_summaries(c: &Checked, _sm: &SourceMap, facts: &super::Facts
 fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Facts, budget: usize) -> Summary {
     let mut sum = Summary {
         scalar_projections: scalar_projection::ScalarProjections::default(),
+        field_writes: field_writes::FieldWriteTable::default(),
         slots: SlotTable::default(), externs: Vec::new(), return_globals: Vec::new(), converged: false,
         open_world: c.library_mode || !c.fns.iter().any(|f|
             f.module == 0 && !f.is_test && f.recv.is_none() && f.recv_enum.is_none() && f.name == "main"),
@@ -355,7 +358,7 @@ fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Fa
     bodies.sort_by_key(|(f, ..)| f.0);
     let mut has_calls = vec![false; c.fns.len()];
     for round in 0..budget {
-        let changes = sum.slots.changes;
+        let changes = (sum.slots.changes, sum.field_writes.changes);
         let mut changed = false;
         let reverse = round % 2 == 1;
         let len = bodies.len();
@@ -390,10 +393,15 @@ fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Fa
         sum.stores.sort_by_key(|e| e.fid);
         sum.indexed_stores = sum.stores.len();
         changed |= update_indirect(c, &mut sum, &impls, &targets);
-        if !changed && sum.slots.changes == changes { sum.converged = true; break; }
+        if !changed && (sum.slots.changes, sum.field_writes.changes) == changes { sum.converged = true; break; }
     }
     sum.intra_edges.sort_by_key(|e| e.fid);
-    if !sum.converged { widen_summaries(&mut sum); sum.close_paths.clear(); sum.capture_writes.clear(); }
+    if !sum.converged {
+        widen_summaries(&mut sum);
+        sum.close_paths.clear();
+        sum.capture_writes.clear();
+        sum.field_writes = field_writes::FieldWriteTable::default();
+    }
     else if !facts.const_validation {
         collect_read_records(c, &mut sum, &targets[1]);
         if !sum.open_world {

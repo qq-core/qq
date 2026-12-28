@@ -1,0 +1,120 @@
+/// May-write paths relative to the inline storage of an explicit pointer parameter.
+import ast.*;import tys.*;import scfg_ir.*;import std/vec
+import scfg_slots.*;import scfg_sum_util.*;import scfg_sum_path.*;import scfg_sum_stability
+
+pkg struct FieldWrites:
+ paths uint[8]
+ len uint
+
+FieldWrites.push(path uint) bool:
+ for i..len: if paths[i]==path: return true
+ if len==paths.len||path==0||(path & (1<<52))!=0: return false
+ paths[len]=path;len++;true
+
+struct FieldWriteRow:
+ slot,next uint
+ writes FieldWrites
+
+pkg struct FieldWriteTable:
+ heads Vec<uint>
+ rows Vec<FieldWriteRow>
+
+pkg FieldWriteTable.close() uses alloc {heads.close();rows.close()}
+
+_row(t const *FieldWriteTable,fid,slot uint) uint:
+ i=t.heads[fid]
+ while i!=0:
+  if t.rows[i-1].slot==slot: break
+  i=t.rows[i-1].next
+ i
+
+pkg FieldWriteTable.clear() {rows.clear();heads.clear()}
+
+_record(t *FieldWriteTable,fid,slot,i uint,paths FieldWrites) bool uses alloc:
+ if i==0:
+  t.rows.push(FieldWriteRow{=slot next=t.heads[fid] writes=paths})
+  t.heads[fid]=t.rows.len
+  return true
+ old=t.rows[i-1].writes
+ if old.len==0: return false
+ joined=old
+ if paths.len==0: joined=FieldWrites{}
+ else:
+  for p..paths.len:
+   if !joined.push(paths.paths[p]) {joined=FieldWrites{};break}
+ if joined.len==old.len: return false
+ t.rows[i-1].writes=joined
+ true
+
+pkg call_field_writes(sm *Sema,sum const *ScfgSum,call,slot uint) FieldWrites:
+ if call>=sm.ctx.exprs.len||sm.ctx.exprs[call].kind!=EK_CALL: return FieldWrites{}
+ ce=sm.ctx.exprs[call].a
+ if ce>=sm.einfo.len||sm.einfo[ce].rk!=RK_FN: return FieldWrites{}
+ fid=sm.einfo[ce].r1
+ if fid>=sum.field_writes.heads.len: return FieldWrites{}
+ cs=sum.fns[fid]
+ if cs.has_defer||cs.has_cleanup_or_dispatch||(cs.close_p|cs.close_borrow|cs.reset_p|cs.invoke_p|cs.glob_p|cs.glob_mut)!=0||slot_facts(sum,cs,slot).scalar_mut:
+  return FieldWrites{}
+ i=_row(&sum.field_writes,fid,slot)
+ if i==0: FieldWrites{} else: sum.field_writes.rows[i-1].writes
+
+_param_type(sm *Sema,fid,slot uint) uint:
+ f=sm.fns[fid]
+ if slot==0||slot>f.par_n: return NO
+ ty=sm.fparams[f.par_s+slot-1].ty
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR||sm.tys[ty].flag: return NO
+ inner=sm.tys[ty].a
+ if inner<sm.tys.len&&sm.tys[inner].kind==K_STRUCT: ty else: NO
+
+_incoming(sm *Sema,eid,slot,ty uint) bool:
+ eid<sm.einfo.len&&sm.ctx.exprs[eid].kind==EK_IDENT&&sm.einfo[eid].rk==RK_LOCAL&&sm.einfo[eid].r1==slot-1&&sm.einfo[eid].ty==ty
+
+_inline_path(sm *Sema,eid,slot,ty uint) ?uint:
+ fields uint[16];n=0;cur=eid
+ for _..fields.len:
+  if cur>=sm.einfo.len: return none
+  ex=sm.ctx.exprs[cur];ei=sm.einfo[cur];root=ex.a
+  if ex.kind==EK_FIELD:
+   if ei.rk!=RK_FIELD||ex.a>=sm.einfo.len: return none
+   bt=sm.einfo[ex.a].ty
+   if bt>=sm.tys.len: return none
+   fields[n]=ei.r2;n++
+   if sm.tys[bt].kind==K_STRUCT&&sm.tys[bt].a==ei.r1 {cur=ex.a;continue}
+   if bt!=ty||sm.tys[sm.tys[bt].a].a!=ei.r1: return none
+  elif ex.kind!=EK_DEREF: return none
+  if !_incoming(sm,root,slot,ty): return none
+  path=0
+  while n>0 {n--;path=compose_field_key(path,fields[n])}
+  return if (path & (1<<52))==0: path else: none
+ none
+
+_paths(sm *Sema,expr,slot,ty uint,store bool,callee FieldWrites) FieldWrites:
+ out=FieldWrites{}
+ if expr>=sm.einfo.len: return out
+ if store:
+  ft=sm.einfo[expr].ty
+  if ft==T_ERR||ft>=sm.tys.len||is_move_ty(sm,ft)||is_owns_ty(sm,ft)||is_view_ty(sm,ft): return out
+  path=_inline_path(sm,expr,slot,ty) else return out
+  _=out.push(path)
+ elif callee.len!=0:
+  ex=sm.ctx.exprs[expr];prefix=0
+  if ex.kind==EK_ADDROF: prefix=_inline_path(sm,ex.a,slot,ty) else return out
+  elif !_incoming(sm,expr,slot,ty): return out
+  for p..callee.len:
+   if !out.push(project_write(prefix,callee.paths[p])): return FieldWrites{}
+ out
+
+pkg record(w *SumWalk,m SumMask,expr uint,store bool,call,callee_slot uint) uses alloc:
+ if ((m.b|m.a) & ~1)==0||w.const_validation: return
+ f=w.sm.fns[w.fid]
+ if f.has_trust||f.has_arena_trust: return
+ callee=call_field_writes(w.sm,w.sum,call,callee_slot)
+ it=slot_iter(m.b,m.a,m.high)
+ while origin=it.next(&w.origins):
+  ty=_param_type(w.sm,w.fid,origin.slot)
+  if ty==NO: continue
+  i=_row(&w.sum.field_writes,w.fid,origin.slot)
+  if i!=0&&w.sum.field_writes.rows[i-1].writes.len==0: continue
+  paths=if origin.flags==SLOT_BORROW: _paths(w.sm,expr,origin.slot,ty,store,callee) else: FieldWrites{}
+  if paths.len!=0&&i==0&&!scfg_sum_stability.stable_binding(w.sm,w.fid,origin.slot): paths=FieldWrites{}
+  if _record(&w.sum.field_writes,w.fid,origin.slot,i,paths): w.changed=true

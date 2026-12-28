@@ -64,8 +64,9 @@ _capture_write(w *SumWalk, write ScfgCaptureWrite) uses alloc:
  w.sum.capture_writes[w.fid].push(write)
  w.changed=true
 
-pkg mark_effect(w *SumWalk, m SumMask, flags uint, expr uint=NO, store bool=false) uses alloc:
+pkg mark_effect(w *SumWalk,m SumMask,flags uint,expr uint=NO,store bool=false,call uint=NO,slot uint=0) uses alloc:
  bits=m.b | m.a
+ if (flags & SLOT_MUTATE)!=0: record_field_writes(w,m,expr,store&&flags==SLOT_MUTATE,call,slot)
  if (flags & (SLOT_MUTATE | SLOT_SCALAR | SLOT_CLOSE | SLOT_RESET))!=0:
   base=w.sm.fns[w.fid].par_n+1
   moved=(bits & 1)!=0 && owned.is_invoke(w.sm,w.fid)

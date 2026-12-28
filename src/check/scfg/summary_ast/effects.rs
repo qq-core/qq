@@ -1,5 +1,6 @@
 //! Record call effects and construct parameter and arena loan masks.
 use super::*;
+use super::parameter::field_writes::Write;
 use super::super::{ir, summary::CaptureWrite};
 
 impl Walk<'_> {
@@ -11,6 +12,16 @@ impl Walk<'_> {
     pub(super) fn mark(&mut self, m: Mask, flags: u16) { self.mark_at(m, flags, None, false); }
 
     pub(super) fn mark_at(&mut self, m: Mask, flags: u16, expr: Option<ExprId>, store: bool) {
+        let write = if store && flags == MUTATE { Write::Store } else { Write::Unknown };
+        self.mark_with_write(m, flags, expr, store, write);
+    }
+
+    pub(super) fn mark_call_mutation(&mut self, m: Mask, expr: ExprId, call: ExprId, slot: usize) {
+        self.mark_with_write(m, MUTATE, Some(expr), false, Write::Call(call, slot as u32));
+    }
+
+    fn mark_with_write(&mut self, m: Mask, flags: u16, expr: Option<ExprId>, store: bool, write: Write) {
+        if flags & MUTATE != 0 { self.record_field_writes(m, expr, write); }
         let bits = m.0 | m.1;
         let base = self.sig.params.len() + 1;
         if flags & (MUTATE | SCALAR | CLOSE | RESET) != 0 {

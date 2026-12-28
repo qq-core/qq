@@ -338,6 +338,34 @@ pkg param_mutated(cfg const *Scfg, st *ScfgState, src_pid, fields uint, sp ScfgS
  use sdeps=vec.new<ScfgDep>(); collect_source_deps(&st.deps, key, &sdeps)
  use phys=vec.new<ScfgDep>()
  for i..sdeps.len { if dep_physical(sdeps[i]): phys.push(sdeps[i]) }
+ _expire_projected_aliases(st,&phys,key,sp,shared,active)
+ for fi..63:
+  if (fields & (1<<fi))==0: continue
+  if key_root_kind(key)!=SC_ROOT_TEMP: st.invalidate_deps_on(compose_field_key(key,fi),sp,false)
+  for di..phys.len: st.invalidate_deps_on_except(compose_field_key(phys[di].target,fi),key,sp,false)
+
+pkg mutate_inline(st *ScfgState,key uint,paths const []uint,sp ScfgSpan,shared bool,active uint) bool uses alloc:
+ if paths.len==0||st.saturated: return false
+ use sdeps=vec.new<ScfgDep>();collect_source_deps(&st.deps,key,&sdeps)
+ use phys=vec.new<ScfgDep>()
+ for d in sdeps:
+  if !dep_physical(d): continue
+  // Indexed storage has no complete field key.
+  if d.storage_place!=0: return false
+  phys.push(d)
+ local=key_root_kind(key)!=SC_ROOT_TEMP
+ // Check every projection before changing the state.
+ for p in paths:
+  if local&&(project_write(key,p) & (1<<52))!=0: return false
+  for d in phys:
+   if (project_write(d.target,p) & (1<<52))!=0: return false
+ _expire_projected_aliases(st,&phys,key,sp,shared,active)
+ for p in paths:
+  if local: st.invalidate_deps_on(project_write(key,p),sp,false)
+  for d in phys: st.invalidate_deps_on_except(project_write(d.target,p),key,sp,false)
+ true
+
+_expire_projected_aliases(st *ScfgState,phys const *Vec<ScfgDep>,key uint,sp ScfgSpan,shared bool,active uint) uses alloc:
  aro=key_root_only(active)
  for di..phys.len:
   d=phys[di]
@@ -349,10 +377,6 @@ pkg param_mutated(cfg const *Scfg, st *ScfgState, src_pid, fields uint, sp ScfgS
      if al.gen==0: st.deps[ai].gen=st.current_op+1
      hit=true
    if hit: st.record_inval(key_root_only(d.target), sp)
- for fi..63:
-  if (fields & (1<<fi))==0: continue
-  if key_root_kind(key)!=SC_ROOT_TEMP: st.invalidate_deps_on(compose_field_key(key, fi), sp, false)
-  for di..phys.len: st.invalidate_deps_on_except(compose_field_key(phys[di].target, fi), key, sp, false)
 
 pkg local_vector_storage(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, expr uint) bool:
  if expr==NO || expr>=sm.ctx.exprs.len || key_root_kind(root_key(cfg, op.place))!=SC_ROOT_LOCAL: return false

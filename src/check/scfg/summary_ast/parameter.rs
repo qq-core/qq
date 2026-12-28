@@ -1,6 +1,8 @@
 //! Field precision for the first explicit pointer parameter.
 use super::*;
 
+#[path = "field_writes.rs"] pub(super) mod field_writes;
+
 impl Walk<'_> {
     // A descriptor address may be cast back after integer arithmetic.
     // Scalar bindings still discard the payload.

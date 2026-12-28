@@ -366,7 +366,7 @@ impl Walk<'_> {
             if effect.invoke_p { self.mark(m, super::INVOKE); self.nested(m.6); }
             if effect.reset_p { self.mark_at(m, RESET, Some(a.expr), false); }
             if effect.mut_p {
-                self.mark_at(m, MUTATE, Some(a.expr), false);
+                self.mark_call_mutation(m, a.expr, id, slot);
                 self.cur.glob_mut |= global;
                 if (m.0 | m.1) & 1 != 0 { self.mark_self_mut(a.expr); }
                 if (m.0 | m.1) & 2 != 0 {

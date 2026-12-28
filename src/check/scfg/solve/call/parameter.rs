@@ -276,6 +276,36 @@ pub(super) fn returned(cfg: &Scfg, st: &mut State, dst: u64, src: u32, fields: u
 pub(super) fn mutated(cfg: &Scfg, st: &mut State, src: u32, fields: u64, span: ScfgSpan, shared: bool, active: u64) {
     let key = place_key(cfg, src);
     let deps: Vec<_> = st.source_deps(key).copied().filter(|d| d.physical()).collect();
+    expire_projected_aliases(st, &deps, key, active, span, shared);
+    for i in 0..63 {
+        if fields & (1 << i) == 0 { continue; }
+        if root_kind(key) != SC_ROOT_TEMP { st.inval(compose_field(key, i), span, false); }
+        for d in &deps { st.inval_except(compose_field(d.target, i), key, span, false); }
+    }
+}
+
+pub(super) fn mutate_inline(st: &mut State, key: u64, paths: &[u64], span: ScfgSpan, shared: bool, active: u64) -> bool {
+    use super::super::super::summary::field_writes::project_write;
+    if paths.is_empty() || st.saturated { return false; }
+    let mut deps = Vec::new();
+    for d in st.source_deps(key).copied().filter(|d| d.physical()) {
+        // Indexed storage has no complete field key.
+        if d.storage.is_some() { return false; }
+        deps.push(d);
+    }
+    let local = root_kind(key) != SC_ROOT_TEMP;
+    let bases = deps.iter().map(|d| d.target).chain(local.then_some(key));
+    // Reject the entire refinement if a caller-side projection cannot be represented.
+    if bases.clone().any(|base| paths.iter().any(|&p| project_write(base, p) & (1 << 52) != 0)) { return false; }
+    expire_projected_aliases(st, &deps, key, active, span, shared);
+    for &p in paths {
+        if local { st.inval(project_write(key, p), span, false); }
+        for d in &deps { st.inval_except(project_write(d.target, p), key, span, false); }
+    }
+    true
+}
+
+fn expire_projected_aliases(st: &mut State, deps: &[Dep], key: u64, active: u64, span: ScfgSpan, shared: bool) {
     // A projected address can compete with aliases of the same field.
     // A root pointer still identifies its record after a field write.
     for d in deps.iter().filter(|d| !shared && d.address && field_tag(d.target) != 0) {
@@ -288,11 +318,6 @@ pub(super) fn mutated(cfg: &Scfg, st: &mut State, src: u32, fields: u64, span: S
             }
         }
         if hit { let _ = add_event(&mut st.inval, root_only(d.target), span); }
-    }
-    for i in 0..63 {
-        if fields & (1 << i) == 0 { continue; }
-        if root_kind(key) != SC_ROOT_TEMP { st.inval(compose_field(key, i), span, false); }
-        for d in &deps { st.inval_except(compose_field(d.target, i), key, span, false); }
     }
 }
 

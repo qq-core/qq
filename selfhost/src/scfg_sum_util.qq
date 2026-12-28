@@ -2,7 +2,8 @@
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*
 import safety_flags;import safety_util;import safety_arena;import closure;import scfg_indirect
 import std/vec;import std/str;import scfg_slots.*;import scfg_scalar_projection.*
-import scfg_sum_open
+import scfg_sum_open;import scfg_sum_field_writes: FieldWriteTable
+import scfg_sum_field_writes;import scfg_sum_path: SumWalk,SumMask
 
 MAX_STORE_PATH = 0x0fffffff
 
@@ -49,6 +50,7 @@ struct ScfgIntraEdge:
 struct ScfgSum:
  scalar_projections ScalarProjections
  slots SlotTable
+ field_writes FieldWriteTable
  fns,extern_sums Vec<ScfgFnSum>
  iface_sums Vec<ScfgFnSum>
  iface_has Vec<byte>
@@ -74,6 +76,7 @@ ScfgSum.close() uses alloc:
  invoke_args.close(); close_paths.close(); capture_writes.close(); return_closures.close()
  store_s.close(); store_n.close(); intra_edges.close(); fnptr_tys.close(); fnptr_sums.close(); fnptr_stores.close()
  scalar_projections.close();read_records.close();stable_records.close()
+ field_writes.close()
 
 pkg slot_must_close(sum const *ScfgSum, fid,slot uint) bool:
  if slot<63: (sum.fns[fid].must_close & (1<<slot))!=0 else: sum.slots.must_close(sum.fns[fid].wide, slot)
@@ -118,6 +121,14 @@ pkg compose_path(prefix, suffix uint) uint:
   if nxt>MAX_STORE_PATH: return NO
   tag=nxt
  tag
+
+pkg project_write(base,path uint) uint:
+ tag=key_field_tag(path)
+ if key_field_tag(base)==0||tag==0: return base|path
+ compose_field_key(project_write(base,parent_tag(tag)<<24),last_field(tag))
+
+pkg record_field_writes(w *SumWalk,m SumMask,expr uint,store bool,call,slot uint) uses alloc:
+ scfg_sum_field_writes.record(w,m,expr,store,call,slot)
 
 SC_VEC_FROM=1;SC_VEC_FILLED=2;SC_VEC_SLICE=3;SC_VEC_ITEM=4;SC_VEC_CLEAR=5;SC_VEC_EXTEND=6;SC_VEC_FRESH=7;SC_VEC_PUSH=8
 

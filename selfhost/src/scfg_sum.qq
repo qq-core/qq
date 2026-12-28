@@ -232,7 +232,7 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
   if effect.invoke_p { mark_effect(w, m, SLOT_INVOKE); _=scfg_nested.invoke(w,m.lambdas) }
   if effect.reset_p: mark_effect(w, m, SLOT_RESET, av)
   if effect.mut_p:
-   mark_effect(w, m, SLOT_MUTATE, av); w.cur.glob_mut|=g
+   mark_effect(w,m,SLOT_MUTATE,av,false,eid,slot);w.cur.glob_mut|=g
    if (au&1)!=0: mark_self_mut(w, av)
    if (au&2)!=0:
     if pi==0&&is_param0_ident(w,av)&&(cs.mut_p0_fmask!=0||cs.mut_p0_wide_vec!=0):
@@ -321,6 +321,7 @@ build_summaries(sm *Sema, const_validation bool=false) ScfgSum uses alloc mem:
  nf=sm.fns.len; nim=sm.imethods.len
  closed_entry=sm.main_fn<sm.fns.len && sm.fns[sm.main_fn].module==0
  sum=ScfgSum{slots=SlotTable{rows=vec.new<Vec<u16>>()} fns=vec.with_cap<ScfgFnSum>(nf) extern_sums=vec.with_cap<ScfgFnSum>(sm.externs.len) iface_sums=vec.with_cap<ScfgFnSum>(nim) iface_has=vec.zeros<byte>(nim) iface_stores=vec.new<ScfgStoreEdge>() stores=vec.new<ScfgStoreEdge>() invoke_args=vec.new<Vec<ScfgInvokeArg>>() store_s=vec.zeros<uint>(nf) store_n=vec.zeros<uint>(nf) intra_edges=vec.new<ScfgIntraEdge>() fnptr_tys=vec.new<uint>() fnptr_sums=vec.new<ScfgFnSum>() fnptr_stores=vec.new<ScfgStoreEdge>() open_world=sm.library_mode || !closed_entry}
+ if !const_validation: sum.field_writes.heads=vec.zeros<uint>(nf)
  for _..nf { sum.invoke_args.push(vec.new<ScfgInvokeArg>()); sum.close_paths.push(vec.new<ScfgClosePath>()); sum.capture_writes.push(vec.new<ScfgCaptureWrite>()) }
  for fid..nf:
   f=sm.fns[fid]
@@ -427,6 +428,7 @@ build_summaries(sm *Sema, const_validation bool=false) ScfgSum uses alloc mem:
   for i..sum.fnptr_sums.len: sum.fnptr_sums[i]=scfg_top_sum()
   sum.stores.clear(); sum.iface_stores.clear(); sum.fnptr_stores.clear(); sum.intra_edges.clear()
   sum.invoke_args.clear(); sum.close_paths.clear(); sum.capture_writes.clear(); sum.return_closures.clear()
+  sum.field_writes.clear()
   rebuild_store_index(&sum, nf)
  elif !const_validation:
   scfg_indirect.collect_records(sm,&sum,&targets)
