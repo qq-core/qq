@@ -180,8 +180,9 @@ Watch.capture(ctx const *Ctx,files *Vec<str>,sp *pool.Pool) uses alloc mem io:
    md=nd
  for i..files.len: _add_dir(source_path.directory(sp,files[i],win))
  if project.found {_add_dir(project.src_dir);_add_dir(project.root)}
- trusted=load.find_trusted_std_dir(&wp)
- sdir=if trusted.len>0: trusted else: load.find_std_dir(&wp,project)
+ selected,origin=load.find_std_dirs(&wp,project)
+ sdir=selected
+ trusted=origin
  _add_dir(sdir)
  for i..ctx.files.len:
   _add_dir(if win: source_path.directory(sp,ctx.files[i].path,true) else: str.path_dir(ctx.files[i].path))
@@ -268,8 +269,9 @@ Watch.diff(
  else: mf=load.discover_manifest(sp,start,win,fresh=fresh)
  ok=dirs_same&&mf.err.len==0&&mf.root==project.root&&mf.src_dir==project.src_dir&&mf.text==project.text
  if ok&&mf.found: ok=_standalone(sp,_resolved(project.root))
- if ok&&load.find_trusted_std_dir(sp)!=trusted: ok=false
- if ok&&trusted.len==0&&load.find_std_dir(sp,mf)!=sdir: ok=false
+ if ok:
+  selected,origin=load.find_std_dirs(sp,mf)
+  ok=selected==sdir&&origin==trusted
  if ok&&!dirs_checked:
   ok=_watch_same(sp)
  if ok&&scoped: ok=same_origins(ctx,sp,source_path.windows(files))

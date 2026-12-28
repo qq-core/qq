@@ -6,12 +6,27 @@ import argparse
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess
 import tempfile
 
+if __package__:
+    from .query_client import stdio_process
+else:
+    from query_client import stdio_process
 
-def check(compiler: Path, work: Path, chosen: Path) -> list[str]:
+
+def compiler_settings(sdk):
+    settings = dict(os.environ, QQ_NO_CACHE="1")
+    if sdk is None:
+        settings.pop("QQ_STD", None)
+    else:
+        settings["QQ_STD"] = sdk
+    return settings
+
+
+def check(compiler: Path, work: Path, chosen: Path, installed: Path) -> list[str]:
     failures = []
     checked = 0
 
@@ -19,7 +34,7 @@ def check(compiler: Path, work: Path, chosen: Path) -> list[str]:
         nonlocal checked
         checked += 1
         p = subprocess.run(
-            [compiler, *args], cwd=work, env=dict(os.environ, QQ_STD=sdk, QQ_NO_CACHE="1"),
+            [compiler, *args], cwd=work, env=compiler_settings(sdk),
             capture_output=True, text=True, timeout=30,
         )
 
@@ -61,7 +76,80 @@ def check(compiler: Path, work: Path, chosen: Path) -> list[str]:
     finally:
         marker.unlink()
 
+    manifest = work / "qq.toml"
+    source = work / "probe.qq"
+    command = ("check", "--json", source.name)
+    manifest.write_text('std = "chosen"\n', encoding="utf-8")
+    try:
+        source.write_text('render(n uint) Buf uses alloc: f"{n:d}"\n', encoding="utf-8")
+        for sdk in (None, "missing-sdk"):
+            expect(sdk, command, 1, lambda p: "E108" in p.stdout and "buf_with_cap" in p.stdout)
+        expect(str(installed), command, 0, lambda p: json.loads(p.stdout)["ok"])
+        expect(None, ("std", "--json", "std/chosen_sdk"), 0,
+               lambda p: [m["name"] for m in json.loads(p.stdout)["modules"]] == ["chosen_sdk"])
+        source.write_text("import std/vec\nfirst(v vec.Vec<uint>) uint uses alloc: v[0]\n", encoding="utf-8")
+        expect(None, command, 1, lambda p: "E116" in p.stdout)
+        expect(str(installed), command, 0, lambda p: json.loads(p.stdout)["ok"])
+        marker.write_text('const _SDK_VERSION = "99.2.0"\n', encoding="utf-8")
+        try:
+            expect(None, command, 1, lambda p: "incompatible stdlib" in p.stdout + p.stderr)
+        finally:
+            marker.unlink()
+        manifest.write_text('std = "missing-sdk"\n', encoding="utf-8")
+        expect(None, command, 0, lambda p: json.loads(p.stdout)["ok"])
+        local_sdk = work / "std"
+        local_sdk.mkdir()
+        try:
+            shutil.copy2(chosen / "chosen_sdk.qq", local_sdk)
+            manifest.write_text('name = "probe"\n', encoding="utf-8")
+            expect(None, ("std", "--json", "std/default_sdk"), 0,
+                   lambda p: [m["name"] for m in json.loads(p.stdout)["modules"]] == ["default_sdk"])
+        finally:
+            shutil.rmtree(local_sdk)
+    finally:
+        manifest.unlink()
+
     print(f"{compiler.name} configured SDK paths: {checked - len(failures)}/{checked} passed")
+    return failures
+
+
+def check_watch(compiler, work):
+    source = work / "probe.qq"
+    source.write_text("import std/default_sdk\nvalue() uint: default_sdk.sdk_value()\n", encoding="utf-8")
+    manifest = work / "qq.toml"
+    (work / "src").mkdir()
+    # Only the nested SDK changes after the watcher captures the project directories.
+    sdk_parent = work / "later"
+    sdk_parent.mkdir()
+    later = sdk_parent / "sdk"
+    argv = [compiler, "serve", source.name]
+    settings = compiler_settings(None)
+    failures = []
+
+    with stdio_process(argv, cwd=work, env=settings) as proc:
+        def expect(label, ok):
+            proc.stdin.write(b"c\n")
+            proc.stdin.flush()
+            if not select.select([proc.stdout], [], [], 15)[0]:
+                raise RuntimeError(f"SDK watch timed out after {label}")
+            reply = json.loads(proc.stdout.readline())
+            cold = subprocess.run(argv, cwd=work, env=settings, input=b"c\n",
+                                  capture_output=True, check=True, timeout=15)
+            if cold.stderr or reply != json.loads(cold.stdout) or reply["ok"] != ok:
+                failures.append(f"SDK watch after {label}: {reply!r}, fresh={cold.stdout!r}")
+
+        expect("startup", True)
+        manifest.write_text('std = "chosen"\n', encoding="utf-8")
+        expect("manifest creation", False)
+        manifest.write_text('std = "later/sdk"\n', encoding="utf-8")
+        expect("missing SDK selection", True)
+        later.mkdir()
+        expect("SDK directory creation", False)
+        later.rmdir()
+        expect("SDK directory removal", True)
+        manifest.unlink()
+        expect("manifest removal", True)
+    print(f"qq configured SDK watch: {6 - len(failures)}/6 passed")
     return failures
 
 
@@ -94,13 +182,16 @@ def main():
         (work / "selected-link").symlink_to("chosen", target_is_directory=True)
 
         install = root / "install"
-        shutil.copy2(args.std / "math.qq", install / "std" / "math.qq")
+        shutil.copytree(args.std, install / "std", symlinks=True, dirs_exist_ok=True)
+        (chosen / "str.qq").write_text("struct Buf: len uint\n", encoding="utf-8")
+        (chosen / "vec.qq").write_text("struct Vec<T>: ptr *T, len uint\n", encoding="utf-8")
         failures = []
         for src, dest in ((args.qq, install / "bin" / "qq"),
                           (args.qqc, install / "target" / "release" / "qqc")):
             dest.parent.mkdir(parents=True)
             shutil.copy2(src, dest)
-            failures += check(dest, work, chosen)
+            failures += check(dest, work, chosen, install / "std")
+        failures += check_watch(install / "bin" / "qq", work)
 
     if failures:
         raise SystemExit("\n".join(failures))

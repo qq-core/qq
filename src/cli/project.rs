@@ -302,19 +302,40 @@ fn find_trusted_std_dir_from(exe: &Path) -> Option<PathBuf> {
     None
 }
 
-pub fn find_trusted_std_dir() -> Option<PathBuf> {
-    if let Ok(p) = env::var("QQ_STD") {
-        let pb = PathBuf::from(p);
-        if pb.is_dir() { return Some(pb); }
-    }
+fn env_std_dir() -> Option<PathBuf> {
+    let path = PathBuf::from(env::var("QQ_STD").ok()?);
+    path.is_dir().then_some(path)
+}
+
+fn installed_std_dir() -> Option<PathBuf> {
     env::current_exe().ok().and_then(|exe| find_trusted_std_dir_from(&exe))
 }
 
-pub fn find_std_dir(manifest: Option<&Manifest>) -> Option<PathBuf> {
-    if let Some(t) = find_trusted_std_dir() { return Some(t); }
-    if let Some(m) = manifest {
-        if let Some(ref s) = m.std_dir && s.is_dir() { return Some(s.clone()); }
-        if let Some(local) = safe_manifest_path(&m.root, "std") && local.is_dir() { return Some(local); }
+pub(super) fn find_trusted_std_dir() -> Option<PathBuf> {
+    env_std_dir().or_else(installed_std_dir)
+}
+
+pub(super) struct StdDirs {
+    pub source: Option<PathBuf>,
+    pub trusted: Option<PathBuf>,
+}
+
+pub(super) fn find_std_dirs(manifest: Option<&Manifest>, override_dir: Option<&Path>) -> StdDirs {
+    if let Some(dir) = override_dir.map(Path::to_path_buf).or_else(env_std_dir) {
+        return StdDirs { source: Some(dir.clone()), trusted: Some(dir) };
+    }
+    // A manifest can select sources without granting them trusted SDK status.
+    let trusted = installed_std_dir();
+    let source = manifest.and_then(|m| m.std_dir.as_ref()).filter(|dir| dir.is_dir()).cloned()
+        .or_else(|| trusted.clone()).or_else(|| local_std_dir(manifest));
+    StdDirs { source, trusted }
+}
+
+fn local_std_dir(manifest: Option<&Manifest>) -> Option<PathBuf> {
+    if let Some(m) = manifest
+        && let Some(local) = safe_manifest_path(&m.root, "std") && local.is_dir()
+    {
+        return Some(local);
     }
     if let Ok(cwd) = env::current_dir()
         && let Some(local) = safe_manifest_path(&cwd, "std")

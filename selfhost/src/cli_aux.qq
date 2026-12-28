@@ -58,10 +58,8 @@ resolve_entry(sp *Pool) str uses io alloc mem:
  ent
 
 find_cli_std_dir(sp *Pool) str uses io alloc mem:
- td = load.find_trusted_std_dir(sp)
- if td.len > 0: return td
  mf = load.discover_manifest(sp, ".")
- if mf.err.len>0: return ""
+ if mf.err.len>0: return load.find_trusted_std_dir(sp)
  load.find_std_dir(sp, mf)
 
 resolve_cli_file(sp *Pool, arg str) str uses io alloc mem:

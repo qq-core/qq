@@ -47,7 +47,7 @@ discover_manifest(sp *Pool, start str, win bool=false, stop str="", fresh ?const
   if k == fs.PK_LINK: return Manifest{err=join2(sp,"qqc: symlinked manifest rejected: ", cand)}
   if k == fs.PK_FILE:
    read_err = ""
-   rc=_canon(sp,dir,dc)
+   rc=load_dirs.canon(sp,dir,dc)
    if rc.len==0: return Manifest{err=join2(sp,"qqc: cannot resolve ",dir)}
    text=pkg_manifest.read_text(sp,if rc==dir: cand else: join_raw(sp,rc,"qq.toml"),&read_err)
    if read_err.len > 0:
@@ -57,7 +57,7 @@ discover_manifest(sp *Pool, start str, win bool=false, stop str="", fresh ?const
    if m.found || m.err.len>0: return m
   // Walk past the working directory only after checking relative names as written.
   if dir in ".",".." || str.ends_with(dir,"/..") || (win && dir.len==3 && source_path.has_drive(dir) && dir[2]=='.'):
-   dir = _canon(sp,dir,dc)
+   dir=load_dirs.canon(sp,dir,dc)
    if dir.len == 0: break
    win = source_path.volume(dir) != 0
   nd = source_path.parent(dir,win)
@@ -82,7 +82,7 @@ _check_mf_rel(sp *Pool, root str, rc str, key str, v str, err *str, dc ?*DirCach
   par = source_path.parent(chk_p,win)
   if par == chk_p: break
   chk_p = par; k = fs.path_kind(chk_p)
- c = _canon(sp,chk_p,dc)
+ c=load_dirs.canon(sp,chk_p,dc)
  if c.len == 0 || !path_within(c, rc) { *err=join3(sp,"qqc: qq.toml: ", key, " escapes project root"); return "" }
  jp
 _parse_manifest(sp *Pool,root,rc,text str,dc ?*DirCache) Manifest uses alloc mem io:
@@ -103,33 +103,26 @@ _parse_manifest(sp *Pool,root,rc,text str,dc ?*DirCache) Manifest uses alloc mem
  Manifest{=root found=true entry=ep src_dir=sd std_dir=stdd =text}
 
 find_trusted_std_dir(sp *Pool, dc ?*DirCache=none) str uses alloc mem io:
- if ep = os.env("QQ_STD"):
-  // An explicit QQ_STD may name a linked install. Keep local discovery and manifest rules separate.
-  kind = fs.path_kind(ep)
-  if kind in fs.PK_DIR, fs.PK_LINK:
-   path = if kind == fs.PK_DIR: source_path.standard_dir(sp,ep) else: ""
-   if path == ep: return path
-   dir = _canon(sp,ep,dc)
-   if dir.len > 0 && fs.is_dir(dir):
-    // Keep the normalized spelling only if it names the same regular directory.
-    return if path.len > 0 && fs.is_dir(path) && _canon(sp,path,dc) == dir: path else: dir
- if os.argc() > 0:
-  ec = source_path.resolve_exe(sp, os.argv(0))
-  if ec.len > 0:
-   ed = str.path_dir(ec); rels = ["../std", "../../std", "../../../std", "../share/qq/std"]
-   for r in rels:
-    // Let the filesystem resolve '..' without losing the drive or UNC root.
-    c = join_raw(sp, ed, r)
-    if fs.path_kind(c) == fs.PK_DIR && fs.path_kind(join_raw(sp, c, "math.qq")) == fs.PK_FILE { return _canon(sp,c,dc) }
- ""
+ td=load_dirs.env_sdk(sp,dc)
+ if td.len>0: td else: load_dirs.installed_sdk(sp,dc)
 
-find_std_dir(sp *Pool, mf Manifest, dc ?*DirCache=none) str uses alloc mem io:
- td = find_trusted_std_dir(sp,dc); if td.len > 0: return td
+// Return the selected SDK and the directory with compiler SDK privileges.
+find_std_dirs(sp *Pool,mf Manifest,dc ?*DirCache=none) (str,str) uses alloc mem io:
+ env_dir=load_dirs.env_sdk(sp,dc)
+ if env_dir.len>0: return (env_dir,env_dir)
+ installed=load_dirs.installed_sdk(sp,dc)
+ if mf.std_dir.len>0&&fs.is_dir(mf.std_dir): return (mf.std_dir,installed)
+ if installed.len>0: return (installed,installed)
  if mf.found:
-  if mf.std_dir.len > 0 && fs.is_dir(mf.std_dir): return mf.std_dir
-  lc = join_raw(sp, mf.root, "std"); if fs.path_kind(lc) == fs.PK_DIR: return lc
- if fs.path_kind("std") == fs.PK_DIR: return "std"
- if fs.path_kind("../std") == fs.PK_DIR: "../std" else: ""
+  local=join_raw(sp,mf.root,"std")
+  if fs.path_kind(local)==fs.PK_DIR: return (local,"")
+ if fs.path_kind("std")==fs.PK_DIR: return ("std","")
+ if fs.path_kind("../std")==fs.PK_DIR: ("../std","") else: ("","")
+
+find_std_dir(sp *Pool,mf Manifest,dc ?*DirCache=none) str uses alloc mem io:
+ selected,_=find_std_dirs(sp,mf,dc)
+ selected
+
 // --- Directory entry cache (`.qq` stems) ---
 
 _dc_new() DirCache: DirCache{idx=map.str_new() maps=vec.new<map.StrMap>() canons=vec.new<str>() canon_idx=map.str_new() canon_vals=vec.new<str>() dp=pool_new()}
@@ -142,9 +135,6 @@ DirCache.canon(sp *Pool,p str) str uses io alloc mem:
  c=pkg_cache.canon(&dp,p)
  if c.len>0: { canon_idx.set(dp.dup(p),canon_vals.len+1); canon_vals.push(c); return sp.dup(c) }
  ""
-
-_canon(sp *Pool,p str,dc ?*DirCache=none) str uses io alloc mem:
- if c=dc: c.canon(sp,p) else: pkg_cache.canon(sp,p)
 
 _pkg_has_lock(ps *PkgState) bool uses io alloc mem:
  if ps.probed: return ps.has_lock
@@ -171,7 +161,7 @@ _pkg_get(ps *PkgState, name str, check_unlocked,root_lookup bool, dc ?*DirCache=
  if li==NO && !check_unlocked: return NO
  if li!=NO && ps.resolved[li].src_dir.len>0: return li
  sd=pkg_load.resolve_dir(ps,name,li) else return NO
- sc=_canon(&ps.pp,sd,dc)
+ sc=load_dirs.canon(&ps.pp,sd,dc)
  if sc.len==0 { ps.err=join2(&ps.pp,"canonicalize:",sd); return NO }
  ps.resolved[li].src_dir=sd; ps.resolved[li].src_canon=sc
  li
@@ -342,8 +332,7 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
  fdir = if files.len > 0: source_path.directory(&lsp,files[0],win) else: "."
  mf = discover_manifest(&lsp,fdir,win,fresh=fresh,dc=&dc)
  if mf.err.len>0: return _load_failure(ctx,mf.err,probe)
- tstd = find_trusted_std_dir(&lsp,&dc)
- sdir = if tstd.len > 0: tstd else: find_std_dir(&lsp,mf,&dc)
+ sdir,tstd=find_std_dirs(&lsp,mf,&dc)
  if sdir.len>0:
   sdk_err=source_path.check_sdk_version(&lsp,sdir)
   if sdk_err.len>0: return _load_failure(ctx,sdk_err,probe)
@@ -417,10 +406,11 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
    ok=_load_failure(ctx,join2(&lsp,"qqc: cannot read ",np),probe)
    break
   mid=count; count++
-  trusted=!generated && cur.pkg_idx==NO && path_within(canon,tstd_c) && (slot==NO || (mid==0 && load_overlay.matches_disk(canon,src)))
-  fallback=!generated && cur.in_std && tstd.len==0
+  in_trusted_dir=cur.pkg_idx==NO&&path_within(canon,tstd_c)
+  trusted=!generated&&in_trusted_dir&&(slot==NO||(mid==0&&load_overlay.matches_disk(canon,src)))
+  fallback=!generated&&cur.in_std&&!in_trusted_dir
   replay=mid<plan.edges.len
-  sdk=source_path.sdk_name(&lsp,&cur,sdir_c,trusted || fallback)
+  sdk=source_path.sdk_name(&lsp,&cur,if trusted: tstd_c else: sdir_c,trusted||fallback)
   // Later modules still see the numbered name reserved above. Only lookup uses the prelude key.
   sdk_suffix=if suffix!=mid && trusted && (sdk in "std/str.qq","std/vec.qq"): suffix-1 else: 0
   if sdk_suffix!=0: mnm=sdk[..sdk.len-3]

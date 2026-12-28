@@ -2,7 +2,7 @@ use super::imports::{LabelPolicy, mod_name_of, mod_shadows_prelude};
 use crate::ast::{Arena, Module, Program};
 use crate::check::{self, CheckOpts, Checked};
 use crate::cli::pkg_lock::{Packages, Source};
-use crate::cli::project::{Manifest, find_std_dir, is_safe_rel_import, safe_join_file_cached, sdk_query_file};
+use crate::cli::project::{Manifest, find_std_dirs, is_safe_rel_import, safe_join_file_cached, sdk_query_file};
 use crate::interp::RunResult;
 use crate::lexer;
 use crate::mir::{self, MirProgram};
@@ -80,7 +80,7 @@ pub(super) fn query_inputs(mut files: Vec<PathBuf>, fix: bool) -> Result<(Vec<Pa
             || !fs::symlink_metadata(&*path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) { continue; }
         if sdk.is_none() {
             let mf = env::current_dir().ok().and_then(|p| Manifest::discover(&p).ok().flatten());
-            sdk = find_std_dir(mf.as_ref());
+            sdk = find_std_dirs(mf.as_ref(), None).source;
         }
         let Some(dir) = &sdk else { break };
         if !sub.ends_with(".qq") && let Some(p) = sdk_query_file(dir, &format!("{sub}.qq"))? {
@@ -168,8 +168,7 @@ fn load_inputs_with_labels(files: &[PathBuf], trusted_std: Option<&Path>, timing
         Err(e) => return Err(fail(sm, diags, format!("qq: {e}"), &queue)),
     };
     if include_dev && let Some(mf) = manifest.as_mut() { mf.activate_dev(); }
-    let trusted_dir = trusted_std.map(Path::to_path_buf).or_else(super::project::find_trusted_std_dir);
-    let std_dir = trusted_std.map(Path::to_path_buf).or_else(|| find_std_dir(manifest.as_ref()));
+    let super::project::StdDirs { source: std_dir, trusted: trusted_dir } = find_std_dirs(manifest.as_ref(), trusted_std);
     if let Some(ref s) = std_dir && let Err(msg) = super::project::check_sdk_version(s) {
         return Err(fail(sm, diags, msg, &queue));
     }
@@ -250,7 +249,7 @@ fn load_inputs_with_labels(files: &[PathBuf], trusted_std: Option<&Path>, timing
         let fid = sm.add(label, Some(path.clone()), src);
         sm.files[fid.0 as usize].in_sdk = in_sdk;
         sm.files[fid.0 as usize].locked_package = owner.is_some();
-        if in_sdk && trusted_dir.is_none() {
+        if in_sdk && !is_std {
             let missing = match prelude {
                 Some("std/vec") => Some("unknown generic type 'Vec'"),
                 Some("std/str") => Some("unknown type 'Buf'"),

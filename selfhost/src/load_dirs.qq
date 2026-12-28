@@ -38,3 +38,31 @@ pkg push(dirs *Vec<str>,d str) uses alloc:
 pkg contains(dirs const *Vec<str>,d str) bool:
  for x in *dirs {if x==d {return true}}
  false
+
+pkg canon(sp *Pool,p str,dc ?*load.DirCache) str uses io alloc mem:
+ if c=dc: c.canon(sp,p) else: pkg_cache.canon(sp,p)
+
+// These SDK sources are trusted independently of project selection.
+pkg env_sdk(sp *Pool,dc ?*load.DirCache) str uses io alloc mem:
+ if ep=os.env("QQ_STD"):
+  // An explicit QQ_STD may name a linked install. Keep local discovery and manifest rules separate.
+  kind=fs.path_kind(ep)
+  if kind in fs.PK_DIR,fs.PK_LINK:
+   path=if kind==fs.PK_DIR: source_path.standard_dir(sp,ep) else: ""
+   if path==ep: return path
+   dir=canon(sp,ep,dc)
+   if dir.len > 0&&fs.is_dir(dir):
+    // Keep the normalized spelling only if it names the same regular directory.
+    return if path.len > 0&&fs.is_dir(path)&&canon(sp,path,dc)==dir: path else: dir
+ ""
+
+pkg installed_sdk(sp *Pool,dc ?*load.DirCache) str uses io alloc mem:
+ if os.argc() > 0:
+  ec=source_path.resolve_exe(sp,os.argv(0))
+  if ec.len > 0:
+   ed=str.path_dir(ec);rels=["../std","../../std","../../../std","../share/qq/std"]
+   for r in rels:
+    // Let the filesystem resolve '..' without losing the drive or UNC root.
+    c=pkg_cache.join_raw(sp,ed,r)
+    if fs.path_kind(c)==fs.PK_DIR&&fs.path_kind(pkg_cache.join_raw(sp,c,"math.qq"))==fs.PK_FILE {return canon(sp,c,dc)}
+ ""
