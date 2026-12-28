@@ -3,7 +3,7 @@ pkg usage(error bool=false) uses io:
  write=if error: io.eprint else: io.print
  write("qq ")
  write(cli_aux.qq_version())
- write(help_commands.OVERVIEW)
+ help_pages.overview(write)
  write("pkg-audit [--json]\n")
  write("profile FILE.qq [--allocations] [--save PATH]\n")
 
@@ -20,7 +20,8 @@ pkg cmd_help(cmd str) int uses io:
   return 2
  if entry=help_commands.lookup(cmd):
   io.print(entry.prefix)
-  io.print(entry.text)
+  if body=entry.body: body()
+  else: io.print(entry.text)
   return 0
  io.eprint("qq help: unknown command '")
  io.eprint(cmd)

@@ -1,18 +1,13 @@
 /// Resolve only the selected row. Command aliases share a handler and help.
-import cli_aux.*;import cli_verify;import help_codegen
+import cli_aux.*
+import cli_verify
+import help_codegen
 
 /// A command with a shared usage constant supplies it as a prefix.
 pkg struct Entry:
  run fn(uint,uint) int
  text,prefix str
-
-pkg const OVERVIEW=r" <cmd> [flags] [files...]   qq help <cmd>
-c=check --compact | t=test --fail-only | d=test --diff --fail-only | bench | doctor
-s=sigs --no-deps --lines | m=map --summary | x=context --dense | v=verify --brief
-lint [--fix] | build | run | sym Name | refs Name | impact Name | ownership Name [--full] | guide std [mod...] | std [mod...] | find query...
-explain E### | fmt | view | doc | audit | safety | cost | init | serve | lsp | dap | refactor | update | version
-get | add | rm | sync | tidy | list | pkg-verify | cache | info | vendor | why
-"
+ body ?fn()
 
 _check(st,n uint) int: cmd_check(st,n,os.argv(1)=="c")
 _sigs(st,n uint) int: cmd_sigs(st,n,os.argv(1)=="s")
@@ -39,9 +34,8 @@ pkg requested(cmd str,start,end uint) bool uses io:
   i++
  false
 
-pkg lookup(cmd str) ?Entry:
- if cmd in "check","c": Entry{_check,
-  "usage: qq check [--fix [--dry-run|--atomic]] [--compact] [--json] [--dead [--export Name]...] [--library] [--freestanding] [--stack-limit N] [--warn-leaks] [--no-cache] [--timings] [files...]   c=--compact\nCheck types, effects and safety. With --dead, repeat --export Name to use the same roots as a Wasm build. --library applies open-world interface summaries. --no-cache skips reuse of clean checks. --fix --dry-run --json gives byte edits. --fix --atomic publishes after a clean recheck.\n  ex: qq check --compact --warn-leaks src/main.qq\n"}
+pkg lookup(cmd str) ?Entry uses io:
+ if cmd in "check","c": Entry{_check,body=help_pages.check}
  elif cmd in "test","t","d": Entry{main.cmd_test,
   r"usage: qq test [-t aarch64|aarch64-linux|x86_64-linux|riscv64-linux|x86_64-windows|native|wasm32|web|interp]
   [-L dir] [-l lib] [-k|--filter substr] [--affected Name] [--workspace] [--doc] [--fail-only] [--json]
@@ -66,8 +60,7 @@ It reports the first divergence and accepts standalone main() files.
 "}
  elif cmd=="build": Entry{main.cmd_compile,help_codegen.DEBUG,prefix=help_codegen.BUILD}
  elif cmd=="run": Entry{main.cmd_compile,help_codegen.DEBUG,prefix=help_codegen.RUN}
- elif cmd in "sigs","s": Entry{_sigs,
-  "usage: qq sigs [--no-deps] [--no-std] [--pub] [--layout] [--lines] [--json] [--timings] [files...]   s=--no-deps --lines\nList signatures. --pub hides private members. --no-std omits std modules. --no-deps lists only named roots and skips type checking unless paired with --layout.\n  ex: qq sigs --no-deps --layout --json std/bufio std/bytes\n"}
+ elif cmd in "sigs","s": Entry{_sigs,body=help_pages.sigs}
  elif cmd in "map","m": Entry{_map,
   r"usage: qq map [--summary] [--no-edges] [--no-std] [--dead] [--no-verify] [-m MODULE|--module MODULE]
   [--lines] [--json | --mermaid] [--timings] [files...]   m=--summary
@@ -77,7 +70,10 @@ Map symbols, effects and dependencies.
   qq map --mermaid --module frames examples/frames.qq
 "}
  elif cmd in "context","x": Entry{_context,
-  "usage: qq context <Name> [--dense] [--limit N|--all] [-b N|--bytes N|--json] [files...]   x=--dense\nDefinition, callees, refs. -b caps UTF-8 bytes (min 4), an upper bound on byte-level BPE tokens. ... marks omissions.\n  ex: qq x Reader.take -b 512 std/bytes\n"}
+  r"usage: qq context <Name> [--dense] [--limit N|--all] [-b N|--bytes N|--json] [files...]   x=--dense
+Definition, callees, refs. -b caps UTF-8 bytes (min 4), an upper bound on byte-level BPE tokens. ... marks omissions.
+  ex: qq x Reader.take -b 512 std/bytes
+"}
  elif cmd in "verify","v": Entry{_verify,
   r"usage: qq verify [--brief] [--root-only] [--no-tests] [--smt-dir dir] [--json] [--timings] [files...]   v=--brief
 Verify req/ens contracts and bounds/division obligations.
@@ -85,13 +81,17 @@ Verify req/ens contracts and bounds/division obligations.
   qq verify --json --root-only src/main.qq
 "}
  elif cmd=="sym": Entry{cmd_sym,
-  "usage: qq sym <Name> [--dense] [--json] [files...]\nExtract exact source of a declaration (name, mod.name, Type.method, mod.Type.method).\n  ex: qq sym Reader.take std/bytes\n"}
+  r"usage: qq sym <Name> [--dense] [--json] [files...]
+Extract exact source of a declaration (name, mod.name, Type.method, mod.Type.method).
+  ex: qq sym Reader.take std/bytes
+"}
  elif cmd=="refs": Entry{_refs,
-  "usage: qq refs <Name> [--count] [--json] [files...]\nFind sorted AST references/usages of a symbol (sym, mod.sym, Type.method) without typecheck.\n  ex: qq refs Reader.take std/bytes\n"}
- elif cmd=="impact": Entry{_refs,
-  "usage: qq impact <Name> [--tests] [--count] [--json] [files...]\nList functions and tests depending on a function or method in loaded files. Depth counts static edges through referenced globals, function values, interface conversions and generated helpers. Dynamic targets are unresolved.\n  ex: qq impact Vec.reserve --tests std/vec\n"}
- elif cmd=="ownership": Entry{_refs,
-  "\nFor a generic, copy a checked name from qq cost --fn. Add --full for the signature, checked effects and cost estimates. return_owning describes the result type. return_from includes borrows and transfers. arena_from tracks arena sources. may_mutate lists possible writes. Optional may_store maps destinations to possible sources. Empty lists do not prove independence.\n  ex: qq ownership Buf.as_str --full --json std/str.qq\n",prefix=ownership.USAGE}
+  r"usage: qq refs <Name> [--count] [--json] [files...]
+Find sorted AST references/usages of a symbol (sym, mod.sym, Type.method) without typecheck.
+  ex: qq refs Reader.take std/bytes
+"}
+ elif cmd=="impact": Entry{_refs,body=help_pages.impact}
+ elif cmd=="ownership": Entry{_refs,body=help_pages.ownership,prefix=ownership.USAGE}
  elif cmd=="safety": Entry{_safety,
   r"usage: qq safety [--json] [--tests] [--require-proved] [--deny-extern] [--max-trust N] [files...]
 Count trust blocks, typed memory operations, verification outcomes, and reachable trust/mem sites and extern symbols.
@@ -105,34 +105,44 @@ JSON includes policy_failures when policies are set and source checking runs.
   qq safety --json --deny-extern src/main.qq
 "}
  elif cmd=="profile": Entry{cli_profile.run,cli_profile.HELP,prefix=cli_profile.USAGE}
- elif cmd=="cost": Entry{_cost,
-  "\nCounts direct alloc/realloc sites per input function. --fn selects a declaration with all checked specializations or a single exact name such as main.id<uint>. Stack omits startup and externs. Unknown on recursion or indirect calls.\n  ex: qq cost --fn Buf.as_str --json std/str\n",prefix=cost.USAGE}
+ elif cmd=="cost": Entry{_cost,body=help_pages.cost,prefix=cost.USAGE}
  elif cmd=="audit": Entry{audit.cmd_audit,
-  "usage: qq audit [--no-deps] [--no-std] [--summary] [--json] [files...]\nReport TCB footprint (trust, trust arena, uses mem, extern + req/ens axioms) without typecheck.\n  ex: qq audit --summary --no-std src/main.qq\n"}
+  r"usage: qq audit [--no-deps] [--no-std] [--summary] [--json] [files...]
+Report TCB footprint (trust, trust arena, uses mem, extern + req/ens axioms) without typecheck.
+  ex: qq audit --summary --no-std src/main.qq
+"}
  elif cmd=="explain": Entry{cmd_explain,
-  "\nLook up a diagnostic and next action without loading a project.\n  ex: qq explain E130 --json\n",prefix=cli_aux.EXPLAIN_USAGE}
- elif cmd=="find": Entry{cmd_find,
-  "\nTop 20 public std signatures per query matching word prefixes in names, signatures or docs. Pass --all to list every match. Batch multiple phrases, comma-separated queries or symbols.\n  ex: qq find \"read line\" \"parse u64\" --json\n",prefix=cli_aux.FIND_USAGE}
- elif cmd=="std": Entry{find.cmd_std,
-  "usage: qq std [mod...] [--all] [--lines] [--json]\nList modules or pass several names for public APIs with inline docs. --json adds counts and descriptions, --all includes private members. Use qq doc --no-deps std/bytes for full docs.\n  ex: qq std http json par\n"}
+  r"
+Look up a diagnostic and next action without loading a project.
+  ex: qq explain E130 --json
+",prefix=cli_aux.EXPLAIN_USAGE}
+ elif cmd=="find": Entry{cmd_find,body=help_pages.find,prefix=cli_aux.FIND_USAGE}
+ elif cmd=="std": Entry{find.cmd_std,body=help_pages.std}
  elif cmd=="guide": Entry{_guide,
-  "\nShow everyday signatures from this SDK. Use qq std <mod> for the full API with docs.\n  ex: qq guide std vec json\n",prefix=guide.USAGE}
- elif cmd=="doc": Entry{main.doc,
-  "usage: qq doc [--html] [--no-deps] [--no-std] [-o file] [files...] | qq doc --compact [--all] <mod...> | qq doc [--compact] std/<mod>.<symbol> [std/<mod>.<symbol>...]\nGenerate Markdown or a searchable offline HTML page. Use --compact for concise module listings or name public SDK symbols for their signatures, effects, error triggers, docs and methods.\n  ex: qq doc --html --no-deps -o api.html std/fs std/vec\n"}
+  r"
+Show everyday signatures from this SDK. Use qq std <mod> for the full API with docs.
+  ex: qq guide std vec json
+",prefix=guide.USAGE}
+ elif cmd=="doc": Entry{main.doc,body=help_pages.doc}
  elif cmd=="fmt": Entry{cmd_fmt,
-  "usage: qq fmt [--canon|--pretty|--dense] [--check|-w] [files...]\nFormat qq source files in canonical, pretty, or dense style.\n  ex: qq fmt --check src/main.qq\n"}
- elif cmd=="lint": Entry{cli_lint.run,
-  "\nCheck named files or the project entry for leaks, unreachable functions, trailing whitespace and a missing final newline. Repeat --export Name to use the same roots as a Wasm build. --fix repairs whitespace and final newlines after a clean recheck. Exit 1 for remaining findings or errors.\n  ex: qq lint --fix --json src/main.qq\n",prefix=cli_lint.USAGE}
- elif cmd=="view": Entry{cli_view.run,
-  "\nShow a Python (default), JavaScript or Go reading. --diff compares with HEAD or OLD using Git. --flow draws a function’s safety control flow in Mermaid.\n  ex: qq view --style go --diff examples/frames.qq\n",prefix=cli_view.USAGE}
- elif cmd=="bench": Entry{cli_bench.run,
-  "\nBuild a source once with --release or time a command. Each run includes process startup and output capture (16 MiB per stream). Runs share stdin, so pass input files as arguments. Uses the same default target as qq build. Defaults to 1 warmup and 9 runs.\n  ex: qq bench --json --runs 21 src/main.qq\n",prefix=cli_bench.USAGE}
+  r"usage: qq fmt [--canon|--pretty|--dense] [--check|-w] [files...]
+Format qq source files in canonical, pretty, or dense style.
+  ex: qq fmt --check src/main.qq
+"}
+ elif cmd=="lint": Entry{cli_lint.run,body=help_pages.lint,prefix=cli_lint.USAGE}
+ elif cmd=="view": Entry{cli_view.run,body=help_pages.view,prefix=cli_view.USAGE}
+ elif cmd=="bench": Entry{cli_bench.run,body=help_pages.bench,prefix=cli_bench.USAGE}
  elif cmd=="doctor": Entry{cli_doctor.run,
-  "\nCheck clang, git, wasmtime and curl on PATH. Each enables a separate feature. Exit 1 if any check fails.\n  ex: qq doctor --json\n",prefix=cli_doctor.USAGE}
+  r"
+Check clang, git, wasmtime and curl on PATH. Each enables a separate feature. Exit 1 if any check fails.
+  ex: qq doctor --json
+",prefix=cli_doctor.USAGE}
  elif cmd=="init": Entry{_init,
-  "usage: qq init [--lib] <name> [--json]\nCreate qq.toml and src/main.qq or an importable src/lib.qq. Run qq d inside the new directory.\n  ex: qq init --lib units\n"}
- elif cmd=="serve": Entry{serve.run,
-  "usage: qq serve [files...]\nOne UTF-8 request per line (max 4096 bytes before LF). One JSON reply per request. EOF exits.\nc | safety | cost [--fn Name] | s | x Name [-b N] | refs Name [--count] | impact Name [--tests] [--count] | ownership Name [--full] | find TERMS...\n  ex: printf 'c\\nfind parse decimal\\nx main -b 512\\n' | qq serve src/main.qq\n"}
+  r"usage: qq init [--lib] <name> [--json]
+Create qq.toml and src/main.qq or an importable src/lib.qq. Run qq d inside the new directory.
+  ex: qq init --lib units
+"}
+ elif cmd=="serve": Entry{serve.run,body=help_pages.serve}
  elif cmd=="dap": Entry{cli_dap.run,
   r"
 Run the Debug Adapter Protocol over stdio with lldb-dap or GDB.
@@ -142,23 +152,39 @@ Set direct to true to build without Clang on Linux x86-64, AArch64 or RISC-V 64.
 ",prefix=cli_dap.USAGE}
  elif cmd=="lsp": Entry{_lsp,
   "usage: qq lsp\nRun the qq Language Server Protocol server over stdio.\n  ex: qq lsp\n"}
- elif cmd=="refactor": Entry{cli_refactor.run,
-  "\nPreview checked source edits. Offsets are zero-based UTF-8 bytes. --write applies the plan with conditional rollback on failure.\n  ex: qq refactor extract src/main.qq 120 132 helper --dry-run --json\n",prefix=cli_refactor.USAGE}
+ elif cmd=="refactor": Entry{cli_refactor.run,body=help_pages.refactor,prefix=cli_refactor.USAGE}
  elif cmd=="update": Entry{cli_update.run,
-  "\nCheck for or install an official qq release using the installer-owned sibling updater.\n  ex: qq update --check\n",prefix=cli_update.USAGE}
+  r"
+Check for or install an official qq release using the installer-owned sibling updater.
+  ex: qq update --check
+",prefix=cli_update.USAGE}
  elif cmd=="pkg-audit": Entry{_pkg,
-  "usage: qq pkg-audit [--json]\nList reachable package capabilities and source sites. Text output also shows grants.\n  ex: qq pkg-audit --json\n"}
+  r"usage: qq pkg-audit [--json]
+List reachable package capabilities and source sites. Text output also shows grants.
+  ex: qq pkg-audit --json
+"}
  else: _package(cmd)
 
 _package(cmd str) ?Entry:
  if !pkg_mod.is_pkg_cmd(cmd): return none
  if cmd in "get","add": Entry{_pkg,
-  "usage: qq add <spec>... [--as name] [--dry-run] [--allow-effects list] [--json]\nUse host/owner/repo@rev on github.com, gitlab.com or codeberg.org, git:URL#rev, a local path or name@version.\n  ex: qq add github.com/owner/units@v0.1.0 --json\n"}
+  r"usage: qq add <spec>... [--as name] [--dry-run] [--allow-effects list] [--json]
+Use host/owner/repo@rev on github.com, gitlab.com or codeberg.org, git:URL#rev, a local path or name@version.
+  ex: qq add github.com/owner/units@v0.1.0 --json
+"}
  elif cmd=="sync": Entry{_pkg,
-  "usage: qq sync [--locked] [--allow-effects list] [--json]\nRestore dependencies. --locked verifies qq.lock and cached or vendored sources offline without rewriting the lock.\n  ex: qq sync --locked --json\n"}
- elif cmd=="vendor": Entry{_pkg,
-  "usage: qq vendor [--json]\nVerify the lock and copy packages into vendor/ for offline builds. When a pin changes, move its previous vendor/NAME aside before running sync and vendor.\n  ex: qq sync && qq vendor\n"}
+  r"usage: qq sync [--locked] [--allow-effects list] [--json]
+Restore dependencies. --locked verifies qq.lock and cached or vendored sources offline without rewriting the lock.
+  ex: qq sync --locked --json
+"}
+ elif cmd=="vendor": Entry{_pkg,body=help_pages.vendor}
  elif cmd=="why": Entry{_pkg,
-  "usage: qq why <pkg> [--json]\nShow a shortest dependency chain from this project or workspace.\n  ex: qq why units\n"}
+  r"usage: qq why <pkg> [--json]
+Show a shortest dependency chain from this project or workspace.
+  ex: qq why units
+"}
  else: Entry{_pkg,
-  "usage: qq get|add|rm|sync|tidy|list|pkg-verify|cache|info [args...] [--json]\nManage dependencies in qq.toml, qq.lock, and the global SHA-256 cache.\n  ex: qq get --allow-effects pure,alloc mathx@1.0.0\n"}
+  r"usage: qq get|add|rm|sync|tidy|list|pkg-verify|cache|info [args...] [--json]
+Manage dependencies in qq.toml, qq.lock, and the global SHA-256 cache.
+  ex: qq get --allow-effects pure,alloc mathx@1.0.0
+"}

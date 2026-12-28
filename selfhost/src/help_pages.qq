@@ -1,0 +1,138 @@
+/// Write fragments in order without adding separators.
+_write(parts []str,write fn(str)) uses io:
+ for part in parts: write(part)
+
+pkg overview(write fn(str)) uses io:
+ _write([
+  " <cmd> [flags] [files...]   qq help <cmd>\n",
+  "c=check --compact | t=test --fail-only | d=test --diff --fail-only | bench | doctor\n",
+  "s=sigs --no-deps --lines | m=map --summary | x=context --dense | v=verify --brief\n",
+  "lint [--fix] | build | run | sym Name | refs Name | impact Name | ownership Name [--full] | guide std ",
+  "[mod...] | std [mod...] | find query...\n",
+  "explain E### | fmt | view | doc | audit | safety | cost | init | serve | lsp | dap | refactor | update | ",
+  "version\n",
+  "get | add | rm | sync | tidy | list | pkg-verify | cache | info | vendor | why\n",
+ ],write)
+
+pkg check() uses io:
+ _write([
+  "usage: qq check [--fix [--dry-run|--atomic]] [--compact] [--json] [--dead [--export Name]...] [--library] ",
+  "[--freestanding] [--stack-limit N] [--warn-leaks] [--no-cache] [--timings] [files...]   c=--compact\n",
+  "Check types, effects and safety. With --dead, repeat --export Name to use the same roots as a Wasm build. ",
+  "--library applies open-world interface summaries. --no-cache skips reuse of clean checks. --fix --dry-run ",
+  "--json gives byte edits. --fix --atomic publishes after a clean recheck.\n",
+  "  ex: qq check --compact --warn-leaks src/main.qq\n",
+ ],io.print)
+
+pkg sigs() uses io:
+ _write([
+  "usage: qq sigs [--no-deps] [--no-std] [--pub] [--layout] [--lines] [--json] [--timings] [files...]   ",
+  "s=--no-deps --lines\n",
+  "List signatures. --pub hides private members. --no-std omits std modules. --no-deps lists only named roots ",
+  "and skips type checking unless paired with --layout.\n",
+  "  ex: qq sigs --no-deps --layout --json std/bufio std/bytes\n",
+ ],io.print)
+
+pkg impact() uses io:
+ _write([
+  "usage: qq impact <Name> [--tests] [--count] [--json] [files...]\n",
+  "List functions and tests depending on a function or method in loaded files. Depth counts static edges ",
+  "through referenced globals, function values, interface conversions and generated helpers. Dynamic targets ",
+  "are unresolved.\n",
+  "  ex: qq impact Vec.reserve --tests std/vec\n",
+ ],io.print)
+
+pkg ownership() uses io:
+ _write([
+  "\n",
+  "For a generic, copy a checked name from qq cost --fn. Add --full for the signature, checked effects and ",
+  "cost estimates. return_owning describes the result type. return_from includes borrows and transfers. ",
+  "arena_from tracks arena sources. may_mutate lists possible writes. Optional may_store maps destinations to ",
+  "possible sources. Empty lists do not prove independence.\n",
+  "  ex: qq ownership Buf.as_str --full --json std/str.qq\n",
+ ],io.print)
+
+pkg cost() uses io:
+ _write([
+  "\n",
+  "Counts direct alloc/realloc sites per input function. --fn selects a declaration with all checked ",
+  "specializations or a single exact name such as main.id<uint>. Stack omits startup and externs. Unknown on ",
+  "recursion or indirect calls.\n",
+  "  ex: qq cost --fn Buf.as_str --json std/str\n",
+ ],io.print)
+
+pkg find() uses io:
+ _write([
+  "\n",
+  "Top 20 public std signatures per query matching word prefixes in names, signatures or docs. Pass --all to ",
+  "list every match. Batch multiple phrases, comma-separated queries or symbols.\n",
+  "  ex: qq find \"read line\" \"parse u64\" --json\n",
+ ],io.print)
+
+pkg std() uses io:
+ _write([
+  "usage: qq std [mod...] [--all] [--lines] [--json]\n",
+  "List modules or pass several names for public APIs with inline docs. --json adds counts and descriptions, ",
+  "--all includes private members. Use qq doc --no-deps std/bytes for full docs.\n",
+  "  ex: qq std http json par\n",
+ ],io.print)
+
+pkg doc() uses io:
+ _write([
+  "usage: qq doc [--html] [--no-deps] [--no-std] [-o file] [files...] | qq doc --compact [--all] <mod...> | qq ",
+  "doc [--compact] std/<mod>.<symbol> [std/<mod>.<symbol>...]\n",
+  "Generate Markdown or a searchable offline HTML page. Use --compact for concise module listings or name ",
+  "public SDK symbols for their signatures, effects, error triggers, docs and methods.\n",
+  "  ex: qq doc --html --no-deps -o api.html std/fs std/vec\n",
+ ],io.print)
+
+pkg lint() uses io:
+ _write([
+  "\n",
+  "Check named files or the project entry for leaks, unreachable functions, trailing whitespace and a missing ",
+  "final newline. Repeat --export Name to use the same roots as a Wasm build. --fix repairs whitespace and ",
+  "final newlines after a clean recheck. Exit 1 for remaining findings or errors.\n",
+  "  ex: qq lint --fix --json src/main.qq\n",
+ ],io.print)
+
+pkg view() uses io:
+ _write([
+  "\n",
+  "Show a Python (default), JavaScript or Go reading. --diff compares with HEAD or OLD using Git. --flow draws ",
+  "a function’s safety control flow in Mermaid.\n",
+  "  ex: qq view --style go --diff examples/frames.qq\n",
+ ],io.print)
+
+pkg bench() uses io:
+ _write([
+  "\n",
+  "Build a source once with --release or time a command. Each run includes process startup and output capture ",
+  "(16 MiB per stream). Runs share stdin, so pass input files as arguments. Uses the same default target as qq ",
+  "build. Defaults to 1 warmup and 9 runs.\n",
+  "  ex: qq bench --json --runs 21 src/main.qq\n",
+ ],io.print)
+
+pkg serve() uses io:
+ _write([
+  "usage: qq serve [files...]\n",
+  "One UTF-8 request per line (max 4096 bytes before LF). One JSON reply per request. EOF exits.\n",
+  "c | safety | cost [--fn Name] | s | x Name [-b N] | refs Name [--count] | impact Name [--tests] [--count] | ",
+  "ownership Name [--full] | find TERMS...\n",
+  "  ex: printf 'c\\nfind parse decimal\\nx main -b 512\\n' | qq serve src/main.qq\n",
+ ],io.print)
+
+pkg refactor() uses io:
+ _write([
+  "\n",
+  "Preview checked source edits. Offsets are zero-based UTF-8 bytes. --write applies the plan with conditional ",
+  "rollback on failure.\n",
+  "  ex: qq refactor extract src/main.qq 120 132 helper --dry-run --json\n",
+ ],io.print)
+
+pkg vendor() uses io:
+ _write([
+  "usage: qq vendor [--json]\n",
+  "Verify the lock and copy packages into vendor/ for offline builds. When a pin changes, move its previous ",
+  "vendor/NAME aside before running sync and vendor.\n",
+  "  ex: qq sync && qq vendor\n",
+ ],io.print)
