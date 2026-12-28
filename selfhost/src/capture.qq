@@ -54,48 +54,54 @@ _scan_pat(cs *CapScan,pid uint) uses alloc:
  if pt.kind==PK_VAR:
   for j..pt.b_n: _sh_def(cs,cs.ctx.strs[pt.b_s+j],true)
 
+_scan_stmt(cs *CapScan,id uint) uses alloc:
+ st=cs.ctx.stmts[id];k=st.kind
+ if k==SK_EXPR||k==SK_WITH: _scan_e(cs,st.a)
+ elif k in SK_DECL,SK_USE:
+  init=if k==SK_DECL: st.b else: st.a
+  _scan_e(cs,init)
+  _sh_def(cs,cs.ctx.stmts[id].s)
+ elif k==SK_ASSIGN:
+  dst=st.a;assign=st.b==AO_SET
+  _scan_e(cs,st.c)
+  te=cs.ctx.exprs[dst]
+  if te.kind==EK_IDENT: _note_id(cs,te.s,assign)
+  else: _scan_e(cs,dst)
+ elif k==SK_UNPACK:
+  start=st.a;n=st.b;decl=st.flag
+  _scan_e(cs,st.c)
+  // Tuple destinations shadow captures except for the immutable receiver.
+  for j..n:
+   nm=cs.ctx.strs[start+j]
+   if !decl&&nm=="self": _note_id(cs,"self",true)
+   else: _sh_def(cs,nm,true)
+ elif k==SK_INCDEC: _scan_e(cs,st.a)
+ elif k in SK_RETURN,SK_FAIL {if st.a!=NO: _scan_e(cs,st.a)}
+ elif k==SK_GUARD:
+  value=if st.b in GK_RETURN,GK_FAIL: st.c else: NO
+  _scan_e(cs,st.a)
+  _scan_e(cs,value)
+ elif k==SK_IF: _scan_if(cs,st.a)
+ elif k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
+  first=st.a;second=st.b
+  body=if k==SK_WHILE: st.b else: st.c
+  n_body=if k==SK_WHILE: st.c else: st.d
+  filter=if k==SK_FOR_RANGE: st.filter elif k==SK_FOR_ITER: second else: NO
+  bind=st.flag;extra=st.e;n_extra=st.f
+  _scan_e(cs,first)
+  if k==SK_FOR_RANGE: _scan_e(cs,second)
+  mark=cs.sh_names.len
+  if k==SK_FOR_ITER&&bind: _sh_def(cs,cs.ctx.stmts[id].s2)
+  if k!=SK_WHILE||bind: _sh_def(cs,cs.ctx.stmts[id].s)
+  _scan_e(cs,filter)
+  for q..n_extra: _scan_e(cs,cs.ctx.ids[extra+q])
+  _scan_stmts(cs,body,n_body,mark)
+ elif k==SK_MATCH: _scan_match(cs,st.a,st.b,st.c)
+ elif k in SK_TRUST,SK_DEFER: _scan_stmts(cs,st.a,st.b,cs.sh_names.len)
+
 // Restore the lexical scope, including any binders installed by the caller.
 _scan_stmts(cs *CapScan,s,n,base uint) uses alloc:
- ctx=cs.ctx
- for i..n:
-  st=ctx.stmts[ctx.ids[s+i]];k=st.kind
-  if k==SK_EXPR||k==SK_WITH: _scan_e(cs,st.a)
-  elif k==SK_DECL {if st.b!=NO: _scan_e(cs,st.b);_sh_def(cs,st.s)}
-  elif k==SK_USE {_scan_e(cs,st.a);_sh_def(cs,st.s)}
-  elif k==SK_ASSIGN:
-   _scan_e(cs,st.c);te=ctx.exprs[st.a]
-   if te.kind==EK_IDENT: _note_id(cs,te.s,st.b==AO_SET)
-   else: _scan_e(cs,st.a)
-  elif k==SK_UNPACK:
-   _scan_e(cs,st.c)
-   // Tuple destinations shadow captures except for the immutable receiver.
-   for j..st.b:
-    nm=ctx.strs[st.a+j]
-    if !st.flag&&nm=="self": _note_id(cs,nm,true)
-    else: _sh_def(cs,nm,true)
-  elif k==SK_INCDEC: _scan_e(cs,st.a)
-  elif k in SK_RETURN,SK_FAIL {if st.a!=NO: _scan_e(cs,st.a)}
-  elif k==SK_GUARD {_scan_e(cs,st.a);if (st.b in GK_RETURN,GK_FAIL)&&st.c!=NO: _scan_e(cs,st.c)}
-  elif k==SK_IF: _scan_if(cs,st.a)
-  elif k==SK_WHILE:
-   _scan_e(cs,st.a);mark=cs.sh_names.len
-   if st.flag: _sh_def(cs,st.s)
-   for q..st.f: _scan_e(cs,ctx.ids[st.e+q])
-   _scan_stmts(cs,st.b,st.c,mark)
-  elif k==SK_FOR_RANGE:
-   _scan_e(cs,st.a);_scan_e(cs,st.b);mark=cs.sh_names.len;_sh_def(cs,st.s)
-   if st.filter!=NO: _scan_e(cs,st.filter)
-   for q..st.f: _scan_e(cs,ctx.ids[st.e+q])
-   _scan_stmts(cs,st.c,st.d,mark)
-  elif k==SK_FOR_ITER:
-   _scan_e(cs,st.a);mark=cs.sh_names.len
-   if st.flag: _sh_def(cs,st.s2)
-   _sh_def(cs,st.s)
-   if st.b!=NO: _scan_e(cs,st.b)
-   for q..st.f: _scan_e(cs,ctx.ids[st.e+q])
-   _scan_stmts(cs,st.c,st.d,mark)
-  elif k==SK_MATCH: _scan_match(cs,st.a,st.b,st.c)
-  elif k in SK_TRUST,SK_DEFER: _scan_stmts(cs,st.a,st.b,cs.sh_names.len)
+ for i..n: _scan_stmt(cs,cs.ctx.ids[s+i])
  cs.sh_names.truncate(base)
 
 _scan_if(cs *CapScan,id uint) uses alloc:
