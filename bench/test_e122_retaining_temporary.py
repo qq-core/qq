@@ -56,7 +56,8 @@ def check(driver, source):
                               env={"QQ_STD": str(ROOT / "std")}, capture_output=True, timeout=30)
         payload = json.loads(proc.stdout)
         errors = payload.get("errors", [])
-        assert proc.returncode == bool(primaries) and payload["ok"] == (not primaries), (text, payload, proc.stderr)
+        if proc.returncode != bool(primaries) or payload["ok"] != (not primaries):
+            raise AssertionError((driver.name, text, proc.returncode, payload, proc.stderr))
         expected = [{"code": "E122", "file": source.name, "line": line, "col": col, "msg": msg}
                     for line, col in primaries]
         for row, origin in zip(expected, origins * len(expected)):
@@ -64,13 +65,15 @@ def check(driver, source):
             row["origin"] = {"file": source.name, "line": line, "col": col, "reason": note, "chain": []}
         for row in errors:
             row.pop("level", None)
-        assert errors == expected, (driver, text, errors, expected)
+        if errors != expected:
+            raise AssertionError((driver.name, text, errors, expected))
         if not flags and origins:
             plain = subprocess.run(args, cwd=source.parent, text=True, env={"QQ_STD": str(ROOT / "std")},
                                    capture_output=True, timeout=30)
             log = plain.stdout + plain.stderr
-            assert plain.returncode == 1 and all(f"{source.name}:{line}:{col}: note: {note}" in log
-                                                 for line, col in origins), log
+            missing = [(line, col) for line, col in origins if f"{source.name}:{line}:{col}: note: {note}" not in log]
+            if plain.returncode != 1 or missing:
+                raise AssertionError((driver.name, text, plain.returncode, missing, log))
 
     for flags in ((), ("--safety-cfg-shadow",)):
         for source_text in GLOBAL_CASES:

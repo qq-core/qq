@@ -62,8 +62,10 @@ def check(driver, directory, case):
     report = json.loads(result.stdout)
     want_error = case.primary is not None
     errors = report.get("errors", [])
-    assert result.returncode == len(errors) == int(want_error), (driver.name, case.name, report, result.stderr)
-    assert report["ok"] == (not want_error), (driver.name, case.name, report)
+    if result.returncode != int(want_error) or len(errors) != int(want_error):
+        raise AssertionError((driver.name, case.name, result.returncode, report, result.stderr))
+    if report["ok"] != (not want_error):
+        raise AssertionError((driver.name, case.name, report))
     if not want_error:
         return
     row, = errors
@@ -72,14 +74,18 @@ def check(driver, directory, case):
     if case.origin:
         expected["origin"] = {"file": filename, "line": case.origin[0], "col": case.origin[1],
                               "reason": NOTE, "chain": []}
-    assert row == expected, (driver.name, case.name, row, expected)
+    if row != expected:
+        raise AssertionError((driver.name, case.name, row, expected))
     plain = run()
     text = plain.stdout + plain.stderr
-    assert plain.returncode == 1 and f"{filename}:{case.primary[0]}:{case.primary[1]}:" in text, text
+    if plain.returncode != 1 or f"{filename}:{case.primary[0]}:{case.primary[1]}:" not in text:
+        raise AssertionError((driver.name, case.name, text))
     if case.origin:
-        assert f"{filename}:{case.origin[0]}:{case.origin[1]}: note: {NOTE}" in text, text
-    else:
-        assert NOTE not in text, text
+        line, col = case.origin
+        if f"{filename}:{line}:{col}: note: {NOTE}" not in text:
+            raise AssertionError((driver.name, case.name, text))
+    elif NOTE in text:
+        raise AssertionError((driver.name, case.name, text))
 
 
 def main():
