@@ -41,8 +41,8 @@ pkg parse_set(p *Parser,stop_before_closure_block bool=false) CallableErrors use
   if remove: p.sc.strs2.push(tag) else: p.sc.strs.push(tag)
   remove=p.eat(TK_MINUS)
   if !remove:
-   // A block after a pipe cannot be an error term. Leave the closure delimiter.
-   if stop_before_closure_block&&p.at(TK_PIPE)&&(p.peek_kind(1) in TK_LBRACE,TK_COLON): break
+   // Leave the delimiter for the closure body or result diagnostic.
+   if stop_before_closure_block&&p.at(TK_PIPE)&&(p.peek_kind(1) in TK_LBRACE,TK_COLON,TK_ARROW): break
    if !p.eat(TK_PIPE): break
  add=p.commit_strs(base); sub=commit<str>(&p.ctx.strs,&p.sc.strs2,subs)
  if payloads.len>0: p.ctx.has_payload_type=true

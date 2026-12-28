@@ -476,11 +476,15 @@ impl Parser<'_> {
                 }
             }
         }
-        if move_captures && !matches!(self.cur().kind, TokKind::LBrace | TokKind::Colon) {
-            self.diags.error("E010", start, "use 'move |x uint| { x+1 }' or indent the body after 'move |x uint|:'");
+        let bad_result = self.diags.items.len() == errors && self.reject_lambda_result(move_captures);
+        if move_captures && !bad_result && !matches!(self.cur().kind, TokKind::LBrace | TokKind::Colon) {
+            self.diags.error("E010", start,
+                "use 'move |x uint| { x+1 }' or indent the body after 'move |x uint|:'");
         }
         let body = if matches!(self.cur().kind, TokKind::LBrace | TokKind::Colon) {
             self.parse_block()
+        } else if bad_result && self.closure_result_boundary() {
+            Vec::new()
         } else {
             let e = self.parse_expr();
             vec![self.arena.stmt(Stmt::Expr(e), self.arena.get_expr(e).1)]

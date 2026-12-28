@@ -12,7 +12,7 @@ pkg move_header(p *Parser) bool:
  else: return false
  if empty_end!=0:
   body=p.peek_kind(empty_end)
-  return body==TK_COLON||!p.in_list_item&&body==TK_LBRACE
+  return (body in TK_COLON,TK_ARROW)||!p.in_list_item&&body==TK_LBRACE
  i=3; type_args=0; callable=false; errors=false
  while true:
   k=p.peek_kind(i)
@@ -28,7 +28,9 @@ pkg move_header(p *Parser) bool:
    errors=true
    continue
   // In a call, move | x y | z can be two arguments. A colon after x rules that out.
-  elif k==TK_PIPE: return (p.peek_kind(i+1) in TK_LBRACE,TK_COLON)||(!errors&&!p.in_list_item&&(p.peek_kind(3)==TK_COLON||!p.in_arg&&p.peek_kind(3)==TK_IDENT))
+  elif k==TK_PIPE:
+   if p.peek_kind(i+1) in TK_LBRACE,TK_COLON,TK_ARROW: return true
+   return !errors&&!p.in_list_item&&(p.peek_kind(3)==TK_COLON||!p.in_arg&&p.peek_kind(3)==TK_IDENT)
   elif k==TK_LT&&!p.peek(i).ws: type_args++
   elif k in TK_GT,TK_SHR:
    if type_args>0: type_args--
@@ -95,6 +97,60 @@ _plain_parameter_names(p *Parser,s,n uint):
   before=seen.len; seen.set(lp.name,1)
   if before==seen.len: _duplicate_parameter(p,lp)
 
+_reject_result(p *Parser,moved bool) bool:
+ if !p.at(TK_ARROW): return false
+ callable=if moved: "OwnedFn" else: "Fn"
+ msg=pool.join3(&p.ctx.sp,"Remove '->' and its type. To specify the result type, use a binding of type '",
+  callable,"(...) T'")
+ p.perr(msg,"E010")
+ _=p.bump()
+ if p.peek_kind(0) in TK_IDENT,TK_STAR,TK_CONST,TK_LBRACK,TK_QUESTION,TK_QLBRACK,TK_FN,TK_LPAREN:
+  // Skip a well-formed type without keeping its annotations.
+  mark=p.save();p.ctx.silent=true
+  _=p.parse_ty()
+  parsed=p.ctx.errs==mark.errs&&!p.pending_gt&&!p.pending_eq;end=p.pos
+  p.restore(mark)
+  if parsed:
+   // A lone closer at the end of a list item may belong to the list.
+   if (p.in_arg||p.in_list_item)&&(p.toks[end-1].kind in TK_RPAREN,TK_RBRACK)&&_result_statement_end(p.peek_kind(end-p.pos)): end--
+   p.pos=end
+  else: _skip_bad_result_type(p)
+ true
+
+_skip_bad_result_type(p *Parser):
+ while !_result_boundary(p):
+  if p.peek_kind(0) in TK_LPAREN,TK_LBRACK,TK_QLBRACK:
+   // Keep inner separators only when the group closes before an outer boundary.
+   if end=_after_bad_result_group(p):
+    next=p.peek_kind(end)
+    if _result_delimiter(next)||!p.in_arg&&!p.in_list_item&&_result_statement_end(next):
+     p.pos+=end
+     return
+   break
+  _=p.bump()
+ while !_result_boundary(p): _=p.bump()
+
+_after_bad_result_group(p *Parser) ?uint:
+ parens bool[MAX_NEST];depth=0;i=0
+ while true:
+  t=p.peek(i);k=t.kind
+  if i>0&&!p.peek(i-1).ends_on_line(t)||_result_statement_end(k): return none
+  if k in TK_LPAREN,TK_LBRACK,TK_QLBRACK:
+   if depth==MAX_NEST: return none
+   parens[depth]=k==TK_LPAREN
+   depth++
+  elif k in TK_RPAREN,TK_RBRACK:
+   depth--
+   if parens[depth]!=(k==TK_RPAREN): return none
+   if depth==0: return i+1
+  elif k==TK_LBRACE: return none
+  i++
+ none
+
+_result_delimiter(k uint) bool: k in TK_COLON,TK_LBRACE,TK_COMMA,TK_RPAREN,TK_RBRACK
+_result_statement_end(k uint) bool: k in TK_NL,TK_SEMI,TK_DEDENT,TK_RBRACE,TK_EOF
+_result_boundary(p *Parser) bool: p.at_stmt_end()||_result_delimiter(p.peek_kind(0))
+
 pkg parse(p *Parser, ln, col uint, moved bool = false) uint:
  // The move fast path skips the primary parser's nesting increment.
  if moved: p.depth++
@@ -127,11 +183,14 @@ pkg parse(p *Parser, ln, col uint, moved bool = false) uint:
     p.ctx.lam_params.extend_from_within(span.s,span.s+span.n)
  n = p.ctx.lam_params.len - lm
  if !moved && n>1 && p.ctx.errs==errors: _plain_parameter_names(p,lm,n)
- if moved && !p.depth_hit && !p.at(TK_LBRACE) && !p.at(TK_COLON):
+ bad_result=p.ctx.errs==errors&&!p.depth_hit&&_reject_result(p,moved)
+ if moved&&!bad_result&&!p.depth_hit&&!p.at(TK_LBRACE)&&!p.at(TK_COLON):
   err_code(p.ctx,"E010",p.file,ln,col,"use 'move |x uint| { x+1 }' or indent the body after 'move |x uint|:'")
  bd=Span{};brace=p.at(TK_LBRACE);start=p.pos
  if brace||p.at(TK_COLON): bd = pstmt.parse_block(p)
- else { e = pexpr.parse_expr(p); ee = p.ctx.exprs[e]; st = mk_s(SK_EXPR, p.file, ee.line, ee.col); st.a = e; bd = p.one_id(add_s(p.ctx, st)) }
+ elif !bad_result||!_result_boundary(p):
+  e=pexpr.parse_expr(p);ee=p.ctx.exprs[e];st=mk_s(SK_EXPR,p.file,ee.line,ee.col)
+  st.a=e;bd=p.one_id(add_s(p.ctx,st))
  ex = mk_e(EK_LAMBDA, p.file, ln, col)
  ex.a = lm; ex.b = n; ex.c = bd.s; ex.d = bd.n; ex.flag = moved
  // Save the closing brace for the reader without changing diagnostic spans.

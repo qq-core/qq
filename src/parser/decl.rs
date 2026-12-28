@@ -249,9 +249,9 @@ impl Parser<'_> {
             if remove { set.sub.push(tag); } else { set.add.push(tag); }
             remove = self.eat(&TokKind::Minus);
             if !remove {
-                // A block after a pipe cannot be an error term. Leave the closure delimiter.
+                // Leave the delimiter for the closure body or result diagnostic.
                 if stop_before_closure_block && self.at(&TokKind::Pipe)
-                    && matches!(self.peek(1).kind, TokKind::LBrace | TokKind::Colon) { break; }
+                    && matches!(self.peek(1).kind, TokKind::LBrace | TokKind::Colon | TokKind::Arrow) { break; }
                 if !self.eat(&TokKind::Pipe) { break; }
             }
         }
