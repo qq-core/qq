@@ -30,14 +30,21 @@ _check_windows_copy()!io uses io alloc:
  namespace=if win_path[1]==':': f"\\\\?\\{win_path}" else: f"\\\\?\\UNC\\{win_path[2..]}"
  src=f"{root}/src"
  fs.mkdir_all(f"{src.as_str()}/kid")?
+ fs.mkdir_all(f"{src.as_str()}/empty")?
  fs.write_all(f"{src.as_str()}/kid/leaf","nested file") !_: fail io
+ names=["a","long-name-with-more-bytes-than-the-first-sibling","z"]
+ for nm in names:
+  fs.write_all(f"{src.as_str()}/{nm}",nm) !_: fail io
  for entry in [("ordinary",false,false),("ext_src",true,false),("ext_dst",false,true),("both",true,true)]:
   name,ext_src,ext_dst=entry
   s=if ext_src: f"{namespace.as_str()}\\src\\" else: f"{src.as_str()}"
   d=if ext_dst: f"{namespace.as_str()}\\{name}\\" else: f"{root}/{name}"
   fs.copy_dir(s.as_str(),d.as_str())?
   data=fs.read_all(f"{root}/{name}/kid/leaf") !_: fail io
-  assert(data.as_str()=="nested file")
+  assert(data.as_str()=="nested file"&&fs.is_dir(f"{root}/{name}/empty"))
+  for nm in names:
+   contents=fs.read_all(f"{root}/{name}/{nm}") !_: fail io
+   assert(contents.as_str()==nm)
  refused=false
  nested=f"{namespace.as_str()}\\src\\kid\\new"
  fs.copy_dir(src.as_str(),nested.as_str()) !io: refused=true

@@ -312,18 +312,24 @@ _copy_dir_d(src,dst str,depth uint,win bool,src_sep,dst_sep byte)!io uses io all
  if depth>128: fail io
  mkdir_all_d(dst,0)?
  d=fs.list_dir(src)?
+ if d.len()==0: return
  d.sort_names()
+ first=d.name(0).len
+ sb=str.buf_with_cap(if src.len>65536||first>65536: 256 else: src.len+1+first)
+ db=str.buf_with_cap(if dst.len>65536||first>65536: 256 else: dst.len+1+first)
+ push_child_prefix(&sb,src,win,src_sep)
+ push_child_prefix(&db,dst,win,dst_sep)
+ sl=sb.len
+ dl=db.len
  for nm,kind in d.iter():
-  sb=str.buf_with_cap(if src.len>65536||nm.len>65536: 256 else: src.len+1+nm.len)
-  push_child_prefix(&sb,src,win,src_sep)
   sb.push(nm)
-  db=str.buf_with_cap(if dst.len>65536||nm.len>65536: 256 else: dst.len+1+nm.len)
-  push_child_prefix(&db,dst,win,dst_sep)
   db.push(nm)
   k=if kind!=fs.PK_OTHER: kind else: sys_path_kind(sb.as_str())
   if k==fs.PK_DIR: _copy_dir_d(sb.as_str(),db.as_str(),depth+1,win,src_sep,dst_sep)?
   elif k==fs.PK_FILE: copy_file_impl(sb.as_str(),db.as_str(),false,0,false,true)?
   else: fail io
+  sb.truncate(sl)
+  db.truncate(dl)
 
 _copy_dir_at(src,dst int,depth uint)!io uses io alloc:
  if depth>128: fail io
