@@ -126,7 +126,7 @@ pub(super) fn tokens(output: &[u8]) -> Result<Vec<String>, String> {
     let mut active = false;
     let mut bytes = output.iter().copied();
     while let Some(c) = bytes.next() {
-        if quote.is_none() && c.is_ascii_whitespace() {
+        if quote.is_none() && matches!(c, b' ' | b'\t'..=b'\r') {
             if active {
                 args.push(std::mem::take(&mut arg));
             }

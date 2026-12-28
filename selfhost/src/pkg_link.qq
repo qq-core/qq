@@ -85,7 +85,7 @@ _config_tokens(sp *Pool,raw str,tokens *Vec<str>,err *str) bool uses alloc:
    else: token.push_byte(b)
    continue
   if b in '\'', '"': { quote=b; active=true; continue }
-  if str.is_space(b):
+  if b == ' ' || ('\t' <= b && b <= '\r'):
    if active { tokens.push(sp.dup(token.as_str())); token.clear(); active=false }
    continue
   token.push_byte(b); active=true

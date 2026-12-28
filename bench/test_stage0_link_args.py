@@ -184,11 +184,16 @@ def manifests(qq, qqc, root, source, tests, lib_dir, env):
         # own directory even when the tool output came from the first one.
         saved = leaf_doc.read_text()
         leaf_doc.write_text('name="leaf"\n' + direct)
-        relative = "-L'native libs' -lqqprobe"
-        run(tool, build, root, dict(env, QQ_PROBE_FLAGS=relative))
-        run(out, [], root, env)
-        assert marker.read_text() == "qqprobe\n"
-        marker.unlink()
+        for separator in (" ", "\v", "\f"):
+            relative = f"-L'native libs'{separator}-lqqprobe"
+            built = run(tool, build, root, dict(env, QQ_PROBE_FLAGS=relative))
+            if built.returncode:
+                raise AssertionError((separator, built))
+            result = run(out, [], root, env)
+            queries = marker.read_text()
+            if result.returncode or queries != "qqprobe\n":
+                raise AssertionError((separator, result, queries))
+            marker.unlink()
         leaf_doc.write_text(saved)
         (bridge / "qq.toml").write_text(edge.replace("native/leaf", "native/other"))
         stale = run(tool, build, root, env, 1)
