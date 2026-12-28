@@ -179,7 +179,7 @@ def check_imports(binaries, sdk):
     clean = tuple(source / f"{prefix}_{name}.qq" for prefix, names in groups.items() for name in names)
     frontend = (
         "ast", "ast_control", "builtin_names", "call_graph", "check_cache", "closure_init", "diag_catch_group",
-        "diag_edit", "diag_token", "doc_send_sync", "eff_blame_label", "fstr_effects", "iter_view", "lex_source",
+        "diag_edit", "diag_hints", "diag_token", "doc_send_sync", "eff_blame_label", "fstr_effects", "iter_view", "lex_source",
         "local_use",
         "match_diag", "mono_closure", "mono_name", "optional_branch", "pcond", "peer_field_types", "peffects",
         "phead", "plet", "prs",
