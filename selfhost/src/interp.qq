@@ -335,12 +335,14 @@ exec_stmt(vm *Vm, sid uint) uses alloc mem io sync net:
    if vm.coverage.hits.len!=0&&vm.flow==FL_NONE: vm.coverage.loop(sid,enter)
    if !enter||vm.flow!=FL_NONE {vm.sp=lsp;break}
    if st.flag { apply_stmt_acts(vm, sid); _bind_cond(vm, ct, si.var_id, si.var_ty, cv, cp); push_imp(vm, si.var_id, true) }
-   vm.sp = lsp; if vm.flow != FL_NONE: break
-   if st.flag && st.f > 0 { _exec_invs(vm, st); if vm.flow != FL_NONE: break }
-   exec_block(vm, st.b, st.c)
-   if st.flag && st.f > 0 && (vm.flow==FL_NONE || vm.flow==FL_CONT) { vm.flow=FL_NONE; _exec_invs(vm,st) }
-   if vm.clean.len>wb: _exec_cleanups(vm,wb)
-   if loop_done(vm): break
+   vm.sp=lsp;if vm.flow==FL_NONE&&st.flag&&st.f > 0: _exec_invs(vm,st)
+   if vm.flow!=FL_NONE {_exec_cleanups(vm,wb);break}
+   exec_block(vm,st.b,st.c)
+   // Break and continue from the invariant belong to the enclosing loop.
+   done=loop_done(vm)
+   if !done&&st.flag&&st.f > 0: _exec_invs(vm,st)
+   if vm.clean.len > wb: _exec_cleanups(vm,wb)
+   if done||vm.flow!=FL_NONE: break
  elif k == SK_FOR_RANGE:
   la = loc_addr(vm, si.var_id)
   cur = eval_coerce(vm, st.a, tys.T_U64, NO); if vm.flow != FL_NONE { vm.sp = msp; return }

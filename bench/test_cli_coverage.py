@@ -262,6 +262,50 @@ test "skip": assert(partial()==3)
     assert selected['minimum_met'] and selected['lcov_written'] and b'FNDA:0,partial' in artifact.read_bytes()
 
 
+def check_binding_while(invoke, root):
+    source = 'binding.qq'
+    (root / source).write_text("""\
+mut trace=0
+struct Token: digit uint
+Token.close() uses state: trace=trace * 10+digit
+
+next(ready bool) ?Token: if ready: Token{2} else: none
+
+probe(transfer bool) uint uses state:
+ trace=0
+ for i..2:
+  ran=false
+  while token=next(!ran) inv (if transfer&&ran {continue} else {true}):
+   defer: trace=trace * 10+1
+   ran=true
+   continue
+  trace=trace * 10+3
+ trace
+
+test "transfer": assert(probe(true)==1212)
+test "exhaust": assert(probe(false)==123123)
+""", encoding='utf-8')
+    flags = ('--coverage', '-t', 'interp', '--lcov', LCOV)
+    def binding_report(*filters, selected):
+        result = invoke(*flags, *filters, source=source)
+        if result.returncode != 0:
+            raise AssertionError(result)
+        return coverage_report(result, selected=selected, target='interp')
+
+    transfer = binding_report('-k', 'transfer', selected=1)
+    exits = [
+        (site['function'], site['line']) for site in transfer['uncovered']
+        if site['kind'] == 'branch' and site.get('outcome') == 'exit'
+    ]
+    if exits != [('probe', 11)]:
+        raise AssertionError(f'Unexpected uncovered loop exits: {exits!r}')
+    full = binding_report(selected=2)
+    if kind_counts(full, 'branch') != (10, 10) or not full['lcov_written']:
+        raise AssertionError(f'Incomplete binding-while branch coverage: {full!r}')
+    if 'BRH:10' not in (root / LCOV).read_text(encoding='utf-8').splitlines():
+        raise AssertionError('Missing binding-while branch hit count in LCOV')
+
+
 def check_type_roots(compiler, root, sdk):
     # Two checked modules can have the same short name in different loads.
     root.mkdir()
@@ -417,6 +461,7 @@ def main():
         check_errors(invoke)
         check_flags(invoke, root)
         check_skips(invoke, root)
+        check_binding_while(invoke, root)
         check_type_roots(args.qq, root / 'types', args.std)
         check_sdk_root(args.qq, root)
         check_workspace(args.qq, root / "ws", args.std)
