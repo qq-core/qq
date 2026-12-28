@@ -50,10 +50,21 @@ ROUTED_RETURNS = (
     ("OwnedFn() ?OwnedFn() uses io", "alloc, ..f", "move || { none }"),
 )
 
-TYPE_BOUNDARIES = (
-    "(OwnedFn() uses ..f)",
-    "OwnedFn(OwnedFn() uses alloc, ..f)",
-    "Wrap<OwnedFn() uses alloc, ..f>",
+CALLABLE_TYPE_RECOVERY = (
+    ("apply(f Fn() uint %s, n uint) uint: n\n", "uses io, ..f", "uses io"),
+    ("apply(f Fn() uint %s n:uint) uint: n\n", "uses ..", ""),
+    ("apply(f ?Fn() uint %s=none, n uint=7) uint: n\n", "uses .. f", "uses io"),
+    ("apply(f ?Fn() uint %s=(none), n uint=7) uint: n\n", "uses .. req", "uses io"),
+    ("apply(f OwnedFn() uint %s, n uint) uint uses alloc: n\n", "uses alloc .. f", "uses alloc"),
+    ("make() (OwnedFn() uint %s) uses alloc: move || { 7 }\n", "uses ..f", "uses io"),
+    ("make() (OwnedFn() uint %s) uses alloc: move || { 7 }\n", "uses .. ens, ..cb", "uses io"),
+    ("make() ?(Fn(Fn() %s)) : none\n", "uses alloc, ..f", "uses alloc"),
+)
+
+OUTSIDE_RECOVERY = (
+    "struct Wrap<T>: value T\nmake(f Fn()) Wrap<OwnedFn() uses alloc, ..f>: trap()\n",
+    "main() uint:\n cb Fn() uint uses ..f=|| 7\n cb()\n",
+    "apply(f fn() uint uses ..f, n uint) uint: n\n",
 )
 
 
@@ -103,13 +114,35 @@ def check_callable_returns(exe: Path, source: Path) -> None:
     )
     assert check(exe, source) == (0, []), exe
 
-    for result in TYPE_BOUNDARIES:
-        source.write_text(
-            f"struct Wrap<T>: value T\nmake(f Fn() uses io) {result}: trap()\n",
-            encoding="utf-8",
-        )
+
+def check_callable_type_recovery(exe: Path, source: Path) -> None:
+    for template, unsupported, explicit in CALLABLE_TYPE_RECOVERY:
+        program = template % unsupported
+        source.write_text(program, encoding="utf-8")
+        expected = [
+            ("E010", 1, marker.start() + 1, MESSAGE, None)
+            for marker in re.finditer(r"\.\.", program)
+        ]
+        actual = check(exe, source)
+        assert actual == (1, expected), (exe, program, actual)
+        source.write_text(template % explicit, encoding="utf-8")
+        assert check(exe, source) == (0, []), (exe, template, explicit)
+
+    # A missing spread target must leave the next parameter and its default intact.
+    for name in ("n", "req"):
+        program = f"extern apply(f Fn() uint uses .. {name}:uint=7) uint\n"
+        source.write_text(program, encoding="utf-8")
+        expected = [
+            ("E010", 1, program.index("..") + 1, MESSAGE, None),
+            ("E014", 1, program.index("=") + 1, "default parameter values are not allowed here", None),
+        ]
+        actual = check(exe, source)
+        assert actual == (1, expected), (exe, program, actual)
+
+    for program in OUTSIDE_RECOVERY:
+        source.write_text(program, encoding="utf-8")
         rc, errors = check(exe, source)
-        assert rc == 1 and any(int(code[1:]) < 100 for code, *_ in errors), (exe, result, errors)
+        assert rc == 1 and errors and all(msg != MESSAGE for _, _, _, msg, _ in errors), (exe, program, errors)
 
 
 def main() -> None:
@@ -140,6 +173,7 @@ def main() -> None:
                 assert actual == (int(bool(expected)), expected), (exe, program, actual)
         for exe in (args.qqc.resolve(), args.qq.resolve()):
             check_callable_returns(exe, source)
+            check_callable_type_recovery(exe, source)
     print("PASS forwarded-effect declaration and callable boundaries in Stage 0 and Selfhost")
 
 

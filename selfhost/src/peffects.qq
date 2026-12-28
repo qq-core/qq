@@ -1,4 +1,4 @@
-/// Effect lists on function, interface and extern declarations.
+/// Effect lists on declarations and callable types.
 
 import ast.*;import prs.*;import tok.*
 
@@ -6,8 +6,31 @@ _effect_name_at(p *Parser,offset uint) bool:
  tk=p.peek(offset)
  tk.kind==TK_IDENT&&tk.text!="req"&&tk.text!="ens"&&p.peek_kind(offset+1)!=TK_LPAREN
 
-_at_effect_name(p *Parser) bool:
+pkg at_effect_name(p *Parser) bool:
  !p.pending_eq&&_effect_name_at(p,0)
+
+pkg at_parameter_after_effect(p *Parser,has_entry bool) bool:
+ if p.at_use_param(): return true
+ if !has_entry: return false
+ // A typed or defaulted parameter may be named `mem`. Only the callback can default to none.
+ def=p.peek_kind(1)==TK_EQ
+ value=2
+ while def&&p.peek_kind(value)==TK_LPAREN: value++
+ (def&&p.peek_kind(value)!=TK_NONE)||p.peek_kind(1)==TK_COLON||p.starts_ty_at(p.pos+1)
+
+_spaced_forward_name(p *Parser,callable,named bool) bool:
+ candidate=at_effect_name(p)
+ if !candidate&&callable&&(p.cur().text in "req","ens"):
+  next=p.peek_kind(1)
+  candidate=(next in TK_COMMA,TK_RPAREN,TK_RBRACK,TK_RBRACE,TK_GT,TK_SHR,TK_GTEQ,TK_SHREQ,TK_NL,TK_SEMI,TK_DEDENT,TK_EOF)||(named&&next==TK_EQ)
+ candidate&&!(named&&at_parameter_after_effect(p,true))
+
+pkg recover_unsupported_forward(p *Parser,callable bool=false,named bool=false) bool:
+ marker=p.bump()
+ err_code(p.ctx,"E010",p.file,marker.line,marker.col,"'uses ..name' needs a function or method definition. List the effects explicitly here")
+ same_line=p.cur_line()==marker.line
+ if p.at_id()&&same_line&&(!p.cur().ws||_spaced_forward_name(p,callable,named)): _=p.bump()
+ same_line
 
 // The forwarding marker belongs to the declaration, along with the preceding effects.
 pkg starts_forwarded_list(p *Parser) bool:
@@ -24,14 +47,12 @@ pkg parse(p *Parser,allow_forward bool) Span uses alloc mem io:
  m=p.sc.strs.len
  while true:
   if p.at(TK_DOTDOT):
-   marker=p.bump()
    if allow_forward:
+    _=p.bump()
     efn=p.expect_id("callback parameter name")
     if efn.len!=0: p.sc.strs.push(pool.join2(&p.ctx.sp,"..",efn))
-   else:
-    err_code(p.ctx,"E010",p.file,marker.line,marker.col,"'uses ..name' needs a function or method definition. List the effects explicitly here")
-    if p.at_id()&&p.cur_line()==marker.line&&(!p.cur().ws||_at_effect_name(p)): _=p.bump()
-  elif _at_effect_name(p):
+   else: _=recover_unsupported_forward(p)
+  elif at_effect_name(p):
    efn=p.bump_str()
    p.sc.strs.push(efn)
   else: break

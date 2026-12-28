@@ -31,16 +31,15 @@ pkg parse(p *Parser,is_clos,named,owned bool,position TypePosition) uint uses al
 _effects(p *Parser,named bool) str uses alloc mem io:
  if p.pending_gt||p.pending_eq||!p.eat(TK_USES): return ""
  sb=str.buf_new()
- while p.at_id()&&!p.at_clause_kw("req",false)&&!p.at_clause_kw("ens",false)&&p.peek_kind(1)!=TK_LPAREN:
-  if named&&p.at_use_param(): break
-  // A typed or defaulted parameter may be named `mem`. Only the callback can default to none.
-  if named&&sb.len>0:
-   def=p.peek_kind(1)==TK_EQ
-   value=2
-   while def&&p.peek_kind(value)==TK_LPAREN: value++
-   if (def&&p.peek_kind(value)!=TK_NONE)||p.peek_kind(1)==TK_COLON||p.starts_ty_at(p.pos+1): break
-  if sb.len>0: sb.push_byte(' ')
-  sb.push(p.bump_str())
-  if p.at(TK_COMMA)&&(p.peek_kind(1)!=TK_IDENT||tys.eff_bit(p.peek(1).text)==0||p.starts_ty_at(p.pos+1)): break
+ has_entry=false
+ while true:
+  if p.at(TK_DOTDOT):
+   if !peffects.recover_unsupported_forward(p,true,named): break
+  else:
+   if !peffects.at_effect_name(p)||(named&&peffects.at_parameter_after_effect(p,has_entry)): break
+   if sb.len>0: sb.push_byte(' ')
+   sb.push(p.bump_str())
+  has_entry=true
+  if p.at(TK_COMMA)&&p.peek_kind(1)!=TK_DOTDOT&&(p.peek_kind(1)!=TK_IDENT||tys.eff_bit(p.peek(1).text)==0||p.starts_ty_at(p.pos+1)): break
   _=p.eat(TK_COMMA)
  p.ctx.sp.take(&sb)

@@ -35,38 +35,58 @@ impl Parser<'_> {
         }
     }
 
+    fn at_parameter_after_effect(&self, has_entry: bool) -> bool {
+        if self.at_use_param() { return true; }
+        if !has_entry { return false; }
+        // A typed or defaulted parameter may be named `mem`. Only the callback can default to none.
+        let default = self.peek(1).kind == TokKind::Eq;
+        let mut value = 2;
+        while default && self.peek(value).kind == TokKind::LParen { value += 1; }
+        (default && self.peek(value).kind != TokKind::None) || self.peek(1).kind == TokKind::Colon
+            || self.starts_type_at(self.pos + 1)
+    }
+
+    fn spaced_forward_name(&self, closure: bool, named: bool) -> bool {
+        let contextual = closure && matches!(&self.cur().kind, TokKind::Ident(name) if name == "req" || name == "ens")
+            && (matches!(self.peek(1).kind, TokKind::Comma | TokKind::RParen | TokKind::RBrack
+                | TokKind::RBrace | TokKind::Gt | TokKind::Shr | TokKind::GtEq | TokKind::ShrEq
+                | TokKind::Newline | TokKind::Semi | TokKind::Dedent | TokKind::Eof)
+                || (named && self.peek(1).kind == TokKind::Eq));
+        (self.at_effect_name() || contextual) && !(named && self.at_parameter_after_effect(true))
+    }
+
+    fn recover_unsupported_forward(&mut self, closure: bool, named: bool) -> bool {
+        let span = self.bump().span;
+        self.diags.error("E010", span, "'uses ..name' needs a function or method definition. List the effects explicitly here");
+        let same_line = !self.cur().nl_before;
+        if self.at_ident() && same_line && (!self.cur().ws_before || self.spaced_forward_name(closure, named)) {
+            self.bump();
+        }
+        same_line
+    }
+
     fn parse_effect_list(&mut self, kind: EffectList) -> Vec<String> {
         let mut effects = Vec::new();
         if !self.eat(&TokKind::Uses) { return effects; }
         let forward = matches!(kind, EffectList::Function);
         let closure = matches!(kind, EffectList::Closure { .. });
+        let named = matches!(kind, EffectList::Closure { named: true });
+        let mut has_entry = false;
         loop {
-            if !closure && self.at(&TokKind::DotDot) {
-                let span = self.bump().span;
+            if self.at(&TokKind::DotDot) {
                 if forward {
+                    self.bump();
                     let (name, _) = self.expect_ident("callback parameter name");
                     if !name.is_empty() { effects.push(format!("..{name}")); }
-                } else {
-                    self.diags.error("E010", span, "'uses ..name' needs a function or method definition. List the effects explicitly here");
-                    if self.at_ident() && !self.cur().nl_before
-                        && (!self.cur().ws_before || self.at_effect_name()) { self.bump(); }
+                } else if !self.recover_unsupported_forward(closure, named) && closure {
+                    break;
                 }
             } else {
-                if !self.at_effect_name() { break; }
-                if matches!(kind, EffectList::Closure { named: true }) {
-                    if self.at_use_param() { break; }
-                    // A typed or defaulted parameter may be named `mem`. Only the callback can default to none.
-                    if !effects.is_empty() {
-                        let default = self.peek(1).kind == TokKind::Eq;
-                        let mut value = 2;
-                        while default && self.peek(value).kind == TokKind::LParen { value += 1; }
-                        if (default && self.peek(value).kind != TokKind::None) || self.peek(1).kind == TokKind::Colon
-                            || self.starts_type_at(self.pos + 1) { break; }
-                    }
-                }
+                if !self.at_effect_name() || (named && self.at_parameter_after_effect(has_entry)) { break; }
                 effects.push(self.expect_ident("effect name").0);
             }
-            if closure && self.at(&TokKind::Comma) {
+            has_entry = true;
+            if closure && self.at(&TokKind::Comma) && self.peek(1).kind != TokKind::DotDot {
                 let TokKind::Ident(next) = &self.peek(1).kind else { break };
                 if Effects::from_name(next).is_none() || self.starts_type_at(self.pos + 1) { break; }
             }
