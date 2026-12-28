@@ -71,6 +71,7 @@ struct Deferred:
 struct Retries:
  queue Vec<Deferred>
  peers Vec<Peer>
+ modules Vec<bool>
  ready Vec<bool>
  first,printed uint
  enabled,quiet bool
@@ -86,9 +87,10 @@ _confirm(r *Retries,ps const *load.PkgState,selected uint) uses alloc:
 struct Peer: from uint,path,name str
 pkg struct Alias: from,target uint,name str
 
-Retries._record_binding(sp *Pool,to *Vec<load.Binding>,ir load.ImpRes,selector str,slot,from uint) uses alloc mem:
+Retries._record_binding(sp *Pool,to *Vec<load.Binding>,ir load.ImpRes,
+ selector str,slot,from uint,packages bool) uses alloc mem:
  if slot!=ast.NO: to.push(load.Binding{=slot path=ir.item.canon})
- elif from!=ast.NO&&ir.selected>0:
+ elif packages&&from!=ast.NO&&ir.st==load.ST_OK:
   peers.push(Peer{=from path=ir.item.canon name=sp.dup(selector)})
 
 _same_aliases(a,b const []Alias) bool:
@@ -102,13 +104,36 @@ pkg clear_aliases(ctx *ast.Ctx) uses alloc mem:
  ctx.package_aliases.clear()
  query_cache.rewind_checked(&ctx.package_alias_pool,PoolMark{})
 
+pkg clear_namespace(ctx *ast.Ctx) uses alloc mem:
+ ctx.package_modules.clear()
+ clear_aliases(ctx)
+
+pkg locked_module(ctx const *ast.Ctx,idx uint) bool:
+ idx<ctx.package_modules.len&&ctx.package_modules[idx]
+
+pkg Retries.name_scope(i uint,locked bool) uint uses alloc:
+ if !locked: return query_cache.GLOBAL_NAME
+ modules.grow_fill(i+1,false)
+ modules[i]=true
+ query_cache.LOCKED_NAME
+
+Retries._bind_modules(ctx *ast.Ctx,plan *query_cache.Plan) uses alloc:
+ same=modules.len==ctx.package_modules.len
+ if same:
+  for i..modules.len:
+   if modules[i]!=ctx.package_modules[i] {same=false;break}
+ if same: return
+ ctx.package_modules.clear()
+ ctx.package_modules.extend_slice(modules[..])
+ plan.changed=true
+
 // Keep implicit package names local to the module that resolved them.
 Retries._bind_aliases(ctx *ast.Ctx,seen const *map.StrMap,plan *query_cache.Plan) uses alloc mem:
  if peers.len==0&&ctx.package_aliases.len==0: return
  aliases=vec.new<Alias>()
  for b in peers:
   target=seen.get(b.path) ??ast.NO
-  if target!=ast.NO&&ctx.mods[target].name!=b.name:
+  if target!=ast.NO&&(locked_module(ctx,target)||ctx.mods[target].name!=b.name):
    aliases.push(Alias{from=b.from =target name=b.name})
  if _same_aliases(aliases[..],ctx.package_aliases[..]): return
  clear_aliases(ctx)
@@ -129,7 +154,7 @@ Retries.record(ctx *ast.Ctx,sp *Pool,sc *load.Scope,ir load.ImpRes,
   q.push(load.QMod{pkg_idx=ast.NO})
   return true
  _confirm(self,sc.ps,ir.selected)
- _record_binding(sp,bindings,ir,selector,slot,from)
+ _record_binding(sp,bindings,ir,selector,slot,from,sc.ps.loaded)
  if ir.st==load.ST_OK&&ir.item.path.len>0: q.push(ir.item)
  true
 
@@ -152,7 +177,7 @@ Retries.resume(ctx *ast.Ctx,sp *Pool,cfg load.ScopeCfg,sc *load.Scope,
  sc.ps.live_imports.clear()
  ir=load.resolve_pkg_imp(sp,cfg,sc,name,rest,d.slot!=ast.NO,d.selector,true)
  if ir.st!=load.ST_OK||ir.selected!=d.pin+1: return load.ImpRes{st=load.ST_ERR}
- _record_binding(sp,bindings,ir,d.selector,d.slot,d.from)
+ _record_binding(sp,bindings,ir,d.selector,d.slot,d.from,true)
  _confirm(self,sc.ps,ir.selected)
  first++
  target=if _waiting(self): queue[first].diags else: ctx.diags.len
@@ -171,8 +196,10 @@ Retries.restore(ctx *ast.Ctx,sc *load.Scope) uses alloc:
 
 pkg Retries.finish(ctx *ast.Ctx,sc *load.Scope,plan *query_cache.Plan,count uint,ok bool) bool uses alloc mem io:
  if !ok: restore(ctx,sc)
+ if ok&&sc.err.len==0&&count<plan.edges.len: plan.rewind(ctx,count)
+ // Editor requests can inspect the parsed prefix after a load error.
+ _bind_modules(ctx,plan)
  if sc.err.len>0: return load.load_error(ctx,sc.err.as_str())
  if !ok {clear_aliases(ctx);return false}
- if count<plan.edges.len: plan.rewind(ctx,count)
  _bind_aliases(ctx,sc.seen,plan)
  true

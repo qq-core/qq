@@ -246,6 +246,71 @@ def check(qq: Path, qqc: Path, root: Path):
         path.rename(root / f"{path.name}-offline")
     for path in (plain, app):
         expect("orphan", path, "fixture", 7)
+    # A bridge can still use its locked dependency after the app stops declaring the bridge.
+    # The bridge loading the module cannot make the app's dev dependency visible in production.
+    client, bridge, leaf = (root / name for name in ("scope_client", "scope_bridge", "scope_leaf"))
+    manifest(leaf)
+    manifest(bridge, regular=["scope_leaf"])
+    manifest(client, regular=["scope_bridge"], dev=["scope_leaf"])
+    (leaf / "src/lib.qq").write_text("value() int: 23\n")
+    (bridge / "src/lib.qq").write_text(
+        'import scope_leaf as leaf\nimport "./offset" as adjustment\nimport "./worker"\n'
+        "value() int: leaf.value() + scope_leaf.value() + adjustment.value() + worker.value()\n"
+    )
+    (bridge / "src/offset.qq").write_text("value() int: 2\n")
+    (bridge / "src/worker.qq").write_text("value() int: offset.value()\n")
+    for cmd in ("sync", "vendor"):
+        p = run(qq, client, cmd, "--json")
+        assert p.returncode == 0 and json.loads(p.stdout)["n"] == 2, p
+    manifest(client, dev=["scope_leaf"])
+    source = client / "src/main.qq"
+    source.write_text("import scope_bridge as b\nmain() int: b.value() + scope_bridge.value()\n")
+    for tool in qq, qqc:
+        p = run(tool, client, "run", "-t", "interp")
+        assert p.returncode == 100 and not p.stderr, p
+    for prefix, name in (("", "scope_leaf"), ("import scope_leaf as leaf\n", "leaf")):
+        source.write_text(f"import scope_bridge\n{prefix}main() int: scope_bridge.value() + {name}.value()\n")
+        results = [run(tool, client, "run", "-t", "interp") for tool in (qq, qqc)]
+        for tool, p in zip((qq, qqc), results):
+            if p.returncode != 1 or "E108" not in p.stderr or name not in p.stderr:
+                failures.append(f"{tool.name} {name} expected E108, got {p.returncode}: {p.stderr}")
+    (client / "src/scope_leaf.qq").write_text("value() int: 9\n")
+    # Read a local peer after the bridge has already reserved the package's name.
+    (client / "src/extra.qq").write_text("value() int: scope_leaf.value()\n")
+    (client / "src/later.qq").write_text("value() int: extra.value()\n")
+    for imports, member in (
+        ("import scope_bridge\nimport later\n", "later"),
+        ('import "./scope_leaf" as early\nimport scope_bridge\n', "early"),
+    ):
+        source.write_text(f"{imports}main() int: scope_bridge.value() + {member}.value()\n")
+        for tool in qq, qqc:
+            p = run(tool, client, "run", "-t", "interp")
+            if p.returncode != 59 or p.stderr:
+                failures.append(f"{tool.name} local peer via {member} expected 59, got {p.returncode}: {p.stderr}")
+    if os.name != "nt":
+        # The editor harness uses POSIX pipe readiness.
+        from lsp_harness import Client, stdio_process
+
+        (client / "src/scope_leaf.qq").unlink()
+        late = client / "src/late.qq"
+        late.write_text('import "./unreadable"\nvalue() int: 5\n')
+        (client / "src/unreadable.qq").write_bytes(b"\xff")
+        body = "main() int: late.value() + scope_leaf.value()"
+        source.write_text(f"import scope_bridge\nimport late\n{body}\n")
+        # The leaf loads before the unrelated invalid source stops the editor check.
+        with stdio_process([qq, "lsp"], cwd=client, env=config) as proc:
+            editor = Client(proc)
+            editor.call("initialize", {})
+            editor.send("initialized", {})
+            uri = source.as_uri()
+            diags = editor.edit("Open", source.read_text(), 1, uri)
+            assert any(d["code"] == "E001" and "invalid UTF-8" in d["message"] for d in diags), diags
+            local_hit = editor.definition(2, body.index("value"), uri)
+            hidden_hit = editor.definition(2, body.rindex("value"), uri)
+            assert local_hit and local_hit["uri"] == late.as_uri() and hidden_hit is None, (local_hit, hidden_hit)
+            editor.call("shutdown", None)
+            editor.send("exit", None)
+
     scope = root / "origin-workspace"
     scope_app = scope / "app"
     checkout = root / "checkout"

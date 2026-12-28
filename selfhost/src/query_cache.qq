@@ -99,7 +99,7 @@ Plan.rewind(ctx *Ctx,n uint,keep_src bool=false) uses alloc mem:
   trim_files(ctx,n)
   if n==0:
    ctx.grants.clear()
-   pkg_route.clear_aliases(ctx)
+   pkg_route.clear_namespace(ctx)
  if n<edges.len { changed=true; names.truncate(edges[n].first) }
  edges.truncate(n)
  p=if n==0: Checkpoint{} else: edges[n-1].end
@@ -111,6 +111,10 @@ Plan.rewind(ctx *Ctx,n uint,keep_src bool=false) uses alloc mem:
  if n==0: rewind_checked(&edited, PoolMark{})
  // Prefix entries were truncated above to match the saved checkpoint marks.
  rewind_checked(&sp, p.strings); rewind_checked(&keys, p.keys)
+
+Plan.sdk_matches(ctx const *Ctx,i uint,sdk str,suffix uint) bool:
+ f=ctx.files[i]
+ f.sdk_name==sdk && f.sdk_suffix==suffix
 
 _overwrite<T>(a *Vec<T>,b const *Vec<T>) uses mem:
  assert(!T.has_close && b.len<=a.len)
@@ -157,7 +161,7 @@ Plan._replace(ctx *Ctx,src str) bool uses alloc mem io:
   root.imports[i].target=ctx.imports[i].target
  m=root.mods[0]; m.name=ctx.mods[0].name
  if imports.collect_prelude_refs(&root,m,psc.prelude)!=e.prelude: return false
- seen=map.str_new(); seen.set(ctx.mods[0].name,1)
+ seen=map.str_new(); seen.set(ctx.mods[0].name,GLOBAL_NAME)
  marks=map.str_new(); miss=map.str_new(); refs=vec.new<str>()
  ra=RefAcc{ctx=&root seen=&seen rmap=&marks miss=&miss out=&refs gen=1<<32}
  collect(&ra,m,0,0,0)
@@ -208,7 +212,15 @@ Plan._reshape(ctx,root *Ctx,toks Vec<tok.Tok>,ind Vec<uint>,psc *prs.Scratch) bo
  for i..targets.len: ctx.imports[i].target=targets[i]
  true
 
-struct RefAcc { ctx const *Ctx, seen *map.StrMap, rmap *map.StrMap, miss *map.StrMap, out *Vec<str>, gen uint, fm bool }
+// All loaded names are reserved. Only ordinary names can skip peer resolution.
+GLOBAL_NAME=1
+LOCKED_NAME=2
+struct RefAcc:
+ ctx const *Ctx
+ seen,rmap,miss *map.StrMap
+ out *Vec<str>
+ gen uint
+ fm,locked bool
 
 collect(ra *RefAcc, m Mod, pe, ps_s, pp uint) uses alloc mem:
  en = ra.ctx.exprs.len; done1 = 0
@@ -263,9 +275,7 @@ collect(ra *RefAcc, m Mod, pe, ps_s, pp uint) uses alloc mem:
 
 _is_imported(ctx const *Ctx, imp_s uint, imp_n uint, name str) bool:
  for ii..imp_n:
-  imp = ctx.imports[imp_s + ii]
-  if imp.alias == name: return true
-  if str.path_stem(imp.path)==name: return true
+  if import_alias(ctx.imports[imp_s + ii])==name: return true
  false
 
 // A bare generation marks an unconditional reference. A field-only entry
@@ -275,7 +285,9 @@ _add_ref_done(ra *RefAcc, s str, field bool) bool uses alloc:
  n = ra.rmap.get(s) ?? 0
  if n == ra.gen: return true
  if n < ra.gen:
-  if ra.seen.has(s) || (ra.fm && ra.miss.has(s)) { ra.rmap.set(s, ra.gen); return true }
+  if (!ra.locked && (ra.seen.get(s) ?? 0)==GLOBAL_NAME) || (ra.fm && ra.miss.has(s)):
+   ra.rmap.set(s,ra.gen)
+   return true
   ra.out.push(s); n = ra.gen + 1
  ra.rmap.set(s, if field: n + 1 else: ra.gen)
  !field

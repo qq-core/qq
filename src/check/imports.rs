@@ -84,6 +84,8 @@ impl Checker<'_> {
 
     pub(super) fn register_modules(&mut self, modules: &mut [Module]) {
         for (mi, m) in modules.iter().enumerate() {
+            // Locked modules enter a source's namespace through the loader's resolved bindings.
+            if self.sm.files.get(m.file.0 as usize).is_some_and(|f| f.locked_package) { continue; }
             self.mod_names.insert(m.name.clone(), mi);
             match self.std_source(m) {
                 Some("str") => { self.mod_names.insert("std/str".into(), mi); }

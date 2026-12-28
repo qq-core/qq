@@ -348,7 +348,7 @@ _loaded(sm const *Sema,name str) uint:
  if sm.mod_map.len!=0: return NO
  target=NO
  for i..sm.ctx.mods.len:
-  if sm.ctx.mods[i].name!=name: continue
+  if sm.ctx.mods[i].name!=name||pkg_route.locked_module(sm.ctx,i): continue
   if target!=NO: return NO
   target=i
  target
@@ -371,7 +371,10 @@ qualifier(sm *Sema,root,key uint) uint uses alloc mem:
  // A sibling module can be referenced without an explicit import.
  if target==NO:
   target=sm.lookup_mod(root,base.s)
-  if target==NO: target=_loaded(sm,base.s)
+  if target==NO && sm.mod_map.len==0:
+   for a in ctx.package_aliases:
+    if a.from==root && a.name==base.s { target=a.target; break }
+   if target==NO: target=_loaded(sm,base.s)
  if target==NO: return NO
  if shadowed(sm,root,key,base.s): return NO
  for i..m.decl_n:

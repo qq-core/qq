@@ -4,6 +4,8 @@ import ast.*; import pool.*; import tys.*
 reg_mods(sm *Sema) uses alloc mem:
  sm.import_syms.prepare(sm.ctx.mods.len)
  for mi..sm.ctx.mods.len:
+  // Locked modules have resolved bindings in each source that uses them.
+  if pkg_route.locked_module(sm.ctx,mi): continue
   name = sm.ctx.mods[mi].name
   sm.mod_map.set(name, mi)
   if !sm.ctx.mods[mi].is_std: continue

@@ -408,7 +408,8 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
    base=join3(&lsp,if valid: prefix else: "mod","_",mnm)
    mnm=base
    while seen_n.has(mnm) {mnm=join_u(&lsp,join2(&lsp,base,"_"),suffix);suffix++}
-  seen_n.set(mnm,1)
+  locked=cur.pkg_idx!=NO
+  seen_n.set(mnm,rq.name_scope(count,locked))
   slot=if docs.len>0&&(count==0||(!cur.in_std&&(cur.pkg_idx==NO||opened.live(&ps,cur.pkg_idx)))): opened.names.get(logical) ??NO else: NO
   src=if generated: load_test_source.copy(test_source ??"") else: load_overlay.read(np,edits,docs,slot,budget) !limit:
    ok=_load_failure(ctx,join2(&lsp,"qqc: editor analysis limit exceeded: ",np),probe)
@@ -424,7 +425,8 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
   // Later modules still see the numbered name reserved above. Only lookup uses the prelude key.
   sdk_suffix=if suffix!=mid && trusted && (sdk in "std/str.qq","std/vec.qq"): suffix-1 else: 0
   if sdk_suffix!=0: mnm=sdk[..sdk.len-3]
-  same=replay&&ctx.files[mid].sdk_name==sdk&&ctx.files[mid].sdk_suffix==sdk_suffix&&plan.matches(ctx,mid,np,mnm,src,trusted,fallback)
+  same_scope=pkg_route.locked_module(ctx,mid)==locked
+  same=replay&&same_scope&&plan.sdk_matches(ctx,mid,sdk,sdk_suffix)&&plan.matches(ctx,mid,np,mnm,src,trusted,fallback)
   if snap=snapshot:
    if probe:
     if !same||snap.paths[mid]!=canon {free_str(src);return false}
@@ -433,6 +435,7 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
    // The queue only refers to roots and the verified prefix. Parse this read in place.
    tail.save(plan,ctx,mid)
    plan.rewind(ctx,mid,tail.end!=0); replay=false
+  if !same_scope: tail.rows.clear()
   pe=ctx.exprs.len; first=peer_refs.start(ctx)
   cached=NO
   if replay: free_str(src)
@@ -461,7 +464,8 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
   fast_miss=cur.pkg_root.len==0&&!cur.in_std&&load_dirs.contains(cfg.dirs,cdir)
   if scan:
    refs.clear()
-   ra = query_cache.RefAcc{=ctx seen=&seen_n rmap=&rmap miss=&miss out=&refs gen=(mid+1)<<32 fm=fast_miss&&!plan.keep&&!opened.active}
+   ra = query_cache.RefAcc{=ctx seen=&seen_n rmap=&rmap miss=&miss out=&refs
+    gen=(mid+1)<<32 fm=fast_miss&&!plan.keep&&!opened.active =locked}
    query_cache.collect(&ra,m,pe,first.stmts,first.pats)
    if ctx.errs==0:
     sdk_slot=if !plan.keep && !opened.active && cur.in_std && cdir==sdir: sc.dc.idx.get(sdir) ?? 0 else: 0

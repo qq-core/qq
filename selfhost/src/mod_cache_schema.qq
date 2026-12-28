@@ -5,7 +5,7 @@ pkg supported() bool:
  for f in ast.Ctx.fields:
   // Loader inputs and state which stays with the freshly parsed context.
   if f.name in "sp","edited","files","source_windows","mods","sdk_module_hint","grants": known++
-  elif f.name in "package_aliases","package_alias_pool": known++
+  elif f.name in "package_aliases","package_alias_pool","package_modules": known++
   // Diagnostics and editor inputs are not part of a clean checked record.
   elif f.name in "diags","warnings","fix_index","terminal_columns","errs","silent","quiet","sdk_hint": known++
   elif f.name in "editor_single_file","editor_roots","capture_error_aliases","recovering_stmt": known++

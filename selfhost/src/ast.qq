@@ -366,7 +366,7 @@ struct Ctx:
  silent, quiet, sdk_hint, editor_single_file, has_fail_payload, has_payload_type, has_callable_type, capture_error_aliases bool
  editor_roots Vec<EditorRoot>, error_alias_sites Vec<err_syntax.AliasSite>
  grants Vec<pkg_policy.Grant>
- package_aliases Vec<pkg_route.Alias>, package_alias_pool pool.Pool
+ package_aliases Vec<pkg_route.Alias>, package_alias_pool pool.Pool, package_modules Vec<bool>
 
 // These rewrites preserve expression text and source spans. Extend the
 // journal before changing s, file, line, col or end in a parsed expression.
@@ -439,7 +439,7 @@ Ctx.catch_matches(ca CatchArm, code uint) bool:
 
 Ctx.close() uses alloc:
  terminal_columns.close()
- package_aliases.close(); package_alias_pool.close()
+ package_aliases.close(); package_alias_pool.close(); package_modules.close()
  grants.close(); editor_roots.close(); error_alias_sites.close(); files.close(); mods.close(); imports.close(); imp_items.close(); decls.close()
  fndecls.close(); fields.close(); params.close(); variants.close()
  imethods.close(); ext_clauses.close(); strs.close(); ids.close()

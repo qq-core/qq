@@ -17,8 +17,7 @@ pub(super) fn collect<'a>(arena: &'a Arena, module: &'a Module) -> BTreeSet<&'a 
     w.declarations(module);
     for imp in &module.imports {
         let n = imp.path.rsplit('/').next().unwrap_or_default();
-        w.refs.remove(n.strip_suffix(".qq").unwrap_or(n));
-        if let Some(n) = &imp.alias { w.refs.remove(n.as_str()); }
+        w.refs.remove(imp.alias.as_deref().unwrap_or_else(|| n.strip_suffix(".qq").unwrap_or(n)));
     }
     w.refs
 }

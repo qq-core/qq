@@ -257,6 +257,8 @@ fn source_matches(project: &Path, lock: &Path, name: &str, wanted: &str, source:
 }
 
 impl Packages {
+    pub fn loaded_lock(&self) -> bool { self.pins.is_some() }
+
     // Checking an unused import must not mount a new package in the program.
     pub fn policy_view(&self) -> Self {
         Self { pins: self.pins.clone(), live: self.live.clone(), ..Self::default() }

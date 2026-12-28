@@ -7,7 +7,7 @@ use crate::lexer;
 use crate::mir::{self, MirProgram};
 use crate::parser;
 use crate::span::{DiagBag, PackageAlias, SourceMap, json_esc};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -151,7 +151,7 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
     let mut modules: Vec<Module> = Vec::new();
     let mut seen_paths = HashMap::new();
     let mut origins: Vec<Origin> = Vec::new();
-    let mut seen_names: HashSet<String> = HashSet::new();
+    let mut seen_names = HashMap::new();
     let mut queue = ImportQueue::with_capacity(files.len());
     for path in files {
         // Explicit roots follow the same regular-file rule as imports.
@@ -214,7 +214,7 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
         }
         let mut mod_name = owner.as_ref().filter(|_| entry).cloned().unwrap_or_else(|| mod_name_of(&path));
         let mut suffix = mi;
-        if seen_names.contains(&mod_name) {
+        if seen_names.contains_key(&mod_name) {
             let parent = path.parent().and_then(Path::file_name).and_then(|s| s.to_str());
             let prefix = if is_std { "std" } else {
                 parent.filter(|s| !s.starts_with(|c: char| c.is_ascii_digit())
@@ -222,13 +222,13 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
             };
             let base = format!("{prefix}_{mod_name}");
             mod_name.clone_from(&base);
-            while seen_names.contains(&mod_name) {
+            while seen_names.contains_key(&mod_name) {
                 mod_name = format!("{base}_{suffix}");
                 suffix += 1;
             }
         }
         // Reserve the numbered name before using the prelude key for semantic lookup.
-        seen_names.insert(mod_name.clone());
+        seen_names.insert(mod_name.clone(), owner.is_none());
         if suffix != mi && is_std && let Some(key) = prelude { mod_name = key.into(); }
 
         // Use the exact source bytes that participated in the package hash.
@@ -247,6 +247,7 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
         if json && !in_sdk && label.starts_with("std/") { search.labels.local_std.push(sm.files.len()); }
         let fid = sm.add(label, Some(path.clone()), src);
         sm.files[fid.0 as usize].in_sdk = in_sdk;
+        sm.files[fid.0 as usize].locked_package = owner.is_some();
         if in_sdk && trusted_dir.is_none() {
             let missing = match prelude {
                 Some("std/vec") => Some("unknown generic type 'Vec'"),
@@ -301,14 +302,15 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
             }
         }
         for r in refs {
-            if seen_names.contains(r) || r.as_bytes().first().is_some_and(u8::is_ascii_uppercase) { continue; }
+            if r.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+                || owner.is_none() && seen_names.get(r) == Some(&true) { continue; }
             match search.peer(r, cur_dir, owner.as_deref(), in_sdk) {
                 Ok(Some(p)) => {
                     queue.accept(&search, &p);
-                    let package = p.entry && p.owner.is_some();
+                    let bind_peer = search.packages.loaded_lock();
                     if let Some(&target) = seen_paths.get(&p.path) {
-                        if package { sm.package_aliases.push(PackageAlias { from: mi, name: r.to_owned(), target }); }
-                    } else { queue.push(p, package.then(|| Binding::Package(mi, r.to_owned()))); }
+                        if bind_peer { sm.package_aliases.push(PackageAlias { from: mi, name: r.to_owned(), target }); }
+                    } else { queue.push(p, bind_peer.then(|| Binding::Package(mi, r.to_owned()))); }
                 }
                 Ok(None) => {}
                 Err(e) if e.ancestor => queue.defer(r, Some(Binding::Package(mi, r.to_owned())), e.message, diags.items.len()),
@@ -329,6 +331,9 @@ fn load_inputs_for(files: &[PathBuf], trusted_std: Option<&Path>, timings: Optio
     if modules.iter().any(|m| m.has_pkg) {
         assign_origins(&mut modules, &sm, std_canon.as_deref(), &origins, &search.packages);
     }
+    sm.package_aliases.retain(|a| {
+        sm.files[modules[a.target].file.0 as usize].locked_package || a.name != modules[a.target].name
+    });
     sm.sdk_dir = std_canon;
     let prog = Program { arena, modules };
     // A recovered syntax tree can produce spurious type errors and conflicting edits.
