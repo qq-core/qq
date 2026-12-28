@@ -166,11 +166,19 @@ jobs.pending(25, 26)
 
 The first two lines load the page's runtime and the functions that connect JavaScript to the module. The third line waits for the instance the page started. The last line calls `pending` with the numbers from our test. You get `0`, just as the test predicted. Now try `jobs.pending(25, 19)` in the same console. There's our `6` again.
 
-Stop the server with Ctrl+C. Open `browser/app.abi.json` to see how the arguments cross the boundary. Here each `word` travels as a Wasm `i32` and a JavaScript `number`.
+Why use `bindExports`? Let's try the largest `word`, `0xffff_ffff`. That's 4,294,967,295, the result of our subtraction in `late.qq`. This time it's the right answer if all those jobs are still waiting.
+
+1. In the same console, enter `const raw = (await ready).instance.exports` to get the Wasm exports directly.
+2. Try `raw.pending(0xffff_ffff, 0)`. You get `-1`. How can we have a negative number of jobs left?
+3. Try `jobs.pending(0xffff_ffff, 0)`. Now you get `4294967295`.
+
+Both times, Wasm returns an `i32` with all 32 bits set. JavaScript reads a raw `i32` result as a signed integer, so you see `-1`. Open `browser/app.abi.json` and look for `result`. See the `u32`? That's qq's unsigned `word`. The [binding qq generates](../../selfhost/src/wasm_bind.qq) in `app.mjs` uses that type to give you the full count as a JavaScript `number`.
+
+Now add one job. Try `jobs.pending(0x1_0000_0000, 0)`. The binding checks the arguments and throws `RangeError: integer out of range` before `pending` runs. Change the total back to `0xffff_ffff` and the call succeeds again. Stop the server with Ctrl+C.
 
 ## Fit a count into a word
 
-What if the rest of your program stores job counts in a `uint`? Let's write a small function to turn one into a `word` before we call `pending`. Save Listing 3.3c as `wide.qq` and run `qq check wide.qq`.
+What if that extra job comes from another qq function? Suppose it returns the total as a `uint`. Let's try to convert the count to a `word` before we call `pending`. Save Listing 3.3c as `wide.qq` and run `qq check wide.qq`.
 
 ```qq expect-error: E116
 job_count(total uint) word: total
