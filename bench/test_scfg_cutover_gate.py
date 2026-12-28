@@ -45,6 +45,50 @@ f() byte uses alloc:
  if resize(&b).len!=2: return 0
  view[0]
 """
+    byte_copy = """import std/vec
+
+struct Context: tag uint
+
+struct Vm:
+ sm *Context
+ mem Vec<byte>
+ argv_n Vec<uint>
+ mask Vec<byte>
+
+Vm.close() uses alloc { mem.close(); argv_n.close(); mask.close() }
+
+payload(vm *Vm, n uint) *byte uses mem:
+ if n==0: return vm.mem.ptr
+ vm.mem.ptr + n
+
+init(sm *Context, s str, bm Vec<byte>) Vm uses alloc mem:
+ vm = Vm{=sm mem=vec.zeros<byte>(40) argv_n=vec.new<uint>() mask=bm}
+ dp = payload(&vm, s.len)
+ if s.len > 0: memcpy(dp, s.ptr, s.len)
+ vm.argv_n.push(s.len)
+ vm
+
+run(sm *Context, argv const []str) uint uses alloc mem:
+ use v=init(sm,argv[0],vec.new<byte>())
+ v.argv_n[0]+uint(v.mem[3])
+
+check_context(sm *Context) uint uses alloc mem:
+ use args=vec.new<str>()
+ args.push("abc")
+ run(sm,args.as_slice())
+
+main() uint uses alloc mem:
+ sm=Context{tag=7}
+ check_context(&sm)-100
+"""
+    yield "local_string_byte_copy", [], byte_copy
+    indexed = byte_copy.replace("s str, bm", "argv const []str, bm").replace(
+        " dp = payload", " s=argv[0]\n dp = payload").replace("init(sm,argv[0],", "init(sm,argv,")
+    yield "indexed_string_byte_copy", [], indexed
+    mixed = byte_copy.replace("n uint) *byte", "n uint, out *byte) *byte").replace(
+        "if n==0: return vm.mem.ptr", "if n==0: return out").replace(
+        " dp = payload(&vm, s.len)", " alternate = byte(0)\n dp = payload(&vm, s.len,&alternate)")
+    yield "mixed_string_byte_copy", [("E130", 26, 2), ("E130", 27, 2), ("E122", 32, 2)], mixed
     cell = """import std/cell
 eat(c cell.Cell<uint>) uint: c.get()
 """

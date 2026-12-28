@@ -1,6 +1,6 @@
 /// Local byte destinations in copy summaries.
-import ast.*; import tys.*; import scfg_sum_util.*; import view_coerce
-import scfg_sum_path;import safety_util;import scfg_ir
+import ast.*;import tys.*;import scfg_sum_util.*;import view_coerce
+import scfg_sum_stability;import scfg_sum_path;import safety_util;import scfg_ir
 
 struct Copy:
  sm *Sema
@@ -8,32 +8,32 @@ struct Copy:
  bound,source,in_trust,in_operand,found bool
 
 _local(sm *Sema,e uint) uint:
- if e<sm.einfo.len && sm.einfo[e].rk==RK_LOCAL && sm.ctx.exprs[e].kind==EK_IDENT: sm.einfo[e].r1 else: NO
+ if e<sm.einfo.len&&sm.einfo[e].rk==RK_LOCAL&&sm.ctx.exprs[e].kind==EK_IDENT: sm.einfo[e].r1 else: NO
 
 _pointer(sm *Sema,e uint) uint:
  for _..16:
   if e>=sm.einfo.len: return NO
-  ex=sm.ctx.exprs[e]; ty=sm.einfo[e].ty
-  if ty>=sm.tys.len || !sm.is_ptr(ty) || sm.tys[ty].a!=T_U8: return NO
+  ex=sm.ctx.exprs[e];ty=sm.einfo[e].ty
+  if ty>=sm.tys.len||!sm.is_ptr(ty)||sm.tys[ty].a!=T_U8: return NO
   if ex.kind==EK_IDENT: return e
-  if ex.kind!=EK_BINARY || !(ex.a in BO_ADD,BO_SUB) || !sm.is_int(sm.einfo[ex.c].ty): return NO
+  if ex.kind!=EK_BINARY||!(ex.a in BO_ADD,BO_SUB)||!sm.is_int(sm.einfo[ex.c].ty): return NO
   e=ex.b
  NO
 
 _input(p *Copy,local uint) bool:
- sm=p.sm; f const *FnInfo=&sm.fns[p.fid]
- local<f.par_n && sm.fparams[f.par_s+local].ty==T_STR
+ sm=p.sm;f const *FnInfo=&sm.fns[p.fid]
+ local<f.par_n&&sm.fparams[f.par_s+local].ty==T_STR
 
 _init(p *Copy,e uint,input bool) bool:
- sm=p.sm; ty=sm.einfo[e].ty
- if input && sm.ctx.exprs[e].kind==EK_CAST && sm.is_const_ptr(ty) && sm.tys[ty].a==T_U8: e=sm.ctx.exprs[e].b
- ex=sm.ctx.exprs[e]; ei=sm.einfo[e]
- if ex.kind!=EK_FIELD || ex.s!="ptr": return false
- if input: return _input(p,_local(sm,ex.a)) && sm.einfo[ex.a].ty==T_STR && ei.rk==RK_SLICE_PTR
- _local(sm,ex.a)==p.owner && ei.rk==RK_FIELD && ei.r2==0
+ sm=p.sm;ty=sm.einfo[e].ty
+ if input&&sm.ctx.exprs[e].kind==EK_CAST&&sm.is_const_ptr(ty)&&sm.tys[ty].a==T_U8: e=sm.ctx.exprs[e].b
+ ex=sm.ctx.exprs[e];ei=sm.einfo[e]
+ if ex.kind!=EK_FIELD||ex.s!="ptr": return false
+ if input: return _input(p,_local(sm,ex.a))&&sm.einfo[ex.a].ty==T_STR&&ei.rk==RK_SLICE_PTR
+ _local(sm,ex.a)==p.owner&&ei.rk==RK_FIELD&&ei.r2==0
 
 _offset(p *Copy,e,local,depth uint) bool:
- sm=p.sm; base=_pointer(sm,e)
+ sm=p.sm;base=_pointer(sm,e)
  if _local(sm,base)!=local: return false
  while e!=base:
   ex=sm.ctx.exprs[e]
@@ -42,13 +42,13 @@ _offset(p *Copy,e,local,depth uint) bool:
  true
 
 _branches(p *Copy,idx,depth uint,seek_trust bool) bool:
- ctx=p.sm.ctx; d=ctx.ifs[idx]
- if d.has_bind || !_read(p,d.cond,depth) || !_block(p,d.th_s,d.th_n,depth,false,seek_trust): return false
+ ctx=p.sm.ctx;d=ctx.ifs[idx]
+ if d.has_bind||!_read(p,d.cond,depth)||!_block(p,d.th_s,d.th_n,depth,false,seek_trust): return false
  for i..d.el_n:
-  if seek_trust && p.found: return true
+  if seek_trust&&p.found: return true
   el=ctx.elifs[d.el_s+i]
-  if el.has_bind || !_read(p,el.cond,depth) || !_block(p,el.b_s,el.b_n,depth,false,seek_trust): return false
- (seek_trust && p.found) || _block(p,d.eb_s,d.eb_n,depth,false,seek_trust)
+  if el.has_bind||!_read(p,el.cond,depth)||!_block(p,el.b_s,el.b_n,depth,false,seek_trust): return false
+ (seek_trust&&p.found)||_block(p,d.eb_s,d.eb_n,depth,false,seek_trust)
 
 _operand(p *Copy,id,depth uint) bool:
  prev=p.in_operand
@@ -59,99 +59,99 @@ _operand(p *Copy,id,depth uint) bool:
 
 _read(p *Copy,id,depth uint) bool:
  sm=p.sm
- if depth>32 || p.budget==0 || id>=sm.einfo.len: return false
+ if depth>32||p.budget==0||id>=sm.einfo.len: return false
  p.budget--
- ex=sm.ctx.exprs[id]; k=ex.kind; d=depth+1
+ ex=sm.ctx.exprs[id];k=ex.kind;d=depth+1
  if k in EK_INT,EK_CHAR,EK_BOOL,EK_STR: return true
  if k==EK_IDENT:
   v=_local(sm,id)
-  return v!=p.owner && (!p.bound || v!=p.dst)
+  return v!=p.owner&&(!p.bound||v!=p.dst)
  if k==EK_FIELD:
   if _local(sm,ex.a)==p.owner: return ex.s in "len","cap"
   return _read(p,ex.a,d)
  if k in EK_UNARY,EK_CAST: return _read(p,ex.b,d)
- if k==EK_BINARY: return _read(p,ex.b,d) && _read(p,ex.c,d)
- if k==EK_INDEX: return _read(p,ex.a,d) && _read(p,ex.b,d)
+ if k==EK_BINARY: return _read(p,ex.b,d)&&_read(p,ex.c,d)
+ if k==EK_INDEX: return _read(p,ex.a,d)&&_read(p,ex.b,d)
  if k==EK_CHAINED:
   for i..ex.b: if !_read(p,sm.ctx.ids[ex.a+i],d): return false
   return true
- if k==EK_IF && !p.in_operand: return _branches(p,ex.a,d,false)
- if k==EK_CALL && !p.in_operand:
+ if k==EK_IF&&!p.in_operand: return _branches(p,ex.a,d,false)
+ if k==EK_CALL&&!p.in_operand:
   ci=sm.einfo[ex.a]
-  if ci.rk!=RK_FN && !(ci.rk==RK_BUILTIN && ci.r1==BI_CTZ): return false
+  if ci.rk!=RK_FN&&!(ci.rk==RK_BUILTIN&&ci.r1==BI_CTZ): return false
   for i..ex.ival: if !_read(p,sm.ctx.cargs[ex.d+i].val,d): return false
   return true
  false
 
 _assignment(p *Copy,id,depth uint,top bool) bool:
- sm=p.sm; st=sm.ctx.stmts[id]; ex=sm.ctx.exprs[st.a]
+ sm=p.sm;st=sm.ctx.stmts[id];ex=sm.ctx.exprs[st.a]
  if ex.kind==EK_IDENT:
   v=_local(sm,st.a)
   if v==p.dst:
-   if st.b!=AO_SET || (!p.bound && !top) || sm.sinfo[id].is_new==p.bound || !_init(p,st.c,false): return false
+   if st.b!=AO_SET||(!p.bound&&!top)||sm.sinfo[id].is_new==p.bound||!_init(p,st.c,false): return false
    p.bound=true
    return true
-  if v==p.src && (p.source || top || (p.in_trust && _init(p,st.c,true))):
-   if st.b!=AO_SET || p.source || !sm.sinfo[id].is_new || !_init(p,st.c,true): return false
+  if v==p.src&&(p.source||top||(p.in_trust&&_init(p,st.c,true))):
+   if st.b!=AO_SET||p.source||!sm.sinfo[id].is_new||!_init(p,st.c,true): return false
    p.source=true
    return true
-  return (v!=NO || ex.s=="_") && v!=p.owner && !_input(p,v) && _read(p,st.c,depth)
- if ex.kind==EK_FIELD: return ex.s=="len" && _local(sm,ex.a)==p.owner && _read(p,st.c,depth)
- if ex.kind==EK_INDEX: return p.bound && _local(sm,ex.a)==p.dst && _operand(p,ex.b,depth) && _operand(p,st.c,depth)
+  return (v!=NO||ex.s=="_")&&v!=p.owner&&!_input(p,v)&&_read(p,st.c,depth)
+ if ex.kind==EK_FIELD: return ex.s=="len"&&_local(sm,ex.a)==p.owner&&_read(p,st.c,depth)
+ if ex.kind==EK_INDEX: return p.bound&&_local(sm,ex.a)==p.dst&&_operand(p,ex.b,depth)&&_operand(p,st.c,depth)
  false
 
 _statement_expr(p *Copy,id,next,depth uint) bool:
- sm=p.sm; call=sm.ctx.exprs[id]
+ sm=p.sm;call=sm.ctx.exprs[id]
  if call.kind!=EK_CALL: return _read(p,id,depth)
- callee=sm.ctx.exprs[call.a]; ci=sm.einfo[call.a]
- if ci.rk==RK_BUILTIN && ci.r1==BI_MEMCPY:
-  if call.ival!=3 || !p.bound: return false
-  dst=sm.ctx.cargs[call.d].val; src=sm.ctx.cargs[call.d+1].val
-  if !_offset(p,dst,p.dst,depth) || !_operand(p,sm.ctx.cargs[call.d+2].val,depth): return false
-  if dst!=p.dest_site || src!=p.source_site:
+ callee=sm.ctx.exprs[call.a];ci=sm.einfo[call.a]
+ if ci.rk==RK_BUILTIN&&ci.r1==BI_MEMCPY:
+  if call.ival!=3||!p.bound: return false
+  dst=sm.ctx.cargs[call.d].val;src=sm.ctx.cargs[call.d+1].val
+  if !_offset(p,dst,p.dst,depth)||!_operand(p,sm.ctx.cargs[call.d+2].val,depth): return false
+  if dst!=p.dest_site||src!=p.source_site:
    // Neighboring copies have independent retained-edge decisions.
-   return _pointer(sm,src)!=NO && _operand(p,src,depth)
-  if !p.source || !_offset(p,src,p.src,depth): return false
+   return _pointer(sm,src)!=NO&&_operand(p,src,depth)
+  if !p.source||!_offset(p,src,p.src,depth): return false
   p.found=true
   return true
- if callee.kind==EK_FIELD && _local(sm,callee.a)==p.owner:
-  fid=resolved_callee_fid(sm,id); sid=sm.struct_of(sm.einfo[callee.a].ty)
-  if fid>=sm.fns.len || sid>=sm.structs.len: return false
+ if callee.kind==EK_FIELD&&_local(sm,callee.a)==p.owner:
+  fid=resolved_callee_fid(sm,id);sid=sm.struct_of(sm.einfo[callee.a].ty)
+  if fid>=sm.fns.len||sid>=sm.structs.len: return false
   f=sm.fns[fid]
-  if callee.s!="reserve" || f.recv!=sid || f.module!=sm.structs[sid].module || call.ival!=1 || !_read(p,sm.ctx.cargs[call.d].val,depth): return false
+  if callee.s!="reserve"||f.recv!=sid||f.module!=sm.structs[sid].module||call.ival!=1||!_read(p,sm.ctx.cargs[call.d].val,depth): return false
   if !p.bound: return true
   if next==NO: return false
   st=sm.ctx.stmts[next]
-  return st.kind==SK_ASSIGN && _local(sm,st.a)==p.dst
+  return st.kind==SK_ASSIGN&&_local(sm,st.a)==p.dst
  _read(p,id,depth)
 
 _block(p *Copy,s,n,depth uint,top,seek_trust bool) bool:
- bound=p.bound; source=p.source
+ bound=p.bound;source=p.source
  ok=_walk_block(p,s,n,depth,top,seek_trust)
- p.bound=bound; p.source=source
+ p.bound=bound;p.source=source
  ok
 
 _walk_block(p *Copy,s,n,depth uint,top,seek_trust bool) bool:
- if depth>32 || n>p.budget: return false
+ if depth>32||n>p.budget: return false
  p.budget-=n
- ctx=p.sm.ctx; d=depth+1
+ ctx=p.sm.ctx;d=depth+1
  for i..n:
-  sid=ctx.ids[s+i]; st=ctx.stmts[sid]; k=st.kind
+  sid=ctx.ids[s+i];st=ctx.stmts[sid];k=st.kind
   ok=false
   if k==SK_ASSIGN: ok=_assignment(p,sid,d,top)
   elif k==SK_EXPR: ok=_statement_expr(p,st.a,if i+1<n: ctx.ids[s+i+1] else: NO,d)
   elif k in SK_BREAK,SK_CONT: ok=true
   elif k==SK_RETURN: ok=st.a==NO
-  elif k==SK_INCDEC: ok=is_scalar_ty(p.sm,p.sm.einfo[st.a].ty) && _read(p,st.a,d)
+  elif k==SK_INCDEC: ok=is_scalar_ty(p.sm,p.sm.einfo[st.a].ty)&&_read(p,st.a,d)
   elif k==SK_IF: ok=_branches(p,st.a,d,seek_trust)
-  elif k==SK_WHILE: ok=!st.flag && st.f==0 && _read(p,st.a,d) && _block(p,st.b,st.c,d,false,false)
-  elif k==SK_TRUST && seek_trust:
+  elif k==SK_WHILE: ok=!st.flag&&st.f==0&&_read(p,st.a,d)&&_block(p,st.b,st.c,d,false,false)
+  elif k==SK_TRUST&&seek_trust:
    p.in_trust=true
-   result=_block(p,st.a,st.b,d,true,false) && p.found
+   result=_block(p,st.a,st.b,d,true,false)&&p.found
    p.in_trust=false
    return result
   if !ok: return false
-  if seek_trust && p.found: return true
+  if seek_trust&&p.found: return true
  true
 
 // Check every definition in the same trust block, including loop back edges.
@@ -159,18 +159,18 @@ pkg local_bytes(sm *Sema,fid,dest,source uint) bool:
  dst=_local(sm,_pointer(sm,dest))
  if dst==NO: return false
  src=_local(sm,_pointer(sm,source))
- if src==NO || src==dst: return false
+ if src==NO||src==dst: return false
  f=sm.fns[fid]
- if f.recv!=NO || f.req_n!=0 || f.ens_n!=0 || dst<f.par_n || src<f.par_n: return false
- owner=NO; has_input=false
+ if f.recv!=NO||f.req_n!=0||f.ens_n!=0||dst<f.par_n||src<f.par_n: return false
+ owner=NO;has_input=false
  for i..f.par_n:
   ty=sm.fparams[f.par_s+i].ty
   if ty==T_STR: has_input=true
-  elif owner==NO && sm.is_ptr(ty) && !sm.is_const_ptr(ty) && view_coerce.is_str_buf_ty(sm,ty): owner=i
+  elif owner==NO&&sm.is_ptr(ty)&&!sm.is_const_ptr(ty)&&view_coerce.is_str_buf_ty(sm,ty): owner=i
   elif !is_scalar_ty(sm,ty): return false
- if owner==NO || !has_input: return false
+ if owner==NO||!has_input: return false
  p=Copy{=sm =fid =owner =dst =src dest_site=dest source_site=source budget=512}
- _block(&p,f.body_s,f.body_n,0,false,true) && p.found
+ _block(&p,f.body_s,f.body_n,0,false,true)&&p.found
 
 _scalar_storage_dst(sm *Sema,eid uint) bool:
  cur=eid
@@ -217,14 +217,20 @@ _scalar_slice_copy(sm *Sema,src,count uint) bool:
 _copy_length(sm *Sema,e,input uint) bool:
  e<sm.einfo.len&&sm.einfo[e].rk==RK_SLICE_LEN&&sm.ctx.exprs[e].kind==EK_FIELD&&_local(sm,sm.ctx.exprs[e].a)==input
 
+// The pointer and length must come from the same local string.
+_string_source(sm *Sema,src,count uint) uint:
+ if src>=sm.einfo.len||sm.einfo[src].rk!=RK_SLICE_PTR||sm.ctx.exprs[src].kind!=EK_FIELD: return NO
+ base=sm.ctx.exprs[src].a;v=_local(sm,base)
+ if v!=NO&&sm.einfo[base].ty==T_STR&&_copy_length(sm,count,v): return v
+ NO
+
 // Keep the arena loan when the reservation, copy and output cover one string.
 _arena_string_copy(w *scfg_sum_path.SumWalk,dst scfg_sum_path.SumMask,dest,src,count uint) bool:
  sm=w.sm;f=sm.fns[w.fid]
  if dst.b!=0||dst.a!=1||dst.high.start!=dst.high.end||dst.globals.start!=dst.globals.end: return false
  if f.recv==NO||f.ret!=T_STR||f.fallible||f.body_n<2: return false
- if src>=sm.einfo.len||sm.einfo[src].rk!=RK_SLICE_PTR||sm.ctx.exprs[src].kind!=EK_FIELD: return false
- base=sm.ctx.exprs[src].a;p=_local(sm,dest);s=_local(sm,base)
- if p==NO||p<f.par_n||s>=f.par_n||sm.einfo[base].ty!=T_STR||!_copy_length(sm,count,s): return false
+ p=_local(sm,dest);s=_string_source(sm,src,count)
+ if p==NO||p<f.par_n||s>=f.par_n: return false
  ty=sm.einfo[dest].ty
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR||sm.tys[ty].flag||sm.tys[ty].a!=T_U8: return false
  r=sm.ctx.stmts[sm.ctx.ids[f.body_s+f.body_n-2]]
@@ -250,7 +256,9 @@ pkg memcpy_copies_views(w *scfg_sum_path.SumWalk,dst scfg_sum_path.SumMask,dst_e
  // Preserve lifetime edges for descriptor bytes carried through scalar storage.
  if w.const_validation&&_scalar_slice_copy(sm,src_eid,count): return false
  if _arena_string_copy(w,dst,dst_eid,src_eid,count): return false
- if !_scalar_storage_dst(sm,dst_eid): return w.const_validation||!local_bytes(sm,w.fid,dst_eid,src_eid)
+ if !_scalar_storage_dst(sm,dst_eid):
+  if _string_source(sm,src_eid,count)!=NO&&_returned_byte_storage(w,dst_eid): return false
+  return w.const_validation||!local_bytes(sm,w.fid,dst_eid,src_eid)
  cur=src_eid
  for _..16:
   if cur!=NO&&cur<sm.ctx.exprs.len&&sm.ctx.exprs[cur].kind==EK_CAST: cur=sm.ctx.exprs[cur].b
@@ -259,3 +267,109 @@ pkg memcpy_copies_views(w *scfg_sum_path.SumWalk,dst scfg_sum_path.SumMask,dst_e
  ty=sm.einfo[cur].ty
  if ty<sm.tys.len&&sm.tys[ty].kind==K_PTR: return is_view_ty(sm,sm.tys[ty].a)
  true
+
+struct CopySite: sm *Sema,dest,lid,fuel uint
+
+// Find the initializer in an enclosing block of the exact copy site.
+_destination_init(p *CopySite,s,n,init0 uint) uint:
+ sm=p.sm;ctx=sm.ctx;init=init0;name=ctx.exprs[p.dest].s
+ for i..n:
+  if p.fuel==0: return NO
+  p.fuel--
+  sid=ctx.ids[s+i];st=ctx.stmts[sid];k=st.kind
+  if k==SK_EXPR:
+   ex=ctx.exprs[st.a]
+   if ex.kind==EK_CALL&&ex.ival!=0&&ctx.cargs[ex.d].val==p.dest: return init
+  elif k==SK_ASSIGN&&_local(sm,st.a)==p.lid: init=if st.b==AO_SET: st.c else: NO
+  elif k in SK_DECL,SK_USE:
+   if st.s==name: init=if k==SK_DECL&&sm.sinfo[sid].var_id==p.lid: st.b else: NO
+  elif k==SK_UNPACK:
+   for j..st.b: if ctx.strs[st.a+j]==name: init=NO
+  elif k==SK_IF:
+   d=ctx.ifs[st.a]
+   if !d.has_bind||d.bind!=name:
+    v=_destination_init(p,d.th_s,d.th_n,init)
+    if v!=NO: return v
+   for j..d.el_n:
+    el=ctx.elifs[d.el_s+j]
+    if !el.has_bind||el.bind!=name:
+     v=_destination_init(p,el.b_s,el.b_n,init)
+     if v!=NO: return v
+   v=_destination_init(p,d.eb_s,d.eb_n,init)
+   if v!=NO: return v
+  elif k==SK_WHILE&&(!st.flag||st.s!=name):
+   v=_destination_init(p,st.b,st.c,init)
+   if v!=NO: return v
+  elif k in SK_FOR_RANGE,SK_FOR_ITER:
+   if st.s!=name&&st.s2!=name:
+    v=_destination_init(p,st.c,st.d,init)
+    if v!=NO: return v
+ NO
+
+struct ByteReturn: sm *Sema,fuel uint
+
+// Compound expressions can return from the enclosing function.
+_return_operand(p *ByteReturn,id uint) bool:
+ if p.fuel==0||id>=p.sm.ctx.exprs.len: return false
+ p.fuel--
+ ctx=p.sm.ctx;ex=ctx.exprs[id];k=ex.kind
+ if k in EK_IDENT,EK_INT,EK_BOOL,EK_CHAR,EK_STR: return true
+ if k in EK_FIELD,EK_DEREF,EK_ADDROF: return _return_operand(p,ex.a)
+ if k in EK_CAST,EK_UNARY: return _return_operand(p,ex.b)
+ if k==EK_BINARY: return _return_operand(p,ex.b)&&_return_operand(p,ex.c)
+ if k==EK_CALL:
+  if !_return_operand(p,ex.a): return false
+  for i..ex.ival:
+   arg=ctx.cargs[ex.d+i]
+   if !arg.is_def&&!_return_operand(p,arg.val): return false
+  return true
+ false
+
+_byte_ptr(sm *Sema,ty uint) bool: ty<sm.tys.len&&sm.is_ptr(ty)&&sm.tys[ty].a==T_U8
+
+_byte_return(p *ByteReturn,id uint,allow_null bool) bool:
+ sm=p.sm;ctx=sm.ctx
+ if p.fuel==0||id>=sm.einfo.len||!_byte_ptr(sm,sm.einfo[id].ty): return false
+ p.fuel--
+ ex=ctx.exprs[id]
+ if ex.kind==EK_CAST: return allow_null&&ctx.exprs[ex.b].kind==EK_INT&&ctx.exprs[ex.b].ival==0
+ if ex.kind==EK_BINARY&&(ex.a in BO_ADD,BO_SUB): return sm.is_int(sm.einfo[ex.c].ty)&&_byte_return(p,ex.b,false)&&_return_operand(p,ex.c)
+ ex.kind==EK_FIELD&&ex.s=="ptr"&&sm.einfo[id].rk==RK_FIELD&&sm.einfo[id].r2==0&&sm.vec_buf_elem(sm.einfo[ex.a].ty)==T_U8&&_return_operand(p,ex.a)
+
+_return_block(p *ByteReturn,s,n uint,tail bool) bool:
+ if tail&&n==0: return false
+ ctx=p.sm.ctx
+ for i..n:
+  if p.fuel==0: return false
+  p.fuel--
+  st=ctx.stmts[ctx.ids[s+i]];k=st.kind;last=tail&&i+1==n
+  if k==SK_RETURN:
+   if !_byte_return(p,st.a,true): return false
+  elif k==SK_EXPR:
+   ok=if last: _byte_return(p,st.a,true) else: _return_operand(p,st.a)
+   if !ok: return false
+  elif k==SK_IF:
+   d=ctx.ifs[st.a]
+   if !_return_operand(p,d.cond)||!_return_block(p,d.th_s,d.th_n,last)||!_return_block(p,d.eb_s,d.eb_n,last): return false
+   for j..d.el_n:
+    el=ctx.elifs[d.el_s+j]
+    if !_return_operand(p,el.cond)||!_return_block(p,el.b_s,el.b_n,last): return false
+  elif k==SK_GUARD&&st.b==GK_RETURN&&!last:
+   if !_return_operand(p,st.a)||!_byte_return(p,st.c,true): return false
+  else: return false
+ true
+
+// An exact string byte copy into this storage cannot retain a descriptor.
+_returned_byte_storage(w *scfg_sum_path.SumWalk,dest uint) bool:
+ sm=w.sm;lid=_local(sm,dest)
+ if lid==NO||lid<sm.fns[w.fid].par_n: return false
+ f=sm.fns[w.fid];site=CopySite{=sm =dest =lid fuel=512}
+ init=_destination_init(&site,f.body_s,f.body_n,NO)
+ if init==NO: return false
+ call=sm.ctx.exprs[init]
+ if call.kind!=EK_CALL||sm.einfo[call.a].rk!=RK_FN: return false
+ fid=resolved_callee_fid(sm,init)
+ if fid>=sm.fns.len: return false
+ helper=sm.fns[fid];proof=ByteReturn{=sm fuel=128}
+ (!helper.fallible&&!helper.has_trust&&helper.req_n==0&&helper.ens_n==0&&_byte_ptr(sm,helper.ret)&&
+  _return_block(&proof,helper.body_s,helper.body_n,true)&&scfg_sum_stability.stable_local(sm,w.fid,dest))

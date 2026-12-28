@@ -231,3 +231,123 @@ pub(super) fn local_bytes(w: &Walk<'_>, dest: ExprId, source: ExprId) -> bool {
     };
     proof.block(body, 0, false, true) && proof.found
 }
+
+// The pointer and length must come from the same local string.
+pub(super) fn string_bytes(c: &Checked, source: ExprId, count: ExprId) -> Option<ExprId> {
+    let expr = |id| c.program.arena.get_expr(id).0;
+    let (Expr::Field { base, .. }, Expr::Field { base: other, .. }) = (expr(source), expr(count)) else { return None };
+    let name = Copy::local(c, *base)?;
+    (c.ty_of(*base) == c.types.str_ && matches!(c.expr_res.get(&source), Some(ExprRes::SlicePtr))
+        && matches!(c.expr_res.get(&count), Some(ExprRes::SliceLen)) && Copy::local(c, *other) == Some(name)).then_some(*base)
+}
+
+// Find the initializer in an enclosing block of the exact copy site.
+fn destination_init(c: &Checked, body: &[StmtId], dest: ExprId, name: &str, mut init: Option<ExprId>, fuel: &mut u16) -> Option<ExprId> {
+    let arena = &c.program.arena;
+    for &sid in body {
+        *fuel = fuel.checked_sub(1)?;
+        match arena.get_stmt(sid).0 {
+            Stmt::Expr(e) if matches!(arena.get_expr(*e).0, Expr::Call { args, .. } if args.first().is_some_and(|a| a.value == dest)) => return init,
+            Stmt::Assign { target, op, value } if Copy::local(c, *target) == Some(name) => init = (*op == AssignOp::Set).then_some(*value),
+            Stmt::DeclVar { name: n, value, .. } if n == name => init = *value,
+            Stmt::UseBind { name: n, .. } if n == name => init = None,
+            Stmt::Unpack { names, .. } if names.iter().any(|n| n == name) => init = None,
+            Stmt::If { cond_bind, then_body, elifs, else_body, .. } => {
+                if cond_bind.as_deref() != Some(name)
+                    && let Some(value) = destination_init(c, then_body, dest, name, init, fuel) { return Some(value); }
+                for (bind, _, block) in elifs {
+                    if bind.as_deref() != Some(name)
+                        && let Some(value) = destination_init(c, block, dest, name, init, fuel) { return Some(value); }
+                }
+                if let Some(value) = destination_init(c, else_body, dest, name, init, fuel) { return Some(value); }
+            }
+            Stmt::While { bind, body, .. } if bind.as_deref() != Some(name) => {
+                if let Some(value) = destination_init(c, body, dest, name, init, fuel) { return Some(value); }
+            }
+            Stmt::ForRange { var, body, .. } if var != name => {
+                if let Some(value) = destination_init(c, body, dest, name, init, fuel) { return Some(value); }
+            }
+            Stmt::ForIter { var, idx_var, body, .. } if var != name && idx_var.as_deref() != Some(name) => {
+                if let Some(value) = destination_init(c, body, dest, name, init, fuel) { return Some(value); }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+struct ByteReturn<'a> { c: &'a Checked, fuel: u16 }
+
+impl ByteReturn<'_> {
+    fn step(&mut self) -> bool {
+        if self.fuel == 0 { return false; }
+        self.fuel -= 1;
+        true
+    }
+
+    // Compound expressions can return from the enclosing function.
+    fn operand(&mut self, id: ExprId) -> bool {
+        if !self.step() { return false; }
+        match self.c.program.arena.get_expr(id).0 {
+            Expr::Ident(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Str(_) => true,
+            Expr::Field { base, .. } | Expr::Deref(base) | Expr::AddrOf(base) | Expr::Cast { inner: base, .. }
+            | Expr::Unary { inner: base, .. } => self.operand(*base),
+            Expr::Binary { lhs, rhs, .. } => self.operand(*lhs) && self.operand(*rhs),
+            Expr::Call { callee, args, .. } => self.operand(*callee) && args.iter().all(|arg| self.operand(arg.value)),
+            _ => false,
+        }
+    }
+
+    fn byte_ptr(&self, ty: TyId) -> bool {
+        matches!(self.c.types.get(ty), Ty::Ptr { inner, .. } if *inner == self.c.types.u8_)
+    }
+
+    fn value(&mut self, id: ExprId, allow_null: bool) -> bool {
+        if !self.step() || !self.byte_ptr(self.c.ty_of(id)) { return false; }
+        let c = self.c;
+        let expr = |e| c.program.arena.get_expr(e).0;
+        match *expr(id) {
+            Expr::Cast { inner, .. } => allow_null && matches!(expr(inner), Expr::Int(0)),
+            Expr::Binary { op: BinOp::Add | BinOp::Sub, lhs, rhs } =>
+                c.types.is_int(c.ty_of(rhs)) && self.value(lhs, false) && self.operand(rhs),
+            Expr::Field { base, ref name } if name == "ptr" => matches!(c.expr_res.get(&id), Some(ExprRes::FieldAccess(_, 0)))
+                && c.vec_buf_elem(c.ty_of(base)).is_some_and(|(_, _, elem)| elem == c.types.u8_)
+                && self.operand(base),
+            _ => false,
+        }
+    }
+
+    fn block(&mut self, body: &[StmtId], tail: bool) -> bool {
+        if tail && body.is_empty() { return false; }
+        for (i, &sid) in body.iter().enumerate() {
+            if !self.step() { return false; }
+            let last = tail && i + 1 == body.len();
+            let ok = match *self.c.program.arena.get_stmt(sid).0 {
+                Stmt::Return(Some(e)) => self.value(e, true),
+                Stmt::Expr(e) => if last { self.value(e, true) } else { self.operand(e) },
+                Stmt::If { cond, ref then_body, ref elifs, ref else_body, .. } =>
+                    self.operand(cond) && self.block(then_body, last) && self.block(else_body, last)
+                        && elifs.iter().all(|(_, e, b)| self.operand(*e) && self.block(b, last)),
+                Stmt::Guard { cond, action: GuardAction::Return(Some(e)) } if !last => self.operand(cond) && self.value(e, true),
+                _ => false,
+            };
+            if !ok { return false; }
+        }
+        true
+    }
+}
+
+// An exact string byte copy into this storage cannot retain a descriptor.
+pub(super) fn returned_byte_storage(w: &Walk<'_>, dest: ExprId) -> bool {
+    let c = w.c;
+    let Some(name) = Copy::local(c, dest) else { return false };
+    let Some((owner, _, _, _, body)) = c.fn_bodies.get(w.fid as usize) else { return false };
+    if *owner != w.sig.id { return false; }
+    let Some(init) = destination_init(c, body, dest, name, None, &mut 512) else { return false };
+    let Some(ExprRes::Fn(fid)) = resolved_call(c, init.0) else { return false };
+    let Some((id, _, reqs, ensures, body)) = c.fn_bodies.get(fid.0 as usize) else { return false };
+    let f = &c.fns[fid.0 as usize];
+    let mut proof = ByteReturn { c, fuel: 128 };
+    id == fid && !f.fallible && !f.has_trust && reqs.is_empty() && ensures.is_empty()
+        && proof.byte_ptr(f.ret) && proof.block(body, true) && close::stability::stable_local(w, name)
+}

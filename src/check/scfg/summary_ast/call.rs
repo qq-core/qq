@@ -133,14 +133,12 @@ impl Walk<'_> {
             Some(ExprRes::Local(name)) if matches!(expr(id), Expr::Ident(_)) => Some(name),
             _ => None,
         };
-        let Expr::Field { base, .. } = *expr(source) else { return false };
+        let Some(base) = storage::string_bytes(c, source, count) else { return false };
         let (Some(p), Some(s)) = (local(destination), local(base)) else { return false };
-        if !matches!(c.expr_res.get(&source), Some(ExprRes::SlicePtr)) || c.ty_of(base) != c.types.str_
-            || !self.direct_param(base) || self.direct_param(destination)
+        if !self.direct_param(base) || self.direct_param(destination)
             || !matches!(c.types.get(c.ty_of(destination)), Ty::Ptr { is_const: false, inner } if *inner == c.types.u8_) { return false; }
         let length = |e| matches!(expr(e), Expr::Field { base, .. } if local(*base) == Some(s))
             && matches!(c.expr_res.get(&e), Some(ExprRes::SliceLen));
-        if !length(count) { return false; }
         let Some((id, _, _, _, body)) = c.fn_bodies.get(self.fid as usize) else { return false };
         let [.., reserve, block] = body.as_slice() else { return false };
         let stmt = |sid| c.program.arena.get_stmt(sid).0;
@@ -167,6 +165,7 @@ impl Walk<'_> {
         if self.facts.const_validation && self.scalar_slice_copy(source, count) { return false; }
         if self.arena_string_copy(dst, destination, source, count) { return false; }
         if !self.scalar_storage(destination) {
+            if storage::string_bytes(self.c, source, count).is_some() && storage::returned_byte_storage(self, destination) { return false; }
             return self.facts.const_validation || !storage::local_bytes(self, destination, source);
         }
         let source = super::super::super::safety_util::peel_casts(&self.c.program.arena, source);
