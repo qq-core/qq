@@ -122,7 +122,7 @@ def _http(command, folder):
             port = int(line[5:])
             if not 0 < port < 65536:
                 raise ValueError(f"invalid HTTP port {port}")
-            contract(port)
+            contract(port, check_rejection_head=True)
             if proc.poll() is not None:
                 raise ValueError(f"HTTP server exited with {proc.returncode}")
         finally:
