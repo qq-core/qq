@@ -90,6 +90,8 @@ test "count the reading on the limit":
 
 The test puts a reading on either side of the limit and one exactly on it. The second call uses an empty slice of the same array. It checks that the count starts at zero even when the loop body never runs.
 
+When you run `qq test`, look for the test's name beside `PASS` or `FAIL`. If you see `FAIL`, run `qq test -t interp main.qq`. The interpreter gives you the filename and line number of the assertion that failed.
+
 ```sh
 qq test main.qq
 qq run main.qq

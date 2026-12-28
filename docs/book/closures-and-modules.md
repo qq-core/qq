@@ -245,7 +245,11 @@ main() uses mem io:
 
 `ceil` is the C symbol. `ceiling` is the local name. Check the signature against the C header. The call requires `mem` and printing requires `io`. In `rounded`, `qq check` checks the declaration and its use. Run `qq run -t native` to compile, link and print `80`.
 
-The `[link]` table also accepts `search` directories, `pkg_config` names, `c_sources` and `include_dirs`. Run `qq safety --json` and look under `native_link` to see what the packages requested.
+Run `qq safety --json` and look for `"libs":["m"]` under `native_link`. This tells you what the package requested. On Linux, `qq run -t native` already links the maths library. You'd still see `80` if you left out the whole `[link]` table. Keeping the table with just `libs = []` gives you `link_empty` instead.
+
+What happens if you ask for a library you don't have? Change `"m"` to `"qq_demo_missing"` in `qq.toml`. Run `qq check`, then `qq safety --json`. The check passes and the report shows the new name. Now run `qq run -t native`. The linker can't find `-lqq_demo_missing`. Restore `"m"` and run the program again to get `80`.
+
+The `[link]` table also accepts `search` directories, `pkg_config` names, `c_sources` and `include_dirs`.
 
 ### Review a dependency
 

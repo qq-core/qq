@@ -165,6 +165,10 @@ Save this example as `humidity.qq`. Change `n > 100` to `n >= 100` and run `qq t
 
 Now run `qq sigs --no-deps --json humidity.qq`. Look for `"err_payloads":{"high":"uint"}`. The [stability guide](../../STABILITY.md) covers the evolving payload format.
 
+What if we call `humidity` directly from the test? Add `assert(humidity("100")? == 100)` as the last line of the test. Run `qq check humidity.qq`, then `qq test humidity.qq`. Both pass with a compiler built from the current source.
+
+With the published v0.8.21 SDK, the check passes, but `qq test` reports `qq: typed error payloads are not yet supported in codegen/run`. Why does a valid reading cause trouble? Before the test can run, the compiler has to handle the case where `?` passes `high(uint)` out of the test. Remove the extra assertion and try again. Now `display` handles `high` and the test passes on both versions.
+
 ## Declare and propagate separately
 
 A return type lists the errors a function can report. You still choose what to do at each call. Try checking this file.
