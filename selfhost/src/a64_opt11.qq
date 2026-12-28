@@ -27,14 +27,11 @@ struct NanStub: br_idx, back_pos, dst_d uint
 
 _dreg11(slot uint) uint: if slot < 8: slot else: slot + 8
 _find_u(arr *uint, n, v uint) uint { trust { for i..n { if arr[i] == v: return i } }; NO }
-_ldr_q_uoff(a *Asm, vt, rn, off uint) uses alloc:
- if (off & 15) == 0 && off <= 65520 { a.emit(0x3dc00000 | (((off >> 4) & 0xfff) << 10) | (rn << 5) | vt); return }
- if off <= 255 { a.ldur_q(vt, rn, off as int); return }
- a.add_sub_const(17, rn, off, 17, false); a.emit(0x3dc00000 | (17 << 5) | vt)
-_str_q_uoff(a *Asm, vt, rn, off uint) uses alloc:
- if (off & 15) == 0 && off <= 65520 { a.emit(0x3d800000 | (((off >> 4) & 0xfff) << 10) | (rn << 5) | vt); return }
- if off <= 255 { a.stur_q(vt, rn, off as int); return }
- a.add_sub_const(17, rn, off, 17, false); a.emit(0x3d800000 | (17 << 5) | vt)
+_q_uoff(a *Asm,vt,rn,off uint,load bool) uses alloc:
+ op=if load: 0x3dc00000 else: 0x3d800000
+ if (off & 15)==0&&off <=65520 {a.emit(op|((off>>4) <<10)|(rn <<5)|vt);return}
+ if off <=255 {if load {a.ldur_q(vt,rn,off as int)} else {a.stur_q(vt,rn,off as int)};return}
+ a.add_sub_const(17,rn,off,17,false);a.emit(op|(17 <<5)|vt)
 
 _match_sf(sm *Sema, eid, jlid uint) SfRef uses mem:
  if sm.einfo[eid].ty != T_F64 || drop_plan.expr_acts(sm, eid).1 > 0 || drop_plan.has_temp(sm, eid): return SfRef{}
@@ -280,6 +277,13 @@ _emit_sc_any(g *AGen, p *NVecPlan, eid, sp, j_off uint, ns *NanStub, nn *uint) u
  pr = _perm_dreg(g.sm, p, eid); if pr != NO: return pr
  dst = _dreg11(sp); _emit_sc_into(g, p, eid, dst, sp, j_off, ns, nn); dst
 
+_update_q(a *Asm,v,tmp,off,assign uint) uses alloc:
+ if assign!=AO_SET:
+  _q_uoff(a,tmp,14,off,true)
+  _emit_2d_op(a,if assign==AO_ADD: BO_ADD else: BO_SUB,tmp,tmp,v)
+  v=tmp
+ _q_uoff(a,v,14,off,false)
+
 _emit_sc_body(g *AGen, p *NVecPlan, st Stmt, j_off uint, ns *NanStub, nn *uint) uses alloc mem:
  sm = g.sm; t0 = _dreg11(p.tmp_base); t1 = _dreg11(p.tmp_base + 1); k = 0
  while k < st.d:
@@ -287,7 +291,7 @@ _emit_sc_body(g *AGen, p *NVecPlan, st Stmt, j_off uint, ns *NanStub, nn *uint) 
   if (p.pair_st & (1 << k)) != 0:
    if bsi.is_new:
     e0 = sm.ctx.exprs[bs.c]; r0 = _match_sf(sm, e0.c, p.jlid)
-    _ldr_q_uoff(&g.a, t0, 14, j_off + r0.off)
+    _q_uoff(&g.a,t0,14,j_off+r0.off,true)
     _emit_2d_op(&g.a, e0.a, p.slp_q, p.rdi_r[p.slp_ri_idx] as uint, t0)
    else:
     d0 = _match_sf(sm, bs.a, p.jlid); sc = _match_mul_s(sm, p, bs.c, p.slp_s0)
@@ -295,17 +299,12 @@ _emit_sc_body(g *AGen, p *NVecPlan, st Stmt, j_off uint, ns *NanStub, nn *uint) 
     if !d0.is_j:
      qi = _find_u(p.muti_off.ptr, p.muti_n, d0.off); acc = p.muti_r[qi] as uint
      _emit_2d_op(&g.a, if bs.b == AO_ADD: BO_ADD else: BO_SUB, acc, acc, t0)
-    else:
-     off = j_off + d0.off
-     if bs.b == AO_SET { _str_q_uoff(&g.a, t0, 14, off) }
-     else { _ldr_q_uoff(&g.a, t1, 14, off); _emit_2d_op(&g.a, if bs.b == AO_ADD: BO_ADD else: BO_SUB, t1, t1, t0); _str_q_uoff(&g.a, t1, 14, off) }
+    else: _update_q(&g.a,t0,t1,j_off+d0.off,bs.b)
    k += 2; continue
   if (p.pair_1d & (1 << k)) != 0:
    d0 = _match_sf(sm, bs.a, p.jlid); sc, so = _match_1d_mul(sm, p, bs.c)
-   _ldr_q_uoff(&g.a, t0, 14, j_off + so); g.a.emit(0x4fc09000 | (sc << 16) | (t0 << 5) | t0)
-   off = j_off + d0.off
-   if bs.b == AO_SET { _str_q_uoff(&g.a, t0, 14, off) }
-   else { _ldr_q_uoff(&g.a, t1, 14, off); _emit_2d_op(&g.a, if bs.b == AO_ADD: BO_ADD else: BO_SUB, t1, t1, t0); _str_q_uoff(&g.a, t1, 14, off) }
+   _q_uoff(&g.a,t0,14,j_off+so,true);g.a.emit(0x4fc09000|(sc <<16)|(t0 <<5)|t0)
+   _update_q(&g.a,t0,t1,j_off+d0.off,bs.b)
    k += 2; continue
   if bsi.is_new { qi = _find_u(p.ssa_lid.ptr, p.ssa_n, bsi.var_id); _emit_sc_into(g, p, bs.c, p.ssa_r[qi] as uint, p.tmp_base, j_off, ns, nn); k++; continue }
   sf = _match_sf(sm, bs.a, p.jlid); vr = _emit_sc_any(g, p, bs.c, p.tmp_base, j_off, ns, nn)
@@ -327,17 +326,17 @@ _emit_preload_inv(g *AGen, p *NVecPlan) uses alloc:
 _emit_load_i(g *AGen, p *NVecPlan, br, base_off uint) uses alloc:
  for q..p.rdi_n:
   if q == p.slp_ri_skip: continue
-  if q == p.slp_ri_idx: _ldr_q_uoff(&g.a, p.rdi_r[q] as uint, br, base_off + p.rdi_off[q])
+  if q==p.slp_ri_idx: _q_uoff(&g.a,p.rdi_r[q] as uint,br,base_off+p.rdi_off[q],true)
   else: g.a.ldr_d_uoff(p.rdi_r[q] as uint, br, base_off + p.rdi_off[q])
  for q..p.muti_n:
   if (p.muti_skip & (1 << q)) != 0: continue
-  if (p.muti_q & (1 << q)) != 0: _ldr_q_uoff(&g.a, p.muti_r[q] as uint, br, base_off + p.muti_off[q])
+  if (p.muti_q & (1 <<q))!=0: _q_uoff(&g.a,p.muti_r[q] as uint,br,base_off+p.muti_off[q],true)
   else: g.a.ldr_d_uoff(p.muti_r[q] as uint, br, base_off + p.muti_off[q])
 
 _emit_store_i(g *AGen, p *NVecPlan, br, base_off uint) uses alloc:
  for q..p.muti_n:
   if (p.muti_skip & (1 << q)) != 0: continue
-  if (p.muti_q & (1 << q)) != 0: _str_q_uoff(&g.a, p.muti_r[q] as uint, br, base_off + p.muti_off[q])
+  if (p.muti_q & (1 <<q))!=0: _q_uoff(&g.a,p.muti_r[q] as uint,br,base_off+p.muti_off[q],false)
   else: g.a.emit(0xfd000000 | ((((base_off + p.muti_off[q]) >> 3) & 0xfff) << 10) | (br << 5) | (p.muti_r[q] as uint))
 
 _emit_nan_stubs(g *AGen, ns *NanStub, nn uint) uses alloc:
