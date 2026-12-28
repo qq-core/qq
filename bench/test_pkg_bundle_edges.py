@@ -14,6 +14,7 @@ from seed_fixture import seed_copy
 from test_pkg_bundle_mingw import bundle_stage_roots
 
 ROOT = Path(__file__).resolve().parents[1]
+ASSERTIONS_REQUIRED = "package bundle checks require Python assertions"
 
 
 def invoke(tool, args, cwd, env):
@@ -263,20 +264,19 @@ def invalid_bundle_path_rejection(qq, qqc):
         root = Path(tmp)
         (root / "src").mkdir()
         (root / "include").mkdir()
-        (root / "qq.toml").write_text(
-            'name = "bad-link-path"\nversion = "0.1.0"\n'
-            '[link]\ninclude_dirs = ["include/"]\n'
-        )
         (root / "src/main.qq").write_text("main() int: 0\n")
         env = settings(root)
-        for tool, name in ((qq, "qq"), (qqc, "qqc")):
-            output = root / f"bad-link-path-{name}"
-            failed = invoke(tool, ["build", "-t", "native", "-o", str(output), "src/main.qq"], root, env)
-            message = failed.stdout + failed.stderr
-            assert failed.returncode == 1 and "link_bad_include_dirs:include/" in message, (
-                name, message
+        for field, path in (("include_dirs", "include/"), ("include_dirs", "./"), ("c_sources", ".")):
+            (root / "qq.toml").write_text(
+                'name = "bad-link-path"\nversion = "0.1.0"\n'
+                f'[link]\n{field} = ["{path}"]\n'
             )
-            assert not output.exists(), (name, output)
+            for tool, name in ((qq, "qq"), (qqc, "qqc")):
+                output = root / f"bad-link-path-{name}"
+                failed = invoke(tool, ["build", "-t", "native", "-o", str(output), "src/main.qq"], root, env)
+                message = failed.stdout + failed.stderr
+                assert failed.returncode == 1 and f"link_bad_{field}:{path}" in message, (name, message)
+                assert not output.exists(), (name, output)
 
 
 def registry_bundle(qq, qqc):
@@ -288,13 +288,12 @@ def registry_bundle(qq, qqc):
         app = root / "app"
         (registry / "index").mkdir(parents=True)
         (package / "src").mkdir(parents=True)
-        (package / "include").mkdir()
         (extra / "src").mkdir(parents=True)
         (extra / "include").mkdir()
         (app / "src").mkdir(parents=True)
         (package / "qq.toml").write_text(
             'name = "db"\nversion = "1.0.0"\nsrc = "src"\n'
-            '[link]\nc_sources = ["src/db.c"]\ninclude_dirs = ["include"]\n'
+            '[link]\nc_sources = ["src/db.c"]\ninclude_dirs = ["."]\n'
         )
         (package / "src/lib.qq").write_text("value() int: 7\n")
         source = package / "src/db.c"
@@ -304,7 +303,7 @@ def registry_bundle(qq, qqc):
             'int db_source_path_clean(void) { const char *expected = getenv("QQ_EXPECT_SOURCE"); '
             'return expected && strcmp(__FILE__, expected) == 0; }\n'
         )
-        (package / "include/config.h").write_text("#define PKG_VALUE 7\n")
+        (package / "config.h").write_text("#define PKG_VALUE 7\n")
         (extra / "qq.toml").write_text(
             'name = "extra"\nversion = "1.0.0"\nsrc = "src"\n'
             '[link]\nc_sources = ["src/extra.c"]\ninclude_dirs = ["include"]\n'
@@ -387,9 +386,9 @@ def registry_bundle(qq, qqc):
             assert built.returncode == 0, (tool, built.stdout, built.stderr)
             executed = subprocess.run([str(output)], cwd=app, env=offline, capture_output=True, timeout=30)
             assert executed.returncode == 0, (tool, executed.returncode, executed.stderr)
-        vendored_source = app / "vendor/db/src/db.c"
-        assert vendored_source.is_file(), vendored_source
-        vendored_source.write_text("int db_value(void) { return 10; }\n")
+        vendored_header = app / "vendor/db/config.h"
+        assert vendored_header.is_file(), vendored_header
+        vendored_header.write_text("#define PKG_VALUE 10\n")
         for tool in qq, qqc:
             output = app / f"drift-{Path(tool).name}"
             failed = invoke(tool, ["build", "-t", "native", "-o", str(output), "src/main.qq"], app, offline)
@@ -433,6 +432,8 @@ def main():
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--case", choices=("all", "staticlib", "temps", "env", "paths", "dev", "registry", "interp"), default="all")
     args = parser.parse_args()
+    if not __debug__:
+        parser.error(ASSERTIONS_REQUIRED)
     qq, qqc = args.qq.resolve(), args.qqc.resolve()
     if args.case == "all":
         check(qq, qqc)
@@ -451,7 +452,7 @@ def main():
         print("PASS pkg-verify checks dev-only bundle inputs without compiling C")
     elif args.case == "paths":
         invalid_bundle_path_rejection(qq, qqc)
-        print("PASS trailing-slash include paths are rejected by qq and qqc")
+        print("PASS malformed include paths and a dot C source are rejected by qq and qqc")
     elif args.case == "interp":
         interp_target(qq, qqc)
         print("PASS both interpreters suggest native when they reach a bundled C call")
@@ -461,6 +462,8 @@ def main():
 
 
 def check(qq, qqc):
+    if not __debug__:
+        raise RuntimeError(ASSERTIONS_REQUIRED)
     staticlib_bundle(qq, qqc)
     save_temps_scope(qq, qqc)
     from test_pkg_bundle_mingw import check as check_mingw

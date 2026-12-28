@@ -85,6 +85,9 @@ fn create_stage_root(package_roots: &[PathBuf]) -> Result<PathBuf, String> {
 }
 
 pub(super) fn valid_bundle_path(path: &str, is_dir: bool) -> bool {
+    if is_dir && path == "." {
+        return true;
+    }
     crate::cli::project::is_safe_rel_import(path)
         && !path.split('/').any(crate::cli::pkg_tree::sensitive)
         && !path.chars().any(|c| matches!(c, '\\' | ':'))
@@ -307,7 +310,11 @@ fn checked_path(root: &Path, path: &str, is_dir: bool) -> Result<String, String>
         let field = if is_dir { "include_dirs" } else { "c_sources" };
         return Err(format!("link_bad_{field}:{path}"));
     }
-    let target = root.join(path);
+    let target = if path == "." {
+        root.to_path_buf()
+    } else {
+        root.join(path)
+    };
     let meta = fs::symlink_metadata(&target).map_err(|_| format!("missing:{path}"))?;
     if meta.file_type().is_symlink() {
         return Err(format!("symlink:{}", target.display()));

@@ -81,6 +81,7 @@ test "Windows temp root has a separator":
  assert(_windows_temp_root(&sp,"C:/Windows/")=="C:/Windows/Temp")
 
 bundle_path(raw str,is_dir bool) bool uses io alloc mem:
+ if is_dir&&raw==".": return true
  if !pkg_cache.is_safe_rel_path(raw)||!pkg_cache.has_rel_seg(raw)||str.ends_with(raw,"/")||raw[0]=='/'||(source_path.on_windows()&&source_path.volume(raw)>0): return false
  i=0
  while i<raw.len:
@@ -108,12 +109,17 @@ add_bundle(sp *Pool,out *Vec<str>,raw,field str,err *str,is_dir bool) bool uses 
   seen.set(path,1); out.push(sp.dup(path))
  true
 
+_input_path(sp *Pool,root,rel str,is_dir bool,err *str) str uses io alloc mem:
+ if is_dir&&rel==".":
+  return if pkg_cache.require_real_dir(sp,root,err): sp.dup(root) else: ""
+ pkg_cache.require_under(sp,root,rel,is_dir,err)
+
 verify(sp *Pool,root str,spec *LinkSpec,err *str) bool uses io alloc mem:
  if spec.c_sources.len+spec.include_dirs.len==0: return true
  for path in spec.c_sources:
-  if pkg_cache.require_under(sp,root,path,false,err).len==0: return false
+  if _input_path(sp,root,path,false,err).len==0: return false
  for path in spec.include_dirs:
-  if pkg_cache.require_under(sp,root,path,true,err).len==0: return false
+  if _input_path(sp,root,path,true,err).len==0: return false
  true
 
 _copy_tree(sp *Pool,src,dst str,depth,root_len uint,count *uint,empty_dirs *Vec<str>,err *str) bool uses io alloc mem:
@@ -193,11 +199,11 @@ _stage_one(sp *Pool,roots const []str,origin str,spec *LinkSpec,stage_root *str,
   empty_dirs.sort_by(|a,b| str.cmp(*a,*b))
   spec.bundle_key=_bundle_key(sp,spec,origin,staged,empty_dirs[..])
  for i..spec.c_sources.len:
-  path=pkg_cache.require_under(sp,dest,spec.c_sources[i],false,err)
+  path=_input_path(sp,dest,spec.c_sources[i],false,err)
   if path.len==0: return false
   spec.c_sources[i]=path
  for i..spec.include_dirs.len:
-  path=pkg_cache.require_under(sp,dest,spec.include_dirs[i],true,err)
+  path=_input_path(sp,dest,spec.include_dirs[i],true,err)
   if path.len==0: return false
   spec.include_dirs[i]=path
  spec.bundle_root=dest
