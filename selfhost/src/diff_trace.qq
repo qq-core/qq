@@ -375,7 +375,8 @@ c_emit_main(g *CGen, entry uint, is_test bool) uses alloc mem:
  w(g, "}\n")
 
 /// Runs one traced differential case (`interp` vs compiled binary) and reports first divergence.
-run_case(sm *Sema, fid uint, target str, wasm, is_test, redirect, release, strict_borrows bool, bin, js_p, idx_s, tr_p str, pargs const []str, div *DivInfo) ?bool uses alloc mem io sync net:
+run_case(sm *Sema, fid uint, target str, wasm, is_test, redirect, release, strict_borrows bool,
+ bin, js_p, idx_s, tr_p str, pargs const []str) (?bool, DivInfo) uses alloc mem io sync net:
  _ = remove_file(tr_p)
  brc = 0
  if is_test:
@@ -393,17 +394,15 @@ run_case(sm *Sema, fid uint, target str, wasm, is_test, redirect, release, stric
  use iargs = vec.with_cap<str>(if is_test: 0 else: pargs.len + 1)
  if !is_test { iargs.push(bin); for i..pargs.len: iargs.push(pargs[i]) }
  use ir = interp.run_traced(sm, fid, iargs.as_slice(), release, redirect, strict_borrows, &itr)
- if ir.unsupported: return none
+ if ir.unsupported: return (none, DivInfo{})
  irc = if ir.ok: ir.code else: 1
  d = compare(sm, target, &itr, &btr, irc, brc)
- div.close()
- *div = d
- if div.diverged { return false }
+ if d.diverged: return (false, d)
  if is_test:
   ok = ir.ok && ir.code == 0 && brc == 0
   if !ok && !redirect && ir.stderr.len > 0: io.eprint(ir.stderr.as_str())
-  return ok
- true
+  return (ok, d)
+ (true, d)
 
 push_jcase(jb *Buf, cnt *uint, sm const *Sema, fpath, tname str, ok, skipped bool, div const *DivInfo, detail str = "") uses alloc mem:
  if *cnt > 0: jb.push_byte(',')

@@ -460,9 +460,12 @@ _cmd_test(st,n uint,cmd str) int:
   for ti..cases.len:
    total++
    fid=cases[ti]; idx_s=fmt_u(&sp,ti)
-   ok=false; skipped=false; use div = diff_trace.DivInfo{}; use fail_d = str.buf_new()
+   ok=false; skipped=false; use fail_d = str.buf_new()
+   traced, trace_report = if fl.trace: diff_trace.run_case(&sm, fid, fl.target, wasm, !run_main, fl.as_json,
+    fl.release, fl.strict_borrows, bin, js_p, idx_s, tr_p, fl.pargs[..]) else: (none, diff_trace.DivInfo{})
+   use div = trace_report
    if fl.trace:
-    if res=diff_trace.run_case(&sm,fid,fl.target,wasm,!run_main,fl.as_json,fl.release,fl.strict_borrows,bin,js_p,idx_s,tr_p,fl.pargs[..],&div): ok=res
+    if res=traced: ok=res
     else { skipped=true; ok=true }
    elif use_interp:
     if res=interp.test_fn(&sm,fid,fl.as_json,fl.release,fl.interleave,fl.strict_borrows,&fail_d,&interp_bitmap): ok=res
