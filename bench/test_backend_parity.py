@@ -200,11 +200,18 @@ def primary_cases(target, release):
 def typed_optional_cases(_target, _release=True):
     # The wide error carries (28, 2**32, 4). Recovery adds 284 to the middle word.
     # Call the selected closure on the outer words, then check both captures.
+    # A completed iteration prints (5, 6), runs defer (4) and closes its owner (3).
+    # The first completed iteration unwraps a present zero.
+    # None skips (6) and unwinds both scopes. Only then does the fallback print (7).
+    step = b"5\n6\n4\n3\n"
+    unwind = b"5\n4\n3\n2\n1\n7\n19\n"
     return [
-        ("present zero and row", Outcome(47, b"0\n7\n4294967300\n11\n7\n18\n18\n100\n")),
-        ("absent scalar and row", Outcome(47, b"23\n31\n")),
-        ("propagated scalar and row errors", Outcome(47, b"9223372036854775816\n9223372036854775820\n")),
-        ("locally handled scalar and row errors", Outcome(47, b"19\n28\n4294967580\n14\n72\n58\n0\n58\n")),
+        ("first loop exit, present zero and row", Outcome(47, unwind + b"0\n7\n4294967300\n11\n7\n18\n18\n100\n")),
+        ("second loop exit, absent scalar and row", Outcome(47, step + unwind + b"23\n31\n")),
+        ("third loop exit, propagated scalar and row errors",
+         Outcome(47, step * 2 + unwind + b"9223372036854775816\n9223372036854775820\n")),
+        ("completed loop, locally handled scalar and row errors",
+         Outcome(47, step * 3 + b"2\n1\n3\n19\n28\n4294967580\n14\n72\n58\n0\n58\n")),
     ]
 
 
