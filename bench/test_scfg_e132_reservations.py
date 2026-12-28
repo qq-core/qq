@@ -67,6 +67,12 @@ f(p *State):
  add(p,&p.next,p.step(0))
 """, True
 
+    if __package__:
+        from .test_scfg_e132_explicit_receiver import explicit_receivers
+    else:
+        from test_scfg_e132_explicit_receiver import explicit_receivers
+    yield from explicit_receivers()
+
 
 def scalar_outputs():
     row = """struct Row: view str,n uint

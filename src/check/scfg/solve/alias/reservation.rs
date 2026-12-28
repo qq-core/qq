@@ -1,6 +1,7 @@
 //! Check that a nested scalar write finishes before the outer call uses the same slot.
 use super::*;
 use crate::ast::StmtId;
+pub(super) mod receiver;
 
 fn scalar_body<'a>(c: &'a Checked, f: &crate::check::FnSig) -> Option<&'a [crate::ast::StmtId]> {
     if f.has_trust
@@ -361,6 +362,7 @@ pub(super) fn scalar_store(
                     ty,
                     field: pr.value,
                     fuel: 256,
+                    receiver: None,
                 }
                 .value(rhs, 0);
             }
@@ -375,6 +377,7 @@ struct ScalarStore<'a> {
     ty: crate::types::TyId,
     field: u32,
     fuel: usize,
+    receiver: Option<ExprId>,
 }
 
 mod fields;
@@ -394,12 +397,6 @@ impl ScalarStore<'_> {
             && elifs.iter().all(|(bind, test, arm)| {
                 bind.is_none() && self.value(*test, d) && self.block(arm, d + 1)
             })
-    }
-
-    fn owner(&self, id: ExprId) -> bool {
-        self.c.ty_of(id) == self.ty
-            && matches!(self.c.expr_res.get(&id), Some(ExprRes::Local(_)))
-            && matches!(self.c.program.arena.get_expr(id).0, Expr::Ident(_))
     }
 
     fn target(&self, id: ExprId) -> bool {
@@ -490,7 +487,7 @@ impl ScalarStore<'_> {
                         && !p.2
                         && c.ty_of(a.value) == p.1
                         && (i == 0 && self.owner(a.value) || self.value(a.value, n))
-                }) && self.block(body, n)
+                }) && self.in_helper(|scan| scan.block(body, n))
             }
             _ => false,
         }

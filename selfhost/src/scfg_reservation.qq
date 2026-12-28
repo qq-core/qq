@@ -134,16 +134,17 @@ pkg scalar_store(sm *Sema,cfg const *Scfg,st const *ScfgState,p const *ScfgPlace
   elif call.kind==EK_CALL&&call.ival!=0:
    a=sm.ctx.cargs[call.d].val
    if a>=sm.einfo.len||sm.einfo[a].ty!=ty||sm.einfo[a].rk!=RK_LOCAL||sm.einfo[a].r1!=base.r1: return false
-   scan=ScalarStore{sm,ty,pr.value,256}
+   scan=ScalarStore{sm,ty,pr.value,256,NO}
    return scan.value(rhs,0)
   else: return false
  false
 
-struct ScalarStore: sm *Sema,ty,field,fuel uint
+struct ScalarStore: sm *Sema,ty,field,fuel,receiver uint
 
 ScalarStore.owner(id uint) bool:
  if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
- r=sm.einfo[id];r.rk==RK_LOCAL&&r.ty==ty
+ // Only the checked receiver operand gets the same treatment as a local.
+ r=sm.einfo[id];(r.rk==RK_LOCAL||id==receiver&&r.rk==RK_SELF)&&r.ty==ty
 
 ScalarStore.target(id uint) bool:
  if id>=sm.einfo.len||!is_scalar_ty(sm,sm.einfo[id].ty): return false
@@ -236,3 +237,56 @@ ScalarStore.value(id,d uint) bool:
   if a.has_name||p.has_def||p.use_fields||a.val>=sm.einfo.len||sm.einfo[a.val].ty!=p.ty: return false
   if !(i==0&&owner(a.val))&&!value(a.val,n): return false
  block(f.body_s,f.body_n,n)
+
+// Check that an explicit receiver stays valid while a scalar argument is evaluated.
+_receiver_ty(sm *Sema,cfg const *Scfg,id uint) uint:
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT||sm.einfo[id].rk!=RK_SELF: return NO
+ ty=sm.einfo[id].ty
+ if !sm.is_ptr(ty)||sm.tys[ty].flag||cfg.fn_id>=sm.fns.len: return NO
+ t=sm.tys[sm.tys[ty].a]
+ if t.kind!=K_STRUCT||t.a!=sm.fns[cfg.fn_id].recv||sm.structs[t.a].is_packed: return NO
+ ty
+
+pkg completed_receiver(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,cs ScfgFnSum) bool:
+ if st.saturated||cs.ret_all||cs.glob_all||cs.is_arena: return false
+ if (cs.close_p|cs.reset_p|cs.invoke_p|cs.glob_mut|cs.must_close|cs.close_borrow)!=0: return false
+ ex=sm.ctx.exprs[op.origin_expr];callee=sm.ctx.exprs[ex.a];ce=sm.einfo[ex.a]
+ if ce.r1>=sm.fns.len: return false
+ f=sm.fns[ce.r1]
+ if f.fallible||f.par_n!=ex.ival: return false
+ for i..ex.ival:
+  a=sm.ctx.cargs[ex.d+i];p=sm.fparams[f.par_s+i]
+  if a.has_name||p.has_def||p.use_fields||sm.einfo[a.val].ty!=p.ty: return false
+ receiver=NO;scalar=NO
+ if op.place==NO&&ce.rk==RK_FN&&f.recv==NO&&ex.ival==2:
+  receiver=sm.ctx.cargs[ex.d].val;scalar=sm.ctx.cargs[ex.d+1].val
+ elif op.place!=NO&&ce.rk==RK_METHOD&&f.recv<sm.structs.len&&callee.kind==EK_FIELD&&ex.ival==1:
+  receiver=callee.a;scalar=sm.ctx.cargs[ex.d].val
+ else: return false
+ if !is_scalar_ty(sm,sm.einfo[scalar].ty): return false
+ slot=sm.ctx.exprs[receiver];root=receiver;field=NO
+ if slot.kind==EK_FIELD&&op.place!=NO:
+  r=sm.einfo[receiver];t=sm.tys[r.ty]
+  if r.rk!=RK_FIELD||t.kind!=K_STRUCT||t.a!=f.recv: return false
+  if op.place>=cfg.places.len: return false
+  p=cfg.places[op.place]
+  if p.root_kind!=SC_ROOT_PARAM||p.root!=0||p.projection_n!=1||p.projection_s>=cfg.projections.len: return false
+  pr=cfg.projections[p.projection_s]
+  if pr.kind!=SC_PROJ_FIELD||pr.value!=r.r2: return false
+  root=slot.a;field=r.r2
+ elif slot.kind!=EK_IDENT: return false
+ ty=_receiver_ty(sm,cfg,root)
+ key=(SC_ROOT_PARAM as uint)<<56
+ if ty==NO||st.is_addressed(key): return false
+ for d in st.deps: if dep_physical(d)&&key_root_only(d.place)==key: return false
+ inner=sm.ctx.exprs[scalar]
+ if inner.kind!=EK_CALL||inner.a>=sm.einfo.len: return false
+ c=sm.ctx.exprs[inner.a];info=sm.einfo[inner.a]
+ if field==NO&&info.rk==RK_METHOD&&c.kind==EK_FIELD&&_receiver_ty(sm,cfg,c.a)==ty:
+  budget=256
+  return _scalar_method(sm,scalar,0,&budget)
+ if info.rk!=RK_FN||inner.ival==0: return false
+ a=sm.ctx.cargs[inner.d].val
+ if _receiver_ty(sm,cfg,a)!=ty: return false
+ scan=ScalarStore{sm,ty,field,256,a}
+ scan.value(scalar,0)

@@ -43,8 +43,14 @@ pub(super) fn set_literal(scan: &mut ScalarStore<'_>, id: ExprId, d: u8) -> bool
         || first.1 != scan.ty || first.2 || param.1 != c.types.str_ || param.2
     { return false; }
     let Some([stmt]) = scalar_body(c, f) else { return false; };
+    scan.in_helper(|scan| literal_body(scan, *stmt, &param.0, d))
+}
+
+fn literal_body(scan: &mut ScalarStore<'_>, stmt: StmtId, param: &str, d: u8) -> bool {
+    let c = scan.c;
+    let arena = &c.program.arena;
     scan.fuel -= 1;
-    let mut set = arena.get_stmt(*stmt).0;
+    let mut set = arena.get_stmt(stmt).0;
     if let Stmt::If { cond_bind: None, cond, then_body, elifs, else_body } = set {
         let [stmt] = then_body.as_slice() else { return false; };
         if !elifs.is_empty() || !else_body.is_empty() || !scan.value(*cond, d + 1) || scan.fuel == 0 {
@@ -56,7 +62,7 @@ pub(super) fn set_literal(scan: &mut ScalarStore<'_>, id: ExprId, d: u8) -> bool
     let Stmt::Assign { target, op: AssignOp::Set, value } = set else { return false; };
     if c.ty_of(*target) != c.types.str_ || c.ty_of(*value) != c.types.str_
         || !matches!(arena.get_expr(*value).0, Expr::Ident(_))
-        || !matches!(c.expr_res.get(value), Some(ExprRes::Local(name)) if *name == param.0)
+        || !matches!(c.expr_res.get(value), Some(ExprRes::Local(name)) if name == param)
     { return false; }
     sibling(scan, *target, d + 1)
 }
