@@ -1,0 +1,185 @@
+"""Views through owned fields and stored pointers."""
+
+from . import Case
+
+_TABLE = """import std/vec
+import std/str
+struct Row: text str
+struct Table: rows vec.Vec<Row>, data str.Buf
+Table.close() uses alloc { rows.close(); data.close() }
+Table.grow() uses alloc: data.reserve(4096)
+struct Holder: p *Table
+"""
+
+
+CASES = [
+    *[
+        Case("owner_pointer_field_" + name, "temporal", "check", expected,
+             _TABLE + """struct Pair: a,b *Table
+wrap(t *Table) Holder: Holder{t}
+finish(h Holder) uses alloc: h.p.close()
+first(h Pair) uses alloc: h.a.close()
+inspect(t,u *Table,b bool) uses alloc panic:
+ text=t.rows[0].text
+ """ + action + "\n _=text.len\n", selfhost_strict=True)
+        for name, expected, action in (
+            ("close", "err:E130", "h=Holder{t}; h.p.close()"),
+            ("factory", "err:E130", "h=wrap(t); h.p.close()"),
+            ("temporary", "err:E130", "Holder{t}.p.close()"),
+            ("temporary_call", "err:E130", "wrap(t).p.close()"),
+            ("parameter_rebind", "err:E130", "u=t; h=Holder{u}; h.p.close()"),
+            ("pointer_choice", "err:E130", "h=Holder{if b: t else: u}; h.p.close()"),
+            ("deref", "err:E130", "h=Holder{t}; q=&h; (*q).p.close()"),
+            ("helper", "err:E130", "h=Holder{t}; finish(h)"),
+            ("grow", "err:E130", "h=Holder{t}; h.p.grow()"),
+            ("copy", "err:E130", "h=Holder{t}; a=h; h.p=u; a.p.close()"),
+            ("selected", "err:E130", "h=Pair{b=t a=u}; h.b.close()"),
+            ("sibling", "pass", "h=Pair{b=t a=u}; h.a.close()"),
+            ("forwarded", "err:E130", "h=Pair{t u}; first(h)"),
+            ("forwarded_sibling", "pass", "h=Pair{u t}; first(h)"),
+            ("conditional", "err:E130", "h=if b: Holder{t} else: Holder{u}; h.p.close()"),
+            ("branch", "err:E130", "h=Holder{t}; if b { h.p=u }; h.p.close()"),
+            ("loop", "err:E130", "h=Holder{u}; for i..2 { if b: h=Holder{t} }; h.p.close()"),
+            ("replace", "pass", "h=Holder{t}; h.p=u; h.p.close()"),
+            ("copy_slot", "err:E130", "h=Pair{u t}; h.a=h.b; h.a.close()"),
+            ("self", "err:E130", "h=Holder{t}; h=Holder{h.p}; h.p.close()"),
+            ("write_alias", "err:E130", "h=Holder{u}; q=&h; q.p=t; q.p.close()"),
+            ("read", "pass", "h=Holder{t}; _=h.p.rows.len"),
+        )
+    ],
+    Case(
+        "owner_pointer_field_local", "temporal", "check", "err:E130",
+        """import std/vec
+struct Table: rows vec.Vec<uint>
+Table.close() uses alloc: rows.close()
+struct Holder: p *Table
+f() uses alloc panic:
+ t=Table{vec.new<uint>()}
+ p=&t.rows[0]
+ h=Holder{&t}
+ h.p.close()
+ _=*p
+""", selfhost_strict=True,
+    ),
+    *[
+        Case("owner_nested_" + name, "temporal", "check", expected,
+             _TABLE + """struct Nest: tag byte, a,b Holder
+struct Outer: x,y Nest
+wrap(t,u *Table) Nest: Nest{tag=0 b=Holder{u} a=Holder{t}}
+pick(t,u *Table,b bool) Nest: if b: Nest{0 Holder{u} Holder{t}} else: Nest{0 Holder{t} Holder{u}}
+reset(n *Nest,t *Table): n.b.p=t
+finish(h Holder) uses alloc: h.p.close()
+first(n Nest) uses alloc: n.a.p.close()
+inspect(t,u,v *Table,b bool,other *Holder) uses alloc panic:
+ text=t.rows[0].text
+ n=Nest{b=Holder{u} a=Holder{t} tag=7}
+ """ + action + "\n _=text.len\n", selfhost_strict=True)
+        for name, expected, action in (
+            ("selected", "err:E130", "n.a.p.close()"),
+            ("factory", "err:E130", "x=wrap(u=u t=t); x.a.p.close()"),
+            ("factory_sibling", "pass", "x=wrap(t,u); x.b.p.close()"),
+            ("factory_branch", "err:E130", "x=pick(t,u,b); x.b.p.close()"),
+            ("temporary", "err:E130", "wrap(t,u).a.p.grow()"),
+            ("temporary_copy", "err:E130", "x=wrap(t,u).a; x.p.close()"),
+            ("temporary_pointer", "err:E130", "p=wrap(t,u).a.p; p.close()"),
+            ("deref", "err:E130", "q=&n; (*q).a.p.close()"),
+            ("address", "err:E130", "q=&n.a; r=q; r.p.close()"),
+            ("address_sibling", "pass", "q=&n.b; q.p.close()"),
+            ("address_update", "err:E130", "q=&n.b; q.p=t; n.b.p.close()"),
+            ("address_clear", "pass", "q=&n.a; q.p=u; n.a.p.close()"),
+            ("address_choice", "err:E130", "q=if b: &n.a else: &n.b; q.p.close()"),
+            ("address_join", "err:E130", "q=&n.a; if b { q=&n.b }; q.p=u; n.a.p.close()"),
+            ("setter", "err:E130", "reset(&n,t); n.b.p.close()"),
+            ("setter_clear", "pass", "n.b.p=t; reset(&n,v); n.b.p.close()"),
+            ("forward", "err:E130", "first(n)"),
+            ("forward_sibling", "pass", "first(wrap(u,t))"),
+            ("forward_part", "err:E130", "finish(n.a)"),
+            ("forward_part_ok", "pass", "finish(n.b)"),
+            ("nested_copy", "err:E130", "x=Outer{wrap(v,u) n}; x.y.a.p.close()"),
+            ("loop", "err:E130", "for i..2 { if b: n.b=Holder{t} }; n.b.p.close()"),
+            ("sibling", "pass", "n.b.p.close()"),
+            ("set_leaf", "err:E130", "n.b.p=t; n.b.p.close()"),
+            ("clear_leaf", "pass", "n.a.p=v; n.a.p.close()"),
+            ("keep_other", "err:E130", "n.b=Holder{v}; n.a.p.close()"),
+            ("copy_field", "err:E130", "n.b=n.a; n.b.p.close()"),
+            ("replace_field", "pass", "n.a=n.b; n.a.p.close()"),
+            ("copy_value", "err:E130", "m=n; n.a.p=v; m.a.p.close()"),
+            ("project", "err:E130", "h=n.a; n.a=Holder{v}; h.p.close()"),
+            ("self", "err:E130", "n.a=Holder{n.a.p}; n.a.p.close()"),
+            ("join", "err:E130", "if b { n.a.p=v }; n.a.p.close()"),
+            ("join_sibling", "pass", "if b { n.a.p=v }; n.b.p.close()"),
+            ("join_clear", "pass", "if b { n.a.p=u } else { n.a=Holder{v} }; n.a.p.close()"),
+            ("param_join", "err:E130", "if b { other=&n.a }; other.p=u; n.a.p.close()"),
+            ("param_loop", "err:E130", "while b { other=&n.a; break }; other.p=u; n.a.p.close()"),
+            ("param_whole", "err:E130", "if b { other=&n.a }; *other=Holder{u}; n.a.p.close()"),
+            ("param_definite", "pass", "other=&n.a; other.p=u; n.a.p.close()"),
+            ("param_both", "pass", "if b { other=&n.a } else { other=&n.a }; other.p=u; n.a.p.close()"),
+            ("param_return", "pass", "if b { other=&n.a } else { return }; other.p=u; n.a.p.close()"),
+        )
+    ],
+    *[
+        Case("owner_projection_" + name, "temporal", "check", expected,
+             _TABLE + """struct Many: a,b Table
+install(a,b *Table) uses alloc: a.rows.push(Row{b.data.as_str()})
+forward(a,b *Table) uses alloc: install(a,b)
+read(a,b *Table) uses alloc { _=b.data.len; a.rows.push(Row{""}) }
+Table.take(b *Table) uses alloc: rows.push(Row{b.data.as_str()})
+struct Link: p *Table
+struct Links: a,b Link
+pass_ptr(t *Table) *Table: t
+relay(t *Table) *Table { p=t; p }
+get(m *Many) *Table: &m.b
+get_link(l Link) *Table: l.p
+get_ref(l *Link) *Table: l.p
+local(m *Many) *Table { p=&m.b; p }
+typed(m *Many) *Table { p *Table=&m.b; return p }
+fallible(m *Many) *Table!bad: &m.b
+read_link(a,b *Link) uses alloc { a.p.grow(); _=b.p.rows.len }
+inspect(top *Many,t,u *Table,b bool,links *Links)!bad uses alloc panic:
+ """ + action + "\n", selfhost_strict=True)
+        for name, expected, action in (
+            ("alias", "err:E123", "q=&top.a; q.close(); top.a.close()"),
+            ("sibling", "pass", "q=&top.a; q.close(); top.b.close()"),
+            ("read_sibling", "pass", "top.a.data.close(); _=top.a.rows.len"),
+            ("read_closed", "err:E123", "top.a.data.close(); _=top.a.data.len"),
+            ("copy", "err:E123", "h=Holder{&top.a}; q=h.p; q.data.close(); top.a.close()"),
+            ("copy_other", "pass", "h=Holder{&top.a}; q=h.p; q.data.close(); top.a.rows.close()"),
+            ("indirect", "err:E123", "h=Holder{&top.a}; h.p.data.close(); top.a.data.close()"),
+            ("indirect_sibling", "pass", "h=Holder{&top.a}; h.p.data.close(); _=h.p.rows.len"),
+            ("twice", "err:E123", "h=Holder{&top.a}; r=&h.p.data; r.close(); top.a.data.close()"),
+            ("twice_sibling", "pass", "h=Holder{&top.a}; r=&h.p.data; r.close(); top.a.rows.close()"),
+            ("addr", "err:E123", "q=&top.a; r=&q.data; r.close(); _=top.a.data.len"),
+            ("addr_sibling", "pass", "q=&top.a; r=&q.data; r.close(); _=top.a.rows.len"),
+            ("choice", "err:E123", "h=if b: Holder{&top.a} else: Holder{&top.b}; h.p.close(); top.a.close()"),
+            ("shared", "err:E130", "text=top.a.rows[0].text; top.b.close(); _=text.len"),
+            ("store", "err:E130", "install(t,u); u.close(); _=t.rows[0].text.len"),
+            ("store_grow", "err:E130", "forward(t,u); u.grow(); _=t.rows[0].text.len"),
+            ("store_recv", "err:E130", "t.take(u); u.close(); _=t.rows[0].text.len"),
+            ("store_ok", "pass", "read(t,u); u.close(); _=t.rows[0].text.len"),
+            ("store_self", "err:E132", "install(&top.a,&top.b)"),
+            ("store_sibling", "pass", "read(&top.a,&top.b)"),
+            ("named", "pass", "l=&top.a; r=&top.b; read(l,r)"),
+            ("named_same", "err:E132", "l=&top.a; r=&top.a; read(l,r)"),
+            ("named_rebind", "err:E132", "l=&top.a; r=&top.b; if b { l=r }; read(l,r)"),
+            ("named_branch", "pass", "l=&top.a; r=&top.b; if b { r=&top.b }; read(l,r)"),
+            ("named_loop", "err:E132", "l=&top.a; r=&top.b; while b { l=&top.b; break }; read(l,r)"),
+            ("named_store", "err:E132", "l=&top.a; r=&top.b; install(l,r)"),
+            ("pass_ptr", "err:E123", "q=pass_ptr(&top.a); q.data.close(); top.a.data.close()"),
+            ("relay", "pass", "q=relay(&top.a); q.close(); top.b.close()"),
+            ("rebind_call", "err:E123", "q=&top.a; if b { q=relay(&top.b) }; q.close(); top.b.close()"),
+            ("select_call", "err:E123", "q=if b: &top.a else: pass_ptr(&top.b); q.data.close(); top.b.data.close()"),
+            ("get", "err:E123", "q=get(top); q.close(); top.b.close()"),
+            ("get_other", "pass", "q=get(top); q.close(); top.a.close()"),
+            ("get_field", "err:E123", "q=get_link(Link{&top.b}); q.data.close(); top.b.data.close()"),
+            ("get_ref", "err:E123", "l=Link{&top.b}; q=get_ref(&l); q.data.close(); top.b.data.close()"),
+            ("get_try", "err:E123", "q=fallible(top)?; q.data.close(); top.b.close()"),
+            ("get_try_sibling", "pass", "q=fallible(top)?; q.data.close(); top.a.close()"),
+            ("get_branch", "err:E123", "q=&top.a; if b {q=get(top)}; q.close(); top.b.close()"),
+            ("returned_local", "err:E123", "q=local(top); q.close(); top.b.close()"),
+            ("returned_local_sibling", "pass", "q=local(top); q.close(); top.a.close()"),
+            ("returned_typed", "err:E123", "q=&top.a; if b { q=typed(top) }; q.data.close(); top.b.data.close()"),
+            ("returned_typed_sibling", "pass", "q=typed(top); q.data.close(); top.a.close()"),
+            ("named_shared", "err:E132", "l=&links.a; r=&links.b; read_link(l,r)"),
+        )
+    ],
+]
