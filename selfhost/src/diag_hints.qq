@@ -182,14 +182,21 @@ has_local_type_colon(p *Parser,scoped bool) bool:
 parse_local_colon_type(p *Parser) uint uses alloc mem io:
  if p.depth>=MAX_NEST/2: return NO
  p.bump()
- // Keep brace lookahead and potentially multiline literals outside the short window.
- toks=p.toks;end=same_line_annotation_end(p,allow_expr_literals=false)
- p.toks=toks[0..end]
- ty=NO
- if p.starts_ty():
-  candidate=p.parse_ty()
-  if p.eat(TK_EQ): ty=candidate
- p.toks=toks
+ // Probe a bounded token prefix without mutating the caller's token view.
+ end=same_line_annotation_end(p,allow_expr_literals=false)
+ // Array length expressions use the surrounding parser context and absolute token indices.
+ q=Parser{ctx=p.ctx sc=p.sc file=p.file pos=p.pos toks=p.toks[0..end]
+  body_end=p.body_end body_colon=p.body_colon statement_line=p.statement_line
+  no_icatch=p.no_icatch in_inline_arm=p.in_inline_arm stop_as=p.stop_as in_arg=p.in_arg
+  in_list_item=p.in_list_item in_brace=p.in_brace in_inline_if=p.in_inline_if pending_gt=p.pending_gt
+  pending_eq=p.pending_eq depth_hit=p.depth_hit spaced_record=p.spaced_record val_end=p.val_end
+  tdepth=p.tdepth depth=p.depth fmt_at=p.fmt_at brace_depth=p.brace_depth fmt_tail=p.fmt_tail}
+ if !q.starts_ty(): return NO
+ ty=q.parse_ty()
+ if !q.eat(TK_EQ): return NO
+ p.pos=q.pos;p.pending_gt=q.pending_gt;p.pending_eq=q.pending_eq
+ p.body_end=q.body_end;p.body_colon=q.body_colon;p.statement_line=q.statement_line
+ if q.fmt_tail.len==0: p.fmt_tail=""
  ty
 
 local_type_colon(p *Parser,i uint) uses alloc mem io:
