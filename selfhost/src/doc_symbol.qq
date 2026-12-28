@@ -1,7 +1,7 @@
 /// Exact SDK symbols and mixed documentation requests.
 import ast.*; import cli_aux.*; import doc.*; import doc_receiver; import validate_facts; import doc_record; import err_payload; import pool.*; import sigs.*
 
-struct Selector: arg,recv,symbol str,root uint,page bool
+struct Selector: recv,symbol str,root uint,page bool
 struct Selected: decl, member uint
 
 is_query(a str) bool:
@@ -111,8 +111,8 @@ _DocHint._offer(q Selector,owner,name str) uses alloc:
  if score>=distance: return
  recv=owner; symbol=name; distance=score; tie=false
 
-_report_missing(sm *tys.Sema,q Selector,mi uint) uses io alloc:
- io.eprintln(f"qq doc: public symbol not found: {q.arg}")
+_report_missing(sm *tys.Sema,q Selector,arg str,mi uint) uses io alloc:
+ io.eprintln(f"qq doc: public symbol not found: {arg}")
  if mi>=sm.ctx.mods.len: return
  ctx=sm.ctx
  use entries=doc_exports.entries(sm,mi)
@@ -126,14 +126,14 @@ _report_missing(sm *tys.Sema,q Selector,mi uint) uses io alloc:
    name=doc_members.public_name(ctx,dl.kind,i)
    if name.len>0: hint._offer(q,dl.name,name)
  if hint.symbol.len==0 || hint.tie: return
- modpath,_=str.split_once(q.arg,".") else return
+ modpath,_=str.split_once(arg,".") else return
  if hint.recv.len==0: io.eprintln(f"Did you mean {modpath}.{hint.symbol}?")
  else: io.eprintln(f"Did you mean {modpath}.{hint.recv}.{hint.symbol}?")
 
 _symbol_owner(sm *tys.Sema,mi uint,recv,symbol str) uint:
  sm.exports.owner(mi,if recv.len>0: recv else: symbol)
 
-_select(sm *tys.Sema, q Selector, mi uint) ?Selected uses io alloc:
+_select(sm *tys.Sema,q Selector,arg str,mi uint) ?Selected uses io alloc:
  // Keep locally declared methods ahead of methods on a re-exported type.
  origin=_symbol_owner(sm,mi,q.recv,q.symbol)
  for owner in [mi,origin]:
@@ -144,12 +144,12 @@ _select(sm *tys.Sema, q Selector, mi uint) ?Selected uses io alloc:
    if dl.name!=q.symbol: continue
    recv=_public_receiver(sm.ctx,m,dl) else continue
    if recv!=q.recv: continue
-   if selected!=NO { io.eprintln(f"qq doc: ambiguous symbol '{q.arg}'"); return none }
+   if selected!=NO {io.eprintln(f"qq doc: ambiguous symbol '{arg}'");return none}
    selected=di
   if selected!=NO: return Selected{decl=selected member=NO}
   if member=doc_members.find(sm.ctx,m,q.recv,q.symbol): return Selected{decl=member.0 member=member.1}
   if owner==origin: break
- _report_missing(sm,q,mi)
+ _report_missing(sm,q,arg,mi)
  none
 
 _print_rootless(arg str,heading bool) bool uses io alloc:
@@ -170,12 +170,12 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
   modpath=a;recv="";symbol=""
   if exact[i]:
    if doc_builtin.is_target(a):
-    queries.push(Selector{arg=a root=NO})
+    queries.push(Selector{root=NO})
     continue
    modpath,raw=str.split_once(a,".") else return 2
    symbol=_symbol_name(sp,raw)
    if symbol.len==0:
-    queries.push(Selector{arg=a root=NO})
+    queries.push(Selector{root=NO})
     continue
    if pair=str.split_once(symbol,"."):
     if pair.0.len>0 {recv=pair.0;symbol=pair.1}
@@ -183,11 +183,11 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
   root=files.len
   if seen=roots.get(modpath): root=seen
   else {roots.set(modpath,root);files.push(modpath)}
-  queries.push(Selector{arg=a recv symbol root page=!exact[i]})
+  queries.push(Selector{recv symbol root page=!exact[i]})
  heading=queries.len>1
  status int=0
  if files.len==0:
-  for q in queries: if !_print_rootless(q.arg,heading): status=2
+  for arg in args: if !_print_rootless(arg,heading): status=2
   return status
  if !resolve_cli_files(sp,&files): return 2
  ctx=ctx_new();defer close_ctx_srcs(&ctx)
@@ -202,14 +202,15 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
  for f in files: modules.push(_module(&sm,sp,source_path.input(sp,f,win)))
  use comments=doc_comments.Cache{};use page=Buf{};use shown=map.u64_new()
  use facts=if base.valid: validate_facts.from_legacy(&sm,&base.sum) else: validate_facts.ValidationFacts{}
- for q in queries:
+ for i,arg in args:
+  q=queries[i]
   if q.root==NO:
-   if !_print_rootless(q.arg,heading): status=2
+   if !_print_rootless(arg,heading): status=2
    continue
   mi=modules[q.root]
   if q.page:
    if mi>=sm.ctx.mods.len:
-    io.eprintln(f"qq doc: module not found: {q.arg}");status=2;continue
+    io.eprintln(f"qq doc: module not found: {arg}");status=2;continue
    if shown.has(mi): continue
    shown.set(mi,1)
    page.clear()
@@ -218,9 +219,9 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
    io.println(page.as_str())
    continue
   if mi<sm.ctx.mods.len&&!sm.ctx.mods[mi].is_std: mi=NO
-  hit=_select(&sm,q,mi) else {status=2;continue}
-  if heading: io.println(q.arg)
-  if hit.member==NO: _render(&sm,mi,hit.decl,&facts,&comments,str.contains(q.arg,"<"))
+  hit=_select(&sm,q,arg,mi) else {status=2;continue}
+  if heading: io.println(arg)
+  if hit.member==NO: _render(&sm,mi,hit.decl,&facts,&comments,str.contains(arg,"<"))
   else: _render_member(sm.ctx,hit,&comments)
  status
 
