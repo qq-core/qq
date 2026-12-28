@@ -416,13 +416,14 @@ remove_all(path str)!io uses io alloc: fs_ops.remove_all_impl(path)?
 /// Copies a regular file atomically, preserving read/write/execute permissions subject to umask. Refuses symlinks and zero permission modes.
 /// Path checks and rename are separate. The parent directory must not be concurrently modified by an untrusted process.
 copy_file(src str,dst str)!io uses io: fs_ops.copy_file_impl(src,dst,false,0,false,true)?
-/// Atomically copies using nonzero `mode` subject to umask. `exec_bit` adds execute bits matching read permissions. Zero mode fails `io`.
+/// Atomically copies using only the read, write and execute bits of `mode`, subject to umask.
+/// `exec_bit` adds execute bits matching read permissions. A mode with no permission bits fails `io`.
 /// Path checks and rename are separate. The parent directory must not be concurrently modified by an untrusted process.
 copy_file_ex(src,dst str,exec_bit bool,mode uint=0o644,replace_link bool=false)!io uses io: fs_ops.copy_file_impl(src,dst,exec_bit,mode,replace_link,false)?
 /// Streaming sibling file. Dropping it before commit discards the staged bytes.
 /// Commit path checks and rename are separate. The parent directory must not be concurrently modified by an untrusted process.
 struct AtomicFile: _fd,_parent int, _split uint, _names str.Buf
-/// Opens an exclusive temporary sibling with nonzero permissions subject to umask. Refuses final symlinks.
+/// Opens an exclusive temporary sibling with nonzero `mode & 0o777` subject to umask. Refuses final symlinks.
 atomic_file(path str,mode uint=0o600) AtomicFile!open|io uses io alloc:
  fd,parent,split,names=fs_ops.atomic_file_impl(path,mode)?
  AtomicFile{_fd=fd _parent=parent _split=split _names=names}
@@ -454,8 +455,8 @@ AtomicFile.close() uses io alloc:
 /// `durable=true` follows `AtomicFile.commit_durable` sync ordering and errors. An unavailable sync handle returns `io` before staging.
 /// Path checks and rename are separate. The parent directory must not be concurrently modified by an untrusted process.
 write_atomic(path,data str,durable bool=false)!open|write|io uses io alloc: fs_ops.write_atomic_impl(path,data,0o600,false,false,durable)?
-/// Uses `write_atomic` publication rules with nonzero `mode` subject to umask and optional final-link replacement.
-/// `exec_bit` adds execute bits matching read permissions. Zero mode fails `io`.
+/// Uses `write_atomic` publication rules with `mode & 0o777` subject to umask and optional final-link replacement.
+/// `exec_bit` adds execute bits matching read permissions. A mode with no permission bits fails `io`.
 write_atomic_ex(path,data str,mode uint,exec_bit bool,replace_link bool=false,durable bool=false)!open|write|io uses io alloc: fs_ops.write_atomic_impl(path,data,mode,exec_bit,replace_link,durable)?
 /// Generates a random path under `os.temp_dir()` (`<prefix><16hex>`) without creating it.
 temp_file_path(prefix str) str.Buf!io uses io alloc: fs_ops.temp_file_path_impl(prefix)?

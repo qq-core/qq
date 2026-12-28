@@ -20,6 +20,7 @@ _discard(parent int,stage str) uses io:
 
 // Preserve the sibling prefix and refresh only the last 32 bytes on collision.
 _open_stage(parent int,name bytes,mode uint) int!open|io uses io:
+ mode=mode&0o777
  mode!=0 else io
  tail=name[name.len-32..]
  rnd byte[16]
@@ -99,8 +100,7 @@ pkg copy_file_at(sp int,src str,dp int,dst str,exec_bit bool,mode uint,replace_l
     if same==1: return
    elif src==dst: return
   st uint[3];file_stat(fd as uint,&st)==0 else io
-  mode=st[2]&0o777
- mode=mode&0o7777
+  mode=st[2]
  if exec_bit: mode=mode_with_exec(mode)
  dir=if dp<0: paths.sibling_prefix(dst,win) else: ""
  dir.len<dst.len else io
@@ -115,7 +115,7 @@ pkg atomic_name(dir str,extra uint) str.Buf uses alloc:
 
 pkg begin_atomic(parent int,path str,mode uint,replace_link bool,name bytes) int!open|io uses io:
  _replaceable(_kind(parent,path),replace_link) else io
- _open_stage(parent,name,mode&0o7777)?
+ _open_stage(parent,name,mode)?
 
 // Takes ownership of the staged file and the optional parent sync handle.
 pkg commit(fd,parent,sync_fd int,stage,dst str,written,replace_link bool)!write|io uses io:

@@ -22,3 +22,29 @@ test "atomic stage permissions apply at publication independently of umask":
   stage.set_mode(0o600) !io: refused=true
   assert(refused&&fs.list_dir(root)?.len()==1)
   fs.remove(dst)?
+
+test "copy and atomic stages use ordinary creation permissions":
+ at=fs.dir_ops_supported()
+ use dir=fs.temp_dir_new("qq_creation_mode_")?
+ root=dir.as_str()
+ use source=f"{root}/source"
+ use target=f"{root}/target"
+ src=source.as_str()
+ dst=target.as_str()
+ defer {fs.remove_all(root) !io: assert(false)}
+ fs.write_atomic_ex(src,"content",0o600,false)?
+ ordinary=if at: fs.stat(src)?.mode&0o777 else: 0
+ fs.write_atomic_ex(dst,"content",0o1600,false)?
+ if at: assert((fs.stat(dst)?.mode&0o7777)==ordinary)
+ fs.copy_file_ex(src,dst,true,0o600)?
+ executable=if at: fs.stat(dst)?.mode&0o777 else: 0
+ fs.copy_file_ex(src,dst,true,0o1600)?
+ if at: assert((fs.stat(dst)?.mode&0o7777)==executable)
+ use stage=fs.atomic_file(dst,0o1600)?
+ stage.write_all("replacement")?
+ stage.commit()?
+ if at: assert((fs.stat(dst)?.mode&0o7777)==ordinary)
+ assert(fs.read_all(dst)?.as_str()=="replacement")
+ refused=false
+ fs.write_atomic_ex(dst,"unused",0o1000,false) !io: refused=true
+ assert(refused&&fs.read_all(dst)?.as_str()=="replacement")
