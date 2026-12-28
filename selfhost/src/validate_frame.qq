@@ -1,6 +1,7 @@
 /// Count local and hidden frame storage from the selected cleanup analysis.
 import ast.*;import tys.*
 import safety_util;import drop_fresh
+import diag_buffer
 
 _size(sm *Sema,ty uint) uint:
  if ty==NO||ty==T_ERR: 0 else: sm.ty_size(ty)
@@ -21,7 +22,7 @@ pkg finish_total(sm *Sema,fi,total uint) uses alloc mem io:
  if total>safety_util.MAX_TY_BYTES:
   f=sm.fns[fi]
   msg=f"function '{safety_util.fn_disp(sm,f)}' local stack size exceeds 1 GiB"
-  err_code(sm.ctx,"E117",f.file,f.line,f.col,sm.ctx.sp.take(&msg))
+  diag_buffer.emit(sm.ctx,"E117",f.file,f.line,f.col,&msg)
 
 pkg struct Collector: facts const *drop_fresh.Facts,remaining map.U64Map,bytes_used uint
 Collector.close() uses alloc: remaining.close()
