@@ -22,29 +22,42 @@ import std/_tls_verify
 
 // RFC 8410 requires absent algorithm parameters for Ed25519.
 const _ED25519_ALG="\x30\x05\x06\x03\x2b\x65\x70"
-const _RSA_SHA256_ALG="\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b\x05\x00"
-const _RSA_SHA384_ALG="\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0c\x05\x00"
-const _RSA_SHA512_ALG="\x30\x0d\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0d\x05\x00"
 const _ECDSA_SHA256_ALG="\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x02"
 const _ECDSA_SHA384_ALG="\x30\x0a\x06\x08\x2a\x86\x48\xce\x3d\x04\x03\x03"
+const _OID_PKCS1="\x2a\x86\x48\x86\xf7\x0d\x01\x01"
 const _OID_RSA_PSS="\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a"
 const _OID_MGF1="\x2a\x86\x48\x86\xf7\x0d\x01\x01\x08"
 const _OID_SHA256="\x60\x86\x48\x01\x65\x03\x04\x02\x01"
 const _OID_SHA384="\x60\x86\x48\x01\x65\x03\x04\x02\x02"
 const _OID_SHA512="\x60\x86\x48\x01\x65\x03\x04\x02\x03"
 
-// RFC 4055 hash identifiers permit absent or NULL parameters.
-_hash_size(s str,t _tls_der.Tlv) ?uint:
+_nullable_alg_oid(s str,t _tls_der.Tlv) ?str:
  if t.tag!=0x30: return none
  oid=_tls_der.read_tlv(s,t.head,t.end)?
  if !_tls_der.valid_oid(s,oid): return none
  if oid.end!=t.end:
   null=_tls_der.read_tlv(s,oid.end,t.end)?
   if null.tag!=5||null.head!=null.end||null.end!=t.end: return none
- id=s[oid.head..oid.end]
+ s[oid.head..oid.end]
+
+// RFC 4055 hash identifiers permit absent or NULL parameters.
+_hash_size(s str,t _tls_der.Tlv) ?uint:
+ id=_nullable_alg_oid(s,t)?
  if id==_OID_SHA256: return 32
  if id==_OID_SHA384: return 48
  if id==_OID_SHA512: return 64
+ none
+
+// RFC 4055 §5 requires verifiers to accept both encodings of these identifiers.
+_pkcs1_size(alg str) ?uint:
+ if alg.len!=13&&alg.len!=15: return none
+ root=_tls_der.read_tlv(alg,0,alg.len)?
+ if root.end!=alg.len: return none
+ id=_nullable_alg_oid(alg,root)?
+ if id.len!=9||id[..8]!=_OID_PKCS1: return none
+ if id[8]==11: return 32
+ if id[8]==12: return 48
+ if id[8]==13: return 64
  none
 
 _explicit(s str,pos,end uint,tag byte) ?_tls_der.Tlv:
@@ -79,11 +92,9 @@ _verify_signature(child,issuer _tls_x509.Certificate) bool uses alloc:
  if child.signature_alg==_ED25519_ALG:
   use tbs=str.buf_from(child.tbs)
   return _tls_verify.verify_ed25519(issuer.spki,child.signature,tbs[..])
- if child.signature_alg==_RSA_SHA256_ALG:
-  return _tls_rsa.verify_sha256_pkcs1(child.tbs,child.signature,issuer.spki)
- if child.signature_alg==_RSA_SHA384_ALG:
-  return _tls_rsa.verify_sha384_pkcs1(child.tbs,child.signature,issuer.spki)
- if child.signature_alg==_RSA_SHA512_ALG:
+ if size=_pkcs1_size(child.signature_alg):
+  if size==32: return _tls_rsa.verify_sha256_pkcs1(child.tbs,child.signature,issuer.spki)
+  if size==48: return _tls_rsa.verify_sha384_pkcs1(child.tbs,child.signature,issuer.spki)
   return _tls_rsa.verify_sha512_pkcs1(child.tbs,child.signature,issuer.spki)
  if size=_pss_size(child.signature_alg):
   return _tls_rsa.verify_pss(issuer.spki,child.tbs,child.signature,size)
@@ -256,6 +267,20 @@ test "RSA certificate chain, host constraints, and PEM trust anchor":
    assert(!verify_server_chain(chain[..],"other.example.test",1_830_297_600,pem.as_str()))
    assert(!verify_server_chain(chain[..],"api.example.test",1_830_297_600,""))
   else: assert(false)
+ else: assert(false)
+
+test "RSA SHA-2 certificate signatures accept absent algorithm parameters":
+ leaf_der=fixtures.pkcs1_absent_leaf()?
+ root_der=fixtures.pkcs1_root()?
+ if leaf=_tls_x509.parse_cert(leaf_der.as_str()):
+  chain _tls_x509.Certificate[1]=[leaf]
+  use pem=_test_bundle(root_der.as_str())
+  assert(verify_server_chain(chain[..],"service.example.test",1_893_456_000,pem.as_str()))
+  // Only the absent and ASN.1 NULL forms identify these signature algorithms.
+  use alg=str.buf_from(leaf.signature_alg)
+  alg[1]+=2
+  alg.push("\x04\x00")
+  assert(_pkcs1_size(alg.as_str())==none)
  else: assert(false)
 
 test "RSA-PSS certificate signatures validate the supported SHA-256 profile":
