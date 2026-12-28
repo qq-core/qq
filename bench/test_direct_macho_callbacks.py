@@ -99,6 +99,77 @@ main() int uses mem:
 float probe(void *f) { return ((callback)f)(2.5f, -13); }
 """,
     ),
+    "bool_fp_typed": (
+        """extern probe(cb fn(f32,bool) i32) fn(f32,bool) i32
+
+score(n f32,active bool) i32:
+ if n!=2.5: return 2
+ if active: 73 else: 71
+
+main() int uses mem:
+ cb=probe(score)
+ if (cb as *byte)!=(score as *byte): return 67
+ if cb(2.5,true)!=73||cb(2.5,false)!=71: return 68
+ 0
+""",
+        """typedef int (*callback)(float, _Bool);
+callback probe(callback f) { return f(2.5f, 0) == 71 ? f : 0; }
+""",
+    ),
+    "bool_fp_erased": (
+        """extern struct ScoreCallback
+extern probe(cb const *ScoreCallback) const *ScoreCallback
+
+score(n f32,active bool) i32: if n==2.5&&active: 73 else: 2
+
+main() int uses mem:
+ raw=probe(score as const *ScoreCallback)
+ if raw!=(score as const *ScoreCallback): return 69
+ cb=raw as fn(f32,bool) i32
+ if cb(2.5,true)!=73||cb(2.5,false)!=2: return 70
+ 0
+""",
+        """struct ScoreCallback;
+typedef int (*callback)(float, _Bool);
+const struct ScoreCallback *probe(const struct ScoreCallback *p) {
+    return ((callback)p)(2.5f, 1) == 73 ? p : 0;
+}
+""",
+    ),
+    "bool_packed": (
+        """extern probe(cb fn(uint,uint,uint,uint,uint,uint,uint,uint,bool,bool,bool) i32) fn(
+ uint,uint,uint,uint,uint,uint,uint,uint,bool,bool,bool) i32
+
+score(a,b,c,d,e,f,g,h uint,x,y,z bool) i32:
+ if a+b+c+d+e+f+g+h==36&&!x&&y&&!z: 73 else: 2
+
+main() int uses mem:
+ cb=probe(score)
+ if (cb as *byte)!=(score as *byte): return 71
+ if cb(1,2,3,4,5,6,7,8,false,true,false)!=73: return 72
+ 0
+""",
+        """typedef unsigned long long word;
+typedef int (*callback)(word, word, word, word, word, word, word, word, _Bool, _Bool, _Bool);
+callback probe(callback f) { return f(1, 2, 3, 4, 5, 6, 7, 8, 0, 1, 0) == 73 ? f : 0; }
+""",
+    ),
+    "bool_register": (
+        """extern probe(cb fn(bool) i32) i32
+
+score(active bool) i32: if active: 2 else: 73
+
+main() int uses mem: if probe(score)==73: 0 else: 74
+""",
+        r"""__asm__(".text\n"
+        ".p2align 2\n"
+        ".globl _probe\n"
+        "_probe:\n"
+        "mov x1, x0\n"
+        "mov x0, #0x100000000\n"
+        "br x1\n");
+""",
+    ),
 }
 
 

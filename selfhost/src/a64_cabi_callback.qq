@@ -6,24 +6,32 @@ import tys.*
 
 _slot(sm const *Sema,ty uint) bool: sm.tys[ty].kind in K_INT,K_PTR,K_FLOAT
 
-pkg supports(sm const *Sema,t Ty) bool:
+_parameter_slot(sm const *Sema,ty uint,linux bool) bool:
+ _slot(sm,ty)||(!linux&&ty==T_BOOL)
+
+pkg supports(sm const *Sema,t Ty,linux bool=false) bool:
  if t.flag||(t.c!=T_VOID&&!_slot(sm,t.c)): return false
  for i..t.b:
-  if !_slot(sm,sm.tids[t.a+i]): return false
+  if !_parameter_slot(sm,sm.tids[t.a+i],linux): return false
  true
 
-_arg_bridge(t Ty,pos uint,linux bool) bool:
- // Darwin places spilled narrow arguments in packed slots.
- t.kind==K_FLOAT||(!linux&&pos>=8&&t.kind==K_INT&&t.a<64)
+_arg_bridge(sm const *Sema,ty,pos uint,linux bool) bool:
+ // Darwin places spilled narrow scalars in packed slots.
+ sm.is_float(ty)||(!linux&&pos>=8&&sm.ty_size(ty)<8)
 
 pkg uses_c_abi(g const *AGen,t Ty) bool:
- if g.is_raw||g.sm.externs.len==0||t.kind!=K_FNPTR||!supports(g.sm,t): return false
+ if g.is_raw||g.sm.externs.len==0||t.kind!=K_FNPTR||!supports(g.sm,t,g.is_linux): return false
  if g.sm.is_float(t.c): return true
  for i..t.b:
-  if _arg_bridge(g.sm.tys[g.sm.tids[t.a+i]],i,g.is_linux): return true
+  if _arg_bridge(g.sm,g.sm.tids[t.a+i],i,g.is_linux): return true
  false
 
 struct Incoming: ty,loc uint,spill bool
+
+_normalize_arg(g *AGen,rd,ty uint):
+ // C bool occupies one byte. Upper register bits need not carry the value.
+ if ty==T_BOOL: g.a.uxtb(rd,rd)
+ else: norm_reg(g,rd,ty)
 
 _receive(g *AGen,rd uint,arg Incoming):
  if arg.spill:
@@ -35,7 +43,7 @@ _receive(g *AGen,rd uint,arg Incoming):
    g.a.ldr_uoff(rd,X16,size,0)
  elif g.sm.is_float(arg.ty): g.a.fmov_from(arg.ty==T_F64,rd,arg.loc)
  elif rd!=arg.loc: g.a.mov_reg(rd,arg.loc)
- norm_reg(g,rd,arg.ty)
+ _normalize_arg(g,rd,arg.ty)
 
 _bridge_entry(g *AGen,fid uint,trace bool) uint:
  f=g.sm.fns[fid]
@@ -80,8 +88,8 @@ _int_entry(g *AGen,fid uint) uint:
  for i..f.par_n:
   ty=g.sm.fparams[f.par_s+i].ty
   t=g.sm.tys[ty]
-  if t.kind!=K_INT||t.a>=64: continue
-  if i<8: norm_reg(g,i,ty)
+  if ty!=T_BOOL&&(t.kind!=K_INT||t.a>=64): continue
+  if i<8: _normalize_arg(g,i,ty)
   else:
    off=(i-8)*8
    base=SP
@@ -91,7 +99,7 @@ _int_entry(g *AGen,fid uint) uint:
     off=0
    // AAPCS64 permits the callee to update its incoming stack arguments.
    g.a.ldr_uoff(X16,base,8,off)
-   norm_reg(g,X16,ty)
+   _normalize_arg(g,X16,ty)
    g.a.str_uoff(X16,base,8,off)
  if g.a.pos()==at: return body
  g.a.b((body as int)-(g.a.pos() as int))
@@ -104,6 +112,6 @@ pkg entry(g *AGen,fid uint,normalize,trace bool) uint:
  bridge=g.sm.is_float(f.ret)
  for i..f.par_n:
   ty=g.sm.fparams[f.par_s+i].ty
-  if !_slot(g.sm,ty): return body
-  bridge|=_arg_bridge(g.sm.tys[ty],i,g.is_linux)
+  if !_parameter_slot(g.sm,ty,g.is_linux): return body
+  bridge|=_arg_bridge(g.sm,ty,i,g.is_linux)
  if bridge: _bridge_entry(g,fid,trace) elif normalize: _int_entry(g,fid) else: body
