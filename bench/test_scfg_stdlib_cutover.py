@@ -87,6 +87,45 @@ def check_modules(binaries, sdk, part, total):
     print(f"Group {part}/{total} accepted {clean}/{len(selected)} standard library roots on both stages")
 
 
+LINUX_SYNC_CALLER = """import linux_sync
+import std/vec
+
+struct SyncEmitter: hits uint
+SyncEmitter.base() uint: 4
+SyncEmitter.timeout() uint: 16
+SyncEmitter.create(pos uint) uint: pos+10
+SyncEmitter.lock() uint:
+ hits|=1
+ 50
+SyncEmitter.unlock() uint:
+ hits|=2
+ 51
+SyncEmitter.wait(lock,unlock uint) uint: lock+unlock
+SyncEmitter.wait_timeout(lock,unlock,trap_pos uint) uint: lock+unlock+trap_pos
+SyncEmitter.wake(count uint) uint: count+100
+
+test "concrete Linux sync emitter":
+ use positions=vec.zeros<uint>(17)
+ emitter=SyncEmitter{}
+ _=positions.len
+ _=emitter.hits
+"""
+
+
+def check_linux_sync(binaries, sdk, module):
+    # The caller shares the package with the emitter. Only the emitter call changes between checks.
+    with tempfile.NamedTemporaryFile(prefix="qq_scfg_linux_sync_", suffix=".qq", dir=module.parent, delete=False) as f:
+        caller = Path(f.name)
+    try:
+        caller.write_text(LINUX_SYNC_CALLER, encoding="utf-8")
+        _, instances = check_pair(binaries, caller, sdk, {})
+        call = " linux_sync.emit(&emitter,(1<<6)|linux_sync.TIMED,&positions,0,0,43)\n"
+        caller.write_text(LINUX_SYNC_CALLER + call, encoding="utf-8")
+        check_pair(binaries, caller, sdk, {}, caller_of=(module, instances))
+    finally:
+        caller.unlink()
+
+
 def check_imports(binaries, sdk):
     source = ROOT / "selfhost/src"
     groups = {
@@ -221,7 +260,10 @@ def check_imports(binaries, sdk):
         "word_ranges",
     )
     clean += tuple(source / f"{name}.qq" for name in tooling + support)
-    count, _ = check_pair(binaries, source / "main.qq", sdk, {}, imports_only=True, clean_bodies=clean)
+    count, _ = check_pair(
+        binaries, source / "main.qq", sdk, {}, imports_only=True, clean_bodies=clean,
+        generic_checks={source / "linux_sync.qq": check_linux_sync},
+    )
     print(f"Selfhost imports and {len(clean)} compiler modules have {count} remaining diagnostics")
 
 

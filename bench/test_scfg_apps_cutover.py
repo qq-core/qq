@@ -55,9 +55,9 @@ def check(binary, path, sdk, require_body=True):
 
 def check_pair(
     binaries, path, sdk, pending, *, require_body=True, imports_only=False,
-    clean_bodies=(), caller_of=None, expected=(),
+    clean_bodies=(), generic_checks=None, caller_of=None, expected=(),
 ):
-    """Bound findings by source and code. Selected compiler sources also need checked bodies."""
+    """Bound findings and require checked bodies or concrete callers for selected sources."""
     path = path.resolve()
     limits = Counter()
     for name, codes in pending.items():
@@ -69,7 +69,9 @@ def check_pair(
     if left != right and (marker != right[0] or signature(errors, ROOT) != signature(right[1], ROOT)):
         raise AssertionError((path, "Stage 0 and Selfhost cutover reports differ"))
     clean_bodies = {source.resolve() for source in clean_bodies}
-    if missing := sorted(source for source in clean_bodies if not functions.get(source, (0, 0, 0))[2]):
+    generic_checks = {source.resolve(): verify for source, verify in (generic_checks or {}).items()}
+    uncounted = sorted(source for source in clean_bodies if not functions.get(source, (0, 0, 0))[2])
+    if missing := [source for source in uncounted if source not in functions or source not in generic_checks]:
         raise AssertionError((path, "required sources have no checked bodies", missing))
     root_sdk = (ROOT / "std").resolve()
     if sdk != root_sdk and any(f.is_relative_to(root_sdk) and not f.is_relative_to(sdk) for f in functions):
@@ -95,6 +97,8 @@ def check_pair(
         raise AssertionError((path, "unexpected caller diagnostics", local, expected))
     if counts - limits:
         raise AssertionError((path, "new cutover diagnostics", counts - limits))
+    for source in uncounted:
+        generic_checks[source](binaries, sdk, source)
     return sum(counts.values()), instances
 
 
