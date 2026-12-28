@@ -187,15 +187,15 @@
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:read_fd|run_proc|remove_file|store|sizeof|seek_fd|sleep_ns)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:read_fd|run_proc|remove_file|store|sizeof|seek_fd|sys_udp)(?=\\s*(?:<[^>]*>)?\\s*\\()"
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:sys_fs_at|sys_rmdir|sys_getpid|sys_random|sys_rename)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:sleep_ns|sys_fs_at|sys_rmdir|sys_getpid|sys_random)(?=\\s*(?:<[^>]*>)?\\s*\\()"
         },
         {
           "name": "support.function.builtin.qq",
-          "match": "\\b(?:signal_take|sys_reactor|sys_unix_ms|sys_clock_ms)(?=\\s*(?:<[^>]*>)?\\s*\\()"
+          "match": "\\b(?:sys_rename|signal_take|sys_reactor|sys_unix_ms|sys_clock_ms)(?=\\s*(?:<[^>]*>)?\\s*\\()"
         },
         {
           "name": "support.function.builtin.qq",
