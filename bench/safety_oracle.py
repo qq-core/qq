@@ -193,22 +193,41 @@ def _fmt_rc(rc: int) -> str:
     return f"rc={rc}"
 
 
-def _run_cmd(cmd: list[str], env: dict[str, str], timeout: float, cwd: str) -> tuple[Optional[int], str, str, bool]:
-    try:
-        cp = subprocess.run(
-            cmd,
-            cwd=cwd,
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=timeout,
-        )
-        return cp.returncode, cp.stdout, cp.stderr, False
-    except subprocess.TimeoutExpired as exc:
-        out = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        err = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        return None, out, err, True
+def _run_cmd(
+    cmd: list[str], env: dict[str, str], timeout: float, cwd: str, stdin_data: Optional[str] = None,
+) -> tuple[Optional[int], str, str, bool]:
+    process_group = os.name == "posix"
+    with subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL if stdin_data is None else subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=process_group,
+    ) as proc:
+        try:
+            out, err = proc.communicate(stdin_data, timeout=timeout)
+            return proc.returncode, out, err, False
+        except BaseException as exc:
+            if process_group:
+                if proc.returncode is None:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+            else:
+                proc.kill()
+            if not isinstance(exc, subprocess.TimeoutExpired):
+                raise
+            if not process_group:
+                out, err = proc.communicate()
+                return None, out, err, True
+            # Keep diagnostics already read and close the pipes without waiting for EOF again.
+            out = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            err = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            return None, out, err, True
 
 
 # =============================================================================
@@ -7960,25 +7979,6 @@ def _format_case_code(case: GeneratedCase) -> str:
     return "\n".join(parts)
 
 
-def _run_cmd_input(cmd: list[str], env: dict[str, str], timeout: float, cwd: str, stdin_data: str) -> tuple[Optional[int], str, str, bool]:
-    try:
-        cp = subprocess.run(
-            cmd,
-            cwd=cwd,
-            env=env,
-            input=stdin_data,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=timeout,
-        )
-        return cp.returncode, cp.stdout, cp.stderr, False
-    except subprocess.TimeoutExpired as exc:
-        out = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        err = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        return None, out, err, True
-
-
 def _merge_qq_imports(base_code: str, extra_code: str) -> str:
     imports: list[str] = []
     body: list[str] = []
@@ -8075,7 +8075,7 @@ def _evaluate_ownership_query(
                 ))
 
     # 2. Selfhost `qq serve main.qq` live vs fresh CLI exact JSON parity
-    sv_rc, sv_out, sv_err, sv_to = _run_cmd_input([selfhost_bin, "serve", "main.qq"], env, timeout, sub, f"ownership {sym}\n")
+    sv_rc, sv_out, sv_err, sv_to = _run_cmd([selfhost_bin, "serve", "main.qq"], env, timeout, sub, stdin_data=f"ownership {sym}\n")
     if sv_to:
         outcome.findings.append(Finding(
             case.seed, case.category, case.template, "OWNERSHIP_SERVE_HANG", "P0_HANG",
