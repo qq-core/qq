@@ -74,7 +74,15 @@
             "args": { "type": "array", "items": { "type": "string" }, "description": "Arguments for the program." },
             "cwd": { "type": "string", "description": "Working directory for the program." },
             "stopOnEntry": { "type": "boolean", "default": false, "description": "Pause when the program starts." },
-            "test": { "type": "string", "description": "Debug just the test with this name." },
+            "test": { "type": "string", "description": "Debug the test with this exact name. Omit testLine and testColumn." },
+            "testLine": {
+              "type": "integer", "minimum": 1,
+              "description": "Debug the test declared on this line, starting at 1. Omit test."
+            },
+            "testColumn": {
+              "type": "integer", "minimum": 1,
+              "description": "UTF-8 byte position of the test keyword on testLine, starting at 1."
+            },
             "direct": { "type": "boolean", "default": false, "description": "Build without Clang on Linux. Inspect scalar parameters and locals." },
             "adapter": { "type": "string", "enum": ["auto", "lldb", "gdb"], "default": "auto", "description": "Use lldb-dap or GDB with DAP support." }
           }
