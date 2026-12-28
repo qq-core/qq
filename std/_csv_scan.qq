@@ -18,11 +18,9 @@ pkg field_stop_mask(x uint) uint:
 // Leave the cursor untouched on a miss so the full reader can consume the original field.
 pkg u64_field(s str,cursor *uint,d byte,trailing *bool) ?uint:
  pos=*cursor
- quoted=s[pos]=='"'
- if !quoted&&d-'0'<=9: return none
- start=pos+(quoted as uint)
- i=start;v=0
- if !quoted&&s.len-pos>=8:
+ i=pos;v=0;quoted=false
+ digit_delim=d-'0'<=9
+ if !digit_delim&&s.len-pos>=8:
   x=str_scan.u64_at(s,pos);digits=x^str_int.EIGHT_ZEROS;bad=str_int.nondigits(digits)
   if bad==0:
    v=str_int.swar8(digits);i+=8
@@ -33,6 +31,12 @@ pkg u64_field(s str,cursor *uint,d byte,trailing *bool) ?uint:
     *cursor=pos+n+1
     *trailing=true
     return str_int.swar8(str_int.head_digits(x,n))
+   quoted=(x as byte)=='"'
+ else:
+  quoted=s[pos]=='"'
+  if digit_delim&&!quoted: return none
+ start=pos+(quoted as uint)
+ i max=start
  count=s.len-start;count min=19
  for c in s[i..start+count]:
   digit=(c-'0') as uint
