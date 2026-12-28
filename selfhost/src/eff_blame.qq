@@ -309,33 +309,18 @@ _scan_expr(sc _Scan, id uint, in_trust bool) _Hit uses alloc mem:
 
 _drop_hit(sc _Scan, cf uint, in_trust bool, loc SourceLoc, kind str="implicit cleanup") _Hit uses alloc mem:
  sm = sc.sm
- if cf >= sm.fns.len || (in_trust && sc.bit == EFF_MEM) || (fn_eff(sm.fns[cf]) & sc.bit) == 0: return _Hit{}
- // A structural helper is shared across owners. Its location is just the first use.
+ if !eff_cleanup_origin.requires(sm,cf,sc.bit,in_trust): return _Hit{}
  ty = drop_plan.helper_ty(sm, cf)
- msg = if ty != NO: f"{kind} of '{sm.fmt_ty(ty)}' requires {sc.eff_name}"
- else: f"{kind} calling '{callee_label(sm, sc.from_mod, cf)}' requires {sc.eff_name}"
+ label=eff_cleanup_origin.label(sm,sc.from_mod,cf,ty)
+ msg=if ty!=NO: f"{kind} of '{label}' requires {sc.eff_name}"
+ else: f"{kind} calling '{label}' requires {sc.eff_name}"
  _Hit{true, loc, sm.ctx.sp.take(&msg)}
 
 _drop_trigger(sc _Scan, fi uint, cutover bool) _Hit uses alloc mem:
  sm = sc.sm
  if sc.plain || !drop_plan.fn_has_drops(sm, fi): return _Hit{}
- ls = sm.drops.fn_loc_s[fi]
- for lid..sm.drops.fn_loc_n[fi]:
-  ld = sm.drops.loc_drops[ls + lid]
-  h = _drop_hit(sc, ld.cfid, ld.in_trust, SourceLoc{ld.fi, ld.ln, ld.col})
-  if h.ok:
-   if ld.is_param && sm.fns[fi].decl != 0:
-    fd = sm.ctx.fndecls[(sm.fns[fi].decl as uint) - 1]
-    if lid < fd.par_n:
-     p = sm.ctx.params[fd.par_s + lid]
-     h.loc = SourceLoc{fd.file, p.line, p.col}
-   return h
- for ui..sm.drops.unp_drops.len:
-  ud = sm.drops.unp_drops[ui]
-  if ud.fid == fi { h = _drop_hit(sc, ud.cfid, ud.in_trust, SourceLoc{ud.fi, ud.ln, ud.col}); if h.ok: return h }
- for pi..sm.drops.pend_drops.len:
-  pd = sm.drops.pend_drops[pi]
-  if pd.fid == fi { h = _drop_hit(sc, drop_plan.pending_effect_callee(sm, pd, cutover), pd.in_trust, SourceLoc{pd.fi, pd.ln, pd.col}); if h.ok: return h }
+ cf,loc=eff_cleanup_origin.first(sm,fi,sc.bit,cutover)
+ if cf!=NO: return _drop_hit(sc,cf,false,loc)
  for ri..sm.drops.rep_acts.len:
   ra = sm.drops.rep_acts[ri]
   if ra.fid == fi:

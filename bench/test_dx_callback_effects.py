@@ -53,6 +53,18 @@ probe(n uint) uint uses alloc io sync state:
  left(cb)+right(cb)
 """
 
+# A local and a temporary contribute the same effect. Use the first written
+# location in both modes, including when the initializer contains the second.
+PREFIX_TIE = """probe(a {a}, b {b}):
+ _, t = (a, b)
+"""
+CLEANUP_ORDER = """struct A: n uint
+A.close() uses io: print_u(n)
+struct B: n uint
+B.close() uses io: print_u(n)
+probe() uint:
+"""
+
 
 def run(driver, folder):
     def check(source, expected=None, *, flags=(), code="E105", has_fix=None):
@@ -114,8 +126,26 @@ fixed() uint[1]: [5]
     global_vec = "import std/vec as v\nmut items v.Vec<uint> = [5]\n"
     global_msg = ("global 'items' initializer performs disallowed effect(s): alloc. "
                   "Initialize the value in a function with the required effects, then pass it where needed")
+    cleanup_msg = "function 'probe' performs undeclared effect(s): io"
     origins = []
+    # Ordinary unpack plans can put two different cleanup calls at one span.
+    for body in (" _, b = (A{1}, B{2})\n", " _, a = (B{2}, A{1})\n"):
+        source = CLEANUP_ORDER.replace("probe() uint:", "probe():") + body
+        origins.append(check(source, (5, 1, cleanup_msg, 6, 2, "implicit cleanup calling 'A.close' requires io")))
+    short, long = "?OwnedFn()", "?OwnedFn() uint"
+    alloc_msg = "function 'probe' performs undeclared effect(s): alloc"
+    for a, b in ((short, long), (long, short)):
+        origins.append(check(PREFIX_TIE.format(a=a, b=b),
+                             (1, 1, alloc_msg, 2, 2, f"implicit cleanup of '{short}' requires alloc")))
     for flags in ((), ("--safety-cfg-cutover",)):
+        for body, col, method in (
+            (" b = B{2}\n A{1}.n\n", 2, "B.close"),
+            (" x = A{1}.n\n b = B{2}\n x\n", 6, "A.close"),
+            (" b = B{A{1}.n}\n b.n\n", 2, "B.close"),
+        ):
+            source = CLEANUP_ORDER + body
+            origins.append(check(source, (5, 1, cleanup_msg, 6, col, f"implicit cleanup calling '{method}' requires io"), flags=flags))
+            check(source.replace("probe() uint:", "probe() uint uses io:"), flags=flags)
         origins += [
             check(vec_source, (2, 1, vec_msg, 3, 23, literal), flags=flags),
             check(vec_source.replace("[5]\nempty", "v.with_cap<uint>(1)\nempty"),
@@ -163,6 +193,8 @@ def check_effect_fix_payload(stage0, selfhost, folder):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("Run this test with Python assertions enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")

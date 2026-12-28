@@ -7,6 +7,7 @@ use crate::span::EffectOrigin;
 use std::cell::Cell;
 use std::collections::VecDeque;
 
+mod cleanup;
 mod helpers;
 use helpers::{VEC_LITERAL_ALLOC, is_vec_literal_alloc, strip_mono};
 
@@ -155,25 +156,7 @@ impl Checker<'_> {
         for &r in &body.2 { if let Some(hit) = scan.expr(r, false) { return Some(hit); } }
         if let Some(hit) = scan.stmts(&body.4, false) { return Some(hit); }
         for &e in &body.3 { if let Some(hit) = scan.expr(e, false) { return Some(hit); } }
-        if scan.plain { return None; }
-        let (sig, drops) = (&self.fns[fi], &self.drops.implicit);
-        let mut field: Option<(u32, Span, String)> = None;
-        drops.owners.iter().enumerate().find_map(|(i, o)| {
-            if o.caller != sig.id { return None; }
-            let (mut span, reason) = scan.cleanup(o.method?, o.trusted, o.span, "implicit cleanup")?;
-            if let Some((rank, site)) = o.field_origin(arena, bit == Effects::MEM) {
-                // A reference can disarm the field before the first live replacement.
-                if field.as_ref().is_none_or(|hit| rank < hit.0) { field = Some((rank, site, reason)); }
-                return None;
-            }
-            if span == sig.span
-                && let Some(pi) = (0..sig.params.len()).find(|&pi| drops.by_site.get(&implicit::Binding::Param(sig.id, pi)) == Some(&i))
-                && let Some(p) = self.modules[from_mod].decls.iter().find_map(|d| match d {
-                    Decl::Fn(fd) if fd.span == sig.span => fd.params.get(pi),
-                    _ => None,
-                }) { span = p.span; }
-            Some((span, reason))
-        }).or_else(|| field.map(|(_, site, reason)| (site, reason)))
+        scan.implicit_cleanup(fi)
     }
 
     fn std_ptr_field_needs_mem(&self, from_mod: usize, sid: StructId, fty: TyId) -> bool {
@@ -187,15 +170,24 @@ impl Checker<'_> {
 
 impl BlameScan<'_, '_> {
     fn cleanup(&self, cf: FnId, in_trust: bool, span: Span, kind: &str) -> Option<(Span, String)> {
-        if in_trust && self.bit == Effects::MEM { return None; }
-        if self.ck.fns[cf.0 as usize].effective_effects().0 & self.bit.0 == 0 { return None; }
-        // A structural helper is shared across owners. Its span is just the first use.
-        let reason = if let Some(&ty) = self.ck.drops.helpers.get(&cf) {
-            format!("{kind} of '{}' requires {}", self.ck.types.display(ty), self.eff_name)
-        } else {
-            format!("{kind} calling '{}' requires {}", self.ck.fmt_callee_name(self.from_mod, cf), self.eff_name)
-        };
-        Some((span, reason))
+        self.cleanup_requires(cf, in_trust).then(|| (span, self.cleanup_reason(cf, kind)))
+    }
+
+    fn cleanup_requires(&self, cf: FnId, in_trust: bool) -> bool {
+        !(in_trust && self.bit == Effects::MEM) && self.ck.fns[cf.0 as usize].effective_effects().0 & self.bit.0 != 0
+    }
+
+    fn cleanup_label(&self, cf: FnId) -> (bool, String) {
+        match self.ck.drops.helpers.get(&cf) {
+            Some(&ty) => (true, self.ck.types.display(ty)),
+            None => (false, self.ck.fmt_callee_name(self.from_mod, cf)),
+        }
+    }
+
+    fn cleanup_reason(&self, cf: FnId, kind: &str) -> String {
+        let (structural, label) = self.cleanup_label(cf);
+        let action = if structural { "of" } else { "calling" };
+        format!("{kind} {action} '{label}' requires {}", self.eff_name)
     }
 
     fn foreign_std_field(&self, mut target: ExprId) -> Option<(StructId, String, Span)> {

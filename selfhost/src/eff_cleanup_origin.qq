@@ -1,0 +1,48 @@
+/// Choose a written cleanup site independently of the cleanup planner's storage order.
+import ast.*;import safety_util.*;import tys.*
+
+struct _Choice: cf uint,loc SourceLoc
+
+pkg requires(sm *Sema,cf,bit uint,in_trust bool) bool:
+ cf < sm.fns.len&&!(in_trust&&bit==EFF_MEM)&&(fn_eff(sm.fns[cf]) & bit)!=0
+
+pkg label(sm *Sema,from_mod,cf,ty uint) str uses alloc mem:
+ if ty==NO: eff_blame_label.callee_label(sm,from_mod,cf) else: sm.fmt_ty(ty)
+
+_tie(sm *Sema,from_mod,cf,prev uint) bool uses alloc mem:
+ if cf==prev: return false
+ a=drop_plan.helper_ty(sm,cf);b=drop_plan.helper_ty(sm,prev)
+ if (a==NO)!=(b==NO): return a==NO
+ pool.str_lt(label(sm,from_mod,cf,a),label(sm,from_mod,prev,b))
+
+_precedes(sm *Sema,f FnInfo,cf uint,loc SourceLoc,best _Choice) bool uses alloc mem:
+ if best.cf==NO: return true
+ if loc.file!=best.loc.file: return loc.file==f.file
+ if loc.line!=best.loc.line: return loc.line < best.loc.line
+ if loc.col!=best.loc.col: return loc.col < best.loc.col
+ _tie(sm,f.module,cf,best.cf)
+
+_pick(sm *Sema,f FnInfo,bit uint,best *_Choice,cf uint,in_trust bool,loc SourceLoc) uses alloc mem:
+ if requires(sm,cf,bit,in_trust)&&_precedes(sm,f,cf,loc,*best): *best=_Choice{cf,loc}
+
+pkg first(sm *Sema,fi,bit uint,cutover bool) (uint,SourceLoc) uses alloc mem:
+ best=_Choice{cf=NO};f=sm.fns[fi]
+ ls=sm.drops.fn_loc_s[fi]
+ for lid..sm.drops.fn_loc_n[fi]:
+  ld=sm.drops.loc_drops[ls+lid]
+  if !requires(sm,ld.cfid,bit,ld.in_trust): continue
+  site=SourceLoc{ld.fi,ld.ln,ld.col}
+  if ld.is_param&&f.decl!=0:
+   fd=sm.ctx.fndecls[(f.decl as uint) - 1]
+   if lid < fd.par_n:
+    p=sm.ctx.params[fd.par_s+lid]
+    site=SourceLoc{fd.file,p.line,p.col}
+  if _precedes(sm,f,ld.cfid,site,best): best=_Choice{ld.cfid,site}
+ for ui..sm.drops.unp_drops.len:
+  ud=sm.drops.unp_drops[ui]
+  if ud.fid==fi: _pick(sm,f,bit,&best,ud.cfid,ud.in_trust,SourceLoc{ud.fi,ud.ln,ud.col})
+ for pi..sm.drops.pend_drops.len:
+  pd=sm.drops.pend_drops[pi]
+  if pd.fid==fi&&pd.ty!=NO:
+   _pick(sm,f,bit,&best,drop_plan.pending_effect_callee(sm,pd,cutover),pd.in_trust,SourceLoc{pd.fi,pd.ln,pd.col})
+ (best.cf,best.loc)
