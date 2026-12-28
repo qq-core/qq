@@ -1,0 +1,18 @@
+import std/net
+import std/str
+
+main() uses io net:
+ use socket=net.udp_bind("0.0.0.0",0)?
+ peer=net.udp_addr("127.0.0.1",str.parse_u64(arg(1))?)?
+ group=arg(2)
+ socket.join_multicast(net.udp_addr(group,41)?,"127.0.0.1")?
+ end=net.deadline_after(4000)?
+ assert(socket.send_to("joined",peer,end)?==6)
+ buf byte[3]=[11,22,33]
+ joined=socket.receive_from(buf[1..2],end)?
+ assert(joined.peer==peer&&joined.n==1&&joined.truncated&&buf==[11,'m',33])
+ socket.leave_multicast(net.udp_addr(group,42)?,"127.0.0.1")?
+ assert(socket.send_to("left",peer,end)?==4)
+ // The sender queues the unicast fence after sending the multicast packet.
+ fence=socket.receive_from(buf[1..2],end)?
+ assert(fence.peer==peer&&fence.n==1&&!fence.truncated&&buf==[11,'f',33])
