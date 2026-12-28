@@ -160,6 +160,17 @@ g(): _=disk.read_al("ok")
 f(v *list.Vec<uint>) uses alloc: v.append(1)
 g(v *list.Vec<uint>) uses alloc: v.psuh(1)
 """, must_contain=("'append' (see 'qq std vec')", "'psuh' (try 'push')"), selfhost_strict=True),
+    Case("std_hint_optional_pointer_member", "cap", "check", "err:E109", """import std/str
+write(slot *?str.Buf) uses alloc: slot.push("!")
+read(slot const *?str.Buf) uint: slot.len
+""", min_count=2,
+         must_contain=("has no method 'push' (borrow the payload with 'opt.as_ref(slot)' or 'opt.as_mut(slot)'",
+                       "has no field or method 'len' (borrow the payload with 'opt.as_ref(slot)' from 'std/opt')"),
+         selfhost_strict=True),
+    Case("std_hint_optional_pointer_member_freestanding", "cap", "check", "err:E109", """struct Entry: n uint
+read(slot const *?Entry) uint: slot.n
+""", check_flags=("--freestanding",), must_contain=("type 'const *?Entry' has no field or method 'n'",),
+         must_not_contain_re=r"std/opt|opt\.as_", selfhost_strict=True),
     Case("std_hint_selective", "cap", "check", "err:E108", """import std/fs: read_file
 import std/str: _ascii_case
 f(): _=1

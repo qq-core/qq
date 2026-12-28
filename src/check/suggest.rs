@@ -408,7 +408,15 @@ impl Checker<'_> {
         }
         let kind = if call { "method" } else { "field or method" };
         let mut msg = format!("type '{}' has no {kind} '{name}'", self.diagnostic_type(ty));
-        if call && name == "at" && matches!(self.types.get(ty), Ty::Slice { .. } | Ty::Bytes) {
+        if !self.freestanding && let Ty::Ptr { is_const, inner } = *self.types.get(ty)
+            && self.types.is_opt(inner)
+        {
+            msg.push_str(if is_const {
+                " (borrow the payload with 'opt.as_ref(slot)' from 'std/opt')"
+            } else {
+                " (borrow the payload with 'opt.as_ref(slot)' or 'opt.as_mut(slot)' from 'std/opt')"
+            });
+        } else if call && name == "at" && matches!(self.types.get(ty), Ty::Slice { .. } | Ty::Bytes) {
             msg.push_str(" (check 'i < xs.len' before borrowing '&xs[i]' or iterate with 'iter.refs(xs)')");
         } else if call && choice.needs_guide() {
             if ty == self.types.str_ && !matches!(name, "len" | "ptr") {

@@ -94,6 +94,7 @@ struct PatInfo: vid, b_s, b_n uint, is_const, is_str bool
 struct ClosureIntra: thunk, ci, kind, dst, dst_sz, src, src_sz, elem, own uint, arena bool, loc SourceLoc
 
 struct Sema:
+ freestanding bool
  ctx *Ctx; tys Vec<Ty>; ty_flags, non_copy Vec<byte>; vec_elem Vec<uint>; tcache map.StrMap; ucache map.U64Map
  tids Vec<uint>; strs Vec<str>; structs Vec<SInfo>; sfields Vec<SField>
  enums Vec<EInfo>; evars Vec<VInfo>; vfields Vec<VField>
@@ -141,7 +142,7 @@ sema_new(ctx *Ctx) Sema uses alloc mem:
 Sema.reset() uses alloc mem:
  for f in Sema.fields:
   if f.type.kind=="struct": f.ptr(self).clear()
- main_fn=NO; mono_depth=0; gfn_bloom=0; cur_inst_file=0; cur_inst_line=0; cur_inst_col=0; mono_limit_hit=false; library_mode=false; poly_mname1=""
+ main_fn=NO; mono_depth=0; gfn_bloom=0; cur_inst_file=0; cur_inst_line=0; cur_inst_col=0; mono_limit_hit=false; library_mode=false; freestanding=false; poly_mname1=""
  legacy_safety_runs=0; has_lowercase_type=false
  highest_type=0
  _seed_types(self)
