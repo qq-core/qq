@@ -283,6 +283,14 @@ def check_imports(binaries, sdk):
     )
     print(f"Selfhost imports and {len(clean)} compiler modules have {count} remaining diagnostics")
 
+    # Standalone MIR sources and tests need their own entry points.
+    mir_sources = sorted((source.parent / "mir2").rglob("*.qq"))
+    if not mir_sources:
+        raise AssertionError("standalone MIR sources are missing")
+    for path in mir_sources:
+        check_pair(binaries, path, sdk, {}, require_body=path.name.endswith("_test.qq"))
+    print(f"Standalone MIR cutover passed for {len(mir_sources)} sources")
+
 
 REUSE = '''import std/str
 f() bool uses alloc:
