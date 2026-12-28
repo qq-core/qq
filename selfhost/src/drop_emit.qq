@@ -67,41 +67,44 @@ _bind_views(sm *Sema, start, id uint) uses alloc mem:
 pkg materialize_views(sm *Sema) uses alloc mem:
  drop_post.materialize(sm)
  for i..sm.drops.pend_drops.len:
-  p = sm.drops.pend_drops[i]
-  if p.scope == 0: continue
-  if pending_cf(sm, p.eid) == NO: continue
-  site = (p.scope as uint) - 1
-  id = if p.store: sm.ctx.stmts[site].a else: site
-  start = sm.ctx.ids.len
-  _bind_views(sm, i, id)
-  yes = typed.boolean(sm,true)
+  p=sm.drops.pend_drops[i]
+  if p.scope==0: continue
+  if pending_cf(sm,p.eid)==NO: continue
+  site=(p.scope as uint) - 1
+  id=if p.store: sm.ctx.stmts[site].a else: site
+  start=sm.ctx.ids.len
+  _bind_views(sm,i,id)
+  yes=typed.boolean(sm,true)
   block=push_if(sm,IfData{cond=yes th_s=start th_n=sm.ctx.ids.len-start+1})
   if p.store:
-   inner = typed.stmt(sm, sm.ctx.stmts[site], sm.sinfo[site]); sm.ctx.ids.push(inner)
-   sm.ctx.stmts[site] = Stmt{kind=SK_IF a=block file=p.fi line=p.ln col=p.col}
+   outer=Stmt{kind=SK_IF a=block file=p.fi line=p.ln col=p.col}
+   inner=typed.stmt(sm,outer,sm.sinfo[site]);sm.ctx.stmts.swap(site,inner)
+   sm.ctx.ids.push(inner)
   else:
-   read = sm.add_typed_expr(sm.ctx.exprs[id], sm.einfo[id])
-   inner = typed.expr_stmt(sm,read)
-   sm.ctx.ids.push(inner); sm.ctx.exprs[id] = Expr{kind=EK_IF a=block file=p.fi line=p.ln col=p.col}
+   outer=Expr{kind=EK_IF a=block file=p.fi line=p.ln col=p.col}
+   read=sm.add_typed_expr(outer,sm.einfo[id]);sm.ctx.exprs.swap(id,read)
+   inner=typed.expr_stmt(sm,read)
+   sm.ctx.ids.push(inner)
    sm.einfo[id].rk=RK_NONE
  // A field is normally lowered as a place. A conditional transfer needs
  // a value expression so every backend applies its drop flag after the read.
  for i..sm.drops.flag_acts.len:
   site=sm.drops.flag_acts[i].expr
   if site==0: continue
-  id=(site as uint)-1; ex=sm.ctx.exprs[id]
+  id=(site as uint)-1;ex=sm.ctx.exprs[id]
   if ex.kind!=EK_FIELD: continue
-  info=sm.einfo[id]; inner=sm.add_typed_expr(ex,info)
-  sm.ctx.exprs[id]=Expr{kind=EK_CAST a=NO b=inner file=ex.file line=ex.line col=ex.col}
+  next=sm.ctx.exprs.len
+  outer=Expr{kind=EK_CAST a=NO b=next file=ex.file line=ex.line col=ex.col}
+  info=sm.einfo[id];inner=sm.add_typed_expr(outer,info);sm.ctx.exprs.swap(id,inner)
   sm.einfo[id]=ExprInfo{ty=info.ty iface_impl=NO}
  // View lowering can append comparisons. Keep them after the original sites.
- use sites = vec.new<uint>()
- start = sm.ctx.exprs.len
- _cmp_sites(sm, &sites, 0)
- view_coerce.lower_cmp_views(sm, &sites)
+ use sites=vec.new<uint>()
+ start=sm.ctx.exprs.len
+ _cmp_sites(sm,&sites,0)
+ view_coerce.lower_cmp_views(sm,&sites)
  _wrapper_stores(sm)
- _cmp_sites(sm, &sites, start)
- agg_eq.materialize(sm, &sites)
+ _cmp_sites(sm,&sites,start)
+ agg_eq.materialize(sm,&sites)
  // Reuse typed arithmetic and evaluate the destination once, including an indexed field.
  for sid..sm.ctx.stmts.len:
   st=&sm.ctx.stmts[sid]
