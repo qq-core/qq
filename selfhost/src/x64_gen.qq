@@ -358,7 +358,7 @@ _finish_epilog(g *XGen):
 _begin_frame(g *XGen) uint:
  g.a.push(RBP); g.a.mov_rr(RBP, RSP); for i..g.n_saved: g.a.push(g.saved_regs[i])
  p = g.a.pos(); nres = if g.is_win: 10 else: 7
- if !g.is_win && !g.is_raw && g.tmax >= linux_abi.STACK_STEP && g.tmax < 2 * linux_abi.STACK_STEP: nres = 14
+ if !g.is_win&&!g.is_raw&&g.tmax>=linux_abi.STACK_STEP&&g.tmax < 2 * linux_abi.STACK_STEP: nres=PROBE_MAX
  for _i..nres: g.a.nop()
  // Frame walking needs the original RBP even for large local offsets.
  if g.a.symbols||(g.release&&!g.is_win&&!g.is_raw): g.a.fn_raw_rbp=true
@@ -371,9 +371,9 @@ _patch_frame(g *XGen, p uint):
  if sub == 0 { g.a.nop_pad_at(p, nres); return }
  if g.is_win && sub >= 4096 { g.need_chkstk = true; g.a.code[p] = 0xb8; g.a.put32_at(p + 1, sub); g.a.code[p + 5] = 0xe8; g.a.add_fix(FX_CHKSTK, p + 6, 0) }
  elif !g.is_win && !g.is_raw && sub >= linux_abi.STACK_STEP:
-  // A one-page probe and SUB fit in 14 bytes. Late temporaries can grow
-  // the final frame past the reservation, in which case use a local stub.
-  if nres == 14 && sub < 2 * linux_abi.STACK_STEP:
+  // Late temporaries can grow the frame beyond the inline probes. Use a local stub in that case.
+  if nres==PROBE_MAX&&sub < 2 * linux_abi.STACK_STEP:
+   if sub==linux_abi.STACK_STEP: nres=14
    x64_icf.opt_fn(&g.a, nres)
    end = g.a.pos(); reserve_stack(&g.a, sub); assert(g.a.pos() == end + nres)
    for i..nres: g.a.code[p + i] = g.a.code[end + i]

@@ -49,16 +49,23 @@ lea_ro(a *Asm, dst, off uint) uses alloc:
 lea_glob(a *Asm, dst, off uint) uses alloc:
  p = a.lea_rip(dst); a.add_fix(FX_GLOB, p, off)
 
-// Probe downwards with RSP fixed until the entire adjustment is safe.
-// TEST reads each page even when the result flags are dead.
+// Each inline TEST takes seven bytes. Reserve room for two and the final SUB.
+pkg const PROBE_MAX=21
+
+_probe_at(a *Asm,n uint) uses alloc:
+ a.u8(0x84);a.u8(0x84);a.u8(0x24);a.u32(0 - n) // test byte ptr [rsp - n], al
+
+// Keep RSP fixed until every page has been read. A partial last step can cross a page boundary.
 pkg reserve_stack(a *Asm, n uint, probe bool = true) uses alloc:
- if probe && n >= linux_abi.STACK_STEP && n < 2 * linux_abi.STACK_STEP:
-  a.u8(0x84); a.u8(0x84); a.u8(0x24); a.u32(0 - linux_abi.STACK_STEP) // test byte ptr [rsp - 4096], al
- elif probe && n >= linux_abi.STACK_STEP:
-  a.mov_rr(RAX, RSP); a.mov_ri64(R11, n / linux_abi.STACK_STEP)
-  lp = a.pos(); a.sub_i(RAX, linux_abi.STACK_STEP as int)
-  a.u8(0x84); a.u8(0x00) // test byte ptr [rax], al
-  a.sub_i(R11, 1); a.jcc_pos(CC_NE, lp)
+ if probe&&n>=linux_abi.STACK_STEP:
+  if n < 2 * linux_abi.STACK_STEP:
+   _probe_at(a,linux_abi.STACK_STEP)
+  else:
+   a.mov_rr(RAX,RSP);a.mov_ri64(R11,n/linux_abi.STACK_STEP)
+   lp=a.pos();a.sub_i(RAX,linux_abi.STACK_STEP as int)
+   a.u8(0x84);a.u8(0x00) // test byte ptr [rax], al
+   a.sub_i(R11,1);a.jcc_pos(CC_NE,lp)
+  if n%linux_abi.STACK_STEP!=0: _probe_at(a,n)
  a.sub_i(RSP, n as int)
 
 prolog(a *Asm, nsave uint, r0, r1, r2, locals uint) uint uses alloc:

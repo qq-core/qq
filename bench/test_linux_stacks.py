@@ -99,7 +99,9 @@ _pause(tag str) uses io:
  ack byte[1]
  _ = io.read_stdin_bytes(ack[..]) !read { return }
 
-struct Pad: data byte[2088960]
+// On 4 KiB pages the worker stops a few hundred bytes into page three above the guard.
+// Only the probe for the final partial step of Edge reaches page one.
+struct Pad: data byte[2088320]
 struct Edge: data byte[5000]
 
 _probe_edge(seed uint) uint:
@@ -108,7 +110,7 @@ _probe_edge(seed uint) uint:
 
 _worker(seed uint) uses io:
  if seed == 0: print_u(Pad{}.data[seed] as uint)
- v = _probe_edge(0)
+ v=_probe_edge(seed)
  print_u(v)
  _pause("w")
 
@@ -214,7 +216,7 @@ def check_near_guard(cmd):
             if pages is None:
                 print("SKIP bottom-page presence check, pagemap unavailable")
             else:
-                assert pages[0] > 0, f"{cmd} did not touch the stack page next to the guard"
+                assert pages[0] == pages[1], f"{cmd} touched {pages[0]} of {pages[1]} pages next to the guard"
             child.stdin.write(b"1")
             wait_tag(child, b"j")
             after = list(mappings(proc))
@@ -349,8 +351,8 @@ def main():
                 symbols = ("probe_5000", "probe_4064", "probe_4080", "probe_8128")
                 for symbol in symbols:
                     check_probe_shape(probe, target, symbol)
-                near = build(qq, directory, target, "near", NEAR_GUARD_PROGRAM, "--release", "-g")
-                check_near_guard([*runner, near])
+            near = build(qq, directory, target, "near", NEAR_GUARD_PROGRAM, "--release", "-g")
+            check_near_guard([*runner, near])
             print("PASS", target, "guard, probes, join and low-stack signal delivery")
 
 
