@@ -1,5 +1,6 @@
 /// Nonblocking SQLite checkpoints for bounded Linux WAL fixtures.
 /// Files stay on the same local filesystem and retain their inodes throughout.
+import _header as hdr
 import _locks as lock
 import _wal as wal
 import _wal_index as ix
@@ -12,23 +13,20 @@ pkg struct Progress:
  busy bool
  frames,done int
 
-_valid(first str,size,length uint,trailing bool=false)!corrupt|unsupported:
- wal.page_size(first)?==size&&first[21..24]=="\x40\x20\x20"&&size-first[20]>=480 else corrupt
+_valid(first str,size,length uint,expected uint=0)!corrupt|unsupported:
+ hdr.page_size(first)?==size&&first[21..24]=="\x40\x20\x20"&&size-first[20]>=480 else corrupt
  first[18]==2&&first[19]==2 else unsupported
- count=bytes.read_u32_be(first,28)
- if count>0&&bytes.read_u32_be(first,24)==bytes.read_u32_be(first,92):
-  used=count*size
-  used==length||trailing&&used<length else corrupt
- else: length>=size&&length%size==0 else corrupt
+ count=hdr.page_count(first,size,length)?
+ expected==0||count==expected else corrupt
 
 _base(db *fs.File,with_wal bool=false) Progress!ix.Err uses io:
  first byte[100]
  db.pread_exact(first[..],0) !read: fail io !eof: fail corrupt
- size=wal.page_size(first)?
+ size=hdr.page_size(first)?
  if !with_wal&&first[18]==1&&first[19]==1: return Progress{frames=-1 done=-1}
  // The file can retain a physical tail after the header commits a shrink.
  // With no committed frames there is nothing to backfill.
- _valid(first,size,db.size()?,true)?
+ _valid(first,size,db.size()?)?
  Progress{}
 
 // Read exactly the pinned prefix. A writer may already have spilled uncommitted pages after it.
@@ -38,15 +36,6 @@ _prefix(log *fs.File,n uint) Vec<byte>!ix.Err uses io alloc:
  data=vec.zeros<byte>(n)
  log.pread_exact(data[..],0) !read: fail io !eof: fail corrupt
  data
-
-_check(db *fs.File,raw str,h wal.Snapshot,latest const []word)!ix.Err uses io:
- first byte[100]
- if latest[0]==0:
-  db.pread_exact(first[..],0) !read: fail io !eof: fail corrupt
-  _valid(first,h.size,latest.len*h.size)?
- else:
-  pos=56+((latest[0] as uint)-1)*(24+h.size)
-  _valid(raw[pos..pos+100],h.size,latest.len*h.size)?
 
 // Use the last occurrence across the entire committed generation. Earlier
 // versions overwritten after the oldest reader mark must stay in the WAL.
@@ -63,15 +52,30 @@ _finish(db *fs.File,h wal.Snapshot)!io uses io:
 
 // A short DONE write can leave a count between commit frames. Verify the
 // surviving pages that would be skipped before using the observed count.
-_prior(db *fs.File,raw str,info ix.Info,latest const []word)!ix.Err uses io alloc:
- size=info.h.size
+_prior(db *fs.File,raw str,size,done uint,latest const []word)!ix.Err uses io alloc:
  page=vec.zeros<byte>(size)
  for i,id in latest:
   frame=id as uint
-  if frame==0||frame>info.done: continue
+  if frame==0||frame>done: continue
   pos=56+(frame-1)*(size+24)
   db.pread_exact(page[..],i*size) !read: fail io !eof: fail corrupt
   page[..] as str==raw[pos..pos+size] else corrupt
+
+// Before copying, validate the target image. Once all frames are backfilled,
+// the main file itself must contain the complete logical database.
+_pages(db *fs.File,raw str,h wal.Snapshot,done uint=0) Vec<word>!ix.Err uses io alloc:
+ length=db.size()?
+ latest=h.latest(length,raw)?
+ if done<h.frames: length=h.pages*h.size
+ if latest[0]==0:
+  first byte[100]
+  db.pread_exact(first[..],0) !read: fail io !eof: fail corrupt
+  _valid(first,h.size,length,h.pages)?
+ else:
+  pos=56+((latest[0] as uint)-1)*(24+h.size)
+  _valid(raw[pos..pos+100],h.size,length,h.pages)?
+ if done>0: _prior(db,raw,h.size,done,latest[..])?
+ latest
 
 // Since the two index copies can both be stale, never retire a generation
 // with later valid commits. An active writer may have unpublished spill pages.
@@ -104,10 +108,7 @@ _empty(db,log *fs.File,matching_index bool=false)!ix.Err uses io alloc:
  // With two different index headers, require an intact WAL before resuming.
  h=if matching_index: wal.recover(raw)? else: wal.scan(raw)?
  if h.frames==0: return
- db.size()?==h.pages*h.size else corrupt
- latest=h.latest(db.size()?,raw)?
- _check(db,raw,h,latest[..])?
- _prior(db,raw,ix.Info{h done=h.frames},latest[..])?
+ _=_pages(db,raw,h,h.frames)?
  db.sync()?
 
 _apply(db,log,shm *fs.File,info ix.Info,end uint,writer bool)!ix.Err uses io alloc:
@@ -115,11 +116,8 @@ _apply(db,log,shm *fs.File,info ix.Info,end uint,writer bool)!ix.Err uses io all
  data=_published(log,shm,h,writer)?
  raw=data[..] as str
  bytes.read_u32_be(raw,36+(end-1)*(24+h.size))!=0 else corrupt
- latest=h.latest(db.size()?,raw)?
- _check(db,raw,h,latest[..])?
- if info.done>0: _prior(db,raw,info,latest[..])?
+ latest=_pages(db,raw,h,info.done)?
  if end==info.done:
-  db.size()?==h.pages*h.size else corrupt
   if writer: db.sync()?
   return
  ix.put(shm,ix.ATTEMPT,end)?
@@ -193,8 +191,7 @@ _replay(db,log *fs.File,n uint) Progress!ix.Err uses io alloc:
  raw=data[..] as str
  h=wal.recover(raw)?
  if h.frames==0: return _base(db,true)?
- latest=h.latest(db.size()?,raw)?
- _check(db,raw,h,latest[..])?
+ latest=_pages(db,raw,h)?
  log.sync()?
  _copy(db,raw,h,latest[..],0,h.frames)?
  _finish(db,h)?

@@ -145,6 +145,33 @@ def exercise(fixture, progress, check, update, connect, reject):
             reader_slot(fcntl.F_UNLCK)
         check(peer, 1)
 
+        # Model SQLITE_FCNTL_CHUNK_SIZE. Only page two is in the WAL, so the
+        # main header must account for the unused space after the last page.
+        os.ftruncate(source.fileno(), 65536)
+        image, wal, _ = files()
+        if image[28:32] != struct.pack(">I", 2) or wal[32:36] != struct.pack(">I", 2):
+            raise ValueError("expected a two-page database with only its last page logged")
+        if reject:
+            stale = bytes([image[92] ^ 1])
+            if os.pwrite(source.fileno(), stale, 92) != 1:
+                raise ValueError("could not invalidate the page count")
+            changed = files()
+            reject(path, "truncate")
+            if files() != changed or os.pwrite(source.fileno(), image[92:93], 92) != 1:
+                raise ValueError("checkpoint with a stale page count changed the files")
+        for mode, retry in (("restart", False), ("truncate", False), ("truncate", True)):
+            # The old WAL can survive a stop after the empty index is published.
+            if retry and os.pwrite(log.fileno(), wal, 0) != len(wal):
+                raise ValueError("could not restore the previous WAL")
+            result = progress(path, peer, mode)
+            main, kept, _ = files()
+            if main != image or kept != (wal if mode == "restart" else b""):
+                raise ValueError(f"{mode} changed the allocated image or left unexpected WAL bytes")
+            events.append((mode, result, main, len(kept)))
+            check(peer, 1)
+        writer.execute(update)
+        check(peer, 2)
+
     with fixture() as (path, writer, reader, peer, source, log, index):
         writer.execute("PRAGMA synchronous=OFF")
         for _ in range(255):

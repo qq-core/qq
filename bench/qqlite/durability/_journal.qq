@@ -1,4 +1,5 @@
 /// SQLite rollback journal records for a single, existing rollback-mode database.
+import _header as hdr
 import std/bytes
 import std/fs
 import std/str
@@ -9,22 +10,11 @@ type Err=io|busy|corrupt|unsupported
 const _MAGIC="\xd9\xd5\x05\xf9\x20\xa1\x63\xd7"
 const _LIMIT=1<<30
 
-_power(n,minimum uint) bool: minimum<=n&&n<=65536&&(n&(n-1))==0
-
-// The header may describe a committed shrink whose final file truncation was interrupted.
-// Only an absent or stale count lets the physical file length determine the page count.
 pkg layout(header str,length uint) (uint,uint)!Err:
- header.len>=100&&header[..16]=="SQLite format 3\x00"&&header[21..24]=="\x40\x20\x20" else corrupt
- size=bytes.read_u16_be(header,16)
- if size==1: size=65536
- _power(size,512)&&length>=size&&size-header[20]>=480 else corrupt
+ size=hdr.page_size(header)?
+ header[21..24]=="\x40\x20\x20"&&length>=size&&size-header[20]>=480 else corrupt
  header[18]==1&&header[19]==1&&length<=_LIMIT else unsupported
- n=bytes.read_u32_be(header,28)
- if n!=0&&bytes.read_u32_be(header,24)==bytes.read_u32_be(header,92):
-  n<=length/size else corrupt
-  return (size,n*size)
- length%size==0 else corrupt
- (size,length)
+ (size,hdr.page_count(header,size,length)?*size)
 
 // SQLite samples one byte every 200 bytes from the end of the page.
 _checksum(page str,seed uint) uint:
@@ -37,7 +27,7 @@ _checksum(page str,seed uint) uint:
 // Cover every page in the first sector before writing page one.
 pkg encode(prefix str,physical,seed,sector uint) Buf!Err uses alloc:
  size,logical=layout(prefix,physical)?
- _power(sector,32)&&seed<=0xffff_ffff else corrupt
+ hdr.size_ok(sector,32)&&seed<=0xffff_ffff else corrupt
  prefix.len>=size&&prefix.len<=logical&&prefix.len%size==0 else corrupt
  prefix.len>=sector||prefix.len==logical else corrupt
  count=prefix.len/size
@@ -141,7 +131,7 @@ pkg restore(db,log *fs.File,length uint) uint!Err uses alloc io:
  count=bytes.read_u32_be(h[..],16)
  sector=bytes.read_u32_be(h[..],20)
  size=bytes.read_u32_be(h[..],24)
- _power(sector,32)&&_power(size,512) else corrupt
+ hdr.size_ok(sector,32)&&hdr.size_ok(size) else corrupt
  count<=_LIMIT/size else unsupported
  existing=db.size()?
  existing<=_LIMIT else unsupported

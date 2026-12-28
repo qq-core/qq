@@ -1,5 +1,6 @@
 /// SQLite's little-endian WAL index on Linux. Only the two header copies
 /// and the checkpoint counters are needed when walking the WAL directly.
+import _header as hdr
 import _locks as lock
 import _wal as wal
 import std/bytes
@@ -45,7 +46,7 @@ _decode(raw str) Info!Err:
  frames=bytes.read_u32_le(raw,16)
  pages=bytes.read_u32_le(raw,20)
  if frames>0:
-  512<=size<=65536&&(size&(size-1))==0&&pages>0 else corrupt
+  hdr.size_ok(size)&&pages>0 else corrupt
   frames<=((1<<30)-32)/(size+24) else toolarge
  done=bytes.read_u32_le(raw,DONE)
  tried=bytes.read_u32_le(raw,ATTEMPT)

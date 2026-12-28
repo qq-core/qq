@@ -1,0 +1,21 @@
+/// SQLite database headers shared by the rollback and WAL probes.
+import std/bytes
+
+pkg size_ok(n uint,minimum uint=512) bool: minimum<=n&&n<=65536&&(n&(n-1))==0
+
+pkg page_size(first str) uint!corrupt:
+ first.len>=100&&first[..16]=="SQLite format 3\x00" else corrupt
+ size=bytes.read_u16_be(first,16)
+ if size==1: size=65536
+ size_ok(size) else corrupt
+ size
+
+// Chunk allocation and interrupted truncation can leave a physical tail.
+// Only a current, nonzero header count can exclude it from the logical image.
+pkg page_count(first str,size,length uint) uint!corrupt:
+ n=bytes.read_u32_be(first,28)
+ if n>0&&bytes.read_u32_be(first,24)==bytes.read_u32_be(first,92):
+  n<=length/size else corrupt
+  return n
+ length>=size&&length%size==0 else corrupt
+ length/size

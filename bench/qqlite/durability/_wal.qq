@@ -1,5 +1,6 @@
 /// SQLite WAL headers, frame checksums and snapshots of a stable WAL image.
 /// https://sqlite.org/fileformat.html#wal_file_format
+import _header as hdr
 import std/bytes
 import std/str
 import std/vec
@@ -12,8 +13,6 @@ const _VERSION=3007000
 pkg struct Snapshot:
  size,seq,salt1,salt2,s1,s2,frames,pages uint
  big bool
-
-_size_ok(n uint) bool: 512<=n<=65536&&(n&(n-1))==0
 
 // All disk fields use big-endian order. Only the checksum inputs can change order.
 Snapshot._roll(data str):
@@ -42,7 +41,7 @@ Snapshot._write(dst bytes,off uint):
 
 /// Initialize a WAL generation. The caller chooses fresh salts and persists this header first.
 pkg start(dst bytes,size,seq,salt1,salt2 uint,big bool=false) Snapshot!corrupt:
- dst.len>=32&&_size_ok(size)&&seq<=_MAX&&salt1<=_MAX&&salt2<=_MAX else corrupt
+ dst.len>=32&&hdr.size_ok(size)&&seq<=_MAX&&salt1<=_MAX&&salt2<=_MAX else corrupt
  bytes.write_u32_be(dst,0,_MAGIC+(big as uint))
  bytes.write_u32_be(dst,4,_VERSION)
  bytes.write_u32_be(dst,8,size)
@@ -56,7 +55,7 @@ pkg start(dst bytes,size,seq,salt1,salt2 uint,big bool=false) Snapshot!corrupt:
 
 /// Write the 24-byte frame header and advance the checksum. Only the last frame carries a nonzero page count.
 pkg Snapshot.encode(dst bytes,pg,count uint,data str)!corrupt:
- dst.len>=24&&_size_ok(size)&&data.len==size&&frames<_MAX else corrupt
+ dst.len>=24&&hdr.size_ok(size)&&data.len==size&&frames<_MAX else corrupt
  0<pg<_MAX&&count<_MAX else corrupt
  bytes.write_u32_be(dst,0,pg)
  bytes.write_u32_be(dst,4,count)
@@ -72,7 +71,7 @@ pkg scan(raw str,limit uint=_MAX) Snapshot!corrupt|unsupported:
  raw.len>=32 else corrupt
  magic=bytes.read_u32_be(raw,0)
  size=bytes.read_u32_be(raw,8)
- (magic&0xffff_fffe)==_MAGIC&&_size_ok(size) else corrupt
+ (magic&0xffff_fffe)==_MAGIC&&hdr.size_ok(size) else corrupt
  h=Snapshot{=size big=magic!=_MAGIC seq=bytes.read_u32_be(raw,12)
   salt1=bytes.read_u32_be(raw,16) salt2=bytes.read_u32_be(raw,20)}
  h._roll(raw[..24])
@@ -97,7 +96,7 @@ pkg scan(raw str,limit uint=_MAX) Snapshot!corrupt|unsupported:
 
 /// A shrink discards earlier pages even if a later transaction grows to the same size.
 pkg Snapshot.latest(base_len uint,raw str) Vec<word>!corrupt|toolarge uses alloc:
- _size_ok(size)&&raw.len>=32&&0<frames<=(raw.len-32)/(24+size) else corrupt
+ hdr.size_ok(size)&&raw.len>=32&&0<frames<=(raw.len-32)/(24+size) else corrupt
  n=pages
  n<=(1<<30)/size else toolarge
  n>0&&n<=base_len/size+frames else corrupt
@@ -116,13 +115,6 @@ pkg Snapshot.latest(base_len uint,raw str) Vec<word>!corrupt|toolarge uses alloc
  for j in floor..n: latest[j]!=0 else corrupt
  latest
 
-pkg page_size(first str) uint!corrupt:
- first.len>=100&&first[..16]=="SQLite format 3\x00" else corrupt
- size=bytes.read_u16_be(first,16)
- if size==1: size=65536
- _size_ok(size) else corrupt
- size
-
 // An incomplete or invalid header yields no commits when rebuilding an index.
 // With data beyond the header, a valid newer WAL format still returns unsupported.
 pkg recover(raw str,limit uint=_MAX) Snapshot!unsupported:
@@ -130,12 +122,9 @@ pkg recover(raw str,limit uint=_MAX) Snapshot!unsupported:
  scan(raw,limit) catch {corrupt: return Snapshot{}}?
 
 _base(base str) Buf!corrupt|toolarge uses alloc:
- size=page_size(base)?
+ size=hdr.page_size(base)?
  base.len<=1<<30 else toolarge
- n=bytes.read_u32_be(base,28)
- // The committed count can exclude a physical tail after an interrupted shrink.
- if n>0&&bytes.read_u32_be(base,24)==bytes.read_u32_be(base,92): n<=base.len/size else corrupt
- else: base.len%size==0 else corrupt
+ _=hdr.page_count(base,size,base.len)?
  str.buf_from(base)
 
 /// Replay a pinned base file and its matching WAL through the last commit at or before limit.
@@ -152,5 +141,5 @@ pkg replay(base,raw str,limit uint=_MAX) Buf!Err uses alloc:
   else:
    off=32+(frame-1)*(24+size)+24
    out.push(raw[off..off+size])
- page_size(out.as_str())?==size else corrupt
+ hdr.page_size(out.as_str())?==size else corrupt
  out
