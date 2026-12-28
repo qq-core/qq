@@ -29,7 +29,7 @@ pkg emit(g *RGen,scrut,a_s,a_n,rslot,rty uint) uses alloc mem:
    for bi..bp.b_n:
     lid=g.sm.pbinds[bp.b_s+bi].var_id
     if lid!=NO: push_imp(g,lid,true)
-  if tagged: emit_match_drops(g,a_s+i,sslot,sty,ar.p_n)
+  emit_match_drops(g,a_s+i,sslot,sty,ar.p_n)
   if g.a.rv64: rv64_stmt.emit_block_val(g,ar.b_s,ar.b_n,rslot,rty,mb)
   else: rv32_stmt.emit_block_val(g,ar.b_s,ar.b_n,rslot,rty,mb)
   if i+1 < a_n||(rslot==VAL_A0&&miss!=NO): ends.push(g.a.j_fwd())
