@@ -126,7 +126,12 @@ can_inline_fn_at(g *XGen, fid uint, is_m, allow_if, in_loop bool) bool uses mem:
    nl++
  if nl != f.nlocals: return false
  lsid = sm.ctx.ids[f.body_s + f.body_n - 1]; be = _unwrap_body_expr(sm, lsid)
- if be != NO: return _is_pure_leaf(sm, be, 0, lim, &nodes, allow_if)
+ if be!=NO:
+  remaining=lim-nodes
+  if _is_pure_leaf(sm,be,0,lim,&nodes,allow_if): return true
+  if !x64_cmov.packed_slice_tail_fits(g,be,remaining): return false
+  tail_nodes=0
+  return _is_pure_leaf(sm,be,0,96,&tail_nodes,allow_if)
  if !allow_if || !is_scalar(sm, f.ret): return false
  iid = _unwrap_tail_if(sm, lsid); iid != NO && _is_pure_if_id(sm, iid, f.ret, lim, &nodes)
 _bind_inl_self(g *XGen,ex Expr,ci ExprInfo,body_cf bool,new_self,new_sreg,ug *uint) uses alloc mem:

@@ -106,7 +106,35 @@ main() uses io:
         assert result.returncode and not result.stdout and reason in result.stderr, result
 
 
+
+def inline_packed_slice(qq, folder, objdump):
+    source = folder / "inline_pack.qq"
+    exe = folder / "inline_pack"
+    source.write_text(f"""
+read_word(s const []byte, i uint) uint:
+ if i>s.len: return 7
+ {pack("s", "i+{}", 8)}
+gather(s str, i,n uint) uint:
+ v=0
+ for k..n: v=v^read_word(s,i+k)
+ v
+main() uses io:
+ print_u(gather(arg(2),arg(3).len,2))
+""", encoding="utf-8")
+    run([qq, "build", "-t", "x86_64-linux", "--release", "--profile", "--verify-output", "-o", exe, source])
+    a = int.from_bytes(PAYLOAD[:8].encode(), "little")
+    b = int.from_bytes(PAYLOAD[1:9].encode(), "little")
+    result = run([exe, "packed", PAYLOAD, ""])
+    assert (result.stdout, result.stderr) == (f"{a ^ b}\n".encode(), b""), result
+    trap(exe, "packed", PAYLOAD, " " * (len(PAYLOAD) - 8), len(PAYLOAD))
+    if objdump is not None:
+        assembly = run([objdump, "-d", "--disassemble=gather", exe]).stdout
+        assert b"<gather>:" in assembly, "Missing gather symbol"
+        assert not re.search(rb"\bcallq?\b[^\n]*<read_word>", assembly), "Packed slice reader was not inlined"
+
+
 def check(qq, folder, objdump):
+    inline_packed_slice(qq, folder, objdump)
     guarded(qq, folder)
     source = folder / "pack.qq"
     source.write_text(SOURCE, encoding="utf-8")
@@ -143,6 +171,8 @@ def check(qq, folder, objdump):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("Run this test with Python assertions enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--objdump", default="objdump")
