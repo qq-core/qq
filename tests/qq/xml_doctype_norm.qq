@@ -94,3 +94,28 @@ test "XML normalize_text and unescape_attr implement XML 1.0 sections 2.11 and 3
  nt = xml.normalize_text(t1.raw)?
  assert(nt.as_str() == "p\nq\nr\r")
  assert(sc.next()?.kind == xml.TokKind.end && sc.next()?.kind == xml.TokKind.eof)
+
+test "XML attribute escaping preserves CDATA whitespace through the scanner":
+ raw="\tAlphaBetaGamma\r\né<&>\"'\rfoo\nbar\t?@0"
+ escaped="&#9;AlphaBetaGamma&#13;&#10;é&lt;&amp;&gt;&quot;&apos;&#13;foo&#10;bar&#9;?@0"
+ text=xml.escape(raw)
+ assert(text.as_str()=="\tAlphaBetaGamma\r\né&lt;&amp;&gt;&quot;&apos;\rfoo\nbar\t?@0")
+ value=xml.escape_attr(raw)
+ assert(value.as_str()==escaped)
+ for quote in ["\"","'"]:
+  doc=str.buf_from("<r v=")
+  doc.push(quote)
+  xml.escape_attr_into(raw,&doc)
+  doc.push(quote)
+  doc.push("/>")
+  sc=xml.scanner(doc.as_str())
+  t=sc.next()?
+  assert(t.kind==xml.TokKind.empty)
+  it=t.attr_iter()
+  attr=it.next()? else {assert(false);return}
+  assert(attr.name=="v"&&attr.val==escaped)
+  decoded=xml.unescape_attr(attr.val)?
+  assert(decoded.as_str()==raw)
+  assert(it.next()? ==none&&sc.next()?.kind==xml.TokKind.eof)
+ repaired=xml.escape_attr("\x00\t\xef\xbf\xbe\xff")
+ assert(repaired.as_str()=="�&#9;��")

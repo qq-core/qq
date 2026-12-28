@@ -305,16 +305,24 @@ normalize_text_into(s str,out *Buf)!bad_xml uses alloc: _decode_into(s,out,true,
 /// Normalizes XML 1.0 line endings and decodes entities into a fresh `Buf`.
 normalize_text(s str) Buf!bad_xml uses alloc {out=str.buf_with_cap(s.len);normalize_text_into(s,&out)?;out}
 
-/// Applies XML 1.0 §2.11 and §3.3.3 attribute-value normalization (`\r\n`, `\r`, `\n`, `\t` -> `' '`)
+/// Applies XML 1.0 §2.11 and §3.3.3 CDATA attribute-value normalization (`\r\n`, `\r`, `\n`, `\t` -> `' '`)
 /// while preserving decoded character references such as `&#10;`, `&#13;`, and `&#9;`.
 unescape_attr_into(s str,out *Buf)!bad_xml uses alloc: _decode_into(s,out,true,true)?
 
-/// Applies XML 1.0 §2.11 and §3.3.3 attribute-value normalization into a fresh `Buf`.
+/// Applies XML 1.0 §2.11 and §3.3.3 CDATA attribute-value normalization into a fresh `Buf`.
 unescape_attr(s str) Buf!bad_xml uses alloc {out=str.buf_with_cap(s.len);unescape_attr_into(s,&out)?;out}
 
-/// Escapes `&`, `<`, `>`, `"`, and `'` for safe XML 1.0 text and attribute serialization.
+/// Appends XML 1.0 text with `&`, `<`, `>`, `"`, and `'` escaped.
 /// Replaces illegal XML 1.0 characters (NUL, C0 controls, U+FFFE, U+FFFF, invalid UTF-8) with U+FFFD.
-escape_into(s str,out *Buf) uses alloc:
+/// Leaves tabs and line endings literal. Use `escape_attr_into` to preserve them when parsing an attribute.
+escape_into(s str,out *Buf) uses alloc: _escape_into(s,out,false)
+
+/// Appends an escaped XML 1.0 attribute value without surrounding quotes.
+/// Preserves tabs and line endings through CDATA attribute normalization.
+/// Replaces illegal XML 1.0 characters with U+FFFD, as in `escape_into`.
+escape_attr_into(s str,out *Buf) uses alloc: _escape_into(s,out,true)
+
+_escape_into(s str,out *Buf,attr bool) uses alloc:
  run=0;i=0;n=s.len
  while i < n:
   if n-i>=8&&0x40<=s[i]<0x80:
@@ -322,13 +330,19 @@ escape_into(s str,out *Buf) uses alloc:
    if i==n: break
   c=s[i]
   if c < 0x80:
+   // Only C0 controls and XML markup bytes enter the replacement cases.
+   low_escapes=0xffff_ffff|((1 as uint)<<'"')|((1 as uint)<<'&')|((1 as uint)<<'\'')|((1 as uint)<<'<')|((1 as uint)<<'>')
+   if c>=0x40||(low_escapes>>c)&1==0 {i++;continue}
    rep=match c:
     '&': "&amp;"
     '<': "&lt;"
     '>': "&gt;"
     '"': "&quot;"
     '\'': "&apos;"
-    _: if !xn.is_xml_ascii(c): "\xef\xbf\xbd" else: ""
+    '\t': if attr: "&#9;" else: ""
+    '\n': if attr: "&#10;" else: ""
+    '\r': if attr: "&#13;" else: ""
+    _: "\xef\xbf\xbd"
    if rep.len > 0 {if i > run {out.push(s[run..i])};out.push(rep);run=i+1}
    i++
   else:
@@ -342,10 +356,16 @@ escape_into(s str,out *Buf) uses alloc:
    i=nxt
  if run < n: out.push(s[run..])
 
-/// Escapes XML special characters into a newly allocated `Buf`.
+/// Escapes XML special characters into a fresh `Buf`. Leaves tabs and line endings literal.
 escape(s str) Buf uses alloc:
  out=str.buf_with_cap(s.len)
  escape_into(s,&out)
+ out
+
+/// Escapes an XML attribute value into a fresh `Buf`, preserving tabs and line endings when parsed as CDATA.
+escape_attr(s str) Buf uses alloc:
+ out=str.buf_with_cap(s.len)
+ escape_attr_into(s,&out)
  out
 
 test "xml streaming scanner, attributes, CDATA, comments, PI, and DOCTYPE skip":
