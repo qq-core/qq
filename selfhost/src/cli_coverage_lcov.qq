@@ -23,7 +23,9 @@ _decision(a,b const *Site) int:
  if a.function!=b.function: return str.cmp(a.function,b.function)
  str.cmp(a.kind,b.kind)
 
-_branches(out *Buf,rows const []Site,tested *Vec<uint>) uses alloc mem:
+struct DecisionLine: line uint,hit bool
+
+_branches(out *Buf,rows const []Site,tested *Vec<DecisionLine>) uses alloc mem:
  use edges=vec.new<uint>()
  reorder=false
  for i,s in rows:
@@ -42,16 +44,18 @@ _branches(out *Buf,rows const []Site,tested *Vec<uint>) uses alloc mem:
  while i<edges.len:
   start=i
   first=&rows[edges[i]]
-  seen=false
+  seen=false;separate=false
   while i<edges.len&&_decision(first,&rows[edges[i]])==0:
-   seen|=rows[edges[i]].hit
+   edge=&rows[edges[i]]
+   seen|=edge.hit
+   separate|=edge.decision_line!=0&&edge.decision_line!=edge.line
    i++
+  // A multiline match expression can have no other probe on the decision line.
+  if separate: tested.push(DecisionLine{_line(first) seen})
   for j in start..i:
    edge=&rows[edges[j]]
    taken=edge.hit
    if taken: hit++
-   // A taken fallback also evaluated its condition on the earlier line.
-   if taken&&edge.kind=="branch"&&edge.decision_line!=0: tested.push(edge.decision_line)
    out.push("BRDA:");out.push_u64(_line(first));out.push_byte(',')
    out.push_u64(block);out.push_byte(',');out.push_u64(j-start)
    out.push(if taken: ",1\n" elif seen: ",0\n" else: ",-\n")
@@ -70,13 +74,16 @@ _record(out *Buf,rows const []Site) uses alloc mem:
   out.push(if s.hit: "FNDA:1," else: "FNDA:0,");_name(out,s.function)
   if s.hit: hit++
  _count(out,"FNF:",found);_count(out,"FNH:",hit)
- use tested=vec.new<uint>()
+ use tested=vec.new<DecisionLine>()
  _branches(out,rows,&tested)
  i=0;j=0;found=0;hit=0
- while i<rows.len:
-  line=rows[i].line
-  while j<tested.len&&tested[j]<line: j++
-  covered=j<tested.len&&tested[j]==line
+ while i<rows.len||j<tested.len:
+  line=if i<rows.len: rows[i].line else: ast.NO
+  if j<tested.len&&tested[j].line<line: line=tested[j].line
+  covered=false
+  while j<tested.len&&tested[j].line==line:
+   covered|=tested[j].hit
+   j++
   while i<rows.len&&rows[i].line==line:
    covered|=rows[i].hit&&!rows[i].skips_line
    i++

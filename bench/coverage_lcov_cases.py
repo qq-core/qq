@@ -99,6 +99,20 @@ test "second": assert(run(false)==294)
 """
 
 
+VALUE_MATCH = """\
+amount(n int) int:
+ if n==0: return 0
+ value int=(
+  match n>0 {
+   true => 1
+   false => 0
+ })
+ value
+test "positive": assert(amount(5)==1)
+test "zero": assert(amount(0)==0)
+"""
+
+
 def check_lcov(check, root):
     info = root / 'lines.info'
     coverage = check(MULTILINE, '-k', 'skip', '--lcov', info)
@@ -133,3 +147,13 @@ def check_lcov(check, root):
     lines = info.read_text(encoding='utf-8').splitlines()
     assert 'BRF:14' in lines and 'BRH:14' in lines, lines
     assert all(f'DA:{n},1' in lines for n in (14, 17, 20)), lines
+
+    # The match token has no statement on its line. Include it even when
+    # neither arm ran, and keep its DA record between the binding and arms.
+    for selected, hit in (('positive', 1), ('zero', 0)):
+        check(VALUE_MATCH, '-k', selected, '--lcov', info)
+        lines = info.read_text(encoding='utf-8').splitlines()
+        assert [row for row in lines if row.startswith('DA:')] == [
+            'DA:1,1', 'DA:2,1', f'DA:3,{hit}', f'DA:4,{hit}', f'DA:5,{hit}', 'DA:6,0', f'DA:8,{hit}'
+        ], lines
+        assert 'LF:7' in lines and f'LH:{2 + hit * 4}' in lines, lines
