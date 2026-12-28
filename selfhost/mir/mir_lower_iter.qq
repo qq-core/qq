@@ -1,0 +1,42 @@
+/// Counted ranges and byte iterators share the test, step and exits.
+import ast.*;import tys.*;import mir_ir.*;import mir_lower_state.*
+
+pkg capture(sm const *Sema,w *Walk,st Stmt,si StmtInfo,view uint) uint uses alloc:
+ if view==ABSENT||w.m.code[view].ty!=TEXT||si.var_ty!=T_U8||w.owner.ty!=0: return ABSENT
+ a=sm.einfo[st.a]
+ if a.fallible||a.mem_ops!=0||mir_entry.scalar_type(sm,a.ty)!=TEXT: return ABSENT
+ if w.locals[w.base+si.var_id]!=ABSENT: return ABSENT
+ if st.flag:
+  if si.var2_id>=w.locals.len-w.base||si.var2_id==si.var_id||w.locals[w.base+si.var2_id]!=ABSENT: return ABSENT
+ // Reassigning the view or the exposed index cannot change the iteration.
+ w.locals.push(w.m.add(Inst{op=LENGTH ty=NUM x=view}))
+ iv=w.locals.len
+ w.locals.push(w.m.lit(0))
+ w.locals.push(view)
+ iv
+
+pkg bind(w *Walk,st Stmt,si StmtInfo,iv,id uint) uses alloc:
+ index=w.locals[iv]
+ if st.flag: w.locals[w.base+si.var2_id]=index
+ value=w.add_at(Inst{op=INDEX ty=NUM x=w.locals[iv+1] y=index},id,true)
+ w.locals[w.base+si.var_id]=value
+
+pkg branch(w *Walk,c *Cycle,iv,limit uint,inclusive bool) uint uses alloc:
+ taken=ABSENT
+ cond=w.m.add(Inst{op=(if inclusive: BO_LE else: BO_LT) as byte ty=BIT x=w.locals[iv] y=w.locals[limit]})
+ w.branch(cond,c.saved,&taken,&c.stop)
+ taken
+
+pkg advance(w *Walk,c *Cycle,iv,limit,head,body uint,inclusive bool) uses alloc:
+ // A filtered inclusive range can end at the maximum unsigned integer.
+ if inclusive:
+  taken=branch(w,c,iv,limit,false)
+  _=w.enter(c.saved,taken)
+ one=w.m.lit(1)
+ next=w.m.add(Inst{op=BO_ADD ty=NUM x=w.locals[iv] y=one})
+ w.locals[iv]=next
+ // Recheck the captured length on every path back to the byte read.
+ if body!=ABSENT&&w.here()!=body:
+  taken=branch(w,c,iv,limit,false)
+  w.resolve(taken,body)
+ else: _=w.jump(c.saved,head)

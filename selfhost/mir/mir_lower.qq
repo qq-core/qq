@@ -318,14 +318,16 @@ _select_owner(sm const *Sema,w *Walk,sid,id uint) bool uses alloc:
  no=w.jump(left[..],yes)
  join_edges(w,left[..],no)
 
-// Reserve a private slot for the range limit. It is evaluated exactly
-// once even when the body mutates a local mentioned in the upper bound.
-_loop(sm const *Sema,w *Walk,st Stmt,si StmtInfo) bool uses alloc:
- counted=st.kind==SK_FOR_RANGE
- top=w.locals.len
+// Keep the original limit and any captured view in private slots.
+_loop(sm const *Sema,w *Walk,id uint,st Stmt,si StmtInfo) bool uses alloc:
+ top=w.locals.len;counted=st.kind!=SK_WHILE;iter=st.kind==SK_FOR_ITER
  if st.f!=0||(if counted: si.var_id>=top-w.base else: st.flag): return false
  iv=if counted: w.base+si.var_id else: 0
- if counted:
+ if iter:
+  view=_expr(sm,w,st.a)
+  iv=mir_lower_iter.capture(sm,w,st,si,view)
+  if iv==ABSENT: return false
+ elif counted:
   lo,hi=_pair(sm,w,st.a,st.b)
   if lo==ABSENT||hi==ABSENT: return false
   w.locals[iv]=lo;w.locals.push(hi)
@@ -337,12 +339,13 @@ _loop(sm const *Sema,w *Walk,st Stmt,si StmtInfo) bool uses alloc:
  forever=!counted&&si.flag
  if !forever&&(counted||sm.ctx.exprs[st.a].kind!=EK_BOOL||!sm.ctx.exprs[st.a].flag):
   taken=ABSENT
-  if counted:
-   cond=_bin(w,if st.flag: BO_LE else: BO_LT,w.locals[iv],w.locals[top])
-   w.branch(cond,saved[..],&taken,&c.stop)
+  if counted: taken=mir_lower_iter.branch(w,&c,iv,top,!iter&&st.flag)
   elif !_condition(sm,w,saved[..],st.a,&taken,&c.stop): return false
   _=w.enter(c.saved,taken)
- if counted&&st.filter!=NO&&!_guard(sm,w,&c,st.filter,GK_CONT,NO): return false
+ body=if iter: w.here() else: ABSENT
+ if iter: mir_lower_iter.bind(w,st,si,iv,id)
+ filter=if iter: st.b else: st.filter
+ if counted&&filter!=NO&&!_guard(sm,w,&c,filter,GK_CONT,NO): return false
  s=if counted: st.c else: st.b
  n=if counted: st.d else: st.c
  if !_stmts(sm,w,&c,s,n,false): return false
@@ -353,21 +356,11 @@ _loop(sm const *Sema,w *Walk,st Stmt,si StmtInfo) bool uses alloc:
    _=w.enter(c.saved,c.skip)
   else: w.resolve(c.skip,head)
  if w.open():
-  if counted:
-   // An inclusive range must exit before incrementing the final value,
-   // even on a filtered iteration at the maximum unsigned integer.
-   if st.flag:
-    more=_bin(w,BO_LT,w.locals[iv],w.locals[top])
-    taken=ABSENT
-    w.branch(more,saved[..],&taken,&c.stop)
-    _=w.enter(c.saved,taken)
-   one=w.m.lit(1)
-   next=_bin(w,BO_ADD,w.locals[iv],one)
-   w.locals[iv]=next
-  _=w.jump(c.saved,head)
+  if counted: mir_lower_iter.advance(w,&c,iv,top,head,body,!iter&&st.flag)
+  else: _=w.jump(c.saved,head)
  if forever: return c.stop==ABSENT
  if !join_edges(w,c.saved,c.stop): return false
- if counted {w.locals.truncate(top);w.locals[iv]=ABSENT}
+ if counted {w.locals.truncate(top);w.locals[w.base+si.var_id]=ABSENT}
  true
 
 _set(w *Walk,slot,id uint,ty byte) bool:
@@ -428,8 +421,8 @@ _stmts(sm const *Sema,w *Walk,c *Cycle,s,n uint,tail bool) bool uses alloc:
   elif st.kind==SK_IF:
    d=sm.ctx.ifs[st.a]
    if !_if(sm,w,c,d,last): return false
-  elif st.kind in SK_WHILE,SK_FOR_RANGE:
-   if !_loop(sm,w,st,si): return false
+  elif st.kind in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
+   if !_loop(sm,w,id,st,si): return false
   else: return false
  true
 

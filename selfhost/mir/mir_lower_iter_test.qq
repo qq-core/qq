@@ -1,0 +1,32 @@
+import ast;import mir_ir.*;import mir_source;import mir_replay;import mir_opt;import mir_alloc;import mir_run
+
+test "a text iterator keeps its original view through filtered steps and exits":
+ src=r"walk(s,t str) uint:
+ z=0
+ for i,b in s if b!='?':
+  s=t
+  if b=='~': continue
+  if b=='!': break
+  z=z*257+(b as uint)+i
+ z+s.len
+"
+ fs=mir_source.parse(src) else {assert(false);return}
+ use m=mir_opt.optimize(&fs[0]) else {assert(false);return}
+ for body in [&fs[0],&m]:
+  for registers in [0,1,5]:
+   use p=mir_alloc.allocate(body,registers) else {assert(false);return}
+   for i,want in [0,3,97*257+98+3+1,1,97*257+98+1+1]:
+    result=mir_run.run(body,&p,[i,5],["","???","a?~b!c","!","ab","x"],128)
+    assert(result.status==DONE&&result.value==want)
+ checked=0
+ for op in m.code:
+  if op.op==INDEX:
+   assert(op.proof==GUARD)
+   checked++
+ assert(checked==1)
+ for i..m.code.len:
+  if m.code[i].op==ast.BO_LT:
+   m.code[i].op=ast.BO_LE
+   assert(mir_replay.verify(&m)==none)
+   return
+ assert(false)
