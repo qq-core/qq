@@ -163,9 +163,25 @@ check_generic_ref(fc *FnCtx, id uint, ex Expr, as_cal bool, ein uint=NO) uint us
 lam_fctx(sm *Sema, fid, mi, ss, sn uint, in_pr bool) FnCtx uses alloc mem:
  FnCtx{=sm fn_id=fid module=mi recv=NO sub_s=ss sub_n=sn scopes=vec.with_cap<ScopeVar>(8) inf_ret=T_VOID in_probe=in_pr ret_lid=NO edge_seen=map.u64_new()}
 
+// A literal can be checked before inference chooses its calling convention.
+pkg reuse_callback(sm *Sema,id,arity uint) ?uint uses alloc:
+ active=sm.lam_map.get(id) else return none
+ if sm.fns[active].par_n==arity: return active
+ alternate=sm.lam_alt.get(id) else return none
+ sm.lam_alt.set(id,active)
+ sm.lam_map.set(id,alternate)
+ alternate
+
 // Only a scoped closure has a hidden environment parameter.
 pkg register(fc *FnCtx, id uint, ex Expr, name str, ptys const []uint, er uint=NO, recv uint=NO, env uint=NO) uint uses alloc:
  sm = fc.sm; fid = sm.fns.len; ps = sm.fparams.len
+ body=ex.c
+ if recv==NO:
+  if active=sm.lam_map.get(id):
+   sm.lam_alt.set(id,active)
+   // The two entries need independent expression and statement metadata.
+   body=clone.clone_stmts(sm.ctx,ex.c,ex.d)
+   sm.sync_tables()
  if env!=NO: sm.fparams.push(FnParam{name="__env" ty=env})
  for i..ex.b: sm.fparams.push(FnParam{name=sm.ctx.lam_params[ex.a+i].name ty=ptys[i]})
  // Only supplied owned closures need invocation masks separate from the parent.
@@ -180,7 +196,7 @@ pkg register(fc *FnCtx, id uint, ex Expr, name str, ptys const []uint, er uint=N
    break
  sm.fns.push(FnInfo{module=fc.module file=ex.file line=ex.line col=ex.col recv=recv
   name=name par_s=ps par_n=sm.fparams.len-ps ret=if er==NO: T_VOID else: er
-  ret_inf=er==NO is_priv=true is_mono=fc.sub_n!=0 sub_s=ss sub_n=fc.sub_n body_s=ex.c body_n=ex.d ret_lid=NO})
+  ret_inf=er==NO is_priv=true is_mono=fc.sub_n!=0 sub_s=ss sub_n=fc.sub_n body_s=body body_n=ex.d ret_lid=NO})
  sm.lam_map.set(id, fid)
  if sm.cur_inst_line != 0: sm.set_inst(fid, 0, 0, 0)
  fid
@@ -249,7 +265,7 @@ check_lambda(fc *FnCtx, id uint, ex Expr, exp uint) uint uses alloc mem io:
    ps = sm.push_tids(&ptys); pn = ptys.len; ptys.close()
    return sm.mk_fnptr(ps, pn, rty)
  fid = NO
- if ex_f = sm.lam_map.get(id):
+ if ex_f=reuse_callback(sm,id,ex.b):
   fid=ex_f;refresh_inputs(fc,fid,ptys[..],er)
  else:
   nm = pool.join_u(&sm.ctx.sp, "__lam_", sm.fns.len)
@@ -258,7 +274,7 @@ check_lambda(fc *FnCtx, id uint, ex Expr, exp uint) uint uses alloc mem io:
   lctx = lam_fctx(sm, fid, fc.module, fc.sub_s, fc.sub_n, false); lctx.in_inf_ret_tail = er == NO
   lctx.note_fn_pointer_misses=is_fp_exp
   for i..ex.b { _=lctx.define(sm.ctx.lam_params[ex.a + i].name, ptys[i]) }
-  bt = check_block(&lctx, ex.c, ex.d, er)
+  bt=check_block(&lctx,sm.fns[fid].body_s,ex.d,er)
   if lctx.fn_pointer_misses.len>0:
    start=sm.fn_pointer_hints.sites.len
    for site in lctx.fn_pointer_misses: fn_pointer_hint.record(fc,site)

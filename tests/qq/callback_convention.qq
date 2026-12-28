@@ -1,0 +1,23 @@
+struct Callback:
+ run Fn(uint) uint
+
+call_branch(use_forward bool) uint:
+ callback=if use_forward: forward().run else: |value uint|value+1
+ callback(1)
+
+call_nested(use_forward bool) uint:
+ callback=if use_forward: forward().run else: |value uint|:
+  apply(|delta uint|value+delta)
+ callback(1)
+
+apply(callback Fn(uint) uint) uint: callback(2)
+
+forward(): Callback{run=|value|value+10}
+
+test "an inferred closure branch uses the selected calling convention":
+ assert(call_branch(false)==2)
+ assert(call_branch(true)==11)
+
+test "a nested closure captures the source parameter after inference":
+ assert(call_nested(false)==3)
+ assert(call_nested(true)==11)

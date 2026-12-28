@@ -188,7 +188,7 @@ check_closure_lambda(fc *FnCtx,id uint,ex Expr,ptys_in Vec<uint>,caps_in Vec<Cap
    ps=sm.push_tids(&ptys);pn=ptys.len;ptys.close()
    return if slot!=NO: slot else: sm.mk_closure(ps,pn,rty,ef)
  fid=NO
- if ex_f=sm.lam_map.get(id):
+ if ex_f=lambda.reuse_callback(sm,id,ex.b+1):
   fid=ex_f;lambda.refresh_inputs(fc,fid,ptys[..],er,1,cs,cn)
  else:
   nm=pool.join_u(&sm.ctx.sp,"__clos_",sm.fns.len)
@@ -199,7 +199,7 @@ check_closure_lambda(fc *FnCtx,id uint,ex Expr,ptys_in Vec<uint>,caps_in Vec<Cap
   lctx=lambda.lam_fctx(sm,fid,fc.module,fc.sub_s,fc.sub_n,false);lctx.in_inf_ret_tail=er==NO;lctx.cap_s=cs;lctx.cap_n=cn
   _=lctx.define("__env",env_pty)
   for i..ex.b {_=lctx.define(sm.ctx.lam_params[ex.a+i].name,ptys[i])}
-  bt=check_block(&lctx,ex.c,ex.d,er)
+  bt=check_block(&lctx,sm.fns[fid].body_s,ex.d,er)
   rty=if er!=NO: er elif lctx.has_inf: (if bt!=T_VOID&&bt!=T_ERR: sm.unify(lctx.inf_ret,bt) else: lctx.inf_ret) else: bt
   sm.fns[fid].ret=rty;sm.fns[fid].inf_eff=lctx.eff
  fc.record_caller(fid)

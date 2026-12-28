@@ -97,6 +97,7 @@ struct Sema:
  moved owned.Registry
  erased erased.Registry
  origins Vec<closure.Origin>; closure_tails Vec<closure.Arm>; fn_sources, fn_targets map.U64Map
+ lam_alt map.U64Map
  globals Vec<GlobInfo>; externs Vec<ExtInfo>; consts Vec<ConstInfo>
  const_arrs Vec<ConstArrInfo>; const_bytes Vec<byte>; const_arr_map map.StrMap
  imp_nodes Vec<ImpNode>; sel_head map.StrMap; glob_head Vec<uint>; has_imp, mod_has_enum Vec<byte>
