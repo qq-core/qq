@@ -1,0 +1,53 @@
+import std/context
+import std/io
+import std/net
+import std/par
+import std/str
+import std/time
+
+struct CancelRequest: root context.Context,control net.UdpSocket
+
+_cancel(req CancelRequest) uses io net sync panic:
+ token byte[1]
+ end=net.deadline_after(15_000) !_: trap()
+ packet=req.control.receive_from(token[..],end) !_: trap()
+ assert(packet.n==1&&!packet.truncated&&token[0]=='c')
+ req.root.cancel()
+
+_mark_wait(port,control uint) uses alloc io:
+ use marker=str.buf_new()
+ marker.push("wait ")
+ marker.push_u64(port)
+ marker.push(" ")
+ marker.push_u64(control)
+ io.println(marker.as_str())
+
+main() uses alloc io net sync panic:
+ use rx=net.udp_bind("127.0.0.1",0)?
+ receiver=rx.local_addr()?
+ scratch byte[4]=[1,2,3,4]
+ until=time.Instant{ns=net.deadline_after(30_000)?}
+ if arg(1)=="deadline":
+  use ctx=context.with_deadline(none,until)
+  _mark_wait(receiver.port,0)
+  packet=rx.receive_from_context(scratch[1..3],&ctx)?
+  assert(packet.peer.port!=0&&packet.n==2&&!packet.truncated&&scratch==[1,'o','k',4])
+  return
+
+ use root=context.with_cancel(none)
+ use child=context.with_deadline(&root,until)
+ control=net.udp_bind("127.0.0.1",0)?
+ control_port=control.local_addr()?.port
+ waiter=par.go_void(_cancel,CancelRequest{root=root.clone() =control})?
+ _mark_wait(receiver.port,control_port)
+ canceled=false
+ _=rx.receive_from_context(scratch[1..3],&child) !canceled {canceled=true;net.Datagram{}} !_: trap()
+ assert(canceled&&child.is_canceled()&&scratch==[1,2,3,4])
+ waiter.join()
+
+ // The canceled wait leaves the socket open for a different operation.
+ use tx=net.udp_bind("127.0.0.1",0)?
+ end=net.deadline_after(1000)?
+ assert(tx.send_to("ok",receiver,end)?==2)
+ packet=rx.receive_from(scratch[1..3],end)?
+ assert(packet.peer==tx.local_addr()?&&packet.n==2&&!packet.truncated&&scratch==[1,'o','k',4])
