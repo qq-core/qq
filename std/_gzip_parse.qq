@@ -40,7 +40,7 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
  used=0;extra_bits=0;pending=0;pending_d=0;collisions=0
  sparse_at=start+64
  // Complete the scan even when the last match skips over the refill point.
- while pos<n||scan_from<scan_end:
+ while pos<scan_end||scan_from<scan_end:
   // The 64 KiB ring spans the 32 KiB history and the next 32 KiB.
   stop=if pos+gm.WINDOW_SIZE<scan_end: pos+gm.WINDOW_SIZE else: scan_end
   if scan_from<stop: gm.prescan<H,u32[gm.SCAN_SIZE]>(s,scan_from,stop,base,table)
@@ -48,10 +48,11 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
   // Leave the next complete triple available for the final lazy lookup.
   parse_end=if stop<scan_end: stop-1 else: n
   head=table[..hs];prev=table[hs..hs+gm.SCAN_SIZE];tokens=table[hs+gm.SCAN_SIZE..]
-  while pos<parse_end:
+  match_end=parse_end;match_end min=scan_end
+  while pos<match_end:
    ml=pending;dist=pending_d;pending=0;pending_d=0
    absolute=base+pos
-   if ml==0&&n-pos>=3:
+   if ml==0:
     v=prev[absolute&(gm.SCAN_SIZE-1)] as uint;budget=if P.size>0: gm.MID_CHAIN else: gm.FAST_CHAIN
     // Each link points to an earlier input position. Zero is the empty link.
     oldest=if absolute>=gm.WINDOW_SIZE: absolute+1-gm.WINDOW_SIZE else: 1
@@ -128,6 +129,14 @@ pkg parse<H,P>(s str,start,base uint,table []u32,lf,df []uint) (uint,uint,uint):
       b=s[pos+j] as uint;tokens[used+1+j]=b as u32;lf[b]++
      pos+=count;used+=count
    used++
+ // The last two bytes cannot start a match. A preceding match or sparse
+ // literal run may have consumed them already.
+ while pos<n:
+  b=s[pos] as uint;tokens=table[hs+gm.SCAN_SIZE..]
+  tokens[used]=b as u32
+  lf[b]++
+  used++
+  pos++
  (used,extra_bits,collisions)
 
 test "a deferred match stays at its query position during a literal run":
@@ -315,3 +324,41 @@ test "gzip matches absorb literals within the block, window and length limits":
    assert(table[off+used - 1]==_saved_match(count+gain,start+2 - prefix.len))
    assert(lf[249]+lf[250]==used - 1&&lf[length_code(count+gain) & 511]==1)
    assert(bits==13+(length_code(count+gain)>>14)&&df[29]==1)
+
+_test_trailing_literals<P>():
+ for start in [0,3]:
+  for n..3:
+   s="ABCxy"[..start+n]
+   base=gm.SCAN_SIZE-2
+   use table=vec.zeros<u32>(SMALL_HEADS+gm.SCAN_SIZE+n)
+   lf uint[286];df uint[30]
+   used,extra,collisions=parse<u32[SMALL_HEADS],P>(s,start,base,table[..],lf[..],df[..])
+   assert(used==n&&extra==0&&collisions==0)
+   for i..n:
+    b=s[start+i] as uint
+    assert(table[SMALL_HEADS+gm.SCAN_SIZE+i]==b as u32&&lf[b]==1)
+   // Even without a new match query, these complete triples cross the old boundary.
+   if start==3&&n>0:
+    for p in 1..n+1:
+     h=gm.hash<u32[SMALL_HEADS]>(s,p)
+     assert(table[h]==(base+p+1) as u32)
+
+test "gzip writes incomplete triple tails while preserving complete history keys":
+ _test_trailing_literals<byte[0]>()
+ _test_trailing_literals<byte[1]>()
+
+_test_last_triple<P>():
+ for trailing..3:
+  s="ABCABCxy"[..6+trailing]
+  use table=vec.zeros<u32>(SMALL_HEADS+gm.SCAN_SIZE+s.len)
+  lf uint[286];df uint[30]
+  used,extra,collisions=parse<u32[SMALL_HEADS],P>(s,0,0,table[..],lf[..],df[..])
+  t=table[SMALL_HEADS+gm.SCAN_SIZE..]
+  assert(used==4+trailing&&extra==0&&collisions==0)
+  for i..3: assert(t[i]==s[i] as u32&&lf[s[i] as uint]==1)
+  assert(t[3]==(257|(2<<14)) as u32&&lf[257]==1&&df[2]==1)
+  for i..trailing: assert(t[4+i]==s[6+i] as u32&&lf[s[6+i] as uint]==1)
+
+test "gzip checks the last complete triple and emits remaining literals only once":
+ _test_last_triple<byte[0]>()
+ _test_last_triple<byte[1]>()

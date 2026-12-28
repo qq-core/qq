@@ -38,6 +38,8 @@ EXPECTED = Counter({
     ("std/_gzip_dynamic.qq", "gzip table growth follows collisions only before the final block"): 1,
     ("std/_gzip_dynamic.qq", "gzip level-one refill retains exact window-distance matches"): 1,
     ("std/_gzip_parse.qq", "gzip sparse probe keeps the exact window predecessor"): 1,
+    ("std/_gzip_parse.qq", "gzip writes incomplete triple tails while preserving complete history keys"): 1,
+    ("std/_gzip_parse.qq", "gzip checks the last complete triple and emits remaining literals only once"): 1,
     ("tests/qq/gzip_dynamic.qq", "dynamic Huffman level profiles pass the independent decoder"): 1,
     ("tests/qq/gzip_dynamic.qq", "one-shot gzip uses dynamic Huffman and retains a one-byte final block"): 1,
     ("tests/qq/gzip_dynamic.qq", "streaming gzip retains history at level 1"): 1,
