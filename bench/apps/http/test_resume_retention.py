@@ -1,0 +1,94 @@
+"""Check that ordinary resume preserves CSVs outside the accepted sample journal."""
+
+import gzip
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from load import HEADER
+import run
+
+
+def accepted_sample(cpus, load_cpus, tasks, connections, requests, pending):
+    hits = [requests]
+    size, excess = divmod(run.response_bytes(tasks, hits, requests), requests)
+    csv = HEADER + b"\n" + b"".join(
+        f"{i / 1000},0,{0.00005 if i < connections else 0},0.0001,0.0005,{size + (i < excess)},200\n"
+        .encode("ascii") for i in range(requests)
+    )
+    data = gzip.compress(csv, mtime=0)
+    pending.write_bytes(data)
+    return dict(**run.metrics(csv, connections, requests, size * requests + excess), hits=hits,
+                server_cpus=cpus, load_cpus=load_cpus, raw_sha256=sha256(data).hexdigest(),
+                client_usage=dict(wall_ns=12_100_000_000, user_us=10_000, system_us=1000),
+                vmhwm_kib=None, end_kib=None, peak_kib=None)
+
+
+class ResumeRetentionTest(unittest.TestCase):
+    def test_unrecorded_captures_survive_retries_and_are_excluded_from_the_seal(self):
+        with TemporaryDirectory() as temp:
+            work = Path(temp)
+            build, out, oha = (work / name for name in ("build", "out", "oha"))
+            build.mkdir()
+            oha.write_bytes(b"load client")
+            manifest = dict(arms={name: dict(binary_sha256=sha256(name.encode()).hexdigest())
+                                  for name in ("qq", "hyper")}, launcher_sha256="b" * 64)
+            (build / "build.json").write_text(json.dumps(manifest))
+            tool = dict(sha256=sha256(oha.read_bytes()).hexdigest())
+            hardware = dict(server_cpus=[0], load_cpus=[1])
+            argv = ["run.py", str(build), str(out), "--server-cpus", "0", "--load-cpus", "1",
+                    "--connections", "64", "--profile", "hot", "--smoke", "--oha", str(oha)]
+            rejected = [gzip.compress(HEADER + suffix, mtime=0)
+                        for suffix in (b"\nfirst rejection", b"\nsecond rejection")]
+            orphan = gzip.compress(HEADER + b"\ninterrupted before journal append", mtime=0)
+            leftovers = gzip.compress(HEADER + b"\ninterrupted before publication", mtime=0)
+            failures = iter(rejected)
+            calls = []
+
+            def capture(_, exe, cpus, _client, load_cpus, _load_workers, tasks, _inputs, c, n, pending):
+                calls.append(exe.name)
+                if len(calls) in (2, 3):
+                    pending.write_bytes(next(failures))
+                    raise ValueError("sample validation failed")
+                return accepted_sample(cpus, load_cpus, tasks, c, n, pending)
+
+            with (patch.dict(run.os.environ, {"QQ_BIN": ""}), patch.object(run, "verify"),
+                  patch.object(run, "hardware", return_value=hardware), patch.object(run, "tool", return_value=tool),
+                  patch.object(run, "capture_runtime", return_value={}), patch.object(run, "check_batch_runtime"),
+                  patch.object(run, "validate", return_value="control"), patch.object(run, "sample", capture),
+                  patch.object(sys, "argv", argv)):
+                with self.assertRaisesRegex(ValueError, "sample validation failed"):
+                    run.main()
+                first = run.raw_file(out, 0).read_bytes()
+                journal = out / "samples.ndjson"
+                prefix = journal.read_bytes()
+                self.assertEqual(len(prefix.splitlines()), 1)
+                self.assertFalse((out / "complete.json").exists())
+
+                raw = run.raw_file(out, 1)
+                raw.write_bytes(orphan)
+                raw.with_suffix(".pending").write_bytes(leftovers)
+                argv.append("--resume")
+                with self.assertRaisesRegex(ValueError, "sample validation failed"):
+                    run.main()
+                self.assertEqual(journal.read_bytes(), prefix)
+                self.assertFalse((out / "complete.json").exists())
+                run.main()
+
+            first_arm, second_arm = [job[3] for job in run.schedule(list(manifest["arms"]), [64], [1], 1)]
+            self.assertEqual(calls, [first_arm] + [second_arm] * 3)
+            self.assertEqual(run.raw_file(out, 0).read_bytes(), first)
+            self.assertTrue(journal.read_bytes().startswith(prefix))
+            self.assertEqual(len(journal.read_bytes().splitlines()), 2)
+            self.assertEqual(set(out.glob("*.csv.gz")), {run.raw_file(out, 0), raw})
+            self.assertEqual(run.read(out / "complete.json"), run.seal(out, 2))
+            captures = sorted(path.read_bytes() for path in (out / "unrecorded").rglob("*") if path.is_file())
+            self.assertEqual(captures, sorted([*rejected, orphan, leftovers]))
+
+
+if __name__ == "__main__":
+    unittest.main()

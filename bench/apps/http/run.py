@@ -12,6 +12,7 @@ import random
 import resource
 import shutil
 import sys
+from tempfile import mkdtemp
 
 from build import LABEL, ROOT, digest, fingerprints, tool, verify_reference_receipts
 from apps.flagship import check_compiler, order
@@ -156,6 +157,16 @@ def inputs(out, r):
 
 def raw_file(out, index):
     return out / f"{index:04d}.csv.gz"
+
+
+def retain_unrecorded(raw):
+    captures = [path for path in (raw, raw.with_suffix(".pending")) if path.exists()]
+    if captures:
+        history = raw.parent / "unrecorded"
+        history.mkdir(exist_ok=True)
+        folder = Path(mkdtemp(prefix=raw.name.removesuffix(".csv.gz") + ".", dir=history))
+        for path in captures:
+            path.rename(folder / path.name)
 
 
 def recorded(out):
@@ -329,6 +340,9 @@ def main():
             check_batch_runtime(programs, runtime, hashes)
             raw = raw_file(out, index)
             pending = raw.with_suffix(".pending")
+            if args.resume and not window_args:
+                # A stop before the journal append can leave a published CSV for this slot.
+                retain_unrecorded(raw)
             start = datetime.now(timezone.utc).isoformat()
             if window_args:
                 # A failed admission must not be retried as part of this cohort.
@@ -340,9 +354,13 @@ def main():
                 check_batch_runtime(programs, runtime, hashes)
                 require(digest(body) == settings["inputs"][r], "load inputs changed")
                 pending.replace(raw)
-            finally:
+            except BaseException as exc:
                 if not window_args:
-                    pending.unlink(missing_ok=True)
+                    try:
+                        retain_unrecorded(raw)
+                    except OSError as retain_error:
+                        exc.add_note(f"could not retain unrecorded CSV for {raw}: {retain_error}")
+                raise
             row.update(id=job, started=start, binary_sha256=hashes[name], input_sha256=settings["inputs"][r])
             stream.write(json.dumps(row) + "\n")
             stream.flush()
