@@ -85,25 +85,31 @@ def check_pipeline(port, digest):
 
 
 def check_head(port):
-    """Check header-only rejections on closing and pipelined connections."""
+    """Check HEAD rejections before and after the request body limit."""
     host = "127.0.0.1"
     prefix = f" /usage HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: "
     closing = f"{prefix}close\r\n\r\n"
     keep = f"{prefix}keep-alive\r\n\r\n"
-    for pipelined in (False, True):
-        requests = f"HEAD{keep}GET{closing}" if pipelined else f"HEAD{closing}"
+    cases = [(f"HEAD{closing}", ("close",), b""), (f"HEAD{keep}GET{closing}", ("keep-alive", "close"), b"{}")]
+    data = " " * 1025
+    bodies = (f"Content-Length: {len(data)}\r\n\r\n{data}",
+              f"Transfer-Encoding: chunked\r\n\r\n{len(data):x}\r\n{data}\r\n0\r\n\r\n")
+    for body in bodies:
+        limit = f"{prefix}keep-alive\r\n{body}"
+        cases.append((f"HEAD{limit}", ("close",), b""))
+        cases.append((f"HEAD{keep}POST{limit}", ("keep-alive", "close"), b"{}"))
+    for requests, states, expected in cases:
         with create_connection((host, port), timeout=10) as conn, conn.makefile("rb") as reader:
             conn.sendall(requests.encode("ascii"))
-            states = ("keep-alive", "close") if pipelined else ("close",)
             for state in states:
                 line = reader.readline(1024)
-                require(line.startswith(b"HTTP/1.1 400 "), ("HEAD rejection status", line))
+                require(line.startswith(b"HTTP/1.1 400 "), ("rejection status", line))
                 headers = parse_headers(reader)
                 require(headers.get("Content-Type") == "application/json", headers.items())
                 require(headers.get("Content-Length") == "2", headers.items())
                 require(headers.get("Connection") == state, (state, headers.items()))
-            body = reader.read(3)
-            require(body == (b"{}" if pipelined else b""), ("HEAD rejection payload", body))
+            actual = reader.read(3)
+            require(actual == expected, ("rejection payload", actual, expected))
 
 
 def contract(port, *, check_rejection_head=False):

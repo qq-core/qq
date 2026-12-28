@@ -34,7 +34,8 @@ reject(c *http.Conn,head bool=false) bool uses alloc io net:
 
 Worker.service(c *http.Conn,body *str.Buf,ready uint) bool uses alloc io net sync:
  while c.is_open():
-  req=c.read_req(1024,ready=ready) !limit: return reject(c) !_: return false
+  head=false
+  req=c.read_req(1024,ready=ready,head_on_limit=&head) !limit: return reject(c,head) !_: return false
   ready=0
   if totals=update(&req):
    body.clear()
