@@ -1,7 +1,7 @@
 //! Projection information for a borrow directly into a local's inline Buf or numeric Vec.
 use super::fx::NO_TY;
 use super::collect::Checker;
-use super::safety_state::{Invalidation, OwnerPair, SCtx, State, Storage, VarId};
+use super::safety_state::{Invalidation, OwnerPair, SCtx, State, Storage, VarId, shared_view};
 use super::safety::cursor;
 use super::safety_sum::SafetySummaries;
 use super::*;
@@ -15,7 +15,7 @@ const PARAM_VEC: usize = 1 << (usize::BITS - 1);
 // An element field separates call arguments. It never preserves a view across writes.
 const ELEMENT_FIELD: usize = 1 << (usize::BITS - 2);
 
-pub(super) fn param_vec(f: usize) -> bool { (PARAM_VEC..usize::MAX).contains(&f) }
+pub(super) fn param_vec(f: usize) -> bool { (PARAM_VEC..usize::MAX).contains(&f) && !shared_view::tagged(f) }
 pub(super) fn element_field(f: usize) -> bool { (ELEMENT_FIELD..cursor::ADVANCE).contains(&f) }
 
 pub(super) fn distinct_call_fields(a: usize, b: usize) -> bool {
@@ -32,6 +32,10 @@ pub(super) fn join_slot(a: usize, b: usize) -> Option<usize> {
 
 pub(super) fn disjoint(write: usize, view: usize) -> bool {
     if element_field(view) { return false; }
+    // Only another handle slot can preserve a Shared handle view.
+    if shared_view::tagged(write) || shared_view::tagged(view) {
+        return shared_view::tagged(write) && shared_view::tagged(view) && write != view;
+    }
     // A scalar write cannot relocate inline numeric storage or a projected byte view.
     if write == cursor::ADVANCE { return view < PARAM_VEC; }
     view != cursor::VIEW && write != view && (write < PARAM_VEC || view > PARAM_VEC && view != usize::MAX)
@@ -100,13 +104,15 @@ impl State {
         });
         if self.fields.is_empty() && other.fields.is_empty() { return; }
         self.fields.retain(|&(v, root), field| {
+            if shared_view::tagged(*field) { return other.fields.get(&(v, root)) == Some(field); }
             if !other.borrows.get(&v).is_some_and(|s| s.contains(&root)) { return true; }
-            let Some(slot) = other.fields.get(&(v, root)).and_then(|&f| join_slot(*field, f)) else { return false };
+            let Some(slot) = other.fields.get(&(v, root)).copied()
+                .and_then(|f| join_slot(*field, f)) else { return false };
             *field = slot;
             true
         });
         for (&(v, root), &field) in &other.fields {
-            if !self.borrows.get(&v).is_some_and(|s| s.contains(&root)) {
+            if !shared_view::tagged(field) && !self.borrows.get(&v).is_some_and(|s| s.contains(&root)) {
                 self.fields.insert((v, root), field);
             }
         }
@@ -400,7 +406,10 @@ impl Checker<'_> {
         &self, arena: &Arena, value: ExprId, root: VarId, sum: &SafetySummaries, sc: &SCtx, st: &State,
     ) -> Option<usize> {
         let value = self.view_base(arena, value);
-        if let Some(v) = self.view_source(arena, value, sc) { return st.fields.get(&(v, root)).copied(); }
+        if let Some(v) = self.view_source(arena, value, sc) {
+            return st.fields.get(&(v, root)).copied().filter(|&f| !shared_view::tagged(f) || self.is_ty(value, |t| matches!(t, Ty::Ptr { .. })));
+        }
+        if let Some(f) = self.shared_field_view(arena, value, root, sum, sc, st) { return Some(f); }
         // Copying a token's string field keeps the checked cursor view.
         if let Expr::Field { base, .. } = arena.get_expr(value).0
             && self.expr_ty[value.0 as usize] == self.types.str_

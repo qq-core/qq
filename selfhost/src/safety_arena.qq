@@ -362,14 +362,14 @@ _join_edges(flags *Vec<byte>,dst,src *Vec<BEdge>,fields bool,born ?const *Vec<ui
  changed=false
  for e in *src:
   if _local(born,level,e.src): continue
-  fresh=if fields: merge_edge(dst,e) else: state_add_edge(dst,e.src,e.own)
+  fresh=if fields: merge_edge(dst,e,true) else: state_add_edge(dst,e.src,e.own)
   if !fresh: continue
   if e.src<flags.len: flags[e.src]|=FL_EDGED
   changed=true
  changed
 
 join_refs(dst,src *State,source_first bool,born ?const *Vec<uint>=none,level uint=0) bool uses alloc:
- ch=false
+ ch=safety_shared_view.prune_join(&dst.borrows,&src.borrows)
  for e in src.pointers:
   if !_local(born,level,e.src) && safety_pointer.add_pointer(dst,e): ch=true
  if src.borrows.len>0 && _join_edges(&dst.flags,&dst.borrows,&src.borrows,true,born,level): ch=true

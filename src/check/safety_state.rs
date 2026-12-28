@@ -3,6 +3,7 @@ use super::safety_sum::SafetySummaries;
 use super::safety_util::contains_mut_ptr;
 use super::*;
 mod close_origin;
+pub(super) mod shared_view;
 pub(super) use close_origin::ClosedPath;
 
 // A bare place statement reads its source. An explicit _= consumes it.
@@ -379,7 +380,8 @@ impl Checker<'_> {
                         } else { None };
                         let views = views || et != NO_TY && matches!(self.types.get(et), Ty::Closure { .. })
                             || derefed && !st.inherited.is_empty() && (self.row_storage(sum, target) || self.shared_view_slice(sum, et));
-                        self.invalidate_vid_deep(sc, st, (v, index), (expand, via.map(|t| (t, arena, sum)), projection, views), guard, key, span);
+                        let field = projection.map(|f| (v, f)).or_else(|| self.shared_receiver_slot(arena, orig, key, sum, sc, st));
+                        self.invalidate_vid_deep(sc, st, (v, index), (expand, via.map(|t| (t, arena, sum)), field, views), guard, key, span);
                         if let Some(info) = keep { st.independent.insert(v, info); }
                     } else if n != "_" { st.invalidate_param_views(None, Some(span)); }
                     return;
@@ -412,19 +414,20 @@ impl Checker<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn invalidate_vid_deep(&mut self, sc: &mut SCtx, st: &mut State, (v, index): (VarId, super::safety::WriteIndex),
-        (expand_borrows, via, field, views): (bool, Option<WriteArg<'_>>, Option<usize>, bool), guard: Option<VarId>, key: u32, span: Span) {
+        (expand_borrows, via, field, views): (bool, Option<WriteArg<'_>>, Option<(VarId, usize)>, bool), guard: Option<VarId>, key: u32, span: Span) {
         if st.param_roots != 0 && (expand_borrows || st.param_alias.contains(&v) || st.retained.contains(&v)) {
             let keep = self.keeps_row(st, v, key).then_some(v);
             st.invalidate_rows(Some(v), Some(span), keep);
         }
+        let field_at = |owner| field.filter(|&(root, _)| root == owner).map(|(_, slot)| slot);
         if expand_borrows && let Some(mut bs) = st.borrows.get(&v).cloned() {
             if views { bs.retain(|&o| !st.inherited.contains(&(v, o))); }
             for o in bs {
                 if !st.intra.is_empty() && o != v { self.intra_invalidate_off(st, o, usize::MAX, 0, usize::MAX, false, Some(span)); }
-                self.invalidate_field(sc, st, (o, None), Some(Writer::Local(v, guard)), key, span, None, false, via);
+                self.invalidate_field(sc, st, (o, None), Some(Writer::Local(v, guard)), key, span, field_at(o).filter(|&f| shared_view::tagged(f)), false, via);
             }
         }
-        self.invalidate_write(sc, st, (v, index), None, key, span, field, false, None);
+        self.invalidate_write(sc, st, (v, index), None, key, span, field_at(v), false, None);
     }
 
     pub(super) fn invalidate_target_arena(&self, arena: &Arena, sum: &super::safety_sum::SafetySummaries, sc: &SCtx, st: &mut State, target: ExprId, span: Span) {

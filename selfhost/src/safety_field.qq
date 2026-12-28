@@ -50,7 +50,7 @@ pkg numeric_element(sm *Sema,elem uint,rows bool) bool:
  (sm.tys[elem].kind in K_INT,K_BOOL,K_FLOAT)||(rows&&flat_record(sm,elem,false))
 
 _allocation_view(e BEdge,src,n uint) bool:
- e.own==src&&e.field!=0&&e.field!=safety_cursor.VIEW&&!safety_rows.element_field(e.field)&&!safety_rows.param_vec(e.field)&&e.src<n
+ e.own==src&&e.field!=0&&e.field!=safety_cursor.VIEW&&!safety_rows.element_field(e.field)&&!safety_rows.param_vec(e.field)&&!safety_shared_view.tagged(e.field)&&e.src<n
 
 // A move to a fresh local preserves the allocation. Leave all other borrows
 // attached to the source so consume_place invalidates them.
@@ -119,8 +119,12 @@ borrow(sc *SCtx,st *State,val,own uint) uint uses alloc:
  if src!=NO:
   for i..st.borrows.len:
    e=st.borrows[i]
-   if e.src==src&&e.own==own&&(!field||e.field==safety_cursor.VIEW): return e.field
+   if e.src==src&&e.own==own&&(!field||e.field==safety_cursor.VIEW):
+    return if !safety_shared_view.tagged(e.field)||sm.is_ptr(ty): e.field else: 0
   return 0
+ if ex.kind==EK_CALL:
+  f=safety_shared_view.borrow(sc,st,val,own)
+  if f!=0: return f
  if ex.kind in EK_STRUCT,EK_ARRAY:
   budget=32;id=safety_field_return.storage_source(sc,val,ty,&budget)
   if id==NO: return 0

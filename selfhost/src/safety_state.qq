@@ -120,7 +120,7 @@ state_set_inv(st *State, lid uint, inv Invalidation, overwrite bool, source_firs
  prev!=inv.own
 
 // Keep a common parameter-row proof when only the vector field differs.
-merge_edge(v *Vec<BEdge>, e BEdge) bool uses alloc:
+merge_edge(v *Vec<BEdge>,e BEdge,joining bool=false) bool uses alloc:
  for i..v.len:
   if v[i].src!=e.src || v[i].own!=e.own: continue
   f=safety_rows.join_slot(v[i].field,e.field)
@@ -128,7 +128,7 @@ merge_edge(v *Vec<BEdge>, e BEdge) bool uses alloc:
   if f==v[i].field && via==v[i].inherited: return false
   v[i]=BEdge{e.src e.own f via}
   return true
- v.push(e)
+ v.push(if joining&&safety_shared_view.tagged(e.field): BEdge{e.src e.own 0 e.inherited} else: e)
  true
 
 state_add_edge(v *Vec<BEdge>, src, own uint) bool uses alloc: merge_edge(v,BEdge{src=src own=own})
@@ -355,7 +355,8 @@ invalidate_arena_owner(st *State, own uint, fi uint=0, ln uint=0, col uint=0, sk
   e = st.arena[i]
   if e.src != own && e.src != skip && e.own == own: _=state_set_inv(st, e.src, invalidated(own,fi,ln,col), true)
 
-invalidate_vid_deep(sc *SCtx, st *State, v uint, expand bool, key, fi, ln, col uint, via uint=NO, field uint=0, index ?safety_index.WriteIndex=none, guard_vid uint=NO, view_slot bool=false) uses alloc mem io:
+invalidate_vid_deep(sc *SCtx,st *State,v uint,expand bool,key,fi,ln,col uint,via uint=NO,
+ field uint=0,index ?safety_index.WriteIndex=none,guard_vid uint=NO,view_slot bool=false,field_owner uint=NO) uses alloc mem io:
  if st.param_roots!=0 && (expand || (v<st.flags.len && (st.flags[v]&(FL_PAL|FL_STORED))!=0)): safety_rows.invalidate(sc,st,v,fi,ln,col,key)
  if expand && st.borrows.len > 0 && v < st.flags.len && (st.flags[v] & FL_EDGED) != 0:
   m = sc.tmp_u.len
@@ -363,10 +364,9 @@ invalidate_vid_deep(sc *SCtx, st *State, v uint, expand bool, key, fi, ln, col u
   for i in m..sc.tmp_u.len:
    o = sc.tmp_u[i]
    if st.intra_e.len > 0 && o != v: safety_intra.invalidate_off(st, o, NO, 0, NO, false, SourceLoc{fi ln col})
-   _invalidate_field(sc, st, o, v, key, fi, ln, col, 0, via=via, guard_vid=guard_vid)
+   _invalidate_field(sc,st,o,v,key,fi,ln,col,if field_owner==o&&safety_shared_view.tagged(field): field else: 0,via=via,guard_vid=guard_vid)
   sc.tmp_u.truncate(m)
- _invalidate_field(sc,st,v,NO,key,fi,ln,col,field,index=index)
-
+ _invalidate_field(sc,st,v,NO,key,fi,ln,col,if field_owner==NO||field_owner==v: field else: 0,index=index)
 invalidate_target(sc *SCtx, st *State, target, key, fi, ln, col uint, via uint=NO, view_slot bool=false) uses alloc mem io:
  sm=sc.sm; store=key==(target|(1<<30))
  if store && sm.einfo[target].rk==RK_LOCAL: safety_split.forget_views(sc,st,sm.einfo[target].r1)
@@ -397,7 +397,8 @@ invalidate_target(sc *SCtx, st *State, target, key, fi, ln, col uint, via uint=N
     expand=derefed || via_idx || sm.is_ptr(ty) || (r1<st.flags.len && (st.flags[r1]&FL_EDGED)!=0 && safety_arena.has_ext_mut_ptr0(sm,ty))
     keep_guard=if sc.dl.guard_ptrs.len>0: safety_pointee.write_guard(sc,st,target,r1,key,derefed) else: NO
     if (derefed && expand && st.borrows.len>0 && (safety_split.row_storage(sc,ty) || safety_pointer.shared_view_slice(sc,ty))) || (ty!=NO && sm.tys[ty].kind==K_CLOSURE): view_slot=true
-    invalidate_vid_deep(sc,st,r1,expand,key,fi,ln,col,via,projection,index,keep_guard,view_slot)
+    owner,field=if projection!=0: (r1,projection) else: safety_shared_view.write_slot(sc,st,target,key)
+    invalidate_vid_deep(sc,st,r1,expand,key,fi,ln,col,via,field,index,keep_guard,view_slot,field_owner=owner)
     if keep.isolated: st.independent.push(keep)
    elif ex.s!="_": safety_rows.invalidate(sc,st,NO,fi,ln,col)
    return

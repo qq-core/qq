@@ -1,4 +1,4 @@
-from . import Case
+from . import Case, shared_views
 from .fields import deep_field, deep_types
 
 _TABLE = """import std/vec
@@ -509,4 +509,5 @@ f() uses alloc:
             ("fresh_stored", "err:E123", "h=Link{q}; h.p.w.item.close()"),
         )
     ],
+    *shared_views.CASES,
 ]

@@ -12,7 +12,7 @@ pkg param_bit(sc *SCtx,v uint) uint:
 const _PARAM_VEC = 1 << 63
 // An element field separates call arguments. It never preserves a view across writes.
 const _ELEMENT_FIELD=1 <<62
-pkg param_vec(f uint) bool: f>=_PARAM_VEC && f!=NO
+pkg param_vec(f uint) bool: f>=_PARAM_VEC&&f!=NO&&!safety_shared_view.tagged(f)
 pkg element_field(f uint) bool: _ELEMENT_FIELD<=f&&f<safety_cursor.ADVANCE
 pkg distinct_call_fields(a,b uint) bool: a!=b&&element_field(a)==element_field(b)
 
@@ -24,6 +24,9 @@ pkg join_slot(a,b uint) uint:
  if param_vec(a)&&param_vec(b): _PARAM_VEC else: 0
 _disjoint(write,view uint) bool:
  if element_field(view): return false
+ // Only another handle slot can preserve a Shared handle view.
+ if safety_shared_view.tagged(write)||safety_shared_view.tagged(view):
+  return safety_shared_view.tagged(write)&&safety_shared_view.tagged(view)&&write!=view
  // A scalar write cannot relocate inline numeric storage or a projected byte view.
  if write==safety_cursor.ADVANCE: return view<_PARAM_VEC
  view!=safety_cursor.VIEW && write!=view && (write<_PARAM_VEC || (view>_PARAM_VEC && view!=NO))

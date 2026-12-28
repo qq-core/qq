@@ -63,7 +63,7 @@ impl Checker<'_> {
         }
         st.fields.retain(|&(view, owner), field| {
             if owner != src || *field == cursor::VIEW || element_field(*field)
-                || param_vec(*field) || view as usize >= sc.vid_name.len() {
+                || param_vec(*field) || shared_view::tagged(*field) || view as usize >= sc.vid_name.len() {
                 return true;
             }
             let Some(roots) = st.borrows.get_mut(&view) else { return false };
