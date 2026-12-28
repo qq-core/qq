@@ -192,8 +192,8 @@ _resolved_dispatch(sm *Sema,entry uint) bool uses alloc mem:
  use empty=reach.Reach{}
  seen[entry]=true
  calls.push(entry)
- w=reach.Walk{=sm fn_live=&seen glob_live=&empty.glob_live ca_live=&empty.ca_live wl=&calls watch_calls=true}
- while fid=w.wl.pop():
+ while fid=calls.pop():
+  w=reach.Walk{=sm fn_live=&seen glob_live=&empty.glob_live ca_live=&empty.ca_live wl=&calls watch_calls=true}
   f=sm.fns[fid]
   if f.has_ind_call||f.calls_extern: return false
   reach.walk_fn(&w,fid)
