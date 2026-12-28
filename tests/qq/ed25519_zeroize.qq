@@ -1,0 +1,86 @@
+// Regression tests for std/ed25519 defer wipe and volatile secret stack zeroization.
+import std/ed25519
+
+_hex_nibble(c byte) uint:
+ if c>='a': (c-'a'+10) as uint
+ else: (c-'0') as uint
+
+_from_hex(hx str,out []byte):
+ for i..out.len:
+  k=i*2
+  out[i]=((_hex_nibble(hx[k])<<4)|_hex_nibble(hx[k+1])) as byte
+
+_hex_eq(b const []byte,hx str) bool:
+ if hx.len!=b.len*2: return false
+ dig="0123456789abcdef"
+ for i..b.len:
+  v=b[i] as uint
+  k=i*2
+  if hx[k]!=dig[v>>4]||hx[k+1]!=dig[v&15]: return false
+ true
+
+_check_rfc8032(seed_hx,pk_hx str,msg const []byte,sig_hx str) bool:
+ seed byte[32];pk byte[32];sig byte[64]
+ _from_hex(seed_hx,seed[..])
+ ed25519.pk_from_seed(seed[..],pk[..]) catch {_: return false}
+ if !_hex_eq(pk[..],pk_hx): return false
+ ed25519.sign(seed[..],pk[..],msg,sig[..]) catch {_: return false}
+ _hex_eq(sig[..],sig_hx)&&ed25519.verify(pk[..],msg,sig[..])
+
+test "ed25519 defer-wiped pk_from_seed, sign, verify RFC 8032 vectors":
+ m0 byte[0];m1 byte[1]=[0x72];m2 byte[2]=[0xaf,0x82]
+ seed1="9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+ pubkey1="d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+ signature1="e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+ assert(_check_rfc8032(seed1,pubkey1,m0[..],signature1))
+ seed2="4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
+ pubkey2="3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+ signature2="92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+ assert(_check_rfc8032(seed2,pubkey2,m1[..],signature2))
+ seed3="c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7"
+ pubkey3="fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025"
+ signature3="6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"
+ assert(_check_rfc8032(seed3,pubkey3,m2[..],signature3))
+
+test "ed25519 defer-wiped montgomery_base RFC 7748 vectors":
+ alice_sk byte[32];alice_pk byte[32]
+ _from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",alice_sk[..])
+ ed25519.montgomery_base(alice_sk[..] as str,alice_pk[..])?
+ assert(_hex_eq(alice_pk[..],"8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"))
+ bob_sk byte[32];bob_pk byte[32]
+ _from_hex("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb",bob_sk[..])
+ ed25519.montgomery_base(bob_sk[..] as str,bob_pk[..])?
+ assert(_hex_eq(bob_pk[..],"de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f"))
+
+test "ed25519 error-path early returns and mismatched pk defer wipes":
+ seed byte[32];pk byte[32];wpk byte[32];sig byte[64]
+ _from_hex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",seed[..])
+ ed25519.pk_from_seed(seed[..],pk[..])?
+ msg byte[12];for i..12 {msg[i]=(i*13+5) as byte}
+ // Bad lengths hit early fail paths cleanly.
+ hit=false;ed25519.montgomery_base(seed[..31] as str,pk[..]) !badlen {hit=true};assert(hit)
+ hit=false;ed25519.montgomery_base(seed[..] as str,pk[..31]) !badlen {hit=true};assert(hit)
+ hit=false;ed25519.pk_from_seed(seed[..31],pk[..]) !badlen {hit=true};assert(hit)
+ hit=false;ed25519.pk_from_seed(seed[..],pk[..31]) !badlen {hit=true};assert(hit)
+ hit=false;ed25519.sign(seed[..31],pk[..],msg[..],sig[..]) !badlen {hit=true};assert(hit)
+ hit=false;ed25519.sign(seed[..],pk[..31],msg[..],sig[..]) !badlen {hit=true};assert(hit)
+ hit=false;ed25519.sign(seed[..],pk[..],msg[..],sig[..63]) !badlen {hit=true};assert(hit)
+ // Mismatched pk exercises mid-function diff!=0 exit after h/a/st/rh/r/dpk are live.
+ for i..32 {wpk[i]=pk[i]}
+ wpk[0]^=0x01
+ for i..64 {sig[i]=0xa5}
+ hit=false;ed25519.sign(seed[..],wpk[..],msg[..],sig[..]) !badlen {hit=true};assert(hit)
+ // Signature output buffer must remain untouched on mismatched pk failure.
+ for i..64 {assert(sig[i]==0xa5)}
+ // Repeated mismatch across every key byte followed by valid sign/verify.
+ for b..32:
+  for i..32 {wpk[i]=pk[i]}
+  wpk[b]^=0x80
+  hit=false;ed25519.sign(seed[..],wpk[..],msg[..],sig[..]) !badlen {hit=true};assert(hit)
+ ed25519.sign(seed[..],pk[..],msg[..],sig[..])?
+ assert(ed25519.verify(pk[..],msg[..],sig[..]))
+ // Keygen roundtrip under defer wipes.
+ rseed byte[32];rpk byte[32];rsig byte[64]
+ ed25519.keygen(rseed[..],rpk[..])?
+ ed25519.sign(rseed[..],rpk[..],msg[..],rsig[..])?
+ assert(ed25519.verify(rpk[..],msg[..],rsig[..]))

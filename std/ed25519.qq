@@ -7,30 +7,30 @@ import std/crypto
 import std/sha512
 import std/rand
 
-const SEED_BYTES = 32
-const PK_BYTES = 32
-const SIG_BYTES = 64
+const SEED_BYTES=32
+const PK_BYTES=32
+const SIG_BYTES=64
 
-const _M51 uint = 0x7_ffff_ffff_ffff
-const _P2_0 uint = 0xf_ffff_ffff_ffda
-const _P2_N uint = 0xf_ffff_ffff_fffe
-const _P0_MAX uint = 0x7_ffff_ffff_ffed
+const _M51 uint=0x7_ffff_ffff_ffff
+const _P2_0 uint=0xf_ffff_ffff_ffda
+const _P2_N uint=0xf_ffff_ffff_fffe
+const _P0_MAX uint=0x7_ffff_ffff_ffed
 
 // Group order L = 2^252 + 27742317777372353535851937790883648493 and 2^(64k) mod L.
-const _L0 uint = 0x5812_631a_5cf5_d3ed
-const _L1 uint = 0x14de_f9de_a2f7_9cd6
-const _L3 uint = 0x1000_0000_0000_0000
-const _K5 uint[4] = [0x5812631a5cf5d3ed,0x93b8c838d39a5e06,0xb2106215d086329a,0x0ffffffffffffffe]
-const _K6 uint[4] = [0x39822129a02a6271,0xb64a7f435e4fdd95,0x7ed9ce5a30a2c131,0x02106215d086329a]
-const _K7 uint[4] = [0x79daf520a00acb65,0xe24babbe38d1d7a9,0xb399411b7c309a3d,0x0ed9ce5a30a2c131]
+const _L0 uint=0x5812_631a_5cf5_d3ed
+const _L1 uint=0x14de_f9de_a2f7_9cd6
+const _L3 uint=0x1000_0000_0000_0000
+const _K5 uint[4]=[0x5812631a5cf5d3ed,0x93b8c838d39a5e06,0xb2106215d086329a,0x0ffffffffffffffe]
+const _K6 uint[4]=[0x39822129a02a6271,0xb64a7f435e4fdd95,0x7ed9ce5a30a2c131,0x02106215d086329a]
+const _K7 uint[4]=[0x79daf520a00acb65,0xe24babbe38d1d7a9,0xb399411b7c309a3d,0x0ed9ce5a30a2c131]
 
 // Curve constants in 5x51-bit limbs: d = -121665/121666, 2*d, sqrt(-1) = 2^((p-1)/4).
-const _D uint[5] = [0x34dca135978a3,0x1a8283b156ebd,0x5e7a26001c029,0x739c663a03cbb,0x52036cee2b6ff]
-const _D2 uint[5] = [0x69b9426b2f159,0x35050762add7a,0x3cf44c0038052,0x6738cc7407977,0x2406d9dc56dff]
-const _SQRT_M1 uint[5] = [0x61b274a0ea0b0,0x0d5a5fc8f189d,0x7ef5e9cbd0c60,0x78595a6804c9e,0x2b8324804fc1d]
+const _D uint[5]=[0x34dca135978a3,0x1a8283b156ebd,0x5e7a26001c029,0x739c663a03cbb,0x52036cee2b6ff]
+const _D2 uint[5]=[0x69b9426b2f159,0x35050762add7a,0x3cf44c0038052,0x6738cc7407977,0x2406d9dc56dff]
+const _SQRT_M1 uint[5]=[0x61b274a0ea0b0,0x0d5a5fc8f189d,0x7ef5e9cbd0c60,0x78595a6804c9e,0x2b8324804fc1d]
 
 // Quad signed 4-comb table for B (32 affine Niels points: T0[0..8], T1=2^16*T0, T2=2^32*T0, T3=2^48*T0).
-const _COMB uint[480] = [
+const _COMB uint[480]=[
  0xa2c82473383e,0x39a73490a8976,0x1162d462e4f64,0x413b241e17755,0x4bce944648086,0x2a813db88d0ad,0x7ab7629b83c7c,0x478af49bd02c4,0x4b6e338aa12aa,0x4005b7aec4643,0xe1825bec791c,0x215edaec4b990,0x6ecba6382d2a7,0x1ed30a69abe97,0x1c77bb7663a64,
  0x2b559ae3e68e7,0x66b08f597a2da,0xa421d5bf1589,0x5335cc48faa4b,0x43a8fdcf6ff38,0x6d2759d7134b0,0x26a8f6141bd3b,0x1cd13ef9ef2d6,0x53af5e32f801,0x664f358f89bc8,0x439646715ebb4,0x6277c947e27ba,0x753056445364b,0x642f0a1c5b3ab,0x51b57c9c7cef6,
  0x43e05ac044781,0x4d8ce50ca5322,0x56f3495603f6,0x32b9f7a426c86,0x1d9d9c1e48ce2,0x31b655a0dd5c9,0x43930c57a63e6,0x5cde0cc2d517d,0x22e1ccbc4d98a,0x135073907743d,0x862ff5ad1eab,0x7320e3a2f427c,0x60a33affbe98e,0x2ad6c1bb349f9,0xa56e7b14a5d0,
@@ -66,7 +66,7 @@ const _COMB uint[480] = [
 ]
 
 // Width-5 wNAF odd multiples [1,3,5,7,9,11,13,15]*B (affine Niels; index 0 is +B).
-const _W5B uint[120] = [
+const _W5B uint[120]=[
  0x493c6f58c3b85,0xdf7181c325f7,0xf50b0b3e4cb7,0x5329385a44c32,0x7cf9d3a33d4b,0x3905d740913e,0xba2817d673a2,0x23e2827f4e67c,0x133d2e0c21a34,0x44fd2f9298f81,0x11205877aaa68,0x479955893d579,0x50d66309b67a0,0x2d42d0dbee5ee,0x6f117b689f0c6,
  0x5b0a84cee9730,0x61d10c97155e4,0x4059cc8096a10,0x47a608da8014f,0x7a164e1b9a80f,0x11fe8a4fcd265,0x7bcb8374faacc,0x52f5af4ef4d4f,0x5314098f98d10,0x2ab91587555bd,0x6933f0dd0d889,0x44386bb4c4295,0x3cb6d3162508c,0x26368b872a2c6,0x5a2826af12b9b,
  0x2bc4408a5bb33,0x78ebdda05442,0x2ffb112354123,0x375ee8df5862d,0x2945ccf146e20,0x182c3a447d6ba,0x22964e536eff2,0x192821f540053,0x2f9f19e788e5c,0x154a7e73eb1b5,0x3dbf1812a8285,0xfa17ba3f9797,0x6f69cb49c3820,0x34d5a0db3858d,0x43aabe696b3bb,
@@ -77,24 +77,24 @@ const _W5B uint[120] = [
  0x6cc0313cfeaa0,0x1a313848da499,0x7cb534219230a,0x39596dedefd60,0x61e22917f12de,0x3cd86468ccf0b,0x48553221ac081,0x6c9464b4e0a6e,0x75fba84180403,0x43b5cd4218d05,0x2762f9bd0b516,0x1c6e7fbddcbb3,0x75909c3ace2bd,0x42101972d3ec9,0x511d61210ae4d
 ]
 
-struct _Pt: x, y, z, t uint[5]
-struct _Niels: ypx, ymx, xy2d uint[5]
-struct _Cached: ypx, ymx, z2, t2d uint[5]
+struct _Pt: x,y,z,t uint[5]
+struct _Niels: ypx,ymx,xy2d uint[5]
+struct _Cached: ypx,ymx,z2,t2d uint[5]
 
 _u64_le(s str,o uint) uint:
  if o+8>s.len: return 0
- b=s[o..o+8]; if b.len<8: return 0
+ b=s[o..o+8];if b.len<8: return 0
  (b[0] as uint)|((b[1] as uint)<<8)|((b[2] as uint)<<16)|((b[3] as uint)<<24)|((b[4] as uint)<<32)|((b[5] as uint)<<40)|((b[6] as uint)<<48)|((b[7] as uint)<<56)
 
 _put64_le(out []byte,o,v uint):
  if o+8>out.len: return
- b=out[o..o+8]; if b.len<8: return
- b[0]=v as byte; b[1]=(v>>8) as byte; b[2]=(v>>16) as byte; b[3]=(v>>24) as byte; b[4]=(v>>32) as byte; b[5]=(v>>40) as byte; b[6]=(v>>48) as byte; b[7]=(v>>56) as byte
+ b=out[o..o+8];if b.len<8: return
+ b[0]=v as byte;b[1]=(v>>8) as byte;b[2]=(v>>16) as byte;b[3]=(v>>24) as byte;b[4]=(v>>32) as byte;b[5]=(v>>40) as byte;b[6]=(v>>48) as byte;b[7]=(v>>56) as byte
 
 /// Unpacks 32 LE bytes into GF(2^255 - 19) 5x51-bit limbs, masking bit 255.
 fe_from_bytes(s str,f *uint[5]):
- w0=_u64_le(s,0); w1=_u64_le(s,8); w2=_u64_le(s,16); w3=_u64_le(s,24)&0x7fff_ffff_ffff_ffff
- (*f)[0]=w0&_M51; (*f)[1]=((w0>>51)|(w1<<13))&_M51; (*f)[2]=((w1>>38)|(w2<<26))&_M51; (*f)[3]=((w2>>25)|(w3<<39))&_M51; (*f)[4]=(w3>>12)&_M51
+ w0=_u64_le(s,0);w1=_u64_le(s,8);w2=_u64_le(s,16);w3=_u64_le(s,24)&0x7fff_ffff_ffff_ffff
+ (*f)[0]=w0&_M51;(*f)[1]=((w0>>51)|(w1<<13))&_M51;(*f)[2]=((w1>>38)|(w2<<26))&_M51;(*f)[3]=((w2>>25)|(w3<<39))&_M51;(*f)[4]=(w3>>12)&_M51
 
 _fe_from_strict(s const []byte,f *uint[5]) bool:
  fe_from_bytes(s as str,f)
@@ -102,344 +102,347 @@ _fe_from_strict(s const []byte,f *uint[5]) bool:
 
 /// Constant-time canonical reduction mod p = 2^255 - 19.
 fe_canon(f *uint[5]):
- h0=(*f)[0]; h1=(*f)[1]; h2=(*f)[2]; h3=(*f)[3]; h4=(*f)[4]
- for _p..2 { c=h0>>51; h0&=_M51; h1+=c; c=h1>>51; h1&=_M51; h2+=c; c=h2>>51; h2&=_M51; h3+=c; c=h3>>51; h3&=_M51; h4+=c; c=h4>>51; h4&=_M51; h0+=c*19 }
- q=(h0+19)>>51; q=(h1+q)>>51; q=(h2+q)>>51; q=(h3+q)>>51; q=(h4+q)>>51
- h0+=19*q; c=h0>>51; h0&=_M51; h1+=c; c=h1>>51; h1&=_M51; h2+=c; c=h2>>51; h2&=_M51; h3+=c; c=h3>>51; h3&=_M51; h4+=c; h4&=_M51
- (*f)[0]=h0; (*f)[1]=h1; (*f)[2]=h2; (*f)[3]=h3; (*f)[4]=h4
+ h0=(*f)[0];h1=(*f)[1];h2=(*f)[2];h3=(*f)[3];h4=(*f)[4]
+ for _p..2 {c=h0>>51;h0&=_M51;h1+=c;c=h1>>51;h1&=_M51;h2+=c;c=h2>>51;h2&=_M51;h3+=c;c=h3>>51;h3&=_M51;h4+=c;c=h4>>51;h4&=_M51;h0+=c*19}
+ q=(h0+19)>>51;q=(h1+q)>>51;q=(h2+q)>>51;q=(h3+q)>>51;q=(h4+q)>>51
+ h0+=19*q;c=h0>>51;h0&=_M51;h1+=c;c=h1>>51;h1&=_M51;h2+=c;c=h2>>51;h2&=_M51;h3+=c;c=h3>>51;h3&=_M51;h4+=c;h4&=_M51
+ (*f)[0]=h0;(*f)[1]=h1;(*f)[2]=h2;(*f)[3]=h3;(*f)[4]=h4
 
 /// Constant-time canonical LE 32-byte encoding of a GF(2^255 - 19) element.
 fe_to_bytes(f const *uint[5],out []byte):
- h=*f; fe_canon(&h)
- _put64_le(out,0,h[0]|(h[1]<<51)); _put64_le(out,8,(h[1]>>13)|(h[2]<<38)); _put64_le(out,16,(h[2]>>26)|(h[3]<<25)); _put64_le(out,24,(h[3]>>39)|(h[4]<<12))
+ h=*f;fe_canon(&h)
+ _put64_le(out,0,h[0]|(h[1]<<51));_put64_le(out,8,(h[1]>>13)|(h[2]<<38));_put64_le(out,16,(h[2]>>26)|(h[3]<<25));_put64_le(out,24,(h[3]>>39)|(h[4]<<12))
 
-_fe_is_zero(f const *uint[5]) bool { h=*f; fe_canon(&h); (h[0]|h[1]|h[2]|h[3]|h[4])==0 }
+_fe_is_zero(f const *uint[5]) bool {h=*f;fe_canon(&h);(h[0]|h[1]|h[2]|h[3]|h[4])==0}
 
 /// 5x51-bit GF(2^255 - 19) multiplication using hardware `umulh` with parallel 5-limb accumulation (aliasing permitted).
 fe_mul(r *uint[5],a,b const *uint[5]):
- a0=(*a)[0]; a1=(*a)[1]; a2=(*a)[2]; a3=(*a)[3]; a4=(*a)[4]
- b0=(*b)[0]; b1=(*b)[1]; b2=(*b)[2]; b3=(*b)[3]; b4=(*b)[4]; b1_19=b1*19; b2_19=b2*19; b3_19=b3*19; b4_19=b4*19
- lo=a0*b0; hi=umulh(a0,b0); p=a1*b4_19; lo+=p; hi+=umulh(a1,b4_19)+((lo<p) as uint); p=a2*b3_19; lo+=p; hi+=umulh(a2,b3_19)+((lo<p) as uint)
- p=a3*b2_19; lo+=p; hi+=umulh(a3,b2_19)+((lo<p) as uint); p=a4*b1_19; lo+=p; hi+=umulh(a4,b1_19)+((lo<p) as uint); m0=lo&_M51; c=(lo>>51)|(hi<<13)
- lo=a0*b1; hi=umulh(a0,b1); p=a1*b0; lo+=p; hi+=umulh(a1,b0)+((lo<p) as uint); p=a2*b4_19; lo+=p; hi+=umulh(a2,b4_19)+((lo<p) as uint)
- p=a3*b3_19; lo+=p; hi+=umulh(a3,b3_19)+((lo<p) as uint); p=a4*b2_19; lo+=p; hi+=umulh(a4,b2_19)+((lo<p) as uint); m1=(lo&_M51)+c; c=(lo>>51)|(hi<<13)
- lo=a0*b2; hi=umulh(a0,b2); p=a1*b1; lo+=p; hi+=umulh(a1,b1)+((lo<p) as uint); p=a2*b0; lo+=p; hi+=umulh(a2,b0)+((lo<p) as uint)
- p=a3*b4_19; lo+=p; hi+=umulh(a3,b4_19)+((lo<p) as uint); p=a4*b3_19; lo+=p; hi+=umulh(a4,b3_19)+((lo<p) as uint); m2=(lo&_M51)+c; c=(lo>>51)|(hi<<13)
- lo=a0*b3; hi=umulh(a0,b3); p=a1*b2; lo+=p; hi+=umulh(a1,b2)+((lo<p) as uint); p=a2*b1; lo+=p; hi+=umulh(a2,b1)+((lo<p) as uint)
- p=a3*b0; lo+=p; hi+=umulh(a3,b0)+((lo<p) as uint); p=a4*b4_19; lo+=p; hi+=umulh(a4,b4_19)+((lo<p) as uint); m3=(lo&_M51)+c; c=(lo>>51)|(hi<<13)
- lo=a0*b4; hi=umulh(a0,b4); p=a1*b3; lo+=p; hi+=umulh(a1,b3)+((lo<p) as uint); p=a2*b2; lo+=p; hi+=umulh(a2,b2)+((lo<p) as uint)
- p=a3*b1; lo+=p; hi+=umulh(a3,b1)+((lo<p) as uint); p=a4*b0; lo+=p; hi+=umulh(a4,b0)+((lo<p) as uint); m4=(lo&_M51)+c; m0+=((lo>>51)|(hi<<13))*19
- (*r)[0]=(m0&_M51)+(m4>>51)*19; (*r)[1]=(m1&_M51)+(m0>>51); (*r)[2]=(m2&_M51)+(m1>>51); (*r)[3]=(m3&_M51)+(m2>>51); (*r)[4]=(m4&_M51)+(m3>>51)
+ a0=(*a)[0];a1=(*a)[1];a2=(*a)[2];a3=(*a)[3];a4=(*a)[4]
+ b0=(*b)[0];b1=(*b)[1];b2=(*b)[2];b3=(*b)[3];b4=(*b)[4];b1_19=b1*19;b2_19=b2*19;b3_19=b3*19;b4_19=b4*19
+ lo=a0*b0;hi=umulh(a0,b0);p=a1*b4_19;lo+=p;hi+=umulh(a1,b4_19)+((lo<p) as uint);p=a2*b3_19;lo+=p;hi+=umulh(a2,b3_19)+((lo<p) as uint)
+ p=a3*b2_19;lo+=p;hi+=umulh(a3,b2_19)+((lo<p) as uint);p=a4*b1_19;lo+=p;hi+=umulh(a4,b1_19)+((lo<p) as uint);m0=lo&_M51;c=(lo>>51)|(hi<<13)
+ lo=a0*b1;hi=umulh(a0,b1);p=a1*b0;lo+=p;hi+=umulh(a1,b0)+((lo<p) as uint);p=a2*b4_19;lo+=p;hi+=umulh(a2,b4_19)+((lo<p) as uint)
+ p=a3*b3_19;lo+=p;hi+=umulh(a3,b3_19)+((lo<p) as uint);p=a4*b2_19;lo+=p;hi+=umulh(a4,b2_19)+((lo<p) as uint);m1=(lo&_M51)+c;c=(lo>>51)|(hi<<13)
+ lo=a0*b2;hi=umulh(a0,b2);p=a1*b1;lo+=p;hi+=umulh(a1,b1)+((lo<p) as uint);p=a2*b0;lo+=p;hi+=umulh(a2,b0)+((lo<p) as uint)
+ p=a3*b4_19;lo+=p;hi+=umulh(a3,b4_19)+((lo<p) as uint);p=a4*b3_19;lo+=p;hi+=umulh(a4,b3_19)+((lo<p) as uint);m2=(lo&_M51)+c;c=(lo>>51)|(hi<<13)
+ lo=a0*b3;hi=umulh(a0,b3);p=a1*b2;lo+=p;hi+=umulh(a1,b2)+((lo<p) as uint);p=a2*b1;lo+=p;hi+=umulh(a2,b1)+((lo<p) as uint)
+ p=a3*b0;lo+=p;hi+=umulh(a3,b0)+((lo<p) as uint);p=a4*b4_19;lo+=p;hi+=umulh(a4,b4_19)+((lo<p) as uint);m3=(lo&_M51)+c;c=(lo>>51)|(hi<<13)
+ lo=a0*b4;hi=umulh(a0,b4);p=a1*b3;lo+=p;hi+=umulh(a1,b3)+((lo<p) as uint);p=a2*b2;lo+=p;hi+=umulh(a2,b2)+((lo<p) as uint)
+ p=a3*b1;lo+=p;hi+=umulh(a3,b1)+((lo<p) as uint);p=a4*b0;lo+=p;hi+=umulh(a4,b0)+((lo<p) as uint);m4=(lo&_M51)+c;m0+=((lo>>51)|(hi<<13))*19
+ (*r)[0]=(m0&_M51)+(m4>>51)*19;(*r)[1]=(m1&_M51)+(m0>>51);(*r)[2]=(m2&_M51)+(m1>>51);(*r)[3]=(m3&_M51)+(m2>>51);(*r)[4]=(m4&_M51)+(m3>>51)
 
 /// 5x51-bit GF(2^255 - 19) squaring (15 `umulh` products, parallel 5-limb accumulation).
 fe_sqr(r *uint[5],a const *uint[5]):
- a0=(*a)[0]; a1=(*a)[1]; a2=(*a)[2]; a3=(*a)[3]; a4=(*a)[4]
- a0_2=a0<<1; a1_2=a1<<1; a3_19=a3*19; a4_19=a4*19; a3_38=a3_19<<1; a4_38=a4_19<<1
- lo=a0*a0; hi=umulh(a0,a0); p=a1*a4_38; lo+=p; hi+=umulh(a1,a4_38)+((lo<p) as uint); p=a2*a3_38; lo+=p; hi+=umulh(a2,a3_38)+((lo<p) as uint); m0=lo&_M51; c=(lo>>51)|(hi<<13)
- lo=a0_2*a1; hi=umulh(a0_2,a1); p=a2*a4_38; lo+=p; hi+=umulh(a2,a4_38)+((lo<p) as uint); p=a3*a3_19; lo+=p; hi+=umulh(a3,a3_19)+((lo<p) as uint); m1=(lo&_M51)+c; c=(lo>>51)|(hi<<13)
- lo=a0_2*a2; hi=umulh(a0_2,a2); p=a1*a1; lo+=p; hi+=umulh(a1,a1)+((lo<p) as uint); p=a3*a4_38; lo+=p; hi+=umulh(a3,a4_38)+((lo<p) as uint); m2=(lo&_M51)+c; c=(lo>>51)|(hi<<13)
- lo=a0_2*a3; hi=umulh(a0_2,a3); p=a1_2*a2; lo+=p; hi+=umulh(a1_2,a2)+((lo<p) as uint); p=a4*a4_19; lo+=p; hi+=umulh(a4,a4_19)+((lo<p) as uint); m3=(lo&_M51)+c; c=(lo>>51)|(hi<<13)
- lo=a0_2*a4; hi=umulh(a0_2,a4); p=a1_2*a3; lo+=p; hi+=umulh(a1_2,a3)+((lo<p) as uint); p=a2*a2; lo+=p; hi+=umulh(a2,a2)+((lo<p) as uint); m4=(lo&_M51)+c; m0+=((lo>>51)|(hi<<13))*19
- (*r)[0]=(m0&_M51)+(m4>>51)*19; (*r)[1]=(m1&_M51)+(m0>>51); (*r)[2]=(m2&_M51)+(m1>>51); (*r)[3]=(m3&_M51)+(m2>>51); (*r)[4]=(m4&_M51)+(m3>>51)
+ a0=(*a)[0];a1=(*a)[1];a2=(*a)[2];a3=(*a)[3];a4=(*a)[4]
+ a0_2=a0<<1;a1_2=a1<<1;a3_19=a3*19;a4_19=a4*19;a3_38=a3_19<<1;a4_38=a4_19<<1
+ lo=a0*a0;hi=umulh(a0,a0);p=a1*a4_38;lo+=p;hi+=umulh(a1,a4_38)+((lo<p) as uint);p=a2*a3_38;lo+=p;hi+=umulh(a2,a3_38)+((lo<p) as uint);m0=lo&_M51;c=(lo>>51)|(hi<<13)
+ lo=a0_2*a1;hi=umulh(a0_2,a1);p=a2*a4_38;lo+=p;hi+=umulh(a2,a4_38)+((lo<p) as uint);p=a3*a3_19;lo+=p;hi+=umulh(a3,a3_19)+((lo<p) as uint);m1=(lo&_M51)+c;c=(lo>>51)|(hi<<13)
+ lo=a0_2*a2;hi=umulh(a0_2,a2);p=a1*a1;lo+=p;hi+=umulh(a1,a1)+((lo<p) as uint);p=a3*a4_38;lo+=p;hi+=umulh(a3,a4_38)+((lo<p) as uint);m2=(lo&_M51)+c;c=(lo>>51)|(hi<<13)
+ lo=a0_2*a3;hi=umulh(a0_2,a3);p=a1_2*a2;lo+=p;hi+=umulh(a1_2,a2)+((lo<p) as uint);p=a4*a4_19;lo+=p;hi+=umulh(a4,a4_19)+((lo<p) as uint);m3=(lo&_M51)+c;c=(lo>>51)|(hi<<13)
+ lo=a0_2*a4;hi=umulh(a0_2,a4);p=a1_2*a3;lo+=p;hi+=umulh(a1_2,a3)+((lo<p) as uint);p=a2*a2;lo+=p;hi+=umulh(a2,a2)+((lo<p) as uint);m4=(lo&_M51)+c;m0+=((lo>>51)|(hi<<13))*19
+ (*r)[0]=(m0&_M51)+(m4>>51)*19;(*r)[1]=(m1&_M51)+(m0>>51);(*r)[2]=(m2&_M51)+(m1>>51);(*r)[3]=(m3&_M51)+(m2>>51);(*r)[4]=(m4&_M51)+(m3>>51)
 
 /// Repeated squaring `r = a^(2^n)` in GF(2^255 - 19), register-resident across all `n` squarings.
 fe_sqrn(r *uint[5],a const *uint[5],n uint):
- a0=(*a)[0]; a1=(*a)[1]; a2=(*a)[2]; a3=(*a)[3]; a4=(*a)[4]
+ a0=(*a)[0];a1=(*a)[1];a2=(*a)[2];a3=(*a)[3];a4=(*a)[4]
  for _..n:
-  a0_2=a0<<1; a1_2=a1<<1; a3_19=a3*19; a4_19=a4*19; a3_38=a3_19<<1; a4_38=a4_19<<1
-  lo=a0*a0; hi=umulh(a0,a0); p=a1*a4_38; lo+=p; hi+=umulh(a1,a4_38)+((lo<p) as uint); p=a2*a3_38; lo+=p; hi+=umulh(a2,a3_38)+((lo<p) as uint); m0=lo&_M51; c=(lo>>51)|(hi<<13)
-  lo=a0_2*a1; hi=umulh(a0_2,a1); p=a2*a4_38; lo+=p; hi+=umulh(a2,a4_38)+((lo<p) as uint); p=a3*a3_19; lo+=p; hi+=umulh(a3,a3_19)+((lo<p) as uint); m1=(lo&_M51)+c; c=(lo>>51)|(hi<<13)
-  lo=a0_2*a2; hi=umulh(a0_2,a2); p=a1*a1; lo+=p; hi+=umulh(a1,a1)+((lo<p) as uint); p=a3*a4_38; lo+=p; hi+=umulh(a3,a4_38)+((lo<p) as uint); m2=(lo&_M51)+c; c=(lo>>51)|(hi<<13)
-  lo=a0_2*a3; hi=umulh(a0_2,a3); p=a1_2*a2; lo+=p; hi+=umulh(a1_2,a2)+((lo<p) as uint); p=a4*a4_19; lo+=p; hi+=umulh(a4,a4_19)+((lo<p) as uint); m3=(lo&_M51)+c; c=(lo>>51)|(hi<<13)
-  lo=a0_2*a4; hi=umulh(a0_2,a4); p=a1_2*a3; lo+=p; hi+=umulh(a1_2,a3)+((lo<p) as uint); p=a2*a2; lo+=p; hi+=umulh(a2,a2)+((lo<p) as uint); m4=(lo&_M51)+c; m0+=((lo>>51)|(hi<<13))*19
-  a0=(m0&_M51)+(m4>>51)*19; a1=(m1&_M51)+(m0>>51); a2=(m2&_M51)+(m1>>51); a3=(m3&_M51)+(m2>>51); a4=(m4&_M51)+(m3>>51)
- (*r)[0]=a0; (*r)[1]=a1; (*r)[2]=a2; (*r)[3]=a3; (*r)[4]=a4
+  a0_2=a0<<1;a1_2=a1<<1;a3_19=a3*19;a4_19=a4*19;a3_38=a3_19<<1;a4_38=a4_19<<1
+  lo=a0*a0;hi=umulh(a0,a0);p=a1*a4_38;lo+=p;hi+=umulh(a1,a4_38)+((lo<p) as uint);p=a2*a3_38;lo+=p;hi+=umulh(a2,a3_38)+((lo<p) as uint);m0=lo&_M51;c=(lo>>51)|(hi<<13)
+  lo=a0_2*a1;hi=umulh(a0_2,a1);p=a2*a4_38;lo+=p;hi+=umulh(a2,a4_38)+((lo<p) as uint);p=a3*a3_19;lo+=p;hi+=umulh(a3,a3_19)+((lo<p) as uint);m1=(lo&_M51)+c;c=(lo>>51)|(hi<<13)
+  lo=a0_2*a2;hi=umulh(a0_2,a2);p=a1*a1;lo+=p;hi+=umulh(a1,a1)+((lo<p) as uint);p=a3*a4_38;lo+=p;hi+=umulh(a3,a4_38)+((lo<p) as uint);m2=(lo&_M51)+c;c=(lo>>51)|(hi<<13)
+  lo=a0_2*a3;hi=umulh(a0_2,a3);p=a1_2*a2;lo+=p;hi+=umulh(a1_2,a2)+((lo<p) as uint);p=a4*a4_19;lo+=p;hi+=umulh(a4,a4_19)+((lo<p) as uint);m3=(lo&_M51)+c;c=(lo>>51)|(hi<<13)
+  lo=a0_2*a4;hi=umulh(a0_2,a4);p=a1_2*a3;lo+=p;hi+=umulh(a1_2,a3)+((lo<p) as uint);p=a2*a2;lo+=p;hi+=umulh(a2,a2)+((lo<p) as uint);m4=(lo&_M51)+c;m0+=((lo>>51)|(hi<<13))*19
+  a0=(m0&_M51)+(m4>>51)*19;a1=(m1&_M51)+(m0>>51);a2=(m2&_M51)+(m1>>51);a3=(m3&_M51)+(m2>>51);a4=(m4&_M51)+(m3>>51)
+ (*r)[0]=a0;(*r)[1]=a1;(*r)[2]=a2;(*r)[3]=a3;(*r)[4]=a4
 
 // Shared addition chain: computes z^(2^250 - 1) and z^11 for both inv and pow22523.
 _fe_pow250(out,z11 *uint[5],z const *uint[5]):
- z2 uint[5]; z9 uint[5]; t0 uint[5]; t1 uint[5]; z5 uint[5]; z10 uint[5]; z20 uint[5]; z50 uint[5]; z100 uint[5]
- fe_sqr(&z2,z); fe_sqrn(&t0,&z2,2); fe_mul(&z9,&t0,z); fe_mul(z11,&z9,&z2)
- fe_sqr(&t0,z11); fe_mul(&z5,&t0,&z9); fe_sqrn(&t0,&z5,5); fe_mul(&z10,&t0,&z5)
- fe_sqrn(&t0,&z10,10); fe_mul(&z20,&t0,&z10); fe_sqrn(&t0,&z20,20); fe_mul(&t1,&t0,&z20)
- fe_sqrn(&t0,&t1,10); fe_mul(&z50,&t0,&z10); fe_sqrn(&t0,&z50,50); fe_mul(&z100,&t0,&z50)
- fe_sqrn(&t0,&z100,100); fe_mul(&t1,&t0,&z100); fe_sqrn(&t0,&t1,50); fe_mul(out,&t0,&z50)
+ z2 uint[5];z9 uint[5];t0 uint[5];t1 uint[5];z5 uint[5];z10 uint[5];z20 uint[5];z50 uint[5];z100 uint[5]
+ fe_sqr(&z2,z);fe_sqrn(&t0,&z2,2);fe_mul(&z9,&t0,z);fe_mul(z11,&z9,&z2)
+ fe_sqr(&t0,z11);fe_mul(&z5,&t0,&z9);fe_sqrn(&t0,&z5,5);fe_mul(&z10,&t0,&z5)
+ fe_sqrn(&t0,&z10,10);fe_mul(&z20,&t0,&z10);fe_sqrn(&t0,&z20,20);fe_mul(&t1,&t0,&z20)
+ fe_sqrn(&t0,&t1,10);fe_mul(&z50,&t0,&z10);fe_sqrn(&t0,&z50,50);fe_mul(&z100,&t0,&z50)
+ fe_sqrn(&t0,&z100,100);fe_mul(&t1,&t0,&z100);fe_sqrn(&t0,&t1,50);fe_mul(out,&t0,&z50)
 
 /// Modular inverse `z^(p - 2)` in GF(2^255 - 19).
-fe_inv(out *uint[5],z const *uint[5]) { p250 uint[5]; z11 uint[5]; t uint[5]; _fe_pow250(&p250,&z11,z); fe_sqrn(&t,&p250,5); fe_mul(out,&t,&z11) }
-_fe_pow22523(out *uint[5],z const *uint[5]) { p250 uint[5]; z11 uint[5]; t uint[5]; _fe_pow250(&p250,&z11,z); fe_sqrn(&t,&p250,2); fe_mul(out,&t,z) }
+fe_inv(out *uint[5],z const *uint[5]) {p250 uint[5];z11 uint[5];t uint[5];_fe_pow250(&p250,&z11,z);fe_sqrn(&t,&p250,5);fe_mul(out,&t,&z11)}
+_fe_pow22523(out *uint[5],z const *uint[5]) {p250 uint[5];z11 uint[5];t uint[5];_fe_pow250(&p250,&z11,z);fe_sqrn(&t,&p250,2);fe_mul(out,&t,z)}
 
 // Extended twisted Edwards curve operations (a = -1, complete, unrolled 5-limb ops).
 _pt_dbl(p *_Pt,need_t bool):
- a uint[5]; b uint[5]; c uint[5]; h uint[5]; s uint[5]; e uint[5]; g uint[5]; f uint[5]
- fe_sqr(&a,&p.x); fe_sqr(&b,&p.y); fe_sqr(&c,&p.z)
- s[0]=p.x[0]+p.y[0]; s[1]=p.x[1]+p.y[1]; s[2]=p.x[2]+p.y[2]; s[3]=p.x[3]+p.y[3]; s[4]=p.x[4]+p.y[4]
+ a uint[5];b uint[5];c uint[5];h uint[5];s uint[5];e uint[5];g uint[5];f uint[5]
+ fe_sqr(&a,&p.x);fe_sqr(&b,&p.y);fe_sqr(&c,&p.z)
+ s[0]=p.x[0]+p.y[0];s[1]=p.x[1]+p.y[1];s[2]=p.x[2]+p.y[2];s[3]=p.x[3]+p.y[3];s[4]=p.x[4]+p.y[4]
  fe_sqr(&e,&s)
- h0=a[0]+b[0]; g0=a[0]+_P2_0-b[0]; h[0]=h0; g[0]=g0; e[0]=h0+_P2_0-e[0]; f[0]=(c[0]<<1)+g0
- h1=a[1]+b[1]; g1=a[1]+_P2_N-b[1]; h[1]=h1; g[1]=g1; e[1]=h1+_P2_N-e[1]; f[1]=(c[1]<<1)+g1
- h2=a[2]+b[2]; g2=a[2]+_P2_N-b[2]; h[2]=h2; g[2]=g2; e[2]=h2+_P2_N-e[2]; f[2]=(c[2]<<1)+g2
- h3=a[3]+b[3]; g3=a[3]+_P2_N-b[3]; h[3]=h3; g[3]=g3; e[3]=h3+_P2_N-e[3]; f[3]=(c[3]<<1)+g3
- h4=a[4]+b[4]; g4=a[4]+_P2_N-b[4]; h[4]=h4; g[4]=g4; e[4]=h4+_P2_N-e[4]; f[4]=(c[4]<<1)+g4
- fe_mul(&p.x,&e,&f); fe_mul(&p.y,&g,&h); fe_mul(&p.z,&f,&g)
+ h0=a[0]+b[0];g0=a[0]+_P2_0-b[0];h[0]=h0;g[0]=g0;e[0]=h0+_P2_0-e[0];f[0]=(c[0]<<1)+g0
+ h1=a[1]+b[1];g1=a[1]+_P2_N-b[1];h[1]=h1;g[1]=g1;e[1]=h1+_P2_N-e[1];f[1]=(c[1]<<1)+g1
+ h2=a[2]+b[2];g2=a[2]+_P2_N-b[2];h[2]=h2;g[2]=g2;e[2]=h2+_P2_N-e[2];f[2]=(c[2]<<1)+g2
+ h3=a[3]+b[3];g3=a[3]+_P2_N-b[3];h[3]=h3;g[3]=g3;e[3]=h3+_P2_N-e[3];f[3]=(c[3]<<1)+g3
+ h4=a[4]+b[4];g4=a[4]+_P2_N-b[4];h[4]=h4;g[4]=g4;e[4]=h4+_P2_N-e[4];f[4]=(c[4]<<1)+g4
+ fe_mul(&p.x,&e,&f);fe_mul(&p.y,&g,&h);fe_mul(&p.z,&f,&g)
  if need_t: fe_mul(&p.t,&e,&h)
 
 _pt_add_niels(p *_Pt,n const *_Niels,need_t bool):
- t0 uint[5]; t1 uint[5]; a uint[5]; b uint[5]; c uint[5]; e uint[5]; f uint[5]; g uint[5]; h uint[5]
- t0[0]=p.y[0]+_P2_0-p.x[0]; t1[0]=p.y[0]+p.x[0]; t0[1]=p.y[1]+_P2_N-p.x[1]; t1[1]=p.y[1]+p.x[1]
- t0[2]=p.y[2]+_P2_N-p.x[2]; t1[2]=p.y[2]+p.x[2]; t0[3]=p.y[3]+_P2_N-p.x[3]; t1[3]=p.y[3]+p.x[3]
- t0[4]=p.y[4]+_P2_N-p.x[4]; t1[4]=p.y[4]+p.x[4]
- fe_mul(&a,&t0,&n.ymx); fe_mul(&b,&t1,&n.ypx); fe_mul(&c,&p.t,&n.xy2d)
- d0=p.z[0]<<1; e[0]=b[0]+_P2_0-a[0]; f[0]=d0+_P2_0-c[0]; g[0]=d0+c[0]; h[0]=b[0]+a[0]
- d1=p.z[1]<<1; e[1]=b[1]+_P2_N-a[1]; f[1]=d1+_P2_N-c[1]; g[1]=d1+c[1]; h[1]=b[1]+a[1]
- d2=p.z[2]<<1; e[2]=b[2]+_P2_N-a[2]; f[2]=d2+_P2_N-c[2]; g[2]=d2+c[2]; h[2]=b[2]+a[2]
- d3=p.z[3]<<1; e[3]=b[3]+_P2_N-a[3]; f[3]=d3+_P2_N-c[3]; g[3]=d3+c[3]; h[3]=b[3]+a[3]
- d4=p.z[4]<<1; e[4]=b[4]+_P2_N-a[4]; f[4]=d4+_P2_N-c[4]; g[4]=d4+c[4]; h[4]=b[4]+a[4]
- fe_mul(&p.x,&e,&f); fe_mul(&p.y,&g,&h); fe_mul(&p.z,&f,&g)
+ t0 uint[5];t1 uint[5];a uint[5];b uint[5];c uint[5];e uint[5];f uint[5];g uint[5];h uint[5]
+ t0[0]=p.y[0]+_P2_0-p.x[0];t1[0]=p.y[0]+p.x[0];t0[1]=p.y[1]+_P2_N-p.x[1];t1[1]=p.y[1]+p.x[1]
+ t0[2]=p.y[2]+_P2_N-p.x[2];t1[2]=p.y[2]+p.x[2];t0[3]=p.y[3]+_P2_N-p.x[3];t1[3]=p.y[3]+p.x[3]
+ t0[4]=p.y[4]+_P2_N-p.x[4];t1[4]=p.y[4]+p.x[4]
+ fe_mul(&a,&t0,&n.ymx);fe_mul(&b,&t1,&n.ypx);fe_mul(&c,&p.t,&n.xy2d)
+ d0=p.z[0]<<1;e[0]=b[0]+_P2_0-a[0];f[0]=d0+_P2_0-c[0];g[0]=d0+c[0];h[0]=b[0]+a[0]
+ d1=p.z[1]<<1;e[1]=b[1]+_P2_N-a[1];f[1]=d1+_P2_N-c[1];g[1]=d1+c[1];h[1]=b[1]+a[1]
+ d2=p.z[2]<<1;e[2]=b[2]+_P2_N-a[2];f[2]=d2+_P2_N-c[2];g[2]=d2+c[2];h[2]=b[2]+a[2]
+ d3=p.z[3]<<1;e[3]=b[3]+_P2_N-a[3];f[3]=d3+_P2_N-c[3];g[3]=d3+c[3];h[3]=b[3]+a[3]
+ d4=p.z[4]<<1;e[4]=b[4]+_P2_N-a[4];f[4]=d4+_P2_N-c[4];g[4]=d4+c[4];h[4]=b[4]+a[4]
+ fe_mul(&p.x,&e,&f);fe_mul(&p.y,&g,&h);fe_mul(&p.z,&f,&g)
  if need_t: fe_mul(&p.t,&e,&h)
 
 _pt_add_cached(p *_Pt,q const *_Cached,neg,need_t bool):
- t0 uint[5]; t1 uint[5]; a uint[5]; b uint[5]; c uint[5]; d uint[5]; e uint[5]; f uint[5]; g uint[5]; h uint[5]
- t0[0]=p.y[0]+_P2_0-p.x[0]; t1[0]=p.y[0]+p.x[0]; t0[1]=p.y[1]+_P2_N-p.x[1]; t1[1]=p.y[1]+p.x[1]
- t0[2]=p.y[2]+_P2_N-p.x[2]; t1[2]=p.y[2]+p.x[2]; t0[3]=p.y[3]+_P2_N-p.x[3]; t1[3]=p.y[3]+p.x[3]
- t0[4]=p.y[4]+_P2_N-p.x[4]; t1[4]=p.y[4]+p.x[4]
- if neg { fe_mul(&a,&t0,&q.ypx); fe_mul(&b,&t1,&q.ymx) } else { fe_mul(&a,&t0,&q.ymx); fe_mul(&b,&t1,&q.ypx) }
- fe_mul(&c,&p.t,&q.t2d); fe_mul(&d,&p.z,&q.z2)
- e[0]=b[0]+_P2_0-a[0]; h[0]=b[0]+a[0]; e[1]=b[1]+_P2_N-a[1]; h[1]=b[1]+a[1]; e[2]=b[2]+_P2_N-a[2]; h[2]=b[2]+a[2]
- e[3]=b[3]+_P2_N-a[3]; h[3]=b[3]+a[3]; e[4]=b[4]+_P2_N-a[4]; h[4]=b[4]+a[4]
+ t0 uint[5];t1 uint[5];a uint[5];b uint[5];c uint[5];d uint[5];e uint[5];f uint[5];g uint[5];h uint[5]
+ t0[0]=p.y[0]+_P2_0-p.x[0];t1[0]=p.y[0]+p.x[0];t0[1]=p.y[1]+_P2_N-p.x[1];t1[1]=p.y[1]+p.x[1]
+ t0[2]=p.y[2]+_P2_N-p.x[2];t1[2]=p.y[2]+p.x[2];t0[3]=p.y[3]+_P2_N-p.x[3];t1[3]=p.y[3]+p.x[3]
+ t0[4]=p.y[4]+_P2_N-p.x[4];t1[4]=p.y[4]+p.x[4]
+ if neg {fe_mul(&a,&t0,&q.ypx);fe_mul(&b,&t1,&q.ymx)} else {fe_mul(&a,&t0,&q.ymx);fe_mul(&b,&t1,&q.ypx)}
+ fe_mul(&c,&p.t,&q.t2d);fe_mul(&d,&p.z,&q.z2)
+ e[0]=b[0]+_P2_0-a[0];h[0]=b[0]+a[0];e[1]=b[1]+_P2_N-a[1];h[1]=b[1]+a[1];e[2]=b[2]+_P2_N-a[2];h[2]=b[2]+a[2]
+ e[3]=b[3]+_P2_N-a[3];h[3]=b[3]+a[3];e[4]=b[4]+_P2_N-a[4];h[4]=b[4]+a[4]
  if neg:
-  f[0]=d[0]+c[0]; g[0]=d[0]+_P2_0-c[0]; f[1]=d[1]+c[1]; g[1]=d[1]+_P2_N-c[1]; f[2]=d[2]+c[2]; g[2]=d[2]+_P2_N-c[2]
-  f[3]=d[3]+c[3]; g[3]=d[3]+_P2_N-c[3]; f[4]=d[4]+c[4]; g[4]=d[4]+_P2_N-c[4]
+  f[0]=d[0]+c[0];g[0]=d[0]+_P2_0-c[0];f[1]=d[1]+c[1];g[1]=d[1]+_P2_N-c[1];f[2]=d[2]+c[2];g[2]=d[2]+_P2_N-c[2]
+  f[3]=d[3]+c[3];g[3]=d[3]+_P2_N-c[3];f[4]=d[4]+c[4];g[4]=d[4]+_P2_N-c[4]
  else:
-  f[0]=d[0]+_P2_0-c[0]; g[0]=d[0]+c[0]; f[1]=d[1]+_P2_N-c[1]; g[1]=d[1]+c[1]; f[2]=d[2]+_P2_N-c[2]; g[2]=d[2]+c[2]
-  f[3]=d[3]+_P2_N-c[3]; g[3]=d[3]+c[3]; f[4]=d[4]+_P2_N-c[4]; g[4]=d[4]+c[4]
- fe_mul(&p.x,&e,&f); fe_mul(&p.y,&g,&h); fe_mul(&p.z,&f,&g)
+  f[0]=d[0]+_P2_0-c[0];g[0]=d[0]+c[0];f[1]=d[1]+_P2_N-c[1];g[1]=d[1]+c[1];f[2]=d[2]+_P2_N-c[2];g[2]=d[2]+c[2]
+  f[3]=d[3]+_P2_N-c[3];g[3]=d[3]+c[3];f[4]=d[4]+_P2_N-c[4];g[4]=d[4]+c[4]
+ fe_mul(&p.x,&e,&f);fe_mul(&p.y,&g,&h);fe_mul(&p.z,&f,&g)
  if need_t: fe_mul(&p.t,&e,&h)
 
 _pt_to_cached(p const *_Pt,out *_Cached):
- out.ymx[0]=p.y[0]+_P2_0-p.x[0]; out.ypx[0]=p.y[0]+p.x[0]; out.z2[0]=p.z[0]<<1
- for i in 1..5 { out.ymx[i]=p.y[i]+_P2_N-p.x[i]; out.ypx[i]=p.y[i]+p.x[i]; out.z2[i]=p.z[i]<<1 }
+ out.ymx[0]=p.y[0]+_P2_0-p.x[0];out.ypx[0]=p.y[0]+p.x[0];out.z2[0]=p.z[0]<<1
+ for i in 1..5 {out.ymx[i]=p.y[i]+_P2_N-p.x[i];out.ypx[i]=p.y[i]+p.x[i];out.z2[i]=p.z[i]<<1}
  fe_mul(&out.t2d,&p.t,&_D2)
 
 _pt_encode_zi(p const *_Pt,zi const *uint[5],out []byte):
  if out.len<32: return
- x uint[5]; y uint[5]; xb byte[32]
- fe_mul(&x,&p.x,zi); fe_mul(&y,&p.y,zi)
- fe_to_bytes(&y,out); fe_to_bytes(&x,xb[..]); out[31]|=(xb[0]&1)<<7
+ x uint[5];y uint[5];xb byte[32]
+ fe_mul(&x,&p.x,zi);fe_mul(&y,&p.y,zi)
+ fe_to_bytes(&y,out);fe_to_bytes(&x,xb[..]);out[31]|=(xb[0]&1)<<7
 
-_pt_encode(p const *_Pt,out []byte) { zi uint[5]; fe_inv(&zi,&p.z); _pt_encode_zi(p,&zi,out) }
+_pt_encode(p const *_Pt,out []byte) {zi uint[5];fe_inv(&zi,&p.z);_pt_encode_zi(p,&zi,out)}
 
 _pt_decode_strict(pk const []byte,out *_Pt) bool:
  if pk.len<32: return false
- y uint[5]; if !_fe_from_strict(pk,&y): return false
- y2 uint[5]; u uint[5]; v uint[5]; v2 uint[5]; v3 uint[5]; uv7 uint[5]; t uint[5]; t2 uint[5]; x uint[5]
- fe_sqr(&y2,&y); u[0]=y2[0]+_P2_0-1; for i in 1..5 { u[i]=y2[i]+_P2_N }
- fe_canon(&u); fe_mul(&v,&_D,&y2); v[0]+=1
- fe_sqr(&v2,&v); fe_mul(&v3,&v2,&v); fe_sqr(&t,&v3); fe_mul(&t2,&t,&v); fe_mul(&uv7,&u,&t2)
- _fe_pow22523(&t,&uv7); fe_mul(&t2,&u,&v3); fe_mul(&x,&t2,&t)
- vx2 uint[5]; diff uint[5]; sum uint[5]
- fe_sqr(&t,&x); fe_mul(&vx2,&v,&t)
- diff[0]=vx2[0]+_P2_0-u[0]; sum[0]=vx2[0]+u[0]; for i in 1..5 { diff[i]=vx2[i]+_P2_N-u[i]; sum[i]=vx2[i]+u[i] }
- if !_fe_is_zero(&diff) { if !_fe_is_zero(&sum): return false; fe_mul(&t,&x,&_SQRT_M1); x=t }
- xb byte[32]; fe_to_bytes(&x,xb[..]); sign=(pk[31]>>7)&1
- nz byte=0; for i..32: nz|=xb[i]
+ y uint[5];if !_fe_from_strict(pk,&y): return false
+ y2 uint[5];u uint[5];v uint[5];v2 uint[5];v3 uint[5];uv7 uint[5];t uint[5];t2 uint[5];x uint[5]
+ fe_sqr(&y2,&y);u[0]=y2[0]+_P2_0-1;for i in 1..5 {u[i]=y2[i]+_P2_N}
+ fe_canon(&u);fe_mul(&v,&_D,&y2);v[0]+=1
+ fe_sqr(&v2,&v);fe_mul(&v3,&v2,&v);fe_sqr(&t,&v3);fe_mul(&t2,&t,&v);fe_mul(&uv7,&u,&t2)
+ _fe_pow22523(&t,&uv7);fe_mul(&t2,&u,&v3);fe_mul(&x,&t2,&t)
+ vx2 uint[5];diff uint[5];sum uint[5]
+ fe_sqr(&t,&x);fe_mul(&vx2,&v,&t)
+ diff[0]=vx2[0]+_P2_0-u[0];sum[0]=vx2[0]+u[0];for i in 1..5 {diff[i]=vx2[i]+_P2_N-u[i];sum[i]=vx2[i]+u[i]}
+ if !_fe_is_zero(&diff) {if !_fe_is_zero(&sum): return false;fe_mul(&t,&x,&_SQRT_M1);x=t}
+ xb byte[32];fe_to_bytes(&x,xb[..]);sign=(pk[31]>>7)&1
+ nz byte=0;for i..32: nz|=xb[i]
  if nz==0&&sign==1: return false
- if (xb[0]&1)!=sign { x[0]=_P2_0-x[0]; for i in 1..5 { x[i]=_P2_N-x[i] }; fe_canon(&x) }
- for i..5 { out.x[i]=x[i]; out.y[i]=y[i]; out.z[i]=0 }
- out.z[0]=1; fe_mul(&out.t,&x,&y); true
+ if (xb[0]&1)!=sign {x[0]=_P2_0-x[0];for i in 1..5 {x[i]=_P2_N-x[i]};fe_canon(&x)}
+ for i..5 {out.x[i]=x[i];out.y[i]=y[i];out.z[i]=0}
+ out.z[0]=1;fe_mul(&out.t,&x,&y);true
 
 // Constant-time masked selection from 8-entry comb slice in `_COMB` (bounds-free, register-accumulated).
 _comb_select(out *_Niels,base,idx,neg uint):
  if base>360: return
- p0=0; p1=0; p2=0; p3=0; p4=0; m0=0; m1=0; m2=0; m3=0; m4=0; t0=0; t1=0; t2=0; t3=0; t4=0
+ p0=0;p1=0;p2=0;p3=0;p4=0;m0=0;m1=0;m2=0;m3=0;m4=0;t0=0;t1=0;t2=0;t3=0;t4=0
  for j..8:
-  df=j^idx; m=((df|(0-df))>>63)-1; o=base+j*15
+  df=j^idx;m=((df|(0-df))>>63)-1;o=base+j*15
   if o>465: break
-  p0|=_COMB[o]&m; p1|=_COMB[o+1]&m; p2|=_COMB[o+2]&m; p3|=_COMB[o+3]&m; p4|=_COMB[o+4]&m
-  m0|=_COMB[o+5]&m; m1|=_COMB[o+6]&m; m2|=_COMB[o+7]&m; m3|=_COMB[o+8]&m; m4|=_COMB[o+9]&m
-  t0|=_COMB[o+10]&m; t1|=_COMB[o+11]&m; t2|=_COMB[o+12]&m; t3|=_COMB[o+13]&m; t4|=_COMB[o+14]&m
+  p0|=_COMB[o]&m;p1|=_COMB[o+1]&m;p2|=_COMB[o+2]&m;p3|=_COMB[o+3]&m;p4|=_COMB[o+4]&m
+  m0|=_COMB[o+5]&m;m1|=_COMB[o+6]&m;m2|=_COMB[o+7]&m;m3|=_COMB[o+8]&m;m4|=_COMB[o+9]&m
+  t0|=_COMB[o+10]&m;t1|=_COMB[o+11]&m;t2|=_COMB[o+12]&m;t3|=_COMB[o+13]&m;t4|=_COMB[o+14]&m
  nm=0-neg
- d=(p0^m0)&nm; out.ypx[0]=p0^d; out.ymx[0]=m0^d; d=(p1^m1)&nm; out.ypx[1]=p1^d; out.ymx[1]=m1^d
- d=(p2^m2)&nm; out.ypx[2]=p2^d; out.ymx[2]=m2^d; d=(p3^m3)&nm; out.ypx[3]=p3^d; out.ymx[3]=m3^d
- d=(p4^m4)&nm; out.ypx[4]=p4^d; out.ymx[4]=m4^d
- out.xy2d[0]=t0^((t0^(_P2_0-t0))&nm); out.xy2d[1]=t1^((t1^(_P2_N-t1))&nm)
- out.xy2d[2]=t2^((t2^(_P2_N-t2))&nm); out.xy2d[3]=t3^((t3^(_P2_N-t3))&nm); out.xy2d[4]=t4^((t4^(_P2_N-t4))&nm)
+ d=(p0^m0)&nm;out.ypx[0]=p0^d;out.ymx[0]=m0^d;d=(p1^m1)&nm;out.ypx[1]=p1^d;out.ymx[1]=m1^d
+ d=(p2^m2)&nm;out.ypx[2]=p2^d;out.ymx[2]=m2^d;d=(p3^m3)&nm;out.ypx[3]=p3^d;out.ymx[3]=m3^d
+ d=(p4^m4)&nm;out.ypx[4]=p4^d;out.ymx[4]=m4^d
+ out.xy2d[0]=t0^((t0^(_P2_0-t0))&nm);out.xy2d[1]=t1^((t1^(_P2_N-t1))&nm)
+ out.xy2d[2]=t2^((t2^(_P2_N-t2))&nm);out.xy2d[3]=t3^((t3^(_P2_N-t3))&nm);out.xy2d[4]=t4^((t4^(_P2_N-t4))&nm)
 
 // Constant-time base-point scalar multiplication [s]B via quad signed 4-comb (15 doublings + 65 adds).
 _scalarmult_base(sc const *uint[4],out *_Pt):
- s0=(*sc)[0]; s1=(*sc)[1]; s2=(*sc)[2]; s3=(*sc)[3]; even=1-(s0&1)
- k0=(s0>>1)|(s1<<63); k1=(s1>>1)|(s2<<63); k2=(s2>>1)|(s3<<63); k3=(s3>>1)|0x8000_0000_0000_0000
- *out=_Pt{y=[1,0,0,0,0] z=[1,0,0,0,0]}; np=_Niels{}
+ s0=(*sc)[0];s1=(*sc)[1];s2=(*sc)[2];s3=(*sc)[3];even=1-(s0&1)
+ k0=(s0>>1)|(s1<<63);k1=(s1>>1)|(s2<<63);k2=(s2>>1)|(s3<<63);k3=(s3>>1)|0x8000_0000_0000_0000
+ *out=_Pt{y=[1,0,0,0,0] z=[1,0,0,0,0]};np=_Niels{};defer crypto.ct_zero_val(&np)
  for step..16:
   t=15-step
   if step>0: _pt_dbl(out,true)
-  sh=t+48; neg=1-((k3>>sh)&1); _comb_select(&np,360,((((k2>>sh)&1)^neg)<<2)|((((k1>>sh)&1)^neg)<<1)|(((k0>>sh)&1)^neg),neg); _pt_add_niels(out,&np,true)
-  sh=t+32; neg=1-((k3>>sh)&1); _comb_select(&np,240,((((k2>>sh)&1)^neg)<<2)|((((k1>>sh)&1)^neg)<<1)|(((k0>>sh)&1)^neg),neg); _pt_add_niels(out,&np,true)
-  sh=t+16; neg=1-((k3>>sh)&1); _comb_select(&np,120,((((k2>>sh)&1)^neg)<<2)|((((k1>>sh)&1)^neg)<<1)|(((k0>>sh)&1)^neg),neg); _pt_add_niels(out,&np,true)
-  neg=1-((k3>>t)&1); _comb_select(&np,0,((((k2>>t)&1)^neg)<<2)|((((k1>>t)&1)^neg)<<1)|(((k0>>t)&1)^neg),neg); _pt_add_niels(out,&np,step==15)
+  sh=t+48;neg=1-((k3>>sh)&1);_comb_select(&np,360,((((k2>>sh)&1)^neg)<<2)|((((k1>>sh)&1)^neg)<<1)|(((k0>>sh)&1)^neg),neg);_pt_add_niels(out,&np,true)
+  sh=t+32;neg=1-((k3>>sh)&1);_comb_select(&np,240,((((k2>>sh)&1)^neg)<<2)|((((k1>>sh)&1)^neg)<<1)|(((k0>>sh)&1)^neg),neg);_pt_add_niels(out,&np,true)
+  sh=t+16;neg=1-((k3>>sh)&1);_comb_select(&np,120,((((k2>>sh)&1)^neg)<<2)|((((k1>>sh)&1)^neg)<<1)|(((k0>>sh)&1)^neg),neg);_pt_add_niels(out,&np,true)
+  neg=1-((k3>>t)&1);_comb_select(&np,0,((((k2>>t)&1)^neg)<<2)|((((k1>>t)&1)^neg)<<1)|(((k0>>t)&1)^neg),neg);_pt_add_niels(out,&np,step==15)
  // Constant-time parity adjustment: subtract B if s was even, else add identity (1,1,0).
- em=0-even; im=~em
- np.ypx[0]=(1&im)|(_W5B[5]&em); np.ymx[0]=(1&im)|(_W5B[0]&em); np.xy2d[0]=(_P2_0-_W5B[10])&em
- for k in 1..5 { np.ypx[k]=_W5B[5+k]&em; np.ymx[k]=_W5B[k]&em; np.xy2d[k]=(_P2_N-_W5B[10+k])&em }
+ em=0-even;im=~em
+ np.ypx[0]=(1&im)|(_W5B[5]&em);np.ymx[0]=(1&im)|(_W5B[0]&em);np.xy2d[0]=(_P2_0-_W5B[10])&em
+ for k in 1..5 {np.ypx[k]=_W5B[5+k]&em;np.ymx[k]=_W5B[k]&em;np.xy2d[k]=(_P2_N-_W5B[10+k])&em}
  _pt_add_niels(out,&np,false)
 
 // Scalar arithmetic modulo L (constant-time 512-bit reduction and muladd).
 _mac4(y *uint[6],m uint,k const *uint[4]):
  c=0
- for i..4 { kv=(*k)[i]; lo=m*kv; hi=umulh(m,kv); lo+=c; hi+=(lo<c) as uint; yv=(*y)[i]+lo; c=hi+((yv<lo) as uint); (*y)[i]=yv }
- y4=(*y)[4]+c; (*y)[4]=y4; (*y)[5]+=(y4<c) as uint
+ for i..4 {kv=(*k)[i];lo=m*kv;hi=umulh(m,kv);lo+=c;hi+=(lo<c) as uint;yv=(*y)[i]+lo;c=hi+((yv<lo) as uint);(*y)[i]=yv}
+ y4=(*y)[4]+c;(*y)[4]=y4;(*y)[5]+=(y4<c) as uint
 
 _sc_reduce_u8(x const *uint[8],out *uint[4]):
- y uint[6]=[(*x)[0],(*x)[1],(*x)[2],(*x)[3],(*x)[4],0]
- _mac4(&y,(*x)[5],&_K5); _mac4(&y,(*x)[6],&_K6); _mac4(&y,(*x)[7],&_K7)
- q0=(y[3]>>60)|(y[4]<<4); q1=(y[4]>>60)|(y[5]<<4)
- r0=y[0]; r1=y[1]; r2=y[2]; r3=y[3]&0x0fff_ffff_ffff_ffff
- p0=q0*_L0; c0=umulh(q0,_L0); t=q0*_L1; c1=umulh(q0,_L1); t2=q1*_L0; c2=umulh(q1,_L0)
- p1=c0+t; k1=(p1<t) as uint; p1+=t2; k1+=(p1<t2) as uint; t3=q1*_L1; c3=umulh(q1,_L1)
- p2=c1+c2; k2=(p2<c2) as uint; p2+=k1; k2+=(p2<k1) as uint; p2+=t3; k2+=(p2<t3) as uint; p3=c3+k2
- z0=r0+_L0; ca=(z0<r0) as uint; z1=r1+_L1; cb=(z1<r1) as uint; z1+=ca; cb+=(z1<ca) as uint
- z2=r2+cb; cc=(z2<cb) as uint; z3=r3+_L3+cc
- bw=(z0<p0) as uint; z0-=p0; t=p1+bw; bw2=((t<bw) as uint)|((z1<t) as uint); z1-=t
- t=p2+bw2; bw3=((t<bw2) as uint)|((z2<t) as uint); z2-=t; z3-=p3+bw3
- d0=z0-_L0; b0=(z0<_L0) as uint; t=_L1+b0; b1=((t<b0) as uint)|((z1<t) as uint); d1=z1-t
- b2=(z2<b1) as uint; d2=z2-b1; t=_L3+b2; b3=((t<b2) as uint)|((z3<t) as uint); d3=z3-t; m=0-b3
- (*out)[0]=d0^((z0^d0)&m); (*out)[1]=d1^((z1^d1)&m); (*out)[2]=d2^((z2^d2)&m); (*out)[3]=d3^((z3^d3)&m)
+ y uint[6]=[(*x)[0],(*x)[1],(*x)[2],(*x)[3],(*x)[4],0];defer crypto.ct_zero_slice(y[..])
+ _mac4(&y,(*x)[5],&_K5);_mac4(&y,(*x)[6],&_K6);_mac4(&y,(*x)[7],&_K7)
+ q0=(y[3]>>60)|(y[4]<<4);q1=(y[4]>>60)|(y[5]<<4)
+ r0=y[0];r1=y[1];r2=y[2];r3=y[3]&0x0fff_ffff_ffff_ffff
+ p0=q0*_L0;c0=umulh(q0,_L0);t=q0*_L1;c1=umulh(q0,_L1);t2=q1*_L0;c2=umulh(q1,_L0)
+ p1=c0+t;k1=(p1<t) as uint;p1+=t2;k1+=(p1<t2) as uint;t3=q1*_L1;c3=umulh(q1,_L1)
+ p2=c1+c2;k2=(p2<c2) as uint;p2+=k1;k2+=(p2<k1) as uint;p2+=t3;k2+=(p2<t3) as uint;p3=c3+k2
+ z0=r0+_L0;ca=(z0<r0) as uint;z1=r1+_L1;cb=(z1<r1) as uint;z1+=ca;cb+=(z1<ca) as uint
+ z2=r2+cb;cc=(z2<cb) as uint;z3=r3+_L3+cc
+ bw=(z0<p0) as uint;z0-=p0;t=p1+bw;bw2=((t<bw) as uint)|((z1<t) as uint);z1-=t
+ t=p2+bw2;bw3=((t<bw2) as uint)|((z2<t) as uint);z2-=t;z3-=p3+bw3
+ d0=z0-_L0;b0=(z0<_L0) as uint;t=_L1+b0;b1=((t<b0) as uint)|((z1<t) as uint);d1=z1-t
+ b2=(z2<b1) as uint;d2=z2-b1;t=_L3+b2;b3=((t<b2) as uint)|((z3<t) as uint);d3=z3-t;m=0-b3
+ (*out)[0]=d0^((z0^d0)&m);(*out)[1]=d1^((z1^d1)&m);(*out)[2]=d2^((z2^d2)&m);(*out)[3]=d3^((z3^d3)&m)
 
-_sc_reduce64(in64 const []byte,out *uint[4]) { x uint[8]; s=in64 as str; for i..8 { x[i]=_u64_le(s,i<<3) }; _sc_reduce_u8(&x,out) }
+_sc_reduce64(in64 const []byte,out *uint[4]) {x uint[8];defer crypto.ct_zero_slice(x[..]);s=in64 as str
+ for i..8 {x[i]=_u64_le(s,i<<3)};_sc_reduce_u8(&x,out)}
 
 _sc_muladd(out *uint[4],a,b,c const *uint[4]):
- x uint[8]=[(*c)[0],(*c)[1],(*c)[2],(*c)[3],0,0,0,0]
+ x uint[8]=[(*c)[0],(*c)[1],(*c)[2],(*c)[3],0,0,0,0];defer crypto.ct_zero_slice(x[..])
  for i..4:
-  ai=(*a)[i]; carry=0
-  for j..4 { bj=(*b)[j]; lo=ai*bj; hi=umulh(ai,bj); lo+=carry; hi+=(lo<carry) as uint; s=x[i+j]+lo; carry=hi+((s<lo) as uint); x[i+j]=s }
+  ai=(*a)[i];carry=0
+  for j..4 {bj=(*b)[j];lo=ai*bj;hi=umulh(ai,bj);lo+=carry;hi+=(lo<carry) as uint;s=x[i+j]+lo;carry=hi+((s<lo) as uint);x[i+j]=s}
   x[i+4]+=carry
  _sc_reduce_u8(&x,out)
 
 _sc_is_canonical(s const []byte) bool:
- b=s as str; s0=_u64_le(b,0); s1=_u64_le(b,8); s2=_u64_le(b,16); s3=_u64_le(b,24)
+ b=s as str;s0=_u64_le(b,0);s1=_u64_le(b,8);s2=_u64_le(b,16);s3=_u64_le(b,24)
  if s3!=_L3: return s3<_L3
  if s2!=0: return false
  if s1!=_L1: return s1<_L1
  s0<_L0
 
 _wnaf(sc const *uint[4],w uint,out *byte[256]):
- s0=(*sc)[0]; s1=(*sc)[1]; s2=(*sc)[2]; s3=(*sc)[3]
+ s0=(*sc)[0];s1=(*sc)[1];s2=(*sc)[2];s3=(*sc)[3]
  for i..256: (*out)[i]=0
- mask=(1<<w)-1; half=1<<(w-1); mod=1<<w; i=0
+ mask=(1<<w)-1;half=1<<(w-1);mod=1<<w;i=0
  while (s0|s1|s2|s3)!=0&&i<256:
   if (s0&1)!=0:
    di=s0&mask
    if di>=half:
-    add=mod-di; (*out)[i]=(((add>>1)+1)|0x80) as byte
-    ns0=s0+add; c=(ns0<s0) as uint; s0=ns0; ns1=s1+c; c=(ns1<s1) as uint; s1=ns1
-    ns2=s2+c; c=(ns2<s2) as uint; s2=ns2; s3+=c
-   else { (*out)[i]=((di>>1)+1) as byte; s0-=di }
-  s0=(s0>>1)|(s1<<63); s1=(s1>>1)|(s2<<63); s2=(s2>>1)|(s3<<63); s3>>=1; i++
+    add=mod-di;(*out)[i]=(((add>>1)+1)|0x80) as byte
+    ns0=s0+add;c=(ns0<s0) as uint;s0=ns0;ns1=s1+c;c=(ns1<s1) as uint;s1=ns1
+    ns2=s2+c;c=(ns2<s2) as uint;s2=ns2;s3+=c
+   else { (*out)[i]=((di>>1)+1) as byte;s0-=di}
+  s0=(s0>>1)|(s1<<63);s1=(s1>>1)|(s2<<63);s2=(s2>>1)|(s3<<63);s3>>=1;i++
 
 _load_w5b(idx uint,neg bool,out *_Niels):
  if idx>=8: return
  o=idx*15
  if neg:
-  for k..5 { out.ypx[k]=_W5B[o+5+k]; out.ymx[k]=_W5B[o+k] }
-  out.xy2d[0]=_P2_0-_W5B[o+10]; for k in 1..5 { out.xy2d[k]=_P2_N-_W5B[o+10+k] }
+  for k..5 {out.ypx[k]=_W5B[o+5+k];out.ymx[k]=_W5B[o+k]}
+  out.xy2d[0]=_P2_0-_W5B[o+10];for k in 1..5 {out.xy2d[k]=_P2_N-_W5B[o+10+k]}
  else:
-  for k..5 { out.ypx[k]=_W5B[o+k]; out.ymx[k]=_W5B[o+5+k]; out.xy2d[k]=_W5B[o+10+k] }
+  for k..5 {out.ypx[k]=_W5B[o+k];out.ymx[k]=_W5B[o+5+k];out.xy2d[k]=_W5B[o+10+k]}
 
 /// Constant-time Curve25519 Montgomery basepoint `X25519(sk, 9)` via Edwards comb (`u = (Z+Y)/(Z-Y)`).
 montgomery_base(sk str,out []byte)!badlen:
  if sk.len!=SEED_BYTES||out.len!=PK_BYTES: fail badlen
- e byte[32]; for i..32 { e[i]=sk[i] }
- e[0]&=248; e[31]=(e[31]&127)|64
- es=e[..] as str; a uint[4]=[_u64_le(es,0),_u64_le(es,8),_u64_le(es,16),_u64_le(es,24)]
- p=_Pt{}; _scalarmult_base(&a,&p)
- num uint[5]; den uint[5]; di uint[5]; u uint[5]
- num[0]=p.z[0]+p.y[0]; den[0]=p.z[0]+_P2_0-p.y[0]
- for i in 1..5 { num[i]=p.z[i]+p.y[i]; den[i]=p.z[i]+_P2_N-p.y[i] }
- fe_inv(&di,&den); fe_mul(&u,&num,&di); fe_to_bytes(&u,out)
- crypto.ct_zero_slice(e[..]); crypto.ct_zero_slice(a[..])
+ e byte[32];defer crypto.ct_zero_slice(e[..]);for i..32 {e[i]=sk[i]}
+ e[0]&=248;e[31]=(e[31]&127)|64
+ es=e[..] as str;a uint[4]=[_u64_le(es,0),_u64_le(es,8),_u64_le(es,16),_u64_le(es,24)];defer crypto.ct_zero_slice(a[..])
+ p=_Pt{};_scalarmult_base(&a,&p)
+ num uint[5];den uint[5];di uint[5];u uint[5]
+ num[0]=p.z[0]+p.y[0];den[0]=p.z[0]+_P2_0-p.y[0]
+ for i in 1..5 {num[i]=p.z[i]+p.y[i];den[i]=p.z[i]+_P2_N-p.y[i]}
+ fe_inv(&di,&den);fe_mul(&u,&num,&di);fe_to_bytes(&u,out)
 
 /// Derives the 32-byte Ed25519 public key from a 32-byte secret `seed`.
 pk_from_seed(seed const []byte,pk []byte)!badlen:
  if seed.len!=SEED_BYTES||pk.len!=PK_BYTES: fail badlen
- h byte[64]; sha512.sha512(seed,h[..])?
- h[0]&=248; h[31]=(h[31]&127)|64
- hs=h[..] as str; a uint[4]=[_u64_le(hs,0),_u64_le(hs,8),_u64_le(hs,16),_u64_le(hs,24)]
- p=_Pt{}; _scalarmult_base(&a,&p); _pt_encode(&p,pk)
- crypto.ct_zero_slice(h[..]); crypto.ct_zero_slice(a[..])
+ h byte[64];defer crypto.ct_zero_slice(h[..]);sha512.sha512(seed,h[..])?
+ h[0]&=248;h[31]=(h[31]&127)|64
+ hs=h[..] as str;a uint[4]=[_u64_le(hs,0),_u64_le(hs,8),_u64_le(hs,16),_u64_le(hs,24)];defer crypto.ct_zero_slice(a[..])
+ p=_Pt{};_scalarmult_base(&a,&p);_pt_encode(&p,pk)
 
 /// Generates a random Ed25519 keypair via OS CSPRNG (`seed` = 32 B, `pk` = 32 B).
 keygen(seed,pk []byte)!badlen|rand uses io:
  if seed.len!=SEED_BYTES||pk.len!=PK_BYTES: fail badlen
- rand.fill_random(seed)?; pk_from_seed(seed,pk)?
+ rand.fill_random(seed)?;pk_from_seed(seed,pk)?
 
 /// Computes the deterministic 64-byte RFC 8032 Ed25519 signature of `msg` (verifies `pk` against `seed`).
 sign(seed const []byte,pk const []byte,msg const []byte,sig []byte)!badlen:
  if seed.len!=SEED_BYTES||pk.len!=PK_BYTES||sig.len!=SIG_BYTES: fail badlen
- h byte[64]; rh byte[64]; kh byte[64]; dpk byte[32]; sha512.sha512(seed,h[..])?
- h[0]&=248; h[31]=(h[31]&127)|64
- hs=h[..] as str; a uint[4]=[_u64_le(hs,0),_u64_le(hs,8),_u64_le(hs,16),_u64_le(hs,24)]
- ap=_Pt{}; _scalarmult_base(&a,&ap)
- st=sha512.init(); st.update(h[32..64]); st.update(msg); st.finish(rh[..])?
- r uint[4]; _sc_reduce64(rh[..],&r); rp=_Pt{}; _scalarmult_base(&r,&rp)
+ h byte[64];rh byte[64];kh byte[64];dpk byte[32]
+ defer {crypto.ct_zero_slice(h[..]);crypto.ct_zero_slice(rh[..]);crypto.ct_zero_slice(kh[..]);crypto.ct_zero_slice(dpk[..])}
+ sha512.sha512(seed,h[..])?
+ h[0]&=248;h[31]=(h[31]&127)|64
+ hs=h[..] as str;a uint[4]=[_u64_le(hs,0),_u64_le(hs,8),_u64_le(hs,16),_u64_le(hs,24)];defer crypto.ct_zero_slice(a[..])
+ ap=_Pt{};_scalarmult_base(&a,&ap)
+ st=sha512.init();defer crypto.ct_zero_val(&st)
+ st.update(h[32..64]);st.update(msg);st.finish(rh[..])?
+ r uint[4];defer crypto.ct_zero_slice(r[..]);_sc_reduce64(rh[..],&r)
+ rp=_Pt{};_scalarmult_base(&r,&rp)
  // Montgomery's simultaneous inversion: 1 fe_inv shared across ap.z and rp.z.
- zz uint[5]; zzi uint[5]; azi uint[5]; rzi uint[5]
- fe_mul(&zz,&ap.z,&rp.z); fe_inv(&zzi,&zz); fe_mul(&azi,&zzi,&rp.z); fe_mul(&rzi,&zzi,&ap.z)
+ zz uint[5];zzi uint[5];azi uint[5];rzi uint[5]
+ fe_mul(&zz,&ap.z,&rp.z);fe_inv(&zzi,&zz);fe_mul(&azi,&zzi,&rp.z);fe_mul(&rzi,&zzi,&ap.z)
  _pt_encode_zi(&ap,&azi,dpk[..])
- diff byte=0; for i..32: diff|=dpk[i]^pk[i]
- if diff!=0 { crypto.ct_zero_slice(h[..]); crypto.ct_zero_slice(rh[..]); crypto.ct_zero_slice(a[..]); crypto.ct_zero_slice(r[..]); crypto.ct_zero_slice(dpk[..]); fail badlen }
+ diff byte=0;for i..32: diff|=dpk[i]^pk[i]
+ if diff!=0: fail badlen
  _pt_encode_zi(&rp,&rzi,sig[..32])
- st.update(sig[..32]); st.update(dpk[..]); st.update(msg); st.finish(kh[..])?
- k uint[4]; _sc_reduce64(kh[..],&k); s uint[4]; _sc_muladd(&s,&k,&a,&r)
+ st.update(sig[..32]);st.update(dpk[..]);st.update(msg);st.finish(kh[..])?
+ k uint[4];defer crypto.ct_zero_slice(k[..]);_sc_reduce64(kh[..],&k)
+ s uint[4];defer crypto.ct_zero_slice(s[..]);_sc_muladd(&s,&k,&a,&r)
  for i..4: _put64_le(sig,32+(i<<3),s[i])
- crypto.ct_zero_slice(h[..]); crypto.ct_zero_slice(rh[..]); crypto.ct_zero_slice(kh[..]); crypto.ct_zero_slice(a[..]); crypto.ct_zero_slice(r[..]); crypto.ct_zero_slice(k[..]); crypto.ct_zero_slice(s[..]); crypto.ct_zero_slice(dpk[..])
 
 /// Strictly verifies a 64-byte RFC 8032 Ed25519 signature (rejects `S >= L`, non-canonical `y >= p`, small-order `A`, invalid points).
 verify(pk,msg,sig const []byte) bool:
  if pk.len!=PK_BYTES||sig.len!=SIG_BYTES||!_sc_is_canonical(sig[32..64]): return false
  ap=_Pt{}
  if !_pt_decode_strict(pk,&ap): return false
- ap.x[0]=_P2_0-ap.x[0]; ap.t[0]=_P2_0-ap.t[0]
- for i in 1..5 { ap.x[i]=_P2_N-ap.x[i]; ap.t[i]=_P2_N-ap.t[i] }
- fe_canon(&ap.x); fe_canon(&ap.t)
- a2=ap; _pt_dbl(&a2,true)
+ ap.x[0]=_P2_0-ap.x[0];ap.t[0]=_P2_0-ap.t[0]
+ for i in 1..5 {ap.x[i]=_P2_N-ap.x[i];ap.t[i]=_P2_N-ap.t[i]}
+ fe_canon(&ap.x);fe_canon(&ap.t)
+ a2=ap;_pt_dbl(&a2,true)
  // Reject all 8 small-order torsion public keys: order(A)|8 iff order([2]A)|4 iff X([2]A)==0 or Y([2]A)==0.
  if _fe_is_zero(&a2.x)||_fe_is_zero(&a2.y): return false
- atab _Cached[8]; _pt_to_cached(&ap,&atab[0])
- a2c=_Cached{}; _pt_to_cached(&a2,&a2c); cur=ap
- for j in 1..8 { _pt_add_cached(&cur,&a2c,false,true); _pt_to_cached(&cur,&atab[j]) }
- kh byte[64]; st=sha512.init(); st.update(sig[..32]); st.update(pk); st.update(msg)
- st.finish(kh[..]) catch { _: return false }
- k uint[4]; _sc_reduce64(kh[..],&k)
- ss=sig as str; s uint[4]=[_u64_le(ss,32),_u64_le(ss,40),_u64_le(ss,48),_u64_le(ss,56)]
- na byte[256]; nb byte[256]; _wnaf(&k,5,&na); _wnaf(&s,5,&nb)
- top=255; while top>0&&top<256&&na[top]==0&&nb[top]==0 { top-- }
+ atab _Cached[8];_pt_to_cached(&ap,&atab[0])
+ a2c=_Cached{};_pt_to_cached(&a2,&a2c);cur=ap
+ for j in 1..8 {_pt_add_cached(&cur,&a2c,false,true);_pt_to_cached(&cur,&atab[j])}
+ kh byte[64];st=sha512.init();st.update(sig[..32]);st.update(pk);st.update(msg)
+ st.finish(kh[..]) catch {_: return false}
+ k uint[4];_sc_reduce64(kh[..],&k)
+ ss=sig as str;s uint[4]=[_u64_le(ss,32),_u64_le(ss,40),_u64_le(ss,48),_u64_le(ss,56)]
+ na byte[256];nb byte[256];_wnaf(&k,5,&na);_wnaf(&s,5,&nb)
+ top=255;while top>0&&top<256&&na[top]==0&&nb[top]==0 {top--}
  if top>255: return false
- q=_Pt{y=[1,0,0,0,0] z=[1,0,0,0,0]}; np=_Niels{}
+ q=_Pt{y=[1,0,0,0,0] z=[1,0,0,0,0]};np=_Niels{}
  for step..top+1:
-  i=top-step; if i>=256: break
-  da=na[i] as uint; db=nb[i] as uint
+  i=top-step;if i>=256: break
+  da=na[i] as uint;db=nb[i] as uint
   if step>0: _pt_dbl(&q,(da|db)!=0)
-  if da!=0 { idx=(da&15)-1; if idx<8: _pt_add_cached(&q,&atab[idx],(da&0x80)!=0,db!=0) }
-  if db!=0 { _load_w5b((db&15)-1,(db&0x80)!=0,&np); _pt_add_niels(&q,&np,false) }
- enc byte[32]; _pt_encode(&q,enc[..])
- diff byte=0; for i..32 { diff|=enc[i]^sig[i] }
+  if da!=0 {idx=(da&15)-1;if idx<8: _pt_add_cached(&q,&atab[idx],(da&0x80)!=0,db!=0)}
+  if db!=0 {_load_w5b((db&15)-1,(db&0x80)!=0,&np);_pt_add_niels(&q,&np,false)}
+ enc byte[32];_pt_encode(&q,enc[..])
+ diff byte=0;for i..32 {diff|=enc[i]^sig[i]}
  diff==0
 
 _from_hex(hx str,out []byte):
  if hx.len<out.len*2: return
- for i..out.len { k=i*2; if k+1>=hx.len: break; h=hx[k]; l=hx[k+1]; out[i]=((((if h>='a': h-'a'+10 else: h-'0') as uint)<<4)|((if l>='a': l-'a'+10 else: l-'0') as uint)) as byte }
+ for i..out.len {k=i*2;if k+1>=hx.len: break;h=hx[k];l=hx[k+1];out[i]=((((if h>='a': h-'a'+10 else: h-'0') as uint)<<4)|((if l>='a': l-'a'+10 else: l-'0') as uint)) as byte}
 
 _hex_eq(b const []byte,hx str) bool:
  if hx.len!=b.len*2: return false
- dig="0123456789abcdef"; for i..b.len { v=b[i] as uint; k=i*2; if k+1>=hx.len||hx[k]!=dig[v>>4]||hx[k+1]!=dig[v&15]: return false }; true
+ dig="0123456789abcdef";for i..b.len {v=b[i] as uint;k=i*2;if k+1>=hx.len||hx[k]!=dig[v>>4]||hx[k+1]!=dig[v&15]: return false};true
 
 _check_vec(seed_hx,pk_hx str,msg const []byte,sig_hx str) bool:
- seed byte[32]; pk byte[32]; sig byte[64]; _from_hex(seed_hx,seed[..])
- pk_from_seed(seed[..],pk[..]) catch { _: return false }
+ seed byte[32];pk byte[32];sig byte[64];_from_hex(seed_hx,seed[..])
+ pk_from_seed(seed[..],pk[..]) catch {_: return false}
  if !_hex_eq(pk[..],pk_hx): return false
- sign(seed[..],pk[..],msg,sig[..]) catch { _: return false }
+ sign(seed[..],pk[..],msg,sig[..]) catch {_: return false}
  _hex_eq(sig[..],sig_hx)&&verify(pk[..],msg,sig[..])
 
 test "ed25519 RFC 8032 §7.1 all 5 official test vectors":
- m0 byte[0]; m1 byte[1]=[0x72]; m2 byte[2]=[0xaf,0x82]
+ m0 byte[0];m1 byte[1]=[0x72];m2 byte[2]=[0xaf,0x82]
  assert(_check_vec("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60","d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",m0[..],"e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"))
  assert(_check_vec("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb","3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",m1[..],"92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"))
  assert(_check_vec("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7","fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",m2[..],"6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"))
@@ -453,45 +456,45 @@ test "ed25519 RFC 8032 §7.1 all 5 official test vectors":
  _from_hex("88acba6b965610b5480109c8b17b80e1b7b750dfc7598d5d5011fd2dcc5600a32ef5b52a1ecc820e308aa342721aac0943bf6686b64b2579376504ccc493d97e6aed3fb0f9cd71a43dd497f01f17c0e2cb3797aa2a2f256656168e6c496afc5fb93246f6b1116398a346f1a641f3b041e989f7914f90cc2c7fff357876e506b5",m1024[768..896])
  _from_hex("0d334ba77c225bc307ba537152f3f1610e4eafe595f6d9d90d11faa933a15ef1369546868a7f3a45a96768d40fd9d03412c091c6315cf4fde7cb68606937380db2eaaa707b4c4185c32eddcdd306705e4dc1ffc872eeee475a64dfac86aba41c0618983f8741c5ef68d3a101e8a3b8cac60c905c15fc910840b94c00a0b9d0",m1024[896..1023])
  assert(_check_vec("f5e5767cf153319517630f226876b86c8160cc583bc013744c6bf255f5cc0ee5","278117fc144c72340f67d0f2316e8386ceffbf2b2428c9c51fef7c597f1d426e",m1024[..],"0aab4c900501b3e24d7cdf4663326a3a87df5e4843b2cbdb67cbf6e460fec350aa5371b1508f9f4528ecea23c436d94b5e8fcd4f681e30a6ac00a9704a188a03"))
- m5 byte[64]; abc byte[3]=['a','b','c']; sha512.sha512(abc[..],m5[..])?
+ m5 byte[64];abc byte[3]=['a','b','c'];sha512.sha512(abc[..],m5[..])?
  assert(_check_vec("833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42","ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",m5[..],"dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b58909351fc9ac90b3ecfdfbc7c66431e0303dca179c138ac17ad9bef1177331a704"))
 
 test "ed25519 keygen, tamper rejection, S>=L malleability, and non-canonical y>=p":
- seed byte[32]; pk byte[32]; sig byte[64]; keygen(seed[..],pk[..])?
- msg byte[16]; for i..16 { msg[i]=(i*7+3) as byte }
- sign(seed[..],pk[..],msg[..],sig[..])?; assert(verify(pk[..],msg[..],sig[..]))
- msg[5]^=1; assert(!verify(pk[..],msg[..],sig[..])); msg[5]^=1; sig[0]^=1; assert(!verify(pk[..],msg[..],sig[..])); sig[0]^=1
- sig[32]^=1; assert(!verify(pk[..],msg[..],sig[..])); sig[32]^=1; pk[15]^=1; assert(!verify(pk[..],msg[..],sig[..])); pk[15]^=1
+ seed byte[32];pk byte[32];sig byte[64];keygen(seed[..],pk[..])?
+ msg byte[16];for i..16 {msg[i]=(i*7+3) as byte}
+ sign(seed[..],pk[..],msg[..],sig[..])?;assert(verify(pk[..],msg[..],sig[..]))
+ msg[5]^=1;assert(!verify(pk[..],msg[..],sig[..]));msg[5]^=1;sig[0]^=1;assert(!verify(pk[..],msg[..],sig[..]));sig[0]^=1
+ sig[32]^=1;assert(!verify(pk[..],msg[..],sig[..]));sig[32]^=1;pk[15]^=1;assert(!verify(pk[..],msg[..],sig[..]));pk[15]^=1
  // Malleability: S' = S + L (S >= L) must be rejected.
- msig byte[64]; for i..64 { msig[i]=sig[i] }
- ms=msig[..] as str; s0=_u64_le(ms,32); s1=_u64_le(ms,40); s2=_u64_le(ms,48); s3=_u64_le(ms,56)
- n0=s0+_L0; c0=(n0<s0) as uint; n1=s1+_L1; c1=(n1<s1) as uint; n1+=c0; c1+=(n1<c0) as uint
- n2=s2+c1; c2=(n2<c1) as uint; n3=s3+_L3+c2
- _put64_le(msig[..],32,n0); _put64_le(msig[..],40,n1); _put64_le(msig[..],48,n2); _put64_le(msig[..],56,n3)
+ msig byte[64];for i..64 {msig[i]=sig[i]}
+ ms=msig[..] as str;s0=_u64_le(ms,32);s1=_u64_le(ms,40);s2=_u64_le(ms,48);s3=_u64_le(ms,56)
+ n0=s0+_L0;c0=(n0<s0) as uint;n1=s1+_L1;c1=(n1<s1) as uint;n1+=c0;c1+=(n1<c0) as uint
+ n2=s2+c1;c2=(n2<c1) as uint;n3=s3+_L3+c2
+ _put64_le(msig[..],32,n0);_put64_le(msig[..],40,n1);_put64_le(msig[..],48,n2);_put64_le(msig[..],56,n3)
  assert(!verify(pk[..],msg[..],msig[..]))
  // Non-canonical pk y >= p, negative zero (x=0, sign=1), and off-curve point (y=2) must be rejected.
  badpk byte[32]
  for hx in ["edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f","ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","0100000000000000000000000000000000000000000000000000000000000080","0200000000000000000000000000000000000000000000000000000000000000"]:
-  _from_hex(hx,badpk[..]); assert(!verify(badpk[..],msg[..],sig[..]))
+  _from_hex(hx,badpk[..]);assert(!verify(badpk[..],msg[..],sig[..]))
  // All 8 small-order torsion public keys (orders 1, 2, 4, 8) + forged (R=A, S=0) must be rejected.
  zsig byte[64]
  // Order 1 (0,1), Order 2 (0,-1), Order 4 (±sqrt(-1),0):
- for i..32 { badpk[i]=0 }; badpk[0]=1; for j..32 { zsig[j]=badpk[j] }; assert(!verify(badpk[..],msg[..],zsig[..]))
- badpk[0]=0xec; for i in 1..31 { badpk[i]=0xff }; badpk[31]=0x7f; for j..32 { zsig[j]=badpk[j] }; assert(!verify(badpk[..],msg[..],zsig[..]))
- for i..32 { badpk[i]=0 }; for j..32 { zsig[j]=0 }; assert(!verify(badpk[..],msg[..],zsig[..]))
- badpk[31]=0x80; zsig[31]=0x80; assert(!verify(badpk[..],msg[..],zsig[..]))
+ for i..32 {badpk[i]=0};badpk[0]=1;for j..32 {zsig[j]=badpk[j]};assert(!verify(badpk[..],msg[..],zsig[..]))
+ badpk[0]=0xec;for i in 1..31 {badpk[i]=0xff};badpk[31]=0x7f;for j..32 {zsig[j]=badpk[j]};assert(!verify(badpk[..],msg[..],zsig[..]))
+ for i..32 {badpk[i]=0};for j..32 {zsig[j]=0};assert(!verify(badpk[..],msg[..],zsig[..]))
+ badpk[31]=0x80;zsig[31]=0x80;assert(!verify(badpk[..],msg[..],zsig[..]))
  // All 4 order-8 torsion points (pair +/- sign bit):
  for hx in ["26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05","c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa"]:
-  _from_hex(hx,badpk[..]); for j..32 { zsig[j]=badpk[j] }; assert(!verify(badpk[..],msg[..],zsig[..]))
-  badpk[31]^=0x80; zsig[31]=badpk[31]; assert(!verify(badpk[..],msg[..],zsig[..]))
+  _from_hex(hx,badpk[..]);for j..32 {zsig[j]=badpk[j]};assert(!verify(badpk[..],msg[..],zsig[..]))
+  badpk[31]^=0x80;zsig[31]=badpk[31];assert(!verify(badpk[..],msg[..],zsig[..]))
  // Non-canonical R (y = 2^255 - 19 >= p) must be rejected.
- _from_hex("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",msig[..32]); for i in 32..64 { msig[i]=sig[i] }
+ _from_hex("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",msig[..32]);for i in 32..64 {msig[i]=sig[i]}
  assert(!verify(pk[..],msg[..],msig[..]))
  // Montgomery basepoint conversion matches RFC 7748 §6.1 Alice/Bob public keys.
- xsk byte[32]; xpk byte[32]; _from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",xsk[..])
+ xsk byte[32];xpk byte[32];_from_hex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a",xsk[..])
  montgomery_base(xsk[..] as str,xpk[..])?
  assert(_hex_eq(xpk[..],"8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a"))
  assert(!verify(pk[..31],msg[..],sig[..])&&!verify(pk[..],msg[..],sig[..63]))
- bad=false; pk_from_seed(seed[..31],pk[..]) !badlen { bad=true }; assert(bad)
- bad=false; sign(seed[..],pk[..],msg[..],sig[..63]) !badlen { bad=true }; assert(bad)
- wpk byte[32]; for i..32 { wpk[i]=pk[i]^0x55 }; bad=false; sign(seed[..],wpk[..],msg[..],sig[..]) !badlen { bad=true }; assert(bad)
+ bad=false;pk_from_seed(seed[..31],pk[..]) !badlen {bad=true};assert(bad)
+ bad=false;sign(seed[..],pk[..],msg[..],sig[..63]) !badlen {bad=true};assert(bad)
+ wpk byte[32];for i..32 {wpk[i]=pk[i]^0x55};bad=false;sign(seed[..],wpk[..],msg[..],sig[..]) !badlen {bad=true};assert(bad)
