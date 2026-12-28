@@ -275,24 +275,33 @@ rf_eval_ct(ec *ExpCtx, id uint) CtVal uses alloc mem io:
  if k == EK_UNARY && ex.a == UO_NOT { iv = rf_eval_ct(ec, ex.b); return if iv.kind == CT_BOOL: CtVal{kind=CT_BOOL b=!iv.b rf=iv.rf} else: CtVal{} }
  if k == EK_BINARY:
   op = ex.a; lv = rf_eval_ct(ec, ex.b)
-  if lv.kind == CT_NONE: return CtVal{}
+  left_kind=lv.kind
+  if left_kind==CT_NONE: return CtVal{}
+  left_reflected=lv.rf;left_bool=lv.b
   if op == BO_LAND:
-   if lv.kind != CT_BOOL: return CtVal{}
-   if !lv.b: return CtVal{kind=CT_BOOL b=false rf=lv.rf}
+   if left_kind!=CT_BOOL: return CtVal{}
+   if !left_bool: return CtVal{kind=CT_BOOL b=false rf=left_reflected}
    rv = rf_eval_ct(ec, ex.c)
-   return if rv.kind == CT_BOOL: CtVal{kind=CT_BOOL b=rv.b rf=lv.rf || rv.rf} else: CtVal{}
+   return if rv.kind==CT_BOOL: CtVal{kind=CT_BOOL b=rv.b rf=left_reflected||rv.rf} else: CtVal{}
   if op == BO_LOR:
-   if lv.kind != CT_BOOL: return CtVal{}
-   if lv.b: return CtVal{kind=CT_BOOL b=true rf=lv.rf}
+   if left_kind!=CT_BOOL: return CtVal{}
+   if left_bool: return CtVal{kind=CT_BOOL b=true rf=left_reflected}
    rv = rf_eval_ct(ec, ex.c)
-   return if rv.kind == CT_BOOL: CtVal{kind=CT_BOOL b=rv.b rf=lv.rf || rv.rf} else: CtVal{}
+   return if rv.kind==CT_BOOL: CtVal{kind=CT_BOOL b=rv.b rf=left_reflected||rv.rf} else: CtVal{}
+  left_int=lv.u
   rv = rf_eval_ct(ec, ex.c)
-  if rv.kind != lv.kind: return CtVal{}
-  rf = lv.rf || rv.rf
-  if lv.kind == CT_STR: return if op == BO_EQ: CtVal{kind=CT_BOOL b=lv.s == rv.s rf=rf} elif op == BO_NE: CtVal{kind=CT_BOOL b=lv.s != rv.s rf=rf} else: CtVal{}
-  if lv.kind == CT_BOOL: return if op == BO_EQ: CtVal{kind=CT_BOOL b=lv.b == rv.b rf=rf} elif op == BO_NE: CtVal{kind=CT_BOOL b=lv.b != rv.b rf=rf} else: CtVal{}
-  if lv.kind == CT_INT:
-   a = lv.u; b = rv.u
+  if rv.kind!=left_kind: return CtVal{}
+  rf=left_reflected||rv.rf
+  if left_kind==CT_STR:
+   if op==BO_EQ: return CtVal{kind=CT_BOOL b=lv.s==rv.s rf=rf}
+   if op==BO_NE: return CtVal{kind=CT_BOOL b=lv.s!=rv.s rf=rf}
+   return CtVal{}
+  if left_kind==CT_BOOL:
+   if op==BO_EQ: return CtVal{kind=CT_BOOL b=left_bool==rv.b rf=rf}
+   if op==BO_NE: return CtVal{kind=CT_BOOL b=left_bool!=rv.b rf=rf}
+   return CtVal{}
+  if left_kind==CT_INT:
+   a=left_int;b=rv.u
    if op == BO_EQ: return CtVal{kind=CT_BOOL b=a == b rf=rf}
    if op == BO_NE: return CtVal{kind=CT_BOOL b=a != b rf=rf}
    if op == BO_LT: return CtVal{kind=CT_BOOL b=a < b rf=rf}
