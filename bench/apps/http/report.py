@@ -14,6 +14,7 @@ from run import (block_size, checkpoint, load_worker_count, raw_file, read, read
                  verify_controls, verify_rows)
 from apps.runtime import validate_runtime
 
+PEAK_RSS = ("vmhwm_kib", "peak_kib")
 AFTER_FIRST_REPLIES = "p999_after_first_replies_us"
 MIN_AFTER_FIRST_REPLIES = 10_000
 
@@ -55,6 +56,16 @@ def spread(values):
     return dict(n=len(available), median=median(available), q1=q1, q3=q3, low=min(available), high=max(available))
 
 
+def rss_checks(rows):
+    checks = {field: {"missing": sum(row[field] is None for row in rows)} for field in RSS}
+    for field in PEAK_RSS:
+        checks[field]["below_final_rss"] = sum(
+            row[field] is not None and row["end_kib"] is not None and row[field] < row["end_kib"]
+            for row in rows
+        )
+    return checks
+
+
 def summarize(manifest, cfg, rows, *, after_first_replies=False):
     for n in cfg["workers"]:
         for c in cfg["connections"]:
@@ -65,6 +76,7 @@ def summarize(manifest, cfg, rows, *, after_first_replies=False):
                 for k in ("rps", *RSS, "span_s", "max_dial_ms", "first_wave_ms", "after_first_wave",
                           "avg_inflight", "startup_fraction"):
                     result[k] = spread([row[k] for row in selected])
+                result["rss_checks"] = rss_checks(selected)
                 for p in PERCENTILES:
                     result[p] = spread([row["latency_us"][p] for row in selected])
                 if cfg.get("client_usage"):
@@ -195,10 +207,11 @@ def markdown(manifest, cfg, rows, results, control, sample_hash, note="", *, aft
     line("The launcher reads VmHWM and a final smaps_rollup RSS snapshot from the server after the counter checks. "
          "It also records the wait4 peak on exit. Both peak estimates can undercount resident pages. "
          "Each memory column shows KiB and the number of positive readings.")
-    consistent_rss = all(r["end_kib"] is not None for r in rows)
-    for field in ("vmhwm_kib", "peak_kib"):
-        missing = sum(r[field] is None for r in rows)
-        lower = sum(r[field] is not None and r["end_kib"] is not None and r[field] < r["end_kib"] for r in rows)
+    memory = rss_checks(rows)
+    consistent_rss = not memory["end_kib"]["missing"]
+    for field in PEAK_RSS:
+        missing = memory[field]["missing"]
+        lower = memory[field]["below_final_rss"]
         consistent_rss = consistent_rss and not (missing or lower)
         line()
         line(f'Of {len(rows)} batches, {missing} lacked a {RSS[field]} reading '
