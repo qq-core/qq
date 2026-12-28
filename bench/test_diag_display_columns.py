@@ -55,7 +55,8 @@ def run(binary: Path, cwd: Path, name: str, *flags: str, status: int = 1) -> sub
         [binary, "check", "--no-cache", *flags, name],
         cwd=cwd, capture_output=True, env=dict(os.environ, QQ_STD=str(ROOT / "std")), timeout=20,
     )
-    assert result.returncode == status, (binary, name, result.returncode, result.stdout, result.stderr)
+    if result.returncode != status:
+        raise AssertionError((binary, name, result.returncode, result.stdout, result.stderr))
     return result
 
 
