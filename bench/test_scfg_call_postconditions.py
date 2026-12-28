@@ -63,6 +63,106 @@ main() int uses alloc:
 '''
 
 
+TOML_REUSED = r'''import std/toml
+main() int uses alloc:
+ pool=str.buf_with_cap(1)
+ strings=vec.new<str>()
+ rows=vec.new<toml.Kv>()
+ toml.parse_str_array("[\"\\n\"]",&strings,&pool) !badtoml: return 2
+ if strings[0]!="\n": return 3
+ toml.parse_inline_table("{ k = \"z\\n\" }",&rows,&pool) !badtoml: return 4
+ if rows[0].key!="k": return 5
+ 0
+'''
+
+TOML_REUSED_EARLIER = TOML_REUSED.replace('rows[0].key!="k"', r'strings[0]!="\n"')
+TOML_REUSED_LATER = TOML_REUSED.replace(' if rows[0].key', ' pool.push("later")\n if rows[0].key')
+
+
+# A generated close can reach a callback even when the callback carries no arguments.
+EARLIER_CLEANUP_CALLBACK = '''import std/str
+import std/vec
+one() int: 1
+two() int: 2
+select(flag bool) Fn() int: if flag: one else: two
+struct Cleanup: flag bool
+Cleanup.close():
+ pick=select(flag)
+ _=pick()
+struct Wrapper: child Cleanup
+run_cleanup(flag bool):
+ wrapper=Wrapper{child=Cleanup{=flag}}
+ _=wrapper.child.flag
+publish_after_callback(out *vec.Vec<str>,pool *str.Buf,flag bool) uses alloc:
+ run_cleanup(flag)
+ pool.push("x")
+ out.push(pool.as_str())
+publish(out *vec.Vec<str>,pool *str.Buf) uses alloc:
+ pool.push("y")
+ out.push(pool.as_str())
+probe(flag bool) int uses alloc:
+ pool=str.buf_with_cap(64)
+ first=vec.new<str>()
+ second=vec.new<str>()
+ publish_after_callback(&first,&pool,flag)
+ publish(&second,&pool)
+ second[0].len as int
+'''
+
+EARLIER_DIRECT_CLEANUP = EARLIER_CLEANUP_CALLBACK.replace(" pick=select(flag)\n _=pick()", " _=one()")
+
+
+EARLIER_LAYOUT_QUERY = '''import std/str
+import std/vec
+publish(out *vec.Vec<str>,pool *str.Buf,layout bool) uses alloc:
+ if layout:
+  _=sizeof(uint)
+  _=alignof(uint)
+ pool.push("x")
+ out.push(pool.as_str())
+
+read(layout bool) int uses alloc:
+ pool=str.buf_with_cap(64)
+ first=vec.new<str>()
+ second=vec.new<str>()
+ publish(&first,&pool,layout)
+ publish(&second,&pool,false)
+ second[0].len as int
+'''
+
+
+EARLIER_DIRECT_LAMBDA = EARLIER_LAYOUT_QUERY.replace(
+    "  _=sizeof(uint)\n", "  _=(|n uint| n+1)(sizeof(uint))\n",
+)
+
+
+EARLIER_NAMED = EARLIER_LAYOUT_QUERY.replace(
+    "layout bool) uses alloc:", "layout bool=false) uses alloc:", 1,
+).replace("publish(&first,&pool,layout)", "publish(layout=layout,pool=&pool,out=&first)")
+EARLIER_DEFAULT = EARLIER_NAMED.replace("layout=layout,pool=&pool", "pool=&pool")
+
+
+ALIASED_OUTPUT = '''import std/str
+import std/vec
+append(out *vec.Vec<str>,pool *str.Buf) uses alloc:
+ pool.push("x")
+ out.push(pool.as_str())
+
+main() int uses alloc:
+ pool=str.buf_with_cap(1)
+ first=vec.new<str>()
+ append(&first,&pool)
+ if first[0]!="x": return 1
+ alias=&first
+ append(alias,&pool)
+ if first[0]!="x": return 2
+ 0
+'''
+
+
+SAME_OUTPUT = ALIASED_OUTPUT.replace(" alias=&first\n append(alias,&pool)", " append(&first,&pool)")
+
+
 TOML_EARLIER = '''import std/str
 import std/toml
 import std/vec
@@ -197,17 +297,22 @@ def report(binary, source):
         raise AssertionError((binary, source, run.returncode, run.stdout[-1000:], run.stderr[-1000:])) from error
     rows = check_report(data, run.returncode, require_solver_work=True)
     marker = data["safety_cfg_cutover"]
-    assert marker["frontend_ok"], (binary, source.name, rows[:4])
-    assert function_coverage(marker, source, ROOT)[source.resolve()][2] > 0, (binary, source.name)
+    if not marker["frontend_ok"]:
+        raise AssertionError((binary, source.name, rows[:4]))
+    if function_coverage(marker, source, ROOT)[source.resolve()][2] <= 0:
+        raise AssertionError((binary, source.name, "no functions checked"))
     return rows
 
 
 def check_pair(pair, source, directory, expected):
     left, right = (report(binary, source) for binary in pair)
-    assert signature(left, directory) == signature(right, directory), (source.name, left[:4], right[:4])
+    if signature(left, directory) != signature(right, directory):
+        raise AssertionError((source.name, left[:4], right[:4]))
     got = sorted((row["code"], row["line"], row["col"]) for row in left)
-    assert all(Path(row["file"]).resolve() == source.resolve() for row in left), (source.name, left[:4])
-    assert got == expected, (source.name, got[:8], expected)
+    if any(Path(row["file"]).resolve() != source.resolve() for row in left):
+        raise AssertionError((source.name, left[:4]))
+    if got != expected:
+        raise AssertionError((source.name, got[:8], expected))
 
 
 def scalar_vector_parameter(pair, directory):
@@ -291,6 +396,17 @@ def main():
         ("toml_discarded_fresh", TOML_DISCARDED_FRESH, []),
         ("toml_shadowed_fresh", TOML_SHADOWED_FRESH, []),
         ("toml_earlier", TOML_EARLIER, [("E130", 9, 2)]),
+        ("toml_reused", TOML_REUSED, []),
+        ("toml_reused_earlier", TOML_REUSED_EARLIER, [("E130", 9, 5)]),
+        ("toml_reused_later", TOML_REUSED_LATER, [("E130", 10, 5)]),
+        ("earlier_cleanup_callback", EARLIER_CLEANUP_CALLBACK, [("E130", 27, 2)]),
+        ("earlier_direct_cleanup", EARLIER_DIRECT_CLEANUP, []),
+        ("earlier_layout_query", EARLIER_LAYOUT_QUERY, []),
+        ("earlier_direct_lambda", EARLIER_DIRECT_LAMBDA, [("E130", 16, 2)]),
+        ("earlier_named", EARLIER_NAMED, []),
+        ("earlier_default", EARLIER_DEFAULT, [("E130", 16, 2)]),
+        ("aliased_output", ALIASED_OUTPUT, [("E130", 14, 5), ("E132", 13, 2)]),
+        ("same_output", SAME_OUTPUT, [("E130", 13, 5), ("E132", 12, 2)]),
         ("toml_later", TOML_LATER, [("E130", 9, 2)]),
     )
     with tempfile.TemporaryDirectory(prefix="qq_scfg_call_postconditions_") as tmp:
@@ -300,6 +416,7 @@ def main():
             source.write_text(text, encoding="utf-8")
             check_pair(pair, source, directory, expected)
         check_pair(pair, ROOT / "std/toml.qq", directory, [])
+        check_pair(pair, ROOT / "tests/qq/toml_scalar.qq", directory, [])
         scalar_vector_parameter(pair, directory)
     print("PASS paired SCFG call output freshness and invalidation checks")
 

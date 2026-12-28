@@ -45,7 +45,10 @@ pub(super) fn slot(c: &Checked, cfg: &Scfg, op: ScfgOp, wanted: u32) -> (u32, Op
     (SC_NO, None)
 }
 #[allow(clippy::too_many_arguments)]
-fn store_edge(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, edge: super::super::summary::StoreEdge, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>) {
+fn store_edge(
+    c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, sum: &Summary,
+    edge: super::super::summary::StoreEdge, op: ScfgOp, emit_it: bool, out: &mut Vec<Diag>,
+) {
     let (dst, dst_expr) = slot(c, cfg, op, edge.dst_slot);
     if edge.dst_slot == edge.src_slot {
         store::sibling(c, cfg, st, edge, op, dst, dst_expr);
@@ -68,7 +71,7 @@ fn store_edge(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, edge: supe
     let old = st.deps.clone();
     let mut content = store::source(c, cfg, &old, src, src_expr, edge.src_path, op.span);
     if edge.order != 0 && direct_call_id(c, op.origin_expr) == Some(edge.fid) {
-        content.publish(c, cfg, st.current_op, op.origin_expr, dst_expr, src_expr);
+        content.publish(c, cfg, sum, st.current_op, op.origin_expr, (dst_expr, src_expr));
     }
     // A helper can retain an Arena allocation through a pointer argument without retaining that pointer.
     if edge.arena_src {
@@ -459,7 +462,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
         if !shared { swap_deps(cfg, st, op, emit_it, out); }
     } else {
         for &edge in super::super::summary::call_store_edges(c, sum, op.origin_expr) {
-            store_edge(c, cfg, st, facts, edge, op, emit_it, out);
+            store_edge(c, cfg, st, facts, sum, edge, op, emit_it, out);
         }
     }
     capture::invoke(c, cfg, st, sum, returned, op, cs, emit_it, out);

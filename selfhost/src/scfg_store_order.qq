@@ -1,6 +1,7 @@
 /// A view may be acquired after the writes to its buffer. Keep that fact per store.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_sum_util.*
 import scfg_state.*;import scfg_alias;import view_coerce;import std/str;import scfg_sum_stability;import safety_util
+import reach
 
 const _FINAL=1
 const _SUCCESS=2
@@ -141,14 +142,14 @@ _local_address(sm *Sema,cfg const *Scfg,e uint) uint:
  key=scfg_alias.expr_place_key(sm,cfg.fn_id,ex.a)
  if key_root_kind(key)==SC_ROOT_LOCAL&&key_root_only(key)==key: key else: NO
 
-_publication_stmt(ctx const *Ctx,st Stmt,call uint) bool:
+_publication_call(ctx const *Ctx,st Stmt) uint:
  if st.kind!=SK_EXPR:
-  if st.kind!=SK_ASSIGN||st.b!=AO_SET: return false
+  if st.kind!=SK_ASSIGN||st.b!=AO_SET: return NO
   dst=ctx.exprs[st.a]
-  if dst.kind!=EK_IDENT||dst.s!="_": return false
+  if dst.kind!=EK_IDENT||dst.s!="_": return NO
  e=if st.kind==SK_EXPR: st.a else: st.c
- ex=ctx.exprs[e]
- (if ex.kind in EK_TRY,EK_CATCH: ex.a else: e)==call
+ ex=ctx.exprs[e];call=if ex.kind in EK_TRY,EK_CATCH: ex.a else: e
+ if ctx.exprs[call].kind==EK_CALL: call else: NO
 
 struct _PublicationPrefix: start,position uint
 
@@ -158,7 +159,7 @@ _publication_prefix(ctx const *Ctx,start,n,call,depth uint,remaining *uint) ?_Pu
  if cost>*remaining { *remaining=0;return none}
  *remaining-=cost
  for pos in start..start+n:
-  if _publication_stmt(ctx,ctx.stmts[ctx.ids[pos]],call): return _PublicationPrefix{start pos}
+  if _publication_call(ctx,ctx.stmts[ctx.ids[pos]])==call: return _PublicationPrefix{start pos}
  if depth==0: return none
  next=depth-1
  for pos in start..start+n:
@@ -183,11 +184,59 @@ _publication_prefix(ctx const *Ctx,start,n,call,depth uint,remaining *uint) ?_Pu
     if hit=_publication_prefix(ctx,arm.b_s,arm.b_n,call,next,remaining): return hit
  none
 
-// Earlier publications might pass through an array or another call. Only the first
-// use of a fresh buffer can rule them out, including other arguments to this call.
-_fresh_buffer(sm *Sema,fid,call,addr uint) bool:
- if fid>=sm.fns.len: return false
- f=sm.fns[fid];base=sm.ctx.exprs[addr].a;lid=sm.einfo[base].r1;ty=sm.einfo[base].ty
+// Check the same direct dependencies used by tree shaking, including structural cleanup.
+_resolved_dispatch(sm *Sema,entry uint) bool uses alloc mem:
+ if entry>=sm.fns.len: return false
+ use seen=vec.zeros<bool>(sm.fns.len)
+ use calls=vec.new<uint>()
+ use empty=reach.Reach{}
+ seen[entry]=true
+ calls.push(entry)
+ w=reach.Walk{=sm fn_live=&seen glob_live=&empty.glob_live ca_live=&empty.ca_live wl=&calls watch_calls=true}
+ while fid=w.wl.pop():
+  f=sm.fns[fid]
+  if f.has_ind_call||f.calls_extern: return false
+  reach.walk_fn(&w,fid)
+  if w.indirect||w.scoped: return false
+ true
+
+// An earlier ordered publication may retain a view in a separate local output.
+_prior_output(sm *Sema,cfg const *Scfg,sum const *ScfgSum,call,src_slot,src,dst uint) bool uses alloc mem:
+ fid=resolved_callee_fid(sm,call)
+ if fid>=sm.fns.len||fid>=sum.fns.len||fid>=sum.store_n.len||!sum.converged: return false
+ cs=sum.fns[fid];f=sm.fns[fid];ex=sm.ctx.exprs[call]
+ if f.recv!=NO||f.par_n!=sm.ctx.explicit_args(&ex)||cs.wide!=0||cs.glob_all: return false
+ if (cs.glob_p|cs.glob_mut|cs.close_p|cs.close_borrow|cs.reset_p|cs.invoke_p)!=0: return false
+ if fid>=sum.close_paths.len||sum.close_paths[fid].len!=0: return false
+ out_slot=NO;ss=sum.store_s[fid]
+ for i in ss..ss+sum.store_n[fid]:
+  e=sum.stores[i]
+  if e.src_slot!=src_slot: continue
+  if e.order==0||e.dst_slot==0||e.dst_slot==src_slot||e.borrow_src||e.arena_src: return false
+  if out_slot!=NO&&out_slot!=e.dst_slot: return false
+  out_slot=e.dst_slot
+ if out_slot==NO: return false
+ for i..ex.ival:
+  if safety_util.arg_to_param(sm,call,i)+1!=out_slot: continue
+  out=_local_address(sm,cfg,sm.ctx.cargs[ex.d+i].val)
+  return out!=NO&&out!=src&&out!=dst&&_resolved_dispatch(sm,fid)
+ false
+
+_prior_publication(sm *Sema,cfg const *Scfg,sum const *ScfgSum,pos,lid,src,dst uint) bool uses alloc mem:
+ call=_publication_call(sm.ctx,sm.ctx.stmts[sm.ctx.ids[pos]])
+ if call==NO: return false
+ e=sm.ctx.exprs[call]
+ for i..e.ival:
+  addr=sm.ctx.cargs[e.d+i].val
+  if _local_address(sm,cfg,addr)!=src: continue
+  return scfg_sum_stability.unused(sm,lid,pos,addr)&&_prior_output(sm,cfg,sum,call,
+   safety_util.arg_to_param(sm,call,i)+1,src,dst)
+ false
+
+// Require a disjoint local output for each preceding publication.
+_fresh_buffer(sm *Sema,cfg const *Scfg,sum const *ScfgSum,call,addr,src,dst uint) bool uses alloc mem:
+ if cfg.fn_id>=sm.fns.len: return false
+ f=sm.fns[cfg.fn_id];base=sm.ctx.exprs[addr].a;lid=sm.einfo[base].r1;ty=sm.einfo[base].ty
  if f.body_n>128||ty>=sm.tys.len||sm.is_ptr(ty)||!view_coerce.is_str_buf_ty(sm,ty): return false
  remaining=256
  prefix=_publication_prefix(sm.ctx,f.body_s,f.body_n,call,8,&remaining) else return false
@@ -222,12 +271,13 @@ _fresh_buffer(sm *Sema,fid,call,addr uint) bool:
     if fld.kind==EK_FIELD&&_local(sm,fld.a)&&sm.einfo[fld.a].r1==lid&&id<sm.fns.len:
      g=sm.fns[id]
      if g.recv!=NO&&g.name=="push"&&safety_util.std_short_name(sm.ctx,g.module)=="str": continue
-  if fresh&&!scfg_sum_stability.unused(sm,lid,pos,addr): return false
+  if fresh&&!scfg_sum_stability.unused(sm,lid,pos,addr)&&!_prior_publication(sm,cfg,sum,pos,lid,src,dst): return false
  fresh&&scfg_sum_stability.unused(sm,lid,prefix.position,addr)
 
 // Materialize just the newly published view. Leave the source and all previous views invalidated.
-pkg published(sm *Sema,cfg const *Scfg,op ScfgOp,fid,dst,src,current uint,d ScfgDep) bool:
+pkg published(sm *Sema,cfg const *Scfg,sum const *ScfgSum,op ScfgOp,
+ fid,dst,src,current uint,d ScfgDep) bool uses alloc mem:
  if d.kind!=1||d.flags!=1||d.storage_place!=0||d.gen!=current+1: return false
  if resolved_callee_fid(sm,op.origin_expr)!=fid: return false
  a=_local_address(sm,cfg,src);b=_local_address(sm,cfg,dst)
- a!=NO&&b!=NO&&a!=b&&a==d.target&&_fresh_buffer(sm,cfg.fn_id,op.origin_expr,src)
+ a!=NO&&b!=NO&&a!=b&&a==d.target&&_fresh_buffer(sm,cfg,sum,op.origin_expr,src,a,b)

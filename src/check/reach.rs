@@ -57,6 +57,30 @@ impl Checked {
         self.reachable_fns(Roots::Tests(filter), &mut [])
     }
 
+    // Publication proofs cannot use a reachable set with unresolved dispatch.
+    pub(crate) fn resolved_dispatch(&self, entry: FnId) -> bool {
+        if entry.0 as usize >= self.fns.len() { return false; }
+        let mut drops = fx::FxMap::<FnId, Vec<FnId>>::default();
+        for owner in &self.drops.implicit.owners {
+            if let Some(method) = owner.method {
+                drops.entry(owner.caller).or_default().push(method);
+            }
+        }
+        let mut w = Walk {
+            c: self, refs: &mut [], dispatch: Some(true),
+            fn_live: vec![false; self.fns.len()], glob_live: Vec::new(), wl: Vec::new(),
+        };
+        w.mark_fn(entry);
+        while let Some(fid) = w.wl.pop() {
+            let id = FnId(fid as u32);
+            if !self.drops.helpers.contains_key(&id)
+                && self.fn_bodies.get(fid).is_none_or(|b| b.0 != id) { return false; }
+            w.walk_fn(fid, drops.get(&id).map_or(&[], Vec::as_slice));
+            if w.dispatch == Some(false) { return false; }
+        }
+        true
+    }
+
     fn reachable_fns(&self, roots: Roots<'_>, refs: &mut [(FnId, Option<Span>)]) -> Vec<bool> {
         let nf = self.fns.len();
         let mut fn_drops: Vec<Vec<FnId>> = vec![Vec::new(); nf];
@@ -66,7 +90,7 @@ impl Checked {
             }
         }
         let mut w = Walk {
-            c: self, refs,
+            c: self, refs, dispatch: None,
             fn_live: vec![false; nf],
             glob_live: vec![false; self.globals.len()],
             wl: Vec::new(),
@@ -120,6 +144,7 @@ impl Checked {
 
 struct Walk<'a, 'b> {
     refs: &'b mut [(FnId, Option<Span>)],
+    dispatch: Option<bool>,
     c: &'a Checked,
     fn_live: Vec<bool>,
     glob_live: Vec<bool>,
@@ -276,6 +301,15 @@ impl Walk<'_, '_> {
                 if let Some(e) = end { self.walk_expr(*e); }
             }
             Expr::Call { callee, args, .. } => {
+                if self.dispatch == Some(true) {
+                    self.dispatch = Some(match scfg::summary::resolved_call(self.c, id.0) {
+                        Some(ExprRes::Builtin(Builtin::Rt(RuntimeFn::ThreadSpawn))) => false,
+                        Some(ExprRes::Fn(_) | ExprRes::MethodCall { .. }
+                            | ExprRes::PushFStr { .. } | ExprRes::EnumVal(..) | ExprRes::EnumConstruct(..)
+                            | ExprRes::Builtin(_) | ExprRes::TypeSize(..) | ExprRes::TypeAlign(..)) => true,
+                        _ => false,
+                    });
+                }
                 self.walk_expr(*callee);
                 for a in args { self.walk_expr(a.value); }
             }

@@ -147,7 +147,7 @@ impl Walk<'_> {
     }
 }
 
-fn publication_stmt(c: &Checked, sid: StmtId, call: ExprId) -> bool {
+fn publication_call(c: &Checked, sid: StmtId) -> Option<ExprId> {
     let arena = &c.program.arena;
     let e = match *arena.get_stmt(sid).0 {
         Stmt::Expr(e) => e,
@@ -156,13 +156,13 @@ fn publication_stmt(c: &Checked, sid: StmtId, call: ExprId) -> bool {
         {
             value
         }
-        _ => return false,
+        _ => return None,
     };
     let root = match *arena.get_expr(e).0 {
         Expr::Try(inner) | Expr::Catch { inner, .. } => inner,
         _ => e,
     };
-    root == call
+    matches!(arena.get_expr(root).0, Expr::Call { .. }).then_some(root)
 }
 
 // The caller must construct the buffer in the block that executes the publication.
@@ -174,7 +174,7 @@ fn publication_prefix<'a>(
         return None;
     };
     *remaining = left;
-    if let Some(i) = body.iter().position(|&sid| publication_stmt(c, sid, call)) {
+    if let Some(i) = body.iter().position(|&sid| publication_call(c, sid) == Some(call)) {
         return Some(&body[..=i]);
     }
     let depth = depth.checked_sub(1)?;
@@ -195,10 +195,10 @@ fn publication_prefix<'a>(
     None
 }
 
-// Earlier publications might pass through an array or another call. Only the first
-// use of a fresh buffer can rule them out, including other arguments to this call.
+// Require a disjoint local output for each preceding publication.
 pub(in crate::check::scfg) fn fresh_buffer(
     c: &Checked, fid: u32, call: ExprId, addr: ExprId, initializes: impl Fn(ExprId) -> bool,
+    earlier_output: impl Fn(ExprId, ExprId) -> bool,
 ) -> bool {
     use crate::check::safety_util::std_short_name;
 
@@ -262,7 +262,14 @@ pub(in crate::check::scfg) fn fresh_buffer(
             && let Expr::Field { base, .. } = *expr(*callee) && same(base)
             && args.len() == 1 && matches!(expr(args[0].value), Expr::Str(_))
             && builtin(e.0).is_some_and(|f| f.recv.is_some() && f.name == "push") { continue; }
-        if fresh && !unused(c, name, sid, addr) { return false; }
+        if fresh && !unused(c, name, sid, addr) {
+            let prior = |site| {
+                let Expr::Call { args, .. } = expr(site) else { return false };
+                args.iter().any(|arg| matches!(*expr(arg.value), Expr::AddrOf(base) if same(base))
+                    && unused(c, name, sid, arg.value) && earlier_output(site, arg.value))
+            };
+            if !publication_call(c, sid).is_some_and(prior) { return false; }
+        }
     }
     fresh && unused(c, name, publish, addr)
 }

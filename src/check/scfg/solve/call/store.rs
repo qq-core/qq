@@ -2,7 +2,7 @@
 use super::*;
 pub(super) mod byte_sink;
 use super::super::super::summary_ast::store::{decode_path, fresh_buffer};
-use super::super::super::summary::StoreEdge;
+use super::super::super::summary::{StoreEdge, call_store_edges};
 
 fn pointees(old: &[Dep], key: u64, projected: bool) -> Option<(Vec<u64>, bool)> {
     let root = root_only(key);
@@ -96,25 +96,53 @@ pub(super) struct Content {
     pub selected: bool,
 }
 
+fn local_address(c: &Checked, cfg: &Scfg, id: ExprId) -> Option<u64> {
+    let Expr::AddrOf(base) = *c.program.arena.get_expr(id).0 else { return None };
+    if !matches!(c.program.arena.get_expr(base).0, Expr::Ident(_)) { return None; }
+    let key = expr_key(c, cfg, base, 0);
+    (root_kind(key) == SC_ROOT_LOCAL && key == root_only(key)).then_some(key)
+}
+
+// An earlier ordered publication may retain a view in a separate local output.
+fn earlier_output(c: &Checked, cfg: &Scfg, sum: &Summary, call: ExprId, addr: ExprId, src: u64, dst: u64) -> bool {
+    if !sum.converged || local_address(c, cfg, addr) != Some(src) { return false; }
+    let Some(fid) = direct_call_id(c, call.0) else { return false };
+    let (Some(f), Some(cs)) = (c.fns.get(fid as usize), sum.fns.get(fid as usize)) else { return false };
+    let Expr::Call { args, .. } = c.program.arena.get_expr(call).0 else { return false };
+    if f.recv.is_some() || f.recv_enum.is_some() || args.len() != f.params.len() || cs.wide != 0 || cs.glob_all
+        || (cs.glob_p | cs.glob_mut | cs.close_p | cs.close_borrow | cs.reset_p | cs.invoke_p) != 0
+        || !sum.close_paths.get(fid as usize).is_some_and(Vec::is_empty) { return false; }
+    let args = actual_args(c, call.0);
+    let Some(src_slot) = args.clone().find(|a| a.expr == addr).and_then(|a| a.param).map(|i| i as u32 + 1)
+        else { return false };
+    let mut dst_slot = None;
+    for edge in call_store_edges(c, sum, call.0).iter().filter(|e| e.src_slot == src_slot) {
+        if edge.order == 0 || edge.dst_slot == 0 || edge.dst_slot == src_slot || edge.borrow_src || edge.arena_src
+            || dst_slot.is_some_and(|d| d != edge.dst_slot) { return false; }
+        dst_slot = Some(edge.dst_slot);
+    }
+    args.filter_map(|a| a.param.map(|i| (i as u32 + 1, a.expr)))
+        .find(|(i, _)| Some(*i) == dst_slot).and_then(|(_, id)| local_address(c, cfg, id))
+        .is_some_and(|out| out != src && out != dst) && c.resolved_dispatch(crate::types::FnId(fid))
+}
+
 impl Content {
     // Materialize just the newly published view. The source and all previous views stay invalidated.
     pub(super) fn publish(
-        &mut self, c: &Checked, cfg: &Scfg, current: u32, call: u32, dst: Option<ExprId>, src: Option<ExprId>,
+        &mut self, c: &Checked, cfg: &Scfg, sum: &Summary, current: u32, call: u32,
+        (dst, src): (Option<ExprId>, Option<ExprId>),
     ) {
         let [d] = self.deps.as_mut_slice() else { return };
         if d.place != self.key || !d.address || d.kind != 1 || d.storage.is_some() || d.conditional
             || d.epoch || d.carried || d.generation == 0 || d.reset_op != current { return; }
-        let local = |id: Option<ExprId>| {
-            let Expr::AddrOf(base) = *c.program.arena.get_expr(id?).0 else { return None };
-            if !matches!(c.program.arena.get_expr(base).0, Expr::Ident(_)) { return None; }
-            let key = expr_key(c, cfg, base, 0);
-            (root_kind(key) == SC_ROOT_LOCAL && key == root_only(key)).then_some(key)
-        };
+        let (Some(src), Some(dst)) = (src, dst) else { return };
+        let (Some(a), Some(b)) = (local_address(c, cfg, src), local_address(c, cfg, dst)) else { return };
+        if a == b || d.target != a { return; }
         // A replacement drops a previous value. Only a first binding starts the scan here.
         let initializes = |rhs: ExprId| cfg.ops.iter().any(|op| op.kind == SC_MOVE && op.target == 0
-            && op.origin_expr == rhs.0 && place_key(cfg, op.dst) == d.target);
-        if let (Some(a), Some(b)) = (local(src), local(dst)) && a != b && d.target == a
-            && src.is_some_and(|e| fresh_buffer(c, cfg.fn_id, ExprId(call), e, initializes)) {
+            && op.origin_expr == rhs.0 && place_key(cfg, op.dst) == a);
+        let earlier = |site, address| earlier_output(c, cfg, sum, site, address, a, b);
+        if fresh_buffer(c, cfg.fn_id, ExprId(call), src, initializes, earlier) {
             d.generation = 0;
             d.reset_op = 0;
         }
