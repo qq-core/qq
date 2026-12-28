@@ -26,11 +26,11 @@ import safety_matrix as matrix
 if __package__:
     from .direct_apps import APPS, for_target
     from .direct_discovery import declared_tests, has_main
-    from . import direct_programs
+    from . import direct_programs, direct_qemu
 else:
     from direct_apps import APPS, for_target
     from direct_discovery import declared_tests, has_main
-    import direct_programs
+    import direct_programs, direct_qemu
 
 TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux", "aarch64", "x86_64-windows")
 WINDOWS = "x86_64-windows"
@@ -63,6 +63,10 @@ def classify(error, default):
     return "timeout" if "timed out" in detail.lower() else default
 
 
+def excerpt(text, half=400):
+    return text if len(text) <= 2 * half else text[:half - 5] + "\n...\n" + text[-half:]
+
+
 class Report:
     def __init__(self, compiler, sdk, targets, release=True, drive=None):
         self.compiler = str(compiler)
@@ -70,6 +74,7 @@ class Report:
         self.targets = targets
         self.release = release
         self.drive = drive
+        self.driver_dir = None
         self.flags = ("--release",) if release else ()
         self.driver_hashes = {}
         self.build_only = {}
@@ -82,9 +87,7 @@ class Report:
         counts = self.counts.setdefault(key, {"total": 0, "passed": 0})
         counts["total"] += 1
         if failure:
-            if len(detail) > 800:
-                detail = detail[:395] + "\n...\n" + detail[-400:]
-            self.gaps.append(dict(target=target, suite=suite, name=name, cluster=failure, detail=detail))
+            self.gaps.append(dict(target=target, suite=suite, name=name, cluster=failure, detail=excerpt(detail)))
         else:
             counts["passed"] += 1
 
@@ -106,11 +109,12 @@ def parse_tests(p, path, target, release):
     data = json.loads(p.stdout, object_pairs_hook=unique_fields)
     if not isinstance(data, dict):
         raise ValueError("expected a test report")
-    if (data.get("target", target) != target or data.get("release", release) is not release
-            or data.get("backend_verified", True) is not True):
-        raise ValueError("test report contradicts the requested build")
-    # The test CLI redirects child stdout and stderr to its stderr. A passing
-    # case can print any text, including a complete example diagnostic.
+    drivers = data.get("verified_drivers")
+    if (data.get("target") != target or data.get("release") is not release
+            or type(drivers) is not int or drivers not in (0, 1)
+            or data.get("backend_verified", False) is not bool(drivers)):
+        raise ValueError("missing or inconsistent test driver verification")
+    # Child output shares the compiler's stderr and can contain example diagnostics.
     cases = data.get("cases", [])
     if not isinstance(cases, list) or not all(
             isinstance(row, dict) and row.get("file") == path and isinstance(row.get("name"), str)
@@ -126,40 +130,45 @@ def parse_tests(p, path, target, release):
     if (data["total"], data["passed"], data["failed"], data.get("skipped", 0), p.returncode) != (
             len(cases), passed, failed, skipped, int(bool(failed))):
         raise ValueError("inconsistent test counts or exit status")
-    return cases
+    # A single file can produce a failed build, an empty selection or one verified driver.
+    if (drivers and not cases) or (not drivers and (passed or skipped)):
+        raise ValueError("verified driver count contradicts test results")
+    return cases, bool(drivers)
 
 
-def case_failure(detail):
-    # A program can print any text before trapping. Its final trap takes
-    # precedence over earlier diagnostic examples and timeout messages.
-    last = re.search(r"qq trap (0x[0-9a-fA-F]+)(?: \([^\n)]*\)(?: at [^\n]*)?)?\s*\Z", detail)
-    return "trap/" + last[1] if last else classify(detail, "test failure")
+def case_failure(detail, verified):
+    # A running program's final trap takes precedence over earlier printed examples.
+    last = verified and re.search(r"qq trap (0x[0-9a-fA-F]+)(?: \([^\n)]*\)(?: at [^\n]*)?)?\s*\Z", detail)
+    return "trap/" + last[1] if last else classify(detail, "test failure" if verified else "build")
 
 
-def isolate(cmd, child, cwd, path, name, cluster, detail, target, release):
-    # One unsupported call prevents every test in the same driver from running.
-    # Keep the original failure in the totals even if the test passes alone.
+def isolate(cmd, child, cwd, path, name, cluster, detail, target, release, verified):
+    def together(kind, outcome):
+        # A failed build ran no tests. An isolated result cannot replace that evidence.
+        failure = kind if verified and kind else "shared driver/" + cluster
+        return failure, f"{excerpt(detail, 190)}\nIn isolation: {excerpt(outcome, 190)}"
+
     try:
         p = subprocess.run([*cmd, "-k", name], env=child, cwd=cwd, capture_output=True, timeout=120)
         if p.returncode and not p.stdout.strip():
             error = p.stderr.decode(errors="replace").strip()
-            return classify(error, "isolation failed"), f"Isolated run exited {p.returncode}: {error}"
-        rows = parse_tests(p, path, target, release)
+            return together(classify(error, "isolation failed"), f"exit {p.returncode}: {error}")
+        rows, built = parse_tests(p, path, target, release)
     except (subprocess.TimeoutExpired, TimeoutError) as e:
-        return "isolation timeout", str(e)
+        return together("isolation timeout", str(e))
     except (OSError, KeyError, TypeError, ValueError) as e:
-        return "isolation failed", f"Isolated run failed to report results: {e}\nFile output: {detail}"
-    if len(rows) == 1 and rows[0]["name"] == name:
-        if rows[0]["ok"]:
-            return "shared driver/" + cluster, f"{detail}\nPasses in isolation"
-        if rows[0].get("skipped"):
-            return "skipped in isolation", f"Skipped in isolation\nFile output: {detail}"
-        reason = rows[0].get("detail") or p.stderr.decode(errors="replace").strip()
-        if not reason:
-            return "test failure", "Failed in isolation without a diagnostic"
-        return case_failure(reason), reason
+        return together("isolation failed", f"Invalid report: {e}")
     # -k is a substring filter. Do not assign a sibling's first trap to this case.
-    return "ambiguous test output", f"Filter did not select just this case\nFile output: {detail}"
+    if len(rows) != 1 or rows[0]["name"] != name:
+        return together("ambiguous test output", "Filter did not select just this case")
+    if rows[0]["ok"]:
+        return together("", "passed")
+    if rows[0].get("skipped"):
+        return together("skipped in isolation", "Skipped")
+    reason = rows[0].get("detail") or p.stderr.decode(errors="replace").strip()
+    if not reason or (not verified and (built or reason != detail)):
+        return together("test failure", reason or "Failed without a diagnostic")
+    return case_failure(reason, built), reason
 
 
 def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT):
@@ -184,7 +193,7 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
             continue
         stderr = p.stderr.decode(errors="replace").strip()
         try:
-            cases = parse_tests(p, path, target, report.release)
+            cases, verified = parse_tests(p, path, target, report.release)
             actual = Counter(case["name"] for case in cases)
             extra = actual - expected
             if extra:
@@ -203,12 +212,11 @@ def run_tests(report, target, suite, paths, child, *, wine_driver=None, cwd=ROOT
                 report.record(target, suite, name, "skipped", stderr)
             elif not case["ok"]:
                 detail = case.get("detail") or stderr
-                cluster = case_failure(detail)
-                # A test file can contain several distinct traps. Only a
-                # case-specific detail belongs to that case without a replay.
+                cluster = case_failure(detail, verified)
+                # A file can contain several distinct traps. Replay when it has no per-case detail.
                 if len(cases) > 1 and not case.get("detail") and stderr:
                     cluster, detail = isolate(cmd, child, cwd, path, case["name"], cluster, detail,
-                                              target, report.release)
+                                              target, report.release, verified)
                 report.record(target, suite, name, cluster, detail)
             else:
                 report.record(target, suite, name)
@@ -284,7 +292,7 @@ def run_programs(report, target, paths, child):
             report.record(target, "entry discovery", source, classify(e, "sigs"), str(e))
             continue
         if direct_programs.runnable(path, target):
-            run_binary(report, target, "test program", source, partial(direct_programs.exercise, path), child)
+            run_binary(report, target, "test program", source, partial(direct_programs.exercise, path, target), child)
         else:
             report.build_only.setdefault(target, []).append(source)
             run_binary(report, target, "other platform", source, None, child)
@@ -293,18 +301,21 @@ def run_programs(report, target, paths, child):
 def profiles(case):
     # Preserve development-only invariants and explicit unchecked controls. Both
     # original native backends may request the same mode, so count it once.
+    if case.kind == "check":
+        return (), [("check", case)]
     if case.kind != "run" or not case.profiles:
         raise ValueError(f"{case.name} has no runtime profile")
-    modes = {}
+    modes, controls = {}, []
     for name, flags in case.profiles:
         if name == "interp":
             if flags[:2] != ("-t", "interp"):
                 raise ValueError(f"{case.name} has an unrecognized interpreter profile {flags!r}")
-        else:
-            if flags[:2] not in (("-t", "native"), ("-t", "aarch64")):
-                raise ValueError(f"{case.name} has an unrecognized direct profile {flags!r}")
+            controls.append((name, replace(case, profiles=((name, flags),))))
+        elif flags[:2] in (("-t", "native"), ("-t", "aarch64")):
             modes[flags[2:]] = None
-    return list(modes)
+        else:
+            raise ValueError(f"{case.name} has an unrecognized direct profile {flags!r}")
+    return modes, controls
 
 
 def evaluate(report, case, tag, work, child, runner=None):
@@ -340,13 +351,10 @@ def matrix_failure(result, *, direct=False):
 
 def run_matrix(report, cases, child, work):
     for case in cases:
-        modes = [] if case.kind == "check" else profiles(case)
-        if not modes:
-            kind = "check" if case.kind == "check" else "interp"
-            result = evaluate(report, case, kind, work, child)
-            cluster = matrix_failure(result)
-            report.record(kind, "safety", case.name, cluster, result.summary + "\n" + result.detail)
-            continue
+        modes, controls = profiles(case)
+        for idx, (kind, control) in enumerate(controls):
+            result = evaluate(report, control, f"{kind}-{idx}", work, child)
+            report.record(kind, "safety", case.name, matrix_failure(result), result.summary + "\n" + result.detail)
         for target, runner in report.targets.items():
             for idx, flags in enumerate(modes):
                 mode = " ".join(flags) or "dev"
@@ -375,18 +383,23 @@ def analyze(args):
     digest = hashlib.sha256(args.bin.read_bytes()).hexdigest()
     report = Report(args.bin, args.std, targets, release=not args.dev)
     failure = partial(report.record, WINDOWS, "execution", "Wine helper", "wine helper")
-    with wine_drive(args.wine, failure) if args.wine else nullcontext() as drive:
-        report.drive = drive
-        sweep(args, report)
+    roots = direct_qemu.sysroots(targets, getattr(args, "qemu_sysroot", ()))
+    with direct_qemu.drivers(targets, roots) as (report.targets, report.driver_dir):
+        with wine_drive(args.wine, failure) if args.wine else nullcontext() as drive:
+            report.drive = drive
+            sweep(args, report)
+    report.targets = targets
     if digest != hashlib.sha256(args.bin.read_bytes()).hexdigest():
         raise ValueError("compiler changed during the run")
-    return dict(compiler_sha256=digest, **report.result())
+    return dict(compiler_sha256=digest, qemu_sysroots=roots, **report.result())
 
 
 def sweep(args, report):
     drive = report.drive
     suites = args.suite or SUITES
     child = dict(os.environ, QQ_STD=str(args.std))
+    if report.driver_dir:
+        child["PATH"] = os.pathsep.join((report.driver_dir, child.get("PATH", os.defpath)))
 
     def selected(name):
         return not args.filter or any(term in name for term in args.filter)
@@ -440,6 +453,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin", "--qq", type=Path, default=ROOT / "bin" / ("qq.exe" if os.name == "nt" else "qq"))
     parser.add_argument("--std", type=Path, default=ROOT / "std")
+    parser.add_argument("--qemu-sysroot", action="append", default=[], metavar="TARGET=DIR",
+                        help="set the loader prefix for dynamic Linux images (default /usr/TARGET-gnu when installed)")
     parser.add_argument("--wine", type=Path,
                         help="run x86_64-windows via this Wine binary in an initialized WINEPREFIX")
     parser.add_argument("-t", "--target", action="append", choices=TARGETS,
@@ -467,6 +482,8 @@ def main():
         print("compiler", result["compiler_sha256"], "dev" if args.dev else "release")
         for name, runner in result["runners"].items():
             print(name, "unavailable" if runner is None else " ".join(runner) or "native")
+        for target, prefix in result["qemu_sysroots"].items():
+            print(target, "dynamic QEMU prefix", prefix)
         for key, row in result["counts"].items():
             print(f"{key:32} {row['passed']:5}/{row['total']}")
         for key, rows in result["blocked"].items():

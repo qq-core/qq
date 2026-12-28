@@ -53,8 +53,9 @@ def _fmt_rc(rc: int) -> str:
 
 
 def _parse_trap(stderr: str) -> Optional[int]:
-    m = TRAP_RE.search(stderr)
-    return int(m.group(1), 0) if m else None
+    # A program can print example diagnostics before the runtime reports its trap.
+    codes = TRAP_RE.findall(stderr)
+    return int(codes[-1], 0) if codes else None
 
 
 def _run_cmd(cmd: list[str], env: dict[str, str], timeout: float = 25.0, cwd: str = ROOT) -> subprocess.CompletedProcess[str]:

@@ -78,13 +78,25 @@ def runner(target, wine):
     return direct_runner(target, ROOT)
 
 
+def exercise_locks(command, target, work, settings=None):
+    (work / "data").write_bytes(b"x")
+    if target in ("interp", "wasm32-wasi"):
+        run(command, "fallback", work, settings)
+        return
+    run(command, "validate", work, settings)
+    modes = ["shared", "exclusive"]
+    if target.endswith("-linux") or target == "aarch64" or (
+            target == "native" and platform.system() in ("Linux", "Darwin")):
+        modes.append("posix-close")
+    for mode in modes:
+        contention(command, work / mode, settings, mode)
+
+
 def exercise(compiler, target, prefix, work, settings, stage0):
     work.mkdir()
-    (work / "data").write_bytes(b"x")
     if target == "interp":
         flags = [] if stage0 else ["--strict-borrows"]
         command = [compiler, "run", "-t", target, *flags, str(SOURCE), "--"]
-        run(command, "fallback", work, settings)
     else:
         suffix = ".exe" if target == "x86_64-windows" or os.name == "nt" else ""
         binary = str(work / f"lock{suffix}")
@@ -92,17 +104,7 @@ def exercise(compiler, target, prefix, work, settings, stage0):
         subprocess.run([compiler, "build", "--release", *verification, "-t", target, "-o",
                         binary, str(SOURCE)], cwd=work, env=settings, check=True, timeout=90)
         command = [*prefix, binary]
-        if target == "wasm32-wasi":
-            run(command, "fallback", work, settings)
-        else:
-            run(command, "validate", work, settings)
-            modes = ["shared", "exclusive"]
-            posix = target.endswith("-linux") or target == "aarch64" or (
-                target == "native" and platform.system() in ("Linux", "Darwin"))
-            if posix:
-                modes.append("posix-close")
-            for mode in modes:
-                contention(command, work / mode, settings, mode)
+    exercise_locks(command, target, work, settings)
     print(f"PASS {'Stage 0' if stage0 else 'Selfhost'} {target} byte-range locks", flush=True)
 
 

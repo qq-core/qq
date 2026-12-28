@@ -4,7 +4,7 @@ from __future__ import annotations
 import subprocess
 import sys
 
-from direct_host import matches_target
+import test_fs_range_lock as ranges
 import test_fs_file_lock as locks
 import test_signal_linux as signals
 import test_numeric_runtime_edges as numeric
@@ -28,8 +28,10 @@ def runnable(source, target):
     return target != "x86_64-windows" or name not in POSIX_ONLY
 
 
-def exercise(source, command, folder):
+def exercise(source, target, command, folder):
     name = source.stem
+    if name == ranges.SOURCE.stem:
+        return ranges.exercise_locks(command, target, folder)
     if name == locks.SOURCE.stem:
         return locks.exercise(command, None, folder / "locks", None)
     if name == locks.INTERP_SOURCE.stem:
@@ -38,8 +40,7 @@ def exercise(source, command, folder):
         return locks.exercise_guest(command, "guest", folder / "guest")
     if name == "fs_link_count":
         from test_fs_exec_modes import exercise_link_count
-        pe = matches_target(command[-1].read_bytes(), "x86_64-windows")
-        return exercise_link_count(command, folder, "unsupported" if pe else "linked")
+        return exercise_link_count(command, folder, "unsupported" if target == "x86_64-windows" else "linked")
     if name in LOWER_READY:
         return signals.interrupt(command, marker=b"ready\n", ready_fd=name == "signal_poll_ready",
                                  expect_zero=name == "signal_waiters")

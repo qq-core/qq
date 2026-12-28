@@ -22,8 +22,14 @@ def reports(work):
     two = dict(file=path, name="two", ok=False)
     report = tracker.Report("qq", work, {"riscv64-linux": ()})
 
+    def payload(data, target="riscv64-linux", *, built=True):
+        proof = dict(target=target, release=True, verified_drivers=int(built))
+        if built:
+            proof["backend_verified"] = True
+        return json.dumps(proof | data).encode()
+
     def submit(rc, data, stderr=b""):
-        response = CompletedProcess([], rc, json.dumps(data).encode(), stderr)
+        response = CompletedProcess([], rc, payload(data), stderr)
         with patch.object(tracker.subprocess, "run", return_value=response):
             tracker.run_tests(report, "riscv64-linux", "tests", [source], {})
 
@@ -48,10 +54,12 @@ def reports(work):
     }
     for target, error in failures.items():
         report.targets[target] = ()
+        compiled = target == "aarch64-linux"
+        isolated = dict(total=1, passed=0, failed=1, cases=[two])
         responses = [
-            CompletedProcess([], 1, json.dumps(blocked).encode(), error),
-            CompletedProcess([], 0, json.dumps(dict(total=1, passed=1, failed=0, cases=[one])).encode(), b""),
-            CompletedProcess([], 1, json.dumps(dict(total=1, passed=0, failed=1, cases=[two])).encode(), error),
+            CompletedProcess([], 1, payload(blocked, target, built=compiled), error),
+            CompletedProcess([], 0, payload(dict(total=1, passed=1, failed=0, cases=[one]), target), b""),
+            CompletedProcess([], 1, payload(isolated, target, built=compiled), error),
         ]
         with patch.object(tracker.subprocess, "run", side_effect=responses):
             tracker.run_tests(report, target, "tests", [source], {})
@@ -65,6 +73,20 @@ def reports(work):
     assert result["counts"]["riscv64-linux/tests"] == {"passed": 6, "total": 24}, result
     assert [g["name"] for g in result["gaps"] if g["cluster"] == "incomplete test report"] == [path + " / two"]
 
+    # The same case totals can come from a compiler that never verified a driver.
+    complete = json.loads(payload(valid))
+    invalid = [{k: v for k, v in complete.items() if k != key}
+               for key in ("target", "release", "verified_drivers", "backend_verified")]
+    invalid.extend(dict(complete, verified_drivers=count) for count in (True, 2))
+    invalid.append(json.loads(payload(valid, built=False)))
+    for data in invalid:
+        response = CompletedProcess([], 0, json.dumps(data).encode(), b"")
+        try:
+            tracker.parse_tests(response, path, "riscv64-linux", True)
+        except ValueError:
+            continue
+        raise AssertionError(data)
+
     # A diagnostic can come from a child, the failed driver or a test name
     # quoted by a timeout exception. Only a failed driver owns this one.
     report = tracker.Report("qq", work, {"riscv64-linux": ()})
@@ -74,9 +96,9 @@ def reports(work):
         CompletedProcess([], 1, b'{"total":2}', diagnostic),
         CompletedProcess([], 1, b"", diagnostic),
         timeout,
-        CompletedProcess([], 1, json.dumps(blocked).encode(), b"qq trap 0x01"),
+        CompletedProcess([], 1, payload(blocked), b"qq trap 0x01"),
         timeout,
-        CompletedProcess([], 1, json.dumps(dict(total=1, passed=0, failed=1, cases=[two])).encode(), b"qq trap 0x05"),
+        CompletedProcess([], 1, payload(dict(total=1, passed=0, failed=1, cases=[two])), b"qq trap 0x05"),
     ]
     with patch.object(tracker.subprocess, "run", side_effect=responses):
         tracker.run_tests(report, "riscv64-linux", "tests", [source] * 4, {})
@@ -84,6 +106,30 @@ def reports(work):
         "invalid test report": 2, "verify-output/invalid store": 2, "timeout": 2,
         "isolation timeout": 1, "trap/0x05": 1,
     }, report.result()
+
+    # A failed file build ran no children. Replays can fail for unrelated
+    # reasons, but each row must still explain why the shared driver failed.
+    report = tracker.Report("qq", work, {"riscv64-linux": ()})
+    other = b"error[verify-output]: invalid store at offset 0x20"
+    first = dict(total=1, passed=0, failed=1, cases=[dict(one, ok=False)])
+    last = dict(total=1, passed=0, failed=1, cases=[two])
+    responses = [
+        CompletedProcess([], 1, payload(blocked, built=False), b"a" * 810 + b"\n" + diagnostic),
+        CompletedProcess([], 1, payload(first), b"b" * 810 + b"\nqq trap 0x01"),
+        CompletedProcess([], 1, payload(last, built=False), other),
+        CompletedProcess([], 1, payload(blocked, built=False), b"cannot emit driver"),
+        timeout,
+        CompletedProcess([], 0, payload(dict(total=1, passed=1, failed=0, cases=[dict(two, ok=True)])), b""),
+    ]
+    with patch.object(tracker.subprocess, "run", side_effect=responses):
+        tracker.run_tests(report, "riscv64-linux", "tests", [source] * 2, {})
+    assert report.result()["clusters"] == {
+        "shared driver/verify-output/invalid store": 2, "shared driver/build": 2,
+    }, report.result()
+    assert report.counts["riscv64-linux/tests"] == {"total": 4, "passed": 0}
+    for gap, original, isolated in zip(report.gaps, [diagnostic.decode()] * 2 + ["cannot emit driver"] * 2,
+                                       ["qq trap 0x01", other.decode(), "timed out", "In isolation: passed"]):
+        assert original in gap["detail"] and isolated in gap["detail"] and len(gap["detail"]) <= 800, gap
 
     source.write_text(r'test "one \"\x74wo\" \01": assert(true)' + "\n", encoding="utf-8")
     assert tracker.declared_tests(source) == {'one "two" \x001': 1}
@@ -124,6 +170,8 @@ def profiles(work):
     # selection must keep it, even when the runner prefix is the empty tuple.
     report = tracker.Report("qq", work, {"aarch64": (), "riscv64-linux": ("qemu-riscv64",)})
     sample = tracker.matrix.Case("control", "ffi", "run", "pass", "main(): return", requires_extern=True)
+    mixed = tracker.matrix.Case("mixed", "runtime", "run", "pass", "main(): return",
+                                profiles=tracker.matrix.ALL_RT_INTERP_PROFILES)
 
     def compile_or_run(cmd, *args, **kwargs):
         if cmd[1:2] != ["build"]:
@@ -138,8 +186,11 @@ def profiles(work):
         return CompletedProcess(cmd, 0, json.dumps(receipt), "")
 
     with patch.object(tracker.matrix, "_run_cmd", side_effect=compile_or_run) as run:
-        tracker.run_matrix(report, [sample], {}, str(work))
+        tracker.run_matrix(report, [mixed], {}, str(work))
     commands = [call.args[0] for call in run.call_args_list]
+    # A single interpreter control is shared by every direct target.
+    assert commands.pop(0)[:-1] == ["qq", "run", "-t", "interp"]
+    assert report.counts["interp/safety"] == {"passed": 1, "total": 1}
     assert len(commands) == 8, commands
     for index, name in enumerate(report.targets):
         for mode, flags in enumerate(([], ["--release"])):
@@ -218,6 +269,37 @@ def wine_cleanup(work):
         assert result["counts"][target + "/tests"] == {"passed": 1, "total": 1}, result
 
 
+def cross_prefix(work):
+    if os.name != "posix":
+        return
+    target = "riscv64-linux"
+    qemu = tracker.direct_qemu
+    # Real driver arguments can include spaces and an empty selector.
+    root = work / "cross root"
+    root.mkdir()
+    emulator = root / "record"
+    emulator.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nexit 27\n', encoding="utf-8")
+    emulator.chmod(0o700)
+    targets = {target: (str(emulator),), "x86_64-linux": ()}
+    roots = qemu.sysroots(targets, [f"{target}={root}"])
+    binary = root / "program"
+    with qemu.drivers(targets, roots) as (runners, directory):
+        assert runners["x86_64-linux"] == ()
+        for kind in (1, 3):
+            image = bytearray(208)
+            image[:6] = b"\x7fELF\x02\x01"
+            image[32], image[54], image[56], image[144] = 80, 64, 2, kind
+            binary.write_bytes(image)
+            args = [str(binary), "", "a b"]
+            expected = (["-L", str(root.resolve())] if kind == 3 else []) + args
+            # Exercise both the test driver's PATH search and direct program invocation.
+            for command in (["qemu-riscv64"], runners[target]):
+                p = tracker.subprocess.run([*command, *args], env={"PATH": directory}, capture_output=True,
+                                           text=True, timeout=10)
+                assert (p.returncode, p.stdout.splitlines(), p.stderr) == (27, expected, ""), p
+    assert not Path(directory).exists()
+
+
 def smoke(qq, work):
     source = work / "entry.qq"
     for declaration in ("fn!main()", "pub fn!main()", "x() int {0} main()"):
@@ -251,11 +333,12 @@ def smoke(qq, work):
     # The matrix combines stdout and stderr in its human-readable detail.
     # The status still identifies both an unexpected trap and a wrong trap.
     loud = 'main() uses io:\n puts("error[verify-output]: sample")\n puts("timeout")\n'
-    code = loud + " assert(false)\n"
+    code = loud + ' eputs("qq trap 0x05")\n assert(false)\n'
     missing = loud + ' puts("qq trap 0x05")\n'
     matrix = tracker.Report(qq, tracker.ROOT / "std", {target: ()})
     cases = [tracker.matrix.Case("unexpected", "runtime", "run", "pass", code),
              tracker.matrix.Case("wrong", "runtime", "run", "trap:0x05", code),
+             tracker.matrix.Case("matched", "runtime", "run", "trap:0x01", code),
              tracker.matrix.Case("missing", "runtime", "run", "trap:0x05", missing),
              tracker.matrix.Case("interp_missing", "runtime", "run", "trap:0x05", missing,
                                  profiles=(("interp", ("-t", "interp")),))]
@@ -272,13 +355,13 @@ def smoke(qq, work):
 
     # The Linux CI job must exercise both an inline driver and a verified executable.
     args = argparse.Namespace(bin=qq.resolve(), target=["x86_64-linux"], std=tracker.ROOT / "std", wine=None,
-                              suite=["tests"], filter=["drop_live_cleanup_order.qq", "numeric_runtime_edges.qq"],
-                              dev=False)
+                              suite=["tests"], dev=False,
+                              filter=["drop_live_cleanup_order.qq", "numeric_runtime_edges.qq", "fs_range_lock.qq"])
     result = tracker.analyze(args)
     assert not result["gaps"] and not result["blocked"], result
     assert result["counts"] == {
-        "x86_64-linux/" + key: {"passed": 1, "total": 1}
-        for key in ("tests", "test program builds", "test program runs")
+        "x86_64-linux/" + key: {"passed": count, "total": count}
+        for key, count in (("tests", 1), ("test program builds", 2), ("test program runs", 2))
     }, result
 
 
@@ -292,6 +375,7 @@ if __name__ == "__main__":
         profiles(Path(tmp))
         unavailable(Path(tmp))
         wine_cleanup(Path(tmp))
+        cross_prefix(Path(tmp))
         if args.qq:
             smoke(args.qq.resolve(), Path(tmp))
     print("PASS direct coverage accounting and explicit runtime targets")
