@@ -103,24 +103,26 @@ _call(sm *Sema,f Frame,slots *Vec<uint>,id uint,relay bool) uses alloc mem:
   sm.einfo[id].ord_s=order
  sm.einfo[id].ord_n=count
 
+// The synthesized declaration has no name before the transfer.
+_move_bind_name(ctx *Ctx,sid,ai uint):
+ mem.swap(&ctx.stmts[sid].s,&ctx.carms[ai].bind)
+
 _handler(sm *Sema,f Frame,slots *Vec<uint>,id uint,relay bool) uses alloc mem:
- ctx=sm.ctx
- ex=ctx.exprs[id]
+ ex=sm.ctx.exprs[id]
  for i..ex.c:
   ai=ex.b+i
-  arm=ctx.carms[ai]
+  arm=sm.ctx.carms[ai]
   if !arm.is_payload||arm.bind.len==0: continue
   t=err_runtime.arm_type(sm,sm.einfo[ex.a],arm)
   p=destination(sm,f,slots,t,relay)
   value=sm.add_typed_expr(Expr{kind=EK_DEREF a=p},ExprInfo{ty=t iface_impl=NO})
   bind=_local(sm,sm.carm_var[ai],t,value)
-  ctx.stmts[bind].s=arm.bind
-  block=prepend(ctx,bind,arm.b_s,arm.b_n)
-  ctx.carms[ai].b_s=block
-  ctx.carms[ai].b_n++
-  ctx.carms[ai].bind=""
-  ctx.carms[ai].is_payload=false
+  block=prepend(sm.ctx,bind,arm.b_s,arm.b_n)
   sm.carm_var[ai]=NO
+  sm.ctx.carms[ai].b_s=block
+  sm.ctx.carms[ai].b_n++
+  sm.ctx.carms[ai].is_payload=false
+  _move_bind_name(sm.ctx,bind,ai)
 
 // These locals are appended after frame retention analysis and must be in
 // scope even when the first typed call runs in a precondition.
