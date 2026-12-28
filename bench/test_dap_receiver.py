@@ -50,16 +50,23 @@ def editor(opts, source, direct):
         with session(opts, source.parent) as client:
             thread, top = client.stop_at(str(source), source, line, direct=direct)
             found, _ = inspect(client, top)
-            assert "self" in found, (top, found)
+            if not ("self" in found):
+                raise AssertionError((top, found))
             if line == CREDIT:
-                assert found["amount"]["value"] == "7", found
-                assert client.watch(top, "*self") == "{balance, fee}"
-                assert client.watch(top, "self->qqm_balance") == "42"
-                assert client.watch(top, "self->qqm_fee") == "2"
+                if not (found["amount"]["value"] == "7"):
+                    raise AssertionError(found)
+                if not (client.watch(top, "*self") == "{balance, fee}"):
+                    raise AssertionError()
+                if not (client.watch(top, "self->qqm_balance") == "42"):
+                    raise AssertionError()
+                if not (client.watch(top, "self->qqm_fee") == "2"):
+                    raise AssertionError()
             elif line == READY:
-                assert client.watch(top, "(int)*self") == "1"
+                if not (client.watch(top, "(int)*self") == "1"):
+                    raise AssertionError()
             else:
-                assert client.watch(top, "self") == "3", found
+                if not (client.watch(top, "self") == "3"):
+                    raise AssertionError(found)
             client.finish(thread)
 
 
@@ -68,17 +75,21 @@ def target(qq, source, arch, inspect_only):
     run(qq, "build", "-g", "-O0", "-t", arch, "--verify-output", "-o", exe, source)
     if shutil.which("llvm-dwarfdump"):
         verification = run("llvm-dwarfdump", "--verify", exe)
-        assert "DW_CHILDREN_yes" not in verification, verification
+        if not ("DW_CHILDREN_yes" not in verification):
+            raise AssertionError(verification)
     info = run("readelf", "--debug-dump=info", exe)
     for name in ("Account.credit", "State.is_ready", "Account.delta", "Zero.echo"):
         method = info.split(f": {name}\n", 1)[1].split("DW_TAG_subprogram", 1)[0]
-        assert len(re.findall(r"(?m)DW_AT_name\s*:\s*self$", method)) == 1, method
+        if not (len(re.findall(r"(?m)DW_AT_name\s*:\s*self$", method)) == 1):
+            raise AssertionError(method)
     if inspect_only:
         print("PASS", arch, "receiver declarations")
         return
     runner = direct_runner(arch, ROOT)
-    assert runner is not None
-    assert run(*runner, exe) == "44\n42\n"
+    if not (runner is not None):
+        raise AssertionError()
+    if not (run(*runner, exe) == "44\n42\n"):
+        raise AssertionError()
     # A write through self must change the caller's object, not a temporary.
     breaks = [f"break {source.name}:{line}" for line in (CREDIT, READY)]
     actions = [
@@ -89,7 +100,8 @@ def target(qq, source, arch, inspect_only):
         "continue",
     ]
     result = run_gdb(exe, runner, breaks, actions, "82\n80\n")
-    assert "credit=42+2" in result and "ready=1" in result, result
+    if not ("credit=42+2" in result and "ready=1" in result):
+        raise AssertionError(result)
     print("PASS", arch, "receiver identity and live edit")
 
 

@@ -147,7 +147,11 @@ emit_block(g *AGen,s,n uint,bbase uint=NO) uses alloc mem: emit_block_val(g,s,n,
 emit_block_val(g *AGen,s,n,rslot,rty uint,bbase uint=NO) uses alloc mem:
  a64_cfi.scope(g,true,s);defer a64_cfi.scope(g,false)
  base=if bbase!=NO: bbase else: g.clean.len;sk=NO
- if rty==tys.T_VOID {_emit_stmts(g,s,n);emit_cleanups(g,base);g.clean.len=base;return}
+ if rty==tys.T_VOID:
+  _emit_stmts(g,s,n)
+  emit_cleanups(g,base)
+  g.clean.len=base
+  return
  if n > 0:
   _emit_stmts(g,s,n - 1,1);lsid=g.sm.ctx.ids[s+n - 1];lst=g.sm.ctx.stmts[lsid]
   if g.a.bt.locations()||g.a.bt.symbols: a64_trap.statement(g,lst)
@@ -189,12 +193,6 @@ _emit_return(g *AGen,eid uint):
  else:
   if eid!=NO: emit_val(g,eid,0)
   emit_default_ret(g)
-
-_emit_jmp_loop(g *AGen,is_brk bool):
- lc=g.loops[g.loops.len-1]
- emit_cleanups(g,if is_brk: lc.cbase else: lc.cont_base)
- w=(g.a.reserve() <<10)|(18 <<5)
- if is_brk: g.brks.push(w) else: g.cnts.push(w)
 
 _store_val_slot(g *AGen,eid,lid,ty uint) {lo=g.loc_off[lid];emit_val(g,eid,if is_scalar(g.sm,ty): 0 else: lo);if is_scalar(g.sm,ty): st_fp_scalar(g,0,lo,ty)}
 
@@ -248,10 +246,9 @@ emit_stmt(g *AGen,sid uint) uses alloc mem:
   j_ok=g.brs.len;a64_opt2.emit_br_list(g,st.a,true)
   if st.b==GK_FAIL {g.a.mov_imm64(1,pool.fnv1a_32(st.s));emit_fail_x1(g)}
   elif st.b==GK_RETURN: _emit_return(g,st.c)
-  elif st.b==GK_BREAK: _emit_jmp_loop(g,true)
-  elif st.b==GK_CONT: _emit_jmp_loop(g,false)
+  elif st.b==GK_BREAK||st.b==GK_CONT: a64_loop.emit_jump(g,st.b==GK_BREAK)
   a64_opt.patch_br_list_here(g,j_ok)
- elif k==SK_BREAK {_emit_jmp_loop(g,true)};elif k==SK_CONT {_emit_jmp_loop(g,false)}
+ elif k==SK_BREAK||k==SK_CONT: a64_loop.emit_jump(g,k==SK_BREAK)
  elif k==SK_IF:
   nd=a64_opt15.if_drop_free(g.sm,g.cur_fn,st.a)
   if !nd||(!a64_opt3.try_if_direct_jmp(g,st.a)&&!a64_peep.try_emit_if_cinc(g,st.a)&&!a64_opt15.try_emit_if_csel15(g,st.a)): emit_if_val(g,st.a,0,tys.T_VOID)

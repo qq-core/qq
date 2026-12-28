@@ -60,13 +60,21 @@ _emit_str_pat_br(g *AGen,sslot,pid,pr,lr uint,is_sl,on_hit bool) uses alloc:
   if pr==0 {a64_opt2.load_str_slot(g,sslot);pr=14;lr=15}
   a64_opt5.emit_short_str_cmp(g,pr,lr,ps,on_hit)
   return
- ro=intern_ro(g,ps);fp_addr(g,14,sslot);g.a.ldr_uoff(0,14,8,0);g.a.ldr_uoff(1,14,8,8)
- a64_rt.emit_ro_addr(&g.a,2,ro);g.a.mov_imm64(3,ps.len);call_rt(g,a64_rt.RT_STR_EQ);
+ ro=intern_ro(g,ps)
+ fp_addr(g,14,sslot)
+ g.a.ldr_uoff(0,14,8,0)
+ g.a.ldr_uoff(1,14,8,8)
+ a64_rt.emit_ro_addr(&g.a,2,ro)
+ g.a.mov_imm64(3,ps.len)
+ call_rt(g,a64_rt.RT_STR_EQ)
  g.brs.push((g.a.reserve() <<10)|((if on_hit: 17 else: 16) <<5))
 /// Emits non-scalar/string `match` arms with inline short-string compare, direct `cbz`/`cbnz`, and wildcard elision.
 _emit_other(g *AGen,scrut,sty,a_s,a_n,rslot,rty uint) uses alloc mem:
  need_def=rty!=tys.T_VOID&&rslot==NO;is_sl=g.sm.is_str_like(sty)
- all_sh=is_sl&&a64_opt2.short_match(g.sm,a_s,a_n);pr=0;lr=0;sslot=0
+ all_sh=is_sl&&a64_opt2.short_match(g.sm,a_s,a_n)
+ pr=0
+ lr=0
+ sslot=0
  se=g.sm.ctx.exprs[scrut];sei=g.sm.einfo[scrut]
  if all_sh&&se.kind==EK_IDENT&&sei.rk==tys.RK_LOCAL:
   pr,lr=a64_opt2.str_regs(g,sei.r1)
@@ -93,7 +101,10 @@ _emit_other(g *AGen,scrut,sty,a_s,a_n,rslot,rty uint) uses alloc mem:
    a64_opt5.load_short_str(&g.a,pr,ps.len)
   if skip!=NO: g.brs.push(a64_opt5.cmp_loaded_str(&g.a,pr,ps,false))
   else: _emit_str_pat_br(g,sslot,ar.p_s+ar.p_n - 1,pr,lr,is_sl,false)
-  nm=g.brs.len - mb;m0=if nm>=1: g.brs[mb] else: 0;m1=if nm>=2: g.brs[mb+1] else: 0;g.brs.len=mb
+  nm=g.brs.len - mb
+  m0=if nm>=1: g.brs[mb] else: 0
+  m1=if nm>=2: g.brs[mb+1] else: 0
+  g.brs.len=mb
   a64_opt.patch_br_list_here(g,hb)
   _emit_drops(g,a_s+i,sslot,sty,ar.p_n)
   a64_stmt.emit_block_val(g,ar.b_s,ar.b_n,rslot,rty)
@@ -109,6 +120,10 @@ _emit_drops(g *AGen,arm_idx,sslot,sty,p_n uint) uses alloc:
  for k..mn:
   ud=g.sm.drops.unp_drops[ms+k];if ud.cfid==NO: continue
   j_sk=NO
-  if p_n > 1&&ud.idx!=NO {ld_fp_scalar(g,16,sslot,g.sm.enums[g.sm.tys[sty].a].tag_ty());g.a.mov_imm64(17,ud.idx>>16);g.a.cmp(16,17);j_sk=g.a.reserve()}
+  if p_n > 1&&ud.idx!=NO:
+   ld_fp_scalar(g,16,sslot,g.sm.enums[g.sm.tys[sty].a].tag_ty())
+   g.a.mov_imm64(17,ud.idx>>16)
+   g.a.cmp(16,17)
+   j_sk=g.a.reserve()
   a64_stmt.emit_drop_call(g,sslot+drop_plan.match_offset(g.sm,sty,ud.idx),ud.cfid)
   if j_sk!=NO: g.a.patch_cc_here(j_sk,a64_asm.CC_NE)

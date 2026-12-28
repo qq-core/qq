@@ -90,17 +90,21 @@ def editor(opts, source):
         for i, (text, expected) in enumerate(STOPS):
             thread = client.event("stopped")["threadId"]
             top = client.request("stackTrace", threadId=thread)["stackFrames"][0]
-            assert top["line"] == line(text) and Path(top["source"]["path"]).samefile(source), top
+            if not (top["line"] == line(text) and Path(top["source"]["path"]).samefile(source)):
+                raise AssertionError(top)
             found, _ = inspect(client, top)
             # LLDB adds an address to the display names of shadowed locals.
             # The source expression must still read the innermost binding.
             names = {row.get("evaluateName", key) for key, row in found.items()}
-            assert NAMES.intersection(names) == set(expected), (text, expected, found)
+            if not (NAMES.intersection(names) == set(expected)):
+                raise AssertionError((text, expected, found))
             for name, value in expected.items():
                 if name == "nums":
-                    assert found[name]["value"].startswith(f"Vec<uint> (len {value},"), found
+                    if not (found[name]["value"].startswith(f"Vec<uint> (len {value},")):
+                        raise AssertionError(found)
                 else:
-                    assert int(client.watch(top, name)) == value, (text, found)
+                    if not (int(client.watch(top, name)) == value):
+                        raise AssertionError((text, found))
             if i + 1 < len(STOPS):
                 client.request("continue", threadId=thread)
             else:
@@ -117,17 +121,21 @@ def target(qq, source, arch, inspect_only):
         # available only at the second PC, after the parameter store.
         rows = run("llvm-dwarfdump", "--debug-line", exe)
         first = line(STOPS[0][0])
-        assert re.search(rf"(?m)^0x[0-9a-fA-F]+\s+{first}\s.*\bprologue_end\b", rows), rows
+        if not (re.search(rf"(?m)^0x[0-9a-fA-F]+\s+{first}\s.*\bprologue_end\b", rows)):
+            raise AssertionError(rows)
     info = run("readelf", "--debug-dump=info", exe)
     probe = info.split(": probe\n", 1)[1].split("DW_TAG_subprogram", 1)[0]
     names = set(re.findall(r"(?m)DW_AT_name\s*:\s*(\w+)$", probe))
-    assert NAMES - {"x", "later"} <= names, (arch, names)
+    if not (NAMES - {"x", "later"} <= names):
+        raise AssertionError((arch, names))
     if inspect_only:
         print("PASS", arch, "block declarations")
         return
     runner = direct_runner(arch, ROOT)
-    assert runner is not None
-    assert run(*runner, exe) == "2\n31\n22\n32\n86\n"
+    if not (runner is not None):
+        raise AssertionError()
+    if not (run(*runner, exe) == "2\n31\n22\n32\n86\n"):
+        raise AssertionError()
     stops = [STOPS[i] for i in (0, 2, 5, 6, 11)]
     breaks = [f"break {source.name}:{line(stmt)}" for stmt, _ in stops]
     # Change the binding captured by defer, even when an inner x shadows it at return.
@@ -143,10 +151,12 @@ def target(qq, source, arch, inspect_only):
     ]
     log = run_gdb(exe, runner, breaks, actions, "42\n31\n32\n32\n86\n")
     blocks = re.split(r"(?m)^Breakpoint \d+(?:\.\d+)?, ", log)[1:]
-    assert re.search(r"(?m)^later = 2$", blocks[0]), blocks[0]
+    if not (re.search(r"(?m)^later = 2$", blocks[0])):
+        raise AssertionError(blocks[0])
     for block, (_, expected) in zip(blocks, stops, strict=True):
         names = set(re.findall(r"(?m)^(\w+) = ", block))
-        assert NAMES.intersection(names) == set(expected), (expected, block)
+        if not (NAMES.intersection(names) == set(expected)):
+            raise AssertionError((expected, block))
     print("PASS", arch, "block visibility and live edit")
 
 

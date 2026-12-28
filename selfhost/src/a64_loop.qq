@@ -1,6 +1,16 @@
 /// AArch64 range and collection loops.
 import a64_expr.*; import a64_gen.*; import a64_stmt.*; import ast.*
 
+pkg is_fast_continue(sm *tys.Sema,id uint) bool:
+ d=sm.ctx.ifs[id]
+ !d.has_bind&&d.el_n==0&&d.eb_n==0&&d.th_n>=2&&sm.ctx.stmts[sm.ctx.ids[d.th_s+d.th_n - 1]].kind==SK_CONT
+
+pkg emit_jump(g *AGen,is_break bool):
+ lc=g.loops[g.loops.len - 1]
+ emit_cleanups(g,if is_break: lc.cbase else: lc.cont_base)
+ word=(g.a.reserve() <<10)|(18 <<5)
+ if is_break: g.brks.push(word) else: g.cnts.push(word)
+
 // Only a destination starting 1..63 bytes above a source can change a
 // later load within a 64-byte block. Shorter blocks use the same gap
 // to avoid serializing the loads behind preceding stores.
