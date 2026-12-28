@@ -57,7 +57,7 @@ _parse_catch_arms(p *Parser) Span:
   if fr.kind == 1: p.in_brace = true
   while p.frame_next(&fr):
    if arm=phead.catch_arm(p):
-    bd=phead.parse_catch_block(p)
+    bd=if fr.kind==1&&diag_hints.recover_braced_catch_arm(p): Span{} else: phead.parse_catch_block(p)
     arm.b_s=bd.s; arm.b_n=bd.n; p.sc.carms.push(arm)
    p.frame_step(&fr)
   p.close_frame(fr); p.in_brace = pb

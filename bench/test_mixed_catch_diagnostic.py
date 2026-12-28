@@ -87,6 +87,48 @@ def check(compilers, path, body, expected):
         assert not row["ok"] and actual == expected, (exe, body, actual, expected)
 
 
+def braced_layout(compilers, path):
+    prefix = """import std/io
+
+read(x uint)!e1|e2:
+ if x == 0: fail e1
+ if x == 1: fail e2
+
+main() uses io:
+"""
+    indented = '  e1:\n   io.eprintln("e1")\n  e2:\n   io.eprintln("e2")\n'
+    fixed = '  e1: {\n   io.eprintln("e1")\n  }\n  e2: { io.eprintln("e2") }\n'
+    hint = "inside a braced catch, write 'tag: { ... }' for a multi-line arm"
+    cases = [
+        (" read(0) catch:\n" + indented, []),
+        (' read(0) catch {\n  e1:\n  e2: io.eprintln("e2")\n }\n', [
+            ("E016", 10, 3, "expected indented block (indented ':' blocks are not allowed inside "
+                           "'{ ... }', use '{ ... }' or move into a helper fn)"),
+        ]),
+        (' read(0) catch {\n  e1:\n   io.eprintln("e1")\n   io.eprintln("still e1")\n'
+         '  e2(): io.eprintln("e2")\n }\n', [
+             ("E016", 9, 5, hint),
+             ("E010", 12, 5, "omit '()' to ignore the payload, or write '(name)' to bind it"),
+         ]),
+    ]
+    for left, right, code in (("", "", "E016"), ("(", ")", "E010")):
+        open_ = f" {left}read(0) catch {{\n"
+        close = f" }}{right}\n"
+        cases.append((open_ + indented + close, [(code, 9, 5, hint), (code, 11, 5, hint)]))
+        cases.append((open_ + fixed + close, []))
+    for body, expected in cases:
+        path.write_text(prefix + body, encoding="utf-8")
+        for exe in compilers:
+            for flags in ((), ("--safety-cfg-cutover",)):
+                result = run(exe, path, "check", "--json", "--no-cache", *flags)
+                if (result.returncode, result.stderr) != (bool(expected), ""):
+                    raise AssertionError((exe, flags, body, result))
+                row = json.loads(result.stdout)
+                actual = [(e["code"], e["line"], e["col"], e["msg"]) for e in row.get("errors", [])]
+                if row["ok"] != (not expected) or actual != expected:
+                    raise AssertionError((exe, flags, body, actual, expected))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -151,6 +193,7 @@ def main():
         for exe in compilers:
             result = run(exe, path, "run", "-t", "interp")
             assert (result.returncode, result.stdout, result.stderr) == (0, "", ""), (exe, result)
+        braced_layout(compilers, path)
     print("PASS mixed catch diagnostic and delimiter controls in both compilers")
 
 

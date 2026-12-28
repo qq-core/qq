@@ -201,20 +201,40 @@ impl Parser<'_> {
         self.expect(&TokKind::RBrack, "`]`");
     }
 
+    fn arm_body_ident(&self, start: usize, catch: bool) -> bool {
+        use TokKind::*;
+        match self.peek(start + 1).kind {
+            Dot if catch => {
+                let mut i = start + 1;
+                while i - start < super::MAX_CHAIN as usize && self.peek(i).kind == Dot
+                    && matches!(self.peek(i + 1).kind, Ident(_) | Type)
+                {
+                    i += 2;
+                }
+                i > start + 1 && self.peek(i).kind == LParen
+            }
+            LParen | As => !catch,
+            Eq | ColonEq | Plus | Minus | Star | Slash | Pct => true,
+            _ => false,
+        }
+    }
+
     // Newlines survive inside braces, indentation does not. Commit only a complete line
     // that cannot be an arm. A bare name or literal may be a sibling missing its delimiter.
-    fn arm_body_line(&mut self, start: usize) -> Option<usize> {
+    pub(super) fn arm_body_line(&mut self, start: usize, catch: bool) -> Option<usize> {
         use TokKind::*;
         let mut control = match &self.peek(start).kind {
             If | Elif | Else | While | For => true,
             Return | Fail | Break | Continue | Defer | LParen => false,
-            Ident(name) if name != "_" && matches!(self.peek(start + 1).kind,
-                LParen | Eq | ColonEq | As | Plus | Minus | Star | Slash | Pct) => false,
+            Ident(name) if name != "_" && self.arm_body_ident(start, catch) => false,
             _ => return Option::None,
         };
         let (mut i, mut depth) = (start, 0);
         while i - start < super::MAX_CHAIN as usize {
-            match self.peek(i).kind {
+            let token = self.peek(i);
+            let soft_nl = catch && i > start && depth == 0 && token.nl_before
+                && !matches!(token.kind, Semi | Comma | RBrace | Eof | Dedent);
+            match if soft_nl { &Newline } else { &token.kind } {
                 LParen | LBrack | QLBrack => depth += 1,
                 RParen | RBrack if depth > 0 => depth -= 1,
                 Comma if depth > 0 => {}
@@ -244,7 +264,7 @@ impl Parser<'_> {
     pub(super) fn recover_braced_arm(&mut self) -> bool {
         if self.brace_depth == 0 || !self.at(&TokKind::Colon) || self.peek(1).kind != TokKind::Newline { return false; }
         let mut end = 0;
-        while let Some(i) = self.arm_body_line(if end == 0 { 2 } else { end + 1 }) {
+        while let Some(i) = self.arm_body_line(if end == 0 { 2 } else { end + 1 }, false) {
             end = i;
             if self.peek(i).kind != TokKind::Newline { break; }
         }

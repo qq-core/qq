@@ -247,11 +247,36 @@ impl Parser<'_> {
         }
     }
 
+    fn recover_braced_catch_arm(&mut self) -> bool {
+        use TokKind::*;
+        if !self.at(&Colon) { return false; }
+        let hard_nl = self.peek(1).kind == Newline;
+        if !hard_nl && !self.peek(1).nl_before { return false; }
+        let (mut start, mut end) = (if hard_nl { 2 } else { 1 }, 0);
+        while let Some(i) = self.arm_body_line(start, true) {
+            end = i;
+            let token = self.peek(i);
+            start = match token.kind {
+                Newline => i + 1,
+                Semi | Comma | RBrace | Eof | Dedent => break,
+                _ if token.nl_before => i,
+                _ => break,
+            };
+        }
+        if end == 0 { return false; }
+        let code = if hard_nl { "E016" } else { "E010" };
+        self.diags.error(code, self.cur().span, "inside a braced catch, write 'tag: { ... }' for a multi-line arm");
+        self.prev_span = self.peek(end - 1).span;
+        self.pos += end;
+        true
+    }
+
     pub(super) fn parse_catch_arms(&mut self) -> Vec<CatchArm> {
-        if self.at(&TokKind::LBrace) || self.at(&TokKind::Colon) && self.peek(1).kind == TokKind::Newline {
+        let braced = self.at(&TokKind::LBrace);
+        if braced || self.at(&TokKind::Colon) && self.peek(1).kind == TokKind::Newline {
             return self.parse_framed(super::MATCH_OPTS, |p| {
                 let mut arm = p.catch_arm()?;
-                arm.body = p.parse_catch_block(false);
+                if !(braced && p.recover_braced_catch_arm()) { arm.body = p.parse_catch_block(false); }
                 Some(arm)
             });
         }
