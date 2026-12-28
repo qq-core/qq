@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import subprocess
+import sys
 import tarfile
 import tempfile
 from pathlib import Path
@@ -56,45 +58,128 @@ def check_lock_file_registry(qq: Path, std_dir: Path, tmp: Path) -> None:
     # 1. Explicit QQ_REGISTRY=file://... syncs and writes qq.lock.
     env_setup = dict(base_env, QQ_REGISTRY=f"file://{reg1}", QQ_CACHE=str(tmp / "c_setup"), QQ_HOME=str(tmp / "h_setup"))
     r0 = _run(qq, ["sync", "--json"], proj, env_setup)
-    assert r0.returncode == 0, (r0.returncode, r0.stdout, r0.stderr)
-    assert json.loads(r0.stdout)["fetched"] == 1, r0.stdout
+    if r0.returncode != 0:
+        raise AssertionError((r0.returncode, r0.stdout, r0.stderr))
+    if json.loads(r0.stdout)["fetched"] != 1:
+        raise AssertionError(r0.stdout)
 
     # 2. Cold cache with QQ_REGISTRY unset must refuse file:// registry embedded in qq.lock.
     env_unset = dict(base_env, QQ_CACHE=str(tmp / "c_unset"), QQ_HOME=str(tmp / "h_unset"))
     r1 = _run(qq, ["sync", "--json"], proj, env_unset)
-    assert r1.returncode == 1, (r1.returncode, r1.stdout, r1.stderr)
-    assert json.loads(r1.stdout)["err"] == "lock_file_registry_denied", r1.stdout
+    if r1.returncode != 1:
+        raise AssertionError((r1.returncode, r1.stdout, r1.stderr))
+    if json.loads(r1.stdout)["err"] != "lock_file_registry_denied":
+        raise AssertionError(r1.stdout)
 
     # 3. Cold cache with uppercase FILE:// in qq.lock and QQ_REGISTRY unset must also be refused.
     lock_p = proj / "qq.lock"
     orig_lock = lock_p.read_text()
     lock_p.write_text(orig_lock.replace("registry:file://", "registry:FILE://", 1))
     r_upper = _run(qq, ["sync", "--json"], proj, dict(base_env, QQ_CACHE=str(tmp / "c_upper"), QQ_HOME=str(tmp / "h_upper")))
-    assert r_upper.returncode == 1, (r_upper.returncode, r_upper.stdout, r_upper.stderr)
-    assert json.loads(r_upper.stdout)["err"] == "lock_file_registry_denied", r_upper.stdout
+    if r_upper.returncode != 1:
+        raise AssertionError((r_upper.returncode, r_upper.stdout, r_upper.stderr))
+    if json.loads(r_upper.stdout)["err"] != "lock_file_registry_denied":
+        raise AssertionError(r_upper.stdout)
     lock_p.write_text(orig_lock)
 
     # 4. Cold cache with a mismatched QQ_REGISTRY must also fail (drift) and never fetch reg1.
     env_other = dict(base_env, QQ_REGISTRY=f"file://{reg2}", QQ_CACHE=str(tmp / "c_other"), QQ_HOME=str(tmp / "h_other"))
     r_other = _run(qq, ["sync", "--json"], proj, env_other)
-    assert r_other.returncode == 1, (r_other.returncode, r_other.stdout, r_other.stderr)
-    assert json.loads(r_other.stdout)["err"] == "drift:demo", r_other.stdout
+    if r_other.returncode != 1:
+        raise AssertionError((r_other.returncode, r_other.stdout, r_other.stderr))
+    if json.loads(r_other.stdout)["err"] != "drift:demo":
+        raise AssertionError(r_other.stdout)
 
     # 5. Cold cache with matching QQ_REGISTRY (including trailing slash) succeeds.
     env_match = dict(base_env, QQ_REGISTRY=f"file://{reg1}/", QQ_CACHE=str(tmp / "c_match"), QQ_HOME=str(tmp / "h_match"))
     r_match = _run(qq, ["sync", "--json"], proj, env_match)
-    assert r_match.returncode == 0, (r_match.returncode, r_match.stdout, r_match.stderr)
-    assert json.loads(r_match.stdout)["fetched"] == 1, r_match.stdout
+    if r_match.returncode != 0:
+        raise AssertionError((r_match.returncode, r_match.stdout, r_match.stderr))
+    if json.loads(r_match.stdout)["fetched"] != 1:
+        raise AssertionError(r_match.stdout)
 
     # 6. Warm cache (--locked or sync) still works when QQ_REGISTRY is unset.
     env_warm = dict(base_env, QQ_CACHE=str(tmp / "c_setup"), QQ_HOME=str(tmp / "h_setup"))
     r_warm = _run(qq, ["sync", "--locked", "--json"], proj, env_warm)
-    assert r_warm.returncode == 0, (r_warm.returncode, r_warm.stdout, r_warm.stderr)
-    assert json.loads(r_warm.stdout) == {"ok": True, "n": 1, "cached": 1, "fetched": 0}, r_warm.stdout
+    if r_warm.returncode != 0:
+        raise AssertionError((r_warm.returncode, r_warm.stdout, r_warm.stderr))
+    if json.loads(r_warm.stdout) != {"ok": True, "n": 1, "cached": 1, "fetched": 0}:
+        raise AssertionError(r_warm.stdout)
 
     # 7. Cached package check/import with QQ_REGISTRY unset still works.
     r_chk = _run(qq, ["check", "src/main.qq"], proj, env_warm)
-    assert r_chk.returncode == 0, (r_chk.returncode, r_chk.stdout, r_chk.stderr)
+    if r_chk.returncode != 0:
+        raise AssertionError((r_chk.returncode, r_chk.stdout, r_chk.stderr))
+
+
+def check_https_registry(qq: Path, std_dir: Path, tmp: Path) -> None:
+    if os.name != "posix":
+        return
+    root = tmp.resolve() / "https"
+    reg = _make_tar_registry(root)
+    tools = root / "tools with spaces"
+    tools.mkdir()
+    curl = tools / "curl"
+    curl.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -IB "$0.py" "$@"\n', encoding="utf-8")
+    curl.chmod(0o700)
+    curl.with_suffix(".py").write_text('''\
+import json
+import sys
+from pathlib import Path
+from shutil import copyfile
+
+args = sys.argv[1:]
+with Path("curl-log").open("a", encoding="ascii") as log:
+    log.write(json.dumps(args) + "\\n")
+if args == ["-q", "--version"]:
+    sys.stdout.buffer.write(Path("version").read_bytes())
+    sys.stderr.buffer.write(Path("version-stderr").read_bytes())
+    sys.exit(int(Path("version-status").read_text(encoding="ascii")))
+prefix = "https://registry.invalid/"
+if args[-2] != "--" or args[-4] != "-o" or not args[-1].startswith(prefix):
+    sys.exit(2)
+copyfile(Path(__file__).resolve().parents[1] / "reg" / args[-1][len(prefix):], args[-3])
+''', encoding="ascii")
+
+    registry = "https://registry.invalid"
+    setup = dict(os.environ, PATH=str(tools), QQ_STD=str(std_dir), QQ_REGISTRY=registry, OS="")
+    banner = b"curl 8.4.0\n"
+    capped = banner.ljust(4096, b"x")
+    cases = (
+        ("boundary", capped, b"x" * 4096, 0, "", True),
+        ("foreign-os-marker", banner, b"", 0, "Windows_NT", True),
+        ("old-version", b"curl 8.3.9\n", b"", 0, "", False),
+        ("failed-process", banner, b"", 7, "", False),
+        ("oversized-stdout", capped + b"x", b"", 0, "", False),
+        ("oversized-stderr", banner, b"x" * 4097, 0, "", False),
+    )
+    download_flags = ["-q", "-fsSLg", "--proto", "=https", "--proto-redir", "=https", "--max-redirs", "8",
+                      "--connect-timeout", "15", "--max-time", "120", "--max-filesize"]
+    for name, stdout, stderr, code, os_marker, fetch in cases:
+        project = root / name
+        temp = project / "temp with % sign"
+        temp.mkdir(parents=True)
+        (project / "qq.toml").write_text('name = "app"\n[deps]\ndemo = "0.1.0"\n', encoding="ascii")
+        (project / "version").write_bytes(stdout)
+        (project / "version-stderr").write_bytes(stderr)
+        (project / "version-status").write_text(str(code), encoding="ascii")
+        env = dict(setup, OS=os_marker, TMPDIR=str(temp), QQ_CACHE=str(project / "cache"),
+                   QQ_HOME=str(project / "home"))
+        sync = _run(qq, ["sync", "--json"], project, env)
+        status = json.loads(sync.stdout)
+        expected = {"ok": True, "n": 1, "cached": 0, "fetched": 1}
+        if (fetch and (sync.returncode != 0 or status != expected)
+                or not fetch and (sync.returncode != 1 or status.get("err") != "curl_fail")):
+            raise AssertionError((name, sync))
+        calls = [json.loads(line) for line in (project / "curl-log").read_text(encoding="ascii").splitlines()]
+        if len(calls) != (3 if fetch else 1) or calls[0] != ["-q", "--version"]:
+            raise AssertionError((name, calls))
+        downloads = (("4194304", "index/demo.toml"), ("67108864", "pkgs/demo-0.1.0.tar.gz"))
+        for call, (limit, suffix) in zip(calls[1:], downloads):
+            if call != [*download_flags, limit, "-o", call[-3], "--", f"{registry}/{suffix}"]:
+                raise AssertionError((name, call))
+        if (project / "qq.lock").is_file() != fetch or any(temp.iterdir()):
+            raise AssertionError((name, "unexpected lock or temporary files"))
 
 
 def check_manifest_rel_paths(qq: Path, std_dir: Path, tmp: Path) -> None:
@@ -128,8 +213,10 @@ def check_manifest_rel_paths(qq: Path, std_dir: Path, tmp: Path) -> None:
             f'name = "app"\nversion = "0.1.0"\nsrc = "{src_toml}"\nentry = "{entry_toml}"\n'
         )
         r = _run(qq, ["check", str(main_qq)], d, env)
-        assert r.returncode != 0, f"expected rejection for {label}, got rc=0"
-        assert "invalid" in r.stderr, (label, r.stderr)
+        if r.returncode == 0:
+            raise AssertionError(f"expected rejection for {label}, got rc=0")
+        if "invalid" not in r.stderr:
+            raise AssertionError((label, r.stderr))
 
     # Also verify rejection when only `entry` is unsafe (e.g. CON.qq or a//main.qq).
     for label, entry_toml in [
@@ -144,7 +231,8 @@ def check_manifest_rel_paths(qq: Path, std_dir: Path, tmp: Path) -> None:
         main_qq.write_text("main() int: 0\n")
         (d / "qq.toml").write_text(f'name = "app"\nversion = "0.1.0"\nsrc = "src"\nentry = "{entry_toml}"\n')
         r = _run(qq, ["check", str(main_qq)], d, env)
-        assert r.returncode != 0 and "invalid entry path" in r.stderr, (label, r.returncode, r.stderr)
+        if r.returncode == 0 or "invalid entry path" not in r.stderr:
+            raise AssertionError((label, r.returncode, r.stderr))
 
     # Verify legitimate non-reserved paths, `./` prefix, single trailing `/`, and `src = "."` still work.
     ok_cases = [
@@ -168,7 +256,8 @@ def check_manifest_rel_paths(qq: Path, std_dir: Path, tmp: Path) -> None:
             f'name = "app"\nversion = "0.1.0"\nsrc = "{src_toml}"\nentry = "{entry_toml}"\n'
         )
         r = _run(qq, ["check", str(main_qq)], d, env)
-        assert r.returncode == 0, (label, r.returncode, r.stdout, r.stderr)
+        if r.returncode != 0:
+            raise AssertionError((label, r.returncode, r.stdout, r.stderr))
 
 
 def check_tar_and_pkg_src_paths(qq: Path, std_dir: Path, tmp: Path) -> None:
@@ -195,9 +284,11 @@ def check_tar_and_pkg_src_paths(qq: Path, std_dir: Path, tmp: Path) -> None:
         (app / "src" / "main.qq").write_text("import dep\nmain() int: dep.val()\n")
         env = dict(base_env, QQ_CACHE=str(work / "cache"), QQ_HOME=str(work / "home"))
         rs = _run(qq, ["sync", "--json"], app, env)
-        assert rs.returncode == 1, (label, rs.returncode, rs.stdout, rs.stderr)
+        if rs.returncode != 1:
+            raise AssertionError((label, rs.returncode, rs.stdout, rs.stderr))
         err = json.loads(rs.stdout)["err"]
-        assert err.startswith("unsafe_src:"), (label, err)
+        if not err.startswith("unsafe_src:"):
+            raise AssertionError((label, err))
 
     for label, bad_arcname in [
         ("tar_con", "demo/CON.qq"),
@@ -223,9 +314,11 @@ def check_tar_and_pkg_src_paths(qq: Path, std_dir: Path, tmp: Path) -> None:
         (proj / "qq.toml").write_text('name = "app"\n[deps]\ndemo = "0.1.0"\n')
         env = dict(base_env, QQ_REGISTRY=f"file://{reg}", QQ_CACHE=str(work / "cache"), QQ_HOME=str(work / "home"))
         r = _run(qq, ["sync", "--json"], proj, env)
-        assert r.returncode == 1, (label, r.returncode, r.stdout, r.stderr)
+        if r.returncode != 1:
+            raise AssertionError((label, r.returncode, r.stdout, r.stderr))
         err = json.loads(r.stdout)["err"]
-        assert err in ("bad_tar", "tar_unsafe_path"), (label, err)
+        if err not in ("bad_tar", "tar_unsafe_path"):
+            raise AssertionError((label, err))
 
 
 def main() -> None:
@@ -238,6 +331,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="qq_pkg_sec_") as td:
         tmp = Path(td)
         check_lock_file_registry(qq, std_dir, tmp)
+        check_https_registry(qq, std_dir, tmp)
         check_manifest_rel_paths(qq, std_dir, tmp)
         check_tar_and_pkg_src_paths(qq, std_dir, tmp)
     print("Package manager security checks passed")

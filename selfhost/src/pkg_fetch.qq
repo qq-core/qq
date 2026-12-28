@@ -159,21 +159,8 @@ pkg curl_ver_ok(s str) bool:
 _curl_at_least_8_4() bool uses io alloc mem state:
  if _curl_ver!=0: return _curl_ver > 0
  _curl_ver=-1
- td=fs.temp_dir_new("qq_cv_") !_: return false
- defer _=fs.remove_all(td.as_str())
- vp=f"{td.as_str()}/ver"
- p=vp.as_str()
- rc=-1 as int
- if os.env_or("OS","")=="Windows_NT":
-  for c in p: if c in 0,'\r','\n','"','%': return false
-  cmd=f"curl -q --version > \"{p}\" 2>NUL"
-  rc=os.exec(["cmd.exe","/D","/V:OFF","/S","/C",cmd.as_str()])
- else:
-  rc=os.exec(["/bin/sh","-c","curl -q --version > \"$1\" 2>/dev/null","qq-curl-ver",p])
- if rc!=0: return false
- buf=str.buf_new();te=""
- if _read_capped(p,4096,"curl_fail","curl_fail",&buf,&te)&&curl_ver_ok(buf.as_str()):
-  _curl_ver=1
+ use out=os.exec_output(["curl","-q","--version"],4096) !_: return false
+ if curl_ver_ok(out.as_str()): _curl_ver=1
  _curl_ver > 0
 
 _curl_download(url str,dst str,max_sz str,err *str) bool uses io alloc mem state:
