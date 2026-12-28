@@ -1,0 +1,79 @@
+import mir2/ir.*
+import mir2/signatures
+import mir2/storage: Storage
+import mir2/types.*
+import mir2/verify
+
+_at(line uint) SourceLoc: SourceLoc{=line col=1}
+
+_fixture(layouts *Storage) ?Mir uses alloc:
+ row=layouts.record([U8 as uint,I64]) else: return none
+ array=layouts.array(row,3) else: return none
+ box=layouts.record([array]) else: return none
+ m=Mir{result=I64}
+ entry=m.start([U64,U64,I64])
+ a=m.slot(box)
+ b=m.slot(box)
+ left=m.root(a)
+ right=m.root(b)
+ _=m.add(Inst{op=ZERO x=left})
+ cells=m.place(PLACE_FIELD,Place{root=a ty=array base=left},_at(7))
+ _=m.place(PLACE_INDEX,Place{root=a ty=row base=cells item=0},_at(8))
+ _=m.call(1,VOID,[],_at(9))
+ item=m.place(PLACE_INDEX,Place{root=a ty=row base=cells item=1},_at(10))
+ field=m.place(PLACE_FIELD,Place{root=a ty=I64 base=item item=1},_at(11))
+ _=m.add(Inst{op=STORE x=field y=2})
+ _=m.add(Inst{op=COPY x=right y=left})
+ _=m.add(Inst{op=ZERO x=left})
+ copy=m.place(PLACE_FIELD,Place{root=b ty=array base=right},_at(12))
+ saved=m.place(PLACE_INDEX,Place{root=b ty=row base=copy item=1},_at(13))
+ member=m.place(PLACE_FIELD,Place{root=b ty=I64 base=saved item=1},_at(14))
+ value=m.add(Inst{op=LOAD ty=I64 x=member})
+ m.finish(entry,Term{kind=RET =value})
+ m
+
+_table() signatures.Signatures uses alloc:
+ table=signatures.new(2)
+ table.define(0,[U64 as uint,U64,I64],I64)
+ table.define(1,[],VOID)
+ table
+
+test "MirV2 C11 emits nested local storage with bounds checks in evaluation order":
+ use layouts=Storage{}
+ use m=_fixture(&layouts) else:
+  assert(false)
+  return
+ use table=_table()
+ g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+ g.traps.on=true
+ assert(mirv2_c11.emit(&g,&m,&table,0,1,&layouts))
+ assert(g.need_idx&&g.need_trap&&g.usage.builtins[tys.BI_TRAP])
+ assert(g.traps.sites.len==3)
+ code=g.out.as_str()
+ first=str.find(code,",qqmv_0,3ULL)]") else: ~0
+ observed=str.find(code,"qqf_1();") else: ~0
+ second=str.find(code,",qqmv_1,3ULL)]") else: ~0
+ assert(first < observed&&observed < second&&second < code.len)
+ assert(str.contains(code,"qqms_1=qqms_0;\nqqms_0=(qqmt_258){0};"))
+
+test "MirV2 C11 declines an unsupported nested layout without adding trap sites":
+ use layouts=Storage{}
+ use m=_fixture(&layouts) else:
+  assert(false)
+  return
+ optional=layouts.optional(U64) else:
+  assert(false)
+  return
+ array=layouts.array(optional,2) else:
+  assert(false)
+  return
+ _=m.slot(array)
+ use table=_table()
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+ g.traps.on=true
+ g.out.push("header")
+ g.eb.push("buffer")
+ assert(!mirv2_c11.emit(&g,&m,&table,0,1,&layouts))
+ assert(g.out.as_str()=="header"&&g.eb.as_str()=="buffer")
+ assert(!g.need_idx&&!g.need_trap&&!g.usage.builtins[tys.BI_TRAP]&&g.traps.sites.len==0)

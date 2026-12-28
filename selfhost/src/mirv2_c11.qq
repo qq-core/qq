@@ -1,16 +1,23 @@
-/// Emit an independently checked scalar SSA body inside a C11 signature.
+/// Emit an independently checked SSA body inside a scalar C11 signature.
 import cgen.*
 import mir2/ir
 import mir2/types
 import mir2/verify
+import mir2/storage: Storage
+import std/vec
 import mir2/signatures
 import mir2/signatures: BY_VALUE
 import mirv2_bridge_expr: scalar_tag
 import mirv2_c11_ops: scalar,decl,name,literal,arithmetic,compare,divide,shift,cast
 
-pkg emit(g *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files uint) bool uses alloc mem:
- if verify.check_body(m,table,fid)!=none||!_supported_body(m,table,fid,files): return false
- _body(g,m)
+pkg emit(g *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files uint,
+ layouts ?const *Storage=none) bool uses alloc mem:
+ if verify.check_body(m,table,fid,layouts)!=none||!_supported_body(m,table,fid,files): return false
+ use empty=Storage{}
+ local_types=if available=layouts: available else: &empty
+ use required=Vec<bool>{}
+ if !mirv2_c11_place.select(&required,m,local_types): return false
+ _body(g,m,local_types,required[..])
  true
 
 _scalar_abi(table const *signatures.Signatures,fid uint) bool:
@@ -24,8 +31,6 @@ _scalar_abi(table const *signatures.Signatures,fid uint) bool:
 // Replay proves the MIR is valid. This pass checks the emitter's smaller vocabulary.
 _supported_body(m const *ir.Mir,table const *signatures.Signatures,fid,files uint) bool:
  if m.fallible||!_scalar_abi(table,fid): return false
- for ty in m.slots:
-  if scalar(scalar_tag(ty)).len==0: return false
  for v in m.code:
   if v.ty!=types.VOID&&scalar(v.ty).len==0: return false
   if !_location(v.loc,files)||!_supported_inst(m,table,v): return false
@@ -39,16 +44,13 @@ _supported_inst(m const *ir.Mir,table const *signatures.Signatures,v ir.Inst) bo
   ir.PARAM,ir.PLACE_ROOT,ir.LIT,ir.ADD,ir.SUB,ir.MUL,ir.DIV,ir.REM: true
   ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.SHL,ir.SHR,ir.INT_CAST: true
   ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE: true
-  ir.LOAD,ir.STORE: m.code[v.x].op==ir.PLACE_ROOT
+  ir.PLACE_FIELD,ir.PLACE_INDEX,ir.LOAD,ir.STORE,ir.ZERO: true
+  ir.COPY: m.code[v.y].op in ir.PLACE_ROOT,ir.PLACE_FIELD,ir.PLACE_INDEX
   ir.CALL: _scalar_abi(table,m.calls[v.x].callee)
   _: false
 
 _location(loc ir.SourceLoc,files uint) bool:
  loc.line==0||(loc.file < files&&loc.line<=2147483647)
-
-_slot(g *CGen,id uint) uses alloc mem:
- w(g,"qqms_")
- wu(g,id)
 
 _label(g *CGen,id uint) uses alloc mem:
  w(g,"qqmb_")
@@ -58,13 +60,9 @@ _edge_temp(g *CGen,id uint) uses alloc mem:
  w(g,"qqme_")
  wu(g,id)
 
-_body(g *CGen,m const *ir.Mir) uses alloc mem:
+_body(g *CGen,m const *ir.Mir,layouts const *Storage,required const []bool) uses alloc mem:
  w(g,"/* MirV2 */\n")
- for id,ty in m.slots:
-  w(g,scalar(scalar_tag(ty)))
-  wb(g,' ')
-  _slot(g,id)
-  w(g,";\n")
+ mirv2_c11_place.declare(g,m,layouts,required)
  for bid in 1..m.blocks.len:
   b=m.blocks[bid]
   for id in b.first..b.first+b.params:
@@ -81,13 +79,14 @@ _body(g *CGen,m const *ir.Mir) uses alloc mem:
     wb(g,'=')
     w_lv(g,id)
     w(g,";\n")
-  for id in b.first+b.params..b.end: _inst(g,m,m.code[id],id)
+  for id in b.first+b.params..b.end: _inst(g,m,m.code[id],id,layouts)
   _term(g,m,b.term)
   w(g,"}\n")
 
-_inst(g *CGen,m const *ir.Mir,v ir.Inst,id uint) uses alloc mem:
+_inst(g *CGen,m const *ir.Mir,v ir.Inst,id uint,layouts const *Storage) uses alloc mem:
  match v.op:
   ir.PLACE_ROOT: {}
+  ir.PLACE_FIELD,ir.PLACE_INDEX: mirv2_c11_place.project(g,m,v,id,layouts)
   ir.LIT: literal(g,v.ty,id,v.x)
   ir.ADD: arithmetic(g,v.ty,id,v.x,v.y,'+')
   ir.SUB: arithmetic(g,v.ty,id,v.x,v.y,'-')
@@ -108,13 +107,9 @@ _inst(g *CGen,m const *ir.Mir,v ir.Inst,id uint) uses alloc mem:
   ir.LOAD:
    decl(g,v.ty,id)
    wb(g,'=')
-   _slot(g,m.places[m.code[v.x].x].root)
+   mirv2_c11_place.write(g,m,v.x)
    w(g,";\n")
-  ir.STORE:
-   _slot(g,m.places[m.code[v.x].x].root)
-   wb(g,'=')
-   name(g,v.y)
-   w(g,";\n")
+  ir.STORE,ir.ZERO,ir.COPY: mirv2_c11_place.assign(g,m,v)
 
 _call(g *CGen,m const *ir.Mir,v ir.Inst,id uint) uses alloc mem:
  call=m.calls[v.x]
