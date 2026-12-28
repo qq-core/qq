@@ -1,4 +1,6 @@
 /// Capture a single optimized child or inspect portable recordings offline.
+import std/opt
+
 pkg const USAGE="usage: qq profile [--json] [--allocations] [--save PATH] FILE.qq [-- args...]"
 pkg const HELP=r"
   qq profile --report PATH [--top N] [--focus TEXT] [--folded PATH] [--json]
@@ -69,13 +71,13 @@ _error(message str,as_json bool,code int=1) int uses io alloc:
 // Release the probes before execution. A child may create one of these files.
 struct _Output: path str,file fs.File,done bool
 
-_output(path str) _Output!open uses io:
- if path=="": return _Output{}
+_output(path str) ?_Output!open uses io:
+ if path=="": return none
  f=fs.create_excl(path)?
  _Output{=path file=f}
 
 _Output.close() uses io:
- if path!=""&&!done:
+ if !done:
   file.close()
   _=fs.remove(path)
 
@@ -85,7 +87,6 @@ _check_outputs(c _Config) str uses io:
  ""
 
 _Output.write(data str)!write uses io:
- if path=="": return
  file.write_all(data)?
  file.close_checked()?
 
@@ -132,9 +133,9 @@ pkg run(st,n uint) int uses io alloc mem sync net state:
  use saved=_output(c.save) !_: return _error("--save needs a new writable file",c.as_json,1)
  use export=_output(c.folded) !_:
   return _error("--folded needs a distinct new writable file",c.as_json,if c.file=="": 2 else: 1)
- saved.write(raw.as_str()) !_: return _error("cannot write the capture",c.as_json)
- export.write(folded.as_str()) !_: return _error("cannot write folded stacks",c.as_json)
- saved.done=true
- export.done=true
+ if out=opt.as_mut(&saved): out.write(raw.as_str()) !_: return _error("cannot write the capture",c.as_json)
+ if out=opt.as_mut(&export): out.write(folded.as_str()) !_: return _error("cannot write folded stacks",c.as_json)
+ if out=opt.as_mut(&saved): out.done=true
+ if out=opt.as_mut(&export): out.done=true
  io.write_stdout(result.as_str()) !_: return _error("cannot write the report",false)
  0
