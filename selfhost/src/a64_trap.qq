@@ -178,13 +178,13 @@ _bounds(a *Asm, ro *Buf, fmt, wr uint) uses alloc:
  _number(a, 26, fmt, wr); _literal(a, ro, "\n", wr)
  a.patch_cbz_here(skip, 28)
 
-_handler(a *Asm, ro *Buf, table, fmt, wr, lookup uint) uint uses alloc:
+_handler(a *Asm,ro *Buf,table,fmt,wr,lookup,text_base uint) uint uses alloc:
  // X19 walks checked frame pointers. X20 and X21 hold read-only bases.
  // X22 adjusts a saved return address to its call, X23 holds the record.
  p = a.pos(); a.mov_sp(19, SP); a.sub_imm(SP, SP, 32)
  if a.bt.bounds { a.mov_reg(25, 6); a.mov_reg(26, 7) }
  emit_ro_addr(a, 20, 0); emit_ro_addr(a, 21, table)
- a.mov_imm64(22, elf64.compute_layout(elf64.BASE_VA, elf64.PAGE_A64, 0, 0, 0).text_va + 4)
+ a.mov_imm64(22,text_base+4)
  a.sub(0, LR, 22); a.bl_pos(lookup)
  missing = a.reserve(); a.mov_reg(23, 0)
  a.ldr_uoff(9, 23, 4, 4); a.add(1, 20, 9)
@@ -230,28 +230,17 @@ pkg emit_runtime(g *AGen, fmt uint) uint uses alloc:
   put32(&records, (fx.b >> 8) | (key & 3))
  table = g.ro.len; g.ro.push(records.as_str())
  wr = _writer(&g.a); lookup = _lookup(&g.a, records.len / 16)
- _handler(&g.a, &g.ro, table, fmt, wr, lookup)
+ _handler(&g.a,&g.ro,table,fmt,wr,lookup,elf_direct.text_va(elf64.PAGE_A64,g.dyn.active()))
 
-pkg elf(g *AGen,rt *a64_rt.RtOut,entry uint,is_test bool,opt trap_table.Options) a64_linux.LinkOut uses alloc mem:
- use imps=vec.new<str>()
- main=a64_entry.emit_main(g,entry,is_test,rt.argc_off,rt.fmt_pos,NO,&imps)
- main_end=g.a.pos()
- launch=main
- if opt.record!=0:
-  fd=pool.align_u(rt.data_sz,8)
-  rt.data_sz=fd+8
-  n=prof_native.counter_bytes(g.counters,g.sm.fns.len)
-  launch=prof_a64.entry(&g.a,rt,main,fd,n)
- hwc=(g.rt_used&((1<<a64_rt.RT_CRC32_SW)|(1<<a64_rt.RT_SHA256_BLOCK)))!=0
- start=a64_linux.emit_start(&g.a,rt.argc_off,if hwc: g.hwc_off else: NO,launch)
+pkg elf(g *AGen,rt *a64_rt.RtOut,main,main_end,start uint,opt trap_table.Options) a64_linux.LinkOut uses alloc mem:
  debug=opt.symbols()
  use sp=pool.pool_new()
  use syms=if debug:
   elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,4,g.init_pos,g.init_end,main,main_end,start,g.a.pos()*4)
  else: vec.new<elf64.Sym>()
  use d=debug_elf.Build{debug_cwd=opt.debug_cwd}
- if debug: a64_cfi.collect(g,&syms,main,start,&d)
- a64_linux.link_elf64(&g.a,&g.fn_pos,rt,&g.ro,start*4,&syms,&d)
+ if debug&&!g.dyn.active(): a64_cfi.collect(g,&syms,main,start,&d)
+ a64_linux.link_elf64(&g.a,&g.fn_pos,rt,&g.ro,start*4,&g.dyn,&syms,&d)
 
 // Branches in the function target local stubs within the conditional range.
 // Each surviving stub jumps to the shared reporter with a record address.

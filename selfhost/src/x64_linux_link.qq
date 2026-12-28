@@ -1,0 +1,31 @@
+/// Finalize an x86-64 Linux executable after function emission.
+import ast: NO
+import x64_asm.*
+import x64_gen: XGen,X64Out
+import x64_rt_linux: emit_start,rt_bit
+
+_error(err str) X64Out: X64Out{ok=false =err data=str.buf_new()}
+
+pkg finish(g *XGen,entry uint,is_test bool,libs const []str,opt trap_table.Options) X64Out uses alloc mem:
+ main_pos=x64_entry.emit_main(g,entry,is_test);main_end=g.a.pos()
+ use exits=if opt.record!=0&&rt_bit(g.rt_used,RT_EXIT): x64_elf_start.exit_calls(&g.a) else: vec.new<uint>()
+ start=x64_elf_start.x64_imports(g,libs)
+ if start!=NO&&rt_bit(g.rt_used,RT_TH_SPAWN):
+  return _error("x86_64-linux dynamic images do not support qq thread spawning")
+ use rt=x64_bt.emit_linux_runtime(g)
+ if g.need_fs_at: rt.rt_pos[RT_FS_AT]=x64_fs_at.emit_linux(&g.a)
+ if rt.err.len > 0: return _error(rt.err)
+ x64_vec.emit_fast_rt(&g.a,g.rt_used,false,&rt.rt_pos)
+ launch=main_pos
+ if opt.record!=0:
+  if start!=NO&&exits.len!=0: rt.rt_pos[RT_EXIT]=x64_elf_start.record_exit(&g.a,exits[..])
+  fd=pool.align_u(rt.data_sz,8)
+  rt.data_sz=fd+8
+  size=prof_native.counter_bytes(g.counters,g.sm.fns.len)
+  launch=prof_x64.entry(&g.a,&rt,main_pos,fd,size)
+ start_off=emit_start(&g.a,launch,rt.argc_off,g.rt_used,g.need_cap,g.has_trap||g.need_hs,start)
+ if g.dyn.active()&&!g.dyn.layout(elf64.PAGE_X64,g.a.pos(),g.ro.len):
+  return _error("x86_64-linux ELF64 layout out of range")
+ out=x64_bt.elf(g,main_pos,main_end,start_off,&rt,opt.debug_cwd)
+ if out.len==0: return _error("x86_64-linux rel32 fixup overflow")
+ X64Out{ok=true err="" data=out}

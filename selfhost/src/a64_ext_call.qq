@@ -87,10 +87,18 @@ _load_arg(g *AGen,arg Arg):
   ld64_fp(g,loc,slot)
   if v.size > 8: ld64_fp(g,loc+1,slot+8)
 
+_norm_scalar_result(g *AGen,ty uint):
+ if g.is_linux&&ty==T_BOOL: g.a.uxtb(0,0)
+ norm_reg(g,0,ty)
+
+// A pointer cast can hide a C callee that leaves the upper result bits unspecified.
+pkg norm_indirect_result(g *AGen,callee_kind,ty uint):
+ if g.is_linux&&callee_kind==K_FNPTR&&g.sm.externs.len!=0: _norm_scalar_result(g,ty)
+
 _finish(g *AGen,ty,dst,slot uint,v Value):
  if v.scalar:
   if v.fp_size!=0: g.a.fmov_from(v.fp_size==8,0,0)
-  elif ty!=T_VOID: norm_reg(g,0,ty)
+  elif ty!=T_VOID: _norm_scalar_result(g,ty)
   return
  if v.size==0:
   if dst==0: fp_addr(g,0,slot)

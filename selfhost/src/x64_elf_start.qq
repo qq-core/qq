@@ -1,0 +1,58 @@
+/// Hosted x86-64 Linux executables use libc startup and shutdown.
+import ast: NO
+import x64_asm.*
+import x64_ext_call: FX_ELF_EXT
+
+pkg x64_imports(g *x64_gen.XGen,libs const []str) uint uses alloc:
+ if g.sm.externs.len==0&&libs.len==0: return NO
+ use seen=map.str_new()
+ for i..g.a.fixes.len:
+  fx=g.a.fixes[i]
+  if fx.kind==FX_ELF_EXT:
+   id=g.dyn.intern(&seen,g.sm.externs[fx.a].link)
+   g.a.fixes[i].a=id
+ start=g.dyn.finish(&seen,libs,elf64.EM_X86_64)
+ if start!=NO&&x64_rt_linux.rt_bit(g.rt_used,RT_EXIT):
+  exit_id=g.dyn.intern(&seen,"exit")
+  for i..g.a.fixes.len:
+   fx=g.a.fixes[i]
+   if fx.kind==FX_RT&&fx.a==RT_EXIT:
+    g.a.fixes[i].kind=FX_ELF_EXT
+    g.a.fixes[i].a=exit_id
+  g.rt_used&=~(1<<RT_EXIT)
+ start
+
+pkg x64(a *Asm,main_pos,sym uint) uses alloc:
+ a.load(RSI,RSP,0,8)
+ a.lea(RDX,RSP,8)
+ a.mov_ri64(RCX,0)
+ a.mov_ri64(R8,0)
+ a.push(RBP)
+ a.push(RSP)
+ p=a.lea_rip(RDI)
+ _=a.patch_rel32(p,main_pos)
+ call=a.call_rel32()
+ a.add_fix(FX_ELF_EXT,call,sym)
+ a.ud2()
+
+/// Save the runtime exit fixups before the linker assigns external symbol indices.
+pkg exit_calls(a *Asm) Vec<uint> uses alloc:
+ sites=vec.new<uint>()
+ for i..a.fixes.len:
+  fx=a.fixes[i]
+  if fx.kind==FX_RT&&fx.a==RT_EXIT: sites.push(i)
+ sites
+
+// The profiler records its trailer before entering the libc exit path.
+pkg record_exit(a *Asm,sites const []uint) uint uses alloc:
+ sym=a.fixes[sites[0]].a
+ for i in sites:
+  a.fixes[i].kind=FX_RT
+  a.fixes[i].a=RT_EXIT
+ p=a.pos()
+ // The profiler enters with the usual function-entry stack alignment.
+ a.sub_i(RSP,8)
+ call=a.call_rel32()
+ a.add_fix(FX_ELF_EXT,call,sym)
+ a.ud2()
+ p

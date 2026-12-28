@@ -1,0 +1,24 @@
+/// Linux executable link inputs shared by the build and test drivers.
+
+pkg target(t str) bool: t in "x86_64-linux","x64-linux","aarch64-linux"
+
+pkg check_flags(sub str,dirs,libs uint,direct bool) bool uses io:
+ if dirs==0&&(libs==0||direct): return true
+ io.eprint("qq ");io.eprint(sub)
+ if direct: io.eprintln(": -L requires a C-linked target")
+ else: io.eprintln(": -l/-L requires a C-linked target (-t native, dylib, so, or dll)")
+ false
+
+pkg text_va(page uint,dynamic bool) uint:
+ elf64.compute_layout(elf64.BASE_VA,page,0,0,0,if dynamic: elf_dyn.PHNUM else: 3).text_va
+
+// The ELF loader resolves sonames. Package source and search inputs require the C driver.
+pkg link_libs(sp *pool.Pool,plan const *pkg_link.Plan,libs *Vec<str>,file str,add bool=true) bool uses io alloc mem:
+ for spec in plan.specs.iter_ref():
+  if spec.search.len!=0||spec.pkg_config.len!=0||spec.c_sources.len!=0:
+   io.eprint("qq link: ");io.eprint(file)
+   io.eprintln(": direct Linux supports [link] libs. Use -t native for other C link inputs")
+   return false
+  if add:
+   for lib in spec.libs: libs.push(sp.dup(lib))
+ true

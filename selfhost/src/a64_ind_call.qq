@@ -1,0 +1,23 @@
+/// Stage a general AArch64 indirect call and dispatch its arguments.
+import a64_gen.*
+import tys.*
+
+pkg emit_general(g *AGen,ex ast.Expr,cty Ty,rt,dst uint):
+ is_cl=cty.kind==K_CLOSURE
+ a64_expr.emit_val(g,ex.a,0);envs=0
+ if is_cl {g.a.ldr_uoff(1,0,8,8);g.a.ldr_uoff(0,0,8,0);envs=alloc_tmp(g,8);st64_fp(g,1,envs)}
+ fns=alloc_tmp(g,8);st64_fp(g,0,fns)
+ has_sret=fn_has_sret(g.sm,rt,false)
+ sret_d=0;sb=g.scr.len;nslots=(if has_sret: 1 else: 0)+(if is_cl: 1 else: 0)+ex.ival;last_p0=ast.NO
+ if has_sret {sret_d=if dst!=0: dst else: alloc_tmp_ty(g,rt);g.scr.push(sret_d|(2 <<62))}
+ if is_cl: g.scr.push(envs)
+ for i..ex.ival:
+  pt=if i < cty.b: g.sm.tids[cty.a+i] else: ast.NO;av=g.sm.ctx.cargs[ex.d+i].val
+  if pt!=ast.NO&&!is_scalar(g.sm,pt):
+   at=alloc_tmp_ty(g,pt);a64_expr.emit_coerce(g,av,pt,at);g.scr.push(at|(2 <<62))
+  else:
+   p0=g.a.pos();a64_expr.emit_coerce(g,av,pt,0)
+   if i+1==ex.ival&&nslots <=8: last_p0=p0
+   else {aslot=alloc_tmp(g,8);st64_fp(g,0,aslot);g.scr.push(aslot)}
+ a64_call.dispatch_slots(g,sb,g.scr.len - sb,true,last_p0,fns,0,0)
+ g.scr.len=sb

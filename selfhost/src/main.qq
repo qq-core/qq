@@ -63,9 +63,8 @@ _def_out(sp *Pool, t, src str) str:
  else: "a.out"
 
 _check_link_flags(sub,target str,fl const *Flags) bool uses io:
- if _is_clink(target)||(fl.link_dirs.len==0&&(fl.link_libs.len==0||receipt.has_direct_link(target))): return true
- io.eprint("qq "); io.eprint(sub); io.eprintln(": -l/-L requires a C-linked target (-t native, dylib, so, or dll)")
- false
+ direct=receipt.has_direct_link(target)||elf_direct.target(target)
+ _is_clink(target)||elf_direct.check_flags(sub,fl.link_dirs.len,fl.link_libs.len,direct)
 
 _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
  fl = Flags{target=default_build_target(), link_groups=vec.new<SourceGroup>()}
@@ -190,13 +189,13 @@ _emit_clib(sp *Pool, sm *tys.Sema, fl *Flags, out str) int:
  0
 
 _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,unchecked bool,out str,
- exports const []str,link_dirs const []str,link_libs const []str,groups const []SourceGroup,stage_root str,
+ exports const []str,link_dirs const []str,libs const []str,groups const []SourceGroup,stage_root str,
  trace bool=false,runner ?*str=none,simd bool=false,debug ?trap_table.Options=none,reuse bool=false,
  verify_out bool=false,link ?const *pkg_link.Direct=none,coverage ?const *cli_cov.Plan=none) int:
  opts=debug ??trap_table.Options{}
  if receipt.is_native(tgt):
   use files=vec.new<str>()
-  return receipt.emit_native(sp,sm,entry,tgt,release,is_test,unchecked,out,opts,&files,verify_out,link=link)
+  return receipt.emit_native(sp,sm,entry,tgt,release,is_test,unchecked,out,opts,&files,verify_out,libs=libs,link=link)
  if tgt == "aarch64-raw":
   use r = a64_gen.emit_raw_ex(sm, entry, release, unchecked)
   return if write_buf_out(out, r.ok, r.err, &r.buf, false): 0 else: 1
@@ -219,7 +218,7 @@ _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,un
  if tgt in "c11","native":
   c_src=cgen.emit_c_ex(sm,entry,release,is_test,unchecked,trace,opts.detailed(),opts.strip,opts.symbols(),coverage=coverage)
   if tgt == "c11": return if write_file_out(out, c_src, false): 0 else: 1
-  return c_link.native(sp,c_src,out,opt,_mac_host(),_win_host(),link_dirs,link_libs,groups,stage_root,
+  return c_link.native(sp,c_src,out,opt,_mac_host(),_win_host(),link_dirs,libs,groups,stage_root,
    trace||coverage!=none,opts.symbols(),release,reuse)
  io.eprint("qq: unsupported target "); io.eprintln(tgt)
  2
@@ -268,10 +267,10 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
   if ir.err_tag!=0 { io.eprintln(f"qq [interp]: returned error '{sm.tag_name(ir.err_tag)}' (0x{ir.err_tag:08x})"); return 1 }
   diff_trace.print_trap(&sm,&ir); return 1
  auto_link=_auto_c_link(fl);direct_target=receipt.has_direct_link(fl.target)
- use direct=pkg_link.Direct{}
- if _has_c_inputs(fl.target)||direct_target:
+ linux=elf_direct.target(fl.target);use direct=pkg_link.Direct{}
+ if _has_c_inputs(fl.target)||direct_target||linux:
   plan=pkg_link.Plan{}
-  if !plan.read(paths,fl.files[0],false,ctx.grants[..],allow_direct=direct_target): return 1
+  if !plan.read(paths,fl.files[0],false,ctx.grants[..],allow_direct=direct_target||linux): return 1
   if direct_target: plan.direct(paths,fl.link_libs[..],&direct,false,false)
   if auto_link&&macho_dyn.needs_c_driver(&direct):
    if fl.verify_out:
@@ -282,10 +281,11 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
    source_only=_dll_source(fl.target,out)
    if !plan.collect(paths,fl.files[0],&fl.link_dirs,&fl.link_libs,&fl.link_groups,&fl.link_stage_root,
     resolve_flags=_is_clink(fl.target)&&!source_only,resolve_headers=!source_only): return 1
+  elif linux&&!elf_direct.link_libs(paths,&plan,&fl.link_libs,fl.files[0]): return 1
  nmir=0
  rc=if cmd=="build"&&(fl.mir||fl.verify_out||fl.receipt.len>0)&&receipt.can_verify(fl.target):
   receipt.build_direct(paths,&sm,fl.files[..],fl.target,fl.release,fl.unchecked,fl.verify_out,fl.receipt,out,
-   fl.exports[..],fl.simd,fl.debug,if fl.mir: &nmir else: none,link=&direct)
+   fl.exports[..],fl.simd,fl.debug,if fl.mir: &nmir else: none,fl.link_libs[..],&direct)
  elif cmd=="build" && _is_web(fl.target):
   wasm_web.bundle(paths,&sm,fl.release,fl.unchecked,out,str.path_stem(fl.files[0]),fl.exports[..],fl.simd)
  elif cmd=="build" && _is_clib(fl.target): _emit_clib(paths,&sm,fl,out)
@@ -425,15 +425,15 @@ _cmd_test(st,n uint,cmd str) int:
   groups=vec.new<SourceGroup>()
   defer: close_groups(&groups)
   stage_root=""
-  target=fl.target;compare=if fl.diff: diff_tgt else: ""
+  target=fl.target;compare=if fl.diff: diff_tgt else: "";linux=elf_direct.target(target)
   direct_target=receipt.has_direct_link(target)||receipt.has_direct_link(compare);use direct=pkg_link.Direct{}
-  if _is_clink(link_target)||direct_target:
+  if _is_clink(link_target)||direct_target||linux:
    dirs.extend_slice(fl.link_dirs[..]);libs.extend_slice(fl.link_libs[..])
-   plan=pkg_link.Plan{}
-   ready=plan.read(&sp,fpath,true,ctx.grants[..],allow_direct=direct_target&&!_is_clink(link_target))
+   plan=pkg_link.Plan{};c_linked=_is_clink(link_target)
+   ready=plan.read(&sp,fpath,true,ctx.grants[..],allow_direct=(direct_target||linux)&&!c_linked)
    if ready&&direct_target: plan.direct(&sp,fl.link_libs[..],&direct,compare.len!=0,fl.link_dirs.len!=0)
-   if ready&&(auto_link||compare=="aarch64")&&macho_dyn.needs_c_driver(&direct):
-    target="native";compare=""
+   if ready&&(auto_link||compare=="aarch64")&&macho_dyn.needs_c_driver(&direct) {target="native";compare=""}
+   if ready&&linux: ready=elf_direct.link_libs(&sp,&plan,&libs,fpath,!c_linked)
    if ready&&(_is_clink(link_target)||_is_clink(target)):
     ready=plan.collect(&sp,fpath,&dirs,&libs,&groups,&stage_root)
    if !ready:

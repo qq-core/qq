@@ -195,14 +195,13 @@ _emit_ind_call(g *XGen, ex ast.Expr, cty_id, dst uint):
  if is_cl { g.a.load(RCX, RAX, 8, 8); g.a.load(RAX, RAX, 0, 8); envs = alloc_tmp(g, 8, 8); st64_fp(g, RCX, envs) }
  fns = alloc_tmp(g, 8, 8); st64_fp(g, RAX, fns)
  has_sret = !is_scalar(g.sm, rt) && rt != T_VOID
- sret_d = 0; use slots = vec.with_cap<uint>(cty.b + 2)
+ li=_last_impure(g.sm,ex);sret_d=0;use slots=vec.with_cap<uint>(cty.b+2)
  if has_sret { sret_d = if dst != 0: dst else: alloc_tmp_ty(g, rt); slots.push(_SLOT_ADDR | sret_d) }
  if is_cl: slots.push(envs)
- li = _last_impure(g.sm, ex)
  for i..ex.ival { pt = if i < cty.b: g.sm.tids[cty.a + i] else: ast.NO; slots.push(_eval_arg_slot(g, g.sm.ctx.cargs[ex.d + i].val, pt, sret_d, i + 1 >= li)) }
  _dispatch_slots(g, &slots, true, fns, 0, 0)
- if has_sret: fp_addr(g,RAX,sret_d)
- elif g.is_win&&!is_cl&&g.sm.externs.len!=0: norm_reg(g,RAX,rt)
+ x64_ext_call.finish_indirect(g,cty.kind,rt,has_sret,sret_d)
+ if g.is_win&&!has_sret&&!is_cl&&g.sm.externs.len!=0: norm_reg(g,RAX,rt)
 _emit_enum_call(g *XGen, ex ast.Expr, ei ExprInfo, eid, vi, dst uint):
  en = g.sm.enums[eid]
  if !en.is_tagged { g.a.mov_ri64(RAX, vi); return }

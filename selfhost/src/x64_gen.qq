@@ -23,6 +23,7 @@ struct XGen:
  extern_types ffi_ty.Types
  ro Buf
  ro_map map.StrMap
+ dyn elf_dyn.Image
  glob_off, fn_pos, fn_end, ca_off, vtbl_off Vec<uint>
  glob_sz, init_pos, init_end, rt_used, cur_fn, sret_off, self_off, sret_reg, self_reg, tcur, tmax, tpin, n_saved, n_xsaved, xsave_off, tco_pos, tco_acc_reg, inl_depth, hc_n uint
  // Outer function assignments. gp_mask also reserves active loop bounds.
@@ -111,34 +112,22 @@ _patch_all(g *XGen, rpos *Vec<uint>, chk_pos, code_vm, ro_vm, data_vm, iat_vm, b
   elif k == FX_IAT || k == FX_IAT_BC || k == FX_IAT_WS:
    base = if k == FX_IAT: iat_vm elif k == FX_IAT_BC: bc_vm else: ws_vm
    if !g.a.patch_vm(fx.off, code_vm, base + fx.a * 8): return false
+  elif k==x64_ext_call.FX_ELF_EXT:
+   if !g.dyn.active()||!g.a.patch_vm(fx.off,code_vm,g.dyn.target(fx.a)): return false
  !g.a.overflow
 
 emit_linux_ex(sm *Sema,entry uint,release,is_test,unchecked bool,debug ?trap_table.Options=none,
- mc ?*uint=none) X64Out uses alloc mem:
+ mc ?*uint=none,libs ?const []str=none) X64Out uses alloc mem:
  opts=debug ??trap_table.Options{}
- g=_init_gen(sm,release,false,false,unchecked,opts.detailed())
+ use g=_init_gen(sm,release,false,false,unchecked,opts.detailed())
  g.compact=opts.compact(release);g.a.symbols=opts.symbols()
  g.counters=opts.record==2
  _emit_reach_fns(&g,entry,is_test,mc)
- if g.err.len > 0 { em = g.err; drop_val(&g); return _err_out(em) }
- main_pos = x64_entry.emit_main(&g, entry, is_test); main_end = g.a.pos()
- rt = x64_bt.emit_linux_runtime(&g)
- if g.need_fs_at: rt.rt_pos[RT_FS_AT] = x64_fs_at.emit_linux(&g.a)
- if rt.err.len > 0 { em = rt.err; drop_val(&rt); drop_val(&g); return _err_out(em) }
- x64_vec.emit_fast_rt(&g.a, g.rt_used, false, &rt.rt_pos)
- run=main_pos
- if opts.record!=0:
-  fd=pool.align_u(rt.data_sz,8)
-  rt.data_sz=fd+8
-  size=prof_native.counter_bytes(g.counters,sm.fns.len)
-  run=prof_x64.entry(&g.a,&rt,main_pos,fd,size)
- start_off=emit_start(&g.a,run,rt.argc_off,g.rt_used,g.need_cap,g.has_trap||g.need_hs)
- out=x64_bt.elf(&g,main_pos,main_end,start_off,&rt,opts.debug_cwd)
- drop_val(&rt);drop_val(&g)
- if out.len==0: return _err_out("x86_64-linux rel32 fixup overflow")
- X64Out{ok=true err="" data=out}
+ if g.err.len>0: return _err_out(g.err)
+ x64_linux_link.finish(&g,entry,is_test,libs ?? [],opts)
+
 pkg patch_linux(g *XGen,rpos *Vec<uint>) bool:
- lay=elf64.compute_layout(elf64.BASE_VA,elf64.PAGE_X64,g.a.pos(),g.ro.len,0)
+ lay=if g.dyn.active(): g.dyn.core else: elf64.compute_layout(elf64.BASE_VA,elf64.PAGE_X64,g.a.pos(),g.ro.len,0)
  _patch_all(g,rpos,0,lay.text_va,lay.ro_va,lay.bss_va,0,0,0)
 
 pkg patch_windows(g *XGen,rpos *Vec<uint>,chk uint,lay const *pe.PeLayout) bool:
@@ -390,7 +379,7 @@ finish_frame_pub(g *XGen, p uint) uses alloc mem { _finish_epilog(g); _patch_fra
 
 _frameless_fixes_ok(a *Asm,sf uint) bool:
  for i in sf..a.fixes.len:
-  if a.fixes[i].kind in FX_FN,FX_RT,FX_TRAP,FX_CHKSTK,FX_EXT: return false
+  if a.fixes[i].kind in FX_FN,FX_RT,FX_TRAP,FX_CHKSTK,FX_EXT,x64_ext_call.FX_ELF_EXT: return false
  true
 
 _alloc_loc_slot(g *XGen, sz, al uint) uint:

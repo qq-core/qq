@@ -96,6 +96,28 @@ pkg Types.ok(sm *Sema,tid uint,result bool) bool uses alloc mem:
   i++
  true
 
+// Only a top-level extern parameter may carry a qq function pointer.
+Types._direct_plain(sm *Sema,id uint,result bool) bool uses alloc mem:
+ t=sm.tys[id]
+ while t.kind in K_PTR,K_ARRAY,K_SLICE: t=sm.tys[t.a]
+ if !(t.kind in K_FNPTR,K_STRUCT): return true
+ seen.grow_zeros(sm.tys.len)
+ if !ok(sm,id,result): return false
+ plain=true
+ for nid in todo:
+  seen[nid]=0
+  if sm.tys[nid].kind==K_FNPTR: plain=false
+ plain
+
+pkg Types.direct(sm *Sema,id uint,result bool) bool uses alloc mem:
+ t=sm.tys[id]
+ if result||t.kind!=K_FNPTR: return _direct_plain(sm,id,result)
+ if !(sm.tys[t.c].kind in K_VOID,K_INT,K_PTR)||!_direct_plain(sm,t.c,true): return false
+ for i..t.b:
+  ty=sm.tids[t.a+i]
+  if !(sm.tys[ty].kind in K_INT,K_PTR)||!_direct_plain(sm,ty,false): return false
+ true
+
 pkg extern_types(sm *Sema) Types uses alloc mem:
  if sm.externs.len==0: return Types{}
  ts=types(sm,false)

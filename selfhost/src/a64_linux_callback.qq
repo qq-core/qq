@@ -1,0 +1,67 @@
+/// Adapt AAPCS64 callback entry arguments to the internal AArch64 representation.
+import a64_asm.*
+import a64_gen.*
+import ast: NO
+import tys.*
+
+// DWARF source and frame records use fixup kinds 10 through 14.
+pkg const FX_TEXTADDR=15
+
+_slot(sm *Sema,ty uint) bool: sm.tys[ty].kind in K_INT,K_PTR
+
+_entry(g *AGen,fid uint) uint:
+ f=g.sm.fns[fid]
+ body=g.fn_pos[fid]
+ if f.recv!=NO||f.fallible||f.cap_n!=0||(f.ret!=T_VOID&&!_slot(g.sm,f.ret)): return body
+ for i..f.par_n:
+  if !_slot(g.sm,g.sm.fparams[f.par_s+i].ty): return body
+ at=g.a.pos()
+ for i..f.par_n:
+  ty=g.sm.fparams[f.par_s+i].ty
+  t=g.sm.tys[ty]
+  if t.kind!=K_INT||t.a>=64: continue
+  if i<8: norm_reg(g,i,ty)
+  else:
+   off=(i-8)*8
+   base=SP
+   if off>32760:
+    g.a.add_sub_const(X15,SP,off,X16,false)
+    base=X15
+    off=0
+   // AAPCS64 permits the callee to update its incoming stack arguments.
+   g.a.ldr_uoff(X16,base,8,off)
+   norm_reg(g,X16,ty)
+   g.a.str_uoff(X16,base,8,off)
+ if g.a.pos()==at: return body
+ g.a.b((body as int)-(g.a.pos() as int))
+ at
+
+// Run after compaction and before the linker replaces extern IDs with import IDs.
+pkg prepare(g *AGen) bool uses alloc mem:
+ if g.sm.externs.len==0: return true
+ use types=ffi_ty.Types{}
+ use seen=vec.zeros<bool>(g.sm.externs.len)
+ has_extern=false
+ for i..g.a.fixups.len:
+  fx=g.a.fixups[i]
+  if fx.kind!=FX_EXT||seen[fx.a]: continue
+  seen[fx.a]=true
+  has_extern=true
+  xe=g.sm.externs[fx.a]
+  if !types.direct(g.sm,xe.ret,true): return false
+  for i..xe.par_n:
+   if !types.direct(g.sm,g.sm.tids[xe.par_s+i],false): return false
+ if !has_extern: return true
+ // A C function can receive a callback through an untyped pointer.
+ // Cache one adapter per function so repeated references compare equal.
+ use targets=vec.new<uint>()
+ for i..g.a.fixups.len:
+  fx=g.a.fixups[i]
+  if fx.kind!=FX_FNADDR||fx.a>=g.sm.fns.len: continue
+  if targets.len==0: targets.grow_fill(g.sm.fns.len,NO)
+  if targets[fx.a]==NO: targets[fx.a]=_entry(g,fx.a)
+  at=targets[fx.a]
+  if at!=g.fn_pos[fx.a]:
+   g.a.fixups[i].kind=FX_TEXTADDR
+   g.a.fixups[i].a=at
+ !g.a.overflow

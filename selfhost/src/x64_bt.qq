@@ -281,7 +281,7 @@ _handler(a *Asm, ro *Buf, table, count, fmt, writer uint, bounds bool, oom_jmp u
 /// The ELF text base is independent of section lengths. Runtime calls are
 /// recorded after their machine code has been emitted.
 _emit(g *XGen, fmt, oom_jmp uint) uses alloc mem:
- lay = elf64.compute_layout(elf64.BASE_VA, elf64.PAGE_X64, 0, 0, 0)
+ text_va=elf_direct.text_va(elf64.PAGE_X64,g.dyn.active())
  use b = str.buf_new()
  use rec = str.buf_new()
  use callers = str.buf_new()
@@ -299,7 +299,7 @@ _emit(g *XGen, fmt, oom_jmp uint) uses alloc mem:
    if s.detail != 0: bounds = true
    if s.code != 0: continue
    off = _record(g, s, &names, &headers, &b, &rec)
-  pc = lay.text_va + fx.off + 1
+  pc=text_va+fx.off+1
   if pc <= last || pc > 0xffffffff: g.a.overflow = true
   last = pc
   a64_asm.put32(&callers, pc)
@@ -338,8 +338,10 @@ pkg elf(g *XGen,main_pos,main_end,start uint,rt *RtOut,debug_cwd str="") Buf use
   elf64.collect_fn_syms(g.sm,&sp,&g.fn_pos,&g.fn_end,1,g.init_pos,g.init_end,main_pos,main_end,start,g.a.pos())
  else: vec.new<elf64.Sym>()
  use d=debug_elf.Build{=debug_cwd}
- if g.a.symbols: x64_cfi.collect(g,&syms,start,&d)
+ if g.a.symbols&&!g.dyn.active(): x64_cfi.collect(g,&syms,start,&d)
  if !x64_gen.patch_linux(g,&rt.rt_pos): return str.buf_new()
+ if g.dyn.active():
+  return g.dyn.emit(elf64.EM_X86_64,elf64.PAGE_X64,start,g.a.code.as_str(),g.ro.as_str(),rt.data_sz,&syms)
  elf64.emit_elf64(elf64.EM_X86_64,elf64.BASE_VA,elf64.PAGE_X64,start,g.a.code.as_str(),
   g.ro.as_str(),"",rt.data_sz,&syms,&d)
 

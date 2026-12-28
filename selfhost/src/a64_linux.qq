@@ -124,14 +124,6 @@ emit_linux_runtime(a *Asm, glob_sz, used, hwc_off uint, has_trap, need_fmt_extra
  rt = RtOut{argc_off=argc_off data_sz=data_sz fmt_pos=fmt_pos trap_pos=trap_pos init_hwc_pos=NO rt_pos=rpos rt_imp=rimp}
  LinuxRtOut{ok=true err="" rt=rt}
 
-/// Linux AArch64 `_start`: reads `argc=[sp]`, `argv=sp+8`, stores to `argc_off`, calls `main_pos`, exits via `exit_group`.
-emit_start(a *Asm, argc_off, hwc_off, main_pos uint) uint uses alloc:
- p = a.pos()
- a.movz(FP, 0, 0); a.ldr_uoff(0, 31, 8, 0); a.add_imm(1, 31, 8)
- emit_glob_addr(a, 16, argc_off); a.stp_off(0, 1, 16, 0)
- if hwc_off != NO: a64_crc.emit_init_hwcaps_linux(a, hwc_off)
- a.bl_pos(main_pos); svc(a, SYS_EXIT_GROUP); a.brk(0); p
-
 /// Offset-0 stub for flat `aarch64-raw` images: calls `init` (returned fixup idx) then `entry`, then returns.
 emit_raw_entry(a *Asm, entry uint) uint uses alloc:
  a.stp_pre(FP, LR, SP, -16); init_fix = a.reserve()
@@ -430,11 +422,11 @@ _patch_raw_addr(a *Asm, idx, rd, target uint):
  else:
   a.patch_adrp_add(idx, rd, pc, target)
 
-/// Patch Linux ELF64 references after finalizing text, read-only data and unwind records.
-link_elf64(a *Asm,fn_pos *Vec<uint>,rt *RtOut,ro *Buf,entry_off uint,
- syms ?const *Vec<elf64.Sym>=none,debug ?const *debug_elf.Build=none) LinkOut uses alloc mem:
- code_len = a.words.len * 4
- lay = elf64.compute_layout(elf64.BASE_VA, elf64.PAGE_A64, code_len, ro.len, 0)
+/// Patch static or hosted Linux ELF64 references after finalizing text and read-only data.
+link_elf64(a *Asm,fn_pos *Vec<uint>,rt *RtOut,ro *Buf,entry_off uint,dyn *elf_dyn.Image,
+ syms const *Vec<elf64.Sym>,debug const *debug_elf.Build) LinkOut uses alloc mem:
+ if !dyn.layout(elf64.PAGE_A64,a.words.len*4,ro.len): return _link_err("aarch64-linux ELF64 image too large")
+ lay=dyn.core
  for fi..a.fixups.len:
   fx = a.fixups[fi]
   if fx.kind==a64_trap.SITE||a64_cfi.marker(fx.kind): continue
@@ -449,11 +441,18 @@ link_elf64(a *Asm,fn_pos *Vec<uint>,rt *RtOut,ro *Buf,entry_off uint,
   elif fx.kind == FX_RO: a.patch_adrp_add(fx.idx, fx.b, pc, lay.ro_va + fx.a)
   elif fx.kind == FX_GLOB: a.patch_adrp_add(fx.idx, fx.b, pc, lay.bss_va + fx.a)
   elif fx.kind == FX_FNADDR: a.patch_adrp_add(fx.idx, fx.b, pc, lay.text_va + fn_pos[fx.a] * 4)
-  elif fx.kind == FX_EXT || fx.kind == FX_IMP: return _link_err("aarch64-linux static ELF64 does not support extern/import calls")
+  elif fx.kind==a64_linux_callback.FX_TEXTADDR: a.patch_adrp_add(fx.idx,fx.b,pc,lay.text_va+fx.a*4)
+  elif fx.kind==FX_EXT&&dyn.active():
+   tgt=(dyn.target(fx.a)-lay.text_va)/4
+   a.chk26((tgt as int)-(fx.idx as int))
+   _patch_branch(a,fx.idx,tgt,fx.tail)
+  elif fx.kind in FX_EXT,FX_IMP: return _link_err("aarch64-linux missing import")
   else: return _link_err("aarch64-linux unknown fixup kind")
+ if a.overflow: return _link_err("aarch64-linux fixup out of range")
  code = bytes.u32_le_view(a.words[..])
  bss_sz = if rt.data_sz < 16: 16 else: rt.data_sz
- out=elf64.emit_elf64(elf64.EM_AARCH64,elf64.BASE_VA,elf64.PAGE_A64,entry_off,code,ro.as_str(),"",bss_sz,syms,debug)
+ out=if dyn.active(): dyn.emit(elf64.EM_AARCH64,elf64.PAGE_A64,entry_off,code,ro.as_str(),bss_sz,syms)
+ else: elf64.emit_elf64(elf64.EM_AARCH64,elf64.BASE_VA,elf64.PAGE_A64,entry_off,code,ro.as_str(),"",bss_sz,syms,debug)
  LinkOut{ok=true err="" buf=out}
 
 /// Emits a flat freestanding `aarch64-raw` image at base 0 (`text` + 16B-aligned `ro` + zeroed globals).

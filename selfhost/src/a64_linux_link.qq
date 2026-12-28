@@ -1,0 +1,99 @@
+/// Finalize the AArch64 Linux runtime and entry point for the ELF linker.
+import a64_linux.*;import a64_asm.*;import ast: NO
+
+_error(err str) LinkOut: LinkOut{ok=false =err buf=str.buf_new()}
+
+_imports(g *a64_gen.AGen,libs const []str) uint uses alloc:
+ if g.sm.externs.len==0&&libs.len==0: return NO
+ use seen=map.str_new()
+ for i..g.a.fixups.len:
+  fx=g.a.fixups[i]
+  if fx.kind==FX_EXT:
+   id=g.dyn.intern(&seen,g.sm.externs[fx.a].link)
+   g.a.fixups[i].a=id
+ start=g.dyn.finish(&seen,libs,elf64.EM_AARCH64)
+ if start!=NO&&has_rt(g.rt_used,a64_rt.RT_EXIT):
+  exit_id=g.dyn.intern(&seen,"exit")
+  for i..g.a.fixups.len:
+   fx=g.a.fixups[i]
+   if fx.kind==FX_RT&&fx.a==a64_rt.RT_EXIT:
+    g.a.fixups[i].kind=FX_EXT
+    g.a.fixups[i].a=exit_id
+  g.rt_used&=~(1<<a64_rt.RT_EXIT)
+ start
+
+_start(a *Asm,argc_off,hwc_off,main_pos,start uint) uint uses alloc:
+ p=a.pos()
+ a.movz(FP,0,0)
+ if start!=NO: a.mov_reg(9,0)
+ a.ldr_uoff(0,31,8,0)
+ a.add_imm(1,31,8)
+ a64_rt.emit_glob_addr(a,16,argc_off)
+ a.stp_off(0,1,16,0)
+ if hwc_off!=NO: a64_crc.emit_init_hwcaps_linux(a,hwc_off)
+ if start==NO:
+  a.bl_pos(main_pos)
+  svc(a,linux_abi.SYS_EXIT_GROUP)
+ else:
+  a.mov_reg(5,9)
+  a.mov_sp(6,31)
+  a.movz(3,0,0)
+  a.movz(4,0,0)
+  a.mov_reg(2,1)
+  a.mov_reg(1,0)
+  dist=(a.pos()-main_pos)*4
+  // The generated test dispatcher can exceed ADR's signed range.
+  if dist<=0x100000: a.adr(0,-(dist as int))
+  else:
+   a.adr(0,0)
+   a.add_sub_const(0,0,dist,X16,true)
+  i=a.reserve()
+  a.add_fix(FX_EXT,i,start,0,false)
+ a.brk(0)
+ p
+
+pkg finish(g *a64_gen.AGen,entry uint,is_test bool,opt trap_table.Options,libs const []str) LinkOut uses alloc mem:
+ use exits=if opt.record!=0&&has_rt(g.rt_used,a64_rt.RT_EXIT): _exit_calls(&g.a) else: vec.new<uint>()
+ if g.has_err||g.a.overflow: return _error("aarch64: frame/branch out of range")
+ if !a64_linux_callback.prepare(g):
+  return _error("aarch64-linux direct externs require plain C values or integer and pointer callbacks")
+ start=_imports(g,libs)
+ if start!=NO&&has_rt(g.rt_used,a64_rt.RT_TH_SPAWN):
+  return _error("aarch64-linux dynamic images do not support qq thread spawning")
+ need_fmt=is_test||(entry!=NO&&g.sm.fns[entry].fallible)
+ use lrt=emit_linux_runtime(&g.a,g.glob_sz,g.rt_used,g.hwc_off,g.a.bt.plain(g.has_trap,opt.detailed()),
+  need_fmt||g.a.bt.bounds,g.need_cap,g.need_fs_at,g.need_signal,g.need_reactor,
+  g.need_cv_wait_timeout,&g.ro)
+ if !lrt.ok: return _error(lrt.err)
+ if g.a.bt.compact&&g.has_trap: a64_trap.emit_compact(&g.a,g.sm,&g.ro)
+ if opt.detailed()&&g.has_trap: lrt.rt.trap_pos=a64_trap.emit_runtime(g,lrt.rt.fmt_pos)
+ use imps=vec.new<str>()
+ main_pos=a64_entry.emit_main(g,entry,is_test,lrt.rt.argc_off,lrt.rt.fmt_pos,NO,&imps)
+ main_end=g.a.pos()
+ launch=main_pos
+ if opt.record!=0:
+  if start!=NO&&exits.len!=0: lrt.rt.rt_pos[a64_rt.RT_EXIT]=_record_exit(&g.a,exits[..])
+  fd=pool.align_u(lrt.rt.data_sz,8)
+  lrt.rt.data_sz=fd+8
+  n=prof_native.counter_bytes(g.counters,g.sm.fns.len)
+  launch=prof_a64.entry(&g.a,&lrt.rt,main_pos,fd,n)
+ need_hwc=(g.rt_used&((1<<a64_rt.RT_CRC32_SW)|(1<<a64_rt.RT_SHA256_BLOCK)))!=0
+ start_pos=_start(&g.a,lrt.rt.argc_off,if need_hwc: g.hwc_off else: NO,launch,start)
+ a64_trap.elf(g,&lrt.rt,main_pos,main_end,start_pos,opt)
+
+_exit_calls(a *Asm) Vec<uint> uses alloc:
+ sites=vec.new<uint>()
+ for i..a.fixups.len:
+  fx=a.fixups[i]
+  if fx.kind==FX_RT&&fx.a==a64_rt.RT_EXIT: sites.push(i)
+ sites
+
+// Give the profiler its runtime calls back and keep libc as the final destination.
+_record_exit(a *Asm,sites const []uint) uint uses alloc:
+ sym=a.fixups[sites[0]].a
+ for i in sites:
+  a.fixups[i].kind=FX_RT
+  a.fixups[i].a=a64_rt.RT_EXIT
+ p=a.reserve()
+ a.add_fix(FX_EXT,p,sym,0,true)
+ p

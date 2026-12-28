@@ -1,0 +1,164 @@
+/// System V AMD64 C argument and result placement.
+
+import tys.*
+import x64_asm.*
+import x64_gen.*
+
+pkg const FX_ELF_EXT=15
+
+struct Shape: size,parts,sse uint
+struct Arg: shape Shape,slot,gp,fp,stack uint,spilled bool
+struct Layout: gp,fp,stack uint
+
+// One bit per eightbyte. INTEGER wins over SSE within each part.
+// Unaligned fields force the whole System V value into memory.
+_MEMORY=4
+_integer(sm *Sema,id,off uint) uint:
+ if off%sm.ty_align(id)!=0: return _MEMORY
+ t=sm.tys[id]
+ if t.kind==K_FLOAT: return 0
+ if t.kind in K_STR,K_BYTES,K_SLICE: return 3
+ mask=0
+ if t.kind==K_ARRAY:
+  size=sm.ty_size(t.a)
+  for i..t.b: mask|=_integer(sm,t.a,off+i*size)
+ elif t.kind==K_STRUCT:
+  s=sm.structs[t.a]
+  for i..s.f_n:
+   f=sm.sfields[s.f_s+i]
+   mask|=_integer(sm,f.ty,off+f.off)
+ else: mask=1<<(off/8)
+ mask
+
+_shape(g *XGen,types *ffi_ty.Types,id uint,result bool=false) Shape:
+ size=g.sm.ty_size(id)
+ if id==T_VOID: return Shape{}
+ if !types.direct(g.sm,id,result):
+  set_err(g,"x86_64-linux direct externs require plain C values or integer and pointer callbacks")
+ if size==0||size>0x7fff0000: set_err(g,"x86_64 extern value size out of range")
+ if size>16: return Shape{=size}
+ bits=_integer(g.sm,id,0)
+ if (bits&_MEMORY)!=0: return Shape{=size}
+ parts=(size+7)/8
+ Shape{=size =parts sse=((1<<parts)-1)&~bits}
+
+Layout.place(arg *Arg):
+ shape=arg.shape
+ nf=popcnt(shape.sse)
+ ng=shape.parts-nf
+ // Consume neither bank when the entire value cannot fit.
+ if shape.parts!=0&&gp+ng<=6&&fp+nf<=8:
+  arg.gp=gp;arg.fp=fp;gp+=ng;fp+=nf
+  return
+ arg.spilled=true
+ arg.stack=stack
+ stack+=pool.align_u(shape.size,8)
+
+_stack(g *XGen,arg Arg):
+ if arg.shape.size<=8: ld64_fp(g,R11,arg.slot)
+ else:
+  g.a.lea(R10,RSP,arg.stack as int)
+  fp_addr(g,R11,arg.slot)
+  emit_copy(g,R11,arg.shape.size)
+  return
+ g.a.store(RSP,arg.stack as int,R11,8)
+
+_regs(g *XGen,arg Arg):
+ gp=arg.gp;fp=arg.fp
+ if arg.slot==0:
+  if arg.shape.sse!=0: g.a.mov_xr(arg.shape.size==8,fp,RAX)
+  else: g.a.mov_rr(x64_rt_linux.arg_reg(false,gp),RAX)
+  return
+ for i..arg.shape.parts:
+  slot=arg.slot-i*8
+  if (arg.shape.sse&(1<<i))!=0:
+   // Keep stack slots visible to the frame displacement optimizer.
+   if g.a.fn_raw_rbp: x64_fp.ld_s_mem(&g.a,true,fp,RBP,0-(slot as int))
+   else {ld64_fp(g,R11,slot);g.a.mov_xr(true,fp,R11)}
+   fp++
+  else:
+   ld64_fp(g,x64_rt_linux.arg_reg(false,gp),slot)
+   gp++
+
+_norm_int_result(g *XGen,ty uint) uses alloc:
+ if ty==T_BOOL: g.a.movzx8(RAX,RAX)
+ else: norm_reg(g,RAX,ty)
+
+// A C callee may leave the bits above a narrow result unspecified.
+pkg finish_indirect(g *XGen,kind,ty uint,hidden bool,dst uint) uses alloc:
+ if hidden: fp_addr(g,RAX,dst)
+ elif !g.is_win&&!g.is_raw&&kind==K_FNPTR&&g.sm.externs.len!=0: _norm_int_result(g,ty)
+
+_result(g *XGen,ty,dst,tmp uint,shape Shape):
+ if g.sm.is_float(ty): g.a.mov_rx(ty==T_F64,RAX,0)
+ elif g.sm.tys[ty].kind==K_ENUM: g.a.mov_rr32(RAX,RAX)
+ elif is_scalar(g.sm,ty): _norm_int_result(g,ty)
+ else:
+  gp=RAX;fp=0
+  for i..shape.parts:
+   slot=tmp-i*8
+   if (shape.sse&(1<<i))!=0:
+    if g.a.fn_raw_rbp: x64_fp.st_s_mem(&g.a,true,RBP,0-(slot as int),fp)
+    else {g.a.mov_rx(true,R11,fp);st64_fp(g,R11,slot)}
+    fp++
+   else:
+    st64_fp(g,gp,slot)
+    gp=RDX
+  if dst!=0: emit_copy_fp(g,dst,tmp,shape.size)
+  fp_addr(g,RAX,if dst!=0: dst else: tmp)
+
+pkg emit(g *XGen,ex ast.Expr,ei ExprInfo,xid,dst uint) uses alloc mem:
+ if g.is_win||g.is_raw {set_err(g,"x86_64 backend does not support extern calls");return}
+ xe=g.sm.externs[xid]
+ use types=ffi_ty.Types{}
+ result=_shape(g,&types,xe.ret,true)
+ if g.err.len>0: return
+ // Stage into private, rounded slots. Neither a partial eightbyte store
+ // nor an indirect return may overwrite a caller argument or its neighbor.
+ tmp=if is_scalar(g.sm,xe.ret): 0 else: alloc_tmp(g,pool.align_u(result.size,8),16)
+ hidden=tmp!=0&&result.parts==0
+ layout=Layout{gp=hidden as uint}
+ use args=vec.with_cap<Arg>(xe.par_n)
+ for pi..xe.par_n:
+  ty=g.sm.tids[xe.par_s+pi]
+  shape=_shape(g,&types,ty)
+  if g.err.len>0: return
+  arg=Arg{=shape}
+  layout.place(&arg)
+  // With no stack copies, the final positional scalar can stay in RAX.
+  if pi+1!=xe.par_n||ei.ord_s!=0||layout.stack!=0||!is_scalar(g.sm,ty):
+   arg.slot=alloc_tmp(g,pool.align_u(shape.size,8),8)
+  args.push(arg)
+ if g.err.len>0: return
+ // Evaluate once in source order. Nested calls finish before register loads.
+ for ai..ex.ival:
+  pi=g.sm.arg_slot(ei.ord_s,ei.ord_n,ai)
+  slot=args[pi].slot
+  ty=g.sm.tids[xe.par_s+pi]
+  scalar=is_scalar(g.sm,ty)
+  x64_expr.emit_coerce(g,g.sm.ctx.cargs[ex.d+ai].val,ty,if scalar: 0 else: slot)
+  if scalar&&slot!=0: st64_fp(g,RAX,slot)
+ // Stack copies may call runtime helpers before any argument register is assigned.
+ extra=pool.align_u(layout.stack,16)
+ if extra>0:
+  x64_rt_linux.reserve_stack(&g.a,extra)
+  for arg in args {if arg.spilled: _stack(g,arg)}
+ if hidden: fp_addr(g,RDI,tmp)
+ for arg in args {if !arg.spilled: _regs(g,arg)}
+ site=g.a.call_rel32()
+ g.a.mark_call(layout.gp,false)
+ g.a.add_fix(FX_ELF_EXT,site,xid)
+ if g.debug: x64_bt.note(g,site+3)
+ if extra>0: g.a.add_i(RSP,extra as int)
+ _result(g,xe.ret,dst,tmp,result)
+
+/// An extern call uses the C ABI and shares the expression cleanup protocol.
+pkg dispatch(g *XGen,eid uint,ex ast.Expr,ei ExprInfo,dst uint) uses alloc mem:
+ ci=g.sm.einfo[ex.a]
+ if g.is_win||g.is_raw||ei.rk==RK_PUSH_FSTR||ci.rk!=RK_EXTERN:
+  x64_call.emit_call(g,eid,ex,dst)
+  return
+ cb=g.clean.len
+ emit(g,ex,ei,ci.r1,dst)
+ if g.clean.len>cb: drop_temp.x64_finish_call(g,ex,cb,ei.fallible)
+ emit_expr_acts(g,eid)

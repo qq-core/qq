@@ -15,6 +15,11 @@ ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_QQ = ROOT / "bin" / "qq"
 
 
+def _require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def run(cmd, cwd, env, stdin_bytes=None, expect=0):
     p = subprocess.run(
         [str(c) for c in cmd],
@@ -53,7 +58,7 @@ def test_linker_flags(qq: Path, env: dict[str, str], tmp: Path) -> None:
 
     cc = shutil.which("clang") or shutil.which("cc")
     ar = shutil.which("ar")
-    assert cc and ar, "clang/cc and ar required for linker tests"
+    _require(cc and ar, "clang/cc and ar required for linker tests")
 
     run([cc, "-c", "-fPIC", dep_c, "-o", tmp / "dep.o"], tmp, env)
     run([cc, "-c", "-fPIC", calc_c, "-o", tmp / "calc.o"], tmp, env)
@@ -83,7 +88,7 @@ def test_linker_flags(qq: Path, env: dict[str, str], tmp: Path) -> None:
         env,
     )
     p = run([out_bin], tmp, env)
-    assert p.stdout == b"v=40 argc=1\n", p.stdout
+    _require(p.stdout == b"v=40 argc=1\n", p.stdout)
 
     # Joined -L with a space in the directory path.
     out_space = tmp / "ext_space"
@@ -93,7 +98,7 @@ def test_linker_flags(qq: Path, env: dict[str, str], tmp: Path) -> None:
         env,
     )
     p = run([out_space], tmp, env)
-    assert p.stdout == b"v=40 argc=1\n", p.stdout
+    _require(p.stdout == b"v=40 argc=1\n", p.stdout)
 
     # `qq run` with -L/-l and `--` passthrough args.
     p = run(
@@ -101,7 +106,7 @@ def test_linker_flags(qq: Path, env: dict[str, str], tmp: Path) -> None:
         tmp,
         env,
     )
-    assert p.stdout == b"v=40 argc=2\n", p.stdout
+    _require(p.stdout == b"v=40 argc=2\n", p.stdout)
 
     # `qq test` with -L/-l.
     tprog = tmp / "ext_test.qq"
@@ -111,7 +116,7 @@ def test_linker_flags(qq: Path, env: dict[str, str], tmp: Path) -> None:
         " assert(trust { c_add_mul(10, 4) } == 43)\n"
     )
     p = run([qq, "test", "-t", "native", "-L", lib_dir, "-lqqtestcalc", "-lqqtestdep", tprog], tmp, env)
-    assert b"1 passed, 0 failed" in p.stdout, p.stdout
+    _require(b"1 passed, 0 failed" in p.stdout, p.stdout)
 
     # Shared library (-t so on Linux, -t dylib on macOS) linking external archives.
     sh_tgt = "dylib" if platform.system() == "Darwin" else "so"
@@ -122,7 +127,7 @@ def test_linker_flags(qq: Path, env: dict[str, str], tmp: Path) -> None:
     )
     sh_out = tmp / ("libwrap.dylib" if sh_tgt == "dylib" else "libwrap.so")
     run([qq, "build", "-t", sh_tgt, "-L", lib_dir, "-lqqtestcalc", "-lqqtestdep", "-o", sh_out, wrap], tmp, env)
-    assert sh_out.exists() and sh_out.stat().st_size > 0
+    _require(sh_out.exists() and sh_out.stat().st_size > 0, f"missing shared library output {sh_out}")
 
     # Safety & validation checks: every malformed or unsupported invocation must exit 2.
     bad_cases = [
@@ -142,7 +147,6 @@ def test_linker_flags(qq: Path, env: dict[str, str], tmp: Path) -> None:
         ["build", "-t", "native", "-l:-x", prog],
         ["build", "-t", "native", "-l:../a.a", prog],
         ["build", "-t", "native", "-L", "a\nb", prog],
-        ["build", "-t", "x86_64-linux", "-lm", prog],
         ["build", "-t", "c11", "-lm", prog],
         ["build", "-t", "staticlib", "-lm", prog],
         ["run", "-t", "interp", "-lm", prog],
@@ -150,7 +154,10 @@ def test_linker_flags(qq: Path, env: dict[str, str], tmp: Path) -> None:
     ]
     for bad in bad_cases:
         p = run([qq, *bad], tmp, env, expect=2)
-        assert p.stderr, bad
+        _require(p.stderr, bad)
+
+    p = run([qq, "build", "-t", "x86_64-linux", "-L", lib_dir, prog], tmp, env, expect=2)
+    _require(b"-L" in p.stderr, p.stderr)
 
 
 def test_safe_stdin(qq: Path, env: dict[str, str], tmp: Path) -> None:
@@ -205,41 +212,41 @@ def test_safe_stdin(qq: Path, env: dict[str, str], tmp: Path) -> None:
     # Audit confirms zero trust and zero uses mem in user code.
     ap = run([qq, "audit", "--no-std", "--summary", "--json", prog], tmp, env)
     audit = json.loads(ap.stdout)
-    assert audit["trust"] == 0 and audit["trust_arena"] == 0 and audit["uses_mem"] == 0, audit
+    _require(audit["trust"] == 0 and audit["trust_arena"] == 0 and audit["uses_mem"] == 0, audit)
 
     big_payload = (b"0123456789abcdef" * 700) + b"TAIL"  # 11204 bytes (> 4096 chunk)
 
     def verify_runner(cmd_prefix: list[str], label: str) -> None:
         p = run([*cmd_prefix, "all"], tmp, env, stdin_bytes=b"")
-        assert p.stdout == b"len=0:", (label, p.stdout)
+        _require(p.stdout == b"len=0:", (label, p.stdout))
 
         p = run([*cmd_prefix, "all"], tmp, env, stdin_bytes=b"hello\nutf8:\xc3\xa9")
-        assert p.stdout == b"len=13:hello\nutf8:\xc3\xa9", (label, p.stdout)
+        _require(p.stdout == b"len=13:hello\nutf8:\xc3\xa9", (label, p.stdout))
 
         p = run([*cmd_prefix, "all"], tmp, env, stdin_bytes=big_payload)
-        assert p.stdout == f"len={len(big_payload)}:".encode() + big_payload, (label, len(p.stdout))
+        _require(p.stdout == f"len={len(big_payload)}:".encode() + big_payload, (label, len(p.stdout)))
 
         p = run([*cmd_prefix, "--tag=one", "--tag", "two", "-", "--", "--raw"], tmp, env, stdin_bytes=b"x")
-        assert p.stdout == b"one\ntwo\n--raw\nlen=1:x", (label, p.stdout)
+        _require(p.stdout == b"one\ntwo\n--raw\nlen=1:x", (label, p.stdout))
         p = run([*cmd_prefix, "--tag", "--", "-"], tmp, env, expect=2)
-        assert p.stderr == b"missing value for option 'tag'\ntool [--tag TEXT] -\n", (label, p.stderr)
+        _require(p.stderr == b"missing value for option 'tag'\ntool [--tag TEXT] -\n", (label, p.stderr))
 
         p = run([*cmd_prefix, "cap"], tmp, env, stdin_bytes=b"abcdefg")
-        assert p.stdout == b"a=abcde|n=2|b=fg", (label, p.stdout)
+        _require(p.stdout == b"a=abcde|n=2|b=fg", (label, p.stdout))
 
         p = run([*cmd_prefix, "limit"], tmp, env, stdin_bytes=b"abcde")
-        assert p.stdout == b"abcde", (label, p.stdout)
+        _require(p.stdout == b"abcde", (label, p.stdout))
         p = run([*cmd_prefix, "limit"], tmp, env, stdin_bytes=b"abcdefg", expect=3)
-        assert p.stdout == b"limit:g", (label, p.stdout)
+        _require(p.stdout == b"limit:g", (label, p.stdout))
 
         p = run([*cmd_prefix, "lines"], tmp, env, stdin_bytes=b"alpha\nbeta\r\n\ngamma")
-        assert p.stdout == b"0:alpha\n1:beta\n2:\n3:gamma\n", (label, p.stdout)
+        _require(p.stdout == b"0:alpha\n1:beta\n2:\n3:gamma\n", (label, p.stdout))
 
         p = run([*cmd_prefix, "lines"], tmp, env, stdin_bytes=b"")
-        assert p.stdout == b"", (label, p.stdout)
+        _require(p.stdout == b"", (label, p.stdout))
 
         p = run([*cmd_prefix, "raw"], tmp, env, stdin_bytes=b"x" * 100)
-        assert p.stdout == b"raw=100\n", (label, p.stdout)
+        _require(p.stdout == b"raw=100\n", (label, p.stdout))
 
     # 1. Native C11 backend.
     nat_bin = tmp / "stdin_native"
@@ -263,20 +270,20 @@ def test_safe_stdin(qq: Path, env: dict[str, str], tmp: Path) -> None:
     # 3. wasm32 compilation + Node execution (when node is present).
     wasm_out = tmp / "stdin.wasm"
     run([qq, "build", "-t", "wasm32", "-o", wasm_out, prog], tmp, env)
-    assert wasm_out.exists() and wasm_out.stat().st_size > 0
+    _require(wasm_out.exists() and wasm_out.stat().st_size > 0, f"missing Wasm output {wasm_out}")
     if shutil.which("node"):
         p = run([qq, "run", "-t", "wasm32", prog, "--", "all"], tmp, env, stdin_bytes=b"wasm-in")
-        assert p.stdout == b"len=7:wasm-in", p.stdout
+        _require(p.stdout == b"len=7:wasm-in", p.stdout)
 
     # 4. web target compilation must not break.
     web_dir = tmp / "web_out"
     run([qq, "build", "-t", "web", "-o", web_dir, prog], tmp, env)
-    assert (web_dir / "app.wasm").exists()
+    _require((web_dir / "app.wasm").exists(), f"missing app.wasm in {web_dir}")
 
     # 5. interp target (including --strict-borrows).
     verify_runner([str(qq), "run", "-t", "interp", str(prog), "--"], "interp")
     p_sb = run([qq, "run", "-t", "interp", "--strict-borrows", prog, "--", "lines"], tmp, env, stdin_bytes=b"x\r\ny\n")
-    assert p_sb.stdout == b"0:x\n1:y\n", p_sb.stdout
+    _require(p_sb.stdout == b"0:x\n1:y\n", p_sb.stdout)
 
     # 6. bufio.writer_stdout() buffered flush, auto-flush (> cap), and fd-1 preservation across close().
     wprog = tmp / "bufio_stdout.qq"
@@ -310,8 +317,11 @@ def test_safe_stdin(qq: Path, env: dict[str, str], tmp: Path) -> None:
     want_w = b"ab012345!\ntail+after"
     w_nat = tmp / "bufio_stdout_nat"
     run([qq, "build", "-t", "native", "-o", w_nat, wprog], tmp, env)
-    assert run([w_nat], tmp, env).stdout == want_w
-    assert run([qq, "run", "-t", "interp", "--strict-borrows", wprog], tmp, env).stdout == want_w
+    _require(run([w_nat], tmp, env).stdout == want_w, "unexpected native file output")
+    _require(
+        run([qq, "run", "-t", "interp", "--strict-borrows", wprog], tmp, env).stdout == want_w,
+        "unexpected interpreter file output",
+    )
 
     if sys_os == "Linux":
         import resource
@@ -327,7 +337,7 @@ def test_safe_stdin(qq: Path, env: dict[str, str], tmp: Path) -> None:
             with target.open("wb") as out:
                 subprocess.run([w_nat, mode], cwd=tmp, stdout=out, env=env, timeout=10,
                                check=True, preexec_fn=limit_output)
-            assert target.read_bytes() == b"abcd"
+            _require(target.read_bytes() == b"abcd", f"unexpected contents in {target}")
 
 
 def main() -> None:

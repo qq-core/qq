@@ -65,10 +65,10 @@ pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count
 // Relocations are checked after runtime and ELF layout. A smaller text
 // can move a reference beyond rel32 reach while the BSS stays on its page.
 pkg emit_linux(sm *tys.Sema,entry uint,release,is_test,unchecked bool,debug ?trap_table.Options=none,
- mc ?*uint=none) x64_gen.X64Out uses alloc mem:
+ mc ?*uint=none,libs ?const []str=none) x64_gen.X64Out uses alloc mem:
  if n=mc:
   before=*n
-  use out=x64_gen.emit_linux_ex(sm,entry,release,is_test,unchecked,debug,mc)
+  use out=x64_gen.emit_linux_ex(sm,entry,release,is_test,unchecked,debug,mc,libs)
   if out.ok||*n==before: return x64_gen.X64Out{ok=out.ok err=out.err data=out.data.take()}
   *n=before
- x64_gen.emit_linux_ex(sm,entry,release,is_test,unchecked,debug)
+ x64_gen.emit_linux_ex(sm,entry,release,is_test,unchecked,debug,libs=libs)

@@ -139,7 +139,7 @@ _load_slot(g *AGen, rd, sv uint):
  elif tag == 3: g.a.mov_imm64(rd, v)
  else: ld64_fp(g, rd, v)
 
-_dispatch_slots(g *AGen, base, n uint, is_ind bool, last_p0 uint, fn_slot, fx_kind, fx_id uint):
+pkg dispatch_slots(g *AGen,base,n uint,is_ind bool,last_p0 uint,fn_slot,fx_kind,fx_id uint):
  extra = 0
  if n > 8:
   extra = pool.align_u((n - 8) * 8, 16)
@@ -263,7 +263,7 @@ pkg emit_fn_call(g *AGen, ex ast.Expr, ei, ci ExprInfo, dst uint, raw_opt bool):
     elif last_call == 0 && g.esp < g.esp_lim { sr = 9 + g.esp; g.esp++; a64_opt3.mov_from_x0(&g.a, sr, p0); g.scr.push(sr | (1 << 62)) }
     else { rs = alloc_tmp(g, 8); st64_fp(g, 0, rs); g.scr.push(rs) }
  if f.par_n != 0: last_p0 = _emit_args(g, ex, ei, f.par_s, nslots, last_call, a64_opt13.callee_ro_byref(g.sm, fid), fid)
- _dispatch_slots(g, sb, g.scr.len - sb, false, last_p0, 0, a64_asm.FX_FN, fid)
+ dispatch_slots(g,sb,g.scr.len - sb,false,last_p0,0,a64_asm.FX_FN,fid)
  g.scr.len = sb; g.esp = old_esp
  if reg_opt && !raw_opt: _spill_reg_opt(g, f.ret, dst)
 
@@ -293,7 +293,7 @@ _emit_iface_call(g *AGen, ex ast.Expr, ei, ci ExprInfo, dst uint, raw_opt bool):
  if im.par_n == 0 && nslots <= 8: last_p0 = g.a.pos()
  else { rs = alloc_tmp(g, 8); st64_fp(g, 0, rs); g.scr.push(rs) }
  if im.par_n != 0: last_p0 = _emit_args(g, ex, ei, im.par_s, nslots, _last_call(g, ex, ei, im.par_s))
- _dispatch_slots(g, sb, g.scr.len - sb, true, last_p0, fns, 0, 0)
+ dispatch_slots(g,sb,g.scr.len - sb,true,last_p0,fns,0,0)
  g.scr.len = sb; g.esp = old_esp; if reg_opt && !raw_opt { _spill_reg_opt(g, im.ret, dst) }
 
 _emit_ind_call(g *AGen, ex ast.Expr, ei ExprInfo, cty_id, dst uint, raw_opt bool):
@@ -308,20 +308,13 @@ _emit_ind_call(g *AGen, ex ast.Expr, ei ExprInfo, cty_id, dst uint, raw_opt bool
    emit_fn_call(g, ex, ei, ci, dst, raw_opt); return
  cty = g.sm.tys[cty_id]; is_cl = cty.kind == K_CLOSURE; rt = if is_cl: clos_ret(cty) else: cty.c
  reg_opt = is_ropt(g, rt)
- if a64_opt13.try_emit_fast_ind_call(g, ex, cty_id) { if reg_opt && !raw_opt { _spill_reg_opt(g, rt, dst) }; return }
- a64_expr.emit_val(g, ex.a, 0); envs = 0
- if is_cl { g.a.ldr_uoff(1, 0, 8, 8); g.a.ldr_uoff(0, 0, 8, 0); envs = alloc_tmp(g, 8); st64_fp(g, 1, envs) }
- fns = alloc_tmp(g, 8); st64_fp(g, 0, fns)
- has_sret = fn_has_sret(g.sm, rt, false)
- sret_d = 0; sb = g.scr.len; nslots = (if has_sret: 1 else: 0) + (if is_cl: 1 else: 0) + ex.ival; last_p0 = ast.NO
- if has_sret { sret_d = if dst != 0: dst else: alloc_tmp_ty(g, rt); g.scr.push(sret_d | (2 << 62)) }
- if is_cl: g.scr.push(envs)
- for i..ex.ival:
-  pt = if i < cty.b: g.sm.tids[cty.a + i] else: ast.NO; av = g.sm.ctx.cargs[ex.d + i].val
-  if pt != ast.NO && !is_scalar(g.sm, pt) { at = alloc_tmp_ty(g, pt); a64_expr.emit_coerce(g, av, pt, at); g.scr.push(at | (2 << 62)) }
-  else { p0 = g.a.pos(); a64_expr.emit_coerce(g, av, pt, 0); if i + 1 == ex.ival && nslots <= 8 { last_p0 = p0 } else { aslot = alloc_tmp(g, 8); st64_fp(g, 0, aslot); g.scr.push(aslot) } }
- _dispatch_slots(g, sb, g.scr.len - sb, true, last_p0, fns, 0, 0)
- g.scr.len = sb; if reg_opt && !raw_opt { _spill_reg_opt(g, rt, dst) }
+ if a64_opt13.try_emit_fast_ind_call(g,ex,cty_id):
+  a64_ext_call.norm_indirect_result(g,cty.kind,rt)
+  if reg_opt&&!raw_opt: _spill_reg_opt(g,rt,dst)
+  return
+ a64_ind_call.emit_general(g,ex,cty,rt,dst)
+ a64_ext_call.norm_indirect_result(g,cty.kind,rt)
+ if reg_opt&&!raw_opt: _spill_reg_opt(g,rt,dst)
 _emit_enum_call(g *AGen, ex ast.Expr, ei ExprInfo, eid, vi, dst uint):
  en = g.sm.enums[eid]; if !en.is_tagged { g.a.mov_imm64(0, vi); return }
  d = if dst != 0: dst else: alloc_tmp_ty(g, ei.ty)

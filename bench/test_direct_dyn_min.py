@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Verify and run direct ELF64 C imports without a compiler or linker on PATH."""
+
+import argparse
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+from direct_host import direct_runner
+from test_direct_elf_image import dynamic_runner
+from validate_bins import _objdump_cmd
+
+ROOT = Path(__file__).resolve().parents[1]
+MACHINES = {"x86_64-linux": 62, "aarch64-linux": 183}
+STATIC = """\
+extern never_reached() i32
+unused() i32 uses mem: never_reached()
+main() int: 0
+"""
+HASH_CARRY = """\
+extern hxxyiciz() i32
+extern abs(n i32) i32
+main() int uses mem: hxxyiciz() as int+abs(-7) as int
+"""
+SQLITE_VERSION = "extern sqlite3_libversion_number() i32\n"
+LINK_TEST = """\
+test "explicit SQLite library":
+ assert(sqlite3_libversion_number()>=3000000)
+"""
+SOURCE = r'''extern struct sqlite3
+extern sqlite3_open(path const *byte,db **sqlite3) i32 uses io mem
+extern sqlite3_close(db *sqlite3) i32 uses io mem
+extern sqlite3_exec(db *sqlite3,s const *byte,cb fn(*uint,i32,**byte,**byte) i32,p *uint,err ***byte) i32 uses io mem
+extern "abs" magnitude(x i32) i32
+extern cos(x f64) f64
+extern "puts" buffered(s const *byte) i32 uses io mem
+extern never_reached() i32
+
+row(out *uint,n i32,values,names **byte) i32 uses mem:
+ if n!=1||**names!='n': return 1
+ *out=*out*10+(**values-'0') as uint
+ 0
+
+row_next(out *uint,n i32,values,names **byte) i32 uses mem:
+ if n!=1||**names!='n': return 2
+ *out=*out*10+((**values-'0') as uint)+1
+ 0
+
+main() int uses io mem:
+ if magnitude(-19)!=19||cos(0.0)!=1.0: return 1
+ db=0 as *sqlite3
+ if sqlite3_open(":memory:\0".ptr,&db)!=0: return 2
+ rows uint=0
+ rc=sqlite3_exec(db,"select 4 as n union all select 2\0".ptr,row,&rows,0 as ***byte)
+ if rc!=0: return 3
+ if sqlite3_exec(db,"select 3 as n\0".ptr,row_next,&rows,0 as ***byte)!=0: return 5
+ if sqlite3_exec(db,"select 9 as n\0".ptr,row,&rows,0 as ***byte)!=0: return 6
+ if sqlite3_close(db)!=0||rows!=4249: return 3
+ if buffered("sqlite-callback-ok\0".ptr)<0: return 4
+ 0
+'''
+
+
+def _require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
+def run(command, *, cwd=None, settings=None):
+    result = subprocess.run(command, cwd=cwd, env=settings, capture_output=True, timeout=45)
+    if result.returncode:
+        raise AssertionError((command, result.returncode, result.stdout, result.stderr))
+    return result.stdout
+
+
+def inspect(path, target, dynamic):
+    data = path.read_bytes()
+    _require(data[:6] == b"\x7fELF\x02\x01", (target, "invalid ELF64 magic or byte order"))
+    _require(struct.unpack_from("<H", data, 18)[0] == MACHINES[target], (target, "wrong ELF machine"))
+    phoff, = struct.unpack_from("<Q", data, 32)
+    size, count = struct.unpack_from("<HH", data, 54)
+    kinds = {struct.unpack_from("<I", data, phoff + i * size)[0] for i in range(count)}
+    _require(kinds & {2, 3} == ({2, 3} if dynamic else set()), (target, kinds))
+    _require(b"never_reached\0" not in data, (target, "unreachable extern symbol was emitted"))
+    if not dynamic:
+        return
+    if readelf := shutil.which("readelf"):
+        report = run([readelf, "-WldrsS", path], settings={"LC_ALL": "C"}).decode()
+        for name in ("GNU_RELRO", "BIND_NOW", ".dynsym", ".dynstr", ".rela.plt", ".got.plt"):
+            _require(name in report, (target, name))
+        _require(".hash" in report, (target, report))
+        needed = [line.split("[", 1)[1].split("]", 1)[0] for line in report.splitlines() if "(NEEDED)" in line]
+        _require(sorted(needed) == ["libc.so.6", "libm.so.6", "libsqlite3.so.0"], (target, needed))
+        relocs = {line.split()[4] for line in report.splitlines() if "JUMP_SLOT" in line}
+        symbols = {"__libc_start_main", "abs", "cos", "puts", "sqlite3_open", "sqlite3_close", "sqlite3_exec"}
+        _require(symbols <= relocs, (target, symbols - relocs))
+    objdump = _objdump_cmd()
+    if Path(objdump).name.startswith("llvm-objdump"):
+        dump = run([objdump, "-d", "--section=.plt", path])
+        _require((b"jmp" if target == "x86_64-linux" else b"adrp") in dump, (target, dump))
+
+
+def exercise(qq, target, args, work):
+    empty = work / "empty"
+    empty.mkdir()
+    settings = {"PATH": str(empty), "QQ_STD": str(ROOT / "std"), "QQ_NO_CACHE": "1"}
+    prefix = direct_runner(target, ROOT)
+    hosted = dynamic_runner(target, ROOT, args.aarch64_sysroot, args.aarch64_libs)
+    for dynamic, source, release in ((False, STATIC, True), (True, SOURCE, False), (True, SOURCE, True)):
+        mode = "release" if release else "checked"
+        name = f"dynamic-{mode}" if dynamic else "static"
+        src, exe = work / f"{name}.qq", work / name
+        src.write_text(source, encoding="utf-8")
+        options = ("--release",) if release else ()
+        libs = ("-lsqlite3", "-l", "m", "-lc") if dynamic else ()
+        run([qq, "build", "-t", target, "--verify-output", *options, *libs, "-o", exe, src],
+            cwd=work, settings=settings)
+        inspect(exe, target, dynamic)
+        runner = hosted if dynamic else prefix
+        if runner is None:
+            reason = "an executable runner with the target libraries" if dynamic else "an executable runner"
+            print(f"PASS {target} {name} ELF inspection, SKIP execution without {reason}")
+            continue
+        output = run([*runner, exe], cwd=work, settings=settings)
+        _require(output == (b"sqlite-callback-ok\n" if dynamic else b""), (target, output))
+        print(f"PASS {target} {name} ELF inspection and execution")
+
+    # This name carries out of the low 32 bits during SysV hashing. Its
+    # executable is a table-verification fixture and needs no test library.
+    carry = work / "hash_carry.qq"
+    carry.write_text(HASH_CARRY, encoding="utf-8")
+    run([qq, "build", "-t", target, "--verify-output", "-o", work / "hash_carry", carry],
+        cwd=work, settings=settings)
+
+    if hosted == ():
+        test = work / "link_test.qq"
+        test.write_text(SQLITE_VERSION + LINK_TEST, encoding="utf-8")
+        output = run([qq, "test", "-t", target, "-lsqlite3", test], cwd=work, settings=settings)
+        _require(b"1 passed, 0 failed" in output, (target, output))
+
+    project = work / "package"
+    project.mkdir()
+    src = project / "src"
+    src.mkdir()
+    main = src / "main.qq"
+    main.write_text(SQLITE_VERSION + SOURCE + "\n" + LINK_TEST, encoding="utf-8")
+    manifest = project / "qq.toml"
+    declared = 'name = "elf-demo"\n[link]\nlibs = ["sqlite3", "m", "c"]\n'
+    manifest.write_text(declared, encoding="utf-8")
+    exe = work / "manifest-libs"
+    cmd = [qq, "build", "-t", target, "--verify-output", "-o", exe]
+    run(cmd, cwd=project, settings=settings)
+    inspect(exe, target, True)
+    if hosted is not None:
+        output = run([*hosted, exe], cwd=project, settings=settings)
+        _require(output == b"sqlite-callback-ok\n", (target, output))
+    if hosted == ():
+        output = run([qq, "test", "-t", target], cwd=project, settings=settings)
+        _require(b"1 passed, 0 failed" in output, (target, output))
+    exe.unlink()
+    manifest.write_text(declared + 'pkg_config = ["qq-unsupported-direct-link"]\n', encoding="utf-8")
+    bad = subprocess.run(cmd, cwd=project, env=settings, capture_output=True, timeout=45)
+    _require(bad.returncode == 1 and b"direct Linux supports [link] libs" in bad.stderr, (target, bad))
+    _require(not exe.exists(), (target, exe))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    parser.add_argument("--target", choices=MACHINES, action="append")
+    parser.add_argument("--aarch64-sysroot", type=Path, help="AArch64 glibc sysroot for qemu-aarch64 -L")
+    parser.add_argument("--aarch64-libs", type=Path, help="directory containing the AArch64 libsqlite3.so.0")
+    args = parser.parse_args()
+    if sys.platform != "linux":
+        print("SKIP the ELF64 runtime regression requires Linux")
+        return
+    with tempfile.TemporaryDirectory(prefix="qq-direct-elf64-") as directory:
+        for target in dict.fromkeys(args.target or MACHINES):
+            work = Path(directory) / target
+            work.mkdir()
+            exercise(args.qq.resolve(), target, args, work)
+
+
+if __name__ == "__main__":
+    main()

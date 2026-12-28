@@ -146,9 +146,10 @@ _leaf_sys(a *Asm, n uint) uint:
  if n in _SYS_PREAD64,_SYS_PWRITE64,_SYS_FSYNC,_SYS_FDATASYNC,_SYS_FTRUNCATE { a.cmp_i(RAX, -4); a.jcc_pos(CC_E, retry) }
  norm_sys(a, false); a.ret_(); p
 
-emit_start(a *Asm, main_pos, argc_off, used uint, need_cap, has_trap bool) uint uses alloc:
+emit_start(a *Asm,main_pos,argc_off,used uint,need_cap,has_trap bool,start uint=ast.NO) uint uses alloc:
  a.align_nop(16)
  p = a.pos()
+ if start!=ast.NO: a.mov_rr(R9,RDX)
  a.load(RDI, RSP, 0, 8); a.lea(RSI, RSP, 8)
  lea_glob(a, RDX, argc_off)
  a.store(RDX, 0, RDI, 8); a.store(RDX, 8, RSI, 8)
@@ -162,8 +163,10 @@ emit_start(a *Asm, main_pos, argc_off, used uint, need_cap, has_trap bool) uint 
   a.mov_ri64(RDI, linux_abi.SIGPIPE); a.mov_rr(RSI, RSP); a.mov_ri64(R10, 8)
   sys(a, SYS_RT_SIGACTION); a.add_i(RSP, 32)
  if a.need_signal: x64_linux_signal.main_stack(a,argc_off+16)
- a.call_pos(main_pos)
- a.mov_rr(RDI, RAX); sys(a, SYS_EXIT_GROUP); a.ud2()
+ if start!=ast.NO: x64_elf_start.x64(a,main_pos,start)
+ else:
+  a.call_pos(main_pos)
+  a.mov_rr(RDI,RAX);sys(a,SYS_EXIT_GROUP);a.ud2()
  p
 
 emit_runtime(a *Asm, glob_sz, used uint, has_trap, need_hs, need_cap, need_crc_str bool, ro *Buf, shared_fmt uint = 0, need_cv_wait_timeout bool = false, oom_stub uint = 0) RtOut uses alloc mem:

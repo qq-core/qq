@@ -10,6 +10,7 @@ struct SroaLoc: lid, pt, w, n, first_field, first_start uint, fidx_off, ty_flid 
 struct AGen:
  sm *tys.Sema
  a Asm
+ dyn elf_dyn.Image
  counters bool
  ro Buf; ro_map map.StrMap
  glob_off, fn_pos, fn_end, ca_off Vec<uint>
@@ -128,19 +129,11 @@ emit_macho_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,
  main_pos=a64_entry.emit_main(&g,entry,is_test,rt.argc_off,rt.fmt_pos,rt.init_hwc_pos,&imps)
  macho_dyn.link_image(&g,&rt,&imps,main_pos,link,adapters[..])
 
-emit_linux_elf_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,opt trap_table.Options) LinkOut uses alloc mem:
- g=_emit_body(sm,entry,release,is_test,false,unchecked,true,opt.symbols(),opt.compact(release),
-  opt.detailed(),opt.record==2)
- if g.has_err || g.a.overflow { drop_val(&g); return LinkOut{ok=false err="aarch64: frame/branch out of range" buf=str.buf_new()} }
- need_fmt = is_test || (entry != NO && sm.fns[entry].fallible)
- lrt=emit_linux_runtime(&g.a,g.glob_sz,g.rt_used,g.hwc_off,g.a.bt.plain(g.has_trap,opt.detailed()),
-  need_fmt||g.a.bt.bounds,g.need_cap,g.need_fs_at,g.need_signal,g.need_reactor,g.need_cv_wait_timeout,&g.ro)
- if !lrt.ok { em = lrt.err; drop_val(&lrt); drop_val(&g); return LinkOut{ok=false err=em buf=str.buf_new()} }
- if g.a.bt.compact&&g.has_trap: a64_trap.emit_compact(&g.a,g.sm,&g.ro)
- if opt.detailed()&&g.has_trap: lrt.rt.trap_pos=a64_trap.emit_runtime(&g,lrt.rt.fmt_pos)
- out=a64_trap.elf(&g,&lrt.rt,entry,is_test,opt)
- drop_val(&lrt); drop_val(&g)
- out
+emit_linux_elf_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,opt trap_table.Options,
+ libs ?const []str=none) LinkOut uses alloc mem:
+ use g=_emit_body(sm,entry,release,is_test,false,unchecked,true,
+  opt.symbols(),opt.compact(release),opt.detailed(),opt.record==2)
+ a64_linux_link.finish(&g,entry,is_test,opt,libs ?? [])
 
 emit_raw_ex(sm *tys.Sema, entry uint, release, unchecked bool) LinkOut uses alloc mem:
  g = _emit_body(sm, entry, release, false, true, unchecked, false)
