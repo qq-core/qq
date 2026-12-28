@@ -103,7 +103,7 @@ test "Box scalar, ZST, large struct, replace, set, take, and close":
  b.close()
  // Runtime idempotency of close on already-closed Box.
  b2=new(5 as int)
- ra=trust { &b2 as uint};rb=ra
+ ra=(&b2) as uint;rb=ra
  trust { (ra as *Box<int>).close()}
  trust { (rb as *Box<int>).close()}
 
