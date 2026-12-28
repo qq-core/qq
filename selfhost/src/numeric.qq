@@ -169,11 +169,6 @@ integer(fc *FnCtx,id,ein,site uint) uint uses io alloc mem:
 
 pkg integer_max(t Ty) uint: 0xffff_ffff_ffff_ffff>>(64-t.a+(t.flag as uint))
 
-_number(sm const *Sema,id uint) ?uint:
- e=sm.ctx.exprs[id]; info=sm.einfo[id]
- v=if e.kind==EK_INT || e.kind==EK_CHAR: e.ival elif info.rk==RK_CONST: info.r1 else: return none
- if v<=integer_max(sm.tys[info.ty]): v else: none
-
 _bounded_index(fc const *FnCtx,id uint) bool:
  if fc.sm.einfo[id].rk!=RK_LOCAL: return false
  i=fc.lookup(fc.sm.ctx.exprs[id].s)
@@ -184,13 +179,26 @@ _nonnegative_int(fc const *FnCtx,id uint) bool:
  t=sm.einfo[id].ty
  if t in T_U8,T_U16,T_U32: return true
  if t==NO || !sm.is_int(t): return false
- if n=_number(sm,id): return n<1<<63
+ if n=numeric_bounds.number(sm,id): return n<1<<63
  _bounded_index(fc,id)
 
+_check_range_bound(fc *FnCtx,id uint) bool uses alloc mem io:
+ ctx=fc.sm.ctx
+ before=ctx.errs
+ check_bound(fc,id,"range bound")
+ if !fc.report||ctx.errs!=before: return false
+ ty=fc.sm.einfo[id].ty
+ if ty==NO||!fc.sm.is_signed(ty): return _nonnegative_int(fc,id)
+ if numeric_bounds.result(fc.sm,id,ty)!=none: return true
+ ex=ctx.exprs[id]
+ err_code(ctx,"E116",ex.file,ex.line,ex.col,"signed range bound may be negative. Check that it is nonnegative, then use 'as uint'")
+ false
+
 check_range(fc *FnCtx,lo,hi uint) bool uses alloc mem io:
- check_bound(fc,lo,"range bound"); check_bound(fc,hi,"range bound")
+ lo_fits=_check_range_bound(fc,lo)
+ hi_fits=_check_range_bound(fc,hi)
  // Exclusive range invariants can observe both endpoints, even lo on an empty range.
- fc.report && _nonnegative_int(fc,lo) && _nonnegative_int(fc,hi)
+ lo_fits&&hi_fits
 
 // Both values are in [0, INT64_MAX], so their difference fits int.
 fits_index(fc const *FnCtx,id uint) bool:
@@ -200,52 +208,9 @@ fits_index(fc const *FnCtx,id uint) bool:
   return _bounded_index(fc,e.c) && _nonnegative_int(fc,e.b)
  _bounded_index(fc,id)
 
-// Bound each operation at its own width. Unknown signed values might be negative.
-_result_bound(sm *Sema,id,fr uint) ?uint:
- if !sm.is_int(fr): return none
- f=sm.tys[fr]
- limit=integer_max(f)
- e=sm.ctx.exprs[id]
- if e.kind!=EK_BINARY:
-  if v=_number(sm,id): return v
-  return if f.flag: none else: limit
- lt=sm.einfo[e.b].ty; rt=sm.einfo[e.c].ty
- if lt==NO || rt==NO || !sm.is_int(lt) || !sm.is_int(rt): return none
- bound=0
- if e.a==BO_AND:
-  left=_number(sm,e.b); right=_number(sm,e.c)
-  if left==none && right==none: return none
-  bound=left ?? ~0
-  bound min=(right ?? ~0)
- elif !f.flag && e.a==BO_SHR:
-  k=_number(sm,e.c) else return none
-  bound=limit>>(k&63)
- elif !f.flag && lt==fr && e.a==BO_SHL:
-  k=_number(sm,e.c) else return none
-  shift=k&63
-  a=_result_bound(sm,e.b,lt) else return none
-  // Check before shifting so loss of high bits cannot shrink the bound.
-  if a>(limit>>shift): return none
-  bound=a<<shift
- elif !f.flag && !sm.is_signed(lt) && (e.a in BO_DIV,BO_REM):
-  k=_number(sm,e.c) else return none
-  if k==0: return none
-  if e.a==BO_REM: bound=k-1
-  else: bound=_result_bound(sm,e.b,lt)? / k
- elif e.a in BO_OR,BO_XOR,BO_ADD:
-  a=_result_bound(sm,e.b,lt) else return none
-  b=_result_bound(sm,e.c,rt) else return none
-  if e.a==BO_ADD:
-   if a>limit || b>limit-a: return none
-   return a+b
-  // Lower bits absent from the maxima may be set in smaller values.
-  if (a|b)!=0: bound=0xffff_ffff_ffff_ffff>>clz(a|b)
- else: return none
- if bound<=limit: bound else: none
-
 fits_result(sm *Sema,id,fr,to uint) bool:
  if sm.ctx.exprs[id].kind!=EK_BINARY || !sm.is_int(to): return false
- bound=_result_bound(sm,id,fr) else return false
+ bound=numeric_bounds.result(sm,id,fr) else return false
  bound<=integer_max(sm.tys[to])
 
 // Shifts and pointer offsets keep the left type regardless of the count's width.

@@ -142,7 +142,10 @@ CASES = [
     _check("slice_high", 'f(a []byte): _=a[.."end"]', "err:E116"),
     _check("range_low", "f(): for i in true..4: _=i", "err:E116"),
     _check("range_high", 'f(): for i in 1..=limit(): _=i\nlimit(): "z"', "err:E116"),
-    _check("integer_bounds", "f(a []byte, i int, j u32): for n in i..j: _=a[i..j]?[n]", "pass"),
+    _check("integer_bounds", "f(a []byte, i int, j u32): for n in i..j: _=a[i..j]?[n]", "err:E116"),
+    _check("guarded_loop_signed_slice", """f(a []byte, i int, j u32):
+ if i < 0: return
+ for n in (i as uint)..j: _=a[i..j]?[n]""", "pass"),
     _check("scalar", "f(): for x in 123: _=x", "err:E116"),
     _check("pointer", "f(p const *uint): for x in p: _=x", "err:E116"),
     Case("iteration_cursor", "temporal", "check", "pass", """import std/iter

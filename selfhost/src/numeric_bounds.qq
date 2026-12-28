@@ -1,0 +1,68 @@
+/// Nonnegative integer bounds for checked expressions.
+import ast.*
+import tys.*
+
+pkg number(sm const *Sema,id uint) ?uint:
+ e=sm.ctx.exprs[id];info=sm.einfo[id]
+ v=if e.kind==EK_INT||e.kind==EK_CHAR: e.ival elif info.rk==RK_CONST: info.r1 else: return none
+ if v<=numeric.integer_max(sm.tys[info.ty]): v else: none
+
+// Bound each operation at its own width. Unknown signed values might be negative.
+pkg result(sm *Sema,id,fr uint) ?uint:
+ if !sm.is_int(fr): return none
+ f=sm.tys[fr]
+ limit=numeric.integer_max(f)
+ e=sm.ctx.exprs[id]
+ if f.flag:
+  inner=NO
+  if e.kind==EK_CAST: inner=e.b
+  elif e.kind==EK_CALL&&e.ival==1:
+   callee=sm.einfo[e.a]
+   if callee.rk==RK_BUILTIN&&callee.r1==BI_CAST&&callee.r2==fr: inner=sm.ctx.cargs[e.d].val
+  if inner!=NO:
+   ty=sm.einfo[inner].ty
+   if ty==T_BOOL: return 1
+   if ty==NO||!sm.is_int(ty): return none
+   max_val=numeric.integer_max(sm.tys[ty])
+   if !sm.is_signed(ty)&&max_val<=limit: return max_val
+   cast_bound=result(sm,inner,ty) else return none
+   return if cast_bound<=limit: cast_bound else: none
+ if e.kind!=EK_BINARY:
+  if v=number(sm,id): return v
+  return if f.flag: none else: limit
+ lt=sm.einfo[e.b].ty;rt=sm.einfo[e.c].ty
+ if lt==NO||rt==NO||!sm.is_int(lt)||!sm.is_int(rt): return none
+ bound=0
+ if e.a==BO_AND:
+  left=number(sm,e.b)
+  if left==none: left=result(sm,e.b,lt)
+  right=number(sm,e.c)
+  if right==none: right=result(sm,e.c,rt)
+  if left==none&&right==none: return none
+  bound=left ??~0
+  bound min=(right ??~0)
+ elif !f.flag&&e.a==BO_SHR:
+  k=number(sm,e.c) else return none
+  bound=limit>>(k&63)
+ elif !f.flag&&lt==fr&&e.a==BO_SHL:
+  k=number(sm,e.c) else return none
+  shift=k&63
+  a=result(sm,e.b,lt) else return none
+  // Check before shifting so loss of high bits cannot shrink the bound.
+  if a>(limit>>shift): return none
+  bound=a<<shift
+ elif !f.flag&&!sm.is_signed(lt)&&(e.a in BO_DIV,BO_REM):
+  k=number(sm,e.c) else return none
+  if k==0: return none
+  if e.a==BO_REM: bound=k-1
+  else: bound=result(sm,e.b,lt)? /k
+ elif e.a in BO_OR,BO_XOR,BO_ADD:
+  a=result(sm,e.b,lt) else return none
+  b=result(sm,e.c,rt) else return none
+  if e.a==BO_ADD:
+   if a>limit||b>limit-a: return none
+   return a+b
+  // Lower bits absent from the maxima may be set in smaller values.
+  if (a|b)!=0: bound=0xffff_ffff_ffff_ffff>>clz(a|b)
+ else: return none
+ if bound<=limit: bound else: none

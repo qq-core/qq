@@ -14,10 +14,23 @@ impl Checker<'_> {
         self.known_number(arena, id).is_some_and(|n| n <= i64::MAX as u64) || self.bounded_index(ctx, id)
     }
 
+    fn check_range_bound(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId) -> bool {
+        let before = self.diags.items.len();
+        self.check_bound(arena, ctx, id, "range bound");
+        if !ctx.report || self.diags.items.len() != before { return false; }
+        let ty = self.expr_ty[id.0 as usize];
+        if ty == NO_TY || !self.types.is_signed(ty) { return self.nonnegative_int(arena, ctx, id); }
+        if self.result_bound(arena, id, ty).is_some() { return true; }
+        self.diags.error("E116", arena.get_expr(id).1,
+            "signed range bound may be negative. Check that it is nonnegative, then use 'as uint'");
+        false
+    }
+
     pub(in super::super) fn bind_range(&mut self, arena: &Arena, ctx: &mut FnCtx, var: &str, lo: ExprId, hi: ExprId) {
-        for e in [lo, hi] { self.check_bound(arena, ctx, e, "range bound"); }
+        let lo_fits = self.check_range_bound(arena, ctx, lo);
+        let hi_fits = self.check_range_bound(arena, ctx, hi);
         // Exclusive range invariants can observe both endpoints, even lo on an empty range.
-        let fits_int = ctx.report && self.nonnegative_int(arena, ctx, lo) && self.nonnegative_int(arena, ctx, hi);
+        let fits_int = lo_fits && hi_fits;
         ctx.push_scope();
         ctx.bind(var, self.types.u64_, BindingKind::Loop { fits_int });
     }
@@ -51,7 +64,24 @@ impl Checker<'_> {
     fn result_bound(&self, arena: &Arena, id: ExprId, from: TyId) -> Option<u64> {
         let limit = self.integer_max(from)?;
         let signed = self.types.is_signed(from);
-        let Expr::Binary { op, lhs, rhs } = *arena.get_expr(id).0 else {
+        let expr = arena.get_expr(id).0;
+        if signed {
+            let inner = match expr {
+                Expr::Cast { inner, .. } => Some(*inner),
+                Expr::Call { args, .. } if matches!(self.expr_res.get(&id), Some(ExprRes::Builtin(Builtin::Cast(t))) if *t == from) =>
+                    args.first().map(|arg| arg.value),
+                _ => None,
+            };
+            if let Some(inner) = inner {
+                let ty = self.expr_ty[inner.0 as usize];
+                if ty == NO_TY { return None; }
+                if ty == self.types.bool_ { return Some(1); }
+                let max = self.integer_max(ty)?;
+                if !self.types.is_signed(ty) && max <= limit { return Some(max); }
+                return self.result_bound(arena, inner, ty).filter(|&n| n <= limit);
+            }
+        }
+        let Expr::Binary { op, lhs, rhs } = *expr else {
             return self.known_number(arena, id).or((!signed).then_some(limit));
         };
         let lt = self.expr_ty[lhs.0 as usize];
@@ -59,7 +89,8 @@ impl Checker<'_> {
         if !self.types.is_int(lt) || !self.types.is_int(rt) { return None; }
         let number = |e| self.known_number(arena, e);
         let bound = match op {
-            BinOp::And => [lhs, rhs].into_iter().filter_map(number).min()?,
+            BinOp::And => [(lhs, lt), (rhs, rt)].into_iter()
+                .filter_map(|(e, t)| number(e).or_else(|| self.result_bound(arena, e, t))).min()?,
             BinOp::Shr if !signed => limit >> (number(rhs)? & 63),
             BinOp::Shl if !signed && lt == from => {
                 let k = number(rhs)? & 63;
