@@ -1,0 +1,45 @@
+/// TLS 1.3 ServerHello extension framing and selection.
+
+import std/bytes: push_u16_be
+import std/str
+import std/tls13
+
+_with_extensions(hello,exts str,at uint) str.Buf uses alloc:
+ use out=str.buf_from(hello[..at])
+ push_u16_be(&out,exts.len)
+ out.push(exts)
+ size=out.len - 4
+ out[1]=(size>>16) as byte
+ out[2]=(size>>8) as byte
+ out[3]=size as byte
+ out.take()
+
+test "non-PSK ServerHello requires one TLS 1.3 version and one offered share":
+ random byte[32]
+ share byte[32];share[0]=9
+ group=tls13.GROUP_X25519
+ use record=tls13.encode_server_hello(random[..] as str,"echo",group,share[..] as str)
+ hello=record.as_str()[5..]
+ at=42+4
+ extensions=hello[at+2..]
+ version=extensions[..6]
+ key=extensions[6..]
+ sid,peer=tls13.sh_extract(hello,group)?
+ assert(sid=="echo"&&peer==share[..] as str)
+ use buf=str.buf_from(key)
+ buf.push(version)
+ use reversed=_with_extensions(hello,buf.as_str(),at)
+ sid,peer=tls13.sh_extract(reversed.as_str(),group)?
+ assert(sid=="echo"&&peer==share[..] as str)
+ use missing=_with_extensions(hello,key,at)
+ assert(tls13.sh_extract(missing.as_str(),group)==none)
+ buf.clear();buf.push(key);buf.push("\x00\x2b\x00\x02\x03\x03")
+ use wrong_version=_with_extensions(hello,buf.as_str(),at)
+ assert(tls13.sh_extract(wrong_version.as_str(),group)==none)
+ for extra in [version,key,"\x00\x10\x00\x00","\x00\x29\x00\x02\x00\x00","\x00"]:
+  buf.clear();buf.push(extensions);buf.push(extra)
+  use after=_with_extensions(hello,buf.as_str(),at)
+  assert(tls13.sh_extract(after.as_str(),group)==none)
+  buf.clear();buf.push(extra);buf.push(extensions)
+  use before=_with_extensions(hello,buf.as_str(),at)
+  assert(tls13.sh_extract(before.as_str(),group)==none)

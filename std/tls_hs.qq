@@ -209,27 +209,34 @@ pkg ch_extract(ch_hs str, want_group half) ?(str, str):
   o += xn
  none
 
-/// Extracts `(session_id_echo, key_exchange)` for `want_group` from a `ServerHello` handshake message.
-pkg sh_extract(sh_hs str, want_group half) ?(str, str):
- if sh_hs.len < 42 || sh_hs[0] != 0x02 || read_u24_be(sh_hs, 1) != sh_hs.len - 4 || read_u16_be(sh_hs, 4) != 0x0303:
+/// Extracts the session ID and key share from a non-PSK TLS 1.3 ServerHello.
+pkg sh_extract(sh_hs str,want_group half) ?(str,str):
+ if sh_hs.len < 42||sh_hs[0]!=0x02||read_u24_be(sh_hs,1)!=sh_hs.len - 4||read_u16_be(sh_hs,4)!=0x0303:
   return none
- o uint = 38; sl = sh_hs[o] as uint; o += 1
- if sl > 32 || sh_hs.len - o < sl + 5: return none
- sid = if sl == 0: "" else: sh_hs[o..o + sl]; o += sl + 2
- if o >= sh_hs.len || sh_hs[o] != 0: return none
- o += 1; el = read_u16_be(sh_hs, o); o += 2
- if el != sh_hs.len - o: return none
+ o uint=38;sl=sh_hs[o] as uint;o+=1
+ if sl > 32||sh_hs.len - o < sl+5: return none
+ sid=if sl==0: "" else: sh_hs[o..o+sl];o+=sl+2
+ if o>=sh_hs.len||sh_hs[o]!=0: return none
+ o+=1;el=read_u16_be(sh_hs,o);o+=2
+ if el!=sh_hs.len - o: return none
+ version_ok=false
+ share=""
  while o < sh_hs.len:
   if sh_hs.len - o < 4: return none
-  eid = read_u16_be(sh_hs, o) as half; xn = read_u16_be(sh_hs, o + 2); o += 4
+  eid=read_u16_be(sh_hs,o) as half;xn=read_u16_be(sh_hs,o+2);o+=4
   if xn > sh_hs.len - o: return none
-  if eid == 51:
-   if xn < 5: return none
-   g = read_u16_be(sh_hs, o) as half; kl = read_u16_be(sh_hs, o + 2)
-   if g != want_group || kl == 0 || kl != xn - 4: return none
-   return (sid, sh_hs[o + 4..o + 4 + kl])
-  o += xn
- none
+  if eid==43:
+   if version_ok||xn!=2||read_u16_be(sh_hs,o)!=0x0304: return none
+   version_ok=true
+  elif eid==51:
+   if share.len!=0||xn < 5: return none
+   g=read_u16_be(sh_hs,o) as half;kl=read_u16_be(sh_hs,o+2)
+   if g!=want_group||kl==0||kl!=xn - 4: return none
+   share=sh_hs[o+4..o+4+kl]
+  else: return none
+  o+=xn
+ if !version_ok||share.len==0: return none
+ (sid,share)
 
 /// Validates that a post-handshake `CT_HANDSHAKE` record contains only `NewSessionTicket` messages.
 pkg is_only_nst(pt const []byte) bool:
