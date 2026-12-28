@@ -95,7 +95,7 @@ pkg go_return(use v *View,id uint) bool uses alloc:
 pkg write(use v *View,e Expr) uses alloc:
  v.expr(e.a,11);v.put(".");v.put(e.s,true)
 
-_string_type(use v *View,ty uint) bool:
+pkg string_type(use v *View,ty uint) bool:
  with tree
  if ty>=tys.len||tys[ty].kind!=TE_NAMED||tys[ty].s!="str"||view_type_scope.parameter_at(v,tys[ty].s): return false
  for d in decls: if d.name=="str"&&d.kind in DK_STRUCT,DK_ENUM,DK_IFACE: return false
@@ -115,7 +115,7 @@ _byte_count(use v *View,id uint) bool:
   if e.kind==EK_SLICE {id=e.a;continue}
   if e.kind==EK_IDENT:
    if b=v.binding(e.s):
-    if b.ty!=NO: return _string_type(v,b.ty)
+    if b.ty!=NO: return string_type(v,b.ty)
     if !b.has_initial||b.initial>=id: return false
     id=b.initial;continue
   if e.kind==EK_CALL:
@@ -123,8 +123,8 @@ _byte_count(use v *View,id uint) bool:
    if callee.kind==EK_IDENT&&callee.s=="arg"&&tree.explicit_args(&e)==1&&!view_scope.implicit(v)&&!view_names.type_parameter(v,"arg")&&v.available("arg"): return true
   if e.kind==EK_DEREF||e.kind==EK_IF&&ifs[e.a].bind=="$v":
    ty=_base_type(v,if e.kind==EK_DEREF: e.a else: ifs[e.a].cond)
-   return ty<tys.len&&tys[ty].kind==(if e.kind==EK_DEREF: TE_PTR else: TE_OPT)&&_string_type(v,tys[ty].a)
-  if !_string_type(v,_base_type(v,id)): return false
+   return ty<tys.len&&tys[ty].kind==(if e.kind==EK_DEREF: TE_PTR else: TE_OPT)&&string_type(v,tys[ty].a)
+  if !string_type(v,_base_type(v,id)): return false
   // A generic receiver can shadow a record that declares the same field or method.
   field=if e.kind==EK_CALL: exprs[e.a] else: e
   for _..16:

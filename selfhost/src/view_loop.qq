@@ -13,6 +13,7 @@ _ITERATOR=1
 _MAP=2
 _MAP_ITER=3
 _MAP_DRAIN=4
+_GO_TEXT=5
 
 _typed(use v *View,ty uint) uint:
  with tree
@@ -69,18 +70,22 @@ _factory(use v *View,e Expr) uint:
   return _ITERATOR
  _INDEXED
 
-pkg iteration(use v *View,id uint) uint:
+pkg iteration(use v *View,id uint,go_text bool=false) uint:
  with tree
  e=exprs[id]
  if e.kind in EK_TRY,EK_CATCH,EK_ADDROF,EK_DEREF: return iteration(v,e.a)
  if e.kind==EK_IDENT:
   if b=v.binding(e.s):
    if b.iteration!=_INDEXED: return b.iteration
-   return _typed(v,b.ty)
+   kind=_typed(v,b.ty)
+   if go_text&&kind==_INDEXED&&!view_scope.implicit(v)&&view_length.string_type(v,b.ty): return _GO_TEXT
+   return kind
  if e.kind==EK_CALL:
   kind=_factory(v,e)
   if kind!=_INDEXED: return kind
- _typed(v,view_names.expr_type(v,id))
+ kind=_typed(v,view_names.expr_type(v,id))
+ if go_text&&kind==_INDEXED&&e.kind==EK_CALL&&_go_text_call(v,e): return _GO_TEXT
+ kind
 
 _optional_ret(use v *View,id uint) uint:
  with tree
@@ -293,6 +298,15 @@ _literal_text(ctx const *Ctx,id uint) bool:
  e=ctx.exprs[id]
  e.kind==EK_STR||e.kind==EK_SLICE&&ctx.exprs[e.a].kind==EK_STR
 
+// A written string type gives Go enough information to iterate bytes.
+_go_text_call(use v *View,e Expr) bool:
+ with tree
+ if exprs[e.a].kind!=EK_IDENT||view_scope.implicit(v): return false
+ di=view_names.declaration(v,e)
+ if di==NO: return false
+ f=fndecls[di]
+ f.recv.len==0&&f.tp_n==0&&f.rtp_n==0&&!f.fallible&&view_length.string_type(v,f.ret)
+
 _go_builtin(use v *View,name str) bool:
  v.available(name,true)&&!view_names.type_parameter(v,name)
 
@@ -342,14 +356,14 @@ render(use v *View,s Stmt) uses alloc:
   signal=_signal(v,s)
   v.put(if lang==JS: "let " else: "");v.put(signal);v.put(if lang==GO: " := " else: " = ")
   v.put(v.style("False","false","false"));v.line(seen)
- kind=if range: _INDEXED else: iteration(v,s.a)
+ kind=if range: _INDEXED else: iteration(v,s.a,lang==GO)
  // A draining iterator closes any unvisited entries on drop.
  if kind==_MAP_DRAIN {raw=true;replacement=saved;return}
- structural=kind!=_INDEXED
+ structural=!(kind in _INDEXED,_GO_TEXT)
  map_loop=kind in _MAP,_MAP_ITER
  // Both forms borrow the same map for iteration.
  source=if kind==_MAP&&exprs[s.a].kind==EK_ADDROF: exprs[s.a].a else: s.a
- go_bytes=lang==GO&&!range&&!structural&&_literal_text(tree,source)
+ go_bytes=kind==_GO_TEXT||lang==GO&&!range&&!structural&&_literal_text(tree,source)
  go_index=go_bytes&&s.flag&&s.s2!="_"
  if go_index&&(s.s=="uint"||s.s2=="uint"||!_go_builtin(v,"uint")) {raw=true;replacement=saved;return}
  if !map_loop: v.put(if lang==JS: "for (" else: "for ")

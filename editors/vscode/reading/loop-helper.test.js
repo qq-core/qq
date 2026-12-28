@@ -35,7 +35,49 @@ main() uses io:
   visible()
 `
 
+function goTypedText(read, preview) {
+  const fixture = `// The index counts bytes in π🌲
+from_text(text str) uint:
+ total uint=0
+ for position,value in text:
+  total+=position+(value as uint)
+ total
+local_text() str: "π🌲"
+from_call(byte uint) uint:
+ for value in local_text(): return byte+(value as uint)
+ 0
+from_slice(values []byte) byte:
+ for value in values: return value
+ 0
+`
+  const row = (text, offset) => text.slice(0, offset).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const source = fixture.replaceAll('\n', eol)
+    const result = read(source, 3)
+    const { sites, ...view } = result
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(result, read(source, 3))
+    assert.deepEqual(view, preview(source, 3))
+    for (const text of ['range []byte(text)', 'position := uint(position)',
+      'range []uint8(local_text())', 'for _, value := range values']) {
+      assert.ok(view.text.includes(text), view.text)
+    }
+    const start = view.text.indexOf('position := uint(position)')
+    assert.equal(view.lines[row(view.text, start) - 1], 4)
+    assert.ok(!sites.some(site => site.at >= start && site.at < start + 'position := uint(position)'.length))
+    for (const [needle, spelling] of [['position,value', 'position'],
+      ['text:' + eol, 'text'], ['local_text(): return', 'local_text']]) {
+      const at = source.indexOf(needle)
+      assert.ok(at >= 0, needle)
+      const links = sites.filter(site => site.start === at)
+      assert.deepEqual(links.map(site => site.sourceValue ?? site.value), [spelling], view.text)
+      assert.equal(view.lines[row(view.text, links[0].at) - 1], row(source, at))
+    }
+  }
+}
+
 function goLiteralBytes(read, preview) {
+  goTypedText(read, preview)
   const input = String.raw`first() byte:
  for value in (
   // π🌲 before the literal
