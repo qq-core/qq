@@ -4,7 +4,7 @@ Compression reads files in 65,535-byte chunks and writes one gzip member with a 
 
 Compress with `qq run bench/apps/gzip/main.qq -- INPUT OUTPUT.gz [LEVEL]`. Extract with `qq run bench/apps/gzip/main.qq -- -d INPUT.gz OUTPUT [MAX_BYTES]`. Extraction reads concatenated members and streams the decoded bytes to a temporary file. It publishes the file after all members pass verification. The optional byte limit applies to the total decoded output. Verify a stream without writing it with `qq run bench/apps/gzip/main.qq -- -t INPUT|- [MAX_BYTES]`.
 
-On Linux, qq-gzip requires a destination directory reached without symbolic links when it writes an archive or extracts to a named file. It also refuses a destination that is itself a symbolic link. GNU gzip can write through a linked parent directory. The comparison uses ordinary files in directories reached without symbolic links.
+On Linux, qq-gzip follows symbolic links in the destination directory path. If `out` points to `project/runs`, writing `out/../archive.gz` creates `project/archive.gz`. The same rule applies when you extract a file. If the output file itself is a symbolic link, qq-gzip refuses to replace it. The comparison uses ordinary files and directories without symbolic links.
 
 ## Check and measure
 
