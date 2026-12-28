@@ -21,6 +21,14 @@ pkg hit(g *CGen,id uint) uses alloc mem:
  if id==ast.NO: return
  w(g,"qq_hit(");wu(g,id);w(g,");\n")
 
+// A proven predicate can still contain a source branch. Keep it observable
+// in measured functions without changing bounds or division proofs.
+pkg enter(g *CGen,plan const *cli_cov.Plan,fid uint) uses alloc mem:
+ if fid>=plan.functions.len||plan.functions[fid]==ast.NO: return
+ hit(g,plan.functions[fid])
+ if fid<g.con.req.len: g.con.req[fid]=0
+ if fid<g.con.ens.len: g.con.ens[fid]=0
+
 // Lowering can append synthetic functions, statements and expressions.
 pkg probe(g *CGen,ids const []uint,index uint) uses alloc mem:
  if index<ids.len: hit(g,ids[index])

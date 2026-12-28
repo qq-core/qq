@@ -5,7 +5,7 @@ import ast.*; import cgen.*; import cval.*
 emit_fn_body(g *CGen, fid uint) uses alloc mem:
  g.cur_fn = fid; g.tmp = 0; g.clean.clear(); f = g.sm.fns[fid]
  if test_hooks.is_thread(&f) { w(g,"static _Thread_local char key; return (uint64_t)(uintptr_t)&key;\n"); return }
- if plan=g.coverage: cov_emit.probe(g,plan.functions[..],fid)
+ if plan=g.coverage: cov_emit.enter(g,plan,fid)
  elif g.release&&!g.debug&&!g.trace: copt.emit_scan(g,fid)
  if g.trace: diff_trace.c_emit_enter(g, fid)
  fs, fn_ = drop_plan.fn_flags(g.sm, fid)

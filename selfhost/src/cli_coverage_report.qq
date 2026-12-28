@@ -1,18 +1,19 @@
-/// Aggregate native test coverage sites across driver processes and roots.
+/// Aggregate test coverage across driver processes and roots.
 import pool.*;import std/sort;import cli_cov.*
 
 pkg struct Counts:
  hit,total uint
 
 pkg struct Report:
+ target,base_dir str
  sites Vec<Site>
  storage Pool
  interned,paths map.StrMap
  strings,files Vec<str>
  complete bool
- selected uint
+ selected,root_count uint
 
-pkg new() Report: Report{storage=pool_new(),interned=map.str_new(),paths=map.str_new(),complete=true}
+pkg new(target str) Report: Report{=target storage=pool_new(),interned=map.str_new(),paths=map.str_new(),complete=true}
 
 pkg Report.close() uses alloc:
  sites.close();interned.close();paths.close();strings.close();files.close();storage.close()
@@ -27,16 +28,43 @@ Report._intern(s str) uint uses alloc:
 
 Report._file(path str) uint uses alloc mem io:
  if index=paths.get(path): return index
- index=files.len
  canonical=pkg_cache.canon(&storage,path)
- files.push(if canonical.len>0: canonical else: norm_path(&storage,path))
- paths.set(storage.dup(path),index)
+ key=if canonical.len>0: canonical else: norm_path(&storage,path)
+ index=paths.get(key) ??files.len
+ if index==files.len:
+  files.push(key)
+  paths.set(key,index)
+ if path!=key: paths.set(storage.dup(path),index)
  index
 
-// Test-only roots and unmeasured imports are inputs too.
-pkg Report.prepare(plan *Plan,sm *tys.Sema) uses alloc mem io:
- for m in sm.ctx.mods: _=_file(sm.ctx.files[m.file].path)
- plan.prepare(sm)
+// SDK imports count only when the user also selected the file as a root.
+// A test in one root may be the only caller of a function in another.
+pkg Report.prepare(plan *Plan,sm *tys.Sema,inputs const *Vec<str>,release,unchecked bool) uses alloc mem io:
+ if inputs.len>1&&root_count==0:
+  win=source_path.windows(inputs)
+  for path in *inputs: _=_file(source_path.input(&storage,path,win))
+  root_count=files.len
+  base_dir=pkg_cache.canon(&storage,".")
+ ctx=sm.ctx
+ use measured=vec.zeros<bool>(ctx.mods.len)
+ // A module stem is unique within a load, but two roots may each define
+ // case.Token. Give the type printer stable file qualifiers during inventory.
+ use saved=vec.new<str>()
+ defer: for i,name in saved: ctx.mods[i].name=name
+ for i..ctx.mods.len:
+  m=ctx.mods[i]
+  measured[i]=i==0||!sigs.is_std_mod(m)
+  // Even a test-only root or an unmeasured import is an input to protect.
+  p=_file(ctx.files[m.file].path)
+  if p<root_count: measured[i]=true
+  if measured[i]&&m.is_std: plan.measures_sdk=true
+  if root_count<2: continue
+  saved.push(m.name)
+  file=files[p]
+  if pkg_cache.path_within(file,base_dir): file=str.strip_prefix(file[base_dir.len..],"/")
+  label=ctx.sp.dup(str.strip_suffix(file,".qq"))
+  ctx.mods[i].name=label
+ plan.prepare(sm,measured[..],release,unchecked)
 
 Report._add(site Site) uses alloc mem io:
  p=_file(site.file)
@@ -113,7 +141,7 @@ _site(out *Buf,s Site) uses alloc:
  out.push_byte('}')
 
 Report._append_json(out *Buf,minimum ?uint,artifact ?bool) uses alloc mem:
- out.push(",\"coverage\":{");_key(out,"target","native")
+ out.push(",\"coverage\":{");_key(out,"target",target)
  out.push(",\"complete\":");out.push(if complete: "true" else: "false")
  out.push(",\"selected_tests\":");out.push_u64(selected)
  out.push_byte(',');c=counts();_counts(out,c)

@@ -27,6 +27,7 @@ struct Walk:
  fn_live, glob_live, ca_live *Vec<bool>
  wl *Vec<uint>
  for_impact, watch_calls, indirect, scoped bool
+ skip_invariants bool
  limit, current uint
  callbacks, refs ?*Vec<uint>
  usage ?*Usage
@@ -101,6 +102,9 @@ _walk_match(w *Walk, scrut, a_s, a_n uint) bool:
  ty = sm.einfo[scrut].ty
  ty != NO && safety_util.match_is_exhaustive(sm, ty, a_s, a_n)
 
+// Unchecked native tests omit both predicate lists.
+pkg walk_body(w *Walk,s,n uint) uses alloc: _=_walk_ss(w,s,n)
+
 // Only the lint walk returns definite exits. Each child block is visited once.
 _walk_ss(w *Walk, s, n uint) bool:
  sm = w.sm; ctx = sm.ctx; lint = w.lint_paths
@@ -122,13 +126,14 @@ _walk_ss(w *Walk, s, n uint) bool:
   elif k in SK_RETURN,SK_FAIL { if st.a != NO: _walk_e(w, st.a) }
   elif k == SK_GUARD { _walk_e(w, st.a); if (st.b in GK_RETURN,GK_FAIL) && st.c != NO: _walk_e(w, st.c) }
   elif k == SK_IF: exits = _walk_if(w, st.a)
-  elif k == SK_WHILE { _walk_e(w, st.a); for q..st.f { _walk_e(w, ctx.ids[st.e + q]) }; _walk_ss(w, st.b, st.c) }
-  elif k in SK_FOR_RANGE, SK_FOR_ITER:
+  elif k in SK_WHILE,SK_FOR_RANGE,SK_FOR_ITER:
    _walk_e(w, st.a)
-   if st.b != NO: _walk_e(w, st.b)
-   if k == SK_FOR_RANGE && st.filter != NO: _walk_e(w, st.filter)
-   for q..st.f: _walk_e(w, ctx.ids[st.e + q])
-   _walk_ss(w, st.c, st.d)
+   if k!=SK_WHILE:
+    if st.b!=NO: _walk_e(w,st.b)
+    if k==SK_FOR_RANGE&&st.filter!=NO: _walk_e(w,st.filter)
+   if !w.skip_invariants: for q..st.f: _walk_e(w,ctx.ids[st.e+q])
+   if k==SK_WHILE: _walk_ss(w,st.b,st.c)
+   else: _walk_ss(w,st.c,st.d)
   elif k == SK_MATCH: exits = _walk_match(w, st.a, st.b, st.c)
   elif k == SK_TRUST: exits = _walk_ss(w, st.a, st.b)
   elif k == SK_DEFER: _walk_ss(w, st.a, st.b)
@@ -166,6 +171,8 @@ _walk_e(w *Walk, id uint) bool:
    for k..ii.fids_n: _mark_fn(w, sm.tids[ii.fids_s + k])
  if k <= EK_DOTIDENT: return false
  if ids=w.expr_ids:
+  // Layout queries and reflection can have operands that never execute.
+  if id<sm.einfo.len&&(sm.einfo[id].rk in RK_CONST,RK_CONST_STR): return false
   if k in EK_TRY,EK_CATCH,EK_IF,EK_MATCH,EK_COALESCE,EK_CHAINED,EK_IN: ids.push(id)
   elif k==EK_BINARY&&(ex.a in BO_LAND,BO_LOR): ids.push(id)
   elif sm.lam_map.has(id): ids.push(id)
@@ -196,7 +203,10 @@ _walk_e(w *Walk, id uint) bool:
      if c.ty!=NO && sm.tys[c.ty].kind==K_CLOSURE: w.scoped=true
      else: w.indirect=closure.exact_callee(sm,ex.a,ex.ival)==NO
     else: w.indirect=!(c.rk in RK_FN,RK_METHOD,RK_FNVAL,RK_CLOSURE,RK_ENUM_VAL)
-  _walk_e(w, ex.a); for i..ex.ival: _walk_e(w, ctx.cargs[ex.d + i].val)
+  _walk_e(w,ex.a)
+  // Appended defaults are constants cloned from the callee's source file.
+  n=if w.expr_ids!=none: ctx.explicit_args(ex) else: ex.ival
+  for i..n: _walk_e(w,ctx.cargs[ex.d+i].val)
   if w.lint_paths: return safety_util.expr_exits(sm, id, false)
  elif k in EK_CHAINED, EK_ARRAY { for i..ex.b: _walk_e(w, ctx.ids[ex.a + i]) }
  elif k == EK_FSTR { if id < sm.einfo.len { ei2 = sm.einfo[id]; if ei2.r3 != fstr.FSTR_STACK: _mark_fn(w, ei2.r1); for i..ei2.ord_n: _mark_fn(w, sm.tids[ei2.ord_s + i]) }; for i..ex.c { pe = ctx.ids[ex.a + i]; if pe != NO: _walk_e(w, pe) } }

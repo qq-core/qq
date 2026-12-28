@@ -358,18 +358,30 @@ _at_coalesce_exit_block(p *Parser) bool uses alloc:
   i++
  false
 
+// The value starts at the operand. Its synthetic success arm marks the ?? or else token.
+pkg wrap_opt_else(p *Parser,cond uint,eb Span,marker uint) uint uses alloc:
+ ln=p.ctx.exprs[cond].line;col=p.ctx.exprs[cond].col
+ v=mk_e(EK_IDENT,p.file,ln,col);v.s="$v"
+ op=p.toks[marker]
+ st=mk_s(SK_EXPR,p.file,op.line,op.col);st.implicit=true;st.a=add_e(p.ctx,v)
+ th=p.one_id(add_s(p.ctx,st))
+ ex=mk_e(EK_IF,p.file,ln,col);ex.a=p.ctx.ifs.len
+ p.ctx.ifs.push(IfData{bind="$v" has_bind=true cond th_s=th.s th_n=1 eb_s=eb.s eb_n=eb.n})
+ add_e(p.ctx,ex)
+
 pkg coalesce_exit(p *Parser,cond uint) uint uses alloc mem io:
+ marker=p.pos-1
  k=p.peek_kind(0)
  if k==TK_LBRACE:
   if !_at_coalesce_exit_block(p): return NO
   body=pstmt.parse_block(p)
-  return pstmt.wrap_opt_else(p,cond,body)
+  return wrap_opt_else(p,cond,body,marker)
  if !_coalesce_exit_kind(k): return NO
  // A bare brace starts the containing body. Return a record with its type or `.{...}`.
  exit=if k==TK_RETURN&&(p.peek_kind(1) in TK_LBRACE,TK_COLON,TK_DOTDOT,TK_DOTDOTEQ) {
   t=p.bump();st=mk_s(SK_RETURN,p.file,t.line,t.col);st.a=NO;add_s(p.ctx,st)
  } else: pstmt.parse_stmt(p)
- eb=p.one_id(exit);pstmt.wrap_opt_else(p,cond,eb)
+ eb=p.one_id(exit);wrap_opt_else(p,cond,eb,marker)
 
 _catch_binding_close(p *Parser,i uint) ?uint:
  nested=0

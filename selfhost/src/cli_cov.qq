@@ -14,7 +14,8 @@ struct Plan:
  strings pool.Pool
  file,function str
  sites Vec<Site>
- functions,failures,statements,branches,loops,arms Vec<uint>
+ measures_sdk bool
+ functions,initializers,failures,statements,branches,loops,arms Vec<uint>
  instances Vec<Instance>
  errors Vec<Errors>
 
@@ -24,6 +25,7 @@ Plan.close() uses alloc:
  sites.close()
  strings.close()
  functions.close()
+ initializers.close()
  failures.close()
  statements.close()
  branches.close()
@@ -34,9 +36,10 @@ Plan.close() uses alloc:
 
 // Keep the inventory independent of reachability. Otherwise removing the only
 // test of a function would remove the missed sites from the denominator too.
-Plan.prepare(sm *tys.Sema) uses alloc mem:
+Plan.prepare(sm *tys.Sema,measured const []bool,release,unchecked bool) uses alloc mem:
  ctx=sm.ctx
  functions.grow_fill(sm.fns.len,NO)
+ initializers.grow_fill(sm.globals.len,NO)
  failures.grow_fill(ctx.stmts.len,NO)
  errors.grow_fill(ctx.exprs.len,Errors{})
  statements.grow_fill(ctx.stmts.len,NO)
@@ -46,44 +49,69 @@ Plan.prepare(sm *tys.Sema) uses alloc mem:
  use lp=pool.pool_new()
  use labels=map.str_new()
  // A type must keep its module even when a different test root adds a namesake.
- for decl in ctx.decls:
-  if decl.kind in DK_STRUCT,DK_ENUM,DK_IFACE: labels.set(lp.dup(decl.name),1)
+ for item in ctx.decls:
+  if item.kind in DK_STRUCT,DK_ENUM,DK_IFACE: labels.set(lp.dup(item.name),1)
  use instantiated=vec.zeros<bool>(ctx.fndecls.len)
  use lambdas=vec.zeros<bool>(sm.fns.len)
  use name=str.buf_new()
+ // A move closure's record number belongs to one load. Name the type by its
+ // source and enclosing type arguments while formatting specializations.
+ use saved=vec.with_cap<str>(sm.moved.records.len)
+ defer: for i,old in saved: sm.structs[sm.moved.records[i].sid].name=old
+ for i..sm.moved.records.len:
+  sid=sm.moved.records[i].sid
+  saved.push(sm.structs[sid].name)
+  name.clear()
+  cost.fn_name(sm,owned.invoke(sm,sid),&name,&labels)
+  sm.structs[sid].name=ctx.sp.dup(name.as_str())
  use lines=sigs.LineIdx{}
  use empty=reach.Reach{}
  use pending=vec.new<uint>()
  use stmts=vec.new<uint>()
  use exprs=vec.new<uint>()
  prev=NO
- for fid..sm.fns.len:
-  f=sm.fns[fid]
-  if f.is_test||(f.decl==0&&!lambdas[fid])||f.module>=ctx.mods.len||ctx.mods[f.module].is_std: continue
-  if f.file>=ctx.files.len||f.line==0: continue
-  if f.file!=prev:
-   prev=f.file
-   file=strings.dup(ctx.files[prev].path)
-   lines.offs.clear()
-  name.clear()
-  cost.fn_name(sm,fid,&name,&labels)
+ // Walk initializers first so a closure created during startup is known at its entry.
+ ng=sm.globals.len
+ for i..ng+sm.fns.len:
   stmts.clear()
   exprs.clear()
   walk=reach.Walk{=sm fn_live=&empty.fn_live glob_live=&empty.glob_live ca_live=&empty.ca_live
-   wl=&pending for_impact=true stmt_ids=&stmts expr_ids=&exprs}
-  reach.walk_fn(&walk,fid)
-  function=strings.dup(name.as_str()[ctx.mods[f.module].name.len+1..])
-  entry=add("function",f.line,f.col)
-  functions[fid]=entry
-  if f.is_mono:
-   decl=function
-   if f.decl!=0:
-    index=(f.decl as uint)-1
-    instantiated[index]=true
-    decl=template_name(&ctx.fndecls[index])
-   elif end=str.find(function,">"): decl=function[..end+1]
-   instances.push(Instance{entry decl})
-   sites[entry].kind="instantiation"
+   wl=&pending for_impact=true stmt_ids=&stmts expr_ids=&exprs
+   skip_invariants=release}
+  if i<ng:
+   gl=sm.globals[i]
+   if gl.val==NO||gl.module>=measured.len||!measured[gl.module]||gl.file>=ctx.files.len: continue
+   reach.walk_global(&walk,i)
+   source(ctx,gl.file,&prev,&lines)
+   function=pool.join3(&strings,"<init ",gl.name,">")
+   // Starting an initializer is distinct from entering an arm or fallback in it.
+   if gl.line!=0&&gl.col!=0:
+    initializers[i]=sites.len
+    _=add("statement",gl.line,gl.col)
+  else:
+   fid=i-ng
+   f=sm.fns[fid]
+   if f.is_test||(f.decl==0&&!lambdas[fid])||f.module>=measured.len||!measured[f.module]: continue
+   if f.file>=ctx.files.len||f.line==0: continue
+   // Both runners replace this SDK stub with a host operation.
+   if cgen_proc.is_capture_proc(sm,&sm.fns[fid]): continue
+   source(ctx,f.file,&prev,&lines)
+   name.clear()
+   cost.fn_name(sm,fid,&name,&labels)
+   if release&&unchecked: reach.walk_body(&walk,f.body_s,f.body_n)
+   else: reach.walk_fn(&walk,fid)
+   function=strings.dup(name.as_str()[ctx.mods[f.module].name.len+1..])
+   entry=add("function",f.line,f.col)
+   functions[fid]=entry
+   if f.is_mono:
+    decl=function
+    if f.decl!=0:
+     index=(f.decl as uint)-1
+     instantiated[index]=true
+     decl=template_name(&ctx.fndecls[index])
+    elif end=str.find(function,">"): decl=function[..end+1]
+    instances.push(Instance{entry decl})
+    sites[entry].kind="instantiation"
   for sid in stmts: statement(ctx,sid,ctx.files[prev].src,&lines)
   for eid in exprs:
    // Owned closure conversion rewrites the literal to a record or a factory call.
@@ -91,27 +119,33 @@ Plan.prepare(sm *tys.Sema) uses alloc mem:
    else: expression(sm,eid,ctx.files[prev].src,&lines)
  // A template that was never instantiated still has a declaration. It has
  // no checked body or concrete instantiation to count.
- for unit in ctx.mods:
-  if unit.is_std: continue
+ for mid,unit in ctx.mods:
+  if !measured[mid]: continue
   for i in unit.decl_s..unit.decl_s+unit.decl_n:
    d=ctx.decls[i]
    if d.kind!=DK_FN||instantiated[d.a]: continue
    fd=&ctx.fndecls[d.a]
    if fd.tp_n==0&&fd.rtp_n==0: continue
    if fd.file>=ctx.files.len||fd.line==0: continue
-   if fd.file!=prev:
-    prev=fd.file
-    file=strings.dup(ctx.files[prev].path)
+   source(ctx,fd.file,&prev,&lines)
    function=template_name(fd)
    _=add("function",fd.line,fd.col)
+
+Plan.source(ctx const *Ctx,index uint,prev *uint,lines *sigs.LineIdx) uses alloc:
+ if index==*prev: return
+ *prev=index
+ file=strings.dup(ctx.files[index].path)
+ lines.offs.clear()
 
 Plan.template_name(fd const *FnDecl) str uses alloc mem:
  if fd.recv.len>0: pool.join3(&strings,fd.recv,".",fd.name) else: strings.dup(fd.name)
 
 // A child writes a version and exactly one byte per site. Validate the entire
 // result before merging so a partial write cannot count towards a threshold.
-Plan.collect(path str) bool uses io alloc:
+Plan.collect(path str,status int) bool uses io alloc:
  defer: _=remove_file(path)
+ // The driver can report a failed close even when the file has the expected length.
+ if status!=0&&status!=1: return false
  n=sites.len+4
  use data=fs.read_limit(path,n) !_: return false
  if data.len!=n||data.as_str()[..4]!="QQC1": return false
@@ -172,12 +206,17 @@ Plan.fallback(ctx const *Ctx,cond,value uint) uses mem:
 
 Plan.if_sites(ctx const *Ctx,id uint) uses alloc:
  d=ctx.ifs[id]
- // An iterator borrowing a fallback lowers ?? to a binding with an implicit break.
- if d.bind=="$v"&&d.eb_n==1:
-  fallback=ctx.stmts[ctx.ids[d.eb_s]]
-  if fallback.implicit&&fallback.kind==SK_BREAK:
-   decision(d.cond,fallback.line,fallback.col,"some","none",skip_if=true)
-   return
+ // An optional exit keeps the source token. An iterator borrowing a fallback
+ // instead jumps to that operand with an implicit break.
+ if d.bind=="$v":
+  if d.eb_n==1:
+   fallback=ctx.stmts[ctx.ids[d.eb_s]]
+   if fallback.implicit&&fallback.kind==SK_BREAK:
+    decision(d.cond,fallback.line,fallback.col,"some","none",skip_if=true)
+    return
+  marker=ctx.stmts[ctx.ids[d.th_s]]
+  decision(d.cond,marker.line,marker.col,"some","none")
+  return
  condition(ctx,d.cond)
  for i..d.el_n: condition(ctx,ctx.elifs[d.el_s+i].cond)
 

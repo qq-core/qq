@@ -110,11 +110,11 @@ def check_lcov(check, root):
                      27: 'none', 33: 'false'}, missed
     assert 'BRF:18' in lines and 'BRH:9' in lines, lines
     assert all(f'DA:{n},0' in lines for n in (7, 10, 13, 16, 19, 27, 33)), lines
-    assert 'DA:22,1' in lines and 'DA:23,1' in lines and 'LH:22' in lines, lines
+    assert all(f'DA:{n},1' in lines for n in (1, 22, 23)) and 'LH:23' in lines, lines
     full = check(MULTILINE, '--min-coverage', '100', '--release', '--lcov', info, selected=2)
     lines = info.read_text(encoding='utf-8').splitlines()
     assert not full['uncovered'] and kind_counts(full, 'branch') == (18, 18), full
-    assert 'LH:32' in lines and 'BRH:18' in lines, lines
+    assert 'LH:33' in lines and 'BRH:18' in lines, lines
     check(MULTILINE, '-k', 'take', '--lcov', info)
     lines = info.read_text(encoding='utf-8').splitlines()
     assert 'DA:31,1' in lines and 'DA:33,1' in lines, lines

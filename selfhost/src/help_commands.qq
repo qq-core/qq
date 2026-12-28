@@ -49,7 +49,7 @@ With no files, run the manifest entry and all .qq files under its source directo
 --affected follows callers in one root, including possible indirect calls. The default root is the manifest entry.
 With --workspace each project runs its own affected tests once.
 --coverage measures functions, statements, branches, tagged errors, match arms and generic instantiations.
-Coverage uses the hosted native C11 driver.
+Coverage uses the hosted native C11 driver unless you pass -t interp. A skipped test leaves coverage incomplete.
 --min-coverage N requires at least N percent of all measured sites (0 to 100).
 --json lists missed sites with source locations. --lcov writes function, branch and line hits.
 --doc runs explicit qq test fences in documentation comments with the interpreter.

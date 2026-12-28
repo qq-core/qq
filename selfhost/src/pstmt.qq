@@ -187,29 +187,21 @@ _try_else_trap(p *Parser) uint:
  st = mk_s(SK_EXPR, p.file, t0.line, t0.col); st.a = add_e(p.ctx, ex)
  add_s(p.ctx, st)
 
-_wrap_opt_else(p *Parser, cond uint, eb Span) uint uses alloc:
- ln = p.ctx.exprs[cond].line; col = p.ctx.exprs[cond].col
- v = mk_e(EK_IDENT, p.file, ln, col); v.s = "$v"
- st = mk_s(SK_EXPR, p.file, ln, col); st.a = add_e(p.ctx, v)
- th = p.one_id(add_s(p.ctx, st))
- ex = mk_e(EK_IF, p.file, ln, col); ex.a = p.ctx.ifs.len
- p.ctx.ifs.push(IfData{bind="$v" has_bind=true cond th_s=th.s th_n=1 eb_s=eb.s eb_n=eb.n})
- add_e(p.ctx, ex)
-
 finish_bound_else(p *Parser, cond uint, binding bool=false) uint uses alloc mem io:
  colon = !p.in_inline_if && p.peek_kind(1)==TK_COLON && ((p.peek_kind(2)==TK_NL && p.peek_kind(3)==TK_INDENT)
   || (p.pos>0 && p.toks[p.pos-1].ends_on_line(p.cur()) && p.peek_kind(2)!=TK_NL && p.peek(2).line==p.peek(1).line))
  if binding || colon { p.pos++ } elif !_guard_else(p): return cond
+ marker=p.pos-1
  if binding || colon || p.at(TK_LBRACE):
   et = p.cur(); eb = parse_block(p)
   if eb.n == 0: err_code(p.ctx, "E018", p.file, et.line, et.col, "guard 'else' block cannot be empty")
-  return _wrap_opt_else(p, cond, eb)
+  return wrap_opt_else(p,cond,eb,marker)
  exit = _try_else_trap(p)
  if exit == NO:
   k = p.peek_kind(0)
   if k in TK_RETURN,TK_BREAK,TK_CONTINUE: exit = parse_stmt(p)
   else: exit = phead.failure(p)
- eb = p.one_id(exit); _wrap_opt_else(p, cond, eb)
+ eb=p.one_id(exit);wrap_opt_else(p,cond,eb,marker)
 
 pkg try_let_else(p *Parser,ln,col uint) (uint,uint): plet.parse(p,ln,col)
 
@@ -269,18 +261,19 @@ _parse_expr_stmt(p *Parser, ln, col uint, scoped bool=false) uint:
    p.pos++; bv = if aop == AO_SET: _assigned_value(p) else: parse_bound_value(p)
    return _mk_s(p, SK_ASSIGN, ln, col, lhs, aop, bv)
  if k == TK_ELSE && _guard_else(p):
+  marker=p.pos-1
   et = p.cur()
   if p.at(TK_LBRACE):
    bd = parse_block(p)
    if p.at_val_tail():
     if bd.n == 0: err_code(p.ctx, "E018", p.file, et.line, et.col, "guard 'else' block cannot be empty")
-    we = _wrap_opt_else(p, lhs, bd); return _mk_s(p, SK_EXPR, ln, col, we, 0, 0)
+    we=wrap_opt_else(p,lhs,bd,marker);return _mk_s(p,SK_EXPR,ln,col,we,0,0)
    if bd.n == 0: err_code(p.ctx, "E018", p.file, et.line, et.col, "guard 'else' block cannot be empty")
    return _guard_if(p, lhs, bd, ln, col, et.line, et.col)
   tr = _try_else_trap(p)
   if tr != NO:
    eb = p.one_id(tr)
-   if p.at_val_tail() { we = _wrap_opt_else(p, lhs, eb); return _mk_s(p, SK_EXPR, ln, col, we, 0, 0) }
+   if p.at_val_tail() {we=wrap_opt_else(p,lhs,eb,marker);return _mk_s(p,SK_EXPR,ln,col,we,0,0)}
    return _guard_if(p, lhs, eb, ln, col, et.line, et.col)
   st = mk_s(SK_GUARD, p.file, ln, col); st.a = lhs; st.c = NO
   if p.eat(TK_RETURN) { st.b = GK_RETURN; st.c = _opt_ret_val(p) }
@@ -290,7 +283,7 @@ _parse_expr_stmt(p *Parser, ln, col uint, scoped bool=false) uint:
   if p.at_val_tail():
    ex_s = mk_s(if st.b == GK_RETURN: SK_RETURN elif st.b == GK_BREAK: SK_BREAK elif st.b == GK_CONT: SK_CONT else: SK_FAIL, p.file, et.line, et.col)
    ex_s.a = st.c; ex_s.s = st.s; eb = p.one_id(add_s(p.ctx, ex_s))
-   we = _wrap_opt_else(p, lhs, eb); return _mk_s(p, SK_EXPR, ln, col, we, 0, 0)
+   we=wrap_opt_else(p,lhs,eb,marker);return _mk_s(p,SK_EXPR,ln,col,we,0,0)
   return add_s(p.ctx, st)
  diag_hints.check_stmt_trailing_habit(p)
  _mk_s(p, SK_EXPR, ln, col, lhs, 0, 0)
@@ -492,4 +485,3 @@ _parse_pbinds(p *Parser) Span:
   if p.pos==bef: p.bump()
  _=p.expect(TK_RPAREN,"`)`")
  p.commit_strs(m)
-pkg wrap_opt_else(p *Parser, cond uint, eb Span) uint uses alloc: _wrap_opt_else(p, cond, eb)

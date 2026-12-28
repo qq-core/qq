@@ -43,8 +43,8 @@ struct Vm:
  addr_taken, fn_layout_mode Vec<byte>
  clean Vec<Cleanup>
  frames Vec<Frame>
- trap_bt Frame[64]
- trap_bt_n uint
+ trap_bt Frame[64],trap_bt_n uint
+ coverage interp_cov.Session
  // The backing vector owns fixed storage. Only [stack_low, hp) is initialized on the host.
  stack_low uint
  stdout, stderr Buf

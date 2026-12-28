@@ -1,4 +1,4 @@
-/// Select test indices before emitting a driver, then run one child per index.
+/// Select test indices before emitting a driver, then run each selected case.
 
 pkg select(sm *tys.Sema,fl const *main.Flags,symbol uint,cases *Vec<uint>) bool:
  pending=symbol
@@ -15,17 +15,51 @@ pkg select(sm *tys.Sema,fl const *main.Flags,symbol uint,cases *Vec<uint>) bool:
  if run_main: cases.push(sm.main_fn)
  run_main
 
-pkg exec_idx(wasm,redirect bool,runner,bin,js_p,idx_s str) int:
+_exec_idx(wasm,redirect bool,runner,bin,js_p,idx_s str) int:
  if wasm {av str[3]=["node",js_p,idx_s];return interp_rt.exec_child(av,redirect)}
  if runner.len>0 {av str[3]=[runner,bin,idx_s];return interp_rt.exec_child(av,redirect)}
  av str[2]=[bin,idx_s];interp_rt.exec_child(av,redirect)
 
-pkg run_covered(report *cli_coverage_report.Report,plan *cli_cov.Plan,sp *pool.Pool,bin,index str,json bool) bool uses alloc mem io state:
+_run_covered(report *cli_coverage_report.Report,plan *cli_cov.Plan,sp *pool.Pool,bin,index str,json bool) bool uses alloc mem io state:
  path=cli_aux.tmp_path(sp,"cov",".bin")
  av str[3]=[bin,index,path]
- ok=interp_rt.exec_child(av,json)==0
- if !plan.collect(path): report.complete=false
- ok
+ status=interp_rt.exec_child(av,json)
+ if !plan.collect(path,status): report.complete=false
+ status==0
+
+// Only selected tests and startup calls keep global initializers live.
+// Skip the graph walk if every initializer already runs at startup.
+pkg live_globals(sm *tys.Sema) Vec<bool> uses alloc mem:
+ for i..sm.globals.len:
+  if sm.globals[i].val==ast.NO||reach.startup(sm,i): continue
+  use live=reach.compute(sm,ast.NO,true)
+  return live.glob_live.take()
+ vec.new<bool>()
+
+pkg struct Driver:
+ wasm bool
+ runner,bin,js_p,dbin str
+ live ?const []bool
+
+Driver._interpret(sm *tys.Sema,fl const *main.Flags,fid uint,detail *Buf,bitmap *cell.Cell<Vec<byte>>,
+ probes ?const *cell.Cell<interp_cov.Session> =none) ?bool:
+ interp.test_fn(sm,fid,fl.as_json,fl.release,fl.interleave,fl.strict_borrows,detail,bitmap,coverage=probes,live=live)
+
+// An unsupported primary test is skipped. A failed comparison still fails that case.
+pkg Driver.run(sm *tys.Sema,fl const *main.Flags,fid uint,index str,sp *pool.Pool,
+ bitmap *cell.Cell<Vec<byte>>,probes *cell.Cell<interp_cov.Session>,report *cli_coverage_report.Report,
+ plan *cli_cov.Plan,detail *Buf) ?bool:
+ primary=fl.target=="interp"
+ result ?bool=true
+ if primary:
+  result=_interpret(sm,fl,fid,detail,bitmap,if fl.coverage.enabled: probes else: none)
+  if fl.coverage.enabled&&!interp_cov.finish(probes,plan,result!=none): report.complete=false
+ elif fl.coverage.enabled: return _run_covered(report,plan,sp,bin,index,fl.as_json)
+ elif _exec_idx(wasm,fl.as_json,runner,bin,js_p,index)!=0: return false
+ if fl.diff&&(result ??true):
+  if dbin.len>0&&_exec_idx(false,fl.as_json,"",dbin,"",index)!=0: return false
+  if !primary: return _interpret(sm,fl,fid,detail,bitmap) ??true
+ result
 
 pkg cleanup(bin,js,other,trace,stage str) uses io alloc:
  for path in [bin,js,other,trace]: if path.len>0: _=remove_file(path)

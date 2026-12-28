@@ -1,59 +1,13 @@
 #!/usr/bin/env python3
-"""Check that native probes retain distinct checked source locations across test roots."""
+"""Compare native and interpreter probe locations across paths, test filters and specializations."""
 
 import argparse
 from pathlib import Path
 import tempfile
 
+from coverage_error_cases import check_errors, errors
 from coverage_lcov_cases import LAZY, check_lcov
 from test_cli_coverage import coverage_report, kind_counts, run
-
-ERRORS = """\
-read(n int) int!low|high|missing:
- n>=0 else low
- if n>10: fail high
- if n==0: fail missing
- n
-
-rethrow(n int) int!low|high|missing: read(n)?
-
-adjust(n int) int:
- rethrow(n) !low|high: -1 !missing: 0
-
-never() int!unused: fail unused
-
-test "low": assert(adjust(-1)==-1)
-test "high": assert(adjust(11)==-1)
-test "missing": assert(adjust(0)==0)
-"""
-
-CHAIN = """\
-struct Item: i int, j int
-open(i int) Item!bad:
- i!=0 else bad
- Item{i,1}
-Item.more() int!bad:
- i!=1 else bad
- i
-work(i int) int!bad: open(i)?.more()?
-same(x,y Item) bool: x==y
-test "first": assert((work(0) !bad: 100)==100)
-test "second": assert((work(1) !bad: 101)==101)
-test "success": assert(work(2)?==2 && same(Item{1,2}, Item{1,2}))
-"""
-
-LAMBDA = """\
-choose(i int) int!bad:
- i!=1 else bad
- i
-work(i int) int:
- op Fn() int = || choose(i) !bad: 10
- op()
-test "good":
- call Fn() int = || work(2)
- assert(call()==2)
-test "bad": assert(work(1)==10)
-"""
 
 CONTROL = """\
 classify(n int) int:
@@ -72,11 +26,17 @@ single(n int) int:
  if n<0: return -1
  a
 
+guard(n ?bool):
+ if n ?? return: return
+
 test "zero":
+ guard(none)
+ guard(true)
  assert(classify(0)==3)
  assert(choose(0)==1)
  assert(single(0)==0)
 test "rest":
+ guard(false)
  assert(classify(1)==4)
  assert(classify(2)==5)
  assert(classify(3)==6)
@@ -151,19 +111,6 @@ test "rest":
  assert(each("")==0)
 """
 
-WILDCARD = """\
-read(n int) int!low|high|missing:
- n>=0 else low
- if n>10: fail high
- if n==0: fail missing
- n
-safe(n int) int:
- read(n) !low: -1 !_:
-  99
-test "first": assert(safe(-1)==-1)
-test "rest": assert(safe(11)==99)
-"""
-
 OWNED = """\
 owned(flag bool) int uses alloc:
  f OwnedFn() int=move || { if flag: 1 else: 2 }
@@ -207,47 +154,6 @@ test "str":
 """
 
 
-def errors(coverage):
-    return [(s['function'], s['line'], s['column'], s['error'], s['outcome'])
-            for s in coverage['uncovered'] if s['kind'] == 'error']
-
-
-def check_errors(check):
-    low = check(ERRORS, '-k', 'low')
-    assert kind_counts(low, 'function') == (3, 4) and kind_counts(low, 'error') == (3, 10), low
-    assert errors(low) == [
-        ('read', 3, 16, 'high', 'fail'),
-        ('read', 4, 16, 'missing', 'fail'),
-        ('rethrow', 7, 45, 'high', 'propagate'),
-        ('rethrow', 7, 45, 'missing', 'propagate'),
-        ('adjust', 10, 18, 'high', 'catch'),
-        ('adjust', 10, 28, 'missing', 'catch'),
-        ('never', 12, 26, 'unused', 'fail'),
-    ], low
-    full = check(ERRORS, '--release', selected=3)
-    assert kind_counts(full, 'function') == (3, 4) and kind_counts(full, 'error') == (9, 10), full
-    assert errors(full) == [('never', 12, 26, 'unused', 'fail')], full
-
-    # Both remaining tags share the wildcard token, even across a line break.
-    wild = check(WILDCARD, '-k', 'first')
-    assert [e for e in errors(wild) if e[0] == 'safe'] == [
-        ('safe', 7, 20, 'high', 'catch'), ('safe', 7, 20, 'missing', 'catch'),
-    ], wild
-
-    for case, col in (('first', 37), ('second', 29)):
-        chain = check(CHAIN, '-k', case)
-        assert kind_counts(chain, 'error') == (2, 4), chain
-        assert [e for e in errors(chain) if e[4] == 'propagate'] == [('work', 8, col, 'bad', 'propagate')], chain
-    full = check(CHAIN, selected=3)
-    # Aggregate equality appends a compiler helper after inventory collection.
-    assert kind_counts(full, 'function') == (4, 4) and not errors(full), full
-
-    good = check(LAMBDA, '-k', 'good')
-    assert kind_counts(good, 'function') == (3, 3), good
-    assert any(name.startswith('<lambda@') and (line, tag, action) == (5, 'bad', 'catch')
-               for name, line, _, tag, action in errors(good)), good
-
-
 def check_types(check, root):
     common = """\
 id<T>(v T) T: v
@@ -271,6 +177,21 @@ Shelf<T>.get() T: value
     same = check(imports + 'test "one": ' + body, 'other.qq', '-k', 'one')
     assert kind_counts(same, 'function') == (1, 3) and kind_counts(same, 'instantiation') == (1, 1), same
 
+    # The effect can belong to the outer callable or to its result.
+    body = 'width<T>(flag bool) uint: if flag: sizeof(T) else: 0\n'
+    outer = 'test "outer": assert(common.width<Fn() (Fn() uint) uses io>(true)>0)\n'
+    inner = 'test "inner": assert(common.width<Fn() (Fn() uint uses io)>(false)==0)\n'
+    (root / 'common.qq').write_text(body, encoding='utf-8')
+    other.write_text('import common\n' + inner, encoding='utf-8')
+    info = root / 'effects.info'
+    nested = check('import common\n' + outer, 'other.qq', '--lcov', info, selected=2)
+    assert kind_counts(nested, 'instantiation') == (2, 2) and kind_counts(nested, 'branch') == (2, 4), nested
+    assert {s['function'] for s in nested['uncovered']} == {
+        'width<Fn() (Fn() uint) uses io>', 'width<Fn() Fn() uint uses io>',
+    }, nested
+    records = info.read_text(encoding='utf-8').splitlines()
+    assert 'BRF:4' in records and 'BRH:2' in records, records
+
 
 def misses(data, kind):
     return [(s['function'], s['line'], s['column'], s.get('outcome')) for s in data['uncovered'] if s['kind'] == kind]
@@ -279,21 +200,23 @@ def misses(data, kind):
 def check_control(check, root):
     info = root / 'control.info'
     partial = check(CONTROL, '-k', 'zero', '--lcov', info)
-    assert kind_counts(partial, 'statement') == (9, 16), partial
-    assert kind_counts(partial, 'branch') == (4, 10), partial
+    assert kind_counts(partial, 'statement') == (12, 19), partial
+    assert kind_counts(partial, 'branch') == (7, 14), partial
     assert kind_counts(partial, 'match_arm') == (1, 3), partial
     assert misses(partial, 'match_arm') == [('classify', 4, 3, None), ('classify', 5, 3, None)], partial
     assert ('classify', 3, 29, None) in misses(partial, 'statement'), partial
     assert ('single', 13, 11, 'true') in misses(partial, 'branch'), partial
+    # Missing skips the outer condition. Only a present false value takes this edge.
+    assert ('guard', 18, 5, 'false') in misses(partial, 'branch'), partial
     records = info.read_text(encoding='utf-8').splitlines()
     # One multi-pattern arm counts once. Untested decisions differ from missed alternatives.
-    assert 'BRF:13' in records and 'BRH:5' in records and 'DA:4,0' in records, records
+    assert 'BRF:17' in records and 'BRH:8' in records and 'DA:4,0' in records, records
     edges = [row[5:].split(',') for row in records if row.startswith('BRDA:')]
     arms = [e for e in edges if e[0] == '2']
     assert len({e[1] for e in arms}) == 1 and [e[3] for e in arms] == ['1', '0', '0'], records
     assert [e[3] for e in edges if e[0] == '9'] == ['-', '-'], records
     full = check(CONTROL, '--min-coverage', '100', selected=2)
-    assert not full['uncovered'] and full['total'] == 32, full
+    assert not full['uncovered'] and full['total'] == 40, full
 
 
 def check_branches(check):
@@ -338,6 +261,103 @@ def check_lowering(check):
     assert kind_counts(expanded, 'match_arm') == (0, 0), expanded
 
 
+def check_initializers(check, root):
+    # Startup calls run for every selection. Pure expressions only reach the
+    # driver when a selected test uses the result.
+    src = """\
+read(x int) int!bad:
+ x>=0 else bad
+ x
+mut START int = read(1) !bad: -1
+mut DEFAULT int = read(-2) !bad: 3
+mut VALUE int = match 1:
+ 0 => 12
+ _ => 2
+mut CAP int = if true:
+ x int=5
+ f=|| x+1
+ f()
+else: 8
+mut LEFT bool = true && false
+mut RIGHT bool = true || false
+test "left": assert(!LEFT)
+test "right": assert(RIGHT)
+test "startup": assert(START==1&&DEFAULT==3&&VALUE==2&&CAP==6)
+"""
+    info = root / 'init.info'
+    full = check(src, '--lcov', info, selected=3)
+    assert kind_counts(full, 'function') == (2, 2) and kind_counts(full, 'statement') == (14, 17), full
+    assert kind_counts(full, 'branch') == (5, 8) and kind_counts(full, 'error') == (2, 3), full
+    assert errors(full) == [('<init START>', 4, 26, 'bad', 'catch')], full
+    assert misses(full, 'match_arm') == [('<init VALUE>', 7, 2, None)], full
+    records = info.read_text(encoding='utf-8').splitlines()
+    assert 'FNF:2' in records and 'DA:7,0' in records and 'BRF:10' in records, records
+    # A skipped handler or right operand does not make the initializer line dead.
+    assert all(f'DA:{n},1' in records for n in (4, 5, 6, 14, 15)), records
+    left = check(src, '-k', 'left', '--lcov', info)
+    assert 'DA:15,0' in info.read_text(encoding='utf-8').splitlines(), left
+    assert kind_counts(left, 'branch') == (4, 8) and left['total'] == full['total'], left
+    startup = check(src, '--release', '-k', 'startup')
+    assert kind_counts(startup, 'branch') == (3, 8) and startup['total'] == full['total'], startup
+
+    # The unselected test is the only reader. Evaluating its fallback would trap.
+    unused = check("""\
+mut VALUE byte = ""?[2] ?? "a"["b".len]
+read() uint: 7
+test "skip": assert(read()==7)
+test "use": _=VALUE
+""", '-k', 'skip')
+    assert kind_counts(unused, 'branch') == (0, 2) and kind_counts(unused, 'function') == (1, 1), unused
+
+    # Imported defaults and the operand of sizeof are absent from executable source.
+    (root / 'defaults.qq').write_text('flag(enabled bool=true||false) bool: enabled\n', encoding='utf-8')
+    explicit = check("""\
+import defaults
+mut A bool=defaults.flag()
+mut N uint=sizeof(if true: 1 else: 2)
+pick(x bool) bool: defaults.flag()&&defaults.flag(x||false)
+test "first": assert(A&&N==8&&pick(true))
+""")
+    assert kind_counts(explicit, 'statement') == (4, 4) and len(explicit['uncovered']) == 2, explicit
+    assert misses(explicit, 'branch') == [('pick', 4, 37, 'skip'), ('pick', 4, 54, 'rhs')], explicit
+
+
+def check_contracts(args, root):
+    # Both predicates are provable. Release drops the invariant, and only the
+    # native unchecked build also drops the precondition and postcondition.
+    src = root / 'contracts.qq'
+    src.write_text("""\
+width(a,b const []uint) uint req 1<=a.len<=8 ens ret<=a.len&&ret<=b.len:
+ n=if a.len<b.len: a.len else: b.len
+ for i..n inv i<=a.len&&i<=b.len: assert(i<n)
+ n
+
+test "proved checks":
+ a uint[3]
+ b uint[2]
+ assert(width(a,b)==2)
+""", encoding='utf-8')
+
+    def measure(target, *flags):
+        result = run(args.qq, root, args.std, '--coverage', '-t', target, *flags, source=src.name)
+        return coverage_report(result, selected=1, target=target)
+
+    for target in ('native', 'interp'):
+        debug = measure(target)
+        assert kind_counts(debug, 'branch') == (6, 10), debug
+        checked = measure(target, '--release')
+        assert kind_counts(checked, 'branch') == (5, 8), checked
+        assert misses(checked, 'branch') == [
+            ('width', 1, 44, 'skip'), ('width', 1, 62, 'skip'), ('width', 2, 7, 'true'),
+        ], checked
+        unchecked = measure(target, '--release', '--unchecked')
+        if target == 'interp':
+            assert unchecked == checked, unchecked
+        else:
+            assert kind_counts(unchecked, 'branch') == (3, 4), unchecked
+            assert misses(unchecked, 'branch') == [('width', 2, 7, 'true')], unchecked
+
+
 def check_generic(check, root):
     info = root / 'generic.info'
     one = check(GENERIC, '-k', 'str', '--lcov', info)
@@ -361,8 +381,19 @@ def main():
 
         def check(text, *flags, selected=1):
             source.write_text(text, encoding='utf-8')
-            result = run(args.qq, root, args.std, '--coverage', *flags, source=source.name)
-            return coverage_report(result, selected=selected)
+            def test(*target):
+                return run(args.qq, root, args.std, '--coverage', *target, *flags, source=source.name)
+
+            native = coverage_report(test(), selected=selected)
+            info = Path(flags[flags.index('--lcov') + 1]) if '--lcov' in flags else None
+            if info:
+                text = info.read_bytes()
+                info.unlink()
+            interp = coverage_report(test('-t', 'interp'), selected=selected, target='interp')
+            assert interp == {**native, 'target': 'interp'}, (native, interp)
+            if info:
+                assert info.read_bytes() == text, (text, info.read_bytes())
+            return native
 
         check_errors(check)
         check_types(check, root)
@@ -371,6 +402,8 @@ def main():
         check_lowering(check)
         check_lcov(check, root)
         check_generic(check, root)
+        check_initializers(check, root)
+        check_contracts(args, root)
     print('native coverage locations passed')
 
 

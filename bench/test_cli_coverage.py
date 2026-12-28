@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check native test coverage, filtering, workspace source identity and report publication."""
+"""Check test coverage, filtering, workspace source identity and report publication."""
 
 import argparse
 import json
@@ -36,6 +36,10 @@ test "ordinary failure":
 test "early exit":
  assert(first()==7)
  os.exit(0)
+
+test "aborted":
+ assert(first()==7)
+ trap()
 """
 
 ERRORS = """\
@@ -78,9 +82,9 @@ def case_report(result, *, code, total, failed, cases=None):
     return report
 
 
-def coverage_report(result, *, code=0, selected, failed=0, complete=True, cases=None):
+def coverage_report(result, *, code=0, selected, failed=0, complete=True, cases=None, target='native'):
     coverage = case_report(result, code=code, total=selected, failed=failed, cases=cases)['coverage']
-    assert coverage['target'] == 'native' and coverage['complete'] is complete, coverage
+    assert coverage['target'] == target and coverage['complete'] is complete, coverage
     assert coverage['selected_tests'] == selected, coverage
     return coverage
 
@@ -160,15 +164,17 @@ def check_failures(invoke, root):
     )
     assert (failed['hit'], failed['total'], failed['minimum_met']) == (2, 6, True), failed
     old = artifact.read_bytes()
-    result = invoke('--coverage', '-k', 'early exit', '--min-coverage=0', f'--lcov={LCOV}')
-    assert result.returncode == 1, result
-    report = json.loads(result.stdout)
-    assert report['total'] == 1 and report['passed'] + report['failed'] == 1, result
-    assert [case['name'] for case in report['cases']] == ['early exit'], result
-    incomplete = report['coverage']
-    assert incomplete['complete'] is False and incomplete['selected_tests'] == 1, incomplete
-    assert incomplete['minimum'] == 0 and incomplete['minimum_met'] is None, incomplete
-    assert artifact.read_bytes() == old
+    for target in ('native', 'interp'):
+        for name in ('early exit', 'aborted'):
+            result = invoke('--coverage', '-t', target, '-k', name, '--min-coverage=0', f'--lcov={LCOV}')
+            assert result.returncode == 1, result
+            report = json.loads(result.stdout)
+            assert report['total'] == 1 and report['passed'] + report['failed'] == 1, result
+            assert [case['name'] for case in report['cases']] == [name], result
+            incomplete = report['coverage']
+            assert incomplete['complete'] is False and incomplete['selected_tests'] == 1, incomplete
+            assert incomplete['minimum'] == 0 and incomplete['minimum_met'] is None, incomplete
+            assert incomplete['hit'] == 0 and not incomplete['lcov_written'] and artifact.read_bytes() == old, incomplete
     (root / ENTRIES_SOURCE).write_text(ENTRIES, encoding='utf-8')
 
     (root / 'cannot-replace').mkdir()
@@ -213,7 +219,7 @@ def check_flags(invoke, root):
         ('--coverage', '--min-coverage=0', '--min-coverage=50'),
         ('--coverage', '--lcov='), ('--coverage', '--lcov', LCOV, '--lcov=elsewhere'),
         ('--coverage', '--interleave'), ('--coverage', '--strict-borrows'),
-        ('--coverage', '-t', 'interp'), ('--coverage', '--freestanding'),
+        ('--coverage', '-t', 'x86_64-linux'), ('--coverage', '-t', 'wasm32'), ('--coverage', '--freestanding'),
         ('--coverage', '--doc'), ('--coverage', '--diff'), ('--coverage', '--trace'),
     ):
         result = invoke(*flags)
@@ -228,6 +234,106 @@ def check_flags(invoke, root):
     trailing = case_report(invoke('-t', 'native', '--', '--coverage'), code=0, total=2, failed=0, cases=PASS_CASES)
     assert 'coverage' not in trailing, trailing
     assert artifact.read_bytes() == old and not (root / 'ignore.info').exists()
+
+
+def check_skips(invoke, root):
+    # An unsupported call invalidates the whole case, including its earlier hits.
+    source = 'unsupported.qq'
+    (root / source).write_text("""\
+extern unsupported_host_call(x i32) i32 uses mem
+twice(v uint) uint: v*2
+partial() i32 uses mem: trust {unsupported_host_call(-3)}
+test "works": assert(twice(2)==4)
+test "skip": assert(partial()==3)
+""", encoding='utf-8')
+    flags = ('--coverage', '-t', 'interp', '--min-coverage=0', '--lcov', LCOV)
+    artifact = root / LCOV
+    artifact.write_bytes(b'unchanged')
+    result = invoke(*flags, source=source)
+    assert result.returncode == 1, result
+    report = json.loads(result.stdout)
+    assert (report['passed'], report['skipped'], report['failed']) == (1, 1, 0), report
+    coverage = report['coverage']
+    assert coverage['target'] == 'interp' and not coverage['complete'] and coverage['selected_tests'] == 2, report
+    assert coverage['minimum_met'] is None and not coverage['lcov_written'], report
+    assert (coverage['hit'], coverage['total']) == (2, 5) and artifact.read_bytes() == b'unchanged', report
+    assert {site['function'] for site in coverage['uncovered']} == {'partial'}, report
+    selected = coverage_report(invoke(*flags, '-k', 'works', source=source), selected=1, target='interp')
+    assert selected['minimum_met'] and selected['lcov_written'] and b'FNDA:0,partial' in artifact.read_bytes()
+
+
+def check_type_roots(compiler, root, sdk):
+    # Two checked modules can have the same short name in different loads.
+    root.mkdir()
+    (root / 'qq.toml').write_text('name="types"\nentry="src/common.qq"\n')
+    files = []
+    for name in ('one', 'two'):
+        path = Path('src', name, 'case.qq')
+        (root / path.parent).mkdir(parents=True)
+        (root / path).write_text(f"""\
+import common
+struct Token: value int
+test "{name}": assert(common.id(Token{{7}}).value==7)
+""")
+        files.append(path.as_posix())
+    (root / 'src/common.qq').write_text('id<T>(v T) T: v\n')
+    for target in ('native', 'interp'):
+        for first, second in (files, files[::-1]):
+            result = run(compiler, root, sdk, second, '--coverage', '-t', target, '-k', 'one',
+                         '--min-coverage=100', source=first)
+            data = coverage_report(result, code=1, selected=1, target=target)
+            assert kind_counts(data, 'function') == (1, 1) and kind_counts(data, 'instantiation') == (1, 2), data
+            assert not data['minimum_met'] and {s['function'] for s in data['uncovered']} == {'id<src/two/case.Token>'}, data
+
+    # These distinct closure types get the same expression index in separate loads.
+    (root / 'src/common.qq').write_text('apply<F>(f F) uint: if f(4)==5: 1 else: 2\n')
+    for i, path in enumerate(files, 1):
+        (root / path).write_text(f"""\
+import common
+test "{i}": assert(common.apply(move |x: uint| {{ x+{i} }})=={i})
+""")
+    for target in ('native', 'interp'):
+        result = run(compiler, root, sdk, files[1], '--coverage', '-t', target, '--min-coverage=100',
+                     '--lcov', LCOV, source=files[0])
+        data = coverage_report(result, code=1, selected=2, target=target)
+        assert kind_counts(data, 'instantiation') == (2, 2) and kind_counts(data, 'branch') == (2, 4), data
+        assert {(s['function'], s['outcome']) for s in data['uncovered'] if s['kind'] == 'branch'} == {
+            ('apply<src/one/case.<lambda@2:31>>', 'false'), ('apply<src/two/case.<lambda@2:31>>', 'true'),
+        }, data
+        records = (root / LCOV).read_text().splitlines()
+        assert 'BRF:4' in records and 'BRH:2' in records, records
+
+
+def check_sdk_root(compiler, root):
+    # The SDK root has a template that only the application instantiates.
+    sdk = root / 'std'
+    sdk.mkdir()
+    (sdk / 'helper.qq').write_text('number() int: 1\n')
+    (sdk / 'values.qq').write_text("""\
+import std/helper
+mut FLAG bool = true && false
+read<T>(v T) T: v
+unused<T>(v T) T: v
+test "library": assert(!FLAG&&helper.number()==1)
+""")
+    (root / 'client.qq').write_text("""\
+import std/values
+call() int: values.read<int>(7)
+test "application": assert(call()==7)
+""")
+    for target in ('native', 'interp'):
+        def measure(*files):
+            result = run(compiler, root, sdk, '--coverage', '-t', target, *files[1:], source=files[0])
+            return coverage_report(result, selected=len(files), target=target)
+
+        app = measure('client.qq')
+        assert (app['hit'], app['total']) == (2, 2), app
+        library = measure('std/values.qq')
+        assert kind_counts(library, 'function') == (0, 2) and kind_counts(library, 'branch') == (1, 2), library
+        both = measure('client.qq', './std/values.qq')
+        assert both == measure('std/values.qq', 'client.qq'), both
+        assert kind_counts(both, 'function') == (2, 3) and kind_counts(both, 'instantiation') == (1, 1), both
+        assert points(both, 'values.qq') == {('function', 'unused', 4, ''), ('branch', '<init FLAG>', 2, '')}, both
 
 
 def check_workspace(compiler, root, sdk):
@@ -258,6 +364,21 @@ def check_workspace(compiler, root, sdk):
         assert 'FNF:3' in records and f'FNH:{selected}' in records, records
 
 
+def check_sdk_body(args, root):
+    # A host CRC shortcut can skip the measured source body on hardware with PCLMUL.
+    case = root / 'checksum.qq'
+    case.write_text('import std/bytes\ntest "long input": assert(bytes.crc32("abcdefghijklmnopqrst")!=0)\n', encoding='utf-8')
+    flags = ('--coverage', args.std / 'bytes.qq', '-k', 'long input')
+
+    def measure(target):
+        result = run(args.qq, root, args.std, *flags, '-t', target, source=case.name)
+        return coverage_report(result, selected=1, target=target)
+
+    native = measure('native')
+    assert kind_counts(native, 'function')[0] >= 2, native
+    assert measure('interp') == {**native, 'target': 'interp'}, native
+
+
 def check_outputs(args, root):
     root.mkdir()
     child = root / 'child'
@@ -267,11 +388,11 @@ def check_outputs(args, root):
     module.write_text('pub answer() int: 42\n', encoding='utf-8')
     # The root has no measured sites. The imported file is also an input,
     # including when the output path reaches it under a different spelling.
-    for item in (entry, module):
+    for target, item in (('native', entry), ('interp', module)):
         original = item.read_bytes()
         output = child / '..' / item.name
-        result = run(args.qq, root, args.std, '--coverage', '--lcov', output, source=entry.name)
-        coverage = coverage_report(result, code=1, selected=1)
+        result = run(args.qq, root, args.std, '--coverage', '-t', target, '--lcov', output, source=entry.name)
+        coverage = coverage_report(result, code=1, selected=1, target=target)
         assert coverage['lcov_written'] is False and 'input file' in result.stderr, result
         assert item.read_bytes() == original, item
 
@@ -289,11 +410,15 @@ def main():
         def invoke(*flags, **kwargs):
             return run(args.qq, root, args.std, *flags, **kwargs)
 
+        check_sdk_body(args, root)
+        check_outputs(args, root / 'outputs')
         check_entries(invoke, root)
         check_failures(invoke, root)
         check_errors(invoke)
         check_flags(invoke, root)
-        check_outputs(args, root / 'outputs')
+        check_skips(invoke, root)
+        check_type_roots(args.qq, root / 'types', args.std)
+        check_sdk_root(args.qq, root)
         check_workspace(args.qq, root / "ws", args.std)
         print('selfhost test coverage passed')
 

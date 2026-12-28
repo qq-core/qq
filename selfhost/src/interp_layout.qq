@@ -127,12 +127,16 @@ build_fn_lay(vm *Vm, fid uint) uses alloc mem:
  tco_ok = !esc && !f.fallible && f.ens_n == 0 && f.ret_lid == NO && !drop_plan.fn_has_drops(sm, fid) && (f.recv == NO || !safety_flags.is_uninit_struct(sm, f.recv))
  vm.fn_layout_mode[fid] = if tco_ok && interp_word.matches(sm, fid): interp_word.WORD_LE elif tco_ok: 1 else: 0
 
-init_globals(vm *Vm) uses alloc mem io sync net:
+init_globals(vm *Vm,live ?const []bool) uses alloc mem io sync net:
  sm = vm.sm; has = false; esc = false; lt = vec.new<uint>(); rv = vec.new<uint>()
  for gi..sm.globals.len:
-  gl = sm.globals[gi]
-  if gl.val != NO { has = true; _loc_e(sm, &lt, &rv, &esc, gl.val) }
-  else: interp_mem.poison_uninit_ty(vm, GLOB_BASE + vm.glob_off[gi], gl.ty)
+  gl=sm.globals[gi]
+  if gl.val==NO:
+   interp_mem.poison_uninit_ty(vm,GLOB_BASE+vm.glob_off[gi],gl.ty)
+   continue
+  if selected=live: if !selected[gi]: continue
+  has=true
+  _loc_e(sm,&lt,&rv,&esc,gl.val)
  if !has: return
  ls = vm.lay_offs.len
  fsz = _pack(vm, lt[..], [], false, tys.T_VOID)
@@ -141,7 +145,9 @@ init_globals(vm *Vm) uses alloc mem io sync net:
  if vm.flow == FL_NONE && fsz > 0: mem_zero(vm, vm.fp, fsz)
  for gi..sm.globals.len:
   if vm.flow != FL_NONE: break
+  if selected=live: if !selected[gi]: continue
   gl = sm.globals[gi]; if gl.val == NO: continue
+  if vm.coverage.hits.len!=0: vm.coverage.initializer(gi)
   msp = vm.sp; eval_into(vm, gl.val, gl.ty, GLOB_BASE + vm.glob_off[gi]); vm.sp = msp
  if vm.flow == FL_FAIL { vm.flow = FL_TRAP; vm.code = TRAP_UNHANDLED }
  vm.sp = osp

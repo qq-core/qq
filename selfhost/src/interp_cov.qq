@@ -1,0 +1,75 @@
+/// A test root hands its numeric site IDs to the interpreter once. The VM
+/// never references source text or borrows the report while running tests.
+import std/cell
+
+pkg struct Session:
+ functions,initializers,failures,statements,branches,loops,arms,tags Vec<uint>
+ errors Vec<cli_cov.Errors>
+ hits Vec<byte>
+ complete bool
+
+pkg prepare(plan *cli_cov.Plan) Session uses alloc mem:
+ tags=vec.zeros<uint>(plan.sites.len)
+ for i,site in plan.sites: if site.error.len>0: tags[i]=pool.fnv1a_32(site.error)
+ Session{
+  functions=plan.functions.take() initializers=plan.initializers.take()
+  failures=plan.failures.take() statements=plan.statements.take()
+  branches=plan.branches.take() loops=plan.loops.take() arms=plan.arms.take()
+  errors=plan.errors.take() =tags hits=vec.zeros<byte>(plan.sites.len)
+ }
+
+pkg Session.take(finished bool) Session:
+ Session{complete=finished
+  functions=functions.take() initializers=initializers.take()
+  failures=failures.take() statements=statements.take()
+  branches=branches.take() loops=loops.take() arms=arms.take()
+  errors=errors.take() tags=tags.take() hits=hits.take()
+ }
+
+pkg Session.close() uses alloc:
+ functions.close()
+ initializers.close()
+ failures.close()
+ statements.close()
+ branches.close()
+ loops.close()
+ arms.close()
+ errors.close()
+ tags.close()
+ hits.close()
+
+// Only a normal return or a reported test failure completes the case.
+pkg finish(slot *cell.Cell<Session>,plan *cli_cov.Plan,accepted bool) bool uses alloc:
+ data=slot.replace(Session{})
+ valid=accepted&&data.complete
+ for id..data.hits.len:
+  if data.hits[id]==0: continue
+  if valid: plan.sites[id].hit=true
+  data.hits[id]=0
+ slot.set(data.take(false))
+ valid
+
+// Some generated helpers have no corresponding checked source ID.
+_mark(hits *Vec<byte>,ids const *Vec<uint>,index uint,taken bool=true):
+ if index>=ids.len: return
+ id=ids[index]
+ if id==ast.NO: return
+ if !taken: id++
+ if id<hits.len: hits[id]=1
+
+pkg Session.enter(fid uint): _mark(&hits,&functions,fid)
+pkg Session.initializer(gi uint): _mark(&hits,&initializers,gi)
+pkg Session.stmt(sid uint): _mark(&hits,&statements,sid)
+pkg Session.failure(sid uint): _mark(&hits,&failures,sid)
+pkg Session.arm(index uint): _mark(&hits,&arms,index)
+pkg Session.branch(eid uint,taken bool): _mark(&hits,&branches,eid,taken)
+pkg Session.loop(sid uint,taken bool): _mark(&hits,&loops,sid,taken)
+
+pkg Session.error(eid,tag uint):
+ if eid>=errors.len: return
+ group=errors[eid]
+ for j..group.count:
+  id=group.start+j
+  if id<hits.len&&tags[id]==tag:
+   hits[id]=1
+   return

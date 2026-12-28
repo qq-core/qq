@@ -376,7 +376,7 @@ _parse_idx(p *Parser, base uint, is_chk bool, ln, col uint) uint:
  p.ctx.exprs.len = id + 1; id
 
 _parse_icatch(p *Parser, inn uint, ln uint, col uint) (uint, bool):
- am = p.sc.carms.len; indented = false
+ am=p.sc.carms.len;indented=false;end=phead.marker_end(p.toks[p.pos].start)
  // Nested delimiters allow !tag: again. A bare !Flag{...} can start the next argument.
  while true:
   p.bump(); arm=phead.catch_arm(p) else break; outer=p.in_inline_arm
@@ -386,7 +386,7 @@ _parse_icatch(p *Parser, inn uint, ln uint, col uint) (uint, bool):
   arm.b_s=bd.s; arm.b_n=bd.n; p.sc.carms.push(arm)
   if !p.at(TK_BANG) || !phead.at_catch_tags(p,1): break
  ap = commit<CatchArm>(&p.ctx.carms, &p.sc.carms, am)
- (add_e(p.ctx, Expr{kind=EK_CATCH file=p.file line=ln =col a=inn b=ap.s c=ap.n flag=true}), indented && p.at(TK_LPAREN) && p.pos > 0 && p.toks[p.pos - 1].kind == TK_DEDENT)
+ (add_e(p.ctx,Expr{kind=EK_CATCH file=p.file line=ln =col a=inn b=ap.s c=ap.n flag=true =end}),indented&&p.at(TK_LPAREN)&&p.pos>0&&p.toks[p.pos-1].kind==TK_DEDENT)
 
 _parse_primary_slow(p *Parser, k, ln, col uint) uint:
  match k:

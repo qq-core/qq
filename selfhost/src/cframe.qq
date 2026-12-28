@@ -119,6 +119,7 @@ pkg emit_init(g *CGen,r *reach.Reach,name str) uses alloc mem:
   gl = g.sm.globals[i]
   if gl.val != NO:
    if g.has_lines(): cgen_trap.initializer(g,gl.val)
+   if plan=g.coverage: cov_emit.probe(g,plan.initializers[..],i)
    m = g.eb.len; cval.emit_coerce(g, gl.val, gl.ty); w(g, "qqg_"); wu(g, i); wb(g, '='); eb_flush(g, m); w(g, ";\n")
    if g.debug&&g.need_trap { cgen_trap.leave(g); w(g,"}\n") }
  splice(g, btop)
