@@ -45,7 +45,7 @@ pkg is_arena_ty(sm *Sema,ty uint) bool:
  if st.name=="Pool": return st.module<sm.ctx.mods.len&&sm.ctx.mods[st.module].name=="pool"
  st.name=="Arena"&&safety_util.std_short_name(sm.ctx,st.module)=="mem"
 
-pkg storage_pointer(sm *Sema,name str,base,rk,idx uint) bool:
+pkg storage_pointer(sm const *Sema,name str,base,rk,idx uint) bool:
  if name!="ptr": return false
  rk==RK_SLICE_PTR||(rk==RK_FIELD&&idx==0&&base<sm.einfo.len&&sm.vec_buf_elem(sm.einfo[base].ty)!=NO)
 /// Build a canonical place key directly from an AST expression (matching `place_key` encoding).
