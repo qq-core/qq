@@ -416,3 +416,8 @@ push_jcase(jb *Buf, cnt *uint, sm const *Sema, fpath, tname str, ok, skipped boo
  jb.push(if ok && !skipped: ",\"ok\":true}" else: ",\"ok\":false}")
 
 trace_target_ok(t str) bool: t in "native","wasm32","wasm","web","wasm-web"
+
+pkg test_target(target str,explicit,as_json bool) str uses io:
+ if target=="native"||(explicit&&target!="interp"): return target
+ if explicit||!as_json: io.eprintln("qq test: selecting -t native for trace comparisons")
+ "native"

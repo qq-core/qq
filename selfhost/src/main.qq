@@ -359,7 +359,7 @@ _cmd_test(st,n uint,cmd str) int:
   io.eprintln("qq test: --verify-output requires a direct native -t target without --doc or --trace")
   return 2
  if fl.doc_tests && !cli_doc_test.valid_flags(&fl): return 2
- if fl.trace && (!fl.has_tgt || fl.target == "interp"): fl.target = "native"
+ if fl.trace: fl.target=diff_trace.test_target(fl.target,fl.has_tgt,fl.as_json)
  if !_is_run_tgt(fl.target) { io.eprint("qq test: unsupported target "); io.eprintln(fl.target); return 2 }
  if fl.trace && !diff_trace.trace_target_ok(fl.target) { io.eprint("qq test --trace: unsupported target "); io.eprintln(fl.target); return 2 }
  ws=test_roots.Workspace{}; matched=false

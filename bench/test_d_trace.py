@@ -46,11 +46,16 @@ def check_trace_roots(qq, project):
     (src / "no_tests.qq").write_text("import app\nvalue() uint: 7\n")
     (src / "other.qq").write_text('test "selected": assert(true)\n')
     exe = str(ROOT / qq) if os.path.dirname(qq) else qq
-    out, _ = run([exe, "test", "--trace", "--json"], cwd=project)
-    report = json.loads(out)
-    cases = [(Path(row["file"]).name, row["name"]) for row in report.get("cases", [])]
-    if report["passed"] != 2 or cases != [("app.qq", "main"), ("other.qq", "selected")]:
-        raise RuntimeError(f"unexpected project trace selection {report}")
+    note = "qq test: selecting -t native for trace comparisons\n"
+    for selector in ([], ["-t", "interp"], ["-t", "native"]):
+        out, err = run([exe, "test", "--trace", "--json", *selector], cwd=project)
+        expected = note if selector == ["-t", "interp"] else ""
+        if err != expected:
+            raise RuntimeError(f"unexpected trace diagnostic for {selector!r} {err!r}")
+        report = json.loads(out)
+        cases = [(Path(row["file"]).name, row["name"]) for row in report.get("cases", [])]
+        if report["passed"] != 2 or cases != [("app.qq", "main"), ("other.qq", "selected")]:
+            raise RuntimeError(f"unexpected project trace selection {report}")
     out, _ = run([exe, "d", "--trace", "src/no_tests.qq"], cwd=project)
     if out.strip() != "ok 0":
         raise RuntimeError(f"testless root traced an imported main {out!r}")
@@ -146,7 +151,7 @@ def main():
     if not count:
         raise RuntimeError(f"no tests in {features}")
     with tempfile.TemporaryDirectory(prefix="qq_d_trace_") as d, ThreadPoolExecutor(args.jobs) as pool:
-        td = Path(d)
+        td = Path(d).resolve()
         check_trace_roots(args.qq, td / "project")
         prog = td / "standalone.qq"
         prog.write_text(
