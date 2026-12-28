@@ -109,7 +109,7 @@ def check_imports(binaries, sdk):
             "bridge", "bridge_calls", "bridge_fields", "bridge_layout", "bridge_tail",
             "x64_emit", "x64_pack", "x64_transfer",
         ),
-        "bk": ("arith_pair", "ret_place", "rotate", "util"),
+        "bk": ("arith_pair", "ret_place", "rotate", "scan", "util"),
         "cli": (
             "atomic", "bench", "check_report", "child_signal_emit", "dap", "doctor", "find_output", "find_term",
             "fmt", "sdk_hint", "test_output", "test_paths", "update", "view",
@@ -126,7 +126,8 @@ def check_imports(binaries, sdk):
             "signal", "tcp_connect",
         ),
         "verify": (
-            "contract", "elf_dyn", "exec", "fields", "inv", "ip", "ip_graph", "macho_dyn", "mc_a64", "mc_rv32",
+            "contract", "elf_dyn", "elf_versions", "exec", "fields", "inv", "ip", "ip_graph", "macho_dyn",
+            "mc_a64", "mc_rv32",
             "mc_rv64", "mc_rv64_call", "mc_rv64_state", "mc_x64", "pe_iat", "refine", "rel", "scan", "smt",
             "x64_decode", "x64_loops", "x64_return", "x64_scalar", "x64_state",
         ),
@@ -160,7 +161,7 @@ def check_imports(binaries, sdk):
         "record": ("loop", "storage"),
         "safety": (
             "advance", "alias_name", "alias_report", "capture", "close", "field_return", "flags", "intra",
-            "place_flow", "rebind", "retaining", "rows", "split", "split_pairs",
+            "intra_collect", "intra_sum", "place_flow", "rebind", "retaining", "rows", "split", "split_pairs",
         ),
         "view": (
             "array", "bin_rows", "call_rows", "discard", "fn_result", "layout", "length", "member",
@@ -178,8 +179,9 @@ def check_imports(binaries, sdk):
     }
     clean = tuple(source / f"{prefix}_{name}.qq" for prefix, names in groups.items() for name in names)
     frontend = (
-        "ast", "ast_control", "builtin_names", "call_graph", "check_cache", "closure_init", "diag_catch_group",
-        "diag_edit", "diag_hints", "diag_token", "doc_send_sync", "eff_blame_label", "fstr_effects", "iter_view", "lex_source",
+        "ast", "ast_control", "builtin_names", "call_graph", "check_cache", "closure_init", "diag_buffer",
+        "diag_catch_group", "diag_edit", "diag_hints", "diag_token", "doc_send_sync", "eff_blame_label",
+        "fn_pointer_hint", "fstr_effects", "iter_view", "lex_source",
         "local_use",
         "match_diag", "mono_closure", "mono_name", "optional_branch", "pcond", "peer_field_types", "peffects",
         "phead", "plet", "prs",
@@ -188,22 +190,23 @@ def check_imports(binaries, sdk):
     )
     clean += tuple(source / f"{name}.qq" for name in frontend)
     mir = (
-        "alloc", "bce", "c11", "c11_scan", "coalesce", "combine", "constants", "diagnostics", "entry", "flow",
-        "forward", "gvn", "inline", "ir", "licm", "loans", "locations", "lower", "lower_state", "lower_unsigned",
-        "membership", "native", "opt", "option", "owner", "replay", "rotate", "scan", "sequence", "source",
-        "wasm", "wasm_cost", "x64",
+        "alloc", "bce", "bce_prefix", "c11", "c11_scan", "coalesce", "combine", "constants", "diagnostics", "entry",
+        "flow", "forward", "gvn", "inline", "ir", "licm", "loans", "locations", "lower", "lower_state",
+        "lower_unsigned", "membership", "native", "opt", "option", "owner", "replay", "rotate", "scan",
+        "sequence", "source", "wasm", "wasm_cost", "wasm_pack", "wasm_pack_final", "x64",
     )
     clean += tuple(source.parent / "mir" / f"mir_{name}.qq" for name in mir)
     tooling = (
         "autofix", "cli_refactor", "dap_build", "dap_dwarf", "dap_io", "dap_launch", "dap_slots", "explain",
         "find_rows", "help", "help_commands", "init", "load_dirs", "lsp_rename_graph", "mod_cache",
         "mod_cache_c_tool", "mod_cache_codec", "mod_cache_edit", "mod_cache_io", "mod_cache_schema",
-        "mod_cache_verify_body", "reexport", "refs_args", "refs_callees", "sqlite_imports", "test_hooks",
+        "mod_cache_native_x64", "mod_cache_verify_body", "reexport", "refs_args", "refs_callees", "sqlite_imports",
+        "test_hooks",
     )
     support = (
         "bk_fp_loop", "bk_tco", "byte_count", "byte_lane", "c_chunk_order", "c_hdr_guard", "c_hdr_slice", "c_link",
         "cgen_line_paths", "cgen_open_fd", "cgen_stdin", "clock_rt", "debug_elf", "direct_float", "dwarf_line",
-        "eh_frame", "elf64",
+        "eh_frame", "elf64", "elf_verwrite", "ffi_ty",
         "f32_loop", "infer_lambda_recovery", "linux_abi", "linux_ipv6", "linux_ipv6_asm", "linux_sync", "macho_dyn",
         "macho_symbols", "magic", "mir_bridge_traps", "numeric_mask", "pe", "pe_crt_exports", "pe_exports",
         "reg_alloc",
