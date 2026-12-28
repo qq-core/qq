@@ -17,6 +17,9 @@ pub const SC_TRUST: u8 = 11;
 pub const SC_EXIT: u8 = 12;
 pub const SC_CHECK_CLOSURE_RETURN: u8 = 13;
 
+// The target2 of an explicit address can require a named owner for the call.
+pub const SC_ADDRESS_RESULT_REQUIRES_OWNER: u32 = 1;
+
 // SC_ASSIGN stores a borrowed view. Its aux field carries the destination type.
 pub const SC_VIEW_STORE: u8 = 1;
 pub const SC_COPY_ADDRESS: u8 = 2;

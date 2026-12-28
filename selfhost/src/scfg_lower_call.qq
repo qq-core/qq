@@ -9,12 +9,22 @@ import scfg_lower_ast.*
 _args(w *LowerWalk,eid uint) uint uses alloc mem io:
  ex=w.sm.ctx.exprs[eid];fid=resolved_callee_fid(w.sm,eid)
  st=w.cfg.values.len;w.cfg.values.grow_fill(st+ex.ival,NO)
+ checked=false;requires_owner=false
  for i in 0..ex.ival:
   ca=w.sm.ctx.cargs[ex.d+i]
   pi=if fid!=NO: param_index(w.sm,fid,ca,i) else: safety_util.arg_to_param(w.sm,eid,i)
   formal=call_param_ty(w.sm,eid,pi);slot=if pi!=NO: pi else: i
   moving=formal!=NO&&is_move_ty(w.sm,formal)
   val=scfg_lower.lower_expr(w,ca.val,moving)
+  // Diagnose at the address even if a later operand exits before dispatch.
+  if val!=NO&&w.sm.ctx.exprs[ca.val].kind==EK_ADDROF&&formal<w.sm.tys.len&&w.sm.is_const_ptr(formal)&&w.cfg.ops.len!=0:
+   at=w.cfg.ops.len-1
+   if w.cfg.ops[at].kind==SC_BORROW&&w.cfg.ops[at].origin_expr==ca.val&&w.cfg.ops[at].dst==val:
+    if !checked:
+     checked=true;rk=w.sm.einfo[ex.a].rk
+     if (rk in RK_FN,RK_METHOD)&&fid<w.sm.fns.len:
+      f=w.sm.fns[fid];requires_owner=!fstr.independent_result(w.sm,f.ret,f.fallible)
+    if requires_owner: w.cfg.ops[at].target2=SC_ADDRESS_RESULT_REQUIRES_OWNER
   if formal!=NO&&view_target(w.sm,ca.val,formal):
    dst=mk_temp(w);src=bind_temp(w,ca.val,val)
    expr_op(w,SC_BORROW,0,ca.val,dst,val,src,slot,0,0,1);val=dst

@@ -1,7 +1,7 @@
 //! Evaluate the receiver and arguments in source order before dispatch.
 use super::*;
 use crate::ast::CallArg;
-use crate::check::Builtin;
+use crate::check::{Builtin, fstr};
 
 fn is_send_call(name: &str) -> bool {
     matches!(name, "go" | "go_void" | "send" | "spawn" | "pool_spawn" | "pool_submit" | "for_each"
@@ -9,8 +9,7 @@ fn is_send_call(name: &str) -> bool {
 }
 
 impl Walker<'_> {
-    fn argument(&mut self, id: ExprId, pi: usize, ty: Option<TyId>) -> u32 {
-        let val = self.input(id, ty.is_some_and(|t| self.facts.moves(t)));
+    fn coerce_argument(&mut self, id: ExprId, pi: usize, ty: Option<TyId>, val: u32) -> u32 {
         let Some(t) = ty else { return val };
         if self.view_target(id, t) {
             let dst = self.temp();
@@ -35,9 +34,24 @@ impl Walker<'_> {
         let n = args.len();
         let start = self.cfg.values.len();
         self.cfg.values.resize(start + n, SC_NO);
+        let mut requires_owner = None;
         for (i, arg) in args.enumerate() {
             let ty = args::parameter_ty(self.c, id.0, arg.param);
-            self.cfg.values[start + i] = self.argument(arg.expr, arg.param.unwrap_or(i), ty);
+            let val = self.input(arg.expr, ty.is_some_and(|t| self.facts.moves(t)));
+            // Diagnose at the address even if a later operand exits before dispatch.
+            if val != SC_NO && matches!(self.expr(arg.expr), Expr::AddrOf(_))
+                && ty.is_some_and(|t| t != crate::check::fx::NO_TY && matches!(self.c.types.get(t), Ty::Ptr { is_const: true, .. }))
+                && let Some(borrow) = self.cfg.ops.last_mut()
+                && borrow.kind == SC_BORROW && borrow.origin_expr == arg.expr.0 && borrow.dst == val
+                && *requires_owner.get_or_insert_with(|| match summary::resolved_call(self.c, id.0) {
+                    Some(ExprRes::Fn(f) | ExprRes::MethodCall { func: f, .. }) =>
+                        !fstr::independent_result(&self.c.types, &self.c.fns[f.0 as usize]),
+                    _ => false,
+                })
+            {
+                borrow.target2 = SC_ADDRESS_RESULT_REQUIRES_OWNER;
+            }
+            self.cfg.values[start + i] = self.coerce_argument(arg.expr, arg.param.unwrap_or(i), ty, val);
         }
         (start as u32, n as u32)
     }

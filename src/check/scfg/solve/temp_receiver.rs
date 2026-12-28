@@ -13,7 +13,7 @@ fn projection_source(c: &Checked, mut id: ExprId) -> ExprId {
     }
 }
 
-fn temporary_root(c: &Checked, facts: &Facts, mut id: ExprId) -> Option<ExprId> {
+pub(super) fn temporary_root(c: &Checked, facts: &Facts, mut id: ExprId, follow_vec: bool) -> Option<ExprId> {
     loop {
         let source = projection_source(c, id);
         let ty = c.ty_of(source);
@@ -29,7 +29,7 @@ fn temporary_root(c: &Checked, facts: &Facts, mut id: ExprId) -> Option<ExprId> 
                 && matches!(c.types.get(c.ty_of(base)), Ty::Struct(_)) => base,
             Expr::Index { base, .. } if c.ty_of(base) != crate::check::fx::NO_TY
                 && (matches!(c.types.get(c.ty_of(base)), Ty::Array { .. })
-                || c.vec_buf_elem(c.ty_of(base)).is_some()) => base,
+                || (follow_vec && c.vec_buf_elem(c.ty_of(base)).is_some())) => base,
             _ => return None,
         };
     }
@@ -41,7 +41,7 @@ pub(super) fn unplanned(c: &Checked, facts: &Facts, sum: &Summary, op: ScfgOp) -
         Some(ExprRes::MethodCall { recv, .. } | ExprRes::PushFStr { recv: Some(recv), .. }) => *recv,
         _ => return false,
     };
-    let Some(owner) = temporary_root(c, facts, recv) else { return false };
+    let Some(owner) = temporary_root(c, facts, recv, true) else { return false };
     // The solver's temporary drops describe lifetimes. Code generation uses this plan.
     if c.drops.implicit.temps.contains_key(&owner)
         || matches!(c.expr_res.get(&owner), Some(ExprRes::FStr { mode, .. }) if *mode != crate::check::FStrMode::Owned) { return false; }

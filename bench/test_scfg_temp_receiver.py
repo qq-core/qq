@@ -70,6 +70,41 @@ free() uint uses state:
  r=Result{cleanup=drop_val(&make(2)) pointer=borrow_value()}
  *r.pointer
 """}
+ADDRESS_MESSAGE = "cannot take address of a temporary owner (bind it first)"
+ADDRESS_OWNER = """mut trace=0
+struct Marker: digit uint
+struct Row: left,middle,right uint
+Marker.close() uses state: trace=trace*10+digit
+fresh() Marker: Marker{2}
+"""
+ADDRESS_RESULTS = {
+    "temporary_address_record": (ADDRESS_OWNER + """read(a,b const *uint) Row: Row{*a,*b,11}
+f() uint uses state: read(b=&fresh().digit a=&fresh().digit).left
+""", [(7, 29), (7, 46)]),
+    "temporary_address_whole_owner": (ADDRESS_OWNER + """struct Reader: bias uint
+Reader.read(p const *Marker) Row: Row{p.digit+bias,7,11}
+f(r Reader) uint uses state: r.read(&fresh()).left
+""", [(8, 37)]),
+    "temporary_address_wrappers": (ADDRESS_OWNER + """read(p const *uint) ?uint!bad: *p
+nest(p const *uint) ? ?uint: return none
+f() ?uint!bad uses state: read(&fresh().digit)?
+g() ? ?uint uses state: nest(&fresh().digit)
+""", [(8, 32), (9, 30)]),
+    "temporary_address_early_exit": (ADDRESS_OWNER + """read(p const *uint,n uint) Row: Row{*p,n,11}
+f() uint uses state: read(&fresh().digit, if true { return 7 } else: 1).left
+""", [(7, 27)]),
+    "temporary_address_allowed": (ADDRESS_OWNER + """read(p const *uint) Row: Row{*p,7,11}
+finish(n uint,p *Marker) Row uses state { p.close(); Row{n,7,11} }
+optional(p const *uint) ?uint: *p
+fallible(p const *uint) uint!bad: *p
+void_result(p const *Marker)!bad: _=p.digit
+named_owner() uint uses state { m=fresh(); read(&m.digit).left }
+explicit_close() uint uses state: finish(p=&fresh() n=19).left
+optional_result() ?uint uses state: optional(&fresh().digit)
+fallible_result() uint!bad uses state: fallible(&fresh().digit)?
+fallible_void()!bad uses state: void_result(&fresh())?
+""", []),
+}
 INDEXED_VIEWS = {
     "indexed_receiver_field": ("""struct Entry: data Buf
 Entry.view() str: data.as_str()
@@ -149,6 +184,8 @@ def main(argv=None):
     selected = [(name, source, (), reject) for name, (source, reject) in CASES.items()]
     selected.extend((name, content, (), None) for group in (FORMATTED, EXPLICIT_CLOSE)
                     for name, content in group.items())
+    selected.extend((name, content, ("--no-cache",), None)
+                    for name, (content, _) in ADDRESS_RESULTS.items())
     selected.extend((name, content, (), None) for name, (content, _) in INDEXED_VIEWS.items())
     forwarded = {"format_argument_external", "format_argument_forwarded", "format_argument_web"}
     selected.extend((case.name, case.code, case.check_flags, None) for case in build_cases()
@@ -179,6 +216,15 @@ def main(argv=None):
                         cutover[label] = check(binary, source, flags, environment, cutover=True)
                         if not cutover[label]["ok"]:
                             issues.append([label, "explicit temporary close", primary(cutover[label], source)])
+                    elif name in ADDRESS_RESULTS:
+                        cutover[label] = check(binary, source, flags, environment, cutover=True)
+                        want = [("E123", line, col, ADDRESS_MESSAGE) for line, col in ADDRESS_RESULTS[name][1]]
+                        shadow = [(r["code"], r["primary"]["line"], r["primary"]["col"], r["msg"])
+                                  for r in data["safety_cfg_shadow"]["findings"]]
+                        for mode, got in (("ordinary", primary(data, source)), ("shadow", shadow),
+                                          ("cutover", primary(cutover[label], source))):
+                            if sorted(got) != want:
+                                issues.append([label, "temporary address result", mode, want, sorted(got)])
                     elif name in INDEXED_VIEWS:
                         cutover[label] = check(binary, source, flags, environment, cutover=True)
                         sites = [(row["code"], row["line"], row["col"])

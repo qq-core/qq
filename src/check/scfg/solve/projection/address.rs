@@ -1,4 +1,4 @@
-//! Check the address of a value created by an owning optional conversion.
+//! Check addresses of temporary owners that require a binding.
 use super::*;
 
 pub(in crate::check::scfg::solve) const DIAG_TEMP_OWNER_ADDRESS: u8 = 61;
@@ -39,7 +39,9 @@ fn directly_closed(c: &Checked, cfg: &Scfg, at: u32, borrow: ScfgOp) -> bool {
 pub(super) fn check(
     c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, op: ScfgOp, inner: ExprId, out: &mut Vec<Diag>,
 ) {
-    if owning_conversion(c, facts, inner) && !directly_closed(c, cfg, st.current_op, op) {
+    let restricted_result = op.target2 == SC_ADDRESS_RESULT_REQUIRES_OWNER
+        && temp_receiver::temporary_root(c, facts, inner, false).is_some();
+    if restricted_result || (owning_conversion(c, facts, inner) && !directly_closed(c, cfg, st.current_op, op)) {
         diagnostic_sites::emit_exact(out, diag(DIAG_TEMP_OWNER_ADDRESS, cfg, place_key(cfg, op.place), op.span,
             ScfgSpan::default(), ScfgSpan::default()));
     }
