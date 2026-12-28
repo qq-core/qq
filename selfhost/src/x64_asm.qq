@@ -64,17 +64,17 @@ Asm._rec(s uint, k, r1, r2, sz byte, aux int) uses alloc:
 
 Asm.pos() uint: code.len
 Asm.u8(v uint) uses alloc: code.push_byte(v as byte)
-Asm.u32(v uint) uses alloc { if code.len + 4 > code.cap { code.reserve(4) }; trust { p = code.ptr; n = code.len; p[n] = (v & 0xff) as byte; p[n + 1] = ((v >> 8) & 0xff) as byte; p[n + 2] = ((v >> 16) & 0xff) as byte; p[n + 3] = ((v >> 24) & 0xff) as byte; code.len = n + 4 } }
+Asm.u32(v uint) uses alloc: _b_u32(&code,v)
 Asm.u64(v uint) uses alloc { u32(v); u32(v >> 32) }
 Asm.rel32_slot() uint uses alloc { p = code.len; u32(0); p }
 Asm.add_fix(k, off, a uint) uses alloc:
  fixes.push(Fix{kind=k off=off a=a})
  if in_fn && k == FX_CHKSTK && off == fn_p + 6: x64_icf.opt_fn(self, 10)
 
-Asm._rex(w bool, r, x, b uint, force bool):
- v = (if w: 8 else: 0) | (((r >> 3) & 1) << 2) | (((x >> 3) & 1) << 1) | ((b >> 3) & 1)
- if v != 0 || force: u8(0x40 | v)
-
+_rex_bits(w bool,r,x,b uint) uint: ((w as uint)<<3)|((r&8)>>1)|((x&8)>>2)|((b&8)>>3)
+Asm._rex(w bool,r,x,b uint,force bool):
+ v=_rex_bits(w,r,x,b)
+ if v!=0||force: u8(0x40|v)
 Asm._modrm(m, reg, rm uint): u8((m << 6) | ((reg & 7) << 3) | (rm & 7))
 
 Asm._mem_rm(reg, base uint, disp int):
@@ -350,9 +350,9 @@ Asm.call_pos(target uint) uses alloc:
 // --- Post-emit XInsn sizing, emission, and register/flag metadata ---
 _b_u8(b *Buf,v uint) uses alloc: b.push_byte(v as byte)
 _b_u32(b *Buf, v uint) uses alloc { if b.len + 4 > b.cap { b.reserve(4) }; trust { p = b.ptr; n = b.len; p[n] = (v & 0xff) as byte; p[n + 1] = ((v >> 8) & 0xff) as byte; p[n + 2] = ((v >> 16) & 0xff) as byte; p[n + 3] = ((v >> 24) & 0xff) as byte; b.len = n + 4 } }
-_b_rex(b *Buf, w bool, r, x, bb uint, force bool) uses alloc:
- v = (if w: 8 else: 0) | (((r >> 3) & 1) << 2) | (((x >> 3) & 1) << 1) | ((bb >> 3) & 1)
- if v != 0 || force: _b_u8(b, 0x40 | v)
+_b_rex(b *Buf,w bool,r,x,bb uint,force bool) uses alloc:
+ v=_rex_bits(w,r,x,bb)
+ if v!=0||force: _b_u8(b,0x40|v)
 _b_modrm(b *Buf, m, reg, rm uint) uses alloc: _b_u8(b, (m << 6) | ((reg & 7) << 3) | (rm & 7))
 _b_mem_rm(b *Buf, reg, base uint, disp int) uses alloc:
  b3 = base & 7
