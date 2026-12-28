@@ -37,7 +37,7 @@ emit(s const []Owner) uses io state:
   value=value*10+id
  print_u(value)
 
-main() uses io alloc mem panic state:
+main() uses io alloc mem panic state sync:
  z Zero[3]
  if args_len()>1:
   x=[10,20,30]

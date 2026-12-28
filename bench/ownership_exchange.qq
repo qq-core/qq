@@ -1,6 +1,8 @@
+import std/cell
 import std/mem
 import std/opt
 import std/str
+import std/sync
 import std/vec
 
 mut _closed uint[7]
@@ -99,7 +101,34 @@ _enums() uses alloc state panic:
  assert(*(&tickets[0])==.Second&&*(&tickets[1])==.First)
  assert(_ticket_drops[0]==0&&_ticket_drops[1]==0)
 
-check() uses alloc state panic:
+mut _protected_drops sync.Atomic=sync.atomic(0)
+struct _ProtectedZero:
+_ProtectedZero.close() uses sync: _=_protected_drops.inc()
+struct _ProtectedRecord: val cell.SyncCell<_ProtectedZero>
+
+_protected_zero() cell.SyncCell<_ProtectedZero>: trust {cell.sync_cell(_ProtectedZero{})}
+_protected_record() _ProtectedRecord: _ProtectedRecord{val=_protected_zero()}
+
+_protected_retirement<T>(make fn() T) uses alloc sync:
+ assert(T.size==0&&T.has_close)
+ _protected_drops.store(0)
+ v=vec.with_cap<T>(3)
+ for i..3: v.push(make())
+ v.set(0,make())
+ assert(v.len==3&&_protected_drops.load()==1)
+ v.truncate(1)
+ assert(v.len==1&&_protected_drops.load()==3)
+ v.close()
+ assert(_protected_drops.load()==4)
+ tail=vec.with_cap<T>(2)
+ for i..2: tail.push(make())
+ it=tail.into_iter()
+ it.close()
+ assert(_protected_drops.load()==6)
+
+check() uses alloc state panic sync:
+ _protected_retirement<cell.SyncCell<_ProtectedZero>>(_protected_zero)
+ _protected_retirement<_ProtectedRecord>(_protected_record)
  _owners()
  for count in _closed: assert(count==1)
  _rollback()

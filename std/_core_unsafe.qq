@@ -133,8 +133,11 @@ pkg storage<T>(n uint) *T uses alloc:
  trust {if n==0: 0 as *T else: alloc(n*T.size) as *T}
 
 _drop_at<T>(p *T,i uint):
- z uint=0
- drop_val(trust { (if T.size==0: &z as *T else: p)+i*T.size})
+ if T.size==0:
+  // A zero-sized logical owner has no backing bytes. Use an aligned storage slot for its destructor.
+  spare mem.Uninit<T>
+  drop_val(trust {spare.as_ptr()})
+ else: drop_val(trust {p+i*T.size})
 
 pkg drop_range<T>(p *T,start,n uint):
  for i in start..n: _drop_at(p,i)
