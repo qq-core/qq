@@ -1,0 +1,63 @@
+import std/str
+import ast
+import lex
+import prs
+import chk
+import receipt
+import x64_gen
+
+_check(src str,expected uint) uses alloc mem io:
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="receiver.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"receiver",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.main_fn!=ast.NO)
+ drop_emit.materialize_views(&sm)
+ for profile..2:
+  release=profile!=0;count=0
+  use original=str.buf_new()
+  if expected==0:
+   use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,release,false,false)
+   assert(direct.ok)
+   original.push(direct.data.as_str())
+  use selected=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&count)
+  assert(selected.ok&&count==expected)
+  assert(receipt.verify_bytes("x86_64-linux",selected.data.as_str()).ok)
+  if expected==0: assert(original.as_str()==selected.data.as_str())
+
+test "MIR projects a stack-passed nested receiver without changing the original pointer":
+ _check(r"struct Cell: value uint
+struct Part: canary uint,cell Cell
+struct Top: head uint,part Part
+struct Pair: x,y uint
+Cell.inspect(p const *Top,a,b,c,d,e,f,g uint) Pair:
+ x=value^p.head
+ for i..(a&7)+9: x=x*11+(i^b)+c*3
+ Pair{x+d*5+e*7,f*13+g*17+p.part.canary}
+forward(a,b,c,d,e,f,g,spare uint,p const *Top) Pair:
+ p.part.cell.inspect(p,b,a,c,d,g,f,e)
+main() uses io:
+ invoke fn(uint,uint,uint,uint,uint,uint,uint,uint,const *Top) Pair=forward
+ for i..32:
+  p=Top{i+23,Part{i+111,Cell{i+7}}}
+  pair=invoke(i+1,i+3,i+7,i+11,i+13,i+17,i+19,81,&p)
+  print_u(pair.x)
+  print_u(pair.y)
+",1)
+
+test "MIR retains a receiver reached by loading a pointer field":
+ _check(r"struct Cell: n uint
+struct Top: canary uint,p *Cell
+Cell.total(x,y uint) uint:
+ a=n
+ for i..4: a=a*3+x*5+y*11+i
+ a
+forward(x uint,p *Top,y uint) uint: p.p.total(y,x)
+main() uses io:
+ invoke fn(uint,*Top,uint) uint=forward
+ for i..16:
+  c=Cell{i+31}
+  p=Top{i+91,&c}
+  print_u(invoke(i+1,&p,i+5))
+",0)

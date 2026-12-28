@@ -2,6 +2,7 @@
 /// After argument placement rsi holds the read-only view table.
 import ast;import x64_asm.*;import mir_ir.*;import mir_native;import x64_scalar;import std/str
 import mir_alloc;import mir_coalesce;import mir_flow
+import mir_sequence
 
 checked_index_node(m const *Mir,inst uint) ?uint:
  if inst>=m.code.len: return none
@@ -141,6 +142,12 @@ Emit.assembly(out *str.Buf) uses alloc:
   else: out.push_byte(',')
   out.push_u64(b)
   if i%16==15||i+1==code.len: out.push_byte('\n')
+
+// Use the shared terminal planner and verify its assignments before
+// an x64 emitter applies any checked receiver adjustments.
+transfer_sequence<T>(g *T,sm const *tys.Sema,m const *Mir,targets const []uint) bool uses alloc:
+ use p=mir_sequence.plan(m,6,5) else return false
+ mir_sequence.emit(g,sm,m,&p,targets,6,5)
 
 // The data pointer can replace an immutable descriptor after its entry length read.
 // Multiple byte reads can change branch costs, so leave those loops alone.

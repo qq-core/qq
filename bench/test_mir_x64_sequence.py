@@ -147,6 +147,58 @@ main() uses io mem:
     return source, "".join(f"{value}\n" for value in expected)
 
 
+def projected_fixture(limit=False, load=False):
+    # Five values survive the first call. Preserve the original root both
+    # as an operand and across two different inline receiver adjustments.
+    receiver = "p.loaded" if load else "p.part.left"
+    extra_type = ",e" if limit else ""
+    extra_arg = ",i*31+13" if limit else ""
+    middle = "e" if limit else "a"
+    source = f"""struct Cell: n uint
+struct Part:
+ left Cell
+ padding uint[16]
+ right Cell
+struct Hub: guard uint,part Part,loaded const *Cell
+Cell.log(p const *Hub,a,b,c,d uint) uses io:
+ x=n^p.guard
+ for j..(a&3)+7: x=x*11+(j^b)+c*3+d*5
+ print_u(x)
+Hub.observe(a,b,c,d uint) uses io:
+ x=guard^part.right.n
+ for j..(a&3)+9: x=x*13+(j^b)+c*7+d*11
+ print_u(x)
+Cell.finish(p const *Hub,a,b,c,d uint) uint:
+ x=n^p.guard
+ for j..(a&3)+11: x=x*17+(j^b)+c*13+d*19
+ x
+relay(a,b,c,d{extra_type} uint,p const *Hub) uint uses io:
+ {receiver}.log(p,d,b,a,c)
+ p.observe({middle},c,b,d)
+ p.part.right.finish(p,b,d,c,a)
+main() uses io:
+ invoke=relay
+ for i..48:
+  separate=Cell{{i*79+19}}
+  p=Hub{{guard=i*97+7 part=Part{{left=Cell{{i*53+5}} right=Cell{{i*29+11}}}} loaded=&separate}}
+  print_u(invoke(i*7+1,i*11+3,i*17+5,i*23+9{extra_arg},&p))
+"""
+    expected = []
+    for i in range(48):
+        a, b, c, d, e = i * 7 + 1, i * 11 + 3, i * 17 + 5, i * 23 + 9, i * 31 + 13
+        head, left, right = i * 97 + 7, i * 53 + 5, i * 29 + 11
+        cases = (
+            ((i * 79 + 19 if load else left) ^ head, (d, b, a, c), 7, 11, 3, 5),
+            (head ^ right, (e if limit else a, c, b, d), 9, 13, 7, 11),
+            (right ^ head, (b, d, c, a), 11, 17, 13, 19),
+        )
+        for x, (arg, y, z, w), count, factor, k, l in cases:
+            for j in range((arg & 3) + count):
+                x = (x * factor + (j ^ y) + z * k + w * l) & MASK
+            expected.append(x)
+    return source, "".join(f"{value}\n" for value in expected)
+
+
 def check(qq, runner, folder, source, expected, selected, release):
     folder.mkdir()
     src = folder / "chain.qq"
@@ -194,6 +246,10 @@ def main():
             for pressure in (False, True):
                 check(args.qq.resolve(), runner, root / f"typed-{pressure}-release-{release}",
                       *typed_fixture(pressure), int(not pressure), release)
+            for label, limit, load in (("projected", False, False), ("projected-limit", True, False),
+                                       ("projected-load", False, True)):
+                check(args.qq.resolve(), runner, root / f"{label}-release-{release}",
+                      *projected_fixture(limit, load), int(not (limit or load)), release)
     print("Verified MIR call sequences match direct x86-64 and keep the six-value fallback")
 
 

@@ -1,10 +1,17 @@
 /// System V terminal transfers reuse the incoming argument homes.
 /// Calls with continuations preserve their nonvolatile homes.
-import mir/mir_transfer;import mir/mir_sequence;import x64_asm.*;import mir_bridge: Body
+import mir/mir_transfer;import x64_asm.*;import mir_bridge: Body
 
-import ast;import mir/mir_alloc;import mir/mir_locations;import mir/mir_x64;import mir/mir_ir: ABSENT,LIT
+import ast
+import mir/mir_alloc
+import mir/mir_locations
+import mir/mir_x64
+import mir/mir_ir: ABSENT,LIT,Mir
 
-struct Out: core mir_x64.Emit,kept uint
+struct Out:
+ core mir_x64.Emit
+ kept,site,applied uint
+ offsets const []mir_bridge_tail.ReceiverOffset
 Out.close() uses alloc: core.close()
 _saved(i uint) uint: [RBX,R12,R13,R14,R15][i]
 Out.reg(i uint) uint:
@@ -42,11 +49,25 @@ Out.restore() uses alloc:
  i=kept
  while i!=0 {i--;core.a.pop(_saved(i))}
 
+Out.project(r mir_bridge_tail.ReceiverOffset) uses alloc:
+ dst=reg(r.arg)
+ core.a.lea(dst,dst,r.off as int)
+
+// Sequence emission has completed this edge's parallel copies. The
+// argument home is dead after the call and is distinct from saved homes.
+Out.project_next() uses alloc:
+ if applied<offsets.len&&offsets[applied].site==site:
+  project(offsets[applied])
+  applied++
+ site++
+
 Out.call(fid uint) uses alloc:
+ if offsets.len!=0: project_next()
  pos=core.a.call_rel32()
  core.a.add_fix(FX_FN,pos,fid)
 
 Out.transfer(fid uint) uses alloc:
+ if offsets.len!=0: project_next()
  core.a.u8(0xe9)
  pos=core.a.rel32_slot()
  core.a.add_fix(FX_FN,pos,fid)
@@ -79,17 +100,44 @@ Out.stack_copy(mv mir_alloc.Move,incoming uint) uses alloc:
 // literal assignments and the copies planned for the single edge.
 _stack(sm const *tys.Sema,fid,size,target uint) ?Body uses alloc:
  use m=mir_bridge_tail.lower(sm,fid,target,64) else return none
- b=m.blocks[0]
- n=b.params
- if n<=6||m.blocks[1].params>n: return none
+ if m.blocks[0].params<=6||!mir_bridge_tail.matches(sm,&m,target,fid): return none
+ _literals(&m,fid,size,target)
+
+_literals(m const *Mir,fid,size,target uint,receiver ?mir_bridge_tail.ReceiverOffset=none) ?Body uses alloc:
+ b=m.blocks[0];n=b.params;stack=n>6
+ if m.blocks[1].params>(if stack: n else: 6): return none
  for i in n..b.end: if m.code[i].op!=LIT: return none
- use p=mir_alloc.allocate(&m,n,transfer=true) else return none
- if p.regs!=n||p.slots!=0||!mir_locations.valid(&m,&p,transfer=true): return none
- if !mir_bridge_tail.matches(sm,&m,target,fid): return none
+ use p=mir_alloc.allocate(m,if stack: n else: 7,transfer=true) else return none
+ if (stack&&p.regs!=n)||p.slots!=0||!mir_locations.valid(m,&p,transfer=true): return none
  use out=Out{}
- for i in n..b.end: out.stack_literal(p.steps[i].dst,m.code[i].x)
- for mv in p.moves: out.stack_copy(mv,n)
+ if stack:
+  for i in n..b.end: out.stack_literal(p.steps[i].dst,m.code[i].x)
+  for mv in p.moves: out.stack_copy(mv,n)
+ else:
+  for i in n..b.end: out.literal(p.steps[i].dst,m.code[i].x)
+  for mv in p.moves: out.copy(mv.dst,mv.src)
+ if r=receiver:
+  next=m.blocks[1]
+  if r.arg>=next.params||r.arg>=6||r.off==0||r.off>0x7fffffff: return none
+  if m.args[b.term.yes.first+r.arg]!=r.src||p.steps[next.first+r.arg].dst!=r.arg: return none
+  out.project(r)
  out.transfer(target)
+ out.finish(fid,size)
+
+_projected(sm const *tys.Sema,fid,size,target uint) ?Body uses alloc:
+ m,receiver=mir_bridge_tail.project_tail(sm,fid,target,64) else return none
+ if !mir_bridge_tail.projection_matches(sm,&m,fid,target,64,receiver): return none
+ _literals(&m,fid,size,target,receiver)
+
+_sequence(sm const *tys.Sema,fid,size uint,targets const []uint) ?Body uses alloc:
+ use offsets=vec.new<mir_bridge_tail.ReceiverOffset>()
+ use m=mir_bridge_tail.project_chain(sm,fid,targets,6,&offsets) else return none
+ for r in offsets:
+  if r.site>=targets.len||r.arg!=0||r.off==0||r.off>0x7fffffff: return none
+  e=m.blocks[r.site].term.yes
+  if e.target!=r.site+1||e.count==0||e.first>=m.args.len||m.args[e.first]!=r.src: return none
+ use out=Out{offsets=offsets[..]}
+ if !mir_x64.transfer_sequence(&out,sm,&m,targets)||out.applied!=offsets.len: return none
  out.finish(fid,size)
 
 pkg select(sm const *tys.Sema,fid,size uint,fixes const []Fix) ?Body uses alloc:
@@ -99,14 +147,13 @@ pkg select(sm const *tys.Sema,fid,size uint,fixes const []Fix) ?Body uses alloc:
  if fixes.len==1:
   target=fixes[0].a
   args=f.par_n+(f.recv!=ast.NO) as uint
-  if args>6: return _stack(sm,fid,size,target)
-  if !mir_transfer.select(&out,sm,fid,target,6,1):
-   // Six explicit words can still have a hidden result slot.
-   return if args==6: _stack(sm,fid,size,target) else: none
- else:
-  use targets=vec.with_cap<uint>(fixes.len)
-  for fx in fixes:
-   if fx.kind!=FX_FN: return none
-   targets.push(fx.a)
-  if !mir_sequence.select(&out,sm,fid,targets[..],6,5): return none
- out.finish(fid,size)
+  if args<=6&&mir_transfer.select(&out,sm,fid,target,6,1): return out.finish(fid,size)
+  // Six explicit words can still have a hidden result slot.
+  if args>=6:
+   if b=_stack(sm,fid,size,target): return b
+  return _projected(sm,fid,size,target)
+ use targets=vec.with_cap<uint>(fixes.len)
+ for fx in fixes:
+  if fx.kind!=FX_FN: return none
+  targets.push(fx.a)
+ _sequence(sm,fid,size,targets[..])

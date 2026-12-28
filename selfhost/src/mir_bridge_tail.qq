@@ -58,6 +58,9 @@ matches(sm const *Sema,m const *Mir,target uint,source uint=NO) bool uses alloc:
   if source>=sm.fns.len||sm.fns[source].ret!=g.ret||sm.fns[source].fallible!=g.fallible: return false
  if !_output(sm,g.ret)&&!_typed_int_inputs(sm,g)&&(source==NO||!_typed_int_inputs(sm,sm.fns[source])): return true
  use checked=lower(sm,source,target,64) else return false
+ _same_operands(m,&checked)
+
+_same_operands(m,checked const *Mir) bool:
  if m.args.len!=checked.args.len||m.code.len!=checked.code.len: return false
  jump=m.blocks[0].term;edge=checked.blocks[0].term.yes
  if jump.kind!=JUMP||jump.yes.target!=edge.target||jump.yes.first!=edge.first||jump.yes.count!=edge.count:
@@ -100,34 +103,37 @@ _parameter(sm const *Sema,f FnInfo,id uint) ?uint:
  if a.rk!=RK_LOCAL||a.r1>=f.par_n||a.ty!=sm.fparams[f.par_s+a.r1].ty: return none
  a.r1+(f.recv!=NO) as uint
 
-_receiver(sm const *Sema,f FnInfo,id,recv uint) ?uint:
+_receiver(sm const *Sema,f FnInfo,id,recv uint,project bool=false) ?(uint,uint):
  if sm.einfo[id].r2!=0:
-  if f.recv==recv&&sm.ctx.exprs[id].kind==EK_IDENT: return 0
+  if f.recv==recv&&sm.ctx.exprs[id].kind==EK_IDENT: return (0,0)
   return none
  if sm.ctx.exprs[id].kind!=EK_FIELD: return none
- base=sm.ctx.exprs[id].a
- // The address of an inline first field is its parent's address.
- // Walk only checked record fields. A pointer field needs a load,
- // and a nonzero offset would require an adjusted argument.
+ base=sm.ctx.exprs[id].a;off=0
+ // Only inline field paths have an address relative to an incoming root.
+ // A pointer field needs a load and cannot use this projection.
  for _..sm.structs.len:
   if base>=sm.einfo.len||base>=sm.ctx.exprs.len: return none
   a=&sm.einfo[base];ex=&sm.ctx.exprs[base]
   if a.ty>=sm.tys.len||a.mem_ops!=0||a.fallible||recv>=sm.structs.len: return none
   if sm.is_ptr(a.ty):
    if sm.tys[a.ty].a>=sm.tys.len||sm.source_record(a.ty)!=recv: return none
-   return _parameter(sm,f,base)
+   slot=_parameter(sm,f,base) else return none
+   return (slot,off)
   if sm.tys[a.ty].kind!=K_STRUCT||sm.tys[a.ty].a!=recv: return none
-  if a.r1>=sm.structs.len||a.r2!=0: return none
+  if a.r1>=sm.structs.len||(!project&&a.r2!=0): return none
   parent=&sm.structs[a.r1];child=&sm.structs[recv]
   if parent.is_packed||parent.is_opaque||parent.invoke_plus_one!=0: return none
-  if parent.f_n==0||parent.f_s>=sm.sfields.len: return none
-  if child.is_packed||child.is_opaque||child.invoke_plus_one!=0||child.size==0||child.size>parent.size: return none
-  if child.align==0||child.align>parent.align||parent.f_n>sm.sfields.len-parent.f_s: return none
-  if parent.f_n>1&&sm.sfields[parent.f_s+1].off<child.size: return none
-  field=&sm.sfields[parent.f_s]
-  if field.name!=ex.s||field.ty!=a.ty||field.off!=0: return none
+  if a.r2>=parent.f_n||parent.f_s>=sm.sfields.len||parent.f_n>sm.sfields.len-parent.f_s: return none
+  if child.is_packed||child.is_opaque||child.invoke_plus_one!=0||child.size==0: return none
+  if child.align==0||child.align>parent.align: return none
+  field=&sm.sfields[parent.f_s+a.r2]
+  if field.name!=ex.s||field.ty!=a.ty||field.off>parent.size||child.size>parent.size-field.off: return none
+  if field.off!=0&&(!project||field.off>0x7fffffff-off): return none
+  if project&&(parent.align%child.align!=0||field.off%child.align!=0): return none
+  if a.r2+1<parent.f_n&&sm.sfields[parent.f_s+a.r2+1].off<field.off+child.size: return none
+  off+=field.off
   if a.rk==RK_SELF_FIELD:
-   if ex.kind==EK_IDENT&&f.recv==a.r1: return 0
+   if ex.kind==EK_IDENT&&f.recv==a.r1: return (0,off)
    return none
   if a.rk!=RK_FIELD||ex.kind!=EK_FIELD||ex.a>=sm.einfo.len: return none
   bt=sm.einfo[ex.a].ty
@@ -142,7 +148,7 @@ Inputs.slot(i uint) uint:
 
 // Only a use after this call requires a saved register. Operands are
 // restricted to incoming parameters and literals by the builder below.
-_live(sm const *Sema,f FnInfo,needed *Vec<uint>) bool uses alloc:
+_live(sm const *Sema,f FnInfo,needed *Vec<uint>,project bool) bool uses alloc:
  needed.reset_zeros(f.body_n)
  i=f.body_n
  while i>1:
@@ -155,7 +161,7 @@ _live(sm const *Sema,f FnInfo,needed *Vec<uint>) bool uses alloc:
   mask=needed[i]
   if ref.rk==RK_METHOD:
    if ref.r1>=sm.fns.len: return false
-   slot=_receiver(sm,f,ex.a,sm.fns[ref.r1].recv) else return false
+   slot,_=_receiver(sm,f,ex.a,sm.fns[ref.r1].recv,project) else return false
    mask|=1<<slot
   for j..ex.ival:
    if slot=_parameter(sm,f,sm.ctx.cargs[ex.d+j].val): mask|=1<<slot
@@ -206,6 +212,42 @@ _inputs(sm const *Sema,f FnInfo,m *Mir) uses alloc:
  for i..f.par_n: _=m.param(_word(sm,sm.fparams[f.par_s+i].ty))
 
 chain(sm const *Sema,fid uint,targets const []uint,limit uint) ?Mir uses alloc:
+ _chain(sm,fid,targets,limit)
+
+// MIR carries the original pointer. The x64 adapter adjusts exactly one
+// outgoing argument after the register moves have been replayed.
+pkg struct ReceiverOffset: site,arg,src,off uint
+
+_call_expr(sm const *Sema,f FnInfo,st Stmt,last bool) ?uint:
+ if (st.kind!=SK_EXPR&&!(last&&st.kind==SK_RETURN))||st.a==NO: return none
+ id=st.a
+ if !f.fallible: return id
+ // Forward the original error tag and result. Local handlers,
+ // optional unwraps and result conversions still need the caller.
+ if sm.ctx.exprs[id].kind!=EK_TRY||sm.einfo[id].rk==RK_OPT_TRY||sm.einfo[id].ty!=f.ret: return none
+ sm.ctx.exprs[id].a
+
+pkg project_tail(sm const *Sema,fid,target,limit uint) ?(Mir,ReceiverOffset) uses alloc:
+ if sm.ctx.errs!=0||fid>=sm.fns.len||target>=sm.fns.len: return none
+ if sm.fns[fid].body_n!=1||sm.fns[target].recv==NO: return none
+ use offsets=vec.new<ReceiverOffset>()
+ m=_chain(sm,fid,[target],limit,&offsets) else return none
+ if offsets.len!=1: return none
+ (m,offsets[0])
+
+// Keep one sparse record per adjusted receiver. All other arguments,
+// including original pointers saved for later calls, keep their SSA IDs.
+pkg project_chain(sm const *Sema,fid uint,targets const []uint,limit uint,offsets *Vec<ReceiverOffset>) ?Mir uses alloc:
+ if targets.len<2||offsets.len!=0: return none
+ _chain(sm,fid,targets,limit,offsets)
+
+pkg projection_matches(sm const *Sema,m const *Mir,fid,target,limit uint,r ReceiverOffset) bool uses alloc:
+ if m.blocks.len!=2||!signature(sm,m,1,target): return false
+ checked,s=project_tail(sm,fid,target,limit) else return false
+ if r.site!=s.site||r.arg!=s.arg||r.src!=s.src||r.off!=s.off: return false
+ _same_operands(m,&checked)
+
+_chain(sm const *Sema,fid uint,targets const []uint,limit uint,offsets ?*Vec<ReceiverOffset>=none) ?Mir uses alloc:
  if sm.ctx.errs!=0||fid>=sm.fns.len: return none
  f=sm.fns[fid]
  if f.body_n!=targets.len||f.has_trust||_result(sm,f.ret)==0||!_abi(sm,f,limit,targets.len==1): return none
@@ -214,20 +256,14 @@ chain(sm const *Sema,fid uint,targets const []uint,limit uint) ?Mir uses alloc:
  _=m.start();_inputs(sm,f,&m)
  if limit>64: return none
  use needed=vec.new<uint>()
- if targets.len>1&&!_live(sm,f,&needed): return none
+ if targets.len>1&&!_live(sm,f,&needed,offsets!=none): return none
  output=_output(sm,f.ret)
  inputs=Inputs{base=output as uint mask=~0 compute=targets.len==1}
  for i,target in targets:
   if target>=sm.fns.len||target==fid: return none
   last=i+1==targets.len
   st=sm.ctx.stmts[sm.ctx.ids[f.body_s+i]]
-  if (st.kind!=SK_EXPR&&!(last&&st.kind==SK_RETURN))||st.a==NO: return none
-  // A checked '?' can return the original tag directly. Local handlers,
-  // optional unwraps and result conversions must stay in the caller.
-  id=st.a
-  if f.fallible:
-   if sm.ctx.exprs[id].kind!=EK_TRY||sm.einfo[id].rk==RK_OPT_TRY||sm.einfo[id].ty!=f.ret: return none
-   id=sm.ctx.exprs[id].a
+  id=_call_expr(sm,f,st,last) else return none
   ex=sm.ctx.exprs[id];info=sm.einfo[id]
   if ex.kind!=EK_CALL||info.fallible!=f.fallible||info.ty!=(if last: f.ret else: T_VOID): return none
   ref=sm.einfo[ex.a];g=sm.fns[target]
@@ -237,10 +273,12 @@ chain(sm const *Sema,fid uint,targets const []uint,limit uint) ?Mir uses alloc:
   first=m.args.len
   if output: m.args.push(0)
   if g.recv!=NO:
-   slot=_receiver(sm,f,ex.a,g.recv) else return none
+   slot,off=_receiver(sm,f,ex.a,g.recv,offsets!=none) else return none
    src=inputs.slot(slot)
    if src==ABSENT: return none
    m.args.push(src)
+   if off!=0:
+    if ps=offsets: ps.push(ReceiverOffset{site=i arg=output as uint =src =off})
   for j..g.par_n:
    arg=_operand(sm,f,&m,inputs,sm.call_arg(id,j),sm.fparams[g.par_s+j].ty) else return none
    if arg==ABSENT: return none
