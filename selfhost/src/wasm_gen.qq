@@ -14,7 +14,7 @@ struct WGen:
  glob_base, glob_sz, rt_used, imp_trap, tr_line_imp, tr_ev_imp, tr_str_imp, tr_sv_imp, fn_base, last_err_fn, chk_idx_fn, chk_u32_fn, chk_seq_ptr_fn, chk_seq_p8_fn, chk_seq_p1_fn, chk_seq_ld64_fn, chk_seq_ld8u_fn, chk_seq_copy_fn, trap5_fn, copy16_fn, zero16_fn, mcpy_fn, mzero_fn, alloc_fn, realloc_fn, free_fn, str_eq_fn, str_eq_lit_fn, str_eq_s_fn, crc32_fn, crc32_t_off, bswap64_fn, sha256_fn, sha2_k_off, umulh_fn, init_fn, sdesc_base, sdesc_pack, zero_ro, zero_ro_sz uint
  has_trap, has_idx, share_idx, has_div, has_str_eq, has_crc32, has_bswap, has_sha2, has_umulh, has_init, has_ind, need_alloc, need_realloc, need_free, need_u32, release, unchecked, trace, simd, is_web, is_wasi, self_nopin, has_call, cur_has_ret bool
  err str
- cur_fn, sret_loc, self_off, self_wloc, self_i32, self_rd, scan_d, tcur, tmax, tpin, fp_loc, psp_loc, ti0, t0, t1, depth, n_prom, n_pi32, wbase, wcur, wmax, last_ret_pos, last_fp_s, last_fp_e, last_zext_e, last_lset_pos, last_lset_e, last_lset_loc, tco_kind, tco_d, tco_acc uint
+ cur_fn,sret_loc,self_off,self_wloc,self_i32,self_rd,scan_d,tcur,tmax,tpin,fp_loc,psp_loc,ti0,t0,t1,depth,n_prom,n_pi32,wbase,wcur,wmax,last_ret_pos,last_fp_s,last_fp_e,last_zext_e,last_lset_pos,last_lset_e,last_lset_loc,tco_scan,tco_kind,tco_d,tco_acc uint
  loc_off, loc_ty, loc_wloc, loc_i32, loc_nopin, loc_used, loc_wr, loc_rd, ret_s, ret_e, ret_d Vec<uint>
  clean Vec<Cleanup>
  loops Vec<LoopCtx>

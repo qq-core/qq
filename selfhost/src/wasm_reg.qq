@@ -77,11 +77,24 @@ _mark_addr(g *WGen, eid uint):
 
 _scan_header(g *WGen, st Stmt, filter uint = NO):
  if filter != NO: _scan_e(g, filter)
- if !g.release: for q..st.f: _scan_e(g, g.sm.ctx.ids[st.e + q])
+ if !g.release&&st.f!=0:
+  saved=g.tco_scan
+  g.tco_scan=NO
+  for q..st.f: _scan_e(g,g.sm.ctx.ids[st.e+q])
+  g.tco_scan=saved
 
-_scan_s(g *WGen, s, n uint):
+// Nested expression blocks still expose frame borrows, but only statement
+// blocks can supply returns. Loops do not pass on an implicit tail position.
+_scan_s(g *WGen,s,n uint,fid uint=NO,tail bool=false):
  for i..n:
   sid = g.sm.ctx.ids[s + i]; st = g.sm.ctx.stmts[sid]; si = g.sm.sinfo[sid]; k = st.kind
+  last=tail&&i+1==n
+  if k in SK_USE,SK_DEFER,SK_WITH: g.tco_scan=NO
+  elif fid!=NO&&g.tco_scan!=NO:
+   id=if k==SK_RETURN||(last&&k==SK_EXPR): st.a elif k==SK_GUARD&&st.b==GK_RETURN: st.c else: NO
+   if id!=NO:
+    f=&g.sm.fns[fid]
+    g.tco_scan|=bk_util.tco_expr_kind(g.sm,id,fid,f.par_n,f.ret!=T_VOID&&g.sm.tys[f.ret].kind==K_INT)
   if k == SK_EXPR: _scan_e(g, st.a)
   elif k == SK_INCDEC:
    aei = g.sm.einfo[st.a]; if aei.rk == RK_SELF { g.self_nopin = true } elif aei.rk == RK_LOCAL { _wr(g, aei.r1, 2) }
@@ -104,34 +117,38 @@ _scan_s(g *WGen, s, n uint):
    _scan_e(g, st.a); _scan_e(g, st.c)
   elif k == SK_RETURN { if st.a != NO: _scan_e(g, st.a) }
   elif k == SK_GUARD { _scan_e(g, st.a); if st.b == GK_RETURN && st.c != NO: _scan_e(g, st.c) }
-  elif k == SK_IF: _scan_if(g, st.a)
-  elif k == SK_WHILE { g.scan_d++; _scan_e(g, st.a); if st.flag { _rec(g, si.var_id, si.var_ty); _wr(g, si.var_id, 2) }; _scan_header(g, st); _scan_s(g, st.b, st.c); g.scan_d-- }
-  elif k == SK_FOR_RANGE { _scan_e(g, st.a); _scan_e(g, st.b); _rec(g, si.var_id, T_U64); _wr(g, si.var_id, 2); g.scan_d++; _scan_header(g, st, st.filter); _scan_s(g, st.c, st.d); g.scan_d-- }
-  elif k == SK_FOR_ITER { _scan_e(g, st.a); if st.flag { _rec(g, si.var2_id, T_U64); _wr(g, si.var2_id, 2) }; _rec(g, si.var_id, si.var_ty); _wr(g, si.var_id, 2); g.scan_d++; _scan_header(g, st, st.b); _scan_s(g, st.c, st.d); g.scan_d-- }
-  elif k == SK_MATCH: _scan_m(g, st.a, st.b, st.c)
-  elif k == SK_DEFER || k == SK_TRUST: _scan_s(g, st.a, st.b)
+  elif k==SK_IF: _scan_if(g,st.a,fid,last)
+  elif k==SK_WHILE {g.scan_d++;_scan_e(g,st.a);if st.flag {_rec(g,si.var_id,si.var_ty);_wr(g,si.var_id,2)};_scan_header(g,st);_scan_s(g,st.b,st.c,fid);g.scan_d--}
+  elif k==SK_FOR_RANGE {_scan_e(g,st.a);_scan_e(g,st.b);_rec(g,si.var_id,T_U64);_wr(g,si.var_id,2);g.scan_d++;_scan_header(g,st,st.filter);_scan_s(g,st.c,st.d,fid);g.scan_d--}
+  elif k==SK_FOR_ITER {_scan_e(g,st.a);if st.flag {_rec(g,si.var2_id,T_U64);_wr(g,si.var2_id,2)};_rec(g,si.var_id,si.var_ty);_wr(g,si.var_id,2);g.scan_d++;_scan_header(g,st,st.b);_scan_s(g,st.c,st.d,fid);g.scan_d--}
+  elif k==SK_MATCH: _scan_m(g,st.a,st.b,st.c,fid,last)
+  elif k==SK_DEFER||k==SK_TRUST: _scan_s(g,st.a,st.b,fid,last)
 
-_scan_if(g *WGen, id uint):
+_scan_if(g *WGen,id uint,fid uint=NO,tail bool=false):
  d = g.sm.ctx.ifs[id]; _scan_e(g, d.cond)
  if d.has_bind { _rec(g, g.sm.if_var[id], g.sm.if_ty[id]); _wr(g, g.sm.if_var[id], 2) }
- _scan_s(g, d.th_s, d.th_n)
+ _scan_s(g,d.th_s,d.th_n,fid,tail)
  for i..d.el_n:
   eid = d.el_s + i; el = g.sm.ctx.elifs[eid]; _scan_e(g, el.cond)
   if el.has_bind { _rec(g, g.sm.elif_var[eid], g.sm.elif_ty[eid]); _wr(g, g.sm.elif_var[eid], 2) }
-  _scan_s(g, el.b_s, el.b_n)
- _scan_s(g, d.eb_s, d.eb_n)
+  _scan_s(g,el.b_s,el.b_n,fid,tail)
+ _scan_s(g,d.eb_s,d.eb_n,fid,tail)
 
-_scan_m(g *WGen, sc, a_s, a_n uint):
+_scan_m(g *WGen,sc,a_s,a_n uint,fid uint=NO,tail bool=false):
  _scan_e(g, sc)
  for i..a_n:
   ar = g.sm.ctx.arms[a_s + i]
   for j..ar.p_n:
    pi = g.sm.pinfo[ar.p_s + j]
    for bi..pi.b_n { pb = g.sm.pbinds[pi.b_s + bi]; _rec(g, pb.var_id, pb.ty); _wr(g, pb.var_id, 2) }
-  _scan_s(g, ar.b_s, ar.b_n)
+  _scan_s(g,ar.b_s,ar.b_n,fid,tail)
 
 _scan_e(g *WGen, id uint):
  ex = g.sm.ctx.exprs[id]; ei = g.sm.einfo[id]; k = ex.kind
+ if g.tco_scan!=NO:
+  if (k in EK_ADDROF,EK_LAMBDA,EK_ARRAY,EK_STRUCT)||bk_util.has_array_frame_temp(g.sm,id): g.tco_scan=NO
+  elif k==EK_FIELD&&ei.rk==RK_SLICE_PTR&&ei.r1!=0: g.tco_scan=NO
+  elif k==EK_SLICE&&g.sm.tys[g.sm.einfo[ex.a].ty].kind==K_ARRAY: g.tco_scan=NO
  if k == EK_IDENT:
   if ei.rk == RK_LOCAL: _use(g, ei.r1)
   elif ei.rk == RK_CAPTURE: _use(g, 0)
@@ -161,11 +178,12 @@ _scan_e(g *WGen, id uint):
  elif k == EK_SLICE { _scan_e(g, ex.a); if ex.b != NO { _scan_e(g, ex.b) }; if ex.c != NO { _scan_e(g, ex.c) } }
  elif k == EK_CALL:
   ci = g.sm.einfo[ex.a]
-  if ei.rk == RK_PUSH_FSTR:
-   if ci.r2 != 0: g.self_nopin = true
-   else { base = g.sm.ctx.exprs[ex.a].a; if !g.sm.is_ptr(g.sm.einfo[base].ty): _mark_addr(g, base) }
-  elif ci.rk == RK_METHOD && ci.r2 == 0:
-   base = g.sm.ctx.exprs[ex.a].a; if !g.sm.is_ptr(g.sm.einfo[base].ty): _mark_addr(g, base)
+  if ei.rk==RK_PUSH_FSTR&&ci.r2!=0: g.self_nopin=true
+  elif ci.r2==0&&(ei.rk==RK_PUSH_FSTR||ci.rk==RK_METHOD):
+   base=g.sm.ctx.exprs[ex.a].a
+   if !g.sm.is_ptr(g.sm.einfo[base].ty):
+    _mark_addr(g,base)
+    if g.tco_scan!=NO&&ci.rk==RK_METHOD&&bk_util.frame_temp_root(g.sm,base)!=NO: g.tco_scan=NO
   _scan_e(g, ex.a)
   for i..ex.ival: _scan_e(g, g.sm.ctx.cargs[ex.d + i].val)
  elif k == EK_STRUCT { for i..ex.c: _scan_e(g, g.sm.ctx.lfields[ex.b + i].val) }
@@ -198,9 +216,12 @@ plan_fn(g *WGen, fid, sl0 uint) uses alloc mem:
   _rec(g, i, ty)
   if g.release && !g.trace && g.sm.is_slice_like(ty): g.loc_used[i] = 0
  if f.ret_lid != NO { _rec(g, f.ret_lid, f.ret); _wr(g, f.ret_lid, 2) }
+ // Accumulate direct and additive tail calls in the body only. NO forbids frame reuse.
+ g.tco_scan=NO
  for i..f.req_n: _scan_e(g, g.sm.ctx.ids[f.req_s + i])
  for i..f.ens_n: _scan_e(g, g.sm.ctx.ids[f.ens_s + i])
- _scan_s(g, f.body_s, f.body_n)
+ if !g.trace&&f.recv==NO&&!f.fallible&&f.ret_lid==NO: g.tco_scan=0
+ _scan_s(g,f.body_s,f.body_n,fid,true)
  if drop_plan.fn_has_drops(g.sm, fid):
   fs, fn_ = drop_plan.fn_flags(g.sm, fid); for fi..fn_ { _rec(g, fs + fi, T_BOOL); _wr(g, fs + fi, 2) }
   _, ln = drop_plan.fn_locs(g.sm, fid); for dl..ln { if drop_plan.is_local_drop_active(g.sm, fid, dl): _nopin(g, dl) }
@@ -255,6 +276,7 @@ pkg load_slice_field(g *WGen, eid, off uint) uses alloc mem:
   ao = wasm_expr.emit_val_i32_off(g, eid); mem_op(&g.b, I64_LD, 0, ao + off)
 
 plan_init(g *WGen) uses alloc mem:
+ g.tco_scan=NO
  for gi..g.sm.globals.len { gv = g.sm.globals[gi].val; if gv != NO: _scan_e(g, gv) }
  base = g.t1 + 1
  for i..g.loc_ty.len:

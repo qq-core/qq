@@ -4,97 +4,16 @@ import ast.*; import tys.*; import wasm_enc.*; import wasm_gen.*
 
 TAIL_SLOT = (1 as uint) << 61
 
-_is_self_call(sm *Sema, eid, fid uint) bool:
- ex = sm.ctx.exprs[eid]
- if ex.kind != EK_CALL || ex.ival != sm.fns[fid].par_n: return false
- ci = sm.einfo[ex.a]
- ci.rk == RK_FN && ci.r1 == fid
-
-_tco_expr_kind(sm *Sema, eid, fid uint, allow_add bool) uint:
- if _is_self_call(sm, eid, fid): return 1
- ex = sm.ctx.exprs[eid]
- if allow_add && ex.kind == EK_BINARY && ex.a == BO_ADD && _is_self_call(sm, ex.c, fid) && !bk_util.call_has_ctl(sm.ctx, ex.c): return 2
- 0
-
-_scan_e_bad(sm *Sema, id uint) bool:
- ex = sm.ctx.exprs[id]; ei = sm.einfo[id]; k = ex.kind
- if bk_util.has_array_frame_temp(sm, id): return true
- if k == EK_ADDROF || k == EK_LAMBDA || k == EK_ARRAY || k == EK_STRUCT: return true
- if k == EK_FIELD && ei.rk == RK_SLICE_PTR && ei.r1 != 0: return true
- if k == EK_SLICE && sm.tys[sm.einfo[ex.a].ty].kind == K_ARRAY: return true
- if k == EK_UNARY || k == EK_CAST: return _scan_e_bad(sm, ex.b)
- if k == EK_BINARY: return _scan_e_bad(sm, ex.b) || _scan_e_bad(sm, ex.c)
- if k == EK_INDEX || k == EK_COALESCE: return _scan_e_bad(sm, ex.a) || _scan_e_bad(sm, ex.b)
- if k == EK_DEREF || k == EK_FIELD || k == EK_TRY: return _scan_e_bad(sm, ex.a)
- if k == EK_SLICE: return _scan_e_bad(sm, ex.a) || (ex.b != NO && _scan_e_bad(sm, ex.b)) || (ex.c != NO && _scan_e_bad(sm, ex.c))
- if k == EK_CALL:
-  ci = sm.einfo[ex.a]
-  // A non-pointer receiver may borrow temporary backing in this activation.
-  if ci.rk == RK_METHOD && ci.r2 == 0:
-   base = sm.ctx.exprs[ex.a].a
-   if !sm.is_ptr(sm.einfo[base].ty) && bk_util.frame_temp_root(sm, base) != NO: return true
-  if _scan_e_bad(sm, ex.a): return true
-  for i..ex.ival { if _scan_e_bad(sm, sm.ctx.cargs[ex.d + i].val): return true }
-  return false
- if k == EK_CHAINED { for i..ex.b { if _scan_e_bad(sm, sm.ctx.ids[ex.a + i]): return true }; return false }
- if k == EK_IN { if _scan_e_bad(sm, ex.a): return true; for i..ex.c { if _scan_e_bad(sm, sm.ctx.ids[ex.b + i]): return true }; return false }
- if k == EK_FSTR { for i..ex.c { pe = sm.ctx.ids[ex.a + i]; if pe != NO && _scan_e_bad(sm, pe): return true }; return false }
- if k == EK_IF { d = sm.ctx.ifs[ex.a]; if _scan_e_bad(sm, d.cond) || (_scan_tco(sm, d.th_s, d.th_n, NO, false, false) & 4) != 0 || (_scan_tco(sm, d.eb_s, d.eb_n, NO, false, false) & 4) != 0: return true; for i..d.el_n { el = sm.ctx.elifs[d.el_s + i]; if _scan_e_bad(sm, el.cond) || (_scan_tco(sm, el.b_s, el.b_n, NO, false, false) & 4) != 0: return true }; return false }
- if k == EK_MATCH { if _scan_e_bad(sm, ex.a): return true; for i..ex.c { ar = sm.ctx.arms[ex.b + i]; if (_scan_tco(sm, ar.b_s, ar.b_n, NO, false, false) & 4) != 0: return true }; return false }
- if k == EK_TRUST: return (_scan_tco(sm, ex.a, ex.b, NO, false, false) & 4) != 0
- if k == EK_CATCH { if _scan_e_bad(sm, ex.a): return true; for i..ex.c { ca = sm.ctx.carms[ex.b + i]; if (_scan_tco(sm, ca.b_s, ca.b_n, NO, false, false) & 4) != 0: return true }; return false }
- false
-
-_scan_tco(sm *Sema, s, n, fid uint, allow_add, at_tail bool) uint:
- m = 0
- for i..n:
-  st = sm.ctx.stmts[sm.ctx.ids[s + i]]; k = st.kind; is_last = at_tail && i + 1 == n
-  if k == SK_USE || k == SK_DEFER || k == SK_WITH: return 4
-  if k == SK_TRUST { m |= _scan_tco(sm, st.a, st.b, fid, allow_add, is_last) }
-  elif k == SK_EXPR:
-   if _scan_e_bad(sm, st.a): return 4
-   if is_last && fid != NO: m |= _tco_expr_kind(sm, st.a, fid, allow_add)
-  elif k == SK_RETURN:
-   if st.a != NO { if _scan_e_bad(sm, st.a): return 4; if fid != NO: m |= _tco_expr_kind(sm, st.a, fid, allow_add) }
-  elif k == SK_GUARD:
-   if _scan_e_bad(sm, st.a): return 4
-   if st.b == GK_RETURN && st.c != NO { if _scan_e_bad(sm, st.c): return 4; if fid != NO: m |= _tco_expr_kind(sm, st.c, fid, allow_add) }
-  elif k == SK_IF:
-   d = sm.ctx.ifs[st.a]
-   if _scan_e_bad(sm, d.cond): return 4
-   m |= _scan_tco(sm, d.th_s, d.th_n, fid, allow_add, is_last)
-   m |= _scan_tco(sm, d.eb_s, d.eb_n, fid, allow_add, is_last)
-   for j..d.el_n { el = sm.ctx.elifs[d.el_s + j]; if _scan_e_bad(sm, el.cond): return 4; m |= _scan_tco(sm, el.b_s, el.b_n, fid, allow_add, is_last) }
-  elif k == SK_MATCH:
-   if _scan_e_bad(sm, st.a): return 4
-   for j..st.c { ar = sm.ctx.arms[st.b + j]; m |= _scan_tco(sm, ar.b_s, ar.b_n, fid, allow_add, is_last) }
-  elif k == SK_WHILE { if _scan_e_bad(sm, st.a): return 4; m |= _scan_tco(sm, st.b, st.c, fid, allow_add, false) }
-  elif k == SK_FOR_RANGE || k == SK_FOR_ITER:
-   if _scan_e_bad(sm, st.a) || (st.b != NO && _scan_e_bad(sm, st.b)): return 4
-   if k == SK_FOR_RANGE && st.filter != NO && _scan_e_bad(sm, st.filter): return 4
-   m |= _scan_tco(sm, st.c, st.d, fid, allow_add, false)
-  elif k == SK_ASSIGN { if _scan_e_bad(sm, st.a) || _scan_e_bad(sm, st.c): return 4 }
-  elif k == SK_DECL { if st.b != NO && _scan_e_bad(sm, st.b): return 4 }
-  elif k == SK_INCDEC { if _scan_e_bad(sm, st.a): return 4 }
-  elif k == SK_UNPACK { if _scan_e_bad(sm, st.c): return 4 }
-  if (m & 4) != 0: return 4
- m
-
 /// Returns `0` (none), `1` (direct self-TCO), or `2` (additive-accumulator self-TCO).
 plan_tco(g *WGen, fid uint) uint:
  f = g.sm.fns[fid]
- if f.recv != NO || f.fallible || f.ret_lid != NO || g.tmax > 0: return 0
+ if g.tco_scan==NO||g.tco_scan==0||g.tmax>0: return 0
  if g.con.has_any(fid, f.req_n, f.ens_n, g.release, g.unchecked): return 0
  if drop_plan.fn_has_drops(g.sm, fid): return 0
  if f.ret != T_VOID && !is_scalar(g.sm, f.ret): return 0
  for i..f.par_n { if !is_scalar(g.sm, g.sm.fparams[f.par_s + i].ty): return 0 }
  for i..g.loc_nopin.len { if g.loc_nopin[i] != 0: return 0 }
- allow_add = f.ret != T_VOID && g.sm.tys[f.ret].kind == K_INT
- m = _scan_tco(g.sm, f.body_s, f.body_n, fid, allow_add, true)
- if (m & 4) != 0: return 0
- if (m & 2) != 0 && allow_add: return 2
- if (m & 1) != 0: return 1
- 0
+ if (g.tco_scan&2)!=0: 2 else: 1
 
 _emit_tco_args_br(g *WGen, call_eid uint) uses alloc mem:
  f = g.sm.fns[g.cur_fn]; ex = g.sm.ctx.exprs[call_eid]; ei = g.sm.einfo[call_eid]
@@ -117,11 +36,11 @@ _emit_tco_args_br(g *WGen, call_eid uint) uses alloc mem:
 /// Emits a self-TCO loop jump (`br $tco_loop`) if `eid` is a direct or additive self-tail call.
 try_emit_tco(g *WGen, eid uint) bool uses alloc mem:
  if g.tco_kind == 0 || g.clean.len != 0 || g.cur_fn == NO || eid == NO: return false
- if _is_self_call(g.sm, eid, g.cur_fn) { _emit_tco_args_br(g, eid); return true }
- ex = g.sm.ctx.exprs[eid]
- if g.tco_kind == 2 && ex.kind == EK_BINARY && ex.a == BO_ADD && _is_self_call(g.sm, ex.c, g.cur_fn) && !bk_util.call_has_ctl(g.sm.ctx, ex.c):
-  f = g.sm.fns[g.cur_fn]
-  w_lget(g, g.tco_acc); wasm_expr.emit_coerce(g, ex.b, f.ret, NO)
+ kind=bk_util.tco_expr_kind(g.sm,eid,g.cur_fn,g.sm.fns[g.cur_fn].par_n,g.tco_kind==2)
+ if kind==1 {_emit_tco_args_br(g,eid);return true}
+ if kind==2:
+  ex=g.sm.ctx.exprs[eid];rty=g.sm.fns[g.cur_fn].ret
+  w_lget(g,g.tco_acc);wasm_expr.emit_coerce(g,ex.b,rty,NO)
   wasm_enc.op(&g.b, I64_ADD); w_lset(g, g.tco_acc)
   _emit_tco_args_br(g, ex.c); return true
  false
