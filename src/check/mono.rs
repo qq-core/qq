@@ -209,23 +209,24 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn pad_type_args(&mut self, name: &str, params: &[String], args: &[TyId], span: Span, report: bool) -> Vec<TyId> {
-        if report && args.len() != params.len() {
-            self.diags.error("E111", span, format!("'{name}' expects {} type argument(s), got {}", params.len(), args.len()));
+    pub(super) fn check_type_args<'a>(&mut self, name: &str, expected: usize, args: &'a [TyId], span: Span, report: bool) -> Option<&'a [TyId]> {
+        if args.len() == expected { return Some(args); }
+        // Method lookup must stop at a rejected match.
+        self.mono_limit_hit = true;
+        if report {
+            self.diags.error("E111", span, format!("'{name}' expects {expected} type argument(s), got {}", args.len()));
         }
-        let mut out = args.to_vec();
-        out.resize(params.len(), self.types.error);
-        out
+        None
     }
 
     pub(super) fn instantiate_struct(&mut self, arena: &Arena, tmpl_mod: usize, name: &str, args: &[TyId], span: Span, report: bool) -> Option<StructId> {
-        let tmpl = self.generic_structs[tmpl_mod][name].clone();
-        let args = self.pad_type_args(name, &tmpl.type_params, args, span, report);
-        if !self.check_map_key(tmpl_mod, name, &args, span, report) { return None; }
-        let key = (tmpl_mod, name.to_string(), args.clone());
+        let expected = self.generic_structs[tmpl_mod][name].type_params.len();
+        let args = self.check_type_args(name, expected, args, span, report)?;
+        if !self.check_map_key(tmpl_mod, name, args, span, report) { return None; }
+        let key = (tmpl_mod, name.to_string(), args.to_vec());
         if let Some(&sid) = self.mono_structs.get(&key) { return Some(sid); }
-        if !self.check_mono_limit(&args, span, report) { return None; }
-        let mangled = self.try_mangle(name, &args, span, report)?;
+        if !self.check_mono_limit(args, span, report) { return None; }
+        let mangled = self.try_mangle(name, args, span, report)?;
         if super::mono_name::is_compact_name(&mangled)
             && (self.struct_map[tmpl_mod].contains_key(&mangled)
                 || self.enum_map[tmpl_mod].contains_key(&mangled)
@@ -234,23 +235,24 @@ impl Checker<'_> {
             self.mono_error(span, report, "generic specialization name fingerprint collision");
             return None;
         }
+        let tmpl = self.generic_structs[tmpl_mod][name].clone();
         let sid = self.push_struct_shell(tmpl_mod, mangled, tmpl.packed, Some(key.clone()), tmpl.span);
         self.mono_structs.insert(key, sid);
         self.mono_depth += 1;
         self.ty_mono_depth.insert(TypeNode::Struct(sid), self.mono_depth as u16);
-        let subst = Self::make_subst(&tmpl.type_params, &args);
+        let subst = Self::make_subst(&tmpl.type_params, args);
         self.layout_struct(arena, sid, tmpl_mod, &tmpl.fields, Some(&subst), report);
         self.mono_depth -= 1;
         Some(sid)
     }
 
     pub(super) fn instantiate_enum(&mut self, arena: &Arena, tmpl_mod: usize, name: &str, args: &[TyId], span: Span, report: bool) -> Option<EnumId> {
-        let tmpl = self.generic_enums[tmpl_mod][name].clone();
-        let args = self.pad_type_args(name, &tmpl.type_params, args, span, report);
-        let key = (tmpl_mod, name.to_string(), args.clone());
+        let expected = self.generic_enums[tmpl_mod][name].type_params.len();
+        let args = self.check_type_args(name, expected, args, span, report)?;
+        let key = (tmpl_mod, name.to_string(), args.to_vec());
         if let Some(&eid) = self.mono_enums.get(&key) { return Some(eid); }
-        if !self.check_mono_limit(&args, span, report) { return None; }
-        let mangled = self.try_mangle(name, &args, span, report)?;
+        if !self.check_mono_limit(args, span, report) { return None; }
+        let mangled = self.try_mangle(name, args, span, report)?;
         if super::mono_name::is_compact_name(&mangled)
             && (self.struct_map[tmpl_mod].contains_key(&mangled)
                 || self.enum_map[tmpl_mod].contains_key(&mangled)
@@ -259,29 +261,31 @@ impl Checker<'_> {
             self.mono_error(span, report, "generic specialization name fingerprint collision");
             return None;
         }
+        let tmpl = self.generic_enums[tmpl_mod][name].clone();
         let eid = self.push_enum_shell(tmpl_mod, mangled, &tmpl.variants, tmpl.non_exhaustive, tmpl.span);
         self.types.enums[eid.0 as usize].generic_origin = Some(key.clone());
         self.mono_enums.insert(key, eid);
         self.mono_depth += 1;
         self.ty_mono_depth.insert(TypeNode::Enum(eid), self.mono_depth as u16);
-        let subst = Self::make_subst(&tmpl.type_params, &args);
+        let subst = Self::make_subst(&tmpl.type_params, args);
         self.layout_enum(arena, eid, tmpl_mod, &tmpl.variants, Some(&subst), report);
         self.mono_depth -= 1;
         Some(eid)
     }
 
     pub(super) fn instantiate_fn(&mut self, arena: &Arena, tmpl_mod: usize, name: &str, args: &[TyId], span: Span, report: bool) -> Option<FnId> {
-        let tmpl = self.generic_fns[tmpl_mod][name].clone();
-        let args = self.pad_type_args(name, &tmpl.type_params, args, span, report);
-        if !self.check_map_key(tmpl_mod, name, &args, span, report) { return None; }
-        let key = (tmpl_mod, name.to_string(), args.clone());
+        let expected = self.generic_fns[tmpl_mod][name].type_params.len();
+        let args = self.check_type_args(name, expected, args, span, report)?;
+        if !self.check_map_key(tmpl_mod, name, args, span, report) { return None; }
+        let key = (tmpl_mod, name.to_string(), args.to_vec());
         if let Some(&fid) = self.mono_fns.get(&key) { return Some(fid); }
-        if !self.check_mono_limit(&args, span, report) { return None; }
-        let mangled = self.try_mangle(name, &args, span, report)?;
+        if !self.check_mono_limit(args, span, report) { return None; }
+        let mangled = self.try_mangle(name, args, span, report)?;
         if super::mono_name::has_compact_fn_name_collision(&self.fns, tmpl_mod, None, None, &mangled) {
             self.mono_error(span, report, "generic specialization name fingerprint collision"); return None;
         }
-        let subst = Self::make_subst(&tmpl.type_params, &args);
+        let tmpl = self.generic_fns[tmpl_mod][name].clone();
+        let subst = Self::make_subst(&tmpl.type_params, args);
         let fid = FnId(self.fns.len() as u32);
         self.mono_fns.insert(key, fid);
         self.push_mono_fn(arena, fid, tmpl_mod, None, mangled, &tmpl, subst, span);
@@ -306,16 +310,16 @@ impl Checker<'_> {
         let rparams = if tmpl.recv_type_params.is_empty() && !recv_args.is_empty() {
             self.generic_structs[tmpl_mod].get(&tmpl_name).map_or_else(Vec::new, |g| g.type_params.clone())
         } else { tmpl.recv_type_params.clone() };
-        let extra = self.pad_type_args(method_name, &tmpl.type_params, extra_args, span, report);
-        let key = (sid, method_name.to_string(), extra.clone());
+        let extra = self.check_type_args(method_name, tmpl.type_params.len(), extra_args, span, report)?;
+        let key = (sid, method_name.to_string(), extra.to_vec());
         if let Some(&fid) = self.mono_methods.get(&key) { return Some(fid); }
-        if !self.check_mono_limit(&recv_args, span, report) || !self.check_mono_limit(&extra, span, report) { return None; }
-        let mangled = if extra.is_empty() { method_name.to_string() } else { self.try_mangle(method_name, &extra, span, report)? };
+        if !self.check_mono_limit(&recv_args, span, report) || !self.check_mono_limit(extra, span, report) { return None; }
+        let mangled = if extra.is_empty() { method_name.to_string() } else { self.try_mangle(method_name, extra, span, report)? };
         if super::mono_name::has_compact_fn_name_collision(&self.fns, tmpl_mod, Some(sid), None, &mangled) {
             self.mono_error(span, report, "generic specialization name fingerprint collision"); return None;
         }
         let mut subst = Self::make_subst(&rparams, &recv_args);
-        subst.extend(Self::make_subst(&tmpl.type_params, &extra));
+        subst.extend(Self::make_subst(&tmpl.type_params, extra));
         let fid = FnId(self.fns.len() as u32);
         self.mono_methods.insert(key, fid);
         if extra.is_empty() { self.method_map[sid.0 as usize].insert(method_name.to_string(), fid); }

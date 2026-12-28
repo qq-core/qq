@@ -96,21 +96,21 @@ impl Checker<'_> {
         } else {
             tmpl.recv_type_params.clone()
         };
-        let extra = self.pad_type_args(name, &tmpl.type_params, extra_args, span, report);
-        let key = (eid, name.to_string(), extra.clone());
+        let extra = self.check_type_args(name, tmpl.type_params.len(), extra_args, span, report)?;
+        let key = (eid, name.to_string(), extra.to_vec());
         if let Some(&fid) = self.mono_enum_methods.get(&key) {
             return Some(fid);
         }
-        if !self.check_mono_limit(&rargs, span, report) || !self.check_mono_limit(&extra, span, report) {
+        if !self.check_mono_limit(&rargs, span, report) || !self.check_mono_limit(extra, span, report) {
             return None;
         }
-        let mangled = if extra.is_empty() { name.to_string() } else { self.try_mangle(name, &extra, span, report)? };
+        let mangled = if extra.is_empty() { name.to_string() } else { self.try_mangle(name, extra, span, report)? };
         if crate::check::mono_name::has_compact_fn_name_collision(&self.fns, tmod, None, Some(eid), &mangled) {
             self.mono_error(span, report, "generic specialization name fingerprint collision");
             return None;
         }
         let mut subst = Self::make_subst(&rparams, &rargs);
-        subst.extend(Self::make_subst(&tmpl.type_params, &extra));
+        subst.extend(Self::make_subst(&tmpl.type_params, extra));
         let fid = FnId(self.fns.len() as u32);
         self.mono_enum_methods.insert(key, fid);
         if extra.is_empty() {

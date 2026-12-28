@@ -58,6 +58,7 @@ impl Checker<'_> {
                 if ctx.report { self.expr_res.insert(id, ExprRes::MethodCall { recv: base, func: fid }); }
                 return self.fns[fid.0 as usize].ret;
             }
+            if self.mono_limit_hit { return self.types.error; }
         }
         if (name == "size" || name == "align" || name == "has_close") && bt != self.types.error {
             ctx.read_only.insert(id);
