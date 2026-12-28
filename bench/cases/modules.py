@@ -30,6 +30,46 @@ main():
             ("bridge.qq", "import c/lib/part.*\nimport b/lib/part as b\ntotal() uint: N+b.num()\n"),
         ), profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
     ),
+    # A qualified call uses the summary for that module even when another module exports the same name.
+    *[
+        Case(
+            f"qualified_temporary_summary_{module}", "temporal", kind, expected,
+            """import messages
+import archive/messages as archive
+import std/str
+
+struct Card: value str
+Card.finish() str.Buf uses alloc: str.buf_from(value)
+
+struct Msg: text str.Buf
+Msg.add_raw(name str,value str) uses alloc:
+ text.push(name)
+ text.push(value)
+
+main()!empty uses alloc state:
+ card=Card{"hello"}
+ msg=Msg{str.buf_new()}
+"""
+            + f' msg.add_raw("embeds",{module}.embeds([card.finish()])?)\n assert(msg.text=="embedshello")\n',
+            extra_files=(
+                ("messages.qq", """import std/str
+
+pub embeds(parts const []str) str.Buf!empty uses alloc state:
+ if parts.len==0: fail empty
+ str.buf_from(parts[0])
+"""),
+                ("archive/messages.qq", """import std/str
+
+mut saved=""
+pub embeds(parts const []str) str.Buf!empty uses alloc state:
+ if parts.len==0: fail empty
+ saved=parts[0]
+ str.buf_from(parts[0])
+"""),
+            ), profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+        )
+        for module, kind, expected in (("messages", "run", "pass"), ("archive", "check", "err:E122"))
+    ],
     Case(
         "import_distinct_wildcards", "cap", "check", "err:E118",
         "import a/part.*\nimport b/part.*\nf() uint: num()\n",
