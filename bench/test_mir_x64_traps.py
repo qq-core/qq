@@ -2,7 +2,6 @@
 """Exercise checked x86-64 MIR with compact and stripped trap diagnostics."""
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,7 +9,7 @@ import re
 import subprocess
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-linux"
@@ -198,17 +197,20 @@ main() int uses io:
 """
 
 
+def expect(actual, expected, context):
+    if actual != expected:
+        raise ValueError(f"{context} expected {expected!r}, got {actual!r}")
+
+
 def build(qq, src, name, flags):
     out = src.with_name(name)
     receipt = out.with_suffix(".json")
     cmd = [qq, "build", "-t", TARGET, "--release", "--verify-output", "--timings",
            "--receipt", receipt, "-o", out, src, *flags]
     built = subprocess.run(cmd, capture_output=True, timeout=45)
-    assert built.returncode == 0, (cmd, built.stderr.decode())
-    info = json.loads(receipt.read_text())
-    assert info["backend_verified"] and info["verified_instructions"] > 0
-    data = out.read_bytes()
-    assert info["artifact_bytes"] == len(data) and info["artifact_sha256"] == hashlib.sha256(data).hexdigest()
+    if built.returncode != 0:
+        raise ValueError(f"{src.parent.name} {name} build exited {built.returncode}\n{built.stderr!r}")
+    verified_artifact(receipt.read_bytes(), out, TARGET, release=True)
     selected = re.search(rb"(?m)^mir: (\d+) functions?", built.stderr)
     return out, int(selected[1]) if selected else 0
 
@@ -240,7 +242,7 @@ def check(qq, base, name, source, runner, cases, trap=("05", "bounds"), imports=
                 code, reason, location = (*trap, result) if isinstance(result, str) else result
                 where = "" if mode == "stripped" else f" ({reason}) at {location}"
                 expected = (1, b"", f"qq trap 0x{code}{where}\n".encode())
-            assert (p.returncode, p.stdout, p.stderr) == expected, (name, mode, argv, expected, p)
+            expect((p.returncode, p.stdout, p.stderr), expected, f"{name} {mode} {argv!r}")
     return counts
 
 
@@ -256,43 +258,45 @@ def check_vtable(qq, base, runner):
         ((), "".join(reference).encode()),
         (("oob",), "main.qq:16"),
     ])
-    assert counts[0] == 0 and min(counts[1:]) > 0, counts
+    expect(counts[0], 0, "vtable direct selection count")
+    if min(counts[1:]) == 0:
+        raise ValueError(f"vtable MIR selection missing in {counts}")
     folder = base / "vtable"
-    assert (folder / "direct").read_bytes() != (folder / "mir").read_bytes()
+    if (folder / "direct").read_bytes() == (folder / "mir").read_bytes():
+        raise ValueError("vtable MIR build did not change the direct image")
     for mode in ("direct", "mir", "stripped"):
         receipt = json.loads((folder / f"{mode}.json").read_text())
-        assert receipt["verified_indirect_calls"] >= 2, (mode, receipt)
+        if receipt["verified_indirect_calls"] < 2:
+            raise ValueError(f"vtable {mode} did not verify both indirect calls")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
-    if not __debug__:
-        parser.error("MIR trap checks require Python assertions")
     qq = parser.parse_args().qq.resolve()
     os.environ["QQ_STD"] = str(ROOT / "std")
     runner = direct_runner(TARGET, ROOT)
     with tempfile.TemporaryDirectory(prefix="qq_mir_x64_traps_") as tmp:
-        base = Path(tmp)
+        base = Path(tmp).resolve()
         check_vtable(qq, base, runner)
         collision = check(qq, base, "collision", COLLISION, runner, [
             (("x", "", "b"), "main.qq:3"),
             (("ab", "", "b"), 97 * 211 + 98 * 74),
         ])
-        assert collision == [0, 1, 1], collision
+        expect(collision, [0, 1, 1], "collision selection counts")
         caller_callee = check(qq, base, "caller-callee", CALLER_CALLEE, runner, [
             (("abc", "a", "a"), 98),
             (("", "", ""), "main.qq:3"),
             (("", "a", ""), "leaf.qq:3"),
         ], imports=(("leaf.qq", CALLEE),))
-        assert caller_callee == [0, 2, 2], caller_callee
+        expect(caller_callee, [0, 2, 2], "caller-callee selection counts")
         division = check(qq, base, "division", DIVISION, runner, [
             (("abcd", "xyz"), 32),
             (("", "xyz"), "main.qq:2"),
             (("abcd", ""), "main.qq:3"),
             (("", ""), "main.qq:2"),
         ], trap=("10", "div0"))
-        assert division == [0, 1, 1], division
+        expect(division, [0, 1, 1], "division selection counts")
         compound = check(qq, base, "compound", COMPOUND, runner, [
             (("abcd", "abcde", "xyz"), 2),
             (("", "abcde", "xyz"), "main.qq:3"),
@@ -300,9 +304,10 @@ def main():
             (("abcd", "abcde", ""), "main.qq:5"),
             (("", "", ""), "main.qq:3"),
         ], trap=("10", "div0"))
-        assert compound == [0, 1, 1], compound
+        expect(compound, [0, 1, 1], "compound selection counts")
         mixed = check(qq, base, "mixed", MIXED, runner, [(("", "", ""), "main.qq:3"), (("ab", "", ""), 2 * 98)])
-        assert mixed[1] > 0 and mixed[2] == mixed[1] + 1, mixed
+        if mixed[1] == 0 or mixed[2] != mixed[1] + 1:
+            raise ValueError(f"mixed selection counts differ from the expected relationship: {mixed}")
         # Keep the statement and the index on the same line in both direct layouts.
         control = MIXED.replace("j*3+(\n  s[i+z] as uint)", "j*3+(s[i+z] as uint)")
         control = control.replace("read(s str,i,j uint)", "read(s str,i,j,k uint)")
@@ -315,24 +320,26 @@ def main():
             (("abc", "", "", "c"), 197),
         ])
         proved = check(qq, base, "proved", PROVED, runner, [(("", "", ""), 0), (("abc", "", "c"), 2 * (3 + 99))])
-        assert proved == [0, 1, 1], proved
+        expect(proved, [0, 1, 1], "proved selection counts")
         elided = check(qq, base, "elided-loop", PROVED_LOOP, runner, [
             (("abcd", "12", "x", "xyz"), 587),
             (("a", "1", "", ""), "main.qq:3"),
             (("a", "12", "", ""), 0),
         ])
-        assert elided == [0, 0, 0], elided
+        expect(elided, [0, 0, 0], "elided-loop selection counts")
         loop = base / "elided-loop"
         direct_stripped, selected = build(qq, loop / "main.qq", "direct-stripped", ("--strip-traps",))
-        assert selected == 0
-        assert (loop / "direct").read_bytes() == (loop / "mir").read_bytes()
-        assert direct_stripped.read_bytes() == (loop / "stripped").read_bytes()
+        expect(selected, 0, "elided-loop direct stripped selection count")
+        if (loop / "direct").read_bytes() != (loop / "mir").read_bytes():
+            raise ValueError("elided-loop MIR fallback changed the direct image")
+        if direct_stripped.read_bytes() != (loop / "stripped").read_bytes():
+            raise ValueError("elided-loop MIR fallback changed the stripped direct image")
         division_proof = check(qq, base, "division-proof", DIVISION_PROOF, runner, [
             (("a", "dddd"), 217),
             (("", "ddd"), 0),
             (("", "dddd"), "main.qq:3"),
         ])
-        assert division_proof == [0, 1, 1], division_proof
+        expect(division_proof, [0, 1, 1], "division-proof selection counts")
         order = check(qq, base, "order", ORDER, runner, [
             (("", "", "", ""), ("05", "bounds", "main.qq:2")),
             (("", "", "", "r"), ("10", "div0", "main.qq:6")),
@@ -341,7 +348,7 @@ def main():
             (("abc", "a", "xyz", ""), 138),
             (("abc", "a", "xyz", "r"), 138),
         ])
-        assert order == [0, 2, 2], order
+        expect(order, [0, 2, 2], "order selection counts")
         prefix = check(qq, base, "prefix", GUARDED_PREFIX, runner, [
             (("a", "XYZ", "t", "xxxx", "xxxx", ""), 0),
             (("abcd", "XY", "", "xxxx", "xxxx", ""), 0),
@@ -351,7 +358,7 @@ def main():
             (("ab", "XYZ", "", "i", "jjj", ""), ("10", "div0", "main.qq:9")),
             (("ab", "XYZ", "", "i", "jjj", "dd"), "main.qq:10"),
         ])
-        assert prefix == [0, 1, 1], prefix
+        expect(prefix, [0, 1, 1], "prefix selection counts")
     tested = "diagnostics and selections" if runner is not None else "verified selections"
     print(f"PASS x86-64 MIR trap {tested}")
 

@@ -39,6 +39,7 @@ def expected(i):
 
 
 def check(qq, runner, folder, slot):
+    folder = folder.resolve()
     src = folder / f"slot{slot}.qq"
     src.write_text(program(slot), encoding="utf-8")
     reference = "".join(f"{expected(i)}\n" for i in range(16))

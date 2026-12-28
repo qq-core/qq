@@ -125,10 +125,11 @@ def main():
         print("SKIP x86-64 MIR spills require a Linux runner")
         return
     with tempfile.TemporaryDirectory(prefix="qq_mir_x64_spills_") as folder:
+        root = Path(folder).resolve()
         # The wider checked case leaves two distinct values spilled at the operator.
         for words, release in ((15, False), (12, False), (12, True)):
             for name in OPS:
-                check(args.qq.resolve(), runner, Path(folder), words, name, release)
+                check(args.qq.resolve(), runner, root, words, name, release)
     print("Verified ordinary and MIR x86-64 arithmetic agree with 1,950 reference results and six trap pairs")
 
 
