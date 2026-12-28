@@ -2,6 +2,7 @@
 /// path-safety validation, PAX `'x'`/`'g'` handling, and entry/size bomb limits.
 
 import std/_tar_header as header
+import std/_tar_names as names_index
 import std/path
 import std/str
 import std/vec
@@ -78,30 +79,30 @@ _parse_pax(rec str,is_global bool,pax_path *str) uint:
   i=end
  _OK
 
+// Path safety allows at most one initial ./ and one trailing slash.
+_entry_name(raw str) str:
+ start=if str.starts_with(raw,"./"): 2 else: 0
+ end=if raw[raw.len-1]=='/': raw.len-1 else: raw.len
+ raw[start..end]
+
 _add_entry(raw str,is_dir bool,mode,size,data_off,max_entries,max_total uint,
- seen,total *uint,names *str.Buf,entries *vec.Vec<Entry>) uint uses alloc:
- if raw.len==0: return _EUNSAFE
- if is_dir&&(raw=="."||raw=="./"):
-  if *seen>=max_entries: return _ELIMIT
-  *seen=*seen+1;return _OK
- if !is_safe_rel_path(raw): return _EUNSAFE
- if !is_dir:
-  if raw[raw.len-1]=='/': return _EBAD
-  if str.ends_with(raw,"/."): return _EUNSAFE
- ne=raw.len
- while ne>0&&raw[ne-1]=='/': ne--
- ns=0
- while ns<=ne&&ne-ns>=2&&raw[ns]=='.'&&raw[ns+1]=='/': ns+=2
- if ne<=ns: return _EUNSAFE
+ seen,total *uint,names *str.Buf,entries *vec.Vec<Entry>,index *names_index.Index) uint uses alloc:
+ root=is_dir&&(raw=="."||raw=="./")
+ if !root:
+  if !is_safe_rel_path(raw): return _EUNSAFE
+  if !is_dir&&raw[raw.len-1]=='/': return _EBAD
  if *seen>=max_entries||size>max_total-*total: return _ELIMIT
- noff=names.len;nlen=ne-ns
- names.push(raw[ns..ne])
+ name=if root: "" else: _entry_name(raw)
+ if !index.insert(name,is_dir): return _EUNSAFE
  *seen=*seen+1;*total=*total+size
- entries.push(Entry{=size mode is_dir name_off=noff name_len=nlen off=data_off})
+ if root: return _OK
+ noff=names.len
+ names.push(name)
+ entries.push(Entry{=size mode is_dir name_off=noff name_len=name.len off=data_off})
  _OK
 
 _parse_prefix_entry(h str,nml uint,is_dir bool,mode,size,data_off,max_entries,max_total uint,
- seen,total *uint,names *str.Buf,entries *vec.Vec<Entry>) uint uses alloc:
+ seen,total *uint,names *str.Buf,entries *vec.Vec<Entry>,index *names_index.Index) uint uses alloc:
  if h.len<500||nml>100: return _EBAD
  prl=header.cstr_len(h[345..500])
  tmp byte[256]
@@ -111,9 +112,9 @@ _parse_prefix_entry(h str,nml uint,is_dir bool,mode,size,data_off,max_entries,ma
  if o>0&&pre[o-1]!='/' {tmp[o]='/';o++}
  for i..nml: tmp[o+i]=h[i]
  o+=nml
- _add_entry(tmp[..o] as str,is_dir,mode,size,data_off,max_entries,max_total,seen,total,names,entries)
+ _add_entry(tmp[..o] as str,is_dir,mode,size,data_off,max_entries,max_total,seen,total,names,entries,index)
 
-_parse_into(s str,max_entries uint,max_total uint,names *str.Buf,entries *vec.Vec<Entry>) uint uses alloc:
+_parse_into(s str,max_entries uint,max_total uint,names *str.Buf,entries *vec.Vec<Entry>,index *names_index.Index) uint uses alloc:
  if s.len<1024||(s.len&511)!=0: return _EBAD
  n=s.len;pos=0;zeros=0;seen=0;total=0;pax_path=""
  while pos<n:
@@ -136,36 +137,30 @@ _parse_into(s str,max_entries uint,max_total uint,names *str.Buf,entries *vec.Ve
   if !(tf in '0',0,'5'): return _EUNSAFE
   is_dir=tf=='5'
   if is_dir&&size!=0: return _EBAD
-  if pax_path.len==0&&!(h[345]!=0&&h[257..263]=="ustar\x00"):
-   nml=header.cstr_len(h[..100])
-   if nml>0&&nml<=100&&h[0]!='.'&&h[nml-1]!='/'&&h[nml-1]!='.':
-    nm=h[..nml]
-    if !is_safe_rel_path(nm): return _EUNSAFE
-    if seen>=max_entries||size>max_total-total: return _ELIMIT
-    noff=names.len;names.push(nm);seen++;total+=size
-    entries.push(Entry{=size mode is_dir name_off=noff name_len=nml off=data_off})
-    pos=next_pos;continue
-   rc=_add_entry(h[..nml],is_dir,mode,size,data_off,max_entries,max_total,&seen,&total,names,entries)
-   if rc!=_OK: return rc
+  rc=if pax_path.len>0:
+   pp=pax_path
+   pax_path=""
+   _add_entry(pp,is_dir,mode,size,data_off,max_entries,max_total,&seen,&total,names,entries,index)
   else:
-   rc=if pax_path.len>0:
-    pp=pax_path;pax_path=""
-    _add_entry(pp,is_dir,mode,size,data_off,max_entries,max_total,&seen,&total,names,entries)
+   nml=header.cstr_len(h[..100])
+   if h[345]!=0&&h[257..263]=="ustar\x00":
+    _parse_prefix_entry(h,nml,is_dir,mode,size,data_off,max_entries,max_total,&seen,&total,names,entries,index)
    else:
-    _parse_prefix_entry(h,header.cstr_len(h[..100]),is_dir,mode,size,data_off,
-     max_entries,max_total,&seen,&total,names,entries)
-   if rc!=_OK: return rc
+    _add_entry(h[..nml],is_dir,mode,size,data_off,max_entries,max_total,&seen,&total,names,entries,index)
+  if rc!=_OK: return rc
   pos=next_pos
  if zeros>=2&&pax_path.len==0: _OK else: _EBAD
 
-/// Borrows ustar data. Limits count PAX headers and their payloads. PAX `size` and `GNU.sparse.*` fail with `badtar`.
+/// Borrows ustar data. Duplicate names and file/directory conflicts fail with `unsafe`.
+/// Limits count PAX headers and their payloads. PAX `size` and `GNU.sparse.*` fail with `badtar`.
 parse_str(s str,max_entries uint,max_total uint) Archive!badtar|unsafe|limit uses alloc:
  est=if s.len>=2048: (s.len-1024)>>10 else: 0
  if est>max_entries: est=max_entries
  if est>4096: est=4096
  names=if est>0: str.buf_with_cap(est*24) else: str.buf_new()
  entries=if est>0: vec.with_cap<Entry>(est) else: vec.new<Entry>()
- rc=_parse_into(s,max_entries,max_total,&names,&entries)
+ index=names_index.new()
+ rc=_parse_into(s,max_entries,max_total,&names,&entries,&index)
  rc==_OK else {if rc==_EUNSAFE: fail unsafe;if rc==_ELIMIT: fail limit;fail badtar}
  Archive{=names entries data=s}
 
@@ -419,3 +414,55 @@ test "tar path safety, pax, gnu rejection, and malformed headers":
  assert(!is_safe_rel_path("a/./b")&&!is_safe_rel_path("dir/.")&&!is_safe_rel_path("././a"))
  for bad in ["a/.. /b","a/. /b","a/x./b","a/x ","a/..."]:
   _one_entry(&b0,bad,"",'0',0o644,"hi");assert(_tar_err(b0.as_str(),8,64)==_EUNSAFE&&!is_safe_rel_path(bad))
+
+test "tar rejects duplicate normalized names and file ancestors in either order":
+ for pair in [("item",'0',"./item",'0'),("pkg/",'5',"./pkg",'5'),("pkg",'0',"pkg/",'5'),
+  ("pkg/",'5',"pkg",'0'),("pkg",'0',"pkg/item",'0'),("pkg/item",'0',"./pkg",'0'),
+  ("pkg/sub/item",'0',"pkg/sub",'0'),(".",'5',"./",'5')]:
+  a,at,b,bt=pair
+  s=str.buf_new()
+  header.emit(&s,a,"",at,0o644,"")
+  header.emit(&s,b,"",bt,0o644,"")
+  header.zeros(&s,1024)
+  assert(_tar_err(s.as_str(),2,0)==_EUNSAFE)
+
+test "tar checks the effective USTAR and PAX name":
+ for pax in [false,true]:
+  s=str.buf_new()
+  header.emit(&s,"./pkg/file","",'0',0o644,"a")
+  if pax:
+   header.emit(&s,"pkg/file","",'x',0,"17 path=pkg/file\n")
+   header.emit(&s,"alias","",'0',0o644,"b")
+  else:
+   header.emit(&s,"file","pkg",'0',0o644,"b")
+  header.zeros(&s,1024)
+  assert(_tar_err(s.as_str(),4,40)==_EUNSAFE)
+ // The local extended header and raw overridden name do not occupy archive paths.
+ s=str.buf_new()
+ header.emit(&s,"pkg/file","",'0',0o644,"a")
+ header.emit(&s,"pkg/file","",'x',0,"16 path=./pkg/f\n")
+ header.emit(&s,"pkg/file","",'0',0o644,"b")
+ header.emit(&s,"pkg","",'5',0o755,"")
+ header.emit(&s,"./","",'5',0o755,"")
+ header.zeros(&s,1024)
+ a=parse_str(s.as_str(),5,18)?
+ assert(a.len()==3&&a.entry_name(0)=="pkg/file"&&a.entry_data(0)=="a")
+ assert(a.entry_name(1)=="pkg/f"&&a.entry_data(1)=="b"&&a.entry_name(2)=="pkg")
+ assert(_tar_err(s.as_str(),4,18)==_ELIMIT)
+
+test "tar keeps distinct parents and full-width PAX components after index growth":
+ s=str.buf_new()
+ for i..24:
+  name=str.buf_from(f"node_{i}")
+  header.emit(&s,name.as_str(),"",'0',0o644,"")
+ leaf=str.repeat("x",255)
+ for parent in ["pkg","Pkg"]:
+  rec=str.buf_from(f"269 path={parent}/{leaf.as_str()}\n")
+  header.emit(&s,"stub","",'x',0,rec.as_str())
+  header.emit(&s,"stub","",'0',0o644,parent)
+ header.emit(&s,"pkg","",'5',0o755,"")
+ header.zeros(&s,1024)
+ a=parse_str(s.as_str(),29,544)?
+ assert(a.len()==27&&a.entry_name(26)=="pkg")
+ assert(a.entry_name(24)==f"pkg/{leaf.as_str()}"&&a.entry_data(24)=="pkg")
+ assert(a.entry_name(25)==f"Pkg/{leaf.as_str()}"&&a.entry_data(25)=="Pkg")

@@ -1,0 +1,53 @@
+/// Archive-local namespace index for normalized tar names.
+
+import std/bytes
+import std/owned_map
+import std/str
+
+const _IMPLICIT=0
+const _DIR=1
+const _FILE=2
+
+pkg struct Index: _edges owned_map.OwnedStrMap<uint>,_root bool
+
+pkg new() Index: Index{_edges=owned_map.new<uint>()}
+
+// State occupies the low two bits of a stable edge ID. A child key starts with
+// its parent's ID. ID zero denotes the root, where names contain no NUL bytes.
+// The 32-bit index limit keeps a NUL byte in the child's prefix, so it
+// cannot equal a root key. The path checker bounds components to 255 bytes.
+Index._step(key str,is_dir,last bool) uint uses alloc:
+ next=(_edges.len()+1)<<2
+ kind=if !last: _IMPLICIT elif is_dir: _DIR else: _FILE
+ p=_edges.get_or_put(key,next|kind)
+ value=*p
+ state=value&3
+ if last:
+  if value==(next|kind): return value>>2
+  if state!=_IMPLICIT||!is_dir: return 0
+  *p=value|_DIR
+ elif state==_FILE: return 0
+ value>>2
+
+// Once an edge is new, its descendants cannot exist. A conflicting insertion
+// therefore leaves every edge unchanged.
+pkg Index.insert(name str,is_dir bool) bool uses alloc:
+ if name.len==0:
+  if !is_dir||_root: return false
+  _root=true
+  return true
+ first=str.index_of_byte(name,'/') else: return _step(name,is_dir,true)!=0
+ parent=_step(name[..first],is_dir,false)
+ if parent==0: return false
+ key byte[263]
+ at=first+1
+ while at<name.len:
+  n=str.index_of_byte(name[at..],'/')??(name.len-at)
+  end=at+n
+  bytes.write_u64_le(key[..8],0,parent)
+  _=bytes.copy_slice(key[8..8+n],name[at..end])
+  parent=_step(key[..8+n] as str,is_dir,end==name.len)
+  if parent==0: return false
+  if end==name.len: return true
+  at=end+1
+ false
