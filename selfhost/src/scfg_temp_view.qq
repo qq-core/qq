@@ -21,7 +21,7 @@ _direct(sm *Sema,call,argument,fid,slot uint) bool:
  elif ci.rk!=RK_METHOD||ci.r2!=0||f.recv==NO||ctx.exprs[ex.a].kind!=EK_FIELD: return false
  else:
   base=ctx.exprs[ex.a].a
-  if base>=sm.einfo.len||ctx.exprs[base].kind!=EK_IDENT||!(sm.einfo[base].rk in RK_LOCAL,RK_SELF_FIELD): return false
+  if base>=sm.einfo.len||ctx.exprs[base].kind!=EK_IDENT||!(sm.einfo[base].rk in RK_LOCAL,RK_SELF,RK_SELF_FIELD): return false
  if ex.d+ex.ival>ctx.cargs.len||f.par_s+f.par_n>sm.fparams.len: return false
  if info.ord_s!=0&&info.ord_s+2*ex.ival>sm.tids.len: return false
  for i..ex.ival:

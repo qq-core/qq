@@ -146,6 +146,31 @@ main() uses alloc:
  assert(b.seq==15 && b.ids[0]==15)
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
     ),
+    Case("d1_array_owners_self_copy", "temporal", "run", "pass",
+         """import std/str
+
+struct Reader: text str
+Reader.make() str.Buf uses alloc: str.buf_from(text)
+Reader.read(parts const []str,n uint) bool: parts[0]==text&&n==text.len
+Reader.check() bool uses alloc: self.read(n=5,parts=[self.make()])
+
+main() uses alloc:
+ reader=Reader{"hello"}
+ assert(reader.check())
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("d1_array_owners_self_retain", "temporal", "check", "err:E122",
+         """import std/str
+
+struct Reader: text str
+Reader.save(parts const []str,n uint):
+ assert(n==5)
+ text=parts[0]
+Reader.check() uses alloc: self.save(n=5,parts=[str.buf_from("hello")])
+
+main() uses alloc:
+ reader=Reader{""}
+ reader.check()
+""", selfhost_strict=True),
     Case(
         "call_copied_scalar", "temporal", "run", "pass",
         """mut g uint=3
