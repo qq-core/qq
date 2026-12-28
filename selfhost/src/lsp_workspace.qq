@@ -48,13 +48,13 @@ Document._record(ctx const *Ctx,peers const *Vec<str>,snap const *load_overlay.S
   if i<ctx.files.len&&path!=ctx.files[i].path: physical.push(names.dup(path))
 
 // Virtual documents have no local directory for resolving imports.
-_virtual(ctx *Ctx,d const *Document) uses alloc mem io:
- if d.text.len>load_overlay.EDITOR_MAX_FILE_BYTES:
-  _=load.load_error(ctx,pool.join2(&ctx.sp,"qqc: editor analysis limit exceeded: ",d.uri))
+_virtual(ctx *Ctx,uri,src str) uses alloc mem io:
+ if src.len>load_overlay.EDITOR_MAX_FILE_BYTES:
+  _=load.load_error(ctx,pool.join2(&ctx.sp,"qqc: editor analysis limit exceeded: ",uri))
   return
  ctx.editor_single_file=true
  ctx.capture_error_aliases=true
- path=ctx.sp.dup(d.uri);text=ctx.sp.dup(d.text)
+ path=ctx.sp.dup(uri);text=ctx.sp.dup(src)
  ctx.files.push(File{=path src=text})
  toks=lex.lex_vec(ctx,0,text)
  if ctx.errs==0: _=prs.parse_module(ctx,"main",0,toks)
@@ -64,27 +64,32 @@ load_open(ctx *Ctx,entries *Vec<Document>,li *sigs.LineIdx,i uint,win bool,plan 
  ctx.quiet=true
  p=entries[i].path
  if p.len==0||fs.path_kind(source_path.parent(p,win))==fs.PK_MISSING:
-  _virtual(ctx,&entries[i])
+  _virtual(ctx,entries[i].uri,entries[i].text)
   return
  peers=vec.new<str>()
  load_root(ctx,entries,p,i,&peers,plan,snap)
  entries[i]._record(ctx,&peers,snap)
 
-_sources(entries const *Vec<Document>,p str,i uint) Vec<load_overlay.Source> uses alloc:
+_sources(entries const *Vec<Document>,p str,i uint,override ?str=none) Vec<load_overlay.Source> uses alloc:
  src=vec.new<load_overlay.Source>()
  for j..entries.len:
   d=&entries[j]
   if j!=i&&d.path.len>0: src.push(load_overlay.Source{d.path d.text})
- if i<entries.len: src.push(load_overlay.Source{p entries[i].text})
+ if i<entries.len: src.push(load_overlay.Source{p override ??entries[i].text})
  src
 
 load_root(ctx *Ctx,entries const *Vec<Document>,p str,i uint=NO,peers ?*Vec<str>=none,
- plan ?*query_cache.Plan=none,snap ?*load_overlay.Snapshot=none) uses alloc mem io:
+ plan ?*query_cache.Plan=none,snap ?*load_overlay.Snapshot=none,override ?str=none) uses alloc mem io:
  ctx.capture_error_aliases=true
  files=vec.new<str>()
  files.push(p)
- sources=_sources(entries,p,i)
+ sources=_sources(entries,p,i,override)
  _=load.editor(ctx,&files,sources[..],peers,plan,snap)
+
+pkg load_completion(ctx *Ctx,entries const *Vec<Document>,i uint,src str,virtual bool) uses alloc mem io:
+ ctx.quiet=true
+ if virtual: _virtual(ctx,entries[i].uri,src)
+ else: load_root(ctx,entries,entries[i].path,i,override=src)
 
 pkg same_open(ctx *Ctx,entries const *Vec<Document>,i uint,plan *query_cache.Plan,snap *load_overlay.Snapshot) bool uses io alloc mem:
  if ctx.files.len==0||entries[i].deps.len<ctx.files.len-1: return false

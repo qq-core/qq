@@ -340,6 +340,7 @@ Docs.navigate(id_raw,params,method str) uses io alloc mem:
  at=li.offs[ln]+col
  if complete:
   out=lsp_complete.comp(&sm,0,at,&li,&analysis.comments,completion_kinds)
+  if out.len==2: if items=lsp_complete_dot.retry(self,at): out=items
   lsp_wire.send_res(id_raw,out.as_str())
  elif method=="textDocument/signatureHelp":
   out=lsp_sig.help(&sm,0,at,&li,&analysis.comments)

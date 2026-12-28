@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Check import precedence when a call is still being typed."""
+"""Check completion in unfinished calls and member expressions."""
 import argparse
 from pathlib import Path
 import tempfile
 
 if __package__:
-    from .lsp_harness import ROOT, units
+    from .lsp_harness import ROOT, span, units
     from .lsp_test_server import server
 else:
-    from lsp_harness import ROOT, units
+    from lsp_harness import ROOT, span, units
     from lsp_test_server import server
 
 
@@ -88,6 +88,67 @@ def check_completion_kinds(qq, root):
                 raise AssertionError((selected, actual, wanted))
 
 
+def check_dot(qq, root):
+    uri = (root / 'dot.qq').as_uri()
+    peer = root / 'records.qq'
+    # The receiver type and its documentation are visible only in this unsaved overlay.
+    records = ('struct Inner: value uint\nstruct Outer: inner Inner\n'
+               '/// Adjust the value.\nInner.adjust(n uint) uint: value+n\n'
+               'make() Inner: Inner{value=1}\n'
+               'wrap<T>(item T, n uint=0) T { _=n; item }\n')
+    peer.write_text('make() uint: 1\n')
+    members = {'value': (5, None), 'adjust': (2, 'Adjust the value.')}
+    cases = (
+        ('main(r api.Inner) uint: r.', '', members),
+        ('main(r api.Outer) uint: r.inner.', '\n', members),
+        ('main() uint: api.wrap(item=api.make()).', '  // unfinished\n', members),
+        ('main(r api.Outer) uint: (r.inner).', '\n', members),
+        ('main(r api.Inner) { _="é🙂"; _=r.', ' }\r\n', members),
+        ('main(r api.Inner) uint: r.v', '\n', {'value': (5, None)}),
+        ('main() uint: api.', '\n', {'Inner': (7, None), 'Outer': (7, None),
+                                    'make': (3, None), 'wrap': (3, None)}),
+        ('main(r api.Inner) { _="é🙂."', '; _=r. }\n', {}),
+    )
+    with server(qq, root, rootUri=root.as_uri()) as client:
+        if diags := client.edit('Open', records, 1, peer.as_uri()):
+            raise AssertionError(diags)
+        for version, (prefix, suffix, wanted) in enumerate(cases, 1):
+            source = f'import records as api\r\n{prefix}{suffix}'
+            diags = client.edit('Open' if version == 1 else 'Change', source, version, uri)
+            if not any(diag['code'] == ('E109' if prefix.endswith('.v') else 'E011') for diag in diags):
+                raise AssertionError(diags)
+            for _ in range(2):
+                items = client.at('completion', 1, units(prefix), uri)
+                actual = {item['label']: (item['kind'], item.get('documentation')) for item in items}
+                if actual != wanted or len(items) != len(wanted):
+                    raise AssertionError((prefix, actual, wanted, diags))
+                if client.published[uri]['version'] != version or client.published[uri]['diagnostics'] != diags:
+                    raise AssertionError(client.published[uri])
+        # A ranged edit after completion must still use the original UTF-16 offsets.
+        prefix = 'main(r api.Inner) { _="é🙂"; _=r.'
+        version = len(cases) + 1
+        source = f'import records as api\n{prefix} }}\n'
+        client.edit('Change', source, version, uri)
+        items = client.at('completion', 1, units(prefix), uri)
+        if {item['label'] for item in items} != set(members):
+            raise AssertionError(items)
+        client.send('textDocument/didChange', {
+            'textDocument': {'uri': uri, 'version': version + 1},
+            'contentChanges': [{'range': span(1, units(prefix), units(prefix)), 'text': 'value'}],
+        })
+        if diags := client.receive(uri, version + 1)['params']['diagnostics']:
+            raise AssertionError(diags)
+
+        # Exercise pool-owned virtual text too.
+        virtual = 'untitled:dot.qq'
+        stem = 'main(r Inner) uint: r.'
+        client.edit('Open', records + stem, 1, virtual)
+        for _ in range(3):
+            items = client.at('completion', records.count('\n'), units(stem), virtual)
+            if {item['label'] for item in items} != set(members):
+                raise AssertionError(items)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--qq', type=Path, default=ROOT / 'bin/qq')
@@ -97,8 +158,10 @@ def main():
         binary = args.qq.resolve()
         check(binary, root)
         check_completion_kinds(binary, root)
+        check_dot(binary, root)
     print('Completion retains parsed import precedence through unfinished calls')
     print('Completion kinds match client capabilities')
+    print('Completion after a dot preserves open buffers and diagnostics')
 
 
 if __name__ == '__main__':
