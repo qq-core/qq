@@ -158,4 +158,42 @@ main():
  t1 (uint,uint)=(1,2); t2 (uint,uint)=(1,3)
  assert(t1==(1,2) && t1!=t2)
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("operands_mixed_width_integer", "arith", "run", "pass", """mask_byte(x uint, y byte) uint: x & ~y
+mask_half(x word, y half) word:
+ r = x
+ r &= ~y
+ r
+mask_word(x uint, y word) uint:
+ r = x
+ r &= ~y
+ r
+mask_widened(x uint, y byte) uint: x & ~(y as uint)
+mask_signed(x int, y i8) int: x & ~y
+add_byte(x uint, y byte) uint:
+ r = x
+ r += (7 as byte) - y
+ r
+sub_word(x uint, y word) uint:
+ r = x
+ r -= (7 as word) - y
+ r
+add_signed(x int, y i8) int:
+ r = x
+ r += (7 as i8) - y
+ r
+main() uses io panic:
+ n = args_len() & 3
+ y = (n + 19) as byte
+ x = 0x12_3456_ffff
+ assert(mask_byte(x, y) == x & (255 ^ (y as uint)))
+ assert((mask_half(x as word, y as half) as uint) == x & (65535 ^ (y as uint)))
+ assert(mask_word(x, y as word) == x & (0xffff_ffff ^ (y as uint)))
+ assert(mask_widened(x, y) == x - (y as uint))
+ assert(mask_signed(x as int, y as i8) == (x - (y as uint)) as int)
+ delta = (y as uint) - 7
+ assert(add_byte(x, y) == x + 256 - delta)
+ assert(sub_word(x, y as word) == x - 0x1_0000_0000 + delta)
+ s = (127 - n) as i8
+ assert(add_signed(x as int, -s) == (x as int) + (s as int) - 249)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
 ]

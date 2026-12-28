@@ -106,3 +106,23 @@ try_emit_simple(g *AGen, eid, rd uint) bool uses alloc:
    base,delta=a64_opt4.field_base(g,br,off,sm.ty_size(et))
    _ld_base_fld(g,base,delta,et,rd);return true
  false
+
+pinned_bic_operand(g *AGen,eid,width uint) (uint,uint):
+ sm=g.sm
+ ex=sm.ctx.exprs[eid]
+ if ex.kind!=EK_UNARY||ex.a!=UO_BNOT: return (0,0)
+ t=sm.tys[sm.einfo[ex.b].ty]
+ // Sign extension commutes with complement. Narrow unsigned results need zero extension.
+ (pinned_read(g,ex.b),if !t.flag&&t.a < width: t.a else: width)
+
+emit_bic(g *AGen,rd,lr,rr,width uint) uses alloc:
+ if width <=32: g.a.bic_w(rd,lr,rr)
+ else: g.a.bic(rd,lr,rr)
+ if width==8: g.a.uxtb(rd,rd)
+ elif width==16: g.a.uxth(rd,rd)
+
+try_pinned_bic(g *AGen,rd,rhs,width uint) bool uses alloc:
+ rr,w=pinned_bic_operand(g,rhs,width)
+ if rr==0: return false
+ emit_bic(g,rd,rd,rr,w)
+ true
