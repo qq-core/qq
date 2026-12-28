@@ -71,7 +71,15 @@ def main():
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--target", required=True, choices=("aarch64", "x86_64-linux"))
     args = parser.parse_args()
-    workers = max(1, min(os.cpu_count() or 3, 6))
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        cpus = os.cpu_count() or 3
+    try:
+        budget = int(os.environ.get("QQ_SERIAL_JOBS", "6"))
+    except ValueError:
+        budget = 6
+    workers = max(1, min(cpus, budget))
     failed = total = without_inline_tests = 0
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for label, rc, output in pool.map(run_one, jobs(str(args.qq.resolve()), args.target)):
