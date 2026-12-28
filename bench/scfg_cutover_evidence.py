@@ -159,6 +159,7 @@ def verify_runtime_targets(report):
     completed = field(report, "completed", "runtime")
     for label, data in (("target coverage", coverage), ("completed", completed)):
         require(isinstance(data, dict) and set(data) == set(STAGES), f"invalid runtime {label} stages")
+    profile_totals = {}
     for stage in STAGES:
         targets = count_group(coverage[stage], TARGET_COUNTS, f"runtime {stage} target coverage")
         modes = count_group(completed[stage], COMPLETED_COUNTS, f"runtime {stage} completed")
@@ -168,6 +169,10 @@ def verify_runtime_targets(report):
         exact = targets["exact"]
         require(exact > 0 and all(count == exact for count in modes.values()),
                 f"runtime {stage} completed counts differ from exact target count")
+        # Each selected fixture plans at least one profile for each compiler.
+        profile_totals[stage] = exact + targets["delegated"]
+        require(profile_totals[stage] >= selected, f"runtime {stage} has fewer target profiles than selected fixtures")
+    require(profile_totals["stage0"] == profile_totals["selfhost"], "runtime compiler target profile counts differ")
 
 
 def match_reports(static, runtime, fuzz):

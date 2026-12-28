@@ -125,6 +125,19 @@ class EvidenceTests(unittest.TestCase):
                 with self.assertRaisesRegex(evidence.GateError, error):
                     evidence.match_reports(*rows)
 
+    def test_runtime_profile_totals_cover_fixtures_and_match_between_stages(self):
+        for stage0, selfhost, error in (
+                (1, 1, "fewer target profiles than selected fixtures"),
+                (2, 3, "compiler target profile counts differ")):
+            with self.subTest(stage0=stage0, selfhost=selfhost):
+                rows = reports()
+                runtime = rows[1]
+                for stage, exact in (("stage0", stage0), ("selfhost", selfhost)):
+                    runtime["target_coverage"][stage].update(exact=exact, delegated=0)
+                    runtime["completed"][stage] = dict(planned=exact, ordinary=exact, cutover=exact)
+                with self.assertRaisesRegex(evidence.GateError, error):
+                    evidence.match_reports(*rows)
+
     def test_fixture_manifest_covers_source_and_runtime_expectations(self):
         run = Case("fixture", "arithmetic", "run", "pass", "main(): _=0\n")
         static = Case("static", "arithmetic", "check", "pass", "")
