@@ -1,6 +1,6 @@
 """Check failure, propagation and handler locations across native and interpreter runs."""
 
-from test_cli_coverage import kind_counts
+from coverage_lcov_cases import kind_counts
 
 
 ERRORS = """\
@@ -90,8 +90,10 @@ def errors(coverage):
 
 def check_errors(check):
     low = check(ERRORS, '-k', 'low')
-    assert kind_counts(low, 'function') == (3, 4) and kind_counts(low, 'error') == (3, 10), low
-    assert errors(low) == [
+    if not (kind_counts(low, 'function') == (3, 4) and kind_counts(low, 'error') == (3, 10)):
+        raise AssertionError(low)
+    if not (
+        errors(low) == [
         ('read', 3, 16, 'high', 'fail'),
         ('read', 4, 16, 'missing', 'fail'),
         ('rethrow', 7, 45, 'high', 'propagate'),
@@ -99,33 +101,50 @@ def check_errors(check):
         ('adjust', 10, 18, 'high', 'catch'),
         ('adjust', 10, 28, 'missing', 'catch'),
         ('never', 12, 26, 'unused', 'fail'),
-    ], low
+    ]
+    ):
+        raise AssertionError(low)
     full = check(ERRORS, '--release', selected=3)
-    assert kind_counts(full, 'function') == (3, 4) and kind_counts(full, 'error') == (9, 10), full
-    assert errors(full) == [('never', 12, 26, 'unused', 'fail')], full
+    if not (kind_counts(full, 'function') == (3, 4) and kind_counts(full, 'error') == (9, 10)):
+        raise AssertionError(full)
+    if not (errors(full) == [('never', 12, 26, 'unused', 'fail')]):
+        raise AssertionError(full)
 
     # Both remaining tags share the wildcard token, even across a line break.
     wild = check(WILDCARD, '-k', 'first')
-    assert [e for e in errors(wild) if e[0] == 'safe'] == [
+    if not (
+        [e for e in errors(wild) if e[0] == 'safe'] == [
         ('safe', 7, 20, 'high', 'catch'), ('safe', 7, 20, 'missing', 'catch'),
-    ], wild
+    ]
+    ):
+        raise AssertionError(wild)
 
     for case, col in (('first', 37), ('second', 29)):
         chain = check(CHAIN, '-k', case)
-        assert kind_counts(chain, 'error') == (2, 4), chain
-        assert [e for e in errors(chain) if e[4] == 'propagate'] == [('work', 8, col, 'bad', 'propagate')], chain
+        if not (kind_counts(chain, 'error') == (2, 4)):
+            raise AssertionError(chain)
+        if not ([e for e in errors(chain) if e[4] == 'propagate'] == [('work', 8, col, 'bad', 'propagate')]):
+            raise AssertionError(chain)
     full = check(CHAIN, selected=3)
     # Aggregate equality appends a compiler helper after inventory collection.
-    assert kind_counts(full, 'function') == (4, 4) and not errors(full), full
+    if not (kind_counts(full, 'function') == (4, 4) and not errors(full)):
+        raise AssertionError(full)
 
     good = check(LAMBDA, '-k', 'good')
-    assert kind_counts(good, 'function') == (3, 3), good
-    assert any(name.startswith('<lambda@') and (line, tag, action) == (5, 'bad', 'catch')
-               for name, line, _, tag, action in errors(good)), good
+    if not (kind_counts(good, 'function') == (3, 3)):
+        raise AssertionError(good)
+    if not (
+        any(name.startswith('<lambda@') and (line, tag, action) == (5, 'bad', 'catch')
+               for name, line, _, tag, action in errors(good))
+    ):
+        raise AssertionError(good)
 
     # Both inline handlers forward the same remaining tag. The bangs are distinct source sites.
     for case, col in (('first', 55), ('second', 30)):
         chain = check(IMPLICIT, '-k', case)
-        assert kind_counts(chain, 'error') == (2, 8), chain
-        assert [e for e in errors(chain) if e[4] == 'propagate'] == [('work', 10, col, 'bad', 'propagate')], chain
-    assert not errors(check(IMPLICIT, selected=3))
+        if not (kind_counts(chain, 'error') == (2, 8)):
+            raise AssertionError(chain)
+        if not ([e for e in errors(chain) if e[4] == 'propagate'] == [('work', 10, col, 'bad', 'propagate')]):
+            raise AssertionError(chain)
+    if not (not errors(check(IMPLICIT, selected=3))):
+        raise AssertionError()

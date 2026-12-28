@@ -8,9 +8,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-
-if not __debug__:
-    raise SystemExit("coverage checks require Python assertions")
+from coverage_lcov_cases import case_report, check_binding_while, coverage_report, kind_counts
 
 
 ENTRIES = """\
@@ -66,6 +64,11 @@ LCOV = 'coverage output.info'
 PASS_CASES = [('first case', True), ('second case', True)]
 
 
+def _require(condition):
+    if not condition:
+        raise AssertionError
+
+
 def run(compiler, root, sdk, *args, source=ENTRIES_SOURCE, command='test'):
     return subprocess.run(
         [compiler, command, '--json', source, *args],
@@ -73,86 +76,86 @@ def run(compiler, root, sdk, *args, source=ENTRIES_SOURCE, command='test'):
     )
 
 
-def case_report(result, *, code, total, failed, cases=None):
-    assert result.returncode == code, result
-    report = json.loads(result.stdout)
-    assert (report['total'], report['passed'], report['failed']) == (total, total - failed, failed), result
-    if cases is not None:
-        assert [(case['name'], case['ok']) for case in report.get('cases', [])] == cases, result
-    return report
-
-
-def coverage_report(result, *, code=0, selected, failed=0, complete=True, cases=None, target='native'):
-    coverage = case_report(result, code=code, total=selected, failed=failed, cases=cases)['coverage']
-    assert coverage['target'] == target and coverage['complete'] is complete, coverage
-    assert coverage['selected_tests'] == selected, coverage
-    return coverage
-
-
-def kind_counts(coverage, kind):
-    data = coverage['by_kind'][kind]
-    assert 'percent' in data, coverage
-    return data['hit'], data['total']
-
-
 def points(coverage, source):
     sites = coverage['uncovered']
-    assert all(Path(site['file']).name == source and site['line'] > 0 and site['column'] > 0 for site in sites), sites
+    if not (all(Path(site['file']).name == source and site['line'] > 0 and site['column'] > 0 for site in sites)):
+        raise AssertionError(sites)
     return {(site['kind'], site['function'], site['line'], site['error']) for site in sites}
 
 
 def check_lcov(text):
     lines = text.splitlines()
     sources = [line[3:] for line in lines if line.startswith('SF:')]
-    assert [Path(path).name for path in sources] == [ENTRIES_SOURCE], text
-    assert lines.count('end_of_record') == 1, text
+    if not ([Path(path).name for path in sources] == [ENTRIES_SOURCE]):
+        raise AssertionError(text)
+    if not (lines.count('end_of_record') == 1):
+        raise AssertionError(text)
     declarations = dict(line[3:].split(',', 1) for line in lines if line.startswith('FN:'))
-    assert declarations == {'4': 'first', '5': 'second', '6': 'unused'}, text
+    if not (declarations == {'4': 'first', '5': 'second', '6': 'unused'}):
+        raise AssertionError(text)
     functions = {name: int(hit) for hit, name in (line[5:].split(',', 1) for line in lines if line.startswith('FNDA:'))}
-    assert set(functions) == {'first', 'second', 'unused'}, text
-    assert functions['first'] > 0 and functions['second'] > 0 and functions['unused'] == 0, text
+    if not (set(functions) == {'first', 'second', 'unused'}):
+        raise AssertionError(text)
+    if not (functions['first'] > 0 and functions['second'] > 0 and functions['unused'] == 0):
+        raise AssertionError(text)
     data = {int(line): int(hit) for line, hit, *_ in (line[3:].split(',') for line in lines if line.startswith('DA:'))}
-    assert set(data) == {4, 5, 6} and data[4] > 0 and data[5] > 0 and data[6] == 0, text
+    if not (set(data) == {4, 5, 6} and data[4] > 0 and data[5] > 0 and data[6] == 0):
+        raise AssertionError(text)
 
 
 def check_entries(invoke, root):
     artifact = root / LCOV
     result = invoke('--coverage', '--min-coverage', '66', '--lcov', LCOV)
     base = coverage_report(result, selected=2, cases=PASS_CASES)
-    assert 'coverage fixture output' in result.stderr, result
-    assert (base['hit'], base['total'], base['minimum'], base['minimum_met']) == (4, 6, 66, True), base
-    assert 66 <= base['percent'] < 67, base
-    assert kind_counts(base, 'function') == (2, 3) and kind_counts(base, 'error') == (0, 0), base
-    assert {(kind, fn, line) for kind, fn, line, _ in points(base, ENTRIES_SOURCE)} == {
+    if not ('coverage fixture output' in result.stderr):
+        raise AssertionError(result)
+    if not ((base['hit'], base['total'], base['minimum'], base['minimum_met']) == (4, 6, 66, True)):
+        raise AssertionError(base)
+    if not (66 <= base['percent'] < 67):
+        raise AssertionError(base)
+    if not (kind_counts(base, 'function') == (2, 3) and kind_counts(base, 'error') == (0, 0)):
+        raise AssertionError(base)
+    if not (
+        {(kind, fn, line) for kind, fn, line, _ in points(base, ENTRIES_SOURCE)} == {
         ('function', 'unused', 6), ('statement', 'unused', 6),
-    }, base
+    }
+    ):
+        raise AssertionError(base)
     text = artifact.read_text(encoding='utf-8')
     check_lcov(text)
 
     explicit = invoke('--coverage', '-t', 'native', '--min-coverage=66', f'--lcov={LCOV}', '--fail-only')
-    assert coverage_report(explicit, selected=2, cases=[]) == base, explicit
-    assert artifact.read_text(encoding='utf-8') == text
+    if not (coverage_report(explicit, selected=2, cases=[]) == base):
+        raise AssertionError(explicit)
+    _require(artifact.read_text(encoding='utf-8') == text)
     ordinary = case_report(invoke('-t', 'native'), code=0, total=2, failed=0, cases=PASS_CASES)
-    assert 'coverage' not in ordinary, ordinary
+    if not ('coverage' not in ordinary):
+        raise AssertionError(ordinary)
 
     artifact.unlink()
     high = coverage_report(invoke('--coverage', '--min-coverage=67', f'--lcov={LCOV}'), code=1, selected=2, cases=PASS_CASES)
-    assert (high['hit'], high['total'], high['minimum'], high['minimum_met']) == (4, 6, 67, False), high
-    assert artifact.read_text(encoding='utf-8') == text
+    if not ((high['hit'], high['total'], high['minimum'], high['minimum_met']) == (4, 6, 67, False)):
+        raise AssertionError(high)
+    _require(artifact.read_text(encoding='utf-8') == text)
 
     filtered = coverage_report(invoke('--coverage', '-k', 'second'), selected=1, cases=PASS_CASES[1:])
-    assert (filtered['hit'], filtered['total']) == (2, 6), filtered
-    assert {(kind, fn, line) for kind, fn, line, _ in points(filtered, ENTRIES_SOURCE)} == {
+    if not ((filtered['hit'], filtered['total']) == (2, 6)):
+        raise AssertionError(filtered)
+    if not (
+        {(kind, fn, line) for kind, fn, line, _ in points(filtered, ENTRIES_SOURCE)} == {
         ('function', 'first', 4), ('function', 'unused', 6),
         ('statement', 'first', 4), ('statement', 'unused', 6),
-    }, filtered
+    }
+    ):
+        raise AssertionError(filtered)
 
     empty = coverage_report(
         invoke('--coverage', '-k', 'nothing matches', '--min-coverage=0', f'--lcov={LCOV}'),
         code=1, selected=0, complete=False, cases=[],
     )
-    assert empty['minimum_met'] is None, empty
-    assert artifact.read_text(encoding='utf-8') == text
+    if not (empty['minimum_met'] is None):
+        raise AssertionError(empty)
+    _require(artifact.read_text(encoding='utf-8') == text)
 
 
 def check_failures(invoke, root):
@@ -162,50 +165,64 @@ def check_failures(invoke, root):
         invoke('--coverage', '-k', 'ordinary failure', '--min-coverage=1', f'--lcov={LCOV}'),
         code=1, selected=1, failed=1, cases=[('ordinary failure', False)],
     )
-    assert (failed['hit'], failed['total'], failed['minimum_met']) == (2, 6, True), failed
+    if not ((failed['hit'], failed['total'], failed['minimum_met']) == (2, 6, True)):
+        raise AssertionError(failed)
     old = artifact.read_bytes()
     for target in ('native', 'interp'):
         for name in ('early exit', 'aborted'):
             result = invoke('--coverage', '-t', target, '-k', name, '--min-coverage=0', f'--lcov={LCOV}')
-            assert result.returncode == 1, result
+            if not (result.returncode == 1):
+                raise AssertionError(result)
             report = json.loads(result.stdout)
-            assert report['total'] == 1 and report['passed'] + report['failed'] == 1, result
-            assert [case['name'] for case in report['cases']] == [name], result
+            if not (report['total'] == 1 and report['passed'] + report['failed'] == 1):
+                raise AssertionError(result)
+            if not ([case['name'] for case in report['cases']] == [name]):
+                raise AssertionError(result)
             incomplete = report['coverage']
-            assert incomplete['complete'] is False and incomplete['selected_tests'] == 1, incomplete
-            assert incomplete['minimum'] == 0 and incomplete['minimum_met'] is None, incomplete
-            assert incomplete['hit'] == 0 and not incomplete['lcov_written'] and artifact.read_bytes() == old, incomplete
+            if not (incomplete['complete'] is False and incomplete['selected_tests'] == 1):
+                raise AssertionError(incomplete)
+            if not (incomplete['minimum'] == 0 and incomplete['minimum_met'] is None):
+                raise AssertionError(incomplete)
+            if not (incomplete['hit'] == 0 and not incomplete['lcov_written'] and artifact.read_bytes() == old):
+                raise AssertionError(incomplete)
     (root / ENTRIES_SOURCE).write_text(ENTRIES, encoding='utf-8')
 
     (root / 'cannot-replace').mkdir()
     write_error = invoke('--coverage', '--lcov=cannot-replace')
     coverage_report(write_error, code=1, selected=2, cases=PASS_CASES)
-    assert (root / 'cannot-replace').is_dir() and write_error.stderr, write_error
-    assert not json.loads(write_error.stdout)['coverage']['lcov_written']
+    if not ((root / 'cannot-replace').is_dir() and write_error.stderr):
+        raise AssertionError(write_error)
+    _require(not json.loads(write_error.stdout)['coverage']['lcov_written'])
 
     (root / 'broken.qq').write_text('value() int: "bad"\n', encoding='utf-8')
     check_error = invoke('broken.qq', '--coverage', '--min-coverage=0', f'--lcov={LCOV}')
     result = case_report(check_error, code=1, total=3, failed=1)
-    assert result['coverage']['complete'] is False and result['coverage']['minimum_met'] is None
-    assert artifact.read_bytes() == old
+    _require(result['coverage']['complete'] is False and result['coverage']['minimum_met'] is None)
+    _require(artifact.read_bytes() == old)
 
 
 def check_errors(invoke):
     recovered = coverage_report(
         invoke('--coverage', '-k', 'recovered', source=ERRORS_SOURCE), selected=1, cases=[('recovered', True)],
     )
-    assert kind_counts(recovered, 'function') == (3, 3), recovered
+    if not (kind_counts(recovered, 'function') == (3, 3)):
+        raise AssertionError(recovered)
     hit, total = kind_counts(recovered, 'error')
-    assert 0 < hit < total, recovered
-    assert ('error', 'choose', 3, 'denied') in points(recovered, ERRORS_SOURCE), recovered
-    assert ('error', 'choose', 2, 'offline') not in points(recovered, ERRORS_SOURCE), recovered
+    if not (0 < hit < total):
+        raise AssertionError(recovered)
+    if not (('error', 'choose', 3, 'denied') in points(recovered, ERRORS_SOURCE)):
+        raise AssertionError(recovered)
+    if not (('error', 'choose', 2, 'offline') not in points(recovered, ERRORS_SOURCE)):
+        raise AssertionError(recovered)
 
     full = coverage_report(
         invoke('--coverage', source=ERRORS_SOURCE), selected=2, cases=[('recovered', True), ('denied', True)],
     )
     full_hit, full_total = kind_counts(full, 'error')
-    assert full_total == total and full_hit > hit, full
-    assert ('error', 'choose', 3, 'denied') not in points(full, ERRORS_SOURCE), full
+    if not (full_total == total and full_hit > hit):
+        raise AssertionError(full)
+    if not (('error', 'choose', 3, 'denied') not in points(full, ERRORS_SOURCE)):
+        raise AssertionError(full)
 
 
 def check_flags(invoke, root):
@@ -223,17 +240,21 @@ def check_flags(invoke, root):
         ('--coverage', '--doc'), ('--coverage', '--diff'), ('--coverage', '--trace'),
     ):
         result = invoke(*flags)
-        assert result.returncode == 2 and result.stderr and 'coverage fixture output' not in result.stderr, result
+        if not (result.returncode == 2 and result.stderr and 'coverage fixture output' not in result.stderr):
+            raise AssertionError(result)
     help_filter = invoke('--coverage', '-k', '--help')
     coverage_report(help_filter, code=1, selected=0, complete=False, cases=[])
     alias = invoke('--coverage', command='d')
-    assert alias.returncode == 2 and alias.stderr, alias
+    if not (alias.returncode == 2 and alias.stderr):
+        raise AssertionError(alias)
     for token in ('--coverage', '--min-coverage=50', '--lcov=ignore.info'):
         ordinary = case_report(invoke('-t', 'native', '-k', token), code=0, total=0, failed=0, cases=[])
-        assert 'coverage' not in ordinary, ordinary
+        if not ('coverage' not in ordinary):
+            raise AssertionError(ordinary)
     trailing = case_report(invoke('-t', 'native', '--', '--coverage'), code=0, total=2, failed=0, cases=PASS_CASES)
-    assert 'coverage' not in trailing, trailing
-    assert artifact.read_bytes() == old and not (root / 'ignore.info').exists()
+    if not ('coverage' not in trailing):
+        raise AssertionError(trailing)
+    _require(artifact.read_bytes() == old and not (root / 'ignore.info').exists())
 
 
 def check_skips(invoke, root):
@@ -250,60 +271,22 @@ test "skip": assert(partial()==3)
     artifact = root / LCOV
     artifact.write_bytes(b'unchanged')
     result = invoke(*flags, source=source)
-    assert result.returncode == 1, result
+    if not (result.returncode == 1):
+        raise AssertionError(result)
     report = json.loads(result.stdout)
-    assert (report['passed'], report['skipped'], report['failed']) == (1, 1, 0), report
+    if not ((report['passed'], report['skipped'], report['failed']) == (1, 1, 0)):
+        raise AssertionError(report)
     coverage = report['coverage']
-    assert coverage['target'] == 'interp' and not coverage['complete'] and coverage['selected_tests'] == 2, report
-    assert coverage['minimum_met'] is None and not coverage['lcov_written'], report
-    assert (coverage['hit'], coverage['total']) == (2, 5) and artifact.read_bytes() == b'unchanged', report
-    assert {site['function'] for site in coverage['uncovered']} == {'partial'}, report
+    if not (coverage['target'] == 'interp' and not coverage['complete'] and coverage['selected_tests'] == 2):
+        raise AssertionError(report)
+    if not (coverage['minimum_met'] is None and not coverage['lcov_written']):
+        raise AssertionError(report)
+    if not ((coverage['hit'], coverage['total']) == (2, 5) and artifact.read_bytes() == b'unchanged'):
+        raise AssertionError(report)
+    if not ({site['function'] for site in coverage['uncovered']} == {'partial'}):
+        raise AssertionError(report)
     selected = coverage_report(invoke(*flags, '-k', 'works', source=source), selected=1, target='interp')
-    assert selected['minimum_met'] and selected['lcov_written'] and b'FNDA:0,partial' in artifact.read_bytes()
-
-
-def check_binding_while(invoke, root):
-    source = 'binding.qq'
-    (root / source).write_text("""\
-mut trace=0
-struct Token: digit uint
-Token.close() uses state: trace=trace * 10+digit
-
-next(ready bool) ?Token: if ready: Token{2} else: none
-
-probe(transfer bool) uint uses state:
- trace=0
- for i..2:
-  ran=false
-  while token=next(!ran) inv (if transfer&&ran {continue} else {true}):
-   defer: trace=trace * 10+1
-   ran=true
-   continue
-  trace=trace * 10+3
- trace
-
-test "transfer": assert(probe(true)==1212)
-test "exhaust": assert(probe(false)==123123)
-""", encoding='utf-8')
-    flags = ('--coverage', '-t', 'interp', '--lcov', LCOV)
-    def binding_report(*filters, selected):
-        result = invoke(*flags, *filters, source=source)
-        if result.returncode != 0:
-            raise AssertionError(result)
-        return coverage_report(result, selected=selected, target='interp')
-
-    transfer = binding_report('-k', 'transfer', selected=1)
-    exits = [
-        (site['function'], site['line']) for site in transfer['uncovered']
-        if site['kind'] == 'branch' and site.get('outcome') == 'exit'
-    ]
-    if exits != [('probe', 11)]:
-        raise AssertionError(f'Unexpected uncovered loop exits: {exits!r}')
-    full = binding_report(selected=2)
-    if kind_counts(full, 'branch') != (10, 10) or not full['lcov_written']:
-        raise AssertionError(f'Incomplete binding-while branch coverage: {full!r}')
-    if 'BRH:10' not in (root / LCOV).read_text(encoding='utf-8').splitlines():
-        raise AssertionError('Missing binding-while branch hit count in LCOV')
+    _require(selected['minimum_met'] and selected['lcov_written'] and b'FNDA:0,partial' in artifact.read_bytes())
 
 
 def check_type_roots(compiler, root, sdk):
@@ -326,8 +309,10 @@ test "{name}": assert(common.id(Token{{7}}).value==7)
             result = run(compiler, root, sdk, second, '--coverage', '-t', target, '-k', 'one',
                          '--min-coverage=100', source=first)
             data = coverage_report(result, code=1, selected=1, target=target)
-            assert kind_counts(data, 'function') == (1, 1) and kind_counts(data, 'instantiation') == (1, 2), data
-            assert not data['minimum_met'] and {s['function'] for s in data['uncovered']} == {'id<src/two/case.Token>'}, data
+            if not (kind_counts(data, 'function') == (1, 1) and kind_counts(data, 'instantiation') == (1, 2)):
+                raise AssertionError(data)
+            if not (not data['minimum_met'] and {s['function'] for s in data['uncovered']} == {'id<src/two/case.Token>'}):
+                raise AssertionError(data)
 
     # These distinct closure types get the same expression index in separate loads.
     (root / 'src/common.qq').write_text('apply<F>(f F) uint: if f(4)==5: 1 else: 2\n')
@@ -340,12 +325,17 @@ test "{i}": assert(common.apply(move |x: uint| {{ x+{i} }})=={i})
         result = run(compiler, root, sdk, files[1], '--coverage', '-t', target, '--min-coverage=100',
                      '--lcov', LCOV, source=files[0])
         data = coverage_report(result, code=1, selected=2, target=target)
-        assert kind_counts(data, 'instantiation') == (2, 2) and kind_counts(data, 'branch') == (2, 4), data
-        assert {(s['function'], s['outcome']) for s in data['uncovered'] if s['kind'] == 'branch'} == {
+        if not (kind_counts(data, 'instantiation') == (2, 2) and kind_counts(data, 'branch') == (2, 4)):
+            raise AssertionError(data)
+        if not (
+            {(s['function'], s['outcome']) for s in data['uncovered'] if s['kind'] == 'branch'} == {
             ('apply<src/one/case.<lambda@2:31>>', 'false'), ('apply<src/two/case.<lambda@2:31>>', 'true'),
-        }, data
+        }
+        ):
+            raise AssertionError(data)
         records = (root / LCOV).read_text().splitlines()
-        assert 'BRF:4' in records and 'BRH:2' in records, records
+        if not ('BRF:4' in records and 'BRH:2' in records):
+            raise AssertionError(records)
 
 
 def check_sdk_root(compiler, root):
@@ -371,13 +361,18 @@ test "application": assert(call()==7)
             return coverage_report(result, selected=len(files), target=target)
 
         app = measure('client.qq')
-        assert (app['hit'], app['total']) == (2, 2), app
+        if not ((app['hit'], app['total']) == (2, 2)):
+            raise AssertionError(app)
         library = measure('std/values.qq')
-        assert kind_counts(library, 'function') == (0, 2) and kind_counts(library, 'branch') == (1, 2), library
+        if not (kind_counts(library, 'function') == (0, 2) and kind_counts(library, 'branch') == (1, 2)):
+            raise AssertionError(library)
         both = measure('client.qq', './std/values.qq')
-        assert both == measure('std/values.qq', 'client.qq'), both
-        assert kind_counts(both, 'function') == (2, 3) and kind_counts(both, 'instantiation') == (1, 1), both
-        assert points(both, 'values.qq') == {('function', 'unused', 4, ''), ('branch', '<init FLAG>', 2, '')}, both
+        if not (both == measure('std/values.qq', 'client.qq')):
+            raise AssertionError(both)
+        if not (kind_counts(both, 'function') == (2, 3) and kind_counts(both, 'instantiation') == (1, 1)):
+            raise AssertionError(both)
+        if not (points(both, 'values.qq') == {('function', 'unused', 4, ''), ('branch', '<init FLAG>', 2, '')}):
+            raise AssertionError(both)
 
 
 def check_workspace(compiler, root, sdk):
@@ -396,16 +391,20 @@ def check_workspace(compiler, root, sdk):
             f'import units\ntest "{member}": assert(units.{name}()=={value})\n'
         )
     sync = subprocess.run([compiler, 'sync', '--json'], cwd=root, capture_output=True, timeout=15)
-    assert sync.returncode == 0, sync
+    if not (sync.returncode == 0):
+        raise AssertionError(sync)
     for selected, flags in [(2, []), (1, ['-k', 'client'])]:
         result = run(compiler, root, sdk, '--coverage', '--lcov', LCOV, *flags, source='--workspace')
         data = coverage_report(result, selected=selected)
-        assert (data['hit'], data['total']) == (selected * 2, 6), data
+        if not ((data['hit'], data['total']) == (selected * 2, 6)):
+            raise AssertionError(data)
         missing = {site['function'] for site in data['uncovered']}
-        assert missing == ({'unused'} if selected == 2 else {'left', 'unused'}), data
+        if not (missing == ({'unused'} if selected == 2 else {'left', 'unused'})):
+            raise AssertionError(data)
         records = (root / LCOV).read_text(encoding='utf-8').splitlines()
-        assert [Path(s[3:]).resolve() for s in records if s.startswith('SF:')] == [shared.resolve()]
-        assert 'FNF:3' in records and f'FNH:{selected}' in records, records
+        _require([Path(s[3:]).resolve() for s in records if s.startswith('SF:')] == [shared.resolve()])
+        if not ('FNF:3' in records and f'FNH:{selected}' in records):
+            raise AssertionError(records)
 
 
 def check_sdk_body(args, root):
@@ -419,8 +418,10 @@ def check_sdk_body(args, root):
         return coverage_report(result, selected=1, target=target)
 
     native = measure('native')
-    assert kind_counts(native, 'function')[0] >= 2, native
-    assert measure('interp') == {**native, 'target': 'interp'}, native
+    if not (kind_counts(native, 'function')[0] >= 2):
+        raise AssertionError(native)
+    if not (measure('interp') == {**native, 'target': 'interp'}):
+        raise AssertionError(native)
 
 
 def check_outputs(args, root):
@@ -437,8 +438,10 @@ def check_outputs(args, root):
         output = child / '..' / item.name
         result = run(args.qq, root, args.std, '--coverage', '-t', target, '--lcov', output, source=entry.name)
         coverage = coverage_report(result, code=1, selected=1, target=target)
-        assert coverage['lcov_written'] is False and 'input file' in result.stderr, result
-        assert item.read_bytes() == original, item
+        if not (coverage['lcov_written'] is False and 'input file' in result.stderr):
+            raise AssertionError(result)
+        if not (item.read_bytes() == original):
+            raise AssertionError(item)
 
 
 def main():
@@ -461,7 +464,7 @@ def main():
         check_errors(invoke)
         check_flags(invoke, root)
         check_skips(invoke, root)
-        check_binding_while(invoke, root)
+        check_binding_while(invoke, root, root / LCOV)
         check_type_roots(args.qq, root / 'types', args.std)
         check_sdk_root(args.qq, root)
         check_workspace(args.qq, root / "ws", args.std)

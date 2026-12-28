@@ -6,8 +6,8 @@ from pathlib import Path
 import tempfile
 
 from coverage_error_cases import check_errors, errors
-from coverage_lcov_cases import LAZY, check_lcov
-from test_cli_coverage import coverage_report, kind_counts, run
+from coverage_lcov_cases import LAZY, check_lcov, coverage_report, kind_counts
+from test_cli_coverage import run
 
 CONTROL = """\
 classify(n int) int:
@@ -166,16 +166,20 @@ Shelf<T>.get() T: value
     other = root / 'other.qq'
     other.write_text('import common\nstruct Token: value str\ntest "other": assert(common.id(Token{"x"}).value=="x")\n', encoding='utf-8')
     one = check('import common\nstruct Token: code uint\ntest "one": assert(common.id(Token{1}).code==1)\n', 'other.qq', '-k', 'one')
-    assert kind_counts(one, 'function') == (1, 3) and kind_counts(one, 'instantiation') == (1, 2), one
-    assert [(f, line) for f, line, *_ in misses(one, 'function')] == [('unused', 2), ('Shelf.get', 4)], one
-    assert any(s['function'] == 'id<other.Token>' for s in one['uncovered']), one
+    if not (kind_counts(one, 'function') == (1, 3) and kind_counts(one, 'instantiation') == (1, 2)):
+        raise AssertionError(one)
+    if not ([(f, line) for f, line, *_ in misses(one, 'function')] == [('unused', 2), ('Shelf.get', 4)]):
+        raise AssertionError(one)
+    if not (any(s['function'] == 'id<other.Token>' for s in one['uncovered'])):
+        raise AssertionError(one)
 
     # A local type with the same spelling must not rename a shared instantiation.
     imports = 'import common\nimport shared\n'
     body = 'assert(common.id(shared.Token{1}).code==1)\n'
     other.write_text(imports + 'struct Token: value str\ntest "other": ' + body, encoding='utf-8')
     same = check(imports + 'test "one": ' + body, 'other.qq', '-k', 'one')
-    assert kind_counts(same, 'function') == (1, 3) and kind_counts(same, 'instantiation') == (1, 1), same
+    if not (kind_counts(same, 'function') == (1, 3) and kind_counts(same, 'instantiation') == (1, 1)):
+        raise AssertionError(same)
 
     # The effect can belong to the outer callable or to its result.
     body = 'width<T>(flag bool) uint: if flag: sizeof(T) else: 0\n'
@@ -185,12 +189,17 @@ Shelf<T>.get() T: value
     other.write_text('import common\n' + inner, encoding='utf-8')
     info = root / 'effects.info'
     nested = check('import common\n' + outer, 'other.qq', '--lcov', info, selected=2)
-    assert kind_counts(nested, 'instantiation') == (2, 2) and kind_counts(nested, 'branch') == (2, 4), nested
-    assert {s['function'] for s in nested['uncovered']} == {
+    if not (kind_counts(nested, 'instantiation') == (2, 2) and kind_counts(nested, 'branch') == (2, 4)):
+        raise AssertionError(nested)
+    if not (
+        {s['function'] for s in nested['uncovered']} == {
         'width<Fn() (Fn() uint) uses io>', 'width<Fn() Fn() uint uses io>',
-    }, nested
+    }
+    ):
+        raise AssertionError(nested)
     records = info.read_text(encoding='utf-8').splitlines()
-    assert 'BRF:4' in records and 'BRH:2' in records, records
+    if not ('BRF:4' in records and 'BRH:2' in records):
+        raise AssertionError(records)
 
 
 def misses(data, kind):
@@ -200,65 +209,93 @@ def misses(data, kind):
 def check_control(check, root):
     info = root / 'control.info'
     partial = check(CONTROL, '-k', 'zero', '--lcov', info)
-    assert kind_counts(partial, 'statement') == (12, 19), partial
-    assert kind_counts(partial, 'branch') == (7, 14), partial
-    assert kind_counts(partial, 'match_arm') == (1, 3), partial
-    assert misses(partial, 'match_arm') == [('classify', 4, 3, None), ('classify', 5, 3, None)], partial
-    assert ('classify', 3, 29, None) in misses(partial, 'statement'), partial
-    assert ('single', 13, 11, 'true') in misses(partial, 'branch'), partial
+    if not (kind_counts(partial, 'statement') == (12, 19)):
+        raise AssertionError(partial)
+    if not (kind_counts(partial, 'branch') == (7, 14)):
+        raise AssertionError(partial)
+    if not (kind_counts(partial, 'match_arm') == (1, 3)):
+        raise AssertionError(partial)
+    if not (misses(partial, 'match_arm') == [('classify', 4, 3, None), ('classify', 5, 3, None)]):
+        raise AssertionError(partial)
+    if not (('classify', 3, 29, None) in misses(partial, 'statement')):
+        raise AssertionError(partial)
+    if not (('single', 13, 11, 'true') in misses(partial, 'branch')):
+        raise AssertionError(partial)
     # Missing skips the outer condition. Only a present false value takes this edge.
-    assert ('guard', 18, 5, 'false') in misses(partial, 'branch'), partial
+    if not (('guard', 18, 5, 'false') in misses(partial, 'branch')):
+        raise AssertionError(partial)
     records = info.read_text(encoding='utf-8').splitlines()
     # One multi-pattern arm counts once. Untested decisions differ from missed alternatives.
-    assert 'BRF:17' in records and 'BRH:8' in records and 'DA:4,0' in records, records
+    if not ('BRF:17' in records and 'BRH:8' in records and 'DA:4,0' in records):
+        raise AssertionError(records)
     edges = [row[5:].split(',') for row in records if row.startswith('BRDA:')]
     arms = [e for e in edges if e[0] == '2']
-    assert len({e[1] for e in arms}) == 1 and [e[3] for e in arms] == ['1', '0', '0'], records
-    assert [e[3] for e in edges if e[0] == '9'] == ['-', '-'], records
+    if not (len({e[1] for e in arms}) == 1 and [e[3] for e in arms] == ['1', '0', '0']):
+        raise AssertionError(records)
+    if not ([e[3] for e in edges if e[0] == '9'] == ['-', '-']):
+        raise AssertionError(records)
     full = check(CONTROL, '--min-coverage', '100', selected=2)
-    assert not full['uncovered'] and full['total'] == 40, full
+    if not (not full['uncovered'] and full['total'] == 40):
+        raise AssertionError(full)
 
 
 def check_branches(check):
     # The tick counter detects double evaluation and execution of a skipped operand.
     absent = check(LOGIC, '-k', 'none')
-    assert kind_counts(absent, 'branch') == (8, 16), absent
+    if not (kind_counts(absent, 'branch') == (8, 16)):
+        raise AssertionError(absent)
     missed = misses(absent, 'branch')
-    assert ('logic', 3, 6, 'rhs') in missed and ('logic', 3, 17, 'skip') in missed, missed
+    if not (('logic', 3, 6, 'rhs') in missed and ('logic', 3, 17, 'skip') in missed):
+        raise AssertionError(missed)
     full = check(LOGIC, selected=2)
-    assert misses(full, 'branch') == [('init', 14, 6, 'none')], full
+    if not (misses(full, 'branch') == [('init', 14, 6, 'none')]):
+        raise AssertionError(full)
     # A break bypasses normal exhaustion. Fast scan and range lowering must keep body probes.
     early = check(LOOPS, '--release', '-k', 'early')
-    assert kind_counts(early, 'statement') == (16, 16), early
-    assert misses(early, 'branch') == [('range', 8, 2, 'exit')], early
+    if not (kind_counts(early, 'statement') == (16, 16)):
+        raise AssertionError(early)
+    if not (misses(early, 'branch') == [('range', 8, 2, 'exit')]):
+        raise AssertionError(early)
     full = check(LOOPS, '--release', '--min-coverage=100', selected=2)
-    assert kind_counts(full, 'branch') == (16, 16), full
+    if not (kind_counts(full, 'branch') == (16, 16)):
+        raise AssertionError(full)
 
 
 def check_lowering(check):
     # Neither a first-item match nor a false left operand may evaluate the division.
     lazy = check(LAZY, '-k', 'skip')
-    assert kind_counts(lazy, 'branch') == (4, 12), lazy
-    assert misses(lazy, 'branch') == [
+    if not (kind_counts(lazy, 'branch') == (4, 12)):
+        raise AssertionError(lazy)
+    if not (
+        misses(lazy, 'branch') == [
         ('inside', 2, 13, 'rhs'), ('inside', 2, 17, 'rhs'), ('inside', 2, 17, 'skip'),
         ('inspect', 3, 32, 'skip'), ('inspect', 3, 34, 'skip'),
         ('member', 4, 30, 'rhs'), ('member', 4, 34, 'rhs'), ('member', 4, 34, 'skip'),
-    ], lazy
+    ]
+    ):
+        raise AssertionError(lazy)
     full = check(LAZY, '--release', '--min-coverage=100', selected=2)
-    assert kind_counts(full, 'branch') == (12, 12), full
+    if not (kind_counts(full, 'branch') == (12, 12)):
+        raise AssertionError(full)
 
     # All three optional projections start at h. Each operator needs its own site.
     chain = check(FIELDS, '-k', 'first')
-    assert kind_counts(chain, 'branch') == (1, 6), chain
-    assert [m[2] for m in misses(chain, 'branch')] == [24, 29, 29, 32, 32], chain
-    assert not check(FIELDS, selected=4)['uncovered']
+    if not (kind_counts(chain, 'branch') == (1, 6)):
+        raise AssertionError(chain)
+    if not ([m[2] for m in misses(chain, 'branch')] == [24, 29, 29, 32, 32]):
+        raise AssertionError(chain)
+    if not (not check(FIELDS, selected=4)['uncovered']):
+        raise AssertionError()
 
     # Type erasure wraps a moved lambda in a factory. Reflection wraps a block in a match.
     owned = check(OWNED, '-k', 'first')
-    assert kind_counts(owned, 'function') == (2, 2), owned
-    assert misses(owned, 'branch') == [('<lambda@2:18>', 2, 31, 'false')], owned
+    if not (kind_counts(owned, 'function') == (2, 2)):
+        raise AssertionError(owned)
+    if not (misses(owned, 'branch') == [('<lambda@2:18>', 2, 31, 'false')]):
+        raise AssertionError(owned)
     expanded = check(REFLECTION, '--min-coverage=100')
-    assert kind_counts(expanded, 'match_arm') == (0, 0), expanded
+    if not (kind_counts(expanded, 'match_arm') == (0, 0)):
+        raise AssertionError(expanded)
 
 
 def check_initializers(check, root):
@@ -286,19 +323,28 @@ test "startup": assert(START==1&&DEFAULT==3&&VALUE==2&&CAP==6)
 """
     info = root / 'init.info'
     full = check(src, '--lcov', info, selected=3)
-    assert kind_counts(full, 'function') == (2, 2) and kind_counts(full, 'statement') == (14, 17), full
-    assert kind_counts(full, 'branch') == (5, 8) and kind_counts(full, 'error') == (2, 3), full
-    assert errors(full) == [('<init START>', 4, 26, 'bad', 'catch')], full
-    assert misses(full, 'match_arm') == [('<init VALUE>', 7, 2, None)], full
+    if not (kind_counts(full, 'function') == (2, 2) and kind_counts(full, 'statement') == (14, 17)):
+        raise AssertionError(full)
+    if not (kind_counts(full, 'branch') == (5, 8) and kind_counts(full, 'error') == (2, 3)):
+        raise AssertionError(full)
+    if not (errors(full) == [('<init START>', 4, 26, 'bad', 'catch')]):
+        raise AssertionError(full)
+    if not (misses(full, 'match_arm') == [('<init VALUE>', 7, 2, None)]):
+        raise AssertionError(full)
     records = info.read_text(encoding='utf-8').splitlines()
-    assert 'FNF:2' in records and 'DA:7,0' in records and 'BRF:10' in records, records
+    if not ('FNF:2' in records and 'DA:7,0' in records and 'BRF:10' in records):
+        raise AssertionError(records)
     # A skipped handler or right operand does not make the initializer line dead.
-    assert all(f'DA:{n},1' in records for n in (4, 5, 6, 14, 15)), records
+    if not (all(f'DA:{n},1' in records for n in (4, 5, 6, 14, 15))):
+        raise AssertionError(records)
     left = check(src, '-k', 'left', '--lcov', info)
-    assert 'DA:15,0' in info.read_text(encoding='utf-8').splitlines(), left
-    assert kind_counts(left, 'branch') == (4, 8) and left['total'] == full['total'], left
+    if not ('DA:15,0' in info.read_text(encoding='utf-8').splitlines()):
+        raise AssertionError(left)
+    if not (kind_counts(left, 'branch') == (4, 8) and left['total'] == full['total']):
+        raise AssertionError(left)
     startup = check(src, '--release', '-k', 'startup')
-    assert kind_counts(startup, 'branch') == (3, 8) and startup['total'] == full['total'], startup
+    if not (kind_counts(startup, 'branch') == (3, 8) and startup['total'] == full['total']):
+        raise AssertionError(startup)
 
     # The unselected test is the only reader. Evaluating its fallback would trap.
     unused = check("""\
@@ -307,7 +353,8 @@ read() uint: 7
 test "skip": assert(read()==7)
 test "use": _=VALUE
 """, '-k', 'skip')
-    assert kind_counts(unused, 'branch') == (0, 2) and kind_counts(unused, 'function') == (1, 1), unused
+    if not (kind_counts(unused, 'branch') == (0, 2) and kind_counts(unused, 'function') == (1, 1)):
+        raise AssertionError(unused)
 
     # Imported defaults and the operand of sizeof are absent from executable source.
     (root / 'defaults.qq').write_text('flag(enabled bool=true||false) bool: enabled\n', encoding='utf-8')
@@ -318,8 +365,10 @@ mut N uint=sizeof(if true: 1 else: 2)
 pick(x bool) bool: defaults.flag()&&defaults.flag(x||false)
 test "first": assert(A&&N==8&&pick(true))
 """)
-    assert kind_counts(explicit, 'statement') == (4, 4) and len(explicit['uncovered']) == 2, explicit
-    assert misses(explicit, 'branch') == [('pick', 4, 37, 'skip'), ('pick', 4, 54, 'rhs')], explicit
+    if not (kind_counts(explicit, 'statement') == (4, 4) and len(explicit['uncovered']) == 2):
+        raise AssertionError(explicit)
+    if not (misses(explicit, 'branch') == [('pick', 4, 37, 'skip'), ('pick', 4, 54, 'rhs')]):
+        raise AssertionError(explicit)
 
 
 def check_contracts(args, root):
@@ -344,30 +393,43 @@ test "proved checks":
 
     for target in ('native', 'interp'):
         debug = measure(target)
-        assert kind_counts(debug, 'branch') == (6, 10), debug
+        if not (kind_counts(debug, 'branch') == (6, 10)):
+            raise AssertionError(debug)
         checked = measure(target, '--release')
-        assert kind_counts(checked, 'branch') == (5, 8), checked
-        assert misses(checked, 'branch') == [
+        if not (kind_counts(checked, 'branch') == (5, 8)):
+            raise AssertionError(checked)
+        if not (
+            misses(checked, 'branch') == [
             ('width', 1, 44, 'skip'), ('width', 1, 62, 'skip'), ('width', 2, 7, 'true'),
-        ], checked
+        ]
+        ):
+            raise AssertionError(checked)
         unchecked = measure(target, '--release', '--unchecked')
         if target == 'interp':
-            assert unchecked == checked, unchecked
+            if not (unchecked == checked):
+                raise AssertionError(unchecked)
         else:
-            assert kind_counts(unchecked, 'branch') == (3, 4), unchecked
-            assert misses(unchecked, 'branch') == [('width', 2, 7, 'true')], unchecked
+            if not (kind_counts(unchecked, 'branch') == (3, 4)):
+                raise AssertionError(unchecked)
+            if not (misses(unchecked, 'branch') == [('width', 2, 7, 'true')]):
+                raise AssertionError(unchecked)
 
 
 def check_generic(check, root):
     info = root / 'generic.info'
     one = check(GENERIC, '-k', 'str', '--lcov', info)
-    assert kind_counts(one, 'function') == (2, 2) and kind_counts(one, 'instantiation') == (2, 4), one
-    assert [s[0] for s in misses(one, 'instantiation')] == ['pick<int>', 'Box<int>.get'], one
+    if not (kind_counts(one, 'function') == (2, 2) and kind_counts(one, 'instantiation') == (2, 4)):
+        raise AssertionError(one)
+    if not ([s[0] for s in misses(one, 'instantiation')] == ['pick<int>', 'Box<int>.get']):
+        raise AssertionError(one)
     records = info.read_text(encoding='utf-8').splitlines()
-    assert 'FNF:2' in records and 'FNH:2' in records and 'BRF:4' in records and 'BRH:1' in records, records
+    if not ('FNF:2' in records and 'FNH:2' in records and 'BRF:4' in records and 'BRH:1' in records):
+        raise AssertionError(records)
     full = check(GENERIC, selected=2)
-    assert kind_counts(full, 'instantiation') == (4, 4), full
-    assert misses(full, 'branch') == [('pick<int>', 1, 32, 'false'), ('pick<str>', 1, 32, 'true')], full
+    if not (kind_counts(full, 'instantiation') == (4, 4)):
+        raise AssertionError(full)
+    if not (misses(full, 'branch') == [('pick<int>', 1, 32, 'false'), ('pick<str>', 1, 32, 'true')]):
+        raise AssertionError(full)
 
 
 def main():
@@ -390,9 +452,11 @@ def main():
                 text = info.read_bytes()
                 info.unlink()
             interp = coverage_report(test('-t', 'interp'), selected=selected, target='interp')
-            assert interp == {**native, 'target': 'interp'}, (native, interp)
+            if not (interp == {**native, 'target': 'interp'}):
+                raise AssertionError((native, interp))
             if info:
-                assert info.read_bytes() == text, (text, info.read_bytes())
+                if not (info.read_bytes() == text):
+                    raise AssertionError((text, info.read_bytes()))
             return native
 
         check_errors(check)
