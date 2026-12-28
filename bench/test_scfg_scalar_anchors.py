@@ -91,6 +91,8 @@ Store.close() uses alloc: files.close()
     yield "map_same", read + " held=fp.data.as_str()\n use old=" + move + " held.len\n", "fp="
     yield "map_owner", read + " files.remove(key) else io\n fp.mode\n", "fp="
     yield "map_alias", read + " alias=fp\n use old=fp.data.take()\n alias.mode\n", "fp="
+    yield from copied_pointers()
+    yield from copied_row_pointers()
     # A scalar-only call must still expire a loan of the field it writes.
     yield "record_scalar", """struct Part: n uint
 Part.reset(): n=0
@@ -333,6 +335,60 @@ def check_case(binaries, path, source, origin):
         expected = [("E130", last, first, last - 1)]
     lines = [(code, primary[0], binding[0], mutation[0]) for code, primary, binding, mutation in left[2]]
     assert lines == expected, (lines, expected)
+
+
+def copied_pointers():
+    head = """struct Info: n uint
+struct Flags: hit bool, bits bool[2]
+struct Walker: info *Info, flags *Flags
+read(w *Walker,i uint) uint:
+ p=w.info
+"""
+    for kind, write in (("flag", "u.hit=true"), ("element", "u.bits[i]=true")):
+        yield "copied_" + kind, head + f" u=w.flags\n {write}\n p.n\n", None
+        optional = head.replace("flags *Flags", "flags ?*Flags")
+        yield "optional_" + kind, optional + f" if u=w.flags: {write}\n p.n\n", None
+    projected = head.replace("n uint", "n uint,bits uint[2]")
+    for name, borrow, origin in (("element", "&p.bits[i]", None), ("slot", "&p", "p=")):
+        yield "address_" + name, projected + f" v={borrow}\n u=w.flags\n u.hit=true\n p.n\n", origin
+    for name, before, after, write in (
+        ("borrow", "p=w.info", "p=&w.info.n", "u=w.flags; u.hit=true"),
+        ("same", "flags *Flags", "flags *Info", "u=w.flags; u.n=1"),
+        ("whole", "p=w.info", "p=w.info", "u=w.flags; *u=Flags{}"),
+    ):
+        read = "*p" if name == "borrow" else "p.n"
+        yield "copied_" + name, head.replace(before, after) + f" {write}\n {read}\n", "p="
+    for name, before, after, write in (
+        ("outer", "hit bool", "hit bool, item Info", "u.item.n=1"),
+        ("inner", "n uint", "n uint, child Flags", "u.hit=true"),
+        ("via", "hit bool", "hit bool, item *Info", "q=u.item\n q.n=1"),
+    ):
+        yield "copied_" + name, head.replace(before, after) + f" u=w.flags\n {write}\n p.n\n", "p="
+    for name, setup in (("direct", "u.bits[i]=true"), ("alias", "a=u; a.bits[i]=true")):
+        source = head.split("read(")[0] + f"read(u *Flags,i uint) bool:\n p=&u.bits[i]\n {setup}\n *p\n"
+        yield "borrowed_" + name, source, "p="
+
+
+def copied_row_pointers():
+    head = """import std/vec
+struct Info: n uint
+struct Row: n uint
+struct Table: info *Info,rows Vec<Row>
+read(t *Table,i,j uint) uint:
+ p=t.info
+"""
+    update = " q=&t.rows[i]\n q.n=1\n p.n\n"
+    yield "row_copy", head + update, None
+    high = ",".join("f" + str(i) for i in range(32)) + " uint,"
+    yield "row_high", head.replace("rows Vec", high + "rows Vec") + update, None
+    yield "row_same_type", head.replace("info *Info", "info *Row") + update, "p="
+    yield "row_owner_slot", head + " a=&t\n" + update, "p="
+    yield "row_borrow", head.replace("p=t.info", "p=&t.rows[j]") + update, "p="
+    child = head + " child=&p.n\n" + update.replace("p.n", "*child")
+    yield "row_child", child, "child="
+    yield "row_replace", head + update.replace("q.n=1", "*q=Row{}"), "p="
+    parent = "import std/mem\n" + head.replace("read(t", "read(other *Table,t")
+    yield "row_parent", parent + update.replace("q.n=1", "q.n=1\n mem.swap(t,other)"), "p="
 
 
 def main():

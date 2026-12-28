@@ -362,6 +362,11 @@ pub(super) fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, old:
             }
         }
     }
+    if scalar && let [(prefix, d, false)] = aliases.as_slice()
+        && let Some(saved) = field_pointer::scalar_siblings(c, cfg, st, op, *d) {
+        st.inval_preserving(d.target | (1 << 52), *prefix, u64::MAX, op.span, false, &saved);
+        return;
+    }
     let mut targets = Vec::new();
     let scalar_index = scalar && ps[offset].kind == SC_PROJ_INDEX;
     let mut raw_backing = false; // Scalar element writes preserve the backing of raw pointers.

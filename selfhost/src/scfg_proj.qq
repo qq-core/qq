@@ -375,6 +375,11 @@ pkg assign_transfer(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, old con
     if ch.gen==0: ch.gen=d.gen
     if !prefix.exact {ch.target|=1 <<52;ch.flags|=2}
     aliases.push(ch);alias_prefixes.push(prefix.key);alias_direct.push(false)
+ if is_sc&&aliases.len==1&&!alias_direct[0]:
+  use saved=scfg_assign.scalar_siblings(sm,cfg,st,op,aliases[0])
+  if saved.len!=0:
+   st.invalidate_deps_on_except(aliases[0].target|1<<52,alias_prefixes[0],op.span,false,NO,&saved)
+   return
  use tgts=vec.new<uint>();use tex=vec.new<byte>();use target_prefixes=vec.new<uint>()
  scalar_index=is_sc&&cfg.projections[ps_s+offset].kind==SC_PROJ_INDEX
  raw_backing=false

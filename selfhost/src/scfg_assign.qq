@@ -1,5 +1,5 @@
 /// Physical addresses and frame-backed assignments in the Safety CFG.
-import scfg_row
+import scfg_row;import scfg_ptr_index
 import scfg_sum_util;import scfg_alias;import scfg_ops;import safety_util;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import std/vec
 
 pkg same_site(a,b ScfgSpan) bool: a.file==b.file&&a.line==b.line&&a.col==b.col
@@ -50,6 +50,10 @@ _saved_pointer(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,target uin
   return found
  NO
 
+const _EXACT=0
+const _INDEXED=1
+const _SIBLING=2
+
 // Indexed stores change entries. A direct copy of the table pointer stays live.
 _indexed_field(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,target uint) Vec<uint> uses alloc:
  if key_root_only(target)!=((SC_ROOT_PARAM as uint)<<56)||(target & (1<<52))!=0||op.dst>=cfg.places.len: return vec.new<uint>()
@@ -58,7 +62,7 @@ _indexed_field(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,target uin
  field=cfg.projections[start]
  if field.kind!=SC_PROJ_FIELD||cfg.projections[start+1].kind!=SC_PROJ_INDEX||cfg.projections[start+2].kind!=SC_PROJ_FIELD: return vec.new<uint>()
  if field.origin_expr>=sm.einfo.len: return vec.new<uint>()
- _find_field_pointers(sm,cfg,st,target,sm.einfo[field.origin_expr].ty,true)
+ _find_field_pointers(sm,cfg,st,target,sm.einfo[field.origin_expr].ty,_INDEXED)
 
 _direct_field_base(sm *Sema,cfg const *Scfg,expr,key uint) uint uses alloc:
  if expr>=sm.ctx.exprs.len||expr>=sm.einfo.len: return NO
@@ -74,16 +78,31 @@ pkg incoming_field(sm *Sema,cfg const *Scfg,st const *ScfgState,expr,key uint) b
 
 // A load of a pointer has different effects from borrowing its slot or backing.
 pkg copied_field_pointers(sm *Sema,cfg const *Scfg,st const *ScfgState,target,ty uint) Vec<uint> uses alloc:
- _find_field_pointers(sm,cfg,st,target,ty,false)
+ _find_field_pointers(sm,cfg,st,target,ty,_EXACT)
+
+// Only a direct pointer copy survives. Derived field loans still expire.
+pkg scalar_siblings(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,d ScfgDep) Vec<uint> uses alloc:
+ if st.saturated||st.is_addressed(d.place): return vec.new<uint>()
+ ty=scfg_ptr_index.sibling_record(sm,cfg,op,d)
+ if ty==NO: return vec.new<uint>()
+ _find_field_pointers(sm,cfg,st,d.target,ty,_SIBLING)
 
 // Indexed writes preserve each proven table-pointer copy and may follow a cast.
-_find_field_pointers(sm *Sema,cfg const *Scfg,st const *ScfgState,target,ty uint,indexed bool) Vec<uint> uses alloc:
+_find_field_pointers(sm *Sema,cfg const *Scfg,st const *ScfgState,target,ty,mode uint) Vec<uint> uses alloc:
+ indexed=mode==_INDEXED
  if st.saturated||ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return vec.new<uint>()
  saved=vec.new<uint>()
  for j..st.deps.len:
   d=st.deps[j];k=d.place
-  if key_root_kind(k)!=SC_ROOT_LOCAL||key_root_only(k)!=k||d.target!=target||d.kind>1: continue
-  if (d.flags & 2)!=0||d.gen!=0||!dep_physical(d)||d.storage_place!=0||st.is_addressed(k): continue
+  if mode==_SIBLING:
+   tag=key_field_tag(d.target)
+   if key_root_only(d.target)!=key_root_only(target)||tag==key_field_tag(target): continue
+   if tag==0||parent_tag(tag)!=0||(d.target & (1<<52))!=0: continue
+  elif d.target!=target: continue
+  if key_root_kind(k)!=SC_ROOT_LOCAL||key_root_only(k)!=k||d.kind>1: continue
+  if (d.flags & 2)!=0||d.gen!=0||!dep_physical(d)||d.storage_place!=0: continue
+  addressed=st.is_addressed(k)
+  if addressed&&mode!=_SIBLING: continue
   unique=true
   for n..st.deps.len {if n!=j&&st.deps[n].place==k {unique=false;break}}
   if !unique: continue
@@ -91,6 +110,7 @@ _find_field_pointers(sm *Sema,cfg const *Scfg,st const *ScfgState,target,ty uint
   for i..cfg.ops.len:
    o=cfg.ops[i]
    if o.kind==SC_SWAP&&(root_key(cfg,o.src)==k||root_key(cfg,o.place)==k) {idx=NO;break}
+   if addressed&&scfg_ptr_index.slot_borrow(cfg,o,k) {idx=NO;break}
    if root_key(cfg,o.dst)!=k||cfg.places[o.dst].projection_n!=0: continue
    if idx!=NO {idx=NO;break}
    idx=i
@@ -102,9 +122,15 @@ _find_field_pointers(sm *Sema,cfg const *Scfg,st const *ScfgState,target,ty uint
    eid=read.origin_expr
    if eid<sm.einfo.len&&sm.einfo[eid].ty<sm.tys.len&&sm.tys[sm.einfo[eid].ty].kind==K_PTR:
     src=read.src;read=cfg.ops[idx-2]
-  if read.kind!=SC_COPY||read.dst!=src||read.span!=d.origin||place_key(cfg,read.place)!=target: continue
-  if cfg.places[read.place].projection_n!=1||read.origin_expr>=sm.einfo.len||sm.einfo[read.origin_expr].ty!=ty: continue
-  if !indexed&&((d.flags & 1)!=0||_direct_field_base(sm,cfg,read.origin_expr,target)==NO): continue
+  if read.kind!=SC_COPY||read.dst!=src||read.span!=d.origin||place_key(cfg,read.place)!=d.target: continue
+  if cfg.places[read.place].projection_n!=1||read.origin_expr>=sm.einfo.len: continue
+  rt=sm.einfo[read.origin_expr].ty
+  if mode==_SIBLING:
+   if !sm.is_ptr(rt)||sm.tys[sm.tys[rt].a].kind!=K_STRUCT: continue
+   if (d.flags & 1)!=0||_direct_field_base(sm,cfg,read.origin_expr,d.target)==NO: continue
+   fuel=512
+   if scfg_ptr_index.contains_record(sm,sm.tys[rt].a,sm.tys[ty].a,&fuel): continue
+  elif rt!=ty||!indexed&&((d.flags & 1)!=0||_direct_field_base(sm,cfg,read.origin_expr,target)==NO): continue
   saved.push(k)
  saved
 

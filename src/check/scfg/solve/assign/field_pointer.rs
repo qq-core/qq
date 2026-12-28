@@ -29,14 +29,14 @@ pub(super) fn indexed_pointers(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, 
     if (field.kind, index.kind, tail.kind) != (SC_PROJ_FIELD, SC_PROJ_INDEX, SC_PROJ_FIELD) { return Vec::new(); }
     let Some(ty) = expr_ty(c, field.origin_expr) else { return Vec::new() };
     let mut saved = Vec::new();
-    find(c, cfg, st, target, ty, &mut saved, true);
+    find(c, cfg, st, target, ty, &mut saved, Load::Indexed);
     saved
 }
 
 // A load of a pointer has different effects from borrowing its slot or backing.
 fn copied_field_pointers(c: &Checked, cfg: &Scfg, st: &State, target: u64, ty: crate::types::TyId) -> Vec<u64> {
     let mut saved = Vec::new();
-    find(c, cfg, st, target, ty, &mut saved, false);
+    find(c, cfg, st, target, ty, &mut saved, Load::Exact);
     saved
 }
 
@@ -55,20 +55,115 @@ pub(in crate::check::scfg::solve) fn vector_header_copies(
     copied_field_pointers(c, cfg, st, key, ty)
 }
 
+enum Load { Exact, Indexed, Sibling }
+
+// A pointer to the written record may name inline storage in the copied record.
+fn contains(c: &Checked, ty: crate::types::TyId, record: crate::types::TyId, fuel: &mut u16) -> bool {
+    if ty == record || *fuel == 0 { return true; }
+    match *c.types.get(ty) {
+        Ty::Array { inner, .. } | Ty::Opt(inner) => {
+            *fuel -= 1;
+            contains(c, inner, record, fuel)
+        }
+        Ty::Struct(sid) => {
+            *fuel -= 1;
+            c.types.structs[sid.0 as usize].fields.iter().any(|f| contains(c, f.ty, record, fuel))
+        }
+        Ty::Enum(_) => true,
+        _ => false,
+    }
+}
+
+// Borrowing a field through a pointer does not expose the pointer slot.
+fn slot_borrow(cfg: &Scfg, o: ScfgOp, key: u64) -> bool {
+    if o.kind != SC_BORROW || root_key(cfg, o.place) != key { return false; }
+    let p = cfg.places[o.place as usize];
+    o.subkind == 3 || p.projection_len == 0 || cfg.projections[p.projection_start as usize].kind != SC_PROJ_FIELD
+}
+
+// A row pointer requires a direct borrow of the indexed field.
+fn row_pointer(cfg: &Scfg, o: ScfgOp, d: Dep, field: u64) -> bool {
+    if o.kind != SC_BORROW || o.subkind != 0 || o.span != d.origin
+        || root_key(cfg, o.place) != root_only(d.target) { return false; }
+    let p = cfg.places[o.place as usize];
+    let i = p.projection_start as usize;
+    p.projection_len == 2 && cfg.projections[i].kind == SC_PROJ_FIELD
+        && u64::from(cfg.projections[i].value) == field && cfg.projections[i + 1].kind == SC_PROJ_INDEX
+}
+
+// Resolve a scalar write through a record pointer or a borrowed vector row.
+fn sibling_record(c: &Checked, cfg: &Scfg, op: ScfgOp, d: Dep) -> Option<crate::types::TyId> {
+    if d.address || d.conditional || d.generation != 0 || d.kind > 1 || d.storage.is_some()
+        || root_kind(d.target) != SC_ROOT_PARAM || d.target & (1 << 52) != 0 { return None; }
+    let tag = field_tag(d.target);
+    let slot = (d.target & 0x00ff_ffff) as usize;
+    if tag == 0 || parent_tag(tag) != 0 || slot == 0 || root_kind(d.place) != SC_ROOT_LOCAL
+        || d.place != root_key(cfg, op.dst) { return None; }
+    let p = cfg.function(c)?.params.get(slot - 1)?;
+    let (sid, true) = c.types.struct_id_of(p.1)? else { return None };
+    let field = last_field(tag);
+    let ft = c.types.structs[sid.0 as usize].fields.get(field as usize)?.ty;
+    let place = cfg.places.get(op.dst as usize)?;
+    let i = place.projection_start as usize;
+    let pr = cfg.projections.get(i)?;
+    if pr.kind != SC_PROJ_FIELD { return None; }
+    let (Expr::Field { base, .. }, _) = c.program.arena.exprs.get(pr.origin_expr as usize)? else { return None };
+    if !matches!(c.program.arena.get_expr(*base).0, Expr::Ident(_)) { return None; }
+    let ty = c.ty_of(*base);
+    let Ty::Ptr { inner, .. } = *c.types.get(ty) else { return None };
+    if !matches!(c.types.get(inner), Ty::Struct(_)) { return None; }
+    let row = c.vec_buf_elem(ft).is_some_and(|(_, ptr, elem)| !ptr && elem == inner);
+    if !row && c.types.unwrap_opts(ft) != ty { return None; }
+    let value = expr_ty(c, pr.origin_expr)?;
+    match place.projection_len {
+        1 if is_scalar_ty(c, value) => {}
+        2 if cfg.projections[i + 1].kind == SC_PROJ_INDEX
+            && matches!(c.types.get(value), Ty::Array { inner, .. } if is_scalar_ty(c, *inner)) => {}
+        _ => return None,
+    }
+    let owner = root_only(d.target);
+    let mut found = !row;
+    for &o in &cfg.ops {
+        if root_key(cfg, o.dst) == owner && cfg.places[o.dst as usize].projection_len == 0 { return None; }
+        if o.kind == SC_SWAP && (root_key(cfg, o.src) == owner || root_key(cfg, o.place) == owner) { return None; }
+        if slot_borrow(cfg, o, owner) { return None; }
+        if !found && row_pointer(cfg, o, d, field) { found = true; }
+    }
+    found.then_some(ty)
+}
+
+// Only a direct pointer copy survives. Derived field loans still expire.
+pub(super) fn scalar_siblings(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, d: Dep) -> Option<Vec<u64>> {
+    if st.saturated || st.is_addressed(d.place) { return None; }
+    let ty = sibling_record(c, cfg, op, d)?;
+    let mut saved = Vec::new();
+    find(c, cfg, st, d.target, ty, &mut saved, Load::Sibling);
+    (!saved.is_empty()).then_some(saved)
+}
+
 // Indexed writes preserve each proven table-pointer copy and may follow a cast.
 fn find(c: &Checked, cfg: &Scfg, st: &State, target: u64, ty: crate::types::TyId,
-        saved: &mut Vec<u64>, indexed: bool) {
+        saved: &mut Vec<u64>, mode: Load) {
     if st.saturated || !matches!(c.types.get(ty), Ty::Ptr { .. }) { return; }
+    let indexed = matches!(mode, Load::Indexed);
     'candidate: for (n, d) in st.deps.iter().enumerate() {
         let key = d.place;
-        if root_kind(key) != SC_ROOT_LOCAL || root_only(key) != key || d.target != target || d.kind > 1
-            || d.conditional || d.generation != 0 || !d.physical() || d.storage.is_some() || st.is_addressed(key)
+        if matches!(mode, Load::Sibling) {
+            if root_only(d.target) != root_only(target) || field_tag(d.target) == field_tag(target)
+                || field_tag(d.target) == 0 || parent_tag(field_tag(d.target)) != 0
+                || d.target & (1 << 52) != 0 { continue; }
+        } else if d.target != target { continue; }
+        let addressed = st.is_addressed(key);
+        if root_kind(key) != SC_ROOT_LOCAL || root_only(key) != key || d.kind > 1
+            || d.conditional || d.generation != 0 || !d.physical() || d.storage.is_some()
+            || (addressed && !matches!(mode, Load::Sibling))
             || st.deps.iter().enumerate().any(|(i, other)| i != n && other.place == key) { continue; }
         let mut def = None;
         for (i, o) in cfg.ops.iter().enumerate() {
             if o.kind == SC_SWAP && (root_key(cfg, o.src) == key || root_key(cfg, o.place) == key) {
                 continue 'candidate;
             }
+            if addressed && slot_borrow(cfg, *o, key) { continue 'candidate; }
             if root_key(cfg, o.dst) != key || cfg.places[o.dst as usize].projection_len != 0 { continue; }
             if def.replace(i).is_some() {
                 continue 'candidate;
@@ -85,9 +180,19 @@ fn find(c: &Checked, cfg: &Scfg, st: &State, target: u64, ty: crate::types::TyId
             src = load.src;
             load = cfg.ops[i - 2];
         }
-        if load.kind != SC_COPY || load.dst != src || load.span != d.origin || place_key(cfg, load.place) != target
-            || cfg.places[load.place as usize].projection_len != 1 || expr_ty(c, load.origin_expr) != Some(ty) { continue; }
-        if !indexed && (d.address || direct_field_base(c, cfg, load.origin_expr, target).is_none()) { continue; }
+        if load.kind != SC_COPY || load.dst != src || load.span != d.origin || place_key(cfg, load.place) != d.target
+            || cfg.places[load.place as usize].projection_len != 1 { continue; }
+        let Some(read) = expr_ty(c, load.origin_expr) else { continue };
+        if matches!(mode, Load::Sibling) {
+            let (Ty::Ptr { inner, .. }, Ty::Ptr { inner: written, .. }) =
+                (c.types.get(read), c.types.get(ty)) else { continue };
+            if d.address || !matches!(c.types.get(*inner), Ty::Struct(_))
+                || direct_field_base(c, cfg, load.origin_expr, d.target).is_none()
+                || contains(c, *inner, *written, &mut 512) { continue; }
+        } else if read != ty
+            || !indexed && (d.address || direct_field_base(c, cfg, load.origin_expr, target).is_none()) {
+            continue;
+        }
         saved.push(key);
     }
 }

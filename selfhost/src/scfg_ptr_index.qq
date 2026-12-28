@@ -138,3 +138,65 @@ pkg parameter_offset(sm *Sema,eid uint) bool:
  ex=sm.ctx.exprs[eid]
  (ex.kind==EK_BINARY&&ex.a in BO_ADD,BO_SUB&&ex.b<sm.einfo.len&&ex.c<sm.einfo.len&&
   sm.einfo[ex.b].ty==sm.einfo[eid].ty&&sm.is_int(sm.einfo[ex.c].ty))
+
+// A pointer to the written record may name inline storage in the copied record.
+pkg contains_record(sm *Sema,ty,record uint,fuel *uint) bool:
+ if ty==record||*fuel==0||ty>=sm.tys.len: return true
+ t=sm.tys[ty]
+ if t.kind==K_ENUM: return true
+ if !(t.kind in K_ARRAY,K_OPT,K_STRUCT): return false
+ *fuel-=1
+ if t.kind!=K_STRUCT: return contains_record(sm,t.a,record,fuel)
+ s=sm.structs[t.a]
+ for i..s.f_n: if contains_record(sm,sm.sfields[s.f_s+i].ty,record,fuel): return true
+ false
+
+// Borrowing a field through a pointer does not expose the pointer slot.
+pkg slot_borrow(cfg const *Scfg,o ScfgOp,key uint) bool:
+ if o.kind!=SC_BORROW||root_key(cfg,o.place)!=key: return false
+ p=cfg.places[o.place]
+ o.subkind==3||p.projection_n==0||cfg.projections[p.projection_s].kind!=SC_PROJ_FIELD
+
+// A row pointer requires a direct borrow of the indexed field.
+_row_pointer(cfg const *Scfg,o ScfgOp,d ScfgDep,field uint) bool:
+ if o.kind!=SC_BORROW||o.subkind!=0||o.span!=d.origin||root_key(cfg,o.place)!=key_root_only(d.target): return false
+ p=cfg.places[o.place]
+ if p.projection_n!=2: return false
+ a=cfg.projections[p.projection_s];b=cfg.projections[p.projection_s+1]
+ a.kind==SC_PROJ_FIELD&&a.value==field&&b.kind==SC_PROJ_INDEX
+
+// Resolve a scalar write through a record pointer or a borrowed vector row.
+pkg sibling_record(sm *Sema,cfg const *Scfg,op ScfgOp,d ScfgDep) uint:
+ if (d.flags & 3)!=0||d.gen!=0||d.kind>1||d.storage_place!=0: return NO
+ if key_root_kind(d.target)!=SC_ROOT_PARAM||(d.target & (1<<52))!=0: return NO
+ tag=key_field_tag(d.target);slot=d.target&0x00ffffff
+ if tag==0||parent_tag(tag)!=0||slot==0||cfg.fn_id>=sm.fns.len: return NO
+ if key_root_kind(d.place)!=SC_ROOT_LOCAL||d.place!=root_key(cfg,op.dst): return NO
+ f=sm.fns[cfg.fn_id]
+ if slot>f.par_n: return NO
+ pt=sm.fparams[f.par_s+slot-1].ty
+ if !sm.is_ptr(pt)||sm.tys[sm.tys[pt].a].kind!=K_STRUCT: return NO
+ s=sm.structs[sm.tys[sm.tys[pt].a].a];field=last_field(tag)
+ if field>=s.f_n: return NO
+ ft=sm.sfields[s.f_s+field].ty
+ p=cfg.places[op.dst];pr=cfg.projections[p.projection_s]
+ if pr.kind!=SC_PROJ_FIELD||pr.origin_expr>=sm.einfo.len: return NO
+ e=sm.ctx.exprs[pr.origin_expr]
+ if e.kind!=EK_FIELD||sm.ctx.exprs[e.a].kind!=EK_IDENT: return NO
+ ty=sm.einfo[e.a].ty
+ if !sm.is_ptr(ty)||sm.tys[sm.tys[ty].a].kind!=K_STRUCT: return NO
+ row=sm.tys[ft].kind==K_STRUCT&&sm.vec_buf_elem(ft)==sm.tys[ty].a
+ if !row&&sm.unwrap_opts(ft)!=ty: return NO
+ value=sm.einfo[pr.origin_expr].ty
+ if p.projection_n==1:
+  if !scfg_sum_util.is_scalar_ty(sm,value): return NO
+ elif p.projection_n==2&&cfg.projections[p.projection_s+1].kind==SC_PROJ_INDEX:
+  if sm.tys[value].kind!=K_ARRAY||!scfg_sum_util.is_scalar_ty(sm,sm.tys[value].a): return NO
+ else: return NO
+ owner=key_root_only(d.target);found=!row
+ for o in cfg.ops:
+  if root_key(cfg,o.dst)==owner&&cfg.places[o.dst].projection_n==0: return NO
+  if o.kind==SC_SWAP&&(root_key(cfg,o.src)==owner||root_key(cfg,o.place)==owner): return NO
+  if slot_borrow(cfg,o,owner): return NO
+  if !found&&_row_pointer(cfg,o,d,field): found=true
+ if found: ty else: NO
