@@ -42,7 +42,7 @@ def check_deep_drop(compiler: Path, target: str, runner: tuple[str, ...] = ()) -
     fixture = ROOT / "tests/qq/context_deep_drop.qq"
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
     with tempfile.TemporaryDirectory(prefix="qq_context_") as work:
-        out = Path(work) / "deep_drop"
+        out = Path(work).resolve() / "deep_drop"
         command = ([compiler.resolve(), "run", "--release", "--strict-borrows", "-t", target, fixture]
                    if target == "interp" else
                    [compiler.resolve(), "build", "--release", "-t", target,
