@@ -29,18 +29,29 @@ _query(q _Query) Buf uses io alloc:
  if !r.ok()||r.stdout.len!=0: return str.buf_new()
  r.stderr.take()
 
+// LLVM can report build features after InstalledDir.
+_build_features(s str) bool:
+ for field in str.split_by(s,','):
+  feature=str.trim(field)
+  if feature.len<2||feature[0]!='+': return false
+  for c in feature[1..]: if !str.is_alnum(c)&&!(c in '-','_',':'): return false
+ true
+
 // Accept one unescaped line of quoted arguments with no extra diagnostics.
 _args(sp *Pool,log,ld,obj,out str,argv *Vec<str>) bool uses io alloc mem:
- line="";n=0
+ line="";n=0;features=false
  for s in str.lines(log):
   if n==0 {if !str.contains(s,"clang version "): return false}
   elif n==1 {if !str.starts_with(s,"Target: x86_64-")||!str.ends_with(s,"-linux-gnu"): return false}
   elif n==2 {if s!="Thread model: posix": return false}
   elif n==3 {if !(s in "InstalledDir: /usr/bin","InstalledDir: /bin"): return false}
-  elif n==4: line=str.trim(s)
+  elif n==4&&str.starts_with(s,"Build config: "):
+   if !_build_features(s["Build config: ".len..]): return false
+   features=true
+  elif n==4||(n==5&&features): line=str.trim(s)
   else: return false
   n++
- if n!=5: return false
+ if line.len==0: return false
  start=argv.len;has_obj=false;has_out=false;output=false
  for tok in str.split_by(line,' '):
   if tok.len<3||tok[0]!='"'||tok[tok.len-1]!='"': return false
@@ -97,3 +108,27 @@ pkg compile(sp *Pool,compiler,flags const []str,obj,out str,threads bool) ?int u
  if threads: av.push("-pthread")
  av.push(obj);av.push("-o");av.push(out);av.push("-lm")
  os.exec(av.as_slice())
+
+test "Clang link plan accepts optional build features":
+ use sp=pool_new()
+ ld=pkg_cache.canon(&sp,"/usr/bin/ld")
+ if ld.len==0: return
+ header="Ubuntu clang version 20.1.2\nTarget: x86_64-pc-linux-gnu\nThread model: posix\nInstalledDir: /usr/bin\n"
+ config="Build config: +unoptimized, +assertions\n"
+ cmd=" \"/usr/bin/ld\" \"-o\" \"qq\" \"/dev/null\" \"-lm\"\n"
+ use av=vec.with_cap<str>(8)
+ for metadata in ["",config]:
+  log=join3(&sp,header,metadata,cmd)
+  av.clear();av.push("prefix")
+  assert(_args(&sp,log,ld,"/tmp/with space/build.o","/tmp/with space/qq",&av))
+  assert(av.len==6&&av[0]=="prefix"&&av[1]=="/usr/bin/ld"&&av[2]=="-o")
+  assert(av[3]=="/tmp/with space/qq"&&av[4]=="/tmp/with space/build.o"&&av[5]=="-lm")
+ for extra in ["Build config: +\n","Build config: +assertions,\n","Configuration file: clang.cfg\n",
+  "clang: warning: ignored flag\n",cmd]:
+  log=join3(&sp,header,extra,cmd)
+  av.clear()
+  assert(!_args(&sp,log,ld,"object","output",&av))
+ for tail in [config,join2(&sp,config,cmd),join2(&sp,cmd,"clang: warning: ignored flag\n"),join2(&sp,cmd,cmd)]:
+  log=join3(&sp,header,config,tail)
+  av.clear()
+  assert(!_args(&sp,log,ld,"object","output",&av))
