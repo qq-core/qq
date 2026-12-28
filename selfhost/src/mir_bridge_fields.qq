@@ -48,6 +48,7 @@ Reads.expr(sm const *Sema,id uint) bool uses alloc:
  elif e.kind==EK_IF: _=self.expr(sm,sm.ctx.ifs[e.a].cond)
  elif e.kind==EK_IN: _=self.expr(sm,e.a)
  elif e.kind==EK_CHAINED&&e.b!=0: _=self.expr(sm,sm.ctx.ids[e.a])
+ elif e.kind==EK_MATCH: _=self.expr(sm,e.a)
  false
 
 Reads.collect(sm const *Sema,f FnInfo) uses alloc:
@@ -65,5 +66,5 @@ Reads.collect(sm const *Sema,f FnInfo) uses alloc:
    if st.kind==SK_IF: _=self.expr(sm,sm.ctx.ifs[st.a].cond)
    elif st.kind==SK_FOR_RANGE:
     if self.expr(sm,st.a): _=self.expr(sm,st.b)
-   elif st.kind in SK_EXPR,SK_RETURN,SK_GUARD,SK_WHILE: _=self.expr(sm,st.a)
+   elif st.kind in SK_EXPR,SK_RETURN,SK_GUARD,SK_WHILE,SK_MATCH: _=self.expr(sm,st.a)
    return

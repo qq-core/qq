@@ -1,0 +1,44 @@
+import ast;import lex;import prs;import chk;import mir_lower;import mir_ir.*
+import mir_alloc;import mir_run
+
+test "borrowed match scrutinees are read before any arm":
+ src=r"struct Pair: payload,tag uint
+statement(p const *Pair,n uint) uint:
+ match p.tag:
+  0|3: n+100
+  7..=10: n^55
+  _: n*5
+expression(p const *Pair,n uint) uint:
+ value=match p.tag:
+  0|3: n+100
+  7..=10: n^55
+  _: n*5
+ value+n*9
+arm(p const *Pair,n uint) uint:
+ match p.tag:
+  0: n
+  2: p.payload+n
+  _: n*5
+after_check(p const *Pair,n,d uint) uint:
+ match n/d+p.tag:
+  7: n
+  _: n*5
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="matches.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"matches",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==4)
+ for id in [2,3]: assert(mir_lower.lower_entry(&sm,id)==none)
+ for id in [0,1]:
+  m,args=mir_lower.lower_entry(&sm,id) else {assert(false);return}
+  defer {m.close();args.close()}
+  assert(args.len==2)
+  assert(args[0].slot==0&&args[0].off==8&&args[1].slot==1&&args[1].off==ast.NO)
+  use p=mir_alloc.allocate(&m,2) else {assert(false);return}
+  for tag..15:
+   for n in [0,11,0xffff_ffff_ffff_ffff]:
+    value=if tag==0||tag==3: n+100 elif tag>=7&&tag<=10: n^55 else: n*5
+    got=mir_run.run(&m,&p,[tag,n],[],128)
+    assert(got.status==DONE&&got.value==value+id*n*9)
