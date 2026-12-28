@@ -2,6 +2,24 @@
 use super::*;
 
 impl Checker<'_> {
+    // Local pointers into an owning vector can share its lifetime root while
+    // their isolated element fields occupy separate storage.
+    pub(in super::super) fn owned_element_slot(&self, arena: &Arena, id: ExprId,
+        sc: &SCtx, st: &State) -> Option<(VarId, usize)> {
+        let Expr::Field { base, .. } = *arena.get_expr(id).0 else { return None };
+        let Some(ExprRes::Local(name)) = self.expr_res.get(&base) else { return None };
+        let Some(&ExprRes::FieldAccess(_, field)) = self.expr_res.get(&id) else { return None };
+        let t = self.expr_ty[base.0 as usize];
+        if t == NO_TY { return None; }
+        let Ty::Ptr { inner, .. } = *self.types.get(t) else { return None };
+        let v = sc.lookup(name)?;
+        let root = st.sole_owner(v)?;
+        let owner = sc.var_ty(root);
+        if owner == NO_TY || st.invalidated.contains_key(&v) { return None; }
+        let (_, false, elem) = self.vec_buf_elem(owner)? else { return None };
+        (elem == inner && self.isolated_storage(elem, &mut 32)).then_some((root, ELEMENT_FIELD | field))
+    }
+
     pub(in super::super) fn cursor_row(&self, elem: TyId) -> bool {
         self.cursor_fields(elem).is_some()
     }

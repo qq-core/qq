@@ -9,6 +9,18 @@ _PAIR = "pair(p,q *byte): *p=*q\n"
 _ARRAY = "run(m uint):\n a byte[4]=[1,2,3,4]\n "
 
 
+_OWNED_ELEMENT_ARGS = """import std/str
+import std/vec
+struct Row: left,right str.Buf
+append(text str,out *str.Buf) uses alloc: out.push(text)
+choose() bool: true
+main() uses alloc:
+ rows=vec.new<Row>()
+ rows.push(Row{str.buf_from("a"),str.buf_from("b")})
+ row=rows.ref_mut(0)
+ """
+
+
 def _check(name, program, expected="err:E132"):
     return Case("slice_" + name, "temporal", "check", expected, program + "\n", selfhost_strict=True)
 
@@ -281,6 +293,28 @@ main() uses alloc:
  copy(r.right[1..],r.left[..])
  assert(r.left[0]==8 && r.right[0]==7 && r.right[1]==8 && r.cells[0].n==9)
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("slice_owned_element_args", "temporal", "run", "pass", _OWNED_ELEMENT_ARGS + """line=row.left.as_str()
+ saved=line
+ if choose(): saved=row.left.as_str()
+ append(saved,&row.right)
+ assert(row.right.as_str()=="ba")
+ append(row.right.as_str(),&row.left)
+ assert(row.left.as_str()=="aba")
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    *[
+        _check("owned_element_same_" + field, _OWNED_ELEMENT_ARGS +
+               f"line=row.{field}.as_str()\n append(line,&row.{field})")
+        for field in ("left", "right")
+    ],
+    _check("owned_element_join", _OWNED_ELEMENT_ARGS + """line=row.left.as_str()
+ if choose(): line=row.right.as_str()
+ append(line,&row.right)"""),
+    _check("owned_element_growth", _OWNED_ELEMENT_ARGS + """line=row.left.as_str()
+ rows.reserve(1000)
+ _=line.len""", "err:E130"),
+    _check("owned_element_move", _OWNED_ELEMENT_ARGS + """line=row.left.as_str()
+ moved=rows
+ _=line.len+moved.len""", "err:E130"),
     _check("indexed_same", """import std/vec
 struct Cell: n byte
 Cell.mix(dst []Cell): dst[0].n=n

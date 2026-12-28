@@ -1,6 +1,6 @@
 //! Slice bounds and operand separation at direct calls.
 use super::*;
-use super::super::{safety::cursor, safety_arena, safety_util};
+use super::super::{safety::cursor, safety_arena, safety_field::distinct_call_fields, safety_util};
 
 impl SCtx {
     pub(in super::super) fn forget_views(&mut self, st: &mut State, v: VarId) {
@@ -159,6 +159,9 @@ impl Checker<'_> {
         if elem == NO_TY { return None; }
         if safety_util::is_escape_ty(&self.types, elem, &mut Vec::new())
             && (view || !self.isolated(elem, &mut 32, true, true)) { return None; }
+        if let Some((root, slot)) = self.owned_element_slot(arena, field, sc, st) {
+            return Some((root, slot, view));
+        }
         match *self.expr_res.get(&field)? {
             ExprRes::SelfField(_, slot) => Some((sc.self_vid?, slot, view)),
             ExprRes::FieldAccess(_, slot) => {
@@ -255,7 +258,7 @@ impl Checker<'_> {
                 if self.is_local_expr(args[0].value) && !matches!(self.expr_res.get(&base),
                     Some(ExprRes::FieldAccess(..) | ExprRes::SelfField(..))) { return false; }
                 return matches!((self.inline_arg((arena, sum, st), sc, base, true), inline(0)),
-                    (Some((a, x, _)), Some((b, y, true))) if a == b && x != y);
+                    (Some((a, x, _)), Some((b, y, true))) if a == b && distinct_call_fields(x, y));
             }
             // Group zero is the receiver. Explicit operands stay in source order.
             if i == 0 || j == 0 { return false; }
@@ -292,7 +295,7 @@ impl Checker<'_> {
         }
         if no_escape && (!(local(i) || local(j)) || (direct(i) || direct(j)) && pair(i, j))
             && let (Some((a, x, left_view)), Some((b, y, right_view))) = (inline(i), inline(j)) {
-            return (left_view || right_view) && a == b && x != y;
+            return (left_view || right_view) && a == b && distinct_call_fields(x, y);
         }
         if no_escape && ordered(sc, i, j) { return true; }
         let dynamic = pair(i, j);

@@ -50,7 +50,7 @@ pkg numeric_element(sm *Sema,elem uint,rows bool) bool:
  (sm.tys[elem].kind in K_INT,K_BOOL,K_FLOAT)||(rows&&flat_record(sm,elem,false))
 
 _allocation_view(e BEdge,src,n uint) bool:
- e.own==src&&e.field!=0&&e.field!=safety_cursor.VIEW&&!safety_rows.param_vec(e.field)&&e.src<n
+ e.own==src&&e.field!=0&&e.field!=safety_cursor.VIEW&&!safety_rows.element_field(e.field)&&!safety_rows.param_vec(e.field)&&e.src<n
 
 // A move to a fresh local preserves the allocation. Leave all other borrows
 // attached to the source so consume_place invalidates them.
@@ -137,6 +137,9 @@ borrow(sc *SCtx,st *State,val,own uint) uint uses alloc:
   return f
  if ex.kind==EK_SLICE: id=ex.a
  if id==NO: return 0
+ if scalar_storage(sm,sm.einfo[id].ty):
+  row,f=safety_rows.owned_element_slot(sc,st,id)
+  if row==own: return f
  if own==sc.self_vid&&safety_cursor.self_field(sm,id)&&scalar_storage(sm,sm.einfo[id].ty): return sm.einfo[id].r2+1
  if sm.einfo[id].rk==RK_LOCAL&&sm.einfo[id].r1==own&&scalar_storage(sm,sm.einfo[id].ty): return NO
  root,n=slot(sc,st,id)

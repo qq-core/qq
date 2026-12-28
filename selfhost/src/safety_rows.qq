@@ -1,4 +1,4 @@
-/// Field identity and invalidation for borrows into record vectors on parameters.
+/// Field identity and invalidation for borrows into record vectors.
 import ast.*; import tys.*; import safety_state.*
 
 // Parameter masks use signature order. The receiver has a local ID after all ordinary locals.
@@ -10,13 +10,20 @@ pkg param_bit(sc *SCtx,v uint) uint:
 // A parameter row survives scalar sibling writes. Its low bits identify a
 // direct inline Vec field (one-based), or zero for indirect and joined views.
 const _PARAM_VEC = 1 << 63
+// An element field separates call arguments. It never preserves a view across writes.
+const _ELEMENT_FIELD=1 <<62
 pkg param_vec(f uint) bool: f>=_PARAM_VEC && f!=NO
+pkg element_field(f uint) bool: _ELEMENT_FIELD<=f&&f<safety_cursor.ADVANCE
+pkg distinct_call_fields(a,b uint) bool: a!=b&&element_field(a)==element_field(b)
+
 pkg join_slot(a,b uint) uint:
  if a==b: return a
+ if element_field(a)||element_field(b): return 0
  // A merged view can survive scalar writes even if its exact field differs.
  if 0<a<_PARAM_VEC && 0<b<_PARAM_VEC: return safety_cursor.VIEW
  if param_vec(a)&&param_vec(b): _PARAM_VEC else: 0
 _disjoint(write,view uint) bool:
+ if element_field(view): return false
  // A scalar write cannot relocate inline numeric storage or a projected byte view.
  if write==safety_cursor.ADVANCE: return view<_PARAM_VEC
  view!=safety_cursor.VIEW && write!=view && (write<_PARAM_VEC || (view>_PARAM_VEC && view!=NO))
@@ -25,6 +32,24 @@ pkg survives(sc *SCtx,st *State,field uint,e BEdge) bool:
  if !_disjoint(field,e.field): return false
  if param_vec(e.field): st.param_views|=param_bit(sc,e.own)
  true
+
+// Local pointers into an owning vector can share its lifetime root while
+// their isolated element fields occupy separate storage.
+pkg owned_element_slot(sc *SCtx,st *State,id uint) (uint,uint):
+ sm=sc.sm;ex=sm.ctx.exprs[id];ei=sm.einfo[id]
+ if ex.kind!=EK_FIELD||ei.rk!=RK_FIELD: return (NO,0)
+ base=sm.einfo[ex.a]
+ if base.rk!=RK_LOCAL||base.ty==NO||!sm.is_ptr(base.ty): return (NO,0)
+ v=base.r1
+ if v<st.inv_own.len&&st.inv_own[v].own!=NO: return (NO,0)
+ edge=safety_field.sole_borrow(st,v) else return (NO,0)
+ root=edge.own
+ if root>=sc.var_ty.len||sc.var_ty[root]==0: return (NO,0)
+ owner=sc.var_ty[root]-1
+ if sm.tys[owner].kind!=K_STRUCT: return (NO,0)
+ elem=sm.vec_buf_elem(owner)
+ if elem!=sm.tys[base.ty].a||!safety_field.isolated_storage(sm,elem): return (NO,0)
+ (root,_ELEMENT_FIELD|(ei.r2+1))
 
 pkg borrow(sc *SCtx, st *State, id uint) (uint,uint):
  sm=sc.sm; ex=sm.ctx.exprs[id]

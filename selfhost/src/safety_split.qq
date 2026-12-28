@@ -345,6 +345,8 @@ _inline_arg(sc *SCtx,st *State,id uint,receiver bool=false) ?_FieldArg uses allo
  if ty==NO: return none
  if safety_util.is_escape_ty0(sm,ty)&&(view||!safety_field.isolated_storage(sm,ty,rows=true,arrays=true)):
   return none
+ root,slot=safety_rows.owned_element_slot(sc,st,id)
+ if root!=NO: return _FieldArg{root slot-1 view}
  if field.rk==RK_SELF_FIELD: return _FieldArg{sc.self_vid field.r2 view}
  if field.rk!=RK_FIELD: return none
  base=sm.einfo[ctx.exprs[id].a]
@@ -425,7 +427,7 @@ sibling_args(sc *SCtx,st *State,id,i,j uint,chain *uint) bool uses alloc:
   a=_inline_arg(sc,st,recv,true) else return false
   if sm.einfo[ctx.cargs[ex.d].val].rk==RK_LOCAL&&!(sm.einfo[recv].rk in RK_SELF_FIELD,RK_FIELD): return false
   b=_inline_arg(sc,st,ctx.cargs[ex.d].val) else return false
-  return b.view&&a.root==b.root&&a.slot!=b.slot
+  return b.view&&a.root==b.root&&safety_rows.distinct_call_fields(a.slot,b.slot)
  if sm.fns[f].recv!=NO||i>=n||j>=n: return false
  lhs=ctx.cargs[ex.d+i].val;rhs=ctx.cargs[ex.d+j].val
  a=sm.einfo[lhs];b=sm.einfo[rhs]
@@ -436,7 +438,7 @@ sibling_args(sc *SCtx,st *State,id,i,j uint,chain *uint) bool uses alloc:
  direct=(ctx.exprs[lhs].kind in EK_ADDROF,EK_CALL)||(ctx.exprs[rhs].kind in EK_ADDROF,EK_CALL)
  if no_escape&&(!named||(direct&&_pair(sm,ex.d,n,i,j))):
   if a=_inline_arg(sc,st,lhs):
-   if b=_inline_arg(sc,st,rhs): return (a.view||b.view)&&a.root==b.root&&a.slot!=b.slot
+   if b=_inline_arg(sc,st,rhs): return (a.view||b.view)&&a.root==b.root&&safety_rows.distinct_call_fields(a.slot,b.slot)
  if no_escape&&(ctx.exprs[lhs].kind==EK_SLICE||st.split_facts.len>0):
   if _ordered(sc,st,ex.d,n,sm.fns[f].par_n,i,j,chain): return true
   if disjoint(sc,st,lhs,rhs,_pair(sm,ex.d,n,i,j)): return true

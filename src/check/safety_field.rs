@@ -12,17 +12,26 @@ mod returns;
 // A parameter row survives scalar sibling writes. Its low bits identify a
 // direct inline Vec field (one-based), or zero for indirect and joined views.
 const PARAM_VEC: usize = 1 << (usize::BITS - 1);
+// An element field separates call arguments. It never preserves a view across writes.
+const ELEMENT_FIELD: usize = 1 << (usize::BITS - 2);
 
 pub(super) fn param_vec(f: usize) -> bool { (PARAM_VEC..usize::MAX).contains(&f) }
+pub(super) fn element_field(f: usize) -> bool { (ELEMENT_FIELD..cursor::ADVANCE).contains(&f) }
+
+pub(super) fn distinct_call_fields(a: usize, b: usize) -> bool {
+    a != b && element_field(a) == element_field(b)
+}
 
 pub(super) fn join_slot(a: usize, b: usize) -> Option<usize> {
     if a == b { return Some(a); }
+    if element_field(a) || element_field(b) { return None; }
     // A merged view can survive scalar writes even if its exact field differs.
     if a < PARAM_VEC && b < PARAM_VEC { return Some(cursor::VIEW); }
     (param_vec(a) && param_vec(b)).then_some(PARAM_VEC)
 }
 
 pub(super) fn disjoint(write: usize, view: usize) -> bool {
+    if element_field(view) { return false; }
     // A scalar write cannot relocate inline numeric storage or a projected byte view.
     if write == cursor::ADVANCE { return view < PARAM_VEC; }
     view != cursor::VIEW && write != view && (write < PARAM_VEC || view > PARAM_VEC && view != usize::MAX)
@@ -415,6 +424,8 @@ impl Checker<'_> {
             Expr::Call { .. } | Expr::StructLit { .. } | Expr::ArrayLit(_) => view?,
             _ => return None,
         };
+        if self.scalar_storage(base) && let Some((v, field)) = self.owned_element_slot(arena, base, sc, st)
+            && v == root { return Some(field); }
         if sc.self_vid == Some(root) && let Some((v, f)) = self.index_slot(arena, base, sc, st, false) && v == root {
             return Some(f);
         }

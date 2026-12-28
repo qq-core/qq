@@ -1,5 +1,5 @@
 use super::*;
-use super::super::{implicit::{Binding, LIVE}, safety::cursor, safety_field::param_vec};
+use super::super::{implicit::{Binding, LIVE}, safety::cursor, safety_field::{element_field, param_vec}};
 
 impl SCtx {
     #[inline] pub(in super::super) fn is_ref_param(&self, v: VarId) -> bool { self.params.get(&v) == Some(&2) }
@@ -62,7 +62,8 @@ impl Checker<'_> {
             return links;
         }
         st.fields.retain(|&(view, owner), field| {
-            if owner != src || *field == cursor::VIEW || param_vec(*field) || view as usize >= sc.vid_name.len() {
+            if owner != src || *field == cursor::VIEW || element_field(*field)
+                || param_vec(*field) || view as usize >= sc.vid_name.len() {
                 return true;
             }
             let Some(roots) = st.borrows.get_mut(&view) else { return false };
