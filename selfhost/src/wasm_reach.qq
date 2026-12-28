@@ -1,0 +1,202 @@
+/// Discover functions, imports and data needed by the Wasm module.
+import ast.*;import tys.*;import wasm_enc.*;import wasm_gen.*
+
+pkg scan(g *WGen):
+ sm=g.sm
+ for gi..sm.globals.len:
+  gv=sm.globals[gi].val
+  if gv!=NO {g.has_init=true;g.cur_fn=NO;_walk_e(g,gv)}
+ ri=0
+ while ri < g.reach.len:
+  fid=g.reach[ri]
+  ri++
+  f=sm.fns[fid]
+  g.cur_fn=fid
+  if !g.is_web&&!g.is_wasi&&cgen_proc.is_capture_proc(sm,&f):
+   g.rt_used|=1 <<RT_CAPTURE_PROC
+   g.need_alloc=true;continue
+  if fid < sm.drops.fn_cf_n.len:
+   cs=sm.drops.fn_cf_s[fid]
+   for ci..sm.drops.fn_cf_n[fid]: mark_fn(g,sm.drops.fn_cfs[cs+ci])
+  if !(g.release&&g.unchecked)&&(f.req_n > 0||f.ens_n > 0): g.has_trap=true
+  for i..f.req_n: _walk_e(g,sm.ctx.ids[f.req_s+i])
+  // Postconditions and deferred bodies can be emitted at several exits.
+  before=g.idx_sites.len
+  for i..f.ens_n: _walk_e(g,sm.ctx.ids[f.ens_s+i])
+  if g.idx_sites.len!=before: g.share_idx=true
+  _walk_s(g,f.body_s,f.body_n)
+
+_mark_bi(g *WGen,bid,callee uint):
+ if g.is_wasi&&!wasm_wasi.supported_builtin(bid):
+  fail_err(g,bk_util.unsupported_builtin(g.sm.ctx,"wasm32-wasi",callee,bid))
+  return
+ if bid==BI_MEMZERO||bid==BI_MEMCPY {g.need_u32=true;return}
+ if bid>=BI_SIZEOF&&bid <=BI_MEMCPY: return
+ if bid in BI_ALIGN_UP,BI_CPU_COUNT,BI_FS_AT,BI_DROP_VAL,BI_COMPTIME_ERR,BI_RESET_CHILD_SIGNAL: return
+ if bid>=BI_PUTS&&bid <=BI_PRINT_F {g.rt_used|=(1 <<(bid - 8));return}
+ if bid>=BI_WRITE_FD&&bid <=BI_ARGS_LEN {g.rt_used|=(1 <<(bid - 10));return}
+ if bid>=BI_FILE_SYNC&&bid <=BI_PATH_STAT {g.rt_used|=1 <<(RT_FILE_SYNC+bid - BI_FILE_SYNC);return}
+ if bid>=BI_PATH_KIND&&bid <=BI_GETPID:
+  g.rt_used|=(1 <<(bid - 13))
+  if bid==BI_READ_DIR||bid==BI_REALPATH: g.need_alloc=true
+  return
+ if bid==BI_ALLOC {g.need_alloc=true;return}
+ if bid==BI_REALLOC {g.need_realloc=true;return}
+ if bid==BI_FREE {g.need_free=true;return}
+ if bid==BI_ARG {g.rt_used|=(1 <<RT_ARG_PTR)|(1 <<RT_ARG_LEN);g.need_alloc=true;return}
+ if bid==BI_RUN_PROC {g.rt_used|=(1 <<RT_RUN_PROC);return}
+ if bid==BI_GETENV {g.rt_used|=(1 <<RT_GETENV);g.need_alloc=true;return}
+ if bid==BI_CLOCK_NS {g.rt_used|=(1 <<RT_CLOCK_NS);return}
+ if bid in BI_UNIX_MS,BI_CLOCK_MS {g.rt_used|=1 <<(if bid==BI_UNIX_MS: RT_UNIX_MS else: RT_CLOCK_MS);return}
+ if bid==BI_EXIT {g.rt_used|=(1 <<RT_EXIT);return}
+ if bid in BI_ASSERT,BI_TRAP,BI_ASM_U32,BI_SLEEP_NS,BI_TH_JOIN,BI_CV_WAIT,BI_CV_WAIT_TIMEOUT:
+  g.has_trap=true
+  return
+ if bid>=BI_TCP_LISTEN&&bid <=BI_POLL {g.has_trap=true;return}
+ if (bid>=BI_AT_LOAD&&bid <=BI_AT_CAS)||(bid>=BI_MU_NEW&&bid <=BI_CV_BCAST): return
+ if bid in BI_TH_SPAWN,BI_REACTOR,BI_SIGNAL_INSTALL,BI_SIGNAL_TAKE: return
+ if bid>=BI_POPCNT&&bid <=BI_CTZ: return
+ if bid>=BI_CRC32_U8&&bid <=BI_CRC32_U64 {g.has_crc32=true;return}
+ if bid==BI_BSWAP32||bid==BI_BSWAP64 {g.has_bswap=true;return}
+ if bid==BI_SYS_RANDOM||bid==BI_HASH_SEED:
+  g.rt_used|=(1 <<(if bid==BI_SYS_RANDOM: RT_SYS_RANDOM else: RT_HASH_SEED))
+  return
+ if bid==BI_SHA256_BLOCK {g.has_sha2=true;return}
+ if bid==BI_UMULH {g.has_umulh=true;return}
+ if bid in BI_FS_LOCK_RANGE,BI_UDP: return
+ fail_err(g,bk_util.unsupported_builtin(g.sm.ctx,"wasm32",callee,bid))
+
+_walk_invs(g *WGen,st Stmt):
+ if g.release||st.f==0: return
+ g.has_trap=true
+ for q..st.f: _walk_e(g,g.sm.ctx.ids[st.e+q])
+
+_walk_s(g *WGen,s,n uint):
+ for i..n:
+  sid=g.sm.ctx.ids[s+i]
+  st=g.sm.ctx.stmts[sid];si=g.sm.sinfo[sid]
+  k=st.kind
+  if k==SK_EXPR||k==SK_INCDEC||k==SK_WITH: _walk_e(g,st.a)
+  elif k==SK_USE {_walk_e(g,st.a);if si.extra!=NO: mark_fn(g,si.extra)}
+  elif k==SK_DECL {if st.b!=NO: _walk_e(g,st.b)}
+  elif k==SK_UNPACK: _walk_e(g,st.c)
+  elif k==SK_ASSIGN:
+   _walk_e(g,st.a);_walk_e(g,st.c)
+   if st.b in AO_DIV,AO_REM:
+    ty=g.sm.einfo[st.a].ty
+    if !g.sm.is_float(ty)&&!wasm_reg.is_nz_const(g.sm,st.c,ty): g.has_trap=true
+  elif k==SK_RETURN {if st.a!=NO: _walk_e(g,st.a)}
+  elif k==SK_GUARD {_walk_e(g,st.a);if st.b==GK_RETURN&&st.c!=NO: _walk_e(g,st.c)}
+  elif k==SK_IF: _walk_if(g,st.a)
+  elif k==SK_WHILE {_walk_e(g,st.a);_walk_invs(g,st);_walk_s(g,st.b,st.c)}
+  elif k==SK_FOR_RANGE||k==SK_FOR_ITER:
+   _walk_e(g,st.a);if st.b!=NO: _walk_e(g,st.b)
+   if k==SK_FOR_RANGE&&st.filter!=NO: _walk_e(g,st.filter)
+   _walk_invs(g,st);_walk_s(g,st.c,st.d)
+  elif k==SK_MATCH: _walk_m(g,st.a,st.b,st.c)
+  elif k==SK_DEFER||k==SK_TRUST:
+   before=g.idx_sites.len;_walk_s(g,st.a,st.b)
+   if k==SK_DEFER&&g.idx_sites.len!=before: g.share_idx=true
+
+_walk_if(g *WGen,id uint):
+ d=g.sm.ctx.ifs[id];_walk_e(g,d.cond);_walk_s(g,d.th_s,d.th_n)
+ for i..d.el_n {el=g.sm.ctx.elifs[d.el_s+i];_walk_e(g,el.cond);_walk_s(g,el.b_s,el.b_n)}
+ _walk_s(g,d.eb_s,d.eb_n)
+
+_walk_m(g *WGen,sc,a_s,a_n uint):
+ _walk_e(g,sc)
+ for i..a_n:
+  ar=g.sm.ctx.arms[a_s+i]
+  for j..ar.p_n:
+   ps=""
+   if bk_util.pat_str(g.sm,ar.p_s+j,&ps) {g.has_str_eq=true;_=intern_ro(g,ps)}
+  _walk_s(g,ar.b_s,ar.b_n)
+
+_walk_str(g *WGen,id uint):
+ if g.sm.ctx.exprs[id].kind==EK_STR: _=intern_ro(g,g.sm.ctx.exprs[id].s)
+ else: _walk_e(g,id)
+
+_raw_str_arg(bid uint) bool:
+ if bid in BI_PUTS,BI_EPUTS,BI_RENAME,BI_GETENV: return true
+ (bid>=BI_OPEN_FD&&bid <=BI_CHMOD_EXEC)||(bid>=BI_PATH_KIND&&bid <=BI_REALPATH)
+
+_walk_e(g *WGen,id uint):
+ ex=g.sm.ctx.exprs[id];ei=g.sm.einfo[id];k=ex.kind
+ if g.cur_fn==NO: mark_fn(g,drop_plan.pending_cf(g.sm,id))
+ if ei.rk==RK_FN||ei.rk==RK_METHOD: mark_fn(g,ei.r1)
+ elif ei.rk==RK_FNVAL||ei.rk==RK_CLOSURE {mark_fn(g,ei.r1);wasm_iface.add_table_fn(g,ei.r1)}
+ elif ei.rk==RK_EXTERN: wasm_abi.mark_extern(g,ei.r1)
+ elif ei.rk==RK_CONST_ARR&&g.ca_off[ei.r1]==NO {co=consts.intern_one_const_arr(g.sm,ei.r1,&g.ro);g.ca_off[ei.r1]=co}
+ if ei.iface_impl!=NO&&ei.iface_impl < g.sm.iimpls.len: wasm_iface.mark_impl(g,ei.iface_impl)
+ if k==EK_STR||ei.rk==RK_CONST_STR {_=intern_str_desc(g,if ei.rk==RK_CONST_STR: g.sm.strs[ei.r1] else: ex.s);return}
+ if k==EK_NONE||ei.rk==RK_OPT_NONE {need_zero_ro(g,g.sm.ty_size(ei.ty));return}
+ if k==EK_UNARY||k==EK_CAST: _walk_e(g,ex.b)
+ elif k==EK_BINARY:
+  if (ex.a==BO_EQ||ex.a==BO_NE)&&g.sm.is_str_like(g.sm.einfo[ex.b].ty)&&g.sm.is_str_like(g.sm.einfo[ex.c].ty):
+   g.has_str_eq=true
+   _walk_str(g,ex.b)
+   _walk_str(g,ex.c)
+  else:
+   _walk_e(g,ex.b);_walk_e(g,ex.c)
+   if (ex.a==BO_DIV||ex.a==BO_REM)&&!g.sm.is_float(ei.ty)&&!wasm_reg.is_nz_const(g.sm,ex.c,ei.ty):
+    g.has_trap=true;g.has_div=true
+ elif k==EK_INDEX:
+  _walk_e(g,ex.a);_walk_e(g,ex.b)
+  if !g.unchecked&&!ex.flag&&ex.a < g.sm.einfo.len:
+   bt=g.sm.einfo[ex.a].ty;bty=g.sm.tys[bt]
+   if g.sm.vec_buf_elem(bt)!=NO||(is_seq_kind(bty.kind)&&!(bty.kind==K_ARRAY&&idx_const_ok(g.sm,ex.b,bty.b))):
+    g.has_trap=true;g.has_idx=true
+    if g.reach.len < 8&&!g.share_idx: g.idx_sites.push(id)
+ elif k==EK_COALESCE {_walk_e(g,ex.a);_walk_e(g,ex.b)}
+ elif k==EK_CHAINED {for i..ex.b: _walk_e(g,g.sm.ctx.ids[ex.a+i])}
+ elif k==EK_IN:
+  _walk_e(g,ex.a);is_s=g.sm.is_str_like(g.sm.einfo[ex.a].ty)
+  if is_s: g.has_str_eq=true
+  for i..ex.c:
+   it=g.sm.ctx.ids[ex.b+i]
+   if is_s: _walk_str(g,it)
+   else: _walk_e(g,it)
+ elif k==EK_ADDROF||k==EK_DEREF||k==EK_FIELD||k==EK_TRY:
+  _walk_e(g,ex.a)
+  if k==EK_TRY&&g.cur_fn==NO&&g.sm.einfo[ex.a].fallible: g.has_trap=true
+ elif k==EK_SLICE:
+  _walk_e(g,ex.a)
+  if ex.b!=NO: _walk_e(g,ex.b)
+  if ex.c!=NO: _walk_e(g,ex.c)
+  if !g.unchecked&&ex.a < g.sm.einfo.len:
+   bt=g.sm.einfo[ex.a].ty
+   if is_seq_kind(g.sm.tys[bt].kind)||g.sm.vec_buf_elem(bt)!=NO:
+    g.has_trap=true
+    if ex.b!=NO||ex.c!=NO: g.has_idx=true
+ elif k==EK_CALL:
+  if ei.rk==RK_PUSH_FSTR {mark_fn(g,ei.r2);mark_fn(g,ei.r3)}
+  _walk_e(g,ex.a);ci=g.sm.einfo[ex.a]
+  if ci.rk==RK_BUILTIN {_mark_bi(g,ci.r1,ex.a);if ci.r1==BI_DROP_VAL&&ci.r2!=NO: mark_fn(g,ci.r2)}
+  elif ci.rk==RK_IFACE_CALL {g.has_ind=true;wasm_iface.add_sig(g,ci.r1,ci.r2)}
+  elif ci.rk!=RK_FN&&ci.rk!=RK_METHOD&&ci.rk!=RK_EXTERN&&ci.rk!=RK_ENUM_VAL:
+   g.has_ind=true;wasm_iface.add_ind_sig(g,ind_sig_key(g,ci.ty))
+  for i..ex.ival:
+   ae=g.sm.ctx.cargs[ex.d+i].val
+   if ci.rk==RK_BUILTIN&&_raw_str_arg(ci.r1): _walk_str(g,ae)
+   else: _walk_e(g,ae)
+ elif k==EK_STRUCT {for i..ex.c: _walk_e(g,g.sm.ctx.lfields[ex.b+i].val)}
+ elif k==EK_FSTR:
+  if ei.r3!=fstr.FSTR_STACK: mark_fn(g,ei.r1)
+  for i..ei.ord_n: mark_fn(g,g.sm.tids[ei.ord_s+i])
+  for i..ex.c {pe=g.sm.ctx.ids[ex.a+i];if pe==NO {_=intern_str_desc(g,g.sm.ctx.strs[ex.b+i])} else: _walk_e(g,pe)}
+ elif k==EK_ARRAY {for i..ex.b: _walk_e(g,g.sm.ctx.ids[ex.a+i])}
+ elif k==EK_IF: _walk_if(g,ex.a)
+ elif k==EK_MATCH: _walk_m(g,ex.a,ex.b,ex.c)
+ elif k==EK_TRUST: _walk_s(g,ex.a,ex.b)
+ elif k==EK_CATCH:
+  _walk_e(g,ex.a);hw=false
+  for i..ex.c:
+   ai=ex.b+i;ca=g.sm.ctx.carms[ai]
+   if ca.tag_n==0: hw=true
+   if ca.bind.len > 0&&ai < g.sm.carm_en.len:
+    cn=g.sm.carm_en[ai]
+    if cn!=1: _=intern_ro(g,"unknown")
+    for j..cn: _=intern_ro(g,g.sm.strs[g.sm.carm_es[ai]+j])
+   _walk_s(g,ca.b_s,ca.b_n)
+  prop=ex.flag&&g.cur_fn!=NO&&g.sm.fns[g.cur_fn].fallible
+  if g.sm.einfo[ex.a].fallible&&!hw&&!ei.fallible&&!prop: g.has_trap=true
