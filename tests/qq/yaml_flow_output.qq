@@ -309,3 +309,16 @@ test "YAML flow value colons keep the key's separation rules across comments":
   assert(d.kind(val)==yaml.Kind.null)
  adjacent=yaml.parse("[{&x k: 1}, {*x:2}, {*x :3}, ? *x:4]")?
  for i in 1..4: assert(adjacent.as_int(adjacent.get_path(f"{i}.k".as_str()) ??999)==(i+1) as int)
+
+test "YAML explicit empty flow entries preserve the key and value":
+ d=yaml.parse("[{? }, ? , ? : value, ?\n # empty\n , {? , k: v}]")?
+ assert(d.len(d.root())==5)
+ for i in [0,1,3,4]:
+  pair=d.at(d.root(),i) else trap()
+  value=d.get(pair,"") else trap()
+  assert(d.kind(pair)==yaml.Kind.map&&d.kind(value)==yaml.Kind.null)
+ p=d.at(d.root(),2) else trap()
+ assert(d.as_str(d.get(p,"") ??999)=="value")
+ for invalid in ["{?}","[?]","{? ]","[? }","{,}","[, x]","{? , \"\": x}","[? &key ]"]:
+  rejected=false;_=yaml.parse(invalid) !bad_yaml {rejected=true}
+  assert(rejected)
