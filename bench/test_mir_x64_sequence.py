@@ -76,10 +76,80 @@ main() uses io:
     return source, "\n".join(expected) + "\n"
 
 
-def check(qq, runner, folder, saved, release):
+def signed(n, width):
+    value = n & ((1 << width) - 1)
+    return value - (1 << width) if value >> (width - 1) else value
+
+
+def fold(n, base, values):
+    for value in values:
+        n = (n * base + value) & MASK
+    return n
+
+
+def typed_fixture(pressure):
+    # The pointer, signed arguments, word and bool need five saved homes.
+    # Forwarding the byte instead of a literal needs a sixth at the first call.
+    source = """struct Counter: n uint
+
+first(p *Counter,a i8,k i16,b byte,w word,q bool) uses io:
+ p.n=p.n*31+(a as uint)
+ p.n=p.n*31+(k as uint)
+ p.n=p.n*31+(b as uint)
+ p.n=p.n*31+(w as uint)
+ p.n=p.n*31+(q as uint)
+ print_u(p.n)
+
+second(p *Counter,w word,b byte,k i16,a i8,q bool) uses io:
+ p.n=p.n*41+(w as uint)
+ p.n=p.n*41+(b as uint)
+ p.n=p.n*41+(k as uint)
+ p.n=p.n*41+(a as uint)
+ p.n=p.n*41+(q as uint)
+ print_u(p.n)
+
+finish(p *Counter,k i16,q bool,a i8,w word) i16 uses io:
+ p.n=p.n*53+(k as uint)
+ p.n=p.n*53+(q as uint)
+ p.n=p.n*53+(a as uint)
+ p.n=p.n*53+(w as uint)
+ print_u(p.n)
+ p.n as i16
+
+relay(p *Counter,a i8,k i16,b byte,w word,q bool) i16 uses io:
+ first(q=q,w=w,b=b,k=k,a=a,p=p)
+ second(q=q,a=-7,k=k,b={operand},w=w,p=p)
+ finish(w=w,a=a,q=q,k=k,p=p)
+
+main() uses io mem:
+ f=relay
+ for i..64:
+  p=Counter{n=i*87+19}
+  a=(i*97+128) as i8
+  k=(i*7157+32768) as i16
+  b=(i*137+255) as byte
+  w=(i*719801+4294967295) as word
+  q=i%2==0
+  print_u(f(&p,a,k,b,w,q) as uint)
+  print_u(p.n)
+""".replace("{operand}", "b" if pressure else "255")
+    expected = []
+    for i in range(64):
+        a = signed(i * 97 + 128, 8)
+        k = signed(i * 7157 + 32768, 16)
+        b = (i * 137 + 255) & 0xff
+        w = (i * 719801 + 4294967295) & 0xffffffff
+        q = int(i % 2 == 0)
+        n = fold(i * 87 + 19, 31, (a, k, b, w, q))
+        m = fold(n, 41, (w, b if pressure else 255, k, -7, q))
+        total = fold(m, 53, (k, q, a, w))
+        expected.extend((n, m, total, signed(total, 16) & MASK, total))
+    return source, "".join(f"{value}\n" for value in expected)
+
+
+def check(qq, runner, folder, source, expected, selected, release):
     folder.mkdir()
     src = folder / "chain.qq"
-    source, expected = fixture(saved)
     src.write_text(source, encoding="utf-8")
     flags = ["--release"] if release else []
     outputs, receipts = [], []
@@ -91,8 +161,7 @@ def check(qq, runner, folder, saved, release):
         rc, out, err, expired = run_cmd(list(map(str, cmd)), 90, ROOT)
         if rc or expired or out:
             raise ValueError(f"{folder.name} {label} exit={rc} timeout={expired}\n{out}{err}")
-        # Six values cannot survive in the five available nonvolatile homes.
-        count = [str(int(saved < 6))] if preview else []
+        count = [str(selected)] if preview else []
         if re.findall(r"^mir: (\d+) functions?$", err, re.M) != count:
             raise ValueError(f"{folder.name} {label} expected selections {count}\n{err}")
         outputs.append(exe.read_bytes())
@@ -101,7 +170,7 @@ def check(qq, runner, folder, saved, release):
         got = run(*runner, exe)
         if got != expected:
             raise ValueError("\n".join(diff_lines(folder.name, expected, label, got)))
-    if saved == 6 and (outputs[0] != outputs[1] or receipts[0] != receipts[1]):
+    if not selected and (outputs[0] != outputs[1] or receipts[0] != receipts[1]):
         raise ValueError(f"{folder.name} changed the direct fallback")
 
 
@@ -117,10 +186,15 @@ def main():
         print("SKIP x86-64 MIR sequences need a Linux runner")
         return
     with tempfile.TemporaryDirectory(prefix="qq_mir_x64_sequence_") as tmp:
+        root = Path(tmp).resolve()
         for release in (False, True):
             for saved in range(7):
-                check(args.qq.resolve(), runner, Path(tmp) / f"{saved}-saved-release-{release}", saved, release)
-    print("MIR call sequences match direct x86-64 with zero to five saved values and keep the six-value fallback")
+                check(args.qq.resolve(), runner, root / f"{saved}-saved-release-{release}",
+                      *fixture(saved), int(saved < 6), release)
+            for pressure in (False, True):
+                check(args.qq.resolve(), runner, root / f"typed-{pressure}-release-{release}",
+                      *typed_fixture(pressure), int(not pressure), release)
+    print("Verified MIR call sequences match direct x86-64 and keep the six-value fallback")
 
 
 if __name__ == "__main__":
