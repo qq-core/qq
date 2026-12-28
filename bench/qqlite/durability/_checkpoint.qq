@@ -96,20 +96,21 @@ _published(log,shm *fs.File,h wal.Snapshot,writer bool) Vec<byte>!ix.Err uses io
  data
 
 // A crash can leave the old WAL after publication of the empty index.
-// Its surviving commits must already be in the database before truncation.
-_empty(db,log *fs.File,matching_index bool=false)!ix.Err uses io alloc:
+// Verify any surviving commits before truncation. Return true if none remain.
+_empty(db,log *fs.File,matching_index bool=false) bool!ix.Err uses io alloc:
  base=_base(db)?
  base.frames==0 else unsupported
  n=log.size()?
- if n<=32: return
+ if n<=32: return true
  data=_prefix(log,n)?
  raw=data[..] as str
  // SQLite may already have rebuilt an empty index after a torn WAL restart.
  // With two different index headers, require an intact WAL before resuming.
  h=if matching_index: wal.recover(raw)? else: wal.scan(raw)?
- if h.frames==0: return
+ if h.frames==0: return true
  _=_pages(db,raw,h,h.frames)?
  db.sync()?
+ false
 
 _apply(db,log,shm *fs.File,info ix.Info,end uint,writer bool)!ix.Err uses io alloc:
  h=info.h
@@ -180,8 +181,10 @@ _live(db,log,shm *fs.File,mode Mode) Progress!ix.Err uses io alloc:
   } !io: fail io
   if done>0&&done==info.done: _apply(db,log,shm,info,done,true)?
   if mode==.truncate:
-   if info.h.frames==0: _empty(db,log,true)?
-   _truncate(log,shm)?
+   if info.h.frames==0&&_empty(db,log,true)?:
+    // Keep the already empty index intact across interrupted WAL retirement.
+    _clear(log)?
+   else: _truncate(log,shm)?
    return Progress{}
  out
 

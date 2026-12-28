@@ -1,9 +1,11 @@
-"""Check each sync before SQLite can finish an interrupted checkpoint."""
+"""Check durability boundaries before SQLite can finish an interrupted checkpoint."""
 
+from contextlib import ExitStack
 import os
 from pathlib import Path
 
 import test_qqlite_durability as wal
+from . import checkpoint_counters
 
 
 def boundaries(path, base, raw, expected):
@@ -88,3 +90,30 @@ def live(probe, fixture, update, check, contents):
             raise ValueError("could not retry a completed backfill")
         check(peer, 1)
     return count + 1
+
+
+def retire_empty(probe, fixture, update, check, connect, contents):
+    # The first sync attempt leaves a zero-length WAL that still needs syncing.
+    stops = (("ftruncate:1:fail", 5, False), ("fsync:1:kill", 86, True), ("fsync:1:fail", 5, True))
+    with ExitStack() as files:
+        def retry(path, peer, mode):
+            wal_path = Path(str(path) + "-wal")
+            # Keep the descriptors open until the SQLite connections are closed.
+            opened = [files.enter_context(p.open("rb")) for p in (path, wal_path, Path(str(path) + "-shm"))]
+            peer.execute("BEGIN")
+            check(peer, 1)
+            base, raw, index = map(contents, opened)
+            for spec, code, empty in stops:
+                probe(path, mode=mode, spec=spec, code=code, target=wal_path)
+                if tuple(map(contents, opened)) != (base, b"" if empty else raw, index):
+                    raise ValueError(f"empty-index WAL retirement changed unexpected bytes at {spec}")
+                check(peer, 1)
+            result = probe(path, mode=mode, fault=None)
+            if tuple(map(contents, opened)) != (base, b"", index):
+                raise ValueError("empty-index WAL retirement retry changed the database or index")
+            check(peer, 1)
+            peer.rollback()
+            return result
+
+        checkpoint_counters.recovered_index(fixture, retry, check, update, connect)
+    return len(stops)

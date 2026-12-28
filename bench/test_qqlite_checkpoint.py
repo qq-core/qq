@@ -473,8 +473,10 @@ def main():
             subprocess.run([args.cc, "-std=c11", "-shared", "-fPIC", "-O2", HERE / "fault.c", "-o", fault],
                            check=True, timeout=60)
             probe = partial(invoke, exe, mode="truncate", fault=fault)
-            faults = checkpoint_faults.offline(probe, folder)
-            faults += checkpoint_faults.live(probe, partial(live, folder), UPDATE, check, contents)
+            fixture = partial(live, folder)
+            faults = checkpoint_faults.retire_empty(probe, fixture, UPDATE, check, connection, contents)
+            faults += checkpoint_faults.offline(probe, folder)
+            faults += checkpoint_faults.live(probe, fixture, UPDATE, check, contents)
             for action in ("kill", "tear"):
                 faults += publishing(exe, folder, fault, action)
         print(f"PASS {exe.name}, SQLite {sqlite3.sqlite_version}, {total} live checks, "
