@@ -13,7 +13,7 @@ hold(g *CGen, lid, ty uint) bool uses alloc mem:
  true
 
 declare(g *CGen, lid, ty uint) uses alloc mem:
- if !hold(g, lid, ty) { w(g, cty(g, ty)); wb(g, ' ') }
+ if !hold(g,lid,ty) {cgen_cty.write(g,ty);wb(g,' ')}
 
 bind(g *CGen, lid, ty uint) uses alloc mem:
  declare(g, lid, ty)
@@ -25,19 +25,20 @@ init(g *CGen, lid, ty uint, zero bool = true) uses alloc mem:
   if zero:
    w(g, "memset(&"); w_lv(g, lid); w(g, ",0,sizeof("); w_lv(g, lid); w(g, "));\n")
  else:
-  w(g, cty(g, ty)); wb(g, ' '); w_lv(g, lid)
+  cgen_cty.write(g,ty);wb(g,' ');w_lv(g,lid)
   if zero: w(g, "={0}")
   w(g, ";\n")
 
 empty(g *CGen, ty uint) uses alloc mem:
- wb(g, '('); w(g, cty(g, ty)); w(g, "){0}")
+ wb(g,'(');cgen_cty.write(g,ty);w(g,"){0}")
 
 // The frame slot replaces the declaration, never the evaluation.
 temp_lhs(g *CGen, ty uint, frame bool) uint uses alloc mem:
  id = next_tmp(g)
- name = cty(g, ty)
- if frame: bf_decl(&g.frame.temps, name, 't', id)
- else { w(g, name); wb(g,' ') }
+ if frame:
+  name=cty(g,ty)
+  bf_decl(&g.frame.temps,name,'t',id)
+ else {cgen_cty.write(g,ty);wb(g,' ')}
  w_tm(g, id); wb(g, '=')
  id
 
