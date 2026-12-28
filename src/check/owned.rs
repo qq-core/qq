@@ -123,13 +123,15 @@ impl Checker<'_> {
         // Each monomorphization has its own expression IDs. Reuse the same shell
         // across inference passes, without exposing the method to name lookup.
         let name = format!("__owned${}", id.0);
-        let sid = if let Some(&s) = self.struct_map[ctx.module].get(&name) {
+        let (sid, invoke) = if let Some(&s) = self.struct_map[ctx.module].get(&name) {
             let fields = &self.types.structs[s.0 as usize].fields;
             if fields.len() != caps.len() || fields.iter().zip(&caps).any(|(f, c)| f.name != c.0.as_ref() || f.ty != c.1) {
                 if ctx.report { self.diags.error("E116", span, "owned closure captures changed during inference"); }
                 return self.types.error;
             }
-            s
+            let invoke = self.types.owned_invoke(s).expect("owned closure method");
+            self.refresh_lambda_inputs(ctx, invoke, &ptys, result, None);
+            (s, invoke)
         } else {
             let s = self.push_struct_shell(ctx.module, name, false, None, span);
             self.types.structs[s.0 as usize].fields = caps.iter().map(|c| StructFieldInfo {
@@ -139,7 +141,7 @@ impl Checker<'_> {
             let fid = self.register_lambda(ctx, body, span, INVOKE.into(), signature, result);
             self.fns[fid.0 as usize].recv = Some(s);
             self.types.structs[s.0 as usize].owned_invoke = Some(fid);
-            s
+            (s, fid)
         };
         for (i, cap) in caps.iter().enumerate() {
             if cap.3.immutable() { self.owned.immutable.insert((sid, i)); }
@@ -147,7 +149,7 @@ impl Checker<'_> {
         }
         // Only invocation executes the body. Creation depends on inference
         // but does not inherit the callback's effects.
-        self.record_caller(ctx, self.types.owned_invoke(sid).expect("owned closure method"));
+        self.record_caller(ctx, invoke);
         if ctx.report {
             for cap in caps { self.fn_values.retire(cap.3); }
             self.owned.literals.push((id, sid));

@@ -108,12 +108,14 @@ impl Checker<'_> {
                 return slot.unwrap_or_else(|| self.types.closure(ptys, rty, exp_eff.unwrap_or(lctx.used_effects)));
             }
         }
-        let key = (id, ptys.clone());
+        let key = (id, super::closure::LambdaKind::Scoped);
         let env_ty = self.types.ptr(false, self.types.u8_);
         let forbidden = exp_eff.filter(|_| ctx.report).map_or(Effects::EMPTY, |ee| Effects::ENFORCED.diff(ee));
         let fid = if let Some((existing, limit)) = self.lambda_fns.get_mut(&key) {
             if ctx.report { *limit = forbidden; }
-            *existing
+            let fid = *existing;
+            self.refresh_lambda_inputs(ctx, fid, &ptys, exp_ret, Some(fn_caps));
+            fid
         } else {
             let name = format!("__clos_{}", self.fns.len());
             let mut sig_params = Vec::with_capacity(params.len() + 1);

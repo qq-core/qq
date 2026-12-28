@@ -2,7 +2,7 @@ use super::call::{CallSite, ClosureArg};
 use super::collect::Checker;
 use super::fx::{FnCtx, FxMap, FxSet, NO_TY};
 use super::*;
-
+mod lambda_inputs;
 struct InferInput<'a> { arena: &'a Arena, tparams: &'a [String], params: &'a [Param], args: &'a [CallArg], arg_tys: &'a [TyId], ret_exp: Option<(&'a TypeExpr, TyId)> }
 
 #[derive(Default)]
@@ -12,6 +12,7 @@ pub(super) struct Callbacks {
     pending: FxSet<usize>,
     settled: Vec<bool>,
     globals: FxSet<(usize, usize)>,
+    lambda_inputs: lambda_inputs::LambdaInputs,
 }
 
 impl Callbacks {
@@ -37,7 +38,6 @@ impl Callbacks {
         if no_value(arena, body) { self.settle(fi); }
     }
 }
-
 impl Checker<'_> {
     // In a callback cycle a generic can discard its result before its
     // type arguments settle. Exclude blocks that could hide early returns.
@@ -182,13 +182,7 @@ impl Checker<'_> {
                 next = 0;
             }
             if roots { self.check_extern_contracts(arena, ctx, false); }
-            while next < self.fn_bodies.len() || !pending.is_empty() {
-                let fi = if next < self.fn_bodies.len() {
-                    next += 1;
-                    next - 1
-                } else {
-                    pending.pop_front().unwrap()
-                };
+            while let Some((fi, input_changed)) = self.next_inference_body(&mut next, &mut pending) {
                 self.dirty[fi] = false;
                 self.maybe_expand_reflect(arena, fi);
                 let update = self.check_fn(arena, ctx, fi, false);
@@ -207,7 +201,7 @@ impl Checker<'_> {
                         if oi < next && !self.dirty[oi] { self.dirty[oi] = true; pending.push_back(oi); }
                     }
                 }
-                if !update { continue; }
+                if !update && !input_changed { continue; }
                 self.record_revision(&mut revisions, ng + fi, self.fns[fi].span)?;
                 changed = true;
                 self.queue_callers(fi, &mut pending);

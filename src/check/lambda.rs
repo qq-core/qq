@@ -105,8 +105,9 @@ impl Checker<'_> {
                 return self.types.fn_ptr(ptys, rty);
             }
         }
-        let key = (id, ptys.clone());
+        let key = (id, super::closure::LambdaKind::Pointer);
         let fid = if let Some(&(existing, _)) = self.lambda_fns.get(&key) {
+            self.refresh_lambda_inputs(ctx, existing, &ptys, exp_ret, None);
             existing
         } else {
             let name = format!("__lam_{}", self.fns.len());

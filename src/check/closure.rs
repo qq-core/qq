@@ -8,7 +8,9 @@ use super::collect::Checker;
 use super::fx::{BindingKind, FnCtx, FxMap, FxSet};
 use super::FnSig;
 
-pub(super) type LambdaKey = (ExprId, Vec<TyId>);
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(super) enum LambdaKind { Pointer, Scoped }
+pub(super) type LambdaKey = (ExprId, LambdaKind);
 
 // The two lists share one-based links. A name carries only the first.
 #[derive(Default, Clone, Copy)]
@@ -259,10 +261,11 @@ impl Checker<'_> {
     }
 
     fn origins(&mut self, arena: &Arena, ctx: &FnCtx, value: ExprId, ty: TyId) -> Sources {
-        let Ty::Closure { params, .. } = self.types.get(ty) else { return Sources::default() };
+        if !matches!(self.types.get(ty), Ty::Closure { .. }) { return Sources::default(); }
         match arena.get_expr(value).0 {
             Expr::Lambda { .. } => {
-                let link = self.lambda_fns.get(&(value, params.to_vec())).map_or(0, |&(fid, _)| self.closure_bounds.link(Origin::Lambda(fid), 0));
+                let link = self.lambda_fns.get(&(value, LambdaKind::Scoped))
+                    .map_or(0, |&(fid, _)| self.closure_bounds.link(Origin::Lambda(fid), 0));
                 Sources { all: link, literals: link }
             }
             Expr::Call { .. } | Expr::IfExpr { .. } | Expr::MatchExpr { .. } => self.closure_bounds.values.get(&value).copied().unwrap_or_default(),
