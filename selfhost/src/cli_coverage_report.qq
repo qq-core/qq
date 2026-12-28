@@ -57,7 +57,7 @@ _cmp(a,b const *Site) int uses mem:
  e=sort.cmp_str(a.error,b.error);if e!=0: return e
  sort.cmp_str(a.outcome,b.outcome)
 
-pkg Report.seal() uses mem:
+_seal(sites *Vec<Site>) uses mem:
  sites.sort_by(_cmp)
  next=0
  for i..sites.len:
@@ -145,7 +145,7 @@ Report._print_summary(minimum ?uint) uses alloc mem io:
 
 pkg Report.finish(opts const *cli_coverage_flags.Options,json bool,extra *Buf) bool uses alloc mem io:
  if !opts.enabled: return true
- seal()
+ _seal(&sites)
  empty=complete&&selected==0
  if selected==0: complete=false
  ok=complete
