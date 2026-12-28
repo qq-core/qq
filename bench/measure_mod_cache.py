@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure cold, repeated, and one-edit selfhost builds or checks in an isolated cache."""
+"""Measure cold, repeated, and one-edit compiler runs in an isolated cache."""
 import argparse
 from collections import Counter
 import hashlib
@@ -16,12 +16,9 @@ import tempfile
 import time
 
 from measure import ROOT, host
+from mod_cache_workload import SELFHOST, generate, note_source
 
 
-ROOT_FILE = 'selfhost/src/main.qq'
-EDIT_FILE = 'selfhost/src/help.qq'
-BASE_TEXT = b'Print the qq compiler version.'
-EDITED_TEXT = b'Write the qq compiler version.'
 SOURCE_DIRS = ('selfhost/src', 'selfhost/mir', 'std')
 RECORDS = ('.ok', '.graph', '.qmi', '.obj')
 RELEASE_TARGET = 'x86_64-linux'
@@ -38,11 +35,13 @@ def digest(path):
         return hashlib.file_digest(source, 'sha256').hexdigest()
 
 
-def copy_source(root, work):
-    paths = sorted(p for directory in SOURCE_DIRS for p in (root / directory).rglob('*.qq'))
+def copy_source(root, work, selfhost):
+    directories = SOURCE_DIRS if selfhost else ('std',)
+    manifests = [root / 'selfhost/qq.toml'] if selfhost else []
+    paths = sorted(p for directory in directories for p in (root / directory).rglob('*.qq'))
     fingerprint = hashlib.sha256()
     lines = 0
-    for source in [root / 'selfhost/qq.toml', *paths]:
+    for source in manifests + paths:
         relative = source.relative_to(root)
         if source.is_symlink():
             raise RuntimeError(f'Expected an ordinary input file at {relative}')
@@ -50,9 +49,7 @@ def copy_source(root, work):
         path.parent.mkdir(parents=True, exist_ok=True)
         data = source.read_bytes()
         path.write_bytes(data)
-        for part in (os.fsencode(relative), data):
-            fingerprint.update(len(part).to_bytes(8, 'little'))
-            fingerprint.update(part)
+        note_source(fingerprint, relative, data)
         if path.suffix == '.qq':
             lines += data.count(b'\n') + int(bool(data) and not data.endswith(b'\n'))
     return dict(copied_qq_lines=lines, copied_qq_files=len(paths), source_sha256=fingerprint.hexdigest())
@@ -88,20 +85,44 @@ def snapshot(cache):
     return records
 
 
-def sample(qq, mode, work, cache, trial):
-    out = work / 'compiler'
-    command = [qq, 'check', '--json', ROOT_FILE] if mode == 'check' else [
-        qq, 'build', '--release', '--timings', '-t', RELEASE_TARGET, '-o', out, ROOT_FILE,
+def settings_for(work, cache):
+    return {'PATH': '', 'QQ_STD': str(work / 'std'), 'QQ_CACHE_DIR': str(cache), 'HOME': str(work),
+            'TMPDIR': str(work / 'tmp'), 'XDG_CACHE_HOME': str(work / 'xdg')}
+
+
+def edit_source(work, workload):
+    path = work / workload.edited_file
+    original = path.read_bytes()
+    stamp = path.stat()
+    if original.count(workload.before) != 1 or len(workload.before) != len(workload.after):
+        raise RuntimeError(f'The benchmark edit no longer matches {workload.edited_file}')
+    changed = original.replace(workload.before, workload.after, 1)
+    return path, original, changed, (stamp.st_atime_ns, stamp.st_mtime_ns)
+
+
+def edit(path, data, times):
+    path.write_bytes(data)
+    os.utime(path, ns=times)
+    if path.stat().st_mtime_ns != times[1]:
+        raise RuntimeError(f'Could not preserve the edit timestamp of {path.name}')
+
+
+def runtime(out, work, settings, workload, changed):
+    result = run([out, *workload.run_args], settings, work)
+    expected = workload.output[changed]
+    matches = expected in result.stdout if workload.contains_output else expected == result.stdout
+    if result.stderr or not matches:
+        raise RuntimeError(f'Executable output did not reflect the expected source with edited={changed}')
+    return result.stdout
+
+
+def sample(qq, mode, work, cache, trial, workload):
+    out = work / 'program'
+    command = [qq, 'check', '--json', workload.entry] if mode == 'check' else [
+        qq, 'build', '--release', '--timings', '-t', RELEASE_TARGET, '-o', out, workload.entry,
     ]
-    settings = {'PATH': '', 'QQ_STD': str(work / 'std'), 'QQ_CACHE_DIR': str(cache), 'HOME': str(work),
-                'TMPDIR': str(work / 'tmp'), 'XDG_CACHE_HOME': str(work / 'xdg')}
-    edited_source = work / EDIT_FILE
-    original = edited_source.read_bytes()
-    changed = original.replace(BASE_TEXT, EDITED_TEXT, 1)
-    if original.count(BASE_TEXT) != 1:
-        raise RuntimeError(f'The benchmark edit no longer matches {EDIT_FILE}')
-    stamp = edited_source.stat()
-    times = (stamp.st_atime_ns, stamp.st_mtime_ns)
+    settings = settings_for(work, cache)
+    edited_source, original, changed, times = edit_source(work, workload)
     order, after = ORIGINAL, EDITED
     if trial % 2:
         order = order[1:] + order[:1]
@@ -111,8 +132,7 @@ def sample(qq, mode, work, cache, trial):
     try:
         for name, enabled in order + after:
             if name == after[0][0]:
-                edited_source.write_bytes(changed)
-                os.utime(edited_source, ns=times)
+                edit(edited_source, changed, times)
             if mode == 'build':
                 out.unlink(missing_ok=True)
             before = snapshot(cache)
@@ -129,24 +149,47 @@ def sample(qq, mode, work, cache, trial):
             if mode == 'build':
                 phases, stderr = build_timings(result.stderr)
                 build_diagnostics = (result.stdout, stderr)
-                expected = EDITED_TEXT if name.startswith('edited_') or name == 'first_edit' else BASE_TEXT
-                result = run([out, 'help', 'version'], settings, work)
-                if result.stderr or expected not in result.stdout:
-                    raise RuntimeError(f'Selfhost output did not reflect the expected source in {name}')
-                output = [digest(out), hashlib.sha256(result.stdout).hexdigest()]
+                stdout = runtime(out, work, settings, workload, (name, enabled) in after)
+                output = [digest(out), hashlib.sha256(stdout).hexdigest()]
                 output.extend(hashlib.sha256(stream).hexdigest() for stream in build_diagnostics)
             else:
                 output = [hashlib.sha256(result.stdout).hexdigest(), hashlib.sha256(result.stderr).hexdigest()]
             rows[name] = dict(wall_ms=wall / 1e6, cpu_ms=cpu * 1000, output=output, writes=dict(writes), **phases)
     finally:
-        edited_source.write_bytes(original)
-        os.utime(edited_source, ns=times)
+        edit(edited_source, original, times)
     for group in (order, after):
         if len({tuple(rows[name]['output']) for name, _ in group}) != 1:
             raise RuntimeError(f'Cached output differs from disabled output in {[name for name, _ in group]}')
     if mode == 'build' and rows['disabled']['output'][0] == rows['edited_disabled']['output'][0]:
         raise RuntimeError('The edit did not change the executable')
     return rows
+
+
+def verify_reference(qq, work, workload, result):
+    cache = work / 'reference-cache'
+    settings = {**settings_for(work, cache), 'QQ_NO_CACHE': '1'}
+    path, original, changed, times = edit_source(work, workload)
+    out = work / 'verified'
+    receipt = work / 'verification.json'
+    command = [qq, 'build', '--release', '-t', RELEASE_TARGET, '--verify-output', '--receipt', receipt,
+               '-o', out, workload.entry]
+    references = {}
+    try:
+        for revised, data, phase in ((False, original, 'disabled'), (True, changed, 'edited_disabled')):
+            edit(path, data, times)
+            out.unlink(missing_ok=True)
+            receipt.unlink(missing_ok=True)
+            run(command, settings, work)
+            stdout = runtime(out, work, settings, workload, revised)
+            actual = [digest(out), hashlib.sha256(stdout).hexdigest()]
+            report = json.loads(receipt.read_text())
+            if (actual != result[phase]['output'][:2] or report['backend_verified'] is not True
+                    or report['artifact_sha256'] != actual[0]):
+                raise RuntimeError(f'Verified reference did not match the timed output in {phase}')
+            references[phase] = dict(output_sha256=actual[0], verified_functions=report['verified_functions'])
+    finally:
+        edit(path, original, times)
+    return references
 
 
 def cpu_model():
@@ -162,23 +205,32 @@ def main():
     parser.add_argument('--source', type=Path, default=Path(ROOT))
     parser.add_argument('--mode', choices=('build', 'check'), default='check')
     parser.add_argument('--samples', type=int, default=3)
+    parser.add_argument('--workload', choices=('selfhost', 'generated'), default='selfhost')
+    parser.add_argument('--verify-reference', action='store_true', help='Verify both revisions outside the timed runs')
     parser.add_argument('--require-module-cache', action='store_true',
                         help='Fail if cold runs do not write module records')
     args = parser.parse_args()
     if args.samples < 1:
         parser.error('--samples must be positive')
+    if args.verify_reference and args.mode != 'build':
+        parser.error('--verify-reference requires --mode build')
     if platform.system() != 'Linux' or platform.machine() != 'x86_64':
         parser.error('This benchmark requires x86-64 Linux')
     qq, root = args.qq.resolve(), args.source.resolve()
     compiler_sha = digest(qq)
     with tempfile.TemporaryDirectory(prefix='qq_compile_') as data:
         work = Path(data).resolve()
-        inputs = copy_source(root, work)
+        selfhost = args.workload == 'selfhost'
+        inputs = copy_source(root, work, selfhost)
+        workload = SELFHOST
+        if not selfhost:
+            workload, generated = generate(work)
+            inputs.update(generated)
         (work / 'tmp').mkdir()
         results = []
         for i in range(args.samples):
             cache = work / 'cache'
-            row = sample(qq, args.mode, work, cache, i)
+            row = sample(qq, args.mode, work, cache, i, workload)
             if args.require_module_cache and not row['cold']['writes'].get('.qmi'):
                 raise RuntimeError('Cold run did not produce module records')
             if results and any(row[name]['output'] != results[0][name]['output'] for name in row):
@@ -186,6 +238,7 @@ def main():
             results.append(row)
             if cache.exists():
                 shutil.rmtree(cache)
+        references = verify_reference(qq, work, workload, results[0]) if args.verify_reference else {}
     if digest(qq) != compiler_sha:
         raise RuntimeError('Compiler image changed during the benchmark')
     metrics = ['wall_ms', 'cpu_ms']
@@ -196,6 +249,7 @@ def main():
     print(json.dumps(dict(host=host(), cpu=cpu_model(), cores=sorted(os.sched_getaffinity(0)),
                           compiler_sha256=compiler_sha, **inputs, mode=args.mode,
                           target=RELEASE_TARGET if args.mode == 'build' else None,
+                          workload=args.workload, edited_file=workload.edited_file, references=references,
                           page_cache='unchanged', medians=centers, samples=results), indent=2))
 
 
