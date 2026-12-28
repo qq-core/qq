@@ -391,3 +391,85 @@ proved(x,k uint) uint:
    if row==3:
     for v in o.code: if v.op==BO_DIV: assert(v.proof==RANGE)
    for k in [0,1,63,64,65,1<<63,~0]: _compare(m,&o,[0x8123_4567_89ab_cdef,k])
+
+_read_byte(m *Mir,s,i,node uint) uint uses alloc:
+ id=m.add(Inst{op=INDEX ty=NUM x=s y=i})
+ m.record_trap(id,node)
+ id
+
+_read_chain(mode uint) Mir uses alloc:
+ m=Mir{result=NUM};_=m.start()
+ s=m.param(TEXT);t=m.param(TEXT);i=m.param(NUM);j=m.param(NUM);d=m.param(NUM);port=m.param(PORT)
+ a=_read_byte(&m,s,i,22)
+ view=if mode==1: t else: s
+ offset=if mode==2: j else: i
+ _jump(&m,1,[view,offset,d,a,port])
+ _=m.start()
+ text=m.param(TEXT);index=m.param(NUM);denom=m.param(NUM);first=m.param(NUM);p=m.param(PORT)
+ q=_op(&m,BO_DIV,first,denom);m.record_trap(q,24)
+ if mode==3: _=m.add(Inst{op=VOLATILE_STORE ty=UNIT x=p y=q})
+ b=_read_byte(&m,text,index,26)
+ value=_op(&m,BO_XOR,b,q);_ret(&m,value)
+ m
+
+test "repeated checked reads keep the first trap and require an exact view and index":
+ for mode..4:
+  use m=_read_chain(mode);use out=_opt(&m)
+  assert(_count(&out,INDEX)==if mode==0: 1 else: 2)
+  assert(out.traps.len==if mode==0: 2 else: 3)
+  assert(out.traps[0].node==22&&out.traps[1].node==24)
+  _compare(&m,&out,[1,0,3,0,0,0],BOUNDS)
+  _compare(&m,&out,[1,0,0,3,0,0],DIV_ZERO)
+  _compare(&m,&out,[1,0,0,3,1,0],if mode in 1,2: BOUNDS else: DONE)
+  _compare(&m,&out,[1,1,2,1,1,0])
+
+_read_loop(mode uint) Mir uses alloc:
+ m=Mir{result=NUM};_=m.start()
+ s=m.param(TEXT);t=m.param(TEXT);i=m.param(NUM);n=m.param(NUM)
+ a=_read_byte(&m,s,i,22)
+ _jump(&m,1,[s,t,i,n,a])
+ _=m.start()
+ view=m.param(TEXT);other=m.param(TEXT);index=m.param(NUM);left=m.param(NUM);sum=m.param(NUM)
+ zero=m.lit(0);go=_op(&m,BO_NE,left,zero)
+ yes=m.edge(2,[view,other,index,left,sum]);no=m.edge(3,[sum])
+ m.blocks[1].term=Exit{kind=BRANCH value=go =yes =no}
+ _=m.start()
+ text=m.param(TEXT);alt=m.param(TEXT);offset=m.param(NUM);count=m.param(NUM);total=m.param(NUM)
+ b=_read_byte(&m,text,offset,26)
+ value=_op(&m,BO_XOR,b,total)
+ one=m.lit(1);more=_op(&m,BO_SUB,count,one)
+ next=if mode==1: _op(&m,BO_ADD,offset,one) else: offset
+ _jump(&m,1,[if mode==2: alt else: text,if mode==2: text else: alt,next,more,value])
+ _=m.start()
+ result=m.param(NUM);_ret(&m,result)
+ m
+
+test "a back edge that changes the view or index cannot reuse the entry read":
+ for mode..3:
+  use m=_read_loop(mode);use out=_opt(&m)
+  assert(_count(&out,INDEX)==if mode==0: 1 else: 2)
+  for n in [0,1,2,7]:
+   _compare(&m,&out,[1,0,2,n],if mode!=0&&n>1: BOUNDS else: DONE)
+  _compare(&m,&out,[1,1,0,2])
+  _compare(&m,&out,[0,1,0,0],BOUNDS)
+
+test "a path can skip the earlier read but cannot bypass its own later check":
+ m=Mir{result=NUM};_=m.start()
+ take=m.param(BIT);s=m.param(TEXT);i=m.param(NUM);d=m.param(NUM)
+ yes=m.edge(1,[s,i,d]);no=m.edge(2,[s,i,d])
+ m.blocks[0].term=Exit{kind=BRANCH value=take =yes =no}
+ _=m.start()
+ view=m.param(TEXT);offset=m.param(NUM);divisor=m.param(NUM)
+ _=_read_byte(&m,view,offset,22)
+ _jump(&m,2,[view,offset,divisor])
+ _=m.start()
+ text=m.param(TEXT);index=m.param(NUM);denom=m.param(NUM)
+ one=m.lit(1);q=_op(&m,BO_DIV,one,denom);m.record_trap(q,24)
+ b=_read_byte(&m,text,index,26)
+ value=_op(&m,BO_XOR,b,q);_ret(&m,value)
+ use out=_opt(&m)
+ assert(_count(&out,INDEX)==2&&out.traps.len==3)
+ for take in [0,1]:
+  _compare(&m,&out,[take,0,0,0],if take==1: BOUNDS else: DIV_ZERO)
+  _compare(&m,&out,[take,0,0,1],BOUNDS)
+  _compare(&m,&out,[take,1,2,1])

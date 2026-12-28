@@ -89,11 +89,21 @@ _has_shift_mask(m const *Mir,b Block) bool:
   if (v.op in BO_SHL,BO_SHR)&&_shift_count(m,v)!=ABSENT: return true
  false
 
+// A successful checked read may be reused when the function cannot
+// write through an alias or call code that changes the source view.
+_reads(m const *Mir) bool:
+ count=0
+ for v in m.code:
+  if effect(v.op): return false
+  if v.op==INDEX: count++
+ count>1
+
 struct Numbering:
  pred,extra Links
  root,alias,seen,work Vec<uint>
  table,names map.U64Map
  size,budget uint
+ reads bool
 
 Numbering.close() uses alloc:
  pred.close();extra.close();root.close();alias.close()
@@ -176,9 +186,9 @@ Numbering.visit(m const *Mir,bi,id uint) uses alloc:
    value=_param(m,bi,id);root[id]=value
    if value!=id: names.set(base+value,id)
   return
- // Never number reads, writes, loans or cleanup. An already loaded
- // scalar is still an immutable operand of subsequent expressions.
- if !(binary(v.op)||unary_numeric(v.op)||(v.op in LIT,LENGTH)): return
+ // A read requires the same view and index and an available value
+ // from a previously successful read. Never move a read or a check.
+ if !(binary(v.op)||unary_numeric(v.op)||(v.op in LIT,LENGTH)||reads&&v.op==INDEX): return
  k=key(v,root[..])
  simple=_simplify(m,k,root[..])
  if simple!=ABSENT:
@@ -287,18 +297,13 @@ _candidate(m const *Mir,folded bool) Candidate:
   if !folded||b.term.kind!=RET: prior|=here
  local
 
-// Runs after local folding and before liveness and proof reconstruction.
-// Input is verified. The caller can retain the original on a miss.
-pkg transform(m const *Mir,folded bool=false) ?Mir uses alloc:
+_number(m const *Mir,hint Candidate,reads bool) ?Mir uses alloc:
  n=m.blocks.len;size=m.code.len
- if n==0||size>(~0)/n: return none
- hint=_candidate(m,folded)
- if !hint.all&&hint.duplicate==0&&!hint.shift_counts: return none
  use s=Numbering{extra=Links{head=vec.zeros<uint>(n)}
   table=map.u64_new_fast() names=map.u64_new_fast()
-  =size budget=size+m.args.len+n}
+  =size budget=size+m.args.len+n =reads}
  // These local rewrites need neither numbering nor new live-ins.
- if !hint.all:
+ if !hint.all&&!reads:
   s.alias.reset_zeros(size)
   if hint.duplicate==0: return s.rewrite(m,true)
   s.alias[hint.duplicate]=hint.earlier+1
@@ -309,6 +314,18 @@ pkg transform(m const *Mir,folded bool=false) ?Mir uses alloc:
   for id in b.first..b.end: s.visit(m,bi,id)
  if s.alias.len==0: return none
  s.rewrite(m)
+
+// Runs after local folding and before liveness and proof reconstruction.
+// Input is verified. Prefer the result of ordinary numbering so that
+// optional read reuse cannot displace a prior simplification.
+pkg transform(m const *Mir,folded bool=false) ?Mir uses alloc:
+ n=m.blocks.len;size=m.code.len
+ if n==0||size>(~0)/n: return none
+ hint=_candidate(m,folded)
+ if hint.all||hint.duplicate!=0||hint.shift_counts:
+  if out=_number(m,hint,false): return out
+ if n<2||!_reads(m): return none
+ _number(m,hint,true)
 
 optimize(m const *Mir) ?Mir uses alloc:
  input=mir_replay.verify(m) else return none
