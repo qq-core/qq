@@ -4,8 +4,7 @@
 
 | Editor | Install | Edit | Run and test | Debug |
 | --- | --- | --- | --- | --- |
-| [VS Code](vscode/) | Release `.vsix` | TextMate, `qq lsp`, reading pane | Run File, Test File | F5 or Debug Test |
-| [Cursor and Windsurf](vscode/#install) | Same `.vsix` | Depends on VS Code compatibility | See below | See below |
+| [VS Code](vscode/), [Cursor and Windsurf](vscode/#install) | Install the VSIX | TextMate, `qq lsp`, reading pane | Run File, Test File | F5 or Debug Test |
 | [Zed](zed/) | Build the local bundle | Tree-sitter and `qq lsp` | Gutter buttons and tasks | Built-in debugger |
 | [Neovim](nvim/) | lazy.nvim or `vim.pack` | `qq lsp`, optional Tree-sitter, `:QqView` | `:QqRun`, `:QqTest` | nvim-dap |
 | [Sublime Text 4](sublime/) | Copy to `Packages/LSP-qq` | Syntax package and optional LSP client | Build With | Debugger package |
@@ -15,7 +14,9 @@ The compiler includes `qq lsp`. Use it for completion, hover, definitions, refer
 
 In VS Code, Seti shows the qq mark on `.qq` files. Choose **qq File Icons** to mark `qq.toml` too. This replaces your current file icon theme.
 
-Cursor and Windsurf can use the VSIX where the host supports it. Run commands, reading panes and debugger support depend on the host version.
+We tested the VSIX on Linux with VS Code 1.151.1, Cursor 3.36.4 and Devin Desktop 3.18.13, the [Windsurf download](https://windsurf.com/download).
+
+The qq 0.8.21 release has no debugger. For F5, [build the VSIX](vscode/#build-from-source) from the same checkout as a compiler with `qq dap`.
 
 ## Debug a program
 
@@ -23,7 +24,7 @@ Run `qq help dap` to check your compiler. On POSIX, install `lldb-dap` or GDB 14
 
 Set a breakpoint inside a function and launch the saved `.qq` file. The editor starts [`qq dap`](../docs/debugging.md), which builds a temporary native program.
 
-In the latency example, stop on `r=Report{}` in `report.qq`. Launch `main.qq` and [watch `recent.len`](../docs/debugging.md#read-values). It should read `4096`.
+In `examples/latency/report.qq`, set a line breakpoint on `line=str.buf_new()`. Launch `main.qq` and [watch `recent.len`](../docs/debugging.md#read-values). It should read `4096`.
 
 On Linux x86-64, AArch64 and RISC-V 64, set `direct` to `true` to build without Clang. Use the default build for tests that link C code.
 

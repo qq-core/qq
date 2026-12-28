@@ -76,7 +76,7 @@ cargo run --bin qqc -- test -t interp bench/links/links.qq
 cargo run --bin qqc -- run -t interp bench/links/links.qq -- bench/links/fixture.html
 ```
 
-[Set up your editor](editors/README.md) for VS Code, Cursor, Windsurf, Zed, Neovim or Sublime Text. The VS Code `.vsix` includes qq file icons.
+[Set up your editor](editors/README.md) for VS Code, Cursor, Windsurf, Zed, Neovim or Sublime Text. The `.vsix` includes qq file icons. Run `qq help dap` to check debugger support.
 
 For a first edit, ask your agent to add a test for a link with no `href` and run it. `qq doc std/html.Tag.attr` explains how to tell a missing attribute from an empty one. For the whole module, run `qq doc --no-deps std/html`. Use `qq doc --compact std/http std/json` for short public API cards, `qq std http` for the full documented API or `qq find --all read` to search public names, signatures and docs by words. The [cheatsheet](ai.txt) fits in one file.
 

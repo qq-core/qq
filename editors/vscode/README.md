@@ -23,7 +23,11 @@ Use **qq: Restart Language Server** after changing the executable. Check **Outpu
 
 ### Build from source
 
-Check out the [qq source](../../) at the tag matching `qq --version`. The build uses `qq` on PATH to compile the reading pane’s parser to WebAssembly. From `editors/vscode` with Node.js, Python 3 and the VS Code CLI installed, run
+For a released compiler, check out the [qq source](../../) at the tag matching `qq --version`.
+
+For a development build, package the extension from the same checkout as the compiler. Set `qq.executablePath` to that binary. Check `qq help dap` before using F5.
+
+Put that `qq` on PATH to build the reading pane’s parser. From `editors/vscode` with Node.js, Python 3 and the VS Code CLI installed, run
 
 ```sh
 npm ci
@@ -45,7 +49,7 @@ Press F2 on a symbol to rename it. The server checks bindings and affected sourc
 
 On Linux, install Clang and either `lldb-dap` or GDB 14 or newer with Python and DAP support. Check `qq help dap`. VS Code needs only the qq extension.
 
-In `examples/latency`, set a breakpoint on `r=Report{}` in `report.qq`. Open `main.qq` and press F5 or run **qq: Debug File**. Press F10 to step over a line.
+In `examples/latency/report.qq`, click the gutter beside `line=str.buf_new()`. Open `main.qq` and press F5 or run **qq: Debug File**. Press F10 to step over a line.
 
 To stop there from a test, put the cursor inside `test "nearest ranks and the slow tail"` in `main.qq` and run **qq: Debug Test**. Only that test runs.
 
