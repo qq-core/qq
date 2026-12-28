@@ -101,9 +101,17 @@ qq test -t x86_64-linux --verify-output jobs.qq
 qq test -t x86_64-linux --verify-output late.qq
 ```
 
-The compiler builds a little program called a *test driver* to call your test. Both drivers pass verification. Only the first test passes. The second driver runs the subtraction exactly as we wrote it, and the assertion catches the wrong answer.
+The compiler builds a little program called a *test driver* to call your test. Both drivers pass verification. Only the first test passes. In `late.qq`, the driver runs the subtraction exactly as we wrote it. Look for `qq trap 0x01` on standard error. That's the code for a failed assertion.
 
-For `qq test --verify-output`, use `-t` to choose one of the direct Linux, macOS or Windows targets in `qq help test`. Leave off `--doc` and `--trace`. Why can't we use `-t native` here? That target selects the C toolchain, whose output qq can't verify.
+Can we run the same test on Arm? `qq build` can verify an executable for another machine. `qq test` also has to run the driver. If you have `qemu-aarch64` on your path, try this on x86-64 Linux.
+
+```sh
+qq test -t aarch64-linux --verify-output jobs.qq
+```
+
+The test passes. Now change just `aarch64-linux` to `aarch64`. With the v0.8.21 SDK on x86-64 Linux, we saw `FAIL` again, this time without a trap code. Why? `aarch64` asks qq for a macOS executable. Linux couldn't start the driver, so the assertion never ran. Restore `aarch64-linux` and the test passes again.
+
+For `qq test --verify-output`, use `-t` to choose a direct Linux, macOS or Windows target your machine can run. See `qq help test` for the list. Use `x86_64-windows` only on Windows. Leave off `--doc` and `--trace`. The `-t native` option uses the C toolchain, whose output qq can't verify.
 
 ## Look at the C output
 
