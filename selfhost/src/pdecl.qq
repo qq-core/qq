@@ -368,10 +368,12 @@ _param_group(p *Parser, first, ty uint) uint:
  p.ctx.params.len
 
 _parse_def_e(p *Parser) uint:
+ start=p.cur()
  pc = p.in_arg; pa = p.stop_as
  p.in_arg = true; p.stop_as = false
  e = pexpr.parse_expr(p)
  p.in_arg = pc; p.stop_as = pa
+ p.ctx.exprs[e].line=start.line;p.ctx.exprs[e].col=start.col
  e
 
 // A spaced bracket starts the type of the preceding names. A suffix array

@@ -236,6 +236,15 @@ main(): _ = f(1)
         selfhost_strict=True,
     ),
     Case(
+        "w89_grouped_default_loc", "cap", "check", "err:E108",
+        """source() uint: 7
+plain(x,y uint=(if true {1} else {2})) uint: x+y
+unused<T>(n uint=((source()))) uint: n
+""",
+        min_count=2, must_contain=(":2:16: error[E108]:", ":3:18: error[E108]:"),
+        selfhost_strict=True,
+    ),
+    Case(
         "w90_default_param_missing_req_e111", "cap", "check", "err:E111",
         """f(a, b = 2, c = 3) uint: a + b + c
 main():
