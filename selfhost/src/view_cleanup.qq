@@ -252,7 +252,7 @@ pkg resource(use v *View,cleanup *State,id,start,count,mode uint,written bool) u
   else: v.put("with ")
   if has_name(source_names.as_slice(),"closing"): v.put("contextlib.")
   v.put("closing(")
-  if held!=NO: _unlinked(v,source_names[held]) else: v.expr(st.a)
+  if held!=NO: _unlinked(v,st.s) else: v.expr(st.a)
   if *stack!=NO {v.put("))");return}
   v.put(")")
   if held==NO {v.put(" as ");v.put(st.s)}
@@ -298,8 +298,8 @@ pkg deferred(use v *View,cleanup *State,id,mode uint) uses alloc:
  v.put(if lang==GO&&mode==FUNCTION: "()" else: ")")
 
 _register(use v *View,id uint) uses alloc:
- slot=source_names.len;source_names.push(view_names.generated(v,_ACTION,id))
- view_scope.synthetic(v,source_names[slot]);v.put(" := ")
+ name=view_names.generated(v,_ACTION,id);source_names.push(name)
+ out.push(name);v.put(" := ")
 
 // A failing action stops the sequence. Go continues running defers during a panic.
 pkg finish(use v *View,mode uint) uses alloc:
