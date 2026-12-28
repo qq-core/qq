@@ -81,7 +81,7 @@ _build_dyn(br *BR,lit,dst *HT,wide *bool) bool:
  if !br._fill(14): return false
  hlit=(br.buf&31)+257;hdist=((br.buf>>5)&31)+1;hclen=((br.buf>>10)&15)+4
  br.buf>>=14;br.bits-=14
- if hlit>286||hdist>30: return false
+ if hlit>286: return false
  ord uint[19]=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15]
  clens byte[19]
  for i..hclen:

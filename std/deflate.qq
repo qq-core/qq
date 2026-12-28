@@ -10,7 +10,7 @@ import std/str
 import std/vec
 
 const _WINDOW=32768
-// The longest dynamic header fits in 3+14+19*3+316*14 bits, even with a partial first byte.
+// The longest dynamic header fits in 3+14+19*3+318*14 bits, even with a partial first byte.
 const _CARRY=1024
 enum _Phase: header,body,trailer,done,message
 
