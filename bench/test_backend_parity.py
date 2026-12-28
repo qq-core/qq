@@ -30,8 +30,9 @@ C11_FLAGS = ("-std=c11", "-O2", "-fno-strict-aliasing", "-ffp-contract=off")
 FLOATS = b"9223372036854775808\n18446744073709551615\n0\n"
 # The second index is 2^32. Close the temporary before recording the lazy fallback (8).
 # On the first run the callback returns none at 5, so the capture never records 7.
-SUCCESS = b"16777216\n9223372036854775808\n0\n-4\n11\n313\n99\n35\n6\n"
-RECOVERED = b"16777220\n9223373136366403584\n-4\n0\n8\n3238\n12\n57\n5\n"
+# Signed narrowing crosses the i8 minimum and i32 maximum. The middle result wraps at 2^16.
+SUCCESS = b"16777216\n9223372036854775808\n0\n-4\n-128\n65535\n-2147483648\n11\n313\n99\n35\n6\n"
+RECOVERED = b"16777220\n9223373136366403584\n-4\n0\n127\n0\n2147483647\n8\n3238\n12\n57\n5\n"
 # The mixed values pack (126, 0) and (165, 1) in two 32-bit halves.
 # Global initialization copies 1, closes the local mark (2), runs defer (3), then copies 123.
 # Two shifted views observe element 3 before and after the write.

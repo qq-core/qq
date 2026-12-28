@@ -157,6 +157,10 @@ numbers(n uint) uses io:
  b=134217728 as f64
  y=(3-n) as f64
  print_i(((b+y)*(b-y)-b*b) as int)
+ // Truncate the fraction before narrowing across each integer boundary.
+ print_i(((-x-(127.75 as f32)) as i8) as int)
+ print_u(((x+(65534.75 as f32)) as u16) as uint)
+ print_i(((y+2147483646.75) as i32) as int)
  assert(nan!=nan&&!(nan<zero)&&!(nan>=zero))
 
 contract(n uint) uint uses io state req n!=17 ens ret!=19:
