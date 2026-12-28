@@ -91,13 +91,14 @@ def install_rg(work, programs):
     shutil.copy2(upstream, installed)
     programs["rg"] = dict(source="installed", path=str(upstream), sha256=digest(installed),
                           bytes=installed.stat().st_size)
+    return installed
 
 
 def build(work, qq, header, vs_rg=False):
-    tools = ["clang", "rg", "strip"]
+    tools = ["clang", "strip"]
     if not vs_rg:
         tools += ["ld.lld", "rustc", "cargo", "go", "zig", "blood"]
-    require_tools(qq, *tools, "node")
+    require_tools(qq, *tools, "rg", "node")
     revision = source_revision()
     hashes = snapshot(vs_rg)
     compiler_hash = digest(qq)
@@ -110,7 +111,8 @@ def build(work, qq, header, vs_rg=False):
         copies, deps = [], {}
     else:
         programs, receipt, safety, copies, deps = build_all(work, qq, header)
-    install_rg(work, programs)
+    saved_rg = install_rg(work, programs)
+    versions["rg"] = run([saved_rg, "--version"], cwd=work).stdout.strip()
     run(["clang", "-std=c17", "-O2", "-static", "-s", HERE / "sample.c", "-o", work / "sample"])
     sizes = source_sizes(qq, HERE, source_files(vs_rg), TESTS)
     if digest(qq) != compiler_hash or snapshot(vs_rg) != hashes or any(digest(work / f) != hashes[f] for f in copies):
