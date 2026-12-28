@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+from check import ReplySizes
 from load import HEADER, metrics
 from report import MIN_AFTER_FIRST_REPLIES, add_after_first_replies, markdown, p999_after_first_replies
 
@@ -13,7 +14,7 @@ def batch(remaining):
     rows = [HEADER.decode("ascii")]
 
     def row(start, connect, duration):
-        rows.append(f"{start},0,{connect},{duration},{duration},1,200")
+        rows.append(f"{start / 32},0,{connect / 32},{duration / 32},{duration / 32},1,200")
 
     row(0, 0.125, 0.25)
     row(0.125, 0.125, 3.875)
@@ -25,7 +26,8 @@ def batch(remaining):
     for i in range(remaining):
         duration = 0.125 if i < 10 else 0.75 if i == remaining - 2 else 0.03125
         row(4 + i * 0.25, 0, duration)
-    return "\n".join(rows).encode("ascii"), 2, len(rows) - 1, len(rows) - 1
+    count = len(rows) - 1
+    return "\n".join(rows).encode("ascii"), 2, count, ReplySizes(count, 1, 1)
 
 
 def decimal_cutoff_batch(count):
@@ -43,8 +45,8 @@ class FirstRepliesTest(unittest.TestCase):
         data = batch(count)
         sample = metrics(*data)
         self.assertEqual(sample["after_first_wave"], count)
-        self.assertEqual(sample["latency_us"]["p99.9"], 250_000)
-        self.assertEqual(p999_after_first_replies(data[0]), 125_000)
+        self.assertEqual(sample["latency_us"]["p99.9"], 7_812.5)
+        self.assertEqual(p999_after_first_replies(data[0]), 3_906.25)
 
     def test_too_few_requests_for_tail_percentile(self):
         data = batch(MIN_AFTER_FIRST_REPLIES - 1)
@@ -54,7 +56,7 @@ class FirstRepliesTest(unittest.TestCase):
         for count in (9_999, 10_000, 11_000):
             with self.subTest(count=count), TemporaryDirectory() as temp:
                 data = decimal_cutoff_batch(count)
-                sample = metrics(data, 1, count + 1, count + 1)
+                sample = metrics(data, 1, count + 1, ReplySizes(count + 1, 1, 1))
                 legacy_count = sample["after_first_wave"]
                 self.assertEqual(legacy_count, count - 1)
                 out = Path(temp)

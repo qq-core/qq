@@ -13,9 +13,10 @@ from unittest.mock import patch
 import run
 
 from audit_spread import replay_csv
+from check import ReplySizes, response_sizes, totals
 from load import HEADER, RSS, WINDOW_CLIENT, metrics
 from report import summarize
-from run import bodies, inputs, raw_file, read_settings, response_bytes, verify_rows, workload
+from run import bodies, inputs, raw_file, read_settings, verify_rows, workload
 
 ROWS = [("0", "0.01", "0.04"), ("0.001", "0.01", "0.05"), ("0.09", "0", "0.01"),
         ("0.10", "0", "0.02"), ("0.22", "0", "0.03"), ("0.24", "0", "0.04"),
@@ -23,15 +24,20 @@ ROWS = [("0", "0.01", "0.04"), ("0.001", "0.01", "0.05"), ("0.09", "0", "0.01"),
         ("0.30", "0", "0.02"), ("0.31", "0", "0.02")]
 
 
-def csv(rows, size=None):
-    average, extra = divmod(len(rows) if size is None else size, len(rows))
-    records = [f"{t},0,{dial},{dial},{duration},{average + (i < extra)},200".encode("ascii")
-               for i, (t, dial, duration) in enumerate(rows)]
+def csv(rows, task=None):
+    def size(rank):
+        if task is None:
+            return 1
+        account, region, step = task
+        return len(totals(account, region, 23 + rank * step, 89 + rank * step))
+
+    records = [f"{t},0,{dial},{dial},{duration},{size(i)},200".encode("ascii")
+               for i, (t, dial, duration) in enumerate(rows, 1)]
     return b"\n".join([HEADER, *records]) + b"\n"
 
 
 def batch(rows=ROWS, window=None):
-    return metrics(csv(rows), 2, len(rows), len(rows), window_ms=window)
+    return metrics(csv(rows), 2, len(rows), ReplySizes(len(rows), 1, 1), window_ms=window)
 
 
 def tail_rows():
@@ -54,7 +60,7 @@ class EstablishedWindowTest(unittest.TestCase):
             batch(starts_at_connecting_reply, [100, 250])
         with self.assertRaisesRegex(ValueError, "overlap drain"):
             batch(ROWS, [100, 310])
-        reply_during_drain = [*ROWS[:5], ("0.24", "0", "0.07"), *ROWS[6:]]
+        reply_during_drain = [*ROWS[:5], ("0.24", "0", "0.07"), *ROWS[6:9], ROWS[-1], ROWS[-1]]
         with self.assertRaisesRegex(ValueError, "overlap drain"):
             batch(reply_during_drain, [100, 250])
 
@@ -71,16 +77,16 @@ class EstablishedWindowTest(unittest.TestCase):
         self.assertEqual(batch(rows, [100, 160])["established_window"],
                          dict(starts=10_000, completions=9_999, rps=166_650.0, p999_us=1000.0))
         with self.assertRaisesRegex(ValueError, "oha CSV"):
-            metrics(csv(rows[:-1]), 2, len(rows), len(rows), window_ms=[100, 160])
+            metrics(csv(rows[:-1]), 2, len(rows), ReplySizes(len(rows), 1, 1), window_ms=[100, 160])
 
     def test_independent_replay_qualifies_and_verifies_the_window(self):
         rows = tail_rows()
         tasks = workload("hot", 0)
         n = len(rows)
-        total = response_bytes(tasks, [n], n)
-        raw = csv(rows, total)
+        expected = response_sizes(tasks, [n], n)
+        raw = csv(rows, tasks[0])
         limits = [100, 160]
-        sample = metrics(raw, 2, n, total, window_ms=limits)
+        sample = metrics(raw, 2, n, expected, window_ms=limits)
         compressed = gzip.compress(raw, mtime=0)
         sample.update(hits=[n], raw_sha256=sha256(compressed).hexdigest())
         fixed = sample["established_window"]
@@ -112,8 +118,8 @@ class EstablishedWindowTest(unittest.TestCase):
         # Use a valid supported grid with 64 dial-backed replies before the test window.
         rows = [("0", "0.001", "0.01")] * 64 + ROWS[2:] + [("0.35", 0, "0.02")] * 64
         count = len(rows)
-        total = response_bytes(tasks, [count], count)
-        raw = csv(rows, total)
+        expected = response_sizes(tasks, [count], count)
+        raw = csv(rows, tasks[0])
         compressed = gzip.compress(raw, mtime=0)
         binary = "a" * 64
         job = (0, 64, 1, "qq")
@@ -121,7 +127,7 @@ class EstablishedWindowTest(unittest.TestCase):
         cfg = dict(profile="hot", inputs=[digest], rounds=1, requests=count, connections=[64], workers=[1],
                    smoke=True, hardware=dict(server_cpus=[0], load_cpus=[1]), window_ms=[100, 250],
                    oha={"version": WINDOW_CLIENT})
-        sample = metrics(raw, 64, count, total, window_ms=cfg["window_ms"])
+        sample = metrics(raw, 64, count, expected, window_ms=cfg["window_ms"])
         sample.update(id=list(job), hits=[count], raw_sha256=sha256(compressed).hexdigest(),
                       binary_sha256=binary, input_sha256=digest, started="2026-12-27T00:00:00+00:00",
                       server_cpus=[0], load_cpus=[1], **dict.fromkeys(RSS))
@@ -170,7 +176,7 @@ class EstablishedWindowTest(unittest.TestCase):
             with (patch.dict(run.os.environ, {"QQ_BIN": ""}), patch.object(run, "verify"),
                   patch.object(run, "hardware", return_value=hardware), patch.object(run, "tool", return_value=tool),
                   patch.object(run, "capture_runtime", return_value={}), patch.object(run, "check_batch_runtime"),
-                  patch.object(run, "validate", return_value="control"),
+                  patch.object(run, "validate", return_value="a" * 64),
                   patch.object(run, "sample", side_effect=rejected) as sample):
                 pause.touch()
                 with patch.object(sys, "argv", argv + ["--window-ms", "100", "250"]):

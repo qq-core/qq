@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from check import ReplySizes
 import load
 
 
@@ -36,7 +37,7 @@ class CaptureFailureTest(unittest.TestCase):
                 with (patch.object(load, "server", server),
                       patch.object(load, "probe", side_effect=[initial, final]),
                       patch.object(load, "run_client", return_value=(csv, usage)) as client,
-                      patch.object(load, "response_bytes", return_value=32),
+                      patch.object(load, "response_sizes", return_value=ReplySizes(32, 8, 8)),
                       patch.object(load, "metrics", wraps=load.metrics,
                                    side_effect=injected if phase == "metrics" else None)):
                     args = ("measure", "qq", [12], "oha", [14], 1, ((), ()), root / "inputs", 1, 4, raw)

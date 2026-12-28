@@ -9,20 +9,23 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from check import response_sizes, totals
 from load import HEADER
 import run
 
 
 def accepted_sample(cpus, load_cpus, tasks, connections, requests, pending):
     hits = [requests]
-    size, excess = divmod(run.response_bytes(tasks, hits, requests), requests)
-    csv = HEADER + b"\n" + b"".join(
-        f"{i / 1000},0,{0.00005 if i < connections else 0},0.0001,0.0005,{size + (i < excess)},200\n"
-        .encode("ascii") for i in range(requests)
-    )
+    account, region, step = tasks[0]
+    rows = [HEADER]
+    for i in range(requests):
+        size = len(totals(account, region, 23 + (i + 1) * step, 89 + (i + 1) * step))
+        dial = "0.00005" if i < connections else "0"
+        rows.append(f"{i / 1000},0,{dial},0.0001,0.0005,{size},200".encode("ascii"))
+    csv = b"\n".join(rows) + b"\n"
     data = gzip.compress(csv, mtime=0)
     pending.write_bytes(data)
-    return dict(**run.metrics(csv, connections, requests, size * requests + excess), hits=hits,
+    return dict(**run.metrics(csv, connections, requests, response_sizes(tasks, hits, requests)), hits=hits,
                 server_cpus=cpus, load_cpus=load_cpus, raw_sha256=sha256(data).hexdigest(),
                 client_usage=dict(wall_ns=12_100_000_000, user_us=10_000, system_us=1000),
                 vmhwm_kib=None, end_kib=None, peak_kib=None)
@@ -72,7 +75,7 @@ class ResumeRetentionTest(unittest.TestCase):
             with (patch.dict(run.os.environ, {"QQ_BIN": ""}), patch.object(run, "verify"),
                   patch.object(run, "hardware", return_value=hardware), patch.object(run, "tool", return_value=tool),
                   patch.object(run, "capture_runtime", return_value={}), patch.object(run, "check_batch_runtime"),
-                  patch.object(run, "validate", return_value="control"), patch.object(run, "sample", capture),
+                  patch.object(run, "validate", return_value="a" * 64), patch.object(run, "sample", capture),
                   patch.object(sys, "argv", argv)):
                 with self.assertRaisesRegex(ValueError, "sample validation failed"):
                     run.main()

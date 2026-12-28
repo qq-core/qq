@@ -4,17 +4,12 @@ import argparse
 import gzip
 from hashlib import sha256
 from pathlib import Path
-import re
 
 import load
 import run
 from apps.runtime import validate_runtime
-from check import bodies, require, response_bytes, workload
+from check import bodies, is_sha256, require, response_sizes, workload
 from rss import SAMPLER_SOURCE, print_summary, summarize, summarize_trace
-
-
-def is_sha256(value):
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
 def verify_settings(cfg, manifest):
@@ -43,7 +38,7 @@ def verify_settings(cfg, manifest):
 def replay_row(out, index, row, cfg, tasks):
     requests = cfg["requests"]
     require(type(row["requests"]) is int and row["requests"] == requests, (index, "RSS request count changed"))
-    expected = response_bytes(tasks, row["hits"], requests)
+    expected = response_sizes(tasks, row["hits"], requests)
     data = run.raw_file(out, index).read_bytes()
     require(sha256(data).hexdigest() == row["raw_sha256"], (index, "RSS raw CSV changed"))
     metrics = load.metrics(gzip.decompress(data), cfg["connections"], requests, expected)

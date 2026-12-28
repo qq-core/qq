@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import audit_spread
-from check import response_bytes, workload
+from check import response_sizes, workload
 import load
 from report import summarize
 import run
@@ -41,7 +41,7 @@ class ClientUsageTest(unittest.TestCase):
                     run.hardware(servers, clients)
 
         tasks = workload("hot", 0)
-        size = response_bytes(tasks, [1], 1)
+        size = response_sizes(tasks, [1], 1).total
         csv = load.HEADER + f"\n0,0,0.0625,0.125,0.125,{size},200\n".encode("ascii")
         with (TemporaryDirectory() as temp, patch.object(load, "server", return_value=nullcontext(8888)),
               patch.object(load, "probe", return_value=[1]),

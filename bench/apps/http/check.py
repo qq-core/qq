@@ -6,8 +6,10 @@ from contextlib import closing
 from hashlib import sha256
 from http.client import HTTPConnection, parse_headers
 import json
+import re
 from socket import create_connection
 import threading
+from typing import NamedTuple
 
 HEADERS = {"Content-Type": "application/json"}
 PROFILES = ("hot", "spread", "varied")
@@ -16,6 +18,10 @@ PROFILES = ("hot", "spread", "varied")
 def require(condition, data):
     if not condition:
         raise ValueError(data)
+
+
+def is_sha256(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
 
 
 def encode(**fields):
@@ -269,12 +275,21 @@ def digit_bytes(n, offset, step):
     return size
 
 
-def response_bytes(tasks, hits, count):
-    # Independent atomics can interleave. Summed decimal lengths are invariant.
-    require(len(tasks) == len(hits) and sum(hits) == count, "invalid per-pair request counts")
+class ReplySizes(NamedTuple):
+    total: int
+    minimum: int
+    maximum: int
+
+
+def response_sizes(tasks, hits, count):
+    # Independent atomics can interleave. The total and per-reply bounds still hold.
+    require(len(tasks) == len(hits) > 0 and sum(hits) == count, "invalid per-pair request counts")
     total = 0
+    lows, highs = [], []
     for (a, r, units), n in zip(tasks, hits):
         require(type(n) is int and n > 0, (a, r, n))
         total += n * (len(totals(a, r, 0, 0)) - 2)
         total += digit_bytes(n, 23, units) + digit_bytes(n, 89, units)
-    return total
+        lows.append(len(totals(a, r, 23 + units, 89 + units)))
+        highs.append(len(totals(a, r, 23 + n * units, 89 + n * units)))
+    return ReplySizes(total, min(lows), max(highs))

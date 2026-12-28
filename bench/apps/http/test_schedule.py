@@ -14,6 +14,7 @@ from unittest.mock import patch
 import audit_spread
 import run
 from apps import flagship
+from check import response_sizes
 
 
 class ScheduleTest(unittest.TestCase):
@@ -78,7 +79,7 @@ class ScheduleTest(unittest.TestCase):
                             change()
                             return {}
 
-                        with (patch.object(run, "validate", return_value="control"),
+                        with (patch.object(run, "validate", return_value="a" * 64),
                               patch.object(run, "sample", side_effect=interrupted_sample) as sample):
                             with self.assertRaisesRegex(ValueError, error):
                                 run.main()
@@ -98,9 +99,9 @@ class ScheduleTest(unittest.TestCase):
         manifest = dict(arms={"qq": dict(binary_sha256=binary_hash)})
         job = (0, 1, 1, "qq")
         jobs = [job, (1, 1, 1, "qq")]
-        expected = run.response_bytes(tasks, [2], 2)
+        expected = response_sizes(tasks, [2], 2)
         raw = (b"request-start,DNS,DNS+dialup,Response-delay,request-duration,bytes,status\n"
-               b"0,0,0.1,0.2,0.5,%d,200\n0.5,0,0,0.2,0.75,%d,200\n") % (expected // 2, expected - expected // 2)
+               b"0,0,0.1,0.2,0.5,%d,200\n0.5,0,0,0.2,0.75,%d,200\n") % (expected.minimum, expected.maximum)
         data = gzip.compress(raw, mtime=0)
         row = run.metrics(raw, 1, 2, expected)
         row.update(id=list(job), hits=[2], raw_sha256=sha256(data).hexdigest(), binary_sha256=binary_hash,

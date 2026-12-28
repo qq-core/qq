@@ -20,7 +20,7 @@ from apps.flagship import check_compiler, order, parse_build_json
 from apps.http import sibling_activity
 from apps.http.qq_release import verify_build_receipt
 from apps.runtime import capture_runtime
-from check import PROFILES, bodies, require, response_bytes, workload
+from check import PROFILES, bodies, is_sha256, require, response_sizes, workload
 from load import RSS, WINDOW_CLIENT, metrics, sample, validate, verify_client_usage, window_bounds
 
 
@@ -217,7 +217,7 @@ def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):
             verify_client_usage(row)
         for tag in RSS:
             require(row[tag] is None or (type(row[tag]) is int and row[tag] > 0), (index, tag))
-        expected = response_bytes(workload(profile, r), row["hits"], cfg["requests"])
+        expected = response_sizes(workload(profile, r), row["hits"], cfg["requests"])
         data = raw_file(out, index).read_bytes()
         require(sha256(data).hexdigest() == row["raw_sha256"], (index, "raw CSV changed"))
         calculated = metrics(gzip.decompress(data), c, cfg["requests"], expected,
@@ -232,7 +232,9 @@ def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):
 
 def verify_controls(out, names, workers):
     data = read(out / "controls.json")
-    require(set(data) == {f"{name}-{n}" for name in names for n in workers}, "incomplete controls")
+    require(type(data) is dict and set(data) == {f"{name}-{n}" for name in names for n in workers},
+            "incomplete controls")
+    require(all(map(is_sha256, data.values())), "invalid control digest")
     require(len(set(data.values())) == 1, ("response mismatch", data))
     return data
 

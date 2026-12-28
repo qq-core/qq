@@ -8,8 +8,10 @@ import gzip
 from hashlib import sha256
 import json
 import math
+from operator import itemgetter
 from pathlib import Path
 import random
+import re
 import shutil
 import sys
 
@@ -103,14 +105,17 @@ def digit_sum(start, step, count):
     return total
 
 
-def expected_bytes(tasks, hits, requests):
-    require(len(tasks) == len(hits) and sum(hits) == requests, "pair frequencies")
+def expected_sizes(tasks, hits, requests):
+    require(len(tasks) == len(hits) > 0 and sum(hits) == requests, "pair frequencies")
     total = 0
+    minimum, maximum = math.inf, 0
     for (account, region, units), count in zip(tasks, hits):
         require(type(count) is int and count > 0, "invalid pair count")
         fixed = len(f'{{"account":{account},"region":{region},"account_units":0,"region_units":0}}') - 2
         total += count * fixed + digit_sum(23, units, count) + digit_sum(89, units, count)
-    return total
+        minimum = min(minimum, fixed + len(str(23 + units)) + len(str(89 + units)))
+        maximum = max(maximum, fixed + len(str(23 + count * units)) + len(str(89 + count * units)))
+    return total, minimum, maximum
 
 
 def window_bounds(ms):
@@ -119,13 +124,26 @@ def window_bounds(ms):
     return tuple(x * 1_000_000 for x in ms)
 
 
-def verify_window(path, row, times, bounds):
+def verify_connections(path, times, connections):
+    replies = sorted(end for _, end, _ in times)
+    opened = finished = 0
+    for started, (start, _, connected) in enumerate(sorted(times, key=itemgetter(0)), 1):
+        # A reply at this timestamp frees its connection before any new start.
+        while finished < started and replies[finished] <= start:
+            finished += 1
+        opened += connected
+        active = started - finished
+        require(active <= connections, (path, "too many overlapping requests"))
+        require(active <= opened, (path, "no idle connection for a request without a dial"))
+    return replies
+
+
+def verify_window(path, row, times, replies, bounds):
     first, stop = bounds
     connections = row["connections"]
     require(len(times) > connections, (path, "established window needs requests beyond the connecting replies"))
     require(all(end < first for _, end, connected in times if connected),
             (path, "connecting reply overlaps established window"))
-    replies = sorted(end for _, end, _ in times)
     selected = [(start, end) for start, end, _ in times if first <= start < stop]
     last = max((end for _, end in selected), default=stop)
     require(max(last, stop) < replies[-connections - 1], (path, "established window could overlap drain"))
@@ -146,6 +164,7 @@ def verify_window(path, row, times, bounds):
 def replay_csv(path, row, tasks, *, window_ms=None):
     require(("established_window" in row) == (window_ms is not None), (path, "window setting changed"))
     bounds = window_bounds(window_ms) if window_ms is not None else None
+    expected, minimum, maximum = expected_sizes(tasks, row["hits"], row["requests"])
     times = []
     compressed = path.read_bytes()
     require(sha256(compressed).hexdigest() == row["raw_sha256"], (path, "gzip hash"))
@@ -168,12 +187,12 @@ def replay_csv(path, row, tasks, *, window_ms=None):
         require(0 <= t and 0 <= dns <= dial <= delay <= elapsed and elapsed > 0,
                 (path, values))
         require(values[6] == "200" and size > 0, (path, "response"))
-        require(math.isfinite(t + elapsed), (path, "finite timing"))
-        if bounds is not None:
-            require(t + elapsed <= 120, (path, "request time exceeds the load timeout"))
-            start_ns = round(t * 1_000_000_000)
-            end_ns = start_ns + round(elapsed * 1_000_000_000)
-            times.append((start_ns, end_ns, bool(dial)))
+        require(minimum <= size <= maximum, (path, "impossible reply length", size, minimum, maximum))
+        require(t + elapsed <= 120, (path, "request time exceeds the load timeout"))
+        start_ns = round(t * 1_000_000_000)
+        duration_ns = round(elapsed * 1_000_000_000)
+        require(duration_ns > 0, (path, "request duration is below one nanosecond"))
+        times.append((start_ns, start_ns + duration_ns, bool(dial)))
         starts.append(t)
         durations.append(elapsed)
         total += size
@@ -183,9 +202,9 @@ def replay_csv(path, row, tasks, *, window_ms=None):
             dials.append(dial)
             last_dial = max(last_dial, t + dial)
             last_first = max(last_first, t + elapsed)
-    expected = expected_bytes(tasks, row["hits"], row["requests"])
     require(total == expected == row["response_bytes"], (path, "body bytes"))
     require(len(dials) == row["connections"], (path, "dials"))
+    replies = verify_connections(path, times, row["connections"])
     span = end - start
     require(row["span_s"] == span and row["rps"] == row["requests"] / span,
             (path, "span"))
@@ -202,7 +221,7 @@ def replay_csv(path, row, tasks, *, window_ms=None):
                           for key, rank in PERCENTILES.items()}
     require(row["latency_us"] == expected_quantiles, (path, "quantiles"))
     if bounds is not None:
-        verify_window(path, row, times, bounds)
+        verify_window(path, row, times, replies, bounds)
 
 
 def verify_qq_receipt(build, manifest):
@@ -222,6 +241,14 @@ def verify_reference_receipts(build, arms):
                     (name, "reference manifest hash"))
             require(all(arm[k] == reference[name][k] for k in ("files", "binary_sha256", "stripped_bytes")),
                     (name, "reference inputs and executable"))
+
+
+def verify_controls(out, names, workers):
+    controls = read(out / "controls.json")
+    require(type(controls) is dict and set(controls) == {f"{name}-{n}" for name in names for n in workers}, "controls")
+    require(all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) for value in controls.values()),
+            "invalid control digest")
+    require(len(set(controls.values())) == 1, "control values differ")
 
 
 def main():
@@ -287,9 +314,7 @@ def main():
         require(digest(build / name) == arm["binary_sha256"], (name, "binary"))
         for path, expected in arm["files"].items():
             require(digest(HERE / path) == expected, (name, path))
-    controls = read(out / "controls.json")
-    require(set(controls) == {f"{name}-{n}" for name in names for n in workers}, "controls")
-    require(len(set(controls.values())) == 1, "control values")
+    verify_controls(out, names, workers)
     rounds = [workload(i, args.profile) for i in range(settings["rounds"])]
     require(len(settings["inputs"]) == len(rounds), "input count")
     for index, tasks in enumerate(rounds):

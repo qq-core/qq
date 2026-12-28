@@ -9,7 +9,7 @@ from statistics import median, quantiles
 
 from build import digest
 from check import require
-from load import PERCENTILES, RSS, WINDOW_MIN_STARTS
+from load import PERCENTILES, RSS, WINDOW_MIN_STARTS, request_times
 from run import (block_size, checkpoint, load_worker_count, raw_file, read, read_settings, schedule, seal, verify,
                  verify_controls, verify_rows)
 from apps.http import sibling_activity
@@ -25,10 +25,10 @@ def p999_after_first_replies(data):
     last_first = 0
     for line in data.splitlines()[1:]:
         start, _, dial, _, duration, _, _ = line.split(b",")
-        # Recover nanoseconds before testing the start against a reply time.
-        start_ns, duration = round(float(start) * 1_000_000_000), float(duration)
+        duration = float(duration)
+        start_ns, duration_ns = request_times(float(start), duration)
         if float(dial):
-            last_first = max(last_first, start_ns + round(duration * 1_000_000_000))
+            last_first = max(last_first, start_ns + duration_ns)
         requests.append((start_ns, duration))
     remaining = [duration for start_ns, duration in requests if start_ns >= last_first]
     count = len(remaining)

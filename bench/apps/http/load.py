@@ -3,9 +3,10 @@
 from contextlib import contextmanager, nullcontext
 import gzip
 from hashlib import sha256
-from heapq import heappush, heapreplace
+from heapq import heappop, heappush, heapreplace
 import math
 import os
+from operator import itemgetter
 from pathlib import Path
 try:
     import resource
@@ -16,9 +17,9 @@ import subprocess
 import time
 
 if __package__:
-    from .check import check_workloads, contract, probe, require, response_bytes, usage
+    from .check import check_workloads, contract, probe, require, response_sizes, usage
 else:
-    from check import check_workloads, contract, probe, require, response_bytes, usage
+    from check import check_workloads, contract, probe, require, response_sizes, usage
 
 CLIENT_USAGE = ("wall_ns", "user_us", "system_us")
 RSS = {"vmhwm_kib": "VmHWM", "peak_kib": "wait4 peak", "end_kib": "End RSS"}
@@ -88,6 +89,29 @@ def window_bounds(spec):
     return tuple(ms * 1_000_000 for ms in spec)
 
 
+def request_times(start, elapsed):
+    # oha prints nanosecond Durations as f64 seconds. At the load timeout
+    # the conversion error is below half a nanosecond on each component.
+    require(start + elapsed <= CLIENT_TIMEOUT_SECONDS, "request time exceeds the load timeout")
+    t, duration = round(start * 1_000_000_000), round(elapsed * 1_000_000_000)
+    require(duration > 0, "request duration is below one nanosecond")
+    return t, duration
+
+
+def verify_connections(intervals, connections):
+    intervals.sort(key=itemgetter(0))
+    active = []
+    opened = 0
+    for start, end, dial in intervals:
+        # A connection becomes available when its previous response is complete.
+        while active and active[0] <= start:
+            heappop(active)
+        opened += dial
+        heappush(active, end)
+        require(len(active) <= connections, "too many overlapping requests")
+        require(len(active) <= opened, "no idle connection for a request without a dial")
+
+
 class EstablishedWindow:
     def __init__(self, spec, connections, requests):
         self.first, self.stop = window_bounds(spec)
@@ -99,11 +123,7 @@ class EstablishedWindow:
         self.latencies = []
         self.completions = 0
 
-    def add(self, start, elapsed, dial):
-        # oha prints nanosecond Durations as f64 seconds. At the load timeout
-        # the conversion error is below half a nanosecond on each component.
-        require(start + elapsed <= CLIENT_TIMEOUT_SECONDS, "request time exceeds the load timeout")
-        t, duration = round(start * 1_000_000_000), round(elapsed * 1_000_000_000)
+    def add(self, t, duration, dial):
         end = t + duration
         if dial:
             self.last_connecting_reply = max(self.last_connecting_reply, end)
@@ -138,7 +158,7 @@ def metrics(data, connections, requests, expected, *, window_ms=None):
     total = dials = 0
     last_dial = last_first = end = max_dial = 0
     start = math.inf
-    latencies, starts = [], []
+    latencies, starts, intervals = [], [], []
     window = EstablishedWindow(window_ms, connections, requests) if window_ms is not None else None
     for line in lines[1:]:
         t, dns, dial, delay, elapsed, size, status = line.split(b",")
@@ -146,6 +166,9 @@ def metrics(data, connections, requests, expected, *, window_ms=None):
         require(0 <= t and 0 <= dns <= dial <= delay <= elapsed and 0 < elapsed and math.isfinite(t + elapsed), line)
         size = int(size)
         require(status == b"200" and size > 0, line)
+        require(expected.minimum <= size <= expected.maximum, ("impossible reply length", size, expected))
+        start_ns, duration_ns = request_times(t, elapsed)
+        intervals.append((start_ns, start_ns + duration_ns, bool(dial)))
         total += size
         start = min(start, t)
         end = max(end, t + elapsed)
@@ -157,9 +180,10 @@ def metrics(data, connections, requests, expected, *, window_ms=None):
         starts.append(t)
         latencies.append(elapsed)
         if window is not None:
-            window.add(t, elapsed, dial)
+            window.add(start_ns, duration_ns, dial)
     require(dials == connections, ("TCP dials", dials, connections))
-    require(total == expected, ("response bytes", total, expected))
+    require(total == expected.total, ("response bytes", total, expected.total))
+    verify_connections(intervals, connections)
     span = end - start
     avg = math.fsum(latencies) / span
     require(0 < avg <= connections + 0.001, ("average requests in flight", avg))
@@ -228,7 +252,7 @@ def sample(measure, exe, cpus, oha, load_cpus, load_workers, tasks, inputs, conn
                     raise
                 failure.add_note(f"could not save client CSV to {raw}: {exc}")
     result["hits"] = hits
-    expected = response_bytes(tasks, hits, requests)
+    expected = response_sizes(tasks, hits, requests)
     result.update(metrics(output, connections, requests, expected, window_ms=window_ms))
     result["raw_sha256"] = sha256(compressed).hexdigest()
     return result
