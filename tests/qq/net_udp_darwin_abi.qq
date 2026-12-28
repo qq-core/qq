@@ -1,0 +1,25 @@
+_bind(addr *uint[4]) int uses net: trust {sys_udp(0,0 as *byte,(*addr).ptr,0,-1)}
+
+_send(fd int,payload const []byte) int uses io net:
+ addr uint[4]
+ trust {sys_udp(4,payload.ptr as *byte,addr.ptr,payload.len,fd)}
+
+_receive(fd int,buf bytes,addr *uint[4]) int uses io net:
+ trust {sys_udp(6,buf.ptr,(*addr).ptr,buf.len,fd)}
+
+main() int uses io net:
+ v4 uint[4]=[0x0100007f_efbe0002,0,0,0]
+ v6 uint[4]=[0xefbe000a,0x80fe,0x09000000_00000000,17]
+ fd=_bind(&v4)
+ if fd!=17: return 10
+ if _send(fd,"ab")!=-11: return 11
+ if _send(fd,"ab")!=2: return 12
+
+ addr uint[4]
+ buf byte[4]=['[','?','?',']']
+ if _receive(fd,buf[1..3],&addr)!=-11: return 13
+ if _receive(fd,buf[1..3],&addr)!=3||addr!=v4||buf[..] as str!="[ab]": return 14
+ if _receive(fd,buf[1..3],&addr)!=2||addr!=v6||buf[..] as str!="[cd]": return 15
+ if _receive(fd,buf[1..1],&addr)!=0||addr!=v4||buf[..] as str!="[cd]": return 16
+ if _receive(fd,buf[1..1],&addr)!=1||addr!=v6||buf[..] as str!="[cd]": return 17
+ 0
