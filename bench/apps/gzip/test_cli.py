@@ -184,7 +184,7 @@ def main() -> int:
     if os.environ.get("CARGO_TARGET_DIR"):
         child_env["CARGO_TARGET_DIR"] = os.environ["CARGO_TARGET_DIR"]
     with tempfile.TemporaryDirectory(prefix="qq-gzip-cli-") as tmp:
-        root = pathlib.Path(tmp)
+        root = pathlib.Path(tmp).resolve()
         binary = root / "qq-gzip"
         command = [qq, "build", "--release", APP, "-o", binary]
         if args.verify_output:

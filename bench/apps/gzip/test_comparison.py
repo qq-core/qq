@@ -70,6 +70,8 @@ class Comparison(unittest.TestCase):
         )
 
         def build(qq, binary, child_env):
+            self.assertEqual(binary.parent, scratch)
+            self.assertEqual(child_env["TMPDIR"], str(scratch))
             binary.write_bytes(b"test executable")
             return dict(compiler_sha256=run.digest(qq), receipt={"artifact_sha256": run.digest(binary)})
 
@@ -78,15 +80,19 @@ class Comparison(unittest.TestCase):
 
         for options, rounds, programs, comparison in cases:
             with self.subTest(options=options), TemporaryDirectory() as directory:
-                scratch = Path(directory) / "run"
-                scratch.mkdir()
+                root = Path(directory).resolve()
+                scratch = root / "physical" / "run"
+                scratch.mkdir(parents=True)
+                linked = root / "linked workspace"
+                linked.symlink_to(scratch.parent, target_is_directory=True)
                 args = ["run.py", "--qq-bin", sys.executable, *options]
-                with (patch.object(run.tempfile, "mkdtemp", return_value=str(scratch)),
+                with (patch.object(run.tempfile, "mkdtemp", return_value=str(linked / scratch.name)),
                       patch.object(sys, "argv", args), patch.object(run, "build_qq", side_effect=build),
                       patch.object(run, "make_corpus", side_effect=make_corpus),
                       patch.object(run, "compare", return_value={}) as compare,
                       patch.object(run, "summarize", return_value={}) as summarize, redirect_stdout(StringIO())):
                     self.assertEqual(run.main(), 0)
+                self.assertFalse(scratch.exists())
                 compare.assert_called_once()
                 self.assertEqual(tuple(compare.call_args.args[0]), programs)
                 self.assertEqual(compare.call_args.args[1], rounds)

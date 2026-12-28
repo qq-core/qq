@@ -309,7 +309,7 @@ def main() -> int:
         ap.error("gzip not found")
     # Keep PATH lookup valid when samples run in the staging directory.
     gzip = pathlib.Path(gzip_path).absolute()
-    temp = pathlib.Path(tempfile.mkdtemp(prefix="qq-gzip-"))
+    temp = pathlib.Path(tempfile.mkdtemp(prefix="qq-gzip-")).resolve()
     corpus = args.input.resolve() if args.input else temp / "mixed.bin"
     binary = temp / "qq-gzip"
     try:
