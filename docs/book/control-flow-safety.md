@@ -541,6 +541,57 @@ Save this version and try `qq run main.qq`. You'll see `Copy for Cocoa`. Run `qq
 
 Try adding `puts(name)` just after `desk.ticket.clear()`. Run `qq check main.qq` again. This time you'll get `E130` at the new read. The two arguments to `label` are fine. It's the clear on line 13 that invalidates `name` before you read it on line 14. Move `puts(name)` just above the clear and you'll see `Cocoa` followed by `Copy for Cocoa`.
 
+### What reaches the outer call?
+
+Let's print the seat code again on a tear-off stub. This time the ticket and the stub share one buffer. We'd like to print `1A Cocoa | 1A`. Can we read the code and append it in one line?
+
+```qq expect-error: E132
+import std/str
+
+seat(ticket str) str:
+ end=str.find(ticket," ")??ticket.len
+ ticket[..end]
+
+main() uses alloc io:
+ ticket=str.buf_from("1A Cocoa | ")
+ ticket.push(seat(ticket))
+ puts(ticket)
+```
+
+*Listing 2.3s. Pass a view back to the buffer it came from*
+
+```text
+main.qq:9:14: error[E132]: cannot borrow 'ticket' as mutable while also borrowed in the same call
+main.qq:9:2: note: conflicting operand here
+```
+
+The call to `seat` finishes before `push` starts. Why is there still a conflict? At column 2, `ticket` is the buffer that `push` can change. At column 14, `seat(ticket)` returns a view of the bytes up to the first space, or the whole ticket if there's no space. To append the code, `push` still needs to read from that same buffer through the view.
+
+The buffer already has the bytes. Let's tell it which ones to copy. The method `extend_from_within(lo,hi)` appends a copy of the range `[lo..hi]`.
+
+```qq run
+import std/str
+
+seat(ticket str) str:
+ end=str.find(ticket," ")??ticket.len
+ ticket[..end]
+
+main() uses alloc io:
+ ticket=str.buf_from("1A Cocoa | ")
+ ticket.extend_from_within(0,seat(ticket).len)
+ puts(ticket)
+```
+
+*Listing 2.3t. Pass two byte offsets to the same buffer*
+
+Save Listing 2.3t as `main.qq` and run `qq ownership seat main.qq`. You'll see `return_from=[ticket]`. The helper still returns a view. What's changed is how long we need it.
+
+1. qq reserves the address of the `ticket` variable whilst it checks the arguments.
+2. We read `.len` from the view that `seat` returns. That's the last use of the view.
+3. The method receives two numbers, `0` and `2`. It can grow the buffer if it needs to, then copy bytes 0 and 1 to the end.
+
+Run `qq run main.qq` to see `1A Cocoa | 1A`. Try changing `1A Cocoa` to `12B Pip`. What should the second offset be now? Put `end=seat(ticket).len` on a line of its own, print it with `print_u(end)` and call `ticket.extend_from_within(0,end)`. You'll see `3` followed by `12B Pip | 12B`.
+
 ## Where the proof stops
 
 The checker can keep paths your program never takes. It can lose detail when a call target is unknown or two sources meet. There's a size limit too. Write summaries have 64 slots, one for the receiver. Beyond 63 explicit parameters, information is merged. `qq ownership` itself reports on functions with up to 63 explicit parameters.
@@ -550,7 +601,7 @@ The checker can keep paths your program never takes. It can lose detail when a c
 - At a join, check every incoming path that can reach the use. A path that returns earlier never reaches the join.
 - Follow a pointer to its possible targets and a view to its backing storage. Look at the fields a method reads and writes.
 - Count the next iteration and deferred work when you look for the last use.
-- For `E132`, compare the arguments in one call. For `E130`, trace the borrow from the change to the later use.
+- For `E132`, compare the receiver and arguments when the call starts. For `E130`, trace the borrow from the change to the later use.
 
 ## Summary
 
