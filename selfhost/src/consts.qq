@@ -246,12 +246,12 @@ eval_const(sm *Sema, mi,eid uint,rep bool,want uint=NO,ss uint=0,sn uint=0) CVal
   if !iv.ok: return iv
   tt = mono.resolve_ty(sm, mi, ex.a, ss, sn, ex.file, ex.line, ex.col, rep)
   if tt == T_ERR: return _cbad()
-  if iv.ty == T_STR || tt == T_STR:
-   if iv.ty == T_STR && tt == T_STR: return iv
-   if rep { err_code(sm.ctx, "E116", ex.file, ex.line, ex.col, "cannot cast to or from 'str' in constant expression") }; return _cbad()
-  if safety_chk.const_disallowed_ty(sm, tt):
-   if rep: err_code(sm.ctx, "E116", ex.file, ex.line, ex.col, "cannot cast to non-scalar type in constant expression")
-   return _cbad()
+  if iv.ty==T_STR&&tt==T_STR: return iv
+  msg=if iv.ty==T_STR||tt==T_STR: "cannot cast to or from 'str' in constant expression"
+  elif safety_chk.const_disallowed_ty(sm,tt): "cannot cast to non-scalar type in constant expression"
+  elif iv.ty!=tt&&sm.tys[tt].kind==K_ENUM: "use a named enum variant in this constant expression"
+  else: ""
+  if msg.len!=0 {if rep: err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,msg);return _cbad()}
   return _cast_const(sm, iv, tt)
  if k == EK_BINARY:
   op=ex.a

@@ -97,6 +97,12 @@ impl Checker<'_> {
                     }
                     return None;
                 }
+                if it != tt && matches!(self.types.get(tt), Ty::Enum(_)) {
+                    if report {
+                        self.diags.error("E116", span, "use a named enum variant in this constant expression");
+                    }
+                    return None;
+                }
                 Some((self.cast_const(cv, tt), tt, None, false))
             }
             Expr::Unary { op, inner } => {

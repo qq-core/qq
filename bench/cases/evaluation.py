@@ -1,4 +1,4 @@
-"""Call, index and slice operands evaluate once in source order."""
+"""Compile-time folding and runtime operand evaluation."""
 from . import ALL_RT_INTERP_PROFILES, Case
 
 VIEW_ORDER = """import std/vec
@@ -261,3 +261,30 @@ main() uses io panic:
         extra_files=(("one.txt", "a"), ("two.txt", "bb")),
     ),
 ]
+
+
+def _const_enum_cast_case(name, code, expected, **kwargs):
+    return Case("const_" + name, "arith", "check", expected, code + "\n", selfhost_strict=True, **kwargs)
+
+
+def _const_enum_casts():
+    prefix = "enum Axis: Left,Right\nenum Other: Left,Right\n"
+    hint = ("use a named enum variant in this constant expression",)
+    for name, value in (("integer", "1"), ("float", "1.0"), ("bool", "true"), ("other_enum", "Other.Right")):
+        yield _const_enum_cast_case("enum_cast_" + name, prefix + f"const X={value} as Axis",
+                     "err:E116", must_contain=hint)
+    yield _const_enum_cast_case("enum_cast_array", prefix + "const X uint[1]=[(1 as Axis) as uint]", "err:E116",
+                 must_contain=hint)
+    yield _const_enum_cast_case("enum_cast_round_trip", prefix + "const X=(1 as Axis) as uint", "err:E116",
+                 must_contain=hint)
+    yield Case("const_enum_cast_observation", "arith", "run", "pass", prefix + """const X=Axis.Right
+const SAME=X as Axis
+const N=SAME as uint
+const F=SAME as f64
+const B=SAME as bool
+main():
+ assert(SAME==Axis.Right && N==1 && F==1.0 && B)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True)
+
+
+CASES.extend(_const_enum_casts())
