@@ -58,7 +58,8 @@ write_guard(sc *SCtx, st *State, target, v, key uint, derefed bool) uint:
 // A borrowed field can have an independent lexical cleanup in this scope.
 _live_borrow(sc *SCtx,st *State,v,cid,fi,ln,col uint) bool uses alloc mem io:
  if v>=st.live.len || (st.live[v]&drop_live.LV_LIVE)==0: return false
- msg=safety_names.borrowed_cleanup_msg(sc.sm,lname(sc,v))
+ name=lname(sc,v)
+ msg=safety_names.borrowed_cleanup_msg(&sc.sm.ctx.sp,name)
  emit_e123(sc,cid,fi,ln,col,msg)
  true
 

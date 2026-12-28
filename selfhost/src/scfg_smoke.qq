@@ -37,7 +37,8 @@ pkg owner_message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  if k==SC_DIAG_BORROW_CLEANUP:
   for op in cfg.ops:
    if op.kind==SC_COPY && op.src==op.place && place_key(cfg,op.src)==d.place && op.origin_expr<sm.einfo.len && sm.einfo[op.origin_expr].rk==RK_LOCAL:
-    return safety_names.borrowed_cleanup_msg(sm,sm.ctx.exprs[op.origin_expr].s)
+    name=sm.ctx.exprs[op.origin_expr].s
+    return safety_names.borrowed_cleanup_msg(&sm.ctx.sp,name)
  if k==SC_DIAG_ESCAPE&&d.primary==d.origin&&d.primary==d.invalidation&&key_root_kind(d.place)==SC_ROOT_LOCAL:
   for op in cfg.ops:
    if op.kind!=SC_CALL||op.span!=d.primary||op.place==NO||place_key(cfg,op.place)!=d.place: continue
