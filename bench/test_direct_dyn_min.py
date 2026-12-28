@@ -244,8 +244,9 @@ def main():
         print("SKIP the ELF64 runtime regression requires Linux")
         return
     with tempfile.TemporaryDirectory(prefix="qq-direct-elf64-") as directory:
+        root = Path(directory).resolve()
         for target in dict.fromkeys(args.target or MACHINES):
-            work = Path(directory) / target
+            work = root / target
             work.mkdir()
             exercise(args.qq.resolve(), target, args, work)
 
