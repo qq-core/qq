@@ -171,8 +171,9 @@ TcpStream._wait_io_deadline(events,deadline_ns,ready uint) uint!net|timeout uses
   now=clock_ns()
   now<deadline_ns else timeout
   if rv!=0: return rv
-  // Interpreters cap a poll at ten seconds. An earlier empty return can be a signal wake.
-  (now>=start&&now-start>=10_000_000_000) else net
+  // A shutdown wake is omitted from the socket poll result.
+  wake=reactor.signal_wait_fd()
+  now>=start&&(wake<0||poll_one(wake,POLL_IN,0)?==0) else net
   start=now
  0
 

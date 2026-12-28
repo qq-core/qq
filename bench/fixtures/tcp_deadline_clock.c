@@ -1,4 +1,4 @@
-/* Advance a TCP deadline across one interpreter polling window. */
+/* Model capped polls and early empty results with a scripted clock. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <poll.h>
@@ -29,11 +29,16 @@ int poll(struct pollfd *fds, nfds_t count, int timeout) {
     if (fds[0].events != events) return real_poll(fds, count, timeout);
     fprintf(stderr, "tcp deadline poll %d\n", timeout);
     fds[0].revents = 0;
-    if (++waits == 1) {
-        if (!strstr(mode, "-early")) elapsed_ms += 10000;
-        return 0;
+    waits++;
+    if (strstr(mode, "-early")) {
+        /* One empty poll leaves the clock on its previous tick. */
+        if (waits == 1) return 0;
+        if (waits == 2) { elapsed_ms += 2; return 0; }
+        if (waits != 3) _Exit(90);
+    } else {
+        if (waits == 1) { elapsed_ms += 10000; return 0; }
+        if (waits != 2) _Exit(90);
     }
-    if (waits != 2 || strstr(mode, "-early")) _Exit(90);
     if (strstr(mode, "-expiry")) {
         elapsed_ms += (unsigned)timeout;
         return 0;
