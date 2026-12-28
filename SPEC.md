@@ -477,8 +477,15 @@ Use `qq help` to list commands and `qq help check` to see the options for `check
 - `qq build [-t TARGET] [-o OUT] [-g|--debug] [--timings] [--release] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks] [--wasm-simd] [--export NAME] [--verify-output] [--receipt PATH] [-L DIR] [-l LIB]`
 - `qq run [-t TARGET] [-g|--debug] [--release] [--unchecked] [--freestanding] [--stack-limit N] [--warn-leaks] [--wasm-simd] [--interleave[=N]] [--strict-borrows] [-L DIR] [-l LIB] [-- args...]`
 - `qq test|t|d [-t TARGET] [--no-cache] [--workspace] [--strict-borrows] [--interleave[=N]] [--affected Name] [--diff] [--trace] [--json] [--fail-only] [-k|--filter substr]`
+- `qq test [-t native|interp] --coverage [--min-coverage N] [--lcov path] [--json] [paths...]`
 
 Root tests run by default. `--affected` also runs imported tests reached by `impact --tests`. `-k` filters before test-driver generation.
+
+Run `qq test --coverage --json greeting.qq` on [the first example](#a-program-and-a-test). The test calls `twice` directly, so `coverage.uncovered` lists `main`. The test passes with 50% coverage. Add `--min-coverage 51` and the command fails.
+
+In this checkout, `--coverage` counts function entries, statements, branch outcomes, tagged error sites, match arms and generic instantiations. It uses the hosted C11 driver by default. Pass `-t interp` to use the interpreter. `--min-coverage N` sets a minimum percentage across all measured sites. Use an integer from 0 to 100. `--lcov path` writes function, branch and line hits.
+
+The 0.8.23 SDK measures only function entries and tagged error sites. It requires the hosted C11 driver.
 
 `--trace` instruments `interp` vs `native` or `wasm32` to report the first diverging `file:line`, function, event/value, and recent call context with zero overhead when off, and also runs standalone `main()` files when no tests are present.
 
