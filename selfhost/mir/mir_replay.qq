@@ -25,6 +25,7 @@ _inst(m const *Mir,b Block,id uint) bool:
   if v.proof==CHECKED: return (v.ty in NUM,BIT,TEXT,OWN,PENDING,PORT)&&v.x==0
   return (v.proof in LEN_OF,LE_LEN)&&_value(m,b,v.x,b.first+b.params,TEXT)
  if v.nonzero||v.offset_limit!=0: return false
+ if v.op==COVER: return v.ty==UNIT&&v.proof==CHECKED&&v.x!=ABSENT&&v.y==0
  if effect(v.op): return mir_loans.typed(m,b,id,v)
  if v.op==LIT: return v.y==0&&(v.ty==NUM||(v.ty==BIT&&v.x<=1))
  if unary_numeric(v.op):

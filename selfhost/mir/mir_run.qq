@@ -9,6 +9,7 @@ struct Result: status byte,value uint
 struct Event: op byte,slot,value uint
 
 _apply(v Inst,x,y uint,data *Vec<uint>,events *Vec<Event>) uint uses alloc:
+ if v.op==COVER {events.push(Event{op=COVER slot=v.x value=1});return 0}
  if v.op in BORROW,MOVE,ARM: return x
  if v.op in DISARMED,END_BORROW: return 0
  if v.op==PEND_DROP&&x==0: return 0

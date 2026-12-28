@@ -1,0 +1,77 @@
+import ast.*;import mir_ir.*;import mir_alloc;import mir_gvn;import mir_locations
+import mir_opt;import mir_replay;import mir_run.*;import std/vec
+
+_probe(m *Mir,id uint) uint uses alloc: m.add(Inst{op=COVER ty=UNIT x=id})
+
+_events(got const []Event,want const []uint):
+ assert(got.len==want.len)
+ for i,e in got: assert(e.op==COVER&&e.slot==want[i]&&e.value==1)
+
+test "coverage effects survive dead code removal and stop at the checked division":
+ m=Mir{result=NUM};_=m.start()
+ x=m.param(NUM);d=m.param(NUM)
+ site=_probe(&m,41)
+ _=m.add(Inst{op=BO_MUL ty=NUM x=x y=d})
+ _=_probe(&m,67)
+ _=m.add(Inst{op=BO_DIV ty=NUM x=x y=d})
+ _=_probe(&m,67)
+ _=_probe(&m,89)
+ m.blocks[0].term=Exit{kind=RET value=x}
+
+ for regs in [0,1,2,11]:
+  o,p=mir_opt.optimize_and_allocate(&m,regs) else {assert(false);return}
+  for v in o.code: assert(v.op!=BO_MUL)
+  use events=vec.new<Event>()
+  trap=trace(&o,&p,[84,0],[],1,&events)
+  assert(trap.status==DIV_ZERO)
+  _events(events[..],[41,67])
+  events.clear()
+  done=trace(&o,&p,[84,7],[],1,&events)
+  assert(done.status==DONE&&done.value==84)
+  _events(events[..],[41,67,67,89])
+
+ p=mir_alloc.allocate(&m,2) else {assert(false);return}
+ p.steps[site].x=1
+ assert(!mir_locations.valid(&m,&p))
+ m.code[site].ty=NUM
+ assert(mir_replay.verify(&m)==none)
+ m.code[site].ty=UNIT
+ m.code[site].y=1
+ assert(mir_replay.verify(&m)==none)
+
+// Both arms compute the same value and forward the same operands.
+// Their distinct probes still have to run on their own edges.
+_diamond() Mir uses alloc:
+ m=Mir{result=NUM};_=m.start()
+ x=m.param(NUM);y=m.param(NUM);take=m.param(BIT)
+ _=_probe(&m,97)
+ yes=m.edge(1,[x,y]);no=m.edge(2,[x,y])
+ m.blocks[0].term=Exit{kind=BRANCH value=take =yes =no}
+ for arm..2:
+  _=m.start()
+  a=m.param(NUM);b=m.param(NUM)
+  _=_probe(&m,101+arm)
+  product=m.add(Inst{op=BO_MUL ty=NUM x=a y=b})
+  e=m.edge(3,[a,b,product])
+  m.blocks[arm+1].term=Exit{kind=JUMP yes=e}
+ _=m.start()
+ a=m.param(NUM);b=m.param(NUM);carried=m.param(NUM)
+ _=_probe(&m,103)
+ repeat=m.add(Inst{op=BO_MUL ty=NUM x=a y=b})
+ total=m.add(Inst{op=BO_ADD ty=NUM x=carried y=repeat})
+ m.blocks[3].term=Exit{kind=RET value=total}
+ m
+
+test "value numbering preserves coverage on both sides of a branch":
+ use m=_diamond()
+ o=mir_gvn.optimize(&m) else {assert(false);return}
+ products=0
+ for v in o.code: if v.op==BO_MUL: products++
+ assert(products==2)
+ for regs in [1,11]:
+  p=mir_alloc.allocate(&o,regs) else {assert(false);return}
+  for take..2:
+   use events=vec.new<Event>()
+   got=trace(&o,&p,[3,7,take],[],3,&events)
+   assert(got.status==DONE&&got.value==42)
+   _events(events[..],[97,102-take,103])

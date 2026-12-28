@@ -12,6 +12,8 @@ SHR_IMM=48;LOW_BITS=49
 // A call consumes the first y parameters in ABI order and names callee x.
 CALL=50
 CTZ=51
+// An ordered write to the coverage bitmap. x is a source probe ID.
+COVER=52
 NUM=1;BIT=2;TEXT=3;OWN=4;PENDING=5;SHARED=6;EXCLUSIVE=7;PORT=8;UNIT=9
 // The hidden result address of an exact aggregate transfer.
 RESULT_SLOT=11
@@ -86,11 +88,11 @@ immediate(op uint) bool: op in SHR_IMM,LOW_BITS
 pkg unary_numeric(op uint) bool: immediate(op)||op==CTZ
 can_trap(op uint) bool: op in BO_DIV,BO_REM,INDEX
 
-effect(op uint) bool: op==CALL||op>=MOVE&&op<=VOLATILE_STORE
+effect(op uint) bool: (op in CALL,COVER)||op>=MOVE&&op<=VOLATILE_STORE
 linear(ty uint) bool: ty in OWN,PENDING
 
 arity(op uint) uint:
- if op in PARAM,LIT,DISARMED,CALL: 0
+ if op in PARAM,LIT,DISARMED,CALL,COVER: 0
  elif unary_numeric(op)||op in LENGTH,MOVE,DROP,BORROW,END_BORROW,READ,ARM,PEND_DROP,VOLATILE_LOAD: 1
  else: 2
 
