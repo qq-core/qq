@@ -1,4 +1,4 @@
-/// `allow_os`-gated TCP networking and `poll_fds` builtins for the pure-`.qq` interpreter.
+/// `allow_os`-gated TCP and UDP networking and `poll_fds` builtins for the pure-`.qq` interpreter.
 
 import ast.*; import interp_rt.*; import tys.*
 
@@ -138,8 +138,50 @@ _bi_poll(vm *Vm, fp, ep, rp, n, to, p0, p1, p2 uint) uint uses alloc mem io sync
  hf.close(); he.close(); hr.close(); bad.close()
  ret
 
+// Datagram descriptors occupy the existing guest socket table. Only the VM
+// sees the host descriptor. Never let a guest address reach a host syscall.
+const _DGRAM byte=2
+
+_received(vm *Vm,p,n uint):
+ if n==0: return
+ interp_mem.mark_init(vm,p,n,true)
+ if vm.borrows!=0: interp_borrows.shadow_clear(vm,p,n)
+
+_udp(vm *Vm,op,data,addr,n,gfd,pdata,paddr uint) uint:
+ if op>12||addr==0||(4<=op<=6&&(n>65535||(n!=0&&data==0))): return -1 as uint
+ slot=NO
+ hfd int=-1
+ if op==0:
+  slot=_alloc_slot(vm); if slot==NO: return 0
+ else:
+  hfd=sock_get(vm,gfd)
+  if hfd<0||vm.sock_nb[gfd-SOCK_FD_BASE]!=_DGRAM: return -1 as uint
+ peer uint[4]
+ output=op in 2,3,6
+ dst=0 as *byte
+ if output: dst=mem_w(vm,addr,32,paddr)
+ elif op in 0,1,5,11,12:
+  src=mem_r_init(vm,addr,32,paddr)
+  if vm.flow==FL_NONE: memcpy(peer.ptr as *byte,src,32)
+ buf=0 as *byte
+ if op==6: buf=mem_w(vm,data,n,pdata)
+ elif op in 4,5: buf=mem_r_init(vm,data,n,pdata)
+ if vm.flow!=FL_NONE: return 0
+ rc=sys_udp(op,buf,peer.ptr,n,hfd)
+ if rc<0: return rc as uint
+ if op==0:
+  id=_store_sock(vm,slot,rc)
+  vm.sock_nb[slot]=_DGRAM
+  return id
+ if output:
+  memcpy(dst,peer.ptr as *byte,32)
+  _received(vm,addr,32)
+ if op==6: _received(vm,data,if (rc as uint)>n: n else: rc as uint)
+ rc as uint
+
 call_net_bi(vm *Vm, bid, a0, a1, a2, a3, a4, p0, p1, p2 uint) uint uses alloc mem io sync net:
  if !req_os(vm): return 0
+ if bid==BI_UDP: return _udp(vm,a0,a1,a2,a3,a4,p1,p2)
  if bid == BI_TCP_LISTEN:
   if a1 > 65535: return -1 as uint
   h = rd_gstr(vm, a0, p0); if vm.flow != FL_NONE: return 0
@@ -170,6 +212,7 @@ call_net_bi(vm *Vm, bid, a0, a1, a2, a3, a4, p0, p1, p2 uint) uint uses alloc me
  if bid == BI_FD_NB:
   hfd = sock_get(vm, a0)
   if hfd < 0: return -1 as uint
+  if vm.sock_nb[a0-SOCK_FD_BASE]==_DGRAM: return if a1!=0: 0 else: -1 as uint
   rc = fd_set_nonblock(hfd, a1 != 0)
   if rc == 0: vm.sock_nb[a0 - SOCK_FD_BASE] = if a1 != 0: 1 else: 0
   return rc as uint

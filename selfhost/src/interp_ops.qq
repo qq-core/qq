@@ -376,5 +376,5 @@ pkg eval_bi(vm *Vm, ex const *Expr, rty, bid, cty, dst uint) uint uses alloc mem
  if ex.ival >= 5 { a4 = eval_val(vm, sm.ctx.cargs[ex.d + 4].val, NO); if vm.flow != FL_NONE: return 0 }
  if bid == BI_REACTOR && a0 == 4: return interp_net.call_wake_pair(vm, a2, p2)
  if bid in BI_REACTOR,BI_FS_LOCK_RANGE { if !req_os(vm) { return 0 }; return 0xffff_ffff_ffff_fffd }
- if bid >= BI_TCP_LISTEN && bid <= BI_POLL: return interp_net.call_net_bi(vm, bid, a0, a1, a2, a3, a4, p0, p1, p2)
+ if bid==BI_UDP||BI_TCP_LISTEN<=bid<=BI_POLL: return interp_net.call_net_bi(vm, bid, a0, a1, a2, a3, a4, p0, p1, p2)
  call_builtin_rt(vm, bid, a0, a1, a2, a3, dst, p0, p1, p2, p3)

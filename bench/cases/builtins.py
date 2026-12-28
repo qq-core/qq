@@ -32,7 +32,7 @@ CASES = [
         "sleep_ns()", "cpu_count(0)", "mutex_new(0)", "mutex_free()", "mutex_lock()",
         "mutex_unlock()", "cond_new(0)", "cond_free()", "cond_wait()", "cond_signal()",
         "cond_broadcast()", "tcp_listen()", "tcp_connect()", "tcp_local_port()", "tcp_accept()",
-        "fd_set_nonblock()", "poll_fds()", "crc32_u8()", "crc32_u32()", "crc32_u64()",
+        "fd_set_nonblock()", "poll_fds()", "sys_udp()", "crc32_u8()", "crc32_u32()", "crc32_u64()",
         "popcnt()", "clz()", "ctz()", "bswap32()", "bswap64()", "sys_random()", "asm_u32()",
         'tcp_connect("x",1,false,i,i)',
         "sha256_block()", "drop_val()", "umulh()",
@@ -95,7 +95,7 @@ h() uses mmio: asm_u32(umulh(1,2) as word)
         "load(u)", "store(u,u)", "store(p,false)", "memzero(u,1)", "memzero(b,true)",
         "memcpy(b,u,1)", "memcpy(b,cb,false)", "atomic_load(u)", "free(u)",
         "realloc(b,false)", "close_fd(false)", "read_fd(i,u,1)", "write_fd(i,cb,false)",
-        "run_proc(u,p,1)", "drop_val(u)",
+        "run_proc(u,p,1)", "drop_val(u)", "sys_udp(u,cb,p,u,i)", "sys_udp(u,b,cp,u,i)",
     ), "E116", must_contain=("memcpy source expects a pointer, got 'uint'", "'load' expects a pointer, got 'uint'",
                             "argument 2 of 'store' expects 'uint', got 'bool'",
                             "argument 3 of 'write_fd' expects 'uint', got 'bool'")),
@@ -108,8 +108,12 @@ h() uses mmio: asm_u32(umulh(1,2) as word)
         "sizeof(uint)", "uint(1)", "load(cp)", "store(p,u)", "memcpy(b,cb,1)",
         "read_fd(i,b,1)", "write_fd(i,cb,1)", "assert(true)", "atomic_store(p,u)",
         'tcp_connect("x",u)', 'tcp_connect("x",u,true)', 'tcp_connect("x",u,false,i)',
-        "thread_spawn(u,u)", "fd_set_nonblock(i,true)", "align_up(u,8)",
+        "thread_spawn(u,u)", "fd_set_nonblock(i,true)", "sys_udp(u,b,p,u,i)", "align_up(u,8)",
     )),
+    Case("builtin_udp_effects", "cap", "check", "err:E105",
+         """f(p *byte,peer *uint) int uses mem: sys_udp(6,p,peer,1,4 as int)
+g(p *byte,peer *uint) int uses net: sys_udp(6,p,peer,1,4 as int)
+""", min_count=2, must_contain=("net", "mem"), selfhost_strict=True),
     Case("builtin_ct_zero_val_nonpod_trap", "spatial", "run", "trap:0x01",
          """import std/crypto
 main():
