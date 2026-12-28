@@ -43,5 +43,28 @@ test "a skipped mask or a different base invalidates the store interval at a joi
 test "forming the base may preserve the masked operand but never replace it":
  mask=rv_next_andi(0,0x0084f513) // andi a0,s1,8
  assert(mask!=0&&rv_next_andi(mask,0x00888293)==mask) // addi t0,a7,8
+ assert(rv_next_andi(mask,0xfa043283)==mask) // ld t0,-96(s0)
+ assert(rv_next_andi(mask,0xfa043503)==0) // ld a0,-96(s0)
  assert(rv_next_andi(mask,0x00888513)==0) // addi a0,a7,8
  assert(rv_next_andi(mask,0xff84f513)==0) // andi a0,s1,-8
+
+test "a masked address keeps its store interval through the latest exact spill":
+ s=RvState{sp=-128}
+ rv_store_range(&s,10,-80,-72)
+ rv_note_exact_spill(&s,10,-112)
+ assert(!rv_reload_exact_spill(&s,11,-104))
+ assert(rv_reload_exact_spill(&s,11,-112))
+ k,lo,hi=rv_store_base(&s,11)
+ assert(k==3&&lo==-80&&hi==-72)
+ k,_,_=rv_reg_info(&s,11)
+ assert(k==2)
+ other=s
+ other.store_spill_hi=-64
+ changed,_=rv_join_state(&s,&other)
+ assert(changed==1&&!rv_reload_exact_spill(&s,11,-112))
+ rv_note_exact_spill(&s,10,-112)
+ assert(rv_move_sp(&s,-128,-16,false)=="")
+ assert(!rv_reload_exact_spill(&s,11,-112))
+ rv_note_exact_spill(&s,10,-112)
+ rv_call(&s)
+ assert(!rv_reload_exact_spill(&s,11,-112))

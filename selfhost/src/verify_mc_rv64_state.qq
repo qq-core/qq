@@ -19,6 +19,7 @@ pkg struct RvState:
  addr_uncertain bool
  incoming uint
  incoming_slot int
+ store_spill_slot,store_spill_lo,store_spill_hi int
  fp_ptr_maybe bool
  fp_scalar word
  mem_n uint
@@ -98,8 +99,8 @@ pkg rv_add_off(base,imm int) (bool,int):
  if imm < 0&&base < min - imm: return (false,0)
  (true,base+imm)
 
-// Use this interval only for a store through the register itself. Other arithmetic
-// or a spill still sees an unknown stack address, including an indexed ADD.
+// Use this interval only for a store through the register itself.
+// Exact register copies and spills can carry it to that store.
 pkg rv_store_range(st *RvState,r uint,lo,hi int):
  rv_set_reg(st,r,2,0,0)
  if r==0: return
@@ -110,11 +111,28 @@ pkg rv_store_base(st *RvState,r uint) (byte,int,int):
  if (st.store_ranges&(1<<r))!=0: return (3,st.addr_lo[r],st.addr_hi[r])
  rv_reg_info(st,r)
 
-// Either operand can be evaluated first. Keep the mask across ADDI forming
-// the base address only when its destination differs from the mask register.
+// Only the most recent store can be reloaded with these exact facts.
+pkg rv_forget_recent_store(st *RvState):
+ st.incoming_slot=0;st.store_spill_slot=0
+
+pkg rv_note_exact_spill(st *RvState,r uint,addr int):
+ if rv_incoming(st,r): st.incoming_slot=addr
+ elif (addr&7)==0&&(st.store_ranges&(1<<r))!=0:
+  st.store_spill_slot=addr
+  st.store_spill_lo=st.addr_lo[r];st.store_spill_hi=st.addr_hi[r]
+
+pkg rv_reload_exact_spill(st *RvState,r uint,addr int) bool:
+ if addr==0: return false
+ if addr==st.incoming_slot: rv_set_reg(st,r,0,0,0,true)
+ elif addr==st.store_spill_slot: rv_store_range(st,r,st.store_spill_lo,st.store_spill_hi)
+ else: return false
+ true
+
+// Either operand can be evaluated first. When forming the base, keep the mask
+// across an ADDI or LD whose destination differs from the mask register.
 pkg rv_next_andi(prev,w uint) uint:
  if (w&0x8000_707f)==0x7013: w
- elif (w&0x707f)==0x13&&((w^prev)&0xf80)!=0: prev
+ elif (w&0x707f) in 0x13,0x3003&&((w^prev)&0xf80)!=0: prev
  else: 0
 
 // OR with a nonnegative mask can only increase the address, by at most the mask.
@@ -158,7 +176,7 @@ pkg rv_move_sp(st *RvState,base,delta int,wide bool) str:
   return "misaligned RV64 stack pointer"
  if next > st.sp&&st.sv!=0&&next > rv_save_floor(st):
   return "unrestored RV64 callee-saved register at stack release"
- st.sp=next;st.incoming_slot=0
+ st.sp=next;rv_forget_recent_store(st)
  ""
 
 pkg rv_join_kind(sp,floor int,k1 byte,l1,h1 int,k2 byte,l2,h2 int) (byte,int,int):
@@ -236,7 +254,7 @@ pkg rv_mem_opaque_store(st *RvState,addr,width int):
 
 /// Tracks atomic read-modify-write destinations conservatively. LR is read-only.
 pkg rv_amo_step(st *RvState,w uint):
- st.incoming_slot=0
+ rv_forget_recent_store(st)
  f3=(w>>12) & 7;width=(if f3==2: 4 else: 8) as int
  rs1=(w>>15) & 31;amo=(w>>27) & 31
  k,lo,hi=rv_reg_info(st,rs1)
@@ -330,7 +348,7 @@ pkg rv_t6_step(st *RvState,w uint):
 
 pkg rv_call(st *RvState):
  st.incoming&=0x0ffc_0300 // s0..s11
- st.incoming_slot=0
+ rv_forget_recent_store(st)
  keep=~0xf003_fce2
  st.addr_valid&=keep;st.addr_bound&=keep
  st.addr_maybe&=keep;st.store_ranges&=keep
@@ -418,6 +436,10 @@ pkg rv_join_state(prev,st *RvState) (int,str):
  if prev.fp_scalar!=st.fp_scalar: alias_changed=true
  if st.incoming_slot!=prev.incoming_slot: st.incoming_slot=0
  if prev.incoming_slot!=st.incoming_slot: alias_changed=true
+ if st.store_spill_slot!=prev.store_spill_slot: st.store_spill_slot=0
+ if st.store_spill_slot!=0&&(st.store_spill_lo!=prev.store_spill_lo||st.store_spill_hi!=prev.store_spill_hi):
+  st.store_spill_slot=0
+ if prev.store_spill_slot!=st.store_spill_slot: alias_changed=true
  args=prev.incoming&st.incoming
  ranges=prev.store_ranges&st.store_ranges
  for r in 1..32:

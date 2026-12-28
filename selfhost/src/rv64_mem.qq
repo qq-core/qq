@@ -96,13 +96,16 @@ _emit_idx_base(g *RGen, eid uint) (uint, int) uses alloc mem:
  sm = g.sm; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]
  bt = sm.einfo[ex.a].ty; bty = sm.tys[bt]; is_vb = sm.vec_buf_elem(bt) != NO; esz = sm.ty_size(ei.ty)
  chk = !g.unchecked && (is_vb || bk_util.is_seq_kind(bty.kind)) && !is_elid(g, eid) && !(bty.kind == K_ARRAY && bk_util.idx_const_ok(sm, ex.b, bty.b))
- // Fast path 1: K_PTR with pinned/simple base & constant or pinned/simple index
+ // Use signed 12-bit load and store displacements for constant raw pointer indices.
  if bty.kind == K_PTR && !is_vb:
   br = pinned_read(g, ex.a)
   ic = const_u64(sm, ex.b)
-  if br != 0 && ic.ok:
+  if ic.ok:
    boff = (ic.v as int) * (esz as int)
-   if fits12(boff): return (br, boff)
+   if fits12(boff):
+    if br!=0: return (br,boff)
+    rv64_expr.emit_val(g,ex.a,0)
+    return (A0,boff)
   if br != 0 && !has_blk_expr(sm, ex.b):
    ie = sm.ctx.exprs[ex.b]
    if ie.kind == EK_BINARY && (ie.a == BO_ADD || ie.a == BO_SUB) && sm.einfo[ex.b].ty == T_U64 && sm.einfo[ie.b].ty == T_U64:
