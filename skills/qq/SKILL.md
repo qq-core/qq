@@ -11,10 +11,10 @@ Check `qq --version` and use the project SDK. Start at the task file or `qq.toml
 
 - Line comments use `//`. `import std/fs` at file scope. `use f=fs.open(path)?` closes on scope exit. Functions start with their name. With `struct Pt: x int`, write `Pt.get() int: x` at column zero. Effects follow results. Use `rc int=0` for signed exits.
 - Unsigned `byte half word uint`, signed `int`. `u as byte` truncates. `seen bool[64]` is a zeroed array. `[]T` is a writable slice, `const []T` read-only. `str` and `const []byte` coerce both ways. `bytes` is writable. Byte literals include `'a'`, `'\\'` and `'\n'`.
-- After `:` write one statement or indent one space. Brace blocks as `if ok { ... }`. Use `if true:` for a short scope and `v=if ok: a else: b` for a value. `x=opt else return 0` unwraps. Fields omit `pub`. A record literal is `Pt{1,2}` or `p Pt=.{1,2}`. `break` and `continue` need loops. Indent after `move ||:`. Brace multiline closure arguments.
+- After `:` write one statement or indent one space. Inside braces, nest blocks like `if ok { ... }`. Write `pat { ... }` in `match` and `tag: { ... }` in `catch { ... }`. `if true:` limits scope. `v=if ok: a else: b` yields a value. `x=opt else return 0` unwraps. Fields omit `pub`. Use record literals `Pt{1,2}` or `p Pt=.{1,2}`. Index with `for i in 0..n:`. Indent after `move ||:`. Brace multiline closure arguments.
 - Chain branches with `elif`. Use `pub import parse: decode` to re-export a public name. At statement start, `use name = value` declares an ownership binding.
 - File-scope constants use `const X:uint=1`. Local types follow the name. `rbuf byte[16384]` is a zeroed array. List each array element.
-- Use `opt ?? v` on `none`. Exit with `opt ?? return v`, `opt ?? fail tag`, `opt ?? break` or `opt ?? continue`. Put setup before a direct exit in `opt ?? { ... }`. Inside braces, including closures and handlers, nest `if ok { ... }` and `while ok { ... }`.
+- `opt ?? v` uses `v` on `none`. Exit with `return v`, `fail tag`, `break` or `continue` after `??`. Run setup before the exit in `opt ?? { ... }`.
 - `enum E: a b(uint)`. Match payloads. Same-type fieldless enums support `==`/`!=`. `a|b` needs identical bindings. `_: {}` is an empty statement arm. `opt==none` avoids moving. Unwrap `?T` with `if x=opt:` or `opt?`.
 - Use `type E=a|b`, `R!E` and `fail tag`. Propagate with `return f()?` or final `f()?` even when sets match. `!_: ...` catches any tag. E112 means unhandled. Raise `bad(uint)` with `fail bad(3)`. Bind it with `!bad(n): n`. `fail` moves owner payloads. Handlers own bound payloads. Fallible callbacks need a nonempty set (`Fn() uint!E`). DAP test drivers lack payload support. Catch expected tags with `continue` in loops.
 - Compare `str` with `==`. Use multiline raw `r"..."` and string or byte range patterns in `match`. `f"{x:08x}"` makes a `Buf` and needs `uses alloc`. See `return_from` in `qq ownership NAME --json FILE`.
@@ -27,7 +27,7 @@ Check `qq --version` and use the project SDK. Start at the task file or `qq.toml
 - Public callers declare effects such as `uses io alloc`. Raw pointer arithmetic and loads need `mem` or `trust`. `trust` masks only `mem`.
 - Values crossing threads must be `Send`. Values in `par.shared` also need `Sync` (E134). Share a `Chan<T>` with `par.shared(sync.chan<T>(cap))`. Clone the handle per worker and use `.as_ref()` for channel operations. Use `par.shared_lock(v)` for `with_mut` or a named `.lock()` guard. Finish using `.as_mut()` before calling `.close()` on the guard.
 - `group.go(run_job, .{title=title body=body})?` moves a job to a worker. In the worker, `job.title.take()` transfers a `Buf`. `use group=par.scope()` joins on scope exit.
-- For URL percent escapes, use `std/url` and `url.decode(s)?`. A literal `+` stays `+`. `json.obj_iter` yields raw key text. Keep an `fs.DirList` alive while using its names.
+- `url.decode(s)?` from `std/url` decodes percent escapes and keeps `+`. `str.is_utf8(s)` checks UTF-8. `json.obj_iter` yields raw keys. `fs.DirList` names borrow the list.
 
 ## Find standard library APIs
 
