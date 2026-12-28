@@ -53,3 +53,17 @@ test "JSON never treats the opening quote and a leading colon as an empty member
   assert(raw.next()==none&&!raw.ok())
   assert(typed.next_span_with_u64()==none&&!typed.ok())
   assert(json.obj_get_pair(doc,"","b")==none)
+
+test "JSON fallback keeps compact key offsets and validates the following separator":
+ for key in ["","abcdefg","abcdefgh","abcdefghijklmno","abcdefghijklmnop"]:
+  src=f"{{\"{key}\": [1,true] ,\"\\u0062\":2,\"c\": 42 }}"
+  it=json.obj_iter(src)
+  ks,ke,vs,ve,num=it.next_span_with_u64() else trap()
+  assert(ks==2&&ke==ks+key.len&&vs==ke+3&&src[vs..ve]=="[1,true]"&&num==none)
+  b=it.next() else trap()
+  assert(b.0=="\\u0062"&&b.1=="2")
+  c=it.next_span_with_u64() else trap()
+  assert(c.4==42&&it.next()==none&&it.ok())
+ for bad in ["{\"abcdefgh\":\"12345678\",}","{\"abcdefgh\":[0]}x","{\"abcdefgh\":01}"]:
+  it=json.obj_iter(bad)
+  assert(it.next_span_with_u64()==none&&it.next()==none&&!it.ok())

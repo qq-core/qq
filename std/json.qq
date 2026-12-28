@@ -297,12 +297,11 @@ ObjIter._next_span<R>() R:
  if _done: return if R.kind=="bool": false else: none
  s=_src;p=_pos;n=s.len
  if p>=n||s[p]!='"' {_fail();return if R.kind=="bool": false else: none}
- start=p+1
+ start=p+1;e=0
  if n>=8&&n-start>=3:
   w=if start<=n-8: scan.u64_at(s,start) else: jx.pair_window(s,start)
   m=(jx.str_marks(w)|w)&_SWAR_HIGH
   shift=ctz(m|0x8000_0000_0000_0000)&56
-  e=0
   if ((w>>shift)&0xffff)==0x3a22:
    e=start+(shift>>3)
   elif shift==56&&(w>>56)==0x22&&start+8<n&&s[start+8]==':':
@@ -333,14 +332,14 @@ ObjIter._next_span<R>() R:
      if s[end]=='}'&&end==n-1:
       _ks=start;_ke=e;_vs=v;_ve=end;_special=false;_pos=n;_done=true
       return if R.kind=="bool": true else: number
- if R.kind=="bool": _next_span_slow()
- else: if _next_span_slow(): jx.strict_uint(s[_vs.._ve]) else: none
-ObjIter._next_span_slow() bool:
+ if R.kind=="bool": _next_span_slow(e)
+ else: if _next_span_slow(e)&&s[_vs]-'0'<=9: jx.strict_uint(s[_vs.._ve]) else: none
+ObjIter._next_span_slow(plain_end uint) bool:
  p=_pos;n=_src.len;kstart=0;kend=0;special=false;vstart=0;ve=0
  trust:
   ptr=_src.ptr as const *byte
   p++;kstart=p
-  p=_scan_str(ptr,n,p,false)
+  p=if plain_end!=0: plain_end else: _scan_str(ptr,n,p,false)
   if p>=n: return _fail()
   c=ptr[p]
   if c=='"' {kend=p;p++}
