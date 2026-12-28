@@ -128,5 +128,7 @@ if __name__ == "__main__":
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--objdump", default=_objdump_cmd())
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("verification checks require Python assertions")
     with tempfile.TemporaryDirectory(prefix="qq-aggregate-") as tmp:
         check(args.qq.resolve(), args.objdump, Path(tmp))
