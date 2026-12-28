@@ -1,0 +1,97 @@
+/// Keep generated C helpers in the translation units that can call them.
+// Text matches in literals or larger identifiers add conservative dependencies.
+struct Names: source str,limit,pos uint
+
+Names.next() ?uint:
+ while pos < source.len:
+  at=str.find(source[pos..],"qqf_") else return none
+  pos+=at+4
+  start=pos
+  id=0
+  while pos < source.len&&'0' <=source[pos] <='9':
+   if id <=limit: id=id*10+((source[pos]-'0') as uint)
+   pos++
+  if pos!=start&&id<limit: return id
+ none
+
+// Header definitions must not change the C preprocessor state.
+pkg movable(body str) bool:
+ for token in ["#","%:","??","_Pragma","__pragma"]:
+  if str.contains(body,token): return false
+ true
+
+// Preserve the placement of source-sensitive C builtins and token pasting.
+pkg supported(source str) bool:
+ for token in ["##","%:%:","??=","??/"]:
+  if str.contains(source,token): return false
+ pos=0
+ while pos < source.len:
+  at=str.find(source[pos..],"\\") else break
+  pos+=at+1
+  next=pos
+  while next < source.len&&(source[next] in ' ','\t','\x0b','\x0c'): next++
+  if next < source.len&&(source[next] in '\r','\n'): return false
+ pos=0
+ while pos < source.len:
+  at=str.find(source[pos..],"__") else return true
+  pos+=at+2
+  for name in ["LINE","FILE","BASE_FILE","COUNTER","TIMESTAMP","INCLUDE_LEVEL",
+   "builtin_LINE","builtin_FILE","builtin_COLUMN","builtin_source_location"]:
+   if str.starts_with(source[pos..],name): return false
+ true
+
+struct Range: start,end uint
+
+pkg struct Plan:
+ uses_by_id Vec<uint>
+ bodies Vec<Range>
+ refs Vec<uint>
+ ids Vec<uint>
+
+pkg init(size uint) Plan uses alloc:
+ Plan{uses_by_id=vec.zeros<uint>(size) bodies=vec.filled(size,Range{})}
+
+pkg Plan.close() uses alloc:
+ uses_by_id.close()
+ bodies.close()
+ refs.close()
+ ids.close()
+
+pkg Plan.root(source str,units uint,inline const []byte,skip uint=ast.NO):
+ if uses_by_id.len==0: return
+ names=Names{=source limit=inline.len}
+ while id=names.next():
+  if id!=skip&&inline[id]!=0: uses_by_id[id]|=units
+
+pkg Plan.body(id uint,source str,inline const []byte) uses alloc:
+ start=refs.len
+ names=Names{=source limit=inline.len}
+ while ref=names.next():
+  if ref!=id&&inline[ref]!=0: refs.push(ref)
+ bodies[id]=Range{=start end=refs.len}
+ ids.push(id)
+
+Plan._propagate(work *Vec<uint>) uses alloc mem:
+ while id=work.pop():
+  span=bodies[id]
+  units=uses_by_id[id]
+  for i in span.start..span.end:
+   ref=refs[i]
+   prior=uses_by_id[ref]
+   if (units&~prior)==0: continue
+   uses_by_id[ref]=prior|units
+   work.push(ref)
+
+pkg Plan.finish() uses alloc mem:
+ use work=vec.with_cap<uint>(ids.len)
+ for id in ids:
+  if uses_by_id[id]!=0: work.push(id)
+ _propagate(&work)
+ // Compile every emitted definition, including those with no remaining call sites.
+ for id in ids:
+  if uses_by_id[id]==0:
+   uses_by_id[id]=1
+   work.push(id)
+ _propagate(&work)
+
+pkg Plan.used(id,unit uint) bool: (uses_by_id[id]&(1<<unit))!=0

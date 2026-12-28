@@ -74,18 +74,23 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>) int us
  hdr.push("extern int qq_argc; extern char **qq_argv;\n")
  u0_pre.push("int qq_argc; char **qq_argv;\n")
 
- // Promote tiny functions without `qqit_` refs to `static inline` in `qq_common.h`
- // so cross-TU hot helpers (`vec.clear`, `v_top`, `swar_eq`, etc.) inline freely.
+ // Keep small helpers eligible for inlining across translation units.
+ // Place each definition only where it is needed when the source permits it.
  use is_inl=vec.zeros<byte>(defs.len)
  use inl_id=vec.zeros<byte>(max_id+1)
  inl_n=0
+ local_inline=true
  if oflag!="-O0":
   for fi..defs.len:
    body=_body(c_src,defs[..],fi,defs_end)
    small=_fn_external(body).len+7 <=_INLINE_MAX
    if small&&!str.starts_with(body,c_link.SINGLE_FN)&&!str.contains(body,"qqit_"):
     is_inl[fi]=1;inl_id[defs[fi].fid]=1;inl_n++
+    local_inline=local_inline&&mod_cache_c_inline.movable(body)
 
+ local_inline=local_inline&&inl_n>0&&mod_cache_c_inline.supported(c_src)
+ use plan=if local_inline: mod_cache_c_inline.init(inl_id.len) else: mod_cache_c_inline.Plan{}
+ if local_inline: plan.root(hdr.as_str(),~(0 as uint),inl_id[..])
  pos=argc_pos+argc_pat.len
  while pos < defs_start:
   le=_line_end(c_src,pos)
@@ -116,9 +121,10 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>) int us
     else {hdr.push("extern ");hdr.push(_fn_external(line))}
    else:
     hdr.push(line)
+   if local_inline: plan.root(line,~(0 as uint),inl_id[..],skip=pfid)
   pos=le
 
- if inl_n > 0:
+ if !local_inline&&inl_n > 0:
   for fi..defs.len:
    if is_inl[fi]!=0:
     hdr.push("static inline ");hdr.push(_fn_external(_body(c_src,defs[..],fi,defs_end)))
@@ -151,6 +157,16 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>) int us
    if loads[ui] < bl {bl=loads[ui];best=ui}
   ch_tu[ci]=best;loads[best]+=ch_w[ci]
 
+ if local_inline:
+  plan.root(u0_pre.as_str(),1,inl_id[..])
+  plan.root(c_src[defs_end..],1,inl_id[..])
+  for ci..n_ch:
+   for fi in ch_s[ci]..ch_e[ci]:
+    body=_body(c_src,defs[..],fi,defs_end)
+    if is_inl[fi]!=0: plan.body(defs[fi].fid,body,inl_id[..])
+    else: plan.root(body,1<<ch_tu[ci],inl_id[..])
+  plan.finish()
+
  hdr_path=join2(sp,stage_dir,"/qq_common.h")
  if !_write_unit(hdr_path,hdr.as_str()): return -1
 
@@ -163,6 +179,11 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>) int us
   ubuf.clear()
   ubuf.push(if ui==0: "#define QQ_SHARED\n" else: "#define QQ_SHARED extern\n#define QQ_SECONDARY\n")
   ubuf.push("#include \"qq_common.h\"\n")
+  if local_inline:
+   for fi..defs.len:
+    if is_inl[fi]!=0&&plan.used(defs[fi].fid,ui):
+     ubuf.push("static inline ")
+     ubuf.push(_fn_external(_body(c_src,defs[..],fi,defs_end)))
   if ui==0: ubuf.push(u0_pre.as_str())
   for ci..n_ch:
    if ch_tu[ci]!=ui: continue

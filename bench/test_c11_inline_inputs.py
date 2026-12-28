@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Check that a C11 helper edit only changes its calling translation unit."""
+
+import argparse
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def expect(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def fixture(source):
+    step = source / "step.qq"
+    step.write_text("base(x uint) uint: x+1\npub bump(x uint) uint: base(x)+3\n")
+    modules = [f"group_{i:02}" for i in range(40)]
+    for i, name in enumerate(modules):
+        code = []
+        for j in range(20):
+            code.extend((f"leaf_{j}(x uint) uint:", f" v=x+{i * 20 + j}"))
+            code.extend(f" v=(v^{k})&65535" for k in range(23))
+            code.append(" v")
+        code.extend(("pub run(x uint) uint:", " v=x"))
+        code.extend(f" v=leaf_{j}(v)" for j in range(20))
+        code.append(" v")
+        (source / f"{name}.qq").write_text("\n".join(code) + "\n")
+    entry = source / "main.qq"
+    code = ["import step", *(f"import {m}" for m in modules),
+            "main() uint uses io:", " v=args_len()"]
+    code.extend(f" v={m}.run(v)" for m in modules)
+    code.append(" step.bump(v)&255")
+    entry.write_text("\n".join(code) + "\n")
+    return entry, step
+
+
+def wrapper(path, clang):
+    driver = shlex.quote(str(clang))
+    path.write_text(f'''#!/bin/sh
+set -eu
+src=
+obj=
+out=
+for arg do
+    if [ "$out" = yes ]; then obj=$arg; out=; fi
+    case "$arg" in
+        */u[0-9]*.c) src=$arg ;;
+        -o) out=yes ;;
+    esac
+done
+if [ -z "$src" ]; then exec {driver} "$@"; fi
+{driver} "$@"
+cp -- "$src" "$QQ_CAPTURE/${{src##*/}}"
+cp -- "$obj" "$QQ_CAPTURE/${{obj##*/}}"
+if [ "${{src##*/}}" = u0.c ]; then
+    cp -- "${{src%/*}}/qq_common.h" "$QQ_CAPTURE/qq_common.h"
+fi
+''')
+    path.chmod(0o755)
+
+
+def run_build(qq, std, root, entry, variant, expected):
+    dest = root / variant
+    dest.mkdir()
+    binary = dest / "exe"
+    settings = {"PATH": str(root) + os.pathsep + os.defpath, "HOME": str(root),
+                "TMPDIR": str(root / "tmp"), "QQ_NO_CACHE": "1", "QQ_STD": str(std),
+                "QQ_CLANG_JOBS": "2", "QQ_CAPTURE": str(dest), "LC_ALL": "C"}
+    result = subprocess.run([qq, "build", "--release", "-t", "native", "-O1",
+                             "-o", binary, entry], cwd=entry.parent, env=settings,
+                            capture_output=True, timeout=90)
+    if result.returncode:
+        raise AssertionError(result.stderr.decode(errors="replace"))
+    actual = subprocess.run([binary], timeout=5).returncode
+    expect(actual == expected, f"{variant} program returned {actual}, expected {expected}")
+    return dest
+
+
+def check(qq, clang, std, root):
+    source = root / "project"
+    source.mkdir()
+    (root / "tmp").mkdir()
+    entry, step = fixture(source)
+    wrapper(root / "clang", clang)
+    before = run_build(qq, std, root, entry, "before", 181)
+    saved = step.stat()
+    step.write_text(step.read_text().replace("x+1", "x+2"))
+    os.utime(step, ns=(saved.st_atime_ns, saved.st_mtime_ns))
+    updated = step.stat()
+    expect((updated.st_size, updated.st_mtime_ns) == (saved.st_size, saved.st_mtime_ns),
+           "fixture edit changed the file size or modification time")
+    after = run_build(qq, std, root, entry, "after", 182)
+    shared = (before / "qq_common.h").read_bytes()
+    expect(shared == (after / "qq_common.h").read_bytes(), "helper edit changed the shared C11 header")
+    expect(b"static inline" in shared, "optimized splitter emitted no inline declarations")
+
+    sources = sorted(before.glob("u*.c"), key=lambda p: int(p.stem[1:]))
+    expect(len(sources) > 1, "fixture did not split the generated C")
+    changed = [p.stem for p in sources if p.read_bytes() != (after / p.name).read_bytes()]
+    expect(len(changed) == 1, f"expected only one changed translation unit, got {changed}")
+    objects = []
+    for src in sources:
+        fresh = after / (src.stem + ".o")
+        earlier = before / fresh.name
+        if src.stem in changed:
+            expect(fresh.read_bytes() != earlier.read_bytes(), "changed unit produced the same object")
+            objects.append(fresh)
+        else:
+            expect(fresh.read_bytes() == earlier.read_bytes(), f"unchanged input produced a different {fresh.name}")
+            objects.append(earlier)
+    linked = root / "relinked"
+    subprocess.run([clang, *objects, "-o", linked, "-lm"], check=True, timeout=30)
+    expect(linked.read_bytes() == (after / "exe").read_bytes(), "reused objects changed the edited executable")
+    expect(subprocess.run([linked], timeout=5).returncode == 182, "relinked program returned a different value")
+    print(f"PASS helper edit changed {changed[0]}.c and relinking {len(sources) - 1} objects was byte-identical")
+
+
+def main():
+    root = Path(__file__).resolve().parents[1]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=root / "bin" / "qq")
+    parser.add_argument("--std", type=Path, default=root / "std")
+    args = parser.parse_args()
+    clang = shutil.which("clang")
+    if not sys.platform.startswith("linux") or clang is None:
+        print("SKIP requires Linux and Clang")
+        return
+    with tempfile.TemporaryDirectory(prefix="qq-c11-inline-") as folder:
+        check(args.qq.resolve(), Path(clang).absolute(), args.std.resolve(), Path(folder))
+
+
+if __name__ == "__main__":
+    main()
