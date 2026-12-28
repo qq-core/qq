@@ -2,19 +2,17 @@
 """Verify the Wasm image and exercise Linux filename bytes through its Node launcher."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
-from direct_host import unique_fields
-from verify_receipts import build_probe, check_receipt_schema, replay_counts
+from verify_receipts import build_probe
+from verify_wasm_node import build_launcher, node_command, verify_image
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGET = "wasm32"
 PAYLOAD = b"file payload"
 SOURCE = r"""import std/fs
 import std/str
@@ -49,12 +47,6 @@ main() int uses io alloc:
  if mode=="raw_dir": return probe("raw-dir-\xff","name-\xfe","moved-\x80")
  16
 """
-LAUNCHER_SOURCE = """import wasm_node
-
-main() uses io alloc mem:
- js=wasm_node.node_runner(os.argv(1),false)
- io.print(js.as_str())
-"""
 CASES = (
     ("ascii", b"ascii", b"name"),
     ("utf8", b"utf8-\xc3\xa9", b"\xef\xbb\xbfname"),
@@ -63,39 +55,8 @@ CASES = (
 )
 
 
-def build_launcher(qq, tmp, settings):
-    source, launcher = tmp / "launcher.qq", tmp / "launcher"
-    source.write_text(LAUNCHER_SOURCE, encoding="utf-8")
-    subprocess.run(
-        [qq, "build", "--release", "-t", "native", "-O2", "-o", launcher,
-         ROOT / "selfhost/src/wasm_node.qq", source],
-        cwd=ROOT, env=settings, check=True, timeout=60,
-    )
-    return launcher
-
-
-def verify_image(qq, probe, source, root, settings, release):
-    checked, plain = root / "checked.wasm", root / "plain.wasm"
-    flags = ["--release"] if release else []
-    cmd = [qq, "build", *flags, "-t", TARGET, "--strict-borrows", source]
-    data = subprocess.check_output(
-        [*cmd, "--verify-output", "--receipt", "-", "-o", checked],
-        cwd=ROOT, env=settings, timeout=30,
-    )
-    proof = json.loads(data, object_pairs_hook=unique_fields)
-    check_receipt_schema(proof, checked, TARGET, True)
-    if proof["release"] is not release:
-        raise ValueError("receipt has the wrong build profile")
-    replay_counts(probe, TARGET, checked, proof)
-    subprocess.run([*cmd, "-o", plain], cwd=ROOT, env=settings, check=True, timeout=30)
-    if checked.read_bytes() != plain.read_bytes():
-        raise ValueError("--verify-output changed the artifact")
-    return checked
-
-
 def run_roundtrips(launcher, checked, root, settings, profile):
-    script = root / "roundtrip.cjs"
-    script.write_bytes(subprocess.check_output([launcher, checked], cwd=root, env=settings, timeout=10))
+    command = node_command(launcher, checked, root, settings)
     failures = []
     for case, directory, name in CASES:
         raw = os.path.join(os.fsencode(root), directory)
@@ -103,7 +64,7 @@ def run_roundtrips(launcher, checked, root, settings, profile):
         with open(os.path.join(raw, name), "wb") as stream:
             stream.write(PAYLOAD)
         proc = subprocess.run(
-            ["node", script, case], cwd=root, env=settings, capture_output=True, timeout=30,
+            [*command, case], cwd=root, env=settings, capture_output=True, timeout=30,
         )
         remaining = os.listdir(raw)
         if proc.returncode or proc.stdout or proc.stderr or remaining:
