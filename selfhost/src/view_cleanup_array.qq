@@ -1,0 +1,121 @@
+/// Close a private fixed array of local handle literals in reverse order.
+import ast.*
+import view_expr.*
+
+pkg struct Plan: decl,close uint
+
+_python_close(ctx const *Ctx,decl uint) uint:
+ with ctx
+ d=&decls[decl]
+ for i in decl+1..decls.len:
+  next=&decls[i]
+  if next.kind!=DK_FN: break
+  f=&fndecls[next.a]
+  if f.recv!=d.name: break
+  if f.name!="close": continue
+  for im in imports: if im.line>d.line&&im.line<=f.line: return NO
+  if f.par_n==0&&f.tp_n==0&&f.rtp_n==0&&!f.fallible&&sigs.is_void_te(ctx,f.ret): return next.a
+  break
+ NO
+
+pkg plan(use v *View,e Expr) ?Plan:
+ with tree
+ if e.b==0||view_scope.implicit(v): return none
+ first=ids[e.a];item=exprs[first]
+ if item.kind!=EK_STRUCT: return none
+ decl=view_js_cleanup.local_record(v,item.a)
+ if decl==NO: return none
+ close=if lang==PY: _python_close(tree,decl) else: view_js_cleanup.resolve(v,first,NO)
+ if close==NO||!view_cleanup.trivial_fields(v,decl): return none
+ d=&decls[decl]
+ init=_Reads{ctx=tree budget=128 acquiring=true}
+ for i..e.b:
+  id=ids[e.a+i];next=exprs[id]
+  if next.kind!=EK_STRUCT||next.a>=tys.len||next.c!=d.d||next.c==0: return none
+  t=tys[next.a]
+  if t.kind!=TE_NAMED||t.s!=d.name||!init.expr(id): return none
+ Plan{decl close}
+
+struct _Reads: ctx const *Ctx,name str,start,count,budget uint,places,acquiring bool
+
+// Every appearance of the array must be a scalar field read through one index.
+_Reads.expr(id uint) bool:
+ if id==NO: return true
+ if budget==0: return false
+ budget--
+ e=ctx.exprs[id]
+ if e.kind in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR,EK_STR,EK_NONE,EK_DOTIDENT: return true
+ if e.kind==EK_IDENT: return e.s!=name
+ if e.kind==EK_ADDROF: return place(e.a)
+ // An early exit during the literal would precede cleanup registration.
+ if e.kind==EK_TRY: return !acquiring&&expr(e.a)
+ if e.kind==EK_IF: return !acquiring&&branch(e.a)
+ // A field used as a receiver could be passed by reference.
+ if e.kind==EK_CALL:
+  if !place(e.a): return false
+  for i..ctx.explicit_args(&e): if !expr(ctx.cargs[e.d+i].val): return false
+  return true
+ if e.kind==EK_FIELD&&!places:
+  item=ctx.exprs[e.a]
+  if item.kind==EK_INDEX&&!item.flag:
+   a=ctx.exprs[item.a]
+   if a.kind==EK_IDENT&&a.s==name:
+    for i..count: if ctx.fields[start+i].name==e.s: return expr(item.b)
+    return false
+ if e.kind in EK_FIELD,EK_INDEX,EK_SLICE,EK_DEREF,EK_GENERIC_REF: return view_lit.operands(self,e)
+ if e.kind in EK_UNARY,EK_BINARY,EK_CHAINED,EK_IN,EK_CAST,EK_COALESCE,EK_STRUCT,EK_ARRAY,EK_FSTR:
+  return view_lit.operands(self,e)
+ false
+
+_Reads.place(id uint) bool:
+ saved=places;places=true
+ ok=expr(id);places=saved
+ ok
+
+_Reads.branch(id uint) bool:
+ b=ctx.ifs[id]
+ if b.bind==name||!expr(b.cond)||!block(b.th_s,b.th_n)||!block(b.eb_s,b.eb_n): return false
+ for i..b.el_n:
+  e=ctx.elifs[b.el_s+i]
+  if e.bind==name||!expr(e.cond)||!block(e.b_s,e.b_n): return false
+ true
+
+_Reads.block(s,n uint) bool:
+ for i..n:
+  if budget==0: return false
+  budget--
+  st=ctx.stmts[ctx.ids[s+i]];k=st.kind
+  ok=false
+  if k in SK_EXPR,SK_RETURN,SK_FAIL: ok=expr(st.a)
+  elif k==SK_IF: ok=branch(st.a)
+  elif k==SK_GUARD: ok=expr(st.a)&&expr(st.c)
+  elif k==SK_ASSIGN: ok=place(st.a)&&expr(st.c)
+  elif k==SK_INCDEC: ok=place(st.a)
+  elif k==SK_USE: ok=st.s!=name&&place(st.a)
+  elif k==SK_DECL: ok=st.s!=name&&st.a!=NO&&expr(st.b)
+  elif k==SK_DEFER: ok=block(st.a,st.b)
+  elif k in SK_BREAK,SK_CONT: ok=true
+  if !ok: return false
+ true
+
+pkg private_reads(ctx const *Ctx,p Plan,name str,start,count uint) bool:
+ d=&ctx.decls[p.decl]
+ // Keep repeated checks bounded when a source file has many acquisitions.
+ reads=_Reads{ctx name start=d.c count=d.d budget=128}
+ reads.block(start,count)
+
+pkg render(use v *View,p Plan,st Stmt,stack,id uint) uses alloc:
+ if lang==PY:
+  v.put(st.s);v.put(" = ");v.expr(st.a)
+  v.pending_comment();v.line(seen)
+  v.put("@");out.push(source_names[stack]);v.put(".callback");v.line(seen)
+  v.put("def ");out.push(view_names.generated(v,"qq_close",id));v.put("(items=")
+  v.py_name(st.s);v.put(")");v.begin();v.line(seen)
+  // A list's reverse iterator avoids a copy and a possibly shadowed builtin.
+  v.put("for item in items.__reversed__()");v.begin();v.line(seen)
+  v.put("item.close()");v.end_block();v.end_block();return
+ v.put("const ");v.put(st.s);v.put(" = ");out.push(source_names[stack]);v.put(".adopt(");v.expr(st.a)
+ v.put(", items => {");depth++;v.line(seen)
+ v.put("for (let i = items.length; i > 0;) ")
+ view_js_cleanup.name(v,tree.fndecls[p.close].recv);v.put(".call(items[--i])")
+ depth--;v.line(seen);v.put("})")

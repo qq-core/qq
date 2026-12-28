@@ -50,12 +50,12 @@ pkg assign(use v *View,st Stmt,e Expr,written bool) bool uses alloc:
 
 // Keep the constructor and any intervening comments on their source rows.
 // Only Python needs parentheses to continue after an assignment operator.
-pkg render(use v *View,e Expr,outer uint,annotation uint=NO) uses alloc:
+pkg render(use v *View,e Expr,outer uint,annotation uint=NO,local_record uint=NO) uses alloc:
  continued=e.line>seen&&_can_break(v)&&(str.ends_with(out.as_str()," = ")||str.ends_with(out.as_str()," := "))
  if continued:
   if lang==PY: v.put("(") else: out.truncate(out.len-1)
   depth++;v.before(e.line);v.line(seen)
- _body(v,e,outer,annotation)
+ _body(v,e,outer,annotation,local_record)
  if continued:
   depth--
   if lang==PY: v.put(")")
@@ -178,7 +178,7 @@ _defaults(use v *View,e Expr,decl uint,wide,positional,slots bool,missing const 
   out.push(if lang==PY&&in_string&&zero=="\"\"": "''" else: zero)
   if wide: v.put(",")
 
-_body(use v *View,e Expr,outer,annotation uint) uses alloc:
+_body(use v *View,e Expr,outer,annotation,local_record uint) uses alloc:
  with tree
  typed=annotation!=NO
  close=if typed: annotation else: _close(v,e)
@@ -195,8 +195,9 @@ _body(use v *View,e Expr,outer,annotation uint) uses alloc:
  missing=vec.new<uint>()
  if partial!=NO&&!_scalar_defaults(tree,e,partial,lang,positional,&missing): partial=NO
  // Positional values keep their evaluation order, followed by known scalar defaults.
- // The reader emits only a type alias for a concrete local closer's record.
- local=if lang==JS&&positional: view_js_cleanup.literal(v,e.a) else: NO
+ // A proven local record has a type alias and can use a JavaScript object.
+ local=NO
+ if lang==JS&&positional: local=if local_record==NO: view_js_cleanup.literal(v,e.a) else: local_record
  slots=local!=NO&&(e.c==decls[local].d||partial==local)
  js_ctor=lang==JS&&positional&&!slots
  if js_ctor: v.put("new ")

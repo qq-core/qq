@@ -69,6 +69,44 @@ resources(size fn(uint) Handle,n uint,s str) uint uses alloc:
   }
 }
 
+function checkPlainLocalRecords(read, preview, style) {
+  const source = `// A plain record keeps the previous callback 🪴
+struct Snapshot: left,right uint
+struct Handle: n uint
+Handle.close() uses io: print_u(n)
+struct Wrapper: owned Handle
+plain() uint uses io:
+ defer print_u(4)
+ use model=Snapshot{
+  5, // First field
+  7
+ }
+ use other=Snapshot{left: 1,right: 2}
+ return model.right+other.left
+owning() uint uses io:
+ use item=Wrapper{owned: Handle{9}}
+ item.owned.n
+`
+  const row = (text, offset) => text.slice(0, offset).split('\n').length
+  for (const eol of ['\n', '\r\n']) {
+    const input = source.replaceAll('\n', eol)
+    const { sites, ...view } = read(input, style)
+    const { text, lines } = view
+    assert.ok(!view.paused && !view.mixed, text)
+    assert.deepEqual(preview(input, style), view)
+    const body = text.slice(text.indexOf('plain('), text.indexOf('owning('))
+    assert.doesNotMatch(body, /closing\(|\.enter_context\(|\.use\(|\.adopt\(|new Snapshot\(/)
+    assert.match(body, style === 1 ? /model = Snapshot\(/ : /const model = \/\*\* @type \{Snapshot\}/)
+    assert.match(body, style === 1 ? /other = Snapshot\(left=1, right=2\)/ : /const other = \{ left: 1, right: 2 \}/)
+    assert.match(body, style === 1 ? /\.callback/ : /\.defer\(/)
+    assert.match(text.slice(text.indexOf('owning(')), style === 1 ? /closing\(Wrapper/ : /using item =/)
+    for (const site of sites) assert.equal(lines[row(text, site.at) - 1], row(input, site.start), site.value)
+    for (const name of ['model', 'other']) {
+      assert.equal(sites.filter(site => site.start === input.indexOf(`use ${name}=`) + 4).length, 1, text)
+    }
+  }
+}
+
 function checkInterleavedJavaScript(read, preview) {
   const fixture = `// Labels follow the caller 🏮
 struct Handle: n uint
@@ -115,6 +153,8 @@ probe(flag bool) uint uses io:
 
 module.exports = function checkCleanupScope(read, preview, style) {
   checkLocalScalarCalls(read, preview, style)
+  if (style !== 3) checkPlainLocalRecords(read, preview, style)
+  if (style !== 3) require('./cleanup-array.test')(read, preview, style)
   if (style === 2) {
     checkInterleavedJavaScript(read, preview)
     require('./cleanup-js.test')(read, preview)

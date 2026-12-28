@@ -179,14 +179,34 @@ _plain(use v *View,id uint) bool:
   return false
  false
 
-_value(use v *View,st Stmt,written bool,held uint=NO) uses alloc:
+// Only a concrete local record with scalar fields proves there is no destructor.
+_plain_record(use v *View,e Expr) uint:
+ with tree
+ if lang==GO||e.kind!=EK_STRUCT||e.c==0: return NO
+ i=view_js_cleanup.local_record(v,e.a)
+ if i==NO: return NO
+ d=&decls[i]
+ if e.c!=d.d: return NO
+ for f in fndecls: if f.recv==d.name&&f.name=="close": return NO
+ if !trivial_fields(v,i): return NO
+ i
+
+pkg trivial_fields(use v *View,i uint) bool:
+ with tree
+ start=decls[i].c;count=decls[i].d
+ for j..count: if !_plain_type(v,fields[start+j].ty,false,check_params=false): return false
+ true
+
+_value(use v *View,st Stmt,written bool,held uint=NO,record uint=NO) uses alloc:
  if held!=NO&&lang!=JS: return
  if lang==GO&&tree.exprs[st.a].kind==EK_TRY: return view_try.resource(v,st)
  if lang==JS: v.put(if written: "let " else: "const ")
  _use_name(v,st,held)
  if lang!=GO:
   v.put(" = ")
-  if held==NO: v.expr(st.a) else: v.put(source_names[held])
+  if held!=NO: v.put(source_names[held])
+  elif lang==JS&&record!=NO: view_record.render(v,tree.exprs[st.a],0,local_record=record)
+  else: v.expr(st.a)
   return
  v.put(" := ")
  e=tree.exprs[st.a]
@@ -206,8 +226,15 @@ pkg resource(use v *View,cleanup *State,id,start,count,mode uint,written bool) u
  // A Go short declaration can otherwise overwrite a parameter of the same name.
  if lang==GO&&v.known(st.s) {v.put("{");depth++;v.line(seen)}
  if _plain(v,st.a): return _value(v,st,written)
- // A field on an imported or generic record might be a handle or a count.
  e=exprs[st.a]
+ if lang!=GO&&e.kind==EK_ARRAY:
+  array=view_cleanup_array.plan(v,e) else {raw=true;return}
+  if !view_cleanup_array.private_reads(tree,array,st.s,start,count) {raw=true;return}
+  _stack(v,&cleanup.stack,id)
+  return view_cleanup_array.render(v,array,st,cleanup.stack,id)
+ record=_plain_record(v,e)
+ if record!=NO: return _value(v,st,written,record=record)
+ // A field on an imported or generic record might be a handle or a count.
  if e.kind==EK_FIELD&&e.s=="len"&&view_length.resolve(v,e)>=tys.len {raw=true;return}
  di=_call_declaration(v,e)
  plain=_plain_call(v,di,cleanup)

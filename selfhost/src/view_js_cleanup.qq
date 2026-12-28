@@ -19,6 +19,13 @@ _record(ctx const *Ctx,name str) uint:
   for item in imp_items: if item.name==name: return NO
  found
 
+pkg local_record(use v *View,ty uint) uint:
+ with tree
+ if ty>=tys.len: return NO
+ t=tys[ty]
+ if t.kind!=TE_NAMED||view_names.type_parameter(v,t.s): return NO
+ _record(tree,t.s)
+
 _method(use v *View,owner str) uint:
  with tree
  found=NO
