@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise check markers and native driver reuse without timing or filesystem atime assumptions."""
+"""Exercise check markers and verify that native tests use fresh link inputs."""
 import argparse
 import json
 import os
@@ -192,89 +192,71 @@ class Suite:
         assert check() == cold
 
     def native(self, selfhost):
-        # Count actual links, native process launches and qq test bodies separately.
         clang = shutil.which("clang")
         assert clang, "clang is required for native driver coverage"
-        self.put("start.c", """#include <stdio.h>
-__attribute__((constructor)) static void start(void) {
-    FILE *out = fopen("starts", "a");
-    if (out) { fputc('x', out); fclose(out); }
-}
+        companion = self.put("start.c", """#include <stdint.h>
+uint64_t companion(void) { return 17; }
 """)
-        subprocess.run([clang, "-c", "start.c", "-o", "start.o"], cwd=self.root, check=True, timeout=30)
-        wrapper = self.put("toolchain/bin/clang", f"""#!/bin/sh
-printf x >> links
+        obj = self.root / "start.o"
+
+        def compile_companion():
+            subprocess.run([clang, "-c", companion.name, "-o", obj.name],
+                           cwd=self.root, check=True, timeout=30)
+
+        compile_companion()
+        wrapper = self.put("tools/clang", f"""#!/bin/sh
 exec {shlex.quote(clang)} "$@" -x none start.o
-# wrapper 1
 """)
         wrapper.chmod(0o700)
-        tools = self.root / "tools"
-        tools.mkdir()
-        (tools / "clang").symlink_to(wrapper)
-        self.settings["PATH"] = os.pathsep.join([str(tools), self.settings["PATH"]])
-        self.put("live.qq", 'test "live --no-cache": assert(events.sample()?)\n')
+        self.settings["PATH"] = os.pathsep.join([str(wrapper.parent), self.settings["PATH"]])
+        self.put("live.qq", """extern "companion" companion() uint uses io
+
+test "live --no-cache":
+ assert(events.sample()?)
+ assert(companion() == 17)
+""")
         helper = self.put("events.qq", """sample() bool!open|write uses io:
  fs.append_all("runs","x")?
  !fs.is_file("trigger") && 17==17
 """)
         args = ("test", "-t", "native", "--json", "live.qq")
-        counters = [self.put(name, "") for name in ("links", "starts", "runs")]
+        runs = self.put("runs", "")
 
-        def invoke(*flags, link=False, fail=False, **settings):
-            before = [f.stat().st_size for f in counters]
+        def invoke(*flags, fail=False, **settings):
+            before = runs.stat().st_size
             out, err = self.run(*args, *flags, code=int(fail), **settings)
             report = json.loads(out)
             assert (report["passed"], report["failed"]) == (int(not fail), int(fail)), (out, err)
-            change = [f.stat().st_size - start for f, start in zip(counters, before)]
-            assert change == [int(link), 1, 1], (self.exe, flags, change)
+            assert runs.stat().st_size == before + 1
             return out, err
 
-        cold = invoke(link=True)
+        cold = invoke()
         assert invoke() == cold
-        slot, = self.cache.rglob("*.bin")
-        if selfhost:
-            assert len(slot.stem) == 3, slot
-        assert slot.stat().st_mode & 0o777 == 0o600
-        # Clang discovers default configs beside its resolved binary, even through a symlink.
-        triple = subprocess.check_output([clang, "-dumpmachine"], text=True, timeout=30).strip()
-        self.put("toolchain/bin/editor.cfg", "")
-        for name in ("clang.cfg", f"{triple}.cfg", f"{triple}-clang.cfg"):
-            config = self.put(f"toolchain/bin/{name}", "")
-            assert invoke(link=True) == cold
-            config.unlink()
-        config = self.put(".config/clang/clang.cfg", "")
-        assert invoke(link=True) == cold
-        config.unlink()
+        # The wrapper, C11 translation unit and object metadata stay unchanged.
+        stamp, original = obj.stat(), obj.read_bytes()
+        edit(companion, "17", "18")
+        compile_companion()
+        os.utime(obj, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        assert obj.stat().st_size == stamp.st_size and obj.read_bytes() != original
+        fresh = invoke("--no-cache", fail=True)
+        assert invoke(fail=True) == fresh
+        assert invoke(fail=True, QQ_NO_CACHE="1") == fresh
+        assert not list(self.cache.rglob("*.bin"))
+        edit(companion, "18", "17")
+        compile_companion()
         assert invoke() == cold
+
         trigger = self.put("trigger", "")
-        failure = invoke(fail=True)
-        assert invoke(fail=True) == failure
+        assert invoke(fail=True) == invoke("--no-cache", fail=True)
         trigger.unlink()
-        assert invoke() == cold
-        assert invoke("--no-cache", link=True) == cold
-        assert invoke(QQ_NO_CACHE="1", link=True) == cold
-        # Even empty native overrides can change behavior. Do not reuse a prior success.
-        assert invoke(LD_RUN_PATH="", link=True) == cold
-        assert invoke(COMPILER_PATH=str(wrapper.parent), link=True) == cold
-        # A cached test driver must not hide a request for Clang's invocation trace.
+        assert invoke("-k", "--no-cache") == cold
         trace = self.root / "clang-options.log"
         for _ in range(2):
-            invoke(link=True, CC_PRINT_OPTIONS="1", CC_PRINT_OPTIONS_FILE=str(trace))
+            assert invoke(CC_PRINT_OPTIONS="1", CC_PRINT_OPTIONS_FILE=str(trace)) == cold
             assert trace.stat().st_size > 0, trace
             trace.unlink()
-        assert invoke() == cold
-        assert invoke("-k", "--no-cache") == cold
-        damaged = bytearray(slot.read_bytes())
-        damaged[-1] ^= 1
-        slot.write_bytes(damaged)
-        assert invoke(link=True) == cold
         edit(helper, "17==17", "17==18")
-        invoke(link=True, fail=True)
-        invoke(fail=True)
-        edit(wrapper, "wrapper 1", "wrapper 2")
-        invoke(link=True, fail=True)
-        invoke(fail=True)
-        invoke(link=True, fail=True, CPATH=str(self.root))
+        assert invoke(fail=True) == invoke("--no-cache", fail=True)
         if selfhost:
             self.link_inputs(clang)
 
@@ -303,7 +285,7 @@ def main():
             suite.checks()
             suite.package(args.qq.resolve())
             suite.native(exe == args.qq)
-            print(f"PASS {exe.name} check markers, native driver reuse and fresh test execution")
+            print(f"PASS {exe.name} check markers and fresh native test inputs")
 
 
 if __name__ == "__main__":

@@ -435,14 +435,8 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
  fs.remove_all(stage_dir) !_: _ = 0
  ok
 
-// Frame options can change a cached driver even when its C source stays identical.
+// Cache eligible objects and link using the current toolchain inputs.
 pkg native(sp *Pool,src,out,opt str,mac,win bool,dirs,libs const []str,groups const []SourceGroup,stage_root str,
  trace,symbols,release,reuse bool) int uses io alloc mem sync state:
- use key=if reuse&&!trace&&dirs.len==0&&libs.len==0&&groups.len==0:
-  check_cache.driver(sp,src,opt,mac,win,release,symbols)
- else: check_cache.Entry{}
- if key.restore(out): return 0
- if !compile_c(sp,src,out,opt,"native",mac,win,dirs,libs,groups,stage_root,
-  trace,symbols,release,reuse_objects=reuse): return 1
- key.save(out)
- 0
+ if compile_c(sp,src,out,opt,"native",mac,win,dirs,libs,groups,stage_root,
+  trace,symbols,release,reuse_objects=reuse): 0 else: 1

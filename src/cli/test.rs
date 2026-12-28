@@ -1,4 +1,3 @@
-use super::cache;
 use super::project::{nested_manifest, nested_package};
 use crate::backend::{self, c11};
 use crate::cli::loader::{CompileOpts, compile_mir, err_tag_name};
@@ -203,7 +202,6 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
     let (mut jsonl, mut freestanding) = (false, false);
     let mut target = None;
     let mut filter = "";
-    let mut no_cache = false;
     let mut link_args = Vec::new();
     let mut ai = 0;
     while ai < args.len() {
@@ -224,7 +222,7 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
             "--json" => json = true,
             "--jsonl" => jsonl = true,
             "--freestanding" => freestanding = true,
-            "--no-cache" => no_cache = true,
+            "--no-cache" => {} // Accepted for CLI parity when no test cache is available.
             "--fail-only" => fail_only = true,
             "-k" | "--filter" => {
                 let Some(value) = args.get(ai + 1) else {
@@ -265,7 +263,6 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
     let (mut total, mut failed, mut skipped) = (0usize, 0usize, 0usize);
 
     let mut roots = HashSet::new();
-    let reuse = !cache::disabled(no_cache);
     for file in &files {
         if files.len() > 1 && fs::symlink_metadata(file).is_ok_and(|m| m.is_file())
             && let Ok(path) = file.canonicalize() && !roots.insert(path) { continue; }
@@ -310,16 +307,10 @@ pub(super) fn cmd_test(args: &[String], stdout: &mut super::Output) -> i32 {
                 }
             };
             let c_src = c11::emit_test_driver_c(&mir, &entries);
-            let key = if reuse && args.is_empty() { cache::driver(&c_src, "2") } else { None };
-            c_bin = key.as_ref().and_then(cache::Entry::restore);
-            if c_bin.is_none() {
-                match c11::compile_temp(&c_src, "2", &std::env::temp_dir(), &args) {
-                    Ok(bin) => {
-                        if let Some(k) = key { k.save(&bin.path); }
-                        c_bin = Some(bin);
-                    }
-                    Err(e) => eprintln!("qq test: {} c11 build failed: {e}", file.display()),
-                }
+            // Clang and the linker can consume inputs outside the qq source graph.
+            match c11::compile_temp(&c_src, "2", &std::env::temp_dir(), &args) {
+                Ok(bin) => c_bin = Some(bin),
+                Err(e) => eprintln!("qq test: {} c11 build failed: {e}", file.display()),
             }
         }
         let bin_path = c_bin.as_ref().map(|b| &b.path);

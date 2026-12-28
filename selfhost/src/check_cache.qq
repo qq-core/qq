@@ -1,8 +1,6 @@
-/// Reuse clean checks and compiled native drivers. Each test still runs every time.
+/// Reuse clean checks and checked module records.
 import pool.*
 import std/bytes
-
-_MAX_DRIVER=16<<20
 
 struct Entry: dir int,name,key,image str,borrowed bool
 
@@ -50,12 +48,12 @@ _field(h *crypto.Sha256,s str): mod_cache_io.field(h,s)
 _digest(h *crypto.Sha256) Buf uses alloc: mod_cache_io.hex_buf(h)
 
 // A slot holds one complete key. Collisions only evict an older entry.
-_entry(sp *Pool,h *crypto.Sha256,driver bool) Entry uses io alloc mem:
+_entry(sp *Pool,h *crypto.Sha256) Entry uses io alloc mem:
  dir=_dir(sp)
  if dir<0: return Entry{}
  dig=_digest(h)
  key=sp.take(&dig)
- name=join2(sp,key[..3],if driver: ".bin" else: ".ok")
+ name=join2(sp,key[..3],".ok")
  Entry{dir name key}
 
 pkg directory(sp *Pool) Entry uses io alloc mem:
@@ -169,12 +167,12 @@ check_key(sp *Pool,ctx const *ast.Ctx,roots const *Vec<str>,cached_image *str,
  for root in *roots: _field(&h,root)
  mod_cache.graph(&h,ctx)
  for f in ctx.files: _field(&h,f.src)
- e=_entry(sp,&h,false)
+ e=_entry(sp,&h)
  e.image=image
  e
 
 // Clang can load clang.cfg, <triple>.cfg and <triple>-clang.cfg. These may
-// include other files, so do not reuse drivers when a default config is present.
+// include other files, so use the ordinary toolchain path when a default config is present.
 _clang_config(dir str) bool uses io alloc:
  if fs.path_kind(dir)==fs.PK_MISSING: return false
  use entries=fs.list_dir(dir) !_: return true
@@ -231,44 +229,3 @@ pkg default_driver() bool uses io:
 
 pkg system_tool(sp *Pool,name str) Tool uses io alloc mem:
  _tool(sp,os.env_or("PATH",""),name,false,true)
-
-driver(sp *Pool,source,opt str,mac,win,release,symbols bool) Entry uses io alloc mem:
- if !default_driver(): return Entry{}
- h=crypto.sha256_init()
- _field(&h,"qq-native-driver-v2")
- if !_compiler(sp,&h): return Entry{}
- path=os.env_or("PATH","")
- _field(&h,path)
- for tool in ["clang","ld"]:
-  if !_image(&h,_tool(sp,path,tool,win).real,false): return Entry{}
- _field(&h,opt)
- _num(&h,mac as uint)
- _num(&h,win as uint)
- _num(&h,release as uint)
- _num(&h,symbols as uint)
- _field(&h,source)
- _entry(sp,&h,true)
-
-Entry._tag(data str) Buf uses alloc:
- h=crypto.sha256_init()
- h.update_str(key)
- h.update_str(data)
- _digest(&h)
-
-// Run a fresh private copy of the verified bytes. The cache file stays non-executable.
-Entry.restore(out str) bool uses io alloc mem:
- use raw=self.read_limit(_MAX_DRIVER+64) !_: return false
- if raw.len<=64: return false
- data=raw.as_str()[64..]
- use tag=self._tag(data)
- if tag.as_str()!=raw.as_str()[..64]: return false
- fs.write_atomic_ex(out,data,0o600,true) !_: return false
- true
-
-Entry.save(out str) uses io alloc:
- if name.len==0: return
- use raw=fs.read_limit(out,_MAX_DRIVER) !_: return
- if raw.len==0: return
- use tagged=self._tag(raw.as_str())
- tagged.push(raw.as_str())
- self.publish(tagged.as_str())

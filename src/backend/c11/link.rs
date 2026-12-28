@@ -14,7 +14,7 @@ impl Drop for TempBin {
 }
 
 // Reserve the directory before linking. A recycled PID can match an older run.
-pub(crate) fn reserve_temp(parent: &Path) -> Result<TempBin, String> {
+fn reserve_temp(parent: &Path) -> Result<TempBin, String> {
     use std::sync::atomic::AtomicU64;
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let dirs = &mut std::fs::DirBuilder::new();
