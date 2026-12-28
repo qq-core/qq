@@ -26,6 +26,15 @@ ROUND_TRANSITIONS = "round-transitions"
 _TRANSITION_CYCLES = {3: 6, 4: 12}
 
 
+class MeasurementPaused(Exception):
+    pass
+
+
+def checkpoint(pause_file):
+    if pause_file is not None and pause_file.exists():
+        raise MeasurementPaused(f"gzip benchmark paused by {pause_file}")
+
+
 def schedule_kind(count):
     return ROUND_TRANSITIONS if count in _TRANSITION_CYCLES else WILLIAMS
 
@@ -120,22 +129,24 @@ def verify(path: pathlib.Path, expected_sha: str, expected_size: int, *, concate
     return archive.hexdigest()
 
 
-def compare(jobs, runs, child_env, expected_sha, expected_size, decode, *, atomic_stdout=False):
+def compare(jobs, runs, child_env, expected_sha, expected_size, decode, *, atomic_stdout=False, pause_file=None):
     # The driver also opens output files for stdout adapters.
     prior = os.umask(OUTPUT_UMASK) if os.name == "posix" else None
     try:
-        return _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_stdout, prior is not None)
+        return _compare(jobs, runs, child_env, expected_sha, expected_size, decode,
+                        atomic_stdout, prior is not None, pause_file)
     finally:
         if prior is not None:
             os.umask(prior)
 
 
-def _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_stdout, posix_modes):
+def _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_stdout, posix_modes, pause_file):
     warmup, rounds, sizes = [], [], {}
     for number, names in enumerate(schedule(tuple(jobs), runs, schedule_kind(len(jobs)))):
         row = []
         # A separate observed warmup leaves the process timer free of RSS sampling.
         for name in names:
+            checkpoint(pause_file)
             output = jobs[name][1]
             size, elapsed, peak = run_job(name, jobs[name], child_env, observe=number == 0,
                                           atomic_stdout=atomic_stdout)
@@ -160,6 +171,7 @@ def _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_
                 print(f"round={number} {name} output_bytes={size} wall_ns={elapsed} verified=yes", flush=True)
         if number:
             rounds.append(row)
+    checkpoint(pause_file)
     results = dict(warmup=warmup, rounds=rounds)
     if posix_modes:
         results["output_umask"] = f"{OUTPUT_UMASK:04o}"

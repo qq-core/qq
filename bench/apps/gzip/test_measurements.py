@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from apps.gzip import measurements
 from apps.gzip.measurements import compare, run_job, summarize, write_report
 from apps.gzip.run import measurement_storage, python_codec, python_jobs
 
@@ -105,6 +106,40 @@ class Measurements(unittest.TestCase):
                 self.assertEqual(os.umask(0o022), 0o022)
             finally:
                 os.umask(mask)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX file modes")
+    def test_quiet_window_keeps_only_samples_verified_before_yielding(self):
+        plain = b"a verified sample\n"
+        archive = gzip.compress(plain, mtime=0)
+        for after in (0, 3, 4):
+            with self.subTest(after=after), TemporaryDirectory() as folder, redirect_stdout(StringIO()):
+                root = Path(folder)
+                pause = root / "hold"
+                jobs = {name: ([name], root / name, False) for name in ("qq", "gzip")}
+                attempts = []
+                if after == 0:
+                    pause.touch()
+
+                def execute(name, job, child_env, *, observe, atomic_stdout):
+                    attempts.append(name)
+                    job[1].write_bytes(archive)
+                    if len(attempts) == after:
+                        pause.touch()
+                    return len(archive), None if observe else 100, 1024 if observe else None
+
+                mask = os.umask(0o022)
+                try:
+                    with (patch.object(measurements, "run_job", side_effect=execute),
+                          patch.object(measurements, "verify", wraps=measurements.verify) as verify):
+                        with self.assertRaises(measurements.MeasurementPaused):
+                            compare(jobs, 1, {}, sha256(plain).hexdigest(), len(plain), False, pause_file=pause)
+                    self.assertEqual(verify.call_count, after)
+                    self.assertEqual(len(attempts), after)
+                    outputs = {name: job[1].read_bytes() for name, job in jobs.items() if job[1].exists()}
+                    self.assertEqual(outputs, dict.fromkeys(attempts, archive))
+                    self.assertEqual(os.umask(0o022), 0o022)
+                finally:
+                    os.umask(mask)
 
     def test_bad_archive_fails_before_returning_a_sample(self):
         plain = b"complete\n"

@@ -24,8 +24,9 @@ CHUNK = MIB
 sys.path.insert(0, str(ROOT / "bench"))
 from apps.flagship import check_qq, digest, mount_identity, parse_build_json, source_revision
 from apps.gzip.commands import LEVELS, REFERENCE_ENCODERS, gnu_args, inline_stage, native_args, python_codec
-from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, ROUND_TRANSITIONS, balance_block, compare,
-                                    comparison_ready, schedule_kind, summarize, verify, write_report)
+from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, ROUND_TRANSITIONS, MeasurementPaused,
+                                    balance_block, checkpoint, compare, comparison_ready, schedule_kind, summarize,
+                                    verify, write_report)
 from apps.release import check_release_receipt
 from apps.runtime import capture_runtime
 
@@ -259,6 +260,7 @@ def main() -> int:
                          "Accepts INPUT OUTPUT LEVEL, publishes atomically and reports JSON with --identity")
     ap.add_argument("--cramjam", action="store_true", help="also measure the Python cramjam gzip binding")
     ap.add_argument("--json", type=pathlib.Path, help="write a new JSON report with every verified sample")
+    ap.add_argument("--pause-file", type=pathlib.Path, help="yield before preparation and between verified samples")
     ap.add_argument("--keep", action="store_true", help="keep generated corpus and outputs")
     args = ap.parse_args()
     if args.json is not None and os.path.lexists(args.json):
@@ -301,18 +303,20 @@ def main() -> int:
         ap.error(f"--comparison requires at least {MIN_COMPARISON_ROUNDS} rounds in complete blocks of "
                  f"{block} for {count} programs. "
                  f"Use --runs {default_runs} or omit --runs.")
-    qq = pathlib.Path(args.qq_bin).resolve()
-    if not qq.is_file():
-        ap.error(f"qq compiler not found at {qq}")
-    gzip_path = shutil.which("gzip")
-    if not gzip_path:
-        ap.error("gzip not found")
-    # Keep PATH lookup valid when samples run in the staging directory.
-    gzip = pathlib.Path(gzip_path).absolute()
-    temp = pathlib.Path(tempfile.mkdtemp(prefix="qq-gzip-")).resolve()
-    corpus = args.input.resolve() if args.input else temp / "mixed.bin"
-    binary = temp / "qq-gzip"
+    temp = None
     try:
+        checkpoint(args.pause_file)
+        qq = pathlib.Path(args.qq_bin).resolve()
+        if not qq.is_file():
+            ap.error(f"qq compiler not found at {qq}")
+        gzip_path = shutil.which("gzip")
+        if not gzip_path:
+            ap.error("gzip not found")
+        # Keep PATH lookup valid when samples run in the staging directory.
+        gzip = pathlib.Path(gzip_path).absolute()
+        temp = pathlib.Path(tempfile.mkdtemp(prefix="qq-gzip-")).resolve()
+        corpus = args.input.resolve() if args.input else temp / "mixed.bin"
+        binary = temp / "qq-gzip"
         child_env = {"PATH": os.environ.get("PATH", os.defpath), "QQ_STD": str(ROOT / "std"), "TMPDIR": str(temp)}
         if os.environ.get("CARGO_TARGET_DIR"):
             child_env["CARGO_TARGET_DIR"] = os.environ["CARGO_TARGET_DIR"]
@@ -330,10 +334,13 @@ def main() -> int:
             harness["runtime"] = ROOT / "bench/apps/runtime.py"
         pinned = {name: digest(path) for name, path in harness.items()}
         revision = source_revision() if args.json else None
+        checkpoint(args.pause_file)
         qq_build = build_qq(qq, binary, child_env)
+        checkpoint(args.pause_file)
         level = args.level
         if not args.input:
             make_corpus(corpus, args.size_mib, args.profile)
+        checkpoint(args.pause_file)
         expected_sha, expected_size = digest(corpus), corpus.stat().st_size
         profile = "file" if args.input else args.profile
         level_label = "unknown" if args.decode_archive else level
@@ -349,6 +356,7 @@ def main() -> int:
         source_sha, source_size = expected_sha, expected_size
         gnu = [gzip, *gnu_args(corpus, level)]
         if args.decode:
+            checkpoint(args.pause_file)
             if args.decode_archive:
                 source = args.decode_archive.resolve()
             else:
@@ -414,11 +422,13 @@ def main() -> int:
             print(f"component={name} sha256={sha}")
         if hashes["qq"] != qq_build["receipt"]["artifact_sha256"]:
             raise RuntimeError("qq executable changed after build")
+        checkpoint(args.pause_file)
         storage = measurement_storage(corpus, source, temp) if args.json else None
         runtime_paths = inputs.copy()
         runtime = capture_runtime(runtime_paths, cwd=temp, env=child_env) if inspect_runtime else None
         started = datetime.now(timezone.utc).isoformat()
-        results = compare(jobs, runs, child_env, expected_sha, expected_size, args.decode, atomic_stdout=True)
+        results = compare(jobs, runs, child_env, expected_sha, expected_size, args.decode,
+                          atomic_stdout=True, pause_file=args.pause_file)
         finished = datetime.now(timezone.utc).isoformat()
         inputs.update(harness)
         hashes.update(pinned)
@@ -426,6 +436,7 @@ def main() -> int:
                 or any(hashes[name] != digest(path) for name, path in inputs.items())
                 or digest(source) != source_sha or (args.decode and digest(corpus) != expected_sha)):
             raise RuntimeError("benchmark input, executable, harness or codec module changed during the run")
+        checkpoint(args.pause_file)
         summary = summarize(results, jobs, expected_size, args.decode) if ready else None
         if not ready:
             print(f"Smoke check passed. Use at least {MIN_COMPARISON_ROUNDS} rounds in complete blocks of {block} "
@@ -452,15 +463,22 @@ def main() -> int:
                 if runtime != capture_runtime(runtime_paths, cwd=temp, env=child_env):
                     raise RuntimeError("benchmark library dependencies changed during the run")
                 report["runtime"] = runtime
+            checkpoint(args.pause_file)
             write_report(args.json, report)
             print(f"report={args.json}")
         if args.keep:
             print(f"artifacts={temp}")
         else:
             shutil.rmtree(temp)
+    except MeasurementPaused as exc:
+        print(exc, file=sys.stderr)
+        if temp is not None:
+            print(f"artifacts={temp}", file=sys.stderr)
+        return 75
     except Exception as exc:
         print(f"gzip benchmark failed: {exc}", file=sys.stderr)
-        print(f"artifacts={temp}", file=sys.stderr)
+        if temp is not None:
+            print(f"artifacts={temp}", file=sys.stderr)
         return 1
     return 0
 

@@ -17,6 +17,50 @@ from apps.gzip import run
 
 
 class Comparison(unittest.TestCase):
+    def test_quiet_marker_stops_before_preparation(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            pause, report = root / "hold", root / "report.json"
+            pause.touch()
+            args = ["run.py", "--qq-bin", sys.executable, "--json", str(report), "--pause-file", str(pause)]
+            with (patch.object(sys, "argv", args), patch.object(run.tempfile, "mkdtemp") as prepare,
+                  redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as errors):
+                self.assertEqual(run.main(), 75)
+            prepare.assert_not_called()
+            self.assertFalse(report.exists())
+            self.assertEqual(output.getvalue(), "")
+            self.assertIn("paused", errors.getvalue())
+
+    def test_quiet_marker_before_publication_retains_artifacts_without_a_report(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            scratch = root / "samples"
+            scratch.mkdir()
+            pause, report = root / "hold", root / "report.json"
+            args = ["run.py", "--qq-bin", sys.executable, "--json", str(report), "--pause-file", str(pause)]
+
+            def build(qq, binary, child_env):
+                binary.write_bytes(b"test executable")
+                return dict(compiler_sha256=run.digest(qq), receipt=dict(artifact_sha256=run.digest(binary)))
+
+            def sample(*args, pause_file, **kwargs):
+                self.assertEqual(pause_file, pause)
+                pause.touch()
+                return {}
+
+            with (patch.object(sys, "argv", args), patch.object(run.tempfile, "mkdtemp", return_value=str(scratch)),
+                  patch.object(run.shutil, "which", return_value=sys.executable),
+                  patch.object(run, "build_qq", side_effect=build),
+                  patch.object(run, "make_corpus", side_effect=lambda path, *args: path.write_bytes(b"input")),
+                  patch.object(run, "capture_runtime", return_value={}),
+                  patch.object(run, "compare", side_effect=sample), patch.object(run, "summarize") as summarize,
+                  redirect_stdout(StringIO()), redirect_stderr(StringIO()) as errors):
+                self.assertEqual(run.main(), 75)
+            summarize.assert_not_called()
+            self.assertFalse(report.exists())
+            self.assertEqual((scratch / "mixed.bin").read_bytes(), b"input")
+            self.assertIn(f"artifacts={scratch}", errors.getvalue())
+
     def test_dispatch_rejects_a_partial_block_before_building(self):
         def dispatch(argv, *, env):
             with patch.object(sys, "argv", argv[2:]):
