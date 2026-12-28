@@ -116,7 +116,9 @@ Reader.read_until_into(delim byte, out *str.Buf, max_bytes uint = 1048576) bool!
 /// Returns `false` on clean EOF. Fails `toolong` if line bytes before `\n` exceed `max_bytes`.
 /// On `read`, `out` keeps its original contents. Bytes consumed before the error stay consumed.
 Reader.read_line_into(out *str.Buf, max_bytes uint = 1048576) bool!read|toolong uses io alloc:
- start = out.len
+ _read_line_into(out,out.len,max_bytes)?
+
+Reader._read_line_into(out *str.Buf,start,max_bytes uint) bool!read|toolong uses io alloc:
  while _pos < _end || _refill_for(out, start)?:
   // Include LF just beyond the payload when that byte is buffered.
   avail = buffered(); n = max_bytes; n min= avail
@@ -129,11 +131,28 @@ Reader.read_line_into(out *str.Buf, max_bytes uint = 1048576) bool!read|toolong 
    elif out.len > start && out[out.len - 1] == '\r': out.truncate(out.len - 1)
    _pos += off + 1
    return true
-  // A shortened chunk still contains one byte beyond the limit and must fail.
-  if n > max_bytes { out.truncate(start); fail toolong }
-  out.push(chunk); _pos = _end
-  max_bytes -= n
+  max_bytes=_append_rest(out,start,max_bytes)?
  out.len > start
+
+/// Borrows the next line without its LF or CRLF terminator. Returns `none` at clean EOF.
+/// Uses `scratch` for split or unterminated lines. The copying path may clear it on error.
+/// Do not mutate the reader or `scratch` while using the returned view.
+/// As with `read_line_into`, call `skip_until('\n')` to discard the rest after `toolong`.
+Reader.read_line_view(scratch *str.Buf,max_bytes uint=1048576) ?str!read|toolong uses io alloc:
+ if _pos==_end&&_refill()? ==0: return none
+ // Read at most one byte beyond the payload limit to find the terminator.
+ avail=buffered();n=if max_bytes < avail: max_bytes+1 else: avail
+ begin=_pos
+ chunk=_buffer()[begin..begin+n]
+ if off=str.index_of_byte(chunk,'\n'):
+  len=off - ((off > 0&&chunk[off - 1]=='\r') as uint)
+  _pos+=off+1
+  return _buffer()[begin..begin+len]
+ // The first chunk has no LF. Save it and continue after the next refill.
+ scratch.clear()
+ left=_append_rest(scratch,0,max_bytes)?
+ if !_read_line_into(scratch,0,left)?: return none
+ scratch.as_str()
 
 /// Reads the next line as an owned `str.Buf`, or returns `none` on EOF.
 /// On `read`, bytes consumed before the error stay consumed.

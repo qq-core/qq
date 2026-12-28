@@ -1,0 +1,31 @@
+import std/bufio
+import std/fs
+import std/str
+
+// Both sources of a line view need the same limit, terminator and EOF rules.
+test "buffered line views borrow, join split CRLF and recover from the limit":
+ r=bufio.reader_str("x\r\n\n")
+ scratch=str.buf_from("old")
+ first=r.read_line_view(&scratch,2)? else trap()
+ assert(first=="x"&&scratch.len==3)
+ empty=r.read_line_view(&scratch,0)? else trap()
+ assert(empty==""&&r.read_line_view(&scratch)? ==none)
+ oversized=bufio.reader_str("12345\nz\n")
+ limit=false
+ _=oversized.read_line_view(&scratch,4) !toolong {limit=true;none} !read {assert(false);none}
+ assert(limit&&scratch.len==0&&oversized.skip_until('\n')? ==6)
+ assert(oversized.read_line_view(&scratch)? =="z")
+ td=fs.temp_dir_new("qq_line_view_")?
+ defer: _=fs.remove_all(td.as_str())
+ file=f"{td.as_str()}/lines.txt"
+ fs.write_all(file.as_str(),"abc\r\n123456\nz\nlast\r")?
+ stream=bufio.reader_file(fs.open(file.as_str())?,4)
+ split=stream.read_line_view(&scratch,4)? else trap()
+ assert(split=="abc"&&scratch.len==3)
+ long=false
+ _=stream.read_line_view(&scratch,4) !toolong {long=true;none} !read {assert(false);none}
+ assert(long&&scratch.len==0&&stream.skip_until('\n')? > 0)
+ after=stream.read_line_view(&scratch)? else trap()
+ assert(after=="z")
+ tail=stream.read_line_view(&scratch,5)? else trap()
+ assert(tail=="last\r"&&stream.read_line_view(&scratch)? ==none)

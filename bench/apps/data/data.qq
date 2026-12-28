@@ -153,25 +153,25 @@ Report.json_line(p const *Policy,src str,scratch *str.Buf) bool uses alloc:
 
 Report.read(p const *Policy,path str,is_csv bool)!open|read|toolong|header uses io alloc:
  input=bufio.reader_file(fs.open(path)?,65536)
- line=str.buf_new()
+ joined=str.buf_new()
  if is_csv:
-  input.read_line_into(&line,8192)? &&line.as_str()=="service,region,status,latency_ms,bytes,note" else header
+  header=input.read_line_view(&joined,8192)? else header
+  header=="service,region,status,latency_ms,bytes,note" else header
  scratch=str.buf_new()
  while true:
-  line.clear()
   // Leave room for CR before LF. Discard the rest of an oversized record.
-  got=input.read_line_into(&line,8193) !toolong {
+  line=input.read_line_view(&joined,8193) !toolong {
    _=input.skip_until('\n')?
    rows++
    invalid++
    continue
   } !read: fail read
-  if !got: break
+  raw=line else break
   rows++
-  if line.len > 8192:
+  if raw.len > 8192:
    invalid++
    continue
-  ok=if is_csv: csv_line(p,line.as_str(),&scratch) else: json_line(p,line.as_str(),&scratch)
+  ok=if is_csv: csv_line(p,raw,&scratch) else: json_line(p,raw,&scratch)
   if !ok: invalid++
 
 flush(out *str.Buf)!write uses io:
