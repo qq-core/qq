@@ -1,0 +1,23 @@
+import std/bytes
+
+_patch(w *bytes.Writer,off,v uint):
+ w.patch_u32_be(off,v)
+
+test "Writer patches big-endian fields in place":
+ w=bytes.writer_with_cap(32)
+ _patch(&w,0,0xffff_ffff)
+ assert(w.len()==0)
+ w.u8('Z')
+ header=w.len()
+ w.u32_be(0)
+ w.str("cat")
+ trailer=w.len()
+ w.u32_be(0)
+ n=w.len()
+ _patch(&w,header,0xa5a5_a5a5_0000_0000|(trailer-header-4))
+ _patch(&w,n-4,0xdead_beef_0123_4567)
+ expected="Z\x00\x00\x00\x03cat\x01\x23\x45\x67"
+ assert(w.len()==n&&w.as_str()==expected)
+ for off in [n-3,n-1,n,n+1,0xffff_ffff_ffff_fffd,0xffff_ffff_ffff_ffff]:
+  _patch(&w,off,0xaabb_ccdd)
+  assert(w.len()==n&&w.as_str()==expected)
