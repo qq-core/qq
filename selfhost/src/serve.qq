@@ -238,8 +238,10 @@ Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc m
   if groups.len > 0:
    _check_groups(sp,&groups,&given,out)
    return true
+ need_full=(op=="safety"||(op=="ownership"&&live.sm.ctx.errs>0))&&live.active
+ refreshed=refresh(files,sp,op=="s",&fresh,need_full)
  ctx=live.sm.ctx
- if !refresh(files,sp,op=="s",&fresh,(op=="safety" || (op=="ownership" && live.sm.ctx.errs>0)) && live.active):
+ if !refreshed:
   if ctx.errs>0:
    use literal=if op in "safety","cost": map.str_new() else: source_path.literals(sp,ctx,&given,files)
    autofix.check_json(ctx,true,0,"","",out,literal=&literal)
