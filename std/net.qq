@@ -1,4 +1,4 @@
-/// TCP, UDP and event polling. See `qq std net_udp` for datagrams. Connected and accepted TCP streams enable TCP_NODELAY.
+/// TCP, UDP and polling. See `qq std net_udp` for datagrams. Connected and accepted TCP streams enable TCP_NODELAY.
 
 import std/_reactor as reactor
 import std/cell
@@ -8,7 +8,7 @@ import std/rand
 pub import std/net_udp: UdpAddr,Datagram,UdpSocket,udp_addr,udp_bind
 
 /// Poll event bitmasks for `TcpStream.poll_events` and `Poller.add`.
-POLL_IN=1; POLL_OUT=2; POLL_ERR=4; POLL_HUP=8
+POLL_IN=1;POLL_OUT=2;POLL_ERR=4;POLL_HUP=8
 /// Default total budget for exact reads and full writes. It also bounds idle time within each operation.
 const DEFAULT_IO_TIMEOUT_MS=30_000
 /// Largest caller-selected network phase budget (24 hours).
@@ -22,7 +22,7 @@ _has_nul(s str) bool:
  false
 
 /// Owned TCP stream handle.
-struct TcpStream: fd int; nonblock bool; open bool
+struct TcpStream: fd int;nonblock bool;open bool
 
 /// Opens a TCP stream with no explicit handshake timeout. TCP_NODELAY is enabled before it returns.
 connect(host str,port uint) TcpStream!net uses net: _connect(host,port,false,0)?
@@ -36,7 +36,7 @@ connect_timeout(host str,port uint,timeout_ms int,write_first bool=false) TcpStr
  _connect(host,port,write_first,timeout_ms)?
 
 // Move the live socket out of an HTTP connection without closing it.
-pkg TcpStream.take() TcpStream { out=TcpStream{=fd =nonblock =open};fd=-1;open=false;nonblock=false;out }
+pkg TcpStream.take() TcpStream {out=TcpStream{=fd =nonblock =open};fd=-1;open=false;nonblock=false;out}
 
 _connect(host str,port uint,write_first bool,timeout_ms int) TcpStream!net uses net:
  host.len>0&&!_has_nul(host)&&port>0&&port<=65535 else net
@@ -117,12 +117,14 @@ pkg poll_one(fd int,events uint,timeout_ms int) uint!net uses net:
  r>=0 else net
  if r==0: 0 else: rev[0]
 
-/// Polls this stream for `events` up to `timeout_ms` ms, returning the revents bitmask (0 on timeout). A negative timeout waits indefinitely. Large positive values clamp to the host poll range.
+/// Returns the stream event mask or zero on timeout.
+/// Negative timeouts wait indefinitely. Large positive values clamp to the host poll range.
 TcpStream.poll_events(events uint,timeout_ms int) uint!net uses net:
  open&&fd>=0 else net
  poll_one(fd,events,timeout_ms)?
 
-/// Reports readable data, hangup or socket error, returning false on timeout or poll failure. A negative timeout waits indefinitely. Large positive values clamp to the host poll range.
+/// Reports data, hangup or socket error. Returns false on timeout or poll failure.
+/// Negative timeouts wait indefinitely. Large positive values clamp to the host poll range.
 TcpStream.poll_read(timeout_ms int) bool uses net:
  rev=poll_events(POLL_IN,timeout_ms) !net: return false
  (rev&(POLL_IN|POLL_HUP|POLL_ERR))!=0
@@ -130,7 +132,7 @@ TcpStream.poll_read(timeout_ms int) bool uses net:
 /// Returns a monotonic absolute deadline for a bounded network phase.
 deadline_after(timeout_ms int) uint!net uses io:
  1<=timeout_ms<=MAX_IO_TIMEOUT_MS else net
- span=(timeout_ms as uint)*1_000_000; now=clock_ns()
+ span=(timeout_ms as uint)*1_000_000;now=clock_ns()
  if span>_UMAX-now: _UMAX else: now+span
 
 /// Returns the rounded-up milliseconds left before `deadline_ns`, or zero after expiry.
@@ -138,7 +140,7 @@ deadline_remaining(deadline_ns uint) int uses io: _deadline_remaining_at(deadlin
 
 _deadline_remaining_at(deadline_ns,now uint) int:
  if now>=deadline_ns: return 0
- diff=deadline_ns-now; ms=(diff-1)/1_000_000+1
+ diff=deadline_ns-now;ms=(diff-1)/1_000_000+1
  (if ms>0x7fff_ffff: 0x7fff_ffff else: ms) as int
 
 /// Reads once before an absolute deadline. Deadline or I/O failure closes the stream.
@@ -201,7 +203,7 @@ TcpStream.read_exact_deadline(buf bytes,deadline_ns uint)!net|eof uses io net:
 
 /// Fills `buf` within `timeout_ms` using one operation-wide deadline.
 TcpStream.read_exact_timeout(buf bytes,timeout_ms int)!net|eof uses io net:
- dl=deadline_after(timeout_ms)?; read_exact_deadline(buf,dl)?
+ dl=deadline_after(timeout_ms)?;read_exact_deadline(buf,dl)?
 
 /// Sends `n` bytes before one absolute deadline. Deadline or I/O failure closes the stream.
 TcpStream.write_all_deadline(buf const *byte,n uint,deadline_ns uint)!net uses io mem net:
@@ -209,7 +211,7 @@ TcpStream.write_all_deadline(buf const *byte,n uint,deadline_ns uint)!net uses i
 
 /// Sends `n` bytes within `timeout_ms` using one operation-wide deadline.
 TcpStream.write_all_timeout(buf const *byte,n uint,timeout_ms int)!net uses io mem net:
- dl=deadline_after(timeout_ms)?; write_all_deadline(buf,n,dl)?
+ dl=deadline_after(timeout_ms)?;write_all_deadline(buf,n,dl)?
 
 /// Sends `s` before one absolute deadline. Deadline or I/O failure closes the stream.
 TcpStream.write_str_deadline(s str,deadline_ns uint) uint!net uses io net:
@@ -229,15 +231,15 @@ TcpStream.write_str_deadline(s str,deadline_ns uint) uint!net uses io net:
 
 /// Sends `s` within `timeout_ms` using one operation-wide deadline.
 TcpStream.write_str_timeout(s str,timeout_ms int) uint!net uses io net:
- dl=deadline_after(timeout_ms)?; write_str_deadline(s,dl)?
+ dl=deadline_after(timeout_ms)?;write_str_deadline(s,dl)?
 
-TcpStream._reset() uses io { if open&&fd>=0 { _=close_fd(fd as uint); fd=-1 }; open=false; nonblock=false }
+TcpStream._reset() uses io {if open&&fd>=0 {_=close_fd(fd as uint);fd=-1};open=false;nonblock=false}
 
 /// Closes the stream once and marks its descriptor invalid.
 TcpStream.close() uses io: _reset()
 
 /// Owned TCP listening socket handle.
-struct TcpListener: fd int, open bool
+struct TcpListener: fd int,open bool
 
 /// Starts a TCP listener, letting the OS choose a port when `port` is zero.
 listen(host str,port uint) TcpListener!net uses net:
@@ -268,7 +270,8 @@ TcpListener.set_nonblock(nb bool)!net uses net:
  open&&fd>=0 else net
  fd_set_nonblock(fd,nb)>=0 else net
 
-/// Reports a pending connection, hangup or socket error, returning false on timeout or poll failure. A negative timeout waits indefinitely. Large positive values clamp to the host poll range.
+/// Reports a pending connection, hangup or socket error. Returns false on timeout or poll failure.
+/// Negative timeouts wait indefinitely. Large positive values clamp to the host poll range.
 TcpListener.poll_read(timeout_ms int) bool uses net:
  if !open||fd<0: return false
  rev=poll_one(fd,POLL_IN,timeout_ms) !net: return false
@@ -276,7 +279,7 @@ TcpListener.poll_read(timeout_ms int) bool uses net:
 
 /// Stops accepting connections and marks the descriptor invalid.
 TcpListener.close() uses io:
- if open&&fd>=0 { _=close_fd(fd as uint); fd=-1; open=false }
+ if open&&fd>=0 {_=close_fd(fd as uint);fd=-1;open=false}
 
 pkg wake_pair() (TcpStream,TcpStream)!net uses io net:
  r,w=reactor.pair()
@@ -384,8 +387,8 @@ Poller.close() uses alloc io sync:
  if w=_waker.replace(none):
   w._stop();w.close()
 
-_bad_listen(h str,p uint) bool uses io net { _l=listen(h,p) !net { return true }; false }
-_bad_conn(h str,p uint) bool uses io net { _c=connect(h,p) !net { return true }; false }
+_bad_listen(h str,p uint) bool uses io net {_l=listen(h,p) !net {return true};false}
+_bad_conn(h str,p uint) bool uses io net {_c=connect(h,p) !net {return true};false}
 
 test "Loopback wake setup skips a short child and bounds retries after losing the only child":
  ln=listen("127.0.0.1",0)?
@@ -408,71 +411,72 @@ test "Loopback wake setup skips a short child and bounds retries after losing th
  assert(false)
 
 test "net loopback, guards, Poller, timeout clamp, and short-read":
- ln=listen("127.0.0.1",0)?; p=ln.port()?
+ ln=listen("127.0.0.1",0)?;p=ln.port()?
  assert(p>0&&ln.local_port()?==p)
  assert(_bad_listen("127.0.0.1\x00x",0)&&_bad_listen("not.an.ip",0)&&_bad_listen("127.0.0.1",70000))
  assert(_bad_conn("127.0.0.1\x00x",p)&&_bad_conn("",p)&&_bad_conn("127.0.0.1",0)&&_bad_conn("127.0.0.1",70000))
  assert(!ln.poll_read(0))
- c=connect("127.0.0.1",p)?; assert(ln.poll_read(1000)); s=ln.accept()?; assert(!s.poll_read(0))
- pl=poller(); assert(pl.len()==0&&pl.wait(0)?==0&&pl.revents(0)==0)
- fd0 int[1]=[0]; ev0 uint[1]=[0]; rv0 uint[1]=[0]; assert(poll_fds(fd0.ptr,ev0.ptr,rv0.ptr,0,0)==0)
+ c=connect("127.0.0.1",p)?;assert(ln.poll_read(1000));s=ln.accept()?;assert(!s.poll_read(0))
+ pl=poller();assert(pl.len()==0&&pl.wait(0)?==0&&pl.revents(0)==0)
+ fd0 int[1]=[0];ev0 uint[1]=[0];rv0 uint[1]=[0];assert(poll_fds(fd0.ptr,ev0.ptr,rv0.ptr,0,0)==0)
  buf byte[5]=['[','_','_','!',']']
- assert(s.read_into(buf[..0])?==0); s.read_exact(buf[..0])?; assert(c.write_str("xy")?==2)
+ assert(s.read_into(buf[..0])?==0);s.read_exact(buf[..0])?;assert(c.write_str("xy")?==2)
  n=0
- while n<2 { r=s.read_into(buf[1+n..4])?; assert(r>0&&r<=2-n); n+=r }
+ while n<2 {r=s.read_into(buf[1+n..4])?;assert(r>0&&r<=2-n);n+=r}
  assert(buf[..] as str=="[xy!]")
  hi byte[2]=['h','e']
- assert(c.write_bytes(hi[..])?==2&&c.write_str("llo")?==3&&c.write_str("")?==0&&c.write_some("")?==0&&s.poll_read(0x1_0000_0000))
+ assert(c.write_bytes(hi[..])?==2&&c.write_str("llo")?==3&&c.write_str("")?==0&&c.write_some("")?==0&&
+  s.poll_read(0x1_0000_0000))
  assert((s.poll_events(POLL_IN,0)?&POLL_IN)!=0)
- pl.add(s.fd,POLL_IN); assert(pl.wait(0x1_0000_0000)?==1&&(pl.revents(0)&POLL_IN)!=0&&pl.revents(99)==0)
- pl.clear(); for _..32: pl.add(-1,POLL_IN)
+ pl.add(s.fd,POLL_IN);assert(pl.wait(0x1_0000_0000)?==1&&(pl.revents(0)&POLL_IN)!=0&&pl.revents(99)==0)
+ pl.clear();for _..32: pl.add(-1,POLL_IN)
  assert(pl.wait(0)?==0&&pl.revents(31)==0)
- pl.add(s.fd,POLL_IN); assert(pl.wait(0)?==1&&(pl.revents(32)&POLL_IN)!=0)
- s.read_exact(buf[..])?; assert(buf[..] as str=="hello"&&c.write_str("ab")?==2)
- dl=deadline_after(1000)?; assert(c.write_str_deadline("cd",dl)?==2)
- bounded byte[4]; s.read_exact_deadline(bounded[..],dl)?; assert(bounded[..] as str=="abcd"&&!c.nonblock&&!s.nonblock)
- bad_dl=false; _=deadline_after(0) !net { bad_dl=true; 0 }; assert(bad_dl)
- bad_hi=false; _=deadline_after(MAX_IO_TIMEOUT_MS+1) !net { bad_hi=true; 0 }; assert(bad_hi)
+ pl.add(s.fd,POLL_IN);assert(pl.wait(0)?==1&&(pl.revents(32)&POLL_IN)!=0)
+ s.read_exact(buf[..])?;assert(buf[..] as str=="hello"&&c.write_str("ab")?==2)
+ dl=deadline_after(1000)?;assert(c.write_str_deadline("cd",dl)?==2)
+ bounded byte[4];s.read_exact_deadline(bounded[..],dl)?;assert(bounded[..] as str=="abcd"&&!c.nonblock&&!s.nonblock)
+ bad_dl=false;_=deadline_after(0) !net {bad_dl=true;0};assert(bad_dl)
+ bad_hi=false;_=deadline_after(MAX_IO_TIMEOUT_MS+1) !net {bad_hi=true;0};assert(bad_hi)
  assert(fd_set_nonblock(-1,true)<0)
- c.set_nonblock(true)?; c.set_nonblock(false)?; ln.set_nonblock(true)?
- _=c.write_str("x")?; c.close(); ln.close()
- e=false; s.read_exact(buf[..]) !eof: e=true !net: assert(false)
+ c.set_nonblock(true)?;c.set_nonblock(false)?;ln.set_nonblock(true)?
+ _=c.write_str("x")?;c.close();ln.close()
+ e=false;s.read_exact(buf[..]) !eof: e=true !net: assert(false)
  assert(e&&buf[0]=='x'&&!s.nonblock&&s.read_into(buf[..])?==0)
  // Deadline expiry on a silent peer must fail `net` and close the stream.
- ln2=listen("127.0.0.1",0)?; p2=ln2.port()?; c2=connect("127.0.0.1",p2)?; s2=ln2.accept()?
- timed_out=false; s2.read_exact_timeout(buf[..1],20) !net { timed_out=true } !eof { assert(false) }
- assert(timed_out&&s2.fd<0&&!s2.nonblock); c2.close()
+ ln2=listen("127.0.0.1",0)?;p2=ln2.port()?;c2=connect("127.0.0.1",p2)?;s2=ln2.accept()?
+ timed_out=false;s2.read_exact_timeout(buf[..1],20) !net {timed_out=true} !eof {assert(false)}
+ assert(timed_out&&s2.fd<0&&!s2.nonblock);c2.close()
  // A ready descriptor keeps its mode on success and cannot bypass an expired deadline.
- c3=connect("127.0.0.1",p2)?; s3=ln2.accept()?; ln2.close()
- s3.set_nonblock(true)?; _=c3.write_str("xy")?
- rv=s3.poll_events(POLL_IN,1000)?; assert((rv&POLL_IN)!=0)
+ c3=connect("127.0.0.1",p2)?;s3=ln2.accept()?;ln2.close()
+ s3.set_nonblock(true)?;_=c3.write_str("xy")?
+ rv=s3.poll_events(POLL_IN,1000)?;assert((rv&POLL_IN)!=0)
  assert(s3.read_after_poll(buf[..1],deadline_after(1000)?,rv)?==1&&buf[0]=='x'&&s3.nonblock)
- rv=s3.poll_events(POLL_IN,1000)?; assert((rv&POLL_IN)!=0)
- timed_out=false; _=s3.read_after_poll(buf[..1],clock_ns(),rv) !net { timed_out=true; 0 }
+ rv=s3.poll_events(POLL_IN,1000)?;assert((rv&POLL_IN)!=0)
+ timed_out=false;_=s3.read_after_poll(buf[..1],clock_ns(),rv) !net {timed_out=true;0}
  assert(timed_out&&s3.fd<0&&!s3.nonblock)
- sc=TcpStream{fd=-1}; lc=TcpListener{fd=-1}; assert(!sc.poll_read(0)&&!lc.poll_read(0))
- e=false; _=sc.write_str("") !net { e=true; 0 }; assert(e)
- e=false; _=sc.write_some("a") !net { e=true; 0 }; assert(e)
- e=false; _=sc.poll_events(POLL_IN,0) !net { e=true; 0 }; assert(e)
- e=false; sc.write_all(buf.ptr,0) !net { e=true }; assert(e)
- e=false; _=sc.read_into(buf[..0]) !net { e=true; 0 }; assert(e)
- e=false; sc.read_exact(buf[..0]) !net { e=true } !eof { assert(false) }; assert(e)
- e=false; _=lc.port() !net { e=true; 0 }; assert(e)
- e=false; _la=lc.accept() !net { e=true; TcpStream{fd=-1} }; assert(e)
- e=false; lc.set_nonblock(true) !net { e=true }; assert(e)
- sc.close(); lc.close()
+ sc=TcpStream{fd=-1};lc=TcpListener{fd=-1};assert(!sc.poll_read(0)&&!lc.poll_read(0))
+ e=false;_=sc.write_str("") !net {e=true;0};assert(e)
+ e=false;_=sc.write_some("a") !net {e=true;0};assert(e)
+ e=false;_=sc.poll_events(POLL_IN,0) !net {e=true;0};assert(e)
+ e=false;sc.write_all(buf.ptr,0) !net {e=true};assert(e)
+ e=false;_=sc.read_into(buf[..0]) !net {e=true;0};assert(e)
+ e=false;sc.read_exact(buf[..0]) !net {e=true} !eof {assert(false)};assert(e)
+ e=false;_=lc.port() !net {e=true;0};assert(e)
+ e=false;_la=lc.accept() !net {e=true;TcpStream{fd=-1}};assert(e)
+ e=false;lc.set_nonblock(true) !net {e=true};assert(e)
+ sc.close();lc.close()
  // Default-initialized TcpStream{} and TcpListener{} must reject I/O and drop without closing fd 0.
- sd=TcpStream{}; ld=TcpListener{}; assert(!sd.open&&!ld.open&&!sd.poll_read(0))
- e=false; _=sd.write_str("a") !net { e=true; 0 }; assert(e)
- e=false; _=sd.read_into(buf[..1]) !net { e=true; 0 }; assert(e)
- e=false; _=ld.port() !net { e=true; 0 }; assert(e)
- e=false; _la2=ld.accept() !net { e=true; TcpStream{} }; assert(e)
- sd.close(); ld.close()
+ sd=TcpStream{};ld=TcpListener{};assert(!sd.open&&!ld.open&&!sd.poll_read(0))
+ e=false;_=sd.write_str("a") !net {e=true;0};assert(e)
+ e=false;_=sd.read_into(buf[..1]) !net {e=true;0};assert(e)
+ e=false;_=ld.port() !net {e=true;0};assert(e)
+ e=false;_la2=ld.accept() !net {e=true;TcpStream{}};assert(e)
+ sd.close();ld.close()
 
 test "tcp_connect eager default and first write":
  h="127.0.0.1"
- l=listen(h,0)?; p=l.port()?
- pl=poller(); pl.add(l.fd,POLL_IN)
+ l=listen(h,0)?;p=l.port()?
+ pl=poller();pl.add(l.fd,POLL_IN)
  assert(tcp_connect(h,p,false,-1)<0&&tcp_connect(h,p,true,0x80000000)<0)
  for i..5:
   first=i==2||i==4
@@ -483,8 +487,8 @@ test "tcp_connect eager default and first write":
   pl.wait(1000)?==1 else net
   s=l.accept()?
   if !first: _=c.write_str("q")?
-  b byte[1]=[0]; s.read_exact(b[..])?
+  b byte[1]=[0];s.read_exact(b[..])?
   assert(b[0]=='q')
  rejected=false
- _bad=connect_timeout(h,p,0) !net { rejected=true; TcpStream{fd=-1} }
+ _bad=connect_timeout(h,p,0) !net {rejected=true;TcpStream{fd=-1}}
  assert(rejected)
