@@ -207,14 +207,30 @@ def verify_receipts(work, info, source):
     # A prepared 1 or 1.0 compares equal to true in Python.
     if proof != saved or any(type(saved[key]) is not type(value) for key, value in proof.items()):
         raise ValueError("Build receipt changed since prepare")
+    return proof
+
+
+def _check_safety_counts(safety, source, proof=None):
+    if not isinstance(safety, dict):
+        raise ValueError(f"{source} is missing a valid qq safety record")
+    expected = dict.fromkeys(
+        ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks", "disproved"), 0)
+    if proof is not None:
+        expected["extern"] = 0
+        expected.update({key: proof[key] for key in ("reachable_trust_count", "reachable_extern_count")})
+    failed = [key for key, count in expected.items() if type(safety.get(key)) is not int or safety[key] != count]
+    if safety.get("ok") is not True or failed:
+        raise ValueError(f"{source} failed qq safety checks for {', '.join(failed) or 'ok'}")
+
+
+def verify_prepared_qq(work, info, source):
+    proof = verify_receipts(work, info, source)
+    _check_safety_counts(info.get("safety"), source, proof)
 
 
 def _check_safety(qq, source, child):
-    safety = json.loads(run([qq, "safety", "--json", source], cwd=ROOT, env=child).stdout)
-    zero = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors", "possible_leaks", "disproved")
-    failed = [key for key in zero if type(safety.get(key)) is not int or safety[key] != 0]
-    if safety.get("ok") is not True or failed:
-        raise ValueError(f"{source} failed qq safety checks for {', '.join(failed) or 'ok'}")
+    safety = parse_build_json(run([qq, "safety", "--json", source], cwd=ROOT, env=child).stdout)
+    _check_safety_counts(safety, source)
     return safety
 
 
@@ -302,13 +318,11 @@ def build_qq(work, qq, source):
     args = _qq_build_args(qq, source)
     program = compile_one(work, "qq", args, ROOT)
     safety = check_qq(qq, source)
-    for key in ("extern", "reachable_extern_count"):
-        if type(safety.get(key)) is not int or safety[key] != 0:
-            raise ValueError(f"{source} failed qq safety checks for {key}")
     # Rebuild with a receipt outside the timer and compare before and after stripping.
     run([*args, "--receipt", work / "receipt.json", "-o", work / "release"], cwd=ROOT)
     run(["strip", "--strip-all", "-o", work / "stripped", work / "release"])
     proof = receipt(work, program, run([qq, "--version"], cwd=ROOT).stdout.strip())
+    _check_safety_counts(safety, source, proof)
     return {"qq": program}, proof, {k: v for k, v in safety.items() if isinstance(v, int)}
 
 

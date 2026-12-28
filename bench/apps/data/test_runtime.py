@@ -40,7 +40,7 @@ class RuntimeTest(unittest.TestCase):
             def sample(work, cpu, name, expected):
                 return dict(program=name, ns=1_000_000, peak_kib=1024, involuntary_switches=0)
 
-            with (patch.multiple(run, build=DEFAULT, check=DEFAULT, verify_receipts=DEFAULT,
+            with (patch.multiple(run, build=DEFAULT, check=DEFAULT, verify_prepared_qq=DEFAULT,
                                  host=DEFAULT, sample=DEFAULT, memory_sample=DEFAULT) as stubs,
                   patch("run.os.sched_getaffinity", return_value={12}),
                   patch("apps.runtime.os", SimpleNamespace(environ=variables)),

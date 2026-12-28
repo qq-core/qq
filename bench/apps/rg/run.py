@@ -12,7 +12,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from build import HERE, ROOT, SOURCES, build, build_qq, digest, install_rg, snapshot
-from apps.flagship import order, parse_build_json, verify_receipts
+from apps.flagship import order, parse_build_json, verify_prepared_qq
 from apps.runtime import capture_runtime, validate_runtime
 import checks
 import fixtures
@@ -62,7 +62,7 @@ def verify(work, info, *, check_link_inputs=True):
     if (not isinstance(cache_pages, dict)
             or any(type(cache_pages.get(k)) is not int or cache_pages[k] <= 0 for k in ("page_size", *TIERS))):
         raise ValueError("Missing or invalid cache page counts. Run prepare again.")
-    verify_receipts(work, info, HERE / SOURCES["qq"][0])
+    verify_prepared_qq(work, info, HERE / SOURCES["qq"][0])
     if snapshot(info["vs_rg"]) != info["sources"] or digest(work / "sample") != info["launcher_sha256"]:
         raise ValueError("Source or timing launcher changed")
     if (check_link_inputs and not info["vs_rg"]

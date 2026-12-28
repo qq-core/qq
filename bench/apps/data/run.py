@@ -12,7 +12,7 @@ from pathlib import Path
 
 import fixtures
 from build import HERE, PROGRAMS, ROOT, SOURCES, build, digest, qq_build, snapshot
-from apps.flagship import order, parse_build_json, verify_receipts, vmhwm
+from apps.flagship import order, parse_build_json, verify_prepared_qq, vmhwm
 from apps.runtime import capture_runtime
 
 MIN_BYTES = 500 * 1024**2
@@ -119,7 +119,7 @@ def verify(work, info):
         raise ValueError("Incomplete program set")
     if info["stream_bytes"] != sum(info["inputs"][f]["bytes"] for f in fixtures.INPUTS[1:]):
         raise ValueError("Incorrect stream size")
-    verify_receipts(work, info, HERE / SOURCES["qq"][0])
+    verify_prepared_qq(work, info, HERE / SOURCES["qq"][0])
     if snapshot() != info["sources"] or inputs(work) != info["inputs"]:
         raise ValueError("Source, input or reference changed since prepare")
     if digest(work / "sample") != info["launcher_sha256"]:

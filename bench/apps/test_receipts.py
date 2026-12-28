@@ -1,5 +1,6 @@
-"""Check a release receipt after moving a saved compiler and its artifacts."""
+"""Check the release and safety records from a prepared comparison."""
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -9,11 +10,12 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from apps.flagship import ROOT, digest, verify_receipts
+from apps.flagship import ROOT, digest, verify_prepared_qq
 
 
 class ReceiptTest(unittest.TestCase):
-    def test_replay_checks_relocated_compiler_by_digest(self):
+    @contextmanager
+    def prepared(self):
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp)
             checkout = work / "original-checkout"
@@ -35,19 +37,41 @@ class ReceiptTest(unittest.TestCase):
             program = dict(cwd=str(checkout), argv=[str(compiler), "build", "--release",
                            str(checkout / source.relative_to(ROOT)), "-o", str(output)],
                            built_sha256=digest(release), bytes=stripped.stat().st_size, sha256=digest(stripped))
+            safety = dict(ok=True, root_unsafe_blocks=0, root_uses_mem=0, root_extern=0, extern=0,
+                          ownership_errors=0, possible_leaks=0, disproved=0,
+                          reachable_trust_count=1, reachable_extern_count=0)
             info = dict(programs={"qq": program}, qq_sha256=digest(new_compiler), receipt=receipt,
-                        tools={"qq": "qq 0.1.0"})
+                        safety=safety, tools={"qq": "qq 0.1.0"})
+            yield work, info, source, compiler, new_compiler
+
+    def test_replay_checks_relocated_compiler_by_digest(self):
+        with self.prepared() as (work, info, source, compiler, new_compiler):
             with patch.dict(os.environ, QQ_BIN=str(new_compiler)):
-                verify_receipts(work, info, source)
+                verify_prepared_qq(work, info, source)
                 new_compiler.write_bytes(b"different compiler")
                 with self.assertRaisesRegex(ValueError, "differs from the prepared build"):
-                    verify_receipts(work, info, source)
+                    verify_prepared_qq(work, info, source)
             with patch.dict(os.environ, QQ_BIN=""):
                 with self.assertRaisesRegex(ValueError, "Set QQ_BIN"):
-                    verify_receipts(work, info, source)
+                    verify_prepared_qq(work, info, source)
                 compiler.parent.mkdir(parents=True)
                 compiler.write_bytes(b"prepared compiler")
-                verify_receipts(work, info, source)
+                verify_prepared_qq(work, info, source)
+
+    def test_replay_requires_exact_saved_safety_counts(self):
+        with self.prepared() as (work, info, source, _, compiler), patch.dict(os.environ, QQ_BIN=str(compiler)):
+            verify_prepared_qq(work, info, source)
+            for key, value in (
+                ("ok", 1), ("root_unsafe_blocks", 1), ("root_uses_mem", 1), ("root_extern", False),
+                ("ownership_errors", 0.0), ("possible_leaks", 1), ("disproved", 1), ("extern", 1),
+                ("reachable_trust_count", 2), ("reachable_trust_count", True), ("reachable_extern_count", 1),
+            ):
+                changed = dict(info, safety=dict(info["safety"], **{key: value}))
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, f"qq safety.*{key}"):
+                    verify_prepared_qq(work, changed, source)
+            del info["safety"]
+            with self.assertRaisesRegex(ValueError, "qq safety record"):
+                verify_prepared_qq(work, info, source)
 
 
 if __name__ == "__main__":
