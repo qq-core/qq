@@ -299,7 +299,8 @@ _buffer(use v *View,e Expr,kinds const []byte=[]) uses alloc:
   elif lang==PY:
    v.put("f\"");_python_slot(v,id,s,kinds[i]);v.put("\".encode()")
   else:
-   v.put(if v.available("TextEncoder"): "...new TextEncoder().encode(`" else: "...new globalThis.TextEncoder().encode(`")
+   if v.available("TextEncoder"): v.put("...new TextEncoder().encode(`")
+   else: v.put("...new globalThis.TextEncoder().encode(`")
    _js_slot(v,id,s);v.put("`)")
  v.put(if lang==PY: ")" else: "])")
 
