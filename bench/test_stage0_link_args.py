@@ -22,6 +22,15 @@ def run(qqc: Path, args: list[str], cwd: Path, env: dict[str, str], code: int = 
     return p
 
 
+def check_payload(tool, output, cwd, env, expected):
+    printed = run(output, [], cwd, env).stdout
+    if printed != expected:
+        raise AssertionError(
+            f"{tool.name} ran {output} and printed a different payload "
+            f"({len(printed)} characters, expected {len(expected)})"
+        )
+
+
 def split_fixture(payload, probe):
     functions = []
     for i in range(24):
@@ -41,7 +50,8 @@ def split_compiler_env(tool, root, source, env, extra_args=()):
         run(tool, ["build", "-t", "native", *extra_args, "-o", str(out), str(source)], root, env)
         return out
     clang = shutil.which("clang")
-    assert clang, "clang is required to inspect split compiler calls"
+    if not clang:
+        raise AssertionError("clang is required to inspect split compiler calls")
     wrapper_dir = root / "compiler wrapper"
     wrapper_dir.mkdir(exist_ok=True)
     wrapper = wrapper_dir / "clang"
@@ -63,13 +73,25 @@ def split_compiler_env(tool, root, source, env, extra_args=()):
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     unit_names = [Path(args[args.index("-c") + 1]).stem for args, _ in calls if "-c" in args]
     links = [args for args, _ in calls if "-c" not in args]
-    assert sum(s.startswith("u") and s[1:].isdigit() for s in unit_names) >= 2 and len(links) == 1, (tool, calls)
+    split_units = sum(s.startswith("u") and s[1:].isdigit() for s in unit_names)
+    if split_units < 2 or len(links) != 1:
+        raise AssertionError((tool, calls))
     for args, values in calls:
         staged = Path(args[args.index("-o") + 1]).resolve().parent
-        assert values == [str(staged)] * 3 and staged != caller_temp.resolve(), (tool, args, values)
-        assert not staged.exists(), (tool, staged)
-    assert not list(caller_temp.iterdir()), caller_temp
+        if values != [str(staged)] * 3 or staged == caller_temp.resolve():
+            raise AssertionError((tool, args, values))
+        if staged.exists():
+            raise AssertionError((tool, staged))
+    if any(caller_temp.iterdir()):
+        raise AssertionError(caller_temp)
     return out
+
+
+def check_probe_query(marker, context):
+    queries = marker.read_text()
+    if queries != "qqprobe\n":
+        raise AssertionError((context, queries))
+    marker.unlink()
 
 
 def manifests(qq, qqc, root, source, tests, lib_dir, env):
@@ -94,12 +116,14 @@ def manifests(qq, qqc, root, source, tests, lib_dir, env):
     (app / "nested/qq.toml").touch()
     (root / "shared/qq.toml").write_text('[link]\nlibs=["missing"]\n')
     (app / "linked").symlink_to(root / "shared/src", target_is_directory=True)
+    native_link = [
+        {"package": ".", "libs": ["qqprobe"], "pkg_config": [], "search": [f"../{lib_dir.name}"],
+         "c_sources": [], "include_dirs": []}
+    ]
     for file in ("nested/main.qq", "linked/main.qq"):
         report = json.loads(run(qq, ["safety", "--json", file], app, env).stdout)
-        assert report.get("native_link") == [
-            {"package": ".", "libs": ["qqprobe"], "pkg_config": [], "search": [f"../{lib_dir.name}"],
-             "c_sources": [], "include_dirs": []}
-        ], report
+        if report.get("native_link") != native_link:
+            raise AssertionError((file, report))
         for tool in qq, qqc:
             run(tool, ["run", "-t", "native", file], app, env)
 
@@ -144,17 +168,21 @@ def manifests(qq, qqc, root, source, tests, lib_dir, env):
     probe.chmod(0o755)
     env = dict(env, PATH=str(root) + os.pathsep + env.get("PATH", os.defpath),
                QQ_PROBE_LOG=str(marker), QQ_PROBE_FLAGS="-lqqprobe")
+    lock = app / "qq.lock"
     for field in ('libs=[":libqqprobe.a"]', 'search=["../shared"]', 'search=["lib/../shared"]',
                   f'search=[{json.dumps(str(lib_dir))}]'):
         leaf_doc.write_text('name="leaf"\n[link]\n' + field + '\n')
         denied = run(qq, ["sync", "--json"], app, env, 1)
-        assert json.loads(denied.stdout)["err"].startswith("link_bad_"), denied
-        assert not (app / "qq.lock").exists()
+        if not json.loads(denied.stdout)["err"].startswith("link_bad_"):
+            raise AssertionError(denied)
+        if lock.exists():
+            raise AssertionError(f"Rejected link metadata wrote {lock}")
     leaf_doc.write_text(config)
     run(qq, ["sync", "--json"], app, env)
     run(qq, ["pkg-verify", "--json"], app, env)
-    assert not marker.exists()
-    original = (app / "qq.lock").read_bytes()
+    if marker.exists():
+        raise AssertionError("Package sync or verification queried pkg-config")
+    original = lock.read_bytes()
     out = app / "native-probe"
     build = ["build", "-t", "native", "-o", str(out), str(main)]
     # A live edit must pass the same checks before either compiler queries a tool.
@@ -163,22 +191,24 @@ def manifests(qq, qqc, root, source, tests, lib_dir, env):
     for path in ("../shared", str(lib_dir), "alias/lib", "lib.qq", "C:/libs"):
         leaf_doc.write_text(config.replace("./native libs/", path))
         report = json.loads(run(qq, ["safety", "--json", str(main)], root, env, 1).stdout)
-        assert report.get("link_error") == f"link_bad_search:{path}", report
+        if report.get("link_error") != f"link_bad_search:{path}":
+            raise AssertionError((path, report))
         for tool in qq, qqc:
             denied = run(tool, build, root, env, 1)
-            assert f"link_bad_search:{path}" in denied.stderr and not marker.exists(), denied
+            if f"link_bad_search:{path}" not in denied.stderr or marker.exists():
+                raise AssertionError(denied)
     alias.unlink()
     leaf_doc.write_text(config)
     for tool in qq, qqc:
         run(tool, build, root, env)
         run(out, [], root, env)
-        assert marker.read_text() == "qqprobe\n"
-        marker.unlink()
+        check_probe_query(marker, (tool, "transitive build"))
         # No query, including one from the root, may precede graph validation.
         direct = '[link]\npkg_config=["qqprobe"]\n'
         doc.write_text(grant.replace('"extern"', '"mem"') + direct)
         denied = run(tool, build, root, env, 1)
-        assert "link_requires_extern:leaf" in denied.stderr and not marker.exists(), denied
+        if "link_requires_extern:leaf" not in denied.stderr or marker.exists():
+            raise AssertionError(denied)
         doc.write_text(grant + direct)
         # A second declaration must replay relative search paths from its
         # own directory even when the tool output came from the first one.
@@ -186,34 +216,31 @@ def manifests(qq, qqc, root, source, tests, lib_dir, env):
         leaf_doc.write_text('name="leaf"\n' + direct)
         for separator in (" ", "\v", "\f"):
             relative = f"-L'native libs'{separator}-lqqprobe"
-            built = run(tool, build, root, dict(env, QQ_PROBE_FLAGS=relative))
-            if built.returncode:
-                raise AssertionError((separator, built))
-            result = run(out, [], root, env)
-            queries = marker.read_text()
-            if result.returncode or queries != "qqprobe\n":
-                raise AssertionError((separator, result, queries))
-            marker.unlink()
+            run(tool, build, root, dict(env, QQ_PROBE_FLAGS=relative))
+            run(out, [], root, env)
+            check_probe_query(marker, (tool, "relative flags", separator))
         leaf_doc.write_text(saved)
         (bridge / "qq.toml").write_text(edge.replace("native/leaf", "native/other"))
         stale = run(tool, build, root, env, 1)
-        assert "drift:leaf" in stale.stderr and not marker.exists(), stale
+        if "drift:leaf" not in stale.stderr or marker.exists():
+            raise AssertionError(stale)
         (bridge / "qq.toml").write_text(edge)
         doc.write_text(grant)
         bad = run(tool, build, root, dict(env, QQ_PROBE_FLAGS="-l:libqqprobe.a"), 1)
-        assert "link_pkg_config_bad_lib" in bad.stderr and marker.exists(), bad
+        if "link_pkg_config_bad_lib" not in bad.stderr or not marker.exists():
+            raise AssertionError(bad)
         marker.unlink()
         bad = run(tool, build, root, dict(env, QQ_PROBE_FLAGS="-Wl,--whole-archive"), 1)
-        assert "link_pkg_config_unsupported:-Wl,--whole-archive" in bad.stderr, bad
-        assert marker.read_text() == "qqprobe\n"
-        marker.unlink()
+        if "link_pkg_config_unsupported:-Wl,--whole-archive" not in bad.stderr:
+            raise AssertionError(bad)
+        check_probe_query(marker, (tool, "unsupported flag"))
         doc.write_text(grant.replace("[deps]", "[dev-deps]"))
         result = run(tool, ["test", "--json", "-t", "native", str(case)], root, env)
         require_cases(result, [case], LINK_CASE)
-        assert marker.read_text() == "qqprobe\n"
-        marker.unlink()
+        check_probe_query(marker, (tool, "dev dependency"))
         doc.write_text(grant)
-        assert (app / "qq.lock").read_bytes() == original
+        if lock.read_bytes() != original:
+            raise AssertionError(f"{tool.name} changed {lock}")
 
 
 def static_archives(qq, qqc, cc, root, env):
@@ -276,7 +303,8 @@ def check(qqc: Path, qq: Path) -> None:
         lib = lib_dir / ("libqqprobe.dylib" if sys.platform == "darwin" else "libqqprobe.so")
         shared = ["-dynamiclib"] if sys.platform == "darwin" else ["-shared", "-fPIC"]
         run_cc = subprocess.run([cc, *shared, str(c_src), "-o", str(lib)], capture_output=True, text=True, timeout=60)
-        assert run_cc.returncode == 0, (run_cc.returncode, run_cc.stderr)
+        if run_cc.returncode != 0:
+            raise AssertionError((run_cc.returncode, run_cc.stderr))
 
         env = dict(os.environ, QQ_HOME=str(root / "home"), QQ_CACHE=str(root / "cache"))
         paired_qqc = seed_copy(root, qqc, forward_to=qq)
@@ -298,7 +326,8 @@ def check(qqc: Path, qq: Path) -> None:
             macro_archive = root / f"{tool.name}_integer_macro.a"
             run(tool, ["build", "-t", "staticlib", "--emit-header", "-o", str(macro_archive), str(macro_source)], root, env)
             macro_header = macro_archive.with_suffix(".h").read_text(encoding="utf-8")
-            assert "valid(" in macro_header and all(name not in macro_header for name in integer_macros), macro_header
+            if "valid(" not in macro_header or any(name in macro_header for name in integer_macros):
+                raise AssertionError(macro_header)
             consumer = root / f"{tool.name}_integer_macro.c"
             consumer.write_text(f'#include "{macro_archive.with_suffix(".h").name}"\nint main(void) {{ return valid(17) == 17 ? 0 : 1; }}\n')
             run(cc, ["-fsyntax-only", str(consumer)], root, env)
@@ -322,11 +351,12 @@ def check(qqc: Path, qq: Path) -> None:
         large_source.write_text(split_fixture(payload, 'extern "qq_ffi_probe" probe() i32 uses io mem\n'))
         emitted_c = root / "large.c"
         run(qqc, ["build", "-t", "c11", "-o", str(emitted_c), str(large_source)], root, env)
-        assert emitted_c.stat().st_size > 512 * 1024, emitted_c.stat().st_size
+        emitted_size = emitted_c.stat().st_size
+        if emitted_size <= 512 * 1024:
+            raise AssertionError(emitted_size)
         for tool in qq, qqc:
             split_output = split_compiler_env(tool, root, large_source, env, ("-L", str(lib_dir), "-lqqprobe"))
-            printed = run(split_output, [], root, runtime_env).stdout
-            assert printed == payload, f"{tool.name} split native output mismatch ({len(printed)} bytes)"
+            check_payload(tool, split_output, root, runtime_env, payload)
 
         bundled = root / "bundle app with spaces"
         (bundled / "src").mkdir(parents=True)
@@ -353,8 +383,7 @@ def check(qqc: Path, qq: Path) -> None:
         )
         for tool in qq, qqc:
             output = split_compiler_env(tool, bundled, bundled / "src/large-main.qq", runtime_env, ("-O2",))
-            printed = run(output, [], bundled, runtime_env).stdout
-            assert printed == payload, f"{tool.name} split bundle output mismatch ({len(printed)} bytes)"
+            check_payload(tool, output, bundled, runtime_env, payload)
         external = root / "nested-header"
         external.mkdir()
         (external / "bridge.h").write_text("#define QQ_BUNDLE_VALUE 7\n")
@@ -370,7 +399,8 @@ def check(qqc: Path, qq: Path) -> None:
         )
         for tool in qq, qqc:
             rejected = run(tool, ["build", "-t", "native", "-o", str(bundled / "rejected"), "src/main.qq"], bundled, runtime_env, 1)
-            assert "symlink:" in rejected.stderr, rejected.stderr
+            if "symlink:" not in rejected.stderr:
+                raise AssertionError(rejected.stderr)
         (bundled / "src" / "target").unlink()
         (nested / "bridge.c").unlink()
         nested.rmdir()
@@ -382,13 +412,14 @@ def check(qqc: Path, qq: Path) -> None:
         for tool in qq, qqc:
             excluded = bundled / f"env-excluded-{tool.name}"
             run(tool, ["build", "-t", "native", "-o", str(excluded), "src/main.qq"], bundled, runtime_env)
-            assert run(excluded, [], bundled, runtime_env).stdout == payload
+            check_payload(tool, excluded, bundled, runtime_env, payload)
         (bundled / ".env-canary").unlink()
         nested_sensitive = bundled / "src" / ".ENV-canary"
         nested_sensitive.write_text("private marker\n")
         for tool in qq, qqc:
             rejected = run(tool, ["build", "-t", "native", "-o", str(bundled / "nested-rejected"), "src/main.qq"], bundled, runtime_env, 1)
-            assert "link_sensitive_input" in rejected.stderr, rejected.stderr
+            if "link_sensitive_input" not in rejected.stderr:
+                raise AssertionError(rejected.stderr)
         nested_sensitive.unlink()
 
         tests = root / "link_test.qq"
@@ -416,10 +447,13 @@ def check(qqc: Path, qq: Path) -> None:
             result = run(tool, ["test", "-t", "native", "--json", "-L", str(lib_dir), "-lqqprobe", *roots],
                          root, runtime_env, 1)
             report = json.loads(result.stdout)
-            assert (report["total"], report["passed"], report["failed"]) == (3, 2, 1), report
+            if (report["total"], report["passed"], report["failed"]) != (3, 2, 1):
+                raise AssertionError(report)
             cases = report["cases"]
-            assert [c["file"] for c in cases] == roots and [c["ok"] for c in cases] == [True, False, True], report
-            assert cases[1]["name"] == "<link>" and "link_empty" in result.stdout + result.stderr, result
+            if [c["file"] for c in cases] != roots or [c["ok"] for c in cases] != [True, False, True]:
+                raise AssertionError(report)
+            if cases[1]["name"] != "<link>" or "link_empty" not in result.stdout + result.stderr:
+                raise AssertionError(result)
 
         for tool in qq, qqc:
             run(tool, ["build", "-t", "native", "-l:libqqprobe.a", str(source)], root, env, 2)
@@ -430,7 +464,8 @@ def check(qqc: Path, qq: Path) -> None:
             env,
             2,
         )
-        assert "invalid library name" in rejected.stderr, rejected.stderr
+        if "invalid library name" not in rejected.stderr:
+            raise AssertionError(rejected.stderr)
         manifests(qq, qqc, root, source, tests, lib_dir, runtime_env)
         static_archives(qq, qqc, cc, root, env)
 
@@ -442,7 +477,8 @@ def check(qqc: Path, qq: Path) -> None:
                 output = root / f"bad{separator}EXPORTS{separator}Injected.c"
                 run(tool, ["build", "-t", "dll", "--emit-def", "-o", str(output), str(ffi_source)], root, env)
                 definition = output.with_suffix(".def").read_text(encoding="utf-8")
-                assert definition == "EXPORTS\n    add\n", (tool, repr(separator), repr(definition))
+                if definition != "EXPORTS\n    add\n":
+                    raise AssertionError((tool, repr(separator), repr(definition)))
 
 
 if __name__ == "__main__":
