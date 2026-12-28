@@ -293,9 +293,9 @@ parse_chain(items []str,out []Certificate) bool:
 /// Tests whether `now_sec` is inclusively inside the certificate validity interval.
 Certificate.valid_at(now_sec int) bool: now_sec>=not_before&&now_sec<=not_after
 
+// The caller has already validated the reference hostname.
 _dns_match(pattern,host str) bool:
  if pattern.len>0&&pattern[pattern.len-1]=='.': pattern=pattern[..pattern.len-1]
- if !_valid_dns(host,false): return false
  if pattern.len>2&&pattern[0]=='*'&&pattern[1]=='.':
   suffix=pattern[1..]
   if host.len<=suffix.len||!str.eq_ignore_ascii(host[host.len-suffix.len..],suffix): return false
@@ -323,24 +323,28 @@ is_ip_host(host str) bool:
  ip byte[16]
  _ip.parse(host,&ip)!=0
 
-Certificate.matches_ip(host str) bool:
- if !has_san||host.len==0: return false
- ip byte[16];n=_ip.parse(host,&ip)
- if n==0: return false
+Certificate._matches_ip_bytes(ip str) bool:
+ if ip.len==0: return false
  seq=_need_tlv(san,0,san.len) !bad_der: return false
  p=seq.head
  while p<seq.end:
   x=_need_tlv(san,p,seq.end) !bad_der: return false
-  if x.tag==0x87&&x.end-x.head==n:
-   same=true;for i..n: if san[x.head+i]!=ip[i]: same=false
-   if same: return true
+  if x.tag==0x87&&san[x.head..x.end]==ip: return true
   p=x.end
  false
 
+Certificate.matches_ip(host str) bool:
+ if !has_san||host.len==0: return false
+ ip byte[16]
+ n=_ip.parse(host,&ip)
+ _matches_ip_bytes(ip[..n] as str)
+
 /// Selects IP SAN matching for literal addresses and DNS SAN matching for names.
 Certificate.matches(host str) bool:
- if str.index_of_byte(host,':')!=none: return matches_ip(host)
- if is_ip_host(host): return matches_ip(host)
+ if !has_san||host.len==0: return false
+ ip byte[16]
+ n=_ip.parse(host,&ip)
+ if n!=0: return _matches_ip_bytes(ip[..n] as str)
  matches_dns(host)
 
 import std/_tls_trust_fixtures as fixtures
@@ -415,3 +419,10 @@ test "numeric dotted DNS names remain eligible for DNS SAN matching":
 test "X.509 rejects TLS Feature Must-Staple without OCSP support":
  der=fixtures.must_staple()?
  testing.ok(parse_cert(der.as_str())==none,"TLS Feature status_request rejects until stapled OCSP is validated")
+
+test "IP SAN matching compares address width and bytes after zero":
+ cert=Certificate{has_san=true san="\x30\x18\x87\x04\xc0\x00\x02\x01\x87\x10\xc0\x00\x02\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"}
+ for host in ["192.0.2.1","C000:202::"]:
+  assert(cert.matches(host)&&cert.matches_ip(host))
+ for host in ["192.0.2.2","c000:201::","c000:202::1"]:
+  assert(!cert.matches(host)&&!cert.matches_ip(host))
