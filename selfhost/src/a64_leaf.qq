@@ -14,12 +14,13 @@ pkg unwrap_body(sm *Sema, bs, bn uint) (uint, uint):
   else: break
  (s, n)
 
-pkg body_expr(sm *Sema, sid uint) uint:
+pkg body_expr(sm *Sema,sid uint,if_only bool=false) uint:
  st = sm.ctx.stmts[sid]
  for _u..3:
   if st.kind == SK_TRUST && st.b == 1 { st = sm.ctx.stmts[sm.ctx.ids[st.a]] }
   elif st.kind == SK_MATCH && st.c == 1 && sm.ctx.exprs[st.a].kind == EK_INT { ar = sm.ctx.arms[st.b]; if ar.p_n == 1 && ar.b_n == 1 && sm.ctx.pats[ar.p_s].kind == PK_WILD && sm.pinfo[ar.p_s].b_n == 0 && drop_plan.match_drops_of(sm, st.b).1 == 0 { st = sm.ctx.stmts[sm.ctx.ids[ar.b_s]] } else { break } }
   else: break
+ if if_only: return if st.kind==SK_IF: st.a else: NO
  be = if st.kind == SK_EXPR: st.a elif st.kind == SK_RETURN && st.a != NO: st.a else: NO
  for _u..3:
   if be == NO: break
@@ -29,13 +30,7 @@ pkg body_expr(sm *Sema, sid uint) uint:
   else: break
  be
 
-pkg tail_if(sm *Sema, sid uint) uint:
- st = sm.ctx.stmts[sid]
- for _u..3:
-  if st.kind == SK_TRUST && st.b == 1 { st = sm.ctx.stmts[sm.ctx.ids[st.a]] }
-  elif st.kind == SK_MATCH && st.c == 1 && sm.ctx.exprs[st.a].kind == EK_INT { ar = sm.ctx.arms[st.b]; if ar.p_n == 1 && ar.b_n == 1 && sm.ctx.pats[ar.p_s].kind == PK_WILD && sm.pinfo[ar.p_s].b_n == 0 && drop_plan.match_drops_of(sm, st.b).1 == 0 { st = sm.ctx.stmts[sm.ctx.ids[ar.b_s]] } else { break } }
-  else: break
- if st.kind == SK_IF: st.a else: NO
+pkg tail_if(sm *Sema,sid uint) uint: body_expr(sm,sid,true)
 
 _is_pure_if_id(sm *Sema, if_id, rty, lim uint, nodes *uint) bool:
  d = sm.ctx.ifs[if_id]; if a64_inl.is_csel_if(sm, if_id, rty): return expr_ok(sm, d.cond, 0, lim, nodes, false)
