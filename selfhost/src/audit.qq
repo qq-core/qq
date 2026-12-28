@@ -128,42 +128,60 @@ pkg body(w *AW,rs,rn,es,en,bs,bn uint) uses alloc:
  _drain(w)
 
 pkg declaration(w *AW,di uint) uses alloc:
- ctx=w.ctx; fd=&ctx.fndecls[di]
+ fd=&w.ctx.fndecls[di]
+ // Copy offsets and positions before the walker starts writing its state.
+ fi=fd.file;ln=fd.line;col=fd.col
+ eff_s=fd.eff_s;eff_n=fd.eff_n
+ par_s=fd.par_s;par_n=fd.par_n
+ req_s=fd.req_s;req_n=fd.req_n
+ ens_s=fd.ens_s;ens_n=fd.ens_n
+ body_s=fd.body_s;body_n=fd.body_n
  if w.detail:
   if fd.recv.len>0 { nb=f"{fd.recv}.{fd.name}"; w.owner=w.names.dup(nb.as_str()) }
   else: w.owner=fd.name
  has_m=false; has_mmio=false; has_s=false
- for ei..fd.eff_n:
-  en=ctx.strs[fd.eff_s+ei]
-  if en=="mem" && !has_m { has_m=true; _add(w,fd.file,fd.line,fd.col,3) }
-  elif en=="mmio" && !has_mmio { has_mmio=true; _add(w,fd.file,fd.line,fd.col,5) }
+ for ei..eff_n:
+  en=w.ctx.strs[eff_s+ei]
+  if en=="mem"&&!has_m {has_m=true;_add(w,fi,ln,col,3)}
+  elif en=="mmio"&&!has_mmio {has_mmio=true;_add(w,fi,ln,col,5)}
   elif en=="state" && !has_s { has_s=true; w.totals.uses_state++ }
  // Count defaults at the declaration once, even after materialization at call sites.
- for pi..fd.par_n:
-  def=ctx.params[fd.par_s+pi].def_e
+ for pi..par_n:
+  def=w.ctx.params[par_s+pi].def_e
   if def!=NO: _aw_e(w,def,0)
- body(w,fd.req_s,fd.req_n,fd.ens_s,fd.ens_n,fd.body_s,fd.body_n)
+ body(w,req_s,req_n,ens_s,ens_n,body_s,body_n)
 
 _module(w *AW,m Mod) uses alloc:
- ctx=w.ctx
  w.hit=false
  for di..m.decl_n:
-  dl=&ctx.decls[m.decl_s+di]
+  idx=m.decl_s+di
+  dl=&w.ctx.decls[idx]
   if dl.kind==DK_FN:
    declaration(w,dl.a)
   elif dl.kind==DK_EXTERN:
+   ext=dl.val
+   fi=dl.file
+   ln=dl.line
+   col=dl.col
    w.owner=dl.name
-   if dl.val<ctx.ext_clauses.len:
-    ec=&ctx.ext_clauses[dl.val]
+   if ext<w.ctx.ext_clauses.len:
+    ec=w.ctx.ext_clauses[ext]
     _aw_ids(w,ec.req_s,ec.req_n,0); _aw_ids(w,ec.ens_s,ec.ens_n,0); _drain(w)
     if ec.req_n>0 || ec.ens_n>0:
      w.totals.axioms++
      if w.detail:
       suf=if ec.req_n>0&&ec.ens_n>0: " [req/ens]" elif ec.req_n>0: " [req]" else: " [ens]"
-      nb=f"{dl.name}{suf}"; w.owner=w.names.dup(nb.as_str())
-   _add(w,dl.file,dl.line,dl.col,4)
-  elif dl.kind in DK_CONST,DK_GLOBAL { w.owner=dl.name; expr(w,dl.val) }
-  elif dl.kind==DK_TEST { w.owner="test"; _aw_ss(w,dl.a,dl.b,0); _drain(w) }
+      nb=f"{w.ctx.decls[idx].name}{suf}";w.owner=w.names.dup(nb.as_str())
+   _add(w,fi,ln,col,4)
+  elif dl.kind in DK_CONST,DK_GLOBAL:
+   value=dl.val
+   w.owner=dl.name
+   expr(w,value)
+  elif dl.kind==DK_TEST:
+   start=dl.a;n=dl.b
+   w.owner="test"
+   _aw_ss(w,start,n,0)
+   _drain(w)
 
 // Count both sets in one pass. Root totals omit imported files.
 pkg count(ctx const *Ctx,files *Vec<str>) (Counts,Counts) uses alloc mem io:
