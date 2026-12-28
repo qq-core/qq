@@ -190,8 +190,77 @@ class ReferenceReuseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "symlink"):
             refs.copy_references(self.donor, self.copy, rows)
 
+    def test_builds_go_locally_and_reuses_exact_c_and_rust_receipts(self):
+        full = self.preparation(self.donor, "full")
+        full["sources"].pop(refs.REUSE_SOURCE)
+        full["binaries"]["go"].pop("go_environment")
+        donor = self.save(full)
+        sources = {**self.sources, refs.REUSE_SOURCE: "c" * 64}
+        go_host = dict(self.host, tools={"go": {"name": "go", "sha256": "d" * 64}},
+                       versions={"go": "go version test"})
+        args = SimpleNamespace(work=self.copy, qq=Path(__file__), group="rust-go",
+                               reuse_references=self.donor, build_reference=["go"])
+
+        def build(work, qq, programs):
+            (work / "timer").write_bytes(b"timer")
+            return {name: self.files(work, name) for name in programs}
+
+        def make_fixtures(work):
+            reference = work / "reference"
+            reference.mkdir()
+            for variant in run.VARIANTS:
+                tree = work / "tree" / variant
+                tree.mkdir(parents=True)
+                (tree / "input").write_bytes(b"fixture")
+                (reference / f"{variant}.manifest").write_bytes(b"reference")
+
+        with (patch.object(run, "source_snapshot", return_value=sources),
+              patch.object(run, "host_info", return_value=go_host) as host,
+              patch.object(run, "build_all", side_effect=build) as builder,
+              patch.object(run, "source_tokens", return_value={}),
+              patch.object(run, "execute", return_value="qq 0.8.21"),
+              patch.object(run, "check_qq", return_value=dict.fromkeys(run.ROOT_CHECKS + run.GRAPH_COUNTS, 0)),
+              patch.object(run, "verify_qq_build"), patch.object(run, "runtime_libraries", return_value={}),
+              patch.object(run, "check_all") as parity, patch("fixtures.prepare", side_effect=make_fixtures)):
+            run.prepare(args)
+        programs = ("qq", "c", "go", "rust")
+        builder.assert_called_once_with(self.copy, args.qq.resolve(), ("qq", "go"))
+        host.assert_called_once_with(programs, built=("qq", "go"))
+        parity.assert_called_once_with(self.copy, programs)
+        prepared = json.loads((self.copy / "prepared.json").read_bytes())
+        self.assertEqual(prepared["build_references"], ["go"])
+        self.assertEqual((self.copy / refs.REFERENCE_MANIFEST).read_bytes(), donor)
+        for name in ("c", "rust"):
+            row = prepared["binaries"][name]
+            self.assertEqual(row["reference_build"]["origin"]["prepared_sha256"], sha256(donor).hexdigest())
+            self.assertEqual((self.copy / "bin" / name).read_bytes(), (self.donor / "bin" / name).read_bytes())
+        _, rows = refs.read_references(self.copy, ("go", "rust"), sources, go_host)
+        self.assertEqual(rows["go"]["reference_build"]["origin"]["host"], go_host)
+        self.assertEqual(rows["rust"]["reference_build"]["origin"]["prepared_sha256"], sha256(donor).hexdigest())
+
+        without_selection = dict(prepared)
+        without_selection.pop("build_references")
+        with self.assertRaisesRegex(ValueError, "incomplete reference build receipt"):
+            refs.verify_references(self.copy, without_selection)
+        wrong_selection = dict(prepared, build_references=["rust"])
+        with self.assertRaisesRegex(ValueError, "reference selection disagrees"):
+            refs.verify_references(self.copy, wrong_selection)
+        prepared["binaries"]["go"].pop("go_environment")
+        with self.assertRaisesRegex(ValueError, "invalid reference release environment for go"):
+            refs.verify_references(self.copy, prepared)
+
+    def test_rejects_invalid_local_reference_selection_before_preparation(self):
+        args = SimpleNamespace(work=self.copy, qq=Path(__file__), group="rust-go")
+        cases = [(None, ["go"]), (self.donor, ["go", "go"]),
+                 (self.donor, ["blood"]), (self.donor, ["c", "go", "rust"])]
+        for donor, selected in cases:
+            with self.subTest(selected=selected, donor=donor), self.assertRaisesRegex(ValueError, "build-reference"):
+                run.prepare(SimpleNamespace(**vars(args), reuse_references=donor, build_reference=selected))
+            self.assertFalse(self.copy.exists())
+
     def test_invalid_runtime_fails_before_build_or_fixture_generation(self):
-        args = SimpleNamespace(work=self.copy, qq=Path(__file__), group="openssl", reuse_references=self.donor)
+        args = SimpleNamespace(work=self.copy, qq=Path(__file__), group="openssl",
+                               reuse_references=self.donor, build_reference=[])
         valid = {"libc.so.6": {"sha256": "0" * 64, "bytes": 1}}
         for libraries, message in (({"libc.so.6": {"sha256": "0" * 64, "bytes": True}}, "invalid recorded"),
                                    (valid, "runtime libraries changed")):

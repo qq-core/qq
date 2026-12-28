@@ -91,19 +91,25 @@ def check(args):
 
 
 def prepare(args):
+    programs = GROUPS[args.group]
+    donor = args.reuse_references
+    local = set(args.build_reference)
+    reused = tuple(name for name in programs[1:] if name not in local) if donor else ()
+    if local and (not donor or len(local) != len(args.build_reference)
+                  or not local <= set(programs[1:]) or not reused):
+        raise ValueError("--build-reference needs a donor and distinct group members, with at least one reused")
+
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     if any(work.iterdir()):
         raise ValueError("prepare requires an empty work directory")
-    programs = GROUPS[args.group]
     qq = args.qq.resolve()
     compiler = digest(qq)
     sources = source_snapshot()
-    donor = args.reuse_references
-    built = ("qq",) if donor else programs
+    built = tuple(name for name in programs if name not in reused)
     if donor:
         host = host_info(programs, built=built)
-        raw, rows = read_references(donor, programs[1:], sources, host)
+        raw, rows = read_references(donor, reused, sources, host)
     safety = check_qq(qq, HERE / "hash.qq")
     metadata = build_all(work, qq, built)
     if donor:
@@ -121,6 +127,8 @@ def prepare(args):
                             "sha256": compiler,
                             "version": execute([args.qq.resolve(), "--version"]).strip()},
             "timer_sha256": digest(work / "timer")}
+    if local:
+        info["build_references"] = list(built[1:])
     info["qq_safety"] = {key: safety[key] for key in ROOT_CHECKS + GRAPH_COUNTS}
     if donor:
         verified_binaries(work, info, live_runtime=True)
@@ -248,7 +256,7 @@ def measure(args):
             not set(effective_cpus) <= set(info.get("host_cpus", []))):
         raise ValueError("effective CPUs disagree with prepared host")
     programs = GROUPS[state["group"]]
-    built = ("qq",) if "reference_build" in info["binaries"][programs[1]] else programs
+    built = tuple(name for name in programs if "reference_build" not in info["binaries"][name])
     measurement_host = host_info(programs, built=built)
     if measurement_host["runtime_settings_sha256"] != info["host"]["runtime_settings_sha256"]:
         raise ValueError("runtime settings changed after prepare")
@@ -453,9 +461,11 @@ def main():
     p = sub.add_parser("prepare")
     p.add_argument("work", type=Path)
     p.add_argument("--group", choices=GROUPS, default="full",
-                   help="openssl compares qq with OpenSSL and zlib. rust adds sha2 and crc32fast")
+                   help="openssl uses OpenSSL and zlib. rust adds Rust. rust-go adds Go")
     p.add_argument("--reuse-references", type=Path, metavar="PREPARED",
                    help="reuse reference executables from a trusted local preparation")
+    p.add_argument("--build-reference", action="append", choices=GROUPS["full"][1:], default=[],
+                   help="build this reference locally when using --reuse-references. Repeat for each local build")
     for builder in (smoke, p):
         builder.add_argument("--qq", type=Path, default=Path(os.environ.get("QQ_BIN", REPO / "bin" / "qq")))
     p = sub.add_parser("measure")
@@ -464,7 +474,7 @@ def main():
     p.add_argument("--workers", type=int, choices=range(1, 65), default=1)
     p.add_argument("--cpus", type=lambda s: [int(x) for x in s.split(",")], default=[28])
     p.add_argument("--rounds", type=int,
-                   help="at least nine, multiple of 14 for full, 4 for openssl or 6 for rust")
+                   help="at least nine and a multiple of twice the number of programs")
     p = sub.add_parser("report")
     p.add_argument("work", type=Path)
     args = parser.parse_args()

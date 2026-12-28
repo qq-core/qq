@@ -18,7 +18,10 @@ INPUTS = {
     "zig-safe": ("hash.zig",),
     "blood": ("hash.blood", "package.blood"),
 }
-GROUPS = {"full": ("qq", *INPUTS), "openssl": ("qq", "c"), "rust": ("qq", "c", "rust")}
+GROUPS = {
+    "full": ("qq", *INPUTS), "openssl": ("qq", "c"),
+    "rust": ("qq", "c", "rust"), "rust-go": ("qq", "c", "go", "rust"),
+}
 NATIVE = {"c", "rust", "zig-fast", "zig-safe"}
 BUILD_ENV = {"go_environment", "cargo_environment", "cargo_incremental"}
 
@@ -133,7 +136,16 @@ def _reused_names(info, programs, *, legacy):
             reused.append(name)
         elif not (_fresh_build(row) or (legacy and _legacy_copy(row))):
             raise ValueError(f"missing reference build receipt for {name}")
-    if reused and tuple(reused) != programs[1:]:
+    if "build_references" in info:
+        fresh = [name for name in programs[1:] if name not in reused]
+        if legacy or not reused or not fresh or info["build_references"] != fresh:
+            raise ValueError("reference selection disagrees with the build receipts")
+        for name in fresh:
+            row = info["binaries"][name]
+            if not _fresh_build(row):
+                raise ValueError(f"missing local reference build for {name}")
+            _check_release(name, row)
+    elif reused and tuple(reused) != programs[1:]:
         raise ValueError("incomplete reference build receipt")
     return reused
 
