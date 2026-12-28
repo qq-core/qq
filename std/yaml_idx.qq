@@ -190,6 +190,46 @@ pkg comment_end(s str,i uint) uint!bad_yaml:
  if i>0&&!ws_eol(s,i-1): fail bad_yaml
  line_end(s,i+1)
 
+pkg skip_eol(s str,pos *uint)!bad_yaml:
+ _hws(s,pos);if *pos < s.len&&s[*pos]=='#': *pos=comment_end(s,*pos)?
+ if *pos < s.len&&!_eol(s,*pos): fail bad_yaml
+ _eat_nl(s,pos)
+
+pkg parse_block(s str,pos *uint,pool *Buf,min_ind uint) (uint,uint)!bad_yaml uses alloc:
+ n=s.len;folded=s[*pos]=='>';*pos+=1;chomp=0;exp=0
+ for _..2:
+  if *pos>=n: break
+  c=s[*pos]
+  if c=='-'&&chomp==0 {chomp=1;*pos+=1}
+  elif c=='+'&&chomp==0 {chomp=2;*pos+=1}
+  elif '1' <=c <='9'&&exp==0 {exp=(c - '0') as uint;*pos+=1}
+  else: break
+ skip_eol(s,pos)?
+ cind=if exp > 0: (if min_ind > 0: min_ind - 1 else: 0)+exp else: 0;have=exp > 0
+ max_bsp=0;tnl=0;prev_more=false;has_c=false;last_break=false;saved=pool.len
+ while *pos < n:
+  ls=*pos;sp=0;while *pos < n&&s[*pos]==' ' {*pos+=1;sp++}
+  if sp==0&&doc_marker(s,*pos) {*pos=ls;break}
+  // After the indentation spaces, a tab is content even on the first non-empty line.
+  if *pos<n&&s[*pos]=='\t'&&(if have: sp<cind else: sp<min_ind): fail bad_yaml
+  // Spaces beyond the block indentation are scalar content.
+  if _eol(s,*pos)&&(!have||sp<=cind):
+   if !have&&sp>max_bsp: max_bsp=sp
+   if *pos<n {_eat_nl(s,pos);tnl++}
+   continue
+  if !have {if sp<min_ind {*pos=ls;break};if sp < max_bsp: fail bad_yaml;cind=sp;have=true}
+  elif sp < cind {*pos=ls;break}
+  es=ls+cind;ee=line_end(s,*pos)
+  more=sp>cind||s[es]=='\t'
+  if !has_c {for _..tnl: pool.push_byte('\n')}
+  elif !folded||prev_more||more {for _..(1+tnl): pool.push_byte('\n')}
+  elif tnl==0 {pool.push_byte(' ')}
+  else {for _..tnl: pool.push_byte('\n')}
+  pool.push(s[es..ee]);has_c=true;prev_more=more;tnl=0;last_break=ee<n;*pos=ee;_eat_nl(s,pos)
+ if chomp!=1&&last_break: pool.push_byte('\n')
+ if chomp==2: for _..tnl: pool.push_byte('\n')
+ (saved,pool.len - saved)
+
 _flow_ws_lines(s str,pos *uint,min_ind uint)!bad_yaml:
  if s[*pos]=='#': *pos=comment_end(s,*pos)?
  while *pos<s.len:

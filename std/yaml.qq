@@ -130,10 +130,7 @@ _P._eol(i uint) bool: i>=src.len||src[i]=='\n'||src[i]=='\r'
 _P._ws_eol(i uint) bool: yi.ws_eol(src,i)
 _P._dash(i uint) bool: i < src.len&&src[i]=='-'&&_ws_eol(i+1)
 _P._eat_nl() {if pos < src.len&&src[pos]=='\r': pos++;if pos < src.len&&src[pos]=='\n': pos++}
-_P._skip_eol()!bad_yaml:
- _hws();if pos < src.len&&src[pos]=='#': pos=yi.comment_end(src,pos)?
- if pos < src.len&&!_eol(pos): fail bad_yaml
- _eat_nl()
+_P._skip_eol()!bad_yaml: yi.skip_eol(src,&pos)?
 _P._doc_marker(i uint) bool: yi.doc_marker(src,i)
 _P._skip_blanks()!bad_yaml:
  s=src;n=s.len
@@ -187,40 +184,6 @@ _classify(d *Doc,s str) uint!bad_yaml uses alloc:
   if iv=yi.parse_int(s,10,true): return d._new_node(Kind.int_,iv as uint)?
   if fv=yi.parse_f64(s): return d._new_node(Kind.float_,math.f64_bits(fv))?
  off,ln=d._intern(s);d._new_node(Kind.str_,off,ln)?
-_P._block_scalar(d *Doc,min_ind uint) uint!bad_yaml uses alloc:
- s=src;n=s.len;folded=s[pos]=='>';pos++;chomp=0;exp=0
- for _..2:
-  if pos>=n: break
-  c=s[pos]
-  if c=='-'&&chomp==0 {chomp=1;pos++}
-  elif c=='+'&&chomp==0 {chomp=2;pos++}
-  elif '1' <=c <='9'&&exp==0 {exp=(c - '0') as uint;pos++}
-  else: break
- _skip_eol()?
- cind=if exp > 0: (if min_ind > 0: min_ind - 1 else: 0)+exp else: 0;have=exp > 0
- max_bsp=0;tnl=0;prev_more=false;has_c=false;last_break=false;saved=d._pool.len
- while pos < n:
-  ls=pos;sp=0;while pos < n&&s[pos]==' ' {pos++;sp++}
-  if sp==0&&_doc_marker(pos) {pos=ls;break}
-  // After the indentation spaces, a tab is content even on the first non-empty line.
-  if pos<n&&s[pos]=='\t'&&(if have: sp<cind else: sp<min_ind): fail bad_yaml
-  // Spaces beyond the block indentation are scalar content.
-  if _eol(pos)&&(!have||sp<=cind):
-   if !have&&sp>max_bsp: max_bsp=sp
-   if pos<n {_eat_nl();tnl++}
-   continue
-  if !have {if sp<min_ind {pos=ls;break};if sp < max_bsp: fail bad_yaml;cind=sp;have=true}
-  elif sp < cind {pos=ls;break}
-  es=ls+cind;ee=yi.line_end(s,pos)
-  more=sp>cind||s[es]=='\t'
-  if !has_c {for _..tnl: d._pool.push_byte('\n')}
-  elif !folded||prev_more||more {for _..(1+tnl): d._pool.push_byte('\n')}
-  elif tnl==0 {d._pool.push_byte(' ')}
-  else {for _..tnl: d._pool.push_byte('\n')}
-  d._pool.push(s[es..ee]);has_c=true;prev_more=more;tnl=0;last_break=ee<n;pos=ee;_eat_nl()
- if chomp!=1&&last_break: d._pool.push_byte('\n')
- if chomp==2: for _..tnl: d._pool.push_byte('\n')
- d._new_node(Kind.str_,saved,d._pool.len - saved)?
 _P._flow_ws()!bad_yaml: yi.flow_ws(src,&pos,flow_margin)?
 _P._flow_key(d *Doc,depth uint) (uint,uint)!bad_yaml uses alloc:
  kc=src[pos]
@@ -327,7 +290,9 @@ _P._inline(d *Doc,depth,min_ind uint,aidx ?uint=none,indentless_seq bool=false) 
  c=src[pos]
  if c=='&' {idx=_start_anchor(d,aidx)?;return _inline(d,depth,min_ind,idx,indentless_seq)? }
  if c=='*' {id=_resolve_alias(d,aidx,depth)?;_skip_eol()?;return id}
- if c=='|'||c=='>' {id=_block_scalar(d,min_ind)?;_end_anchor(aidx,id);return id}
+ if c=='|'||c=='>':
+  o,l=yi.parse_block(src,&pos,&d._pool,min_ind)?
+  id=d._new_node(Kind.str_,o,l)?;_end_anchor(aidx,id);return id
  if c=='['||c=='{' {flow_margin=min_ind as u32;id=_flow(d,depth,aidx)?;_skip_eol()?;return id}
  if c=='"' {o,l=_dq(d,min_ind)?;_skip_eol()?;id=d._new_node(Kind.str_,o,l)?;_end_anchor(aidx,id);return id}
  if c=='\'' {o,l=_sq(d,min_ind)?;_skip_eol()?;id=d._new_node(Kind.str_,o,l)?;_end_anchor(aidx,id);return id}
