@@ -826,14 +826,18 @@ def _pack_out_req(method: bytes, host: bytes, path: bytes, eh: bytes, body: byte
     )
 
 
+def _hpack_literal(prefix: bytes, name: bytes, val: bytes) -> bytes:
+    if len(name) >= 127 or len(val) >= 127:
+        raise ValueError("fixture literal needs a one-byte name and value length")
+    return prefix + bytes([len(name)]) + name + bytes([len(val)]) + val
+
+
 def _hpack_lit_noidx(name: bytes, val: bytes) -> bytes:
-    assert len(name) < 127 and len(val) < 127
-    return b"\x00" + bytes([len(name)]) + name + bytes([len(val)]) + val
+    return _hpack_literal(b"\x00", name, val)
 
 
 def _hpack_lit_inc(name: bytes, val: bytes) -> bytes:
-    assert len(name) < 127 and len(val) < 127
-    return b"\x40" + bytes([len(name)]) + name + bytes([len(val)]) + val
+    return _hpack_literal(b"\x40", name, val)
 
 
 def _ws_frame(fin: bool, opcode: int, payload: bytes, masked: bool = False, mask: bytes = b"\x37\xfa\x21\x3d") -> bytes:
@@ -1252,13 +1256,8 @@ def build_http_url_deterministic() -> List[Case]:
         "outbound_cap",
         note="Outbound request with 255 extra headers + Host + Connection emits 257 headers",
     ))
-    cases.append(Case(
-        "out_req_bad_target_double_slash",
-        OP_OUT_REQ,
-        _pack_out_req(b"GET", b"example.com", b"//evil.com/a", b"", b""),
-        "BAD",
-        "target_validation",
-    ))
+    origin = _pack_out_req(b"GET", b"127.0.0.1", b"//notes.example/page", b"", b"")
+    cases.append(Case("out_req_origin_leading_empty_segment", OP_OUT_REQ, origin, "OK", "target_validation"))
     cases.append(Case(
         "out_ord_host_lz",
         OP_OUT_ORD,

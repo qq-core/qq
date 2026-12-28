@@ -86,7 +86,6 @@ pkg target_info(method, target str, raw_query bool = false) ?(str, uint):
    if q == 0 || !url.valid_raw_query(target[q + 1..]): return none
    target = target[..q]
  if target[0] == '/':
-  if target.len >= 2 && target[1] == '/': return none
   return if url.valid_target_chars(target[1..]): ("", 0) else: none
  if str.index_of_byte(target, '#') != none: return none
  u, tail = url.parse_target(target) !badurl: return none
@@ -209,11 +208,23 @@ test "request-target validation enforces RFC 9112 forms":
  assert(valid_target("GET", "/") && valid_target("GET", "/a/b?x=1&y=2") && valid_target("GET", "http://example.com:80/a?b=1"))
  assert(valid_target("OPTIONS", "*") && valid_target("CONNECT", "example.com:443") && valid_target("CONNECT", "[::1]:443"))
  assert(matches_target("example.com", "example.com:443", true) && !matches_target("example.com:", "example.com:443", true))
- for bad in ["", "//evil.com/a", "/a\\b", "/a#frag", "/a[0]", "/a]b", "/a b", "/a\x7f", "http://example.com/a#f", "ftp://example.com/", "relative", "*"]:
+ for bad in ["","//notes.example/%x0","/a\\b","/a#frag","/a[0]","/a]b","/a b","/a\x7f","http://example.com/a#f","ftp://example.com/","relative","*"]:
   assert(!valid_target("GET", bad))
  for bad in ["example.com", "example.com:65536", ":443", "[::1]", "[v1.a:443]", "[::1]:", "[::1]:80:81"]:
   assert(!valid_target("CONNECT", bad))
  assert(valid_target("CONNECT", "[v1.a:443]:80"))
+
+test "HTTP origin-form keeps leading empty segments separate from Host":
+ for target in ["//","//notes.example/page?sort=asc","///daily"]:
+  for raw_order in [false,true]:
+   storage byte[512]
+   allocated,n=http_frame.prepare_req(storage[..],"GET","blog.example",8080,target,"","",raw_order,true)?
+   assert((n==0)==raw_order)
+   wire=if n==0: allocated.as_str() else: storage[..n] as str
+   first=f"GET {target} HTTP/1.1\r\n"
+   assert(str.starts_with(wire,first.as_str()))
+   req=http.parse_req_buf(str.buf_from(wire),0)?
+   assert(req.path()==target&&req.authority()=="blog.example:8080")
 
 test "Upgrade names its Connection option and a 101 switches away from HTTP":
  for keep in [false, true]:

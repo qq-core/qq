@@ -135,7 +135,7 @@ test "HTTP Resp.should_keep_alive, HEAD parse_resp_buf, 101 bytes, and header co
  bad_r.push("\r\n")
  assert(_parse_resp_err(bad_r.as_str(), 0) == 1)
  // Request-target validation on parse_req_buf and outbound request.
- for bad_t in ["//evil.com/a", "/a\\b", "/a#frag", "/a[0]", "/a]b", "/a%00b", "relative", "*"]:
+ for bad_t in ["//notes.example/a#frag","/a\\b","/a#frag","/a[0]","/a]b","/a%00b","relative","*"]:
   raw_t = f"GET {bad_t} HTTP/1.1\r\nHost: example.com\r\n\r\n"
   assert(_parse_req_err(raw_t.as_str(), 0) == 1)
   rej = false

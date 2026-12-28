@@ -1,3 +1,4 @@
+import std/http
 import std/str
 import std/ws
 import std/ws_wire
@@ -56,3 +57,14 @@ test "The standard WebSocket handshake rejects options the client did not offer"
  for field in ["Sec-WebSocket-Extensions: permessage-deflate", "sEc-WebSocket-Protocol: chat", "Sec-WebSocket-Protocol:"]:
   response = f"{status}{upgrade}{accept}{field}\r\n\r\n"
   assert(!ws_wire.verify_server_response(key, response.as_str()))
+
+test "WebSocket upgrade preserves leading empty resource segments":
+ path="//room.example/lobby?locale=en"
+ host="chat.example"
+ key="dGhlIHNhbXBsZSBub25jZQ=="
+ wire=str.buf_new()
+ ws.client_handshake_req(host,path,key,&wire)
+ assert(wire.len > 0)
+ req=http.parse_req_buf(wire,0)?
+ assert(req.method()=="GET"&&req.path()==path&&req.authority()==host)
+ assert(req.header("Upgrade")=="websocket"&&req.header("Sec-WebSocket-Key")==key)
