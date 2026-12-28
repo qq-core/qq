@@ -272,7 +272,7 @@ collect_refs(wsp *Pool,ctx const *Ctx,query str,hits *Vec<RefHit>) uses alloc me
       w.bare_mod_ok=if w.scope.value.len>0: w.bare_len else: w.bare_type
       _rw_e(&w,p.def_e,0);w.bare_mod_ok=outer
     if w.q_qual.len>0: w.scope.seed(fd)
-    _walk_body(&w,&fd)
+    _walk_body(&w,dl.a)
    elif k==DK_STRUCT {w.encl=dl.name;for fi..dl.d {f=ctx.fields[dl.c+fi];_rw_ty(&w,f.ty,f.line,f.col)}}
    elif k==DK_ENUM:
     w.encl=dl.name
@@ -310,41 +310,47 @@ _render_refs(ctx const *Ctx,hits const *Vec<RefHit>,limit,budget uint,as_json bo
  if as_json: sb.push_byte(']')
  elif shown < hits.len: sb.push(f"... +{hits.len-shown} more\n")
 
-pkg walk_calls(w *RW,wsp *Pool,mi uint,fd FnDecl) uses alloc mem:
- ctx=w.ctx;m=ctx.mods[mi]
- if w.cur_mod!=m.name {_setup_imps(w,mi,wsp);w.cur_mod=m.name}
- w.scope.seed(fd);w.cals.clear()
- if w.values: for i..fd.par_n: _rw_e(w,ctx.params[fd.par_s+i].def_e,0)
- _walk_body(w,&fd)
+pkg walk_calls(w *RW,wsp *Pool,mi,fn_idx uint) uses alloc mem:
+ if w.cur_mod!=w.ctx.mods[mi].name:
+  _setup_imps(w,mi,wsp)
+  w.cur_mod=w.ctx.mods[mi].name
+ scope=w.scope
+ fd=w.ctx.fndecls[fn_idx]
+ scope.seed(fd);w.cals.clear()
+ if w.values:
+  s=fd.par_s;n=fd.par_n
+  for i..n {id=w.ctx.params[s+i].def_e;_rw_e(w,id,0)}
+ _walk_body(w,fn_idx)
 
-_walk_body(w *RW,fd const *FnDecl) uses alloc:
- ctx=w.ctx
- for i..fd.req_n: _rw_e(w,ctx.ids[fd.req_s+i],0)
- for i..fd.ens_n: _rw_e(w,ctx.ids[fd.ens_s+i],0)
- _rw_ss(w,fd.body_s,fd.body_n,0)
+_walk_body(w *RW,fn_idx uint) uses alloc:
+ fd=w.ctx.fndecls[fn_idx]
+ rs=fd.req_s;rn=fd.req_n;es=fd.ens_s;en=fd.ens_n;s=fd.body_s;n=fd.body_n
+ for i..rn {id=w.ctx.ids[rs+i];_rw_e(w,id,0)}
+ for i..en {id=w.ctx.ids[es+i];_rw_e(w,id,0)}
+ _rw_ss(w,s,n,0)
 
 _collect_callees(wsp *Pool,ctx const *Ctx,found const *Vec<sym.DeclId>,out *Vec<str>) uses alloc:
  use index=refs_callees.index()
  mods=map.str_new()
  aliases=map.str_new();scope=sym.ref_scope(ctx);avals=vec.new<str>()
  hits=vec.new<RefHit>();cals=vec.new<CalRef>();seen=map.str_new();sb=str.buf_with_cap(128)
+ for i,m in ctx.mods: mods.set(m.name,i)
  w=RW{=ctx mode=1 mods=&mods aliases=&aliases scope=&scope avals=&avals hits=&hits cals=&cals}
- for i,m in ctx.mods: w.mods.set(m.name,i)
  for id in found:
   mi=id.mi;dl=&ctx.decls[id.di]
   if dl.kind!=DK_FN: continue
-  walk_calls(&w,wsp,mi,ctx.fndecls[dl.a])
-  if w.cals.len==0: continue
+  walk_calls(&w,wsp,mi,dl.a)
+  if cals.len==0: continue
   if index.slots.len==0:
    names=map.str_new()
    // An ambiguous query needs one shared index for all its declarations.
-   if found.len==1: for c in w.cals: names.set(c.name,1)
+   if found.len==1: for c in cals: names.set(c.name,1)
    index.build(ctx,wsp,&names)
-  for cr in w.cals:
+  for cr in cals:
    mod=""
    if cr.qual.len>0&&cr.recv==none:
     rm=_res_alias(&w,cr.qual)
-    if w.mods.has(rm): mod=rm
+    if mods.has(rm): mod=rm
    slot=index.find(ctx,wsp,mi,cr.qual,mod,cr.name,cr.recv) else continue
    if slot.di==id.di: continue
    sb.clear()

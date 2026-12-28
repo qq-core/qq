@@ -72,7 +72,7 @@ pkg library(sm const *Sema,sp *Pool,roots const *map.StrMap) Library uses alloc 
   i=0
   while i<lib.templates.len:
    t=lib.templates[i]; i++
-   refs.walk_calls(&w,sp,t.module,ctx.fndecls[ctx.decls[t.decl_idx].a])
+   refs.walk_calls(&w,sp,t.module,ctx.decls[t.decl_idx].a)
    for c in w.cals: _follow(sm,&lib,sp,t.module,c)
    for id in w.lambdas: lib.lambdas.push(Lambda{t.module id})
    w.lambdas.clear()
