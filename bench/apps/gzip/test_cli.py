@@ -33,6 +33,41 @@ def decode_single_member(data: bytes) -> bytes:
     return decoded
 
 
+def check_short_reads(binary, root, env):
+    import select
+
+    boundary = 65535
+    plain = (bytes(range(256)) * 257)[:boundary + 2]
+    source = root / "fragmented.bin"
+    source.write_bytes(plain)
+    named = subprocess.run([binary, source, "-", "6"], capture_output=True, env=env, timeout=30, check=True)
+
+    # The one-page Linux pipe has one buffer slot. POLLOUT waits until its
+    # fragment is read, including the three-byte fragment across the boundary.
+    offsets = (*range(0, boundary - 1, 4096), boundary - 1, len(plain))
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as diagnostics:
+        with subprocess.Popen([binary, "-", "-", "6"], stdin=subprocess.PIPE, stdout=output,
+                              stderr=diagnostics, env=env, pipesize=1, bufsize=0) as child:
+            try:
+                with child.stdin as pipe:
+                    writable = select.poll()
+                    writable.register(pipe, select.POLLOUT)
+                    for start, end in zip(offsets, offsets[1:]):
+                        if writable.poll(30_000) != [(pipe.fileno(), select.POLLOUT)]:
+                            raise AssertionError("gzip input pipe closed or did not drain")
+                        if pipe.write(plain[start:end]) != end - start:
+                            raise AssertionError("gzip input fragment was not written in full")
+                status = child.wait(timeout=30)
+            except BaseException:
+                child.kill()
+                raise
+        output.seek(0)
+        diagnostics.seek(0)
+        encoded, error = output.read(), diagnostics.read()
+    if status or error or named.stderr or encoded != named.stdout or decode_single_member(encoded) != plain:
+        raise AssertionError(f"fragmented stdin compression failed: {status} {error!r} {named.stderr!r}")
+
+
 def check_streaming(binary, source, block, env):
     import resource
 
@@ -240,6 +275,7 @@ def main() -> int:
         joined.write_bytes(gzip.compress(b"", mtime=0))
         extract(0, "0")
         if sys.platform == "linux":
+            check_short_reads(binary, root, child_env)
             check_streaming(binary, joined, original, child_env)
         bad = run(binary, source, root / "bad-level.gz", child_env, "2")
         if bad.returncode == 0:
