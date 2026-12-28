@@ -6,6 +6,8 @@ _NUM_UNITS=16
 _CHUNK_BYTES=16384
 _INLINE_MAX=320
 
+struct Definition: fid,start uint
+
 _line_end(s str,pos uint) uint:
  i=pos;n=s.len
  while i < n&&s[i]!='\n': i++
@@ -21,6 +23,10 @@ _fn_line_id(line str,is_def bool) uint:
   while j < line.len&&'0' <=line[j] <='9' {v=v * 10+((line[j] - '0') as uint);j++;d++}
   if d > 0&&j < line.len&&line[j]=='(': return v
  ast.NO
+
+_body(src str,defs const []Definition,i,end uint) str:
+ next=if i+1 < defs.len: defs[i+1].start else: end
+ src[defs[i].start..next]
 
 _fn_external(src str) str:
  n=if str.starts_with(src,"static inline "): 14 else: 7
@@ -39,9 +45,7 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>) int us
  init_pos=str.rfind(c_src,init_pat) else return 0
  if init_pos <=argc_pos+argc_pat.len: return 0
 
- use fn_s=vec.with_cap<uint>(512)
- use fn_e=vec.with_cap<uint>(512)
- use fn_id=vec.new<uint>()
+ use defs=vec.with_cap<Definition>(512)
  pos=argc_pos+argc_pat.len
  defs_end=init_pos+1
  prefix="\nstatic "
@@ -58,14 +62,11 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>) int us
   le=_line_end(c_src,pos)
   fid=_fn_line_id(c_src[pos..le],true)
   if fid!=ast.NO:
-   if fn_s.len > 0: fn_e.push(pos)
-   else: fn_id.reserve(512)
-   fn_s.push(pos);fn_id.push(fid)
+   defs.push(Definition{fid start=pos})
    if fid > max_id: max_id=fid
   pos=le
- if fn_s.len < 16: return 0
- defs_start=fn_s[0]
- fn_e.push(defs_end)
+ if defs.len < 16: return 0
+ defs_start=defs[0].start
 
  use hdr=str.buf_with_cap(131072)
  use u0_pre=str.buf_with_cap(4096)
@@ -75,15 +76,15 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>) int us
 
  // Promote tiny functions without `qqit_` refs to `static inline` in `qq_common.h`
  // so cross-TU hot helpers (`vec.clear`, `v_top`, `swar_eq`, etc.) inline freely.
- use is_inl=vec.zeros<byte>(fn_s.len)
+ use is_inl=vec.zeros<byte>(defs.len)
  use inl_id=vec.zeros<byte>(max_id+1)
  inl_n=0
  if oflag!="-O0":
-  for fi..fn_s.len:
-   body=c_src[fn_s[fi]..fn_e[fi]]
+  for fi..defs.len:
+   body=_body(c_src,defs[..],fi,defs_end)
    small=_fn_external(body).len+7 <=_INLINE_MAX
    if small&&!str.starts_with(body,c_link.SINGLE_FN)&&!str.contains(body,"qqit_"):
-    is_inl[fi]=1;inl_id[fn_id[fi]]=1;inl_n++
+    is_inl[fi]=1;inl_id[defs[fi].fid]=1;inl_n++
 
  pos=argc_pos+argc_pat.len
  while pos < defs_start:
@@ -118,9 +119,9 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>) int us
   pos=le
 
  if inl_n > 0:
-  for fi..fn_s.len:
+  for fi..defs.len:
    if is_inl[fi]!=0:
-    hdr.push("static inline ");hdr.push(_fn_external(c_src[fn_s[fi]..fn_e[fi]]))
+    hdr.push("static inline ");hdr.push(_fn_external(_body(c_src,defs[..],fi,defs_end)))
 
  // Group adjacent small functions into ~16 KiB chunks (preserving intra-module inlining)
  // while keeping large functions isolated, then LPT-pack chunks across deterministic TUs
@@ -129,12 +130,12 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>) int us
  use ch_e=vec.with_cap<uint>(512)
  use ch_w=vec.with_cap<uint>(512)
  cs=0;cw=0
- for fi..fn_s.len:
+ for fi..defs.len:
   if is_inl[fi]!=0: continue
-  fsz=_fn_external(c_src[fn_s[fi]..fn_e[fi]]).len+7
+  fsz=_fn_external(_body(c_src,defs[..],fi,defs_end)).len+7
   if fi > cs&&cw+fsz > _CHUNK_BYTES {ch_s.push(cs);ch_e.push(fi);ch_w.push(cw);cs=fi;cw=0}
   cw+=fsz
- if cs < fn_s.len {ch_s.push(cs);ch_e.push(fn_s.len);ch_w.push(cw)}
+ if cs < defs.len {ch_s.push(cs);ch_e.push(defs.len);ch_w.push(cw)}
 
  n_ch=ch_s.len
  n_units=if n_ch < _NUM_UNITS: n_ch else: _NUM_UNITS
@@ -168,7 +169,7 @@ pkg prepare(sp *Pool,c_src,stage_dir,oflag str,c_paths,o_paths *Vec<str>) int us
    for k in ch_s[ci]..ch_e[ci]:
     if is_inl[k]!=0: continue
     // Remove internal linkage and inline hints for functions shared across split units.
-    ubuf.push(_fn_external(c_src[fn_s[k]..fn_e[k]]))
+    ubuf.push(_fn_external(_body(c_src,defs[..],k,defs_end)))
   if ui==0: ubuf.push(c_src[defs_end..])
   cp=join_su(sp,join2(sp,stage_dir,"/u"),ui,".c")
   op=join_su(sp,join2(sp,stage_dir,"/u"),ui,".o")
