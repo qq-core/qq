@@ -336,7 +336,8 @@ pkg pinned_dir(sp *Pool,hash str,err *str,allow_missing bool=false) str uses io 
  dir
 
 /// Only list may accept an absent cache entry as an empty path without an error.
-pkg verified_dir(sp *Pool,hash str,err *str,allow_missing bool=false,capture ?*ManifestCapture=none) str uses io alloc mem:
+pkg verified_dir(sp *Pool,hash str,err *str,allow_missing bool=false,
+ capture ?*ManifestCapture=none) str uses io alloc mem:
  dir=pinned_dir(sp,hash,err,allow_missing)
  if dir.len==0: return ""
  got=hash_dir(sp,dir,err,capture)

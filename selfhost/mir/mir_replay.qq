@@ -332,7 +332,8 @@ _derive(v Inst,rs const []Range,first uint) Range:
  a=rs[v.x-first];b=rs[v.y-first]
  if v.op==BO_AND: return _bits(a.ones&b.ones,a.possible&b.possible)
  if v.op==BO_OR: return _bits(a.ones|b.ones,a.possible|b.possible)
- if v.op==BO_XOR: return _bits((a.ones & ~b.possible)|(b.ones & ~a.possible),(a.possible & ~b.ones)|(b.possible & ~a.ones))
+ if v.op==BO_XOR: return _bits((a.ones & ~b.possible)|(b.ones & ~a.possible),
+  (a.possible & ~b.ones)|(b.possible & ~a.ones))
  if v.op in BO_SHL,BO_SHR:
   lo=b.ones&63;hi=b.possible&63
   if lo==hi: return if v.op==BO_SHL: _left(a,lo) else: _right(a,lo)

@@ -1,8 +1,8 @@
 /// The caller keeps normalized local paths and text alive throughout load.editor.
 import pool.*
 
-EDITOR_MAX_FILE_BYTES = 1024 * 1024
-EDITOR_MAX_TOTAL_BYTES = 8 * 1024 * 1024
+EDITOR_MAX_FILE_BYTES=1024 * 1024
+EDITOR_MAX_TOTAL_BYTES=8 * 1024 * 1024
 // Count each unique source in the loaded import graph, including the root.
 EDITOR_MAX_MODULES=4096
 
@@ -18,7 +18,7 @@ Budget.room() ?uint:
 
 Budget.commit(n uint):
  assert(files<EDITOR_MAX_MODULES&&n<=EDITOR_MAX_FILE_BYTES&&n<=EDITOR_MAX_TOTAL_BYTES-used)
- files++; used+=n
+ files++;used+=n
 
 struct Source: path,text str
 pkg struct Snapshot: paths Vec<str>,pool Pool
@@ -30,13 +30,13 @@ Index.close() uses alloc {names.close();missed.close();paths.close()}
 new_index() Index: Index{names=map.str_new() paths=pool_new()}
 
 Index.load(docs const []Source,watch bool,win bool=false) uses alloc mem io:
- if docs.len==0 && !watch: return
- active=true; self.watch=watch
+ if docs.len==0&&!watch: return
+ active=true;self.watch=watch
  for i..docs.len:
   p=docs[i].path
   names.set(paths.dup(p),i)
   cp=phys_path(&paths,p,win)
-  if cp.len>0 && cp!=p: names.set(cp,i)
+  if cp.len>0&&cp!=p: names.set(cp,i)
 
 // Only a resolved local path can opt a package into open document reads.
 Index.live(ps const *load.PkgState,pi uint) bool:
@@ -66,9 +66,9 @@ Index.same_missed(expected const []str) bool uses alloc:
 
 // A file that has never been saved cannot itself be canonicalized. Resolve
 // its existing parent before the loader checks the ordinary allowed roots.
-missing_path(sp *Pool, path str, win bool) str uses alloc mem io:
+missing_path(sp *Pool,path str,win bool) str uses alloc mem io:
  dir=pkg_cache.canon(sp,source_path.parent(path,win))
- if dir.len==0 || !fs.is_dir(dir): return ""
+ if dir.len==0||!fs.is_dir(dir): return ""
  pkg_cache.join_raw(sp,dir,path_base(path))
 
 // Resolve symlinked ancestor directories without following a direct file symlink.
@@ -87,20 +87,21 @@ _read_capped(path str,max_bytes uint) str!read|limit uses alloc mem io:
  f=fs.open(path) !_: fail read
  sz=f.size() !_: fail read
  if sz>max_bytes: fail limit
- b=str.buf_with_cap(sz+1); tmp byte[16384]
+ b=str.buf_with_cap(sz+1);tmp byte[16384]
  while true:
   n=f.read(tmp[..]) !_: fail read
   if n==0: break
   if n>max_bytes-b.len: fail limit
   b.push(tmp[..n] as str)
  b.reserve(1)
- trust { b.ptr[b.len]=0; p=b.ptr as uint; n=b.len; b.ptr=0 as *byte; b.len=0; b.cap=0; (p as const *byte)[..n] as str }
+ trust {b.ptr[b.len]=0;p=b.ptr as uint;n=b.len;b.ptr=0 as *byte;b.len=0;b.cap=0;(p as const *byte)[..n] as str}
 
 // Both editor reads and proposed CLI edits must produce an independently
 // owned source, including for an empty document.
-read(path str, edits const []load.Edit, docs const []Source, slot uint,budget ?*Budget=none) str!read|limit uses alloc mem io:
+read(path str,edits const []load.Edit,docs const []Source,slot uint,
+ budget ?*Budget=none) str!read|limit uses alloc mem io:
  max_bytes=ast.NO
- if b=budget { max_bytes=b.room() else fail limit }
+ if b=budget {max_bytes=b.room() else fail limit}
  if slot!=ast.NO:
   text=docs[slot].text
   if text.len>max_bytes: fail limit
@@ -114,7 +115,7 @@ read(path str, edits const []load.Edit, docs const []Source, slot uint,budget ?*
   e=&edits[i]
   if e.path.as_str()!=path: continue
   text=e.after.as_str()
-  if text.len>max_bytes { free(src.ptr as *byte); fail limit }
+  if text.len>max_bytes {free(src.ptr as *byte);fail limit}
   p=realloc(src.ptr as *byte,text.len+1)
   if text.len!=0: memcpy(p,text.ptr,text.len)
   p[text.len]=0

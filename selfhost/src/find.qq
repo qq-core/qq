@@ -1,90 +1,91 @@
 /// Standard library listings and lexical search with optional session reuse.
 import cli_find_output: Hit,offer_builtin,render
-import ast.*; import cli_aux.*; import pool.*; import sigs.*
+import ast.*;import cli_aux.*;import pool.*;import sigs.*
 import cli_find_term: Term,row_prefixes,search_term
 
 const LIMIT=20
 
 // Keep one qualified spelling. A zero function-name length marks a non-callable declaration.
 struct Row: line,mod_n,fn_leaf_n uint,full,sig,docs,errs str,prefixes uint
-struct Index: files Vec<File>, rows Vec<Row>, wp Pool
-pkg struct ErrAliases: names map.StrMap, slots map.U64Map, decls,starts,lens,tags,mod_starts Vec<uint>
+struct Index: files Vec<File>,rows Vec<Row>,wp Pool
+pkg struct ErrAliases: names map.StrMap,slots map.U64Map,decls,starts,lens,tags,mod_starts Vec<uint>
 
 ErrAliases.close() uses alloc:
- names.close(); slots.close(); decls.close(); starts.close(); lens.close(); tags.close(); mod_starts.close()
+ names.close();slots.close();decls.close();starts.close();lens.close();tags.close();mod_starts.close()
 
-ErrAliases.at(slot uint, tag str) ?uint:
+ErrAliases.at(slot uint,tag str) ?uint:
  if mod_starts.len > 0: slots.get(slot) else: names.get(tag)
 
-_append_err_tags(ctx const *Ctx, ea ?const *ErrAliases, s, n uint, out *Vec<str>) uses alloc:
+_append_err_tags(ctx const *Ctx,ea ?const *ErrAliases,s,n uint,out *Vec<str>) uses alloc:
  for i..n:
-  tg = ctx.strs[s + i]
-  if err_syntax.ty(ctx,s+i)!=NO { out.push(tg); continue }
-  if al = ea:
-   if aid = al.at(s+i,tg):
-    st = al.starts[aid]
-    if st != NO:
-     ln = al.lens[aid]
-     for j..ln: out.push(ctx.strs[al.tags[st + j]])
+  tg=ctx.strs[s+i]
+  if err_syntax.ty(ctx,s+i)!=NO {out.push(tg);continue}
+  if al=ea:
+   if aid=al.at(s+i,tg):
+    st=al.starts[aid]
+    if st!=NO:
+     ln=al.lens[aid]
+     for j..ln: out.push(ctx.strs[al.tags[st+j]])
      continue
   out.push(tg)
 
-_resolve_err_set(ctx const *Ctx, ea ?const *ErrAliases, ea_s, ea_n, es_s, es_n uint, out *Vec<str>) uses alloc:
- _append_err_tags(ctx, ea, ea_s, ea_n, out)
- sort_strs(out); dedup_strs(out)
- if es_n == 0: return
- use rem = vec.new<str>()
- _append_err_tags(ctx, ea, es_s, es_n, &rem)
- w = 0
+_resolve_err_set(ctx const *Ctx,ea ?const *ErrAliases,ea_s,ea_n,es_s,es_n uint,out *Vec<str>) uses alloc:
+ _append_err_tags(ctx,ea,ea_s,ea_n,out)
+ sort_strs(out);dedup_strs(out)
+ if es_n==0: return
+ use rem=vec.new<str>()
+ _append_err_tags(ctx,ea,es_s,es_n,&rem)
+ w=0
  for i..out.len:
-  cur = (*out)[i]; drop = false
-  for j..rem.len { if rem[j] == cur { drop = true; break } }
-  if !drop { (*out)[w] = cur; w++ }
+  cur=(*out)[i];drop=false
+  for j..rem.len {if rem[j]==cur {drop=true;break}}
+  if !drop { (*out)[w]=cur;w++}
  out.truncate(w)
 
 pkg empty_err_aliases() ErrAliases:
- ErrAliases{names=map.str_new() slots=map.u64_new() decls=vec.new<uint>() starts=vec.new<uint>() lens=vec.new<uint>() tags=vec.new<uint>() mod_starts=vec.new<uint>()}
+ ErrAliases{names=map.str_new() slots=map.u64_new() decls=vec.new<uint>()
+  starts=vec.new<uint>() lens=vec.new<uint>() tags=vec.new<uint>() mod_starts=vec.new<uint>()}
 
-pkg resolve_err_aliases(ctx const *Ctx, m Mod) ErrAliases uses alloc:
- ea = empty_err_aliases()
+pkg resolve_err_aliases(ctx const *Ctx,m Mod) ErrAliases uses alloc:
+ ea=empty_err_aliases()
  for i..m.decl_n:
-  idx = m.decl_s + i; dl = ctx.decls[idx]
-  if dl.kind != DK_ERRALIAS || ea.names.has(dl.name): continue
-  ea.names.set(dl.name, ea.decls.len); ea.decls.push(idx)
+  idx=m.decl_s+i;dl=ctx.decls[idx]
+  if dl.kind!=DK_ERRALIAS||ea.names.has(dl.name): continue
+  ea.names.set(dl.name,ea.decls.len);ea.decls.push(idx)
  expand_err_aliases(ctx,&ea)
  ea
 
-pkg expand_err_aliases(ctx const *Ctx, ea *ErrAliases) uses alloc:
- na = ea.decls.len
- if na == 0: return
- ea.starts.grow_fill(na, NO); ea.lens.reset_zeros(na)
- use color = vec.zeros<byte>(na); use cyclic = vec.zeros<byte>(na)
- use in_pos = vec.zeros<uint>(na)
- use stk_u = vec.new<uint>(); use stk_i = vec.new<uint>(); use order = vec.with_cap<uint>(na)
+pkg expand_err_aliases(ctx const *Ctx,ea *ErrAliases) uses alloc:
+ na=ea.decls.len
+ if na==0: return
+ ea.starts.grow_fill(na,NO);ea.lens.reset_zeros(na)
+ use color=vec.zeros<byte>(na);use cyclic=vec.zeros<byte>(na)
+ use in_pos=vec.zeros<uint>(na)
+ use stk_u=vec.new<uint>();use stk_i=vec.new<uint>();use order=vec.with_cap<uint>(na)
  for root..na:
-  if color[root] != 0: continue
-  color[root] = 1; in_pos[root] = 0; stk_u.push(root); stk_i.push(0)
+  if color[root]!=0: continue
+  color[root]=1;in_pos[root]=0;stk_u.push(root);stk_i.push(0)
   while stk_u.len > 0:
-   top = stk_u.len - 1; u = stk_u[top]; ti = stk_i[top]
-   dl = ctx.decls[ea.decls[u]]; tot = dl.b + dl.d
-   if ti >= tot { stk_u.truncate(top); stk_i.truncate(top); color[u] = 2; order.push(u); continue }
-   stk_i[top] = ti + 1
+   top=stk_u.len - 1;u=stk_u[top];ti=stk_i[top]
+   dl=ctx.decls[ea.decls[u]];tot=dl.b+dl.d
+   if ti>=tot {stk_u.truncate(top);stk_i.truncate(top);color[u]=2;order.push(u);continue}
+   stk_i[top]=ti+1
    if ti<dl.b&&err_syntax.ty(ctx,dl.a+ti)!=NO: continue
-   slot = if ti < dl.b: dl.a + ti else: dl.c + (ti - dl.b)
-   v = ea.at(slot,ctx.strs[slot]) ?? NO
-   if v == NO: continue
-   if color[v] == 0 { color[v] = 1; in_pos[v] = stk_u.len; stk_u.push(v); stk_i.push(0) }
-   elif color[v] == 1 { for k in in_pos[v]..stk_u.len: cyclic[stk_u[k]] = 1 }
- use ev = vec.new<str>()
+   slot=if ti < dl.b: dl.a+ti else: dl.c+(ti - dl.b)
+   v=ea.at(slot,ctx.strs[slot]) ??NO
+   if v==NO: continue
+   if color[v]==0 {color[v]=1;in_pos[v]=stk_u.len;stk_u.push(v);stk_i.push(0)}
+   elif color[v]==1 {for k in in_pos[v]..stk_u.len: cyclic[stk_u[k]]=1}
+ use ev=vec.new<str>()
  for u in order:
-  if cyclic[u] != 0: continue
-  dl = ctx.decls[ea.decls[u]]; ev.clear()
-  _resolve_err_set(ctx, ea, dl.a, dl.b, dl.c, dl.d, &ev)
-  ea.starts[u] = ea.tags.len
+  if cyclic[u]!=0: continue
+  dl=ctx.decls[ea.decls[u]];ev.clear()
+  _resolve_err_set(ctx,ea,dl.a,dl.b,dl.c,dl.d,&ev)
+  ea.starts[u]=ea.tags.len
   for t in ev:
    tid=_slot(ctx,ea,dl.a,dl.b,t)
    if tid!=NO: ea.tags.push(tid)
-  ea.lens[u] = ea.tags.len - ea.starts[u]
+  ea.lens[u]=ea.tags.len - ea.starts[u]
 
 // Keep the slot from the alias being expanded. A different alias can give the same tag another type.
 _slot(ctx const *Ctx,ea ?const *ErrAliases,s,n uint,tag str) uint:
@@ -114,33 +115,37 @@ _member(ctx const *Ctx,slot uint,sb *Buf,opened *bool,ea ?const *ErrAliases) use
  if slot==NO: return
  t=err_syntax.ty(ctx,slot)
  if t==NO: return
- if !(*opened) { sb.push(",\"err_payloads\":{"); *opened=true } else: sb.push_byte(',')
- push_jstr(sb,ctx.strs[slot]); sb.push_byte(':')
- use tmp=Buf{}; fmt_te_to(ctx,t,&tmp,ea); push_jstr(sb,tmp.as_str())
+ if !(*opened) {sb.push(",\"err_payloads\":{");*opened=true} else: sb.push_byte(',')
+ push_jstr(sb,ctx.strs[slot]);sb.push_byte(':')
+ use tmp=Buf{};fmt_te_to(ctx,t,&tmp,ea);push_jstr(sb,tmp.as_str())
 
 pkg push_aliases_json(ctx const *Ctx,ea const *ErrAliases,mi uint,opts SigsOpts,sb *Buf) uses alloc:
- first=false; start=0; end=ea.decls.len
- if ea.mod_starts.len>0 { start=ea.mod_starts[mi]; end=ea.mod_starts[mi+1] }
+ first=false;start=0;end=ea.decls.len
+ if ea.mod_starts.len>0 {start=ea.mod_starts[mi];end=ea.mod_starts[mi+1]}
  for i in start..end:
   dl=ctx.decls[ea.decls[i]]
   if ea.starts[i]==NO||opts.only_pub&&!doc.pub_decl(dl): continue
-  j_open(sb,&first,"err_aliases"); sb.push("{\"name\":"); push_jstr(sb,dl.name); sb.push(",\"tags\":[")
-  for j..ea.lens[i] { if j>0: sb.push_byte(','); push_jstr(sb,ctx.strs[ea.tags[ea.starts[i]+j]]) }
-  sb.push_byte(']'); opened=false
+  j_open(sb,&first,"err_aliases");sb.push("{\"name\":");push_jstr(sb,dl.name);sb.push(",\"tags\":[")
+  for j..ea.lens[i] {if j>0: sb.push_byte(',');push_jstr(sb,ctx.strs[ea.tags[ea.starts[i]+j]])}
+  sb.push_byte(']');opened=false
   for j..ea.lens[i]: _member(ctx,ea.tags[ea.starts[i]+j],sb,&opened,ea)
   if opened: sb.push_byte('}')
-  jline(sb,dl.line,opts.lines); sb.push_byte('}')
+  jline(sb,dl.line,opts.lines);sb.push_byte('}')
  if first: sb.push_byte(']')
 
-pkg push_ast_errs_json(ctx const *Ctx, ea ?const *ErrAliases, fd FnDecl, sb *Buf) uses alloc:
+pkg push_ast_errs_json(ctx const *Ctx,ea ?const *ErrAliases,fd FnDecl,sb *Buf) uses alloc:
  if fd.ea_n > 0:
-  has_al = if al = ea: al.decls.len > 0 else: false
-  if !has_al && fd.ea_n == 1 && fd.es_n == 0 && ctx.err_tys.len==0:
-   sb.push(",\"errs\":["); push_jstr(sb, ctx.strs[fd.ea_s]); sb.push_byte(']')
+  has_al=if al=ea: al.decls.len > 0 else: false
+  if !has_al&&fd.ea_n==1&&fd.es_n==0&&ctx.err_tys.len==0:
+   sb.push(",\"errs\":[");push_jstr(sb,ctx.strs[fd.ea_s]);sb.push_byte(']')
    return
-  use ev = vec.new<str>()
-  _resolve_err_set(ctx, ea, fd.ea_s, fd.ea_n, fd.es_s, fd.es_n, &ev)
-  if ev.len > 0 { sb.push(",\"errs\":["); for i..ev.len { if i > 0: sb.push_byte(','); push_jstr(sb, ev[i]) }; sb.push_byte(']') }
+  use ev=vec.new<str>()
+  _resolve_err_set(ctx,ea,fd.ea_s,fd.ea_n,fd.es_s,fd.es_n,&ev)
+  if ev.len > 0 {
+   sb.push(",\"errs\":[");
+   for i..ev.len {if i > 0: sb.push_byte(',');push_jstr(sb,ev[i])};
+   sb.push_byte(']')
+  }
   elif fd.fallible: sb.push(",\"errs\":[\"*\"]")
   if ctx.err_tys.len>0:
    opened=false
@@ -152,18 +157,18 @@ pkg push_ast_errs_json(ctx const *Ctx, ea ?const *ErrAliases, fd FnDecl, sb *Buf
 new_index() Index: Index{wp=pool_new()}
 
 Index.clear() uses alloc:
- files.clear(); rows.clear(); wp.rewind(PoolMark{})
+ files.clear();rows.clear();wp.rewind(PoolMark{})
 
 modules(sp *Pool,sdir str) Vec<str>!io uses alloc io mem:
  dir=sdir
  dl=fs.list_dir(dir) !_:
   // The SDK can be selected through a linked install. List its resolved directory.
   dir=pkg_cache.canon(sp,sdir)
-  if dir.len==0 || dir==sdir: fail io
+  if dir.len==0||dir==sdir: fail io
   fs.list_dir(dir)?
  paths=vec.new<str>()
- for nm, _ in dl:
-  if nm.len<=3 || nm[0]=='_' || !str.ends_with(nm,".qq"): continue
+ for nm,_ in dl:
+  if nm.len<=3||nm[0]=='_'||!str.ends_with(nm,".qq"): continue
   paths.push(pkg_cache.join_raw(sp,dir,nm))
  sort_strs(&paths)
  paths
@@ -177,15 +182,16 @@ _offer(r Row,terms const *Vec<Term>,hits *Vec<Hit>,total *uint,limit uint,sp *Po
  score=cli_find_term.score(terms,mod,leaf,name,r.full,r.sig,r.docs,r.fn_leaf_n!=0,&anchor)
  if score==0: return
  *total=*total+1
- if limit!=NO && hits.len==limit && hits[limit-1].score>=score: return
- if limit==NO || hits.len<limit: hits.push(Hit{})
+ if limit!=NO&&hits.len==limit&&hits[limit-1].score>=score: return
+ if limit==NO||hits.len<limit: hits.push(Hit{})
  j=hits.len-1
- while j>0&&hits[j-1].score<score { hits[j]=hits[j-1]; j-- }
+ while j>0&&hits[j-1].score<score {hits[j]=hits[j-1];j--}
  hits[j]=Hit{score r.line sp.dup(mod) sp.dup(name) sp.dup(r.sig) sp.dup(r.errs)
   cli_find_output.excerpt(r.docs,anchor,sp)}
 
-Index.search_to(terms const *Vec<Term>,sp *Pool,as_json bool,out *Buf,show_all bool=false,include_builtin bool=true) bool uses alloc:
- hits=vec.new<Hit>(); total=0; limit=if show_all: NO else: LIMIT
+Index.search_to(terms const *Vec<Term>,sp *Pool,as_json bool,out *Buf,
+ show_all bool=false,include_builtin bool=true) bool uses alloc:
+ hits=vec.new<Hit>();total=0;limit=if show_all: NO else: LIMIT
  if include_builtin: offer_builtin(terms,&hits,&total,sp)
  needed=cli_find_term.required_pairs(terms)
  for i..rows.len:
@@ -198,8 +204,8 @@ Index.search(terms const *Vec<Term>,sp *Pool,out *Buf) uses alloc:
 
 pkg struct Results:
  hits Vec<Hit>
- total, limit uint
- as_json, keep bool
+ total,limit uint
+ as_json,keep bool
 
 pkg Index.add(r Row,result *Results,terms const *Vec<Term>,sp *Pool) uses alloc:
  if result.keep:
@@ -211,25 +217,25 @@ pkg Index.add(r Row,result *Results,terms const *Vec<Term>,sp *Pool) uses alloc:
 Index.scan(paths const *Vec<str>,sdir str,terms const *Vec<Term>,sp *Pool,sb *Buf,as_json,keep bool,
  load_only bool=false,show_all bool=false,hit_count ?*uint=none,
  watch ?*find_reexports.Watch=none) (str,str) uses io alloc mem:
- finding=load_only || terms.len!=0; cnt=0
+ finding=load_only||terms.len!=0;cnt=0
  result=Results{limit=(if show_all: NO else: LIMIT) as_json=as_json keep=(keep||load_only)}
  use facades=vec.new<str>()
  use li=LineIdx{}
- use ctx=ctx_new(); use plan=query_cache.new(false)
- use toks=vec.new<tok.Tok>(); use ind=vec.new<uint>(); psc=prs.scratch_new()
+ use ctx=ctx_new();use plan=query_cache.new(false)
+ use toks=vec.new<tok.Tok>();use ind=vec.new<uint>();psc=prs.scratch_new()
  if finding&&!keep&&!load_only: offer_builtin(terms,&result.hits,&result.total,sp)
- if as_json && !finding: sb.push_byte('[')
+ if as_json&&!finding: sb.push_byte('[')
  for fp in *paths:
   if !fs.is_file(fp): continue
-  stem=str.path_stem(fp); nm=fp[fp.len-stem.len-3..]
+  stem=str.path_stem(fp);nm=fp[fp.len-stem.len-3..]
   src=pkg_cache.read_src(fp) !_ {
    if finding: return (nm,"qq find: cannot read module")
    continue
   }
   build_lines_into(src,&li)
   defer plan.rewind(&ctx,0)
-  ctx.silent=!finding; ctx.quiet=finding; fi=ctx.files.len; ctx.files.push(File{path=fp =src})
-  if finding && !str.is_utf8(src): return (nm,"qq find: invalid UTF-8")
+  ctx.silent=!finding;ctx.quiet=finding;fi=ctx.files.len;ctx.files.push(File{path=fp =src})
+  if finding&&!str.is_utf8(src): return (nm,"qq find: invalid UTF-8")
   lex.Lexer{ctx=&ctx file=fi out=&toks indents=&ind}.scan()
   use comments=doc_comments.Index{}
   if finding: comments.seed(src,&li,toks[..])
@@ -238,18 +244,18 @@ Index.scan(paths const *Vec<str>,sdir str,terms const *Vec<Term>,sp *Pool,sb *Bu
   if ctx.errs!=0: psc=prs.scratch_new()
   if finding:
    if ctx.errs!=0: return (nm,"qq find: cannot parse module")
-   if keep && !load_only: files.push(File{path=wp.dup(fp) src=wp.dup(src)})
+   if keep&&!load_only: files.push(File{path=wp.dup(fp) src=wp.dup(src)})
    find_rows.collect(self,&ctx,mid,&li,&comments,&result,terms,sp)
    if find_reexports.present(&ctx,ctx.mods[mid]): facades.push(fp)
    continue
-  nt = 0; nf = 0; doc.count_pub_ast(&ctx, mid, &nt, &nf)
-  if nt == 0 && nf == 0: continue
-  if !as_json { sb.push(stem); sb.push_byte('\n'); continue }
-  loc=li.nlines; mdoc=if loc>0: doc.strip_doc(get_line(src,&li,1)) else: ""
+  nt=0;nf=0;doc.count_pub_ast(&ctx,mid,&nt,&nf)
+  if nt==0&&nf==0: continue
+  if !as_json {sb.push(stem);sb.push_byte('\n');continue}
+  loc=li.nlines;mdoc=if loc>0: doc.strip_doc(get_line(src,&li,1)) else: ""
   if cnt > 0: sb.push_byte(',')
-  sb.push("{\"name\":"); push_jstr(sb, stem)
+  sb.push("{\"name\":");push_jstr(sb,stem)
   sb.push(f",\"loc\":{loc},\"types\":{nt},\"fns\":{nf}")
-  if mdoc.len > 0 { sb.push(",\"doc\":"); push_jstr(sb, mdoc) }
+  if mdoc.len > 0 {sb.push(",\"doc\":");push_jstr(sb,mdoc)}
   sb.push_byte('}')
   cnt++
  if w=watch: w.public_files=files.len
@@ -268,24 +274,24 @@ Index.scan(paths const *Vec<str>,sdir str,terms const *Vec<Term>,sp *Pool,sb *Bu
 _push_words(s str,out *Vec<Term>) uses alloc:
  pos=0
  while pos<s.len:
-  if str.is_space(s[pos]) { pos++; continue }
+  if str.is_space(s[pos]) {pos++;continue}
   start=pos
-  while pos<s.len && !str.is_space(s[pos]): pos++
+  while pos<s.len&&!str.is_space(s[pos]): pos++
   out.push(search_term(s[start..pos]))
 
 _render_batch(idx *Index,queries const *Vec<str>,sp *Pool,as_json,show_all bool,sb *Buf) uses alloc:
  if as_json: sb.push_byte('[')
  use qt=vec.new<Term>()
  for i..queries.len:
-  q=queries[i]; qt.clear(); _push_words(q,&qt)
+  q=queries[i];qt.clear();_push_words(q,&qt)
   if as_json:
    if i>0: sb.push_byte(',')
-   sb.push("{\"query\":"); push_jstr(sb,q); sb.push(",\"hits\":")
+   sb.push("{\"query\":");push_jstr(sb,q);sb.push(",\"hits\":")
    _=idx.search_to(&qt,sp,true,sb,show_all)
    sb.push_byte('}')
   else:
    if i>0: sb.push_byte('\n')
-   sb.push("== "); sb.push(q); sb.push(" ==\n")
+   sb.push("== ");sb.push(q);sb.push(" ==\n")
    _=idx.search_to(&qt,sp,false,sb,show_all)
  if as_json: sb.push_byte(']')
 
@@ -314,7 +320,7 @@ _dedup_queries(qs *Vec<str>) uses alloc:
  for i..qs.len:
   q=(*qs)[i]
   if seen.has(q): continue
-  seen.set(q,1); (*qs)[w]=q; w++
+  seen.set(q,1);(*qs)[w]=q;w++
  qs.truncate(w)
 
 /// Runs single or batched `qq find` queries in one std scan.
@@ -328,7 +334,7 @@ scan_find(sp *Pool,sdir str,as_json,show_all bool,raw_args const *Vec<str>,st,n 
  use sb=str.buf_with_cap(paths.len*80+64)
  use idx=new_index()
  // Single query: stream directly without retaining the index.
- if !multi_hint && queries.len==1:
+ if !multi_hint&&queries.len==1:
   count=0
   name,err=idx.scan(&paths,sdir,&all_terms,sp,&sb,as_json,false,false,show_all,&count)
   if err.len>0: return query_error(name,err,as_json)
@@ -340,59 +346,62 @@ scan_find(sp *Pool,sdir str,as_json,show_all bool,raw_args const *Vec<str>,st,n 
  use no_terms=vec.new<Term>()
  name,err=idx.scan(&paths,sdir,&no_terms,sp,&sb,as_json,true,true)
  if err.len>0: return query_error(name,err,as_json)
- if multi_hint && queries.len>1:
+ if multi_hint&&queries.len>1:
   _dedup_queries(&queries)
   if queries.len>1: _render_batch(&idx,&queries,sp,as_json,show_all,&sb)
   else: _=idx.search_to(&all_terms,sp,as_json,&sb,show_all)
  else:
   mark=sb.len
   found=idx.search_to(&all_terms,sp,as_json,&sb,show_all)
-  if !found && queries.len>1:
+  if !found&&queries.len>1:
    _dedup_queries(&queries)
    if queries.len>1:
     // Fall back to independent per-query hits only when at least two queries match.
     use probe=str.buf_new();use qt=vec.new<Term>();matched=0
     for q in queries:
-     qt.clear(); _push_words(q,&qt); probe.clear()
+     qt.clear();_push_words(q,&qt);probe.clear()
      if idx.search_to(&qt,sp,true,&probe,include_builtin=false): matched++
-    if matched>=2 { sb.truncate(mark); _render_batch(&idx,&queries,sp,as_json,show_all,&sb) }
+    if matched>=2 {sb.truncate(mark);_render_batch(&idx,&queries,sp,as_json,show_all,&sb)}
  if as_json: sb.push_byte('\n')
  io.print(sb.as_str())
  0
 
 /// `qq std [mod...] [--all] [--lines] [--json]`
-cmd_std(st, n uint) int uses io alloc mem:
- as_json = false; show_all = false
- use mod_args = vec.new<str>()
+cmd_std(st,n uint) int uses io alloc mem:
+ as_json=false;show_all=false
+ use mod_args=vec.new<str>()
  for i in st..n:
-  a = os.argv(i)
-  if a == "--json": as_json = true
-  elif a == "--all": show_all = true
-  elif a == "--lines": _ = 0
-  elif str.starts_with(a, "-"): return err_flag("std", a)
+  a=os.argv(i)
+  if a=="--json": as_json=true
+  elif a=="--all": show_all=true
+  elif a=="--lines": _=0
+  elif str.starts_with(a,"-"): return err_flag("std",a)
   else: mod_args.push(a)
- use sp = pool_new(); sdir = find_cli_std_dir(&sp)
- if sdir.len == 0: return query_error("std","qq std: std/ directory not found (set QQ_STD)",as_json)
+ use sp=pool_new();sdir=find_cli_std_dir(&sp)
+ if sdir.len==0: return query_error("std","qq std: std/ directory not found (set QQ_STD)",as_json)
  if mod_args.len > 0:
-  use fv = vec.with_cap<str>(mod_args.len)
-  use seen = map.str_new()
+  use fv=vec.with_cap<str>(mod_args.len)
+  use seen=map.str_new()
   for mod_arg in mod_args:
-   sub = mod_arg
-   if str.starts_with(sub, "std/"): sub = sub[4..]
-   if str.ends_with(sub, ".qq"): sub = sub[..sub.len - 3]
-   if sub.len == 0 || !pkg_cache.is_safe_rel_path(sub) { _=query_error(mod_arg,"qq std: invalid module",as_json); return 2 }
-   fp = join2(&sp, pkg_cache.join_raw(&sp, sdir, sub), ".qq")
+   sub=mod_arg
+   if str.starts_with(sub,"std/"): sub=sub[4..]
+   if str.ends_with(sub,".qq"): sub=sub[..sub.len - 3]
+   if sub.len==0||!pkg_cache.is_safe_rel_path(sub) {
+    _=query_error(mod_arg,"qq std: invalid module",as_json);
+    return 2
+   }
+   fp=join2(&sp,pkg_cache.join_raw(&sp,sdir,sub),".qq")
    kind=fs.path_kind(fp)
    if kind!=fs.PK_FILE:
     status=query_error(mod_arg,"qq std: module not found",as_json)
     if !as_json&&kind==fs.PK_MISSING: cli_sdk_hint.from_dir(&sp,sdir,sub)
     return status
    if seen.has(sub): continue
-   seen.set(sub, 1); fv.push(fp)
-  ctx = ctx_new(); defer close_ctx_srcs(&ctx)
-  if !parse_files_only(&ctx, &fv): return 1
-  use out = std_view.format_std_modules(&ctx, as_json, show_all)
-  io.print(out.as_str()); return 0
+   seen.set(sub,1);fv.push(fp)
+  ctx=ctx_new();defer close_ctx_srcs(&ctx)
+  if !parse_files_only(&ctx,&fv): return 1
+  use out=std_view.format_std_modules(&ctx,as_json,show_all)
+  io.print(out.as_str());return 0
  use terms=vec.new<Term>()
  scan_std(&sp,sdir,as_json,&terms)
 
