@@ -29,6 +29,8 @@ APPS = {
     "hash": ("hash.qq",), "data": ("data.qq",),
 }
 QQ_PROGRAMS = ("qq",)
+MAX_SOURCE_LINES = 500
+MAX_SOURCE_COLUMNS = 120
 _CARGO_ENV_UNSET = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS",
                     "CARGO_TARGET_*_RUSTFLAGS", "CARGO_PROFILE_RELEASE_*")
 
@@ -95,9 +97,19 @@ def order(programs, index):
     return row[::-1] if n % 2 and index // n % 2 else row
 
 
+def _check_source_limits(path):
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if len(lines) > MAX_SOURCE_LINES:
+        raise ValueError(f"{path} has {len(lines)} lines. The limit is {MAX_SOURCE_LINES}.")
+    for number, line in enumerate(lines, 1):
+        columns = len(line.expandtabs(8))
+        if columns > MAX_SOURCE_COLUMNS:
+            raise ValueError(f"{path} line {number} has {columns} columns. The limit is {MAX_SOURCE_COLUMNS}.")
+
+
 def source_sizes(qq, here, files, shared_tests):
     sources = {p: (here / p).read_text(encoding="utf8") for names in files.values() for p in names}
-    if any(len(source.splitlines()) > 500 for source in sources.values()):
+    if any(len(source.splitlines()) > MAX_SOURCE_LINES for source in sources.values()):
         raise ValueError("An application source exceeds 500 lines")
     pretty = {p: f"pretty/{p}" for p in files["qq"]}
     sources.update((output, run([qq, "fmt", "--pretty", here / p], cwd=ROOT).stdout)
@@ -239,6 +251,8 @@ def check_qq(qq, source, *, cutover=False, env=None):
     child = dict(os.environ if env is None else env, QQ_STD=str(ROOT / "std"))
     names = APPS.get(source.parent.name, ())
     sources = [source.with_name(name) for name in names] if names and names[0] == source.name else [source]
+    for path in sources:
+        _check_source_limits(path)
     run([qq, "fmt", "--check", *sources], cwd=ROOT, env=child)
     args = [qq, "check", "--dead", "--warn-leaks"]
     run([*args, source], cwd=ROOT, env=child)
