@@ -1,0 +1,7 @@
+store_at(index uint) uint:
+ slots=[0,0,0,0]
+ slots[index]=42
+ return slots[0]+slots[1]*10+slots[2]*100+slots[3]*1000
+
+main() uses io:
+ print_u(store_at(1))

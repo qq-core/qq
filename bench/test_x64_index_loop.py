@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Check x86-64 slice scan latches, shrinking loops and tail offsets."""
+"""Check verified x86-64 slice scans, tail offsets and stack index stores."""
 import argparse
-from hashlib import sha256
-import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -10,9 +9,11 @@ from tempfile import TemporaryDirectory
 
 from direct_host import direct_runner
 from validate_bins import _objdump_cmd
+from verify_receipts import build_probe, replay_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "x86_64-linux"
+FIXED_STORE = ROOT / "bench/fixtures/x64_indexed_store.qq"
 SOURCE = """\
 low(a const []uint, start, key uint) uint:
  i = start
@@ -86,7 +87,7 @@ def target(operands):
 
 
 def check_shape(exe, objdump):
-    asm = subprocess.check_output([objdump, "-d", "-M", "intel", exe], text=True)
+    asm = subprocess.check_output([objdump, "-d", "-M", "intel", exe], text=True, timeout=10)
     funcs, current = [], []
     for line in asm.split("Disassembly of section .text:", 1)[1].splitlines():
         match = INSN.match(line)
@@ -99,21 +100,61 @@ def check_shape(exe, objdump):
             current = []
             if len(funcs) == 3:
                 break
-    assert len(funcs) == 3
+    if len(funcs) != 3:
+        raise ValueError(f"expected three scan functions, found {len(funcs)}")
     for fn, code in zip(("low", "high", "mutate"), funcs):
         edges = [
             op for addr, op, operands in code
             if op.startswith("j") and code[0][0] <= target(operands) < addr
         ]
         if fn == "mutate":
-            assert edges == ["jmp"], (fn, edges, code)
+            if edges != ["jmp"]:
+                raise ValueError(f"{fn} has unexpected loop edges {edges!r}")
         else:
-            assert len(edges) == 1 and edges[0] in ("jb", "jc", "jnae"), (fn, edges, code)
+            if len(edges) != 1 or edges[0] not in ("jb", "jc", "jnae"):
+                raise ValueError(f"{fn} has unexpected loop edges {edges!r}")
             checks = [addr for addr, op, operands in code
                       if op in ("jae", "jnb", "jnc") and target(operands) > code[-1][0]]
             reads = [addr for addr, op, operands in code
                      if op in ("mov", "cmp") and re.search(r"\[[^]]*\*", operands)]
-            assert len(checks) == len(reads) == 2 and checks[0] < reads[0] < checks[1] < reads[1], (fn, code)
+            if len(checks) != 2 or len(reads) != 2 or not checks[0] < reads[0] < checks[1] < reads[1]:
+                raise ValueError(f"{fn} has unexpected bounds checks {checks!r} and reads {reads!r}")
+
+
+def check_result(command, expected, settings):
+    result = subprocess.run(command, cwd=ROOT, env=settings, capture_output=True, timeout=20)
+    actual = result.returncode, result.stdout, result.stderr
+    if actual != expected:
+        raise ValueError(f"{command!r} expected {expected!r}, got {actual!r}")
+
+
+def check_stores(qq, probe, work, runner, settings, objdump):
+    # A sole constant call can remove the callee's bounds check. A second call
+    # with a runtime index changes that proof, so keep the two builds separate.
+    runtime = work / "runtime.qq"
+    fixed = FIXED_STORE.read_text(encoding="utf-8")
+    runtime.write_text(fixed.replace("store_at(1)", "store_at(args_len()-1)"), encoding="utf-8")
+    for name, release, debug in (("dev", False, False), ("release", True, False), ("release-g", True, True)):
+        exe = work / f"store-{name}"
+        replay_receipt(qq, probe, TARGET, FIXED_STORE, exe, settings, release=release, debug=debug, cwd=ROOT)
+        check_result([*runner, exe], (0, b"420\n", b""), settings)
+        if release:
+            sections = subprocess.check_output([objdump, "-h", exe], text=True, timeout=10)
+            has_debug_line = any(line.split()[1:2] == [".debug_line"] for line in sections.splitlines())
+            if has_debug_line != debug:
+                raise ValueError(f"{name} index store .debug_line does not match its debug profile")
+
+        exe = work / f"runtime-{name}"
+        replay_receipt(qq, probe, TARGET, runtime, exe, settings, release=release, debug=debug, cwd=ROOT)
+        for index, value in enumerate((42, 420, 4200, 42000)):
+            check_result([*runner, exe, *(["x"] * index)], (0, f"{value}\n".encode(), b""), settings)
+        trap = b"qq trap 0x05\n"
+        if debug:
+            trap = (b"qq trap 0x05 (bounds)\n  index 4 >= len 4\n"
+                    b"  in store_at (runtime.qq:3)\n  in main (runtime.qq:7)\n")
+        elif release:
+            trap = b"qq trap 0x05 (bounds) at runtime.qq:3\n"
+        check_result([*runner, exe, "x", "x", "x", "x"], (1, b"", trap), settings)
 
 
 def main():
@@ -122,24 +163,25 @@ def main():
     parser.add_argument("--stage0", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--objdump", default=_objdump_cmd())
     args = parser.parse_args()
-    runner = direct_runner(TARGET, ROOT)
-    assert runner is not None, "requires a direct Linux runner"
+    runner = direct_runner(TARGET, ROOT, test_driver=True)
+    if runner is None:
+        parser.error("requires a direct Linux runner")
+    qq, stage0 = args.qq.resolve(), args.stage0.resolve()
+    if qq.samefile(stage0):
+        parser.error("pass distinct Stage 0 and Selfhost compilers")
+    settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
     with TemporaryDirectory(prefix="qq-x64-index-loop-") as td:
-        work = Path(td)
+        work = Path(td).resolve()
         source = work / "scan.qq"
-        source.write_text(SOURCE)
-        for compiler in (args.stage0, args.qq):
-            out = subprocess.check_output([compiler, "run", "-t", "interp", source], timeout=20)
-            assert out == NORMAL, (compiler, out)
+        source.write_text(SOURCE, encoding="utf-8")
+        for compiler in (stage0, qq):
+            check_result([compiler, "run", "-t", "interp", source], (0, NORMAL, b""), settings)
+            check_result([compiler, "run", "-t", "interp", FIXED_STORE], (0, b"420\n", b""), settings)
+        probe = build_probe(qq, ROOT, work, settings, direct=runner == ())
+        check_stores(qq, probe, work, runner, settings, args.objdump)
         for release in (False, True):
-            exe = work / "scan"
-            receipt = work / "receipt.json"
-            subprocess.run([args.qq, "build", *(["--release"] if release else []), "-t", TARGET,
-                            "--verify-output", "--receipt", receipt, "-o", exe, source],
-                           check=True, timeout=30)
-            attestation = json.loads(receipt.read_text())
-            assert (attestation["target"], attestation["release"], attestation["backend_verified"],
-                    attestation["artifact_sha256"]) == (TARGET, release, True, sha256(exe.read_bytes()).hexdigest())
+            exe = work / ("scan-release" if release else "scan-dev")
+            replay_receipt(qq, probe, TARGET, source, exe, settings, release=release, cwd=ROOT)
             low = high = b"qq trap 0x05\n"
             if release:
                 low = b"qq trap 0x05 (bounds) at scan.qq:3\n"
@@ -151,14 +193,13 @@ def main():
                 ("end", 1, b"", low),
                 ("wrap", 1, b"", high),
             ):
-                result = subprocess.run([*runner, exe, *([mode] if mode else [])], capture_output=True, timeout=10)
-                assert (result.returncode, result.stdout, result.stderr) == (status, stdout, stderr), (mode, result)
+                check_result([*runner, exe, *([mode] if mode else [])], (status, stdout, stderr), settings)
             if release:
                 check_shape(exe, args.objdump)
-    subprocess.run([args.qq, "test", "-t", TARGET, "--verify-output",
+    subprocess.run([qq, "test", "-t", TARGET, "--verify-output",
                     "selfhost/src/verify_x64_decode_test.qq", "selfhost/src/verify_x64_loops_test.qq"],
-                   cwd=ROOT, check=True, timeout=60)
-    print("PASS x86-64 checked slice scans, wraparound trap, shifted bounds and tail offsets")
+                   cwd=ROOT, env=settings, check=True, timeout=60)
+    print("PASS x86-64 slice scans, stack index stores and eight machine-code receipt replays")
 
 
 if __name__ == "__main__":

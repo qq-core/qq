@@ -93,7 +93,8 @@ def build_receipt(qq, probe, target, source, path, env, *, release=True, debug=F
     data = result.stdout if receipt is None else receipt.read_bytes()
     proof = json.loads(data, object_pairs_hook=unique_fields)
     check_receipt_schema(proof, path, target, probe is not None)
-    assert proof["release"] is release
+    if proof["release"] is not release:
+        raise ValueError(f"{target} {path} receipt has the wrong profile")
     if probe is not None:
         replay_counts(probe, target, path, proof, raw_data=raw_data)
     return proof
@@ -137,12 +138,17 @@ def replay_counts(probe, target, output, checked, *, raw_data=b""):
         raise ValueError(f"{target} {output} receipt counts {expected} differ from verifier replay {counts!r}")
 
 
-def replay_receipt(qq, probe, target, source, output, env, *, raw_data=b""):
-    checked = build_receipt(qq, probe, target, source, output, env, raw_data=raw_data)
+def replay_receipt(qq, probe, target, source, output, env, *, raw_data=b"", release=True, debug=False, cwd=None):
+    if probe is None:
+        raise ValueError(f"{target} requires a verifier probe for receipt replay")
+    checked = build_receipt(qq, probe, target, source, output, env, raw_data=raw_data,
+                            release=release, debug=debug, cwd=cwd)
     plain = output.with_name(output.name + "_plain")
-    unchecked = build_receipt(qq, None, target, source, plain, env)
-    assert plain.read_bytes() == output.read_bytes(), target
+    unchecked = build_receipt(qq, None, target, source, plain, env, release=release, debug=debug, cwd=cwd)
+    if plain.read_bytes() != output.read_bytes():
+        raise ValueError(f"{target} {output} verification changed the image")
     # The two receipts must describe the same source, build settings and artifact.
-    for key in KEYS.difference(COUNTERS, {"backend_verified"}):
-        assert checked[key] == unchecked[key], (target, key, checked[key], unchecked[key])
+    for key in sorted(KEYS.difference(COUNTERS, {"backend_verified"})):
+        if checked[key] != unchecked[key]:
+            raise ValueError(f"{target} {output} verification changed receipt field {key}")
     return checked
