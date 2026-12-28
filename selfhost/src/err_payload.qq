@@ -280,44 +280,55 @@ _raise(fc *FnCtx,tag str,t uint,at SourceLoc):
  _merge(sm,&fc.raised_types,tag,t,at,fc.report&&!fc.in_probe)
  fc.add_err(tag)
 
-pkg fail_value(fc *FnCtx,st Stmt) uses alloc mem io:
- sm=fc.sm;loc=SourceLoc{st.file st.line st.col}
- if fc.in_defer&&fc.report: err_code(sm.ctx,"E116",st.file,st.line,st.col,"'fail' cannot exit a 'defer' block")
- sm.register_tag(st.s,st.file,st.line,st.col,fc.report)
- id=if st.kind==SK_FAIL: st.a else: st.c
- if id==NO {_raise(fc,st.s,NO,loc);return}
+_void_payload(sm *Sema,id,slot,expected uint) uses alloc mem io:
+ e=sm.ctx.exprs[id]
+ msg="an error payload cannot be void"
+ if slot==NO: msg="an error payload cannot be void. Supply a value or use a bare tag consistently"
+ elif expected==NO: msg="an error payload cannot be void. Use the bare tag"
+ elif expected!=T_ERR&&expected!=T_VOID:
+  label=sm.fmt_ty(expected)
+  if !str.contains(label,"<err>"):
+   sb=Buf{}
+   sb.push("an error payload cannot be void. Supply a value of type '")
+   sb.push(label)
+   sb.push("'")
+   msg=sm.ctx.sp.take(&sb)
+ err_code(sm.ctx,"E116",e.file,e.line,e.col,msg)
+
+_register_failure(fc *FnCtx,tag str,loc SourceLoc) uses alloc mem io:
+ sm=fc.sm
+ if fc.in_defer&&fc.report: err_code(sm.ctx,"E116",loc.file,loc.line,loc.col,"'fail' cannot exit a 'defer' block")
+ sm.register_tag(tag,loc.file,loc.line,loc.col,fc.report)
+
+_fail_registered(fc *FnCtx,tag str,id uint,loc SourceLoc) uses alloc mem io:
+ if id==NO {_raise(fc,tag,NO,loc);return}
  slot=NO
  if fc.fn_id!=NO:
+  sm=fc.sm
   f=sm.fns[fc.fn_id]
-  if f.has_err_exp: slot=find_slot(sm,f.exp_e_s,f.exp_e_n,st.s)
- expected=if slot==NO: NO else: ty(sm,slot)
+  if f.has_err_exp: slot=find_slot(sm,f.exp_e_s,f.exp_e_n,tag)
+ expected=if slot==NO: NO else: ty(fc.sm,slot)
  t=cexpr.check_expr(fc,id,expected)
  if t==T_VOID:
-  if fc.report:
-   e=sm.ctx.exprs[id]
-   msg="an error payload cannot be void"
-   if slot==NO: msg="an error payload cannot be void. Supply a value or use a bare tag consistently"
-   elif expected==NO: msg="an error payload cannot be void. Use the bare tag"
-   elif expected!=T_ERR&&expected!=T_VOID:
-    label=sm.fmt_ty(expected)
-    if !str.contains(label,"<err>"):
-     sb=Buf{}
-     sb.push("an error payload cannot be void. Supply a value of type '")
-     sb.push(label)
-     sb.push("'")
-     msg=sm.ctx.sp.take(&sb)
-   err_code(sm.ctx,"E116",e.file,e.line,e.col,msg)
-  _raise(fc,st.s,T_ERR,loc)
+  if fc.report: _void_payload(fc.sm,id,slot,expected)
+  _raise(fc,tag,T_ERR,loc)
   return
  if fc.report&&t!=T_ERR:
   // Remember cleanup even when every handler binds the value.
   _=drop_plan.has_close(fc,t)
+  sm=fc.sm
   e=sm.ctx.exprs[id]
   literal=t==T_STR&&(e.kind==EK_STR||sm.einfo[id].rk==RK_CONST_STR)
   if !literal&&!safety_util.is_send_ty0(sm,t):
    err_code(sm.ctx,"E116",e.file,e.line,e.col,
     "error payloads must be self-contained values or static text. Copy the borrowed data into an owner")
- _raise(fc,st.s,t,loc)
+ _raise(fc,tag,t,loc)
+
+pkg fail_value(fc *FnCtx,st Stmt) uses alloc mem io:
+ loc=SourceLoc{st.file st.line st.col}
+ _register_failure(fc,st.s,loc)
+ id=if st.kind==SK_FAIL: st.a else: st.c
+ _fail_registered(fc,st.s,id,loc)
 
 // Reserve the destination parameters before assigning local variable IDs.
 pkg begin(fc *FnCtx,f FnInfo):
