@@ -15,6 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "bench/fixtures/sdk_compat"
 
 
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def run(binary, cwd, settings, *args, status=0):
     command = [str(binary), *map(str, args)]
     result = subprocess.run(command, cwd=cwd, env=settings, capture_output=True, timeout=120)
@@ -31,9 +36,9 @@ def check(binary, cwd, settings, source, *, status=0):
     diagnostics = check_report(data, status, require_solver_work=True)
     marker = data["safety_cfg_cutover"]
     coverage = function_coverage(marker, source, cwd)
-    assert marker["frontend_ok"] and coverage[source.resolve()][2] > 0, (binary, source, coverage)
+    require(marker["frontend_ok"] and coverage[source.resolve()][2] > 0, (binary, source, coverage))
     if status == 0:
-        assert not diagnostics, (binary, source, diagnostics)
+        require(not diagnostics, (binary, source, diagnostics))
     return diagnostics, coverage
 
 
@@ -44,12 +49,12 @@ def check_sdk(compilers, work, settings):
         _, coverage = check(compiler, work, settings, source)
         std = Path(settings["QQ_STD"])
         sdk_modules = {(std / name).resolve() for name in ("str.qq", "vec.qq")}
-        assert sdk_modules <= coverage.keys() and coverage[source] == (2, 0, 2), (compiler, coverage)
+        require(sdk_modules <= coverage.keys() and coverage[source] == (2, 0, 2), (compiler, coverage))
     result = run(
         compilers[1], work, settings, "test", "-t", "interp", "--strict-borrows", "--json", source,
     )
     report = json.loads(result)
-    assert report["total"] == report["passed"] == 1, report
+    require(report["total"] == report["passed"] == 1, report)
 
 
 def signatures(binary, provider, settings):
@@ -57,7 +62,7 @@ def signatures(binary, provider, settings):
     api = json.loads(output)
     module, = api["modules"]
     declaration, = module["fns"]
-    assert declaration["name"] == "pick", (binary, api)
+    require(declaration["name"] == "pick", (binary, api))
     return api
 
 
@@ -70,29 +75,29 @@ def check_library(compilers, work, settings):
     with tempfile.TemporaryDirectory(prefix="sync-cache-", dir=work) as cache:
         sync_settings = dict(settings, QQ_CACHE=cache)
         synced = json.loads(run(compilers[1], client, sync_settings, "sync", "--json"))
-    assert synced["ok"] and synced["n"] == 1, synced
+    require(synced["ok"] and synced["n"] == 1, synced)
     lock = client / "qq.lock"
     original_lock = lock.read_bytes()
     original = provider.read_text(encoding="utf-8")
     original_apis = {}
     for binary in compilers:
         _, coverage = check(binary, client, settings, main)
-        assert coverage[provider][2] == 1, (binary, coverage)
+        require(coverage[provider][2] == 1, (binary, coverage))
         run(binary, client, settings, "run", "-t", "interp", main)
         original_apis[binary] = signatures(binary, provider, settings)
 
     # The public declaration stays byte-for-byte identical through the colon.
     header, separator, body = original.partition(":")
-    assert separator and body.strip() == "primary", original
+    require(separator and body.strip() == "primary", original)
     provider.write_text(f"{header}: alternate\n", encoding="utf-8")
     for binary in compilers:
-        assert signatures(binary, provider, settings) == original_apis[binary], binary
+        require(signatures(binary, provider, settings) == original_apis[binary], binary)
         diagnostics, coverage = check(binary, client, settings, main, status=1)
-        assert coverage[provider][2] == 1, (binary, coverage)
+        require(coverage[provider][2] == 1, (binary, coverage))
         row, = diagnostics
-        assert row["code"] == "E130" and (client / row["file"]).resolve() == main, row
-        assert row["line"] == 11 and row["mutation"]["line"] == 10, row
-    assert lock.read_bytes() == original_lock
+        require(row["code"] == "E130" and (client / row["file"]).resolve() == main, row)
+        require(row["line"] == 11 and row["mutation"]["line"] == 10, row)
+    require(lock.read_bytes() == original_lock, None)
 
 
 def main():
