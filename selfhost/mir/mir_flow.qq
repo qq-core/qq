@@ -1,7 +1,7 @@
 /// All scalar consumers use the same verified plan. Each arm executes its
 /// own parallel copy schedule before transferring control to the target.
 import ast;import test_hooks;import mir_ir.*;import mir_alloc.*;import mir_source;import mir_opt;import mir_locations
-import mir_option;import mir_lower;import mir_owner;import tys;import mir_entry;import mir_coalesce
+import mir_option;import mir_lower;import tys;import mir_entry;import mir_coalesce
 import std/vec;import std/fs;import std/io;import std/os;import std/str
 
 // Only labels change. Last uses, tails and parallel copies stay
@@ -51,12 +51,6 @@ pkg direct_test(m const *Mir,p const *Plan,b Block,tail Tail) bool:
   if p.moves[i].src==tail.value: return false
  true
 
-// Keep the standalone ABI and production callers on the same verified
-// scalar lowering. Unsupported functions decline before target selection.
-plan(sm const *tys.Sema,fid,regs uint) ?(Mir,Plan) uses alloc:
- use m=mir_lower.lower(sm,fid,mir_owner.Shape{}) else return none
- mir_opt.optimize_and_allocate(&m,regs)
-
 // Limit the entry expansion before allocating a graph. Each projected
 // field adds one local, including at every control-flow join.
 eligible(sm const *tys.Sema,fid uint,limit uint=mir_bridge_fields.ENTRY_LIMIT,option bool=false) bool:
@@ -97,14 +91,7 @@ plan_entry(sm const *tys.Sema,fid,regs uint,locations bool=false,
  elid ?const *Vec<bool>=none,option bool=false,
  or_roots ?*Vec<uint>=none) ?(Mir,Plan,Vec<mir_entry.Argument>) uses alloc:
  if e=elid: if e.len!=0: locations=true
- m,args=mir_lower.lower_entry(sm,fid,locations,option,or_roots) else return none
- // An ordered word reference is not a scalar field. Keep every entry
- // slot on this path so no argument pruning can renumber the reference.
- if option:
-  if elid!=none: return none
-  o,p=mir_opt.optimize_and_allocate(&m,regs) else return none
-  return (o,p,args)
- o,p,live=mir_opt.optimize_entry_and_allocate(&m,regs,args) else return none
+ o,p,live=mir_lower.plan_entry(sm,fid,regs,locations,option,or_roots) else return none
  // A smaller body can still put a proved check back inside a loop.
  // Keep the original body until MIR proves that check independently.
  if e=elid:

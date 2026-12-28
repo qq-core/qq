@@ -167,15 +167,8 @@ pkg select<G,T>(gen *G,fid uint,cpu T,abi Target,b Body,call,trap uint) bool use
 pkg select_fused<G,T,F>(gen *G,fid uint,cpu T,abi Target,b Body,call,trap uint,fusion F) bool uses alloc:
  bits=_result_bits(gen.sm,fid)
  old=prior(gen,fid,b,call,trap,option=bits!=0) else return false
- if bits==0:
-  m,p,args=mir_flow.plan_entry(gen.sm,fid,abi.regs,gen.a.bt.compact,&gen.elid) else return false
-  return _emit(gen,cpu,abi,m,p,args,old,0,fusion)
- abi.regs-=(abi.indirect as uint)
- sites=gen.a.bt.compact||gen.elid.len!=0
- m,p,args=mir_flow.plan_entry(gen.sm,fid,abi.regs,sites,option=true) else return false
- for t in m.traps:
-  id=t.node>>1
-  if (t.node&1)==0&&id<gen.elid.len&&gen.elid[id]&&m.code[t.inst].proof==CHECKED: return false
+ if bits!=0&&abi.indirect: abi.regs--
+ m,p,args=mir_flow.plan_entry(gen.sm,fid,abi.regs,gen.a.bt.compact,&gen.elid,option=bits!=0) else return false
  _emit(gen,cpu,abi,m,p,args,old,bits,fusion)
 
 _emit<G,T,F>(gen *G,cpu T,abi Target,m Mir,p mir_alloc.Plan,args Vec<mir_entry.Argument>,old ?Body,

@@ -447,20 +447,33 @@ _build(sm const *Sema,f FnInfo,m *Mir,owner mir_owner.Shape,args ?*Vec<mir_entry
 _lower(sm const *Sema,fid uint,owner mir_owner.Shape,args ?*Vec<mir_entry.Argument>,
  locations bool,option bool=false,or_roots ?*Vec<uint>=none) ?Mir uses alloc:
  if sm.ctx.errs!=0||fid>=sm.fns.len: return none
- f=sm.fns[fid]
+ if args!=none&&!mir_inline.checked(sm,fid): return none
+ f=&sm.fns[fid]
  payload=if option: mir_option.payload(sm,f.ret) else: 0
  if !mir_inline.supported(f,f.ret,payload!=0): return none
  m=Mir{result=if payload!=0: NUM else: scalar_type(sm,f.ret)}
- if !_build(sm,f,&m,owner,args,locations,payload,or_roots): return none
+ if !_build(sm,*f,&m,owner,args,locations,payload,or_roots): return none
  if payload!=0&&!mir_option.valid(&m): return none
+ m
+
+lower(sm const *Sema,fid uint,owner mir_owner.Shape) ?Mir uses alloc:
+ m=_lower(sm,fid,owner,none,false) else return none
  if v=mir_replay.verify(&m): return m
  none
 
-lower(sm const *Sema,fid uint,owner mir_owner.Shape) ?Mir uses alloc: _lower(sm,fid,owner,none,false)
-
 lower_entry(sm const *Sema,fid uint,locations bool=false,
  option bool=false,or_roots ?*Vec<uint>=none) ?(Mir,Vec<mir_entry.Argument>) uses alloc:
- if !mir_inline.checked(sm,fid): return none
- use args=vec.new<mir_entry.Argument>()
+ args=vec.new<mir_entry.Argument>()
  m=_lower(sm,fid,mir_owner.Shape{},&args,locations,option,or_roots) else return none
- (m,args.take())
+ if v=mir_replay.verify(&m): return (m,args)
+ none
+
+// Both optimizers verify their input before reading it.
+pkg plan_entry(sm const *Sema,fid,regs uint,locations,option bool,
+ or_roots ?*Vec<uint>) ?(Mir,mir_alloc.Plan,Vec<mir_entry.Argument>) uses alloc:
+ args=vec.new<mir_entry.Argument>()
+ m=_lower(sm,fid,mir_owner.Shape{},&args,locations,option,or_roots) else return none
+ if !option: return mir_opt.optimize_entry_and_allocate(&m,regs,args)
+ // Keep every slot so an ordered word reference cannot be renumbered.
+ o,p=mir_opt.optimize_and_allocate(&m,regs) else return none
+ (o,p,args)

@@ -57,3 +57,18 @@ _option(sm *tys.Sema) uses alloc:
 _option_word(words const []word,match_word word) bool:
  for w in words: if w==match_word: return true
  false
+
+test "optional entries retain word slots when a marked index is independently proved":
+ src=r"pick(dead uint,p *uint,s str,i,z uint) ?half:
+ if i>=s.len: return none
+ ((s[i] as uint)+*p+z) as half
+plain(s str,i uint) ?half: s[i] as half
+"
+ use ctx=ast.ctx_new()
+ sm=_semantic(&ctx,src)
+ use elid=vec.zeros<bool>(ctx.exprs.len)
+ for i,e in ctx.exprs: if e.kind==ast.EK_INDEX: elid[i]=true
+ assert(mir_flow.plan_entry(&sm,1,0,elid=&elid,option=true)==none)
+ m,p,args=mir_flow.plan_entry(&sm,0,0,elid=&elid,option=true) else {assert(false);return}
+ assert(args.len==5&&m.blocks[0].params==5&&m.code[1].ty==mir_ir.PORT)
+ for i,a in args: assert(a.slot==i)

@@ -6,10 +6,10 @@ pkg checked(sm const *Sema,fid uint) bool:
  if fid>=sm.fns.len||sm.fns[fid].has_trust: return false
  fid<sm.drops.fn_has_drop.len&&sm.drops.fn_has_drop[fid]==0
 
-pkg supported(f FnInfo,result uint,option bool=false) bool:
+pkg supported(f const *FnInfo,result uint,option bool=false) bool:
  (option||(result in T_U64,T_BOOL))&&_body(f)
 
-_body(f FnInfo) bool:
+_body(f const *FnInfo) bool:
  !f.fallible&&f.recv==NO&&f.cap_n==0&&f.req_n==0&&f.ens_n==0&&f.par_n<=f.nlocals
 
 pkg struct Call:
@@ -28,7 +28,7 @@ pkg begin(sm const *Sema,w *Walk,ex Expr,info ExprInfo,budget uint) ?Call uses a
   ex=sm.ctx.exprs[ex.a]
   if ex.kind!=EK_CALL||info.fallible||!sm.is_opt(info.ty)||sm.unwrap_opt(info.ty)!=result: return none
  fid=mir_bridge_calls.direct(sm,ex,info.ty,budget-w.expanded) else return none
- f=sm.fns[fid]
+ f=&sm.fns[fid]
  // Inlined values stay in MIR words. No narrow ABI result is required.
  payload=if fallback==NO: value_type(sm,result) else: scalar_type(sm,result)
  if !(payload in NUM,BIT)||!_body(f)||!checked(sm,fid): return none
