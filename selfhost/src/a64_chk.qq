@@ -9,13 +9,7 @@ rval_root(sm *tys.Sema, eid uint) uint: bk_util.rval_root(sm, eid)
 
 /// True when an unchecked-syntax `EK_INDEX` (`!ex.flag`) still requires a runtime bounds check.
 idx_needs_chk(g *AGen, eid uint, ex Expr) bool uses mem:
- if g.unchecked || is_elid(g, eid) || ex.a >= g.sm.einfo.len: return false
- bt = g.sm.einfo[ex.a].ty
- if bt >= g.sm.tys.len: return false
- if g.sm.vec_buf_elem(bt) != NO: return true
- bty = g.sm.tys[bt]
- if !bk_util.is_seq_kind(bty.kind): return false
- !(bty.kind == tys.K_ARRAY && ex.b < g.sm.einfo.len && g.sm.einfo[ex.b].ty < g.sm.tys.len && bk_util.idx_const_ok(g.sm, ex.b, bty.b))
+ !g.unchecked&&!is_elid(g,eid)&&bk_util.seq_check(g.sm,EK_INDEX,ex.a,ex.b)
 
 /// Queues a cold branch at word `wi` (`cc < 16`: `b.cc`, `16`: `cbz`, `17`: `cbnz`) to a shared per-fn trap stub.
 push_trap_br(g *AGen, wi, code, cc, reg uint, detail uint = 0, left uint = 0, right uint = 0) uses alloc:
