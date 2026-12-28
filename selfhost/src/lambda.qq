@@ -249,6 +249,7 @@ check_lambda(fc *FnCtx, id uint, ex Expr, exp uint) uint uses alloc mem io:
  if !is_fp_exp:
   caps = capture.find_captures(fc, ex)
   if has_clos || caps.len > 0:
+   sm=fc.sm
    slot=if has_clos: sm.unwrap_opts(hint) else: NO
    if slot!=NO && !sm.tys[slot].flag: slot=NO
    if slot!=NO && !borrowed_call.matches(sm,slot,ptys[..]):
@@ -256,10 +257,11 @@ check_lambda(fc *FnCtx, id uint, ex Expr, exp uint) uint uses alloc mem io:
     return T_ERR
    return capture.check_closure_lambda(fc, id, ex, ptys, caps, er, has_clos, ee, slot)
   caps.close()
+ sm=fc.sm
  if fc.in_probe:
   lctx = lam_fctx(sm, NO, fc.module, fc.sub_s, fc.sub_n, true)
   for i..ex.b { _=lctx.define(sm.ctx.lam_params[ex.a + i].name, ptys[i]) }
-  bt = check_block(&lctx, ex.c, ex.d, er)
+  bt=check_block(&lctx,ex.c,ex.d,er);sm=fc.sm
   rty = if er != NO: er else: bt
   if !fc.in_fp || er!=NO || !infer.contains_void(sm,rty):
    ps = sm.push_tids(&ptys); pn = ptys.len; ptys.close()
@@ -271,20 +273,22 @@ check_lambda(fc *FnCtx, id uint, ex Expr, exp uint) uint uses alloc mem io:
   nm = pool.join_u(&sm.ctx.sp, "__lam_", sm.fns.len)
   fid = register(fc, id, ex, nm, ptys[..], er)
   if fc.in_probe && infer.defer_callback(fc,fid) { ptys.close(); return T_VOID }
+  sm=fc.sm
   lctx = lam_fctx(sm, fid, fc.module, fc.sub_s, fc.sub_n, false); lctx.in_inf_ret_tail = er == NO
   lctx.note_fn_pointer_misses=is_fp_exp
   for i..ex.b { _=lctx.define(sm.ctx.lam_params[ex.a + i].name, ptys[i]) }
-  bt=check_block(&lctx,sm.fns[fid].body_s,ex.d,er)
+  bt=check_block(&lctx,sm.fns[fid].body_s,ex.d,er);sm=fc.sm
   if lctx.fn_pointer_misses.len>0:
    start=sm.fn_pointer_hints.sites.len
    for site in lctx.fn_pointer_misses: fn_pointer_hint.record(fc,site)
-   sm.fn_pointer_hints.bind(fid,start)
+   fc.sm.fn_pointer_hints.bind(fid,start)
   rty = if er != NO: er elif lctx.has_inf: (if bt != T_VOID && bt != T_ERR: sm.unify(lctx.inf_ret, bt) else: lctx.inf_ret) else: bt
   sm.fns[fid].ret = rty; sm.fns[fid].inf_eff = lctx.eff
  ptys.close()
  fc.record_call(fid); safety_util.apply_effects(fc,fid,false)
  ptr=borrowed_call.pointer(fc,id,fid,exp)
  if ptr!=NO: return ptr
+ sm=fc.sm
  if fc.report && (sm.fns[fid].fallible || sm.fns[fid].err_n>0):
   err_code(sm.ctx, "E116", ex.file, ex.line, ex.col, "cannot convert fallible lambda to function pointer")
  sm.set_callback(id,RK_FNVAL,fid)
