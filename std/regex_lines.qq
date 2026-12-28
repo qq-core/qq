@@ -1,0 +1,316 @@
+/// Byte regexes for counting and streaming LF-delimited records.
+import std/opt
+import std/regex
+import std/regex_ext as re
+import std/str
+import std/vec
+
+/// Compiled line pattern. Its read-only tables are shared by its matchers.
+/// The zero-value pattern matches nothing.
+struct Pattern:
+ _re regex.Regex
+ _source str.Buf
+ _needle str.Buf
+ _pair_keys byte[8]
+ _pair_count uint
+
+/// Compile a byte regex whose anchors assert the beginning and end of a record.
+compile(pat str) Pattern!badregex uses alloc:
+ rx=regex.compile_line(pat)?
+ needle=_required(&rx)
+ pattern=Pattern{_re=rx _source=str.buf_from(pat) _needle=needle}
+ pattern._prepare_pairs()
+ pattern
+
+/// Reusable line matching workspace. It can be used with different patterns.
+struct Matcher:
+ _wide _Wide
+ _cache ?regex.Scanner
+ _cache_source str.Buf
+
+/// Reserve matching workspace for the initial pattern.
+matcher(pattern const *Pattern) Matcher uses alloc:
+ rx=&pattern._re
+ cache=regex.scanner(rx)
+ source=if cache==none: str.buf_new() else: str.buf_from(pattern._source.as_str())
+ m=Matcher{_cache=cache _cache_source=source}
+ if !rx.has_bm_match: m._wide._reserve(rx.ops.len)
+ m
+
+/// Matcher for one record read in pieces. Storage is bounded by the compiled pattern.
+struct Record:
+ _pattern const *Pattern
+ _wide *_Wide
+ _mask _Mask
+ _literal _Literal
+ _finished,_matched bool
+
+/// Start a record, borrowing this workspace until matching is done.
+record(pattern const *Pattern,matcher *Matcher) Record uses alloc:
+ if !pattern._re.has_bm_match: matcher._wide._reserve(pattern._re.ops.len)
+ matcher._wide.reset()
+ Record{_pattern=pattern _wide=&matcher._wide}
+
+/// Feed another slice of the same record, excluding the LF separator.
+Record.feed(s str):
+ if _finished: return
+ _record_feed(_pattern,_wide,&_mask,&_literal,s)
+
+_record_feed(p const *Pattern,w *_Wide,m *_Mask,l *_Literal,s str):
+ r=&p._re
+ if r.ops.len==0: return
+ if r.pfx_exact: l.feed(s,r.pfx[..r.pfx_len] as str)
+ elif r.has_bm_match: m.feed(r,s)
+ else: w.feed(r,s)
+
+/// Apply the end boundary and return whether the record matched.
+Record.finish() bool:
+ if _finished: return _matched
+ _finished=true
+ _matched=_record_finish(_pattern,_wide,&_mask,_literal.found)
+ _matched
+
+_record_finish(p const *Pattern,w *_Wide,m const *_Mask,literal_match bool) bool:
+ r=&p._re
+ if r.ops.len==0: return false
+ if r.pfx_exact: r.pfx_len==0||literal_match
+ elif r.has_bm_match: m.finish(r)
+ else: w.finish(r)
+
+// A literal prefix has at most 32 bytes. Keep its possible overlap between reads.
+struct _Literal: tail byte[64],len uint,found bool
+
+_Literal.feed(s,needle str):
+ if found||s.len==0: return
+ if str.find(s,needle)!=none {found=true;return}
+ if needle.len<=1: return
+ max=needle.len-1
+ keep=if s.len<max: s.len else: max
+ for i..keep: tail[len+i]=s[i]
+ total=len+keep
+ if total>=needle.len&&str.find(tail[..total] as str,needle)!=none {found=true;return}
+ if s.len>=max:
+  len=max
+  for i..len: tail[i]=s[s.len-len+i]
+ else:
+  len=if total>max: max else: total
+  for i..len: tail[i]=tail[total-len+i]
+
+// A match reaches the last instruction. Only forward branches can skip a literal.
+_required(r const *regex.Regex) str.Buf uses alloc:
+ if r.pfx_len!=0||r.tmask.len==268: return str.buf_from(r.pfx[..r.pfx_len] as str)
+ first=0;start=0;size=0
+ for i..r.ops.len:
+  op=r.ops[i]
+  if (op.kind in re.OP_JMP,re.OP_SPLIT)&&op.a>first: first=op.a
+  if op.kind==re.OP_SPLIT&&op.b>first: first=op.b
+  if i>=first&&(op.kind!=re.OP_CHAR||op.b!=0): first=i+1
+  if i>=first+size {start=first;size=i-first+1}
+ key=str.buf_with_cap(size)
+ for i in start..start+size: key.push_byte(r.ops[i].a as byte)
+ key
+
+// Copy up to four possible starts from the compiled masks before sharing the query.
+Pattern._prepare_pairs():
+ if _needle.len!=0||_re.tmask.len!=268||_re.fc_cnt==0||_re.fc_cnt>3: return
+ for w..4*_re.fc_cnt:
+  bits=_re.tmask[256+w]
+  while bits!=0:
+   if _pair_count==4 {_pair_count=0;return}
+   _pair_keys[2*_pair_count]=_re.fc[w>>2];_pair_keys[2*_pair_count+1]=((w&3)*64+ctz(bits)) as byte
+   _pair_count++;bits&=bits-1
+
+Pattern._count_pairs(data str) uint uses alloc:
+ n=_pair_count
+ offsets uint[4]
+ pos=0
+ hits=0
+ while pos<data.len:
+  at=data.len
+  for i..n:
+   if pos==0||offsets[i]<pos:
+    offsets[i]=if off=str.find(data[pos..],_pair_keys[2*i..2*i+2] as str): pos+off else: data.len
+   if offsets[i]<at: at=offsets[i]
+  if at==data.len: break
+  if last=str.last_index_of_byte(data[pos..at],'\n'): pos+=last+1
+  end=if lf=str.index_of_byte(data[at..],'\n'): at+lf else: data.len
+  if _re.is_match(data[pos..end]): hits++
+  pos=end+1
+ hits
+
+/// Count matching LF-delimited records. A final unterminated record also counts.
+Pattern.count(work *Matcher,data str) uint uses alloc: _count(self,work,data)
+
+_count(p const *Pattern,w *Matcher,data str) uint uses alloc:
+ re=&p._re
+ if re.ops.len==0: return 0
+ key=p._needle.as_str();pos=0;hits=0
+ if p._pair_count!=0: return p._count_pairs(data)
+ // The DFA's copied tables only describe its original pattern.
+ use_cache=w._cache!=none&&w._cache_source.as_str()==p._source.as_str()
+ if !re.has_bm_match: w._wide._reserve(re.ops.len)
+ probe=if key.len==0: data.len else: 0;backoff=512
+ while pos<data.len:
+  start=pos
+  if pos>=probe:
+   i=str.find(data[pos..],key) else break
+   pos+=i
+   if re.pfx_len!=0&&re.has_bm_match&&!re.has_anchor: start=pos
+   elif prev=str.last_index_of_byte(data[start..pos],'\n') {start+=prev+1;backoff=512}
+   // Back off when the literal skips no lines.
+   elif re.pfx_len==0 {probe=pos+backoff;backoff*=2}
+  end=if n=str.index_of_byte(data[pos..],'\n'): pos+n else: data.len
+  line=data[start..end]
+  if re.has_bm_match:
+   matched=if use_cache:
+    if sc=opt.as_mut(&w._cache): sc.try_match(line) else: none
+   else: none
+   if (matched??re.is_match(line)): hits++
+  elif w._wide.match_line(re,line): hits++
+  pos=end+1
+ hits
+
+struct _Mask: last uint,started,found bool
+
+// Keep the consumers from the previous byte until the next boundary is known.
+_mask_closure(eps const []uint,mode,hits uint) uint:
+ states=eps[mode]
+ while hits!=0:
+  states|=eps[mode+((ctz(hits)+1)&63)];hits&=hits-1
+ states
+
+_Mask.feed(r const *regex.Regex,s str):
+ if found||s.len==0: return
+ tm=r.tmask.as_const_slice();ep=r.eps.as_const_slice()
+ prefix=r.pfx[..r.pfx_len] as str
+ at_start=r.has_anchor&&!started
+ initial=ep[0];cur=_mask_closure(ep,if at_start: 64 else: 0,last)
+ // No byte consumes MATCH. Use it when the preceding consumer mask is unknown.
+ previous=if at_start: r.match_bit else: last
+ // Probe carried states without adding fresh starts. Leave a byte for end assertions.
+ if !at_start&&prefix.len>=2&&s.len>=prefix.len&&cur!=initial&&(cur&r.match_bit)==0:
+  carry=cur&(~initial)
+  for j..prefix.len-1:
+   hit=carry&tm[s[j] as uint]
+   if hit==0 {cur=initial;previous=0;break}
+   carry=_mask_closure(ep,0,hit)&(~initial)
+   if (carry&r.match_bit)!=0: break
+ // The compiler appends the state after a confirmed unanchored prefix.
+ saved=if tm.len==257: tm[256]|initial else: 0
+ started=true;i=0
+ while i<s.len:
+  if (cur&r.match_bit)!=0 {found=true;return}
+  if cur==initial:
+   if initial==0 {last=0;return}
+   if prefix.len>=2&&s.len-i>=prefix.len:
+    // On a miss, retain the suffix that can finish the prefix in the next read.
+    if off=str.find(s[i..],prefix):
+     i+=off
+     // Consume one more byte to retain the exact mask at the next read boundary.
+     if saved!=0&&s.len-i>prefix.len:
+      if (saved&r.match_bit)!=0 {found=true;return}
+      i+=prefix.len;cur=saved;previous=r.match_bit
+    else: i=s.len-prefix.len+1
+   elif prefix.len==1||r.fc_cnt==1:
+    b=if prefix.len==1: prefix[0] else: r.fc[0]
+    if off=str.index_of_byte(s[i..],b): i+=off else {last=0;return}
+   elif r.fc_cnt>=2:
+    i=if r.fc_cnt==4: re.scan_range(s,i,r.fc[0],r.fc[1]) else: re.scan_fc(s,i,r.fc[..r.fc_cnt] as str)
+    if i==s.len {last=0;return}
+  hits=cur&tm[s[i] as uint];i++
+  if hits!=previous {cur=_mask_closure(ep,0,hits);previous=hits}
+ last=previous
+ if (cur&r.match_bit)!=0: found=true
+
+_Mask.finish(r const *regex.Regex) bool:
+ if found: return true
+ mode=if !r.has_anchor: 0 elif started: 128 else: 192
+ (_mask_closure(r.eps.as_const_slice(),mode,last)&r.match_bit)!=0
+
+struct _Wide:
+ states vec.Vec<uint>
+ head,live,epoch uint
+ before byte
+ started,found bool
+
+// A different instruction count moves the list and generation boundaries.
+_Wide._reserve(n uint) uses alloc:
+ if states.len==n*3: return
+ states.clear();states.grow_zeros(n*3)
+ epoch=0
+
+_Wide.reset():
+ head=0
+ live=0
+ started=false
+ found=false
+ // Reclaim generations before the counter can wrap on a long record.
+ if epoch>=1<<63:
+  seen=states.len/3*2
+  marks=states.as_slice()[seen..]
+  for i..marks.len: marks[i]=0
+  epoch=0
+
+_Wide.match_line(r const *regex.Regex,s str) bool:
+ reset()
+ feed(r,s)
+ finish(r)
+
+// Each instruction enters the current list at most once at this boundary.
+_pike_push(a []uint,base,seen,used,pc,epoch uint) uint:
+ if a[seen+pc]==epoch: return used
+ a[seen+pc]=epoch;a[base+used]=pc
+ used+1
+
+_Wide._step(r const *regex.Regex,c byte,ended bool):
+ ops=r.ops.as_const_slice();n=ops.len
+ a=states.as_slice();seen=n*2
+ epoch++;used=live
+ for j..live: a[seen+a[head+j]]=epoch
+ first=ops[0]
+ // The scanner strips LF, so multiline and single-line assertions coincide.
+ if !started||first.kind!=re.OP_BOL:
+  used=_pike_push(a,head,seen,used,0,epoch)
+ next=n-head;saved=0;i=0
+ at_word=(started&&re.is_word(before))!=(!ended&&re.is_word(c))
+ ch=c as uint
+ while i<used:
+  pc=a[head+i];o=ops[pc];i++
+  k=o.kind
+  if k==re.OP_MATCH {found=true;return}
+  if k==re.OP_JMP: used=_pike_push(a,head,seen,used,o.a,epoch)
+  elif k==re.OP_SPLIT:
+   used=_pike_push(a,head,seen,used,o.a,epoch)
+   used=_pike_push(a,head,seen,used,o.b,epoch)
+  elif k==re.OP_SAVE||k==re.OP_BOL&&!started||k==re.OP_EOL&&ended||k==re.OP_WB&&at_word||k==re.OP_NWB&&!at_word:
+   used=_pike_push(a,head,seen,used,pc+1,epoch)
+  elif !ended:
+   take=if k==re.OP_CHAR: (if o.b!=0: re.lower_ascii(ch) else: ch)==o.a
+   elif k==re.OP_ANY: c!='\n'||o.a!=0
+   elif k==re.OP_CLASS: re.cls_has(&r.classes,o.a,ch)
+   else: false
+   if take {a[next+saved]=pc+1;saved++}
+ head=next
+ live=saved
+ started=true
+ before=c
+
+_Wide.feed(r const *regex.Regex,s str):
+ if found||s.len==0: return
+ prefix=r.pfx[..r.pfx_len] as str
+ first=r.ops[0]
+ i=0
+ while i<s.len:
+  if live==0&&started&&first.kind==re.OP_BOL: return
+  if live==0&&prefix.len>0&&s.len-i>=prefix.len:
+   start=i
+   if off=str.find(s[i..],prefix): i+=off else: i=s.len-prefix.len+1
+   if i>start {started=true;before=s[i-1]}
+   if i==s.len: return
+  _step(r,s[i],false)
+  if found: return
+  i++
+
+_Wide.finish(r const *regex.Regex) bool:
+ if !found: _step(r,0,true)
+ found

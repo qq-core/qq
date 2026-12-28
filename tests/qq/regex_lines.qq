@@ -1,0 +1,60 @@
+import std/regex_lines as lines
+import std/str
+
+_check_chunks(p const *lines.Pattern,m *lines.Matcher,s str,want bool) uses alloc:
+ for split..=s.len:
+  record=lines.record(p,m)
+  record.feed(s[..split]);record.feed("");record.feed(s[split..])
+  assert(record.finish()==want&&record.finish()==want)
+
+_check_record(p,s str,want bool) uses alloc:
+ pattern=lines.compile(p)?
+ matcher=lines.matcher(&pattern)
+ _check_chunks(&pattern,&matcher,s,want)
+
+// Boundaries must survive splitting input and reusing a matcher after a miss.
+test "regex record matching keeps boundaries between reads":
+ pattern=lines.compile("(?m)^(ab|a[0-9])+$")?
+ matcher=lines.matcher(&pattern)
+ _check_chunks(&pattern,&matcher,"aba3ab",true)
+ _check_chunks(&pattern,&matcher,"zaba3ab",false)
+ _check_chunks(&pattern,&matcher,"aba3abz",false)
+ _check_chunks(&pattern,&matcher,"",false)
+ assert(pattern.count(&matcher,"aba3ab\nzaba3ab\naba3abz\na5")==2)
+ repeated=str.repeat("A",65)
+ repeated.push("!")
+ _check_record("(?im:^a{65}\\b!$)",repeated.as_str(),true)?
+ _check_record("(?m)^ab+\\b$","abb!",false)?
+
+test "regex line counting handles literals, empty records and alternative prefixes":
+ pattern=lines.compile("abaaba")?
+ matcher=lines.matcher(&pattern)
+ record=lines.record(&pattern,&matcher)
+ for part in ["xxab","a","ab","a","xx"]: record.feed(part)
+ assert(record.finish())
+ _check_chunks(&pattern,&matcher,"xxababaxx",false)
+ assert(pattern.count(&matcher,"xxabaaba\n\nabaaba")==2)
+ empty=lines.compile("(?m)^$")?
+ empty_matcher=lines.matcher(&empty)
+ assert(empty.count(&empty_matcher,"\na\n\n")==2)
+ _check_chunks(&empty,&empty_matcher,"",true)
+ pairs=lines.compile("ab|cd")?
+ pair_matcher=lines.matcher(&pairs)
+ assert(pairs.count(&pair_matcher,"a\nb\ncd\nabcd\na")==2)
+
+test "regex workspace follows the current pattern and instruction count":
+ a=lines.compile("[a-z][0-9]")?
+ b=lines.compile("[0-9][A-Z]")?
+ matcher=lines.matcher(&a)
+ some="a1\na2\n1A"
+ assert(a.count(&matcher,some)==2)
+ assert(b.count(&matcher,some)==1)
+ first=lines.compile("^a{65}$")?
+ second=lines.compile("^a{80}\\b!$")?
+ sample=str.repeat("a",65)
+ longer=str.repeat("a",80)
+ terminated=f"{longer.as_str()}!"
+ _check_chunks(&first,&matcher,sample.as_str(),true)
+ _check_chunks(&second,&matcher,terminated.as_str(),true)
+ assert(first.count(&matcher,sample.as_str())==1)
+ assert(a.count(&matcher,some)==2)

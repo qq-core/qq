@@ -471,3 +471,19 @@ is_match(pat,s str) bool!badregex uses alloc {r=compile(pat)?;r.is_match(s)}
 /// Zero-alloc wildcard glob (`*` matches 0+ bytes, `?` matches any 1 byte).
 /// Segments mixing literals and `?` can recheck overlapping text ranges.
 glob(pat,s str) bool: re.glob(pat,s)
+
+/// Compiles for independent records. `^` and `$` assert input boundaries even when `m` is set.
+/// Other flags keep their usual meaning.
+compile_line(pat str) Regex!badregex uses alloc:
+ r=compile(pat)?
+ if r.has_bm_match||!masks.record_anchors(r.ops.as_slice()): return r
+ // Only boolean matching switches engines. Spans and captures keep their original engine.
+ bit=1<<(r.ops.len-1)
+ tm,ep,fcc,anchor,_=masks.compile_tables(&r.ops,&r.classes,bit,r.pfx[..r.pfx_len] as str,r.fc[..],false,false)
+ r.tmask=tm
+ r.eps=ep
+ r.fc_cnt=fcc
+ r.has_anchor=anchor
+ r.match_bit=bit
+ r.has_bm_match=true
+ r

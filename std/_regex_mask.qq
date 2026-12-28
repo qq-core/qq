@@ -110,3 +110,12 @@ pkg anchored_match(s str,tm,ep const []uint,mbit uint) bool:
   if (ep[128+((ctz(hit)+1)&63)]&mbit)!=0: return true
   hit&=hit-1
  false
+
+// Make anchors record-relative and report whether new boolean tables fit.
+pkg record_anchors(ops []re.Op) bool:
+ changed=false;has_word=false
+ for i..ops.len:
+  kind=ops[i].kind
+  if kind in re.OP_BOL,re.OP_EOL&&ops[i].a!=0 {ops[i].a=0;changed=true}
+  elif kind in re.OP_WB,re.OP_NWB: has_word=true
+ changed&&!has_word&&ops.len<=64

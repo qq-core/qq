@@ -1,4 +1,4 @@
-import std/regex: Regex,NO_GROUP,compile,is_match,escape,glob
+import std/regex: Regex,NO_GROUP,compile,compile_line,is_match,escape,glob
 import std/regex_ext as re
 import std/str
 
@@ -121,3 +121,25 @@ test "regex NFA, PikeVM, captures, flags, repeats, and transforms":
  assert(_check_par("ab|cd","aXxxxxxab")&&_check_par("ab|cd","aXxxxxxxab")&&
   _check_par("ab|cd","aXxxxxxxxxxxxxxcd")&&_check_par("ab|cd","aXxxxxxxxxxxxxxxcd")&&
   _check_par("ab|cd","aXxxxxxxxxxxxxxxxa"))
+
+test "line compilation restricts scoped anchors to record boundaries":
+ pattern="(?im:^(b[ae]r)$)"
+ generic=compile(pattern)?
+ line=compile_line(pattern)?
+ input="foo\nBAR\nbaz"
+ assert(generic.is_match(input)&&!line.is_match(input)&&line.has_bm_match)
+ cap=line.captures("BAR") else trap()
+ assert(cap.count==2&&cap.starts[1]==0&&cap.ends[1]==3)
+ absolute=compile_line("\\A(?m:bar$)\\z")?
+ assert(absolute.is_match("bar")&&!absolute.is_match("bar\n"))
+ dot=compile_line("(?sm:^a.b$)")?
+ assert(dot.is_match("a\nb")&&!dot.is_match("a\nb\n"))
+ bad=false
+ _=compile_line("(?m-)bar") !badregex: bad=true
+ assert(bad)
+ word=compile_line("(?m)^\\bcat\\b$")?
+ assert(word.is_match("cat")&&!word.is_match("dog\ncat")&&!word.has_bm_match)
+ wide=compile_line("(?m)^a{65}$")?
+ use sample=str.repeat("a",65)
+ assert(wide.ops.len>64&&!wide.has_bm_match&&wide.is_match(sample.as_str()))
+ assert(!wide.is_match(f"\n{sample.as_str()}".as_str()))

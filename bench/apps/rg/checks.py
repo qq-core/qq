@@ -33,9 +33,24 @@ PATTERNS = {
 }
 INVALID = [
     [], ["1", "fixed"], ["1", "bad", "x"], ["1", "fixed", ""],
-    ["1", "fixed", "a\nb"], ["1", "regex", "["], ["1", "fixed", "x", "extra"],
+    ["1", "fixed", "a\nb"], ["1", "fixed", "x", "extra"],
     *[[n, "fixed", "x"] for n in ("0", "-1", "65", "2x", "18446744073709551616")],
 ]
+
+
+def check_rejections(folder, exe, program):
+    cases = [(args, None) for args in INVALID]
+    diagnostic = b"invalid or too complex regular expression\n" if program == "qq" else None
+    cases.append((["1", "regex", "["], diagnostic))
+    if diagnostic is not None:
+        cases.append((["1", "regex", "^a{65535}c$"], diagnostic))
+    for args, message in cases:
+        p = subprocess.run([exe, *args], cwd=folder, capture_output=True, timeout=15)
+        if p.returncode <= 0 or p.stdout:
+            raise ValueError(f"{program} failed to reject {args!r}, exit {p.returncode}")
+        if message is not None and (p.returncode != 2 or p.stderr != message):
+            raise ValueError(f"{program} expected a regex diagnostic for {args!r}, exit {p.returncode}, {p.stderr!r}")
+    return len(cases)
 
 
 def command(exe, program, threads, mode, query):
@@ -271,11 +286,9 @@ def check(folder, programs):
     late = folder / "wide/late"
     checks = {}
     for program, exe in programs.items():
+        rejected = 0
         if program != "rg":
-            for args in INVALID:
-                p = subprocess.run([exe, *args], cwd=folder, capture_output=True, timeout=15)
-                if p.returncode <= 0 or p.stdout:
-                    raise ValueError(f"{program} failed to reject {args!r}, exit {p.returncode}")
+            rejected = check_rejections(folder, exe, program)
             late.write_bytes(b"spin_lock\n" + b"z" * 65536 + b"\0")
         else:
             late.unlink(missing_ok=True)
@@ -289,6 +302,6 @@ def check(folder, programs):
                 for n in (1, 4):
                     check_search(folder, exe, program, mode, k, query, expected, n)
                     count += 1
-        checks[program] = dict(searches=count, rejected=0 if program == "rg" else len(INVALID))
+        checks[program] = dict(searches=count, rejected=rejected)
         print(f"{program} passed {count} search controls", flush=True)
     return checks
