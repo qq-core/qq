@@ -381,10 +381,18 @@ from_json_into<T>(src str,dst *T) !SerdeErr uses alloc:
 from_json_partial<T>(src str) T!SerdeErr uses alloc:
  out T;decode_json(src,&out,false,_PlainJsonCodec{})?;out
 
+// Specialization checks element types even when runtime input has no elements.
+// Reject pointer fields before forming addresses into protected records.
+const _BAD_BIN_TYPE="serde binary format does not support this type"
+
 /// Appends deterministic compact little-endian binary encoding of `*v` to `out`.
+/// Unsupported field and element types fail at compile time.
 to_bin<T>(v const *T,out *str.Buf) uses alloc:
  if T.type_id==str.Buf.type_id: _bin_put_str(out,v.as_str())
- elif T.kind=="struct"||T.kind=="tuple": for f in T.fields: to_bin(f.ptr(v),out)
+ elif T.kind=="struct"||T.kind=="tuple":
+  if T.field_count > 0:
+   for f in T.fields if f.type.is_pointer: comptime_error(_BAD_BIN_TYPE)
+  for f in T.fields: to_bin(f.ptr(v),out)
  elif T.kind=="array": for i..(*v).len: to_bin(&(*v)[i],out)
  elif T.kind=="opt":
   if x=*v {out.push_byte(1);to_bin(&x,out)} else: out.push_byte(0)
@@ -399,8 +407,10 @@ to_bin<T>(v const *T,out *str.Buf) uses alloc:
  elif T.kind=="float":
   if T.size==4: _bin_put_u32(out,_f32_to_bits(*v as f32))
   else: _bin_put_u64(out,math.f64_bits(*v as f64))
+ else: comptime_error(_BAD_BIN_TYPE)
 
 /// Encodes `*v` in compact little-endian binary format into a new owning `str.Buf`.
+/// Unsupported field and element types fail at compile time.
 to_bin_buf<T>(v const *T) str.Buf uses alloc {out=str.buf_with_cap(if T.size > 64: T.size else: 64);to_bin(v,&out);out}
 
 _from_bin_opt<U>(data const []byte,pos *uint,dst *?U) !SerdeErr uses alloc:
@@ -409,12 +419,18 @@ _from_bin_opt<U>(data const []byte,pos *uint,dst *?U) !SerdeErr uses alloc:
   drop_val(dst);*dst=none
   return
  if tag!=1: fail badbin
+ if U.kind=="ptr"||U.kind=="iface"||U.kind=="fn"||U.kind=="closure"||U.kind=="enum": comptime_error(_BAD_BIN_TYPE)
+ if U.type_id!=str.Buf.type_id&&(U.kind=="struct"||U.kind=="tuple"):
+  for f in U.fields if f.type.is_pointer: comptime_error(_BAD_BIN_TYPE)
  x U;_from_bin_at(data,pos,&x)?
  drop_val(dst);*dst=x
 
 _from_bin_at<T>(data const []byte,pos *uint,dst *T) !SerdeErr uses alloc:
  if T.type_id==str.Buf.type_id {s=_bin_get_str(data,pos)?;dst.clear();dst.push(s)}
- elif T.kind=="struct"||T.kind=="tuple": for f in T.fields: _from_bin_at(data,pos,f.ptr(dst))?
+ elif T.kind=="struct"||T.kind=="tuple":
+  if T.field_count > 0:
+   for f in T.fields if f.type.is_pointer: comptime_error(_BAD_BIN_TYPE)
+  for f in T.fields: _from_bin_at(data,pos,f.ptr(dst))?
  elif T.kind=="array": for i..(*dst).len: _from_bin_at(data,pos,&(*dst)[i])?
  elif T.kind=="opt": _from_bin_opt(data,pos,dst)?
  elif T.kind=="str": *dst=_bin_get_str(data,pos)?
@@ -429,11 +445,14 @@ _from_bin_at<T>(data const []byte,pos *uint,dst *T) !SerdeErr uses alloc:
  elif T.kind=="float":
   if T.size==4 {u=_bin_get_u32(data,pos)?;*dst=_f32_from_bits(u) as T}
   else {u=_bin_get_u64(data,pos)?;*dst=math.f64_from_bits(u) as T}
- else: fail badtype
+ else: comptime_error(_BAD_BIN_TYPE)
 
 /// Decodes compact binary wire data into `*dst`, rejecting truncation or trailing bytes.
-/// A parse error leaves `*dst` unchanged.
+/// A parse error leaves `*dst` unchanged. Unsupported types fail at compile time.
 from_bin_into<T>(data const []byte,dst *T) !SerdeErr uses alloc:
+ if T.kind=="ptr"||T.kind=="iface"||T.kind=="fn"||T.kind=="closure"||T.kind=="enum": comptime_error(_BAD_BIN_TYPE)
+ if T.type_id!=str.Buf.type_id&&(T.kind=="struct"||T.kind=="tuple"):
+  for f in T.fields if f.type.is_pointer: comptime_error(_BAD_BIN_TYPE)
  staged T
  pos uint=0
  _from_bin_at(data,&pos,&staged)?
@@ -441,7 +460,11 @@ from_bin_into<T>(data const []byte,dst *T) !SerdeErr uses alloc:
  drop_val(dst);*dst=staged
 
 /// Decodes compact binary wire data into a new `T`, rejecting truncation or trailing bytes.
+/// Unsupported field and element types fail at compile time.
 from_bin<T>(data const []byte) T!SerdeErr uses alloc:
+ if T.kind=="ptr"||T.kind=="iface"||T.kind=="fn"||T.kind=="closure"||T.kind=="enum": comptime_error(_BAD_BIN_TYPE)
+ if T.type_id!=str.Buf.type_id&&(T.kind=="struct"||T.kind=="tuple"):
+  for f in T.fields if f.type.is_pointer: comptime_error(_BAD_BIN_TYPE)
  out T
  pos uint=0
  _from_bin_at(data,&pos,&out)?
