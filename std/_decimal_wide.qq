@@ -14,15 +14,23 @@ pkg div(nh,nl,dh,dl uint) (uint,uint,uint,uint):
  if dh==0&&dl <=0xffff_ffff:
   qh,ql,r=div_u32(nh,nl,dl)
   return (qh,ql,0,r)
- qh=0;ql=0;rh=0;rl=0;i=128 - clz(nh)
- while i > 0:
-  i--
-  bit=if i>=64: (nh>>(i - 64)) & 1 else: (nl>>i) & 1
-  // The shifted remainder fits in 128 bits because it never exceeds the dividend prefix.
-  rh=(rh <<1)|(rl>>63);rl=(rl <<1)|bit
-  if rh > dh||(rh==dh&&rl>=dl):
-   rh-=dh+((rl < dl) as uint);rl-=dl
-   if i>=64: qh|=1 <<(i - 64) else: ql|=1 <<i
+ qh=0;rh=nh;rl=nl
+ if dh==0&&rh>=dl:
+  qh=rh/dl;rh%=dl
+  if rh==0: return (qh,rl/dl,0,rl%dl)
+ // The remaining quotient fits in one word. Align the divisor's leading
+ // bit with the dividend's and skip higher positions that cannot contribute.
+ sh=if dh==0: 64+clz(dl)-clz(rh) else: clz(dh)-clz(rh)
+ // A leading-bit difference of 64 can only put the divisor above the dividend.
+ sh min=63
+ hi=dh;lo=dl
+ if sh!=0 {hi=(dh<<sh)|(dl>>(64-sh));lo=dl<<sh}
+ ql=0;bit=1<<sh
+ while bit!=0:
+  if rh>hi||(rh==hi&&rl>=lo):
+   rh-=hi+((rl<lo) as uint);rl-=lo
+   ql|=bit
+  lo=(lo>>1)|(hi<<63);hi>>=1;bit>>=1
  (qh,ql,rh,rl)
 
 // Generate the next digit of 10*r/d and keep the new remainder. The input satisfies r < d.

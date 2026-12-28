@@ -50,3 +50,29 @@ test "decimal wide products check both operand orders":
  third=decimal.Decimal{hi=0x5555_5555_5555_5555 lo=0x5555_5555_5555_5556}
  three=decimal.from_int(3)
  assert(third.mul(three)==none&&three.mul(third)==none)
+
+test "decimal division aligns wide divisors before comparing and subtracting":
+ // The first shifted divisor is greater than the dividend. The last subtraction borrows.
+ n=decimal.Decimal{hi=0x8000_0000_0000_0000}
+ d=decimal.Decimal{hi=1 lo=1}
+ assert((n.div(d,0,.Trunc) else trap())==decimal.from_u64(0x7fff_ffff_ffff_ffff))
+ assert((n.div(d,0) else trap())==decimal.from_u64(0x8000_0000_0000_0000))
+ // This quotient fits in one bit even though both operands occupy all 128 bits.
+ top=decimal.Decimal{hi=0xffff_ffff_ffff_ffff lo=0xffff_ffff_ffff_ffff}
+ near=decimal.Decimal{hi=top.hi lo=top.lo - 1}
+ assert((top.div(near,0) else trap())==decimal.from_u64(1))
+ assert((top.div(near,0,.Ceil) else trap())==decimal.from_u64(2))
+
+test "decimal division keeps both words of a wide quotient by a word divisor":
+ top=decimal.Decimal{hi=0xffff_ffff_ffff_ffff lo=0xffff_ffff_ffff_ffff}
+ d=decimal.from_u64(0x1_0000_0001)
+ q=decimal.Decimal{hi=0xffff_ffff lo=0xffff_ffff}
+ assert((top.div(d,0,.Trunc) else trap())==q)
+ n=decimal.Decimal{hi=top.hi lo=top.lo - 1}
+ assert((n.div(d,0,.Trunc) else trap())==decimal.Decimal{hi=q.hi lo=q.lo - 1})
+ assert((n.div(d,0) else trap())==q)
+ // The leading bits suggest shift 64. The low quotient still fits in 64 bits.
+ divisor=decimal.from_u64(0x8000_0000_0000_0001)
+ below=decimal.Decimal{hi=divisor.lo - 1 lo=top.lo}
+ assert((below.div(divisor,0,.Trunc) else trap())==decimal.from_u64(top.lo))
+ assert((below.div(divisor,0) else trap())==decimal.Decimal{hi=1})
