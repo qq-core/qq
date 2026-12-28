@@ -27,12 +27,12 @@ LANGS = {"qq": "qq", "Rust": "rs", "Go": "go", "Python": "py"}
 RSS_METHOD = "GNU time %M in KiB, one separate verified process per program after timing"
 
 
-def build(src, tmp, qq, env):
+def build(src, tmp, qq, env, *, go_env):
     run([qq, "build", "--release", "--receipt", tmp / "qq.json", src["qq"], "-o", tmp / "qq"], env=env)
     # Keep the checkout location out of source paths embedded in release binaries.
     run(["rustc", "--edition=2024", "-F", "unsafe-code", "-O", f"--remap-path-prefix={ROOT}=.",
          src["Rust"], "-o", tmp / "rust"])
-    run(["go", "build", "-trimpath", "-o", tmp / "go", src["Go"]])
+    run(["go", "build", "-trimpath", "-o", tmp / "go", src["Go"]], env=go_env)
     return {"qq": [tmp / "qq"], "Rust": [tmp / "rust"], "Go": [tmp / "go"], "Python": [sys.executable, src["Python"]]}
 
 
@@ -145,8 +145,12 @@ def benchmark(names, runs=12, rss=False):
     # The downloadable benchmark archive uses the caller’s SDK.
     std = Path(ROOT) / "std"
     env = dict(os.environ, QQ_STD=str(std)) if std.is_dir() else None
-    versions = {"qq": run([qq, "--version"], env=env).stdout.strip(), "Rust": run(["rustc", "-V"]).stdout.split(" (")[0],
-                "Go": run(["go", "version"]).stdout.split()[2], "Python": platform.python_version()}
+    go_settings = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
+    go_env = dict(os.environ, **go_settings)
+    versions = {"qq": run([qq, "--version"], env=env).stdout.strip(),
+                "Rust": run(["rustc", "-V"]).stdout.split(" (")[0],
+                "Go": run(["go", "version"], env=go_env).stdout.split()[2],
+                "Python": platform.python_version()}
     if target == "native":
         versions["Clang"] = run(["clang", "--version"]).stdout.splitlines()[0]
     system = "macOS" if sys.platform == "darwin" else platform.system()
@@ -163,7 +167,7 @@ def benchmark(names, runs=12, rss=False):
     report = {"platform": system + " " + platform.machine(), "target": target, "versions": versions,
               "compiler_sha256": compiler_hash, "cpu": cpu, "os_version": platform.mac_ver()[0] if RUN_A64 else platform.release(),
               "date": datetime.now(timezone.utc).date().isoformat(), "runs": runs, "warmup": 1,
-              "order_including_warmup": orders, "tasks": {}}
+              "order_including_warmup": orders, "go_environment": go_settings, "tasks": {}}
     if hasattr(os, "sched_getaffinity"):
         report["cpu_affinity"] = sorted(os.sched_getaffinity(0))
     if rss:
@@ -177,7 +181,7 @@ def benchmark(names, runs=12, rss=False):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             safety = check_app(qq, paths["qq"], env)
-            commands = build(paths, tmp, qq, env)
+            commands = build(paths, tmp, qq, env, go_env=go_env)
             binaries = {lang: digest(cmd[0]) for lang, cmd in commands.items()}
             source_hash = source_digest(target, commands, binaries, versions["qq"])
             path = tmp / name
