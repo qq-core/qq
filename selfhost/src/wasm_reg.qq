@@ -70,12 +70,10 @@ _rd_ptr(g *WGen, id uint):
  elif aei.rk == RK_LOCAL { _ensure(g, aei.r1); g.loc_rd[aei.r1] += w }
 
 _mark_addr(g *WGen, eid uint):
- ex = g.sm.ctx.exprs[eid]; ei = g.sm.einfo[eid]
+ root=bk_util.storage_root(g.sm,eid);if root==NO: return
+ ei=g.sm.einfo[root]
  if ei.rk == RK_LOCAL || (ei.rk == RK_WITH_FIELD && ei.r3 == 0): _nopin(g, ei.r1)
  elif ei.rk == RK_SELF: g.self_nopin = true
- elif ex.kind == EK_CAST && ei.ty == g.sm.einfo[ex.b].ty: _mark_addr(g, ex.b)
- elif ex.kind == EK_FIELD && ei.rk == RK_FIELD && ei.r3 == 0: _mark_addr(g, ex.a)
- elif ex.kind == EK_INDEX && !ex.flag && g.sm.tys[g.sm.einfo[ex.a].ty].kind == K_ARRAY: _mark_addr(g, ex.a)
 
 _scan_header(g *WGen, st Stmt, filter uint = NO):
  if filter != NO: _scan_e(g, filter)

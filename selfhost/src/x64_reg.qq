@@ -20,13 +20,11 @@ _touch(g *XGen, sc *Scan, lid, w uint) { if lid == NO: return; _ensure(g, sc, li
 _nopin(g *XGen, sc *Scan, lid uint) { if lid == NO: return; _ensure(g, sc, lid); g.loc_nopin[lid] = 1; if lid < g.sc_spb.len: g.sc_spb[lid] = 1 }
 
 _mark_addr(g *XGen, sc *Scan, eid uint):
- ex = g.sm.ctx.exprs[eid]; ei = g.sm.einfo[eid]
+ root=bk_util.storage_root(g.sm,eid);if root==NO: return
+ ei=g.sm.einfo[root]
  if ei.rk == RK_LOCAL: _nopin(g, sc, ei.r1)
  elif ei.rk == RK_SELF: sc.self_nopin = true
- elif ex.kind == EK_FIELD && ei.rk == RK_FIELD && ei.r3 == 0: _mark_addr(g, sc, ex.a)
- elif ex.kind == EK_CAST && ei.ty == g.sm.einfo[ex.b].ty: _mark_addr(g, sc, ex.b)
- elif ex.kind == EK_INDEX && !ex.flag && g.sm.tys[g.sm.einfo[ex.a].ty].kind == K_ARRAY: _mark_addr(g, sc, ex.a)
- elif bk_util.frame_temp_root(g.sm, eid) != NO: sc.has_frame_temp = true
+ elif bk_util.frame_temp_root(g.sm,root)!=NO: sc.has_frame_temp=true
 
 // The memory helpers use only scratch registers. No size-dependent calls cross local live ranges.
 _is_leaf_bi(bid uint) bool:
@@ -80,7 +78,7 @@ _scan_e(g *XGen, sc *Scan, id, depth uint):
   if sm.is_str_like(sm.einfo[ea].ty): _call_pt(g, sc)
   _scan_e(g, sc, ea, depth)
   for i..ec: _scan_e(g, sc, sm.ctx.ids[eb + i], depth)
- elif k == EK_ADDROF { if bk_util.frame_temp_root(sm, ea) != NO { sc.has_frame_temp = true }; _mark_addr(g, sc, ea); _scan_e(g, sc, ea, depth) }
+ elif k==EK_ADDROF {_mark_addr(g,sc,ea);_scan_e(g,sc,ea,depth)}
  elif k == EK_DEREF || k == EK_TRY: _scan_e(g, sc, ea, depth)
  elif k == EK_FIELD:
   if ((erk == RK_SLICE_PTR && er1 == 0) || (erk == RK_SLICE_LEN && er1 == NO)) && sm.ctx.exprs[ea].kind == EK_IDENT && sm.einfo[ea].rk == RK_LOCAL && x64_sroa.is_sp_param(g, sm.einfo[ea].r1):

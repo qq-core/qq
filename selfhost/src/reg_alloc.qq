@@ -114,3 +114,14 @@ loc_mutated_in_stmts(sm *Sema,lid,s,n uint) bool:
   elif k in SK_TRUST,SK_DEFER:
    if loc_mutated_in_stmts(sm,lid,st.a,st.b): return true
  false
+
+// Keep the inliner conservative when a projection chain exceeds its analysis budget.
+pkg addr_needs_slot(sm *Sema,id uint) bool:
+ for _..32:
+  base=bk_util.storage_step(sm,id)
+  if base==NO: return false
+  if base==id:
+   ei=sm.einfo[id]
+   return (ei.rk in RK_LOCAL,RK_SELF)||(ei.rk==RK_WITH_FIELD&&ei.r3==0)
+  id=base
+ true

@@ -62,13 +62,11 @@ _nopin(g *RGen, sc *Scan, lid uint):
  _ensure(g, sc, lid); g.loc_nopin[lid] = 1
 
 _mark_addr(g *RGen, sc *Scan, eid uint):
- ex = g.sm.ctx.exprs[eid]; ei = g.sm.einfo[eid]
+ root=bk_util.storage_root(g.sm,eid);if root==NO: return
+ ei=g.sm.einfo[root]
  if ei.rk == RK_LOCAL: _nopin(g, sc, ei.r1)
  elif ei.rk == RK_SELF: sc.self_nopin = true
- elif ex.kind == EK_FIELD && ei.rk == RK_FIELD && ei.r3 == 0: _mark_addr(g, sc, ex.a)
- elif ex.kind == EK_CAST && ei.ty == g.sm.einfo[ex.b].ty: _mark_addr(g, sc, ex.b)
- elif ex.kind == EK_INDEX && !ex.flag && g.sm.tys[g.sm.einfo[ex.a].ty].kind == K_ARRAY: _mark_addr(g, sc, ex.a)
- elif bk_util.frame_temp_root(g.sm, eid) != NO: sc.has_frame_temp = true
+ elif bk_util.frame_temp_root(g.sm,root)!=NO: sc.has_frame_temp=true
 
 _is_leaf_bi(rv64 bool, bid, cty uint) bool:
  if bid in BI_CAST,BI_LOAD,BI_STORE,BI_ASSERT,BI_TRAP,BI_ALIGN_UP,BI_ASM_U32,BI_BSWAP32,BI_BSWAP64: return true

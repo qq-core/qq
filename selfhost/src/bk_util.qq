@@ -217,20 +217,20 @@ inv_cmp(op uint) uint:
   BO_GT: BO_LE
   _: BO_LT
 
-// Walk inline field and index projections to their storage. Pointer and
-// slice projections borrow storage that already has a stable address.
-storage_root(sm *Sema, eid uint) uint:
+// Follow one inline projection. Indirect storage has a stable address (NO). A root returns itself.
+pkg storage_step(sm *Sema,id uint) uint:
+ ex=&sm.ctx.exprs[id];ei=&sm.einfo[id]
+ if ex.kind==EK_CAST&&ei.ty==sm.einfo[ex.b].ty: return ex.b
+ if ex.kind==EK_FIELD&&ei.rk==RK_FIELD: return if ei.r3==0: ex.a else: NO
+ if ex.kind==EK_INDEX&&!ex.flag: return if sm.tys[sm.einfo[ex.a].ty].kind==K_ARRAY: ex.a else: NO
+ id
+
+storage_root(sm *Sema,eid uint) uint:
  while eid!=NO:
-  ex=&sm.ctx.exprs[eid]; ei=&sm.einfo[eid]
-  if ex.kind==EK_CAST && ei.ty==sm.einfo[ex.b].ty: eid=ex.b
-  elif ex.kind==EK_FIELD && ei.rk==RK_FIELD:
-   if ei.r3!=0: return NO
-   eid=ex.a
-  elif ex.kind==EK_INDEX && !ex.flag:
-   if sm.tys[sm.einfo[ex.a].ty].kind!=K_ARRAY: return NO
-   eid=ex.a
-  else: return eid
- NO
+  base=storage_step(sm,eid)
+  if base==eid: break
+  eid=base
+ eid
 
 rval_root(sm *Sema, eid uint) uint:
  root=storage_root(sm,eid)

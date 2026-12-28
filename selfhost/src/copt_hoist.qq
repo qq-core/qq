@@ -28,20 +28,10 @@ struct _Scan:
  lflags Vec<byte>
  items _Hoist[16]
 
-_root_loc(sm *Sema, id uint) uint:
- cur = id
- while cur != NO:
-  ex = sm.ctx.exprs[cur]; ei = sm.einfo[cur]; k = ex.kind
-  if k == EK_IDENT && ei.rk == RK_LOCAL: return ei.r1
-  if k == EK_CAST && ei.ty == sm.einfo[ex.b].ty { cur = ex.b; continue }
-  if k == EK_FIELD && ei.rk == RK_FIELD && ei.r3 == 0 { cur = ex.a; continue }
-  if k == EK_INDEX && !ex.flag && sm.tys[sm.einfo[ex.a].ty].kind == K_ARRAY { cur = ex.a; continue }
-  return NO
- NO
-
-_mark_addr(lf *Vec<byte>, sm *Sema, id uint):
- r = _root_loc(sm, id)
- if r < lf.len: lf[r] |= _LF_ADDR
+_mark_addr(lf *Vec<byte>,sm *Sema,id uint):
+ root=bk_util.storage_root(sm,id);if root==NO: return
+ ei=sm.einfo[root]
+ if ei.r1<lf.len&&bk_util.is_local(sm,root,ei.r1): lf[ei.r1]|=_LF_ADDR
 
 _scan_addr_ex(lf *Vec<byte>, sm *Sema, id uint):
  if id == NO: return
