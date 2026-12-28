@@ -29,20 +29,22 @@ _type_operand_ast(ctx *Ctx, id uint) bool:
  for i..ex.c: if !_type_operand_ast(ctx,ctx.lfields[ex.b+i].val): return false
  true
 
-_typed_record(ctx *Ctx,ex Expr) bool:
- ex.kind==EK_STRUCT&&ex.a!=NO&&(ctx.tys[ex.a].kind in TE_NAMED,TE_QUAL)
+_record_literal(ctx *Ctx,ex Expr) bool:
+ if ex.kind!=EK_STRUCT: return false
+ if ex.a==NO: return !ex.flag
+ ctx.tys[ex.a].kind in TE_NAMED,TE_QUAL
 
 _record_parts(ctx *Ctx,id uint) bool:
  ex=ctx.exprs[id]
- if !_typed_record(ctx,ex): return ast_constant(ctx,id)
+ if !_record_literal(ctx,ex): return ast_constant(ctx,id)
  for i..ex.c: if !_record_parts(ctx,ctx.lfields[ex.b+i].val): return false
  true
 
 pkg ast_constant(ctx *Ctx, id uint, aggregate bool=false) bool:
  if id == NO || id >= ctx.exprs.len: return false
  ex = ctx.exprs[id]; k = ex.kind
- if aggregate && k==EK_ARRAY: return ex.b==0
- if aggregate&&_typed_record(ctx,ex): return _record_parts(ctx,id)
+ if aggregate&&k==EK_ARRAY: return ex.b==0
+ if aggregate&&_record_literal(ctx,ex): return _record_parts(ctx,id)
  if _literal(k) || (k in EK_DOTIDENT,EK_IDENT,EK_GENERIC_REF): return true
  if k == EK_UNARY: return (ex.a == UO_NEG || ex.a == UO_NOT || ex.a == UO_BNOT) && ast_constant(ctx, ex.b)
  if k == EK_BINARY: return ast_constant(ctx, ex.b) && ast_constant(ctx, ex.c)
@@ -53,11 +55,55 @@ pkg ast_constant(ctx *Ctx, id uint, aggregate bool=false) bool:
   return cn == "sizeof" || cn == "alignof"
  false
 
+_template_parameter(ctx const *Ctx,fd const *FnDecl,name str) bool:
+ for i..fd.tp_n: if ctx.strs[fd.tp_s+i]==name: return true
+ for i..fd.rtp_n: if ctx.strs[fd.rtp_s+i]==name: return true
+ false
+
+// Concrete field types are available even when the function is generic.
+_template_records(sm *Sema,mi uint,fd const *FnDecl,id,declared,expected uint) bool uses alloc mem io:
+ ex=sm.ctx.exprs[id]
+ if !_record_literal(sm.ctx,ex): return true
+ src=if ex.a!=NO: ex.a else: declared
+ while src!=NO&&sm.ctx.tys[src].kind==TE_OPT: src=sm.ctx.tys[src].a
+ expected=sm.unwrap_opts(expected)
+ if ex.a==NO:
+  // Applied generic records are excluded from constant defaults even after specialization.
+  if src!=NO&&(sm.ctx.tys[src].kind in TE_TUPLE,TE_GENERIC): return false
+  if tuple_chk.tuple_sid(sm,expected)!=NO: return false
+  if sm.tys[expected].kind==K_STRUCT&&sm.structs[sm.tys[expected].a].is_mono: return false
+ nested=false
+ for i..ex.c:
+  if _record_literal(sm.ctx,sm.ctx.exprs[sm.ctx.lfields[ex.b+i].val]):
+   nested=true
+   break
+ if !nested: return true
+ ty=expected
+ if src!=NO:
+  te=sm.ctx.tys[src]
+  ty=T_ERR
+  if te.kind==TE_QUAL||(te.kind==TE_NAMED&&!_template_parameter(sm.ctx,fd,te.s)):
+   ty=mono.resolve_ty(sm,mi,src,0,0,ex.file,ex.line,ex.col,false)
+ sid=if sm.tys[ty].kind==K_STRUCT: sm.source_record(ty) else: NO
+ for i..ex.c:
+  lf=sm.ctx.lfields[ex.b+i]
+  ft=T_ERR
+  if sid!=NO:
+   si=sm.structs[sid]
+   fi=if lf.has_name: sm.field_idx(sid,lf.name) elif i<si.f_n: i else: NO
+   if fi!=NO: ft=sm.sfields[si.f_s+fi].ty
+  if !_template_records(sm,mi,fd,lf.val,NO,ft): return false
+ true
+
+pkg template_constant(sm *Sema,mi uint,fd const *FnDecl,p Param) bool uses alloc mem io:
+ ast_constant(sm.ctx,p.def_e,true)&&_template_records(sm,mi,fd,p.def_e,p.ty,T_ERR)
+
 pkg resolved(fc *chk.FnCtx,id uint,pt uint=NO,field bool=false) bool uses alloc mem io:
  sm=fc.sm
  if id == NO || id >= sm.ctx.exprs.len || id >= sm.einfo.len: return false
- ex = sm.ctx.exprs[id]; ei = sm.einfo[id]; k = ex.kind
- if _typed_record(sm.ctx,ex)&&(field||_record_type(fc,pt)):
+ ex=sm.ctx.exprs[id];ei=sm.einfo[id];k=ex.kind
+ if _record_literal(sm.ctx,ex)&&(field||_record_type(fc,pt)):
+  if ex.a==NO&&tuple_chk.tuple_sid(sm,ei.ty)!=NO: return false
   for i..ex.c: if !resolved(fc,sm.ctx.lfields[ex.b+i].val,NO,true): return false
   return true
  if _literal(k): return true

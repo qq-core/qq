@@ -21,13 +21,21 @@ fn type_parts(arena: &Arena, id: ExprId, leaf: &impl Fn(&Expr) -> bool) -> bool 
     }
 }
 
-fn default_parts(arena: &Arena, id: ExprId, leaf: &impl Fn(ExprId) -> bool) -> bool {
+fn default_record(arena: &Arena, id: ExprId) -> Option<(Option<&TypeExpr>, &[LitField])> {
     match arena.get_expr(id).0 {
-        Expr::StructLit { ty: Some(TypeExpr::Named(_) | TypeExpr::Qual(..)), fields } => {
-            fields.iter().all(|f| default_parts(arena, f.value, leaf))
-        }
-        _ => leaf(id),
+        Expr::StructLit { ty: ty @ (None | Some(TypeExpr::Named(_) | TypeExpr::Qual(..))), fields } =>
+            Some((ty.as_ref(), fields)),
+        _ => None,
     }
+}
+
+fn default_parts(
+    arena: &Arena, id: ExprId,
+    leaf: &mut impl FnMut(ExprId) -> bool, inferred: &mut impl FnMut(ExprId),
+) -> bool {
+    let Some((written, fields)) = default_record(arena, id) else { return leaf(id) };
+    if written.is_none() { inferred(id); }
+    fields.iter().all(|f| default_parts(arena, f.value, leaf, inferred))
 }
 
 // Reject executable defaults even when the template is never instantiated.
@@ -53,15 +61,53 @@ fn const_template(arena: &Arena, id: ExprId) -> bool {
 }
 
 impl Checker<'_> {
-    pub(super) fn validate_fn_decl_defaults(&mut self, arena: &Arena, f: &FnDecl) {
+    // Concrete field types are available even when the function is generic.
+    fn template_records(
+        &mut self, arena: &Arena, (mi, f): (usize, &FnDecl), id: ExprId,
+        declared: Option<&TypeExpr>, expected: TyId,
+    ) -> bool {
+        let Some((written, fields)) = default_record(arena, id) else { return true };
+        let mut source = written.or(declared);
+        while let Some(TypeExpr::Opt(inner)) = source { source = Some(inner); }
+        let expected = self.types.unwrap_opts(expected);
+        if written.is_none() {
+            // Applied generic records are excluded from constant defaults even after specialization.
+            let applied_record = matches!(self.types.get(expected), Ty::Struct(sid)
+                if self.types.structs[sid.0 as usize].generic_origin.is_some());
+            if matches!(source, Some(TypeExpr::Tuple(_) | TypeExpr::Generic { .. }))
+                || self.tuple_sid(expected).is_some() || applied_record { return false; }
+        }
+        if !fields.iter().any(|lf| default_record(arena, lf.value).is_some()) { return true; }
+        let ty = match source {
+            Some(TypeExpr::Named(n)) if f.type_params.contains(n) || f.recv_type_params.contains(n) => self.types.error,
+            Some(te @ (TypeExpr::Named(_) | TypeExpr::Qual(..))) =>
+                self.resolve_type_impl(arena, mi, te, arena.get_expr(id).1, None, false),
+            Some(_) => self.types.error,
+            None => expected,
+        };
+        let sid = self.types.source_record(ty).and_then(|(sid, ptr)| (!ptr).then_some(sid));
+        fields.iter().enumerate().all(|(i, lf)| {
+            let ft = sid.and_then(|sid| {
+                let rec = &self.types.structs[sid.0 as usize];
+                let slot = lf.name.as_deref().map_or(Some(i), |n| rec.field_index(n))?;
+                rec.fields.get(slot).map(|field| field.ty)
+            }).unwrap_or(self.types.error);
+            self.template_records(arena, (mi, f), lf.value, None, ft)
+        })
+    }
+
+    fn template_default(&mut self, arena: &Arena, mi: usize, f: &FnDecl, p: &Param, id: ExprId) -> bool {
+        if let Expr::ArrayLit(items) = arena.get_expr(id).0 { return items.is_empty(); }
+        default_parts(arena, id, &mut |e| const_template(arena, e), &mut |_| {})
+            && self.template_records(arena, (mi, f), id, Some(&p.ty), self.types.error)
+    }
+
+    pub(super) fn validate_fn_decl_defaults(&mut self, arena: &Arena, mi: usize, f: &FnDecl) {
         let template = !f.type_params.is_empty() || !f.recv_type_params.is_empty();
         let mut seen_default = false;
         for p in &f.params {
             if let Some(id) = p.default {
-                if template
-                    && !matches!(arena.get_expr(id).0, Expr::ArrayLit(items) if items.is_empty())
-                    && !default_parts(arena, id, &|e| const_template(arena, e))
-                {
+                if template && !self.template_default(arena, mi, f, p, id) {
                     self.diags.error("E108", arena.get_expr(id).1, "default parameter value must be a compile-time constant");
                 }
                 seen_default = true;
@@ -104,25 +150,36 @@ impl Checker<'_> {
         if let Some(s) = self.fn_type_subst.get(&fid) {
             dctx.type_subst.clone_from(s);
         }
+        let mut inferred = Vec::new();
         for pi in 0..n {
             let Some(def_id) = self.fns[fi].defaults[pi] else { continue };
             let pt = self.fns[fi].params[pi].1;
             let sp = arena.get_expr(def_id).1;
             dctx.used_effects = Effects::EMPTY;
+            inferred.clear();
             let constant = match arena.get_expr(def_id).0 {
                 Expr::ArrayLit(items) => items.is_empty()
                     && matches!(self.types.get(self.types.unwrap_opts(pt)), Ty::Bytes | Ty::Slice { .. }),
                 Expr::StructLit { .. } => self.record_default_type(pt)
-                    && default_parts(arena, def_id, &|e| self.is_const_default_expr(arena, &dctx, e, NO_TY)),
+                    && default_parts(
+                        arena, def_id, &mut |e| self.is_const_default_expr(arena, &dctx, e, NO_TY),
+                        &mut |e| inferred.push(e),
+                    ),
                 _ => self.is_const_default_expr(arena, &dctx, def_id, pt),
             };
-            if !constant {
+            // A tuple can use the same layout as a record without using record syntax.
+            let before = self.diags.items.len();
+            let dt = constant.then(|| self.check_expr(arena, &mut dctx, def_id, Some(pt)));
+            let Some(dt) = dt.filter(|_| inferred.iter().all(|e| {
+                let ty = self.expr_ty[e.0 as usize];
+                ty == NO_TY || self.tuple_sid(ty).is_none()
+            })) else {
                 if report {
+                    self.diags.items.truncate(before);
                     self.diags.error("E108", sp, "default parameter value must be a compile-time constant");
                 }
                 continue;
-            }
-            let dt = self.check_expr(arena, &mut dctx, def_id, Some(pt));
+            };
             let null_ptr_default = matches!(arena.get_expr(def_id).0, Expr::Cast { inner, .. }
                 if matches!(arena.get_expr(*inner).0, Expr::Int(0)))
                 && matches!(self.types.get(pt), Ty::Ptr { .. })
@@ -331,12 +388,13 @@ pub(super) fn fmt_const_expr_ast(arena: &Arena, id: ExprId) -> String {
             let args = fields.iter().map(|f| fmt_const_expr_ast(arena, f.value)).collect::<Vec<_>>().join(", ");
             format!("({args})")
         }
-        Expr::StructLit { ty: Some(ty), fields } => {
+        Expr::StructLit { ty, fields } => {
             let args = fields.iter().map(|f| {
                 let value = operand(f.value);
                 if let Some(name) = &f.name { format!("{name}={value}") } else { value }
             }).collect::<Vec<_>>().join(", ");
-            format!("{}{{{args}}}", fmt_type_expr(arena, ty))
+            let prefix = ty.as_ref().map_or_else(|| ".".into(), |ty| fmt_type_expr(arena, ty));
+            format!("{prefix}{{{args}}}")
         }
         Expr::GenericRef { base, type_args } => {
             let args = type_args.iter().map(|t| fmt_type_expr(arena, t)).collect::<Vec<_>>().join(", ");

@@ -78,6 +78,7 @@ _next(ctx const *Ctx,ex const *Expr,step uint,nested bool,sb *Buf) ?uint:
   tuple=ex.flag&&ex.a==NO
   if step==0:
    if ex.a!=NO: sigs.fmt_te_to(ctx,ex.a,sb)
+   elif !tuple: sb.push_byte('.')
    sb.push_byte(if tuple: '(' else: '{')
   if step < ex.c:
    if step > 0: sb.push(", ")

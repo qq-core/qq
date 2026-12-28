@@ -392,7 +392,7 @@ impl Checker<'_> {
                         self.global_inferred.push(inf);
                     }
                     Decl::Fn(f) => {
-                        self.validate_fn_decl_defaults(arena, f);
+                        self.validate_fn_decl_defaults(arena, mi, f);
                         self.register_fn(arena, mi, f);
                     }
                     Decl::Test { name, body, span } => {
