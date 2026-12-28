@@ -310,7 +310,20 @@ At the GDB prompt, try these steps.
 2. Type `print n`. You should see `$1 = 2`. GDB gives the result a number so you can refer to it again.
 3. Type `continue`. The program prints `2` and exits. Type `quit` to leave GDB.
 
-The direct backend [reserves a place on the stack](../../selfhost/src/dap_slots.qq) for `n`. The [DWARF debug information](../../selfhost/src/dap_dwarf.qq) tells GDB where to find it once the assignment has stored the value. That's why we set the breakpoint after line 7. Use the Clang build above to inspect a string such as `row` or a collection.
+The direct backend [reserves a place on the stack](../../selfhost/src/dap_slots.qq) for `n`. The [DWARF debug information](../../selfhost/src/dap_dwarf.qq) tells GDB where to find it once the assignment has stored the value. That's why we set the breakpoint after line 7.
+
+### Where did the argument go?
+
+Can we inspect `row` in the direct build too? Run `qq help dap`. If you don't see `Set direct to true`, [skip to the next section](#find-a-source-line-from-an-address). You can still use the Clang build to inspect strings and collections.
+
+Start GDB with the [value printer](#with-gdb), replacing `./app` with `./row.direct`. Repeat the `directory` command you used to [find the standard library](#watch-the-eight-byte-read).
+
+1. Type `break row.qq:4`, then `run` and `info args`. You may see `row = <optimized out>`. Didn't we build with `-O0`?
+2. Type `step` to enter `str.count`, then `up` to select its caller, `separators`. Notice we're looking at line 4 again.
+3. Type `print /r row`. The `/r` asks GDB to show the [fields of the string](../../selfhost/src/dap_types.qq) without using the printer. Look for `ptr` and `len = 4`.
+4. Type `print row`. The printer reads four bytes starting at `ptr` and shows you `"a,,c"`. Type `continue`, then `quit`.
+
+Line 4 covers several instructions. Here, `<optimized out>` means GDB has no location for `row` at the first stop. `step` runs past the instructions that save `row` on the stack. `up` changes the frame you're looking at without running another instruction.
 
 ## Find a source line from an address
 
