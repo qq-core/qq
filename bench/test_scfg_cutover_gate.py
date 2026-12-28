@@ -238,9 +238,9 @@ main() int:
 """
 
 
-def check(binary, path):
+def check(binary, path, *, std=ROOT / "std"):
     process = subprocess.run([binary, "check", "--json", "--safety-cfg-cutover", path],
-                             cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")),
+                             cwd=ROOT, env=dict(os.environ, QQ_STD=str(std)),
                              text=True, capture_output=True, timeout=60)
     data = json.loads(process.stdout)
     rows = check_report(data, process.returncode, require_solver_work=True)

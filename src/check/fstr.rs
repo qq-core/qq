@@ -174,7 +174,13 @@ impl<'a> Checker<'a> {
             if self.std_view_safe(fi) { continue; }
             let f = &self.fns[fi];
             if f.has_arena_trust || (f.declared_effects.0 | f.inferred_effects.0) & Effects::MEM.0 != 0 { return true; }
-            if f.has_trust && !f.sole_write { return true; }
+            if f.has_trust && !f.sole_write {
+                // The SDK helper copies only plain values within its input slice.
+                let bounded_copy = f.is_mono && f.recv.is_none() && f.recv_enum.is_none()
+                    && f.name.split_once('$').is_some_and(|(name, _)| name == "copy_within")
+                    && self.std_name(f.module) == Some("mem");
+                if !bounded_copy { return true; }
+            }
             for &(j, _, kind) in &self.eff_callees[fi] {
                 if kind == super::effects::EdgeKind::LiteralStr || todo.contains(&j) { continue; }
                 let g = &self.fns[j];

@@ -1,5 +1,5 @@
 /// Single-function incremental type, effect, safety, and drop checking with soundness verification.
-import ast.*; import tys.*
+import ast.*; import tys.*; import fstr_effects
 
 struct SemaMark:
  tys, tids, strs, err_schema, structs, enums, fns, fparams, substs, caps, iimpls uint
@@ -129,9 +129,7 @@ _fn_view_unsafe(sm *Sema, head const *Vec<uint>, edges const *Vec<chk.EffEdge>, 
  while i < todo.len:
   fi = todo[i]; i++
   if fstr.std_view_safe(sm, fi): continue
-  f = &sm.fns[fi]
-  if f.has_arena_trust || ((f.decl_eff | f.inf_eff) & EFF_MEM) != 0: return true
-  if f.has_trust && !f.sole_write: return true
+  if fstr_effects.raw_body_may_retain(sm, fi): return true
   if fi >= head.len: continue
   edge = head[fi]
   while edge != NO:

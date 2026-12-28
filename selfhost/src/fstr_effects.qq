@@ -15,6 +15,16 @@ pkg finish(fc *chk.FnCtx) uses alloc mem:
    fc.sm.einfo[v.id].r4=if raw: SCALAR_RAW else: SCALAR
   else: fc.sm.einfo[v.id].r4=if raw: RESULT_RAW else: RESULT
 
+pkg raw_body_may_retain(sm *Sema,fi uint) bool:
+ f=&sm.fns[fi]
+ if f.has_arena_trust||((f.decl_eff|f.inf_eff) & EFF_MEM)!=0: return true
+ if !f.has_trust||f.sole_write: return false
+ // The SDK helper copies only plain values within its input slice.
+ if !f.is_mono||f.recv!=NO||f.decl==0: return true
+ file,decl,mi=(f.file,(f.decl as uint)-1,f.module)
+ ctx=sm.ctx
+ !safety_util.is_std_mod(ctx,mi)||ctx.files[file].sdk_name!="std/mem.qq"||ctx.fndecls[decl].name!="copy_within"
+
 pkg may_retain(fc *chk.FnCtx,fid uint) bool uses alloc mem:
  sm=fc.sm;todo=&fc.format_todo
  // A raw helper can retain an address outside the typed store model.
@@ -25,9 +35,7 @@ pkg may_retain(fc *chk.FnCtx,fid uint) bool uses alloc mem:
  while i < todo.len:
   fi=todo[i];i++
   if fstr.std_view_safe(sm,fi): continue
-  f=&sm.fns[fi]
-  if f.has_arena_trust||((f.decl_eff|f.inf_eff) & EFF_MEM)!=0: return true
-  if f.has_trust&&!f.sole_write: return true
+  if raw_body_may_retain(sm,fi): return true
   if fi>=fc.eff_head.len: continue
   edge=fc.eff_head[fi]
   while edge!=NO:

@@ -5,6 +5,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+from shutil import copytree
 import tempfile
 
 if __package__:
@@ -18,6 +19,10 @@ MESSAGES = {
     "E116": "type mismatch: expected 'str', got 'Buf' (bind the buffer as b and pass b.as_str())",
     "E123": "bind the formatted buffer before borrowing it as an argument",
 }
+NAMESAKE = """copy_within<T>(a []T,dst,src,n uint):
+ assert(n<=1)
+ if n==1: trust {a[dst]=a[src]}
+"""
 
 
 def cases():
@@ -55,6 +60,67 @@ size(s str) Size: Size{s.len}
 f() uint uses alloc: size(f"v{1}").n
 """, []
 
+    yield "sdk_copy_within", """import std/str
+import std/bytes
+
+touch(s str) byte:
+ a byte[2]=['a','b']
+ bytes.copy_within(a[..],0,1,1)
+ assert(s=="7")
+ a[0]
+
+test "read the formatted string and copy a local byte":
+ n=7
+ assert(touch(f"{n}")=='b')
+""", []
+    yield "sdk_copy_within_record", """import std/str
+import std/mem as mover
+
+struct Sample: n uint
+
+touch(s str) uint:
+ a Sample[3]=[Sample{1},Sample{2},Sample{3}]
+ mover.copy_within(a[..],0,1,2)
+ assert(s=="7")
+ assert(a[1].n==3)
+ a[0].n
+
+test "read the formatted string and copy a local record":
+ n=7
+ assert(touch(f"{n}")==2)
+""", []
+    yield "sdk_copy_within_real_store", """import std/str
+import std/bytes
+
+struct Sink: text str
+
+touch(out *Sink,s str):
+ a byte[2]=['a','b']
+ bytes.copy_within(a[..],0,1,1)
+ assert(a[0]=='b')
+ out.text=s
+
+test "retain the borrowed string in the caller":
+ out=Sink{}
+ n=7
+ touch(&out,f"{n}")
+ assert(out.text=="7")
+""", [('E122', 15, 13)]
+    for kind, module in (("local", "mem"), ("nested_sdk", "std/copy_fixture/mem")):
+        yield kind + "_copy_within", f"""import {module} as local_mem
+import std/str
+
+touch(s str) byte:
+ a byte[2]=['a','b']
+ local_mem.copy_within(a[..],0,1,1)
+ assert(s=="7")
+ a[0]
+
+test "keep the conservative rule for an unrelated module":
+ n=7
+ assert(touch(f"{{n}}")=='b')
+""", [('E122', 12, 15)]
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -69,7 +135,16 @@ def main():
         for count, (name, source, wanted) in enumerate(cases(), 1):
             path = Path(folder) / f"{name}.qq"
             path.write_text(source)
-            first, second = (check(binary, path) for binary in binaries)
+            std = ROOT / "std"
+            if name == "local_copy_within":
+                path.with_name("mem.qq").write_text(NAMESAKE)
+            elif name == "nested_sdk_copy_within":
+                std = Path(folder) / "sdk"
+                copytree(ROOT / "std", std, symlinks=True)
+                nested = std / "copy_fixture"
+                nested.mkdir()
+                (nested / "mem.qq").write_text(NAMESAKE)
+            first, second = (check(binary, path, std=std) for binary in binaries)
             assert first == second, (name, first, second)
             actual, other, rows = first
             assert actual == Counter(wanted) and not other, (name, wanted, actual, rows)
