@@ -9,10 +9,10 @@ _chunk(out *str.Buf,tag str,data const []byte) uses alloc:
  _be32(out,data.len);out.push(tag);out.push(data)
  _be32(out,bytes.crc32_bytes(data,bytes.crc32(tag)) as uint)
 
-_image(w,h uint,ctype byte,rows,before,after str) str.Buf uses alloc:
+_image(w,h uint,ctype byte,rows,before,after str,depth byte=8) str.Buf uses alloc:
  assert(rows.len<=65535)
  ihdr byte[13];bytes.write_u32_be(ihdr[..],0,w);bytes.write_u32_be(ihdr[..],4,h)
- ihdr[8]=8;ihdr[9]=ctype
+ ihdr[8]=depth;ihdr[9]=ctype
  z=str.buf_from("\x78\x01\x01");n=rows.len
  z.push_byte(n as byte);z.push_byte((n>>8) as byte)
  z.push_byte((n^65535) as byte);z.push_byte(((n^65535)>>8) as byte);z.push(rows)
@@ -102,3 +102,49 @@ test "png 8-bit tRNS masks unused high sample bits":
    raw=if ctype==0: "\x00\x12\x13" else: "\x00\x12\x34\x56\x12\x34\x57"
    data=_image(2,1,ctype,raw,extra.as_str(),"");image=png.decode(data[..])?
    px=image.as_bytes();assert(px.len==8&&px[3]==0&&px[7]==255)
+
+test "indexed PNG filters packed bytes and defaults missing palette alpha":
+ colors="\x00\x01\x02\x12\x23\x34\xff\xfe\xfd\x65\x54\x43"
+ for depth in [1 as byte,2 as byte,4 as byte,8 as byte]:
+  row=if depth==1: "\x5f" elif depth==2: "\x1b\xbf" elif depth==4: "\x01\x23\x2f" else: "\x00\x01\x02\x03\x02"
+  indices=if depth==1: "\x00\x01\x00\x01\x01" else: "\x00\x01\x02\x03\x02"
+  rows=_filtered(row,1)
+  for use_alpha in [false,true]:
+   before=str.buf_new()
+   _chunk(&before,"PLTE",colors[..if depth==1: 6 else: 12])
+   if use_alpha: _chunk(&before,"tRNS","\x00\x7f")
+   data=_image(5,5,3,rows.as_str(),before.as_str(),"",depth)
+   img=png.decode_limited(data[..],25)?
+   assert(img.w==5&&img.h==5)
+   px=img.as_bytes()
+   assert(px.len==100)
+   for i..25:
+    index=indices[i%5] as uint
+    at=i*4;p=index*3
+    assert(px[at]==colors[p]&&px[at+1]==colors[p+1]&&px[at+2]==colors[p+2])
+    assert(px[at+3]==if use_alpha&&index<2: (index*127) as byte else: 255 as byte)
+   exceeded=false
+   _=png.decode_limited(data[..],24) !badsize {exceeded=true} !_ {assert(false)}
+   assert(exceeded)
+
+test "indexed PNG validates palette sizes, indices and chunk order":
+ payload="\x01\x02\x03"
+ raw="\x00\x00"
+ before=str.buf_new();plate=str.buf_new();alpha=str.buf_new()
+ _chunk(&plate,"PLTE",payload);_chunk(&alpha,"tRNS","\x7f")
+ absent=_image(1,1,3,raw,"","",1);_bad(absent[..])?
+ undefined=_image(1,1,3,"\x00\x80",plate.as_str(),"",1);_bad(undefined[..])?
+ late_palette=_image(1,1,3,raw,"",plate.as_str(),1);_bad(late_palette[..])?
+ late_alpha=_image(1,1,3,raw,plate.as_str(),alpha.as_str(),1);_bad(late_alpha[..])?
+ invalid_depth=_image(1,1,3,raw,plate.as_str(),"",16);_bad(invalid_depth[..])?
+ for pal in ["","\x01\x02","\x01\x02\x03\x04\x05\x06\x07\x08\x09"]:
+  before.clear();_chunk(&before,"PLTE",pal)
+  invalid=_image(1,1,3,raw,before.as_str(),"",1);_bad(invalid[..])?
+ for ordering in [0,1,2,3]:
+  before.clear()
+  if ordering==0: before.push(alpha.as_str())
+  before.push(plate.as_str())
+  if ordering==1: before.push(plate.as_str())
+  elif ordering==2: _chunk(&before,"tRNS","\x00\xff")
+  elif ordering==3 {before.push(alpha.as_str());before.push(alpha.as_str())}
+  invalid=_image(1,1,3,raw,before.as_str(),"",1);_bad(invalid[..])?

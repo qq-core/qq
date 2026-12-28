@@ -1,0 +1,23 @@
+/// Expands packed PNG palette indices to RGBA8 after byte filtering.
+import std/bytes
+import std/vec
+
+pkg expand(raw const []byte,w,h,stride,depth uint,palette,alpha str) vec.Vec<byte>!badpng uses alloc:
+ entries=palette.len/3
+ colors word[256]
+ for i..entries:
+  p=i*3
+  a=if i<alpha.len: alpha[i] else: 255 as byte
+  colors[i]=(palette[p] as word)|((palette[p+1] as word)<<8)|((palette[p+2] as word)<<16)|((a as word)<<24)
+ output=vec.zeros<byte>(w*h*4)
+ out=output[..]
+ mask=(1<<depth)-1
+ for y..h:
+  start=y*(stride+1)+1
+  row=raw[start..start+stride]
+  for x..w:
+   bit=x*depth
+   index=((row[bit>>3] as uint)>>(8-depth-(bit&7)))&mask
+   if index>=entries: fail badpng
+   bytes.write_u32_le(out,(y*w+x)*4,colors[index] as uint)
+ output
