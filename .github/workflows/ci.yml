@@ -101,6 +101,7 @@ jobs:
                   "-j", str(j_sm),
               ]),
               ("test_install", [sys.executable, "bench/test_install.py"]),
+              ("darwin_sdk_discovery", [sys.executable, "-B", "bench/test_darwin_sdk_discovery.py", "./bin/qq"]),
               ("query_session", [sys.executable, "bench/query_session.py"]),
               ("test_pkg_live_path", [sys.executable, "-B", "bench/test_pkg_live_path.py", "--qq", "./bin/qq", "--qqc", "./target/release/qqc"]),
               ("test_pkg_link_default", [sys.executable, "-B", "bench/test_pkg_link_default.py", "--qq", "./bin/qq"]),
