@@ -275,7 +275,7 @@ _take_continue(st const *RState,h Head,hs const *vec.Vec<http.Header>,raw const 
 /// Reads one message. Persistent connections keep any extra bytes in `rbuf`.
 pkg read_tcp(c *net.TcpStream,rbuf ?*str.Buf,max_body,kind,dl uint,ready uint=0,
  raw_query bool=false,
- max_head uint=_http_head.MAX_BYTES) (str.Buf,vec.Vec<http.Header>,Head,bool)!net|badhttp|limit|eof uses alloc io net:
+ max_head uint=_http_head.MAX_BYTES,head_on_limit ?*bool=none) (str.Buf,vec.Vec<http.Header>,Head,bool)!net|badhttp|limit|eof uses alloc io net:
  raw=if b=rbuf: b.take() else: str.buf_new()
  hs=vec.new<http.Header>();h=Head{}
  st=_rstate_new(max_body,kind==_HEAD||kind==REQUEST,kind==REQUEST||rbuf!=none,raw_query,max_head)
@@ -297,7 +297,9 @@ pkg read_tcp(c *net.TcpStream,rbuf ?*str.Buf,max_body,kind,dl uint,ready uint=0,
     fail badhttp
    raw.push(tmp[..r] as str)
    rc=_rstate_step(&st,&raw,prev,max_body,kind,&hs,&h)
- if rc==ELIMIT: fail limit
+ if rc==ELIMIT:
+  if head=head_on_limit: *head=kind==REQUEST&&raw.as_str()[..h.sp1]=="HEAD"
+  fail limit
  rc==OK else badhttp
  _stream_finish(&raw,&st,rbuf)
  (raw,hs,h,st.close_delim)

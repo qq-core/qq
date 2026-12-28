@@ -26,6 +26,30 @@ test "HEAD response lengths stay with their requests when a server reads ahead":
  tail byte[1]
  assert(!cli.is_open()&&cli.read_raw(tail[..],2000)?==0)
 
+test "A parsed HEAD request keeps its method when the body limit ends reuse":
+ sv=http.serve_listen("127.0.0.1",0)?
+ port=sv.port()?
+ for method in ["HEAD","POST"]:
+  for framing in ["Content-Length: 4\r\n\r\ndata","Transfer-Encoding: chunked\r\n\r\n4\r\ndata\r\n0\r\n\r\n"]:
+   cli=http.connect_keepalive("127.0.0.1",port)?
+   srv=sv.accept_conn()?
+   wire=str.buf_from(method);wire.push(" / HTTP/1.1\r\nHost: localhost\r\n");wire.push(framing)
+   _=cli.write_raw(wire.as_str(),2000)?
+   head=true;limited=false
+   _=srv.read_req(3,2000,2000,max_head=0,head_on_limit=&head) !limit {limited=true;http.Req{}}
+   assert(limited&&!head&&srv.is_open())
+   limited=false
+   _=http.read_req_keepalive(&srv,3,2000,2000,head_on_limit=&head) !limit {limited=true;http.Req{}}
+   assert(limited&&!srv.is_open())
+   if head: srv.write_head(400,"",false,content_length=2,timeout_ms=2000)?
+   else: srv.write_resp(400,"application/json","{}",false,2000)?
+   srv.close()
+   res=cli.read_resp(2,method=="HEAD",2000)?
+   assert(res.status==400&&res.header("Content-Length")=="2")
+   assert(res.body()==(if method=="HEAD": "" else: "{}"))
+   tail byte[1]
+   assert(cli.read_raw(tail[..],2000)?==0)
+
 test "HEAD framing omits unknown lengths and preserves transfer metadata":
  sv=http.serve_listen("127.0.0.1",0)?
  cli=http.connect_keepalive("127.0.0.1",sv.port()?)?
