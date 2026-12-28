@@ -55,13 +55,38 @@ _finish<G>(g *G,ei const *ExprInfo,recv,tmp,flag,r0,r1 uint) uses alloc:
   rv_common.ld_w_fp(g,A0,recv);rv_common.fp_addr(g,A1,tmp);rv_common.call_fn(g,ei.r2)
   rv_common.fp_addr(g,A0,tmp);rv_common.call_fn(g,ei.r3);if flag!=ast.NO: g.a.patch_j_here(j)
 
+_append_push_literal(ro *Buf,ctx const *ast.Ctx,text uint) uses alloc mem:
+ ro.push(ctx.strs[text])
+ ro.push_byte(0)
+
+_register_push_literal(offsets *map.StrMap,ctx const *ast.Ctx,text,off uint) uses alloc:
+ offsets.set(ctx.strs[text],off)
+
+// Literal bytes remain in the semantic context during emission.
+_lit_offset<G>(g *G,text,length uint) uint uses alloc mem:
+ if length==0:
+  if G.type_id==rv_common.RGen.type_id:
+   if g.empty_ro==ast.NO {g.empty_ro=g.ro.len;g.ro.push_byte(0)}
+   return g.empty_ro
+  else: return 0
+ if off=g.ro_map.get(g.sm.ctx.strs[text]): return off
+ off=g.ro.len
+ _append_push_literal(&g.ro,g.sm.ctx,text)
+ _register_push_literal(&g.ro_map,g.sm.ctx,text,off)
+ off
+
 pkg emit_push<G>(g *G,callee uint,ei,ci const *ExprInfo) uses alloc mem:
- ex=g.sm.ctx.exprs[ei.r1];info=g.sm.einfo[ei.r1]
+ eid=ei.r1
+ ex=g.sm.ctx.exprs[eid]
+ expr_s=ex.a
+ text_s=ex.b
+ count=ex.c
+ info=g.sm.einfo[eid]
  r0=0;r1=0;r2=0
  if G.type_id==XGen.type_id {r0=arg_reg(g.is_win,0);r1=arg_reg(g.is_win,1);r2=arg_reg(g.is_win,2)}
  full=ei.r4==2
  if G.type_id==AGen.type_id&&full: full=!a64_opt16.can_fstr_ro_downgrade(g.sm,ei.r1,g.sm.fns[ci.r1].recv)
- n=if full: 0 else: ex.c
+ n=if full: 0 else: count
  use slots=vec.zeros<uint>(n)
  recv=_slot(g,8)
  id=if ci.r2==0: g.sm.ctx.exprs[callee].a else: ast.NO
@@ -69,7 +94,7 @@ pkg emit_push<G>(g *G,callee uint,ei,ci const *ExprInfo) uses alloc mem:
  for i..(n+1):
   first=i==0;ty=ast.NO
   if !first:
-   id=g.sm.ctx.ids[ex.a+i-1]
+   id=g.sm.ctx.ids[expr_s+i-1]
    if id==ast.NO: continue
    pf=g.sm.tids[info.ord_s+i-1];ty=g.sm.fparams[g.sm.fns[pf].par_s].ty
   ptr=first||g.sm.is_ptr(ty)
@@ -114,35 +139,39 @@ pkg emit_push<G>(g *G,callee uint,ei,ci const *ExprInfo) uses alloc mem:
  // A later substitution may modify an earlier view. Materialize before appending.
  if full:
   tmp=_slot(g,24)
-  if G.type_id==AGen.type_id: a64_call.emit_fstr(g,ex,info,tmp)
-  elif G.type_id==XGen.type_id: x64_call.emit_fstr(g,ex,info,tmp)
-  elif G.type_id==WGen.type_id {wasm_stmt.emit_fstr(g,ex,info,tmp);wasm_gen.emit_drop_fp(g)}
-  else: rv64_fstr.emit_fstr(g,ex,info,tmp)
+  fex=g.sm.ctx.exprs[eid]
+  if G.type_id==AGen.type_id: a64_call.emit_fstr(g,fex,info,tmp)
+  elif G.type_id==XGen.type_id: x64_call.emit_fstr(g,fex,info,tmp)
+  elif G.type_id==WGen.type_id {wasm_stmt.emit_fstr(g,fex,info,tmp);wasm_gen.emit_drop_fp(g)}
+  else: rv64_fstr.emit_fstr(g,fex,info,tmp)
   _finish(g,ei,recv,tmp,ast.NO,r0,r1);return
  tgt=recv;flag=ast.NO;tmp=0
  if ei.r4!=0:
   flag=_slot(g,8);tmp=_slot(g,24);tgt=_slot(g,8)
-  _alias(g,&ex,&slots,g.sm.fns[ci.r1].recv,info.r1,recv,flag,tmp,tgt,r0,r1)
- for i..ex.c:
-  pf=g.sm.tids[info.ord_s+i];part=g.sm.ctx.strs[ex.b+i]
+  est=fstr_est(g.sm.ctx,g.sm.ctx.exprs[eid])
+  _alias(g,expr_s,count,est,&slots,g.sm.fns[ci.r1].recv,info.r1,recv,flag,tmp,tgt,r0,r1)
+ for i..count:
+  pf=g.sm.tids[info.ord_s+i]
+  text=text_s+i
   if G.type_id==WGen.type_id: wasm_gen.ld_fp(g,tgt)
-  if g.sm.ctx.ids[ex.a+i]==ast.NO:
+  if g.sm.ctx.ids[expr_s+i]==ast.NO:
+   length=g.sm.ctx.strs[text].len
+   s=_slot(g,16);ro=_lit_offset(g,text,length)
    if G.type_id==AGen.type_id:
-    s=_slot(g,16);ro=a64_gen.intern_ro(g,part)
-    a64_gen.fp_addr(g,1,s);a64_rt.emit_ro_addr(&g.a,2,ro);g.a.mov_imm64(3,part.len)
+    a64_gen.fp_addr(g,1,s);a64_rt.emit_ro_addr(&g.a,2,ro);g.a.mov_imm64(3,length)
     g.a.str_uoff(2,1,8,0);g.a.str_uoff(3,1,8,8)
    elif G.type_id==XGen.type_id:
-    s=_slot(g,16);ro=x64_gen.intern_ro(g,part)
-    x64_gen.fp_addr(g,RAX,s);x64_rt_linux.lea_ro(&g.a,R10,ro);g.a.mov_ri64(R11,part.len)
+    x64_gen.fp_addr(g,RAX,s);x64_rt_linux.lea_ro(&g.a,R10,ro);g.a.mov_ri64(R11,length)
     g.a.store(RAX,0,R10,8);g.a.store(RAX,8,R11,8);g.a.mov_rr(r1,RAX)
    elif G.type_id==WGen.type_id:
-    s=_slot(g,16);ro=wasm_gen.intern_ro(g,part)
-    w.lget(&g.b,g.fp_loc);w.i64c(&g.b,if part.len==0: 0 else: w.RODATA_BASE+ro);w.mem_op(&g.b,w.I64_ST,0,s)
-    w.lget(&g.b,g.fp_loc);w.i64c(&g.b,part.len);w.mem_op(&g.b,w.I64_ST,0,s+8);wasm_gen.fp_addr(g,s)
-   else: rv64_fstr.emit_lit_a1(g,part)
+    w.lget(&g.b,g.fp_loc);w.i64c(&g.b,if length==0: 0 else: w.RODATA_BASE+ro);w.mem_op(&g.b,w.I64_ST,0,s)
+    w.lget(&g.b,g.fp_loc);w.i64c(&g.b,length);w.mem_op(&g.b,w.I64_ST,0,s+8);wasm_gen.fp_addr(g,s)
+   else:
+    rv_common.fp_addr(g,A1,s);rv_common.emit_ro_addr(&g.a,T0,ro);g.a.li(T1,length)
+    rv_common.st_fat_pair(&g.a,A1,T0,T1)
   else:
    scalar=bk_util.is_scalar(g.sm,g.sm.fparams[g.sm.fns[pf].par_s].ty);s=slots[i]
-   code=fstr.parse_fspec(part)
+   code=fstr.parse_fspec(g.sm.ctx.strs[text])
    if G.type_id==AGen.type_id:
     if scalar: a64_gen.ld64_fp(g,1,s) else: a64_gen.fp_addr(g,1,s)
     if (code&0x10000)!=0: g.a.mov_imm64(2,fstr.fspec_arg(code))
@@ -162,8 +191,7 @@ pkg emit_push<G>(g *G,callee uint,ei,ci const *ExprInfo) uses alloc mem:
  if flag!=ast.NO: _finish(g,ei,recv,tmp,flag,r0,r1)
 
 // A Buf can be the receiver itself. For a slice or a distinct Buf, compare only nonempty data.
-_alias<G>(g *G,ex const *ast.Expr,slots *Vec<uint>,bsid,init,recv,flag,tmp,tgt,r0,r1 uint) uses alloc:
- est=fstr_est(g.sm.ctx,*ex)
+_alias<G>(g *G,expr_s,count,est uint,slots *Vec<uint>,bsid,init,recv,flag,tmp,tgt,r0,r1 uint) uses alloc:
  if G.type_id==AGen.type_id:
   a64_gen.ld64_fp(g,2,recv);g.a.ldr_uoff(3,2,8,0);g.a.ldr_uoff(4,2,8,16);g.a.movz(5,0,0)
  elif G.type_id==XGen.type_id:
@@ -173,8 +201,8 @@ _alias<G>(g *G,ex const *ast.Expr,slots *Vec<uint>,bsid,init,recv,flag,tmp,tgt,r
   w.mem_op(&g.b,w.I64_LD,0,0);w.lset(&g.b,g.t0)
   w.lget(&g.b,g.ti0);w.mem_op(&g.b,w.I64_LD,0,16);w.lset(&g.b,g.t1);w.i32c(&g.b,0)
  else {rv_common.ld_w_fp(g,T0,recv);g.a.ld(T1,T0,0);g.a.ld(T2,T0,16);g.a.li(T3,0)}
- for i..ex.c:
-  ak=fstr.alias_kind(g.sm,g.sm.ctx.ids[ex.a+i],bsid)
+ for i..count:
+  ak=fstr.alias_kind(g.sm,g.sm.ctx.ids[expr_s+i],bsid)
   if ak==0: continue
   s=slots[i]
   if G.type_id==AGen.type_id:
