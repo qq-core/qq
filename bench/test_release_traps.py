@@ -362,6 +362,67 @@ def check_wide_c11_labels(qq, src, compilers):
             result = run(exe, *(["x"] * len(paths)), check=False)
             assert (result.returncode, result.stdout, result.stderr) == (1, b"", expected), (cc, result)
 
+    # Keep line entries small and extend the run starts past 32 bits.
+    head, rest = read.split("\n", 1)
+    checks = "".join(f" if i=={i}: return s[i] as uint\n" for i in range(1, 33))
+    for path in paths:
+        (src.parent / (path + ".qq")).write_text(head + "\n" + checks + rest)
+    run(qq, "build", "--release", "-t", "c11", "-o", out, src)
+    data = out.read_bytes()
+    runs = re.search(rb"static const uint64_t qq_runs\[\]=\{\n([\dUL,\n]+)\};", data)
+    assert runs and max(map(int, re.findall(rb"(\d+)ULL,", runs[1]))) > 0xffffffff
+    for cc in compilers:
+        run(cc, "-std=c11", "-O3", "-pedantic-errors", out, "-o", exe)
+        for i in (1, 124, 125, len(paths)):
+            line = i + 1 if i <= 32 else 34
+            expected = f"qq trap 0x05 (bounds) at {paths[i-1]}.qq:{line}\n".encode()
+            result = run(exe, *(["x"] * i), check=False)
+            assert (result.returncode, result.stdout, result.stderr) == (1, b"", expected), (cc, i, result)
+
+
+def check_c11_run_layout(qq, src, compilers):
+    def reads(name, start, stop):
+        return [
+            f"{name}(s str,i,n uint) uint:",
+            *(f" if n=={n}: return s[i] as uint" for n in range(start, stop)),
+            " 0",
+        ]
+
+    src = src.with_name("sites.qq")
+    src.with_name("runner.qq").write_text("\n".join(reads("read", 81, 161)) + "\n")
+    src.write_text("\n".join([
+        "import runner",
+        *reads("first", 2, 81),
+        "main() uses io panic:",
+        " n=args_len()",
+        " i=n-1",
+        " if n<=80: print_u(first(arg(1),i,n))",
+        " elif n<=160: print_u(runner.read(arg(1),i,n))",
+        " else: print_u(last(arg(1),i,n))",
+        "last(s str,i,n uint) uint uses panic:",
+        *(f" if n=={n}: assert(i==0)" for n in range(161, 241)),
+        " if n==241: return s[i] as uint",
+        " 0",
+    ]) + "\n")
+    cases = (
+        (2, "0x05 (bounds) at sites.qq:3"), (80, "0x05 (bounds) at sites.qq:81"),
+        (81, "0x05 (bounds) at runner.qq:2"), (160, "0x05 (bounds) at runner.qq:81"),
+        (161, "0x01 (assert) at sites.qq:90"), (240, "0x01 (assert) at sites.qq:169"),
+        (241, "0x05 (bounds) at sites.qq:170"),
+    )
+    out, exe = src.with_suffix(".c"), src.with_name("site_runs")
+    run(qq, "build", "--release", "-t", "c11", "-o", out, src)
+    data = out.read_bytes()
+    assert b"static const uint8_t qq_sites[]" in data and b" qq_runs[]={" in data
+    for cc in compilers:
+        run(cc, "-std=c11", "-O3", "-pedantic-errors", out, "-o", exe)
+        ok = run(exe, "xx")
+        assert (ok.stdout, ok.stderr) == (b"120\n", b""), (cc, ok)
+        for n, location in cases:
+            bad = run(exe, *(["x"] * (n-1)), check=False)
+            expected = f"qq trap {location}\n".encode()
+            assert (bad.returncode, bad.stdout, bad.stderr) == (1, b"", expected), (cc, n, bad)
+
 
 def direct_rodata(data):
     phoff, shoff = struct.unpack_from("<QQ", data, 32)
@@ -436,6 +497,7 @@ def main():
         check_qualified_locations(args.qq.resolve(), src, compilers)
         check_multi_root_locations(args.qq.resolve(), src, compilers)
         check_c11_row_widths(args.qq.resolve(), src, compilers)
+        check_c11_run_layout(args.qq.resolve(), src, compilers)
         check_wide_c11_labels(args.qq.resolve(), src, compilers)
 
 

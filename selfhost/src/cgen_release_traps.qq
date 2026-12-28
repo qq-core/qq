@@ -71,16 +71,55 @@ pkg emit(g *CGen) uses alloc mem:
  w(g,"};\n")
  _rows(g,files[..],last,file_high,high)
 
+_width(bits uint) uint: if bits<=8: 1 elif bits<=16: 2 elif bits<=32: 4 else: 8
+
+_type(width uint) str:
+ if width==1: "uint8_t" elif width==2: "uint16_t" elif width==4: "uint32_t" else: "uint64_t"
+
+_file_offset(files []uint,file uint) uint: files[if file<files.len: file else: files.len-1]
+
+// The high bits of a run hold the first site ID in that run.
+// A zero width counts runs without emitting C.
+_runs(g *CGen,files []uint,reason_bits,pair_bits,width uint) uint:
+ if width!=0 {w(g,"static const ");w(g,_type(width));w(g," qq_runs[]={\n")}
+ suffix=if width==8: "ULL,\n" else: "U,\n"
+ prev=ast.NO
+ count=0
+ for i..g.traps.sites.len:
+  s=g.traps.sites[i]
+  pair=s.code|(_file_offset(files,s.file)<<reason_bits)
+  if pair==prev: continue
+  prev=pair
+  count++
+  if width!=0 {wu(g,pair|(i<<pair_bits));w(g,suffix)}
+ if width!=0: w(g,"};\n")
+ count
+
 // Keep the sequential site IDs written into both ordinary and MIR C11 bodies.
 _rows(g *CGen,files []uint,reason_high,file_high,line_high uint):
  reason_bits=64-clz(reason_high|1)
  file_bits=64-clz(file_high|1)
- line_shift=reason_bits+file_bits
- bits=line_shift+64-clz(line_high|1)
+ pair_bits=reason_bits+file_bits
+ line_bits=64-clz(line_high|1)
+ bits=pair_bits+line_bits
  narrow=bits<=32
+ width=_width(bits)
+ line_width=_width(line_bits)
+ n=g.traps.sites.len
+ run_bits=pair_bits+64-clz((n-1)|1)
+ run_count=0
+ if narrow&&line_width<width&&n<=0xffffffff:
+  run_width=_width(run_bits)
+  // Leave room for the cold search code and alignment.
+  gain=n*(width-line_width)
+  if gain>128:
+   count=_runs(g,files,reason_bits,pair_bits,0)
+   if gain>count*run_width+128:
+    run_count=_runs(g,files,reason_bits,pair_bits,run_width)
+    width=line_width
+
  w(g,"static const ")
- if narrow:
-  w(g,if bits<=8: "uint8_t" elif bits<=16: "uint16_t" else: "uint32_t")
+ if narrow: w(g,_type(width))
  else:
   w(g,"struct{")
   w(g,if file_high<=255: "uint8_t" elif file_high<=65535: "uint16_t" else: "uint32_t")
@@ -88,22 +127,28 @@ _rows(g *CGen,files []uint,reason_high,file_high,line_high uint):
   w(g,if line_high<=65535: "uint16_t" else: "uint32_t")
   w(g," line;}")
  w(g," qq_sites[]={\n")
- for i..g.traps.sites.len:
+ for i..n:
   s=g.traps.sites[i]
-  file=s.file
-  file min=files.len-1
-  file=files[file]
-  if narrow:
-   wu(g,s.code|(file<<reason_bits)|(s.line<<line_shift));w(g,"U,\n")
+  file=_file_offset(files,s.file)
+  if run_count!=0:
+   wu(g,s.line);w(g,"U,\n")
+  elif narrow:
+   wu(g,s.code|(file<<reason_bits)|(s.line<<pair_bits));w(g,"U,\n")
   else:
    wb(g,'{');wu(g,s.code);wb(g,',');wu(g,file);wb(g,',');wu(g,s.line);w(g,"},\n")
  w(g,"};\nconst char *text=(const char*)labels;\n")
- if narrow: w(g,"const uint32_t row=qq_sites[id];\n")
+ if run_count!=0:
+  w(g,"uint32_t lo=0,hi=");wu(g,run_count);w(g,"U;\n")
+  w(g,"while(hi-lo>1U){const uint32_t mid=lo+((hi-lo)>>1);\n")
+  w(g,"if(((uint64_t)qq_runs[mid]>>");wu(g,pair_bits);w(g,")<=id)lo=mid;else hi=mid;}\n")
+  w(g,"const uint32_t row=(uint32_t)qq_runs[lo];\n")
+ elif narrow: w(g,"const uint32_t row=qq_sites[id];\n")
  w(g,"fflush(stdout);fprintf(stderr,\"%s%s:%u\\n\",")
  if narrow:
   w(g,"text+reasons[row&");wu(g,(1<<reason_bits)-1);w(g,"U],text+((row>>")
-  wu(g,reason_bits);w(g,")&");wu(g,(1<<file_bits)-1);w(g,"U),(unsigned)(row>>")
-  wu(g,line_shift);wb(g,')')
+  wu(g,reason_bits);w(g,")&");wu(g,(1<<file_bits)-1);w(g,"U),(unsigned)")
+  if run_count!=0: w(g,"qq_sites[id]")
+  else {w(g,"(row>>");wu(g,pair_bits);wb(g,')')}
  else:
   w(g,"text+reasons[qq_sites[id].reason],text+qq_sites[id].file,(unsigned)qq_sites[id].line")
  w(g,");exit(1);}\n#endif\n")
