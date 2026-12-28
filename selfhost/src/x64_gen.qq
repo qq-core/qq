@@ -52,7 +52,7 @@ _err_out(msg str) X64Out: X64Out{ok=false err=msg data=str.buf_new()}
 
 _init_gen(sm *Sema, release, is_win, is_raw, unchecked bool, debug bool = false) XGen:
  g = XGen{
-  sites=vec.new<x64_bt.Site>()
+  sites=vec.new<x64_bt.Site>() extern_types=ffi_ty.empty_types()
   sm=sm a=asm_new() ro=str.buf_with_cap(4096) ro_map=map.str_new()
   glob_off=vec.with_cap<uint>(sm.globals.len) fn_pos=vec.zeros<uint>(sm.fns.len) fn_end=vec.with_cap<uint>(sm.fns.len)
   ca_off=vec.with_cap<uint>(sm.const_arrs.len) vtbl_off=vec.with_cap<uint>(sm.iimpls.len)

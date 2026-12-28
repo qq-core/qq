@@ -32,6 +32,8 @@ pkg struct Types:
  seen Vec<byte>
  todo Vec<uint>
 
+pkg empty_types() Types: Types{seen=vec.new<byte>() todo=vec.new<uint>()}
+
 pkg types(sm *Sema,header bool) Types uses alloc:
  Types{=header seen=vec.zeros<byte>(sm.tys.len)}
 
@@ -119,7 +121,7 @@ pkg Types.direct(sm *Sema,id uint,result bool) bool uses alloc mem:
  true
 
 pkg extern_types(sm *Sema) Types uses alloc mem:
- if sm.externs.len==0: return Types{}
+ if sm.externs.len==0: return empty_types()
  ts=types(sm,false)
  for xi..sm.externs.len:
   x=sm.externs[xi]
