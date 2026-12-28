@@ -118,19 +118,20 @@ _rewrite(src const *Mir,live const []bool,paths *mir_forward.Paths) Mir uses all
   dst.blocks[block].term=term
  dst
 
-struct Link: id,next uint
+struct Link: id,next uint,limit_only bool
 struct Dependencies: head,work Vec<uint>,links Vec<Link>
 Dependencies.close() uses alloc {head.close();work.close();links.close()}
 
-Dependencies.watch(n,parent,id uint) uses alloc:
+Dependencies.watch(n,parent,id uint,limit_only bool=false) uses alloc:
  if head.len==0: head.reset_zeros(n)
- links.push(Link{=id next=head[parent]});head[parent]=links.len
+ links.push(Link{=id next=head[parent] =limit_only});head[parent]=links.len
 
 Dependencies.revoke(id uint) uses alloc:
  if head.len==0: return
  link=head[id]
  while link!=0:
-  next=links[link-1];work.push(next.id);link=next.next
+  next=links[link-1];link=next.next
+  if !next.limit_only: work.push(next.id)
 
 _root(same const []uint,id uint) uint: if same[id]==0: id else: same[id]-1
 
@@ -188,7 +189,8 @@ _facts(m *Mir,kind uint) uses alloc:
     if param.ty!=NUM: continue
     proof=if first: kind else: claim(param,kind)
     if proof==CHECKED: continue
-    text,parent,limit=edge_evidence(m,&b,arm,a,proof,&rs)
+    limit_only=false
+    text,parent,limit=edge_evidence(m,&b,arm,a,proof,&rs,&limit_only)
     if first:
      if text==ABSENT: continue
      if kind==NONZERO: m.code[id].nonzero=true
@@ -203,22 +205,25 @@ _facts(m *Mir,kind uint) uses alloc:
     elif kind==LT_LEN&&limit<param.offset_limit:
      m.code[id].offset_limit=limit;narrowed.push(id)
     if parent!=ABSENT&&m.code[parent].op==PARAM:
-     d.watch(m.code.len,parent,id)
- // A weaker incoming edge leaves the strict bound valid. Discard any
- // forwarded offset that was proposed before that edge was visited.
- while id=narrowed.pop():
-  if d.head.len==0: break
-  link=d.head[id]
-  while link!=0:
-   edge=d.links[link-1];link=edge.next
-   if m.code[edge.id].offset_limit==0: continue
-   m.code[edge.id].offset_limit=0;narrowed.push(edge.id)
+     d.watch(m.code.len,parent,id,limit_only)
  while id=d.work.pop():
   if claim(m.code[id],kind)==CHECKED: continue
   if kind==NONZERO: m.code[id].nonzero=false
-  elif kind==LT_LEN {m.code[id].y=0;m.code[id].offset_limit=0}
+  elif kind==LT_LEN:
+   m.code[id].y=0
+   if m.code[id].offset_limit!=0 {m.code[id].offset_limit=0;narrowed.push(id)}
   else {m.code[id].proof=CHECKED;m.code[id].x=0}
   d.revoke(id)
+ // A revoked strict bound also loses its offset. Independent strict
+ // bounds survive, with their forwarded limits lowered to match.
+ while id=narrowed.pop():
+  if d.head.len==0: break
+  limit=m.code[id].offset_limit
+  link=d.head[id]
+  while link!=0:
+   edge=d.links[link-1];link=edge.next
+   if m.code[edge.id].offset_limit<=limit: continue
+   m.code[edge.id].offset_limit=limit;narrowed.push(edge.id)
 
 // Revoking an inherited floor clears dependent proposals. An edge's
 // own length comparison remains sufficient even if its source loses a floor.

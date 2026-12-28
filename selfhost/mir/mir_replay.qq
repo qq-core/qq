@@ -124,9 +124,9 @@ _sub_bound(m const *Mir,t Exit,arm uint,v Inst) (uint,uint,word):
  (a.x,ABSENT,limit as word)
 
 // Return the source text (zero for a nonzero witness) and any parameter
-// used to transport the fact. Only an exact remaining-length comparison
-// also proves a positive offset limit. Length equalities are independent.
-pkg evidence(m const *Mir,t Exit,arm,arg,proof uint) (uint,uint,word):
+// used to transport the fact. A remaining-length check proves a positive
+// offset limit, which can travel with that exact index and view.
+pkg evidence(m const *Mir,t Exit,arm,arg,proof uint,limit_only ?*bool=none) (uint,uint,word):
  v=m.code[arg]
  if proof in LEN_OF,LE_LEN:
   if length(v)||(proof==LE_LEN&&_bounded(v)): return (v.x,arg,0)
@@ -148,6 +148,10 @@ pkg evidence(m const *Mir,t Exit,arm,arg,proof uint) (uint,uint,word):
    if bound!=ABSENT:
     b=m.code[bound]
     if (proof==LE_LEN||(op in BO_LT,BO_GT))&&_bounded(b):
+     if proof==LT_LEN&&v.offset_limit!=0&&v.y==b.x+1:
+      // The comparison itself still proves the strict bound.
+      if only=limit_only: *only=true
+      return (b.x,arg,v.offset_limit)
      return (b.x,if proof==LE_LEN: bound else: ABSENT,0)
     if proof==LT_LEN:
      // Keep a bound the argument already carries. A new strict bound
@@ -178,8 +182,9 @@ pkg carries(m const *Mir,e Edge,dst Block,v Inst,proof,text uint) bool:
 // A computed argument can survive reuse in another block. Replay the
 // source block once for both arms. Parameters start at the full range,
 // independent of the incoming claims currently being checked.
-pkg edge_evidence(m const *Mir,b const *Block,arm,arg,proof uint,rs *Vec<Range>) (uint,uint,word) uses alloc:
- text,parent,limit=evidence(m,b.term,arm,arg,proof)
+pkg edge_evidence(m const *Mir,b const *Block,arm,arg,proof uint,rs *Vec<Range>,
+ limit_only ?*bool=none) (uint,uint,word) uses alloc:
+ text,parent,limit=evidence(m,b.term,arm,arg,proof,limit_only)
  if proof==NONZERO&&text==ABSENT:
   op=m.code[arg].op
   if binary(op)||immediate(op):

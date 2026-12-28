@@ -126,6 +126,36 @@ test "a weaker back edge clears a forwarded offset while retaining the strict in
  _check(&m,&local,[3,0,1],288)
  _check(&m,&local,[1,1,0],17)
 
+test "a loop offset limit fits both the entry and the back edge":
+ for step in [1,2]:
+  use src=f"f(s str,i,j,n uint) uint:\n if i>s.len||s.len-i<4: return 17\n a=0\n for k..n:\n  a+=(s[i+{step}] as uint)\n  if j>s.len||s.len-j<2: return 19\n  i=j\n a\n"
+  use m=_lower(src.as_str())
+  use o=_fold(&m)
+  id=_find(&o,INDEX)
+  assert(o.code[id].proof==(if step==1: GUARD else: CHECKED))
+  _check(&m,&o,[3,0,2,1],if step==1: 255 else: 90)
+  _check(&m,&o,[3,0,2,2],if step==1: 288 else: 0,if step==1: DONE else: BOUNDS)
+
+test "a fresh index comparison survives loss of the loop offset limit":
+ src=r"f(s str,i,j,n uint) uint:
+ if i>s.len||s.len-i<3: return 17
+ a=0
+ for k..n:
+  if i>=s.len: return 19
+  a+=s[i] as uint
+  i=j
+ a
+"
+ use m=_lower(src)
+ use o=_fold(&m)
+ read=o.code[_find(&o,INDEX)]
+ assert(read.proof==GUARD&&o.code[read.y].offset_limit==0)
+ _check(&m,&o,[1,0,2,2],196)
+ _check(&m,&o,[1,0,3,2],19)
+ _check(&m,&o,[1,0,~0,2],19)
+ o.code[read.y].offset_limit=1
+ assert(mir_replay.verify(&o)==none)
+
 test "a successful read proves its own index and a minimum length for the same view":
  src="f(s str,i,d uint) uint:\n a=s[i] as uint\n if s.len<=i: return 9/d\n a+1\n"
  use m=_lower(src)
