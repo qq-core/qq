@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Check exact record documentation against the corresponding literal rules."""
+"""Check record documentation against the corresponding literal and write rules."""
 import argparse
 import json
 import os
@@ -21,17 +21,41 @@ def check(qq, std, work):
             [qq, command, *args], cwd=work, env=dict(os.environ, QQ_STD=str(sdk)),
             capture_output=True, text=True, timeout=20,
         )
-        assert proc.returncode == status and not proc.stderr, (command, args, proc)
+        if proc.returncode != status or proc.stderr:
+            raise AssertionError((command, args, proc))
         return proc.stdout
 
     def literal(imports, function, code=None, sdk=std, also=()):
         src = work / "literal.qq"
         src.write_text(imports + "\n\n" + function + "\n", encoding="utf-8")
         output = json.loads(run("check", "--json", src, sdk=sdk, status=0 if code is None else 1))
-        assert output["ok"] == (code is None), output
+        if output["ok"] != (code is None):
+            raise AssertionError(output)
         if code:
             codes = {row["code"] for row in output["errors"]}
-            assert code in codes and codes <= {code, *also}, output
+            if code not in codes or not codes <= {code, *also}:
+                raise AssertionError(output)
+
+    label = " [field writes require mem]"
+    records = (
+        ("bytes", "Writer", True),
+        ("json", "Parser", True),
+        ("http", "Header", False),
+        ("vec", "Vec", True),
+    )
+    for module, name, protected in records:
+        compact = run("doc", "--compact", "--all", f"std/{module}")
+        stem = f"  struct {name}"
+        rows = [line for line in compact.splitlines() if line.startswith((stem + " ", stem + "<"))]
+        if len(rows) != 1 or (label in rows[0]) != protected:
+            raise AssertionError((module, name, rows))
+
+    literal("import std/bytes", "clear(w *bytes.Writer): w.buf.clear()", "E105")
+    literal("import std/bytes", "clear(w *bytes.Writer) uses mem: w.buf.clear()")
+    literal("import std/json", "read(p const *json.Parser) uint: p.pos")
+    literal("import std/json", "set(p *json.Parser): p.pos=1", "E105")
+    literal("import std/json", "set(p *json.Parser) uses mem: p.pos=1")
+    literal("import std/http", "set(h *http.Header): h.name_len=1")
 
     frame = run("doc", "std/ws.Frame")
     assert with_fields in frame and any_literal not in frame, frame

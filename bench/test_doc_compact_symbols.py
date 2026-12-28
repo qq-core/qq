@@ -126,21 +126,25 @@ Cleanup.close() uses state: _ = n
 extern struct Opaque
 struct Slot<T>: value T
 """, encoding="utf-8")
+    protected = " [field writes require mem]"
     rows = (
         "struct Scalar {n uint} [Send, Sync]",
         "enum Event: Stop Tick(n uint) [Send, Sync]",
         "struct Held {n uint}",
         "enum Input: Empty Text(value str)",
         "struct Callback {run fn()}",
-        "struct Cleanup {n uint}",
+        "struct Cleanup {n uint}" + protected,
         "extern struct Opaque",
         "struct Slot<T> {value T}",
     )
     for args in ((), ("--all",)):
         result = run(compiler, local, "doc", "--compact", *args, "std/compact_types")
-        assert result.returncode == 0 and not result.stderr, result
-        assert tuple(line.strip() for line in result.stdout.splitlines()[1:-1]) == rows, result
-        assert "_view" not in result.stdout, result
+        actual = tuple(line.strip() for line in result.stdout.splitlines()[1:-1])
+        if result.returncode or result.stderr or actual != rows or "_view" in result.stdout:
+            raise AssertionError((rows, result))
+    project = run(compiler, sdk, "doc", "--compact", types.name, cwd=local)
+    if project.returncode or project.stderr or protected in project.stdout:
+        raise AssertionError(project)
 
     selectors = ("std/sync.Atomic", "std/cell.NoSync", "std/os.ThreadBound", "std/cell.Cell<uint>")
     for args in ((), ("--compact",)):
