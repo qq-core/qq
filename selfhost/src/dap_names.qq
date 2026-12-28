@@ -11,10 +11,16 @@ _safe(s str) bool:
  if s[0]=='_'||str.starts_with(s,"qq")||str.starts_with(s,"QQ"): return false
  !c_hdr.c_keyword(s)&&!c_hdr_guard.header_typedef(s)&&s!="defined"
 
+_temporary(id str) bool:
+ if id=="qq_here": return true
+ if id.len<=4||!str.starts_with(id,"qqt_"): return false
+ for b in id[4..]: if !str.is_digit(b): return false
+ true
+
 // A local cannot shadow a C type, function or temporary used by the lowering.
 // Skip literals and member names, which use separate namespaces.
-_occupied(used *map.StrMap,src str) uses alloc:
- i=0
+_occupied(used *map.StrMap,src str,body *str.Buf) bool uses alloc:
+ i=0;start=0
  while i<src.len:
   c=src[i];first=i;i++
   if c in '"','\'':
@@ -27,17 +33,28 @@ _occupied(used *map.StrMap,src str) uses alloc:
    if first>0&&src[first-1] in '#','.': continue
    if first>1&&src[first-2..first]=="->": continue
    id=src[first..i]
-   if used.has(id): used.set(id,0)
+   // The first use of a generated temporary is its declaration. Hiding
+   // it also prevents LLDB from stopping again in each synthetic block.
+   if _temporary(id):
+    if used.get(id)==NO: continue
+    used.set(id,NO)
+    if i<src.len&&src[i] in '=',';':
+     body.push(src[start..i]);body.push(" QQ_TEMP");start=i
+   elif used.has(id): used.set(id,0)
+ body.push(src[start..])
+ start!=0
 
 // Resolve names once per function. Macro guards cover platform header names.
 // Repeated source bindings get distinct names even when storage is hoisted.
-_aliases(sm *Sema,f FnInfo,src str,before,after *str.Buf) uses alloc mem:
+_aliases(sm *Sema,f FnInfo,src str,before,body,after *str.Buf) uses alloc mem:
  use sc=safety_state.SCtx{sm=sm lid_name=vec.filled<safety_state.LocalName>(f.nlocals,safety_state.LocalName{})}
  for pi..f.par_n: if pi<f.nlocals: sc.lid_name[pi].name=sm.fparams[f.par_s+pi].name
  safety_names.build(&sc,f)
  use used=map.str_new()
  for l in sc.lid_name: if l.name.len>0: used.set(l.name,if used.has(l.name): 0 else: 1)
- _occupied(&used,src)
+ if _occupied(&used,src,body):
+  before.push("#if defined(__clang__)\n#define QQ_TEMP __attribute__((__nodebug__))\n#else\n#define QQ_TEMP\n#endif\n")
+  after.push("#undef QQ_TEMP\n")
  if f.recv!=NO:
   used.set("self",0)
   before.push("#ifndef self\n#define qqv_self self\n#endif\n")
@@ -66,11 +83,8 @@ _rows(code []byte):
 pkg finish(sm *Sema,out *str.Buf,fid,start uint) uses alloc mem:
  _rows((*out)[start..])
  f=sm.fns[fid]
- if f.nlocals==0&&f.recv==NO: return
- use before=str.buf_new();use after=str.buf_new()
- _aliases(sm,f,out.as_str()[start..],&before,&after)
- n=before.len;size=out.len-start
- out.reserve(n+after.len);out.len+=n
- bytes.copy_within((*out)[..],start+n,start,size)
- _=bytes.copy_slice((*out)[start..start+n],before[..])
- out.push_buf(&after)
+ use before=str.buf_new();use body=str.buf_new();use after=str.buf_new()
+ _aliases(sm,f,out.as_str()[start..],&before,&body,&after)
+ out.len=start
+ out.reserve(before.len+body.len+after.len)
+ out.push_buf(&before);out.push_buf(&body);out.push_buf(&after)

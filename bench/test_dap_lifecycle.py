@@ -51,6 +51,30 @@ def compile_error(opts, source):
         client.response(done)
 
 
+def short_circuit(opts, source):
+    # Clang used to describe each lowered temporary in its own scope.
+    # That gave LLDB three breakpoint locations on this single assertion.
+    source.write_text(
+        """import std/vec
+
+struct Pair: id,score uint
+
+main() uses alloc:
+ scores=vec.from<uint>([17,19,21])
+ view=scores[1..]
+ top=vec.new<Pair>()
+ top.push(Pair{4,21})
+ top.push(Pair{7,19})
+ assert(view[1]==21&&top[0].id==4)
+""",
+        encoding="utf-8",
+    )
+    with session(opts, source.parent) as client:
+        thread, top = client.stop_at(str(source), source, 11)
+        assert client.watch(top, "view.len") == "2"
+        client.finish(thread)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -70,6 +94,7 @@ def main():
         with session(opts, source.parent, eof=True) as client:
             _, top = client.stop_at(str(source), source, 1)
             assert top["name"] == "square", top
+        short_circuit(opts, source)
     print("PASS", opts.adapter, "configuration, cancellation and cleanup")
 
 
