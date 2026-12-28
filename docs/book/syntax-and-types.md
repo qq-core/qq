@@ -234,6 +234,18 @@ Read the conditions around the loop as three promises.
 
 A failed check traps. By default, qq checks these conditions at run time unless it proves a check redundant. A normal `--release` build omits loop invariant checks and keeps unproved preconditions and postconditions. If empty input is routine, use an optional result instead of requiring the caller to supply a reading.
 
+### When can you leave out an argument?
+
+Save the `peak_from` example as `peak.qq` and run `qq doc --no-deps peak.qq`. Look for `start = 0` in the signature. Where did `uint` go?
+
+In the declaration, change `start uint=0` to `start=0` and run `qq test peak.qq`. The test passes. The parameter still has its default type, `uint`. What happens if you also remove `=0`?
+
+Leave just `start` in the declaration and run `qq check peak.qq`. The compiler reports `error[E111]: 'peak_from' expects 2 argument(s), got 1`.
+
+The first call relied on the default value. The second already supplies `start=1`. Change `peak_from(xs)` to `peak_from(xs,0)` and run `qq test peak.qq` again. Both assertions pass.
+
+Run `qq doc --no-deps peak.qq` again. Now you'll see just `start`. When you run `qq doc` on [Listing 1.1d](getting-started.md#put-the-rule-in-a-test), `limit` appears the same way. The type is `uint` and the caller supplies the value.
+
 ## Arrays own their elements, slices borrow them
 
 Let's return to the four readings from [Getting started](getting-started.md). The sensor read one degree too low for the middle two readings. We'll make a copy of the array, then correct both values through a slice. Which of the two arrays will change?
