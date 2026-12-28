@@ -250,16 +250,25 @@ def check(qq: Path, std: Path) -> None:
         if not (all("  " + signature in previews for signature in signatures)):
             raise AssertionError(cards[mod])
         preview_names = {re.sub(r"<[^<>]*>", "", signature.strip().split("(")[0]) for signature in previews}
-        if not (needed <= preview_names | set(names)):
-            raise AssertionError(cards[mod])
+        visible = preview_names | set(names)
+        missing = needed - visible
+        # The bounded card reserves a method per receiver. The full card lists every method.
+        for name in sorted(missing):
+            receiver, sep, _ = name.partition(".")
+            if not sep or not any(item.startswith(receiver + ".") for item in visible):
+                raise AssertionError((mod, name, cards[mod]))
         if not (len(names) == len(set(names)) and not preview_names & set(names)):
             raise AssertionError(cards[mod])
         full = run(qq, std, "doc", "--compact", "--all", mod)
         if not (full.returncode == 0 and "qq doc --compact --all" not in full.stdout):
             raise AssertionError(full)
-        if not (set(previews) <= set(full.stdout.splitlines())):
+        full_lines = full.stdout.splitlines()
+        if not (set(previews) <= set(full_lines)):
             raise AssertionError((previews, full))
-        omitted = len(full.stdout.splitlines()) - 1 - len(previews) - len(names)
+        full_names = {re.sub(r"<[^<>]*>", "", line.strip().partition("(")[0]) for line in full_lines}
+        if not (missing <= full_names):
+            raise AssertionError((mod, missing - full_names, full))
+        omitted = len(full_lines) - 1 - len(previews) - len(names)
         if omitted < 0 or tail != (f"+{omitted} more." if omitted else None):
             raise AssertionError((tail, full))
     if not (cards["std/cookies"][-1].startswith("  Reader.next(")):
