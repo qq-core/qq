@@ -17,15 +17,35 @@ async function testAtCursor(doc, cursor) {
     .map(symbol => {
       // DocumentSymbol.range includes attached documentation. selectionRange starts on the declaration.
       const range = symbol.range ?? symbol.location.range
-      const line = (symbol.selectionRange ?? range).start.line + 1
-      return { label: symbol.name, range, line }
+      const start = (symbol.selectionRange ?? range).start
+      const line = start.line + 1
+      // Flat symbols can point inside the quotes. The compiler expects the keyword.
+      const declaration = symbol.range?.start
+      const atKeyword = declaration?.line === start.line
+      let offset = atKeyword ? declaration.character : start.character
+      if (!atKeyword && offset) {
+        const before = doc.lineAt(start.line).text.slice(0, offset)
+        offset = /\btest[ \t]*"$/.exec(before)?.index ?? offset
+      }
+      const description = offset ? `Line ${line}, column ${offset + 1}` : `Line ${line}`
+      return { label: symbol.name, description, range, line, offset }
     })
-  const current = tests.find(test => test.range.contains(cursor))
+  // Range.contains includes the end, which can be the next declaration.
+  const current = tests.find(test => test.line === cursor.line + 1 && test.offset === cursor.character)
+    ?? tests.find(test => test.range.contains(cursor))
   const selected = current ?? (tests.length === 1 ? tests[0] : undefined)
   if (tests.length) {
     const test = selected ?? await vscode.window.showQuickPick(tests, { placeHolder: 'Choose a test to debug' })
-    if (test) return { name: 'Debug ' + test.label, testLine: test.line }
-    return
+    if (!test) return
+    const target = { name: 'Debug ' + test.label, testLine: test.line }
+    if (tests.some(other => other !== test && other.line === test.line)) {
+      // VS Code positions count UTF-16 units. The compiler counts bytes
+      // from the start of the line to the test keyword, starting at one.
+      const row = test.line - 1
+      const prefix = doc.lineAt(row).text.slice(0, test.offset)
+      target.testColumn = Buffer.byteLength(prefix) + 1
+    }
+    return target
   }
   // An exact test name also works before the language server has started.
   const test = await vscode.window.showInputBox({ prompt: 'Test name without quotes' })
@@ -65,7 +85,6 @@ const provider = {
 
   async resolveDebugConfigurationWithSubstitutedVariables(folder, config) {
     if (!vscode.workspace.isTrusted) return
-    const root = folder?.uri.fsPath ?? (activeSource() && path.dirname(activeSource().fileName))
     const { program, args, cwd, adapter } = config
     if (typeof program !== 'string' || !program.endsWith('.qq') ||
         (cwd !== undefined && typeof cwd !== 'string') ||
@@ -74,15 +93,16 @@ const provider = {
       vscode.window.showErrorMessage('Check the qq program, cwd, args and adapter in launch.json.')
       return
     }
-    if (!root && (!path.isAbsolute(program) || (cwd && !path.isAbsolute(cwd)))) {
+    const docPath = path.isAbsolute(program) ? program : activeSource()?.fileName
+    const root = folder?.uri.fsPath ?? (docPath && path.dirname(docPath))
+    if (!root) {
       vscode.window.showErrorMessage('Use an absolute path when debugging without a workspace.')
       return
     }
-    const source = path.resolve(root ?? '', program)
+    const source = path.resolve(root, program)
     const doc = vscode.workspace.textDocuments.find(d => d.uri.scheme === 'file' && d.fileName === source)
     if (doc?.isDirty && !await doc.save()) return
-    const base = root ?? path.dirname(source)
-    return { ...config, program: source, cwd: path.resolve(base, cwd || '.') }
+    return { ...config, program: source, cwd: path.resolve(root, cwd || '.') }
   }
 }
 

@@ -27,6 +27,9 @@ test "reject selected":
 /// Select the declaration even when its documentation starts a line earlier.
 test "selected":
  assert(inner("test",6)==17)
+
+test "same ☃" {assert(false)}test "same ☃" {assert(inner("test",6)==17)}
+test "before string": s="test "test "after string": assert(inner("test",6)==17)
 """
 
 

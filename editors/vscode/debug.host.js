@@ -23,7 +23,7 @@ async function until(event, signal) {
   }
 }
 
-async function launch(doc, command) {
+async function launch(doc, command, inline = '') {
   const breakpoint = deferred()
   const step = deferred()
   const ended = deferred()
@@ -53,9 +53,20 @@ async function launch(doc, command) {
   })
   try {
     const editor = await window.showTextDocument(doc)
-    const line = doc.positionAt(doc.getText().indexOf('assert(inner(')).line
-    editor.selection = new vscode.Selection(line, 0, line, 0)
-    if (command === 'workbench.action.debug.start') {
+    const text = doc.getText()
+    const testOffset = inline ? text.lastIndexOf('test "' + inline + '"') : text.indexOf('assert(inner(')
+    assert(testOffset >= 0)
+    const at = doc.positionAt(testOffset)
+    editor.selection = new vscode.Selection(at, at)
+    if (command === 'launch') {
+      const source = doc.lineAt(at).text
+      const prefix = source.slice(0, at.character)
+      assert.equal(await debug.startDebugging(workspace.getWorkspaceFolder(doc.uri), {
+        type: 'qq', name: 'Second test', request: 'launch', program: 'program.qq',
+        direct: process.platform === 'linux' && ['x64', 'arm64', 'riscv64'].includes(process.arch),
+        testLine: at.line + 1, testColumn: Buffer.byteLength(prefix) + 1
+      }), true)
+    } else if (command === 'workbench.action.debug.start') {
       // Trigger VS Code's F5 command with no launch.json.
       void commands.executeCommand(command).then(undefined, error => {
         failure = error.message
@@ -84,7 +95,7 @@ async function launch(doc, command) {
       expression: 'doubled + n', frameId: top.id, context: 'watch'
     })
     assert.equal(watch.result, '18')
-    const expected = command === 'qq.debugTest' ? '"test"' : '"program"'
+    const expected = command === 'qq.debugTest' || command === 'launch' ? '"test"' : '"program"'
     assert.equal(values.get('text'), expected)
     await session.customRequest('next', { threadId })
     assert.equal((await until('step', step))?.reason, 'step', failure)
@@ -92,7 +103,7 @@ async function launch(doc, command) {
     await until('session end', ended)
     assert.equal(exitCode, 0, failure)
     assert.equal(await until('adapter shutdown', closed), 0)
-    console.log('PASS', vscode.version, command)
+    console.log('PASS', vscode.version, command, inline ? 'same line' : '')
   } finally {
     tracker.dispose()
     sub.dispose()
@@ -111,6 +122,9 @@ async function run() {
   for (const command of ['workbench.action.debug.start', 'qq.debugFile', 'qq.debugTest']) {
     await launch(doc, command)
   }
+  await launch(doc, 'qq.debugTest', 'same ☃')
+  await launch(doc, 'launch', 'same ☃')
+  await launch(doc, 'qq.debugTest', 'after string')
 }
 
 module.exports = { run }

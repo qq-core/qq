@@ -86,6 +86,55 @@ test('Debug Test uses a declaration location even with escaped test names and du
   assert.equal(session().configuration.testLine, 11)
 })
 
+test('Debug Test distinguishes matching declarations on one line after a Unicode prefix', async () => {
+  const { vscode, commands, doc, session } = fixture()
+  const prefix = 'test "same ☃" {assert(false)}'
+  doc.lineAt = () => ({ text: prefix + 'test "same ☃" {assert(true)}' })
+  // An inclusive range can end exactly where the next test starts.
+  vscode.window.activeTextEditor.selection.active = { line: 3, character: prefix.length }
+  let inside = true
+  vscode.commands.executeCommand = async () => [0, prefix.length].map(character => ({
+    name: 'test "same ☃"', range: { contains: () => inside, start: { line: 3, character } }
+  }))
+  await commands.get('qq.debugTest')()
+  assert.equal(session().configuration.testLine, 4)
+  assert.equal(session().configuration.testColumn, Buffer.byteLength(prefix) + 1)
+  inside = false
+  vscode.window.activeTextEditor.selection.active = { line: 0, character: 0 }
+  vscode.window.showQuickPick = async items => {
+    assert.deepEqual(items.map(item => item.description), ['Line 4', 'Line 4, column ' + (prefix.length + 1)])
+    return items[1]
+  }
+  await commands.get('qq.debugTest')()
+  assert.equal(session().configuration.testColumn, Buffer.byteLength(prefix) + 1)
+})
+
+test('a declaration range keeps its column after a string ending in test and a quote', async () => {
+  const { vscode, commands, doc, session } = fixture()
+  const prefix = 'test "c": s="test "'
+  doc.lineAt = () => ({ text: prefix + 'test "d": assert(true)' })
+  vscode.window.activeTextEditor.selection.active = { line: 0, character: prefix.length + 6 }
+  vscode.commands.executeCommand = async () => [0, prefix.length].map(character => ({
+    name: character ? 'test "d"' : 'test "c"',
+    range: { contains: () => character > 0, start: { line: 0, character } },
+    selectionRange: { start: { line: 0, character: character + 6 } }
+  }))
+  await commands.get('qq.debugTest')()
+  assert.equal(session().configuration.testLine, 1)
+  assert.equal(session().configuration.testColumn, prefix.length + 1)
+})
+
+test('flat test symbols identify the name but launch needs the keyword byte position', async () => {
+  const { vscode, commands, doc, session } = fixture()
+  const prefix = 'test "same ☃" {assert(false)}; '
+  doc.lineAt = () => ({ text: prefix + 'test  "same ☃" {assert(true)}' })
+  vscode.commands.executeCommand = async () => [6, prefix.length + 7].map(character => ({
+    name: 'test "same ☃"', location: { range: { contains: () => character > 6, start: { line: 0, character } } }
+  }))
+  await commands.get('qq.debugTest')()
+  assert.equal(session().configuration.testColumn, Buffer.byteLength(prefix) + 1)
+})
+
 test('Debug Test respects a cancelled picker and asks for an exact name without symbols', async () => {
   const { vscode, commands, session } = fixture()
   const run = commands.get('qq.debugTest')
@@ -106,9 +155,10 @@ test('Debug Test respects a cancelled picker and asks for an exact name without 
 })
 
 test('Debug Test keeps the starting cursor when an asynchronous save changes focus', async () => {
-  const { vscode, commands, doc, session } = fixture()
+  const { vscode, commands, doc, session, provider } = fixture()
   doc.save = async () => {
-    vscode.window.activeTextEditor = { document: {}, selection: { active: 5 } }
+    const document = { ...doc, fileName: path.resolve('other/main.qq') }
+    vscode.window.activeTextEditor = { document, selection: { active: 5 } }
     doc.isDirty = false
     return true
   }
@@ -117,7 +167,9 @@ test('Debug Test keeps the starting cursor when an asynchronous save changes foc
   }))
   await commands.get('qq.debugTest')()
   assert.equal(session().configuration.testLine, 14)
-  assert.equal(session().configuration.program, doc.fileName)
+  const launch = await provider.resolveDebugConfigurationWithSubstitutedVariables(undefined, session().configuration)
+  assert.equal(launch.program, doc.fileName)
+  assert.equal(launch.cwd, path.dirname(doc.fileName))
 })
 
 test('a stale test location cannot select a different test after the picker opens', async () => {
