@@ -139,13 +139,9 @@ _parse_use(p *Parser, ln, col uint) uint:
   if unpack!=NO: return unpack
  nm=p.expect_id("variable name")
  if !p.eat(TK_EQ):
-  mark=p.save();annotation=p.cur();toks=p.toks
-  hint = false
-  if p.depth < MAX_NEST / 2:
-   end=diag_hints.same_line_annotation_end(p);p.toks=toks[0..end];p.ctx.silent=true
-   if p.starts_ty(): _ = p.parse_ty()
-   hint = p.ctx.errs == mark.errs && p.eat(TK_EQ)
-   p.ctx.silent = mark.silent; p.toks = toks
+  mark=p.save();annotation=p.cur();p.ctx.silent=true
+  hint=p.depth<MAX_NEST/2&&diag_hints.parse_same_line_annotation(p,true)!=NO
+  p.ctx.silent=mark.silent
   if hint:
    err_code(p.ctx,"E010",p.file,annotation.line,annotation.col,"'use name = value' infers its type. For a record, write 'use name = Type{field=value}'")
   else:

@@ -99,9 +99,20 @@ _build_braces(p *Parser) uses alloc:
   elif k == TK_RBRACE:
    if open = stk.pop(): p.brace_close[open] = i + 1
 
+_annotation_brace_end(p *Parser,idx uint) ?uint:
+ depth=1
+ for i in idx+1..p.toks.len:
+  k=p.toks[i].kind
+  if k==TK_LBRACE: depth++
+  elif k==TK_RBRACE:
+   depth--
+   if depth==0: return i+1-p.pos
+ none
+
 after_brace(p *Parser,open uint) ?uint uses alloc:
  idx = p.pos + open
  if idx >= p.toks.len || p.toks[idx].kind != TK_LBRACE: return none
+ if p.bounded_annotation: return _annotation_brace_end(p,idx)
  if p.brace_close.len == 0: _build_braces(p)
  end = p.brace_close[idx]
  if end > idx: end - p.pos else: none

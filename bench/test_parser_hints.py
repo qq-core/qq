@@ -248,6 +248,45 @@ def empty_failure_payload(compilers, source):
             assert diagnostic_signature(row) == expected, (exe, body, row)
 
 
+def typed_use_window(compilers, source):
+    start = "struct Count: n uint\nmain() uses alloc {\n"
+    rest = "\n _=b.as_str()\n}\nlater() uint: { 7 }\n"
+    annotation = " use b byte[none ?? {Count{1}.n}]"
+    initializer = " = str.buf_with_cap(8)"
+    typed = start + annotation + initializer + rest
+    clean = start + " use b" + initializer + rest
+    use_hint = "'use name = value' infers its type. For a record, write 'use name = Type{field=value}'"
+    block_hint = "remove `:` before `{ ... }` for a statement block"
+    use_error = ("E010", 3, 8, use_hint)
+    block_error = ("E017", 6, 13, block_hint)
+    cases = (
+        (typed, [use_error, block_error]),
+        (typed.replace("Count{1}.n", 'f"{none ?? {Count{1}.n}}".len'), [use_error, block_error]),
+        (start + annotation + rest, [("E010", 3, 8, "expected `=`, found 'byte'"), block_error]),
+        ("prior() uint: { 1 }\n" + typed, [
+            ("E017", 1, 13, block_hint), ("E010", 4, 8, use_hint), ("E017", 7, 13, block_hint),
+        ]),
+        (typed.replace("struct Count: n uint", "struct Box<T>: value T").replace(
+            "byte[none ?? {Count{1}.n}] =", "Box<Box<uint>>="), [use_error, block_error]),
+        (clean, [block_error]),
+        (clean.replace("later() uint:", "later() uint"), []),
+    )
+    for flags in ((), ("--safety-cfg-cutover",)):
+        for text, expected in cases:
+            source.write_text(text, encoding="utf-8")
+            for exe in compilers:
+                rc, row = run(exe, source, *flags)
+                if rc != bool(expected) or row["ok"] != (not expected) or diagnostic_signature(row) != expected:
+                    raise AssertionError((exe, text, flags, rc, row))
+                for error in row.get("errors", []):
+                    if error["code"] == "E017":
+                        line = error["line"]
+                        at = sum(map(len, text.splitlines(keepends=True)[:line - 1])) + error["col"] - 1
+                        fix = {"line": line, "p": [at, at + 1], "old": ":", "new": ""}
+                        if text[at] != ":" or error["fix"] != fix:
+                            raise AssertionError((exe, text, flags, error))
+
+
 def optional_value_else(compilers, source):
     default = "struct Default: value uint\n"
     message = "use '??' for an optional fallback value, as in 'opt ?? fallback'"
@@ -345,6 +384,7 @@ def main() -> None:
         compilers = (args.qqc.resolve(), args.qq.resolve())
         empty_parentheses(compilers, root / "empty-parens.qq")
         string_newline_hints(compilers, root / "string-newline.qq")
+        typed_use_window(compilers, root / "typed-use-window.qq")
         optional_value_else(compilers, root / "optional-value-else.qq")
         for exe in compilers:
             inline_branch_recovery(exe, root / "inline.qq")

@@ -91,13 +91,7 @@ impl Parser<'_> {
         if !self.eat(&TokKind::Eq) {
             let mark = self.save();
             let annotation = self.cur().span;
-            // Bound speculative parsing to a short annotation on the current line.
-            let tokens = self.tokens;
-            self.tokens = &tokens[..self.same_line_annotation_end(true)];
-            if self.depth < MAX_NEST / 2 && self.starts_explicit_type() { self.parse_type(); }
-            let hint = self.diags.items.len() == mark.diags_len && self.eat(&TokKind::Eq);
-            self.tokens = tokens;
-            if hint {
+            if self.depth < MAX_NEST / 2 && self.parse_same_line_annotation(true).is_some() {
                 self.diags.error("E010", annotation, "'use name = value' infers its type. For a record, write 'use name = Type{field=value}'");
             } else {
                 self.restore(mark);

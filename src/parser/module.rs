@@ -13,7 +13,7 @@ pub fn parse_module(name: String, file: FileId, tokens: &[Token], arena: &mut Ar
         no_inline_catch: false, in_inline_arm: false, stop_at_as: false, in_call_arg: false, in_list_item: false, in_brace: false,
         spaced_record: false,
         pending_gt: false, type_arg_depth: 0, depth: 0, brace_depth: 0, brace_close: Vec::new(), scalar_receivers: Vec::new(), arena, diags,
-        statement_line: Default::default(),
+        bounded_annotation: false, statement_line: Default::default(),
     };
     let (mut imports, mut decls) = (Vec::new(), Vec::new());
     let mut has_pkg = false;

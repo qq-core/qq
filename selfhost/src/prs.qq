@@ -46,6 +46,7 @@ struct Parser:
  no_icatch,in_inline_arm,stop_as,in_arg,in_list_item,in_brace,in_inline_if,pending_gt,pending_eq,depth_hit,spaced_record bool
  val_end, tdepth, depth, fmt_at, brace_depth uint
  fmt_tail str
+ bounded_annotation bool
  brace_close Vec<uint>
  scalar_receivers Vec<ScalarParam>
 

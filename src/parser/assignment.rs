@@ -341,11 +341,42 @@ impl Parser<'_> {
         Ok(self.stmt(Stmt::DeclVar { name, ty: None, value: Some(value) }, start))
     }
 
-    pub(super) fn same_line_annotation_end(&self, allow_expr_literals: bool) -> usize {
-        self.pos + self.tokens.iter().skip(self.pos).take(64).take_while(|t| {
+    pub(super) fn parse_same_line_annotation(&mut self, allow_expr_literals: bool) -> Option<TypeExpr> {
+        let end = self.pos + self.tokens.iter().skip(self.pos).take(64).take_while(|t| {
             !t.nl_before && !matches!(t.kind, TokKind::Newline | TokKind::Semi)
                 && (allow_expr_literals || !matches!(t.kind, TokKind::LBrace | TokKind::Str(_) | TokKind::FStr(_)))
-        }).count()
+        }).count();
+        let before = self.diags.items.len();
+        // Brace and receiver lookahead belong to the token view that produced them.
+        let mut probe = Parser {
+            tokens: &self.tokens[..end], literal_sources: self.literal_sources, pos: self.pos,
+            prev_span: self.prev_span, list_body: self.list_body, format_tail: self.format_tail,
+            no_inline_catch: self.no_inline_catch, in_inline_arm: self.in_inline_arm, stop_at_as: self.stop_at_as,
+            in_call_arg: self.in_call_arg, in_list_item: self.in_list_item, spaced_record: self.spaced_record,
+            in_brace: self.in_brace, brace_depth: self.brace_depth, statement_line: self.statement_line,
+            pending_gt: self.pending_gt, type_arg_depth: self.type_arg_depth, depth: self.depth,
+            bounded_annotation: true, brace_close: Vec::new(), scalar_receivers: Vec::new(),
+            arena: self.arena, diags: self.diags,
+        };
+        if !probe.starts_explicit_type() { return None; }
+        let ty = probe.parse_type();
+        if probe.diags.items.len() != before || !probe.eat(&TokKind::Eq) { return None; }
+        (self.pos, self.prev_span) = (probe.pos, probe.prev_span);
+        (self.pending_gt, self.type_arg_depth) = (probe.pending_gt, probe.type_arg_depth);
+        (self.list_body, self.statement_line) = (probe.list_body, probe.statement_line);
+        if probe.format_tail.is_none() { self.format_tail = None; }
+        Some(ty)
+    }
+
+    pub(super) fn annotation_brace_end(&self, idx: usize) -> Option<usize> {
+        let mut depth = 1;
+        for (i, token) in self.tokens.iter().enumerate().skip(idx + 1) {
+            if token.kind == TokKind::LBrace { depth += 1; }
+            if token.kind != TokKind::RBrace { continue; }
+            depth -= 1;
+            if depth == 0 { return Some(i + 1 - self.pos); }
+        }
+        None
     }
 
     /// Parses typed local declarations (`buf byte[4] = [1, 2, 3, 4]`, `x *T = ...`,
@@ -369,19 +400,15 @@ impl Parser<'_> {
         let star_spaced_rhs = self.spaced_product(self.pos + 1);
         let mark = self.save();
         self.bump();
-        let tokens = self.tokens;
-        if colon.is_some() {
+        let parsed = if colon.is_some() {
             self.bump();
-            // Keep brace lookahead and potentially multiline literals outside the short window.
-            self.tokens = &tokens[..self.same_line_annotation_end(false)];
-        }
-        let parsed = if self.starts_explicit_type() {
+            self.parse_same_line_annotation(false).map(|ty| (ty, true))
+        } else if self.starts_explicit_type() {
             let ty = self.parse_type();
             let clean = self.diags.items.len() == mark.diags_len;
             let has_initializer = clean && self.eat(&TokKind::Eq);
-            (clean && (colon.is_none() || has_initializer)).then_some((ty, has_initializer))
+            clean.then_some((ty, has_initializer))
         } else { None };
-        self.tokens = tokens;
         let Some((ty, has_initializer)) = parsed else { self.restore(mark); return None };
         if has_initializer || (!scoped && !star_spaced_rhs && self.at_stmt_end()) {
             if let Some((span, replacement)) = colon {

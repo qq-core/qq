@@ -66,6 +66,7 @@ pub struct Parser<'a> {
     pub(super) spaced_record: bool,
     pub(super) in_brace: bool, // permits semicolons, including in inline value arms
     pub(super) brace_depth: u32, statement_line: expr_layout::StatementLine,
+    bounded_annotation: bool,
     pub(super) brace_close: Vec<u32>,
     scalar_receivers: Vec<(&'a str, &'a str)>,
     pub(super) pending_gt: bool,
@@ -184,6 +185,7 @@ impl Parser<'_> {
     pub(super) fn after_brace(&mut self, open: usize) -> Option<usize> {
         let idx = self.pos.checked_add(open)?;
         if self.tokens.get(idx).is_none_or(|t| t.kind != TokKind::LBrace) { return None; }
+        if self.bounded_annotation { return self.annotation_brace_end(idx); }
         if self.brace_close.is_empty() { self.build_brace_close(); }
         let end = *self.brace_close.get(idx)? as usize;
         (end > idx).then(|| end - self.pos)
