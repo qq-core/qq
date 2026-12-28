@@ -252,10 +252,16 @@ _prove(m *Mir) uses alloc:
     indices=true
     if m.code[v.y].op==LIT: text_min=true
    if v.op in BO_DIV,BO_REM: divisors=true
+  subtract=false
+  if indices:
+   for id in m.args:
+    v=m.code[id]
+    if v.op==BO_SUB&&m.code[v.y].op==LIT {subtract=true;break}
+  // Subtraction can use a floor on the view length or a nonzero operand.
+  if text_min||subtract: _text_min(m)
+  if divisors||subtract: _facts(m,NONZERO)
   // A transported length must settle before strict comparisons use it.
   if indices {_facts(m,LE_LEN);_facts(m,LT_LEN)}
-  if text_min: _text_min(m)
-  if divisors: _facts(m,NONZERO)
  use rs=vec.new<Range>()
  for bi..m.blocks.len:
   b=m.blocks[bi]

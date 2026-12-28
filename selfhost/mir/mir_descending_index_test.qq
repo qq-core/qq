@@ -1,0 +1,105 @@
+import ast.*;import mir_ir.*;import mir_source;import mir_opt;import mir_alloc;import mir_replay;import mir_run
+
+const SOURCE=r"scan(p str) uint:
+ n=p.len
+ if n<1: return ~0
+ i=n-1
+ while true:
+  if p[i]=='/': return i
+  if i==0: break
+  i--
+ ~0
+
+stride(p str) uint:
+ if p.len<2: return ~0
+ i=p.len-2
+ while true:
+  if p[i+1]=='x': return i
+  if i==0: break
+  i-=2
+ ~0
+
+rebound(p,q str) uint:
+ if p.len<2: return ~0
+ view=p
+ i=p.len-2
+ while true:
+  if view[i+1]=='x': return i
+  if i==0: break
+  view=q
+  i--
+ ~0
+"
+
+_guarded(m const *Mir) uint:
+ n=0
+ for v in m.code:
+  if v.op==INDEX&&v.proof==GUARD: n++
+ n
+
+test "guarded subtraction carries the offset bound on its exact view":
+ use bodies=mir_source.parse(SOURCE) else {assert(false);return}
+ use scan=mir_opt.optimize(&bodies[0]) else {assert(false);return}
+ assert(_guarded(&scan)==1)
+ for regs in [0,1,8]:
+  use plan=mir_alloc.allocate(&scan,regs) else {assert(false);return}
+  inputs=["","/","/a/","abc","a/bb"]
+  for i,expected in [ABSENT,0,2,ABSENT,1]:
+   r=mir_run.run(&scan,&plan,[0],[inputs[i]],1024)
+   assert(r.status==DONE&&r.value==expected)
+ for id..scan.code.len:
+  v=scan.code[id]
+  if v.op==BO_SUB&&scan.code[v.x].op==PARAM&&scan.code[v.y].op==LIT&&scan.code[v.y].x==1:
+   scan.code[v.y].x=2
+   assert(mir_replay.verify(&scan)==none)
+   return
+ assert(false)
+
+test "subtraction retains checks if the index can wrap or the view changes":
+ use bodies=mir_source.parse(SOURCE) else {assert(false);return}
+ use stride=mir_opt.optimize(&bodies[1]) else {assert(false);return}
+ use rebound=mir_opt.optimize(&bodies[2]) else {assert(false);return}
+ assert(_guarded(&stride)==0&&_guarded(&rebound)==0)
+ for regs in [0,1,8]:
+  use p=mir_alloc.allocate(&stride,regs) else {assert(false);return}
+  use q=mir_alloc.allocate(&rebound,regs) else {assert(false);return}
+  assert(mir_run.run(&stride,&p,[0],["abc"],1024).status==BOUNDS)
+  assert(mir_run.run(&rebound,&q,[0,1],["abc",""],1024).status==BOUNDS)
+
+_body() Mir uses alloc:
+ m=Mir{result=NUM}
+ _=m.start()
+ p=m.param(TEXT);n=m.add(Inst{op=LENGTH ty=NUM x=p});four=m.lit(4)
+ enough=m.add(Inst{op=BO_GE ty=BIT x=n y=four})
+ seed=m.add(Inst{op=BO_SUB ty=NUM x=n y=four})
+ yes=m.edge(1,[p,seed]);no=Edge{target=3 first=m.args.len}
+ m.blocks[0].term=Exit{kind=BRANCH value=enough =yes =no}
+ _=m.start()
+ ph=m.param(TEXT);i=m.param(NUM);zero=m.lit(0);one=m.lit(1)
+ more=m.add(Inst{op=BO_NE ty=BIT x=i y=zero})
+ dec=m.add(Inst{op=BO_SUB ty=NUM x=i y=one})
+ yes=m.edge(2,[ph,dec]);no=Edge{target=3 first=m.args.len}
+ m.blocks[1].term=Exit{kind=BRANCH value=more =yes =no}
+ _=m.start()
+ pb=m.param(TEXT);j=m.param(NUM);three=m.lit(3)
+ at=m.add(Inst{op=BO_ADD ty=NUM x=j y=three})
+ _=m.add(Inst{op=INDEX ty=NUM x=pb y=at})
+ len=m.add(Inst{op=LENGTH ty=NUM x=pb});step=m.lit(1)
+ reset=m.add(Inst{op=BO_SUB ty=NUM x=len y=step})
+ back=m.edge(1,[pb,reset])
+ m.blocks[2].term=Exit{kind=JUMP yes=back}
+ _=m.start()
+ result=m.lit(0)
+ m.blocks[3].term=Exit{kind=RET value=result}
+ m
+
+test "a later back edge can lower a copied offset while keeping the bounds check":
+ use m=_body()
+ assert(mir_replay.verify(&m)!=none)
+ use raw=mir_alloc.allocate(&m,2) else {assert(false);return}
+ assert(mir_run.run(&m,&raw,[0],["abcde"],32).status==BOUNDS)
+ use opt=mir_opt.optimize(&m) else {assert(false);return}
+ for v in opt.code:
+  if v.op==INDEX: assert(v.proof==CHECKED)
+ use after=mir_alloc.allocate(&opt,2) else {assert(false);return}
+ assert(mir_run.run(&opt,&after,[0],["abcde"],32).status==BOUNDS)

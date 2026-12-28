@@ -92,6 +92,37 @@ _remaining_offset(m const *Mir,c Inst,op,index,view uint) ?word:
 
 _nonzero_literal(v Inst) bool: v.op==LIT&&v.x!=0
 
+// A positive subtraction preserves a bound only on a nonwrapping arm.
+// A guard compares the original operand, before taking the difference.
+_sub_floor(m const *Mir,t Exit,arm,id uint) uint:
+ if t.kind!=BRANCH: return 0
+ c=m.code[t.value];op=_compare(c,arm)
+ if op==0: return 0
+ if c.x!=id:
+  if c.y!=id: return 0
+  if op>=BO_LT: op=if op<=BO_LE: op+2 else: op-2
+ k=m.code[if c.x==id: c.y else: c.x]
+ if k.op!=LIT: return 0
+ if op in BO_GE,BO_EQ: return k.x
+ if op==BO_GT&&k.x!=~0: return k.x+1
+ if op==BO_NE&&k.x==0: return 1
+ 0
+
+_sub_bound(m const *Mir,t Exit,arm uint,v Inst) (uint,uint,word):
+ step=m.code[v.y]
+ if !_nonzero_literal(step): return (ABSENT,ABSENT,0)
+ a=m.code[v.x]
+ floor=_sub_floor(m,t,arm,v.x)
+ if a.op==PARAM&&a.nonzero: floor max=1
+ if length(a): floor max=text_min_evidence(m,t,arm,a.x)
+ if floor<step.x: return (ABSENT,ABSENT,0)
+ view=_below(m,a)
+ if view!=ABSENT: return (view,v.x,a.offset_limit)
+ if !_bounded(a): return (ABSENT,ABSENT,0)
+ // The distance from the reported index to length is at least step.
+ limit=step.x-1;limit min=0xffff_ffff
+ (a.x,ABSENT,limit as word)
+
 // Return the source text (zero for a nonzero witness) and any parameter
 // used to transport the fact. Only an exact remaining-length comparison
 // also proves a positive offset limit. Length equalities are independent.
@@ -127,6 +158,7 @@ pkg evidence(m const *Mir,t Exit,arm,arg,proof uint) (uint,uint,word):
    // The settled weak bound makes the subtraction nonwrapping.
    if proof==LT_LEN&&v.op==PARAM&&v.proof==LE_LEN&&(v.y==0||v.y-1==v.x):
     if limit=_remaining_offset(m,c,op,arg,v.x): return (v.x,ABSENT,limit)
+ if proof==LT_LEN&&v.op==BO_SUB: return _sub_bound(m,t,arm,v)
  if v.op==PARAM:
   if proof==NONZERO&&v.nonzero: return (0,arg,0)
  if proof==LT_LEN: return (_below(m,v),arg,v.offset_limit)
