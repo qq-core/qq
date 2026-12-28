@@ -199,7 +199,7 @@ _fmt_method(fc *chk.FnCtx, id, sid uint, name str, argc uint, kb []byte) ?uint u
    return f
  if fc.report:
   ex=ctx.exprs[id]; msg=f"f-string requires a non-generic, infallible 'str.Buf.{name}' with matching argument types and no result (arity {argc})"
-  err_code(ctx,"E108",ex.file,ex.line,ex.col,ctx.sp.take(&msg))
+  diag_buffer.emit(ctx,"E108",ex.file,ex.line,ex.col,&msg)
  none
 
 check_fstr(fc *chk.FnCtx, id uint, ex Expr) uint uses alloc mem io:
@@ -242,7 +242,7 @@ check_fstr(fc *chk.FnCtx, id uint, ex Expr) uint uses alloc mem io:
      if fc.report:
       want = if fixed: "float" elif code == 99: "integer/byte" else: "integer"
       msg = f"format ':{sp}' requires {want} type, got '{sm.fmt_ty(et)}'"
-      err_code(ctx, "E116", pex.file, pex.line, pex.col, ctx.sp.take(&msg))
+      diag_buffer.emit(ctx, "E116", pex.file, pex.line, pex.col, &msg)
     elif code == 120: mn = "push_hex"
     elif code == 99: mn = "push_byte"
     else:

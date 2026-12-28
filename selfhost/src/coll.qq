@@ -384,18 +384,18 @@ arg_label(sm *Sema, ci ExprInfo, name str) str uses alloc mem:
 arg_count(ctx *Ctx, ex Expr, label str, want uint, minimum bool = false) uses alloc mem io:
  prefix = if minimum: "at least " else: ""
  msg = f"'{label}' expects {prefix}{want} argument(s), got {ex.ival}"
- err_code(ctx, "E111", ex.file, ex.line, ex.col, ctx.sp.take(&msg))
+ diag_buffer.emit(ctx, "E111", ex.file, ex.line, ex.col, &msg)
 
 arg_error(sm *Sema, ex Expr, label str, i, pi uint) uses alloc mem io:
  ca = sm.ctx.cargs[ex.d + i]; at = sm.ctx.exprs[ca.val]
  if ca.has_name:
   why = if pi == NO: "unknown" else: "duplicate"
   msg = f"{why} named argument '{ca.name}' in call to '{label}'"
-  err_code(sm.ctx, "E121", ex.file, at.line, at.col, sm.ctx.sp.take(&msg))
+  diag_buffer.emit(sm.ctx, "E121", ex.file, at.line, at.col, &msg)
  else:
   pos = i + 1
   msg = f"argument {pos} already provided in call to '{label}'"
-  err_code(sm.ctx, "E121", ex.file, at.line, at.col, sm.ctx.sp.take(&msg))
+  diag_buffer.emit(sm.ctx, "E121", ex.file, at.line, at.col, &msg)
 
 _missing_args(sm *Sema, ex Expr, fid, ps, n, o uint) uses alloc mem io:
  label = safety_util.fn_disp(sm, sm.fns[fid])
@@ -407,7 +407,7 @@ _missing_args(sm *Sema, ex Expr, fid, ps, n, o uint) uses alloc mem io:
     fp = sm.fparams[ps + pi]
     if sm.tids[o + pi] != NO || fp.has_def: continue
     msg = f"missing required argument '{fp.name}' in call to '{label}'"
-    err_code(sm.ctx, "E111", ex.file, ex.line, ex.col, sm.ctx.sp.take(&msg))
+    diag_buffer.emit(sm.ctx, "E111", ex.file, ex.line, ex.col, &msg)
    return
  required = 0
  for pi..n: if !sm.fparams[ps + pi].has_def: required++

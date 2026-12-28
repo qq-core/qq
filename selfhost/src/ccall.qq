@@ -325,7 +325,7 @@ check_resolved_expr(fc *chk.FnCtx, eid,fr,to,fi,ln,col uint, name str="", index 
     msg = suggest.type_mismatch(sm,eid,fr,to,name,index,callee)
     if decl = zero.declaration(fc,assignment):
      err_fix_at(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg),FX_NONE,0,"",origin=decl,origin_reason="local inferred as 'uint' from this zero initializer")
-    else: err_code(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg))
+    else: diag_buffer.emit(sm.ctx,"E116",fi,ln,col,&msg)
   return fr
  ft = sm.tys[fr]
  iid = sm.tys[tin].a
@@ -361,13 +361,13 @@ check_resolved_expr(fc *chk.FnCtx, eid,fr,to,fi,ln,col uint, name str="", index 
 
 _iface_error(ctx *Ctx, fi, ln, col uint, name, reason str, code str="E116") uint:
  msg = f"interface method '{name}' {reason}"
- err_code(ctx, code, fi, ln, col, ctx.sp.take(&msg))
+ diag_buffer.emit(ctx, code, fi, ln, col, &msg)
  NO
 
 _bad_impl(sm *Sema, sid, fi, ln, col uint, name str, reason Buf) uint uses alloc mem io:
  receiver=sm.mk_struct(sid)
  msg=f"method '{owned.diagnostic_type(sm,receiver)}.{name}' {reason.as_str()}"
- err_code(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg))
+ diag_buffer.emit(sm.ctx,"E116",fi,ln,col,&msg)
  NO
 
 _satisfies_iface(sm *Sema, sid uint, iid uint, fi uint, ln uint, col uint) uint:
@@ -381,7 +381,7 @@ _satisfies_iface(sm *Sema, sid uint, iid uint, fi uint, ln uint, col uint) uint:
   if fid == NO:
    receiver=sm.mk_struct(sid)
    msg=f"type '{owned.diagnostic_type(sm,receiver)}' does not implement interface '{inf.name}': missing method '{im.name}'"
-   err_code(sm.ctx, "E116", fi, ln, col, sm.ctx.sp.take(&msg))
+   diag_buffer.emit(sm.ctx, "E116", fi, ln, col, &msg)
    return NO
   fn_ = sm.fns[fid]
   if fn_.fallible || fn_.err_n > 0:

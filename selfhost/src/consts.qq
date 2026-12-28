@@ -312,7 +312,7 @@ _step_const_array(sm *Sema, mi uint, dl Decl, mk str, rep bool) bool uses alloc 
  if ek != K_INT && ek != K_FLOAT && ek != K_BOOL:
   if rep:
    tn = sm.fmt_ty(et); msg = f"const array element type must be a scalar, got '{tn}'"
-   err_code(ctx, "E116", dl.file, dl.line, dl.col, ctx.sp.take(&msg))
+   diag_buffer.emit(ctx, "E116", dl.file, dl.line, dl.col, &msg)
   return false
  vex = ctx.exprs[dl.val]
  if vex.kind != EK_ARRAY:
@@ -325,7 +325,7 @@ _step_const_array(sm *Sema, mi uint, dl Decl, mk str, rep bool) bool uses alloc 
  if vex.b != want:
   if rep:
    msg = f"const array '{dl.name}' length mismatch: expected {want}, got {vex.b}"
-   err_code(ctx, "E116", dl.file, dl.line, dl.col, ctx.sp.take(&msg))
+   diag_buffer.emit(ctx, "E116", dl.file, dl.line, dl.col, &msg)
   return false
  // Inference needs the length. Delay emitting bytes until types and
  // constants have settled, but don't publish a self-dependent table.
