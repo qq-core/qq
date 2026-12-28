@@ -269,6 +269,12 @@ _store_input(sm *Sema, id, ty uint) uint:
   if fr < sm.tys.len && sm.tys[fr].kind == K_INT && sm.tys[fr].a >= sm.tys[ty].a && !drop_plan.has_temp(sm, ex.b) && drop_plan.expr_acts(sm, ex.b).1 == 0: return ex.b
  id
 
+// A width-specific store already discards the upper bits of a narrowing cast.
+pkg emit_store_input(g *AGen,id,ty uint) uses alloc mem:
+ src=_store_input(g.sm,id,ty)
+ if src==id: a64_expr.emit_coerce(g,id,ty,0)
+ else: a64_expr.emit_val(g,src,0)
+
 _emit_struct_fields(g *AGen, sr, eid, sid uint, saved uint = 0, last uint = NO) uses alloc mem:
  sm = g.sm; ex = sm.ctx.exprs[eid]; ei = sm.einfo[eid]; si = sm.structs[sid]
  ninit = 0; for i..ex.c { if sm.tids[ei.ord_s + i] != NO: ninit++ }

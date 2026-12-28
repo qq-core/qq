@@ -186,6 +186,16 @@ _interactions() uses state:
  digits = _append_digit(&digits, 10)
  assert(digits == none)
  _byte_counts()
+ words word[3]=[11,0,13]
+ lanes i16[4]=[7,0,0,9]
+ _store_low_bits(words[..],lanes[..],1,0x1234_5678_89ab_fe80)
+ assert(words[0]==11&&words[1]==0x89ab_fe80&&words[2]==13)
+ assert(lanes[0]==7&&lanes[1]==-384&&lanes[2]==-128&&lanes[3]==9)
+
+_store_low_bits(words []word,out []i16,i,value uint):
+ words[i]=value as word
+ out[i]=value as i16
+ out[i+1]=(value as i8) as i16
 
 // The unaligned view spans several full batches and one last matching byte.
 _byte_counts():
