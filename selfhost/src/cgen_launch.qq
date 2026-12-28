@@ -2,10 +2,12 @@ import cgen.*
 
 /// Shared POSIX launch rules for os.exec and os.capture in both C11 emitters.
 pkg emit(g *CGen) uses alloc mem:
- w(g,r"#include <fcntl.h>
+ w(g,r"#ifndef _WIN32
+#include <fcntl.h>
 #include <limits.h>
 #include <paths.h>
 #include <signal.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static inline int qq_pipe_cloexec(int fds[2]) {
@@ -169,4 +171,5 @@ static inline int64_t qq_run_argv(char **av, uint64_t argc, int out) {
  if (wr != pid || !WIFEXITED(st)) return -1;
  return WEXITSTATUS(st);
 }
+#endif
 ")

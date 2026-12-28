@@ -137,6 +137,10 @@ static int64_t qq_chmod_exec(uint64_t p, uint64_t n) {
 pub(super) fn emit_process_runtime(s: &mut String, run: bool, capture: bool) {
     if run {
         s.push_str(r"static uint64_t qq_run_proc_to(uint64_t ptrs, uint64_t lens, uint64_t argc, int out) {
+#ifdef _WIN32
+ (void)ptrs; (void)lens; (void)argc; (void)out;
+ return UINT64_MAX;
+#else
  if (!argc) return UINT64_MAX;
  if (QQ_UNLIKELY(argc >= SIZE_MAX / sizeof(char*) - 1)) qq_trap(0x12);
  char **av = (char**)malloc(((size_t)argc + 1) * sizeof(char*));
@@ -149,6 +153,7 @@ pub(super) fn emit_process_runtime(s: &mut String, run: bool, capture: bool) {
  }
  av[argc] = NULL;
  return (uint64_t)qq_run_argv(av, argc, out);
+#endif
 }
 #define qq_run_proc(ptrs, lens, argc) qq_run_proc_to((ptrs), (lens), (argc), -1)
 ");
@@ -160,6 +165,10 @@ static int64_t qq_capture_proc(uint64_t ptrs, uint64_t lens, uint64_t argc, uint
  uint64_t res[5] = {0, 0, 0, 0, 0};
  if (!out_p) return -1;
  memcpy((void*)(uintptr_t)out_p, res, sizeof(res));
+#ifdef _WIN32
+ (void)ptrs; (void)lens; (void)argc; (void)max_b;
+ return -3;
+#else
  if (!argc || argc >= ((uint64_t)((size_t)-1) / sizeof(char*)) - 1) return -1;
  char **av = (char**)malloc(((size_t)argc + 1) * sizeof(char*));
  if (!av) return -3;
@@ -171,6 +180,7 @@ static int64_t qq_capture_proc(uint64_t ptrs, uint64_t lens, uint64_t argc, uint
  }
  av[argc] = NULL;
  return qq_capture_argv(av, argc, max_b, (void*)(uintptr_t)out_p);
+#endif
 }
 ");
 }

@@ -94,6 +94,13 @@ pkg end_darwin_exe_path(g *CGen,active bool) uses alloc mem:
 
 pkg emit_run_proc(g *CGen) uses alloc mem:
  w(g,r"static int64_t qq_run_proc_to(uint64_t *ptrs, uint64_t *lens, uint64_t argc, int out) {
+#ifdef _WIN32
+ (void)ptrs;
+ (void)lens;
+ (void)argc;
+ (void)out;
+ return -1;
+#else
  if (!argc) return -1;
  if (QQ_UNLIKELY(argc >= SIZE_MAX / sizeof(char*) - 1)) qq_trap(0x12);
  char **av = (char**)malloc(((size_t)argc + 1) * sizeof(char*));
@@ -101,6 +108,7 @@ pkg emit_run_proc(g *CGen) uses alloc mem:
  for (uint64_t i = 0; i < argc; i++) av[i] = qq_cstr((qqt_str){(uint8_t*)(uintptr_t)ptrs[i], lens[i]});
  av[argc] = NULL;
  return qq_run_argv(av, argc, out);
+#endif
 }
 #define qq_run_proc(ptrs, lens, argc) qq_run_proc_to((ptrs), (lens), (argc), -1)
 ")
@@ -109,8 +117,9 @@ pkg emit_capture_proc(g *CGen) uses alloc mem:
  cgen_capture.emit(g)
  w(g,"static int64_t qq_capture_proc(uint64_t *ptrs,uint64_t *lens,uint64_t argc,uint64_t max_b,void *out_p){\n")
  w(g," uint64_t res[5]={0,0,0,0,0};if(!out_p)return -1;memcpy(out_p,res,sizeof(res));\n")
+ w(g,"#ifdef _WIN32\n (void)ptrs;(void)lens;(void)argc;(void)max_b;return -3;\n#else\n")
  w(g," if(!argc||argc>=((uint64_t)((size_t)-1)/sizeof(char*))-1)return -1;\n")
  w(g," char **av=(char**)malloc(((size_t)argc+1)*sizeof(char*));if(!av)return -3;\n")
  w(g," for(uint64_t i=0;i<argc;i++)av[i]=qq_cstr((qqt_str){(uint8_t*)(uintptr_t)ptrs[i],lens[i]});\n")
  w(g," av[argc]=NULL;\n")
- w(g," return qq_capture_argv(av,argc,max_b,out_p);\n}\n")
+ w(g," return qq_capture_argv(av,argc,max_b,out_p);\n#endif\n}\n")
