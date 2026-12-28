@@ -17,6 +17,8 @@ import load
 import run
 from check import PROFILES, bodies, require, workload
 
+SAMPLER_SOURCE = "rss-sampler.py"
+
 
 @contextmanager
 def server_proc(launcher, exe):
@@ -131,12 +133,14 @@ def capture(args):
     require(requests > args.connections, "requests must exceed connections")
     tasks_by_round = [workload(args.profile, i) for i in range(rounds)]
     cases = [(tasks, bodies(tasks, args.profile)) for tasks in tasks_by_round]
+    sampler = Path(__file__).read_bytes()
     settings = dict(hardware=hw, build_sha256=sha256(raw_manifest).hexdigest(),
-                    sampler_sha256=run.digest(Path(__file__)), oha=tool, runtime=runtime,
+                    sampler_sha256=sha256(sampler).hexdigest(), oha=tool, runtime=runtime,
                     programs=names, binary_sha256=hashes, connections=args.connections,
                     load_workers=load_workers, interval_ms=args.interval_ms, profile=args.profile,
                     rounds=rounds, requests=requests, smoke=args.smoke)
     out.mkdir(parents=True)
+    (out / SAMPLER_SOURCE).write_bytes(sampler)
     for i, (_, data) in enumerate(cases):
         run.inputs(out, i).write_bytes(data)
     settings["inputs"] = [run.digest(run.inputs(out, i)) for i in range(rounds)]
@@ -169,8 +173,15 @@ def capture(args):
                   file=stream, flush=True)
     run.verify(build, manifest)
     require(run.digest(manifest_path) == settings["build_sha256"]
-            and run.digest(Path(__file__)) == settings["sampler_sha256"], "memory run sources changed")
+            and all(run.digest(path) == settings["sampler_sha256"] for path in (Path(__file__), out / SAMPLER_SOURCE)),
+            "memory run sources changed")
     require(run.digest(oha) == hashes["oha"], "load generator changed during run")
+    summary = summarize(settings, results)
+    run.save(out / "rss-summary.json", summary)
+    print_summary(summary)
+
+
+def summarize(settings, results):
     summaries = {name: dict(runs=len(rows), min_samples=min(row["samples"] for row in rows),
                             min_batch_samples=min(row["batch_samples"] for row in rows),
                             median_sampled_max_kib=median(row["sampled_max_kib"] for row in rows),
@@ -178,13 +189,16 @@ def capture(args):
                  for name, rows in results.items()}
     note = ("Samples bracket the checked HTTP batch, including the probes around the load command. "
             "Sampled RSS can miss peaks between reads. These runs are separate from performance timing.")
-    if hw["observer_shares_core"]:
+    if settings["hardware"]["observer_shares_core"]:
         note += " The observer shares a physical core with the server or load client."
-    if args.smoke:
+    if settings["smoke"]:
         note += " This smoke run has one round."
-    run.save(out / "rss-summary.json", dict(programs=summaries, note=note))
-    print(note)
-    for name, values in summaries.items():
+    return dict(programs=summaries, note=note)
+
+
+def print_summary(summary):
+    print(summary["note"])
+    for name, values in summary["programs"].items():
         print(f'{name}  {values["median_sampled_max_kib"]:g} KiB median sampled maximum  '
               f'{values["min_batch_samples"]} minimum in-batch samples  '
               f'{values["max_interval_ns"] / 1e6:.2f} ms longest sample interval')
