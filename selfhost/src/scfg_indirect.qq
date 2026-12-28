@@ -156,10 +156,119 @@ _capture_block(sm *Sema,sum ?const *ScfgSum,start,n,depth uint,forward bool=fals
   else: return false
  true
 
+// A comparator can read a captured table using indices copied from its inputs.
+// Keep the two origins distinct. An input pointer may only feed a scalar load.
+_lookup_path(sm *Sema,id uint,helper bool,depth uint) bool:
+ if depth==0||id>=sm.ctx.exprs.len||id>=sm.einfo.len: return false
+ e=sm.ctx.exprs[id];info=sm.einfo[id];d=depth-1
+ if e.kind==EK_IDENT:
+  if helper: return info.rk==RK_LOCAL
+  return info.rk==RK_CAPTURE&&sm.is_const_ptr(info.ty)
+ if e.kind==EK_DEREF&&!helper:
+  p=sm.einfo[e.a]
+  return is_scalar_ty(sm,info.ty)&&p.rk==RK_LOCAL&&sm.is_const_ptr(p.ty)
+ if e.kind==EK_INDEX:
+  return _lookup_path(sm,e.a,helper,d)&&is_scalar_ty(sm,sm.einfo[e.b].ty)&&_lookup_path(sm,e.b,helper,d)
+ if e.kind==EK_FIELD: return _lookup_path(sm,e.a,helper,d)
+ if e.kind==EK_BINARY&&helper: return _lookup_path(sm,e.b,true,d)&&_lookup_path(sm,e.c,true,d)
+ e.kind in EK_STR,EK_INT
+
+_lookup_branch(sm *Sema,start,n uint) bool:
+ if n!=1: return false
+ st=sm.ctx.stmts[sm.ctx.ids[start]]
+ st.kind==SK_EXPR&&_lookup_path(sm,st.a,true,24)
+
+_lookup_result(sm *Sema,sid uint) bool:
+ st=sm.ctx.stmts[sid]
+ if st.kind==SK_EXPR: return _lookup_path(sm,st.a,true,24)
+ if st.kind!=SK_IF: return false
+ h=sm.ctx.ifs[st.a]
+ if h.has_bind||h.el_n!=0||!_lookup_path(sm,h.cond,true,24): return false
+ _lookup_branch(sm,h.th_s,h.th_n)&&_lookup_branch(sm,h.eb_s,h.eb_n)
+
+_lookup_text(sm *Sema,id uint) bool:
+ if id>=sm.einfo.len||sm.einfo[id].ty!=T_STR: return false
+ e=sm.ctx.exprs[id]
+ if e.kind!=EK_CALL: return _lookup_path(sm,id,false,24)
+ ce=sm.einfo[e.a]
+ if ce.rk!=RK_FN: return false
+ f=sm.fns[ce.r1]
+ if f.recv!=NO||f.ret!=T_STR||f.fallible||f.has_trust||f.has_arena_trust||safety_util.fn_eff(f)!=0: return false
+ if f.par_n!=sm.ctx.explicit_args(&e)||f.req_n!=0||f.ens_n!=0||f.body_n==0||f.body_n>8: return false
+ for i..f.par_n:
+  arg=sm.ctx.cargs[e.d+i];ty=sm.fparams[f.par_s+i].ty
+  if arg.has_name||sm.einfo[arg.val].ty!=ty||!_lookup_path(sm,arg.val,false,24): return false
+  if !is_scalar_ty(sm,ty)&&!sm.is_const_ptr(ty): return false
+ for i..f.body_n-1:
+  st=sm.ctx.stmts[sm.ctx.ids[f.body_s+i]];v=st.b
+  if st.kind==SK_ASSIGN:
+   ei=sm.einfo[st.a]
+   if ei.rk!=RK_LOCAL||!is_scalar_ty(sm,ei.ty): return false
+   v=st.c
+  elif st.kind!=SK_DECL: return false
+  if v>=sm.einfo.len||!is_scalar_ty(sm,sm.einfo[v].ty)||!_lookup_path(sm,v,true,24): return false
+ _lookup_result(sm,sm.ctx.ids[f.body_s+f.body_n-1])
+
+_scalar_lookup(sm *Sema,f FnInfo) bool:
+ if f.body_n!=1: return false
+ st=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
+ if st.kind!=SK_EXPR: return false
+ e=sm.ctx.exprs[st.a]
+ if e.kind!=EK_CALL||sm.ctx.explicit_args(&e)!=2: return false
+ ce=sm.einfo[e.a]
+ if ce.rk!=RK_FN: return false
+ cal=sm.fns[ce.r1]
+ cmp=cal.name=="cmp"&&safety_util.std_short_name(sm.ctx,cal.module)=="str"
+ if cal.recv!=NO||!cmp&&!_text_reader(sm,cal): return false
+ _lookup_text(sm,sm.ctx.cargs[e.d].val)&&_lookup_text(sm,sm.ctx.cargs[e.d+1].val)
+
 pkg capture_retains(sm *Sema,f FnInfo,sum ?const *ScfgSum=none) bool uses alloc:
  if f.req_n!=0||f.ens_n!=0||f.body_n==0: return true
  // Only a direct forwarding expression has no intervening capture writes.
- !_capture_block(sm,sum,f.body_s,f.body_n,24,sum==none)
+ !_capture_block(sm,sum,f.body_s,f.body_n,24,sum==none)&&(sum!=none||!_scalar_lookup(sm,f))
+
+// A callback type can permit effects that this literal never uses. Specialize
+// only a direct wrapper with no other statements, captures or implicit calls.
+_reader_body(sm *Sema,f FnInfo) uint:
+ if f.recv!=NO||f.has_trust||f.has_arena_trust||f.fallible||f.err_n!=0||!is_scalar_ty(sm,f.ret): return NO
+ if f.req_n!=0||f.ens_n!=0||f.body_n!=1: return NO
+ st=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
+ if st.kind in SK_EXPR,SK_RETURN: st.a else: NO
+
+_str_ptr(sm *Sema,t uint) bool: sm.is_ptr(t)&&sm.tys[t].a==T_STR
+
+_literal_reader(sm *Sema,eid,fid uint) bool:
+ f=sm.fns[fid];ex=sm.ctx.exprs[eid];ce=sm.einfo[ex.a]
+ if ce.rk!=RK_FN||ce.r1!=fid||sm.ctx.explicit_args(&ex)!=f.par_n||f.par_n>=63: return false
+ call=_reader_body(sm,f)
+ if call==NO: return false
+ inner=sm.ctx.exprs[call]
+ if inner.kind!=EK_CALL||sm.ctx.exprs[inner.a].kind!=EK_IDENT: return false
+ cb=sm.einfo[inner.a];slot=cb.r1
+ if cb.rk!=RK_LOCAL||slot>=f.par_n||sm.fparams[f.par_s+slot].ty!=cb.ty: return false
+ t=sm.tys[cb.ty]
+ if t.kind!=K_CLOSURE||t.b!=sm.ctx.explicit_args(&inner): return false
+ for i..f.par_n:
+  ty=sm.fparams[f.par_s+i].ty
+  if i!=slot&&ty!=T_STR&&!is_scalar_ty(sm,ty)&&!_str_ptr(sm,ty): return false
+ for i..t.b:
+  pt=sm.tids[t.a+i]
+  if pt!=T_STR&&!is_scalar_ty(sm,pt): return false
+  arg=sm.ctx.cargs[inner.d+i].val
+  if _text_operand(sm,arg,24): continue
+  e=sm.ctx.exprs[arg]
+  if e.kind!=EK_DEREF||!_str_ptr(sm,sm.einfo[e.a].ty)||sm.einfo[e.a].rk!=RK_LOCAL: return false
+ for i..f.par_n:
+  if safety_util.arg_to_param(sm,eid,i)!=slot: continue
+  arg=sm.ctx.cargs[ex.d+i].val;info=sm.einfo[arg]
+  if sm.ctx.exprs[arg].kind!=EK_LAMBDA||info.rk!=RK_CLOSURE||info.r4!=0: return false
+  body=_reader_body(sm,sm.fns[info.r1])
+  return body!=NO&&_text_operand(sm,body,24)
+ false
+
+pkg direct_summary(sm *Sema,eid,fid uint,cs ScfgFnSum) ScfgFnSum:
+ if cs.glob_p!=0&&cs.invoke_p!=0&&!cs.glob_all&&cs.wide==0&&_literal_reader(sm,eid,fid): cs.glob_p=0
+ cs
 
 // Solve each record callback once after stores and method effects have converged.
 // An absent target gives no evidence that the incoming view stays local.

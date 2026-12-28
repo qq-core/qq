@@ -153,6 +153,50 @@ fn scalar(c: &Checked, ty: TyId) -> bool {
     matches!(c.types.get(ty), Ty::Bool | Ty::Int { .. } | Ty::Float { .. })
 }
 
+// A callback type can permit effects that this literal never uses. Specialize
+// only a direct wrapper with no other statements, captures or implicit calls.
+fn reader_body(c: &Checked, fid: FnId) -> Option<ExprId> {
+    let f = c.fns.get(fid.0 as usize)?;
+    if f.recv.is_some() || f.recv_enum.is_some() || f.has_trust || f.has_arena_trust
+        || f.fallible || !f.errs.is_empty() || !scalar(c, f.ret) { return None; }
+    let (key, _, reqs, ensures, body) = c.fn_bodies.get(fid.0 as usize)?;
+    if *key != fid || !reqs.is_empty() || !ensures.is_empty() { return None; }
+    let [stmt] = body.as_slice() else { return None };
+    match *c.program.arena.get_stmt(*stmt).0 {
+        crate::ast::Stmt::Expr(e) | crate::ast::Stmt::Return(Some(e)) => Some(e),
+        _ => None,
+    }
+}
+
+pub(super) fn literal_reader(c: &Checked, eid: u32, fid: FnId) -> bool {
+    let f = &c.fns[fid.0 as usize];
+    let Expr::Call { callee, args, .. } = c.program.arena.get_expr(ExprId(eid)).0 else { return false };
+    if !matches!(c.expr_res.get(callee), Some(ExprRes::Fn(id)) if *id == fid)
+        || args.len() != f.params.len() || args.len() >= 63 { return false; }
+    let Some(call) = reader_body(c, fid) else { return false };
+    let Expr::Call { callee, args, .. } = c.program.arena.get_expr(call).0 else { return false };
+    let Some(ExprRes::Local(name)) = c.expr_res.get(callee) else { return false };
+    let Some(slot) = f.param_index(name) else { return false };
+    let ty = f.params[slot].1;
+    let Ty::Closure { params, .. } = c.types.get(ty) else { return false };
+    if !matches!(c.program.arena.get_expr(*callee).0, Expr::Ident(_)) || c.ty_of(*callee) != ty
+        || args.len() != params.len() { return false; }
+    let ptr = |t| matches!(c.types.get(t), Ty::Ptr { inner, .. } if *inner == c.types.str_);
+    for (i, &(_, t, _)) in f.params.iter().enumerate() {
+        if i != slot && t != c.types.str_ && !scalar(c, t) && !ptr(t) { return false; }
+    }
+    for arg in args {
+        if text_operand(c, arg.value, 24) { continue; }
+        let Expr::Deref(p) = *c.program.arena.get_expr(arg.value).0 else { return false };
+        if !ptr(c.ty_of(p)) || !matches!(c.expr_res.get(&p), Some(ExprRes::Local(_))) { return false; }
+    }
+    let Some(a) = super::super::args::actual_args(c, eid).find(|a| a.param == Some(slot)) else { return false };
+    if !matches!(c.program.arena.get_expr(a.expr).0, Expr::Lambda { .. }) { return false; }
+    let Some(ExprRes::Closure { thunk, captures }) = c.expr_res.get(&a.expr) else { return false };
+    captures.is_empty() && params.iter().all(|&t| t == c.types.str_ || scalar(c, t))
+        && reader_body(c, *thunk).is_some_and(|body| text_operand(c, body, 24))
+}
+
 pub(super) fn readonly_callback(c: &Checked, t: &Ty, params: &[TyId], scalar_globals: bool) -> bool {
     let Ty::Closure { effects, .. } = t else { return false };
     if effects.0 & (Effects::MEM.0 | Effects::STATE.0) != 0 || !c.externs.is_empty() { return false; }
@@ -289,9 +333,82 @@ fn capture_block(c: &Checked, record: Option<&Summary>, body: &[StmtId], depth: 
     })
 }
 
+// A comparator can read a captured table using indices copied from its inputs.
+// Keep the two origins distinct. An input pointer may only feed a scalar load.
+fn lookup_path(c: &Checked, id: ExprId, helper: bool, depth: u8) -> bool {
+    if depth == 0 { return false; }
+    let read = |e| lookup_path(c, e, helper, depth - 1);
+    match c.program.arena.get_expr(id).0 {
+        Expr::Ident(_) if helper => matches!(c.expr_res.get(&id), Some(ExprRes::Local(_))),
+        Expr::Ident(_) => matches!(c.expr_res.get(&id), Some(ExprRes::Capture(..)))
+            && matches!(c.types.get(c.ty_of(id)), Ty::Ptr { is_const: true, .. }),
+        Expr::Deref(e) if !helper => scalar(c, c.ty_of(id))
+            && matches!(c.expr_res.get(e), Some(ExprRes::Local(_)))
+            && matches!(c.types.get(c.ty_of(*e)), Ty::Ptr { is_const: true, .. }),
+        Expr::Index { base, idx, .. } => read(*base) && scalar(c, c.ty_of(*idx)) && read(*idx),
+        Expr::Field { base, .. } => read(*base),
+        Expr::Binary { lhs, rhs, .. } if helper => read(*lhs) && read(*rhs),
+        Expr::Str(_) | Expr::Int(_) => true,
+        _ => false,
+    }
+}
+
+fn lookup_result(c: &Checked, sid: StmtId) -> bool {
+    use crate::ast::Stmt;
+    let read = |e| lookup_path(c, e, true, 24);
+    let branch = |body: &[StmtId]| matches!(body, [s] if matches!(c.program.arena.get_stmt(*s).0,
+        Stmt::Expr(e) if read(*e)));
+    match c.program.arena.get_stmt(sid).0 {
+        Stmt::If { cond_bind: None, cond, then_body, elifs, else_body } =>
+            elifs.is_empty() && read(*cond) && branch(then_body) && branch(else_body),
+        Stmt::Expr(e) => read(*e),
+        _ => false,
+    }
+}
+
+fn lookup_text(c: &Checked, id: ExprId) -> bool {
+    use crate::ast::Stmt;
+    if c.ty_of(id) != c.types.str_ { return false; }
+    let Expr::Call { callee, args, .. } = c.program.arena.get_expr(id).0 else {
+        return lookup_path(c, id, false, 24);
+    };
+    let Some(ExprRes::Fn(fid)) = c.expr_res.get(callee) else { return false };
+    let f = &c.fns[fid.0 as usize];
+    if f.recv.is_some() || f.recv_enum.is_some() || f.ret != c.types.str_ || f.fallible || f.has_trust
+        || f.has_arena_trust || f.effective_effects().0 != 0 || f.params.len() != args.len() { return false; }
+    for (arg, p) in args.iter().zip(&f.params) {
+        if arg.name.is_some() || c.ty_of(arg.value) != p.1 || !lookup_path(c, arg.value, false, 24) { return false; }
+        if !scalar(c, p.1) && !matches!(c.types.get(p.1), Ty::Ptr { is_const: true, .. }) { return false; }
+    }
+    let Some((key, _, reqs, ens, body)) = c.fn_bodies.get(fid.0 as usize) else { return false };
+    if key != fid || !reqs.is_empty() || !ens.is_empty() || body.len() > 8 { return false; }
+    let Some((&result, defs)) = body.split_last() else { return false };
+    for &sid in defs {
+        let e = match *c.program.arena.get_stmt(sid).0 {
+            Stmt::DeclVar { value: Some(e), .. } => e,
+            Stmt::Assign { target, value, .. } if matches!(c.expr_res.get(&target), Some(ExprRes::Local(_)))
+                && scalar(c, c.ty_of(target)) => value,
+            _ => return false,
+        };
+        if !scalar(c, c.ty_of(e)) || !lookup_path(c, e, true, 24) { return false; }
+    }
+    lookup_result(c, result)
+}
+
+fn scalar_lookup(c: &Checked, body: &[StmtId]) -> bool {
+    let [sid] = body else { return false };
+    let crate::ast::Stmt::Expr(e) = *c.program.arena.get_stmt(*sid).0 else { return false };
+    let Expr::Call { callee, args, .. } = c.program.arena.get_expr(e).0 else { return false };
+    let Some(ExprRes::Fn(fid)) = c.expr_res.get(callee) else { return false };
+    let f = &c.fns[fid.0 as usize];
+    let cmp = f.name == "cmp" && safety_util::std_short_name(&c.program.modules, f.module) == Some("str");
+    f.recv.is_none() && args.len() == 2 && (cmp || text_reader(c, *fid))
+        && args.iter().all(|a| lookup_text(c, a.value))
+}
+
 pub(super) fn capture_retains(c: &Checked, fid: FnId, record: Option<&Summary>) -> bool {
     let Some((id, _, reqs, ensures, body)) = c.fn_bodies.get(fid.0 as usize) else { return true };
     if *id != fid || !reqs.is_empty() || !ensures.is_empty() || body.is_empty() { return true; }
     // Only a direct forwarding expression has no intervening capture writes.
-    !capture_block(c, record, body, 24, record.is_none())
+    !capture_block(c, record, body, 24, record.is_none()) && (record.is_some() || !scalar_lookup(c, body))
 }

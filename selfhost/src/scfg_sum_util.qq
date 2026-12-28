@@ -321,7 +321,7 @@ call_summary(sm *Sema, sum const *ScfgSum, call_eid uint) ScfgFnSum:
  ce_id=call_callee_expr(sm,call_eid)
  if ex.kind!=EK_CALL || ce_id==NO || ce_id>=sm.einfo.len: return ScfgFnSum{}
  efid=resolved_callee_fid(sm, call_eid)
- if efid!=NO && efid<sum.fns.len: return sum.fns[efid]
+ if efid!=NO&&efid<sum.fns.len: return scfg_indirect.direct_summary(sm,call_eid,efid,sum.fns[efid])
  cei=sm.einfo[ce_id]
  if cei.rk==RK_IFACE_CALL:
   known=boxed_iface_target(sm,call_eid)

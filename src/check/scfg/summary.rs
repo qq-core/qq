@@ -245,7 +245,13 @@ pub(super) fn call_summary_in(c: &Checked, sum: &Summary, eid: u32, caller: Opti
             _ => FnSummary::default(),
         };
     };
-    if fid != u32::MAX { return sum.fns.get(fid as usize).copied().unwrap_or_default(); }
+    if fid != u32::MAX {
+        let mut cs = sum.fns.get(fid as usize).copied().unwrap_or_default();
+        if cs.glob_p != 0 && cs.invoke_p != 0 && !cs.glob_all && cs.wide == 0 && literal_reader(c, eid, FnId(fid)) {
+            cs.glob_p = 0;
+        }
+        return cs;
+    }
     let (Some(iid), Some(mid)) = (iface, method) else { return FnSummary::default() };
     if let Some(fid) = boxed_iface_target(c, eid) {
         return sum.fns.get(fid.0 as usize).copied().unwrap_or_else(top);

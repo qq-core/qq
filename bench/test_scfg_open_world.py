@@ -299,6 +299,8 @@ field(dst *str):
  cb(&n)
  if p=saved: *p else: 0
 """
+    yield from scalar_lookups()
+    yield from literal_readers()
     yield from input_row()
     yield "unknown_target", False, ("E122",), walk
     yield "reference_global", True, ("E122",), 'mut saved=""\n' + walk + reader
@@ -310,6 +312,33 @@ save(out *str,s str): *out=s
 """
     yield "forwarded", True, ("E122",), walk + """forward(cb Fn(str) bool) bool: walk(|s| cb(s))
 """
+
+
+def scalar_lookups():
+    base = """import std/str
+mut counter uint
+struct Table: names str[2],ids uint[2]
+compare(f Fn(const *uint,const *uint) int) int:
+ x=0; y=1
+ f(&x,&y)
+name(t const *Table,n uint) str { i=t.ids[n]; if i<2: t.names[i] else: "" }
+read(t const *Table) int: compare(|a,b| str.cmp(LHS,t.names[*b]))
+"""
+    for kind, lhs, expected in (
+        ("index", "t.names[*a]", ()),
+        ("call", "name(t,*a)", ()),
+        ("address", "name(t,(a as uint)&1)", ("E122",)),
+    ):
+        yield "scalar_lookup_" + kind, True, expected, base.replace("LHS", lhs)
+    simple = base.replace("LHS", "name(t,*a)").replace("str.cmp", "diff")
+    yield "lookup_lengths", True, (), simple + "diff(a,b str) int: (a.len as int)-(b.len as int)\n"
+    yield "lookup_bits", True, ("E122",), simple + "diff(a,b str) int: (&a[0]) as int\n"
+    indirect = base.replace("n uint) str", "n const *uint) str").replace("ids[n]", "ids[*n]")
+    yield "pointer_lookup", True, ("E122",), indirect.replace("LHS", "name(t,a)")
+    keep = base.replace("LHS", "name(t,*a)") + """save(out *?const *uint) int:
+ compare(|a,b| { defer { *out=a }; 0 })
+"""
+    yield "lookup_store", False, ("E122",), keep
 
 
 def input_row():
@@ -354,6 +383,42 @@ save(dst *str,s str): *dst=s
     yield "input_row_owner", False, ("E132",), "import std/str\n" + owned + """test "owner":
  b=str.buf_from("row")
  read(b.as_str(),|row| { b.push("grow the buffer to replace the owner"); assert(row.src.len==3) })
+"""
+
+
+def literal_readers():
+    base = """mut counter uint
+check(cb Fn(str,str) bool uses alloc mem,err *str) bool uses alloc mem: cb("error",*err)
+read() bool uses alloc mem:
+ s="ok"
+ check(|k,v| k=="error"&&v=="ok",err=&s)
+"""
+    yield "literal_text", True, (), base
+    yield "literal_named", True, (), """mut counter uint
+check(err *str,cb Fn(str,str) bool uses alloc mem) bool uses alloc mem: return cb("error",*err)
+read() bool uses alloc mem:
+ s="ok"
+ check(cb=|k,v| k.len==v.len,err=&s)
+"""
+    call = base.split("read()")[0]
+    forwarded = """forward(cb Fn(str,str) bool uses alloc mem) bool uses alloc mem:
+ s="ok"
+ check(cb,&s)
+"""
+    yield "literal_forwarded", False, ("E122",), call + forwarded
+    # Specializing the literal at the first call must preserve the wrapper's stored effect.
+    yield "literal_save", False, ("E122",), base + """save(out *str) bool uses alloc mem:
+ s="ok"
+ check(|k,v| { *out=v; true },&s)
+"""
+    yield "literal_address", True, ("E122",), base.replace('k=="error"&&v=="ok"', '(v.ptr as uint)==0')
+    yield "literal_wrapper_store", False, ("E122",), """mut counter uint
+remember(cb Fn(str,str) bool uses alloc mem,err *str,out *str) bool uses alloc mem:
+ *out=*err
+ cb("error",*err)
+read(out *str) bool uses alloc mem:
+ s="ok"
+ remember(|k,v| k.len==v.len,err=&s,out=out)
 """
 
 
