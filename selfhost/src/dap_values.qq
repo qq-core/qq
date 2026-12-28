@@ -1,11 +1,11 @@
-/// LLDB DAP can concatenate an enum's C enumerator with the qq summary,
-/// even when the summary hides the raw value in LLDB's command line.
+/// Present qq function and variant names in editor responses.
 _field(src,key str) ?(uint,uint):
  it=json.obj_iter(src)
  while it.next_span_with_u64() as p:
   if src[p.0..p.1]==key: return (p.2,p.3)
  none
 
+// LLDB DAP can concatenate an enum's C enumerator with its summary.
 // Match both the enum ID and variant spelling. Never replace this text in
 // user strings, expression names, output events or debugger extension fields.
 _summary(src str,field str,out *Buf) bool uses alloc:
@@ -30,15 +30,33 @@ _summary(src str,field str,out *Buf) bool uses alloc:
  out.push(src[span.1..])
  true
 
-pkg clean(raw str,out *Buf) bool uses alloc:
- if !str.contains(raw,"qqev_"): return false
+// C11 debug symbols include a unique function ID for linking and profiling.
+// Strip it only from the frame label, preserving the module and method.
+_frame(src str,out *Buf) bool uses alloc:
+ span=_field(src,"name") else return false
+ value=src[span.0..span.1]
+ if !str.starts_with(value,"\".qq.")||!str.ends_with(value,"\""): return false
+ dot=str.last_index_of_byte(value,'.') else return false
+ // At the symbol length limit the start of a name may have been truncated.
+ if dot<=5||dot-5>=96: return false
+ _=str.parse_u64_strict(value[dot+1..value.len-1]) !_: return false
+ name=value[5..dot]
+ for c in name: if !str.is_alnum(c)&&c!='.'&&c!='_': return false
+ out.push(src[..span.0+1])
+ out.push(name)
+ out.push(src[span.1-1..])
+ true
+
+pkg clean(raw str,out *Buf,lldb bool) bool uses alloc:
+ if !str.contains(raw,"\".qq.")&&(!lldb||!str.contains(raw,"qqev_")): return false
  command=json.obj_get(raw,"command") else return false
- if !(command in "\"variables\"","\"evaluate\"","\"setVariable\""): return false
+ stack=command=="\"stackTrace\""
+ if !stack&&(!lldb||!(command in "\"variables\"","\"evaluate\"","\"setVariable\"")): return false
  span=_field(raw,"body") else return false
  body=raw[span.0..span.1]
  out.push(raw[..span.0])
- if command=="\"variables\"":
-  list=_field(body,"variables") else return false
+ if stack||command=="\"variables\"":
+  list=_field(body,if stack: "stackFrames" else: "variables") else return false
   it=json.arr_iter(body[list.0..list.1])
   out.push(body[..list.0])
   out.push_byte('[')
@@ -46,7 +64,8 @@ pkg clean(raw str,out *Buf) bool uses alloc:
   while it.next() as v:
    if !first: out.push_byte(',')
    first=false
-   if !_summary(v,"value",out): out.push(v)
+   changed=if stack: _frame(v,out) else: _summary(v,"value",out)
+   if !changed: out.push(v)
   if !it.ok(): return false
   out.push_byte(']')
   out.push(body[list.1..])

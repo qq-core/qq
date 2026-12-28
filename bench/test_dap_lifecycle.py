@@ -68,7 +68,8 @@ def main():
         # Editors can disappear while a program is stopped. The adapter
         # should release the debugger and the executable even on bare EOF.
         with session(opts, source.parent, eof=True) as client:
-            client.stop_at(str(source), source, 4)
+            _, top = client.stop_at(str(source), source, 1)
+            assert top["name"] == "square", top
     print("PASS", opts.adapter, "configuration, cancellation and cleanup")
 
 

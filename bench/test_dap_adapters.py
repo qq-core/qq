@@ -76,6 +76,16 @@ def stalled_debugger():
             # second request as soon as it receives the start event.
             sys.stdout.buffer.write(frame({"seq": 1, "type": "event", "event": "start"}))
             reply["body"] = {"data": "z" * 262144}
+        if command == "stackTrace":
+            reply["body"] = {
+                "stackFrames": [
+                    {"name": ".qq.report.Account.credit.17", "source": {"name": ".qq.report.17"}},
+                    {"name": ".qq.report.17.extra"},
+                    {"name": ".qq..0"},
+                    {"name": "other.qq.report.17"},
+                ],
+                "totalFrames": 4,
+            }
         if command == "variables":
             reply["body"] = {
                 "variables": [
@@ -179,6 +189,11 @@ def check(opts, tools):
         second = client.send("big", data="y" * 262144)
         assert client.response(first)["data"] == "z" * 262144
         client.response(second)
+        frames = client.request("stackTrace", threadId=1)
+        top, *rest = frames["stackFrames"]
+        assert top == {"name": "report.Account.credit", "source": {"name": ".qq.report.17"}}, top
+        assert frames["totalFrames"] == 4
+        assert [row["name"] for row in rest] == [".qq.report.17.extra", ".qq..0", "other.qq.report.17"]
         rows = client.request("variables")["variables"]
         raw = "qqev_3_Green Shade.Green"
         assert [row["value"] for row in rows] == ["Shade.Green", raw, raw], rows

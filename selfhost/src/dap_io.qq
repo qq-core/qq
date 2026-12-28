@@ -137,7 +137,7 @@ _Session._event(raw str):
    if closing==seq: result=0
  if eof: return
  use clean=Buf{}
- if backend=="lldb"&&dap_values.clean(raw,&clean): client.push(clean.as_str())
+ if dap_values.clean(raw,&clean,backend=="lldb"): client.push(clean.as_str())
  else: client.push(raw)
 
 _Session._timeout() int:
