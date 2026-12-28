@@ -403,13 +403,6 @@ fn error_label(types: &TypeArena, set: &ErrSet) -> String {
     set.iter().map(|tag| set.payload(tag).map_or_else(|| tag.clone(), |ty| format!("{tag}({})", types.display(ty)))).collect::<Vec<_>>().join("|")
 }
 
-fn propagation_conflict<'a>(actual: &'a ErrSet, known: &ErrSet, closed: bool, error_ty: TyId) -> Option<&'a str> {
-    actual.iter().find(|tag| known.member(tag).map_or(closed, |(expected, _)| {
-        let actual = actual.payload(tag);
-        actual != expected && ![actual, expected].contains(&Some(error_ty))
-    })).map(String::as_str)
-}
-
 impl Checker<'_> {
     pub(super) fn remember_callback_error_type(&mut self, id: ExprId, actual: TyId, expected: Option<TyId>) {
         let (fid, constraint) = match self.types.get(actual) {
@@ -430,14 +423,20 @@ impl Checker<'_> {
 
     fn propagation_reason(&self, actual: &ErrSet, known: &ErrSet, closed: bool, reason: &'static str)
         -> Option<Cow<'static, str>> {
-        let tag = propagation_conflict(actual, known, closed, self.types.error)?;
-        if let Some((a, b)) = actual.payload(tag).zip(known.payload(tag))
-            && self.types.display(a) == self.types.display(b)
-            && let Some((a, b)) = self.qualified_payload_labels(a, b)
-        {
-            return Some(format!("{reason}. '{tag}({a})' conflicts with '{tag}({b})'").into());
+        let mut refused = false;
+        for tag in actual.iter() {
+            let Some((expected, _)) = known.member(tag) else { refused |= closed; continue };
+            let payload = actual.payload(tag);
+            if payload == expected || [payload, expected].contains(&Some(self.types.error)) { continue; }
+            refused = true;
+            if let Some((a, b)) = payload.zip(expected)
+                && self.types.display(a) == self.types.display(b)
+                && let Some((a, b)) = self.qualified_payload_labels(a, b)
+            {
+                return Some(format!("{reason}. '{tag}({a})' conflicts with '{tag}({b})'").into());
+            }
         }
-        Some(reason.into())
+        refused.then(|| reason.into())
     }
 
     fn callback_propagation_refusal(&self, fid: FnId, actual: &ErrSet) -> Option<Cow<'static, str>> {

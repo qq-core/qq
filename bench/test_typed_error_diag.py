@@ -88,12 +88,15 @@ def check(exe, case, settings, *flags):
 
 def run(exe, case, settings, *flags):
     result = check(exe, case, settings, *flags)
-    assert result.returncode == 1 and not result.stderr, (exe, result)
+    if result.returncode != 1 or result.stderr:
+        raise AssertionError((exe, result))
     row = json.loads(result.stdout)
-    assert not row["ok"] and len(row["errors"]) == 1, (exe, row)
+    if row['ok'] or len(row['errors']) != 1:
+        raise AssertionError((exe, row))
     error, = row["errors"]
     if "--fix" in flags:
-        assert bool(row.get("edits")) == bool(error.get("fix")), (exe, row)
+        if bool(row.get('edits')) != bool(error.get('fix')):
+            raise AssertionError((exe, row))
     return error["code"], error["line"], error["msg"], error.get("fix")
 
 
@@ -104,17 +107,21 @@ def check_declared_caller(exe, path, settings, flags):
         path.write_text(source, encoding="utf-8")
         msg = f"unhandled error(s) 'bad(uint)': {TIP}" if has_fix else f"unhandled error(s) 'bad(uint)'. {HANDLE}"
         code, line, actual, fix = run(exe, path, settings, *flags, "--fix", "--dry-run")
-        assert (code, line, actual) == ("E112", 2, msg), (exe, allowed, actual)
-        assert bool(fix) == has_fix, (exe, allowed, fix)
+        if (code, line, actual) != ('E112', 2, msg):
+            raise AssertionError((exe, allowed, actual))
+        if bool(fix) != has_fix:
+            raise AssertionError((exe, allowed, fix))
         if fix:
             lo, hi = fix["p"]
-            assert source[lo:hi] == fix["old"] and fix["new"] == repair, (exe, allowed, fix)
+            if source[lo:hi] != fix['old'] or fix['new'] != repair:
+                raise AssertionError((exe, allowed, fix))
             source = source[:lo] + fix["new"] + source[hi:]
         else:
             source = header + repair + "\n"
         path.write_text(source, encoding="utf-8")
         result = check(exe, path, settings, *flags)
-        assert result.returncode == 0 and not result.stderr, (exe, allowed, result)
+        if result.returncode != 0 or result.stderr:
+            raise AssertionError((exe, allowed, result))
 
 
 CALLBACK_REPAIRS = (
@@ -159,30 +166,39 @@ def check_propagation_repairs(compilers, path, settings, flags):
         source = template.replace("CALL", "read()")
         path.write_text(source, encoding="utf-8")
         a, b = [check(exe, path, settings, *flags, "--fix", "--dry-run") for exe in compilers]
-        assert a.returncode == b.returncode == 1 and not (a.stderr or b.stderr), (name, a, b)
+        if not a.returncode == b.returncode == 1 or (a.stderr or b.stderr):
+            raise AssertionError((name, a, b))
         row = json.loads(a.stdout)
-        assert row == json.loads(b.stdout), (name, a, b)
+        if row != json.loads(b.stdout):
+            raise AssertionError((name, a, b))
         error, = row["errors"]
-        assert (error["code"], error["line"]) == ("E112", source.count("\n", 0, call) + 1), (name, error)
+        if (error['code'], error['line']) != ('E112', source.count('\n', 0, call) + 1):
+            raise AssertionError((name, error))
         message = f"unhandled error(s) '{tag}'"
         if reason:
-            assert error["msg"] == f"{message}. Use 'catch' here. {reasons[reason]}", (name, error)
-            assert not error.get("fix") and not row.get("edits"), (name, row)
+            if error['msg'] != f"{message}. Use 'catch' here. {reasons[reason]}":
+                raise AssertionError((name, error))
+            if error.get('fix') or row.get('edits'):
+                raise AssertionError((name, row))
             if reason == "payload":
                 path.write_text(template.replace("CALL", "read()?"), encoding="utf-8")
                 for exe in compilers:
-                    assert run(exe, path, settings, *flags)[0] == "E116", (name, exe)
+                    if run(exe, path, settings, *flags)[0] != 'E116':
+                        raise AssertionError((name, exe))
             repaired = template.replace("CALL", "read() catch {bad: 0}")
         else:
-            assert error["msg"] == f"{message}: {TIP}" and row["edits"], (name, row)
+            if error['msg'] != f'{message}: {TIP}' or not row['edits']:
+                raise AssertionError((name, row))
             fix = error["fix"]
             lo, hi = fix["p"]
-            assert lo == call and source[lo:hi] == fix["old"] == "read()" and fix["new"] == "read()?", (name, fix)
+            if lo != call or not source[lo:hi] == fix['old'] == 'read()' or fix['new'] != 'read()?':
+                raise AssertionError((name, fix))
             repaired = source[:lo] + fix["new"] + source[hi:]
         path.write_text(repaired, encoding="utf-8")
         for exe in compilers:
             result = check(exe, path, settings, *flags)
-            assert result.returncode == 0 and not result.stderr, (name, exe, result)
+            if result.returncode != 0 or result.stderr:
+                raise AssertionError((name, exe, result))
 
 
 NOMINAL_REPAIRS = (
@@ -228,10 +244,32 @@ def check_nominal_payload(exe, path, settings, flags):
             raise AssertionError((exe, body, result))
 
 
+NOMINAL_TAG_ORDER = (
+    ("read_first", "absent|bad(Detail)", "absent|bad", True),
+    ("read_last", "bad(Detail)|zabsent", "bad|zabsent", True),
+    ("read_absent", "absent", "absent", False),
+)
+
+
+def check_nominal_tag_order(exe, path, settings, flags):
+    for name, tags, handler, conflict in NOMINAL_TAG_ORDER:
+        source = f"import dep\nstruct Detail: value uint\naction() uint!bad(Detail): dep.{name}()"
+        path.write_text(source + "\n", encoding="utf-8")
+        code, line, message, fix = run(exe, path, settings, *flags, "--fix", "--dry-run")
+        expected = f"unhandled error(s) '{tags}'. Use 'catch' here. "
+        expected += "The caller's declared error set does not cover every tag and payload type"
+        if conflict:
+            expected += ". 'bad(dep.Detail)' conflicts with 'bad(nominal.Detail)'"
+        if (code, line, message, fix) != ('E112', 3, expected, None):
+            raise AssertionError((exe, name, message, fix))
+        path.write_text(source + f" catch {{{handler}: 0}}\n", encoding="utf-8")
+        result = check(exe, path, settings, *flags)
+        if result.returncode != 0 or result.stderr:
+            raise AssertionError((exe, name, result))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    if not __debug__:
-        parser.error("This test requires Python assertions")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
@@ -252,20 +290,30 @@ def main() -> None:
             expected_diag = ("E112", line, expected)
             for exe in compilers:
                 code, actual_line, message, fix = run(exe, case, settings)
-                assert (code, actual_line, message) == expected_diag, (exe, name, message)
-                assert bool(fix) == has_fix, (exe, name, fix)
+                if (code, actual_line, message) != expected_diag:
+                    raise AssertionError((exe, name, message))
+                if bool(fix) != has_fix:
+                    raise AssertionError((exe, name, fix))
                 if fix:
-                    assert fix["new"] == fix["old"] + "?", (exe, name, fix)
+                    if fix['new'] != fix['old'] + '?':
+                        raise AssertionError((exe, name, fix))
         path = root / "declared_caller.qq"
         (root / "dep.qq").write_text(
-            "struct Detail: value uint\nread() uint!bad(Detail): fail bad(Detail{1})\n", encoding="utf-8",
+            "struct Detail: value uint\n"
+            "read() uint!bad(Detail): fail bad(Detail{1})\n"
+            "type First=absent|bad(Detail)\nread_first() uint!First: fail bad(Detail{1})\n"
+            "type Last=bad(Detail)|zabsent\nread_last() uint!Last: fail bad(Detail{1})\n"
+            "read_absent() uint!absent: fail absent\n",
+            encoding="utf-8",
         )
         for flags in ((), ("--safety-cfg-cutover",)):
             for exe in compilers:
                 check_declared_caller(exe, path, settings, flags)
                 check_nominal_payload(exe, root / "nominal.qq", settings, flags)
+                check_nominal_tag_order(exe, root / "nominal.qq", settings, flags)
             check_propagation_repairs(compilers, root / "propagation.qq", settings, flags)
-    count = sum(map(len, (CASES, DECLARED_CALLERS, CALLBACK_REPAIRS, INFERRED_REPAIRS, NOMINAL_REPAIRS)))
+    count = sum(map(len, (CASES, DECLARED_CALLERS, CALLBACK_REPAIRS, INFERRED_REPAIRS,
+                          NOMINAL_REPAIRS, NOMINAL_TAG_ORDER)))
     print(f"PASS {count} E112 cases in both compilers")
 
 

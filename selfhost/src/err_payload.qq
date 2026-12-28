@@ -75,16 +75,19 @@ pkg remember_callback_error_type(fc *FnCtx,id,actual,expected uint,owned bool) u
 
 _propagation_reason(sm *Sema,start,count,allowed_start,allowed_count uint,
  reason str,closed bool=true) str uses alloc mem:
+ refused=false
  for i..count:
   slot=start+i;tag=sm.strs[slot]
   declared=find_slot(sm,allowed_start,allowed_count,tag)
   if declared==NO:
-   if closed: return reason
+   if closed: refused=true
    continue
   expected=ty(sm,declared);actual=ty(sm,slot)
   if actual!=expected&&actual!=T_ERR&&expected!=T_ERR:
-   return err_payload_diag.propagation_reason(sm,reason,tag,actual,expected)
- ""
+   refused=true
+   detail=err_payload_diag.nominal_propagation_reason(sm,reason,tag,actual,expected)
+   if detail.len!=0: return detail
+ if refused: reason else: ""
 
 _callback_propagation_refusal(sm *Sema,expected,start,count uint) str uses alloc mem:
  borrowed=sm.tys[expected].kind in K_CLOSURE,K_FNPTR
