@@ -61,11 +61,10 @@ _finish(db *fs.File,h wal.Snapshot)!io uses io:
  db.truncate(h.pages*h.size)?
  db.sync()?
 
-// Neither backfill counter is covered by the index checksums. Before relying
-// on earlier progress, confirm each surviving page that would be skipped.
+// A short DONE write can leave a count between commit frames. Verify the
+// surviving pages that would be skipped before using the observed count.
 _prior(db *fs.File,raw str,info ix.Info,latest const []word)!ix.Err uses io alloc:
  size=info.h.size
- bytes.read_u32_be(raw,36+(info.done-1)*(24+size))!=0 else corrupt
  page=vec.zeros<byte>(size)
  for i,id in latest:
   frame=id as uint

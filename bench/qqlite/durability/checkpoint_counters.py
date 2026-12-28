@@ -42,7 +42,84 @@ def recovered_index(fixture, progress, check, update, connect):
         return "truncate", result, image, 0
 
 
-def exercise(fixture, progress, check, update, connect):
+def interrupted_done(fixture, progress, check, update, connect, pinned, reject):
+    with fixture() as (path, writer, reader, peer, source, log, index):
+        writer.execute("PRAGMA synchronous=OFF")
+        writer.execute("BEGIN")
+        writer.execute("PRAGMA user_version=37")
+        writer.execute(update)
+        writer.execute("COMMIT")
+        headers = [struct.unpack(">II", os.pread(log.fileno(), 8, 32 + i * 536)) for i in range(2)]
+        if headers != [(1, 0), (2, 2)]:
+            raise ValueError("expected a non-commit frame with a surviving page")
+        for _ in range(253):
+            writer.execute(update)
+        reader.execute("BEGIN")
+        check(reader, 254)
+        if writer.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone() != (0, 255, 255):
+            raise ValueError("expected a completed backfill at frame 255")
+        old = os.pread(index.fileno(), 4, 96)
+        if old != struct.pack("<I", 255):
+            raise ValueError("expected the old DONE counter")
+        writer.execute(update)
+        writer.execute(update)
+        check(reader, 254)
+        reader.rollback()
+        if pinned:
+            reader.execute("BEGIN")
+            check(reader, 256)
+            writer.execute(update)
+        frames = 258 if pinned else 257
+        if writer.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone() != (0, frames, 257):
+            raise ValueError("expected a second backfill through frame 257")
+        if os.pread(index.fileno(), 4, 96) != struct.pack("<I", 257):
+            raise ValueError("expected the new DONE counter")
+        # Restoring the upper bytes models a stop after writing one byte.
+        if os.pwrite(index.fileno(), old[1:], 97) != 3 or os.pread(index.fileno(), 4, 96) != b"\x01\x00\x00\x00":
+            raise ValueError("expected the interrupted counter to name the first frame")
+
+        def files():
+            return tuple(os.pread(f.fileno(), os.fstat(f.fileno()).st_size, 0) for f in (source, log))
+
+        def counters():
+            return tuple(os.pread(index.fileno(), 4, counter) for counter in (96, 128))
+
+        image, wal = files()
+        if image[:512] != wal[56:568]:
+            raise ValueError("expected the page from the non-commit frame in the database")
+        mode = "passive" if pinned else "truncate"
+        if reject:
+            version = image[60:64]
+            if version != struct.pack(">I", 37) or os.pwrite(source.fileno(), bytes(4), 60) != 4:
+                raise ValueError("could not replace the version on the page claimed as backfilled")
+            before = files(), counters()
+            reject(path, mode)
+            if (files(), counters()) != before:
+                raise ValueError("rejected checkpoint changed the files or counters")
+            if os.pwrite(source.fileno(), version, 60) != 4:
+                raise ValueError("could not restore the checkpoint image")
+        result = progress(path, peer, mode)
+        expected = (0, frames, 257) if pinned else (0, 0, 0)
+        after, kept = files()
+        if result != expected or image != after:
+            raise ValueError(f"{mode} could not resume the interrupted backfill: {result}")
+        if counters() != (struct.pack("<I", expected[2]),) * 2:
+            raise ValueError(f"{mode} returned the expected count without publishing it")
+        if kept != (wal if pinned else b""):
+            raise ValueError(f"{mode} left unexpected WAL bytes after retry")
+        if pinned:
+            check(reader, 256)
+            reader.rollback()
+        check(peer, frames - 1)
+        if peer.execute("PRAGMA user_version").fetchone() != (37,):
+            raise ValueError("checkpoint lost the first frame")
+        peer.execute(update)
+        with closing(connect(path)) as reopened:
+            check(reopened, frames)
+        return mode, result, after, len(kept)
+
+
+def exercise(fixture, progress, check, update, connect, reject):
     events = [recovered_index(fixture, progress, check, update, connect)]
     with fixture() as (path, writer, _, peer, source, log, index):
         writer.execute(update)
@@ -90,4 +167,6 @@ def exercise(fixture, progress, check, update, connect):
         check(peer, 256)
         db = os.pread(source.fileno(), os.fstat(source.fileno()).st_size, 0)
         events.append(("truncate", result, db, 0))
+    for pinned in (False, True):
+        events.append(interrupted_done(fixture, progress, check, update, connect, pinned, reject))
     return events
