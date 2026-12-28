@@ -383,7 +383,10 @@ _emit_runtime(g *CGen, library bool):
  if has(g,BI_PATH_STAT): cgen_file_stat.emit_path(g)
  if has(g, BI_FILE_EXISTS): w(g, "static bool qq_file_exists(qqt_str s){char *r=qq_cstr(s);bool ok=access(r,F_OK)==0;free(r);return ok;}\n")
  if has(g, BI_REMOVE_FILE): w(g, "static int64_t qq_remove_file(qqt_str s){char *r=qq_cstr(s);int64_t rc=(int64_t)unlink(r);free(r);return rc;}\n")
- if has(g, BI_MKDIR): w(g, "static int64_t qq_mkdir(qqt_str s){char *r=qq_cstr(s);int64_t rc=0;if(*r){for(char *q=r+1;*q;q++)if(*q=='/'){*q=0;mkdir(r,0700);*q='/';}}if(mkdir(r,0700)!=0&&errno!=EEXIST)rc=-1;free(r);return rc;}\n")
+ if has(g,BI_MKDIR):
+  cgen_win_path.emit(g)
+  cgen_mkdir.emit(g)
+  w(g,"static int64_t qq_mkdir(qqt_str s){return QQ_MKDIR_PATH(s.ptr,s.len,qq_cstr(s));}\n")
  if has(g, BI_CHMOD_EXEC): cgen_proc.emit_chmod_exec(g)
  if has(g, BI_PATH_KIND): w(g, "static int64_t qq_path_kind(qqt_str s){char *r=qq_cstr(s);struct stat st;int rc=lstat(r,&st);free(r);if(rc!=0)return -1;return S_ISREG(st.st_mode)?1:S_ISDIR(st.st_mode)?2:S_ISLNK(st.st_mode)?3:0;}\n")
  if has(g, BI_READ_DIR):

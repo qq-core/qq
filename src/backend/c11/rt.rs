@@ -115,17 +115,7 @@ pub(super) const REPORT_STDIO: &str = "#ifdef _WIN32
  if (_setmode(_fileno(stdout), _O_BINARY) == -1 || _setmode(_fileno(stderr), _O_BINARY) == -1) return 2;
 #endif\n";
 
-pub(super) fn emit_entry_error(s: &mut String, prog: &MirProgram, fid: crate::types::FnId, pad: &str) {
-    use std::fmt::Write;
-    let _ = writeln!(s, "{pad}if (res.e) {{ fflush(stdout); switch (res.e) {{");
-    if prog.main_fn == Some(fid) {
-        for code in &prog.main_errors {
-            let Some(name) = prog.err_tags.get(code) else { continue };
-            let _ = writeln!(s, "{pad} case {code}u: fputs(\"qq error: {name}\\n\", stderr); break;");
-        }
-    }
-    let _ = writeln!(s, "{pad} default: fprintf(stderr, \"qq error 0x%08x\\n\", res.e);\n{pad}}} return 1; }}");
-}
+pub(super) use super::rt_proc::emit_entry_error;
 
 pub(crate) fn emit_rt_helpers(s: &mut String, u: &Used, report_mode: bool, library: bool) {
     use RuntimeFn::*;
@@ -163,7 +153,11 @@ pub(crate) fn emit_rt_helpers(s: &mut String, u: &Used, report_mode: bool, libra
         (u.has(Stat), super::file_pos::STAT),
         (u.has(FileExists), "static uint64_t qq_file_exists(uint64_t p, uint64_t n) { char *r = qq_cstr(p, n); uint64_t ok = access(r, F_OK) == 0 ? 1 : 0; free(r); return ok; }\n"),
         (u.has(RemoveFile), "static uint64_t qq_remove_file(uint64_t p, uint64_t n) { char *r = qq_cstr(p, n); uint64_t rc = (uint64_t)(int64_t)unlink(r); free(r); return rc; }\n"),
-        (u.has(Mkdir), "static uint64_t qq_mkdir(uint64_t p, uint64_t n) { char *r = qq_cstr(p, n); int64_t rc = 0; if (*r) { for (char *q = r + 1; *q; q++) if (*q == '/') { *q = 0; mkdir(r, 0700); *q = '/'; } } if (mkdir(r, 0700) != 0 && errno != EEXIST) rc = -1; free(r); return (uint64_t)rc; }\n"),
+        (u.has(Mkdir), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_win_path.qq"))),
+        (u.has(Mkdir), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_mkdir.qq"))),
+        (u.has(Mkdir), "static int64_t qq_mkdir(uint64_t p,uint64_t n){
+ return QQ_MKDIR_PATH((const uint8_t*)(uintptr_t)p,n,qq_cstr(p,n));
+}\n"),
         (u.has(ChmodExec), super::rt_proc::C11_CHMOD_EXEC),
         (u.has(PathKind), "static uint64_t qq_path_kind(uint64_t p, uint64_t n) { char *r = qq_cstr(p, n); struct stat st; int rc = lstat(r, &st); free(r); if (rc != 0) return UINT64_MAX; return S_ISREG(st.st_mode) ? 1ULL : S_ISDIR(st.st_mode) ? 2ULL : S_ISLNK(st.st_mode) ? 3ULL : 0ULL; }\n"),
         (u.has(FsAt), super::fs_at::C11_FS_AT),

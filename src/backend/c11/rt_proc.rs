@@ -168,3 +168,15 @@ static uint64_t qq_cpu_count(void){
  return n>0?(uint64_t)n:1ULL;
 }
 ";
+
+pub(super) fn emit_entry_error(s: &mut String, prog: &MirProgram, fid: crate::types::FnId, pad: &str) {
+    use std::fmt::Write;
+    let _ = writeln!(s, "{pad}if (res.e) {{ fflush(stdout); switch (res.e) {{");
+    if prog.main_fn == Some(fid) {
+        for code in &prog.main_errors {
+            let Some(name) = prog.err_tags.get(code) else { continue };
+            let _ = writeln!(s, "{pad} case {code}u: fputs(\"qq error: {name}\\n\", stderr); break;");
+        }
+    }
+    let _ = writeln!(s, "{pad} default: fprintf(stderr, \"qq error 0x%08x\\n\", res.e);\n{pad}}} return 1; }}");
+}

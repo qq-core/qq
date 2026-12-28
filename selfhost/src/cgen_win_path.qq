@@ -1,0 +1,26 @@
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#ifdef _WIN32
+#include <windows.h>
+
+static inline int qq_win_path_extended(const uint8_t *p, uint64_t n) {
+ return n >= 4 && p && p[0] == '\\' && p[1] == '\\' && p[2] == '?' && p[3] == '\\';
+}
+
+static inline wchar_t *qq_win_path_wide(const uint8_t *p, uint64_t n) {
+ if (!p || !n || n > INT32_MAX || memchr(p, 0, (size_t)n)) return NULL;
+ UINT cp = AreFileApisANSI() ? CP_ACP : CP_OEMCP;
+ int units = MultiByteToWideChar(cp, 0, (const char *)p, (int)n, NULL, 0);
+ if (units <= 0 || units > 32766) return NULL;
+ wchar_t *w = malloc(((size_t)units + 1) * sizeof *w);
+ if (!w) qq_trap(0x12);
+ if (MultiByteToWideChar(cp, 0, (const char *)p, (int)n, w, units) != units) {
+  free(w);
+  return NULL;
+ }
+ w[units] = 0;
+ return w;
+}
+#endif
+")
