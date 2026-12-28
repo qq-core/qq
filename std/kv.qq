@@ -154,8 +154,9 @@ Db._apply_put(k,v str,frame_sz uint) uses alloc:
  if si=_find_slot(k,h):
   if si < slots.len:
    p=&slots[si];old_sz=p.wal_size
-   nv=str.buf_from(v)
-   p.val.clear();p.val.push(nv.as_str());p.wal_size=frame_sz
+   p.wal_size=frame_sz
+   p.val.clear()
+   p.val.push(v)
    dead_bytes+=old_sz
   return
  if si=free_slots.pop():
@@ -442,3 +443,22 @@ test "kv wal put/get/del/batch/prefix/compact and crash recovery":
  db3=open_strict(p)?
  assert(db3.len()==8&&(db3.get("after_compact") ??"")=="ok"&&db3.stats().dead_bytes==0)
  db3.close()
+
+test "overwrites preserve batch order and WAL accounting":
+ temp=fs.temp_dir_new("qq_kv_overwrite_")?
+ defer: _=fs.remove_all(temp.as_str())
+ wal=f"{temp}/values.wal"
+ db=open(wal.as_str())?
+ db.put("key","a\x00")?
+ initial_wal_bytes=db.stats().wal_bytes
+ db.put_batch(["key","key","key"],["a value wider than the original","","\xff\x00"])?
+ live=db.stats()
+ assert(live.entries==1&&live.wal_bytes - live.dead_bytes==initial_wal_bytes)
+ assert((db.get("key") ??"missing")=="\xff\x00")
+ db.close()
+ reopened=open_strict(wal.as_str())?
+ recovered=reopened.stats()
+ assert(recovered.entries==1&&recovered.wal_bytes==live.wal_bytes)
+ assert(recovered.dead_bytes==live.dead_bytes&&recovered.recovered_frames==4)
+ assert((reopened.get("key") ??"missing")=="\xff\x00")
+ reopened.close()
