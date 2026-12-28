@@ -1,0 +1,23 @@
+import std/http_frame
+import std/net
+
+pkg is_open(stream const *net.TcpStream) bool: stream.open&&stream.fd>=0
+
+pkg wait_request(stream *net.TcpStream,idle_timeout_ms int) uint!net|timeout uses io net:
+ idle_dl=net.deadline_after(idle_timeout_ms)?
+ rm=net.deadline_remaining(idle_dl)
+ if rm==0: fail timeout
+ ready=stream.poll_events(net.POLL_IN,rm)?
+ if ready==0: fail timeout
+ ready
+
+pkg send(stream *net.TcpStream,keep_alive *bool,method,host str,port uint,path,extra_hdrs,body str,keep bool,
+ timeout_ms int) (uint,uint)!net|badhttp uses alloc io net:
+ if !*keep_alive||!is_open(stream): fail net
+ 1 <=timeout_ms <=net.MAX_IO_TIMEOUT_MS else badhttp
+ buf byte[512]
+ rb,used=http_frame.prepare_req(buf[..],method,host,port,path,extra_hdrs,body,false,keep)?
+ req=if used > 0: buf[..used] as str else: rb.as_str()
+ dl=net.deadline_after(timeout_ms)?
+ n=stream.write_str_deadline(req,dl) !net {*keep_alive=false;fail net}
+ (n,dl)
