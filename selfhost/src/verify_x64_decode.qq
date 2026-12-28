@@ -344,7 +344,7 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
   if cur+il > end: return XDec{ok=false}
   r=(op & 7)|((rx & 1) <<3)
   v=if il==2: read_u16(p,cur) as int elif il==4: read_u32(p,cur) as int else: read_u64(p,cur) as int
-  kind=if r==0&&il!=2: XK_EAX_IMM else: XK_OTHER
+  kind=if r==0&&il!=2&&(v as uint)<=0xffff_ffff: XK_EAX_IMM else: XK_OTHER
   vk=if il!=4: 0 elif r==0: 1 else: XV_CONST
   return XDec{ok=true len=cur+il - off =kind wmask=1 <<r val_kind=vk val_dst=r keep_flags=true imm=v}
  if (op & 0xc6)==0x04||op==0xa8||op==0xa9:

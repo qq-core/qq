@@ -153,9 +153,8 @@ _check_fn(
     pc=nx;continue
    if k==XK_EAX_IMM:
     eq_kill(&st,1)
-    st.eax=imm;st.eax_ok=true
     _forget(&st,1)
-    if track&&(meta.val&7)==1: range_exact(&st,0,imm)
+    record_probe_imm(&st,op_imm[ix],track&&(meta.val&7)==1)
     pc=nx;continue
    if mem_write:
     stack_mem,addr=stack_addr(&st,mb,imm)
@@ -178,7 +177,7 @@ _check_fn(
     t=((nx as int)+imm) as uint
     if direct&&_bget(is_chk,t):
      if !st.eax_ok: return (false,"chkstk call with unknown frame size",text_off+pc)
-     st.sp-=st.eax
+     st.sp-=st.eax as int
     else:
      if (((st.rem as int)+st.sp)&15)!=0: return (false,"misaligned RSP at call site",text_off+pc)
      if is_pe&&!shadow_ok(&st,saves): return (false,"missing 32-byte Win64 shadow space at call",text_off+pc)

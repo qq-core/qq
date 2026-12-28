@@ -200,3 +200,35 @@ test "x64 zero byte stores keep only the upper bound of an overlapping stack wor
   other=mem_find(&st.mem,-24)
   assert(other<XMEM_N)
   assert((st.mem.exact&(1<<other))!=0&&st.mem.hi[other]==9)
+
+test "x64 probe accumulator preserves a full unsigned immediate":
+ use a=asm_new()
+ for value in [0x1000,0x7fff_0000,0x7fff_ffff,0x8000_0000,0xffff_ffff]:
+  off=a.code.len
+  a.mov_ri64(x64_asm.RAX,value)
+  d=decode(a.code.ptr,off,a.code.len,true)
+  assert(d.ok&&d.len==5&&d.kind==verify_x64_decode.XK_EAX_IMM&&d.wmask==1&&d.imm==(value as int)&&d.val_kind==1)
+  st=XSt{}
+  range_exact(&st,0,1)
+  verify_x64_state.record_probe_imm(&st,d.imm as i32,true)
+  assert(st.eax_ok&&(st.eax as uint)==value)
+  if value<=0x7fff_ffff:
+   assert(st.range_valid==1&&st.range_floor_valid==1&&st.range_hi[0]==(value as int)&&st.range_lo[0]==(value as int))
+  else: assert(st.range_valid==0&&st.range_floor_valid==0)
+
+test "x64 probe accumulator classification uses the full register value":
+ use a=asm_new()
+ for value in [0x1_0000_1000,0x8000_0000_0000_1000]:
+  off=a.code.len
+  a.mov_ri64(x64_asm.RAX,value)
+  d=decode(a.code.ptr,off,a.code.len,true)
+  assert(d.ok&&d.len==10&&d.kind==XK_OTHER&&d.wmask==1&&(d.imm as uint)==value)
+ small="\x48\xb8\xff\xff\xff\xff\x00\x00\x00\x00"
+ d=decode(small.ptr,0,small.len,true)
+ assert(d.ok&&d.len==small.len&&d.kind==verify_x64_decode.XK_EAX_IMM&&d.wmask==1&&d.imm==0xffff_ffff)
+ st=XSt{}
+ verify_x64_state.record_probe_imm(&st,d.imm as i32,false)
+ assert(st.eax_ok&&(st.eax as uint)==0xffff_ffff&&st.range_valid==0)
+ for i,code in ["\x66\xb8\x00\x10","\x41\xb8\x00\x10\x00\x00"]:
+  p=decode(code.ptr,0,code.len,true)
+  assert(p.ok&&p.len==code.len&&p.kind==XK_OTHER&&p.wmask==(1<<(i*8)))

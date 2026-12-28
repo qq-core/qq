@@ -28,7 +28,7 @@ pkg struct XSt:
  alias_unknown uint
  alias_off int[16]
  equal uint[16]
- eax int
+ eax u32
  range_valid uint
  range_floor_valid uint
  range_lo int[16]
@@ -91,6 +91,11 @@ pkg range_exact(st *XSt,reg uint,value int):
  range_set(st,reg,value)
  if reg<16&&(st.range_valid&(1<<reg))!=0:
   st.range_floor_valid|=1<<reg;st.range_lo[reg]=value
+
+// XK_EAX_IMM guarantees the full accumulator fits the 32-bit operand table.
+pkg record_probe_imm(st *XSt,operand i32,track bool):
+ st.eax=operand as u32;st.eax_ok=true
+ if track: range_exact(st,0,st.eax as int)
 
 pkg range_floor_one(st *XSt,reg uint,lo int) bool:
  if reg>=16||lo<0||lo>0x7fff_ffff: return false
