@@ -94,6 +94,7 @@ _Plan._scan(log *fs.File,length uint,scratch bytes)!Err uses io:
   bytes.read_u32_be(scratch,16)==pages.len else corrupt
   bytes.read_u32_be(scratch,20)==sector&&bytes.read_u32_be(scratch,24)==size else corrupt
   pos+=sector
+  // The sentinel gives no trusted transaction boundary. Check the whole record extent.
   if count==0xffff_ffff:
    pos==sector&&(length-pos)%stride==0 else corrupt
    count=(length-pos)/stride

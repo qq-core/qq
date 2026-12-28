@@ -127,6 +127,12 @@ def malformed(exe, path, database, log, size, sector):
     name = b"bundle-mj ABCDEF012"
     trailer = struct.pack(">I", (1 << 30) // size + 1) + name + struct.pack(">II", len(name), sum(name)) + MAGIC
     reject(exe, path, database, log + trailer)
+    # A repeated checksum error can make two active records appear to share an old seed.
+    uncounted = replace(log, 8, 0xFFFFFFFF)
+    for offset in (last - 4, len(log) - 4):
+        checksum, = struct.unpack_from(">I", uncounted, offset)
+        uncounted = replace(uncounted, offset, (checksum + 1) & 0xFFFFFFFF)
+    reject(exe, path, database, uncounted)
 
 
 def interrupts(exe, path, original, damaged, log, bumped, fault):
@@ -373,7 +379,7 @@ def exercise(exe, folder, fault):
         if size == 4096:
             contend(exe, path, original)
     recover_initial(exe, folder / "journal-initial.db", fault)
-    print(f"PASS {exe.name} rollback, 8 SQLite spills, 27 comparisons, 42 rejected layouts, 24 updates"
+    print(f"PASS {exe.name} rollback, 8 SQLite spills, 27 comparisons, 43 rejected layouts, 24 updates"
           + (", 26 injected faults" if fault else ""))
 
 
