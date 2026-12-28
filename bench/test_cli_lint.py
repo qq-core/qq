@@ -24,9 +24,43 @@ touch():
 """
 
 
+def check_option_delimiter(qq, cwd, settings):
+    cwd.mkdir(exist_ok=True)
+
+    def call(*args):
+        return subprocess.run([qq, "lint", *args], cwd=cwd, env=settings,
+                              capture_output=True, timeout=20)
+
+    def output(result):
+        return result.returncode, result.stdout, result.stderr
+
+    literal = cwd / "-draft.qq"
+    clean = b"main() uint: 7\n"
+    literal.write_bytes(clean)
+    plain = call("--json", "./" + literal.name)
+    delimited = call("--json", "--", literal.name)
+    if output(plain) != output(delimited) or output(delimited) != (0, b'{"ok":true}\n', b""):
+        raise AssertionError((plain, delimited))
+
+    literal.write_bytes(b"main() uint: 7  ")
+    repaired = call("--fix", "--json", "--", literal.name)
+    if (repaired.returncode or repaired.stderr or literal.read_bytes() != clean
+            or json.loads(repaired.stdout) != {"ok": True, "fixed": 2}):
+        raise AssertionError(repaired)
+
+    (cwd / "--json").write_bytes(b"main(): missing()\n")
+    reported = call("--", "--json")
+    if reported.returncode != 1 or reported.stderr or not reported.stdout.startswith(b"--json:1:9 E108 "):
+        raise AssertionError(reported)
+    invalid = call("--unknown", "--", "--json")
+    if output(invalid) != (2, b"", b"qq lint: unknown flag --unknown\n"):
+        raise AssertionError(invalid)
+
+
 def check(qq, cwd):
     std = Path(os.environ.get("QQ_STD") or ROOT / "std").resolve()
     settings = dict(os.environ, QQ_NO_CACHE="1", QQ_STD=str(std))
+    check_option_delimiter(qq, cwd / "option-delimiter", settings)
 
     def run(*args, code=0, umask=-1):
         result = subprocess.run([qq, "lint", *args], cwd=cwd, env=settings,
@@ -344,6 +378,7 @@ def check_stage0_forwarding(qq, qqc, cwd):
     assert repaired == {"ok": True, "fixed": 2}, repaired
 
     for cli, jsonl in ((pure, False), (seed, True)):
+        check_option_delimiter(cli, cwd / (cli.stem + "-delimiter"), settings)
         check_export_roots(cli, cwd / (cli.stem + "-exports"), settings, jsonl=jsonl)
 
     help_text = compare(0, "--help")

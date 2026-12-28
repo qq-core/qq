@@ -162,8 +162,10 @@ check_failed(ctx *ast.Ctx,status int=1,literal ?const *map.StrMap=none) int uses
 // Look for --json even after the first invalid flag.
 pkg check_usage(st,n uint,msg str) int uses io alloc mem:
  for i in st..n:
-  if os.argv(i)=="--json":
-   ctx=ast.ctx_new(); defer close_ctx_srcs(&ctx)
+  a=os.argv(i)
+  if a=="--": break
+  if a=="--json":
+   ctx=ast.ctx_new();defer close_ctx_srcs(&ctx)
    ctx.quiet=true
    _=load.load_error(&ctx,msg)
    return check_failed(&ctx,2)

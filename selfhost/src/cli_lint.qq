@@ -85,18 +85,19 @@ _check(ctx *Ctx,files const *Vec<str>,edits const []load.Edit,pending *Vec<load.
 run(st,n uint) int uses alloc mem io:
  use files=vec.new<str>(); use given=vec.new<str>(); use sp=pool_new()
  use exports=vec.new<str>()
- fix=false; as_json=false
+ fix=false;as_json=false;positional=false
  i=st
  while i<n:
   a=os.argv(i)
-  if a=="--json": as_json=true
+  if positional||!str.starts_with(a,"-") {files.push(a);given.push(a)}
+  elif a=="--": positional=true
+  elif a=="--json": as_json=true
   elif a=="--fix": fix=true
   elif a=="--export":
    name=export_arg(i,n) else return check_usage(st,n,"qq lint: missing value for --export")
    exports.push(name)
    i++
-  elif str.starts_with(a,"-"): return check_usage(st,n,join2(&sp,"qq lint: unknown flag ",a))
-  else { files.push(a); given.push(a) }
+  else: return check_usage(st,n,join2(&sp,"qq lint: unknown flag ",a))
   i++
  // A write must target a literal path. Shorthand SDK lookup is read-only.
  if files.len==0 || !fix:
