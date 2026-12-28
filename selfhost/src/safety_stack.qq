@@ -375,6 +375,8 @@ _check_roots(d *SlDfs,sm *Sema,rows *Vec<Cost>):
 
 check_stack_limit(sm *Sema,has_lim bool,limit uint) uses alloc mem io:
  if !has_lim: return
+ // Cutover registers structural cleanup before lowering its calls and stack slots.
+ if sm.drops.cutover: drop_emit.materialize_bodies(sm)
  nf=sm.fns.len
  rows=vec.new<Cost>()
  d=SlDfs{diagnose=true =limit next=vec.zeros<uint>(nf)}

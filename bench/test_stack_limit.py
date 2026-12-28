@@ -37,6 +37,53 @@ main() uses mem sync: launch(work)
 """
 
 
+WRAP = """struct Item: n uint
+struct Wrap: item ?Item
+"""
+
+STRUCTURAL = WRAP + """leaf(n uint) uint:
+ buf byte[128]
+ buf[0]=n as byte
+ buf[127]=(n+1) as byte
+ (buf[0] as uint)+(buf[127] as uint)
+Item.close(): n=leaf(n)
+main():
+ w=Wrap{item=Item{n=7}}
+ _=w.item!=none
+"""
+
+RECURSIVE_CLOSE = WRAP + """Item.close(): bounce(n)
+bounce(n uint):
+ w=Wrap{item=Item{=n}}
+ _=w.item!=none
+"""
+
+PACKED_CLOSE = """struct Item: n uint, buf byte[128]
+Item.close(): buf[0]=n as byte
+packed struct Wrap: prefix byte, item Item
+main():
+ w=Wrap{prefix=1 item=Item{n=7}}
+ _=w.prefix
+"""
+
+
+def structural_cleanup_cases(selfhost):
+    yield "structural_exact", STRUCTURAL, 288, None
+    yield "structural_short", STRUCTURAL, 287, (
+        9, "'main' is 288 bytes, exceeding --stack-limit 287", " -> Item.close -> leaf)",
+    )
+    yield "recursive_close", RECURSIVE_CLOSE + "main(): bounce(7)\n", 4096, (
+        4, "recursion cycle 'bounce -> __drop$", " -> Item.close -> bounce'",
+    )
+    yield "unreachable_close", RECURSIVE_CLOSE + "main(): _=0\n", 16, None
+    # Selfhost counts both the packed field load and the aligned copy for its close.
+    bound = 736 if selfhost else 464
+    yield "packed_exact", PACKED_CLOSE, bound, None
+    yield "packed_short", PACKED_CLOSE, bound - 1, (
+        4, f"'main' is {bound} bytes, exceeding --stack-limit {bound - 1}", " -> Item.close)",
+    )
+
+
 def check(compiler, case, limit, expected, *flags):
     result = subprocess.run(
         [compiler, "check", "--json", "--no-cache", *flags, "--stack-limit", str(limit), case],
@@ -53,13 +100,13 @@ def check(compiler, case, limit, expected, *flags):
         if errors != []:
             raise RuntimeError(f"Unexpected stack check diagnostics from {result.args!r} with {errors!r}")
         return
-    line, message = expected
+    line, *messages = expected
     if isinstance(errors, list) and len(errors) == 1 and isinstance(errors[0], dict):
         error = errors[0]
         detail = error.get("msg")
         if (error.get("level") == "error" and error.get("code") == "E136"
                 and type(error.get("line")) is int and error["line"] == line
-                and isinstance(detail, str) and message in detail):
+                and isinstance(detail, str) and all(message in detail for message in messages)):
             return
     raise RuntimeError(f"Expected one matching E136 from {result.args!r} with {errors!r}")
 
@@ -75,13 +122,14 @@ def run(stage0, selfhost):
         ("indirect", DYNAMIC, 4096, (2, "indirect call in 'launch'")),
     ]
     with tempfile.TemporaryDirectory(prefix="qq-worker-stack-") as root:
-        for name, source, limit, expected in cases:
-            case = Path(root, name + ".qq")
-            case.write_text(source)
-            for compiler in (stage0, selfhost):
+        for compiler, is_selfhost in ((stage0, False), (selfhost, True)):
+            all_cases = [*cases, *structural_cleanup_cases(is_selfhost)]
+            for name, source, limit, expected in all_cases:
+                case = Path(root, name + ".qq")
+                case.write_text(source, encoding="utf-8")
                 check(compiler, case, limit, expected)
                 check(compiler, case, limit, expected, "--safety-cfg-cutover")
-    print(f"worker stack roots passed {len(cases)} cases in both checker modes and both compilers")
+    print(f"stack roots and cleanup passed {len(all_cases)} cases in both checker modes and both compilers")
 
 
 if __name__ == "__main__":
