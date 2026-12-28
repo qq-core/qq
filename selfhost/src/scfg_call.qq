@@ -5,6 +5,7 @@ import scfg_alias.*;import scfg_ops.*;import scfg_call_util.*
 import scfg_drop_mut;import scfg_reserved;import scfg_captured_close;import scfg_assign.*;import safety_flags
 import safety_util;import std/vec;import scfg_capture;import scfg_slot_load
 import scfg_store_order;import scfg_sum_match;import scfg_call_effect
+import scfg_call_store: content_propagate,store_install,store_sibling,store_source
 
 _is_view_ty(sm *Sema,ty uint) bool: ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.ESCAPE)!=0
 _is_owning_expr(sm *Sema,eid uint) bool: eid!=NO&&eid<sm.einfo.len&&scfg_call_effect.owns_type(sm,sm.einfo[eid].ty)

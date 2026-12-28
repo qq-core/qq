@@ -1,6 +1,6 @@
 /// Effects of a closure's hidden arguments at invocation.
 import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_sum_util.*; import scfg_ops.*; import scfg_alias.*
-import scfg_call_loans;import scfg_call_util
+import scfg_call_loans;import scfg_call_store
 import safety_util; import std/vec; import scfg_slots.*; import scfg_reach; import owned
 
 // This identity follows the closure through rebindings and joins. It has no storage lifetime.
@@ -337,7 +337,7 @@ pkg hidden_store(sm *Sema,cfg const *Scfg,st const *ScfgState,edge ScfgStoreEdge
  ty=sm.einfo[ex.a].ty
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_CLOSURE: return
  if _local_bindings(sm,cfg,st,ex.a,place_key(cfg,op.src)): return
- use content=scfg_call_util.store_source(sm,cfg,&st.deps,src,expr,edge.src_path,op.span)
+ use content=scfg_call_store.store_source(sm,cfg,&st.deps,src,expr,edge.src_path,op.span)
  for d in content.deps:
   if dep_lifetime(d)&&key_is_local_or_temp(d.target):
    if content.selected&&!edge.arena_src&&!edge.borrow_src:

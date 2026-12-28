@@ -1,0 +1,132 @@
+/// How a call's store summary selects source loans and updates destination places.
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
+import scfg_call_loans;import safety_util;import std/vec
+
+_pointees(old const *Vec<ScfgDep>,key uint,projected bool,out *Vec<uint>,out_def *bool) bool uses alloc:
+ out.clear();root=key_root_only(key);exact=false
+ if key!=root:
+  for i..old.len {if old[i].place==key&&dep_physical(old[i]) {exact=true;break}}
+ cnt=0;def0=true
+ for i..old.len:
+  d=old[i]
+  if !dep_physical(d)||(d.place!=key&&(exact||d.place!=root)): continue
+  cnt++
+  if !(d.place==key&&(d.flags & 1)!=0&&d.gen==0&&(d.flags & 2)==0&&(d.kind==1||d.kind==2)&&d.target!=key&&(d.target & (1<<52))==0):
+   def0=false
+  if projected&&((d.flags & 1)==0||(d.kind!=1&&d.kind!=2)): return false
+  if d.kind!=1&&d.kind!=2: continue
+  tgt=if d.place==key: d.target else: copy_dep_place(key,d.target,root)
+  if tgt==NO: tgt=d.target|(1<<52)
+  if projected&&(tgt & (1<<52))!=0: return false
+  if tgt!=key&&!safety_util.has_u(out,tgt): out.push(tgt)
+ if out.len==0:
+  if projected&&key_is_local_or_temp(key): return false
+  out.push(key)
+ *out_def=cnt==1&&def0;true
+
+_store_targets(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,dst_pid,expr,path uint,out_keys *Vec<uint>,out_ty *uint,out_def *bool) bool uses alloc:
+ out_keys.clear()
+ pb=decode_path(path)
+ if !pb.ok: return false
+ ty=NO
+ if expr!=NO&&expr<sm.einfo.len: ty=sm.einfo[expr].ty
+ elif cfg.fn_id<sm.fns.len&&sm.fns[cfg.fn_id].recv!=NO:
+  sid=sm.fns[cfg.fn_id].recv
+  for ti..sm.tys.len {if sm.tys[ti].kind==K_STRUCT&&sm.tys[ti].a==sid {ty=ti;break}}
+ if ty==NO||ty>=sm.tys.len: return false
+ key=place_key(cfg,dst_pid)
+ if key==NO||(pb.len!=0&&(key & (1<<52))!=0): return false
+ out_keys.push(key)
+ def0=true;derefed=false
+ steps=if pb.len>1: pb.len else: 1
+ for i..steps:
+  if ty<sm.tys.len&&sm.tys[ty].kind==K_PTR:
+   use res=vec.new<uint>();use pts=vec.new<uint>()
+   derefed=true
+   for ki..out_keys.len:
+    ex0=false
+    if !_pointees(old,out_keys[ki],i<pb.len,&pts,&ex0): return false
+    if !ex0: def0=false
+    for pi..pts.len {if !safety_util.has_u(&res,pts[pi]): res.push(pts[pi])}
+   out_keys.clear()
+   for ri..res.len: out_keys.push(res[ri])
+   ty=sm.tys[ty].a
+  if i>=pb.len: break
+  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+  si=sm.structs[sm.tys[ty].a];fi=pb.fields[i]
+  if fi>=si.f_n: return false
+  ty=sm.sfields[si.f_s+fi].ty
+  for ki..out_keys.len: out_keys[ki]=compose_field_key(out_keys[ki],fi)
+ *out_ty=ty
+ *out_def=def0&&derefed&&out_keys.len==1&&(out_keys[0] & (1<<52))==0
+ true
+
+pkg struct StoreContent:
+ key uint
+ deps Vec<ScfgDep>
+ selected bool
+
+pkg StoreContent.close() uses alloc {deps.close()}
+
+pkg content_propagate(c const *StoreContent,st *ScfgState,dst uint,sp ScfgSpan) uses alloc:
+ if c.deps.len==0&&!c.selected&&key_root_kind(c.key)!=SC_ROOT_TEMP:
+  _=st.add_dep(dst,c.key,0,sp,0)
+ else:
+  for i..c.deps.len:
+   d=c.deps[i]
+   _=st.add_dep(dst,d.target,d.gen,d.origin,d.kind,d.flags & (~1),d.storage_place,d.storage_tail)
+
+pkg store_source(sm *Sema,cfg const *Scfg,old const *Vec<ScfgDep>,src_pid,expr,path uint,sp ScfgSpan) StoreContent uses alloc:
+ key=place_key(cfg,src_pid)
+ out=StoreContent{=key deps=vec.new<ScfgDep>() selected=false}
+ collect_source_deps(old,key,&out.deps)
+ if path==0||path==NO: return out
+ use keys=vec.new<uint>();ty=NO;def0=false
+ if !_store_targets(sm,cfg,old,src_pid,expr,path,&keys,&ty,&def0): return out
+ if ty>=sm.tys.len||!(sm.tys[ty].kind in K_PTR,K_STR,K_BYTES,K_SLICE): return out
+ use nd=vec.new<ScfgDep>();use sdeps=vec.new<ScfgDep>()
+ for ki..keys.len:
+  tgt=keys[ki];start=nd.len
+  collect_source_deps(old,tgt,&sdeps)
+  for di..sdeps.len:
+   d=sdeps[di];pl=copy_dep_place(d.place,key,tgt)
+   if pl==NO: pl=key
+   nd.push(ScfgDep{place=pl target=d.target gen=d.gen origin=d.origin kind=d.kind flags=d.flags storage_place=d.storage_place storage_tail=d.storage_tail})
+  if nd.len==start&&!key_is_local_or_temp(tgt):
+   nd.push(ScfgDep{place=key target=tgt gen=0 origin=sp kind=0 flags=0})
+ out.deps.clear()
+ for i..nd.len: out.deps.push(nd[i])
+ out.selected=true;out
+
+pkg store_sibling(sm *Sema,cfg const *Scfg,st *ScfgState,edge ScfgStoreEdge,op ScfgOp,slot_pid,expr uint) uses alloc:
+ use dests=vec.new<uint>();dty=NO;ddef=false
+ if !_store_targets(sm,cfg,&st.deps,slot_pid,expr,edge.dst_path,&dests,&dty,&ddef): return
+ if edge.borrow_src:
+  use srcs=vec.new<uint>();sty=NO;sdef=false
+  if !_store_targets(sm,cfg,&st.deps,slot_pid,expr,edge.src_path,&srcs,&sty,&sdef): return
+  key=place_key(cfg,slot_pid)
+  use cont=StoreContent{=key deps=vec.new<ScfgDep>() selected=true}
+  for i..srcs.len: cont.deps.push(ScfgDep{place=key target=srcs[i] gen=0 origin=op.span kind=0 flags=0})
+  for di..dests.len: content_propagate(&cont,st,dests[di],op.span)
+ else:
+  use cont=store_source(sm,cfg,&st.deps,slot_pid,expr,edge.src_path,op.span)
+  if !cont.selected: return
+  for di..dests.len: content_propagate(&cont,st,dests[di],op.span)
+
+pkg store_install(sm *Sema,cfg const *Scfg,st *ScfgState,old const *Vec<ScfgDep>,edge ScfgStoreEdge,op ScfgOp,dst_pid,expr uint,src const *StoreContent) bool uses alloc:
+ use tgts=vec.new<uint>();ty=NO;def0=false
+ if !_store_targets(sm,cfg,old,dst_pid,expr,edge.dst_path,&tgts,&ty,&def0): return false
+ repl=def0&&scfg_call_loans.unconditional_setter(sm,edge,op)
+ elements=scfg_call_loans.stored_vector(sm,edge,op,ty)
+ for ti..tgts.len:
+  tgt=tgts[ti]
+  if repl: st.clear_deps_of(tgt)
+  if elements: scfg_call_loans.addressed_tables(st,src.key,tgt,op.span)
+  if src.deps.len==0&&!src.selected&&key_root_kind(src.key)!=SC_ROOT_TEMP:
+   _=st.add_dep(tgt,src.key,0,op.span,0)
+  else:
+   for di..src.deps.len:
+    d=src.deps[di];pl=copy_dep_place(d.place,tgt,src.key)
+    if pl==NO: pl=tgt
+    _=st.add_dep(pl,d.target,d.gen,d.origin,d.kind,d.flags & (~1),d.storage_place,d.storage_tail)
+ true
