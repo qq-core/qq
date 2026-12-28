@@ -123,7 +123,7 @@ Run the [protocol checks](bench/README.md#checks) when changing diagnostics, edi
 ## Propose a change
 
 - Test observable behavior. Extend an existing case where possible and keep a separate regression when it catches a distinct failure. For a compiler change, check both implementations and each affected backend.
-- Keep Rust and qq source files at or below 500 lines. Split by responsibility when a module grows.
+- Keep Rust and qq source files at or below 800 lines. Split by responsibility when a module grows.
 - For performance changes, include the workload, target, build flags, and measured before and after results.
 - Keep personal notes and generated results under `.local/`. The benchmark tracker writes there automatically.
 

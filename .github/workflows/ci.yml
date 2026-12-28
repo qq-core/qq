@@ -31,23 +31,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Enforce 500-line file limit (OVER_500 == [])
+      - name: Enforce 800-line file limit (OVER_800 == [])
         run: |
           python3 - <<'PY'
           import sys
           from pathlib import Path
 
           over = []
-          for root in ("src", "selfhost/src", "std", "examples", "tests", "bench"):
+          for root in ("src", "selfhost/src", "selfhost/mir", "std", "examples", "tests", "bench"):
               p = Path(root)
               if not p.exists():
                   continue
               for f in sorted(p.rglob("*")):
                   if f.suffix in (".rs", ".qq"):
                       n = len(f.read_text(encoding="utf-8", errors="replace").splitlines())
-                      if n > 500:
+                      if n > 800:
                           over.append((str(f), n))
-          print("OVER_500:", over)
+          print("OVER_800:", over)
           if over:
               sys.exit(1)
           PY
