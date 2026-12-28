@@ -57,6 +57,57 @@ def verify(compiler, root):
     print(f"{compiler.name}: {len(CASES)} callable types in both signature modes")
 
 
+def check_syntax_type_json(qq, qqc, root):
+    sdk = root / "type_sources"
+    sdk.mkdir()
+    length = 'uint[1 + ((T.kind == "closure") as uint)]'
+    reflection = sdk / "reflection.qq"
+    reflection.write_text(f"""/// A record with a reflected array length.
+struct Reflected<T>:
+ data {length}
+
+enum Payload<T>:
+ empty
+ array(data {length})
+
+measure<T>(data {length}) {length}: data
+""", encoding="utf-8")
+    escaped = r'byte["a\\b\"c".len]'
+    text_lengths = sdk / "text_lengths.qq"
+    text_lengths.write_text(f"const DATA {escaped} = [1,2,3,4,5]\nmut cell {escaped}\n",
+                            encoding="utf-8")
+
+    def check_reflection(mod, include_enum):
+        [row] = mod["fns"]
+        fields = [mod["structs"][0]["fields"][0]["ty"], row["params"][0]["ty"], row["ret"]]
+        if include_enum:
+            fields.append(mod["enums"][0]["payloads"][0]["fields"][0]["ty"])
+        if any(v != length for v in fields):
+            raise AssertionError((mod, length))
+
+    def check_lengths(mod, expected):
+        actual = (mod["consts"][0]["ty"], mod["globals"][0]["ty"])
+        if actual != (expected, expected):
+            raise AssertionError((mod, expected))
+
+    for compiler in (qqc, qq):
+        [mod] = json.loads(run(compiler, root, reflection, "--no-deps", "--json"))["modules"]
+        check_reflection(mod, include_enum=True)
+        [mod] = json.loads(run(compiler, root, text_lengths, "--no-deps", "--json"))["modules"]
+        check_lengths(mod, "byte[5]" if compiler == qqc else escaped)
+
+    for flags in ((), ("--all",)):
+        proc = subprocess.run([qq, "std", "--json", *flags, "reflection", "text_lengths"],
+                              env=dict(os.environ, QQ_STD=str(sdk)), cwd=root,
+                              capture_output=True, text=True, timeout=20)
+        if proc.returncode != 0 or proc.stderr:
+            raise AssertionError((flags, proc))
+        reflected, strings = json.loads(proc.stdout)["modules"]
+        check_reflection(reflected, include_enum=bool(flags))
+        check_lengths(strings, escaped)
+    print("PASS quoted and escaped type expressions in signature JSON and SDK summaries")
+
+
 def check_extern_json(qq, qqc, root):
     (root / "abi.qq").write_text("struct FfiCell: value u32\n", encoding="utf-8")
     source = root / "externs.qq"
@@ -180,6 +231,7 @@ def main():
         root = Path(tmp)
         for compiler in (args.qqc.resolve(), args.qq.resolve()):
             verify(compiler, root)
+        check_syntax_type_json(args.qq.resolve(), args.qqc.resolve(), root)
         check_extern_json(args.qq.resolve(), args.qqc.resolve(), root)
         check_serve_aliases(args.qq.resolve(), root, args.std.resolve())
 

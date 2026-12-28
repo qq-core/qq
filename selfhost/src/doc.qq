@@ -198,9 +198,10 @@ pub_fn(ctx const *Ctx, m Mod, fd FnDecl, public_recv bool=true) bool:
  if fd.recv.len == 0: return true
  (!public_recv || !is_priv(fd.recv)) && !m.pkg_item(ctx,fd.recv)
 
-_j_te(ctx *Ctx, tid uint, sb *Buf,al ?const *find.ErrAliases=none):
- // The type grammar emits only identifiers, numbers and fixed punctuation.
- sb.push_byte('"'); fmt_te_to(ctx,tid,sb,al); sb.push_byte('"')
+pkg j_type(ctx *Ctx,tid uint,sb,tmp *Buf,al ?const *find.ErrAliases=none):
+ tmp.clear()
+ fmt_te_to(ctx,tid,tmp,al)
+ push_jstr(sb,tmp.as_str())
 
 _j_expr(ctx *Ctx,id uint,sb,tmp *Buf):
  tmp.clear()
@@ -236,12 +237,13 @@ pkg j_field_header(f Field,index ?uint,sb *Buf):
  if i=index {sb.push(",\"index\":");sb.push_u64(i)}
 
 _j_fields(ctx *Ctx, start, n uint, only_pub bool, sb *Buf,al ?const *find.ErrAliases=none):
+ use tmp=str.buf_new()
  ff=false;omitted=false
  for i..n:
   fl = ctx.fields[start + i]
   if only_pub&&!fl.is_public() {omitted=true;continue}
   j_open(sb,&ff,"fields");j_field_header(fl,if omitted: i else: none,sb)
-  sb.push(",\"ty\":"); _j_te(ctx, fl.ty, sb,al); sb.push_byte('}')
+  sb.push(",\"ty\":");j_type(ctx,fl.ty,sb,&tmp,al);sb.push_byte('}')
  if ff: sb.push_byte(']')
 
 j_payloads(ctx *Ctx, dl Decl, sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
@@ -316,10 +318,10 @@ _j_ast_params(ctx *Ctx,par_s,par_n,ret uint,sb,tmp *Buf,al ?const *find.ErrAlias
   for i..par_n:
    if i > 0: sb.push_byte(',')
    p=ctx.params[par_s+i]
-   _j_param_name(sb,p.name);_j_te(ctx,p.ty,sb,al)
+   _j_param_name(sb,p.name);j_type(ctx,p.ty,sb,tmp,al)
    j_param_end(ctx,sb,tmp,p.use_fields,p.def_e)
   sb.push_byte(']')
- if !is_void_te(ctx,ret) {sb.push(",\"ret\":");_j_te(ctx,ret,sb,al)}
+ if !is_void_te(ctx,ret) {sb.push(",\"ret\":");j_type(ctx,ret,sb,tmp,al)}
 
 _j_ast_uses(ctx const *Ctx,s,n uint,sb *Buf):
  if n > 0 {sb.push(",\"uses\":[");for i..n {if i > 0: sb.push_byte(',');push_jstr(sb,ctx.strs[s+i])};sb.push_byte(']')}
@@ -382,7 +384,7 @@ _fmt_ast_json(ctx *Ctx, opts SigsOpts, sb *Buf, linked ?const *find.ErrAliases):
    dl = ctx.decls[m.decl_s + di]
    if dl.kind != DK_CONST || (opts.only_pub && !pub_decl(dl)): continue
    j_open(sb, &sc, "consts"); sb.push("{\"name\":"); push_jstr(sb, dl.name)
-   if dl.ty != NO { sb.push(",\"ty\":"); _j_te(ctx, dl.ty, sb,aliases) }
+   if dl.ty!=NO {sb.push(",\"ty\":");j_type(ctx,dl.ty,sb,&tmp,aliases)}
    if _is_simple_val(ctx, dl.val) { sb.push(",\"val\":"); _j_expr(ctx,dl.val,sb,&tmp) }
    jline(sb, dl.line, opts.lines); sb.push_byte('}')
   if sc: sb.push_byte(']')
@@ -390,7 +392,7 @@ _fmt_ast_json(ctx *Ctx, opts SigsOpts, sb *Buf, linked ?const *find.ErrAliases):
    dl = ctx.decls[m.decl_s + di]
    if dl.kind != DK_GLOBAL || (opts.only_pub && !pub_decl(dl)): continue
    j_open(sb, &sg, "globals"); sb.push("{\"name\":"); push_jstr(sb, dl.name); sb.push(",\"ty\":")
-   if dl.ty != NO: _j_te(ctx, dl.ty, sb,aliases) else: sb.push("\"uint\"")
+   if dl.ty!=NO: j_type(ctx,dl.ty,sb,&tmp,aliases) else: sb.push("\"uint\"")
    jline(sb, dl.line, opts.lines); sb.push_byte('}')
   if sg: sb.push_byte(']')
   find.push_aliases_json(ctx,aliases,mi,opts,sb)

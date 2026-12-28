@@ -281,7 +281,7 @@ _fmt_std_json(ctx *Ctx, show_all bool, sb *Buf) uses alloc mem io:
    dl = ctx.decls[m.decl_s + di]
    if dl.kind != DK_CONST || (!show_all && !pub_decl(dl)): continue
    j_open(sb, &sc, "consts"); sb.push("{\"name\":"); push_jstr(sb, dl.name)
-   if dl.ty != NO { sb.push(",\"ty\":"); sb.push_byte('"'); fmt_te_to(ctx, dl.ty, sb); sb.push_byte('"') }
+   if dl.ty!=NO {sb.push(",\"ty\":");j_type(ctx,dl.ty,sb,&tmp)}
    if dl.val != NO && dl.val < ctx.exprs.len && (ctx.exprs[dl.val].kind in EK_INT, EK_FLOAT, EK_BOOL, EK_CHAR, EK_STR, EK_UNARY, EK_IDENT, EK_BINARY, EK_CAST):
     tmp.clear(); doc_expr.write(ctx, dl.val, 0, &tmp)
     sb.push(",\"val\":"); push_jstr(sb, tmp.as_str())
@@ -292,7 +292,7 @@ _fmt_std_json(ctx *Ctx, show_all bool, sb *Buf) uses alloc mem io:
    dl = ctx.decls[m.decl_s + di]
    if dl.kind != DK_GLOBAL || (!show_all && !pub_decl(dl)): continue
    j_open(sb, &sg, "globals"); sb.push("{\"name\":"); push_jstr(sb, dl.name); sb.push(",\"ty\":")
-   if dl.ty != NO { sb.push_byte('"'); fmt_te_to(ctx, dl.ty, sb); sb.push_byte('"') } else: sb.push("\"uint\"")
+   if dl.ty!=NO {j_type(ctx,dl.ty,sb,&tmp)} else: sb.push("\"uint\"")
    _push_jdoc(src, &li, &comments, dl.line, dl.col, &dtmp, sb)
    jline(sb, dl.line, true); sb.push_byte('}')
   if sg: sb.push_byte(']')
@@ -323,7 +323,7 @@ _fmt_std_json(ctx *Ctx, show_all bool, sb *Buf) uses alloc mem io:
       if _is_hidden_field(ctx, fl): continue
       j_open(sb, &ff, "fields"); sb.push("{\"name\":"); push_jstr(sb, fl.name)
       if fl.readonly: sb.push(",\"readonly\":true")
-      sb.push(",\"ty\":\""); fmt_te_to(ctx, fl.ty, sb); sb.push("\"}")
+      sb.push(",\"ty\":");j_type(ctx,fl.ty,sb,&tmp);sb.push_byte('}')
     if ff: sb.push_byte(']')
     elif dl.d > 0: sb.push(",\"opaque\":true")
     _push_jdoc(src, &li, &comments, dl.line, dl.col, &dtmp, sb)
