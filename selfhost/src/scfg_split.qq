@@ -240,11 +240,11 @@ _region(sm *Sema,fid,id uint) ?scfg_rel.Region:
 
 // Only an isolated pair of non-escaping scalar borrows can retry a conflict.
 // Both arguments read the current descriptor and have no effects of their own.
-pkg guarded_pair(sm *Sema,cfg const *Scfg,st const *ScfgState,ce ExprInfo,call Expr) uint uses alloc:
- if call.ival!=2||ce.rk!=RK_FN||ce.r1>=sm.fns.len: return NO
+pkg guarded_pair(sm *Sema,cfg const *Scfg,st const *ScfgState,ce ExprInfo,arg_start,arg_count uint) uint uses alloc:
+ if arg_count!=2||ce.rk!=RK_FN||ce.r1>=sm.fns.len: return NO
  sig=sm.fns[ce.r1]
  if sig.par_n!=2||sig.has_trust||sig.has_arena_trust||(safety_util.fn_eff(sig)&EFF_MEM)!=0: return NO
- a=sm.ctx.cargs[call.d].val;b=sm.ctx.cargs[call.d+1].val
+ a=sm.ctx.cargs[arg_start].val;b=sm.ctx.cargs[arg_start+1].val
  x=_region(sm,cfg.fn_id,a) else return NO
  y=_region(sm,cfg.fn_id,b) else return NO
  if x.root!=y.root: return NO

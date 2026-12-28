@@ -388,7 +388,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
  if has_glob_mut: for gi..63:
   if (cs.glob_mut & (1<<gi))!=0: vals.push(_Place{((SC_ROOT_GLOBAL as uint)<<56)|gi,g,NO,true,false,false})
  can_guard=vals.len>1&&contract&&!has_glob_mut&&op.place==NO&&!impl_self
- guarded=if can_guard: guarded_pair(sm,cfg,st,cei,ex) else: NO
+ guarded=if can_guard: guarded_pair(sm,cfg,st,cei,ex.d,ex.ival) else: NO
  overlap_copy=cei.rk==RK_BUILTIN&&cei.r1==BI_MEMCPY&&ex.ival==3
  returns=(cs.ret_a|cs.ret_b)!=0||cs.ret_all
  writes=0;read=NO
