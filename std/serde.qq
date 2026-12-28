@@ -1,12 +1,14 @@
 /// Reflected JSON (RFC 8259), compact little-endian binary and structural equality.
 /// Both formats support nested structs, tuples, fixed arrays, optionals, booleans, all integer widths and `f32`/`f64`.
 /// JSON encodes `vec.Vec<T>` as arrays. Binary encoding and equality do not support vectors.
-/// `str` borrows the input and requires unescaped JSON. `str.Buf` owns decoded UTF-8, including escaped surrogate pairs.
+/// `str` borrows input and requires unescaped JSON. `str.Buf` owns decoded UTF-8, including escaped surrogate pairs.
 /// JSON uses case-sensitive variant names for plain enums without a destructor. Unknown names fail `badtype`.
 /// Enums with payloads or destructors and all binary enums are unsupported.
 /// Encoding and equality borrow optional payloads. A decoded payload replaces the old one only after it parses.
 /// Zero `trust`, zero `uses mem`.
 
+import std/bytes
+import std/_bit_repr: bitcast
 import std/str
 import std/json
 import std/math
@@ -82,59 +84,6 @@ _check_number(src str,pos *uint,signed,integer bool) !SerdeErr:
  end=json.skip_at(src,*pos,0) !_: fail badnum
  if integer:
   for c in src[*pos..end] {if c in '.','e','E': fail badnum}
-
-_f32_to_bits(v f32) uint:
- b=math.f64_bits(v as f64)
- sign=(b>>32) & 0x8000_0000;exp64=(b>>52) & 0x7ff;mant64=b & 0x000f_ffff_ffff_ffff
- if exp64==0: return sign
- if exp64==0x7ff:
-  return if mant64==0: sign|0x7f80_0000 else: sign|0x7fc0_0000|((mant64>>29) & 0x007f_ffff)
- if exp64>=897:
-  return if exp64 > 1150: sign|0x7f80_0000 else: sign|((exp64 - 896) <<23)|(mant64>>29)
- if exp64 < 874: return sign
- sign|(((1 <<52)|mant64)>>(926 - exp64))
-
-_f32_from_bits(u uint) f32:
- u32=u & 0xffff_ffff;sign=(u32 & 0x8000_0000) <<32;exp32=(u32>>23) & 0xff;mant32=u32 & 0x007f_ffff
- if exp32==0:
-  if mant32==0: return math.f64_from_bits(sign) as f32
-  v=(mant32 as f64) * math.f64_from_bits(874 <<52)
-  return (if sign!=0: -v else: v) as f32
- if exp32==0xff: return math.f64_from_bits(sign|0x7ff0_0000_0000_0000|(mant32 <<29)) as f32
- math.f64_from_bits(sign|((exp32+896) <<52)|(mant32 <<29)) as f32
-
-_bin_put_u16(out *str.Buf,v uint) uses alloc {b byte[2]=[v as byte,(v>>8) as byte];out.push(b)}
-_bin_put_u32(out *str.Buf,v uint) uses alloc {b byte[4]=[v as byte,(v>>8) as byte,(v>>16) as byte,(v>>24) as byte];out.push(b)}
-_bin_put_u64(out *str.Buf,v uint) uses alloc:
- b byte[8]=[v as byte,(v>>8) as byte,(v>>16) as byte,(v>>24) as byte,(v>>32) as byte,(v>>40) as byte,(v>>48) as byte,(v>>56) as byte]
- out.push(b)
-_bin_put_str(out *str.Buf,s str) uses alloc {assert(s.len <=0xffff_ffff);_bin_put_u32(out,s.len);out.push(s)}
-
-_bin_get_u8(data const []byte,pos *uint) uint!SerdeErr:
- p=*pos;if p>=data.len: fail eof
- *pos=p+1;data[p] as uint
-
-_bin_get_u16(data const []byte,pos *uint) uint!SerdeErr:
- p=*pos;if p > data.len||data.len - p < 2: fail eof
- *pos=p+2;(data[p] as uint)|((data[p+1] as uint) <<8)
-
-_bin_get_u32(data const []byte,pos *uint) uint!SerdeErr:
- p=*pos;if p > data.len||data.len - p < 4: fail eof
- *pos=p+4;(data[p] as uint)|((data[p+1] as uint) <<8)|((data[p+2] as uint) <<16)|((data[p+3] as uint) <<24)
-
-_bin_get_u64(data const []byte,pos *uint) uint!SerdeErr:
- p=*pos;if p > data.len||data.len - p < 8: fail eof
- *pos=p+8
- lo=(data[p] as uint)|((data[p+1] as uint) <<8)|((data[p+2] as uint) <<16)|((data[p+3] as uint) <<24)
- hi=(data[p+4] as uint)|((data[p+5] as uint) <<8)|((data[p+6] as uint) <<16)|((data[p+7] as uint) <<24)
- lo|(hi <<32)
-
-_bin_get_str(data const []byte,pos *uint) str!SerdeErr:
- n=_bin_get_u32(data,pos)?;p=*pos
- if p > data.len||data.len - p < n: fail eof
- *pos=p+n;s=data[p..p+n] as str
- if !str.is_utf8(s): fail badbin
- s
 
 pkg json_type_witness<T>(p const *T) ?const *T: none
 
@@ -234,7 +183,9 @@ _from_json_opt<U,P,C>(src str,pos *uint,dst *?U,policy P,remaining uint,codec C)
  x U;decode_json_value(src,pos,&x,policy,remaining,codec)?
  drop_val(dst);*dst=x
 
-_from_json_object_or_vec<T,P,E,C>(src str,pos *uint,dst *T,policy P,remaining uint,shape ?const *E,codec C) !SerdeErr uses alloc:
+_from_json_object_or_vec<T,P,E,C>(
+ src str,pos *uint,dst *T,policy P,remaining uint,shape ?const *E,codec C
+) !SerdeErr uses alloc:
  if T.type_id==vec.Vec<E>.type_id:
   if remaining==0: fail baddepth
   expect_json_char(src,pos,'[')?;*pos+=1
@@ -370,7 +321,8 @@ pkg update_json<T,C>(src str,dst *T,codec C) !SerdeErr uses alloc:
  staged T
  decode_json(src,&staged,false,codec)?
  // Keep owning and opt-in codec updates on their original path.
- if T.has_close||C.type_id!=_PlainJsonCodec.type_id||(T.kind in "struct","tuple","array"): decode_json(src,dst,false,codec)?
+ if T.has_close||C.type_id!=_PlainJsonCodec.type_id||(T.kind in "struct","tuple","array"):
+  decode_json(src,dst,false,codec)?
  else: *dst=staged
 
 /// Decodes RFC 8259 JSON into `T` (all struct fields required, max depth 64).
@@ -396,6 +348,31 @@ from_json_into<T>(src str,dst *T) !SerdeErr uses alloc:
 from_json_partial<T>(src str) T!SerdeErr uses alloc:
  out T;decode_json(src,&out,false,_PlainJsonCodec{})?;out
 
+// The binary format quiets signaling NaNs while retaining their sign and payload.
+_quiet_f32_bits(bits word) word: if (bits&0x7fff_ffff)>0x7f80_0000: bits|0x0040_0000 else: bits
+
+_bin_put_str(out *str.Buf,s str) uses alloc:
+ assert(s.len<=0xffff_ffff)
+ bytes.push_u32_le(out,s.len)
+ out.push(s)
+
+_bin_get_bool(data const []byte,pos *uint) bool!SerdeErr:
+ if *pos>=data.len: fail eof
+ b=data[*pos]
+ if b>1: fail badbin
+ *pos+=1
+ b==1
+
+_bin_get_str(data const []byte,pos *uint) str!SerdeErr:
+ p=*pos
+ if p>data.len||data.len-p<4: fail eof
+ n=bytes.read_u32_le(data,p)
+ p+=4
+ if n>data.len-p: fail eof
+ *pos=p+n;s=data[p..p+n] as str
+ if !str.is_utf8(s): fail badbin
+ s
+
 // Specialization checks element types even when runtime input has no elements.
 // Reject pointer fields before forming addresses into protected records.
 const _BAD_BIN_TYPE="serde binary format does not support this type"
@@ -416,12 +393,12 @@ to_bin<T>(v const *T,out *str.Buf) uses alloc:
  elif T.kind=="int"||T.kind=="uint":
   u=*v as uint
   if T.size==1: out.push_byte(u as byte)
-  elif T.size==2: _bin_put_u16(out,u)
-  elif T.size==4: _bin_put_u32(out,u)
-  else: _bin_put_u64(out,u)
+  elif T.size==2: bytes.push_u16_le(out,u)
+  elif T.size==4: bytes.push_u32_le(out,u)
+  else: bytes.push_u64_le(out,u)
  elif T.kind=="float":
-  if T.size==4: _bin_put_u32(out,_f32_to_bits(*v as f32))
-  else: _bin_put_u64(out,math.f64_bits(*v as f64))
+  if T.size==4: bytes.push_u32_le(out,_quiet_f32_bits(bitcast<f32,word>(*v as f32)) as uint)
+  else: bytes.push_u64_le(out,math.f64_bits(*v as f64))
  else: comptime_error(_BAD_BIN_TYPE)
 
 /// Encodes `*v` in compact little-endian binary format into a new owning `str.Buf`.
@@ -429,11 +406,9 @@ to_bin<T>(v const *T,out *str.Buf) uses alloc:
 to_bin_buf<T>(v const *T) str.Buf uses alloc {out=str.buf_with_cap(if T.size > 64: T.size else: 64);to_bin(v,&out);out}
 
 _from_bin_opt<U>(data const []byte,pos *uint,dst *?U) !SerdeErr uses alloc:
- tag=_bin_get_u8(data,pos)?
- if tag==0:
+ if !_bin_get_bool(data,pos)?:
   drop_val(dst);*dst=none
   return
- if tag!=1: fail badbin
  if U.kind=="ptr"||U.kind=="iface"||U.kind=="fn"||U.kind=="closure"||U.kind=="enum": comptime_error(_BAD_BIN_TYPE)
  if U.type_id!=str.Buf.type_id&&(U.kind=="struct"||U.kind=="tuple"):
   for f in U.fields if f.type.is_pointer: comptime_error(_BAD_BIN_TYPE)
@@ -449,17 +424,19 @@ _from_bin_at<T>(data const []byte,pos *uint,dst *T) !SerdeErr uses alloc:
  elif T.kind=="array": for i..(*dst).len: _from_bin_at(data,pos,&(*dst)[i])?
  elif T.kind=="opt": _from_bin_opt(data,pos,dst)?
  elif T.kind=="str": *dst=_bin_get_str(data,pos)?
- elif T.kind=="bool" {b=_bin_get_u8(data,pos)?;if b > 1: fail badbin;*dst=b==1}
- elif T.kind=="int"||T.kind=="uint":
+ elif T.kind=="bool": *dst=_bin_get_bool(data,pos)?
+ elif T.kind in "int","uint","float":
+  p=*pos
+  if p>data.len||data.len-p<T.size: fail eof
+  *pos=p+T.size
   u uint=0
-  if T.size==1: u=_bin_get_u8(data,pos)?
-  elif T.size==2: u=_bin_get_u16(data,pos)?
-  elif T.size==4: u=_bin_get_u32(data,pos)?
-  else: u=_bin_get_u64(data,pos)?
-  *dst=u as T
- elif T.kind=="float":
-  if T.size==4 {u=_bin_get_u32(data,pos)?;*dst=_f32_from_bits(u) as T}
-  else {u=_bin_get_u64(data,pos)?;*dst=math.f64_from_bits(u) as T}
+  if T.size==1: u=data[p] as uint
+  elif T.size==2: u=bytes.read_u16_le(data,p)
+  elif T.size==4: u=bytes.read_u32_le(data,p)
+  else: u=bytes.read_u64_le(data,p)
+  if T.kind!="float": *dst=u as T
+  elif T.size==4: *dst=bitcast<word,f32>(_quiet_f32_bits(u as word)) as T
+  else: *dst=math.f64_from_bits(u) as T
  else: comptime_error(_BAD_BIN_TYPE)
 
 /// Decodes compact binary wire data into `*dst`, rejecting truncation or trailing bytes.

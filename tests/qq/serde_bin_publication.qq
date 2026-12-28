@@ -26,3 +26,9 @@ test "binary decode closes only parsed and replaced packets":
  assert(p.name.as_str()=="new"&&!p.ok&&_closes==3)
  p.close()
  assert(_closes==4)
+
+test "binary f32 quiets signaling NaNs without losing the sign or payload":
+ values=serde.from_bin<f32[2]>("\x01\0\x80\x7f\x45\x23\x81\xff")?
+ out=str.buf_from("!")
+ serde.to_bin(&values,&out)
+ assert(out.as_str()=="!\x01\0\xc0\x7f\x45\x23\xc1\xff")
