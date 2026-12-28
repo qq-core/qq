@@ -5,9 +5,10 @@ import tys.*
 // A normal catch performs cleanup after all defers in the called body.
 // Re-raise the same tag for the existing program and test drivers.
 _wrapper(sm *Sema,f FnInfo,target uint) FnInfo uses alloc:
- ctx=sm.ctx
- cal=sm.add_typed_expr(Expr{kind=EK_IDENT s=sm.fns[target].name file=f.file line=f.line col=f.col},
+ cal=sm.add_typed_expr(Expr{kind=EK_IDENT file=f.file line=f.line col=f.col},
   ExprInfo{ty=f.ret rk=RK_FN r1=target iface_impl=NO})
+ ctx=sm.ctx
+ ctx.exprs[cal].s=sm.fns[target].name
  call=typed.call(sm,cal,ctx.cargs.len,f.ret)
  sm.einfo[call].fallible=true
  sm.einfo[call].err_s=f.err_s
