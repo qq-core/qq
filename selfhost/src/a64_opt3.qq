@@ -118,8 +118,9 @@ pkg small_slice_len(sm *tys.Sema, ex Expr) uint:
  n = small_imm(sm, offset)
  if n <= 0xfff: n else: NO
 
-/// Leave a pinned raw slice in x14:x15. A known length needs no register.
-pkg raw_slice_pair(g *AGen, ex Expr, esz, n uint) bool uses alloc mem:
+/// Emit and store a raw slice from a pinned base.
+try_raw_slice(g *AGen,ex Expr,esz,d,dst uint) bool uses alloc mem:
+ n=small_slice_len(g.sm,ex)
  if ex.c == NO || (esz != 1 && esz != 2 && esz != 4 && esz != 8): return false
  sm = g.sm
  bp = pinned_read(g, ex.a); if bp == 0: return false
@@ -131,11 +132,6 @@ pkg raw_slice_pair(g *AGen, ex Expr, esz, n uint) bool uses alloc mem:
   if lr != 0: g.a.sub(15, 0, lr) else: g.a.add_sub_const(15, 0, limm, 16, true)
  if lr != 0: a64_chk.emit_scale_add(&g.a, 14, bp, lr, 16, esz)
  else: g.a.add_sub_const(14, bp, limm * esz, 16, false)
- true
-
-try_raw_slice(g *AGen, ex Expr, esz, d, dst uint) bool uses alloc mem:
- n = small_slice_len(g.sm, ex)
- if !raw_slice_pair(g, ex, esz, n): return false
  if n != NO: g.a.movz(15, n, 0)
  a64_chk.store_slice(g, d, dst, 14, 15); true
 
