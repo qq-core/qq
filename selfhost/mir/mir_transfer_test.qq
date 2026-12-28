@@ -12,6 +12,29 @@ Machine.binary(op uint,s mir_alloc.Step,literal ?uint) bool:
  cells[s.dst]=n
  true
 
+test "integer transfers preserve signed bits and reject narrow arithmetic":
+ src=r"mix(a i8,b byte,c int,d half,e i32,f word) uint:
+ (a as uint)+(b as uint)+(c as uint)+(d as uint)+(e as uint)+(f as uint)
+pass(k int,x word,z byte) uint: mix(e=-2147483648,f=x,d=65535,c=k,b=z,a=-128)
+literal() uint: mix(-1,'x',-9223372036854775808,0,-7,4294967295)
+wrap(x byte) uint: mix(-1,~x,0,1,0,0)
+cast(x int) uint: mix(x as i8,0,x,0,0,0)
+shift(x int) uint: mix(-1,0,x>>1,0,0,0)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="integers.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"cells",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==6)
+ for i in 3..6: assert(mir_bridge_tail.lower(&sm,i,0,6)==none)
+ a=Machine{target=ABSENT}
+ a.cells[0]=~8;a.cells[1]=0xffffffff;a.cells[2]=255
+ assert(mir_transfer.select(&a,&sm,1,0,6,1))
+ for i,x in [~127,255,~8,65535,~2147483647,0xffffffff]: assert(a.cells[i]==x)
+ assert(mir_transfer.select(&a,&sm,2,0,6,1))
+ for i,x in [~0,120,1<<63,0,~6,0xffffffff]: assert(a.cells[i]==x)
+
 test "terminal ABI copies rotate a pointer and reject a stale target or cycle":
  src=r"struct Slot: n uint
 store(a,b uint,p *Slot,c,d uint,on bool):

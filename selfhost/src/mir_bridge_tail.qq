@@ -3,7 +3,7 @@
 import ast.*;import tys.*;import mir/mir_ir.*;import test_hooks
 
 _word(sm const *Sema,ty uint) byte:
- if ty==T_U64: return NUM
+ if sm.is_int(ty): return NUM
  if ty==T_BOOL: return BIT
  if sm.is_ptr(ty): return PORT
  // A view is an incoming descriptor address. No new descriptor or
@@ -130,12 +130,16 @@ _operand(sm const *Sema,f FnInfo,m *Mir,inputs Inputs,id,ty uint) ?uint uses all
  a=sm.einfo[id]
  if a.ty!=ty||a.fallible: return none
  if slot=_parameter(sm,f,id): return inputs.slot(slot)
- if !(ty in T_U64,T_BOOL): return none
+ if ty!=T_BOOL&&!sm.is_int(ty): return none
  ex=sm.ctx.exprs[id]
- if a.rk==RK_CONST&&a.r2==0: return m.lit(a.r1,_word(sm,ty))
- if ty==T_U64&&ex.kind==EK_INT: return m.lit(ex.ival)
+ if a.rk==RK_CONST&&a.r2==0: return m.lit(bk_util.norm_const(a.r1,sm.tys[ty]),_word(sm,ty))
  if ty==T_BOOL&&ex.kind==EK_BOOL: return m.lit(ex.flag as uint,BIT)
- if !inputs.compute: return none
+ if ex.kind in EK_INT,EK_CHAR: return m.lit(bk_util.norm_const(ex.ival,sm.tys[ty]))
+ if ex.kind==EK_UNARY&&ex.a==UO_NEG&&sm.ctx.exprs[ex.b].kind==EK_INT:
+  return m.lit(bk_util.norm_const(0-sm.ctx.exprs[ex.b].ival,sm.tys[ty]))
+ // A register copy preserves a checked integer of the same type.
+ // Arithmetic still needs the source width and signedness.
+ if !inputs.compute||!(ty in T_U64,T_BOOL): return none
  // A transfer may only reorder total computations. A checked division,
  // short circuit or effect still needs the original evaluation order.
  if ex.kind==EK_BINARY&&binary(ex.a)&&!can_trap(ex.a):
