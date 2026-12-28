@@ -301,13 +301,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bundled_objects_end_stdin_language_before_archive_inputs() {
+    fn bundled_objects_precede_command_line_and_manifest_libraries() {
         let mut flags = Flags::default();
         flags.objects.extend(["/tmp/left.o".into(), "/tmp/right.o".into()]);
         flags.libs.push("-lbridge".into());
         let (objects, args) = flags.finish();
-        assert_eq!(objects, ["/tmp/left.o", "/tmp/right.o"]);
-        assert_eq!(args, ["-lbridge"]);
+        let mut inputs = vec!["-L/tmp/deps".into(), "-luser".into()];
+        let links = Collected { objects, args, ..Default::default() };
+        let _stage = super::super::append_collected(links, &mut inputs);
+        assert_eq!(inputs, ["/tmp/left.o", "/tmp/right.o", "-L/tmp/deps", "-luser", "-lbridge"]);
     }
 
     #[test]

@@ -32,14 +32,13 @@ pub(super) fn append_manifest(
 }
 
 pub(super) fn append_collected(mut links: Collected, args: &mut Vec<String>) -> BundleStage {
-    let mut ordered = Vec::with_capacity(links.objects.len() + args.len() + links.args.len() + 2);
+    // The C driver selects the input language for its own translation units.
     if !links.objects.is_empty() {
-        ordered.extend(["-x".into(), "none".into()]);
-        ordered.append(&mut links.objects);
+        links.objects.reserve(args.len() + links.args.len());
+        links.objects.append(args);
+        *args = links.objects;
     }
-    ordered.append(args);
-    ordered.append(&mut links.args);
-    *args = ordered;
+    args.append(&mut links.args);
     links.stage
 }
 
