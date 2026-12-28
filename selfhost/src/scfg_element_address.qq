@@ -1,0 +1,174 @@
+/// Address and lifetime of a borrowed element in an owned vector.
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_alias.*;import safety_util;import std/str
+import scfg_sum_util;import scfg_call_util
+
+_length_of(key uint) uint:
+ tag=key_field_tag(key)
+ if (key&(1<<52))!=0||tag==0||last_field(tag)!=0: return NO
+ compose_field_key(key_root_only(key)|(parent_tag(tag)<<24),1)
+
+_region_length(d ScfgDep) uint:
+ if d.kind!=1||(d.flags&7)!=3||d.storage_place!=0: return NO
+ _length_of(d.target)
+
+// Preserve the region loan when a later borrow selects the loaded storage.
+pkg load_source(st const *ScfgState,d ScfgDep) bool:
+ len=_region_length(d)
+ if len==NO: return false
+ for a in st.deps:
+  if a.place==d.place&&(a.flags&4)!=0&&a.target==len: return true
+ false
+
+_close_place(sm *Sema,cfg const *Scfg,st const *ScfgState,pid,id uint) uint:
+ if st.trust_depth!=0||st.saturated||id>=sm.einfo.len: return NO
+ ex=sm.ctx.exprs[id];place=NO
+ if ex.kind==EK_DEREF&&sm.is_ptr(sm.einfo[ex.a].ty): place=expr_place_key(sm,cfg.fn_id,ex.a)
+ elif sm.is_ptr(sm.einfo[id].ty): place=place_key(cfg,pid)
+ place
+
+pkg close_owner(sm *Sema,cfg const *Scfg,st const *ScfgState,pid,id uint) uint:
+ place=_close_place(sm,cfg,st,pid,id)
+ if place==NO: return NO
+ owner=NO
+ for d in st.deps:
+  if d.place!=place||key_root_kind(d.target)!=SC_ROOT_LOCAL||!load_source(st,d): continue
+  root=key_root_only(d.target)
+  if owner!=NO&&owner!=root: return NO
+  owner=root
+ owner
+
+// Only recorded local regions can justify skipping effects of an ambiguous close.
+pkg multiple_close_owners(sm *Sema,cfg const *Scfg,st const *ScfgState,pid,id uint) bool:
+ place=_close_place(sm,cfg,st,pid,id)
+ if place==NO: return false
+ owner=NO;multiple=false
+ for d in st.deps:
+  if d.place!=place||!dep_physical(d): continue
+  if _selected(st,d,place,place)==NO: return false
+  root=key_root_only(d.target)
+  if owner==NO: owner=root
+  elif owner!=root: multiple=true
+ multiple
+
+pkg identity_reborrow(sm *Sema,cfg const *Scfg,op ScfgOp,source uint) bool:
+ if op.place>=cfg.places.len||op.origin_expr>=sm.einfo.len: return false
+ p=cfg.places[op.place]
+ if p.projection_n!=1||cfg.projections[p.projection_s].kind!=SC_PROJ_DEREF: return false
+ ex=sm.ctx.exprs[op.origin_expr]
+ if ex.kind!=EK_ADDROF: return false
+ inner=sm.ctx.exprs[ex.a]
+ if inner.kind!=EK_DEREF||sm.ctx.exprs[inner.a].kind!=EK_IDENT: return false
+ sm.is_ptr(sm.einfo[inner.a].ty)&&expr_place_key(sm,cfg.fn_id,inner.a)==source
+
+_valid_owner(st const *ScfgState,owner uint) bool:
+ if owner==NO||((compose_field_key(owner,0)|compose_field_key(owner,1))&(1<<52))!=0: return false
+ for d in st.deps:
+  if keys_overlap(d.place,owner): return false
+ true
+
+_inline_base(sm *Sema,expr uint) uint:
+ while sm.ctx.exprs[expr].kind==EK_FIELD:
+  if sm.is_ptr(sm.einfo[expr].ty): return NO
+  expr=sm.ctx.exprs[expr].a
+ if sm.ctx.exprs[expr].kind==EK_IDENT: expr else: NO
+
+// Verify both expressions that initialize this pointer. A borrow summary
+// can identify the source of a view without naming the exact address.
+_direct_choice(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint,d ScfgDep) bool:
+ if key!=key_root_only(key)||st.is_addressed(key)||_inline_base(sm,id)!=id: return false
+ rhs=NO
+ for op in cfg.ops:
+  if op.kind==SC_SWAP&&(root_key(cfg,op.place)==key||root_key(cfg,op.src)==key): return false
+  if root_key(cfg,op.dst)!=key||!(op.kind in SC_ASSIGN,SC_COPY,SC_MOVE,SC_BORROW,SC_CALL,SC_UNINIT): continue
+  if rhs!=NO||place_key(cfg,op.dst)!=key||op.origin_expr==NO||op.flags!=0: return false
+  if !(op.kind==SC_ASSIGN&&op.subkind==AO_SET||op.kind==SC_COPY&&op.subkind==0&&op.place==NO): return false
+  rhs=op.origin_expr
+ if rhs>=sm.einfo.len||sm.ctx.exprs[rhs].kind!=EK_IF: return false
+ node=sm.ctx.ifs[sm.ctx.exprs[rhs].a]
+ if node.has_bind||node.el_n!=0||node.th_n!=1||node.eb_n!=1: return false
+ left=sm.ctx.stmts[sm.ctx.ids[node.th_s]];right=sm.ctx.stmts[sm.ctx.ids[node.eb_s]]
+ if left.kind!=SK_EXPR||right.kind!=SK_EXPR: return false
+ addr=left.a;call=right.a
+ if sm.ctx.exprs[addr].kind==EK_CALL {addr=right.a;call=left.a}
+ if sm.ctx.exprs[addr].kind!=EK_ADDROF||sm.ctx.exprs[call].kind!=EK_CALL: return false
+ if sm.einfo[addr].ty!=sm.einfo[id].ty||sm.einfo[call].ty!=sm.einfo[id].ty: return false
+ target=sm.ctx.exprs[addr].a;target_ty=sm.einfo[target].ty;root=_inline_base(sm,target)
+ if root==NO||sm.einfo[root].rk!=RK_LOCAL||sm.is_ptr(sm.einfo[root].ty)||sm.is_ptr(target_ty)||sm.vec_buf_elem(target_ty)==NO: return false
+ owner=expr_place_key(sm,cfg.fn_id,target)
+ if key_root_kind(owner)!=SC_ROOT_LOCAL||d.target!=owner||!_valid_owner(st,owner): return false
+ exact=false;region=false
+ for op in cfg.ops:
+  if op.kind==SC_BORROW&&op.origin_expr==addr&&place_key(cfg,op.place)==owner:
+   if exact||op.span.file!=d.origin.file||op.span.start!=d.origin.start: return false
+   exact=true
+  if op.kind==SC_CALL&&op.origin_expr==call&&accessor(sm,scfg_sum_util.resolved_callee_fid(sm,call),scfg_call_util.call_receiver_expr(sm,op))==target_ty:
+   region=true
+ exact&&region
+
+_selected(st const *ScfgState,d ScfgDep,key,root uint) uint:
+ if d.place!=root||d.gen!=0||key_root_kind(d.target)!=SC_ROOT_LOCAL: return NO
+ len=_region_length(d)
+ if len==NO: return NO
+ for a in st.deps:
+  if a.place==root&&(a.flags&4)!=0&&a.gen==0&&a.target==len: return copy_dep_place(key,d.target,root)
+ NO
+
+_attach(st *ScfgState,dst,owner uint,span ScfgSpan) uses alloc:
+ // All indices share this region. It cannot prove a definite store.
+ _=st.add_dep(dst,compose_field_key(owner,0),0,span,1,3)
+ _=st.add_dep(dst,compose_field_key(owner,1),0,span,0,4)
+
+pkg accessor(sm *Sema,fid,recv uint) uint:
+ if fid>=sm.fns.len||recv>=sm.einfo.len: return NO
+ f=sm.fns[fid];name=f.name
+ if p=str.index_of_byte(name,'$'): name=name[0..p]
+ if !(name in "at","at_mut","ref","ref_mut"): return NO
+ ty=sm.einfo[recv].ty;elem=sm.vec_buf_elem(ty)
+ if elem==NO: return NO
+ pointer=sm.is_ptr(ty);sid=sm.tys[if pointer: sm.tys[ty].a else: ty].a
+ if f.recv!=sid||f.module!=sm.structs[sid].module||safety_util.std_short_name(sm.ctx,f.module)!="vec": return NO
+ elem
+
+pkg returned(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,fid,recv,dst uint) bool uses alloc:
+ if st.saturated||st.trust_depth!=0: return false
+ elem=accessor(sm,fid,recv)
+ if elem==NO||sm.ty_size(elem)==0: return false
+ pointer=sm.is_ptr(sm.einfo[recv].ty)
+ eid=op.origin_expr
+ if eid>=sm.einfo.len||sm.einfo[eid].ty>=sm.tys.len: return false
+ out=sm.unwrap_opts(sm.einfo[eid].ty)
+ if !sm.is_ptr(out)||sm.tys[out].a!=elem: return false
+ receiver=recv;key=place_key(cfg,op.place);explicit=false
+ if sm.ctx.exprs[recv].kind==EK_DEREF:
+  inner=sm.ctx.exprs[recv].a
+  if sm.ctx.exprs[inner].kind!=EK_IDENT||!sm.is_ptr(sm.einfo[inner].ty): return false
+  receiver=inner;key=expr_place_key(sm,cfg.fn_id,inner);explicit=true
+ if key_root_kind(key)!=SC_ROOT_LOCAL||(key&(1<<52))!=0||expr_place_key(sm,cfg.fn_id,receiver)!=key: return false
+ base=_inline_base(sm,receiver)
+ if base==NO: return false
+ indirect=explicit||pointer||sm.is_ptr(sm.einfo[base].ty)
+ if !indirect:
+  if !_valid_owner(st,key): return false
+  _attach(st,dst,key,op.span)
+  _=st.add_dep(dst,key_root_only(key),0,op.span,3,1)
+  return true
+ root=key_root_only(key);found_region=false;has_direct=false;direct=ScfgDep{}
+ // Keep every possible region and prove any direct receiver separately.
+ for d in st.deps:
+  if key_root_only(d.place)!=root||!dep_physical(d): continue
+  if _valid_owner(st,_selected(st,d,key,root)): found_region=true
+  elif !has_direct&&d.place==root&&d.kind==1&&(d.flags&3)==3&&(d.flags&SC_FLAG_CARRIED)==0&&d.gen==0&&d.storage_place==0:
+   has_direct=true;direct=d
+  else: return false
+ if !found_region||has_direct&&!_direct_choice(sm,cfg,st,receiver,key,direct): return false
+ count=st.deps.len
+ for i..count:
+  d=st.deps[i]
+  if d.place!=root: continue
+  if dep_physical(d):
+   if has_direct&&d.target==direct.target:
+    _attach(st,dst,d.target,op.span)
+    _=st.add_dep(dst,d.target,d.gen,d.origin,3,d.flags)
+   else: _attach(st,dst,copy_dep_place(key,d.target,root),op.span)
+  else: _=st.add_dep(dst,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
+ true

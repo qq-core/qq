@@ -238,7 +238,8 @@ fn field(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, op: ScfgOp, key
 fn deref(c: &Checked, st: &mut State, facts: &Facts, op: ScfgOp, dst: u64, src: u64, exact: bool) {
     let mut copy = Vec::new();
     let mut found = false;
-    let pointer_value = expr_ty(c, op.origin_expr).is_some_and(|t| matches!(c.types.get(t), Ty::Ptr { .. }));
+    let ty = expr_ty(c, op.origin_expr);
+    let pointer_value = ty.is_some_and(|t| matches!(c.types.get(t), Ty::Ptr { .. }));
     for d in &st.deps {
         if d.place != src { continue; }
         if !d.physical() { copy.push(Dep { place: dst, ..*d }); continue; }
@@ -253,7 +254,8 @@ fn deref(c: &Checked, st: &mut State, facts: &Facts, op: ScfgOp, dst: u64, src: 
                 generation: child.generation.max(d.generation), reset_op: child.reset_from(*d),
                 conditional: child.conditional || d.conditional || !precise, ..child
             } }));
-        if copy.len() == start && d.target != dst && anchor(c, facts, op.origin_expr, d.target) {
+        if copy.len() == start && d.target != dst && (anchor(c, facts, op.origin_expr, d.target)
+            || !pointer_value && ty.is_some_and(|t| facts.owns(t)) && call::element_address::load_source(st, *d)) {
             let target = if pointer_value && !precise { d.target | (1 << 52) } else { d.target };
             copy.push(Dep { place: dst, target, generation: d.generation, reset_op: d.reset_op,
                 conditional: d.conditional || (pointer_value && !precise), origin: op.span, ..Dep::default() });

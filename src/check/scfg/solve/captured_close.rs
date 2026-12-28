@@ -38,7 +38,9 @@ fn name<'a>(c: &'a Checked, cfg: &Scfg, root: u64) -> Option<&'a str> {
 
 pub(super) fn message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
     let slot = d.place & 0x00ff_ffff;
-    let n = if d.kind == DIAG_CAPTURE_ELEMENT && (1..SC_CAPTURE_BASE).contains(&slot) {
+    let n = if d.kind == DIAG_CAPTURE_ELEMENT && root_kind(d.place) == SC_ROOT_LOCAL {
+        call::close_effects::name(c, cfg, d.place).unwrap_or("vector")
+    } else if d.kind == DIAG_CAPTURE_ELEMENT && (1..SC_CAPTURE_BASE).contains(&slot) {
         cfg.function(c)?.params.get(slot as usize - 1)?.0.as_str()
     } else { name(c, cfg, d.place)? };
     Some(if d.kind == DIAG_CAPTURE_MOVE {
@@ -159,8 +161,14 @@ pub(super) fn check(c: &Checked, cfg: &Scfg, st: &State, pid: u32, id: Option<Ex
         if emit_it { emit(out, diag(kind, cfg, key, span, ScfgSpan::default(), ScfgSpan::default())); }
         return true;
     }
-    if emit_it && ambiguous(c, cfg, st, pid, id) {
-        emit(out, diag(DIAG_AMBIGUOUS_CLOSE, cfg, place_key(cfg, pid), span, ScfgSpan::default(), ScfgSpan::default()));
+    if let Some(owner) = call::element_address::close_owner(c, cfg, st, pid, id) {
+        if emit_it { emit(out, diag(DIAG_CAPTURE_ELEMENT, cfg, owner, span, ScfgSpan::default(), ScfgSpan::default())); }
+        return true;
+    }
+    let regions = call::element_address::multiple_close_owners(c, cfg, st, pid, id);
+    if (emit_it || regions) && ambiguous(c, cfg, st, pid, id) {
+        if emit_it { emit(out, diag(DIAG_AMBIGUOUS_CLOSE, cfg, place_key(cfg, pid), span, ScfgSpan::default(), ScfgSpan::default())); }
+        return regions;
     }
     false
 }

@@ -269,7 +269,11 @@ pub(super) fn borrow(
         for dep in backing { let _ = add_dep(st, Dep { place: dk, ..dep }); }
     }
     if !direct_address && !with_pointer {
-        for d in &mut st.deps { if d.place == dk { d.address = false; } }
+        let identity = call::element_address::identity_reborrow(c, cfg, op, trk);
+        for i in 0..st.deps.len() {
+            let d = st.deps[i];
+            if d.place == dk && !(identity && call::element_address::load_source(st, d)) { st.deps[i].address = false; }
+        }
     }
     if root_kind(drk) == SC_ROOT_TEMP && dk != drk {
         let _ = add_dep(st, Dep { place: drk, target: tk, origin: op.span, kind: op.flags, ..Dep::default() });

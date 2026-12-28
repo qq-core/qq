@@ -3,7 +3,7 @@ import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*; import scfg_s
 import scfg_alias.*; import scfg_split.*; import scfg_storage.*; import scfg_ops.*
 import scfg_assign; import std/vec; import scfg_capture; import scfg_reach
 import scfg_ptr_index; import scfg_ptr_index.*
-import scfg_optional_address
+import scfg_optional_address;import scfg_element_address
 
 _is_slice_or_str_expr(sm *Sema, eid uint) bool:
  eid!=NO && eid<sm.einfo.len && sm.einfo[eid].ty!=NO && sm.einfo[eid].ty<sm.tys.len && (sm.tys[sm.einfo[eid].ty].kind in K_STR,K_BYTES,K_SLICE)
@@ -220,7 +220,10 @@ pkg transfer_borrow(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum
    st.clear_deps_of(dk); _=st.add_dep(dk, tk, 0, op.span, op.flags, addr_fl)
    for bi..backing.len { d=backing[bi]; if d.kind==3: _=st.add_dep(dk, d.target, d.gen, d.origin, d.kind, d.flags, d.storage_place, d.storage_tail) }
  if !dir_addr && !with_ptr:
-  for di..st.deps.len { if st.deps[di].place==dk: st.deps[di].flags&=~1 }
+  identity=scfg_element_address.identity_reborrow(sm,cfg,op,trk)
+  for di..st.deps.len:
+   d=st.deps[di]
+   if d.place==dk&&!(identity&&scfg_element_address.load_source(st,d)): st.deps[di].flags&=~1
  if key_root_kind(drk)==SC_ROOT_TEMP && dk!=drk: _=st.add_dep(drk, tk, 0, op.span, op.flags)
  storage_bind(st, dk, &st_refs)
  if key_root_kind(drk)!=SC_ROOT_TEMP: update_split_fact(sm, cfg, st, dk, tk, op.origin_expr)

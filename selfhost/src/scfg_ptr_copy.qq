@@ -1,5 +1,5 @@
 /// Transfer dependencies from the value loaded through a pointer.
-import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import safety_flags;import std/vec
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import safety_flags;import std/vec;import scfg_element_address
 
 _is_owning_ty(sm *Sema,ty uint) bool: ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.OWN)!=0
 _is_view_ty(sm *Sema,ty uint) bool: ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.ESCAPE)!=0
@@ -22,6 +22,7 @@ pkg should_anchor_root(sm *Sema,origin_eid,key uint) bool:
  !_is_owning_ty(sm,ty)&&!_is_view_ty(sm,ty)&&_has_inline_storage(sm,ty,0)
 
 _load(sm *Sema,st *ScfgState,op ScfgOp,dst,src uint,exact,pointer_value bool) uses alloc:
+ eid=op.origin_expr;owned=!pointer_value&&eid<sm.einfo.len&&_is_owning_ty(sm,sm.einfo[eid].ty)
  use copied=vec.new<ScfgDep>();found=false
  for i..st.deps.len:
   d=st.deps[i]
@@ -45,7 +46,8 @@ _load(sm *Sema,st *ScfgState,op ScfgOp,dst,src uint,exact,pointer_value bool) us
     if d.gen>gen {gen=d.gen;origin=op.span}
    copied.push(ScfgDep{place=dst target=target gen=gen origin=origin kind=child.kind flags=flags
     storage_place=child.storage_place storage_tail=child.storage_tail})
-  if copied.len==start&&d.target!=dst&&should_anchor_root(sm,op.origin_expr,d.target):
+  if copied.len==start&&d.target!=dst&&(should_anchor_root(sm,op.origin_expr,d.target)
+   ||owned&&scfg_element_address.load_source(st,d)):
    target=d.target;flags=d.flags & 2
    if pointer_value&&!precise {target|=1<<52;flags|=2}
    copied.push(ScfgDep{place=dst target=target gen=d.gen origin=op.span kind=0 flags=flags})

@@ -11,6 +11,7 @@ pub(super) mod close_effects;
 mod store;
 mod vec_storage;
 mod parameter;
+pub(super) mod element_address;
 #[cfg(test)]
 mod arena_tests;
 #[cfg(test)]
@@ -298,6 +299,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
         let record = (view_return || owns_return) && parameter::returned_record(c, cfg, st, facts, op, &cs, dk);
         let field_address = view_return && !owns_return && !record
             && field_address::returned(c, cfg, st, op, &cs, callee, recv);
+        let mut element = false;
         if (view_return || owns_return) && !record && !field_address {
             if op.place != SC_NO && !recv.is_some_and(|id| namespace_expr(c, id)) && (cs.ret_b & 1 != 0 || cs.ret_a & 1 != 0) {
                 let allow_temp = recv.is_some_and(|id| facts.owns(c.ty_of(id)));
@@ -310,6 +312,8 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                     projection::borrow_table(st, dk, key, op.span);
                 } else if let Some(key) = table && !owns_return && vec == VecOp::Item {
                     projection::copy_elements(st, dk, key, false);
+                } else if !owns_return && kind == 0 && element_address::returned(c, cfg, st, op, callee, recv, dk) {
+                    element = true;
                 } else if !owns_return && kind != 3 && receiver::returned(c, cfg, st, facts, sum, cs, op) { }
                 else if owned_value_return || (owns_return && allow_temp)
                     || (external_view && recv.is_some_and(|id| non_owning_record(c, facts, id))) { copy_backing(cfg, st, dk, op.place, kind); }
@@ -373,8 +377,9 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                 }
             }
         }
-        // Return masks identify argument slots without proving an exact address.
-        if !record && !field_address && !preserve_pointer_return(c, op.origin_expr) {
+        // A fallback element loan must observe changes within the receiver.
+        if !record && !field_address && !element && !(preserve_pointer_return(c, op.origin_expr)
+            && element_address::accessor(c, callee, recv).is_none()) {
             for d in &mut st.deps { if d.place == dk { d.address = false; } }
         }
     }
