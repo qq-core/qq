@@ -1,7 +1,7 @@
 //! Ownership transfer through the SDK's raw slot loads.
 use super::{FnSummary, Summary, call_summary_in};
 use crate::ast::{AssignOp, BinOp, CallArg, Expr, ExprId, Stmt};
-use crate::check::safety_cache::{std_clone_payload, std_vec_payload};
+use crate::check::sdk_transfer::{std_clone_payload, std_vec_payload};
 use crate::check::safety_util::{is_send_ty, std_short_name};
 use crate::check::{Checked, ExprRes, FnSig};
 use crate::types::{StructId, Ty, TyId};
