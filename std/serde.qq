@@ -19,6 +19,12 @@ pkg enum ExactJson: checked
 
 struct _PlainJsonCodec:
 
+enum _JsonWrite: ok,invalid,too_deep
+struct _CheckedJsonCodec: issue *_JsonWrite,remaining uint
+
+_CheckedJsonCodec.encode_struct<T>(v const *T,out *str.Buf) uses alloc:
+ encode_json_record(v,out,_CheckedJsonCodec{issue,remaining})
+
 _PlainJsonCodec.encode_struct<T>(v const *T,out *str.Buf) uses alloc:
  encode_json_record(v,out,_PlainJsonCodec{})
 
@@ -131,17 +137,29 @@ pkg json_type_witness<T>(p const *T) ?const *T: none
 
 pkg encode_json_record<T,C>(v const *T,out *str.Buf,codec C) uses alloc:
  out.push_byte('{')
- for i,f in T.fields {if i > 0: out.push_byte(',');json.push_str(out,f.name);out.push_byte(':');encode_json_value(f.ptr(v),out,codec)}
+ for i,f in T.fields:
+  if i>0: out.push_byte(',')
+  json.push_str(out,f.name);out.push_byte(':');encode_json_value(f.ptr(v),out,codec)
+  if C.type_id==_CheckedJsonCodec.type_id:
+   if *codec.issue!=_JsonWrite.ok: return
  out.push_byte('}')
 
 _to_json_object_or_vec<T,E,C>(v const *T,out *str.Buf,shape ?const *E,codec C) uses alloc:
  if T.type_id==vec.Vec<E>.type_id:
   out.push_byte('[')
-  for i..v.len {if i > 0: out.push_byte(',');encode_json_value(v.ref(i),out,codec)}
+  for i..v.len:
+   if i>0: out.push_byte(',')
+   encode_json_value(v.ref(i),out,codec)
+   if C.type_id==_CheckedJsonCodec.type_id:
+    if *codec.issue!=_JsonWrite.ok: return
   out.push_byte(']')
  else: codec.encode_struct(v,out)
 
 pkg encode_json_value<T,C>(v const *T,out *str.Buf,codec C) uses alloc:
+ if C.type_id==_CheckedJsonCodec.type_id:
+  if (T.kind=="struct"&&T.type_id!=str.Buf.type_id)||T.kind=="tuple"||T.kind=="array":
+   if codec.remaining==0 {*codec.issue=_JsonWrite.too_deep;return}
+   codec.remaining--
  if T.type_id==str.Buf.type_id: json.push_str(out,v.as_str())
  elif T.kind=="struct"&&T.has_close&&T.field_count==vec.Vec<byte>.field_count&&T.size==vec.Vec<byte>.size:
   for i,f in T.fields if i==0:
@@ -153,30 +171,57 @@ pkg encode_json_value<T,C>(v const *T,out *str.Buf,codec C) uses alloc:
   codec.encode_struct(v,out)
  elif T.kind=="tuple":
   out.push_byte('[')
-  for i,f in T.fields {if i > 0: out.push_byte(',');encode_json_value(f.ptr(v),out,codec)}
+  for i,f in T.fields:
+   if i>0: out.push_byte(',')
+   encode_json_value(f.ptr(v),out,codec)
+   if C.type_id==_CheckedJsonCodec.type_id:
+    if *codec.issue!=_JsonWrite.ok: return
   out.push_byte(']')
  elif T.kind=="array":
   out.push_byte('[')
-  for i..(*v).len {if i > 0: out.push_byte(',');encode_json_value(&(*v)[i],out,codec)}
+  for i..(*v).len:
+   if i>0: out.push_byte(',')
+   encode_json_value(&(*v)[i],out,codec)
+   if C.type_id==_CheckedJsonCodec.type_id:
+    if *codec.issue!=_JsonWrite.ok: return
   out.push_byte(']')
  elif T.kind=="opt":
   if x=*v: encode_json_value(&x,out,codec) else: out.push("null")
  elif T.kind=="str": json.push_str(out,*v)
- elif T.is_plain_enum&&!T.has_close:
-  for tag in T.variants {if *v==tag.value {json.push_str(out,tag.name);return}}
-  out.push("null")
  elif T.kind=="bool": out.push_bool(*v)
  elif T.kind=="int": out.push_i64(*v as int)
  elif T.kind=="uint": out.push_u64(*v as uint)
- elif T.kind=="float" {if !json.push_f64(out,*v as f64): out.push("null")}
- else: out.push("null")
+ else:
+  if T.is_plain_enum&&!T.has_close:
+   for tag in T.variants {if *v==tag.value {json.push_str(out,tag.name);return}}
+  elif T.kind=="float":
+   if json.push_f64(out,*v as f64): return
+  if C.type_id==_CheckedJsonCodec.type_id: *codec.issue=_JsonWrite.invalid
+  else: out.push("null")
 
 /// Appends RFC 8259 JSON encoding of `*v` to `out` using compile-time reflection.
+/// Unsupported values and nonfinite floats write null. Use `to_json_checked` to reject them.
 to_json<T>(v const *T,out *str.Buf) uses alloc:
  encode_json_value(v,out,_PlainJsonCodec{})
 
 /// Encodes `*v` as RFC 8259 JSON into a new owning `str.Buf`.
 to_json_buf<T>(v const *T) str.Buf uses alloc {out=str.buf_with_cap(128);to_json(v,&out);out}
+
+/// Appends JSON while checking the values visited during encoding.
+/// Absent optionals write null. Unsupported values, nonfinite floats and invalid UTF-8 fail with badtype.
+/// More than 64 nested containers fails with baddepth. Either error preserves the original output prefix.
+to_json_checked<T>(v const *T,out *str.Buf) !SerdeErr uses alloc:
+ start=out.len
+ issue=_JsonWrite.ok
+ encode_json_value(v,out,_CheckedJsonCodec{&issue,_MAX_DEPTH})
+ if issue==_JsonWrite.too_deep {out.truncate(start);fail baddepth}
+ if issue!=_JsonWrite.ok||!str.is_utf8(out.as_str()[start..]) {out.truncate(start);fail badtype}
+
+/// Encodes checked JSON into a new owning buffer.
+to_json_checked_buf<T>(v const *T) str.Buf!SerdeErr uses alloc:
+ out=str.buf_with_cap(128)
+ to_json_checked(v,&out)?
+ out
 
 _from_json_opt<U,P,C>(src str,pos *uint,dst *?U,policy P,remaining uint,codec C) !SerdeErr uses alloc:
  if (peek_json(src,pos) else badjson)=='n':

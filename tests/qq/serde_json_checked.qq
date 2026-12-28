@@ -1,0 +1,48 @@
+import std/json
+import std/math
+import std/serde
+import std/str
+import std/vec
+
+enum Change: replaced(uint)
+struct Choice: change ?Change
+struct Choices: items vec.Vec<Choice>
+struct Node: children vec.Vec<Node>
+
+test "checked JSON rejects a present unsupported value without altering the prefix":
+ items=vec.new<Choice>()
+ items.push(Choice{change=none})
+ values=Choices{items}
+ valid=serde.to_json_checked_buf(&values)?
+ assert(valid.as_str()=="{\"items\":[{\"change\":null}]}")
+ values.items.push(Choice{change=Change.replaced(7)})
+ assert(serde.to_json_buf(&values).as_str()=="{\"items\":[{\"change\":null},{\"change\":null}]}")
+ for _..300: values.items.push(Choice{change=none})
+ out=str.buf_with_cap(128);out.push("prefix:");capacity=out.cap
+ bad=false
+ serde.to_json_checked(&values,&out) !badtype {bad=true} !_ {assert(false)}
+ assert(bad&&out.as_str()=="prefix:"&&out.cap==capacity)
+
+test "checked JSON preserves valid encoding and rejects nonfinite and malformed text transactionally":
+ data=(str.buf_from("π\n"),-0.125,[1 as byte,2 as byte])
+ out=str.buf_from("prefix:")
+ serde.to_json_checked(&data,&out)?
+ expected=serde.to_json_buf(&data)
+ assert(out.as_str()[..7]=="prefix:"&&out.as_str()[7..]==expected.as_str())
+ assert(json.validate(out.as_str()[7..]))
+ f=math.inf();invalid="\x80";rejections=0
+ serde.to_json_checked(&f,&out) !badtype {rejections++} !_ {assert(false)}
+ serde.to_json_checked(&invalid,&out) !badtype {rejections++} !_ {assert(false)}
+ assert(rejections==2&&out.as_str()[7..]==expected.as_str())
+
+test "checked JSON counts records and vector containers at the depth boundary":
+ doc=str.buf_new()
+ for _..31: doc.push("{\"children\":[")
+ doc.push("{\"children\":[]}")
+ for _..31: doc.push("]}")
+ node=serde.from_json_exact<Node>(doc.as_str())?
+ assert(serde.to_json_checked_buf(&node)?.as_str()==doc.as_str())
+ outer=vec.new<Node>();outer.push(node)
+ out=str.buf_from("prefix:");limited=false
+ serde.to_json_checked(&outer,&out) !baddepth {limited=true} !_ {assert(false)}
+ assert(limited&&out.as_str()=="prefix:")
