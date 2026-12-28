@@ -4,6 +4,8 @@ Compression reads files in 65,535-byte chunks and writes one gzip member with a 
 
 Compress with `qq run bench/apps/gzip/main.qq -- INPUT OUTPUT.gz [LEVEL]`. Extract with `qq run bench/apps/gzip/main.qq -- -d INPUT.gz OUTPUT [MAX_BYTES]`. Extraction reads concatenated members and streams the decoded bytes to a temporary file. It publishes the file after all members pass verification. The optional byte limit applies to the total decoded output. Verify a stream without writing it with `qq run bench/apps/gzip/main.qq -- -t INPUT|- [MAX_BYTES]`.
 
+On Linux, qq-gzip requires a destination directory reached without symbolic links when it writes an archive or extracts to a named file. It also refuses a destination that is itself a symbolic link. GNU gzip can write through a linked parent directory. The comparison uses ordinary files in directories reached without symbolic links.
+
 ## Check and measure
 
 Run `python3 -B bench/apps/gzip/test_cli.py --qq-bin /path/to/qq` to check alias rejection, compression levels, atomic extraction and stream verification. The benchmark runner builds the app with the default `qq build --release` configuration before timing. It checks decoded output length and SHA-256 and requires one complete gzip member.
