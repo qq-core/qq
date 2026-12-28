@@ -39,7 +39,7 @@ args_all() vec.Vec<str> uses io alloc:
 
 /// Resolves the current directory into an owned `str.Buf` or returns `io`.
 cwd() str.Buf!io uses io alloc:
- owned.from_sys(sys_realpath(".") else io)
+ owned.adopt(0,sys_realpath(".") else io)
 
 /// Returns true when running on Windows (`OS == "Windows_NT"`).
 is_windows() bool uses io: env_or("OS","")=="Windows_NT"

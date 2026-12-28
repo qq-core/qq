@@ -1,13 +1,22 @@
+import std/_core_unsafe as raw
 import std/str
 
-// Transfer one uniquely owned runtime allocation with n initialized bytes.
-// WebGL and Web Audio use qq_alloc even for empty strings. Process capture can also return empty storage.
-// The pointer must be a base address accepted by realloc and free. An odd address marks borrowed storage.
-pkg adopt(p,n uint) str.Buf uses alloc:
- assert(p&1==0&&(p!=0||n==0))
+// Transfer one uniquely owned allocation. Its untagged base is valid for realloc and free.
+// Address and length inputs come from browser or process hosts. The first length bytes are initialized.
+// Only realpath and read_dir supply an owned string. Its pointer and length replace the zero address.
+pkg adopt<S>(p uint,source S) str.Buf uses alloc:
+ if S.kind!="str"&&S.type_id!=uint.type_id:
+  comptime_error("buffer transfer requires a byte length or runtime string")
+ n=if S.kind=="str": source.len else: source
  trust:
+  if S.kind=="str": p=source.ptr as uint
+  assert(p&1==0&&(p!=0||n==0))
   if n==0&&p!=0 {free(p as *byte);p=0}
   str.Buf{ptr=p as *byte len=n cap=n}
 
-// Only sys_realpath and sys_read_dir (including pinned directory handles) transfer storage through a string.
-pkg from_sys(s str) str.Buf uses alloc: adopt(trust {s.ptr as uint},s.len)
+test "adopting an allocated empty result permits fresh growth":
+ p=raw.storage<byte>(1)
+ use b=adopt(p as uint,0)
+ assert((b.ptr as uint)==0&&b.len==0&&b.cap==0)
+ b.push("new storage")
+ assert(b.as_str()=="new storage")
