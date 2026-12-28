@@ -191,62 +191,62 @@ valid(sm *Sema, pending uint, report bool=true) bool uses alloc mem io:
 
 // Include unresolved constants, especially tables whose elements need
 // another layout. The normal resolver remains responsible for diagnostics.
-_ref(sm *Sema, g *Graph, mi uint, name str) uses alloc mem:
- kb byte[128]
- key = pool.key_mi_buf(kb, mi, name, &sm.ctx.sp)
- if id = g.names.get(key) { g.refs.push(id); return }
+_ref(sm const *Sema,g *Graph,key *pool.LookupKey,mi uint,name str) uses alloc mem:
+ k=key.make(mi,name)
+ if id=g.names.get(k) {g.refs.push(id);return}
  if sm.has_imp[mi] == 0: return
- head = sm.sel_head.get(key) ?? NO
+ head=sm.sel_head.get(k) ??NO
  for which..2:
   if which == 1: head = sm.glob_head[mi]
   while head != NO:
    nd = sm.imp_nodes[head]; head = nd.next
-   if id = g.names.get(pool.key_mi_buf(kb, sm.exports.owner(nd.tmi,name), name, &sm.ctx.sp)) { g.refs.push(id); return }
+   if id=g.names.get(key.make(sm.exports.owner(nd.tmi,name),name)) {g.refs.push(id);return}
 
-_lengths(sm *Sema, g *Graph, mi, tid uint) uses alloc mem:
+_lengths(sm const *Sema,g *Graph,key *pool.LookupKey,mi,tid uint) uses alloc mem:
  te = sm.ctx.tys[tid]
  if te.kind == TE_ARRAY && te.flag:
-  if te.c > 0: _const_deps(sm, g, mi, te.c - 1)
+  if te.c > 0: _const_deps(sm,g,key,mi,te.c - 1)
   else:
-   if te.s2.len > 0 { tmi = sm.lookup_member_mod(mi, te.s, te.s2); if tmi != NO: _ref(sm, g, tmi, te.s2) }
-   _ref(sm, g, mi, te.s)
- if te.kind == TE_ARRAY || te.kind == TE_OPT: _lengths(sm, g, mi, te.a)
+   if te.s2.len > 0 {tmi=sm.lookup_member_mod(mi,te.s,te.s2);if tmi!=NO: _ref(sm,g,key,tmi,te.s2)}
+   _ref(sm,g,key,mi,te.s)
+ if te.kind==TE_ARRAY||te.kind==TE_OPT: _lengths(sm,g,key,mi,te.a)
  elif te.kind == TE_TUPLE || te.kind == TE_GENERIC:
-  for i..te.b: _lengths(sm, g, mi, sm.ctx.ids[te.a + i])
+  for i..te.b: _lengths(sm,g,key,mi,sm.ctx.ids[te.a+i])
 
-_const_deps(sm *Sema, g *Graph, mi, eid uint) uses alloc mem:
+_const_deps(sm const *Sema,g *Graph,key *pool.LookupKey,mi,eid uint) uses alloc mem:
  ex = sm.ctx.exprs[eid]
- if ex.kind == EK_IDENT: _ref(sm, g, mi, ex.s)
+ if ex.kind==EK_IDENT: _ref(sm,g,key,mi,ex.s)
  elif ex.kind == EK_FIELD:
   be = sm.ctx.exprs[ex.a]
   if be.kind == EK_IDENT:
    tmi = sm.lookup_member_mod(mi, be.s, ex.s)
-   if tmi != NO: _ref(sm, g, tmi, ex.s)
-  _const_deps(sm, g, mi, ex.a)
- elif ex.kind == EK_CAST || ex.kind == EK_UNARY: _const_deps(sm, g, mi, ex.b)
+   if tmi!=NO: _ref(sm,g,key,tmi,ex.s)
+  _const_deps(sm,g,key,mi,ex.a)
+ elif ex.kind==EK_CAST||ex.kind==EK_UNARY: _const_deps(sm,g,key,mi,ex.b)
  elif ex.kind == EK_BINARY:
-  _const_deps(sm, g, mi, ex.b); _const_deps(sm, g, mi, ex.c)
+  _const_deps(sm,g,key,mi,ex.b);_const_deps(sm,g,key,mi,ex.c)
  elif ex.kind == EK_CALL && (ex.ival == 1 || ex.ival == 2):
-  for i..ex.ival: _const_deps(sm, g, mi, sm.ctx.cargs[ex.d + i].val)
+  for i..ex.ival: _const_deps(sm,g,key,mi,sm.ctx.cargs[ex.d+i].val)
  elif ex.kind == EK_ARRAY:
-  for i..ex.b: _const_deps(sm, g, mi, sm.ctx.ids[ex.a + i])
+  for i..ex.b: _const_deps(sm,g,key,mi,sm.ctx.ids[ex.a+i])
 
-_deps(sm *Sema, g *Graph, j Job) uses alloc mem:
+_deps(sm const *Sema,g *Graph,key *pool.LookupKey,j Job) uses alloc mem:
  if j.mi == NO: return
  d = sm.ctx.decls[j.idx]
  if d.kind == DK_CONST:
-  if d.ty != NO: _lengths(sm, g, j.mi, d.ty)
-  _const_deps(sm, g, j.mi, d.val)
+  if d.ty!=NO: _lengths(sm,g,key,j.mi,d.ty)
+  _const_deps(sm,g,key,j.mi,d.val)
  elif d.kind == DK_STRUCT:
-  for i..d.d: _lengths(sm, g, j.mi, sm.ctx.fields[d.c + i].ty)
+  for i..d.d: _lengths(sm,g,key,j.mi,sm.ctx.fields[d.c+i].ty)
  elif d.kind == DK_ENUM:
   for i..d.d:
    v = sm.ctx.variants[d.c + i]
-   for k..v.f_n: _lengths(sm, g, j.mi, sm.ctx.fields[v.f_s + k].ty)
+   for k..v.f_n: _lengths(sm,g,key,j.mi,sm.ctx.fields[v.f_s+k].ty)
 
 _order(sm *Sema) bool uses alloc mem io:
  ns = sm.structs.len
  use gsp = pool.pool_new()
+ use key=pool.LookupKey{}
  use g = Graph{jobs=vec.new<Job>() names=map.str_new() refs=vec.new<uint>() order=vec.new<uint>()}
  for i..ns:
   s = sm.structs[i]
@@ -265,7 +265,7 @@ _order(sm *Sema) bool uses alloc mem io:
    g.jobs.push(Job{mi=mi idx=m.decl_s + di})
  for i..g.jobs.len:
   start = g.refs.len
-  _deps(sm, &g, g.jobs[i])
+  _deps(sm,&g,&key,g.jobs[i])
   g.jobs[i].start = start; g.jobs[i].count = g.refs.len - start
  acyclic = _walk(sm, &g, false)
  prev = sm.mono_depth
