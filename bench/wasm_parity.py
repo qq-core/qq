@@ -82,7 +82,7 @@ def bindings(data):
     errors = None
     for section, start, end in sections(data):
         if section == 0:
-            key, pos = name(data, start)
+            key, pos = name(data, start, end)
             if key == "qq.errors":
                 if errors is not None:
                     raise ValueError("duplicate qq.errors section")
@@ -90,12 +90,18 @@ def bindings(data):
                 if not isinstance(errors, dict):
                     raise ValueError("invalid qq.errors section")
         elif section == 7:
-            size, pos = leb(data, start)
+            size, pos = leb(data, start, end)
             for _ in range(size):
-                symbol, pos = name(data, pos)
-                initialize |= symbol == "__qq_init"
-                _, pos = leb(data, pos + 1)
-            assert pos == end
+                symbol, pos = name(data, pos, end)
+                if pos == end:
+                    raise ValueError("missing Wasm export kind")
+                if symbol == "__qq_init":
+                    if data[pos] != 0 or initialize:
+                        raise ValueError("invalid Wasm initializer export")
+                    initialize = True
+                _, pos = leb(data, pos + 1, end)
+            if pos != end:
+                raise ValueError("trailing Wasm exports")
     return initialize, errors or {}
 
 
