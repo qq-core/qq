@@ -132,7 +132,7 @@ pkg norm_path(p str) ?str.Buf uses alloc:
  path.norm(rooted.as_str())
 
 MemFs._fault(p str,tag,flags uint) uses alloc:
- canon=norm_path(p) else return
+ let canon=norm_path(p) else: return
  if tag==ERR_NONE {_=_faults.remove(canon.as_str());return}
  _faults.set(canon.as_str(),(tag & _FAULT_TAG_MASK)|flags)
 
@@ -149,7 +149,7 @@ MemFs.clear_fault(p str) uses alloc: fail_path(p,ERR_NONE)
 MemFs.clear_faults(): _faults.clear()
 
 MemFs._take_fault(canon str,mask_a,mask_b uint) uint:
- raw=_faults.get(canon) else return ERR_NONE
+ let raw=_faults.get(canon) else: return ERR_NONE
  tag=raw & _FAULT_TAG_MASK
  if tag!=mask_a&&tag!=mask_b&&tag!=ERR_IO: return ERR_NONE
  if (raw & _FAULT_ONCE_BIT)!=0: _=_faults.remove(canon)
@@ -232,7 +232,7 @@ pkg MemFs.read_at(cs str,dst bytes,offset uint) uint!read:
  n
 
 pkg MemFs.real_path(p str) ?str.Buf uses alloc:
- canon=norm_path(p) else return none
+ let canon=norm_path(p) else: return none
  cs=canon.as_str()
  if !_files.has(cs)&&!_dirs.has(cs): return none
  canon
@@ -272,7 +272,7 @@ MemFs.read_into(p str,out *str.Buf)!open|read uses io alloc:
 
 /// Returns `fs.PK_FILE`, `fs.PK_DIR`, or `fs.PK_MISSING` for `p`.
 MemFs.path_kind(p str) int uses alloc:
- canon=norm_path(p) else return fs.PK_MISSING
+ let canon=norm_path(p) else: return fs.PK_MISSING
  cs=canon.as_str()
  if _files.has(cs): return fs.PK_FILE
  if _dirs.has(cs): return fs.PK_DIR
@@ -377,7 +377,7 @@ MemFs.dir_count() uint: _dirs.len()
 _advance_wall(a int,delta uint) int:
  // Flip the sign bit to put signed timestamps in unsigned order.
  sign=1 <<63
- rank=math.checked_add_u64((a as uint)^sign,delta) else return 0x7fff_ffff_ffff_ffff
+ let rank=math.checked_add_u64((a as uint)^sign,delta) else: return 0x7fff_ffff_ffff_ffff
  (rank^sign) as int
 
 /// A frozen clock with separate monotonic, boot and wall time and a log of virtual sleeps.

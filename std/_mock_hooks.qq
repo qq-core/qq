@@ -91,10 +91,10 @@ _store(fi uint,h const *_Handle) *mock.MemFs uses state:
 
 _relink(i uint,a,b str) int uses state alloc io:
  f=&_frames[i]
- src=mock.norm_path(a) else return -1
+ let src=mock.norm_path(a) else: return -1
  dst=str.buf_new()
  if b.len>0:
-  named=mock.norm_path(b) else return -1
+  let named=mock.norm_path(b) else: return -1
   dst=named.take()
   if dst.as_str()==src.as_str(): return if f.files.is_file(a): 0 else: -1
  victim=if b.len==0: src.as_str() else: dst.as_str()
@@ -166,7 +166,7 @@ pkg fd_open(p str,flags,mode uint) int uses state sync io alloc:
   if flags==3:
    st=files.stat(p) !io: return -1
    pos=st.size
-  canon=mock.norm_path(p) else return -1
+  let canon=mock.norm_path(p) else: return -1
   _handles.push(_Handle{id=_fd_serial frame=_frames[i].id thread=_thread() pos
    readable=(flags in 0,2,5) writable=(flags in 1,2,3,4,5) append=(flags==3) path=canon})
   return (_FD_MARK|_fd_serial) as int
@@ -184,11 +184,11 @@ pkg fd_close(fd uint) int uses state sync alloc io:
 _fd_read_at(fd uint,dst bytes,offset uint,move bool) int uses state sync io alloc:
  _lock()
  defer: _unlock()
- hi=_fd_slot(fd) else return -1
+ let hi=_fd_slot(fd) else: return -1
  h=&_handles[hi]
  if !h.readable: return -1
  if move: offset=h.pos
- fi=_frame_slot(h.frame) else return -1
+ let fi=_frame_slot(h.frame) else: return -1
  n=_store(fi,h).read_at(h.path.as_str(),dst,offset) !read: return -1
  if move: _handles[hi].pos=offset+n
  n as int
@@ -196,10 +196,10 @@ _fd_read_at(fd uint,dst bytes,offset uint,move bool) int uses state sync io allo
 _fd_write_at(fd uint,data str,offset uint,move bool) int uses state sync io alloc:
  _lock()
  defer: _unlock()
- hi=_fd_slot(fd) else return -1
+ let hi=_fd_slot(fd) else: return -1
  h=&_handles[hi]
  if !h.writable: return -1
- fi=_frame_slot(h.frame) else return -1
+ let fi=_frame_slot(h.frame) else: return -1
  files=_store(fi,h)
  path=h.path.as_str()
  if move:
@@ -216,7 +216,8 @@ pkg fd_size(fd uint) int uses state sync io alloc:
  _lock()
  defer: _unlock()
  if hi=_fd_slot(fd):
-  h=&_handles[hi];fi=_frame_slot(h.frame) else return -1
+  h=&_handles[hi]
+  let fi=_frame_slot(h.frame) else: return -1
   st=_store(fi,h).stat(h.path.as_str()) !io: return -1
   return st.size as int
  -1
@@ -226,7 +227,8 @@ pkg fd_seek(fd uint,off,whence int) int uses state sync io alloc:
  _lock()
  defer: _unlock()
  if hi=_fd_slot(fd):
-  h=&_handles[hi];fi=_frame_slot(h.frame) else return -1
+  h=&_handles[hi]
+  let fi=_frame_slot(h.frame) else: return -1
   st=_store(fi,h).stat(h.path.as_str()) !io: return -1
   base=if whence==fs.SEEK_SET: 0
   elif whence==fs.SEEK_CUR: h.pos as int
@@ -247,7 +249,8 @@ pkg fd_truncate(fd uint,n uint) int uses state sync io alloc:
  _lock()
  defer: _unlock()
  if hi=_fd_slot(fd):
-  h=&_handles[hi];fi=_frame_slot(h.frame) else return -1
+  h=&_handles[hi]
+  let fi=_frame_slot(h.frame) else: return -1
   if !h.writable: return -1
   _store(fi,h).resize(h.path.as_str(),n) !io: return -1
   return 0
@@ -381,9 +384,9 @@ _raw_stat_fd(fd uint,out *uint[3]) int uses state sync io alloc:
  if !_is_virtual(fd): return file_stat(fd,out)
  _lock()
  defer: _unlock()
- hi=_fd_slot(fd) else return -1
+ let hi=_fd_slot(fd) else: return -1
  h=&_handles[hi]
- fi=_frame_slot(h.frame) else return -1
+ let fi=_frame_slot(h.frame) else: return -1
  st=_store(fi,h).stat(h.path.as_str()) !io: return -1
  _stat(st,out)
 
@@ -424,7 +427,7 @@ _raw_real_path(p str) ?str uses state sync io alloc:
  _lock()
  if i=_current(false):
   defer: _unlock()
-  canon=_frames[i].files.real_path(p) else return none
+  let canon=_frames[i].files.real_path(p) else: return none
   return _publish_owned(canon.take())
  _unlock()
  sys_realpath(p)
