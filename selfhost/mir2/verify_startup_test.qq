@@ -1,0 +1,81 @@
+import ir.*
+import types: BOOL,VOID,U64
+import verify
+import verify_graph: Failure
+import verify_order: Orders,Order,Step,Evidence,Relation
+
+_at() SourceLoc: SourceLoc{file=1 line=7 col=5}
+
+test "startup verifies a call without reserving a function id":
+ use table=signatures.new(1,extern_count=1)
+ table.define(0,[U64],U64)
+ assert(table.define_extern(0,[U64],U64))
+ use m=Mir{}
+ start=m.start([])
+ arg=m.add(Inst{op=LIT ty=U64 x=17})
+ got=m.call(0,U64,[arg],_at())
+ m.finish(start,Term{kind=RET})
+ assert(verify.check_for(&m,[],VOID)==Failure{issue=.instruction block=start at=got})
+ assert(verify.check_startup(&m,&table)==none)
+ ext=table.extern_callee(0) else:
+  assert(false)
+  return
+ m.calls[0].callee=ext
+ assert(verify.check_startup(&m,&table)==none)
+ m.calls[0].callee=ext+1
+ assert(verify.check_startup(&m,&table)==Failure{issue=.instruction block=start at=got})
+ m.calls[0].callee=0
+ m.code[arg].ty=BOOL
+ m.code[arg].x=1
+ assert(verify.check_startup(&m,&table)==Failure{issue=.instruction block=start at=got})
+
+test "startup rejects entry formals and a nonvoid or fallible ABI":
+ use table=signatures.new(1)
+ table.define(0,[U64],VOID)
+ use m=Mir{}
+ start=m.start([U64])
+ m.finish(start,Term{kind=RET})
+ assert(verify.check_body(&m,&table,0)==none)
+ assert(verify.check_startup(&m,&table)==Failure{issue=.signature block=~0})
+ use plain=Mir{}
+ first=plain.start([])
+ plain.finish(first,Term{kind=RET})
+ assert(verify.check_startup(&plain,&table)==none)
+ plain.result=U64
+ assert(verify.check_startup(&plain,&table)==Failure{issue=.signature block=~0})
+ plain.result=VOID
+ plain.fallible=true
+ assert(verify.check_startup(&plain,&table)==Failure{issue=.signature block=~0})
+ use empty=signatures.new(0)
+ use invented=Mir{}
+ entry=invented.start([])
+ call=invented.call(0,VOID,[],_at())
+ invented.finish(entry,Term{kind=RET})
+ assert(verify.check_startup(&invented,&empty)==Failure{issue=.instruction block=entry at=call})
+
+test "startup replays guard witnesses before accepting the body":
+ use table=signatures.new(1)
+ table.define(0,[U64],VOID)
+ use m=Mir{}
+ start=m.start([])
+ first=m.add(Inst{op=LIT ty=U64 x=1})
+ last=m.add(Inst{op=LIT ty=U64 x=2})
+ cond=m.add(Inst{op=LE ty=BOOL x=first y=last})
+ yes=m.edge(1,[first,last])
+ no=m.edge(2,[])
+ m.finish(start,Term{kind=BRANCH value=cond =yes =no})
+ guarded=m.start([U64,U64])
+ arg=m.blocks[guarded].first
+ _=m.call(0,VOID,[arg],_at())
+ m.finish(guarded,Term{kind=RET})
+ exit=m.start([])
+ m.finish(exit,Term{kind=RET})
+ use orders=Orders{}
+ orders.add_block([],2)
+ orders.add_block([Order{left=0 right=1 relation=Relation.le}],0)
+ orders.add_block([],0)
+ orders.add_edge(start,0,[Step{evidence=Evidence.guard}])
+ orders.add_edge(start,1,[])
+ assert(verify.check_startup(&m,&table,orders=&orders)==none)
+ orders.facts[0].relation=Relation.lt
+ assert(verify.check_startup(&m,&table,orders=&orders)==Failure{issue=.order block=start at=0})

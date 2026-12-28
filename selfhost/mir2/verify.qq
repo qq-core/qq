@@ -122,6 +122,17 @@ check_body(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage
  params=table.param_types[a..a+decl.params.count]
  modes=table.param_modes[a..a+decl.params.count]
  if error=_declaration(m,params,decl.result,layouts,decl.fallible,modes): return error
+ _replay(m,params,modes,table,layouts,orders)
+
+/// Check initialization code with a void, nonfallible ABI and no formals.
+check_startup(m const *Mir,table const *Signatures,layouts ?const *Storage=none,
+ orders ?const *Orders=none) ?Failure uses alloc:
+ if error=shape(m,layouts): return error
+ if error=_declaration(m,[],VOID,layouts): return error
+ _replay(m,[],[],table,layouts,orders)
+
+_replay(m const *Mir,params const []uint,modes const []byte,table const *Signatures,
+ layouts ?const *Storage,orders ?const *Orders) ?Failure uses alloc:
  // Call checks match exact indices to cited rows. Accept only after replaying those rows on every edge.
  if failure=_blocks(m,params,modes,table,layouts,orders): return failure
  if proof=orders:
