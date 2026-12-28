@@ -1,0 +1,32 @@
+packed struct Unsigned: first byte,value ?uint,last byte
+packed struct Signed: first byte,value ?i64,last byte
+
+mut touched word=0
+
+_unsigned(n uint) ?uint!missing:
+ if n==0: return none
+ if n==1: fail missing
+ if n==4: return 0
+ n+1
+
+_signed(n uint) ?i64!missing:
+ if n==2: return none
+ if n==3: fail missing
+ if n==4: return 0
+ 0-(n as i64)
+
+_relay(n uint) ?uint!missing uses state:
+ defer {touched=0xcafe}
+ _unsigned(n)?
+
+main() uint uses mem state:
+ input=load(0x80401000 as const *uint)
+ n=input&0x7fffffffffffffff
+ u=Unsigned{first=13 value=_relay(n) catch {missing: 0x4312} last=42}
+ s=Signed{first=7 value=_signed(n) catch {missing: -55} last=17}
+ if u.first!=13||u.last!=42||s.first!=7||s.last!=17||touched!=0xcafe: return 0xbad
+ if (input>>63)!=0:
+  if value=s.value: return value as uint
+  return 0x4322
+ if value=u.value: return value
+ 0x4321

@@ -1,0 +1,15 @@
+packed struct Result: first byte,value ?uint,last byte
+
+_increment(n uint) uint: n+1
+_maybe(n uint) ?uint: if n==0: none else: _increment(n)
+_call(f fn(uint) ?uint,n uint) ?uint: f(n)
+
+main() uint uses mem:
+ n=load(0x80401000 as const *uint)
+ if n==17:
+  result=Result{first=17 value=_maybe(n) last=42}
+  if result.first!=17||result.last!=42: return 0x1234
+  if value=result.value: return value
+  return 0x4321
+ if value=_call(_maybe,n): return value
+ 0x4321
