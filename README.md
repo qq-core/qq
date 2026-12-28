@@ -66,7 +66,7 @@ The [seven shared-task results](bench/agent_cost/RESULTS.md) count source and me
 
 The [three earlier agent trials](https://qq-lang.com/benchmarks/#agents) used qq v0.8.17 and also recorded input and output tokens. The qq sessions starting with `ai.txt` took 140 build turns in total. Rust took 76, Go took 43 and Blood took 203. The three qq sessions starting with `SKILL.md` took 154 and are shown separately. There was one session per task and setup. The reports omit the model and effort settings, and the token counts alone cannot establish cost.
 
-In the [15-application comparison](bench/agent_cost/friction.md#building-15-applications), qq used fewer production source tokens than Rust and Go on 11 tasks each. Rust and Go each took fewer build turns than qq on all 15. Mean model output per task was 19.8% higher for qq than for Rust (47,637 tokens against 39,769).
+In the [15-application comparison](bench/agent_cost/friction.md#building-15-applications), qq used fewer production source tokens than Rust and Go on 11 tasks each. Rust and Go each took fewer build turns than qq on all 15. On 9 of 15 tasks, qq sessions produced more model output tokens than Rust sessions. The mean per task was 19.8% higher for qq (47,637 tokens against 39,769).
 
 Each setup ran once per task. These figures use the qq sessions that started with the project documentation. The [per-task counts](bench/agent_cost/paired-application-records.csv) also give build turns for a second qq group that used the standalone guide. The records omit the model, effort setting, input tokens and elapsed time, so we can’t compare total cost or time to a working program.
 
