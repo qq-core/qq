@@ -333,7 +333,7 @@ U64Set.add(k uint) bool uses alloc:
 
 /// Removes `k` in O(1). Returns `true` if present.
 U64Set.remove(k uint) bool uses alloc:
- i=_idx.get(k) else return false
+ let i=_idx.get(k) else: return false
  _=_idx.remove(k)
  _=_keys.swap_remove(i)
  if i < _keys.len: _idx.set(_keys[i],i)
