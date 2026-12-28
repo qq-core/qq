@@ -291,16 +291,61 @@ Save this version and try `qq run main.qq`. It prints `2 readings`. Now `show` b
 
 What if you want `show` to take the buffer? Change its parameter back to `text Buf` and give it `uses io alloc`. The output stays the same. Run the cost command again. This time you'll see `"inferred_effects":["alloc","io"]` because `show` closes the buffer.
 
-Cleanup also counts in a generic function. Once the compiler knows what `T` is, it can include the effects of closing a value of that type. Those effects reach the caller too.
+### What if the type changes?
+
+Let's keep the first of two labels and let the second one go. Use the same `keep_first` helper with numbers and then with buffers. Which call to `keep_first` needs `alloc`?
+
+```qq expect-error: E105
+import std/str
+
+keep_first<T>(first, spare T) T: first
+
+label(left, right str.Buf) str.Buf: keep_first(left,right)
+
+main() uses alloc io:
+ print_u(keep_first(2,9))
+ text=label(str.buf_from("Cocoa"),str.buf_from("Pip"))
+ puts(text)
+```
+
+*Listing 1.5p. Returning one value and leaving the other for cleanup*
+
+Save the program as `main.qq` and run `qq check main.qq`.
+
+```text
+main.qq:5:1: error[E105]: function 'label' performs undeclared effect(s): alloc
+main.qq:5:37: note: calling 'keep_first' requires alloc
+```
+
+The call with `2` and `9` returns a number. Neither number needs cleanup. When `label` passes two buffers, `keep_first` returns the first one and closes the spare. Closing a buffer requires `alloc`, even though both buffers were created in `main`. The effect reaches `label` through the call, so add `uses alloc` to `label`.
+
+```qq run
+import std/str
+
+keep_first<T>(first, spare T) T: first
+
+label(left, right str.Buf) str.Buf uses alloc: keep_first(left,right)
+
+main() uses alloc io:
+ print_u(keep_first(2,9))
+ text=label(str.buf_from("Cocoa"),str.buf_from("Pip"))
+ puts(text)
+```
+
+*Listing 1.5q. Declaring the cleanup effect at the caller*
+
+Run `qq run main.qq`. You'll see `2` and then `Cocoa`. Now run `qq cost --fn keep_first --json main.qq`. Find the two versions of `keep_first` in `functions`. The one ending in `<uint>` has an empty `inferred_effects` list. The one ending in `<Buf>` lists `alloc`. The generic helper's signature can stay the same for both. The returned buffer belongs to `main`. See [deciding where cleanup belongs](ownership-and-cleanup.md#decide-where-cleanup-belongs) for what happens when `text` goes out of scope.
+
+If `keep_first` itself did some printing, it would also need `uses io`. That effect would apply to both calls. The cleanup effect depends on the type of the value left behind.
 
 ## Rules
 
-- Declare effects on public functions and interface methods. Include effects that reach you through helpers and cleanup.
+- Declare effects on public functions and interface methods. Follow the calls and account for cleanup. If a helper takes a type argument, check what closing that type requires.
 - Read `!` for what can go wrong and `uses` for what the function can do along the way.
 - Keep a decision separate from the clock, random draw or other input it depends on. Then you can test the decision with values you choose.
 
 ## Summary
 
-You followed `io` through a helper and `alloc` through a call to `close`. You also replaced a raw pointer with a slice and gave the caller a way to handle a short packet.
+You followed `io` through a helper and `alloc` through cleanup. You saw how the cleanup effects of a generic call depend on the type of its argument. You also replaced a raw pointer with a slice and gave the caller a way to handle a short packet.
 
 So far we've called a function by name. Next we'll [pass the rule itself to a loop](closures-and-modules.md) and see how the caller accounts for a callback's effects.
