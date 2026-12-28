@@ -1,0 +1,130 @@
+import mir2/ir
+import mir2/types
+import mir2/signatures
+import mir2/verify
+
+// An invalid location must be caught before either C or runtime requirements change.
+test "MirV2 C11 replays the body before emitting its division helper":
+ use table=signatures.new(1)
+ table.define(0,[types.I64 as uint,types.I64 as uint],types.I64)
+ use body=ir.Mir{result=types.I64}
+ entry=body.start([types.I64,types.I64])
+ loc=ir.SourceLoc{line=3 col=7}
+ value=body.add(ir.Inst{op=ir.DIV ty=types.I64 x=0 y=1 =loc})
+ body.finish(entry,ir.Term{kind=ir.RET =value =loc})
+ g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+ assert(mirv2_c11.emit(&g,&body,&table,0,1))
+ assert(g.need_div&&str.contains(g.out.as_str(),"qq_sdiv"))
+ size=g.out.len
+ g.need_div=false
+ body.code[value].loc=ir.SourceLoc{}
+ assert(!mirv2_c11.emit(&g,&body,&table,0,1))
+ assert(g.out.len==size&&!g.need_div)
+
+// A backedge can read two parameters in the opposite order from their destinations.
+test "MirV2 C11 snapshots swapped block arguments":
+ use table=signatures.new(1)
+ table.define(0,[types.BOOL as uint,types.U64 as uint,types.U64 as uint],types.U64)
+ use body=ir.Mir{result=types.U64}
+ entry=body.start([types.BOOL,types.U64,types.U64])
+ loop=body.start([types.BOOL,types.U64,types.U64])
+ first=body.blocks[loop].first
+ stop=body.add(ir.Inst{op=ir.LIT ty=types.BOOL})
+ done=body.start([types.U64])
+ to_loop=body.edge(loop,[0,1,2])
+ swap=body.edge(loop,[stop,first+2,first+1])
+ to_done=body.edge(done,[first+1])
+ body.finish(entry,ir.Term{kind=ir.JUMP yes=to_loop})
+ body.finish(loop,ir.Term{kind=ir.BRANCH value=first yes=swap no=to_done})
+ body.finish(done,ir.Term{kind=ir.RET value=body.blocks[done].first})
+ g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+ assert(mirv2_c11.emit(&g,&body,&table,0,0))
+ assert(str.contains(g.out.as_str(),r"uint64_t qqme_1=qqmv_5;
+uint64_t qqme_2=qqmv_4;
+qqmv_3=qqme_0;
+qqmv_4=qqme_1;
+qqmv_5=qqme_2;
+goto qqmb_1;
+"))
+
+_declines_without_output(body const *ir.Mir,table const *signatures.Signatures) uses alloc mem:
+ assert(verify.check_body(body,table,0)==none)
+ g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+ g.out.push("header")
+ g.eb.push("buffer")
+ g.traps.on=true
+ accepted=mirv2_c11.emit(&g,body,table,0,1)
+ assert(g.out.as_str()=="header"&&g.eb.as_str()=="buffer")
+ assert(!g.need_div&&!g.need_trap&&!g.usage.builtins[tys.BI_TRAP]&&g.traps.sites.len==0)
+ assert(!accepted)
+
+test "MirV2 C11 declines the fallible ABI before emitting a return":
+ use table=signatures.new(1)
+ table.define(0,[],types.U64,fallible=true)
+ use body=ir.Mir{result=types.U64 fallible=true}
+ entry=body.start([])
+ value=body.add(ir.Inst{op=ir.LIT ty=types.U64 x=31})
+ body.finish(entry,ir.Term{kind=ir.RET =value})
+ _declines_without_output(&body,&table)
+
+test "MirV2 C11 declines a borrowed formal before binding scalar ordinals":
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[types.U64 as uint,types.U64],
+  [signatures.SHARED,signatures.BY_VALUE],types.U64))
+ use body=ir.Mir{result=types.U64}
+ entry=body.start([types.U64])
+ body.finish(entry,ir.Term{kind=ir.RET})
+ _declines_without_output(&body,&table)
+
+test "MirV2 C11 declines a verified foreign call before emitting its internal symbol":
+ use table=signatures.new(1,extern_count=1)
+ table.define(0,[],types.U64)
+ assert(table.define_extern(0,[],types.U64))
+ callee=table.entries.len
+ assert(table.extern_callee(0)==callee)
+ use body=ir.Mir{result=types.U64}
+ entry=body.start([])
+ loc=ir.SourceLoc{line=3 col=7}
+ value=body.call(callee,types.U64,[],loc)
+ body.finish(entry,ir.Term{kind=ir.RET =value})
+ _declines_without_output(&body,&table)
+
+test "MirV2 C11 declines a verified borrowed call before emitting a scalar operand":
+ use table=signatures.new(2)
+ table.define(0,[],types.U64)
+ assert(table.define_borrows(1,[types.U64 as uint],[signatures.MUTABLE],types.U64))
+ use body=ir.Mir{result=types.U64}
+ entry=body.start([])
+ slot=body.slot(types.U64)
+ at=body.root(slot)
+ initial=body.add(ir.Inst{op=ir.LIT ty=types.U64 x=5})
+ _=body.add(ir.Inst{op=ir.STORE x=at y=initial})
+ loc=ir.SourceLoc{line=3 col=7}
+ value=body.call(1,types.U64,[at],loc,borrow_order=[0])
+ body.finish(entry,ir.Term{kind=ir.RET =value})
+ _declines_without_output(&body,&table)
+
+test "MirV2 C11 preflights control transfers before a checked division can mutate the shell":
+ use table=signatures.new(1)
+ table.define(0,[types.U64 as uint,types.U64],types.U64)
+ use body=ir.Mir{result=types.U64}
+ entry=body.start([types.U64,types.U64])
+ loc=ir.SourceLoc{line=3 col=7}
+ value=body.add(ir.Inst{op=ir.DIV ty=types.U64 x=0 y=1 =loc})
+ next=body.start([types.U64])
+ edge=body.edge(next,[value])
+ term=body.switch_term(value,[ir.SwitchCase{bits=0 =edge}],edge)
+ body.finish(entry,term)
+ body.finish(next,ir.Term{kind=ir.RET value=body.blocks[next].first})
+ _declines_without_output(&body,&table)
+
+test "MirV2 C11 marks the runtime for a standalone trap":
+ use table=signatures.new(1)
+ table.define(0,[],types.VOID)
+ use body=ir.Mir{}
+ entry=body.start([])
+ loc=ir.SourceLoc{line=3 col=7}
+ body.finish(entry,ir.Term{kind=ir.TRAP value=1 =loc})
+ g=cgen.CGen{out=str.buf_new() eb=str.buf_new()}
+ assert(mirv2_c11.emit(&g,&body,&table,0,1))
+ assert(g.need_trap&&g.usage.builtins[tys.BI_TRAP]&&str.contains(g.out.as_str(),"qq_trap(1)"))

@@ -1,0 +1,124 @@
+/// C11 integer operations over already evaluated SSA values.
+import cgen.*
+import mir2/ir
+import mir2/types
+import ast: BO_DIV,BO_REM
+
+pkg name(g *CGen,id uint) uses alloc mem:
+ w(g,"qqmv_")
+ wu(g,id)
+
+pkg scalar(ty byte) str:
+ match ty:
+  types.I8: "int8_t"
+  types.I16: "int16_t"
+  types.I32: "int32_t"
+  types.U8: "uint8_t"
+  types.U16: "uint16_t"
+  types.U32: "uint32_t"
+  types.I64: "int64_t"
+  types.U64: "uint64_t"
+  types.BOOL: "bool"
+  _: ""
+
+pkg decl(g *CGen,ty byte,id uint) uses alloc mem:
+ w(g,scalar(ty))
+ wb(g,' ')
+ name(g,id)
+
+_raw(g *CGen,id uint) uses alloc mem:
+ w(g,"qqmw_")
+ wu(g,id)
+
+_start(g *CGen,ty byte,id uint) uses alloc mem:
+ if types.signed(ty):
+  w(g,"uint")
+  wu(g,types.width(ty))
+  w(g,"_t ")
+  _raw(g,id)
+ else: decl(g,ty,id)
+ wb(g,'=')
+
+_finish(g *CGen,ty byte,id uint) uses alloc mem:
+ w(g,";\n")
+ if !types.signed(ty): return
+ // Reconstruct the signed value using only in-range conversions.
+ bits=types.width(ty)
+ sign=1<<(bits-1)
+ decl(g,ty,id)
+ wb(g,'=')
+ _raw(g,id)
+ wb(g,'>')
+ wu(g,sign-1)
+ w(g,"ULL?-1-(int64_t)(")
+ wu(g,sign|(sign-1))
+ w(g,"ULL-")
+ _raw(g,id)
+ w(g,"):(int64_t)")
+ _raw(g,id)
+ w(g,";\n")
+
+pkg literal(g *CGen,ty byte,id,bits uint) uses alloc mem:
+ _start(g,ty,id)
+ wu(g,bits)
+ w(g,"ULL")
+ _finish(g,ty,id)
+
+pkg arithmetic(g *CGen,ty byte,id,lhs,rhs uint,op byte) uses alloc mem:
+ _start(g,ty,id)
+ w(g,"(uint64_t)")
+ name(g,lhs)
+ wb(g,op)
+ w(g,"(uint64_t)")
+ name(g,rhs)
+ _finish(g,ty,id)
+
+pkg shift(g *CGen,v ir.Inst,id uint) uses alloc mem:
+ _start(g,v.ty,id)
+ if v.op==ir.SHR&&types.signed(v.ty):
+  // Unsigned operations give a sign-filled right shift for negative inputs.
+  name(g,v.x)
+  w(g,"<0?~(~(uint64_t)")
+  name(g,v.x)
+  w(g,">>")
+  _count(g,v.y)
+  w(g,"):")
+ w(g,"(uint64_t)")
+ name(g,v.x)
+ w(g,if v.op==ir.SHL: "<<" else: ">>")
+ _count(g,v.y)
+ _finish(g,v.ty,id)
+
+_count(g *CGen,id uint) uses alloc mem:
+ w(g,"((uint64_t)")
+ name(g,id)
+ w(g,"&63u)")
+
+pkg cast(g *CGen,v ir.Inst,id uint) uses alloc mem:
+ _start(g,v.ty,id)
+ name(g,v.x)
+ _finish(g,v.ty,id)
+
+pkg divide(g *CGen,v ir.Inst,id uint) uses alloc mem:
+ signed=types.signed(v.ty)
+ wide=if signed: "int64_t" else: "uint64_t"
+ if g.has_lines(): emit_line_dir(g,v.loc.file,v.loc.line)
+ _start(g,v.ty,id)
+ first=g.eb.len
+ cgen_trap.division(g,signed,if v.op==ir.DIV: BO_DIV else: BO_REM,wide,wide,v.loc.file,v.loc.line,true)
+ eb_flush(g,first)
+ name(g,v.x)
+ w(g,"),(")
+ w(g,wide)
+ w(g,")(")
+ name(g,v.y)
+ w(g,")))")
+ _finish(g,v.ty,id)
+
+pkg compare(g *CGen,id,lhs,rhs uint,op str) uses alloc mem:
+ decl(g,types.BOOL,id)
+ wb(g,'=')
+ name(g,lhs)
+ w(g,op)
+ name(g,rhs)
+ w(g,";\n")

@@ -1,0 +1,171 @@
+/// Emit an independently checked scalar SSA body inside a C11 signature.
+import cgen.*
+import mir2/ir
+import mir2/types
+import mir2/verify
+import mir2/signatures
+import mir2/signatures: BY_VALUE
+import mirv2_bridge_expr: scalar_tag
+import mirv2_c11_ops: scalar,decl,name,literal,arithmetic,compare,divide,shift,cast
+
+pkg emit(g *CGen,m const *ir.Mir,table const *signatures.Signatures,fid,files uint) bool uses alloc mem:
+ if verify.check_body(m,table,fid)!=none||!_supported_body(m,table,fid,files): return false
+ _body(g,m)
+ true
+
+_scalar_abi(table const *signatures.Signatures,fid uint) bool:
+ if fid>=table.entries.len: return false
+ sig=table.entries[fid]
+ if sig.fallible||(sig.result!=types.VOID&&scalar(scalar_tag(sig.result)).len==0): return false
+ for i in sig.params.first..sig.params.first+sig.params.count:
+  if table.param_modes[i]!=BY_VALUE||scalar(scalar_tag(table.param_types[i])).len==0: return false
+ true
+
+// Replay proves the MIR is valid. This pass checks the emitter's smaller vocabulary.
+_supported_body(m const *ir.Mir,table const *signatures.Signatures,fid,files uint) bool:
+ if m.fallible||!_scalar_abi(table,fid): return false
+ for ty in m.slots:
+  if scalar(scalar_tag(ty)).len==0: return false
+ for v in m.code:
+  if v.ty!=types.VOID&&scalar(v.ty).len==0: return false
+  if !_location(v.loc,files)||!_supported_inst(m,table,v): return false
+ for b in m.blocks:
+  t=b.term
+  if !(t.kind in ir.RET,ir.JUMP,ir.TRAP,ir.BRANCH)||!_location(t.loc,files): return false
+ true
+
+_supported_inst(m const *ir.Mir,table const *signatures.Signatures,v ir.Inst) bool:
+ match v.op:
+  ir.PARAM,ir.PLACE_ROOT,ir.LIT,ir.ADD,ir.SUB,ir.MUL,ir.DIV,ir.REM: true
+  ir.BIT_AND,ir.BIT_OR,ir.BIT_XOR,ir.SHL,ir.SHR,ir.INT_CAST: true
+  ir.EQ,ir.NE,ir.LT,ir.LE,ir.GT,ir.GE: true
+  ir.LOAD,ir.STORE: m.code[v.x].op==ir.PLACE_ROOT
+  ir.CALL: _scalar_abi(table,m.calls[v.x].callee)
+  _: false
+
+_location(loc ir.SourceLoc,files uint) bool:
+ loc.line==0||(loc.file < files&&loc.line<=2147483647)
+
+_slot(g *CGen,id uint) uses alloc mem:
+ w(g,"qqms_")
+ wu(g,id)
+
+_label(g *CGen,id uint) uses alloc mem:
+ w(g,"qqmb_")
+ wu(g,id)
+
+_edge_temp(g *CGen,id uint) uses alloc mem:
+ w(g,"qqme_")
+ wu(g,id)
+
+_body(g *CGen,m const *ir.Mir) uses alloc mem:
+ w(g,"/* MirV2 */\n")
+ for id,ty in m.slots:
+  w(g,scalar(scalar_tag(ty)))
+  wb(g,' ')
+  _slot(g,id)
+  w(g,";\n")
+ for bid in 1..m.blocks.len:
+  b=m.blocks[bid]
+  for id in b.first..b.first+b.params:
+   decl(g,m.code[id].ty,id)
+   w(g,";\n")
+ for bid,b in m.blocks:
+  if bid!=0:
+   _label(g,bid)
+   wb(g,':')
+  w(g,"{\n")
+  if bid==0:
+   for id in 0..b.params:
+    decl(g,m.code[id].ty,id)
+    wb(g,'=')
+    w_lv(g,id)
+    w(g,";\n")
+  for id in b.first+b.params..b.end: _inst(g,m,m.code[id],id)
+  _term(g,m,b.term)
+  w(g,"}\n")
+
+_inst(g *CGen,m const *ir.Mir,v ir.Inst,id uint) uses alloc mem:
+ match v.op:
+  ir.PLACE_ROOT: {}
+  ir.LIT: literal(g,v.ty,id,v.x)
+  ir.ADD: arithmetic(g,v.ty,id,v.x,v.y,'+')
+  ir.SUB: arithmetic(g,v.ty,id,v.x,v.y,'-')
+  ir.MUL: arithmetic(g,v.ty,id,v.x,v.y,'*')
+  ir.DIV,ir.REM: divide(g,v,id)
+  ir.BIT_AND: arithmetic(g,v.ty,id,v.x,v.y,'&')
+  ir.BIT_OR: arithmetic(g,v.ty,id,v.x,v.y,'|')
+  ir.BIT_XOR: arithmetic(g,v.ty,id,v.x,v.y,'^')
+  ir.SHL,ir.SHR: shift(g,v,id)
+  ir.INT_CAST: cast(g,v,id)
+  ir.CALL: _call(g,m,v,id)
+  ir.EQ: compare(g,id,v.x,v.y,"==")
+  ir.NE: compare(g,id,v.x,v.y,"!=")
+  ir.LT: compare(g,id,v.x,v.y,"<")
+  ir.LE: compare(g,id,v.x,v.y,"<=")
+  ir.GT: compare(g,id,v.x,v.y,">")
+  ir.GE: compare(g,id,v.x,v.y,">=")
+  ir.LOAD:
+   decl(g,v.ty,id)
+   wb(g,'=')
+   _slot(g,m.places[m.code[v.x].x].root)
+   w(g,";\n")
+  ir.STORE:
+   _slot(g,m.places[m.code[v.x].x].root)
+   wb(g,'=')
+   name(g,v.y)
+   w(g,";\n")
+
+_call(g *CGen,m const *ir.Mir,v ir.Inst,id uint) uses alloc mem:
+ call=m.calls[v.x]
+ if v.ty!=types.VOID:
+  decl(g,v.ty,id)
+  wb(g,'=')
+ w(g,"qqf_")
+ wu(g,call.callee)
+ wb(g,'(')
+ for i in 0..call.args.count:
+  if i!=0: wb(g,',')
+  name(g,m.args[call.args.first+i])
+ w(g,");\n")
+
+_edge(g *CGen,m const *ir.Mir,e ir.Edge) uses alloc mem:
+ dst=m.blocks[e.target].first
+ w(g,"{\n")
+ // All incoming values precede the first assignment to a block parameter.
+ for i in 0..e.count:
+  w(g,scalar(m.code[dst+i].ty))
+  wb(g,' ')
+  _edge_temp(g,i)
+  wb(g,'=')
+  name(g,m.args[e.first+i])
+  w(g,";\n")
+ for i in 0..e.count:
+  name(g,dst+i)
+  wb(g,'=')
+  _edge_temp(g,i)
+  w(g,";\n")
+ w(g,"goto ")
+ _label(g,e.target)
+ w(g,";\n}\n")
+
+_term(g *CGen,m const *ir.Mir,t ir.Term) uses alloc mem:
+ match t.kind:
+  ir.RET:
+   w(g,"return")
+   if m.result!=types.VOID:
+    wb(g,' ')
+    name(g,t.value)
+   w(g,";\n")
+  ir.JUMP: _edge(g,m,t.yes)
+  ir.TRAP:
+   g.need_trap=true
+   g.usage.builtins[tys.BI_TRAP]=true
+   cgen_trap.raise_trap(g,t.value,t.loc.file,t.loc.line)
+  ir.BRANCH:
+   w(g,"if(")
+   name(g,t.value)
+   wb(g,')')
+   _edge(g,m,t.yes)
+   w(g,"else")
+   _edge(g,m,t.no)
