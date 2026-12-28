@@ -8,7 +8,8 @@ _range(params str,li const *sigs.LineIdx) ?Range:
  raw=json.obj_get(params,"range") else return none
  a=lsp_sync.position(raw,"start") else return none
  b=lsp_sync.position(raw,"end") else return none
- if b<=a||a>>32>=li.offs.len||b>>32>=li.offs.len: return none
+ // The end only filters hint positions and may extend past the document.
+ if b<=a||a>>32>=li.offs.len: return none
  Range{a b}
 
 _location(src str,li const *sigs.LineIdx,r Range,at uint) ?(uint,uint):

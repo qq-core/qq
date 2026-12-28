@@ -7,10 +7,10 @@ from pathlib import Path
 if not __debug__:
     raise SystemExit("LSP tests require Python assertions")
 elif __package__:
-    from .lsp_harness import ROOT, span, units
+    from .lsp_harness import ROOT, require, span, units
     from .lsp_test_server import server
 else:
-    from lsp_harness import ROOT, span, units
+    from lsp_harness import ROOT, require, span, units
     from lsp_test_server import server
 
 
@@ -190,6 +190,19 @@ def check_inlay_viewport(c, root):
     assert not change(c, uri, 5, replace(at + 1, 0, len(rows[at]), other))
     assert hints(*viewport) == [binding("chosen", "str"), *stable]
     assert not c.edit("Close", uri=uri)
+
+
+    last = ' _="🦘é"; tail=42; _=tail'
+    tail = (1, units(last[:last.index("=42")]), ": uint")
+    for version, newline in enumerate(("", "\n", "\r\n", "\r"), 6):
+        require(not c.edit("Open", "main():\n" + last + newline, version, uri), ("open", newline))
+        eof = (2, 0) if newline else (1, units(last))
+        for end in (eof, (2, 0), (10, 7)):
+            found = hints((0, 0), end)
+            require(found == [tail], (newline, end, found))
+        require(not hints((2, 0), (10, 7)), ("start after EOF", newline))
+        require(not hints((0, 0), tail[:2]), ("exclusive end", newline))
+        require(not c.edit("Close", uri=uri), ("close", newline))
 
 
 def check_hints_symbols(qq, root):
