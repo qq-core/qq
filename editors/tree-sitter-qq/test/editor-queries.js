@@ -97,6 +97,16 @@ module.exports = function checkEditorQueries(parser, file) {
   assert.ok(!locals('local.reference').includes('_'))
   assert.ok(captures('folds')('fold', 'start').includes('5'))
 
+  fs.writeFileSync(file, [
+    'read(p ?(uint,uint,uint)) uint:',
+    ' let first,_,last=p else: return 0',
+    ' first+last',
+  ].join('\n'))
+  output(parse(parser, [file]))
+  const guard = captures('locals')
+  assert.deepEqual(guard('local.definition'), ['p', 'first', 'last'])
+  assert.ok(!guard('local.reference').includes('_'))
+
   // The indent belongs to the first field, even past blank and comment lines.
   fs.writeFileSync(file, 'struct Data:\n\n /// Number of entries.\n readonly Count: uint\npkg read(): return\n')
   output(parse(parser, [file]))

@@ -13,7 +13,7 @@
 
 ([
   (parameter name: (identifier) @local.definition)
-  (local_declaration name: (identifier) @local.definition)
+  (local_declaration name: [(identifier) @local.definition (unpack (identifier) @local.definition)])
   (use_statement name: (identifier) @local.definition)
   (for_statement name: (identifier) @local.definition)
   (if_expression name: (identifier) @local.definition)

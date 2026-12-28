@@ -220,3 +220,36 @@ inspect(e Entry) uint:
                     (argument
                       (identifier)))))))))
       (integer))))
+
+==================
+Contextual tuple let and a bare tuple binding named let
+==================
+
+read(p ?(uint,uint,uint)) uint:
+ let first,_,last=p else { return 0 }
+ let,other=(first,last)
+ let+other
+
+---
+
+(source_file
+  (function_declaration
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (tuple_type
+            (named_type (identifier))
+            (named_type (identifier))
+            (named_type (identifier))))))
+    (named_type (identifier))
+    (block
+      (local_declaration
+        (unpack (identifier) (identifier) (identifier))
+        (identifier)
+        (block (return_statement (integer))))
+      (assignment
+        (unpack (identifier) (identifier))
+        (tuple (identifier) (identifier)))
+      (binary_expression (identifier) (identifier)))))

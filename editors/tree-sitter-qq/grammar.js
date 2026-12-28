@@ -293,7 +293,7 @@ module.exports = grammar({
     unpack: $ => seq($._identifier, repeat1(seq(',', $._identifier))),
     local_declaration: $ => choice(
       seq(named($._identifier), typed($._type), optional(seq('=', $._assigned))),
-      prec.dynamic(1, seq(field('keyword', 'let'), named($._identifier), '=',
+      prec.dynamic(1, seq(field('keyword', 'let'), named(choice($._identifier, $.unpack)), '=',
         bound($._expr), 'else', field('alternative', $.block))),
     ),
     update_statement: $ => prec(1, seq($._expr, choice('++', '--'))),
