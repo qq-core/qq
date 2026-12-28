@@ -104,6 +104,7 @@ Builder.statement(sid uint,tail bool) bool uses alloc mem:
  loc=location(st.file,st.line,st.col)
  if drop_plan.stmt_acts(sm,sid).1!=0: return false
  match st.kind:
+  SK_FOR_RANGE: mirv2_bridge_range.lower(self,sid,loc)
   SK_EXPR:
    if handled=mirv2_bridge_logic.trap_stmt(self,st.a): return handled
    if tail: return return_expr(st.a,loc)

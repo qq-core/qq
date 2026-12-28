@@ -1,0 +1,61 @@
+/// Lower scalar counted ranges with bounds evaluated once in source order.
+import ast: NO
+import tys: T_U64
+import mir2/ir
+import mir2/types: BOOL,U64,integer
+import mirv2_bridge: Builder
+
+_bound(b *Builder,eid uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ value=mirv2_bridge_expr.lower(b,eid) else: return none
+ ty=b.m.code[value].ty
+ if ty==U64: return value
+ if !integer(ty): return none
+ b.m.add(ir.Inst{op=ir.INT_CAST ty=U64 x=value =loc})
+
+pkg lower(b *Builder,sid uint,loc ir.SourceLoc) bool uses alloc mem:
+ st=b.sm.ctx.stmts[sid]
+ si=b.sm.sinfo[sid]
+ if st.filter!=NO||st.f!=0||si.var_ty!=T_U64: return false
+ lo,hi,first,count,inclusive=(st.a,st.b,st.c,st.d,st.flag)
+ lid=si.var_id
+ outer=b.initialized.len
+ lower=_bound(b,lo,loc) else: return false
+ if !b.bind(lid,U64,lower,loc): return false
+ index=b.slots[lid]
+ upper=_bound(b,hi,loc) else: return false
+ limit=b.m.slot(U64)
+ b.store_slot(limit,upper,loc)
+ b.initialized.push(limit)
+ live=b.initialized.len
+
+ entry=b.block
+ header=b.begin()
+ b.jump(entry,header,loc)
+ i=b.load_slot(index,loc)
+ end=b.load_slot(limit,loc)
+ active=b.m.add(ir.Inst{op=if inclusive: ir.LE else: ir.LT ty=BOOL x=i y=end =loc})
+
+ body=b.begin()
+ if !b.sequence(first,count,false): return false
+ b.initialized.len=live
+ body_end=b.block
+ step=NO
+ more=NO
+ if body_end!=NO:
+  if inclusive:
+   // Exit after the final inclusive iteration before the index can wrap.
+   current=b.load_slot(index,loc)
+   stop=b.load_slot(limit,loc)
+   more=b.m.add(ir.Inst{op=ir.LT ty=BOOL x=current y=stop =loc})
+   step=b.begin()
+  current=b.load_slot(index,loc)
+  one=b.m.add(ir.Inst{op=ir.LIT ty=U64 x=1 =loc})
+  next=b.m.add(ir.Inst{op=ir.ADD ty=U64 x=current y=one =loc})
+  b.store_slot(index,next,loc)
+  b.jump(b.block,header,loc)
+
+ b.initialized.len=outer
+ done_=b.begin()
+ b.branch(header,active,body,done_,loc)
+ if step!=NO: b.branch(body_end,more,step,done_,loc)
+ true
