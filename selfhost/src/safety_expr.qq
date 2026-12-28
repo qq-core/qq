@@ -20,21 +20,21 @@ safety_expr(sc *SCtx, id uint, st *State, dest byte, projected bool=false, trans
  if !caught&&id!=NO&&sc.fc.global_close&&drop_live.dest_discards(dest): err_global.invalidate(sc,st,id)
  if sc.fc.indirect_close && id!=NO && !st.diverged && sc.dl.pend_seen.has(id): safety_pointee.check_temp(sc,st,id)
  r
-_safety_expr(sc *SCtx, id uint, st *State, dest byte, projected, transient, storage_proj bool) bool uses alloc mem io:
- if id == NO: return false
- sm = sc.sm; ctx = sm.ctx; ex = &ctx.exprs[id]; k = ex.kind
- if k <= EK_NONE || (k==EK_FIELD && (sm.einfo[id].rk in RK_CONST,RK_CONST_STR)): return false
- if sm.einfo[id].array_slot==bk_util.ARRAY_LOCAL: safety_projection.place(sc,id)
- if k==EK_FIELD && sm.einfo[id].rk==RK_SLICE_LEN: safety_projection.array_arg(sm,ex.a)
- if k==EK_FIELD && sm.einfo[id].rk==RK_SLICE_PTR && sm.einfo[id].r1!=0: safety_projection.place(sc,ex.a)
- discard=drop_live.dest_discards(dest) && sc.sum.is_owning_expr(sm,id) && (drop_live.produces_owner(sm,id) || (dest==drop_live.DEST_DISC && safety_util.is_local_expr(sm,id)))
- if discard:
-  safety_pointee.check_temp(sc,st,id)
-  drop_live.note_temp(sc,id,sc.in_trust,true)
- if !sc.skip_send && sm.einfo[id].rk == RK_FNVAL: lambda.check_par_call_send(sc, sm.einfo[id].r1, NO, ex.file, ex.line, ex.col)
- if k in EK_IF, EK_MATCH, EK_TRUST: return view_coerce.safety_block_expr(sc, id, st, dest)
- ret_pos = dest == drop_live.DEST_RET; consume = drop_live.dest_takes(dest)
- if ret_pos: safety_index.check_stored_ret(sc, id)
+_safety_expr(sc *SCtx,id uint,st *State,dest byte,projected,transient,storage_proj bool) bool uses alloc mem io:
+ if id==NO: return false
+ k=sc.sm.ctx.exprs[id].kind;ei=&sc.sm.einfo[id];rk=ei.rk;array_slot=ei.array_slot;meta=ei.r1
+ if k<=EK_NONE||(k==EK_FIELD&&(rk in RK_CONST,RK_CONST_STR)): return false
+ if array_slot==bk_util.ARRAY_LOCAL: safety_projection.place(sc,id)
+ if k==EK_FIELD&&rk==RK_SLICE_LEN: safety_projection.array_arg(sc.sm,sc.sm.ctx.exprs[id].a)
+ if k==EK_FIELD&&rk==RK_SLICE_PTR&&meta!=0: safety_projection.place(sc,sc.sm.ctx.exprs[id].a)
+ discard=(drop_live.dest_discards(dest)&&sc.sum.is_owning_expr(sc.sm,id)&&
+  (drop_live.produces_owner(sc.sm,id)||(dest==drop_live.DEST_DISC&&safety_util.is_local_expr(sc.sm,id))))
+ if discard {safety_pointee.check_temp(sc,st,id);drop_live.note_temp(sc,id,sc.in_trust,true)}
+ if !sc.skip_send&&sc.sm.einfo[id].rk==RK_FNVAL:
+  n=&sc.sm.ctx.exprs[id];lambda.check_par_call_send(sc,sc.sm.einfo[id].r1,NO,n.file,n.line,n.col)
+ if k in EK_IF,EK_MATCH,EK_TRUST: return view_coerce.safety_block_expr(sc,id,st,dest)
+ ret_pos=dest==drop_live.DEST_RET;consume=drop_live.dest_takes(dest);if ret_pos: safety_index.check_stored_ret(sc,id)
+ sm=sc.sm;ctx=sm.ctx;ex=&ctx.exprs[id]
  if k == EK_IDENT:
   ei = &sm.einfo[id]; rk = ei.rk; ety = ei.ty; esc = false
   if rk in RK_LOCAL,RK_SELF:
@@ -49,13 +49,13 @@ _safety_expr(sc *SCtx, id uint, st *State, dest byte, projected, transient, stor
      fi = ex.file; ln = ex.line; col = ex.col; nm = ex.s; inv = st.inv_own[v]
      msg = safety_names.stale_use_msg(sc,inv.reported,nm)
      emit_e130(sc, id, fi, ln, col, msg, inv.mutation, v)
-   if consume && sc.sum.is_move_ty(sm, ety) && !view_coerce.ret_owner_view(sc, id, ret_pos): safety.consume_place(sc, id, st)
+   if consume&&sc.sum.is_move_ty(sc.sm,ety)&&!view_coerce.ret_owner_view(sc,id,ret_pos): safety.consume_place(sc,id,st)
    esc = (fl & FL_ALIAS)!=0 || (ety<sm.ty_flags.len && (sm.ty_flags[ety]&64)!=0 && !(ret_pos && safety_projection.returns_array(sc,id)))
   elif rk == RK_SELF_FIELD || rk == RK_WITH_FIELD:
    r1 = ei.r1; etf = if ety < sm.ty_flags.len: sm.ty_flags[ety] else: 0
    slot = if rk == RK_WITH_FIELD: r1 else: NO
    safety_path.read_bound_field(sc, id, slot, st, projected, rk == RK_WITH_FIELD || dest != drop_live.DEST_PLACE)
-   if consume && sc.sum.is_move_ty(sm, ety) && !view_coerce.ret_owner_view(sc, id, ret_pos): safety.consume_place(sc, id, st)
+   if consume&&sc.sum.is_move_ty(sc.sm,ety)&&!view_coerce.ret_owner_view(sc,id,ret_pos): safety.consume_place(sc,id,st)
    if rk == RK_WITH_FIELD && r1 < sc.with_has.len && sc.with_has[r1] != 0:
     wr = sc.with_roots[r1]; ae = (etf & 64) != 0 && !(ret_pos && safety_projection.returns_array(sc, id))
     esc = (wr.is_local_esc && ae) || ((etf & 1) != 0 && ((sc.with_has[r1] & 4) != 0 || (wr.vid != NO && wr.vid < st.flags.len && (st.flags[wr.vid] & FL_ALIAS) != 0)))
@@ -68,9 +68,9 @@ _safety_expr(sc *SCtx, id uint, st *State, dest byte, projected, transient, stor
     elif v < st.inv_own.len && st.inv_own[v].own != NO:
      inv = st.inv_own[v]; msg = safety_names.stale_use_msg(sc, inv.reported, nm)
      emit_e130(sc, id, ex.file, ex.line, ex.col, msg, inv.mutation, v)
-   if consume && sc.sum.is_move_ty(sm, ety) && !view_coerce.ret_owner_view(sc, id, ret_pos): safety.consume_place(sc, id, st)
+   if consume&&sc.sum.is_move_ty(sc.sm,ety)&&!view_coerce.ret_owner_view(sc,id,ret_pos): safety.consume_place(sc,id,st)
   elif rk == RK_GLOBAL:
-   if consume && sc.sum.is_move_ty(sm, ety) && !view_coerce.ret_owner_view(sc, id, ret_pos): safety.consume_place(sc, id, st)
+   if consume&&sc.sum.is_move_ty(sc.sm,ety)&&!view_coerce.ret_owner_view(sc,id,ret_pos): safety.consume_place(sc,id,st)
   if discard: drop_live.invalidate_temp(sc,st,id)
   if ret_pos: safety_projection.check_return(sc,st,id,esc)
   return esc
