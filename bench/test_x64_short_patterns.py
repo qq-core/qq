@@ -71,6 +71,7 @@ def check_slices(args, runner, directory):
 same(s str,i uint) bool: s[i..i+5]=="abcde"
 different(s str,i uint) bool: "abcde"!=s[i..5+i]
 longer(s str,i uint) bool: s[i..i+16]=="abcdefghijklmnop"
+offset_same(i uint,s str) bool: s[i+1..(1+i)+4]=="bcde"
 once(s str,n *uint) str:
  *n+=1
  s
@@ -86,6 +87,7 @@ main() uses io:
  f fn(str,uint) bool=same
  print_u(f(s,i) as uint)
  if different(s,i): print_u(2)
+ if s.len==6&&i<=1: print_u(offset_same(i,s) as uint)
  if s.len==18:
   g fn(str,uint) bool=longer
   print_u(g(s,i) as uint)
@@ -94,9 +96,11 @@ main() uses io:
     subprocess.run([args.qq, "build", "-t", TARGET, "--release", "--profile", "--verify-output", "-o", exe, src],
                    check=True, timeout=60)
     for key, expected in (
-            (b"hello-there!", b"0\n2\n"), (b"xabcde", b"1\n"),
-            (b"xabcd!", b"0\n2\n"), (b"xxbcde", b"0\n2\n")):
-        assert subprocess.check_output([*runner, exe, key, b"x"], timeout=10) == expected
+            (b"hello-there!", b"0\n2\n"), (b"xabcde", b"1\n1\n"),
+            (b"xabcd!", b"0\n2\n0\n"), (b"xxbcde", b"0\n2\n1\n")):
+        actual = subprocess.check_output([*runner, exe, key, b"x"], timeout=10)
+        if actual != expected:
+            raise AssertionError((key, expected, actual))
     for pos in (-1, 0, 8, 15, 16):
         data = bytearray(TEXT + b"q")
         if pos >= 0:

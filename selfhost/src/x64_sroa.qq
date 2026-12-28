@@ -285,18 +285,25 @@ emit_str_eq_lit_regs(g *XGen,pr,lr uint,lit str,is_ne,is_br,on_true bool) uses a
  g.a.mov_ri64(RAX,is_ne as uint)
  g.a.patch_here(done)
 
+// A width fact alone does not identify a lower bound that can be loaded as a local.
+pkg local_str_slice_start(sm *Sema,s Expr,n uint) ?uint:
+ base=sm.einfo[s.a]
+ if sm.ctx.exprs[s.a].kind!=EK_IDENT||base.rk!=RK_LOCAL||!sm.is_str_like(base.ty): return none
+ id=bk_util.slice_addend(sm,s)
+ if id==NO||sm.einfo[id].ty!=T_U64: return none
+ width=sm.ctx.exprs[id]
+ if width.kind!=EK_INT||width.ival!=n: return none
+ sm.einfo[s.b].r1
+
 // A checked s[i..i+n] with a literal width has no descriptor to materialize.
 // Keep the two slice traps in source order before reading any bytes.
 _fixed_slice(g *XGen,eid,n uint) bool uses alloc mem:
  if !g.release||g.debug||g.unchecked||n==0: return false
- sm=g.sm;ex=sm.ctx.exprs[eid];base=sm.einfo[ex.a]
- if sm.ctx.exprs[ex.a].kind!=EK_IDENT||base.rk!=RK_LOCAL||!sm.is_str_like(base.ty): return false
- id=bk_util.slice_width_expr(sm,ex) else return false
- width=sm.ctx.exprs[id]
- if width.kind!=EK_INT||width.ival!=n: return false
+ ex=g.sm.ctx.exprs[eid]
+ lid=local_str_slice_start(g.sm,ex,n) else return false
  load_str_pair(g,ex.a,R10,R11)
  start=pinned_of(g,ex.b)
- if start==0 {start=RCX;ld_loc(g,start,g.sm.einfo[ex.b].r1,T_U64)}
+ if start==0 {start=RCX;ld_loc(g,start,lid,T_U64)}
  if !is_elid(g,eid):
   g.a.lea(RAX,start,n as int)
   g.a.cmp(start,RAX);trap_if(g,CC_A,5,x64_bt.LO,eid)
@@ -425,3 +432,20 @@ pkg try_fast_unpack(g *XGen,sid uint) bool uses alloc mem:
   if p.right!=NO: x64_expr.emit_coerce(g,p.last,T_STR,g.loc_off[p.right])
  g.a.patch_here(done)
  true
+
+test "x86-64 fixed slice start requires a local":
+ ctx=ast.ctx_new()
+ sm=sema_new(&ctx)
+ s=typed.local(&sm,1,T_STR,"s")
+ i=typed.local(&sm,0,T_U64,"i")
+ width=typed.integer(&sm,8,T_U64)
+ hi=typed.binary(&sm,BO_ADD,i,width,T_U64)
+ direct=Expr{kind=EK_SLICE a=s b=i c=hi}
+ assert(local_str_slice_start(&sm,direct,8)==0)
+ assert(local_str_slice_start(&sm,direct,4)==none)
+ delta=typed.integer(&sm,2,T_U64)
+ offset=typed.binary(&sm,BO_ADD,i,delta,T_U64)
+ end=typed.binary(&sm,BO_ADD,width,offset,T_U64)
+ computed=Expr{kind=EK_SLICE a=s b=offset c=end}
+ assert(bk_util.slice_width_expr(&sm,computed)==width)
+ assert(local_str_slice_start(&sm,computed,8)==none)

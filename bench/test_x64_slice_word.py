@@ -32,6 +32,10 @@ big(s const []byte,p uint) uint:
  if s.len-p>=4: return network(s[p..4+p],0)
  0
 
+computed(p uint,s const []byte) uint:
+ if p>1||s.len<6: return 0
+ network(s[p+1..(1+p)+4],0)
+
 advance(p *uint) uint:
  *p+=1
  *p-1
@@ -42,6 +46,7 @@ main() int uses io:
  p=str.parse_u64(arg(3)) !_: return 2
  if mode=="little": print_u(little(s,p))
  elif mode=="big": print_u(big(s as const []byte,p))
+ elif mode=="computed": print_u(computed(p,s as const []byte))
  elif mode=="raw": print_u(word(s[p..p+8],0))
  elif p>=s.len: return 3
  elif s.len-p<8: return 4
@@ -67,7 +72,9 @@ def check_load(binary, tool, name, size):
 def check(qq, runner, tool, root):
     source = root / "word.qq"
     source.write_text(SOURCE, encoding="utf-8")
-    for mode, flags in (("dev", []), ("debug", ["--release", "-g"]), ("profile", ["--release", "--profile"])):
+    modes = (("dev", []), ("release", ["--release"]),
+             ("debug", ["--release", "-g"]), ("profile", ["--release", "--profile"]))
+    for mode, flags in modes:
         binary = root / mode
         args = [qq, "build", "--verify-output", "-t", TARGET, *flags, "-o", binary, source]
         result = run(args, check=False)
@@ -78,6 +85,11 @@ def check(qq, runner, tool, root):
                 value = int.from_bytes(data, order) if len(data) == width else 0
                 got = run([*runner, binary, order, DATA, str(p)])
                 assert (got.stdout, got.stderr) == (f"{value}\n".encode(), b""), (mode, order, p, got)
+        for p in range(3):
+            value = int.from_bytes(DATA[p + 1:p + 5], "big") if p <= 1 else 0
+            got = run([*runner, binary, "computed", DATA, str(p)])
+            if (got.stdout, got.stderr) != (f"{value}\n".encode(), b""):
+                raise AssertionError((mode, p, value, got))
         for kind, p in (("short", 0), ("offset", 0), ("raw", len(DATA) - 7), ("raw", U64_MAX)):
             got = run([*runner, binary, kind, DATA, str(p)], check=False)
             assert got.returncode == 1 and not got.stdout and b"qq trap 0x05" in got.stderr, (kind, p, got)
