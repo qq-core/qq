@@ -7,6 +7,38 @@ import scfg_sum_util.*
 import scfg_alias
 import scfg_table
 
+// A field introduced by self or with comes before the explicit projections.
+pkg ident_key(sm *Sema,fn_id,id uint) uint:
+ if id==NO||id>=sm.einfo.len: return NO
+ ei=sm.einfo[id];rk=ei.rk
+ if rk==RK_GLOBAL: return ((SC_ROOT_GLOBAL as uint)<<56)|(ei.r1 & 0x00ffffff)
+ base=NO
+ if rk in RK_LOCAL,RK_WITH_FIELD: base=local_root_key(sm,fn_id,ei.r1)
+ elif rk in RK_SELF,RK_SELF_FIELD: base=(SC_ROOT_PARAM as uint)<<56
+ if rk in RK_SELF_FIELD,RK_WITH_FIELD: compose_field_key(base,ei.r2) else: base
+
+// A slice, index or storage pointer resets the pending field path.
+pkg projected_key(sm *Sema,fn_id,eid uint) uint:
+ flds uint[16];n=0;cur=eid
+ for _..flds.len:
+  if cur==NO||cur>=sm.ctx.exprs.len: return NO
+  ex=&sm.ctx.exprs[cur];k=ex.kind
+  if k==EK_IDENT:
+   base=ident_key(sm,fn_id,cur)
+   if base==NO: return NO
+   while n>0 {n--;base=compose_field_key(base,flds[n])}
+   return base
+  if k in EK_ADDROF,EK_DEREF,EK_TRY {cur=ex.a;continue}
+  if k==EK_CAST {cur=ex.b;continue}
+  if k in EK_SLICE,EK_INDEX {n=0;cur=ex.a;continue}
+  if k==EK_FIELD:
+   ei=sm.einfo[cur];cur=ex.a
+   if scfg_alias.storage_pointer(sm,ex.s,cur,ei.rk,ei.r2): n=0
+   else {flds[n]=ei.r2;n++}
+   continue
+  return NO
+ NO
+
 pkg binding(sm *Sema,cfg const *Scfg,st const *ScfgState,id,local uint) uint:
  if key_root_kind(local)!=SC_ROOT_LOCAL||st.is_addressed(local)||!scfg_table.local_copy(cfg,local): return NO
  ty=sm.einfo[id].ty;id=NO
@@ -25,7 +57,7 @@ _saved_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint) uint uses 
  if st.saturated||key_root_kind(key)!=SC_ROOT_PARAM||key!=key_root_only(key)||id>=sm.einfo.len: return NO
  for depth..8:
   if ctx.exprs[id].kind==EK_IDENT:
-   local=scfg_alias.expr_place_key(sm,cfg.fn_id,id)
+   local=ident_key(sm,cfg.fn_id,id)
    id=binding(sm,cfg,st,id,local)
    if id==NO: return NO
    continue
@@ -47,7 +79,7 @@ _saved_slot(sm *Sema,cfg const *Scfg,st const *ScfgState,id,key uint) uint uses 
  if e.kind!=EK_ADDROF||e.a>=sm.einfo.len||ctx.exprs[e.a].kind!=EK_INDEX: return NO
  base=ctx.exprs[e.a].a
  if base>=sm.einfo.len||ctx.exprs[base].kind!=EK_IDENT||sm.einfo[base].rk!=RK_LOCAL: return NO
- if scfg_alias.expr_place_key(sm,cfg.fn_id,base)!=key: return NO
+ if ident_key(sm,cfg.fn_id,base)!=key: return NO
  ty=sm.einfo[base].ty
  if ty>=sm.tys.len||!(sm.tys[ty].kind in K_ARRAY,K_SLICE): return NO
  if !scfg_table.inline_address(sm,id)||!scfg_table.stable_input(sm,cfg,key): return NO

@@ -51,32 +51,8 @@ pkg storage_pointer(sm *Sema,name str,base,rk,idx uint) bool:
 /// Build a canonical place key directly from an AST expression (matching `place_key` encoding).
 expr_place_key(sm *Sema,fn_id,eid uint) uint:
  if eid==NO||eid>=sm.ctx.exprs.len||eid>=sm.einfo.len: return NO
- flds uint[16];fn_len=0
- cur=eid;depth=0
- while cur!=NO&&cur<sm.ctx.exprs.len&&depth<16:
-  depth++;ex=sm.ctx.exprs[cur];ei=sm.einfo[cur];k=ex.kind
-  if k==EK_ADDROF||k==EK_DEREF||k==EK_TRY {cur=ex.a;continue}
-  if k==EK_CAST {cur=ex.b;continue}
-  if k==EK_SLICE||k==EK_INDEX {fn_len=0;cur=ex.a;continue}
-  if k==EK_FIELD:
-   if storage_pointer(sm,ex.s,ex.a,ei.rk,ei.r2):
-    fn_len=0;cur=ex.a;continue
-   if fn_len<16 {flds[fn_len]=ei.r2;fn_len++}
-   cur=ex.a;continue
-  if k==EK_IDENT:
-   rk=ei.rk;base=NO
-   if rk==RK_GLOBAL: base=((SC_ROOT_GLOBAL as uint)<<56)|(ei.r1 & 0x00ffffff)
-   elif rk==RK_LOCAL:
-    base=local_root_key(sm,fn_id,ei.r1)
-   elif rk==RK_SELF: base=((SC_ROOT_PARAM as uint)<<56)
-   elif rk==RK_SELF_FIELD {base=((SC_ROOT_PARAM as uint)<<56);if fn_len<16 {flds[fn_len]=ei.r2;fn_len++}}
-   elif rk==RK_WITH_FIELD {base=local_root_key(sm,fn_id,ei.r1);if fn_len<16 {flds[fn_len]=ei.r2;fn_len++}}
-   if base==NO: return NO
-   i=fn_len
-   while i>0 {i--;base=compose_field_key(base,flds[i])}
-   return base
-  return NO
- NO
+ if sm.ctx.exprs[eid].kind==EK_IDENT: return scfg_alias_slot.ident_key(sm,fn_id,eid)
+ scfg_alias_slot.projected_key(sm,fn_id,eid)
 
 struct _Place: key,group,expr uint,write,slot,direct bool
 
