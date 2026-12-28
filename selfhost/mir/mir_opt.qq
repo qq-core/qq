@@ -56,7 +56,11 @@ _live(m const *Mir,keep_entry bool) Vec<bool> uses alloc:
   for i..m.blocks[0].params: live[i]=true
  for b in m.blocks:
   t=b.term
-  if t.kind!=JUMP: _mark(&work,&live,t.value)
+  if t.has_value(m.result): _mark(&work,&live,t.value)
+  // CALL consumes a parameter prefix without explicit operand IDs.
+  site=b.first+b.params
+  if site<b.end&&m.code[site].op==CALL:
+   for i..m.code[site].y: _mark(&work,&live,b.first+i)
   for arm..edges(t):
    e=edge_at(t,arm);first=m.blocks[e.target].first
    for i..e.count:
@@ -104,7 +108,7 @@ _rewrite(src const *Mir,live const []bool,paths *mir_forward.Paths) Mir uses all
    if src.traps.len!=0&&ids[id]==at&&can_trap(dst.code[at].op):
     if node=src.trap_node(id): dst.record_trap(at,node)
   t=flow.exit(i,b.term)
-  if t.kind!=JUMP: t.value=ids[t.value]
+  if t.has_value(src.result): t.value=ids[t.value]
   if t.kind!=RET: t.yes=paths.edge(src,&dst,t.yes,ids[..])
   if t.kind==BRANCH: t.no=paths.edge(src,&dst,t.no,ids[..])
   if flow.order.len!=0:
@@ -298,6 +302,12 @@ _compact(m Mir,entry ?*Vec<mir_entry.Argument>) Mir uses alloc:
  if args=entry: _compact_entry(args,live[..])
  use again=mir_forward.paths(&out,live[..])
  _rewrite(&out,live[..],&again)
+
+// Preserve the ABI prefix and eliminate dead suspended values only.
+// Scalar folding would propagate constants into fixed argument slots.
+pkg compact_calls(m Mir,abi uint) ?Mir uses alloc:
+ if calls(&m,abi)==none: return none
+ _compact(m,none)
 
 _fold(m const *Mir,entry ?*Vec<mir_entry.Argument>) Mir uses alloc:
  use empty=vec.new<bool>()

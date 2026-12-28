@@ -1,0 +1,31 @@
+import mir_ir.*;import mir_opt;import mir_sequence;import mir_replay
+
+test "call inputs survive forwarding, a collapsed branch and a second liveness pass":
+ m=Mir{result=UNIT}
+ _=m.start()
+ p=m.param(PORT);x=m.param(NUM);dead=m.param(NUM)
+ on=m.lit(1,BIT)
+ yes=m.edge(1,[p,x,dead])
+ no=m.edge(2,[p,x,x])
+ m.blocks[0].term=Exit{kind=BRANCH value=on =yes =no}
+ _=m.start()
+ a=m.param(PORT);b=m.param(NUM);c=m.param(NUM)
+ edge=m.edge(2,[a,b,c])
+ m.blocks[1].term=Exit{kind=JUMP yes=edge}
+ _=m.start()
+ _=m.param(PORT);_=m.param(NUM);_=m.param(NUM)
+ site=m.add(Inst{op=CALL ty=UNIT x=71 y=2})
+ m.blocks[2].term=Exit{kind=RET}
+ assert(mir_replay.calls(&m,2)!=none&&mir_sequence.plan(&m,3,0)==none)
+ m.code[site].y=4
+ assert(mir_opt.compact_calls(m.copy_body(),4)==none)
+ m.code[site].y=2
+ use out=mir_opt.compact_calls(m,3) else {assert(false);return}
+ assert(out.blocks.len==2&&out.blocks[0].params==3&&out.blocks[0].end==3)
+ assert(out.args.len==2&&out.args[0]==p&&out.args[1]==x)
+ tail=out.blocks[1]
+ assert(tail.params==2&&tail.term.kind==RET&&tail.term.value==0)
+ call=out.code[tail.first+2]
+ assert(call.op==CALL&&call.x==71&&call.y==2)
+ use plan=mir_sequence.plan(&out,3,0) else {assert(false);return}
+ assert(plan.regs==3)
