@@ -15,11 +15,18 @@ class _Value:
 
     def __getitem__(self, key):
         if isinstance(key, int):
-            # For a pointer to a record, GetChildAtIndex(0) can return field
-            # zero instead of the pointed-to record. Index by element size.
+            # LLDB 18 cannot resolve "[i]" on a pointer. A child at a byte
+            # offset keeps the parent path even for pointers to records.
             element = self.raw.GetType().GetPointeeType()
-            address = int(self) + key * element.GetByteSize()
-            return _Value(self.raw.CreateValueFromAddress(f"[{key}]", address, element))
+            offset = key * element.GetByteSize()
+            if offset > 0xFFFFFFFF:
+                # The offset API takes uint32_t even on 64-bit targets.
+                base = int(self)
+                address = base + offset
+                if not base or address >= 1 << (8 * self.raw.GetByteSize()):
+                    raise ValueError("invalid element address")
+                return _Value(self.raw.CreateValueFromAddress(f"[{key}]", address, element))
+            return _Value(self.raw.CreateChildAtOffset(f"[{key}]", offset, element))
         return _Value(self.raw.GetChildMemberWithName(key))
 
     def __int__(self):

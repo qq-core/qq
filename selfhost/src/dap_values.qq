@@ -30,6 +30,79 @@ _summary(src str,field str,out *Buf) bool uses alloc:
  out.push(src[span.1..])
  true
 
+_child(src str) bool: str.contains(src,"->[")||str.contains(src,".[")||str.contains(src,".qqm_")
+
+// Some synthetic paths cannot be evaluated, including map keys that look
+// like slot numbers. Keep the value and children, omit the Watch expression.
+_omit(src str,out *Buf) uses alloc:
+ fields=json.obj_iter(src)
+ out.push_byte('{')
+ first=true
+ while fields.next() as field:
+  if field.0=="evaluateName": continue
+  if !first: out.push_byte(',')
+  first=false
+  out.push_byte('"');out.push(field.0);out.push("\":");out.push(field.1)
+ out.push_byte('}')
+
+// LLDB describes a synthetic element as v.qqm_ptr->[i] or view.ptr->[i].
+// Its synthetic lookup can follow one subscript. For nested collections
+// and enum payloads use native storage throughout the path.
+_path(path str,name *Buf) bool uses alloc:
+ native=str.contains(path,".[")||str.count(path,"->[")>1
+ i=0
+ while i<path.len:
+  if !str.is_alpha(path[i]): return false
+  member=i
+  while i<path.len&&str.is_alnum(path[i]) {name.push_byte(path[i]);i++}
+  // Zero-sized payload fields leave gaps. Use the original field number
+  // in item.v0.f3, even when it is the second child in the Variables pane.
+  field=member>0&&path[member]=='v'&&str.starts_with(path[i..],".[")
+  // A synthetic record or optional member has no matching C spelling.
+  // It also cannot be distinguished from a field with a qqm_ prefix.
+  if member>0&&!field&&(str.starts_with(path[member..],"qqm_")||_child(path[i..])): return false
+  if field:
+   _=str.parse_u64_strict(path[member+1..i]) !_: return false
+   i++
+  while i<path.len:
+   if str.starts_with(path[i..],".ptr->["):
+    if native: name.push(".ptr")
+    i+=".ptr->".len
+   elif str.starts_with(path[i..],".qqm_ptr->["):
+    if native: name.push(".qqm_ptr")
+    i+=".qqm_ptr->".len
+   if path[i]!='[': break
+   start=i;i++
+   while i<path.len&&str.is_digit(path[i]): i++
+   if i==start+1||i==path.len||path[i]!=']': return false
+   if field {name.push(".f");name.push(path[start+1..i]);field=false}
+   else: name.push(path[start..i+1])
+   i++
+  if i==path.len: break
+  if path[i]!='.'||i+1==path.len: return false
+  name.push_byte('.');i++
+ true
+
+_watch(src str,out *Buf) bool uses alloc:
+ span=_field(src,"evaluateName") else return false
+ raw=src[span.0..span.1]
+ if raw.len<3||raw[0]!='"'||raw[raw.len-1]!='"'||!_child(raw): return false
+ use name=Buf{}
+ if !_path(raw[1..raw.len-1],&name):
+  _omit(src,out)
+  return true
+ out.push(src[..span.0+1])
+ out.push(name.as_str())
+ out.push(src[span.1-1..])
+ true
+
+_variable(src str,out *Buf) bool uses alloc:
+ if !_child(src): return _summary(src,"value",out)
+ use summary=Buf{}
+ if !_summary(src,"value",&summary): return _watch(src,out)
+ if !_watch(summary.as_str(),out): out.push(summary.as_str())
+ true
+
 // C11 debug symbols include a unique function ID for linking and profiling.
 // Strip it only from the frame label, preserving the module and method.
 _frame(src str,out *Buf) bool uses alloc:
@@ -48,7 +121,7 @@ _frame(src str,out *Buf) bool uses alloc:
  true
 
 pkg clean(raw str,out *Buf,lldb bool) bool uses alloc:
- if !str.contains(raw,"\".qq.")&&(!lldb||!str.contains(raw,"qqev_")): return false
+ if !str.contains(raw,"\".qq.")&&(!lldb||!(str.contains(raw,"qqev_")||_child(raw))): return false
  command=json.obj_get(raw,"command") else return false
  stack=command=="\"stackTrace\""
  if !stack&&(!lldb||!(command in "\"variables\"","\"evaluate\"","\"setVariable\"")): return false
@@ -64,7 +137,7 @@ pkg clean(raw str,out *Buf,lldb bool) bool uses alloc:
   while it.next() as v:
    if !first: out.push_byte(',')
    first=false
-   changed=if stack: _frame(v,out) else: _summary(v,"value",out)
+   changed=if stack: _frame(v,out) else: _variable(v,out)
    if !changed: out.push(v)
   if !it.ok(): return false
   out.push_byte(']')

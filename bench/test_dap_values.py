@@ -26,11 +26,14 @@ enum Wide:
  VARIANTS
 enum Shade: Red,Green,Blue
 enum Item: Empty,Pair(int,str),Other(uint)
+struct Box: vals vec.Vec<uint>,sl const []uint,tag Item,count uint,qqm_count uint
 
 probe(label str,nums const []uint,chosen ?uint,point Pair,tint Shade,token Item,absent ?uint,seed uint,tail str,last const []uint) uint uses alloc:
  text="hi\x00qq ☃"
  v=vec.from<uint>([17,19,21])
  view=v[1..]
+ items=vec.from<Pair>([Pair{65,13},Pair{66,29}])
+ colors=vec.from<Shade>([Shade.Red,Shade.Blue])
  m=map.new_fast<str,uint>()
  m.set("alpha",42)
  m.set("dead",99)
@@ -48,8 +51,26 @@ probe(label str,nums const []uint,chosen ?uint,point Pair,tint Shade,token Item,
  wide=Wide.V255(-42)
  z Zero
  gap=Gap.Data(z,23,z,"tail")
+ strings=map.str_new_fast()
+ strings.set("abc",55)
+ numbers=map.u64_new_fast()
+ numbers.set(11,70)
+ seq=vec.from<Gap>([Gap.Empty,Gap.Data(z,29,z,"nested")])
+ window=seq[..]
+ grid=vec.new<vec.Vec<uint>>()
+ grid.push(vec.from<uint>([10,11]))
+ grid.push(vec.from<uint>([20,21]))
+ pieces=vec.new<const []uint>()
+ pieces.push(view)
+ bx=Box{vec.from<uint>([3,4]),view,item,11,22}
+ opt_vec ?vec.Vec<uint> =vec.from<uint>([51,52])
+ opt_item ?Item=item
  ready=seed+1
  assert(ready==7)
+ assert(window.len==2)
+ assert(grid[1][0]==20&&pieces[0][1]==21&&bx.vals[1]==4&&bx.sl[1]==21)
+ assert(bx.qqm_count==22&&opt_vec!=none&&opt_item!=none)
+ assert(items[1].number==29&&colors[1]==Shade.Blue)
  assert(mutable[1]==98&&first.next!=none)
  match wide { .V255(n): assert(n==-42), _: assert(false) }
  match gap { .Data(_,v,_,s): assert(v==23&&s=="tail"), _: assert(false) }
@@ -116,6 +137,47 @@ def editor(opts, source):
         check("gap", 'Gap.Data([1]=23, [3]="tail")', {"[1]": "23", "[3]": '"tail"'})
         check("mutable", '"ab"')
         assert found["mutable"]["type"] != found["text"]["type"]
+
+        # VS Code copies evaluateName verbatim when adding an expanded row to Watch.
+        # GDB can omit that optional field. LLDB also needs the full parent path
+        # on each nested record field and the correct index for nonzero elements.
+        pair = children(found["items"])["[1]"]
+        nested = children(children(found["seq"])["[1]"])
+        sliced = children(children(found["window"])["[1]"])
+        for expression, row in {
+            "v[1]": children(found["v"])["[1]"],
+            "view[1]": children(found["view"])["[1]"],
+            "items[1]": pair,
+            "items[1].number": children(pair)["number"],
+            "colors[1]": children(found["colors"])["[1]"],
+            "item.v1.f1": children(found["item"])["[1]"],
+            "wide.v255.f0": children(found["wide"])["[0]"],
+            "gap.v0.f1": children(found["gap"])["[1]"],
+            "gap.v0.f3": children(found["gap"])["[3]"],
+            "seq.qqm_ptr[1].v0.f1": nested["[1]"],
+            "window.ptr[1].v0.f3": sliced["[3]"],
+            "grid.qqm_ptr[1].qqm_ptr[0]": children(children(found["grid"])["[1]"])["[0]"],
+            "pieces.qqm_ptr[0].ptr[1]": children(children(found["pieces"])["[0]"])["[1]"],
+        }.items():
+            if opts.adapter == "lldb" or "evaluateName" in row:
+                assert row.get("evaluateName") == expression, row
+                assert client.watch(top, row["evaluateName"]) == row["value"], row
+        # Native storage cannot refer to a synthetic parent by its displayed
+        # name. The C field bx.qqm_count even aliases a different value (11).
+        box = children(found["bx"])
+        for row, expected in (
+            (box["qqm_count"], "22"),
+            (children(box["vals"])["[1]"], "4"),
+            (children(box["sl"])["[1]"], "21"),
+            (children(box["tag"])["[0]"], "-7"),
+            (children(children(found["opt_vec"])["value"])["[0]"], "51"),
+            (children(children(found["opt_item"])["value"])["[0]"], "-7"),
+        ):
+            assert row["value"] == expected and "evaluateName" not in row, row
+        # A displayed key cannot be used as an offset into the hash table.
+        for name, key, value in (("m", '["alpha"]', "42"), ("strings", '["abc"]', "55"), ("numbers", "[11]", "70")):
+            row = children(found[name])[key]
+            assert row["value"] == value and "evaluateName" not in row, row
         client.finish(thread)
 
 
