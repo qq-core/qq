@@ -1,0 +1,48 @@
+/// Consume a checked string table load through the present arm of a local default.
+import ast.*;import tys.*;import scfg_ir.*
+
+_value_copy(op ScfgOp,block,origin uint) bool:
+ (op.block==block&&op.origin_expr==origin&&op.kind==SC_COPY&&op.subkind==0&&
+  op.flags==0&&op.place==NO&&op.aux==0&&op.target==0&&op.target2==0)
+
+_goes_to(op ScfgOp,block,origin,join uint) bool:
+ (op.block==block&&op.origin_expr==origin&&op.kind==SC_EXIT&&op.subkind==SC_BRANCH&&
+  op.flags==0&&op.dst==NO&&op.src==NO&&op.place==NO&&op.aux==NO&&
+  op.target==join&&op.target2==join)
+
+// Lowering creates fresh arm and join blocks in this order. A fallback that
+// splits control flow needs a separate proof of the first joined consumer.
+pkg default_consumer(sm *Sema,cfg const *Scfg,i uint,load ScfgOp) uint:
+ if i>=cfg.ops.len||load.dst>=cfg.places.len: return NO
+ p=cfg.places[load.dst]
+ if p.root_kind!=SC_ROOT_TEMP||p.projection_n!=0: return NO
+ probe=cfg.ops[i];origin=probe.origin_expr
+ if (probe.block!=load.block||probe.kind!=SC_EXIT||probe.subkind!=SC_BRANCH||probe.flags!=0||
+  probe.src!=load.dst||probe.dst!=NO||probe.place!=NO||probe.aux!=0||probe.target==probe.target2): return NO
+ if origin>=sm.ctx.exprs.len||origin>=sm.einfo.len: return NO
+ expr=sm.ctx.exprs[origin]
+ if expr.kind!=EK_COALESCE||expr.a!=load.origin_expr||sm.einfo[origin].ty!=T_STR: return NO
+
+ if probe.target>=cfg.blocks.len||probe.target2>=cfg.blocks.len||i+2>=cfg.ops.len: return NO
+ yes=cfg.blocks[probe.target];no=cfg.blocks[probe.target2]
+ if yes.incoming!=i+1||no.incoming!=i+1||yes.op_count!=2||yes.terminator_op!=i+2: return NO
+ present=cfg.ops[i+1]
+ if (!_value_copy(present,probe.target,origin)||present.src!=load.dst||present.dst==load.dst||
+  present.dst>=cfg.places.len): return NO
+ result=cfg.places[present.dst]
+ if result.root_kind!=SC_ROOT_TEMP||result.projection_n!=0: return NO
+
+ absent_exit=no.terminator_op
+ if absent_exit<i+4||absent_exit>=cfg.ops.len||no.op_count!=absent_exit-(i+2): return NO
+ if cfg.ops[i+3].block!=probe.target2: return NO
+ absent=cfg.ops[absent_exit-1]
+ if (!_value_copy(absent,probe.target2,origin)||absent.dst!=present.dst||
+  absent.src==load.dst||absent.src==present.dst||absent.src>=cfg.places.len): return NO
+ yes_exit=cfg.ops[i+2];join=yes_exit.target
+ if (join==probe.block||join==probe.target||join==probe.target2||join>=cfg.blocks.len||
+  cfg.blocks[join].incoming!=NO||!_goes_to(yes_exit,probe.target,origin,join)||
+  !_goes_to(cfg.ops[absent_exit],probe.target2,origin,join)): return NO
+
+ if absent_exit+1>=cfg.ops.len: return NO
+ next=cfg.ops[absent_exit+1]
+ if next.block==join&&next.src==present.dst&&next.origin_expr==origin: absent_exit+1 else: NO

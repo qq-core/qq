@@ -57,12 +57,16 @@ fn named_vector_copy(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, op: Scf
         else { return false };
     let ty = c.ty_of(ExprId(op.origin_expr));
     let checked_str = *checked && matches!(c.types.get(ty), Ty::Opt(inner) if *inner == c.types.str_);
-    let Some(next) = cfg.ops.get(st.current_op as usize) else { return false };
+    let Some(mut next) = cfg.ops.get(st.current_op as usize) else { return false };
+    if next.block != op.block || next.src != op.dst || next.origin_expr != op.origin_expr {
+        if !checked_str { return false; }
+        let Some(consumer) = checked::default_consumer(c, cfg, st.current_op, op) else { return false };
+        next = consumer;
+    }
     let assigned = next.kind == SC_ASSIGN && next.subkind == 1;
     let declared = next.kind == SC_COPY && next.subkind == 0 && next.place == SC_NO
         && (ty == c.types.str_ || checked_str);
-    if next.block != op.block || !(assigned || declared) || next.flags != 0
-        || next.src != op.dst || next.origin_expr != op.origin_expr { return false; }
+    if !(assigned || declared) || next.flags != 0 { return false; }
     let Some(p) = cfg.places.get(next.dst as usize) else { return false };
     if p.root_kind != SC_ROOT_LOCAL || p.projection_len != 0 { return false; }
     let Some((_, true, elem)) = c.vec_buf_elem(c.ty_of(*base)) else { return false };
@@ -70,6 +74,8 @@ fn named_vector_copy(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, op: Scf
         && table_anchor(c, cfg, st, src, *base)
         && incoming_parameter(c, cfg, st, *base, alias::expr_key(c, cfg, *base, 0))
 }
+
+mod checked;
 
 // A read-only indexing getter copies the string descriptor out of the slot.
 pub(super) fn copied_slot(c: &Checked, cfg: &Scfg, st: &State, eid: u32, src: u32, arg: ExprId) -> bool {
