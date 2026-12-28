@@ -36,6 +36,7 @@ pkg enter(g *AGen, eid uint) Location:
 
 pkg statement(g *AGen,st ast.Stmt) uses alloc:
  if g.a.bt.symbols&&g.is_linux: g.a.fixups.push(Fixup{a64_cfi.LINE,g.a.words.len,st.file,st.line,false})
+ elif !g.a.bt.locations(): return
  g.a.bt.here.file = st.file; g.a.bt.here.line = st.line
 
 pkg inline_push(g *AGen, fid uint) uses alloc:

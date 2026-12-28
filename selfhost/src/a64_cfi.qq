@@ -26,6 +26,7 @@ pkg finish(g *AGen,p uint) uses alloc mem:
  patch(g,p)
  if !g.a.bt.locations(): a64_chk.flush_trap_stubs(g)
  g.a.no_retarget=g.a.words.len
+ if g.is_linux&&!g.a.bt.locations(): g.a.bt.here.line=0
 
 pkg patch(g *AGen,p uint) uses alloc mem:
  if !g.a.bt.symbols||!g.is_linux {a64_opt4.patch_pos_frame(g,p);return}
@@ -45,6 +46,10 @@ pkg patch(g *AGen,p uint) uses alloc mem:
  while q<g.a.pos():
   g.a.fixups.push(Fixup{_PROBE,q,q+4,n,false})
   q+=4
+
+pkg call_line(a *Asm,pc uint) uses alloc:
+ loc=a.bt.here
+ if loc.line!=0: a.fixups.push(Fixup{LINE,pc,loc.file,loc.line,false})
 
 _save(w *eh_frame.Writer,fx Fixup) uses alloc:
  p=fx.idx*4

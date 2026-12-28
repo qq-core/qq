@@ -435,6 +435,7 @@ _emit_planned(g *AGen, fid, tk uint, has_dr bool) uint:
  0
 
 _emit_init(g *AGen, glive *Vec<bool>):
+ if g.a.bt.symbols&&g.is_linux&&!g.a.bt.locations(): g.a.bt.here.line=0
  g.iter_locals.clear()
  g.cur_fn = NO; g.loc_ty.clear(); g.loc_off.clear(); g.loc_reg.clear(); g.loc_wt.clear(); g.loc_nopin.clear(); g.sp_ptr.clear(); g.sp_len.clear()
  g.n_saved = 0; g.tco_pos = NO; g.tco_acc_reg = 0; g.esp = 0; g.esp_lim = 5; g.hc_n = 0; g.leaf_mask = 0; g.frameless = false; g.compact_sp = false; g.used_fp = false; g.bail_fp = false; g.shared_ep = false; g.hwc_reg = 0; g.need_hwc = false; g.sret_reg = 0; g.self_reg = 0
@@ -466,3 +467,4 @@ _emit_init(g *AGen, glive *Vec<bool>):
  if g.crc_stubs.len > 0: a64_crc.flush_crc_stubs(g)
  a64_chk.flush_trap_stubs(g)
  patch_frame(g, fp_patch)
+ if g.a.bt.symbols&&g.is_linux: g.a.bt.here.line=0
