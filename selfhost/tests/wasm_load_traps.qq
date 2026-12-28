@@ -41,3 +41,20 @@ test "Wasm removes an integer zero identity before narrowing a loaded value":
    _=pass_peep(&ins,&tmp,&stk)
    assert(ins.len==3)
    assert((ins[1].op as uint)==load_op&&ins[1].a==0&&ins[1].b==17)
+
+test "Wasm keeps the same load for identities visible after wrapping":
+ for op in [I64_ADD,I64_SUB,I64_OR,I64_XOR,I64_AND,I64_SHL,I64_SHR_S,I64_SHR_U]:
+  for load in [I64_LD8_U,I64_LD16_U,I64_LD32_U]:
+   use ins=vec.new<WInsn>();use tmp=vec.new<WInsn>();use stk=vec.new<byte>()
+   rhs=if op==I64_AND: 0x100ffffffff else: 0x10000000000
+   _push(&ins,LGET)
+   _push(&ins,load,0,17)
+   _push(&ins,I64_CONST,rhs)
+   _push(&ins,op)
+   _push(&ins,I32_WRAP)
+   _push(&ins,I64_ZEXT32)
+   _push(&ins,END)
+   _=pass_peep(&ins,&tmp,&stk)
+   _=pass_peep(&ins,&tmp,&stk)
+   assert(ins.len==3)
+   assert((ins[1].op as uint)==load&&ins[1].a==0&&ins[1].b==17)

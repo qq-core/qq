@@ -93,9 +93,6 @@ pkg apply(ip []WInsn,i uint) uint:
    ip[i+1].op=if eq: DEL else: I32_EQZ as byte
    return 2
  if is64:
-  if c==0xffffffff&&op==I64_AND:
-   ip[i].op=I32_WRAP as byte;ip[i].a=0;ip[i+1].op=I64_ZEXT32 as byte
-   return 2
   if op==I32_WRAP:
    ip[i].op=I32_CONST as byte;ip[i].a=((c as i32) as int) as uint;ip[i+1].op=DEL
    return 2
@@ -112,17 +109,24 @@ pkg apply(ip []WInsn,i uint) uint:
   ip[i].a=ctz(c);ip[i+1].op=if is64: I64_SHL as byte else: I32_SHL as byte
   return 2
  add_sub=if is64: op==I64_ADD||op==I64_SUB else: op==I32_ADD||op==I32_SUB
- if c==0:
+ wrap=is64&&i+2 < ip.len&&ip[i+2].op==(I32_WRAP as byte)
+ // Test identities at the observed width before changing the input load shape.
+ rhs=if wrap: c & 0xffffffff else: c
+ if rhs==0:
   clear=if is64: op in I64_OR,I64_XOR,I64_SHL,I64_SHR_S,I64_SHR_U else: op in I32_OR,0x73,I32_SHL,0x75,I32_SHR_U
   if add_sub||clear {ip[i].op=DEL;ip[i+1].op=DEL;return 2}
- mask=if is64: c==(0 - 1)&&op==I64_AND else: c==0xffffffff&&op==I32_AND
- if (c==1&&mul)||mask {ip[i].op=DEL;ip[i+1].op=DEL;return 2}
+ and_op=if is64: I64_AND else: I32_AND
+ mask=if is64&&!wrap: (0 - 1) else: 0xffffffff
+ if (c==1&&mul)||(rhs==mask&&op==and_op) {ip[i].op=DEL;ip[i+1].op=DEL;return 2}
+ if is64&&c==0xffffffff&&op==I64_AND:
+  ip[i].op=I32_WRAP as byte;ip[i].a=0;ip[i+1].op=I64_ZEXT32 as byte
+  return 2
  if add_sub&&i+3 < ip.len&&ip[i+2].op==ip[i].op&&ip[i+3].op==ip[i+1].op:
   sum=c+ip[i+2].a
   ip[i].a=if is64: sum else: ((sum as i32) as int) as uint
   ip[i+2].op=DEL;ip[i+3].op=DEL
   return 4
- if is64&&i+2 < ip.len&&ip[i+2].op==(I32_WRAP as byte):
+ if wrap:
   no=_narrow(op,c)
   if no!=0:
    ip[i].op=I32_WRAP as byte;ip[i].a=0
