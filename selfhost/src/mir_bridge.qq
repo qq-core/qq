@@ -2,9 +2,20 @@
 import mir/mir_flow;import mir/mir_native
 import verify_x64_decode;import mir_x64_emit;import mir_x64_pack;import x64_asm.*
 
+_wasm(t str) bool: t in "wasm32","wasm32-wasi"
+
+pkg release_ok(target str) bool uses io:
+ if !_wasm(receipt.canon_target(target)): return true
+ io.eprintln("qq build --mir requires --release for this target")
+ false
+
 pkg allowed(target str,debug,unchecked,limited bool) bool uses io:
- if receipt.canon_target(target)=="x86_64-linux"&&!debug&&!unchecked&&!limited: return true
- io.eprintln("qq build --mir requires -t x86_64-linux without --debug, --profile, --unchecked or --stack-limit")
+ t=receipt.canon_target(target)
+ if !debug&&!unchecked&&!limited&&(t=="x86_64-linux"||_wasm(t)): return true
+ if _wasm(t):
+  io.eprintln("qq build --mir is incompatible with --debug, --profile, --unchecked and --stack-limit")
+ else:
+  io.eprintln("qq build --mir requires -t x86_64-linux without --debug, --profile, --unchecked or --stack-limit")
  false
 
 _back_edge(d verify_x64_decode.XDec,off uint) bool:
