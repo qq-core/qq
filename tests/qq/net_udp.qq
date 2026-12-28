@@ -38,10 +38,12 @@ _exchange(host str,v6 bool)!net|deadline|wouldblock uses alloc io net:
  b.connect(first.peer)?
  a.connect(dst)?
  assert(a.remote_addr()?==dst&&b.remote_addr()?==src)
- assert(b.send(tx[..])?==4&&b.try_send(tx[..])?==4)
+ assert(b.send(tx[..])?==4&&b.try_send(tx[..1])?==1&&b.try_send(tx[..])?==4)
  assert((a.poll_events(net.POLL_IN,1000)?&net.POLL_IN)!=0)
  zero=a.receive(rx[..0])?
  assert(zero.n==0&&zero.truncated&&zero.peer==dst)
+ one=a.receive(rx[2..2],net.deadline_after(1000)?)?
+ assert(one.n==0&&one.truncated&&one.peer==dst&&rx[..] as str=="[x\x00cd]")
  assert((a.poll_events(net.POLL_IN,1000)?&net.POLL_IN)!=0)
  full=a.try_receive(rx[1..5])?
  assert(full.n==4&&!full.truncated&&full.peer==dst)
