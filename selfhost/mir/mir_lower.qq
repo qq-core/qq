@@ -339,7 +339,7 @@ _loop(sm const *Sema,w *Walk,id uint,st Stmt,si StmtInfo) bool uses alloc:
  forever=!counted&&si.flag
  if !forever&&(counted||sm.ctx.exprs[st.a].kind!=EK_BOOL||!sm.ctx.exprs[st.a].flag):
   taken=ABSENT
-  if counted: taken=mir_lower_iter.branch(w,&c,iv,top,!iter&&st.flag)
+  if counted: taken=mir_lower_iter.branch(w,saved[..],&c.stop,iv,top,!iter&&st.flag)
   elif !_condition(sm,w,saved[..],st.a,&taken,&c.stop): return false
   _=w.enter(c.saved,taken)
  body=if iter: w.here() else: ABSENT
@@ -356,7 +356,7 @@ _loop(sm const *Sema,w *Walk,id uint,st Stmt,si StmtInfo) bool uses alloc:
    _=w.enter(c.saved,c.skip)
   else: w.resolve(c.skip,head)
  if w.open():
-  if counted: mir_lower_iter.advance(w,&c,iv,top,head,body,!iter&&st.flag)
+  if counted: mir_lower_iter.advance(w,saved[..],&c.stop,iv,top,head,body,!iter&&st.flag)
   else: _=w.jump(c.saved,head)
  if forever: return c.stop==ABSENT
  if !join_edges(w,c.saved,c.stop): return false

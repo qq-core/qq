@@ -21,22 +21,22 @@ pkg bind(w *Walk,st Stmt,si StmtInfo,iv,id uint) uses alloc:
  value=w.add_at(Inst{op=INDEX ty=NUM x=w.locals[iv+1] y=index},id,true)
  w.locals[w.base+si.var_id]=value
 
-pkg branch(w *Walk,c *Cycle,iv,limit uint,inclusive bool) uint uses alloc:
+pkg branch(w *Walk,saved const []uint,stop *uint,iv,limit uint,inclusive bool) uint uses alloc:
  taken=ABSENT
  cond=w.m.add(Inst{op=(if inclusive: BO_LE else: BO_LT) as byte ty=BIT x=w.locals[iv] y=w.locals[limit]})
- w.branch(cond,c.saved,&taken,&c.stop)
+ w.branch(cond,saved,&taken,stop)
  taken
 
-pkg advance(w *Walk,c *Cycle,iv,limit,head,body uint,inclusive bool) uses alloc:
+pkg advance(w *Walk,saved const []uint,stop *uint,iv,limit,head,body uint,inclusive bool) uses alloc:
  // A filtered inclusive range can end at the maximum unsigned integer.
  if inclusive:
-  taken=branch(w,c,iv,limit,false)
-  _=w.enter(c.saved,taken)
+  taken=branch(w,saved,stop,iv,limit,false)
+  _=w.enter(saved,taken)
  one=w.m.lit(1)
  next=w.m.add(Inst{op=BO_ADD ty=NUM x=w.locals[iv] y=one})
  w.locals[iv]=next
  // Recheck the captured length on every path back to the byte read.
  if body!=ABSENT&&w.here()!=body:
-  taken=branch(w,c,iv,limit,false)
+  taken=branch(w,saved,stop,iv,limit,false)
   w.resolve(taken,body)
- else: _=w.jump(c.saved,head)
+ else: _=w.jump(saved,head)
