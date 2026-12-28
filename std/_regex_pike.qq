@@ -170,6 +170,12 @@ pkg find(ops []Op,classes []uint,s str,start_pos uint,out []uint,
  if d=dc {if matched: d.commit_pike(out[1]) else: d.clear_tr()}
  matched
 
+pkg find16(ops []Op,classes []uint,s str,start_pos uint,out []uint,
+ pfx,fc str,is_rng bool,dc ?*DeadCache) bool uses alloc:
+ cur uint[16];nxt uint[16];seen uint[16];csl uint[16];nsl uint[16]
+ stk uint[34]
+ find(ops,classes,s,start_pos,out,pfx,fc,is_rng,cur[..],nxt[..],seen[..],csl[..],nsl[..],stk[..],dc)
+
 pkg find64(ops []Op,classes []uint,s str,start_pos uint,out []uint,
  pfx,fc str,is_rng bool,dc ?*DeadCache) bool uses alloc:
  cur uint[64];nxt uint[64];seen uint[64];csl uint[64];nsl uint[64]

@@ -353,6 +353,7 @@ pike_run_pfx(ops *vec.Vec<Op>,classes *vec.Vec<uint>,s str,start_pos,nslots uint
  if n==0||start_pos>s.len||nslots<2||nslots>MAX_SLOTS||out.len<nslots: return false
  os=ops.as_slice();cs=classes.as_slice()
  if nslots==2&&!anch:
+  if n<=16: return pike.find16(os,cs,s,start_pos,out,pfx,fc,is_rng,dc)
   if n<=64: return pike.find64(os,cs,s,start_pos,out,pfx,fc,is_rng,dc)
   if ps=sc:
    ps._prep(n,2)
