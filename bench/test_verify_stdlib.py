@@ -9,6 +9,27 @@ from ci_regressions import expected_test_cases
 from direct_linux import TARGETS
 from test_stdlib_inline import ROOT, check, linux_runnable
 
+# Keep the named cases when an inline driver moves tests into tests/qq.
+MOVED_CASES = {
+    "std/time.qq": ("time_rfc3339", (
+        "RFC 3339 normalizes times, offsets, and fractions",
+        "RFC 3339 rejects invalid dates, offsets, fractions, and trailing bytes",
+        "RFC 3339 preserves instants with sub-minute UTC offsets",
+    )),
+    "std/ws.qq": ("ws_frames", (
+        "ws encoder rejects invalid opcodes, control payloads, close codes, and text",
+        "ws close status registry roundtrip",
+        "ws close builder rejects invalid status and UTF-8",
+        "ws split text survives empty continuations and interleaved control frames",
+        "ws push_owned keeps complete payload storage and validates text across both push modes",
+    )),
+    "std/gzip.qq": ("gzip_decode", (
+        "crc32, deflate inflate, and gzip",
+        "DEFLATE and gzip append limits, member boundaries and rollback",
+        "DEFLATE fixed and dynamic tables, short copies and exact limits",
+    )),
+}
+
 # Keep each source's floor independent. Added tests in one module cannot replace missing tests in another.
 # The report must match every current test name, including new tests above these minimums.
 BATCHES = (
@@ -19,15 +40,17 @@ BATCHES = (
                  multipart=4, template=3, template_html=4, toml_idx=1, xml=4)),
     ("std", dict(_unicode_case=4, _unicode_grapheme=2, _unicode_nfc=2, unicode=8, path=6, url=4)),
     ("std", dict(_deflate_zlib=1, _gzip_dynamic=10, _gzip_huff_enc=1, _gzip_match=3, _gzip_parse=2,
-                 gzip=4, png=2, tar=4, zip=6, hpack=3)),
+                 gzip=("empty dynamic blocks count toward small_blocks to cap pair-table churn",),
+                 png=2, tar=4, zip=6, hpack=3)),
     ("std", dict(_zstd_block=3, _zstd_encode=1, _zstd_frame=1, _zstd_fse_enc=2,
                  _zstd_huff=1, _zstd_sequences=3, _zstd_xxh=1)),
     # test_stdlib_qq_fixtures already verifies _http_head on these targets.
-    ("std", dict(http=1, _http_te=1, _url_host=1, dns=5, http_frame=6, http_host=3, http_wire=5, ws=7)),
-    ("std", dict(rand=1, time=7, uuid=3, log=1, io=1, testing=1, fs=1, _fs_mkdir=1, fs_walk=1)),
+    ("std", dict(http=1, _http_te=1, _url_host=1, dns=5, http_frame=6, http_host=3, http_wire=5, ws=2)),
+    ("std", dict(rand=1, time=6, uuid=3, log=1, io=1, testing=1, fs=1, _fs_mkdir=1, fs_walk=1)),
     ("std", {"async": 1, "bufio": 3, "fs_ops": 2, "glob": 2, "kv": 1, "sync": 1}),
     ("tests/qq", dict(csv_core=2, math_ieee=2, regex_semantics=1, template_render=3)),
     ("tests/qq", dict(deque_cap_probe=5, gfx_draw_list=1, owned_map_ordering=4, yaml_document=10)),
+    ("tests/qq", dict(MOVED_CASES.values())),
 )
 
 
@@ -38,16 +61,26 @@ def inventory():
         sources = tuple(minimum)
         expected = expected_test_cases(sources)
         counts = Counter(path for path, _ in expected)
-        for path, floor in minimum.items():
+        for path, required in minimum.items():
             if path in seen:
                 raise ValueError(f"duplicate verified driver {path}")
-            if counts[path] < floor:
-                raise ValueError(f"{path} has {counts[path]} distinct cases, expected at least {floor}")
+            if isinstance(required, int):
+                if counts[path] < required:
+                    raise ValueError(f"{path} has {counts[path]} distinct cases, expected at least {required}")
+            elif missing := [name for name in required if (path, name) not in expected]:
+                raise ValueError(f"{path} missing required cases {missing}")
+            if path in MOVED_CASES:
+                _, names = MOVED_CASES[path]
+                if retained := [name for name in names if (path, name) in expected]:
+                    raise ValueError(f"{path} still declares moved cases {retained}")
             seen.add(path)
         if any(count != 1 for count in expected.values()):
             raise ValueError(f"duplicate inline cases in {sources}")
         yield sources, expected
-    if len(seen) < 82:
+    relocated_drivers = MOVED_CASES.keys() | {f"tests/qq/{name}.qq" for name, _ in MOVED_CASES.values()}
+    if missing_drivers := relocated_drivers - seen:
+        raise ValueError(f"missing verified drivers for moved cases {sorted(missing_drivers)}")
+    if len(seen) < 85:
         raise ValueError(f"incomplete std inventory with only {len(seen)} sources")
 
 
