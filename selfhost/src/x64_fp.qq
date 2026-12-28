@@ -294,8 +294,7 @@ try_fp_idx_store(g *XGen, st Stmt, tt uint) bool uses alloc mem:
    else { ld_s_idx(&g.a, dbl, 0, pb, sp.ir, sp.sc, bd); g.a.fp_bin(dbl, op, 0, 1); st_s_idx(&g.a, dbl, pb, sp.ir, sp.sc, bd, 0) }
   return true
  emit_fp_xmm(g, st.c, 0, dbl)
- ir = sp.ir
- if ir == RAX { if is_pp { _= x64_stack_idx.emit_pair(g, idx_e, R10) } else { x64_opt.emit_idx_reg(g, idx_e, R10) }; ir = R10 }
+ ir=x64_stack_idx.store_reg(g,st.a,&sp)
  if st.b == AO_SET:
   if ir == NO: st_s_mem(&g.a, dbl, sp.br, sp.disp, 0) else: st_s_idx(&g.a, dbl, sp.br, ir, sp.sc, sp.disp, 0)
  else:

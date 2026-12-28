@@ -13,3 +13,23 @@ pkg emit_pair(g *XGen, eid, dst uint) bool uses alloc:
  g.a.lea_idx(dst, lhs, rhs, 0, 0)
  norm_reg(g, dst, g.sm.einfo[eid].ty)
  true
+
+// A caller can prove the index fits without leaving a bound in the callee.
+// Guard the actual index, including any folded displacement and unsigned wraparound.
+pkg store_reg(g *XGen,eid uint,sp *x64_opt.IdxSpec) uint uses alloc mem:
+ ir=sp.ir
+ ex=g.sm.ctx.exprs[eid]
+ if ir==RAX {x64_opt.emit_idx_reg(g,ex.b,R10);ir=R10}
+ if ir==NO||!sp.is_arr||g.unchecked: return ir
+ n=g.sm.tys[g.sm.einfo[ex.a].ty].b
+ delta=(sp.disp+(sp.arr_off as int))>>sp.sc
+ if delta!=0:
+  g.a.lea(R10,ir,delta)
+  sp.disp=0-(sp.arr_off as int)
+  ir=R10
+ // Compound stores must use this same register for both the read and the write.
+ sp.ir=ir
+ g.a.cmp_i(ir,n as int)
+ trap_if(g,CC_AE,5,0,eid)
+ if g.release&&!g.debug&&!g.is_raw&&g.a.in_fn: g.a.ins[g.a.ins.len-1].r2=x64_bounds.STACK_INDEX
+ ir

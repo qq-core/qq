@@ -2,6 +2,7 @@ import x64_asm.*
 import x64_opt2: raw_rw
 
 INDEX_TRAP byte = 1
+STACK_INDEX byte=2
 _WINDOW = 12
 _FLAGS = (1 as uint) << 16
 
@@ -108,11 +109,68 @@ _reuse_read(cp const *byte, ip *XInsn, tgt const *byte, m, first uint) bool uses
   i++
  false
 
+// A loop header can have a fallthrough comparison and one or more backedges.
+// Each incoming branch must establish the same unsigned ceiling.
+_cmp(ip const *XInsn,tgt const *byte,i,r,n uint) bool uses mem:
+ if i==0||tgt[i]!=0: return false
+ x=&ip[i-1]
+ return x.kind==XI_ALU_RI&&x.sz==ALU_CMP&&x.r1==r&&x.aux>0&&(x.aux as uint)<=n
+
+_incoming(ip const *XInsn,tgt const *byte,m,i,r,n uint) bool uses mem:
+ // Bound the cost of scanning predecessors in large functions.
+ if m>1024: return false
+ seen=false
+ for k..m:
+  x=&ip[k]
+  if x.kind<XI_JMP32||x.kind>XI_JCC8||(x.aux as uint)!=i: continue
+  if !(x.kind in XI_JCC32,XI_JCC8)||x.r1!=CC_B||!_cmp(ip,tgt,k,r,n): return false
+  seen=true
+ seen
+
+// Only the bounds of the index register in the emitted function count here.
+// Stop at a sign extension, an unproved predecessor or an unknown definition.
+_covered(cp const *byte,ip const *XInsn,tgt const *byte,m,end uint) bool uses mem:
+ if end==0||tgt[end]!=0: return false
+ i=end-1;x=&ip[i]
+ if x.kind!=XI_ALU_RI||x.sz!=ALU_CMP||x.aux<=0: return false
+ r=x.r1 as uint;n=x.aux as uint
+ for _..32:
+  if i==0: break
+  join=tgt[i]!=0
+  if join&&!_incoming(ip,tgt,m,i,r,n): return false
+  i--
+  x=&ip[i]
+  if x.kind in XI_RET,XI_JMP32,XI_JMP8: return join
+  if x.kind==XI_CALL: return false
+  if x.kind in XI_JCC32,XI_JCC8,XI_JTRAP:
+   if x.r1==CC_AE&&_cmp(ip,tgt,i,r,n): return true
+   // Other branches can leave this path. Check each target before crossing it.
+   continue
+  if x.kind==XI_RAW:
+   rd,wr,_=raw_rw(cp,x.off as uint,x.len as uint)
+   if (rd&0xffff)==0xffff||(wr&(1<<r))!=0: return false
+   continue
+  if (xinsn_writes(x)&(1<<r))==0: continue
+  if x.kind==XI_MOV_RR||(x.kind==XI_MOV32&&x.sz==0) {r=x.r2 as uint;continue}
+  if x.kind==XI_MOVZX8: return n>=256
+  if x.kind==XI_MOV32&&x.sz==4: return n>=65536
+  if x.kind==XI_LEA&&x.aux>0&&(x.aux as uint)<n:
+   n-=x.aux as uint
+   r=x.r2 as uint
+   continue
+  if x.kind==XI_MOV_RI: return x.sz!=2&&(x.aux as uint)<n
+  return x.kind==XI_ALU_RI&&x.sz==ALU_AND&&(x.aux as uint)<n
+ false
+
 // A successful first trap comparison proves the same unsigned relation on
 // the uninterrupted fallthrough. A branch may leave that path entirely.
 pkg remove_repeats(cp const *byte, ip *XInsn, m uint, tgt const *byte) bool uses mem:
  changed = false
  for i..m:
+  if ip[i].kind==XI_JTRAP&&ip[i].r2==STACK_INDEX&&ip[i].r1==CC_AE&&_covered(cp,ip,tgt,m,i):
+   for k in i-1..i+1 {ip[k].kind=XI_DEAD;ip[k].len=0;ip[k].mod=1}
+   changed=true
+   continue
   if !_compare(&ip[i]) || i+1 >= m || tgt[i+1] != 0 || !_trap(&ip[i+1]): continue
   if _reuse_read(cp, ip, tgt, m, i) { changed = true; continue }
   j = _repeat(cp, ip, tgt, m, i)

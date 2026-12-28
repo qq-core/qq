@@ -1,0 +1,77 @@
+// Individual argument bounds need not establish the range of their sum.
+_pair(i,j uint) byte:
+ a byte[16]
+ if i>=16||j>=16: return 0
+ a[i+j]+=42
+ a[i+j]
+
+_offset(i uint) f64:
+ a f64[16]
+ if i>=16: return 0.0
+ a[i+1]=4.5
+ a[i+1]
+
+_join(i uint,flag bool) byte:
+ a byte[16]
+ k=i
+ if flag: k=i&7
+ a[k]=42
+ a[i]
+
+_loop(i uint) byte:
+ a byte[16]
+ k=i&7
+ for _..3:
+  a[k]+=14
+  k=i
+ a[i]
+
+_narrow_i8(i uint) byte:
+ a byte[200]
+ if i>=200: return 0
+ k=i as i8 as int as uint
+ a[k]=42
+ a[i]
+
+_narrow_u16(i uint) byte:
+ a byte[16]
+ if i>=16: return 0
+ k=i as u16 as uint
+ a[k]=42
+ a[i]
+
+_loop_bottom(i uint) byte:
+ a byte[16]
+ k=i&7
+ j=0
+ while true:
+  a[k]+=14
+  k=i
+  j++
+  if j==3: break
+ a[i]
+
+// Zeroing this array calls a helper after the index comparison.
+_guarded(i uint) uint:
+ if i>=8: return 0
+ a uint[16]
+ a[i+8]=21
+ a[i+8]+=21
+ a[15]
+
+_fill(gap uint) word:
+ w word[88]
+ i=62+gap%3
+ j=i+1+gap/3
+ w[j+1+gap%3]=7
+ w[70]
+
+test "stack indices retain bounds across calls, branches and compound stores":
+ assert(_pair(1,2)==42)
+ assert(_offset(14)==4.5)
+ assert(_join(11,true)==0&&_join(13,false)==42)
+ assert(_loop(11)==28)
+ assert(_narrow_i8(11)==42&&_narrow_u16(11)==42)
+ assert(_loop_bottom(11)==28)
+ assert(_guarded(7)==42)
+ for gap..9: assert(_fill(gap)==(if gap==8: 7 else: 0))
