@@ -1,6 +1,7 @@
 /// How a call's store summary selects source loans and updates destination places.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_call_loans;import safety_util;import std/vec
+import scfg_reach
 
 _pointees(old const *Vec<ScfgDep>,key uint,projected bool,out *Vec<uint>,out_def *bool) bool uses alloc:
  out.clear();root=key_root_only(key);exact=false
@@ -114,6 +115,9 @@ pkg store_sibling(sm *Sema,cfg const *Scfg,st *ScfgState,edge ScfgStoreEdge,op S
   for di..dests.len: content_propagate(&cont,st,dests[di],op.span)
 
 pkg store_install(sm *Sema,cfg const *Scfg,st *ScfgState,old const *Vec<ScfgDep>,edge ScfgStoreEdge,op ScfgOp,dst_pid,expr uint,src const *StoreContent) bool uses alloc:
+ if scfg_reach.copied_text_store(sm,cfg,st,edge,op,expr,dst_pid):
+  content_propagate(src,st,place_key(cfg,dst_pid),op.span)
+  return true
  use tgts=vec.new<uint>();ty=NO;def0=false
  if !_store_targets(sm,cfg,old,dst_pid,expr,edge.dst_path,&tgts,&ty,&def0): return false
  repl=def0&&scfg_call_loans.unconditional_setter(sm,edge,op)

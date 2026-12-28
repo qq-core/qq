@@ -46,6 +46,30 @@ fill(source str,out *vec.Vec<Row>) uses alloc:
  out.push(Row{{third,third,{a}}})
 {read}"""
 
+OPTIONAL_TEXT_INPUT = """struct F: name str
+struct S: fields Vec<F>
+item(sm const *S,i uint) ?F:
+ if i<sm.fields.len: sm.fields[i] else: none
+"""
+OPTIONAL_TEXT = OPTIONAL_TEXT_INPUT + """names(sm const *S,out *Vec<str>) uses alloc:
+ f=item(sm,0) else return
+ out.push(f.name)
+ out.push(f.name)
+"""
+HELD_TEXT_TABLE = OPTIONAL_TEXT_INPUT + """names(sm const *S,out *Vec<str>) uint uses alloc:
+ row=item(sm,0) else return 0
+ out.push(row.name)
+ table=out.as_const_slice()
+ out.push(row.name)
+ table[0].len
+"""
+LOCAL_TEXT_BACKING = "import std/str\n" + OPTIONAL_TEXT_INPUT + """names(sm const *S,out *Vec<str>) uses alloc:
+ row=item(sm,0) else return
+ out.push(row.name)
+ use local=str.buf_from("short lived")
+ out.push(local.as_str())
+"""
+
 GLOBAL_MOVE = """import std/str
 import std/vec
 struct Row: text str.Buf, view str, marker uint
@@ -197,6 +221,9 @@ def check(binary, path, expected, functions):
 
 
 def cases():
+    yield "optional_text_pushes", OPTIONAL_TEXT, [], 2
+    yield "optional_text_table_held", HELD_TEXT_TABLE, [("E132", 9, 2), ("E130", 10, 2)], 2
+    yield "optional_text_local_backing", LOCAL_TEXT_BACKING, [("E122", 10, 2)], 2
     yield "global_owned_value", GLOBAL_MOVE, [("E122", 19, 2), ("E122", 26, 2)], 7
     yield "order", ORDER, [("E130", i, 2) for i in (27, 35, 40, 45, 53, 60, 70, 92, 103)], 27
     for name, owner, read, expected in CASES:

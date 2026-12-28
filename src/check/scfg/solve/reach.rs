@@ -233,8 +233,42 @@ fn write_only_vector(c: &Checked, cfg: &Scfg, key: u64, sid: crate::types::Struc
             || op.kind == SC_COPY && reads.contains(&op.origin_expr)))
 }
 
+// A direct push copies a string descriptor into the incoming vector. The
+// retained bytes do not describe writable storage for a later push.
+pub(super) fn copied_text_push(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, recv: ExprId, key: u64) -> bool {
+    if st.saturated || root_kind(key) != SC_ROOT_PARAM || key != root_only(key) { return false; }
+    let Some((sid, true, elem)) = c.vec_buf_elem(c.ty_of(recv)) else { return false; };
+    if elem != c.types.str_ { return false; }
+    let Some(caller) = cfg.function(c) else { return false; };
+    if caller.has_trust || caller.has_arena_trust { return false; }
+    let mut record = false;
+    for &d in st.source_deps(key).filter(|d| d.physical()) {
+        if d.place != key || d.generation != 0 || d.address || d.conditional || d.carried || d.storage.is_some() {
+            return false;
+        }
+        if input_string(c, cfg, d) { continue; }
+        if d.kind > 1 || d.target == key || root_kind(d.target) != SC_ROOT_PARAM || d.target != root_only(d.target) {
+            return false;
+        }
+        let Some(slot) = (d.target as usize & 0x00ff_ffff).checked_sub(1) else { return false; };
+        let Some((_, ty, _)) = caller.params.get(slot) else { return false; };
+        if !matches!(c.types.get(*ty), Ty::Ptr { inner, is_const: true }
+            if matches!(c.types.get(*inner), Ty::Struct(_))) { return false; }
+        record = true;
+    }
+    if !record || alias::expr_key(c, cfg, recv, 0) != key || !copy::incoming_parameter(c, cfg, st, recv, key) {
+        return false;
+    }
+    let Some(fid) = super::super::summary::direct_call_id(c, op.origin_expr) else { return false; };
+    let f = &c.fns[fid as usize];
+    f.recv == Some(sid) && f.module == c.types.structs[sid.0 as usize].module
+        && f.name.split('$').next() == Some("push") && write_only_vector(c, cfg, key, sid)
+}
+
 pub(super) fn retained_table(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, recv: ExprId, key: u64, push: bool) -> bool {
-    let Some(sid) = retained_string_vector(c, cfg, st, recv, key, push) else { return false };
+    let Some(sid) = retained_string_vector(c, cfg, st, recv, key, push) else {
+        return push && copied_text_push(c, cfg, st, op, recv, key);
+    };
     let Some(fid) = super::super::summary::direct_call_id(c, op.origin_expr) else { return false };
     let f = &c.fns[fid as usize];
     if f.recv != Some(sid) || f.module != c.types.structs[sid.0 as usize].module { return false; }

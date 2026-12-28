@@ -225,6 +225,13 @@ pub(super) fn sibling(c: &Checked, cfg: &Scfg, st: &mut State, edge: StoreEdge, 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn install(c: &Checked, cfg: &Scfg, st: &mut State, old: &[Dep], edge: StoreEdge,
         op: ScfgOp, dst: u32, expression: Option<ExprId>, source: &Content) -> bool {
+    let key = place_key(cfg, dst);
+    if edge.dst_slot == 0 && edge.src_slot == 1 && edge.dst_path == SC_NO && edge.src_path == 0
+        && !edge.borrow_src && !edge.arena_src && direct_call_id(c, op.origin_expr) == Some(edge.fid)
+        && expression.is_some_and(|id| reach::copied_text_push(c, cfg, st, op, id, key)) {
+        source.propagate(st, key, op.span);
+        return true;
+    }
     let Some((targets, ty, definite)) = targets(c, cfg, old, dst, expression, edge.dst_path) else { return false };
     let replace = definite && unconditional_setter(c, edge, op);
     // Indexed expressions have no field path. Keep the backing at the resolved output slot.

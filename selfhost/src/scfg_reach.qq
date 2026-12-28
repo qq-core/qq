@@ -249,8 +249,45 @@ _write_only_vector(sm *Sema,cfg const *Scfg,key,sid uint) bool uses alloc:
   if op.kind!=SC_COPY || !safety_util.has_u(&reads,op.origin_expr): return false
  true
 
-pkg retained_table(sm *Sema, cfg const *Scfg, st const *ScfgState, op ScfgOp, recv,key uint,push bool) bool uses alloc:
- sid=_retained_string_vector(sm,cfg,&st.deps,recv,key,push); if sid==NO: return false
+// A direct push copies a string descriptor into the incoming vector. The
+// retained bytes do not describe writable storage for a later push.
+pkg copied_text_push(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,recv,key uint) bool uses alloc:
+ if st.saturated||key_root_kind(key)!=SC_ROOT_PARAM||key!=key_root_only(key): return false
+ if recv>=sm.einfo.len||cfg.fn_id>=sm.fns.len: return false
+ ty=sm.einfo[recv].ty
+ if ty>=sm.tys.len||!sm.is_ptr(ty)||sm.vec_buf_elem(ty)!=T_STR: return false
+ f=sm.fns[cfg.fn_id]
+ if f.has_trust||f.has_arena_trust: return false
+ record=false
+ for d in st.deps:
+  if key_root_only(d.place)!=key||!dep_physical(d): continue
+  if d.place!=key||d.gen!=0||d.flags!=0||d.storage_place!=0: return false
+  if input_string(sm,cfg,d): continue
+  if d.kind>1||d.target==key||key_root_kind(d.target)!=SC_ROOT_PARAM||d.target!=key_root_only(d.target): return false
+  slot=d.target & 0x00ffffff
+  if slot==0||slot>f.par_n: return false
+  pt=sm.fparams[f.par_s+slot-1].ty
+  if !sm.is_const_ptr(pt)||sm.tys[sm.tys[pt].a].kind!=K_STRUCT: return false
+  record=true
+ if !record||sm.einfo[recv].rk!=RK_LOCAL||local_root_key(sm,cfg.fn_id,sm.einfo[recv].r1)!=key: return false
+ if !scfg_ops.incoming_parameter(sm,cfg,st,recv,key): return false
+ sid=sm.tys[sm.tys[ty].a].a
+ fid=scfg_sum_util.resolved_callee_fid(sm,op.origin_expr)
+ if fid>=sm.fns.len||sm.fns[fid].recv!=sid||sm.fns[fid].module!=sm.structs[sid].module: return false
+ name=sm.fns[fid].name
+ if p=str.index_of_byte(name,'$'): name=name[0..p]
+ name=="push"&&_write_only_vector(sm,cfg,key,sid)
+
+pkg copied_text_store(sm *Sema,cfg const *Scfg,st const *ScfgState,edge scfg_sum_util.ScfgStoreEdge,
+ op ScfgOp,expr,dst_pid uint) bool uses alloc:
+ if edge.dst_slot!=0||edge.src_slot!=1||edge.dst_path!=NO||edge.src_path!=0: return false
+ if edge.borrow_src||edge.arena_src: return false
+ if scfg_sum_util.resolved_callee_fid(sm,op.origin_expr)!=edge.fid: return false
+ copied_text_push(sm,cfg,st,op,expr,place_key(cfg,dst_pid))
+
+pkg retained_table(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,recv,key uint,push bool) bool uses alloc:
+ sid=_retained_string_vector(sm,cfg,&st.deps,recv,key,push)
+ if sid==NO: return push&&copied_text_push(sm,cfg,st,op,recv,key)
  fid=scfg_sum_util.resolved_callee_fid(sm,op.origin_expr)
  if fid>=sm.fns.len || sm.fns[fid].recv!=sid || sm.fns[fid].module!=sm.structs[sid].module: return false
  if !push: return true
