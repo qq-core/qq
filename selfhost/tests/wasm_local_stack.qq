@@ -7,7 +7,7 @@ _body(code *Buf,ins str,local bool) uses alloc:
  code.push(ins)
  code.push_byte(END as byte)
 
-_check(before,after str="",local bool=true) uses alloc mem:
+_check(before,after str="",local bool=true,keep_local bool=false) uses alloc mem:
  use out=str.buf_new()
  out.push("\x00asm\x01\x00\x00\x00")
  out.push("\x01\x07\x01\x60\x02\x7e\x7e\x01\x7e") // One (i64, i64) -> i64 type.
@@ -16,7 +16,7 @@ _check(before,after str="",local bool=true) uses alloc mem:
  _body(&code,before,local)
  wasm_opt.opt_code_section(&out,&code)
  code.clear()
- _body(&code,if after.len==0: before else: after,local&&after.len==0)
+ _body(&code,if after.len==0: before else: after,local&&(after.len==0||keep_local))
  use expected=str.buf_new()
  expected.push_byte(SEC_CODE as byte)
  uleb(&expected,code.len)
@@ -46,4 +46,36 @@ test "Wasm retains a local value that the loop can read again":
  step="\x03\x40\x20\x01\x7a\x21\x01\x20\x00\x7a\x20\x01\x7c\x21\x02"
  latch="\x20\x00\x42\x01\x7d\x22\x00\x50\x45\x0d\x00\x0b\x20\x02"
  use body=f"{step}{latch}"
+ _check(body)
+
+test "Wasm forwards locals written on every entry to a straight-line region":
+ // The loop writes its temporary before reading it. The suffix writes it again.
+ step="\x03\x40\x20\x00\x7a\x21\x02\x20\x01\x7a\x20\x02\x7c\x21\x01"
+ forwarded="\x03\x40\x20\x00\x7a\x20\x01\x7a\x7c\x21\x01"
+ latch="\x20\x00\x42\x01\x7d\x22\x00\x50\x45\x0d\x00\x0b"
+ suffix="\x20\x01\x7a\x21\x02\x20\x01\x20\x02\x7d"
+ use before=f"{step}{latch}{suffix}"
+ use after=f"{forwarded}{latch}{suffix}"
+ _check(before,after,keep_local=true)
+ // A read after the loop may still observe the old store.
+ use escapes=f"{step}{latch}\x20\x02"
+ _check(escapes)
+
+test "Wasm forwards a local with separate definitions across a branch":
+ // The branch can skip the first write. The later region always writes before its own read.
+ guard="\x02\x40\x20\x01\x50\x0d\x00"
+ first="\x20\x00\x7a\x21\x02\x20\x00\x20\x01\x80\x20\x02\x7c\x21\x00"
+ next="\x20\x01\x7a\x21\x02\x20\x00\x20\x01\x85\x20\x02\x7c"
+ first_opt="\x20\x00\x7a\x20\x00\x20\x01\x80\x7c\x21\x00"
+ next_opt="\x20\x01\x7a\x20\x00\x20\x01\x85\x7c"
+ use before=f"{guard}{first}\x0b{next}"
+ use after=f"{guard}{first_opt}\x0b{next_opt}"
+ _check(before,after)
+
+test "Wasm retains a local value that a branch table can skip overwriting":
+ // The default arm exits both blocks and reaches the last read with the original value.
+ first="\x20\x01\x7a\x21\x02\x20\x00\x7a\x20\x02\x7c\x21\x01"
+ dispatch="\x02\x40\x02\x40\x20\x00\xa7\x0e\x01\x00\x01\x0b"
+ next="\x20\x01\x7a\x21\x02\x0b\x20\x02"
+ use body=f"{first}{dispatch}{next}"
  _check(body)

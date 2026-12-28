@@ -36,6 +36,21 @@ _can_forward_loc(ip const []WInsn,def,read uint) bool:
   if depth==0: return false
  depth==1
 
+// Each branch target starts a region. After removing the forwarded store and
+// read, every remaining read must follow a write in its own region.
+_region_local(ip const []WInsn,read,loc uint) bool:
+ if ip.len>128: return false
+ written=false
+ for i,v in ip:
+  op=v.op as uint
+  if is_ctrl(op): written=false
+  elif v.a==loc:
+   if op in LSET,LTEE: written=true
+   elif op==LGET:
+    if !written: return false
+    if i==read: written=false
+ true
+
 // A straight suffix can finish this local's lifetime even when an older value was read.
 _ends_local(ip const []WInsn,read,loc uint) bool:
  start=read+1;lim=start+12;lim min=ip.len
@@ -45,8 +60,8 @@ _ends_local(ip const []WInsn,read,loc uint) bool:
    if op==LGET: return false
    if op in LSET,LTEE: return true
   if op in RET,UNREACHABLE: return true
-  if is_ctrl(op): return op==END&&i+1==ip.len
- false
+  if is_ctrl(op): return op==END&&i+1==ip.len||_region_local(ip,read,loc)
+ _region_local(ip,read,loc)
 
 _pass_dead_locs(ins *Vec<WInsn>, nloc uint, rcnt, ldef, act *Vec<uint>) bool uses alloc:
  rcnt.reset_zeros(nloc); _reset_map(ldef, nloc); act.clear()
