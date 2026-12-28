@@ -68,8 +68,8 @@ fmt_decl(sm *tys.Sema, dl Decl, fid uint, sb *Buf, mi uint=NO) uses alloc mem:
 
 // Partial documents can still have a complete AST for a local call or type.
 // Only use a unique declaration in this module, never a method by spelling.
-_fallback(sm *tys.Sema,root uint,word str) uint uses alloc mem:
- ctx=sm.ctx
+_fallback(sm const *tys.Sema,root uint,word str) uint uses alloc mem:
+ ctx const *Ctx=sm.ctx
  m=ctx.mods[root]
  found=NO
  receiver=false
@@ -103,9 +103,11 @@ _fallback(sm *tys.Sema,root uint,word str) uint uses alloc mem:
  found
 
 target(sm *tys.Sema,root,off uint,word str,fid *uint,field ?*uint=none) uint uses alloc mem io:
- ctx=sm.ctx
- if root>=ctx.mods.len||word.len==0: return NO
- if loc=lsp_def.resolve(sm,root,off):
+ width=word.len
+ if root>=sm.ctx.mods.len||width==0: return NO
+ resolved=lsp_def.resolve(sm,root,off)
+ ctx const *Ctx=sm.ctx
+ if loc=resolved:
   name=ctx.files[loc.file].src[loc.start..loc.end]
   m=ctx.mods[loc.file]
   for i in m.decl_s..m.decl_s+m.decl_n:
@@ -122,8 +124,8 @@ target(sm *tys.Sema,root,off uint,word str,fid *uint,field ?*uint=none) uint use
   // Locals and type parameters have no top-level documentation.
   return NO
  src=ctx.files[ctx.mods[root].file].src
- if off>=src.len||word.len>src.len-off: return NO
- _fallback(sm,root,src[off..off+word.len])
+ if off>=src.len||width>src.len-off: return NO
+ _fallback(sm,root,src[off..off+width])
 
 _field_doc_col(src str,li const *sigs.LineIdx,f Field) uint:
  // Keep the preceding comment attached to the first field on the line.
