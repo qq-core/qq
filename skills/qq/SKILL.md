@@ -16,7 +16,7 @@ Check `qq --version` and use the project SDK. Start at the task file or `qq.toml
 - File-scope constants use `const X:uint=1`. Local types follow the name. `rbuf byte[16384]` is a zeroed array. List each array element.
 - `opt ?? v` uses `v` on `none`. Exit with `return v`, `fail tag`, `break` or `continue` after `??`. Run setup before the exit in `opt ?? { ... }`.
 - `enum E: a b(uint)`. Match payloads. Same-type fieldless enums support `==`/`!=`. `a|b` needs identical bindings. `_: {}` is an empty statement arm. `opt==none` avoids moving. Unwrap `?T` with `if x=opt:` or `opt?`.
-- Use `type E=a|b`, `R!E` and `fail tag`. Propagate with `return f()?` or final `f()?` even when sets match. `!_: ...` catches any tag. E112 means unhandled. Raise `bad(uint)` with `fail bad(3)`. Bind it with `!bad(n): n`. `fail` moves owner payloads. Handlers own bound payloads. Fallible callbacks need a nonempty set (`Fn() uint!E`). DAP test drivers lack payload support. Catch expected tags with `continue` in loops.
+- Use `type E=a|b`, `R!E` and `fail tag`. Propagate with `return f()?` or final `f()?` even when sets match. `!_: ...` catches any tag. E112 means unhandled. Raise `bad(uint)` with `fail bad(3)`. Bind it with `!bad(n): n`. `fail` moves owner payloads. Handlers own bound payloads. Fallible callbacks need a nonempty set (`Fn() uint!E`). Catch expected tags with `continue` in loops.
 - Compare `str` with `==`. Use multiline raw `r"..."` and string or byte range patterns in `match`. `f"{x:08x}"` makes a `Buf` and needs `uses alloc`. See `return_from` in `qq ownership NAME --json FILE`.
 
 ## Ownership and effects
