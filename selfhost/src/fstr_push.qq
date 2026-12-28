@@ -306,7 +306,8 @@ _push_interp(vm *interp_rt.Vm, ei, ci ExprInfo, recv_ptr uint, recv_prov uint = 
      if tlen != 0 && (tptr - rptr) < rcap: aliased = true
   if vm.flow != interp_rt.FL_NONE: return
   if aliased:
-   est = fstr_est(vm.sm.ctx, fex); tmp_addr = interp_rt.sp_alloc(vm, 24, 8)
+   est=fstr_est(vm.sm.ctx,vm.sm.ctx.exprs[arg_eid])
+   tmp_addr=interp_rt.sp_alloc(vm,24,8)
    if vm.flow != interp_rt.FL_NONE: return
    ab = vm.astack.len; vm.astack.push(est); interp_borrows.aprov_set(vm, ab, 0); interp.call_fn(vm, fei.r1, 0, ab, 1, tmp_addr); vm.astack.len = ab; interp_borrows.aprov_trunc(vm, ab)
    if vm.flow != interp_rt.FL_NONE: return
@@ -314,11 +315,15 @@ _push_interp(vm *interp_rt.Vm, ei, ci ExprInfo, recv_ptr uint, recv_prov uint = 
  for i..fex.c:
   pfid = vm.sm.tids[fei.ord_s + i]; pe = vm.sm.ctx.ids[fex.a + i]; msp = vm.sp; av = vals[i]; ap = vprovs[i]
   if pe == ast.NO:
-   ls = vm.sm.ctx.strs[fex.b + i]; st = interp_rt.sp_alloc(vm, 16, 8)
-   if vm.flow != interp_rt.FL_NONE: return
-   rp = interp_rt.intern_ro(vm, ls)
-   if vm.flow != interp_rt.FL_NONE: return
-   interp_rt.wr_u64(vm, st, rp, 0, vm.last_prov); interp_rt.wr_u64(vm, st + 8, ls.len); av = st
+   text=fex.b+i
+   length=vm.sm.ctx.strs[text].len
+   st=interp_rt.sp_alloc(vm,16,8)
+   if vm.flow!=interp_rt.FL_NONE: return
+   rp=interp_rt.intern_ro_literal(vm,text)
+   if vm.flow!=interp_rt.FL_NONE: return
+   interp_rt.wr_u64(vm,st,rp,0,vm.last_prov)
+   interp_rt.wr_u64(vm,st+8,length)
+   av=st
   ab2 = vm.astack.len; vm.astack.push(av); interp_borrows.aprov_set(vm, ab2, ap); argc = 1
   if pe != ast.NO { code = fstr.parse_fspec(vm.sm.ctx.strs[fex.b + i]); if (code & 0x10000) != 0 { vm.astack.push(fstr.fspec_arg(code)); interp_borrows.aprov_set(vm, ab2 + 1, 0); argc = 2 } }
   interp.call_fn(vm, pfid, target, ab2, argc, 0, target_prov); vm.astack.len = ab2; interp_borrows.aprov_trunc(vm, ab2); vm.sp = msp
