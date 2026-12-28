@@ -13,6 +13,11 @@ import sys
 import tempfile
 
 
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def check(qq: Path, root: Path, std: Path) -> None:
     ws = root / "workspace"
     ws.mkdir()
@@ -62,25 +67,25 @@ def check(qq: Path, root: Path, std: Path) -> None:
 
     def run(*args, cwd=ws, code=0):
         proc = subprocess.run([qq, *args], cwd=cwd, env=settings, capture_output=True, text=True, timeout=60)
-        assert proc.returncode == code, (args, proc.returncode, proc.stdout, proc.stderr)
+        require(proc.returncode == code, (args, proc.returncode, proc.stdout, proc.stderr))
         return proc
 
     def build_target(project, output):
         receipt = json.loads(run("build", "--receipt", "-", "-o", str(output), cwd=project).stdout)
-        assert not receipt["backend_verified"], receipt
-        assert receipt["artifact_sha256"] == hashlib.sha256(output.read_bytes()).hexdigest(), receipt
+        require(not receipt["backend_verified"], receipt)
+        require(receipt["artifact_sha256"] == hashlib.sha256(output.read_bytes()).hexdigest(), receipt)
         return receipt["target"]
 
     run("sync", "--json")
     lock = (ws / "qq.lock").read_bytes()
     plain_target = build_target(plain, root / "plain-out")
     if sys.platform == "darwin":
-        assert plain_target == "aarch64", plain_target
-    assert build_target(dev, root / "dev-out") == plain_target
-    assert not calls.exists(), "build used a test-only link declaration"
+        require(plain_target == "aarch64", plain_target)
+    require(build_target(dev, root / "dev-out") == plain_target, "dev-out: unexpected default target")
+    require(not calls.exists(), "build used a test-only link declaration")
     artifact = root / "linked-out"
     actual = build_target(linked, artifact)
-    assert actual == "native", actual
+    require(actual == "native", actual)
     subprocess.run([artifact], cwd=linked, env=settings, check=True, timeout=30)
     run("run", cwd=linked)
     run("run", "-t", "native", cwd=linked)
@@ -95,10 +100,11 @@ def check(qq: Path, root: Path, std: Path) -> None:
     if sys.platform == "darwin":
         for flags in (["-g", "-t", "native"], ["-g"], ["--profile"]):
             run("run", *flags, cwd=own)
-            assert not list(temp.glob("qq_run*")), (flags, list(temp.iterdir()))
+            if any(temp.glob("qq_run*")):
+                raise AssertionError((flags, list(temp.iterdir())))
     for target in ([], ["-t", "native"]):
         tests = json.loads(run("test", *target, "--diff", "--json", "src/main.qq", cwd=linked).stdout)
-        assert tests["passed"] == 1 and tests["cases"][0]["name"] == "linked", tests
+        require(tests["passed"] == 1 and tests["cases"][0]["name"] == "linked", tests)
     if plain_target == "aarch64":
         (root / "cli.qq").write_text(
             'extern "sqlite3_libversion_number" version() i32\ntest "cli library": assert(version()>0)\n'
@@ -107,41 +113,41 @@ def check(qq: Path, root: Path, std: Path) -> None:
         direct_before = calls.read_text()
         loose = member("loose", "[deps]\n" + dep, "main():\n _=0\n")
         loose.rename(root / "loose")
-        assert build_target(root / "loose", root / "loose-out") == "aarch64"
+        require(build_target(root / "loose", root / "loose-out") == "aarch64", "loose-out: unexpected default target")
         (plain / "include").mkdir()
         plain_manifest = plain / "qq.toml"
         plain_manifest.write_text('name = "plain"\n[link]\ninclude_dirs = ["include"]\n')
         (plain / "include" / "nested.h").symlink_to(bridge / "support.c")
-        assert build_target(plain, root / "include-out") == "aarch64"
+        require(build_target(plain, root / "include-out") == "aarch64", "include-out: unexpected default target")
         rejected = run("build", "-t", "native", "-o", str(root / "unsafe-out"), cwd=plain, code=1)
-        assert "symlink:" in rejected.stderr, rejected.stderr
+        require("symlink:" in rejected.stderr, rejected.stderr)
         (plain / "include" / "nested.h").unlink()
         plain_manifest.write_text('name = "plain"\n[deps]\nmissing = { path = "../../absent" }\n')
-        assert (ws / "qq.lock").is_file()
-        assert build_target(plain, root / "stale-out") == "aarch64"
+        require((ws / "qq.lock").is_file(), "missing workspace lock")
+        require(build_target(plain, root / "stale-out") == "aarch64", "stale-out: unexpected default target")
         (linked / "src/pure.qq").write_text("main():\n _=0\n")
         run("build", "-t", "aarch64", "-o", str(root / "direct-out"), "src/pure.qq", cwd=linked)
         bad = run("build", "--verify-output", "-o", str(root / "incompatible"), cwd=linked, code=2)
-        assert "--verify-output cannot use package C link inputs" in bad.stderr, bad.stderr
-        assert not (root / "incompatible").exists()
-        assert calls.read_text() == direct_before, "the direct target invoked pkg-config"
+        require("--verify-output cannot use package C link inputs" in bad.stderr, bad.stderr)
+        require(not (root / "incompatible").exists(), "incompatible build wrote an artifact")
+        require(calls.read_text() == direct_before, "the direct target invoked pkg-config")
 
     before = calls.read_text()
     skipped = json.loads(run("test", "--json", "-k", "absent", "src/dev_test.qq", cwd=dev).stdout)
-    assert skipped["total"] == 0 and calls.read_text() == before, skipped
+    require(skipped["total"] == 0 and calls.read_text() == before, skipped)
     tests = json.loads(run("test", "--json", "src/dev_test.qq", cwd=dev).stdout)
-    assert tests["passed"] == 1 and tests["cases"][0]["name"] == "dev link", tests
-    assert calls.read_text() != before, "test did not process its link declaration"
+    require(tests["passed"] == 1 and tests["cases"][0]["name"] == "dev link", tests)
+    require(calls.read_text() != before, "test did not process its link declaration")
     if sys.platform == "darwin" or plain_target == "native":
         before = calls.read_text()
         tests = json.loads(run("test", "--workspace", "--json").stdout)
-        assert {c["name"] for c in tests["cases"] if c["ok"]} == {"linked", "dev link", "plain"}, tests
-        assert set(calls.read_text()[len(before):].splitlines()) == {
+        require({c["name"] for c in tests["cases"] if c["ok"]} == {"linked", "dev link", "plain"}, tests)
+        require(set(calls.read_text()[len(before):].splitlines()) == {
             "--libs qq-default-bridge", "--libs qq-default-devbridge",
-        }
-        assert (ws / "qq.lock").read_bytes() == lock, "workspace test rewrote the shared lock"
+        }, "unexpected workspace link flags")
+        require((ws / "qq.lock").read_bytes() == lock, "workspace test rewrote the shared lock")
     bench = json.loads(run("bench", "--json", "--warmup", "0", "--runs", "1", "src/main.qq", cwd=linked).stdout)
-    assert bench["ok"] and bench["target"] == "native", bench
+    require(bench["ok"] and bench["target"] == "native", bench)
 
 
 if __name__ == "__main__":
@@ -151,5 +157,5 @@ if __name__ == "__main__":
     parser.add_argument("--std", type=Path, default=repo / "std")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-default-link-") as folder:
-        check(args.qq.resolve(), Path(folder), args.std.resolve())
+        check(args.qq.resolve(), Path(folder).resolve(), args.std.resolve())
     print("Default build, run, test and benchmark link targets passed")
