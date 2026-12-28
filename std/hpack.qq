@@ -267,14 +267,15 @@ _dec_block_inner(original *DynTable,data str,max_hdrs,max_bytes uint,out *str.Bu
     if n>max_bytes-(no-base): return false
     out.push(_ST_BLOB[o..o+n]);hdrs.push(Hdr{no nl no+nl n-nl});cnt++;continue
    if idx<127: pos++ else: idx=dec_int(data,&pos,7) else return false
-   i=dt._index(idx-61) else return false;h=dt.entries[i]
+   let i=dt._index(idx-61) else: return false
+   h=dt.entries[i]
    n=h.nlen+h.vlen;no=out.len
    if n>max_bytes-(no-base): return false
    if n>0: out.push(dt.pool.as_str()[h.noff..h.noff+n])
    hdrs.push(Hdr{no h.nlen no+h.nlen h.vlen});cnt++;continue
   if (b&0xe0)==0x20:
    if cnt!=0||updates==2: return false
-   ns=dec_int(data,&pos,5) else return false
+   let ns=dec_int(data,&pos,5) else: return false
    if !dt._set_max(ns,true): return false
    updates++;continue
   if cnt>=max_hdrs: return false
