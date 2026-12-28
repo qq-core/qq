@@ -374,6 +374,9 @@ def report(args, *, require_isolation=False):
             lines.append(f"{mode:4} {k:7} {cache} {name:10} {median:9.2f} ms  "
                          f"IQR {q3-q1:7.2f}  wait4 {peak} KiB ({len(rss)}/{len(data)})  "
                          f"separate VmHWM {vmhwm} KiB")
+    failed = [label for label, decision in cpu_isolation.items() if decision["status"] != "qualified"]
+    if require_isolation and failed:
+        raise ValueError(f"Sibling CPU counter checks failed for {', '.join(failed)}")
     labels = ["-".join(case) for case in selected]
     comparisons = {mode: "ripgrep" if names == checks.REPO else "local-references"
                    for mode, names in tiers(info).items() if mode in selected_tiers}
@@ -392,9 +395,6 @@ def report(args, *, require_isolation=False):
             print(f"{label}  Diagnostic timing. {decision['reason']}.")
         else:
             print(f"{label}  Passed the sibling CPU counter checks.")
-    failed = [label for label, decision in cpu_isolation.items() if decision["status"] != "qualified"]
-    if require_isolation and failed:
-        raise ValueError(f"Sibling CPU counter checks failed for {', '.join(failed)}")
     if "local-references" in comparisons.values():
         print("The byte tier is diagnostic. The local implementations use different regex prefilters.")
     print("\n".join(lines))
@@ -431,7 +431,7 @@ def main():
             p.add_argument("--batch", type=int, default=1000, help="Maximum new rounds per selected case")
         if action == "report":
             p.add_argument("--require-isolation", action="store_true",
-                           help="Fail if any selected case fails the sibling CPU counter checks")
+                           help="Write a summary only if every selected case passes the sibling CPU counter checks")
     args = parser.parse_args()
     if args.action == "check":
         with tempfile.TemporaryDirectory() as tmp:

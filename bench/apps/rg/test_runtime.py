@@ -108,14 +108,22 @@ class RuntimeTest(unittest.TestCase):
                 report(args)
             self.assertIn("Diagnostic timing. Sibling counters are unavailable", stdout.getvalue())
             verify.assert_called_once_with(work, info, check_link_inputs=False)
-            summary = json.loads((work / "summary-byte-literal-warm.json").read_bytes())
+            summary_path = work / "summary-byte-literal-warm.json"
+            summary = json.loads(summary_path.read_bytes())
             self.assertEqual(summary["cohort"]["runtime"], runtime)
             self.assertEqual({row["name"]: row["median_ms"] for row in summary["results"]},
                              dict.fromkeys(programs, 1.0))
             self.assertEqual(summary["cpu_isolation"]["byte-literal-warm"]["status"], "diagnostic")
-            with patch("run.verify"), redirect_stdout(io.StringIO()):
-                with self.assertRaisesRegex(ValueError, "checks failed for byte-literal-warm"):
-                    report(args, require_isolation=True)
+            summary_path.unlink()
+            for prior in (None, b'{"previous": "report"}\n'):
+                with self.subTest(has_prior_summary=prior is not None):
+                    if prior is not None:
+                        summary_path.write_bytes(prior)
+                    with patch("run.verify"), redirect_stdout(io.StringIO()) as stdout:
+                        with self.assertRaisesRegex(ValueError, "checks failed for byte-literal-warm"):
+                            report(args, require_isolation=True)
+                    self.assertEqual(summary_path.read_bytes() if summary_path.exists() else None, prior)
+                    self.assertEqual(stdout.getvalue(), "")
 
             observed = [json.loads(row) for row in rows]
             for row in observed:
@@ -127,6 +135,8 @@ class RuntimeTest(unittest.TestCase):
             with patch("run.verify"), redirect_stdout(io.StringIO()) as stdout:
                 report(args, require_isolation=True)
             self.assertIn("Passed the sibling CPU counter checks", stdout.getvalue())
+            summary = json.loads(summary_path.read_bytes())
+            self.assertEqual(summary["cpu_isolation"]["byte-literal-warm"]["status"], "qualified")
 
             first = observed[0]
             with patch("run.verify"):
