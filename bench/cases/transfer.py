@@ -323,6 +323,30 @@ main() uses alloc mem:
              check_flags=("--safety-cfg-cutover",), selfhost_strict=True)
         for kind, ty, value in (("copy", "str", "x"), ("optional", "?str", '(x??"")'))
     ],
+    Case("transfer_typed_vector_checked_copy", "temporal", "check", "pass", """import std/vec
+
+expand(v *Vec<str>) uses alloc: v.reserve(4096)
+read(v *Vec<str>,i uint) ?str uses alloc mem:
+ saved ?str=v?[i]
+ expand(v)
+ saved
+
+main() uses alloc mem:
+ v=vec.new<str>()
+ v.push("saved")
+ assert((read(&v,0)??"")=="saved")
+ assert(read(&v,1)==none)
+""",
+         check_flags=("--safety-cfg-cutover",), selfhost_strict=True),
+    Case("transfer_typed_vector_checked_retained", "temporal", "check", "err:E130", """import std/vec
+
+read(v *Vec<str>,buf bytes,i uint) uses alloc mem:
+ v.push(buf as str)
+ saved ?str=v?[i]
+ buf[0]=1
+ _=(saved??"").len
+""",
+         check_flags=("--safety-cfg-cutover",), selfhost_strict=True),
     Case("transfer_typed_vector_retained", "temporal", "check", "err:E130", """import std/vec
 
 read(v *Vec<str>,buf bytes) uses alloc mem:

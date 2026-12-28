@@ -345,14 +345,18 @@ _anchor_owner(sm *Sema, cfg const *Scfg, st *ScfgState, base, dk, sk uint, span 
 _named_vector_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,src,base uint) bool uses alloc:
  if st.saturated||op.flags!=0||base>=sm.einfo.len||st.current_op>=cfg.ops.len: return false
  next=cfg.ops[st.current_op]
+ result=sm.einfo[op.origin_expr].ty
+ checked_str=sm.ctx.exprs[op.origin_expr].flag&&result<sm.tys.len&&sm.tys[result].kind==K_OPT&&sm.tys[result].a==T_STR
  assigned=next.kind==SC_ASSIGN&&next.subkind==AO_SET
- declared=next.kind==SC_COPY&&next.subkind==0&&next.place==NO&&sm.einfo[op.origin_expr].ty==T_STR
+ declared=next.kind==SC_COPY&&next.subkind==0&&next.place==NO&&(result==T_STR||checked_str)
  if next.block!=op.block||!(assigned||declared)||next.flags!=0: return false
  if next.src!=op.dst||next.origin_expr!=op.origin_expr||next.dst>=cfg.places.len: return false
  p=cfg.places[next.dst]
  if p.root_kind!=SC_ROOT_LOCAL||p.projection_n!=0: return false
  ty=sm.einfo[base].ty
- if ty>=sm.tys.len||!sm.is_ptr(ty)||sm.vec_buf_elem(ty)!=sm.einfo[op.origin_expr].ty: return false
+ if ty>=sm.tys.len||!sm.is_ptr(ty): return false
+ elem=sm.vec_buf_elem(ty)
+ if elem!=result&&!(checked_str&&elem==T_STR): return false
  if !table_anchor(sm,cfg,st,src,base): return false
  key=expr_place_key(sm,cfg.fn_id,base)
  incoming_parameter(sm,cfg,st,base,key)

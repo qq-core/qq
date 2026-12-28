@@ -53,18 +53,20 @@ fn table_anchor(c: &Checked, cfg: &Scfg, st: &State, src: u64, base: ExprId) -> 
 // Keep the table loan on direct call operands, borrowed slots and stored backing.
 fn named_vector_copy(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, op: ScfgOp, src: u64) -> bool {
     if st.saturated || op.flags != 0 { return false; }
-    let Some((Expr::Index { base, .. }, _)) = c.program.arena.exprs.get(op.origin_expr as usize)
+    let Some((Expr::Index { base, checked, .. }, _)) = c.program.arena.exprs.get(op.origin_expr as usize)
         else { return false };
+    let ty = c.ty_of(ExprId(op.origin_expr));
+    let checked_str = *checked && matches!(c.types.get(ty), Ty::Opt(inner) if *inner == c.types.str_);
     let Some(next) = cfg.ops.get(st.current_op as usize) else { return false };
     let assigned = next.kind == SC_ASSIGN && next.subkind == 1;
     let declared = next.kind == SC_COPY && next.subkind == 0 && next.place == SC_NO
-        && c.ty_of(ExprId(op.origin_expr)) == c.types.str_;
+        && (ty == c.types.str_ || checked_str);
     if next.block != op.block || !(assigned || declared) || next.flags != 0
         || next.src != op.dst || next.origin_expr != op.origin_expr { return false; }
     let Some(p) = cfg.places.get(next.dst as usize) else { return false };
     if p.root_kind != SC_ROOT_LOCAL || p.projection_len != 0 { return false; }
     let Some((_, true, elem)) = c.vec_buf_elem(c.ty_of(*base)) else { return false };
-    elem == c.ty_of(ExprId(op.origin_expr)) && !facts.owns(elem) && reach::string_element(c, elem, true)
+    (elem == ty || (checked_str && elem == c.types.str_)) && !facts.owns(elem) && reach::string_element(c, elem, true)
         && table_anchor(c, cfg, st, src, *base)
         && incoming_parameter(c, cfg, st, *base, alias::expr_key(c, cfg, *base, 0))
 }
