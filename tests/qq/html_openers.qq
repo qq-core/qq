@@ -1,0 +1,56 @@
+import std/html
+import std/html_cursor as scan
+import std/str
+
+check_opener(marker,want str) uses alloc panic:
+ use src=f"<section>left{marker}<p>right</p></section><footer>done</footer>"
+ use prefix=f"left{want}"
+ use content=f"left{want}right"
+ page=html.parse(src.as_str())
+ use b=str.buf_new()
+ pos=0
+ section=page.next(&pos) else trap()
+ assert(section.name=="section")
+ start=pos
+ p=page.next(&pos,&b) else trap()
+ assert(p.name=="p"&&b.as_str()==prefix.as_str())
+ p_body=pos
+ assert(page.text(&pos,p.name,&b)=="right")
+ pos=start
+ assert(page.text(&pos,section.name,&b)==content.as_str())
+ footer=page.next(&pos) else trap()
+ assert(footer.name=="footer")
+ b.clear()
+ cursor=scan.new(start)
+ p=cursor.next(page,&b) else trap()
+ assert(p.name=="p"&&b.as_str()==prefix.as_str()&&cursor.offset()==p_body)
+
+test "HTML bogus comments end at the first closing bracket":
+ for marker in ["<!draft note='>","<?draft note=\">","</1 note='>","</>","<!-- ordinary > comment -->"]:
+  check_opener(marker,"")
+
+test "HTML invalid start-tag openers are decoded as text":
+ for pair in [("<_name>","<_name>"),("<1 &amp;","<1 &"),("<é>","<é>")]:
+  check_opener(pair.0,pair.1)
+
+test "HTML distinguishes incomplete literal openers from comments and tags":
+ for pair in [("<","<"),("</","</"),("<!",""),("<?",""),("</1",""),("<div",""),("<!-->",""),("<<","<<")]:
+  suffix=pair.0;want=pair.1
+  use src=f"<p>left{suffix}"
+  use content=f"left{want}"
+  page=html.parse(src.as_str())
+  use b=str.buf_new()
+  pos=0
+  p=page.next(&pos) else trap()
+  start=pos
+  assert(page.next(&pos,&b)==none&&b.as_str()==content.as_str()&&pos==src.len)
+  pos=start
+  assert(page.text(&pos,p.name,&b)==content.as_str()&&pos==src.len)
+
+test "HTML preserves the doctype name and raw text":
+ page=html.parse("<!DocType html><!-- summary --><p>read</p>")
+ pos=0
+ doctype=page.next(&pos) else trap()
+ assert(doctype.name=="!DocType"&&doctype.raw==" html")
+ p=page.next(&pos) else trap()
+ assert(p.name=="p"&&page.src[pos..]=="read</p>")
