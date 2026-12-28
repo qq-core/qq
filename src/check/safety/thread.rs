@@ -130,10 +130,25 @@ impl Checker<'_> {
         if !worker && !matches!(name,
             "for_each" | "map" | "reduce" | "join" | "join2" | "shared" | "shared_lock" | "locked" | "oneshot" | "with" | "with_mut") { return; }
         let Some(subst) = self.fn_type_subst.get(&func) else { return };
-        // Selfhost keeps substitutions in the order written on the free function.
-        let ordered = self.generic_fns[sig.module].get(name)
-            .filter(|decl| sig.recv.is_none() && decl.type_params.len() == subst.len())
-            .and_then(|decl| decl.type_params.iter().map(|param|
+        // Check receiver type arguments before method type arguments, each in declaration order.
+        let (receiver, decl) = match sig.recv {
+            Some(sid) if subst.len() > 1 => {
+                let record = &self.types.structs[sid.0 as usize];
+                let origin = record.generic_origin.as_ref();
+                let (module, base) = origin.map_or((record.module, &record.name), |(m, n, _)| (*m, n));
+                let decl = self.generic_methods.get(&(module, base.clone(), name.into()));
+                let receiver = decl.map_or(&[][..], |decl| {
+                    if decl.recv_type_params.is_empty() && origin.is_some() {
+                        self.generic_structs[module].get(base).map_or(&[][..], |r| r.type_params.as_slice())
+                    } else { decl.recv_type_params.as_slice() }
+                });
+                (receiver, decl)
+            }
+            Some(_) => (&[][..], None),
+            None => (&[][..], self.generic_fns[sig.module].get(name)),
+        };
+        let ordered = decl.filter(|decl| receiver.len() + decl.type_params.len() == subst.len())
+            .and_then(|decl| receiver.iter().chain(&decl.type_params).map(|param|
                 subst.get(param).map(|&ty| (param.as_str(), ty))).collect());
         let tys: Vec<_> = ordered.unwrap_or_else(|| {
             let mut tys: Vec<_> = subst.iter().map(|(k, &v)| (k.as_str(), v)).collect();

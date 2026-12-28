@@ -61,6 +61,13 @@ CASES = {
     "mixed_lock": ("struct Box:\n locked par.SharedLock<Zone>\n active Zone\n" + MAIN
                    + " s=par.shared(Box{locked=par.shared_lock(Zone{idx=cell.new<uint>(0)}) active=Zone{idx=cell.new<uint>(0)}})\n _=s\n 0\n",
                    [(9, 4, sync_error("Cell<uint>", "active.idx") + LOCK_HINT)]),
+    "shared_lock_send_order": ("""import std/vec
+main() uses alloc sync:
+ lock=par.shared_lock("protected")
+ values=lock.with_mut(|p|vec.filled(1,*p))
+ assert(values.len==1)
+""", [(7, 7, "'SharedLock<str>' requires a Send element type"),
+      (8, 9, "'par.with_mut' requires a Send type argument, got 'str'")]),
     "nested_share_cleanup": (BOX + "read(s par.Shared<cell.Cell<uint>>) uses alloc sync:\n" + SHARE_BOX,
                              [(6, 1, CELL_ERROR), (7, 8, INNER_ERROR), (7, 19, INNER_ERROR), (7, 2, INNER_ERROR)]),
     "sdk_only_cleanup": (BOX + "read(s par.Shared<cell.Cell<uint>>) uses alloc sync mem:\n" + SHARE_BOX,
