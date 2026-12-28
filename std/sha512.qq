@@ -200,20 +200,23 @@ sha384(msg const []byte,out []byte)!badlen:
 _hmac(key,msg const []byte,out []byte,is384 bool)!badlen:
  dlen=if is384: SHA384_BYTES else: SHA512_BYTES
  if out.len!=dlen: fail badlen
- pad byte[128]; inner byte[64]
+ words=dlen>>3
+ pad byte[128];inner byte[64]
+ defer {crypto.ct_zero_slice(pad[..]);crypto.ct_zero_slice(inner[..])}
+ st=if is384: init384() else: init()
+ defer crypto.ct_zero_val(&st)
  if key.len>128:
-  if is384: sha384(key,pad[..48])? else: sha512(key,pad[..64])?
+  st.update(key);st._finish_words(words,pad[..])
+  if is384: st.reset384() else: st.reset()
  else:
   for i..key.len: pad[i]=key[i]
  for i..128: pad[i]^=0x36
- st=if is384: init384() else: init()
- st.update(pad[..]); st.update(msg)
- if is384: st.finish384(inner[..48])? else: st.finish(inner[..])?
+ st.update(pad[..]);st.update(msg)
+ st._finish_words(words,inner[..])
+ if is384: st.reset384() else: st.reset()
  for i..128: pad[i]^=0x6a
- st.update(pad[..])
- if is384 { st.update(inner[..48]); st.finish384(out)? } else { st.update(inner[..]); st.finish(out)? }
- crypto.ct_zero_slice(pad[..])
- crypto.ct_zero_slice(inner[..])
+ st.update(pad[..]);st.update(inner[..dlen])
+ st._finish_words(words,out)
 
 /// One-shot RFC 2104 HMAC-SHA-512 into 64-byte `out`.
 hmac_sha512(key,msg const []byte,out []byte)!badlen: _hmac(key,msg,out,false)?
@@ -301,7 +304,15 @@ test "hmac_sha512 and hmac_sha384 RFC 4231 vectors":
  assert(_hex_eq(d48[..],"8cbd9d2ab6cd9f7887470866c57518c308e883b58f68bd9a9d1a6bcfe659e8c59fa6e71f118884b9ca116c0a8052dc92"))
  hmac_sha512(k129[..],bmb[..],d64[..])?
  assert(_hex_eq(d64[..],"ffb58ee9cec62eb43a9c463374bdf2d414d380ac4a267dfe0b71d556e2523397118a7289f0e4213d6ad478a2b1d88c0bb3ce1ad0a64ab4127e5f0bebf32ac35d"))
+ good512=d64
+ bad=false
+ hmac_sha512(k129[..],bmb[..],d64[..63]) !badlen {bad=true}
+ assert(bad)
+ for i..d64.len: assert(d64[i]==good512[i])
  hmac_sha384(k129[..],bmb[..],d48[..])?
  assert(_hex_eq(d48[..],"7b2694b3b235e7007f38f6f66f709e4e639a574cfd554ff9fb171acf548383d3e12525090563a48029d1fc2b409ec28c"))
- bad=false; hmac_sha512(k1[..],m1b[..],d64[..63]) !badlen { bad=true }; assert(bad)
- bad=false; hmac_sha384(k1[..],m1b[..],d48[..47]) !badlen { bad=true }; assert(bad)
+ good384=d48
+ bad=false
+ hmac_sha384(k129[..],bmb[..],d48[..47]) !badlen {bad=true}
+ assert(bad)
+ for i..d48.len: assert(d48[i]==good384[i])
