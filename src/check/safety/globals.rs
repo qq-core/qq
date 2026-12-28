@@ -3,8 +3,7 @@
 use super::super::collect::Checker;
 use super::super::fx::*;
 use super::super::safety_alias::{Access, Operand};
-use super::super::safety_borrow::PlaceBorrow;
-use super::super::safety_state::*;
+use super::super::{safety_borrow::PlaceBorrow, safety_state::*};
 use super::super::safety_sum::SafetySummaries;
 use super::super::safety_util::{contains_mut_ptr, is_escape_ty, peel_casts};
 use super::super::*;
