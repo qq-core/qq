@@ -1,0 +1,74 @@
+import ast;import lex;import prs;import chk;import mir_ir.*;import mir_sequence
+
+struct Trace: cells uint[12],events uint
+Trace.literal(dst,n uint): cells[dst]=n
+Trace.copy(dst,src uint): cells[dst]=cells[src]
+Trace.preserve(n uint): assert(n==3)
+Trace.restore(): assert(events==2)
+Trace.call(target uint):
+ assert(target==0&&cells[0]==97)
+ if events==0: assert(cells[1]==31&&cells[2]==41)
+ else: assert(cells[1]==41&&cells[2]==31)
+ events++
+ for i..6: cells[i]=ABSENT
+Trace.transfer(target uint):
+ assert(target==1&&events==2)
+ assert(cells[0]==97&&cells[1]==41&&cells[2]==31)
+ events++
+
+test "a leading record keeps the original receiver across clobbered call arguments":
+ src=r"struct Cell: n uint
+struct Part: cell Cell,tail uint
+struct Top: part Part,other Cell
+Cell.add(x,y uint): n+=x*7+y
+Cell.get(x,y uint) uint: n+x*3+y
+Top.read(x,y uint) uint: part.cell.get(y,x)
+run(x uint,p *Top,y uint) uint:
+ p.part.cell.add(x,y)
+ p.part.cell.add(y,x)
+ p.part.cell.get(y,x)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="first.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"first",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==4)
+ use m=mir_bridge_tail.lower(&sm,2,1,6) else {assert(false);return}
+ assert(m.args.len==3&&m.args[0]==0&&m.args[1]==2&&m.args[2]==1)
+ a=Trace{}
+ a.cells[0]=31;a.cells[1]=97;a.cells[2]=41
+ assert(mir_sequence.select(&a,&sm,3,[0,0,1],6,5)&&a.events==3)
+ sid=sm.fns[2].recv
+ at=sm.structs[sid].f_s
+ sm.sfields[at].off=8
+ assert(mir_bridge_tail.lower(&sm,2,1,6)==none)
+ sm.sfields[at].off=0
+ sm.sfields[at].ty=sm.sfields[at+1].ty
+ assert(mir_bridge_tail.lower(&sm,2,1,6)==none)
+
+test "only a checked inline first field can reuse the incoming address":
+ src=r"struct Cell: bit bool
+struct First: cell Cell,pad bool
+struct Later: pad bool,cell Cell
+struct ByPtr: cell *Cell
+packed struct Packed: cell Cell
+Cell.read() bool: bit
+Later.last() bool: cell.read()
+ByPtr.load() bool: cell.read()
+Packed.take() bool: cell.read()
+fresh() bool: First{Cell{true},false}.cell.read()
+by_value(item First) bool: item.cell.read()
+First.take() bool: cell.read()
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="other.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"other",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==7)
+ for i in 1..6: assert(mir_bridge_tail.lower(&sm,i,0,6)==none)
+ use ok=mir_bridge_tail.lower(&sm,6,0,6) else {assert(false);return}
+ assert(ok.args.len==1&&ok.args[0]==0)
+ sm.fns[0].recv=sm.fns[1].recv
+ assert(mir_bridge_tail.lower(&sm,6,0,6)==none)

@@ -106,9 +106,34 @@ _receiver(sm const *Sema,f FnInfo,id,recv uint) ?uint:
   return none
  if sm.ctx.exprs[id].kind!=EK_FIELD: return none
  base=sm.ctx.exprs[id].a
- ty=sm.einfo[base].ty
- if !sm.is_ptr(ty)||sm.source_record(ty)!=recv: return none
- _parameter(sm,f,base)
+ // The address of an inline first field is its parent's address.
+ // Walk only checked record fields. A pointer field needs a load,
+ // and a nonzero offset would require an adjusted argument.
+ for _..sm.structs.len:
+  if base>=sm.einfo.len||base>=sm.ctx.exprs.len: return none
+  a=&sm.einfo[base];ex=&sm.ctx.exprs[base]
+  if a.ty>=sm.tys.len||a.mem_ops!=0||a.fallible||recv>=sm.structs.len: return none
+  if sm.is_ptr(a.ty):
+   if sm.tys[a.ty].a>=sm.tys.len||sm.source_record(a.ty)!=recv: return none
+   return _parameter(sm,f,base)
+  if sm.tys[a.ty].kind!=K_STRUCT||sm.tys[a.ty].a!=recv: return none
+  if a.r1>=sm.structs.len||a.r2!=0: return none
+  parent=&sm.structs[a.r1];child=&sm.structs[recv]
+  if parent.is_packed||parent.is_opaque||parent.invoke_plus_one!=0: return none
+  if parent.f_n==0||parent.f_s>=sm.sfields.len: return none
+  if child.is_packed||child.is_opaque||child.invoke_plus_one!=0||child.size==0||child.size>parent.size: return none
+  if child.align==0||child.align>parent.align||parent.f_n>sm.sfields.len-parent.f_s: return none
+  if parent.f_n>1&&sm.sfields[parent.f_s+1].off<child.size: return none
+  field=&sm.sfields[parent.f_s]
+  if field.name!=ex.s||field.ty!=a.ty||field.off!=0: return none
+  if a.rk==RK_SELF_FIELD:
+   if ex.kind==EK_IDENT&&f.recv==a.r1: return 0
+   return none
+  if a.rk!=RK_FIELD||ex.kind!=EK_FIELD||ex.a>=sm.einfo.len: return none
+  bt=sm.einfo[ex.a].ty
+  if bt>=sm.tys.len||a.r3!=(sm.is_ptr(bt) as uint): return none
+  recv=a.r1;base=ex.a
+ none
 
 struct Inputs: base,mask uint,compute bool
 Inputs.slot(i uint) uint:
