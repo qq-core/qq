@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check fused x86-64 byte lanes and the preserved traps."""
 import argparse
+import os
 import platform
 import re
 import subprocess
@@ -52,7 +53,9 @@ main() int uses io:
 
 
 def run(command, check=True):
-    return subprocess.run(command, capture_output=True, timeout=60, check=check)
+    settings = dict(os.environ)
+    settings.setdefault("QQ_STD", str(ROOT / "std"))
+    return subprocess.run(command, capture_output=True, timeout=60, check=check, env=settings)
 
 
 def value(exe, mode, text, i, expected, extra=()):
