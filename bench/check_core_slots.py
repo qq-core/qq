@@ -297,6 +297,28 @@ main() uses mem panic alloc:
   assert(w.as_str()[i]==(if i<used: sentinel(i,marks) else: 0))
  elif i<cap: assert(w.buf.ptr[i]==sentinel(i,marks))
 """
+# Every word and the observed byte index are independent symbolic inputs.
+# Check untouched bytes as well as the word and byte stores inside the window.
+ZERO_WINDOWS = """import _core_unsafe as raw
+extern nondet_uint() uint uses mem
+main() uses mem panic:
+ values uint[4]
+ for j..values.len: values[j]=nondet_uint()
+ i=nondet_uint()&31
+ original=(values.ptr as *byte)[i]
+{window}
+{clear}
+ assert((values.ptr as *byte)[i]==(if i>=start&&i-start<n: 0 else: original))
+"""
+ZERO_CASES = {
+    "zero_prefix": (" start=0;n=nondet_uint()&63\n if n>values.len*uint.size: return",
+                    " raw.zero_words_prefix(values.ptr,n)"),
+    "zero_bytes": (" start=nondet_uint()&31;n=nondet_uint()&63\n if n>values.len*uint.size-start: return",
+                   " raw.volatile_zero((values.ptr as *byte)+start,n)"),
+    "zero_words": (" first=nondet_uint()&3;words=nondet_uint()&7\n if words>values.len-first: return\n"
+                   " start=first*uint.size;n=words*uint.size",
+                   " raw.volatile_zero(&values[first],words)"),
+}
 # The interleaving scan uses a small count. Check the full admission limit
 # and preserve every live bit under sealing in the uncontended case.
 GATE_WORD = """import _core_unsafe as raw
@@ -382,17 +404,19 @@ def check(folder, qq, flags, name, source):
     (folder / "model.c").write_text(c, encoding="utf-8")
     # Arena and writer setup can copy 24-byte descriptors.
     # Require the unwinding assertion for every loop.
-    unwind = ("--unwind", "26" if name == "arena" else "18")
+    zero_window = name in ZERO_CASES
+    unwind = ("--unwind", "9" if zero_window else "26" if name == "arena" else "18")
     append = name.startswith("append_")
     option = name == "option_exchange"
     if append or gate or option:
         steps = "3" if gate else "5" if option else "10"
         unwind = ("--unwind", steps, "--unwindset", "slot_move.0:26,slot_move.1:26")
     # SAT avoids long array reasoning for symbolic permutations and heap copies.
-    sat = gate or append or option or name in (
+    sat = append or option or name in (
         "reverse", "rotate", "owner_rotate", "padded_copy", "keys_f32", "keys_f64", "arena",
     )
-    solver = ("--slice-formula",) if gate else () if sat else ("--z3",)
+    # Slicing keeps the volatile pointer checks small.
+    solver = ("--slice-formula",) if gate or zero_window else () if sat else ("--z3",)
     data = json.loads(run("cbmc", "model.c", *unwind, "--unwinding-assertions",
                           "--memory-leak-check", "--bounds-check", "--pointer-check", "--pointer-overflow-check",
                           "--div-by-zero-check", "--signed-overflow-check", *solver, "--json-ui"))
@@ -430,6 +454,8 @@ def main():
             check(folder, compiler, flags, "option_exchange", OPTION_EXCHANGE)
             check(folder, compiler, flags, "arena", ARENA)
             check(folder, compiler, flags, "gate_word", GATE_WORD)
+            for name, (window, clear) in ZERO_CASES.items():
+                check(folder, compiler, flags, name, ZERO_WINDOWS.format(window=window, clear=clear))
             check(folder, compiler, flags, "append_zeroes", ZERO_APPEND)
             for width in (2, 4, 8):
                 bits = width * 8
