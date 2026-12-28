@@ -64,7 +64,13 @@ main.qq:4:7: error[E122]: cannot keep a view of a temporary owner (bind the owne
 
 Read line 4 from the inside out. `str.buf_from("Cocoa")` allocates a copy. The literal lasts for the program, but `.as_str()` borrows the copy. What owns that copy by the time `puts` runs? Only the view has a name.
 
-Give the buffer its own binding.
+Before you fix the error, run `qq check --warn-leaks main.qq`. You'll see a warning at the same spot.
+
+```text
+main.qq:4:7: warning[E131]: projecting from a temporary owner may leak, bind it for automatic cleanup
+```
+
+`E122` asks what keeps the bytes alive for `puts`. `E131` asks who will close the buffer. We can answer both questions by giving the buffer its own binding.
 
 ```qq run
 import std/str
@@ -77,7 +83,7 @@ main() uses io alloc:
 
 *Listing 2.4d. Keep the buffer beside the view*
 
-You'll see `Cocoa`. Now the buffer lives through the call and closes at the end of `main`. If all you need is the literal, `puts("Cocoa")` does the job without an allocation. The two-step version is useful when you've built the name at run time.
+Run `qq check --warn-leaks main.qq` again. Both diagnostics are gone. The program prints `Cocoa`. Now the buffer lives through the call and closes at the end of `main`. If all you need is the literal, `puts("Cocoa")` does the job without an allocation. The two-step version is useful when you've built the name at run time.
 
 ## E123. Who took the value?
 
@@ -195,7 +201,7 @@ main.qq:9:18: error[E132]: cannot borrow 'early' as mutable while also borrowed 
 main.qq:9:11: note: conflicting operand here
 ```
 
-This time both locations are on line 9. The columns point to the two arguments. Put the names next to the parameters. `src` points at `early`. So does `dst`. The function would subtract one and add it straight back to the same counter.
+Both locations are on line 9. Run `qq check --json main.qq`. The error points to the second argument at column 18. Follow `origin` back to the first one at column 11. `src` points at `early`. So does `dst`. The function would subtract one and add it straight back to the same counter.
 
 We meant to pass the second counter.
 
@@ -283,6 +289,7 @@ Five tickets need two full sheets and one more for the last ticket. You'll see `
 | `E122` | The owner that must live long enough for the saved view |
 | `E123` | The move, close or scheduled cleanup of the owner |
 | `E130` | The binding, invalidating operation and last use in execution order |
+| `E131` (warning) | Who closes the temporary owner when you borrow from it |
 | `E132` | The storage reached by each argument at the call |
 | `E134` | The field path or worker effect that prevents transfer or sharing |
 

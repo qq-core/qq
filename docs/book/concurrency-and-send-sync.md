@@ -177,7 +177,9 @@ main()!thread uses alloc sync state io:
 main.qq:11:9: error[E134]: 'par.go' worker cannot access mutable global state ('uses state') across threads
 ```
 
-The argument and result are both `Send`. This time, look at `reserve` itself. Its `uses state` declares access to a mutable global. Declaring that effect doesn't arrange for one desk to wait for the other.
+The argument and result are both `Send`. This time, look at `reserve` itself. Its `uses state` declares access to a mutable global.
+
+Remove `state` from `main` alone and check the program again. Now you get `E105` as well as `E134`. Put `state` back and only `E134` remains. Declaring the effect tells qq about the access. It doesn't arrange for one desk to wait for the other.
 
 Put the number of seats in a `par.SharedLock<uint>` and give each desk a handle. Have each desk hold the lock from the moment it checks availability until it updates the count.
 
@@ -316,6 +318,8 @@ This prints `Cocoa` and then `Pip`. Notice the two kinds of ownership in the pro
 2. `recv()` takes the oldest queued buffer. The `while` binds that buffer to `name`.
 3. `puts` borrows the text. At the end of this iteration `name` closes, and the printer asks for another ticket.
 
+Why does `main` need `io` when only `print_tickets` calls `puts`? Remove `io` from `main` alone and run `qq check main.qq`. The `E105` error points to `main` on line 10. The note points to `print_tickets` on line 13, where you pass the worker to `group.go`. As in [Listing 1.5a](effects-and-capabilities.md#follow-an-effect-through-a-call), the caller needs the effect too. Put `io` back and the check passes.
+
 The channel handles synchronisation internally.
 
 Whilst the channel is open, `send` waits for space if it's full and `recv` waits for a message if it's empty. `shutdown()` stops new sends and lets the printer drain the queue. Once the queue is empty, `recv()` returns `none` and the loop ends. Closing the channel drops any unread owners.
@@ -352,7 +356,8 @@ The first clone fills the only slot. At that point there are two handles, yours 
 
 ## Rules
 
-- Check the argument and the result for `Send`. Follow the field path in `E134` to the type that failed.
+- Check the argument and the result for `Send`. If `E134` gives a field path, follow it to the type that failed.
+- A public caller declares the worker's effects too. If `E134` mentions `state`, look for access to a mutable global in the worker or its cleanup.
 - Use `Shared<T>` for shared reads of a `Sync` value. Clone a handle before handing it to another worker.
 - Keep a check and its update under one `SharedLock<T>` guard. Copy out any numbers you need afterwards.
 - Treat an owner as moved once you send it, even if the send fails.

@@ -190,9 +190,11 @@ main() uses alloc io:
 
 *Listing 2.3f. Reuse the old variable after transferring its allocation*
 
-You'll get `Cocoa`, `1A Cocoa` and `1B Pip`. The checker can trace `name` to one allocation. After the move, `ready` owns that allocation. Reusing `pending` for a different buffer leaves the first allocation alone.
+You'll get `Cocoa`, `1A Cocoa` and `1B Pip`. The view `name` starts three bytes into the first allocation. When you move the buffer directly into `ready`, the owner changes and the bytes stay put. Reusing `pending` for a different buffer leaves those bytes alone.
 
-This is a narrow rule for a known source and a direct move. The address of the variable `pending` and a view of its allocated bytes would be two different things to track.
+Remember the two ways to borrow a buffer in [Listing 2.2g](borrowing-and-views.md#give-the-printer-just-the-name)? Replace `name=pending.as_str()[3..]` with two lines, `text str=pending` followed by `name=text[3..]`. Run `qq check --json main.qq`. The `E130` error points to `puts(name)`. Look at `mutation`. It points to `ready=pending`, one line before you reuse `pending`.
+
+Now change just the first of those two lines to `text=pending.as_str()`. The check passes. Here the checker can follow the view through the move when you call `.as_str()` explicitly. You can also borrow after the move. Put both lines just below `ready=pending` and start with `text str=ready`. Either way, you'll see the same three lines of output.
 
 ## Which field does a method change?
 
