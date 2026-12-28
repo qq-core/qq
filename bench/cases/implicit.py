@@ -8,8 +8,12 @@ def _run(name, code):
                 profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True)
 
 
-def _check(name, code, expected):
-    return Case("m3b_" + name, "temporal", "check", expected, _TRACE + code, selfhost_strict=True)
+def _check(name, code, expected, *, check_flags=(), must_contain=()):
+    return Case("m3b_" + name, "temporal", "check", expected, _TRACE + code,
+                check_flags=check_flags, must_contain=must_contain, selfhost_strict=True)
+
+
+_MANUAL_USE_CLOSE = "f() uses state { use x=Leaf{1}; x.close() }\n"
 
 
 CASES = [
@@ -226,7 +230,17 @@ main() uses state:
     _check("no_effect", "relay(x Leaf) Leaf: x\nmake(n uint) Leaf { x=Leaf{n}; x }\n", "pass"),
     _check("missing_effect", "f(): x=Leaf{1}\n", "err:E105"),
     _check("missing_param_effect", "f(x Leaf): _=x.n\n", "err:E105"),
-    _check("already_managed", "f() uses state { use x=Leaf{1}; x.close() }\n", "err:E123"),
+    _check("already_managed", _MANUAL_USE_CLOSE, "err:E123"),
+    _check("already_managed_cutover", _MANUAL_USE_CLOSE, "err:E123",
+           check_flags=("--safety-cfg-cutover",),
+           must_contain=("For earlier cleanup, bind it inside an 'if true:' block",)),
+    _run("managed_shorter_scope", """main() uses state:
+ if true:
+  use x=Leaf{1}
+  record(x.n+1)
+ record(3)
+ assert(trace==213 && count==3)
+"""),
     _check("ambiguous", """maybe(p *Leaf,ok bool) uses state: if ok: p.close()
 f(ok bool) uses state:
  x=Leaf{1}

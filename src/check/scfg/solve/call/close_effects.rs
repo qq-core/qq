@@ -149,7 +149,10 @@ pub(in crate::check::scfg::solve) fn message(c: &Checked, cfg: &Scfg, d: &Diag) 
         return Some("helper may leave an owning field only conditionally closed".into());
     }
     let owner = name(c, cfg, d.place)?;
-    if d.kind == DIAG_MANAGED_CLOSE { return Some(format!("cannot manually close 'use' variable '{owner}' (closed automatically at scope exit)")); }
+    if d.kind == DIAG_MANAGED_CLOSE {
+        return Some(format!("cannot manually close 'use' variable '{owner}' (closed automatically at scope exit). \
+            For earlier cleanup, bind it inside an 'if true:' block"));
+    }
     if d.kind == DIAG_CONDITIONAL_CLOSE { return Some(format!("helper may leave '{owner}' only conditionally closed")); }
     if d.kind == DIAG_DBL_CLOSE { return Some(format!("double-close of already-closed '{owner}'")); }
     let binding = cfg.ops.iter().find(|o| o.span == d.origin && matches!(o.kind, SC_MOVE | SC_COPY)

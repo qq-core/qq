@@ -121,7 +121,9 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  owner=owner_name(sm,cfg,d.place)
  if owner.len==0: return diag_msg(d.kind)
  if d.kind==SC_DIAG_MANAGED_CLOSE:
-  msg=f"cannot manually close 'use' variable '{owner}' (closed automatically at scope exit)"; return sm.ctx.sp.take(&msg)
+  hint="For earlier cleanup, bind it inside an 'if true:' block"
+  msg=f"cannot manually close 'use' variable '{owner}' (closed automatically at scope exit). {hint}"
+  return sm.ctx.sp.take(&msg)
  if d.kind==SC_DIAG_CONDITIONAL_CLOSE:
   msg=f"helper may leave '{owner}' only conditionally closed"; return sm.ctx.sp.take(&msg)
  if d.kind==SC_DIAG_DBL_CLOSE:
