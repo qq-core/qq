@@ -123,6 +123,35 @@ main() uses state:
  assert(make(7).text[pos()]=='o')
  assert(trace==87)
 """, check_flags=("--warn-leaks",))
+    # The temporary record closes after the scalar load while the borrowed bytes stay live.
+    text_record = """import std/str
+mut trace=0
+struct Text: n uint,s str
+Text.close() uses state: trace=trace*10+n
+"""
+    for name, value, alternate in (
+        ("parameter", "s", "'b'"),
+        ("conditional", 'if n==5: s elif n==6: "f" else: "g"', "'f'"),
+    ):
+        constructor = f"text(n uint,s str) Text: Text{{n,{value}}}\n"
+        yield Case("string_field_" + name, "temporal", "run", "pass", text_record + constructor + f"""index() uint uses state {{ trace=trace*10+8; 0 }}
+step(flag bool,s str) uses state:
+ v=(if flag: text(5,s) else: text(6,s)).s[index()]
+ assert(v==(if flag: 'b' else: {alternate}))
+ assert(trace==(if flag: 85 else: 86))
+main() uses alloc state:
+ b=str.buf_from("borrowed-0123456789abcdefghijklmnop")
+ s=b.as_str()
+ step(true,s)
+ trace=0
+ step(false,s)
+ assert(s[0]=='b')
+""", check_flags=("--warn-leaks",))
+    yield Case("string_field_escape", "temporal", "check", "err:E122", text_record + """text(n uint,s str) Text: Text{n,s}
+escape() str uses alloc state:
+ b=str.buf_from("borrowed-0123456789abcdefghijklmnop")
+ text(5,b.as_str()).s
+""")
     # A named arm stays live through the read and closes once at the end of its scope.
     yield Case("borrowed_arm", "temporal", "run", "pass", """mut trace=0
 struct Handle: n uint,text str

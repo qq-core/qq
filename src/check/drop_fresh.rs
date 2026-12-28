@@ -113,6 +113,17 @@ impl Checker<'_> {
             }),
             Expr::None => true,
             Expr::Str(_) => self.expr_ty[id.0 as usize] == self.types.str_,
+            // A constructor copies the string descriptor and leaves
+            // the bytes with their original owner.
+            Expr::Ident(_) if self.expr_ty[id.0 as usize] == self.types.str_ => self.is_local_expr(id),
+            Expr::IfExpr { cond, then_body, elifs, else_body, .. } if self.expr_ty[id.0 as usize] == self.types.str_ => {
+                let arm = |body: &[StmtId]| {
+                    let [stmt] = body else { return false; };
+                    matches!(arena.get_stmt(*stmt).0, Stmt::Expr(v) if self.fresh_constructor(arena, *v, sum, depth + 1))
+                };
+                let simple = |cond| !super::fstr::may_exit(arena, cond);
+                simple(*cond) && arm(then_body) && elifs.iter().all(|(_, c, body)| simple(*c) && arm(body)) && arm(else_body)
+            }
             Expr::FStr(parts) => !parts.iter().any(|p|
                 matches!(p, FPart::Expr(e, _) if super::fstr::may_exit(arena, *e))),
             _ => (self.independent_scalar(value) || self.copy_record(sum, id)) && !super::fstr::may_exit(arena, id),
