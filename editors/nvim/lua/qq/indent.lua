@@ -50,7 +50,7 @@ end
 local function scan(text, row, prev)
   local raw = prev and prev.raw
   local stack = prev and prev.stack
-  local first = raw or row
+  local first = raw and prev.row or row
   local quote, pending, i = prev and prev.quote, raw and prev.pending or 0, 1
   local fields, empty_struct
   if prev and prev.fields then
@@ -71,7 +71,14 @@ local function scan(text, row, prev)
       fields[#fields] = nil
       if #fields == 0 then fields = nil end
     elseif raw then
-      if ch == '"' then raw = nil end
+      local _, finish = text:find(raw, i, true)
+      if last and (not finish or finish > last) then
+        i = last - 1
+      elseif finish then
+        i, raw = finish, nil
+      else
+        break
+      end
     elseif quote and ch == '\\' then
       if last ~= i + 1 then i = i + 1 end
     elseif formatted and text:sub(i, i + 1) == '{{' then
@@ -93,9 +100,15 @@ local function scan(text, row, prev)
         break
       end
       i = last - 1
-    elseif (ch == 'r' or ch == 'f') and text:find('^%f[%w_][rf]"', i) then
-      if ch == 'r' then raw = row else quote = 'f"' end
-      i = i + 1
+    elseif ch == 'r' then
+      -- A selector ending in .r and an interpolation cannot open a hash-delimited string.
+      local hashes = text:match('^%f[%w_]r(#*)"', i)
+      if hashes and (hashes == '' or not field and text:sub(i - 1, i - 1) ~= '.') then
+        raw = '"' .. hashes
+        i = i + #raw
+      end
+    elseif ch == 'f' and text:find('^%f[%w_]f"', i) then
+      quote, i = 'f"', i + 1
     elseif ch == '"' or ch == "'" then
       quote = ch
     elseif ch == 's' and not field and text:find('^%f[%w_]struct%f[^%w_]', i) then

@@ -104,6 +104,32 @@ local function reindent(lines)
 end
 reindent(source)
 
+-- A quote with too few hashes is still raw text, as are the braces after it.
+type_lines({
+  'main() uses alloc io {',
+  ' if true {',
+  '  text=r##"first "#',
+  ') } //',
+  'last"##',
+  '  puts(f"{text}")',
+  ' }',
+  '}',
+})
+reindent({
+  'main() uses io:',
+  ' puts(r##"first "#',
+  '   ) //',
+  '',
+  'last"##)',
+  ' return',
+})
+
+-- While typing, a hash after a name or inside a field must not hide a continuation.
+for _, name in ipairs({ 'obj.r', 'word_r', '1r' }) do
+  type_lines({ 'main() {', ' _=' .. name .. '#"x"', ' return' })
+end
+type_lines({ 'main() {', ' _=f"{(r#"x"', '  value' })
+
 -- A quote inside a format field can hide a brace or a comment marker.
 -- Only the field's own delimiters can open a continuation.
 local formatted = {
