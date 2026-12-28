@@ -322,10 +322,11 @@ emit_slice(g *CGen, eid uint, ex ast.Expr, ty uint) uses alloc mem:
  mbp = g.eb.len; bkind = 0; pt = ast.NO; ln = ast.NO; alen = 0
  if vbe != ast.NO:
   emit_expr(g, ex.a); btm = next_tmp(g)
-  w(g, cty(g, bt)); wb(g, ' '); w_tm(g, btm); wb(g, '='); eb_flush(g, mbp); w(g, ";\n")
+  cgen_cty.write(g,bt);wb(g,' ');w_tm(g,btm);wb(g,'=');eb_flush(g,mbp);w(g,";\n")
   sep = if bty.kind == K_PTR: "->qqm_" else: ".qqm_"
   pt = next_tmp(g); ln = next_tmp(g)
-  w(g, cty(g, vbe)); w(g, " *"); w_tm(g, pt); wb(g, '='); w_tm(g, btm); w(g, sep); w(g, "ptr;uint64_t "); w_tm(g, ln); wb(g, '='); w_tm(g, btm); w(g, sep); w(g, "len;\n")
+  cgen_cty.write(g,vbe);w(g," *");w_tm(g,pt);wb(g,'=');w_tm(g,btm);w(g,sep);w(g,"ptr;uint64_t ");
+  w_tm(g,ln);wb(g,'=');w_tm(g,btm);w(g,sep);w(g,"len;\n")
   bkind = 1
  elif bty.kind == K_PTR:
   emit_expr(g, ex.a); bkind = 2
@@ -334,7 +335,7 @@ emit_slice(g *CGen, eid uint, ex ast.Expr, ty uint) uses alloc mem:
   alen = bty.b
  else:
   emit_expr(g, ex.a); pt = next_tmp(g)
-  w(g, cty(g, bt)); wb(g, ' '); w_tm(g, pt); wb(g, '='); eb_flush(g, mbp); w(g, ";\n")
+  cgen_cty.write(g,bt);wb(g,' ');w_tm(g,pt);wb(g,'=');eb_flush(g,mbp);w(g,";\n")
   bkind = 5
  // Array projections and pointers can still refer to locals that a bound changes.
  et = g.sm.elem_ty(ty); if et == ast.NO: et = T_U8
