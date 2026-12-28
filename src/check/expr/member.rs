@@ -40,23 +40,7 @@ impl Checker<'_> {
             return self.types.error;
         }
         let bt = self.check_expr(arena, ctx, base, None);
-        if (name == "len" || name == "ptr") && (self.types.is_slice_like(bt) || matches!(self.types.get(bt), Ty::Array { .. })) {
-            ctx.read_only.insert(id);
-            if name == "len" {
-                if ctx.report {
-                    let res = match self.expr_res.get(&base) {
-                        Some(&ExprRes::ConstStr(i)) => ExprRes::Const(self.const_strs[i as usize].len() as u64),
-                        _ => ExprRes::SliceLen,
-                    };
-                    self.expr_res.insert(id, res);
-                }
-                return self.types.u64_;
-            }
-            ctx.used_effects = ctx.used_effects.union(Effects::MEM);
-            if ctx.report { self.expr_res.insert(id, ExprRes::SlicePtr); }
-            let is_c = matches!(self.types.get(bt), Ty::Str | Ty::Slice { is_const: true, .. }) || self.is_const_lvalue(arena, ctx, base);
-            return self.types.ptr(is_c, self.types.elem_ty(bt).unwrap_or(self.types.u8_));
-        }
+        if let Some(ty) = self.check_slice_field(arena, ctx, id, base, name, bt) { return ty; }
         if let Some((s, _)) = self.types.source_record(bt) {
             if let Some(idx) = self.types.structs[s.0 as usize].field_index(name) {
                 let ft = self.types.structs[s.0 as usize].fields[idx].ty;
@@ -86,6 +70,27 @@ impl Checker<'_> {
             self.suggest_member(ctx, span, bt, name, false);
         }
         self.failed_projection(ctx, bt)
+    }
+
+    pub(in crate::check) fn check_slice_field(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, base: ExprId, name: &str, bt: TyId) -> Option<TyId> {
+        if (name == "len" || name == "ptr") && (self.types.is_slice_like(bt) || matches!(self.types.get(bt), Ty::Array { .. })) {
+            ctx.read_only.insert(id);
+            if name == "len" {
+                if ctx.report {
+                    let res = match self.expr_res.get(&base) {
+                        Some(&ExprRes::ConstStr(i)) => ExprRes::Const(self.const_strs[i as usize].len() as u64),
+                        _ => ExprRes::SliceLen,
+                    };
+                    self.expr_res.insert(id, res);
+                }
+                return Some(self.types.u64_);
+            }
+            ctx.used_effects = ctx.used_effects.union(Effects::MEM);
+            if ctx.report { self.expr_res.insert(id, ExprRes::SlicePtr); }
+            let is_c = matches!(self.types.get(bt), Ty::Str | Ty::Slice { is_const: true, .. }) || self.is_const_lvalue(arena, ctx, base);
+            return Some(self.types.ptr(is_c, self.types.elem_ty(bt).unwrap_or(self.types.u8_)));
+        }
+        None
     }
 
     pub(super) fn check_struct_lit(&mut self, arena: &Arena, ctx: &mut FnCtx, ty: Option<&TypeExpr>, fields: &[LitField], (expected, stmt): (Option<TyId>, bool), id: ExprId) -> TyId {

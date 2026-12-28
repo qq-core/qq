@@ -165,6 +165,11 @@ impl Checker<'_> {
             self.check_named_args(ctx, ParamList::Iface(iid, midx), call);
             return iret;
         }
+        if call.type_args.is_empty()
+            && let Some(ft) = self.check_slice_field(call.arena, ctx, call.callee, base, name, bt)
+        {
+            return self.check_value_call(ctx, ft, call, self.diags.items.len() == prev_d);
+        }
         if let Some((sid, _)) = self.types.source_record(bt) {
             let field = self.types.structs[sid.0 as usize].field_index(name).map(|i| (i, self.types.structs[sid.0 as usize].fields[i].ty));
             if let Some((i, ft)) = field && self.callable_field(ft) {
@@ -176,7 +181,7 @@ impl Checker<'_> {
             if let Some(rt) = self.try_method_call(ctx, Some(base), sid, name, call) { return rt; }
             if let Some((i, ft)) = field {
                 self.check_field_access(ctx, sid, i, ft, call.callee, call.arena.get_expr(call.callee).1);
-                return self.check_fn_ptr_call(ctx, ft, call);
+                return self.check_value_call(ctx, ft, call, self.diags.items.len() == prev_d);
             }
         }
         if let Some((eid, _)) = self.types.enum_id_of(bt) && let Some(rt) = self.try_enum_method_call(ctx, Some(base), eid, name, call) { return rt; }
@@ -355,6 +360,10 @@ impl Checker<'_> {
     }
 
     fn check_fn_ptr_call(&mut self, ctx: &mut FnCtx, callee_ty: TyId, call: &CallSite<'_>) -> TyId {
+        self.check_value_call(ctx, callee_ty, call, false)
+    }
+
+    fn check_value_call(&mut self, ctx: &mut FnCtx, callee_ty: TyId, call: &CallSite<'_>, field_read: bool) -> TyId {
         if let Some(ret) = self.owned_call(ctx, callee_ty, call) { return ret; }
         if matches!(self.types.get(callee_ty), Ty::FnPtr { .. } | Ty::Closure { .. }) { self.note_fn_call(call.arena, ctx, call.callee); }
         let (n, ret, ceff) = match self.types.get(callee_ty) {
@@ -366,7 +375,8 @@ impl Checker<'_> {
             }
             _ => {
                 if ctx.report && callee_ty != self.types.error {
-                    self.diags.error("E110", call.span, format!("cannot call value of type '{}'", self.types.display(callee_ty)));
+                    let hint = if field_read && call.args.is_empty() && call.type_args.is_empty() { " (read the field without '()')" } else { "" };
+                    self.diags.error("E110", call.span, format!("cannot call value of type '{}'{hint}", self.types.display(callee_ty)));
                 }
                 return self.check_args_untyped(ctx, call);
             }

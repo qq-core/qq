@@ -81,6 +81,7 @@ check_call(fc *chk.FnCtx, id uint, ex Expr, exp uint, literal_hint bool) uint us
     mt = infer.try_infer_method_call(fc, id, ex, rid0, false, ce.s, exp, literal_hint)
     if mt != NO: return mt
  // Infer a function-producing call independently of the outer result type.
+ before=fc.sm.ctx.errs
  ct = check_expr_m(fc, ex.a, if ce.kind == EK_CALL: NO else: exp, 1)
  ci = fc.sm.einfo[ex.a]
  rk = ci.rk
@@ -112,7 +113,9 @@ check_call(fc *chk.FnCtx, id uint, ex Expr, exp uint, literal_hint bool) uint us
   if cty.kind==K_CLOSURE: fc.eff |= clos_eff(cty)
   if cty.kind==K_CLOSURE || cty.flag: return borrowed_call.check_call(fc,id,ex,ct)
   return cty.c
- if fc.report&&ct!=T_ERR: suggest.typed(fc.sm,"E110",ex.file,ex.line,ex.col,"cannot call value of type",ct)
+ if fc.report && ct!=T_ERR:
+  hint=if ex.ival==0 && fc.sm.ctx.errs==before && (rk in RK_FIELD,RK_SLICE_LEN,RK_ARRAY_LEN,RK_SLICE_PTR): " (read the field without '()')" else: ""
+  suggest.typed(fc.sm,"E110",ex.file,ex.line,ex.col,"cannot call value of type",ct,suffix=hint)
  _=check_args_err(fc,ex)
  if fc.in_inf_ret_tail && !fc.in_probe: T_ERR else: infer.projection(fc,ct)
 
