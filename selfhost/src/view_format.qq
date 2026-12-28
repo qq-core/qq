@@ -334,8 +334,10 @@ pkg render(use v *View,e Expr) uses alloc:
  if lang==JS&&_binary(v,e) {_buffer(v,e);return}
  if lang==GO:
   if modules.len==0||modules[0].slot!=NO {raw=true;return}
-  v.qualify(modules[0].name)
-  v.put(modules[0].name);v.put(".Sprintf(\"")
+  // The generated qualifier has no source span.
+  if modules[0].first_use==0: modules[0].first_use=out.len+1
+  for i..modules[0].name.len: out.push_byte(modules[0].name[i])
+  out.push(".Sprintf(\"")
  else: v.put("`")
  for i..e.c:
   val=ids[e.a+i];s=strs[e.b+i]
