@@ -22,7 +22,11 @@ Restart Sublime Text after installing, updating or re-enabling Debugger.
 
 Save your project and choose **Debugger: Add Configuration** → **qq** → **qq current file**.
 
-Switch to your saved source and set a breakpoint. The [template](qq.sublime-project) expands `${file}` at launch.
+Save the project file again. Choose **Debugger: Add or Select Configuration** → **qq current file**.
+
+Switch back to your source, set a breakpoint and choose **Debugger: Start**.
+
+The [template](qq.sublime-project) expands `${file}` at launch.
 
 Use literal strings in `args`. Debugger 0.12.2 can reuse the first file's path for `${file}` inside an argument list.
 
