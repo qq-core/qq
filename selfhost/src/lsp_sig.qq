@@ -117,7 +117,8 @@ _callable(sm *Sema,cal Expr,ci ExprInfo,label,params *Buf) ?uint:
  if (effects&EFF_ENF)!=0 {label.push(" uses ");sigs.push_eff(label,effects,' ')}
  n
 
-_signature(sm *Sema,root,off uint,site _Site,lines const *sigs.LineIdx,comments *doc_comments.Cache,out *Buf) bool uses alloc mem io:
+_signature(sm *Sema,root,off uint,site _Site,lines const *sigs.LineIdx,
+ comments *doc_comments.Cache,out *Buf) bool uses alloc mem io:
  ctx=sm.ctx;m=ctx.mods[root];id=site.id
  call=ctx.exprs[id];cal=ctx.exprs[call.a]
  label=Buf{};params=Buf{};note=Buf{}

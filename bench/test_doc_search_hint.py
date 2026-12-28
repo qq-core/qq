@@ -41,7 +41,11 @@ def check(exe, root, sdk):
         if typo.returncode != 2 or marker in typo.stderr or "Did you mean std/file_ops.read_all?" not in typo.stderr:
             raise AssertionError(typo)
         method = run("doc", *flags, "std/file_ops.scan_page")
-        if method.returncode != 2 or marker in method.stderr or "Did you mean std/file_ops.Reader.scan_page?" not in method.stderr:
+        if (
+            method.returncode != 2
+            or marker in method.stderr
+            or "Did you mean std/file_ops.Reader.scan_page?" not in method.stderr
+        ):
             raise AssertionError(method)
         for selector in (
             "file_ops._read_blob", "file_ops.read__blob", "file_ops.read_blob_",

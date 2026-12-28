@@ -69,7 +69,8 @@ Scan._accept(size uint,text str,problem *str) ?bool:
   *problem="source exceeds the 1 MiB file limit"
   return none
  if size>(if word.len==0: limit else: limit*16)-scanned:
-  *problem=if word.len==0: "workspace exceeds the 8 MiB source limit" else: "workspace exceeds the reference search limit"
+  *problem=if word.len==0: "workspace exceeds the 8 MiB source limit"
+  else: "workspace exceeds the reference search limit"
   return none
  scanned+=size
  if word.len>0&&!sym.has_name(text,word): return false

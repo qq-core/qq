@@ -59,7 +59,8 @@ _virtual(ctx *Ctx,uri,src str) uses alloc mem io:
  toks=lex.lex_vec(ctx,0,text)
  if ctx.errs==0: _=prs.parse_module(ctx,"main",0,toks)
 
-load_open(ctx *Ctx,entries *Vec<Document>,li *sigs.LineIdx,i uint,win bool,plan *query_cache.Plan,snap *load_overlay.Snapshot) uses alloc mem io:
+load_open(ctx *Ctx,entries *Vec<Document>,li *sigs.LineIdx,i uint,win bool,
+ plan *query_cache.Plan,snap *load_overlay.Snapshot) uses alloc mem io:
  sigs.build_lines_into(entries[i].text,li)
  ctx.quiet=true
  p=entries[i].path
@@ -97,7 +98,8 @@ pkg close_recovery(ctx *Ctx) uses alloc mem:
  if ctx.editor_single_file: ctx.files.clear()
  cli_aux.close_ctx_srcs(ctx)
 
-pkg same_open(ctx *Ctx,entries const *Vec<Document>,i uint,plan *query_cache.Plan,snap *load_overlay.Snapshot) bool uses io alloc mem:
+pkg same_open(ctx *Ctx,entries const *Vec<Document>,i uint,
+ plan *query_cache.Plan,snap *load_overlay.Snapshot) bool uses io alloc mem:
  if ctx.files.len==0||entries[i].deps.len<ctx.files.len-1: return false
  p=entries[i].path
  files=vec.new<str>()
@@ -160,7 +162,8 @@ pkg lines_for(text str,local bool,active const *sigs.LineIdx,scratch *sigs.LineI
  sigs.build_lines_into(text,scratch)
  scratch
 
-definition(ctx const *Ctx,loc lsp_def.Location,entries const *Vec<Document>,win bool,current uint,lines const *sigs.LineIdx) Buf uses io alloc mem:
+definition(ctx const *Ctx,loc lsp_def.Location,entries const *Vec<Document>,
+ win bool,current uint,lines const *sigs.LineIdx) Buf uses io alloc mem:
  f=ctx.files[loc.file]
  uri=file_uri(ctx,loc.file,entries,win,if loc.file==0: current else: NO)
  if uri.len==0: return Buf{}
