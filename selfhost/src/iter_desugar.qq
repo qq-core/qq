@@ -220,65 +220,69 @@ _arm_source(fc *chk.FnCtx, start,n uint, out *Vec<_Owner>) bool uses alloc mem i
  st.kind in SK_RETURN,SK_FAIL,SK_BREAK,SK_CONT
 
 // Coalesce the bindings only if every arm produces the owner itself.
-_iter_sources(fc *chk.FnCtx, id,arm uint, out *Vec<_Owner>) bool uses alloc mem io:
- sm=fc.sm; ctx=sm.ctx; parent=NO
+_iter_sources(fc *chk.FnCtx,id,arm uint,out *Vec<_Owner>) bool uses alloc mem io:
+ parent=NO
  while true:
-  ty=sm.einfo[id].ty
-  if ty==NO || ty==T_ERR || sm.is_ptr(ty): return false
-  ex=ctx.exprs[id]; k=ex.kind
-  if k in EK_SLICE,EK_INDEX,EK_FIELD { parent=id; id=ex.a; continue }
-  if k==EK_CAST { parent=id; id=ex.b; continue }
-  if k==EK_CALL && sm.is_slice_like(ty) && sm.einfo[ex.a].rk==RK_METHOD:
-   field=ctx.exprs[ex.a]
+  ty=fc.sm.einfo[id].ty
+  if ty==NO||ty==T_ERR||fc.sm.is_ptr(ty): return false
+  ex=fc.sm.ctx.exprs[id]
+  k,a,b,c,argc=(ex.kind,ex.a,ex.b,ex.c,ex.ival)
+  if k in EK_SLICE,EK_INDEX,EK_FIELD {parent=id;id=a;continue}
+  if k==EK_CAST {parent=id;id=b;continue}
+  if k==EK_CALL&&fc.sm.is_slice_like(ty)&&fc.sm.einfo[a].rk==RK_METHOD:
+   field=fc.sm.ctx.exprs[a]
    if field.kind!=EK_FIELD: return false
-   recv_ty=sm.einfo[field.a].ty; fid=sm.einfo[ex.a].r1
+   recv=field.a;recv_ty=fc.sm.einfo[recv].ty;fid=fc.sm.einfo[a].r1
    seen=vec.new<uint>()
-   custom_view=fid<sm.fns.len && iter_view.method_returns_self_view(sm,fid,&seen)
-   if custom_view && recv_ty!=NO && drop_plan.has_close(fc,recv_ty):
-    parent=ex.a; id=field.a; continue
-   if !custom_view && (ex.ival!=0 || !(field.s in "as_str","as_slice") || sm.vec_buf_elem(recv_ty)==NO): return false
-   parent=ex.a; id=field.a; continue
-  if k==EK_TRY && sm.is_slice_like(ty):
-   call=ctx.exprs[ex.a]
-   if call.kind!=EK_CALL || sm.einfo[call.a].rk!=RK_METHOD: return false
-   field=ctx.exprs[call.a]
+   custom_view=fid<fc.sm.fns.len&&iter_view.method_returns_self_view(fc.sm,fid,&seen)
+   if custom_view&&recv_ty!=NO&&drop_plan.has_close(fc,recv_ty):
+    parent=a;id=recv;continue
+   if !custom_view&&(argc!=0||!(fc.sm.ctx.exprs[a].s in "as_str","as_slice")||fc.sm.vec_buf_elem(recv_ty)==NO):
+    return false
+   parent=a;id=recv;continue
+  if k==EK_TRY&&fc.sm.is_slice_like(ty):
+   call=fc.sm.ctx.exprs[a]
+   if call.kind!=EK_CALL||fc.sm.einfo[call.a].rk!=RK_METHOD: return false
+   field_id=call.a;field=fc.sm.ctx.exprs[field_id]
    if field.kind!=EK_FIELD: return false
-   recv_ty=sm.einfo[field.a].ty; fid=sm.einfo[call.a].r1
+   recv=field.a;recv_ty=fc.sm.einfo[recv].ty;fid=fc.sm.einfo[field_id].r1
    seen=vec.new<uint>()
-   if recv_ty==NO || !drop_plan.has_close(fc,recv_ty) || !iter_view.method_returns_optional_self_view(sm,fid,&seen): return false
-   parent=call.a; id=field.a; continue
-  rhs=_named_fallback(sm,ex)
-  if rhs!=NO && drop_plan.has_close(fc,ty):
-   if parent!=NO && sm.einfo[parent].rk!=RK_FIELD: parent=NO
+   if recv_ty==NO||!drop_plan.has_close(fc,recv_ty)||!iter_view.method_returns_optional_self_view(fc.sm,fid,&seen):
+    return false
+   parent=field_id;id=recv;continue
+  rhs=_named_fallback(fc.sm,fc.sm.ctx.exprs[id])
+  if rhs!=NO&&drop_plan.has_close(fc,ty):
+   if parent!=NO&&fc.sm.einfo[parent].rk!=RK_FIELD: parent=NO
    out.push(_Owner{id parent NO rhs})
    return false
   mark=out.len
   fresh=k in EK_CALL,EK_ARRAY,EK_STRUCT,EK_FSTR
   if k==EK_IF:
-   d=ctx.ifs[ex.a]
-   fresh=_arm_source(fc,d.th_s,d.th_n,out)
-   for i..d.el_n:
-    el=ctx.elifs[d.el_s+i]
-    if !_arm_source(fc,el.b_s,el.b_n,out): fresh=false
-   if !_arm_source(fc,d.eb_s,d.eb_n,out): fresh=false
+   d=fc.sm.ctx.ifs[a]
+   th,nt,el,ne,eb,nb=(d.th_s,d.th_n,d.el_s,d.el_n,d.eb_s,d.eb_n)
+   fresh=_arm_source(fc,th,nt,out)
+   for i..ne:
+    branch=fc.sm.ctx.elifs[el+i]
+    if !_arm_source(fc,branch.b_s,branch.b_n,out): fresh=false
+   if !_arm_source(fc,eb,nb,out): fresh=false
   elif k==EK_MATCH:
    fresh=true
-   for i..ex.c:
-    branch=ctx.arms[ex.b+i]
+   for i..c:
+    branch=fc.sm.ctx.arms[b+i]
     if !_arm_source(fc,branch.b_s,branch.b_n,out): fresh=false
-  elif k==EK_TRUST: fresh=_arm_source(fc,ex.a,ex.b,out)
-  elif k==EK_CATCH && ctx.exprs[ex.a].kind==EK_CALL:
+  elif k==EK_TRUST: fresh=_arm_source(fc,a,b,out)
+  elif k==EK_CATCH&&fc.sm.ctx.exprs[a].kind==EK_CALL:
    fresh=true
-   for i..ex.c:
-    branch=ctx.carms[ex.b+i]
+   for i..c:
+    branch=fc.sm.ctx.carms[b+i]
     if !_arm_source(fc,branch.b_s,branch.b_n,out): fresh=false
   elif k==EK_COALESCE:
    // Neither operand may be hoisted past the optional test.
-   fresh=_iter_sources(fc,ex.a,NO,out) && _iter_sources(fc,ex.b,NO,out)
+   fresh=_iter_sources(fc,a,NO,out)&&_iter_sources(fc,b,NO,out)
    out.len=mark
-  elif k==EK_TRY: fresh=ctx.exprs[ex.a].kind==EK_CALL
-  if !fresh || !drop_plan.has_close(fc,ty): return false
-  out.len=mark; out.push(_Owner{id parent arm NO})
+  elif k==EK_TRY: fresh=fc.sm.ctx.exprs[a].kind==EK_CALL
+  if !fresh||!drop_plan.has_close(fc,ty): return false
+  out.len=mark;out.push(_Owner{id parent arm NO})
   return parent==NO
  false
 
@@ -384,57 +388,46 @@ _desugar(fc *chk.FnCtx,sid uint,via_iter bool) uses alloc mem io:
  ctx.ids.push(assign_it); ctx.ids.push(wh)
  _wrap(sm,sid,bs,ctx.ids.len-bs)
 
-check_for_iter(fc *chk.FnCtx, sid, tail_exp uint) uint uses alloc mem io:
+_check_body(fc *chk.FnCtx,sid,first,elem uint,is_const bool=false) uint uses alloc mem io:
+ fc.push_scope()
+ st=fc.sm.ctx.stmts[sid]
+ if st.flag:
+  v2=fc.define(st.s2,first,is_const)
+  fc.sm.sinfo[sid].var2_id=v2
+ vid=fc.define(st.s,elem,is_const)
+ fc.sm.sinfo[sid].var_id=vid
+ fc.sm.sinfo[sid].var_ty=elem
+ if st.b!=NO: _=safety_util.check_cond(fc,st.b)
+ _=chk.check_loop(fc,st.e,st.f,st.c,st.d)
+ T_VOID
+
+check_for_iter(fc *chk.FnCtx,sid,tail_exp uint) uint uses alloc mem io:
  before=fc.sm.ctx.errs
  source=fc.sm.ctx.stmts[sid].a
  it=cexpr.check_expr(fc,source,NO)
- sm=fc.sm
- ctx=sm.ctx
- st=ctx.stmts[sid]
- et = sm.vec_buf_elem(it)
- if et == NO && !sm.is_ptr(it): et = sm.elem_ty(it)
- if et != NO:
-  if fc.report && !fc.in_probe && ctx.errs==before && _indexed(fc,sid): return chk.check_stmt(fc,sid,tail_exp)
-  fc.push_scope()
-  if st.flag { v2 = fc.define(st.s2, T_U64, true); sm.sinfo[sid].var2_id = v2 }
-  vid = fc.define(st.s, et, true); sm.sinfo[sid].var_id = vid; sm.sinfo[sid].var_ty = et
-  if st.b != NO: _=safety_util.check_cond(fc, st.b)
-  _=chk.check_loop(fc,st.e,st.f,st.c,st.d)
-  return T_VOID
- pr = _probe(fc, it, st.flag, st.file, st.line, st.col)
- if pr.kind == _IT_READY:
-  if !fc.in_probe && (!fc.report || ctx.errs == before):
-   _desugar(fc, sid, pr.via_iter)
-   return chk.check_stmt(fc, sid, tail_exp)
-  fc.push_scope()
-  if st.flag { v2 = fc.define(st.s2, pr.t0); sm.sinfo[sid].var2_id = v2 }
-  vid = fc.define(st.s, pr.t1); sm.sinfo[sid].var_id = vid; sm.sinfo[sid].var_ty = pr.t1
-  if st.b != NO: _=safety_util.check_cond(fc, st.b)
-  _=chk.check_loop(fc,st.e,st.f,st.c,st.d)
-  return T_VOID
- if pr.kind == _IT_PENDING:
-  fc.push_scope()
-  if st.flag { v2 = fc.define(st.s2, T_VOID); sm.sinfo[sid].var2_id = v2 }
-  vid = fc.define(st.s, T_VOID); sm.sinfo[sid].var_id = vid; sm.sinfo[sid].var_ty = T_VOID
-  if st.b != NO: _=safety_util.check_cond(fc, st.b)
-  _=chk.check_loop(fc,st.e,st.f,st.c,st.d)
-  return T_VOID
- if pr.kind == _IT_BAD_PAIR:
-  if fc.report && ctx.errs == before:
-   msg = trust { pool.join3(&ctx.sp, "for-in with two bindings requires iterator 'next()' to return a 2-tuple '?(A, B)', got '", sm.fmt_ty(pr.ret), "'") }
-   err_code(ctx, "E116", st.file, st.line, st.col, msg)
-  fc.push_scope()
-  if st.flag { v2 = fc.define(st.s2, T_ERR); sm.sinfo[sid].var2_id = v2 }
-  vid = fc.define(st.s, T_ERR); sm.sinfo[sid].var_id = vid; sm.sinfo[sid].var_ty = T_ERR
-  if st.b != NO: _=safety_util.check_cond(fc, st.b)
-  _=chk.check_loop(fc,st.e,st.f,st.c,st.d)
-  return T_VOID
- if fc.report && it != T_ERR && ctx.errs == before:
-  e = ctx.exprs[st.a]; suggest.typed(sm, "E116", e.file, e.line, e.col, "cannot iterate over value of type", it)
- et = infer.projection(fc, it)
- fc.push_scope()
- if st.flag { v2 = fc.define(st.s2, T_U64, true); sm.sinfo[sid].var2_id = v2 }
- vid = fc.define(st.s, et, true); sm.sinfo[sid].var_id = vid; sm.sinfo[sid].var_ty = et
- if st.b != NO: _=safety_util.check_cond(fc, st.b)
- _=chk.check_loop(fc,st.e,st.f,st.c,st.d)
- T_VOID
+ et=fc.sm.vec_buf_elem(it)
+ if et==NO&&!fc.sm.is_ptr(it): et=fc.sm.elem_ty(it)
+ if et!=NO:
+  if fc.report&&!fc.in_probe&&fc.sm.ctx.errs==before&&_indexed(fc,sid): return chk.check_stmt(fc,sid,tail_exp)
+  return _check_body(fc,sid,T_U64,et,true)
+ st=fc.sm.ctx.stmts[sid]
+ pr=_probe(fc,it,st.flag,st.file,st.line,st.col)
+ if pr.kind==_IT_READY:
+  if !fc.in_probe&&(!fc.report||fc.sm.ctx.errs==before):
+   _desugar(fc,sid,pr.via_iter)
+   return chk.check_stmt(fc,sid,tail_exp)
+  return _check_body(fc,sid,pr.t0,pr.t1)
+ if pr.kind==_IT_PENDING: return _check_body(fc,sid,T_VOID,T_VOID)
+ if pr.kind==_IT_BAD_PAIR:
+  if fc.report&&fc.sm.ctx.errs==before:
+   prefix="for-in with two bindings requires iterator 'next()' to return a 2-tuple '?(A, B)', got '"
+   actual=fc.sm.fmt_ty(pr.ret)
+   ctx=fc.sm.ctx;row=ctx.stmts[sid]
+   msg=trust {pool.join3(&ctx.sp,prefix,actual,"'")}
+   err_code(ctx,"E116",row.file,row.line,row.col,msg)
+  return _check_body(fc,sid,T_ERR,T_ERR)
+ if fc.report&&it!=T_ERR&&fc.sm.ctx.errs==before:
+  sm=fc.sm;ctx=sm.ctx;e=ctx.exprs[ctx.stmts[sid].a]
+  suggest.typed(sm,"E116",e.file,e.line,e.col,"cannot iterate over value of type",it)
+ et=infer.projection(fc,it)
+ _check_body(fc,sid,T_U64,et,true)
