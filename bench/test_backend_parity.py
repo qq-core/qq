@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = "bench/backend_parity.qq"
 TYPED_OPTIONAL = "bench/fixtures/backend_typed_optional.qq"
 FALLIBLE_MOVE = "bench/fixtures/backend_fallible_move.qq"
+LOOP_HEADERS = "bench/fixtures/backend_loop_headers.qq"
 # Match both production C linkers even on hosts with fused multiply-add.
 C11_FLAGS = ("-std=c11", "-O2", "-fno-strict-aliasing", "-ffp-contract=off")
 # The oracle is independent of the interpreter. A shared cleanup bug can affect every path.
@@ -232,6 +233,19 @@ def fallible_move_cases(_target, _release=True):
     ]
 
 
+def loop_header_cases(_target, _release=True):
+    # Each outer step records its index (1 or 2), evaluated bounds (8), and an entered inner body (9).
+    # Step fallthrough records 5. Every exit runs defer (4) and closes the owner (3) before the final 7.
+    # The lower bound can exit before either bound records 8. The upper bound sees the lower bound first.
+    return [
+        ("break from the outer body", Outcome(47, b"1437\n1437\n1437\n18437\n" + b"1437\n" * 3)),
+        ("continue the outer body",
+         Outcome(47, b"143295437\n" * 2 + b"14328895437\n18432895437\n" + b"143295437\n" * 3)),
+        ("run the inner bodies",
+         Outcome(47, b"19543295437\n" * 2 + b"188954328895437\n1895432895437\n" + b"19543295437\n" * 3)),
+    ]
+
+
 def exercise_matrix(stage0, selfhost, wasmtime, tmp, probe, source, cases, *, release):
     tmp.mkdir()
     wasm = tmp / "wasm32"
@@ -292,6 +306,7 @@ def main():
             ("primary", SOURCE, primary_cases, 28, 2),
             ("typed", TYPED_OPTIONAL, typed_optional_cases, 7, 0),
             ("fallible-move", FALLIBLE_MOVE, fallible_move_cases, 11, 1),
+            ("loop-headers", LOOP_HEADERS, loop_header_cases, 5, 1),
         ):
             coverage = cutover(stage0, source, functions, globals_)
             if coverage != cutover(selfhost, source, functions, globals_):

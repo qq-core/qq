@@ -1,0 +1,52 @@
+mut trace=0
+
+record(digit uint) uses state: trace=trace*10+digit
+
+struct Mark: digit uint
+Mark.close() uses state: record(digit)
+
+bound(value uint) uint uses state:
+ record(8)
+ value
+
+observe(site,mode uint) uint uses state:
+ trace=0
+ for step..2:
+  use mark=Mark{3}
+  defer: record(4)
+  record(step+1)
+  leave=mode!=3&&step==0
+  retry=mode==2
+  zero ?uint=0
+  values=[9 as uint]
+  match site:
+   0:
+    while (if leave {if retry: continue;break;true} else {true}):
+     record(9)
+     break
+   1:
+    while value=(if leave {if retry: continue;break;zero} else {zero}):
+     record(9+value)
+     break
+   2:
+    for i in (if leave {if retry: continue;break;0} else {bound(0)})..bound(1):
+     record(9+i)
+   3:
+    for i in bound(0)..(if leave {if retry: continue;break;1} else {1}):
+     record(9+i)
+   4:
+    for i..1 if (if leave {if retry: continue;break;true} else {true}):
+     record(9+i)
+   5:
+    for value in (if leave {if retry: continue;break;values} else {values}):
+     record(value)
+   _:
+    for value in values if (if leave {if retry: continue;break;true} else {true}):
+     record(value)
+  record(5)
+ trace*10+7
+
+main() uint uses io state:
+ mode=args_len()
+ for site..7: print_u(observe(site,mode))
+ 47
