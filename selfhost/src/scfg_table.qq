@@ -425,7 +425,8 @@ pkg read_pair(sm *Sema,fn_id,call,p,pg,r,rg uint) bool:
  t=sm.tys[ty].a
  if t>=sm.tys.len||sm.tys[t].kind!=K_STRUCT: return false
  key=local_root_key(sm,fn_id,sm.einfo[p].r1)
- if key_root_kind(key)!=SC_ROOT_PARAM||(key & 0x00ffffff)==0: return false
+ kind=key_root_kind(key)
+ if !(kind in SC_ROOT_LOCAL,SC_ROOT_PARAM)||(kind==SC_ROOT_PARAM&&(key & 0x00ffffff)==0): return false
  e=sm.ctx.exprs[call]
  if pg>=e.ival||rg>=e.ival||sm.ctx.cargs[e.d+pg].val!=p||sm.ctx.cargs[e.d+rg].val!=r: return false
  if call_param_ty(sm,call,safety_util.arg_to_param(sm,call,pg))!=ty: return false
