@@ -178,6 +178,26 @@ main() int uses io:
 """
 
 
+# The branch arms establish different lower bounds for the selected view.
+GUARDED_PREFIX = """read(s, t str, flip bool, i, j, d uint) uint:
+ if flip:
+  if s.len < 2: return 0
+ else:
+  if t.len < 3: return 0
+  s = t
+ a = s[1] as uint
+ x = s[i] as uint
+ y = 120 / d
+ z = s[j] as uint
+ a + x + y + z
+
+main() int uses io:
+ f fn(str, str, bool, uint, uint, uint) uint = read
+ print_u(f(arg(1), arg(2), arg(3).len != 0, arg(4).len, arg(5).len, arg(6).len))
+ 0
+"""
+
+
 def build(qq, src, name, flags):
     out = src.with_name(name)
     receipt = out.with_suffix(".json")
@@ -322,6 +342,16 @@ def main():
             (("abc", "a", "xyz", "r"), 138),
         ])
         assert order == [0, 2, 2], order
+        prefix = check(qq, base, "prefix", GUARDED_PREFIX, runner, [
+            (("a", "XYZ", "t", "xxxx", "xxxx", ""), 0),
+            (("abcd", "XY", "", "xxxx", "xxxx", ""), 0),
+            (("ab", "XYZ", "t", "i", "", "ddd"), 333),
+            (("ab", "XYZ", "", "i", "jj", "dd"), 328),
+            (("ab", "XYZ", "", "iii", "jjj", ""), "main.qq:8"),
+            (("ab", "XYZ", "", "i", "jjj", ""), ("10", "div0", "main.qq:9")),
+            (("ab", "XYZ", "", "i", "jjj", "dd"), "main.qq:10"),
+        ])
+        assert prefix == [0, 1, 1], prefix
     tested = "diagnostics and selections" if runner is not None else "verified selections"
     print(f"PASS x86-64 MIR trap {tested}")
 

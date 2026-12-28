@@ -1,6 +1,7 @@
 /// Verification never invents obligations. Replay each purported check
 /// against immutable operands and the actual incoming edge of its block.
 import ast.*;import mir_ir.*;import std/vec;import mir_loans
+import mir_bce_prefix
 
 // A borrowed result, valid only while the body is unchanged. Each
 // consumer checks its own input before relying on a proof or assignment.
@@ -363,6 +364,7 @@ pkg verify(m const *Mir) ?VerifiedMir uses alloc:
  entry=m.blocks[0].params
  next=0
  has_owners=false
+ has_prefix=false
  use rs=vec.new<Range>()
  for b in m.blocks:
   if b.first!=next||b.end<next||b.end>m.code.len||b.params>b.end-next: return none
@@ -372,6 +374,10 @@ pkg verify(m const *Mir) ?VerifiedMir uses alloc:
    if (id<entry&&v.ty==PENDING)||!_inst(m,b,id): return none
    if linear(v.ty): has_owners=true
    if v.op==PARAM||v.proof==CHECKED: continue
+   if v.proof==mir_bce_prefix.PREFIX_CHECK:
+    if v.op!=INDEX: return none
+    has_prefix=true
+    continue
    if v.proof==RANGE: fill_prefix(m,&rs,b.first,id)
    if !replay(m,v,rs[..],b.first): return none
   t=b.term
@@ -382,4 +388,5 @@ pkg verify(m const *Mir) ?VerifiedMir uses alloc:
  // Validate exact edge coverage and reject orphan cycles.
  if next!=m.code.len||!_incoming(m): return none
  if has_owners&&!mir_loans.check(m): return none
+ if has_prefix&&!mir_bce_prefix.valid(m): return none
  VerifiedMir{body=m}

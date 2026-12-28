@@ -3,6 +3,7 @@
 import mir_alloc;import mir_forward;import mir_constants
 import ast.*;import mir_ir.*;import mir_replay.*;import std/vec;import std/map
 import mir_entry;import mir_bce;import mir_coalesce;import mir_gvn;import mir_rotate;import mir_membership
+import mir_bce_prefix
 
 // Hash collisions can cost a CSE opportunity. Only full equality permits reuse.
 _number(m *Mir,table *map.U64Map,ins Inst) uint uses alloc:
@@ -276,10 +277,18 @@ _propose(m const *Mir,entry ?*Vec<mir_entry.Argument>=none) ?Mir uses alloc:
  if simpler=mir_membership.simplify(input.body): return simpler
  _fold(input.body,entry)
 
+// Apply the proof only to a replayed body whose shape is final.
+_prefix(m *Mir) bool uses alloc:
+ if m.args.len==0: return true
+ for id..m.blocks[0].params:
+  if m.code[id].ty==TEXT: return mir_bce_prefix.prove(m)==0||verify(m)!=none
+ true
+
 optimize(m const *Mir) ?Mir uses alloc:
  out=_propose(m) else return none
- if checked=verify(&out): return out
- none
+ if verify(&out)==none: return none
+ if !_prefix(&out): return none
+ out
 
 _work(m const *Mir) (uint,uint,uint):
  steps=0;checks=0;branches=0
@@ -387,6 +396,7 @@ _allocate(m const *Mir,regs uint,entry ?*Vec<mir_entry.Argument>) ?(Mir,mir_allo
   if pass==_LICM&&out.blocks.len!=4: continue
   if better=_advance(&out,&p,regs,entry,pass):
    out,p=better
+ if !_prefix(&out): return none
  (out,p)
 
 pkg optimize_and_allocate(m const *Mir,regs uint) ?(Mir,mir_alloc.Plan) uses alloc:

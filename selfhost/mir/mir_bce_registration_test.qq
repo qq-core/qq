@@ -1,0 +1,87 @@
+import ast.*
+import mir_ir.*
+import mir_bce_prefix
+import mir_opt
+import mir_replay
+import mir_run
+
+_branch_read() Mir uses alloc:
+ m=Mir{result=NUM}
+ _=m.start()
+ s=m.param(TEXT)
+ j=m.param(NUM)
+ d=m.param(NUM)
+ length=m.add(Inst{op=LENGTH ty=NUM x=s})
+ two=m.lit(2)
+ guard=m.add(Inst{op=BO_GE ty=BIT x=length y=two})
+ yes=m.edge(1,[s,j,d])
+ no=m.edge(2,[])
+ m.blocks[0].term=Exit{kind=BRANCH value=guard =yes =no}
+ _=m.start()
+ view=m.param(TEXT)
+ index=m.param(NUM)
+ divisor=m.param(NUM)
+ one=m.lit(1)
+ proved=m.add(Inst{op=INDEX ty=NUM x=view y=one})
+ m.record_trap(proved,10)
+ check=m.add(Inst{op=INDEX ty=NUM x=view y=index})
+ m.record_trap(check,20)
+ quotient=m.add(Inst{op=BO_DIV ty=NUM x=proved y=divisor})
+ m.record_trap(quotient,30)
+ sum=m.add(Inst{op=BO_ADD ty=NUM x=quotient y=check})
+ m.blocks[1].term=Exit{kind=RET value=sum}
+ _=m.start()
+ zero=m.lit(0)
+ m.blocks[2].term=Exit{kind=RET value=zero}
+ m
+
+test "final allocation replays a prefix proof and retains trap order":
+ use raw=_branch_read()
+ for width in [0,4]:
+  body,plan=mir_opt.optimize_and_allocate(&raw,width) else {assert(false);return}
+  use body=body
+  use plan=plan
+  assert(mir_replay.verify(&body)!=none)
+  assert(body.traps.len==3)
+  for origin in body.traps:
+   tag=body.code[origin.inst].proof
+   assert(tag==(if origin.node==10: mir_bce_prefix.PREFIX_CHECK else: CHECKED))
+  val=mir_run.run(&body,&plan,[0,0,2],["ad"],8)
+  assert(val.status==DONE&&val.value==147)
+  assert(mir_run.run(&body,&plan,[0,2,0],["ad"],8).status==BOUNDS)
+  assert(mir_run.run(&body,&plan,[0,0,0],["ad"],8).status==DIV_ZERO)
+  assert(mir_run.run(&body,&plan,[0,2,0],["a"],8).status==DONE)
+
+test "prefix replay needs the exact incoming claim and an index operation":
+ use m=Mir{result=NUM}
+ _=m.start()
+ a=m.param(TEXT)
+ b=m.param(TEXT)
+ length=m.add(Inst{op=LENGTH ty=NUM x=a})
+ other=m.add(Inst{op=LENGTH ty=NUM x=b})
+ next=m.edge(1,[a,length])
+ m.blocks[0].term=Exit{kind=JUMP yes=next}
+ _=m.start()
+ view=m.param(TEXT)
+ carried=m.add(Inst{op=PARAM ty=NUM proof=LEN_OF x=view})
+ two=m.lit(2)
+ guard=m.add(Inst{op=BO_GE ty=BIT x=carried y=two})
+ yes=m.edge(2,[view])
+ no=m.edge(3,[])
+ m.blocks[1].term=Exit{kind=BRANCH value=guard =yes =no}
+ _=m.start()
+ local=m.param(TEXT)
+ one=m.lit(1)
+ id=m.add(Inst{op=INDEX ty=NUM x=local y=one})
+ m.blocks[2].term=Exit{kind=RET value=id}
+ _=m.start()
+ zero=m.lit(0)
+ m.blocks[3].term=Exit{kind=RET value=zero}
+ assert(mir_replay.verify(&m)!=none)
+ assert(mir_bce_prefix.prove(&m)==1)
+ assert(mir_replay.verify(&m)!=none)
+ m.args[next.first+1]=other
+ assert(mir_replay.verify(&m)==none)
+ m.args[next.first+1]=length
+ m.code[zero].proof=mir_bce_prefix.PREFIX_CHECK
+ assert(mir_replay.verify(&m)==none)
