@@ -160,12 +160,14 @@ pkg literal_choice(sm *Sema,sum const *ScfgSum,op ScfgOp,id uint) bool:
   if x.has_bind||!_choice(sm,x.b_s,x.b_n,f.par_n)||!scfg_table.read_expr(sm,x.cond,0,&budget,true): return false
  true
 
-// Only a direct scalar read of a local record can skip its backing.
-_scalar_operand(sm *Sema,cfg const *Scfg,st const *ScfgState,id,copied uint) bool:
+// A direct pointer-field load leaves its target in a separate alias group.
+_copy_operand_field(sm *Sema,cfg const *Scfg,st const *ScfgState,id,copied uint,allow_pointer bool) bool:
  info=sm.einfo[id];base=sm.ctx.exprs[id].a
- if info.rk!=RK_FIELD||!is_scalar_ty(sm,info.ty)||sm.ctx.exprs[base].kind!=EK_IDENT: return false
+ if info.rk!=RK_FIELD||info.ty>=sm.tys.len||sm.ctx.exprs[base].kind!=EK_IDENT: return false
  src=sm.einfo[base];ty=src.ty
- if src.rk!=RK_LOCAL||ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ if src.rk!=RK_LOCAL||ty>=sm.tys.len: return false
+ if allow_pointer&&sm.tys[info.ty].kind==K_PTR: return sm.struct_of(ty)!=NO
+ if !is_scalar_ty(sm,info.ty)||sm.tys[ty].kind!=K_STRUCT: return false
  root=local_root_key(sm,cfg.fn_id,src.r1)
  if root==copied: return true
  if key_root_kind(root)!=SC_ROOT_LOCAL||is_move_ty(sm,ty)||is_owns_ty(sm,ty)||st.is_addressed(root): return false
@@ -246,6 +248,7 @@ pkg scalar_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
    if o.kind!=SC_BORROW||o.origin_expr==NO: continue
    root=root_key(cfg,o.place)
    if (root==NO||key_root_kind(root)==SC_ROOT_TEMP)&&sm.ctx.exprs[o.origin_expr].kind==EK_ADDROF: return false
+ allow_pointer=!computed&&sm.tys[info.ty].kind==K_STRUCT
  for i..e.ival:
   id=sm.ctx.cargs[e.d+i].val;k=sm.ctx.exprs[id].kind
   if k==EK_IDENT:
@@ -256,7 +259,7 @@ pkg scalar_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
     source=local_root_key(sm,cfg.fn_id,sm.einfo[id].r1)
     if source!=key&&!scfg_ops.incoming_parameter(sm,cfg,st,id,source): return false
   elif k==EK_FIELD:
-   if !_scalar_operand(sm,cfg,st,id,key): return false
+   if !_copy_operand_field(sm,cfg,st,id,key,allow_pointer): return false
   elif k==EK_ADDROF:
    if !_scalar_output(sm,cfg,st,id,key): return false
   elif k==EK_BINARY:

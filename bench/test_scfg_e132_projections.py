@@ -398,6 +398,7 @@ read(use v *View,name str) bool:
     yield "with_copy", copy + caller, False
     yield "with_borrow", copy.replace("with tree", "with &tree") + caller, False
     yield from typed_reads()
+    yield from pointer_field_copies()
 
 
 def typed_reads():
@@ -438,3 +439,37 @@ struct Batch: names vec.Vec<str>, sizes vec.Vec<uint>
     yield "string_length_with_byte_read", batch + "size(s str) uint: s.len+s[0] as uint\n" + relay + named, True
     addressed = probe.replace(" save(b,s)", " _=look(&s)\n save(b,s)")
     yield "string_length_addressed", batch + "look(s const *str) uint: (*s).len\n" + helper + addressed, True
+
+
+def pointer_field_copies():
+    types = """import std/vec
+struct Row: name str, n uint
+struct Table: rows Vec<Row>, tag str
+struct Host: table *Table
+"""
+    read = "read(t *Table,r Row) uint uses alloc:\n t.rows.clear()\n r.n\n"
+    caller = """f(t *Table) uint uses alloc:
+ host=Host{t}
+ h=&host
+ r=t.rows[0]
+"""
+    yield "copy_pointer_field", types + read + caller + " read(h.table,r)\n", False
+    yield "copy_pointer_named", types + read + caller + " read(r=r,t=h.table)\n", False
+    receiver = """Host.go(t *Table) uint uses alloc:
+ self.table=t
+ r=t.rows[0]
+ read(self.table,r)
+"""
+    yield "copy_pointer_receiver", types + read + receiver, True
+    local = caller.replace(" h=&host", " self=&host")
+    yield "copy_pointer_local_self", types + read + local + " read(self.table,r)\n", False
+    backing = read.replace(" r.n", " r.n+(r.name[0] as uint)")
+    yield "copy_pointer_backing", types + backing + caller + " read(h.table,r)\n", True
+    retained = read.replace("t.rows.clear()", "t.tag=r.name")
+    yield "copy_pointer_retained", types + retained + caller + " read(h.table,r)\n", True
+    nested = "pick(h *Host) *Host uses alloc:\n h.table.rows.clear()\n h\n"
+    yield "copy_pointer_nested", types + read + nested + caller + " read(pick(h).table,r)\n", (2, ("E130", 21))
+    both = read.replace("r Row)", "r Row,s *Table)").replace(" r.n", " s.rows.clear()\n r.n")
+    yield "copy_pointer_same", types + both + caller + " read(h.table,r,h.table)\n", True
+    output = read.replace("r Row)", "r Row,q *uint)").replace(" r.n", " *q=r.n\n r.n")
+    yield "copy_pointer_with_output", types + output + caller + " x uint=0\n read(h.table,r,&x)\n", True

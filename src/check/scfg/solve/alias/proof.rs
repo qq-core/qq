@@ -193,16 +193,24 @@ pub(super) fn literal_choice(c: &Checked, facts: &Facts, sum: &Summary, op: Scfg
             && read::expr(c, facts, *id, 0, &mut budget, true))
 }
 
-// A scalar in another inline slot reads no backing data. Exclude pointer
-// projections, borrowed bindings and any base that can run a call.
-fn scalar_operand(
-    c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, id: ExprId, base: ExprId, copied: u64,
+// A direct pointer-field load has no evaluation writes. Its target stays
+// in its own alias group. Scalar fields retain the inline storage proof.
+fn copy_operand_field(
+    c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, id: ExprId, copied: u64, allow_pointer: bool,
 ) -> bool {
+    let arena = &c.program.arena;
+    let Expr::Field { base, .. } = *arena.get_expr(id).0 else { return false };
+    if !matches!(c.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
+        || !matches!(arena.get_expr(base).0, Expr::Ident(_)) { return false; }
+    let Some(ExprRes::Local(name)) = c.expr_res.get(&base) else { return false };
     let ty = c.ty_of(base);
-    if !is_scalar_ty(c, c.ty_of(id)) || !matches!(c.types.get(ty), Ty::Struct(_))
-        || !matches!(c.expr_res.get(&id), Some(ExprRes::FieldAccess(..)))
-        || !matches!(c.program.arena.get_expr(base).0, Expr::Ident(_))
-        || !matches!(c.expr_res.get(&base), Some(ExprRes::Local(_))) { return false; }
+    let field = c.ty_of(id);
+    if allow_pointer && matches!(c.types.get(field), Ty::Ptr { .. }) {
+        // Keep the method receiver outside the local pointer-load proof.
+        let receiver = name == "self" && cfg.function(c).is_some_and(|f| f.recv.is_some() || f.recv_enum.is_some());
+        return !receiver && c.types.struct_id_of(ty).is_some();
+    }
+    if !is_scalar_ty(c, field) || !matches!(c.types.get(ty), Ty::Struct(_)) { return false; }
     let root = expr_key(c, cfg, base, 0);
     root == copied || root_kind(root) == SC_ROOT_LOCAL && root == root_only(root)
         && !facts.owns(ty) && !facts.moves(ty) && !st.is_addressed(root)
@@ -306,6 +314,7 @@ pub(super) fn scalar_copy(
             && matches!(root_kind(root_key(cfg, o.place)), SC_ROOT_TEMP | u8::MAX)
             && matches!(arena.get_expr(ExprId(o.origin_expr)).0, Expr::AddrOf(_))
     })) { return false; }
+    let allow_pointer = !computed && matches!(c.types.get(ty), Ty::Struct(_));
     args.iter().all(|a| match arena.get_expr(a.value).0 {
         Expr::Ident(_) => {
             if !matches!(c.expr_res.get(&a.value), Some(ExprRes::Local(_))) { return false; }
@@ -314,7 +323,7 @@ pub(super) fn scalar_copy(
             let source = expr_key(c, cfg, a.value, 0);
             source == key || copy::incoming_parameter(c, cfg, st, a.value, source)
         }
-        Expr::Field { base, .. } => scalar_operand(c, cfg, st, facts, a.value, *base, key),
+        Expr::Field { .. } => copy_operand_field(c, cfg, st, facts, a.value, key, allow_pointer),
         Expr::AddrOf(_) => scalar_output(c, cfg, st, a.value, key),
         Expr::Binary { .. } => copy_value(c, a.value, 0, false),
         Expr::Int(_) | Expr::Bool(_) | Expr::Float(_) | Expr::Char(_) | Expr::Str(_) => true,
