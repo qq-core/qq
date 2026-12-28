@@ -1,8 +1,10 @@
-/// Consecutive byte stores of the same scalar through a stable local base and index.
+/// Plan consecutive byte loads and stores through a stable base and index.
 import ast.*
 import tys.*
 
-pkg enum Target: x64,a64
+import bk_util: ByteLane,ByteLoad
+
+pkg enum Target: x64,a64,common
 pkg struct Store:
  bkind,br1,bty,alen,ilid,vlid,vty,delta,lane,width uint
  checked,big bool
@@ -64,8 +66,7 @@ _store(sm *Sema,sid uint,elid const *Vec<bool>,unchecked bool,target Target) Sto
   id=ex.b;ex=sm.ctx.exprs[id]
  vi=sm.einfo[id];vt=sm.tys[vi.ty]
  if ex.kind!=EK_IDENT||vi.rk!=RK_LOCAL||vt.kind!=K_INT||!(vt.a in 16,32,64)||sh+8>vt.a: return Store{}
- chk=!unchecked&&bt.kind!=K_PTR&&(st.a>=elid.len||!elid[st.a])
- if chk&&bt.kind==K_ARRAY&&bk_util.idx_const_ok(sm,ix.b,bt.b): chk=false
+ chk=_needs_check(sm,st.a,elid,unchecked)
  Store{bkind=bt.kind br1=bi.r1 bty=bi.ty alen=bt.b =ilid vlid=vi.r1 vty=vi.ty =delta lane=sh>>3 width=1 checked=chk}
 
 // The mask requires every offset once, including when stores appear out of order.
@@ -102,3 +103,51 @@ pkg stores(sm *Sema,start,n uint,elid const *Vec<bool>,unchecked bool,target Tar
   ok,big=order(offsets,lanes,w,low)
   if ok {best=first;best.delta=low;best.width=w;best.big=big;best.checked=chk}
  best
+
+_needs_check(sm *Sema,id uint,elid const *Vec<bool>,unchecked bool) bool:
+ if unchecked||(id<elid.len&&elid[id]): return false
+ ix=sm.ctx.exprs[id]
+ bk_util.seq_check(sm,ix.kind,ix.a,ix.b)
+
+_flat_or(sm *Sema,id uint,leaves []uint,n *uint) bool:
+ ex=sm.ctx.exprs[id]
+ if ex.kind==EK_BINARY&&ex.a==BO_OR: return _flat_or(sm,ex.b,leaves,n)&&_flat_or(sm,ex.c,leaves,n)
+ if *n>=leaves.len: return false
+ leaves[*n]=id;*n+=1;true
+
+_load(sm *Sema,id uint,target Target) ByteLane:
+ sh=0;ex=sm.ctx.exprs[id]
+ if ex.kind==EK_BINARY&&ex.a==BO_SHL:
+  c=_const(sm,ex.c,target);t=sm.tys[sm.einfo[id].ty]
+  if !c.ok||(c.v&7)!=0||c.v>=64||t.kind!=K_INT||t.a<c.v+8: return ByteLane{}
+  sh=c.v;id=ex.b
+ for _step..3:
+  cast=sm.ctx.exprs[id];if cast.kind!=EK_CAST: break
+  ct=sm.tys[sm.einfo[id].ty];if ct.kind!=K_INT||ct.flag: return ByteLane{}
+  id=cast.b
+ ix=sm.ctx.exprs[id];et=sm.tys[sm.einfo[id].ty]
+ if ix.kind!=EK_INDEX||ix.flag||et.kind!=K_INT||et.flag||et.a!=8: return ByteLane{}
+ bi=sm.einfo[ix.a];kind=sm.tys[bi.ty].kind
+ if sm.ctx.exprs[ix.a].kind!=EK_IDENT||sm.vec_buf_elem(bi.ty)!=NO: return ByteLane{}
+ if bi.rk==RK_LOCAL {if !(kind in K_PTR,K_ARRAY,K_SLICE,K_STR,K_BYTES): return ByteLane{}}
+ elif bi.rk!=RK_SELF_FIELD||kind!=K_PTR: return ByteLane{}
+ ok,ilid,delta=_index(sm,ix.b,target)
+ ByteLane{=ok brk=bi.rk br1=bi.r1 br2=bi.r2 bkind=kind =ilid =delta lane=sh>>3 ieid=id}
+
+pkg loads(sm *Sema,lhs,rhs,ty uint,elid const *Vec<bool>,unchecked,allow_checked bool,target Target) ByteLoad:
+ ct=sm.tys[ty];half_ok=target==.a64
+ if ct.kind!=K_INT||ct.flag||(!(ct.a in 32,64)&&!(half_ok&&ct.a==16)): return ByteLoad{}
+ leaves uint[8];n=0
+ if !_flat_or(sm,lhs,leaves,&n)||!_flat_or(sm,rhs,leaves,&n): return ByteLoad{}
+ if (!(n in 4,8)&&!(half_ok&&n==2))||n*8>ct.a: return ByteLoad{}
+ offsets uint[8];lanes uint[8];first=_load(sm,leaves[0],target);checked=false
+ for i..n:
+  x=if i==0: first else: _load(sm,leaves[i],target)
+  if !x.ok||x.lane>=n||x.brk!=first.brk||x.br1!=first.br1||x.br2!=first.br2||x.ilid!=first.ilid: return ByteLoad{}
+  checked=checked||_needs_check(sm,x.ieid,elid,unchecked)
+  if checked&&!allow_checked: return ByteLoad{}
+  offsets[i]=x.delta;lanes[i]=x.lane;if x.delta<first.delta: first=x
+ if target!=.a64&&first.delta>0x7fff_ffff: return ByteLoad{}
+ ok,big=order(offsets,lanes,n,first.delta)
+ if !ok: return ByteLoad{}
+ ByteLoad{=first width=n =big =checked}

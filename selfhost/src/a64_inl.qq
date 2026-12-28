@@ -1,6 +1,5 @@
-/// Direct-AArch64 leaf/cold/ropt/catch inlining, 4B/8B byte-OR load fusion, and branchless `csel` if-conversion.
+/// Direct-AArch64 leaf/cold/ropt/catch inlining, 2/4/8-byte load fusion, and branchless `csel` if-conversion.
 import a64_gen.*; import a64_inl_cold; import a64_opt15; import a64_opt16; import ast.*; import tys.*
-struct ByteLane: ok bool, brk, br1, br2, bkind, bty, ilid, delta, lane, ieid uint
 struct BitCopy: ok bool, dlid, slid, dty, sz uint
 struct InlSave: len, fn_id, self_off, self_reg, sp_n, tco, acc, keep, esp, tcur uint, ty, off, reg uint[8], np byte[8]
 
@@ -53,40 +52,19 @@ inl_pop(g *AGen, sv *InlSave) uses mem:
  for i..sv.keep { g.loc_ty[i] = sv.ty[i]; g.loc_off[i] = sv.off[i]; g.loc_reg[i] = sv.reg[i]; g.loc_nopin[i] = sv.np[i] }
  g.loc_ty.len = sv.len; g.loc_off.len = sv.len; g.loc_reg.len = sv.len; g.loc_nopin.len = sv.len
  g.cur_fn = sv.fn_id; g.self_off = sv.self_off; g.self_reg = sv.self_reg; g.sp_ptr.len = sv.sp_n; g.sp_len.len = sv.sp_n; g.tco_pos = sv.tco; g.tco_acc_reg = sv.acc; g.esp = sv.esp; reset_tmp(g, sv.tcur)
-_flat_or(sm *Sema, id uint, out *uint, cnt *uint) bool { ex = sm.ctx.exprs[id]; if ex.kind == EK_BINARY && ex.a == BO_OR { return _flat_or(sm, ex.b, out, cnt) && _flat_or(sm, ex.c, out, cnt) }; if *cnt >= 8 { return false }; out[*cnt] = id; *cnt += 1; true }
-_parse_byte_lane(sm *Sema, id uint) ByteLane:
- cur = id; sh = 0; ex = sm.ctx.exprs[cur]
- if ex.kind == EK_BINARY && ex.a == BO_SHL { c = a64_opt.const_u64(sm, ex.c); st = sm.tys[sm.einfo[cur].ty]; if !c.ok || (c.v & 7) != 0 || c.v >= 64 || st.kind != K_INT || st.a < c.v + 8: return ByteLane{}; sh = c.v; cur = ex.b }
- for _step..3 { ce = sm.ctx.exprs[cur]; if ce.kind != EK_CAST: break; ct = sm.tys[sm.einfo[cur].ty]; if ct.kind != K_INT || ct.flag: return ByteLane{}; cur = ce.b }
- ie = sm.ctx.exprs[cur]; iei = sm.einfo[cur]; et = sm.tys[iei.ty]; if ie.kind != EK_INDEX || ie.flag || et.kind != K_INT || et.flag || et.a != 8: return ByteLane{}
- ae = sm.ctx.exprs[ie.a]; aei = sm.einfo[ie.a]; if ae.kind != EK_IDENT || sm.vec_buf_elem(aei.ty) != NO: return ByteLane{}
- bkind = sm.tys[aei.ty].kind
- if aei.rk == RK_LOCAL { if !(bkind in K_PTR,K_ARRAY,K_SLICE,K_STR,K_BYTES): return ByteLane{} } elif aei.rk == RK_SELF_FIELD { if bkind != K_PTR: return ByteLane{} } else: return ByteLane{}
- ilid = NO; delta = 0; xe = sm.ctx.exprs[ie.b]; xei = sm.einfo[ie.b]
- if xe.kind == EK_IDENT && xei.rk == RK_LOCAL && sm.einfo[ie.b].ty == T_U64: ilid = xei.r1
- elif xe.kind == EK_BINARY && xe.a == BO_ADD { le = sm.ctx.exprs[xe.b]; lei = sm.einfo[xe.b]; rc = a64_opt.const_u64(sm, xe.c); if le.kind == EK_IDENT && lei.rk == RK_LOCAL && lei.ty == T_U64 && rc.ok { ilid = lei.r1; delta = rc.v } else { return ByteLane{} } }
- else { dc = a64_opt.const_u64(sm, ie.b); if !dc.ok: return ByteLane{}; delta = dc.v }
- ByteLane{ok=true brk=aei.rk br1=aei.r1 br2=aei.r2 bkind=bkind bty=aei.ty ilid=ilid delta=delta lane=sh >> 3 ieid=cur}
-
-/// Fuses 2/4/8-byte consecutive LE/BE `BO_OR` byte-load trees (checked or unchecked) into 1 `ldrh`/`ldr w`/`ldr x` (+ `rev`).
-try_or_load(g *AGen, lhs, rhs, cty uint) bool uses alloc mem:
- ct = g.sm.tys[cty]; if ct.kind != K_INT || ct.flag || (ct.a != 16 && ct.a != 32 && ct.a != 64): return false
- leaves uint[8]; nl = 0; if !_flat_or(g.sm, lhs, leaves.ptr, &nl) || !_flat_or(g.sm, rhs, leaves.ptr, &nl) || !(nl in 2,4,8) || (nl == 8 && ct.a != 64) || (nl == 4 && ct.a < 32): return false
- l0 = _parse_byte_lane(g.sm, leaves[0]); if !l0.ok || l0.lane >= nl: return false
- any_chk = a64_chk.idx_needs_chk(g, l0.ieid, g.sm.ctx.exprs[l0.ieid])
- deltas uint[8]; lanes uint[8]; deltas[0] = l0.delta; lanes[0] = l0.lane; min_d = l0.delta
- for i in 1..nl { li = _parse_byte_lane(g.sm, leaves[i]); if !li.ok || li.lane >= nl || li.brk != l0.brk || li.br1 != l0.br1 || li.br2 != l0.br2 || li.ilid != l0.ilid: return false; if a64_chk.idx_needs_chk(g, li.ieid, g.sm.ctx.exprs[li.ieid]) { any_chk = true }; deltas[i] = li.delta; lanes[i] = li.lane; if li.delta < min_d: min_d = li.delta }
- // A combined guard loses the index of the first failing lane.
- if any_chk && g.a.bt.active: return false
- mask = 0; is_le = true; is_be = true
- for i..nl { rel = deltas[i] - min_d; if rel >= nl: return false; mask |= (1 << rel); if lanes[i] != rel: is_le = false; if lanes[i] != nl - 1 - rel: is_be = false }
- if mask != ((1 << nl) - 1) || (!is_le && !is_be): return false
- if any_chk && l0.bkind == K_ARRAY && (g.sm.tys[l0.bty].b < nl || (l0.ilid == NO && min_d > g.sm.tys[l0.bty].b - nl)): return false
- br, ir, idx_adj = a64_opt12.emit_combine_base(g, l0.brk, l0.br1, l0.br2, l0.bkind, l0.bty, l0.ilid, min_d, nl, any_chk)
+/// Keep the first failing lane visible to the debugger.
+try_or_load(g *AGen,lhs,rhs,cty uint) bool uses alloc mem:
+ m=byte_lane.loads(g.sm,lhs,rhs,cty,&g.elid,g.unchecked,!g.a.bt.active,.a64)
+ nl=m.width;if nl==0: return false
+ l=m.first;min_d=l.delta;bty=g.sm.einfo[g.sm.ctx.exprs[l.ieid].a].ty
+ if m.checked&&l.bkind==K_ARRAY:
+  n=g.sm.tys[bty].b
+  if n<nl||(l.ilid==NO&&min_d>n-nl): return false
+ br,ir,idx_adj=a64_opt12.emit_combine_base(g,l.brk,l.br1,l.br2,l.bkind,bty,l.ilid,min_d,nl,m.checked)
  eff_d = if idx_adj: 0 else: min_d
  if ir != 0 && eff_d == 0: g.a.ldr_reg_u(0, br, ir, nl)
  else { if ir != 0 { g.a.add(14, br, ir); br = 14 }; if eff_d <= nl * 4095 && (eff_d & (nl - 1)) == 0: g.a.ldr_uoff(0, br, nl, eff_d) elif eff_d <= 255: g.a.ldur_w(0, br, nl, eff_d as int) else { g.a.add_sub_const(14, br, eff_d, 16, false); g.a.ldr_uoff(0, 14, nl, 0) } }
- if is_be { if nl == 2: g.a.rev16(0, 0) elif nl == 4: g.a.rev32(0, 0) else: g.a.rev64(0, 0) }; true
+ if m.big {if nl==2: g.a.rev16(0,0) elif nl==4: g.a.rev32(0,0) else: g.a.rev64(0,0)};true
 
 // --- 2. Branchless `csel` if-conversion for pure scalar `if c: a else: b` ---
 _can_csel_arm(sm *Sema, eid, rty uint) bool:
