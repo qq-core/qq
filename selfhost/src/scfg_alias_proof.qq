@@ -173,6 +173,30 @@ _scalar_operand(sm *Sema,cfg const *Scfg,st const *ScfgState,id,copied uint) boo
   if key_root_only(d.place)==root&&d.kind>=SC_DEP_TABLE: return false
  scfg_table.local_copy(cfg,root)
 
+// A pointer or identity cast can expose the slot through a plain read.
+// Later uses cannot reach this call if no branch crosses back.
+_first_address(cfg const *Scfg,current,addr,id,root uint) bool:
+ if current==0||current>cfg.ops.len: return false
+ block=cfg.ops[current-1].block;later=false
+ for j,op in cfg.ops:
+  borrow=op.kind==SC_BORROW&&op.origin_expr!=addr&&root_key(cfg,op.place)==root
+  read=(op.kind in SC_COPY,SC_MOVE)&&op.origin_expr!=id&&root_key(cfg,op.src)==root
+  if !borrow&&!read: continue
+  if j<current: return false
+  later=true
+  break
+ if !later: return true
+ // Any return path enters this block or one ending before the call.
+ for j in current..cfg.ops.len:
+  op=cfg.ops[j]
+  if op.kind!=SC_EXIT||op.subkind!=SC_BRANCH: continue
+  for target in [op.target,op.target2]:
+   if target==NO: continue
+   if target==block||target>=cfg.blocks.len: return false
+   next=cfg.blocks[target].terminator_op
+   if next<current||next==NO: return false
+ true
+
 // Taking a separate local address leaves the output in the pair checks.
 _scalar_output(sm *Sema,cfg const *Scfg,st const *ScfgState,addr,copied uint) bool:
  id=sm.ctx.exprs[addr].a
@@ -182,10 +206,7 @@ _scalar_output(sm *Sema,cfg const *Scfg,st const *ScfgState,addr,copied uint) bo
  if !is_scalar_ty(sm,ty)&&!(sm.tys[ty].kind==K_ARRAY&&is_scalar_ty(sm,sm.tys[ty].a)): return false
  root=local_root_key(sm,cfg.fn_id,info.r1)
  if key_root_kind(root)!=SC_ROOT_LOCAL||root==copied: return false
- // A pointer or identity cast can expose the slot through a temporary.
- for op in cfg.ops:
-  if op.kind==SC_BORROW&&op.origin_expr!=addr&&root_key(cfg,op.place)==root: return false
-  if (op.kind in SC_COPY,SC_MOVE)&&op.origin_expr!=id&&root_key(cfg,op.src)==root: return false
+ if !_first_address(cfg,st.current_op,addr,id,root): return false
  for d in st.deps:
   if key_root_only(d.place)==root&&(dep_physical(d)||d.kind>=SC_DEP_TABLE): return false
  scfg_table.local_copy(cfg,root)

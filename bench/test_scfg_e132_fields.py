@@ -8,10 +8,12 @@ import tempfile
 if __package__:
     from .test_scfg_e132_calls import byte_windows, selectors, lookup_reads, reservations, receiver_retention
     from .test_scfg_e132_projections import scalar_reads
+    from .test_scfg_e132_evaluation_order import nested_writes, output_order
     from .test_scfg_cutover_gate import ROOT, check
 else:
     from test_scfg_e132_calls import byte_windows, selectors, lookup_reads, reservations, receiver_retention
     from test_scfg_e132_projections import scalar_reads
+    from test_scfg_e132_evaluation_order import nested_writes, output_order
     from test_scfg_cutover_gate import ROOT, check
 
 
@@ -19,6 +21,7 @@ def cases():
     yield from indexed()
     yield from copied_reads()
     yield from nested_writes()
+    yield from output_order()
     yield from reservations()
     yield from receiver_views()
     yield from receiver_retention()
@@ -345,24 +348,6 @@ f():
  r.pack(dst[..])
  r.consume(dst[..])
 """, True
-
-
-def nested_writes():
-    nested = """see(a *uint,b bool) uint: *a
-set(a *uint) uint { *a=2; 1 }
-f():
- x=1
-"""
-    for name, expr, bad in (
-        ("chain", "0<set(&x)<3", True),
-        ("item", "1 in 0,set(&x)", True),
-        ("searched", "set(&x) in 0,1", True),
-        ("other", "0<set(&y)<3", False),
-        ("range_end", "if true { for i..set(&x): i; true } else: false", True),
-        ("range_start", "if true { for i in set(&x)..3: i; true } else: false", True),
-        ("iter", "if true { for i in [set(&x)]: i; true } else: false", True),
-    ):
-        yield "nested_" + name, nested + f" y=2\n see(&x,({expr}))\n", bad
 
 
 def copied_reads():

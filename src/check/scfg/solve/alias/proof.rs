@@ -210,6 +210,36 @@ fn scalar_operand(
         && write::local_copy(cfg, root)
 }
 
+// Even a plain read can supply an address via a pointer or identity
+// cast. Later uses cannot reach this call if no branch crosses back.
+fn first_address(cfg: &Scfg, current: u32, addr: ExprId, id: ExprId, root: u64) -> bool {
+    let Some(i) = current.checked_sub(1) else { return false };
+    let Some(call) = cfg.ops.get(i as usize) else { return false };
+    let mut later = false;
+    for (j, op) in cfg.ops.iter().enumerate() {
+        let other = match op.kind {
+            SC_BORROW => op.origin_expr != addr.0 && root_key(cfg, op.place) == root,
+            SC_COPY | SC_MOVE => op.origin_expr != id.0 && root_key(cfg, op.src) == root,
+            _ => false,
+        };
+        if !other { continue; }
+        if j <= i as usize { return false; }
+        later = true;
+        break;
+    }
+    if !later { return true; }
+    // A return path must enter this block or one ending before the call.
+    for op in &cfg.ops[current as usize..] {
+        if op.kind != SC_EXIT || op.subkind != SC_BRANCH { continue; }
+        for target in [op.target, op.target2] {
+            if target == SC_NO { continue; }
+            let Some(next) = cfg.blocks.get(target as usize) else { return false };
+            if target == call.block || next.terminator_op < current || next.terminator_op == SC_NO { return false; }
+        }
+    }
+    true
+}
+
 // Taking the address of a separate local slot does not read through
 // the copied row. The output still participates in all pair checks.
 fn scalar_output(c: &Checked, cfg: &Scfg, st: &State, addr: ExprId, copied: u64) -> bool {
@@ -221,13 +251,7 @@ fn scalar_output(c: &Checked, cfg: &Scfg, st: &State, addr: ExprId, copied: u64)
         && !matches!(c.types.get(ty), Ty::Array { inner, .. } if is_scalar_ty(c, *inner)) { return false; }
     let root = expr_key(c, cfg, id, 0);
     root_kind(root) == SC_ROOT_LOCAL && root == root_only(root) && root != copied
-        // A pointer or identity cast can expose the slot through a temporary.
-        // Keep only the direct read used to form this address.
-        && !cfg.ops.iter().any(|o| {
-            o.kind == SC_BORROW && o.origin_expr != addr.0 && root_key(cfg, o.place) == root
-                || matches!(o.kind, SC_COPY | SC_MOVE)
-                    && o.origin_expr != id.0 && root_key(cfg, o.src) == root
-        })
+        && first_address(cfg, st.current_op, addr, id, root)
         && !st.deps.iter().any(|d| root_only(d.place) == root && (d.physical() || d.kind >= TABLE))
         && write::local_copy(cfg, root)
 }
