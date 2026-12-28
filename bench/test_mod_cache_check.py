@@ -48,9 +48,11 @@ class Trial:
 
     def compare(self, status=0):
         clean = self.check("--no-cache")
-        assert clean[0] == status, clean
+        if clean[0] != status:
+            raise AssertionError(clean)
         actual = self.check()
-        assert actual == clean, (actual, clean)
+        if actual != clean:
+            raise AssertionError((actual, clean))
         return clean
 
     def bounded_records(self):
@@ -151,6 +153,52 @@ class Trial:
 
         change(self.main, source.format("ready else {return 7}"))
         self.compare()
+
+    def sdk_record_source(self):
+        sdk = self.root / "sdk"
+        sdk.mkdir()
+        target = sdk / "fixture.qq"
+        self.settings["QQ_STD"] = str(sdk)
+        change(self.main, "import core\nimport std/fixture\nmain() uint: core.value()+fixture.value()\n")
+        sdk_comment = "SDK source comment"
+        core_comment = "Editable source comment"
+        source = f"// {sdk_comment}\nvalue() uint: 31\n"
+        local = f"// {core_comment}\nvalue() uint: 19\n"
+        change(target, source)
+        change(self.core, local)
+        initial = self.compare()
+        graph, rows = self.records("graph"), self.records("qmi")
+        if (len(graph), len(rows)) != (1, 3):
+            raise AssertionError(f"unexpected checked records: {graph}, {rows}")
+        payloads = [path.read_bytes() for path in rows]
+        if not any(core_comment.encode() in record for record in payloads):
+            raise AssertionError("editable source missing")
+        if any(sdk_comment.encode() in record for record in payloads):
+            raise AssertionError("SDK source stored")
+
+        change(self.core, local.replace("19", "23"))
+        if self.compare() != initial:
+            raise AssertionError("local edit changed check output")
+        if (self.records("graph"), self.records("qmi")) != (graph, rows):
+            raise AssertionError("local edit rewrote checked records")
+        change(self.core, local)
+
+        stamp = target.stat()
+        change(target, source.replace("31", "xx"))
+        edited = target.stat()
+        if (edited.st_size, edited.st_mtime_ns) != (stamp.st_size, stamp.st_mtime_ns):
+            raise AssertionError("SDK edit changed the file size or mtime")
+        diagnostic = self.compare(1)
+        if b"E108" not in diagnostic[1] or b"std/fixture.qq" not in diagnostic[1]:
+            raise AssertionError(diagnostic)
+        if (self.records("graph"), self.records("qmi")) != (graph, rows):
+            raise AssertionError("failed SDK edit rewrote checked records")
+
+        change(target, source.replace("31", "47"))
+        if self.compare() != initial:
+            raise AssertionError("valid SDK edit changed check output")
+        if self.records("graph") == graph or self.records("qmi") != rows:
+            raise AssertionError("SDK body edit should refresh the graph alone")
 
     def damage(self):
         self.compare()
@@ -358,8 +406,9 @@ def main():
             check_without_running_image(Trial(Path(tmp).resolve(), args.qq.resolve()))
         print("PASS fresh checks without a running compiler image handle", flush=True)
         return
-    for group in ("overlays", "guard_form", "damage", "interfaces", "cycles_and_types", "resolution",
-                  "diagnostics", "compiler_image", "source_labels", "deterministic_and_concurrent"):
+    for group in ("overlays", "guard_form", "sdk_record_source", "damage", "interfaces", "cycles_and_types",
+                  "resolution", "diagnostics", "compiler_image", "source_labels",
+                  "deterministic_and_concurrent"):
         with tempfile.TemporaryDirectory(prefix="qq_check_modules_") as tmp:
             getattr(Trial(Path(tmp).resolve(), args.qq.resolve()), group)()
             print(f"PASS {group}", flush=True)

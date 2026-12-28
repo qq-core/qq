@@ -74,7 +74,8 @@ _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
   m=ctx.mods[i]
   unit.out.clear()
   hi=plan.boundaries[i]
-  text=ctx.files[m.file].src
+  // SDK edits always take the full checker path.
+  text=if m.is_std: "" else: ctx.files[m.file].src
   codec.value(&unit,sp,&text) !_: return
   mod_cache_restore.changes(&unit,sp,ctx,parsed,lo,hi) !_: return
   codec.block(&unit,sp,&sm.einfo,lo.exprs,hi.exprs) !_: return
