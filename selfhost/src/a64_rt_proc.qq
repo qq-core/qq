@@ -71,14 +71,36 @@ pkg emit_wait(a *Asm,imps *Vec<str>,pid,status uint) uses alloc:
  a.movn(0,0,0)
  a.patch_tbz_here(ok,0,63);a.ldr_uoff(9,29,8,pid);a.cmp(0,9)
 
-pkg emit_run(a *Asm,imps *Vec<str>,launch uint) uint uses alloc:
+// Save the three launch arguments above FP/LR and keep the actions at FP+40.
+// Spawn the child directly so its environment comes from this process.
+_launch_stderr(a *Asm,imps *Vec<str>,launch,pid uint):
+ a.stp_off(0,1,FP,16);a.str_uoff(2,FP,8,32)
+ a.add_imm(0,FP,40);call_imp(a,imps,"_posix_spawn_file_actions_init")
+ a.cmp32(0,31);init_failed=a.reserve()
+ a.add_imm(0,FP,40);a.movz(1,2,0);a.movz(2,1,0)
+ call_imp(a,imps,"_posix_spawn_file_actions_adddup2")
+ a.cmp32(0,31);action_failed=a.reserve()
+ a.ldp_off(0,1,FP,16);a.ldr_uoff(2,FP,8,32);a.add_imm(3,FP,40)
+ a.bl_pos(launch);destroy=a.reserve()
+ a.patch_cc_here(action_failed,CC_NE);a.movn(0,0,0)
+ a.patch_b_here(destroy);a.str_uoff(0,FP,8,pid)
+ a.add_imm(0,FP,40);call_imp(a,imps,"_posix_spawn_file_actions_destroy")
+ a.ldr_uoff(0,FP,8,pid);done=a.reserve()
+ a.patch_cc_here(init_failed,CC_NE);a.movn(0,0,0)
+ a.patch_b_here(done)
+
+pkg emit_run(a *Asm,imps *Vec<str>,launch uint,redirect bool=false) uint uses alloc:
  p=a.pos()
- a.stp_pre(29,30,SP,-32);a.mov_sp(29,SP)
- a.movz(3,0,0);a.bl_pos(launch);failed=a.reserve()
- a.str_uoff(0,29,8,16);emit_wait(a,imps,16,24);missing=a.reserve()
- a.ldr_uoff(0,29,4,24);a.and_imm(9,0,1,0,6);signal=a.reserve()
+ frame=if redirect: 64 else: 32
+ pid,status=(frame - 16,frame - 8)
+ a.stp_pre(FP,LR,SP,-(frame as int));a.mov_sp(FP,SP)
+ if redirect: _launch_stderr(a,imps,launch,pid)
+ else {a.movz(3,0,0);a.bl_pos(launch)}
+ failed=a.reserve()
+ a.str_uoff(0,FP,8,pid);emit_wait(a,imps,pid,status);missing=a.reserve()
+ a.ldr_uoff(0,FP,4,status);a.and_imm(9,0,1,0,6);signal=a.reserve()
  a.lsr_imm(0,0,8);a.and_imm(0,0,1,0,7);done=a.reserve()
  a.patch_tbnz_here(failed,0,63);a.patch_cc_here(missing,CC_NE);a.patch_cbnz_here(signal,9)
  a.movn(0,0,0)
- a.patch_b_here(done);a.ldp_post(29,30,SP,32);a.ret()
+ a.patch_b_here(done);a.ldp_post(FP,LR,SP,frame as int);a.ret()
  p

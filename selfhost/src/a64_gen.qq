@@ -14,7 +14,8 @@ struct AGen:
  ro Buf; ro_map map.StrMap
  glob_off, fn_pos, fn_end, ca_off Vec<uint>
  glob_sz, init_pos, init_end, rt_used, cur_fn, sret_off, self_off, arg_sp_off, sret_reg, self_reg, tcur, tmax, tpin, tmp_base, fresh_lo, fresh_hi, n_saved, tco_pos, tco_acc_reg, esp, esp_lim, hc_n, leaf_mask, hwc_off, hwc_reg uint
- has_trap, release, unchecked, no_div_chk, has_err, frameless, compact_sp, used_fp, bail_fp, need_hwc, need_utf8, need_cap, need_fs_at, need_signal, need_reactor, need_cv_wait_timeout, is_raw, shared_ep, is_linux, raw_mem bool
+ has_trap,release,unchecked,no_div_chk,has_err,frameless,compact_sp,used_fp,bail_fp bool
+ need_hwc,need_utf8,need_cap,need_run_stderr,need_fs_at,need_signal,need_reactor,need_cv_wait_timeout,is_raw,shared_ep,is_linux,raw_mem bool
  iter_locals Vec<IterLocals>
  callbacks Vec<uint>; loop_calls uint; callback ?Callback
  hc_v, hc_r uint[4]
@@ -122,7 +123,7 @@ emit_macho_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,
  if !macho_dyn.callbacks(&g,&adapters): return LinkOut{err=macho_dyn.CALLBACK_ERROR}
  use imps=g.a.runtime_imports.take()
  need_fmt=is_test||(entry!=NO&&sm.fns[entry].fallible)
- use rt=a64_rt.emit_runtime(&g.a,g.glob_sz,g.rt_used,g.hwc_off,g.has_trap,need_fmt,g.need_cap,g.need_fs_at,
+ use rt=a64_rt.emit_runtime(&g.a,g.glob_sz,g.rt_used,g.hwc_off,g.has_trap,need_fmt,g.need_cap,g.need_run_stderr,g.need_fs_at,
   g.need_signal,g.need_reactor,g.need_cv_wait_timeout,&imps,&g.ro)
  main_pos=a64_entry.emit_main(&g,entry,is_test,rt.argc_off,rt.fmt_pos,rt.init_hwc_pos,&imps)
  macho_dyn.link_image(&g,&rt,&imps,main_pos,link,adapters[..])
@@ -314,7 +315,13 @@ _emit_fn(g *AGen, fid uint, fallback bool = false) uint:
   if g.is_linux: svc(&g.a,178) // gettid
   else: g.a.emit(0xd53bd060) // mrs x0, TPIDRRO_EL0 on Darwin
   g.a.ret(); return 0
- if g.is_linux && bk_util.is_run_proc_stderr(g.sm, &f) { a64_linux_proc.redirect(g); return 0 }
+ if !g.is_raw&&bk_util.is_run_proc_stderr(g.sm,&f):
+  if g.is_linux: a64_linux_proc.redirect(g)
+  else:
+   g.need_run_stderr=true
+   j=g.a.reserve()
+   g.a.add_fix(FX_RT,j,a64_rt.RT_RUN_STDERR,0,true)
+  return 0
  if !g.is_raw && cgen_proc.is_capture_proc(g.sm, &f) { g.need_cap = true; j = g.a.reserve(); g.a.add_fix(FX_RT, j, a64_rt.RT_COUNT, 0, true); return 0 }
  g.cur_fn = fid; g.raw_mem = false; g.esp = 0; g.esp_lim = 5; g.hc_n = 0; g.leaf_mask = 0; g.frameless = false; g.compact_sp = false; g.used_fp = false; g.hwc_reg = 0; g.need_hwc = false; g.sret_reg = 0; g.self_reg = 0; g.tmp_base = NO; g.fresh_lo = 0; g.fresh_hi = 0; g.shared_ep = false
  g.clean.clear(); g.loops.clear(); g.sroa.clear(); g.brks.clear(); g.cnts.clear(); g.brs.clear(); g.crc_stubs.clear(); g.ep_patches.clear(); g.ep_brs.clear(); g.sp_ptr.clear(); g.sp_len.clear()

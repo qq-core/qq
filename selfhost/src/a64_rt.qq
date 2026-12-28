@@ -15,6 +15,7 @@ RT_TCP_LISTEN=46;RT_TCP_PORT=47;RT_TCP_ACCEPT=48;RT_TCP_CONN=49;RT_FD_NB=50;RT_P
 RT_SYS_RANDOM=52;RT_SHA256_BLOCK=53;RT_CRC32_SW=54;RT_TCP_TIMED=55;RT_UNIX_MS=56
 RT_FILE_SYNC=57;RT_SEEK=58;RT_PREAD=59;RT_PWRITE=60;RT_STAT=61;RT_TRUNCATE=62;RT_HASH_SEED=63;RT_FS_AT=64;
 RT_SIGNAL_INSTALL=65;RT_SIGNAL_TAKE=66;RT_REACTOR=67;RT_CV_WAIT_TIMEOUT=68;RT_COUNT=69
+RT_RUN_STDERR=RT_COUNT+1
 struct RtOut:
  argc_off,data_sz,fmt_pos,trap_pos,init_hwc_pos uint
  rt_pos Vec<uint>
@@ -80,12 +81,12 @@ emit_clock_ms_result(a *Asm,off int) uses alloc:
  a.patch_cc_here(failed,CC_NE);a.patch_cc_here(invalid,CC_HI);a.patch_cc_here(ns,CC_HS)
  a.mov_imm64(0,clock_rt.FAILURE);a.patch_tbz_here(ok,1,63)
 
-emit_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need_cap,need_fs_at,need_signal,
+emit_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need_cap,need_run_stderr,need_fs_at,need_signal,
  need_reactor,need_cv_wait_timeout bool,imps *Vec<str>,ro *Buf) RtOut uses alloc mem:
  argc_off=align_up(glob_sz,16)
- rpos=vec.filled<uint>(RT_COUNT+1,ast.NO)
- rimp=vec.filled<uint>(RT_COUNT+1,ast.NO)
- need_proc=need_cap||_bit(used,RT_RUN_PROC)
+ rpos=vec.filled<uint>(RT_RUN_STDERR+1,ast.NO)
+ rimp=vec.filled<uint>(RT_RUN_STDERR+1,ast.NO)
+ need_proc=need_cap||need_run_stderr||_bit(used,RT_RUN_PROC)
  need_alloc=need_proc||_bit(used,RT_ALLOC)
  need_cstr=_bit(used,RT_STAT)||_bit(used,RT_OPEN_FD)||_bit(used,RT_FILE_EXISTS)
  need_cstr=need_cstr||_bit(used,RT_REMOVE_FILE)||_bit(used,RT_MKDIR)||_bit(used,RT_CHMOD_EXEC)
@@ -150,6 +151,7 @@ emit_runtime(a *Asm,glob_sz,used,hwc_off uint,has_trap,need_fmt_extra,need_cap,n
   launch=a64_rt_proc.emit_launch(a,imps,ro,rpos[RT_ALLOC])
   if _bit(used,RT_RUN_PROC): rpos[RT_RUN_PROC]=a64_rt_proc.emit_run(a,imps,launch)
   if need_cap: rpos[RT_COUNT]=a64_rt_cap.emit_capture(a,imps,launch)
+  if need_run_stderr: rpos[RT_RUN_STDERR]=a64_rt_proc.emit_run(a,imps,launch,true)
  if _bit(used,RT_STR_EQ): rpos[RT_STR_EQ]=_emit_str_eq(a)
  if _bit(used,RT_PATH_KIND): rpos[RT_PATH_KIND]=_emit_path_kind(a,imps,cstr_pos)
  if _bit(used,RT_READ_DIR): rpos[RT_READ_DIR]=_emit_read_dir(a,imps,cstr_pos,trap_pos)

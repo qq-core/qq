@@ -51,7 +51,7 @@ pkg emit_main(g *AGen, entry uint, is_test bool, argc_off, fmt_pos, init_hwc_pos
  if g.is_linux&&g.need_signal: a64_linux_signal.main_stack(&g.a,argc_off+16)
  launches = g.need_cap || a64_linux.has_rt(g.rt_used, a64_rt.RT_RUN_PROC)
  // Runtime thunks can write a diagnostic even without explicit user I/O.
- if g.rt_used != 0 || g.need_cap || g.has_trap || is_test || g.sm.fns[entry].fallible:
+ if g.rt_used!=0||g.need_cap||g.need_run_stderr||g.has_trap||is_test||g.sm.fns[entry].fallible:
   g.a.movz(0, 13, 0) // SIGPIPE
   if g.is_linux:
    g.a.movz(1, 1, 0) // SIG_IGN
