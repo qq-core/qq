@@ -65,8 +65,8 @@ impl Checker<'_> {
         }
     }
 
-    // Factory bodies have not been checked yet. Inspect declared field types,
-    // never infer freshness from a pointer load or an opaque returned handle.
+    // Check declared field types. A pointer load or an opaque handle does
+    // not establish that the returned record owns its backing storage.
     fn fresh_global_record(&self, arena: &Arena, source: ExprId, ty: TyId, depth: u8) -> bool {
         let Expr::StructLit { fields, .. } = arena.get_expr(source).0 else { return false };
         let Ty::Struct(sid) = *self.types.get(ty) else { return false };

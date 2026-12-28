@@ -15,15 +15,18 @@ mod contracts;
 
 impl Checker<'_> {
     pub(super) fn check_bodies_report(&mut self, arena: &mut Arena, ctx: &mut FnCtx) {
+        let mut initializers = Vec::new();
         for gi in 0..self.globals.len() {
+            let Some(init) = self.globals[gi].init else { continue };
             loop {
                 let mark = self.diags.items.len();
-                self.check_global_init(arena, ctx, gi, true);
+                self.check_global_value(arena, ctx, gi, init, true);
                 self.flush_pending_mono(arena);
                 if !self.flush_iter_desugars(arena).is_empty() {
                     self.diags.items.truncate(mark);
                     continue;
                 }
+                initializers.push((gi, init, ctx.used_effects, ctx.called_extern));
                 self.payload_initializer(arena, ctx, gi);
                 break;
             }
@@ -40,6 +43,17 @@ impl Checker<'_> {
             }
             i += 1;
         }
+        // A factory can return a local. Resolve that binding before deciding whether
+        // a projected scalar owns cleanup, and before the first safety walk.
+        for (gi, init, effects, called_extern) in initializers {
+            if self.globals[gi].init != Some(init) { continue; } // A typed error wrapper checked the replacement.
+            ctx.reset(None, self.globals[gi].module, None, true);
+            ctx.used_effects = effects;
+            ctx.called_extern = called_extern;
+            self.global_init_effects(arena, ctx, gi, init);
+        }
+        self.flush_pending_mono(arena);
+        if self.fn_bodies.len() > i { self.infer_close_suffix(arena, ctx, i); }
         self.normalize_view_casts(arena, ctx);
     }
 
@@ -149,7 +163,9 @@ impl Checker<'_> {
             {
                 self.trusted_mem.entry(ctx.module).or_insert_with(|| arena.get_stmt(sid).1);
             }
-            if is_t && (saved_inf || tail_exp.is_some() || ctx.discard_tail) && matches!(self.types.get(last), Ty::Closure { .. }) { self.closure_tail(arena, ctx, sid, last, tail_exp.is_none()); }
+            if is_t && (saved_inf || tail_exp.is_some() || ctx.discard_tail) && matches!(self.types.get(last), Ty::Closure { .. }) {
+                self.closure_tail(arena, ctx, sid, last, tail_exp.is_none());
+            }
         }
         ctx.withs.truncate(saved_withs); (ctx.in_inf_ret_tail, ctx.tail_mode) = (saved_inf, saved_mode);
         last
@@ -427,6 +443,12 @@ impl Checker<'_> {
 
     pub(super) fn check_global_init(&mut self, arena: &Arena, ctx: &mut FnCtx, gi: usize, report: bool) -> bool {
         let Some(init) = self.globals[gi].init else { return false };
+        let changed = self.check_global_value(arena, ctx, gi, init, report);
+        if report { self.global_init_effects(arena, ctx, gi, init); }
+        changed
+    }
+
+    fn check_global_value(&mut self, arena: &Arena, ctx: &mut FnCtx, gi: usize, init: ExprId, report: bool) -> bool {
         let (mi, inferred, gty, sp) = (self.globals[gi].module, self.global_inferred[gi], self.globals[gi].ty, self.globals[gi].span);
         ctx.reset(None, mi, None, report);
         let vt = self.check_expr(arena, ctx, init, (!inferred).then_some(gty));
@@ -436,18 +458,20 @@ impl Checker<'_> {
             if !report && vt != gty { self.globals[gi].ty = vt; return true; }
             if report && self.contains_void(vt) { self.value_error(ctx, sp); }
         } else { self.check_compat_expr(arena, ctx, init, vt, gty, sp); }
-        if report {
-            self.global_projections(arena, ctx, init);
-            let bad = Effects(ctx.used_effects.0 & Effects::ENFORCED.0);
-            if !bad.is_empty() {
-                self.diags.error("E105", sp, Self::global_init_effect_message(&self.globals[gi].name, &bad.format()));
-                self.diags.items.last_mut().unwrap().origin = Some(crate::span::EffectOrigin { span: sp, reason: String::new(), chain: vec![format!("#glob:{gi}:{}", bad.0)] });
-            }
-            if self.freestanding && (ctx.called_extern || (ctx.used_effects.0 & super::safety_util::FS_FORBID.0) != 0) {
-                self.diags.error("E135", sp, format!("global '{}' initializer is disallowed in --freestanding mode", self.globals[gi].name));
-            }
-        }
         false
+    }
+
+    fn global_init_effects(&mut self, arena: &Arena, ctx: &mut FnCtx, gi: usize, init: ExprId) {
+        let sp = self.globals[gi].span;
+        self.global_projections(arena, ctx, init);
+        let bad = Effects(ctx.used_effects.0 & Effects::ENFORCED.0);
+        if !bad.is_empty() {
+            self.diags.error("E105", sp, Self::global_init_effect_message(&self.globals[gi].name, &bad.format()));
+            self.diags.items.last_mut().unwrap().origin = Some(crate::span::EffectOrigin { span: sp, reason: String::new(), chain: vec![format!("#glob:{gi}:{}", bad.0)] });
+        }
+        if self.freestanding && (ctx.called_extern || (ctx.used_effects.0 & super::safety_util::FS_FORBID.0) != 0) {
+            self.diags.error("E135", sp, format!("global '{}' initializer is disallowed in --freestanding mode", self.globals[gi].name));
+        }
     }
 
     pub(super) fn global_init_effect_message(name: &str, effects: &str) -> String {

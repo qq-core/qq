@@ -204,14 +204,13 @@ main() uses mem state:
            must_not_contain_re=r"\bE131\b", selfhost_strict=True)
       for suffix, code in (
           ("", "make() Leaf: Leaf{2}\nmut n=make().n\n"),
+          ("_local", "make() Leaf { t=Leaf{2}; t }\nmut n=make().n\n"),
           ("_nested", "struct Pair: x Leaf\nmake() Pair: Pair{Leaf{2}}\nmut n=make().x.n\n"),
       )],
-    Case("m3b_projection_global_close", "temporal", "run", "trap:0x01", """struct Counter: n uint
-Counter.close(): assert(n==0)
-make() Counter: Counter{2}
-mut saved=make().n
-main() uses state: _=saved
-""", check_flags=("--warn-leaks",), selfhost_strict=True),
+    *[Case("m3b_projection_global_close"+suffix, "temporal", "run", "trap:0x01",
+           "struct Counter: n uint\nCounter.close(): assert(n==0)\nmake() Counter"+body+"\nmut saved=make().n\nmain() uses state: _=saved\n",
+           check_flags=("--warn-leaks",), must_not_contain_re=r"\bE131\b", selfhost_strict=True)
+      for suffix, body in (("", ": Counter{2}"), ("_return", " { t=Counter{2}; return t }"))],
     _check("projection_effect", "make() Leaf: Leaf{1}\nf() uint: make().n\n", "err:E105"),
     _check("projection_invalid", "struct Bad: n uint\nBad.close() uint: n\nf(): _=Bad{1}.n\n", "err:E116"),
     *[
