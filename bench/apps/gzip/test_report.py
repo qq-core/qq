@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -29,7 +30,7 @@ def recorded(operation="decompress", rounds=12, *, schema=1, four_arms=False):
     safety = {field: 0 for field in ("root_unsafe_blocks", "root_uses_mem", "root_extern",
                                     "ownership_errors", "possible_leaks", "disproved")}
     receipt = dict(schema=1, target="native", release=True, backend_verified=False,
-                   artifact_bytes=150, source_sha256="c" * 64, artifact_sha256="d" * 64)
+                   artifact_bytes=150, source_sha256="c" * 64, artifact_sha256="d" * 64, reachable_extern_count=0)
     build = dict(argv=["/qq", "build", "--release", "--receipt", "/qq-gzip.json", "-o", "/qq-gzip",
                        "/repo/bench/apps/gzip/main.qq"],
                  receipt=receipt, safety=safety, compiler_sha256="e" * 64)
@@ -185,6 +186,27 @@ class GzipReportTest(unittest.TestCase):
         report["sha256"]["commands"] = None
         with self.assertRaisesRegex(ValueError, "invalid recorded gzip command identity"):
             replay(report)
+
+    def test_replay_requires_zero_reachable_externs(self):
+        report = recorded(schema=2)
+        self.assertEqual(replay(report)["summary"], report["summary"])
+        for invalid in (1, False, 0.0, None):
+            with self.subTest(invalid=invalid):
+                report["qq"]["receipt"]["reachable_extern_count"] = invalid
+                with self.assertRaisesRegex(ValueError, "release receipt mismatch"):
+                    replay(report)
+
+    def test_replay_cli_rejects_ambiguous_receipt_json(self):
+        raw = json.dumps(recorded(schema=2))
+        raw = raw.replace('"reachable_extern_count": 0', '"reachable_extern_count": 1, "reachable_extern_count": 0')
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json"
+            path.write_text(raw)
+            mode = "-BO" if sys.flags.optimize else "-B"
+            runner = Path(__file__).with_name("report.py")
+            result = subprocess.run([sys.executable, mode, runner, path], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("duplicate JSON field", result.stderr)
 
     def test_python_commands_cover_inline_and_external_reference_modes(self):
         report = recorded("compress", schema=2)

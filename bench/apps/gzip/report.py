@@ -9,6 +9,7 @@ from pathlib import Path, PurePosixPath
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from apps.flagship import parse_build_json
 from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, gnu_args, inline_stage,
                                 native_args, python_codec)
 from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, OUTPUT_UMASK, WILLIAMS, balance_block,
@@ -58,6 +59,7 @@ def check_release(report):
     require(type(receipt["schema"]) is int and receipt["schema"] == 1
             and receipt["target"] == "native" and receipt["release"] is True
             and receipt["backend_verified"] is False and positive(receipt["artifact_bytes"])
+            and type(receipt.get("reachable_extern_count")) is int and receipt["reachable_extern_count"] == 0
             and is_sha256(qq["compiler_sha256"]) and is_sha256(receipt["source_sha256"])
             and is_sha256(receipt["artifact_sha256"]) and receipt["artifact_sha256"] == hashes["qq"],
             "release receipt mismatch")
@@ -190,7 +192,7 @@ def main():
     parser.add_argument("report", type=Path)
     args = parser.parse_args()
     try:
-        result = replay(json.loads(args.report.read_bytes()))
+        result = replay(parse_build_json(args.report.read_bytes()))
     except (IndexError, KeyError, OSError, TypeError, ValueError) as exc:
         parser.exit(1, f"gzip report failed ({exc})\n")
     print(json.dumps(result, indent=2, allow_nan=False))

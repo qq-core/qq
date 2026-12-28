@@ -1,9 +1,11 @@
-"""Exercise gzip comparison admission before building or timing any program."""
+"""Exercise gzip comparison admission and canonical builds without timing."""
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import json
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -89,6 +91,44 @@ class Comparison(unittest.TestCase):
                 self.assertEqual(tuple(compare.call_args.args[0]), programs)
                 self.assertEqual(compare.call_args.args[1], rounds)
                 self.assertEqual(summarize.call_count, int(comparison))
+
+
+class BuildReceipt(unittest.TestCase):
+    def test_gzip_build_checks_the_full_release_receipt(self):
+        with TemporaryDirectory() as directory:
+            compiler, program = Path(directory) / "compiler", Path(directory) / "qq-gzip"
+            compiler.write_bytes(b"compiler")
+            program.write_bytes(b"gzip executable")
+            path = program.with_suffix(".json")
+            receipt = dict(schema=1, compiler="0.8.21", target="native", release=True, backend_verified=False,
+                           artifact_bytes=program.stat().st_size, artifact_sha256=run.digest(program),
+                           source_sha256="a" * 64, bounds_proved=1, bounds_retained=2,
+                           reachable_trust_count=1, reachable_extern_count=0, verified_functions=0,
+                           verified_instructions=0, verified_branches=0, verified_syscalls=0,
+                           verified_indirect_calls=0)
+            safety = dict.fromkeys(("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors",
+                                    "possible_leaks", "disproved", "reachable_extern_count"), 0)
+            safety["reachable_trust_count"] = 1
+            with (patch.object(run, "check_qq", return_value=safety),
+                  patch.object(run.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)),
+                  redirect_stdout(StringIO())):
+                path.write_text(json.dumps(receipt))
+                self.assertEqual(run.build_qq(compiler, program, {})["receipt"], receipt)
+                for field, value, error in (
+                    ("artifact_bytes", float(receipt["artifact_bytes"]), "invalid receipt artifact_bytes"),
+                    ("source_sha256", "unknown", "invalid receipt source digest"),
+                    ("backend_verified", True, "receipt verification flag"),
+                    ("verified_functions", 1, "unverified receipt contains verifier counts"),
+                    ("reachable_extern_count", 1, "without reachable externs"),
+                ):
+                    with self.subTest(field=field):
+                        changed = dict(receipt, **{field: value})
+                        path.write_text(json.dumps(changed))
+                        with self.assertRaisesRegex(ValueError, error):
+                            run.build_qq(compiler, program, {})
+                path.write_text('{"schema": 9, ' + json.dumps(receipt)[1:])
+                with self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+                    run.build_qq(compiler, program, {})
 
 
 if __name__ == "__main__":
