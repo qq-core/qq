@@ -80,12 +80,12 @@ Output.take_stderr() str.Buf: stderr.take()
 Output.close() uses alloc { stdout.close(); stderr.close() }
 
 /// Spawns a subprocess with explicit arguments (no shell). Returns its exit code or -1.
-exec(argv_s const []str) int uses io alloc: _exec(argv_s,false)
+exec(argv_s const []str) int uses io alloc: _exec(argv_s,none)
 
 /// Sends both child output streams to stderr. The program name cannot start with `-`.
 /// Direct Linux and Windows targets redirect without a shell. The fallback returns the status of `/bin/sh`.
 exec_stderr(argv_s const []str) int uses io alloc:
- rc=_exec(argv_s,true)
+ rc=_exec(argv_s,_run_proc_stderr)
  if rc!=-2: return rc
  use av=vec.with_cap<str>(argv_s.len+4)
  av.push("/bin/sh"); av.push("-c"); av.push("exec \"$@\" >&2"); av.push("qq-test")
@@ -109,11 +109,11 @@ struct _TimedCapture:
 const _STACK_ARGC=24
 // Each argument occupies one address and one length in 64-bit slots, including on wasm32.
 const _MAX_ARGC=0x7fff_ffff_ffff_ffff/(2*uint.size)
-_exec(argv_s const []str,redirect bool) int uses io alloc:
+_exec(argv_s const []str,redirect ?fn(*uint,*uint,uint) int) int uses io alloc:
  n=argv_s.len
  if n==0||n>_MAX_ARGC: return -1
  program=argv_s[0]
- if program.len==0||redirect&&program[0]=='-': return -1
+ if program.len==0||redirect!=none&&program[0]=='-': return -1
  for s in argv_s: if _has_nul(s): return -1
  if n<=_STACK_ARGC:
   small uint[2*_STACK_ARGC]
@@ -122,7 +122,7 @@ _exec(argv_s const []str,redirect bool) int uses io alloc:
  _launch(large[..],argv_s,redirect)
 
 // The caller passes n>0 strings and keeps them and the 2*n scratch words live until the launch returns.
-// The argument type selects execution, capture, or timed capture at compile time.
+// Keep the redirect hook reachable only from exec_stderr. The other modes use direct calls.
 _launch<T>(words []uint,argv_s const []str,mode T,max_bytes uint=0) int uses io alloc:
  n=argv_s.len
  trust:
@@ -131,7 +131,7 @@ _launch<T>(words []uint,argv_s const []str,mode T,max_bytes uint=0) int uses io 
   if T.kind=="ptr": return _capture_proc(ptrs,lens,n,max_bytes,mode)
   elif T.kind=="struct": return _capture_proc_timeout(ptrs,lens,n,max_bytes,mode.ms,mode.out)
   else:
-   if mode: return _run_proc_stderr(ptrs,lens,n)
+   if launch=mode: return launch(ptrs,lens,n)
    return run_proc(ptrs,lens,n)
 
 _capture_with<T>(argv_s const []str,mode T,max_bytes uint) int uses io alloc:
