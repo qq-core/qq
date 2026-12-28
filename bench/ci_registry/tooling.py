@@ -12,7 +12,7 @@ def suites(c):
         ("test_d_trace", c.sh),
         ("test_fmt_source", c.both),
         ("test_measure", []),
-        ("test_move_closure", c.both),
+        ("test_move_closure", (*c.both, "--run-linux")),
         ("test_introspection", c.sh),
         ("test_lsp_incremental", c.sh),
         ("test_lsp_array_bounds", c.sh),

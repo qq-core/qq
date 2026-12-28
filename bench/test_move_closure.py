@@ -273,14 +273,55 @@ def check_result_signatures(exe, source, env):
     assert not missing, (exe, sorted(missing), result.stdout)
 
 
+def write_wide(directory: Path) -> Path:
+    # The generated invoke method forwards more arguments than the shared positional map holds.
+    types = ",".join(["uint"] * 65)
+    names = ",".join(f"x{i}" for i in range(65))
+    values = ",".join(map(str, range(65)))
+    source = directory / "wide.qq"
+    source.write_text(f"""main() uses alloc panic:
+ f OwnedFn({types}) uint=move |{names}| {{ x63*100+x64 }}
+ assert(f({values})==6364)
+""", encoding="utf-8")
+    return source
+
+
+def check_wide(qq: Path, source: Path, wasmtime: Path | None = None) -> None:
+    from direct_host import direct_runner
+    from direct_linux import TARGETS
+    from test_verify_programs import WASI, Sample, verify
+    from verify_receipts import build_probe
+
+    probe = build_probe(qq, ROOT, source.parent, os.environ,
+                        direct=direct_runner("x86_64-linux", ROOT) == ())
+    for target in (WASI,) if wasmtime is not None else TARGETS:
+        proof, _ = verify(qq, source, target, samples=(Sample(()),), wasmtime=wasmtime, probe=probe)
+        print(f"PASS {target} wide closure with {proof['verified_instructions']} verified instructions")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    run = parser.add_mutually_exclusive_group()
+    run.add_argument("--run-linux", action="store_true", help="also verify and execute the wide closure on Linux")
+    run.add_argument("--run-wasi", type=Path, metavar="WASMTIME",
+                     help="only verify and execute the wide closure on WASI")
     args = parser.parse_args()
-    env = dict(os.environ, QQ_STD=str(ROOT / "std"))
+    if not __debug__:
+        parser.error("closure checks require Python assertions")
+    wasmtime = args.run_wasi.resolve() if args.run_wasi is not None else None
+    if wasmtime is not None and not (wasmtime.is_file() and os.access(wasmtime, os.X_OK)):
+        parser.error("--run-wasi requires the path to a Wasmtime executable")
+    qq, qqc = args.qq.resolve(), args.qqc.resolve()
+    os.environ["QQ_STD"] = str(ROOT / "std")
+    env = os.environ
     with tempfile.TemporaryDirectory(prefix="qq-move-closure-") as temp:
         directory = Path(temp)
+        wide = write_wide(directory)
+        if wasmtime is not None:
+            check_wide(qq, wide, wasmtime)
+            return
         signatures = directory / "signatures.qq"
         signatures.write_text(
             "type ProbeError = absent\n"
@@ -291,13 +332,13 @@ def main() -> None:
             "joined<T>(cb OwnedFn() uint, value T) (OwnedFn() uint, T): (cb, value)\n",
             encoding="utf-8",
         )
-        for exe in (args.qqc.resolve(), args.qq.resolve()):
+        for exe in (qqc, qq):
             check_result_signatures(exe, signatures, env)
         for name, code, hint, text in CASES:
             source = directory / f"{name}.qq"
             source.write_text(text, encoding="utf-8")
             results = []
-            for exe in (args.qqc.resolve(), args.qq.resolve()):
+            for exe in (qqc, qq):
                 result = subprocess.run([exe, "check", "--json", source], cwd=ROOT, env=env,
                                         text=True, capture_output=True, timeout=30)
                 if result.returncode != 1:
@@ -315,19 +356,12 @@ def main() -> None:
         nested = f'\ntest "nested indexes":\n move=0\n a=[0]\n assert(({index})==0)\n'
         (directory / "valid.qq").write_text(VALID + nested, encoding="utf-8")
         (directory / "imported.qq").write_text('import flags.*\ntest "imported": assert(move || true)\n', encoding="utf-8")
-        # The generated invoke method forwards more arguments than the shared positional map holds.
-        types = ",".join(["uint"] * 65)
-        names = ",".join(f"x{i}" for i in range(65))
-        values = ",".join(map(str, range(65)))
-        wide = directory / "wide.qq"
-        wide.write_text(f"""main() uses alloc panic:
- f OwnedFn({types}) uint=move |{names}| {{ x63+x64 }}
- assert(f({values})==127)
-""", encoding="utf-8")
-        for exe in (args.qqc.resolve(), args.qq.resolve()):
+        for exe in (qqc, qq):
             subprocess.run([exe, "run", "--release", "-t", "native", wide], cwd=ROOT, env=env, check=True, timeout=60)
             for name in ("valid.qq", "imported.qq"):
                 subprocess.run([exe, "test", "-t", "interp", directory / name], cwd=ROOT, env=env, check=True, timeout=60)
+        if args.run_linux:
+            check_wide(qq, wide)
     print("PASS owned closure diagnostics and contextual move operators in both compilers")
 
 

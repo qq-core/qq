@@ -411,6 +411,7 @@ jobs:
             --strip-components=1 "$dist/wasmtime"
           python3 -B bench/test_backend_parity.py --wasmtime "$work/wasmtime"
           python3 -B bench/test_verify_programs.py --run-wasi "$work/wasmtime"
+          python3 -B bench/test_move_closure.py --run-wasi "$work/wasmtime"
           python3 -B bench/wasm_wasi.py --qq ./bin/qq --wasmtime "$work/wasmtime"
           python3 -B bench/test_optional_void_backends.py --qq ./bin/qq --wasmtime "$work/wasmtime" -t wasm32-wasi
           python3 -B bench/test_mir_nonx64.py --qq ./bin/qq --wasmtime "$work/wasmtime"
