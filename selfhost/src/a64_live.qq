@@ -110,6 +110,7 @@ _scan_e(g *AGen, sc *_Scan, id, depth uint) uses alloc mem:
    if ca.ok && ((op == BO_LAND && ca.v == 0) || (op == BO_LOR && ca.v != 0)): return
   if depth > 0 { if op == BO_LAND || op == BO_LOR { xl = a64_bmask.scan_char_mask(g, id); if xl != NO { _touch(g, sc, xl, _w_of(depth)); return } } else { ht = if is_cmp(op): g.sm.unify(trust { g.sm.einfo.ptr[eb].ty }, trust { g.sm.einfo.ptr[ec].ty }) else: ty0; a64_peep.scan_hoist_op(g, op, ec, ht); if g.sm.is_float(ht): a64_peep.scan_hoist_op(g, op, eb, ht) } }
   _scan_e(g, sc, eb, depth); _scan_e(g, sc, ec, depth); return
+ if k==EK_CATCH {op=g.sm.ctx.exprs[id].a;if g.sm.einfo[op].fallible: _big_call(g,sc,g.sm.einfo[op].ty)}
  ex = g.sm.ctx.exprs[id]; ei = g.sm.einfo[id]; w = _w_of(depth)
  if k == EK_INDEX:
   if ex.flag: _big_call(g, sc, ty0)
