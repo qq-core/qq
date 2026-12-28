@@ -39,29 +39,35 @@ _incoming(sm *Sema,f Frame,t uint) uint uses alloc mem:
  typed.local(sm,f.par_n+ordinal-1,ptr,"$error")
 
 _fail(sm *Sema,f Frame,sid uint) uses alloc mem:
- ctx=sm.ctx
- st=ctx.stmts[sid]
- value=if st.kind==SK_FAIL: st.a else: st.c
+ source=&sm.ctx.stmts[sid]
+ kind=source.kind
+ operand=source.a
+ value=if kind==SK_FAIL: operand else: source.c
+ fi,ln,col=(source.file,source.line,source.col)
  dst=_incoming(sm,f,sm.einfo[value].ty)
  write=typed.builtin(sm,BI_STORE,"store",[dst,value])
  store=typed.expr_stmt(sm,write)
- fail_stmt=mk_s(SK_FAIL,st.file,st.line,st.col)
- fail_stmt.s=st.s
- fail_stmt.a=NO
- exit=typed.stmt(sm,fail_stmt,sm.sinfo[sid])
- start=ctx.ids.len
- ctx.ids.push(store)
- ctx.ids.push(exit)
- block=mk_s(SK_TRUST,st.file,st.line,st.col)
+ start=sm.ctx.ids.len
+ block=mk_s(SK_TRUST,fi,ln,col)
  block.a=start
  block.b=2
- if st.kind==SK_GUARD:
+ if kind==SK_GUARD:
   block.kind=SK_IF
-  block.a=ctx.ifs.len
-  ctx.ifs.push(IfData{cond=st.a eb_s=start eb_n=2})
+  block.a=sm.ctx.ifs.len
+  sm.ctx.ifs.push(IfData{cond=operand eb_s=start eb_n=2})
   sm.if_var.push(NO)
   sm.if_ty.push(T_VOID)
- ctx.stmts[sid]=block
+ info=sm.sinfo[sid]
+ exit=typed.stmt(sm,block,info)
+ sm.ctx.ids.push(store)
+ sm.ctx.ids.push(exit)
+ // Move the tag with its statement before rebuilding the failure.
+ sm.ctx.stmts.swap(sid,exit)
+ fail_stmt=&sm.ctx.stmts[exit]
+ inner=mk_s(SK_FAIL,fi,ln,col)
+ inner.a=NO
+ inner.s=fail_stmt.s
+ *fail_stmt=inner
 
 // A nested call cannot overwrite a bound value. Each handler captures its
 // local before executing the body, so scratch storage can be reused by type.
