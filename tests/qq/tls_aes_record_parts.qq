@@ -1,0 +1,82 @@
+import std/_tls_aes as aes
+import std/_tls_record as tls
+import std/crypto
+import std/encoding
+
+const _SEQ=0x1020_3040_5060_7080
+
+_suite(key_len uint) half:
+ if key_len==16: tls.CS_AES_128_GCM_SHA256 else: tls.CS_AES_256_GCM_SHA384
+
+_check(key_len,n,pad uint,want str):
+ key byte[32];iv byte[12];plain byte[97];wire byte[376];out byte[101]
+ for i..key_len: key[i]=(i*23+11) as byte
+ for i..12: iv[i]=(i*29+3) as byte
+ for i..n: plain[i]=((i*13)^(i>>5)) as byte
+ if n>0: plain[n-1]=0
+ suite=_suite(key_len);seq=_SEQ
+ wire_n=tls.encrypt_record_padded(&key,&iv,&seq,suite,key_len,tls.CT_APP_DATA,plain[..n],pad,wire[..])?
+ assert(wire_n==n+pad+22&&seq==_SEQ+1)
+ digest byte[32];crypto.sha256_str(wire[..wire_n] as str,&digest[0])
+ use expected=encoding.hex_decode(want)?
+ assert(digest[..]==expected.as_str())
+ for i..out.len: out[i]=0xa5
+ for cap in [n,n+4]:
+  seq=_SEQ
+  kind,got=tls.decrypt_record(&key,&iv,&seq,suite,key_len,wire[..wire_n],out[..cap])?
+  assert(kind==tls.CT_APP_DATA&&got==n&&seq==_SEQ+1)
+  assert(out[..n]==plain[..n])
+  for i in n..out.len: assert(out[i]==0xa5)
+
+test "AES-GCM TLS record payload and padding cross counter batches":
+ _check(16,0,255,"28e3b4301835945ec0a823eee54e6b53a1745c567d7e6ab4b948f38f6042fb2b")?
+ _check(16,31,65,"aceebe36e4b93976a9dc1abc9b5a03461a8fb7d6f257bd50d02ea209c3a0bfbc")?
+ _check(16,32,0,"ea59d6df6dd2d3ffba3a1eb6fa56ba8e96b3eb78464375ff07ecc9ba61a79013")?
+ _check(16,95,65,"fe235204cda8f938ee0860bc5a3c52e20c9af1759dc25a67b665ff02e6663558")?
+ _check(16,96,0,"fedff5a51495b955c49ed6d802c6a68b202d487c0d6926a350581ded681ee940")?
+ _check(16,97,239,"4d16e7322944e9877b6048eb9124add4c37ce0150c3868d4d5808a34f835184b")?
+ _check(32,0,255,"a700e507c6b42ba98e5db5d870f157492bc9db4065af89883e67a629408bc202")?
+ _check(32,31,65,"c307bc0e88ddaef04a4bd18e7ea4268ba656281865fb6c6bc110e2ef1af99bd0")?
+ _check(32,32,0,"5ed269e60a2bdbee0528afd4f252aae29200ba6f85bdf765c6fec035324e1dad")?
+ _check(32,95,65,"fa06e7857e5292d55aaed5c08b3925325c5707a7044b57b1a63481b1b7d628f8")?
+ _check(32,96,0,"e1799af32937737cf1b948d14b035d4cc3ab527e360d9a8e87545662308f6f56")?
+ _check(32,97,239,"e62c3ba242624147fdfbd5346d0d4e1c036132a9997cb54d21d885b2beacf5fa")?
+
+_peer_record(key *byte[32],key_len uint,iv *byte[12],inner str,wire []byte)!badlen:
+ enc_len=inner.len+16
+ hdr byte[5]=[0x17,3,3,(enc_len>>8)&255,enc_len&255];tag byte[16]
+ aes.seal((*key)[..key_len] as str,(*iv)[..] as str,hdr[..] as str,inner,wire[5..5+inner.len],tag[..])?
+ for i..5: wire[i]=hdr[i]
+ for i..16: wire[5+inner.len+i]=tag[i]
+
+_bad_inner(key_len,n uint,marker byte,want uint):
+ key byte[32];iv byte[12];inner byte[194];wire byte[215];out byte[3]=[0xa5,0xa5,0xa5]
+ inner[n-1]=marker
+ _peer_record(&key,key_len,&iv,inner[..] as str,wire[..])?
+ suite=_suite(key_len);seq=0;err=0
+ _,_=tls.decrypt_record(&key,&iv,&seq,suite,key_len,wire[..],out[..2]) catch {
+  badlen: {err=1;(0,0)}
+  badrec: {err=2;(0,0)}
+  _: (0,0)
+ }
+ assert(seq==0&&err==want&&out[0]==0&&out[1]==0&&out[2]==0xa5)
+ wire[wire.len-1]^=1
+ out[0]=0xa5;out[1]=0xa5
+ bad=false
+ _,_=tls.decrypt_record(&key,&iv,&seq,suite,key_len,wire[..],out[..2]) !badtag {bad=true;(0,0)}
+ assert(seq==0&&bad&&out[0]==0&&out[1]==0&&out[2]==0xa5)
+
+test "AES-GCM TLS record validates authentication and content before output capacity":
+ for key_len in [16,32]:
+  _bad_inner(key_len,33,tls.CT_APP_DATA,1)?
+  _bad_inner(key_len,33,0x19,2)?
+  _bad_inner(key_len,1,tls.CT_ALERT,2)?
+  _bad_inner(key_len,1,0,2)?
+
+test "AES-GCM TLS accepts a maximum-size record padded by the peer":
+ key byte[32];iv byte[12];inner byte[tls.MAX_PLAINTEXT+1];wire byte[tls.MAX_PLAINTEXT+22]
+ out byte[2]=[0xa5,0x5a];inner[0]=tls.CT_APP_DATA
+ _peer_record(&key,32,&iv,inner[..] as str,wire[..])?
+ seq=0
+ kind,n=tls.decrypt_record(&key,&iv,&seq,tls.CS_AES_256_GCM_SHA384,32,wire[..],out[..0])?
+ assert(kind==tls.CT_APP_DATA&&n==0&&seq==1&&out[0]==0xa5&&out[1]==0x5a)

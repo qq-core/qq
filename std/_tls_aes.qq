@@ -192,41 +192,100 @@ _gcm_tag(masks const []byte,aad,ciphertext str,tag []byte):
  st.update(aad); st.update(ciphertext); st.block(aad.len*8,ciphertext.len*8)
  write_u64_be(tag,0,st.yhi^read_u64_be(masks,16)); write_u64_be(tag,8,st.ylo^read_u64_be(masks,24))
 
+// Most batches stay within the primary slice. Only one can cross into the tail.
+_xor_ctr<Parts>(src,tail str,dst []byte,stream const []byte,off,take uint):
+ if Parts.size==2&&off+take>src.len:
+  head=0
+  if off<src.len: head=src.len-off
+  for i..head: dst[off+i]=src[off+i]^stream[i]
+  tail_off=off+head-src.len
+  for i..take-head: dst[off+head+i]=tail[tail_off+i]^stream[head+i]
+  return
+ for i..take: dst[off+i]=src[off+i]^stream[i]
+
 // The initial batch encrypts zero, J0 and the first two CTR blocks.
-_ctr(rk *uint[120],nr uint,nonce,src str,dst []byte,first const []byte):
- off=src.len; off min=32
- for i..off: dst[i]=src[i]^first[i+32]
- if off==src.len: return
- stream byte[64]; defer crypto.ct_zero_slice(stream[..])
- while off<src.len:
+_ctr<Parts>(rk *uint[120],nr uint,nonce,src,tail str,dst []byte,first const []byte):
+ off=dst.len;off min=32
+ _xor_ctr<Parts>(src,tail,dst,first[32..],0,off)
+ if off==dst.len: return
+ stream byte[64];defer crypto.ct_zero_slice(stream[..])
+ while off<dst.len:
   _blocks(rk,nr,nonce,2+off/16,&stream)
-  n=src.len-off; n min=64
-  for i..n: dst[off+i]=src[off+i]^stream[i]
+  n=dst.len-off;n min=64
+  _xor_ctr<Parts>(src,tail,dst,stream[..],off,n)
   off+=n
 
-_valid(nonce,aad str,n,out,tag uint) bool:
- nonce.len==12&&aad.len<=0x1fff_ffff_ffff_ffff&&n<=_CTR_MAX_BYTES&&out==n&&tag==TAG_BYTES
+_start(key,nonce str,rk *uint[120],first *byte[64]) uint!badlen:
+ nr=_expand_key(key,rk)?
+ _blocks(rk,nr,nonce,0,first)
+ nr
+
+_valid(nonce,aad str,n,tag uint) bool:
+ nonce.len==12&&aad.len<=0x1fff_ffff_ffff_ffff&&n<=_CTR_MAX_BYTES&&tag==TAG_BYTES
+
+// Encrypt two consecutive pieces without staging their concatenation.
+pkg seal_parts(key,nonce,aad,plaintext,tail str,out,tag []byte)!badlen:
+ if plaintext.len>out.len||tail.len!=out.len-plaintext.len||!_valid(nonce,aad,out.len,tag.len): fail badlen
+ rk uint[120];defer crypto.ct_zero_slice(rk[..])
+ first byte[64];defer crypto.ct_zero_slice(first[..])
+ nr=_start(key,nonce,&rk,&first)?
+ _ctr<half>(&rk,nr,nonce,plaintext,tail,out,first[..])
+ _gcm_tag(first[..],aad,out as str,tag)
 
 /// AES-GCM encryption with a 12-byte nonce and detached 16-byte tag.
 /// `out` must have the same length as `plaintext` and `tag` must hold 16 bytes.
 seal(key,nonce,aad,plaintext str,out,tag []byte)!badlen:
- if !_valid(nonce,aad,plaintext.len,out.len,tag.len): fail badlen
- rk uint[120]; defer crypto.ct_zero_slice(rk[..]); nr=_expand_key(key,&rk)?
- first byte[64]; defer crypto.ct_zero_slice(first[..])
- _blocks(&rk,nr,nonce,0,&first)
- _ctr(&rk,nr,nonce,plaintext,out,first[..])
- _gcm_tag(first[..],aad,out as str,tag)
+ seal_parts(key,nonce,aad,plaintext,"",out,tag)?
+
+_auth(aad,ciphertext,tag str,masks const []byte)!badtag:
+ want byte[TAG_BYTES];_gcm_tag(masks,aad,ciphertext,want[..])
+ if !crypto.ct_eq_str(tag,want[..] as str): fail badtag
 
 /// AES-GCM authentication and decryption with a detached 16-byte tag.
 /// The output is left untouched when authentication fails.
 open(key,nonce,aad,ciphertext,tag str,out []byte)!badlen|badtag:
- if !_valid(nonce,aad,ciphertext.len,out.len,tag.len): fail badlen
- rk uint[120]; defer crypto.ct_zero_slice(rk[..]); nr=_expand_key(key,&rk)?
- first byte[64]; defer crypto.ct_zero_slice(first[..])
- _blocks(&rk,nr,nonce,0,&first)
- want byte[TAG_BYTES]; _gcm_tag(first[..],aad,ciphertext,want[..])
- if !crypto.ct_eq_str(tag,want[..] as str): fail badtag
- _ctr(&rk,nr,nonce,ciphertext,out,first[..])
+ if ciphertext.len!=out.len||!_valid(nonce,aad,ciphertext.len,tag.len): fail badlen
+ rk uint[120];defer crypto.ct_zero_slice(rk[..])
+ first byte[64];defer crypto.ct_zero_slice(first[..])
+ nr=_start(key,nonce,&rk,&first)?
+ _auth(aad,ciphertext,tag,first[..])?
+ _ctr<byte>(&rk,nr,nonce,ciphertext,"",out,first[..])
+
+_last_nonzero(ct str,stream const []byte) ?uint:
+ end=ct.len
+ while end>0:
+  end--
+  if ct[end]!=stream[end]: return end
+ none
+
+// Report the marker even when the caller needs more room for the payload.
+_open_tls_payload(rk *uint[120],nr uint,nonce,ct str,out []byte,
+ first,tail const []byte,start,at uint) (byte,uint):
+ n=start+at
+ if n<=out.len:
+  if start>0: _ctr<byte>(rk,nr,nonce,ct[..start],"",out[..start],first)
+  for i..at: out[start+i]=ct[start+i]^tail[i]
+ (ct[n]^tail[at],n)
+
+// Locate the marker from the end, then decrypt the live payload directly into out.
+pkg open_tls(key,nonce,aad,ct,tag str,out []byte) (byte,uint)!badlen|badtag|badrec:
+ if !_valid(nonce,aad,ct.len,tag.len): fail badlen
+ rk uint[120];defer crypto.ct_zero_slice(rk[..])
+ first byte[64];defer crypto.ct_zero_slice(first[..])
+ nr=_start(key,nonce,&rk,&first)?
+ _auth(aad,ct,tag,first[..])?
+ end=ct.len
+ if end>32:
+  stream byte[64];defer crypto.ct_zero_slice(stream[..])
+  while end>32:
+   start=32+((end-33)&(~63))
+   _blocks(&rk,nr,nonce,2+start/16,&stream)
+   if at=_last_nonzero(ct[start..end],stream[..]):
+    return _open_tls_payload(&rk,nr,nonce,ct,out,first[..],stream[..],start,at)
+   end=start
+ tail=first[32..]
+ at=_last_nonzero(ct[..end],tail) else badrec
+ _open_tls_payload(&rk,nr,nonce,ct,out,first[..],tail,0,at)
 
 test "AES ShiftRows rotates all four blocks in each bit plane":
  for row..4:
