@@ -15,7 +15,8 @@ def check(qq, seed=None):
     def run(*args, stdin="", code=0):
         r = subprocess.run([qq, *args], input=stdin, text=True, capture_output=True, timeout=30,
                            cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")))
-        assert r.returncode == code and not r.stderr, (args, r.returncode, r.stdout[:500], r.stderr)
+        if r.returncode != code or r.stderr:
+            raise AssertionError((args, r.returncode, r.stdout[:500], r.stderr))
         return r.stdout
 
     def query(*args, code=0):
@@ -49,6 +50,40 @@ def check(qq, seed=None):
         assert not error["ok"] and error["err"] and error["query"] == module
 
     with tempfile.TemporaryDirectory() as temp:
+        flow = Path(temp) / "flow.qq"
+        source = """read(mode uint) uint!early|retry:
+ if mode==0: fail early
+ if mode==1: fail retry
+ 7
+
+choose(mode uint) uint:
+ value=read(mode) !early:
+  return 11 // !_: the wildcard header is on a different row
+ !retry:
+  return 13
+ value
+"""
+        expected = """flowchart TD
+  b0{"choose · L7 · branch"}
+  b0 --> b2
+  b0 --> b3
+  b2(["L8 · return"])
+  b3{"L9 · branch"}
+  b3 --> b4
+  b3 --> b5
+  b4(["L10 · return"])
+  b5["L7"]
+  b5 --> b1
+  b1(["L11 · return"])
+"""
+        for header in ("!retry:", "!_:", "!_ as failure:"):
+            for eol in ("\n", "\r\n"):
+                program = source.replace("\n !retry:", "\n " + header)
+                flow.write_bytes(program.replace("\n", eol).encode("utf-8"))
+                diagram = run("view", "--flow", "choose", str(flow))
+                if diagram != expected:
+                    raise AssertionError((header, eol, diagram))
+
         file = Path(temp).resolve() / "std" / "local.qq"
         file.parent.mkdir()
         file.write_text("here() uint: _live()\n_live() uint: 1\n_dead() uint: 2\n"

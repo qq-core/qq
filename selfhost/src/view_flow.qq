@@ -2,14 +2,30 @@
 import ast.*
 import scfg_ir.*
 
+import std/sort
+
+// Parsed tags borrow the source. A coverage marker also retains the wildcard.
+_arm_line(use ctx const *Ctx,file uint,arm CatchArm,idx *sigs.LineIdx) ?uint uses alloc:
+ src=files[file].src
+ at=NO
+ if arm.wild_end>0: at=arm.wild_end as uint-1
+ elif arm.tag_n>0:
+  tag=strs[arm.tag_s]
+  at=suggest.name_start(ctx,Expr{=file s=tag}) ??NO
+ if at>=src.len: return none
+ if idx.offs.len==0: sigs.build_lines_into(src,idx)
+ sort.upper_bound(idx.offs[..],at)
+
 _render(sm const *tys.Sema,c const *Scfg,out *Buf) bool uses alloc:
- if c.failed || c.entry>=c.blocks.len: return false
+ if c.failed||c.entry>=c.blocks.len: return false
  f=sm.fns[c.fn_id]
  // Synthetic jumps and implicit returns point at the enclosing loop or function.
  use lines=vec.zeros<uint>(c.blocks.len)
  for op in c.ops:
-  if op.span.file!=f.file || op.kind in SC_EXIT,SC_DROP,SC_CHECK_SEND: continue
+  if op.span.file!=f.file||op.kind in SC_EXIT,SC_DROP,SC_CHECK_SEND: continue
   lines[op.block]=op.span.line
+ use catch_arms=vec.new<uint>()
+ use source_lines=sigs.LineIdx{}
  use seen=vec.zeros<bool>(c.blocks.len)
  use todo=vec.with_cap<uint>(c.blocks.len)
  todo.push(c.entry)
@@ -23,9 +39,21 @@ _render(sm const *tys.Sema,c const *Scfg,out *Buf) bool uses alloc:
   if term>=c.ops.len: return false
   op=c.ops[term]
   branch=op.subkind==SC_BRANCH
-  two=branch && op.target!=op.target2
+  two=branch&&op.target!=op.target2
   line=op.span.line
-  if lines[id]>0 && (branch || op.aux==NO): line=lines[id]
+  if lines[id]>0&&(branch||op.aux==NO): line=lines[id]
+  if two&&op.flags==SC_PROPAGATE&&op.origin_expr<sm.ctx.exprs.len:
+   ex=sm.ctx.exprs[op.origin_expr]
+   if ex.kind==EK_CATCH&&ex.file==f.file:
+    arm_index=if catch_arms.len>0: catch_arms[id] else: 0
+    if arm_index<ex.c:
+     arm=sm.ctx.carms[ex.b+arm_index]
+     if arm.tag_s==op.aux:
+      if f.file<sm.ctx.files.len: line=_arm_line(sm.ctx,f.file,arm,&source_lines) ??line
+      // Empty tag lists can share an index. The false edge advances to the next arm.
+      if arm_index+1<ex.c&&op.target2<c.blocks.len:
+       if catch_arms.len==0: catch_arms.grow_zeros(c.blocks.len)
+       catch_arms[op.target2]=arm_index+1
   out.push(f"  b{id}")
   out.push(if two: "{\"" elif branch: "[\"" else: "([\"")
   if id==c.entry:
