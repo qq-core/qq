@@ -2,6 +2,7 @@
 
 use super::{collect::Checker, fx::NO_TY, safety_state::*, safety_sum::SafetySummaries, *};
 
+mod call;
 mod retaining;
 
 pub(super) const TEMP_VIEW: &str = "cannot keep a view of a temporary owner (bind the owner first)";
@@ -237,76 +238,6 @@ impl Checker<'_> {
             ) | Builtin::Getenv | Builtin::ReadDir | Builtin::RealPath
         )) || (pi < 2 && matches!(b, Builtin::Rt(R::Rename)))
             || (matches!(pi, 2 | 3) && matches!(b, Builtin::Rt(R::FsAt)))
-    }
-
-    // A slice borrows the successful producer, including any try. The slice
-    // itself needs no implicit coercion and still evaluates its own bounds.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn plan_call_view(&mut self, arena: &Arena, sc: &SCtx, sum: &SafetySummaries,
-                                 call: ExprId, callee: ExprId, ai: usize, pi: usize, arg: ExprId) -> (TyId, ExprId) {
-        if let Expr::AddrOf(place) = *arena.get_expr(arg).0 {
-            self.plan_arg_address(arena, sc, sum, call, pi, place);
-        }
-        let planned_owner = self.plan_arg_view(arena, sc, sum, call, ai, arg);
-        let (source, owner) = self.view_parts(arena, arg);
-        let pt = self.view_param_type(source, callee, self.expr_res.get(&call), pi);
-        self.plan_owner_view(arena, sc, sum, call, ai, (source, owner), pt, self.writable_slice(source, arg, pt));
-        (if source == arg { pt } else { NO_TY }, planned_owner.unwrap_or(owner))
-    }
-
-    // A later argument can exit through this cleanup. On success its
-    // mutations take effect after the callee has written any outputs.
-    pub(super) fn pending_view(&self, sc: &mut SCtx, sum: &SafetySummaries, owner: ExprId, later: bool) -> u64 {
-        let Some(&(method, super::implicit::Temp::Pending)) = self.drops.implicit.temps.get(&owner) else { return 0 };
-        let mask = self.close_globals_mask(sum, method);
-        if later && mask != 0 { self.pending_receiver(sc, owner, sum); }
-        mask
-    }
-
-    /// Keep the temporary owner of an implicit view or explicit slice until dispatch.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn plan_owner_view(&mut self, arena: &Arena, sc: &SCtx, sum: &SafetySummaries, call: ExprId, ai: usize, (source, arg): (ExprId, ExprId), pt: TyId, writable: bool) {
-        if sc.auto.caller.is_none() || !self.fresh_owner_view(arena, (source, arg), pt, writable, sum) { return; }
-        match self.expr_res.get(&call) {
-            Some(&ExprRes::Fn(f) | &ExprRes::MethodCall { func: f, .. }) => {
-                let slot = 1 + self.call_arg_order.get(&call).and_then(|ord| ord.get(ai)).copied().unwrap_or(ai);
-                if !self.accepts_format_views(f) || self.may_keep_call_view(sum, f, slot, writable) {
-                    return;
-                }
-            }
-            Some(ExprRes::IfaceCall { iface, method, .. }) => {
-                let slot = 1 + self.call_arg_order.get(&call).and_then(|ord| ord.get(ai)).copied().unwrap_or(ai);
-                let (gm, stores) = sum.iface_summary.get(&(*iface, *method))
-                    .map_or((u64::MAX, &[u64::MAX; 64][..]), |e| (e.global, e.stores.as_slice()));
-                if self.indirect_may_keep_view(call, slot, 64, gm, stores) { return; }
-            }
-            Some(ExprRes::Builtin(b)) if Self::is_str_builtin_arg(*b, ai) => {}
-            None if matches!(arena.get_expr(call).0, Expr::Binary { op: BinOp::Eq | BinOp::Ne, .. } | Expr::InList { .. }) => {}
-            None if matches!(arena.get_expr(call).0, Expr::Call { callee, .. } if self.is_ty(*callee, |t| matches!(t, Ty::FnPtr { .. } | Ty::Closure { .. }))) => {
-                let Expr::Call { callee, args, .. } = arena.get_expr(call).0 else { return };
-                let slot = 1 + self.call_arg_order.get(&call).and_then(|ord| ord.get(ai)).copied().unwrap_or(ai);
-                if let Some(f) = self.known_fn(*callee, args.len()) {
-                    if !self.accepts_format_views(f) || self.may_keep_call_view(sum, f, slot, writable) { return; }
-                } else {
-                    let ct = self.expr_ty[callee.0 as usize];
-                    let limit = if matches!(self.types.get(ct), Ty::Closure { .. }) { 63 } else { 64 };
-                    let gm = sum.fnptr_glob.get(&ct).copied().unwrap_or(u64::MAX);
-                    let stores = sum.fnptr_stores.get(&ct).map_or(&[u64::MAX; 64][..], Vec::as_slice);
-                    if self.indirect_may_keep_view(call, slot, limit, gm, stores) { return; }
-                }
-            }
-            Some(ExprRes::FStr { parts, .. }) => {
-                let push = &self.fns[parts[ai].0 as usize];
-                if push.name != "push" || !push.recv.is_some_and(|sid| self.is_str_buf(sid)) {
-                    return;
-                }
-            }
-            None if self.expr_ty[call.0 as usize] == self.types.void && matches!(arena.get_expr(call).0, Expr::FStr(_)) => {}
-            _ => return,
-        }
-        if let Expr::Binary { lhs, .. } = *arena.get_expr(call).0 {
-            self.drop_scoped_temp(arena, sc, arg, super::implicit::Temp::Pending, (ai == 1).then_some(lhs));
-        } else { self.drop_temp(arena, sc, arg, sc.in_trust, super::implicit::Temp::Pending); }
     }
 
     fn has_cmp_view(&self, ty: TyId, depth: u8) -> bool {

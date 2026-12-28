@@ -1,5 +1,6 @@
 /// Implicit read-only view coercion (`Buf -> str`, `Vec<T> -> const []T`, and `Buf == str`).
 import ast.*; import safety_state.*; import tys.*
+import view_call
 
 /// True iff `ty` is `std/str.Buf`, `*str.Buf`, or `const *str.Buf`.
 is_str_buf_ty(sm *Sema, ty uint) bool:
@@ -142,114 +143,24 @@ pkg plan_slice_read(sc *SCtx, id, root uint, dest byte) uint uses alloc mem:
  drop_live.note_temp(sc,root,sc.in_trust,false,scope=id+1)
  root
 
-// Element writes through an explicit slice do not extend its borrow.
-writable_slice(sm *Sema, owner, arg, pt uint) bool:
- if owner == arg || pt == NO: return false
- t = sm.tys[sm.unwrap_opts(pt)]
- elem = if t.kind == K_BYTES: T_U8 elif t.kind == K_SLICE && !t.flag: t.a else: return false
- ty = sm.einfo[owner].ty
- ty != NO && !sm.is_ptr(ty) && sm.vec_buf_elem(ty) == elem
+check_call_temp_owner_view(sc *SCtx,call,fid,pi,arg uint,view bool) (bool,bool) uses alloc mem io:
+ view_call.check_call_temp_owner_view(sc,call,fid,pi,arg,view)
 
-report_temp_owner_view(sc *SCtx, arg, global_call uint) bool uses alloc mem io:
- e = sc.sm.ctx.exprs[arg]
- if global_call == NO:
-  emit_e122(sc, e.file, e.line, e.col, safety_view.TEMP_VIEW)
-  return false
- c = sc.sm.ctx.exprs[global_call]
- msg = "this argument borrows a temporary owner. Pass data with global lifetime or have the callee make an owned copy"
- origin = SourceLoc{c.file c.line c.col}
- emit_e122(sc, e.file, e.line, e.col, msg, origin, "this call may store the view in a global")
- true
-
-/// Return whether the callee retains this slot globally and whether we reported the retention.
-check_call_temp_owner_view(sc *SCtx, call, fid, pi, arg uint, view bool) (bool,bool) uses alloc mem io:
- global = sc.sum.stores_to_global(fid, pi + 1)
- sm = sc.sm
- if sc.in_trust || sc.fn_has_mem || sm.einfo[call].rk == RK_PUSH_FSTR || pi >= sm.fns[fid].par_n: return (global,false)
- pt = sm.fparams[sm.fns[fid].par_s + pi].ty
- src = slice_source(sm, arg)
- writable = writable_slice(sm, src, arg, pt)
- direct = (writable || owner_view(sm, src, pt)) && safety_view.temporary_owner(sc, src) != NO
- if (direct || safety_view.has_temp_view(sc, arg, 0)) && fstr.may_keep_view(sc, fid, pi + 1, writable):
-  return (global,report_temp_owner_view(sc, arg, if view && pi < 63 && global: call else: NO))
- (global,false)
-
-/// True iff an indirect call (`iface`, `fnptr`, or `closure`) may retain a view passed at `slot`.
-indirect_may_keep_view(sc *SCtx, call, idx, slot, limit, gm uint) bool uses alloc:
- if safety_util.is_escape_expr_ty(sc.sm, call) || slot >= limit || (gm & (1 << slot)) != 0: return true
- tbl = &sc.sum.indirect
- if idx >= tbl.spans.len: return true
- r = tbl.spans[idx]; bit = 1 << slot
- for d..r.n { if (tbl.rows[r.start + d] & bit) != 0: return true }
- false
-
-/// Reject indirect calls retaining an implicit or sliced view of a temporary owner (E122).
-check_indirect_temp_owner_view(sc *SCtx, call, arg, pi, idx, limit, gm uint, global bool) bool uses alloc mem io:
- if sc.in_trust || sc.fn_has_mem: return false
- pt = safety_alias.param_type(sc.sm, sc.sm.ctx.exprs[call].a, pi)
- src = slice_source(sc.sm, arg)
- direct = (owner_view(sc.sm, src, pt) || writable_slice(sc.sm, src, arg, pt)) && safety_view.temporary_owner(sc, src) != NO
- if (direct || safety_view.has_temp_view(sc, arg, 0)) && indirect_may_keep_view(sc, call, idx, pi + 1, limit, gm):
-  return report_temp_owner_view(sc, arg, if global: call else: NO)
- false
+check_indirect_temp_owner_view(sc *SCtx,call,arg,pi,idx,limit,gm uint,global bool) bool uses alloc mem io:
+ view_call.check_indirect_temp_owner_view(sc,call,arg,pi,idx,limit,gm,global)
 
 /// True iff builtin `bid` accepts a borrowed `str` view at argument index `pi`.
 is_str_builtin_arg(bid, pi uint) bool:
  (pi == 0 && (bid in BI_PUTS, BI_EPUTS, BI_OPEN_FD, BI_PATH_STAT, BI_FILE_EXISTS, BI_REMOVE_FILE, BI_MKDIR, BI_CHMOD_EXEC, BI_PATH_KIND, BI_REMOVE_DIR, BI_GETENV, BI_READ_DIR, BI_REALPATH, BI_TCP_LISTEN, BI_TCP_CONN)) || (pi < 2 && bid == BI_RENAME) || (pi >= 2 && pi < 4 && bid == BI_FS_AT)
 
-// A slice borrows the successful producer, including any try. The slice
-// itself needs no implicit coercion and still evaluates its own bounds.
-pkg plan_call_view(sc *SCtx, call, callee, ai, pi, arg uint) (uint, uint) uses alloc mem io:
- sm=sc.sm
- indexed=if sm.ctx.exprs[arg].kind==EK_CALL && sm.einfo[arg].ty==T_STR: drop_projection.plan_arg_view(sc,call,ai,arg) else: NO
- source,owner=view_parts(sm,arg)
- pt=if sm.einfo[call].rk==RK_PUSH_FSTR: NO else: view_param_type(sm,source,callee,pi)
- plan_owner_view(sc,call,ai,source,owner,pt,writable_slice(sm,source,arg,pt))
- (if source==arg: pt else: NO,if indexed==NO: owner else: indexed)
-
-/// Keep the temporary owner of an implicit view or explicit slice until dispatch.
-plan_owner_view(sc *SCtx, call, ai, source, arg, pt uint, writable bool=false) uses alloc mem io:
- sm = sc.sm; ctx = sm.ctx
- if sc.dl.fid == NO || !(writable || owner_view(sm, source, pt)) || !sc.sum.is_owning_expr(sm, arg): return
- storage = sm.vec_buf_elem(sm.einfo[arg].ty)!=NO
- if !drop_projection.fresh_base(sc, arg, storage) && !drop_projection.fresh_buf_method(sc, arg): return
- outer = ctx.exprs[call]
- if outer.kind == EK_BINARY:
-  if !(outer.a in BO_EQ, BO_NE): return
-  drop_live.note_temp(sc, arg, sc.in_trust, false, scope=call + 1)
-  return
- if outer.kind == EK_IN:
-  drop_live.note_temp(sc, arg, sc.in_trust, false)
-  return
- if outer.kind == EK_FSTR:
-  fmt = sm.einfo[call]
-  if ai >= fmt.ord_n || !fstr.is_buf_push(sm, sm.tids[fmt.ord_s + ai]): return
- else:
-  ci = sm.einfo[outer.a]
-  if ci.rk in RK_FN, RK_METHOD:
-   slot = 1 + safety_util.arg_to_param(sm, call, ai)
-   if !fstr.accepts_views(sc.fc, ci.r1) || fstr.may_keep_view(sc, ci.r1, slot, writable): return
-  elif ci.rk == RK_IFACE_CALL:
-   slot = 1 + safety_util.arg_to_param(sm, call, ai); idx = sm.ifaces[ci.r1].im_s + ci.r2
-   gm = if idx < sc.sum.iface_sg.len: sc.sum.iface_sg[idx] else: ~0
-   if indirect_may_keep_view(sc, call, idx, slot, 64, gm): return
-  elif ci.ty != NO && (sm.tys[ci.ty].kind in K_FNPTR, K_CLOSURE):
-   slot = 1 + safety_util.arg_to_param(sm, call, ai)
-   kf = if ci.rk == RK_NONE || ci.rk == RK_LOCAL: closure.exact_callee(sm, outer.a, outer.ival) else: NO
-   if kf != NO:
-    if !fstr.accepts_views(sc.fc, kf) || fstr.may_keep_view(sc, kf, slot, writable): return
-   else:
-    lim = if sm.tys[ci.ty].kind == K_CLOSURE: 63 else: 64
-    gm = sc.sum.fnptr_glob.get(ci.ty) ?? ~0
-    if indirect_may_keep_view(sc, call, sm.imethods.len + ci.ty, slot, lim, gm): return
-  elif !(ci.rk == RK_BUILTIN && is_str_builtin_arg(ci.r1, ai)): return
- drop_live.note_temp(sc, arg, sc.in_trust, false)
+pkg plan_call_view(sc *SCtx,call,callee,ai,pi,arg uint) (uint,uint) uses alloc mem io:
+ view_call.plan_call_view(sc,call,callee,ai,pi,arg)
 
 _plan_byte(sc *SCtx,id,ai,arg uint) uses alloc mem io:
  sm=sc.sm
  if sm.ctx.exprs[arg].kind==EK_CALL && sm.einfo[arg].ty==T_STR: _=drop_projection.plan_arg_view(sc,id,ai,arg)
  source,owner=view_parts(sm,arg)
- plan_owner_view(sc,id,ai,source,owner,T_STR)
+ view_call.plan_owner_view(sc,id,ai,source,owner,T_STR)
 
 plan_cmp_views(sc *SCtx,id uint) uses alloc mem:
  if sc.dl.fid==NO: return
