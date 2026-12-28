@@ -267,6 +267,16 @@ CASES = (
         old_passed=False,
     ),
     Case(
+        "const_generic_method_name",
+        "struct Box: count uint\n"
+        "Box.mutate<T>(n T):\n"
+        "    _ = n\n"
+        "    count++\n"
+        "read(b const *Box): b.mutate((1, 2))\n",
+        ("E114",),
+        CONST_METHOD_MSG,
+    ),
+    Case(
         "use_const_receiver",
         "struct S: n uint\n"
         "S.mutate(): n++\n"
@@ -486,6 +496,8 @@ def verify_positive_runtime(
 
 
 def main() -> None:
+    if not __debug__:
+        raise SystemExit("Run this test with Python assertions enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--selfhost", type=Path, default=ROOT / "bin/qq")

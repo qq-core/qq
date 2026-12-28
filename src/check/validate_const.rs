@@ -229,7 +229,9 @@ impl Checker<'_> {
         if cx.skip_checks || cx.fn_has_mem || !self.const_rooted(arena, recv, facts, cx) { return; }
         let interior = const_sync_call(&self.types, self.mod_meta(), &self.fns[func.0 as usize], false);
         if is_close || (self.const_writes_receiver(facts, func) && !interior) {
-            let name = if self.is_owned_invoke(func) { "closure" } else { &self.fns[func.0 as usize].name };
+            let method = &self.fns[func.0 as usize].name;
+            let name = if self.is_owned_invoke(func) { "closure" }
+                else { method.split_once('$').map_or(method.as_str(), |(base, _)| base) };
             self.emit_e114(id, arena.get_expr(id).1, format!("cannot call mutating method '{name}' on 'const' receiver"));
         }
     }
