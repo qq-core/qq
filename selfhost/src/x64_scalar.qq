@@ -1,6 +1,15 @@
 /// Integer condition codes and register arithmetic shared by x64 code generators.
 import ast.*;import x64_asm.*
 
+// Clear RAX before setting AL unless the comparison still needs RAX.
+cmp_bool_rax(a *Asm,cc,lhs,rhs uint,imm int=0) uses alloc:
+ free=lhs!=RAX&&rhs!=RAX
+ if free: a.mov_ri64(RAX,0)
+ if rhs==NO: a.cmp_i(lhs,imm)
+ else: a.cmp(lhs,rhs)
+ a.setcc(cc,RAX)
+ if !free: a.movzx8(RAX,RAX)
+
 int_cc(op uint,signed bool) uint:
  match op:
   BO_EQ: CC_E

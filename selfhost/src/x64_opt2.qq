@@ -6,15 +6,10 @@
 /// 5) Extended `XInsn` peepholes (`peep_ext`)
 
 import ast.*; import tys.*; import x64_asm.*; import x64_gen.*; import x64_reg.*; import x64_opt.*; import x64_bounds
+import x64_scalar
 
-// Clear the full result before setting AL unless the comparison still needs RAX.
 pkg emit_cmp_bool(g *XGen, cc, lhs, rhs uint, imm int = 0) uses alloc:
- free = lhs != RAX && rhs != RAX
- if free: g.a.mov_ri64(RAX, 0)
- if rhs == NO: g.a.cmp_i(lhs, imm)
- else: g.a.cmp(lhs, rhs)
- g.a.setcc(cc, RAX)
- if !free: g.a.movzx8(RAX, RAX)
+ x64_scalar.cmp_bool_rax(&g.a,cc,lhs,rhs,imm)
 
 // --- 1. Inlined leaf call check for `x64_reg._scan_e` ---
 expr_uses_r89(sm *Sema, id uint) bool:

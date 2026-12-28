@@ -1,12 +1,28 @@
 /// The caller excludes edge copies. Read both input homes before writing
 /// the sole live result, either a return value or a join parameter.
 import mir/mir_alloc;import mir/mir_ir.*;import mir/mir_native;import mir/mir_combine
-import mir_x64_emit;import x64_asm.*
+import ast;import mir_x64_emit;import x64_asm.*;import x64_scalar
 
 struct Selector{}
 
+_compare_return(g *mir_native.Function<mir_x64_emit.Cpu>,m const *Mir,p const *mir_alloc.Plan,
+ b Block) bool uses alloc:
+ if g.cpu.option||g.held!=ABSENT||m.result!=BIT||m.blocks.len!=1||b.term.kind!=RET: return false
+ id=b.first+b.params
+ if b.end!=id+1||b.term.value!=id: return false
+ op=m.code[id].op
+ if !ast.is_cmp(op): return false
+ s=p.steps[id]
+ if s.save!=ABSENT: return false
+ x=g.read(s.x,RAX)
+ y=if s.x==s.y: x else: g.read(s.y,RCX)
+ x64_scalar.cmp_bool_rax(&g.cpu.core.a,x64_scalar.int_cc(op,false),x,y)
+ g.output(RAX)
+ true
+
 Selector.terminal(g *mir_native.Function<mir_x64_emit.Cpu>,m const *Mir,p const *mir_alloc.Plan,
  b Block) bool uses alloc:
+ if _compare_return(g,m,p,b): return true
  if b.term.kind==JUMP&&g.loop.body!=0: return false
  w=mir_combine.read(m,b,join=true) else return false
  if g.held!=ABSENT||w.offset>0x7fffffff: return false
