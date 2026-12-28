@@ -43,25 +43,29 @@ static int64_t qq_tcp_attempt(const struct sockaddr *sa, socklen_t len, int firs
 }
 #else
 static int qq_connect_ms(int fd, const struct sockaddr *sa, socklen_t len, int ms, uint64_t end) {
- if(!ms) return connect(fd,sa,len);
- if(!end){
-  uint64_t now;
-  if(qq_read_clock_ns(&now)<0) return -1;
-  end=now+(uint64_t)ms*1000000;
+ int flags=0;
+ if(ms){
+  if(!end){
+   uint64_t now;
+   if(qq_read_clock_ns(&now)<0) return -1;
+   end=now+(uint64_t)ms*1000000;
+  }
+  flags=fcntl(fd,F_GETFL,0);
+  if(flags<0 || fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0) return -1;
  }
- int flags=fcntl(fd,F_GETFL,0);
- if(flags<0 || fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0) return -1;
  if(connect(fd,sa,len)<0){
-  if(errno!=EINPROGRESS && errno!=EINTR) return -1;
+  if(errno!=EINTR && (!ms || errno!=EINPROGRESS)) return -1;
+  // EINTR leaves the connection in progress on the original socket.
   struct pollfd p={fd,POLLOUT,0};
-  int rc=qq_wait_ms(&p,1,ms,end);
+  int rc=qq_wait_ms(&p,1,ms?ms:-1,end);
   if(!rc){errno=ETIMEDOUT;return -1;}
   if(rc<0 || !(p.revents&(POLLOUT|POLLERR|POLLHUP))) return -1;
   int e=0; socklen_t n=sizeof(e);
   if(getsockopt(fd,SOL_SOCKET,SO_ERROR,&e,&n)<0 || n!=sizeof(e)) return -1;
   if(e){errno=e;return -1;}
+  if(!(p.revents&POLLOUT)) return -1;
  }
- return fcntl(fd,F_SETFL,flags);
+ return ms?fcntl(fd,F_SETFL,flags):0;
 }
 
 static int qq_tcp_attempt(const struct sockaddr *sa, socklen_t len, int first, int ms, uint64_t end) {

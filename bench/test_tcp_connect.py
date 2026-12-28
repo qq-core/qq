@@ -50,10 +50,11 @@ C_CHECK = r'''
 #include <assert.h>
 
 #ifdef QQ_WRAP_SOCKET_CALLS
-enum { LIVE, DEADLINE, READY, EMPTY, CLOCK_SAMPLE, CLOCK_FAIL };
+enum { LIVE, DEADLINE, READY, EMPTY, CLOCK_SAMPLE, CLOCK_FAIL, BLOCKING };
 static struct timespec clock_sample;
 static int fake, connections, closed, polls, freed, socket_errors;
 static short readiness;
+static int connect_fd, connect_error;
 static uint64_t now_ms=1000;
 static struct sockaddr_in candidates[2];
 static struct sockaddr_in6 v6;
@@ -93,6 +94,7 @@ void __wrap_freeaddrinfo(struct addrinfo *it){
 }
 int __wrap_clock_gettime(clockid_t id,struct timespec *out){
  if(!fake || id!=CLOCK_MONOTONIC)return __real_clock_gettime(id,out);
+ assert(fake!=BLOCKING);
  if(fake==CLOCK_FAIL){errno=EIO;return -1;}
  if(fake==CLOCK_SAMPLE){*out=clock_sample;return 0;}
  *out=(struct timespec){(time_t)(now_ms/1000),(long)(now_ms%1000)*1000000};
@@ -103,25 +105,33 @@ int __wrap_connect(int fd,const struct sockaddr *sa,socklen_t len){
  assert(connections==closed&&connections<2);
  assert(len==sizeof(struct sockaddr_in)&&sa->sa_family==AF_INET);
  const struct sockaddr_in *v4=(const struct sockaddr_in*)sa;
- assert(fake==DEADLINE||fake==READY);
+ assert(fake==DEADLINE||fake==READY||fake==BLOCKING);
  assert(v4->sin_addr.s_addr==(fake==DEADLINE?candidates[connections].sin_addr.s_addr:htonl(INADDR_LOOPBACK)));
  assert(v4->sin_port==htons(54321));
  int flags=fcntl(fd,F_GETFL,0);
- assert(flags>=0&&(flags&O_NONBLOCK));
+ assert(flags>=0&&((flags&O_NONBLOCK)!=0)==(fake!=BLOCKING));
  assert(fcntl(fd,F_GETFD,0)==FD_CLOEXEC);
+ connect_fd=fd;
  connections++;
- errno=EINPROGRESS;
+ errno=fake==BLOCKING?EINTR:EINPROGRESS;
  return -1;
 }
 int __wrap_close(int fd){
- if(fake){assert(closed+1==connections);closed++;}
+ if(fake){assert(fd==connect_fd&&closed+1==connections);closed++;}
  return __real_close(fd);
 }
 int __wrap_poll(struct pollfd *p,nfds_t n,int ms){
  if(!fake)return __real_poll(p,n,ms);
- assert(n==1&&p->events==POLLOUT);
+ assert(n==1&&p->fd==connect_fd&&p->events==POLLOUT);
  if(fake==READY){
   assert(ms==50&&polls++==0);
+  p->revents=readiness;
+  return 1;
+ }
+ if(fake==BLOCKING){
+  assert(ms==-1);
+  if(!polls++){errno=EINTR;return -1;}
+  assert(polls==2);
   p->revents=readiness;
   return 1;
  }
@@ -135,10 +145,10 @@ int __wrap_poll(struct pollfd *p,nfds_t n,int ms){
 }
 int __wrap_getsockopt(int fd,int level,int name,void *out,socklen_t *len){
  if(!fake)return __real_getsockopt(fd,level,name,out,len);
- assert(level==SOL_SOCKET&&name==SO_ERROR&&*len==sizeof(int));
- assert((fake==DEADLINE&&polls==2)||(fake==READY&&polls==1));
+ assert(fd==connect_fd&&level==SOL_SOCKET&&name==SO_ERROR&&*len==sizeof(int));
+ assert(((fake==DEADLINE||fake==BLOCKING)&&polls==2)||(fake==READY&&polls==1));
  socket_errors++;
- *(int*)out=ECONNREFUSED;
+ *(int*)out=fake==BLOCKING?connect_error:ECONNREFUSED;
  return 0;
 }
 int __wrap_getsockname(int fd,struct sockaddr *addr,socklen_t *len){
@@ -195,6 +205,24 @@ int main(int argc,char **argv){
   }
   return 0;
  }
+ if(argc==2&&!strcmp(argv[1],"blocking-eintr")){
+  const struct {short revents; int error; int connected;} cases[]={
+   {POLLOUT,0,1},{POLLOUT|POLLERR,ECONNREFUSED,0},{POLLHUP,0,0}
+  };
+  fake=BLOCKING;
+  for(size_t i=0;i<sizeof(cases)/sizeof(*cases);i++){
+   readiness=cases[i].revents;
+   connect_error=cases[i].error;
+   connections=closed=polls=socket_errors=0;
+   int64_t fd=(int64_t)qq_tcp_conn((uint64_t)(uintptr_t)"127.0.0.1",9,54321,0,0);
+   assert(connections==1&&polls==2&&socket_errors==1);
+   if(cases[i].connected){
+    assert(fd==connect_fd&&closed==0&&!(fcntl((int)fd,F_GETFL,0)&O_NONBLOCK));
+    assert(close((int)fd)==0);
+   }else assert(fd<0&&closed==1);
+  }
+  return 0;
+ }
  if(argc==2&&!strcmp(argv[1],"empty")){
   fake=EMPTY;
   assert((int64_t)qq_tcp_conn((uint64_t)(uintptr_t)"",0,54321,0,50)<0);
@@ -220,8 +248,8 @@ int main(int argc,char **argv){
 def run(command, *, check=True):
     result = subprocess.run(command, cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")),
                             capture_output=True, timeout=60)
-    if check:
-        assert result.returncode == 0, (result.args, result.returncode, result.stdout, result.stderr)
+    if check and result.returncode != 0:
+        raise AssertionError((result.args, result.returncode, result.stdout, result.stderr))
     return result
 
 
@@ -322,7 +350,8 @@ def exchange(command, listener, host, mode):
             except (OSError, AssertionError) as exc:
                 raise AssertionError((args, exc.args[0], child_outcome(child))) from exc
             outcome = child_outcome(child)
-            assert outcome == (0, f"{remote[1]}\n".encode(), b""), (args, outcome)
+            if outcome != (0, f"{remote[1]}\n".encode(), b""):
+                raise AssertionError((args, outcome))
         finally:
             if child.poll() is None:
                 child.kill()
@@ -349,7 +378,8 @@ def exchange_localhost(command, mode):
             with refusal:
                 # The literal and the name have the same length and the same IPv4 address.
                 result = run([*command, "127.0.0.1", str(listener.getsockname()[1]), mode, "Q"], check=False)
-                assert (result.returncode, result.stdout, result.stderr) == (42, b"", b""), result
+                if (result.returncode, result.stdout, result.stderr) != (42, b"", b""):
+                    raise AssertionError(result)
                 exchange(command, listener, "LoCaLhOsT", mode)
             break
 
@@ -371,7 +401,8 @@ def test_client(command, have_ipv6, have_dual_stack_name):
                     exchange(command, listener, host, mode)
         with bind_loopback(family) as refused:
             result = run([*command, host, str(refused.getsockname()[1]), "timed", "Q"], check=False)
-            assert (result.returncode, result.stdout, result.stderr) == (42, b"", b""), result
+            if (result.returncode, result.stdout, result.stderr) != (42, b"", b""):
+                raise AssertionError(result)
     if have_dual_stack_name:
         exchange_localhost(command, "timed")
     print(f"PASS {command[0]} {command[1] if len(command) > 1 else 'generated C11'} TCP loopback", flush=True)
@@ -397,10 +428,10 @@ def test_c11_hooks(compiler, cc, directory, have_ipv6):
         with bind_loopback(family, listen=True) as listener:
             run([probe, host, str(listener.getsockname()[1])])
     if flags:
-        for mode in ("empty", "readiness", "deadline", "clock"):
+        for mode in ("empty", "readiness", "deadline", "blocking-eintr", "clock"):
             run([probe, mode])
     print(f"PASS {compiler} C11 descriptor flags and port lookup"
-          + (" plus empty host, readiness, deadline under EINTR and clock bounds" if flags else ""), flush=True)
+          + (" plus empty host, readiness, blocking and timed EINTR, and clock bounds" if flags else ""), flush=True)
 
 
 def main():
