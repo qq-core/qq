@@ -89,47 +89,102 @@ pub(super) fn returned_record(
     true
 }
 
-// The first parameter has a field summary. For a later argument prove the entire
-// helper consists of one scalar vector push before retaining sibling loans.
-pub(super) fn pushed_field(c: &Checked, eid: u32, param: usize) -> u64 {
-    let Some(ExprRes::Fn(fid)) = super::super::super::summary::resolved_call(c, eid) else { return 0 };
+// Check the entire body so deferred writes and nested calls retain broad effects.
+fn pushed_vector(c: &Checked, eid: u32, param: usize, nested: bool) -> Option<ExprId> {
+    let ExprRes::Fn(fid) = super::super::super::summary::resolved_call(c, eid)? else { return None };
     let sig = &c.fns[fid.0 as usize];
-    let Some((id, _, reqs, ensures, body)) = c.fn_bodies.get(fid.0 as usize) else { return 0 };
-    let [stmt] = body.as_slice() else { return 0 };
+    let (id, _, reqs, ensures, body) = c.fn_bodies.get(fid.0 as usize)?;
+    let [stmt] = body.as_slice() else { return None };
     if id != fid || sig.recv.is_some() || sig.recv_enum.is_some() || !reqs.is_empty() || !ensures.is_empty()
-        || sig.params.len() > 62 || param >= sig.params.len() || sig.fallible || !sig.errs.is_empty() { return 0; }
-    let scalar = |ty| matches!(c.types.get(ty), Ty::Int { .. } | Ty::Float { .. } | Ty::Bool);
+        || sig.params.len() > 62 || param >= sig.params.len() || sig.fallible || !sig.errs.is_empty() { return None; }
     for (i, &(_, ty, _)) in sig.params.iter().enumerate() {
-        if sig.default_of(i).is_some() || (i != param && ty != c.types.str_ && !scalar(ty)) { return 0; }
+        if sig.default_of(i).is_some() || (i != param && ty != c.types.str_ && !is_scalar_ty(c, ty)) { return None; }
     }
     let expr = |e| c.program.arena.get_expr(e).0;
-    let crate::ast::Stmt::Expr(call) = c.program.arena.get_stmt(*stmt).0 else { return 0 };
-    let Expr::Call { callee, args, .. } = expr(*call) else { return 0 };
-    let Expr::Field { base: field, ref name } = *expr(*callee) else { return 0 };
-    let Expr::Field { base, .. } = *expr(field) else { return 0 };
-    let Some(ExprRes::FieldAccess(_, i)) = c.expr_res.get(&field) else { return 0 };
-    let Some((sid, false, elem)) = c.vec_buf_elem(c.ty_of(field)) else { return 0 };
-    let Some(method) = direct_call_id(c, call.0) else { return 0 };
-    let push = &c.fns[method as usize];
-    if *i >= 31 || name != "push" || !scalar(elem) || push.recv != Some(sid) || push.module != c.types.structs[sid.0 as usize].module
-        || !matches!(c.types.get(c.ty_of(base)), Ty::Ptr { is_const: false, .. })
-        || !matches!(c.expr_res.get(&base), Some(ExprRes::Local(n)) if *n == sig.params[param].0) { return 0; }
-    let [arg] = args.as_slice() else { return 0 };
+    let crate::ast::Stmt::Expr(call) = c.program.arena.get_stmt(*stmt).0 else { return None };
+    let Expr::Call { callee, args, .. } = expr(*call) else { return None };
+    let Expr::Field { base: field, ref name } = *expr(*callee) else { return None };
+    let Expr::Field { base, .. } = *expr(field) else { return None };
+    let ExprRes::FieldAccess(_, i) = c.expr_res.get(&field)? else { return None };
+    let (sid, false, elem) = c.vec_buf_elem(c.ty_of(field))? else { return None };
+    let push = &c.fns[direct_call_id(c, call.0)? as usize];
+    if *i >= 31 || name != "push" || !is_scalar_ty(c, elem) || push.recv != Some(sid)
+        || push.module != c.types.structs[sid.0 as usize].module { return None; }
+    let pointer = |e| matches!(c.types.get(c.ty_of(e)), Ty::Ptr { is_const: false, .. });
+    let root = if nested {
+        let Expr::Field { base: root, .. } = *expr(base) else { return None };
+        if !matches!(c.expr_res.get(&base), Some(ExprRes::FieldAccess(..))) || !pointer(base)
+            || sig.has_trust || sig.has_arena_trust
+            || crate::check::safety_util::std_short_name(&c.program.modules, push.module) != Some("vec") {
+            return None;
+        }
+        root
+    } else { base };
+    if !pointer(root) || !matches!(c.expr_res.get(&root), Some(ExprRes::Local(n)) if *n == sig.params[param].0) {
+        return None;
+    }
+    let [arg] = args.as_slice() else { return None };
     let simple = |e| matches!(expr(e), Expr::Ident(_)) && matches!(c.expr_res.get(&e), Some(ExprRes::Local(_)));
     match *expr(arg.value) {
-        Expr::Int(_) => 1 << i,
-        Expr::Field { base, .. } if simple(base) && matches!(c.expr_res.get(&arg.value), Some(ExprRes::SliceLen)) => 1 << i,
-        _ if simple(arg.value) && scalar(c.ty_of(arg.value)) => 1 << i,
-        _ => 0,
+        Expr::Int(_) => Some(field),
+        Expr::Field { base, .. } if simple(base)
+            && matches!(c.expr_res.get(&arg.value), Some(ExprRes::SliceLen)) => Some(field),
+        _ if simple(arg.value) && is_scalar_ty(c, c.ty_of(arg.value)) => Some(field),
+        _ => None,
     }
+}
+
+pub(super) fn pushed_field(c: &Checked, eid: u32, param: usize) -> u64 {
+    let Some(field) = pushed_vector(c, eid, param, false) else { return 0 };
+    if let Some(ExprRes::FieldAccess(_, i)) = c.expr_res.get(&field) { 1 << i } else { 0 }
+}
+
+// Only one pointer can reach the table. Its scalar vectors have independent storage.
+fn nested_push(
+    c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, expr: ExprId, key: u64, d: Dep,
+) -> bool {
+    if st.saturated || st.trust != 0 || !d.physical() || d.generation != 0 || d.target != key
+        || !d.address || d.conditional { return false; }
+    let Some(v) = pushed_vector(c, op.origin_expr, 0, true) else { return false };
+    let Expr::Field { base: link, .. } = *c.program.arena.get_expr(v).0 else { return false };
+    let Expr::Field { base: root, .. } = *c.program.arena.get_expr(link).0 else { return false };
+    let Some(&ExprRes::FieldAccess(record, i)) = c.expr_res.get(&link) else { return false };
+    let Some(&ExprRes::FieldAccess(table, j)) = c.expr_res.get(&v) else { return false };
+    if i >= 31 || c.ty_of(root) != c.ty_of(expr) { return false; }
+    for (k, f) in c.types.structs[record.0 as usize].fields.iter().enumerate() {
+        if k != i && !is_scalar_ty(c, f.ty) { return false; }
+    }
+    for f in &c.types.structs[table.0 as usize].fields {
+        if is_scalar_ty(c, f.ty) { continue; }
+        if !c.vec_buf_elem(f.ty).is_some_and(|(_, ptr, elem)| !ptr && is_scalar_ty(c, elem)) { return false; }
+    }
+    // Taking the address of an element does not expose the parameter slot.
+    let slot = (key & 0x00ff_ffff) as usize;
+    if !matches!(c.program.arena.get_expr(expr).0, Expr::Ident(_)) || slot == 0
+        || cfg.function(c).is_none_or(|f| slot > f.params.len()) || !storage::stable_parameter(cfg, key)
+        || st.deps.iter().any(|loan| root_only(loan.place) == key) { return false; }
+    let owner = compose_field(key, i as u64);
+    let saved = assign::field_pointer::copied_field_pointers(c, cfg, st, owner, c.ty_of(link), true);
+    st.inval_preserving(compose_field(owner, j as u64), key, u64::MAX, op.span, false, &saved);
+    true
 }
 
 // The argument copy can carry only retained string fields. The helper
 // still writes the incoming record, even when that copy has no root edge.
-pub(super) fn retained_write(c: &Checked, cfg: &Scfg, st: &mut State, src: u32, expression: ExprId, fields: u64, span: ScfgSpan) -> bool {
+pub(super) fn retained_write(
+    c: &Checked, cfg: &Scfg, st: &mut State, src: u32, expression: ExprId, fields: u64, op: ScfgOp,
+) -> bool {
+    let span = op.span;
     let key = expr_key(c, cfg, expression, 0);
     if root_kind(key) != SC_ROOT_PARAM || root_only(key) != key { return false; }
     let slot = place_key(cfg, src);
+    if fields == 1 << 63 {
+        let first = {
+            let mut deps = st.source_deps(slot).copied();
+            deps.next().filter(|_| deps.next().is_none())
+        };
+        if first.is_some_and(|d| nested_push(c, cfg, st, op, expression, key, d)) { return true; }
+    }
     let mut seen = false;
     for &d in st.source_deps(slot).filter(|d| d.physical()) {
         if !retained_param(c, cfg, slot, key, expression.0, d) { return false; }

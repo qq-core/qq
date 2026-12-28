@@ -276,7 +276,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                 let fields = if slot.close_p || callee.is_none() { 0 } else if pi == 0 { cs.mut_p0_fmask } else { parameter::pushed_field(c, op.origin_expr, pi) };
                 if fields != 0 && fields & (1 << 63) == 0 && parameter::precise(c, cfg, st, arg_place(i), arg.expr) {
                     parameter::mutated(cfg, st, arg_place(i), fields, op.span, shared && swap, expr_key(c, cfg, arg.expr, 0));
-                } else if slot.close_p || !parameter::retained_write(c, cfg, st, arg_place(i), arg.expr, fields, op.span) {
+                } else if slot.close_p || !parameter::retained_write(c, cfg, st, arg_place(i), arg.expr, fields, op) {
                     let record = if !sum.read_records.is_empty() && !slot.glob_p && !slot.close_p
                         && op.target == 1 {
                         effect::input_record(c, sum, op, arg.expr)

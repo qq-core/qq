@@ -148,7 +148,29 @@ fn flat_argument(c: &Checked, facts: &Facts, sum: &Summary, ty: TyId) -> bool {
     matches!(c.types.get(ty), Ty::Struct(_)) && !facts.escape(ty) && facts.plain_value(c, ty, 2)
 }
 
-// Preserve only direct copies of an incoming field, never views obtained through that pointer.
+// An isolated vector write cannot reach the element of a different vector.
+// Require exactly the two fresh loans through the saved pointer and its incoming field.
+fn indexed_copies(c: &Checked, st: &State, item: StructId, field: u64, saved: &mut Vec<u64>) {
+    if saved.len() != 1 { return; }
+    let copy = saved[0];
+    let plain = |d: &Dep| d.kind == 1 && d.generation == 0 && d.storage.is_none() && !d.address
+        && !d.conditional && !d.epoch && !d.carried;
+    for (i, d) in st.deps.iter().enumerate() {
+        if root_only(d.target) != copy || d.target & (1 << 52) != 0 || !plain(d)
+            || root_kind(d.place) != SC_ROOT_LOCAL || root_only(d.place) != d.place { continue; }
+        let tag = field_tag(d.target);
+        if !(1..=31).contains(&tag) { continue; }
+        let Some(f) = c.types.structs[item.0 as usize].fields.get(tag as usize - 1) else { continue };
+        let Some((_, false, elem)) = c.vec_buf_elem(f.ty) else { continue };
+        if elem == c.types.u8_ || !is_scalar_ty(c, elem) { continue; }
+        let mut rest = st.deps.iter().enumerate().filter(|(j, a)| *j != i && a.place == d.place);
+        let Some((_, other)) = rest.next() else { continue };
+        if rest.next().is_none() && plain(other) && other.origin == d.origin
+            && other.target == compose_field(field, tag - 1) { saved.push(d.place); }
+    }
+}
+
+// General calls preserve only the copied pointer, leaving derived loans subject to mutation.
 pub(super) fn incoming_copies(
     c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, sum: &Summary, fid: u32, expr: ExprId,
 ) -> Vec<u64> {
@@ -174,9 +196,11 @@ pub(super) fn incoming_copies(
         let tag = field_tag(d.target);
         if !(1..=31).contains(&tag) || d.target & (1 << 52) != 0 { continue; }
         let Some(f) = record.fields.get(tag as usize - 1) else { continue };
-        if sum.stable(c, f.ty).is_none_or(|item| item == sid) { continue; }
+        let Some(item) = sum.stable(c, f.ty).filter(|&item| item != sid) else { continue };
         if !copy::incoming_parameter(c, cfg, st, expr, key) { break; }
-        return assign::field_pointer::copied_field_pointers(c, cfg, st, d.target, f.ty, isolated);
+        let mut saved = assign::field_pointer::copied_field_pointers(c, cfg, st, d.target, f.ty, isolated);
+        if isolated { indexed_copies(c, st, item, d.target, &mut saved); }
+        return saved;
     }
     Vec::new()
 }

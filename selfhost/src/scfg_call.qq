@@ -159,7 +159,7 @@ _argument_effects(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op S
    src=cfg.values[arg_s+i];fields=if sf.close_p||efid==NO: 0 elif pi==0: cs.mut_p0_fmask else: pushed_field(sm,ex.a,pi)
    if fields!=0&&(fields & (1<<63))==0&&param_precise(sm,cfg,st,src,ae0):
     param_mutated(cfg,st,src,fields,op.span,shared_swap,expr_place_key(sm,cfg.fn_id,ae0))
-   elif sf.close_p||!retained_write(sm,cfg,st,src,ae0,fields,op.span):
+   elif sf.close_p||!retained_write(sm,cfg,st,src,ae0,fields,op):
     rec=NO
     if sum.read_records.len!=0&&!sf.glob_p&&!sf.close_p&&op.target==1:
      rec=scfg_reach.input_record(sm,sum,ex.a,ae0)

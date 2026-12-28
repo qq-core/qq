@@ -32,8 +32,34 @@ def offset_cases():
     yield "earlier_mutation", untrusted + " _=grow(&b); _=p+1\n", [("E130", 7, 16)]
 
 
+def saved_vector_cases():
+    decl = """import std/vec
+struct Table: names Vec<uint>, ids Vec<uint>
+struct Outer: tab *Table, n uint
+grow(o *Outer,v uint) uses alloc: o.tab.names.push(v)
+"""
+    body = """read(o *Outer,b bool) uint uses alloc:
+ t=o.tab
+ p=&t.names[0]
+ grow(v=1,o=o)
+ *p
+"""
+    stale = [("E130", 9, 3)]
+    yield "saved_vector", decl + body, stale
+    yield "saved_vector_branch", decl + body.replace("[0]", "[if b: 0 else: 1]"), stale
+    yield "saved_vector_sibling", decl + body.replace("t.names", "t.ids"), []
+    yield "saved_vector_inline", decl + body.replace("t.names", "o.tab.ids"), []
+    yield "saved_vector_handle", decl + body.replace(" *p", " t.names.len"), []
+    yield "saved_vector_local", decl + body.replace("grow(v=1,o=o)", "t.names.push(1)"), stale
+    both = decl.replace(" o.tab.names.push(v)", "\n o.tab.names.push(v)\n o.tab.ids.push(v)")
+    yield "saved_vector_both", both + body.replace("t.names", "t.ids"), [("E130", 11, 3)]
+    twin = decl.replace("n uint", "alt *Table")
+    yield "saved_vector_possible_alias", twin + body.replace("t=o.tab", "t=o.alt"), stale
+
+
 def cases():
     yield from offset_cases()
+    yield from saved_vector_cases()
     yield "pointee_write", """f() uint uses mem:
  a=1
  p=&a

@@ -58,6 +58,13 @@ _pointer_field(sm *Sema, eid uint) bool:
   cur=ex.a
  false
 
+_vector_field(sm *Sema,id uint) bool:
+ if id>=sm.ctx.exprs.len||id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_FIELD: return false
+ base=sm.ctx.exprs[id].a
+ if base>=sm.einfo.len||sm.einfo[base].rk!=RK_LOCAL||!sm.is_ptr(sm.einfo[base].ty): return false
+ ty=sm.einfo[id].ty
+ ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&is_scalar_ty(sm,sm.vec_buf_elem(ty))
+
 // The address operation reads the evaluated pointer, including across an index branch.
 pkg indexed_source(sm *Sema,cfg const *Scfg,at,inner uint,suffix *Vec<uint>) uint uses alloc:
  if inner==NO||inner>=sm.ctx.exprs.len||sm.ctx.exprs[inner].kind!=EK_INDEX: return NO
@@ -74,7 +81,7 @@ pkg indexed_source(sm *Sema,cfg const *Scfg,at,inner uint,suffix *Vec<uint>) uin
    kind=sm.tys[sm.einfo[base].ty].kind
    if kind in K_STR,K_BYTES,K_SLICE:
     pref=base;break
-   if !(kind in K_ARRAY,K_PTR): return NO
+   if !(kind in K_ARRAY,K_PTR)&&!(cur==inner&&_vector_field(sm,base)): return NO
   elif ex.kind==EK_DEREF: base=ex.a
   else: return NO
   if base<sm.einfo.len&&sm.einfo[base].ty<sm.tys.len&&(sm.tys[sm.einfo[base].ty].kind in K_PTR,K_SLICE):
@@ -86,6 +93,15 @@ pkg indexed_source(sm *Sema,cfg const *Scfg,at,inner uint,suffix *Vec<uint>) uin
   j--;o=cfg.ops[j]
   if o.origin_expr==pref&&o.dst!=NO&&(o.kind in SC_ASSIGN,SC_COPY,SC_MOVE,SC_BORROW,SC_CALL): return o.dst
  NO
+
+_anchor_place(st *ScfgState,op ScfgOp,dst,key uint,flags byte) uses alloc:
+ use backing=vec.new<ScfgDep>()
+ collect_source_deps(&st.deps,key,&backing)
+ st.clear_deps_of(dst)
+ _=st.add_dep(dst,key,0,op.span,op.flags,flags)
+ for d in backing:
+  if d.kind==3: _=st.add_dep(dst,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
+
 _indexed_address(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, inner, dst uint) bool uses alloc:
  if st.current_op==0: return false
  use suffix=vec.new<uint>()
@@ -96,7 +112,9 @@ _indexed_address(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, inner, dst
  has_phys=false
  for di..sdeps.len { if dep_physical(sdeps[di]) { has_phys=true; break } }
  if !has_phys: return false
- st.clear_deps_of(dst)
+ // Keep the local vector loan as well. Either path can grow the same backing.
+ if _vector_field(sm,sm.ctx.exprs[inner].a): _anchor_place(st,op,dst,place_key(cfg,op.place),0)
+ else: st.clear_deps_of(dst)
  for di..sdeps.len:
   d=sdeps[di]
   if !dep_physical(d):
@@ -219,9 +237,7 @@ pkg transfer_borrow(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum
   elif op.subkind==0 && _view_table(sm, op.origin_expr):
    st.clear_deps_of(dk); borrow_table(st, dk, tk, op.span)
   else:
-   use backing=vec.new<ScfgDep>(); collect_source_deps(&st.deps, tk, &backing)
-   st.clear_deps_of(dk); _=st.add_dep(dk, tk, 0, op.span, op.flags, addr_fl)
-   for bi..backing.len { d=backing[bi]; if d.kind==3: _=st.add_dep(dk, d.target, d.gen, d.origin, d.kind, d.flags, d.storage_place, d.storage_tail) }
+   _anchor_place(st,op,dk,tk,addr_fl)
  if !dir_addr && !with_ptr:
   identity=scfg_element_address.identity_reborrow(sm,cfg,op,trk)
   for di..st.deps.len:

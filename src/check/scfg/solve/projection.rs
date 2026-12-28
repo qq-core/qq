@@ -51,6 +51,13 @@ fn pointer_field(c: &Checked, mut id: ExprId) -> bool {
     false
 }
 
+fn vector_field(c: &Checked, id: ExprId) -> bool {
+    let Expr::Field { base, .. } = c.program.arena.get_expr(id).0 else { return false };
+    matches!(c.expr_res.get(base), Some(ExprRes::Local(_)))
+        && matches!(c.types.get(c.ty_of(*base)), Ty::Ptr { .. })
+        && c.vec_buf_elem(c.ty_of(id)).is_some_and(|(_, ptr, elem)| !ptr && is_scalar_ty(c, elem))
+}
+
 fn indexed_pointer_prefix(c: &Checked, mut id: ExprId) -> Option<(ExprId, Vec<Option<u64>>)> {
     if !matches!(c.program.arena.get_expr(id).0, Expr::Index { .. }) { return None; }
     let mut suffix = Vec::new();
@@ -65,7 +72,8 @@ fn indexed_pointer_prefix(c: &Checked, mut id: ExprId) -> Option<(ExprId, Vec<Op
                 suffix.push(None);
                 let ty = c.ty_of(*base);
                 if c.types.is_slice_like(ty) { return Some((*base, suffix)); }
-                if !matches!(c.types.get(ty), Ty::Array { .. } | Ty::Ptr { .. }) { return None; }
+                if !matches!(c.types.get(ty), Ty::Array { .. } | Ty::Ptr { .. })
+                    && !(suffix.len() == 1 && vector_field(c, *base)) { return None; }
                 *base
             }
             Expr::Deref(base) => *base,
@@ -85,12 +93,25 @@ pub(super) fn indexed_source(c: &Checked, cfg: &Scfg, at: usize, inner: ExprId) 
     Some((value.dst, suffix))
 }
 
+fn anchor_place(st: &mut State, op: ScfgOp, dst: u64, key: u64, address: bool) {
+    let backing: Vec<_> = st.source_deps(key).filter(|d| d.kind == 3).copied().collect();
+    st.clear_deps(dst);
+    let d = Dep { place: dst, target: key, origin: op.span, kind: op.flags, address, ..Dep::default() };
+    let _ = add_dep(st, d);
+    for dep in backing { let _ = add_dep(st, Dep { place: dst, ..dep }); }
+}
+
 fn indexed_address(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, inner: ExprId, dst: u64) -> bool {
     let Some(at) = st.current_op.checked_sub(1) else { return false };
     let Some((source, suffix)) = indexed_source(c, cfg, at as usize, inner) else { return false };
     let deps: Vec<_> = st.source_deps(place_key(cfg, source)).copied().collect();
     if !deps.iter().any(|d| d.physical()) { return false; }
-    st.clear_deps(dst);
+    // Keep the local vector loan as well. Either path can grow the same backing.
+    if let Expr::Index { base, .. } = c.program.arena.get_expr(inner).0 && vector_field(c, *base) {
+        anchor_place(st, op, dst, place_key(cfg, op.place), false);
+    } else {
+        st.clear_deps(dst);
+    }
     for d in deps {
         if !d.physical() {
             let _ = add_dep(st, Dep { place: dst, ..d });
@@ -265,10 +286,7 @@ pub(super) fn borrow(
         st.clear_deps(dk);
         borrow_table(st, dk, tk, op.span);
     } else {
-        let backing: Vec<_> = st.source_deps(tk).filter(|d| d.kind == 3).copied().collect();
-        st.clear_deps(dk);
-        let _ = add_dep(st, Dep { place: dk, target: tk, origin: op.span, kind: op.flags, address: direct_address, ..Dep::default() });
-        for dep in backing { let _ = add_dep(st, Dep { place: dk, ..dep }); }
+        anchor_place(st, op, dk, tk, direct_address);
     }
     if !direct_address && !with_pointer {
         let identity = call::element_address::identity_reborrow(c, cfg, op, trk);
