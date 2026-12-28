@@ -120,7 +120,7 @@ test "each worker increments once":
 - Expect `invalid` with `_=parse("bad") catch { invalid: return }?` then `assert(false)`. Other tags fail via `?`.
 - `qq fmt --check FILE` checks, `-w` writes. Rebuild with `--no-cache`. `qq safety --json FILE` lists obligations.
 - `qq profile --json FILE` samples Linux x64 and ARM64 programs.
-- Use F5 or **qq: Debug Test** in VS Code. `qq dap` takes a `program` path and optional exact `test` name.
+- On Linux, VS Code supports F5 and **qq: Debug Test**. `qq dap` launch takes `program` and optional `test`.
 - Run `qq add SOURCE --dry-run --json` and `qq pkg-verify --json`. Minimize `[allow-unsafe]` grants.
 
 See [language rules](../../SPEC.md) and [module contracts](../../STABILITY.md).
