@@ -1,0 +1,87 @@
+import std/async
+import std/net
+import std/par
+import std/sync
+import std/tls13
+import std/tls_io
+import std/tls_net
+import std/ws
+import std/ws_io
+import std/ws_io: TlsErr
+import std/ws_session as sessions
+
+const _ROUNDS=4
+struct _Bridge:
+ udp net.UdpSocket
+ wire tls_io.Stream
+ session sessions.Session
+ reader ws_io.Reader
+ done par.Shared<sync.Atomic>
+ until,seq uint
+ client,datagram bool
+
+_Bridge.poll(_ async.Turn<_Bridge>) async.Step uses alloc io net sync:
+ assert(clock_ns()<until)
+ _drive() !_ {assert(false);async.done()}
+
+_Bridge._drive() async.Step!TlsErr uses alloc io net sync:
+ code byte[1]=[seq as byte]
+ if datagram:
+  if client:
+   n=udp.try_send(code[..]) !wouldblock: return async.wait_write_until(udp.fd(),until)
+   assert(n==1)
+   seq++
+  else:
+   buf byte[1]
+   packet=udp.try_receive(buf[..]) !wouldblock: return async.wait_read_until(udp.fd(),until)
+   assert(packet.n==1&&!packet.truncated&&buf==code)
+   session.ping(buf[..])?
+  datagram=false
+  return async.ready()
+
+ step,next=reader.poll_tls(&session,&wire,until)?
+ if event=next:
+  if event.opcode==ws.OP_CLOSE:
+   assert(event.close_code()==1000&&seq==_ROUNDS)
+  elif client:
+   assert(event.opcode==ws.OP_PING)
+   datagram=seq<_ROUNDS
+  else:
+   assert(event.opcode==ws.OP_PONG&&event.payload.as_str()==code[..] as str)
+   seq++
+   if seq==_ROUNDS: session.start_close()?
+   else:
+    // The client sends the next datagram before flushing its pong.
+    datagram=true
+    return async.wait_read_until(udp.fd(),until)
+ if step.state==async.DONE:
+  assert(session.finished()&&wire.pending()==0&&seq==_ROUNDS)
+  assert(reader.buffered()==0&&wire.buffered()==0)
+  _=done.as_ref().inc()
+ step
+
+test "one task alternates UDP reads and WebSocket pongs on different descriptors":
+ use ln=net.listen("127.0.0.1",0)?
+ left=net.connect("127.0.0.1",ln.port()?)?
+ right=ln.accept()?
+ ch=tls_net.client_start(&left,"localhost",tls13.GROUP_X25519)?
+ sh=tls_net.server_start(&right,"","",tls13.GROUP_X25519)?
+ c=tls_io.stream(tls_net.client_finish(left,&ch,"")?)?
+ s=tls_io.stream(tls_net.server_finish(right,&sh)?)?
+ a=net.udp_bind("::1",0)?
+ b=net.udp_bind("::1",0)?
+ src=a.local_addr()?
+ dst=b.local_addr()?
+ a.connect(dst)?
+ b.connect(src)?
+ rt=async.runtime<_Bridge>()
+ done=par.shared(sync.atomic(0))
+ until=net.deadline_after(10_000)?
+ _=rt.spawn(_Bridge{udp=b wire=s session=sessions.session(ws.ROLE_SERVER)? done=done.clone() datagram=true =until})
+ _=rt.spawn(_Bridge{udp=a wire=c session=sessions.session(ws.ROLE_CLIENT)? done=done.clone() client=true
+  datagram=true =until})
+ rt.run()?
+ assert(rt.active_count()==0&&done.as_ref().load()==2&&done.strong_count()==1)
+ for peer in [src,dst]:
+  use rebound=net.udp_bind("::1",peer.port)?
+  assert(rebound.local_addr()?==peer)
