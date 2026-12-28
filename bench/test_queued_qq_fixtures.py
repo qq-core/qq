@@ -20,6 +20,7 @@ FIXTURES = {
             "json cursor leaves failed advances and mismatched delimiters unconsumed",
             "json shortest finite floats and nonfinite rollback",
             "json ArrIter and ObjIter pull iteration with alloc, live views, and error checks",
+            "json raw strings stop at the first flagged byte in each word",
             "json ObjIter keeps raw keys and validates the next separator at word boundaries",
             "json ObjIter scans compact key delimiters across word boundaries",
             "JSON unsigned member spans preserve numeric grammar and overflow",
