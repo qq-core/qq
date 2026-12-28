@@ -146,7 +146,15 @@ test "how far apart are the two temperatures":
 
 *Listing 1.3e. Matching a forecast with two temperatures*
 
-In the call we named `high` first. In the declaration, `low` comes first. The pattern `.range(a,b)` follows the declaration, so `a` gets `-2` and `b` gets `7`. The difference is 9. Swap the two named arguments in the call and run the test again. Each value still goes to the same field.
+Save Listing 1.3e as `main.qq` and run `qq test main.qq`. The pattern `.range(a,b)` follows the declaration, so `a` gets `-2` and `b` gets `7`. Swap the two named arguments in the call and run the test again. The difference is still 9.
+
+Now change just the match arm to `.range(high,low): high-low`. Run `qq test -t interp main.qq`. The interpreter points to the first assertion. We used the same names as the declaration. What went wrong?
+
+Run `qq doc --no-deps main.qq` and look for `range(low, high int)`. The first field is the low temperature. In the pattern we gave that value the local name `high`. So `high-low` computes `-2 - 7`, which gives us `-9`.
+
+Change the arm to `.range(low,high): high-low` and run the test again. Now the names agree with the field order and the test passes.
+
+Try `qq doc --compact main.qq` too. A compiler built from the current source shows both fields. On the published v0.8.21 SDK the compact entry stops at `enum Forecast`. The `--no-deps` command above shows the fields on both versions.
 
 In `.steady(_)`, the underscore ignores the temperature. We already know the difference is zero. If you only need the low in a `.range` arm, write `.range(a,_)`. Compare that with a whole `_` arm, which accepts any remaining variant.
 
