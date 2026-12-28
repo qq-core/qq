@@ -77,22 +77,19 @@ pkg destination(sm *Sema,f Frame,slots *Vec<uint>,t uint,relay bool) uint uses a
  sm.add_typed_expr(Expr{kind=EK_ADDROF a=local},ExprInfo{ty=ptr iface_impl=NO})
 
 _call(sm *Sema,f Frame,slots *Vec<uint>,id uint,relay bool) uses alloc mem:
- ctx=sm.ctx
- ex=ctx.exprs[id]
+ ex=sm.ctx.exprs[id]
  ei=sm.einfo[id]
- callee=sm.fns[sm.einfo[ex.a].r1]
- start=ctx.cargs.len
- for i..ex.ival:
-  a=ctx.cargs[ex.d+i]
-  ctx.cargs.push(a)
- for i..callee.err_n:
-  t=err_runtime.slot_type(sm,callee,i)
+ callee=sm.einfo[ex.a].r1
+ start=sm.ctx.cargs.len
+ if ex.ival!=0: sm.ctx.cargs.extend_from_within(ex.d,ex.d+ex.ival)
+ for i..sm.fns[callee].err_n:
+  t=err_runtime.slot_type(sm,sm.fns[callee],i)
   if t==NO: continue
   arg=destination(sm,f,slots,t,relay)
-  ctx.cargs.push(CallArg{val=arg})
- count=ctx.cargs.len-start
- ctx.exprs[id].d=start
- ctx.exprs[id].ival=count
+  sm.ctx.cargs.push(CallArg{val=arg})
+ count=sm.ctx.cargs.len-start
+ sm.ctx.exprs[id].d=start
+ sm.ctx.exprs[id].ival=count
  if ei.ord_s!=0:
   sm.einfo[id].ord_s=sm.tids.len
   for j..2:
