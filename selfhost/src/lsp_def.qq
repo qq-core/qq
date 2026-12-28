@@ -284,7 +284,8 @@ Search._type_operand(sm *Sema,root,id uint,generic bool=false):
  ctx=sm.ctx;e=ctx.exprs[id]
  if e.kind in EK_DEREF,EK_GENERIC_REF: _type_operand(sm,root,e.a,e.kind==EK_GENERIC_REF)
  elif e.kind==EK_STRUCT&&e.flag:
-  for j..e.c: _type_operand(sm,root,ctx.lfields[e.b+j].val)
+  start=e.b
+  for j..e.c: _type_operand(sm,root,sm.ctx.lfields[start+j].val)
  elif wants(e.s):
   if e.kind==EK_IDENT&&!generic:
    if lsp_lookup.generic_source(ctx,ctx.mods[root],e):
@@ -297,63 +298,76 @@ Search._type_operand(sm *Sema,root,id uint,generic bool=false):
   if loc=bound_name(sm,root,qual,e.s,pk): record(ctx,ctx.mods[root].file,e.s,loc)
 
 Search._expression(sm *Sema,root,i uint):
- ctx=sm.ctx
- m=ctx.mods[root]
- e=ctx.exprs[i]
- if e.kind==EK_MATCH: _patterns(sm,root,e.a,e.b,e.c)
- if e.kind==EK_FIELD&&e.a<sm.einfo.len&&i<sm.einfo.len:
-  rk=sm.einfo[i].rk
-  if rk==RK_ENUM_VAL||((rk in RK_CONST,RK_CONST_STR)||lsp_lookup.generic_source(ctx,m,e))&&reflect.is_any_ty_prop(e.s):
-   _type_operand(sm,root,e.a)
- if e.kind==EK_FIELD&&e.a<ctx.exprs.len&&lsp_lookup.generic_source(ctx,m,e):
-  base=ctx.exprs[e.a]
-  if base.kind==EK_IDENT&&wants(base.s):
-   shadow,_,kind=lsp_complete.lexical(sm,root,e.a,base.s)
-   if !shadow&&kind!=5&&kind!=6&&!reflect.has_non_fn_val(sm,root,base.s,true)&&_enum_member(sm,root,base.s,e.s)!=none:
-    if owner=bound_name(sm,root,"",base.s,imports.PK_TYPE): record(ctx,m.file,base.s,owner)
- if e.kind in EK_IDENT,EK_FIELD,EK_DOTIDENT:
+ ctx=sm.ctx;e=ctx.exprs[i]
+ kind=e.kind;fi=ctx.mods[root].file
+ if kind==EK_MATCH:
+  _patterns(sm,root,e.a,e.b,e.c)
+  return
+ if kind==EK_FIELD:
+  base_id=e.a
+  if base_id<sm.einfo.len&&i<sm.einfo.len:
+   rk=sm.einfo[i].rk
+   if rk==RK_ENUM_VAL||((rk in RK_CONST,RK_CONST_STR)||lsp_lookup.generic_source(ctx,ctx.mods[root],e))&&reflect.is_any_ty_prop(e.s):
+    _type_operand(sm,root,base_id)
+  ctx=sm.ctx;e=ctx.exprs[i]
+  if base_id<ctx.exprs.len&&lsp_lookup.generic_source(ctx,ctx.mods[root],e):
+   base=ctx.exprs[base_id]
+   if base.kind==EK_IDENT&&wants(base.s):
+    shadow,_,typ=lsp_complete.lexical(sm,root,base_id,base.s)
+    if !shadow&&typ!=5&&typ!=6&&!reflect.has_non_fn_val(sm,root,base.s,true)&&_enum_member(sm,root,base.s,e.s)!=none:
+     if owner=bound_name(sm,root,"",base.s,imports.PK_TYPE): record(ctx,fi,base.s,owner)
+ if kind in EK_IDENT,EK_FIELD,EK_DOTIDENT:
   if !wants(e.s): return
+  loc ?Location
   if i>=sm.einfo.len||sm.einfo[i].rk==RK_NONE:
-   at=suggest.name_start(ctx,e) else return
+   at=suggest.name_start(sm.ctx,e) else return
    if seen.has(at)||target.file==NO&&lsp_bounds.point(sm,root,self): return
-   if loc=_untyped(sm,root,i,at,!editing&&!rename_lookup): record(ctx,m.file,e.s,loc)
-   else: unknown(ctx,m.file,e.s)
-   return
-  if loc=_expr(sm,root,i): record(ctx,m.file,e.s,loc)
-  else: unknown(ctx,m.file,e.s)
- elif e.kind==EK_CALL:
+   loc=_untyped(sm,root,i,at,!editing&&!rename_lookup)
+  else: loc=_expr(sm,root,i)
+  ctx=sm.ctx;name=ctx.exprs[i].s
+  if found=loc: record(ctx,fi,name,found)
+  else: unknown(ctx,fi,name)
+ elif kind==EK_CALL:
+  callee=e.a;start=e.d;n=e.ival
   // Explicit constructor type arguments can be stored on the call.
-  if e.c>0&&!editing&&!rename_lookup&&e.a<ctx.exprs.len&&(e.a>=sm.einfo.len||sm.einfo[e.a].rk==RK_NONE):
-   cal=ctx.exprs[e.a]
-   if cal.kind==EK_FIELD&&wants(cal.s)&&lsp_lookup.generic_source(ctx,m,cal):
-    if loc=_specialized_enum_member(sm,root,cal.a,e.c,cal.s,true): record(ctx,m.file,cal.s,loc)
-  if ctx.errs>0&&sm.mod_map.len==0&&e.a<ctx.exprs.len:
-   cal=ctx.exprs[e.a]
-   if cal.kind==EK_IDENT&&wants(cal.s)&&!lsp_complete.shadowed(sm,root,e.a,cal.s):
-    if loc=_decl(sm,root,root,cal.s,imports.PK_CALLABLE): record(ctx,m.file,cal.s,loc)
-  for j..e.ival:
-   arg=e.d+j;a=ctx.cargs[arg]
+  if e.c>0&&!editing&&!rename_lookup&&callee<ctx.exprs.len&&(callee>=sm.einfo.len||sm.einfo[callee].rk==RK_NONE):
+   cal=ctx.exprs[callee]
+   if cal.kind==EK_FIELD&&wants(cal.s)&&lsp_lookup.generic_source(ctx,ctx.mods[root],cal):
+    if loc=_specialized_enum_member(sm,root,cal.a,e.c,cal.s,true):
+     ctx=sm.ctx
+     record(ctx,fi,ctx.exprs[callee].s,loc)
+  ctx=sm.ctx
+  if ctx.errs>0&&sm.mod_map.len==0&&callee<ctx.exprs.len:
+   cal=ctx.exprs[callee]
+   if cal.kind==EK_IDENT&&wants(cal.s)&&!lsp_complete.shadowed(sm,root,callee,cal.s):
+    if loc=_decl(sm,root,root,cal.s,imports.PK_CALLABLE): record(ctx,fi,cal.s,loc)
+  for j..n:
+   arg=start+j;a=sm.ctx.cargs[arg]
    if !a.has_name||a.is_def||!wants(a.name): continue
-   if loc=_label(sm,root,e.a,arg):
-    if editing&&loc.same(target)&&lsp_lookup.generic_source(ctx,m,e): dependent=true
-    record(ctx,m.file,a.name,loc)
-   else: unknown(ctx,m.file,a.name)
- elif e.kind==EK_STRUCT:
+   loc=_label(sm,root,callee,arg)
+   ctx=sm.ctx;name=ctx.cargs[arg].name
+   if found=loc:
+    if editing&&found.same(target)&&lsp_lookup.generic_source(ctx,ctx.mods[root],ctx.exprs[i]): dependent=true
+    record(ctx,fi,name,found)
+   else: unknown(ctx,fi,name)
+ elif kind==EK_STRUCT:
+  start=e.b
   for j..e.c:
-   f=ctx.lfields[e.b+j]
+   ctx=sm.ctx;id=start+j;f=ctx.lfields[id]
    if !f.has_name||!wants(f.name): continue
    if f.val>=ctx.exprs.len: continue
    // Shorthand fields can bind both a field and a value.
+   loc ?Location=none
    if ctx.exprs[f.val].s.ptr==f.name.ptr:
     if field=_field(sm,root,i,f.name):
      if value=_expr(sm,root,f.val):
       if !field.same(value):
        if target.file==NO: ambiguous=true
        elif target.same(field)||target.same(value): conflict=true
-    unknown(ctx,m.file,f.name)
-    continue
-   if loc=_field(sm,root,i,f.name): record(ctx,m.file,f.name,loc)
-   else: unknown(ctx,m.file,f.name)
+   else: loc=_field(sm,root,i,f.name)
+   ctx=sm.ctx;name=ctx.lfields[id].name
+   if found=loc: record(ctx,fi,name,found)
+   else: unknown(ctx,fi,name)
 
 // A generic body can name an enum variant before any specialization exists.
 _specialized_enum_member(sm const *Sema,root,key,n uint,nm str,called bool=false) ?Location:
