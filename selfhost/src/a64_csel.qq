@@ -1,0 +1,182 @@
+/// AArch64 conditional selects for scalar expressions.
+import a64_gen.*
+import ast.*
+import tys.*
+
+_is_local(sm *Sema,id uint) bool: sm.ctx.exprs[id].kind==EK_IDENT&&sm.einfo[id].rk==RK_LOCAL
+
+_can_csel_arm(sm *Sema,eid,rty uint) bool:
+ ex=sm.ctx.exprs[eid];ei=sm.einfo[eid]
+ if ei.ty!=rty||!is_scalar(sm,ei.ty): return false
+ if ex.kind==EK_CAST&&sm.tys[rty].kind==K_INT: return bk_util.const_u64(sm,eid).ok
+ if ei.rk==RK_CONST||(ei.rk==RK_ENUM_VAL&&!sm.enums[ei.r1].is_tagged)||(ex.kind in EK_INT,EK_CHAR,EK_BOOL): return true
+ if ex.kind==EK_IDENT&&(ei.rk==RK_LOCAL||(ei.rk==RK_SELF_FIELD&&a64_reg.can_simple(sm,eid,rty))): return true
+ if (ex.kind==EK_UNARY&&ex.a==UO_NEG&&sm.tys[rty].kind==K_INT&&
+  (a64_opt.const_u64(sm,eid).ok||(sm.tys[rty].a==64&&_is_local(sm,ex.b)))): return true
+ if ex.kind!=EK_BINARY||sm.tys[rty].kind!=K_INT: return false
+ lb=_is_local(sm,ex.b)
+ rc=_is_local(sm,ex.c)
+ if ex.a==BO_ADD||ex.a==BO_SUB:
+  if lb&&a64_reg.small_imm(sm,ex.c) <=0xfff: return true
+  if sm.tys[rty].a==64&&((lb&&rc)||(ex.a==BO_SUB&&rc&&a64_reg.small_imm(sm,ex.b) <=0xfff)): return true
+ if lb&&(ex.a in BO_AND,BO_OR,BO_XOR)&&!sm.tys[rty].flag {
+  c=a64_opt.const_u64(sm,ex.c)
+  return c.ok&&a64_asm.encode_logical_imm(c.v)!=NO&&(sm.tys[rty].a==64||c.v < (1 <<sm.tys[rty].a))
+ }
+ false
+
+_local_reg(g *AGen,id,ty,tmp uint) uint uses alloc:
+ pr=a64_reg.pinned_of(g,id)
+ if pr!=0: return pr
+ ld_loc(g,tmp,g.sm.einfo[id].r1,ty)
+ tmp
+
+emit_csel_arm_pub(g *AGen,eid,tmp uint) uint uses alloc:
+ pr=a64_reg.pinned_of(g,eid);if pr!=0: return pr
+ ex=g.sm.ctx.exprs[eid];ei=g.sm.einfo[eid]
+ if ex.kind==EK_CAST: return a64_reg.load_imm64(g,tmp,bk_util.const_u64(g.sm,eid).v)
+ if ex.kind==EK_BINARY:
+  if ex.a==BO_ADD||ex.a==BO_SUB:
+   if _is_local(g.sm,ex.b):
+    lr=_local_reg(g,ex.b,ei.ty,tmp)
+    imm=a64_reg.small_imm(g.sm,ex.c)
+    if imm <=0xfff {
+     if ex.a==BO_ADD: g.a.add_imm(tmp,lr,imm) else: g.a.sub_imm(tmp,lr,imm)
+     norm_reg(g,tmp,ei.ty)
+     return tmp
+    }
+    rr=_local_reg(g,ex.c,ei.ty,16)
+    if ex.a==BO_ADD {g.a.add(tmp,lr,rr)} else {g.a.sub(tmp,lr,rr)};return tmp
+   g.a.movz(16,a64_reg.small_imm(g.sm,ex.b),0)
+   rr=_local_reg(g,ex.c,ei.ty,tmp)
+   g.a.sub(tmp,16,rr);return tmp
+  lr=_local_reg(g,ex.b,ei.ty,tmp)
+  lb=if ex.a==BO_AND: 0x92000000 elif ex.a==BO_OR: 0xb2000000 else: 0xd2000000
+  g.a.log_imm(lb,tmp,lr,a64_asm.encode_logical_imm(a64_opt.const_u64(g.sm,ex.c).v));return tmp
+ if ex.kind==EK_UNARY {
+  uc=a64_opt.const_u64(g.sm,eid)
+  if uc.ok {g.a.mov_imm64(tmp,uc.v);return tmp}
+  lr=_local_reg(g,ex.b,ei.ty,tmp)
+  g.a.neg(tmp,lr);return tmp
+ }
+ if ex.kind==EK_IDENT&&ei.rk==RK_SELF_FIELD {_=a64_reg.try_emit_simple(g,eid,tmp);return tmp}
+ if ex.kind==EK_IDENT&&ei.rk==RK_LOCAL {ld_loc(g,tmp,ei.r1,ei.ty);return tmp}
+ if ei.rk==RK_CONST {g.a.mov_imm64(tmp,a64_chk.norm_const(ei.r1,g.sm.tys[ei.ty]));return tmp}
+ if ei.rk==RK_ENUM_VAL {g.a.mov_imm64(tmp,ei.r2);return tmp}
+ if ex.kind==EK_BOOL {g.a.movz(tmp,if ex.flag: 1 else: 0,0);return tmp}
+ g.a.mov_imm64(tmp,a64_chk.norm_const(ex.ival,g.sm.tys[ei.ty]));tmp
+
+/// True if `if_id` is a pure single-expr `if c: a else: b` eligible for branchless `csel`.
+is_csel_if(sm *Sema,if_id,rty uint) bool uses mem:
+ if rty==T_VOID||!is_scalar(sm,rty): return false
+ d=sm.ctx.ifs[if_id];if d.has_bind||d.el_n!=0||d.th_n!=1||d.eb_n!=1: return false
+ ts=sm.ctx.stmts[sm.ctx.ids[d.th_s]];es=sm.ctx.stmts[sm.ctx.ids[d.eb_s]]
+ if ts.kind!=SK_EXPR||es.kind!=SK_EXPR||!_can_csel_arm(sm,ts.a,rty)||!_can_csel_arm(sm,es.a,rty): return false
+ ce=sm.ctx.exprs[d.cond]
+ if ce.kind==EK_BINARY&&is_cmp(ce.a) {
+  lt=sm.einfo[ce.b].ty;rt=sm.einfo[ce.c].ty
+  return (is_scalar(sm,sm.unify(lt,rt))&&!sm.is_opt(lt)&&!sm.is_opt(rt)&&
+   (!sm.is_str_like(lt)||!sm.is_str_like(rt))&&(rty!=T_BOOL||a64_opt.is_small_cond(sm,d.cond,0)))
+ }
+ if ce.kind==EK_CHAINED&&ce.d==2&&rty!=T_BOOL:
+  op0=sm.ctx.ids[ce.c];op1=sm.ctx.ids[ce.c+1]
+  if (op0==BO_LE||op0==BO_LT)&&(op1==BO_LE||op1==BO_LT):
+   v0=sm.ctx.ids[ce.a];v1=sm.ctx.ids[ce.a+1];v2=sm.ctx.ids[ce.a+2]
+   t0=sm.einfo[v0].ty;t1=sm.einfo[v1].ty;t2=sm.einfo[v2].ty
+   e2=sm.ctx.exprs[v2]
+   v2_ok=a64_reg.can_simple(sm,v2,t2)||(e2.kind==EK_BINARY&&(e2.a==BO_ADD||e2.a==BO_SUB)&&
+    a64_reg.can_simple(sm,e2.b,t2)&&a64_reg.small_imm(sm,e2.c) <=0xfff)
+   if (sm.tys[t0].kind==K_INT&&sm.tys[t1].kind==K_INT&&sm.tys[t2].kind==K_INT&&
+    a64_reg.can_simple(sm,v0,t0)&&a64_reg.can_simple(sm,v1,t1)&&v2_ok):
+    return true
+ sm.einfo[d.cond].ty==T_BOOL&&((ce.kind==EK_UNARY&&ce.a==UO_NOT&&a64_reg.can_simple(sm,ce.b,T_BOOL))||
+  a64_reg.can_simple(sm,d.cond,T_BOOL))
+
+emit_fp_pair(g *AGen,ex Expr,ty uint) uses alloc mem {
+ a64_expr.emit_coerce(g,ex.b,ty,0)
+ ls=alloc_tmp(g,8);st64_fp(g,0,ls)
+ a64_expr.emit_coerce(g,ex.c,ty,0)
+ g.a.mov_reg(1,0);ld64_fp(g,0,ls)
+}
+
+try_emit_csel(g *AGen,if_id,rty uint) bool uses alloc mem: try_emit_csel_to(g,if_id,rty,0)
+
+// is_csel_if has already checked that the operand can be emitted directly.
+_simple_reg(g *AGen,id,tmp uint) uint uses alloc:
+ pr=a64_reg.pinned_read(g,id)
+ if pr!=0: return pr
+ _=a64_reg.try_emit_simple(g,id,tmp)
+ tmp
+
+/// Emits branchless `cmp/fcmp/ccmp + csel` for pure scalar `if c: a else: b` into `rd`.
+try_emit_csel_to(g *AGen,if_id,rty,rd uint) bool uses alloc mem:
+ if !is_csel_if(g.sm,if_id,rty): return a64_opt12.try_sign_select(g,if_id,rty,rd)
+ d=g.sm.ctx.ifs[if_id]
+ te=g.sm.ctx.stmts[g.sm.ctx.ids[d.th_s]].a
+ ee=g.sm.ctx.stmts[g.sm.ctx.ids[d.eb_s]].a
+ ce=g.sm.ctx.exprs[d.cond]
+ tr=0;er=0;pre=rty==T_BOOL
+ if pre&&(g.esp+2 > g.esp_lim||!a64_opt.is_call_free(g.sm,g.cur_fn,d.cond)): return false
+ oe=g.esp;r9=if pre: 9+oe else: 14;r10=if pre: 10+oe else: 15
+ if pre {tr=emit_csel_arm_pub(g,te,r9);er=emit_csel_arm_pub(g,ee,r10);g.esp=oe+2}
+ cc=0
+ if ce.kind==EK_CHAINED:
+  v0=g.sm.ctx.ids[ce.a];v1=g.sm.ctx.ids[ce.a+1];v2=g.sm.ctx.ids[ce.a+2]
+  op0=g.sm.ctx.ids[ce.c];op1=g.sm.ctx.ids[ce.c+1]
+  lo=a64_reg.small_imm(g.sm,v0);hi=a64_reg.small_imm(g.sm,v2)
+  if lo <=0xfff&&hi <=0xfff&&(op0!=BO_LT||lo < 0xfff)&&(op1!=BO_LT||hi > 0):
+   lo_a=if op0==BO_LT: lo+1 else: lo;hi_a=if op1==BO_LT: hi - 1 else: hi
+   if lo_a <=hi_a&&hi_a - lo_a <=0xfff:
+    vr=_simple_reg(g,v1,16)
+    if lo_a==0: g.a.cmp_imm(vr,hi_a) else {g.a.sub_imm(16,vr,lo_a);g.a.cmp_imm(16,hi_a - lo_a)}
+    cc=a64_asm.CC_LS
+  if cc==0:
+   t01=g.sm.unify(g.sm.einfo[v0].ty,g.sm.einfo[v1].ty);t12=g.sm.unify(g.sm.einfo[v1].ty,g.sm.einfo[v2].ty)
+   r2=a64_reg.pinned_read(g,v2)
+   if r2==0 {
+    a64_expr.emit_val(g,v2,0)
+    g.a.mov_reg(1,0);r2=1
+   }
+   r0=_simple_reg(g,v0,14)
+   r1=_simple_reg(g,v1,15)
+   g.a.cmp(r0,r1)
+   g.a.ccmp(r1,r2,2,a64_opt.int_cc(op0,g.sm.tys[t01].flag))
+   cc=a64_opt.int_cc(op1,g.sm.tys[t12].flag)
+ elif ce.kind!=EK_BINARY||!is_cmp(ce.a):
+  neg=ce.kind==EK_UNARY&&ce.a==UO_NOT;b_id=if neg: ce.b else: d.cond
+  br=_simple_reg(g,b_id,0)
+  g.a.cmp_imm(br,0);cc=if neg: a64_asm.CC_EQ else: a64_asm.CC_NE
+ else:
+  cty=g.sm.unify(g.sm.einfo[ce.b].ty,g.sm.einfo[ce.c].ty);ct=g.sm.tys[cty]
+  if ct.kind==K_FLOAT {
+   dbl=ct.a==64;emit_fp_pair(g,ce,cty)
+   g.a.fmov_to(dbl,0,0);g.a.fmov_to(dbl,1,1);g.a.fcmp(dbl,0,1)
+   cc=a64_opt.fp_cc(ce.a)
+  }
+  else:
+   cc=a64_opt.int_cc(ce.a,ct.kind==K_INT&&ct.flag);imm=a64_reg.small_imm(g.sm,ce.c)
+   pr=a64_reg.pinned_of(g,ce.b);nc=a64_opt.const_u64(g.sm,ce.c)
+   if imm==0&&a64_opt12.try_csel_tst(g,ce,cty) {}
+   elif imm <=0xfff||nc.ok:
+    // Computing the left side in X0 may also need X1.
+    if pr==0: a64_expr.emit_val(g,ce.b,0)
+    if imm <=0xfff: g.a.cmp_imm(pr,imm)
+    elif ct.kind==K_INT&&ct.flag&&ct.a==64&&nc.v>=0xfffffffffffff001: g.a.adds_imm(31,pr,0 - nc.v)
+    else:
+     r1=a64_reg.load_imm64(g,1,a64_chk.norm_const(nc.v,ct))
+     g.a.cmp(pr,r1)
+   else {
+    qr=a64_reg.pinned_of(g,ce.c)
+    if pr!=0&&qr!=0: g.a.cmp(pr,qr)
+    elif pr!=0&&a64_reg.try_emit_simple(g,ce.c,1): g.a.cmp(pr,1)
+    else {
+     a64_expr.emit_val(g,ce.b,0)
+     if a64_reg.try_emit_simple(g,ce.c,1): g.a.cmp(0,1)
+     else {
+      ls=alloc_tmp(g,8);st64_fp(g,0,ls)
+      a64_expr.emit_val(g,ce.c,0)
+      g.a.mov_reg(1,0);ld64_fp(g,0,ls);g.a.cmp(0,1)
+     }
+    }
+   }
+ if pre {g.esp=oe;g.a.csel(rd,tr,er,cc)} else {a64_opt12.emit_csel_res(g,te,ee,rty,rd,r9,r10,cc)};true
