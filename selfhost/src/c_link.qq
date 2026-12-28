@@ -205,7 +205,12 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
  compiler.push("-std=c11");compiler.push(oflag)
  compiler.push("-fno-strict-aliasing");compiler.push("-ffp-contract=off")
  // GNU addr2line 2.42 can select the generated C file for the first DWARF 5 line row.
- if debug&&!is_mac&&!is_win&&!is_dll: compiler.push("-gdwarf-4")
+ if debug&&!is_mac&&!is_win&&!is_dll:
+  compiler.push("-gdwarf-4")
+  // Keep the frame record on paths that would skip the prologue.
+  if opt!="0"&&fs.is_symlink("/proc/self/exe"):
+   compiler.push("-mllvm")
+   compiler.push("-enable-shrink-wrap=false")
  if debug||release:
   compiler.push("-fno-omit-frame-pointer")
   compiler.push(if debug: "-mno-omit-leaf-frame-pointer" else: "-momit-leaf-frame-pointer")
