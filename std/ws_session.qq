@@ -26,7 +26,7 @@ struct Session:
  _parts ws.Reassembler
  _body,_out,_reply str.Buf
  _stride,_start,_written,_replied,_pong_at uint
- _data_turn,_sent_close,_got_close,_failed bool
+ _fragmented,_data_turn,_sent_close,_got_close,_failed bool
 
 /// Set the local role and the maximum message size in bytes. Control frames have their own 125-byte limit.
 session(role byte,max_len uint=16_777_216) Session!badmask|toolarge:
@@ -196,6 +196,18 @@ Session._fragment(src const []byte,end uint) ?Event!badtext uses alloc:
  op,body=pair
  Event{opcode=op payload=body}
 
+// After the header is complete, _used counts buffered bytes of a split data fragment.
+Session._split_fragment(src const []byte) (uint,?Event)!badtext uses alloc:
+ need=_size-_used
+ take=if src.len<need: src.len else: need
+ _parts.append_wire_fragment(src[..take])
+ if take<need {_used+=take;return (take,none)}
+ pos=_offset;_offset=0;_used=0
+ header=_prefix
+ let pair=_parts.finish_wire_fragment(header,pos,_size)? else: return (take,none)
+ op,body=pair
+ (take,Event{opcode=op payload=body})
+
 Session._step(src const []byte) (uint,?Event)!WsErr|rand uses alloc io:
  pos=0
  if _offset==0:
@@ -215,6 +227,10 @@ Session._step(src const []byte) (uint,?Event)!WsErr|rand uses alloc io:
   if _offset==0 {_used+=src.len;return (src.len,none)}
   pos=_offset-_used
   _used=0
+  _fragmented=_prefix[0]<=ws.OP_BIN||_prefix[0]==0x80
+ if _fragmented:
+  n,event=_split_fragment(src[pos..])?
+  return (pos+n,event)
  need=_size-_body.len
  take=if src.len-pos<need: src.len-pos else: need
  _body.push_bytes(src[pos..pos+take])

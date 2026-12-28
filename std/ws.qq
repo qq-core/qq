@@ -1,6 +1,6 @@
 /// Pure-qq RFC 6455 WebSocket handshake (RFC 3174 SHA-1 + Base64) and framing codec.
 
-import std/bytes;import std/crypto;import std/str;import std/ws_wire
+import std/bytes;import std/crypto;import std/math;import std/str;import std/ws_wire
 const OP_CONT byte=0
 const OP_TEXT byte=1
 const OP_BIN byte=2
@@ -55,6 +55,19 @@ Reassembler._finish_fragment(prev uint,fin bool) ?(byte,str.Buf)!badtext uses al
  if !fin: return none
  op=opcode;active=false;opcode=0
  out=buf.take();(op,out)
+
+// Request a power-of-two capacity as split frame bytes arrive.
+pkg Reassembler.append_wire_fragment(data const []byte) uses alloc:
+ n=buf.len+data.len
+ if n>buf.cap: buf.reserve(math.next_pow2(n)-buf.len)
+ buf.push_bytes(data)
+
+// The session has appended every wire byte of a fragment after validating its header.
+pkg Reassembler.finish_wire_fragment(header const []byte,pos,n uint) ?(byte,str.Buf)!badtext uses alloc:
+ if !active {active=true;opcode=header[0]&15}
+ prev=buf.len-n
+ if header[1]>=128: _mask_payload(buf[prev..],frame_mask(header,pos),prev)
+ _finish_fragment(prev,header[0]>=128)?
 
 // The session has validated the complete wire fragment and its length.
 pkg Reassembler.push_wire_fragment(data const []byte,pos uint) ?(byte,str.Buf)!badtext uses alloc:

@@ -67,37 +67,41 @@ test "WebSocket short writes finish a fragment then prioritize a pong":
  client.advance(tail)?
  assert(client.pending().len==0)
 
-test "WebSocket masked continuations preserve message bytes across both feed paths":
+test "WebSocket unpacks fragmented messages across short, split and coalesced reads":
  first="abcde\xf0"
- middle="\x9f\x98\x80 abcdefghi\xe2"
+ middle=str.buf_from("\x9f\x98\x80")
+ for _..131: middle.push("ab")
+ middle.push("\xe2")
  last="\x82\xac plus"
+ expected=f"{first}{middle.as_str()}{last}"
  key byte[4]=[0x91,0x04,0xe3,0x7f]
  middle_key byte[4]=[0xe1,0x1c,0x4a,0x62]
  last_key byte[4]=[0xd3,0x51,0xf0,0x06]
- wire=str.buf_new()
- ws.encode_frame(false,ws.OP_TEXT,first,true,key,&wire)
- a=wire.len
- ws.encode_frame(false,ws.OP_CONT,middle,true,middle_key,&wire)
- b=wire.len
- ws.encode_frame(true,ws.OP_CONT,last,true,last_key,&wire)
- c=wire.len
- ws.encode_frame(true,ws.OP_PING,"next",true,key,&wire)
- for split in [0,8]:
-  use s=sessions.session(ws.ROLE_SERVER)?
-  n,initial=s.feed(wire[..a])?
-  assert(n==a&&initial==none)
-  if split>0:
-   used,part=s.feed(wire[a..a+split])?
-   assert(used==split&&part==none)
-  used,part=s.feed(wire[a+split..b])?
-  assert(used==b-a-split&&part==none)
-  n,final=s.feed(wire[b..])?
-  message=final else trap()
-  assert(n==c-b&&message.opcode==ws.OP_TEXT)
-  assert(message.payload.as_str()=="abcde\xf0\x9f\x98\x80 abcdefghi\xe2\x82\xac plus")
-  n,next=s.feed(wire[c..])?
-  ping=next else trap()
-  assert(n==wire.len-c&&ping.opcode==ws.OP_PING&&ping.payload.as_str()=="next")
+ for role in [ws.ROLE_CLIENT,ws.ROLE_SERVER]:
+  masked=role==ws.ROLE_SERVER
+  wire=str.buf_new()
+  ws.encode_frame(false,ws.OP_TEXT,first,masked,key,&wire)
+  ws.encode_frame(false,ws.OP_CONT,middle.as_str(),masked,middle_key,&wire)
+  ws.encode_frame(false,ws.OP_CONT,last,masked,last_key,&wire)
+  ws.encode_frame(true,ws.OP_CONT,"",masked,key,&wire)
+  end=wire.len
+  ws.encode_frame(true,ws.OP_PONG,"next",masked,key,&wire)
+  for stride in [1,3,5,8,14,64]:
+   use s=sessions.session(role,first.len+middle.len+last.len)?
+   pos=0
+   while pos<end:
+    stop=pos+stride;stop min=wire.len
+    n,event=s.feed(wire[pos..stop])?
+    assert(n>0&&n<=stop-pos)
+    pos+=n
+    if pos<end: assert(event==none)
+    else:
+     message=event else trap()
+     assert(pos==end&&message.opcode==ws.OP_TEXT)
+     assert(message.payload.as_str()==expected.as_str())
+   n,next=s.feed(wire[end..])?
+   pong=next else trap()
+   assert(n==wire.len-end&&pong.opcode==ws.OP_PONG&&pong.payload.as_str()=="next")
 
 test "WebSocket complete data leaves the next wire frame unread":
  message="text \xc3\xa9 \xf0\x9f\x98\x80 end"
