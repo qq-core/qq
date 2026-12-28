@@ -105,15 +105,26 @@ _scan_stmts(cs *CapScan,s,n,base uint) uses alloc:
  cs.sh_names.truncate(base)
 
 _scan_if(cs *CapScan,id uint) uses alloc:
- d=cs.ctx.ifs[id];_scan_e(cs,d.cond)
+ d=cs.ctx.ifs[id]
+ then_s=d.th_s
+ then_n=d.th_n
+ elif_s=d.el_s
+ elif_n=d.el_n
+ else_s=d.eb_s
+ else_n=d.eb_n
+ _scan_e(cs,d.cond)
  mark=cs.sh_names.len
- if d.has_bind: _sh_def(cs,d.bind)
- _scan_stmts(cs,d.th_s,d.th_n,mark)
- for i..d.el_n:
-  el=cs.ctx.elifs[d.el_s+i];_scan_e(cs,el.cond)
-  if el.has_bind: _sh_def(cs,el.bind)
-  _scan_stmts(cs,el.b_s,el.b_n,mark)
- if d.eb_n>0: _scan_stmts(cs,d.eb_s,d.eb_n,mark)
+ if cs.ctx.ifs[id].has_bind: _sh_def(cs,cs.ctx.ifs[id].bind)
+ _scan_stmts(cs,then_s,then_n,mark)
+ for i..elif_n:
+  slot=elif_s+i
+  el=cs.ctx.elifs[slot]
+  start=el.b_s
+  count=el.b_n
+  _scan_e(cs,el.cond)
+  if cs.ctx.elifs[slot].has_bind: _sh_def(cs,cs.ctx.elifs[slot].bind)
+  _scan_stmts(cs,start,count,mark)
+ if else_n>0: _scan_stmts(cs,else_s,else_n,mark)
 
 _scan_match(cs *CapScan,scrut,a_s,a_n uint) uses alloc:
  _scan_e(cs,scrut)
