@@ -300,24 +300,52 @@ _icf_emit_out(wp const *word,fxp const *Fixup,trp const *uint,fpp,fep,fxsp,fxep 
  for fi in init_fxs..init_fxe { fx = trust { fxp[fi] }; fx.idx = new_init + (fx.idx - init_s); out_fx.push(fx) }
  new_init
 
-/// Folds identical non-address-taken ARM64 functions to an iterative fixed point,
-/// compacts `__text` + `fixups`, flushes trap stubs in safe <=200k-word islands,
-/// and relocates `_emit_init`. Preserves `FX_FNADDR` pointer equality and bit-exact determinism.
-icf_compact(a *Asm, fn_pos, fn_end, fn_fxs, fn_fxe, fn_trs, fn_tre, fn_traps *Vec<uint>, fn_el *Vec<byte>, nf, raw_hdr, raw_fx, init_s, init_e, init_fxs, init_fxe uint, has_trap *bool) uint uses alloc mem:
- code=word_icf.Code{words=a.words[..] pos=fn_pos[..nf] end=fn_end[..] fxs=fn_fxs[..] fxe=fn_fxe[..]
+pkg fold(a const *Asm,fn_pos,fn_end,fn_fxs,fn_fxe,fn_trs,fn_tre,fn_traps const *Vec<uint>,
+ nf uint) Vec<uint> uses alloc mem:
+ code=word_icf.Code{words=a.words[..] pos=fn_pos[..nf] end=fn_end[..nf] fxs=fn_fxs[..nf] fxe=fn_fxe[..nf]
   trs=fn_trs[..] tre=fn_tre[..] traps=fn_traps[..] call_kind=FX_FN addr_kind=FX_FNADDR}
- use canon=word_icf.fold(&code,a.fixups[..])
- use out_w = vec.with_cap<word>(a.words.len + 64)
- use out_fx = vec.with_cap<Fixup>(a.fixups.len + 64)
- ov = a.overflow
- new_init = _icf_emit_out(a.words.ptr, a.fixups.ptr, fn_traps.ptr, fn_pos.ptr, fn_end.ptr, fn_fxs.ptr, fn_fxe.ptr, fn_trs.ptr, fn_tre.ptr, canon.ptr, fn_el.ptr, &out_w, &out_fx, nf, raw_hdr, raw_fx, init_s, init_e, init_fxs, init_fxe, fn_traps.len, &ov, has_trap)
- word_ranges.resolve_aliases(canon[..],fn_pos[..],fn_end[..],fn_fxs[..],fn_fxe[..])
- a.overflow = ov
- trust:
-  wp0 = a.words.ptr as uint; wc0 = a.words.cap; wp1 = out_w.ptr as uint; wl1 = out_w.len; wc1 = out_w.cap; a.words.ptr = wp1 as *word; a.words.len = wl1; a.words.cap = wc1; out_w.ptr = wp0 as *word; out_w.len = 0; out_w.cap = wc0
-  fp0 = a.fixups.ptr as uint; fc0 = a.fixups.cap; fp1 = out_fx.ptr as uint; fl1 = out_fx.len; fc1 = out_fx.cap; a.fixups.ptr = fp1 as *Fixup; a.fixups.len = fl1; a.fixups.cap = fc1; out_fx.ptr = fp0 as *Fixup; out_fx.len = 0; out_fx.cap = fc0
- a.no_retarget = a.words.len
- new_init
+ word_icf.fold(&code,a.fixups[..])
+
+pkg struct Compacted:
+ words Vec<word>
+ fixes Vec<Fixup>
+ init uint
+ overflow,has_trap bool
+
+// Relocate the chosen bodies and emit shared epilogues and trap islands.
+pkg layout(a const *Asm,fn_pos,fn_end,fn_fxs,fn_fxe *Vec<uint>,fn_trs,fn_tre,fn_traps const *Vec<uint>,
+ fn_el const *Vec<byte>,canon const []uint,raw_hdr,raw_fx,init_s,init_e,init_fxs,init_fxe uint,
+ has_trap bool) Compacted uses alloc mem:
+ out=Compacted{words=vec.with_cap<word>(init_e+64) fixes=vec.with_cap<Fixup>(init_fxe+64)
+  overflow=a.overflow =has_trap}
+ nf=canon.len
+ out.init=_icf_emit_out(a.words.ptr,a.fixups.ptr,fn_traps.ptr,fn_pos.ptr,fn_end.ptr,fn_fxs.ptr,
+  fn_fxe.ptr,fn_trs.ptr,fn_tre.ptr,canon.ptr,fn_el.ptr,&out.words,&out.fixes,nf,
+  raw_hdr,raw_fx,init_s,init_e,init_fxs,init_fxe,fn_traps.len,&out.overflow,&out.has_trap)
+ word_ranges.resolve_aliases(canon,fn_pos[..nf],fn_end[..nf],fn_fxs[..nf],fn_fxe[..nf])
+ out
+
+pkg install(a *Asm,out *Compacted,has_trap *bool) uint:
+ a.overflow=out.overflow
+ *has_trap=out.has_trap
+ mem.swap(&a.words,&out.words)
+ mem.swap(&a.fixups,&out.fixes)
+ a.no_retarget=a.words.len
+ out.init
+
+pkg compact(a *Asm,fn_pos,fn_end,fn_fxs,fn_fxe *Vec<uint>,fn_trs,fn_tre,fn_traps const *Vec<uint>,
+ fn_el const *Vec<byte>,canon const []uint,raw_hdr,raw_fx,init_s,init_e,init_fxs,init_fxe uint,
+ has_trap *bool) uint uses alloc mem:
+ use out=layout(a,fn_pos,fn_end,fn_fxs,fn_fxe,fn_trs,fn_tre,fn_traps,fn_el,canon,
+  raw_hdr,raw_fx,init_s,init_e,init_fxs,init_fxe,*has_trap)
+ install(a,&out,has_trap)
+
+/// Fold identical functions and preserve the addresses of functions used as values.
+icf_compact(a *Asm,fn_pos,fn_end,fn_fxs,fn_fxe *Vec<uint>,fn_trs,fn_tre,fn_traps const *Vec<uint>,
+ fn_el const *Vec<byte>,nf,raw_hdr,raw_fx,init_s,init_e,init_fxs,init_fxe uint,has_trap *bool) uint uses alloc mem:
+ use canon=fold(a,fn_pos,fn_end,fn_fxs,fn_fxe,fn_trs,fn_tre,fn_traps,nf)
+ compact(a,fn_pos,fn_end,fn_fxs,fn_fxe,fn_trs,fn_tre,fn_traps,fn_el,canon[..],
+  raw_hdr,raw_fx,init_s,init_e,init_fxs,init_fxe,has_trap)
 
 /// Pass 2b: fallthrough tail-hoisting (`W; b T -> b T-1`) + safe post-emit tail calls (`bl; epilog; ret -> epilog; b`).
 peep_tail(wp *word, tp *uint, fx_p *Fixup, sw, body, tot, sf, fx_n uint, has_jtab bool, has_br bool = true) bool:
