@@ -1,0 +1,67 @@
+import std/async
+import std/net
+import std/par
+import std/sync
+
+struct _Peer:
+ socket net.UdpSocket
+ peer net.UdpAddr
+ server ?async.TaskId
+ polls par.Shared<sync.Atomic>
+ phase,until uint
+
+_Peer.poll(turn async.Turn<_Peer>) async.Step uses alloc io net sync:
+ _=polls.as_ref().inc()
+ phase++
+ assert(clock_ns()<until)
+ _step(turn) !_ {assert(false);async.done()}
+
+_Peer._step(turn async.Turn<_Peer>) async.Step!net|wouldblock uses alloc io net sync:
+ data byte[2]=[42,17]
+ fd=socket.fd()
+ if id=server:
+  // Expire an idle read before arming the same socket for writing.
+  if phase==1: return async.wait_read_until(fd,0)
+  if phase==2:
+   _=socket.try_receive(data[..]) !wouldblock: return async.wait_write_until(fd,until) !net: fail net
+   assert(false)
+  if phase==3:
+   assert(socket.try_send(data[..0])?==0)
+   return async.wait_read_until(fd,until)
+  if phase==4:
+   first=socket.try_receive(data[..1])?
+   assert(first.peer==peer&&first.truncated&&first.n==1&&data[0]==99)
+   // The second packet is already queued when the one-shot read is rearmed.
+   return async.wait_read_until(fd,until)
+  last=socket.try_receive(data[..])?
+  assert(phase==5&&last.peer==peer&&!last.truncated&&last.n==2&&data[0]==17&&data[1]==42)
+  turn.cancel(id)
+  // Cancellation drops the waiting server's socket before this poll returns.
+  use replacement=net.udp_bind("127.0.0.1",peer.port)?
+  assert(replacement.local_addr()?==peer)
+  return async.done()
+
+ if phase==1: return async.wait_read_until(fd,until)
+ request=socket.try_receive_from(data[..])?
+ assert(phase==2&&request.peer==peer&&request.n==0&&!request.truncated)
+ reply byte[2]=[99,42]
+ assert(socket.try_send_to(reply[..],peer)?==2)
+ reply[0]=17
+ assert(socket.try_send_to(reply[..],peer)?==2)
+ async.wait_read_until(fd,until)
+
+test "UDP tasks rearm after a deadline and cancel a waiting peer":
+ client=net.udp_bind("127.0.0.1",0)?
+ server=net.udp_bind("127.0.0.1",0)?
+ src=client.local_addr()?
+ dst=server.local_addr()?
+ client.connect(dst)?
+ polls=par.shared(sync.atomic(0))
+ rt=async.runtime<_Peer>()
+ until=net.deadline_after(10_000)?
+ id=rt.spawn(_Peer{socket=server peer=src polls=polls.clone() =until})
+ _=rt.spawn(_Peer{socket=client peer=dst server=id polls=polls.clone() =until})
+ rt.run()?
+ assert(rt.active_count()==0&&polls.as_ref().load()==7&&polls.strong_count()==1)
+ use replacement=net.udp_bind("127.0.0.1",src.port)?
+ assert(replacement.local_addr()?==src)

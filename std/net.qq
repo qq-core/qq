@@ -1,10 +1,11 @@
-/// Portable TCP networking and event multiplexing. Connected and accepted streams enable TCP_NODELAY automatically.
+/// TCP, UDP and event polling. See `qq std net_udp` for datagrams. Connected and accepted TCP streams enable TCP_NODELAY.
 
 import std/_reactor as reactor
 import std/cell
 import std/io
 import std/par
 import std/rand
+pub import std/net_udp: UdpAddr,Datagram,UdpSocket,udp_addr,udp_bind
 
 /// Poll event bitmasks for `TcpStream.poll_events` and `Poller.add`.
 POLL_IN=1; POLL_OUT=2; POLL_ERR=4; POLL_HUP=8
@@ -109,13 +110,17 @@ TcpStream.set_nonblock(nb bool)!net uses net:
  fd_set_nonblock(fd,nb)>=0 else net
  nonblock=nb
 
+// The three single-element arrays stay live for the entire poll.
+pkg poll_one(fd int,events uint,timeout_ms int) uint!net uses net:
+ fds int[1]=[fd];ev uint[1]=[events];rev uint[1]=[0]
+ r=trust {poll_fds(fds.ptr,ev.ptr,rev.ptr,1,_clamp_ms(timeout_ms))}
+ r>=0 else net
+ if r==0: 0 else: rev[0]
+
 /// Polls this stream for `events` up to `timeout_ms` ms, returning the revents bitmask (0 on timeout). A negative timeout waits indefinitely. Large positive values clamp to the host poll range.
 TcpStream.poll_events(events uint,timeout_ms int) uint!net uses net:
  open&&fd>=0 else net
- fds int[1]=[fd]; ev uint[1]=[events]; rev uint[1]=[0]
- r=trust { poll_fds(fds.ptr,ev.ptr,rev.ptr,1,_clamp_ms(timeout_ms)) }
- r>=0 else net
- if r==0: 0 else: rev[0]
+ poll_one(fd,events,timeout_ms)?
 
 /// Reports readable data, hangup or socket error, returning false on timeout or poll failure. A negative timeout waits indefinitely. Large positive values clamp to the host poll range.
 TcpStream.poll_read(timeout_ms int) bool uses net:
@@ -266,9 +271,8 @@ TcpListener.set_nonblock(nb bool)!net uses net:
 /// Reports a pending connection, hangup or socket error, returning false on timeout or poll failure. A negative timeout waits indefinitely. Large positive values clamp to the host poll range.
 TcpListener.poll_read(timeout_ms int) bool uses net:
  if !open||fd<0: return false
- fds int[1]=[fd]; ev uint[1]=[POLL_IN]; rev uint[1]=[0]
- r=trust { poll_fds(fds.ptr,ev.ptr,rev.ptr,1,_clamp_ms(timeout_ms)) }
- r>0&&(rev[0]&(POLL_IN|POLL_HUP|POLL_ERR))!=0
+ rev=poll_one(fd,POLL_IN,timeout_ms) !net: return false
+ (rev&(POLL_IN|POLL_HUP|POLL_ERR))!=0
 
 /// Stops accepting connections and marks the descriptor invalid.
 TcpListener.close() uses io:

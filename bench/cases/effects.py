@@ -1144,6 +1144,18 @@ guarded(ok bool) uint!bad(str.Buf):
         selfhost_strict=True,
     ),
     Case(
+        "udp_socket_owner", "temporal", "check", "err:E123",
+        """import std/net
+f(s net.UdpSocket) uses io:
+ t=s
+ s.close()
+ t.close()
+g(s net.UdpSocket) uses io:
+ s.close()
+ s.close()
+""", min_count=2, selfhost_strict=True,
+    ),
+    Case(
         "e105_origin_imported_field_chain", "cap", "check", "err:E105",
         """import std/json
 _advance(s str) uint:

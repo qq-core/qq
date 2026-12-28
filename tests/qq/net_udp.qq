@@ -1,0 +1,188 @@
+import std/net
+import std/context
+import std/time
+import std/par
+
+_exchange(host str,v6 bool)!net|deadline|wouldblock uses alloc io net:
+ use a=net.udp_bind(host,0)?
+ use b=net.udp_bind(host,0)?
+ src=a.local_addr()?
+ dst=b.local_addr()?
+ assert(src.port!=0&&dst.port!=0&&src.port!=dst.port&&src.v6==v6)
+ use numeric=src.host()
+ assert(numeric.as_str()==host)
+ assert(src==net.udp_addr(host,src.port)?&&dst==net.udp_addr(host,dst.port)?)
+ missing=false
+ _=a.remote_addr() !net {missing=true;src}
+ assert(missing)
+
+ a.set_send_buffer_size(32_768)?
+ b.set_receive_buffer_size(65_536)?
+ assert(a.send_buffer_size()?>0&&b.receive_buffer_size()?>0)
+ tx byte[4]=['x',0,255,'y']
+ rx byte[6]=['[','a','b','c','d',']']
+ use pl=net.poller()
+ pl.add(b.fd(),net.POLL_IN)
+ for cap in [0,rx.len]:
+  idle=false
+  _=b.try_receive_from(rx[..cap]) !wouldblock {idle=true;net.Datagram{}} !net: fail net
+  assert(idle&&rx[..] as str=="[abcd]"&&pl.wait(0)?==0)
+ assert(a.try_send_to(tx[..],dst)?==4&&a.send_to(tx[..0],dst)?==0)
+ assert(pl.wait(1000)?==1&&(pl.revents(0)&net.POLL_IN)!=0)
+ first=b.receive_from(rx[1..3])?
+ assert(first.peer==src&&first.n==2&&first.truncated&&rx[..] as str=="[x\x00cd]")
+ // A short receive discards the tail. The next packet is empty.
+ assert((b.poll_events(net.POLL_IN,1000)?&net.POLL_IN)!=0)
+ empty=b.try_receive_from(rx[..0])?
+ assert(empty.peer==src&&empty.n==0&&!empty.truncated&&pl.wait(0)?==0)
+ b.connect(first.peer)?
+ a.connect(dst)?
+ assert(a.remote_addr()?==dst&&b.remote_addr()?==src)
+ assert(b.send(tx[..])?==4&&b.try_send(tx[..])?==4)
+ assert((a.poll_events(net.POLL_IN,1000)?&net.POLL_IN)!=0)
+ zero=a.receive(rx[..0])?
+ assert(zero.n==0&&zero.truncated&&zero.peer==dst)
+ assert((a.poll_events(net.POLL_IN,1000)?&net.POLL_IN)!=0)
+ full=a.try_receive(rx[1..5])?
+ assert(full.n==4&&!full.truncated&&full.peer==dst)
+ assert(rx[0]=='['&&rx[5]==']'&&rx[1..5] as str==tx[..] as str)
+
+test "UDP loopback preserves packet boundaries, truncation, empty packets and peers":
+ _exchange("127.0.0.1",false)?
+ _exchange("::1",true)?
+
+test "UDP deadlines and inherited cancellation preserve queued data and socket ownership":
+ use a=net.udp_bind("127.0.0.1",0)?
+ use b=net.udp_bind("127.0.0.1",0)?
+ dest=b.local_addr()?
+ a.connect(dest)?
+ b.connect(a.local_addr()?)?
+ out byte[1]=[42];buf byte[1]=[7]
+ timeout=false
+ _=b.receive(buf[..],net.deadline_after(2)?) !deadline {timeout=true;net.Datagram{}} !net: fail net
+ assert(timeout&&buf[0]==7)
+ parent=context.with_cancel(none)
+ ctx=context.with_deadline(&parent,time.Instant{ns=net.deadline_after(1000)?})
+ assert(a.send_context(out[..],&ctx)?==1)
+ parent.cancel()
+ stopped=false
+ _=b.receive_context(buf[..],&ctx) !canceled {stopped=true;net.Datagram{}} !deadline: fail deadline !net: fail net
+ assert(stopped&&buf[0]==7)
+ expired=context.with_deadline(none,time.Instant{ns=0})
+ timeout=false
+ _=b.receive_from_context(buf[..],&expired) !deadline {timeout=true;net.Datagram{}} !canceled: fail canceled !net: fail net
+ assert(timeout&&buf[0]==7&&b.receive(buf[..])?.n==1&&buf[0]==42)
+ timeout=false
+ _=a.send(out[..],0) !deadline {timeout=true;0} !net: fail net
+ assert(timeout&&b.poll_events(net.POLL_IN,0)?==0)
+ live=context.with_timeout(none,time.from_ms(1000))
+ assert(b.send_to_context(out[..],a.local_addr()?,&live)?==1)
+ assert(a.receive_from_context(buf[..],&live)?.peer==dest)
+
+_cancel(ctx context.Context) uses alloc sync:
+ time.sleep_ms(5)
+ ctx.cancel()
+
+test "UDP waiting for readability observes cancellation from another worker":
+ use s=net.udp_bind("127.0.0.1",0)?
+ ctx=context.with_cancel(none)
+ child=context.with_timeout(&ctx,time.from_ms(2000))
+ canceler=par.go_void(_cancel,ctx.clone())?
+ buf byte[1];stopped=false
+ _=s.receive_from_context(buf[..],&child) !canceled {stopped=true;net.Datagram{}} !deadline: fail deadline !net: fail net
+ // Cancellation must wake the receive before the fallback deadline.
+ assert(stopped&&!child.is_expired()&&s.fd()>=0)
+ canceler.join()
+
+_invalid(host str,port,scope uint) bool:
+ _=net.udp_addr(host,port,scope) !net: return true
+ false
+
+test "UDP rejects ambiguous addresses and keeps IPv6 scope IDs separate":
+ assert(_invalid("127.0.0.01",1,0)&&_invalid("127.0.0.1",1,2)&&_invalid("127.0.0.1\x00",0,0))
+ assert(_invalid("1:2:3:4:5:6:7::8",1,0)&&_invalid("::1",65536,0)&&_invalid("fe80::1%lo",1,0))
+ assert(_invalid("::",1,0x1_0000_0000))
+ scoped=net.udp_addr("fe80::1",53,17)?
+ assert(scoped.scope_id==17&&scoped.v6&&scoped.ip[0]==254&&scoped.ip[15]==1)
+ assert(net.udp_addr("::ffff:127.0.0.1",7)?==net.udp_addr("::ffff:7f00:1",7)?)
+
+_join_leave() net.UdpAddr!net uses io net:
+ use s=net.udp_bind("0.0.0.0",0)?
+ group=net.udp_addr("239.255.0.1",0)?
+ s.join_multicast(group,"127.0.0.1")?
+ s.leave_multicast(group,"127.0.0.1")?
+ s.local_addr()?
+
+test "UDP multicast and scope exit release the bound port":
+ local=_join_leave()?
+ use replacement=net.udp_bind("0.0.0.0",local.port)?
+ assert(replacement.local_addr()?==local)
+
+_reconnect(host str)!net|deadline|wouldblock uses io net:
+ use a=net.udp_bind(host,0)?
+ use b=net.udp_bind(host,0)?
+ use c=net.udp_bind(host,0)?
+ dst=b.local_addr()?
+ peer=c.local_addr()?
+ first byte[2]=[1,2];second byte[1]=[3];buf byte[1]
+ assert(a.try_send_to(first[..],dst)?==2)
+ assert((b.poll_events(net.POLL_IN,1000)?&net.POLL_IN)!=0)
+ b.connect(peer)?
+ assert(b.remote_addr()?==peer&&c.try_send_to(second[..],dst)?==1)
+ packet=b.receive(buf[..],net.deadline_after(1000)?)?
+ assert(packet.peer==peer&&packet.n==1&&!packet.truncated&&buf[0]==3)
+ assert(c.try_send_to(second[..],dst)?==1)
+ assert((b.poll_events(net.POLL_IN,1000)?&net.POLL_IN)!=0)
+ b.connect(a.local_addr()?)?
+ assert(a.try_send_to(first[..],dst)?==2)
+ next=b.receive_from(buf[..],net.deadline_after(1000)?)?
+ assert(next.peer==a.local_addr()?&&next.truncated&&buf[0]==1)
+
+test "UDP connect filters packets already queued from previous peers":
+ _reconnect("127.0.0.1")?
+ _reconnect("::1")?
+
+_target(host str)!net|deadline|wouldblock|canceled uses alloc io net sync:
+ use a=net.udp_bind(host,0)?
+ use b=net.udp_bind(host,0)?
+ use c=net.udp_bind(host,0)?
+ peer=b.local_addr()?
+ other=c.local_addr()?
+ a.connect(peer)?
+ ctx=context.with_cancel(none)
+ assert(a.try_send_to("a",peer)?==1&&a.send_to("b",peer)?==1&&a.send_to_context("c",peer,&ctx)?==1)
+ buf byte[1]
+ for ch in "abc":
+  packet=b.receive_from(buf[..],net.deadline_after(1000)?)?
+  assert(packet.n==1&&buf[0]==ch&&packet.peer==a.local_addr()?)
+ rejected=0
+ _=a.try_send_to("x",other) !net {rejected++;0} !wouldblock: fail wouldblock
+ _=a.send_to("y",other) !net {rejected++;0} !deadline: fail deadline
+ _=a.send_to_context("z",other,&ctx) !net {rejected++;0} !canceled: fail canceled !deadline: fail deadline
+ assert(rejected==3&&c.poll_events(net.POLL_IN,0)?==0&&b.poll_events(net.POLL_IN,0)?==0)
+ a.connect(other)?
+ assert(a.send_to("!",other)?==1&&c.receive_from(buf[..],net.deadline_after(1000)?)?.n==1&&buf[0]=='!')
+
+test "UDP connected send_to accepts only the current peer across all wait modes":
+ _target("127.0.0.1")?
+ _target("::1")?
+
+test "UDP reconnect blocks packet I/O until the kernel confirms a peer":
+ use a=net.udp_bind("127.0.0.1",0)?
+ use b=net.udp_bind("127.0.0.1",0)?
+ peer=b.local_addr()?
+ a.connect(peer)?
+ rejected=0
+ // A local validation error makes no system call and leaves the current peer intact.
+ a.connect(net.udp_addr("127.0.0.1",0)?) !net: rejected++
+ assert(rejected==1&&a.try_send("1")?==1)
+ // An IPv4 socket cannot connect to the IPv6 loopback address.
+ a.connect(net.udp_addr("::1",peer.port)?) !net: rejected++
+ _=a.try_send_to("2",peer) !net {rejected++;0} !wouldblock: fail wouldblock
+ rx byte[1]
+ _=a.try_receive_from(rx[..]) !net {rejected++;net.Datagram{}} !wouldblock: fail wouldblock
+ assert(rejected==4&&a.fd()>=0)
+ a.connect(peer)?
+ assert(a.try_send("3")?==1)
+ for c in "13":
+  assert(b.receive_from(rx[..],net.deadline_after(1000)?)?.n==1&&rx[0]==c)

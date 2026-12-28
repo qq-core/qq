@@ -1,0 +1,85 @@
+/// Numeric IPv4 and IPv6 literals shared by socket and certificate code.
+import std/str
+
+// Return the number of address bytes, or zero for a malformed literal.
+pkg parse(host str,out *byte[16]) uint:
+ if host.len>45: return 0
+ if str.index_of_byte(host,':')!=none: return if _ipv6(host,out): 16 else: 0
+ if _ipv4(host,out): 4 else: 0
+
+_ipv4(host str,out *byte[16]) bool:
+ if host.len==0||host[host.len-1]=='.': return false
+ p=0;count=0
+ while p<host.len:
+  if count>=4: return false
+  start=p;value=0
+  while p<host.len&&host[p]!='.':
+   c=host[p]
+   if c<'0'||c>'9'||p-start>=3: return false
+   if p>start&&host[start]=='0': return false
+   value=value*10+((c-'0') as uint);if value>255: return false
+   p++
+  if p==start: return false
+  (*out)[count]=value as byte;count++
+  if p<host.len: p++
+ count==4
+
+_hex_group(host str,start,end uint) ?uint:
+ if start==end||end-start>4: return none
+ value=0
+ for i in start..end:
+  c=host[i];d uint
+  if '0'<=c&&c<='9': d=(c-'0') as uint
+  elif 'a'<=c&&c<='f': d=(c-'a'+10) as uint
+  elif 'A'<=c&&c<='F': d=(c-'A'+10) as uint
+  else: return none
+  value=(value<<4)|d
+ value
+
+_ipv6_side(host str,start,end uint,out *byte[16],at *uint,allow_v4 bool) bool:
+ if start==end: return true
+ p=start
+ while p<end:
+  q=p;while q<end&&host[q]!=':': q++
+  dot=false;for i in p..q: if host[i]=='.': dot=true
+  if dot:
+   if !allow_v4||q!=end||*at>12: return false
+   ip byte[16];if !_ipv4(host[p..q],&ip): return false
+   (*out)[*at]=ip[0];(*out)[*at+1]=ip[1];(*out)[*at+2]=ip[2];(*out)[*at+3]=ip[3];*at+=4
+  else:
+   if g=_hex_group(host,p,q):
+    if *at>14: return false
+    (*out)[*at]=(g>>8) as byte;(*out)[*at+1]=g as byte;*at+=2
+   else: return false
+  p=q+1
+ if end>start&&host[end-1]==':': return false
+ true
+
+_ipv6(host str,out *byte[16]) bool:
+ if host.len<2: return false
+ split=none;i=0
+ while i+1<host.len:
+  if host[i]==':'&&host[i+1]==':':
+   if split!=none: return false
+   split=i;i++
+  i++
+ left byte[16];ln=0
+ if split==none:
+  if host[0]==':'||host[host.len-1]==':': return false
+  if !_ipv6_side(host,0,host.len,&left,&ln,true)||ln!=16: return false
+  for j..16: (*out)[j]=left[j]
+  return true
+ if s=split:
+  return _ipv6_parts(host,s,out)
+ false
+
+_ipv6_parts(host str,s uint,out *byte[16]) bool:
+ left byte[16];right byte[16];ln=0;rn=0
+ if s>0&&host[s-1]==':': return false
+ if s+2<host.len&&host[s+2]==':': return false
+ if !_ipv6_side(host,0,s,&left,&ln,false)||!_ipv6_side(host,s+2,host.len,&right,&rn,true): return false
+ if ln+rn>=16: return false
+ for j..ln: (*out)[j]=left[j]
+ for j in ln..16-rn: (*out)[j]=0
+ for j..rn: (*out)[16-rn+j]=right[j]
+ true
