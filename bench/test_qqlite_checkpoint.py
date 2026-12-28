@@ -9,12 +9,12 @@ from pathlib import Path
 import sqlite3
 import struct
 import subprocess
-import sys
 import tempfile
 
 import test_qqlite_durability as wal
 from qqlite.durability import checkpoint_counters, checkpoint_faults
 from qqlite.durability.driver import HERE, ROOT, run_fault
+from qqlite.durability.verified import linux_host, verified_drivers
 
 VALUE = "SELECT value FROM t WHERE id=1"
 UPDATE = "UPDATE t SET value=value+1 WHERE id=1"
@@ -416,24 +416,24 @@ def false_progress(exe, folder):
             check(reopened, 1)
 
 
-def publishing(exe, folder, fault, action):
-    # Interrupt every positional write, including each half of index publication.
-    # Keep another SQLite handle alive so a cold reopen cannot hide a broken index.
-    for number in range(1, 32):
-        with live(folder) as (path, writer, reader, peer, source, log, index):
-            writer.execute(UPDATE)
-            result = invoke(exe, path, "truncate", fault, f"pwrite:{number}:{action}", (0, 86))
-            check(peer, 1)
-            writer.execute(UPDATE)
-            check(reader, 2)
-            if peer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() != (0, 0, 0):
-                raise ValueError(f"checkpoint could not resume after positional write {number}")
-            check(peer, 2)
-            if result is not None:
-                if number < 5 or result != (0, 0, 0):
-                    raise ValueError("live injection missed database or index writes")
-                return number - 1
-    raise ValueError("too many writes in one-page checkpoint")
+def exercise(exe, folder):
+    collision(exe, folder)
+    restarting(exe, folder)
+    false_progress(exe, folder)
+    total = 10 + compare(exe, folder, shrink) + compare(exe, folder, spill)
+    total += compare(exe, folder, counters)
+    total += checkpoint_counters.restarted_index(
+        partial(live, folder), partial(invoke, exe, mode="truncate"), UPDATE, check, connection, contents)
+    recovered = empty_wal(exe, folder)
+    for size in (512, 4096, 65536):
+        total += compare(exe, folder, scenario, size)
+        recovered += offline(exe, folder, size)
+    return total, recovered
+
+
+def report(label, total, recovered, faults=0):
+    print(f"PASS {label}, SQLite {sqlite3.sqlite_version}, {total} live checks, "
+          f"{recovered} offline, {faults} faults", flush=True)
 
 
 def main():
@@ -444,31 +444,23 @@ def main():
     parser.add_argument("--exe", type=Path)
     parser.add_argument("--faults", action="store_true", help="inject syscall failures in the C11 driver")
     parser.add_argument("--cc", default="cc")
+    parser.add_argument("--verify-output", action="store_true",
+                        help="also verify and run the direct Linux driver in both build profiles")
     args = parser.parse_args()
-    if sys.platform != "linux" or sys.maxsize < 2**63 - 1:
-        print("SKIP requires 64-bit Linux OFD locks")
+    if not linux_host(parser, required=args.verify_output):
         return
     if args.expect_sqlite and args.expect_sqlite != sqlite3.sqlite_version:
         parser.error(f"expected SQLite {args.expect_sqlite}, found {sqlite3.sqlite_version}")
     if args.faults and args.target != "native":
         parser.error("faults require the native C11 backend")
+    settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp).resolve()
         exe = args.exe.resolve() if args.exe else folder / "checkpoint"
         if not args.exe:
             subprocess.run([args.qq, "build", "--release", "-t", args.target, "-o", exe, HERE / "checkpoint.qq"],
-                           env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=120)
-        collision(exe, folder)
-        restarting(exe, folder)
-        false_progress(exe, folder)
-        total = 10 + compare(exe, folder, shrink) + compare(exe, folder, spill)
-        total += compare(exe, folder, counters)
-        total += checkpoint_counters.restarted_index(
-            partial(live, folder), partial(invoke, exe, mode="truncate"), UPDATE, check, connection, contents)
-        recovered = empty_wal(exe, folder)
-        for size in (512, 4096, 65536):
-            total += compare(exe, folder, scenario, size)
-            recovered += offline(exe, folder, size)
+                           env=settings, check=True, timeout=120)
+        total, recovered = exercise(exe, folder)
         faults = 0
         if args.faults:
             fault = folder / "fault.so"
@@ -481,9 +473,11 @@ def main():
             faults += checkpoint_faults.offline(probe, folder)
             faults += checkpoint_faults.live(probe, fixture, UPDATE, check, contents)
             for action in ("kill", "tear"):
-                faults += publishing(exe, folder, fault, action)
-        print(f"PASS {exe.name}, SQLite {sqlite3.sqlite_version}, {total} live checks, "
-              f"{recovered} offline, {faults} faults")
+                faults += checkpoint_faults.publishing(probe, fixture, UPDATE, check, action)
+        report(exe.name, total, recovered, faults)
+        if args.verify_output:
+            for work, label, drivers in verified_drivers(args.qq, folder, settings, (HERE / "checkpoint.qq",)):
+                report(label, *exercise(drivers["checkpoint"], work))
 
 
 if __name__ == "__main__":

@@ -142,3 +142,23 @@ def finish_restart(probe, fixture, update, check, contents):
                 raise ValueError(f"could not finish the interrupted restart after {spec}")
             check(reader, 257)
     return len(stops)
+
+
+def publishing(probe, fixture, update, check, action):
+    # Interrupt every positional write, including each half of index publication.
+    # Keep another SQLite handle alive so a cold reopen cannot hide a broken index.
+    for number in range(1, 32):
+        with fixture() as (path, writer, reader, peer, *_):
+            writer.execute(update)
+            result = probe(path, spec=f"pwrite:{number}:{action}", code=(0, 86))
+            check(peer, 1)
+            writer.execute(update)
+            check(reader, 2)
+            if peer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() != (0, 0, 0):
+                raise ValueError(f"checkpoint could not resume after positional write {number}")
+            check(peer, 2)
+            if result is not None:
+                if number < 5 or result != (0, 0, 0):
+                    raise ValueError("live injection missed database or index writes")
+                return number - 1
+    raise ValueError("too many writes in one-page checkpoint")

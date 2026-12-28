@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Compare native QQ WAL replay and both checksum orders with SQLite recovery."""
+"""Compare QQ WAL replay and both checksum orders with SQLite recovery."""
 
+import argparse
 from contextlib import closing
+import os
+from pathlib import Path
 import sqlite3
 import subprocess
+import tempfile
 
-from qqlite.durability.driver import probe
+from direct_linux import TARGETS
+from qqlite.durability.driver import HERE, ROOT
+from qqlite.durability.verified import verified_drivers
 
 END = 0xFFFFFFFF
 
@@ -62,8 +68,12 @@ def run(exe, mode, data, expected=0):
     return proc.stdout
 
 
+def replay_input(base, raw):
+    return len(base).to_bytes(4, "big") + base + raw
+
+
 def replay(exe, base, raw, limit=END):
-    return run(exe, limit, len(base).to_bytes(4, "big") + base + raw)
+    return run(exe, limit, replay_input(base, raw))
 
 
 def uncommitted(exe, path, base, log, size):
@@ -90,7 +100,7 @@ def uncommitted(exe, path, base, log, size):
             raise ValueError("an aligned base with a stale count was refused")
     for incomplete in (base[:-1], stale + base[-73:]):
         for prefix in prefixes:
-            run(exe, END, len(incomplete).to_bytes(4, "big") + incomplete + prefix, expected=3)
+            run(exe, END, replay_input(incomplete, prefix), expected=3)
 
 
 def uncommitted_other_size(exe, path, fixtures):
@@ -151,15 +161,41 @@ def exercise(exe, path, size, base, raw, marks):
                 raise ValueError("a damaged or interrupted WAL header changed the base")
 
 
-def main():
-    with probe("wal_codec", __doc__) as (exe, folder, label):
-        path = folder / "recovery.db"
-        fixtures = {size: fixture(folder / f"{size}.db", size) for size in (512, 4096, 65536)}
-        uncommitted_other_size(exe, path, fixtures)
-        for size, inputs in fixtures.items():
-            exercise(exe, path, size, *inputs)
+def recover_wal(exe, folder, label):
+    path = folder / "recovery.db"
+    fixtures = {size: fixture(folder / f"{size}.db", size) for size in (512, 4096, 65536)}
+    uncommitted_other_size(exe, path, fixtures)
+    for size, inputs in fixtures.items():
+        exercise(exe, path, size, *inputs)
     print(f"PASS {label}, SQLite {sqlite3.sqlite_version}, 42 snapshots, 36 torn commits, 48 damaged frames, "
-          "54 rejected headers, 6 partial checkpoints, 108 no-commit base checks")
+          "54 rejected headers, 6 partial checkpoints, 108 no-commit base checks", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", default=str(ROOT / "bin/qq"))
+    parser.add_argument("--target", default="native")
+    parser.add_argument("--exe", type=Path, help="test a prebuilt driver")
+    parser.add_argument("--expect-sqlite", help="require a specific linked SQLite version")
+    parser.add_argument("--verify-output", action="store_true", help="also verify both direct Linux build profiles")
+    parser.add_argument("--wasmtime", help="also verify both WASI build profiles using this Wasmtime executable")
+    args = parser.parse_args()
+    if args.expect_sqlite and args.expect_sqlite != sqlite3.sqlite_version:
+        raise ValueError(f"expected SQLite {args.expect_sqlite}, found {sqlite3.sqlite_version}")
+    targets = TARGETS if args.verify_output else ()
+    source = HERE / "wal_codec.qq"
+    settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp).resolve()
+        exe = args.exe.resolve() if args.exe else folder / "wal_codec"
+        if not args.exe:
+            subprocess.run([args.qq, "build", "--release", "-t", args.target, "-o", exe, source],
+                           env=settings, check=True, timeout=120)
+        recover_wal(exe, folder, exe.name if args.exe else args.target)
+        if targets or args.wasmtime is not None:
+            for work, label, drivers in verified_drivers(args.qq, folder, settings, (source,),
+                                                        targets=targets, wasmtime=args.wasmtime):
+                recover_wal(drivers["wal_codec"], work, label)
 
 
 if __name__ == "__main__":
