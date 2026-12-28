@@ -1,5 +1,5 @@
 /// Interprocedural safety summaries: owning structs, mutates-self/param, borrow/arena flow, global stores, closes.
-import ast.*; import safety_util.*; import tys.*
+import ast.*;import safety_util.*;import tys.*;import safety_flow: cleanup_input
 // mut_self is zero for no writes, one for general writes and two for scalar fields.
 SCALAR_WRITE = 2
 struct SafetySum:
@@ -340,27 +340,26 @@ _ignored_inputs(fl *FlowCtx,key,mb uint):
  start,n=drop_plan.unp_drops_of(fl.sm,key)
  for i..n: cleanup_input(fl,fl.sm.drops.unp_drops[start+i].cfid,mb)
 
-cleanup_input(fl *FlowCtx,cf,mb uint):
- if mb==0 || cf==NO || cf>=fl.sum.closes_ptr.len || (fl.sum.closes_ptr[cf]&1)==0: return
- fl.ret_close|=mb; fl.close_p|=mb; fl.mut_p|=mb
+_eff_operand(fl *FlowCtx,eid uint) uses alloc:
+ if eid!=NO&&fl.sm.ctx.exprs[eid].kind>EK_DOTIDENT: expr_eff(fl,eid)
 
 expr_eff(fl *FlowCtx, eid uint) uses alloc:
  if fl.has_temps && drop_plan.has_temp(fl.sm,eid) { _=expr_flow(fl,eid); return }
- ctx = fl.sm.ctx; id = eid
+ id=eid
  while id != NO:
-  ex = &ctx.exprs[id]; k = ex.kind
+  ctx=fl.sm.ctx;ex=&ctx.exprs[id];k=ex.kind
   if k <= EK_DOTIDENT: return
   if k == EK_FIELD || k == EK_DEREF { id = ex.a; continue }
   if k == EK_UNARY || k == EK_CAST { id = ex.b; continue }
   if k == EK_BINARY { eb = ex.b; ec = ex.c; if ctx.exprs[eb].kind > EK_DOTIDENT { expr_eff(fl, eb) }; id = ec; continue }
   if k == EK_INDEX { ea = ex.a; eb = ex.b; if ctx.exprs[eb].kind > EK_DOTIDENT { expr_eff(fl, eb) }; id = ea; continue }
-  if k == EK_SLICE { ea = ex.a; eb = ex.b; ec = ex.c; if eb != NO && ctx.exprs[eb].kind > EK_DOTIDENT { expr_eff(fl, eb) }; if ec != NO && ctx.exprs[ec].kind > EK_DOTIDENT { expr_eff(fl, ec) }; id = ea; continue }
+  if k==EK_SLICE {ea=ex.a;eb=ex.b;ec=ex.c;_eff_operand(fl,eb);_eff_operand(fl,ec);id=ea;continue}
   if k == EK_ADDROF { if fl.sum.has_any_ar { _=expr_flow(fl, id); return }; id = ex.a; continue }
   if k == EK_COALESCE { ea = ex.a; eb = ex.b; if ctx.exprs[ea].kind > EK_DOTIDENT { expr_eff(fl, ea) }; id = eb; continue }
   if k == EK_STRUCT { eb = ex.b; ec = ex.c; for j..ec { lv = ctx.lfields[eb + j].val; if ctx.exprs[lv].kind > EK_DOTIDENT { expr_eff(fl, lv) } }; return }
   if k == EK_ARRAY || k == EK_CHAINED { ea = ex.a; eb = ex.b; for j..eb { ev = ctx.ids[ea + j]; if ctx.exprs[ev].kind > EK_DOTIDENT { expr_eff(fl, ev) } }; return }
   if k == EK_FSTR { ea = ex.a; ec = ex.c; for j..ec { pe = ctx.ids[ea + j]; if pe != NO && ctx.exprs[pe].kind > EK_DOTIDENT { expr_eff(fl, pe) } }; return }
-  if k == EK_IN { ea = ex.a; eb = ex.b; ec = ex.c; if ctx.exprs[ea].kind > EK_DOTIDENT { expr_eff(fl, ea) }; for j..ec { ie = ctx.ids[eb + j]; if ctx.exprs[ie].kind > EK_DOTIDENT { expr_eff(fl, ie) } }; return }
+  if k==EK_IN {ea=ex.a;eb=ex.b;ec=ex.c;_eff_operand(fl,ea);for j..ec {_eff_operand(fl,fl.sm.ctx.ids[eb+j])};return}
   _=expr_flow(fl, id); return
 
 // Addressed elements and method receivers keep the indexed place's owner.

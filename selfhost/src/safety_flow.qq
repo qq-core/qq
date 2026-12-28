@@ -64,6 +64,10 @@ extend_helpers(sm *Sema, out *SafetySum) uses alloc mem:
 _update_callbacks(t *safety_store.Table, fi uint, args []uint) bool uses alloc:
  fi<t.spans.len && (args.len!=0 || t.has(fi)) && t.update(fi,args)
 
+pkg cleanup_input(fl *FlowCtx,cf,mb uint):
+ if mb==0||cf==NO||cf>=fl.sum.closes_ptr.len||(fl.sum.closes_ptr[cf] & 1)==0: return
+ fl.ret_close|=mb;fl.close_p|=mb;fl.mut_p|=mb
+
 eval_fn(indirect_close bool, fl *FlowCtx, fi uint, is_esc bool, need_za, need_zd *bool) FnFlowRes uses alloc mem:
  sm = fl.sm; ns = sm.structs.len
  f = &sm.fns[fi]; nl = f.nlocals; f_recv = f.recv; f_pn = f.par_n; f_ps = f.par_s; f_bs = f.body_s; f_bn = f.body_n; f_ret = f.ret; f_eff = f.decl_eff | f.inf_eff; ic = if f_recv != NO && f_pn == 0 && f.name == "close": 1 else: 0
