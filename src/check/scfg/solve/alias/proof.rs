@@ -10,6 +10,10 @@ pub(super) fn indexed_receiver(c: &Checked, op: ScfgOp) -> Option<ExprId> {
     matches!(c.program.arena.get_expr(id).0, Expr::Index { .. }).then_some(id)
 }
 
+pub(super) fn plain_slice(d: &Dep) -> bool {
+    d.kind == 1 && d.generation == 0 && !d.address && !d.conditional && !d.epoch && !d.carried && d.storage.is_none()
+}
+
 // A local slice field can already have an exact backing loan. Those
 // targets participate in the same pairwise checks as the descriptors.
 pub(super) fn local_slice(c: &Checked, st: &State, id: ExprId, key: u64) -> bool {
@@ -20,8 +24,7 @@ pub(super) fn local_slice(c: &Checked, st: &State, id: ExprId, key: u64) -> bool
     }
     let mut deps = st.deps.iter().filter(|d| d.place == key);
     let Some(d) = deps.next() else { return false };
-    deps.next().is_none() && d.kind == 1 && d.generation == 0 && !d.address && !d.conditional
-        && !d.epoch && !d.carried && d.storage.is_none() && root_kind(d.target) == SC_ROOT_LOCAL
+    deps.next().is_none() && plain_slice(d) && root_kind(d.target) == SC_ROOT_LOCAL
         && d.target == root_only(d.target) && !st.deps.iter().any(|s| root_only(s.place) == d.target)
 }
 
@@ -307,6 +310,39 @@ fn scalar_output(c: &Checked, cfg: &Scfg, st: &State, addr: ExprId, copied: u64)
         && first_address(cfg, st.current_op, addr, id, root)
         && !st.deps.iter().any(|d| root_only(d.place) == root && (d.physical() || d.kind >= TABLE))
         && write::local_copy(cfg, root)
+}
+
+// A byte copied out of a local array does not follow a descriptor stored in
+// the array. Keep the array loan itself, including every possible alias.
+pub(super) fn scalar_bytes(
+    c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, op: ScfgOp, i: usize, mut id: ExprId,
+) -> Option<u64> {
+    if st.saturated { return None; }
+    let fid = super::super::super::summary::direct_call_id(c, op.origin_expr)?;
+    let f = c.fns.get(fid as usize)?;
+    if !sum.scalar_projections.reads_bytes_only(f.id, i) || f.has_arena_trust
+        || f.params.len() != op.target as usize || f.defaults.iter().any(Option::is_some) { return None; }
+    for _ in 0..8 {
+        match *c.program.arena.get_expr(id).0 {
+            Expr::Ident(_) if matches!(c.expr_res.get(&id), Some(ExprRes::Local(_))) => {
+                id = slot::binding(c, cfg, st, id)?;
+            }
+            Expr::Cast { inner, .. } if c.ty_of(id) == c.types.str_ => id = inner,
+            Expr::Slice { .. } => {
+                let base = window(c, id)?;
+                if !matches!(c.types.get(c.ty_of(base)), Ty::Array { inner, .. } if *inner == c.types.u8_) {
+                    id = base;
+                    continue;
+                }
+                if !matches!(c.expr_res.get(&base), Some(ExprRes::Local(_))) { return None; }
+                let key = expr_key(c, cfg, base, 0);
+                return (root_kind(key) == SC_ROOT_LOCAL && key == root_only(key)
+                    && !st.is_addressed(key) && write::local_copy(cfg, key)).then_some(key);
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 // The copied slot is still checked. Only skip its backing when the exact

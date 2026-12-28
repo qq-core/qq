@@ -301,11 +301,18 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
    for key in nested.reads: vals.push(_Place{key,g,ae,false,false,false})
    if dep_m!=0&&op.place!=NO&&arg.kind==EK_SLICE&&scfg_table.receiver_borrows(sm,cfg,st,op,ae,apk): return true
    if !am&&(kind in K_STRUCT,K_STR)&&scfg_alias_proof.scalar_copy(sm,cfg,st,sum,op,ae,pi,apk) {g++;continue}
+   bytes_only=NO
+   if contract&&!am&&!cs.ret_all&&!cs.glob_all&&!has_glob_mut&&pt<sm.tys.len:
+    ty=sm.tys[pt]
+    if ty.kind==K_STR||ty.kind==K_SLICE&&ty.flag: bytes_only=scfg_alias_proof.scalar_bytes(sm,cfg,st,sum,op,pi,ae)
    indexed=scfg_table.indexed_strings(sm,cfg,st,ae,ak,apk)
    record=kind==K_PTR&&sm.tys[sm.tys[at].a].kind==K_STRUCT
    slot_only=false;prove=record&&am&&!st.saturated
    for d in st.deps:
     if !dep_physical(d): continue
+    // A slice expression can also resolve directly to its backing array.
+    plain=bytes_only!=NO&&scfg_alias_proof.plain_slice(d)
+    if plain&&bytes_only==d.place&&d.place==apk: continue
     hit=scfg_reach.matches(d.place,ak);owner=if hit: ak else: apk
     field=0
     if record:
@@ -326,6 +333,7 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
      if through&&prove {slot_only=record_store(sm,eid,pi);prove=false}
      write=dm!=0||selected||(through&&!slot_only)
      vals.push(_Place{d.target,g,ae,write,slot,slot_dep||indexed})
+     if plain&&bytes_only==d.target: continue
      use more=scfg_reach.targets(&st.deps,d.target,scfg_reach.FIELDS)
      table=dm!=0&&!effect.close_p&&scfg_reach.string_address(sm,cfg,st,ae,d)
      record_address=retained_call&&record&&d.kind==1&&d.flags==1&&d.gen==0&&d.storage_place==0

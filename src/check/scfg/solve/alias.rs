@@ -332,11 +332,18 @@ pub(super) fn check_alias(
             && table::receiver_borrows(c, cfg, st, op, arg.expr, direct) { return true; }
         if (ref_ty(c, ty) || is_view_ty(c, ty)) && key != u64::MAX
             && (mutable || !proof::scalar_copy(c, cfg, st, facts, sum, op, arg)) {
+            let bytes_only = if contract && read_only && !mutable && !cs.ret_all && !cs.glob_all
+                && cs.glob_mut == 0 && matches!(c.types.get(param_ty), Ty::Str | Ty::Slice { .. }) {
+                proof::scalar_bytes(c, cfg, st, sum, op, pi, arg.expr)
+            } else { None };
             let indexed = table::indexed_strings(c, cfg, st, arg.expr, temp, direct);
             let owner = c.types.struct_id_of(ty).filter(|(_, ptr)| *ptr);
             let record = owner.is_some();
             let mut store = None;
             for d in st.deps.iter().filter(|d| d.physical()) {
+                // A slice expression can also resolve directly to its backing array.
+                let plain = bytes_only.is_some() && proof::plain_slice(d);
+                if plain && bytes_only == Some(d.place) && d.place == direct { continue; }
                 let hit = reach::matches(d.place, temp);
                 let field = owner.map_or(0, |(sid, _)|
                     write::field_storage(c, cfg, st, sid, if hit { temp } else { direct }, *d, bytes));
@@ -360,6 +367,7 @@ pub(super) fn check_alias(
                 let write = dep_mut || selected || through;
                 vals.push(AliasPlace { key: d.target, group, mutable: write, expr: Some(arg.expr),
                     slot_address, direct: same_slot || indexed });
+                if plain && bytes_only == Some(d.target) { continue; }
                 let table = dep_mut && !slot.close_p && reach::string_address(c, cfg, st, arg.expr, *d);
                 let record_address = retained_call && record && d.kind == 1 && d.address
                     && !d.conditional && !d.carried && d.generation == 0 && d.storage.is_none();

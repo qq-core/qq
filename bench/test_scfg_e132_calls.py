@@ -40,6 +40,11 @@ run():
 
 
 def byte_windows():
+    if __package__:
+        from .test_scfg_e132_views import byte_reads
+    else:
+        from test_scfg_e132_views import byte_reads
+    yield from byte_reads()
     yield from slice_contracts()
     imports = """import std/str
 import std/bytes

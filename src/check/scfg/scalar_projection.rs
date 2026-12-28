@@ -2,43 +2,22 @@
 use super::super::Facts;
 use crate::ast::{AssignOp, Decl, Expr, ExprId, FPart, GuardAction, Stmt, StmtId};
 use crate::check::{Checked, ExprRes, FnSig, fx::FxSet};
-use crate::types::{FnId, Ty, TyId};
+use crate::types::{Ty, TyId};
+
+#[path = "scalar_projection/facts.rs"]
+mod facts;
+pub(in crate::check::scfg) use facts::ScalarProjections;
+use facts::{Candidate, Forward};
 
 const BLOCKED: u8 = 0;
 const UNREAD: u8 = 1;
 const READ: u8 = 2;
 
-type Slot = (u32, usize);
-type Forward = (usize, Slot);
+const INDEXED: u8 = 3;
 
-struct Candidate {
-    slot: Slot,
-    head: usize,
+fn byte_view(c: &Checked, ty: TyId) -> bool {
+    ty == c.types.str_ || matches!(c.types.get(ty), Ty::Slice { is_const: true, inner } if *inner == c.types.u8_)
 }
-
-// Forwarding copies the value only if every destination formal also qualifies.
-// The shared budget rejects cycles and bounds the work for branching chains.
-fn proven(all: &[Candidate], calls: &[Forward], c: &Candidate, budget: &mut usize) -> bool {
-    let mut head = c.head;
-    while head != 0 {
-        let (previous, target) = calls[head - 1];
-        head = previous;
-        if *budget == 0 {
-            return false;
-        }
-        *budget -= 1;
-        let Ok(i) = all.binary_search_by_key(&target, |x| x.slot) else {
-            return false;
-        };
-        if !proven(all, calls, &all[i], budget) {
-            return false;
-        }
-    }
-    true
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(in crate::check::scfg) struct ScalarProjections(Vec<Slot>);
 
 impl ScalarProjections {
     pub(super) fn collect(c: &Checked, facts: &Facts) -> Self {
@@ -69,7 +48,7 @@ impl ScalarProjections {
             states.clear();
             states.extend(sig.params.iter().enumerate().map(|(i, (name, ty, implicit))| {
                 let record = matches!(c.types.get(*ty), Ty::Struct(sid) if !c.types.structs[sid.0 as usize].opaque);
-                if (record || *ty == c.types.str_)
+                if (record || byte_view(c, *ty))
                     && !facts.moves(*ty)
                     && !implicit
                     && name != "_"
@@ -101,22 +80,16 @@ impl ScalarProjections {
                 continue;
             }
             for (i, &state) in states.iter().enumerate() {
-                if state == READ {
+                if matches!(state, READ | INDEXED) {
                     candidates.push(Candidate {
                         slot: (fid.0, i),
                         head: heads[i],
+                        indexed: state == INDEXED,
                     });
                 }
             }
         }
-        candidates.sort_unstable_by_key(|p| p.slot);
-        Self(
-            candidates
-                .iter()
-                .filter(|p| proven(&candidates, &calls, p, &mut 32))
-                .map(|p| p.slot)
-                .collect(),
-        )
+        Self::resolve(candidates, &calls)
     }
 }
 
@@ -152,7 +125,10 @@ impl Scan<'_> {
             projected = true;
             let (sid, field) = match self.c.expr_res.get(&id)? {
                 ExprRes::FieldAccess(sid, field) => (sid, field),
-                ExprRes::SliceLen if self.c.ty_of(*base) == self.c.types.str_ => { id = *base; break; }
+                ExprRes::SliceLen if byte_view(self.c, self.c.ty_of(*base)) => {
+                    id = *base;
+                    break;
+                }
                 _ => return None,
             };
             if self.c.types.get(self.c.ty_of(*base)) != &Ty::Struct(*sid) {
@@ -191,7 +167,9 @@ impl Scan<'_> {
         }
         self.calls.push((self.heads[i], (f.id.0, pi)));
         self.heads[i] = self.calls.len();
-        self.states[i] = READ;
+        if self.states[i] == UNREAD {
+            self.states[i] = READ;
+        }
         true
     }
 
@@ -252,7 +230,19 @@ impl Scan<'_> {
             | Expr::Try(base) => self.expr(*base, false, depth),
             // Bounds are evaluated by value even when the indexed place is borrowed or written.
             Expr::Index { base, idx, .. } => {
-                self.expr(*base, false, depth);
+                if observe
+                    && let Expr::Ident(_) = self.c.program.arena.get_expr(*base).0
+                    && let Some(ExprRes::Local(name)) = self.c.expr_res.get(base)
+                    && let Some(i) = self.formal(name)
+                    && self.sig.params[i].1 == self.c.ty_of(*base)
+                    && byte_view(self.c, self.c.ty_of(*base))
+                {
+                    if self.states[i] != BLOCKED {
+                        self.states[i] = INDEXED;
+                    }
+                } else {
+                    self.expr(*base, false, depth);
+                }
                 self.expr(*idx, true, depth);
             }
             Expr::Coalesce { lhs, rhs } => {
@@ -474,11 +464,5 @@ impl Scan<'_> {
                 | Stmt::Unpack { .. } => self.unsupported = true,
             }
         }
-    }
-}
-
-impl ScalarProjections {
-    pub(in crate::check::scfg) fn scalar_projection_only(&self, function_id: FnId, formal_index: usize) -> bool {
-        self.0.binary_search(&(function_id.0, formal_index)).is_ok()
     }
 }

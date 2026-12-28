@@ -4,10 +4,11 @@ import ast.*;import tys.*;import std/vec;import scfg_ir
 _BLOCKED=0 as byte
 _UNREAD=1 as byte
 _READ=2 as byte
+_INDEXED=3 as byte
 
-struct ScalarProjection: function_id,formal_index uint
+struct ScalarProjection: function_id,formal_index uint,indexed bool
 struct Forward: previous,function_id,formal_index uint
-struct Candidate: head uint,valid bool
+struct Candidate: head uint,valid,indexed bool
 pkg struct ScalarProjections: entries Vec<ScalarProjection>
 pkg ScalarProjections.close() uses alloc: entries.close()
 
@@ -21,18 +22,32 @@ ScalarProjections._index(function_id,formal_index uint) uint:
  NO
 
 pkg ScalarProjections.scalar_projection_only(function_id,formal_index uint) bool:
+ i=_index(function_id,formal_index)
+ i!=NO&&!entries[i].indexed
+
+pkg ScalarProjections.reads_bytes_only(function_id,formal_index uint) bool:
  _index(function_id,formal_index)!=NO
 
-// Every forwarded copy must reach another proven formal. Bound cycles and branching chains together.
-ScalarProjections._proven(all const *Vec<Candidate>,calls const *Vec<Forward>,i uint,budget *uint) bool:
+// A forwarded index reads backing storage even if another use only reads the length.
+// Check every forwarding edge, including those after the first indexed read.
+ScalarProjections._access(all const *Vec<Candidate>,calls const *Vec<Forward>,i uint,budget *uint) byte:
  head=all[i].head
+ access=if entries[i].indexed: _INDEXED else: _READ
  while head!=0:
   edge=calls[head-1];head=edge.previous
-  if *budget==0: return false
+  if *budget==0: return _BLOCKED
   *budget-=1
   k=_index(edge.function_id,edge.formal_index)
-  if k==NO||!_proven(all,calls,k,budget): return false
- true
+  if k==NO: return _BLOCKED
+  read=_access(all,calls,k,budget)
+  if read==_BLOCKED: return _BLOCKED
+  if read==_INDEXED: access=_INDEXED
+ access
+
+_byte_view(sm const *Sema,ty uint) bool:
+ if ty>=sm.tys.len: return false
+ t=sm.tys[ty]
+ ty==T_STR||t.kind==K_SLICE&&t.flag&&t.a==T_U8
 
 _scalar(sm const *Sema,ty uint) bool: ty<sm.tys.len&&sm.tys[ty].kind in K_BOOL,K_INT,K_FLOAT
 _expr_scalar(sm const *Sema,eid uint) bool: eid<sm.einfo.len&&_scalar(sm,sm.einfo[eid].ty)
@@ -54,7 +69,7 @@ _projection(w *Scan,eid uint) uint:
  sm=w.sm;id=eid
  while sm.ctx.exprs[id].kind==EK_FIELD:
   base=sm.ctx.exprs[id].a;ei=sm.einfo[id]
-  if ei.rk==RK_SLICE_LEN&&base<sm.einfo.len&&base<sm.ctx.exprs.len&&sm.einfo[base].ty==T_STR:
+  if ei.rk==RK_SLICE_LEN&&base<sm.einfo.len&&base<sm.ctx.exprs.len&&_byte_view(sm,sm.einfo[base].ty):
    id=base
    break
   if ei.rk!=RK_FIELD||ei.r3!=0||ei.r1>=sm.structs.len||base>=sm.einfo.len||base>=sm.ctx.exprs.len: return NO
@@ -77,7 +92,7 @@ _forward(w *Scan,id,fid,pi uint) bool uses alloc:
  if p.use_fields||p.ty!=ei.ty: return false
  w.calls.push(Forward{w.heads[i],fid,pi})
  w.heads[i]=w.calls.len
- w.states[i]=_READ
+ if w.states[i]==_UNREAD: w.states[i]=_READ
  true
 
 _expr(w *Scan,eid uint,observe bool,depth uint) uses alloc:
@@ -110,7 +125,14 @@ _expr(w *Scan,eid uint,observe bool,depth uint) uses alloc:
  elif k in EK_FIELD,EK_GENERIC_REF,EK_ADDROF,EK_DEREF,EK_TRY: _expr(w,e.a,false,next)
  // Bounds are evaluated by value even when the indexed place is borrowed or written.
  elif k in EK_INDEX,EK_COALESCE:
-  _expr(w,e.a,false,next);_expr(w,e.b,k==EK_INDEX||observed,next)
+  if e.a>=sm.einfo.len||e.a>=sm.ctx.exprs.len {w.unsupported=true;return}
+  base=sm.einfo[e.a];i=base.r1
+  formal=sm.ctx.exprs[e.a].kind==EK_IDENT&&base.rk==RK_LOCAL&&i<w.states.len
+  formal=formal&&sm.fparams[w.par_s+i].ty==base.ty
+  if k==EK_INDEX&&observed&&formal&&_byte_view(sm,base.ty):
+   if w.states[i]!=_BLOCKED: w.states[i]=_INDEXED
+  else: _expr(w,e.a,false,next)
+  _expr(w,e.b,k==EK_INDEX||observed,next)
  elif k==EK_SLICE:
   _expr(w,e.a,false,next);_expr(w,e.b,true,next);_expr(w,e.c,true,next)
  elif k==EK_CALL:
@@ -204,7 +226,7 @@ _eligible(sm const *Sema,f const *FnInfo,i uint) bool:
  if p.use_fields||p.has_def||p.name=="_"||p.ty>=sm.tys.len: return false
  ty=sm.tys[p.ty]
  record=ty.kind==K_STRUCT&&!sm.structs[ty.a].is_opaque
- if (!record&&p.ty!=T_STR)||p.ty>=sm.non_copy.len||sm.non_copy[p.ty]!=0: return false
+ if (!record&&!_byte_view(sm,p.ty))||p.ty>=sm.non_copy.len||sm.non_copy[p.ty]!=0: return false
  for j..f.par_n:
   if j!=i&&sm.fparams[f.par_s+j].name==p.name: return false
  true
@@ -231,14 +253,18 @@ pkg collect(sm const *Sema) ScalarProjections uses alloc:
   _block(&w,body_s,body_n,_scalar(sm,ret)||ret==T_VOID,0)
   if w.unsupported {calls.len=first;continue}
   for i..par_n:
-   if states[i]!=_READ: continue
+   if !(states[i] in _READ,_INDEXED): continue
    all.push(Candidate{head=heads[i]})
-   out.entries.push(ScalarProjection{function_id=fid formal_index=i})
+   out.entries.push(ScalarProjection{function_id=fid formal_index=i indexed=states[i]==_INDEXED})
  for i..all.len:
-  budget=32;ok=out._proven(&all,&calls,i,&budget)
-  all[i].valid=ok
+  budget=32;access=out._access(&all,&calls,i,&budget)
+  all[i].valid=access!=_BLOCKED
+  all[i].indexed=access==_INDEXED
  keep=0
  for i..all.len:
-  if all[i].valid {out.entries[keep]=out.entries[i];keep++}
+  if !all[i].valid: continue
+  out.entries[keep]=out.entries[i]
+  out.entries[keep].indexed=all[i].indexed
+  keep++
  out.entries.len=keep
  out

@@ -6,6 +6,7 @@ import scfg_state.*
 import scfg_sum_util.*
 import scfg_ops
 import scfg_table
+import scfg_alias_slot
 import safety_util
 import reserve
 import std/vec
@@ -21,6 +22,9 @@ pkg indexed_receiver(sm *Sema,op ScfgOp) uint:
  if id<sm.einfo.len&&sm.ctx.exprs[id].kind==EK_INDEX: return id
  NO
 
+pkg plain_slice(d ScfgDep) bool:
+ d.kind==1&&d.gen==0&&d.flags==0&&d.storage_place==0&&d.storage_tail==0
+
 // An exact local slice loan already participates in the pairwise checks.
 pkg local_slice(sm *Sema,st const *ScfgState,id,key uint) bool:
  if key_root_kind(key)!=SC_ROOT_LOCAL||key==key_root_only(key)||(key & (1<<52))!=0: return false
@@ -30,7 +34,7 @@ pkg local_slice(sm *Sema,st const *ScfgState,id,key uint) bool:
  target=NO
  for d in st.deps:
   if d.place!=key: continue
-  if target!=NO||d.kind!=1||d.gen!=0||d.flags!=0||d.storage_place!=0: return false
+  if target!=NO||!plain_slice(d): return false
   target=d.target
  if key_root_kind(target)!=SC_ROOT_LOCAL||target!=key_root_only(target): return false
  for d in st.deps: if key_root_only(d.place)==target: return false
@@ -260,6 +264,34 @@ _scalar_output(sm *Sema,cfg const *Scfg,st const *ScfgState,addr,copied uint) bo
  for d in st.deps:
   if key_root_only(d.place)==root&&(dep_physical(d)||d.kind>=SC_DEP_TABLE): return false
  scfg_table.local_copy(cfg,root)
+
+// Keep the storage loan. Reading a byte cannot follow a descriptor stored in that array.
+pkg scalar_bytes(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,op ScfgOp,pi,id uint) uint:
+ if st.saturated: return NO
+ fid=resolved_callee_fid(sm,op.origin_expr)
+ if fid>=sm.fns.len||!sum.scalar_projections.reads_bytes_only(fid,pi): return NO
+ f=sm.fns[fid]
+ if f.has_arena_trust||f.par_n!=op.target: return NO
+ for i..f.par_n: if sm.fparams[f.par_s+i].has_def: return NO
+ for i..8:
+  if id>=sm.einfo.len: return NO
+  e=sm.ctx.exprs[id];r=sm.einfo[id]
+  if e.kind==EK_IDENT&&r.rk==RK_LOCAL:
+   id=scfg_alias_slot.binding(sm,cfg,st,id,local_root_key(sm,cfg.fn_id,r.r1))
+  elif e.kind==EK_CAST&&r.ty==T_STR: id=e.b
+  elif e.kind==EK_SLICE:
+   base=_window(sm,id)
+   if base>=sm.einfo.len: return NO
+   b=sm.einfo[base]
+   if b.ty>=sm.tys.len: return NO
+   ty=sm.tys[b.ty]
+   if ty.kind!=K_ARRAY||ty.a!=T_U8 {id=base;continue}
+   if b.rk!=RK_LOCAL: return NO
+   key=local_root_key(sm,cfg.fn_id,b.r1)
+   if key_root_kind(key)!=SC_ROOT_LOCAL||st.is_addressed(key)||!scfg_table.local_copy(cfg,key): return NO
+   return key
+  else: return NO
+ NO
 
 // Retain the copied slot and all argument evaluation reads. The proof
 // covers only hidden payload dependencies on an unaddressed local.
