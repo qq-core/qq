@@ -26,8 +26,8 @@ pkg build(out,path,selector,target str) int:
  if !load.load_files(&ctx,&files,true): return 1
  use sm=chk.check(&ctx)
  if sm.ctx.errs!=0: return 1
- if err_payload.has_payloads(&sm):
-  io.eprintln("qq dap: typed error payloads are not yet supported in test drivers")
+ if issue=err_runtime.prepare_issue(&sm):
+  io.eprintln(f"qq dap: {issue} are not yet supported in test drivers")
   return 1
  if !_select(&sm,selector):
   io.eprintln("qq dap: expected exactly one matching test in the selected file")
@@ -39,11 +39,13 @@ pkg build(out,path,selector,target str) int:
  if !plan.read(&sp,path,true,ctx.grants[..]): return 1
  if target!="native":
   if !(target in "x86_64-linux","aarch64-linux","riscv64-linux"): return 1
-  if plan.has_inputs():
+  use link=pkg_link.Direct{}
+  plan.direct(&sp,[],&link,false,false)
+  if !receipt.has_direct_link(target)&&(link.blocked||link.libs.len>0):
    io.eprintln("qq dap: omit direct to debug tests with C link inputs")
    return 1
   debug=trap_table.Options{trace=true}
-  return receipt.emit_native(&sp,&sm,ast.NO,target,false,true,false,out,debug,&files)
+  return receipt.emit_native(&sp,&sm,ast.NO,target,false,true,false,out,debug,&files,link=&link)
  use dirs=vec.new<str>()
  use libs=vec.new<str>()
  groups=vec.new<SourceGroup>()
