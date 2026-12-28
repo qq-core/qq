@@ -225,6 +225,7 @@ pkg emit(g *WGen,sec *Buf,rt uint):
  elif rt==RT_PRINT_U||rt==RT_PRINT_I: _print(g,&b,rt==RT_PRINT_I)
  elif rt in RT_WRITE_FD,RT_READ_FD,RT_PREAD_FD,RT_PWRITE_FD: _io(g,&b,rt)
  elif rt==RT_FILE_SYNC: _sync(g,&b)
+ elif rt==RT_RENAME: _rename(g,&b)
  elif rt==RT_TRUNCATE_FD: _truncate(g,&b)
  elif rt==RT_SEEK_FD: _seek(g,&b)
  elif rt==RT_OPEN_FD: _open(g,&b)
@@ -251,3 +252,10 @@ pkg emit_hex(g *WGen,sec *Buf):
  lget(&b,1);i32c(&b,128);op(&b,I32_GT_U);br_if(&b,0);op(&b,END)
  i32c(&b,2);i32c(&b,128);i32c(&b,9);call(&b,g.wasi.write_all)
  op(&b,END);put_body(sec,&b);b.close()
+
+_rename(g *WGen,b *Buf):
+ b.push_byte(0);i32c(b,-1);i32c(b,0)
+ // Both paths are relative to the first preopened directory.
+ i32c(b,3);lget(b,0);lget(b,1)
+ i32c(b,3);lget(b,2);lget(b,3)
+ call(b,g.wasi.ids[wasm_wasi.W_PATH_RENAME]);op(b,SELECT)

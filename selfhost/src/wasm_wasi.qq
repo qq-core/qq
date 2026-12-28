@@ -5,7 +5,7 @@ import pool.*
 W_WRITE=0; W_READ=1; W_CLOSE=2; W_STAT=3; W_EXIT=4
 W_ARGS_SIZE=5; W_ARGS_GET=6; W_ENV_SIZE=7; W_ENV_GET=8; W_CLOCK=9; W_RANDOM=10
 W_SYNC=11; W_DATASYNC=12; W_SEEK=13; W_PREAD=14; W_PWRITE=15; W_PATH_STAT=16; W_PATH_OPEN=17
-W_SET_SIZE=18;W_TELL=19;W_COUNT=20
+W_SET_SIZE=18;W_TELL=19;W_PATH_RENAME=20;W_COUNT=21
 ARGS_CACHE=256; ENV_CACHE=288; HS_CACHE=320
 
 pkg struct State:
@@ -28,6 +28,7 @@ pkg prepare(g *WGen):
   if !_uses(g,rt): continue
   if rt in RT_PUTS,RT_EPUTS,RT_PRINT_U,RT_PRINT_I,RT_WRITE_FD: _need(g,W_WRITE)
   elif rt==RT_READ_FD: _need(g,W_READ)
+  elif rt==RT_RENAME: _need(g,W_PATH_RENAME)
   elif rt==RT_OPEN_FD: _need(g,W_PATH_OPEN)
   elif rt==RT_CLOSE_FD: _need(g,W_CLOSE)
   elif rt in RT_FILE_SIZE,RT_FILE_STAT: _need(g,W_STAT)
@@ -78,6 +79,7 @@ _import_name(id uint) str:
   W_PATH_STAT: "path_filestat_get"
   W_SET_SIZE: "fd_filestat_set_size"
   W_PATH_OPEN: "path_open"
+  W_PATH_RENAME: "path_rename"
   _: "random_get"
 
 _signature(st *SigTab, params str, result bool) uint:
@@ -99,6 +101,7 @@ pkg imports(g *WGen, st *SigTab, names *Vec<str>, tids *Vec<uint>):
    W_PATH_STAT: "iiiii"
    W_SET_SIZE: "il"
    W_PATH_OPEN: "iiiiillii"
+   W_PATH_RENAME: "iiiiii"
    _: "ii"
   g.wasi.ids[id]=tids.len
   names.push(_import_name(id)); tids.push(_signature(st,params,id!=W_EXIT))
