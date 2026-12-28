@@ -215,6 +215,9 @@ _tool(sp *Pool,path,name str,win bool,system bool=false) Tool uses io alloc mem:
  Tool{}
 
 pkg default_driver() bool uses io:
+ // Clang can write a header report while standard streams stay quiet.
+ for name in ["CC_PRINT_HEADERS_FORMAT","CC_PRINT_HEADERS_FILTERING","CC_PRINT_HEADERS_FILE"]:
+  if _=os.env(name): return false
  // Clang reports statistics only when the driver runs.
  if os.env("CC_PRINT_INTERNAL_STAT")!=none||os.env("CC_PRINT_INTERNAL_STAT_FILE")!=none: return false
  // Custom headers and search paths can refer to files outside the source graph.
