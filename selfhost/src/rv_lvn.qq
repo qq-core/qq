@@ -2,7 +2,7 @@
 import rv_common.*; import rv64_asm.*
 
 _dse_fp(ws *word, is_tgt, fp const *byte, n uint, rv64 bool) (bool, uint, uint):
- chg = false; wsz = if rv64: 8 else: 4; min_addr = 0 as int; wf_ok = true
+ chg = false; wf_ok = true
  ld_lo int[256]; ld_hi int[256]; nld = 0
  // Record register use before eliminating stores, even if the frame scan gives up.
  fn_rd = 0; fn_wr = 0
@@ -29,12 +29,11 @@ _dse_fp(ws *word, is_tgt, fp const *byte, n uint, rv64 bool) (bool, uint, uint):
      wj = if j < n: ws[j] as uint else: 0; wk = if k < n: ws[k] as uint else: 0
      wf3 = if rv64: 3 else: 2; bj = (wj >> 15) & 31
      if !(j < n && k < n && (wj & 0x7f) == 0x03 && ((wj >> 12) & 7) == wf3 && ((wj >> 7) & 31) == FP && (bj == T6 || bj == FP) && is_mv(wk) && ((wk >> 7) & 31) == SP && ((wk >> 15) & 31) == T6): wf_ok = false
-    elif d < min_addr: min_addr = d
+    else: wf_ok = false
    else: wf_ok = false
- // Kill unread FP temp-slot stores strictly below all address-taken objects
+ // A frame address may point inside an object and reach earlier bytes.
  if wf_ok:
-  prot = if rv64: 0 - ((wsz * 2) as int) else: -56
-  lim = if min_addr < prot: min_addr else: prot
+  lim = if rv64: -16 else: -56
   for k..n:
    if ws[k] == PDEAD || fp[k] != 0: continue
    w = ws[k] as uint; op = w & 0x7f; f3 = (w >> 12) & 7; rs1 = (w >> 15) & 31
@@ -59,7 +58,7 @@ _dse_fp(ws *word, is_tgt, fp const *byte, n uint, rv64 bool) (bool, uint, uint):
    if opj == 0x6f || opj == 0x67 || opj == 0x63 || opj == 0x73 || opj == 0x2f || opj == 0x0f: break
    if opj == 0x03 || opj == 0x07:
     if rs1j == FP { dj = imm_i(wj); nbj = if f3j == 0 || f3j == 4: 1 elif f3j == 1 || f3j == 5: 2 elif f3j == 2 || f3j == 6: 4 else: 8; if dj < d + nb && d < dj + nbj: break }
-    elif !wf_ok || d + nb > min_addr: break
+    elif !wf_ok: break
    elif opj == 0x23 || opj == 0x27:
     if rs1j == FP { dj = imm_s(wj); nbj = if f3j == 0: 1 elif f3j == 1: 2 elif f3j == 2: 4 else: 8; if dj <= d && dj + nbj >= d + nb { ws[k] = PDEAD; chg = true; break } }
    _, wmj = gpr_rw(wj); if (wmj & ((1 as uint) << FP)) != 0: break

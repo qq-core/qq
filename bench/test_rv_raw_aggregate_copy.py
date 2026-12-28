@@ -49,7 +49,16 @@ check{n}() uses mem:
 struct AliasRow:
  value byte[3]
 
+frame_interior_pointer() uint uses mem:
+ values byte[4] = [10, 20, 30, 40]
+ p = &values[0]
+ p += 2
+ first = *p as uint
+ p -= 1
+ first * 100 + (*p as uint)
+
 check_overlap() uses mem:
+ assert(frame_interior_pointer() == 3020)
  buf byte[8]
  for i..8: buf[i] = (i + 1) as byte
  trust:
