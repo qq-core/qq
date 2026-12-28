@@ -3,6 +3,8 @@ import pool.*
 import pkg_link_stage
 
 _MAX_INPUT=16<<20
+_MAX_DEPTH=16
+_MAX_MEMO=4096
 _MIN_FILES=16
 _PROBE_BYTES=1<<20
 _PROBE_LOOKUPS=128
@@ -10,6 +12,43 @@ _PROBE_LOOKUPS=128
 struct _Probe: paths Vec<str>,lookups uint
 
 _Probe.close() uses alloc: paths.close()
+
+struct _Input: digest byte[32],used,height uint
+
+struct _Scan:
+ root str
+ dirs Vec<str>
+ initialized bool
+ paths map.StrMap
+ nodes Vec<_Input>
+ pool Pool
+
+_Scan.close() uses alloc:
+ paths.close();nodes.close();dirs.close();pool.close()
+
+_Scan.clear() uses alloc:
+ paths.clear();nodes.clear();dirs.clear();root=""
+ pool.rewind(PoolMark{})
+
+_Scan._same(stage str,search const []str) bool:
+ if root!=stage||dirs.len!=search.len: return false
+ for i..dirs.len: if dirs[i]!=search[i]: return false
+ true
+
+// Source groups live in a private snapshot for the duration of this compile.
+_Scan.select(stage str,search const []str) uses alloc:
+ if _same(stage,search): return
+ clear()
+ if !initialized:
+  drop_val(&paths)
+  paths=map.str_new();initialized=true
+ root=pool.dup(stage)
+ for dir in search: dirs.push(pool.dup(dir))
+
+_Scan.save(name str,node _Input) uses alloc:
+ if nodes.len>=_MAX_MEMO: return
+ paths.set(pool.dup(name),nodes.len)
+ nodes.push(node)
 
 // Loading and hashing the toolchain can cost more than a small bundle.
 pkg worth_probing(groups const []pkg_link_stage.SourceGroup) bool uses io alloc mem:
@@ -26,12 +65,11 @@ pkg worth_probing(groups const []pkg_link_stage.SourceGroup) bool uses io alloc 
  // Count distinct reachable files here. The full object lookup still validates every input.
  use sp=pool_new()
  use probe=_Probe{paths=vec.with_cap<str>(n) lookups=_PROBE_LOOKUPS}
- hash=crypto.sha256_init()
  budget=_PROBE_BYTES
  for i..groups.len:
   group=&groups[i]
   for path in group.sources:
-   _=_inputs(&sp,&hash,group.root,path,group.include_dirs[..],&budget,0,probe=&probe)
+   _=_input(&sp,group.root,path,group.include_dirs[..],&budget,0,probe=&probe)
    if budget==0: return true
  false
 
@@ -56,50 +94,68 @@ _header(sp *Pool,local_dir,name str,dirs const []str) str uses io alloc mem:
  ""
 
 // Admit literal staged includes and ordinary macro guards. Scan each potentially active include.
-_inputs(sp *Pool,h *crypto.Sha256,root,src str,dirs const []str,budget *uint,depth uint,
- probe ?*_Probe=none) bool uses io alloc mem:
- if depth>16||!pkg_cache.path_within(src,root): return false
+_input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
+ scan ?*_Scan=none,probe ?*_Probe=none) ?_Input uses io alloc mem:
+ if depth>_MAX_DEPTH||!pkg_cache.path_within(src,root): return none
+ name=src[root.len..]
+ if memo=scan:
+  if i=memo.paths.get(name):
+   saved=memo.nodes[i]
+   // Count every occurrence and enforce the depth limit at its current position.
+   if saved.used>*budget||saved.height>_MAX_DEPTH-depth: return none
+   *budget-=saved.used
+   return saved
  if p=probe:
-  for path in p.paths: if path==src: return true
+  for path in p.paths: if path==src: return _Input{}
   p.paths.push(sp.dup(src))
-  size=fs.size(src) !_: return false
+  size=fs.size(src) !_: return none
   if size>=*budget:
    *budget=0
-   return false
- use raw=fs.read_limit(src,*budget) !_: return false
- if raw.len==0: return false
+   return none
+ start=*budget
+ use raw=fs.read_limit(src,*budget) !_: return none
+ if raw.len==0: return none
  *budget-=raw.len
  data=raw.as_str()
  for token in ["??","%:","\\","\0","__","asm","_Pragma","##"]:
-  if str.contains(data,token): return false
+  if str.contains(data,token): return none
+ h=crypto.sha256_init()
  if probe==none:
-  mod_cache_io.field(h,src[root.len..])
-  mod_cache_io.field(h,data)
+  mod_cache_io.field(&h,name)
+  mod_cache_io.field(&h,data)
+ height=0
  for line in str.lines(data):
   if !str.contains(line,"#"): continue
   s=str.trim(line)
-  if s.len==0||s[0]!='#': return false
+  if s.len==0||s[0]!='#': return none
   s=str.trim(s[1..])
   n=0
   while n<s.len&&(str.is_alnum(s[n])||s[n]=='_'): n++
   tag=s[..n]
   rest=str.trim(s[n..])
   if tag in "if","ifdef","ifndef","else","elif","endif","define","undef":
-   if str.contains(rest,"#"): return false
+   if str.contains(rest,"#"): return none
    continue
-  if tag!="include"||rest.len<5: return false
+  if tag!="include"||rest.len<5: return none
   quote=rest[0]=='"'&&rest[rest.len-1]=='"'
-  if !quote&&!(rest[0]=='<'&&rest[rest.len-1]=='>'): return false
-  name=rest[1..rest.len-1]
-  if !_header_name(name): return false
+  if !quote&&!(rest[0]=='<'&&rest[rest.len-1]=='>'): return none
+  header_name=rest[1..rest.len-1]
+  if !_header_name(header_name): return none
   if p=probe:
    slots=dirs.len+(quote as uint)
-   if slots>p.lookups: return false
+   if slots>p.lookups: return none
    p.lookups-=slots
   local_dir=if quote: str.path_dir(src) else: ""
-  path=_header(sp,local_dir,name,dirs)
-  if path.len==0||!_inputs(sp,h,root,path,dirs,budget,depth+1,probe): return false
- true
+  path=_header(sp,local_dir,header_name,dirs)
+  if path.len==0: return none
+  child=_input(sp,root,path,dirs,budget,depth+1,scan,probe) else return none
+  if probe==none:
+   height max=child.height+1
+   h.update_bytes(child.digest[..])
+ out=_Input{used=start-*budget =height}
+ if probe==none: h.finish_into(out.digest[..])
+ if memo=scan: memo.save(name,out)
+ out
 
 // Cache known code generation flags only. Other flags may let Clang consume external inputs.
 _flag(s str) bool:
@@ -142,7 +198,7 @@ _args(h *crypto.Sha256,root str,argv const []str,dirs *Vec<str>) bool uses io al
   mod_cache_io.field(h,"flag")
   mod_cache_io.field(h,arg)
  if !map_seen||inc: return false
- mod_cache_io.field(h,"inputs")
+ mod_cache_io.field(h,"input graph v1")
  true
 
 struct PendingObject: key,path,root str
@@ -152,8 +208,10 @@ pkg struct Bundles:
  tool mod_cache_c_tool.Toolchain
  records check_cache.Entry
  writes Vec<PendingObject>
+ scan _Scan
 
 pkg Bundles.close() uses io alloc:
+ scan.close()
  writes.close()
  records.close()
 
@@ -179,6 +237,7 @@ pkg Bundles.ready() bool uses io alloc mem:
 
 pkg Bundles.before_driver() bool uses io alloc mem:
  if !ready(): return false
+ scan.clear()
  ordinary=true
  true
 
@@ -189,7 +248,10 @@ pkg Bundles.compile(owner *Pool,argv const []str,root str) bool uses io alloc me
  use dirs=vec.new<str>()
  if !_args(&h,root,argv,&dirs): return false
  source=argv[argv.len-3];obj=argv[argv.len-1];budget=_MAX_INPUT
- if fs.path_kind(source)!=fs.PK_FILE||!_inputs(&sp,&h,root,source,dirs[..],&budget,0): return false
+ if fs.path_kind(source)!=fs.PK_FILE: return false
+ scan.select(root,dirs[..])
+ input=_input(&sp,root,source,dirs[..],&budget,0,scan=&scan) else return false
+ h.update_bytes(input.digest[..])
  if pending:
   pending=false
   tool=mod_cache_c_tool.open(owner)

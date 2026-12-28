@@ -10,9 +10,6 @@ import subprocess
 import sys
 import tempfile
 
-if not __debug__:
-    raise SystemExit("module cache tests require Python assertions")
-
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = """name="bundle"
@@ -29,10 +26,15 @@ LEFT = '#include "answer.h"\n_Static_assert(sizeof(int) == 4, "int width");\nint
 RIGHT = "int right(void) { return 23; }\n"
 
 
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def same_stamp_edit(path, old, new):
     stamp = path.stat()
     data = path.read_bytes()
-    assert len(old) == len(new) and old in data and old != new
+    require(len(old) == len(new) and old in data and old != new, path)
     path.write_bytes(data.replace(old, new, 1))
     os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
 
@@ -78,17 +80,18 @@ def exercise(qq, base):
                 case.write_text(source)
         args = [compiler, "test", "-t", "native", *flags, case]
         proc = subprocess.run(args, cwd=root, env={**settings, **env}, capture_output=True, timeout=35)
-        assert proc.returncode == int(code is None), proc
-        assert (diagnostic in proc.stderr if diagnostic else not proc.stderr), proc
-        assert (b"PASS" in proc.stdout) == (code is not None), proc
+        require(proc.returncode == int(code is None), proc)
+        require(diagnostic in proc.stderr if diagnostic else not proc.stderr, proc)
+        require((b"PASS" in proc.stdout) == (code is not None), proc)
         return proc.stdout
 
     def check_edit(code, *flags, compiler=qq, count=1):
         prior = rows()
         got = test(code, *flags, compiler=compiler)
         current = rows()
-        assert sum(prior.get(p) != stamp for p, stamp in current.items()) == count, (prior, current)
-        assert test(code, *flags, "--no-cache", compiler=compiler) == got and rows() == current
+        require(sum(prior.get(p) != stamp for p, stamp in current.items()) == count, (prior, current))
+        require(test(code, *flags, "--no-cache", compiler=compiler) == got and rows() == current,
+                "uncached comparison changed output or records")
 
     manifest = write("qq.toml", MANIFEST.format(sources=json.dumps(BUNDLE[:8])))
     for i, name in enumerate(BUNDLE[2:]):
@@ -102,24 +105,28 @@ def exercise(qq, base):
     write("extra/unused.h", "enum { UNUSED = 0 };\n")
 
     original = test(42)
-    assert not rows()
+    require(not rows(), "small bundle created object records")
     manifest.write_text(MANIFEST.format(sources=json.dumps(BUNDLE)))
-    assert test(42, "--no-cache") == original and not rows()
-    assert test(42, QQ_NO_CACHE="1") == original and not rows()
-    assert test(42) == original
+    require(test(42, "--no-cache") == original and not rows(), "--no-cache changed output or created records")
+    require(test(42, QQ_NO_CACHE="1") == original and not rows(), "QQ_NO_CACHE changed output or created records")
+    require(test(42) == original, "admitting the full bundle changed test output")
     initial = rows()
-    assert len(initial) == len(BUNDLE), ("expected staged C objects for the full bundle", initial)
+    require(len(initial) == len(BUNDLE), ("expected staged C objects for the full bundle", initial))
     for p in initial:
-        assert p.read_bytes()[:4] == b"\x7fELF" and p.stat().st_mode & 0o777 == 0o600
+        require(p.read_bytes()[:4] == b"\x7fELF" and p.stat().st_mode & 0o777 == 0o600,
+                "invalid staged object contents or mode")
         os.utime(p, ns=(0, 0))
-    assert test(42) == original and rows() == dict.fromkeys(initial, 0)
-    assert test(42, "--no-cache") == original and rows() == dict.fromkeys(initial, 0)
+    require(test(42) == original and rows() == dict.fromkeys(initial, 0),
+            "warm test changed output or rewrote an object")
+    require(test(42, "--no-cache") == original and rows() == dict.fromkeys(initial, 0),
+            "uncached test changed output or object records")
 
     # Restore the record even when its path is occupied by a different valid object.
     one, two = list(initial)[:2]
     wanted = one.read_bytes()
     one.write_bytes(two.read_bytes())
-    assert test(42) == original and one.read_bytes() == wanted
+    require(test(42) == original and one.read_bytes() == wanted,
+            "quiet recompilation did not restore the expected object")
 
     alternate = base / "off-cache"
     tools = base / "tools"
@@ -127,14 +134,17 @@ def exercise(qq, base):
     wrapper = tools / "clang"
     wrapper.write_text('#!/bin/sh\nexec /usr/bin/clang "$@"\n')
     wrapper.chmod(0o700)
-    assert test(42, QQ_CACHE_DIR=str(alternate), PATH=f"{tools}:/usr/bin:/bin") == original
-    assert not list(alternate.rglob("*.obj"))
+    require(test(42, QQ_CACHE_DIR=str(alternate), PATH=f"{tools}:/usr/bin:/bin") == original,
+            "a driver wrapper changed test output")
+    require(not list(alternate.rglob("*.obj")), "a driver wrapper admitted object reuse")
     write("local_headers/value.h", "enum { ANSWER = 71 };\n")
-    assert test(42, QQ_CACHE_DIR=str(alternate), CPATH=str(root / "local_headers")) == original
-    assert not list(alternate.rglob("*.obj"))
+    require(test(42, QQ_CACHE_DIR=str(alternate), CPATH=str(root / "local_headers")) == original,
+            "CPATH changed test output")
+    require(not list(alternate.rglob("*.obj")), "CPATH admitted object reuse")
     tune = "glibc.cpu.hwcaps=-AVX2,-FMA,-AVX512F,-AVX512VL,-SSE4_2"
-    assert test(42, QQ_CACHE_DIR=str(alternate), GLIBC_TUNABLES=tune) == original
-    assert not list(alternate.rglob("*.obj"))
+    require(test(42, QQ_CACHE_DIR=str(alternate), GLIBC_TUNABLES=tune) == original,
+            "GLIBC_TUNABLES changed test output")
+    require(not list(alternate.rglob("*.obj")), "GLIBC_TUNABLES admitted object reuse")
 
     same_stamp_edit(value, b"19", b"29")
     check_edit(52)
@@ -166,7 +176,8 @@ def exercise(qq, base):
     check_edit(48)
     prior = rows()
     same_stamp_edit(nested, b"31", b"32")
-    assert test(48) == test(48, "--no-cache") and rows() == prior
+    require(test(48) == test(48, "--no-cache") and rows() == prior,
+            "an edited shadowed include changed output or object records")
     left.write_text(LEFT.replace('"answer.h"', "<answer.h>"))
     check_edit(43)
     left.write_text(LEFT)
@@ -179,11 +190,12 @@ def exercise(qq, base):
     prior = rows()
     write("other/answer.h", '#error header_changed\n')
     test(None, diagnostic=b"header_changed")
-    assert rows() == prior
+    require(rows() == prior, "a failing compilation changed object records")
 
     # Includes outside the private search path stay on the driver path.
     left.write_text("#include <limits.h>\nint left(void) { return CHAR_BIT; }\n")
-    assert test(19) == test(19, "--no-cache") and rows() == prior
+    require(test(19) == test(19, "--no-cache") and rows() == prior,
+            "a system include changed output or admitted object reuse")
     same_stamp_edit(root / BUNDLE[-1], b"return 13", b"return 17")
     check_edit(19)
     prior = rows()
@@ -191,7 +203,8 @@ def exercise(qq, base):
 
     # Header pragmas can depend on file identity. Use the ordinary compiler for them.
     write("answer.h", "#pragma once\nenum { ANSWER = 61 };\n")
-    assert test(72) == test(72, "--no-cache") and rows() == prior
+    require(test(72) == test(72, "--no-cache") and rows() == prior,
+            "a header pragma changed output or admitted object reuse")
 
     # Literal include fragments use the same cache rules as .h files.
     left.write_text(LEFT.replace('"answer.h"', '"values.inc"'))
@@ -206,7 +219,7 @@ def exercise(qq, base):
     left.write_text("int left(void) { char x = 300; return x; }\n")
     for _ in range(2):
         test(55, diagnostic=b"[-Wconstant-conversion]")
-    assert rows() == prior
+    require(rows() == prior, "a warning-producing compilation changed object records")
 
 
 

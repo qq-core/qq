@@ -9,10 +9,7 @@ import shutil
 import subprocess
 import tempfile
 
-from test_mod_cache_bundle import BUNDLE, EXTERN, LEFT, RIGHT, ROOT, same_stamp_edit, supported
-
-if not __debug__:
-    raise SystemExit("this test requires Python assertions")
+from test_mod_cache_bundle import BUNDLE, EXTERN, LEFT, RIGHT, ROOT, require, same_stamp_edit, supported
 
 MANIFEST = """name="bundle"
 version="0.1.0"
@@ -47,7 +44,7 @@ def exercise(qq, base, ar):
         for args in (["/usr/bin/clang", "-O2", "-c", source, "-o", obj],
                      [ar, "rcsD", library, obj]):
             proc = run(args)
-            assert proc.returncode == 0 and not proc.stderr, proc
+            require(proc.returncode == 0 and not proc.stderr, proc)
 
     def records():
         return {p: (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).digest())
@@ -58,12 +55,12 @@ def exercise(qq, base, ar):
         if release:
             args.append("--release")
         proc = run(args, {**settings, **env})
-        assert proc.returncode == int(value is None), proc
-        assert (proc.stderr.count(diagnostic) == 1 if diagnostic else not proc.stderr), proc
+        require(proc.returncode == int(value is None), proc)
+        require(proc.stderr.count(diagnostic) == 1 if diagnostic else not proc.stderr, proc)
         if value is None:
             return
         app = run([image])
-        assert (app.returncode, app.stdout, app.stderr) == (value, b"", b""), app
+        require((app.returncode, app.stdout, app.stderr) == (value, b"", b""), app)
         return image.read_bytes()
 
     def invalidates(value, count, **kwargs):
@@ -71,7 +68,7 @@ def exercise(qq, base, ar):
         image_bytes = build(value, **kwargs)
         after = records()
         changed = {p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
-        assert len(changed) == count, (count, changed)
+        require(len(changed) == count, (count, changed))
         return image_bytes
 
     manifest = write("qq.toml", MANIFEST.format(sources=json.dumps(BUNDLE)))
@@ -89,50 +86,53 @@ def exercise(qq, base, ar):
 
     # Run and explicitly uncached tests must not inherit release build reuse.
     proc = run([qq, "run", "--release", "-t", "native", entry])
-    assert (proc.returncode, proc.stdout, proc.stderr) == (59, b"", b""), proc
-    assert not records()
+    require((proc.returncode, proc.stdout, proc.stderr) == (59, b"", b""), proc)
+    require(not records(), "run wrote release build object records")
     case = write("src/bundle_test.qq", EXTERN + 'test "links both objects": assert(l()+r()==42)\n')
     proc = run([qq, "test", "--release", "--no-cache", "-t", "native", case])
-    assert proc.returncode == 0 and b"PASS" in proc.stdout and not proc.stderr, proc
-    assert not records()
+    require(proc.returncode == 0 and b"PASS" in proc.stdout and not proc.stderr, proc)
+    require(not records(), "uncached test wrote release build object records")
 
     # A plain release build does not use the test executable cache.
     write("plain/qq.toml", 'name="plain"\nversion="0.1.0"\n')
     plain = write("plain/src/main.qq", "main() int: 0\n")
     proc = run([qq, "build", "--release", "-t", "native", "-o", image, plain])
-    assert proc.returncode == 0 and not proc.stderr, proc
-    assert not records() and not list(cache.rglob("*.bin"))
+    require(proc.returncode == 0 and not proc.stderr, proc)
+    require(not records() and not list(cache.rglob("*.bin")), "plain build populated the test cache")
 
     cold = build(59)
     first = records()
-    assert len(first) == len(BUNDLE), ("expected release builds to cache each staged C object", len(first))
+    require(len(first) == len(BUNDLE), ("expected release builds to cache each staged C object", len(first)))
     for path in first:
         os.utime(path, ns=(0, 0))
     warm = records()
-    assert build(59) == cold and records() == warm
+    require(build(59) == cold and records() == warm, "warm build changed the image or rewrote objects")
 
     # An unchanged bundle still links from the current archive bytes.
     initial = library.read_bytes()
     stamp = library.stat()
     archive(27)
-    assert library.read_bytes() != initial and library.stat().st_size == len(initial)
+    require(library.read_bytes() != initial and library.stat().st_size == len(initial),
+            "the archive edit must change bytes without changing size")
     os.utime(library, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     linked = build(69)
-    assert linked != cold and records() == warm
-    assert build(69, QQ_NO_CACHE="1") == linked and records() == warm
-    assert build(69, QQ_CACHE_DIR="", XDG_CACHE_HOME=str(base / "implicit")) == linked
-    assert not list((base / "implicit").rglob("*.obj"))
+    require(linked != cold and records() == warm, "archive edit did not relink with the existing staged objects")
+    require(build(69, QQ_NO_CACHE="1") == linked and records() == warm,
+            "uncached relink changed the image or object records")
+    require(build(69, QQ_CACHE_DIR="", XDG_CACHE_HOME=str(base / "implicit")) == linked,
+            "implicit cache directory changed the image")
+    require(not list((base / "implicit").rglob("*.obj")), "implicit cache directory admitted object reuse")
     build(69, release=False, QQ_CACHE_DIR=str(base / "dev"))
-    assert not list((base / "dev").rglob("*.obj"))
+    require(not list((base / "dev").rglob("*.obj")), "a development build admitted object reuse")
     for flag, name in (("-g", "debug"), ("--profile", "profile")):
         build(69, flags=(flag,), QQ_CACHE_DIR=str(base / name))
-        assert not list((base / name).rglob("*.obj")), flag
+        require(not list((base / name).rglob("*.obj")), flag)
 
     same_stamp_edit(header, b"19", b"29")
     edited = invalidates(79, 1)
-    assert build(79, QQ_NO_CACHE="1") == edited
+    require(build(79, QQ_NO_CACHE="1") == edited, "nested header edit differs from the uncached image")
     same_stamp_edit(manifest, b'["other"]', b'["extra"]')
-    assert invalidates(79, len(BUNDLE)) == edited
+    require(invalidates(79, len(BUNDLE)) == edited, "include directory edit changed the compiled image")
     invalidates(79, len(BUNDLE), opt="-O3")
 
     clone = base / "qq-trailer"
@@ -148,10 +148,44 @@ def exercise(qq, base, ar):
     left.write_text("int left(void) { char x = 300; return x; }\n")
     diagnostic = b"[-Wconstant-conversion]"
     warned = build(94, diagnostic=diagnostic)
-    assert build(94, diagnostic=diagnostic) == warned and records() == before
+    require(build(94, diagnostic=diagnostic) == warned and records() == before,
+            "repeated warnings changed the image or object records")
     left.write_text("#error bundle_changed\n")
     build(None, diagnostic=b"error: bundle_changed")
-    assert records() == before and image.read_bytes() == warned
+    require(records() == before and image.read_bytes() == warned,
+            "a failed build changed the last successful image or its object records")
+
+    # Two units reach one header and the last unit finds the same basename through -I.
+    shared = write("shared/adjust.h", '#include "amount.h"\n')
+    leaf = write("shared/amount.h", "enum { ADJUST = 11 };\n")
+    distinct = write("extra/adjust.h", "enum { ADJUST = 12 };\n")
+    write("answer.h", '#include "value.h"\n#include "shared/adjust.h"\n')
+    left.write_text(LEFT.replace("return ANSWER", "return ANSWER + ADJUST"))
+    adjusted = RIGHT.replace("return 23", "return 23 + ADJUST")
+    right = write("right.c", '#include "shared/adjust.h"\n' + adjusted)
+    write(BUNDLE[-1], '#include <adjust.h>\nlong last(void) { return ADJUST; }\n')
+    entry.write_text(EXTERN + 'extern "separate" separate() int uses io\n'
+                     'extern "last" last() int uses io\nmain() int uses io mem: l() + r() + separate() + last()\n')
+    shared_image = invalidates(113, 3)
+    require(invalidates(113, 0) == shared_image, "a warm build with shared headers changed the image")
+    same_stamp_edit(leaf, b"11", b"13")
+    require(invalidates(117, 2) == build(117, QQ_NO_CACHE="1"),
+            "shared nested header edit differs from the uncached image")
+    same_stamp_edit(distinct, b"12", b"17")
+    require(invalidates(122, 1) == build(122, QQ_NO_CACHE="1"), "distinct header edit differs from the uncached image")
+
+    # The shared node is already memoized, but its child is too deep from right.c.
+    target = "shared/adjust.h"
+    for i in range(15):
+        name = f"chain{i}.h"
+        write(name, f'#include "{target}"\n')
+        target = name
+    right.write_text(f'#include "{target}"\n' + adjusted)
+    require(invalidates(122, 0) == build(122, QQ_NO_CACHE="1"), "deep include differs from the uncached image")
+
+    right.write_text('#include "shared/adjust.h"\n' + adjusted)
+    shared.write_text('#pragma once\n#include "amount.h"\n')
+    require(invalidates(122, 0) == build(122, QQ_NO_CACHE="1"), "header pragma differs from the uncached image")
 
 
 def main():
