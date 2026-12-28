@@ -253,12 +253,11 @@ pkg parse_dq(s str,pos *uint,pool *Buf,min_ind uint) (uint,uint)!bad_yaml uses a
   if c=='\\':
    *pos+=1;if *pos>=n: fail bad_yaml
    e=s[*pos];*pos+=1
-   if e=='\r'||e=='\n' {
+   if e=='\r'||e=='\n':
     if e=='\r'&&*pos < n&&s[*pos]=='\n' { *pos+=1}
-    nl=flow_fold(s,pos,min_ind)? else fail bad_yaml
+    let nl=flow_fold(s,pos,min_ind)? else: fail bad_yaml
     for _..nl: pool.push_byte('\n')
     lim=pool.len
-   }
    elif e in 'x','u','U':
     cnt=if e=='x': 2 elif e=='u': 4 else: 8
     if n - *pos < cnt: fail bad_yaml
@@ -275,7 +274,8 @@ pkg parse_dq(s str,pos *uint,pool *Buf,min_ind uint) (uint,uint)!bad_yaml uses a
      'n': '\n','v': 11,'f': 12,'r': '\r','e': 27,' ': ' ',_: fail bad_yaml
     pool.push_byte(b);lim=pool.len
   elif c=='\r'||c=='\n':
-   trim_pool_hws(pool,lim);_eat_nl(s,pos);nl=flow_fold(s,pos,min_ind)? else fail bad_yaml
+   trim_pool_hws(pool,lim);_eat_nl(s,pos)
+   let nl=flow_fold(s,pos,min_ind)? else: fail bad_yaml
    if nl==0: pool.push_byte(' ') else: for _..nl: pool.push_byte('\n')
    lim=pool.len
  fail bad_yaml
@@ -291,7 +291,8 @@ pkg parse_sq(s str,pos *uint,pool *Buf,min_ind uint) (uint,uint)!bad_yaml uses a
    if *pos+1 < n&&s[*pos+1]=='\'' {pool.push_byte('\'');*pos+=2;lim=pool.len}
    else { *pos+=1;return (saved,pool.len - saved)}
   elif c=='\r'||c=='\n':
-   trim_pool_hws(pool,lim);_eat_nl(s,pos);nl=flow_fold(s,pos,min_ind)? else fail bad_yaml
+   trim_pool_hws(pool,lim);_eat_nl(s,pos)
+   let nl=flow_fold(s,pos,min_ind)? else: fail bad_yaml
    if nl==0: pool.push_byte(' ') else: for _..nl: pool.push_byte('\n')
    lim=pool.len
  fail bad_yaml
