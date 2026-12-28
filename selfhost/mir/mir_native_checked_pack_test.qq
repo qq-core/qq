@@ -1,0 +1,42 @@
+import ast;import chk;import lex;import prs;import tys
+import a64_asm as arm;import mir_a64;import mir_rv64;import rv_common as rv;import trap_table
+
+struct Native<T>: sm const *tys.Sema,a T,release,unchecked,has_trap bool
+
+test "native checked byte packs preserve the failing location":
+ src=r"load(s str,i uint) uint:
+ (s[i] as uint)|((s[i+1] as uint)<<8)
+
+split(s str,i uint) uint:
+ a=s[i] as uint
+ b=s[i+1] as uint
+ a|(b<<8)
+
+offset(s str,i uint) uint:
+ (s[i+1] as uint)|((s[i+2] as uint)<<8)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="pack.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"pack",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0)
+ for compact in [false,true]:
+  for i..3:
+   for regs in [0,1,12]:
+    a=Native<arm.Asm>{sm=&sm release=true}
+    r=Native<rv.Asm>{sm=&sm release=true a=rv.Asm{rv64=true}}
+    a.a.bt.compact=compact;r.a.bt.compact=compact
+    aa=mir_a64.typed(&a,i,regs)
+    rr=mir_rv64.typed(&r,i,regs)
+    assert(aa&&rr)
+    combined=false
+    for w in a.a.words:
+     if (w&0xffe00c10)==0xfa400000: combined=true
+    assert(combined==(i==0||i==1&&!compact))
+    count=if compact&&i==1: 2 else: 1
+    assert(a.has_trap&&r.has_trap&&a.a.fixups.len==count&&r.a.fixups.len==count)
+    if compact&&i==0:
+     bare=false
+     key=trap_table.key(5,0,2,&bare)
+     assert(!bare&&a.a.fixups[0].a==key&&r.a.fixups[0].a==key)

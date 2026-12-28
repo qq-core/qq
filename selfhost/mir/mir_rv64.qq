@@ -105,6 +105,27 @@ Emit.index_byte(dst,y uint) uses alloc:
 Emit.pack(src,index uint,w mir_combine.Read) uint uses alloc:
  view(src)
  ptr=data()
+ load_pack(ptr,index,w)
+
+Emit.checked_pack(src,index uint,w mir_combine.Read) (uint,uint,uint) uses alloc:
+ a.ld(T2,src,8)
+ first=ABSENT;last=ABSENT
+ end=if index!=T1: T1 elif src!=T0: T0 else: ABSENT
+ if end!=ABSENT:
+  a.addi(end,index,(w.width-1) as int)
+  first=a.b_fwd(BR_LTU,end,index)
+  last=a.b_fwd(BR_GEU,end,T2)
+ else:
+  // Both inputs occupy scratch registers. Keep them intact and check
+  // the remaining length before replacing the descriptor with data.
+  first=a.b_fwd(BR_GEU,index,T2)
+  a.sub(T2,T2,index)
+  a.sltiu(T2,T2,w.width as int)
+  last=a.b_fwd(BR_NE,T2,ZERO)
+ a.ld(T0,src,0)
+ (load_pack(T0,index,w),first,last)
+
+Emit.load_pack(ptr,index uint,w mir_combine.Read) uint uses alloc:
  a.add(T0,ptr,index)
  off=w.offset
  if off>2048-w.width:

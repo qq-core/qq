@@ -156,6 +156,18 @@ Emit.index_byte(dst,y uint) uses alloc:
 Emit.pack(src,index uint,w mir_combine.Read) uint uses alloc:
  view(src)
  ptr=data()
+ load_pack(ptr,index,w)
+
+Emit.checked_pack(src,index uint,w mir_combine.Read) (uint,uint,uint) uses alloc:
+ a.ldp_off(TMP,X15,src,0)
+ // Reject a short length before comparing the index against the
+ // reduced length. NZCV 2 makes the branch taken after underflow.
+ a.subs_imm(X15,X15,w.width-1)
+ a.ccmp(index,X15,2,CC_HS)
+ off=when(CC_HS)
+ (load_pack(TMP,index,w),off,ABSENT)
+
+Emit.load_pack(ptr,index uint,w mir_combine.Read) uint uses alloc:
  if w.offset==0: a.ldr_reg_u(X0,ptr,index,w.width)
  else:
   a.add(TMP,ptr,index)
