@@ -1,6 +1,7 @@
 /// Workspace member discovery and dependency collection.
 
-import pkg_cache; import pkg_manifest; import pkg_paths; import pool.*; import std/fs; import std/map; import std/os; import std/str; import std/toml; import std/vec
+import pkg_cache;import pkg_manifest;import pkg_paths;import pool.*;
+import std/fs;import std/map;import std/os;import std/str;import std/toml;import std/vec
 
 const MAX_WORKSPACE_MEMBERS=512
 
@@ -27,10 +28,10 @@ pkg implicit_nested_entry(sp *Pool,entry,package,text str) bool uses io alloc me
  paths=pkg_manifest.project_paths(sp,text,&err)
  err.len>0||paths.entry.len==0
 
-read_members(sp *Pool, root str, out *Vec<str>, err *str, check_root bool=false) bool uses io alloc mem:
- path = pkg_cache.join_raw(sp, root, "qq.toml")
- text = pkg_manifest.read_text(sp, path, err)
- if (*err).len > 0 || !parse_members(sp,text,out,err): return false
+read_members(sp *Pool,root str,out *Vec<str>,err *str,check_root bool=false) bool uses io alloc mem:
+ path=pkg_cache.join_raw(sp,root,"qq.toml")
+ text=pkg_manifest.read_text(sp,path,err)
+ if (*err).len > 0||!parse_members(sp,text,out,err): return false
  if check_root:
   deps=vec.new<pkg_manifest.Dep>()
   if !pkg_manifest.parse_deps_str(sp,text,&deps,err,none):
@@ -45,14 +46,14 @@ read_members(sp *Pool, root str, out *Vec<str>, err *str, check_root bool=false)
   if dir.len==0: return false
   if windows:
    dir=pkg_cache.canon(sp,dir)
-   if dir.len<=root.len||!pkg_cache.path_within(dir,root) { *err="workspace_path_canon"; return false }
+   if dir.len<=root.len||!pkg_cache.path_within(dir,root) { *err="workspace_path_canon";return false}
   member_dir=dir
   first=true
   // A listed member must discover this root from its own directory.
   while dir!=root:
    if present=seen.get(dir):
-    if first&&present==0 { *err=join3(sp,"missing:",dir,"/qq.toml"); return false }
-    if first&&present==2 { *err=join2(sp,"workspace_duplicate_member:",member); return false }
+    if first&&present==0 { *err=join3(sp,"missing:",dir,"/qq.toml");return false}
+    if first&&present==2 { *err=join2(sp,"workspace_duplicate_member:",member);return false}
     break
    manifest=pkg_cache.join_raw(sp,dir,"qq.toml")
    present=false
@@ -60,10 +61,10 @@ read_members(sp *Pool, root str, out *Vec<str>, err *str, check_root bool=false)
     use scratch=pool_new()
     read_err=""
     body=pkg_manifest.read_text(&scratch,manifest,&read_err)
-    if read_err.len>0 { *err=sp.dup(read_err); return false }
-    if has_workspace(body) { *err=join2(sp,"workspace_nested_member:",member); return false }
+    if read_err.len>0 { *err=sp.dup(read_err);return false}
+    if has_workspace(body) { *err=join2(sp,"workspace_nested_member:",member);return false}
     present=body.len>0
-   if first&&!present { *err=join2(sp,"missing:",manifest); return false }
+   if first&&!present { *err=join2(sp,"missing:",manifest);return false}
    seen.set(dir,if present: 1 else: 0)
    first=false
    dir=source_path.parent(dir,windows)
@@ -78,7 +79,7 @@ _workspace_line_hint(line str) bool uses alloc:
  s=str.trim_left(line)
  while s.len>0&&s[0]=='[': s=str.trim_left(s[1..])
  if s.len==0||s[0]=='#': return false
- if s[0] in '"', '\'':
+ if s[0] in '"','\'':
   q=pkg_manifest.QState{}
   _=q.step(s[0])
   for i in 1..s.len:
@@ -97,16 +98,16 @@ _workspace_line_hint(line str) bool uses alloc:
  str.starts_with(s,"workspace")&&(s.len==9||s[9] in '.',']','=',' ','\t','\r','#')
 
 _workspace_hint(text str) bool uses alloc:
- top=true; quote=0 as byte; multiline=false
+ top=true;quote=0 as byte;multiline=false
  for line in str.lines(text):
   if !multiline:
    quote=0
    table=str.starts_with(str.trim_left(line),"[")
    if (top||table)&&_workspace_line_hint(line): return true
-   if table { top=false; continue }
+   if table {top=false;continue}
   i=0
   while i<line.len:
-   b=line[i]; i++
+   b=line[i];i++
    if quote!=0:
     if quote=='"'&&b=='\\':
      if i<line.len: i++
@@ -115,7 +116,7 @@ _workspace_hint(text str) bool uses alloc:
      elif i+1<line.len&&line[i]==quote&&line[i+1]==quote:
       i+=2
       while i<line.len&&line[i]==quote: i++
-      quote=0; multiline=false
+      quote=0;multiline=false
    elif b=='#': break
    elif b in '"','\'':
     quote=b
@@ -125,7 +126,7 @@ _workspace_hint(text str) bool uses alloc:
 
 pkg has_workspace(text str) bool uses alloc:
  if !str.contains(text,"workspace")&&!str.contains(text,"\\u")&&!str.contains(text,"\\U"): return false
- doc=toml.parse(text) !_ { return _workspace_hint(text) }
+ doc=toml.parse(text) !_ {return _workspace_hint(text)}
  for i..doc.len():
   section=doc.section(i)
   if section=="workspace"||str.starts_with(section,"workspace."): return true
@@ -133,42 +134,42 @@ pkg has_workspace(text str) bool uses alloc:
  false
 
 pkg parse_members(sp *Pool,text str,out *Vec<str>,err *str) bool uses alloc mem:
- doc=toml.parse(text) !_ { *err="bad_workspace_manifest"; return false }
+ doc=toml.parse(text) !_ { *err="bad_workspace_manifest";return false}
  workspace=false
  for i..doc.len():
   section=doc.section(i)
   if section=="workspace"||str.starts_with(section,"workspace."):
    workspace=true
-   if section!="workspace"||doc.kind(i)==toml.TK_ARRAY_TABLE { *err="workspace_bad_table"; return false }
+   if section!="workspace"||doc.kind(i)==toml.TK_ARRAY_TABLE { *err="workspace_bad_table";return false}
   elif section.len==0&&doc.kind(i)==toml.TK_KV&&doc.key(i)=="workspace":
-   *err="workspace_bad_table"; return false
+   *err="workspace_bad_table";return false
  idx=0
  if found=doc.find("workspace","members"): idx=found
  else:
-  if workspace { *err="workspace_missing_members"; return false }
+  if workspace { *err="workspace_missing_members";return false}
   return true
- if doc.kind(idx)!=toml.TK_KV||doc.val_kind(idx)!=.array { *err="workspace_bad_members"; return false }
- vals=vec.new<str>(); storage=str.buf_new()
- toml.parse_str_array(doc.val(idx),&vals,&storage) !_ { *err="workspace_bad_members"; return false }
- if vals.len==0||vals.len>MAX_WORKSPACE_MEMBERS { *err="workspace_member_count"; return false }
+ if doc.kind(idx)!=toml.TK_KV||doc.val_kind(idx)!=.array { *err="workspace_bad_members";return false}
+ vals=vec.new<str>();storage=str.buf_new()
+ toml.parse_str_array(doc.val(idx),&vals,&storage) !_ { *err="workspace_bad_members";return false}
+ if vals.len==0||vals.len>MAX_WORKSPACE_MEMBERS { *err="workspace_member_count";return false}
  seen=map.str_new()
  for member in vals:
-  if member=="."||!pkg_cache.is_safe_rel_path(member) { *err=join2(sp,"workspace_unsafe_member:",member); return false }
+  if member=="."||!pkg_cache.is_safe_rel_path(member) { *err=join2(sp,"workspace_unsafe_member:",member);return false}
   key=norm_path(sp,member)
-  if key=="." { *err="workspace_unsafe_member:"; return false }
-  if seen.has(key) { *err=join2(sp,"workspace_duplicate_member:",member); return false }
-  seen.set(key,1); out.push(key)
+  if key=="." { *err="workspace_unsafe_member:";return false}
+  if seen.has(key) { *err=join2(sp,"workspace_duplicate_member:",member);return false}
+  seen.set(key,1);out.push(key)
  true
 
 test "workspace member manifests accept safe explicit members":
- sp = pool_new()
- out = vec.new<str>(); err = ""
- src = "[workspace]\nmembers = [\"apps/api\", 'libs/base',]\n"
- assert(parse_members(&sp, src, &out, &err) && err.len == 0)
- assert(out.len == 2 && out[0] == "apps/api" && out[1] == "libs/base")
+ sp=pool_new()
+ out=vec.new<str>();err=""
+ src="[workspace]\nmembers = [\"apps/api\", 'libs/base',]\n"
+ assert(parse_members(&sp,src,&out,&err)&&err.len==0)
+ assert(out.len==2&&out[0]=="apps/api"&&out[1]=="libs/base")
 
 test "workspace member manifests reject unsafe and duplicate members":
- sp = pool_new()
+ sp=pool_new()
  for src in [
   "[workspace]\nmembers = \"apps/api\"\n",
   "[workspace]\nmembers = [\"../outside\"]\n",
@@ -176,8 +177,8 @@ test "workspace member manifests reject unsafe and duplicate members":
   "[workspace]\nmembers = []\n",
   "[workspace]\nmembers = [1]\n",
  ]:
-  out = vec.new<str>(); err = ""
-  assert(!parse_members(&sp, src, &out, &err) && err.len > 0)
+  out=vec.new<str>();err=""
+  assert(!parse_members(&sp,src,&out,&err)&&err.len > 0)
 
 test "workspace member manifests reject nested and array tables":
  sp=pool_new()
@@ -186,16 +187,16 @@ test "workspace member manifests reject nested and array tables":
   "[workspace.extra]\nmembers = [\"apps/api\"]\n",
   "workspace = { members = [\"apps/api\"] }\n",
  ]:
-  out=vec.new<str>(); err=""
-  assert(!parse_members(&sp,src,&out,&err) && err=="workspace_bad_table")
+  out=vec.new<str>();err=""
+  assert(!parse_members(&sp,src,&out,&err)&&err=="workspace_bad_table")
 
 test "workspace parser separates absent config from malformed config":
- sp = pool_new(); out = vec.new<str>(); err = ""
- assert(parse_members(&sp, "name = \"single\"\n", &out, &err) && out.len == 0)
- err = ""
- assert(!parse_members(&sp, "[workspace]\nversion = \"1.0.0\"\n", &out, &err) && err == "workspace_missing_members")
- err = ""
- assert(!parse_members(&sp, "[workspace\nmembers = []\n", &out, &err) && err == "bad_workspace_manifest")
+ sp=pool_new();out=vec.new<str>();err=""
+ assert(parse_members(&sp,"name = \"single\"\n",&out,&err)&&out.len==0)
+ err=""
+ assert(!parse_members(&sp,"[workspace]\nversion = \"1.0.0\"\n",&out,&err)&&err=="workspace_missing_members")
+ err=""
+ assert(!parse_members(&sp,"[workspace\nmembers = []\n",&out,&err)&&err=="bad_workspace_manifest")
  assert(has_workspace("[ workspace\nmembers = []\n"))
  assert(has_workspace("workspace.members = [\n"))
  assert(has_workspace("[\"workspace\"\n"))
@@ -205,9 +206,9 @@ test "workspace parser separates absent config from malformed config":
  assert(has_workspace("\"\\u0077orkspace\".members = [\n"))
  assert(has_workspace("[\"wo\\u0072kspace\"]\nmembers = [\n"))
  assert(!has_workspace("name = [oops\n"))
- err = ""
- src = "[workspace]\nmembers = [\n  \"./apps/api/\", # root-relative\n]\n"
- assert(parse_members(&sp, src, &out, &err) && out.len == 1 && out[0] == "apps/api")
+ err=""
+ src="[workspace]\nmembers = [\n  \"./apps/api/\", # root-relative\n]\n"
+ assert(parse_members(&sp,src,&out,&err)&&out.len==1&&out[0]=="apps/api")
 
 // Preserve direct manifest spelling and resolve other paths at their declaration site.
 pkg rebase(sp *Pool,root,from,val str,err *str) str uses io alloc mem:
@@ -215,15 +216,16 @@ pkg rebase(sp *Pool,root,from,val str,err *str) str uses io alloc mem:
  path=pkg_paths.join(sp,from,val)
  if !pkg_cache.require_real_dir(sp,path,err): return ""
  real=pkg_cache.canon(sp,path)
- if real.len==0 { *err="workspace_path_canon"; return "" }
+ if real.len==0 { *err="workspace_path_canon";return ""}
  pkg_paths.relative(sp,root,real)
 
-_append_vec(sp *Pool, root, from str, rows const *Vec<pkg_manifest.Dep>, out *Vec<pkg_manifest.Dep>, err *str) bool uses io alloc mem:
- if out.len+rows.len>pkg_manifest.MAX_RESOLVE_EDGES { *err="resolve_limit_edges"; return false }
+_append_vec(sp *Pool,root,from str,rows const *Vec<pkg_manifest.Dep>,
+ out *Vec<pkg_manifest.Dep>,err *str) bool uses io alloc mem:
+ if out.len+rows.len>pkg_manifest.MAX_RESOLVE_EDGES { *err="resolve_limit_edges";return false}
  for i..rows.len:
-  d = rows[i]
-  val = d.val
-  if d.kind == pkg_manifest.SPEC_PATH:
+  d=rows[i]
+  val=d.val
+  if d.kind==pkg_manifest.SPEC_PATH:
    val=rebase(sp,root,from,d.val,err)
    if val.len==0: return false
   out.push(pkg_manifest.Dep{name=sp.dup(d.name) kind=d.kind val=sp.dup(val) rev=sp.dup(d.rev)})
@@ -241,23 +243,23 @@ pkg Project.read(sp *Pool,err *str) bool uses io alloc mem:
 
 Project._append(sp *Pool,root str,out *Vec<pkg_manifest.Dep>,err *str,policy *pkg_policy.Policy) bool uses io alloc mem:
  first=out.len
- if !_append_vec(sp,root,dir,&deps,out,err) || !_append_vec(sp,root,dir,&dev,out,err): return false
+ if !_append_vec(sp,root,dir,&deps,out,err)||!_append_vec(sp,root,dir,&dev,out,err): return false
  file=if dir==root: "qq.toml" else: join2(sp,pkg_paths.relative(sp,root,dir),"/qq.toml")
  policy.track(sp,out,first,file,&grants)
  true
 
 _append_deps(sp *Pool,root,from str,out *Vec<pkg_manifest.Dep>,err *str,policy *pkg_policy.Policy,
-             edited ?*Project=none) bool uses io alloc mem:
+ edited ?*Project=none) bool uses io alloc mem:
  if edit=edited:
   if edit.dir==from: return edit._append(sp,root,out,err,policy)
  local=Project{dir=from}
- local.read(sp,err) && local._append(sp,root,out,err,policy)
+ local.read(sp,err)&&local._append(sp,root,out,err,policy)
 
 _members(sp *Pool,root str,out *Vec<pkg_manifest.Dep>,err *str,policy *pkg_policy.Policy,
  edited ?*Project=none,projects ?*Vec<str>=none) bool uses io alloc mem:
  members=vec.new<str>()
  if !read_members(sp,root,&members,err): return false
- if members.len>0 && edited==none: policy.track(sp,out,0)
+ if members.len>0&&edited==none: policy.track(sp,out,0)
  for member in members:
   dir=pkg_cache.join_raw(sp,root,member)
   if !_append_deps(sp,root,dir,out,err,policy,edited): return false
@@ -265,10 +267,11 @@ _members(sp *Pool,root str,out *Vec<pkg_manifest.Dep>,err *str,policy *pkg_polic
  true
 
 /// Collect both tables once, recording the edited project's range before sorting.
-pkg Project.collect(sp *Pool,root str,out *Vec<pkg_manifest.Dep>,err *str,policy *pkg_policy.Policy) bool uses io alloc mem:
+pkg Project.collect(sp *Pool,root str,out *Vec<pkg_manifest.Dep>,err *str,
+ policy *pkg_policy.Policy) bool uses io alloc mem:
  first=ast.NO
- if !_append_deps(sp,root,root,out,err,policy,self) || !_members(sp,root,out,err,policy,self): return false
- if first==ast.NO { *err="workspace_package_missing"; return false }
+ if !_append_deps(sp,root,root,out,err,policy,self)||!_members(sp,root,out,err,policy,self): return false
+ if first==ast.NO { *err="workspace_package_missing";return false}
  true
 
 /// Append dev and member dependencies to the root dependencies already parsed.
@@ -278,25 +281,25 @@ pkg append_dev_graph(sp *Pool,root str,out,dev *Vec<pkg_manifest.Dep>,err *str,
  _append_vec(sp,root,root,dev,out,err)&&_members(sp,root,out,err,policy,projects=projects)
 
 /// Finds the nearest workspace and optionally the caller's first nonempty manifest.
-pkg discover_workspace(sp *Pool, start str, err *str, caller ?*str=none) str uses io alloc mem:
+pkg discover_workspace(sp *Pool,start str,err *str,caller ?*str=none) str uses io alloc mem:
  dir=if start==".":
-  cwd=os.cwd() !_ { *err="cwd_fail"; return "" }
+  cwd=os.cwd() !_ { *err="cwd_fail";return ""}
   sp.dup(cwd.as_str())
  else: source_path.logical(sp,start,source_path.volume(start)>0)
  // The caller can be 63 levels below a member with a 64-component path.
  for _..128:
   path=pkg_cache.join_raw(sp,dir,"qq.toml")
   kind=fs.path_kind(path)
-  if kind==fs.PK_LINK { *err=join2(sp,"symlink:",path); return "" }
-  if kind==fs.PK_OTHER { *err=join2(sp,"not_file:",path); return "" }
+  if kind==fs.PK_LINK { *err=join2(sp,"symlink:",path);return ""}
+  if kind==fs.PK_OTHER { *err=join2(sp,"not_file:",path);return ""}
   text=""
   if kind==fs.PK_FILE:
    text=pkg_manifest.read_text(sp,path,err)
    if (*err).len>0: return ""
   if project=caller:
    // Skip empty files but keep a non-file marker as a caller boundary.
-   if (*project).len==0 && (text.len>0 || kind==fs.PK_DIR): *project=dir
-  if text.len>0 && has_workspace(text): return dir
+   if (*project).len==0&&(text.len>0||kind==fs.PK_DIR): *project=dir
+  if text.len>0&&has_workspace(text): return dir
   if dir in "/",".": break
   parent=source_path.parent(dir,source_path.volume(dir)>0)
   if parent==dir: break
@@ -305,7 +308,7 @@ pkg discover_workspace(sp *Pool, start str, err *str, caller ?*str=none) str use
  ""
 
 /// Selects the shared lock root while preserving the package directory for policy checks.
-pkg lock_root(sp *Pool, start str,others ?*Vec<str>=none) (str,str) uses io alloc mem:
+pkg lock_root(sp *Pool,start str,others ?*Vec<str>=none) (str,str) uses io alloc mem:
  if start.len==0: return ("","")
  project=pkg_cache.canon(sp,start)
  if project.len==0: return ("","workspace_project_canon")

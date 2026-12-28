@@ -93,7 +93,8 @@ pkg snapshot(ctx const *Ctx,files *Vec<str>) (audit.Counts,audit.Counts) uses al
 // Keep offsets into the owned report so no string outlives its buffer.
 pkg struct LinkCache: start,end uint,dirty,bundle bool
 
-pkg same_links(cache *LinkCache,body str,ctx const *Ctx,files const *Vec<str>,project load.Manifest) bool uses alloc mem io:
+pkg same_links(cache *LinkCache,body str,ctx const *Ctx,
+ files const *Vec<str>,project load.Manifest) bool uses alloc mem io:
  if cache.end>body.len: return false
  if cache.start==0: return true
  if !cache.dirty:
