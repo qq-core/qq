@@ -12,16 +12,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from apps.gzip.commands import python_codec
+from apps.gzip.commands import inline_stage, python_codec
 from apps.gzip.measurements import WILLIAMS, balance_block, schedule, schedule_kind
 from apps.gzip.report import replay
 from apps.runtime import capture_runtime
 
 
-def recorded(operation="decompress", rounds=12, *, schema=1, four_arms=False):
-    names = ("qq", "gzip", "flate2-rust-backend")
-    if four_arms:
-        names += ("zlib-ng-native",)
+NATIVE_AND_FLATE2 = ("flate2-rust-backend", "zlib-ng-native")
+
+
+def recorded(operation="decompress", rounds=12, *, schema=1, arms=("zlib-ng-native",), external_python=False):
+    names = ("qq", "gzip", *arms)
     kind = WILLIAMS if schema == 1 else schedule_kind(len(names))
     block = balance_block(len(names), kind)
     original = dict(path="/corpus", bytes=240, sha256="a" * 64)
@@ -51,14 +52,24 @@ def recorded(operation="decompress", rounds=12, *, schema=1, four_arms=False):
     timed = compressed if decode else original
     programs = {}
     for name in names:
-        output, path = f"/{name}.out", timed["path"]
+        binary, output, path = f"/{name}", f"/{name}.out", timed["path"]
         if name == "gzip":
             args = ["-dc", "--", path] if decode else ["-n", "-6", "-c", "--", path]
+        elif name.startswith("python-"):
+            binary = "/python"
+            if external_python and name == "python-zlib-ng":
+                args = ["-BI", "/zlib-ng.py", path, output, "6"]
+            else:
+                args = ["-B", "-c", python_codec(name.removeprefix("python-"), 6, decode), path, output]
         else:
             args = ["-d", path, output, "240"] if decode else [path, output, "6"]
-        programs[name] = dict(argv=[f"/{name}", *args], output=output, stdout=name == "gzip")
+        programs[name] = dict(argv=[binary, *args], output=output, stdout=name == "gzip")
+    hashes = dict.fromkeys(names, "d" * 64)
+    if external_python:
+        hashes["zlib-ng-cli"] = "f" * 64
     report = dict(schema=schema, operation=operation, input=original, timed_input=timed, level=None if decode else 6,
-                  programs=programs, sha256=dict.fromkeys(names, "d" * 64), runner_fsync=False, atomic_gnu=four_arms,
+                  programs=programs, sha256=hashes, runner_fsync=False,
+                  atomic_gnu="zlib-ng-native" in names or external_python,
                   block_size=block, balanced=rounds % block == 0, qq=build, warmup=rows[0], rounds=rows[1:],
                   summary={name: metrics.copy() for name in names} if rounds >= 9 else None)
     if schema == 2:
@@ -78,12 +89,12 @@ class GzipReportTest(unittest.TestCase):
         self.assertIsNone(replay(recorded(rounds=3))["summary"])
 
     def test_four_arm_transition_schedule_replays_one_complete_cycle(self):
-        legacy = recorded(four_arms=True)
+        legacy = recorded(arms=NATIVE_AND_FLATE2)
         self.assertTrue(replay(legacy)["balanced"])
-        report = json.loads(json.dumps(recorded(schema=2, four_arms=True), sort_keys=True))
+        report = json.loads(json.dumps(recorded(schema=2, arms=NATIVE_AND_FLATE2), sort_keys=True))
         self.assertEqual(report["block_size"], 12)
         self.assertTrue(replay(report)["balanced"])
-        partial = recorded(rounds=8, schema=2, four_arms=True)
+        partial = recorded(rounds=8, schema=2, arms=NATIVE_AND_FLATE2)
         self.assertFalse(replay(partial)["balanced"])
         partial["balanced"] = True
         with self.assertRaisesRegex(ValueError, "invalid round count or balance"):
@@ -94,7 +105,7 @@ class GzipReportTest(unittest.TestCase):
 
     def test_replay_separates_the_size_gate_from_compression_timing(self):
         sizes = {"qq": 9999, "gzip": 9900, "flate2-rust-backend": 10100, "zlib-ng-native": 9899}
-        report = recorded("compress", schema=2, four_arms=True)
+        report = recorded("compress", schema=2, arms=NATIVE_AND_FLATE2)
 
         def set_sizes():
             for row in (report["warmup"], *report["rounds"]):
@@ -118,13 +129,13 @@ class GzipReportTest(unittest.TestCase):
         sizes["zlib-ng-native"] = 9999
         set_sizes()
         self.assertTrue(replay(report)["size_comparison"]["all_references_within_limit"])
-        self.assertNotIn("size_comparison", replay(recorded("compress", rounds=8, schema=2, four_arms=True)))
+        self.assertNotIn("size_comparison", replay(recorded("compress", rounds=8, schema=2, arms=NATIVE_AND_FLATE2)))
 
     def test_replay_rejects_counts_outside_i64(self):
         largest = (1 << 63) - 1
         for size in (largest, largest + 1, 10**400):
             with self.subTest(output_bytes=size):
-                report = recorded("compress", schema=2, four_arms=True)
+                report = recorded("compress", schema=2, arms=NATIVE_AND_FLATE2)
                 for row in (report["warmup"], *report["rounds"]):
                     for sample in row:
                         if sample["program"] == "qq":
@@ -136,13 +147,13 @@ class GzipReportTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "output identity mismatch"):
                         replay(report)
 
-        report = recorded(schema=2, four_arms=True)
+        report = recorded(schema=2, arms=NATIVE_AND_FLATE2)
         report["rounds"][0][0]["wall_ns"] = largest + 1
         with self.assertRaisesRegex(ValueError, "invalid timing sample"):
             replay(report)
 
     def test_partial_block_replays_without_showing_comparison_medians(self):
-        report = recorded(rounds=9, schema=2, four_arms=True)
+        report = recorded(rounds=9, schema=2, arms=NATIVE_AND_FLATE2)
         expected = dict(operation="decompress", rounds=9, balanced=False, summary=None)
         report["summary"] = None
         self.assertEqual(replay(report), expected)
@@ -157,7 +168,7 @@ class GzipReportTest(unittest.TestCase):
             replay(report)
 
     def test_replay_checks_the_permissions_of_each_publication(self):
-        report = recorded(schema=2, four_arms=True)
+        report = recorded(schema=2, arms=NATIVE_AND_FLATE2)
         legacy = replay(report)
         report["output_umask"] = "0077"
         for row in (report["warmup"], *report["rounds"]):
@@ -177,7 +188,7 @@ class GzipReportTest(unittest.TestCase):
             replay(report)
 
     def test_saved_runtime_is_checked_without_live_libraries(self):
-        report = recorded(schema=2)
+        report = recorded(schema=2, arms=("python-zlib",))
         legacy = replay(report)
         report["sha256"].update(runtime="d" * 64, **{"module-zlib": "e" * 64})
         lib = dict(name="libz.so.1", path="/original/host/libz.so.1", bytes=123, sha256="a" * 64)
@@ -194,7 +205,7 @@ class GzipReportTest(unittest.TestCase):
             replay(report)
 
     def test_archived_commands_match_the_workload_and_publication_mode(self):
-        original = recorded("compress", schema=2, four_arms=True)
+        original = recorded("compress", schema=2, arms=NATIVE_AND_FLATE2)
         for field, value, error in (("level", 9, "command mismatch"),
                                     ("atomic_gnu", False, "publication settings"),
                                     ("runner_fsync", True, "publication settings")):
@@ -269,47 +280,53 @@ class GzipReportTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("duplicate JSON field", result.stderr)
 
-    def test_python_commands_cover_inline_and_external_reference_modes(self):
-        report = recorded("compress", schema=2)
-        program = report["programs"].pop("flate2-rust-backend")
-        report["programs"]["python-zlib-ng"] = program
-        report["sha256"]["python-zlib-ng"] = report["sha256"].pop("flate2-rust-backend")
-        report["summary"]["python-zlib-ng"] = report["summary"].pop("flate2-rust-backend")
-        for row in [report["warmup"], *report["rounds"]]:
-            for sample in row:
-                if sample["program"] == "flate2-rust-backend":
-                    sample["program"] = "python-zlib-ng"
-        output = program["output"]
-        for level in (6, 9):
-            script = python_codec("zlib-ng", level, False)
-            program["argv"] = ["/python", "-B", "-c", script, "/corpus", output]
-            if level == 6:
-                self.assertEqual(replay(report)["summary"], report["summary"])
-            else:
-                with self.assertRaisesRegex(ValueError, "command mismatch for python-zlib-ng"):
-                    replay(report)
-        matched = copy.deepcopy(report)
-        matched["atomic_inline"] = True
-        matched["atomic_gnu"] = True
-        argv = matched["programs"]["python-zlib-ng"]["argv"]
-        argv[3] = python_codec("zlib-ng", 6, False)
-        argv[-1] = str(Path(output).with_name("." + Path(output).name + ".pending"))
-        self.assertEqual(replay(matched)["summary"], matched["summary"])
+    def test_replay_rejects_codec_groups_the_runner_cannot_measure(self):
+        cases = (
+            ((), False),
+            (("flate2-rust-backend",), False),
+            (("zlib-ng-native", "python-zlib"), False),
+            (("zlib-ng-native", "python-zlib-ng"), True),
+            (("python-zlib-ng", "python-zlib"), True),
+            (("python-cramjam",), False),
+        )
+        for schema in (1, 2):
+            for arms, external_python in cases:
+                with self.subTest(schema=schema, arms=arms, external_python=external_python):
+                    report = recorded("compress", schema=schema, arms=arms, external_python=external_python)
+                    with self.assertRaisesRegex(ValueError, "invalid gzip codec cohort"):
+                        replay(report)
+
+    def test_python_inline_commands_allow_legacy_and_staged_outputs(self):
+        arms = ("python-zlib", "python-zlib-ng")
+        for schema in (1, 2):
+            report = recorded("compress", schema=schema, arms=arms)
+            self.assertEqual(replay(report)["summary"], report["summary"])
+        report["atomic_inline"] = report["atomic_gnu"] = True
+        for name in arms:
+            program = report["programs"][name]
+            program["argv"][-1] = str(inline_stage(Path(program["output"])))
+        self.assertEqual(replay(report)["summary"], report["summary"])
         for field, value, error in (("atomic_gnu", False, "publication settings"),
                                     ("atomic_inline", False, "inline publication settings")):
             with self.subTest(field=field):
-                changed = copy.deepcopy(matched)
+                changed = copy.deepcopy(report)
                 changed[field] = value
                 with self.assertRaisesRegex(ValueError, error):
                     replay(changed)
-        argv[-1] = output
+        argv = report["programs"]["python-zlib-ng"]["argv"]
+        argv[3] = python_codec("zlib-ng", 9, False)
         with self.assertRaisesRegex(ValueError, "command mismatch for python-zlib-ng"):
-            replay(matched)
-        report["sha256"]["zlib-ng-cli"] = "f" * 64
-        report["atomic_gnu"] = True
-        program["argv"] = ["/python", "-BI", "/zlib-ng.py", "/corpus", output, "6"]
-        self.assertEqual(replay(report)["summary"], report["summary"])
-        program["argv"][-2] = "/different.out"
+            replay(report)
+        argv[3] = python_codec("zlib-ng", 6, False)
+        argv[-1] = report["programs"]["python-zlib-ng"]["output"]
+        with self.assertRaisesRegex(ValueError, "command mismatch for python-zlib-ng"):
+            replay(report)
+
+    def test_external_python_uses_only_the_recorded_script_command(self):
+        for schema in (1, 2):
+            report = recorded("compress", schema=schema, arms=("python-zlib-ng",), external_python=True)
+            self.assertEqual(replay(report)["summary"], report["summary"])
+        report["programs"]["python-zlib-ng"]["argv"][-2] = "/different.out"
         with self.assertRaisesRegex(ValueError, "command mismatch for python-zlib-ng"):
             replay(report)
 

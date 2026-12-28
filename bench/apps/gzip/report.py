@@ -83,9 +83,17 @@ def check_commands(report):
                                     and is_sha256(hashes["zlib-ng-cli"])), "invalid zlib-ng command identity")
     atomic_inline = report.get("atomic_inline", False)
     native = "zlib-ng-native" in programs
+    # The runner always measures one of these codec groups alongside any selected references.
+    python_codecs = programs.keys() & {f"python-{codec}" for codec in INLINE_CODECS}
+    if native:
+        valid_cohort = not (external_python or python_codecs)
+    elif external_python:
+        valid_cohort = python_codecs == {"python-zlib-ng"}
+    else:
+        valid_cohort = "python-zlib" in python_codecs
+    require(valid_cohort, "invalid gzip codec cohort")
     if "atomic_inline" in report:
-        require(atomic_inline is True and report["schema"] == 2 and not (native or external_python)
-                and any(f"python-{codec}" in programs for codec in INLINE_CODECS),
+        require(atomic_inline is True and report["schema"] == 2 and not (native or external_python),
                 "invalid inline publication settings")
     require("gzip" in programs and report["runner_fsync"] is False
             and report["atomic_gnu"] is (atomic_inline or native or external_python),
