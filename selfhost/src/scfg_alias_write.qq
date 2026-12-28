@@ -175,21 +175,72 @@ pkg collect_nested_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *
   if cs.glob_mut!=0:
    for gi..63 {if (cs.glob_mut & (1<<gi))!=0: out.writes.push(((SC_ROOT_GLOBAL as uint)<<56)|gi)}
 
-// A scalar effect can be a write through another pointer inside the record.
-pkg record_store(sm *Sema,call,pi uint) bool uses alloc:
+// The first statement can pass a formal unchanged. Local ids are the formal
+// indices here because the wrapper has no preceding declarations.
+_forwarded_input(sm const *Sema,f FnInfo,id uint) (bool,uint):
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT: return (false,NO)
+ info=sm.einfo[id]
+ if info.rk==RK_SELF: return (f.recv<sm.structs.len,NO)
+ if info.rk!=RK_LOCAL||info.r1>=f.par_n: return (false,NO)
+ (info.ty==sm.fparams[f.par_s+info.r1].ty,info.r1)
+
+// Find the same destination in a statically checked forwarding call.
+forwarded_record_slot(sm const *Sema,f FnInfo,pi,call uint) (bool,uint):
+ if call>=sm.ctx.exprs.len||call>=sm.einfo.len: return (false,NO)
  e=sm.ctx.exprs[call]
- kind=if pi==NO: RK_METHOD else: RK_FN
- if e.a>=sm.einfo.len||sm.einfo[e.a].rk!=kind: return false
+ if e.kind!=EK_CALL||e.a>=sm.einfo.len: return (false,NO)
+ cei=sm.einfo[e.a]
+ if !(cei.rk in RK_FN,RK_METHOD): return (false,NO)
+ fid=cei.r1
+ if fid>=sm.fns.len: return (false,NO)
+ g=sm.fns[fid];found=false;next=NO
+ if g.par_n!=e.ival||is_close_fn(g): return (false,NO)
+ if g.recv==NO&&cei.rk!=RK_FN: return (false,NO)
+ if g.recv!=NO:
+  if g.recv>=sm.structs.len: return (false,NO)
+  cal=sm.ctx.exprs[e.a]
+  if cal.kind==EK_FIELD:
+   if cei.rk!=RK_METHOD: return (false,NO)
+   ok,source=_forwarded_input(sm,f,cal.a)
+   if !ok||source!=pi: return (false,NO)
+  elif cal.kind!=EK_IDENT||pi!=NO||f.recv!=g.recv: return (false,NO)
+  found=true
+ info=sm.einfo[call]
+ for i..e.ival:
+  id=sm.ctx.cargs[e.d+i].val
+  ok,source=_forwarded_input(sm,f,id)
+  j=sm.arg_slot(info.ord_s,info.ord_n,i)
+  if !ok||j>=g.par_n||sm.einfo[id].ty!=sm.fparams[g.par_s+j].ty: return (false,NO)
+  if source==pi:
+   if found: return (false,NO)
+   next=j;found=true
+ (found,next)
+
+// A scalar effect can be a write through another pointer inside the record.
+pkg record_store(sm *Sema,call,pi uint,depth uint=0) bool uses alloc:
+ if depth>=8: return false
+ e=sm.ctx.exprs[call]
+ if e.a>=sm.einfo.len||!(sm.einfo[e.a].rk in RK_METHOD,RK_FN): return false
  fid=resolved_callee_fid(sm,call)
  if fid>=sm.fns.len: return false
  f=sm.fns[fid]
- if (f.recv<sm.structs.len)!=(pi==NO)||f.has_trust||f.has_arena_trust: return false
+ if (if pi==NO: f.recv>=sm.structs.len else: f.recv!=NO): return false
+ if f.has_trust||f.has_arena_trust: return false
  if f.par_n!=e.ival||f.req_n!=0||f.ens_n!=0||f.fallible||(f.decl_eff|f.inf_eff)!=0: return false
  if f.body_n==0||f.body_n>2: return false
  for i..f.par_n:
   p=sm.fparams[f.par_s+i]
   if p.has_def||p.use_fields||is_owns_ty(sm,p.ty)||is_move_ty(sm,p.ty): return false
  st=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
+ if st.kind in SK_EXPR,SK_RETURN:
+  if f.ret!=T_VOID&&!is_scalar_ty(sm,f.ret): return false
+  if f.body_n==2:
+   if st.kind!=SK_EXPR||!is_scalar_ty(sm,f.ret): return false
+   tail=sm.ctx.stmts[sm.ctx.ids[f.body_s+1]];budget=384
+   if !(tail.kind in SK_EXPR,SK_RETURN)||tail.a>=sm.einfo.len||!is_scalar_ty(sm,sm.einfo[tail.a].ty): return false
+   if !scfg_table.read_expr(sm,tail.a,0,&budget,true): return false
+  found,next=forwarded_record_slot(sm,f,pi,st.a)
+  return found&&record_store(sm,st.a,next,depth+1)
  if st.kind!=SK_ASSIGN||st.b!=AO_SET||st.a>=sm.einfo.len||st.c>=sm.einfo.len: return false
  lhs=sm.ctx.exprs[st.a];base=lhs.a;rhs=sm.ctx.exprs[st.c]
  load=rhs.kind==EK_DEREF&&rhs.a<sm.einfo.len&&sm.einfo[rhs.a].rk==RK_LOCAL
@@ -209,7 +260,7 @@ pkg record_store(sm *Sema,call,pi uint) bool uses alloc:
  if pi==NO:
   own=field==RK_FIELD&&lhs.kind==EK_FIELD&&base<sm.einfo.len&&sm.einfo[base].rk==RK_SELF
   return (scalar||slice)&&(field==RK_SELF_FIELD||own)
- if f.recv!=NO||pi>=f.par_n: return false
+ if pi>=f.par_n: return false
  p=sm.fparams[f.par_s+pi]
  if !sm.is_ptr(p.ty)||sm.tys[p.ty].flag: return false
  inner=sm.tys[p.ty].a

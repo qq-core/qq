@@ -1,8 +1,75 @@
 use super::{Checked, Expr, ExprId, ExprRes, Facts, Ty, is_scalar_ty, read};
+use crate::ast::{AssignOp, Stmt};
+use crate::check::{FnSig, scfg::{args::actual_args, summary::is_close}};
+
+// Match only a receiver or a formal used as a plain identifier.
+fn forwarded_input(c: &Checked, from: &FnSig, id: ExprId) -> Option<Option<usize>> {
+    if !matches!(c.program.arena.get_expr(id).0, Expr::Ident(_)) {
+        return None;
+    }
+    let Some(ExprRes::Local(name)) = c.expr_res.get(&id) else {
+        return None;
+    };
+    if name == "self" && from.recv.is_some() {
+        return Some(None);
+    }
+    from.params.iter().position(|(n, ty, _)| n == name && *ty == c.ty_of(id)).map(Some)
+}
+
+fn forwarded_record_slot(c: &Checked, from: &FnSig, pi: Option<usize>, call: ExprId) -> Option<Option<usize>> {
+    let arena = &c.program.arena;
+    let Expr::Call { callee, args, .. } = arena.get_expr(call).0 else { return None };
+    let (fid, receiver) = match c.expr_res.get(callee)? {
+        ExprRes::Fn(fid) => (*fid, None),
+        ExprRes::MethodCall { func, recv } => (*func, Some(*recv)),
+        _ => return None,
+    };
+    let to = c.fns.get(fid.0 as usize)?;
+    if to.params.len() != args.len() || to.recv_enum.is_some() || is_close(to) {
+        return None;
+    }
+    let mut dest = if let Some(sid) = to.recv {
+        if let Some(recv) = receiver {
+            if !matches!(*arena.get_expr(*callee).0, Expr::Field { base, .. } if base == recv)
+                || forwarded_input(c, from, recv)? != pi
+            {
+                return None;
+            }
+        } else if !matches!(arena.get_expr(*callee).0, Expr::Ident(_))
+            || pi.is_some() || from.recv != Some(sid)
+        {
+            return None;
+        }
+        Some(None)
+    } else if receiver.is_none() {
+        None
+    } else {
+        return None;
+    };
+    for arg in actual_args(c, call.0) {
+        let i = arg.param?;
+        if c.ty_of(arg.expr) != to.params.get(i)?.1 {
+            return None;
+        }
+        if forwarded_input(c, from, arg.expr)? == pi {
+            if dest.is_some() {
+                return None;
+            }
+            dest = Some(Some(i));
+        }
+    }
+    dest
+}
 
 // A direct slot replacement does not write through the previous value.
 pub(in super::super) fn record_store(c: &Checked, facts: &Facts, call: ExprId, pi: Option<usize>) -> bool {
-    use crate::ast::{AssignOp, Stmt};
+    store_at(c, facts, call, pi, 0)
+}
+
+fn store_at(c: &Checked, facts: &Facts, call: ExprId, pi: Option<usize>, depth: u8) -> bool {
+    if depth >= 8 {
+        return false;
+    }
     let arena = &c.program.arena;
     let Expr::Call { callee, args, .. } = arena.get_expr(call).0 else { return false };
     // Unqualified methods can resolve directly to a function id.
@@ -16,7 +83,26 @@ pub(in super::super) fn record_store(c: &Checked, facts: &Facts, call: ExprId, p
     let Some((id, _, req, ens, body)) = c.fn_bodies.get(fid.0 as usize) else { return false };
     if id != fid || !req.is_empty() || !ens.is_empty() || !(1..=2).contains(&body.len()) { return false; }
     let mut budget = 384;
-    let Stmt::Assign { target, value, op: AssignOp::Set } = *arena.get_stmt(body[0]).0 else { return false };
+    let first = arena.get_stmt(body[0]).0;
+    if let Stmt::Expr(next) | Stmt::Return(Some(next)) = *first {
+        if sig.ret != c.types.void && !is_scalar_ty(c, sig.ret) {
+            return false;
+        }
+        if let Some(&tail) = body.get(1) {
+            if !matches!(first, Stmt::Expr(_)) || !is_scalar_ty(c, sig.ret) {
+                return false;
+            }
+            let (Stmt::Expr(out) | Stmt::Return(Some(out))) = *arena.get_stmt(tail).0 else {
+                return false;
+            };
+            if !is_scalar_ty(c, c.ty_of(out)) || !read::expr(c, facts, out, 0, &mut budget, true) {
+                return false;
+            }
+        }
+        return forwarded_record_slot(c, sig, pi, next)
+            .is_some_and(|param| store_at(c, facts, next, param, depth + 1));
+    }
+    let Stmt::Assign { target, value, op: AssignOp::Set } = *first else { return false };
     let load = matches!(*arena.get_expr(value).0, Expr::Deref(src)
         if matches!(c.expr_res.get(&src), Some(ExprRes::Local(_))));
     let scalar = is_scalar_ty(c, c.ty_of(target)) && (load || read::expr(c, facts, value, 0, &mut budget, true));
