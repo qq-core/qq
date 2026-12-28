@@ -128,45 +128,7 @@ _apply_store_edge(sm *Sema,cfg const *Scfg,st *ScfgState,edge ScfgStoreEdge,op S
  use keys=scfg_reach.store_targets(sm,cfg,&old,dk,dst_e)
  for i..keys.len: content_propagate(&cont,st,keys[i],op.span)
 
-_thunk_escapes_param(sm *Sema,sum const *ScfgSum,fid uint,is_fn bool) bool:
- par_n=if fid<sm.fns.len: sm.fns[fid].par_n else: 0
- mask=if is_fn: ~1 elif par_n<63: ((1<<(par_n+1))-1) & ~3 else: ~3
- if fid<sum.fns.len&&(sum.fns[fid].glob_p & mask)!=0: return true
- if is_fn: return false
- if fid<sum.store_n.len&&sum.store_n[fid]>0:
-  ss=sum.store_s[fid];sn=sum.store_n[fid]
-  for si in ss..ss+sn:
-   e=sum.stores[si]
-   if (e.dst_slot==1||e.dst_slot>par_n)&&e.src_slot>=2&&e.src_slot<=par_n: return true
- false
-
-_shared_lock_callback_escapes(sm *Sema,sum const *ScfgSum,efid,eid uint) bool:
- if efid==NO||efid>=sm.fns.len||eid==NO||eid>=sm.ctx.exprs.len: return false
- f=sm.fns[efid]
- if f.recv==NO||(f.recv & RECV_ENUM)!=0||f.recv>=sm.structs.len: return false
- bn=f.name
- if p=str.index_of_byte(bn,'$'): bn=bn[0..p]
- if !(bn in "with","with_mut","mutate","wait_while"): return false
- si=sm.structs[f.recv]
- if !si.is_mono||si.orig_name!="SharedLock"||safety_util.std_short_name(sm.ctx,si.orig_mod)!="par": return false
- ex=sm.ctx.exprs[eid]
- if ex.kind!=EK_CALL||ex.ival==0: return false
- cb=sm.ctx.cargs[ex.d].val;cbei=sm.einfo[cb]
- if cbei.rk==RK_CLOSURE: return _thunk_escapes_param(sm,sum,cbei.r1,false)
- if cbei.rk==RK_FNVAL: return _thunk_escapes_param(sm,sum,cbei.r1,true)
- if cbei.ty!=NO&&cbei.ty<sm.tys.len&&sm.tys[cbei.ty].kind==K_CLOSURE:
-  ct=sm.tys[cbei.ty];rt=clos_ret(ct)
-  for ei..sm.einfo.len:
-   rk=sm.einfo[ei].rk
-   if rk!=RK_CLOSURE&&rk!=RK_FNVAL: continue
-   is_fn=rk==RK_FNVAL;sh=if is_fn: 0 else: 1;th=sm.einfo[ei].r1
-   if th>=sm.fns.len: continue
-   tf=sm.fns[th]
-   if tf.fallible||tf.err_n>0||tf.recv!=NO||tf.ret!=rt||tf.par_n!=ct.b+sh: continue
-   ok=true
-   for pi..ct.b {if sm.fparams[tf.par_s+sh+pi].ty!=sm.tids[ct.a+pi] {ok=false;break}}
-   if ok&&_thunk_escapes_param(sm,sum,th,is_fn): return true
- false
+import scfg_call_lock
 
 // The wide forwarding rule requires every backing owner to be stable.
 _check_forward(cfg const *Scfg,st const *ScfgState,slot uint,sp ScfgSpan,out *Vec<ScfgDiag>) uses alloc:
@@ -259,7 +221,7 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
  if emit&&st.trust_depth==0&&!(shared&&swap)&&check_call_alias_e132(sm,cfg,st,sum,op,cs):
   emit_diag(out,SC_DIAG_ALIAS_MUT as byte,cfg.fn_id,
    if op.place!=NO: place_key(cfg,op.place) else: 0,op.span,op.span,op.span)
- if emit&&st.trust_depth==0&&_shared_lock_callback_escapes(sm,sum,efid,eid):
+ if emit&&st.trust_depth==0&&scfg_call_lock.callback_escapes(sm,sum,efid,eid):
   emit_diag(out,SC_DIAG_VIEW_MUT as byte,cfg.fn_id,
    if op.place!=NO: place_key(cfg,op.place) else: 0,op.span,op.span,op.span)
  scfg_drop_mut.writes(st,cs.glob_mut)
