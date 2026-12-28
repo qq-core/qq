@@ -1,0 +1,231 @@
+import sqlite
+import std/io
+import std/math
+import std/os
+
+const _PATH="qq.sqlite"
+
+_error(path str,cmd sqlite.Command) str uses alloc io:
+ _=sqlite.query(path,cmd) catch {
+  bad_path: return "bad_path"
+  open_failed: return "open_failed"
+  bad_sql: return "bad_sql"
+  prepare_failed: return "prepare_failed"
+  bad_args: return "bad_args"
+  bad_text: return "bad_text"
+  step_failed: return "step_failed"
+  wrong_mode: return "wrong_mode"
+  _: return "other"
+ }
+ "success"
+
+_reject(sql str) str uses alloc io: _error(_PATH,sqlite.Command{=sql})
+
+_control(sql str) bool uses alloc io:
+ writes=[sqlite.Command{sql="UPDATE qq_item SET amount=-1"},sqlite.Command{=sql}]
+ sqlite.transaction(_PATH,writes) !wrong_mode: return _read_failure(sql)=="wrong_mode" !_: return false
+ false
+
+_protected_pragma(name,value str) bool uses alloc io:
+ use getter=f"PRAGMA {name}"
+ read=sqlite.Command{sql=getter.as_str()}
+ // Some SQLite builds omit individual pragmas.
+ before=sqlite.query(_PATH,read) !wrong_mode: return true !_: return false
+ defer: before.close()
+ for i..2:
+  use setter=if i==0: f"PRAGMA main.{name}={value}" else: f"PRAGMA {name}({value})"
+  if i==0:
+   if _reject(setter.as_str())!="wrong_mode": return false
+  elif !_control(setter.as_str()): return false
+  after=sqlite.query(_PATH,read) !_: return false
+  defer: after.close()
+  if after.len()!=before.len()||after.text(0,0)!=before.text(0,0): return false
+  if after.integer(0,0)!=before.integer(0,0): return false
+ true
+
+_deferred() bool uses alloc io:
+ writes=[
+  sqlite.Command{sql="UPDATE qq_item SET amount=13"},
+  sqlite.Command{sql="CREATE TABLE qq_ref(name TEXT REFERENCES qq_item(name) DEFERRABLE INITIALLY DEFERRED)"},
+  sqlite.Command{sql="INSERT INTO qq_ref VALUES ('missing')"}
+ ]
+ read=sqlite.Command{sql="SELECT name FROM qq_ref"}
+ _=sqlite.transaction_query(_PATH,writes,read) !commit_failed: return true !_: return false
+ false
+
+_bad_path(path str) bool uses alloc io:
+ writes=[sqlite.Command{sql="CREATE TABLE t(id INTEGER)"}]
+ sqlite.transaction(path,writes) !bad_path: return true !_: return false
+ false
+
+_update_storage() bool uses alloc io:
+ changes=[sqlite.Command{sql="UPDATE qq_data SET label='after',raw=X'0100FF7F'"}]
+ // changes() is local to the connection that executed the update.
+ args=[sqlite.Param.text("after")]
+ read=sqlite.Command{sql="SELECT label,raw,changes() FROM qq_data WHERE label=?1" =args}
+ rows=sqlite.transaction_query(_PATH,changes,read) !_: return false
+ defer: rows.close()
+ raw=rows.blob(0,1) else return false
+ rows.integer(0,2)==1&&rows.text(0,0)=="after"&&raw as str=="\x01\x00\xff\x7f"
+
+_read_failure(sql str) str uses alloc io:
+ writes=[sqlite.Command{sql="UPDATE qq_item SET amount=91"}]
+ _=sqlite.transaction_query(_PATH,writes,sqlite.Command{=sql}) catch {
+  step_failed: return "step_failed"
+  wrong_mode: return "wrong_mode"
+  _: return "other"
+ }
+ "success"
+
+_storage() bool uses alloc io:
+ data byte[4]=[255,0,1,128]
+ args=[sqlite.Param.blob(data[..]),sqlite.Param.blob(data[..0]),sqlite.Param.real(-3.125)]
+ writes=[
+  sqlite.Command{sql="CREATE TABLE qq_data(raw BLOB, empty BLOB, score REAL, label TEXT)"},
+  sqlite.Command{sql="INSERT INTO qq_data VALUES (?1, ?2, ?3, 'before')" args=args}
+ ]
+ sqlite.transaction(_PATH,writes) !_: return false
+ sql="SELECT raw,empty,score,NULL,label FROM qq_data UNION ALL SELECT zeroblob(1024),X'',1.5,NULL,''"
+ rows=sqlite.query(_PATH,sqlite.Command{=sql}) !_: return false
+ defer: rows.close()
+ raw=rows.blob(0,0) else return false
+ empty=rows.blob(0,1) else return false
+ zeros=rows.blob(1,0) else return false
+ label=rows.text(0,4) else return false
+ if empty.len!=0||zeros.len!=1024||zeros[1023]!=0: return false
+ if !_update_storage()||label!="before"||raw as str!="\xff\x00\x01\x80": return false
+ if rows.real(0,2)!=-3.125||rows.real(1,2)!=1.5||rows.integer(0,2)!=none: return false
+ if rows.blob(0,3)!=none||rows.real(0,3)!=none||rows.kind(0,3)!=sqlite.Kind.null: return false
+ rows.text(0,0)==none&&rows.kind(0,1)==sqlite.Kind.blob&&rows.real(0,0)==none
+
+_empty_results() bool uses alloc io:
+ args=[sqlite.Param.text(""),sqlite.Param.blob("" as const []byte),sqlite.Param.null]
+ sql="SELECT ?1, ?2, ?3 UNION ALL SELECT '', X'', NULL"
+ rows=sqlite.query(_PATH,sqlite.Command{=sql =args}) !_: return false
+ defer: rows.close()
+ if rows.len()!=2||rows.width()!=3: return false
+ for row..rows.len():
+  if rows.kind(row,0)!=sqlite.Kind.text||rows.text(row,0)!="": return false
+  raw=rows.blob(row,1) else return false
+  if rows.kind(row,1)!=sqlite.Kind.blob||raw.len!=0: return false
+  if rows.kind(row,2)!=sqlite.Kind.null||rows.text(row,2)!=none||rows.blob(row,2)!=none: return false
+  if rows.integer(row,2)!=none||rows.real(row,2)!=none: return false
+ true
+
+_lock_write(path str,ms uint,read_back bool) str uses alloc io:
+ writes=[sqlite.Command{sql="INSERT INTO attempts VALUES (1)"}]
+ if read_back:
+  read=sqlite.Command{sql="SELECT count(*) FROM attempts"}
+  rows=sqlite.transaction_query(path,writes,read,ms) catch {
+   bad_args: return "bad_args"
+   commit_failed: return "commit_failed"
+   _: return "other"
+  }
+  defer: rows.close()
+  return if rows.integer(0,0)==1: "ok" else: "wrong_rows"
+ if ms==0:
+  sqlite.transaction(path,writes) !step_failed: return "step_failed" !_: return "other"
+ else:
+  sqlite.transaction_with_timeout(path,writes,ms) catch {
+   bad_args: return "bad_args"
+   step_failed: return "step_failed"
+   commit_failed: return "commit_failed"
+   _: return "other"
+  }
+ "ok"
+
+_lock_read(path str,ms uint) str uses alloc io:
+ rows=sqlite.query_with_timeout(path,sqlite.Command{sql="SELECT count(*) FROM attempts"},ms) catch {
+  bad_args: return "bad_args"
+  prepare_failed: return "prepare_failed"
+  _: return "other"
+ }
+ defer: rows.close()
+ if rows.integer(0,0)==1: "ok" else: "wrong_rows"
+
+_lock_attempt() i32 uses alloc io:
+ setting=os.argv(2)
+ path=if setting=="overflow": "not-created.sqlite" else: "qq-lock.sqlite"
+ ms=match setting:
+  "zero": 0
+  "max": 2_147_483_647
+  "overflow": 2_147_483_648
+  _: 150
+ start=os.now_ns()
+ mode=os.argv(1)
+ outcome=if mode=="read": _lock_read(path,ms) else: _lock_write(path,ms,mode=="write_read")
+ io.println(f"{outcome} {(os.now_ns()-start)/1_000_000}")
+ 0
+
+main() i32 uses alloc io:
+ if os.argc()>1: return _lock_attempt()
+ args=[sqlite.Param.text("café\x00tea"),sqlite.Param.integer(-4294967297),sqlite.Param.null]
+ rows=sqlite.query(_PATH,sqlite.Command{sql="SELECT ?1, ?2, ?3 UNION ALL SELECT '', 11, NULL" args=args}) !_: return 1
+ defer: rows.close()
+ if rows.len()!=2||rows.width()!=3: return 2
+ if rows.text(0,0)!="café\x00tea"||rows.integer(0,1)!=-4294967297||rows.kind(0,2)!=sqlite.Kind.null: return 3
+ if rows.text(1,0)!=""||rows.integer(1,1)!=11: return 4
+ if rows.integer(0,0)!=none||rows.text(0,1)!=none||rows.text(0,2)!=none: return 5
+ if rows.kind(0,3)!=none||rows.text(2,0)!=none||rows.integer(~0,1)!=none: return 6
+ empty=sqlite.query(_PATH,sqlite.Command{sql="SELECT 1 WHERE 0"}) !_: return 7
+ defer: empty.close()
+ if empty.len()!=0||empty.width()!=1||empty.integer(0,0)!=none: return 8
+ if _reject("SELECT 'valid' UNION ALL SELECT CAST(X'FF' AS TEXT)")!="bad_text": return 9
+ // The first branch copies a row before SQLite evaluates the overflowing expression.
+ late="SELECT 'copied row' UNION ALL SELECT abs(-9223372036854775808)"
+ if _reject(late)!="step_failed"||_read_failure(late)!="step_failed": return 43
+ fresh=sqlite.query(_PATH,sqlite.Command{sql="SELECT name FROM qq_item WHERE name='Ada'"}) !_: return 44
+ defer: fresh.close()
+ if fresh.len()!=1||fresh.width()!=1||fresh.text(0,0)!="Ada": return 45
+ if !_storage(): return 10
+ if !_empty_results(): return 46
+ nan=[sqlite.Param.real(math.nan())]
+ if _error(_PATH,sqlite.Command{sql="SELECT ?1" args=nan})!="bad_args": return 11
+ if _reject("SELECT ?1")!="bad_args": return 12
+ if _reject("SELECT 1\x00")!="bad_sql"||_reject("SELECT 1; SELECT 2")!="bad_sql": return 13
+ if _reject("SELECT 7; -- trailing comment")!="success": return 14
+ if _reject("SELECT 7; /* trailing comment */")!="success"||_reject("SELECT 7; /*")!="success": return 15
+ if _reject("SELECT 7;\x0c")!="success"||_reject("SELECT 7; /* comment */\x0c")!="success": return 16
+ if _reject("SELECT 7; -- x\rSELECT 8")!="success": return 17
+ if _reject("SELECT 7; -- x\nSELECT 8")!="bad_sql": return 18
+ if _reject("SELECT 7; ; -- empty statements\n; /* done */ ;")!="success": return 32
+ if _reject("SELECT 7; \xef\xbb\xbf")!="success": return 33
+ if _reject("SELECT 7; ; \xef\xbb\xbfSELECT 8")!="bad_sql": return 34
+ if _reject("SELECT 7; \x0b")!="success": return 35
+ if _reject("SELECT 7; \x0bSELECT 8")!="bad_sql": return 36
+ if _reject("/* café */ SELECT 'λ'; -- done")!="success": return 39
+ if _reject("/* café */ SELECT 'λ'; SELECT 8")!="bad_sql": return 40
+ sql="SELECT 71"
+ bounded=sqlite.query(_PATH,sqlite.Command{sql=sql[..8]}) !_: return 41
+ defer: bounded.close()
+ if bounded.integer(0,0)!=7: return 42
+ if _reject("SELECT FROM")!="prepare_failed": return 19
+ if _reject("DELETE FROM qq_item")!="wrong_mode"||!_control("COMMIT; -- trailing comment"): return 20
+ if _error("bad\x00path",sqlite.Command{sql="SELECT 1"})!="bad_path": return 21
+ if _error("missing/qq.sqlite",sqlite.Command{sql="SELECT 1"})!="open_failed": return 22
+ invalid byte[1]=[255]
+ bad=[sqlite.Param.text(invalid[..] as str)]
+ if _error(_PATH,sqlite.Command{sql="SELECT ?1" args=bad})!="bad_text": return 23
+ if _reject("ROLLBACK")!="wrong_mode"||_reject("ATTACH 'missing/db' AS extra")!="wrong_mode": return 24
+ if !_deferred(): return 25
+ if !_bad_path("")||!_bad_path(":memory:")||!_bad_path("file:tmp?mode=memory"): return 26
+ if !_control("INSERT INTO qq_item VALUES ('Eve', 9) RETURNING name"): return 27
+ series="WITH n(x) AS(VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<512) SELECT printf('%04d',x) FROM n ORDER BY x"
+ many=sqlite.query(_PATH,sqlite.Command{sql=series}) !_: return 28
+ defer: many.close()
+ if many.len()!=512||many.text(0,0)!="0001"||many.text(511,0)!="0512": return 29
+ mode=sqlite.query(_PATH,sqlite.Command{sql="SELECT journal_mode FROM pragma_journal_mode"}) !_: return 37
+ defer: mode.close()
+ if mode.len()!=1||mode.text(0,0)==none: return 38
+ if !_control("/* blocked before prepare */ ATTACH DATABASE 'attached.sqlite' AS aux"): return 30
+ if !_control("DETACH DATABASE main"): return 52
+ if !_control("\xef\xbb\xbfATTACH DATABASE 'attached.sqlite' AS aux"): return 31
+ if !_protected_pragma("TeMp_StOrE_DiReCtOrY","'.'")||!_protected_pragma("data_store_directory","'.'"): return 47
+ // A distinct test value that exceeds the memory this isolated client needs.
+ if !_protected_pragma("soft_heap_limit","1099511627776"): return 48
+ if !_protected_pragma("hard_heap_limit","1099511627776"): return 49
+ if !_protected_pragma("BuSy_TiMeOuT","0"): return 53
+ info=sqlite.query(_PATH,sqlite.Command{sql="PRAGMA table_info(qq_item)"}) !_: return 50
+ defer: info.close()
+ if info.len()!=2||info.text(0,1)!="name"||info.text(1,1)!="amount": return 51
+ 0

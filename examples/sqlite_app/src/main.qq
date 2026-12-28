@@ -16,13 +16,9 @@ main() i32 uses alloc io:
   sqlite.Command{sql=ddl},
   sqlite.Command{sql="INSERT INTO visits(name,total) VALUES (?1,1) ON CONFLICT(name) DO UPDATE SET total=total+1" =args}
  ]
- sqlite.transaction_with_timeout(_DB,writes,_WAIT_MS) !_ {
-  io.eprintln("Could not save the visit.")
-  return 1
- }
  count=sqlite.Command{sql="SELECT total FROM visits WHERE name=?1" =args}
- rows=sqlite.query_with_timeout(_DB,count,_WAIT_MS) !_ {
-  io.eprintln("Could not read the visit count.")
+ rows=sqlite.transaction_query(_DB,writes,count,_WAIT_MS) !_ {
+  io.eprintln("Could not save and count the visit.")
   return 1
  }
  n=rows.integer(0,0) else {

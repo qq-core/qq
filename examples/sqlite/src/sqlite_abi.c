@@ -6,14 +6,15 @@
 // Byte addresses cross the qq boundary as integers. Handle pointers keep their C tags.
 _Static_assert(sizeof(uintptr_t) <= sizeof(uint64_t), "SQLite byte address width");
 
-// SQLite applies these process-wide settings during preparation.
+// Keep the configured lock wait through COMMIT and refuse process-wide changes during preparation.
 static int qq_sqlite_authorize(void *unused, int action, const char *name, const char *arg,
                                const char *schema, const char *origin) {
     (void)unused;
     (void)schema;
     (void)origin;
     if (action == SQLITE_PRAGMA && name && arg &&
-        (sqlite3_stricmp(name, "temp_store_directory") == 0 ||
+        (sqlite3_stricmp(name, "busy_timeout") == 0 ||
+         sqlite3_stricmp(name, "temp_store_directory") == 0 ||
          sqlite3_stricmp(name, "data_store_directory") == 0 ||
          sqlite3_stricmp(name, "soft_heap_limit") == 0 ||
          sqlite3_stricmp(name, "hard_heap_limit") == 0)) {

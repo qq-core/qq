@@ -8,7 +8,7 @@ import std/vec
 enum Param: null,integer(i64),text(str),real(f64),blob(const []byte)
 
 /// One SQL statement with arguments in SQLite parameter index order.
-/// Directory and heap limit PRAGMA setters fail with wrong_mode.
+/// Directory, heap limit and busy timeout PRAGMA setters fail with wrong_mode.
 struct Command: sql str,args const []Param
 
 type _OpenOrPrepare=bad_path|open_failed|bad_sql|prepare_failed
@@ -195,6 +195,15 @@ transaction(path str,writes const []Command) !Error uses alloc io: transaction_w
 /// SQLite may return busy early. The timeout applies to lock retries during an operation.
 /// Values above 2_147_483_647 fail with bad_args.
 transaction_with_timeout(path str,writes const []Command,busy_timeout_ms uint) !Error uses alloc io:
+ _=_transaction(path,writes,none,busy_timeout_ms)?
+
+/// Read the results of the writes before another connection can change them.
+/// The query must be read-only. A failed query rolls back the writes.
+/// The caller receives owned rows only after the commit succeeds.
+transaction_query(path str,writes const []Command,read Command,busy_timeout_ms uint=0) Rows!Error uses alloc io:
+ _transaction(path,writes,read,busy_timeout_ms)?
+
+_transaction(path str,writes const []Command,read ?Command,busy_timeout_ms uint) Rows!Error uses alloc io:
  db=trust {_connect(path,_READWRITE|_CREATE,busy_timeout_ms)? }
  defer: trust {_=_close(db)}
  trust {_foreign_keys(db)? }
@@ -202,8 +211,10 @@ transaction_with_timeout(path str,writes const []Command,busy_timeout_ms uint) !
  committed=false
  defer {if !committed: trust {_=_exec(db,Command{sql="ROLLBACK"},true)}}
  for cmd in writes: trust {_exec(db,cmd,false)? }
+ rows=if cmd=read: _query(db,cmd)? else: Rows{}
  trust {_exec(db,Command{sql="COMMIT"},true) !_: fail commit_failed}
  committed=true
+ rows
 
 _cell(db *sqlite3,stmt *sqlite3_stmt,col i32,pool *str.Buf) _Cell!Error uses alloc io mem:
  tag=_type(stmt,col)
@@ -234,6 +245,9 @@ query(path str,cmd Command) Rows!Error uses alloc io: query_with_timeout(path,cm
 query_with_timeout(path str,cmd Command,busy_timeout_ms uint) Rows!Error uses alloc io:
  db=trust {_connect(path,_READONLY,busy_timeout_ms)? }
  defer: trust {_=_close(db)}
+ _query(db,cmd)?
+
+_query(db *sqlite3,cmd Command) Rows!Error uses alloc io:
  stmt=trust {_statement(db,cmd)? }
  defer: trust {_=_finalize(stmt)}
  if trust {_readonly(stmt)==0||_columns(stmt)<=0}: fail wrong_mode
