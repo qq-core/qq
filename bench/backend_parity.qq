@@ -178,6 +178,18 @@ contract(n uint) uint uses io state req n!=17 ens ret!=19:
 slice_end(s const []uint,hi uint) uint:
  s[1..hi].len
 
+check_scalar_condition_order(take bool,seed uint):
+ i=seed
+ s=seed as f32;st=0.0 as f32
+ d=seed as f64;dt=0.0
+ iv=(if (if take {i+=4;true} else {i+=9;false}): i*3 else: i+20)+1
+ // Force an unboxed result on each floating path.
+ sv=(if (if take {s+=4.0 as f32;true} else {st=s+39.0 as f32;false}): s else: st)+(1.0 as f32)
+ dv=(if (if take {d+=4.0;true} else {dt=d+39.0;false}): d else: dt)+1.0
+ assert(iv==(if take: 43 else: 40))
+ want=if take: 15 else: 50
+ assert((sv as uint)==want&&(dv as uint)==want)
+
 main() int!missing uses io state panic:
  n=args_len()
  xs=[2,3,5,7]
@@ -245,4 +257,5 @@ main() int!missing uses io state panic:
  picked=[make(4),make(6)][record(n)-1].tag
  print_u(trace)
  print_u(picked)
+ check_scalar_condition_order(n==1,10)
  47

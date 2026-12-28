@@ -209,7 +209,9 @@ emit_fval(g *WGen, eid uint, dbl bool) uses alloc mem:
    ts = g.sm.ctx.stmts[g.sm.ctx.ids[d.th_s]]; es = g.sm.ctx.stmts[g.sm.ctx.ids[d.eb_s]]
    if ts.kind == SK_EXPR && es.kind == SK_EXPR && g.sm.einfo[ts.a].ty == ei.ty && g.sm.einfo[es.a].ty == ei.ty:
     m = g.tcur; mw = g.wcur
-    if wasm_cond.is_pure_cheap(g, ts.a) && wasm_cond.is_pure_cheap(g, es.a) { emit_fval(g, ts.a, dbl); emit_fval(g, es.a, dbl); wasm_cond.emit_cond_i32(g, d.cond, false); wasm_enc.op(&g.b, SELECT); reset_tmp(g, m); g.wcur = mw; return }
+    if wasm_cond.is_pure_cond(g,d.cond)&&wasm_cond.is_pure_cheap(g,ts.a)&&wasm_cond.is_pure_cheap(g,es.a):
+     emit_fval(g,ts.a,dbl);emit_fval(g,es.a,dbl);wasm_cond.emit_cond_i32(g,d.cond,false)
+     wasm_enc.op(&g.b,SELECT);reset_tmp(g,m);g.wcur=mw;return
     wasm_cond.emit_cond_i32(g, d.cond, false); begin_if(g, if dbl: F64 else: F32); emit_fval(g, ts.a, dbl); reset_tmp(g, m); g.wcur = mw; wasm_enc.op(&g.b, ELSE); emit_fval(g, es.a, dbl); end_blk(g); reset_tmp(g, m); g.wcur = mw; return
  if is_addr(g, eid) && !(ei.rk == tys.RK_LOCAL && wasm_reg.is_prom(g, ei.r1)) && !(ei.rk == tys.RK_CAPTURE && ei.r2 != 0) && !(k == EK_FIELD && drop_temp.field_pending(g.sm, ex.a).1 != NO) && !(k == EK_INDEX && drop_plan.has_temp(g.sm, eid)):
   off = emit_addr_i32_off(g, eid); mem_op(&g.b, if dbl: _F64_LD else: _F32_LD, 0, off); return
