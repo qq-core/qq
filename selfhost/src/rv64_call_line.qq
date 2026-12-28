@@ -1,0 +1,8 @@
+/// Record the transfer after the final call word has been emitted.
+import rv_common: Asm
+
+pkg note(a *Asm) uses alloc:
+ rv64_bt.note_ind(a)
+ if a.bt.symbols&&a.bt.here.line!=0:
+  loc=a.bt.here
+  a.add_fix(rv64_cfi.LINE,a.words.len - 1,loc.file,loc.line,false)
