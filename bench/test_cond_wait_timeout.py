@@ -10,7 +10,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from direct_host import direct_runner, unique_fields
+from direct_host import canonical_target, direct_runner, matches_target, source_facts, unique_fields
+from direct_linux import TARGETS
 from verify_receipts import build_probe, build_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,7 +103,9 @@ def check_direct(compiler, temp, targets, settings):
     source = temp / "cond_wait_timeout.qq"
     source.write_text(PROGRAM, encoding="utf-8")
     probe = None
-    for target in targets:
+    references = {}
+    for requested in targets:
+        target = canonical_target(requested)
         runner = direct_runner(target, ROOT)
         if runner is None:
             print(f"SKIP {compiler.name} {target}: no direct runner")
@@ -116,11 +119,15 @@ def check_direct(compiler, temp, targets, settings):
             receipt = build_receipt(compiler, probe, target, source, binary, settings, release=release, cwd=ROOT)
             if receipt["release"] is not release:
                 raise ValueError(f"{label}: wrong receipt profile")
+            data = binary.read_bytes()
+            if not matches_target(data, target):
+                raise ValueError(f"{label}: wrong executable format or CPU")
+            references[profile] = source_facts(receipt, references.get(profile), source, target)
             plain = binary.with_suffix(".plain")
             flags = ["--release"] if release else []
             built = run([compiler, "build", *flags, "-t", target, "-o", plain, source], settings)
             require_success(built, f"{label} ordinary build")
-            if binary.read_bytes() != plain.read_bytes():
+            if data != plain.read_bytes():
                 raise ValueError(f"{label}: --verify-output changed the artifact")
             result = run([*runner, binary], settings)
             if (result.returncode, result.stdout, result.stderr) != (0, "", ""):
@@ -139,16 +146,36 @@ def check_unsupported(compiler, temp, target, reason, settings):
 
 def check_interp(compiler: Path, threaded: bool, settings) -> None:
     fixtures = ROOT / "tests/qq"
-    result = run([
-        str(compiler), "test", "-t", "interp", "--json",
-        str(fixtures / "sync_cond_timeout.qq"),
-        str(fixtures / "sync_cond_timeout_interpreters.qq"),
-    ], settings)
+    waits = str(fixtures / "sync_cond_timeout.qq")
+    poll = str(fixtures / "sync_cond_timeout_interpreters.qq")
+    result = run([compiler, "test", "-t", "interp", "--json", waits, poll], settings)
     require_success(result, f"{compiler.name} interpreter tests")
     report = json.loads(result.stdout, object_pairs_hook=unique_fields)
-    # Stage 0 runs both single-guest cases and skips the two worker cases.
-    if report["failed"] != 0 or report["passed"] != (4 if threaded else 2):
-        raise ValueError(f"{compiler.name}: unexpected interpreter test results {report!r}")
+    # Stage 0 skips only the two worker cases. A swapped skip still gives the correct totals.
+    guest = True, False
+    worker = threaded, not threaded
+    expected = {
+        (waits, "condition timeout returns false for zero and finite waits"): guest,
+        (waits, "condition signal wakes a predicate loop and reacquires the mutex"): worker,
+        (poll, "condition wait returns false for each null handle"): guest,
+        (poll, "condition timeout makes progress during a guest poll"): worker,
+    }
+    passed = sum(ok for ok, _ in expected.values())
+    counts = dict(total=len(expected), passed=passed, failed=0, skipped=len(expected) - passed)
+    if not isinstance(report, dict) or not isinstance(report.get("cases"), list):
+        raise ValueError(f"{compiler.name}: invalid interpreter test report")
+    for field, count in counts.items():
+        value = report.get(field, 0 if field == "skipped" else None)
+        if type(value) is not int or value != count:
+            raise ValueError(f"{compiler.name}: expected {field}={count}, got {value!r}")
+    for case in report["cases"]:
+        if not isinstance(case, dict) or not all(isinstance(case.get(k), str) for k in ("file", "name")):
+            raise ValueError(f"{compiler.name}: invalid interpreter case {case!r}")
+        ok, skipped = expected.pop((case["file"], case["name"]), (None, None))
+        if ok is None or case.get("ok") is not ok or case.get("skipped", False) is not skipped:
+            raise ValueError(f"{compiler.name}: unexpected interpreter case {case!r}")
+    if expected:
+        raise ValueError(f"{compiler.name}: missing interpreter tests {list(expected)}")
 
 
 def main() -> None:
@@ -157,14 +184,14 @@ def main() -> None:
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--cc", default="clang")
     parser.add_argument("--c11-wine", type=Path, help="Run C11 executables under Wine with a MinGW --cc")
-    parser.add_argument("--targets", nargs="*", default=["x86_64-linux", "aarch64-linux", "riscv64-linux"])
+    parser.add_argument("--targets", nargs="*", default=TARGETS)
     args = parser.parse_args()
     selfhost = args.qq.resolve()
     compilers = tuple(dict.fromkeys((selfhost, args.qqc.resolve())))
     wine = args.c11_wine.resolve() if args.c11_wine else None
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
     with tempfile.TemporaryDirectory(prefix="qq_cond_timeout_") as directory:
-        temp = Path(directory)
+        temp = Path(directory).resolve()
         for compiler in compilers:
             threaded = compiler == selfhost
             check_interp(compiler, threaded, settings)

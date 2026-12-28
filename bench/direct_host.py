@@ -11,6 +11,8 @@ import shutil
 import subprocess
 import tempfile
 
+SOURCE_FACTS = ("source_sha256", "bounds_proved", "bounds_retained", "reachable_trust_count", "reachable_extern_count")
+
 
 def direct_runner(target: str, root: Path, *, test_driver: bool = False) -> tuple[str, ...] | None:
     """Return an optional command prefix, with an empty tuple for native runs."""
@@ -57,6 +59,20 @@ def matches_target(data, target):
         return data[:8] == b"\xcf\xfa\xed\xfe\x0c\0\0\x01" and int.from_bytes(data[12:16], "little") == 2
     machine = {"x86_64-linux": 62, "aarch64-linux": 183, "riscv64-linux": 243}
     return data[:7] == b"\x7fELF\x02\x01\x01" and int.from_bytes(data[18:20], "little") == machine[target]
+
+
+def canonical_target(target):
+    # Runner shorthands need the same spelling for the build, receipt and artifact check.
+    names = {"x64-linux": "x86_64-linux", "a64-linux": "aarch64-linux",
+             "rv64-linux": "riscv64-linux", "a64": "aarch64"}
+    return names.get(target, target)
+
+
+def source_facts(proof, reference, source, target):
+    facts = {key: proof[key] for key in SOURCE_FACTS}
+    if reference is not None and facts != reference:
+        raise ValueError(f"{source} {target} source facts differ: {facts} vs {reference}")
+    return facts
 
 
 def unique_fields(pairs):

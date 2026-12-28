@@ -17,7 +17,7 @@ from apps.data import fixtures as data_cases
 from apps.hash.fixtures import reference as hash_manifest
 from apps.http.check import connection, send, totals, usage
 from apps.http.load import port_line
-from direct_host import direct_runner, matches_target, unique_fields
+from direct_host import SOURCE_FACTS, direct_runner, matches_target, source_facts, unique_fields
 from direct_linux import TARGETS
 from stdlib_cases.core_data_gfx_ui import cases_core_data_gfx_ui
 from stdlib_cases.fs_path_time import cases_fs_path_time
@@ -42,7 +42,6 @@ DEV_MIR = {"bench/apps/gzip/main.qq", "bench/apps/terrain/terrain.qq", "bench/fs
 # These cases use mutexes or directory operations missing from the WASI runtime.
 NO_WASI = {"fs_path_os_io_adversarial_w2", "context_chain_w3", "bufio_adversarial_w3", "glob_adversarial_w3"}
 HOSTED = (*PORTABLE, WASI)
-SOURCE_FACTS = ("source_sha256", "bounds_proved", "bounds_retained", "reachable_trust_count", "reachable_extern_count")
 
 # Verify all five native targets. Execute on Linux and add WASI where the runtime supports the workload.
 APPS = (
@@ -314,13 +313,6 @@ def verify(qq, source, target, mir=False, *, output=None, samples=(), wasmtime=N
         for sample in samples:
             execute(checked, target, sample, wasmtime)
         return proof, selection(result.stderr) if mir else 0
-
-
-def source_facts(proof, reference, source, target):
-    facts = {key: proof[key] for key in SOURCE_FACTS}
-    if reference is not None and facts != reference:
-        raise ValueError(f"{source} {target} source facts differ: {facts} vs {reference}")
-    return facts
 
 
 def check_mir(qq, source, target, direct, *, output=None, samples=(), probe=None):

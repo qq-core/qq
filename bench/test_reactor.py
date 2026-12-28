@@ -147,20 +147,21 @@ def main():
                         help="also run reactor fixtures via Stage 0 interpreter and native C11")
     parser.add_argument("--targets", nargs="+", choices=TARGETS, default=TARGETS)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="qq_reactor_") as temp:
+    with tempfile.TemporaryDirectory(prefix="qq_reactor_") as directory:
+        temp = Path(directory).resolve()
         cases = SIGNALS + (TIMER_HEAP,) + DESCRIPTORS
-        for command in programs(args.qq.resolve(), Path(temp), cases, args.targets, a64_cpu="cortex-a53"):
+        for command in programs(args.qq.resolve(), temp, cases, args.targets, a64_cpu="cortex-a53"):
             exercise(command, Path(command[-1]).name)
         interp_reactor_batch(args.qq.resolve())
-        native_clock_retry(args.qq.resolve(), Path(temp) / "clock-retry", args.targets)
-        c11_clock_retry(args.qq.resolve(), Path(temp) / "clock-retry-selfhost")
+        native_clock_retry(args.qq.resolve(), temp / "clock-retry", args.targets)
+        c11_clock_retry(args.qq.resolve(), temp / "clock-retry-selfhost")
         if args.stage0_native_qqc:
             interp_reactor_batch(args.stage0_native_qqc.resolve())
-            c11_clock_retry(args.stage0_native_qqc.resolve(), Path(temp) / "clock-retry-stage0")
+            c11_clock_retry(args.stage0_native_qqc.resolve(), temp / "clock-retry-stage0")
             stage0_native_signal_and_timer(str(args.stage0_native_qqc.resolve()),
-                                           Path(temp) / "stage0-native")
+                                           temp / "stage0-native")
             stage0_native_empty_wait(str(args.stage0_native_qqc.resolve()),
-                                     Path(temp) / "stage0-native-empty-wait")
+                                     temp / "stage0-native-empty-wait")
     print(f"PASS poll and reactor tests on {len(args.targets)} targets")
     if os.name == "posix":
         interp_wake_pair(args.qq.resolve())

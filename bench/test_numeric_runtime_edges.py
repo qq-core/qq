@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner
-from direct_linux import TARGETS, programs
+from direct_linux import TARGETS, fixture_receipt, programs
 from emu_smoke import HAS_UNICORN, run_raw_rv32_kernel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +61,24 @@ main() uses io:
 '''
 
 
+def verified_profiles(selfhost, source, target, profiles):
+    digest = None
+    for name, flags in profiles:
+        artifact = source.parent / name
+        result = subprocess.run(
+            [selfhost, "build", *flags, "-t", target, "--verify-output", "--receipt", "-", "-o", artifact, source],
+            cwd=ROOT, check=True, stdout=subprocess.PIPE, timeout=60,
+        )
+        proof = fixture_receipt(result.stdout, artifact, target, "--release" in flags)
+        # The RV32 division image contains only four-byte instructions, with no trailing data.
+        if target == "riscv32-raw" and proof["verified_instructions"] * 4 != proof["artifact_bytes"]:
+            raise ValueError(f"{source}: instruction count does not cover the raw image")
+        if digest is not None and digest != proof["source_sha256"]:
+            raise ValueError(f"{source} {target}: source digest changed between profiles")
+        digest = proof["source_sha256"]
+        yield artifact
+
+
 def check_rounding_payloads(selfhost, directory):
     sign, inf, one, half = 1 << 63, 0x7ff0000000000000, 0x3ff0000000000000, 0x3fe0000000000000
     quiet, signal = inf | (1 << 51), inf | 0x12
@@ -81,10 +99,9 @@ def check_rounding_payloads(selfhost, directory):
     runner = direct_runner(target, ROOT)
     if runner is None:
         raise RuntimeError(f"no runner available for {target}")
-    for profile, flags in (("checked", ()), ("release", ("--release", "-O3"))):
-        artifact = directory / profile
-        subprocess.run([selfhost, "build", *flags, "-t", target, "--verify-output",
-                        "-o", artifact, source], cwd=ROOT, check=True, timeout=60)
+    profiles = (("checked", ()), ("release", ("--release", "-O3")))
+    for artifact in verified_profiles(selfhost, source, target, profiles):
+        profile = artifact.name
         compare([*runner, artifact], f"{target} {profile} rounding payloads",
                 (prefix + "24.75\n-13\n" + suffix).encode())
         compare([*runner, artifact, "alt"], f"{target} {profile} rounding tree",
@@ -99,17 +116,20 @@ def check_scales(binary):
     two, ten = Fraction(2), Fraction(10)
     for b in range(-1074, 1024):
         q = b * 78913 >> 18
-        assert ten**q <= two**b < ten**(q + 1)
+        if not ten**q <= two**b < ten**(q + 1):
+            raise ValueError(f"{binary}: wrong decimal exponent at {b}")
         k = 14 - q
         j, r = divmod(k, 16)
         off = start + 16 * (j + 19)
         coarse = int.from_bytes(data[off:off + 16], "little")
         c = coarse * fine[r] >> 64
         shift = 50 - b - (k * 217706 >> 16) + (c >> 127)
-        assert 1 <= shift <= 5
+        if not 1 <= shift <= 5:
+            raise ValueError(f"{binary}: invalid scale shift {shift} at {b}")
         scale = ten**k * two**(b - 52 + shift)
         # A 53-bit significand amplifies the positive error by less than 2^53.
-        assert 0 <= Fraction(c, 1 << 128) - scale < two**-121
+        if not 0 <= Fraction(c, 1 << 128) - scale < two**-121:
+            raise ValueError(f"{binary}: scale error exceeds rounding margin at {b}")
         # Continued fraction convergents minimize |m*scale - n| up to the next
         # denominator. For exact multiples, gcd gives the smallest nonzero residue.
         d = scale.denominator
@@ -118,7 +138,8 @@ def check_scales(binary):
         while z and prev + (a // z) * m < 1 << 53:
             prev, m = m, prev + (a // z) * m
             a, z = z, a % z
-        assert (z or a) << 62 > d
+        if (z or a) << 62 <= d:
+            raise ValueError(f"{binary}: insufficient rounding margin at {b}")
 
 
 def output(command):
@@ -186,13 +207,12 @@ main() int:
  if !unsigned_ok(0xffff_ffff_ffff_ffff, 0x1_0000_0000, 0xffff_ffff, 0xffff_ffff): return 5
  0
 ''', encoding="utf-8")
-    for flags in ([], ["--release"]):
-        image = directory / ("release.raw" if flags else "dev.raw")
-        subprocess.run([selfhost, "build", "-t", "riscv32-raw", "--freestanding",
-                        "--verify-output", *flags, "-o", image, source],
-                       check=True, timeout=30)
+    profiles = (("dev.raw", ("--freestanding",)), ("release.raw", ("--freestanding", "--release")))
+    for image in verified_profiles(selfhost, source, "riscv32-raw", profiles):
         if HAS_UNICORN:
-            assert run_raw_rv32_kernel(image, aligned_reads=True, aligned_writes=True) == (b"", 0)
+            outcome = run_raw_rv32_kernel(image, aligned_reads=True, aligned_writes=True)
+            if outcome != (b"", 0):
+                raise ValueError(f"{image}: unexpected division result {outcome!r}")
 
 
 def main():
@@ -205,13 +225,13 @@ def main():
     stage0, selfhost = args.stage0.resolve(), args.selfhost.resolve()
     compare([stage0, "run", "-t", "interp", SOURCE], "Stage 0 interp", EXPECTED)
     reference = output([stage0, "run", "-t", "interp", FUZZ_SOURCE])
-    assert reference.count(b"\n") == 1000
     assert_bytes("Stage 0 interp Python .15g oracle", reference, python_g15_reference())
-    with tempfile.TemporaryDirectory(prefix="qq-numeric-edges-") as temp:
-        check_rv32_division(selfhost, Path(temp) / "division")
-        check_source(stage0, selfhost, SOURCE, EXPECTED, Path(temp) / "edges")
-        check_source(stage0, selfhost, FUZZ_SOURCE, reference, Path(temp) / "patterns")
-        check_rounding_payloads(selfhost, Path(temp) / "rounding")
+    with tempfile.TemporaryDirectory(prefix="qq-numeric-edges-") as directory:
+        temp = Path(directory).resolve()
+        check_rv32_division(selfhost, temp / "division")
+        check_source(stage0, selfhost, SOURCE, EXPECTED, temp / "edges")
+        check_source(stage0, selfhost, FUZZ_SOURCE, reference, temp / "patterns")
+        check_rounding_payloads(selfhost, temp / "rounding")
     print("PASS numeric edge parity across Stage 0 and Selfhost targets")
 
 

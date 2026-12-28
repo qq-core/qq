@@ -15,6 +15,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from direct_linux import check_release
+
 ROOT = Path(__file__).resolve().parent.parent
 PROBE = '''import std/fs
 import std/io
@@ -291,7 +293,7 @@ def run_cases(prefix: list, work: Path, settings: dict, child: Path,
 
 
 def runner(qq: Path, target: str, work: Path, settings: dict, source: Path,
-           stage0: bool) -> list:
+           stage0: bool, references=None) -> list:
     if target == "interp":
         strict = [] if stage0 else ["--strict-borrows"]
         return [qq, "run", "-t", target, *strict, source, "--"]
@@ -299,9 +301,14 @@ def runner(qq: Path, target: str, work: Path, settings: dict, source: Path,
         return [qq, "run", "-t", target, "--release", source, "--"]
     binary = work / ("probe_" + target)
     flags = [] if target == "native" else ["--verify-output"]
+    want_receipt = target != "native" and references is not None
+    if want_receipt:
+        flags.extend(("--receipt", "-"))
     built = command([qq, "build", "--release", "-t", target, *flags, "-o", binary, source], work, settings)
-    if built["code"] != 0:
+    if built["timed_out"] or built["code"] != 0:
         raise RuntimeError("build failed " + json.dumps(built))
+    if want_receipt:
+        check_release(built["stdout"], binary, target, source, references)
     emulator = EMULATORS.get(target) if target != host_direct() else None
     if emulator and not shutil.which(emulator):
         raise RuntimeError("missing emulator " + emulator)
@@ -337,10 +344,11 @@ def check_link_count(qq: Path, work: Path, settings: dict, targets: list[str], s
     if check["code"] != 1 or [e["code"] for e in json.loads(check["stdout"])["errors"]] != ["E105"]:
         raise RuntimeError("expected missing io effect " + json.dumps(check))
 
+    references = {}
     for target in targets:
         folder = work / ("links_" + target)
         folder.mkdir()
-        prefix = runner(qq, target, folder, settings, ROOT / "tests/qq/fs_link_count.qq", stage0)
+        prefix = runner(qq, target, folder, settings, ROOT / "tests/qq/fs_link_count.qq", stage0, references)
         mode = "unsupported" if target == "wasm32" else "linked"
         exercise_link_count(prefix, folder, mode, settings)
         print(f"{target} link count {mode}", flush=True)
@@ -365,7 +373,7 @@ def main() -> int:
     settings = dict(os.environ, QQ_STD=str(args.std.resolve()))
     entries = []
     with tempfile.TemporaryDirectory(prefix="qq_fs_exec_") as directory:
-        work = Path(directory)
+        work = Path(directory).resolve()
         source = work / "fs_exec.qq"
         source.write_text(PROBE)
         child = work / "inode_child.py"
@@ -376,8 +384,9 @@ def main() -> int:
         # Older compilers used for the inheritance baseline lack File.link_count.
         if args.expect == "fixed":
             check_link_count(qq, work, settings, targets, args.stage0)
+        references = {} if args.expect == "fixed" else None
         for target in targets:
-            prefix = runner(qq, target, work, settings, source, args.stage0)
+            prefix = runner(qq, target, work, settings, source, args.stage0, references)
             with tempfile.TemporaryDirectory(prefix=target + "_", dir=work) as fixture_dir:
                 inherited = target != "wasm32" and not (args.stage0 and target == "interp")
                 results = run_cases(prefix, Path(fixture_dir), settings, child, inherited, target)
@@ -391,7 +400,8 @@ def main() -> int:
                 if not result[key]:
                     print(json.dumps(result, sort_keys=True), flush=True)
     if args.json_out:
-        args.json_out.write_text(json.dumps(dict(expect=args.expect, qq=str(qq), uid=os.geteuid(), results=entries), indent=2) + "\n")
+        report = dict(expect=args.expect, qq=str(qq), uid=os.geteuid(), results=entries)
+        args.json_out.write_text(json.dumps(report, indent=2) + "\n")
     if args.expect != "report":
         key = "baseline_match" if args.expect == "baseline" else "fixed_pass"
         if any(not case[key] for entry in entries for case in entry["cases"]):
