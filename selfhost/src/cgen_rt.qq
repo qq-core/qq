@@ -1,7 +1,7 @@
 /// On-demand C11 concurrency (atomics, threads, mutex, cond), networking, and indexing helpers.
 
 import ast.*;import cgen.*;import cgen_signal;import cgen_accept_flags;import cgen_cond;import cgen_tcp_connect;import cval.*;import tys.*
-import cgen_random
+import cgen_random;import cgen_atomic
 import cgen_winsock;import cgen_tcp_socket;import cgen_tcp_port;import cgen_tcp_listen;import cgen_set_nb
 
 emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
@@ -21,7 +21,9 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
  n_err = g.need_capture || n_dir || n_pos || has(g, BI_FS_AT) || n_ndb || has(g, BI_MKDIR) || has(g, BI_CHMOD_EXEC) || has(g, BI_WRITE_FD) || has(g, BI_READ_FD) || has(g, BI_TCP_ACCEPT) || has(g, BI_RUN_PROC) || has(g, BI_POLL) || has(g, BI_SLEEP_NS) || has(g, BI_CV_WAIT_TIMEOUT)
  n_sp = has(g, BI_RUN_PROC)
  n_time = n_poll || has(g, BI_CLOCK_NS) || has(g, BI_UNIX_MS) || has(g, BI_CLOCK_MS) || has(g, BI_SLEEP_NS) || has(g, BI_CV_NEW) || has(g, BI_CV_WAIT_TIMEOUT)
- n_pth = n_wake || (!library && has(g, BI_POLL)) || has(g, BI_TH_SPAWN) || has(g, BI_TH_JOIN) || has(g, BI_MU_NEW) || has(g, BI_MU_FREE) || has(g, BI_MU_LOCK) || has(g, BI_MU_UNLOCK) || has(g, BI_CV_NEW) || has(g, BI_CV_FREE) || has(g, BI_CV_WAIT) || has(g, BI_CV_WAIT_TIMEOUT) || has(g, BI_CV_SIG) || has(g, BI_CV_BCAST)
+ n_cond=has(g,BI_CV_NEW)||has(g,BI_CV_FREE)||has(g,BI_CV_SIG)||has(g,BI_CV_BCAST)
+ threads=_mutex(g)||n_cond||has(g,BI_TH_SPAWN)||has(g,BI_TH_JOIN)
+ n_pth=threads||_atomic(g)||n_wake||(!library&&has(g,BI_POLL))
  n_spstd=has(g,BI_RENAME)||has(g,BI_REALPATH)||has(g,BI_FS_LOCK_RANGE)
  n_rand=has(g,BI_SYS_RANDOM)||has(g,BI_HASH_SEED);n_sha=has(g,BI_SHA256_BLOCK);n_crc=g.usage.crc32_ieee
  posix = n_fcntl || n_uni || n_stat || n_dir || n_err || n_sp || g.need_capture || n_time || n_pth || n_sock || n_poll || n_spstd || n_rand || n_signal
@@ -37,7 +39,6 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
   if _winsock(g): cgen_winsock_header.emit(g)
   if n_rand: w(g,"#ifdef _WIN32\n#include <windows.h>\n#include <bcrypt.h>\n#endif\n")
   if n_pth:
-   threads=_mutex(g)||has(g,BI_TH_SPAWN)||has(g,BI_TH_JOIN)||has(g,BI_CV_NEW)||has(g,BI_CV_FREE)||has(g,BI_CV_SIG)||has(g,BI_CV_BCAST)
    w(g,if threads: "#include <pthread.h>\n" else: "#ifndef _WIN32\n#include <pthread.h>\n#endif\n")
   if n_fcntl || n_dir: w(g, "#include <fcntl.h>\n")
   if n_uni || n_dir: w(g, "#include <unistd.h>\n")
@@ -115,20 +116,18 @@ pkg emit_write_fd(g *CGen, library bool) uses alloc mem:
  if !library: w(g, "h->sock=-1;}\n")
  w(g, "#endif\ndo{r=write((int)fd,p,(size_t)n);}while(r<0&&errno==EINTR);return qq_fd_result(r);}\n")
 
+_atomic(g *CGen) bool: has(g,BI_AT_LOAD)||has(g,BI_AT_STORE)||has(g,BI_AT_ADD)||has(g,BI_AT_SUB)||has(g,BI_AT_XCHG)||has(g,BI_AT_CAS)
 _mutex(g *CGen) bool: has(g,BI_MU_NEW)||has(g,BI_MU_FREE)||has(g,BI_MU_LOCK)||has(g,BI_MU_UNLOCK)||has(g,BI_CV_WAIT)||has(g,BI_CV_WAIT_TIMEOUT)
 
 emit_sync_net(g *CGen, library bool) uses alloc mem:
  sig = !library && has(g, BI_SIGNAL_INSTALL)
- at = has(g, BI_AT_LOAD) || has(g, BI_AT_STORE) || has(g, BI_AT_ADD) || has(g, BI_AT_SUB) || has(g, BI_AT_XCHG) || has(g, BI_AT_CAS)
+ at=_atomic(g)
  mu=_mutex(g)
  if at || mu || has(g, BI_HASH_SEED): w(g, "#ifndef QQ_SHARED\n#define QQ_SHARED static\n#endif\n")
  if at:
   // Only aligned words can use compiler builtins. Otherwise serialize ordinary storage
   // across split units without converting it into a C11 atomic object.
-  w(g, "#include <stdatomic.h>\n")
-  w(g, "QQ_SHARED atomic_uint qq_at_gate;\n")
-  w(g, "static inline void qq_at_enter(void){while(atomic_exchange(&qq_at_gate,1)){}}\n")
-  w(g, "static inline void qq_at_leave(void){atomic_store(&qq_at_gate,0);}\n")
+  cgen_atomic.emit(g)
   w(g, "static inline uint64_t qq_at_take(uint64_t p){uint64_t v;qq_at_enter();memcpy(&v,(const void*)(uintptr_t)p,8);return v;}\n")
   w(g, "static inline void qq_at_put(uint64_t p,uint64_t v){memcpy((void*)(uintptr_t)p,&v,8);qq_at_leave();}\n")
   w(g, "#if defined(__GNUC__) || defined(__clang__)\n")

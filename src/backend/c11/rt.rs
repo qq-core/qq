@@ -252,11 +252,23 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
         s.push_str("#ifndef QQ_SHARED\n#define QQ_SHARED static\n#endif\n");
     }
     if at {
+        use std::fmt::Write;
+        // Prevent the lightweight preamble's aliases from rewriting MinGW declarations.
+        const WINDOWS_GNU_HEADERS: &str = "#if defined(_WIN32) && (defined(__GNUC__) || defined(__clang__))\n";
+        let aliases = ["memcpy", "memmove", "memset", "strlen"];
+        s.push_str(WINDOWS_GNU_HEADERS);
+        for name in aliases {
+            let _ = writeln!(s, "#pragma push_macro(\"{name}\")\n#undef {name}");
+        }
+        s.push_str("#endif\n");
+        s.push_str(super::embedded_runtime(include_str!("../../../selfhost/src/cgen_atomic.qq")));
+        s.push_str(WINDOWS_GNU_HEADERS);
+        for name in aliases.into_iter().rev() {
+            let _ = writeln!(s, "#pragma pop_macro(\"{name}\")");
+        }
+        s.push_str("#endif\n");
         s.push_str(
-            "#include <stdatomic.h>\n\
-             QQ_SHARED atomic_uint qq_at_gate;\n\
-             static inline void qq_at_enter(void){while(atomic_exchange(&qq_at_gate,1)){}}\n\
-             static inline void qq_at_leave(void){atomic_store(&qq_at_gate,0);}\n\
+            "\
              static inline uint64_t qq_at_take(uint64_t p){uint64_t v;qq_at_enter();memcpy(&v,(const void*)(uintptr_t)p,8);return v;}\n\
              static inline void qq_at_put(uint64_t p,uint64_t v){memcpy((void*)(uintptr_t)p,&v,8);qq_at_leave();}\n\
              #if defined(__GNUC__) || defined(__clang__)\n\

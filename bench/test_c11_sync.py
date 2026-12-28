@@ -11,6 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = """
 extern watch_release(m uint) uint uses mem
+extern check_atomic_gate() int uses sync
 struct Job: mu,cv,phase,n uint
 
 _worker(p uint) uses sync mem:
@@ -45,7 +46,7 @@ main() int uses sync mem alloc:
  _=watch_release(0)
  mutex_free(j.mu)
  if watch_release(0)!=1: return 5
- 0
+ check_atomic_gate()
 """
 
 # Stop at an early release, before another thread could reuse the handle.
@@ -67,6 +68,80 @@ static void checked_free(void *p){
 """
 
 
+# Observe enrollment in the gate's wait path before letting the owner release.
+GATE_OBSERVER = """
+static pthread_mutex_t observed_mu=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t observed_cv=PTHREAD_COND_INITIALIZER;
+static _Thread_local int observe_wait;
+static unsigned observed;
+
+static void mark_wait(void){
+    if(!observe_wait)return;
+    observe_wait=0;
+    if(pthread_mutex_lock(&observed_mu))abort();
+    ++observed;
+    if(pthread_cond_signal(&observed_cv)||pthread_mutex_unlock(&observed_mu))abort();
+}
+
+#ifdef _WIN32
+#include <windows.h>
+static BOOL wait_observed(PCONDITION_VARIABLE cv, PSRWLOCK mu, DWORD ms, ULONG flags){
+    mark_wait();
+    return SleepConditionVariableSRW(cv,mu,ms,flags);
+}
+#undef SleepConditionVariableSRW
+#define SleepConditionVariableSRW wait_observed
+#else
+static int wait_observed(pthread_cond_t *cv, pthread_mutex_t *mu){
+    mark_wait();
+    return pthread_cond_wait(cv,mu);
+}
+#define pthread_cond_wait wait_observed
+#endif
+"""
+
+GATE_CHECKS = """
+#ifdef _WIN32
+#undef SleepConditionVariableSRW
+#else
+#undef pthread_cond_wait
+#endif
+static void *gate_worker(void *word){
+    observe_wait=1;
+    uint64_t old=qq_at_add((uint64_t)(uintptr_t)word,1);
+    return (void*)(uintptr_t)(old!=19 && old!=20);
+}
+
+int64_t check_atomic_gate(void){
+    _Alignas(64) uint8_t wire[128]={0};
+    uint64_t p=(uint64_t)(uintptr_t)(wire+61);
+    qq_at_st(p,11);
+    if(qq_at_add(p,4)!=11 || qq_at_sub(p,1)!=15) return 6;
+    if(qq_cas(p,0,2)!=14 || qq_cas(p,14,3)!=14) return 7;
+    if(qq_at_xchg(p,19)!=3 || qq_at_ld(p)!=19) return 8;
+    _Alignas(8) uint64_t aligned=1;
+    if(qq_at_add((uint64_t)(uintptr_t)&aligned,4)!=1 || aligned!=5) return 9;
+
+    pthread_t workers[2];
+    qq_at_enter();
+    for(unsigned i=0;i<2;++i){
+        if(pthread_create(&workers[i],NULL,gate_worker,wire+61))abort();
+    }
+    if(pthread_mutex_lock(&observed_mu))abort();
+    while(observed<2){
+        if(pthread_cond_wait(&observed_cv,&observed_mu))abort();
+    }
+    if(pthread_mutex_unlock(&observed_mu))abort();
+    qq_at_leave();
+    for(unsigned i=0;i<2;++i){
+        void *err;
+        if(pthread_join(workers[i],&err)||err)return 10;
+    }
+    return qq_at_ld(p)==21 ? 0 : 11;
+}
+"""
+
+
 def check(cc, compiler, tmp):
     src, out, exe = tmp / "sync.qq", tmp / "sync.c", tmp / "sync"
     src.write_text(PROGRAM)
@@ -75,13 +150,18 @@ def check(cc, compiler, tmp):
     code = out.read_text()
     helpers = code.index("static inline uint64_t qq_at_ld(")
     branch = code.rindex("#if", 0, helpers)
-    rest = code[code.index("\n", branch):]
-    for label, condition in (("native", code[branch:code.index("\n", branch)]), ("portable", "#if 0")):
-        out.write_text(code[:branch] + OBSERVER + condition + rest)
+    line_end = code.index("\n", branch)
+    header = "#include <stdatomic.h>\n"
+    gate = code.rindex(header, 0, branch) + len(header)
+    undef = "#undef QQ_AT_FAST\n"
+    gate_end = code.index(undef, helpers) + len(undef)
+    for label, condition in (("native", code[branch:line_end]), ("portable", "#if 0")):
+        out.write_text(code[:gate] + GATE_OBSERVER + code[gate:branch] + OBSERVER +
+                       condition + code[line_end:gate_end] + GATE_CHECKS + code[gate_end:])
         subprocess.run([cc, "-std=c11", "-O2", "-pthread", "-Werror=address-of-packed-member",
                         out, "-lm", "-o", exe], check=True, timeout=30)
         subprocess.run([exe], check=True, timeout=10)
-        print("PASS", compiler, label, "owner, condition and atomic operations")
+        print("PASS", compiler, label, "owner, condition and atomic gate")
 
 
 def affinity(cc, compiler, tmp):

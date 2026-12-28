@@ -1,0 +1,85 @@
+/// Shared C11 atomic runtime with a blocking fallback for unaligned words.
+import cgen
+
+pkg emit(g *cgen.CGen) uses alloc mem:
+ cgen.w(g,r"#include <stdatomic.h>
+#include <stdlib.h>
+#ifdef _WIN32
+# include <windows.h>
+typedef struct{
+    atomic_uint state;
+    SRWLOCK mu;
+    CONDITION_VARIABLE cv;
+}qq_at_sync;
+#define QQ_AT_INIT {0,SRWLOCK_INIT,CONDITION_VARIABLE_INIT}
+#else
+# include <pthread.h>
+typedef struct{
+    atomic_uint state;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+}qq_at_sync;
+#define QQ_AT_INIT {0,PTHREAD_MUTEX_INITIALIZER,PTHREAD_COND_INITIALIZER}
+#endif
+#ifdef QQ_SECONDARY
+extern qq_at_sync qq_at_gate;
+#else
+QQ_SHARED qq_at_sync qq_at_gate=QQ_AT_INIT;
+#endif
+#undef QQ_AT_INIT
+
+/* Acquisition sets the owner bit without clearing an enrolled waiter. */
+enum{QQ_AT_FREE=0,QQ_AT_HELD=1,QQ_AT_WAITERS=2,QQ_AT_SLOW=QQ_AT_HELD|QQ_AT_WAITERS};
+static inline void qq_at_lock_waiters(void){
+#ifdef _WIN32
+    AcquireSRWLockExclusive(&qq_at_gate.mu);
+#else
+    if(QQ_UNLIKELY(pthread_mutex_lock(&qq_at_gate.mu)))abort();
+#endif
+}
+static inline void qq_at_unlock_waiters(void){
+#ifdef _WIN32
+    ReleaseSRWLockExclusive(&qq_at_gate.mu);
+#else
+    if(QQ_UNLIKELY(pthread_mutex_unlock(&qq_at_gate.mu)))abort();
+#endif
+}
+
+static void qq_at_wait(void){
+#ifndef _WIN32
+    /* Preserve the absence of a deferred cancellation point in atomic operations. */
+    int cancel;
+    if(QQ_UNLIKELY(pthread_setcancelstate(PTHREAD_CANCEL_DISABLE,&cancel)))abort();
+#endif
+    qq_at_lock_waiters();
+    while(atomic_exchange(&qq_at_gate.state,QQ_AT_SLOW)!=QQ_AT_FREE){
+#ifdef _WIN32
+        if(QQ_UNLIKELY(!SleepConditionVariableSRW(&qq_at_gate.cv,&qq_at_gate.mu,INFINITE,0)))abort();
+#else
+        if(QQ_UNLIKELY(pthread_cond_wait(&qq_at_gate.cv,&qq_at_gate.mu)))abort();
+#endif
+    }
+    qq_at_unlock_waiters();
+#ifndef _WIN32
+    if(QQ_UNLIKELY(pthread_setcancelstate(cancel,&cancel)))abort();
+#endif
+}
+static void qq_at_notify(void){
+    /* A waiter holds this lock between marking the gate and going to sleep. */
+    qq_at_lock_waiters();
+#ifdef _WIN32
+    WakeConditionVariable(&qq_at_gate.cv);
+#else
+    if(QQ_UNLIKELY(pthread_cond_signal(&qq_at_gate.cv)))abort();
+#endif
+    qq_at_unlock_waiters();
+}
+
+/* The release exchange orders protected accesses with the aligned SC operations. */
+static inline void qq_at_enter(void){
+    if(QQ_UNLIKELY(atomic_fetch_or(&qq_at_gate.state,QQ_AT_HELD)&QQ_AT_HELD))qq_at_wait();
+}
+static inline void qq_at_leave(void){
+    if(QQ_UNLIKELY(atomic_exchange(&qq_at_gate.state,QQ_AT_FREE)&QQ_AT_WAITERS))qq_at_notify();
+}
+")
