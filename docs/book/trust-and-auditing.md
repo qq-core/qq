@@ -24,7 +24,19 @@ Start in an empty directory and save Listing 2.6a as `checked.qq`. Run `qq test 
 1. If the length is anything other than two, we return `none`. That takes care of `"1"` and `"10A"`.
 2. To reach `code[1]`, we must have exactly two bytes. Their indices are 0 and 1. It's safe to read the second byte.
 
-Now run `qq verify --no-tests --json checked.qq`. Find the entry for `letter`. It says `"kind":"bounds"` and `"status":"proved"`. The verifier reached the same conclusion without running the test.
+Let's ask the verifier to follow the same reasoning.
+
+```sh
+qq verify --no-tests --json checked.qq
+```
+
+A condition the verifier tries to establish is called an *obligation*. Look in the `obligations` array. There's just one entry.
+
+```json
+{"fn":"letter","file":"checked.qq","line":3,"kind":"bounds","status":"proved"}
+```
+
+Read the entry from left to right. In `letter`, on line 3 of `checked.qq`, the verifier proved the index was in bounds. Why did we pass `--no-tests`? It leaves test bodies out of the analysis. Try `qq verify --json checked.qq` too. You'll find three more entries, one for each assertion. All three say `unknown`. You saw the assertions pass when `qq test` ran them. Here `qq verify` is trying to prove them without running the program.
 
 What have we proved about the letter itself? Add `assert(letter("19")=='9')` at the end of the test and run it again. It passes. If the printer only accepts letters from A to F, you'll need another check. Take the extra assertion out before we compare reports later.
 
@@ -82,16 +94,29 @@ qq verify --no-tests --json wrapped.qq
 
 The safety report shows one block in `unsafe_blocks` and one explicit declaration in `uses_mem`. Look at `reachable_trust_sites`. It lists two functions. Start with `letter`, where the check lives, then follow the call to `_second`, where the pointer is indexed.
 
-A condition the verifier tries to establish is called an *obligation*. Compare the two versions of `letter`.
+Compare the two versions of `letter`. What happened to the obligation we saw on line 3 of `checked.qq`?
 
 | Read | What the verifier sees | Bounds obligations |
 | --- | --- | --- |
 | `code[1]` in Listing 2.6a | A view with a known length on this path | One proved |
 | `p[1]` in Listing 2.6c | A raw pointer with no length | None |
 
-Before you run `qq safety --require-proved wrapped.qq`, predict the result. It succeeds with zero proofs. The flag rejects unknown or assumed obligations. Here there's no bounds obligation to reject. You still have to check the raw read yourself.
+Before you run these two commands, predict which one will reject the wrapper.
 
-Try `qq safety --max-trust 0 wrapped.qq`. That fails because it counts the block itself. The limit also applies to loaded dependencies and standard library modules.
+```sh
+qq safety --require-proved wrapped.qq
+qq safety --max-trust 0 wrapped.qq
+```
+
+The first succeeds. Look for `proved=0 disproved=0 unknown=0` and `assumed=0` in its report. The flag rejects unknown or assumed obligations. Here there's no bounds obligation to reject. You still have to check the raw read yourself.
+
+The second command counts the block itself. It exits with status 1 and ends with this line.
+
+```text
+qq safety: policy --max-trust failed
+```
+
+The limit also applies to loaded dependencies and standard library modules. Let's see what that means for a program with no `trust` block of its own.
 
 ## Follow a call into the standard library
 
@@ -109,7 +134,7 @@ main() uses alloc io:
 
 *Listing 2.6d. Build the seat code with a standard library buffer*
 
-Save this as `buffer.qq`. It prints `1A`. Run `qq safety --json buffer.qq`. The `root_unsafe_blocks` count is zero. The requested file contains no `trust` blocks. The total `unsafe_blocks` includes the modules it imports, even code this program doesn't call.
+Save this as `buffer.qq`. Run `qq run buffer.qq` to print `1A`, then `qq safety --json buffer.qq`. The `root_unsafe_blocks` count is zero. The requested file contains no `trust` blocks. The total `unsafe_blocks` includes the modules it imports, even code this program doesn't call.
 
 Find `str.Buf.push_byte` in `reachable_trust_sites`. If the buffer is full, it reserves space first. It writes one byte through the raw pointer and only then increases the length. You'll also see `str.Buf.close` because `use` arranges cleanup. Your program can use both operations without taking a raw pointer itself.
 
@@ -122,7 +147,9 @@ qq init --lib tickets
 qq init ferry
 ```
 
-Replace `tickets/src/lib.qq` with Listing 2.6a. From `ferry`, run `qq add ../tickets`. Replace `src/main.qq` with two lines. Put `import tickets/lib` on the first line and `main(): assert(lib.letter("1A")=='A')` on the second.
+Replace `tickets/src/lib.qq` with Listing 2.6a. Change into `ferry` and run `qq add ../tickets`. This records the dependency in `qq.toml` and pins its current contents in `qq.lock`. Stay in `ferry` for the rest of the exercise.
+
+Replace `src/main.qq` with two lines. Put `import tickets/lib` on the first line and `main(): assert(lib.letter("1A")=='A')` on the second.
 
 From `ferry`, check that the application can call `letter`.
 
@@ -130,9 +157,12 @@ From `ferry`, check that the application can call `letter`.
 qq check src/main.qq
 ```
 
-The check passes. You can also ask which permissions the package needs. Try `qq help pkg-audit`. The `pkg-audit` command arrived after the v0.8.21 release. If you see `unknown command 'pkg-audit'`, skip the audit commands below. You can follow the whole exercise with `qq check` and `qq pkg-verify`.
+The check passes. You can also ask which permissions the package needs. Try `qq help pkg-audit`.
 
-If you have `qq pkg-audit`, run it now. You'll see `No package capabilities required.`
+- The published v0.8.21 SDK prints `qq help: unknown command 'pkg-audit'`. Skip the `pkg-audit` commands below. You can follow the exercise with `qq check` and `qq pkg-verify`.
+- If your compiler lists the command, run `qq pkg-audit` now. You'll see `No package capabilities required.`
+
+### Change the implementation
 
 Now replace `../tickets/src/lib.qq` with Listing 2.6c. The app sees the edit immediately because this is a local path dependency. Run `qq check src/main.qq` again. This time `E105` points to `_second` on line 1 of `lib.qq`. The message says `dependency 'tickets' uses disallowed capability 'mem'`.
 
@@ -148,20 +178,28 @@ tickets trust (missing grant)
 
 Why does `lib.letter` appear twice? Both entries point to line 5. The `trust` entry marks the promise we made in the wrapper. The `mem` entry marks the memory operations inside it. The public signature still accepts a `str` and returns a `?byte` without asking callers for `mem`. The application has to approve both capabilities for the package.
 
-`qq pkg-audit` reports the capabilities needed by reachable dependency code. It succeeds even when it lists missing grants. Use `qq pkg-audit --json` for the package, capability and `required_by` source locations.
+`qq pkg-audit` starts at the project's entry point and follows calls into dependencies. It succeeds even when it lists missing grants. The text report shows which permissions you've granted. In `qq pkg-audit --json`, each `package` and `capability` comes with a `required_by` list of functions, files and line numbers.
 
-Try `qq pkg-verify` before updating the lock. It reports `drift:tickets` because the source has changed since you pinned it.
+Now run `qq pkg-verify`. It exits with status 1 and prints this message.
 
-Only the application can grant permission. To try the reviewed wrapper, add this table to `qq.toml` in the current directory.
+```text
+err drift:tickets
+```
+
+The lock still describes Listing 2.6a. Granting permission to use memory won't update that record. Let's try the two steps separately.
+
+### Review the change and update the lock
+
+Only the application can grant permission. Let's start by granting just the capability named in the first error. Add this table to `qq.toml` in the current directory.
 
 ```toml
 [allow-unsafe]
-tickets = ["trust", "mem"]
+tickets = ["mem"]
 ```
 
-Try changing the list to `["mem"]`. Run `qq check src/main.qq`. You'll get `E105` again. This time it points to `letter` on line 5 and names the missing `trust` permission.
+Run `qq check src/main.qq`. You'll get `E105` again. This time it points to `letter` on line 5 and names the missing `trust` permission.
 
-Put `"trust"` back in the list. Update the local pin and check the result.
+Change the line to `tickets = ["trust", "mem"]`. Now `qq check src/main.qq` passes. Try `qq pkg-verify` again. You'll still get `err drift:tickets`. Once you've reviewed the change, update the local pin and check the result.
 
 ```sh
 qq add ../tickets
@@ -170,11 +208,13 @@ qq check src/main.qq
 qq safety --json src/main.qq
 ```
 
-The check passes again. The application still has zero `root_unsafe_blocks`. The dependency contributes one `trust` block. If you run `qq pkg-audit`, both capabilities now say `granted`.
+This time `qq pkg-verify` prints `ok 1`. The application still has zero `root_unsafe_blocks`. The dependency contributes one `trust` block. If you run `qq pkg-audit`, both capabilities now say `granted`.
 
-Each dependency name needs its own grant, including indirect dependencies. Leave out a name to deny all four capabilities. The other two are `extern` for foreign declarations and `mmio` for memory-mapped I/O. Package commands such as `qq add` also check unused source files. Check the rest of the package too before granting access.
+Each dependency name needs its own grant, including indirect dependencies. Leave out a name to deny all four capabilities. The other two are `mmio` for memory-mapped I/O and `extern` for foreign declarations and link settings such as C sources and libraries.
 
-For this printer you can remove both permissions. Restore Listing 2.6a, remove the `[allow-unsafe]` table and repeat the four commands above. Check the changes to `qq.toml` and `qq.lock` together.
+Review the whole package before granting access. A source file that the application never imports can still cause `qq check` and `qq add` to fail, even when `qq pkg-audit` lists no reachable uses.
+
+For this printer you can remove both permissions. Restore Listing 2.6a in `../tickets/src/lib.qq`, remove the `[allow-unsafe]` table and repeat the four commands above. Check `qq.toml` and `qq.lock` together. The total `unsafe_blocks` is back to zero.
 
 ## Read an assumption
 
@@ -190,13 +230,17 @@ count() uint: trust {seat_count()}
 
 Save this as `seats.qq`. Run `qq verify --json seats.qq`. The postcondition `ens ret<=40` promises at most 40 seats. It appears as `assumed`. The verifier has the declaration. It can't check the foreign implementation.
 
-Run `qq safety --json seats.qq`. You'll find `seat_count` in `reachable_externs` and see `"ok":true` alongside `"assumed":1`. Run `qq safety --require-proved seats.qq`. It rejects this example.
+Run `qq safety --json seats.qq`. You'll find `seat_count` in `reachable_externs` and see `"ok":true` alongside `"assumed":1`. Remember how `--require-proved` accepted the raw read with no obligations? Try `qq safety --require-proved seats.qq`. This time there's an assumption to reject. The command exits with status 1 and ends with this line.
+
+```text
+qq safety: policy --require-proved failed
+```
 
 When you read a safety report, keep the four outcomes separate.
 
 - `proved` counts conditions the verifier established, such as the index bound in Listing 2.6a.
 - `disproved` counts conditions it found to be false. These make the check fail.
-- `unresolved_obligations` counts conditions it couldn't decide. The corresponding count in `qq verify --json` is called `unknown`. Try `qq verify --json checked.qq` with the tests included. The three assertions appear as `unknown` even though you saw them pass.
+- `unresolved_obligations` counts conditions it couldn't decide. The corresponding count in `qq verify --json` is called `unknown`.
 - `assumed` counts promises the verifier accepts, including preconditions and postconditions on external functions. Check those against the library you actually link.
 
 ## Rules
@@ -210,4 +254,4 @@ When you read a safety report, keep the four outcomes separate.
 
 We started with a single byte. Keeping the length with the bytes let qq prove the read was in bounds. Taking a raw pointer left that proof to you. You can now follow that choice through a library call and a package update.
 
-In Part III you'll follow a program through the compiler, from source to the code that runs on your machine.
+In Part III you'll [follow a program through the compiler](compiler-pipeline.md), from source to the code that runs on your machine.

@@ -22,6 +22,18 @@ Follow the three numbers in `main` before you run it.
 2. `push(7)` puts a single byte at index 0. The length is now 1.
 3. `args_len()` counts the program name too. Subtracting one gives us index 0 when you supply no arguments and index 1 when you supply one.
 
+## Check the index in the source
+
+Remember how [`qq verify` checked the index in a seat code](trust-and-auditing.md#keep-the-length-with-the-bytes)? Let's ask it about `v[i]`. Run `qq verify --root-only --json slots.qq` and look in the `obligations` array.
+
+```json
+{"fn":"main","file":"slots.qq","line":7,"kind":"bounds","status":"unknown"}
+```
+
+The seat code had a length check before the read. Here the index depends on the arguments you'll pass when you run the program. The verifier can't prove the read is always in bounds. That's what `unknown` means.
+
+Why is there only one entry when the totals at the start of the report are so much larger? `--root-only` shows you the obligations from `slots.qq`. The totals still include the imported modules.
+
 ## Verify a build
 
 On x86-64 Linux, build the program with output verification and ask for a receipt.
@@ -31,7 +43,7 @@ qq build --release -t x86_64-linux --verify-output --receipt slots.json -o slots
 ./slots
 ```
 
-You should see `7`. Before the program ran, two checks had already taken place. The compiler checked your source. Then a separate [x86-64 decoder and verifier](../../selfhost/src/verify_mc_x64.qq) read the bytes produced by the backend.
+The build succeeds quietly. It's `./slots` that prints `7`. How could verification succeed when we just saw `unknown`? With `--verify-output`, a separate [x86-64 decoder and verifier](../../selfhost/src/verify_mc_x64.qq) reads the bytes produced by the backend. It can answer questions about the instructions themselves. When a branch jumps to an address, does an instruction actually start there?
 
 ```svg diagram
 <svg viewBox="0 0 458 207">
@@ -58,11 +70,36 @@ You should see `7`. Before the program ran, two checks had already taken place. 
 </svg>
 ```
 
-For example, x86 instructions vary in length. A jump can land inside the code section and still be wrong. The verifier decodes instructions to find their boundaries, then checks that direct branches land on those boundaries. It also tracks the stack across branches and checks alignment at calls. A failure stops the [driver](../../selfhost/src/receipt.qq) before it writes the new executable.
+On x86, instructions vary in length. A jump can land inside the code section and still be wrong. The verifier decodes instructions to find their boundaries, then checks that direct branches land on those boundaries. It also tracks the stack across branches and checks alignment at calls. A failure stops the [driver](../../selfhost/src/receipt.qq) before it writes the new executable.
 
-Open `slots.json` and find two entries. The first, `"backend_verified": true`, tells you that the output passed verification. The second, [`bounds_retained`](../../selfhost/src/verify.qq), counts index and slice expressions in reachable functions whose bounds the compiler couldn't prove. Notice that it's greater than zero. This is a count of places in the code, so it stays the same however often you run the program.
+## Read the receipt
 
-The receipt also records the target, the source and artifact hashes and the output size. Asking for a receipt alone doesn't run the verifier.
+Open `slots.json`. Find `"backend_verified": true`. Now look a few lines above it. With the v0.8.21 release on x86-64 Linux, we got these two lines.
+
+```text
+  "bounds_proved": 7,
+  "bounds_retained": 14,
+```
+
+Where did all those checks come from? We wrote just one `v[i]`. The [bounds counts](../../selfhost/src/verify.qq) include index and slice expressions in reachable library functions too. The compiler proved seven of them safe and kept checks for the other fourteen. These are places in the code. Running `./slots` a hundred times won't change either count.
+
+Let's build the same program again. Keep `--receipt` and leave out `--verify-output`. Do you expect the executable to change?
+
+```sh
+qq build --release -t x86_64-linux --receipt plain.json -o plain slots.qq &&
+cmp slots plain
+```
+
+`cmp` prints nothing and exits with status 0. Open `plain.json`. You'll find `"backend_verified": false` and `"verified_functions": 0`. Asking for a receipt alone records the build without running the output verifier. The verifier reads the bytes without changing them.
+
+Compare two more fields in the [receipts](../../selfhost/src/receipt.qq).
+
+- `source_sha256` covers the normalised names and contents of all the source files the compiler loaded, including imports. Changing your standard library can change this value even if `slots.qq` stays the same.
+- `artifact_sha256` covers the bytes of the output file. Look for the same value in both receipts. You can also check the file's size against `artifact_bytes`.
+
+Try adding `// Read a sample.` on a new line at the end of `slots.qq`. Repeat just the build of `plain`. The source hash changes. The comment generates no instructions, so `cmp slots plain` still finds identical bytes. Remove the comment before you continue.
+
+Keep the compiler and standard library together when you compare results. The published v0.8.21 SDK and a later build from source can both report `"compiler": "0.8.21"` and give you different counts and hashes.
 
 The checks depend on the format. The Linux ELF, Arm macOS, x86-64 Windows and raw 32-bit RISC-V targets have machine-code checks. For Wasm, qq checks the structure of the module, including section order and lengths. Your Wasm engine still has to validate the module. You can't use `--verify-output` to check an executable linked by Clang through `-t native`.
 
@@ -82,7 +119,20 @@ qq trap 0x05 (bounds) at slots.qq:7
 
 The index changed to 1. The length stayed at 1. An index has to be **less than** the length, so only index 0 is valid. Try `./slots` again and you'll get `7` back. Both runs used exactly the file you verified. Checking that a branch leads to a real instruction can't tell the compiler how many arguments you'll pass tomorrow.
 
-In a release build, bounds and integer division checks stay on. Where the compiler can prove a check will pass, it can leave out the branch. The [compact trap table](../../selfhost/src/trap_table.qq) lets checks share reporting code and keep a source location. Build again with `--strip-traps` and this failure still stops the program, with just `qq trap 0x05`.
+In a release build, bounds and integer division checks stay on. Where the compiler can prove a check will pass, it can leave out the branch. The [compact trap table](../../selfhost/src/trap_table.qq) lets checks share reporting code and keep a source location.
+
+What does `--strip-traps` remove? Let's try the same bad index again.
+
+```sh
+qq build --release -t x86_64-linux --verify-output --strip-traps -o stripped slots.qq
+./stripped extra
+```
+
+```text
+qq trap 0x05
+```
+
+The program still exits with status 1. We've lost the source location and the word `bounds`. You can still use the code to find out what happened.
 
 | Code | What happened |
 | --- | --- |
@@ -189,7 +239,7 @@ Replace the contents of `empty.qq` with Listing 3.4d and run `qq run empty.qq`. 
 
 ## Choose what happens at the largest integer
 
-In the last chapter you saw a subtraction wrap when a job count fell below zero. Addition can wrap at the other end of the range too. Save Listing 3.4e as `counter.qq` and try to predict the two results before you run `qq test counter.qq`.
+In [Backends and targets](backends-and-targets.md#start-with-a-calculation-and-a-test) you saw a subtraction wrap when a job count fell below zero. Addition can wrap at the other end of the range too. Save Listing 3.4e as `counter.qq` and try to predict the two results before you run `qq test counter.qq`.
 
 ```qq test
 import std/math
@@ -224,14 +274,21 @@ Here `--freestanding` rejects dependencies such as ordinary I/O, allocation, net
 qemu-system-riscv32 -M virt -bios none -nographic -kernel kernel.bin
 ```
 
-Look for `crc=0xcbf43926` on the serial console. Press Ctrl+A, then `x` to leave QEMU.
+Look for these two lines on the serial console.
+
+```text
+qq-os: hello NS16550A rv32
+crc=0xcbf43926
+```
+
+The kernel wrote both lines through the serial port. Press Ctrl+A, then `x` to leave QEMU.
 
 ## Rules
 
-- Use `--verify-output` to check the emitted bytes. Test the inputs that reach each branch.
+- Use `qq verify` to ask about the source and `--verify-output` to check the emitted bytes. Test the inputs that reach each branch.
 - Use the length for indexing and the capacity for planning growth.
 - Handle an expected absence or overflow explicitly.
 
 ## Summary
 
-You saw one read succeed, trap or return `none` depending on the input and the kind of indexing you chose. Next we'll use the compiler's tools to inspect a program and stop at a source line while it runs.
+You saw one read succeed, trap or return `none` depending on the input and the kind of indexing you chose. In [Tooling and debugging](tooling-and-debugging.md), we'll inspect a program and stop at a source line while it runs.

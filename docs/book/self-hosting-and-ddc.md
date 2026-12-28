@@ -1,12 +1,12 @@
 # How qq builds itself
 
-The compiler you run is written in qq. It can even compile its own source. We call this **self-hosting**.
+In [From source to executable](compiler-pipeline.md), you gave the compiler a small program called `route.qq`. What if you gave it the source of the compiler instead? The compiler you run is written in qq, so it can compile itself. We call this **self-hosting**.
 
 Now imagine you've just checked out the source and don't have a `qq` executable yet. What reads [main.qq](../../selfhost/src/main.qq) the first time? And once you have a working compiler, how can you tell whether rebuilding it would change anything?
 
 ## Get the first compiler running
 
-You'll find a separate compiler in [src/](../../src/). It's written in Rust. This is Stage 0, also called the seed. Cargo builds it before the [bootstrap script](../../selfhost/bootstrap.sh) starts. By default the script looks for the seed at `target/release/qqc`.
+You'll find a separate compiler in [src/](../../src/). It's written in Rust. This is Stage 0, also called the seed. You build it with Cargo before running the [bootstrap script](../../selfhost/bootstrap.sh). By default the script looks for the seed at `target/release/qqc`. You can follow along here with an installed copy of qq. We'll try the comparison on a two-line program.
 
 The seed reads the qq compiler's source, [emits C11](../../src/cli/mod.rs) and runs Clang at `-O0`. The result is Stage 1. It's the first compiler in the picture whose source is written in qq.
 
@@ -40,35 +40,38 @@ Read each arrow as an instruction to the compiler on its left. Compile the sourc
 
 Notice what changes at the second arrow. Stage 1 can emit machine code itself. On x86-64 Linux it writes the Stage 2 compiler as an ELF executable. That step needs no LLVM, C compiler or external linker. Stage 2 reads the same source with the same target and flags to produce Stage 3.
 
-Which two files would you compare? Clang chose the instructions for Stage 1, so we have little reason to expect it to match Stage 2. But if Stage 2 and Stage 3 match byte for byte, recompiling the compiler has reached a **fixed point**. That's what `S2 == S3` means here.
+Which two files would you compare? Clang chose the instructions for Stage 1, so we have little reason to expect it to match Stage 2. Now look at the two direct builds. If Stage 2 and Stage 3 match byte for byte, recompiling the compiler has reached a **fixed point**. That's what `S2 == S3` means here.
 
 ## Compare two ways of building the compiler
 
-A compiler that consistently generates the wrong code can still reproduce itself. Diverse Double-Compiling (DDC) adds a second route to the compiler binary you want to check. In qq we can compare what the same source produces when compiled through Clang and when compiled directly.
+A compiler that consistently generates the wrong code can still reproduce itself. Diverse Double-Compiling (DDC) asks whether you can reproduce a compiler binary starting with a different compiler. Let's see where qq's bootstrap introduces that difference and what the two routes share.
 
-Follow the second route in [bootstrap.sh](../../selfhost/bootstrap.sh). As well as writing Stage 3, Stage 2 builds a compiler through C11 and Clang, normally at `-O2`. The script calls this compiler `s2/qq`. Now ask it to read the same source and emit machine code directly. You have a third executable to compare with Stages 2 and 3.
+Start at Stage 2 in the diagram. The script calls this compiler `stage2_direct`. As well as writing Stage 3, it builds a compiler through C11 and Clang, normally at `-O2`. That gives you `s2/qq`. Now ask `s2/qq` to read the same source and emit machine code directly. You get a third direct build, `stage4_direct`.
 
-The table lists the compilers that write each kind of output. The script compares SHA-256 digests within each row.
+## Read the comparisons
 
-| Output | Compilers that must produce the same bytes |
-| --- | --- |
-| Direct executable | Stage 1, Stage 2 and `s2/qq` |
-| Generated C11 | Stage 2, Stage 3 and `s2/qq` |
-| WebAssembly | Stage 3 and `s2/qq` |
+On x86-64 Linux with the default optimisation level, look for this line in the bootstrap output.
 
-Let's work through the first row.
+```text
+[6/8] Verifying direct x86_64 ELF64 SHA-256 fixed point (Stage 1 == Stage 2_direct == Stage 2 -O2)
+```
 
-1. Stage 1 writes Stage 2. Keep that executable for comparison.
-2. Stage 2 writes Stage 3. Comparing those two executables checks the fixed point we saw above.
-3. The compiler at `s2/qq` writes a third copy. Now we can check whether building the compiler through Clang changed the machine code it generates.
+Did you expect to see Stage 1 here? The heading names the **compilers**. The three lines below it give SHA-256 digests of the **files they wrote**.
 
-If the C11 row differs, the compilers already disagree about the source to give Clang. The script prints the hashes and removes the temporary files when it exits.
+| Digest | Compiler in the heading | What it wrote |
+| --- | --- | --- |
+| First | `Stage 1` | Stage 2 in the diagram |
+| Second | `Stage 2_direct` | Stage 3 in the diagram |
+| Third | `Stage 2 -O2` (`s2/qq`) | A third direct build, `stage4_direct` |
 
-For WebAssembly, the script also asks Node.js or Wasmtime to validate the module. Matching bytes alone wouldn't tell you whether a Wasm engine could read it.
+Compare the first two digests to check the fixed point. Compare the first and third to see whether rebuilding through Clang changed the machine code the compiler emits. Both routes through the last two rows start at `stage2_direct`. Agreement here can't tell us whether the original seed was built from the source we read.
 
-Building `s3/qq` through Clang is optional. With `BOOTSTRAP_DOUBLE_CLANG=1`, `s2/qq` also builds `s3/qq` through Clang. The script then compares those two executables as well.
+The steps on either side compare two other kinds of output.
 
-These checks can catch a code generation difference that changes how the next compiler runs. The builds still share source and tools. Agreement can't prove every optimisation correct or establish the trustworthiness of the seed.
+- In step 5, the two direct compilers in the diagram and `s2/qq` each emit C11. If the digests differ, the compilers already disagree about the source to give Clang.
+- In step 7, `s2/qq` and Stage 3 each emit WebAssembly. The script also asks Node.js or Wasmtime to validate the module. Matching bytes alone wouldn't tell you whether a Wasm engine could read it.
+
+With `BOOTSTRAP_DOUBLE_CLANG=1`, `s2/qq` also builds `s3/qq` through Clang. Step 5 then compares those two executables as well. The script removes its temporary files when it exits, so keep the log if you want to compare the digests later.
 
 ## Try a smaller comparison
 
@@ -81,7 +84,7 @@ main() uses io:
 
 *Listing 3.2a. Give the compiler a string you can change by one byte.*
 
-On Linux, build twice with different output filenames.
+On x86-64 Linux, build twice with different output filenames. Each build uses [`--verify-output`](verification-and-runtime.md#verify-a-build) to check its own machine code. We'll use `cmp` to compare the two files.
 
 ```sh
 qq build --release -t x86_64-linux --verify-output -o first stamp.qq
@@ -92,8 +95,15 @@ cmp first second
 `cmp` prints nothing and exits with status zero if the bytes match. Let's make sure we can tell when they differ.
 
 1. Change the first letter of `same` to an uppercase `S` in `stamp.qq`. Leave `first` alone.
-2. Repeat only the command that builds `second`. Run `cmp first second` again. This time it reports the first differing byte.
-3. Put the lowercase `s` back. Rebuild `second` and compare the files again. The two files agree.
+2. Repeat only the command that builds `second`. Run `cmp first second` again. This time it exits with status 1.
+
+Here's what GNU `cmp` printed with the v0.8.21 release on x86-64 Linux.
+
+```text
+first second differ: byte 450, line 1
+```
+
+That's a position in the executable. Your compiler might put the string at a different offset. Run `./second` and you'll see `Same source`. Now put the lowercase `s` back. Rebuild `second` and compare the files again. The two files agree.
 
 ## Check that both builds succeeded
 
@@ -131,7 +141,12 @@ Rebuild `second`. Now you have a successful build to compare. When you write a s
 
 ## Change the compiler
 
-So far we've used one compiler twice. If you've installed both compilers from a local bootstrap on x86-64 Linux, you can change one more thing. Put the repaired `stamp.qq` in the checkout root and run these commands there.
+So far we've used one compiler twice. If you're using the v0.8.21 Linux SDK, you can stop here. It ships `bin/qq`. A local bootstrap with `--install` on x86-64 Linux gives you a second compiler too.
+
+- `bin/qq` comes from `s2/qq`, the compiler built through Clang.
+- `bin/qq-x64` is Stage 3 in the diagram, the compiler built directly.
+
+If you have both, put the repaired `stamp.qq` in the checkout root and run these commands there.
 
 ```sh
 bin/qq build --release -t x86_64-linux --verify-output -o first stamp.qq &&
@@ -141,7 +156,7 @@ cmp first second
 
 The shell runs the command after each `&&` only if the previous command succeeded. That way we know both files are fresh when `cmp` runs.
 
-The first compiler came through Clang. The second came from the direct build. You're comparing the programs they produced. The [reproducibility tests](../../bench/repro_check.py) go further by varying the build directory, dates and other inputs that shouldn't find their way into the output.
+Once again, `cmp` is quiet. The two compilers can have different bytes and still produce identical executables from `stamp.qq`. The [reproducibility tests](../../bench/repro_check.py) go further by varying the build directory, dates and other inputs that shouldn't find their way into the output.
 
 ## Rules
 
@@ -152,4 +167,4 @@ The first compiler came through Clang. The second came from the direct build. Yo
 
 ## Summary
 
-You can now tell which program wrote each file in the bootstrap and why a match is useful only after both builds succeed. Next we'll keep the compiler and the source fixed and ask for a different target.
+You can now tell which program wrote each file in the bootstrap and why a match is useful only after both builds succeed. In [Backends and targets](backends-and-targets.md), we'll keep the compiler and the source fixed and ask for a different target.
