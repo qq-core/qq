@@ -137,7 +137,7 @@ wasmtime jobs.wasm
 
 The first command uses a Node.js runner and prints `6`. For `wasm32-wasi`, build the file first and give it to a WASI host such as Wasmtime. It prints `6` too. This module imports functions from `wasi_snapshot_preview1`. If you use a runtime operation the WASI backend doesn't support, the build fails.
 
-For Wasm, `--verify-output` checks the [structure of the module](../../selfhost/src/receipt.qq), including the order and lengths of its sections. The host still validates the module when it loads it.
+For Wasm, `--verify-output` checks the module before qq writes it. [Which checks run](verification-and-runtime.md#read-the-receipt) depends on which edition you're using. The host still validates the module when it loads it.
 
 Now let's call the calculation from a browser.
 

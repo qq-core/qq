@@ -81,7 +81,7 @@ Open `slots.json`. Find `"backend_verified": true`. Now look a few lines above i
   "bounds_retained": 14,
 ```
 
-Where did all those checks come from? We wrote just one `v[i]`. The [bounds counts](../../selfhost/src/verify.qq) include index and slice expressions in reachable library functions too. The compiler proved seven of them safe and kept checks for the other fourteen. These are places in the code. Running `./slots` a hundred times won't change either count.
+Where did all those checks come from? We wrote just one `v[i]`. The [bounds counts](../../selfhost/src/verify.qq) include index and slice expressions in reachable library functions too. The source analysis proved seven accesses safe and marked fourteen as needing a check. The receipt counts those places in the source. Running `./slots` a hundred times won't change either count.
 
 Let's build the same program again. Keep `--receipt` and leave out `--verify-output`. Do you expect the executable to change?
 
@@ -101,7 +101,9 @@ Try adding `// Read a sample.` on a new line at the end of `slots.qq`. Repeat ju
 
 Keep the compiler and standard library together when you compare results. The published v0.8.21 SDK and a later build from source can both report `"compiler": "0.8.21"` and give you different counts and hashes.
 
-The checks depend on the format. The Linux ELF, Arm macOS, x86-64 Windows and raw 32-bit RISC-V targets have machine-code checks. For Wasm, qq checks the structure of the module, including section order and lengths. Your Wasm engine still has to validate the module. You can't use `--verify-output` to check an executable linked by Clang through `-t native`.
+The checks depend on the format. The Linux ELF, Arm macOS, x86-64 Windows and raw 32-bit RISC-V targets have machine-code checks. You can't use `--verify-output` to check an executable linked by Clang through `-t native`.
+
+The v0.8.21 SDK checks a Wasm module's structure, including the order and lengths of its sections. A build from the current source also [decodes the instructions](../../selfhost/src/verify_mc_wasm.qq). For example, a direct call names its destination by index. The verifier checks that the index refers to a function the module defines or imports. The Wasm engine still checks that each instruction gets the stack types it expects.
 
 ## Run the same executable with one argument
 
