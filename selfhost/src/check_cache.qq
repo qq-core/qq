@@ -5,7 +5,7 @@ import std/bytes
 struct Entry: dir int,name,key,image str,borrowed bool
 
 disabled(flag bool) bool uses io:
- flag || !(os.env_or("QQ_NO_CACHE","") in "","0")
+ flag||!(os.env_or("QQ_NO_CACHE","") in "","0")
 
 _base(sp *Pool) str uses io alloc:
  dir=os.env_or("QQ_CACHE_DIR","")
@@ -21,24 +21,24 @@ _base(sp *Pool) str uses io alloc:
 _dir(sp *Pool) int uses io alloc mem:
  root=pkg_manifest.strip_trail_slash(_base(sp))
  while str.ends_with(root,"/."): root=pkg_manifest.strip_trail_slash(root[..root.len-2])
- if root.len==0 || root[0]!='/' || sys_fs_at(-1,0,"","")!=0: return -1
- if str.contains(root,"/../") || str.ends_with(root,"/.."): return -1
+ if root.len==0||root[0]!='/'||sys_fs_at(-1,0,"","")!=0: return -1
+ if str.contains(root,"/../")||str.ends_with(root,"/.."): return -1
  dir=pkg_cache.join_raw(sp,root,"v2/qq")
  fd=sys_fs_at(-1,1,"/","")
  i=1
- while i<dir.len && fd>=0:
-  if dir[i]=='/' { i++; continue }
+ while i<dir.len&&fd>=0:
+  if dir[i]=='/' {i++;continue}
   start=i
-  while i<dir.len && dir[i]!='/': i++
+  while i<dir.len&&dir[i]!='/': i++
   name=dir[start..i]
   if name==".": continue
   next=sys_fs_at(fd,1,name,"")
-  if next== -1:
+  if next==-1:
    _=sys_fs_at(fd,3,name,"")
    next=sys_fs_at(fd,1,name,"")
   _=close_fd(fd as uint)
   fd=next
-  if fd>=0 && i>=root.len && sys_fs_at(fd,10,"","")!=1:
+  if fd>=0&&i>=root.len&&sys_fs_at(fd,10,"","")!=1:
    _=close_fd(fd as uint)
    return -1
  fd
@@ -91,7 +91,7 @@ pkg Entry.publish(data str,tail str="") uses io alloc:
  fd=sys_fs_at(dir,9|(0o600<<8),stage,"")
  if fd<0: return
  ok=io.write_all_fd(fd,data)&&(tail.len==0||io.write_all_fd(fd,tail))
- if close_fd(fd as uint)!=0 || !ok || sys_fs_at(dir,6|((dir as uint)<<8),stage,name)!=0:
+ if close_fd(fd as uint)!=0||!ok||sys_fs_at(dir,6|((dir as uint)<<8),stage,name)!=0:
   _=sys_fs_at(dir,4,stage,"")
 
 Entry.clean() bool uses io alloc mem:
@@ -104,9 +104,9 @@ Entry.mark_clean() uses io alloc: self.publish(key)
 _has_id(s str) bool:
  if str.starts_with(s,"\x7fELF"):
   if i=str.find(s,"\x03\0\0\0GNU\0"):
-   if i>=8 && bytes.read_u32_le(s,i-8)==4:
+   if i>=8&&bytes.read_u32_le(s,i-8)==4:
     n=bytes.read_u32_le(s,i-4)
-    return n>=8 && i+8+n<=s.len
+    return n>=8&&i+8+n<=s.len
  if str.starts_with(s,"\xcf\xfa\xed\xfe"):
   if i=str.find(s,"\x1b\0\0\0\x18\0\0\0"): return i+24<=s.len
  false
@@ -115,7 +115,7 @@ _image(h *crypto.Sha256,path str,compiler bool,small bool=false) bool uses io:
  if path.len==0: return false
  use f=fs.open(path) !_: return false
  st=f.stat() !_: return false
- if st.size==0 || st.mode&0o170000!=0o100000: return false
+ if st.size==0||st.mode&0o170000!=0o100000: return false
  _field(h,path)
  _num(h,st.size)
  if !compiler: _num(h,st.mtime as uint)
@@ -125,7 +125,7 @@ _image(h *crypto.Sha256,path str,compiler bool,small bool=false) bool uses io:
   n=f.read(buf[..]) !_: return false
   if n==0: return false
   h.update_bytes(buf[..n])
-  if compiler && total==0:
+  if compiler&&total==0:
    // A build ID is a hint for the cost heuristic, never a substitute for the remaining bytes.
    if small&&os.env_or("QQ_CACHE_DIR","").len==0&&!_has_id(buf[..n] as str): return false
   total+=n
@@ -147,7 +147,7 @@ pkg image(h *crypto.Sha256,path str) bool uses io: _image(h,path,false)
 check_key(sp *Pool,ctx const *ast.Ctx,roots const *Vec<str>,cached_image *str,
  warn,free,has_sl bool,limit uint,lib bool=false) Entry uses io alloc mem:
  if ctx.diags.len>0||ctx.warnings.len>0: return Entry{}
- for g in ctx.grants.iter_ref(): if g.audit: return Entry{}
+ if mod_cache.has_audit_grant(ctx): return Entry{}
  // Small checks can skip hashing until the invocation already has a digest.
  if (*cached_image).len==0:
   prefix=crypto.sha256_init()
@@ -177,40 +177,40 @@ _clang_config(dir str) bool uses io alloc:
  if fs.path_kind(dir)==fs.PK_MISSING: return false
  use entries=fs.list_dir(dir) !_: return true
  for name,_ in entries:
-  if name=="clang.cfg" || (str.ends_with(name,".cfg") && str.count(name,"-")>=2): return true
+  if name=="clang.cfg"||(str.ends_with(name,".cfg")&&str.count(name,"-")>=2): return true
  false
 
 _configured(sp *Pool,dir str) bool uses io alloc mem:
  home=os.env_or("HOME","")
  xdg=os.env_or("XDG_CONFIG_HOME","")
- if home.len>0 && _clang_config(pkg_cache.join_raw(sp,home,".config/clang")): return true
- if xdg.len>0 && _clang_config(pkg_cache.join_raw(sp,xdg,"clang")): return true
- _clang_config(dir) || _clang_config("/etc/clang") || _clang_config(pkg_cache.join_raw(sp,str.path_dir(dir),"etc/clang"))
+ if home.len>0&&_clang_config(pkg_cache.join_raw(sp,home,".config/clang")): return true
+ if xdg.len>0&&_clang_config(pkg_cache.join_raw(sp,xdg,"clang")): return true
+ _clang_config(dir)||_clang_config("/etc/clang")||_clang_config(pkg_cache.join_raw(sp,str.path_dir(dir),"etc/clang"))
 
 // Clang uses the invocation directory to find its companion tools.
-pkg struct Tool: path, real str
+pkg struct Tool: path,real str
 
 _tool(sp *Pool,path,name str,win bool,system bool=false) Tool uses io alloc mem:
  if win: return Tool{}
  i=0
  while i<path.len:
   start=i
-  while i<path.len && path[i]!=':': i++
+  while i<path.len&&path[i]!=':': i++
   dir=path[start..i]
   i++
-  if dir.len==0 || dir[0]!='/': return Tool{}
+  if dir.len==0||dir[0]!='/': return Tool{}
   tool=pkg_cache.join_raw(sp,dir,name)
   if fs.path_kind(tool)==fs.PK_MISSING: continue
-  if system && !(dir in "/usr/bin","/bin"): return Tool{}
+  if system&&!(dir in "/usr/bin","/bin"): return Tool{}
   st=fs.stat(tool) !_: return Tool{}
   if st.mode&0o111==0: return Tool{}
   real=pkg_cache.canon(sp,tool)
-  if real.len>0 && name=="clang":
+  if real.len>0&&name=="clang":
    if _configured(sp,str.path_dir(real)): return Tool{}
-   if system && dir!=str.path_dir(real):
+   if system&&dir!=str.path_dir(real):
     // /bin can be a directory alias. List its resolved directory and keep the original argv[0].
     root=pkg_cache.canon(sp,dir)
-    if !(root in "/usr/bin","/bin") || _clang_config(root): return Tool{}
+    if !(root in "/usr/bin","/bin")||_clang_config(root): return Tool{}
   return Tool{path=tool real}
  Tool{}
 
@@ -222,11 +222,11 @@ pkg default_driver() bool uses io:
  if os.env("CC_PRINT_INTERNAL_STAT")!=none||os.env("CC_PRINT_INTERNAL_STAT_FILE")!=none: return false
  // Custom headers and search paths can refer to files outside the source graph.
  for name in ["CPATH","C_INCLUDE_PATH","CPLUS_INCLUDE_PATH","OBJC_INCLUDE_PATH",
-              "LIBRARY_PATH","COMPILER_PATH","GCC_EXEC_PREFIX","CCC_OVERRIDE_OPTIONS",
-              "SDKROOT","MACOSX_DEPLOYMENT_TARGET","SOURCE_DATE_EPOCH","LD_RUN_PATH",
-              "LDEMULATION","GNUTARGET","LD_LIBRARY_PATH","LD_PRELOAD",
-              "LD_AUDIT","CC_PRINT_OPTIONS","CC_PRINT_HEADERS","CC_PRINT_PROC_STAT",
-              "CC_LOG_DIAGNOSTICS","CLANG_SPAWN_CC1","CCC_PRINT_OPTIONS"]:
+  "LIBRARY_PATH","COMPILER_PATH","GCC_EXEC_PREFIX","CCC_OVERRIDE_OPTIONS",
+  "SDKROOT","MACOSX_DEPLOYMENT_TARGET","SOURCE_DATE_EPOCH","LD_RUN_PATH",
+  "LDEMULATION","GNUTARGET","LD_LIBRARY_PATH","LD_PRELOAD",
+  "LD_AUDIT","CC_PRINT_OPTIONS","CC_PRINT_HEADERS","CC_PRINT_PROC_STAT",
+  "CC_LOG_DIAGNOSTICS","CLANG_SPAWN_CC1","CCC_PRINT_OPTIONS"]:
   if _=os.env(name): return false
  true
 
