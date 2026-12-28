@@ -171,14 +171,14 @@ _cast_const(sm *Sema, cv CVal, ty uint) CVal:
    txt = join_su(&sm.ctx.sp, if neg: "-" else: "", if neg: 0 - cv.val else: cv.val, ".0")
  CVal{ok=true ty=ty val=v ftxt=txt is_fl=sm.is_float(ty)}
 
-_check_const_unary(sm *Sema, op, ty uint, ex Expr, rep bool) bool uses alloc mem io:
- if op == UO_NOT:
-  if ty != T_STR: return true
-  if rep: err_code(sm.ctx, "E116", ex.file, ex.line, ex.col, "logical operators require scalar operands")
-  return false
- if op == UO_NEG && (sm.is_int(ty) || sm.is_float(ty)): return true
- if op == UO_BNOT && sm.is_int(ty): return true
- if rep: err_code(sm.ctx, "E116", ex.file, ex.line, ex.col, if op == UO_BNOT && sm.is_float(ty): "invalid bitwise operator on float" else: "arithmetic and bitwise operators require numeric operands")
+_check_const_unary(sm *Sema,op,ty,fi,ln,col uint,rep bool) bool uses alloc mem io:
+ if (op==UO_NOT&&ty!=T_STR)||(op==UO_BNOT&&sm.is_int(ty)): return true
+ if op==UO_NEG&&(sm.is_int(ty)||sm.is_float(ty)): return true
+ if rep:
+  msg="arithmetic and bitwise operators require numeric operands"
+  if op==UO_NOT: msg="logical operators require scalar operands"
+  elif op==UO_BNOT&&sm.is_float(ty): msg="invalid bitwise operator on float"
+  err_code(sm.ctx,"E116",fi,ln,col,msg)
  false
 
 _check_const_bin(sm *Sema, op, lt, rt uint, ex Expr, rep bool) bool uses alloc mem io:
@@ -215,18 +215,19 @@ eval_const(sm *Sema, mi,eid uint,rep bool,want uint=NO,ss uint=0,sn uint=0) CVal
   ce = sm.ctx.exprs[ex.a]
   if ce.kind == EK_IDENT:
    if ex.ival == 1 && (ce.s == "sizeof" || ce.s == "alignof") && sm.ctx.cargs[ex.d].name.len == 0:
-    t = resolve_type_node(sm, mi, sm.ctx.cargs[ex.d].val, rep, ss, sn)
-    if t != NO && ffi_ty.value_type(sm,t,ex.file,ex.line,ex.col,rep)!=T_ERR:
-     return CVal{ok=true ty=T_U64 val=if ce.s == "sizeof": sm.ty_size(t) else: sm.ty_align(t) ftxt="" is_fl=false}
+    size=ce.s=="sizeof";fi=ex.file;ln=ex.line;col=ex.col
+    t=resolve_type_node(sm,mi,sm.ctx.cargs[ex.d].val,rep,ss,sn)
+    if t!=NO&&ffi_ty.value_type(sm,t,fi,ln,col,rep)!=T_ERR:
+     return CVal{ok=true ty=T_U64 val=if size: sm.ty_size(t) else: sm.ty_align(t) ftxt="" is_fl=false}
    elif ex.ival == 2 && ce.s == "umulh" && sm.ctx.cargs[ex.d].name.len == 0 && sm.ctx.cargs[ex.d + 1].name.len == 0:
     a = eval_const(sm, mi, sm.ctx.cargs[ex.d].val, rep, NO, ss, sn); b = eval_const(sm, mi, sm.ctx.cargs[ex.d + 1].val, rep, NO, ss, sn)
     if a.ok && b.ok && !a.is_fl && !b.is_fl && sm.is_int(a.ty) && !sm.is_signed(a.ty) && sm.is_int(b.ty) && !sm.is_signed(b.ty):
      return CVal{ok=true ty=T_U64 val=umulh(a.val, b.val) ftxt="" is_fl=false}
   return _cbad()
  if k == EK_UNARY:
-  iv = eval_const(sm,mi,ex.b,rep,want,ss,sn)
-  if !iv.ok || !_check_const_unary(sm, ex.a, iv.ty, ex, rep): return _cbad()
-  if ex.a == UO_NEG:
+  op=ex.a;fi=ex.file;ln=ex.line;col=ex.col;iv=eval_const(sm,mi,ex.b,rep,want,ss,sn)
+  if !iv.ok||!_check_const_unary(sm,op,iv.ty,fi,ln,col,rep): return _cbad()
+  if op==UO_NEG:
    if (want==T_F32 || want==T_F64) && iv.untyped && !iv.is_fl && !iv.ovf && numeric.fits_float(iv.mag,want):
     return CVal{ok=true ty=want val=numeric.float_bits(sm,iv.mag,!iv.is_neg,want) is_fl=true}
    if iv.is_fl:
@@ -236,8 +237,8 @@ eval_const(sm *Sema, mi,eid uint,rep bool,want uint=NO,ss uint=0,sn uint=0) CVal
     nneg = iv.mag != 0 && !iv.is_neg; nty = if nneg || iv.mag == 0: T_I64 else: T_U64
     return CVal{ok=true ty=nty val=_exact_raw(iv.mag, nneg) mag=iv.mag ftxt="" untyped=true is_neg=nneg ovf=iv.ovf}
    return CVal{ok=true ty=iv.ty val=interp_rt.norm_val(sm, 0 - iv.val, iv.ty) ftxt="" is_fl=false}
-  if ex.a == UO_BNOT: return CVal{ok=true ty=iv.ty val=interp_rt.norm_val(sm, ~iv.val, iv.ty) ftxt="" is_fl=false}
-  if ex.a == UO_NOT:
+  if op==UO_BNOT: return CVal{ok=true ty=iv.ty val=interp_rt.norm_val(sm,~iv.val,iv.ty) ftxt="" is_fl=false}
+  if op==UO_NOT:
    zero = if iv.is_fl: iv.val & ((1 << (sm.tys[iv.ty].a - 1)) - 1) == 0 else: iv.val == 0
    return CVal{ok=true ty=T_BOOL val=if zero: 1 else: 0 ftxt="" is_fl=false}
  if k == EK_CAST:
