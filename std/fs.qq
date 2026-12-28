@@ -308,16 +308,7 @@ File.read_limit(max_bytes uint) str.Buf!read|limit uses io alloc: fs_ops.read_fi
 /// Reads up to `max_bytes` bytes into an owned buffer, failing with `limit` for larger input. At the limit, a pipe waits for EOF or one more byte.
 read_limit(path str,max_bytes uint) str.Buf!open|read|limit uses io alloc:
  f=open(path)?
- sz=file_size(f.fd as uint)
- // Virtual files can report a page-sized length for just a few bytes.
- if sz>0&&(sz as uint)>max_bytes:
-  probe byte[1]
-  n=f.pread(probe[..],max_bytes) !read: 0
-  if n!=0: fail limit
-  sz=0
- // Leave room for EOF detection without another stack-buffer read, within the byte cap.
- hint=if sz>0: (if (sz as uint)<67_108_864: (sz as uint)+(((sz as uint)<max_bytes) as uint) else: 67_108_864) else: 0
- fs_ops.read_file_limit(&f,max_bytes,hint)?
+ fs_ops.read_file_limit_sized(&f,max_bytes,file_size(f.fd as uint))?
 
 /// Copies at most `max_bytes` of file data into a stable, read-only owned buffer. This is not an OS file mapping.
 /// Changes to the source after return do not change `bytes()`. Concurrent writes during the copy
@@ -341,7 +332,12 @@ _listing(_raw str.Buf,fd int= -1,_root_prefix uint=0) DirList uses alloc io:
 
 /// Reads up to `max_bytes` bytes and `max_lines` lines, failing `limit` before exceeding either cap. Strips `\r\n` or `\n` and omits a trailing empty line.
 read_lines(path str,max_bytes uint=16_777_216,max_lines uint=1_000_000) Lines!open|read|limit uses io alloc:
- _raw=read_limit(path,max_bytes)?
+ f=open(path)?
+ sz=file_size(f.fd as uint)
+ _raw=if sz<=0&&max_lines<max_bytes:
+  fs_ops.read_line_bytes(&f,max_bytes,max_lines)?
+ else: fs_ops.read_file_limit_sized(&f,max_bytes,sz)?
+ f.close()
  s=_raw.as_str(); _spans=vec.new<_LineSpan>(); i=0
  while i<s.len:
   if _spans.len>=max_lines: fail limit

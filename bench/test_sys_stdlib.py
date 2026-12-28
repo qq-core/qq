@@ -370,6 +370,30 @@ ssize_t __wrap_write(int fd, const void *p, size_t n) {
     assert run([tmp / "short"], tmp, settings).stdout == b"abcdefg"
 
 
+def check_read_lines_fifo(qq: Path, tmp: Path, settings: dict) -> None:
+    (tmp / "read_lines.qq").write_text("""import std/fs
+import std/os
+
+main() int uses io alloc:
+ cap = if os.argv(1) == "zero": 0 else: 1
+ _ = fs.read_lines("lines-fifo", 4096, cap) !limit: return 0 !_ { return 1 }
+ 2
+""")
+    binary = tmp / "read_lines"
+    run([qq, "build", "--release", "-t", "native", "-o", binary, "read_lines.qq"], tmp, settings)
+    fifo = tmp / "lines-fifo"
+    os.mkfifo(fifo)
+    for mode, payload in (("zero", b"p"), ("one", b"a\nb")):
+        # On Linux, opening both ends lets us provide input and withhold EOF.
+        with fifo.open("r+b", buffering=0) as writer:
+            if writer.write(payload) != len(payload):
+                raise AssertionError(f"short FIFO write for {mode}")
+            try:
+                subprocess.run([binary, mode], cwd=tmp, env=settings, check=True, timeout=5)
+            except subprocess.TimeoutExpired as exc:
+                raise AssertionError(f"read_lines waited for EOF past the {mode} line cap") from exc
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--qq", default=str(DEFAULT_QQ))
@@ -434,6 +458,7 @@ def main() -> None:
         if platform.system() == "Linux":
             check_close_errors(qq, tmp, env)
             check_stdout_errors(qq, tmp, env)
+            check_read_lines_fifo(qq, tmp, env)
 
         # Check the same program once per target and run the verified native files where possible.
         facts = set()

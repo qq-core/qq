@@ -73,23 +73,25 @@ read_stdin_into(out *str.Buf, max_bytes uint = 64 * 1024 * 1024) uint!read uses 
  out.clear()
  fill_fd(0, out, max_bytes)?
 
-// Read directly into spare capacity. When full, probe EOF before growing the buffer.
-pkg fill_fd(fd uint, out *str.Buf, max_bytes uint) uint!read uses io alloc:
- start = out.len
+// Read at most `remain` bytes and append the result. Probe when full before growing.
+pkg fill_step_fd(fd uint,out *str.Buf,remain uint) uint!read uses io alloc:
+ if out.len < out.cap:
+  want=remain;want min=out.cap - out.len
+  n=_read_window(fd,out,want)
+  n>=0&&(n as uint) <=want else read
+  return n as uint
+ tmp byte[4096]
+ want=remain;want min=tmp.len
+ n=read_bytes_fd(fd,tmp[..want])?
+ if n > 0: out.push(tmp[..n] as str)
+ n
+
+// Read directly into spare capacity and restore the original length on read errors.
+pkg fill_fd(fd uint,out *str.Buf,max_bytes uint) uint!read uses io alloc:
+ start=out.len
  while out.len < max_bytes:
-  rem = max_bytes - out.len
-  if out.len < out.cap:
-   avail = out.cap - out.len
-   want = if rem < avail: rem else: avail
-   n=_read_window(fd,out,want)
-   if n < 0||(n as uint) > want {out.truncate(start);fail read}
-   if n==0: break
-  else:
-   tmp byte[4096]
-   want = if rem < tmp.len: rem else: tmp.len
-   n = read_bytes_fd(fd, tmp[..want]) !read { out.truncate(start); fail read }
-   if n == 0: break
-   out.push(tmp[..n] as str)
+  n=fill_step_fd(fd,out,max_bytes - out.len) !read {out.truncate(start);fail read}
+  if n==0: break
  out.len
 
 /// Returns up to `max_bytes` bytes from stdin. Excess bytes remain available. Use `read_stdin_limit` to reject a longer input.
@@ -102,10 +104,12 @@ read_stdin(max_bytes uint = 64 * 1024 * 1024) str.Buf!read uses io alloc:
 read_stdin_limit(max_bytes uint) str.Buf!read|limit uses io alloc:
  b=str.buf_new();read_limit_fd(0,max_bytes,&b)?;b
 
+pkg expect_eof_fd(fd uint)!read|limit uses io:
+ probe byte[1]
+ if read_bytes_fd(fd,probe[..])?>0: fail limit
+
 pkg read_limit_fd(fd,max_bytes uint,out *str.Buf)!read|limit uses io alloc:
- if fill_fd(fd,out,max_bytes)?==max_bytes:
-  probe byte[1]
-  if read_bytes_fd(fd,probe[..])?>0: fail limit
+ if fill_fd(fd,out,max_bytes)?==max_bytes: expect_eof_fd(fd)?
 
 /// Reads through LF or CRLF and strips it. At `max_bytes` returns the prefix and leaves the rest unread. EOF or a zero limit returns `none` before any bytes.
 /// For repeated lines, use `r=bufio.reader_stdin()` and `r.read_line()` to buffer reads and detect oversized lines.

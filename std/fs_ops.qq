@@ -49,6 +49,33 @@ pkg read_file_limit(f *fs.File,max_bytes,hint uint) str.Buf!read|limit uses io a
  io.read_limit_fd(f.fd as uint,max_bytes,&b)?
  b
 
+pkg read_file_limit_sized(f *fs.File,max_bytes uint,sz int) str.Buf!read|limit uses io alloc:
+ // Virtual files can report a page-sized length for just a few bytes.
+ if sz>0&&(sz as uint)>max_bytes:
+  probe byte[1]
+  n=f.pread(probe[..],max_bytes) !read: 0
+  if n!=0: fail limit
+  sz=0
+ // Leave room for EOF detection without another stack-buffer read, within the byte cap.
+ hint=if sz>0: (if (sz as uint)<67_108_864: (sz as uint)+(((sz as uint)<max_bytes) as uint) else: 67_108_864) else: 0
+ read_file_limit(f,max_bytes,hint)?
+
+// A stream can already exceed the line cap while its writer stays open.
+pkg read_line_bytes(f *fs.File,max_bytes,lines_left uint) str.Buf!read|limit uses io alloc:
+ f.open&&f.fd>=0 else read
+ fd=f.fd as uint;out=str.buf_new()
+ while out.len<max_bytes&&lines_left>0:
+  start=out.len
+  if io.fill_step_fd(fd,&out,max_bytes-start)?==0: return out
+  chunk=out.as_str()[start..];i=0
+  while i<chunk.len:
+   if lines_left==0: fail limit
+   off=str.index_of_byte(chunk[i..],'\n') else: break
+   lines_left--;i+=off+1
+ // Either cap is reached exactly. Any additional byte exceeds it.
+ io.expect_eof_fd(fd)?
+ out
+
 // Bare Windows drives resolve names relative to that drive's working directory.
 pkg push_child_prefix(b *str.Buf,dir str,win bool,sep byte) uses io alloc:
  b.push(dir)
