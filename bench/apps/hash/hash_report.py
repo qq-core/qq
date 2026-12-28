@@ -4,7 +4,15 @@ import json
 import os
 import stat
 import struct
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from direct_host import unique_fields
+
+
+def parse_record(raw):
+    return json.loads(raw, object_pairs_hook=unique_fields)
 
 
 def digest(path):
@@ -179,12 +187,12 @@ def read_reports(work):
         for name in result_names:
             raw = read_result_file(dir_fd, name)
             receipt_raw = read_result_file(dir_fd, f"{name[:-5]}.receipt.json")
-            receipt = json.loads(receipt_raw)
+            receipt = parse_record(receipt_raw)
             if (not isinstance(receipt, dict) or type(receipt.get("version")) is not int or
                     receipt["version"] != 1 or not isinstance(receipt.get("identity"), dict) or
                     receipt.get("result_sha256") != hashlib.sha256(raw).hexdigest()):
                 raise ValueError(f"result receipt mismatch in {name}")
-            data = json.loads(raw)
+            data = parse_record(raw)
             if not isinstance(data, dict):
                 raise ValueError(f"invalid result record in {name}")
             identity = {key: value for key, value in data.items() if key != "samples"}

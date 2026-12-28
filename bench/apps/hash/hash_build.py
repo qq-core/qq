@@ -12,11 +12,10 @@ from hashlib import sha256
 from pathlib import Path
 from typing import NamedTuple
 
-from hash_report import digest
+from hash_report import digest, parse_record
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
-sys.path.insert(0, str(REPO / "bench"))
 from apps.flagship import cargo_release, cargo_release_env, go_release_env, linked_libraries
 from apps.runtime import settings_fingerprint
 
@@ -50,7 +49,7 @@ def verify_qq_build(work, info):
     raw = path.read_bytes() if path.is_file() else b""
     if not raw or sha256(raw).hexdigest() != program.get("receipt_sha256"):
         raise ValueError("missing or changed qq build receipt")
-    proof = json.loads(raw)
+    proof = parse_record(raw)
     size = (work / "bin/qq").stat().st_size
     if (not is_count(proof["schema"], 1) or proof["target"] != "native"
             or proof["release"] is not True or "qq " + proof["compiler"] != info["qq_compiler"]["version"]
@@ -70,7 +69,7 @@ def source_snapshot():
              "hash.zig", "hash.blood", "package.blood", "fixtures.py", "run.py", "hash_report.py",
              "hash_build.py", "hash_references.py", "timer.c", "README.md")
     paths = [HERE / name for name in names] + sorted((REPO / "std").rglob("*.qq"))
-    inputs = ("apps/flagship.py", "apps/runtime.py", "measure.py", "agent_cost/compare_langs.py")
+    inputs = ("apps/flagship.py", "apps/runtime.py", "direct_host.py", "measure.py", "agent_cost/compare_langs.py")
     paths.extend(REPO / "bench" / name for name in inputs)
     return {str(path.relative_to(REPO)): digest(path) for path in paths}
 

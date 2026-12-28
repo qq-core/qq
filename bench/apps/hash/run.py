@@ -204,7 +204,7 @@ def verified_reference(work, info, variant):
 
 def prepared_state(work, *, live_runtime):
     raw = (work / "prepared.json").read_bytes()
-    info = json.loads(raw)
+    info = hash_report.parse_record(raw)
     host_cpus = info.get("host_cpus")
     host = info.get("host")
     settings = host.get("runtime_settings_sha256") if isinstance(host, dict) else None

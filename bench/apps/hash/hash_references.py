@@ -1,12 +1,11 @@
 """Verify and copy reusable hash comparison executables."""
-import json
 import re
 import shutil
 from hashlib import sha256
 from pathlib import Path
 
 from hash_build import GO_DRIVER, portable_command, reference_command, reference_environment, runtime_libraries
-from hash_report import digest
+from hash_report import digest, parse_record
 
 REFERENCE_MANIFEST = "reference-build.json"
 REUSE_SOURCE = "bench/apps/hash/hash_references.py"
@@ -174,8 +173,8 @@ def _check_release(name, row, host, *, archived_go=False, require_go_pin=False):
             raise ValueError("invalid selected Go toolchain receipt")
 
 
-def reference_rows(raw, names, sources, host):
-    donor = json.loads(raw)
+def _reference_rows(raw, names, sources, host):
+    donor = parse_record(raw)
     programs = _programs(donor)
     known = programs[1:]
     if not names or len(set(names)) != len(names) or not set(names) <= set(known):
@@ -213,7 +212,7 @@ def reference_rows(raw, names, sources, host):
             _check_origin(origin, donor_host, name)
         reference = {"donor_sha256": donor_sha, "origin": origin}
         rows[name] = dict(row, build_ns=None, reused=True, reference_build=reference)
-    return rows
+    return donor, rows
 
 
 def binary_files(work, name, row):
@@ -254,15 +253,14 @@ def verify_references(work, info, *, allow_legacy=False):
         return
     if not reused:
         raise ValueError("unexpected reference build receipt")
-    expected = reference_rows(_read_manifest(path), reused, info["sources"], info["host"])
+    _, expected = _reference_rows(_read_manifest(path), reused, info["sources"], info["host"])
     if any(binaries[name] != expected[name] for name in reused):
         raise ValueError("reference build receipt changed after prepare")
 
 
 def read_references(donor, names, sources, host):
     raw = _read_manifest(_path(donor, "prepared.json"))
-    info = json.loads(raw)
-    rows = reference_rows(raw, names, sources, host)
+    info, rows = _reference_rows(raw, names, sources, host)
     verify_references(donor, info, allow_legacy=True)
     binaries = info["binaries"]
     files = {name: binary_files(donor, name, row) for name, row in binaries.items()}

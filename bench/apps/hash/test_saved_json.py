@@ -1,0 +1,94 @@
+"""Check ambiguity at the saved hash benchmark record boundaries."""
+import json
+import shlex
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import hash_build
+import hash_references as refs
+import hash_report
+import run
+from test_references import ReferenceFixture
+
+
+class SavedJsonTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+
+    def saved_result(self):
+        file = hash_report.write_report(self.work, dict(variant="small", workers=1, samples=[{"ns": 800}]))
+        result = self.work / "results" / file
+        receipt = result.with_suffix(".receipt.json")
+        return result, receipt
+
+    def test_saved_sample_is_unambiguous_even_with_matching_digest(self):
+        result, receipt = self.saved_result()
+        data = result.read_text().replace('"ns": 800', '"ns": 100, "ns": 800', 1)
+        result.write_text(data)
+        proof = json.loads(receipt.read_bytes())
+        proof["result_sha256"] = hash_report.digest(result)
+        receipt.write_text(json.dumps(proof))
+        with self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+            hash_report.read_reports(self.work)
+
+    def test_saved_receipt_identity_is_unambiguous(self):
+        _, receipt = self.saved_result()
+        receipt.write_text(receipt.read_text().replace('"workers": 1', '"workers": 2, "workers": 1', 1))
+        with self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+            hash_report.read_reports(self.work)
+
+    def test_prepared_host_is_unambiguous(self):
+        prepared = self.work / "prepared.json"
+        data = dict(host_cpus=[0], host={"runtime_settings_sha256": "0" * 64},
+                    sources={}, base=None, qq_compiler={"version": "qq test"})
+        prepared.write_text(json.dumps(data).replace('"host_cpus": [0]', '"host_cpus": [], "host_cpus": [0]', 1))
+        with patch.object(run, "verified_binaries", return_value={}):
+            with self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+                run.prepared_state(self.work, live_runtime=False)
+
+    def test_build_receipt_is_unambiguous_even_with_matching_digest(self):
+        receipt = self.work / "qq.json"
+        binary = self.work / "bin" / "qq"
+        binary.parent.mkdir()
+        binary.write_bytes(b"qq")
+        digest = hash_report.digest(binary)
+        proof = dict(schema=1, compiler="test", target="native", release=True, source_sha256="0" * 64,
+                     artifact_sha256=digest, artifact_bytes=2, reachable_trust_count=0, reachable_extern_count=0)
+        receipt.write_text(json.dumps(proof).replace('"target": "native"', '"target": "c11", "target": "native"', 1))
+        command = hash_build.qq_command("$QQ_BIN", Path("$REPO"), Path("$WORK"))
+        program = dict(command=shlex.join(command), bytes=2, sha256=digest, receipt_sha256=hash_report.digest(receipt))
+        info = dict(binaries={"qq": program}, qq_compiler={"version": "qq test"},
+                    qq_safety=dict.fromkeys(hash_build.ROOT_CHECKS + hash_build.GRAPH_COUNTS, 0))
+        with self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+            hash_build.verify_qq_build(self.work, info)
+
+
+class SavedReferenceJsonTest(ReferenceFixture, unittest.TestCase):
+    def duplicate_build_time(self, original):
+        label = b'"build_ns": 100'
+        before, field, after = original.rpartition(label)
+        self.assertEqual(field, label)
+        return before + b'"build_ns": 900, ' + field + after
+
+    def test_donor_preparation_is_unambiguous(self):
+        raw = self.duplicate_build_time(self.save(self.first))
+        (self.donor / "prepared.json").write_bytes(raw)
+        with self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+            refs.read_references(self.donor, ("c",), self.sources, self.host)
+
+    def test_reference_receipt_is_unambiguous_even_with_matching_digests(self):
+        original, rows = self.read(self.first)
+        self.copy.mkdir()
+        manifest = self.copy / refs.REFERENCE_MANIFEST
+        manifest.write_bytes(self.duplicate_build_time(original))
+        digest = hash_report.digest(manifest)
+        receipt = rows["c"]["reference_build"]
+        receipt["donor_sha256"] = digest
+        receipt["origin"]["prepared_sha256"] = digest
+        prepared = dict(self.first, binaries={"qq": self.first["binaries"]["qq"], **rows})
+        with self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+            refs.verify_references(self.copy, prepared)

@@ -13,11 +13,11 @@ import run
 from hash_build import GO_DRIVER, GoDriver, portable_command, reference_command, reference_environment
 
 
-class ReferenceReuseTest(unittest.TestCase):
+class ReferenceFixture:
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.donor = self.root / "donor"
         self.copy = self.root / "copy"
         self.host = dict(machine="x86_64", cpu_model="test", system="Linux", tools={}, versions={})
@@ -56,6 +56,8 @@ class ReferenceReuseTest(unittest.TestCase):
         return refs.read_references(self.donor, names, self.sources if sources is None else sources,
                                     self.host if host is None else host)
 
+
+class ReferenceReuseTest(ReferenceFixture, unittest.TestCase):
     def test_second_copy_retains_original_build_and_pins_donor(self):
         original, rows = self.read(self.first)
         refs.copy_references(self.donor, self.copy, rows)

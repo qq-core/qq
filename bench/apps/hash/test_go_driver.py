@@ -14,7 +14,7 @@ class GoDriverTest(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
+        self.root = Path(temp.name).resolve()
         self.driver = self.root / "selected/bin/go"
         self.driver.parent.mkdir(parents=True)
         self.driver.write_bytes(b"selected Go executable")
