@@ -28,19 +28,27 @@ _encode_map_or_record<T,E,P>(v const *T,out *str.Buf,shape ?const *E,policy P) u
    else: serde.encode_json_record(v,out,policy)
  else: serde.encode_json_record(v,out,policy)
 
-// The entries vector provides a type witness without reading a private field.
+// The entries vector is the only field whose type varies with the map's value type.
+// Keep this reflection in each caller so their existing encode and decode calls stay direct.
 _MapJsonWriter<P>.encode_struct<T>(v const *T,out *str.Buf) uses alloc:
  codec=if P.type_id==_MapJsonCodec.type_id: _MapJsonWriter<P>{policy} else: policy
  if T.kind=="struct"&&T.has_close&&T.field_count==owned_map.OwnedStrMap<uint>.field_count&&T.size==owned_map.OwnedStrMap<uint>.size:
-  for i,f in T.fields if i==1:
-   if f.type.kind=="struct"&&f.type.field_count==vec.Vec<byte>.field_count:
-    for j,e in f.type.fields if j==0:
-     if e.name=="ptr"&&e.type.is_pointer:
-      shape ?e.type=none
-      witness=if p=shape: serde.json_type_witness(p) else: none
-      _encode_map_or_record(v,out,witness,codec)
+  for si,s in owned_map.OwnedStrMap<uint>.fields:
+   for ki,k in owned_map.OwnedStrMap<byte>.fields if ki==si&&s.type.type_id!=k.type.type_id:
+    for i,f in T.fields if i==si:
+     if f.type.kind=="struct"&&f.type.field_count==vec.Vec<byte>.field_count:
+      for pi,p in vec.Vec<byte>.fields if p.name=="ptr":
+       for j,e in f.type.fields if j==pi:
+        if e.name==p.name&&e.type.is_pointer:
+         shape ?e.type=none
+         witness=if ptr=shape: serde.json_type_witness(ptr) else: none
+         _encode_map_or_record(v,out,witness,codec)
+        else: serde.encode_json_record(v,out,codec)
+       return
+      assert(false)
      else: serde.encode_json_record(v,out,codec)
-   else: serde.encode_json_record(v,out,codec)
+    return
+  assert(false)
  else: serde.encode_json_record(v,out,codec)
 
 _MapJsonCodec.encode_checked_struct<T>(v const *T,out *str.Buf,issue *serde.JsonWrite,remaining uint) uses alloc:
@@ -77,15 +85,22 @@ _decode_map_or_record<T,E,P>(src str,pos *uint,dst *T,shape ?const *E,policy P,r
 
 _MapJsonCodec.decode_struct<T,P>(src str,pos *uint,dst *T,policy P,remaining uint) !serde.SerdeErr uses alloc:
  if T.kind=="struct"&&T.has_close&&T.field_count==owned_map.OwnedStrMap<uint>.field_count&&T.size==owned_map.OwnedStrMap<uint>.size:
-  for i,f in T.fields if i==1:
-   if f.type.kind=="struct"&&f.type.field_count==vec.Vec<byte>.field_count:
-    for j,e in f.type.fields if j==0:
-     if e.name=="ptr"&&e.type.is_pointer:
-      shape ?e.type=none
-      witness=if p=shape: serde.json_type_witness(p) else: none
-      _decode_map_or_record(src,pos,dst,witness,policy,remaining)?
+  for si,s in owned_map.OwnedStrMap<uint>.fields:
+   for ki,k in owned_map.OwnedStrMap<byte>.fields if ki==si&&s.type.type_id!=k.type.type_id:
+    for i,f in T.fields if i==si:
+     if f.type.kind=="struct"&&f.type.field_count==vec.Vec<byte>.field_count:
+      for pi,p in vec.Vec<byte>.fields if p.name=="ptr":
+       for j,e in f.type.fields if j==pi:
+        if e.name==p.name&&e.type.is_pointer:
+         shape ?e.type=none
+         witness=if ptr=shape: serde.json_type_witness(ptr) else: none
+         _decode_map_or_record(src,pos,dst,witness,policy,remaining)?
+        else: serde.decode_json_record(src,pos,dst,policy,remaining,_MapJsonCodec{})?
+       return
+      assert(false)
      else: serde.decode_json_record(src,pos,dst,policy,remaining,_MapJsonCodec{})?
-   else: serde.decode_json_record(src,pos,dst,policy,remaining,_MapJsonCodec{})?
+    return
+  assert(false)
  else: serde.decode_json_record(src,pos,dst,policy,remaining,_MapJsonCodec{})?
 
 /// Appends JSON for `*v`, encoding each `OwnedStrMap<V>` as an object in dense entry order.

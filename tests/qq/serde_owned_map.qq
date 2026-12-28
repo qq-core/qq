@@ -127,3 +127,14 @@ test "a const pointer in a map-shaped record uses ordinary record encoding":
  row=_SameLayout<_VectorLookalike>{entries=_VectorLookalike{ptr=&value len=2 cap=5}}
  wire=serde_map.to_json_buf(&row)
  assert(wire.as_str()=="{\"pool\":\"\",\"entries\":{\"ptr\":null,\"len\":2,\"cap\":5},\"groups\":[],\"a\":0,\"b\":0,\"c\":0,\"d\":0}")
+
+struct OwnedStrMap<V>: pool str.Buf,entries vec.Vec<(uint,V)>,groups vec.Vec<uint>,a,b,c,d uint
+
+test "a foreign generic map with the same name retains ordinary JSON":
+ src="{\"pool\":\"\",\"entries\":[[7,42]],\"groups\":[5],\"a\":1,\"b\":2,\"c\":0,\"d\":3}"
+ record=serde_map.from_json_exact<OwnedStrMap<uint>>(src)?
+ assert(record.entries.len==1&&record.entries.ref(0).1==42)
+ assert(serde_map.to_json_buf(&record).as_str()==src)
+ assert(serde_map.to_json_checked_buf(&record)?.as_str()==src)
+ assert(OwnedStrMap<uint>.size==owned_map.OwnedStrMap<uint>.size)
+ assert(OwnedStrMap<uint>.type_id!=owned_map.OwnedStrMap<uint>.type_id)
