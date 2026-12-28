@@ -657,7 +657,7 @@ def main(argv: list[str]) -> int:
             else:
                 chk_chunks.append(chunk)
 
-    with tempfile.TemporaryDirectory(prefix="qq_smat_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="qq_smat_", dir=os.path.realpath(tempfile.gettempdir())) as tmp_dir:
         with ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futs = {}
             # Schedule heaviest native-compiling run batches first (LPT), then standalone runs,
