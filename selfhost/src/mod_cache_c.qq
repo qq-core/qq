@@ -133,6 +133,8 @@ _input(sp *Pool,root,src str,dirs const []str,budget *uint,depth uint,
   while n<s.len&&(str.is_alnum(s[n])||s[n]=='_'): n++
   tag=s[..n]
   rest=str.trim(s[n..])
+  // Each named path is a distinct file in the private snapshot.
+  if tag=="pragma"&&rest=="once": continue
   if tag in "if","ifdef","ifndef","else","elif","endif","define","undef":
    if str.contains(rest,"#"): return none
    continue

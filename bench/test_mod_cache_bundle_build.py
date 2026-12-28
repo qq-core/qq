@@ -202,9 +202,15 @@ def exercise(qq, base, ar):
     right.write_text(f'#include "{target}"\n' + adjusted)
     require(invalidates(122, 0) == build(122, QQ_NO_CACHE="1"), "deep include differs from the uncached image")
 
-    right.write_text('#include "shared/adjust.h"\n' + adjusted)
+    include_shared = '#include "shared/adjust.h"\n'
+    right.write_text(include_shared * 2 + adjusted)
     shared.write_text('#pragma once\n#include "amount.h"\n')
-    require(invalidates(122, 0) == build(122, QQ_NO_CACHE="1"), "header pragma differs from the uncached image")
+    once = invalidates(122, 2)
+    require(once == build(122, QQ_NO_CACHE="1") and invalidates(122, 0) == once,
+            "a repeated pragma once include changed the compiled image")
+    same_stamp_edit(leaf, b"13", b"15")
+    require(invalidates(126, 2) == build(126, QQ_NO_CACHE="1"),
+            "an edit below pragma once must rebuild both dependent objects")
 
 
 def main():

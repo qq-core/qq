@@ -201,8 +201,9 @@ def exercise(qq, base):
     prior = rows()
     left.write_text(LEFT)
 
-    # Header pragmas can depend on file identity. Use the ordinary compiler for them.
-    write("answer.h", "#pragma once\nenum { ANSWER = 61 };\n")
+    # A stateful pragma stays on the ordinary driver path.
+    write("answer.h", "#pragma pack(push, 1)\nstruct Packed { char mark; int value; };\n"
+          "enum { ANSWER = 56 + sizeof(struct Packed) };\n#pragma pack(pop)\n")
     require(test(72) == test(72, "--no-cache") and rows() == prior,
             "a header pragma changed output or admitted object reuse")
 
