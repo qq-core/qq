@@ -78,10 +78,10 @@ pkg rows(use v *View,e Expr,elem uint) bool uses alloc:
  true
 
 // A qq text literal may contain bytes that are not valid UTF-8.
-pkg literal_bytes(use v *View,id uint) uses alloc:
+pkg literal_bytes(use v *View,id uint,allow_encoder bool=true) uses alloc:
  with tree
  e=exprs[id]
- if lang==JS&&str.is_utf8(e.s):
+ if lang==JS&&allow_encoder&&str.is_utf8(e.s):
   encoder=""
   if v.available("TextEncoder"): encoder="TextEncoder"
   elif v.available("globalThis"): encoder="globalThis.TextEncoder"

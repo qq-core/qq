@@ -247,6 +247,17 @@ _bound_row(use v *View,id uint):
  row=tree.exprs[id].line
  if row>seen {depth++;v.before(row);v.line(seen);depth--}
 
+// A qq text literal yields bytes. The target loop names can shadow JavaScript builtins.
+_literal_values(use v *View,s Stmt,id uint) bool uses alloc:
+ e=tree.exprs[id]
+ if e.kind!=EK_STR: return false
+ split=e.line>seen&&!in_string&&!reordered
+ if split {v.put("(");_bound_row(v,id)}
+ encoder=!(s.s in "TextEncoder","globalThis"||s.s2 in "TextEncoder","globalThis")
+ view_array.literal_bytes(v,id,encoder)
+ if split: v.put(")")
+ true
+
 _start(use v *View,s Stmt,name str):
  if name.len>0 {v.put(name);return}
  lo=tree.exprs[s.a]
@@ -399,7 +410,7 @@ render(use v *View,s Stmt) uses alloc:
   if s.flag&&lang==JS: v.put("]")
   v.put(if lang==PY: " in " else: " of ")
   if s.flag&&!structural&&lang==PY: _helper(v,s,"enumerate")
-  v.expr(source)
+  if structural||!_literal_values(v,s,source): v.expr(source)
   if s.flag&&!structural: v.put(if lang==JS: ".entries()" else: ")")
  if !map_loop:
   if lang==JS: v.put(")")

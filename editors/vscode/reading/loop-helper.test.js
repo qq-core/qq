@@ -108,6 +108,8 @@ module.exports = function checkLoopHelper(read, preview, style) {
     assert.equal(view.lines[line(view.text, site.at) - 1], line(source, start))
   }
 
+  checkLiteralIteration(read, preview, style)
+
   if (style === 2) {
     const range = (a, b) => Array.from({ length: b - a }, (_, i) => a + i)
     const rangeInclusive = (a, b) => range(a, b + 1)
@@ -115,5 +117,59 @@ module.exports = function checkLoopHelper(read, preview, style) {
     new Function('print_u', 'qq', 'rangeInclusive', view.text + '\nmain()')(
       value => values.push(value), { range, rangeInclusive }, rangeInclusive)
     assert.deepEqual(values, [8, 6, 10, 10, 107])
+  }
+}
+
+
+function checkLiteralIteration(read, preview, style) {
+  const fixture = String.raw`direct() uint:
+ total uint=0
+ for i, b in (
+  // preceding the byte source
+  "π🌲"
+ ):
+  total+=i+(b as uint)
+ total
+first() byte:
+ for b in "\xffx": return b
+ 0
+shadow() byte:
+ for _, TextEncoder in "é": return TextEncoder
+ 0
+globals() byte:
+ for _, globalThis in "é": return globalThis
+ 0
+inline() byte:
+ for b in "abc": return b
+ 0
+empty() uint:
+ n uint=1
+ for _, _ in "": n+=1
+ n
+`
+  const row = (text, at) => text.slice(0, at).split('\n').length
+  const literal = style === 1 ? String.raw`b"\xcf\x80\xf0\x9f\x8c\xb2"` : '"π🌲"'
+  const raw = style === 1 ? String.raw`b"\xffx"` : '[0xff, 0x78]'
+  const forms = style === 1
+    ? ['for i, b in enumerate((', ` in ${raw}:`, ' in b"abc":', ' in enumerate(b""):',
+      String.raw`in enumerate(b"\xc3\xa9"):`]
+    : ['for (const [i, b] of (', `new TextEncoder().encode(${literal})`, ` of ${raw})`,
+      'of new TextEncoder().encode("abc")', 'of new TextEncoder().encode("").entries()',
+      '[, TextEncoder] of [0xc3, 0xa9].entries()', '[, globalThis] of [0xc3, 0xa9].entries()']
+  for (const eol of ['\n', '\r\n']) {
+    const input = fixture.replaceAll('\n', eol)
+    const result = read(input, style)
+    const { sites, ...view } = result
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(preview(input, style), view)
+    assert.deepEqual(read(input, style), result)
+    for (const form of forms) assert.ok(view.text.includes(form), view.text)
+    for (const [source, display] of [['"π🌲"', literal], [String.raw`"\xffx"`, raw]]) {
+      const start = input.indexOf(source)
+      const links = sites.filter(site => site.start === start)
+      assert.deepEqual(links.map(site => site.sourceValue ?? site.value), [source], view.text)
+      assert.equal(links[0].value, display, view.text)
+      assert.equal(view.lines[row(view.text, links[0].at) - 1], row(input, start), view.text)
+    }
   }
 }
