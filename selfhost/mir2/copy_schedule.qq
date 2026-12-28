@@ -1,0 +1,49 @@
+/// Order simultaneous word copies between numbered locations.
+import std/vec
+
+struct Move: src,dst uint
+
+// The caller supplies distinct destinations below temp. work has temp source
+// entries followed by temp reader counts, all initially zero.
+record(work []uint,temp,src,dst uint) bool:
+ if src==dst: return false
+ work[dst]=src+1
+ work[temp+src]+=1
+ true
+
+// A copy can free only its source. Continue directly at that location.
+drain(out *Vec<Move>,work []uint,temp,dst uint) uses alloc:
+ while work[temp+dst]==0&&work[dst]!=0:
+  src=work[dst]-1
+  work[dst]=0
+  out.push(Move{=src =dst})
+  work[temp+src]-=1
+  dst=src
+
+// Once all ready copies have run, every remaining location lies on a cycle.
+rotate(out *Vec<Move>,work []uint,temp,start uint) uses alloc:
+ if work[start]==0: return
+ out.push(Move{src=start dst=temp})
+ dst=start
+ while true:
+  src=work[dst]-1
+  work[dst]=0
+  work[temp+dst]=0
+  if src==start:
+   out.push(Move{src=temp =dst})
+   return
+  out.push(Move{=src =dst})
+  dst=src
+
+/// Return whether the schedule uses the extra location at temp.
+pkg schedule(out *Vec<Move>,work []uint,temp uint,pairs const []Move) bool uses alloc:
+ first=out.len
+ count=0
+ for p in pairs:
+  if record(work,temp,p.src,p.dst): count+=1
+ if count==0: return false
+ for i in 0..pairs.len:
+  drain(out,work,temp,pairs[pairs.len-1-i].dst)
+ if out.len-first==count: return false
+ for p in pairs: rotate(out,work,temp,p.dst)
+ true

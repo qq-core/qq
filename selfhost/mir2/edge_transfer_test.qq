@@ -1,0 +1,264 @@
+import ir.*
+import types.*
+import signatures: new
+import regalloc: Bank,Home,Plan,RegisterFile,scalar_homes
+import copy_schedule: Move,schedule
+import edge_transfer: Transfers,location,prepare
+import verify
+import std/vec
+
+_cycles(pairs const []Move) uint uses alloc:
+ use source=vec.zeros<uint>(5)
+ use visited=vec.zeros<uint>(5)
+ for p in pairs:
+  if p.src!=p.dst: source[p.dst]=p.src+1
+ count=0
+ for id in 0..5:
+  node=id
+  while source[node]!=0&&visited[node]==0:
+   visited[node]=id+1
+   node=source[node]-1
+  if visited[node]==id+1: count+=1
+ count
+
+test "word copies agree with simultaneous reads for every five-location assignment":
+ use work=vec.zeros<uint>(10)
+ use pairs=vec.with_cap<Move>(5)
+ use out=vec.with_cap<Move>(7)
+ seen_cycles=0
+ for variant in 0..7776:
+  pairs.clear()
+  out.clear()
+  expected=[1,2,3,4,5]
+  machine=[1,2,3,4,5,0]
+  shape=variant
+  count=0
+  for i in 0..5:
+   dst=if (variant&1)==0: i else: 4-i
+   if shape%6!=0:
+    src=shape%6-1
+    pairs.push(Move{=src =dst})
+    expected[dst]=src+1
+    if src!=dst: count+=1
+   shape/=6
+  cycles=_cycles(pairs[..])
+  seen_cycles+=cycles
+  scratch=schedule(&out,work[..],5,pairs[..])
+  assert(scratch==(cycles!=0)&&out.len==count+cycles)
+  held=false
+  for move in out:
+   if move.src==5:
+    assert(held)
+    held=false
+   if move.dst==5:
+    assert(!held)
+    held=true
+   machine[move.dst]=machine[move.src]
+  assert(!held)
+  for i in 0..5: assert(machine[i]==expected[i])
+  for v in work: assert(v==0)
+ assert(seen_cycles>1000)
+
+struct Machine:
+ gp,fp uint[64]
+ stack Vec<uint>
+
+Machine.get(h Home) uint:
+ match h.kind:
+  .gp: gp[h.index]
+  .fp: fp[h.index]
+  .stack: stack[h.index]
+  .absent: 0
+
+Machine.put(h Home,v uint):
+ match h.kind:
+  .gp: gp[h.index]=v
+  .fp: fp[h.index]=v
+  .stack: stack[h.index]=v
+  .absent: {}
+
+Machine.run(t const *Transfers,range Span):
+ for move in t.moves[range.first..range.first+range.count]:
+  put(location(move.dst),get(location(move.src)))
+
+_at() SourceLoc: SourceLoc{line=14 col=4}
+
+test "a loop backedge rotates a register and two occupied spill words":
+ use table=new(1)
+ table.define(0,[U64,U64,U64],U64)
+ use m=Mir{result=U64}
+ entry=m.start([U64,U64,U64])
+ into=m.edge(1,[0,1,2])
+ m.finish(entry,Term{kind=JUMP yes=into})
+ body=m.start([U64,U64,U64])
+ p=m.blocks[body].first
+ guard=m.add(Inst{op=EQ ty=BOOL x=p y=p+1})
+ again=m.edge(body,[p+1,p+2,p])
+ done=m.edge(2,[p,p+1,p+2])
+ m.finish(body,Term{kind=BRANCH value=guard yes=again no=done})
+ exit=m.start([U64,U64,U64])
+ a=m.blocks[exit].first
+ sum=m.add(Inst{op=ADD ty=U64 x=a y=a+1})
+ out=m.add(Inst{op=ADD ty=U64 x=sum y=a+2})
+ m.finish(exit,Term{kind=RET value=out})
+ assert(verify.check_body(&m,&table,0)==none)
+ use plan=scalar_homes(&m,RegisterFile{gp=Bank{regs=1}}) else:
+  assert(false)
+  return
+ use copies=prepare(&plan)
+ begin=copies.edge(&m,&plan,entry,0) else:
+  assert(false)
+  return
+ repeat=copies.edge(&m,&plan,body,0) else:
+  assert(false)
+  return
+ stop=copies.edge(&m,&plan,body,1) else:
+  assert(false)
+  return
+ assert(begin.count==0&&repeat.count==4&&stop.count==0&&copies.needs_temp)
+ assert(copies.edge(&m,&plan,body,2)==none)
+ use machine=Machine{stack=vec.zeros<uint>(plan.words+1)}
+ values=[31 as uint,37 as uint,41 as uint]
+ for i in 0..3: machine.put(plan.home_at(i,i),values[i])
+ machine.run(&copies,begin)
+ for round in 0..9:
+  for i in 0..3: assert(machine.get(plan.home_at(p+i,p+i))==values[(round+i)%3])
+  machine.run(&copies,repeat)
+ machine.run(&copies,stop)
+ for i in 0..3: assert(machine.get(plan.home_at(a+i,a+i))==values[i])
+
+test "both invoke arms retain forwarded arguments and implicit results":
+ use table=new(3)
+ table.define(0,[U64],U64,fallible=true)
+ table.define(1,[U64],U64,fallible=true)
+ table.define(2,[U64],VOID)
+ use m=Mir{result=U64 fallible=true}
+ entry=m.start([U64])
+ yes=m.edge(1,[0])
+ no=m.edge(2,[0])
+ arms=m.invoke(1,[0],yes,no,_at())
+ m.finish(entry,arms)
+ ok=m.start([U64,U64])
+ result=m.blocks[ok].first
+ m.call(2,VOID,[result+1],_at())
+ m.finish(ok,Term{kind=RET value=result})
+ err=m.start([ERROR_TAG,U64])
+ tag=m.blocks[err].first
+ m.call(2,VOID,[tag+1],_at())
+ m.finish(err,Term{kind=RET_ERROR value=tag})
+ assert(verify.check_body(&m,&table,0)==none)
+ for bank in [Bank{regs=3 preserved=2},Bank{regs=1}]:
+  use plan=scalar_homes(&m,RegisterFile{gp=bank}) else:
+   assert(false)
+   return
+  use copies=prepare(&plan)
+  home=Home{kind=.gp index=0}
+  forwards=plan.blocks[entry]
+  swap=bank.preserved!=0
+  assert(forwards.count==(if swap: 0 else: 1))
+  assert(copies.edge(&m,&plan,entry,0)==none&&copies.moves.len==0)
+  assert(copies.edge(&m,&plan,entry,0,Home{kind=.fp index=0})==none&&copies.moves.len==0)
+  use machine=Machine{stack=vec.zeros<uint>(plan.words+1)}
+  for arm in 0..2:
+   route=copies.edge(&m,&plan,entry,arm,home) else:
+    assert(false)
+    return
+   assert(route.count==(if swap: 3 else: 0)&&route.first==route.count*arm&&copies.needs_temp==swap)
+   moved=copies.moves.len
+   overlap=plan.home_at(0,m.blocks[entry].end)
+   assert(copies.edge(&m,&plan,entry,arm,overlap)==none)
+   assert(copies.moves.len==moved&&copies.needs_temp==swap)
+   machine.put(plan.home_at(0,0),31)
+   for save in plan.saves[forwards.first..forwards.first+forwards.count]:
+    val=machine.get(save.from)
+    machine.put(Home{kind=.stack index=save.slot},val)
+   machine.put(home,41+arm)
+   machine.fp[0]=47
+   machine.run(&copies,route)
+   start=if arm==0: result else: tag
+   assert(machine.get(plan.home_at(start,start))==41+arm)
+   assert(machine.get(plan.home_at(start+1,start+1))==31&&machine.fp[0]==47)
+
+test "an invoke edge distinguishes floating and general registers with the same index":
+ use table=new(3)
+ table.define(0,[U64,F64],F64,fallible=true)
+ table.define(1,[U64,F64],F64,fallible=true)
+ table.define(2,[U64,F64],VOID)
+ use m=Mir{result=F64 fallible=true}
+ entry=m.start([U64,F64])
+ yes=m.edge(1,[0,1])
+ no=m.edge(2,[0,1])
+ call=m.invoke(1,[0,1],yes,no,_at())
+ m.finish(entry,call)
+ ok=m.start([F64,U64,F64])
+ value=m.blocks[ok].first
+ m.call(2,VOID,[value+1,value+2],_at())
+ m.finish(ok,Term{kind=RET value=value})
+ err=m.start([ERROR_TAG,U64,F64])
+ tag=m.blocks[err].first
+ m.finish(err,Term{kind=RET_ERROR value=tag})
+ assert(verify.check_body(&m,&table,0)==none)
+ bank=Bank{regs=3 preserved=2}
+ use plan=scalar_homes(&m,RegisterFile{gp=bank fp=bank}) else:
+  assert(false)
+  return
+ use copies=prepare(&plan)
+ ok_copy=copies.edge(&m,&plan,entry,0,Home{kind=.fp index=0}) else:
+  assert(false)
+  return
+ err_copy=copies.edge(&m,&plan,entry,1,Home{kind=.gp index=0}) else:
+  assert(false)
+  return
+ assert(ok_copy.count==4&&err_copy.count==0&&copies.needs_temp)
+ use machine=Machine{stack=vec.zeros<uint>(1)}
+ save_at=m.blocks[entry].end
+ machine.put(plan.home_at(0,save_at),17)
+ machine.put(plan.home_at(1,save_at),31)
+ machine.fp[0]=41
+ machine.run(&copies,ok_copy)
+ assert(machine.get(plan.home_at(value,value))==41)
+ assert(machine.get(plan.home_at(value+1,value+1))==17)
+ assert(machine.get(plan.home_at(value+2,value+2))==31)
+ machine.gp[0]=47
+ machine.run(&copies,err_copy)
+ assert(machine.get(plan.home_at(tag,tag))==47)
+
+test "an omitted invoke result keeps explicit fanout and rejects an occupied result home":
+ use table=new(2)
+ table.define(0,[U64],U64,fallible=true)
+ table.define(1,[U64],U64,fallible=true)
+ use m=Mir{result=U64 fallible=true}
+ entry=m.start([U64])
+ yes=m.edge(1,[0,0])
+ no=m.edge(2,[])
+ call=m.invoke(1,[0],yes,no,_at())
+ m.finish(entry,call)
+ ok=m.start([U64,U64,U64])
+ start=m.blocks[ok].first
+ sum=m.add(Inst{op=ADD ty=U64 x=start+1 y=start+2})
+ m.finish(ok,Term{kind=RET value=sum})
+ err=m.start([ERROR_TAG])
+ m.finish(err,Term{kind=RET_ERROR value=m.blocks[err].first})
+ assert(verify.check_body(&m,&table,0)==none)
+ use plan=scalar_homes(&m,RegisterFile{gp=Bank{regs=3 preserved=2}}) else:
+  assert(false)
+  return
+ use copies=prepare(&plan)
+ first=copies.edge(&m,&plan,entry,0) else:
+  assert(false)
+  return
+ assert(first.count==1&&!copies.needs_temp)
+ live=plan.home_at(0,m.blocks[entry].end)
+ assert(copies.edge(&m,&plan,entry,0,live)==none)
+ assert(copies.moves.len==first.count&&!copies.needs_temp)
+ spare=Home{kind=.gp index=0}
+ second=copies.edge(&m,&plan,entry,0,spare) else:
+  assert(false)
+  return
+ assert(second.first==first.count&&second.count==first.count)
+ for route in [first,second]:
+  use machine=Machine{}
+  machine.put(live,19)
+  machine.run(&copies,route)
+  assert(machine.get(plan.home_at(start+1,start+1))==19)
+  assert(machine.get(plan.home_at(start+2,start+2))==19)

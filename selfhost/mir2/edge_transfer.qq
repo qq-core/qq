@@ -1,0 +1,78 @@
+/// Edge copies for a verified body with scalar register homes.
+import ir: Mir,Span,successor_count
+import types: floating
+import regalloc: Home,Plan
+import copy_schedule: Move,schedule
+import std/vec
+
+const BANK_SIZE uint=64
+const STACK_BASE uint=2*BANK_SIZE
+
+pkg struct Transfers:
+ words uint
+ work Vec<uint>
+ pairs,moves Vec<Move>
+ needs_temp bool
+
+pkg prepare(p const *Plan) Transfers uses alloc:
+ n=STACK_BASE+p.words
+ Transfers{words=p.words work=vec.zeros<uint>(2*n)}
+
+_id(h Home,words uint,fp bool) ?uint:
+ match h.kind:
+  .gp:
+   if !fp&&h.index<BANK_SIZE: return h.index
+  .fp:
+   if fp&&h.index<BANK_SIZE: return BANK_SIZE+h.index
+  .stack:
+   if h.index<words: return STACK_BASE+h.index
+  .absent: {}
+ none
+
+/// Decode a scheduled location. The cycle word has stack index words.
+pkg location(id uint) Home:
+ if id<BANK_SIZE: return Home{kind=.gp index=id}
+ if id<STACK_BASE: return Home{kind=.fp index=id-BANK_SIZE}
+ Home{kind=.stack index=id-STACK_BASE}
+
+Transfers._pair(src,dst Home,fp bool) bool uses alloc:
+ to=_id(dst,words,fp) else: return dst.kind==.absent
+ from=_id(src,words,fp) else: return false
+ pairs.push(Move{src=from dst=to})
+ true
+
+/// Append the transfers for one successor. Source homes follow this block's
+/// saves. The backend keeps an implicit scalar result or tag in its incoming
+/// home until the chosen edge runs. The incoming home must be independent of
+/// all other inputs needed by that edge. An edge without an implicit parameter
+/// has no incoming home. A dead parameter can omit its incoming home. A word
+/// location and the optional cycle word each hold a full initialized word.
+pkg Transfers.edge(m const *Mir,p const *Plan,block,arm uint,incoming ?Home=none) ?Span uses alloc:
+ if p.words!=words||block>=m.blocks.len: return none
+ b=m.blocks[block]
+ if arm>=successor_count(b.term): return none
+ edge=m.successor(b.term,arm)
+ dst=m.blocks[edge.target]
+ if edge.count>dst.params||dst.params-edge.count>1: return none
+ offset=dst.params-edge.count
+ if offset==0&&incoming!=none: return none
+ pairs.clear()
+ occupied ?uint=none
+ if offset==1:
+  start=dst.first
+  fp=floating(m.code[start].ty)
+  if home=incoming:
+   occupied=_id(home,words,fp)
+   if occupied==none: return none
+  if !_pair(incoming??Home{},p.home_at(start,start),fp): return none
+ explicit=pairs.len
+ for i in 0..edge.count:
+  source=m.args[edge.first+i]
+  id=dst.first+offset+i
+  if !_pair(p.home_at(source,b.end),p.home_at(id,id),floating(m.code[id].ty)): return none
+ if from=occupied:
+  for pair in pairs[explicit..]:
+   if pair.src==from: return none
+ first=moves.len
+ if schedule(&moves,work[..],STACK_BASE+words,pairs[..]): needs_temp=true
+ Span{=first count=moves.len-first}

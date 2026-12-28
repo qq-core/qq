@@ -1,0 +1,81 @@
+/// Block-local SSA lifetimes for register allocation.
+import ir.*
+import types: VOID
+import storage: Storage
+import std/vec
+
+pkg struct Lifetime:
+ // An unused definition ends at its own ID. A terminator read uses the block end.
+ last uint
+ // The first call clobber between definition and a later read.
+ first_call ?uint
+
+_read_args(m const *Mir,span Span,life []Lifetime,site uint,after_call bool=false):
+ for id in m.args[span.first..span.first+span.count]:
+  life[id].last=site
+  if after_call: life[id].first_call=site
+
+_reads_call(m const *Mir,row uint,life []Lifetime,site uint,indirect bool=false):
+ call=m.calls[row]
+ if indirect: life[call.callee].last=site
+ _read_args(m,call.args,life,site)
+
+_reads(m const *Mir,layouts ?const *Storage,life []Lifetime,id uint) bool:
+ v=m.code[id]
+ match v.op:
+  PARAM,LIT,PLACE_ROOT,PLACE_ARG,VIEW_ARG,FN_REF,OPT_NONE: return true
+  INT_CAST,FNEG,FLOAT_CAST,LOAD,ZERO,ARG_COPY,CAPTURE,VIEW_LEN:
+   life[v.x].last=id
+  ADD,SUB,MUL,DIV,REM,EQ,NE,LT,LE,GT,GE,BIT_AND,BIT_OR,BIT_XOR,SHL,SHR,STORE,COPY:
+   life[v.x].last=id
+   life[v.y].last=id
+  PLACE_FIELD: life[m.places[v.x].base].last=id
+  PLACE_INDEX:
+   place=m.places[v.x]
+   life[place.base].last=id
+   life[place.item].last=id
+  VIEW_RANGE:
+   view=m.views[v.x]
+   life[view.base].last=id
+   life[view.lo].last=id
+   life[view.hi].last=id
+  CALL,CALL_INDIRECT: _reads_call(m,v.x,life,id,indirect=v.op==CALL_INDIRECT)
+  OPT_SOME:
+   storage=layouts else: return false
+   layout=storage.lookup(v.x) else: return false
+   if layout.element!=VOID: life[v.y].last=id
+  _: return false
+ true
+
+_reads_term(m const *Mir,b Block,life []Lifetime) bool:
+ t=b.term
+ if t.kind==INVOKE: _reads_call(m,t.value,life,b.end)
+ elif t.kind in BRANCH,SWITCH,RET_ERROR,OPT_BRANCH||(t.kind==RET&&m.result!=VOID):
+  life[t.value].last=b.end
+ elif !(t.kind in JUMP,TRAP,RET): return false
+ for arm in 0..successor_count(t):
+  edge=m.successor(t,arm)
+  _read_args(m,Span{first=edge.first count=edge.count},life,b.end,after_call=t.kind==INVOKE)
+ true
+
+_clobber(op byte) bool: op in CALL,CALL_INDIRECT
+
+/// Read a body and layouts that have passed verification together. Edge reads
+/// belong to the source block, and destination parameters start new lifetimes.
+/// Place and view inputs are read at definition. A backend that defers address
+/// formation or adds calls must track the resulting machine operand lifetimes.
+/// Non-SSA inputs, including borrowed formals and ABI result pointers, are separate.
+pkg measure(m const *Mir,layouts ?const *Storage=none) ?Vec<Lifetime> uses alloc:
+ life=vec.filled(m.code.len,Lifetime{})
+ for b in m.blocks:
+  for id in b.first..b.end:
+   life[id].last=id
+   if !_reads(m,layouts,life[..],id): return none
+  if !_reads_term(m,b,life[..]): return none
+  next_call=~0
+  for offset in 0..b.end-b.first:
+   id=b.end-1-offset
+   // Arguments die before the instruction clobber and its result starts after it.
+   if life[id].last>next_call: life[id].first_call=next_call
+   if _clobber(m.code[id].op): next_call=id
+ life

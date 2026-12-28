@@ -1,0 +1,267 @@
+import ir.*
+import types.*
+import storage: Storage
+import signatures: new,BY_VALUE,SHARED,VIEW_SHARED,MUTABLE
+import liveness
+import verify
+import std/vec
+
+struct Read: input,site uint
+
+_at() SourceLoc: SourceLoc{line=6 col=2}
+
+test "lifetime scan agrees with operand events over 1024 verified schedules":
+ use table=new(3)
+ table.define(0,[U64,U64],U64)
+ table.define(1,[U64],U64)
+ table.define(2,[U64,U64],U64)
+ crossings=0
+ for pattern in 0..1024:
+  use m=Mir{result=U64}
+  use reads=vec.new<Read>()
+  use calls=vec.new<uint>()
+  b=m.start([U64,U64])
+  remaining=pattern
+  for step in 0..5:
+   site=m.code.len
+   x=(pattern+remaining+step*3)%site
+   y=(pattern/17+remaining+step)%site
+   match remaining%4:
+    0: _=m.add(Inst{op=LIT ty=U64 x=pattern+2048})
+    1:
+     reads.push(Read{input=x =site})
+     reads.push(Read{input=y =site})
+     _=m.add(Inst{op=ADD ty=U64 =x =y})
+    2:
+     reads.push(Read{input=x =site})
+     calls.push(site)
+     _=m.call(1,U64,[x],_at())
+    _:
+     reads.push(Read{input=x =site})
+     reads.push(Read{input=y =site})
+     calls.push(site)
+     _=m.call(2,U64,[x,y],_at())
+   remaining/=4
+  out=(pattern/16+pattern*17)%m.code.len
+  reads.push(Read{input=out site=m.code.len})
+  m.finish(b,Term{kind=RET value=out})
+  assert(verify.check_body(&m,&table,0)==none)
+  use life=liveness.measure(&m) else:
+   assert(false)
+   return
+  for id in 0..m.code.len:
+   last=id
+   first_call=~0
+   for read in reads:
+    if read.input!=id: continue
+    last max=read.site
+    for call in calls:
+     if id < call&&call < read.site: first_call min=call
+   if first_call!=~0: crossings+=1
+   expect ?uint=if first_call==~0: none else: first_call
+   assert(life[id].last==last&&life[id].first_call==expect)
+ assert(crossings>1024)
+
+test "an invoke reads its input arguments before the call and both edge arguments after it":
+ use table=new(3)
+ table.define(0,[U64,U64,U64],U64,fallible=true)
+ table.define(1,[U64,U64],U64,fallible=true)
+ table.define(2,[U64],VOID)
+ use m=Mir{result=U64 fallible=true}
+ b=m.start([U64,U64,U64])
+ yes=m.edge(1,[0])
+ no=m.edge(2,[2])
+ invoke=m.invoke(1,[0,1],yes,no,_at())
+ m.finish(b,invoke)
+ success=m.start([U64,U64])
+ bind=m.blocks[success].first
+ out=m.add(Inst{op=ADD ty=U64 x=bind y=bind+1})
+ m.finish(success,Term{kind=RET value=out})
+ error=m.start([ERROR_TAG,U64])
+ tag=m.blocks[error].first
+ sink=m.call(2,VOID,[tag+1],_at())
+ m.finish(error,Term{kind=RET_ERROR value=tag})
+ assert(verify.check_body(&m,&table,0)==none)
+ use life=liveness.measure(&m) else:
+  assert(false)
+  return
+ site=m.blocks[b].end
+ assert(life[0].last==site&&life[0].first_call==site)
+ assert(life[1].last==site&&life[1].first_call==none)
+ assert(life[2].last==site&&life[2].first_call==site)
+ assert(life[bind].last==out&&life[bind].first_call==none)
+ assert(life[tag].last==m.blocks[error].end&&life[tag].first_call!=none)
+ assert(life[tag+1].last==sink&&life[tag+1].first_call==none)
+
+test "late non-SSA formals are separate from lifetimes of their evaluated descriptors":
+ use storage=Storage{}
+ ty=storage.record([U64]) else:
+  assert(false)
+  return
+ use table=new(2)
+ assert(table.define_borrows(0,[ty,U64,U64],[BY_VALUE,SHARED,VIEW_SHARED],U64))
+ table.define(1,[],VOID)
+ use m=Mir{result=U64}
+ slot=m.slot(ty)
+ b=m.start([])
+ first=m.call(1,VOID,[],_at())
+ dst=m.root(slot)
+ copy=m.code.len
+ m.copy_arg(dst,0)
+ place=m.arg_place(1,U64)
+ view=m.view(VIEW_ARG,View{root=2 element=U64 formal=true read_only=true})
+ _=m.call(1,VOID,[],_at())
+ value=m.add(Inst{op=LOAD ty=U64 x=place})
+ length=m.add(Inst{op=VIEW_LEN ty=U64 x=view})
+ out=m.add(Inst{op=ADD ty=U64 x=value y=length})
+ m.finish(b,Term{kind=RET value=out})
+ assert(verify.check_body(&m,&table,0,&storage)==none)
+ use life=liveness.measure(&m,&storage) else:
+  assert(false)
+  return
+ assert(life[first].last==first&&life[first].first_call==none)
+ assert(life[dst].last==copy&&life[dst].first_call==none)
+ assert(life[place].last==value&&life[place].first_call!=none)
+ assert(life[view].last==length&&life[view].first_call!=none)
+
+_expect(life const []liveness.Lifetime,id,last uint,across_call bool=false) uses panic:
+ assert(life[id].last==last&&(life[id].first_call!=none)==across_call)
+
+test "loop edges transfer each arm's values into fresh block parameters":
+ use m=Mir{result=U64}
+ entry=m.start([U64,U64,U64])
+ enter=m.edge(1,[0,1,2])
+ m.finish(entry,Term{kind=JUMP yes=enter})
+ loop=m.start([U64,U64,U64])
+ key=m.blocks[loop].first
+ next=m.add(Inst{op=LIT ty=U64 x=42})
+ chosen=m.edge(2,[key+1])
+ again=m.edge(loop,[key+1,next,key+1])
+ fallback=m.edge(2,[key+2])
+ cases=[SwitchCase{bits=0 edge=chosen},SwitchCase{bits=1 edge=again}]
+ choose=m.switch_term(key,cases,fallback)
+ m.finish(loop,choose)
+ exit=m.start([U64])
+ answer=m.blocks[exit].first
+ m.finish(exit,Term{kind=RET value=answer})
+ assert(verify.check(&m)==none)
+ use life=liveness.measure(&m) else:
+  assert(false)
+  return
+ for id in 0..3: _expect(life[..],id,m.blocks[entry].end)
+ for id in key..m.blocks[loop].end: _expect(life[..],id,m.blocks[loop].end)
+ _expect(life[..],answer,m.blocks[exit].end)
+
+test "address inputs end at formation while a derived place can cross a call":
+ use layouts=Storage{}
+ arr=layouts.array(U64,4) else:
+  assert(false)
+  return
+ record=layouts.record([arr]) else:
+  assert(false)
+  return
+ use table=new(2)
+ table.define(0,[U64,record],U64)
+ table.define(1,[],VOID)
+ use m=Mir{result=U64}
+ entry=m.start([U64])
+ slot=m.slot(record)
+ root=m.root(slot)
+ m.copy_arg(root,1)
+ field=m.place(PLACE_FIELD,Place{root=slot ty=arr base=root},SourceLoc{})
+ lo=m.add(Inst{op=LIT ty=U64})
+ hi=m.add(Inst{op=LIT ty=U64 x=4})
+ view=m.view(VIEW_RANGE,View{root=slot element=U64 base=field =lo =hi},_at())
+ n=m.add(Inst{op=VIEW_LEN ty=U64 x=view})
+ elem=m.place(PLACE_INDEX,Place{root=slot ty=U64 base=view item=0},_at())
+ _=m.call(1,VOID,[],_at())
+ store=m.add(Inst{op=STORE x=elem y=n})
+ value=m.add(Inst{op=LOAD ty=U64 x=elem})
+ m.finish(entry,Term{kind=RET =value})
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ use life=liveness.measure(&m,&layouts) else:
+  assert(false)
+  return
+ _expect(life[..],0,elem)
+ _expect(life[..],root,field)
+ _expect(life[..],field,view)
+ _expect(life[..],lo,view)
+ _expect(life[..],hi,view)
+ _expect(life[..],view,elem)
+ _expect(life[..],n,store,true)
+ _expect(life[..],elem,value,true)
+
+test "a captured optional payload is live while slot indices and a void payload are separate":
+ use layouts=Storage{}
+ record=layouts.record([U64,U64]) else:
+  assert(false)
+  return
+ opt=layouts.optional(record) else:
+  assert(false)
+  return
+ unit=layouts.optional(VOID) else:
+  assert(false)
+  return
+ use m=Mir{result=U64}
+ temp=m.slot(record)
+ present_slot=m.slot(record)
+ entry=m.start([U64,U64])
+ absent_operand=m.option_some(unit)
+ init=m.root(temp)
+ clear=m.add(Inst{op=ZERO x=init})
+ src=m.root(temp)
+ captured=m.capture(src)
+ wrapped=m.option_some(opt,captured)
+ yes=m.edge(1,[])
+ no=m.edge(2,[])
+ branch=m.option_branch(wrapped,yes,no,result_slot=present_slot)
+ m.finish(entry,branch)
+ present=m.start([])
+ m.set_init(present,[present_slot])
+ present_root=m.root(present_slot)
+ component=m.place(PLACE_FIELD,Place{root=present_slot ty=U64 base=present_root item=1},SourceLoc{})
+ selected=m.add(Inst{op=LOAD ty=U64 x=component})
+ m.finish(present,Term{kind=RET value=selected})
+ fallback=m.start([])
+ fallback_value=m.add(Inst{op=LIT ty=U64 x=7})
+ m.finish(fallback,Term{kind=RET value=fallback_value})
+ assert(verify.check(&m,&layouts)==none)
+ use life=liveness.measure(&m,&layouts) else:
+  assert(false)
+  return
+ _expect(life[..],0,0)
+ _expect(life[..],1,1)
+ _expect(life[..],absent_operand,absent_operand)
+ _expect(life[..],init,clear)
+ _expect(life[..],src,captured)
+ _expect(life[..],captured,wrapped)
+ _expect(life[..],wrapped,m.blocks[entry].end)
+ _expect(life[..],present_root,component)
+ _expect(life[..],component,selected)
+
+test "an indirect target lives through preceding calls and dies before its own clobber":
+ use layouts=Storage{}
+ ft=layouts.function_type([F32],F64) else:
+  assert(false)
+  return
+ use table=new(3)
+ table.define(0,[F32],U64)
+ table.define(1,[F32],F64,reference_type=ft)
+ table.define(2,[],VOID)
+ use m=Mir{result=U64}
+ entry=m.start([F32])
+ fn_id=m.function_ref(ft,1)
+ _=m.call(2,VOID,[],_at())
+ neg=m.add(Inst{op=FNEG ty=F32 x=0})
+ result=m.call_indirect(fn_id,F64,[neg],_at())
+ out=m.add(Inst{op=FLOAT_CAST ty=U64 x=result})
+ m.finish(entry,Term{kind=RET value=out})
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ use life=liveness.measure(&m,&layouts) else:
+  assert(false)
+  return
+ _expect(life[..],0,neg,true)
+ _expect(life[..],fn_id,result,true)
+ _expect(life[..],neg,result)
+ _expect(life[..],result,out)
+ _expect(life[..],out,m.blocks[entry].end)

@@ -1,0 +1,185 @@
+import ir.*
+import types.*
+import signatures: new
+import storage: Storage
+import regalloc: Bank,Home,Plan,RegisterFile,scalar_homes
+import verify
+import std/vec
+
+_at() SourceLoc: SourceLoc{line=4 col=3}
+
+struct Step:
+ x,y ?uint
+ clobber,is_fp bool
+
+struct Machine:
+ gp,fp uint[64]
+ spill Vec<uint>
+
+Machine.read(h Home) uint:
+ match h.kind:
+  .gp: gp[h.index]
+  .fp: fp[h.index]
+  .stack: spill[h.index]
+  .absent: 0
+
+Machine.write(h Home,value uint):
+ match h.kind:
+  .gp: gp[h.index]=value
+  .fp: fp[h.index]=value
+  .stack: spill[h.index]=value
+  .absent: {}
+
+Machine.call(regs RegisterFile):
+ general=regs.gp.regs&~regs.gp.preserved
+ float=regs.fp.regs&~regs.fp.preserved
+ while general!=0:
+  gp[ctz(general)]=0
+  general&=general-1
+ while float!=0:
+  fp[ctz(float)]=0
+  float&=float-1
+
+_execute(plan const *Plan,regs RegisterFile,tape const []Step,out uint) uses alloc panic:
+ use machine=Machine{spill=vec.zeros<uint>(plan.words)}
+ cursor=0
+ assert(plan.blocks.len==1&&plan.blocks[0].first==0&&plan.blocks[0].count==plan.saves.len)
+ for site,step in tape:
+  while cursor < plan.saves.len&&plan.saves[cursor].at==site:
+   save=plan.saves[cursor]
+   assert(machine.read(save.from)==save.value+1)
+   target=plan.home_at(save.value,site)
+   assert(target.kind==.stack&&target.index==save.slot)
+   machine.write(target,save.value+1)
+   cursor+=1
+  if x=step.x: assert(machine.read(plan.home_at(x,site))==x+1)
+  if y=step.y: assert(machine.read(plan.home_at(y,site))==y+1)
+  if step.clobber: machine.call(regs)
+  dst=plan.home_at(site,site)
+  if dst.kind==.gp: assert(!step.is_fp&&((regs.gp.regs>>dst.index)&1)!=0)
+  if dst.kind==.fp: assert(step.is_fp&&((regs.fp.regs>>dst.index)&1)!=0)
+  machine.write(dst,site+1)
+ assert(cursor==plan.saves.len)
+ assert(machine.read(plan.home_at(out,tape.len))==out+1)
+
+test "register and stack homes replay mixed-class uses across caller clobbers":
+ use table=new(3)
+ table.define(0,[U64,F64],U64)
+ table.define(1,[U64,F64],U64)
+ table.define(2,[F64],F64)
+ pair=Bank{regs=1}
+ one_each=RegisterFile{gp=pair fp=pair}
+ sparse=RegisterFile{gp=Bank{regs=0x8000_0000_0000_0004 preserved=4} fp=Bank{regs=0x8006 preserved=0x8000}}
+ pressure=RegisterFile{gp=Bank{regs=7} fp=Bank{regs=0x101 preserved=1}}
+ files=[RegisterFile{},one_each,sparse,pressure]
+ spills=0
+ for pattern in 0..1024:
+  use m=Mir{result=U64}
+  use tape=vec.filled(2,Step{})
+  tape[1].is_fp=true
+  entry=m.start([U64,F64])
+  gp=0
+  fp=1
+  remain=pattern
+  for step in 0..5:
+   x=if (pattern+step*3)%5 < 2: 0 else: gp
+   y=if (pattern/17+step)%7 < 3: 1 else: fp
+   match remain%4:
+    0:
+     tape.push(Step{=x y=gp})
+     gp=m.add(Inst{op=ADD ty=U64 =x y=gp})
+    1:
+     tape.push(Step{x=y is_fp=true})
+     fp=m.add(Inst{op=FNEG ty=F64 x=y})
+    2:
+     tape.push(Step{=x =y clobber=true})
+     gp=m.call(1,U64,[x,y],_at())
+    _:
+     tape.push(Step{x=y clobber=true is_fp=true})
+     fp=m.call(2,F64,[y],_at())
+   remain/=4
+  out=if (pattern&16)!=0: 0 else: gp
+  if (pattern&1)!=0:
+   tape.push(Step{x=fp})
+   out=m.add(Inst{op=FLOAT_CAST ty=U64 x=fp})
+  m.finish(entry,Term{kind=RET value=out})
+  assert(verify.check_body(&m,&table,0)==none)
+  for file in files:
+   use plan=scalar_homes(&m,file) else:
+    assert(false)
+    return
+   spills+=plan.saves.len
+   _execute(&plan,file,tape[..],out)
+ assert(spills>1024)
+
+test "invoke saves edge inputs before reusing the frame word of a dying call argument":
+ use table=new(2)
+ table.define(0,[U64,U64],U64,fallible=true)
+ table.define(1,[U64],U64,fallible=true)
+ use m=Mir{result=U64 fallible=true}
+ entry=m.start([U64,U64])
+ yes=m.edge(1,[0])
+ no=m.edge(2,[0])
+ invoke=m.invoke(1,[1],yes,no,_at())
+ m.finish(entry,invoke)
+ ok=m.start([U64,U64])
+ incoming=m.blocks[ok].first
+ out=m.add(Inst{op=ADD ty=U64 x=incoming y=incoming+1})
+ m.finish(ok,Term{kind=RET value=out})
+ err=m.start([ERROR_TAG,U64])
+ m.finish(err,Term{kind=RET_ERROR value=m.blocks[err].first})
+ assert(verify.check_body(&m,&table,0)==none)
+ file=RegisterFile{gp=Bank{regs=0x20}}
+ use plan=scalar_homes(&m,file) else:
+  assert(false)
+  return
+ site=m.blocks[entry].end
+ assert(plan.words==2&&plan.saved_gp==0&&plan.saves.len==1)
+ save=plan.saves[0]
+ assert(save.value==0&&save.at==site&&save.slot==1&&save.from.kind==.gp&&save.from.index==5)
+ assert(plan.blocks[entry].count==1&&plan.blocks[ok].count==0&&plan.blocks[err].count==0)
+ arg=plan.home_at(1,site)
+ edge=plan.home_at(0,site)
+ result=plan.home_at(incoming,site)
+ later=plan.home_at(incoming+1,site)
+ assert(arg.kind==.stack&&arg.index==0&&edge.kind==.stack&&edge.index==1)
+ assert(result.kind==.gp&&result.index==5&&later.kind==.stack&&later.index==0)
+ use machine=Machine{spill=vec.zeros<uint>(plan.words)}
+ machine.write(plan.home_at(0,0),31)
+ machine.write(plan.home_at(1,1),37)
+ machine.write(edge,machine.read(save.from))
+ assert(machine.read(arg)==37)
+ machine.call(file)
+ assert(machine.read(edge)==31)
+
+test "a function address and a float prefer preserved registers in independent banks":
+ use layouts=Storage{}
+ ft=layouts.function_type([F64],F64) else:
+  assert(false)
+  return
+ use table=new(3)
+ table.define(0,[F64],F64)
+ table.define(1,[F64],F64,reference_type=ft)
+ table.define(2,[],VOID)
+ use m=Mir{result=F64}
+ entry=m.start([F64])
+ ref=m.function_ref(ft,1)
+ first=m.call(2,VOID,[],_at())
+ neg=m.add(Inst{op=FNEG ty=F64 x=0})
+ call=m.call_indirect(ref,F64,[neg],_at())
+ m.finish(entry,Term{kind=RET value=call})
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ file=RegisterFile{gp=Bank{regs=0x8000_0000_0000_0001 preserved=0x8000_0000_0000_0000}
+  fp=Bank{regs=0x8020 preserved=0x8000}}
+ use plan=scalar_homes(&m,file,&layouts) else:
+  assert(false)
+  return
+ assert(plan.words==0&&plan.saves.len==0)
+ assert(plan.saved_gp==0x8000_0000_0000_0000&&plan.saved_fp==0x8000)
+ fn_home=plan.home_at(ref,call)
+ input=plan.home_at(0,neg)
+ argument=plan.home_at(neg,call)
+ result=plan.home_at(call,m.blocks[entry].end)
+ assert(fn_home.kind==.gp&&fn_home.index==63&&input.kind==.fp&&input.index==15)
+ assert(argument.kind==.fp&&argument.index==5&&result.kind==.fp&&result.index==5)
+ assert(plan.home_at(first,first).kind==.absent)
