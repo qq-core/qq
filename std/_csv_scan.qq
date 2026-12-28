@@ -1,8 +1,5 @@
 /// Internal checked scans for the streaming CSV reader.
 
-import std/str_int
-import std/str_scan
-
 const _WINDOW=65536
 const _ONES uint=0x0101_0101_0101_0101
 const _QUOTE=_ONES*'"';const _CR=_ONES*'\r';const _LF=_ONES*'\n'
@@ -16,25 +13,14 @@ pkg field_stop_mask(x uint) uint:
 
 // Nineteen decimal digits fit in uint. The caller handles longer fields and CSV errors.
 // Leave the cursor untouched on a miss so the full reader can consume the original field.
-pkg u64_field(s str,cursor *uint,d byte,trailing *bool) ?uint:
+// first8, when present, is eight validated unquoted digits at *cursor.
+pkg u64_field(s str,cursor *uint,d byte,trailing *bool,first8 ?uint=none) ?uint:
  pos=*cursor
  i=pos;v=0;quoted=false
- digit_delim=d-'0'<=9
- if !digit_delim&&s.len-pos>=8:
-  x=str_scan.u64_at(s,pos);digits=x^str_int.EIGHT_ZEROS;bad=str_int.nondigits(digits)
-  if bad==0:
-   v=str_int.swar8(digits);i+=8
-  else:
-   // Valid lower lanes cannot carry into the first nondigit lane.
-   n=ctz(bad)>>3
-   if n!=0&&(x>>(n*8)) as byte==d:
-    *cursor=pos+n+1
-    *trailing=true
-    return str_int.swar8(str_int.head_digits(x,n))
-   quoted=(x as byte)=='"'
+ if group=first8 {v=group;i+=8}
  else:
   quoted=s[pos]=='"'
-  if digit_delim&&!quoted: return none
+  if d-'0'<=9&&!quoted: return none
  start=pos+(quoted as uint)
  i max=start
  count=s.len-start;count min=19
@@ -67,6 +53,10 @@ test "unsigned CSV advances from the current offset only after a complete field"
  assert(u64_field(s,&pos,',',&more)==none&&pos==11&&more)
  more=false
  assert(u64_field(s,&pos,',',&more)==none&&pos==11&&!more)
+ pos=0;more=false
+ assert(u64_field("00000000,9",&pos,',',&more,0)==0&&pos==9&&more)
+ pos=0;more=true
+ assert(u64_field("12345678x",&pos,',',&more,12345678)==none&&pos==0&&more)
 
 // Set only the high bits of lanes that are non-ASCII or below 0x20.
 // Setting each high bit prevents borrow between lanes.
