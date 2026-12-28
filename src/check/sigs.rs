@@ -1,4 +1,5 @@
 mod const_value;
+mod field_type;
 mod json;
 
 use super::{collect::Checker, *};
@@ -64,39 +65,6 @@ impl Checked {
         !fd.is_pkg && !fd.name.starts_with('_')
             && (!fd.type_params.is_empty() || !self.receiver_params(mi, fd).is_empty())
             && fd.recv.as_deref().is_none_or(|name| show_member(opts, name) && !self.program.modules[mi].pkg_item(name))
-    }
-
-    // The resolved type loses the spelling of aliases and re-exports at the field site.
-    fn field_type(&self, declared: &TypeExpr, ty: TyId) -> String {
-        fn member(name: &str) -> bool { !matches!(name, "len" | "size" | "align") }
-        fn qualified_len(arena: &Arena, id: ExprId) -> bool {
-            let visit = |e| qualified_len(arena, e);
-            match arena.get_expr(id).0 {
-                Expr::Field { name, base } => member(name) || visit(*base),
-                Expr::Unary { inner, .. } | Expr::Cast { inner, .. } => visit(*inner),
-                Expr::Binary { lhs, rhs, .. } => visit(*lhs) || visit(*rhs),
-                Expr::Call { args, .. } => args.iter().any(|a| visit(a.value)),
-                _ => false,
-            }
-        }
-        fn qualified(arena: &Arena, t: &TypeExpr) -> bool {
-            let visit = |t| qualified(arena, t);
-            match t {
-                TypeExpr::Qual(..) => true,
-                TypeExpr::Generic { module, args, .. } => module.is_some() || args.iter().any(visit),
-                TypeExpr::Array { inner, len } => visit(inner) || match len {
-                    ArrayLen::Prop(_, name) => member(name),
-                    ArrayLen::Expr(id) => qualified_len(arena, *id),
-                    _ => false,
-                },
-                TypeExpr::Ptr { inner, .. } | TypeExpr::Slice { inner, .. } | TypeExpr::Opt(inner) => visit(inner),
-                TypeExpr::FnPtr { params, ret, .. } | TypeExpr::Closure { params, ret, .. } =>
-                    params.iter().any(visit) || ret.as_deref().is_some_and(visit),
-                TypeExpr::Tuple(items) => items.iter().any(visit),
-                TypeExpr::Named(_) | TypeExpr::Void => false,
-            }
-        }
-        if qualified(&self.program.arena, declared) { fmt_type_expr(&self.program.arena, declared) } else { self.types.display(ty) }
     }
 
     fn error_label(&self, set: &ErrSet) -> String {
