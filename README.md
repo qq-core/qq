@@ -28,7 +28,16 @@ Save this as `links.qq` and run `qq run -t interp links.qq`. It prints `read the
 
 `qq check links.qq` [checks ownership, borrows and effects](https://qq-lang.com/guide/#ownership-and-effects) without running the program. You don’t need a garbage collector or lifetime annotations.
 
-To shorten a label, set `i=0` and read one grapheme cluster at a time with `unicode.next_grapheme(label,&i)?`. All 15 bytes of `👩🏾‍🚀` stay together.
+To print the first grapheme cluster of each label, replace the `puts` line with `show_first(label,href)?` and add this function below `main`.
+
+```qq
+show_first(label str,href str) uses io alloc:
+ i=0
+ first=unicode.next_grapheme(label,&i)? else return
+ puts(f"{first} -> {href}")
+```
+
+The `?` passes on a UTF-8 error. The `else return` skips an empty label. If the label starts with `👩🏾‍🚀`, all 15 bytes stay together.
 
 [Walk through the example](https://qq-lang.com/tour/) or try the [full program](bench/links/links.qq). It reads a file or an HTTPS URL and writes links and form fields as JSON.
 
