@@ -35,6 +35,27 @@ CASES = {
   assert(v[i]==original[src])
 """,
 }
+# Copying within a sub-slice must use the original record values even when
+# the destination overlaps the source. Include the records outside the slice.
+PADDED_COPY = """import std/mem
+extern nondet_uint() uint uses mem
+struct Sample: tag byte,value word
+main() uses mem panic:
+ lo=nondet_uint()%4; hi=nondet_uint()%4
+ if hi<lo: return
+ dst=nondet_uint()%4; src=nondet_uint()%4; n=nondet_uint()%4
+ width=hi-lo
+ if dst>width||src>width||n>width-dst||n>width-src: return
+ a Sample[3]; before Sample[3]
+ for i..3:
+  item=Sample{nondet_uint() as byte,nondet_uint() as word}
+  a[i]=item; before[i]=item
+ assert(Sample.size>byte.size+word.size)
+ mem.copy_within(a[lo..hi],dst,src,n)
+ i=nondet_uint()%3; d=lo+dst
+ j=if i>=d&&i<d+n: lo+src+(i-d) else: i
+ assert(a[i].tag==before[j].tag&&a[i].value==before[j].value)
+"""
 # Raw encodings range over every scalar bit pattern. A write through the
 # key view must reach the same slot and preserve every other slot.
 FLOAT_KEYS = """import _core_unsafe as slot
@@ -329,7 +350,9 @@ def check(folder, qq, flags, name, source):
     if append or gate:
         unwind = ("--unwind", "3" if gate else "10", "--unwindset", "slot_move.0:26,slot_move.1:26")
     # SAT avoids long array reasoning for symbolic permutations and heap copies.
-    sat = gate or append or name in ("reverse", "rotate", "owner_rotate", "keys_f32", "keys_f64", "arena")
+    sat = gate or append or name in (
+        "reverse", "rotate", "owner_rotate", "padded_copy", "keys_f32", "keys_f64", "arena",
+    )
     solver = ("--slice-formula",) if gate else () if sat else ("--z3",)
     data = json.loads(run("cbmc", "model.c", *unwind, "--unwinding-assertions",
                           "--memory-leak-check", "--bounds-check", "--pointer-check", "--pointer-overflow-check",
@@ -357,6 +380,7 @@ def main():
         seed = seed_copy(folder, args.qqc.resolve())
         for compiler, flags in ((seed, ()), (args.qq.resolve(), ("--strip-traps",))):
             check_gate_pair(folder, compiler, flags, COPY)
+            check(folder, compiler, flags, "padded_copy", PADDED_COPY)
             for name, body in CASES.items():
                 check(folder, compiler, flags, name, SOURCE + body)
             for fp, key in (("f32", "i32"), ("f64", "int")):
