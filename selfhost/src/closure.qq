@@ -362,10 +362,11 @@ _effects(sm *Sema, head word, known half) uint:
 // Creating an adapter does not call it. Follow actual invocations through
 // aliases and private generic helpers, then add the corresponding call edges.
 _calls(fc *FnCtx) uses alloc:
- sm=fc.sm; changed=true
+ changed=true
  while changed:
   changed=false
   for i..fc.forwards.len:
+   sm=fc.sm
    e=&fc.forwards[i]; node=sm.origins[(e.src as uint)-1]
    mask=EFF_ENF
    if e.via!=0:
@@ -373,6 +374,7 @@ _calls(fc *FnCtx) uses alloc:
     mask=if sm.fns[via.fid as uint].is_priv: via.called as uint else: 0
    if e.trusted: mask&=~EFF_MEM
    e.mask=mask as half
+   sm=fc.sm
    outer=&sm.fns[e.caller as uint]
    if outer.cap_n!=0: mask&=outer.closure_called as uint
    if node.slot==0:
@@ -388,7 +390,7 @@ _calls(fc *FnCtx) uses alloc:
  for i..fc.forwards.len:
   e=fc.forwards[i]
   if e.via==0 || e.mask==0: continue
-  node=sm.origins[(e.src as uint)-1]
+  node=fc.sm.origins[(e.src as uint)-1]
   if node.slot==0:
    call_graph.record_edge(fc,e.caller as uint,node.fid as uint,((e.mask as uint)&EFF_MEM)==0,false)
    changed=true
@@ -420,8 +422,8 @@ _resolve_flows(fc *FnCtx):
      changed=true
 
 resolve_bounds(fc *FnCtx) uses alloc mem io:
- sm=fc.sm
  if fc.forwards.len!=0: _calls(fc)
+ sm=fc.sm
  for i..fc.closure_pairs.len:
   b=fc.closure_pairs[i]
   allowed=_effects(sm,b.dst,b.allowed)
