@@ -296,16 +296,16 @@ emit_zst_idx(g *CGen, eid uint, ex ast.Expr, ty uint) uses alloc mem:
 emit_chk_idx(g *CGen, ex ast.Expr, ty uint) uses alloc mem:
  bt = g.sm.einfo[ex.a].ty; bty = g.sm.tys[bt]; vbe = g.sm.vec_buf_elem(bt)
  mb = g.eb.len; emit_expr(g, ex.a); btm = next_tmp(g)
- w(g, cty(g, bt)); wb(g, ' '); w_tm(g, btm); wb(g, '='); eb_flush(g, mb); w(g, ";\n")
+ cgen_cty.write(g,bt);wb(g,' ');w_tm(g,btm);wb(g,'=');eb_flush(g,mb);w(g,";\n")
  pt = ast.NO; ln = ast.NO
  if vbe != ast.NO && bty.kind == K_PTR:
   pt = next_tmp(g); ln = next_tmp(g)
-  w(g, cty(g, vbe)); w(g, " *"); w_tm(g, pt); wb(g, '='); w_tm(g, btm); w(g, "->qqm_ptr;uint64_t ")
+  cgen_cty.write(g,vbe);w(g," *");w_tm(g,pt);wb(g,'=');w_tm(g,btm);w(g,"->qqm_ptr;uint64_t ")
   w_tm(g, ln); wb(g, '='); w_tm(g, btm); w(g, "->qqm_len;\n")
  mi = g.eb.len; emit_coerce(g, ex.b, T_U64)
  itm = next_tmp(g); otm = next_tmp(g)
  w(g, "uint64_t "); w_tm(g, itm); wb(g, '='); eb_flush(g, mi); w(g, ";\n")
- w(g, cty(g, ty)); wb(g, ' '); w_tm(g, otm); w(g, "={0};\nif("); w_tm(g, itm); wb(g, '<')
+ cgen_cty.write(g,ty);wb(g,' ');w_tm(g,otm);w(g,"={0};\nif(");w_tm(g,itm);wb(g,'<')
  zval = g.sm.ty_size(g.sm.unwrap_opt(ty)) == 0
  if vbe != ast.NO:
   if pt != ast.NO { w_tm(g, ln); w(g, "){"); if !zval { w_tm(g, otm); w(g, ".v="); w_tm(g, pt); wb(g, '['); w_tm(g, itm); w(g, "];") } }

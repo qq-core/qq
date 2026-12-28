@@ -1,0 +1,22 @@
+import std/mem
+import cgen.*
+import tys.*
+
+_append(out *Buf,names const *Vec<str>,id uint) uses alloc mem:
+ bf_w(out,names[id])
+
+pkg write(g *CGen,id uint) uses alloc mem:
+ if id==ast.NO||id==T_ERR||id==T_VOID:
+  w(g,"void")
+  return
+ // A type added after the cache was allocated still needs a spelling.
+ if id>=g.ctys.len:
+  out=Buf{}
+  mem.swap(&out,&g.out)
+  out.push(cty(g,id))
+  mem.swap(&out,&g.out)
+  return
+ if g.ctys[id].len==0: _=cty(g,id)
+ out=&g.out
+ names=&g.ctys
+ _append(out,names,id)
