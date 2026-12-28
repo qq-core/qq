@@ -8,6 +8,30 @@ BACKING=3
 POINTEE=4
 POINTER=5
 
+// A local ending at the return itself is reported by the escape check.
+pkg return_drop(cfg const *Scfg,st const *ScfgState,d ScfgDep) bool:
+ if d.gen<2||d.gen-2>=cfg.ops.len||st.current_op==0||st.current_op>cfg.ops.len: return false
+ if key_root_kind(d.target)!=SC_ROOT_LOCAL: return false
+ drop=cfg.ops[d.gen-2];ret=cfg.ops[st.current_op-1]
+ if drop.kind!=SC_DROP||drop.subkind!=0||drop.flags!=0||drop.block!=ret.block: return false
+ ret.kind==SC_EXIT&&ret.subkind==SC_RETURN&&ret.span==drop.span
+
+_eligible(st const *ScfgState,d ScfgDep) bool:
+ if key_root_kind(d.target)!=SC_ROOT_PARAM||key_root_only(d.target)!=d.target: return false
+ !dep_lifetime(d)||st.find_closed(d.target)==NO&&st.find_moved(d.target)==NO
+
+// A join can visit the inputs of one invalidated value in either order.
+// Prefer the earliest binding for that reset without changing the loan set.
+pkg stale_origin(cfg const *Scfg,st const *ScfgState,best ScfgDep) ScfgDep:
+ if best.gen<2||best.gen-2>=cfg.ops.len||!_eligible(st,best): return best
+ for i..st.deps.len:
+  d=st.deps[i]
+  if d.place!=best.place||d.kind!=best.kind||d.gen!=best.gen||dep_lifetime(d)!=dep_lifetime(best): continue
+  a=d.origin;b=best.origin
+  if a.file!=b.file||a.line==0||a.line>b.line||a.line==b.line&&a.col>=b.col: continue
+  if _eligible(st,d): best=d
+ best
+
 pkg has_ptr_base(sm *Sema,eid uint) bool:
  cur=eid
  for _..16:

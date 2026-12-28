@@ -388,11 +388,52 @@ _sibling_source(w *SumWalk, slot, dst_path, lhs uint, inherited bool, rhs, rhs_s
  if p==NO || p==0 || p==dst_path: return false
  *out_path=p; *out_borrow=brw; true
 
+// Assigning p.a adds its backing to reads of p. It cannot redirect a later store to p.b.
+_direct_destination(w *SumWalk,lhs uint,dst SumMask) SumMask uses alloc:
+ sm=w.sm
+ if lhs>=sm.ctx.exprs.len||sm.ctx.exprs[lhs].kind!=EK_FIELD: return dst
+ base=sm.ctx.exprs[lhs].a
+ if base>=sm.einfo.len||sm.ctx.exprs[base].kind!=EK_IDENT: return dst
+ info=sm.einfo[base]
+ if info.rk!=RK_LOCAL||info.r1>=sm.fns[w.fid].par_n||info.r1>=62: return dst
+ slot=info.r1+1;bit=1<<slot
+ if (dst.b&bit)==0||((dst.b|dst.a)&~bit)==0: return dst
+ if !sm.is_ptr(info.ty)||sm.tys[sm.tys[info.ty].a].kind!=K_STRUCT: return dst
+ if !scfg_sum_stability.stable(sm,w.fid,slot): return dst
+ param_mask(w,slot)
+
 pkg add_store_edges(w *SumWalk, dst, src SumMask, lhs, suffix, rhs, rhs_sfx uint, rhs_borrow bool) uses alloc:
- store_edges(w,dst,src,lhs,suffix,rhs,rhs_sfx,rhs_borrow,NO,ScfgStoreEdge{})
+ if (src.b|src.a)==0: return
+ dest=if suffix==0: _direct_destination(w,lhs,dst) else: dst
+ store_edges(w,dest,src,lhs,suffix,rhs,rhs_sfx,rhs_borrow,NO,ScfgStoreEdge{})
+
+// A store through a pointer variable can change the target of later field assignments.
+_rebind(w *SumWalk,addr uint,dst,src SumMask) uses alloc:
+ sm=w.sm
+ if addr>=sm.einfo.len||!sm.is_ptr(sm.einfo[addr].ty): return
+ ty=sm.tys[sm.einfo[addr].ty].a
+ if !sm.is_ptr(ty)||sm.tys[sm.tys[ty].a].kind!=K_STRUCT: return
+ ex=sm.ctx.exprs[addr]
+ if ex.kind==EK_ADDROF:
+  if ex.a<sm.einfo.len&&sm.ctx.exprs[ex.a].kind==EK_IDENT:
+   p=sm.einfo[ex.a]
+   if p.rk==RK_LOCAL&&p.r1<w.loc.len:
+    next=sum_join(w,w.loc[p.r1],src);w.loc[p.r1]=next
+  return
+ // A copied address keeps the original parameter among its possible sources.
+ f=sm.fns[w.fid]
+ choices=slot_iter(dst.b,dst.a,dst.high)
+ while entry=choices.next(&w.origins):
+  slot=entry.slot
+  if slot==0||slot>f.par_n||sm.fparams[f.par_s+slot-1].ty!=ty: continue
+  if scfg_sum_stability.stable(sm,w.fid,slot): continue
+  next=sum_join(w,w.loc[slot-1],src);w.loc[slot-1]=next
 
 pkg store_edges(w *SumWalk,dst,src SumMask,lhs,suffix,rhs,rhs_sfx uint,rhs_borrow bool,
  call uint,parent ScfgStoreEdge) uses alloc:
+ if suffix==0&&lhs<w.sm.ctx.exprs.len:
+  if call!=NO: _rebind(w,lhs,dst,src)
+  elif w.sm.ctx.exprs[lhs].kind==EK_DEREF: _rebind(w,w.sm.ctx.exprs[lhs].a,dst,src)
  dm=dst.b | dst.a; sm0=src.b | src.a
  if dm==0 || sm0==0: return
  destinations=slot_iter(dst.b,dst.a,dst.high)

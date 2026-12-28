@@ -243,6 +243,65 @@ def cases():
         ("E130", 10, 8), ("E130", 11, 15), ("E130", 13, 2), ("E130", 14, 4),
     ], 2
 
+    # Retaining p in out.a does not turn p into a destination for later writes to out.b.
+    yield from direct_field_destinations()
+
+
+def direct_field_destinations():
+    header = """struct Cell: n uint
+struct Links: a,b *uint
+wire(out *Links,p,q *Cell):
+ out.a=&p.n
+ out.b=&q.n
+relay(out *Links,p,q *Cell): wire(out,p,q)
+set(dst **Links,p *Links): *dst=p
+replace(out *Links,p,q *Cell,other *Links):
+ out.a=&p.n
+ out=other
+ out.b=&q.n
+retarget(out *Links,p,q *Cell,other *Links):
+ out.a=&p.n
+ set(&out,other)
+ out.b=&q.n
+redirect(out *Links,p,q *Cell,other *Links):
+ out.a=&p.n
+ slot=&out
+ set(slot,other)
+ out.b=&q.n
+via_store(out *Links,p,q *Cell,other *Links):
+ out.a=&p.n
+ slot=&out
+ *slot=other
+ out.b=&q.n
+expose(out *Links,p,q *Cell) *uint:
+ out.a=&p.n
+ out.b=&q.n
+ out.b
+struct Outer: child *Links
+nested(out *Outer,box *Links,p *Cell):
+ out.child=box
+ out.child.a=&p.n
+run() uint:
+ a=0; b=0; c=0; d=0
+ out=Links{&a,&b}; other=Links{&c,&d}
+ p=Cell{1}; q=Cell{2}
+"""
+    for name, call, read, stale in (
+        ("first", "wire(&out,&p,&q)", "p.n", False),
+        ("relay", "relay(&out,&p,&q)", "p.n", False),
+        ("sibling", "wire(&out,&p,&q)", "*out.a", False),
+        ("second", "wire(&out,&p,&q)", "*out.b", True),
+        ("rebound", "replace(&out,&p,&q,&other)", "*other.b", True),
+        ("addressed", "retarget(&out,&p,&q,&other)", "*other.b", True),
+        ("copied", "redirect(&out,&p,&q,&other)", "*other.b", True),
+        ("indirect", "via_store(&out,&p,&q,&other)", "*other.b", True),
+        ("through", "o=Outer{&out}; nested(&o,&other,&q)", "*other.a", True),
+        ("returned", "x=expose(&out,&p,&q)", "*x", True),
+    ):
+        source = header + f" {call}\n q=Cell{{3}}\n {read}\n"
+        expected = [("E130", len(source.splitlines()), 3)] if stale else []
+        yield "destination_" + name, source, expected, 10
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

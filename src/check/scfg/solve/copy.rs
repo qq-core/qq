@@ -3,6 +3,33 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
+impl State {
+    pub(super) fn copied_deps(&self, dst: u64, src: u64, strip_self: bool) -> Vec<Dep> {
+        self.deps.iter().filter(|d| !strip_self || d.target != dst).filter_map(|d| {
+            copy_dep_place(d.place, dst, src).map(|place| copied_dep(*d, place, dst, src))
+        }).collect()
+    }
+    pub(super) fn reborrow(&mut self, dst: u64, src: u64) {
+        if dst == u64::MAX || src == u64::MAX || dst == src { return; }
+        let copy = self.copied_deps(dst, src, true);
+        self.clear_deps(dst); for d in copy { let _ = add_dep(self, d); }
+    }
+    pub(super) fn reborrow_or_anchor(&mut self, dst: u64, src: u64, target: u64, origin: ScfgSpan, kind: u8) {
+        if dst == u64::MAX || src == u64::MAX { return; }
+        let copy = self.copied_deps(dst, src, true);
+        self.clear_deps(dst);
+        if copy.is_empty() {
+            if target != dst { let _ = add_dep(self, Dep { place: dst, target, origin, kind, ..Dep::default() }); }
+        } else { for d in copy { let _ = add_dep(self, d); } }
+    }
+    pub(super) fn copy_deps(&mut self, dst: u64, src: u64) {
+        if dst == u64::MAX || src == u64::MAX || dst == src { return; }
+        let copy = self.copied_deps(dst, src, false);
+        self.clear_deps(dst);
+        for d in copy { let _ = add_dep(self, d); }
+    }
+}
+
 fn has_deps(st: &State, key: u64) -> bool {
     st.deps.iter().any(|d| d.place == key || (field_tag(key) == 0 && root_only(d.place) == root_only(key)))
 }

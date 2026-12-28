@@ -23,12 +23,6 @@ _invalidation_span(cfg const *Scfg, st const *ScfgState, d ScfgDep, fallback Scf
  idx=st.find_inval(key_root_only(d.target))
  if idx!=NO: st.inval_spans[idx].span else: fallback
 
-// A local ending at the return itself is reported by the escape check.
-_return_drop(cfg const *Scfg, st const *ScfgState, d ScfgDep) bool:
- if d.gen<2 || d.gen-2>=cfg.ops.len || st.current_op==0 || st.current_op>cfg.ops.len || key_root_kind(d.target)!=SC_ROOT_LOCAL: return false
- drop=cfg.ops[d.gen-2]; ret=cfg.ops[st.current_op-1]
- drop.kind==SC_DROP && drop.subkind==0 && drop.flags==0 && drop.block==ret.block && ret.kind==SC_EXIT && ret.subkind==SC_RETURN && ret.span==drop.span
-
 // Only the view stored alongside its Vec or Buf moves with the owner.
 _pointer_origin(sm *Sema, cfg const *Scfg, place uint, sp ScfgSpan) bool:
  for i..cfg.ops.len:
@@ -82,7 +76,8 @@ pkg check_loans(cfg const *Scfg, st const *ScfgState, k uint, sp ScfgSpan, out *
   d=st.deps[i]
   if d.place!=k && (has_exact || d.place!=rk): continue
   if k!=rk && !has_exact && d.place==rk && d.kind==0: continue
-  if _return_drop(cfg,st,d): continue
+  if d.gen!=0: d=scfg_reach.stale_origin(cfg,st,d)
+  if scfg_reach.return_drop(cfg,st,d): continue
   if d.kind==1 && d.flags==1 && d.gen==0 && scfg_drop_mut.adjacent_external_read(cfg,st,k,d): continue
   tk=d.target; trk=key_root_only(tk)
   if dep_lifetime(d):
@@ -170,7 +165,7 @@ pkg check_descendant_read(cfg const *Scfg, st const *ScfgState, key uint, sp Scf
  collect_source_deps(&st.deps, key, &sdeps)
  for i..sdeps.len:
   d=sdeps[i]
-  if d.gen!=0 && d.place!=key && key_root_only(d.place)==key && !_return_drop(cfg,st,d):
+  if d.gen!=0&&d.place!=key&&key_root_only(d.place)==key&&!scfg_reach.return_drop(cfg,st,d):
    inv_sp=_invalidation_span(cfg, st, d, sp)
    scfg_drop_mut.view(cfg,d,sp,inv_sp,SC_DIAG_VIEW_MUT as byte,out); return
 

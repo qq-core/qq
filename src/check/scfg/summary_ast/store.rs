@@ -112,13 +112,59 @@ impl Walk<'_> {
         (path != SC_NO && path != 0 && path != dst_path).then_some((path, borrow))
     }
 
+    // Assigning p.a adds its backing to reads of p. It cannot redirect a later store to p.b.
+    fn direct_destination(&mut self, lhs: ExprId, dst: Mask) -> Mask {
+        let Expr::Field { base, .. } = *self.c.program.arena.get_expr(lhs).0 else { return dst };
+        if !matches!(self.c.program.arena.get_expr(base).0, Expr::Ident(_)) { return dst; }
+        let Some(ExprRes::Local(name)) = self.c.expr_res.get(&base) else { return dst };
+        if !self.locals.parameter(name) { return dst; }
+        let Some(i) = self.sig.param_index(name).filter(|i| *i < 62) else { return dst };
+        let slot = i + 1;
+        let bit = 1 << slot;
+        if dst.0 & bit == 0 || (dst.0 | dst.1) & !bit == 0 { return dst; }
+        if !matches!(self.c.types.struct_id_of(self.c.ty_of(base)), Some((_, true)))
+            || !close::stability::stable(self, slot) { return dst; }
+        self.param_mask(slot)
+    }
+
     pub(super) fn add_store_edges(&mut self, dst: Mask, src: Mask, lhs: Option<ExprId>, suffix: u32,
                                   rhs: Option<(ExprId, u32, bool)>) {
+        if src.0 | src.1 == 0 { return; }
+        let dst = lhs.filter(|_| suffix == 0).map_or(dst, |id| self.direct_destination(id, dst));
         self.store_edges(dst, src, lhs, suffix, rhs, None);
+    }
+
+    // A store through a pointer variable can change the target of later field assignments.
+    fn rebind(&mut self, addr: ExprId, dst: Mask, src: Mask) {
+        let Ty::Ptr { inner, .. } = *self.c.types.get(self.c.ty_of(addr)) else { return };
+        if !matches!(self.c.types.struct_id_of(inner), Some((_, true))) { return; }
+        if let Expr::AddrOf(id) = *self.c.program.arena.get_expr(addr).0 {
+            if matches!(self.c.program.arena.get_expr(id).0, Expr::Ident(_))
+                && let Some(ExprRes::Local(name)) = self.c.expr_res.get(&id)
+                && let Some(i) = self.locals.binding(name)
+            {
+                let old = self.locals.mask_mut(i);
+                *old = join(*old, src, &mut self.origins);
+            }
+            return;
+        }
+        // A copied address keeps the original parameter among its possible sources.
+        for (i, (_, ty, _)) in self.sig.params.iter().enumerate() {
+            let slot = i + 1;
+            if *ty != inner || (dst.0 | dst.1) & super::super::ir::slot_bit(slot) == 0 { continue; }
+            if slot >= 63 && !self.origins.get(dst.5).iter().any(|&(s, _)| s as usize == slot) { continue; }
+            if close::stability::stable(self, slot) { continue; }
+            let old = self.locals.mask_mut(i);
+            *old = join(*old, src, &mut self.origins);
+        }
     }
 
     pub(super) fn store_edges(&mut self, dst: Mask, src: Mask, lhs: Option<ExprId>, suffix: u32,
                               rhs: Option<(ExprId, u32, bool)>, call: Option<(ExprId, StoreEdge)>) {
+        if suffix == 0 && let Some(lhs) = lhs {
+            if call.is_some() { self.rebind(lhs, dst, src); }
+            else if let Expr::Deref(addr) = *self.c.program.arena.get_expr(lhs).0 { self.rebind(addr, dst, src); }
+        }
         for (dst_slot, _) in self.origins.slots(dst.0, dst.1, dst.5) {
             let default_path = if dst_slot == 0 && self.receiver() { 0 } else { SC_NO };
             let prefix = lhs.map_or(default_path, |lhs| self.store_path(lhs, dst_slot));

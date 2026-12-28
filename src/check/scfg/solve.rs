@@ -143,30 +143,6 @@ impl State {
             && (root_only(place) == place || (place | d.place) & (1 << 52) == 0
                 && field_tag(d.place) > field_tag(place) && overlap(d.place, place))));
     }
-    fn copied_deps(&self, dst: u64, src: u64, strip_self: bool) -> Vec<Dep> {
-        self.deps.iter().filter(|d| !strip_self || d.target != dst).filter_map(|d| {
-            copy_dep_place(d.place, dst, src).map(|place| copied_dep(*d, place, dst, src))
-        }).collect()
-    }
-    fn reborrow(&mut self, dst: u64, src: u64) {
-        if dst == u64::MAX || src == u64::MAX || dst == src { return; }
-        let copy = self.copied_deps(dst, src, true);
-        self.clear_deps(dst); for d in copy { let _ = add_dep(self, d); }
-    }
-    fn reborrow_or_anchor(&mut self, dst: u64, src: u64, target: u64, origin: ScfgSpan, kind: u8) {
-        if dst == u64::MAX || src == u64::MAX { return; }
-        let copy = self.copied_deps(dst, src, true);
-        self.clear_deps(dst);
-        if copy.is_empty() {
-            if target != dst { let _ = add_dep(self, Dep { place: dst, target, origin, kind, ..Dep::default() }); }
-        } else { for d in copy { let _ = add_dep(self, d); } }
-    }
-    fn copy_deps(&mut self, dst: u64, src: u64) {
-        if dst == u64::MAX || src == u64::MAX || dst == src { return; }
-        let copy = self.copied_deps(dst, src, false);
-        self.clear_deps(dst);
-        for d in copy { let _ = add_dep(self, d); }
-    }
     fn reparent(&mut self, old_root: u64, new_root: u64) {
         if old_root == u64::MAX || new_root == u64::MAX || old_root == new_root { return; }
         let old = root_only(old_root); let new = root_only(new_root);
@@ -217,6 +193,7 @@ fn check_loans(cfg: &Scfg, st: &State, key: u64, span: ScfgSpan, out: &mut Vec<D
             emit_view_read(cfg, st, key, *d, diag(kind, cfg, d.place, span, d.origin, inv), out); return;
         }
         if d.generation != 0 {
+            let d = reach::stale_origin(cfg, st, d);
             let mut fault = drop_mut::view(cfg, *d, span, invalidation_span(cfg, st, *d, span));
             if reach::operand_conflict(cfg, st, *d) { fault.kind = DIAG_ALIAS_MUT; }
             emit_view_read(cfg, st, key, *d, fault, out);

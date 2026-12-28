@@ -46,6 +46,28 @@ fn branch_join_keeps_first_reset_in_either_branch_order() {
 fn span(line: u32) -> ScfgSpan { ScfgSpan { line, col: 2, ..ScfgSpan::default() } }
 
 #[test]
+fn joined_parameter_loans_report_one_binding_for_the_same_reset() {
+    let mut cfg = Scfg::new(0);
+    let pid = cfg.add_place(ScfgPlace { root_kind: SC_ROOT_PARAM, root: 1, ..ScfgPlace::default() });
+    let place = place_key(&cfg, pid);
+    for line in [8, 9] {
+        let mut reset = op(SC_CALL);
+        reset.span = span(line);
+        cfg.record(reset);
+    }
+    let first = Dep { place, target: place + 1, generation: 1, reset_op: 1, origin: span(4), ..Dep::default() };
+    let second = Dep { target: place + 2, origin: ScfgSpan { col: 9, ..span(4) }, ..first };
+    let other = Dep { target: place + 3, reset_op: 2, origin: span(3), ..first };
+    for deps in [vec![first, other, second], vec![second, other, first]] {
+        let st = State { deps, ..State::default() };
+        let mut out = Vec::new();
+        check_read(&cfg, &st, pid, span(10), true, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!((out[0].kind, out[0].origin, out[0].invalidation), (DIAG_VIEW_MUT, span(4), span(8)));
+    }
+}
+
+#[test]
 fn direct_and_descendant_reads_share_reset_references_and_legacy_fallbacks() {
     let mut cfg = Scfg::new(0);
     let root = cfg.add_place(ScfgPlace { root_kind: SC_ROOT_LOCAL, root: 0, ..ScfgPlace::default() });

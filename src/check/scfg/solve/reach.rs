@@ -4,6 +4,21 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) enum Edges { Exact, Fields, Address, Backing, Pointee, Pointer }
 
+// A join can visit the inputs of one invalidated value in either order.
+// Prefer the earliest binding for that reset without changing the loan set.
+pub(super) fn stale_origin<'a>(cfg: &Scfg, st: &'a State, mut best: &'a Dep) -> &'a Dep {
+    let eligible = |d: &Dep| root_kind(d.target) == SC_ROOT_PARAM && root_only(d.target) == d.target
+        && (!d.lifetime() || event(&st.closed, d.target).is_none() && event(&st.moved, d.target).is_none());
+    if best.reset_op == 0 || best.reset_op as usize > cfg.ops.len() || !eligible(best) { return best; }
+    for d in &st.deps {
+        if d.place != best.place || d.kind != best.kind || d.generation == 0 || d.reset_op != best.reset_op
+            || d.epoch != best.epoch || d.origin.file != best.origin.file || d.origin.line == 0
+            || (d.origin.line, d.origin.col) >= (best.origin.line, best.origin.col) { continue; }
+        if eligible(d) { best = d; }
+    }
+    best
+}
+
 pub(super) fn matches(place: u64, key: u64) -> bool {
     key != u64::MAX && (place == key || field_tag(key) == 0 && root_only(place) == root_only(key))
 }
