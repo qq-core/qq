@@ -18,3 +18,19 @@ pub(super) const STAT: &str = r#"static uint64_t qq_stat(uint64_t kind, uint64_t
  return (uint64_t)rc;
 }
 "#;
+
+pub(super) fn emit_positioned(s: &mut String, pread: bool, pwrite: bool) {
+    s.push_str(embedded_runtime(include_str!("../../../selfhost/src/cgen_positioned_io.qq")));
+    if pread {
+        s.push_str(
+            "static inline uint64_t qq_pread_fd(uint64_t fd,uint64_t p,uint64_t n,uint64_t off){\
+             return (uint64_t)qq_positioned_fd(fd,(void*)(uintptr_t)p,NULL,n,off,0);}\n",
+        );
+    }
+    if pwrite {
+        s.push_str(
+            "static inline uint64_t qq_pwrite_fd(uint64_t fd,uint64_t p,uint64_t n,uint64_t off){\
+             return (uint64_t)qq_positioned_fd(fd,NULL,(const void*)(uintptr_t)p,n,off,1);}\n",
+        );
+    }
+}

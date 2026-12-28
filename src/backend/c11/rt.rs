@@ -230,10 +230,8 @@ bad:
         if cond { s.push_str(code); }
     }
     super::rt_proc::emit_process_runtime(s, u.has(RunProc), u.has_capture);
-    for (op, name, qual) in [(PreadFd, "pread", ""), (PwriteFd, "pwrite", "const ")] {
-        if !u.has(op) { continue; }
-        use std::fmt::Write;
-        let _ = writeln!(s, "static uint64_t qq_{name}_fd(uint64_t fd, uint64_t p, uint64_t n, uint64_t off) {{ if (fd > INT32_MAX || off > INT64_MAX || n > (uint64_t)SSIZE_MAX) return UINT64_MAX; if (!n) return 0; ssize_t r; do {{ r = {name}((int)fd, ({qual}void*)(uintptr_t)p, (size_t)n, (off_t)off); }} while (r < 0 && errno == EINTR); return (uint64_t)(int64_t)r; }}");
+    if u.any(&[PreadFd, PwriteFd]) {
+        super::file_pos::emit_positioned(s, u.has(PreadFd), u.has(PwriteFd));
     }
     if u.has(CloseFd) {
         s.push_str("#ifndef QQ_WINSOCK\nstatic inline uint64_t qq_close_fd(uint64_t fd) { return fd > INT32_MAX ? UINT64_MAX : (uint64_t)(int64_t)close((int)fd); }\n#endif\n");

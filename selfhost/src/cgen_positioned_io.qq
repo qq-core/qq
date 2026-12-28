@@ -1,0 +1,66 @@
+/// Stage 0 and Selfhost share the positioned transfer runtime.
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#include <limits.h>
+#ifdef _WIN32
+#include <io.h>
+#include <windows.h>
+#if defined(_UCRT) || (defined(_MSC_VER) && _MSC_VER >= 1900)
+#include <stdlib.h>
+#ifdef __MINGW32__
+_CRTIMP _invalid_parameter_handler __cdecl _set_thread_local_invalid_parameter_handler(_invalid_parameter_handler);
+#endif
+static void __cdecl qq_positioned_invalid_fd(
+ const wchar_t *expr,const wchar_t *func,const wchar_t *file,unsigned line,uintptr_t reserved) {
+ (void)expr;
+ (void)func;
+ (void)file;
+ (void)line;
+ (void)reserved;
+}
+#endif
+#endif
+static inline int64_t qq_positioned_fd(uint64_t fd,void *dst,const void *src,uint64_t n,uint64_t off,int writing) {
+ if(fd>INT32_MAX||off>INT64_MAX) return -1;
+ if(!n) return 0;
+#ifdef _WIN32
+ /* UCRT can call its invalid-parameter handler for a closed descriptor. */
+#if defined(_UCRT) || (defined(_MSC_VER) && _MSC_VER >= 1900)
+ _invalid_parameter_handler prior=_set_thread_local_invalid_parameter_handler(qq_positioned_invalid_fd);
+#endif
+ HANDLE original=(HANDLE)_get_osfhandle((int)fd);
+#if defined(_UCRT) || (defined(_MSC_VER) && _MSC_VER >= 1900)
+ _set_thread_local_invalid_parameter_handler(prior);
+#endif
+ if(original==INVALID_HANDLE_VALUE||!original) return -1;
+ /* Synchronous Windows transfers change the handle cursor even with an explicit offset. */
+ DWORD access=SYNCHRONIZE|FILE_READ_ATTRIBUTES|(writing?FILE_WRITE_DATA:FILE_READ_DATA);
+ HANDLE file=ReOpenFile(original,access,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,0);
+ if(file==INVALID_HANDLE_VALUE) return -1;
+ FILE_ID_INFO a,b;
+ int64_t result=-1;
+ if(GetFileInformationByHandleEx(original,FileIdInfo,&a,sizeof(a))&&
+    GetFileInformationByHandleEx(file,FileIdInfo,&b,sizeof(b))&&
+    a.VolumeSerialNumber==b.VolumeSerialNumber&&
+    !memcmp(a.FileId.Identifier,b.FileId.Identifier,sizeof(a.FileId.Identifier))) {
+  OVERLAPPED at={0};
+  at.Offset=(DWORD)off;
+  at.OffsetHigh=(DWORD)(off>>32);
+  DWORD len=n>INT32_MAX?INT32_MAX:(DWORD)n,done=0;
+  BOOL ok=writing?WriteFile(file,src,len,&done,&at):ReadFile(file,dst,len,&done,&at);
+  if(ok) result=done;
+  else if(!writing&&GetLastError()==ERROR_HANDLE_EOF) result=0;
+ }
+ CloseHandle(file);
+ return result;
+#else
+ if(n>(uint64_t)SSIZE_MAX||(uint64_t)(off_t)off!=off) return -1;
+ ssize_t r;
+ do {
+  r=writing?pwrite((int)fd,src,(size_t)n,(off_t)off):pread((int)fd,dst,(size_t)n,(off_t)off);
+ } while(r<0&&errno==EINTR);
+ return (int64_t)r;
+#endif
+}
+")
