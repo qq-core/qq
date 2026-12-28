@@ -1,11 +1,8 @@
 /// String inspection, RFC 3629 UTF-8 validation, overflow-checked parsing, hashing and a growable `Buf`.
-
 import std/vec;import std/mem;import std/str_float;import std/str_hex;import std/str_int;import std/str_scan
 import std/_core_unsafe as raw
-const _I64_MAX_U=0x7fff_ffff_ffff_ffff
-const _U64_MAX=0xffff_ffff_ffff_ffff
-const _SWAR_ONES=0x0101_0101_0101_0101
-const _SWAR_HIGH=0x8080_8080_8080_8080
+const _I64_MAX_U=0x7fff_ffff_ffff_ffff;const _U64_MAX=0xffff_ffff_ffff_ffff
+const _SWAR_ONES=0x0101_0101_0101_0101;const _SWAR_HIGH=0x8080_8080_8080_8080
 const _STACK_SCRATCH=256
 /// Recognizes space, tab, carriage return and line feed.
 is_space(b byte) bool: b in ' ','\t','\r','\n'
@@ -49,9 +46,10 @@ eq_ignore_ascii(a,b str) bool:
 _u64_le(p const *byte,o uint) uint:
  ((p[o] as uint)|((p[o+1] as uint)<<8)|((p[o+2] as uint)<<16)|((p[o+3] as uint)<<24)|
   ((p[o+4] as uint)<<32)|((p[o+5] as uint)<<40)|((p[o+6] as uint)<<48)|((p[o+7] as uint)<<56))
-_splat(ch byte) uint: (ch as uint)*_SWAR_ONES
+pkg u64_le(p const *byte,o uint) uint uses mem: _u64_le(p,o)
+pkg splat_byte(ch byte) uint: (ch as uint)*_SWAR_ONES
 // Only the first set lane is exact. Reverse before subtraction for a last hit.
-_hits(x uint) uint: ((x-_SWAR_ONES)&(~x))&_SWAR_HIGH
+pkg zero_byte_hits(x uint) uint: ((x-_SWAR_ONES)&(~x))&_SWAR_HIGH
 // After the first miss, prefer a mismatch distinct from the first byte for the next probe.
 _mismatch(h,q str,i uint) uint {d=1;while d+1<q.len&&(h[i+d]==q[d]||q[d]==q[0]) {d++};d}
 _skip_run(q str,pat uint) uint {i=q.len-1;while i>8&&trust {_u64_le(q.ptr,i-7)}==pat {i-=8};i}
@@ -68,21 +66,23 @@ last_index_of_byte(s str,ch byte) ?uint:
 find(hay,needle str) ?uint:
  nl=needle.len;if nl==1: return index_of_byte(hay,needle[0])
  if nl==0 {return 0};if nl>hay.len: return none
- first=needle[0];p0=_splat(first);span=if nl>=16: _skip_run(needle,p0) else: nl-1
+ first=needle[0];p0=splat_byte(first);span=if nl>=16: _skip_run(needle,p0) else: nl-1
  while span>1&&needle[span]==first: span--
- orig=span;p1=_splat(needle[span]);lim=hay.len-nl+1;i=0;cost=0
+ orig=span;p1=splat_byte(needle[span]);lim=hay.len-nl+1;i=0;cost=0
  trust:
   hp=hay.ptr;while lim-i>=8:
-   x=(_u64_le(hp,i)^p0)|(_u64_le(hp,i+span)^p1);m=_hits(x)
+   x=(_u64_le(hp,i)^p0)|(_u64_le(hp,i+span)^p1);m=zero_byte_hits(x)
    if m==0 {i+=8;continue}
    i+=ctz(m)>>3;if nl==2||hay[i..i+nl]==needle: return i
-   if nl>=64&&cost>=lim: return str_scan.two_way(hay,needle,i+1,false)
-   span=if cost==0: _mismatch(hay,needle,i) else: orig;p1=_splat(needle[span])
+   if nl>=64&&cost>=lim: return str_scan.two_way<str>(hay,needle,i+1,false)
+   span=if cost==0: _mismatch(hay,needle,i) else: orig;p1=splat_byte(needle[span])
    cost+=nl;i++
   while i<lim {if hp[i]==first&&hp[i+span]==needle[span]&&(nl==2||hay[i..i+nl]==needle): return i;i++}
  none
 /// Tests whether `needle` occurs in `hay`. An empty needle always matches.
 contains(hay,needle str) bool: find(hay,needle)!=none
+/// Tests for a substring, ignoring ASCII letter case. An empty needle always matches.
+contains_ignore_ascii(hay,needle str) bool: str_scan.contains_ascii_folded(hay,needle)
 /// Splits `s` at the first `sep` into two borrowed substrings, or returns `none`.
 /// For known byte offsets use `s[lo..hi]`.
 split_once(s,sep str) ?(str,str) {i=find(s,sep)?;(s[..i],s[i+sep.len..])}
@@ -92,17 +92,17 @@ rsplit_once(s,sep str) ?(str,str) {i=rfind(s,sep)?;(s[..i],s[i+sep.len..])}
 rfind(hay,needle str) ?uint:
  nl=needle.len;if nl==1: return last_index_of_byte(hay,needle[0])
  if nl==0 {return hay.len};if nl>hay.len: return none
- first=needle[0];p0=_splat(first);span=if nl>=16: _skip_run(needle,p0) else: nl-1
+ first=needle[0];p0=splat_byte(first);span=if nl>=16: _skip_run(needle,p0) else: nl-1
  while span>1&&needle[span]==first: span--
  i=hay.len-nl+1;cost=0;if i>=64: i=1+last_index_of_byte(hay[span..span+i],needle[span])?
- orig=span;p1=_splat(needle[span])
+ orig=span;p1=splat_byte(needle[span])
  trust:
   hp=hay.ptr;while i>=8:
-   x=(_u64_le(hp,i-8)^p0)|(_u64_le(hp,i-8+span)^p1);m=_hits(bswap64(x))
+   x=(_u64_le(hp,i-8)^p0)|(_u64_le(hp,i-8+span)^p1);m=zero_byte_hits(bswap64(x))
    if m==0 {i-=8;continue}
    i-=1+(ctz(m)>>3);if nl==2||hay[i..i+nl]==needle: return i
-   if nl>=64&&cost>hay.len-nl: return str_scan.two_way(hay,needle,hay.len-nl+1-i,true)
-   span=if cost==0: _mismatch(hay,needle,i) else: orig;p1=_splat(needle[span])
+   if nl>=64&&cost>hay.len-nl: return str_scan.two_way<str>(hay,needle,hay.len-nl+1-i,true)
+   span=if cost==0: _mismatch(hay,needle,i) else: orig;p1=splat_byte(needle[span])
    cost+=nl
   while i>0 {i--;if hp[i]==first&&hp[i+span]==needle[span]&&(nl==2||hay[i..i+nl]==needle): return i}
  none
@@ -113,7 +113,7 @@ count(hay,needle str) uint:
   while find(hay[i..],needle) as off {c++;i+=off+nl;while hay.len-i>=nl&&hay[i..i+nl]==needle {c++;i+=nl}}
   return c
  // Clear high bits before adding, to count exact hits without cross-byte carries.
- pat=_splat(needle[0]);low=~_SWAR_HIGH
+ pat=splat_byte(needle[0]);low=~_SWAR_HIGH
  while hay.len-i>=8:
   x=trust {_u64_le(hay.ptr,i)}^pat;c+=popcnt(~(x|((x&low)+low))&_SWAR_HIGH);i+=8
  while i<hay.len {if hay[i]==needle[0]: c++;i++}
@@ -383,7 +383,7 @@ _ascii_case(s str,low byte) Buf uses alloc:
  out=buf_with_cap(s.len);out.len=s.len
  for i,c in s: out[i]=c^(((c-low<26) as byte)<<5)
  out
-/// Returns an owned copy with ASCII letters converted to lowercase.
+/// Returns an owned copy with ASCII letters converted to lowercase. Other bytes are unchanged.
 to_lower(s str) Buf uses alloc: _ascii_case(s,'A')
 /// Returns an owned copy with ASCII letters converted to uppercase.
 to_upper(s str) Buf uses alloc: _ascii_case(s,'a')
@@ -420,7 +420,7 @@ SplitByte.next_u64() uint!badint:
  if done: fail badint
  s=src;lo=pos;c=sep;i=lo;hi=s.len;last=s.len-8
  if lo<=s.len&&s.len-lo>=8:
-  x=str_scan.u64_at(s,lo);hits=_hits(x^_splat(c))
+  x=str_scan.u64_at(s,lo);hits=zero_byte_hits(x^splat_byte(c))
   if hits!=0:
    n=ctz(hits)>>3;pos=lo+1+n;hi=lo+n;n>0 else badint
    d=str_int.head_digits(x,n)
@@ -452,7 +452,7 @@ Split.next_u64() uint!badint:
  if done||sep.len!=1: return parse_u64(next() ??"")?
  s=src;lo=pos;c=sep[0];i=lo;hi=s.len;last=s.len-8
  if lo<=s.len&&s.len-lo>=8:
-  x=str_scan.u64_at(s,lo);hits=_hits(x^_splat(c))
+  x=str_scan.u64_at(s,lo);hits=zero_byte_hits(x^splat_byte(c))
   if hits!=0:
    n=ctz(hits)>>3;pos=lo+1+n;hi=lo+n;n>0 else badint
    d=str_int.head_digits(x,n)
@@ -495,6 +495,6 @@ repeat(s str,n uint) Buf uses alloc:
  if n>_I64_MAX_U/s.len: vec.oom()
  total=s.len*n;p=trust {alloc(total)}
  trust:
-  if s.len==1: mem.fill_pattern64(p,total,_splat(s[0]))
+  if s.len==1: mem.fill_pattern64(p,total,splat_byte(s[0]))
   else: mem.repeat_into(p,s,total)
  Buf{ptr=p len=total cap=total}

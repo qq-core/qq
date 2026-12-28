@@ -1,0 +1,21 @@
+import std/str
+
+test "ASCII substring matching is bounded by the input slice":
+ text="!0123456aB\0cD!"
+ end=text.len-1
+ assert(str.contains_ignore_ascii(text[1..end],"AB\0CD"))
+ assert(!str.contains_ignore_ascii(text[1..end-1],"AB\0CD"))
+ assert(str.contains_ignore_ascii("--------a","A"))
+ assert(str.contains_ignore_ascii("--------A\xff\0z","a\xff\0Z"))
+ assert(!str.contains_ignore_ascii("--------{aBC","[Abc"))
+ assert(!str.contains_ignore_ascii("--------ABc{","aBc["))
+ assert(!str.contains_ignore_ascii("--------A{Bc","a[bC"))
+ assert(!str.contains_ignore_ascii("--------A\xc0Z","a\xe0z"))
+ assert(str.contains_ignore_ascii("","")&&!str.contains_ignore_ascii("","a"))
+
+test "ASCII substring matching handles repeated false anchors":
+ h=str.repeat("aCaC",128)
+ q=str.repeat("Ac",32);q.push("bC")
+ assert(!str.contains_ignore_ascii(h.as_str(),q.as_str()))
+ h.push_buf(&q)
+ assert(str.contains_ignore_ascii(h.as_str(),q.as_str()))
