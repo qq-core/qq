@@ -18,6 +18,7 @@ APPS = {
     "http/http": {},
     "reports/reports": {},
     "data/data": {},
+    "rg/ignore": {},
     "rg/search": {},
     "stacks/stacks": {},
     "terrain/terrain": {},
