@@ -1,4 +1,4 @@
-/// Preserve source qualifiers in field types and array lengths across imports and re-exports.
+/// Compare source types before grouping parameters and fields in signatures.
 import ast.*
 
 _length_member(name str) bool: name!="len"&&name!="size"&&name!="align"
@@ -15,3 +15,40 @@ _length(ctx const *Ctx,id uint) bool:
 pkg direct(ctx const *Ctx,t const *TyExpr) bool:
  if t.kind==TE_QUAL||t.kind==TE_GENERIC&&t.s.len>0: return true
  t.kind==TE_ARRAY&&(t.s2.len>0&&_length_member(t.s2)||t.c>0&&_length(ctx,t.c-1))
+
+pkg qualified(ctx const *Ctx,id uint) bool:
+ if id==NO: return false
+ t=ctx.tys[id]
+ if direct(ctx,&t): return true
+ if t.kind in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY: return qualified(ctx,t.a)
+ if t.kind in TE_VOID,TE_NAMED: return false
+ if t.kind in TE_FNPTR,TE_CLOSURE: if qualified(ctx,t.c): return true
+ for i..t.b {if qualified(ctx,ctx.ids[t.a+i]): return true}
+ false
+
+pkg same_type(ctx const *Ctx,a,b uint) bool:
+ if a==b: return true
+ if a==NO||b==NO: return false
+ ta=ctx.tys[a];tb=ctx.tys[b]
+ if ta.kind!=tb.kind||ta.flag!=tb.flag||ta.s!=tb.s||ta.s2!=tb.s2: return false
+ k=ta.kind
+ if k in TE_VOID,TE_NAMED,TE_QUAL: return true
+ if k in TE_PTR,TE_SLICE,TE_OPT: return same_type(ctx,ta.a,tb.a)
+ if k==TE_ARRAY:
+  return (ta.b==tb.b&&(ta.c==0)==(tb.c==0)&&
+   (ta.c==0||serve_inc_ast.same_expr(ctx,ctx,ta.c-1,tb.c-1))&&same_type(ctx,ta.a,tb.a))
+ if ta.b!=tb.b: return false
+ if (k==TE_FNPTR||k==TE_CLOSURE)&&!same_type(ctx,ta.c,tb.c): return false
+ if ta.error_contract!=tb.error_contract&&!_same_callable_errors(ctx,ta.error_contract,tb.error_contract): return false
+ for i..ta.b {if !same_type(ctx,ctx.ids[ta.a+i],ctx.ids[tb.a+i]): return false}
+ true
+
+_same_callable_errors(ctx const *Ctx,x,y word) bool:
+ if x==0||y==0: return false
+ a=ctx.callable_errors[(x as uint)-1];b=ctx.callable_errors[(y as uint)-1]
+ if a.closed!=b.closed||a.add_n!=b.add_n||a.sub_n!=b.sub_n: return false
+ for i..a.add_n:
+  s=a.add_s+i;t=b.add_s+i
+  if ctx.strs[s]!=ctx.strs[t]||!same_type(ctx,err_syntax.ty(ctx,s),err_syntax.ty(ctx,t)): return false
+ for i..a.sub_n: if ctx.strs[a.sub_s+i]!=ctx.strs[b.sub_s+i]: return false
+ true

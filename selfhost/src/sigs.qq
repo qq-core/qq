@@ -1,7 +1,7 @@
 /// Compact `qq sigs` formatter (checked + fast AST-only text/JSON) and shared formatting helpers.
 
 import ast.*;import pool.*;import tys.*
-import std/unicode
+import std/unicode;import sigs_qual: qualified,same_type
 struct SigsOpts: no_std,layout,lines,json,only_pub bool,roots uint
 SigsOpts.limit(n uint) uint: if roots>0&&roots<n: roots else: n
 struct LineIdx: offs Vec<uint>,nlines uint
@@ -270,48 +270,11 @@ _fmt_fparams(sm *Sema,ps,pn uint,show_use bool,sb *Buf,ast_start uint=NO) uses a
   if p.has_def {sb.push(" = ");doc_expr.write(sm.ctx,p.def_e,0,sb)}
  sb.push_byte(')')
 
-_qualified(ctx const *Ctx,id uint) bool:
- if id==NO: return false
- t=ctx.tys[id]
- if sigs_qual.direct(ctx,&t): return true
- if t.kind in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY: return _qualified(ctx,t.a)
- if t.kind in TE_VOID,TE_NAMED: return false
- if t.kind in TE_FNPTR,TE_CLOSURE: if _qualified(ctx,t.c): return true
- for i..t.b {if _qualified(ctx,ctx.ids[t.a+i]): return true}
- false
-
 pkg field_type(sm *Sema,id,ty uint) str uses alloc mem:
- if !_qualified(sm.ctx,id): return sm.fmt_ty(ty)
+ if !qualified(sm.ctx,id): return sm.fmt_ty(ty)
  b=str.buf_new()
  fmt_te_to(sm.ctx,id,&b)
  sm.ctx.sp.take(&b)
-
-_te_eq(ctx const *Ctx,a,b uint) bool:
- if a==b: return true
- if a==NO||b==NO: return false
- ta=ctx.tys[a];tb=ctx.tys[b]
- if ta.kind!=tb.kind||ta.flag!=tb.flag||ta.s!=tb.s||ta.s2!=tb.s2: return false
- k=ta.kind
- if k in TE_VOID,TE_NAMED,TE_QUAL: return true
- if k in TE_PTR,TE_SLICE,TE_OPT: return _te_eq(ctx,ta.a,tb.a)
- if k==TE_ARRAY:
-  return (ta.b==tb.b&&(ta.c==0)==(tb.c==0)&&
-   (ta.c==0||serve_inc_ast.same_expr(ctx,ctx,ta.c-1,tb.c-1))&&_te_eq(ctx,ta.a,tb.a))
- if ta.b!=tb.b: return false
- if (k==TE_FNPTR||k==TE_CLOSURE)&&!_te_eq(ctx,ta.c,tb.c): return false
- if ta.error_contract!=tb.error_contract&&!_same_callable_errors(ctx,ta.error_contract,tb.error_contract): return false
- for i..ta.b {if !_te_eq(ctx,ctx.ids[ta.a+i],ctx.ids[tb.a+i]): return false}
- true
-
-_same_callable_errors(ctx const *Ctx,x,y word) bool:
- if x==0||y==0: return false
- a=ctx.callable_errors[(x as uint)-1];b=ctx.callable_errors[(y as uint)-1]
- if a.closed!=b.closed||a.add_n!=b.add_n||a.sub_n!=b.sub_n: return false
- for i..a.add_n:
-  s=a.add_s+i;t=b.add_s+i
-  if ctx.strs[s]!=ctx.strs[t]||!_te_eq(ctx,err_syntax.ty(ctx,s),err_syntax.ty(ctx,t)): return false
- for i..a.sub_n: if ctx.strs[a.sub_s+i]!=ctx.strs[b.sub_s+i]: return false
- true
 
 _fmt_decl_ex(sm *Sema,mi uint,dl Decl,layout,incl_gen,only_pub bool,sb *Buf) bool uses alloc mem:
  k=dl.kind
@@ -361,7 +324,7 @@ _fmt_decl_ex(sm *Sema,mi uint,dl Decl,layout,incl_gen,only_pub bool,sb *Buf) boo
      grouped=ni<si.f_n&&same_field_scope(sm.ctx.fields[dl.c+ni],d)&&sm.sfields[si.f_s+ni].ty==f.ty
      if grouped:
       next=sm.ctx.fields[dl.c+ni].ty
-      if d.ty!=next&&(_qualified(sm.ctx,d.ty)||_qualified(sm.ctx,next)): grouped=_te_eq(sm.ctx,d.ty,next)
+      if d.ty!=next&&(qualified(sm.ctx,d.ty)||qualified(sm.ctx,next)): grouped=same_type(sm.ctx,d.ty,next)
      grouped_field=grouped&&!keep
      if keep||!grouped&&(f.ty!=T_U64||ni<si.f_n): _field_type(sb,field_type(sm,d.ty,f.ty),colon)
    sb.push_byte('}');return true
@@ -449,7 +412,7 @@ fmt_ast_params(ctx const *Ctx,ps,pn uint,keep_uint bool,sb *Buf,al ?const *find.
   has_nx=i+1 < pn
   nx_def=has_nx&&ctx.params[ps+i+1].def_e!=NO
   same_nx=(has_nx&&p.def_e==NO&&(!nx_def||is_uint_te(ctx,p.ty))&&
-   !p.use_fields&&!ctx.params[ps+i+1].use_fields&&_te_eq(ctx,p.ty,ctx.params[ps+i+1].ty))
+   !p.use_fields&&!ctx.params[ps+i+1].use_fields&&same_type(ctx,p.ty,ctx.params[ps+i+1].ty))
   if keep||!same_nx&&(keep_uint||!is_uint_te(ctx,p.ty)||(has_nx&&p.def_e==NO)):
    _param_type_sep(sb,p.name,p.use_fields,_prefix_array(ctx,p.ty));fmt_te_to(ctx,p.ty,sb,al)
   if p.def_e!=NO {sb.push(" = ");doc_expr.write(ctx,p.def_e,0,sb)}
@@ -484,7 +447,7 @@ fmt_ast_struct(ctx const *Ctx,dl Decl,only_pub,keep_uint bool,sb *Buf,al ?const 
   if !grouped_field: _field_prefix(fl,sb)
   first=false;sb.push(fl.name)
   ni=_next_field(ctx,dl,i,only_pub)
-  grouped=ni<dl.d&&same_field_scope(ctx.fields[dl.c+ni],fl)&&_te_eq(ctx,fl.ty,ctx.fields[dl.c+ni].ty)
+  grouped=ni<dl.d&&same_field_scope(ctx.fields[dl.c+ni],fl)&&same_type(ctx,fl.ty,ctx.fields[dl.c+ni].ty)
   grouped_field=grouped&&!keep
   if keep||!grouped&&(keep_uint||!is_uint_te(ctx,fl.ty)||ni<dl.d): ast_field_type(ctx,fl.ty,sb,colon,al)
  sb.push_byte('}');true
