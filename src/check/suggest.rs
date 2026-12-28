@@ -349,8 +349,9 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn suggest_literal_field(&mut self, ctx: &FnCtx, span: Span, ty: TyId, fields: &[LitField], i: usize, value: Span) {
-        let Some(name) = &fields[i].name else {
+    pub(super) fn suggest_literal_field(&mut self, ctx: &FnCtx, ty: TyId, (span, value): (Span, Span),
+        name: Option<&str>, occupied: &[bool]) {
+        let Some(name) = name else {
             self.diags.error("E115", span, format!("too many fields in literal for struct '{}'", self.types.display(ty)));
             return;
         };
@@ -359,11 +360,7 @@ impl Checker<'_> {
         if span.start != value.start && let Ty::Struct(sid) = *self.types.get(ty) {
             choice.fields(self, ctx, sid, false);
             if let Some(hit) = &choice.hit && !choice.ambiguous {
-                let slot = self.types.structs[sid.0 as usize].field_index(hit);
-                choice.ambiguous = fields.iter().enumerate().any(|(j, f)| match &f.name {
-                    Some(n) => n == hit,
-                    None => Some(j) == slot,
-                });
+                choice.ambiguous = self.types.structs[sid.0 as usize].field_index(hit).is_some_and(|k| occupied[k]);
             }
         }
         choice.report(self, "E115", span, format!("struct '{}' has no field '{name}'", self.types.display(ty)));

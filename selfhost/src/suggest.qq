@@ -311,7 +311,7 @@ typed(sm *Sema, code str, fi, ln, col uint, prefix str, ty uint, suffix str="") 
  msg = f"{prefix} '{sm.fmt_ty(ty)}'{suffix}"
  text=sm.ctx.sp.take(&msg);err_code(sm.ctx,code,fi,ln,col,text)
 
-literal_field(fc *chk.FnCtx, ty uint, ex const *Expr, index uint) uses alloc mem io:
+literal_field(fc *chk.FnCtx,ty uint,ex const *Expr,index uint,occupied []uint) uses alloc mem io:
  name=fc.sm.fmt_ty(ty);sm=fc.sm;ctx=sm.ctx;f=ctx.lfields[ex.b+index]
  if !f.has_name:
   msg = f"too many fields in literal for struct '{name}'"
@@ -324,9 +324,7 @@ literal_field(fc *chk.FnCtx, ty uint, ex const *Expr, index uint) uses alloc mem
   c = _fields(c, fc, sid, false)
   if c.hit.len > 0 && !c.ambiguous:
    slot = sm.field_idx(sid, c.hit)
-   for i..ex.c:
-    item = &ctx.lfields[ex.b + i]
-    if (if item.has_name: item.name == c.hit else: i == slot) { c.ambiguous = true; break }
+   for k in occupied: if k==slot {c.ambiguous=true;break}
  key = Expr{file=ex.file line=f.line col=f.col s=f.name}
  prefix = f"struct '{name}' has no field '"
  _report(ctx, key, c, "E115", prefix.as_str())

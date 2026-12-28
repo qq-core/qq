@@ -93,6 +93,35 @@ callback(f fn(uint) uint) bool: f==0
  pair = ([byte(1); n], 2)
 """, min_count=2, must_contain=("buf byte[32]", "vec.filled<T>(n, value)"),
          must_not_contain_re=r"\b(?:expected|unexpected)\b", selfhost_strict=True),
+    Case("operands_fixed_array_literal_diagnostic", "cap", "check", "err:E116", """struct Rec:
+ dig byte[32]
+ name str
+named() Rec: Rec{dig=byte[32]{}, name="ok"}
+positional() Rec: Rec{byte[32]{}, "ok"}
+multiline() Rec: Rec{dig=byte[
+ 32
+]{}, name="ok"}
+""", min_count=3, must_contain=("declare a zeroed local as 'buf byte[32]'", "list the array elements in '[...]'"),
+         must_not_contain_re=r"duplicate struct field|struct literal requires|undefined identifier|too many",
+         selfhost_strict=True),
+    Case("operands_fixed_array_literal_next_field", "cap", "check", "err:E115", """struct Rec:
+ dig byte[32]
+ name str
+ count uint
+fixable() Rec: Rec{dig=byte[32]{}, nme="ok", count=1}
+occupied() Rec: Rec{byte[32]{}, name="ok", 1, cout=2}
+""", min_count=2, allow_extra=("E116",),
+         must_contain=("declare a zeroed local as 'buf byte[32]'", "struct 'Rec' has no field 'nme' (try 'name')",
+                       "struct 'Rec' has no field 'cout'"),
+         must_not_contain_re=r"struct literal requires|undefined identifier|too many|try 'count'",
+         selfhost_strict=True),
+    Case("operands_fixed_array_literal_bound_value", "cap", "check", "pass", """struct Empty {}
+struct Rec:
+ dig byte[32]
+ more Empty
+ name str
+f(byte byte[32][33]) Rec: Rec{dig=byte[32]{}, name="ok"}
+""", selfhost_strict=True),
     Case("operands_bool_words_e010", "cap", "check", "err:E010", """f(a,b bool) bool:
  if a and not b:
   return true

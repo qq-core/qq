@@ -1,0 +1,97 @@
+/// Type and field diagnostics for source record literals.
+import ast.*;import chk.*;import tys.*
+
+pkg check(fc *FnCtx,id uint,ex Expr,ein,mode uint,stmt bool) uint:
+ st=if ex.a!=NO: mono.resolve_ty(fc.sm,fc.module,ex.a,fc.sub_s,fc.sub_n,ex.file,ex.line,ex.col,fc.report) else: ein
+ if st==NO||fc.sm.tys[st].kind!=K_STRUCT||fc.sm.source_record(st)==NO:
+  scope=fc.report&&stmt&&ex.a==NO&&ein==NO&&suggest.scope_error(fc.sm.ctx,ex)
+  before=fc.sm.ctx.errs
+  for i..ex.c: _=cexpr.check_expr(fc,fc.sm.ctx.lfields[ex.b+i].val,T_ERR)
+  if fc.report&&!scope&&st!=T_ERR&&!coalesce_chk.brace_error(fc.sm,ex,st,mode):
+   suggest.literal_error(fc.sm,id,ex,st,ein==NO&&ex.a==NO&&before==fc.sm.ctx.errs,stmt)
+  return T_ERR
+ sid=fc.sm.tys[st].a;safety_chk.check_foreign_struct_lit(fc,sid,ex)
+ si=fc.sm.structs[sid];n=ex.c;os=0;seen=0;skipped=0;skip_next=false
+ occupied=vec.new<uint>();have_order=false
+ for i..n:
+  lf=fc.sm.ctx.lfields[ex.b+i];pos=i-skipped
+  fi,recover=if skip_next: (NO,false) else: _field_slot(fc,ex,sid,i,pos)
+  if os==0&&(fi!=i||i>=64):
+   os=fc.sm.tids.len;for j..n {fc.sm.tids.push(j)}
+  if os!=0: fc.sm.tids[os+i]=fi
+  if skip_next {skipped++;skip_next=false;continue}
+  if fc.report&&fi!=NO:
+   bit=1 <<(fi & 63)
+   if (seen & bit)!=0:
+    for j..i:
+     if fc.sm.tids[os+j]==fi:
+      msg=f"duplicate struct field '{fc.sm.sfields[si.f_s+fi].name}'"
+      err_code(fc.sm.ctx,"E108",ex.file,lf.line,lf.col,fc.sm.ctx.sp.take(&msg))
+      break
+   seen|=bit
+   if safety_chk.check_field_privacy(fc,sid,fi,ex.file,lf.line,lf.col):
+    msg=f"cannot initialize readonly field '{fc.sm.sfields[si.f_s+fi].name}' outside its defining module"
+    err_code(fc.sm.ctx,"E114",ex.file,lf.line,lf.col,fc.sm.ctx.sp.take(&msg))
+  elif fc.report:
+   if lf.has_name&&!have_order {occupied=_field_order(fc,ex,sid);have_order=true}
+   suggest.literal_field(fc,st,&ex,i,occupied[..])
+  ft=if fi!=NO: fc.sm.sfields[si.f_s+fi].ty else: T_ERR
+  value=fc.sm.ctx.exprs[lf.val]
+  if recover:
+   next=fc.sm.ctx.lfields[ex.b+i+1].val
+   brace=fc.sm.ctx.exprs[next];brace.line=value.line;brace.col=value.col
+   suggest.literal_error(fc.sm,lf.val,brace,ft,false,false)
+   for e in [lf.val,value.a,value.b,next]: fc.sm.einfo[e].ty=T_ERR
+   skip_next=true
+  else: ccall.check_initializer(fc,lf.val,ft,value.file,value.line,value.col)
+ fc.sm.einfo[id].ord_s=os;fc.sm.einfo[id].ord_n=n
+ st
+
+_field_slot(fc *FnCtx,ex Expr,sid,source,pos uint) (uint,bool):
+ sm=fc.sm;si=sm.structs[sid];lf=sm.ctx.lfields[ex.b+source]
+ fi=if !lf.has_name: (if pos<si.f_n: pos else: NO)
+ elif pos<si.f_n&&sm.sfields[si.f_s+pos].name==lf.name: pos
+ else: sm.field_idx(sid,lf.name)
+ if !fc.report||fi==NO||source+1>=ex.c: return (fi,false)
+ following=if pos+1<si.f_n: sm.sfields[si.f_s+pos+1].ty else: T_ERR
+ next=sm.ctx.lfields[ex.b+source+1]
+ (fi,_zero_array_initializer(fc,lf.val,next,sm.sfields[si.f_s+fi].ty,following))
+
+// Compute the occupied slots on the first invalid field, before offering a name edit.
+_field_order(fc *FnCtx,ex Expr,sid uint) Vec<uint>:
+ occupied=vec.with_cap<uint>(ex.c);source=0;pos=0
+ while source<ex.c:
+  slot,recover=_field_slot(fc,ex,sid,source,pos)
+  if slot!=NO: occupied.push(slot)
+  source+=if recover: 2 else: 1
+  pos++
+ occupied
+
+// `byte[32]{}` can also be an index and an adjacent positional record.
+_zero_array_initializer(fc *FnCtx,id uint,next LitField,expected,following uint) bool:
+ sm=fc.sm;ctx=sm.ctx;value=ctx.exprs[id]
+ if value.kind!=EK_INDEX||value.flag||next.has_name||sm.tys[expected].kind!=K_ARRAY: return false
+ if ctx.exprs[value.b].kind!=EK_INT: return false
+ brace=ctx.exprs[next.val]
+ if brace.kind!=EK_STRUCT||brace.a!=NO||brace.c!=0||brace.flag: return false
+ ft=sm.unwrap_opts(following)
+ if sm.tys[ft].kind==K_STRUCT&&sm.source_record(ft)!=NO: return false
+ base=ctx.exprs[value.a];inner=sm.tys[expected].a
+ if base.kind!=EK_IDENT||base.file!=brace.file||base.line>brace.line||brace.col==0: return false
+ if base.line!=value.line||base.col!=value.col: return false
+ if scalar_by_name(base.s)!=inner||!(sm.is_int(inner)||sm.is_float(inner)): return false
+ start=suggest.name_start(ctx,base) else return false
+ raw=ctx.files[base.file].src;at=start
+ if base.line==brace.line:
+  if base.col>=brace.col: return false
+  at+=brace.col-base.col
+ else:
+  for i..brace.line-base.line:
+   n=str.index_of_byte(raw[at..],'\n') else return false
+   at+=n+1
+  at+=brace.col-1
+ end=start+base.s.len
+ if at>=raw.len||end>=at||raw[end]!='['||raw[at-1]!=']'||raw[at]!='{': return false
+ if fc.lookup(base.s)!=NO||cexpr.shadows_type(fc,base.s): return false
+ if imports.has_sym(sm,fc.module,base.s,imports.PK_VALUE): return false
+ imports.imported(sm,fc.module,base.s,imports.PK_VALUE)==NO

@@ -1,5 +1,5 @@
 use super::{MODE_BRACED_FALLBACK, MODE_PEER};
-use crate::ast::{Arena, AssignOp, ExprId, LitField, StmtId, TypeExpr};
+use crate::ast::{Arena, AssignOp, Expr, ExprId, LitField, StmtId, TypeExpr};
 use crate::check::collect::Checker;
 use crate::check::fx::{FnCtx, ImplicitField, MODE_CALLEE, MODE_STMT, MODE_VAL, NO_TY};
 use crate::check::ExprRes;
@@ -121,13 +121,8 @@ impl Checker<'_> {
                     }
                 }
                 if ty.is_none() && let Ty::Array { inner, .. } = *self.types.get(st) {
-                    let array = self.types.display(st);
-                    let msg = if fields.is_empty() && (self.types.is_int(inner) || self.types.is_float(inner)) {
-                        format!("declare a zeroed local as 'buf {array}' or list the array elements in '[...]'")
-                    } else {
-                        format!("expected '{array}' (use '[...]' for array elements)")
-                    };
-                    self.diags.error("E116", span, msg);
+                    let zeroed = fields.is_empty() && (self.types.is_int(inner) || self.types.is_float(inner));
+                    self.array_literal_error(span, st, zeroed);
                 } else if ty.is_none() && mode & MODE_BRACED_FALLBACK != 0
                     && self.sm.files.get(span.file.0 as usize)
                         .and_then(|f| f.src.as_bytes().get(span.start as usize)) == Some(&b'{') {
@@ -151,10 +146,14 @@ impl Checker<'_> {
         let si = sid.0 as usize;
         if self.struct_lit_needs_mem(ctx.module, sid, fields) { ctx.used_effects = ctx.used_effects.union(Effects::MEM); }
         let mut used = if ctx.report { vec![false; self.types.structs[si].fields.len()] } else { Vec::new() };
-        for (i, lf) in fields.iter().enumerate() {
+        let (mut skipped, mut skip_next) = (0, false);
+        let mut occupied = None;
+        for (source_i, lf) in fields.iter().enumerate() {
+            if std::mem::take(&mut skip_next) { skipped += 1; continue; }
+            let i = source_i - skipped;
             let fspan = arena.get_expr(lf.value).1;
             let info = &self.types.structs[si];
-            let slot = match &lf.name { Some(n) => info.field_index(n), None => (i < info.fields.len()).then_some(i) };
+            let (slot, recovery) = self.record_field_slot(arena, ctx, sid, fields, (source_i, i));
             let ft = slot.map_or(self.types.error, |k| info.fields[k].ty);
             if ctx.report {
                 if let Some(k) = slot {
@@ -165,12 +164,89 @@ impl Checker<'_> {
                         self.diags.error("E114", key, format!("cannot initialize readonly field '{}' outside its defining module", self.types.structs[si].fields[k].name));
                     }
                 } else {
-                    self.suggest_literal_field(ctx, lf.key_span(span.file, fspan), st, fields, i, fspan);
+                    let name = lf.name.as_deref();
+                    let slots: &[bool] = if name.is_some() {
+                        occupied.get_or_insert_with(|| self.record_field_order(arena, ctx, sid, fields))
+                    } else { &[] };
+                    let key = lf.key_span(span.file, fspan);
+                    self.suggest_literal_field(ctx, st, (key, fspan), name, slots);
                 }
             }
-            self.check_initializer(arena, ctx, lf.value, Some(ft), fspan);
+            if let Some(ids) = recovery {
+                self.array_literal_error(fspan, ft, true);
+                for id in ids { self.expr_ty[id.0 as usize] = self.types.error; }
+                skip_next = true;
+            } else {
+                self.check_initializer(arena, ctx, lf.value, Some(ft), fspan);
+            }
         }
         st
+    }
+
+    fn record_field_slot(&self, arena: &Arena, ctx: &FnCtx, sid: StructId, fields: &[LitField],
+        (source, pos): (usize, usize)) -> (Option<usize>, Option<[ExprId; 4]>) {
+        let info = &self.types.structs[sid.0 as usize];
+        let lf = &fields[source];
+        let slot = match &lf.name { Some(n) => info.field_index(n), None => (pos < info.fields.len()).then_some(pos) };
+        let recovery = if ctx.report && let (Some(k), Some(next)) = (slot, fields.get(source + 1)) {
+            let following = info.fields.get(pos + 1).map(|f| f.ty);
+            self.zero_array_initializer(arena, ctx, (lf.value, next), info.fields[k].ty, following)
+        } else { None };
+        (slot, recovery)
+    }
+
+    // Compute the occupied slots on the first invalid field, before offering a name edit.
+    fn record_field_order(&self, arena: &Arena, ctx: &FnCtx, sid: StructId, fields: &[LitField]) -> Vec<bool> {
+        let mut occupied = vec![false; self.types.structs[sid.0 as usize].fields.len()];
+        let (mut source, mut pos) = (0, 0);
+        while source < fields.len() {
+            let (slot, recovery) = self.record_field_slot(arena, ctx, sid, fields, (source, pos));
+            if let Some(k) = slot { occupied[k] = true; }
+            source += 1 + usize::from(recovery.is_some());
+            pos += 1;
+        }
+        occupied
+    }
+
+    // `byte[32]{}` can also be an index and an adjacent positional record.
+    fn zero_array_initializer(&self, arena: &Arena, ctx: &FnCtx, (value, next): (ExprId, &LitField),
+        expected: TyId, following_ty: Option<TyId>) -> Option<[ExprId; 4]> {
+        let (expr, span) = arena.get_expr(value);
+        let Expr::Index { base, idx, checked: false } = *expr else { return None };
+        let Ty::Array { inner, .. } = *self.types.get(expected) else { return None };
+        if next.name.is_some() || !matches!(arena.get_expr(idx).0, Expr::Int(_)) { return None; }
+        let (brace, right) = arena.get_expr(next.value);
+        if span.file != right.file || span.end != right.start
+            || !matches!(brace, Expr::StructLit { ty: None, fields } if fields.is_empty())
+        { return None; }
+        if self.unwrap_exp(following_ty).and_then(|t| self.types.source_record(t)).is_some_and(|(_, p)| !p) {
+            return None;
+        }
+        let (base_expr, left) = arena.get_expr(base);
+        let Expr::Ident(name) = base_expr else { return None };
+        if span.start != left.start || self.types.scalar_by_name(name) != Some(inner)
+            || !(self.types.is_int(inner) || self.types.is_float(inner))
+        { return None; }
+        let raw = self.sm.files.get(span.file.0 as usize)?.src.as_bytes();
+        let written = raw.get(span.start as usize..span.end as usize)?;
+        if raw.get(right.start as usize) != Some(&b'{') || raw.get(left.end as usize) != Some(&b'[')
+            || written.last() != Some(&b']')
+        { return None; }
+        if ctx.lookup(name).is_some() || ctx.lookup_capture(name).is_some()
+            || self.lookup_implicit_field(ctx, name).is_some() || self.has_value(ctx.module, name)
+            || !matches!(self.find_imported_mod_ro(ctx.module, name, Self::has_value), Ok(None))
+        { return None; }
+        Some([value, base, idx, next.value])
+    }
+
+    fn array_literal_error(&mut self, span: Span, ty: TyId, zeroed: bool) {
+        let array = self.types.display(ty);
+        let msg = if zeroed {
+            format!("declare a zeroed local as 'buf {array}' or list the array elements in '[...]'")
+        } else {
+            format!("expected '{array}' (use '[...]' for array elements)")
+        };
+        self.diags.error("E116", span, msg);
     }
 
     pub(super) fn check_array_lit(&mut self, arena: &Arena, ctx: &mut FnCtx, id: ExprId, elems: &[ExprId], exp_in: Option<TyId>) -> TyId {
