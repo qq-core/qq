@@ -222,6 +222,40 @@ main() int:
  return 7
 """
 
+FIELD_STORES = """
+struct Inner: lane i32[2]
+packed struct Cell: wide uint, narrow i16, inner Inner, link const *byte, tail byte
+
+Cell.update(x i16,w uint):
+ narrow=x
+ narrow max= -21004
+ narrow--
+ wide=w
+ wide++
+ wide+=9
+ wide min= 0xabcdefff0000000a
+
+write(p *Cell,i uint,v i32):
+ with p
+ inner.lane[i]=v
+ inner.lane[i]+=7
+ inner.lane[i] min= -2000003900
+
+main() int uses mem:
+ a byte=67
+ b byte=93
+ cell=Cell{0,12,Inner{[13,14]},&a,15}
+ rows=[cell,cell]
+ rows[1].link=&b
+ rows[1].update(-22000,0xabcdeffeffffffff)
+ write(&rows[1],1,-2000004000)
+ assert(rows[1].tail==15 && *rows[1].link==93)
+ assert(rows[1].wide==0xabcdefff00000009 && rows[1].narrow == -21005)
+ assert(rows[1].inner.lane[0]==13 && rows[1].inner.lane[1] == -2000003993)
+ assert(rows[0].wide==0 && *rows[0].link==67 && rows[0].tail==15)
+ return 7
+"""
+
 
 def run_matrix(qq, work, source, fixture, label, extra_flags, build_env):
     source.write_text(fixture.lstrip(), encoding="utf-8")
@@ -275,6 +309,10 @@ def main():
         run_matrix(
             qq, work, work / "calls.qq", CALL_SOURCE, "packed direct, indirect and interface returns",
             [], build_env,
+        )
+        run_matrix(
+            qq, work, work / "stores.qq", FIELD_STORES, "packed field assignments and updates",
+            ["--stack-limit", "4096"], build_env,
         )
 
 

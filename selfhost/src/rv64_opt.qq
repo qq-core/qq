@@ -332,7 +332,7 @@ try_assign_fast(g *RGen, sid uint, st Stmt, si StmtInfo) bool uses alloc mem:
    dbl = sm.tys[tt].a == 64; fmv_from_gpr(&g.a, dbl, FT0, pr); emit_fp_tree(g, st.c, tt, FT1)
    fp_result(&g.a,dbl,bop,pr);return true
   return false
- if !is_scalar(sm, tt): return false
+ if !is_scalar(sm,tt)||rv_packed_opt.byte_field(g,st.a,tt): return false
  // Fast RK_SELF_FIELD store when self is pinned
  if aei.rk == RK_SELF_FIELD && st.b == AO_SET && g.self_reg != 0 && (is_callee_saved(g.self_reg) || is_call_free(sm, st.c)) && drop_plan.rep_act(sm, sid, 0).lid == NO:
   off = sm.sfields[sm.structs[aei.r1].f_s + aei.r2].off as int

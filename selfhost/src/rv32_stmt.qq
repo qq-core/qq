@@ -155,17 +155,7 @@ _emit_assign(g *RGen, sid uint, st Stmt, si StmtInfo):
  if aei.rk == RK_LOCAL && is_scalar(g.sm, tt) && st.b != AO_QQ:
   lid = aei.r1; pr = if lid < g.loc_reg.len: g.loc_reg[lid] else: 0
   if st.b == AO_SET { if !(pr != 0 && rv32_opt.try_emit_to32(g, st.c, pr, tt)) { rv32_expr.emit_coerce(g, st.c, tt, 0); st_loc(g, lid, tt) }; return }
-  if st.b == AO_MAX || st.b == AO_MIN:
-   if !is_i64(g.sm, tt):
-    rv32_expr.emit_coerce(g, st.c, tt, 0); ld_loc_to(g, T0, lid, tt); sg = g.sm.is_signed(tt)
-    if st.b == AO_MAX { if sg: g.a.slt(T2, T0, A0) else: g.a.sltu(T2, T0, A0) }
-    else { if sg: g.a.slt(T2, A0, T0) else: g.a.sltu(T2, A0, T0) }
-    g.a.bcc(BR_EQ, T2, ZERO, 2); g.a.mv(T0, A0); st_loc_from(g, T0, lid, tt); return
-   rv32_expr.emit_coerce(g, st.c, tt, 0); ns = alloc_tmp(g, 8, 8); st64_fp(g, A0, A1, ns)
-   ld64_fp(g, T0, T1, g.loc_off[lid])
-   rv32_expr.emit_cmp64(g, if st.b == AO_MAX: BO_GT else: BO_LT, g.sm.is_signed(tt))
-   j_keep = g.a.b_fwd(BR_EQ, A0, ZERO); ld64_fp(g, A0, A1, ns); st64_fp(g, A0, A1, g.loc_off[lid])
-   g.a.patch_j_here(j_keep); return
+  if st.b in AO_MAX,AO_MIN {rv_stmt.assign_bound(g,st,tt);return}
   bop = ao_to_bo(st.b); if bop == 0: bop = BO_ADD
   if is_i64(g.sm, tt):
    cx = g.sm.ctx.exprs[st.c]
@@ -184,35 +174,7 @@ _emit_assign(g *RGen, sid uint, st Stmt, si StmtInfo):
   rv32_expr.emit_bin32(g, bop, tt); st_loc_from(g, A0, lid, tt); return
  rv32_expr.emit_addr(g,st.a)
  if st.b==AO_SET&&ra.lid==NO&&try_opt_frame_set(g,st,tt): return
- aslot=alloc_tmp(g,4,4);st_w_fp(g,A0,aslot)
- if st.b == AO_SET:
-  if is_scalar(g.sm, tt) { rv32_expr.emit_coerce(g, st.c, tt, 0); ld_w_fp(g, T0, aslot); st_val_addr(g, T0, tt) }
-  else:
-   ts = alloc_tmp_ty(g, tt); rv32_expr.emit_coerce(g, st.c, tt, ts)
-   if ra.kind == drop_plan.REP_ADDR: call_close_slot(g, aslot, ra.cfid, true)
-   ld_w_fp(g, T0, aslot); fp_addr(g, T1, ts); emit_copy(g, T0, T1, g.sm.ty_size(tt))
-  return
- if st.b==AO_QQ {emit_opt_assign(g,st,tt,aslot);return}
- if g.sm.is_float(tt) { set_err(g, "riscv32-raw: floating-point not supported on RV32IM"); return }
- if st.b == AO_MAX || st.b == AO_MIN:
-  if is_i64(g.sm, tt):
-   rv32_expr.emit_coerce(g, st.c, tt, 0); ns = alloc_tmp(g, 8, 8); st64_fp(g, A0, A1, ns)
-   ld_w_fp(g, T4, aslot); g.a.load64(T0, T1, T4, 0)
-   rv32_expr.emit_cmp64(g, if st.b == AO_MAX: BO_GT else: BO_LT, g.sm.is_signed(tt))
-   j_keep = g.a.b_fwd(BR_EQ, A0, ZERO); ld64_fp(g, A0, A1, ns); ld_w_fp(g, T0, aslot); g.a.store64(A0, A1, T0, 0)
-   g.a.patch_j_here(j_keep); return
-  rv32_expr.emit_coerce(g, st.c, tt, 0); ld_w_fp(g, T1, aslot); ld_sc_addr(g, T0, T1, tt); sg = g.sm.is_signed(tt)
-  if st.b == AO_MAX { if sg: g.a.slt(T2, T0, A0) else: g.a.sltu(T2, T0, A0) }
-  else { if sg: g.a.slt(T2, A0, T0) else: g.a.sltu(T2, A0, T0) }
-  g.a.bcc(BR_EQ, T2, ZERO, 2); g.a.mv(T0, A0); st_sc_addr(g, T0, T1, tt); return
- bop = ao_to_bo(st.b); if bop == 0: bop = BO_ADD
- if is_i64(g.sm, tt):
-  if bop == BO_SHL || bop == BO_SHR { rv32_expr.emit_val(g, st.c, 0); g.a.mv(T0, A0) }
-  else { rv32_expr.emit_coerce(g, st.c, tt, 0); g.a.mv(T0, A0); g.a.mv(T1, A1) }
-  ld_w_fp(g, T4, aslot); g.a.load64(A0, A1, T4, 0); rv32_expr.emit_bin64(g, bop, tt)
-  ld_w_fp(g, T4, aslot); g.a.store64(A0, A1, T4, 0); return
- rv32_expr.emit_val(g, st.c, 0); g.a.mv(T0, A0); ld_w_fp(g, T1, aslot); ld_sc_addr(g, A0, T1, tt)
- rv32_expr.emit_bin32(g, bop, tt); ld_w_fp(g, T1, aslot); st_sc_addr(g, A0, T1, tt)
+ rv_stmt.assign_addr(g,st,tt,ra)
 
 _emit_invs(g *RGen,st Stmt,in_body bool=false):
  if g.release||st.f==0: return

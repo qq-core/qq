@@ -68,6 +68,11 @@ pkg st_frame(g *RGen,rs,off,ty,width uint) uses alloc:
 
 pkg st_opt_val_fp(g *RGen,off,ty uint) uses alloc: st_val_fp(g,off,ty)
 
+pkg st_field(g *RGen,eid,ty,src,base uint,hi uint=A1) uses alloc:
+ if byte_field(g,eid,ty): _st_val_bytes(g,base,0,ty,val_width(g,ty),src,hi)
+ elif is_pair(g,ty): g.a.store64(src,hi,base,0)
+ else: st_sc_addr(g,src,base,ty)
+
 pkg st_opt_val_addr(g *RGen,base,ty,off uint) uses alloc:
  width=val_width(g,ty)
  if width <=1||_aligned(off,width) {st_val_addr(g,base,ty);return}
@@ -202,9 +207,9 @@ _ld_bytes(g *RGen,rd,base uint,off int,n uint,sign bool=false) uses alloc:
   g.a.load_sz(tmp,base,off+(i as int),1,sign&&last)
   g.a.slli(tmp,tmp,i * 8);g.a.or_(if last: rd else: acc,acc,tmp)
 
-_st_val_bytes(g *RGen,base uint,off int,ty,width uint,src uint=A0) uses alloc:
+_st_val_bytes(g *RGen,base uint,off int,ty,width uint,src uint=A0,hi uint=A1) uses alloc:
  if is_pair(g,ty) {
-  _st_bytes(g,base,src,off,4,A1);_st_bytes(g,base,A1,off+4,4)
+  _st_bytes(g,base,src,off,4,hi);_st_bytes(g,base,hi,off+4,4)
  } elif !g.a.rv64&&is_ptr_like(g.sm,ty) {
   _st_bytes(g,base,src,off,4);_st_bytes(g,base,ZERO,off+4,4)
  } else: _st_bytes(g,base,src,off,width)

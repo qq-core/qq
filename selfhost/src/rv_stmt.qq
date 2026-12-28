@@ -1,5 +1,5 @@
 /// Shared statement order, initialization and cleanup for both RISC-V widths.
-import ast.*;import tys.*;import rv_common.*
+import ast.*;import tys.*;import rv_common.*;import rv_packed_opt.*
 
 pkg emit(g *RGen,sid uint) uses alloc mem:
  m=g.tcur;st=g.sm.ctx.stmts[sid];si=g.sm.sinfo[sid];k=st.kind
@@ -26,12 +26,12 @@ pkg emit(g *RGen,sid uint) uses alloc mem:
   if pr!=0&&!pair {g.a.addi(pr,pr,inc);norm_reg(g,pr,tt)}
   else:
    if wide: rv64_expr.emit_addr(g,st.a) else: rv32_expr.emit_addr(g,st.a)
+   ld_field(g,st.a,tt,T0,A0,0,T1)
    if pair:
-    g.a.load64(T0,T1,A0,0)
     if st.flag {g.a.addi(T0,T0,1);g.a.seqz(T2,T0);g.a.add(T1,T1,T2)}
     else {g.a.seqz(T2,T0);g.a.addi(T0,T0,-1);g.a.sub(T1,T1,T2)}
-    g.a.store64(T0,T1,A0,0)
-   else {ld_sc_addr(g,T0,A0,tt);g.a.addi(T0,T0,inc);norm_reg(g,T0,tt);st_sc_addr(g,T0,A0,tt)}
+   else {g.a.addi(T0,T0,inc);norm_reg(g,T0,tt)}
+   st_field(g,st.a,tt,T0,A0,T1)
   emit_stmt_acts(g,sid)
  elif k==SK_DEFER {emit_stmt_acts(g,sid);g.clean.push(Cleanup{s=st.a n=st.b cfid=NO})}
  elif k==SK_UNPACK: rv_unpack.emit(g,sid,st,si)
@@ -48,3 +48,58 @@ pkg emit(g *RGen,sid uint) uses alloc mem:
  elif wide: rv64_stmt.control(g,sid,st,si)
  else: rv32_stmt.control(g,sid,st,si)
  reset_tmp(g,m)
+
+_coerce(g *RGen,eid,ty,dst uint) uses alloc mem:
+ if g.a.rv64: rv64_expr.emit_coerce(g,eid,ty,dst) else: rv32_expr.emit_coerce(g,eid,ty,dst)
+
+// A local uses its register or frame slot. Other destinations have a saved address.
+pkg assign_bound(g *RGen,st Stmt,tt uint,slot uint=NO) uses alloc mem:
+ lid=g.sm.einfo[st.a].r1;upper=st.b==AO_MAX
+ _coerce(g,st.c,tt,0)
+ if is_pair(g,tt):
+  ns=alloc_tmp(g,8,8);st64_fp(g,A0,A1,ns)
+  if slot==NO: ld64_fp(g,T0,T1,g.loc_off[lid])
+  else {ld_w_fp(g,T4,slot);ld_field(g,st.a,tt,T0,T4,0,T1)}
+  rv32_expr.emit_cmp64(g,if upper: BO_GT else: BO_LT,g.sm.is_signed(tt))
+  keep=g.a.b_fwd(BR_EQ,A0,ZERO);ld64_fp(g,A0,A1,ns)
+  if slot==NO: st64_fp(g,A0,A1,g.loc_off[lid])
+  else {ld_w_fp(g,T0,slot);st_field(g,st.a,tt,A0,T0)}
+  g.a.patch_j_here(keep);return
+ if slot==NO: ld_loc_to(g,T0,lid,tt)
+ else {ld_w_fp(g,T1,slot);ld_field(g,st.a,tt,T0,T1)}
+ if g.sm.is_float(tt):
+  dbl=g.sm.tys[tt].a==64
+  rv64_asm.fmv_from_gpr(&g.a,dbl,FT0,A0);rv64_asm.fmv_from_gpr(&g.a,dbl,FT1,T0)
+  if upper: rv64_asm.flt(&g.a,dbl,T2,FT1,FT0) else: rv64_asm.flt(&g.a,dbl,T2,FT0,FT1)
+ else:
+  l=if upper: T0 else: A0;r=if upper: A0 else: T0
+  if g.sm.is_signed(tt): g.a.slt(T2,l,r) else: g.a.sltu(T2,l,r)
+ g.a.bcc(BR_EQ,T2,ZERO,2);g.a.mv(T0,A0)
+ if slot==NO: st_loc_from(g,T0,lid,tt)
+ else: st_field(g,st.a,tt,T0,T1)
+
+// Evaluate the destination once and save its address across the right-hand side.
+pkg assign_addr(g *RGen,st Stmt,tt uint,ra drop_plan.RepAct) uses alloc mem:
+ slot=alloc_w(g);st_w_fp(g,A0,slot)
+ if st.b==AO_SET:
+  if is_scalar(g.sm,tt) {_coerce(g,st.c,tt,0);ld_w_fp(g,T0,slot);st_field(g,st.a,tt,A0,T0)}
+  else:
+   ts=alloc_tmp_ty(g,tt);_coerce(g,st.c,tt,ts)
+   if ra.kind==drop_plan.REP_ADDR: call_close_slot(g,slot,ra.cfid,true)
+   ld_w_fp(g,T0,slot);fp_addr(g,T1,ts);emit_copy(g,T0,T1,g.sm.ty_size(tt))
+  return
+ if st.b==AO_QQ {emit_opt_assign(g,st,tt,slot);return}
+ if !g.a.rv64&&g.sm.is_float(tt) {set_err(g,"riscv32-raw: floating-point not supported on RV32IM");return}
+ if st.b in AO_MAX,AO_MIN {assign_bound(g,st,tt,slot);return}
+ bop=ao_to_bo(st.b);if bop==0: bop=BO_ADD
+ pair=is_pair(g,tt);pair_rhs=pair&&!(bop in BO_SHL,BO_SHR)
+ if g.a.rv64: rv64_expr.emit_coerce(g,st.c,bk_util.fp_rhs(tt),0)
+ elif pair_rhs: rv32_expr.emit_coerce(g,st.c,tt,0)
+ else: rv32_expr.emit_val(g,st.c,0)
+ g.a.mv(T0,A0);if pair_rhs: g.a.mv(T1,A1)
+ base=if pair: T4 else: T1
+ ld_w_fp(g,base,slot);ld_field(g,st.a,tt,A0,base)
+ if g.a.rv64: rv64_expr.emit_bin_op(g,bop,tt)
+ elif pair: rv32_expr.emit_bin64(g,bop,tt)
+ else: rv32_expr.emit_bin32(g,bop,tt)
+ ld_w_fp(g,base,slot);st_field(g,st.a,tt,A0,base)
