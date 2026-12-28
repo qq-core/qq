@@ -1,6 +1,6 @@
 # Profile a qq program
 
-Where does the time go when you read eight million rows? On x86-64 or ARM64 Linux, `qq profile` builds an optimized executable, runs it once and shows where it spent CPU time.
+Where does the time go when you read eight million rows? On x86-64 or ARM64 Linux, `qq profile` builds a static release executable, runs it once and shows where it spent CPU time.
 
 ## Save a run
 
