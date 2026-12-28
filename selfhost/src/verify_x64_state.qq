@@ -10,7 +10,8 @@ pkg struct XMem:
  valid,known,exact uint
  addr int[XMEM_N]
  hi int[XMEM_N]
- alias uint[XMEM_N]
+ // One bit per general-purpose register.
+ alias u16[XMEM_N]
 
 pkg struct XSt:
  pc uint
@@ -123,7 +124,7 @@ range_cap_one(st *XSt,reg uint,hi int) bool:
  slots=st.mem.valid
  while slots!=0:
   i=ctz(slots);slots&=slots-1
-  if (st.mem.alias[i]&bit)!=0: st.mem._cap(i,hi)
+  if ((st.mem.alias[i] as uint)&bit)!=0: st.mem._cap(i,hi)
  true
 
 pkg range_add(st *XSt,reg uint,amount int):
@@ -179,7 +180,7 @@ pkg mem_kill_mask(st *XSt,mask uint):
  slots=st.mem.valid
  while slots!=0:
   i=ctz(slots);slots&=slots-1
-  st.mem.alias[i]&=~mask
+  st.mem.alias[i]&=~(mask as u16)
   if st.mem.alias[i]==0&&(st.mem.known&(1<<i))==0: st.mem.valid&=~(1<<i)
 
 pkg mem_find(m const *XMem,addr int) uint:
@@ -203,7 +204,7 @@ pkg mem_load(st *XSt,addr int,dst uint):
  i=_mem_slot(&st.mem,addr)
  if i==XMEM_N: return
  if (st.mem.known&(1<<i))!=0: range_set(st,dst,st.mem.hi[i])
- st.mem.alias[i]|=1<<dst
+ st.mem.alias[i]|=(1<<dst) as u16
 
 pkg mem_invalidate_span(st *XSt,addr,end int):
  if st.cmp_kind==7&&addr<(st.cmp_left as int)+8&&(st.cmp_left as int)<end: st.cmp_kind=0
@@ -227,7 +228,7 @@ pkg mem_store(st *XSt,addr int,src uint,value int,exact bool=true):
  bit=1<<i
  st.mem.known&=~bit;st.mem.exact&=~bit;st.mem.alias[i]=0
  if src<16:
-  st.mem.alias[i]=1<<src
+  st.mem.alias[i]=(1<<src) as u16
   if (st.range_valid&(1<<src))==0: return
   value=st.range_hi[src]
   exact=(st.range_floor_valid&(1<<src))!=0&&st.range_lo[src]==value
@@ -240,7 +241,7 @@ pkg mem_cap(st *XSt,addr,hi int):
  i=_mem_slot(&st.mem,addr)
  if i==XMEM_N: return
  st.mem._cap(i,hi)
- peers=st.mem.alias[i]
+ peers=st.mem.alias[i] as uint
  while peers!=0:
   reg=ctz(peers);peers&=peers-1
   range_cap(st,reg,st.mem.hi[i])
@@ -400,7 +401,7 @@ pkg transfer(st *XSt,meta XMeta,k,reg,wm,mb uint,imm int,mem_indexed bool):
     if (st.mem.exact&bit)!=0: ck=1
    elif st.mem.alias[mi]!=0:
     ck=2;cmp_right=0
-    while cmp_right<16&&(st.mem.alias[mi]&(1<<cmp_right))==0: cmp_right++
+    while cmp_right<16&&((st.mem.alias[mi] as uint)&(1<<cmp_right))==0: cmp_right++
     if cmp_right>=16: ck=0
    else: ck=0
   else: ck=0

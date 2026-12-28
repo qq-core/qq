@@ -222,7 +222,7 @@ _join_mem(a *XMem,incoming const *XSt,growth *XGrowth) bool:
     slot=bit<<16
     // Different entry paths can increase an invariant spill's bound.
     // Widen like a register, clipping only to a live comparison operand.
-    limit=if (b.alias[j]&incoming.edge_mask)!=0: incoming.edge_hi else: -1
+    limit=if ((b.alias[j] as uint)&incoming.edge_mask)!=0: incoming.edge_hi else: -1
     a.hi[i]=if incoming.backedge: _widen(b.hi[j],limit,slot,growth,incoming.edge_fixed) else: b.hi[j]
     changed=true
   if peers==0&&(a.known&bit)==0: a.valid&=~bit
