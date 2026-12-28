@@ -137,6 +137,7 @@ test "HTTP/2 applies the initial header limit without consuming stream one":
  first=h2.read_frame_deadline(&srv,16384,dl)?
  assert(_ack(&first)&&srv.poll_events(net.POLL_IN,0)?==0)
  h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,"\x00\x06\x00\x00\x00\xad",dl)?
+ assert(cli.c.poll_read(net.deadline_remaining(dl)))
  h2.write_frame_deadline(&srv,h2.FT_HEADERS,_DONE,1,"\x88",dl)?
  reply=cli.send_timeout(&cfg,&req,0,net.deadline_remaining(dl))?
  ack=h2.read_frame_deadline(&srv,16384,dl)?

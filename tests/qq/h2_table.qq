@@ -82,8 +82,12 @@ test "The next request signals the smallest pending HPACK reduction once":
  first=cli.send_timeout(&cfg,&rq,0,net.deadline_remaining(dl))?
  head=h2_peer.read_first_request(&srv,dl)?
  assert(first.status==200&&(head.flags&h2.FL_PRIORITY)!=0&&str.starts_with(head.payload.as_str()[5..],"\x82"))
+ // Queue the three changes together before opening the next stream.
+ wire=str.buf_new()
  for table in ["\x00\x01\x00\x00\x00\x40","\x00\x01\x00\x00\x00\x00","\x00\x01\x00\x00\x10\x00"]:
-  h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,table,dl)?
+  h2.encode_frame(&wire,h2.FT_SETTINGS,0,0,table)?
+ _=srv.write_str_deadline(wire.as_str(),dl)?
+ assert(cli.c.poll_read(net.deadline_remaining(dl)))
  for id in [3,5]:
   h2.write_frame_deadline(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,id as word,"\x88",dl)?
   rs=cli.send_timeout(&cfg,&rq,0,net.deadline_remaining(dl))?
