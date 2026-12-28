@@ -77,6 +77,7 @@ Definition, callees, refs. -b caps UTF-8 bytes (min 4), an upper bound on byte-l
  elif cmd in "verify","v": Entry{_verify,
   r"usage: qq verify [--brief] [--root-only] [--no-tests] [--smt-dir dir] [--json] [--timings] [files...]   v=--brief
 Verify req/ens contracts and bounds/division obligations.
+Exit 0 can include unknown or assumed obligations. Check both totals.
 --root-only shows obligations from selected files while keeping global totals and exit status.
   qq verify --json --root-only src/main.qq
 "}
