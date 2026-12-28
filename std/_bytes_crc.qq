@@ -1,0 +1,48 @@
+// IEEE CRC-32 folding and combination tables.
+
+import std/str_scan: u64_at
+
+// For d in 0..15 the halves store raw CRCs of a zero-filled lane seeded with d<<24 and d<<28.
+// One more zero byte is equivalent to shifting that initial byte down eight bits.
+pkg const M1K u32[32]=[
+ 0x00000000,0x14c9134f,0x2992269e,0x3d5b35d1,0x53244d3c,0x47ed5e73,0x7ab66ba2,0x6e7f78ed,
+ 0xa6489a78,0xb2818937,0x8fdabce6,0x9b13afa9,0xf56cd744,0xe1a5c40b,0xdcfef1da,0xc837e295,
+ 0x00000000,0x97e032b1,0xf4b16323,0x63515192,0x3213c007,0xa5f3f2b6,0xc6a2a324,0x51429195,
+ 0x6427800e,0xf3c7b2bf,0x9096e32d,0x0776d19c,0x56344009,0xc1d472b8,0xa285232a,0x3565119b
+]
+
+pkg const M256 u32[32]=[
+ 0x00000000,0xd4b8c91a,0x72009475,0xa6b85d6f,0xe40128ea,0x30b9e1f0,0x9601bc9f,0x42b97585,
+ 0x13735795,0xc7cb9e8f,0x6173c3e0,0xb5cb0afa,0xf7727f7f,0x23cab665,0x8572eb0a,0x51ca2210,
+ 0x00000000,0x26e6af2a,0x4dcd5e54,0x6b2bf17e,0x9b9abca8,0xbd7c1382,0xd657e2fc,0xf0b14dd6,
+ 0xec447f11,0xcaa2d03b,0xa1892145,0x876f8e6f,0x77dec3b9,0x51386c93,0x3a139ded,0x1cf532c7
+]
+
+_crc_sh(v u32,m const *u32[32]) u32:
+ r u32=0;x=v as uint
+ for _..4:
+  r=crc32_u8(r,0)^(*m)[x&15]^(*m)[16+((x>>4)&15)]
+  x>>=8
+ r
+
+pkg fold4(s str,c u32,lane uint,m const *u32[32]) u32:
+ if lane==0||s.len<lane*4: return c
+ s0=s[..lane];s1=s[lane..lane*2];s2=s[lane*2..lane*3];s3=s[lane*3..lane*4]
+ if s0.len<lane||s1.len<lane||s2.len<lane||s3.len<lane: return c
+ c0=c;c1 u32=0;c2 u32=0;c3 u32=0;j=0
+ while lane>=8&&j<=lane-8:
+  w0=u64_at(s0,j);c0=crc32_u64(c0,w0)
+  w1=u64_at(s1,j);c1=crc32_u64(c1,w1)
+  w2=u64_at(s2,j);c2=crc32_u64(c2,w2)
+  w3=u64_at(s3,j);c3=crc32_u64(c3,w3)
+  j+=8
+ _crc_sh(_crc_sh(_crc_sh(c0,m)^c1,m)^c2,m)^c3
+
+// Each bit of the byte count selects x^(8 * 2^i) modulo the IEEE polynomial.
+// Coefficients are stored low degree first. The powers repeat after 32 squarings.
+pkg const POWERS u32[32]=[
+ 0x00000100,0x00010000,0x04c11db7,0x490d678d,0xe8a45605,0x75be46b7,0xe6228b11,0x567fddeb,
+ 0x88fe2237,0x0e857e71,0x7001e426,0x075de2b2,0xf12a7f90,0xf0b4a1c1,0x58f46c0c,0xc3395ade,
+ 0x96837f8c,0x544037f9,0x23b7b136,0xb2e16ba8,0x725e7bfa,0xec709b5d,0xf77a7274,0x2845d572,
+ 0x034e2515,0x79695942,0x540cb128,0x0b65d023,0x3c344723,0x00000002,0x00000004,0x00000010
+]

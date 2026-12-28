@@ -1,16 +1,21 @@
 /// Endian readers/writers, `Reader`, `Writer`, slice ops, and hardware CRC-32.
-/// Safe zero-`mem` APIs: `read_u*`/`write_u*`, `push_u{16,32,64}_{le,be}`, `reader`/`reader_at`/`Reader.take_str`, `writer`/`Writer` (`r_u*`/`w_u*` take raw pointers and require `mem`).
+/// Safe zero-`mem` APIs: `read_u*`/`write_u*`, `push_u{16,32,64}_{le,be}`,
+/// `reader`/`reader_at`/`Reader.take_str`, `writer`/`Writer` (`r_u*`/`w_u*` take raw pointers and require `mem`).
 
 import std/str;import std/mem;import std/_core_unsafe
+import std/_bytes_crc as ieee
 
 _swap32(v uint) uint: bswap32(v as word) as uint
 
 /// Reads 2 little-endian bytes at `p+o`. The caller must ensure they are readable.
 r_u16_le(p const *byte,o uint) uint uses mem: (p[o] as uint)|((p[o+1] as uint)<<8)
 /// Reads 4 little-endian bytes at `p+o`. The caller must ensure they are readable.
-r_u32_le(p const *byte,o uint) uint uses mem: (p[o] as uint)|((p[o+1] as uint)<<8)|((p[o+2] as uint)<<16)|((p[o+3] as uint)<<24)
+r_u32_le(p const *byte,o uint) uint uses mem:
+ (p[o] as uint)|((p[o+1] as uint)<<8)|((p[o+2] as uint)<<16)|((p[o+3] as uint)<<24)
 /// Reads 8 little-endian bytes at `p+o`. The caller must ensure they are readable.
-r_u64_le(p const *byte,o uint) uint uses mem: (p[o] as uint)|((p[o+1] as uint)<<8)|((p[o+2] as uint)<<16)|((p[o+3] as uint)<<24)|((p[o+4] as uint)<<32)|((p[o+5] as uint)<<40)|((p[o+6] as uint)<<48)|((p[o+7] as uint)<<56)
+r_u64_le(p const *byte,o uint) uint uses mem:
+ ((p[o] as uint)|((p[o+1] as uint)<<8)|((p[o+2] as uint)<<16)|((p[o+3] as uint)<<24)|
+  ((p[o+4] as uint)<<32)|((p[o+5] as uint)<<40)|((p[o+6] as uint)<<48)|((p[o+7] as uint)<<56))
 /// Reads 2 big-endian bytes at `p+o`. The caller must ensure they are readable.
 r_u16_be(p const *byte,o uint) uint uses mem: ((p[o] as uint)<<8)|(p[o+1] as uint)
 /// Reads 4 big-endian bytes at `p+o`. The caller must ensure they are readable.
@@ -18,9 +23,9 @@ r_u32_be(p const *byte,o uint) uint uses mem: _swap32(r_u32_le(p,o))
 /// Reads 8 big-endian bytes at `p+o`. The caller must ensure they are readable.
 r_u64_be(p const *byte,o uint) uint uses mem: bswap64(r_u64_le(p,o))
 /// Writes the low 16 bits of `v` in little-endian order at `p+o`. Requires 2 writable bytes.
-w_u16_le(p *byte,o,v uint) uses mem { w=v as u16; memcpy(p+o,&w,2) }
+w_u16_le(p *byte,o,v uint) uses mem {w=v as u16;memcpy(p+o,&w,2)}
 /// Writes the low 32 bits of `v` in little-endian order at `p+o`. Requires 4 writable bytes.
-w_u32_le(p *byte,o,v uint) uses mem { w=v as word; memcpy(p+o,&w,4) }
+w_u32_le(p *byte,o,v uint) uses mem {w=v as word;memcpy(p+o,&w,4)}
 /// Writes `v` in little-endian order at `p+o`. Requires 8 writable bytes.
 w_u64_le(p *byte,o,v uint) uses mem: memcpy(p+o,&v,8)
 /// Writes the low 16 bits of `v` in big-endian order at `p+o`. Requires 2 writable bytes.
@@ -35,21 +40,35 @@ u32_le_view(s const []word) str:
  if s.len==0: return ""
  assert(s.len<=0x7fff_ffff_ffff_ffff/word.size)
  // Like w_u32_le, this relies on the little-endian word ABI of supported qq targets.
- trust { (s.ptr as const *byte)[..s.len*word.size] as str }
+ trust { (s.ptr as const *byte)[..s.len*word.size] as str}
 
-/// Reads 2 little-endian bytes at offset `o`, returning zero if they do not fit. Use `read_u16_le_checked` to distinguish truncation.
-read_u16_le(s const []byte,o uint) uint { if o>s.len||s.len-o<2: return 0; (s[o] as uint)|((s[o+1] as uint)<<8) }
-/// Reads 4 little-endian bytes at offset `o`, returning zero if they do not fit. Use `read_u32_le_checked` to distinguish truncation.
-read_u32_le(s const []byte,o uint) uint { if o>s.len||s.len-o<4: return 0; (s[o] as uint)|((s[o+1] as uint)<<8)|((s[o+2] as uint)<<16)|((s[o+3] as uint)<<24) }
-/// Reads 8 little-endian bytes at offset `o`, returning zero if they do not fit. Use `read_u64_le_checked` to distinguish truncation.
-read_u64_le(s const []byte,o uint) uint { if o>s.len||s.len-o<8: return 0; (s[o] as uint)|((s[o+1] as uint)<<8)|((s[o+2] as uint)<<16)|((s[o+3] as uint)<<24)|((s[o+4] as uint)<<32)|((s[o+5] as uint)<<40)|((s[o+6] as uint)<<48)|((s[o+7] as uint)<<56) }
-/// Reads 2 big-endian bytes at offset `o`, returning zero if they do not fit. Use `read_u16_be_checked` to distinguish truncation.
-read_u16_be(s const []byte,o uint) uint { if o>s.len||s.len-o<2: return 0; ((s[o] as uint)<<8)|(s[o+1] as uint) }
-/// Reads 3 big-endian bytes at offset `o`, returning zero if they do not fit. Use `read_u24_be_checked` to distinguish truncation.
-read_u24_be(s const []byte,o uint) uint { if o>s.len||s.len-o<3: return 0; ((s[o] as uint)<<16)|((s[o+1] as uint)<<8)|(s[o+2] as uint) }
-/// Reads 4 big-endian bytes at offset `o`, returning zero if they do not fit. Use `read_u32_be_checked` to distinguish truncation.
+/// Reads 2 little-endian bytes at offset `o`, returning zero if they do not fit.
+/// Use `read_u16_le_checked` to distinguish truncation.
+read_u16_le(s const []byte,o uint) uint {if o>s.len||s.len-o<2: return 0;(s[o] as uint)|((s[o+1] as uint)<<8)}
+/// Reads 4 little-endian bytes at offset `o`, returning zero if they do not fit.
+/// Use `read_u32_le_checked` to distinguish truncation.
+read_u32_le(s const []byte,o uint) uint:
+ if o>s.len||s.len-o<4: return 0
+ (s[o] as uint)|((s[o+1] as uint)<<8)|((s[o+2] as uint)<<16)|((s[o+3] as uint)<<24)
+/// Reads 8 little-endian bytes at offset `o`, returning zero if they do not fit.
+/// Use `read_u64_le_checked` to distinguish truncation.
+read_u64_le(s const []byte,o uint) uint:
+ if o>s.len||s.len-o<8: return 0
+ ((s[o] as uint)|((s[o+1] as uint)<<8)|((s[o+2] as uint)<<16)|((s[o+3] as uint)<<24)|
+  ((s[o+4] as uint)<<32)|((s[o+5] as uint)<<40)|((s[o+6] as uint)<<48)|((s[o+7] as uint)<<56))
+/// Reads 2 big-endian bytes at offset `o`, returning zero if they do not fit.
+/// Use `read_u16_be_checked` to distinguish truncation.
+read_u16_be(s const []byte,o uint) uint {if o>s.len||s.len-o<2: return 0;((s[o] as uint)<<8)|(s[o+1] as uint)}
+/// Reads 3 big-endian bytes at offset `o`, returning zero if they do not fit.
+/// Use `read_u24_be_checked` to distinguish truncation.
+read_u24_be(s const []byte,o uint) uint:
+ if o>s.len||s.len-o<3: return 0
+ ((s[o] as uint)<<16)|((s[o+1] as uint)<<8)|(s[o+2] as uint)
+/// Reads 4 big-endian bytes at offset `o`, returning zero if they do not fit.
+/// Use `read_u32_be_checked` to distinguish truncation.
 read_u32_be(s const []byte,o uint) uint: _swap32(read_u32_le(s,o))
-/// Reads 8 big-endian bytes at offset `o`, returning zero if they do not fit. Use `read_u64_be_checked` to distinguish truncation.
+/// Reads 8 big-endian bytes at offset `o`, returning zero if they do not fit.
+/// Use `read_u64_be_checked` to distinguish truncation.
 read_u64_be(s const []byte,o uint) uint: bswap64(read_u64_le(s,o))
 
 _readable(s const []byte,o,n uint) bool: o<=s.len&&n<=s.len-o
@@ -82,11 +101,16 @@ read_u64_be_checked(s const []byte,o uint) ?uint:
  if !_readable(s,o,8): return none
  read_u64_be(s,o)
 /// Writes the low 16 bits of `v` in little-endian order at `o` only if all 2 bytes fit.
-write_u16_le(s bytes,o,v uint) { if o>s.len||s.len-o<2: return; s[o]=v as byte; s[o+1]=(v>>8) as byte }
+write_u16_le(s bytes,o,v uint) {if o>s.len||s.len-o<2: return;s[o]=v as byte;s[o+1]=(v>>8) as byte}
 /// Writes the low 32 bits of `v` in little-endian order at `o` only if all 4 bytes fit.
-write_u32_le(s bytes,o,v uint) { if o>s.len||s.len-o<4: return; s[o]=v as byte; s[o+1]=(v>>8) as byte; s[o+2]=(v>>16) as byte; s[o+3]=(v>>24) as byte }
+write_u32_le(s bytes,o,v uint):
+ if o>s.len||s.len-o<4: return
+ s[o]=v as byte;s[o+1]=(v>>8) as byte;s[o+2]=(v>>16) as byte;s[o+3]=(v>>24) as byte
 /// Writes `v` in little-endian order at `o` only if all 8 bytes fit.
-write_u64_le(s bytes,o,v uint) { if o>s.len||s.len-o<8: return; s[o]=v as byte; s[o+1]=(v>>8) as byte; s[o+2]=(v>>16) as byte; s[o+3]=(v>>24) as byte; s[o+4]=(v>>32) as byte; s[o+5]=(v>>40) as byte; s[o+6]=(v>>48) as byte; s[o+7]=(v>>56) as byte }
+write_u64_le(s bytes,o,v uint):
+ if o>s.len||s.len-o<8: return
+ s[o]=v as byte;s[o+1]=(v>>8) as byte;s[o+2]=(v>>16) as byte;s[o+3]=(v>>24) as byte
+ s[o+4]=(v>>32) as byte;s[o+5]=(v>>40) as byte;s[o+6]=(v>>48) as byte;s[o+7]=(v>>56) as byte
 /// Writes the low 16 bits of `v` in big-endian order at `o` only if all 2 bytes fit.
 write_u16_be(s bytes,o,v uint): write_u16_le(s,o,((v&0xff)<<8)|((v>>8)&0xff))
 /// Writes the low 32 bits of `v` in big-endian order at `o` only if all 4 bytes fit.
@@ -108,7 +132,9 @@ push_u32_be(out *str.Buf,v uint) uses alloc:
  out.push(t)
 /// Appends `v` in big-endian order.
 push_u64_be(out *str.Buf,v uint) uses alloc:
- t byte[8]=[(v>>56) as byte,(v>>48) as byte,(v>>40) as byte,(v>>32) as byte,(v>>24) as byte,(v>>16) as byte,(v>>8) as byte,v as byte]
+ t byte[8]=[
+  (v>>56) as byte,(v>>48) as byte,(v>>40) as byte,(v>>32) as byte,
+  (v>>24) as byte,(v>>16) as byte,(v>>8) as byte,v as byte]
  out.push(t)
 /// Appends the low 16 bits of `v` in little-endian order.
 push_u16_le(out *str.Buf,v uint) uses alloc:
@@ -120,7 +146,9 @@ push_u32_le(out *str.Buf,v uint) uses alloc:
  out.push(t)
 /// Appends `v` in little-endian order.
 push_u64_le(out *str.Buf,v uint) uses alloc:
- t byte[8]=[v as byte,(v>>8) as byte,(v>>16) as byte,(v>>24) as byte,(v>>32) as byte,(v>>40) as byte,(v>>48) as byte,(v>>56) as byte]
+ t byte[8]=[
+  v as byte,(v>>8) as byte,(v>>16) as byte,(v>>24) as byte,
+  (v>>32) as byte,(v>>40) as byte,(v>>48) as byte,(v>>56) as byte]
  out.push(t)
 
 /// Borrowed byte reader. Reads advance only on success. Views share the input.
@@ -153,32 +181,32 @@ Reader.u8() byte!short:
 // Reject a wrapped end before advancing.
 /// Reads 2 little-endian bytes or returns `short` without advancing.
 Reader.u16_le() uint!short:
- p=pos; q=p+2; q>p&&q<=src.len else short
- pos=q; read_u16_le(src,p)
+ p=pos;q=p+2;q>p&&q<=src.len else short
+ pos=q;read_u16_le(src,p)
 /// Reads 2 big-endian bytes or returns `short` without advancing.
 Reader.u16_be() uint!short:
- p=pos; q=p+2; q>p&&q<=src.len else short
- pos=q; read_u16_be(src,p)
+ p=pos;q=p+2;q>p&&q<=src.len else short
+ pos=q;read_u16_be(src,p)
 /// Reads 3 big-endian bytes or returns `short` without advancing.
 Reader.u24_be() uint!short:
- p=pos; q=p+3; q>p&&q<=src.len else short
- pos=q; read_u24_be(src,p)
+ p=pos;q=p+3;q>p&&q<=src.len else short
+ pos=q;read_u24_be(src,p)
 /// Reads 4 little-endian bytes or returns `short` without advancing.
 Reader.u32_le() uint!short:
- p=pos; q=p+4; q>p&&q<=src.len else short
- pos=q; read_u32_le(src,p)
+ p=pos;q=p+4;q>p&&q<=src.len else short
+ pos=q;read_u32_le(src,p)
 /// Reads 4 big-endian bytes or returns `short` without advancing.
 Reader.u32_be() uint!short:
- p=pos; q=p+4; q>p&&q<=src.len else short
- pos=q; read_u32_be(src,p)
+ p=pos;q=p+4;q>p&&q<=src.len else short
+ pos=q;read_u32_be(src,p)
 /// Reads 8 little-endian bytes or returns `short` without advancing.
 Reader.u64_le() uint!short:
- p=pos; q=p+8; q>p&&q<=src.len else short
- pos=q; read_u64_le(src,p)
+ p=pos;q=p+8;q>p&&q<=src.len else short
+ pos=q;read_u64_le(src,p)
 /// Reads 8 big-endian bytes or returns `short` without advancing.
 Reader.u64_be() uint!short:
- p=pos; q=p+8; q>p&&q<=src.len else short
- pos=q; read_u64_be(src,p)
+ p=pos;q=p+8;q>p&&q<=src.len else short
+ pos=q;read_u64_be(src,p)
 
 /// Growable binary output with checked capacity and deterministic cleanup.
 struct Writer: buf str.Buf
@@ -208,7 +236,7 @@ Writer.bytes(s const []byte) uses alloc: buf.push(s)
 /// Appends `n` zero bytes.
 Writer.zeros(n uint) uses alloc: _core_unsafe.append_zeroes(&buf,n)
 /// Pads with zeros to a multiple of `a`. Zero and one leave the length unchanged.
-Writer.align(a uint) uses alloc { if a<=1: return; rem=buf.len%a; if rem>0: zeros(a-rem) }
+Writer.align(a uint) uses alloc {if a<=1: return;rem=buf.len%a;if rem>0: zeros(a-rem)}
 /// Overwrites four bytes at `off` in little-endian order if they fit, without extending the buffer.
 Writer.patch_u32_le(off,v uint): write_u32_le(buf[..],off,v)
 Writer.clear(): buf.clear()
@@ -238,8 +266,8 @@ fill(a bytes,v byte):
 
 /// Copies as many bytes as fit and returns the number copied.
 copy_slice(dst bytes,src const []byte) uint:
- n=dst.len; n min=src.len
- trust { if n>0&&dst.ptr!=src.ptr: memcpy(dst.ptr,src.ptr,n) }
+ n=dst.len;n min=src.len
+ trust {if n>0&&dst.ptr!=src.ptr: memcpy(dst.ptr,src.ptr,n)}
  n
 
 /// Copies `n` bytes inside `a`, allowing overlap. Both ranges must fit.
@@ -248,47 +276,11 @@ copy_within(a bytes,dst,src,n uint): mem.copy_within(a,dst,src,n)
 /// Reverses the slice in place, byte by byte.
 reverse(a bytes):
  if a.len<2: return
- lo=0; hi=a.len-1
+ lo=0;hi=a.len-1
  while lo+15<=hi:
-  w0=bswap64(read_u64_le(a,lo)); w1=bswap64(read_u64_le(a,hi-7))
-  write_u64_le(a,lo,w1); write_u64_le(a,hi-7,w0); lo+=8; hi-=8
- while lo<hi { t=a[lo]; a[lo]=a[hi]; a[hi]=t; lo++; hi-- }
-
-// For d in 0..15 the halves store raw CRCs of a zero-filled lane seeded with d<<24 and d<<28.
-// One more zero byte is equivalent to shifting that initial byte down eight bits.
-const _CRC_M1K u32[32] = [
- 0x00000000,0x14c9134f,0x2992269e,0x3d5b35d1,0x53244d3c,0x47ed5e73,0x7ab66ba2,0x6e7f78ed,
- 0xa6489a78,0xb2818937,0x8fdabce6,0x9b13afa9,0xf56cd744,0xe1a5c40b,0xdcfef1da,0xc837e295,
- 0x00000000,0x97e032b1,0xf4b16323,0x63515192,0x3213c007,0xa5f3f2b6,0xc6a2a324,0x51429195,
- 0x6427800e,0xf3c7b2bf,0x9096e32d,0x0776d19c,0x56344009,0xc1d472b8,0xa285232a,0x3565119b
-]
-
-const _CRC_M256 u32[32] = [
- 0x00000000,0xd4b8c91a,0x72009475,0xa6b85d6f,0xe40128ea,0x30b9e1f0,0x9601bc9f,0x42b97585,
- 0x13735795,0xc7cb9e8f,0x6173c3e0,0xb5cb0afa,0xf7727f7f,0x23cab665,0x8572eb0a,0x51ca2210,
- 0x00000000,0x26e6af2a,0x4dcd5e54,0x6b2bf17e,0x9b9abca8,0xbd7c1382,0xd657e2fc,0xf0b14dd6,
- 0xec447f11,0xcaa2d03b,0xa1892145,0x876f8e6f,0x77dec3b9,0x51386c93,0x3a139ded,0x1cf532c7
-]
-
-_crc_sh(v u32,m const *u32[32]) u32:
- r u32=0; x=v as uint
- for _..4:
-  r=crc32_u8(r,0)^(*m)[x&15]^(*m)[16+((x>>4)&15)]
-  x>>=8
- r
-
-_crc32_4w(s str,c u32,lane uint,m const *u32[32]) u32:
- if lane==0||s.len<lane*4: return c
- s0=s[..lane]; s1=s[lane..lane*2]; s2=s[lane*2..lane*3]; s3=s[lane*3..lane*4]
- if s0.len<lane||s1.len<lane||s2.len<lane||s3.len<lane: return c
- c0=c; c1 u32=0; c2 u32=0; c3 u32=0; j=0
- while lane>=8&&j<=lane-8:
-  c0=crc32_u64(c0,(s0[j] as uint)|((s0[j+1] as uint)<<8)|((s0[j+2] as uint)<<16)|((s0[j+3] as uint)<<24)|((s0[j+4] as uint)<<32)|((s0[j+5] as uint)<<40)|((s0[j+6] as uint)<<48)|((s0[j+7] as uint)<<56))
-  c1=crc32_u64(c1,(s1[j] as uint)|((s1[j+1] as uint)<<8)|((s1[j+2] as uint)<<16)|((s1[j+3] as uint)<<24)|((s1[j+4] as uint)<<32)|((s1[j+5] as uint)<<40)|((s1[j+6] as uint)<<48)|((s1[j+7] as uint)<<56))
-  c2=crc32_u64(c2,(s2[j] as uint)|((s2[j+1] as uint)<<8)|((s2[j+2] as uint)<<16)|((s2[j+3] as uint)<<24)|((s2[j+4] as uint)<<32)|((s2[j+5] as uint)<<40)|((s2[j+6] as uint)<<48)|((s2[j+7] as uint)<<56))
-  c3=crc32_u64(c3,(s3[j] as uint)|((s3[j+1] as uint)<<8)|((s3[j+2] as uint)<<16)|((s3[j+3] as uint)<<24)|((s3[j+4] as uint)<<32)|((s3[j+5] as uint)<<40)|((s3[j+6] as uint)<<48)|((s3[j+7] as uint)<<56))
-  j+=8
- _crc_sh(_crc_sh(_crc_sh(c0,m)^c1,m)^c2,m)^c3
+  w0=bswap64(read_u64_le(a,lo));w1=bswap64(read_u64_le(a,hi-7))
+  write_u64_le(a,lo,w1);write_u64_le(a,hi-7,w0);lo+=8;hi-=8
+ while lo<hi {t=a[lo];a[lo]=a[hi];a[hi]=t;lo++;hi--}
 
 @intrinsic(crc32_ieee)
 _crc32_str(crc uint,s str) uint:
@@ -296,16 +288,17 @@ _crc32_str(crc uint,s str) uint:
  if n==0: return crc&0xffffffff
  c=((crc^0xffffffff)&0xffffffff) as u32
  i=0
- for _..n/4096 { c=_crc32_4w(s[i..i+4096],c,1024,&_CRC_M1K); i+=4096 }
+ for _..n/4096 {c=ieee.fold4(s[i..i+4096],c,1024,&ieee.M1K);i+=4096}
  if n%4096>=1024:
-  while n-i>=1024 { c=_crc32_4w(s[i..i+1024],c,256,&_CRC_M256); i+=1024 }
+  while n-i>=1024 {c=ieee.fold4(s[i..i+1024],c,256,&ieee.M256);i+=1024}
  while i<=n&&n-i>=8:
-  c=crc32_u64(c,(s[i] as uint)|((s[i+1] as uint)<<8)|((s[i+2] as uint)<<16)|((s[i+3] as uint)<<24)|((s[i+4] as uint)<<32)|((s[i+5] as uint)<<40)|((s[i+6] as uint)<<48)|((s[i+7] as uint)<<56))
+  c=crc32_u64(c,((s[i] as uint)|((s[i+1] as uint)<<8)|((s[i+2] as uint)<<16)|((s[i+3] as uint)<<24)|
+  ((s[i+4] as uint)<<32)|((s[i+5] as uint)<<40)|((s[i+6] as uint)<<48)|((s[i+7] as uint)<<56)))
   i+=8
  if i<=n&&n-i>=4:
   c=crc32_u32(c,((s[i] as uint)|((s[i+1] as uint)<<8)|((s[i+2] as uint)<<16)|((s[i+3] as uint)<<24)) as u32)
   i+=4
- while i<n { c=crc32_u8(c,s[i]); i++ }
+ while i<n {c=crc32_u8(c,s[i]);i++}
  ((c as uint)^0xffffffff)&0xffffffff
 
 /// Computes the IEEE CRC-32 of a string. Pass the previous result as `init` to continue.
@@ -313,37 +306,28 @@ crc32(data str,init word=0) word: _crc32_str(init as uint,data) as word
 /// Computes the IEEE CRC-32 of a byte slice. Pass the previous result as `init` to continue.
 crc32_bytes(data const []byte,init word=0) word: _crc32_str(init as uint,data) as word
 
-// Each bit of the byte count selects x^(8 * 2^i) modulo the IEEE polynomial.
-// Coefficients are stored low degree first. The powers repeat after 32 squarings.
-const _CRC_POWERS u32[32] = [
- 0x00000100,0x00010000,0x04c11db7,0x490d678d,0xe8a45605,0x75be46b7,0xe6228b11,0x567fddeb,
- 0x88fe2237,0x0e857e71,0x7001e426,0x075de2b2,0xf12a7f90,0xf0b4a1c1,0x58f46c0c,0xc3395ade,
- 0x96837f8c,0x544037f9,0x23b7b136,0xb2e16ba8,0x725e7bfa,0xec709b5d,0xf77a7274,0x2845d572,
- 0x034e2515,0x79695942,0x540cb128,0x0b65d023,0x3c344723,0x00000002,0x00000004,0x00000010
-]
-
 /// Computes the IEEE CRC-32 of two concatenated sequences from their CRCs and the byte length of the second.
 /// Apply any custom initial CRC to the first sequence only.
 crc32_combine(left,right word,right_len uint) word:
  i=0
  while right_len!=0:
   if (right_len&1)!=0:
-   p=_CRC_POWERS[i&31]; v word=0
+   p=ieee.POWERS[i&31];v word=0
    while p!=0:
     v^=left*(p&1)
     left=(left>>1)^(0xedb88320*(left&1))
     p>>=1
    left=v
-  right_len>>=1; i++
+  right_len>>=1;i++
  left^right
 
 test "Reader matches Writer and leaves position unchanged on short input":
  w=writer_with_cap(13)
- w.u8(0); w.u16_le(0x1234); w.u16_be(0x1234)
- w.u32_le(0x12345678); w.u32_be(0x12345678)
+ w.u8(0);w.u16_le(0x1234);w.u16_be(0x1234)
+ w.u32_le(0x12345678);w.u32_be(0x12345678)
  words word[3]=[0,0x89abcdef,0x01234567]
  mem.copy_within(words[..],0,1,2)
- w.bytes(u32_le_view(words[..0])); w.bytes(u32_le_view(words[..2]))
+ w.bytes(u32_le_view(words[..0]));w.bytes(u32_le_view(words[..2]))
  w.u64_be(0x0123456789abcdef)
  r=reader(w.as_str())
  assert(r.remaining()==29&&r.u8()?==0)
@@ -352,76 +336,80 @@ test "Reader matches Writer and leaves position unchanged on short input":
  assert(r.u64_le()?==0x0123456789abcdef&&r.u64_be()?==0x0123456789abcdef)
  assert(r.remaining()==0&&r.take(0)?.len==0)
  bad=false
- _=r.u8() !short { bad=true }
+ _=r.u8() !short {bad=true}
  assert(bad&&r.pos==29)
- r.pos=28; bad=false
- _=r.u16_le() !short { bad=true }
+ r.pos=28;bad=false
+ _=r.u16_le() !short {bad=true}
  assert(bad&&r.pos==28)
  bad=false
- _=r.take(0xffff_ffff_ffff_ffff) !short { bad=true }
+ _=r.take(0xffff_ffff_ffff_ffff) !short {bad=true}
  assert(bad&&r.pos==28&&r.u8()?==0xef)
 
 test "bytes endian, Writer, and slices":
- raw byte[16]; rs=raw[..]
- write_u16_le(rs,1,0xffff_1234); assert(raw[1]==0x34&&raw[2]==0x12&&read_u16_le(rs,1)==0x1234)
- write_u16_be(rs,1,0x1234); assert(raw[1]==0x12&&raw[2]==0x34&&read_u16_be(rs,1)==0x1234)
- write_u32_le(rs,3,0x1234_5678_dead_beef); assert(read_u32_le(rs,3)==0xdeadbeef&&read_u32_be(rs,3)==0xefbeadde)
- write_u32_be(rs,3,0x01020304); assert(read_u32_be(rs,3)==0x01020304)
- write_u64_le(rs,1,0x0123_4567_89ab_cdef); assert(read_u64_le(rs,1)==0x0123_4567_89ab_cdef)
+ raw byte[16];rs=raw[..]
+ write_u16_le(rs,1,0xffff_1234);assert(raw[1]==0x34&&raw[2]==0x12&&read_u16_le(rs,1)==0x1234)
+ write_u16_be(rs,1,0x1234);assert(raw[1]==0x12&&raw[2]==0x34&&read_u16_be(rs,1)==0x1234)
+ write_u32_le(rs,3,0x1234_5678_dead_beef);assert(read_u32_le(rs,3)==0xdeadbeef&&read_u32_be(rs,3)==0xefbeadde)
+ write_u32_be(rs,3,0x01020304);assert(read_u32_be(rs,3)==0x01020304)
+ write_u64_le(rs,1,0x0123_4567_89ab_cdef);assert(read_u64_le(rs,1)==0x0123_4567_89ab_cdef)
  for n..10:
   prefix=rs[..n]
   assert(read_u64_le(prefix,1)==(if n==9: 0x0123_4567_89ab_cdef else: 0))
- raw[13]=0xa5; write_u64_be(raw[..13],5,0x0123_4567_89ab_cdef)
- assert(read_u64_be(raw[..13],5)==0x0123_4567_89ab_cdef&&raw[13]==0xa5&&raw[5..13] as str=="\x01\x23\x45\x67\x89\xab\xcd\xef")
- assert(read_u16_le(raw[..1],0)==0&&read_u32_le(raw[..3],0)==0&&read_u64_le(raw[..7],0)==0&&read_u64_be(raw[..7],0xffff_ffff_ffff_ffff)==0)
- write_u16_le(raw[..1],0,1); write_u32_le(raw[..3],0,1); write_u64_le(raw[..7],0xffff_ffff_ffff_ffff,1)
- w=writer_with_cap(16); w.u8(0x7f); w.str("ELF"); off=w.len()
- w.u32_le(0); w.u16_le(0x0201); w.u16_be(0x0304); w.u32_be(0x05060708)
- w.u64_le(0x1122334455667788); w.u64_be(0x8877665544332211)
- tag byte[2]=[0xaa,0xbb]; w.bytes(tag[..]); w.zeros(3); assert(w.len()==37)
- w.align(8); assert(w.len()==40); w.align(8); assert(w.len()==40)
- w.patch_u32_le(off,0xcafebabe); s=w.as_str()
- assert(s[..4]=="\x7fELF"&&r_u32_le(s.ptr,4)==0xcafebabe&&r_u16_le(s.ptr,8)==0x0201&&r_u16_be(s.ptr,10)==0x0304&&r_u32_be(s.ptr,12)==0x05060708)
- assert(r_u64_le(s.ptr,16)==0x1122334455667788&&r_u64_be(s.ptr,24)==0x8877665544332211&&s[32]==0xaa&&s[33]==0xbb&&s[34]==0&&s[39]==0)
+ raw[13]=0xa5;write_u64_be(raw[..13],5,0x0123_4567_89ab_cdef)
+ assert(read_u64_be(raw[..13],5)==0x0123_4567_89ab_cdef&&raw[13]==0xa5)
+ assert(raw[5..13] as str=="\x01\x23\x45\x67\x89\xab\xcd\xef")
+ assert(read_u16_le(raw[..1],0)==0&&read_u32_le(raw[..3],0)==0)
+ assert(read_u64_le(raw[..7],0)==0&&read_u64_be(raw[..7],0xffff_ffff_ffff_ffff)==0)
+ write_u16_le(raw[..1],0,1);write_u32_le(raw[..3],0,1);write_u64_le(raw[..7],0xffff_ffff_ffff_ffff,1)
+ w=writer_with_cap(16);w.u8(0x7f);w.str("ELF");off=w.len()
+ w.u32_le(0);w.u16_le(0x0201);w.u16_be(0x0304);w.u32_be(0x05060708)
+ w.u64_le(0x1122334455667788);w.u64_be(0x8877665544332211)
+ tag byte[2]=[0xaa,0xbb];w.bytes(tag[..]);w.zeros(3);assert(w.len()==37)
+ w.align(8);assert(w.len()==40);w.align(8);assert(w.len()==40)
+ w.patch_u32_le(off,0xcafebabe);s=w.as_str()
+ assert(s[..4]=="\x7fELF"&&r_u32_le(s.ptr,4)==0xcafebabe)
+ assert(r_u16_le(s.ptr,8)==0x0201&&r_u16_be(s.ptr,10)==0x0304&&r_u32_be(s.ptr,12)==0x05060708)
+ assert(r_u64_le(s.ptr,16)==0x1122334455667788&&r_u64_be(s.ptr,24)==0x8877665544332211)
+ assert(s[32]==0xaa&&s[33]==0xbb&&s[34]==0&&s[39]==0)
  cap=w.buf.cap;w.clear();assert(w.len()==0&&w.buf.cap==cap)
  w.u32_le(0x05040302);assert(w.as_str()=="\x02\x03\x04\x05"&&w.buf.cap==cap)
- w0=writer(); w0.align(0); w0.align(1); w0.align(4); w0.align(8); assert(w0.len()==0)
+ w0=writer();w0.align(0);w0.align(1);w0.align(4);w0.align(8);assert(w0.len()==0)
  for a_al in [0,1,4,8]:
   for pre..9:
-   wa=writer(); for k..pre: wa.u8((k+1) as byte)
+   wa=writer();for k..pre: wa.u8((k+1) as byte)
    wa.align(a_al)
    want=if a_al<=1||pre%a_al==0: pre else: pre+(a_al-(pre%a_al))
    assert(wa.len()==want)
    for k in pre..want: assert(wa.as_str()[k]==0)
- a byte[128]; b byte[128]; fill(a,0x5a); fill(b,0x5a); assert(eq(a,b))
+ a byte[128];b byte[128];fill(a,0x5a);fill(b,0x5a);assert(eq(a,b))
  // The first unequal byte must win even when the next one reverses the order.
  for i..24:
-  b[i]=0x80; b[i+1]=0
-  x=a[..24] as str; y=b[..24] as str
+  b[i]=0x80;b[i+1]=0
+  x=a[..24] as str;y=b[..24] as str
   assert(eq(x[..i],y[..i])&&str.cmp(x[..i],y[..i])==0&&str.cmp(x[..i],y)==-1)
   assert(!eq(x,y)&&str.cmp(x,y)==-1&&str.cmp(y[..i+1],x[..i+1])==1)
-  b[i]=0x5a; b[i+1]=0x5a
- b[2]=0x99; assert(!eq(a,b)&&!eq(a[..3],b)&&(find_byte(b,0x99)??99)==2&&(find_byte(b,0x00)??99)==99)
- fill(a[..],0); assert(a[0]==0&&a[127]==0)
- c byte[5]=[1,2,3,4,5]; d byte[3]
+  b[i]=0x5a;b[i+1]=0x5a
+ b[2]=0x99;assert(!eq(a,b)&&!eq(a[..3],b)&&(find_byte(b,0x99)??99)==2&&(find_byte(b,0x00)??99)==99)
+ fill(a[..],0);assert(a[0]==0&&a[127]==0)
+ c byte[5]=[1,2,3,4,5];d byte[3]
  assert(copy_slice(d,c[1..])==3&&eq(d,c[1..4]))
  assert(starts_with(c,c[..2])&&ends_with(c,c[3..])&&!starts_with(c[..2],c)&&!ends_with(c,d))
  assert((index_of(c,c[2..4])??99)==2&&(index_of(c,c[..0])??99)==0&&(index_of(c[..2],c)??99)==99)
- reverse(c[..]); assert(c[0]==5&&c[1]==4&&c[2]==3&&c[3]==2&&c[4]==1)
+ reverse(c[..]);assert(c[0]==5&&c[1]==4&&c[2]==3&&c[3]==2&&c[4]==1)
  rv byte[34]
  for ln..34:
   for k..ln: rv[k]=k as byte
-  reverse(rv[..ln]); for k..ln: assert(rv[k]==(ln-1-k) as byte)
+  reverse(rv[..ln]);for k..ln: assert(rv[k]==(ln-1-k) as byte)
  fl byte[132]
  for ln..131:
-  fill(fl[..],0xff); fill(fl[1..1+ln],0x3c)
+  fill(fl[..],0xff);fill(fl[1..1+ln],0x3c)
   assert(fl[0]==0xff&&fl[1+ln]==0xff)
   for k..ln: assert(fl[1+k]==0x3c)
   fill(fl[1..1+ln],0)
   assert(fl[0]==0xff&&fl[1+ln]==0xff)
   for k..ln: assert(fl[1+k]==0)
  for off in 1..17:
-  fill(fl[..],0); fill(fl[off..off+65],0xa5)
+  fill(fl[..],0);fill(fl[off..off+65],0xa5)
   assert(fl[off-1]==0&&fl[off+64]==0xa5&&fl[off+65]==0)
  ov byte[1033]
  for ln in [0,1,3,4,7,8,15,16,17,31,32,33,64,65,128,129,192,193,256,257,320,321,1024,1025]:
@@ -436,19 +424,23 @@ test "bytes endian, Writer, and slices":
 
 test "search unaligned bytes, high bits and CRC-32":
  h byte[18]=[0x80,0x81,0x80,0,1,0xff,0x80,0x81,0x80,0xff,0x80,0x81,0x80,0xff,0,1,0xff,0x80]
- s str=h; p=s[..2]
- assert((find_byte(h[1..],0x80)??99)==1&&(index_of(h[1..],p)??99)==5&&(str.rfind(s,p)??99)==10&&str.count(s,p)==3&&str.count(s,p[..1])==7)
- assert(crc32("")==0&&crc32("123456789")==0xcbf43926&&crc32("",0xcbf43926)==0xcbf43926&&crc32("6789",crc32("12345"))==0xcbf43926&&crc32_bytes(h)==crc32(s))
+ s str=h;p=s[..2]
+ assert((find_byte(h[1..],0x80)??99)==1&&(index_of(h[1..],p)??99)==5)
+ assert((str.rfind(s,p)??99)==10&&str.count(s,p)==3&&str.count(s,p[..1])==7)
+ assert(crc32("")==0&&crc32("123456789")==0xcbf43926&&crc32("",0xcbf43926)==0xcbf43926)
+ assert(crc32("6789",crc32("12345"))==0xcbf43926&&crc32_bytes(h)==crc32(s))
  // Unaligned CRC-32 for lengths 0..129 checked against bit-by-bit IEEE 802.3 reference.
- ubuf byte[132]; for i..132: ubuf[i]=((i*73+29)&255) as byte
- rc=0xffffffff; assert(crc32_bytes(ubuf[1..1])==0)
+ ubuf byte[132];for i..132: ubuf[i]=((i*73+29)&255) as byte
+ rc=0xffffffff;assert(crc32_bytes(ubuf[1..1])==0)
  for ln in 1..130:
   rc^=ubuf[ln] as uint
   for _..8: rc=(rc>>1)^(if (rc&1)!=0: 0xedb88320 else: 0)
   want=(rc^0xffffffff) as word
   assert(crc32_bytes(ubuf[1..1+ln])==want&&crc32(ubuf[1..1+ln])==want)
- big byte[4105]; for i..4105: big[i]=((i*37+17)&255) as byte
- assert(crc32_bytes(big[..1024])==crc32_bytes(big[512..1024],crc32_bytes(big[..512]))&&crc32_bytes(big[..4096])==crc32(big[..4096])&&crc32_bytes(big[137..],crc32_bytes(big[..137]))==crc32_bytes(big))
+ big byte[4105];for i..4105: big[i]=((i*37+17)&255) as byte
+ assert(crc32_bytes(big[..1024])==crc32_bytes(big[512..1024],crc32_bytes(big[..512])))
+ assert(crc32_bytes(big[..4096])==crc32(big[..4096]))
+ assert(crc32_bytes(big[137..],crc32_bytes(big[..137]))==crc32_bytes(big))
  // Joining chunks uses the original seed only on the left.
  seeded=crc32_bytes(big[..],17)
  for n in [0,1,31,1023,1024,4095,4096,4105]:
@@ -469,7 +461,6 @@ test "short reads at the end of uint do not commit":
   assert((r.u64_le() !short: 14)==14&&r.pos==p)
   assert((r.u64_be() !short: 15)==15&&r.pos==p)
 
-
 test "24-bit fields reject short and wrapped offsets":
  raw byte[5]=[0xa5,0x34,0x56,0x78,0xab]
  expected uint[3]=[0xa53456,0x345678,0x5678ab]
@@ -479,9 +470,11 @@ test "24-bit fields reject short and wrapped offsets":
    assert(read_u24_be(raw[..n],off)==want)
  out=str.buf_with_cap(1)
  out.push_byte(0xa5)
- push_u16_be(&out,0xdead_1234); push_u24_be(&out,0xdead_56789a); push_u32_be(&out,0xdead_bcdef012)
+ push_u16_be(&out,0xdead_1234);push_u24_be(&out,0xdead_56789a);push_u32_be(&out,0xdead_bcdef012)
  push_u64_be(&out,0x0123_4567_89ab_cdef)
- push_u16_le(&out,0xdead_1234); push_u32_le(&out,0xdead_56789abc); push_u64_le(&out,0x0123_4567_89ab_cdef)
- assert(out.as_str()=="\xa5\x12\x34\x56\x78\x9a\xbc\xde\xf0\x12\x01\x23\x45\x67\x89\xab\xcd\xef\x34\x12\xbc\x9a\x78\x56\xef\xcd\xab\x89\x67\x45\x23\x01")
+ push_u16_le(&out,0xdead_1234);push_u32_le(&out,0xdead_56789abc);push_u64_le(&out,0x0123_4567_89ab_cdef)
+ v=out.as_str()
+ assert(v[..18]=="\xa5\x12\x34\x56\x78\x9a\xbc\xde\xf0\x12\x01\x23\x45\x67\x89\xab\xcd\xef")
+ assert(v[18..]=="\x34\x12\xbc\x9a\x78\x56\xef\xcd\xab\x89\x67\x45\x23\x01")
  rr=reader("ABCD\x08\x00\x00\x00\x00\x00\x00\x00")
- hdr=rr.take_str(4)?; sz=rr.u64_le()?; assert(hdr=="ABCD"&&sz==8&&rr.remaining()==0)
+ hdr=rr.take_str(4)?;sz=rr.u64_le()?;assert(hdr=="ABCD"&&sz==8&&rr.remaining()==0)
