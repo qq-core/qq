@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Run deep gzip streaming fixtures through Stage 0 and Selfhost x86_64."""
+"""Run gzip streaming fixtures through Stage 0 C11 and verified Linux drivers."""
 from __future__ import annotations
 
 import argparse
 from collections import Counter
 from pathlib import Path
+import subprocess
 import sys
 
-from test_stdlib_inline import check
+from direct_linux import TARGETS
+from test_stdlib_inline import check, check_linux
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = (
@@ -71,16 +73,19 @@ def main() -> int:
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
-    check(args.qqc, "native", False, SOURCES, EXPECTED)
-    check(args.qq, "x86_64-linux", False, SOURCES, EXPECTED)
-    count = sum(EXPECTED.values())
-    print(f"PASS Stage 0 native C11 and Selfhost x86_64 {count} gzip streaming cases", flush=True)
+    count = check(args.qqc, "native", False, SOURCES, EXPECTED)
+    print(f"PASS Stage 0 native C11 {count} gzip streaming cases", flush=True)
+    check_linux(args.qq, "gzip streaming cases", SOURCES, EXPECTED, required=TARGETS)
+    subprocess.run(
+        [sys.executable, "bench/apps/gzip/test_cli.py", "--qq-bin", str(args.qq.resolve()), "--verify-output"],
+        cwd=ROOT, check=True, timeout=90,
+    )
     return 0
 
 
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"FAIL {error}", file=sys.stderr)
         raise SystemExit(1)

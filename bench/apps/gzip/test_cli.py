@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import gzip
-import json
 import os
 import pathlib
 import random
@@ -16,8 +15,11 @@ import tempfile
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
-APP = pathlib.Path(__file__).with_name("main.qq")
+APP = pathlib.Path(__file__).resolve().with_name("main.qq")
 STREAM_ADDRESS_SPACE = 32 << 20
+
+sys.path.insert(0, str(ROOT / "bench"))
+from verify_receipts import build_probe, replay_receipt
 
 
 def run(binary, source, output, env, level=None):
@@ -199,29 +201,26 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--qq-bin", default=str(ROOT / "bin" / "qq"))
     parser.add_argument("--verify-output", action="store_true",
-                        help="Verify the direct x86-64 Linux executable before running it")
+                        help="Verify and replay the receipt for the direct x86-64 Linux executable")
     args = parser.parse_args()
-    qq = pathlib.Path(args.qq_bin)
+    qq = pathlib.Path(args.qq_bin).resolve()
     if not qq.is_file():
         parser.error(f"qq compiler not found at {qq}")
-    child_env = {"PATH": os.environ.get("PATH", os.defpath), "QQ_STD": str(ROOT / "std")}
+    child_env = {"PATH": os.environ.get("PATH", os.defpath), "QQ_STD": str(ROOT / "std"), "QQ_NO_CACHE": "1"}
     if os.environ.get("CARGO_TARGET_DIR"):
         child_env["CARGO_TARGET_DIR"] = os.environ["CARGO_TARGET_DIR"]
     with tempfile.TemporaryDirectory(prefix="qq-gzip-cli-") as tmp:
         root = pathlib.Path(tmp).resolve()
+        child_env["TMPDIR"] = str(root)
         binary = root / "qq-gzip"
-        command = [qq, "build", "--release", APP, "-o", binary]
         if args.verify_output:
-            receipt = root / "qq-gzip.json"
-            command.extend(["-t", "x86_64-linux", "--verify-output", "--receipt", receipt])
-        build = subprocess.run(command, capture_output=True, text=True, env=child_env)
-        if build.returncode:
-            raise RuntimeError(build.stderr or build.stdout)
-        if args.verify_output:
-            proof = json.loads(receipt.read_text(encoding="utf-8"))
-            if (proof.get("target") != "x86_64-linux" or proof.get("release") is not True
-                    or proof.get("backend_verified") is not True):
-                raise AssertionError(f"missing x86-64 release verification: {proof}")
+            probe = build_probe(qq, ROOT, root, child_env, direct=True)
+            replay_receipt(qq, probe, "x86_64-linux", APP, binary, child_env, cwd=ROOT)
+        else:
+            build = subprocess.run([qq, "build", "--release", APP, "-o", binary],
+                                   capture_output=True, text=True, env=child_env, timeout=60)
+            if build.returncode:
+                raise RuntimeError(build.stderr or build.stdout)
         check_output_modes(binary, root / "modes", child_env)
         if sys.platform in ("linux", "darwin"):
             check_linked_output(binary, root / "links", child_env)
