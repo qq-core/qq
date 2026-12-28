@@ -150,7 +150,7 @@ Sha512.update_str(s str):
    if dst.len==take&&src.len==take: for j..take: dst[j]=src[j]
   blen+=take; i=take
   if blen<128: return
-  tmp=buf; _compress(&h,tmp[..] as str); blen=0
+  _compress(&h,buf[..] as str); blen=0
  while n-i>=128:
   blk=s[i..i+128]
   if blk.len<128: break
@@ -170,11 +170,11 @@ Sha512._finish_words(words uint,out []byte):
  buf[blen]=0x80; blen++
  if blen>112:
   for i in blen..128: buf[i]=0
-  tmp=buf; _compress(&h,tmp[..] as str); blen=0
+  _compress(&h,buf[..] as str); blen=0
  for i in blen..112: buf[i]=0
  _put64_be(buf[..],112,hi_bits)
  _put64_be(buf[..],120,lo_bits)
- tmp2=buf; _compress(&h,tmp2[..] as str)
+ _compress(&h,buf[..] as str)
  for k..words: _put64_be(out,k<<3,h[k])
 
 /// Finalizes SHA-512 digest into 64-byte `out` and resets the state.
