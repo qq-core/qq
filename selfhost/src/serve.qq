@@ -237,7 +237,18 @@ Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc m
    opt=_word(line,&pos)
  elif opt.len>0: bad=true
  if bad||(!named&&!(op in "c","s","safety","cost"))||(named&&(name.len==0||name[0]=='-')):
-  _error(out,"expected c | safety | cost [--fn Name] | s | x Name [-b N] | refs Name [--count] | impact Name [--tests] [--count] | ownership Name [--full] | find TERMS...")
+  use usage=str.join([
+   "expected c",
+   "safety",
+   "cost [--fn Name]",
+   "s",
+   "x Name [-b N]",
+   "refs Name [--count]",
+   "impact Name [--tests] [--count]",
+   "ownership Name [--full]",
+   "find TERMS...",
+  ]," | ")
+  _error(out,usage.as_str())
   return false
  fresh=load.Manifest{}
  msg=resolve_inputs(sp,files,&fresh)
