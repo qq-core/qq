@@ -251,6 +251,20 @@ impl Checker<'_> {
         self.types.void
     }
 
+    pub(in crate::check) fn check_mmio_alignment(&mut self, ctx: &FnCtx, arena: &Arena, ptr: ExprId, ty: TyId) {
+        let (Expr::Cast { inner, .. }, span) = arena.get_expr(ptr) else { return };
+        let size = self.types.layout(ty).size;
+        let int_ty = self.expr_ty[inner.0 as usize];
+        if size <= 1 || !self.types.is_int(int_ty) || self.expr_uses_local_or_implicit(arena, ctx, *inner) { return; }
+        let subst = (!ctx.type_subst.is_empty()).then_some(&ctx.type_subst);
+        if let Some((ConstVal::Int(v), _, _, _)) =
+            self.eval_const_as(arena, ctx.module, *inner, false, Some(int_ty), subst)
+            && (v as u64) & (size - 1) != 0
+        {
+            self.diags.error("E116", span, format!("volatile register address must be {size}-byte aligned"));
+        }
+    }
+
     fn expr_uses_local_or_implicit(&self, arena: &Arena, ctx: &FnCtx, id: ExprId) -> bool {
         match arena.get_expr(id).0 {
             Expr::Ident(n) => ctx.lookup(n).is_some() || ctx.lookup_capture(n).is_some() || self.lookup_implicit_field(ctx, n).is_some(),

@@ -115,18 +115,18 @@ impl Lowerer<'_> {
                 self.terminate_with_trap(TRAP_USER, None);
                 Val::Void
             }
-            Builtin::Load => {
+            Builtin::Load | Builtin::VolatileLoad => {
                 let Some(a) = args.first() else { return Some(Val::Scalar(self.const_u64(0))) };
                 let ptr = self.lower_scalar_ok(a.value)?;
                 let et = types.elem_ty(self.c.ty_of(a.value)).unwrap_or(ret_ty);
-                if types.is_scalar(et) { Val::Scalar(self.load_scalar(ptr, et, true)) } else {
+                if types.is_scalar(et) { Val::Scalar(self.load_scalar_volatile(ptr, et, b.is_mmio())) } else {
                     let slot = self.alloc_slot_ty(et);
                     let dst = self.stack_addr(slot);
                     self.store_val(dst, Val::Addr(ptr), et);
                     Val::Addr(dst)
                 }
             }
-            Builtin::Store => {
+            Builtin::Store | Builtin::VolatileStore => {
                 let [dst, src, ..] = args else { return Some(Val::Void); };
                 let ptr = self.lower_scalar_ok(dst.value)?;
                 let et = types.elem_ty(self.c.ty_of(dst.value)).unwrap_or(types.u64_);
@@ -134,7 +134,7 @@ impl Lowerer<'_> {
                 if et == types.void { return Some(Val::Void); }
                 let val = self.coerce_ok(vv, self.c.ty_of(src.value), et)?;
                 if types.is_scalar(et) {
-                    self.emit(Inst::Store { addr: ptr, val: val.as_scalar(), bytes: self.scalar_bytes(et), volatile: true });
+                    self.store_scalar_volatile(ptr, val.as_scalar(), et, b.is_mmio());
                 } else {
                     self.store_val(ptr, val, et);
                 }

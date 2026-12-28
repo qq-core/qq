@@ -249,12 +249,14 @@ pub enum Inst {
         addr: Local,
         bytes: u8,
         volatile: bool,
+        mmio: bool,
     },
     Store {
         addr: Local,
         val: Local,
         bytes: u8,
         volatile: bool,
+        mmio: bool,
     },
     MemCopy {
         dst: Local,

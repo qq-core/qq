@@ -85,6 +85,8 @@ pub enum Builtin {
     ComptimeError,
     Load,
     Store,
+    VolatileLoad,
+    VolatileStore,
     MemZero,
     MemCopy,
     AlignUp,
@@ -98,6 +100,15 @@ pub enum Builtin {
     DropVal(Option<FnId>),
     Cast(TyId),
     Rt(RuntimeFn),
+}
+
+impl Builtin {
+    fn is_load(self) -> bool { matches!(self, Self::Load | Self::VolatileLoad) }
+    fn is_store(self) -> bool { matches!(self, Self::Store | Self::VolatileStore) }
+    pub(crate) fn is_mmio(self) -> bool { matches!(self, Self::VolatileLoad | Self::VolatileStore) }
+    fn is_mem(self) -> bool {
+        self.is_load() || self.is_store() || matches!(self, Self::MemZero | Self::MemCopy)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

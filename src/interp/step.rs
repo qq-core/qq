@@ -28,6 +28,7 @@ impl Vm<'_> {
                 regs[dst.0 as usize] = self.tr(eval_bin(*op, regs[a.0 as usize], regs[b.0 as usize]), TRAP_DIV0)?;
             }
             Inst::Un { dst, op, a } => regs[dst.0 as usize] = eval_un(*op, regs[a.0 as usize]),
+            Inst::Load { mmio: true, .. } | Inst::Store { mmio: true, .. } => return self.trap(0x1f),
             Inst::Load { dst, addr, bytes, .. } => {
                 let n = usize::from(*bytes);
                 let off = self.tr(addr_to_off(regs[addr.0 as usize], n), 0x20)?;

@@ -311,7 +311,7 @@ impl Checker<'_> {
                 (fl.in_trust, fl.in_arena_trust) = (pt, pa); v
             }
             Expr::Call { callee, args, .. } => match self.expr_res.get(&id) {
-                Some(ExprRes::Builtin(Builtin::Store)) if args.len() == 2 => {
+                Some(ExprRes::Builtin(Builtin::Store | Builtin::VolatileStore)) if args.len() == 2 => {
                     let (dm, vm) = (self.expr_flow(arena, args[0].value, fl), self.expr_flow(arena, args[1].value, fl));
                     if self.is_global_flow(arena, args[0].value, fl) { fl.glob |= vm.0 | vm.1; }
                     if self.is_escape_expr_ty(args[1].value) { self.propagate_call_store_flow(arena, args[0].value, vm, fl); }
@@ -337,7 +337,7 @@ impl Checker<'_> {
                     }
                     (0, 0)
                 }
-                Some(ExprRes::Builtin(Builtin::Load | Builtin::Cast(_))) => {
+                Some(ExprRes::Builtin(Builtin::Load | Builtin::VolatileLoad | Builtin::Cast(_))) => {
                     let m = args.first().map_or((0, 0), |a| self.expr_flow(arena, a.value, fl));
                     if m != (0, 0) && self.expr_ty[id.0 as usize] != NO_TY && contains_mut_ptr(&self.types, self.expr_ty[id.0 as usize], &mut Vec::new()) { fl.mut_slots |= m.0 | m.1; }
                     m

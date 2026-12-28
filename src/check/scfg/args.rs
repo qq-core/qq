@@ -77,7 +77,7 @@ pub(super) fn parameter_ty(c: &Checked, eid: u32, parameter: Option<usize>) -> O
         Some(ExprRes::IfaceCall { iface, method, .. }) =>
             c.types.ifaces.get(iface.0 as usize)?.methods.get(*method)?.params.get(pi).map(|p| p.1),
         Some(ExprRes::ExternFn(f)) => c.externs.get(f.0 as usize)?.params.get(pi).map(|p| p.1),
-        Some(ExprRes::Builtin(Builtin::Store)) if pi == 1 => {
+        Some(ExprRes::Builtin(Builtin::Store | Builtin::VolatileStore)) if pi == 1 => {
             let Expr::Call { args, .. } = c.program.arena.get_expr(ExprId(eid)).0 else { return None };
             let [dst, _] = args.as_slice() else { return None };
             let Ty::Ptr { inner, is_const: false } = c.types.get(c.ty_of(dst.value)) else { return None };

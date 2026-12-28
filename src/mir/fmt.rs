@@ -65,13 +65,15 @@ fn fmt_inst(i: &Inst) -> String {
         Inst::FnAddr(d, f) => format!("r{} = fnaddr f{}", d.0, f.0),
         Inst::Bin { dst, op, a, b } => format!("r{} = {op:?} r{}, r{}", dst.0, a.0, b.0),
         Inst::Un { dst, op, a } => format!("r{} = {op:?} r{}", dst.0, a.0),
-        Inst::Load { dst, addr, bytes, volatile } => {
+        Inst::Load { dst, addr, bytes, volatile, mmio } => {
             let v = if *volatile { ".vol" } else { "" };
-            format!("r{} = load{bytes}{v} [r{}]", dst.0, addr.0)
+            let m = if *mmio { ".mmio" } else { "" };
+            format!("r{} = load{bytes}{v}{m} [r{}]", dst.0, addr.0)
         }
-        Inst::Store { addr, val, bytes, volatile } => {
+        Inst::Store { addr, val, bytes, volatile, mmio } => {
             let v = if *volatile { ".vol" } else { "" };
-            format!("store{bytes}{v} [r{}], r{}", addr.0, val.0)
+            let m = if *mmio { ".mmio" } else { "" };
+            format!("store{bytes}{v}{m} [r{}], r{}", addr.0, val.0)
         }
         Inst::MemCopy { dst, src, len } => format!("memcpy r{}, r{}, r{}", dst.0, src.0, len.0),
         Inst::MemZero { dst, len } => format!("memzero r{}, r{}", dst.0, len.0),

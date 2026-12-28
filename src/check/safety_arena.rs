@@ -206,7 +206,9 @@ impl Checker<'_> {
             Expr::Catch { inner, arms, .. } => arms.iter().fold(self.direct_mask_ext(arena, *inner, fl, wrap, d + 1), |a, ar| a | self.tail_direct_mask(arena, &ar.body, fl, wrap, d + 1)),
             Expr::Call { callee, args, .. } => match self.expr_res.get(&id) {
                 Some(ExprRes::EnumConstruct(..)) if wrap => args.iter().fold(0, |a, x| a | self.direct_mask_ext(arena, x.value, fl, true, d + 1)),
-                Some(ExprRes::Builtin(Builtin::Cast(_) | Builtin::Load)) => args.first().map_or(0, |a| self.direct_mask_ext(arena, a.value, fl, wrap, d + 1)),
+                Some(ExprRes::Builtin(b)) if b.is_load() || matches!(b, Builtin::Cast(_)) => {
+                    args.first().map_or(0, |a| self.direct_mask_ext(arena, a.value, fl, wrap, d + 1))
+                }
                 Some(ExprRes::Fn(func)) if wrap || self.is_ty(id, |t| matches!(t, Ty::Ptr { .. })) => self.call_direct_mask(arena, id, None, *func, args, fl, wrap, d + 1),
                 Some(ExprRes::MethodCall { recv, func }) if wrap || self.is_ty(id, |t| matches!(t, Ty::Ptr { .. })) => self.call_direct_mask(arena, id, Some(*recv), *func, args, fl, wrap, d + 1),
                 _ if wrap || self.is_ty(id, |t| matches!(t, Ty::Ptr { .. })) => self.known_fn(*callee, args.len())

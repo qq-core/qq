@@ -41,6 +41,7 @@ pub(crate) struct Used {
     shrs: bool,
     mem: bool,
     vol_mem: bool,
+    mmio: bool,
     fallible: bool,
     has_trap: bool,
     rodata: bool,
@@ -113,9 +114,10 @@ fn scan_used(prog: &MirProgram, live: &[bool]) -> Used {
                         | U::Zext16 | U::Zext32 => {}
                         _ => u.floats = true,
                     },
-                    Inst::Load { volatile, .. } | Inst::Store { volatile, .. } => {
+                    Inst::Load { volatile, mmio, .. } | Inst::Store { volatile, mmio, .. } => {
                         u.mem = true;
                         u.vol_mem |= *volatile;
+                        u.mmio |= *mmio;
                     }
                     _ => {}
                 }
@@ -308,6 +310,7 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
     let core = [
         (u.fallible, "typedef struct { uint64_t v; uint32_t e; } qq_res;\n"),
         (u.vol_mem, "#define QQ_VMEM(T, S) static inline uint64_t qq_vld##S(const void *p) { uintptr_t a=(uintptr_t)p; if (a % _Alignof(T) == 0) return *(const volatile T*)p; T x; memcpy(&x, p, sizeof(T)); return (uint64_t)x; } static inline void qq_vst##S(void *p, uint64_t val) { T x=(T)val; uintptr_t a=(uintptr_t)p; if (a % _Alignof(T) == 0) *(volatile T*)p=x; else memcpy(p, &x, sizeof(T)); }\nQQ_VMEM(uint8_t, 1) QQ_VMEM(uint16_t, 2) QQ_VMEM(uint32_t, 4) QQ_VMEM(uint64_t, 8)\n"),
+        (u.mmio, embedded_runtime(include_str!("../../../selfhost/src/cgen_mmio_rt.qq"))),
         (u.has_trap, trap_code),
         (u.sdiv, "static inline uint64_t qq_sdiv(uint64_t a, uint64_t b) { int64_t sa=(int64_t)a, sb=(int64_t)b; return (sa==INT64_MIN && sb==-1) ? (uint64_t)INT64_MIN : (uint64_t)(sa / sb); }\n"),
         (u.srem, "static inline uint64_t qq_srem(uint64_t a, uint64_t b) { int64_t sa=(int64_t)a, sb=(int64_t)b; return (sa==INT64_MIN && sb==-1) ? 0ULL : (uint64_t)(sa % sb); }\n"),

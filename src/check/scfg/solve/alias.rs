@@ -270,7 +270,8 @@ pub(super) fn check_alias(
     let Expr::Call { callee, args, .. } = c.program.arena.get_expr(eid).0 else { return false };
     let resolved = super::super::summary::resolved_call(c, op.origin_expr);
     if matches!(resolved, Some(ExprRes::Builtin(Builtin::Assert | Builtin::Trap | Builtin::ComptimeError
-        | Builtin::Load | Builtin::Cast(_) | Builtin::Rt(crate::mir::RuntimeFn::Exit)))) { return false; }
+        | Builtin::Load | Builtin::VolatileLoad | Builtin::Cast(_)
+        | Builtin::Rt(crate::mir::RuntimeFn::Exit)))) { return false; }
     let implicit_self = op.place == SC_NO && implicit_receiver(c, *callee);
     let total = op.target as usize + usize::from(op.place != SC_NO || implicit_self) + usize::from(cs.glob_mut != 0);
     if total < 2 { return false; }

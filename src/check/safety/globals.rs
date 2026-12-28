@@ -243,10 +243,11 @@ impl GlobWalk<'_, '_> {
             }
             Some(ExprRes::Builtin(b)) => match b {
                 Builtin::DropVal(Some(cf)) => { self.mut_g |= self.gs.fn_mut_mask(*cf) | ags.first().copied().unwrap_or(0); 0 }
-                Builtin::Rt(RuntimeFn::Free | RuntimeFn::Realloc | RuntimeFn::Sha256Block) | Builtin::Store | Builtin::MemZero | Builtin::MemCopy => {
+                Builtin::Rt(RuntimeFn::Free | RuntimeFn::Realloc | RuntimeFn::Sha256Block)
+                | Builtin::Store | Builtin::VolatileStore | Builtin::MemZero | Builtin::MemCopy => {
                     if let Some(&g) = ags.first() { self.mut_g |= g; } 0
                 }
-                Builtin::Load | Builtin::Cast(_) => ags.first().copied().unwrap_or(0),
+                Builtin::Load | Builtin::VolatileLoad | Builtin::Cast(_) => ags.first().copied().unwrap_or(0),
                 _ => 0,
             },
             Some(ExprRes::EnumConstruct(..)) => ags.iter().copied().fold(0, |a, b| a | b),

@@ -239,8 +239,12 @@ pub(super) fn call_summary_in(c: &Checked, sum: &Summary, eid: u32, caller: Opti
             Some(ExprRes::Builtin(Builtin::DropVal(Some(fid)))) => sum.fns.get(fid.0 as usize).copied().unwrap_or_default(),
             Some(ExprRes::Builtin(b)) if b.output_mask() != 0 => FnSummary { mut_p: b.output_mask() << 1, ..FnSummary::default() },
             // A view-free copy and an owned SDK slot load produce independent values.
-            Some(ExprRes::Builtin(Builtin::Load)) if slot_load::independent(c, caller, eid, args) => FnSummary::default(),
-            Some(ExprRes::Builtin(Builtin::Load | Builtin::Cast(_))) => FnSummary { ret_b: 2, ..FnSummary::default() },
+            Some(ExprRes::Builtin(b)) if b.is_load() && slot_load::independent(c, caller, eid, args) => {
+                FnSummary::default()
+            }
+            Some(ExprRes::Builtin(b)) if b.is_load() || matches!(b, Builtin::Cast(_)) => {
+                FnSummary { ret_b: 2, ..FnSummary::default() }
+            }
             Some(ExprRes::EnumVal(..) | ExprRes::EnumConstruct(..)) => FnSummary { ret_b: u64::MAX, ..FnSummary::default() },
             Some(ExprRes::ExternFn(xid)) => sum.externs.get(xid.0 as usize).copied().unwrap_or_else(top),
             _ if c.expr_ty.get(callee).is_some_and(|t| matches!(c.types.get(*t), Ty::FnPtr { .. } | Ty::Closure { .. })) => {

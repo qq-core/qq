@@ -258,11 +258,13 @@ impl Walk<'_> {
             return EMPTY;
         }
         let builtin = resolved_call(self.c, id.0);
-        if matches!(builtin, Some(ExprRes::Builtin(Builtin::Store | Builtin::MemCopy))) && args.len() >= 2 {
+        if matches!(builtin, Some(ExprRes::Builtin(b)) if b.is_store() || *b == Builtin::MemCopy)
+            && args.len() >= 2
+        {
             let d = self.expr(args[0].value);
             let s = self.expr(args[1].value);
             for arg in &args[2..] { self.expr(arg.value); }
-            if matches!(builtin, Some(ExprRes::Builtin(Builtin::Store))) {
+            if matches!(builtin, Some(ExprRes::Builtin(b)) if b.is_store()) {
                 let global = self.global_root(args[0].value);
                 self.cur.glob_mut |= global;
                 if global != 0 { self.mark(s, GLOBAL); }

@@ -4,6 +4,66 @@ use super::fx::{FnCtx, NO_TY};
 use super::*;
 
 impl Checker<'_> {
+    fn check_mem_builtin(&mut self, ctx: &mut FnCtx, b: Builtin, name: &str, call: &CallSite<'_>) -> TyId {
+        let mmio = b.is_mmio();
+        ctx.used_effects = ctx.used_effects.union(Self::builtin_effects(b));
+        let want = if b.is_load() { 1 } else if b == Builtin::MemCopy { 3 } else { 2 };
+        self.check_arity(ctx, name, want, call.args.len(), call.span);
+        let mut dst_inner = None;
+        for (i, a) in call.args.iter().enumerate() {
+            let sp = call.arena.get_expr(a.value).1;
+            if i == 0 {
+                let at = self.check_expr(call.arena, ctx, a.value, None);
+                match *self.types.get(at) {
+                    Ty::Ptr { inner, .. } if mmio && !self.types.is_int(inner) => {
+                        if ctx.report && inner != self.types.error {
+                            self.diags.error("E116", sp, format!("'{name}' expects a pointer to an integer register"));
+                        }
+                        dst_inner = Some(self.types.error);
+                    }
+                    Ty::Ptr { is_const, inner } => {
+                        if (b.is_load() || b.is_store()) && !self.require_value_layout(inner, sp, ctx.report) {
+                            dst_inner = Some(self.types.error);
+                        } else if is_const && !b.is_load() && ctx.report {
+                            self.diags.error("E114", sp, format!("'{name}' cannot write through 'const' pointer"));
+                        } else {
+                            if mmio && ctx.report { self.check_mmio_alignment(ctx, call.arena, a.value, inner); }
+                            dst_inner = Some(inner);
+                        }
+                    }
+                    _ if ctx.report && at != self.types.error => {
+                        let got = self.diagnostic_type(at);
+                        self.diags.error("E116", sp, format!("'{name}' expects a pointer, got '{got}'"));
+                    }
+                    _ => {}
+                }
+            } else if b.is_store() && i == 1 {
+                let vt = self.check_expr(call.arena, ctx, a.value, dst_inner);
+                if let Some(et) = dst_inner {
+                    if ctx.report && self.is_owner_view(vt, et) {
+                        let (expected, got) = (self.types.display(et), self.types.display(vt));
+                        let msg = format!(
+                            "'store' requires an exact '{expected}' value, not an implicit view of '{got}'",
+                        );
+                        self.diags.error("E116", sp, msg);
+                    } else {
+                        self.check_builtin_arg(ctx, call, name, i, vt, et);
+                    }
+                }
+            } else if b == Builtin::MemCopy && i == 1 {
+                let st = self.check_expr(call.arena, ctx, a.value, None);
+                if ctx.report && st != self.types.error && !matches!(self.types.get(st), Ty::Ptr { .. }) {
+                    let got = self.diagnostic_type(st);
+                    self.diags.error("E116", sp, format!("memcpy source expects a pointer, got '{got}'"));
+                }
+            } else {
+                let lt = self.check_expr(call.arena, ctx, a.value, Some(self.types.u64_));
+                if i < want { self.check_builtin_arg(ctx, call, name, i, lt, self.types.u64_); }
+            }
+        }
+        if b.is_load() { dst_inner.unwrap_or(self.types.u64_) } else { self.types.void }
+    }
+
     fn check_cast_operand(&mut self, arena: &Arena, ctx: &mut FnCtx, inner: ExprId, (from, to): (TyId, TyId)) {
         if from == self.types.void && to != NO_TY {
             let payload = self.types.unwrap_opts(to);
@@ -79,7 +139,7 @@ impl Checker<'_> {
             return t;
         }
         if let Builtin::DropVal(_) = b { return self.check_drop_val(ctx, call); }
-        if matches!(b, Builtin::Load | Builtin::Store | Builtin::MemZero | Builtin::MemCopy) {
+        if b.is_mem() {
             return self.check_mem_builtin(ctx, b, name, call);
         }
         let (u, i, s, v, bl, f, u8t, w) = (self.types.u64_, self.types.i64_, self.types.str_, self.types.void, self.types.bool_, self.types.f64_, self.types.u8_, self.types.u32_);
@@ -190,6 +250,7 @@ impl Checker<'_> {
         use RuntimeFn as R;
         match b {
             Builtin::Load | Builtin::Store | Builtin::MemZero | Builtin::MemCopy | Builtin::Rt(R::Sha256Block) => Effects::MEM,
+            Builtin::VolatileLoad | Builtin::VolatileStore => Effects::MEM.union(Effects::MMIO),
             Builtin::Rt(R::Alloc | R::Realloc | R::Free) => Effects::ALLOC.union(Effects::MEM),
             Builtin::Rt(R::WriteFd | R::ReadFd | R::PreadFd | R::PwriteFd | R::RunProc | R::SysRandom) => Effects::IO.union(Effects::MEM),
             Builtin::ReadDir | Builtin::RealPath => Effects::IO.union(Effects::ALLOC),

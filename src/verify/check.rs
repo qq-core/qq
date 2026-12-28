@@ -272,8 +272,12 @@ fn analyze_fn(f: &MirFn, cfg: &Cfg, stack: &StackInfo, budget: Budget, pool: &mu
             Inst::Copy(d, a) => st.copy(d.0, a.0, lim),
             Inst::Bin { dst, op, a, b: rhs } => st.apply_bin(dst.0, *op, a.0, rhs.0, lim),
             Inst::Un { dst, op, a } => st.apply_un(dst.0, *op, a.0, lim),
-            Inst::Load { dst, addr, bytes, volatile } => st.load_slot(dst.0, stack.off(*addr), *bytes, *volatile, lim),
-            Inst::Store { addr, val, bytes, volatile } => if let Some(o) = stack.off(*addr) { st.store_slot(o, *bytes, val.0, *volatile, lim); },
+            Inst::Load { dst, addr, bytes, volatile, .. } => {
+                st.load_slot(dst.0, stack.off(*addr), *bytes, *volatile, lim);
+            }
+            Inst::Store { addr, val, bytes, volatile, .. } => {
+                if let Some(o) = stack.off(*addr) { st.store_slot(o, *bytes, val.0, *volatile, lim); }
+            }
             Inst::MemCopy { dst, len, .. } | Inst::MemZero { dst, len } => if let Some(o) = stack.off(*dst) {
                 st.invalidate_slots(o, stack.const_u64(*len).or_else(|| st.vals[len.0 as usize].is_const()).unwrap_or(u64::MAX));
             },

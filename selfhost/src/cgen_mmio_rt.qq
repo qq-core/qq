@@ -1,0 +1,28 @@
+import cgen.*
+
+/// Shared C11 helpers for device access in both compilers.
+pkg emit(g *CGen) uses alloc mem:
+ w(g,r"#define QQ_MMIO_ASM(clobber, ...) __asm__ __volatile__(#__VA_ARGS__ ::: #clobber)
+#if defined(__aarch64__) || defined(__arm__)
+#define QQ_MMIO_BARRIER() QQ_MMIO_ASM(memory, dsb sy)
+#elif defined(__riscv)
+#define QQ_MMIO_BARRIER() QQ_MMIO_ASM(memory, fence iorw,iorw)
+#elif defined(__x86_64__) || defined(__SSE2__)
+#define QQ_MMIO_BARRIER() QQ_MMIO_ASM(memory, mfence)
+#else
+#error volatile register access is unsupported on this C target
+#endif
+#define QQ_MMIO(T, N) \
+static inline uint64_t qq_mld##N(const void *p) { \
+ if (((uintptr_t)p & ((N)-1)) || sizeof(uintptr_t) < (N)) __builtin_trap(); \
+ QQ_MMIO_BARRIER(); T v = *(const volatile T *)p; QQ_MMIO_BARRIER(); return v; \
+} \
+static inline void qq_mst##N(void *p, uint64_t v) { \
+ if (((uintptr_t)p & ((N)-1)) || sizeof(uintptr_t) < (N)) __builtin_trap(); \
+ QQ_MMIO_BARRIER(); *(volatile T *)p = (T)v; QQ_MMIO_BARRIER(); \
+}
+QQ_MMIO(uint8_t, 1) QQ_MMIO(uint16_t, 2) QQ_MMIO(uint32_t, 4) QQ_MMIO(uint64_t, 8)
+#undef QQ_MMIO
+#undef QQ_MMIO_BARRIER
+#undef QQ_MMIO_ASM
+")

@@ -1,7 +1,6 @@
 //! Ownership transfer through the SDK's raw slot loads.
 use super::{FnSummary, Summary, call_summary_in};
 use crate::ast::{AssignOp, BinOp, CallArg, Expr, ExprId, Stmt};
-use crate::check::Builtin;
 use crate::check::safety_cache::{std_clone_payload, std_vec_payload};
 use crate::check::safety_util::{is_send_ty, std_short_name};
 use crate::check::{Checked, ExprRes, FnSig};
@@ -96,7 +95,7 @@ pub(in crate::check::scfg) fn body_summary(
     let mut result = call_summary_in(c, sum, eid, caller);
     if trusted && result.ret_b == 2 && let Some(sig) = caller
         && matches!(sig.name.as_str(), "swap_remove" | "replace")
-        && matches!(super::resolved_call(c, eid), Some(ExprRes::Builtin(Builtin::Load)))
+        && matches!(super::resolved_call(c, eid), Some(ExprRes::Builtin(b)) if b.is_load())
         && extracted(c, sig, ExprId(eid)) {
         result.ret_b = 0;
     }
@@ -132,7 +131,7 @@ fn extracted(c: &Checked, sig: &FnSig, load: ExprId) -> bool {
         let addr = |e| matches!(expr(e), Expr::AddrOf(f) if field(*f, 0));
         let Stmt::Expr(store) = *stmt(*write) else { return false };
         let Expr::Call { args, .. } = expr(store) else { return false };
-        return matches!(super::resolved_call(c, store.0), Some(ExprRes::Builtin(Builtin::Store)))
+        return matches!(super::resolved_call(c, store.0), Some(ExprRes::Builtin(b)) if b.is_store())
             && matches!(args.as_slice(), [dst, _] if addr(dst.value)) && addr(slot)
             && is_send_ty(&c.types, &c.program.modules, ty, &mut Vec::new());
     }

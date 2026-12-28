@@ -215,8 +215,8 @@ fn emit_inst(s: &mut String, ctx: &mut Ctx<'_>, prog: &MirProgram, ptr_params: &
             if !ctx.info.is_emitted(*dst) { return; }
             ctx.emit_def(s, *dst, un_result_kind(*op), |c, out| write_un(c, out, *op, *a));
         }
-        Inst::Load { dst, addr, bytes, volatile } => emit_load(s, ctx, *dst, *addr, *bytes, *volatile),
-        Inst::Store { addr, val, bytes, volatile } => emit_store(s, ctx, *addr, *val, *bytes, *volatile),
+        Inst::Load { dst, addr, bytes, volatile, mmio } => emit_load(s, ctx, *dst, *addr, *bytes, *volatile, *mmio),
+        Inst::Store { addr, val, bytes, volatile, mmio } => emit_store(s, ctx, *addr, *val, *bytes, *volatile, *mmio),
         Inst::MemCopy { dst, src, len } => emit_memop(s, ctx, *dst, Some(*src), *len),
         Inst::MemZero { dst, len } => emit_memop(s, ctx, *dst, None, *len),
         Inst::Call { dst, err, func, args } => {
@@ -306,12 +306,12 @@ fn write_int_args(c: &mut Ctx<'_>, out: &mut String, args: &[Local]) {
     }
 }
 
-fn emit_load(s: &mut String, ctx: &mut Ctx<'_>, dst: Local, addr: Local, bytes: u8, volatile: bool) {
+fn emit_load(s: &mut String, ctx: &mut Ctx<'_>, dst: Local, addr: Local, bytes: u8, volatile: bool, mmio: bool) {
     let di = dst.0 as usize;
     if volatile {
-        let pre = match bytes { 1 => "qq_vld1(", 2 => "qq_vld2(", 4 => "qq_vld4(", _ => "qq_vld8(" };
         ctx.emit_call(s, Some(dst), Some(LK::Int), true, |c, out| {
-            out.push_str(pre); c.write_val(out, LK::Ptr, addr); out.push(')');
+            out.push_str(if mmio { "qq_mld" } else { "qq_vld" }); out.push(char::from(b'0' + bytes));
+            out.push('('); c.write_val(out, LK::Ptr, addr); out.push(')');
         });
     } else if ctx.info.is_emitted(dst) {
         let (sk, pre) = match (bytes, ctx.info.kind[di]) {
@@ -326,10 +326,10 @@ fn emit_load(s: &mut String, ctx: &mut Ctx<'_>, dst: Local, addr: Local, bytes: 
     }
 }
 
-fn emit_store(s: &mut String, ctx: &mut Ctx<'_>, addr: Local, val: Local, bytes: u8, volatile: bool) {
+fn emit_store(s: &mut String, ctx: &mut Ctx<'_>, addr: Local, val: Local, bytes: u8, volatile: bool, mmio: bool) {
     s.push(' ');
     if volatile {
-        s.push_str(match bytes { 1 => "qq_vst1(", 2 => "qq_vst2(", 4 => "qq_vst4(", _ => "qq_vst8(" });
+        s.push_str(if mmio { "qq_mst" } else { "qq_vst" }); s.push(char::from(b'0' + bytes)); s.push('(');
         ctx.write_val(s, LK::Ptr, addr); s.push(','); ctx.write_val(s, LK::Int, val); s.push_str(");\n");
     } else {
         let (ty, want, cast) = match (bytes, ctx.kind_of(val)) {

@@ -207,7 +207,7 @@ impl<'a> Proof<'a, '_> {
                 if let Some(a) = args.first() { self.closed |= self.root(a.value); }
                 return;
             }
-            Some(ExprRes::Builtin(Builtin::Store | Builtin::MemCopy | Builtin::MemZero)) => {
+            Some(ExprRes::Builtin(Builtin::Store | Builtin::VolatileStore | Builtin::MemCopy | Builtin::MemZero)) => {
                 if let Some(a) = args.first() { self.lost |= self.root(peel_casts(self.arena, a.value)); }
                 return;
             }

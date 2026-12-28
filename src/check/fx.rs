@@ -317,47 +317,6 @@ impl Checker<'_> {
         Builtin::named(name).or_else(|| self.types.scalar_by_name(name).map(Builtin::Cast))
     }
 
-    pub(super) fn check_mem_builtin(&mut self, ctx: &mut FnCtx, b: Builtin, name: &str, call: &super::call::CallSite<'_>) -> TyId {
-        ctx.used_effects = ctx.used_effects.union(Effects::MEM);
-        let want = match b { Builtin::Load => 1, Builtin::MemCopy => 3, _ => 2 };
-        self.check_arity(ctx, name, want, call.args.len(), call.span);
-        let mut dst_inner = None;
-        for (i, a) in call.args.iter().enumerate() {
-            let sp = call.arena.get_expr(a.value).1;
-            if i == 0 {
-                let at = self.check_expr(call.arena, ctx, a.value, None);
-                match *self.types.get(at) {
-                    Ty::Ptr { is_const, inner } => {
-                        if matches!(b, Builtin::Load | Builtin::Store) && !self.require_value_layout(inner, sp, ctx.report) { dst_inner = Some(self.types.error); }
-                        else if is_const && b != Builtin::Load && ctx.report {
-                            self.diags.error("E114", sp, format!("'{name}' cannot write through 'const' pointer"));
-                        } else { dst_inner = Some(inner); }
-                    }
-                    _ if ctx.report && at != self.types.error => self.diags.error("E116", sp, format!("'{name}' expects a pointer, got '{}'", self.diagnostic_type(at))),
-                    _ => {}
-                }
-            } else if b == Builtin::Store && i == 1 {
-                let vt = self.check_expr(call.arena, ctx, a.value, dst_inner);
-                if let Some(et) = dst_inner {
-                    if ctx.report && self.is_owner_view(vt, et) {
-                        self.diags.error("E116", sp, format!("'store' requires an exact '{}' value, not an implicit view of '{}'", self.types.display(et), self.types.display(vt)));
-                    } else {
-                        self.check_builtin_arg(ctx, call, name, i, vt, et);
-                    }
-                }
-            } else if b == Builtin::MemCopy && i == 1 {
-                let st = self.check_expr(call.arena, ctx, a.value, None);
-                if ctx.report && st != self.types.error && !matches!(self.types.get(st), Ty::Ptr { .. }) {
-                    self.diags.error("E116", sp, format!("memcpy source expects a pointer, got '{}'", self.diagnostic_type(st)));
-                }
-            } else {
-                let lt = self.check_expr(call.arena, ctx, a.value, Some(self.types.u64_));
-                if i < want { self.check_builtin_arg(ctx, call, name, i, lt, self.types.u64_); }
-            }
-        }
-        if b == Builtin::Load { dst_inner.unwrap_or(self.types.u64_) } else { self.types.void }
-    }
-
     pub(super) fn check_sha256_block(&mut self, ctx: &mut FnCtx, call: &super::call::CallSite<'_>) -> TyId {
         ctx.used_effects = ctx.used_effects.union(Effects::MEM);
         self.check_arity(ctx, "sha256_block", 2, call.args.len(), call.span);
@@ -422,7 +381,8 @@ impl Builtin {
     pub(super) fn output_mask(self) -> u64 {
         use RuntimeFn as R;
         match self {
-            Self::Store | Self::MemCopy | Self::MemZero | Self::Rt(R::Free | R::Realloc | R::SysRandom | R::Sha256Block) => 1,
+            Self::Store | Self::VolatileStore | Self::MemCopy | Self::MemZero
+            | Self::Rt(R::Free | R::Realloc | R::SysRandom | R::Sha256Block) => 1,
             Self::Rt(R::ReadFd | R::PreadFd | R::Stat) => 1 << 1,
             Self::Rt(R::PollFds | R::Reactor) => 1 << 2,
             Self::Rt(R::Udp) => (1 << 1) | (1 << 2),
@@ -472,7 +432,9 @@ impl Builtin {
             "bswap32" => Builtin::Rt(R::Bswap32), "bswap64" => Builtin::Rt(R::Bswap64), "umulh" => Builtin::Rt(R::Umulh),
             "sys_clock_ms" => Builtin::Rt(R::ClockMs),
             "sys_random" => Builtin::Rt(R::SysRandom), "sys_hash_seed" => Builtin::Rt(R::HashSeed), "asm_u32" => Builtin::AsmU32(0), "sha256_block" => Builtin::Rt(R::Sha256Block),
-            "assert" => Builtin::Assert, "trap" => Builtin::Trap, "comptime_error" => Builtin::ComptimeError, "load" => Builtin::Load, "store" => Builtin::Store,
+            "assert" => Builtin::Assert, "trap" => Builtin::Trap, "comptime_error" => Builtin::ComptimeError,
+            "load" => Builtin::Load, "volatile_load" => Builtin::VolatileLoad,
+            "store" => Builtin::Store, "volatile_store" => Builtin::VolatileStore,
             "memzero" => Builtin::MemZero, "memcpy" => Builtin::MemCopy, "align_up" => Builtin::AlignUp,
             "sizeof" => Builtin::SizeOf, "alignof" => Builtin::AlignOf, "drop_val" => Builtin::DropVal(None),
             _ => return None,

@@ -228,7 +228,9 @@ impl Checker<'_> {
             },
             Expr::Call { callee, args, .. } => match self.expr_res.get(&id) {
                 Some(ExprRes::Builtin(Builtin::Rt(R::Alloc | R::Realloc) | Builtin::Arg | Builtin::Getenv | Builtin::ReadDir | Builtin::RealPath)) => {}
-                Some(ExprRes::Builtin(Builtin::Load | Builtin::Cast(_))) => if let Some(a) = args.first() { self.collect_owners(arena, a.value, sum, sc, st, out); },
+                Some(ExprRes::Builtin(b)) if b.is_load() || matches!(b, Builtin::Cast(_)) => {
+                    if let Some(a) = args.first() { self.collect_owners(arena, a.value, sum, sc, st, out); }
+                }
                 res @ Some(ExprRes::EnumConstruct(..)) => for (i, a) in args.iter().enumerate() {
                     self.collect_owners(arena, a.value, sum, sc, st, out);
                     let ty = self.expr_ty[a.value.0 as usize];
