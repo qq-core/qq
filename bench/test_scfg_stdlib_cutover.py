@@ -214,7 +214,7 @@ def check_imports(binaries, sdk):
         "err": ("runtime", "syntax"),
         "record": ("loop", "storage"),
         "safety": (
-            "advance", "alias_name", "alias_report", "assign", "capture", "close", "cursor", "cursor_read",
+            "advance", "alias_loc", "alias_name", "alias_report", "assign", "capture", "close", "cursor", "cursor_read",
             "field_return", "flags", "global_locals", "intra", "intra_collect", "intra_sum", "place_flow", "rebind",
             "retaining", "rows", "split", "split_pairs",
         ),
@@ -254,9 +254,9 @@ def check_imports(binaries, sdk):
     clean += tuple(source.parent / "mir" / f"mir_{name}.qq" for name in mir)
     tooling = (
         "lsp",
-        "autofix", "cli_refactor", "cov_emit", "dap_build", "dap_dwarf", "dap_io", "dap_launch", "dap_slots",
-        "dap_test",
-        "dap_values", "explain", "find_rows", "help", "help_commands", "init", "load_dirs", "lsp_rename_graph",
+        "autofix", "cli_refactor", "cov_emit", "dap_build", "dap_dwarf", "dap_entry", "dap_io", "dap_launch",
+        "dap_slots", "dap_test", "dap_values", "explain", "find_rows", "help", "help_commands", "init",
+        "load_dirs", "lsp_rename_graph",
         "mod_cache",
         "mod_cache_c_build", "mod_cache_c_partition", "mod_cache_c_tool", "mod_cache_codec", "mod_cache_edit",
         "mod_cache_io", "mod_cache_schema",
