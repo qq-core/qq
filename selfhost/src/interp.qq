@@ -61,7 +61,7 @@ _run_fn(sm *tys.Sema,entry uint,argv const []str,release,redirect bool,sched_see
   return RunRes{code=TRAP_MEM bt=vec.new<Frame>() stdout=str.buf_new() stderr=str.buf_new()}
  cached = if bm = bitmap: bm.replace(vec.new<byte>()) else: vec.new<byte>()
  vm = vm_new_with_bitmap(sm, argv, true, cached); vm.redirect=redirect; vm.release=release; vm.sched_seed=sched_seed; vm.trace=trace_ptr; vm.stream=stream
- if probes=coverage: vm.coverage=probes.replace(interp_cov.Session{})
+ if probes=coverage: vm.coverage=probes.replace(interp_cov.empty_session())
  if vm.flow == FL_NONE && interp_borrows.resolve_strict(strict_borrows): interp_borrows.borrows_init(&vm)
  if vm.flow==FL_NONE: interp_layout.init_globals(&vm,live)
  sr = 0; ef = sm.fns[entry]; hs = has_sret(sm, ef.ret)

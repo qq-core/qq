@@ -8,6 +8,13 @@ pkg struct Session:
  hits Vec<byte>
  complete bool
 
+pkg empty_session() Session:
+ Session{
+  functions=vec.new<uint>() initializers=vec.new<uint>() failures=vec.new<uint>() statements=vec.new<uint>()
+  branches=vec.new<uint>() loops=vec.new<uint>() arms=vec.new<uint>() tags=vec.new<uint>()
+  errors=vec.new<cli_cov.Errors>() hits=vec.new<byte>()
+ }
+
 pkg prepare(plan *cli_cov.Plan) Session uses alloc mem:
  tags=vec.zeros<uint>(plan.sites.len)
  for i,site in plan.sites: if site.error.len>0: tags[i]=pool.fnv1a_32(site.error)
@@ -40,7 +47,7 @@ pkg Session.close() uses alloc:
 
 // Only a normal return or a reported test failure completes the case.
 pkg finish(slot *cell.Cell<Session>,plan *cli_cov.Plan,accepted bool) bool uses alloc:
- data=slot.replace(Session{})
+ data=slot.replace(empty_session())
  valid=accepted&&data.complete
  for id..data.hits.len:
   if data.hits[id]==0: continue

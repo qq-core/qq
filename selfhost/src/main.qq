@@ -409,7 +409,7 @@ _cmd_test(st,n uint,cmd str) int:
   run_main=cli_test_cases.select(&sm,&fl,pending,&cases)
   if cases.len==0: continue
   use interp_bitmap = cell.new(vec.new<byte>())
-  use probes=cell.new(if use_interp&&fl.coverage.enabled: interp_cov.prepare(&coverage) else: interp_cov.Session{})
+  use probes=cell.new(if use_interp&&fl.coverage.enabled: interp_cov.prepare(&coverage) else: interp_cov.empty_session())
   report.selected+=cases.len
   use sp=pool_new()
   use dirs=vec.new<str>()
@@ -466,7 +466,7 @@ _cmd_test(st,n uint,cmd str) int:
    use fail_d=str.buf_new()
    result,trace_report=if fl.trace: diff_trace.run_case(&sm,fid,fl.target,wasm,!run_main,fl.as_json,
     fl.release,fl.strict_borrows,bin,js_p,idx_s,tr_p,fl.pargs[..])
-   else: (driver.run(&sm,&fl,fid,idx_s,&sp,&interp_bitmap,&probes,&report,&coverage,&fail_d),diff_trace.DivInfo{})
+   else: (driver.run(&sm,&fl,fid,idx_s,&sp,&interp_bitmap,&probes,&report,&coverage,&fail_d),diff_trace.no_divergence())
    use div=trace_report
    ok=result ??true
    skipped=result==none

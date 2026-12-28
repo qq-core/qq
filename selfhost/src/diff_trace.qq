@@ -40,6 +40,8 @@ struct DivInfo:
  iev, bev TraceEv
  ctx Vec<TraceEv>
 
+no_divergence() DivInfo: DivInfo{ctx=vec.new<TraceEv>()}
+
 DivInfo.close() uses alloc { ctx.close() }
 
 val_kind(sm const *Sema, ty uint) uint:
@@ -394,7 +396,7 @@ run_case(sm *Sema, fid uint, target str, wasm, is_test, redirect, release, stric
  use iargs = vec.with_cap<str>(if is_test: 0 else: pargs.len + 1)
  if !is_test { iargs.push(bin); for i..pargs.len: iargs.push(pargs[i]) }
  use ir = interp.run_traced(sm, fid, iargs.as_slice(), release, redirect, strict_borrows, &itr)
- if ir.unsupported: return (none, DivInfo{})
+ if ir.unsupported: return (none,no_divergence())
  irc = if ir.ok: ir.code else: 1
  d = compare(sm, target, &itr, &btr, irc, brc)
  if d.diverged: return (false, d)
