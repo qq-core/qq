@@ -125,8 +125,8 @@ def check_stable_fragments(doc, seed: Path, std: Path, tmp: Path):
 
 
 def check(qq: Path, qqc: Path, std: Path, tmp: Path):
-    def doc(*args: str) -> str:
-        result = run(qq, std, "doc", *args)
+    def doc(*args: str, cwd=None) -> str:
+        result = run(qq, std, "doc", *args, cwd=cwd)
         assert result.returncode == 0, result
         return result.stdout
 
@@ -134,8 +134,20 @@ def check(qq: Path, qqc: Path, std: Path, tmp: Path):
     assert "Signature: Tag.attr(key str) ?str" in symbol, symbol
     assert "Documentation: First raw value" in symbol, symbol
 
+    sdk_inputs = ("std/yaml", "std/vec.qq")
+    for flags in ((), ("--html",)):
+        assert doc(*flags, *sdk_inputs, cwd=tmp) == doc(*flags, "--no-deps", *sdk_inputs, cwd=tmp)
+
     base = tmp / "base.qq"
     base.write_text("other() uint: 3\n")
+    local_std = tmp / "std"
+    (local_std / "yaml").mkdir(parents=True)
+    (local_std / "manual_support.qq").write_text("other() uint: 3\n")
+    (local_std / "manual.qq").write_text('import "./manual_support.qq"\nentry() uint: manual_support.other()\n')
+    assert doc("std/yaml", cwd=tmp) == doc("--no-deps", "std/yaml", cwd=tmp)
+    for inputs in (("std/manual.qq",), ("std/yaml", "std/manual.qq")):
+        result = doc(*inputs, cwd=tmp)
+        assert "\n# manual_support\n" in result
     src = tmp / "a&b'c.qq"
     src.write_text('''/// Small API for `Θ` & `<value>`. NUL \0
 /// </section><aside>literal</aside>

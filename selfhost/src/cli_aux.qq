@@ -383,8 +383,19 @@ cmd_map(st,n uint,summary bool) int uses io alloc mem:
  if timings: print_timings(t1 - t0, t2 - t1, "emit", t3 - t2, t3 - t0)
  0
 
+_doc_sdk_roots(sp *Pool, ctx const *ast.Ctx, files const *Vec<str>) bool uses io alloc mem:
+ use roots = source_path.roots(sp, files)
+ found = false
+ for m in ctx.mods:
+  if m.file >= ctx.files.len || !roots.has(ctx.files[m.file].path): continue
+  if !m.is_std && !m.sdk_fallback: return false
+  found = true
+ found
+
 cmd_doc(st, n uint) int uses io alloc mem:
- out_p = ""; has_out = false; no_deps = false; no_std = false; as_html = false
+ out_p = ""; has_out = false; no_std = false; as_html = false
+ root_only ?bool = none
+ sdk_selectors = true
  use files=vec.new<str>()
  i = st
  while i < n:
@@ -393,15 +404,20 @@ cmd_doc(st, n uint) int uses io alloc mem:
    if i + 1 >= n: return err_arg("doc", a)
    i++; out_p = os.argv(i); has_out = true
   elif a == "--html": as_html = true
-  elif a == "--no-deps": no_deps = true
+  elif a == "--deps": root_only = false
+  elif a == "--no-deps": root_only = true
   elif a == "--no-std": no_std = true
   elif str.starts_with(a, "-"): return err_flag("doc", a)
-  else: files.push(a)
+  else:
+   files.push(a)
+   sdk_selectors = sdk_selectors && str.starts_with(a, "std/") && pkg_cache.is_safe_rel_path(a[4..])
   i++
+ sdk_selectors = sdk_selectors && files.len > 0
  use fsp=pool_new(); ctx=ast.ctx_new(); defer close_ctx_srcs(&ctx)
  if !resolve_cli_files(&fsp, &files): return 2
  lok = cli_sdk_hint.load_docs(&fsp, &ctx, &files)
  if !lok: return 1
+ no_deps = root_only ?? (sdk_selectors && _doc_sdk_roots(&fsp, &ctx, &files))
  sm = chk.check(&ctx)
  if ctx.errs > 0: return 1
  use body = doc.format_doc_opts(&sm, no_deps, no_std, &files, as_html)

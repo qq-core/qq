@@ -73,17 +73,18 @@ pkg std() uses io:
  _write([
   "usage: qq std [mod...] [--all] [--lines] [--json]\n",
   "List modules or pass several names for public APIs with inline docs. --json adds counts and descriptions, ",
-  "--all includes private members. Use qq doc --no-deps std/bytes for full docs.\n",
+  "--all includes private members. Use qq doc std/bytes for full docs.\n",
   "  ex: qq std http json par\n",
  ],io.print)
 
 pkg doc() uses io:
  _write([
-  "usage: qq doc [--html] [--no-deps] [--no-std] [-o file] [files...] | qq doc --compact [--all] <mod...> | qq ",
+  "usage: qq doc [--html] [--deps|--no-deps] [--no-std] [-o file] [files...] | qq doc --compact [--all] <mod...> | qq ",
   "doc [--compact] std/<mod>.<symbol> [std/<mod>.<symbol>...]\n",
-  "Generate Markdown or a searchable offline HTML page. Use --compact for concise module listings or name ",
+  "Generate Markdown or a searchable offline HTML page. Explicit std/ modules list only those modules by default. ",
+  "Use --deps to include dependencies. Use --compact for concise module listings or name ",
   "public SDK symbols for their signatures, effects, error triggers, docs and methods.\n",
-  "  ex: qq doc --html --no-deps -o api.html std/fs std/vec\n",
+  "  ex: qq doc --html -o api.html std/fs std/vec\n",
  ],io.print)
 
 pkg lint() uses io:

@@ -59,14 +59,16 @@ def check_module_listings(checked, root):
     unresolved = checked("std", "unresolved")
     assert 'pub import "std/_missing": unavailable' in unresolved, unresolved
 
-    md = checked("doc", "--no-deps", "std/facade")
+    md = checked("doc", "std/facade")
+    assert md == checked("doc", "--no-deps", "std/facade")
     assert md.startswith("# facade\n") and md.count("\n# ") == 0, md
     read = "### `read(id) uint!bad|missing uses io`\nRestore the next ticket."
     get = "### `Ticket<T>.get() T`\nReturn the retained value."
     assert md.count(read) == md.count(get) == 1 and "native_count" in md, md
     assert not any(s in md for s in ("spare", "_private", str(root))), md
 
-    page = checked("doc", "--html", "--no-deps", "std/facade")
+    page = checked("doc", "--html", "std/facade")
+    assert page == checked("doc", "--html", "--no-deps", "std/facade")
     links = Fragments(page)
     section, = links.sections
     for name in ("read", "Ticket.get"):
@@ -76,9 +78,9 @@ def check_module_listings(checked, root):
     assert "Restore the next ticket." in page and "Return the retained value." in page, page
     assert not any(s in page for s in ("std/leaf", "spare", "_private", str(root))), page
 
-    full = checked("doc", "std/facade")
+    full = checked("doc", "--deps", "std/facade")
     assert full.count(read) == full.count(get) == 1 and "# leaf\n" in full, full
-    all_links = Fragments(checked("doc", "--html", "std/facade"))
+    all_links = Fragments(checked("doc", "--html", "--deps", "std/facade"))
     for suffix in (".read", ".Ticket.get"):
         owner, = (anchor for anchor in all_links.articles if anchor.endswith(suffix))
         assert owner != section + suffix, all_links.articles
