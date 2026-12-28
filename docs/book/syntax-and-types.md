@@ -44,14 +44,16 @@ test "a reading below zero":
  raw int=-25
  assert(degrees(raw)==-2.5)
  assert(0b1010==0x0a && 0o12==10)
- assert(1_000==1000 && r"\n".len==2)
+ assert(1_000==1000)
+ assert("1_000".len==5)
+ assert(r"\n".len==2)
 ```
 
 *Listing 1.2b. Converting a signed reading to degrees*
 
 Read `degrees(tenths int) f64` from left to right. It takes one `int` named `tenths` and returns an `f64`. The cast `as f64` is explicit because `tenths` already has an integer type. An exactly representable integer literal can take its floating-point type from context.
 
-Notice the prefixes in the next assertion. `0b1010`, `0x0a` and `0o12` write ten in binary, hexadecimal and octal. You can group digits with underscores. `1_000` and `1000` have the same value.
+Notice the prefixes in the next assertion. `0b1010`, `0x0a` and `0o12` write ten in binary, hexadecimal and octal. You can group digits with underscores.
 
 | Bits | Unsigned | Signed | Floating point |
 | --- | --- | --- | --- |
@@ -61,6 +63,23 @@ Notice the prefixes in the next assertion. `0b1010`, `0x0a` and `0o12` write ten
 | 64 | `uint`, `u64`, `usize` | `int`, `i64`, `isize` | `f64` |
 
 An untyped parameter or field defaults to `uint`. In `add(a,b uint)` the type applies to both names. Use `bool` for `true` or `false`. A function that returns no value has result type `void`.
+
+### Read a number from text
+
+What changes when you put quotes around `1_000`? Save Listing 1.2b as `main.qq` and run `qq test main.qq`. Now remove the underscore from both `1_000` and `"1_000"`. Which assertion will fail when you run the test again?
+
+`1_000` and `1000` are the same integer. In a string, `.len` counts bytes. The underscore takes up one byte, so `"1000"` has four bytes where `"1_000"` had five. Put both underscores back and run the test once more.
+
+Suppose a sensor sends those five bytes. Let's compare two functions in `std/str` that turn text into a number. The name after the dot tells `qq doc` which function to show.
+
+```sh
+qq doc std/str.parse_u64
+qq doc std/str.parse_u64_strict
+```
+
+You'll see `uint!badint` in both signatures. Each function returns a `uint` or reports an error called `badint`. Look at the `Documentation` line in each result. `parse_u64` reads `"1_000"` as 1000. `parse_u64_strict` rejects the underscore.
+
+Which would you choose for a sensor that promises to send only digits? We'll [test that choice with a humidity reading](optionals-and-errors.md#name-the-errors-a-caller-can-handle).
 
 ## Bind, update and return a pair
 
