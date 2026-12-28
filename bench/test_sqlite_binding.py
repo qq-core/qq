@@ -322,12 +322,12 @@ def check_abi(cc, generated, sources, flags, project, expected):
 def check_template(qq, compilers, root, env):
     app = root / "visits"
     (app / "src").mkdir(parents=True)
-    for file in ("qq.toml", "src/main.qq"):
+    for file in ("qq.toml", "qq.lock", "src/main.qq"):
         shutil.copyfile(ROOT / "examples/sqlite_app" / file, app / file)
-    run([qq, "sync"], app, env=env)
-    for compiler, target in compilers:
+    run([qq, "sync", "--locked"], app, env=env)
+    for tool, target in compilers:
         out = root / f"visits-{target}"
-        build_native(compiler, app, out, env)
+        build_native(tool, app, out, dict(env, QQ_CACHE=f"{out}.pkg", QQ_CACHE_DIR=f"{out}.obj", QQ_HOME=f"{out}.home"))
         for expected in ("1", "2"):
             result = run([out, f"O'Neil {target}"], root, env=env)
             if result.stdout.strip() != expected:
