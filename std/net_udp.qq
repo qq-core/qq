@@ -61,11 +61,11 @@ UdpSocket.send(data const []byte,deadline_ns ?uint=none) uint!net|deadline uses 
 UdpSocket.send_to(data const []byte,peer UdpAddr,deadline_ns ?uint=none) uint!net|deadline uses io net: _send(self,data,peer,deadline_ns)?
 UdpSocket.receive(buf bytes,deadline_ns ?uint=none) Datagram!net|deadline uses io net {_connected() else net;receive_from(buf,deadline_ns)? }
 UdpSocket.receive_from(buf bytes,deadline_ns ?uint=none) Datagram!net|deadline uses io net: _receive(self,buf,deadline_ns)?
-/// Honor inherited deadlines and cancellation. Each idle poll requests at most 10 ms.
-UdpSocket.send_context(data const []byte,ctx *context.Context) uint!net|deadline|canceled uses alloc io net sync: _send_ctx(self,data,none,ctx)?
-UdpSocket.send_to_context(data const []byte,peer UdpAddr,ctx *context.Context) uint!net|deadline|canceled uses alloc io net sync: _send_ctx(self,data,peer,ctx)?
-UdpSocket.receive_context(buf bytes,ctx *context.Context) Datagram!net|deadline|canceled uses alloc io net sync {_connected() else net;receive_from_context(buf,ctx)? }
-UdpSocket.receive_from_context(buf bytes,ctx *context.Context) Datagram!net|deadline|canceled uses alloc io net sync: _receive_ctx(self,buf,ctx)?
+/// Honor inherited deadlines and cancellation. With a cancellation token, each idle poll requests at most 10 ms.
+UdpSocket.send_context(data const []byte,ctx const *context.Context) uint!net|deadline|canceled uses io net sync: _send_ctx(self,data,none,ctx)?
+UdpSocket.send_to_context(data const []byte,peer UdpAddr,ctx const *context.Context) uint!net|deadline|canceled uses io net sync: _send_ctx(self,data,peer,ctx)?
+UdpSocket.receive_context(buf bytes,ctx const *context.Context) Datagram!net|deadline|canceled uses io net sync {_connected() else net;receive_from_context(buf,ctx)? }
+UdpSocket.receive_from_context(buf bytes,ctx const *context.Context) Datagram!net|deadline|canceled uses io net sync: _receive_ctx(self,buf,ctx)?
 /// Read back the kernel's effective buffer size, which may differ from the request.
 UdpSocket.receive_buffer_size() uint!net uses net: _size(fd(),true)?
 UdpSocket.send_buffer_size() uint!net uses net: _size(fd(),false)?
@@ -215,23 +215,22 @@ _receive(s *UdpSocket,buf bytes,deadline_ns ?uint) Datagram!net|deadline uses io
   return s.try_receive_from(buf) !wouldblock {_wait(s,net.POLL_IN,net.deadline_remaining(end))?;continue} !net: fail net
  fail net
 
-// Bound each idle poll so cancellation from another worker interrupts the wait.
-_left(ctx *context.Context) int!deadline|canceled uses alloc io sync:
+// Sleep until readiness or the deadline unless a worker can cancel this wait.
+_wait_ctx(s *UdpSocket,events uint,ctx const *context.Context)!net|deadline|canceled uses net io sync:
  !ctx.is_canceled() else canceled
- if dl=ctx.deadline():
-  ms=net.deadline_remaining(dl.ns)
-  ms>0 else deadline
-  if ms<10: return ms
- 10
+ ms int=0x7fff_ffff
+ if dl=ctx.deadline(): ms=net.deadline_remaining(dl.ns)
+ if ms>10&&ctx.can_cancel(): ms=10
+ _wait(s,events,ms)?
 
-_send_ctx(s *UdpSocket,data const []byte,peer ?UdpAddr,ctx *context.Context) uint!net|deadline|canceled uses alloc io net sync:
+_send_ctx(s *UdpSocket,data const []byte,peer ?UdpAddr,ctx const *context.Context) uint!net|deadline|canceled uses io net sync:
  while true:
-  _=_left(ctx)?
-  return s._try_send(data,peer) !wouldblock {_wait(s,net.POLL_OUT,_left(ctx)?)?;continue} !net: fail net
+  ctx.err()?
+  return s._try_send(data,peer) !wouldblock {_wait_ctx(s,net.POLL_OUT,ctx)?;continue} !net: fail net
  fail net
 
-_receive_ctx(s *UdpSocket,buf bytes,ctx *context.Context) Datagram!net|deadline|canceled uses alloc io net sync:
+_receive_ctx(s *UdpSocket,buf bytes,ctx const *context.Context) Datagram!net|deadline|canceled uses io net sync:
  while true:
-  _=_left(ctx)?
-  return s.try_receive_from(buf) !wouldblock {_wait(s,net.POLL_IN,_left(ctx)?)?;continue} !net: fail net
+  ctx.err()?
+  return s.try_receive_from(buf) !wouldblock {_wait_ctx(s,net.POLL_IN,ctx)?;continue} !net: fail net
  fail net

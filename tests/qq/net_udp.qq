@@ -142,30 +142,33 @@ test "UDP connect filters packets already queued from previous peers":
  _reconnect("127.0.0.1")?
  _reconnect("::1")?
 
-_target(host str)!net|deadline|wouldblock|canceled uses alloc io net sync:
+check_udp_targets(host str,ctx const *context.Context)!net|deadline|wouldblock|canceled uses io net sync:
  use a=net.udp_bind(host,0)?
  use b=net.udp_bind(host,0)?
  use c=net.udp_bind(host,0)?
  peer=b.local_addr()?
  other=c.local_addr()?
  a.connect(peer)?
- ctx=context.with_cancel(none)
- assert(a.try_send_to("a",peer)?==1&&a.send_to("b",peer)?==1&&a.send_to_context("c",peer,&ctx)?==1)
+ assert(a.try_send_to("a",peer)?==1&&a.send_to("b",peer)?==1&&a.send_to_context("c",peer,ctx)?==1)
  buf byte[1]
  for ch in "abc":
-  packet=b.receive_from(buf[..],net.deadline_after(1000)?)?
+  packet=b.receive_from_context(buf[..],ctx)?
   assert(packet.n==1&&buf[0]==ch&&packet.peer==a.local_addr()?)
  rejected=0
  _=a.try_send_to("x",other) !net {rejected++;0} !wouldblock: fail wouldblock
  _=a.send_to("y",other) !net {rejected++;0} !deadline: fail deadline
- _=a.send_to_context("z",other,&ctx) !net {rejected++;0} !canceled: fail canceled !deadline: fail deadline
+ _=a.send_to_context("z",other,ctx) !net {rejected++;0} !canceled: fail canceled !deadline: fail deadline
  assert(rejected==3&&c.poll_events(net.POLL_IN,0)?==0&&b.poll_events(net.POLL_IN,0)?==0)
  a.connect(other)?
  assert(a.send_to("!",other)?==1&&c.receive_from(buf[..],net.deadline_after(1000)?)?.n==1&&buf[0]=='!')
+ c.connect(a.local_addr()?)?
+ assert(c.send_context("?",ctx)?==1)
+ assert(a.receive_context(buf[..],ctx)?.peer==other&&buf[0]=='?')
 
 test "UDP connected send_to accepts only the current peer across all wait modes":
- _target("127.0.0.1")?
- _target("::1")?
+ for host in ["127.0.0.1","::1"]:
+  ctx=context.with_timeout(none,time.from_ms(5000))
+  check_udp_targets(host,&ctx)?
 
 test "UDP reconnect blocks packet I/O until the kernel confirms a peer":
  use a=net.udp_bind("127.0.0.1",0)?
