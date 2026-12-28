@@ -2,4 +2,4 @@
 // Run and primary tests request runner output. Differential tests use the test entry.
 pkg reuse(target str,release,is_test,has_runner bool,groups uint) bool uses io:
  if target!="native"||!release||is_test||has_runner||groups==0: return false
- os.env_or("QQ_CACHE_DIR","")!=""&&!check_cache.disabled(false)
+ !check_cache.disabled(false)&&(os.env_or("QQ_CACHE_DIR","")!=""||os.env_or("XDG_CACHE_HOME","")!="")

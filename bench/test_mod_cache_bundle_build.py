@@ -46,9 +46,9 @@ def exercise(qq, base, ar):
             proc = run(args)
             require(proc.returncode == 0 and not proc.stderr, proc)
 
-    def records():
+    def records(directory=cache):
         return {p: (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).digest())
-                for p in cache.rglob("*.obj")}
+                for p in directory.rglob("*.obj")}
 
     def build(value, *, compiler=qq, diagnostic=b"", release=True, opt="-O2", flags=(), **env):
         args = [compiler, "build", "-t", "native", opt, "-o", image, entry, *flags]
@@ -119,9 +119,22 @@ def exercise(qq, base, ar):
     require(linked != cold and records() == warm, "archive edit did not relink with the existing staged objects")
     require(build(69, QQ_NO_CACHE="1") == linked and records() == warm,
             "uncached relink changed the image or object records")
-    require(build(69, QQ_CACHE_DIR="", XDG_CACHE_HOME=str(base / "implicit")) == linked,
-            "implicit cache directory changed the image")
-    require(not list((base / "implicit").rglob("*.obj")), "implicit cache directory admitted object reuse")
+    xdg = base / "xdg"
+    xdg_cache = xdg / "qq/check_cache"
+    xdg_env = {"QQ_CACHE_DIR": "", "XDG_CACHE_HOME": str(xdg)}
+    require(build(69, **xdg_env) == linked, "the XDG cache directory changed the image")
+    xdg_cold = records(xdg_cache)
+    require(len(xdg_cold) == len(BUNDLE) and xdg_cold.keys() == {xdg_cache / p.relative_to(cache) for p in warm},
+            "expected the same staged records in the XDG cache directory")
+    for path in xdg_cold:
+        os.utime(path, ns=(0, 0))
+    xdg_warm = records(xdg_cache)
+    require(build(69, **xdg_env) == linked and records(xdg_cache) == xdg_warm,
+            "a warm XDG build changed the image or rewrote objects")
+    require(build(69, XDG_CACHE_HOME=str(base / "ignored")) == linked and records() == warm
+            and not records(base / "ignored"), "QQ_CACHE_DIR must still take precedence")
+    require(build(69, QQ_CACHE_DIR="") == linked and not records(base / ".cache"),
+            "the default home cache admitted object reuse")
     build(69, release=False, QQ_CACHE_DIR=str(base / "dev"))
     require(not list((base / "dev").rglob("*.obj")), "a development build admitted object reuse")
     for flag, name in (("-g", "debug"), ("--profile", "profile")):
@@ -130,7 +143,13 @@ def exercise(qq, base, ar):
 
     same_stamp_edit(header, b"19", b"29")
     edited = invalidates(79, 1)
-    require(build(79, QQ_NO_CACHE="1") == edited, "nested header edit differs from the uncached image")
+    require(build(79, **xdg_env, QQ_NO_CACHE="1") == edited and records(xdg_cache) == xdg_warm,
+            "an uncached XDG build changed the image or its object records")
+    require(build(79, **xdg_env) == edited, "a nested header edit differs between cache directories")
+    xdg_edited = records(xdg_cache)
+    require(xdg_edited.keys() > xdg_warm.keys() and len(xdg_edited) == len(xdg_warm) + 1
+            and all(xdg_edited[p] == stamp for p, stamp in xdg_warm.items()),
+            "expected one new XDG object after the same-size header edit")
     same_stamp_edit(manifest, b'["other"]', b'["extra"]')
     require(invalidates(79, len(BUNDLE)) == edited, "include directory edit changed the compiled image")
     invalidates(79, len(BUNDLE), opt="-O3")
