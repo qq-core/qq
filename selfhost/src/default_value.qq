@@ -5,13 +5,19 @@ _literal(k uint) bool: k in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR,EK_STR,EK_NONE
 
 _record_type(fc *chk.FnCtx, ty uint) bool uses alloc mem io:
  sm=fc.sm
- if ty==NO || sm.tys[ty].kind!=K_STRUCT: return false
- sid=sm.source_record(ty)
- if sid==NO: return false
- si=sm.structs[sid]
- if si.is_opaque || si.is_mono: return false
- for i..si.f_n:
-  if !(sm.tys[sm.sfields[si.f_s+i].ty].kind in K_INT,K_FLOAT,K_BOOL,K_STR): return false
+ work=vec.new<uint>();seen=map.u64_new_fast()
+ current=ty
+ while true:
+  if current==NO||sm.tys[current].kind!=K_STRUCT: return false
+  sid=sm.source_record(current)
+  if sid==NO: return false
+  si=sm.structs[sid]
+  if si.is_opaque||si.is_mono: return false
+  for i..si.f_n:
+   ft=sm.sfields[si.f_s+i].ty
+   if !(sm.tys[ft].kind in K_INT,K_FLOAT,K_BOOL,K_STR)&&!seen.has(ft):
+    seen.set(ft,1);work.push(ft)
+  current=work.pop() else break
  !drop_plan.has_close(fc,ty)
 
 _type_operand_ast(ctx *Ctx, id uint) bool:
@@ -22,13 +28,20 @@ _type_operand_ast(ctx *Ctx, id uint) bool:
  for i..ex.c: if !_type_operand_ast(ctx,ctx.lfields[ex.b+i].val): return false
  true
 
+_typed_record(ctx *Ctx,ex Expr) bool:
+ ex.kind==EK_STRUCT&&ex.a!=NO&&(ctx.tys[ex.a].kind in TE_NAMED,TE_QUAL)
+
+_record_parts(ctx *Ctx,id uint) bool:
+ ex=ctx.exprs[id]
+ if !_typed_record(ctx,ex): return ast_constant(ctx,id)
+ for i..ex.c: if !_record_parts(ctx,ctx.lfields[ex.b+i].val): return false
+ true
+
 pkg ast_constant(ctx *Ctx, id uint, aggregate bool=false) bool:
  if id == NO || id >= ctx.exprs.len: return false
  ex = ctx.exprs[id]; k = ex.kind
  if aggregate && k==EK_ARRAY: return ex.b==0
- if aggregate && k==EK_STRUCT && ex.a!=NO && (ctx.tys[ex.a].kind in TE_NAMED,TE_QUAL):
-  for i..ex.c: if !ast_constant(ctx,ctx.lfields[ex.b+i].val): return false
-  return true
+ if aggregate&&_typed_record(ctx,ex): return _record_parts(ctx,id)
  if _literal(k) || (k in EK_DOTIDENT,EK_IDENT,EK_GENERIC_REF): return true
  if k == EK_UNARY: return (ex.a == UO_NEG || ex.a == UO_NOT || ex.a == UO_BNOT) && ast_constant(ctx, ex.b)
  if k == EK_BINARY: return ast_constant(ctx, ex.b) && ast_constant(ctx, ex.c)
@@ -39,12 +52,12 @@ pkg ast_constant(ctx *Ctx, id uint, aggregate bool=false) bool:
   return cn == "sizeof" || cn == "alignof"
  false
 
-pkg resolved(fc *chk.FnCtx, id uint, pt uint=NO) bool uses alloc mem io:
+pkg resolved(fc *chk.FnCtx,id uint,pt uint=NO,field bool=false) bool uses alloc mem io:
  sm=fc.sm
  if id == NO || id >= sm.ctx.exprs.len || id >= sm.einfo.len: return false
  ex = sm.ctx.exprs[id]; ei = sm.einfo[id]; k = ex.kind
- if k==EK_STRUCT && _record_type(fc,pt):
-  for i..ex.c: if !resolved(fc,sm.ctx.lfields[ex.b+i].val): return false
+ if _typed_record(sm.ctx,ex)&&(field||_record_type(fc,pt)):
+  for i..ex.c: if !resolved(fc,sm.ctx.lfields[ex.b+i].val,NO,true): return false
   return true
  if _literal(k): return true
  if k == EK_DOTIDENT || k == EK_IDENT || k == EK_FIELD:

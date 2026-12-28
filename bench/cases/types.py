@@ -121,6 +121,45 @@ fixed(values uint[0]=[]): return
         selfhost_strict=True,
     ),
     Case(
+        "nested_typed_record_default", "cap", "run", "pass",
+        """import api
+MAX_LIMIT=7
+main():
+ assert(api.limit()==64)
+ assert(api.limit_for<byte>(7)==64)
+ assert(api.limit(conf=api.Config{budget=api.Budget{window=api.Window{lo=1 hi=5}}})==4)
+""",
+        extra_files=(("api.qq", """MAX_LIMIT=64
+struct Window: lo,hi uint
+struct Budget: window Window
+struct Config: budget Budget
+limit(conf Config=Config{budget=Budget{window=Window{hi=MAX_LIMIT}}}) uint:
+ conf.budget.window.hi-conf.budget.window.lo
+limit_for<T>(x T,conf Config=Config{Budget{Window{hi=MAX_LIMIT}}}) uint:
+ limit(conf)
+"""),),
+        profiles=ALL_RT_INTERP_PROFILES,
+        selfhost_strict=True,
+    ),
+    Case(
+        "nested_typed_record_default_rejects_resources", "cap", "check", "err:E108",
+        """struct Leaf: n uint
+struct Config: leaf Leaf
+next() uint uses io: 7
+unused<T>(x T,c Config=Config{leaf=Leaf{n=next()}}): return
+struct Slot: addr *uint
+struct Slots: slot Slot
+pointer(c Slots=Slots{}): return
+struct Ticket: id uint
+Ticket.close(): return
+struct Group: ticket Ticket
+owner(c Group=Group{ticket=Ticket{}}): return
+""",
+        min_count=3,
+        must_contain=(":4:24: error[E108]", ":7:17: error[E108]", ":11:15: error[E108]"),
+        selfhost_strict=True,
+    ),
+    Case(
         "record_default_declaration", "cap", "check", "err:E108",
         """import api
 struct Config: n uint

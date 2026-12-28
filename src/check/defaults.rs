@@ -21,11 +21,10 @@ fn type_parts(arena: &Arena, id: ExprId, leaf: &impl Fn(&Expr) -> bool) -> bool 
     }
 }
 
-// A typed record may supply the whole argument. Its fields still follow the scalar rules.
-fn default_parts(arena: &Arena, id: ExprId, leaf: impl Fn(ExprId) -> bool) -> bool {
+fn default_parts(arena: &Arena, id: ExprId, leaf: &impl Fn(ExprId) -> bool) -> bool {
     match arena.get_expr(id).0 {
         Expr::StructLit { ty: Some(TypeExpr::Named(_) | TypeExpr::Qual(..)), fields } => {
-            fields.iter().all(|f| leaf(f.value))
+            fields.iter().all(|f| default_parts(arena, f.value, leaf))
         }
         _ => leaf(id),
     }
@@ -61,7 +60,7 @@ impl Checker<'_> {
             if let Some(id) = p.default {
                 if template
                     && !matches!(arena.get_expr(id).0, Expr::ArrayLit(items) if items.is_empty())
-                    && !default_parts(arena, id, |e| const_template(arena, e))
+                    && !default_parts(arena, id, &|e| const_template(arena, e))
                 {
                     self.diags.error("E108", arena.get_expr(id).1, "default parameter value must be a compile-time constant");
                 }
@@ -77,13 +76,23 @@ impl Checker<'_> {
     }
 
     fn record_default_type(&mut self, ty: TyId) -> bool {
-        let Some((sid, false)) = self.types.source_record(ty) else { return false };
-        let si = &self.types.structs[sid.0 as usize];
-        !si.opaque && si.generic_origin.is_none()
-            && si.fields.iter().all(|f| {
-                matches!(self.types.get(f.ty), Ty::Int { .. } | Ty::Float { .. } | Ty::Bool | Ty::Str)
-            })
-            && !self.has_close(ty)
+        let mut work = Vec::new();
+        let mut seen = FxSet::default();
+        let mut pending = Some(ty);
+        while let Some(current) = pending {
+            let Some((sid, false)) = self.types.source_record(current) else { return false };
+            let si = &self.types.structs[sid.0 as usize];
+            if si.opaque || si.generic_origin.is_some() { return false; }
+            for f in &si.fields {
+                if !matches!(self.types.get(f.ty), Ty::Int { .. } | Ty::Float { .. } | Ty::Bool | Ty::Str)
+                    && seen.insert(f.ty)
+                {
+                    work.push(f.ty);
+                }
+            }
+            pending = work.pop();
+        }
+        !self.has_close(ty)
     }
 
     pub(super) fn check_fn_defaults(&mut self, arena: &Arena, fi: usize, report: bool) {
@@ -103,7 +112,7 @@ impl Checker<'_> {
                 Expr::ArrayLit(items) => items.is_empty()
                     && matches!(self.types.get(self.types.unwrap_opts(pt)), Ty::Bytes | Ty::Slice { .. }),
                 Expr::StructLit { .. } => self.record_default_type(pt)
-                    && default_parts(arena, def_id, |e| self.is_const_default_expr(arena, &dctx, e, NO_TY)),
+                    && default_parts(arena, def_id, &|e| self.is_const_default_expr(arena, &dctx, e, NO_TY)),
                 _ => self.is_const_default_expr(arena, &dctx, def_id, pt),
             };
             if !constant {
