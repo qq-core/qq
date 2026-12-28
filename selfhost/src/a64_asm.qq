@@ -91,7 +91,6 @@ Asm.add_imm_w(rd, rn, imm12 uint) uses alloc: emit(0x11000000 | ((imm12 & 0xfff)
 Asm.adds_imm(rd, rn, imm12 uint) uses alloc: emit(0xb1000000 | ((imm12 & 0xfff) << 10) | (rn << 5) | rd)
 Asm.sub_imm(rd, rn, imm12 uint) uses alloc: emit(0xd1000000 | ((imm12 & 0xfff) << 10) | (rn << 5) | rd)
 Asm.subs_imm(rd, rn, imm12 uint) uses alloc: emit(0xf1000000 | ((imm12 & 0xfff) << 10) | (rn << 5) | rd)
-Asm.sub_imm_w(rd, rn, imm12 uint) uses alloc: emit(0x51000000 | ((imm12 & 0xfff) << 10) | (rn << 5) | rd)
 Asm.add_imm_lsl12(rd, rn, imm12 uint) uses alloc: emit(0x91400000 | ((imm12 & 0xfff) << 10) | (rn << 5) | rd)
 
 encode_add_sub_imm(n uint) uint: if n <= 0xfff: n << 10 elif n <= 0xfff000 && (n & 0xfff) == 0: 0x00400000 | (n >> 2) else: ast.NO
@@ -284,7 +283,6 @@ Asm.str_reg(rt,rn,rm,w uint,scaled bool=true) uses alloc: _indexed(0x38206800,rt
 Asm.ldr_reg_lsl3(rt, rn, rm uint) uses alloc: emit(0xf8607800 | (rm << 16) | (rn << 5) | rt)
 Asm.str_reg_lsl3(rt, rn, rm uint) uses alloc: emit(0xf8207800 | (rm << 16) | (rn << 5) | rt)
 Asm.ldur(rt, rn uint, off int) uses alloc: emit(0xf8400000 | (((off as uint) & 0x1ff) << 12) | (rn << 5) | rt)
-Asm.stur(rt, rn uint, off int) uses alloc: emit(0xf8000000 | (((off as uint) & 0x1ff) << 12) | (rn << 5) | rt)
 Asm.ldur_w(rt, rn, w uint, off int) uses alloc:
  s = if w == 8: 3 elif w == 4: 2 elif w == 2: 1 else: 0
  emit((s << 30) | 0x38400000 | (((off as uint) & 0x1ff) << 12) | (rn << 5) | rt)
