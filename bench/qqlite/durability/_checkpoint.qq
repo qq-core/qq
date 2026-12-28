@@ -149,8 +149,8 @@ _clear(log *fs.File)!io uses io:
  log.truncate(0)?
  log.sync()?
 
-_truncate(log,shm *fs.File)!ix.Err uses io:
- ix.reset(shm)?
+_truncate(log,shm *fs.File,retry bool=false)!ix.Err uses io:
+ ix.reset(shm,retry)?
  _clear(log)?
 
 // A previous TRUNCATE may have stopped between publishing the two copies.
@@ -161,7 +161,7 @@ _resume(db,log,shm *fs.File,allowed bool) Progress!ix.Err uses io alloc:
  lock.take(shm,lock.RECOVER,6,true)?
  ix.interrupted(shm)? else busy
  _empty(db,log)?
- _truncate(log,shm)?
+ _truncate(log,shm,true)?
  Progress{}
 
 _live(db,log,shm *fs.File,mode Mode) Progress!ix.Err uses io alloc:

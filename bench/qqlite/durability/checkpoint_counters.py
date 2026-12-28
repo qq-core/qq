@@ -227,6 +227,35 @@ def exercise(fixture, progress, check, update, connect, reject):
         check(peer, 256)
         db = os.pread(source.fileno(), os.fstat(source.fileno()).st_size, 0)
         events.append(("truncate", result, db, 0))
+    events.append(interrupted_publication(fixture, progress, check, update, reject is not None))
     for pinned in (False, True):
         events.append(interrupted_done(fixture, progress, check, update, connect, pinned, reject))
     return events
+
+
+def interrupted_publication(fixture, progress, check, update, probe):
+    with fixture() as (path, writer, reader, peer, source, log, index):
+        writer.execute(update)
+        if writer.execute("PRAGMA wal_checkpoint(FULL)").fetchone() != (0, 1, 1):
+            raise ValueError("expected one backfilled frame")
+        image, wal = source.read(), log.read()
+        suffix = os.pread(index.fileno(), 12, 36)
+        if writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() != (0, 0, 0):
+            raise ValueError("could not prepare the next WAL generation")
+        # Stop the first copy after its new frame count and first salt.
+        # Only the second copy has both new salts and a matching checksum.
+        header = os.pread(index.fileno(), 48, 48)
+        if len(wal) <= 32 or len(header) != 48 or header[36:] == suffix:
+            raise ValueError("expected a new index header and a nonempty old WAL")
+        if os.pwrite(log.fileno(), wal, 0) != len(wal) or os.pwrite(index.fileno(), suffix, 36) != 12:
+            raise ValueError("could not restore the interrupted reset")
+        result = progress(path, peer, "truncate")
+        source.seek(0)
+        if result != (0, 0, 0) or os.fstat(log.fileno()).st_size or source.read() != image:
+            raise ValueError(f"TRUNCATE after a partial first header returned {result}")
+        if probe and os.pread(index.fileno(), 96, 0) != header * 2:
+            raise ValueError("retry replaced the only intact WAL index header")
+        check(peer, 1)
+        writer.execute(update)
+        check(reader, 2)
+        return "truncate", result, image, 0
