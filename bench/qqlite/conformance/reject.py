@@ -1,4 +1,4 @@
-"""Compare the failing SQL statement, result code and diagnostic with SQLite 3.55.0."""
+"""Compare typed rows, the failing SQL statement, result code and diagnostic with SQLite 3.55.0."""
 
 import argparse
 from pathlib import Path
@@ -49,6 +49,10 @@ CASES = {
         "CREATE TABLE c(x REFERENCES p)", "INSERT INTO c VALUES(1)",
     ),
     "coercion.overflow": ("SELECT abs(-9223372036854775808)",),
+    "coercion.partial": (
+        "CREATE TABLE t(v)", "INSERT INTO t VALUES(-9223372036854775808) RETURNING rowid",
+        "SELECT 1,2 UNION ALL SELECT 2,abs(v) FROM t",
+    ),
     "coercion.like": ("SELECT 't' LIKE 't' ESCAPE 'ab'",),
     "coercion.sum": ("WITH x(i) AS (VALUES(9223372036854775807),(1)) SELECT sum(i) FROM x",),
     "subquery.width": ("SELECT (SELECT 1,2)",),
@@ -74,12 +78,13 @@ CASES = {
 DIAGNOSTIC = re.compile(r"exit 1 SQLite (\d+) (.+)", re.DOTALL)
 
 
-def observe(exe, sql):
-    done, error = run.run(exe, sql)
+def observe(exe, sql, *, reverse=False):
+    done, pending, error = run.observe(exe, sql, reverse=reverse)
+    rows = [result for result, _ in done] + [pending]
     match = DIAGNOSTIC.fullmatch(error or "")
     if not match:
-        return len(done), None, error or "accepted"
-    return len(done), int(match[1]), match[2]
+        return len(done), None, rows, error or "accepted"
+    return len(done), int(match[1]), rows, match[2]
 
 
 def check(args, root):
@@ -92,24 +97,23 @@ def check(args, root):
         candidate = root / "provider"
         run.build(args, candidate, args.provider)
 
-    count = status = wording = 0
+    count = status = rows = wording = 0
     for name, sql in CASES.items():
         if args.filter and not any(name.startswith(p) for p in args.filter):
             continue
         want = observe(reference, sql)
         if want[0] != len(sql) - 1 or not want[1]:
             raise ValueError(f"invalid reference case {name} {want!r}")
-        if args.check_oracle:
-            done, code, text = observe(reference, ("PRAGMA reverse_unordered_selects=ON", *sql))
-            got = done - 1, code, text
-        else:
-            got = observe(candidate, sql)
+        got = observe(reference if args.check_oracle else candidate, sql, reverse=args.check_oracle)
         count += 1
         if got == want:
             continue
         if got[:2] != want[:2]:
             status += 1
             reason = "statement or status"
+        elif got[2] != want[2]:
+            rows += 1
+            reason = "rows"
         else:
             wording += 1
             reason = "diagnostic"
@@ -117,8 +121,9 @@ def check(args, root):
         print(";\n".join(sql) + ";", flush=True)
     if not count:
         raise ValueError("no matching SQL cases")
-    print(f"{count-status}/{count} rejection points and codes match, {wording} additional wording differences")
-    return int(status + wording != 0)
+    print(f"{count-status}/{count} rejection points and codes match, "
+          f"{rows} row differences, {wording} additional wording differences")
+    return int(status + rows + wording != 0)
 
 
 def main():

@@ -23,6 +23,14 @@ def trigger(policy):
 
 # Error entries contain the one-based statement number, phase and primary result code.
 CASES = {
+    "coercion.partial_read": (
+        (
+            "CREATE TABLE t(id INTEGER PRIMARY KEY,v INT)",
+            "INSERT INTO t VALUES(1,-2),(2,-9223372036854775808),(3,-4)",
+            "SELECT id,abs(v) FROM t ORDER BY id", VALUE,
+        ),
+        ((3, "step", 1),),
+    ),
     "trigger.raise_fail_returning": trigger("FAIL"),
     "trigger.raise_abort_returning": trigger("ABORT"),
     "trigger.raise_rollback_returning": trigger("ROLLBACK"),

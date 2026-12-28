@@ -40,15 +40,23 @@ def build(args, output, lib, *, oracle=False):
             raise ValueError("reference must be the SQLite 3.55.0 release")
 
 
-def observe(binary, sql, *, recover=False):
+def observe(binary, sql, *, recover=False, reverse=False):
+    """Return completed statements, rows from the unfinished statement and any runner error."""
     options = ["--recover"] if recover else []
+    if reverse:
+        options += ["PRAGMA reverse_unordered_selects=ON", "PRAGMA reverse_unordered_selects"]
     try:
         result = subprocess.run([binary, *options, *sql], capture_output=True, timeout=15)
     except subprocess.TimeoutExpired:
-        return [], "timeout"
+        return [], [], "timeout"
+    lines = result.stdout.decode("ascii", "replace").splitlines()
+    if reverse:
+        if lines[:3] != [".", "i1", "."]:
+            raise ValueError(f"could not enable reverse scans, got {lines[:3]!r}")
+        lines = lines[3:]
     groups = []
     rows = []
-    for line in result.stdout.decode("ascii").splitlines():
+    for line in lines:
         failure = FAILURE.fullmatch(line) if recover else None
         if line == "." or failure:
             status = (failure[1], int(failure[2]) & 255) if failure else None
@@ -57,21 +65,16 @@ def observe(binary, sql, *, recover=False):
         else:
             fields = line.split(" ")
             if not all(CELL.fullmatch(v) for v in fields):
-                return groups, f"malformed row {line!r}"
+                return groups, rows, f"malformed row {line!r}"
             rows.append(fields)
     if result.returncode:
         detail = result.stderr.decode("utf-8", "replace").strip()
-        return groups, f"exit {result.returncode} {detail}"
+        return groups, rows, f"exit {result.returncode} {detail}"
     if rows or len(groups) != len(sql):
-        return groups, f"invalid framing, expected {len(sql)} statement terminators, got {len(groups)}"
+        return groups, rows, f"invalid framing, expected {len(sql)} statement terminators, got {len(groups)}"
     if recover and result.stderr:
-        return groups, f"unexpected stderr {result.stderr.decode('utf-8', 'replace').strip()!r}"
-    return groups, None
-
-
-def run(binary, sql):
-    groups, error = observe(binary, sql)
-    return [rows for rows, _ in groups], error
+        return groups, rows, f"unexpected stderr {result.stderr.decode('utf-8', 'replace').strip()!r}"
+    return groups, rows, None
 
 
 def matches(a, b, rank):
@@ -122,7 +125,7 @@ def check(args, root):
         if args.filter and not any(name.startswith(p) for p in args.filter):
             continue
         total += 1
-        expected, error = observe(ref, sql, recover=args.recover)
+        expected, _, error = observe(ref, sql, recover=args.recover)
         if error:
             raise RuntimeError(f"reference failed {name} statement {len(expected)+1} {error}")
         errors = tuple((i, *status) for i, (_, status) in enumerate(expected, 1) if status)
@@ -133,13 +136,8 @@ def check(args, root):
         statements += len(sql)
         rows += sum(len(result) for result, _ in expected)
         cells += sum(len(row) for result, _ in expected for row in result)
-        if args.check_oracle:
-            actual, error = observe(ref, ("PRAGMA reverse_unordered_selects=ON", *sql), recover=args.recover)
-            if actual and actual[0] != ([], None):
-                raise ValueError(f"could not enable reverse scans for {name}, got {actual[0]!r}")
-            actual = actual[1:]
-        else:
-            actual, error = observe(target, sql, recover=args.recover)
+        actual, _, error = observe(ref if args.check_oracle else target, sql,
+                                   recover=args.recover, reverse=args.check_oracle)
         problem = compare(name, expected, actual)
         if problem or error:
             failures += 1

@@ -56,6 +56,11 @@ static int run(sqlite3 *db, const char *sql, const char **phase) {
         putchar('\n');
     }
     int end = sqlite3_finalize(s);
+    if (rc == SQLITE_OK) {
+        *phase = NULL;
+        fputs("unexpected SQLITE_OK from sqlite3_step\n", stderr);
+        return SQLITE_ERROR;
+    }
     if (rc != SQLITE_DONE) return rc;
     *phase = "finalize";
     return end;
@@ -69,10 +74,10 @@ int main(int argc, char **argv) {
     }
 #endif
     sqlite3 *db = NULL;
+    const char *phase = "open";
     int rc = sqlite3_open_v2(":memory:", &db, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE, NULL);
     int recovery = argc > 1 && strcmp(argv[1], "--recover") == 0;
     for (int i = 1 + recovery; rc == SQLITE_OK && i < argc; ++i) {
-        const char *phase;
         rc = run(db, argv[i], &phase);
         if (rc == SQLITE_OK) puts(".");
         else if (recovery && phase) {
@@ -80,6 +85,6 @@ int main(int argc, char **argv) {
             rc = SQLITE_OK;
         }
     }
-    if (rc) fprintf(stderr, "SQLite %d %s\n", rc, db ? sqlite3_errmsg(db) : "open failed");
+    if (rc && phase) fprintf(stderr, "SQLite %d %s\n", rc, db ? sqlite3_errmsg(db) : "open failed");
     return sqlite3_close_v2(db) || rc || ferror(stdout);
 }
