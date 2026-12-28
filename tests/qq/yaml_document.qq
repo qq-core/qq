@@ -143,3 +143,20 @@ test "yaml 1.2 nested config, block/flow collections, scalars, anchors, and roun
  esc=yaml.parse("v: \"\\N\\_\\L\\P\"\n")?;ev=esc.as_str(esc.get_path("v") ??999) ??""
  want byte[10]=[0xc2,0x85,0xc2,0xa0,0xe2,0x80,0xa8,0xe2,0x80,0xa9]
  assert(ev==want[..] as str)
+
+test "YAML block key anchors keep scalar kinds for later aliases":
+ d=yaml.parse("&root\n&name 'one:key': value\ncopy: *name\nlist:\n  - &number 01: raw\n    number: *number\n  - &empty : omitted\n    empty: *empty\n")?
+ assert(d.as_str(d.get_path("one:key")??999)=="value"&&d.as_str(d.get_path("copy")??999)=="one:key")
+ assert(d.as_str(d.get_path("list.0.01")??999)=="raw"&&d.as_int(d.get_path("list.0.number")??999)==1)
+ second=d.get_path("list.1") else trap()
+ empty=d.get(second,"empty") else trap()
+ assert(d.as_str(d.get(second,"")??999)=="omitted"&&d.kind(empty)==.null)
+
+test "YAML block alias keys reuse the resolved string and reject duplicates":
+ d=yaml.parse("seed: &token: actual\n*token: : first\nnested:\n  *token: : second\n")?
+ assert(d.as_str(d.get_path("actual")??999)=="first"&&d.as_str(d.get_path("nested.actual")??999)=="second")
+ for input in ["seed: &a actual\n*a: bad","*a : before\nseed: &a actual",
+  "&a first: one\n*a : duplicate","seed: &a [1]\n*a : collection",
+  "seed: &a actual\n&b *a : annotated","root: &a\n  *a : unfinished","&a &b first: value"]:
+  _=yaml.parse(input) !bad_yaml: continue
+  trap()

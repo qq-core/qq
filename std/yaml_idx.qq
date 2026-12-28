@@ -133,6 +133,13 @@ pkg flow_fold(s str,pos *uint,min_ind uint,plain bool=false) ?uint!bad_yaml:
   _eat_nl(s,pos);nl++
  none
 
+// All anchor and alias names share this spelling scan.
+pkg anchor_end(s str,i uint,flow_key bool=false) uint:
+ while i<s.len&&s[i]>0x20&&!(s[i] in ',','[',']','{','}','&','*'):
+  if flow_key&&s[i]==':': break
+  i++
+ i
+
 pkg map_colon(s str,pos uint) ?uint:
  n=s.len;i=pos;if i>=n||s[i]=='\t': return none
  if s[i]=='"'||s[i]=='\'':
@@ -144,11 +151,21 @@ pkg map_colon(s str,pos uint) ?uint:
    i++
   while i < n&&(s[i]==' '||s[i]=='\t'): i++
   return if i < n&&s[i]==':'&&ws_eol(s,i+1): i else: none
- if s[i] in '[','{','|','>','&','*','#'||reserved_start(s[i]): return none
+ if s[i] in '[','{','|','>','&','*','#'||reserved_start(s[i]):
+  return if s[i] in '&','*': _property_colon(s,i) else: none
  if s[i] in '-','?'&&ws_eol(s,i+1): return none
  k=plain_end(s,i)
  if k<n&&s[k]==':': return k
  none
+// Keep the anchor name out of the scan for the key it annotates.
+_property_colon(s str,pos uint) ?uint:
+ start=pos+1;i=anchor_end(s,start)
+ if i==start||i==s.len||!(s[i] in ' ','\t'): return none
+ _hws(s,&i)
+ if i==s.len: return none
+ if s[pos]=='*': return if s[i]==':'&&ws_eol(s,i+1): i else: none
+ if s[i] in '&','*': return none
+ map_colon(s,i)
 pkg reserved_start(c byte) bool: c in '!','%','@','`',',',']','}'
 _flow_doc_marker(s str,i uint) bool: (i==0||s[i-1] in '\r','\n')&&doc_marker(s,i)
 pkg flow_reserved_start(s str,i uint) bool:
@@ -259,10 +276,9 @@ pkg flow_key_multiline(s str,st,end uint) bool:
 
 pkg flow_alias_colon(s str,pos uint) bool:
  if pos>=s.len||s[pos]!='*': return false
- pos++;st=pos
- while pos<s.len&&s[pos]>0x20&&!(s[pos] in ',','[',']','{','}','&','*',':'): pos++
+ st=pos+1;pos=anchor_end(s,st,true)
  if pos==st: return false
- while pos<s.len&&(s[pos]==' '||s[pos]=='\t'): pos++
+ _hws(s,&pos)
  pos<s.len&&s[pos]==':'
 
 pkg flow_quote_colon(s str,pos uint) ?uint:

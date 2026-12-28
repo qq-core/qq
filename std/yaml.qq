@@ -151,10 +151,7 @@ _P._skip_blanks()!bad_yaml:
    pos+=3;_skip_eol()?;ended=true;continue
   return
 _P._anchor_span(flow_key bool=false) (uint,uint)!bad_yaml:
- st=pos
- while pos < src.len&&src[pos] > 0x20&&!(src[pos] in ',','[',']','{','}','&','*'):
-  if flow_key&&src[pos]==':': break
-  pos++
+ st=pos;pos=yi.anchor_end(src,st,flow_key)
  if pos==st {fail bad_yaml};(st,pos - st)
 _P._start_anchor(d *Doc,aidx ?uint) uint!bad_yaml uses alloc:
  if aidx!=none {fail bad_yaml};pos++;st,ln=_anchor_span()?;off,nlen=d._intern(src[st..st+ln])
@@ -162,15 +159,16 @@ _P._start_anchor(d *Doc,aidx ?uint) uint!bad_yaml uses alloc:
  head=anchor_heads.get(h) ??0;idx=anchors.len;anchors.push(_Anchor{=off len=nlen next=head})
  anchor_heads.set(h,idx+1);idx
 _P._end_anchor(aidx ?uint,nid uint) {if idx=aidx {anchors[idx].node=nid;anchors[idx].done=true}}
-_P._resolve_alias(d *Doc,aidx ?uint,depth uint,flow_key bool=false) uint!bad_yaml uses alloc:
+enum _AliasUse: value,flow_key,block_key
+_P._resolve_alias(d *Doc,aidx ?uint,depth uint,mode _AliasUse=.value) uint!bad_yaml uses alloc:
  if aidx!=none: fail bad_yaml
- pos++;st,ln=_anchor_span(flow_key)?;nm=src[st..st+ln];ps=d._pool.as_str()
+ pos++;st,ln=_anchor_span(mode==.flow_key)?;nm=src[st..st+ln];ps=d._pool.as_str()
  h=map.siphash13(anchor_seed,anchor_seed^0x646f_7261_6e64_6f6d,nm)|1;i=anchor_heads.get(h) ??0
  while i!=0:
   a=anchors[i-1]
   if a.len==nm.len&&ps[a.off..a.off+a.len]==nm:
    if !a.done: fail bad_yaml
-   return if flow_key: a.node else: _clone(d,a.node,depth)?
+   return if mode!=.value: a.node else: _clone(d,a.node,depth)?
   i=a.next
  fail bad_yaml
 _P._dq(d *Doc,min_ind uint=0) (uint,uint)!bad_yaml uses alloc: yi.parse_dq(src,&pos,&d._pool,min_ind)?
@@ -191,7 +189,7 @@ _P._flow_ws()!bad_yaml: yi.flow_ws(src,&pos,flow_margin)?
 _P._flow_key(d *Doc,depth uint) (uint,uint)!bad_yaml uses alloc:
  kc=src[pos]
  if kc=='*':
-  id=_resolve_alias(d,none,depth,true)?;n=d._nodes[id]
+  id=_resolve_alias(d,none,depth,.flow_key)?;n=d._nodes[id]
   if n.kind!=Kind.str_ {fail bad_yaml};return (n.a,n.b)
  if kc=='"': return _dq(d,flow_margin)?
  if kc=='\'': return _sq(d,flow_margin)?
@@ -231,7 +229,9 @@ _P._flow_entry(d *Doc,depth uint,explicit bool) (uint,uint,uint)!bad_yaml uses a
  begin=pos;_flow_ws()?
  if explicit&&pos>begin&&pos<src.len&&src[pos] in ',',']','}': return (0,0,d._new_node(Kind.null)?)
  ka=if pos<src.len&&src[pos]=='&': _start_anchor(d,none)? else: none
- _flow_ws()?;if ka!=none&&yi.flow_question_indicator(src,pos): fail bad_yaml
+ if ka!=none:
+  _flow_ws()?
+  if yi.flow_question_indicator(src,pos): fail bad_yaml
  if pos>=src.len||src[pos] in ',',']','}': fail bad_yaml
  kst=pos;kc=src[pos]
  empty=kc==':'&&yi.flow_colon_sep(src,pos)
@@ -244,16 +244,16 @@ _P._flow_entry(d *Doc,depth uint,explicit bool) (uint,uint,uint)!bad_yaml uses a
   pos++;_flow_ws()?;if pos<src.len&&!(src[pos] in ',',']','}'): _flow(d,depth+1)? else: d._new_node(Kind.null)?
  else: d._new_node(Kind.null)?
  (ko,kl,v)
+// The caller has consumed separation and checked its indentation.
 _P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false,key_start uint=0) uint!bad_yaml uses alloc:
- if depth > max_depth: fail bad_yaml
- _flow_ws()?;if pos>=src.len: fail bad_yaml
+ if depth > max_depth||pos>=src.len: fail bad_yaml
  c=src[pos]
  if c=='&':
   kst=if key_start==0: pos else: key_start;idx=_start_anchor(d,aidx)?
-  return _flow(d,depth,idx,implicit_pair,kst)?
+  _flow_ws()?;return _flow(d,depth,idx,implicit_pair,kst)?
  if c=='*':
   if implicit_pair&&yi.flow_alias_colon(src,pos):
-   kst=if key_start==0: pos else: key_start;id=_resolve_alias(d,none,depth,true)?;n=d._nodes[id]
+   kst=if key_start==0: pos else: key_start;id=_resolve_alias(d,none,depth,.flow_key)?;n=d._nodes[id]
    if n.kind!=Kind.str_: fail bad_yaml
    while pos<src.len&&(src[pos]==' '||src[pos]=='\t'): pos++
    return _flow_pair(d,depth,aidx,kst,n.a,n.b)?
@@ -353,31 +353,47 @@ _P._block_seq(d *Doc,col,depth uint,aidx ?uint) uint!bad_yaml uses alloc:
    _skip_eol()?;_skip_blanks()?
    if pos < src.len&&!ended&&_col() > col: _block(d,_col(),depth+1,col+1)? else: d._new_node(Kind.null)?
   elif _dash(pos): _block_seq(d,yi.compact_col(src,dash,pos,col)?,depth+1,none)?
-  elif yi.map_colon(src,pos)!=none: _block_map(d,yi.compact_col(src,dash,pos,col)?,depth+1,none)?
+  elif colon=yi.map_colon(src,pos): _block_map(d,yi.compact_col(src,dash,pos,col)?,depth+1,colon,none)?
   else: _inline(d,depth+1,col+1)?
   d._append(id,0,0,item)
  _end_anchor(aidx,id);id
-_P._block_map(d *Doc,col,depth uint,aidx ?uint) uint!bad_yaml uses alloc:
+_P._property_key(d *Doc,colon,depth uint) (uint,uint)!bad_yaml uses alloc:
+ if src[pos]=='*':
+  id=_resolve_alias(d,none,depth,.block_key)?;n=d._nodes[id]
+  if n.kind!=.str_: fail bad_yaml
+  return (n.a,n.b)
+ anchor=_start_anchor(d,none)?;_hws();kc=src[pos]
+ if kc in '"','\'':
+  o,l=if kc=='"': _dq(d)? else: _sq(d)?
+  _end_anchor(anchor,d._new_node(Kind.str_,o,l)?)
+  return (o,l)
+ start=pos;pos=colon;raw=str.trim_right(src[start..pos])
+ // The anchor keeps its scalar kind. The map key keeps its source spelling.
+ id=_classify(d,raw)?;_end_anchor(anchor,id);n=d._nodes[id]
+ if n.kind==.str_: (n.a,n.b) else: d._intern(raw)
+_P._block_map(d *Doc,col,depth,colon uint,aidx ?uint) uint!bad_yaml uses alloc:
  if depth > max_depth: fail bad_yaml
  id=d._new_node(Kind.map)?;if idx=aidx {anchors[idx].node=id}
- while pos < src.len:
-  _skip_blanks()?;if pos>=src.len||ended: break
-  c=_col();if c < col: break
-  if c > col: fail bad_yaml
-  colon=yi.map_colon(src,pos) else bad_yaml
+ // Both callers have already located the first key and checked its column.
+ while true:
   if d._nodes[id].b>=max_map_entries: fail bad_yaml
   ks=pos;kc=src[pos]
-  ko,kl=if kc=='"': _dq(d)? elif kc=='\'': _sq(d)?
+  ko,kl=if kc in '&','*': _property_key(d,colon,depth)?
+  elif kc=='"': _dq(d)? elif kc=='\'': _sq(d)?
   else {st=pos;pos=colon;d._intern(str.trim_right(src[st..pos]))}
   _hws();if pos>=src.len||src[pos]!=':': fail bad_yaml
   if pos-ks>1024&&!yi.implicit_key_fits(src[ks..pos]): fail bad_yaml
   pos++;val=_inline(d,depth+1,col+1,none,true)?
   d._append_map(id,ko,kl,val,max_map_entries)?
+  _skip_blanks()?;if pos>=src.len||ended: break
+  c=_col();if c < col: break
+  if c > col: fail bad_yaml
+  colon=yi.map_colon(src,pos) else bad_yaml
  _end_anchor(aidx,id);id
 _P._block(d *Doc,col,depth,min_ind uint,aidx ?uint=none,indentless_seq bool=false) uint!bad_yaml uses alloc:
  if depth > max_depth: fail bad_yaml
  if _dash(pos): return _block_seq(d,col,depth,aidx)?
- if yi.map_colon(src,pos)!=none: return _block_map(d,col,depth,aidx)?
+ if colon=yi.map_colon(src,pos): return _block_map(d,col,depth,colon,aidx)?
  _inline(d,depth,min_ind,aidx,indentless_seq)?
 _P._document(d *Doc) uint!bad_yaml uses alloc:
  _skip_blanks()?
@@ -397,14 +413,14 @@ _P._document(d *Doc) uint!bad_yaml uses alloc:
  while pos<src.len&&!ended:
   if _eol(pos)||src[pos]=='#' {_skip_eol()?;_skip_blanks()?;beside=false;continue}
   if src[pos]=='%'||(_doc_marker(pos)&&_col()==0): fail bad_yaml
-  if src[pos]=='&' {anchor=_start_anchor(d,anchor)?;_hws();beside=true;continue}
+  if src[pos]=='&'&&(beside||yi.map_colon(src,pos)==none) {anchor=_start_anchor(d,anchor)?;_hws();beside=true;continue}
   if !beside: return _block(d,_col(),0,0,anchor)?
   // A marker or anchor on this line does not set the indentation of the root scalar.
   if _dash(pos)||yi.map_colon(src,pos)!=none: fail bad_yaml
   return _inline(d,0,0,anchor)?
  d._new_node(Kind.null)?
 /// Parses one YAML 1.2 Core Schema document. A `%YAML 1.2` directive requires a `---` document start.
-/// Unanchored omitted map keys before a colon are represented by empty strings.
+/// Omitted block map keys before a colon are represented by empty strings.
 /// Rejects tabs in indentation, bad dedent, duplicate keys, cyclic/bomb aliases, and depth > `max_depth`.
 parse(src str,max_depth uint=64,max_map_entries uint=_MAX_NODES) Doc!bad_yaml uses alloc:
  if src.len>_MAX_INPUT_BYTES: fail bad_yaml
