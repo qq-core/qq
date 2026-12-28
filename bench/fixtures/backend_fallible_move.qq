@@ -9,7 +9,28 @@ retry<F>(f F,n uint) uint!stop(uint) uses io state:
  print_u(trace)
  first+f(n)?
 
-main() int uses io state:
+record(n uint) uses state: trace=10*trace+n
+
+make_callback() (OwnedFn(uint) uint uses state) uses alloc state:
+ record(1)
+ token=Mark{3}
+ move|n| {
+  record(4)
+  token.digit+n
+ }
+
+callback_value(n uint) uint!skip(uint) uses state:
+ record(2)
+ if n!=1: fail skip(0x1_0000_0007)
+ 8
+
+call_callback(f OwnedFn(uint) uint uses state,n uint) uint uses alloc state: f(n)
+
+run_callback(n uint) uint!skip(uint) uses alloc state:
+ defer: record(5)
+ call_callback(make_callback(),callback_value(n)?)
+
+main() int uses io alloc state:
  cap=Mark{6}
  f=move|n uint| {
   local=Mark{2}
@@ -22,5 +43,12 @@ main() int uses io state:
   print_u(payload)
   19
  print_u(result)
+ print_u(trace)
+ trace=0
+ out=run_callback(args_len()) !skip(payload):
+  print_u(payload)
+  record(6)
+  99
+ print_u(out)
  print_u(trace)
  47
