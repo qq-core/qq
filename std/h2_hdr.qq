@@ -74,6 +74,7 @@ pkg valid_scheme(s str) bool:
 
 _method(s str) bool: s.len>0&&(http_wire.token(s,0,s.len)??0)==s.len
 _http_scheme(s str) bool: str.eq_ignore_ascii(s,"http")||str.eq_ignore_ascii(s,"https")
+_authority_optional(method,scheme,path str) bool: !_http_scheme(scheme)||(method=="OPTIONS"&&path=="*")
 _path(method,scheme,path str) bool:
  if path.len==0: return !_http_scheme(scheme)
  if path=="*": return method=="OPTIONS"
@@ -99,14 +100,13 @@ pkg req_list_size(method,authority,scheme,path str,hdrs *vec.Vec<hpack.Hdr>) uin
 
 pkg valid_req(method,authority,scheme,path,body str,hdr_buf str,hdrs *vec.Vec<hpack.Hdr>) bool:
  if !_method(method): return false
- is_conn=method=="CONNECT";is_star=method=="OPTIONS"&&path=="*"
+ is_conn=method=="CONNECT"
  if is_conn:
   if scheme.len!=0||path.len!=0||!http_host.valid_target("CONNECT",authority): return false
  else:
   if !valid_scheme(scheme)||!_path(method,scheme,path): return false
-  if is_star {if authority.len!=0: return false}
-  elif authority.len==0:
-   if _http_scheme(scheme): return false
+  if authority.len==0:
+   if !_authority_optional(method,scheme,path): return false
   elif !http_host.valid(authority): return false
  dp=if is_conn: 0 else: _scheme_port(scheme)
  has_cl=false;has_host=false
@@ -115,8 +115,7 @@ pkg valid_req(method,authority,scheme,path,body str,hdr_buf str,hdrs *vec.Vec<hp
   if nm.len==0||!valid_h2_val(vl)||is_conn_hdr(nm): return false
   if nm.len==2&&str.eq_ignore_ascii(nm,"te")&&!_te_trailers(vl,false): return false
   if nm.len==4&&str.eq_ignore_ascii(nm,"host"):
-   bad_host=if is_star: !http_host.valid(vl) else: !http_host.matches_target(vl,authority,false,dp)
-   if has_host||bad_host: return false
+   if has_host||!http_host.matches_target(vl,authority,false,dp): return false
    has_host=true
   if nm.len==14&&str.eq_ignore_ascii(nm,"content-length"):
    cv=http_wire.decimal(vl) else return false
@@ -220,8 +219,6 @@ pkg validate_req_headers(pool str,hdrs *vec.Vec<hpack.Hdr>) bool:
   if pm!=9||(has_cl&&cl_v!=0)||!http_host.valid_target("CONNECT",auth): return false
   return !has_host||http_host.matches_target(host_v,auth,false,0)
  if (pm&7)!=7||!valid_scheme(scheme)||!_path(method,scheme,path): return false
- if method=="OPTIONS"&&path=="*":
-  return pm==7&&(!has_host||http_host.valid(host_v))
- if pm==7: return !_http_scheme(scheme)
+ if pm==7: return _authority_optional(method,scheme,path)
  if pm!=15||!http_host.valid(auth): return false
  !has_host||http_host.matches_target(host_v,auth,false,_scheme_port(scheme))

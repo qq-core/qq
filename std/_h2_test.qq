@@ -149,7 +149,7 @@ test "h2 header validation and request encoding":
  b5=h2.request("GET","e","ht tp","/")
  b6=h2.request("GET","e","http","/a b")
  assert(!_valid_req(&b3)&&!_valid_req(&b4)&&!_valid_req(&b5)&&!_valid_req(&b6))
- // #62: validate ordinary and CONNECT authority rules, plus authority-free OPTIONS *.
+ // Validate ordinary and CONNECT authority rules, and both OPTIONS * forms.
  zcfg=h2.H2Config{};rna=h2.request("GET","","http","/na");zblk=h2.encode_req_headers(&zcfg,&rna)
  zdb=str.buf_new();zdh=vec.new<hpack.Hdr>();hpack.decode_block(zblk.as_str(),8,&zdb,&zdh)?
  assert(zdh.len==3&&!h2.validate_req_headers(zdb.as_str(),&zdh))
@@ -178,23 +178,13 @@ test "h2 header validation and request encoding":
   zdh.clear()
   hpack.decode_block(bp.as_str(),8,&zdb,&zdh)?
   assert(!h2.validate_req_headers(zdb.as_str(),&zdh))
- op_star=str.buf_new()
- hpack.enc_header(&op_star,":method","OPTIONS",false)
- hpack.enc_header(&op_star,":scheme","https",false)
- hpack.enc_header(&op_star,":path","*",false)
- zdb.clear()
- zdh.clear()
- hpack.decode_block(op_star.as_str(),8,&zdb,&zdh)?
- assert(h2.validate_req_headers(zdb.as_str(),&zdh))
- op_star_auth=str.buf_new()
- hpack.enc_header(&op_star_auth,":method","OPTIONS",false)
- hpack.enc_header(&op_star_auth,":scheme","https",false)
- hpack.enc_header(&op_star_auth,":path","*",false)
- hpack.enc_header(&op_star_auth,":authority","ok.test",false)
- zdb.clear()
- zdh.clear()
- hpack.decode_block(op_star_auth.as_str(),8,&zdb,&zdh)?
- assert(!h2.validate_req_headers(zdb.as_str(),&zdh))
+ for authority in ["","ok.test"]:
+  opts=h2.request("OPTIONS",authority,"https","*")
+  ob=h2.encode_req_headers(&zcfg,&opts)
+  zdb.clear()
+  zdh.clear()
+  hpack.decode_block(ob.as_str(),8,&zdb,&zdh)?
+  assert(h2.validate_req_headers(zdb.as_str(),&zdh))
  bad_rb=str.buf_new();hpack.enc_header(&bad_rb,"x-a","1",false);hpack.enc_header(&bad_rb,":method","GET",false)
  zdb.clear()
  zdh.clear()

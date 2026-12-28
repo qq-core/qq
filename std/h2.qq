@@ -75,7 +75,7 @@ fingerprint(cfg *H2Config) str.Buf uses alloc:
 struct H2Req:
  method,authority,scheme,path str,hdr_buf str.Buf,hdrs vec.Vec<hpack.Hdr>
  pseudo_order byte[4],header_order,body str
-/// Borrows the pseudo-header values for a new request. OPTIONS `*` omits authority.
+/// Borrows the pseudo-header values for a new request. Use `*` for a server-wide OPTIONS request.
 request(method,authority,scheme,path str) H2Req: H2Req{=method authority scheme path}
 /// Copies a regular header into the request, preserving duplicates.
 H2Req.header(name,val str) uses alloc:

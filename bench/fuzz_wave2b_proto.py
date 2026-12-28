@@ -1510,16 +1510,10 @@ def build_proto_all_deterministic() -> List[Case]:
     h2_good_reqs = [
         ("empty_path_segment", [(b":method", b"GET"), (b":scheme", b"https"), (b":path", b"//catalog.test/items"), (b":authority", b"origin.test")]),
         ("options_star", [(b":method", b"OPTIONS"), (b":scheme", b"https"), (b":path", b"*")]),
+        ("options_star_authority", [(b":method", b"OPTIONS"), (b":scheme", b"https"), (b":path", b"*"), (b":authority", b"ok.test")]),
     ]
     for name, pairs in h2_good_reqs:
         cases.append(Case(f"h2_good_{name}", OP_H2_REQ_HDRS, h2_blk(pairs), "H2_VALID=1", "h2_req_hdrs"))
-    cases.append(Case(
-        "h2_bad_options_star_authority",
-        OP_H2_REQ_HDRS,
-        h2_blk([(b":method", b"OPTIONS"), (b":scheme", b"https"), (b":path", b"*"), (b":authority", b"ok.test")]),
-        "H2_VALID=0",
-        "h2_req_hdrs",
-    ))
     # Adversarial RFC 9113 section 8.3.1 authority vs host checks
     cases.append(Case(
         "h2_authority_vs_host_mismatch",

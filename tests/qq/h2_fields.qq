@@ -247,42 +247,54 @@ test "HTTP/2 grants a zero initial stream window for synchronous responses":
  _=th.join();ln.close()
  assert(args.ok==1&&resp.status==200&&resp.body=="body")
 
-test "HTTP/2 asterisk OPTIONS omits authority":
- cfg=h2.default_config();cfg.set_window_update(0)
- rq=h2.request("OPTIONS","","http","*");rq.header("Host","one.test")
- wire=h2.encode_req_headers(&cfg,&rq);pool=str.buf_new();hs=vec.new<hpack.Hdr>()
- hpack.decode_block(wire.as_str(),8,&pool,&hs)?
- assert(hs.len==4)
- assert(h2.validate_req_headers(pool.as_str(),&hs))
- assert(hpack.hdr_name(pool.as_str(),hs[3])=="host")
- bad_host=str.buf_new()
- hpack.enc_header(&bad_host,":method","OPTIONS",false)
- hpack.enc_header(&bad_host,":scheme","http",false)
- hpack.enc_header(&bad_host,":path","*",false);hpack.enc_header(&bad_host,"host","evil.com@victim.com",false)
- pool.clear();hs.clear();hpack.decode_block(bad_host.as_str(),8,&pool,&hs)?
- assert(!h2.validate_req_headers(pool.as_str(),&hs))
- bad=str.buf_new();hpack.enc_header(&bad,":method","OPTIONS",false);hpack.enc_header(&bad,":scheme","http",false)
- hpack.enc_header(&bad,":path","*",false);hpack.enc_header(&bad,":authority","example.test",false)
- pool.clear();hs.clear();hpack.decode_block(bad.as_str(),8,&pool,&hs)?
- assert(!h2.validate_req_headers(pool.as_str(),&hs))
- ln=net.listen("127.0.0.1",0)?;cli=h2.connect_h2c("127.0.0.1",ln.port()?,&cfg)?;srv=ln.accept()?
- bad_req=h2.request("OPTIONS","example.test","http","*");rejected=false
- _=cli.send_timeout(&cfg,&bad_req,0,2000) !badh2: {rejected=true;h2.H2Resp{}}
- assert(rejected&&cli.next_sid==1&&!cli.dead)
- bad_host_req=h2.request("OPTIONS","","http","*");bad_host_req.header("Host","evil.com@victim.com")
- host_rejected=false
- _=cli.send_timeout(&cfg,&bad_host_req,0,2000) !badh2: {host_rejected=true;h2.H2Resp{}} !_: h2.H2Resp{}
- assert(host_rejected&&cli.next_sid==1&&!cli.dead)
- h2.write_frame(&srv,h2.FT_SETTINGS,0,0,"")?
- h2.write_frame(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,"\x89")?
- resp=cli.send_timeout(&cfg,&rq,0,2000)?;assert(resp.status==204)
- dl=net.deadline_after(2000)?
- pre byte[24];srv.read_exact_deadline(pre[..],dl)?;_=h2.read_frame_deadline(&srv,16384,dl)?
- req=h2_peer.read_first_request(&srv,dl)?
- pool.clear();hs.clear();hpack.decode_block(req.payload.as_str(),8,&pool,&hs)?
- assert(hs.len==4&&h2.validate_req_headers(pool.as_str(),&hs)&&
-  hpack.hdr_name(pool.as_str(),hs[2])==":path"&&hpack.hdr_name(pool.as_str(),hs[3])=="host")
- resp.close();cli.close();srv.close();ln.close()
+test "HTTP/2 asterisk OPTIONS preserves an explicit authority and accepts Host alone":
+ for pair in [("","one.test"),("one.test",""),("one.test","ONE.test:80")]:
+  authority,host=pair
+  cfg=h2.H2Config{}
+  ln=net.listen("127.0.0.1",0)?
+  cli=h2.connect_h2c_timeout("127.0.0.1",ln.port()?,&cfg,2000)?
+  srv=ln.accept()?
+  dl=net.deadline_after(2000)?
+  h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,"",dl)?
+  h2.write_frame_deadline(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,1,"\x89",dl)?
+  rq=h2.request("OPTIONS",authority,"http","*")
+  if host!="": rq.header("Host",host)
+  resp=cli.send_timeout(&cfg,&rq,0,net.deadline_remaining(dl))?
+  assert(resp.status==204)
+  pre byte[24]
+  srv.read_exact_deadline(pre[..],dl)?
+  _=h2.read_frame_deadline(&srv,16384,dl)?
+  req=h2_peer.read_first_request(&srv,dl)?
+  pool=str.buf_new()
+  hs=vec.new<hpack.Hdr>()
+  hpack.decode_block(req.payload.as_str(),8,&pool,&hs)?
+  assert(h2.validate_req_headers(pool.as_str(),&hs))
+  seen_auth=false;seen_host=false;seen_path=false
+  for h in hs:
+   name=hpack.hdr_name(pool.as_str(),h);val=hpack.hdr_val(pool.as_str(),h)
+   if name==":authority": seen_auth=val==authority
+   elif name=="host": seen_host=val==host
+   elif name==":path": seen_path=val=="*"
+  assert(hs.len==(3+(authority!="") as uint+(host!="") as uint))
+  assert(seen_path&&seen_auth==(authority!="")&&seen_host==(host!=""))
+
+test "HTTP/2 asterisk OPTIONS validates supplied authority and Host":
+ cfg=h2.H2Config{}
+ ln=net.listen("127.0.0.1",0)?
+ cli=h2.connect_h2c_timeout("127.0.0.1",ln.port()?,&cfg,2000)?
+ srv=ln.accept()?
+ for pair in [("","invalid host"),("one.test","other.test"),("one.test:0","")]:
+  authority,host=pair
+  rq=h2.request("OPTIONS",authority,"http","*")
+  if host!="": rq.header("Host",host)
+  wire=h2.encode_req_headers(&cfg,&rq)
+  pool=str.buf_new()
+  hs=vec.new<hpack.Hdr>()
+  hpack.decode_block(wire.as_str(),8,&pool,&hs)?
+  assert(!h2.validate_req_headers(pool.as_str(),&hs))
+  rejected=false
+  _=cli.send_timeout(&cfg,&rq,0,2000) !badh2 {rejected=true;h2.H2Resp{}}
+  assert(rejected&&cli.next_sid==1&&!cli.dead)
 
 test "HTTP/2 preserves an empty path for a non-HTTP URI":
  cfg=h2.H2Config{}
