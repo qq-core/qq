@@ -55,7 +55,9 @@ _fn(use v *View,f FnDecl,fi uint,tokens const *Vec<tok.Tok>):
   if receiver.len>0&&lang==GO:
    v.put("(");v.put(method_self);v.put(" *");v.put(receiver);_generics(v,f.rtp_s,f.rtp_n,true)
    v.put(") ")
-  v.put(f.name);_generics(v,f.tp_s,f.tp_n)
+  if lang==JS&&f.recv.len>0&&f.name=="close": view_js_cleanup.declaration_name(v,f,fi)
+  else: v.put(f.name)
+  _generics(v,f.tp_s,f.tp_n)
  v.put("(")
  if !free_method: v.hint(view_layout.ARGS)
  leading=free_method||receiver.len>0&&lang!=GO
@@ -337,6 +339,7 @@ _print(ctx *Ctx,lang uint,src str,tokens const *Vec<tok.Tok>,plain,lines_only bo
  v.variant_ns=variant_name
  for d in ctx.decls: if d.kind==DK_GLOBAL: v.globals.push(d.name)
  if lang==JS:
+  view_js_cleanup.collect(&v)
   v.writes=_next_writes(ctx)
   if ctx.carms.len>0:
    error_name=view_names.local(&v,tokens,"err")

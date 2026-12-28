@@ -119,7 +119,7 @@ _py_key(use v *View,owner,name str) uses alloc:
    if i==0: v.py_name(owner) else: out.push(owner[i..])
  v.py_name(name);v.put("=")
 
-_defaults(use v *View,e Expr,decl uint,wide,positional bool,missing const *Vec<uint>) uses alloc:
+_defaults(use v *View,e Expr,decl uint,wide,positional,slots bool,missing const *Vec<uint>) uses alloc:
  with tree
  start=decls[decl].c;count=decls[decl].d
  first=if positional: e.c else: 0
@@ -131,7 +131,7 @@ _defaults(use v *View,e Expr,decl uint,wide,positional bool,missing const *Vec<u
   if wide: v.line(seen)
   else: v.put(", ")
   // These keys have no tokens in the constructor.
-  if !positional:
+  if !positional||slots:
    if lang==PY: _py_key(v,decls[decl].name,f.name)
    elif f.name=="__proto__": v.put("[\"__proto__\"]: ")
    else {out.push(f.name);v.put(": ")}
@@ -153,8 +153,13 @@ _body(use v *View,e Expr,outer,annotation uint) uses alloc:
  partial=if lang!=GO&&e.c>0: _partial(v,e) else: NO
  missing=vec.new<uint>()
  if partial!=NO&&!_scalar_defaults(tree,e,partial,lang,positional,&missing): partial=NO
- if lang==JS&&positional: v.put("new ")
- if lang!=JS||positional: v.ty(e.a)
+ // Positional values keep their evaluation order, followed by known scalar defaults.
+ // The reader emits only a type alias for a concrete local closer's record.
+ local=if lang==JS&&positional: view_js_cleanup.literal(v,e.a) else: NO
+ slots=local!=NO&&(e.c==decls[local].d||partial==local)
+ js_ctor=lang==JS&&positional&&!slots
+ if js_ctor: v.put("new ")
+ if lang!=JS||js_ctor: v.ty(e.a)
  elif e.c==0 {v.put("zero<");v.ty(e.a);v.put(">()");return}
  elif !typed:
   if split:
@@ -167,7 +172,7 @@ _body(use v *View,e Expr,outer,annotation uint) uses alloc:
    if str.contains(out.as_str()[mark..],"*/") {out.truncate(mark);sites.truncate(sites_mark);split=false}
    else: v.put("} */ ")
   if outer>0||split: v.put("(")
- ctor=lang==PY||(lang==JS&&positional)
+ ctor=lang==PY||js_ctor
  v.put(if ctor: "(" else: "{")
  wide=split||e.c>2&&!in_string&&!reordered
  align=0
@@ -179,8 +184,9 @@ _body(use v *View,e Expr,outer,annotation uint) uses alloc:
   f=lfields[e.b+i]
   if wide {v.before(f.line);v.line(seen)} elif i>0: v.put(", ")
   value=exprs[f.val]
-  field_name=f.name;expected=NO
-  if mixed&&!f.has_name||view_names.contextual(tree,value):
+  field_name=if slots: fields[decls[local].c+i].name else: f.name
+  expected=if slots: fields[decls[local].c+i].ty else: NO
+  if !slots&&(mixed&&!f.has_name||view_names.contextual(tree,value)):
    if field=view_names.local_field(tree,e.a,f.name,if f.has_name: NO else: i):
     if !f.has_name: field_name=field.name
     if concrete: expected=field.ty
@@ -188,13 +194,14 @@ _body(use v *View,e Expr,outer,annotation uint) uses alloc:
   same=value.kind==EK_IDENT&&value.line==f.line&&value.col==f.col
   shorthand=lang==JS&&same&&value.s!="self"&&(!mixed||value.s==field_name)
   if shorthand: shorthand=!v.field(value.s)&&!view_names.js_reserved(value.s)
-  if (f.has_name||mixed)&&!shorthand:
+  if slots||(f.has_name||mixed)&&!shorthand:
    field_len=field_name.len
    // A bare __proto__ key sets the object prototype in JavaScript.
    computed=lang==JS&&field_name=="__proto__"
    if !f.has_name||same {field_buf.clear();field_buf.push(field_name)}
    if computed: v.put("[\"")
    if f.has_name&&!same: v.put(f.name,true)
+   elif slots: out.push(field_buf.as_str())
    else:
     // Only a written key gets a site. A shorthand token belongs to its value.
     if lang==PY: v.py_name(field_buf.as_str()) else: v.put(field_buf.as_str(),true)
@@ -207,9 +214,9 @@ _body(use v *View,e Expr,outer,annotation uint) uses alloc:
   if wide: v.put(",")
  field_buf.close()
  if split: v.before(close)
- if partial!=NO: _defaults(v,e,partial,wide,positional,&missing)
+ if partial!=NO: _defaults(v,e,partial,wide,positional,slots,&missing)
  if wide {depth--;v.line(seen)} elif lang==JS&&!ctor: v.put(" ")
  v.put(if ctor: ")" else: "}")
- if lang==JS&&!positional&&!typed:
+ if lang==JS&&!js_ctor&&!typed:
   if !split {v.put(" as ");v.ty(e.a)}
   if outer>0||split: v.put(")")

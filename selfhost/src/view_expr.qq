@@ -32,7 +32,7 @@ struct View:
  raw,go_fallible,optional_result,go_errors,go_errors_imported,in_test bool
  comments Vec<uint>
  else_at Vec<uint>
- writes Vec<uint>,lengths Vec<view_length.Member>
+ writes,js_closers Vec<uint>,lengths Vec<view_length.Member>
  current_fn,tests,block_start,js_start,return_ty,go_expected,py_suffix,go_prefix uint
  names Vec<Binding>
  globals,py_writes,py_nonlocals,py_captures,source_names Vec<str>
@@ -337,6 +337,8 @@ View.size(t TyExpr) uses alloc:
  else {put(t.s);if t.s2.len>0 {put(".");put(t.s2,true)}}
 View.call(e Expr,tight bool=false,wrapper str="",owner uint=NO) uses alloc:
  with tree
+ if lang==JS&&js_closers.len>0&&wrapper.len==0:
+  if view_js_cleanup.call(self,e): return
  if wrapper.len>0 {helper(wrapper);hint(view_layout.ARGS)}
  callee=exprs[e.a]
  method_di=NO;free_method=false

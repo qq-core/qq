@@ -123,14 +123,19 @@ _inferred_scalar(use v *View,di uint) bool:
  false
 
 // Resolve the call where it appears. An earlier initializer can see a different callee.
-_plain_call(use v *View,e Expr,cleanup *State) bool:
+_call_declaration(use v *View,e Expr) uint:
  with tree
  call=if e.kind in EK_TRY,EK_CATCH: exprs[e.a] else: e
- if call.kind!=EK_CALL||exprs[call.a].kind!=EK_IDENT: return false
+ if call.kind!=EK_CALL||exprs[call.a].kind!=EK_IDENT||call.c!=0: return NO
  di=view_names.declaration(v,call)
+ if di==NO: return NO
+ f=&fndecls[di]
+ if f.recv.len==0&&f.tp_n==0&&f.rtp_n==0: di else: NO
+
+_plain_call(use v *View,di uint,cleanup *State) bool:
+ with tree
  if di==NO: return false
  f=&fndecls[di]
- if f.recv.len>0||f.tp_n>0||f.rtp_n>0: return false
  // The caller's type parameters cannot shadow a return type declared in the callee.
  if f.ret!=NO: return _plain_type(v,f.ret,false,check_params=false)
  // Cache only the result proof. Resolve the name in the current scope first.
@@ -199,8 +204,11 @@ pkg resource(use v *View,cleanup *State,id,start,count uint,fn_body,written bool
  // A field on an imported or generic record might be a handle or a count.
  e=exprs[st.a]
  if e.kind==EK_FIELD&&e.s=="len"&&view_length.resolve(v,e)>=tys.len {raw=true;return}
- plain=_plain_call(v,e,cleanup)
+ di=_call_declaration(v,e)
+ plain=_plain_call(v,di,cleanup)
+ closer=if lang==JS&&!plain: view_js_cleanup.resolve(v,st.a,di) else: NO
  held=_acquire(v,id)
+ if e.kind==EK_CATCH&&held==NO: closer=NO
  if held!=NO&&(!plain||lang==JS): v.line(seen)
  if plain: return _value(v,st,written,held)
  stack=&cleanup.stack
@@ -219,9 +227,12 @@ pkg resource(use v *View,cleanup *State,id,start,count uint,fn_body,written bool
   v.begin()
   if count==0 {v.line(seen);v.put("pass")}
  elif lang==JS:
+  if closer!=NO: _stack(v,stack,id)
   v.put(if *stack==NO: "using " else: "const ");_use_name(v,st,held);v.put(" = ")
-  if *stack!=NO {v.put(source_names[*stack]);v.put(".use(")}
+  if *stack!=NO {v.put(source_names[*stack]);v.put(if closer==NO: ".use(" else: ".adopt(")}
   if held!=NO: v.put(source_names[held]) else: v.expr(st.a)
+  if closer!=NO:
+   v.put(", item => ");view_js_cleanup.name(v,fndecls[closer].recv);v.put(".call(item)")
   if *stack!=NO: v.put(")")
  else:
   if held==NO {view_try.resource(v,st);v.line(seen)}

@@ -1,0 +1,104 @@
+/// Resolve a concrete file-local closer before registering JavaScript cleanup.
+import ast.*
+import view_expr.*
+
+pkg collect(use v *View) uses alloc:
+ for i..tree.fndecls.len:
+  f=&tree.fndecls[i]
+  if f.name=="close"&&f.recv.len>0: js_closers.push(i)
+
+_record(ctx const *Ctx,name str) uint:
+ with ctx
+ found=NO
+ for i..decls.len:
+  d=&decls[i]
+  if d.kind!=DK_STRUCT||d.name!=name: continue
+  if d.b!=0||d.is_opaque||found!=NO: return NO
+  found=i
+ if found!=NO:
+  for item in imp_items: if item.name==name: return NO
+ found
+
+_method(use v *View,owner str) uint:
+ with tree
+ found=NO
+ for i in js_closers:
+  f=&fndecls[i]
+  if f.recv!=owner: continue
+  if found!=NO||f.par_n!=0||f.tp_n!=0||f.rtp_n!=0||f.fallible||!sigs.is_void_te(tree,f.ret): return NO
+  found=i
+ found
+
+_type(use v *View,ty uint,at_use bool=true) uint:
+ with tree
+ if ty>=tys.len: return NO
+ t=tys[ty]
+ if t.kind!=TE_NAMED||at_use&&view_names.type_parameter(v,t.s): return NO
+ _method(v,t.s)
+
+pkg literal(use v *View,ty uint) uint:
+ if js_closers.len==0: return NO
+ m=_type(v,ty)
+ if m==NO: return NO
+ _record(tree,tree.fndecls[m].recv)
+
+_closer(use v *View,ty uint,at_use bool=true) uint:
+ m=_type(v,ty,at_use)
+ if m==NO||_record(tree,tree.fndecls[m].recv)==NO: return NO
+ m
+
+// Earlier initializers may have seen a different callable. Follow only the
+// concrete type of a literal or a parameter written in the current signature.
+_value(use v *View,id uint) uint:
+ with tree
+ limit=names.len
+ for _..16:
+  e=exprs[id]
+  if e.kind==EK_STRUCT: return _closer(v,e.a)
+  if e.kind!=EK_IDENT||view_scope.implicit(v): return NO
+  while limit>0&&names[limit-1].name!=e.s: limit--
+  if limit==0:
+   if !view_names.explicit_self(v,e.s): return NO
+   owner=fndecls[current_fn].recv
+   return if _record(tree,owner)==NO: NO else: _method(v,owner)
+  limit--;b=names[limit]
+  if b.origin>0 {id=b.origin-1;continue}
+  if current_fn>=fndecls.len: return NO
+  f=&fndecls[current_fn]
+  for i..f.par_n:
+   p=&params[f.par_s+i]
+   if p.name!=e.s||p.ty!=b.ty: continue
+   return _closer(v,p.ty)
+  return NO
+ NO
+
+pkg resolve(use v *View,id,di uint) uint:
+ if js_closers.len==0: return NO
+ if tree.exprs[id].kind in EK_CALL,EK_TRY,EK_CATCH:
+  return if di==NO: NO else: _closer(v,tree.fndecls[di].ret,at_use=false)
+ _value(v,id)
+
+// The dollar signs keep two receiver methods distinct from source identifiers.
+pkg name(use v *View,owner str,word str="") uses alloc:
+ prefix="$close$"
+ if track_sites&&word.len>0:
+  if from=suggest.name_start(tree,Expr{s=word}): sites.push(Site{out.len from word.len prefix.len+owner.len})
+ out.push(prefix);out.push(owner)
+
+pkg declaration_name(use v *View,f FnDecl,fi uint) uses alloc:
+ if _method(v,f.recv)==fi&&_record(tree,f.recv)!=NO:
+  name(v,f.recv,f.name)
+ else: v.put(f.name)
+
+pkg call(use v *View,e Expr) bool uses alloc:
+ with tree
+ callee=exprs[e.a]
+ if callee.s!="close"||e.c!=0||tree.explicit_args(&e)!=0: return false
+ m=NO
+ if callee.kind==EK_FIELD: m=_value(v,callee.a)
+ elif callee.kind==EK_IDENT&&fields_of.len==0&&v.field(callee.s)&&_record(tree,receiver)!=NO: m=_method(v,receiver)
+ if m==NO: return false
+ name(v,fndecls[m].recv,callee.s);v.put(".call(")
+ if callee.kind==EK_FIELD: v.expr(callee.a) else: v.put("this")
+ v.put(")")
+ true

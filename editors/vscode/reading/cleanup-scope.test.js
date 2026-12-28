@@ -97,8 +97,10 @@ probe(flag bool) uint uses io:
     assert.equal(stacks.length, 2, text)
     const [outer, inner] = stacks
     for (const expected of [
-      'using outer = make(1)', 'using inner = make(3)', 'const scalar = 7',
-      `const fresh = ${inner}.use(make(5))`, `const late = ${outer}.use(make(6))`,
+      `const outer = ${outer}.adopt(make(1), item => $close$Handle.call(item))`,
+      `const inner = ${inner}.adopt(make(3), item => $close$Handle.call(item))`, 'const scalar = 7',
+      `const fresh = ${inner}.adopt(make(5), item => $close$Handle.call(item))`,
+      `const late = ${outer}.adopt(make(6), item => $close$Handle.call(item))`,
       `${outer}.defer(() => {\n    print_u(7)`,
     ]) assert.ok(text.includes(expected), text)
     for (const { index, 1: name } of source.matchAll(/use (\w+)=/g)) {
@@ -113,7 +115,10 @@ probe(flag bool) uint uses io:
 
 module.exports = function checkCleanupScope(read, preview, style) {
   checkLocalScalarCalls(read, preview, style)
-  if (style === 2) checkInterleavedJavaScript(read, preview)
+  if (style === 2) {
+    checkInterleavedJavaScript(read, preview)
+    require('./cleanup-js.test')(read, preview)
+  }
   if (style === 3) {
     // The failure arm still sees the incoming handle. Register only the successful one.
     const guarded = `struct Handle: n uint
@@ -189,7 +194,12 @@ run(n uint) uint uses io:
     assert.ok(!view.paused && !view.mixed, view.text)
     assert.deepEqual(preview(input, style), view)
     if (style === 2) {
-      assert.match(view.text, /using (\w+) = new DisposableStack\(\)\s+\1\.defer\(\(\) => \{\s+print_u\(8\)[\s\S]+const guarded = \1\.use\(qq_resource\d+\)/)
+      const cleanup = [
+        String.raw`using (\w+) = new DisposableStack\(\)[\s\S]+`,
+        String.raw`\1\.defer\(\(\) => \{\s+print_u\(8\)[\s\S]+`,
+        String.raw`const guarded = \1\.adopt\(qq_resource\d+, item => \$close\$Handle\.call\(item\)\)`,
+      ].join('')
+      assert.match(view.text, new RegExp(cleanup))
     }
     for (const name of ['first', 'guarded']) {
       const start = input.indexOf(`use ${name}=`) + 4
