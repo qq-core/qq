@@ -55,7 +55,8 @@ def write(cwd, module, text):
 def run(exe, cwd, *args, status=0):
     p = subprocess.run([exe, *args, "main.qq"], cwd=cwd, timeout=30, text=True,
                        capture_output=True, env=dict(os.environ, QQ_NO_CACHE="1", QQ_STD=str(ROOT / "std")))
-    assert p.returncode == status, (exe, args, p.returncode, p.stdout, p.stderr)
+    if p.returncode != status:
+        raise AssertionError((exe, args, p.returncode, p.stdout, p.stderr))
     return p.stdout
 
 
@@ -179,6 +180,46 @@ def shadowed_qualifier_hints(compilers, cwd):
                         run(exe, cwd, "run", "-t", "interp", status=value)
 
 
+def enum_alias_lookup(compilers, cwd):
+    cwd.mkdir()
+    write(cwd, "left", "enum Wire: First, Tag\n")
+    write(cwd, "right", "enum Wire: Tag, First\n")
+    write(cwd, "steps", "advance(n uint) uint: n+100\nidentity<T>(v T) T: v\nMARK=7\nTag=61\n")
+    write(cwd, "api", "pub import steps: advance, identity, MARK, Tag\n_secret() uint: 8\n")
+    alias = "import api as Wire\n"
+    one = "import left: Wire\n" + alias
+    two = "import right: Wire\n" + one
+    cases = (
+        (two + """main() uint:
+ step=Wire.advance
+ if Wire.advance(3)!=103 || step(4)!=104 || Wire.identity(5)!=5: return 1
+ if Wire.MARK!=7 || Wire.Tag!=61: return 2
+ 0
+""", 0, ()),
+        (one + "main() uint: (Wire.Tag as uint)+70\n", 71, ()),
+        (two + """struct Local: n uint
+Local.advance(n uint) uint: self.n+n
+main() uint:
+ Wire=Local{200}
+ Wire.advance(3)
+""", 203, ()),
+        (two + "main():\n item Wire\n _=item\n", 0, ("E118",)),
+        (two + "main() uint: Wire._secret()\n", 0, ("E113",)),
+    )
+    for source, status, codes in cases:
+        write(cwd, "main", source)
+        for exe in compilers:
+            for flags in ((), ("--safety-cfg-cutover",)):
+                report = json.loads(run(exe, cwd, "check", "--json", *flags, status=int(bool(codes))))
+                actual = tuple(row["code"] for row in report.get("errors", ()))
+                if (report.get("ok"), actual) != (not codes, codes):
+                    raise AssertionError((exe, flags, source, report))
+            if not codes:
+                out = run(exe, cwd, "run", "-t", "interp", status=status)
+                if out:
+                    raise AssertionError((exe, source, out))
+
+
 def check(compilers, cwd):
     write(cwd, "leaf", LEAF)
     write(cwd, "left", f"pub import leaf: {ITEMS}\n")
@@ -222,6 +263,7 @@ def check(compilers, cwd):
                 assert [e["code"] for e in live["errors"]] == ["E108"], live
 
     ambiguity_hints(compilers, cwd / "ambiguous")
+    enum_alias_lookup(compilers, cwd / "enum_alias")
 
 
 def main():

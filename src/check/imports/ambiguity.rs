@@ -22,6 +22,23 @@ impl Checker<'_> {
         self.resolve_imported_at((ctx.module, Some(ctx)), name, (span, ctx.report), pred)
     }
 
+    pub(in crate::check) fn resolve_imported_enum_prefix(
+        &mut self, ctx: &FnCtx, name: &str, member: &str, span: Span,
+    ) -> Option<usize> {
+        match self.find_imported_mod_ro(ctx.module, name, Self::has_enum) {
+            Ok(owner) => owner,
+            Err(candidates) => {
+                // A concrete module member can still resolve this expression.
+                if ctx.report && !self.lookup_member_mod(ctx.module, name, member).is_some_and(|owner| {
+                    self.has_value(owner, member) || self.generic_fns[owner].contains_key(member)
+                }) {
+                    self.report_import_ambiguity((ctx.module, Some(ctx)), name, span, candidates);
+                }
+                None
+            }
+        }
+    }
+
     fn resolve_imported_at(
         &mut self,
         (mi, ctx): (usize, Option<&FnCtx>),
@@ -29,29 +46,27 @@ impl Checker<'_> {
         (span, report): (Span, bool),
         pred: fn(&Self, usize, &str) -> bool,
     ) -> Result<Option<usize>, ()> {
-        match self.find_imported_mod_ro(mi, name, pred) {
-            Ok(v) => Ok(v),
-            Err((a, b)) => {
-                if report {
-                    let message = match (
-                        self.ambiguity_qualifier(mi, a, name, ctx),
-                        self.ambiguity_qualifier(mi, b, name, ctx),
-                    ) {
-                        (Some(a), Some(b)) => {
-                            let (a, b) = if a < b { (a, b) } else { (b, a) };
-                            format!(
-                                "ambiguous symbol '{name}', qualify as '{a}.{name}' or '{b}.{name}'"
-                            )
-                        }
-                        _ => format!(
-                            "ambiguous symbol '{name}', use separate import aliases to qualify it"
-                        ),
-                    };
-                    self.diags.error("E118", span, message);
-                }
-                Err(())
-            }
+        let result = self.find_imported_mod_ro(mi, name, pred);
+        if report && let Err(candidates) = result {
+            self.report_import_ambiguity((mi, ctx), name, span, candidates);
         }
+        result.map_err(|_| ())
+    }
+
+    fn report_import_ambiguity(
+        &mut self, (mi, ctx): (usize, Option<&FnCtx>), name: &str, span: Span, (a, b): (usize, usize),
+    ) {
+        let message = match (
+            self.ambiguity_qualifier(mi, a, name, ctx),
+            self.ambiguity_qualifier(mi, b, name, ctx),
+        ) {
+            (Some(a), Some(b)) => {
+                let (a, b) = if a < b { (a, b) } else { (b, a) };
+                format!("ambiguous symbol '{name}', qualify as '{a}.{name}' or '{b}.{name}'")
+            }
+            _ => format!("ambiguous symbol '{name}', use separate import aliases to qualify it"),
+        };
+        self.diags.error("E118", span, message);
     }
 
     fn ambiguity_qualifier(
