@@ -2,7 +2,7 @@
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_alias.*
 import scfg_reach;import scfg_close_effects;import scfg_call_util.*;import scfg_sum_util.*;import scfg_string_fields
 import safety_flags;import safety_util;import std/vec
-import scfg_assign;import scfg_ops;import scfg_stable_records
+import scfg_assign;import scfg_ops;import scfg_stable_records;import scfg_store_order
 
 // A reflected field pointer lowers to a direct typed address expression.
 _addressed_record_type(sm *Sema,cfg const *Scfg,eid,key uint) uint:
@@ -80,15 +80,28 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
    elif do_mut:
     st.invalidate_deps_on_except(tgt,exc,sp,inc_ar,if direct_write: pk else: NO,if tgt==epk: saved else: none)
 
+// A trailing argument cannot supply another pointer to the record or its storage.
+_flat_argument(sm *Sema,sum const *ScfgSum,ty uint) bool:
+ if ty>=sm.tys.len: return false
+ if sm.is_ptr(ty):
+  if scfg_stable_records.stable(sm,&sum.stable_records,ty)==NO: return false
+  ty=sm.tys[ty].a
+ ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&!is_view_ty(sm,ty)&&scfg_store_order.plain_value(sm,ty,2)
+
 /// Preserve only direct copies of an incoming field, never views obtained through that pointer.
 pkg incoming_copies(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,fid,expr uint) Vec<uint> uses alloc:
- if st.saturated||st.trust_depth!=0||st.addressed.len!=0||expr>=sm.einfo.len: return vec.new<uint>()
+ cs=&sum.fns[fid]
+ isolated=!(cs.mut_p0_wide_vec in 0,NO)&&cs.mut_p0_fmask==0
+ if st.saturated||st.trust_depth!=0||(!isolated&&st.addressed.len!=0)||expr>=sm.einfo.len: return vec.new<uint>()
  sid=scfg_stable_records.stable(sm,&sum.stable_records,sm.einfo[expr].ty)
  if sid==NO: return vec.new<uint>()
  f=sm.fns[fid]
  if f.recv!=NO||f.par_n==0||f.par_n>63||f.has_trust||f.has_arena_trust: return vec.new<uint>()
  if sm.fparams[f.par_s].ty!=sm.einfo[expr].ty: return vec.new<uint>()
- for i in 1..f.par_n: if !is_scalar_ty(sm,sm.fparams[f.par_s+i].ty): return vec.new<uint>()
+ for i in 1..f.par_n:
+  ty=sm.fparams[f.par_s+i].ty
+  if is_scalar_ty(sm,ty): continue
+  if !isolated||!_flat_argument(sm,sum,ty): return vec.new<uint>()
  key=expr_place_key(sm,cfg.fn_id,expr)
  if key_root_kind(key)!=SC_ROOT_PARAM||key_root_only(key)!=key: return vec.new<uint>()
  record=sm.structs[sid]
@@ -101,5 +114,5 @@ pkg incoming_copies(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Scfg
   item=scfg_stable_records.stable(sm,&sum.stable_records,ty)
   if item==NO||item==sid: continue
   if !scfg_ops.incoming_parameter(sm,cfg,st,expr,key): break
-  return scfg_assign.copied_field_pointers(sm,cfg,st,d.target,ty)
+  return scfg_assign.copied_field_pointers(sm,cfg,st,d.target,ty,isolated)
  vec.new<uint>()

@@ -21,10 +21,10 @@ struct ScfgFnSum:
  ret_self_fmask uint
  ret_self_anchor, cleanup_reads, must_close uint
  wide uint
- is_arena bool
- ret_all bool
- glob_all bool
+ is_arena,ret_all,glob_all bool
  has_defer,has_cleanup_or_dispatch bool
+ // One scalar vector outside the mask, or NO for different wide fields.
+ mut_p0_wide_vec uint
 
 struct ScfgStoreEdge:
  fid, dst_slot, src_slot uint
@@ -118,18 +118,20 @@ pkg compose_path(prefix, suffix uint) uint:
   tag=nxt
  tag
 
-SC_VEC_FROM=1; SC_VEC_FILLED=2; SC_VEC_SLICE=3; SC_VEC_ITEM=4; SC_VEC_CLEAR=5; SC_VEC_EXTEND=6
+SC_VEC_FROM=1;SC_VEC_FILLED=2;SC_VEC_SLICE=3;SC_VEC_ITEM=4;SC_VEC_CLEAR=5;SC_VEC_EXTEND=6;SC_VEC_FRESH=7;SC_VEC_PUSH=8
 
 pkg vec_op(sm *Sema, fid uint) uint:
  if fid>=sm.fns.len || safety_util.std_short_name(sm.ctx, sm.fns[fid].module)!="vec": return 0
  f=sm.fns[fid]; name=f.name
  if p=str.index_of_byte(name, '$'): name=name[0..p]
  if f.recv==NO:
+  if name in "new","with_cap": return SC_VEC_FRESH
   if name=="from" && f.par_n==1: return SC_VEC_FROM
   if name=="filled" && f.par_n==2: return SC_VEC_FILLED
   return 0
  if name in "as_slice","as_const_slice": return SC_VEC_SLICE
  if name in "get","last","pop","swap_remove": return SC_VEC_ITEM
+ if name=="push": return SC_VEC_PUSH
  if name=="clear": return SC_VEC_CLEAR
  if name=="extend_slice": return SC_VEC_EXTEND
  0
@@ -145,6 +147,9 @@ pkg add_intra_edge(sum *ScfgSum, fid, dst_fidx, src_fidx uint, kind byte) bool u
  sum.intra_edges.push(ScfgIntraEdge{=fid dst_fidx src_fidx kind})
  true
 
+pkg merged_vector(a,b uint) uint:
+ if a==0: b elif b==0||a==b: a else: NO
+
 pkg merge_fn_sum(dst *ScfgFnSum, src ScfgFnSum) bool:
  chg=false
  nb=dst.ret_b | src.ret_b; if nb!=dst.ret_b { dst.ret_b=nb; chg=true }
@@ -158,7 +163,12 @@ pkg merge_fn_sum(dst *ScfgFnSum, src ScfgFnSum) bool:
  cb=dst.close_borrow | src.close_borrow; if cb!=dst.close_borrow { dst.close_borrow=cb; chg=true }
  gm=dst.glob_mut | src.glob_mut; if gm!=dst.glob_mut { dst.glob_mut=gm; chg=true }
  fm=dst.mut_self_fmask | src.mut_self_fmask; if fm!=dst.mut_self_fmask { dst.mut_self_fmask=fm; chg=true }
- pm=dst.mut_p0_fmask | src.mut_p0_fmask; if pm!=dst.mut_p0_fmask { dst.mut_p0_fmask=pm; chg=true }
+ wide=merged_vector(dst.mut_p0_wide_vec,src.mut_p0_wide_vec)
+ if wide!=dst.mut_p0_wide_vec {dst.mut_p0_wide_vec=wide;chg=true}
+ // An empty mask is conservative. Adding a low field must not narrow a wide write.
+ pm=dst.mut_p0_fmask|src.mut_p0_fmask
+ if wide!=0&&pm!=0: pm|=1<<63
+ if pm!=dst.mut_p0_fmask {dst.mut_p0_fmask=pm;chg=true}
  rf=dst.ret_p0_fmask | src.ret_p0_fmask; if rf!=dst.ret_p0_fmask { dst.ret_p0_fmask=rf; chg=true }
  sf=dst.scalar_self_fmask | src.scalar_self_fmask; if sf!=dst.scalar_self_fmask { dst.scalar_self_fmask=sf; chg=true }
  rsf=dst.ret_self_fmask | src.ret_self_fmask; if rsf!=dst.ret_self_fmask { dst.ret_self_fmask=rsf; chg=true }

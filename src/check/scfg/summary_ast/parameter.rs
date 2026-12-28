@@ -63,6 +63,18 @@ impl Walk<'_> {
     }
 
     pub(super) fn mark_param0_mut(&mut self, mut id: ExprId) {
+        let c = self.c;
+        // A byte buffer may share its storage with strings.
+        if !self.facts.const_validation && !self.sum.open_world
+            && let Expr::Field { base, .. } = c.program.arena.get_expr(id).0
+            && let Some(&ExprRes::FieldAccess(owner, i @ 63..)) = c.expr_res.get(&id)
+            && !self.sig.has_trust && !self.sig.has_arena_trust && self.param0_ident(*base)
+            && c.types.struct_id_of(c.ty_of(*base)) == Some((owner, true))
+            && let Some((sid, false, elem)) = c.vec_buf_elem(c.ty_of(id))
+            && elem != c.types.u8_ && is_scalar(c, elem) && c.types.structs[sid.0 as usize].generic_origin.is_some() {
+            self.cur.mut_p0_wide_vec = super::super::summary::merged_vector(self.cur.mut_p0_wide_vec, i as u32);
+            return;
+        }
         let scalar = is_scalar(self.c, self.c.ty_of(id));
         for _ in 0..16 {
             match self.c.program.arena.get_expr(id).0 {

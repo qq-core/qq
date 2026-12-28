@@ -46,6 +46,8 @@ pub(crate) struct FnSummary {
     pub ret_all: bool, pub glob_all: bool,
     pub has_defer: bool,
     pub has_cleanup_or_dispatch: bool,
+    // One scalar vector outside the mask, or MAX for different wide fields.
+    pub mut_p0_wide_vec: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,7 +80,7 @@ pub(crate) struct Summary {
     externs: Vec<FnSummary>,
     pub(super) return_globals: Vec<Vec<super::solve::ReturnGlobal>>,
     pub converged: bool,
-    open_world: bool,
+    pub(super) open_world: bool,
     pub fns: Vec<FnSummary>,
     pub iface: Vec<Vec<FnSummary>>,
     pub iface_has: Vec<Vec<bool>>,
@@ -97,6 +99,10 @@ pub(crate) struct Summary {
     pub fnptr_stores: Vec<Vec<StoreEdge>>,
 }
 
+pub(super) fn merged_vector(a: u32, b: u32) -> u32 {
+    if a == 0 { b } else if b == 0 || a == b { a } else { u32::MAX }
+}
+
 fn merge(dst: &mut FnSummary, src: FnSummary) -> bool {
     let old = *dst;
     dst.ret_b |= src.ret_b;
@@ -111,6 +117,9 @@ fn merge(dst: &mut FnSummary, src: FnSummary) -> bool {
     dst.close_borrow |= src.close_borrow;
     dst.mut_self_fmask |= src.mut_self_fmask;
     dst.mut_p0_fmask |= src.mut_p0_fmask;
+    dst.mut_p0_wide_vec = merged_vector(dst.mut_p0_wide_vec, src.mut_p0_wide_vec);
+    // An empty mask is conservative. Adding a low field must not narrow a wide write.
+    if dst.mut_p0_wide_vec != 0 && dst.mut_p0_fmask != 0 { dst.mut_p0_fmask |= 1 << 63; }
     dst.ret_p0_fmask |= src.ret_p0_fmask;
     dst.scalar_self_fmask |= src.scalar_self_fmask;
     dst.ret_self_fmask |= src.ret_self_fmask;
@@ -124,15 +133,17 @@ fn merge(dst: &mut FnSummary, src: FnSummary) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum VecOp { From, Filled, Slice, Item, Clear, Extend, Other }
+pub(super) enum VecOp { From, Filled, Slice, Item, Clear, Extend, Fresh, Push, Other }
 
 pub(super) fn vec_op(c: &Checked, sig: &crate::check::FnSig) -> VecOp {
     if super::super::safety_util::std_short_name(&c.program.modules, sig.module) != Some("vec") { return VecOp::Other; }
     match (sig.recv, sig.name.split('$').next().unwrap_or("")) {
+        (None, "new" | "with_cap") => VecOp::Fresh,
         (None, "from") if sig.params.len() == 1 => VecOp::From,
         (None, "filled") if sig.params.len() == 2 => VecOp::Filled,
         (Some(_), "as_slice" | "as_const_slice") => VecOp::Slice,
         (Some(_), "get" | "last" | "pop" | "swap_remove") => VecOp::Item,
+        (Some(_), "push") => VecOp::Push,
         (Some(_), "clear") => VecOp::Clear,
         (Some(_), "extend_slice") => VecOp::Extend,
         _ => VecOp::Other,
@@ -378,7 +389,10 @@ fn build_summaries_impl<const CACHE_LEAVES: bool>(c: &Checked, facts: &super::Fa
     if !sum.converged { widen_summaries(&mut sum); sum.close_paths.clear(); sum.capture_writes.clear(); }
     else if !facts.const_validation {
         collect_read_records(c, &mut sum, &targets[1]);
-        if !sum.open_world { sum.stable_records = stable_records::collect(c); }
+        if !sum.open_world {
+            sum.stable_records = stable_records::collect(c);
+            stable_records::vector_uses(c, facts, &mut sum);
+        }
     }
     sum
 }

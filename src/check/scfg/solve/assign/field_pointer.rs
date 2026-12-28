@@ -5,7 +5,7 @@ pub(super) fn rebound_field(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, tar
     let Some(p) = cfg.places.get(op.dst as usize).filter(|p| p.projection_len == 1) else { return Vec::new() };
     let Some(field) = cfg.projections.get(p.projection_start as usize) else { return Vec::new() };
     if field.kind != SC_PROJ_FIELD || !incoming_field(c, cfg, st, field.origin_expr, target) { return Vec::new(); }
-    expr_ty(c, field.origin_expr).map_or_else(Vec::new, |ty| copied_field_pointers(c, cfg, st, target, ty))
+    expr_ty(c, field.origin_expr).map_or_else(Vec::new, |ty| copied_field_pointers(c, cfg, st, target, ty, false))
 }
 
 fn direct_field_base(c: &Checked, cfg: &Scfg, expr: u32, key: u64) -> Option<ExprId> {
@@ -35,10 +35,10 @@ pub(super) fn indexed_pointers(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, 
 
 // A load of a pointer has different effects from borrowing its slot or backing.
 pub(in crate::check::scfg::solve) fn copied_field_pointers(
-    c: &Checked, cfg: &Scfg, st: &State, target: u64, ty: crate::types::TyId,
+    c: &Checked, cfg: &Scfg, st: &State, target: u64, ty: crate::types::TyId, projected: bool,
 ) -> Vec<u64> {
     let mut saved = Vec::new();
-    find(c, cfg, st, target, ty, &mut saved, Load::Exact);
+    find(c, cfg, st, target, ty, &mut saved, if projected { Load::Projected } else { Load::Exact });
     saved
 }
 
@@ -54,10 +54,10 @@ pub(in crate::check::scfg::solve) fn vector_header_copies(
         || !super::super::super::summary::direct_call_id(c, op.origin_expr)
             .is_some_and(|fid| c.fns[fid as usize].module == module)
         || !incoming_field(c, cfg, st, expression.0, key) { return Vec::new(); }
-    copied_field_pointers(c, cfg, st, key, ty)
+    copied_field_pointers(c, cfg, st, key, ty, false)
 }
 
-enum Load { Exact, Indexed, Sibling }
+enum Load { Exact, Indexed, Sibling, Projected }
 
 // A pointer to the written record may name inline storage in the copied record.
 fn contains(c: &Checked, ty: crate::types::TyId, record: crate::types::TyId, fuel: &mut u16) -> bool {
@@ -158,7 +158,7 @@ fn find(c: &Checked, cfg: &Scfg, st: &State, target: u64, ty: crate::types::TyId
         let addressed = st.is_addressed(key);
         if root_kind(key) != SC_ROOT_LOCAL || root_only(key) != key || d.kind > 1
             || d.conditional || d.generation != 0 || !d.physical() || d.storage.is_some()
-            || (addressed && !matches!(mode, Load::Sibling))
+            || (addressed && !matches!(mode, Load::Sibling | Load::Projected))
             || st.deps.iter().enumerate().any(|(i, other)| i != n && other.place == key) { continue; }
         let mut def = None;
         for (i, o) in cfg.ops.iter().enumerate() {

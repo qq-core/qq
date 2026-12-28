@@ -370,8 +370,10 @@ impl Walk<'_> {
                 self.cur.glob_mut |= global;
                 if (m.0 | m.1) & 1 != 0 { self.mark_self_mut(a.expr); }
                 if (m.0 | m.1) & 2 != 0 {
-                    if pi == 0 && self.param0_ident(a.expr) && cs.mut_p0_fmask != 0 { self.cur.mut_p0_fmask |= cs.mut_p0_fmask; }
-                    else { self.mark_param0_mut(a.expr); }
+                    if pi == 0 && self.param0_ident(a.expr) && (cs.mut_p0_fmask != 0 || cs.mut_p0_wide_vec != 0) {
+                        self.cur.mut_p0_fmask |= cs.mut_p0_fmask;
+                        self.cur.mut_p0_wide_vec = super::super::summary::merged_vector(self.cur.mut_p0_wide_vec, cs.mut_p0_wide_vec);
+                    } else { self.mark_param0_mut(a.expr); }
                 }
             }
             if effect.scalar_mut {

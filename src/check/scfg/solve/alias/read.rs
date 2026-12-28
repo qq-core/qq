@@ -1,9 +1,19 @@
 //! Certify that evaluating an operand cannot write to another argument.
 use super::*;
 
+#[derive(Clone, Copy)]
+enum Scope { Caller, Callee, Observer }
+
+impl Facts {
+    // A scalar observer may read vector elements. A cast could return an address as an integer.
+    pub(in crate::check::scfg) fn vector_observer(&self, c: &Checked, call: ExprId) -> bool {
+        reads_only(c, self, call, 0, &mut 384, Scope::Observer)
+    }
+}
+
 // Summary bits alone cannot certify a read. In particular, a deferred
 // action or a write through an iterator binding may lack a parameter bit.
-fn reads_only(c: &Checked, facts: &Facts, call: ExprId, d: u8, budget: &mut usize) -> bool {
+fn reads_only(c: &Checked, facts: &Facts, call: ExprId, d: u8, budget: &mut usize, scope: Scope) -> bool {
     let Expr::Call { callee, .. } = *c.program.arena.get_expr(call).0 else { return false };
     let Some(sig) = call_sig(c, callee) else { return false };
     match c.expr_res.get(&callee) {
@@ -14,6 +24,11 @@ fn reads_only(c: &Checked, facts: &Facts, call: ExprId, d: u8, budget: &mut usiz
         }
         _ => return false,
     }
+    if matches!(scope, Scope::Observer) {
+        let Some((first, rest)) = sig.params.split_first() else { return false };
+        if sig.recv.is_some() || first.2 || !matches!(c.types.get(first.1), Ty::Ptr { is_const: true, .. })
+            || !rest.iter().all(|p| is_scalar_ty(c, p.1)) { return false; }
+    }
     let fid = &sig.id;
     if super::super::super::summary::is_close(sig) || sig.has_trust || sig.has_arena_trust || sig.fallible
         || sig.declared_effects.0 | sig.inferred_effects.0 != 0 || !is_scalar_ty(c, sig.ret)
@@ -21,7 +36,7 @@ fn reads_only(c: &Checked, facts: &Facts, call: ExprId, d: u8, budget: &mut usiz
     // A by-value owner can run its close method on exit.
     if sig.params.iter().any(|p| facts.moves(p.1) || facts.owns(p.1)) { return false; }
     let Some((id, _, reqs, ens, body)) = c.fn_bodies.get(fid.0 as usize) else { return false };
-    id == fid && reqs.is_empty() && ens.is_empty() && !body.is_empty() && read_block(c, facts, body, d, budget)
+    id == fid && reqs.is_empty() && ens.is_empty() && !body.is_empty() && read_block(c, facts, body, d, budget, scope)
 }
 
 // Only callees have private locals. Keep caller blocks with assignments
@@ -29,12 +44,19 @@ fn reads_only(c: &Checked, facts: &Facts, call: ExprId, d: u8, budget: &mut usiz
 pub(super) fn expr(
     c: &Checked, facts: &Facts, id: ExprId, d: u8, budget: &mut usize, caller: bool,
 ) -> bool {
+    read_expr(c, facts, id, d, budget, if caller { Scope::Caller } else { Scope::Callee })
+}
+
+fn read_expr(
+    c: &Checked, facts: &Facts, id: ExprId, d: u8, budget: &mut usize, scope: Scope,
+) -> bool {
     if d > 24 || *budget == 0 { return false; }
     *budget -= 1;
     let n = d + 1;
-    let mut child = |e| expr(c, facts, e, n, budget, caller);
+    let mut child = |e| read_expr(c, facts, e, n, budget, scope);
     match c.program.arena.get_expr(id).0 {
         Expr::Int(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Str(_) | Expr::Ident(_) => true,
+        Expr::Call { .. } | Expr::Cast { .. } if matches!(scope, Scope::Observer) => false,
         Expr::ChainedCmp { vals, .. } => vals.iter().all(|e| child(*e)),
         Expr::InList { val, items } => child(*val)
             && items.iter().all(|e| child(*e)),
@@ -43,52 +65,53 @@ pub(super) fn expr(
         Expr::Binary { lhs, rhs, .. } | Expr::Index { base: lhs, idx: rhs, .. } =>
             child(*lhs) && child(*rhs),
         Expr::IfExpr { cond_bind: None, cond, then_body, elifs, else_body } =>
-            !caller && elifs.is_empty() && child(*cond)
-                && read_block(c, facts, then_body, n, budget) && read_block(c, facts, else_body, n, budget),
+            !matches!(scope, Scope::Caller) && elifs.is_empty() && child(*cond)
+                && read_block(c, facts, then_body, n, budget, scope) && read_block(c, facts, else_body, n, budget, scope),
         Expr::Call { callee, args, .. } => child(*callee) && args.iter().all(|a| child(a.value))
-            && reads_only(c, facts, id, n, budget),
+            && reads_only(c, facts, id, n, budget, Scope::Callee),
         _ => false,
     }
 }
 
 // A with binding evaluates its initializer like a local assignment.
 // Check subsequent uses through their own resolved fields and calls.
-fn read_binding(c: &Checked, facts: &Facts, id: ExprId, d: u8, budget: &mut usize) -> bool {
+fn read_binding(c: &Checked, facts: &Facts, id: ExprId, d: u8, budget: &mut usize, scope: Scope) -> bool {
     let ty = c.ty_of(id);
+    if matches!(scope, Scope::Observer) && !is_scalar_ty(c, ty) { return false; }
     if facts.moves(ty) || facts.owns(ty) { return false; }
     let value = match *c.program.arena.get_expr(id).0 { Expr::AddrOf(inner) => inner, _ => id };
-    expr(c, facts, value, d, budget, false)
+    read_expr(c, facts, value, d, budget, scope)
 }
 
 fn read_block(
-    c: &Checked, facts: &Facts, body: &[crate::ast::StmtId], d: u8, budget: &mut usize,
+    c: &Checked, facts: &Facts, body: &[crate::ast::StmtId], d: u8, budget: &mut usize, scope: Scope,
 ) -> bool {
     use crate::ast::Stmt;
     if d > 24 || body.len() > *budget { return false; }
     *budget -= body.len();
     let n = d + 1;
     body.iter().all(|&s| match c.program.arena.get_stmt(s).0 {
-        Stmt::Expr(e) | Stmt::Return(Some(e)) => expr(c, facts, *e, n, budget, false),
-        Stmt::With(e) => read_binding(c, facts, *e, n, budget),
+        Stmt::Expr(e) | Stmt::Return(Some(e)) => read_expr(c, facts, *e, n, budget, scope),
+        Stmt::With(e) => read_binding(c, facts, *e, n, budget, scope),
         Stmt::DeclVar { value: Some(e), .. } => c.stmt_var_ty.get(&s).is_some_and(|&ty| {
-            !facts.moves(ty) && !facts.owns(ty) && read_binding(c, facts, *e, n, budget)
+            !facts.moves(ty) && !facts.owns(ty) && read_binding(c, facts, *e, n, budget, scope)
         }),
         Stmt::Assign { target, value, .. } => {
             matches!(c.expr_res.get(target), Some(ExprRes::Local(_)))
                 && matches!(c.program.arena.get_expr(*target).0, Expr::Ident(_))
-                && read_binding(c, facts, *value, n, budget)
+                && read_binding(c, facts, *value, n, budget, scope)
         }
         Stmt::If { cond_bind: None, cond, then_body, elifs, else_body } =>
-            elifs.is_empty() && expr(c, facts, *cond, n, budget, false)
-                && read_block(c, facts, then_body, n, budget) && read_block(c, facts, else_body, n, budget),
+            elifs.is_empty() && read_expr(c, facts, *cond, n, budget, scope)
+                && read_block(c, facts, then_body, n, budget, scope) && read_block(c, facts, else_body, n, budget, scope),
         Stmt::IncDec { target, .. } => is_scalar_ty(c, c.ty_of(*target))
             && matches!(c.expr_res.get(target), Some(ExprRes::Local(_)))
             && matches!(c.program.arena.get_expr(*target).0, Expr::Ident(_)),
         Stmt::While { bind: None, cond, invs, body } => invs.is_empty()
-            && expr(c, facts, *cond, n, budget, false) && read_block(c, facts, body, n, budget),
+            && read_expr(c, facts, *cond, n, budget, scope) && read_block(c, facts, body, n, budget, scope),
         Stmt::ForRange { start, end, filter: None, invs, body, .. } => invs.is_empty()
-            && expr(c, facts, *start, n, budget, false) && expr(c, facts, *end, n, budget, false)
-            && read_block(c, facts, body, n, budget),
+            && read_expr(c, facts, *start, n, budget, scope) && read_expr(c, facts, *end, n, budget, scope)
+            && read_block(c, facts, body, n, budget, scope),
         _ => false,
     })
 }

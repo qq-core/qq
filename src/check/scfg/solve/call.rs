@@ -286,7 +286,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
                         && matches!(super::super::summary::resolved_call(c, op.origin_expr), Some(ExprRes::Fn(_)))
                         && (cs.close_p | cs.close_borrow | cs.invoke_p | cs.reset_p | cs.glob_mut | cs.glob_p) == 0
                         && sum.close_paths.get(fid as usize).is_some_and(Vec::is_empty) {
-                        effect::incoming_copies(c, cfg, st, sum, fid, arg.expr)
+                        effect::incoming_copies(c, cfg, st, facts, sum, fid, arg.expr)
                     } else { Vec::new() };
                     effect(c, cfg, st, facts, arg_place(i), arg.expr.0, op.span, slot.mut_p, slot.close_p,
                         false, before_result, record, &saved, emit_it, out);

@@ -30,7 +30,9 @@ _payload_masks(w *SumWalk, eid, expected uint) SumMask uses alloc:
  if m.lambdas.end!=0 || is_view_ty(w.sm, ty) || is_owns_ty(w.sm, ty): m else: SumMask{}
 
 _expr_masks(w *SumWalk, eid uint, next_pos uint=0, next_n uint=0) SumMask uses alloc:
- interior_result(w.sm,w.fid,eid,_expr_value(w,eid,next_pos,next_n))
+ value=_expr_value(w,eid,next_pos,next_n)
+ if value.interior: value.interior=interior_result(w.sm,w.fid,eid)
+ value
 _expr_value(w *SumWalk,eid,next_pos,next_n uint) SumMask uses alloc:
  if eid==NO || eid>=w.sm.ctx.exprs.len || eid>=w.sm.einfo.len: return SumMask{}
  sm=w.sm; ex=sm.ctx.exprs[eid]; ei=sm.einfo[eid]; k=ex.kind
@@ -233,7 +235,9 @@ _call_masks(w *SumWalk, eid, next_pos,next_n uint) SumMask uses alloc:
    mark_effect(w, m, SLOT_MUTATE, av); w.cur.glob_mut|=g
    if (au&1)!=0: mark_self_mut(w, av)
    if (au&2)!=0:
-    if pi==0 && is_param0_ident(w, av) && cs.mut_p0_fmask!=0: w.cur.mut_p0_fmask|=cs.mut_p0_fmask
+    if pi==0&&is_param0_ident(w,av)&&(cs.mut_p0_fmask!=0||cs.mut_p0_wide_vec!=0):
+     w.cur.mut_p0_fmask|=cs.mut_p0_fmask
+     w.cur.mut_p0_wide_vec=merged_vector(w.cur.mut_p0_wide_vec,cs.mut_p0_wide_vec)
     else: mark_param0_mut(w, av)
   if effect.scalar_mut:
    mark_effect(w, m, SLOT_SCALAR, av); w.cur.glob_mut|=g

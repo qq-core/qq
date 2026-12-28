@@ -53,6 +53,7 @@ _saved_pointer(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,target uin
 const _EXACT=0
 const _INDEXED=1
 const _SIBLING=2
+const _PROJECTED=3
 
 // Indexed stores change entries. A direct copy of the table pointer stays live.
 _indexed_field(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,target uint) Vec<uint> uses alloc:
@@ -77,8 +78,8 @@ pkg incoming_field(sm *Sema,cfg const *Scfg,st const *ScfgState,expr,key uint) b
  base!=NO&&scfg_ops.incoming_parameter(sm,cfg,st,base,key_root_only(key))
 
 // A load of a pointer has different effects from borrowing its slot or backing.
-pkg copied_field_pointers(sm *Sema,cfg const *Scfg,st const *ScfgState,target,ty uint) Vec<uint> uses alloc:
- _find_field_pointers(sm,cfg,st,target,ty,_EXACT)
+pkg copied_field_pointers(sm *Sema,cfg const *Scfg,st const *ScfgState,target,ty uint,projected bool=false) Vec<uint> uses alloc:
+ _find_field_pointers(sm,cfg,st,target,ty,if projected: _PROJECTED else: _EXACT)
 
 // Only a direct pointer copy survives. Derived field loans still expire.
 pkg scalar_siblings(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,d ScfgDep) Vec<uint> uses alloc:
@@ -102,7 +103,7 @@ _find_field_pointers(sm *Sema,cfg const *Scfg,st const *ScfgState,target,ty,mode
   if key_root_kind(k)!=SC_ROOT_LOCAL||key_root_only(k)!=k||d.kind>1: continue
   if (d.flags & 2)!=0||d.gen!=0||!dep_physical(d)||d.storage_place!=0: continue
   addressed=st.is_addressed(k)
-  if addressed&&mode!=_SIBLING: continue
+  if addressed&&!(mode in _SIBLING,_PROJECTED): continue
   unique=true
   for n..st.deps.len {if n!=j&&st.deps[n].place==k {unique=false;break}}
   if !unique: continue

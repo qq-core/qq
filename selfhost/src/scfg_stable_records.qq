@@ -2,7 +2,7 @@
 import ast.*
 import tys.*
 import std/vec
-import scfg_sum_util
+import scfg_sum_util;import scfg_ir;import scfg_read
 
 const _LOCAL=1
 const _BLOCKED=2
@@ -112,3 +112,84 @@ pkg stable(sm *Sema,flags const *Vec<byte>,ty uint) uint:
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_PTR: return NO
  sid=_record(sm,sm.tys[ty].a)
  if sid<flags.len&&(flags[sid] & (_BLOCKED|_LOCAL))==_LOCAL: sid else: NO
+
+// Only the selected scalar vectors need a use check. Taking an address
+// disqualifies the field even when the indexed value itself is scalar.
+const _TRACK=1
+const _CONSUMED=2
+const _BORROWED=4
+
+_operand(sm *Sema,marks const *Vec<byte>,id uint) uint:
+ e=&sm.ctx.exprs[id]
+ if (e.kind==EK_INDEX&&!e.flag)||(e.kind==EK_FIELD&&sm.einfo[id].rk==RK_FIELD):
+  base=e.a
+  if base<marks.len&&marks[base]==_TRACK&&scfg_sum_util.is_scalar_ty(sm,sm.einfo[id].ty): return base
+  return NO
+ if e.kind!=EK_CALL||e.a>=sm.einfo.len: return NO
+ rk=sm.einfo[e.a].rk
+ if rk==RK_METHOD&&sm.ctx.exprs[e.a].kind==EK_FIELD:
+  base=sm.ctx.exprs[e.a].a
+  if base<marks.len&&marks[base]==_TRACK&&(scfg_sum_util.vec_op(sm,sm.einfo[e.a].r1) in scfg_sum_util.SC_VEC_PUSH,scfg_sum_util.SC_VEC_CLEAR): return base
+  return NO
+ if rk==RK_FN&&e.ival!=0:
+  arg=sm.ctx.cargs[e.d]
+  if !arg.has_name&&arg.val<sm.einfo.len&&sm.ctx.exprs[arg.val].kind==EK_ADDROF:
+   base=sm.ctx.exprs[arg.val].a
+   if base<marks.len&&marks[base]==_TRACK&&scfg_read.vector_observer(sm,id): return base
+ NO
+
+_fresh(sm *Sema,id uint) bool:
+ if id>=sm.ctx.exprs.len||sm.ctx.exprs[id].kind!=EK_CALL: return false
+ ce=sm.ctx.exprs[id].a
+ ce<sm.einfo.len&&sm.einfo[ce].rk==RK_FN&&scfg_sum_util.vec_op(sm,sm.einfo[ce].r1)==scfg_sum_util.SC_VEC_FRESH
+
+_slot(sm *Sema,sum const *scfg_sum_util.ScfgSum,fid uint) uint:
+ cs=&sum.fns[fid];i=cs.mut_p0_wide_vec
+ if i==0||i==NO||cs.mut_p0_fmask!=0||sm.fns[fid].par_n==0: return NO
+ sid=stable(sm,&sum.stable_records,sm.fparams[sm.fns[fid].par_s].ty)
+ if sid==NO||i>=sm.structs[sid].f_n: return NO
+ sm.structs[sid].f_s+i
+
+pkg vector_uses(sm *Sema,sum *scfg_sum_util.ScfgSum) uses alloc:
+ use fields=vec.new<byte>()
+ for fid..sum.fns.len:
+  i=_slot(sm,sum,fid)
+  if i==NO: continue
+  if fields.len==0: fields.reset_zeros(sm.sfields.len)
+  fields[i]=1
+ if fields.len==0: return
+ use marks=vec.zeros<byte>(sm.ctx.exprs.len)
+ use pending=vec.new<uint>()
+ for i..sm.einfo.len:
+  a=&sm.einfo[i]
+  if a.r2<63||!(a.rk in RK_FIELD,RK_SELF_FIELD,RK_WITH_FIELD): continue
+  sid=if a.rk==RK_WITH_FIELD: a.r4 else: a.r1
+  if sid>=sm.structs.len||a.r2>=sm.structs[sid].f_n: continue
+  k=sm.structs[sid].f_s+a.r2
+  if fields[k]==0: continue
+  if i>=marks.len||a.rk!=RK_FIELD {fields[k]=0;continue}
+  marks[i]=_TRACK
+  pending.push(i)
+ for i..sm.einfo.len:
+  if i>=marks.len: break
+  e=&sm.ctx.exprs[i]
+  if e.kind in EK_INDEX,EK_FIELD,EK_CALL:
+   id=_operand(sm,&marks,i)
+   if id<marks.len: marks[id]|=_CONSUMED
+  elif e.kind==EK_ADDROF&&e.a<marks.len:
+   src=&sm.ctx.exprs[e.a]
+   if (src.kind in EK_INDEX,EK_FIELD)&&src.a<marks.len: marks[src.a]|=_BORROWED
+  elif e.kind==EK_STRUCT:
+   ty=sm.einfo[i].ty
+   sid=_record(sm,ty)
+   if sid==NO||sm.structs[sid].f_n<=63: continue
+   first=e.b
+   for j..e.c:
+    lf=sm.ctx.lfields[first+j];k=sm.structs[sid].f_s+scfg_ir.struct_field_idx(sm,ty,lf,j)
+    if k<fields.len&&fields[k]!=0&&!_fresh(sm,lf.val): fields[k]=0
+ for i in pending:
+  a=&sm.einfo[i]
+  if marks[i]!=(_TRACK|_CONSUMED): fields[sm.structs[a.r1].f_s+a.r2]=0
+ for fid..sum.fns.len:
+  i=_slot(sm,sum,fid)
+  if i!=NO&&fields[i]==0: sum.fns[fid].mut_p0_wide_vec=NO

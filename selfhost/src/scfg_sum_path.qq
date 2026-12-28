@@ -20,17 +20,17 @@ pkg sync_pointer(sm *Sema,fid uint) bool:
  if fid>=sm.fns.len||!(sm.fns[fid].name in "as_ptr","as_const_ptr"): return false
  safety_flags.is_sync_cell_method(sm,fid,sm.fns[fid].name)
 
-pkg interior_result(sm *Sema,fid,eid uint,val SumMask) SumMask:
- if !val.interior: return val
- // Loading a pointer from an interior field redirects subsequent writes to other storage.
+// Loading a pointer from an interior field redirects subsequent writes to other storage.
+pkg interior_result(sm *Sema,fid,eid uint) bool:
  ex=sm.ctx.exprs[eid];k=ex.kind
- if k==EK_IDENT {val.interior=scfg_sum_stability.stable_local(sm,fid,eid);return val}
- if k==EK_CALL: return val
+ if k==EK_IDENT: return scfg_sum_stability.stable_local(sm,fid,eid)
+ if k==EK_CALL: return true
+ if k==EK_INDEX:
+  bt=sm.einfo[ex.a].ty
+  if bt>=sm.tys.len||sm.tys[bt].kind!=K_ARRAY: return false
+ elif !(k in EK_FIELD,EK_DEREF): return false
  ty=sm.einfo[eid].ty
- inline=ty<sm.tys.len&&((sm.tys[ty].kind in K_STRUCT,K_ARRAY)||is_scalar_ty(sm,ty))
- val.interior=inline&&(k in EK_FIELD,EK_DEREF)
- if inline&&k==EK_INDEX {bt=sm.einfo[ex.a].ty;val.interior=bt<sm.tys.len&&sm.tys[bt].kind==K_ARRAY}
- val
+ ty<sm.tys.len&&((sm.tys[ty].kind in K_STRUCT,K_ARRAY)||is_scalar_ty(sm,ty))
 
 pkg sum_self() SumMask: SumMask{b=1 sf=1<<63 sa=1<<63}
 
@@ -336,14 +336,24 @@ pkg mark_param0_mut(w *SumWalk, eid uint):
     vector=t.kind==K_STRUCT&&sm.structs[t.a].is_mono&&is_scalar_ty(sm,sm.vec_buf_record(t.a))
     if t.kind==K_ARRAY||vector {cur=ex.a;continue}
   break
+ // A byte buffer may share its storage with strings.
+ if !w.const_validation&&!w.sum.open_world&&cur==eid&&eid<sm.einfo.len&&eid<sm.ctx.exprs.len:
+  ex=sm.ctx.exprs[eid];info=sm.einfo[eid]
+  if ex.kind==EK_FIELD&&info.rk==RK_FIELD&&info.r2>=63&&info.ty<sm.tys.len&&sm.tys[info.ty].kind==K_STRUCT:
+   f=sm.fns[w.fid]
+   if !f.has_trust&&!f.has_arena_trust&&is_param0_ident(w,ex.a)&&sm.is_ptr(sm.einfo[ex.a].ty)&&sm.struct_of(sm.einfo[ex.a].ty)==info.r1:
+    elem=sm.vec_buf_elem(info.ty)
+    if elem!=T_U8&&is_scalar_ty(sm,elem)&&sm.structs[sm.tys[info.ty].a].is_mono:
+     w.cur.mut_p0_wide_vec=merged_vector(w.cur.mut_p0_wide_vec,info.r2)
+     return
  pf=param0_fields(w, cur)
  w.cur.mut_p0_fmask|=if pf!=0: pf else: 1<<63
 
 // A precise field mask must name the original first parameter.
 pkg finish_param0_mut(w *SumWalk,prior uint):
  fields=w.cur.mut_p0_fmask
- if prior==0&&fields!=0&&fields>>63==0&&!scfg_sum_stability.stable_binding(w.sm,w.fid,1):
-  w.cur.mut_p0_fmask|=1<<63
+ if prior==0&&w.sum.fns[w.fid].mut_p0_wide_vec==0&&(fields!=0||w.cur.mut_p0_wide_vec!=0)&&fields>>63==0:
+  if !scfg_sum_stability.stable_binding(w.sm,w.fid,1): w.cur.mut_p0_fmask|=1<<63
 
 pkg param0_address(w *SumWalk, eid uint) uint:
  sm=w.sm

@@ -1,9 +1,18 @@
 /// Check that evaluation reads only the copied operands within a bounded walk.
 import ast.*;import tys.*;import scfg_ir.*;import scfg_sum_util.*
 
+const _CALLER=0
+const _CALLEE=1
+const _OBSERVER=2
+
+// A scalar observer may read vector elements. A cast could return an address as an integer.
+pkg vector_observer(sm *Sema,call uint) bool:
+ budget=384
+ _reads_only(sm,call,0,&budget,_OBSERVER)
+
 // An iterator binding or deferred action can hide a write from the
 // summary. Check the body before sharing a mutable pointer with a copy.
-_reads_only(sm *Sema,call,d uint,budget *uint) bool:
+_reads_only(sm *Sema,call,d uint,budget *uint,scope byte) bool:
  ce=sm.ctx.exprs[call].a
  if ce>=sm.einfo.len||!(sm.einfo[ce].rk in RK_FN,RK_METHOD): return false
  fid=sm.einfo[ce].r1
@@ -15,74 +24,84 @@ _reads_only(sm *Sema,call,d uint,budget *uint) bool:
  elif f.recv!=NO: return false
  if is_close_fn(f)||f.has_trust||f.has_arena_trust||f.fallible||(f.decl_eff|f.inf_eff)!=0: return false
  if !is_scalar_ty(sm,f.ret)||f.par_n>=64||f.req_n!=0||f.ens_n!=0||f.body_n==0: return false
+ if scope==_OBSERVER:
+  if f.recv!=NO||f.par_n==0: return false
+  first=sm.fparams[f.par_s]
+  if first.use_fields||!sm.is_const_ptr(first.ty): return false
+  for i in 1..f.par_n: if !is_scalar_ty(sm,sm.fparams[f.par_s+i].ty): return false
  // An owning parameter can run a close method on exit.
  for i..f.par_n:
   p=sm.fparams[f.par_s+i]
   if p.has_def||is_move_ty(sm,p.ty)||is_owns_ty(sm,p.ty): return false
- _read_block(sm,f.body_s,f.body_n,d,budget)
+ _read_block(sm,f.body_s,f.body_n,d,budget,scope)
 
-_read_if(sm *Sema,id,d uint,budget *uint) bool:
+_read_if(sm *Sema,id,d uint,budget *uint,scope byte) bool:
  b=sm.ctx.ifs[id]
- if b.has_bind||b.el_n!=0||!read_expr(sm,b.cond,d,budget): return false
- _read_block(sm,b.th_s,b.th_n,d,budget)&&_read_block(sm,b.eb_s,b.eb_n,d,budget)
+ if b.has_bind||b.el_n!=0||!_read_expr(sm,b.cond,d,budget,scope): return false
+ _read_block(sm,b.th_s,b.th_n,d,budget,scope)&&_read_block(sm,b.eb_s,b.eb_n,d,budget,scope)
 
 pkg read_expr(sm *Sema,id,d uint,budget *uint,caller bool=false) bool:
+ _read_expr(sm,id,d,budget,if caller: _CALLER else: _CALLEE)
+
+_read_expr(sm *Sema,id,d uint,budget *uint,scope byte) bool:
  if d>24||*budget==0||id>=sm.ctx.exprs.len: return false
  *budget-=1
  e=sm.ctx.exprs[id];k=e.kind;n=d+1
  if k in EK_INT,EK_BOOL,EK_CHAR,EK_STR,EK_IDENT: return true
+ if scope==_OBSERVER&&(k in EK_CALL,EK_CAST): return false
  if k==EK_CHAINED:
-  for i..e.b: if !read_expr(sm,sm.ctx.ids[e.a+i],n,budget,caller): return false
+  for i..e.b: if !_read_expr(sm,sm.ctx.ids[e.a+i],n,budget,scope): return false
   return true
  if k==EK_IN:
-  if !read_expr(sm,e.a,n,budget,caller): return false
-  for i..e.c: if !read_expr(sm,sm.ctx.ids[e.b+i],n,budget,caller): return false
+  if !_read_expr(sm,e.a,n,budget,scope): return false
+  for i..e.c: if !_read_expr(sm,sm.ctx.ids[e.b+i],n,budget,scope): return false
   return true
- if k==EK_FIELD: return read_expr(sm,e.a,n,budget,caller)
- if k in EK_UNARY,EK_CAST: return read_expr(sm,e.b,n,budget,caller)
- if k==EK_BINARY: return read_expr(sm,e.b,n,budget,caller)&&read_expr(sm,e.c,n,budget,caller)
- if k==EK_INDEX: return read_expr(sm,e.a,n,budget,caller)&&read_expr(sm,e.b,n,budget,caller)
- if k==EK_IF: return !caller&&_read_if(sm,e.a,n,budget)
+ if k==EK_FIELD: return _read_expr(sm,e.a,n,budget,scope)
+ if k in EK_UNARY,EK_CAST: return _read_expr(sm,e.b,n,budget,scope)
+ if k==EK_BINARY: return _read_expr(sm,e.b,n,budget,scope)&&_read_expr(sm,e.c,n,budget,scope)
+ if k==EK_INDEX: return _read_expr(sm,e.a,n,budget,scope)&&_read_expr(sm,e.b,n,budget,scope)
+ if k==EK_IF: return scope!=_CALLER&&_read_if(sm,e.a,n,budget,scope)
  if k==EK_CALL:
-  if !read_expr(sm,e.a,n,budget,caller): return false
-  for i..e.ival: if !read_expr(sm,sm.ctx.cargs[e.d+i].val,n,budget,caller): return false
-  return _reads_only(sm,id,n,budget)
+  if !_read_expr(sm,e.a,n,budget,scope): return false
+  for i..e.ival: if !_read_expr(sm,sm.ctx.cargs[e.d+i].val,n,budget,scope): return false
+  return _reads_only(sm,id,n,budget,_CALLEE)
  false
 
 // A with binding can name the same pointer as a local assignment.
 // Its initializer runs here and each subsequent use is checked in the block.
-_read_binding(sm *Sema,id,d uint,budget *uint) bool:
+_read_binding(sm *Sema,id,d uint,budget *uint,scope byte) bool:
  ty=sm.einfo[id].ty
+ if scope==_OBSERVER&&!is_scalar_ty(sm,ty): return false
  if is_move_ty(sm,ty)||is_owns_ty(sm,ty): return false
  value=sm.ctx.exprs[id]
- read_expr(sm,if value.kind==EK_ADDROF: value.a else: id,d,budget)
+ _read_expr(sm,if value.kind==EK_ADDROF: value.a else: id,d,budget,scope)
 
-_read_block(sm *Sema,s,n,d uint,budget *uint) bool:
+_read_block(sm *Sema,s,n,d uint,budget *uint,scope byte) bool:
  if d>24||n>*budget: return false
  *budget-=n
  ctx=sm.ctx
  for i..n:
   sid=ctx.ids[s+i];st=ctx.stmts[sid]
   if st.kind in SK_EXPR,SK_RETURN:
-   if !read_expr(sm,st.a,d+1,budget): return false
+   if !_read_expr(sm,st.a,d+1,budget,scope): return false
   elif st.kind==SK_WITH:
-   if !_read_binding(sm,st.a,d+1,budget): return false
+   if !_read_binding(sm,st.a,d+1,budget,scope): return false
   elif st.kind==SK_DECL:
    if st.b==NO||sid>=sm.sinfo.len: return false
    ty=sm.sinfo[sid].var_ty
-   if ty>=sm.tys.len||is_move_ty(sm,ty)||is_owns_ty(sm,ty)||!_read_binding(sm,st.b,d+1,budget): return false
+   if ty>=sm.tys.len||is_move_ty(sm,ty)||is_owns_ty(sm,ty)||!_read_binding(sm,st.b,d+1,budget,scope): return false
   elif st.kind==SK_ASSIGN:
    if sm.einfo[st.a].rk!=RK_LOCAL||ctx.exprs[st.a].kind!=EK_IDENT: return false
-   if !_read_binding(sm,st.c,d+1,budget): return false
+   if !_read_binding(sm,st.c,d+1,budget,scope): return false
   elif st.kind==SK_INCDEC:
    if sm.einfo[st.a].rk!=RK_LOCAL||ctx.exprs[st.a].kind!=EK_IDENT||!is_scalar_ty(sm,sm.einfo[st.a].ty): return false
   elif st.kind==SK_WHILE:
-   if st.flag||st.f!=0||!read_expr(sm,st.a,d+1,budget)||!_read_block(sm,st.b,st.c,d+1,budget): return false
+   if st.flag||st.f!=0||!_read_expr(sm,st.a,d+1,budget,scope)||!_read_block(sm,st.b,st.c,d+1,budget,scope): return false
   elif st.kind==SK_IF:
-   if !_read_if(sm,st.a,d+1,budget): return false
+   if !_read_if(sm,st.a,d+1,budget,scope): return false
   elif st.kind==SK_FOR_RANGE:
-   if st.filter!=NO||st.f!=0||!read_expr(sm,st.a,d+1,budget)||!read_expr(sm,st.b,d+1,budget): return false
-   if !_read_block(sm,st.c,st.d,d+1,budget): return false
+   if st.filter!=NO||st.f!=0||!_read_expr(sm,st.a,d+1,budget,scope)||!_read_expr(sm,st.b,d+1,budget,scope): return false
+   if !_read_block(sm,st.c,st.d,d+1,budget,scope): return false
   else: return false
  true
 

@@ -139,16 +139,30 @@ fn addressed_scalar_vector(c: &Checked, cfg: &Scfg, st: &State, eid: u32, key: u
         && parameter::sibling_backing(cfg, st, key, Some(c))
 }
 
+// A trailing argument cannot supply another pointer to the record or its storage.
+fn flat_argument(c: &Checked, facts: &Facts, sum: &Summary, ty: TyId) -> bool {
+    let ty = match *c.types.get(ty) {
+        Ty::Ptr { inner, .. } if sum.stable(c, ty).is_some() => inner,
+        _ => ty,
+    };
+    matches!(c.types.get(ty), Ty::Struct(_)) && !facts.escape(ty) && facts.plain_value(c, ty, 2)
+}
+
 // Preserve only direct copies of an incoming field, never views obtained through that pointer.
 pub(super) fn incoming_copies(
-    c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, fid: u32, expr: ExprId,
+    c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, sum: &Summary, fid: u32, expr: ExprId,
 ) -> Vec<u64> {
-    if st.saturated || st.trust != 0 || !st.addressed.is_empty() { return Vec::new(); }
+    let cs = &sum.fns[fid as usize];
+    let isolated = !matches!(cs.mut_p0_wide_vec, 0 | u32::MAX) && cs.mut_p0_fmask == 0;
+    if st.saturated || st.trust != 0 || (!isolated && !st.addressed.is_empty()) { return Vec::new(); }
     let Some(sid) = sum.stable(c, c.ty_of(expr)) else { return Vec::new() };
     let f = &c.fns[fid as usize];
     if f.recv.is_some() || f.recv_enum.is_some() || !(1..=63).contains(&f.params.len())
-        || f.has_trust || f.has_arena_trust || f.params[0].1 != c.ty_of(expr)
-        || f.params[1..].iter().any(|p| !is_scalar_ty(c, p.1)) { return Vec::new(); }
+        || f.has_trust || f.has_arena_trust || f.params[0].1 != c.ty_of(expr) { return Vec::new(); }
+    for p in &f.params[1..] {
+        if is_scalar_ty(c, p.1) { continue; }
+        if !isolated || !flat_argument(c, facts, sum, p.1) { return Vec::new(); }
+    }
     let key = expr_key(c, cfg, expr, 0);
     if root_kind(key) != SC_ROOT_PARAM || root_only(key) != key { return Vec::new(); }
     let record = &c.types.structs[sid.0 as usize];
@@ -162,7 +176,7 @@ pub(super) fn incoming_copies(
         let Some(f) = record.fields.get(tag as usize - 1) else { continue };
         if sum.stable(c, f.ty).is_none_or(|item| item == sid) { continue; }
         if !copy::incoming_parameter(c, cfg, st, expr, key) { break; }
-        return assign::field_pointer::copied_field_pointers(c, cfg, st, d.target, f.ty);
+        return assign::field_pointer::copied_field_pointers(c, cfg, st, d.target, f.ty, isolated);
     }
     Vec::new()
 }

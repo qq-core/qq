@@ -387,7 +387,7 @@ impl Walk<'_> {
     }
 }
 
-fn is_scalar(c: &Checked, ty: TyId) -> bool {
+pub(super) fn is_scalar(c: &Checked, ty: TyId) -> bool {
     matches!(c.types.get(ty), Ty::Bool | Ty::Int { .. } | Ty::Float { .. })
 }
 
@@ -438,7 +438,8 @@ pub(super) fn scan_ast(c: &Checked, sum: &mut Summary, facts: &super::Facts, sig
     }
     w.finish_receiver();
     // A precise field mask must name the original first parameter.
-    if cur.mut_p0_fmask == 0 && w.cur.mut_p0_fmask != 0 && w.cur.mut_p0_fmask >> 63 == 0
+    if cur.mut_p0_fmask == 0 && cur.mut_p0_wide_vec == 0
+        && (w.cur.mut_p0_fmask != 0 || w.cur.mut_p0_wide_vec != 0) && w.cur.mut_p0_fmask >> 63 == 0
         && !close::stability::stable_binding(&w, 1)
     {
         w.cur.mut_p0_fmask |= 1 << 63;
