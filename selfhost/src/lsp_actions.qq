@@ -13,10 +13,35 @@ push_range(sb *Buf,row,col,end uint) uses alloc:
  sb.push("},\"end\":{\"line\":");sb.push_u64(row)
  sb.push(",\"character\":");sb.push_u64(end);sb.push("}}")
 
+begin_diag(sb *Buf,cnt *uint,ln,ch,ech uint,code str,msg str) uses alloc:
+ if *cnt > 0: sb.push_byte(',')
+ *cnt+=1
+ sb.push("{\"range\":")
+ push_range(sb,ln,ch,ech)
+ sb.push(",\"severity\":1,\"code\":")
+ json.push_str(sb,code)
+ sb.push(",\"source\":\"qqc\",\"message\":");json.push_str(sb,msg)
+
+diag_range(text str,li const *sigs.LineIdx,d const *Diag,cols *lsp.Columns) (uint,uint,uint):
+ // Member diagnostics can start at the receiver. Highlight the suggested name itself.
+ if d.fix_kind==FX_NONE&&d.suggest_end>0:
+  row=sort.upper_bound(li.offs[..],d.fix_at)-1
+  off=li.offs[row]
+  start=cols.at(text[off..],row,d.fix_at-off)
+  return (row,start,cols.at(text[off..],row,d.suggest_end-off))
+ ln=if d.line>0: d.line-1 else: 0
+ if ln>=li.offs.len: ln=li.offs.len-1
+ line=sigs.get_line(text,li,ln+1)
+ at=if d.col>0: d.col-1 else: 0
+ if at>line.len: at=line.len
+ while at>0&&at<line.len&&(line[at]&192)==128: at--
+ ch=cols.at(line,ln,at)
+ (ln,ch,ch+lsp.tok_width(line,at))
+
 _note(sb *Buf,uri,text str,li const *sigs.LineIdx,m SourceLoc,msg str,cols *lsp.Columns,wrote bool) bool uses alloc:
  if m.line==0||m.line>li.nlines||m.col==0: return false
  site=Diag{line=m.line col=m.col}
- row,col,end=lsp.diag_range(text,li,&site,cols)
+ row,col,end=diag_range(text,li,&site,cols)
  if col==end: return false
  if wrote: sb.push_byte(',')
  else: sb.push(",\"relatedInformation\":[")
@@ -71,6 +96,28 @@ Related.origin(sb *Buf,ctx const *Ctx,entries const *Vec<lsp_workspace.Document>
   message.push_byte(')');reason=message.as_str()
  cols=lsp.Columns{}
  if _note(sb,uri,text,li,m,reason,&cols,false): sb.push_byte(']')
+
+pkg diagnostics(entries const *Vec<lsp_workspace.Document>,i uint,related,win bool,ctx *Ctx,li *sigs.LineIdx,
+ fb_code,fb_msg str,sb *Buf) uses io alloc mem:
+ text=entries[i].text
+ uri=if related: entries[i].uri else: ""
+ sb.reserve(2+ctx.diags.len*160)
+ sb.push_byte('[')
+ cnt=0;cols=lsp.Columns{}
+ use notes=Related{peer_file=NO}
+ for d in ctx.diags:
+  if d.file!=0&&d.file!=NO: continue
+  ln,ch,end=diag_range(text,li,&d,&cols)
+  cd=if d.code.len>0: d.code elif fb_code.len>0: fb_code else: "E100"
+  begin_diag(sb,&cnt,ln,ch,end,cd,d.msg)
+  if uri.len>0&&d.file==0:
+   if !(cd=="E130"&&push_borrow(sb,uri,text,li,&d)):
+    notes.origin(sb,ctx,entries,i,win,li,&d)
+  sb.push_byte('}')
+ if cnt==0&&ctx.diags.len==0&&fb_code.len > 0:
+  begin_diag(sb,&cnt,0,0,lsp.tok_width(sigs.get_line(text,li,1),0),fb_code,fb_msg)
+  sb.push_byte('}')
+ sb.push_byte(']')
 
 supported(params str) bool:
  caps=json.obj_get(params,"capabilities") else return false
@@ -132,7 +179,7 @@ render(sb *Buf,ctx const *Ctx,li const *sigs.LineIdx,uri str,version int,params 
   if !is_suggest:
    if d.line==0||d.line>li.nlines||d.col==0: continue
    if !autofix.collect_fix(ctx,0,li,i,&marks): continue
-  ln,ch,end=lsp.diag_range(src,li,d,&cols)
+  ln,ch,end=diag_range(src,li,d,&cols)
   // Intersect a half-open selection or a single cursor with the published token.
   start=(ln<<32)|ch
   if start>b||(start==b&&a!=b)||(a>start&&a>=((ln<<32)|end)): continue
@@ -140,7 +187,7 @@ render(sb *Buf,ctx const *Ctx,li const *sigs.LineIdx,uri str,version int,params 
   tmp.clear();_title(&tmp,d)
   sb.push("{\"title\":");json.push_str(sb,tmp.as_str())
   sb.push(",\"kind\":\"quickfix\",\"diagnostics\":[")
-  count=0;lsp.begin_diag(sb,&count,ln,ch,end,d.code,d.msg)
+  count=0;begin_diag(sb,&count,ln,ch,end,d.code,d.msg)
   sb.push("}],\"edit\":{\"documentChanges\":[{\"textDocument\":{\"uri\":")
   json.push_str(sb,uri)
   sb.push(f",\"version\":{version}}},\"edits\":[")
