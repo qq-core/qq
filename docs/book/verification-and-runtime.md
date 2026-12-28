@@ -256,7 +256,21 @@ Both assertions pass. Adding 1 to the largest unsigned 64-bit integer gives 0 wi
 
 ## Find the operating system boundary
 
-Where does the memory come from, and who prints the result? It depends on the target.
+You reserved 24 bytes. How much memory did the allocator ask Linux for? If you have `strace` on x86-64 Linux, let's trace the `slots` executable you verified earlier.
+
+```sh
+strace -e trace=mmap,write \
+  -o slots.trace ./slots
+cat slots.trace
+```
+
+You'll still see `7` on your terminal. The `-o` option sends the trace to a file. Look at the second argument to `mmap`. With the v0.8.21 SDK, it was `65536`. Linux mapped 64 KiB of virtual memory for the slab. The vector uses one 48-byte slot in that slab to hold the 24 bytes you reserved.
+
+Find `write(1, "7", 1)`. The first `1` is the file descriptor for standard output. The last `1` is the number of bytes to write. The next call writes the newline. Now repeat both commands with `extra` after `./slots`. The trap message goes to file descriptor 2, standard error.
+
+Does `slots` need a shared library to make those calls? Try `readelf -d slots`. GNU `readelf` reports `There is no dynamic section in this file.` The executable lists no shared libraries to load. This check alone can't tell you whether a library was linked statically.
+
+How does the runtime reach the operating system on each target?
 
 - Direct [x86-64](../../selfhost/src/x64_rt_linux.qq) and [AArch64](../../selfhost/src/a64_linux.qq) Linux builds can use system calls such as `write` and `mmap` without linking libc. The [RISC-V Linux runtime](../../selfhost/src/rv64_rt.qq) also uses system calls, with a separate mapping per allocation.
 - Direct [x86-64 Windows](../../selfhost/src/x64_rt_win.qq) imports functions such as `WriteFile` and `HeapAlloc` from the operating system. It doesn't require a separate C runtime for this program.
