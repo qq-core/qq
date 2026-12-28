@@ -135,11 +135,12 @@ def check_imports(binaries, sdk):
             "capture", "captured_close", "close_effects", "close_table", "drop_effects",
             "drop_fields", "drop_mut", "format", "frame",
             "global", "inputs", "ir", "liveness", "lower", "lower_binding", "lower_call", "lower_loop",
-            "lower_place", "lower_util", "optional_address", "partial",
-            "projection_cleanup", "ptr_copy", "ptr_index", "reach", "read", "rel", "replacement",
-            "reservation", "reserved", "row", "send_diagnostic", "slot_load", "slots", "smoke", "solve", "state",
-            "storage", "store_order", "string_fields", "sum_replace", "sum_stability", "sum_storage", "table",
-            "table_value", "temp_receiver", "temps",
+            "lower_place", "lower_util", "ops", "optional_address", "partial",
+            "proj", "projection_cleanup", "ptr_copy", "ptr_index", "reach", "read", "rel", "replacement",
+            "reservation", "reserved", "row", "send_diagnostic", "slot_load", "slots", "smoke", "solve",
+            "stable_records", "state", "storage", "store_order", "string_fields", "sum_replace", "sum_stability",
+            "sum_storage", "sum_util", "table", "table_path", "table_value", "temp_receiver", "temps",
+            "call_field_address", "call_lock",
         ),
         "doc": (
             "builtin", "comments", "exports", "expr", "fence", "fields", "html", "members", "receiver", "test_source",
@@ -157,20 +158,20 @@ def check_imports(binaries, sdk):
         "lsp": ("actions", "analysis", "builtins", "lookup", "symbols", "sync", "uri", "watch", "wire"),
         "interp": ("dpor", "float", "mt_ctx", "mt_wait", "shadow", "word"),
         "pkg": (
-            "cache_paths", "fetch", "lock", "lock_audit", "paths", "publish", "semver", "source", "spec",
-            "tree_output", "unpack", "vendor",
+            "cache_paths", "fetch", "lock", "lock_audit", "mvs", "mvs_peers", "paths", "publish", "semver",
+            "source", "spec", "tree_output", "unpack", "vendor",
         ),
-        "prof": ("a64", "capture", "collect", "elf", "native", "x64"),
+        "prof": ("a64", "capture", "collect", "elf", "events", "native", "x64"),
         "cgen": (
-            "accept_flags", "capture", "child_signal", "clock_ns", "cond", "crc32", "fd_result", "fs_at",
-            "fs_lock_range", "isa", "launch", "poll", "proc", "reactor", "release_traps", "self", "sha256",
-            "signal", "tcp_connect", "udp",
+            "accept_flags", "capture", "child_signal", "clock_ns", "cond", "crc32", "fd_result", "file_seek",
+            "file_stat", "fs_at", "fs_lock_range", "isa", "launch", "mkdir", "poll", "proc", "reactor",
+            "release_traps", "rename", "self", "sha256", "signal", "tcp_connect", "udp", "win_path",
         ),
         "verify": (
             "contract", "elf_dyn", "elf_versions", "exec", "fields", "inv", "ip", "ip_graph", "macho_dyn",
             "mc_a64", "mc_rv32",
-            "mc_rv64", "mc_rv64_call", "mc_rv64_state", "mc_x64", "pe_iat", "refine", "rel", "scan", "smt",
-            "x64_decode", "x64_loops", "x64_return", "x64_scalar", "x64_state",
+            "mc_rv64", "mc_rv64_call", "mc_rv64_state", "mc_wasm", "mc_x64", "pe_iat", "refine", "rel", "report",
+            "scan", "smt", "x64_decode", "x64_index", "x64_loops", "x64_return", "x64_scalar", "x64_state",
         ),
         "a64": (
             "asm", "atomic", "byte", "cfi", "checked_read", "crc", "div", "div_pair", "ext_call", "f32", "fp_peep",
@@ -189,8 +190,8 @@ def check_imports(binaries, sdk):
             "asm", "emit_retry",
         ),
         "rv64": (
-            "args", "asm", "bt", "cap", "fd", "fs_at", "linux_sync", "lock_range", "net", "proc", "reactor",
-            "relax", "ret_copy", "rt", "sha2", "signal", "udp",
+            "args", "asm", "bt", "call_line", "cap", "fd", "fs_at", "linux_sync", "lock_range", "net", "proc",
+            "reactor", "relax", "ret_copy", "rt", "sha2", "signal", "udp",
         ),
         "wasm": (
             "abi", "bind", "cond", "enc", "entry", "f32", "fold", "interval", "isa", "loop", "modopt", "node",
@@ -202,8 +203,9 @@ def check_imports(binaries, sdk):
         "err": ("runtime", "syntax"),
         "record": ("loop", "storage"),
         "safety": (
-            "advance", "alias_name", "alias_report", "capture", "close", "cursor_read", "field_return", "flags",
-            "intra", "intra_collect", "intra_sum", "place_flow", "rebind", "retaining", "rows", "split", "split_pairs",
+            "advance", "alias_name", "alias_report", "assign", "capture", "close", "cursor", "cursor_read",
+            "field_return", "flags", "intra", "intra_collect", "intra_sum", "place_flow", "rebind", "retaining",
+            "rows", "split", "split_pairs",
         ),
         "view": (
             "array", "bin_rows", "call_rows", "discard", "fn_result", "layout", "length", "member",
@@ -215,8 +217,8 @@ def check_imports(binaries, sdk):
             "linux_net", "linux_proc", "linux_reactor", "linux_signal", "linux_udp", "lit_iter", "lock_range",
             "mul_add", "narrow_div", "narrow_logic", "opt2", "opt4", "ret_copy", "rev_scan", "rmw",
             "rt_linux", "rt_sys", "rt_win", "scalar",
-            "scalar_rhs", "sha2", "simd", "simd_enc", "stack_idx", "trap", "vec", "win_args", "win_cap", "win_fs",
-            "win_net", "win_path", "win_proc", "win_signal", "win_udp",
+            "scalar_rhs", "sha2", "simd", "simd_enc", "stack_idx", "tco", "trap", "vec", "win_args", "win_cap",
+            "win_fs", "win_net", "win_path", "win_proc", "win_signal", "win_udp",
         ),
     }
     clean = tuple(source / f"{prefix}_{name}.qq" for prefix, names in groups.items() for name in names)
@@ -241,8 +243,9 @@ def check_imports(binaries, sdk):
     clean += tuple(source.parent / "mir" / f"mir_{name}.qq" for name in mir)
     tooling = (
         "lsp",
-        "autofix", "cli_refactor", "cov_emit", "dap_build", "dap_dwarf", "dap_io", "dap_launch", "dap_slots", "explain",
-        "find_rows", "help", "help_commands", "init", "load_dirs", "lsp_rename_graph", "mod_cache",
+        "autofix", "cli_refactor", "cov_emit", "dap_build", "dap_dwarf", "dap_io", "dap_launch", "dap_slots",
+        "dap_values", "explain", "find_rows", "help", "help_commands", "init", "load_dirs", "lsp_rename_graph",
+        "mod_cache",
         "mod_cache_c_tool", "mod_cache_codec", "mod_cache_edit", "mod_cache_io", "mod_cache_schema",
         "mod_cache_native_x64", "mod_cache_verify_body", "reexport", "refs_args", "refs_callees", "sqlite_imports",
         "test_hooks",
