@@ -165,7 +165,6 @@ _block_to_expr(ec *reflect.ExpCtx,lim *_RfLim,bs,bn,fi,ln,col uint) uint uses al
  add_e(ctx,Expr{kind=EK_MATCH file=fi line=ln col=col a=z b=as_ c=1})
 
 _unroll_members(ec *reflect.ExpCtx,lim *_RfLim,st Stmt,tty uint,variants bool) uses alloc mem io:
- with lim
  sm=ec.fc.sm;t=sm.tys[tty]
  members_s=0;count=0
  if variants&&t.kind==K_ENUM:
@@ -178,7 +177,7 @@ _unroll_members(ec *reflect.ExpCtx,lim *_RfLim,st Stmt,tty uint,variants bool) u
  need_iter=has_cont||st.f > 0
  has_bn=has_brk&&need_iter
  bn=if has_bn: ec.fresh("__rfb$") else: ""
- if has_bn: out.push(set_bool(ec.fc.sm.ctx,bn,false,st.file,st.line,st.col))
+ if has_bn: lim.out.push(set_bool(ec.fc.sm.ctx,bn,false,st.file,st.line,st.col))
  if count==0&&st.f > 0:
   invs2=_expand_exprs(ec,lim,st.e,st.f)
   ctx=ec.fc.sm.ctx
@@ -186,10 +185,10 @@ _unroll_members(ec *reflect.ExpCtx,lim *_RfLim,st Stmt,tty uint,variants bool) u
   wf=add_e(ctx,Expr{kind=EK_BOOL file=st.file line=st.line col=st.col flag=false})
   wh=add_s(ctx,Stmt{kind=SK_WHILE file=st.file line=st.line col=st.col a=wf e=invs2 f=st.f})
   tbs=ctx.ids.len;ctx.ids.push(wh)
-  out.push(if_stmt(ctx,cf,tbs,1,st.file,st.line,st.col))
+  lim.out.push(if_stmt(ctx,cf,tbs,1,st.file,st.line,st.col))
  shb=ec.has_brk_flag;sbn=ec.brk_flag
  ec.has_brk_flag=has_bn;ec.brk_flag=bn
- base=out.len
+ base=lim.out.len
  for fi..count:
   if !_rf_tick(lim) {_rf_limit_error(ec,lim,st.file,st.line,st.col);break}
   fb=reflect.FieldBind{var=st.s idx_var=st.s2 has_idx=st.flag fidx=fi scope_len=ec.scope.len}
@@ -210,35 +209,35 @@ _unroll_members(ec *reflect.ExpCtx,lim *_RfLim,st Stmt,tty uint,variants bool) u
    eb_s=0;eb_n=0
    if !skip {eb_s,eb_n=_expand_stmts(ec,lim,st.c,st.d)}
    if lim.hit {ec.fenv.truncate(ec.fenv.len - 1);break}
-   first=out.len
+   first=lim.out.len
    if need_iter:
     cn=ec.fresh("__rfc$");ctx=ec.fc.sm.ctx
     set_t=set_bool(ctx,cn,true,st.file,st.line,st.col)
     set_f=set_bool(ctx,cn,false,st.file,st.line,st.col)
-    out.push(set_f)
-    if rt_flt!=NO: out.push(if_stmt(ctx,rt_flt,eb_s,eb_n,st.file,st.line,st.col))
-    else {for j..eb_n: out.push(ctx.ids[eb_s+j])}
+    lim.out.push(set_f)
+    if rt_flt!=NO: lim.out.push(if_stmt(ctx,rt_flt,eb_s,eb_n,st.file,st.line,st.col))
+    else {for j..eb_n: lim.out.push(ctx.ids[eb_s+j])}
     wb=lim.commit(ctx,first)
     cc=add_e(ctx,Expr{kind=EK_IDENT file=st.file line=st.line col=st.col s=cn})
     wh=add_s(ctx,Stmt{kind=SK_WHILE file=st.file line=st.line col=st.col a=cc b=wb.s c=wb.n e=invs_s f=st.f})
-    out.push(set_t);out.push(wh)
-   elif rt_flt!=NO: out.push(if_stmt(ec.fc.sm.ctx,rt_flt,eb_s,eb_n,st.file,st.line,st.col))
-   else: out.push(wrap_scope(ec.fc.sm.ctx,eb_s,eb_n,st.file,st.line,st.col))
+    lim.out.push(set_t);lim.out.push(wh)
+   elif rt_flt!=NO: lim.out.push(if_stmt(ec.fc.sm.ctx,rt_flt,eb_s,eb_n,st.file,st.line,st.col))
+   else: lim.out.push(wrap_scope(ec.fc.sm.ctx,eb_s,eb_n,st.file,st.line,st.col))
    if has_bn:
     ctx=ec.fc.sm.ctx
     bi=add_e(ctx,Expr{kind=EK_IDENT file=st.file line=st.line col=st.col s=bn})
     nc=add_e(ctx,Expr{kind=EK_UNARY file=st.file line=st.line col=st.col a=UO_NOT b=bi})
     wr=lim.commit(ctx,first)
-    out.push(if_stmt(ctx,nc,wr.s,wr.n,st.file,st.line,st.col))
+    lim.out.push(if_stmt(ctx,nc,wr.s,wr.n,st.file,st.line,st.col))
   ec.fenv.truncate(ec.fenv.len - 1)
  ec.has_brk_flag=shb;ec.brk_flag=sbn
- if lim.hit {out.truncate(base);return}
- if has_brk&&!need_iter&&out.len > base:
+ if lim.hit {lim.out.truncate(base);return}
+ if has_brk&&!need_iter&&lim.out.len > base:
   ctx=ec.fc.sm.ctx
-  out.push(add_s(ctx,mk_s(SK_BREAK,st.file,st.line,st.col)))
+  lim.out.push(add_s(ctx,mk_s(SK_BREAK,st.file,st.line,st.col)))
   tr=add_e(ctx,Expr{kind=EK_BOOL file=st.file line=st.line col=st.col flag=true})
   body=lim.commit(ctx,base)
-  out.push(add_s(ctx,Stmt{kind=SK_WHILE file=st.file line=st.line col=st.col a=tr b=body.s c=body.n}))
+  lim.out.push(add_s(ctx,Stmt{kind=SK_WHILE file=st.file line=st.line col=st.col a=tr b=body.s c=body.n}))
 
 // Append the source row after recursive expansion has finished growing the tables.
 _emit_stmt_copy(ctx *Ctx,st SavedStmt) uint uses alloc:
