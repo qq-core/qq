@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import tempfile
 import signal
 import subprocess
@@ -249,6 +250,15 @@ def eval_run(qq_bin: str, case: Case, src: str, out_dir: str, env: dict[str, str
         lbl = "ok" if want_trap is None else f"0x{want_trap:02x}"
         return RunResult(True, f"{lbl} ({ran}/{ran})")
     return RunResult(False, ", ".join(failures[:3]) + ("..." if len(failures) > 3 else ""), "\n".join(details))
+
+
+def _isolated_compiler(binary: str, tmp_dir: str, tag: str) -> str:
+    # SDK discovery walks up to three ancestors for std/math.qq. Keep all three inside tmp_dir.
+    dest_dir = os.path.join(tmp_dir, "_iso", tag, "a", "b")
+    os.makedirs(dest_dir, exist_ok=True)
+    dest = os.path.join(dest_dir, os.path.basename(binary))
+    shutil.copy2(binary, dest)
+    return dest
 
 
 def run_case(qq_bin: str, tag: str, case: Case, tmp_dir: str, env: dict[str, str], allow_xfail: bool, *,
@@ -672,12 +682,15 @@ def main(argv: list[str]) -> int:
                     futs[pool.submit(run_batch, selfhost_bin, "sh", bid, chunk, tmp_dir, env, not args.strict)] = ("sh", None)
             standalone_runs = [c for c in standalone if c.kind == "run"]
             standalone_chks = [c for c in standalone if c.kind != "run"]
+            need_iso = any(c.clear_qq_std for c in standalone)
+            iso_s0 = _isolated_compiler(stage0_bin, tmp_dir, "s0") if (run_s0 and need_iso) else stage0_bin
+            iso_sh = _isolated_compiler(selfhost_bin, tmp_dir, "sh") if (run_sh and need_iso) else selfhost_bin
             for c in standalone_runs:
                 if run_s0:
                     seed = paired_seed_case(c) if run_sh else c
-                    futs[pool.submit(run_case, stage0_bin, "s0", seed, tmp_dir, env, False)] = ("s0", c.name)
+                    futs[pool.submit(run_case, iso_s0 if c.clear_qq_std else stage0_bin, "s0", seed, tmp_dir, env, False)] = ("s0", c.name)
                 if run_sh:
-                    futs[pool.submit(run_case, selfhost_bin, "sh", c, tmp_dir, env, not args.strict)] = ("sh", c.name)
+                    futs[pool.submit(run_case, iso_sh if c.clear_qq_std else selfhost_bin, "sh", c, tmp_dir, env, not args.strict)] = ("sh", c.name)
             for bid, chunk in enumerate(chk_chunks):
                 if run_s0:
                     futs[pool.submit(run_check_batch, stage0_bin, "s0", bid, chunk, tmp_dir, env, False)] = ("s0", None)
@@ -685,9 +698,9 @@ def main(argv: list[str]) -> int:
                     futs[pool.submit(run_check_batch, selfhost_bin, "sh", bid, chunk, tmp_dir, env, not args.strict)] = ("sh", None)
             for c in standalone_chks:
                 if run_s0:
-                    futs[pool.submit(run_case, stage0_bin, "s0", c, tmp_dir, env, False)] = ("s0", c.name)
+                    futs[pool.submit(run_case, iso_s0 if c.clear_qq_std else stage0_bin, "s0", c, tmp_dir, env, False)] = ("s0", c.name)
                 if run_sh:
-                    futs[pool.submit(run_case, selfhost_bin, "sh", c, tmp_dir, env, not args.strict)] = ("sh", c.name)
+                    futs[pool.submit(run_case, iso_sh if c.clear_qq_std else selfhost_bin, "sh", c, tmp_dir, env, not args.strict)] = ("sh", c.name)
             for fut in as_completed(futs):
                 tag, name = futs[fut]
                 target = s0_res if tag == "s0" else sh_res

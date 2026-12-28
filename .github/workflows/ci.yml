@@ -105,9 +105,10 @@ jobs:
               ("query_session", [sys.executable, "bench/query_session.py"]),
               ("test_pkg_live_path", [sys.executable, "-B", "bench/test_pkg_live_path.py", "--qq", "./bin/qq", "--qqc", "./target/release/qqc"]),
               ("test_pkg_link_default", [sys.executable, "-B", "bench/test_pkg_link_default.py", "--qq", "./bin/qq"]),
+              # Hosted macOS VMs time out in leaks --atExit. Linux LSan covers heap leaks in torture_sanitizers.py.
               ("safety_oracle", [
                   sys.executable, "bench/safety_oracle.py",
-                  "--seeds", "300", "--require-leaks", "-j", str(j_sm),
+                  "--seeds", "300", "--skip-leaks", "-j", str(j_sm),
                   "--qq", "./target/release/qqc", "--selfhost", "./bin/qq",
               ]),
               ("lsp_session", [sys.executable, "bench/lsp_session.py"]),
