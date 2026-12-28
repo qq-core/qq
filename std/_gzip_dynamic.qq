@@ -190,7 +190,8 @@ _history(s str,start uint,out *str.Buf,bfinal,bb,bn,level uint,table vec.Vec<u32
  else:
   used,extra,collisions=_parse<u32[_HSIZE],byte[0],u32[_WSIZE]>(s,start,level,base,table[..],lf[..],df[..])
  tokens=table[hs+rs..hs+rs+used]
- bb,bn=group.append(input,s[start..],tokens,lf[..],df[..],extra,out,bfinal,bb,bn)
+ split=input.len==0&&1<level<9&&s.len-start==_CHUNK&&rs==_SCAN_SIZE
+ bb,bn=group.append(input,s[start..],tokens,lf[..],df[..],extra,out,bfinal,bb,bn,split)
  if bfinal==0&&s.len>=_WSIZE:
   // Grow once when recent queries traverse at least one false link per eight input bytes.
   if hs==_HSIZE&&collisions>=_CHUNK/8: table=_grow_window(s,*base_p,table,level<9)

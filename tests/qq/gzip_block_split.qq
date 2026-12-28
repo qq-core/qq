@@ -1,0 +1,41 @@
+import std/gzip
+import std/gzip_enc as enc
+import std/str
+
+// Copy a full match from earlier in the block across the midpoint.
+// The remaining halves use disjoint literal alphabets.
+_midpoint_input() str.Buf uses alloc:
+ left byte[32767]
+ right byte[32768]
+ x=0x9e3779b97f4a7c19
+ for i..left.len:
+  x^=x<<13
+  x^=x>>7
+  x^=x<<17
+  left[i]=(32|(x&31)) as byte
+ for i..right.len:
+  x^=x<<13
+  x^=x>>7
+  x^=x<<17
+  right[i]=(128|(x&31)) as byte
+ left[32719]=left[4095]^1
+ for i..47: left[32720+i]=left[4096+i]
+ for i..211: right[i]=left[4143+i]
+ raw=str.buf_with_cap(left.len+right.len)
+ raw.push(left[..] as str)
+ raw.push(right[..] as str)
+ raw
+
+test "streaming gzip keeps a midpoint match intact before the final block":
+ use raw=_midpoint_input()
+ for tail in ["","Q"]:
+  use encoder=enc.encoder(6)
+  use wire=str.buf_new()
+  encoder.write(raw.as_str(),&wire)
+  encoder.write(tail,&wire)
+  encoder.finish(&wire)
+  // BTYPE is dynamic and BFINAL stays clear on the first half.
+  assert((wire[10]&7)==4)
+  use decoded=gzip.decompress_str(wire.as_str(),raw.len+tail.len)?
+  data=decoded.as_str()
+  assert(data[..raw.len]==raw.as_str()&&data[raw.len..]==tail)
