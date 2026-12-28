@@ -2,6 +2,19 @@ use crate::parser::{MAX_CHAIN, Parser};
 use crate::lexer::TokKind;
 
 impl Parser<'_> {
+    pub(super) fn recover_qualified_match_variant(&mut self) {
+        if self.peek(3).kind != TokKind::Dot || self.peek(1).kind != TokKind::Dot
+            || self.pending_eq() || !matches!(&self.cur().kind, TokKind::Ident(n) if n != "_")
+            || !matches!(self.peek(2).kind, TokKind::Ident(_))
+            || !matches!(self.peek(5).kind, TokKind::Colon | TokKind::FatArrow | TokKind::LBrace
+                | TokKind::LParen | TokKind::Pipe | TokKind::Comma)
+        { return; }
+        let TokKind::Ident(variant) = &self.peek(4).kind else { return };
+        let message = format!("write '.{variant}' in a match pattern. The matched value supplies the enum type");
+        self.diags.error("E010", self.peek(3).span, message);
+        self.bump(); self.bump(); self.bump();
+    }
+
     fn nested_variant_head(&self, at: usize) -> Option<usize> {
         use TokKind::{Comma, Dot, Ident, LParen, RParen};
         let tok = self.peek(at);

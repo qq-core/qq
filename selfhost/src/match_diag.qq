@@ -1,5 +1,16 @@
+import ast.*
 import prs.*
 import tok.*
+
+pkg recover_qualified_match_variant(p *Parser) uses alloc mem io:
+ if p.peek_kind(3)!=TK_DOT||p.peek_kind(1)!=TK_DOT||p.pending_eq||!p.at_id()||p.cur().text=="_": return
+ if p.peek_kind(2)!=TK_IDENT||p.peek_kind(4)!=TK_IDENT: return
+ if !(p.peek_kind(5) in TK_COLON,TK_FATARROW,TK_LBRACE,TK_LPAREN,TK_PIPE,TK_COMMA): return
+ dot=p.peek(3);name=p.peek(4).text
+ message=f"write '.{name}' in a match pattern. The matched value supplies the enum type"
+ text=p.ctx.sp.take(&message)
+ err_code(p.ctx,"E010",p.file,dot.line,dot.col,text)
+ p.pos+=3
 
 _nested_variant_head(p *Parser,at uint) uint:
  k=p.peek_kind(at);next=p.peek_kind(at+1)

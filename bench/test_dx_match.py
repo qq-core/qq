@@ -123,6 +123,51 @@ f(v V) int:
     yield "or_keyword", "value(x uint) uint: match x { 0 | else: 1, _: 2 }\n", [("E011", 1, 35)]
 
 
+def check_qualified_match_variants(compilers, root, env):
+    (root / "api.qq").write_text("enum Route<T>: Accept(T), Skip(T), Stop\n", encoding="utf-8")
+    forms = (
+        ("""import std/xml
+pick(v xml.TokKind) uint:
+ match v:
+  xml.TokKind.eof: 7
+  _: 3
+main() uint: pick(xml.TokKind.eof)
+""", "xml.TokKind", ("eof",)),
+        ("""import api as wire
+pick(v wire.Route<uint>) uint:
+ match v { wire.Route.Accept(n) | wire.Route.Skip(n) => n, _ => 3 }
+main() uint: pick(wire.Route<uint>.Accept(7))
+""", "wire.Route", ("Accept", "Skip")),
+    )
+    source = root / "qualified_variants.qq"
+    for invalid, prefix, names in forms:
+        expected = []
+        repaired = invalid
+        for name in names:
+            key = f"{prefix}.{name}"
+            start = invalid.index(key) + len(prefix)
+            line = invalid.count("\n", 0, start) + 1
+            col = start - invalid.rfind("\n", 0, start)
+            msg = f"write '.{name}' in a match pattern. The matched value supplies the enum type"
+            expected.append(("E010", line, col, msg))
+            repaired = repaired.replace(key, f".{name}", 1)
+        for text, want in ((invalid, expected), (repaired, [])):
+            source.write_text(text, encoding="utf-8")
+            for exe in compilers:
+                for mode in ([], ["--safety-cfg-cutover"]):
+                    p = subprocess.run([exe, "check", *mode, "--json", source.name], cwd=root,
+                                       env=env, capture_output=True, text=True, timeout=20)
+                    report = json.loads(p.stdout)
+                    found = [(d["code"], d["line"], d["col"], d["msg"]) for d in report.get("errors", [])]
+                    if (p.returncode, report.get("ok"), found) != (int(bool(want)), not want, want):
+                        raise AssertionError((exe, mode, source, p.stdout, p.stderr, want))
+                if not want:
+                    p = subprocess.run([exe, "run", "-t", "interp", source.name], cwd=root, env=env,
+                                       capture_output=True, text=True, timeout=20)
+                    if (p.returncode, p.stdout, p.stderr) != (7, "", ""):
+                        raise AssertionError((exe, source, p))
+
+
 EMPTY_ARM_HINTS = {"bare_underscore", "braced_underscore", "arrow_underscore", "indented_underscore",
                    "nested_match_underscore"}
 
@@ -185,7 +230,8 @@ def main():
                 if name.startswith("inferred_tail_"):
                     row, = rows
                     assert row["msg"] == "incompatible return types 'bool' and 'str'", (exe, name, row)
-    print("PASS braced match diagnostics, sibling recovery and wildcard fixes in both compilers")
+        check_qualified_match_variants((args.qqc.resolve(), args.qq.resolve()), Path(td), env)
+    print("PASS match diagnostics, sibling recovery and wildcard fixes in both compilers")
 
 
 if __name__ == "__main__":
