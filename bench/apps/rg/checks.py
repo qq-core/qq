@@ -22,6 +22,7 @@ PATTERNS = {
     "five_pairs": ("regex", "a[?@A]x|bZy|c_z"),
     "quantified_prefix": ("regex", "spin_lock?s?"),
     "interior_literal": ("regex", "[a-z]pin_locks?"),
+    "scanner_split": ("regex", "[abde]z"),
     "required_after_branch": ("regex", "^([A-Z]+ )?timeout$"),
     "repeated_group": ("regex", "^(a|b)*c$"),
     "terminal": fixtures.COVERAGE_QUERY,

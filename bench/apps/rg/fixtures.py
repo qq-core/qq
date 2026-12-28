@@ -189,6 +189,8 @@ def controls(folder):
         "deep/pair-carry": b"x" * (65536 - 1) + b"a@x\nc_z",
         "deep/pair-stream": b"x" * (2 * 65536 - 1) + b"bZy\na\n@x\nc_z",
         "pairs": b"c_z a?x a@x bZy\na?Q bZQ c_Q\naAx\nc_z\na@x\nb@\nc_",
+        "deep/scanner-tail": b"x" * (65536 - 2) + b"\naz\na\nz\nbdz bz\nbz",
+        "deep/scanner-stream": b"x" * (2 * 65536 - 1) + b"ez\naz\n",
         # The declaration keyword straddles the second read boundary of an unfinished line.
         "deep/declaration-split.c": b"\t" + b" " * (2 * 65536 - 3) + b"struct node {\n",
         "deep/pike-word-hit": b"x" * (3 * 65536 - 4) + b"\xffEXPORT_SYMBOL(" + b"f" * 65

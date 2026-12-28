@@ -1,5 +1,6 @@
 import std/fs
 import std/io
+import std/opt
 import std/par
 import std/regex
 import std/regex_ext as re
@@ -69,7 +70,11 @@ Query.count(data str,wide *WideMatch) uint uses alloc:
    // Back off when the literal skips no lines.
    elif re.pfx_len==0 {probe=pos+backoff;backoff*=2}
   end=if n=str.index_of_byte(data[pos..],'\n'): pos+n else: data.len
-  if (if re.has_bm_match: re.is_match(data[start..end]) else: wide.match_line(&re,data[start..end])): hits++
+  line=data[start..end]
+  if re.has_bm_match:
+   matched=if sc=opt.as_mut(&wide.scanner): sc.try_match(line) else: none
+   if (matched??re.is_match(line)): hits++
+  elif wide.match_line(&re,line): hits++
   pos=end+1
  hits
 
@@ -130,7 +135,12 @@ StreamMatch.finish(r const *regex.Regex) bool:
  mode=if !r.has_anchor: 0 elif started: 128 else: 192
  (_mask_closure(r.eps.as_const_slice(),mode,last)&r.match_bit)!=0
 
-struct WideMatch: states vec.Vec<uint>,head,live,epoch uint,before byte,started,found bool
+struct WideMatch:
+ states vec.Vec<uint>
+ head,live,epoch uint
+ before byte
+ started,found bool
+ scanner ?regex.Scanner
 
 WideMatch.reset():
  head=0;live=0;started=false;found=false
@@ -352,7 +362,9 @@ Worker.directory(folder Folder,block bytes,pike *WideMatch,q const *Query)!io us
 run(input (Worker,par.Shared<Query>)) Report uses io alloc sync:
  job,query=input
  q=query.as_ref();block=vec.zeros<byte>(65536)
- wide=if q.fixed||q.re.has_bm_match: WideMatch{} else: WideMatch{states=vec.zeros<uint>(q.re.ops.len*3)}
+ wide=if q.re.has_bm_match: WideMatch{scanner=regex.scanner(&q.re)}
+ elif q.fixed: WideMatch{}
+ else: WideMatch{states=vec.zeros<uint>(q.re.ops.len*3)}
  while job.next() as task:
   job.visit(task,block.as_slice(),&wide,q) !io:
    guard=job.work.lock()

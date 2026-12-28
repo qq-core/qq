@@ -1,0 +1,57 @@
+/// Bounded transition cache for an unanchored byte matcher.
+import std/vec
+
+const _MAX_STATES=64
+const _ACCEPT=255
+
+pkg struct Cache:
+ _edges vec.Vec<byte>
+ _states vec.Vec<uint>
+ _tm,_ep vec.Vec<uint>
+ _match_bit uint
+
+pkg cache(tm,ep const []uint,match_bit uint) Cache:
+ Cache{_tm=vec.from(tm) _ep=vec.from(ep) _match_bit=match_bit}
+
+pkg Cache.release() uses alloc:
+ _edges.close();_states.close();_tm.close();_ep.close()
+
+_successors(hit,initial uint,ep const []uint) uint:
+ next=initial
+ while hit!=0:
+  next|=ep[(ctz(hit)+1)&63]
+  hit&=hit-1
+ next
+
+// A zero edge is unknown. IDs are stored plus one so the initial state fits.
+Cache._record(at,next uint,accept bool) ?byte uses alloc:
+ if accept:
+  _edges[at]=_ACCEPT as byte
+  return _ACCEPT as byte
+ to=0
+ while to<_states.len&&_states[to]!=next: to++
+ if to==_states.len:
+  if to==_MAX_STATES: return none
+  _states.push(next)
+  _edges.grow_zeros(_states.len*256)
+ edge=(to+1) as byte
+ _edges[at]=edge
+ edge
+
+// Each record starts at state zero. An absent result requests a full replay.
+pkg Cache.search(s str) ?bool uses alloc:
+ if s.len==0: return false
+ initial=_ep[0]
+ if _states.len==0:
+  _states.push(initial)
+  _edges.grow_zeros(256)
+ id=0
+ for b in s:
+  at=(id<<8)+b as uint
+  edge=_edges[at]
+  if edge==0:
+   next=_successors(_states[id]&_tm[b as uint],initial,_ep.as_const_slice())
+   edge=_record(at,next,(next&_match_bit)!=0) else return none
+  if edge==_ACCEPT: return true
+  id=(edge as uint)-1
+ false

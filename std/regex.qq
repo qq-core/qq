@@ -9,6 +9,7 @@ import std/str_hex
 import std/vec
 import std/regex_ext as re
 import std/_regex_mask as masks
+import std/_regex_dfa as dfa
 
 const _MAX_PAT=1024;const _MAX_DEPTH=32;const _MAX_QUANT=256;const _MAX_OPS=4096
 const _FL_I=1;const _FL_S=2;const _FL_M=4;const _FC4_MIN=4096
@@ -402,6 +403,26 @@ Regex.find(s str) ?Match uses alloc: _find_dc(s,0,none)
 /// Returns true iff `self` matches anywhere in `s`.
 Regex.is_match(s str) bool uses alloc:
  ops.len!=0&&(if has_bm_match: _bm_is_match(self,s) else: _find_dc(s,0,none)!=none)
+/// Reusable boolean matcher with independent byte tables and a 64-state cache.
+struct Scanner:
+ _cache dfa.Cache
+ _enabled bool
+
+/// Copy the small unanchored byte tables if this regex can use a scanner.
+/// Use `Regex.is_match` when absent. The original regex stays independent.
+scanner(r const *Regex) ?Scanner uses alloc:
+ general=0<r.ops.len<=64&&r.has_bm_match&&!r.has_anchor&&!r.pfx_exact&&r.pfx_len<2&&(r.fc_cnt==0||r.fc_cnt==4)
+ if !general||r.tmask.len<256||r.eps.len<64||r.eps[0]==0||(r.eps[0]&r.match_bit)!=0: return none
+ Scanner{_cache=dfa.cache(r.tmask.as_const_slice()[..256],r.eps.as_const_slice()[..64],r.match_bit) _enabled=true}
+/// Release the scanner's byte tables and cached transitions.
+Scanner.close() uses alloc {_cache.release();_enabled=false}
+/// Match a complete input. An absent result requests `Regex.is_match` on the original pattern.
+/// Inputs of at least 4096 bytes skip the cache. Saturation disables the cache for later calls.
+Scanner.try_match(s str) ?bool uses alloc:
+ if !_enabled||s.len>=_FC4_MIN: return none
+ if matched=_cache.search(s): return matched
+ _cache.release();_enabled=false
+ none
 /// Returns all non-overlapping matches in `s` (advances by 1 byte on zero-length matches).
 Regex.find_all(s str) vec.Vec<Match> uses alloc:
  out=vec.new<Match>();pos=0

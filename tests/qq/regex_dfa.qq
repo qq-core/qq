@@ -1,0 +1,45 @@
+import std/regex
+import std/str
+
+test "regex scanner owns its tables and resets between byte records":
+ r=regex.compile("[\\x00\\x80\\xfe\\xff]*[\\x00\\x80\\xfe\\xff]z")?
+ sc=regex.scanner(&r) else trap()
+ r.close()
+ x byte[3]
+ for b..256:
+  x[0]=b as byte
+  x[1]='z'
+  matched=sc.try_match(x[..2] as str) else trap()
+  assert(matched==(b in 0,128,254,255))
+  x[1]=255
+  x[2]='z'
+  assert(sc.try_match(x[..] as str)==true)
+ assert(sc.try_match("")==false&&sc.try_match("\xff")==false&&sc.try_match("z")==false)
+ assert(sc.try_match("\0z")==true)
+
+test "regex scanner requests a complete replay after saturation":
+ // Visit all trailing six-bit combinations without exhausting the table.
+ six="aaaaaabaaaabbaaababaaabbbaabaababbaabbabaabbbbabababbbabbabbbbbbaaaaa"
+ r=regex.compile("[abde]*a[abde]{5}c")?
+ sc=regex.scanner(&r) else trap()
+ assert(sc.try_match(six)==false&&sc.try_match("aaaaaac")==true&&sc.try_match("bbbbbbc")==false)
+ q=regex.compile("[abde]*a[abde]{6}c")?
+ overflow=regex.scanner(&q) else trap()
+ data=str.buf_with_cap(4096)
+ // Visit all trailing seven-bit combinations to exhaust the table.
+ data.push("aaaaaaabaaaaabbaaaababaaaabbbaaabaabaaababbaaabbabaaabbbbaabaabbaababa")
+ data.push("baababbbaabbabbaabbbabaabbbbbabababbababbbbabbabbbabbbbbbbaaaaaa")
+ data.push("ac")
+ for _..4096-data.len: data.push_byte('x')
+ assert(overflow.try_match(data.as_str())==none&&q.is_match(data.as_str()))
+ assert(overflow.try_match("aaaaaaac")==true)
+ line=data.as_str()[..4095]
+ assert(overflow.try_match(line)==none&&q.is_match(line))
+ assert(overflow.try_match("bbbbbbbc")==none&&!q.is_match("bbbbbbbc"))
+ assert(overflow.try_match("aaaaaaac")==none&&q.is_match("aaaaaaac"))
+
+test "regex scanner leaves anchors, empty matches and literal prefixes to Regex":
+ for pat in ["needle","^stem[0-9]","\\btoken","a*","(?m)^code","k[xy]z"]:
+  r=regex.compile(pat)?
+  sc=regex.scanner(&r)
+  assert(sc==none)
