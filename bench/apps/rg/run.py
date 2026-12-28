@@ -6,6 +6,7 @@ import os
 import platform
 import statistics
 import subprocess
+import sys
 import tempfile
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -171,7 +172,22 @@ def validate_sample(data, mode, cache, cache_pages):
                          f"{outside_target} pages outside target in the full tree, limit {limit}")
 
 
-def record(work, info, cohort, mode, query, cache, rounds, batch):
+def checkpoint(pause):
+    if pause is None:
+        return
+    try:
+        pause.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        print(f"qq-rg could not check pause marker {pause}: {error}", file=sys.stderr)
+    else:
+        print(f"qq-rg measurement paused by {pause}", file=sys.stderr)
+    raise SystemExit(os.EX_TEMPFAIL)
+
+
+def record(work, info, cohort, mode, query, cache, rounds, batch, *, pause=None):
+    checkpoint(pause)
     programs = tiers(info)[mode]
     expected = (work / f"{mode}-{query}.out").read_bytes()
     files = info["corpus"]["tiers"]["byte"]["files"] + len(fixtures.RULES)
@@ -184,18 +200,21 @@ def record(work, info, cohort, mode, query, cache, rounds, batch):
     for i in range(len(done), stop):
         names = order(programs, i)
         stamp = datetime.now(timezone.utc).isoformat()
-        data = [sample(work, name, mode, query, cache, cohort["host"]["cpus"], expected, files, cache_pages,
-                       siblings=siblings)
-                for name in names]
+        data = []
+        for name in names:
+            checkpoint(pause)
+            data.append(sample(work, name, mode, query, cache, cohort["host"]["cpus"], expected, files, cache_pages,
+                               siblings=siblings))
         row = dict(cohort=cohort, index=i, start=stamp, mode=mode, query=query, cache=cache, samples=data)
         if i == 0:
             # Fresh processes after the first round. The cache state applies to the timed samples only.
-            row["vmhwm_kib"] = {
-                name: checks.check_search(work / "linux", work / "bin" / name, name, mode, query,
-                                          fixtures.QUERIES[query], expected, len(cohort["host"]["cpus"]),
-                                          timeout=240, memory=True)
-                for name in names
-            }
+            memory = {}
+            for name in names:
+                checkpoint(pause)
+                memory[name] = checks.check_search(work / "linux", work / "bin" / name, name, mode, query,
+                                                   fixtures.QUERIES[query], expected, len(cohort["host"]["cpus"]),
+                                                   timeout=240, memory=True)
+            row["vmhwm_kib"] = memory
         pending.append(row)
         print(f"{mode} {query} {cache} {i + 1}/{rounds}", flush=True)
     if pending:
@@ -277,16 +296,20 @@ def write_rows(dest, rows):
         temp.unlink(missing_ok=True)
 
 
-def ensure_coverage(work, info, cohort, selected):
+def ensure_coverage(work, info, cohort, selected, *, pause=None):
     coverage = read_coverage(work, info, cohort)
     missing = {mode: names for mode, names in tiers(info).items() if mode in selected and mode not in coverage}
     if missing:
         workers = len(cohort["host"]["cpus"])
-        coverage.update(checks.check_coverage(work, executables(work, info["programs"]), missing, workers=workers))
+        coverage.update(checks.check_coverage(work, executables(work, info["programs"]), missing,
+                                              workers=workers, before_search=lambda: checkpoint(pause)))
+        checkpoint(pause)
         write_rows(work / "runs" / "coverage.json", [dict(cohort=cohort, tiers=coverage)])
 
 
 def measure(args):
+    pause = getattr(args, "pause_file", None)
+    checkpoint(pause)
     work = args.work.resolve()
     cpus = list(map(int, args.cpus.split(",")))
     if not isolation.valid_measured_cpus(cpus) or not set(cpus) <= os.sched_getaffinity(0):
@@ -309,9 +332,11 @@ def measure(args):
     for path in (work / "runs").glob("*.jsonl"):
         read_rounds(path, cohort, tiers(info)[path.name.split("-", 1)[0]], cache_pages)
     selected = list(cases(args))
-    ensure_coverage(work, info, cohort, {mode for mode, _, _ in selected})
-    records = [record(work, info, cohort, mode, query, cache, rounds[mode], args.batch)
+    checkpoint(pause)
+    ensure_coverage(work, info, cohort, {mode for mode, _, _ in selected}, pause=pause)
+    records = [record(work, info, cohort, mode, query, cache, rounds[mode], args.batch, pause=pause)
                for mode, query, cache in selected]
+    checkpoint(pause)
     verify(work, info)
     if digest(prepared) != cohort["prepared_sha256"]:
         raise ValueError("Prepared manifest changed during measurement")
@@ -319,6 +344,7 @@ def measure(args):
         raise ValueError("Runtime libraries or loader settings changed during measurement")
     if host(cpus, work) != cohort["host"]:
         raise ValueError("Recorded host settings changed during measurement")
+    checkpoint(pause)
     for dest, done, pending in records:
         if not pending:
             continue
@@ -431,6 +457,8 @@ def main():
             p.add_argument("--cpus", required=True, help="Comma-separated Linux CPU numbers")
             p.add_argument("--blocks", type=int, default=1, help=f"{BLOCK} rounds per tier in each block")
             p.add_argument("--batch", type=int, default=1000, help="Maximum new rounds per selected case")
+            p.add_argument("--pause-file", type=Path,
+                           help="exit 75 between verified jobs and keep previously saved rounds")
         if action == "report":
             p.add_argument("--require-isolation", action="store_true",
                            help="Write a summary only if every selected case passes the sibling CPU counter checks")
