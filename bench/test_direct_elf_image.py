@@ -235,7 +235,7 @@ def main():
         print("SKIP direct ELF image test requires a supported Linux host")
         return
     with tempfile.TemporaryDirectory(prefix="qq-elf-image-") as temp:
-        work = Path(temp)
+        work = Path(temp).resolve()
         package = work / "selfhost"
         shutil.copytree(ROOT / "selfhost", package, symlinks=True)
         fixture = shutil.copy2(

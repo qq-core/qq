@@ -68,7 +68,7 @@ def main():
         return
     with tempfile.TemporaryDirectory(prefix='qq-direct-elf-exit-') as directory:
         for target in dict.fromkeys(args.target or TARGETS):
-            exercise(args.qq.resolve(), target, args.aarch64_sysroot.resolve(), Path(directory) / target)
+            exercise(args.qq.resolve(), target, args.aarch64_sysroot.resolve(), Path(directory).resolve() / target)
 
 
 if __name__ == '__main__':

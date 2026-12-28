@@ -140,7 +140,7 @@ def exercise(qq, target, aarch64_sysroot, *, arm_assembly=A64_ASSEMBLY, source=S
         return
 
     with tempfile.TemporaryDirectory(prefix="qq-elf-indirect-") as temp:
-        work = Path(temp)
+        work = Path(temp).resolve()
         (work / "returns.s").write_text(arm_assembly if arm else X64_ASSEMBLY, encoding="utf-8")
         (work / "main.qq").write_text(source, encoding="utf-8")
         (work / "empty").mkdir()
