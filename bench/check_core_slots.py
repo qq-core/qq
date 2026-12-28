@@ -173,6 +173,43 @@ main() uses mem panic alloc state:
  old.close()
  assert(closes==4&&trace==expected*8+4)
 """
+# Model every three-operation replace/take sequence and the final drain.
+# Observe the padded payload and ensure each removed owner closes exactly once.
+OPTION_EXCHANGE = """import std/opt
+extern nondet_uint() uint uses mem
+mut trace=0
+struct Owner: tag byte,payload u32
+struct Expected: tag uint,payload u32,trace uint
+Owner.close() uses state: trace=trace*8+(tag as uint)
+
+step(slot *?Owner,expected *Expected,id uint,put bool,value u32) uses panic state:
+ prior=if put: opt.replace(slot,Owner{id as byte,value}) else: opt.take(slot)
+ assert(trace==expected.trace)
+ if old=prior:
+  assert(expected.tag!=0&&(old.tag as uint)==expected.tag&&old.payload==expected.payload)
+  old.close()
+ else: assert(expected.tag==0)
+ if expected.tag!=0: expected.trace=expected.trace*8+expected.tag
+ assert(trace==expected.trace)
+ expected.tag=if put: id else: 0
+ expected.payload=value
+ if current=opt.as_ref(slot):
+  assert(expected.tag!=0&&(current.tag as uint)==expected.tag&&current.payload==expected.payload)
+ else: assert(expected.tag==0)
+
+main() uses mem panic state:
+ assert(Owner.size>byte.size+u32.size)
+ tag=nondet_uint()&1
+ value=nondet_uint() as u32
+ slot ?Owner=none
+ if tag!=0: slot=Owner{tag as byte,value}
+ expected=Expected{tag,value,0}
+ step(&slot,&expected,2,(nondet_uint()&1)!=0,nondet_uint() as u32)
+ step(&slot,&expected,3,(nondet_uint()&1)!=0,nondet_uint() as u32)
+ step(&slot,&expected,4,(nondet_uint()&1)!=0,nondet_uint() as u32)
+ step(&slot,&expected,0,false,0)
+ assert(slot==none)
+"""
 # A fixed allocation leaves bytes past smaller capacities observable.
 # The independent index checks both copied and untouched bytes.
 ARENA = """import std/mem
@@ -347,10 +384,12 @@ def check(folder, qq, flags, name, source):
     # Require the unwinding assertion for every loop.
     unwind = ("--unwind", "26" if name == "arena" else "18")
     append = name.startswith("append_")
-    if append or gate:
-        unwind = ("--unwind", "3" if gate else "10", "--unwindset", "slot_move.0:26,slot_move.1:26")
+    option = name == "option_exchange"
+    if append or gate or option:
+        steps = "3" if gate else "5" if option else "10"
+        unwind = ("--unwind", steps, "--unwindset", "slot_move.0:26,slot_move.1:26")
     # SAT avoids long array reasoning for symbolic permutations and heap copies.
-    sat = gate or append or name in (
+    sat = gate or append or option or name in (
         "reverse", "rotate", "owner_rotate", "padded_copy", "keys_f32", "keys_f64", "arena",
     )
     solver = ("--slice-formula",) if gate else () if sat else ("--z3",)
@@ -388,6 +427,7 @@ def main():
             check(folder, compiler, flags, "retire", RETIRE)
             check(folder, compiler, flags, "zero_owner", ZERO_OWNER)
             check(folder, compiler, flags, "owner_rotate", OWNER_ROTATE)
+            check(folder, compiler, flags, "option_exchange", OPTION_EXCHANGE)
             check(folder, compiler, flags, "arena", ARENA)
             check(folder, compiler, flags, "gate_word", GATE_WORD)
             check(folder, compiler, flags, "append_zeroes", ZERO_APPEND)
