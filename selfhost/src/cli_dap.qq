@@ -175,6 +175,11 @@ pkg run(st,n uint) int:
  if os.is_windows(): return dap_io.unavailable("qq dap requires a POSIX host.")
  use sp=pool_new()
  exe=compiler_path(&sp)
+ found_sdk=load.find_trusted_std_dir(&sp)
+ sdk=if found_sdk.len>0: pkg_cache.canon(&sp,found_sdk) else: ""
+ if found_sdk.len>0&&sdk.len==0: return dap_io.unavailable("Cannot resolve the stdlib directory.")
+ sdk_err=source_path.check_sdk_version(&sp,sdk)
+ if sdk_err.len>0: return dap_io.unavailable(sdk_err)
  work=fs.temp_dir_new("qq_dap_") !_: return dap_io.unavailable("Cannot create a temporary debug directory.")
  defer: fs.remove_all(work.as_str()) !_: io.eprintln("qq dap: could not remove temporary debug files")
  tool,backend=_adapter(&sp,kind,work.as_str())
@@ -184,7 +189,7 @@ pkg run(st,n uint) int:
  gdb=backend!="lldb"
  printer=_printer(&sp,exe,dir,gdb)
  if dir.len>0&&printer.len==0: return dap_io.unavailable("Missing qq debugger scripts in --formatters directory.")
- if str.contains(printer,"\n")||str.contains(printer,"\r")||str.contains(printer,"\x60"):
+ if !gdb&&(str.contains(printer,"\n")||str.contains(printer,"\r")||str.contains(printer,"\x60")):
   return dap_io.unavailable("Unsupported character in the debugger script path.")
  bin=pkg_cache.join_raw(&sp,work.as_str(),"program")
  use args=vec.new<str>()
@@ -194,13 +199,17 @@ pkg run(st,n uint) int:
   args.extend_slice(["-q","-nx","-iex","set debuginfod enabled off","-iex","set breakpoint pending on"])
   // The inferior's cwd can differ from the build directory in DWARF.
   args.extend_slice(["--directory",pkg_cache.canon(&sp,".")])
-  sdk=load.find_trusted_std_dir(&sp)
   if sdk.len>0:
+   if str.contains(sdk,"\n")||str.contains(sdk,"\r"):
+    return dap_io.unavailable("Unsupported character in the stdlib directory.")
    use cmd=Buf{}
-   cmd.push("set substitute-path std ")
-   json.push_str(&cmd,sdk)
+   cmd.push("set substitute-path std \"")
+   for b in sdk:
+    if b in '\\','"': cmd.push_byte('\\')
+    cmd.push_byte(b)
+   cmd.push_byte('"')
    args.extend_slice(["-iex",sp.dup(cmd.as_str())])
-  if printer.len>0 {args.push("-iex");args.push(join2(&sp,"source ",printer))}
+  if printer.len>0: args.extend_slice(["-ix",printer])
   args.push("--interpreter=dap")
  // Editors can send SIGTERM immediately after a disconnect reply. Let the
  // session finish closing its pipes and remove its temporary directory.

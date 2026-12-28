@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from unittest.mock import patch
 
-from test_dap import ROOT, frame, session
+from test_dap import ROOT, frame, require, session
 
 
 def unavailable(qq, tools, adapter, label):
@@ -27,12 +27,12 @@ def unavailable(qq, tools, adapter, label):
         capture_output=True,
         check=False,
     )
-    assert result.returncode == 1, result
+    require(result.returncode == 1, result)
     header, body = result.stdout.split(b"\r\n\r\n")
-    assert header == f"Content-Length: {len(body)}".encode()
+    require(header == f"Content-Length: {len(body)}".encode(), result)
     response = json.loads(body)
-    assert not response["success"] and response["request_seq"] == 5
-    assert response["command"] == "initialize" and label in response["message"]
+    require(not response["success"] and response["request_seq"] == 5, response)
+    require(response["command"] == "initialize" and label in response["message"], response)
 
 
 def stalled_debugger():
@@ -47,7 +47,7 @@ def stalled_debugger():
     stream = sys.stdin.buffer
     partial = False
     while header := stream.readline():
-        assert stream.readline() == b"\r\n"
+        require(stream.readline() == b"\r\n", header)
         request = json.loads(stream.read(int(header.split(b":", 1)[1])))
         command = request["command"]
         reply = {"seq": 0, "type": "response", "command": command, "request_seq": request["seq"], "success": True}
@@ -66,9 +66,9 @@ def stalled_debugger():
             sys.stdout.buffer.write(packet[:26])
             sys.stdout.buffer.flush()
             other = stream.readline()
-            assert stream.readline() == b"\r\n"
+            require(stream.readline() == b"\r\n", other)
             follow = json.loads(stream.read(int(other.split(b":", 1)[1])))
-            assert follow["command"] == "follow"
+            require(follow["command"] == "follow", follow)
             sys.stdout.buffer.write(packet[26:])
             reply.update(request_seq=follow["seq"], command="follow")
         if command == "crossing":
@@ -115,6 +115,7 @@ def blocking_editor(qq, tools):
         stdout=subprocess.PIPE,
         bufsize=0,
         start_new_session=True,
+        env=dict(os.environ, TMPDIR=str(tools.parent)),
     ) as process:
         try:
             yield process
@@ -130,18 +131,58 @@ def stalled_pipes(qq, tools):
     # request has been written. Neither peer will read during teardown.
     with blocking_editor(qq, tools) as process:
         process.stdin.write(frame({"type": "request", "seq": 1, "command": "blocked"}))
-        assert select.select([process.stdout], [], [], 5)[0], "no response"
+        require(select.select([process.stdout], [], [], 5)[0], "no response")
         data = frame({"type": "request", "seq": 2, "command": "big", "arguments": {"data": "x" * 262144}})
         os.set_blocking(process.stdin.fileno(), False)
         while data:
-            assert select.select([], [process.stdin], [], 5)[1], "blocked editor write"
+            require(select.select([], [process.stdin], [], 5)[1], "blocked editor write")
             data = data[os.write(process.stdin.fileno(), data) :]
         process.stdin.close()
-        assert process.wait(timeout=6) == 0
+        status = process.wait(timeout=6)
+        require(status == 0, f"blocked session exited with status {status}")
     # A truncated response EOF must not look like a successful session.
     with blocking_editor(qq, tools) as process:
         process.stdin.write(frame({"type": "request", "seq": 1, "command": "short"}))
-        assert process.wait(timeout=6) == 1 and not process.stdout.read()
+        status = process.wait(timeout=6)
+        output = process.stdout.read()
+        require(status == 1 and not output, (status, output))
+
+
+def gdb_startup(opts, tools):
+    sdk = tools / 'qq SDK ☃ "local"'
+    sdk.mkdir()
+    marker = sdk / "_sdk.qq"
+    marker.write_bytes((ROOT / "std/_sdk.qq").read_bytes())
+    formatters = tools / "qq formatters ☃"
+    formatters.mkdir()
+    for name in ("qq_gdb.py", "qq_debug.py"):
+        (formatters / name).touch()
+    record = tools / "gdb argv.json"
+    for name in ("gdb", "lldb-dap"):
+        path = tools / name
+        path.write_text(
+            f"#!{sys.executable} -B\nimport json, sys\nfrom pathlib import Path\n"
+            f"Path({str(record)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+            f"sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n"
+            "from test_dap_adapters import stalled_debugger\nstalled_debugger()\n",
+            encoding="utf-8",
+        )
+        path.chmod(0o755)
+    fake = copy.copy(opts)
+    fake.adapter = "gdb"
+    with patch.dict(os.environ, PATH=str(tools), QQ_STD=sdk.name):
+        with session(fake, tools, formatters=formatters):
+            args = json.loads(record.read_text())
+            printer = str((formatters / "qq_gdb.py").resolve())
+            require("-ix" in args and args[args.index("-ix") + 1] == printer, args)
+            sdk_path = json.dumps(str(sdk.resolve()), ensure_ascii=False)
+            require("set substitute-path std " + sdk_path in args, args)
+    marker.write_text('const _SDK_VERSION str = "0.0.0-fixture"\n', encoding="utf-8")
+    record.unlink()
+    with patch.dict(os.environ, QQ_STD=str(sdk)):
+        for adapter in ("gdb", "lldb"):
+            unavailable(opts.qq, tools, adapter, "SDK version '0.0.0-fixture'")
+    require(not record.exists(), "debugger ran before SDK validation")
 
 
 def check(opts, tools):
@@ -187,21 +228,23 @@ def check(opts, tools):
         first = client.send("crossing")
         client.event("start")
         second = client.send("big", data="y" * 262144)
-        assert client.response(first)["data"] == "z" * 262144
+        data = client.response(first)["data"]
+        require(data == "z" * 262144, "incorrect payload after concurrent transfers")
         client.response(second)
         frames = client.request("stackTrace", threadId=1)
         top, *rest = frames["stackFrames"]
-        assert top == {"name": "report.Account.credit", "source": {"name": ".qq.report.17"}}, top
-        assert frames["totalFrames"] == 4
-        assert [row["name"] for row in rest] == [".qq.report.17.extra", ".qq..0", "other.qq.report.17"]
+        require(top == {"name": "report.Account.credit", "source": {"name": ".qq.report.17"}}, top)
+        require(frames["totalFrames"] == 4, frames)
+        require([row["name"] for row in rest] == [".qq.report.17.extra", ".qq..0", "other.qq.report.17"], rest)
         rows = client.request("variables")["variables"]
         raw = "qqev_3_Green Shade.Green"
-        assert [row["value"] for row in rows] == ["Shade.Green", raw, raw], rows
+        require([row["value"] for row in rows] == ["Shade.Green", raw, raw], rows)
     with patch.dict(os.environ, PATH=search):
         stalled_pipes(opts.qq, tools)
     with patch.dict(os.environ, PATH=search), session(opts, tools, eof=True) as client:
         client.request("launch", program=str(src), direct=opts.fixtures_only)
         client.request("incomplete")
+    gdb_startup(opts, tools)
 
 
 def main():

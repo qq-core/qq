@@ -97,6 +97,40 @@ _Session._discard(reason str):
  entry.active=false
  entry.id=0
 
+_field_span(obj,key str) ?(uint,uint):
+ fields=json.obj_iter(obj)
+ while fields.next_span_with_u64() as field:
+  raw=obj[field.0..field.1]
+  if raw==key: return (field.2,field.3)
+  if !str.contains(raw,"\\"): continue
+  use decoded=Buf{}
+  json.unescape_str(raw,&decoded) !_: continue
+  if decoded.as_str()==key: return (field.2,field.3)
+ none
+
+// Native DWARF includes absolute source paths. LLDB matches those paths by spelling.
+// Resolve QQ source aliases while preserving the rest of the editor's request.
+_breakpoint_source(raw str,out *Buf) bool:
+ args=_field_span(raw,"arguments") else return false
+ args_text=raw[args.0..args.1]
+ source=_field_span(args_text,"source") else return false
+ source_text=args_text[source.0..source.1]
+ path=_field_span(source_text,"path") else return false
+ reference=json.obj_get(source_text,"sourceReference") ??"0"
+ if reference!="0": return false
+ p=json.parser(source_text[path.0..path.1])
+ use decoded=Buf{}
+ if !p.parse_str(&decoded): return false
+ name=decoded.as_str()
+ if !str.starts_with(name,"/")||!str.ends_with(name,".qq")||str.contains(name,"\x00"): return false
+ use resolved=fs.real_path(name) !_: return false
+ if resolved.len==0||resolved.as_str()==name: return false
+ start=args.0+source.0
+ out.push(raw[..start+path.0])
+ json.push_str(out,resolved.as_str())
+ out.push(raw[start+path.1..])
+ true
+
 _Session._request(raw str) bool:
  if !json.validate(raw): return false
  kind=json.obj_get_str(raw,"type") else return false
@@ -144,6 +178,11 @@ _Session._request(raw str) bool:
    return true
  elif name=="disconnect":
   _disconnect(raw,seq)
+  return true
+ elif backend=="lldb"&&name=="setBreakpoints":
+  use resolved=Buf{}
+  if _breakpoint_source(raw,&resolved): tool.push(resolved.as_str())
+  else: tool.push(raw)
   return true
  else:
   tool.push(raw)

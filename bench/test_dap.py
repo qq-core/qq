@@ -166,14 +166,14 @@ class Client:
 
 
 @contextlib.contextmanager
-def session(opts, folder, *, eof=False):
+def session(opts, folder, *, eof=False, formatters=ROOT / "editors/vscode"):
     cmd = [
         opts.qq,
         "dap",
         "--adapter",
         opts.adapter,
         "--formatters",
-        ROOT / "editors/vscode",
+        formatters,
     ]
     with (
         tempfile.TemporaryDirectory(prefix="qq dbg ") as temp,
@@ -379,6 +379,31 @@ def no_adapter(qq, folder):
         require(response["command"] == "initialize" and "lldb-dap" in response["message"], response)
 
 
+def linked_sources(opts):
+    with tempfile.TemporaryDirectory(prefix="qq source identities ") as td:
+        folder = Path(td).resolve()
+        physical = folder / "sources"
+        physical.mkdir()
+        logical = folder / 'linked "sources" ☃'
+        logical.symlink_to(physical, target_is_directory=True)
+        actual = physical / "main.qq"
+        alias = logical / actual.name
+        actual.write_text(
+            "visit(n uint) uses io:\n print_u(n)\n\nmain() uses io:\n visit(1)\n visit(2)\n",
+            encoding="utf-8",
+        )
+        for program, source, cleared in (
+            (actual.name, alias, actual),
+            (str(alias), actual, alias),
+        ):
+            with session(opts, logical) as client:
+                thread, top = client.stop_at(program, source, 2, cwd=".")
+                require(client.watch(top, "n") == "1", top)
+                reply = client.request("setBreakpoints", source={"path": str(cleared)}, breakpoints=[])
+                require(reply["breakpoints"] == [], reply)
+                client.finish(thread)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -386,6 +411,8 @@ def main():
     parser.add_argument("--verbose", action="store_true")
     opts = parser.parse_args()
     opts.qq = opts.qq.resolve()
+    if opts.adapter == "lldb":
+        linked_sources(opts)
     with tempfile.TemporaryDirectory(prefix="qq debug ☃ ") as td:
         folder = Path(td)
         no_adapter(opts.qq, folder)

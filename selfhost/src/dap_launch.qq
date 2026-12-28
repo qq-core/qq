@@ -95,11 +95,13 @@ pkg prepare(out,issue *Buf,seq uint,args,bin,backend,printer str,entry *dap_entr
  if !(direct in "true","false"): return _fail(issue,"Expected true or false for direct.")
  source_root=""
  build_dir=""
+ // Match the resolved paths that LLDB receives in source breakpoint requests.
+ if backend=="lldb"||direct=="true":
+  src=pkg_cache.canon(&sp,src)
+  if src.len==0: return _fail(issue,"Cannot resolve the qq source file.")
  if direct=="true":
   // Keep the compiler's source root independent of the inferior's cwd.
   // GDB searches --directory. LLDB needs every module under its source map.
-  src=pkg_cache.canon(&sp,src)
-  if src.len==0: return _fail(issue,"Cannot resolve the qq source file.")
   if backend!="lldb": src=join2(&sp,"./",pkg_paths.relative(&sp,root,src))
   else:
    parent=str.path_dir(src)
