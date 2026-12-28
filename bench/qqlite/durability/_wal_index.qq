@@ -31,7 +31,13 @@ pkg interrupted(f *fs.File) bool!io uses io:
  b=buf[48..] as str
  if a==b||a[..16]!=b[..16]||a[20..32]!=b[20..32]: return false
  if bytes.read_u32_le(a,0)!=3007000||a[12]!=1||a[13]>1: return false
- bytes.read_u32_le(b,16)==0&&(_intact(a)||_intact(b))
+ if bytes.read_u32_le(b,16)==0: return _intact(a)||_intact(b)
+ // The second copy is written first. A short write may clear only
+ // the low bytes of mxFrame, leaving the rest of the old header intact.
+ for i in 16..19:
+  if b[i]!=0: break
+  if b[i+1..]==a[i+1..]: return _intact(a)
+ false
 
 _decode(raw str) Info!Err:
  raw.len>=136 else corrupt

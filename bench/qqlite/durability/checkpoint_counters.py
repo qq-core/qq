@@ -42,6 +42,38 @@ def recovered_index(fixture, progress, check, update, connect):
         return "truncate", result, image, 0
 
 
+def interrupted_reset(fixture, progress, check, update, probe):
+    with fixture() as (path, writer, reader, peer, source, log, index):
+        writer.execute("PRAGMA synchronous=NORMAL")
+        writer.executemany(update, [()] * 257)
+        if writer.execute("PRAGMA wal_checkpoint(FULL)").fetchone() != (0, 257, 257):
+            raise ValueError("expected a completed backfill at frame 257")
+        header = os.pread(index.fileno(), 96, 0)
+        if header[:48] != header[48:] or header[16:20] != struct.pack("<I", 257):
+            raise ValueError("expected identical published WAL headers")
+        if probe:
+            # A prefix write cannot leave the low byte set and clear the next one.
+            if os.pwrite(index.fileno(), b"\0", 65) != 1:
+                raise ValueError("could not model a conflicting frame count")
+            if progress(path, peer, "truncate") != (1, -1, -1):
+                raise ValueError("treated conflicting WAL headers as a partial reset")
+            if os.pwrite(index.fileno(), header[65:66], 65) != 1:
+                raise ValueError("could not restore the second header")
+        # TRUNCATE writes the second copy first. A stop after byte 17
+        # changes its little-endian frame count from 257 to 256.
+        if os.pwrite(index.fileno(), header[:16] + b"\0", 48) != 17:
+            raise ValueError("could not model a short WAL header reset")
+        image = source.read()
+        source.seek(0)
+        result = progress(path, peer, "truncate")
+        if result != (0, 0, 0) or os.fstat(log.fileno()).st_size or source.read() != image:
+            raise ValueError(f"TRUNCATE after a partial frame count reset returned {result}")
+        check(peer, 257)
+        writer.execute(update)
+        check(reader, 258)
+        return "truncate", result, image, 0
+
+
 def interrupted_done(fixture, progress, check, update, connect, pinned, reject):
     with fixture() as (path, writer, reader, peer, source, log, index):
         writer.execute("PRAGMA synchronous=OFF")
@@ -120,7 +152,8 @@ def interrupted_done(fixture, progress, check, update, connect, pinned, reject):
 
 
 def exercise(fixture, progress, check, update, connect, reject):
-    events = [recovered_index(fixture, progress, check, update, connect)]
+    events = [recovered_index(fixture, progress, check, update, connect),
+              interrupted_reset(fixture, progress, check, update, reject is not None)]
     with fixture() as (path, writer, _, peer, source, log, index):
         writer.execute(update)
         if writer.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone() != (0, 1, 1):
