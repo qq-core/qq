@@ -97,11 +97,13 @@ pkg st_opt_tag(g *RGen,base,rs,isz,off uint) uses alloc:
  if done!=NO: g.a.patch_j_here(done)
 
 pkg bind_opt_cond(g *RGen,ct,lid,vt,cslot,eid uint) uses alloc:
- if g.sm.is_opt(ct)&&is_scalar(g.sm,vt):
-  off=opt_value_off(g,eid);width=val_width(g,vt)
-  if width>1&&!_aligned(off,width):
-   ld_w_fp(g,T0,cslot);ld_opt_addr(g,T0,vt,off);st_loc(g,lid,vt);return
- bind_cond(g,ct,lid,vt,cslot)
+ if !g.sm.is_opt(ct) {ld_val_fp(g,cslot,vt);st_loc(g,lid,vt);return}
+ ld_w_fp(g,T0,cslot)
+ if is_scalar(g.sm,vt):
+  ld_opt_addr(g,T0,vt,opt_value_off(g,eid));st_loc(g,lid,vt)
+ else:
+  d=g.loc_off[lid];fp_addr(g,T1,d)
+  emit_copy(g,T1,T0,g.sm.ty_size(vt),rv_inline_copy.place_offsets(g,eid,d))
 
 // Match the 8-byte payload and its second word for the tag and padding.
 _st_opt_pair(g *RGen,base,off uint) uses alloc:
@@ -116,20 +118,28 @@ _st_opt_pair(g *RGen,base,off uint) uses alloc:
  _st_tag_bytes(g,base,T1,8)
  if done!=NO: g.a.patch_j_here(done)
 
-// An RV64 scalar optional can use two word stores into its return slot.
-// Let the call allocate its usual aligned result before copying to a packed field.
+// Linux callees use word copies for short results. Raw callees only use
+// that shortcut for a word-sized optional payload and its tag.
+_needs_slot(g *RGen,ty,dst uint) bool:
+ if (dst&7)==0||!has_sret(g.sm,ty): return false
+ if g.is_raw:
+  if !g.sm.is_opt(ty): return false
+  inn=g.sm.unwrap_opt(ty)
+  return is_scalar(g.sm,inn)&&g.sm.ty_size(inn)==8
+ n=g.sm.ty_size(ty)
+ if n<=1||n>inline_bytes(g): return false
+ width=8
+ while width>n: width>>=1
+ (dst&(width-1))!=0
+
 pkg emit_opt_call(g *RGen,eid uint,ex Expr,dst uint) uses alloc mem:
  ty=g.sm.einfo[eid].ty
- if (dst&7)==0||!g.sm.is_opt(ty) {rv64_call.emit_call(g,eid,ex,dst);return}
- inn=g.sm.unwrap_opt(ty)
- if !is_scalar(g.sm,inn)||g.sm.ty_size(inn)!=8||!_native_call(g,ex) {
-  rv64_call.emit_call(g,eid,ex,dst);return
- }
+ if !_needs_slot(g,ty,dst)||!_native_call(g,ex) {rv64_call.emit_call(g,eid,ex,dst);return}
  rv64_call.emit_call(g,eid,ex,0)
  fp_addr(g,T0,dst)
  failed=NO
  if g.sm.einfo[eid].fallible {g.a.slli(T2,A1,32);failed=g.a.b_fwd(BR_NE,T2,ZERO)}
- rv_inline_copy.emit(&g.a,T0,A0,16,dst)
+ rv_inline_copy.emit(&g.a,T0,A0,g.sm.ty_size(ty),dst)
  if failed!=NO: g.a.patch_j_here(failed)
  g.a.mv(A0,T0)
 
@@ -159,7 +169,7 @@ pkg emit_opt_assign(g *RGen,st Stmt,ty,slot uint) uses alloc mem:
  if g.a.rv64&&sc&&isz==8: _st_opt_pair(g,T0,off)
  else:
   if sc: st_opt_val_addr(g,T0,inn,off)
-  else {fp_addr(g,T1,tmp);emit_copy(g,T0,T1,isz)}
+  else {fp_addr(g,T1,tmp);emit_copy(g,T0,T1,isz,rv_inline_copy.place_offsets(g,st.a,tmp))}
   ld_w_fp(g,T0,slot);g.a.li(A0,1);st_opt_tag(g,T0,A0,isz,off)
  g.a.patch_j_here(done)
 
@@ -168,13 +178,20 @@ pkg emit_opt_assign(g *RGen,st Stmt,ty,slot uint) uses alloc mem:
 pkg ld_reg(g *RGen,rd,base,off,ty,sid uint) uses alloc:
  _ld_place(g,ty,rd,base,off as int,A1,g.sm.structs[sid].is_packed)
 
-pkg byte_field(g *RGen,eid,ty uint) bool:
- if !safety_flags.packed_place(g.sm,eid): return false
+// Zero permits a natural load. NO means the byte address is dynamic.
+_byte_offset(g *RGen,eid,ty uint) uint:
+ if !safety_flags.packed_place(g.sm,eid,project_optionals=true): return 0
  width=val_width(g,ty)
- width>1&&!_aligned(opt_frame_off(g,eid),width)
+ if width<=1: return 0
+ slot=opt_frame_off(g,eid)
+ if _aligned(slot,width): 0 else: slot
+
+pkg byte_field(g *RGen,eid,ty uint) bool: _byte_offset(g,eid,ty)!=0
 
 pkg ld_field(g *RGen,eid,ty,rd,base uint,off int=0,hi uint=A1) uses alloc:
- _ld_place(g,ty,rd,base,off,hi,byte_field(g,eid,ty))
+ slot=_byte_offset(g,eid,ty)
+ if slot!=0&&slot<=2048&&rd==base&&off==0 {base=FP;off=0-(slot as int)}
+ _ld_place(g,ty,rd,base,off,hi,slot!=0)
 
 _ld_place(g *RGen,ty,rd,base uint,off int,hi uint,unaligned bool) uses alloc:
  width=val_width(g,ty)

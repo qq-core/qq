@@ -99,7 +99,9 @@ _load_lval(g *RGen, eid, ty, dst uint):
  if rv64_mem.try_load_lval_to(g, eid, ty, A0): return
  emit_addr(g, eid)
  if is_scalar(g.sm,ty): ld_field(g,eid,ty,A0,A0)
- elif dst != 0 { fp_addr(g, T0, dst); emit_copy(g, T0, A0, g.sm.ty_size(ty)); fp_addr(g, A0, dst) }
+ elif dst!=0:
+  fp_addr(g,T0,dst);emit_copy(g,T0,A0,g.sm.ty_size(ty),rv_inline_copy.place_offsets(g,eid,dst))
+  fp_addr(g,A0,dst)
 
 _call_str_eq_slot_expr(g *RGen, ls, re uint):
  rex = g.sm.ctx.exprs[re]
@@ -181,7 +183,9 @@ _emit_val(g *RGen, eid, dst uint):
    g.a.patch_j_here(j_ok)
    if ei.ty != T_VOID:
     if sc: ld_opt_addr(g,A0,ei.ty,opt_value_off(g,ex.a))
-    elif dst != 0 { fp_addr(g, T0, dst); emit_copy(g, T0, A0, isz); fp_addr(g, A0, dst) }
+    elif dst!=0:
+     fp_addr(g,T0,dst);emit_copy(g,T0,A0,isz,rv_inline_copy.place_offsets(g,ex.a,dst))
+     fp_addr(g,A0,dst)
    emit_expr_acts(g, eid); return
   emit_val(g, ex.a, dst)
   if g.sm.einfo[ex.a].fallible:
@@ -277,7 +281,7 @@ _emit_coalesce(g *RGen, ex Expr, ty, dst uint):
  isz = g.sm.ty_size(ty); sc = is_scalar(g.sm, ty); d = if sc: 0 elif dst != 0: dst else: alloc_tmp_ty(g, ty)
  emit_val(g, ex.a, 0); g.a.load_sz(T0, A0, isz as int, 1, false); j_no = g.a.b_fwd(BR_EQ, T0, ZERO)
  if sc: ld_opt_addr(g,A0,ty,opt_value_off(g,ex.a))
- else {fp_addr(g,T0,d);emit_copy(g,T0,A0,isz)}
+ else {fp_addr(g,T0,d);emit_copy(g,T0,A0,isz,rv_inline_copy.place_offsets(g,ex.a,d))}
  j_end = g.a.j_fwd(); g.a.patch_j_here(j_no)
  emit_coerce(g, ex.b, ty, if sc: 0 else: d); g.a.patch_j_here(j_end)
  if !sc: fp_addr(g, A0, d)

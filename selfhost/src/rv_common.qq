@@ -337,16 +337,14 @@ pkg match_value(g *RGen,scrut uint) (uint,bool):
   return (g.sm.tys[ty].a,true)
  (ty,false)
 
-// Unknown raw pointers have only byte alignment. Frame copies pass both offsets.
-emit_copy(g *RGen,dst,src,n uint,offsets uint=1) uses alloc:
+// Frame slots and projected places pass both offsets. Unknown raw addresses admit bytes only.
+emit_copy(g *RGen,dst,src,n uint,offsets uint=NO) uses alloc:
  if n==0||dst==src: return
- if n <=inline_bytes(g): rv_inline_copy.emit(&g.a,dst,src,n,if g.is_raw: offsets else: 0)
+ if n <=inline_bytes(g): rv_inline_copy.emit(&g.a,dst,src,n,if offsets==NO&&!g.is_raw: 0 else: offsets)
+ elif src==ZERO {g.a.mv(A0,dst);g.a.li(A1,0);g.a.li(A2,n);call_rt(g,RT_MEMSET)}
  else: rv_inline_copy.memmove(g,dst,src,n)
 
-emit_zero(g *RGen,dst,n uint,off uint=1) uses alloc:
- if n==0: return
- if n <=inline_bytes(g): rv_inline_copy.emit(&g.a,dst,ZERO,n,if g.is_raw: off else: 0)
- else {g.a.mv(A0,dst);g.a.li(A1,0);g.a.li(A2,n);call_rt(g,RT_MEMSET)}
+emit_zero(g *RGen,dst,n uint,off uint=NO) uses alloc: emit_copy(g,dst,ZERO,n,off)
 
 emit_zero_fp(g *RGen,off,n uint) uses alloc:
  if n!=0&&!rv_inline_copy.emit_frame(g,off,0,n,true) {fp_addr(g,T3,off);emit_zero(g,T3,n,off)}
@@ -452,10 +450,6 @@ emit_match_drops(g *RGen, arm_idx, sslot, sty, p_n uint) uses alloc:
   vid = ud.idx >> 16; foff = drop_plan.match_offset(g.sm, sty, ud.idx); j_sk = NO
   if p_n > 1 && ud.idx != NO { ld_fp_sc(g, T0, sslot, g.sm.enums[g.sm.tys[sty].a].tag_ty()); g.a.li(T1, vid); j_sk = g.a.b_fwd(BR_NE, T0, T1) }
   call_close_slot(g, sslot - foff, ud.cfid, false); if j_sk != NO: g.a.patch_j_here(j_sk)
-
-bind_cond(g *RGen, ct, lid, vt, cslot uint) uses alloc:
- if g.sm.is_opt(ct) { ld_w_fp(g, T0, cslot); if is_scalar(g.sm, vt) { ld_val_addr(g, T0, vt); st_loc(g, lid, vt) } else { fp_addr(g, T1, g.loc_off[lid]); emit_copy(g, T1, T0, g.sm.ty_size(vt)) } }
- else { ld_val_fp(g, cslot, vt); st_loc(g, lid, vt) }
 
 bind_match(g *RGen, sslot, sty, first, pid uint) uses alloc:
  sm = g.sm; pi = sm.pinfo[pid]; base = sm.pinfo[first]; if pi.vid == NO || pi.is_const: return

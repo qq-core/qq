@@ -17,6 +17,7 @@ pkg try_emit(g *RGen, eid uint) bool uses alloc mem:
  size = sm.ty_size(ty)
  if size == 0 || (size & 7) != 0 || sm.ty_align(ty) < 8: return false
  if !_small_place(g, eid, size) && !bk_ret_place.is_stable(sm, eid): return false
+ if size<=inline_bytes(g)&&(rv_inline_copy.place_offsets(g,eid,0)&7)!=0: return false
  rv64_expr.emit_val(g, eid, 0)
  if size <= inline_bytes(g):
   // Read the whole value before writing a possibly overlapping result.

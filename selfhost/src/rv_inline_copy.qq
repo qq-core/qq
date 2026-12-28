@@ -28,6 +28,7 @@ pkg _pair_frame_off(g *RGen,eid,depth uint) uint:
  if ei.rk==RK_LOCAL&&ex.kind==EK_IDENT:
   if ei.r1>=g.loc_off.len||g.loc_off[ei.r1]==0: return NO
   return g.loc_off[ei.r1]
+ if ex.kind==EK_TRY&&ei.rk==RK_OPT_TRY: return _pair_frame_off(g,ex.a,depth+1)
  if ex.kind==EK_FIELD&&ei.rk==RK_FIELD&&ei.r3==0:
   base=_pair_frame_off(g,ex.a,depth+1)
   off=g.sm.sfields[g.sm.structs[ei.r1].f_s+ei.r2].off
@@ -45,9 +46,23 @@ pkg _pair_frame_off(g *RGen,eid,depth uint) uint:
 
 pkg frame_off(g *RGen,eid uint) uint: _pair_frame_off(g,eid,0)
 
+// A packed parent can weaken the alignment of an otherwise ordinary child.
+pkg place_offsets(g *RGen,eid,other uint) uint:
+ if g.is_raw: return 1
+ off=rv_packed_opt.opt_frame_off(g,eid)
+ if off==NO:
+  if safety_flags.packed_place(g.sm,eid,project_optionals=true): return 1
+  ei=g.sm.einfo[eid]
+  if ei.rk in RK_FIELD,RK_SELF_FIELD,RK_WITH_FIELD:
+   sid=if ei.rk==RK_WITH_FIELD: ei.r4 else: ei.r1
+   si=&g.sm.structs[sid]
+   off=si.align|g.sm.sfields[si.f_s+ei.r2].off
+  else: off=g.sm.ty_align(ei.ty)
+ off|other
+
 pkg can_store_pair(g *RGen,eid,ty uint) bool:
  if g.sm.tys[ty].kind!=tys.K_STRUCT||g.sm.ty_size(ty)!=16: return false
- if !g.is_raw: return true
+ if !g.is_raw: return (place_offsets(g,eid,0)&7)==0
  if g.sm.ty_align(ty)<8: return false
  off=frame_off(g,eid)
  off!=NO&&(off&7)==0

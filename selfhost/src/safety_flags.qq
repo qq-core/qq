@@ -9,13 +9,15 @@ NO_DEFAULT = ALL & (~NONNULL) // The default value need not initialize this chil
 
 // Inline fields and array elements share storage. Follow a pointer only
 // far enough to check the record it designates.
-pkg packed_place(sm *Sema,id uint) bool:
+// On RISC-V, unwrapping an optional may leave its payload in place.
+pkg packed_place(sm *Sema,id uint,project_optionals bool=false) bool:
  while id<sm.ctx.exprs.len:
   ex=&sm.ctx.exprs[id];ei=&sm.einfo[id]
   if ex.kind==EK_IDENT:
    if ei.rk==RK_SELF_FIELD: return sm.structs[ei.r1].is_packed
    return ei.rk==RK_WITH_FIELD&&sm.structs[ei.r4].is_packed
   if ex.kind==EK_CAST&&ei.ty!=NO&&ei.ty==sm.einfo[ex.b].ty {id=ex.b;continue}
+  if project_optionals&&ex.kind==EK_TRY&&ei.rk==RK_OPT_TRY {id=ex.a;continue}
   if !(ex.kind in EK_FIELD,EK_INDEX): return false
   id=ex.a;bt=sm.einfo[id].ty
   if bt>=sm.tys.len: return false

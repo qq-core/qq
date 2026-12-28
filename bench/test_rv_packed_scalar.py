@@ -10,6 +10,38 @@ import tempfile
 from emu_smoke import HAS_UNICORN, run_elf_rv64, run_raw_rv32_kernel, run_raw_rv64_kernel
 
 ROOT = Path(__file__).resolve().parents[1]
+OPTIONAL_AGGREGATES = """
+struct Pair: lo uint, hi uint
+packed struct Row: head byte, value ?Pair, tail byte
+
+pick(p const *Row) ?uint:
+ pair = p.value?
+ assert(pair.hi==~pair.lo && pair.lo==p.value?.lo)
+ pair.lo
+
+supply(count *uint, x uint) Pair uses mem:
+ *count+=1
+ Pair{x,~x}
+
+set(p *Row,count *uint,x uint) uses mem:
+ p.value ??= supply(count,x)
+
+main() int uses mem:
+ x uint = 0x8afdba80666ee77a
+ row = Row{17,none,19}
+ count uint = 0
+ assert(pick(&row)==none)
+ set(&row,&count,x)
+ set(&row,&count,31)
+ pair = row.value ?? supply(&count,41)
+ assert(count==1 && pair.lo==x && pair.hi==~x)
+ assert((pick(&row) ?? 0)==x)
+ if v = row.value: assert(v.lo==x && v.hi==~x)
+ else: assert(false)
+ assert(row.head==17 && row.tail==19)
+ 7
+"""
+
 SOURCE = """
 struct AlignedRow:
  before byte
@@ -256,6 +288,28 @@ main() int uses mem:
  return 7
 """
 
+AGGREGATES = """
+struct Pair: lo uint, hi uint
+packed struct Row: head byte, pair Pair, spare ?uint, tail byte
+
+make(x uint) Pair: Pair{x,~x}
+read(p const *Row) Pair: p.pair
+
+update(p *Row,x uint) bool:
+ value=Pair{x,~x}
+ p.pair=value
+ copy=p.pair
+ copy.lo==x && copy.hi==~x
+
+main() int:
+ row=Row{17,make(3),none,19}
+ pair=read(&row)
+ assert(pair.lo==3 && pair.hi==~(3 as uint))
+ assert(update(&row,0x8afdba80666ee77a))
+ assert(row.head==17 && row.tail==19 && row.spare==none)
+ 7
+"""
+
 
 def run_matrix(qq, work, source, fixture, label, extra_flags, build_env):
     source.write_text(fixture.lstrip(), encoding="utf-8")
@@ -274,16 +328,16 @@ def run_matrix(qq, work, source, fixture, label, extra_flags, build_env):
             print(f"PASS RV{bits} {mode} {label}")
 
 
-def run_float_reads(qq, work, build_env):
-    source = work / "floats.qq"
-    source.write_text(FLOAT_FIELDS.lstrip(), encoding="utf-8")
+def run_linux(qq, work, fixture, label, build_env):
+    source = work / "linux.qq"
+    source.write_text(fixture.lstrip(), encoding="utf-8")
     for mode, flags in (("development", []), ("release", ["--release"])):
-        image = work / f"rv64-{mode}-floats"
+        image = work / f"rv64-{mode}-linux"
         cmd = [str(qq), "build", *flags, "--verify-output", "-t", "riscv64-linux", "-o", str(image), str(source)]
         subprocess.run(cmd, check=True, timeout=60, env=build_env)
-        result = run_elf_rv64(image, aligned_reads=True)
+        result = run_elf_rv64(image, aligned_reads=True, aligned_writes=True)
         assert result == (7, b"", b""), result
-        print(f"PASS RV64 {mode} packed floating-point fields")
+        print(f"PASS RV64 Linux {mode} {label}")
 
 
 def main():
@@ -297,7 +351,15 @@ def main():
     qq = args.qq.resolve()
     with tempfile.TemporaryDirectory(prefix="qq_rv_packed_scalar_") as temporary:
         work = Path(temporary)
-        run_float_reads(qq, work, build_env)
+        run_linux(qq, work, OPTIONAL_AGGREGATES, "packed optional records", build_env)
+        run_matrix(
+            qq, work, work / "optional.qq", OPTIONAL_AGGREGATES, "packed optional records",
+            ["--stack-limit", "4096"], build_env,
+        )
+        run_linux(qq, work, FLOAT_FIELDS, "packed floating-point fields", build_env)
+        run_linux(qq, work, SOURCE, "packed scalar and pointer payloads", build_env)
+        run_linux(qq, work, FIELD_STORES, "packed array copies", build_env)
+        run_linux(qq, work, AGGREGATES, "packed record copies and clears", build_env)
         run_matrix(
             qq, work, work / "packed.qq", SOURCE, "packed scalar, pointer and aligned controls",
             ["--stack-limit", "4096"], build_env,

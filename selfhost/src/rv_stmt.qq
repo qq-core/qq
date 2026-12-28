@@ -86,7 +86,8 @@ pkg assign_addr(g *RGen,st Stmt,tt uint,ra drop_plan.RepAct) uses alloc mem:
   else:
    ts=alloc_tmp_ty(g,tt);_coerce(g,st.c,tt,ts)
    if ra.kind==drop_plan.REP_ADDR: call_close_slot(g,slot,ra.cfid,true)
-   ld_w_fp(g,T0,slot);fp_addr(g,T1,ts);emit_copy(g,T0,T1,g.sm.ty_size(tt))
+   ld_w_fp(g,T0,slot);fp_addr(g,T1,ts)
+   emit_copy(g,T0,T1,g.sm.ty_size(tt),rv_inline_copy.place_offsets(g,st.a,ts))
   return
  if st.b==AO_QQ {emit_opt_assign(g,st,tt,slot);return}
  if !g.a.rv64&&g.sm.is_float(tt) {set_err(g,"riscv32-raw: floating-point not supported on RV32IM");return}
