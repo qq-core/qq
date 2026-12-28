@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 
-from test_mod_cache_check import ROOT, Trial, change
+from test_mod_cache_check import ROOT, Trial, change, require_running_image
 
 
 def cases():
@@ -42,9 +42,13 @@ def check(trial, kind, source, old, new):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("this regression requires Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
+    if not require_running_image():
+        return
     for kind, source, old, new in cases():
         with tempfile.TemporaryDirectory(prefix="qq_check_callable_") as tmp:
             check(Trial(Path(tmp).resolve(), args.qq.resolve()), kind, source, old, new)

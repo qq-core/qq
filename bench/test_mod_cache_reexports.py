@@ -4,7 +4,7 @@ from argparse import ArgumentParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from test_mod_cache_check import ROOT, Trial, change
+from test_mod_cache_check import ROOT, Trial, change, require_running_image
 
 MEMBERS = "Pair,Mode,K,id,bias"
 PROVIDER = "struct Pair: a,b uint\nenum Mode: off on\nconst K=5\nid<T>(x T) T: x\nbias() uint: 3\n"
@@ -75,6 +75,8 @@ def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
+    if not require_running_image():
+        return
     with TemporaryDirectory(prefix="qq_check_reexports_") as path:
         exercise(Trial(Path(path).resolve(), args.qq.resolve()))
     print("PASS same-stamp transitive checked interfaces", flush=True)

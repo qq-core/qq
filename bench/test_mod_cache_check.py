@@ -330,10 +330,34 @@ main() int: pad()+probe<uint[2]>()
             self.cache.chmod(0o700)
 
 
+def require_running_image():
+    if Path("/proc/self/exe").is_symlink():
+        return True
+    print("SKIP checked cache replay requires /proc/self/exe", flush=True)
+    return False
+
+
+def check_without_running_image(trial):
+    trial.compare()
+    change(trial.core, "value() uint: missing()\n")
+    error = trial.compare(1)
+    assert b"E108" in error[1] + error[2], error
+    change(trial.core, CORE)
+    trial.compare()
+    assert not any(trial.records(kind) for kind in ("ok", "graph", "qmi"))
+
+
 def main():
+    if not __debug__:
+        raise SystemExit("this regression requires Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
+    if not require_running_image():
+        with tempfile.TemporaryDirectory(prefix="qq_check_no_running_image_") as tmp:
+            check_without_running_image(Trial(Path(tmp).resolve(), args.qq.resolve()))
+        print("PASS fresh checks without a running compiler image handle", flush=True)
+        return
     for group in ("overlays", "guard_form", "damage", "interfaces", "cycles_and_types", "resolution",
                   "diagnostics", "compiler_image", "source_labels", "deterministic_and_concurrent"):
         with tempfile.TemporaryDirectory(prefix="qq_check_modules_") as tmp:

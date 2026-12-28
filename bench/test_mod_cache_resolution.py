@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from test_mod_cache_check import ROOT, change
+from test_mod_cache_check import ROOT, change, require_running_image
 
 
 class Project:
@@ -97,6 +97,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
+    if not require_running_image():
+        return
     for test in (package_boundary, manifest_binding):
         with tempfile.TemporaryDirectory(prefix="qq_cache_resolution_") as directory:
             test(Project(Path(directory).resolve(), args.qq.resolve()))
