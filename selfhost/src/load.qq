@@ -336,7 +336,7 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
  fresh ?const *Manifest=none,budget ?*load_overlay.Budget=none,include_dev bool=false,test_source ?str=none,
  snapshot ?*load_overlay.Snapshot=none,probe bool=false,peer_names ?const []str=none,audit bool=false) bool uses alloc mem io:
  count=0
- if !probe: plan.changed=false
+ if !probe { plan.changed=false; ctx.sdk_module_hint.clear() }
  lsp=pool_new();dc=_dc_new();win=source_path.windows(files)
  if !probe: ctx.source_windows=win
  elif ctx.source_windows!=win: return false
@@ -488,12 +488,13 @@ _load(ctx *Ctx,files const *Vec<str>,edits const []Edit,plan *query_cache.Plan,d
  ok=rq.finish(ctx,&sc,plan,count,ok)
  if ok:
   for b in bindings:
-   target=sc.seen.get(b.path) ?? NO
-   if ctx.imports[b.slot].target!=target { ctx.imports[b.slot].target=target; plan.changed=true }
-   elif target==NO && str.starts_with(ctx.imports[b.slot].path,"std/"): plan.changed=true
+   slot=b.slot; target=sc.seen.get(b.path) ?? NO
+   if ctx.imports[slot].target!=target { ctx.imports[slot].target=target; plan.changed=true }
+   if target==NO && str.starts_with(ctx.imports[slot].path,"std/"):
+    plan.changed=true; if tstd.len>0: suggest.native_sdk_hint(ctx,slot,tstd_c)
  if ok && (ctx.errs==0 || docs.len>0): source_path.assign_origins(ctx,&lsp,&q,&seen_p,tstd_c,plan,test_source!=none)
  if ok&&ctx.errs==0: pkg_policy.bind(ctx,&ps,plan,audit)
  if docs.len>0 && ps.deps.len>0: pkg_resolve.editor_roots(ctx,&ps)
  if out=peers: opened.publish(&ctx.sp,out)
- plan.locked=ps.has_lock || ps.deps.len!=0; ctx.sdk_module_hint=suggest.native_sdk_hint
+ plan.locked=ps.has_lock || ps.deps.len!=0
  ok && ctx.errs == 0

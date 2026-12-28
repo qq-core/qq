@@ -341,7 +341,7 @@ struct Ctx:
  variants Vec<Variant>
  imethods Vec<IfaceMethod>
  ext_clauses Vec<ExtClause>
- sdk_module_hint ?fn(str) Buf
+ sdk_module_hint Vec<Buf>
  strs Vec<str>
  ids Vec<uint>
  tys Vec<TyExpr>
@@ -438,6 +438,7 @@ Ctx.catch_matches(ca CatchArm, code uint) bool:
  ca.tag_n == 0
 
 Ctx.close() uses alloc:
+ sdk_module_hint.close()
  terminal_columns.close()
  package_aliases.close(); package_alias_pool.close(); package_modules.close()
  grants.close(); editor_roots.close(); error_alias_sites.close(); files.close(); mods.close(); imports.close(); imp_items.close(); decls.close()
