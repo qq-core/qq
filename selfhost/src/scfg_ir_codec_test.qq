@@ -1,0 +1,5 @@
+import ast: NO
+import scfg_ir: compose_field_key
+
+test "field projection preserves a missing place":
+ assert(compose_field_key(NO,0)==NO)

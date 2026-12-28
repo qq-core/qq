@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Pair-check scalar reads through inline fields of copied records."""
 import argparse
+import json
+import os
 from collections import Counter
 from pathlib import Path
+import subprocess
 import tempfile
 
 from test_scfg_cutover_gate import ROOT, check
@@ -286,6 +289,17 @@ f() uint:
             yield "deep_replace_empty_sibling", head + both, [("E123", 14, 4)]
 
 
+def check_missing_place(binary):
+    source = ROOT / "selfhost/src/scfg_ir_codec_test.qq"
+    process = subprocess.run(
+        [binary, "test", "-t", "interp", "--no-cache", "--json", source],
+        cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")), capture_output=True, text=True, timeout=90,
+    )
+    report = json.loads(process.stdout)
+    if process.returncode or (report.get("total"), report.get("passed")) != (1, 1):
+        raise AssertionError((binary, "missing-place projection test failed", report, process.stderr))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stage0", required=True, type=Path)
@@ -294,6 +308,8 @@ def main():
     compilers = args.stage0.resolve(), args.selfhost.resolve()
     if compilers[0].samefile(compilers[1]):
         parser.error("Stage 0 and Selfhost must be distinct executables")
+    for binary in compilers:
+        check_missing_place(binary)
     (ROOT / "target").mkdir(exist_ok=True)
     passed = total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_scalar_fields_", dir=ROOT / "target") as folder:
