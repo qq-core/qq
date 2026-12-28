@@ -95,6 +95,7 @@ extern "sqlite3_bind_double" _real_arg(stmt *sqlite3_stmt,index i32,value f64) i
 extern "qq_sqlite_bind_int64" _int_arg(stmt *sqlite3_stmt,index i32,value i64) i32 uses io mem
 extern "sqlite3_bind_null" _null_arg(stmt *sqlite3_stmt,index i32) i32 uses io mem
 extern "sqlite3_step" _step(stmt *sqlite3_stmt) i32 uses io mem
+extern "sqlite3_reset" _reset(stmt *sqlite3_stmt) i32 uses io mem
 extern "sqlite3_column_count" _columns(stmt *sqlite3_stmt) i32 uses io mem
 extern "sqlite3_column_type" _type(stmt *sqlite3_stmt,col i32) i32 uses io mem
 extern "qq_sqlite_column_data" _data(stmt *sqlite3_stmt,col i32,blob bool) uint uses io mem
@@ -141,6 +142,10 @@ _bind(stmt *sqlite3_stmt,i i32,param Param) !Error uses io mem:
   .blob(b):
    if b.len>_MAX_I32||_bind_data(stmt,i,b.ptr as uint,b.len as i32,true)!=_OK: fail bad_args
 
+_bind_all(stmt *sqlite3_stmt,args const []Param) !Error uses io mem:
+ if _parameters(stmt) as uint!=args.len: fail bad_args
+ for i,arg in args: _bind(stmt,(i+1) as i32,arg)?
+
 _statement(db *sqlite3,cmd Command) *sqlite3_stmt!Error uses io mem:
  sql=cmd.sql
  if sql.len==0||sql.len>_MAX_I32||!str.is_utf8(sql): fail bad_sql
@@ -149,13 +154,13 @@ _statement(db *sqlite3,cmd Command) *sqlite3_stmt!Error uses io mem:
  ready=false
  defer {if !ready: _=_finalize(stmt)}
  if end>sql.len: fail bad_sql
- if !_tail_empty(sql[end..]): fail bad_sql
- if _parameters(stmt) as uint!=cmd.args.len: fail bad_args
- for i,arg in cmd.args: _bind(stmt,(i+1) as i32,arg)?
+ if _skip_empty(sql[end..]).len!=0: fail bad_sql
+ _bind_all(stmt,cmd.args)?
  ready=true
  stmt
 
-_tail_empty(tail str) bool:
+// Skip whitespace, comments and empty statements between SQL commands.
+_skip_empty(tail str) str:
  i=0
  while i<tail.len:
   if str.is_space(tail[i])||tail[i] in '\x0b','\x0c',';' {i++;continue}
@@ -168,22 +173,47 @@ _tail_empty(tail str) bool:
   if i+1<tail.len&&tail[i]=='/'&&tail[i+1]=='*':
    i+=2
    while i+1<tail.len&&!(tail[i]=='*'&&tail[i+1]=='/'): i++
-   if i+1==tail.len: return true
+   if i+1>=tail.len: return ""
    i+=2
    continue
-  return false
- true
+  return tail[i..]
+ ""
 
-_exec(db *sqlite3,cmd Command,control bool) !Error uses io mem:
- stmt=_statement(db,cmd)?
+_control(db *sqlite3,sql str) !Error uses io mem:
+ stmt=_statement(db,Command{=sql})?
  defer: _=_finalize(stmt)
- // SQLite classifies COMMIT, ROLLBACK and SAVEPOINT as read-only.
- if !control&&(_readonly(stmt)!=0||_columns(stmt)!=0): fail wrong_mode
  if _step(stmt)!=_DONE: fail step_failed
+
+// Prepare schema changes separately. A repeated CREATE can fail at prepare time.
+_repeatable(sql str) bool:
+ s=_skip_empty(sql)
+ i=0
+ while i<s.len&&str.is_alpha(s[i]): i++
+ op=s[..i]
+ (str.eq_ignore_ascii(op,"insert")||str.eq_ignore_ascii(op,"replace")||
+  str.eq_ignore_ascii(op,"update")||str.eq_ignore_ascii(op,"delete")||str.eq_ignore_ascii(op,"with"))
+
+_writes(db *sqlite3,writes const []Command) !Error uses io mem:
+ i=0
+ while i<writes.len:
+  start=i
+  sql=writes[i].sql
+  stmt=_statement(db,writes[i])?
+  defer: _=_finalize(stmt)
+  // SQLite classifies COMMIT, ROLLBACK and SAVEPOINT as read-only.
+  if _readonly(stmt)!=0||_columns(stmt)!=0: fail wrong_mode
+  while true:
+   if _step(stmt)!=_DONE: fail step_failed
+   i++
+   if i==writes.len||writes[i].sql!=sql: break
+   if i==start+1&&!_repeatable(sql): break
+   if _reset(stmt)!=_OK: fail step_failed
+   // Reset retains bindings. Replace every slot, including explicit NULLs.
+   _bind_all(stmt,writes[i].args)?
 
 // SQLite can silently ignore this pragma when built without foreign keys.
 _foreign_keys(db *sqlite3) !Error uses io mem:
- _exec(db,Command{sql="PRAGMA foreign_keys=ON"},true)?
+ _control(db,"PRAGMA foreign_keys=ON")?
  stmt=_statement(db,Command{sql="PRAGMA foreign_keys"})?
  defer: _=_finalize(stmt)
  if _step(stmt)!=_ROW||_int(stmt,0)!=1: fail foreign_keys_unavailable
@@ -207,12 +237,12 @@ _transaction(path str,writes const []Command,read ?Command,busy_timeout_ms uint)
  db=trust {_connect(path,_READWRITE|_CREATE,busy_timeout_ms)? }
  defer: trust {_=_close(db)}
  trust {_foreign_keys(db)? }
- trust {_exec(db,Command{sql="BEGIN IMMEDIATE"},true)? }
+ trust {_control(db,"BEGIN IMMEDIATE")? }
  committed=false
- defer {if !committed: trust {_=_exec(db,Command{sql="ROLLBACK"},true)}}
- for cmd in writes: trust {_exec(db,cmd,false)? }
+ defer {if !committed: trust {_=_control(db,"ROLLBACK")}}
+ trust {_writes(db,writes)? }
  rows=if cmd=read: _query(db,cmd)? else: Rows{}
- trust {_exec(db,Command{sql="COMMIT"},true) !_: fail commit_failed}
+ trust {_control(db,"COMMIT") !_: fail commit_failed}
  committed=true
  rows
 

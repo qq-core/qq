@@ -47,7 +47,7 @@ def verify_database(project, storage):
     path = (project / "qq.sqlite").as_uri()
     with closing(sqlite3.connect(path + "?mode=ro", uri=True)) as db:
         expect_rows(db, "PRAGMA integrity_check", [("ok",)])
-        expect_rows(db, "SELECT 1 FROM sqlite_master WHERE name='qq_ref'", [])
+        expect_rows(db, "SELECT 1 FROM sqlite_master WHERE name IN ('qq_ref','qq_dup')", [])
         expect_rows(db, "SELECT name, amount FROM qq_item ORDER BY name", [("", 0), ("Ada", 42)])
         if storage:
             expect_rows(db, "SELECT * FROM qq_data", [(b"\x01\x00\xff\x7f", b"", -3.125, "after")])
@@ -98,7 +98,7 @@ def check_abi(cc, generated, sources, flags, project, expected):
         r'\b((?:qqx_|qq_ext)\d+)\([^\n;]*\)\s+QQ_SYM\("(\w+)"\);',
         generated.read_text(encoding="utf-8"),
     ) if symbol.startswith(("sqlite3_", "qq_sqlite_"))}
-    required = {"qq_sqlite_open", "qq_sqlite_prepare", "sqlite3_busy_timeout", "sqlite3_step"}
+    required = {"qq_sqlite_open", "qq_sqlite_prepare", "sqlite3_busy_timeout", "sqlite3_step", "sqlite3_reset"}
     if len(aliases) != expected or not required <= aliases.keys():
         raise AssertionError((expected, aliases))
     checked = generated.with_suffix(".abi.c")
@@ -196,7 +196,7 @@ def check(qq: Path, seed: Path | None = None, cc: str | None = None):
         run([qq, "check", "--dead", "--warn-leaks", "src/main.qq"], client, env=env)
         safety = json.loads(run([qq, "safety", "--json", "src/main.qq"], client, env=env).stdout)
         clean = ("root_extern", "root_unsafe_blocks", "root_uses_mem", "ownership_errors", "possible_leaks")
-        if not safety["ok"] or safety["extern"] != 19 or any(safety[key] != 0 for key in clean):
+        if not safety["ok"] or safety["extern"] != 20 or any(safety[key] != 0 for key in clean):
             raise AssertionError(safety)
         native, = safety["native_link"]
         if native["package"] != "sqlite" or native["c_sources"] != link["c_sources"]:

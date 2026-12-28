@@ -77,6 +77,33 @@ _read_failure(sql str) str uses alloc io:
  }
  "success"
 
+_rebind() bool uses alloc io:
+ a=[sqlite.Param.text("first"),sqlite.Param.blob("A" as const []byte)]
+ b=[sqlite.Param.null,sqlite.Param.blob("" as const []byte)]
+ sql="/* batch */  InSeRt INTO batch VALUES(?1,?2)"
+ writes=[
+  sqlite.Command{sql="CREATE TEMP TABLE batch(label,raw)"},
+  sqlite.Command{=sql args=a},sqlite.Command{=sql args=b},sqlite.Command{=sql args=a}
+ ]
+ read=sqlite.Command{sql="SELECT label,raw FROM batch ORDER BY rowid"}
+ rows=sqlite.transaction_query(_PATH,writes,read) !_: return false
+ defer: rows.close()
+ empty=rows.blob(1,1) else return false
+ if rows.len()!=3||rows.kind(1,0)!=sqlite.Kind.null||empty.len!=0: return false
+ if rows.text(0,0)!="first"||rows.text(2,0)!="first": return false
+ // A short argument list must not retain the previous value of ?2.
+ update="UPDATE qq_item SET amount=?1 WHERE name=?2"
+ args=[sqlite.Param.integer(13),sqlite.Param.text("Ada")]
+ changes=[sqlite.Command{sql=update =args},sqlite.Command{sql=update args=args[..1]}]
+ sqlite.transaction(_PATH,changes) !bad_args: return true !_: return false
+ false
+
+_repeat_failure(sql str,ddl bool) bool uses alloc io:
+ cmd=sqlite.Command{=sql}
+ writes=[cmd,cmd]
+ sqlite.transaction(_PATH,writes) !prepare_failed: return ddl !step_failed: return !ddl !_: return false
+ false
+
 _storage() bool uses alloc io:
  data byte[4]=[255,0,1,128]
  args=[sqlite.Param.blob(data[..]),sqlite.Param.blob(data[..0]),sqlite.Param.real(-3.125)]
@@ -178,6 +205,9 @@ main() i32 uses alloc io:
  defer: fresh.close()
  if fresh.len()!=1||fresh.width()!=1||fresh.text(0,0)!="Ada": return 45
  if !_storage(): return 10
+ if !_rebind(): return 54
+ if !_repeat_failure("CREATE TABLE qq_dup(n)",true): return 55
+ if !_repeat_failure("INSERT INTO qq_item VALUES ('Eve', 1)",false): return 56
  if !_empty_results(): return 46
  nan=[sqlite.Param.real(math.nan())]
  if _error(_PATH,sqlite.Command{sql="SELECT ?1" args=nan})!="bad_args": return 11
