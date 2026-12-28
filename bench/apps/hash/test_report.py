@@ -51,9 +51,14 @@ class ReportTest(unittest.TestCase):
         command = ["$QQ_BIN", "build", "--release", "$REPO/bench/apps/hash/hash.qq",
                    "--receipt", "$WORK/qq.json", "-o", "$WORK/bin/qq"]
         binaries["qq"].update(command=shlex.join(command), bytes=2, receipt_sha256=run.digest(self.build_receipt))
+        go = ["$GOROOT/bin/go", "build", "-p", "2", "-trimpath", "-o", "$WORK/bin/go", "$REPO/bench/apps/hash/hash.go"]
+        binaries["go"].update(command=shlex.join(go), go_environment=dict(
+            GOENV="off", GOFLAGS="", GOWORK="off", GOTOOLCHAIN="local", GOROOT="$GOROOT"))
         safety = dict.fromkeys(run.ROOT_CHECKS + run.GRAPH_COUNTS, 0)
         safety["reachable_trust_count"] = 8
-        host = dict(cpu_model="test", system="test", runtime_settings_sha256="0" * 64)
+        host = dict(cpu_model="test", system="test", runtime_settings_sha256="0" * 64,
+                    tools={"go": {"name": "go", "sha256": "d" * 64}},
+                    versions={"go": "go version go1.27.5 linux/amd64"})
         fixture = dict(files=1, input_bytes=1, manifest_sha256=run.digest(ref),
                        tree_sha256=run.tree_fingerprint(self.entry.parent))
         self.info = dict(base="test", host=host, sources={}, binaries=binaries, timer_sha256=run.digest(self.timer),

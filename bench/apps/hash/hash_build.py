@@ -10,6 +10,7 @@ import sys
 import time
 from hashlib import sha256
 from pathlib import Path
+from typing import NamedTuple
 
 from hash_report import digest
 
@@ -23,6 +24,13 @@ ROOT_CHECKS = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_
 GRAPH_COUNTS = ("reachable_trust_count", "reachable_extern_count")
 OPENSSL_VARIABLES = ("OPENSSL_armcap", "OPENSSL_ia32cap", "OPENSSL_CONF", "OPENSSL_CONF_INCLUDE", "OPENSSL_MODULES")
 GO_RUNTIME_VARIABLES = ("GODEBUG", "GOGC", "GOMEMLIMIT")
+GO_DRIVER = Path("$GOROOT/bin/go")
+
+
+class GoDriver(NamedTuple):
+    path: Path
+    version: str
+    sha256: str
 
 
 def qq_command(compiler, repo, work):
@@ -112,7 +120,30 @@ def online_cpus():
     return sorted(int(line.partition(":")[2]) for line in rows if line.partition(":")[0].strip() == "processor")
 
 
-def host_info(programs, *, built=None):
+def go_toolchain():
+    child, _ = go_release_env()
+    selected = json.loads(execute(["go", "env", "-json", "GOROOT", "GOVERSION"], cwd=HERE, timeout=10, env=child))
+    root = Path(selected["GOROOT"])
+    if not root.is_absolute():
+        raise ValueError("Go did not identify its selected toolchain")
+    path = root.resolve(strict=True) / "bin/go"
+    expected = digest(path)
+    child, _ = reference_environment("go", child, go=path)
+    version = execute([path, "version"], cwd=HERE, timeout=10, env=child).strip()
+    reported, _, target = version.rpartition(" ")
+    if not target or reported != f'go version {selected["GOVERSION"]}':
+        raise ValueError("Go toolchain version changed")
+    driver = GoDriver(path, version, expected)
+    check_go_driver(driver)
+    return driver
+
+
+def check_go_driver(go):
+    if digest(go.path) != go.sha256:
+        raise ValueError("Go toolchain changed during preparation")
+
+
+def host_info(programs, *, built=None, go=None):
     variables = (*OPENSSL_VARIABLES, *GO_RUNTIME_VARIABLES) if "go" in programs else OPENSSL_VARIABLES
     settings = settings_fingerprint(extra_variables=variables)
     versions = {"python": sys.version.splitlines()[0]}
@@ -121,7 +152,12 @@ def host_info(programs, *, built=None):
     built = programs if built is None else built
     for program in built:
         needed.update({"c": ["openssl"], "rust": ["rustc", "cargo"]}.get(program, [program.split("-")[0]]))
-    for name, command in (("clang", ["clang", "--version"]), ("go", ["go", "version"]),
+    if "go" in needed:
+        go = go if go is not None else go_toolchain()
+        check_go_driver(go)
+        versions["go"] = go.version
+        tools["go"] = {"name": go.path.name, "sha256": go.sha256}
+    for name, command in (("clang", ["clang", "--version"]),
                           ("rustc", ["rustc", "--version"]), ("cargo", ["cargo", "--version"]),
                           ("zig", ["zig", "version"]),
                           ("blood", ["blood", "-V"]), ("openssl", ["openssl", "version"]),
@@ -129,11 +165,7 @@ def host_info(programs, *, built=None):
         if name not in needed:
             continue
         try:
-            if name == "go":
-                child, _ = go_release_env()
-                version = execute(command, timeout=10, cwd=HERE, env=child)
-            else:
-                version = execute(command, timeout=10)
+            version = execute(command, timeout=10)
             versions[name] = version.splitlines()[0]
         except (OSError, RuntimeError, subprocess.TimeoutExpired):
             versions[name] = "unavailable"
@@ -156,7 +188,7 @@ def runtime_libraries(binary):
             for lib in linked_libraries(binary)}
 
 
-def reference_command(name, work):
+def reference_command(name, work, *, go=None):
     out = work / "bin"
     if name == "rust":
         return [*cargo_release(HERE / "rust/Cargo.toml", work / "cache/rust"),
@@ -164,7 +196,7 @@ def reference_command(name, work):
     return {
         "c": ["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-O3", "-march=native",
               HERE / "hash.c", "-l:libcrypto.so.3", "-lz", "-pthread", "-o", out / "c"],
-        "go": ["go", "build", "-p", "2", "-trimpath", "-o", out / "go", HERE / "hash.go"],
+        "go": ["go" if go is None else go, "build", "-p", "2", "-trimpath", "-o", out / "go", HERE / "hash.go"],
         "zig-fast": ["zig", "build-exe", "-j2", "-O", "fast", "-mcpu", "native",
                      f"-femit-bin={out / 'zig-fast'}", HERE / "hash.zig"],
         "zig-safe": ["zig", "build-exe", "-j2", "-O", "safe", "-mcpu", "native",
@@ -174,9 +206,13 @@ def reference_command(name, work):
     }[name]
 
 
-def reference_environment(name, env):
+def reference_environment(name, env, *, go=None):
     if name == "go":
-        return go_release_env(env)
+        child, settings = go_release_env(env)
+        if go is not None:
+            child.update(GOTOOLCHAIN="local", GOROOT=str(go.parent.parent))
+            settings["go_environment"].update(GOTOOLCHAIN="local", GOROOT="$GOROOT")
+        return child, settings
     if name == "rust":
         return cargo_release_env(env)
     return env, {}
@@ -187,7 +223,9 @@ def portable_command(command, work, qq=None):
                       str(arg).replace(f"{work}/", "$WORK/").replace(f"{REPO}/", "$REPO/") for arg in command)
 
 
-def build_all(work, qq, programs):
+def build_all(work, qq, programs, *, go=None):
+    if ("go" in programs) != (go is not None):
+        raise ValueError("fresh Go builds require a selected toolchain")
     out = work / "bin"
     out.mkdir(parents=True)
     env = dict(os.environ, QQ_STD=str(REPO / "std"), QQ_CACHE=str(work / "cache/qq"),
@@ -198,17 +236,23 @@ def build_all(work, qq, programs):
         execute(["cargo", "fetch", "--locked", "--manifest-path", HERE / "rust/Cargo.toml"], env=rust_env)
     metadata = {}
     for name in programs:
-        cmd = qq_command(qq, REPO, work) if name == "qq" else reference_command(name, work)
-        child, profile = reference_environment(name, env)
+        path = go.path if name == "go" else None
+        cmd = qq_command(qq, REPO, work) if name == "qq" else reference_command(name, work, go=path)
+        child, profile = reference_environment(name, env, go=path)
+        if path is not None:
+            check_go_driver(go)
         start = time.perf_counter_ns()
         execute(cmd, cwd=HERE, timeout=600, env=child)
         build_ns = time.perf_counter_ns() - start
+        if path is not None:
+            check_go_driver(go)
         if name == "rust":
             shutil.copy2(work / "cache/rust/release/qhash", out / name)
         stripped = out / "stripped" / name
         stripped.parent.mkdir(exist_ok=True)
         execute(["strip", "--strip-all", "-o", stripped, out / name])
-        metadata[name] = {"command": portable_command(cmd, work, str(qq)), "build_ns": build_ns,
+        recorded = [GO_DRIVER, *cmd[1:]] if path is not None else cmd
+        metadata[name] = {"command": portable_command(recorded, work, str(qq)), "build_ns": build_ns,
                           "sha256": digest(out / name), "bytes": (out / name).stat().st_size,
                           "stripped_sha256": digest(stripped), "stripped_bytes": stripped.stat().st_size,
                           "runtime_libraries": runtime_libraries(out / name), **profile}

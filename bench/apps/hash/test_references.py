@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import hash_references as refs
 import run
-from hash_build import portable_command, reference_command, reference_environment
+from hash_build import GO_DRIVER, GoDriver, portable_command, reference_command, reference_environment
 
 
 class ReferenceReuseTest(unittest.TestCase):
@@ -157,6 +157,38 @@ class ReferenceReuseTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "release environment for go"):
             self.read(full, refs.GROUPS["full"][1:])
 
+    def test_previous_go_donor_preserves_its_recorded_origin(self):
+        full = self.preparation(self.donor, "rust-go")
+        previous = dict(self.host, tools={"go": {"name": "go", "sha256": "d" * 64}},
+                        versions={"go": "go version go1.27.5 linux/amd64"})
+        full["host"] = previous
+        with patch("hash_build.go_toolchain", side_effect=AssertionError("selected Go for an archived binary")):
+            _, rows = self.read(full, ("go",))
+        self.assertEqual(rows["go"]["reference_build"]["origin"]["host"], previous)
+        self.assertEqual(rows["go"]["go_environment"], {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"})
+
+    def test_pinned_go_donor_checks_the_original_host_on_further_reuse(self):
+        full = self.preparation(self.donor, "rust-go")
+        full["host"] = dict(self.host, tools={"go": {"name": "go", "sha256": "d" * 64}},
+                            versions={"go": "go version go1.27.5 linux/amd64"})
+        work = Path("$WORK")
+        full["binaries"]["go"].update(command=portable_command(reference_command("go", work, go=GO_DRIVER), work),
+                                      **reference_environment("go", {}, go=GO_DRIVER)[1])
+        raw, rows = self.read(full, refs.GROUPS["rust-go"][1:])
+        refs.copy_references(self.donor, self.copy, rows)
+        (self.copy / refs.REFERENCE_MANIFEST).write_bytes(raw)
+        second = dict(full, host=self.host, binaries={"qq": self.files(self.copy, "qq"), **rows})
+        self.save(second, self.copy)
+        _, third = refs.read_references(self.copy, ("go",), self.sources, self.host)
+        original = third["go"]["reference_build"]["origin"]
+        self.assertEqual(original["host"], full["host"])
+        self.assertEqual(original["prepared_sha256"], sha256(raw).hexdigest())
+
+        second["binaries"]["go"]["reference_build"]["origin"]["host"] = self.host
+        self.save(second, self.copy)
+        with self.assertRaisesRegex(ValueError, "invalid selected Go toolchain receipt"):
+            refs.read_references(self.copy, ("go",), self.sources, self.host)
+
     def test_rejects_linked_receipts_directories_and_binaries(self):
         self.save(self.first)
         for path in ("prepared.json", "bin", "bin/stripped", "bin/c", "bin/stripped/c"):
@@ -196,14 +228,20 @@ class ReferenceReuseTest(unittest.TestCase):
         full["binaries"]["go"].pop("go_environment")
         donor = self.save(full)
         sources = {**self.sources, refs.REUSE_SOURCE: "c" * 64}
-        go_host = dict(self.host, tools={"go": {"name": "go", "sha256": "d" * 64}},
-                       versions={"go": "go version test"})
+        driver = GoDriver(self.root / "toolchain/bin/go", "go version go1.27.5 linux/amd64", "d" * 64)
+        go_host = dict(self.host, tools={"go": {"name": "go", "sha256": driver.sha256}},
+                       versions={"go": driver.version})
         args = SimpleNamespace(work=self.copy, qq=Path(__file__), group="rust-go",
                                reuse_references=self.donor, build_reference=["go"])
 
-        def build(work, qq, programs):
+        def build(work, qq, programs, *, go):
+            self.assertIs(go, driver)
             (work / "timer").write_bytes(b"timer")
-            return {name: self.files(work, name) for name in programs}
+            rows = {name: self.files(work, name) for name in programs}
+            template = Path("$WORK")
+            rows["go"]["command"] = portable_command(reference_command("go", template, go=GO_DRIVER), template)
+            rows["go"].update(reference_environment("go", {}, go=driver.path)[1])
+            return rows
 
         def make_fixtures(work):
             reference = work / "reference"
@@ -215,6 +253,7 @@ class ReferenceReuseTest(unittest.TestCase):
                 (reference / f"{variant}.manifest").write_bytes(b"reference")
 
         with (patch.object(run, "source_snapshot", return_value=sources),
+              patch.object(run, "go_toolchain", return_value=driver) as select,
               patch.object(run, "host_info", return_value=go_host) as host,
               patch.object(run, "build_all", side_effect=build) as builder,
               patch.object(run, "source_tokens", return_value={}),
@@ -224,8 +263,9 @@ class ReferenceReuseTest(unittest.TestCase):
               patch.object(run, "check_all") as parity, patch("fixtures.prepare", side_effect=make_fixtures)):
             run.prepare(args)
         programs = ("qq", "c", "go", "rust")
-        builder.assert_called_once_with(self.copy, args.qq.resolve(), ("qq", "go"))
-        host.assert_called_once_with(programs, built=("qq", "go"))
+        select.assert_called_once_with()
+        builder.assert_called_once_with(self.copy, args.qq.resolve(), ("qq", "go"), go=driver)
+        host.assert_called_once_with(programs, built=("qq", "go"), go=driver)
         parity.assert_called_once_with(self.copy, programs)
         prepared = json.loads((self.copy / "prepared.json").read_bytes())
         self.assertEqual(prepared["build_references"], ["go"])
@@ -237,6 +277,10 @@ class ReferenceReuseTest(unittest.TestCase):
         _, rows = refs.read_references(self.copy, ("go", "rust"), sources, go_host)
         self.assertEqual(rows["go"]["reference_build"]["origin"]["host"], go_host)
         self.assertEqual(rows["rust"]["reference_build"]["origin"]["prepared_sha256"], sha256(donor).hexdigest())
+
+        without_driver = dict(prepared, host=dict(go_host, tools={}))
+        with self.assertRaisesRegex(ValueError, "invalid selected Go toolchain receipt"):
+            refs.verify_references(self.copy, without_driver)
 
         without_selection = dict(prepared)
         without_selection.pop("build_references")

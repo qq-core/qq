@@ -5,7 +5,7 @@ import shutil
 from hashlib import sha256
 from pathlib import Path
 
-from hash_build import portable_command, reference_command, reference_environment, runtime_libraries
+from hash_build import GO_DRIVER, portable_command, reference_command, reference_environment, runtime_libraries
 from hash_report import digest
 
 REFERENCE_MANIFEST = "reference-build.json"
@@ -140,31 +140,38 @@ def _reused_names(info, programs, *, legacy):
         fresh = [name for name in programs[1:] if name not in reused]
         if legacy or not reused or not fresh or info["build_references"] != fresh:
             raise ValueError("reference selection disagrees with the build receipts")
-        for name in fresh:
-            row = info["binaries"][name]
-            if not _fresh_build(row):
-                raise ValueError(f"missing local reference build for {name}")
-            _check_release(name, row)
     elif reused and tuple(reused) != programs[1:]:
         raise ValueError("incomplete reference build receipt")
     return reused
 
 
-def _check_release(name, row, *, archived_go=False):
+def _check_release(name, row, host, *, archived_go=False, require_go_pin=False):
     work = Path("$WORK")
-    command = reference_command(name, work)
+    pinned = name == "go" and row.get("command") == portable_command(reference_command(name, work, go=GO_DRIVER), work)
+    command = reference_command(name, work, go=GO_DRIVER if pinned else None)
     allowed = {portable_command(command, work)}
     if name == "rust":
         # The archived Cargo command used a separate target directory and repeated its lock requirement.
         command[command.index("--target-dir") + 1] = "$CARGO_TARGET_DIR"
         command.insert(-2, "--locked")
         allowed.add(portable_command(command, work))
-    if not isinstance(row.get("command"), str) or row["command"] not in allowed:
+    if (require_go_pin and not pinned) or not isinstance(row.get("command"), str) or row["command"] not in allowed:
         raise ValueError(f"invalid reference release command for {name}")
-    _, expected = reference_environment(name, {})
+    _, expected = reference_environment(name, {}, go=GO_DRIVER if pinned else None)
     saved = {field: row[field] for field in BUILD_ENV if field in row}
-    if saved != expected and not (archived_go and not saved):
+    if saved != expected and not (archived_go and not pinned and not saved):
         raise ValueError(f"invalid reference release environment for {name}")
+    if pinned:
+        if "reference_build" in row:
+            host = (row["reference_build"]["origin"] or {}).get("host")
+        tools = host.get("tools") if isinstance(host, dict) else None
+        versions = host.get("versions") if isinstance(host, dict) else None
+        driver = tools.get("go") if isinstance(tools, dict) else None
+        version = versions.get("go") if isinstance(versions, dict) else None
+        if (not isinstance(driver, dict) or set(driver) != {"name", "sha256"}
+                or driver["name"] != "go" or not _hex(driver["sha256"])
+                or not isinstance(version, str) or not re.fullmatch(r"go version .+ [a-z0-9]+/[a-z0-9]+", version)):
+            raise ValueError("invalid selected Go toolchain receipt")
 
 
 def reference_rows(raw, names, sources, host):
@@ -185,7 +192,7 @@ def reference_rows(raw, names, sources, host):
     for name in known:
         row = donor["binaries"][name]
         # A legacy Go row without recorded build settings can only stay outside the new comparison.
-        _check_release(name, row, archived_go=legacy and name == "go" and name not in names)
+        _check_release(name, row, donor_host, archived_go=legacy and name == "go" and name not in names)
         paths = tuple(f"bench/apps/hash/{path}" for path in INPUTS[name])
         if any(not _hex(donor_sources.get(path)) for path in paths):
             raise ValueError(f"missing reference source digest for {name}")
@@ -238,6 +245,10 @@ def verify_references(work, info, *, allow_legacy=False):
     binaries = info["binaries"]
     legacy = allow_legacy and REUSE_SOURCE not in info["sources"]
     reused = _reused_names(info, programs, legacy=legacy)
+    for name in programs[1:]:
+        require_go_pin = name == "go" and not allow_legacy
+        if name not in reused and (require_go_pin or "build_references" in info):
+            _check_release(name, binaries[name], info["host"], require_go_pin=require_go_pin)
     path = _path(work, REFERENCE_MANIFEST)
     if not reused and not path.exists():
         return

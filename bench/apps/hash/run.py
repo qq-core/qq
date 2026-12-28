@@ -13,7 +13,7 @@ from pathlib import Path
 
 import hash_report
 from fixtures import MANIFEST_UMASK, check_release, check_worker_count, manifest_matches
-from hash_build import (GRAPH_COUNTS, HERE, REPO, ROOT_CHECKS, build_all, execute, host_info, online_cpus,
+from hash_build import (GRAPH_COUNTS, HERE, REPO, ROOT_CHECKS, build_all, execute, go_toolchain, host_info, online_cpus,
                         qq_command, runtime_libraries, source_snapshot, source_tokens, verify_qq_build)
 from hash_references import (GROUPS, REFERENCE_MANIFEST, copy_references, read_references,
                              valid_library_records, verify_references)
@@ -107,18 +107,19 @@ def prepare(args):
     compiler = digest(qq)
     sources = source_snapshot()
     built = tuple(name for name in programs if name not in reused)
+    go = go_toolchain() if "go" in built else None
     if donor:
-        host = host_info(programs, built=built)
+        host = host_info(programs, built=built, go=go)
         raw, rows = read_references(donor, reused, sources, host)
     safety = check_qq(qq, HERE / "hash.qq")
-    metadata = build_all(work, qq, built)
+    metadata = build_all(work, qq, built, go=go)
     if donor:
         copy_references(donor, work, rows)
         metadata.update(rows)
         with (work / REFERENCE_MANIFEST).open("xb") as receipt:
             receipt.write(raw)
     else:
-        host = host_info(programs)
+        host = host_info(programs, go=go)
     info = {"base": source_revision(), "group": args.group,
             "sources": sources, "binaries": metadata, "fixtures": {},
             "test_o200k": 0, "host": host,

@@ -14,32 +14,37 @@ from apps.http import build
 
 
 class GoReleaseTest(unittest.TestCase):
-    def test_hash_build_and_version_ignore_local_go_configuration(self):
+    def test_hash_go_build_records_the_pinned_environment(self):
         overrides = {"GOFLAGS": "-gcflags=all=-N", "GOENV": "local-config", "GOWORK": "local-workspace",
                      "GOTOOLCHAIN": "go1.27.5"}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, overrides):
+            work = Path(tmp)
+            root = work / "goroot"
+            path = root / "bin/go"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"selected Go toolchain")
+            driver = hash_build.GoDriver(path, "go version go1.27.5 linux/amd64", hash_build.digest(path))
 
-        def execute(cmd, **kwargs):
-            if cmd[:2] == ["go", "build"]:
-                cmd[cmd.index("-o") + 1].write_bytes(b"go")
-            elif cmd[0] == "strip" and len(cmd) > 2:
-                cmd[-2].write_bytes(b"stripped")
-            return "test go version"
+            def execute(cmd, **kwargs):
+                if cmd[:2] == [path, "build"]:
+                    cmd[cmd.index("-o") + 1].write_bytes(b"go")
+                elif cmd[0] == "strip" and len(cmd) > 2:
+                    cmd[-2].write_bytes(b"stripped")
+                return "tool version"
 
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, overrides), patch.object(
-                hash_build, "execute", side_effect=execute) as run, patch.object(
-                hash_build, "runtime_libraries", return_value={}):
-            record = hash_build.build_all(Path(tmp), "qq", ["go"])["go"]
-            host = hash_build.host_info(["go"])
-            calls = [call for call in run.call_args_list if call.args[0][0] == "go"]
-            self.assertEqual([call.args[0][1] for call in calls], ["build", "version"])
-            self.assertEqual(host["versions"]["go"], "test go version")
-            settings = {"GOFLAGS": "", "GOENV": "off", "GOWORK": "off"}
+            with (patch.object(hash_build, "execute", side_effect=execute) as run,
+                  patch.object(hash_build, "runtime_libraries", return_value={})):
+                record = hash_build.build_all(work, "qq", ["go"], go=driver)["go"]
+                host = hash_build.host_info(["go"], go=driver)
+            [call] = [call for call in run.call_args_list if call.args[0][0] in ("go", path)]
+            self.assertEqual(call.args[0][:2], [path, "build"])
+            self.assertEqual(call.kwargs["cwd"], hash_build.HERE)
+            self.assertEqual(host["versions"]["go"], driver.version)
+            self.assertEqual(host["tools"]["go"], {"name": "go", "sha256": driver.sha256})
+            settings = {"GOFLAGS": "", "GOENV": "off", "GOWORK": "off", "GOTOOLCHAIN": "local", "GOROOT": "$GOROOT"}
             self.assertEqual(record["go_environment"], settings)
-            for call in calls:
-                child = call.kwargs["env"]
-                self.assertEqual(call.kwargs["cwd"], hash_build.HERE)
-                self.assertEqual({key: child[key] for key in settings}, settings)
-                self.assertEqual(child["GOTOOLCHAIN"], overrides["GOTOOLCHAIN"])
+            child = call.kwargs["env"]
+            self.assertEqual({key: child[key] for key in settings}, dict(settings, GOROOT=str(root)))
             self.assertEqual({key: os.environ[key] for key in overrides}, overrides)
 
 
