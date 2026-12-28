@@ -42,16 +42,26 @@ _abi(sm const *Sema,f FnInfo,limit uint,single bool) bool:
   if kind==0||(!single&&kind==TEXT): return false
  true
 
-// The result slot alone cannot distinguish two record layouts or the
-// callee's error convention. Replay the checked call before forwarding it.
+_typed_int_inputs(sm const *Sema,f FnInfo) bool:
+ for i..f.par_n:
+  ty=sm.fparams[f.par_s+i].ty
+  if ty!=T_U64&&sm.is_int(ty): return true
+ false
+
+// The numeric MIR tag does not encode signedness or width. Replay
+// checked operands when either side uses another integer type or when
+// the call forwards a hidden result address.
 matches(sm const *Sema,m const *Mir,target uint,source uint=NO) bool uses alloc:
  if m.blocks.len!=2||!signature(sm,m,1,target): return false
  g=sm.fns[target]
  if source!=NO:
   if source>=sm.fns.len||sm.fns[source].ret!=g.ret||sm.fns[source].fallible!=g.fallible: return false
- if !_output(sm,g.ret): return true
+ if !_output(sm,g.ret)&&!_typed_int_inputs(sm,g)&&(source==NO||!_typed_int_inputs(sm,sm.fns[source])): return true
  use checked=lower(sm,source,target,64) else return false
  if m.args.len!=checked.args.len||m.code.len!=checked.code.len: return false
+ jump=m.blocks[0].term;edge=checked.blocks[0].term.yes
+ if jump.kind!=JUMP||jump.yes.target!=edge.target||jump.yes.first!=edge.first||jump.yes.count!=edge.count:
+  return false
  for i,arg in m.args: if arg!=checked.args[i]: return false
  for i,v in m.code:
   w=checked.code[i]

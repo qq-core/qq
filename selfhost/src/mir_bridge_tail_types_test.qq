@@ -1,0 +1,36 @@
+import ast;import lex;import prs;import chk;import mir/mir_ir.*;import mir/mir_alloc;import mir/mir_locations
+
+test "terminal integer arguments replay the checked parameter types":
+ src=r"sink(a byte,b i8) uint: (a as uint)+(b as uint)
+relay(a i8,b byte) uint: sink(b,a)
+cast(a i8,b byte) uint: sink(a as byte,b as i8)
+wide_sink(v uint) uint: v
+wide_relay(a uint,b byte) uint: wide_sink(a)
+"
+ use ctx=ast.ctx_new()
+ ctx.files.push(ast.File{path="integer_args.qq" =src})
+ tokens=lex.lex_vec(&ctx,0,src)
+ _=prs.parse_module(&ctx,"integer_args",0,tokens)
+ use sm=chk.check(&ctx)
+ assert(ctx.errs==0&&sm.fns.len==5)
+ assert(mir_bridge_tail.lower(&sm,2,0,6)==none)
+ use m=mir_bridge_tail.lower(&sm,1,0,6) else {assert(false);return}
+ assert(m.args.len==2&&m.args[0]==1&&m.args[1]==0)
+ assert(mir_bridge_tail.matches(&sm,&m,0,1))
+
+ // The two arguments have the same MIR tag but different source types.
+ // A valid location plan alone cannot distinguish these copies.
+ m.args[0]=0;m.args[1]=1
+ use p=mir_alloc.allocate(&m,6,transfer=true) else {assert(false);return}
+ assert(mir_locations.valid(&m,&p,transfer=true))
+ assert(!mir_bridge_tail.matches(&sm,&m,0,1))
+ assert(!mir_bridge_tail.matches(&sm,&m,0))
+
+ // An unused narrow source parameter still shares the numeric MIR tag.
+ use wide=mir_bridge_tail.lower(&sm,4,3,6) else {assert(false);return}
+ assert(wide.args.len==1&&wide.args[0]==0)
+ assert(mir_bridge_tail.matches(&sm,&wide,3,4))
+ wide.args[0]=1
+ use q=mir_alloc.allocate(&wide,6,transfer=true) else {assert(false);return}
+ assert(mir_locations.valid(&wide,&q,transfer=true))
+ assert(!mir_bridge_tail.matches(&sm,&wide,3,4))
