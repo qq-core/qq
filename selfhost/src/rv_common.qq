@@ -267,27 +267,33 @@ st64_fp(g *RGen, rs_lo, rs_hi, off uint) uses alloc { g.used_fp = true; if _chk_
 ld_sc_addr(g *RGen, rd, addr, ty uint) uses alloc { if !g.a.rv64 && is_ptr_like(g.sm, ty) { g.a.lw(rd, addr, 0); return }; sz = g.sm.ty_size(ty); if sz == 0 { g.a.li(rd, 0); return }; g.a.load_sz(rd, addr, 0, sz, g.sm.is_signed(ty)) }
 st_sc_addr(g *RGen, rs, addr, ty uint) uses alloc { if !g.a.rv64 && is_ptr_like(g.sm, ty) { g.a.sw(rs, addr, 0); g.a.sw(ZERO, addr, 4); return }; sz = g.sm.ty_size(ty); if sz != 0: g.a.store_sz(rs, addr, 0, sz) }
 
-ld_fp_sc(g *RGen, rd, off, ty uint) uses alloc:
- g.used_fp = true
- if !_chk_off(g, off): return
- if !g.a.rv64 && is_ptr_like(g.sm, ty) { if rd == A0 && g.a.a0_off == off && g.a.a0_sz == 4 { return }; g.a.load_sz(rd, FP, 0 - (off as int), 4, false); return }
- sz = g.sm.ty_size(ty); if sz == 0 { g.a.li(rd, 0); return }
- if !g.a.rv64 && rd == A0 && g.a.a0_off == off && g.a.a0_sz == sz && (sz == 4 || !g.sm.is_signed(ty)): return
- g.a.load_sz(rd, FP, 0 - (off as int), sz, g.sm.is_signed(ty))
+ld_fp_sc(g *RGen,rd,off,ty uint) uses alloc:
+ g.used_fp=true
+ if !_chk_off(g,off): return
+ sz=rv_packed_opt.val_width(g,ty)
+ if sz==0 {g.a.li(rd,0);return}
+ if off&(sz-1)!=0 {rv_packed_opt.ld_frame(g,rd,off,ty,sz);return}
+ if !g.a.rv64&&rd==A0&&g.a.a0_off==off&&g.a.a0_sz==sz&&(sz==4||!g.sm.is_signed(ty)): return
+ g.a.load_sz(rd,FP,0-(off as int),sz,g.sm.is_signed(ty))
 
-st_fp_sc(g *RGen, rs, off, ty uint) uses alloc:
- g.used_fp = true
- if !_chk_off(g, off): return
- if g.a.rv64 { sz = g.sm.ty_size(ty); if sz != 0 { g.a.store_sz(rs, FP, 0 - (off as int), sz) }; return }
- oo = g.a.a0_off; os = g.a.a0_sz
- if is_ptr_like(g.sm, ty) { g.a.store64(rs, ZERO, FP, 0 - (off as int)); if rs == A0 { g.a.a0_off = off; g.a.a0_sz = 4 } elif oo != 0 && (off >= oo + 8 || oo >= off + 4) { g.a.a0_off = oo; g.a.a0_sz = os }; return }
- sz = g.sm.ty_size(ty)
- if sz != 0 { g.a.store_sz(rs, FP, 0 - (off as int), sz); if rs == A0 && (sz == 4 || !g.sm.is_signed(ty)) { g.a.a0_off = off; g.a.a0_sz = sz } elif rs != A0 && oo != 0 && (off >= oo + sz || oo >= off + 4) { g.a.a0_off = oo; g.a.a0_sz = os } }
+st_fp_sc(g *RGen,rs,off,ty uint) uses alloc:
+ g.used_fp=true
+ if !_chk_off(g,off): return
+ sz=rv_packed_opt.val_width(g,ty)
+ if sz==0: return
+ if off&(sz-1)!=0 {rv_packed_opt.st_frame(g,rs,off,ty,sz);return}
+ if g.a.rv64 {g.a.store_sz(rs,FP,0-(off as int),sz);return}
+ oo=g.a.a0_off;os=g.a.a0_sz
+ ptr=is_ptr_like(g.sm,ty)
+ if ptr: g.a.store64(rs,ZERO,FP,0-(off as int))
+ else: g.a.store_sz(rs,FP,0-(off as int),sz)
+ if rs==A0&&(sz==4||!g.sm.is_signed(ty)) {g.a.a0_off=off;g.a.a0_sz=sz}
+ elif rs!=A0&&oo!=0&&(off>=oo+(if ptr: 8 else: sz)||oo>=off+4) {g.a.a0_off=oo;g.a.a0_sz=os}
 
 ld_val_addr(g *RGen, addr, ty uint) uses alloc { if is_pair(g, ty): g.a.load64(A0, A1, addr, 0) else: ld_sc_addr(g, A0, addr, ty) }
 st_val_addr(g *RGen, addr, ty uint) uses alloc { if is_pair(g, ty): g.a.store64(A0, A1, addr, 0) else: st_sc_addr(g, A0, addr, ty) }
-ld_val_fp(g *RGen, off, ty uint) uses alloc { if is_pair(g, ty): ld64_fp(g, A0, A1, off) else: ld_fp_sc(g, A0, off, ty) }
-st_val_fp(g *RGen, off, ty uint) uses alloc { if is_pair(g, ty): st64_fp(g, A0, A1, off) else: st_fp_sc(g, A0, off, ty) }
+ld_val_fp(g *RGen,off,ty uint) uses alloc {if is_pair(g,ty)&&(off&3)==0: ld64_fp(g,A0,A1,off) else: ld_fp_sc(g,A0,off,ty)}
+st_val_fp(g *RGen,off,ty uint) uses alloc {if is_pair(g,ty)&&(off&3)==0: st64_fp(g,A0,A1,off) else: st_fp_sc(g,A0,off,ty)}
 norm_reg(g *RGen, rd, ty uint) uses alloc:
  t = g.sm.tys[ty]; w = if g.a.rv64: 64 else: 32
  if t.kind == K_BOOL { g.a.snez(rd, rd); return }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check optional scalar accesses through packed RISC-V fields."""
+"""Check scalar accesses through packed RISC-V fields."""
 
 import argparse
 import os
@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from emu_smoke import HAS_UNICORN, run_raw_rv32_kernel, run_raw_rv64_kernel
+from emu_smoke import HAS_UNICORN, run_elf_rv64, run_raw_rv32_kernel, run_raw_rv64_kernel
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = """
@@ -103,6 +103,73 @@ main() int uses mem:
  return 7
 """
 
+ORDINARY_FIELDS = """
+enum Kind: low,high
+
+packed struct Frame:
+ before byte
+ small i16
+ state i32
+ wide uint
+ kind Kind
+ ptr *byte
+ after byte
+
+packed struct Row: state i32, flag byte
+
+read(p const *Row) int: p.state as int
+
+packed struct Inner: x i32, y int
+packed struct Record: tag byte, inner Inner
+
+check_join(out *byte):
+ r=Record{19,Inner{-77,-99999999999}}
+ assert(r.inner.x as int == -77 && r.inner.y == -99999999999)
+ *out=r.tag
+
+struct Entry: values int[2]
+packed struct Table: tag byte, entries Entry[2]
+
+through(p const *Frame) uint:
+ assert((*p).state as int == -2000004097)
+ p.wide
+
+element(p const *Table,i,j uint) int: p.entries[i].values[j]
+
+main() int uses mem:
+ value byte = 93
+ w uint = 0x80a0d15ebc42901f
+ near = Frame{17,-18573,-2000004097,w,.high,&value,71}
+ pad byte[2100]
+ pad[2099] = 3
+ far = Frame{41,12345,2000004097,~w,.low,&value,23}
+ assert(near.before==17 && near.after==71 && far.before==41 && far.after==23)
+ assert(near.small as int == -18573 && near.state as int == -2000004097)
+ assert(far.small as int == 12345 && far.state as int == 2000004097)
+ assert(near.wide==w && far.wide==~w && near.kind==.high && far.kind==.low)
+ assert(*near.ptr==93 && *far.ptr==93 && pad[2099]==3)
+ rows = [Row{192,63},Row{-2000004097,41}]
+ assert(read(&rows[0])==192 && read(&rows[1]) == -2000004097)
+ assert(through(&near)==w)
+ check_join(&value)
+ assert(value==19)
+ table = Table{1,[Entry{[-123456789987654321,2]},Entry{[3,-2000004097]}]}
+ assert(element(&table,0,0) == -123456789987654321 && element(&table,1,1) == -2000004097)
+ return 7
+"""
+
+FLOAT_FIELDS = """
+packed struct Sample: tag byte, x f32, values f64[2]
+
+Sample.total(i uint) f64: x as f64 + values[i]
+measure(p const *Sample) f64: p.values[0] * 2.0 - (p.x as f64)
+
+main() int:
+ s = Sample{1,-7.25,[91.5,-9.5]}
+ assert(measure(&s)==190.25 && s.total(1) == -16.75)
+ 7
+"""
+
 CALL_SOURCE = """
 packed struct PackedReturn:
  before byte
@@ -163,7 +230,7 @@ def run_matrix(qq, work, source, fixture, label, extra_flags, build_env):
             image = work / f"rv{bits}-{mode}.raw"
             cmd = [
                 str(qq), "build", *profile, "-t", f"riscv{bits}-raw",
-                "--freestanding", *extra_flags, "-o", str(image), str(source),
+                "--freestanding", *(["--verify-output"] if bits == 32 else []), *extra_flags, "-o", str(image), str(source),
             ]
             subprocess.run(cmd, check=True, timeout=60, env=build_env)
             alignment = dict(aligned_reads=True, aligned_writes=True)
@@ -171,6 +238,18 @@ def run_matrix(qq, work, source, fixture, label, extra_flags, build_env):
             expected = (b"", 7) if bits == 32 else b""
             assert result == expected, result
             print(f"PASS RV{bits} {mode} {label}")
+
+
+def run_float_reads(qq, work, build_env):
+    source = work / "floats.qq"
+    source.write_text(FLOAT_FIELDS.lstrip(), encoding="utf-8")
+    for mode, flags in (("development", []), ("release", ["--release"])):
+        image = work / f"rv64-{mode}-floats"
+        cmd = [str(qq), "build", *flags, "--verify-output", "-t", "riscv64-linux", "-o", str(image), str(source)]
+        subprocess.run(cmd, check=True, timeout=60, env=build_env)
+        result = run_elf_rv64(image, aligned_reads=True)
+        assert result == (7, b"", b""), result
+        print(f"PASS RV64 {mode} packed floating-point fields")
 
 
 def main():
@@ -184,8 +263,13 @@ def main():
     qq = args.qq.resolve()
     with tempfile.TemporaryDirectory(prefix="qq_rv_packed_scalar_") as temporary:
         work = Path(temporary)
+        run_float_reads(qq, work, build_env)
         run_matrix(
             qq, work, work / "packed.qq", SOURCE, "packed scalar, pointer and aligned controls",
+            ["--stack-limit", "4096"], build_env,
+        )
+        run_matrix(
+            qq, work, work / "fields.qq", ORDINARY_FIELDS, "ordinary fields near and far from the frame pointer",
             ["--stack-limit", "4096"], build_env,
         )
         run_matrix(

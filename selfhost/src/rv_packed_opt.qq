@@ -1,4 +1,4 @@
-/// Scalar optional payload and tag accesses on RISC-V.
+/// Packed scalar fields, optional payloads and tags on RISC-V.
 import ast.*;import tys.*;import rv_common.*
 
 // A pointer to a packed field can hide its displacement from later uses.
@@ -21,7 +21,7 @@ pkg opt_value_off(g *RGen,eid uint) uint:
  if ex.kind==EK_CALL&&_native_call(g,ex): return 0
  opt_frame_off(g,eid)
 
-_val_width(g *RGen,ty uint) uint:
+pkg val_width(g *RGen,ty uint) uint:
  if is_pair(g,ty)||(!g.a.rv64&&is_ptr_like(g.sm,ty)): return 4
  g.sm.ty_size(ty)
 
@@ -33,28 +33,43 @@ _unaligned_branch(g *RGen,base,width uint) uint uses alloc:
  g.a.b_fwd(BR_NE,mask,ZERO)
 
 pkg ld_opt_addr(g *RGen,addr,ty,off uint) uses alloc:
- width=_val_width(g,ty)
+ width=val_width(g,ty)
  if width <=1||_aligned(off,width) {ld_val_addr(g,addr,ty);return}
  done=NO
  if off==NO:
   slow=_unaligned_branch(g,addr,width)
   ld_val_addr(g,addr,ty)
   done=g.a.j_fwd();g.a.patch_j_here(slow)
- base=if addr in A0,A1: T4 else: addr
- if base!=addr: g.a.mv(base,addr)
- _ld_bytes(g,A0,base,0,width)
- if is_pair(g,ty): _ld_bytes(g,A1,base,4,4)
- elif g.sm.is_signed(ty): norm_reg(g,A0,ty)
+ _ld_val_bytes(g,A0,addr,0,ty,width)
  if done!=NO: g.a.patch_j_here(done)
 
-pkg st_opt_val_fp(g *RGen,off,ty uint) uses alloc:
- width=_val_width(g,ty)
- if width <=1||_aligned(off,width) {st_val_fp(g,off,ty);return}
- if off <=2048 {g.used_fp=true;_st_val_bytes(g,FP,0 - (off as int),ty,width)}
- else {fp_addr(g,T0,off);_st_val_bytes(g,T0,0,ty,width)}
+// RV32 keeps T6 as part of the frame state at control-flow joins.
+// RV64 can have a live store value in T4 during a simple expression.
+_scratch(g *RGen) uint: if g.a.rv64: T6 else: T3
+
+_far(g *RGen,reg,base uint,off int) uint uses alloc:
+ tmp=_scratch(g)
+ if tmp==reg: tmp=T5
+ if fits12(off): g.a.addi(tmp,base,off)
+ else {g.a.li(tmp,off as uint);g.a.add(tmp,base,tmp)}
+ tmp
+
+_frame(g *RGen,reg,off uint) (uint,int) uses alloc:
+ if off<=2048: return (FP,0-(off as int))
+ (_far(g,reg,FP,0-(off as int)),0)
+
+pkg ld_frame(g *RGen,rd,off,ty,width uint) uses alloc:
+ base,disp=_frame(g,rd,off)
+ _ld_val_bytes(g,rd,base,disp,ty,width)
+
+pkg st_frame(g *RGen,rs,off,ty,width uint) uses alloc:
+ base,disp=_frame(g,rs,off)
+ _st_val_bytes(g,base,disp,ty,width,rs)
+
+pkg st_opt_val_fp(g *RGen,off,ty uint) uses alloc: st_val_fp(g,off,ty)
 
 pkg st_opt_val_addr(g *RGen,base,ty,off uint) uses alloc:
- width=_val_width(g,ty)
+ width=val_width(g,ty)
  if width <=1||_aligned(off,width) {st_val_addr(g,base,ty);return}
  done=NO
  if off==NO:
@@ -78,7 +93,7 @@ pkg st_opt_tag(g *RGen,base,rs,isz,off uint) uses alloc:
 
 pkg bind_opt_cond(g *RGen,ct,lid,vt,cslot,eid uint) uses alloc:
  if g.sm.is_opt(ct)&&is_scalar(g.sm,vt):
-  off=opt_value_off(g,eid);width=_val_width(g,vt)
+  off=opt_value_off(g,eid);width=val_width(g,vt)
   if width>1&&!_aligned(off,width):
    ld_w_fp(g,T0,cslot);ld_opt_addr(g,T0,vt,off);st_loc(g,lid,vt);return
  bind_cond(g,ct,lid,vt,cslot)
@@ -143,19 +158,56 @@ pkg emit_opt_assign(g *RGen,st Stmt,ty,slot uint) uses alloc mem:
   ld_w_fp(g,T0,slot);g.a.li(A0,1);st_opt_tag(g,T0,A0,isz,off)
  g.a.patch_j_here(done)
 
-_ld_bytes(g *RGen,rd,base,off,n uint) uses alloc:
- tmp=if base==T3: T2 else: T3
- g.a.lbu(rd,base,off as int)
- for i in 1..n:
-  g.a.lbu(tmp,base,(off+i) as int)
-  g.a.slli(tmp,tmp,i * 8);g.a.or_(rd,rd,tmp)
+// A packed record can start on any byte, even for its first field.
+// Simple expressions keep the pointer in a pinned register or T5.
+pkg ld_reg(g *RGen,rd,base,off,ty,sid uint) uses alloc:
+ _ld_place(g,ty,rd,base,off as int,A1,g.sm.structs[sid].is_packed)
 
-_st_val_bytes(g *RGen,base uint,off int,ty,width uint) uses alloc:
+pkg byte_field(g *RGen,eid,ty uint) bool:
+ if !safety_flags.packed_place(g.sm,eid): return false
+ width=val_width(g,ty)
+ width>1&&!_aligned(opt_frame_off(g,eid),width)
+
+pkg ld_field(g *RGen,eid,ty,rd,base uint,off int=0,hi uint=A1) uses alloc:
+ _ld_place(g,ty,rd,base,off,hi,byte_field(g,eid,ty))
+
+_ld_place(g *RGen,ty,rd,base uint,off int,hi uint,unaligned bool) uses alloc:
+ width=val_width(g,ty)
+ if width==0 {g.a.li(rd,0);return}
+ pair=is_pair(g,ty)
+ if width==1||!unaligned:
+  if pair: g.a.load64(rd,hi,base,off)
+  else: g.a.load_sz(rd,base,off,width,g.sm.is_signed(ty))
+  return
+ span=if pair: 8 else: width
+ if off < -2048||off>2048-(span as int):
+  base=_far(g,rd,base,off);off=0
+ _ld_val_bytes(g,rd,base,off,ty,width,hi)
+
+_ld_val_bytes(g *RGen,rd,base uint,off int,ty,width uint,hi uint=A1) uses alloc:
+ // Consume the address last when it doubles as a result register.
+ pair=is_pair(g,ty)
+ if pair&&rd==base: _ld_bytes(g,hi,base,off+4,4)
+ _ld_bytes(g,rd,base,off,width,g.sm.is_signed(ty))
+ if pair&&rd!=base: _ld_bytes(g,hi,base,off+4,4)
+
+// Extending only the top byte handles signed integer and enum fields.
+_ld_bytes(g *RGen,rd,base uint,off int,n uint,sign bool=false) uses alloc:
+ spare=_scratch(g)
+ acc=if rd==base: spare else: rd
+ tmp=if T5!=acc&&T5!=base: T5 elif spare!=acc&&spare!=base: spare else: T4
+ g.a.lbu(acc,base,off)
+ for i in 1..n:
+  last=i+1==n
+  g.a.load_sz(tmp,base,off+(i as int),1,sign&&last)
+  g.a.slli(tmp,tmp,i * 8);g.a.or_(if last: rd else: acc,acc,tmp)
+
+_st_val_bytes(g *RGen,base uint,off int,ty,width uint,src uint=A0) uses alloc:
  if is_pair(g,ty) {
-  _st_bytes(g,base,A0,off,4,A1);_st_bytes(g,base,A1,off+4,4)
+  _st_bytes(g,base,src,off,4,A1);_st_bytes(g,base,A1,off+4,4)
  } elif !g.a.rv64&&is_ptr_like(g.sm,ty) {
-  _st_bytes(g,base,A0,off,4);_st_bytes(g,base,ZERO,off+4,4)
- } else: _st_bytes(g,base,A0,off,width)
+  _st_bytes(g,base,src,off,4);_st_bytes(g,base,ZERO,off+4,4)
+ } else: _st_bytes(g,base,src,off,width)
 
 _st_bytes(g *RGen,base,src uint,off int,n uint,keep uint=NO) uses alloc:
  tmp=if T5!=base&&T5!=src&&T5!=keep: T5

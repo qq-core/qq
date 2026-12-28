@@ -94,7 +94,7 @@ _load_lval(g *RGen, eid, ty, dst uint):
   else { sz = if is_ptr_like(g.sm, ty): 4 else: g.sm.ty_size(ty); g.a.load_sz(A0, A0, (ei.r1 * 8) as int, sz, g.sm.is_signed(ty)) }
   return
  emit_addr(g, eid)
- if is_scalar(g.sm, ty): ld_val_addr(g, A0, ty)
+ if is_scalar(g.sm,ty): ld_field(g,eid,ty,A0,A0)
  elif dst != 0 { fp_addr(g, T0, dst); emit_copy(g, T0, A0, g.sm.ty_size(ty)); fp_addr(g, A0, dst) }
 
 _call_str_eq_slot_expr(g *RGen, ls, re uint):

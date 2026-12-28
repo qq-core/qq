@@ -167,8 +167,8 @@ try_load_lval_to(g *RGen,eid,ty,rd uint) bool uses alloc mem:
  if !is_scalar(g.sm,ty): return false
  if can_simple(g,eid,ty): return try_emit_simple(g,eid,rd)
  if !_has_base(g.sm,eid): return false
- br,off=emit_lval_base(g,eid);sz=g.sm.ty_size(ty)
- if sz==0: g.a.li(rd,0) else: g.a.load_sz(rd,br,off,sz,g.sm.is_signed(ty))
+ br,off=emit_lval_base(g,eid)
+ rv_packed_opt.ld_field(g,eid,ty,rd,br,off)
  true
 
 // Only the second result allows the RHS to run first. Its FP registers must survive the address calculation.
@@ -269,7 +269,9 @@ emit_fp_tree(g *RGen, eid, tty, fd uint) uses alloc mem:
   _emit_vf(g, eid, A0)
   if sm.tys[et].flag: fcvt_from_l(&g.a, tdbl, fd, A0) else: fcvt_from_lu(&g.a, tdbl, fd, A0)
   return
- if ex.kind == EK_IDENT && ei.rk == RK_LOCAL:
+ if (ei.rk==RK_SELF_FIELD||ex.kind in EK_FIELD,EK_INDEX)&&rv_packed_opt.byte_field(g,eid,et):
+  _emit_vf(g,eid,T0);fmv_from_gpr(&g.a,edbl,fd,T0)
+ elif ex.kind==EK_IDENT&&ei.rk==RK_LOCAL:
   pr = if ei.r1 < g.loc_reg.len: g.loc_reg[ei.r1] else: 0
   if pr != 0: fmv_from_gpr(&g.a, edbl, fd, pr) else { g.used_fp = true; fld_sz(&g.a, edbl, fd, FP, 0 - (g.loc_off[ei.r1] as int)) }
  elif ex.kind == EK_IDENT && ei.rk == RK_SELF_FIELD:

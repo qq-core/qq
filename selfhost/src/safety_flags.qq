@@ -7,6 +7,27 @@ EXTERNAL = 128 as byte
 ALL = ESCAPE | MUT | NONNULL | OWN | ARENA | SEND | EXTERNAL
 NO_DEFAULT = ALL & (~NONNULL) // The default value need not initialize this child.
 
+// Inline fields and array elements share storage. Follow a pointer only
+// far enough to check the record it designates.
+pkg packed_place(sm *Sema,id uint) bool:
+ while id<sm.ctx.exprs.len:
+  ex=&sm.ctx.exprs[id];ei=&sm.einfo[id]
+  if ex.kind==EK_IDENT:
+   if ei.rk==RK_SELF_FIELD: return sm.structs[ei.r1].is_packed
+   return ei.rk==RK_WITH_FIELD&&sm.structs[ei.r4].is_packed
+  if ex.kind==EK_CAST&&ei.ty!=NO&&ei.ty==sm.einfo[ex.b].ty {id=ex.b;continue}
+  if !(ex.kind in EK_FIELD,EK_INDEX): return false
+  id=ex.a;bt=sm.einfo[id].ty
+  if bt>=sm.tys.len: return false
+  if ex.kind==EK_INDEX:
+   if sm.tys[bt].kind!=K_ARRAY: return false
+  else:
+   sid=sm.struct_of(bt)
+   if sid==NO: return false
+   if sm.structs[sid].is_packed: return true
+   if sm.is_ptr(bt): return false
+ false
+
 is_uninit_struct(sm *Sema, sid uint) bool:
  if sid >= sm.structs.len: return false
  si = sm.structs[sid]

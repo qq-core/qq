@@ -400,11 +400,6 @@ can_simple(g *RGen, eid, pt uint) bool:
   if rk == RK_FIELD && sm.ctx.exprs[ea].kind == EK_IDENT && sm.einfo[ea].rk == RK_LOCAL && drop_plan.pending_cf(sm, ea) == NO: return true
  false
 
-_ld_off_sc(g *RGen, rd, base, off, ty uint) uses alloc:
- if !g.a.rv64 && is_ptr_like(g.sm, ty) { g.a.load_sz(rd, base, off as int, 4, false); return }
- sz = g.sm.ty_size(ty); if sz == 0 { g.a.li(rd, 0); return }
- g.a.load_sz(rd, base, off as int, sz, g.sm.is_signed(ty))
-
 try_emit_simple(g *RGen, eid, rd uint) bool uses alloc mem:
  sm = g.sm; et = sm.einfo[eid].ty
  if !is_scalar(sm, et) || (!g.a.rv64 && (is_i64(sm, et) || sm.is_float(et))): return false
@@ -421,23 +416,21 @@ try_emit_simple(g *RGen, eid, rd uint) bool uses alloc mem:
   return true
  if k == EK_IDENT && rk == RK_LOCAL { ld_loc_to(g, rd, ei.r1, et); return true }
  if k == EK_IDENT && rk == RK_SELF { ld_self(g, rd); return true }
- if k == EK_IDENT && rk == RK_SELF_FIELD:
-  off = sm.sfields[sm.structs[ei.r1].f_s + ei.r2].off
-  br = if g.self_reg != 0: g.self_reg else { ld_self(g, T5); T5 }
-  _ld_off_sc(g, rd, br, off, et); return true
- if k == EK_IDENT && rk == RK_WITH_FIELD:
-  off = sm.sfields[sm.structs[ei.r4].f_s + ei.r2].off
-  if ei.r3 == 0 { ld_fp_sc(g, rd, g.loc_off[ei.r1] - off, et); return true }
-  br = if ei.r1 < g.loc_reg.len && g.loc_reg[ei.r1] != 0: g.loc_reg[ei.r1] else { ld_loc_to(g, T5, ei.r1, if g.a.rv64: T_U64 else: T_U32); T5 }
-  _ld_off_sc(g, rd, br, off, et); return true
- if k == EK_FIELD:
-  ea = ex.a
-  if rk == RK_SLICE_LEN && ei.r1 != NO { g.a.li(rd, ei.r1); return true }
-  if ((rk == RK_SLICE_PTR && ei.r1 == 0) || (rk == RK_SLICE_LEN && ei.r1 == NO)) && sm.ctx.exprs[ea].kind == EK_IDENT && sm.einfo[ea].rk == RK_LOCAL:
-   ld_w_fp(g, rd, if rk == RK_SLICE_PTR: g.loc_off[sm.einfo[ea].r1] else: g.loc_off[sm.einfo[ea].r1] - 8); return true
-  if rk == RK_FIELD && sm.ctx.exprs[ea].kind == EK_IDENT && sm.einfo[ea].rk == RK_LOCAL:
-   off = sm.sfields[sm.structs[ei.r1].f_s + ei.r2].off; lid = sm.einfo[ea].r1
-   if ei.r3 == 0 { ld_fp_sc(g, rd, g.loc_off[lid] - off, et); return true }
-   br = if lid < g.loc_reg.len && g.loc_reg[lid] != 0: g.loc_reg[lid] else { ld_loc_to(g, T5, lid, sm.einfo[ea].ty); T5 }
-   _ld_off_sc(g, rd, br, off, et); return true
- false
+ if k==EK_FIELD:
+  ea=ex.a
+  if rk==RK_SLICE_LEN&&ei.r1!=NO {g.a.li(rd,ei.r1);return true}
+  if sm.ctx.exprs[ea].kind!=EK_IDENT||sm.einfo[ea].rk!=RK_LOCAL: return false
+  if (rk==RK_SLICE_PTR&&ei.r1==0)||rk==RK_SLICE_LEN:
+   ld_w_fp(g,rd,if rk==RK_SLICE_PTR: g.loc_off[sm.einfo[ea].r1] else: g.loc_off[sm.einfo[ea].r1]-8);return true
+  if rk!=RK_FIELD: return false
+ elif k!=EK_IDENT||!(rk in RK_SELF_FIELD,RK_WITH_FIELD): return false
+ sid=if rk==RK_WITH_FIELD: ei.r4 else: ei.r1
+ off=sm.sfields[sm.structs[sid].f_s+ei.r2].off
+ br=g.self_reg
+ if rk==RK_SELF_FIELD:
+  if br==0 {ld_self(g,T5);br=T5}
+ else:
+  lid=if rk==RK_WITH_FIELD: ei.r1 else: sm.einfo[ex.a].r1
+  if ei.r3==0 {ld_fp_sc(g,rd,g.loc_off[lid]-off,et);return true}
+  br=if lid<g.loc_reg.len&&g.loc_reg[lid]!=0: g.loc_reg[lid] else {ld_w_fp(g,T5,g.loc_off[lid]);T5}
+ rv_packed_opt.ld_reg(g,rd,br,off,et,sid);true
