@@ -2,6 +2,8 @@
 import ast.*
 import tys.*
 import verify_smt.*
+import verify_smt_path.*
+import verify_smt_emit.*
 import verify_sites
 import verify_report: RepStats
 import verify_rel.*
@@ -37,7 +39,7 @@ struct DeferItem:
  s,n,lid uint
 
 struct SmtRead: goal,mask uint
-struct SmtPath: start,count,prior uint
+struct SmtPath: live,prior uint
 
 struct Ver:
  ctx *Ctx
@@ -64,8 +66,7 @@ struct Ver:
  elid_trail Vec<uint>
  obs Vec<Ob>
  root_sites Vec<verify_sites.RootSite>
- pc,pm,spc Vec<uint>
- pn,pv,spn,spv Vec<bool>
+ smt_trail SmtTrail
  smt_q Vec<SmtGoal>
  paths Vec<SmtPath>
  reads Vec<SmtRead>
@@ -119,30 +120,52 @@ pkg ver_env_join(a *Env,b *Env) uses alloc:
   a.over=a.over||b.over;a.br=a.br||b.br;return
  env_join_into(a,b)
 
-pkg ver_push_pc(v *Ver,eid uint,neg bool) bool uses alloc:
- if !v.has_smt||v.peek||v.in_ind||eid==NO: return false
- w=Walk{};emask(v.ctx,v.sm,eid,&w)
- v.pc.push(eid);v.pn.push(neg);v.pv.push(!w.vmem);v.pm.push(w.vmask)
- true
+pkg ver_smt_assume(v *Ver,eid uint,neg bool) uses alloc:
+ if !v.has_smt||v.peek||v.in_ind||eid==NO: return
+ w=Walk{};smt_deps(v.ctx,v.sm,eid,&w)
+ if w.vmem||(w.vmask & v.addr_mask)!=0: return
+ v.smt_trail.add(SmtFact{expr=eid kind=if neg: SMT_FALSE else: SMT_TRUE})
 
-pkg ver_pop_pc(v *Ver,ok bool):
- if ok {_=v.pc.pop();_=v.pn.pop();_=v.pv.pop();_=v.pm.pop()}
+pkg ver_smt_head(v *Ver) uint:
+ if v.has_smt&&!v.in_ind: v.smt_trail.live else: 0
 
-pkg ver_pv_snap(v *Ver) uint:
+pkg ver_smt_restore(v *Ver,m uint):
+ if v.has_smt&&!v.in_ind: v.smt_trail.live=m
+
+pkg ver_smt_common(v *Ver,prior uint) uint uses alloc:
  if !v.has_smt||v.in_ind: return 0
- m=0;n=umin(v.pv.len,64)
- for i..n {if v.pv[i]: m|=1 <<i}
- m
+ v.smt_trail.intersect(prior)
 
-pkg ver_pv_rest(v *Ver,m uint):
- if v.has_smt&&!v.in_ind:
-  for i..v.pv.len: v.pv[i]=i < 64&&((m & (1 <<i))!=0)
+pkg ver_smt_merge(v *Ver,prior uint) uses alloc:
+ if v.has_smt&&!v.in_ind: v.smt_trail.live=ver_smt_common(v,prior)
 
-pkg ver_pv_kill(v *Ver,mask uint):
+_smt_forget_reads(v *Ver,roots uint):
+ for i in v.read_base..v.reads.len:
+  if (v.reads[i].mask & roots)!=0: v.reads[i].mask=0
+
+pkg ver_smt_kill(v *Ver,mask uint):
  if v.has_smt&&!v.peek&&!v.in_ind&&mask!=0:
-  for i..v.pv.len {if v.pv[i]&&(v.pm[i] & mask)!=0: v.pv[i]=false}
-  for i in v.read_base..v.reads.len:
-   if (v.reads[i].mask & mask)!=0: v.reads[i].mask=0
+  v.smt_trail.havoc(mask)
+  _smt_forget_reads(v,mask)
+
+_smt_binding(v *Ver,ty,expr uint) uint:
+ if expr==NO: return 0
+ if smt_scalar(v.sm,ty):
+  w=Walk{};smt_deps(v.ctx,v.sm,expr,&w)
+  return if w.vmem||(w.vmask & v.addr_mask)!=0: 0 else: SMT_VALUE
+ if v.ctx.exprs[expr].kind==EK_IDENT:
+  info=v.sm.einfo[expr]
+  if info.rk==RK_LOCAL&&info.r1 < MAX_LOC&&v.sm.same_view(info.ty,ty)&&(v.addr_mask & (1<<info.r1))==0:
+   return SMT_LEN
+ 0
+
+pkg ver_smt_assign(v *Ver,lid,ty,expr uint) uses alloc:
+ if !v.has_smt||v.peek||v.in_ind||lid>=MAX_LOC: return
+ bit=1<<lid
+ kind=if (bit & v.addr_mask)==0: _smt_binding(v,ty,expr) else: 0
+ if kind==0: v.smt_trail.havoc(bit)
+ else: v.smt_trail.add(SmtFact{=expr lid ty kind},bit)
+ _smt_forget_reads(v,bit)
 
 // Retain only earlier checked reads on this continuation.
 pkg ver_push_read(v *Ver,ba,ix,mask uint) uses alloc:
@@ -152,7 +175,7 @@ pkg ver_push_read(v *Ver,ba,ix,mask uint) uses alloc:
   v.reads.push(SmtRead{goal=i =mask})
 
 _prior_read(v *Ver,ix,ba uint) uint:
- if v.ctx.exprs[ix].kind!=EK_IDENT||v.ctx.exprs[ba].kind!=EK_IDENT: return NO
+ if ix==NO||ba==NO||v.ctx.exprs[ix].kind!=EK_IDENT||v.ctx.exprs[ba].kind!=EK_IDENT: return NO
  ii=&v.sm.einfo[ix];bi=&v.sm.einfo[ba]
  if ii.rk!=RK_LOCAL||bi.rk!=RK_LOCAL: return NO
  i=v.reads.len
@@ -176,13 +199,13 @@ pkg ver_kill_loc(v *Ver,e *Env,lid uint,keep_len bool):
  env_forget(e,lid)
  if !keep_len&&e.nloc+lid < e.vals.len: env_forget(e,e.nloc+lid)
  ver_forget_loc_fs(v,e,lid,keep_len)
- if v.has_smt: ver_pv_kill(v,1 <<lid)
+ if v.has_smt: ver_smt_kill(v,1 <<lid)
 
 _havoc_mask(v *Ver,e *Env,mask uint,keep_len bool=false):
  if mask==0: return
  v.par_mut_mask|=mask
  v.field_masks.forget(e,&v.fslots,mask,keep_len)
- if v.has_smt: ver_pv_kill(v,mask)
+ if v.has_smt: ver_smt_kill(v,mask)
 
 pkg ver_havoc_mem(v *Ver,e *Env):
  if v.peek: return
@@ -254,8 +277,7 @@ pkg ver_rec(v *Ver,e *Env,kind uint,ln uint,st uint,det str,eid uint,g SmtGoal,
  if v.has_smt&&eff!=ST_ASSUMED&&g.gl!=0:
   g.fid=v.fid;g.kind=kind;g.idx=v.smt_idx;v.smt_idx++
   prior=if g.gl==GL_BOUNDS&&v.reads.len > v.read_base: _prior_read(v,g.e1,g.e2) else: NO
-  v.paths.push(SmtPath{start=v.spc.len count=v.pc.len =prior});v.smt_q.push(g)
-  for i..v.pc.len {v.spc.push(v.pc[i]);v.spn.push(v.pn[i]);v.spv.push(v.pv[i])}
+  v.paths.push(SmtPath{live=v.smt_trail.live =prior});v.smt_q.push(g)
 
 _verify_fn(v *Ver,fid uint,f FnInfo) uses alloc:
  eff_n=f.body_n
@@ -278,7 +300,7 @@ _verify_fn(v *Ver,fid uint,f FnInfo) uses alloc:
  v.inv_ctx=InvCtx{iv=NO elem=NO};v.inv_st.clear();v.defers.clear()
  v.loop_def_base=0;v.fn_def_n=0;v.dst_lid=NO;v.want_val=false
  v.ind_nc=0;v.ind_mask=0;v.in_tail=false;v.ret_src_eid=NO;v.ret_rel_n=0
- if v.has_smt {v.pc.clear();v.pm.clear();v.pn.clear();v.pv.clear()}
+ if v.has_smt: v.smt_trail.live=0
  for i..np:
   pt=v.sm.fparams[f.par_s+i].ty
   if pt>=T_STR:
@@ -299,7 +321,7 @@ _verify_fn(v *Ver,fid uint,f FnInfo) uses alloc:
   req_ok=con_req_is_proved(v,fid,i)
   ver_rec(v,&env,OK_REQ,v.ctx.exprs[re].line,if req_ok: ST_PROVED else: ST_ASSUMED,
    "",if req_ok: 1 else: NO,ver_mk_goal(GL_BOOL,re))
-  if v.assume_req||req_ok {refine(v,&env,re,true);if v.has_smt: _=ver_push_pc(v,re,false)}
+  if v.assume_req||req_ok {refine(v,&env,re,true);if v.has_smt: ver_smt_assume(v,re,false)}
   elif !expr_pure(v.ctx,re) {mw=Walk{want_mut=true};mut_ex(v,re,&mw,false);ver_havoc_mut(v,&env,mw)}
  eon=ens_on(v)
  hr=f.ret!=T_VOID&&(eon||v.ip.cur_ret_fid==fid)
@@ -390,12 +412,12 @@ run_verify(sm *Sema,opts VerOpts,roots ?const *Vec<bool> =none,
  if opts.counts_only: return res
  if v.smt_q.len > 0:
   dir=opts.smt_dir
-  tpc=vec.new<uint>();tpn=vec.new<bool>();tpv=vec.new<bool>()
+  use facts=vec.new<SmtFact>()
   for i..v.smt_q.len:
-   tpc.clear();tpn.clear();tpv.clear()
-   p=v.paths[i];ps=p.start;pl=p.count
-   for j..pl {tpc.push(v.spc[ps+j]);tpn.push(v.spn[ps+j]);tpv.push(v.spv[ps+j])}
-   path=smt_emit(ctx,sm,v.smt_q[i],&tpc,&tpn,&tpv,dir,&names,if p.prior < i: &v.smt_q[p.prior] else: none)
+   p=v.paths[i]
+   v.smt_trail.collect(p.live,&facts)
+   path=smt_emit(ctx,sm,v.smt_q[i],&v.smt_trail,p.live,facts[..],dir,&names,
+    if p.prior < i: &v.smt_q[p.prior] else: none)
    if path.len>0 {res.smt_failed_path=path;return res}
  cert=cert_finish(&h,&v.obs,&ctx.sp,names[..])
  st=RepStats{=proved=v.proved disproved=v.disproved unknown=v.unknown assumed=v.assumed

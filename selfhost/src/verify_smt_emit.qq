@@ -1,0 +1,278 @@
+/// SMT-LIB2 queries for the verifier's integer and Boolean obligations.
+import ast.*
+import tys.*
+import verify_smt.*
+import verify_smt_path.*
+
+struct Smt:
+ ctx *Ctx
+ sm *Sema
+ trail const *SmtTrail
+ point SmtPoint
+ decls,out Buf
+ seen Vec<uint>
+ vmask,lmask,fresh,depth uint
+Smt.close() uses alloc:
+ decls.close()
+ out.close()
+ seen.close()
+
+_bv64(sb *Buf,v uint) {sb.push(f"#x{v:016x}")}
+_san(sb *Buf,s str):
+ n=umin(s.len,64)
+ if n==0:
+  sb.push("fn")
+  return
+ for i..n:
+  c=s[i]
+  sb.push_byte(if ('a' <=c <='z')||('A' <=c <='Z')||('0' <=c <='9')||c=='_': c else: '_')
+// Scalar terms use a 64-bit carrier with the checked type's value domain.
+_decl_bv(e *Smt,name str,tid uint):
+ e.decls.push(f"(declare-const {name} (_ BitVec 64))\n")
+ ty=e.sm.tys[tid]
+ if ty.kind==K_BOOL {e.decls.push(f"(assert (bvule {name} #x0000000000000001))\n")}
+ elif ty.kind==K_INT&&ty.a > 0&&ty.a < 64:
+  if ty.flag:
+   e.decls.push(f"(assert (and (bvsge {name} #x{smin_u(ty.a):016x}) ")
+   e.decls.push(f"(bvsle {name} #x{smax_u(ty.a):016x})))\n")
+  else {e.decls.push(f"(assert (bvule {name} #x{wmask(ty.a):016x}))\n")}
+
+_decl_u(e *Smt,tid uint=T_U64):
+ id=e.fresh;e.fresh++
+ name=f"u_{id}"
+ _decl_bv(e,name,tid)
+ e.out.push(name)
+
+_decl_at(e *Smt,lid,tid,version uint,il bool):
+ pf=if il: "l_" else: "v_"
+ if version==0:
+  bit=1<<lid;name=f"{pf}{lid}"
+  if ((if il: e.lmask else: e.vmask) & bit)==0:
+   if il {e.lmask|=bit} else {e.vmask|=bit}
+   _decl_bv(e,name,tid)
+  e.out.push(name)
+  return
+ key=version*2+(if il: 1 else: 0)
+ name=f"{pf}{lid}_{version}"
+ for i..e.seen.len:
+  if e.seen[i]==key {e.out.push(name);return}
+ e.seen.push(key)
+ _decl_bv(e,name,tid)
+ e.out.push(name)
+
+_decl_s(e *Smt,lid,tid uint,il bool=false):
+ if lid>=MAX_LOC {_decl_u(e,tid);return}
+ version=e.trail.version(&e.point,lid)
+ _decl_at(e,lid,tid,version,il)
+_is_cmp(op uint) bool {BO_EQ <=op <=BO_GE}
+
+smt_scalar(sm const *Sema,tid uint) bool:
+ tid < sm.tys.len&&(sm.is_int(tid)||tid==T_BOOL)
+
+_cmp_supported(sm const *Sema,a,b uint) bool:
+ ta=sm.einfo[a].ty;tb=sm.einfo[b].ty
+ smt_scalar(sm,ta)&&smt_scalar(sm,tb)&&(sm.can_widen(ta,tb)||sm.can_widen(tb,ta))
+
+// An assumption must be expressible using the locals that are current after evaluation.
+smt_deps(ctx const *Ctx,sm const *Sema,id uint,w *Walk,depth uint=0):
+ if w.vmem: return
+ if id==NO||depth>=32 {w.vmem=true;return}
+ ex=ctx.exprs[id];ei=sm.einfo[id]
+ k=ex.kind;d=depth+1
+ if !smt_scalar(sm,ei.ty) {w.vmem=true;return}
+ if (ei.rk==RK_CONST&&ei.r2==0)||(k in EK_INT,EK_CHAR,EK_BOOL): return
+ if k==EK_IDENT&&ei.rk==RK_LOCAL&&ei.r1 < MAX_LOC:
+  w.vmask|=1 <<ei.r1
+ elif k==EK_FIELD&&(ei.rk in RK_ARRAY_LEN,RK_SLICE_LEN)&&ctx.exprs[ex.a].kind==EK_IDENT:
+  bi=sm.einfo[ex.a]
+  if bi.rk!=RK_LOCAL||bi.r1>=MAX_LOC {w.vmem=true;return}
+  if ei.rk==RK_SLICE_LEN&&ei.r1==NO: w.vmask|=1 <<bi.r1
+ elif k==EK_UNARY&&(ex.a in UO_NOT,UO_NEG,UO_BNOT): smt_deps(ctx,sm,ex.b,w,d)
+ elif k==EK_BINARY:
+  op=ex.a
+  if _is_cmp(op)&&!_cmp_supported(sm,ex.b,ex.c) {w.vmem=true;return}
+  if !(_is_cmp(op)||(op in BO_LAND,BO_LOR,BO_SHL,BO_SHR)||_bin_nm(op,false).len > 0) {w.vmem=true;return}
+  smt_deps(ctx,sm,ex.b,w,d);smt_deps(ctx,sm,ex.c,w,d)
+ elif k==EK_CHAINED&&ex.d > 0&&ex.b > ex.d:
+  for i..ex.d:
+   if !_cmp_supported(sm,ctx.ids[ex.a+i],ctx.ids[ex.a+i+1]) {w.vmem=true;return}
+  for i..(ex.d+1): smt_deps(ctx,sm,ctx.ids[ex.a+i],w,d)
+ elif k==EK_CAST: smt_deps(ctx,sm,ex.b,w,d)
+ elif k==EK_CALL&&_builtin_cast(sm,ex): smt_deps(ctx,sm,ctx.cargs[ex.d].val,w,d)
+ else: w.vmem=true
+
+_builtin_cast(sm const *Sema,ex Expr) bool:
+ ex.ival>=1&&sm.einfo[ex.a].rk==RK_BUILTIN&&sm.einfo[ex.a].r1==BI_CAST
+_cmp_op(op uint,sg bool) str {if op==BO_EQ: "=" elif op==BO_NE: "distinct"
+ elif op==BO_LT: (if sg: "bvslt" else: "bvult") elif op==BO_LE: (if sg: "bvsle" else: "bvule")
+ elif op==BO_GT: (if sg: "bvsgt" else: "bvugt") else: (if sg: "bvsge" else: "bvuge")}
+_bin_nm(op uint,sg bool) str {if op==BO_ADD: "bvadd" elif op==BO_SUB: "bvsub"
+ elif op==BO_MUL: "bvmul" elif op==BO_DIV: (if sg: "bvsdiv" else: "bvudiv")
+ elif op==BO_REM: (if sg: "bvsrem" else: "bvurem") elif op==BO_AND: "bvand"
+ elif op==BO_OR: "bvor" elif op==BO_XOR: "bvxor" else: ""}
+_opaque_bool(e *Smt):
+ e.out.push("(distinct ");_decl_u(e,T_BOOL);e.out.push(" #x0000000000000000)")
+
+_emit_cmp(e *Smt,op uint,ea uint,eb uint):
+ if !_cmp_supported(e.sm,ea,eb) {_opaque_bool(e);return}
+ ta=e.sm.einfo[ea].ty;tb=e.sm.einfo[eb].ty
+ ut=e.sm.unify(ta,tb);sg=e.sm.is_signed(ut);uty=e.sm.tys[ut]
+ wr=uty.kind==K_INT&&uty.a < 64&&ta!=tb
+ e.out.push(f"({_cmp_op(op, sg)} ")
+ if wr: _wrap_o(e,uty.a,sg)
+ _emit_bv(e,ea)
+ if wr: _wrap_c(e,uty.a,sg)
+ e.out.push_byte(' ')
+ if wr: _wrap_o(e,uty.a,sg)
+ _emit_bv(e,eb)
+ if wr: _wrap_c(e,uty.a,sg)
+ e.out.push_byte(')')
+_emit_ite(e *Smt,id uint) {e.out.push("(ite ");_emit_bool(e,id);e.out.push(" #x0000000000000001 #x0000000000000000)")}
+_wrap_o(e *Smt,b uint,sg bool) {if b==0||b>=64 {return};
+ if sg {e.out.push(f"((_ sign_extend {64 - b}) ((_ extract {b - 1} 0) ")} else {e.out.push("(bvand ")}}
+_wrap_c(e *Smt,b uint,sg bool) {if b==0||b>=64 {return};
+ if sg {e.out.push("))")} else {e.out.push(f" #x{wmask(b):016x})")}}
+
+_emit_bool(e *Smt,id uint):
+ if id==NO||e.depth > 32||!smt_scalar(e.sm,e.sm.einfo[id].ty) {_opaque_bool(e);return}
+ e.depth++;ex=e.ctx.exprs[id];k=ex.kind
+ if k==EK_BOOL {e.out.push(if ex.flag: "true" else: "false")}
+ elif k==EK_UNARY&&ex.a==UO_NOT {e.out.push("(not ");_emit_bool(e,ex.b);e.out.push_byte(')')}
+ elif k==EK_BINARY&&(ex.a==BO_LAND||ex.a==BO_LOR):
+  e.out.push(if ex.a==BO_LAND: "(and " else: "(or ")
+  _emit_bool(e,ex.b)
+  e.out.push_byte(' ')
+  _emit_bool(e,ex.c)
+  e.out.push_byte(')')
+ elif k==EK_BINARY&&_is_cmp(ex.a) {_emit_cmp(e,ex.a,ex.b,ex.c)}
+ elif k==EK_CHAINED&&ex.d > 0&&ex.b > ex.d {if ex.d > 1 {e.out.push("(and ")};
+  for i..ex.d {if i > 0 {e.out.push_byte(' ')};
+   _emit_cmp(e,e.ctx.ids[ex.c+i],e.ctx.ids[ex.a+i],e.ctx.ids[ex.a+i+1])};
+  if ex.d > 1 {e.out.push_byte(')')}}
+ else {e.out.push("(distinct ");_emit_bv(e,id);e.out.push(" #x0000000000000000)")}
+ e.depth--
+
+_emit_bv(e *Smt,id uint):
+ if id==NO||e.depth > 32 {_decl_u(e);return}
+ ex=e.ctx.exprs[id];ei=e.sm.einfo[id];k=ex.kind
+ if !smt_scalar(e.sm,ei.ty) {_decl_u(e);return}
+ e.depth++
+ if ei.rk==RK_CONST&&ei.r2==0 {ty=e.sm.tys[ei.ty];
+  cv=if ty.kind==K_INT: v_trunc(v_exact(ei.r1),ty.a,ty.flag).lo else: ei.r1;_bv64(&e.out,cv)}
+ elif k==EK_INT||k==EK_CHAR {ty=e.sm.tys[ei.ty];
+  cv=if ty.kind==K_INT: v_trunc(v_exact(ex.ival),ty.a,ty.flag).lo else: ex.ival;_bv64(&e.out,cv)}
+ elif k==EK_BOOL {_bv64(&e.out,if ex.flag: 1 else: 0)}
+ elif k==EK_IDENT&&ei.rk==RK_LOCAL {_decl_s(e,ei.r1,ei.ty)}
+ elif k==EK_FIELD&&ei.rk==RK_ARRAY_LEN: _bv64(&e.out,ei.r1)
+ elif k==EK_FIELD&&ei.rk==RK_SLICE_LEN {if ei.r1!=NO {_bv64(&e.out,ei.r1)}
+  elif e.ctx.exprs[ex.a].kind==EK_IDENT&&e.sm.einfo[ex.a].rk==RK_LOCAL {
+   _decl_s(e,e.sm.einfo[ex.a].r1,T_U64,true)} else {_decl_u(e)}}
+ elif k==EK_UNARY&&(ex.a in UO_NEG,UO_BNOT)&&smt_scalar(e.sm,e.sm.einfo[ex.b].ty):
+  ty=e.sm.tys[ei.ty]
+  width=if ty.kind==K_INT: ty.a else: 64
+  _wrap_o(e,width,ty.flag)
+  e.out.push(if ex.a==UO_NEG: "(bvneg " else: "(bvnot ")
+  _emit_bv(e,ex.b)
+  e.out.push_byte(')')
+  _wrap_c(e,width,ty.flag)
+ elif k==EK_BINARY&&!_is_cmp(ex.a)&&ex.a!=BO_LAND&&ex.a!=BO_LOR:
+  ty=e.sm.tys[ei.ty]
+  if ty.kind!=K_INT||!smt_scalar(e.sm,e.sm.einfo[ex.b].ty)||!smt_scalar(e.sm,e.sm.einfo[ex.c].ty) {
+   _decl_u(e,ei.ty)}
+  elif ex.a==BO_SHL||ex.a==BO_SHR:
+   _wrap_o(e,ty.a,ty.flag)
+   e.out.push(if ex.a==BO_SHL: "(bvshl " elif ty.flag: "(bvashr " else: "(bvlshr ")
+   _emit_bv(e,ex.b)
+   e.out.push(" (bvand ")
+   _emit_bv(e,ex.c)
+   e.out.push(" #x000000000000003f))")
+   _wrap_c(e,ty.a,ty.flag)
+  else:
+   nm=_bin_nm(ex.a,ty.flag)
+   if nm.len==0: _decl_u(e,ei.ty)
+   else:
+    _wrap_o(e,ty.a,ty.flag)
+    e.out.push(f"({nm} ")
+    _emit_bv(e,ex.b)
+    e.out.push_byte(' ')
+    _emit_bv(e,ex.c)
+    e.out.push_byte(')')
+    _wrap_c(e,ty.a,ty.flag)
+ elif k==EK_CAST||(k==EK_CALL&&_builtin_cast(e.sm,ex)):
+  src=if k==EK_CAST: ex.b else: e.ctx.cargs[ex.d].val
+  _emit_cast(e,src,ei.ty)
+ elif (k==EK_UNARY&&ex.a==UO_NOT)||k==EK_BINARY||(k==EK_CHAINED&&ex.d > 0&&ex.b > ex.d): _emit_ite(e,id)
+ else: _decl_u(e,ei.ty)
+ e.depth--
+
+_emit_cast(e *Smt,expr,ty uint):
+ if !smt_scalar(e.sm,e.sm.einfo[expr].ty) {_decl_u(e,ty);return}
+ t=e.sm.tys[ty]
+ if t.kind==K_BOOL: _emit_ite(e,expr)
+ else:
+  _wrap_o(e,t.a,t.flag);_emit_bv(e,expr);_wrap_c(e,t.a,t.flag)
+
+_emit_store(e *Smt,lid,ty,version,expr uint):
+ e.out.push("(assert (= ");_decl_at(e,lid,ty,version,false);e.out.push_byte(' ')
+ _emit_cast(e,expr,ty);e.out.push("))\n")
+
+_emit_fact(e *Smt,f SmtFact):
+ e.point=e.trail.point(f.source)
+ if f.kind==SMT_VALUE: _emit_store(e,f.lid,f.ty,f.dest,f.expr)
+ elif f.kind==SMT_LEN:
+  e.out.push("(assert (= ");_decl_at(e,f.lid,T_U64,f.dest,true);e.out.push_byte(' ')
+  _decl_s(e,e.sm.einfo[f.expr].r1,T_U64,true);e.out.push("))\n")
+ else:
+  neg=f.kind==SMT_FALSE
+  e.out.push(if neg: "(assert (not " else: "(assert ")
+  _emit_bool(e,f.expr);e.out.push(if neg: "))\n" else: ")\n")
+
+_supported(e *Smt,id uint) bool:
+ w=Walk{};smt_deps(e.ctx,e.sm,id,&w)
+ !w.vmem
+
+_emit_bounds(e *Smt,g SmtGoal):
+ if !_supported(e,g.e1) {_opaque_bool(e);return}
+ if g.sg {e.out.push("(and (bvsge ");_emit_bv(e,g.e1);e.out.push(" #x0000000000000000) ")}
+ e.out.push("(bvult ");_emit_bv(e,g.e1);e.out.push_byte(' ')
+ if g.has_clen: _bv64(&e.out,g.clen)
+ elif g.e2!=NO&&e.ctx.exprs[g.e2].kind==EK_IDENT&&e.sm.einfo[g.e2].rk==RK_LOCAL:
+  _decl_s(e,e.sm.einfo[g.e2].r1,T_U64,true)
+ else: _decl_u(e)
+ e.out.push(if g.sg: "))" else: ")")
+
+_mk_dir_ok(d str) uses io {fs.make_dir(d) !_: return}
+// Return the path of the first goal that could not be published.
+smt_emit(ctx *Ctx,sm *Sema,g SmtGoal,trail const *SmtTrail,at uint,facts const []SmtFact,
+ dir str,names const *Vec<str>,
+ earlier ?const *SmtGoal=none) str uses alloc io:
+ if g.idx==0 {_mk_dir_ok(dir)}
+ fn_name=names[g.fid]
+ use em=Smt{=ctx sm trail decls=str.buf_with_cap(256) out=str.buf_with_cap(512)}
+ i=facts.len
+ while i > 0 {i--;_emit_fact(&em,facts[i])}
+ em.point=trail.point(at)
+ if g.ret_lid < MAX_LOC&&smt_scalar(sm,sm.fns[g.fid].ret)&&_supported(&em,g.ret_expr):
+  version=trail.version(&em.point,g.ret_lid)
+  _emit_store(&em,g.ret_lid,sm.fns[g.fid].ret,version,g.ret_expr)
+ if prior=earlier:
+  em.out.push("(assert ");_emit_bounds(&em,*prior);em.out.push(")\n")
+ em.out.push("(assert (not ")
+ if g.gl==GL_BOOL:
+  if _supported(&em,g.e1) {_emit_bool(&em,g.e1)} else {_opaque_bool(&em)}
+ elif g.gl==GL_NZ:
+  if _supported(&em,g.e1):
+   em.out.push("(distinct ");_emit_bv(&em,g.e1);em.out.push(" #x0000000000000000)")
+  else: _opaque_bool(&em)
+ else: _emit_bounds(&em,g)
+ em.out.push("))\n")
+ use full=str.buf_with_cap(em.decls.len+em.out.len+256)
+ full.push("(set-option :produce-models true)\n(set-logic QF_BV)\n; ")
+ _san(&full,fn_name)
+ full.push(f" {kind_name(g.kind)}\n{em.decls.as_str()}")
+ full.push(f"{em.out.as_str()}(check-sat)\n(exit)\n")
+ use pb=str.buf_with_cap(dir.len+96);pb.push(dir)
+ if dir.len > 0&&dir[dir.len - 1]!='/' {pb.push_byte('/')}
+ _san(&pb,fn_name);pb.push(f"_{kind_name(g.kind)}_s{g.idx}.smt2")
+ fs.write_atomic_ex(pb.as_str(),full.as_str(),0o644,false,true) !_: return ctx.sp.dup(pb.as_str())
+ ""

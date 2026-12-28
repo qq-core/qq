@@ -1,0 +1,86 @@
+/// Immutable local versions and assumptions for an exported verification path.
+SMT_TRUE=1;SMT_FALSE=2;SMT_VALUE=3;SMT_LEN=4
+_SMT_PAGE_SIZE=8
+_SMT_PAGES=8
+
+struct SmtFact: expr,lid,ty,kind,source,dest,prev uint
+struct SmtPage: versions uint[_SMT_PAGE_SIZE]
+struct SmtPoint: pages uint[_SMT_PAGES],facts uint
+struct SmtTrail:
+ points Vec<SmtPoint>
+ pages Vec<SmtPage>
+ facts Vec<SmtFact>
+ live uint
+
+SmtTrail.point(at uint) SmtPoint:
+ if at==0: SmtPoint{} else: points[at - 1]
+
+SmtTrail.page(id uint) SmtPage:
+ if id==0: SmtPage{} else: pages[id - 1]
+
+SmtTrail.version(p *SmtPoint,lid uint) uint:
+ at=p.pages[lid/_SMT_PAGE_SIZE]
+ if at==0: 0 else: pages[at - 1].versions[lid%_SMT_PAGE_SIZE]
+
+// Each changed slot gets a unique symbol even when the branch is visited again.
+SmtTrail.fresh_page(p SmtPage,roots uint) uint uses alloc:
+ while roots!=0:
+  i=ctz(roots)
+  p.versions[i]=pages.len*_SMT_PAGE_SIZE+i+1
+  roots&=roots - 1
+ pages.push(p)
+ pages.len
+
+SmtTrail.freshen(p *SmtPoint,roots uint) uses alloc:
+ for i.._SMT_PAGES:
+  bits=(roots>>(i*_SMT_PAGE_SIZE)) & ((1<<_SMT_PAGE_SIZE) - 1)
+  if bits==0: continue
+  old=page(p.pages[i])
+  p.pages[i]=fresh_page(old,bits)
+
+SmtTrail.havoc(roots uint) uses alloc:
+ p=point(live)
+ freshen(&p,roots)
+ points.push(p)
+ live=points.len
+
+SmtTrail.add(f SmtFact,roots uint=0) uses alloc:
+ p=point(live)
+ f.source=live
+ if roots!=0:
+  freshen(&p,roots)
+  f.dest=version(&p,f.lid)
+ f.prev=p.facts
+ facts.push(f)
+ p.facts=facts.len
+ points.push(p)
+ live=points.len
+
+SmtTrail.common_facts(a,b uint) uint:
+ // Fact IDs increase along each path, so shared facts form a common tail.
+ while a!=b:
+  if a > b: a=facts[a - 1].prev
+  else: b=facts[b - 1].prev
+ a
+
+SmtTrail.intersect(at uint) uint uses alloc:
+ if at==live: return live
+ a=point(at);b=point(live)
+ out=SmtPoint{facts=common_facts(a.facts,b.facts)}
+ for i.._SMT_PAGES:
+  if a.pages[i]==b.pages[i] {out.pages[i]=a.pages[i];continue}
+  x=page(a.pages[i]);y=page(b.pages[i]);roots=0
+  for j.._SMT_PAGE_SIZE:
+   if x.versions[j]!=y.versions[j]: roots|=1<<j
+  // A value changed on one predecessor needs an unconstrained symbol at the join.
+  out.pages[i]=if roots!=0: fresh_page(x,roots) else: a.pages[i]
+ points.push(out)
+ points.len
+
+SmtTrail.collect(at uint,out *Vec<SmtFact>) uses alloc:
+ out.clear()
+ p=point(at).facts
+ while p!=0:
+  f=facts[p - 1]
+  out.push(f)
+  p=f.prev

@@ -11,7 +11,7 @@ import verify_refine.*
 import verify_inv: assign_loc
 import verify_exec: exec_blk,refine_checked_slice_read
 import verify: Ver,JoinAcc,ver_trunc,ver_cmp_sg,ver_env_clone,ver_env_put,ver_env_take,ver_env_join
-import verify: ver_push_pc,ver_pop_pc,ver_pv_snap,ver_pv_rest,ver_kill_loc,ver_havoc_mem
+import verify: ver_smt_assume,ver_smt_common,ver_smt_merge,ver_smt_head,ver_smt_restore,ver_kill_loc,ver_havoc_mem
 
 pkg eval_cond(v *Ver,e *Env,id uint) uses alloc:
  if id==NO||e.dead: return
@@ -48,7 +48,7 @@ _eval_call(v *Ver,e *Env,call_eid,ea,ed,eiv,eln,rty uint) Ev uses alloc:
    a0=v.ctx.cargs[ed].val
    check_bool(v,e,a0,OK_ASSERT,eln,NO,NO)
    refine(v,e,a0,true)
-   _=ver_push_pc(v,a0,false)
+   ver_smt_assume(v,a0,false)
    return ev_top()
   if (cr1 in BI_POPCNT,BI_CLZ,BI_CTZ)&&eiv>=1:
    a=eval_ex(v,e,v.ctx.cargs[ed].val)
@@ -110,15 +110,14 @@ pkg eval_ex(v *Ver,e *Env,id uint) Ev uses alloc:
    ia=ea==BO_LAND
    ae=eval_ex(v,e,eb)
    if (ia&&ae.v.hi==0)||(!ia&&ae.v.lo > 0): return ev_x(if ia: 0 else: 1)
-   rb=ver_env_clone(v,e);spv=if v.has_smt: ver_pv_snap(v) else: 0
+   rb=ver_env_clone(v,e);spv=ver_smt_head(v)
    refine(v,&rb,eb,ia)
    if rb.dead {ver_env_put(v,rb);return ev_x(if ia: 0 else: 1)}
-   pu=if v.has_smt: ver_push_pc(v,eb,!ia) else: false
+   ver_smt_assume(v,eb,!ia)
    be=eval_ex(v,&rb,ec)
-   if pu: ver_pop_pc(v,true)
    if (ia&&ae.v.lo > 0)||(!ia&&ae.v.hi==0) {ver_env_take(v,e,rb);return be}
    if !v.peek:
-    if v.has_smt: ver_pv_rest(v,spv & ver_pv_snap(v))
+    if v.has_smt: ver_smt_merge(v,spv)
     if !(rb.over==e.over&&rb.br==e.br&&expr_pure(v.ctx,eb)&&expr_pure(v.ctx,ec)): ver_env_join(e,&rb)
    ver_env_put(v,rb)
    return if ia&&be.v.hi==0: ev_x(0) elif !ia&&be.v.lo > 0: ev_x(1) else: ev_v(v_bool())
@@ -181,23 +180,23 @@ pkg eval_ex(v *Ver,e *Env,id uint) Ev uses alloc:
  elif k==EK_CATCH:
   _=eval_ex(v,e,ea)
   if !v.peek:
-   acc=ver_env_clone(v,e);ja=JoinAcc{env=&acc pv=ver_pv_snap(v) live=!e.dead};spv=ja.pv
+   acc=ver_env_clone(v,e);ja=JoinAcc{env=&acc pv=ver_smt_head(v) live=!e.dead};spv=ja.pv
    for i..ec:
     ca=v.ctx.carms[eb+i];ce=ver_env_clone(v,e);ce.br=true;ce.over=true
-    ver_pv_rest(v,spv);exec_blk(v,&ce,ca.b_s,ca.b_n,0);_join_br(v,&ja,ce)
-   ver_pv_rest(v,if ja.live: ja.pv else: spv);ver_env_take(v,e,acc)
+    ver_smt_restore(v,spv);exec_blk(v,&ce,ca.b_s,ca.b_n,0);_join_br(v,&ja,ce)
+   ver_smt_restore(v,if ja.live: ja.pv else: spv);ver_env_take(v,e,acc)
  elif k==EK_COALESCE:
   _=eval_ex(v,e,ea)
   if !v.peek:
    if no_obs_ex(v,e.nloc,eb) {if !e.dead: e.br=true}
    else:
-    rb=ver_env_clone(v,e);rb.br=true;spv=ver_pv_snap(v)
-    _=eval_ex(v,&rb,eb);ver_pv_rest(v,spv & ver_pv_snap(v));ver_env_join(e,&rb);ver_env_put(v,rb)
+    rb=ver_env_clone(v,e);rb.br=true;spv=ver_smt_head(v)
+    _=eval_ex(v,&rb,eb);ver_smt_merge(v,spv);ver_env_join(e,&rb);ver_env_put(v,rb)
  ev_v(v_for_ty(v.sm,ety))
 
 _join_br(v *Ver,ja *JoinAcc,b Env) uses alloc:
- if !b.dead&&!ja.live {ja.pv=if v.has_smt: ver_pv_snap(v) else: 0;ja.live=true;ver_env_take(v,ja.env,b);return}
- if !b.dead {if v.has_smt: ja.pv&=ver_pv_snap(v);ver_env_join(ja.env,&b)}
+ if !b.dead&&!ja.live {ja.pv=ver_smt_head(v);ja.live=true;ver_env_take(v,ja.env,b);return}
+ if !b.dead {if v.has_smt: ja.pv=ver_smt_common(v,ja.pv);ver_env_join(ja.env,&b)}
  ver_env_put(v,b)
 
 _bind_arm(v *Ver,e *Env,bvar,bty uint):
@@ -209,7 +208,7 @@ _run_arm(v *Ver,ja *JoinAcc,rem *Env,rpv uint,cond uint,hb bool,
  if !hb&&rm==0&&v.dst_lid==NO&&!v.want_val&&(!v.want_obs||rem.br)&&blk_dead_no_obs(v,rem.nloc,bs,bn):
   refine(v,rem,cond,false);return true
  be=ver_env_clone(v,rem)
- if v.has_smt: ver_pv_rest(v,rpv)
+ if v.has_smt: ver_smt_restore(v,rpv)
  if hb: _bind_arm(v,&be,bvar,bty)
  else:
   wit=con_branch_witnessable(v,rem,cond)
@@ -217,9 +216,8 @@ _run_arm(v *Ver,ja *JoinAcc,rem *Env,rpv uint,cond uint,hb bool,
   if !rem.dead&&!wit: be.br=true
  wl=!be.dead
  if wl:
-  pu=if hb||!v.has_smt: false else: ver_push_pc(v,cond,false)
+  if !hb: ver_smt_assume(v,cond,false)
   exec_blk(v,&be,bs,bn,rm)
-  if pu: ver_pop_pc(v,true)
   _join_br(v,ja,be)
  else: ver_env_put(v,be)
  wl
@@ -277,11 +275,16 @@ pkg exec_if(v *Ver,rem *Env,if_id uint,rm uint) uses alloc:
  if rem.dead: return
  if !ifd.has_bind&&ifd.el_n==0&&rm==0:
   if ifd.eb_n==0&&v.dst_lid==NO&&!v.want_val&&blk_dead_no_obs(v,rem.nloc,ifd.th_s,ifd.th_n):
-   if !v.want_obs||rem.br {refine(v,rem,ifd.cond,false);if !rem.dead {rem.br=true};return}
+   if !v.want_obs||rem.br:
+    refine(v,rem,ifd.cond,false)
+    if !rem.dead {rem.br=true;ver_smt_assume(v,ifd.cond,true)}
+    return
    elif is_simple_cond(v,ifd.cond):
     op=v.peek;v.peek=true;cv=eval_ex(v,rem,ifd.cond);v.peek=op
     if cv.v.hi==0: return
-    refine(v,rem,ifd.cond,false);if !rem.dead {rem.br=true};return
+    refine(v,rem,ifd.cond,false)
+    if !rem.dead {rem.br=true;ver_smt_assume(v,ifd.cond,true)}
+    return
   if ifd.th_n==1&&ifd.eb_n==1&&(v.want_val||v.dst_lid!=NO)&&is_simple_cond(v,ifd.cond):
    st1=&v.ctx.stmts[v.ctx.ids[ifd.th_s]];k1=st1.kind;e1=st1.a
    st2=&v.ctx.stmts[v.ctx.ids[ifd.eb_s]];k2=st2.kind;e2=st2.a
@@ -291,29 +294,26 @@ pkg exec_if(v *Ver,rem *Env,if_id uint,rm uint) uses alloc:
     if v.dst_lid!=NO: assign_loc(v,rem,v.dst_lid,v.dst_ty,NO,rv)
     else: v.if_val=v_join(v.if_val,rv.v)
     return
- spv=if v.has_smt: ver_pv_snap(v) else: 0;irm=if rm!=0: 1 else: 0
+ spv=ver_smt_head(v);irm=if rm!=0: 1 else: 0
  acc=env_pop(&v.epool,rem.nloc,v.fslots.len);acc.dead=true;ja=JoinAcc{env=&acc};rpv=spv
  ap=_run_arm(v,&ja,rem,rpv,ifd.cond,ifd.has_bind,v.sm.if_var[if_id],v.sm.if_ty[if_id],ifd.th_s,ifd.th_n,irm)
- if v.has_smt: ver_pv_rest(v,rpv)
- npu=if v.has_smt&&!ifd.has_bind&&!rem.dead: ver_push_pc(v,ifd.cond,true) else: false;ec=0
+ if v.has_smt: ver_smt_restore(v,rpv)
+ if !ifd.has_bind&&!rem.dead: ver_smt_assume(v,ifd.cond,true)
  for i..ifd.el_n:
   if rem.dead: break
   el=v.ctx.elifs[ifd.el_s+i];_eval_branch_cond(v,rem,el.cond)
-  epv=if v.has_smt: ver_pv_snap(v) else: 0
+  epv=ver_smt_head(v)
   if ap: rem.br=true
   if _run_arm(v,&ja,rem,epv,el.cond,el.has_bind,
    v.sm.elif_var[ifd.el_s+i],v.sm.elif_ty[ifd.el_s+i],el.b_s,el.b_n,irm): ap=true
   if v.has_smt:
-   ver_pv_rest(v,epv)
-   if !el.has_bind&&!rem.dead&&ver_push_pc(v,el.cond,true): ec++
+   ver_smt_restore(v,epv)
+   if !el.has_bind&&!rem.dead: ver_smt_assume(v,el.cond,true)
  if !rem.dead {if ap: rem.br=true;if ifd.eb_n > 0: exec_blk(v,rem,ifd.eb_s,ifd.eb_n,irm)}
  if !rem.dead:
-  if ja.live {if v.has_smt: ja.pv&=ver_pv_snap(v);ver_env_join(ja.env,rem)}
-  elif v.has_smt: spv=ver_pv_snap(v)
- if v.has_smt:
-  for _..ec: ver_pop_pc(v,true)
-  ver_pop_pc(v,npu)
-  ver_pv_rest(v,if ja.live: ja.pv else: spv)
+  if ja.live {if v.has_smt: ja.pv=ver_smt_common(v,ja.pv);ver_env_join(ja.env,rem)}
+  elif v.has_smt: spv=ver_smt_head(v)
+ if v.has_smt: ver_smt_restore(v,if ja.live: ja.pv else: spv)
  if ja.live: ver_env_take(v,rem,acc) else: ver_env_put(v,acc)
 
 _bind_pat_arm(v *Ver,e *Env,ar MatchArm):
@@ -339,14 +339,15 @@ pkg exec_match(v *Ver,e *Env,scrut uint,a_s uint,a_n uint,rm uint) uses alloc:
      ae=ver_env_clone(v,e);_bind_pat_arm(v,&ae,ar);v.in_tail=true;exec_blk(v,&ae,ar.b_s,ar.b_n,0);ver_env_put(v,ae)
     }
   e.dead=true;return
- spv=if v.has_smt: ver_pv_snap(v) else: 0;irm=if rm!=0: 1 else: 0
+ spv=ver_smt_head(v);irm=if rm!=0: 1 else: 0
  acc=env_pop(&v.epool,e.nloc,v.fslots.len);acc.dead=true;ja=JoinAcc{env=&acc}
  for i..a_n:
   ar=v.ctx.arms[a_s+i]
   if irm==0&&v.dst_lid==NO&&!v.want_val&&blk_dead_no_obs(v,e.nloc,ar.b_s,ar.b_n): continue
-  ae=ver_env_clone(v,e);_bind_pat_arm(v,&ae,ar)
-  if v.has_smt: ver_pv_rest(v,spv)
+  ae=ver_env_clone(v,e)
+  if v.has_smt: ver_smt_restore(v,spv)
+  _bind_pat_arm(v,&ae,ar)
   exec_blk(v,&ae,ar.b_s,ar.b_n,irm);_join_br(v,&ja,ae)
- if v.has_smt: ver_pv_rest(v,if ja.live: ja.pv else: spv)
+ if v.has_smt: ver_smt_restore(v,if ja.live: ja.pv else: spv)
  if ja.live: ver_env_take(v,e,acc)
  else {e.dead=true;ver_env_put(v,acc)}

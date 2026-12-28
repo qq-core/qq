@@ -8,307 +8,312 @@ import verify_contract.*
 import verify_scan.*
 import verify_refine.*
 import verify_eval: eval_cond
-import verify: Ver, InvCtx, ver_pop_pc, ver_rec, ver_eval, ver_exec_blk, ver_mk_goal, ver_trunc, ver_cmp_sg, ver_env_clone, ver_env_put, ver_push_pc, ver_pv_rest, ver_pv_kill, ver_forget_loc_fs
+import verify: Ver,InvCtx,ver_rec,ver_eval,ver_exec_blk,ver_mk_goal,ver_trunc,ver_cmp_sg
+import verify: ver_env_clone,ver_env_put,ver_forget_loc_fs
+import verify: ver_smt_head,ver_smt_merge,ver_smt_assign,ver_smt_assume,ver_smt_restore,ver_smt_kill
 
-pkg step_iv(e *Env, iv uint, v *Ver) uses alloc:
- if iv >= e.vals.len: return
- ys uint[16]; zs uint[8]; ob uint[8]; ok uint[8]; onw bool[8]
- ny = 0; nz = 0; no = 0
+pkg step_iv(e *Env,iv uint,v *Ver) uses alloc:
+ if iv>=e.vals.len: return
+ ys uint[16];zs uint[8];ob uint[8];ok uint[8];onw bool[8]
+ ny=0;nz=0;no=0
  for r in e.rels:
-  if r.op == R_LTU && r.a == iv && ny < 16 { ys[ny] = r.b; ny++ }
-  if (r.op in R_LEU, R_LTU) && r.b == iv && nz < 8 { zs[nz] = r.a; nz++ }
+  if r.op==R_LTU&&r.a==iv&&ny < 16 {ys[ny]=r.b;ny++}
+  if (r.op in R_LEU,R_LTU)&&r.b==iv&&nz < 8 {zs[nz]=r.a;nz++}
  for o in e.offs:
-  if o.a == iv && o.b != iv && (!o.nz_only || e.vals[o.a].lo >= 1) && (o.k == 1 || o.no_wrap) && no < 8:
-   ob[no] = o.b; ok[no] = o.k; onw[no] = o.no_wrap; no++
- no_wrap = ny > 0 || e.vals[iv].hi < U64_MAX
- env_assign(e, iv, v_bin(BO_ADD, e.vals[iv], v_exact(1), false, 64))
- if v.has_smt && iv < e.nloc: ver_pv_kill(v, 1 << iv)
- for j..ny: _ = env_add_rel(e, iv, R_LEU, ys[j])
+  if o.a==iv&&o.b!=iv&&(!o.nz_only||e.vals[o.a].lo>=1)&&(o.k==1||o.no_wrap)&&no < 8:
+   ob[no]=o.b;ok[no]=o.k;onw[no]=o.no_wrap;no++
+ no_wrap=ny > 0||e.vals[iv].hi < U64_MAX
+ env_assign(e,iv,v_bin(BO_ADD,e.vals[iv],v_exact(1),false,64))
+ if v.has_smt&&iv < e.nloc: ver_smt_kill(v,1 <<iv)
+ for j..ny: _=env_add_rel(e,iv,R_LEU,ys[j])
  if no_wrap:
-  for j..nz: _ = env_add_rel(e, zs[j], R_LTU, iv)
+  for j..nz: _=env_add_rel(e,zs[j],R_LTU,iv)
  for j..no:
-  _ = env_add_rel(e, iv, R_LTU, ob[j])
-  if onw[j] && ok[j] >= 2: env_add_off(e, iv, ok[j] - 1, ob[j], true)
+  _=env_add_rel(e,iv,R_LTU,ob[j])
+  if onw[j]&&ok[j]>=2: env_add_off(e,iv,ok[j] - 1,ob[j],true)
 
-pkg step_dec(e *Env, iv uint, klo, khi uint, v *Ver) uses alloc:
- if iv >= e.vals.len: return
- ys uint[16]; ny = 0
- ok = klo >= 1 && e.vals[iv].lo >= khi
+pkg step_dec(e *Env,iv uint,klo,khi uint,v *Ver) uses alloc:
+ if iv>=e.vals.len: return
+ ys uint[16];ny=0
+ ok=klo>=1&&e.vals[iv].lo>=khi
  if ok:
   for r in e.rels:
-   if (r.op in R_LTU, R_LEU, R_EQ) && r.a == iv && ny < 16 { ys[ny] = r.b; ny++ }
-   elif r.op == R_EQ && r.b == iv && ny < 16 { ys[ny] = r.a; ny++ }
- env_assign(e, iv, v_bin(BO_SUB, e.vals[iv], v_u(klo, khi), false, 64))
- if v.has_smt && iv < e.nloc: ver_pv_kill(v, 1 << iv)
+   if (r.op in R_LTU,R_LEU,R_EQ)&&r.a==iv&&ny < 16 {ys[ny]=r.b;ny++}
+   elif r.op==R_EQ&&r.b==iv&&ny < 16 {ys[ny]=r.a;ny++}
+ env_assign(e,iv,v_bin(BO_SUB,e.vals[iv],v_u(klo,khi),false,64))
+ if v.has_smt&&iv < e.nloc: ver_smt_kill(v,1 <<iv)
  if ok:
-  for j..ny: _ = env_add_rel(e, iv, R_LTU, ys[j])
+  for j..ny: _=env_add_rel(e,iv,R_LTU,ys[j])
 
-_stride_slot(v *Ver, e *Env, slot uint) bool:
- slot < e.vals.len && !slot_mut(v, slot, e.nloc, Walk{mem=true}, v.addr_mask)
+_stride_slot(v *Ver,e *Env,slot uint) bool:
+ slot < e.vals.len&&!slot_mut(v,slot,e.nloc,Walk{mem=true},v.addr_mask)
 
-pkg assign_bin_rels(v *Ver, e *Env, dst, rhs uint) uses alloc:
- if dst >= e.vals.len: return
- ex = &v.ctx.exprs[rhs]; ea = ex.a; eb = ex.b; ec = ex.c
- ty = &v.sm.tys[v.sm.einfo[rhs].ty]
- if ty.kind != K_INT || ty.flag || ty.a != 64: return
- op = v.peek; v.peek = true
- ae = ver_eval(v, e, eb); be = ver_eval(v, e, ec)
- v.peek = op
- if ea == BO_ADD:
-  la = ae.slot != NO && ae.slot != dst && be.v.lo == be.v.hi
-  ra = be.slot != NO && be.slot != dst && ae.v.lo == ae.v.hi
-  if la || ra:
-   sl = if la: ae.slot else: be.slot
-   k = if la: be.v.lo else: ae.v.lo
-   if k == 0 { _ = env_add_rel(e, dst, R_EQ, sl); return }
-   if k == 1:
-    ys uint[8]; ny = 0
+pkg assign_bin_rels(v *Ver,e *Env,dst,rhs uint) uses alloc:
+ if dst>=e.vals.len: return
+ ex=&v.ctx.exprs[rhs];ea=ex.a;eb=ex.b;ec=ex.c
+ ty=&v.sm.tys[v.sm.einfo[rhs].ty]
+ if ty.kind!=K_INT||ty.flag||ty.a!=64: return
+ op=v.peek;v.peek=true
+ ae=ver_eval(v,e,eb);be=ver_eval(v,e,ec)
+ v.peek=op
+ if ea==BO_ADD:
+  la=ae.slot!=NO&&ae.slot!=dst&&be.v.lo==be.v.hi
+  ra=be.slot!=NO&&be.slot!=dst&&ae.v.lo==ae.v.hi
+  if la||ra:
+   sl=if la: ae.slot else: be.slot
+   k=if la: be.v.lo else: ae.v.lo
+   if k==0 {_=env_add_rel(e,dst,R_EQ,sl);return}
+   if k==1:
+    ys uint[8];ny=0
     for r in e.rels:
-     if r.op == R_LTU && r.a == sl && r.b != dst && ny < 8 { ys[ny] = r.b; ny++ }
-    if ny > 0 || e.vals[sl].hi < U64_MAX: _ = env_add_rel(e, sl, R_LTU, dst)
-    for j..ny: _ = env_add_rel(e, dst, R_LEU, ys[j])
-   ob uint[8]; ok uint[8]; onw bool[8]; no = 0
+     if r.op==R_LTU&&r.a==sl&&r.b!=dst&&ny < 8 {ys[ny]=r.b;ny++}
+    if ny > 0||e.vals[sl].hi < U64_MAX: _=env_add_rel(e,sl,R_LTU,dst)
+    for j..ny: _=env_add_rel(e,dst,R_LEU,ys[j])
+   ob uint[8];ok uint[8];onw bool[8];no=0
    for o in e.offs:
-    if o.a == sl && o.b != dst && (!o.nz_only || e.vals[o.a].lo >= 1) && (o.k == k || (o.no_wrap && o.k > k)) && no < 8:
-     ob[no] = o.b; ok[no] = o.k; onw[no] = o.no_wrap; no++
+    if o.a==sl&&o.b!=dst&&(!o.nz_only||e.vals[o.a].lo>=1)&&(o.k==k||(o.no_wrap&&o.k > k))&&no < 8:
+     ob[no]=o.b;ok[no]=o.k;onw[no]=o.no_wrap;no++
    for j..no:
-    _ = env_add_rel(e, dst, R_LTU, ob[j])
-    if onw[j] && ok[j] > k: env_add_off(e, dst, ok[j] - k, ob[j], true)
- elif ea == BO_SUB && ae.slot != NO && ae.slot != dst && (ae.v.lo >= be.v.hi || (be.slot != NO && env_check_rel(e, be.slot, R_LEU, ae.slot) == CM_TRUE)):
-  _ = env_add_rel(e, dst, if be.v.lo >= 1: R_LTU else: R_LEU, ae.slot)
-  if be.v.lo >= 2 && be.v.lo <= 65: env_add_off(e, dst, be.v.lo - 1, ae.slot, true)
-  if be.slot != NO && be.slot != dst: env_add_sum(e, dst, be.slot, ae.slot)
- elif ea == BO_REM:
-  if be.slot != NO && be.slot != dst && be.v.lo >= 1: _ = env_add_rel(e, dst, R_LTU, be.slot)
-  if ae.slot != NO && ae.slot != dst: _ = env_add_rel(e, dst, R_LEU, ae.slot)
- elif ea == BO_AND:
-  if ae.slot != NO && ae.slot != dst: _ = env_add_rel(e, dst, R_LEU, ae.slot)
-  if be.slot != NO && be.slot != dst: _ = env_add_rel(e, dst, R_LEU, be.slot)
- elif ea == BO_MUL && e.rels.len > 0:
-  idx = eb; sl = ae.slot; k = be.v.lo
-  if v.ctx.exprs[ec].kind != EK_INT:
-   if v.ctx.exprs[eb].kind != EK_INT: return
-   idx = ec; sl = be.slot; k = ae.v.lo
-  if k < 2 || sl == NO || sl == dst || v.sm.einfo[idx].ty != T_U64: return
+    _=env_add_rel(e,dst,R_LTU,ob[j])
+    if onw[j]&&ok[j] > k: env_add_off(e,dst,ok[j] - k,ob[j],true)
+ elif ea==BO_SUB&&ae.slot!=NO&&ae.slot!=dst&&(
+  ae.v.lo>=be.v.hi||(be.slot!=NO&&env_check_rel(e,be.slot,R_LEU,ae.slot)==CM_TRUE)):
+  _=env_add_rel(e,dst,if be.v.lo>=1: R_LTU else: R_LEU,ae.slot)
+  if be.v.lo>=2&&be.v.lo <=65: env_add_off(e,dst,be.v.lo - 1,ae.slot,true)
+  if be.slot!=NO&&be.slot!=dst: env_add_sum(e,dst,be.slot,ae.slot)
+ elif ea==BO_REM:
+  if be.slot!=NO&&be.slot!=dst&&be.v.lo>=1: _=env_add_rel(e,dst,R_LTU,be.slot)
+  if ae.slot!=NO&&ae.slot!=dst: _=env_add_rel(e,dst,R_LEU,ae.slot)
+ elif ea==BO_AND:
+  if ae.slot!=NO&&ae.slot!=dst: _=env_add_rel(e,dst,R_LEU,ae.slot)
+  if be.slot!=NO&&be.slot!=dst: _=env_add_rel(e,dst,R_LEU,be.slot)
+ elif ea==BO_MUL&&e.rels.len > 0:
+  idx=eb;sl=ae.slot;k=be.v.lo
+  if v.ctx.exprs[ec].kind!=EK_INT:
+   if v.ctx.exprs[eb].kind!=EK_INT: return
+   idx=ec;sl=be.slot;k=ae.v.lo
+  if k < 2||sl==NO||sl==dst||v.sm.einfo[idx].ty!=T_U64: return
   for i..e.rels.len:
-   r = e.rels[i]
-   if r.quotient == 0: continue
-   div = &v.ctx.exprs[r.quotient-1]
-   full = v.ctx.exprs[div.b].kind in EK_IDENT, EK_FIELD
-   if v.ctx.exprs[div.c].ival != k || env_check_rel(e, sl, R_LTU, r.a) != CM_TRUE: continue
-   if !_stride_slot(v, e, sl) || !_stride_slot(v, e, dst) || !expr_pure(v.ctx, idx): return
-   _ = env_add_rel(e, dst, R_LTU, r.b)
+   r=e.rels[i]
+   if r.quotient==0: continue
+   div=&v.ctx.exprs[r.quotient-1]
+   full=v.ctx.exprs[div.b].kind in EK_IDENT,EK_FIELD
+   if v.ctx.exprs[div.c].ival!=k||env_check_rel(e,sl,R_LTU,r.a)!=CM_TRUE: continue
+   if !_stride_slot(v,e,sl)||!_stride_slot(v,e,dst)||!expr_pure(v.ctx,idx): return
+   _=env_add_rel(e,dst,R_LTU,r.b)
    // A floor quotient also leaves room for the rest of the record.
    if full:
-    tail = k-1; tail min= 64
-    env_add_off(e, dst, tail, r.b, true)
+    tail=k-1;tail min=64
+    env_add_off(e,dst,tail,r.b,true)
    return
- elif ea == BO_DIV && be.v.lo >= 1:
-  strict = ae.slot != NO && be.v.lo >= 2 && ae.v.lo >= 1
-  if ae.slot == NO: ae = rounded_limit(v, e, eb, ec, be.v.lo)
-  if ae.slot != NO && ae.slot != dst:
+ elif ea==BO_DIV&&be.v.lo>=1:
+  strict=ae.slot!=NO&&be.v.lo>=2&&ae.v.lo>=1
+  if ae.slot==NO: ae=rounded_limit(v,e,eb,ec,be.v.lo)
+  if ae.slot!=NO&&ae.slot!=dst:
    // A literal d and c < d imply i*d < n for i < (n+c)/d, including wrapped addition.
-   q = 0
-   if v.ctx.exprs[ec].kind == EK_INT && be.v.lo > 1 && v.sm.einfo[eb].ty == T_U64 && v.sm.einfo[ec].ty == T_U64:
-    if _stride_slot(v, e, ae.slot) && _stride_slot(v, e, dst) && expr_pure(v.ctx, eb): q = rhs+1
-   _ = env_add_rel(e, dst, if strict: R_LTU else: R_LEU, ae.slot, q)
- elif ea == BO_SHR && ae.slot != NO && ae.slot != dst:
-  _ = env_add_rel(e, dst, R_LEU, ae.slot)
+   q=0
+   if v.ctx.exprs[ec].kind==EK_INT&&be.v.lo > 1&&v.sm.einfo[eb].ty==T_U64&&v.sm.einfo[ec].ty==T_U64:
+    if _stride_slot(v,e,ae.slot)&&_stride_slot(v,e,dst)&&expr_pure(v.ctx,eb): q=rhs+1
+   _=env_add_rel(e,dst,if strict: R_LTU else: R_LEU,ae.slot,q)
+ elif ea==BO_SHR&&ae.slot!=NO&&ae.slot!=dst:
+  _=env_add_rel(e,dst,R_LEU,ae.slot)
 
-pkg assign_minmax(e *Env, lid uint, rv Ev, is_max, sg bool, nv Val, v *Ver) uses alloc:
- ys uint[16]; yop uint[16]; ny = 0
- lt = if sg: R_LTS else: R_LTU
- le = if sg: R_LES else: R_LEU
+pkg assign_minmax(e *Env,lid uint,rv Ev,is_max,sg bool,nv Val,v *Ver) uses alloc:
+ ys uint[16];yop uint[16];ny=0
+ lt=if sg: R_LTS else: R_LTU
+ le=if sg: R_LES else: R_LEU
  for r in e.rels:
-  if ny >= 16: break
-  if !is_max && r.a == lid && (r.op in lt, le, R_EQ) { ys[ny] = r.b; yop[ny] = if r.op == lt: lt else: le; ny++ }
-  elif !is_max && r.b == lid && r.op == R_EQ { ys[ny] = r.a; yop[ny] = le; ny++ }
-  elif is_max && r.b == lid && (r.op in lt, le, R_EQ) { ys[ny] = r.a; yop[ny] = if r.op == lt: lt else: le; ny++ }
-  elif is_max && r.a == lid && r.op == R_EQ { ys[ny] = r.b; yop[ny] = le; ny++ }
- env_assign(e, lid, nv)
- if v.has_smt && lid < e.nloc: ver_pv_kill(v, 1 << lid)
- for j..ny: _ = if is_max: env_add_rel(e, ys[j], yop[j], lid) else: env_add_rel(e, lid, yop[j], ys[j])
- if rv.slot != NO && rv.slot != lid: _ = if is_max: env_add_rel(e, rv.slot, le, lid) else: env_add_rel(e, lid, le, rv.slot)
+  if ny>=16: break
+  if !is_max&&r.a==lid&&(r.op in lt,le,R_EQ) {ys[ny]=r.b;yop[ny]=if r.op==lt: lt else: le;ny++}
+  elif !is_max&&r.b==lid&&r.op==R_EQ {ys[ny]=r.a;yop[ny]=le;ny++}
+  elif is_max&&r.b==lid&&(r.op in lt,le,R_EQ) {ys[ny]=r.a;yop[ny]=if r.op==lt: lt else: le;ny++}
+  elif is_max&&r.a==lid&&r.op==R_EQ {ys[ny]=r.b;yop[ny]=le;ny++}
+ env_assign(e,lid,nv)
+ if v.has_smt&&lid < e.nloc: ver_smt_kill(v,1 <<lid)
+ for j..ny: _=if is_max: env_add_rel(e,ys[j],yop[j],lid) else: env_add_rel(e,lid,yop[j],ys[j])
+ if rv.slot!=NO&&rv.slot!=lid: _=if is_max: env_add_rel(e,rv.slot,le,lid) else: env_add_rel(e,lid,le,rv.slot)
 
-pkg assign_loc(v *Ver, e *Env, dst, ty, src uint, rv Ev) uses alloc:
- tv = ver_trunc(v.sm, rv.v, ty)
- saved_s SumRel[8]; nss = 0
- if dst < e.vals.len && ty == T_U64 && e.sums.len > 0 && tv.hi <= e.vals[dst].lo:
+pkg assign_loc(v *Ver,e *Env,dst,ty,src uint,rv Ev) uses alloc:
+ tv=ver_trunc(v.sm,rv.v,ty)
+ saved_s SumRel[8];nss=0
+ if dst < e.vals.len&&ty==T_U64&&e.sums.len > 0&&tv.hi <=e.vals[dst].lo:
   for s in e.sums:
-   if (s.a == dst || s.b == dst) && s.c != dst && nss < 8 { saved_s[nss] = s; nss++ }
+   if (s.a==dst||s.b==dst)&&s.c!=dst&&nss < 8 {saved_s[nss]=s;nss++}
  if dst < e.nloc:
-  if dst < 64: v.par_mut_mask |= 1 << dst
-  ver_forget_loc_fs(v, e, dst, false)
-  if ty >= T_STR:
-   env_forget(e, dst)
-   if e.nloc + dst < e.vals.len: env_forget(e, e.nloc + dst)
-   set_slen(v, e, dst, src, ty)
-  env_assign(e, dst, tv)
-  if v.has_smt: ver_pv_kill(v, 1 << dst)
+  if dst < 64: v.par_mut_mask|=1 <<dst
+  ver_forget_loc_fs(v,e,dst,false)
+  if ty>=T_STR:
+   env_forget(e,dst)
+   if e.nloc+dst < e.vals.len: env_forget(e,e.nloc+dst)
+   set_slen(v,e,dst,src,ty)
+  env_assign(e,dst,tv)
+  if v.has_smt: ver_smt_assign(v,dst,ty,src)
  else:
-  env_assign(e, dst, tv)
- for j..nss: env_add_sum(e, saved_s[j].a, saved_s[j].b, saved_s[j].c)
- if rv.slot != NO && rv.slot != dst && v_eq(tv, rv.v): _ = env_add_rel(e, dst, R_EQ, rv.slot)
- if src != NO && v.ctx.exprs[src].kind == EK_BINARY && v_eq(tv, rv.v): assign_bin_rels(v, e, dst, src)
- if src != NO && src == v.ret_src_eid: ip_apply_assign(v, e, dst, ty)
+  env_assign(e,dst,tv)
+ for j..nss: env_add_sum(e,saved_s[j].a,saved_s[j].b,saved_s[j].c)
+ if rv.slot!=NO&&rv.slot!=dst&&v_eq(tv,rv.v): _=env_add_rel(e,dst,R_EQ,rv.slot)
+ if src!=NO&&v.ctx.exprs[src].kind==EK_BINARY&&v_eq(tv,rv.v): assign_bin_rels(v,e,dst,src)
+ if src!=NO&&src==v.ret_src_eid: ip_apply_assign(v,e,dst,ty)
 
-_merge_inv(cur uint, s uint) uint:
- if cur == 0: s
- elif cur == ST_DISPROVED || s == ST_DISPROVED: ST_DISPROVED
- elif cur == ST_UNKNOWN || s == ST_UNKNOWN: ST_UNKNOWN
+_merge_inv(cur uint,s uint) uint:
+ if cur==0: s
+ elif cur==ST_DISPROVED||s==ST_DISPROVED: ST_DISPROVED
+ elif cur==ST_UNKNOWN||s==ST_UNKNOWN: ST_UNKNOWN
  else: ST_PROVED
 
-_eval_inv(v *Ver, e *Env, eid uint) uint uses alloc:
- cv = ver_eval(v, e, eid)
+_eval_inv(v *Ver,e *Env,eid uint) uint uses alloc:
+ cv=ver_eval(v,e,eid)
  if cv.v.lo > 0: ST_PROVED
- elif cv.v.hi == 0 && !e.over && !e.br: ST_DISPROVED
+ elif cv.v.hi==0&&!e.over&&!e.br: ST_DISPROVED
  else: ST_UNKNOWN
 
-pkg begin_invs(v *Ver, e *Env, is uint, in_ uint) uint uses alloc:
- base = v.inv_st.len
+pkg begin_invs(v *Ver,e *Env,is uint,in_ uint) uint uses alloc:
+ base=v.inv_st.len
  for q..in_:
-  iv = _eval_inv(v, e, v.ctx.ids[is + q])
+  iv=_eval_inv(v,e,v.ctx.ids[is+q])
   v.inv_st.push(iv)
  for _..in_: v.inv_st.push(0)
  base
 
-pkg refine_invs(v *Ver, e *Env, is, in_ uint) uses alloc:
+pkg refine_invs(v *Ver,e *Env,is,in_ uint) uses alloc:
  for q..in_:
-  ie = v.ctx.ids[is + q]
-  refine(v, e, ie, true)
-  if !e.dead: _ = ver_push_pc(v, ie, false)
+  ie=v.ctx.ids[is+q]
+  refine(v,e,ie,true)
+  if !e.dead: ver_smt_assume(v,ie,false)
 
-_check_ind_cur(v *Ver, e *Env):
- if v.ind_nc == 0 || v.ind_mask == 0 || e.dead: return
+_check_ind_cur(v *Ver,e *Env):
+ if v.ind_nc==0||v.ind_mask==0||e.dead: return
  for j..v.ind_nc:
-  if (v.ind_mask & (1 << j)) != 0:
-   c = v.ind_cands[j]
-   if env_check_rel(e, c.a, c.op, c.b) != CM_TRUE: v.ind_mask &= ~(1 << j)
+  if (v.ind_mask & (1 <<j))!=0:
+   c=v.ind_cands[j]
+   if env_check_rel(e,c.a,c.op,c.b)!=CM_TRUE: v.ind_mask&=~(1 <<j)
 
-pkg check_cont_invs(v *Ver, e *Env) uses alloc:
- if v.ind_nc != 0: _check_ind_cur(v, e)
- if v.inv_ctx.n == 0 || e.dead: return
- pe = ver_env_clone(v, e)
- op = v.peek; v.peek = true
- if v.inv_ctx.iv != NO: step_iv(&pe, v.inv_ctx.iv, v)
- if v.inv_ctx.elem < pe.nloc: env_forget(&pe, v.inv_ctx.elem)
+pkg check_cont_invs(v *Ver,e *Env) uses alloc:
+ if v.ind_nc!=0: _check_ind_cur(v,e)
+ if v.inv_ctx.n==0||e.dead: return
+ pe=ver_env_clone(v,e)
+ op=v.peek;v.peek=true
+ if v.inv_ctx.iv!=NO: step_iv(&pe,v.inv_ctx.iv,v)
+ if v.inv_ctx.elem < pe.nloc: env_forget(&pe,v.inv_ctx.elem)
  for q..v.inv_ctx.n:
-  s = _eval_inv(v, &pe, v.ctx.ids[v.inv_ctx.s + q])
-  v.inv_st[v.inv_ctx.base + q] = _merge_inv(v.inv_st[v.inv_ctx.base + q], s)
- v.peek = op
- ver_env_put(v, pe)
+  s=_eval_inv(v,&pe,v.ctx.ids[v.inv_ctx.s+q])
+  v.inv_st[v.inv_ctx.base+q]=_merge_inv(v.inv_st[v.inv_ctx.base+q],s)
+ v.peek=op
+ ver_env_put(v,pe)
 
-_proved(v *Ver, inv InvCtx) bool:
+_proved(v *Ver,inv InvCtx) bool:
  for q..inv.n:
-  if _merge_inv(v.inv_st[inv.base - inv.n + q], v.inv_st[inv.base + q]) != ST_PROVED: return false
+  if _merge_inv(v.inv_st[inv.base - inv.n+q],v.inv_st[inv.base+q])!=ST_PROVED: return false
  true
 
-_loop_body(v *Ver, e *Env, inv InvCtx, bs, bn, cond uint, assume bool) uses alloc:
- pc = v.pc.len
- if assume: refine_invs(v, e, inv.s, inv.n)
- if cond != NO:
-  eval_cond(v, e, cond)
-  refine(v, e, cond, true)
-  if v.has_smt && !e.dead: _ = ver_push_pc(v, cond, false)
- old = v.inv_ctx; oldb = v.loop_def_base
- v.inv_ctx = inv; v.loop_def_base = v.defers.len
+_loop_body(v *Ver,e *Env,inv InvCtx,bs,bn,cond uint,assume bool) uses alloc:
+ spv=ver_smt_head(v)
+ if assume: refine_invs(v,e,inv.s,inv.n)
+ if cond!=NO:
+  eval_cond(v,e,cond)
+  refine(v,e,cond,true)
+  if v.has_smt&&!e.dead: ver_smt_assume(v,cond,false)
+ old=v.inv_ctx;oldb=v.loop_def_base
+ v.inv_ctx=inv;v.loop_def_base=v.defers.len
  if !e.dead:
-  v.in_tail = v.tail_ok && v.ind_nc == 0 && inv.n == 0
-  ver_exec_blk(v, e, bs, bn, 0)
-  if v.ind_nc != 0 || inv.n != 0: check_cont_invs(v, e)
- v.inv_ctx = old; v.loop_def_base = oldb
- if v.has_smt:
-  while v.pc.len > pc: ver_pop_pc(v, true)
+  v.in_tail=v.tail_ok&&v.ind_nc==0&&inv.n==0
+  ver_exec_blk(v,e,bs,bn,0)
+  if v.ind_nc!=0||inv.n!=0: check_cont_invs(v,e)
+ v.inv_ctx=old;v.loop_def_base=oldb
+ if v.has_smt: ver_smt_merge(v,spv)
 
-pkg exec_loop(v *Ver, e *Env, inv InvCtx, bs, bn, cond uint) uses alloc:
- assume = inv.n != 0
- if assume && v.want_obs:
+pkg exec_loop(v *Ver,e *Env,inv InvCtx,bs,bn,cond uint) uses alloc:
+ assume=inv.n!=0
+ if assume&&v.want_obs:
   // Check preservation on a copy before recording observations, counts or SMT goals.
   // An unproved entry needs no trial. Nested loops already in induction never replay.
-  if _proved(v, inv):
-   trial = ver_env_clone(v, e)
-   v.want_obs = false; v.in_ind = true
-   _loop_body(v, &trial, inv, bs, bn, cond, true)
-   v.in_ind = false; v.want_obs = true
-   ver_env_put(v, trial)
-  assume = _proved(v, inv)
+  if _proved(v,inv):
+   trial=ver_env_clone(v,e)
+   v.want_obs=false;v.in_ind=true
+   _loop_body(v,&trial,inv,bs,bn,cond,true)
+   v.in_ind=false;v.want_obs=true
+   ver_env_put(v,trial)
+  assume=_proved(v,inv)
  // Recheck the condition and body from the unrefined header if any clause failed.
- _loop_body(v, e, inv, bs, bn, cond, assume)
+ _loop_body(v,e,inv,bs,bn,cond,assume)
 
-pkg finish_invs(v *Ver, pre *Env, spv uint, inv InvCtx, t0 uint) bool uses alloc:
- ver_pv_rest(v, spv); ok = true
- base = inv.base - inv.n
+pkg finish_invs(v *Ver,pre *Env,spv uint,inv InvCtx,t0 uint) bool uses alloc:
+ ver_smt_restore(v,spv);ok=true
+ base=inv.base - inv.n
  for q..inv.n:
-  es = v.inv_st[base + q]; ps = v.inv_st[inv.base + q]
-  fs = _merge_inv(es, ps)
-  if fs != ST_PROVED: ok = false
-  ie = v.ctx.ids[inv.s + q]
-  det = if es == ST_DISPROVED: "invariant fails on entry" else: "invariant not preserved"
-  ver_rec(v, pre, OK_INV, v.ctx.exprs[ie].line, fs, det, NO, ver_mk_goal(GL_BOOL, ie))
- if !ok && !v.in_ind:
+  es=v.inv_st[base+q];ps=v.inv_st[inv.base+q]
+  fs=_merge_inv(es,ps)
+  if fs!=ST_PROVED: ok=false
+  ie=v.ctx.ids[inv.s+q]
+  det=if es==ST_DISPROVED: "invariant fails on entry" else: "invariant not preserved"
+  ver_rec(v,pre,OK_INV,v.ctx.exprs[ie].line,fs,det,NO,ver_mk_goal(GL_BOOL,ie))
+ if !ok&&!v.in_ind:
   if v.track_elid:
-   for j in t0..v.elid_trail.len: v.elid[v.elid_trail[j]] = 2
-  if v.ip.cur_ret_fid == v.fid: ip_invalidate_ret(v)
-  con_invalidate_inv(v, v.fid)
+   for j in t0..v.elid_trail.len: v.elid[v.elid_trail[j]]=2
+  if v.ip.cur_ret_fid==v.fid: ip_invalidate_ret(v)
+  con_invalidate_inv(v,v.fid)
  v.inv_st.truncate(base)
  ok
 
-_add_cand(v *Ver, r Rel):
- if v.ind_nc >= 8: return
+_add_cand(v *Ver,r Rel):
+ if v.ind_nc>=8: return
  for i..v.ind_nc:
-  c = v.ind_cands[i]
-  if c.a == r.a && c.op == r.op && c.b == r.b: return
- v.ind_cands[v.ind_nc] = r
+  c=v.ind_cands[i]
+  if c.a==r.a&&c.op==r.op&&c.b==r.b: return
+ v.ind_cands[v.ind_nc]=r
  v.ind_nc++
 
-_seed_cond_cand(v *Ver, pre *Env, cond uint, w Walk) uses alloc:
- if cond == NO: return
- ex = &v.ctx.exprs[cond]; ek = ex.kind; ea = ex.a; eb = ex.b; ec = ex.c
- if ek == EK_BINARY && ea == BO_LAND { _seed_cond_cand(v, pre, eb, w); _seed_cond_cand(v, pre, ec, w); return }
- if ek == EK_BINARY && (ea in BO_LT, BO_LE, BO_GT, BO_GE) && ver_cmp_sg(v.sm, v.sm.einfo[eb].ty, v.sm.einfo[ec].ty) == 0:
-  op = v.peek; v.peek = true
-  ae = ver_eval(v, pre, eb); be = ver_eval(v, pre, ec)
-  v.peek = op
-  sw = ea in BO_GT, BO_GE
-  x = if sw: be else: ae; y = if sw: ae else: be; xe = if sw: ec else: eb
-  if x.slot != NO && y.slot != NO && slot_mut(v, x.slot, pre.nloc, w, v.addr_mask) && !slot_mut(v, y.slot, pre.nloc, w, v.addr_mask) && env_check_rel(pre, x.slot, R_LEU, y.slot) == CM_TRUE:
-   _add_cand(v, Rel{a=x.slot op=R_LEU b=y.slot})
-  elif x.slot == NO && y.slot != NO && (ea in BO_LT, BO_GT) && v.ctx.exprs[xe].kind == EK_BINARY && v.ctx.exprs[xe].a == BO_ADD && v.sm.tys[v.sm.einfo[xe].ty].a == 64:
-   xx = v.ctx.exprs[xe]; op2 = v.peek; v.peek = true
-   x1 = ver_eval(v, pre, xx.b); x2 = ver_eval(v, pre, xx.c)
-   v.peek = op2
-   ds = if x1.slot != NO && x2.v.lo >= 1: x1.slot elif x2.slot != NO && x1.v.lo >= 1: x2.slot else: NO
-   if ds != NO && slot_mut(v, ds, pre.nloc, w, v.addr_mask) && !slot_mut(v, y.slot, pre.nloc, w, v.addr_mask) && env_check_rel(pre, ds, R_LTU, y.slot) == CM_TRUE:
-    _add_cand(v, Rel{a=ds op=R_LTU b=y.slot})
+_seed_cond_cand(v *Ver,pre *Env,cond uint,w Walk) uses alloc:
+ if cond==NO: return
+ ex=&v.ctx.exprs[cond];ek=ex.kind;ea=ex.a;eb=ex.b;ec=ex.c
+ if ek==EK_BINARY&&ea==BO_LAND {_seed_cond_cand(v,pre,eb,w);_seed_cond_cand(v,pre,ec,w);return}
+ if ek==EK_BINARY&&(ea in BO_LT,BO_LE,BO_GT,BO_GE)&&ver_cmp_sg(v.sm,v.sm.einfo[eb].ty,v.sm.einfo[ec].ty)==0:
+  op=v.peek;v.peek=true
+  ae=ver_eval(v,pre,eb);be=ver_eval(v,pre,ec)
+  v.peek=op
+  sw=ea in BO_GT,BO_GE
+  x=if sw: be else: ae;y=if sw: ae else: be;xe=if sw: ec else: eb
+  if (x.slot!=NO&&y.slot!=NO&&slot_mut(v,x.slot,pre.nloc,w,v.addr_mask)&&
+   !slot_mut(v,y.slot,pre.nloc,w,v.addr_mask)&&env_check_rel(pre,x.slot,R_LEU,y.slot)==CM_TRUE):
+   _add_cand(v,Rel{a=x.slot op=R_LEU b=y.slot})
+  elif (x.slot==NO&&y.slot!=NO&&(ea in BO_LT,BO_GT)&&v.ctx.exprs[xe].kind==EK_BINARY&&
+   v.ctx.exprs[xe].a==BO_ADD&&v.sm.tys[v.sm.einfo[xe].ty].a==64):
+   xx=v.ctx.exprs[xe];op2=v.peek;v.peek=true
+   x1=ver_eval(v,pre,xx.b);x2=ver_eval(v,pre,xx.c)
+   v.peek=op2
+   ds=if x1.slot!=NO&&x2.v.lo>=1: x1.slot elif x2.slot!=NO&&x1.v.lo>=1: x2.slot else: NO
+   if (ds!=NO&&slot_mut(v,ds,pre.nloc,w,v.addr_mask)&&
+    !slot_mut(v,y.slot,pre.nloc,w,v.addr_mask)&&env_check_rel(pre,ds,R_LTU,y.slot)==CM_TRUE):
+    _add_cand(v,Rel{a=ds op=R_LTU b=y.slot})
 
-pkg loop_ind(v *Ver, pre, hdr *Env, cond, bs, bn uint, w Walk, out []Rel, nc *uint) uint uses alloc:
- *nc = 0
+pkg loop_ind(v *Ver,pre,hdr *Env,cond,bs,bn uint,w Walk,out []Rel,nc *uint) uint uses alloc:
+ *nc=0
  // Only an active induction search owns the shared candidate slots.
- if v.peek || v.ind_nc != 0: return 0
+ if v.peek||v.ind_nc!=0: return 0
  for r in pre.rels:
-  ma = slot_mut(v, r.a, pre.nloc, w, v.addr_mask)
-  mb = slot_mut(v, r.b, pre.nloc, w, v.addr_mask)
-  if ma == mb: continue
-  if r.op in R_LTU, R_LEU, R_LTS, R_LES: _add_cand(v, r)
-  elif r.op == R_EQ { _add_cand(v, Rel{a=r.a op=R_LEU b=r.b}); _add_cand(v, Rel{a=r.b op=R_LEU b=r.a}) }
- _seed_cond_cand(v, pre, cond, w)
- if v.ind_nc == 0: return 0
- n = v.ind_nc; mask = (1 << n) - 1
- ow = v.want_obs; ot = v.track_elid; oi = v.in_ind
- v.want_obs = false; v.track_elid = false; v.in_ind = true
+  ma=slot_mut(v,r.a,pre.nloc,w,v.addr_mask)
+  mb=slot_mut(v,r.b,pre.nloc,w,v.addr_mask)
+  if ma==mb: continue
+  if r.op in R_LTU,R_LEU,R_LTS,R_LES: _add_cand(v,r)
+  elif r.op==R_EQ {_add_cand(v,Rel{a=r.a op=R_LEU b=r.b});_add_cand(v,Rel{a=r.b op=R_LEU b=r.a})}
+ _seed_cond_cand(v,pre,cond,w)
+ if v.ind_nc==0: return 0
+ n=v.ind_nc;mask=(1 <<n) - 1
+ ow=v.want_obs;ot=v.track_elid;oi=v.in_ind
+ v.want_obs=false;v.track_elid=false;v.in_ind=true
  for pass..2:
-  if mask == 0: break
-  te = ver_env_clone(v, hdr)
+  if mask==0: break
+  te=ver_env_clone(v,hdr)
   for j..n:
-   if (mask & (1 << j)) != 0 { c = v.ind_cands[j]; _ = env_add_rel(&te, c.a, c.op, c.b) }
-  if cond != NO { _ = ver_eval(v, &te, cond); refine(v, &te, cond, true) }
-  v.ind_mask = mask
+   if (mask & (1 <<j))!=0 {c=v.ind_cands[j];_=env_add_rel(&te,c.a,c.op,c.b)}
+  if cond!=NO {_=ver_eval(v,&te,cond);refine(v,&te,cond,true)}
+  v.ind_mask=mask
   // An inner continue must not check the enclosing loop before its own backedge.
-  if !te.dead: _loop_body(v, &te, InvCtx{}, bs, bn, NO, false)
-  ver_env_put(v, te)
-  if v.ind_mask == mask: break
-  mask = if pass == 1: 0 else: v.ind_mask
- for j..n: out[j] = v.ind_cands[j]
- *nc = n; v.ind_nc = 0; v.ind_mask = 0
- v.want_obs = ow; v.track_elid = ot; v.in_ind = oi
+  if !te.dead: _loop_body(v,&te,InvCtx{},bs,bn,NO,false)
+  ver_env_put(v,te)
+  if v.ind_mask==mask: break
+  mask=if pass==1: 0 else: v.ind_mask
+ for j..n: out[j]=v.ind_cands[j]
+ *nc=n;v.ind_nc=0;v.ind_mask=0
+ v.want_obs=ow;v.track_elid=ot;v.in_ind=oi
  mask

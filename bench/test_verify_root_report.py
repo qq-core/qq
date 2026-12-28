@@ -7,6 +7,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -174,13 +175,26 @@ def check(qq, sdk, scratch):
     before = run(reads, '--json', code=0)
     require(run(reads, '--json', '--smt-dir', 'goals', code=0) == before)
     # Only the repeat in the first arm can reuse the checked signed read.
-    term = '(and (bvsge v_2 #x0000000000000000) (bvult v_2 l_0))'
+    bound = re.compile(r'\(and \(bvsge (v_[0-9_]+) #x0000000000000000\) \(bvult \1 (l_[0-9_]+)\)\)')
     goals = sorted((reads / 'goals').glob('read_bounds_s*.smt2'))
     require(len(goals) == 7, goals)
+    operands = []
     for i, goal in enumerate(goals):
-        text = goal.read_text(encoding='utf-8')
-        require(f'(assert (not {term}))' in text, text)
-        require(text.count(f'(assert {term})') == (i == 1), text)
+        lines = goal.read_text(encoding='utf-8').splitlines()
+        terminal = lines[-3]
+        prefix = '(assert (not '
+        require(terminal.startswith(prefix) and terminal.endswith('))'), goal, terminal)
+        term = terminal[len(prefix):-2]
+        match = bound.fullmatch(term)
+        require(match is not None, goal, term)
+        operands.append(match.groups())
+        earlier = [line[8:-1] for line in lines[:-3] if line.startswith('(assert ') and bound.fullmatch(line[8:-1])]
+        require(earlier == ([term] if i == 1 else []), goal, earlier)
+    require(len(set(operands[:5])) == 1, operands)
+    i0, l0 = operands[4]
+    i1, l1 = operands[5]
+    i2, l2 = operands[6]
+    require(i0 != i1 == i2 and l0 == l1 != l2, operands)
 
     export = make('verify-export', 'main() uint ens ret == 1: 1\n')
 
