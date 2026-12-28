@@ -66,7 +66,8 @@ pkg binding(use v *View,a CatchArm,bind str,callee uint) uses alloc:
 
 // The handler starts on the tag or binding, even when the body opens
 // on a later row. A single JavaScript wildcard needs no inner condition.
-pkg header(use v *View,a CatchArm,i uint,bind str,scoped bool=false,exited bool=false,after_success bool=false) bool uses alloc:
+pkg header(use v *View,a CatchArm,i uint,bind str,scoped bool=false,
+ exited bool=false,after_success bool=false) bool uses alloc:
  with tree
  wildcard=a.tag_n==0;first=i==0&&!after_success
  at=if a.b_n==0: seen else: stmts[ids[a.b_s]].line
@@ -111,7 +112,8 @@ _go_commit(use v *View,lhs uint) uses alloc:
  mark=sites.len;view_place.bind_to(v,lhs,false);sites.truncate(mark)
  out.push(go_result);v.end_block()
 
-pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",discard bool=false,tuple ?const *Stmt=none,link_lhs bool=false) uses alloc:
+pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",
+ discard bool=false,tuple ?const *Stmt=none,link_lhs bool=false) uses alloc:
  with tree
  reassign=lang==GO&&lhs!=NO&&!fresh&&exprs[lhs].kind==EK_IDENT&&v.known(exprs[lhs].s)&&!view_scope.implicit(v)
  scoped=lang==GO&&(reassign||lhs==NO&&!ret&&temp.len==0&&tuple==none)
@@ -178,6 +180,6 @@ pkg render(use v *View,e Expr,lhs uint,fresh bool,ret bool=false,temp str="",dis
    else:
     if exited {v.line(seen);v.put("if ")} else: v.put(" else if ")
     out.push(go_err);v.put(" != nil")
-   v.begin();v.line(seen);view_go.failure(v,go_err);v.end_block()
+   v.begin();v.line(seen);view_go.forward_error(v);v.end_block()
  if lang==JS: v.end_block()
  if lang==GO&&ret {v.line(seen);v.put("return ");out.push(go_result);if go_fallible: v.put(", nil")}
