@@ -3,6 +3,7 @@ use super::collect::Checker;
 use super::fx::FxMap;
 use super::safety_util::{contains_mut_ptr, std_short_name};
 use super::*;
+use crate::span::EffectOrigin;
 
 // A guard borrows its handle for its lifetime but locks separate storage.
 // Channel methods synchronize access to the queue's slots.
@@ -224,6 +225,34 @@ impl Checker<'_> {
         }
     }
 
+    // Only name a declaration when it returns the const pointer itself.
+    fn const_receiver_return_site(&self, arena: &Arena, mut recv: ExprId) -> Option<Span> {
+        while let Expr::Try(inner) = arena.get_expr(recv).0 {
+            recv = *inner;
+        }
+        if !matches!(arena.get_expr(recv).0, Expr::Call { .. }) {
+            return None;
+        }
+        let (ExprRes::Fn(fid) | ExprRes::MethodCall { func: fid, .. }) = self.expr_res.get(&recv)? else {
+            return None;
+        };
+        let f = &self.fns[fid.0 as usize];
+        matches!(self.types.get(f.ret), Ty::Ptr { is_const: true, .. }).then_some(f.span)
+    }
+
+    fn emit_const_receiver_error(&mut self, arena: &Arena, id: ExprId, recv: ExprId, msg: String) {
+        if !self.seen_e114.insert(id.0) {
+            return;
+        }
+        let origin = self.const_receiver_return_site(arena, recv).map(|span| EffectOrigin {
+            span,
+            reason: "This function returns a 'const' pointer. Get a mutable reference from the owner.".into(),
+            chain: Vec::new(),
+        });
+        self.diags.error("E114", arena.get_expr(id).1, msg);
+        self.diags.items.last_mut().unwrap().origin = origin;
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn const_check_method_call(&mut self, arena: &Arena, id: ExprId, recv: ExprId, func: FnId,
         facts: &ConstFacts, cx: &ConstCtx, is_close: bool) {
@@ -234,7 +263,8 @@ impl Checker<'_> {
             let method = &self.fns[func.0 as usize].name;
             let name = if self.is_owned_invoke(func) { "closure" }
                 else { method.split_once('$').map_or(method.as_str(), |(base, _)| base) };
-            self.emit_e114(id, arena.get_expr(id).1, format!("cannot call mutating method '{name}' on 'const' receiver"));
+            self.emit_const_receiver_error(arena, id, recv,
+                format!("cannot call mutating method '{name}' on 'const' receiver"));
         }
     }
 
@@ -245,7 +275,8 @@ impl Checker<'_> {
         if !cx.skip_checks && !cx.fn_has_mem && self.const_rooted(arena, recv, facts, cx)
             && (is_close || self.const_iface_receiver(facts, iface, method, false)) {
             let name = &self.types.ifaces[iface.0 as usize].methods[method].name;
-            self.emit_e114(id, arena.get_expr(id).1, format!("cannot call mutating method '{name}' on 'const' receiver"));
+            self.emit_const_receiver_error(arena, id, recv,
+                format!("cannot call mutating method '{name}' on 'const' receiver"));
         }
     }
 }

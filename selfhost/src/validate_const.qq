@@ -39,10 +39,10 @@ OWNER_MOVE=2
 
 owner_move_reported(sm const *Sema,id uint) bool: (sm.seen_e114.get(id)??0)==OWNER_MOVE
 
-error(sm *Sema,id,fi,ln,col uint,msg str,owning_move bool=false) uses alloc mem io:
+error(sm *Sema,id,fi,ln,col uint,msg str,owning_move bool=false,origin ?SourceLoc=none,reason str="") uses alloc mem io:
  if sm.seen_e114.has(id): return
  sm.seen_e114.set(id,if owning_move: OWNER_MOVE else: 1)
- err_code(sm.ctx,"E114",fi,ln,col,msg)
+ err_fix_at(sm.ctx,"E114",fi,ln,col,msg,FX_NONE,0,"",origin=origin,origin_reason=reason)
 
 _tail(sm *Sema,s,n uint,facts const *ConstFacts,cx const *ConstCtx) bool uses alloc mem:
  if n==0: return false
@@ -155,10 +155,24 @@ check_std_iface_recv_mem(sm *Sema,recv,iid,mi uint,facts const *ConstFacts,cx co
  if is_close || iface_receiver(sm,facts,iid,mi,false) || safety_chk.std_recv_mut_or_eff(sm,recv,im.ret,im.eff,returns):
   note_std_recv_mem(sm,recv,cx)
 
-_method_error(sm *Sema,id,fi,ln,col uint,name str) uses alloc mem io:
- if safety_util.set_has_add(&sm.seen_e114,id):
-  msg=pool.join3(&sm.ctx.sp,"cannot call mutating method '",name,"' on 'const' receiver")
-  err_code(sm.ctx,"E114",fi,ln,col,msg)
+// Only name a declaration when it returns the const pointer itself.
+_receiver_return_site(sm const *Sema,recv uint) ?SourceLoc:
+ ctx const *Ctx=sm.ctx
+ while ctx.exprs[recv].kind==EK_TRY: recv=ctx.exprs[recv].a
+ ex const *Expr=&ctx.exprs[recv]
+ if ex.kind!=EK_CALL: return none
+ ce const *ExprInfo=&sm.einfo[ex.a]
+ if !(ce.rk in RK_FN,RK_METHOD): return none
+ f const *FnInfo=&sm.fns[ce.r1]
+ if f.ret==NO||!sm.is_const_ptr(f.ret): return none
+ SourceLoc{f.file f.line f.col}
+
+_method_error(sm *Sema,id,recv,fi,ln,col uint,name str) uses alloc mem io:
+ if sm.seen_e114.has(id): return
+ site=_receiver_return_site(sm,recv)
+ note=if site!=none: "This function returns a 'const' pointer. Get a mutable reference from the owner." else: ""
+ msg=pool.join3(&sm.ctx.sp,"cannot call mutating method '",name,"' on 'const' receiver")
+ error(sm,id,fi,ln,col,msg,origin=site,reason=note)
 
 pkg receiver_needs_mem(sm *Sema,fid uint,writes,is_close bool) bool:
  writes&&(is_close||!sync_call(sm,fid,false))
@@ -172,10 +186,10 @@ check_method_call(sm *Sema,id,recv,fid uint,facts const *ConstFacts,cx const *Co
  if !cx.fn_has_mem && receiver_needs_mem(sm,fid,writes,is_close) && rooted(sm,recv,facts,cx):
   name=if owned.is_invoke(sm,fid): "closure" else: eff_blame_label.strip_mono(sm.fns[fid].name)
   ex const *Expr=&sm.ctx.exprs[id]
-  _method_error(sm,id,ex.file,ex.line,ex.col,name)
+  _method_error(sm,id,recv,ex.file,ex.line,ex.col,name)
 
 check_iface_call(sm *Sema,id,recv,iid,mi uint,facts const *ConstFacts,cx const *ConstCtx,is_close bool) uses alloc mem io:
  check_std_iface_recv_mem(sm,recv,iid,mi,facts,cx,is_close)
  if !cx.skip_checks && !cx.fn_has_mem && rooted(sm,recv,facts,cx) && (is_close || iface_receiver(sm,facts,iid,mi,false)):
   ex const *Expr=&sm.ctx.exprs[id]
-  _method_error(sm,id,ex.file,ex.line,ex.col,sm.imethods[sm.ifaces[iid].im_s+mi].name)
+  _method_error(sm,id,recv,ex.file,ex.line,ex.col,sm.imethods[sm.ifaces[iid].im_s+mi].name)
