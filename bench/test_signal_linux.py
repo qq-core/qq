@@ -15,8 +15,9 @@ from pathlib import Path
 from direct_linux import programs, started
 
 ACCEPT_TERMINAL = "signal_accept_terminal_linux"
+CONNECT_TIMEOUT = "signal_connect_timeout_linux"
 READY_CASES = ("signal_linux", "signal_waiters_linux", "signal_accept_linux", "signal_net_read_deadline_linux", "net_udp_signal_linux")
-CASES = (*READY_CASES, ACCEPT_TERMINAL, "signal_sleep_linux")
+CASES = (*READY_CASES, ACCEPT_TERMINAL, CONNECT_TIMEOUT, "signal_sleep_linux")
 
 
 def check_accept_terminal(command):
@@ -35,6 +36,29 @@ def check_accept_terminal(command):
         subprocess.run(command, stdin=listener, timeout=5, check=True)
         if fcntl.fcntl(listener, fcntl.F_GETFL) != flags:
             raise RuntimeError("accept did not restore the listener flags")
+
+
+def check_connect_timeout(command):
+    elapsed = {}
+    for mode in ("control", "taken", "during"):
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            # Fill the one queued connection so a second handshake must wait.
+            listener.listen(0)
+            address = listener.getsockname()
+            with socket.create_connection(address, timeout=5):
+                with started([*command, str(address[1]), mode], stderr=subprocess.PIPE) as proc:
+                    if mode == "during":
+                        time.sleep(0.05)
+                    if mode != "control":
+                        proc.send_signal(signal.SIGTERM)
+                    out, err = proc.communicate(timeout=5)
+        if proc.returncode or err or not out.strip().isdigit():
+            raise RuntimeError(f"{mode}: exit {proc.returncode}, stdout {out!r}, stderr {err!r}")
+        elapsed[mode] = int(out)
+        if elapsed[mode] < 250:
+            raise RuntimeError(f"{mode}: connect timed out in {elapsed[mode]} ms with a 250 ms budget")
+    return ", ".join(f"{mode} {ms} ms" for mode, ms in elapsed.items())
 
 
 def _wait_for_sleep(proc):
@@ -89,6 +113,14 @@ def check(commands) -> int:
     for command in commands:
         executable = command[-1]
         name = Path(executable).stem
+        if name == CONNECT_TIMEOUT:
+            try:
+                elapsed = check_connect_timeout(command)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+                print(f"{executable}: connect timeout failed: {error}", file=sys.stderr)
+                return 1
+            print(f"{executable}: connect kept its deadline ({elapsed})")
+            continue
         if name == ACCEPT_TERMINAL:
             try:
                 check_accept_terminal(command)

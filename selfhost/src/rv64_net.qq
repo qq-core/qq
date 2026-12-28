@@ -39,10 +39,12 @@ _deadline(a *Asm, clock, reg uint) uint:
  a.call_pos(clock); failed = a.b_fwd(BR_LT, A0, ZERO)
  a.li(T0, 1_000_000); a.mul(reg, reg, T0); a.add(reg, reg, A0); failed
 
-// A0=pollfd*, A1=count, A2=ms, A3=existing deadline or zero. Linux ppoll may
-// modify the timespec, so recompute it from the same deadline after EINTR.
+// A3 is the deadline for a socket-only connect wait, or zero for poll and accept.
+// Linux ppoll may modify the timespec. Recompute it from the deadline after EINTR.
 pkg wait(a *Asm, clock, signal_off uint) uses alloc:
- a.addi(SP, SP, -32); a.mv(S1, A0); a.mv(S2, A1); a.mv(S3, A3); pending = a.b_fwd(BR_NE, S3, ZERO)
+ a.addi(SP,SP,-32)
+ if signal_off!=NO: a.sd(A3,SP,16)
+ a.mv(S1,A0);a.mv(S2,A1);a.mv(S3,A3);pending=a.b_fwd(BR_NE,S3,ZERO)
  a.mv(S3, A2); a.li(A2, 0); infinite = a.b_fwd(BR_LT, S3, ZERO)
  a.li(A0, 0); immediate = a.b_fwd(BR_EQ, S3, ZERO)
  a.li(T0, 0x7fff_ffff); a.bcc(BR_GE, T0, S3, 2); a.mv(S3, T0)
@@ -53,16 +55,18 @@ pkg wait(a *Asm, clock, signal_off uint) uses alloc:
  retry = a.pos(); a.patch_j_here(infinite)
  a.mv(A0, S1); a.mv(A1, S2)
  if signal_off != NO:
+  a.ld(T0,SP,16);socket_only=a.b_fwd(BR_NE,T0,ZERO)
   emit_glob_addr(a, T0, signal_off + SIG_STATE_INSTALL); a.ld(T1, T0, 0); fence(a); a.li(T2, 2); inactive = a.b_fwd(BR_LTU, T1, T2)
   emit_glob_addr(a, T0, signal_off + SIG_STATE_READ_FD); a.ld(T1, T0, 0); a.slli(T2, S2, 3); a.add(T2, S1, T2)
   a.sw(T1, T2, 0); a.li(T3, 1); a.sw(T3, T2, 4); a.addi(A1, A1, 1); added = a.j_fwd()
-  a.patch_j_here(inactive); a.li(T1, -1 as uint); a.slli(T2, S2, 3); a.add(T2, S1, T2); a.sw(T1, T2, 0); a.sw(ZERO, T2, 4); a.patch_j_here(added)
+  a.patch_j_here(inactive);a.li(T1,-1 as uint);a.slli(T2,S2,3);a.add(T2,S1,T2);a.sw(T1,T2,0);a.sw(ZERO,T2,4)
+  a.patch_j_here(added);a.patch_j_here(socket_only)
  a.li(A3, 0); a.li(A4, 8); syscall(a, SYS_PPOLL)
  if signal_off != NO:
-  emit_glob_addr(a, T0, signal_off + SIG_STATE_INSTALL); a.ld(T1, T0, 0); fence(a); a.li(T2, 2); inactive_after = a.b_fwd(BR_LTU, T1, T2)
+  no_signal=a.b_fwd(BR_EQ,A1,S2)
   a.slli(T2, S2, 3); a.add(T2, S1, T2); a.lhu(T1, T2, 6)
   no_revents = a.b_fwd(BR_EQ, T1, ZERO); no_ready = a.b_fwd(BR_GE, ZERO, A0)
-  a.addi(A0, A0, -1); a.patch_j_here(no_revents); a.patch_j_here(no_ready); a.patch_j_here(inactive_after)
+  a.addi(A0,A0,-1);a.patch_j_here(no_revents);a.patch_j_here(no_ready);a.patch_j_here(no_signal)
  a.li(T0, -4 as uint); done = a.b_fwd(BR_NE, A0, T0)
  a.b_pos(BR_LT, S3, ZERO, retry); zero = a.b_fwd(BR_EQ, S3, ZERO)
  a.patch_j_here(pending); a.call_pos(clock); error = a.b_fwd(BR_LT, A0, ZERO)

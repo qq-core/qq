@@ -1,0 +1,27 @@
+import std/net
+import std/signal
+import std/time
+
+const TIMEOUT_MS=250
+
+_dial(port uint) bool uses net io:
+ use c=net.connect_timeout("127.0.0.1",port,TIMEOUT_MS) !net: return false
+ true
+
+main() int uses io net sync:
+ port=str.parse_u64(arg(1)) !badint: return 90
+ mode=arg(2)
+ if !signal.install(): return 91
+ puts("READY")
+ if mode=="taken":
+  sig int=0
+  while sig==0:
+   sig=signal.take()
+   if sig==0: time.sleep_ms(1)
+  if sig!=signal.SIGTERM||signal.take()!=0: return 92
+ start=clock_ns()
+ if _dial(port): return 93
+ print_u((clock_ns()-start)/1_000_000)
+ if mode=="during"&&signal.take()!=signal.SIGTERM: return 94
+ if signal.take()!=0: return 95
+ 0

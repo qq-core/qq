@@ -68,16 +68,18 @@ _ipv4(a *Asm) uint:
  a.mov_rr(RAX,R10); a.bswap32(RAX); a.ret_()
  p
 
-// poll(p,n,ms) with an optional monotonic deadline in R9 for pending connects.
+// A pending connect supplies its deadline in R9 and waits only for the socket.
 // Linux syscalls preserve R8, R9 and R10. The caller needs p back in RDI.
 _wait(a *Asm,clock,signal_off uint) uint:
  p=a.pos()
  a.sub_i(RSP,8)
  a.mov_rr(R8,RDI); a.mov_rr(R10,RSI)
  if signal_off != NO:
-  a.store(RSP,0,R10,8); lea_glob(a,R11,signal_off+SIG_STATE_INSTALL); a.load(RAX,R11,0,8); a.cmp_i(RAX,2); inactive=a.jcc_rel32(CC_L)
+  a.store(RSP,0,R10,8);a.test_(R9,R9);socket_only=a.jcc_rel32(CC_NE)
+  lea_glob(a,R11,signal_off+SIG_STATE_INSTALL);a.load(RAX,R11,0,8);a.cmp_i(RAX,2);inactive=a.jcc_rel32(CC_L)
   lea_glob(a,R11,signal_off+SIG_STATE_READ_FD); a.load(RAX,R11,0,8); a.store_idx(R8,R10,3,0,RAX,4); a.mov_ri64(RAX,1); a.store_idx(R8,R10,3,4,RAX,2); a.xor32(RAX,RAX); a.store_idx(R8,R10,3,6,RAX,2); a.add_i(R10,1); added=a.jmp_rel32()
-  a.patch_here(inactive); a.mov_ri64(RAX,0xffffffff); a.store_idx(R8,R10,3,0,RAX,4); a.xor32(RAX,RAX); a.store_idx(R8,R10,3,4,RAX,4); a.patch_here(added)
+  a.patch_here(inactive);a.mov_ri64(RAX,0xffffffff);a.store_idx(R8,R10,3,0,RAX,4);a.xor32(RAX,RAX);a.store_idx(R8,R10,3,4,RAX,4)
+  a.patch_here(added);a.patch_here(socket_only)
  a.test_(R9,R9); pending=a.jcc_rel32(CC_NE)
  a.test_(RDX,RDX); plain=a.jcc_rel32(CC_LE)
  a.call_pos(clock); a.test_(RAX,RAX); failed=a.jcc_rel32(CC_S)
@@ -95,8 +97,10 @@ _wait(a *Asm,clock,signal_off uint) uint:
  a.patch_here(failed); a.patch_here(error); a.mov_rr(RDI,R8)
  a.patch_here(done)
  if signal_off != NO:
-  lea_glob(a,R11,signal_off+SIG_STATE_INSTALL); a.load(R11,R11,0,8); a.cmp_i(R11,2); inactive2=a.jcc_rel32(CC_L)
-  a.load(R10,RSP,0,8); a.lea_idx(R11,R8,R10,3,0); a.load(R11,R11,6,2); a.test_(R11,R11); no_revents=a.jcc_rel32(CC_E); a.test_(RAX,RAX); empty=a.jcc_rel32(CC_E); a.sub_i(RAX,1); a.patch_here(empty); a.patch_here(no_revents); a.patch_here(inactive2)
+  a.load(R11,RSP,0,8);a.cmp(R10,R11);no_signal=a.jcc_rel32(CC_E)
+  a.load_idx(R11,R8,R11,3,6,2);a.test_(R11,R11);no_revents=a.jcc_rel32(CC_E)
+  a.test_(RAX,RAX);empty=a.jcc_rel32(CC_LE);a.sub_i(RAX,1)
+  a.patch_here(empty);a.patch_here(no_revents);a.patch_here(no_signal)
  a.add_i(RSP,8); a.ret_()
  p
 

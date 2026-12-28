@@ -74,11 +74,13 @@ _ipv4(a *Asm) uint:
  a.patch_cc_here(done, CC_EQ); a.cmp_imm(3, 4); a.b_cc(CC_NE, (bad as int) - (a.pos() as int))
  a.rev32(0, 4); a.ret(); p
 
-// (pollfd*, n, ms, deadline_ns). A pending connect supplies its own deadline.
+// (pollfd*, n, ms, deadline_ns). A pending connect waits only for the socket.
 // Linux ppoll can overwrite the timespec. Rebuild it from the same deadline
 // after EINTR, leaving negative timeouts unbounded and zero waits immediate.
 _wait(a *Asm, clock, signal_off uint) uint:
- p = _save(a, 16, 2)
+ space=if signal_off==NO: 16 else: 32
+ p=_save(a,space,2)
+ if signal_off!=NO: a.str_uoff(3,SP,8,16)
  a.mov_reg(19, 0); a.mov_reg(20, 1); a.mov_reg(21, 2); a.mov_reg(22, 3)
  pending = a.reserve()
  a.mov_reg(2, 31); infinite = a.reserve()
@@ -92,14 +94,18 @@ _wait(a *Asm, clock, signal_off uint) uint:
  retry = a.pos(); a.patch_tbnz_here(infinite, 21, 63)
  a.mov_reg(1, 20)
  if signal_off != NO:
+  a.ldr_uoff(9,SP,8,16);socket_only=a.reserve()
   emit_glob_addr(a, 9, signal_off + SIG_STATE_INSTALL); a.ldar(9, 9); a.cmp_imm(9, 2); inactive = a.reserve()
   emit_glob_addr(a, 10, signal_off + SIG_STATE_READ_FD); a.ldr_uoff(10, 10, 8, 0); a.add_lsl(11, 19, 20, 3)
   a.str_uoff(10, 11, 4, 0); a.movz(12, 1, 0); a.str_uoff(12, 11, 2, 4); a.str_uoff(31, 11, 2, 6); a.add_imm(1, 1, 1); added = a.reserve()
-  a.patch_cc_here(inactive, CC_LO); a.mov_imm64(10, 0xffffffff); a.add_lsl(11, 19, 20, 3); a.str_uoff(10, 11, 4, 0); a.str_uoff(31, 11, 4, 4); a.patch_b_here(added)
+  a.patch_cc_here(inactive,CC_LO);a.mov_imm64(10,0xffffffff);a.add_lsl(11,19,20,3);a.str_uoff(10,11,4,0);a.str_uoff(31,11,4,4)
+  a.patch_b_here(added);a.patch_cbnz_here(socket_only,9)
  a.mov_reg(0, 19); a.mov_reg(3, 31); a.movz(4, 8, 0); svc(a, SYS_PPOLL)
  if signal_off != NO:
-  emit_glob_addr(a, 9, signal_off + SIG_STATE_INSTALL); a.ldar(9, 9); a.cmp_imm(9, 2); inactive_after = a.reserve()
-  a.add_lsl(11, 19, 20, 3); a.ldr_uoff(9, 11, 2, 6); skip_sub = a.reserve(); a.cmp_imm(0, 0); no_ready2 = a.reserve(); a.sub_imm(0, 0, 1); a.patch_cbz_here(skip_sub, 9); a.patch_cc_here(no_ready2, CC_EQ); a.patch_cc_here(inactive_after, CC_LO)
+  a.cmp(1,20);no_signal=a.reserve()
+  a.add_lsl(11,19,20,3);a.ldr_uoff(9,11,2,6);skip_sub=a.reserve()
+  a.cmp_imm(0,0);no_ready=a.reserve();a.sub_imm(0,0,1)
+  a.patch_cbz_here(skip_sub,9);a.patch_cc_here(no_ready,CC_LE);a.patch_cc_here(no_signal,CC_EQ)
  a.adds_imm(31, 0, 4); done = a.reserve()
  a.cmp_imm(21, 0); a.b_cc(CC_LT, (retry as int) - (a.pos() as int))
  zero = a.reserve()
@@ -108,7 +114,7 @@ _wait(a *Asm, clock, signal_off uint) uint:
  a.subs(9, 22, 0); a.b_cc(CC_HI, (convert as int) - (a.pos() as int))
  a.patch_cbz_here(zero, 22); a.mov_reg(0, 31)
  a.patch_tbnz_here(clock_fail, 0, 63); a.patch_tbnz_here(retry_fail, 0, 63)
- a.patch_cc_here(done, CC_NE); norm_err(a); _restore(a, 16, 2); p
+ a.patch_cc_here(done,CC_NE);norm_err(a);_restore(a,space,2);p
 
 // X19 is a fresh descriptor, X20 is the deadline or zero for blocking connect.
 // Never repeat connect. Writability alone does not imply success.
