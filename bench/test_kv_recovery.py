@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Cross-target WAL mode preservation and Linux partial-write recovery regressions."""
+"""Cross-target WAL replay, file modes and Linux partial-write recovery regressions."""
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import platform
-import select
 import shutil
 import signal
 import struct
@@ -14,19 +14,27 @@ import tempfile
 import zlib
 from pathlib import Path
 
+from direct_host import direct_runner, matches_target, unique_fields
+from direct_linux import TARGETS, started
 from test_sys_stdlib import run
+from test_verify_programs import source_facts
+from verify_receipts import check_receipt_schema
 
 ROOT = Path(__file__).resolve().parent.parent
 WAL_HEADER = b"QQKV0001"
+PARTIAL_LIMIT = 50
 MODE_PROG = '''import std/fs
 import std/kv
+
+batch_ok(db const *kv.Db) bool: (db.get("x")??"")=="new"&&(db.get("y")??"absent")==""
+
 main() int uses io alloc:
  p=arg(1)
  d=kv.open(p) !_: return 11
  d.put("k","v") !_: return 12
  if args_len()>2:
   failed=false
-  d.compact() !io { failed=true } !_: return 16
+  d.compact() !io {failed=true} !_: return 16
   if !failed: return 17
   return 0
  d.compact() !_: return 13
@@ -39,9 +47,13 @@ main() int uses io alloc:
  b=kv.open(dual.as_str()) !_: return 19
  a.put("k1","v1") !_: return 20
  b.put("k2","v2") !_: return 21
- a.close(); b.close()
+ a.close()
+ b.put_batch(["x","y","x"],["old","","new"]) !_: return 24
+ if !batch_ok(&b): return 25
+ b.close()
  both=kv.open(dual.as_str()) !_: return 22
  if !both.has("k1")||!both.has("k2"): return 23
+ if both.len()!=4||both.stats().recovered_frames!=5||!batch_ok(&both): return 26
  return 0
 '''
 PARTIAL_PROG = '''import std/io
@@ -51,7 +63,7 @@ main() int uses io alloc:
  d=kv.open(p) !_: return 10
  d.put("old","one") !_: return 11
  failed=false
- d.put_batch(["a","b"],["first","second"]) !io { failed=true } !_: return 12
+ d.put_batch(["a","b"],["first","second"]) !io {failed=true} !_: return 12
  if !failed: return 13
  if d.has("a")||d.has("b")||!d.has("old"): return 14
  if args_len()>2:
@@ -59,10 +71,10 @@ main() int uses io alloc:
   ch byte[1]
   _=io.read_stdin_bytes(ch[..]) !_: return 17
   failed=false
-  d.put("c","third") !io { failed=true } !_: return 18
+  d.put("c","third") !io {failed=true} !_: return 18
   if !failed||d.has("c"): return 19
   failed=false
-  d.compact() !io { failed=true } !_: return 20
+  d.compact() !io {failed=true} !_: return 20
   if !failed: return 21
   return 0
  d.close()
@@ -87,11 +99,17 @@ def prepare_mode(path: Path) -> None:
         path.chmod(0o600)
 
 
-def check_mode(path: Path) -> None:
+def check_bytes(path: Path, expected: bytes) -> None:
+    actual = path.read_bytes()
+    if actual != expected:
+        raise ValueError(f"{path.name}: expected {expected!r}, got {actual!r}")
+
+
+def check_mode(path: Path, expected: int) -> None:
     if os.name == "posix":
-        assert path.stat().st_mode & 0o777 == 0o600, oct(path.stat().st_mode)
-        new_path = path.with_name(path.name + ".new")
-        assert new_path.stat().st_mode & 0o777 == 0o600, oct(new_path.stat().st_mode)
+        mode = path.stat().st_mode & 0o777
+        if mode != expected:
+            raise ValueError(f"{path.name}: expected mode {expected:o}, got {mode:o}")
 
 
 def put_frame(key: bytes, value: bytes) -> bytes:
@@ -99,34 +117,56 @@ def put_frame(key: bytes, value: bytes) -> bytes:
     return body + struct.pack("<I", zlib.crc32(body))
 
 
-def build(qq: Path, source: Path, target: str, output: Path, tmp: Path, env: dict) -> None:
-    flags = ["--verify-output"] if target in ("x86_64-linux", "aarch64-linux", "riscv64-linux", "x86_64-windows") else []
-    run([qq, "build", "--release", "-t", target, *flags, "-o", output, source], tmp, env)
+def check_contents(path: Path) -> None:
+    # Recovery keeps the last value for x, but the log retains both writes and the empty value between them.
+    frames = [(b"k1", b"v1"), (b"k2", b"v2"), (b"x", b"old"), (b"y", b""), (b"x", b"new")]
+    expected = {
+        "": WAL_HEADER + put_frame(b"k", b"v"),
+        ".new": WAL_HEADER,
+        ".dual": WAL_HEADER + b"".join(put_frame(k, v) for k, v in frames),
+    }
+    for suffix, contents in expected.items():
+        check_bytes(path.with_name(path.name + suffix), contents)
+
+
+def check_recovery(path: Path) -> None:
+    check_contents(path)
+    check_mode(path, 0o600)
+    check_mode(path.with_name(path.name + ".new"), 0o600)
+
+
+def build(qq: Path, source: Path, target: str, output: Path, tmp: Path, env: dict) -> dict:
+    direct = target != "native"
+    flags = ["--verify-output"] if direct else []
+    cmd = [qq, "build", "--release", "-t", target, *flags, "--receipt", "-", "-o", output, source]
+    proof = json.loads(run(cmd, tmp, env).stdout, object_pairs_hook=unique_fields)
+    check_receipt_schema(proof, output, target, direct)
+    if not proof["release"] or (direct and not matches_target(output.read_bytes(), target)):
+        raise ValueError(f"{target}: expected a release build for this target")
+    return proof
 
 
 def check_targets(qq: Path, source: Path, tmp: Path, env: dict) -> None:
-    targets = [("native", [])]
-    if platform.system() == "Linux":
-        host = platform.machine()
-        if host in ("x86_64", "aarch64"):
-            targets.append(("x86_64-linux" if host == "x86_64" else "aarch64-linux", []))
-        for target, emulator, machine in (("aarch64-linux", "qemu-aarch64", "aarch64"), ("riscv64-linux", "qemu-riscv64", "riscv64")):
-            if host != machine and shutil.which(emulator):
-                targets.append((target, [emulator]))
-    for target, prefix in targets:
+    reference = None
+    for target in ("native", *TARGETS):
+        prefix = () if target == "native" else direct_runner(target, ROOT, test_driver=True)
+        if prefix is None:
+            continue
         binary = tmp / f"modes_{target}"
-        build(qq, source, target, binary, tmp, env)
+        proof = build(qq, source, target, binary, tmp, env)
+        reference = source_facts(proof, reference, source, target)
         path = tmp / f"mode_{target}.wal"
         prepare_mode(path)
         run([*prefix, binary, path], tmp, env)
-        check_mode(path)
+        check_recovery(path)
         if os.name == "posix" and os.geteuid() == 0:
             zero = tmp / f"zero_{target}.wal"
             zero.write_bytes(WAL_HEADER)
             zero.chmod(0)
             run([*prefix, binary, zero, "zero-mode"], tmp, env)
-            assert zero.stat().st_mode & 0o777 == 0
-        print(f"PASS mode preservation {target}" + (f" via {prefix[0]}" if prefix else ""))
+            check_mode(zero, 0)
+            check_bytes(zero, WAL_HEADER + put_frame(b"k", b"v"))
+        print(f"PASS WAL contents and mode preservation {target}" + (f" via {prefix[0]}" if prefix else ""))
     for target in ("interp", "wasm32"):
         if target == "wasm32" and not shutil.which("node"):
             print("SKIP wasm32 execution requires node")
@@ -135,8 +175,8 @@ def check_targets(qq: Path, source: Path, tmp: Path, env: dict) -> None:
         prepare_mode(path)
         flags = ["--strict-borrows"] if target == "interp" else ["--release"]
         run([qq, "run", "-t", target, *flags, source, "--", path], tmp, env)
-        check_mode(path)
-        print(f"PASS mode preservation {target}")
+        check_recovery(path)
+        print(f"PASS WAL contents and mode preservation {target}")
 
 
 def check_windows_binary(binary: Path, tmp: Path, env: dict, *, wine: str | None = None) -> None:
@@ -147,15 +187,9 @@ def check_windows_binary(binary: Path, tmp: Path, env: dict, *, wine: str | None
         windows_path = "Z:" + str(path).replace("/", "\\")
         command = [wine, binary, windows_path]
     result = run(command, tmp, env)
-    assert not result.stdout and (wine is not None or not result.stderr), result
-    expected = {
-        "": WAL_HEADER + put_frame(b"k", b"v"),
-        ".new": WAL_HEADER,
-        ".dual": WAL_HEADER + put_frame(b"k1", b"v1") + put_frame(b"k2", b"v2"),
-    }
-    for suffix, contents in expected.items():
-        wal = path.with_name(path.name + suffix)
-        assert wal.read_bytes() == contents, f"{wal.name}: unexpected WAL contents"
+    if result.stdout or (wine is None and result.stderr):
+        raise ValueError(f"unexpected Windows recovery output: {result!r}")
+    check_contents(path)
 
 
 def check_wine(qq: Path, source: Path, tmp: Path, env: dict) -> None:
@@ -181,7 +215,7 @@ def limited_file_size() -> None:
     import resource
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
     _, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
-    resource.setrlimit(resource.RLIMIT_FSIZE, (50, hard))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (PARTIAL_LIMIT, hard))
 
 
 def check_partial_writes(qq: Path, tmp: Path, env: dict) -> None:
@@ -199,32 +233,34 @@ def check_partial_writes(qq: Path, tmp: Path, env: dict) -> None:
         binary = tmp / f"partial_{target}"
         build(qq, source, target, binary, tmp, env)
         path = tmp / f"partial_{target}.wal"
-        result = subprocess.run([binary, path], cwd=tmp, env=env, capture_output=True, timeout=30, preexec_fn=limited_file_size)
-        assert result.returncode == 0, (target, result.returncode, result.stdout, result.stderr)
-        assert path.read_bytes() == original, (target, path.read_bytes())
+        result = subprocess.run([binary, path], cwd=tmp, env=env, capture_output=True,
+                                timeout=30, preexec_fn=limited_file_size)
+        if result.returncode:
+            raise ValueError(f"{target}: partial write failed: {result!r}")
+        check_bytes(path, original)
         print(f"PASS partial batch rollback {target}")
     cc = shutil.which("clang") or shutil.which("cc")
-    assert cc, "clang or cc required for failed-truncate injection"
+    if not cc:
+        raise RuntimeError("clang or cc required for failed-truncate injection")
     c_source = tmp / "fail_truncate.c"
     c_source.write_text(FAIL_TRUNCATE)
     library = tmp / "fail_truncate.so"
     run([cc, "-shared", "-fPIC", "-o", library, c_source], tmp, env)
     path = tmp / "poisoned.wal"
-    child_env = dict(env, LD_PRELOAD=str(library))
-    proc = subprocess.Popen([tmp / "partial_native", path, "poison"], cwd=tmp, env=child_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, preexec_fn=limited_file_size)
-    try:
-        ready, _, _ = select.select([proc.stdout], [], [], 10)
-        assert ready and proc.stdout.readline() == b"READY\n", "failed-rollback child did not become ready"
-        assert path.stat().st_size == 50, path.stat().st_size
+    # The loader splits LD_PRELOAD on spaces and colons. The child starts in the library directory.
+    child_env = dict(env, LD_PRELOAD=f"./{library.name}")
+    # The first batch frame and a prefix of the second one remain when rollback fails.
+    prefix = (original + put_frame(b"a", b"first") + put_frame(b"b", b"second"))[:PARTIAL_LIMIT]
+    command = [tmp / "partial_native", path, "poison"]
+    with started(command, cwd=tmp, env=child_env, stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+                 preexec_fn=limited_file_size) as proc:
+        check_bytes(path, prefix)
         _, hard = resource.prlimit(proc.pid, resource.RLIMIT_FSIZE)
         resource.prlimit(proc.pid, resource.RLIMIT_FSIZE, (hard, hard))
         stdout, stderr = proc.communicate(b"continue\n", timeout=30)
-        assert proc.returncode == 0, (proc.returncode, stdout, stderr)
-        assert path.stat().st_size == 50, path.stat().st_size
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            proc.communicate()
+        if proc.returncode:
+            raise ValueError(f"failed-rollback child exited {proc.returncode}: {stdout!r} {stderr!r}")
+        check_bytes(path, prefix)
     print("PASS failed rollback rejects later writes and compaction after lifting the file-size limit")
 
 
@@ -237,7 +273,7 @@ def main() -> None:
     std = args.std.resolve()
     env = dict(os.environ, QQ_STD=str(std))
     with tempfile.TemporaryDirectory(prefix="qq_kv_recovery_") as directory:
-        tmp = Path(directory)
+        tmp = Path(directory).resolve()
         source = tmp / "modes.qq"
         source.write_text(MODE_PROG)
         run([qq, "check", "--dead", source], tmp, env)
