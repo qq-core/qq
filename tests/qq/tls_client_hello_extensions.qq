@@ -1,0 +1,40 @@
+/// Complete ClientHello extension and key share vectors.
+
+import std/bytes: push_u16_be,push_u24_be
+import std/str
+import std/tls13
+
+_client_hello(shares,tail str) str.Buf uses alloc:
+ use out=str.buf_with_cap(57+shares.len+tail.len)
+ ext_len=6+shares.len+tail.len
+ out.push_byte(1)
+ push_u24_be(&out,47+ext_len)
+ out.push("\x03\x03")
+ for _..32: out.push_byte(0)
+ out.push("\x04echo\x00\x02\x13\x03\x01\x00")
+ push_u16_be(&out,ext_len)
+ push_u16_be(&out,51)
+ push_u16_be(&out,2+shares.len)
+ push_u16_be(&out,shares.len)
+ out.push(shares)
+ out.push(tail)
+ out.take()
+
+test "ClientHello extraction checks the complete extension and share vectors":
+ first="\xfe\x00\x00\x04abcd"
+ second="\xfe\x01\x00\x01z"
+ use entries=str.buf_from(first)
+ entries.push(second)
+ use good=_client_hello(entries.as_str(),"\x80\x00\x00\x00")
+ sid,share=tls13.ch_extract(good.as_str(),0xfe00)?
+ assert(sid=="echo"&&share=="abcd")
+ _,other=tls13.ch_extract(good.as_str(),0xfe01)?
+ assert(other=="z"&&tls13.ch_extract(good.as_str(),0xfe02)==none)
+ for tail in ["\x80\x00\x00","\x80\x00\x00\x01","\x80\x00\x00\x00\x80\x00\x00\x00","\x00\x33\x00\x02\x00\x00"]:
+  use bad_extension=_client_hello(entries.as_str(),tail)
+  assert(tls13.ch_extract(bad_extension.as_str(),0xfe00)==none)
+ for tail in [first,second,"\xfe\x02\x00","\xfe\x02\x00\x01","\xfe\x02\x00\x00"]:
+  use bad_entries=str.buf_from(entries.as_str())
+  bad_entries.push(tail)
+  use bad_share=_client_hello(bad_entries.as_str(),"")
+  assert(tls13.ch_extract(bad_share.as_str(),0xfe00)==none)
