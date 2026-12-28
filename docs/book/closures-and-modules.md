@@ -29,15 +29,29 @@ main() uses io:
 
 The loop calls `keep` once per reading. Look at the three ways we supplied it with a rule.
 
-1. The named function `critical` accepts only 91. The first assertion expects one reading.
+1. The function `critical` accepts readings of 90 or more. Only 91 qualifies, so the first assertion expects one reading.
 2. The expression `|n| n>=80` defines a small function right at the call. Both 80 and 91 pass, so the second assertion expects two readings.
 3. In `main` we get the limit from a variable. The program prints `2`. Change `>=` to `>` in the last line and only 91 counts.
 
-Notice what happens if you rerun the tests after that last change. They still pass. They check the two rules in the test. The one in `main` is a separate expression.
+Notice what happens if you rerun the test after that last change. It still passes. It checks two rules, and the one in `main` is a separate expression. Restore `>=` before you continue.
 
 `Fn(uint) bool` takes a `uint` and returns a `bool`. That tells the compiler what type to give `n`. The closure `|n| n>=limit` uses a local from the surrounding function. That's a capture. For a longer body, use braces or put a colon after the closing bar and indent the body.
 
-A compatible named function like `critical` can fill a scoped `Fn` parameter directly. Lowercase `fn(uint) bool` is an infallible function pointer without captures. If you've already stored the pointer as `rule fn(uint) bool=critical`, pass `|n| rule(n)` to `count_if`.
+### Use a stored function pointer
+
+We passed `critical` by name in the first assertion. Can we store it in a variable and pass that instead?
+
+In `meter.qq`, add `rule fn(uint) bool=critical` just above the first assertion. Change `count_if(samples,critical)` to `count_if(samples,rule)` and run `qq check meter.qq`.
+
+The compiler reports `error[E116]: argument 2 of 'count_if' expects 'Fn(uint) bool', got 'fn(uint) bool'`. Look closely at the two types. The only difference in spelling is the capital `F`.
+
+When you pass `critical` by name, qq can turn it into a scoped `Fn` for you. You've already given `rule` the type `fn(uint) bool`. The lowercase `fn` tells you that the function pointer carries no captures.
+
+Change the call to `count_if(samples,|n| rule(n))` and run `qq test meter.qq`. Now the closure captures `rule` and calls it for each reading. The test passes and we still count just one critical reading.
+
+How can you tell whether a call through `rule` can [report an error](optionals-and-errors.md#name-the-errors-a-caller-can-handle)? Look just after `bool`. Our rule declares no errors.
+
+With a compiler built from the current source, you can also store a rule of type `fn(uint) bool!offline`. To skip a reading when that rule reports `offline`, pass `|n| rule(n) catch false` to `count_if`. The published v0.8.21 SDK accepts `fn(uint) bool` and rejects `fn(uint) bool!offline`.
 
 ## Where effects count
 

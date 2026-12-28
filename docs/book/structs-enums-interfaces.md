@@ -43,9 +43,11 @@ Write a method at the left margin, outside the struct. In `Reading.adjust`, `deg
 
 ### Share a type across files
 
-Suppose you save the following as `sensor.qq`.
+Our sensor keeps the latest correction and counts how many corrections we've recorded. We'd like to share the correction and keep the count private. Let's see what happens when we move a test from one file to another.
 
-```qq check
+In an empty directory, save Listing 1.3b as `sensor.qq`.
+
+```qq test
 pkg struct Calibration:
  pkg offset int
  _samples uint
@@ -55,13 +57,27 @@ pkg Calibration.record(delta int):
  _samples++
 
 pkg factory() Calibration: Calibration{}
+
+test "record a correction":
+ c=factory()
+ c.record(-2)
+ assert(c.offset==-2)
+ assert(c._samples==1)
 ```
 
 *Listing 1.3b. Sharing a calibration within one package*
 
-A top-level declaration is public by default. `pkg` restricts it to your package. In another file in that package, `c=sensor.factory()` gives you a calibration. You can call `c.record(-2)` and read `c.offset`. The leading underscore keeps `_samples` inside `sensor.qq`, even if the caller knows the field's position.
+Run `qq test sensor.qq`. Both assertions pass. The call to `record` sets `offset` to -2 and raises `_samples` from zero to one.
 
-Use a file-private field when callers should go through a method. An underscore also makes a top-level helper private to its file. The [visibility rules](../../SPEC.md#core-design-principles) explain how qq finds a package boundary.
+Now move just the test into a new file called `main.qq` in the same directory. Change `c=factory()` to `c=sensor.factory()`. The name `sensor` comes from the filename `sensor.qq`.
+
+Run `qq check main.qq`. You'll see `error[E113]: '_samples' is private to module 'sensor'`. Why can we still read `offset` on the line above it?
+
+A top-level declaration is public by default. `pkg` restricts it to your package. Both files belong to the same package, so the test can call `factory` and `record` and read `offset`. The leading underscore keeps `_samples` private to `sensor.qq`, even if the caller knows the field's position.
+
+Remove the last assertion and run `qq test main.qq`. The test passes again. If you want to check the count too, keep a test for it in `sensor.qq`.
+
+A leading underscore also makes a top-level helper private to its file. The [visibility rules](../../SPEC.md#core-design-principles) explain how qq finds a package boundary.
 
 ## Choose one state with an enum
 
