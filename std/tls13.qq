@@ -39,7 +39,9 @@ Transcript.hash384(out []byte)!badlen:
  if out.len!=48: fail badlen
  h=sha512.init384(); h.update_str(buf.as_str()); h.finish384(out)?
 /// RFC 5869 §2.2 HKDF-Extract(salt, IKM) -> 32-byte PRK (empty `salt` uses 32 zero bytes).
-hkdf_extract(salt,ikm str,out []byte)!badlen uses alloc { if out.len!=HASH_BYTES { fail badlen }; prk=crypto.hmac_sha256_str(salt,ikm); if prk.len<HASH_BYTES { fail badlen }; for i..HASH_BYTES: out[i]=prk[i] }
+hkdf_extract(salt,ikm str,out []byte)!badlen uses alloc:
+ if out.len!=HASH_BYTES: fail badlen
+ crypto.hmac_sha256_into(salt,ikm,out)
 
 /// RFC 8446 §7.1 `HKDF-Expand-Label(Secret, Label, Context, Length)`.
 /// Encodes `uint16 length || opaque label<7..255> = "tls13 " + label || opaque context<0..255>`.
@@ -59,9 +61,7 @@ hkdf_expand_label(secret,label,ctx str,out []byte)!badlen uses alloc:
   if m<=32&&pos<=515:
    di=mb[m..m+pos]; if di.len==pos: for i..pos { di[i]=info[i] }
    m+=pos; if m<549 { mb[m]=ctr&255; m+=1 }
-  blk=crypto.hmac_sha256_str(secret,mb[..m] as str)
-  if blk.len<HASH_BYTES: fail badlen
-  for i..HASH_BYTES: t[i]=blk[i]
+  crypto.hmac_sha256_into(secret,mb[..m] as str,t[..])
   take=out.len-off; if take>HASH_BYTES: take=HASH_BYTES
   dst=out[off..off+take]; if dst.len==take&&take<=32: for i..take: dst[i]=t[i]
   off+=take; tlen=HASH_BYTES; ctr+=1
@@ -76,8 +76,8 @@ finished_key(base_secret str,fk []byte)!badlen uses alloc { if fk.len!=HASH_BYTE
 /// RFC 8446 §4.4.4 `verify_data = HMAC(finished_key, Transcript-Hash)`.
 finished_verify(base_secret,tr_hash str,out []byte)!badlen uses alloc:
  if tr_hash.len!=HASH_BYTES||out.len!=HASH_BYTES: fail badlen
- fk byte[32]; defer crypto.ct_zero_slice(fk[..]); finished_key(base_secret,fk[..])?; vd=crypto.hmac_sha256_str(fk[..] as str,tr_hash)
- if vd.len<HASH_BYTES { fail badlen }; for i..HASH_BYTES: out[i]=vd[i]
+ fk byte[32]; defer crypto.ct_zero_slice(fk[..]); finished_key(base_secret,fk[..])?
+ crypto.hmac_sha256_into(fk[..] as str,tr_hash,out)
 /// RFC 8446 §7.1 SHA-256 TLS 1.3 Key Schedule state.
 struct KeySchedule:
  early_secret, handshake_secret, master_secret byte[32]
