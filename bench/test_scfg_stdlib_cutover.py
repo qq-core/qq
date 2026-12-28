@@ -111,8 +111,9 @@ def check_imports(binaries, sdk):
         ),
         "bk": ("arith_pair", "ret_place", "rotate", "scan", "util"),
         "cli": (
-            "atomic", "bench", "check_report", "child_signal_emit", "dap", "doctor", "find_output", "find_term",
-            "fmt", "sdk_hint", "test_output", "test_paths", "update", "view",
+            "atomic", "bench", "check_report", "child_signal_emit", "coverage_flags", "coverage_lcov", "dap", "doctor",
+            "find_output", "find_term", "fmt", "sdk_hint", "test_cases", "test_output", "test_paths",
+            "update", "view",
         ),
         "lsp": ("actions", "analysis", "builtins", "lookup", "symbols", "sync", "uri", "watch", "wire"),
         "interp": ("dpor", "float", "mt_ctx", "mt_wait", "shadow", "word"),
@@ -120,10 +121,11 @@ def check_imports(binaries, sdk):
             "cache_paths", "fetch", "lock", "lock_audit", "paths", "publish", "semver", "source", "spec",
             "tree_output", "unpack", "vendor",
         ),
+        "prof": ("a64", "capture", "collect", "elf", "native", "x64"),
         "cgen": (
             "accept_flags", "capture", "child_signal", "clock_ns", "cond", "crc32", "fd_result", "fs_at",
             "fs_lock_range", "isa", "launch", "poll", "proc", "reactor", "release_traps", "self", "sha256",
-            "signal", "tcp_connect",
+            "signal", "tcp_connect", "udp",
         ),
         "verify": (
             "contract", "elf_dyn", "elf_versions", "exec", "fields", "inv", "ip", "ip_graph", "macho_dyn",
@@ -133,9 +135,10 @@ def check_imports(binaries, sdk):
         ),
         "a64": (
             "asm", "atomic", "byte", "cfi", "checked_read", "crc", "div", "div_pair", "ext_call", "f32", "fp_peep",
-            "fs_at", "licm_addr", "linux", "linux_alloc", "linux_args", "linux_cap", "linux_fs", "linux_net",
-            "linux_proc", "linux_reactor", "linux_signal", "linux_sync", "lock_range", "long_eq", "macho",
-            "macos_accept", "macos_reactor", "macos_signal", "map", "map_fields", "move", "opt10", "opt10_licm",
+            "fs_at", "intrinsic", "licm_addr", "linux", "linux_alloc", "linux_args", "linux_cap", "linux_fs",
+            "linux_net", "linux_proc", "linux_reactor", "linux_signal", "linux_sync", "linux_udp",
+            "lock_range", "long_eq", "macho", "macos_accept", "macos_reactor", "macos_signal", "macos_udp",
+            "map", "map_fields", "move", "neon", "opt10", "opt10_licm",
             "opt12", "opt12_emit", "opt14", "opt6", "opt6_p1", "opt6_p1_aux", "opt6_p1_mem", "opt7", "opt9",
             "opt9_cfg", "opt9_sub", "poll", "readonly", "reg", "rt", "rt_cap", "rt_ext", "rt_proc", "scalar",
             "sha2", "sw", "sw_cold",
@@ -148,7 +151,7 @@ def check_imports(binaries, sdk):
         ),
         "rv64": (
             "args", "asm", "bt", "cap", "fd", "fs_at", "linux_sync", "lock_range", "net", "proc", "reactor",
-            "relax", "ret_copy", "rt", "sha2", "signal",
+            "relax", "ret_copy", "rt", "sha2", "signal", "udp",
         ),
         "wasm": (
             "abi", "bind", "cond", "enc", "entry", "f32", "fold", "interval", "isa", "loop", "modopt", "node",
@@ -160,8 +163,8 @@ def check_imports(binaries, sdk):
         "err": ("runtime", "syntax"),
         "record": ("loop", "storage"),
         "safety": (
-            "advance", "alias_name", "alias_report", "capture", "close", "field_return", "flags", "intra",
-            "intra_collect", "intra_sum", "place_flow", "rebind", "retaining", "rows", "split", "split_pairs",
+            "advance", "alias_name", "alias_report", "capture", "close", "cursor_read", "field_return", "flags",
+            "intra", "intra_collect", "intra_sum", "place_flow", "rebind", "retaining", "rows", "split", "split_pairs",
         ),
         "view": (
             "array", "bin_rows", "call_rows", "discard", "fn_result", "layout", "length", "member",
@@ -169,19 +172,20 @@ def check_imports(binaries, sdk):
         ),
         "x64": (
             "arith_pair", "asm", "bounds", "bt", "cfi", "compact", "copy_loop", "count", "crc", "ext_norm",
-            "fp_vec", "frame_alu", "fs_at", "icf", "lea", "linux_alloc", "linux_cap", "linux_fs", "linux_net",
-            "linux_proc", "linux_reactor", "linux_signal", "lit_iter", "lock_range", "mul_add", "narrow_div",
-            "narrow_logic", "opt2", "ret_copy", "rev_scan", "rmw", "rt_linux", "rt_sys", "rt_win", "scalar",
+            "fp_vec", "frame_alu", "fs_at", "icf", "inl_result", "lea", "linux_alloc", "linux_cap", "linux_fs",
+            "linux_net", "linux_proc", "linux_reactor", "linux_signal", "linux_udp", "lit_iter", "lock_range",
+            "mul_add", "narrow_div", "narrow_logic", "opt2", "opt4", "ret_copy", "rev_scan", "rmw",
+            "rt_linux", "rt_sys", "rt_win", "scalar",
             "scalar_rhs", "sha2", "simd", "simd_enc", "stack_idx", "trap", "vec", "win_args", "win_cap", "win_fs",
-            "win_net", "win_proc", "win_signal",
-            "win_path",
+            "win_net", "win_path", "win_proc", "win_signal", "win_udp",
         ),
     }
     clean = tuple(source / f"{prefix}_{name}.qq" for prefix, names in groups.items() for name in names)
     frontend = (
+        "diag_branch",
         "ast", "ast_control", "builtin_names", "call_graph", "check_cache", "closure_init", "diag_buffer",
         "diag_catch_group", "diag_edit", "diag_hints", "diag_token", "doc_send_sync", "eff_blame_label",
-        "fn_pointer_hint", "fstr_effects", "iter_view", "lex_source",
+        "fn_pointer_hint", "fstr_effects", "intrinsic", "iter_view", "lex_source",
         "local_use",
         "match_diag", "mono_closure", "mono_name", "optional_branch", "pcond", "peer_field_types", "peffects",
         "phead", "plet", "prs",
@@ -197,20 +201,23 @@ def check_imports(binaries, sdk):
     )
     clean += tuple(source.parent / "mir" / f"mir_{name}.qq" for name in mir)
     tooling = (
-        "autofix", "cli_refactor", "dap_build", "dap_dwarf", "dap_io", "dap_launch", "dap_slots", "explain",
+        "lsp",
+        "autofix", "cli_refactor", "cov_emit", "dap_build", "dap_dwarf", "dap_io", "dap_launch", "dap_slots", "explain",
         "find_rows", "help", "help_commands", "init", "load_dirs", "lsp_rename_graph", "mod_cache",
         "mod_cache_c_tool", "mod_cache_codec", "mod_cache_edit", "mod_cache_io", "mod_cache_schema",
         "mod_cache_native_x64", "mod_cache_verify_body", "reexport", "refs_args", "refs_callees", "sqlite_imports",
         "test_hooks",
     )
     support = (
-        "bk_fp_loop", "bk_tco", "byte_count", "byte_lane", "c_chunk_order", "c_hdr_guard", "c_hdr_slice", "c_link",
-        "cgen_line_paths", "cgen_open_fd", "cgen_stdin", "clock_rt", "debug_elf", "direct_float", "dwarf_line",
-        "eh_frame", "elf64", "elf_verwrite", "ffi_ty",
+        "verify_sites",
+        "agg_eq", "bk_fp_loop", "bk_tco", "byte_count", "byte_lane", "c_chunk_order", "c_hdr_guard", "c_hdr_slice",
+        "c_link", "cgen_line_paths", "cgen_open_fd", "cgen_stdin", "clock_rt", "debug_elf", "direct_float",
+        "dwarf_line", "eh_frame", "elf64", "elf_verwrite", "ffi_ty",
         "f32_loop", "infer_lambda_recovery", "linux_abi", "linux_ipv6", "linux_ipv6_asm", "linux_sync", "macho_dyn",
         "macho_symbols", "magic", "mir_bridge_traps", "numeric_mask", "pe", "pe_crt_exports", "pe_exports",
         "reg_alloc",
-        "rv_packed_opt", "rv_rhs", "safety_backing", "stack_limit", "trap_table", "verify_x64_cmp", "word_icf",
+        "rv_frame", "rv_packed_opt", "rv_rhs", "safety_backing", "stack_limit", "trap_table", "verify_x64_cmp",
+        "word_icf",
         "word_ranges",
     )
     clean += tuple(source / f"{name}.qq" for name in tooling + support)
