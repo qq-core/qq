@@ -73,17 +73,79 @@ print_nested(n uint) uses io:
 """
 RESULT = '11\n4\n16\n41\n42\n51\n3\n142\n134\n'
 
+OPTIONAL_DIRECT = """touch(n uint) uint uses io:
+ print_u(n+40)
+ n+1
+
+lookup(n uint) ?uint uses io:
+ print_u(n+50)
+ assert(n<3)
+ if n==0: return none
+ n+7
+
+choose(n uint) uint uses io:
+ if n==0:
+  print_u(30)
+  return 0
+ elif x=(
+  lookup(
+   touch(n)
+  )
+ ):
+  return x
+ 0
+
+main() uses io:
+ print_u(choose(args_len()))
+"""
+
+OPTIONAL_INDIRECT = """touch(n uint) uint uses io:
+ print_u(n+40)
+ n+1
+
+table(n uint) ?uint:
+ assert(n<3)
+ if n==0: return none
+ n+7
+
+choose(n uint,f fn(uint) ?uint) uint uses io:
+ defer:
+  print_u(88)
+ if n==0:
+  print_u(20)
+  return 0
+ elif x=(
+  f(
+   touch(n)
+  )
+ ):
+  return x
+ 0
+
+coalesce(n uint,f fn(uint) ?uint) uint uses io:
+ (
+  f(
+   touch(n)
+  )
+ ) ?? 70
+
+main() uses io:
+ n=args_len()
+ print_u(choose(n,table))
+ print_u(coalesce(n,table))
+"""
+
 
 def require(condition, details):
     if not condition:
         raise ValueError(details)
 
 
-def run(*args, cwd):
-    return subprocess.run(args, cwd=cwd, text=True, check=True, capture_output=True, timeout=60)
+def run(*args, cwd, check=True):
+    return subprocess.run(args, cwd=cwd, text=True, check=check, capture_output=True, timeout=60)
 
 
-def decoded_calls(image):
+def decoded_calls(image, functions):
     data = image.read_bytes()
     sections = run("readelf", "--wide", "--sections", image, cwd=image.parent).stdout
     text = re.search(r"\.text\s+PROGBITS\s+([\da-f]+)\s+([\da-f]+)\s+([\da-f]+)\b", sections)
@@ -94,7 +156,7 @@ def decoded_calls(image):
         r"(?m)^\s*\d+:\s+([\da-f]+)\s+(\d+)\s+FUNC\s+\w+\s+\w+\s+\d+\s+(\S+)$", symbols)}
     names = {pc: name for name, (pc, _) in funcs.items()}
     calls = {}
-    for name in ("blend", "replace", "first", "print_nested"):
+    for name in functions:
         start, count = funcs[name]
         require(vma <= start and start + count <= vma + size and count > 0 and count % 4 == 0, (name, funcs))
         begin = offset + start - vma
@@ -116,7 +178,7 @@ def decoded_calls(image):
 
 
 def check_lines(image):
-    calls = decoded_calls(image)
+    calls = decoded_calls(image, ("blend", "replace", "first", "print_nested"))
     nested = calls["blend"]
     require([name for _, name in nested] == ["first", "indirect", "record", "return"], nested)
     # Cleanup calls must retain the assignment or return line after nested values are emitted.
@@ -139,6 +201,46 @@ def check_lines(image):
                               "Resource.close": {"calls.qq:44", "calls.qq:48"}}, (image, cleanup_lines))
 
 
+def optional_lines(image, source, rows):
+    calls = decoded_calls(image, rows)
+    for function, expected in rows.items():
+        targets = {target for target, _ in expected}
+        found = [(pc, target) for pc, target in calls[function] if target in targets]
+        require([target for _, target in found] == [target for target, _ in expected], (image, function, found))
+        locations = run("addr2line", "-s", "-e", image, *(hex(pc) for pc, _ in found), cwd=image.parent)
+        actual = list(zip((target for _, target in found), locations.stdout.splitlines(), strict=True))
+        wanted = [(target, f"{source}:{line}") for target, line in expected]
+        require(actual == wanted and not locations.stderr, (image, function, actual, wanted, locations.stderr))
+
+
+def check_optional(qq, root, runner, mode, flags):
+    cases = (
+        ("optional", {"choose": (("touch", 17), ("lookup", 16))}, "41\n52\n9\n", "42\n53\n", "lookup", 7, 16, 24),
+        ("expanded", {"choose": (("touch", 18), ("indirect", 17)),
+                      "coalesce": (("touch", 27), ("indirect", 26))}, "41\n88\n9\n41\n9\n", "42\n", "table", 6, 17, 33),
+    )
+    for case, rows, success, before_trap, leaf, leaf_line, call_line, main_line in cases:
+        source = f"{case}.qq"
+        image = root / f"{case}-{mode}"
+        build = run(qq, "build", "-t", TARGET, *flags, "--verify-output", "--receipt", "-",
+                    "-o", image, source, cwd=root)
+        verified_artifact(build.stdout, image, TARGET, mode != "debug")
+        optional_lines(image, source, rows)
+        if runner is None:
+            continue
+        guest = run(*runner, image, cwd=root)
+        require((guest.stdout, guest.stderr) == (success, ""), (image, guest))
+        trap = run(*runner, image, "trap", cwd=root, check=False)
+        if mode == "profile-stripped":
+            expected = "qq trap 0x01\n"
+        elif mode == "profile":
+            expected = f"qq trap 0x01 (assert) at {source}:{leaf_line}\n"
+        else:
+            expected = (f"qq trap 0x01 (assert)\n  in {leaf} ({source}:{leaf_line})\n"
+                        f"  in choose ({source}:{call_line})\n  in main ({source}:{main_line})\n")
+        require((trap.returncode, trap.stdout, trap.stderr) == (1, before_trap, expected), (image, trap, expected))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
@@ -151,6 +253,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq-a64-call-lines-") as temp:
         root = Path(temp).resolve()
         (root / "calls.qq").write_text(SOURCE)
+        (root / "optional.qq").write_text(OPTIONAL_DIRECT)
+        (root / "expanded.qq").write_text(OPTIONAL_INDIRECT)
         for mode, flags in (("profile", ("--profile",)),
                             ("profile-stripped", ("--profile", "--strip-traps")),
                             ("release-debug", ("--release", "-g"))):
@@ -162,8 +266,10 @@ def main():
             if runner is not None:
                 guest = run(*runner, image, cwd=root)
                 require((guest.stdout, guest.stderr) == (RESULT, ""), (image, guest))
+            check_optional(args.qq.resolve(), root, runner, mode, flags)
+        check_optional(args.qq.resolve(), root, runner, "debug", ("-g",))
     label = "native" if runner == () else " ".join(runner) if runner else "ELF inspection only"
-    print(f"PASS AArch64 optimized ELF call and cleanup lines ({label})")
+    print(f"PASS AArch64 ELF call and cleanup lines ({label})")
 
 
 if __name__ == "__main__":

@@ -47,6 +47,8 @@ _spill_reg_opt(g *AGen, opt_ty, dst uint) uses alloc:
 
 emit_reg_opt_call(g *AGen, eid uint) bool uses alloc mem:
  if !is_reg_opt_call(g.sm, eid): return false
+ tracked=g.a.bt.locations()||(g.a.bt.symbols&&g.is_linux);prev=if tracked: a64_trap.enter(g,eid) else: g.a.bt.here
+ defer: if tracked: g.a.bt.here=prev
  cb = g.clean.len; ex = g.sm.ctx.exprs[eid]; ei = g.sm.einfo[eid]; ci = g.sm.einfo[ex.a]
  if ci.rk == RK_FN || ci.rk == RK_METHOD: emit_fn_call(g, ex, ei, ci, 0, true)
  elif ci.rk == RK_IFACE_CALL: _emit_iface_call(g, ex, ei, ci, 0, true)
