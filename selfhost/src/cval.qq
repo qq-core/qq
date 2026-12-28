@@ -373,11 +373,17 @@ _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
   if g.has_lines(): cgen_trap.checked_temp(g,eid,op_ty,m)
   return
  if op == BO_SHL || op == BO_SHR:
-  tc = cty(g, op_ty)
   if op == BO_SHR && t.kind == K_INT && t.flag:
-   ew(g, "(("); ew(g, tc); cgen.shift_right(g, true); ew(g, tc); ew(g, ")("); _emit_lhs(g, ltm, eb)
+   ew(g,"((")
+   cgen_cty.write_expr(g,op_ty)
+   cgen.shift_right(g,true)
+   cgen_cty.write_expr(g,op_ty)
+   ew(g,")(")
+   _emit_lhs(g,ltm,eb)
    ew(g, "),(uint64_t)("); emit_expr(g, ec); ew(g, ")))"); return
-  ew(g, "(("); ew(g, tc); ew(g, ")(((uint64_t)")
+  ew(g,"((")
+  cgen_cty.write_expr(g,op_ty)
+  ew(g,")(((uint64_t)")
   if t.kind == K_INT && t.a < 64 { ewb(g, '('); ew(g, _uwidth_cty(t.a)); ewb(g, ')') }
   ewb(g, '('); _emit_lhs(g, ltm, eb)
   ew(g, if op == BO_SHL: "))<<(((uint64_t)(" else: "))>>(((uint64_t)("); emit_expr(g, ec); ew(g, "))&63)))"); return
@@ -385,9 +391,17 @@ _emit_bin_bare(g *CGen, eid, op, eb, ec, ty uint, wrap bool):
  if is_cmp(op):
   if wrap: ewb(g, '(')
   if t.kind == K_INT && !same:
-   tc = cty(g, op_ty)
-   ew(g, "(("); ew(g, tc); ew(g, ")("); _emit_lhs(g, ltm, eb); ew(g, "))"); ew(g, sym)
-   ew(g, "(("); ew(g, tc); ew(g, ")("); emit_expr(g, ec); ew(g, "))")
+   ew(g,"((")
+   cgen_cty.write_expr(g,op_ty)
+   ew(g,")(")
+   _emit_lhs(g,ltm,eb)
+   ew(g,"))")
+   ew(g,sym)
+   ew(g,"((")
+   cgen_cty.write_expr(g,op_ty)
+   ew(g,")(")
+   emit_expr(g,ec)
+   ew(g,"))")
   else { ewb(g, '('); _emit_lhs(g, ltm, eb); ewb(g, ')'); ew(g, sym); ewb(g, '('); emit_expr(g, ec); ewb(g, ')') }
   if wrap: ewb(g, ')')
   return
