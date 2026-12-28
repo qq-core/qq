@@ -197,17 +197,30 @@ def sample(measure, exe, cpus, oha, load_cpus, load_workers, tasks, inputs, conn
            *, window_ms=None):
     result = dict(server_cpus=cpus, load_cpus=load_cpus)
     body = ["-Z", inputs] if len(tasks) > 1 else ["-d", usage(*tasks[0]).decode("ascii")]
-    with server(measure, exe, cpus, result) as port:
-        probe(port, tasks)
-        cmd = ["taskset", "-c", cpu_list(load_cpus), oha, "--worker-threads", str(load_workers),
-               "--no-tui", "--no-color", "--http-version", "1.1", "--redirect", "0", "--output-format", "csv",
-               "-c", str(connections), "-n", str(requests), "-m", "POST", "-T", "application/json",
-               *body, f"http://127.0.0.1:{port}/usage"]
-        output, result["client_usage"] = run_client(cmd)
-        hits = probe(port, tasks, requests)
+    output = failure = None
+    try:
+        with server(measure, exe, cpus, result) as port:
+            probe(port, tasks)
+            cmd = ["taskset", "-c", cpu_list(load_cpus), oha, "--worker-threads", str(load_workers),
+                   "--no-tui", "--no-color", "--http-version", "1.1", "--redirect", "0", "--output-format", "csv",
+                   "-c", str(connections), "-n", str(requests), "-m", "POST", "-T", "application/json",
+                   *body, f"http://127.0.0.1:{port}/usage"]
+            output, result["client_usage"] = run_client(cmd)
+            hits = probe(port, tasks, requests)
+    except BaseException as exc:
+        failure = exc
+        raise
+    finally:
+        # Keep complete client output after the server exits, including failed batches.
+        if output is not None:
+            try:
+                compressed = gzip.compress(output, compresslevel=1, mtime=0)
+                Path(raw).write_bytes(compressed)
+            except Exception as exc:
+                if failure is None:
+                    raise
+                failure.add_note(f"could not save client CSV to {raw}: {exc}")
     result["hits"] = hits
-    compressed = gzip.compress(output, compresslevel=1, mtime=0)
-    Path(raw).write_bytes(compressed)
     expected = response_bytes(tasks, hits, requests)
     result.update(metrics(output, connections, requests, expected, window_ms=window_ms))
     result["raw_sha256"] = sha256(compressed).hexdigest()
