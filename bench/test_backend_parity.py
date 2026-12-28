@@ -50,10 +50,12 @@ NAMED = (b"212712707218\n", b"2121289\n")
 # Construct both owners (46), record the argument count (1 or 2) and close in reverse order (64).
 # Read the trace immediately after the projection. Closing clears the selected tag.
 PROJECTED = (b"46164\n4\n", b"46264\n6\n")
+# The widened results are zero and 2**-149. Each negative result retains its sign bit.
+F32_UNDERFLOW = tuple(f"{bits}\n{bits | (1 << 63)}\n".encode() for bits in (0, 0x36A0_0000_0000_0000))
 CASES = (
-    ("success", LEFT + b"-9223372036854775808\n0\n0\n-4\n" + FLOATS + SUCCESS
+    ("success", LEFT + b"-9223372036854775808\n0\n0\n-4\n" + FLOATS + F32_UNDERFLOW[0] + SUCCESS
                 + CLEANUP[0] + NAMED[0] + PROJECTED[0], None),
-    ("early return", RIGHT + b"4611686018427387904\n0\n1\n-2\n" + FLOATS + RECOVERED
+    ("early return", RIGHT + b"4611686018427387904\n0\n1\n-2\n" + FLOATS + F32_UNDERFLOW[1] + RECOVERED
                      + CLEANUP[1] + NAMED[1] + PROJECTED[1], None),
     ("assert", b"", 1),
     ("index", b"", 5),

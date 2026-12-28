@@ -153,6 +153,10 @@ numbers(n uint) uses io:
  print_u(math.f64_bits(-zero))
  print_u((1.0/zero) as uint)
  print_i(nan as int)
+ // Half the least f32 subnormal rounds to even zero. The next f64 rounds to the least subnormal.
+ tiny=math.f64_from_bits(0x3690_0000_0000_0000+n-1)
+ print_u(math.f64_bits((tiny as f32) as f64))
+ print_u(math.f64_bits(((-tiny) as f32) as f64))
  // Adjacent half-way cases round in opposite directions.
  print_u(((16777215+2*n) as f32) as uint)
  // One unit either side of the f32 midpoint above 2^63. An intermediate f64 loses that unit.
