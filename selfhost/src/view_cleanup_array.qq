@@ -117,5 +117,5 @@ pkg render(use v *View,p Plan,st Stmt,stack,id uint) uses alloc:
  v.put("const ");v.put(st.s);v.put(" = ");out.push(source_names[stack]);v.put(".adopt(");v.expr(st.a)
  v.put(", items => {");depth++;v.line(seen)
  v.put("for (let i = items.length; i > 0;) ")
- view_js_cleanup.name(v,tree.fndecls[p.close].recv);v.put(".call(items[--i])")
+ view_js_cleanup.name(v,p.close);v.put(".call(items[--i])")
  depth--;v.line(seen);v.put("})")

@@ -86,15 +86,21 @@ pkg resolve(use v *View,id,di uint) uint:
  _value(v,id)
 
 // The dollar signs keep two receiver methods distinct from source identifiers.
-pkg name(use v *View,owner str,word str="") uses alloc:
- prefix="$close$"
+_CLOSE_PREFIX="$close$"
+
+_write_name(dst *Buf,ctx const *Ctx,fi uint) uses alloc:
+ dst.push(_CLOSE_PREFIX);dst.push(ctx.fndecls[fi].recv)
+
+pkg name(use v *View,fi uint,word str="") uses alloc:
  if track_sites&&word.len>0:
-  if from=suggest.name_start(tree,Expr{s=word}): sites.push(Site{out.len from word.len prefix.len+owner.len})
- out.push(prefix);out.push(owner)
+  if from=suggest.name_start(tree,Expr{s=word}):
+   shown=_CLOSE_PREFIX.len+tree.fndecls[fi].recv.len
+   sites.push(Site{out.len from word.len shown})
+ _write_name(&v.out,tree,fi)
 
 pkg declaration_name(use v *View,f FnDecl,fi uint) uses alloc:
  if _method(v,f.recv)==fi&&_record(tree,f.recv)!=NO:
-  name(v,f.recv,f.name)
+  name(v,fi,f.name)
  else: v.put(f.name)
 
 pkg call(use v *View,e Expr) bool uses alloc:
@@ -105,7 +111,7 @@ pkg call(use v *View,e Expr) bool uses alloc:
  if callee.kind==EK_FIELD: m=_value(v,callee.a)
  elif callee.kind==EK_IDENT&&fields_of.len==0&&v.field(callee.s)&&_record(tree,receiver)!=NO: m=_method(v,receiver)
  if m==NO: return false
- name(v,fndecls[m].recv,callee.s);v.put(".call(")
+ name(v,m,callee.s);v.put(".call(")
  if callee.kind==EK_FIELD: v.expr(callee.a) else: v.put("this")
  v.put(")")
  true

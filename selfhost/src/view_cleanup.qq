@@ -264,7 +264,7 @@ pkg resource(use v *View,cleanup *State,id,start,count,mode uint,written bool) u
   if *stack!=NO {v.put(source_names[*stack]);v.put(if closer==NO: ".use(" else: ".adopt(")}
   if held!=NO: v.put(source_names[held]) else: v.expr(st.a)
   if closer!=NO:
-   v.put(", item => ");view_js_cleanup.name(v,fndecls[closer].recv);v.put(".call(item)")
+   v.put(", item => ");view_js_cleanup.name(v,closer);v.put(".call(item)")
   if *stack!=NO: v.put(")")
  else:
   if held==NO {view_try.resource(v,st);v.line(seen)}
