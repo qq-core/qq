@@ -388,11 +388,11 @@ Db.compact()!KvErr uses alloc io:
   ns=vec.with_cap<_Slot>(live_count)
   for si..slots.len:
    if si>=slots.len: break
-   p=&slots[si]
-   if !p.alive: continue
-   ns.push(_Slot{
-    key=str.buf_from(p.key.as_str()),val=str.buf_from(p.val.as_str()),hash=p.hash,wal_size=p.wal_size,alive=true
-   })
+   if !slots[si].alive: continue
+   p=slots.replace(si,_Slot{})
+   if p.key.cap>p.key.len: p.key=str.buf_from(p.key.as_str())
+   if p.val.cap>p.val.len: p.val=str.buf_from(p.val.as_str())
+   ns.push(p)
   slots.close();slots=ns;free_slots.clear();buckets.clear();_rehash(16)
  wal_bytes=out.len;_records=live_count;dead_bytes=0;truncated_tail_bytes=0
 

@@ -164,3 +164,27 @@ test "kv bulk compaction and batch rollback preserve state across reopen":
  db2=kv.open_strict(p)?
  assert(db2.len()==21&&(db2.get("after_compact") ??"")=="ok"&&db2.stats().dead_bytes==0&&db2.stats().recovered_frames==21)
  db2.close()
+
+test "kv compaction trims live buffers after an overwrite and slot reuse":
+ td=fs.temp_dir_new("qq_kv_trim_")?
+ defer _=fs.remove_all(td.as_str())
+ path=f"{td.as_str()}/trim.wal"
+ db=kv.open(path.as_str())?
+ value=str.repeat("b",4096)
+ db.put("shrunk",value.as_str())?
+ db.put("hole","first")?
+ db.put("replaced","second")?
+ assert(db.del("hole")?&&db.del("replaced")?)
+ db.put("backfill","value")?
+ db.put("shrunk","")?
+ assert(db.slots[0].val.cap>=4096&&db.slots[2].key.cap > db.slots[2].key.len)
+ db.compact()?
+ assert(db.slots.len==2&&db.slots.cap==2)
+ assert(db.slots[0].key.as_str()=="shrunk"&&db.slots[1].key.as_str()=="backfill")
+ for i..db.slots.len:
+  slot=&db.slots[i]
+  assert(slot.key.cap==slot.key.len&&slot.val.cap==slot.val.len)
+ assert(db.get("shrunk")==""&&db.get("backfill")=="value"&&db.get("hole")==none)
+ db.close()
+ reopened=kv.open_strict(path.as_str())?
+ assert(reopened.stats().recovered_frames==2&&reopened.get("shrunk")==""&&reopened.get("backfill")=="value")
