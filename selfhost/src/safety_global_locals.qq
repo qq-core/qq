@@ -1,0 +1,74 @@
+/// Local slots needed by a global initializer.
+import ast.*
+
+_note(n *uint,v uint) {if v!=NO&&v+1 > *n: *n=v+1}
+
+_scan_if(sm *tys.Sema,id uint,n *uint):
+ ctx=sm.ctx;d=ctx.ifs[id]
+ scan_expr(sm,d.cond,n)
+ if d.has_bind: _note(n,sm.if_var[id])
+ _scan_block(sm,d.th_s,d.th_n,n)
+ for i..d.el_n:
+  eid=d.el_s+i;el=ctx.elifs[eid]
+  scan_expr(sm,el.cond,n)
+  if el.has_bind: _note(n,sm.elif_var[eid])
+  _scan_block(sm,el.b_s,el.b_n,n)
+ _scan_block(sm,d.eb_s,d.eb_n,n)
+
+_scan_match(sm *tys.Sema,scrut,a_s,a_n uint,n *uint):
+ ctx=sm.ctx;scan_expr(sm,scrut,n)
+ for i..a_n:
+  arm=ctx.arms[a_s+i]
+  for j..arm.p_n:
+   info=sm.pinfo[arm.p_s+j]
+   for k..info.b_n: _note(n,sm.pbinds[info.b_s+k].var_id)
+  _scan_block(sm,arm.b_s,arm.b_n,n)
+
+pkg scan_expr(sm *tys.Sema,id uint,n *uint):
+ if id==NO: return
+ ctx=sm.ctx;ex=ctx.exprs[id];k=ex.kind
+ if k==EK_IDENT {if sm.einfo[id].rk==tys.RK_LOCAL: _note(n,sm.einfo[id].r1)}
+ elif k==EK_IF: _scan_if(sm,ex.a,n)
+ elif k==EK_MATCH: _scan_match(sm,ex.a,ex.b,ex.c,n)
+ elif k==EK_TRUST: _scan_block(sm,ex.a,ex.b,n)
+ elif k==EK_CATCH:
+  scan_expr(sm,ex.a,n)
+  for i..ex.c:
+   ai=ex.b+i;arm=ctx.carms[ai]
+   if arm.bind.len > 0&&ai < sm.carm_var.len: _note(n,sm.carm_var[ai])
+   _scan_block(sm,arm.b_s,arm.b_n,n)
+ elif k==EK_CALL {scan_expr(sm,ex.a,n);for i..ex.ival: scan_expr(sm,ctx.cargs[ex.d+i].val,n)}
+ elif k in EK_ARRAY,EK_CHAINED: for i..ex.b: scan_expr(sm,ctx.ids[ex.a+i],n)
+ elif k==EK_FSTR: for i..ex.c: scan_expr(sm,ctx.ids[ex.a+i],n)
+ elif k==EK_IN {scan_expr(sm,ex.a,n);for i..ex.c: scan_expr(sm,ctx.ids[ex.b+i],n)}
+ elif k==EK_STRUCT: for i..ex.c: scan_expr(sm,ctx.lfields[ex.b+i].val,n)
+ elif k==EK_BINARY {scan_expr(sm,ex.b,n);scan_expr(sm,ex.c,n)}
+ elif k in EK_UNARY,EK_CAST: scan_expr(sm,ex.b,n)
+ elif k in EK_ADDROF,EK_DEREF,EK_FIELD,EK_TRY: scan_expr(sm,ex.a,n)
+ elif k in EK_INDEX,EK_COALESCE {scan_expr(sm,ex.a,n);scan_expr(sm,ex.b,n)}
+ elif k==EK_SLICE {scan_expr(sm,ex.a,n);scan_expr(sm,ex.b,n);scan_expr(sm,ex.c,n)}
+
+_scan_block(sm *tys.Sema,s,n uint,out *uint):
+ ctx=sm.ctx
+ for i..n:
+  sid=ctx.ids[s+i];st=ctx.stmts[sid];k=st.kind;si=sm.sinfo[sid]
+  if k in SK_DECL,SK_USE {_note(out,si.var_id);scan_expr(sm,if k==SK_USE: st.a else: st.b,out)}
+  elif k==SK_UNPACK {if si.var_id!=NO {for j..si.extra: _note(out,sm.tids[si.var_id+j])};scan_expr(sm,st.c,out)}
+  elif k==SK_ASSIGN {if si.is_new {_note(out,si.var_id)};scan_expr(sm,st.a,out);scan_expr(sm,st.c,out)}
+  elif k==SK_WHILE:
+   scan_expr(sm,st.a,out)
+   if st.flag {_note(out,si.var_id)}
+   for j..st.f {scan_expr(sm,ctx.ids[st.e+j],out)}
+   _scan_block(sm,st.b,st.c,out)
+  elif k in SK_FOR_RANGE,SK_FOR_ITER:
+   scan_expr(sm,st.a,out);scan_expr(sm,st.b,out);_note(out,si.var_id)
+   if k==SK_FOR_ITER&&st.flag: _note(out,si.var2_id)
+   if k==SK_FOR_RANGE: scan_expr(sm,st.filter,out)
+   for j..st.f: scan_expr(sm,ctx.ids[st.e+j],out)
+   _scan_block(sm,st.c,st.d,out)
+  elif k==SK_IF: _scan_if(sm,st.a,out)
+  elif k==SK_MATCH: _scan_match(sm,st.a,st.b,st.c,out)
+  elif k in SK_DEFER,SK_TRUST: _scan_block(sm,st.a,st.b,out)
+  elif k==SK_WITH {_note(out,si.var_id);scan_expr(sm,st.a,out)}
+  elif k in SK_EXPR,SK_RETURN,SK_INCDEC: scan_expr(sm,st.a,out)
+  elif k==SK_GUARD {scan_expr(sm,st.a,out);if st.b==GK_RETURN: scan_expr(sm,st.c,out)}

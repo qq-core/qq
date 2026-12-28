@@ -14,8 +14,7 @@ CONST_COPY = "cannot copy mutable pointer or slice out of 'const' target"
 CONST_OWNER = "cannot move an owning value out of 'const' storage"
 CONST_MOVE = CONST_OWNER + ". For read-only access, borrow it with '&'"
 CONST_FIELD_MOVE = CONST_MOVE + " and keep the owner alive"
-LEGACY_MOVE = "cannot move owning value out of indexed/dereferenced place; borrow with '&' instead"
-SCFG_MOVE = "cannot move owning value out of indexed/dereferenced place. Borrow with '&' instead"
+PLACE_MOVE = "cannot move owning value out of indexed/dereferenced place. Borrow with '&' instead"
 CONST_BUF_MOVE = "cannot move 'str.Buf' from 'const' storage. Borrow with '.as_str()' and keep the owner alive"
 FIELD_MOVE = "cannot move owning field out of struct. Try '.take()' or 'mem.replace' on a live mutable field"
 FIELD = """import std/str
@@ -172,14 +171,16 @@ f(p const *Entry,q *Entry) uint uses alloc { a=p.key; b=q.key; a.len+b.len }
 
     explicit = FIELD.replace("dname=p.key", "dname str.Buf = p.key")
     copy = [("E114", 5, 18, CONST_COPY)]
-    yield "buf_field_explicit", explicit, copy + [("E123", 5, 18, FIELD_MOVE)], copy, [("E123", 5, 18, FIELD_MOVE)], None
+    site = [("E123", 5, 18, FIELD_MOVE)]
+    yield "buf_field_explicit", explicit, copy + site, copy, site, None
 
     user = FIELD[:FIELD.index("main()")].replace("import std/str", 'import "./str"').replace("import std/io\n", "")
     err = [("E114", 4, 8, CONST_FIELD_MOVE)]
     yield "user_buf_field", user, err, err, [("E123", 4, 8, FIELD_MOVE)], None
 
     mutable = INDEX.replace("entries const []Entry", "entries []Entry").replace("as_const_slice", "as_slice")
-    yield "mutable", mutable, [("E123", 11, 13, LEGACY_MOVE)], [("E123", 11, 13, SCFG_MOVE)], [("E123", 11, 13)], None
+    err = [("E123", 11, 13, PLACE_MOVE)]
+    yield "mutable", mutable, err, err, [("E123", 11, 13)], None
 
     separate = """import std/str
 struct Entry: key str.Buf
@@ -189,7 +190,7 @@ _make(owners []Entry, ptrs const []*uint) Pair:
  Pair{owner=owners[0] ptr=ptrs[0]}
 """
     err = [("E114", 6, 27, CONST_COPY)]
-    yield "separate", separate, err + [("E123", 6, 13, LEGACY_MOVE)], err, [("E123", 6, 13)], None
+    yield "separate", separate, err + [("E123", 6, 13, PLACE_MOVE)], err, [("E123", 6, 13)], None
 
     stale = """import std/str
 import std/vec
@@ -210,9 +211,10 @@ _inspect() uint uses alloc:
         ("typed", " e Entry = xs[0]", 4, 12),
         ("reassigned", ' e = Entry{key=str.buf_from("hi")}\n e = xs[0]', 5, 6),
     ):
-        source = f"import std/str\nstruct Entry: key str.Buf\n_get(xs const []Entry) uint uses alloc:\n{assignment}\n e.key.len\n"
+        source = ("import std/str\nstruct Entry: key str.Buf\n"
+                  f"_get(xs const []Entry) uint uses alloc:\n{assignment}\n e.key.len\n")
         err = [("E114", line, col, CONST_COPY)]
-        yield name, source, err + [("E123", line, col, LEGACY_MOVE)], err, [("E123", line, col)], None
+        yield name, source, err + [("E123", line, col, PLACE_MOVE)], err, [("E123", line, col)], None
 
 
 def check(binary, folder, file, mode, expected, sites, env):
@@ -232,7 +234,7 @@ def check(binary, folder, file, mode, expected, sites, env):
         for e, site in zip(shadow["findings"], sites, strict=True):
             assert e["primary"]["file"] == file, e
             if e["code"] == "E123":
-                msg = site[3] if len(site) == 4 else SCFG_MOVE
+                msg = site[3] if len(site) == 4 else PLACE_MOVE
                 assert e["msg"] == msg and e["primary"] == e["origin"] == e["invalidation"], e
 
 
