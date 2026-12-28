@@ -215,6 +215,7 @@ f(h *Link,q *Item):
     retained = copied.replace(" c=r.count", " c=r.ptr")
     yield "pointer_copy_before_close", retained + " c.n\n", (("E130", 13),)
     # The implicit field still belongs to the parameter inside a shadowing scope.
+    # Its direct read and the synthetic address must report the same close once.
     yield "shadowed_use_field", """struct Item: n uint
 Item.close(): n=0
 struct H: p *Item
@@ -223,7 +224,7 @@ alias(use row *H,q *Item) uint:
  if true:
   defer { row uint=0; p.close() }
  q.n
-""", (("E123", 8), ("E130", 8))
+""", (("E123", 8),)
     pointer = """struct Item: n uint
 Item.close(): n=0
 rebind(a,b,c *Item):
