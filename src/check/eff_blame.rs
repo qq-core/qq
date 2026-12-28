@@ -87,7 +87,7 @@ impl Checker<'_> {
         seen.insert(root);
         while let Some(fi) = pending.pop_front() {
             let first_call = Cell::default();
-            if let Some((span, reason)) = self.direct_fn_trigger(arena, fi, bit, missing, &first_call) {
+            if let Some((span, reason)) = self.direct_fn_trigger(arena, fi, bit, missing, Some(&first_call)) {
                 return Some(EffectOrigin { span, reason, chain: self.build_chain(root, fi, &parent) });
             }
             order.push((fi, first_call.get()));
@@ -100,6 +100,9 @@ impl Checker<'_> {
         }
         let eff_name = bit.names().first().copied().unwrap_or("mem");
         for (fi, site) in order {
+            if let Some((span, reason)) = self.direct_fn_trigger(arena, fi, bit, missing, None) {
+                return Some(EffectOrigin { span, reason, chain: self.build_chain(root, fi, &parent) });
+            }
             let edge = site.or_else(|| self.fallback_edge_site(fi, bit));
             if let Some((span, fid)) = edge {
                 let reason = format!("calling '{}' requires {eff_name}", self.fmt_callee_name(self.fns[fi].module, fid));
@@ -144,7 +147,7 @@ impl Checker<'_> {
     }
 
     fn direct_fn_trigger(&self, arena: &Arena, fi: usize, bit: Effects, missing: Effects,
-                         first_call: &Cell<Option<(Span, FnId)>>) -> Option<(Span, String)> {
+                         first_call: Option<&Cell<Option<(Span, FnId)>>>) -> Option<(Span, String)> {
         let fid = FnId(fi as u32);
         // Lowered adapters have no written operation to blame.
         if self.drops.helpers.contains_key(&fid) || self.erased.generated.contains(&fid) { return None; }
@@ -154,7 +157,7 @@ impl Checker<'_> {
         let eff_name = bit.names().first().copied().unwrap_or("mem");
         let scan = BlameScan { ck: self, arena, from_mod, bit, missing, eff_name,
             recv_mem: self.std_recv_mem_sites.get(&fi).copied(),
-            plain: self.plain_effect(fi, bit), global_init: false, first_call: Some(first_call) };
+            plain: self.plain_effect(fi, bit), global_init: false, first_call };
         for &r in &body.2 { if let Some(hit) = scan.expr(r, false) { return Some(hit); } }
         if let Some(hit) = scan.stmts(&body.4, false) { return Some(hit); }
         for &e in &body.3 { if let Some(hit) = scan.expr(e, false) { return Some(hit); } }
@@ -285,9 +288,9 @@ impl BlameScan<'_, '_> {
             return Some((span, "boxing 'OwnedFn' closure requires alloc".into()));
         }
         if !matches!(e, Expr::Lambda { .. }) && let Some(&ExprRes::FnVal(fid)) = self.ck.expr_res.get(&id)
-            && self.ck.fns[fid.0 as usize].effective_effects().0 & self.bit.0 != 0
+            && let Some(reason) = self.fn_value_reason(fid)
         {
-            return Some((span, format!("taking '{}' as a function pointer requires {}", self.ck.fmt_callee_name(self.from_mod, fid), self.eff_name)));
+            return Some((span, reason));
         }
         match e {
             Expr::Trust { body, .. } => if self.bit == Effects::MEM { None } else { self.stmts(body, true) },

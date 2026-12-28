@@ -48,3 +48,16 @@ impl Checker<'_> {
         format!("{mn}.{base}")
     }
 }
+
+impl BlameScan<'_, '_> {
+    pub(super) fn fn_value_reason(&self, fid: FnId) -> Option<String> {
+        let f = &self.ck.fns[fid.0 as usize];
+        let bit = self.bit.0;
+        if f.effective_effects().0 & bit == 0 { return None; }
+        // Trace inferred effects into private bodies before blaming the reference.
+        let inferred = f.is_private && f.declared_effects.0 & bit == 0;
+        if inferred && !self.global_init && self.first_call.is_some() { return None; }
+        let label = self.ck.fmt_callee_name(self.from_mod, fid);
+        Some(format!("taking '{label}' as a function pointer requires {}", self.eff_name))
+    }
+}
