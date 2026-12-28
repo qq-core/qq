@@ -4,9 +4,7 @@
 import std/mem;import x64_asm.*;import mir_bridge: Body
 
 _append(a *Asm,bytes str,fixes const []Fix,base uint) uses alloc:
- start=a.pos()
- a.code.push(bytes)
- for f in fixes: a.add_fix(f.kind,start+(f.off-base),f.a)
+ mod_cache_native_x64.append(a,bytes,fixes,base)
 
 // Adopt the selected output buffers and keep the original generator state.
 _install(g *x64_gen.XGen,a *Asm,pos *Vec<uint>,init uint):
@@ -47,7 +45,7 @@ pkg choose(g *x64_gen.XGen,ends,starts,stops *Vec<uint>,tails const []byte,count
  for i..n:
   pos.push(a.pos());first.push(a.fixes.len)
   if j<bodies.len&&bodies[j].fid==i:
-   _append(&a,bodies[j].code.as_str(),bodies[j].fixes[..],0)
+   mod_cache_native_x64.append(&a,bodies[j].code.as_str(),bodies[j].fixes[..])
    tail[i]=0;j++
   else:
    s=g.fn_pos[i]

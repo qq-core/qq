@@ -1,0 +1,24 @@
+/// Append x86-64 text with fix offsets relative to the body. An origin
+/// describes an existing span of a larger text buffer. Relocation operands
+/// must already refer to the current compilation.
+import x64_asm.*
+
+pkg append(a *Asm,text str,fixes const []Fix,origin uint=0) uses alloc:
+ start=a.pos()
+ a.code.push(text)
+ for f in fixes: a.add_fix(f.kind,start+(f.off-origin),f.a)
+
+test "native fix offsets follow each placement of the body":
+ use a=Asm{code=str.buf_new() fixes=vec.new<Fix>()}
+ saved=[Fix{kind=FX_RO off=34 a=23}]
+ append(&a,"abcdef",saved[..],32)
+ body=[Fix{kind=FX_FN off=1 a=37},Fix{kind=FX_FNADDR off=5 a=19}]
+ append(&a,"123456789",body[..])
+ append(&a,"123456789",body[..])
+ assert(a.code.as_str()=="abcdef123456789123456789")
+ assert(a.fixes.len==5)
+ assert(a.fixes[0]==Fix{kind=FX_RO off=2 a=23})
+ assert(a.fixes[1]==Fix{kind=FX_FN off=7 a=37})
+ assert(a.fixes[2]==Fix{kind=FX_FNADDR off=11 a=19})
+ assert(a.fixes[3]==Fix{kind=FX_FN off=16 a=37})
+ assert(a.fixes[4]==Fix{kind=FX_FNADDR off=20 a=19})
