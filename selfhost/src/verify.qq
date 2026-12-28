@@ -85,8 +85,8 @@ pkg ver_cmp_sg(sm *Sema,ta uint,tb uint) uint:
   return 2
  if sm.is_signed(sm.unify(ta,tb)): 1 else: 0
 
-pkg ver_mk_goal(gl,e1 uint,e2=NO,sg bool=false,bits=64,hcl bool=false,cl=0,rl=NO,re=NO) SmtGoal:
- SmtGoal{=gl e1 e2 bits clen=cl ret_lid=rl ret_expr=re sg has_clen=hcl}
+pkg ver_mk_goal(gl,e1 uint,e2=NO,sg bool=false,hcl bool=false,cl=0,rl=NO,re=NO) SmtGoal:
+ SmtGoal{=gl e1 e2 clen=cl ret_lid=rl ret_expr=re sg has_clen=hcl}
 
 pkg ver_env_new(v *Ver,nloc uint) Env uses alloc:
  ns=if v.fslots.len > 0: nloc * 2+v.fslots.len elif v.has_sl: nloc * 2 else: nloc
@@ -221,13 +221,13 @@ pkg ver_run_defers(v *Ver,e *Env,base uint) uses alloc:
   else {w=Walk{want_mut=true};mut_blk(v,d.s,d.n,&w,false);ver_havoc_mut(v,e,w)}
 
 pkg ver_rec(v *Ver,e *Env,kind uint,ln uint,st uint,det str,eid uint,g SmtGoal,
- anchor uint=NO) uses alloc:
+ anchor uint=NO,can_elide bool=true) uses alloc:
  if v.peek||e.dead: return
  eff=if st==ST_DISPROVED&&(e.over||e.br): ST_UNKNOWN else: st
- el=eff==ST_PROVED&&kind!=OK_FFI&&(kind!=OK_REQ||eid==1)
+ el=eff==ST_PROVED&&can_elide&&kind!=OK_FFI&&(kind!=OK_REQ||eid==1)
  if v.track_elid&&eid < v.elid.len&&(kind in OK_DIV,OK_MOD,OK_BOUNDS):
-  if eff==ST_PROVED&&v.elid[eid]==0 {v.elid[eid]=1;v.elid_trail.push(eid)}
-  elif eff!=ST_PROVED {if v.elid[eid]==0: v.elid_trail.push(eid);v.elid[eid]=2}
+  if el&&v.elid[eid]==0 {v.elid[eid]=1;v.elid_trail.push(eid)}
+  elif !el {if v.elid[eid]==0: v.elid_trail.push(eid);v.elid[eid]=2}
  if !v.want_obs: return
  if !v.opts.counts_only:
   origin=if g.gl==GL_BOOL: g.e1 elif kind in OK_DIV,OK_MOD,OK_BOUNDS: eid else: NO
@@ -244,8 +244,7 @@ pkg ver_rec(v *Ver,e *Env,kind uint,ln uint,st uint,det str,eid uint,g SmtGoal,
    elif v.root_mods.len==0||(mi<v.root_mods.len&&v.root_mods[mi]):
     v.root_unknown++
     if v.opts.collect_root_sites:
-     x=if anchor!=NO: anchor elif g.gl==GL_BOOL||kind==OK_BOUNDS: g.e1
-     elif kind in OK_DIV,OK_MOD: g.e2 else: NO
+     x=if anchor!=NO: anchor elif g.gl in GL_BOOL,GL_NZ,GL_BOUNDS: g.e1 else: NO
      site=verify_sites.location(v.ctx,v.sm.fns[v.fid].file,ln,kind,x,eid)
      v.root_sites.push(site)
    else: v.dependency_unknown++

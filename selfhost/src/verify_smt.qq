@@ -3,7 +3,7 @@
 import ast.*;import tys.*
 ST_PROVED=1;ST_DISPROVED=2;ST_UNKNOWN=3;ST_ASSUMED=4
 OK_DIV=1;OK_MOD=2;OK_BOUNDS=3;OK_REQ=4;OK_ENS=5;OK_ASSERT=6;OK_INV=7;OK_FFI=8
-GL_BOOL=1;GL_NZ=2;GL_SDIV=3;GL_BOUNDS=4
+GL_BOOL=1;GL_NZ=2;GL_BOUNDS=3
 U64_MAX=0xffff_ffff_ffff_ffff;SIGN_BIT=0x8000_0000_0000_0000
 I64_MAX=(0x7fff_ffff_ffff_ffff) as int;I64_MIN=(0x8000_0000_0000_0000) as int
 I0=0 as int;I1=1 as int;IM1=-1
@@ -24,7 +24,7 @@ struct Walk: has_obs,mem,brk,want_mut,vmem,collect_fs bool,addr,mask,self_mask,v
 struct Env: nloc uint,vals Vec<Val>,rels Vec<Rel>,offs Vec<OffRel>,sums Vec<SumRel>,bloom uint,dead,over,br bool
 Env.close() uses alloc {vals.close();rels.close();offs.close();sums.close()}
 struct Ob: name_id,file,line,kind,status uint,detail str
-struct SmtGoal: fid,kind,idx,gl,e1,e2,bits,clen,ret_lid,ret_expr uint,sg,has_clen bool
+struct SmtGoal: fid,kind,idx,gl,e1,e2,clen,ret_lid,ret_expr uint,sg,has_clen bool
 struct Smt: ctx *Ctx,sm *Sema,decls,out Buf,vmask,lmask,fresh,depth uint
 Smt.close() uses alloc {decls.close();out.close()}
 
@@ -38,7 +38,6 @@ smin_u(b uint) uint {if b==8: 0xffff_ffff_ffff_ff80 elif b==16: 0xffff_ffff_ffff
  elif b==32: 0xffff_ffff_8000_0000 else: SIGN_BIT}
 smax_u(b uint) uint {if b==8: 0x7f elif b==16: 0x7fff elif b==32: 0x7fff_ffff else: 0x7fff_ffff_ffff_ffff}
 wmask(b uint) uint {if b==8: 0xff elif b==16: 0xffff elif b==32: 0xffff_ffff else: U64_MAX}
-smin_w(b uint) int {smin_u(b) as int}
 _msb(x uint) uint {x|=x>>1;x|=x>>2;x|=x>>4;x|=x>>8;x|=x>>16;x|=x>>32;x}
 _tn_top() Tnum {Tnum{mask=U64_MAX}}
 _tn_rng(lo uint,hi uint) Tnum {b=_msb(lo^hi);Tnum{val=lo & (~b) mask=b}}
@@ -161,13 +160,13 @@ v_bin(op uint,a Val,b Val,sg bool,bits uint) Val:
  elif op==BO_DIV:
   if b.hi==0 {return v_empty()}
   if !sg {r=v_u(a.lo/b.hi,a.hi/(if b.lo==0: 1 else: b.lo))}
-  elif a.slo==a.shi&&b.slo==b.shi&&b.slo!=I0&&!(a.slo==smin_w(bits)&&b.slo==IM1) {
+  elif a.slo==a.shi&&b.slo==b.shi&&b.slo!=I0 {
    r=v_exact((a.slo/b.slo) as uint)
   } elif b.slo > I0 {r=v_s(a.slo/(if a.slo < I0: b.slo else: b.shi),a.shi/(if a.shi < I0: b.shi else: b.slo))}
  elif op==BO_REM:
   if b.hi==0 {return v_empty()}
   if !sg {r=if a.lo==a.hi&&b.lo==b.hi: v_exact(a.lo%b.lo) else: v_u(0,umin(a.hi,b.hi - 1))}
-  elif a.slo==a.shi&&b.slo==b.shi&&b.slo!=I0&&!(a.slo==smin_w(bits)&&b.slo==IM1) {
+  elif a.slo==a.shi&&b.slo==b.shi&&b.slo!=I0 {
    r=v_exact((a.slo%b.slo) as uint)
   } elif b.slo > I0 {r=v_s(if a.slo>=I0: I0 else: I1 - b.shi,if a.shi <=I0: I0 else: b.shi - I1)}
  v_trunc(r,bits,sg)
@@ -415,9 +414,6 @@ smt_emit(ctx *Ctx,sm *Sema,g SmtGoal,pc *Vec<uint>,pn *Vec<bool>,pv *Vec<bool>,d
  em.out.push("(assert (not ")
  if g.gl==GL_BOOL {_emit_bool(&em,g.e1)}
  elif g.gl==GL_NZ {em.out.push("(distinct ");_emit_bv(&em,g.e1);em.out.push(" #x0000000000000000)")}
- elif g.gl==GL_SDIV {em.out.push("(and (distinct ");_emit_bv(&em,g.e2);
-  em.out.push(" #x0000000000000000) (not (and (= ");_emit_bv(&em,g.e1);em.out.push(f" #x{smin_u(g.bits):016x}) (= ");
-  _emit_bv(&em,g.e2);em.out.push(" #xffffffffffffffff))))")}
  else: _emit_bounds(&em,g)
  em.out.push("))\n")
  use full=str.buf_with_cap(em.decls.len+em.out.len+256)

@@ -126,7 +126,7 @@ pkg eval_ex(v *Ver, e *Env, id uint) Ev uses alloc:
    if cs == 2: return ev_v(v_bool())
    cm = cmp_ev(e, ea, ae, be, cs == 1)
    return ev_v(if cm == CM_TRUE: v_exact(1) elif cm == CM_FALSE: v_exact(0) else: v_bool())
-  if ea in BO_DIV, BO_REM: check_div(v, e, id, ae.v, be.v, eb, ec, ea == BO_REM, ety, eln)
+  if ea in BO_DIV,BO_REM: check_div(v,e,id,ae.v,be.v,ec,ea==BO_REM,ety,eln)
   ty = v.sm.tys[ety]
   return if ty.kind == K_INT: ev_v(v_bin(ea, ae.v, be.v, ty.flag, ty.a)) else: ev_top()
  if k == EK_CHAINED && ed > 0 && eb > ed:
