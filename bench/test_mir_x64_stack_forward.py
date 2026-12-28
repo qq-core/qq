@@ -90,6 +90,7 @@ main() uses io state:
 
 
 def check(qq, runner, folder, name, source, values, selected, release=True):
+    folder = folder.resolve()
     src = folder / f"{name}.qq"
     src.write_text(source, encoding="utf-8")
     profile = ("--release",) if release else ()
