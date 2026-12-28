@@ -6,23 +6,31 @@ import std/vec
 import std/json
 
 struct _MapJsonCodec:
+struct _MapJsonWriter<P>: policy P
 
 // Only an exact map match bypasses ordinary record reflection.
-_encode_map_or_record<T,E>(v const *T,out *str.Buf,shape ?const *E) uses alloc:
+_encode_map_or_record<T,E,P>(v const *T,out *str.Buf,shape ?const *E,policy P) uses alloc:
  if E.kind=="tuple"&&E.field_count==2:
   for i,f in E.fields if i==1:
    if T.type_id==owned_map.OwnedStrMap<f.type>.type_id:
     out.push_byte('{')
     for j..v.len():
      if j>0: out.push_byte(',')
-     json.push_str(out,v.key_at(j));out.push_byte(':')
-     serde.encode_json_value(v.val_at(j),out,_MapJsonCodec{})
+     key=v.key_at(j)
+     if P.type_id==serde.JsonCheck<_MapJsonCodec>.type_id:
+      if !str.is_utf8(key) {policy.reject();return}
+     json.push_str(out,key)
+     out.push_byte(':')
+     serde.encode_json_value(v.val_at(j),out,policy)
+     if P.type_id==serde.JsonCheck<_MapJsonCodec>.type_id:
+      if !policy.ok(): return
     out.push_byte('}')
-   else: serde.encode_json_record(v,out,_MapJsonCodec{})
- else: serde.encode_json_record(v,out,_MapJsonCodec{})
+   else: serde.encode_json_record(v,out,policy)
+ else: serde.encode_json_record(v,out,policy)
 
 // The entries vector provides a type witness without reading a private field.
-_MapJsonCodec.encode_struct<T>(v const *T,out *str.Buf) uses alloc:
+_MapJsonWriter<P>.encode_struct<T>(v const *T,out *str.Buf) uses alloc:
+ codec=if P.type_id==_MapJsonCodec.type_id: _MapJsonWriter<P>{policy} else: policy
  if T.kind=="struct"&&T.has_close&&T.field_count==owned_map.OwnedStrMap<uint>.field_count&&T.size==owned_map.OwnedStrMap<uint>.size:
   for i,f in T.fields if i==1:
    if f.type.kind=="struct"&&f.type.field_count==vec.Vec<byte>.field_count:
@@ -30,10 +38,14 @@ _MapJsonCodec.encode_struct<T>(v const *T,out *str.Buf) uses alloc:
      if e.name=="ptr"&&e.type.is_pointer:
       shape ?e.type=none
       witness=if p=shape: serde.json_type_witness(p) else: none
-      _encode_map_or_record(v,out,witness)
-     else: serde.encode_json_record(v,out,_MapJsonCodec{})
-   else: serde.encode_json_record(v,out,_MapJsonCodec{})
- else: serde.encode_json_record(v,out,_MapJsonCodec{})
+      _encode_map_or_record(v,out,witness,codec)
+     else: serde.encode_json_record(v,out,codec)
+   else: serde.encode_json_record(v,out,codec)
+ else: serde.encode_json_record(v,out,codec)
+
+_MapJsonCodec.encode_checked_struct<T>(v const *T,out *str.Buf,issue *serde.JsonWrite,remaining uint) uses alloc:
+ check=serde.json_check(_MapJsonCodec{},issue,remaining)
+ _MapJsonWriter<serde.JsonCheck<_MapJsonCodec>>{check}.encode_struct(v,out)
 
 _decode_map<V,P>(src str,pos *uint,dst *owned_map.OwnedStrMap<V>,policy P,remaining uint) !serde.SerdeErr uses alloc:
  if remaining==0: fail baddepth
@@ -78,11 +90,29 @@ _MapJsonCodec.decode_struct<T,P>(src str,pos *uint,dst *T,policy P,remaining uin
 
 /// Appends JSON for `*v`, encoding each `OwnedStrMap<V>` as an object in dense entry order.
 to_json<T>(v const *T,out *str.Buf) uses alloc:
- serde.encode_json_value(v,out,_MapJsonCodec{})
+ serde.encode_json_value(v,out,_MapJsonWriter<_MapJsonCodec>{_MapJsonCodec{}})
 
 /// Encodes `*v` as JSON into a new owning buffer.
 to_json_buf<T>(v const *T) str.Buf uses alloc:
  out=str.buf_with_cap(128);to_json(v,&out);out
+
+/// Appends JSON for `*v`, encoding owned maps as objects in dense entry order.
+/// Absent optionals write null. Unsupported values, nonfinite floats and invalid UTF-8 fail with badtype.
+/// More than 64 nested containers fails with baddepth. Either error preserves the original output prefix.
+/// The first error encountered in encoding order is returned.
+to_json_checked<T>(v const *T,out *str.Buf) !serde.SerdeErr uses alloc:
+ start=out.len
+ issue=serde.JsonWrite.ok
+ serde.encode_json_value(v,out,serde.json_check(_MapJsonCodec{},&issue))
+ // Check emitted text before reporting a later depth failure.
+ if issue==serde.JsonWrite.invalid||!str.is_utf8(out.as_str()[start..]) {out.truncate(start);fail badtype}
+ if issue==serde.JsonWrite.too_deep {out.truncate(start);fail baddepth}
+
+/// Encodes checked JSON into a new owning buffer.
+to_json_checked_buf<T>(v const *T) str.Buf!serde.SerdeErr uses alloc:
+ out=str.buf_with_cap(128)
+ to_json_checked(v,&out)?
+ out
 
 /// Decodes JSON, requiring all struct fields and letting the last value for a repeated map key win.
 /// Maps copy their keys. Values have the same borrowing and ownership rules as core serde.

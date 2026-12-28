@@ -1,0 +1,86 @@
+import std/json
+import std/math
+import std/owned_map
+import std/serde_map
+import std/str
+import std/vec
+
+struct Details: title str.Buf,weight f64
+struct Batch: rows vec.Vec<owned_map.OwnedStrMap<?Details>>
+struct Tree: branches owned_map.OwnedStrMap<Tree>
+enum Change: set(uint)
+struct Entry: choice ?Change,sub ?Tree
+struct LabelledTree: label str,tree Tree
+
+test "checked JSON preserves escaped map keys, optional values and output order":
+ src="{\"rows\":[{\"😀\\u0000key\":{\"title\":\"π\\n\",\"weight\":-0.125},\"absent\":null},{}]}"
+ batch=serde_map.from_json_exact<Batch>(src)?
+ out=str.buf_from("\x80prefix:")
+ serde_map.to_json_checked(&batch,&out)?
+ assert(out.as_str()[..8]=="\x80prefix:"&&out.as_str()[8..]==src)
+ wire=serde_map.to_json_checked_buf(&batch)?
+ assert(wire.as_str()==src&&json.validate(wire.as_str()))
+
+test "checked JSON rejects invalid map keys and values without altering the prefix":
+ out=str.buf_with_cap(128)
+ out.push("prefix:")
+ capacity=out.cap
+ text=owned_map.new<str.Buf>();text.set("good",str.buf_from("written"))
+ text.set("bad\x80",str.repeat("later",4096));bad=0
+ serde_map.to_json_checked(&text,&out) !badtype {bad++} !_ {assert(false)}
+ assert(bad==1&&out.as_str()=="prefix:"&&out.cap==capacity)
+ _=serde_map.to_json_checked_buf(&text) !badtype {bad++} !_ {assert(false)}
+ assert(text.remove("bad\x80"))
+ text.set("valid",str.buf_from("bad\x80"))
+ serde_map.to_json_checked(&text,&out) !badtype {bad++} !_ {assert(false)}
+ assert(bad==3&&out.as_str()=="prefix:")
+
+ values=vec.new<owned_map.OwnedStrMap<?f64>>()
+ row=owned_map.new<?f64>();row.set("absent",none);row.set("nonfinite",math.inf())
+ values.push(row)
+ serde_map.to_json_checked(&values,&out) !badtype {bad++} !_ {assert(false)}
+ assert(bad==4&&out.as_str()=="prefix:")
+
+ changes=owned_map.new<Change>();changes.set("change",Change.set(12))
+ serde_map.to_json_checked(&changes,&out) !badtype {bad++} !_ {assert(false)}
+ assert(bad==5&&out.as_str()=="prefix:")
+
+_depth_tree() str.Buf uses alloc:
+ doc=str.buf_new()
+ for _..31: doc.push("{\"branches\":{\"a\":")
+ doc.push("{\"branches\":{}}")
+ for _..31: doc.push("}}")
+ doc
+
+test "map objects count toward the checked write depth but optionals do not":
+ doc=_depth_tree()
+ tree=serde_map.from_json_exact<Tree>(doc.as_str())?
+ value ?Tree=tree
+ assert(serde_map.to_json_checked_buf(&value)?.as_str()==doc.as_str())
+ outside=vec.new<?Tree>();outside.push(value)
+ out=str.buf_from("prefix:");limited=false
+ serde_map.to_json_checked(&outside,&out) !baddepth {limited=true} !_ {assert(false)}
+ assert(limited&&out.as_str()=="prefix:")
+
+test "checked maps preserve the first encoding error in dense order":
+ doc=_depth_tree()
+ entries=owned_map.new<Entry>()
+ entries.set("invalid",Entry{Change.set(7),none})
+ entries.set("deep",Entry{none,serde_map.from_json_exact<Tree>(doc.as_str())?})
+ out=str.buf_from("prefix:");invalid=false
+ serde_map.to_json_checked(&entries,&out) !badtype {invalid=true} !_ {assert(false)}
+ assert(invalid&&out.as_str()=="prefix:")
+
+ assert(entries.remove("invalid"))
+ entries.set("invalid",Entry{Change.set(7),none})
+ limited=false
+ serde_map.to_json_checked(&entries,&out) !baddepth {limited=true} !_ {assert(false)}
+ assert(limited&&out.as_str()=="prefix:")
+
+test "malformed text written before the depth limit is the first error":
+ doc=_depth_tree()
+ tree=serde_map.from_json_exact<Tree>(doc.as_str())?
+ row=LabelledTree{"bad\x80",tree}
+ out=str.buf_from("prefix:");invalid=false
+ serde_map.to_json_checked(&row,&out) !badtype {invalid=true} !_ {assert(false)}
+ assert(invalid&&out.as_str()=="prefix:")
