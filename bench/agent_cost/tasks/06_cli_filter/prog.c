@@ -14,21 +14,27 @@ static const char LOGS[] =
 static bool has_sub(const char *hay, size_t hn, const char *needle, size_t nn) {
     if (nn == 0) return true;
     if (nn > hn) return false;
-    for (size_t i = 0; i <= hn - nn; i++) {
-        if (memcmp(hay + i, needle, nn) == 0) return true;
+    size_t candidates = hn - nn + 1;
+    while (candidates != 0) {
+        const char *hit = memchr(hay, (unsigned char)needle[0], candidates);
+        if (!hit) return false;
+        if (memcmp(hit, needle, nn) == 0) return true;
+        size_t used = (size_t)(hit - hay) + 1;
+        hay += used;
+        candidates -= used;
     }
     return false;
 }
 
 static void filter_logs(const char *src, size_t n, const char *needle, size_t nn, uint64_t *lines, uint64_t *chars) {
     uint64_t l = 0, c = 0;
-    size_t i = 0;
-    while (i < n) {
-        size_t st = i;
-        while (i < n && src[i] != '\n') i++;
-        size_t len = i - st;
-        if (i < n) i++;
-        if (has_sub(src + st, len, needle, nn)) { l++; c += len; }
+    const char *end = src + n;
+    while (src != end) {
+        const char *nl = memchr(src, '\n', (size_t)(end - src));
+        const char *line_end = nl ? nl : end;
+        size_t len = (size_t)(line_end - src);
+        if (has_sub(src, len, needle, nn)) { l++; c += len; }
+        src = nl ? nl + 1 : end;
     }
     *lines = l;
     *chars = c;
