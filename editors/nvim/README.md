@@ -53,10 +53,10 @@ Install [nvim-dap](https://github.com/mfussenegger/nvim-dap) and [set up `qq dap
 
 Set a breakpoint with `:lua require('dap').toggle_breakpoint()`, then run `:lua require('dap').continue()`.
 
-To [build without Clang on Linux][debug], launch the saved file with this command.
+To [build without Clang on Linux][debug], copy the first qq launch configuration. This keeps the project directory and leaves your defaults unchanged.
 
 ```vim
-:lua require('dap').run({ name = 'Debug qq', type = 'qq', request = 'launch', program = '${file}', direct = true })
+:lua require('dap').run(vim.tbl_extend('force', require('dap').configurations.qq[1], { direct = true }))
 ```
 
 ## Highlighting and folding
