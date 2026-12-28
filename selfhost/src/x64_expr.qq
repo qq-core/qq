@@ -308,13 +308,15 @@ _emit_val(g *XGen, eid, dst uint) uses alloc mem:
  if k == EK_ADDROF { emit_addr(g, ex.a); if bk_util.rval_root(g.sm, ex.a) != NO: pin_tmp(g); return }
  if k == EK_FIELD:
   if ei.rk == tys.RK_ARRAY_LEN { emit_val(g, ei.r2, 0); g.a.mov_ri64(RAX, ei.r1); return }
-  if ei.rk == tys.RK_SLICE_LEN:
-   if ei.r1 != NO: g.a.mov_ri64(RAX, ei.r1)
-   else { emit_val(g, ex.a, 0); g.a.load(RAX, RAX, 8, 8) }
-   return
-  if ei.rk == tys.RK_SLICE_PTR:
-   if ei.r1 != 0 { emit_addr(g, ex.a); if bk_util.rval_root(g.sm, ex.a) != NO: pin_tmp(g) }
-   else { emit_val(g, ex.a, 0); g.a.load(RAX, RAX, 0, 8) }
+  if ei.rk in tys.RK_SLICE_LEN,tys.RK_SLICE_PTR:
+   // Read the selected half of a split parameter without rebuilding the slice.
+   if x64_reg.try_emit_simple(g,eid,RAX): return
+   if ei.rk==tys.RK_SLICE_PTR&&ei.r1!=0:
+    emit_addr(g,ex.a)
+    if bk_util.rval_root(g.sm,ex.a)!=NO: pin_tmp(g)
+   else:
+    emit_val(g,ex.a,0)
+    g.a.load(RAX,RAX,if ei.rk==tys.RK_SLICE_LEN: 8 else: 0,8)
    return
   root, cf, extra = drop_temp.field_pending(g.sm, ex.a)
   if cf == NO || !drop_temp.finishes_field(g.sm, eid, ei.ty) { _load_lval(g, eid, ei.ty, dst); return }
