@@ -78,6 +78,23 @@ module.exports = function checkScanner(parser, file) {
 
   parse(source)
 
+  // Inside a group, continuing after a colon must keep one argument
+  // and preserve the distinction between a statement block and a record.
+  const continued = [
+    'apply(f Fn() uint uses alloc) uint uses alloc: f()',
+    'size() uint uses alloc: apply(||:',
+    'f"{1}".len)',
+    'bump(p *uint,ok bool) uint: (match ok { true:',
+    '{ *p+=2',
+    '  *p }',
+    '  false: 0 })',
+    'read(p *uint,ok bool) uint: (match ok:',
+    '_: *p)',
+  ].join('\n')
+  const grouped = parse(continued, '--no-ranges')
+  assert.equal(grouped, parse(continued.replaceAll(':\n', ': '), '--no-ranges'))
+  assert.match(grouped, /\(format_string\b/)
+
   // Inline branches own the same assignments and updates as indented ones.
   const inline = [
     'probe(ok bool)!bad: if !ok: fail bad',

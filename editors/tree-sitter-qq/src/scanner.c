@@ -273,7 +273,9 @@ bool tree_sitter_qq_external_scanner_scan(void *p, TSLexer *l, const bool *valid
     if (enter != valid[LEAVE])
         return delimiter(s, l, valid);
     if (valid[FORMAT_STRING] && !s->pending_newline) {
-        bool layout = valid[INDENT] || valid[DEDENT] || valid[NEWLINE];
+        // Inside parentheses and brackets the next line can start a value.
+        // The internal lexer would split a formatted argument at its prefix.
+        bool layout = valid[DEDENT] || (!s->grouped_depth && (valid[INDENT] || valid[NEWLINE]));
         while (l->lookahead == ' ' || l->lookahead == '\t' ||
                (!layout && (l->lookahead == '\n' || l->lookahead == '\r')))
             l->advance(l, true);
@@ -356,6 +358,8 @@ bool tree_sitter_qq_external_scanner_scan(void *p, TSLexer *l, const bool *valid
         return true;
     }
     if (valid[GROUPED_IF_HEAD] && !valid[NEWLINE]) return grouped_if_head(l);
+    // Match patterns can follow a colon across a grouped newline too.
+    if (s->grouped_depth && valid[INDENT]) return false;
     bool line = newline(l);
     if (!line && !l->eof(l)) return false;
     unsigned top = s->depth ? s->col[s->depth - 1] : 0;
