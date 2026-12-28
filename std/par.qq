@@ -4,6 +4,7 @@
 import std/_core_unsafe as raw;import std/cell
 import std/mem
 import std/sync
+import std/sync_pool: JoinWake
 import std/vec
 
 iface Work: exec() uses alloc mem sync
@@ -316,41 +317,36 @@ reduce<C>(p const *sync.Pool,n uint,ctx C,
  if true {jb=RedJob<C>{q=n/chunks r=n%chunks =ctx f=chunk_fn slots=&slots[0]};sl=RangeSlot{w=&jb}
   trust {sync.par_for(p,chunks,_run_rwork,(&sl) as uint)}}
  acc=init;for c..chunks {acc=comb(acc,slots[c].v)};acc
-// After publication the caller may move the handle. Notify through the stable worker state.
 struct JoinBox<A,R>:
- rc,state,waiter sync.Atomic
- pool *sync.PoolState
+ rc sync.Atomic
+ wake JoinWake
  f fn(A) R
  arg mem.Uninit<A>
  res mem.Uninit<R>
  slot WorkSlot
-/// Run the first branch if still unclaimed, then release the worker's reference.
+JoinBox<A,R>._release() uses alloc sync:
+ if rc.sub(1)==1: trust {free(self)}
 JoinBox<A,R>.exec() uses alloc mem sync:
- if state.cas(0,1)==0:
-  res.write((f)(arg.take_live()));state.store(2)
-  if waiter.load()!=0: pool.wake_all()
- if rc.sub(1)==1: free(self)
+ if wake.claim() {res.write((f)(arg.take_live()));wake.publish()}
+ _release()
 _replace<R>(dst *R,val R) {if R.has_close {_old=_exchange(dst,val)} else { *dst=val}}
 _join_uninit<A,B,R1,R2>(p const *sync.Pool,f1 fn(A) R1,a1 A,f2 fn(B) R2,a2 B,
  r1 *mem.Uninit<R1>,r2 *mem.Uninit<R2>) uses alloc sync:
  st,ok=p.enter_state();if !ok {r1.write(f1(a1));r2.write(f2(a2));return}
- jb=raw.storage<JoinBox<A,R1>>(1);jb.rc=sync.atomic(2);jb.state=sync.atomic(0);jb.waiter=sync.atomic(0)
- trust {jb.pool=st as *sync.PoolState};jb.f=f1;jb.arg.write(a1);jb.slot.w=jb
+ jb=raw.storage<JoinBox<A,R1>>(1);jb.rc=sync.atomic(2);jb.wake.init()
+ jb.f=f1;jb.arg.write(a1);jb.slot.w=jb
  queued=!p.is_closing()&&st.begin_work()
  if queued {queued=trust {st.jobs.try_send(sync.Job{f=_run_work arg=(&jb.slot) as uint})};if !queued: st.end_work()}
  p.leave_state();if !queued {a=jb.arg.take_live();raw.dispose(&jb);r1.write(f1(a));r2.write(f2(a2));return}
  r2.write(f2(a2))
- if jb.state.cas(0,1)==0 {r1.write(f1(jb.arg.take_live()))}
- else:
-  if jb.state.load()!=2: for _..1024 {if jb.state.load()==2: break}
-  if jb.state.load()!=2: p.wait_flag(&jb.state,2,&jb.waiter)
-  r1.write(jb.res.take_live())
- if jb.rc.sub(1)==1: raw.dispose(&jb)
+ if jb.wake.claim(): r1.write(f1(jb.arg.take_live()))
+ else {jb.wake.wait();r1.write(jb.res.take_live())}
+ jb._release()
 
-/// Deadlock-free work-stealing fork-join on `p`.
+/// Fork-join on `p`. The caller can run the queued branch before a worker takes it.
 join2<A,B,R1,R2>(p const *sync.Pool,f1 fn(A) R1,a1 A,f2 fn(B) R2,a2 B,r1 *R1,r2 *R2) uses alloc sync:
  v1,v2=join(p,f1,a1,f2,a2);_replace(r1,v1);_replace(r2,v2)
-/// Tuple-returning deadlock-free fork-join.
+/// Fork-join with a tuple of the two branch results.
 join<A,B,R1,R2>(p const *sync.Pool,f1 fn(A) R1,a1 A,f2 fn(B) R2,a2 B) (R1,R2) uses alloc sync:
  r1=mem.uninit<R1>();r2=mem.uninit<R2>()
  _join_uninit(p,f1,a1,f2,a2,&r1,&r2)

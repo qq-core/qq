@@ -1,0 +1,42 @@
+import std/par
+import std/str
+import std/sync
+import std/time
+
+struct _JoinRace:
+ p *sync.Pool
+ left_started,right_returning,release_left,result sync.Atomic
+
+_left(raw uint) str.Buf uses alloc mem sync:
+ a=trust {raw as *_JoinRace}
+ a.left_started.store(1)
+ while a.release_left.load()==0: time.sleep_ms(1)
+ b=str.buf_new()
+ b.push("left branch")
+ b
+
+_right(raw uint) uint uses mem sync:
+ a=trust {raw as *_JoinRace}
+ while a.left_started.load()==0: time.sleep_ms(1)
+ a.right_returning.store(1)
+ 13
+
+_join(raw uint) uses alloc mem sync:
+ a=trust {raw as *_JoinRace}
+ b,n=par.join(a.p,_left,raw,_right,raw)
+ if b.as_str()=="left branch"&&n==13: a.result.store(1)
+
+_close(raw uint) uses alloc mem sync:
+ a=trust {raw as *_JoinRace}
+ a.p.close()
+
+test "fork-join transfers an owned result during concurrent pool close":
+ p=sync.pool_new(1)?
+ a=_JoinRace{p=&p}
+ j=sync.spawn(_join,(&a) as uint)?
+ while a.right_returning.load()==0: time.sleep_ms(1)
+ c=sync.spawn(_close,(&a) as uint) !thread {a.release_left.store(1);fail thread}
+ while !p.is_closing(): time.sleep_ms(1)
+ assert(a.result.load()==0)
+ a.release_left.store(1)
+ assert(j.join()==0&&c.join()==0&&a.result.load()==1)

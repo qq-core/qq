@@ -1,8 +1,62 @@
 /// Internal scheduling for `sync.par_for`. The caller helps drain work so nested jobs make progress.
 /// To create a worker pool, use `std/sync.pool_new`.
+import std/mem
 import std/sync
 import std/sync: Atomic,Job,PoolState,atomic
 import std/vec
+
+const _JOIN_RUNNING=1
+const _JOIN_READY=2
+const _JOIN_PARKED=3
+const _JOIN_RELEASED=4
+
+struct _JoinPark: mu sync.Mutex,cv sync.Cond
+
+// A successful park registration shares the initialized slot with the worker.
+pkg struct JoinWake: state Atomic,park mem.Uninit<_JoinPark>
+
+_JoinPark.wait() uses sync: cv.wait(&mu)
+
+pkg JoinWake.init(): state=atomic(0)
+
+pkg JoinWake.claim() bool uses sync: state.cas(0,_JOIN_RUNNING)==0
+
+// Each participant releases after its last handle operation returns. The second drops the slot.
+JoinWake._release_park() uses alloc sync:
+ if state.xchg(_JOIN_RELEASED)==_JOIN_RELEASED: park.drop_live()
+
+pkg JoinWake.publish() uses alloc sync:
+ if state.xchg(_JOIN_READY)!=_JOIN_PARKED: return
+ p=trust {park.as_ptr()}
+ p.mu.lock()
+ p.cv.signal()
+ p.mu.unlock()
+ _release_park()
+
+pkg JoinWake.wait() uses alloc sync:
+ for _..64: if state.load()==_JOIN_READY: return
+ park.write(_JoinPark{mu=sync.mutex() cv=sync.cond()})
+ p=trust {park.as_ptr()}
+ p.mu.lock()
+ registered=state.cas(_JOIN_RUNNING,_JOIN_PARKED)==_JOIN_RUNNING
+ if registered:
+  while state.load()==_JOIN_PARKED: p.wait()
+ p.mu.unlock()
+ if registered: _release_park()
+ else: park.drop_live()
+
+_publish_parked(raw uint) uses alloc sync:
+ wake=trust {raw as *JoinWake}
+ while wake.state.load()!=_JOIN_PARKED: _=0
+ wake.publish()
+
+test "join wake releases handles after both participants finish":
+ wake JoinWake
+ wake.init()
+ assert(wake.claim())
+ worker=sync.spawn(_publish_parked,(&wake) as uint)?
+ wake.wait()
+ assert(worker.join()==0&&wake.state.load()==_JOIN_RELEASED)
 
 struct ParState:
  next Atomic
