@@ -51,7 +51,8 @@ def fences(page: Path):
         yield where, info, "\n".join(body) + "\n"
 
 
-def listings(page: Path, *, excerpts: dict[str, str] | None = None):
+def listings(page: Path, *, excerpts: dict[str, str] | None = None,
+             doc_tests: set[str] | None = None):
     blocks = list(fences(page))
     for i, (where, info, source) in enumerate(blocks):
         if not re.match(r"qq(?:\s|$)", info):
@@ -61,20 +62,26 @@ def listings(page: Path, *, excerpts: dict[str, str] | None = None):
             raise ValueError(f"{where}: invalid listing mode {info!r}")
         if not source.strip():
             raise ValueError(f"{where}: empty {info} listing")
-        # Captions and instructions may separate a failing listing from its excerpt.
-        if match[2] and excerpts is not None and i + 1 < len(blocks):
+        # Captions and instructions can separate the source from its next block.
+        if i + 1 < len(blocks):
             _, kind, text = blocks[i + 1]
-            if kind == "text":
+            if match[2] and kind == "text" and excerpts is not None:
                 excerpts[where] = text
+            elif not match[2] and kind == "sh" and doc_tests is not None:
+                # Read the command as an expectation. Never execute the shell block.
+                if any(line.partition("#")[0].split() == ["qq", "test", "--doc", "main.qq"]
+                       for line in text.splitlines()):
+                    doc_tests.add(where)
         yield where, match[1].split()[0].rstrip(":"), match[2], source
 
 
 def invoke(cmd: list[str], directory: Path, status: int):
     rc, out, err, expired = run_cmd(cmd, 20, directory, compiler_env())
+    label = "qq " + " ".join(cmd[1:])
     if expired:
-        raise ValueError(f"qq {cmd[1]} timed out")
+        raise ValueError(f"{label} timed out")
     if rc != status:
-        raise ValueError(f"qq {cmd[1]} exited {rc}\n{out}{err}")
+        raise ValueError(f"{label} exited {rc}\n{out}{err}")
     return out, err
 
 
@@ -91,7 +98,8 @@ def check_excerpt(qq: str, directory: Path, excerpt: str):
         raise ValueError(f"book quotes\n{excerpt}qq check printed\n{actual}")
 
 
-def verify(qq: str, directory: Path, mode: str, expected: str | None, source: str):
+def verify(qq: str, directory: Path, mode: str, expected: str | None, source: str,
+           *, require_doc: bool = False):
     (directory / "main.qq").write_text(source, encoding="utf-8")
     cmd = [qq, "check" if expected else mode]
     # Avoid a separate C compilation per listing on the Linux CI host.
@@ -100,19 +108,32 @@ def verify(qq: str, directory: Path, mode: str, expected: str | None, source: st
     if mode != "run":
         cmd.append("--json")
     cmd.append("main.qq")
+    check_result(cmd, directory, expected)
+    # Let qq distinguish real fences from quoted examples and raw strings.
+    # A printed --doc command must still select tests if the marker changes.
+    if require_doc or (not expected and "///" in source and "qq test" in source):
+        check_result([qq, "test", "--doc", "--json", "main.qq"], directory, None,
+                     allow_empty=not require_doc)
+
+
+def check_result(cmd: list[str], directory: Path, expected: str | None, *, allow_empty: bool = False):
+    mode = cmd[1]
     out, err = invoke(cmd, directory, 1 if expected else 0)
     if mode == "run":
         return
     try:
         report = json.loads(out)
     except ValueError as exc:
-        raise ValueError(f"invalid qq {cmd[1]} output\n{out}{err}") from exc
+        raise ValueError(f"invalid qq {mode} output\n{out}{err}") from exc
     if not isinstance(report, dict):
         raise ValueError(f"expected a JSON object, got {out}")
     if mode == "test":
         total = report.get("total")
-        if not total or report.get("passed") != total or report.get("failed") != 0 or report.get("skipped"):
-            raise ValueError(f"expected at least one test and all passing\n{out}{err}")
+        if (type(total) is not int or total < 0 or report.get("passed") != total
+                or report.get("failed") != 0 or report.get("skipped")):
+            raise ValueError(f"expected all tests to pass\n{out}{err}")
+        if not total and not allow_empty:
+            raise ValueError(f"expected at least one test from qq {' '.join(cmd[1:])}\n{out}{err}")
     elif expected:
         errors = report.get("errors")
         if (report.get("ok") is not False or not isinstance(errors, list) or not errors
@@ -129,13 +150,14 @@ def main():
     qq = str(args.qq.resolve())
     counts = Counter()
     excerpts = {}
+    doc_tests = set()
     # A new chapter must pass even before it appears in the table of contents.
     for page in sorted(BOOK.rglob("*.md")):
-        for where, mode, expected, source in listings(page, excerpts=excerpts):
+        for where, mode, expected, source in listings(page, excerpts=excerpts, doc_tests=doc_tests):
             with tempfile.TemporaryDirectory(prefix="qq-book-") as tmp:
                 directory = Path(tmp)
                 try:
-                    verify(qq, directory, mode, expected, source)
+                    verify(qq, directory, mode, expected, source, require_doc=where in doc_tests)
                     if where in excerpts:
                         check_excerpt(qq, directory, excerpts[where])
                 except ValueError as exc:
