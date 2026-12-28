@@ -1,0 +1,17 @@
+import std/math
+import std/stats
+
+test "stats retains the moment when the new mean rounds to either sample":
+ for bits in [0x3ff0_0000_0000_0000,0x6320_0000_0000_0000]:
+  near=math.f64_from_bits(bits)
+  far=math.f64_from_bits(bits+1)
+  half_delta=(far-near)*0.5
+  variance=half_delta*half_delta
+  for sign in [-1.0,1.0]:
+   a=sign*near;b=sign*far
+   for first in [a,b]:
+    s=stats.new()
+    assert(s.push(first)&&s.push(if first==a: b else: a))
+    assert(s.mean()==a)
+    assert(s.variance()==variance&&s.sample_variance()==2.0*variance)
+    assert(s.stddev()==half_delta)
