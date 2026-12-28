@@ -154,6 +154,26 @@ module.exports = function checkScanner(parser, file) {
     assert.equal(parse(nested, '--no-ranges'), parse(expanded, '--no-ranges'))
   }
 
+  // A space before the constructor fields does not separate a trailing member access.
+  const members = [
+    'read(ok bool) bool:',
+    ' active=Flag {ok}.active',
+    ' if !active {return false}',
+    ' Pair<Flag> {Flag{ok}}.value.active',
+    'off() bool: Flag {false}.active',
+    'fallback() Flag: read() catch Flag {true}',
+    'field() bool: probe() catch Flag {true}.active',
+    'tag() bool: probe() !missing: Flag {false}.active',
+  ].join('\n')
+  const compactMembers = members.replaceAll('Flag {', 'Flag{').replace('> {', '>{')
+  assert.equal(parse(members, '--no-ranges'), parse(compactMembers, '--no-ranges'))
+  // In a call without a comma the brace can instead start another argument.
+  const callWithSpace = 'read(a uint) uint: add(a {3})'
+  const spacedArguments = parse(callWithSpace, '--no-ranges')
+  assert.equal(spacedArguments, parse(callWithSpace.replace('a {', 'a, {'), '--no-ranges'))
+  const dot = members.indexOf('.active')
+  assert.equal(parse(members.replace('.active', ''), '--edits', dot + ' 0 .active'), parse(members))
+
   // Exercise the scanner with every type and effect in the editor vocabulary.
   const highlightsQuery = fs.readFileSync(path.join(root, 'queries/highlights.scm'), 'utf8')
   const types = highlightsQuery.match(/#any-of\? @type\.builtin([^)]+)/)[1].match(/\w+/g)

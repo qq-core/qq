@@ -36,6 +36,7 @@ const fieldSuite = $ => choice(
 const bracedBody = ($, item, separator = $._sep, start = '{', bodyBuilder = body) =>
   brace($, start, optional(bodyBuilder($, item, separator)))
 const named = name => field('name', name)
+const tagBinding = $ => optional(seq('as', named($._identifier)))
 const typed = type => field('type', type)
 const bound = value => field('value', value)
 // A range operator still takes precedence over the dot of a suffix.
@@ -78,6 +79,12 @@ module.exports = grammar({
     $._enter_group, $._enter_match, $._enter_brace, $._leave],
   extras: $ => [/[ \t\n\r]/, $.comment],
   conflicts: $ => [
+    [$.argument, $._catch_tags],
+    // A brace can open a record, the next argument or a statement block.
+    [$.guard_expression, $._generic_head],
+    [$._generic_head, $._in_item],
+    [$._operand, $._generic_head, $._catch_tags],
+    [$._operand, $._generic_head],
     [$.guard_expression, $._catch_target],
     [$.catch_expression, $._operand],
     [$._in_item, $._catch_target],
@@ -101,7 +108,7 @@ module.exports = grammar({
     [$.local_declaration],
     [$._member, $._field],
     [$.variant, $._unit_variant],
-    [$.loop_block, $._record_fields, $._keyword_catch],
+    [$._record_fields, $._keyword_catch],
     [$.block, $._record_fields],
     [$._fallback_return],
     [$._record_fields, $._fallback_block],
@@ -110,7 +117,7 @@ module.exports = grammar({
     [$._colon_guard_expression, $._expr],
     [$._value, $.guard_expression],
     [$.error_set],
-    [$._operand, $.catch_arm],
+    [$._operand, $._catch_tags],
     [$._operand, $._in_item],
     [$._member, $.named_type],
     [$.unpack, $._operand],
@@ -384,9 +391,9 @@ module.exports = grammar({
       repeat(seq($._in_separator, $._in_tail_item)))),
     cast_expression: $ => prec.left(11, seq($._expr, 'as', $._cast_type)),
     try_expression: $ => prec(14, seq($._operand, '?')),
-    member_expression: $ => prec(14, seq($._operand, choice($._suffix_dot, '?.'),
+    member_expression: $ => prec(14, seq(withRecord($, $._operand), choice($._suffix_dot, '?.'),
       field('member', choice($._member, $.integer)))),
-    _generic_head: $ => prec(15, choice($._identifier, $.member_expression)),
+    _generic_head: $ => choice($._identifier, $.member_expression),
     generic_expression: $ => prec(14, prec.dynamic(1,
       seq($._generic_head, alias($._generic_type_arguments, $.type_arguments)))),
     index_expression: $ => {
@@ -402,12 +409,16 @@ module.exports = grammar({
       prec.dynamic(1, seq($.catch_expression, $._catch_head, '!', $.catch_arm))),
     // An inline suite binds a handler to its last operand.
     _catch_target: $ => choice(...closedOperands($), prec.dynamic(-1, choice($.if_expression, ...inlineSuites($)))),
-    _keyword_catch: $ => prec.right(15, seq($._operand, 'catch', choice($.catch_arm, $._statement,
-      alias($._indented_catch_arms, $.block), bracedBody($, $.catch_arm, optional(choice(',', $._sep)))))),
+    _keyword_catch: $ => prec.right(15, seq($._operand, 'catch', choice(
+      alias($._keyword_arm, $.catch_arm), $._statement, alias($._indented_catch_arms, $.block),
+      bracedBody($, $.catch_arm, optional(choice(',', $._sep)))))),
     _indented_catch_arms: $ => seq(':', $._indent, body($, $.catch_arm, optional(choice(',', $._sep))), $._dedent),
-    catch_arm: $ => seq(optional(separated(choice($._identifier, $.error_binding), '|')),
-      // Braces after a handler colon always open a statement block, as in a loop.
-      optional(seq('as', named($._identifier))), alias($.loop_block, $.block)),
+    _catch_tags: $ => separated(choice($._identifier, $.error_binding), '|'),
+    // A tag after catch needs a colon. Num {1} is a fallback record.
+    _keyword_arm: $ => seq($._catch_tags, tagBinding($), alias($._keyword_block, $.block)),
+    _keyword_block: $ => seq(':', choice($._statement, seq($._indent, $._statement_block_body, $._dedent),
+      brace($, alias($._hard_braced_block_start, '{'), optional($._statement_block_body)))),
+    catch_arm: $ => seq(optional($._catch_tags), tagBinding($), alias($.loop_block, $.block)),
     // The immediate opening token is also used by ordinary calls after catch.
     error_binding: $ => seq(named($._identifier), choice('(', token.immediate('(')),
       field('binding', $._identifier), ')'),
