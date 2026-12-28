@@ -1,6 +1,7 @@
 //! Find cleanup calls before resolving closure effect bounds.
 //! At a join the owner may still be live even if another path transferred it.
 use super::*;
+mod fields;
 use crate::check::{fx::FxMap, implicit::{Binding, LIVE, Owner}, safety_util::match_is_exhaustive};
 use crate::span::FileId;
 use crate::types::ErrSet;
@@ -21,9 +22,10 @@ fn site(o: ScfgOp) -> Span { Span { file: FileId(o.span.file), start: o.span.sta
 pub(in crate::check) struct Cleanup {
     pub owner: Owner,
     pub binding: Option<Binding>,
+    pub field: Option<(Binding, usize, Owner)>,
     pub producer: Option<ExprId>,
     pub disarm: Vec<ExprId>,
-    pub writes: Vec<StmtId>,
+    pub writes: Vec<(StmtId, bool)>,
 }
 
 pub(in crate::check) fn collect(c: &Checked, sm: &SourceMap, facts: &Facts, start: usize, fallible: &[bool], errors: &FxMap<ExprId, ErrSet>) -> Vec<Cleanup> {
@@ -241,12 +243,16 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
         }
         if matches!(op.kind, SC_ASSIGN | SC_COPY) && let Some(i) = slot(op.dst) { writes[i] += 1; }
     }
+    let fields = fields::Fields::collect(paths, cfg, &mut owners, n);
+    let slot = |id| local(cfg, id, n).or_else(|| fields.slot(cfg, id, n));
+    let size = owners.len();
+    writes.resize(size, 0);
     let mut by_block = vec![Vec::new(); cfg.blocks.len()];
     let mut copied = vec![None; cfg.places.len()];
     let mut sources = vec![SC_NO; cfg.places.len()];
     let mut targets = vec![None; cfg.places.len()];
     let mut alias = vec![(SC_NO, None); size];
-    let mut stores = FxMap::<usize, Vec<StmtId>>::default();
+    let mut stores = fields::Stores::default();
     let mut disarms = FxMap::<usize, Vec<ExprId>>::default();
     let mut extra = false;
     for (index, mut op) in cfg.ops.iter().copied().enumerate() {
@@ -274,11 +280,15 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
                 slot(op.place).map(|i| target(i).unwrap_or(i))
             }
             SC_CALL => close_arg(paths, cfg, facts, op, &targets),
+            SC_DROP if op.subkind == 0 && op.flags != 0 => {
+                if let Some((Stmt::UseBind { value, .. }, _)) = c.program.arena.stmts.get(op.aux as usize) { id = value.0; }
+                slot(op.place).and_then(target)
+            }
             SC_MOVE => {
                 if slot(op.src).is_none() { invalidate(op.src); }
-                if let Some(i) = slot(op.dst) && op.subkind == 0 && op.target != 0 && op.target != SC_NO
+                if let Some(i) = slot(op.dst) && op.subkind == 0 && (fields.get(i).is_some() || op.target != 0 && op.target != SC_NO)
                     && let Some(&sid) = paths.assignments.get(&ExprId(id)) {
-                    stores.entry(i).or_default().push(sid);
+                    stores.add(i, id, sid, fields.get(i).is_some());
                 } else if slot(op.dst).and_then(|i| owners[i]).is_none_or(|owner| owner.span != site(op)) { invalidate(op.dst); }
                 slot(op.src)
             }
@@ -305,7 +315,9 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
         if op.kind == SC_EXIT && op.subkind == SC_BRANCH && paths.impossible_exit(cfg, op, &sources) { op.target2 = op.target; }
         let events = &mut by_block[op.block as usize];
         let before = events.len();
-        operands.events(paths, cfg, facts, index, op, &sources, events);
+        if op.kind != SC_MOVE || fields.slot(cfg, op.dst, n).is_none() {
+            operands.events(paths, cfg, facts, index, op, &sources, events);
+        }
         // A later operand can still exit. Keep ownership until dispatch or
         // construction completes so the early exit closes the pending value.
         for &event in &events[before..] {
@@ -323,16 +335,23 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
     for base in (0..size.max(1)).step_by(64) {
         let end = size.min(base + 64);
         let mut tracked = 0;
+        let mut bindings = 0;
         let mut params = 0;
+        let mut initial = 0;
         for (bit, o) in owners[base..end].iter().enumerate() {
             if o.is_some() { tracked |= 1u64 << bit; }
             if base + bit < n { params = tracked; }
+            match fields.get(base + bit) {
+                None => bindings = tracked,
+                Some((parent, _)) if parent < n => initial |= 1 << bit,
+                _ => {}
+            }
         }
         if tracked == 0 && !(extra && base == 0) { continue; }
         let mask = |v: Option<usize>| v.filter(|i| (base..end).contains(i)).map_or(0, |i| tracked & (1 << (i - base)));
         let mut inputs = vec![None; cfg.blocks.len()];
         let mut queue = vec![cfg.entry as usize];
-        inputs[cfg.entry as usize] = Some((params, 0u32));
+        inputs[cfg.entry as usize] = Some((params | initial, 0u32));
         let mut exits = 0u64;
         let mut replaced = 0u64;
         while let Some(block) = queue.pop() {
@@ -347,7 +366,7 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
                         let index = seen.entry(id).or_insert_with(|| {
                             out.push(Cleanup {
                                 owner: Owner::new(f.id, c.program.arena.get_expr(id).1, c.ty_of(id)),
-                                binding: None, producer: root.is_none().then_some(id), disarm: Vec::new(), writes: Vec::new(),
+                                binding: None, field: None, producer: root.is_none().then_some(id), disarm: Vec::new(), writes: Vec::new(),
                             });
                             out.len() - 1
                         });
@@ -360,12 +379,14 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
                     SC_TRUST if op.subkind == SC_TRUST_ENTER => trust += 1,
                     SC_TRUST => trust = trust.saturating_sub(1),
                     SC_MOVE => {
-                        let bit = mask(slot(op.dst));
+                        let dst = slot(op.dst);
+                        live |= fields.children(dst, base, end);
+                        let bit = mask(dst);
                         if bit == 0 { continue; }
                         let i = base + bit.trailing_zeros() as usize;
                         let owner = owners[i].as_mut().unwrap();
                         if owner.span == site(op) { scope[i] = trust != 0; }
-                        if live & bit != 0 { replaced |= bit; owner.trusted &= trust != 0; }
+                        if live & bit != 0 { replaced |= bit; stores.live(i, op, owner, cfg, c, trust != 0); }
                         live |= bit;
                     }
                     SC_DROP if op.subkind == 0 && op.flags == 0 => {
@@ -387,22 +408,26 @@ fn collect_fn(paths: &Paths<'_>, cfg: &Scfg, facts: &Facts, f: &FnSig, out: &mut
                 }
             }
         }
+        // Fields track replacements. Only their parent can close on an exit.
+        exits &= bindings;
         let mut pending = exits | replaced;
         while pending != 0 {
             let i = base + pending.trailing_zeros() as usize;
             let mut owner = owners[i].unwrap();
             if exits & (1 << (i - base)) != 0 { owner.trusted &= scope[i]; }
-            let binding = if i < n { Some(Binding::Param(f.id, i)) }
-                else { sites[i].map(|sid| Binding::Local(sid, 0)) };
+            let site_of = |i: usize| if i < n { Some(Binding::Param(f.id, i)) }
+                else { sites.get(i).copied().flatten().map(|sid| Binding::Local(sid, 0)) };
+            let binding = site_of(i);
+            let field = fields.get(i).and_then(|(parent, member)| Some((site_of(parent)?, member, owners[parent]?)));
             let mut disarm = Vec::new();
             let mut writes = Vec::new();
-            if binding.is_some() {
+            if binding.is_some() || field.is_some() {
                 if exits & (1 << (i - base)) != 0 { owner.exits = LIVE; }
-                writes = stores.remove(&i).unwrap_or_default();
+                writes = stores.take(i);
                 disarm = disarms.remove(&i).unwrap_or_default();
                 owner.flag = !disarm.is_empty();
             }
-            out.push(Cleanup { owner, binding, producer: None, disarm, writes });
+            out.push(Cleanup { owner, binding, field, producer: None, disarm, writes });
             pending &= pending - 1;
         }
     }

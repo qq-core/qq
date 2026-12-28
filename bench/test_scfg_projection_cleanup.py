@@ -7,16 +7,91 @@ import subprocess
 import tempfile
 
 if __package__:
-    from .cases import Case
+    from .cases import Case, destruction, pending
     from .cases.projection import _SLICE_PACK, _SLICE_READ
     from .safety_cfg_cutover import ROOT, check_expectation, invoke, signature
 else:
-    from cases import Case
+    from cases import Case, destruction, pending
     from cases.projection import _SLICE_PACK, _SLICE_READ
     from safety_cfg_cutover import ROOT, check_expectation, invoke, signature
 
 
 def fixtures():
+    # Reuse the call, alias, loop and early-exit cases with both cutover compilers.
+    for cases, name in ((destruction.CASES, "m3b_replace_field"), (pending.CASES, "m3b_replace_field_join")):
+        yield next(case for case in cases if case.name == name)
+    # The parent's lifetime crosses a 64-bit group boundary with its field.
+    # A returned parent still needs the field flag initialized before a conditional close.
+    locals_ = "".join(f" a{i}={i}\n" for i in range(64))
+    yield Case("field_across_groups", "temporal", "run", "pass", f"""mut trace=0
+struct Leaf: n uint
+Leaf.close() uses state: trace=trace*10+n
+struct Pair: a,b Leaf
+change(p Pair,early bool) Pair uses state:
+{locals_} if early: p.a.close()
+ p.a=Leaf{{a3}}
+ p
+step(early bool) uses state:
+ p=change(Pair{{Leaf{{1}},Leaf{{2}}}},early)
+ assert(trace==1 && p.a.n==3)
+main() uses state:
+ step(false)
+ assert(trace==123)
+ trace=0
+ step(true)
+ assert(trace==123)
+""")
+    # A propagating catch after a move has no independent field to close.
+    record = """struct Raw: n uint
+Raw.close() uses mem: n+=1
+struct Pair: a Raw, b uint
+take(p Pair): trust { drop_val(&p) }
+"""
+    prefix = record + """mix(ok bool) uint!a|b:
+ if ok: fail a
+ fail b
+"""
+    for name, start, close, move, expected in (
+        ("moved_parameter", "f(p Pair,ok bool) uint!a:\n", True, True, "pass"),
+        ("moved_local", "f(ok bool) uint!a:\n p=Pair{Raw{1},0}\n" + locals_, True, True, "pass"),
+        ("live_parent", "f(p Pair,ok bool) uint!a:\n", True, False, "err:E105"),
+        ("live_field", "f(p Pair,ok bool) uint!a:\n", False, True, "err:E105"),
+    ):
+        body = start + (" trust { p.a.close() }\n" if close else "")
+        body += " p.a=Raw{1}\n" + (" take(p)\n" if move else "")
+        yield Case("field_catch_" + name, "cap", "check", expected, prefix + body + " mix(ok) catch { b: 0 }?\n")
+    # The first syntactic write may initialize an empty field or close it in trust.
+    # Take the parent so its own cleanup cannot supply a competing origin.
+    record = record.replace("a Raw, b uint", "a,b Raw")
+    for name, actions, site in (
+        ("after_close", " trust { p.a.close() }\n p.a=Raw{1}\n p.a=Raw{2}", "8:2"),
+        ("after_trust", " trust { p.a=Raw{1} }\n p.a=Raw{2}", "7:2"),
+        ("other_arm", " if ok:\n  trust { p.a.close() }\n  p.a=Raw{1}\n else:\n  p.a=Raw{2}", "10:3"),
+        ("sibling", " trust { p.a.close() }\n p.a=Raw{1}\n p.b=Raw{2}\n p.a=Raw{3}", "8:2"),
+        ("deferred", " if ok:\n  defer { p.a=Raw{1} }\n  p.a=Raw{2}", "8:3"),
+        ("reverse", " if ok:\n  defer { p.a=Raw{1} }\n  defer { p.b=Raw{2} }", "8:11"),
+        ("shared_exit", " while ok:\n  defer { p.a=Raw{1} }\n  if p.b.n==1: break\n  p.b=Raw{2}\n  break", "7:11"),
+    ):
+        code = record + "f(p Pair,ok bool):\n" + actions + "\n take(p)\n"
+        yield Case("field_origin_" + name, "cap", "check", "err:E105", code, must_contain=(f":{site}: note: implicit cleanup",))
+    # Returning the aggregate excludes a parent close. The first field store
+    # must only arm its flag, even though the second one does need cleanup.
+    yield Case("field_rearm_twice", "temporal", "run", "pass", """mut trace=0
+struct Leaf: n uint
+Leaf.close() uses state: trace=trace*10+n
+struct Box: item Leaf
+change(x Box) Box uses state:
+ x.item.close()
+ x.item=Leaf{8}
+ x.item=Leaf{7}
+ x
+step() uses state:
+ x=change(Box{Leaf{1}})
+ assert(trace==18 && x.item.n==7)
+main() uses state:
+ step()
+ assert(trace==187)
+""")
     # A projected Pack needs one hidden 32-byte owner, independent of slice depth.
     for extra, expected in ((0, "pass"), (1, "err:E117")):
         size = (1 << 30) - 32 + extra

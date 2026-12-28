@@ -19,6 +19,8 @@ fn first_missing_bit(missing: Effects) -> Effects {
     BIT_ORDER.into_iter().find(|&b| missing.0 & b.0 != 0).unwrap_or(Effects::MEM)
 }
 
+const METHOD_HINT: &str = "Use a public method on the struct when it provides the needed operation";
+
 struct BlameScan<'a, 'b> {
     ck: &'a Checker<'b>,
     arena: &'a Arena,
@@ -155,9 +157,15 @@ impl Checker<'_> {
         for &e in &body.3 { if let Some(hit) = scan.expr(e, false) { return Some(hit); } }
         if scan.plain { return None; }
         let (sig, drops) = (&self.fns[fi], &self.drops.implicit);
+        let mut field: Option<(u32, Span, String)> = None;
         drops.owners.iter().enumerate().find_map(|(i, o)| {
             if o.caller != sig.id { return None; }
             let (mut span, reason) = scan.cleanup(o.method?, o.trusted, o.span, "implicit cleanup")?;
+            if let Some((rank, site)) = o.field_origin(arena, bit == Effects::MEM) {
+                // A reference can disarm the field before the first live replacement.
+                if field.as_ref().is_none_or(|hit| rank < hit.0) { field = Some((rank, site, reason)); }
+                return None;
+            }
             if span == sig.span
                 && let Some(pi) = (0..sig.params.len()).find(|&pi| drops.by_site.get(&implicit::Binding::Param(sig.id, pi)) == Some(&i))
                 && let Some(p) = self.modules[from_mod].decls.iter().find_map(|d| match d {
@@ -165,7 +173,7 @@ impl Checker<'_> {
                     _ => None,
                 }) { span = p.span; }
             Some((span, reason))
-        })
+        }).or_else(|| field.map(|(_, site, reason)| (site, reason)))
     }
 
     fn std_ptr_field_needs_mem(&self, from_mod: usize, sid: StructId, fty: TyId) -> bool {
@@ -264,7 +272,7 @@ impl BlameScan<'_, '_> {
     fn check_lval_mem(&self, target: ExprId, ptr_arith: bool, span: Span, in_trust: bool) -> Option<(Span, String)> {
         if self.bit != Effects::MEM || in_trust { return None; }
         if let Some((sid, fname, sp)) = self.foreign_std_field(target) {
-            return Some((sp, format!("writing field '{fname}' of protected std struct '{}' requires mem. Use a public method on the struct when it provides the needed operation", self.ck.fmt_std_struct(sid))));
+            return Some((sp, format!("writing field '{fname}' of protected std struct '{}' requires mem. {METHOD_HINT}", self.ck.fmt_std_struct(sid))));
         }
         let tt = self.ck.expr_ty[target.0 as usize];
         if ptr_arith && tt != NO_TY && matches!(self.ck.types.get(tt), Ty::Ptr { .. }) {
@@ -412,7 +420,8 @@ impl BlameScan<'_, '_> {
                 _ => None,
             };
             if let Some((recv, mname)) = hit && let Some((sid, fname, _)) = self.foreign_std_field(recv) {
-                return Some((span, format!("calling '{}' on field '{fname}' of protected std struct '{}' requires mem. Use a public method on the struct when it provides the needed operation", strip_mono(mname), self.ck.fmt_std_struct(sid))));
+                return Some((span, format!("calling '{}' on field '{fname}' of protected std struct '{}' requires mem. {METHOD_HINT}",
+                    strip_mono(mname), self.ck.fmt_std_struct(sid))));
             }
         }
         if !in_trust || self.bit != Effects::MEM {

@@ -1,0 +1,60 @@
+/// Direct owning fields share the local liveness walk, with independent bits.
+import ast.*
+import tys.*
+import scfg_ir.*
+import drop_live.*
+import drop_field
+import drop_plan
+import std/map
+
+// Track only actual field assignments, using the full member index.
+_parent(cfg const *Scfg,pid,n uint) uint:
+ if pid>=cfg.places.len: return NO
+ p=cfg.places[pid]
+ if p.projection_n!=1||cfg.projections[p.projection_s].kind!=SC_PROJ_FIELD: return NO
+ if p.root_kind==SC_ROOT_LOCAL: return p.root
+ if p.root_kind==SC_ROOT_PARAM&&p.root>0&&p.root<=n: return p.root-1
+ NO
+
+pkg slot(lc const *LiveCtx,cfg const *Scfg,pid,n uint) uint:
+ if lc.fields.len==0: return NO
+ parent=_parent(cfg,pid,n)
+ if parent==NO: return NO
+ member=cfg.projections[cfg.places[pid].projection_s].value
+ for i..lc.fields.len:
+  f=lc.fields[i]
+  if f.parent==parent&&f.member==member: return lc.nloc+i
+ NO
+
+pkg collect(lc *LiveCtx,cfg const *Scfg,n uint,assignments *map.U64Map) uses alloc:
+ for o in cfg.ops:
+  if o.kind!=SC_MOVE||o.place!=o.dst: continue
+  parent=_parent(cfg,o.dst,n)
+  if parent>=lc.nloc||lc.elig[parent]==0: continue
+  // Each exit can lower the same defer. Join all copies into its first entry.
+  if lc.rep_idx.has(o.origin_expr): continue
+  if sid=assignments.get(o.origin_expr):
+   pr=cfg.projections[cfg.places[o.dst].projection_s]
+   child=slot(lc,cfg,o.dst,n)
+   if child==NO:
+    child=lc.nloc+lc.fields.len
+    lc.fields.push(drop_field.FieldSlot{=parent member=pr.value flag=NO})
+   lc.rep_idx.set(o.origin_expr,lc.reps.len)
+   lc.reps.push(RawRep{=sid lid=parent target=pr.origin_expr child=child-lc.nloc in_trust=true})
+
+// A whole write reinitializes each tracked child. The old children
+// close with their parent, never as independent exits.
+pkg children(lc const *LiveCtx,parent,base,end uint) uint:
+ if end<=lc.nloc||parent>=lc.nloc: return 0
+ bits=0
+ for i in (if base<lc.nloc: lc.nloc else: base)..end:
+  if lc.fields[i-lc.nloc].parent==parent: bits|=1<<(i-base)
+ bits
+
+pkg commit(lc *LiveCtx):
+ // A definitely closed field needs no close, even at a loop back edge.
+ for i..lc.reps.len:
+  r=lc.reps[i]
+  if r.live==LV_LIVE:
+   lc.loc_info[r.lid].has_field_rep=true
+   if lc.fields[r.child].mixed: lc.reps[i].live=LV_BOTH

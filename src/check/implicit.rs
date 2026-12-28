@@ -68,11 +68,39 @@ pub(crate) struct Owner {
     scope_trusted: bool,
     // Only live closes contribute, including replacements before the final move.
     pub trusted: bool,
+    field_site: Option<FieldSite>,
+}
+
+#[derive(Clone, Copy)]
+struct FieldSite {
+    first: u32,
+    untrusted: u32,
+    target: ExprId,
 }
 
 impl Owner {
     pub(super) fn new(caller: FnId, span: Span, ty: TyId) -> Self {
-        Self { caller, span, ty, method: None, armed: true, exits: 0, flag: false, scope_trusted: false, trusted: true }
+        Self { caller, span, ty, method: None, armed: true, exits: 0, flag: false, scope_trusted: false, trusted: true, field_site: None }
+    }
+
+    // Defer runs at scope exit in reverse order. Compare the cleanup walk's
+    // ranks, even when a back edge makes an earlier write live on a later visit.
+    pub(super) fn live_field(&mut self, arena: &Arena, target: ExprId, rank: u32, trusted: bool) {
+        let site = self.field_site.get_or_insert(FieldSite { first: u32::MAX, untrusted: u32::MAX, target });
+        if rank < site.first {
+            site.first = rank;
+            self.span = arena.get_expr(target).1;
+        }
+        if !trusted && rank < site.untrusted {
+            site.untrusted = rank;
+            site.target = target;
+        }
+        self.trusted &= trusted;
+    }
+
+    pub(super) fn field_origin(&self, arena: &Arena, mem: bool) -> Option<(u32, Span)> {
+        let site = self.field_site?;
+        Some(if mem { (site.untrusted, arena.get_expr(site.target).1) } else { (site.first, self.span) })
     }
 }
 
@@ -118,6 +146,7 @@ pub(super) struct Locals {
     pub arm: Option<Arm>,
     argument: Option<ExprId>,
     pending: Vec<VarId>,
+    field_order: FxMap<StmtId, u32>,
 }
 
 impl Plans {
@@ -306,6 +335,8 @@ impl Checker<'_> {
             }
             bits
         };
+        let next = sc.auto.field_order.len() as u32;
+        let rank = *sc.auto.field_order.entry(sid).or_insert(next);
         if bits & LIVE != 0 {
             self.check_cleanup_borrow(arena, sc, st, v, ty, target, span, sum, false);
             if own.0.contains(&v) || own.1.contains(&v) {
@@ -314,9 +345,8 @@ impl Checker<'_> {
             if self.drops.implicit.owners[idx].method.is_none() {
                 let method = self.lookup_close_fn(arena, ty, span, true);
                 self.drops.implicit.owners[idx].method = method;
-                self.drops.implicit.owners[idx].span = span;
             }
-            self.drops.implicit.owners[idx].trusted &= sc.in_trust;
+            self.drops.implicit.owners[idx].live_field(arena, target, rank, sc.in_trust);
             self.invalidate_drop(sc, st, sum, idx, target.0, span);
         }
         let plan = &mut self.drops.implicit;

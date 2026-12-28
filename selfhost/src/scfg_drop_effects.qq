@@ -1,6 +1,7 @@
 /// Find cleanup calls before resolving closure effect bounds.
 /// At a join an owner may still be live if another path transferred it.
 import scfg_frame
+import scfg_drop_fields
 import ast.*;import tys.*;import scfg_ir.*;import drop_plan;import drop_live;import std/vec;import std/map
 
 _local(cfg const *Scfg,id,params uint) uint:
@@ -10,6 +11,10 @@ _local(cfg const *Scfg,id,params uint) uint:
  if p.root_kind==SC_ROOT_LOCAL: return p.root
  if p.root_kind==SC_ROOT_PARAM&&p.root>0&&p.root<=params: return p.root-1
  NO
+
+_slot(lc const *drop_live.LiveCtx,cfg const *Scfg,pid,n uint) uint:
+ i=_local(cfg,pid,n)
+ if i!=NO: i else: scfg_drop_fields.slot(lc,cfg,pid,n)
 
 _mask(slot,base,tracked uint) uint:
  if slot<base||slot>=base+64: 0 else: tracked & (1<<(slot-base))
@@ -166,14 +171,15 @@ struct _Input: live,trust_depth uint,reached bool
 // Independent 64-bit groups keep the worklist linear in the number of blocks.
 _walk(sm *Sema,cfg const *Scfg,lc *drop_live.LiveCtx,by_block const *Vec<Vec<_Event>>,base,end uint,extra bool) uses alloc:
  f=sm.fns[cfg.fn_id];n=f.par_n
- tracked=0;params=0
+ tracked=0;params=0;initial=0
  for i in base..end:
-  if lc.elig[i]!=0: tracked|=1<<(i-base)
+  if i>=lc.nloc||lc.elig[i]!=0: tracked|=1<<(i-base)
   if i<n: params=tracked
+  if i>=lc.nloc&&lc.fields[i-lc.nloc].parent<n: initial|=1<<(i-base)
  if tracked==0&&!(extra&&base==0): return
  use inputs=vec.filled<_Input>(cfg.blocks.len,_Input{})
  use queue=vec.new<uint>()
- inputs[cfg.entry]=_Input{live=params reached=true}
+ inputs[cfg.entry]=_Input{live=params|initial reached=true}
  queue.push(cfg.entry)
  exits=0
  while b=queue.pop():
@@ -191,8 +197,16 @@ _walk(sm *Sema,cfg const *Scfg,lc *drop_live.LiveCtx,by_block const *Vec<Vec<_Ev
      if o.subkind==SC_TRUST_ENTER: depth++
      elif depth>0: depth--
     SC_MOVE:
-     i=_local(cfg,o.dst,n);bit=_mask(i,base,tracked)
+     i=_slot(lc,cfg,o.dst,n);bit=_mask(i,base,tracked)
+     live|=scfg_drop_fields.children(lc,i,base,end)
      if bit==0: continue
+     if i>=lc.nloc:
+      if (live & bit)!=0:
+       if ri=lc.rep_idx.get(o.origin_expr):
+        lc.reps[ri].live=drop_live.LV_LIVE
+        if depth==0: lc.reps[ri].in_trust=false
+      live|=bit
+      continue
      owner=&lc.loc_info[i]
      if o.span.file==owner.fi&&o.span.line==owner.ln&&o.span.col==owner.col: owner.scope_trusted=depth!=0
      if (live & bit)!=0:
@@ -218,7 +232,7 @@ _walk(sm *Sema,cfg const *Scfg,lc *drop_live.LiveCtx,by_block const *Vec<Vec<_Ev
        queue.push(t)
     _: {}
  for i in base..end:
-  if (exits & (1<<(i-base)))!=0: lc.exit_live[i]=drop_live.LV_LIVE
+  if i<lc.nloc&&(exits & (1<<(i-base)))!=0: lc.exit_live[i]=drop_live.LV_LIVE
 
 _bind(lc *drop_live.LiveCtx,i,ty,fi,ln,col uint,is_param bool):
  lc.active=true;lc.elig[i]=1
@@ -263,6 +277,7 @@ _collect_fn(sm *Sema,cfg *Scfg,lc *drop_live.LiveCtx,matches,assignments *map.U6
   if o.kind in SC_ASSIGN,SC_COPY:
    i=_local(cfg,o.dst,n)
    if i<lc.nloc: writes[i]++
+ scfg_drop_fields.collect(lc,cfg,n,assignments)
  use by_block=vec.with_cap<Vec<_Event>>(cfg.blocks.len)
  for _..cfg.blocks.len: by_block.push(vec.new<_Event>())
  use copied=vec.filled<uint>(cfg.places.len,NO)
@@ -277,7 +292,7 @@ _collect_fn(sm *Sema,cfg *Scfg,lc *drop_live.LiveCtx,matches,assignments *map.U6
   o=cfg.ops[j];transfer=NO;id=o.origin_expr
   if o.dst!=NO: sources[o.dst]=o.origin_expr
   if o.kind==SC_BORROW&&o.dst!=NO&&o.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[o.origin_expr].kind==EK_ADDROF:
-   targets[o.dst]=_local(cfg,o.place,n)
+   targets[o.dst]=_slot(lc,cfg,o.place,n)
   // Only carry an address across blocks if its binding has a unique write.
   if o.kind==SC_COPY&&o.src==o.place&&o.dst!=NO:
    i=_local(cfg,o.src,n);copied[o.dst]=i
@@ -287,9 +302,12 @@ _collect_fn(sm *Sema,cfg *Scfg,lc *drop_live.LiveCtx,matches,assignments *map.U6
    if i<lc.nloc:
     blocks[i]=o.block;aliases[i]=if o.src<targets.len: targets[o.src] else: NO
   elif o.kind==SC_CLOSE:
-   i=_local(cfg,o.place,n)
+   i=_slot(lc,cfg,o.place,n)
    transfer=if i<lc.nloc&&aliases[i]!=NO&&(writes[i]==1||blocks[i]==o.block): aliases[i] else: i
   elif o.kind==SC_CALL: transfer=_close_arg(sm,cfg,o,&targets)
+  elif o.kind==SC_DROP&&o.subkind==0&&o.flags!=0&&o.aux<sm.ctx.stmts.len&&sm.ctx.stmts[o.aux].kind==SK_USE:
+   i=_local(cfg,o.place,n)
+   if i<lc.nloc&&(writes[i]==1||blocks[i]==o.block) {transfer=aliases[i];id=sm.ctx.stmts[o.aux].a}
   elif o.kind==SC_MOVE:
    transfer=_local(cfg,o.src,n)
    if o.subkind==0&&o.target!=0&&o.target!=NO:
@@ -302,9 +320,9 @@ _collect_fn(sm *Sema,cfg *Scfg,lc *drop_live.LiveCtx,matches,assignments *map.U6
   if o.place==NO&&o.src<copied.len&&((o.kind==SC_COPY&&!joined)||(o.kind==SC_EXIT&&o.subkind==SC_RETURN)):
    ty=if o.kind==SC_EXIT||id>=sm.einfo.len: f.ret else: sm.einfo[id].ty
    if is_owns_ty(sm,ty) {transfer=copied[o.src];id=sources[o.src]}
-  if transfer<lc.nloc&&lc.elig[transfer]!=0&&id!=NO: transfers.push(_Transfer{slot=transfer id=id})
+  if transfer!=NO&&id!=NO&&(transfer>=lc.nloc||lc.elig[transfer]!=0): transfers.push(_Transfer{slot=transfer id=id})
   events=&by_block[o.block];before=events.len
-  pending.events(sm,cfg,j,cfg.ops[j],&sources,events)
+  if o.kind!=SC_MOVE||scfg_drop_fields.slot(lc,cfg,o.dst,n)==NO: pending.events(sm,cfg,j,cfg.ops[j],&sources,events)
   // An earlier operand stays armed until dispatch or construction completes.
   for k in before..events.len:
    e=events[k]
@@ -316,16 +334,18 @@ _collect_fn(sm *Sema,cfg *Scfg,lc *drop_live.LiveCtx,matches,assignments *map.U6
   if before!=events.len: extra=true
   if transfer!=NO||(o.kind in SC_MOVE,SC_DROP,SC_TRUST,SC_EXIT):
    events.push(_Event{index=j slot=transfer})
- base=0
- while base<lc.nloc||base==0:
-  _walk(sm,cfg,lc,&by_block,base,if base+64<lc.nloc: base+64 else: lc.nloc,extra)
+ base=0;size=lc.nloc+lc.fields.len
+ while base<size||base==0:
+  _walk(sm,cfg,lc,&by_block,base,if base+64<size: base+64 else: size,extra)
   base+=64
  // The graph has one action per transfer, including a pending operand's final consumer.
  for t in transfers:
   i=t.slot
-  if lc.exit_live[i]==0&&!lc.loc_info[i].has_rep: continue
-  lc.need_flag[i]=1
+  if i>=lc.nloc: lc.fields[i-lc.nloc].mixed=true
+  elif lc.exit_live[i]==0&&!lc.loc_info[i].has_rep: continue
+  else: lc.need_flag[i]=1
   lc.acts.push(drop_live.RawAct{key=t.id lid=i kind=drop_live.AK_EXPR val=drop_plan.ACT_DISARM})
+ scfg_drop_fields.commit(lc)
  // A write rearms the owner even if the preceding value moved on one path.
  for t in stores:
   i=t.slot
