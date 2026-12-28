@@ -87,6 +87,30 @@ def check(compiler, cc, tmp):
     print("PASS", compiler, "only system trust pulls process capture into TLS clients")
 
 
+def check_udp_close_headers(compiler, tmp):
+    src, out = tmp / "close.qq", tmp / "close.c"
+    bind = ("main() int uses io net:\n words uint[4]\n"
+            " fd=trust {sys_udp(0,0 as *byte,words.ptr,0,-1)}\n")
+    close = " close_fd(fd as uint)\n"
+    read = " scratch byte[1]\n _=trust {read_fd(0,&scratch[0],1)}\n"
+    settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
+    for case, program, sockets, guarded in (
+        ("UDP close", bind + close, True, True),
+        ("UDP close with file read", bind + read + close, True, False),
+        ("file close", "main() int uses io: close_fd(0)\n", False, True),
+    ):
+        src.write_text(program, encoding="ascii")
+        subprocess.run([compiler, "build", "--release", "-t", "c11", "-o", out, src],
+                       env=settings, check=True, timeout=60)
+        header = out.read_text().split("#define QQ_COLD", 1)[0]
+        winsock = header.find("#define QQ_WINSOCK 1")
+        guard = header.find("#ifndef QQ_WINSOCK\n#include <unistd.h>\n#endif")
+        if (header.count("#include <unistd.h>") != 1 or (winsock >= 0) != sockets
+                or (guard >= 0) != guarded or (sockets and guarded and winsock >= guard)):
+            raise SystemExit(f"{compiler} unexpected unistd.h placement for {case}")
+        print("PASS", compiler, case, "header placement")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
@@ -94,5 +118,6 @@ if __name__ == "__main__":
     parser.add_argument("--cc", default="clang")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
+        check_udp_close_headers(args.qq.resolve(), Path(work))
         for binary in (args.qq, args.qqc):
             check(binary.resolve(), args.cc, Path(work))

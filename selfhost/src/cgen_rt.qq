@@ -12,7 +12,8 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
  n_fcntl=(n_ndb||has(g,BI_OPEN_FD)||has(g,BI_CHMOD_EXEC)||has(g,BI_FD_NB)
   ||has(g,BI_TCP_LISTEN)||has(g,BI_TCP_ACCEPT)||has(g,BI_FS_AT))
  n_pos = has(g, BI_FILE_SYNC) || has(g, BI_TRUNCATE_FD) || has(g, BI_PREAD_FD) || has(g, BI_PWRITE_FD)
- n_uni=(n_pos||has(g,BI_FS_AT)||has(g,BI_SEEK_FD)||has(g,BI_WRITE_FD)||has(g,BI_READ_FD)||has(g,BI_CLOSE_FD)
+ n_close=has(g,BI_CLOSE_FD)
+ n_uni=(n_pos||has(g,BI_FS_AT)||has(g,BI_SEEK_FD)||has(g,BI_WRITE_FD)||has(g,BI_READ_FD)
   ||has(g,BI_FILE_EXISTS)||has(g,BI_REMOVE_FILE)||has(g,BI_REMOVE_DIR)||has(g,BI_CHMOD_EXEC)||has(g,BI_GETPID)
   ||has(g,BI_CPU_COUNT)||has(g,BI_TCP_LISTEN)||has(g,BI_TCP_ACCEPT)||has(g,BI_TCP_CONN))
  n_stat = (!library && has(g, BI_WRITE_FD)) || has(g, BI_FS_AT) || has(g, BI_FILE_STAT) || has(g, BI_PATH_STAT) || has(g, BI_MKDIR) || has(g, BI_CHMOD_EXEC) || has(g, BI_PATH_KIND) || has(g, BI_FILE_SIZE)
@@ -27,7 +28,7 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
  n_spstd=has(g,BI_RENAME)||has(g,BI_REALPATH)||has(g,BI_FS_LOCK_RANGE)
  n_rand=has(g,BI_SYS_RANDOM)||has(g,BI_HASH_SEED);n_sha=has(g,BI_SHA256_BLOCK);n_crc=g.usage.crc32_ieee
  posix = n_fcntl || n_uni || n_stat || n_dir || n_err || n_sp || g.need_capture || n_time || n_pth || n_sock || n_poll || n_spstd || n_rand || n_signal
- if has(g,BI_UDP): posix=true
+ if has(g,BI_UDP)||n_close: posix=true
  if posix || n_crc || n_sha:
   w(g, "#if !defined(__FreeBSD__) && !defined(__NetBSD__) && !defined(__OpenBSD__)\n#ifdef __APPLE__\n#define _DARWIN_C_SOURCE\n#else\n")
   // Keep BSD signal semantics without requesting the extra GNU declarations.
@@ -42,6 +43,7 @@ emit_preamble(g *CGen, is_test, library bool) uses alloc mem:
    w(g,if threads: "#include <pthread.h>\n" else: "#ifndef _WIN32\n#include <pthread.h>\n#endif\n")
   if n_fcntl || n_dir: w(g, "#include <fcntl.h>\n")
   if n_uni || n_dir: w(g, "#include <unistd.h>\n")
+  elif n_close: w(g,"#ifndef QQ_WINSOCK\n#include <unistd.h>\n#endif\n")
   if has(g, BI_TRUNCATE_FD) || has(g, BI_FILE_SYNC): w(g, "#ifdef _WIN32\n#include <io.h>\n#endif\n")
   if has(g, BI_FS_AT): w(g, "#ifdef _WIN32\n#include <io.h>\n#include <windows.h>\n#endif\n")
   if n_stat: w(g, "#include <sys/stat.h>\n")
