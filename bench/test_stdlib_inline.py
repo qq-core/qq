@@ -99,9 +99,9 @@ def linux_runnable(target: str) -> bool:
 
 
 def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=EXPECTED,
-          *, timeout: int = 120, verify: bool = False) -> int:
-    command = [str(compiler.resolve()), "test", "--json", "--release", "--warn-leaks",
-               "-t", target]
+          *, timeout: int = 120, verify: bool = False, release: bool = True) -> int:
+    flags = ("--release",) if release else ()
+    command = [str(compiler.resolve()), "test", "--json", *flags, "--warn-leaks", "-t", target]
     if verify:
         command.extend(("--no-cache", "--verify-output"))
     if strict:
@@ -133,10 +133,11 @@ def check(compiler: Path, target: str, strict: bool, sources=SOURCES, expected=E
         # Each selected source emits one driver, even when several cases share it.
         drivers = len({path for path, _ in expected})
         count = report.get("verified_drivers")
-        if (report.get("target") != target or report.get("release") is not True
+        if (report.get("target") != target or report.get("release") is not release
                 or report.get("backend_verified") is not True
                 or type(count) is not int or count != drivers or not drivers):
-            raise ValueError(f"{compiler.name} {target} expected {drivers} verified release drivers: {report}")
+            profile = "release" if release else "dev"
+            raise ValueError(f"{compiler.name} {target} expected {drivers} verified {profile} drivers: {report}")
     expected_total = sum(expected.values())
     if (actual != expected or total != expected_total or passed != expected_total
             or failed != 0 or skipped != 0

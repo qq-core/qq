@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Check that the verifier gate keeps the exact cases moved out of library sources."""
+"""Check the verifier gate's case and profile evidence."""
 from functools import cache
+import json
+from pathlib import Path
 import re
+from subprocess import CompletedProcess
 import unittest
 from unittest.mock import patch
 
 from ci_regressions import expected_test_cases
+import test_stdlib_inline as inline
 import test_verify_stdlib as gate
 
 
@@ -45,6 +49,45 @@ class MovedCases(unittest.TestCase):
         name = "empty dynamic blocks count toward small_blocks to cap pair-table churn"
         self.reject_change("std/gzip.qq", f"missing required cases.*{name}",
                            remove=(name,), add=("unrelated internal case",))
+
+    def test_boundary_cases(self):
+        for path, names in gate.BOUNDARY_CASES.items():
+            for name in names:
+                with self.subTest(driver=path, case=name):
+                    self.reject_change(path, f"{re.escape(path)} missing required cases.*{re.escape(name)}",
+                                       remove=(name,), add=("unrelated boundary case",))
+
+
+class ProfileEvidence(unittest.TestCase):
+    def test_verified_profiles_require_exact_driver_count(self):
+        (sources, expected), = [(sources, expected) for sources, expected, dev in gate.inventory() if dev]
+        cases = [{"file": path, "name": name, "ok": True} for path, name in expected]
+        report = dict(cases=cases, total=len(cases), passed=len(cases), failed=0, skipped=0,
+                      target="x86_64-linux", backend_verified=True, verified_drivers=len(sources))
+        for release in (False, True):
+            def check_run(payload):
+                with patch.object(inline.subprocess, "run", return_value=CompletedProcess(
+                    [], 0, json.dumps(payload), "",
+                )) as run:
+                    count = inline.check(Path("qq"), "x86_64-linux", False, sources, expected,
+                                         verify=True, release=release)
+                    command = run.call_args.args[0]
+                self.assertEqual("--release" in command, release)
+                self.assertIn("--verify-output", command)
+                self.assertIn("--no-cache", command)
+                self.assertEqual(count, len(cases))
+
+            good = dict(report, release=release)
+            check_run(good)
+            profile = "release" if release else "dev"
+            for change in (
+                {"release": not release},
+                {"backend_verified": False, "verified_drivers": 0},
+                {"verified_drivers": len(sources) - 1},
+            ):
+                with self.subTest(profile=profile, change=change):
+                    with self.assertRaisesRegex(ValueError, f"expected {len(sources)} verified {profile} drivers"):
+                        check_run(good | change)
 
 
 if __name__ == "__main__":

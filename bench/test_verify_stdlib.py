@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify and execute the release test drivers for portable standard library modules on Linux."""
+"""Verify and execute portable standard library test drivers on Linux."""
 import argparse
 from collections import Counter
 from pathlib import Path
@@ -53,11 +53,35 @@ BATCHES = (
     ("tests/qq", dict(MOVED_CASES.values())),
 )
 
+# Exercise checked code generation in both profiles on these portable boundary cases.
+BOUNDARY_CASES = {
+    "std/opt.qq": ("scalar exchange distinguishes absence and narrow payloads",),
+    "tests/qq/time_unix_ns.qq": (
+        "Unix nanoseconds round-trip signed endpoints and pre-epoch fractions",
+        "Unix nanoseconds include offsets and reject adjacent overflow",
+    ),
+    "tests/qq/serde_core.qq": (
+        "serde round trips nested records and rejects invalid input",
+        "serde reads and replaces optional buffers",
+        "serde json update is atomic on parse failure",
+        "serde binary update is atomic on parse failure",
+    ),
+    "tests/qq/csv_field_scan.qq": (
+        "csv field completion preserves empty, byte and CRLF boundaries",
+        "csv field completion keeps mixed row reads aligned after short and quoted fields",
+        "csv row delimiter cache follows changes between rows",
+        "csv row delimiter cache follows field reads with a different delimiter",
+        "csv streams strict integers from borrowed fields",
+        "csv field delimiter cache follows mutable and digit delimiters",
+    ),
+}
+
 
 def inventory():
     seen = set()
-    for directory, modules in BATCHES:
-        minimum = {f"{directory}/{name}.qq": count for name, count in modules.items()}
+    batches = [({f"{directory}/{name}.qq": count for name, count in modules.items()}, False)
+               for directory, modules in BATCHES]
+    for minimum, dev in (*batches, (BOUNDARY_CASES, True)):
         sources = tuple(minimum)
         expected = expected_test_cases(sources)
         counts = Counter(path for path, _ in expected)
@@ -76,11 +100,11 @@ def inventory():
             seen.add(path)
         if any(count != 1 for count in expected.values()):
             raise ValueError(f"duplicate inline cases in {sources}")
-        yield sources, expected
+        yield sources, expected, dev
     relocated_drivers = MOVED_CASES.keys() | {f"tests/qq/{name}.qq" for name, _ in MOVED_CASES.values()}
     if missing_drivers := relocated_drivers - seen:
         raise ValueError(f"missing verified drivers for moved cases {sorted(missing_drivers)}")
-    if len(seen) < 85:
+    if len(seen) < 85 + len(BOUNDARY_CASES):
         raise ValueError(f"incomplete std inventory with only {len(seen)} sources")
 
 
@@ -102,13 +126,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
     args = parser.parse_args()
-    batches = (*inventory(), owner_batch())
-    drivers = sum(len({path for path, _ in expected}) for _, expected in batches)
+    batches = (*inventory(), (*owner_batch(), False))
+    drivers = sum(len({path for path, _ in expected}) for _, expected, _ in batches)
+    focus = [(selection, expected) for selection, expected, dev in batches if dev]
+    dev_drivers = sum(len(selection) for selection, _ in focus)
     for target in TARGETS:
         if not linux_runnable(target):
             raise ValueError(f"missing native host or emulator for {target}")
+        dev_count = sum(check(args.qq, target, False, selection, expected, verify=True, release=False)
+                        for selection, expected in focus)
+        print(f"PASS {target} {dev_count} std cases across {dev_drivers} verified dev drivers", flush=True)
         count = sum(check(args.qq, target, False, selection, expected, verify=True)
-                    for selection, expected in batches)
+                    for selection, expected, _ in batches)
         print(f"PASS {target} {count} std cases across {drivers} verified drivers", flush=True)
 
 
