@@ -79,6 +79,5 @@ def exercise(source, target, command, folder):
         "linux_slab": b"ok\n",
         "reactor_clock_retry_linux": b"timeout\n",
     }.get(name, b"")
-    status = 186 if name == "signal_sha256_wasm" else 0
-    if (p.returncode, p.stdout, p.stderr) != (status, expected, b""):
+    if (p.returncode, p.stdout, p.stderr) != (0, expected, b""):
         raise ValueError(f"exit {p.returncode}, stdout {p.stdout[:160]!r}, stderr {p.stderr[:160]!r}")
