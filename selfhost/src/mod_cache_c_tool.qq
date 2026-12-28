@@ -10,9 +10,10 @@ _STAT="/usr/bin/stat"
 _STAT_FORMAT="%u:%d:%i:%s:%f:%z:%y"
 
 pkg struct Toolchain:
- key,path,real,stamp str
- files str[64]
- n uint
+ key,path,real,stamp,selection str
+ deps ToolDeps
+
+struct ToolDeps: files str[64],n uint
 
 // Require the actual interpreter before asking that interpreter to enumerate libraries.
 _uses_loader(path str) bool uses io:
@@ -47,7 +48,7 @@ _system_clang(path str) bool:
  for b in n[6..]: if !str.is_digit(b)&&b!='.': return false
  true
 
-Toolchain._add(sp *Pool,path str) bool uses io alloc mem:
+ToolDeps._add(sp *Pool,path str) bool uses io alloc mem:
  for i..n: if files[i]==path: return true
  if n==files.len||path.len==0||path[0]!='/': return false
  st=fs.stat(path) !_: return false
@@ -60,39 +61,55 @@ Toolchain._add(sp *Pool,path str) bool uses io alloc mem:
  n++
  true
 
-// The same loader resolves the driver's and the launcher's dependencies.
-Toolchain._libs(sp *Pool,exe str) bool uses io alloc mem:
+// Keep each executable's resolved dependencies in loader order, without ASLR addresses.
+ToolDeps._libs(sp *Pool,exe str,h *crypto.Sha256,record bool) bool uses io alloc mem:
  use r=os.capture([_LOADER,"--list",exe],32768) !_: return false
  if !r.ok()||r.stderr.len!=0: return false
+ mod_cache_io.field(h,exe)
  seen=false
  for line in str.lines(r.stdout.as_str()):
   s=str.trim(line)
   if str.starts_with(s,"linux-vdso.so.1 "): continue
-  if i=str.find(s," => "): s=s[i+4..]
   end=str.find(s," (0x") else return false
-  if !_add(sp,s[..end]): return false
-  if s[..end]==_LOADER: seen=true
+  entry=s[..end]
+  resolved=entry
+  if i=str.find(entry," => "): resolved=entry[i+4..]
+  if resolved.len==0||resolved[0]!='/': return false
+  if record&&!_add(sp,resolved): return false
+  mod_cache_io.field(h,entry)
+  if resolved==_LOADER: seen=true
+ mod_cache_io.field(h,"")
  seen
 
-// Stable installations are content-hashed once per build. Recheck file replacements during it.
+Toolchain._selection(sp *Pool,record bool) str uses io alloc mem:
+ h=crypto.sha256_init()
+ for exe in [real,pkg_cache.canon(sp,_WRAPPER),pkg_cache.canon(sp,_STAT)]:
+  if exe.len==0||!deps._libs(sp,exe,&h,record): return ""
+ mod_cache_io.digest(sp,&h)
+
+// Recheck the selected paths as well as the stamps of the files already known.
+Toolchain._same(sp *Pool) bool uses io alloc mem:
+ _stamp(sp)==stamp&&_selection(sp,false)==selection
+
+// Stable installations are content-hashed once per build.
 Toolchain._stamp(sp *Pool) str uses io alloc mem:
  if fs.path_kind(_PRELOAD)!=fs.PK_MISSING||fs.path_kind(_LD_CACHE)!=fs.PK_FILE: return ""
  cc=check_cache.system_tool(sp,"clang")
  if cc.path!=path||cc.real!=real: return ""
- use av=vec.with_cap<str>(n+4)
+ use av=vec.with_cap<str>(deps.n+4)
  av.extend_slice([_STAT,"-Lc",_STAT_FORMAT,"--"])
- av.extend_slice(files[..n])
+ av.extend_slice(deps.files[..deps.n])
  use ids=os.capture(av[..],32768) !_: return ""
  if !ids.ok()||ids.stderr.len!=0: return ""
  count=0
  for row in str.lines(ids.stdout.as_str()):
   if !str.starts_with(row,"0:"): return ""
   count++
- if count!=n: return ""
+ if count!=deps.n: return ""
  sp.dup(ids.stdout.as_str())
 
 pkg Toolchain.current(sp *Pool) bool uses io alloc mem:
- key.len>0&&_stamp(sp)==stamp
+ key.len>0&&_same(sp)
 
 // The ordinary lookup must agree with a usable, absolute compiler path.
 _defaults(h *crypto.Sha256,path str) bool uses io alloc:
@@ -157,20 +174,22 @@ pkg open(sp *Pool) Toolchain uses io alloc mem:
  if !_system_clang(cc.real)||!_uses_loader(cc.real)||!_uses_loader(_WRAPPER)||!_uses_loader(_STAT):
   return Toolchain{}
  t=Toolchain{path=cc.path real=cc.real}
- if (!t._add(sp,_LOADER)||!t._add(sp,_LD_CACHE)||
-  !t._add(sp,cc.path)||!t._add(sp,_WRAPPER)||!t._add(sp,_STAT)): return Toolchain{}
- for exe in [cc.real,pkg_cache.canon(sp,_WRAPPER),pkg_cache.canon(sp,_STAT)]:
-  if !t._libs(sp,exe): return Toolchain{}
+ if (!t.deps._add(sp,_LOADER)||!t.deps._add(sp,_LD_CACHE)||
+  !t.deps._add(sp,cc.path)||!t.deps._add(sp,_WRAPPER)||!t.deps._add(sp,_STAT)): return Toolchain{}
+ selected=t._selection(sp,true)
+ t.selection=selected
+ if t.selection.len==0: return Toolchain{}
  t.stamp=t._stamp(sp)
  h=crypto.sha256_init()
- mod_cache_io.field(&h,"qq-c-object-x64-linux-v1")
+ mod_cache_io.field(&h,"qq-c-object-x64-linux-v2")
  if t.stamp.len==0||!_hardware(sp,&h)||!_defaults(&h,cc.path): return Toolchain{}
  mod_cache_io.field(&h,os.env_or("PATH",""))
  mod_cache_io.field(&h,cc.real)
  mod_cache_io.field(&h,t.stamp)
+ mod_cache_io.field(&h,t.selection)
  if !check_cache.image(&h,"/proc/self/exe"): return Toolchain{}
- for i..t.n:
-  if !check_cache.image(&h,t.files[i]): return Toolchain{}
- if t._stamp(sp)!=t.stamp: return Toolchain{}
+ for i..t.deps.n:
+  if !check_cache.image(&h,t.deps.files[i]): return Toolchain{}
+ if !t._same(sp): return Toolchain{}
  t.key=mod_cache_io.digest(sp,&h)
  t
