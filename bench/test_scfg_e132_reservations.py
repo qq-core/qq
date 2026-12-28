@@ -2,6 +2,11 @@
 
 
 def argument_evaluations():
+    yield from completed_scalar()
+    yield from scalar_outputs()
+
+
+def completed_scalar():
     record = """import std/vec
 struct State: values Vec<uint>,next uint
 read(p *State,t uint) uint: p.next+t
@@ -60,3 +65,95 @@ f(p *State):
 f(p *State):
  add(p,&p.next,p.step(0))
 """, True
+
+
+def scalar_outputs():
+    row = """struct Row: view str,n uint
+write(dst bytes,v Row,out *uint):
+ dst[0]=65
+ *out=v.n
+f(dst bytes):
+ r=Row{dst[..] as str,7}
+ x=0
+"""
+    for name, arg, conflict in (
+        ("local", "dst,r,&x", False),
+        ("named", "out=&x,v=r,dst=dst", False),
+        ("field", "dst,r,&r.n", True),
+    ):
+        yield "output_" + name, row + f" write({arg})\n", conflict
+    local = row + " write(dst,r,&x)\n"
+    yield "output_read", local.replace("=v.n", "=v.n+v.view.len"), True
+    yield "output_defer", local.replace(" dst[0]", " defer { _=v.view.len }\n dst[0]"), True
+    alias = row.replace("out *uint", "out,other *uint") + " y=0\n write(dst,r,&x,&y)\n"
+    yield "output_pair", alias, False
+    yield "output_same", alias.replace("&y)", "&x)"), True
+    saved = alias.replace("out,other", "out,a,b").replace(" *out=", " *a=0\n *b=1\n *out=")
+    saved = saved.replace(" write(dst,r,&x,&y)", " a=&(y as uint)\n b=&y\n write(dst,r,&x,a,b)")
+    yield "output_saved_pair", saved, True
+    binary = saved.replace("out,a,b", "out uint,a,b").replace("*out=v.n", "_=out+v.n")
+    yield "output_saved_binary", binary.replace("&x,a,b)", "x+1,a,b)"), True
+    inputs = saved.replace("f(dst bytes)", "f(dst bytes,a,b *uint)").replace(" a=&(y as uint)\n b=&y\n", "")
+    yield "output_inputs", inputs, False
+    yield "output_rebound", inputs.replace(" y=0", " a=b"), True
+    yield "output_rebound_cast", inputs.replace(" y=0", " q=&(a as *uint)\n *q=b"), True
+    array = local.replace("*uint", "*uint[4]").replace("*out=", "(*out)[0]=").replace("x=0", "x uint[4]")
+    yield "output_array", array, False
+    yield "output_element", local.replace("x=0", "x uint[4]").replace("&x)", "&x[0])"), True
+
+    held = """struct Row: view str,n uint
+struct Host: pos *uint
+make(p *uint) Host: Host{p}
+Host.write(dst bytes,v Row,out *uint):
+ dst[0]=65
+ *pos=0
+ *out=v.n
+f(dst bytes):
+ r=Row{dst[..] as str,7}
+ x=0
+ h=make(&x)
+ h.write(dst,r,&x)
+"""
+    yield "output_receiver", held.replace("make(&x)", "Host{&x}"), True
+    yield "output_returned", held, True
+    yield "output_saved_scalar", held.replace("make(&x)", "make(&(x as uint))"), True
+    array = held.replace("out *uint", "out *uint[4]").replace("*out=", "(*out)[0]=")
+    array = array.replace("x=0", "x uint[4]").replace("f(dst bytes):", "f(dst bytes) uses mem:")
+    for label, source in (("ptr", "x.ptr"), ("cast", "(x as uint[4]).ptr"), ("element", "&(x as uint[4])[0]")):
+        yield "output_saved_" + label, array.replace("make(&x)", f"make({source})"), True
+    view = array.replace("pos *uint", "pos bytes").replace("p *uint", "p bytes")
+    view = view.replace("uint[4]", "byte[4]").replace("*pos=", "pos[0]=").replace("=v.n", "=v.n as byte")
+    view = view.replace(" uses mem", "")
+    yield "output_saved_bytes", view.replace("make(&x)", "make(bytes(x))"), True
+    other = held.replace(" h=make(&x)", " y=0\n h=make(&y)")
+    other = other.replace("out *uint", "out,extra *uint").replace(" *out=", " *extra=1\n *out=")
+    other = other.replace(" h.write(dst,r,&x)", " p=&y\n h.write(dst,r,&x,p)")
+    yield "output_receiver_pointer", other, True
+    yield "output_receiver_cast", other.replace("p=&y", "p=&(y as uint)"), True
+    base = held.replace("pos *uint", "pos bytes").replace("p *uint", "p bytes")
+    base = base.replace("*pos=", "pos[0]=").replace("make(&x)", "make(dst)")
+    yield "output_receiver_input", base, True
+    receiver = base.replace("Host.write(", "write(h *Host,").replace(" pos[0]=", " h.pos[0]=")
+    receiver = receiver.replace("f(dst bytes):", "Host.run(dst bytes):")
+    receiver = receiver.replace(" h=make(dst)\n h.write(", " write(self,")
+    yield "output_explicit_self", receiver, True
+    expr = base.replace("out *uint", "out uint").replace("*out=v.n", "_=out+v.n")
+    yield "output_receiver_binary", expr.replace("r,&x)", "r,x+1)"), True
+
+    calc = """struct Row: view str,n uint
+next(dst bytes) uint:
+ dst[0]=66
+ 1
+write(dst bytes,v Row,i uint):
+ dst[0]=65
+ _=v.n+i
+f(dst bytes,n uint):
+ r=Row{dst[..] as str,7}
+"""
+    for name, expr, conflict in (
+        ("binary", "(n+1)*2", False),
+        ("descriptor", "r.view.len+1", True),
+        ("index", "(dst[0] as uint)+1", True),
+        ("effect", "next(dst)+1", True),
+    ):
+        yield "output_" + name, calc + f" write(dst,r,{expr})\n", conflict

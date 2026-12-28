@@ -18,14 +18,17 @@ pub(super) fn local_slice(c: &Checked, st: &State, id: ExprId, key: u64) -> bool
 
 // Prove that a copy can only inspect lengths and addresses. A callee
 // that loads a descriptor from its output also reads the stored loan.
-fn copy_value(c: &Checked, id: ExprId, depth: u8) -> bool {
-    if depth > 12 { return false; }
+// Arithmetic beside a copied record cannot inspect a view descriptor.
+fn copy_value(c: &Checked, id: ExprId, depth: u8, descriptors: bool) -> bool {
+    if depth > 12 || !descriptors && !is_scalar_ty(c, c.ty_of(id)) { return false; }
     match *c.program.arena.get_expr(id).0 {
         Expr::Int(_) => true,
         Expr::Ident(_) => matches!(c.expr_res.get(&id), Some(ExprRes::Local(_))) && is_scalar_ty(c, c.ty_of(id)),
-        Expr::Field { base, .. } => matches!(c.expr_res.get(&id), Some(ExprRes::SliceLen | ExprRes::SlicePtr))
+        Expr::Field { base, .. } => descriptors
+            && matches!(c.expr_res.get(&id), Some(ExprRes::SliceLen | ExprRes::SlicePtr))
             && matches!(c.expr_res.get(&base), Some(ExprRes::Local(_))),
-        Expr::Binary { lhs, rhs, .. } => copy_value(c, lhs, depth + 1) && copy_value(c, rhs, depth + 1),
+        Expr::Binary { lhs, rhs, .. } => copy_value(c, lhs, depth + 1, descriptors)
+            && copy_value(c, rhs, depth + 1, descriptors),
         _ => false,
     }
 }
@@ -64,7 +67,7 @@ fn copies_bytes(c: &Checked, fid: u32) -> bool {
     let &[branch] = body.as_slice() else { return false };
     let Stmt::If { cond_bind: None, cond, then_body, elifs, else_body } = arena.get_stmt(branch).0
         else { return false };
-    if !elifs.is_empty() || !else_body.is_empty() || !copy_value(c, *cond, 0) { return false; }
+    if !elifs.is_empty() || !else_body.is_empty() || !copy_value(c, *cond, 0, true) { return false; }
     let &[stmt] = then_body.as_slice() else { return false };
     let Stmt::Expr(e) = *arena.get_stmt(stmt).0 else { return false };
     let Expr::Call { args, .. } = arena.get_expr(e).0 else { return false };
@@ -77,7 +80,7 @@ fn copies_bytes(c: &Checked, fid: u32) -> bool {
 // A nested write in a slice bound must not be hidden by the copy proof.
 fn window(c: &Checked, id: ExprId) -> Option<ExprId> {
     let Expr::Slice { base, start, end } = *c.program.arena.get_expr(id).0 else { return None };
-    [start, end].into_iter().flatten().all(|e| copy_value(c, e, 0)).then_some(base)
+    [start, end].into_iter().flatten().all(|e| copy_value(c, e, 0, true)).then_some(base)
 }
 
 // A slice of a stable byte view cannot point into a later inline
@@ -207,6 +210,28 @@ fn scalar_operand(
         && write::local_copy(cfg, root)
 }
 
+// Taking the address of a separate local slot does not read through
+// the copied row. The output still participates in all pair checks.
+fn scalar_output(c: &Checked, cfg: &Scfg, st: &State, addr: ExprId, copied: u64) -> bool {
+    let Expr::AddrOf(id) = *c.program.arena.get_expr(addr).0 else { return false };
+    if !matches!(c.program.arena.get_expr(id).0, Expr::Ident(_))
+        || !matches!(c.expr_res.get(&id), Some(ExprRes::Local(_))) { return false; }
+    let ty = c.ty_of(id);
+    if !is_scalar_ty(c, ty)
+        && !matches!(c.types.get(ty), Ty::Array { inner, .. } if is_scalar_ty(c, *inner)) { return false; }
+    let root = expr_key(c, cfg, id, 0);
+    root_kind(root) == SC_ROOT_LOCAL && root == root_only(root) && root != copied
+        // A pointer or identity cast can expose the slot through a temporary.
+        // Keep only the direct read used to form this address.
+        && !cfg.ops.iter().any(|o| {
+            o.kind == SC_BORROW && o.origin_expr != addr.0 && root_key(cfg, o.place) == root
+                || matches!(o.kind, SC_COPY | SC_MOVE)
+                    && o.origin_expr != id.0 && root_key(cfg, o.src) == root
+        })
+        && !st.deps.iter().any(|d| root_only(d.place) == root && (d.physical() || d.kind >= TABLE))
+        && write::local_copy(cfg, root)
+}
+
 // The copied slot is still checked. Only skip its backing when the exact
 // formal reads scalar projections and no operand can mutate during evaluation.
 pub(super) fn scalar_copy(
@@ -249,9 +274,25 @@ pub(super) fn scalar_copy(
         || sig.defaults.iter().any(Option::is_some) || sum.slot_facts(cs, i + 1) != Default::default() {
         return false;
     }
+    // Saved pointers and returned receivers can hold an address through
+    // a temporary. Require stable inputs beside an output or computation.
+    let computed = args.iter().any(|a| matches!(arena.get_expr(a.value).0, Expr::AddrOf(_) | Expr::Binary { .. }));
+    if computed && (op.place != SC_NO || cfg.ops.iter().any(|o| {
+        o.kind == SC_BORROW && o.origin_expr != SC_NO
+            && matches!(root_kind(root_key(cfg, o.place)), SC_ROOT_TEMP | u8::MAX)
+            && matches!(arena.get_expr(ExprId(o.origin_expr)).0, Expr::AddrOf(_))
+    })) { return false; }
     args.iter().all(|a| match arena.get_expr(a.value).0 {
-        Expr::Ident(_) => matches!(c.expr_res.get(&a.value), Some(ExprRes::Local(_))),
+        Expr::Ident(_) => {
+            if !matches!(c.expr_res.get(&a.value), Some(ExprRes::Local(_))) { return false; }
+            let ty = c.ty_of(a.value);
+            if !computed || !facts.escape(ty) && !facts.owns(ty) { return true; }
+            let source = expr_key(c, cfg, a.value, 0);
+            source == key || copy::incoming_parameter(c, cfg, st, a.value, source)
+        }
         Expr::Field { base, .. } => scalar_operand(c, cfg, st, facts, a.value, *base, key),
+        Expr::AddrOf(_) => scalar_output(c, cfg, st, a.value, key),
+        Expr::Binary { .. } => copy_value(c, a.value, 0, false),
         Expr::Int(_) | Expr::Bool(_) | Expr::Float(_) | Expr::Char(_) | Expr::Str(_) => true,
         _ => false,
     }) && !st.deps.iter().any(|d| root_only(d.place) == key && d.kind >= TABLE)

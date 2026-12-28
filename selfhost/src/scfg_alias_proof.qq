@@ -27,12 +27,14 @@ pkg local_slice(sm *Sema,st const *ScfgState,id,key uint) bool:
 
 // An output may contain a descriptor. Only lengths and addresses are
 // inspected by a byte copy, even if its destination has a stored loan.
-_copy_value(sm *Sema,id,d uint) bool:
+// Arithmetic beside a copied record cannot inspect a view descriptor.
+_copy_value(sm *Sema,id,d uint,descriptors bool) bool:
  if id>=sm.einfo.len||d>12: return false
  e=sm.ctx.exprs[id];r=sm.einfo[id]
+ if !descriptors&&!is_scalar_ty(sm,r.ty): return false
  if e.kind in EK_INT,EK_IDENT: return e.kind==EK_INT||r.rk==RK_LOCAL&&is_scalar_ty(sm,r.ty)
- if e.kind==EK_FIELD: return (r.rk in RK_SLICE_LEN,RK_SLICE_PTR)&&sm.einfo[e.a].rk==RK_LOCAL
- e.kind==EK_BINARY&&_copy_value(sm,e.b,d+1)&&_copy_value(sm,e.c,d+1)
+ if e.kind==EK_FIELD: return descriptors&&(r.rk in RK_SLICE_LEN,RK_SLICE_PTR)&&sm.einfo[e.a].rk==RK_LOCAL
+ e.kind==EK_BINARY&&_copy_value(sm,e.b,d+1,descriptors)&&_copy_value(sm,e.c,d+1,descriptors)
 
 _param_field(sm *Sema,id,expected uint) uint:
  if id>=sm.einfo.len||sm.einfo[id].rk!=expected||sm.ctx.exprs[id].kind!=EK_FIELD: return NO
@@ -62,7 +64,7 @@ _copies_bytes(sm *Sema,fid uint) bool:
  if s.kind!=SK_TRUST||s.b!=1: return false
  branch=ctx.stmts[ctx.ids[s.a]];if branch.kind!=SK_IF: return false
  arm=ctx.ifs[branch.a]
- if arm.has_bind||arm.th_n!=1||arm.el_n!=0||arm.eb_n!=0||!_copy_value(sm,arm.cond,0): return false
+ if arm.has_bind||arm.th_n!=1||arm.el_n!=0||arm.eb_n!=0||!_copy_value(sm,arm.cond,0,true): return false
  act=ctx.stmts[ctx.ids[arm.th_s]];if act.kind!=SK_EXPR: return false
  e=ctx.exprs[act.a]
  if e.kind!=EK_CALL||e.ival!=3||sm.einfo[e.a].rk!=RK_BUILTIN||sm.einfo[e.a].r1!=BI_MEMCPY: return false
@@ -74,7 +76,7 @@ _copies_bytes(sm *Sema,fid uint) bool:
 _window(sm *Sema,id uint) uint:
  if id>=sm.einfo.len: return NO
  e=sm.ctx.exprs[id]
- if e.kind!=EK_SLICE||(e.b!=NO&&!_copy_value(sm,e.b,0))||(e.c!=NO&&!_copy_value(sm,e.c,0)): return NO
+ if e.kind!=EK_SLICE||(e.b!=NO&&!_copy_value(sm,e.b,0,true))||(e.c!=NO&&!_copy_value(sm,e.c,0,true)): return NO
  e.a
 
 // Every local step must be a single binding, including on loop back edges.
@@ -171,6 +173,23 @@ _scalar_operand(sm *Sema,cfg const *Scfg,st const *ScfgState,id,copied uint) boo
   if key_root_only(d.place)==root&&d.kind>=SC_DEP_TABLE: return false
  scfg_table.local_copy(cfg,root)
 
+// Taking a separate local address leaves the output in the pair checks.
+_scalar_output(sm *Sema,cfg const *Scfg,st const *ScfgState,addr,copied uint) bool:
+ id=sm.ctx.exprs[addr].a
+ if id>=sm.einfo.len||sm.ctx.exprs[id].kind!=EK_IDENT: return false
+ info=sm.einfo[id];ty=info.ty
+ if info.rk!=RK_LOCAL||ty>=sm.tys.len: return false
+ if !is_scalar_ty(sm,ty)&&!(sm.tys[ty].kind==K_ARRAY&&is_scalar_ty(sm,sm.tys[ty].a)): return false
+ root=local_root_key(sm,cfg.fn_id,info.r1)
+ if key_root_kind(root)!=SC_ROOT_LOCAL||root==copied: return false
+ // A pointer or identity cast can expose the slot through a temporary.
+ for op in cfg.ops:
+  if op.kind==SC_BORROW&&op.origin_expr!=addr&&root_key(cfg,op.place)==root: return false
+  if (op.kind in SC_COPY,SC_MOVE)&&op.origin_expr!=id&&root_key(cfg,op.src)==root: return false
+ for d in st.deps:
+  if key_root_only(d.place)==root&&(dep_physical(d)||d.kind>=SC_DEP_TABLE): return false
+ scfg_table.local_copy(cfg,root)
+
 // Retain the copied slot and all argument evaluation reads. The proof
 // covers only hidden payload dependencies on an unaddressed local.
 pkg scalar_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,op ScfgOp,ae,pi,key uint) bool:
@@ -194,13 +213,33 @@ pkg scalar_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  slot=slot_facts(sum,cs,pi+1)
  if slot.ret_b||slot.ret_a||slot.mut_p||slot.scalar_mut||slot.close_p||slot.reset_p||slot.glob_p||slot.invoke_p:
   return false
+ // Saved pointers and returned receivers can hold an address through
+ // a temporary. Require stable inputs beside an output or computation.
+ computed=false
  for i..e.ival:
   if sm.fparams[f.par_s+i].has_def: return false
+  if sm.ctx.exprs[sm.ctx.cargs[e.d+i].val].kind in EK_ADDROF,EK_BINARY: computed=true
+ if computed:
+  if op.place!=NO: return false
+  for o in cfg.ops:
+   if o.kind!=SC_BORROW||o.origin_expr==NO: continue
+   root=root_key(cfg,o.place)
+   if (root==NO||key_root_kind(root)==SC_ROOT_TEMP)&&sm.ctx.exprs[o.origin_expr].kind==EK_ADDROF: return false
+ for i..e.ival:
   id=sm.ctx.cargs[e.d+i].val;k=sm.ctx.exprs[id].kind
   if k==EK_IDENT:
    if id>=sm.einfo.len||!(sm.einfo[id].rk in RK_LOCAL,RK_SELF): return false
+   ty=sm.einfo[id].ty
+   if computed&&(is_view_ty(sm,ty)||is_owns_ty(sm,ty)):
+    if sm.einfo[id].rk!=RK_LOCAL: return false
+    source=local_root_key(sm,cfg.fn_id,sm.einfo[id].r1)
+    if source!=key&&!scfg_ops.incoming_parameter(sm,cfg,st,id,source): return false
   elif k==EK_FIELD:
    if !_scalar_operand(sm,cfg,st,id,key): return false
+  elif k==EK_ADDROF:
+   if !_scalar_output(sm,cfg,st,id,key): return false
+  elif k==EK_BINARY:
+   if !_copy_value(sm,id,0,false): return false
   elif !(k in EK_INT,EK_BOOL,EK_FLOAT,EK_CHAR,EK_STR): return false
  for d in st.deps:
   if key_root_only(d.place)==key&&d.kind>=SC_DEP_TABLE: return false
