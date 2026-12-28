@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Each projected owner should produce one E131 even when cleanup reruns safety."""
+"""Check E131 for projected owners and rejected assignments to managed bindings."""
 import argparse
 import json
 import os
@@ -25,26 +25,64 @@ TEXT_SITES = [(8, start + 1) for start in STARTS]
 JSON_SITES = [(8, len(LINE[:start].encode()) + 1) for start in STARTS]
 
 
-def verify(tool, folder):
-    def run(*flags):
-        return subprocess.run(
-            [tool, "check", *flags, "warn.qq"], cwd=folder, capture_output=True,
-            env=dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1"),
-            text=True, check=True, timeout=20,
-        )
+MANAGED = """mut trace=0
+struct Hold: n uint
+Hold.close() uses state: trace+=n
+struct View: hold Hold, text str
+plain() uses state:
+ use x=Hold{1}
+ x=Hold{2}
+ _=View{Hold{3},"a"}.text=="a"
+tuple() uses state:
+ use x=Hold{1}
+ x, n=(Hold{2},3)
+ _=n
+main() uses state:
+ plain()
+ tuple()
+"""
 
-    quiet = run()
-    assert "E131" not in quiet.stdout + quiet.stderr, quiet
+
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
+def check(tool, folder, source, *flags, expect_success=False):
+    return subprocess.run(
+        [tool, "check", *flags, source], cwd=folder, capture_output=True,
+        env=dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1"),
+        text=True, check=expect_success, timeout=20,
+    )
+
+
+def verify(tool, folder):
+    quiet = check(tool, folder, "warn.qq", expect_success=True)
+    require("E131" not in quiet.stdout + quiet.stderr, quiet)
     for flags in ((), ("--dead",), ("--fix", "--dry-run")):
-        text = run("--warn-leaks", *flags)
+        text = check(tool, folder, "warn.qq", "--warn-leaks", *flags, expect_success=True)
         sites = re.findall(r"warn\.qq:(\d+):(\d+): warning\[E131\]", text.stderr)
-        assert [(int(line), int(col)) for line, col in sites] == TEXT_SITES, text
-        result = run("--warn-leaks", "--json", *flags)
+        require([(int(line), int(col)) for line, col in sites] == TEXT_SITES, text)
+        result = check(tool, folder, "warn.qq", "--warn-leaks", "--json", *flags, expect_success=True)
         report = json.loads(result.stdout)
-        assert report["ok"] and not result.stderr, result
-        assert [(w["line"], w["col"]) for w in report["warnings"] if w["code"] == "E131"] == JSON_SITES, result
-        assert ("warn.unused" in text.stdout + text.stderr) == ("--dead" in flags), text
-        assert ("warn.unused" in report.get("dead", "")) == ("--dead" in flags), result
+        require(report["ok"] and not result.stderr, result)
+        require([(w["line"], w["col"]) for w in report["warnings"] if w["code"] == "E131"] == JSON_SITES, result)
+        require(("warn.unused" in text.stdout + text.stderr) == ("--dead" in flags), text)
+        require(("warn.unused" in report.get("dead", "")) == ("--dead" in flags), result)
+
+
+def verify_reassignments(tool, folder):
+    message = "cannot reassign 'x' while managed by 'use'/'defer'"
+    expected = [("E123", 7, 2, message), ("E123", 11, 2, message)]
+    projection = "projecting from a temporary owner may leak, bind it for automatic cleanup"
+    for mode in ((), ("--safety-cfg-shadow",)):
+        for flags in ((), ("--warn-leaks",)):
+            result = check(tool, folder, "managed.qq", *mode, *flags, "--json")
+            report = json.loads(result.stdout)
+            errors = [(d["code"], d["line"], d["col"], d["msg"]) for d in report["errors"]]
+            warnings = [(d["code"], d["line"], d["col"], d["msg"]) for d in report.get("warnings", [])]
+            require((result.returncode, report["ok"], errors) == (1, False, expected), (tool, mode, result))
+            require(warnings == ([("E131", 8, 4, projection)] if flags else []), (tool, mode, result))
 
 
 def main():
@@ -55,9 +93,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="qq_warn_leaks_") as td:
         folder = Path(td)
         (folder / "warn.qq").write_text(SOURCE, encoding="utf-8")
+        (folder / "managed.qq").write_text(MANAGED, encoding="utf-8")
         for compiler in (args.qq, args.qqc):
             verify(compiler.resolve(), folder)
-    print("PASS two E131 sites with character and byte columns in both stages, with and without --dead")
+            verify_reassignments(compiler.resolve(), folder)
+    print("PASS projection warnings and rejected managed assignments in both stages")
 
 
 if __name__ == "__main__":

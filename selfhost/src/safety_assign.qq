@@ -27,13 +27,15 @@ pkg check(sc *SCtx,sid uint,st *State) uses alloc mem io:
  if is_disc: return
  if is_store: vesc=safety_projection.stored_escape(sc,sc_,tt,vesc,st)
  if is_set&&is_loc:
-  vid=sc.sm.einfo[sa].r1;own_rebind=!sc.sm.sinfo[sid].is_new&&sc.sum.is_owning_ty(sc.sm,tt);intra_self=false
+  vid=sc.sm.einfo[sa].r1;fresh=sc.sm.sinfo[sid].is_new
+  managed=!fresh&&vid<st.flags.len&&(st.flags[vid]&FL_RD)!=0
+  own_rebind=!fresh&&sc.sum.is_owning_ty(sc.sm,tt);intra_self=false
   if !sc.skip_send: check_binding_send(sc,sc_,tt,fi,ln,col)
-  if sc.sm.sinfo[sid].is_new:
+  if fresh:
    safety_loop.mark_born(sc,vid);sc.splits.register(vid,sc.splits.depth)
    drop_field.bind_addr(sc,st,vid,sc_)
   else:
-   if vid < st.flags.len&&(st.flags[vid] & FL_RD)!=0:
+   if managed:
     emit_e123(sc,sa,fi,ln,col,trust {
      pool.join3(&sc.sm.ctx.sp,"cannot reassign '",sc.sm.ctx.exprs[sa].s,"' while managed by 'use'/'defer'")
     })
@@ -42,7 +44,7 @@ pkg check(sc *SCtx,sid uint,st *State) uses alloc mem io:
    invalidate_owner(sc,st,vid,vid,sa|(1 <<30),fi,ln,col)
    if !sc.in_trust&&st.arena.len > 0&&own_rebind: invalidate_arena_owner(st,vid,fi,ln,col,vid)
    if x=part: sc.splits.remember(st,vid,x)
-  if sc.warn_leaks: track_owned_local(sc,vid,sc.sm.ctx.exprs[sa].s,tt,fi,ln,col)
+  if sc.warn_leaks&&!managed: track_owned_local(sc,vid,sc.sm.ctx.exprs[sa].s,tt,fi,ln,col)
   if !view&&!rhs_e&&vid < st.flags.len&&(st.flags[vid] & FL_EDGED)==0&&st.cpaths.len==0&&st.inv_own.len==0:
    nf=st.flags[vid] & (~FL_FLOW);if vesc {nf=nf|FL_ALIAS};st.flags[vid]=nf
   else {state_bind_expr(sc,st,vid,vesc,pa,sc_,view);bind_globals(sc,vid,sc_,st)}
@@ -50,7 +52,7 @@ pkg check(sc *SCtx,sid uint,st *State) uses alloc mem io:
    emit_e130(sc,sa,fi,ln,col,"replacement value borrows from the record being updated",SourceLoc{})
   if moved.len>0: st.borrows.extend_slice(moved[..])
   safety_index.note_const_view(sc,vid,tt)
-  if sc.sm.sinfo[sid].is_new: drop_live.reg_elig(sc,st,vid,tt,fi,ln,col,false,false)
+  if fresh: drop_live.reg_elig(sc,st,vid,tt,fi,ln,col,false,false)
   return
  need_own=is_store&&(sc_esc||view)
  own=if need_own: expr_owners(sc,sc_,st,view) else: own_new()
