@@ -289,18 +289,24 @@ _render_batch(idx *Index,queries const *Vec<str>,sp *Pool,as_json,show_all bool,
    _=idx.search_to(&qt,sp,false,sb,show_all)
  if as_json: sb.push_byte(']')
 
-_push_query_arg(a str,queries *Vec<str>,multi *bool) uses alloc:
- if str.contains(a,","):
-  pos=0; parts=0
-  while pos<=a.len:
-   sep=str.index_of_byte(a[pos..],',') ?? (a.len-pos)
-   seg=str.trim(a[pos..pos+sep])
-   if seg.len>0 { queries.push(seg); parts++ }
+_query_args(raw_args const *Vec<str>) (Vec<str>,bool) uses alloc:
+ queries=vec.new<str>()
+ multi_hint=false;spaced_args=0
+ for a in *raw_args:
+  q=str.trim(a)
+  if q.len==0: continue
+  if str.contains(q," ")||str.contains(q,"\t"): spaced_args++
+  if !str.contains(q,","):
+   queries.push(q)
+   continue
+  pos=0;parts=0
+  while pos<=q.len:
+   sep=str.index_of_byte(q[pos..],',') ??(q.len-pos)
+   seg=str.trim(q[pos..pos+sep])
+   if seg.len>0 {queries.push(seg);parts++}
    pos+=sep+1
-  if parts>1: *multi=true
-  return
- q=str.trim(a)
- if q.len>0: queries.push(q)
+  if parts>1: multi_hint=true
+ (queries,multi_hint||spaced_args>=2)
 
 _dedup_queries(qs *Vec<str>) uses alloc:
  use seen=map.str_new()
@@ -313,13 +319,9 @@ _dedup_queries(qs *Vec<str>) uses alloc:
 
 /// Runs single or batched `qq find` queries in one std scan.
 scan_find(sp *Pool,sdir str,as_json,show_all bool,raw_args const *Vec<str>,st,n uint) int uses io alloc mem:
- use queries=vec.new<str>();use all_terms=vec.new<Term>()
- multi_hint=false; spaced_args=0
- for a in *raw_args:
-  q=str.trim(a)
-  if q.len>0 && (str.contains(q," ") || str.contains(q,"\t")): spaced_args++
-  _push_query_arg(a,&queries,&multi_hint)
- if spaced_args>=2: multi_hint=true
+ parsed,multi_hint=_query_args(raw_args)
+ use queries=parsed
+ use all_terms=vec.new<Term>()
  for q in queries: _push_words(q,&all_terms)
  if all_terms.len==0: return check_usage(st,n,FIND_USAGE)
  paths=modules(sp,sdir) !_: return query_error(sdir,"qq find: cannot list directory",as_json)
