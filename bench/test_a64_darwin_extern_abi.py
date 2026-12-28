@@ -465,7 +465,7 @@ def main():
         return bool(failures)
 
     with tempfile.TemporaryDirectory(prefix="qq-a64-darwin-abi-") as name:
-        work = Path(name)
+        work = Path(name).resolve()
         probe = build_probe(qq, ROOT, work, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
         folder = args.out_dir.resolve() if args.out_dir is not None else work / "runs"
         folder.mkdir(parents=True, exist_ok=True)
