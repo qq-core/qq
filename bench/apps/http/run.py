@@ -15,7 +15,7 @@ import sys
 from tempfile import mkdtemp
 
 from build import LABEL, ROOT, digest, fingerprints, tool, verify_reference_receipts
-from apps.flagship import check_compiler, order
+from apps.flagship import check_compiler, order, parse_build_json
 from apps.runtime import capture_runtime
 from check import PROFILES, bodies, require, response_bytes, workload
 from load import RSS, WINDOW_CLIENT, metrics, sample, validate, verify_client_usage, window_bounds
@@ -52,7 +52,6 @@ def hardware(server, client):
 
 
 def verify_qq_release(build, row, compiler):
-    from apps.flagship import parse_build_json
     from verify_receipts import check_receipt_schema
 
     args = row["build"]
@@ -154,7 +153,7 @@ def schedule(names, connections, workers, rounds):
 
 
 def read(path):
-    return json.loads(path.read_bytes())
+    return parse_build_json(path.read_bytes())
 
 
 def save(path, data):
@@ -197,7 +196,7 @@ def recorded(out):
         return []
     lines = log.read_bytes()
     require(not lines or lines.endswith(b"\n"), "incomplete sample log")
-    return [json.loads(s) for s in lines.splitlines()]
+    return [parse_build_json(line) for line in lines.splitlines()]
 
 
 def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):

@@ -29,6 +29,19 @@ def accepted_sample(cpus, load_cpus, tasks, connections, requests, pending):
 
 
 class ResumeRetentionTest(unittest.TestCase):
+    def test_duplicate_fields_in_saved_metadata_and_samples_are_rejected(self):
+        with TemporaryDirectory() as temp:
+            out = Path(temp)
+            cfg = dict(rounds=1, requests=12_000, smoke=True, connections=[64], workers=[1],
+                       hardware=dict(server_cpus=[0], load_cpus=[1]))
+            settings, journal = out / "settings.json", out / "samples.ndjson"
+            settings.write_text(json.dumps(cfg).replace('"rounds": 1', '"rounds": 12, "rounds": 1', 1))
+            journal.write_text('{"vmhwm_kib": 4096, "vmhwm_kib": 2048}\n')
+            with self.subTest(reader="settings"), self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+                run.read_settings(out)
+            with self.subTest(reader="sample journal"), self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+                run.recorded(out)
+
     def test_unrecorded_captures_survive_retries_and_are_excluded_from_the_seal(self):
         with TemporaryDirectory() as temp:
             work = Path(temp)
