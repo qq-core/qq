@@ -20,18 +20,24 @@ pkg struct CancelWatch:
  _hub par.SharedLock<_WaitHub>
  _slot uint
 
-struct _CancelLink: token par.Shared<sync.Atomic>,parent ?par.Shared<_CancelLink>
+struct _CancelLink: flag sync.Atomic,parent ?par.Shared<_CancelLink>
 // Context metadata is immutable. The flag and wake hub manage their own synchronization.
-struct _ContextState: deadline ?time.Instant,canceled ?par.Shared<sync.Atomic>,parents ?par.Shared<_CancelLink>,hub par.SharedLock<_WaitHub>
+struct _ContextState:
+ deadline ?time.Instant
+ chain ?par.Shared<_CancelLink>
+ hub par.SharedLock<_WaitHub>
+ owns_cancel bool
 struct Context: _state par.Shared<_ContextState>
 
 _hub() par.SharedLock<_WaitHub> uses alloc sync: par.shared_lock(_WaitHub{watches=vec.new<_WatchSlot>()})
 
-_new(dl ?time.Instant,canceled ?par.Shared<sync.Atomic>,parents ?par.Shared<_CancelLink>,hub par.SharedLock<_WaitHub>) Context uses alloc sync:
- Context{_state=par.shared(_ContextState{deadline=dl,canceled=canceled,parents=parents,hub=hub})}
+_new(dl ?time.Instant,parent ?par.Shared<_CancelLink>,
+ hub par.SharedLock<_WaitHub>,owns_cancel bool) Context uses alloc sync:
+ chain ?par.Shared<_CancelLink>=if owns_cancel: par.shared(_CancelLink{flag=sync.atomic(0) =parent}) else: parent
+ Context{_state=par.shared(_ContextState{deadline=dl =chain =hub =owns_cancel})}
 
 /// Create a context with no deadline or cancellation parent.
-background() Context uses alloc sync: _new(none,none,none,_hub())
+background() Context uses alloc sync: _new(none,none,_hub(),false)
 
 /// Clone a context handle. Both handles observe the same deadline and cancellation state.
 Context.clone() Context uses sync: Context{_state=_state.clone()}
@@ -42,8 +48,8 @@ with_deadline(parent ?*Context,dl time.Instant) Context uses alloc sync:
   use_dl ?time.Instant=dl
   if prev=p.deadline(): if prev.ns<dl.ns: use_dl=prev
   hub,chain=_parent_parts(p._state.as_ref())
-  return _new(use_dl,none,chain,hub)
- _new(dl,none,none,_hub())
+  return _new(use_dl,chain,hub,false)
+ _new(dl,none,_hub(),false)
 
 /// Set a timeout from now, preserving any earlier inherited deadline.
 with_timeout(parent ?*Context,d time.Dur) Context uses alloc io sync:
@@ -54,20 +60,17 @@ with_cancel(parent ?*Context) Context uses alloc sync:
  if p=parent:
   dl=p.deadline()
   hub,chain=_parent_parts(p._state.as_ref())
-  token=par.shared(sync.atomic(0))
-  return _new(dl,token,chain,hub)
- token=par.shared(sync.atomic(0))
- _new(none,token,none,_hub())
+  return _new(dl,chain,hub,true)
+ _new(none,none,_hub(),true)
 
 _deep_context(parent *Context,n uint) Context uses alloc sync:
  if n==0: return parent.clone()
  child=with_cancel(parent)
  _deep_context(&child,n-1)
 
-_parent_parts(s const *_ContextState) (par.SharedLock<_WaitHub>,?par.Shared<_CancelLink>) uses alloc sync:
+_parent_parts(s const *_ContextState) (par.SharedLock<_WaitHub>,?par.Shared<_CancelLink>) uses sync:
  chain ?par.Shared<_CancelLink>=none
- if link=s.parents: chain=link.clone()
- if token=s.canceled: chain=par.shared(_CancelLink{token=token.clone(),parent=chain})
+ if link=opt.as_ref(&s.chain): chain=link.clone()
  (s.hub.clone(),chain)
 
 /// Return the effective monotonic deadline, or none if no deadline applies.
@@ -75,9 +78,7 @@ Context.deadline() ?time.Instant:
  _state.as_ref().deadline
 
 // The parent chain holds only cancellation tokens. Deadline-only ancestors add no links.
-pkg Context.can_cancel() bool:
- s=_state.as_ref()
- s.canceled!=none||s.parents!=none
+pkg Context.can_cancel() bool: _state.as_ref().chain!=none
 
 /// Return none without a deadline, zero once it has elapsed.
 Context.remaining() ?time.Dur uses io:
@@ -151,20 +152,20 @@ _wake_cancel(s const *_ContextState) uses sync:
 /// wakes waiters on this context and its descendants.
 Context.cancel() uses sync:
  s=_state.as_ref()
- if token=opt.as_ref(&s.canceled):
-  flag=token.as_ref()
+ if !s.owns_cancel: return
+ if link=opt.as_ref(&s.chain):
+  flag=&link.as_ref().flag
   if flag.load()==0&&flag.cas(0,1)==0: _wake_cancel(s)
 
 /// Return true if this context or an ancestor has been canceled.
 Context.is_canceled() bool uses sync:
  s=_state.as_ref()
- if token=opt.as_ref(&s.canceled): if token.as_ref().load()!=0: return true
  // The context owns the first link. Each link owns the next.
- chain=opt.as_ref(&s.parents)
+ chain=opt.as_ref(&s.chain)
  while true:
   link=chain else: return false
   node=link.as_ref()
-  if node.token.as_ref().load()!=0: return true
+  if node.flag.load()!=0: return true
   chain=opt.as_ref(&node.parent)
  false
 
@@ -194,10 +195,7 @@ _CancelLink._take_parent() ?_CancelLink uses alloc sync:
 _CancelLink.close() uses alloc sync:
  // Release uniquely held ancestors in a loop. A shared ancestor remains live.
  pending=_take_parent()
- token.close()
- while node=pending:
-  // The local node closes its token after its parent handle has been released.
-  pending=node._take_parent()
+ while node=pending: pending=node._take_parent()
 
 _wait_context(c Context) uses alloc sync: c.wait_cancelled()
 struct _WaitContextArg: ctx Context,ready par.Shared<sync.Atomic>
@@ -245,12 +243,25 @@ test "shared cancellation wakes all waiters":
  scope.wait()
  assert(ctx.is_canceled())
 
+_deadline_children(root *Context) (Context,Context) uses alloc sync:
+ parent=with_cancel(root)
+ bound=with_deadline(&parent,time.Instant{ns=0})
+ (with_deadline(&bound,time.Instant{ns=1}),with_deadline(&bound,time.Instant{ns=2}))
+
+_surviving_deadline(root *Context) Context uses alloc sync:
+ child,peer=_deadline_children(root)
+ assert(peer.can_cancel()&&!peer.is_canceled())
+ child
+
 test "ancestor cancellation wakes a child waiter":
- parent=with_cancel(none)
- child=with_deadline(&parent,time.Instant{ns=0})
- assert(parent.can_cancel()&&child.can_cancel())
+ root=with_cancel(none)
+ child=_surviving_deadline(&root)
+ assert(root.can_cancel()&&child.can_cancel())
+ assert((child.deadline()??time.Instant{ns=1}).ns==0)
+ child.cancel()
+ assert(!child.is_canceled()&&!root.is_canceled())
  waiter=par.go_void(_wait_context,child.clone())?
- parent.cancel()
+ root.cancel()
  waiter.join()
  assert(child.is_canceled()&&child.is_expired())
 
