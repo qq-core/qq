@@ -12,8 +12,9 @@ check_expr(fc *FnCtx, id uint, exp uint) uint uses alloc mem io:
  check_expr_m(fc, id, exp, 0)
 
 check_expr_m(fc *FnCtx, id uint, exp uint, mode uint) uint uses alloc mem io:
- ctx = fc.sm.ctx; k = ctx.exprs[id].kind
+ k=fc.sm.ctx.exprs[id].kind
  if mode==MODE_WRITE && k!=EK_IDENT: closure.retire_place(fc,id)
+ ctx=fc.sm.ctx
  fc.sm.einfo[id].fallible = false; fc.sm.einfo[id].err_n = 0; fc.sm.einfo[id].arr_flags = 0; fc.sm.einfo[id].mem_ops&=~MEM_READONLY
  if k == EK_IDENT:
   idx = fc.lookup(ctx.exprs[id].s)
