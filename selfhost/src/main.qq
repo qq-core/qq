@@ -207,6 +207,7 @@ _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,un
  if _is_rv32_raw(tgt):
   use r = rv32_gen.emit_raw_ex(sm, entry, release, unchecked)
   return if write_buf_out(out, r.ok, r.err, &r.data, false): 0 else: 1
+ reuse=reuse||mod_cache_c_build.reuse(tgt,release,is_test,runner!=none,groups.len)
  if _is_wasm(tgt) || _is_web(tgt) || _is_wasi(tgt):
   use r = wasm_gen.emit_wasm_ex(sm, entry, release, is_test, unchecked, _is_web(tgt), exports, _is_wasi(tgt), trace, simd)
   if !write_buf_out(out,r.ok,r.err,&r.data,false) || !wasm_bind.write_files(sp,out,&r.bindings): return 1
