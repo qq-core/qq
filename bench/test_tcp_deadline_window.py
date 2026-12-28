@@ -32,17 +32,25 @@ read_case(rx *net.TcpStream,tx *net.TcpStream,mode str) int uses io net:
  0
 
 write_case(tx *net.TcpStream,rx *net.TcpStream,mode str) int uses io net:
+ fast=mode=="write-fast"
+ if fast: tx.set_nonblock(true)?
  dl=net.deadline_after(15_000)?
  buf byte[1]
  n=tx.write_str_deadline("x",dl) !net {
-  if mode=="write-ready"||tx.open: return 51
+  if (mode=="write-ready"||fast)||tx.open: return 51
   if net.deadline_remaining(dl)!=(if mode=="write-early":15000 else:0): return 52
   if mode=="write-late"&&rx.read_into(buf[..])?!=0: return 56
   return 0
  }
- if mode!="write-ready"||n!=1||!tx.open||tx.nonblock: return 53
- if net.deadline_remaining(dl)!=5000: return 54
+ if (mode!="write-ready"&&!fast)||n!=1||!tx.open||tx.nonblock!=fast: return 53
+ if net.deadline_remaining(dl)!=(if fast:15000 else:5000): return 54
  if rx.read_into(buf[..])?!=1||buf[0]!='x': return 55
+ if fast:
+  _=tx.write_str_deadline("y",clock_ns()) !net {
+   if tx.open||tx.nonblock||tx.fd>=0||rx.read_into(buf[..])?!=0: return 57
+   return 0
+  }
+  return 58
  0
 
 main() int uses io net:
@@ -57,22 +65,24 @@ main() int uses io net:
 
 
 def check(command, preload, first_window):
-    for direction in ("read", "write"):
-        for finish in ("ready", "expiry", "early", "late"):
-            mode = f"{direction}-{finish}"
-            settings = {
-                "QQ_STD": str(ROOT / "std"),
-                "LD_PRELOAD": str(preload),
-                "QQ_TCP_WINDOW_CASE": mode,
-            }
-            result = subprocess.run(
-                [*command, mode], cwd=ROOT, env=settings, capture_output=True, timeout=10,
-            )
+    modes = [f"{direction}-{finish}" for direction in ("read", "write")
+             for finish in ("ready", "expiry", "early", "late")]
+    for mode in [*modes, "write-fast"]:
+        settings = {
+            "QQ_STD": str(ROOT / "std"),
+            "LD_PRELOAD": str(preload),
+            "QQ_TCP_WINDOW_CASE": mode,
+        }
+        result = subprocess.run(
+            [*command, mode], cwd=ROOT, env=settings, capture_output=True, timeout=10,
+        )
+        expected = b""
+        if mode != "write-fast":
             expected = f"tcp deadline poll {first_window}\n".encode()
-            if finish != "early":
+            if not mode.endswith("-early"):
                 expected += b"tcp deadline poll 5000\n"
-            if (result.returncode, result.stdout, result.stderr) != (0, b"", expected):
-                raise AssertionError((mode, result))
+        if (result.returncode, result.stdout, result.stderr) != (0, b"", expected):
+            raise AssertionError((mode, result))
 
 
 def main():
