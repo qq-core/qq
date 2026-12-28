@@ -27,12 +27,17 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def check_frames(stderr: str, path: str, inner_line: int, main_line: int):
     frames = [s.strip() for s in stderr.splitlines() if s.strip().startswith("in ")]
     sites = [("inner", inner_line), ("outer", 6), ("main", main_line)]
     if inner_line == 3:
         sites.insert(0, ("at", 12))
-    assert frames == [f"in {fn} ({path}:{n})" for fn, n in sites], stderr
+    require(frames == [f"in {fn} ({path}:{n})" for fn, n in sites], stderr)
 
 
 def test_x64_assert_guard(qq: str, td: Path):
@@ -52,14 +57,14 @@ def test_x64_assert_guard(qq: str, td: Path):
     )
     for opts in ([], ["--release"], ["--release", "-g"]):
         r = run([qq, "build", "-t", target, "--verify-output", *opts, "-o", exe, src])
-        assert r.returncode == 0, r.stderr
+        require(r.returncode == 0, r.stderr)
         if runner is None:
             continue
         for n in (0, 1, 64):
             out = run([*runner, exe, "a" * n])
-            assert (out.returncode, out.stdout, out.stderr) == (0, f"{n + 1}\n", ""), out
+            require((out.returncode, out.stdout, out.stderr) == (0, f"{n + 1}\n", ""), out)
         trap = run([*runner, exe, "a" * 65])
-        assert (trap.returncode, trap.stdout) == (1, ""), trap
+        require((trap.returncode, trap.stdout) == (1, ""), trap)
         expected = "qq trap 0x01\n"
         if "-g" in opts:
             expected = (
@@ -69,7 +74,7 @@ def test_x64_assert_guard(qq: str, td: Path):
             )
         elif "--release" in opts:
             expected = "qq trap 0x01 (assert) at assert_guard.qq:3\n"
-        assert trap.stderr == expected, trap
+        require(trap.stderr == expected, trap)
 
 
 def test_trap_backtraces(qq: str, td: Path):
@@ -101,8 +106,8 @@ def test_trap_backtraces(qq: str, td: Path):
         "at(xs const []uint, i uint) uint: xs[i]\n"
     )
     r = run([qq, "run", "-t", "interp", str(p)])
-    assert r.returncode == 1, r
-    assert r.stderr.startswith(f"qq trap 5 (bounds) at {p}:4"), r.stderr
+    require(r.returncode == 1, r)
+    require(r.stderr.startswith(f"qq trap 5 (bounds) at {p}:4"), r.stderr)
     check_frames(r.stderr, str(p), 4, 10)
     for target in ("aarch64-linux", "riscv64-linux"):
         runner = direct_runner(target, ROOT)
@@ -110,11 +115,11 @@ def test_trap_backtraces(qq: str, td: Path):
             continue
         exe = td / f"trap_{target}"
         c = run([qq, "build", "-t", target, "--release", "-g", "--verify-output", "-o", str(exe), str(p)])
-        assert c.returncode == 0, c.stderr
+        require(c.returncode == 0, c.stderr)
         trace = run([*runner, str(exe)])
-        assert trace.returncode == 1, trace
-        assert trace.stderr.startswith("qq trap 0x05 (bounds)\n"), trace.stderr
-        assert "index 18446744073709551615 >= len 3\n" in trace.stderr, trace.stderr
+        require(trace.returncode == 1, trace)
+        require(trace.stderr.startswith("qq trap 0x05 (bounds)\n"), trace.stderr)
+        require("index 18446744073709551615 >= len 3\n" in trace.stderr, trace.stderr)
         check_frames(trace.stderr, p.name, 4, 10)
     test_x64_traps(qq, p, build_checked)
     test_x64_assert_guard(qq, td)
@@ -127,27 +132,27 @@ def test_trap_backtraces(qq: str, td: Path):
         "main() uint: boom(80)\n"
     )
     r2 = run([qq, "run", "-t", "interp", str(rec)])
-    assert r2.returncode == 1, r2
-    assert "qq trap 1 (assert)" in r2.stderr, r2.stderr
-    assert "... (stack truncated)" in r2.stderr, r2.stderr
+    require(r2.returncode == 1, r2)
+    require("qq trap 1 (assert)" in r2.stderr, r2.stderr)
+    require("... (stack truncated)" in r2.stderr, r2.stderr)
     for target in ("aarch64-linux", "riscv64-linux"):
         runner = direct_runner(target, ROOT)
         if runner is None:
             continue
         exe = td / f"rec_{target}"
         c = run([qq, "build", "-t", target, "--release", "-g", "--verify-output", "-o", exe, rec])
-        assert c.returncode == 0, c.stderr
+        require(c.returncode == 0, c.stderr)
         trace = run([*runner, str(exe)])
-        assert trace.returncode == 1, trace
-        assert trace.stderr.count("  in boom (rec.qq:") == 64, trace.stderr
-        assert trace.stderr.endswith("  ... (stack truncated)\n"), trace.stderr
+        require(trace.returncode == 1, trace)
+        require(trace.stderr.count("  in boom (rec.qq:") == 64, trace.stderr)
+        require(trace.stderr.endswith("  ... (stack truncated)\n"), trace.stderr)
     if x64_runner is not None:
         exe = td / "rec"
         build_checked(rec, exe, release=True)
         trace = run([*x64_runner, exe])
-        assert trace.returncode == 1, trace
-        assert trace.stderr.count("  in boom (rec.qq:") == 64, trace.stderr
-        assert trace.stderr.endswith("  ... (stack truncated)\n"), trace.stderr
+        require(trace.returncode == 1, trace)
+        require(trace.stderr.count("  in boom (rec.qq:") == 64, trace.stderr)
+        require(trace.stderr.endswith("  ... (stack truncated)\n"), trace.stderr)
 
 
 def test_interp_division_sites(qq: str, td: Path):
@@ -166,13 +171,13 @@ def test_interp_division_sites(qq: str, td: Path):
     )
     for args, line in (([], 6), (["remainder"], 3)):
         r = run([qq, "run", "-t", "interp", str(p), "--", *args])
-        assert (r.returncode, r.stdout, r.stderr) == (
+        require((r.returncode, r.stdout, r.stderr) == (
             1,
             "",
             f"qq trap 16 (div0) at {p}:{line}\n  in read ({p}:{line})\n  in main ({p}:10)\n",
-        ), r
+        ), r)
     ok = run([qq, "run", "-t", "interp", str(p), "--", "one", "two", "three"])
-    assert (ok.returncode, ok.stdout, ok.stderr) == (0, "12\n", ""), ok
+    require((ok.returncode, ok.stdout, ok.stderr) == (0, "12\n", ""), ok)
 
 
 def build_elf_pair(qq: str, p: Path, target: str, build_checked=None):
@@ -184,29 +189,30 @@ def build_elf_pair(qq: str, p: Path, target: str, build_checked=None):
             build_checked(p, dest)
             continue
         r = run([*cmd, *flags, "-o", str(dest), str(p)])
-        assert r.returncode == 0, r.stderr
-    assert sha256(g1) == sha256(g2), f"{target} -g and verified --debug builds differ"
+        require(r.returncode == 0, r.stderr)
+    if not (sha256(g1) == sha256(g2)):
+        raise AssertionError(f"{target} -g and verified --debug builds differ")
     return plain, g2
 
 
 def test_x64_traps(qq: str, p: Path, build_checked):
     target = "x86_64-linux"
     plain, debug = build_elf_pair(qq, p, target, build_checked)
-    assert p.parent.name.encode() not in debug.read_bytes(), "source directory leaked"
+    require(p.parent.name.encode() not in debug.read_bytes(), "source directory leaked")
     runner = direct_runner(target, ROOT)
     if runner is None:
         return
     compact = run([*runner, str(plain)])
-    assert compact.returncode == 1 and compact.stderr == "qq trap 0x05\n", compact
+    require(compact.returncode == 1 and compact.stderr == "qq trap 0x05\n", compact)
     for args, reason, inner_line, main_line, index in (
         ([], "0x05 (bounds)", 4, 10, 2**64 - 1),
         (["a"], "0x01 (assert)", 2, 11, None),
         (["a", "b"], "0x05 (bounds)", 3, 11, 3),
     ):
         r = run([*runner, str(debug), *args])
-        assert r.returncode == 1 and r.stderr.startswith(f"qq trap {reason}"), r
+        require(r.returncode == 1 and r.stderr.startswith(f"qq trap {reason}"), r)
         if index is not None:
-            assert f"index {index} >= len 3" in r.stderr, r.stderr
+            require(f"index {index} >= len 3" in r.stderr, r.stderr)
         check_frames(r.stderr, p.name, inner_line, main_line)
 
 
@@ -216,7 +222,7 @@ def build_x64_oom(qq: str, td: Path, name: str, source: str, debug=True):
     flags = ["-g"] if debug else []
     build = run([qq, "build", "-t", "x86_64-linux", "--release", "--verify-output",
                  *flags, "-o", str(exe), str(src)])
-    assert build.returncode == 0, build.stderr
+    require(build.returncode == 0, build.stderr)
     return exe
 
 
@@ -236,7 +242,7 @@ main() uint uses alloc io:
     debug = build_x64_oom(qq, td, "oom_sites", source)
     plain = build_x64_oom(qq, td, "oom_sites", source, debug=False)
     compact = run([*runner, plain])
-    assert (compact.returncode, compact.stdout, compact.stderr) == (1, "", "qq trap 0x12\n"), compact
+    require((compact.returncode, compact.stdout, compact.stderr) == (1, "", "qq trap 0x12\n"), compact)
     header = "qq trap 0x12 (oom)\n"
     recur = "  in recur (oom_sites.qq:2)\n"
     for argv, expected in (
@@ -245,7 +251,7 @@ main() uint uses alloc io:
         (["x", "y"], "  in recur (oom_sites.qq:3)\n" + recur * 63 + "  ... (stack truncated)\n"),
     ):
         trace = run([*runner, debug, *argv])
-        assert (trace.returncode, trace.stdout, trace.stderr) == (1, "", header + expected), trace
+        require((trace.returncode, trace.stdout, trace.stderr) == (1, "", header + expected), trace)
 
     startup = build_x64_oom(qq, td, "oom_startup", """initial() uint:
  n=0
@@ -259,7 +265,7 @@ main() uint uses alloc state:
 """)
     trace = run([*runner, startup])
     expected = header + "  in main (oom_startup.qq:8)\n"
-    assert (trace.returncode, trace.stdout, trace.stderr) == (1, "", expected), trace
+    require((trace.returncode, trace.stdout, trace.stderr) == (1, "", expected), trace)
 
 
 def run_x64_oom_after_ready(exe: Path, *args):
@@ -270,7 +276,7 @@ def run_x64_oom_after_ready(exe: Path, *args):
                           stderr=subprocess.PIPE) as proc:
         try:
             ready, _, _ = select.select([proc.stdout], [], [], 10)
-            assert ready and proc.stdout.read(1) == b"R", "allocation fixture did not reach its gate"
+            require(ready and proc.stdout.read(1) == b"R", "allocation fixture did not reach its gate")
             status = Path(f"/proc/{proc.pid}/status").read_text()
             vm_kib = next(int(line.split()[1]) for line in status.splitlines() if line.startswith("VmSize:"))
             cap = (vm_kib + 32) * 1024
@@ -296,10 +302,10 @@ def test_x64_oom_mmap(qq: str, td: Path):
  3
 """)
     trace = run_x64_oom_after_ready(realloc)
-    assert trace == (1, b"", "qq trap 0x12 (oom)\n  in main (oom_realloc.qq:9)\n"), trace
+    require(trace == (1, b"", "qq trap 0x12 (oom)\n  in main (oom_realloc.qq:9)\n"), trace)
     # Allocating inside an unrecorded runtime helper keeps the compact reason.
     trace = run_x64_oom_after_ready(realloc, "mutex")
-    assert trace == (1, b"", "qq trap 0x12\n"), trace
+    require(trace == (1, b"", "qq trap 0x12\n"), trace)
 
     worker = build_x64_oom(qq, td, "oom_worker", """worker(n uint) uses alloc io mem:
  _=write_fd(1,"R".ptr,1)
@@ -313,16 +319,16 @@ main() uint uses alloc io mem sync:
  3
 """)
     trace = run_x64_oom_after_ready(worker)
-    assert trace == (1, b"", "qq trap 0x12 (oom)\n  in worker (oom_worker.qq:5)\n"), trace
+    require(trace == (1, b"", "qq trap 0x12 (oom)\n  in worker (oom_worker.qq:5)\n"), trace)
 
 
 def check_dsym(image: Path, source: str) -> str:
     dwarf = Path(f"{image}.dSYM") / "Contents" / "Resources" / "DWARF" / image.name
     uuids = run(["xcrun", "dwarfdump", "--uuid", str(image), str(dwarf)])
     ids = [row.split()[1] for row in uuids.stdout.splitlines() if row.startswith("UUID:")]
-    assert uuids.returncode == 0 and len(ids) == 2 and ids[0] == ids[1], uuids
+    require(uuids.returncode == 0 and len(ids) == 2 and ids[0] == ids[1], uuids)
     lines = run(["xcrun", "dwarfdump", "--debug-line", str(dwarf)])
-    assert lines.returncode == 0 and source in lines.stdout, lines
+    require(lines.returncode == 0 and source in lines.stdout, lines)
     return ids[0]
 
 
@@ -337,14 +343,17 @@ def test_c11_and_native_debuginfo(qq: str, td: Path):
     )
     c_plain = td / "plain.c"
     c_dbg = td / "dbg.c"
-    assert run([qq, "build", "-t", "c11", "-o", str(c_plain), str(p)]).returncode == 0
-    assert run([qq, "build", "-t", "c11", "-g", "-o", str(c_dbg), str(p)]).returncode == 0
-    assert "#line " not in c_plain.read_text()
+    if not (run([qq, "build", "-t", "c11", "-o", str(c_plain), str(p)]).returncode == 0):
+        raise AssertionError
+    if not (run([qq, "build", "-t", "c11", "-g", "-o", str(c_dbg), str(p)]).returncode == 0):
+        raise AssertionError
+    if not ("#line " not in c_plain.read_text()):
+        raise AssertionError
     dbg_txt = c_dbg.read_text()
-    assert '"std/math.qq"' in dbg_txt, dbg_txt
-    assert f'#line 1 "{p}"' in dbg_txt, dbg_txt
-    assert f'#line 2 "{p}"' in dbg_txt, dbg_txt
-    assert f'#line 3 "{p}"' in dbg_txt, dbg_txt
+    require('"std/math.qq"' in dbg_txt, dbg_txt)
+    require(f'#line 1 "{p}"' in dbg_txt, dbg_txt)
+    require(f'#line 2 "{p}"' in dbg_txt, dbg_txt)
+    require(f'#line 3 "{p}"' in dbg_txt, dbg_txt)
 
     # A breakpoint inside a constant-foldable call needs the unoptimized body.
     b1 = td / "nat_g1"
@@ -355,32 +364,35 @@ def test_c11_and_native_debuginfo(qq: str, td: Path):
     shutil.copytree(ROOT / "std", sdk, symlinks=True)
     r2 = subprocess.run([qq, "build", "-t", "native", "-g", "-O0", "-o", str(b2), str(p)], cwd=ROOT,
                         env=dict(os.environ, QQ_STD=str(sdk)), capture_output=True, text=True)
-    assert r1.returncode == 0 and r2.returncode == 0, r1.stderr + r2.stderr
+    if not (r1.returncode == 0 and r2.returncode == 0):
+        raise AssertionError(r1.stderr + r2.stderr)
     out = run([str(b1)])
-    assert out.returncode == 0 and out.stdout.strip() == "42", out
-    assert sha256(b1) == sha256(b2), "native -g binary not deterministic"
+    require(out.returncode == 0 and out.stdout.strip() == "42", out)
+    require(sha256(b1) == sha256(b2), "native -g binary not deterministic")
     if sys.platform == "darwin":
         first = check_dsym(b1, "dbg.qq")
-        assert check_dsym(b2, "math.qq") == first
+        require(check_dsym(b2, "math.qq") == first, "relocated SDK changed the dSYM UUID")
         note = Path(f"{b2}.dSYM") / "keep"
         note.write_text("unrelated")
         replacement = td / "replacement.qq"
         replacement.write_text("main() uint: 17\n")
         alias = p.parent / ".." / b2.name
         rebuilt = run([qq, "build", "-g", "-O0", "-t", "native", "-o", str(alias), str(replacement)])
-        assert rebuilt.returncode == 0 and note.read_text() == "unrelated", rebuilt
-        assert check_dsym(b2, replacement.name) != first and run([str(b2)]).returncode == 17
+        require(rebuilt.returncode == 0 and note.read_text() == "unrelated", rebuilt)
+        require(check_dsym(b2, replacement.name) != first and run([str(b2)]).returncode == 17,
+                "stale executable or dSYM")
     elif shutil.which("readelf"):
         sec = run(["readelf", "-S", str(b1)])
-        assert ".debug_info" in sec.stdout and ".debug_line" in sec.stdout, sec.stdout
+        require(".debug_info" in sec.stdout and ".debug_line" in sec.stdout, sec.stdout)
         lines = run(["readelf", "--debug-dump=rawline", str(b2)])
-        assert "math.qq" in lines.stdout and str(sdk) not in lines.stdout, lines.stdout
+        require("math.qq" in lines.stdout and str(sdk) not in lines.stdout, lines.stdout)
     if shutil.which("strings"):
         st = run(["strings", str(b1)])
-        assert "/qq_link." not in st.stdout, "temp staging dir leaked into native -g binary"
+        require("/qq_link." not in st.stdout, "temp staging dir leaked into native -g binary")
     if shutil.which("gdb"):
         g = run(["gdb", "-batch", "-ex", f"break {p.name}:1", "-ex", "run", "-ex", "bt", str(b1)])
-        assert g.returncode == 0 and f"{p}:1" in g.stdout and f"{p}:3" in g.stdout, g.stdout + g.stderr
+        if not (g.returncode == 0 and f"{p}:1" in g.stdout and f"{p}:3" in g.stdout):
+            raise AssertionError(g.stdout + g.stderr)
 
 
 
@@ -396,53 +408,26 @@ def test_elf_sdk_collision(qq: str, td: Path, target: str):
     relative = None
     for entry in ("std/fs.qq", local):
         build = run([qq, "build", "-t", target, "--profile", "-o", exe, entry], cwd=project)
-        assert build.returncode == 0, build.stderr
+        require(build.returncode == 0, build.stderr)
         data = exe.read_bytes()
         if relative is not None:
-            assert data == relative, target
+            require(data == relative, target)
         relative = data
         symbols = run(["nm", "-n", exe], cwd=project)
-        assert symbols.returncode == 0, symbols.stderr
+        require(symbols.returncode == 0, symbols.stderr)
         pcs = {row[2]: row[0] for line in symbols.stdout.splitlines() if len(row := line.split()) == 3}
         found = run(["addr2line", "-e", exe, pcs["main"], pcs["std_fs.path_kind"]], cwd=project)
-        assert found.returncode == 0, found.stderr
+        require(found.returncode == 0, found.stderr)
         paths = [project / line.rsplit(":", 1)[0] for line in found.stdout.splitlines()]
-        assert [path.resolve() for path in paths] == [local.resolve(), sdk], (target, entry, found.stdout)
+        if not ([path.resolve() for path in paths] == [local.resolve(), sdk]):
+            raise AssertionError((target, entry, found.stdout))
 
     if target == "x86_64-linux" and shutil.which("gdb"):
         shown = run(["gdb", "-nx", "-batch", "-iex", "set auto-load off", exe,
                      "-ex", f"set substitute-path std {sdk.parent}",
                      "-ex", f"list *0x{pcs['main']}", "-ex", f"list *0x{pcs['std_fs.path_kind']}"], cwd=project)
-        assert shown.returncode == 0, shown
-        assert "import std/fs as sdk" in shown.stdout and "path_kind(path str)" in shown.stdout, shown
-
-
-def test_elf_relative_sdk(qq: str, td: Path, target: str):
-    if not all(shutil.which(tool) for tool in ("addr2line", "nm")):
-        return
-    project = (td / "sdk-relative").resolve()
-    local = project / "std/fs.qq"
-    local.parent.mkdir(parents=True, exist_ok=True)
-    local.write_text("mark_local(n uint) uint: n+1\n")
-    entry = project / "main.qq"
-    entry.write_text('import "./std/fs" as local\nimport debug_sdk_bridge as bridge\n'
-                     'main() uint uses io: local.mark_local(args_len())+bridge.mark(args_len())\n')
-    build = project / "build"
-    sdk = build / "vendor/sdk"
-    sdk.mkdir(parents=True, exist_ok=True)
-    (sdk / "fs.qq").write_text("mark_sdk(n uint) uint: n+2\n")
-    (sdk / "debug_sdk_bridge.qq").write_text('import std/fs as sdk\nmark(n uint) uint: sdk.mark_sdk(n)\n')
-    exe = build / target
-    result = subprocess.run([qq, "build", "-t", target, "--profile", "-o", exe, entry], cwd=build,
-                            env=os.environ | {"QQ_STD": "vendor/sdk"}, capture_output=True, text=True)
-    assert result.returncode == 0, result.stderr
-    symbols = run(["nm", "-n", exe], cwd=project)
-    assert symbols.returncode == 0, symbols.stderr
-    pcs = {row[2]: row[0] for line in symbols.stdout.splitlines() if len(row := line.split()) == 3}
-    found = run(["addr2line", "-e", exe, pcs["fs.mark_local"], pcs["std_fs.mark_sdk"]], cwd=project)
-    assert found.returncode == 0, found.stderr
-    paths = [project / line.rsplit(":", 1)[0] for line in found.stdout.splitlines()]
-    assert [path.resolve() for path in paths] == [local, sdk / "fs.qq"], (target, found.stdout)
+        require(shown.returncode == 0, shown)
+        require("import std/fs as sdk" in shown.stdout and "path_kind(path str)" in shown.stdout, shown)
 
 
 def test_elf_symtab(qq: str, td: Path, target: str):
@@ -458,33 +443,34 @@ def test_elf_symtab(qq: str, td: Path, target: str):
     )
     plain, g1 = build_elf_pair(qq, p, target)
     data = g1.read_bytes()
-    assert b".symtab\0" not in plain.read_bytes() and b".symtab\0" in data and b".strtab\0" in data, target
+    require(b".symtab\0" not in plain.read_bytes() and b".symtab\0" in data and b".strtab\0" in data, target)
     runner = direct_runner(target, ROOT)
     if runner is not None:
         out = run([*runner, str(g1)])
-        assert out.returncode == 0 and out.stdout.strip() == "42", out
+        require(out.returncode == 0 and out.stdout.strip() == "42", out)
     if shutil.which("nm"):
         nm_g = run(["nm", "-n", str(g1)])
-        assert nm_g.returncode == 0, nm_g.stderr
+        require(nm_g.returncode == 0, nm_g.stderr)
         for sym in (" T foo", " T twin", " T main", " T _start"):
-            assert sym in nm_g.stdout, f"missing {sym!r} in nm output:\n{nm_g.stdout}"
+            if not (sym in nm_g.stdout):
+                raise AssertionError(f"missing {sym!r} in nm output:\n{nm_g.stdout}")
     if shutil.which("readelf"):
         re_s = run(["readelf", "-Ws", str(g1)])
-        assert re_s.returncode == 0 and ".symtab" in re_s.stdout, re_s.stdout
+        require(re_s.returncode == 0 and ".symtab" in re_s.stdout, re_s.stdout)
         rows = [line.split() for line in re_s.stdout.splitlines() if " FUNC " in line]
         funcs = {r[-1]: (int(r[1], 16), int(r[2])) for r in rows}
-        assert funcs["_start"][0] == int.from_bytes(data[24:32], "little"), funcs
+        require(funcs["_start"][0] == int.from_bytes(data[24:32], "little"), funcs)
         for name, following in (("foo", "twin"), ("twin", "main"), ("main", "_start")):
             addr, size = funcs[name]
-            assert size > 0 and addr + size <= funcs[following][0], funcs
+            require(size > 0 and addr + size <= funcs[following][0], funcs)
 
 
 def main():
+    from debuginfo_sdk import test_elf_relative_sdk
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--qq", default=str(ROOT / "bin/qq"))
     args = ap.parse_args()
-    if not __debug__:
-        ap.error("receipt checks require Python assertions")
     with tempfile.TemporaryDirectory(prefix="qq_dbg_") as d:
         td = Path(d)
         test_trap_backtraces(args.qq, td)
@@ -502,7 +488,7 @@ def main():
         for target in ("x86_64-linux", "aarch64-linux", "riscv64-linux"):
             test_elf_symtab(args.qq, td, target)
             test_elf_sdk_collision(args.qq, td, target)
-            test_elf_relative_sdk(args.qq, td, target)
+            test_elf_relative_sdk(args.qq, td, target, run)
             print(f"PASS: {target} -g ELF64 function symbols and verified --debug parity")
 
 
