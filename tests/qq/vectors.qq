@@ -162,6 +162,15 @@ test "Vec extends empty, full and partial ranges with and without growth":
 mut _zst_drops uint = 0
 struct _ZstOwn:
 _ZstOwn.close() uses state { _zst_drops++ }
+test "Vec.set drops one displaced zero-sized owner":
+ _zst_drops=0
+ v=vec.with_cap<_ZstOwn>(2)
+ for _..2: v.push(_ZstOwn{})
+ v.set(1,_ZstOwn{})
+ assert(v.len==2&&_zst_drops==1)
+ v.clear()
+ assert(_zst_drops==3)
+
 test "Vec.into_iter drains owned and zero-sized elements on full and early exit":
  drops=0
  if true:

@@ -94,7 +94,6 @@ Vec<T>.reserve(extra uint) uses alloc:
  need=len+extra;if need>cap: _grow(need)
 
 Vec<T>._grow_one() uses alloc {if len==_UMAX: oom();_grow(len+1)}
-Vec<T>._write_slot(i uint,val T) {trust { *(ptr+i*T.size)=val}}
 Vec<T>._take_slot(i uint) T: trust {load(ptr+i*T.size)}
 
 /// Append `val`, transferring any ownership to the vector and growing it if needed.
@@ -133,13 +132,13 @@ Vec<T>._elem_ptr(i uint,z *uint) *T: trust { (if T.size==0: z as *T else: ptr)+i
 
 /// Replace element `i` with `val`, swapping it in before dropping the old owner. Requires `i<len`.
 Vec<T>.set(i uint,val T):
- assert(i<len)
- if T.has_close:
-  if T.size==0 {_write_slot(i,val);slot.drop_range(ptr,i,i+1)}
-  else:
-   _old=_take_slot(i)
-   trust { *(ptr+i*T.size)=val}
- else: _write_slot(i,val)
+ if T.size==0 {assert(i<len);_old=val}
+ elif T.has_close:
+  assert(i<len)
+  _old=_take_slot(i)
+  trust { *(ptr+i*T.size)=val}
+ else:
+  s=self[..];assert(i<s.len);s[i]=val
 
 /// Store `val` at index `i` and return the previous value. Traps if `i>=len`.
 Vec<T>.replace(i uint,val T) T: slot.replace(ref_mut(i),val)
