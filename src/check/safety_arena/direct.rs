@@ -87,15 +87,12 @@ impl Checker<'_> {
     }
 
     fn tail_direct_mask(&self, arena: &Arena, body: &[StmtId], fl: &FlowCtx<'_>, wrap: bool, d: u32) -> u64 {
-        body.last()
-            .and_then(|s| {
-                if let Stmt::Expr(e) = arena.get_stmt(*s).0 {
-                    Some(self.direct_mask_ext(arena, *e, fl, wrap, d))
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0)
+        let Some(&last) = body.last() else { return 0 };
+        let Stmt::Expr(e) = arena.get_stmt(last).0 else { return 0 };
+        if let Some((masks, _)) = fl.rb.tails.borrow().get(e) {
+            return masks[usize::from(wrap)];
+        }
+        self.direct_mask_ext(arena, *e, fl, wrap, d)
     }
 
     #[allow(clippy::too_many_arguments)]

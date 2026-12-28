@@ -289,3 +289,45 @@ main() uint uses state:
         }
     }
 }
+
+#[test]
+fn shadowed_close_bindings() {
+    for (name, decl, call) in [
+        ("self", "Item.finish(other *Item)", "p.finish(other)"),
+        ("p", "finish(p,other *Item)", "finish(p,other)"),
+    ] {
+        let check = |body: &str, args: &str| {
+            let src = format!("struct Item: n uint\nItem.close(): n=0\n\
+                {decl} {{ {body} }}\nwrap(p,other *Item): {call}\n\
+                f(other *Item) uint:\n x=Item{{1}}\n wrap({args})\n x.n\nstruct Holder: ptr *Item\n");
+            check_src_json(&src, CheckOpts::default())
+        };
+        let local = format!("{name} *Item=other; {name}.close()");
+        let closed = check("other.close()", "other,&x");
+        assert_eq!(closed.lines().count(), 1);
+        assert!(closed.contains("\"code\":\"E123\"") && closed.contains("\"line\":8,"), "{closed}");
+        assert!(check(&local, "&x,other").is_empty());
+        assert_eq!(check(&local, "other,&x"), closed);
+        let same = format!("{name} *Item={name}; {name}.close()");
+        assert_eq!(check(&same, "&x,other"), closed);
+        let block = format!("if other.n==0 {{ {name} *Item=other; _={name}.n }}; {name}.close()");
+        assert_eq!(check(&block, "&x,other"), closed);
+        assert!(check(&block, "other,&x").is_empty());
+        let scope = format!("if other.n==0 {{ use {name}=other; _={name}.n }}; {name}.close()");
+        assert_eq!(check(&scope, "&x,other"), closed);
+        let select = format!("if other.n==0 {{ {name} *Item=other; {name} }} else {{ other }}");
+        let pick = format!("q={select}; q.close()");
+        assert!(check(&pick, "&x,other").is_empty());
+        let after = format!("_={select}; {name}.close()");
+        assert_eq!(check(&after, "&x,other"), closed);
+        assert!(check(&after, "other,&x").is_empty());
+        let indirect = format!("q *Item={name}; ptr=&q; if other.n==0 {{ q *Item=other; *ptr=q }}; q.close()");
+        assert!(check(&indirect, "other,&x").contains("\"code\":\"E123\""));
+        let projected = format!("holder=Holder{{other}}; if other.n==0 {{ {name} *Item=holder.ptr; _={name}.n }}");
+        assert!(check(&format!("{projected}; {name}.close()"), "other,&x").is_empty());
+        let scoped = "z=Item{3}; q *Item=&z; if other.n==0 { q *Item=&z; q=other; _=q.n }; q.close()";
+        assert!(check(scoped, "other,&x").is_empty());
+        let assign = scoped.replace("q *Item=&z; q=other", "q=other");
+        assert!(check(&assign, "other,&x").contains("\"code\":\"E123\""));
+    }
+}

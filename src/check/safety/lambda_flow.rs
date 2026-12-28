@@ -4,6 +4,15 @@ use super::*;
 
 mod places;
 
+impl FlowCtx<'_> {
+    fn add_reference(&mut self, name: &str, target: String) {
+        if name != target {
+            self.rb.addressed.borrow_mut().insert(target.clone());
+            self.pts.entry(name.to_owned()).or_default().insert(target);
+        }
+    }
+}
+
 pub(in super::super) fn merge_store_mats(st_m: &mut [Box<[u64]>], st_ma: &[Box<[u64]>]) {
     for (m, ma) in st_m.iter_mut().zip(st_ma) {
         if ma.is_empty() {
@@ -239,13 +248,8 @@ impl Checker<'_> {
                 fl.glob_locals.insert(t.to_string());
             }
         }
-        if !refs.is_empty() {
-            let ps = fl.pts.entry(t.to_string()).or_default();
-            for r in refs {
-                if r != t {
-                    ps.insert(r.clone());
-                }
-            }
+        for r in refs {
+            fl.add_reference(t, r.clone());
         }
     }
 
@@ -445,9 +449,7 @@ impl Checker<'_> {
                         && let Some((rn, roci, false)) = captures.get(cj)
                     {
                         let rk = roci.map(|oc| format!("__cap_{oc}")).unwrap_or_else(|| rn.clone());
-                        if rk != dst_k {
-                            fl.pts.entry(dst_k.clone()).or_default().insert(rk);
-                        }
+                        fl.add_reference(&dst_k, rk);
                     }
                 }
             }

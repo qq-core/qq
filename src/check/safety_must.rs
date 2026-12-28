@@ -72,9 +72,23 @@ struct Proof<'a, 's> {
 impl<'a> Proof<'a, '_> {
     fn root(&self, id: ExprId) -> u64 {
         match self.arena.get_expr(id).0 {
-            Expr::Ident(n) if self.c.is_local_expr(id) => self.names.iter().rev().find(|(s,_)| *s == n).map_or(0, |v| v.1),
-            Expr::AddrOf(x) => if let Expr::Deref(p) = self.arena.get_expr(*x).0 { self.root(*p) } else { 0 },
+            Expr::Ident(n) if self.c.is_local_expr(id) => {
+                self.names.iter().rev().find(|(s, _)| *s == n).map_or(0, |v| v.1)
+            }
+            Expr::AddrOf(x) => {
+                if let Expr::Deref(p) = self.arena.get_expr(*x).0 {
+                    self.root(*p)
+                } else {
+                    0
+                }
+            }
             _ => 0,
+        }
+    }
+
+    fn declare(&mut self, name: &'a str, bit: u64) {
+        if bit != 0 || self.names.iter().any(|(n, _)| *n == name) {
+            self.names.push((name, bit));
         }
     }
 
@@ -123,31 +137,68 @@ impl<'a> Proof<'a, '_> {
         let mark = self.names.len();
         for &sid in body {
             match self.arena.get_stmt(sid).0 {
-                Stmt::Return(v) => { if let Some(e) = v { self.expr(*e); } self.exits &= self.closed; self.closed = !0; break; }
-                Stmt::Fail(_) => { if let Some(&e) = self.arena.fail_payloads.get(&sid) { self.expr(e); } self.exits &= self.closed; self.closed = !0; break; }
-                Stmt::Break | Stmt::Continue => { self.closed = !0; break; }
+                Stmt::Return(v) => {
+                    if let Some(e) = v {
+                        self.expr(*e);
+                    }
+                    self.exits &= self.closed;
+                    self.closed = !0;
+                    break;
+                }
+                Stmt::Fail(_) => {
+                    if let Some(&e) = self.arena.fail_payloads.get(&sid) {
+                        self.expr(e);
+                    }
+                    self.exits &= self.closed;
+                    self.closed = !0;
+                    break;
+                }
+                Stmt::Break | Stmt::Continue => {
+                    self.closed = !0;
+                    break;
+                }
                 Stmt::Guard { cond, action } => {
                     self.expr(*cond);
                     let before = self.closed;
-                    if let GuardAction::Return(Some(e)) = action { self.expr(*e); }
-                    else if matches!(action, GuardAction::Fail(_)) && let Some(&e) = self.arena.fail_payloads.get(&sid) { self.expr(e); }
-                    if matches!(action, GuardAction::Return(_) | GuardAction::Fail(_)) { self.exits &= self.closed; }
+                    if let GuardAction::Return(Some(e)) = action {
+                        self.expr(*e);
+                    } else if matches!(action, GuardAction::Fail(_))
+                        && let Some(&e) = self.arena.fail_payloads.get(&sid)
+                    {
+                        self.expr(e);
+                    }
+                    if matches!(action, GuardAction::Return(_) | GuardAction::Fail(_)) {
+                        self.exits &= self.closed;
+                    }
                     self.closed = before;
                 }
-                Stmt::If { cond_bind, cond, then_body, elifs, else_body } => self.choices(cond_bind.as_deref(), *cond, then_body, elifs, else_body),
+                Stmt::If { cond_bind, cond, then_body, elifs, else_body } => {
+                    self.choices(cond_bind.as_deref(), *cond, then_body, elifs, else_body)
+                }
                 Stmt::Match { scrut, arms } => self.arms(*scrut, arms),
                 Stmt::Expr(e) | Stmt::With(e) => self.expr(*e),
                 Stmt::UseBind { name, value } => {
                     self.expr(*value);
                     if self.c.stmt_close.contains_key(&sid) { self.closed |= self.root(*value); }
-                    self.bind(name, 0);
+                    self.declare(name, 0);
                 }
                 Stmt::DeclVar { name, value, .. } => {
                     if let Some(e) = value { self.expr(*e); }
-                    self.bind(name, value.map_or(0, |e| self.root(e)));
+                    self.declare(name, value.map_or(0, |e| self.root(e)));
                 }
-                Stmt::Unpack { names, value, .. } => { self.expr(*value); for n in names { self.bind(n, 0); } }
-                Stmt::Assign { target, op, value } if target_first(self.arena, indirect_target(self.arena, *target)) => {
+                Stmt::Unpack { names, value, shadow } => {
+                    self.expr(*value);
+                    for n in names {
+                        if *shadow {
+                            self.declare(n, 0);
+                        } else {
+                            self.bind(n, 0);
+                        }
+                    }
+                }
+                Stmt::Assign { target, op, value }
+                    if target_first(self.arena, indirect_target(self.arena, *target)) =>
+                {
                     self.expr(*target);
                     let reserved = self.closed;
                     self.expr(*value);
@@ -160,8 +211,13 @@ impl<'a> Proof<'a, '_> {
                     let rhs = if *op == AssignOp::QQ { 0 } else { self.closed };
                     self.closed = before;
                     match self.arena.get_expr(*target).0 {
-                        Expr::Ident(n) if self.c.is_local_expr(*target) => self.bind(n, if *op == AssignOp::Set { self.root(*value) } else { 0 }),
-                        Expr::Deref(p) => { self.lost |= self.root(peel_casts(self.arena, *p)); self.expr(*p); }
+                        Expr::Ident(n) if self.c.is_local_expr(*target) => {
+                            self.bind(n, if *op == AssignOp::Set { self.root(*value) } else { 0 })
+                        }
+                        Expr::Deref(p) => {
+                            self.lost |= self.root(peel_casts(self.arena, *p));
+                            self.expr(*p);
+                        }
                         _ => self.expr(*target),
                     }
                     self.closed |= rhs;
@@ -250,7 +306,9 @@ impl<'a> Proof<'a, '_> {
                 for a in args { self.expr(a.value); }
                 self.call(id, *callee, args);
             }
-            Expr::IfExpr { cond_bind, cond, then_body, elifs, else_body } => self.choices(cond_bind.as_deref(), *cond, then_body, elifs, else_body),
+            Expr::IfExpr { cond_bind, cond, then_body, elifs, else_body } => {
+                self.choices(cond_bind.as_deref(), *cond, then_body, elifs, else_body)
+            }
             Expr::MatchExpr { scrut, arms } => self.arms(*scrut, arms),
             Expr::Trust { body, .. } => self.block(body),
             Expr::Try(i) => {
@@ -268,20 +326,60 @@ impl<'a> Proof<'a, '_> {
             Expr::Lambda { .. } => if let Some(ExprRes::Closure { captures, .. }) = self.c.expr_res.get(&id) {
                 for (n, _, _) in captures { self.bind(n, 0); }
             }
-            Expr::AddrOf(x) => { self.lost |= self.root(*x); self.expr(*x); }
-            Expr::Unary { inner, .. } | Expr::Deref(inner) | Expr::Cast { inner, .. } | Expr::Field { base: inner, .. } => self.expr(*inner),
+            Expr::AddrOf(x) => {
+                self.lost |= self.root(*x);
+                self.expr(*x);
+            }
+            Expr::Unary { inner, .. }
+            | Expr::Deref(inner)
+            | Expr::Cast { inner, .. }
+            | Expr::Field { base: inner, .. } => self.expr(*inner),
             Expr::Index { base, idx, .. } => self.operands([*base, *idx]),
             Expr::Slice { base, start, end } => self.operands(std::iter::once(*base).chain(*start).chain(*end)),
-            Expr::FStr(parts) => for p in parts { if let FPart::Expr(e, _) = p { self.expr(*e); } }
-            Expr::StructLit { fields, .. } => for f in fields { self.expr(f.value); }
-            Expr::Binary { lhs, rhs, .. } | Expr::Coalesce { lhs, rhs } => { self.expr(*lhs); self.expr(*rhs); self.closed &= before; }
-            Expr::ArrayLit(es) | Expr::ChainedCmp { vals: es, .. } => { for e in es { self.expr(*e); } self.closed &= before; }
-            Expr::InList { val, items } => { self.expr(*val); for e in items { self.expr(*e); } self.closed &= before; }
+            Expr::FStr(parts) => {
+                for p in parts {
+                    if let FPart::Expr(e, _) = p {
+                        self.expr(*e);
+                    }
+                }
+            }
+            Expr::StructLit { fields, .. } => {
+                for f in fields {
+                    self.expr(f.value);
+                }
+            }
+            Expr::Binary { lhs, rhs, .. } | Expr::Coalesce { lhs, rhs } => {
+                self.expr(*lhs);
+                self.expr(*rhs);
+                self.closed &= before;
+            }
+            Expr::ArrayLit(es) | Expr::ChainedCmp { vals: es, .. } => {
+                for e in es {
+                    self.expr(*e);
+                }
+                self.closed &= before;
+            }
+            Expr::InList { val, items } => {
+                self.expr(*val);
+                for e in items {
+                    self.expr(*e);
+                }
+                self.closed &= before;
+            }
             Expr::GenericRef { base, .. } => self.expr(*base),
             Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Str(_)
             | Expr::None | Expr::Ident(_) | Expr::DotIdent(_) => {}
         }
-        if matches!(self.c.expr_res.get(&id), Some(ExprRes::Const(_) | ExprRes::FloatConst(_) | ExprRes::ConstStr(_) | ExprRes::TypeSize(_) | ExprRes::TypeAlign(_))) {
+        if matches!(
+            self.c.expr_res.get(&id),
+            Some(
+                ExprRes::Const(_)
+                    | ExprRes::FloatConst(_)
+                    | ExprRes::ConstStr(_)
+                    | ExprRes::TypeSize(_)
+                    | ExprRes::TypeAlign(_)
+            )
+        ) {
             self.closed = before;
         }
     }

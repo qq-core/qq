@@ -359,7 +359,12 @@ impl Checker<'_> {
             return false;
         }
         let tail = |body: &[StmtId]| match body.last().map(|s| arena.get_stmt(*s).0) {
-            Some(Stmt::Expr(e)) => self.field_pointer(arena, *e, fl),
+            Some(Stmt::Expr(e)) => fl
+                .rb
+                .tails
+                .borrow()
+                .get(e)
+                .map_or_else(|| self.field_pointer(arena, *e, fl), |(_, field)| *field),
             _ => true,
         };
         match arena.get_expr(id).0 {
@@ -394,13 +399,8 @@ impl Checker<'_> {
         }
         let mut refs = Vec::new();
         self.collect_flow_refs(arena, val, fl, &mut refs, 0);
-        if !refs.is_empty() {
-            let entry = fl.pts.entry(name.to_string()).or_default();
-            for r in refs {
-                if r != name {
-                    entry.insert(r);
-                }
-            }
+        for r in refs {
+            fl.add_reference(name, r);
         }
     }
 

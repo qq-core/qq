@@ -9,7 +9,45 @@ fn add_env(env: &mut FxMap<String, (u64, u64)>, name: &str, v: (u64, u64)) {
     }
 }
 
+struct Shadow<'a> {
+    name: &'a str,
+    direct: u64,
+    projected: Option<((u64, u64), bool)>,
+}
+
+fn replace_direct(fl: &mut FlowCtx<'_>, name: &str, mask: u64) -> u64 {
+    if mask == 0 {
+        fl.direct.remove(name).unwrap_or(0)
+    } else if let Some(slot) = fl.direct.get_mut(name) {
+        std::mem::replace(slot, mask)
+    } else {
+        fl.direct.insert(name.to_owned(), mask);
+        0
+    }
+}
+
 impl Checker<'_> {
+    fn shadow<'a>(
+        &self,
+        arena: &Arena,
+        name: &'a str,
+        value: Option<ExprId>,
+        mask: u64,
+        fl: &mut FlowCtx<'_>,
+    ) -> Shadow<'a> {
+        // An address saved before the declaration can still update the outer slot.
+        let projected = if !fl.pts.is_empty() && fl.rb.addressed.borrow().contains(name) {
+            None
+        } else {
+            let field = fl.field_ptrs.contains(name);
+            if field && !value.is_some_and(|v| self.field_pointer(arena, v, fl)) {
+                fl.field_ptrs.remove(name);
+            }
+            Some((fl.env.remove(name).unwrap_or_default(), field))
+        };
+        Shadow { name, direct: replace_direct(fl, name, mask), projected }
+    }
+
     pub(in crate::check) fn flow_drop(&self, fl: &mut FlowCtx<'_>, site: Binding, mask: u64) {
         let plan = &self.drops.implicit;
         if mask == 0 || plan.by_site.is_empty() {
@@ -85,6 +123,8 @@ impl Checker<'_> {
     ) -> (u64, u64) {
         let mut last = (0, 0);
         let mut record = None;
+        // Save absent entries too. An assignment can introduce an alias later in this block.
+        let mut shadowed = Vec::new();
         for (i, &sid) in stmts.iter().enumerate() {
             fl.record = record.filter(|_| self.immediate_record_use(arena, sid));
             // Plain scalar bindings and discards cannot rebind pointers or run cleanup.
@@ -116,29 +156,30 @@ impl Checker<'_> {
                     }
                     v
                 }
-                Stmt::DeclVar { name, value: Some(v), .. } => {
-                    if matches!(arena.get_expr(*v).0, Expr::StructLit { .. }) {
-                        record = Some(sid);
-                    }
-                    let ty = self.stmt_var_ty.get(&sid).copied().unwrap_or(NO_TY);
-                    let m = self.binding_flow(arena, *v, ty, true, fl);
-                    self.flow_drop(fl, Binding::Local(sid, 0), m.0);
-                    add_env(&mut fl.env, name, m);
-                    self.track_flow_bind(arena, name, *v, fl);
-                    let dm = self.direct_mask(arena, *v, fl);
-                    if dm != 0 {
-                        *fl.direct.entry(name.clone()).or_default() |= dm;
+                Stmt::DeclVar { name, value, .. } => {
+                    // Resolve the initializer while the outer binding is still visible.
+                    if let Some(v) = value {
+                        if matches!(arena.get_expr(*v).0, Expr::StructLit { .. }) {
+                            record = Some(sid);
+                        }
+                        let ty = self.stmt_var_ty.get(&sid).copied().unwrap_or(NO_TY);
+                        let m = self.binding_flow(arena, *v, ty, true, fl);
+                        self.flow_drop(fl, Binding::Local(sid, 0), m.0);
+                        let mask = self.direct_mask(arena, *v, fl);
+                        shadowed.push(self.shadow(arena, name, *value, mask, fl));
+                        add_env(&mut fl.env, name, m);
+                        self.track_flow_bind(arena, name, *v, fl);
+                    } else {
+                        shadowed.push(self.shadow(arena, name, None, 0, fl));
                     }
                     (0, 0)
                 }
                 Stmt::UseBind { name, value: v } => {
                     let m = self.expr_flow(arena, *v, fl);
+                    let dm = self.direct_mask(arena, *v, fl);
+                    shadowed.push(self.shadow(arena, name, Some(*v), dm, fl));
                     add_env(&mut fl.env, name, m);
                     self.track_flow_bind(arena, name, *v, fl);
-                    let dm = self.direct_mask(arena, *v, fl);
-                    if dm != 0 {
-                        *fl.direct.entry(name.clone()).or_default() |= dm;
-                    }
                     if let Some(&method) = self.stmt_close.get(&sid) {
                         fl.cleanup_input(method, m.0);
                     }
@@ -151,7 +192,7 @@ impl Checker<'_> {
                     }
                     (0, 0)
                 }
-                Stmt::Unpack { names, value: v, .. } => {
+                Stmt::Unpack { names, value: v, shadow } => {
                     let m = self.expr_flow(arena, *v, fl);
                     let dm = self.direct_mask(arena, *v, fl);
                     for (j, nm) in names.iter().enumerate() {
@@ -159,8 +200,11 @@ impl Checker<'_> {
                         if nm == "_" {
                             continue;
                         }
+                        if *shadow {
+                            shadowed.push(self.shadow(arena, nm, Some(*v), dm, fl));
+                        }
                         self.bind_projection(arena, nm, *v, m, fl, Some(j));
-                        if dm != 0 {
+                        if !*shadow && dm != 0 {
                             *fl.direct.entry(nm.clone()).or_default() |= dm;
                         }
                     }
@@ -345,8 +389,30 @@ impl Checker<'_> {
                     (fl.in_trust, fl.in_arena_trust) = (pt, pa);
                     v
                 }
-                _ => (0, 0),
             };
+        }
+        if !shadowed.is_empty() {
+            // A value block can return the inner binding after its name goes out of scope.
+            if let Some(&sid) = stmts.last()
+                && let Stmt::Expr(e) = arena.get_stmt(sid).0
+                && self.expr_ty[e.0 as usize] != self.types.void
+            {
+                let masks = [self.direct_mask(arena, *e, fl), self.direct_mask_ext(arena, *e, fl, true, 0)];
+                let field = self.field_pointer(arena, *e, fl);
+                fl.rb.tails.borrow_mut().insert(*e, (masks, field));
+            }
+            for Shadow { name, direct, projected } in shadowed.into_iter().rev() {
+                replace_direct(fl, name, direct);
+                if let Some((outer, field)) = projected {
+                    fl.env.remove(name);
+                    add_env(&mut fl.env, name, outer);
+                    if field {
+                        fl.field_ptrs.insert(name.to_owned());
+                    } else {
+                        fl.field_ptrs.remove(name);
+                    }
+                }
+            }
         }
         fl.record = None;
         last

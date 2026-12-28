@@ -14,7 +14,11 @@ pub(super) struct FlowCache {
     reads: Vec<RefCell<Vec<u32>>>,
     callbacks: Vec<Box<[u64]>>,
     pending: RefCell<Vec<u64>>,
+    tails: RefCell<TailMasks>,
+    addressed: RefCell<FxSet<String>>,
 }
+
+type TailMasks = FxMap<ExprId, ([u64; 2], bool)>;
 
 #[derive(Clone, Copy)]
 pub(super) struct FlowInputs<'a> {
@@ -23,12 +27,15 @@ pub(super) struct FlowInputs<'a> {
     reads: &'a RefCell<Vec<u32>>,
     callbacks: &'a [Box<[u64]>],
     pending: &'a RefCell<Vec<u64>>,
+    pub tails: &'a RefCell<TailMasks>,
+    pub addressed: &'a RefCell<FxSet<String>>,
 }
 
 impl FlowCache {
     pub(super) fn new(n: usize) -> Self {
         Self { clock: 0, changed: vec![0; n + 1], checked: vec![0; n], reads: vec![RefCell::default(); n],
-            callbacks: Vec::new(), pending: RefCell::default() }
+            callbacks: Vec::new(), pending: RefCell::default(), tails: RefCell::default(),
+            addressed: RefCell::default() }
     }
 
     pub(super) fn begin<'a>(&'a mut self, i: usize, borrows: &'a [u64],
@@ -38,7 +45,10 @@ impl FlowCache {
         // Snapshot before evaluating a recursive call so a change to itself invalidates the body.
         self.checked[i] = self.clock;
         reads.get_mut().clear();
-        Some(FlowInputs { borrows, owning, reads, callbacks: &self.callbacks, pending: &self.pending })
+        self.tails.get_mut().clear();
+        self.addressed.get_mut().clear();
+        Some(FlowInputs { borrows, owning, reads, callbacks: &self.callbacks, pending: &self.pending,
+            tails: &self.tails, addressed: &self.addressed })
     }
 
     fn finish_callbacks(&mut self, fi: usize) -> bool {
