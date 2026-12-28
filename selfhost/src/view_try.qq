@@ -110,7 +110,8 @@ _declared_count(use v *View,di uint) uint:
 // Keep the declaration so a typed destination can reuse the same lookup.
 pkg result(use v *View,e Expr) (uint,uint):
  with tree
- if !go_fallible||optional_result||in_test||e.kind!=EK_TRY||exprs[e.a].kind!=EK_CALL||view_scope.implicit(v): return (NO,NO)
+ if (!go_fallible||optional_result||in_test||e.kind!=EK_TRY||exprs[e.a].kind!=EK_CALL||
+  view_scope.implicit(v)): return (NO,NO)
  call=exprs[e.a]
  di=view_names.declaration(v,call)
  if di==NO: return (_standard(v,exprs[call.a]),NO)
@@ -132,7 +133,7 @@ pkg guard(use v *View,scoped bool=false,name str="") uses alloc:
 _bind(use v *View,id uint,declared bool=false) uses alloc:
  known=v.known(go_err)
  err=if declared&&known: view_names.generated(v,"qq_err",id) else: ""
- v.put(", ");v.put(if err.len>0: err else: go_err);v.put(" := ");v.expr(id)
+ v.put(", ");out.push(if err.len>0: err else: go_err);v.put(" := ");v.expr(id)
  if !known: names.push(Binding{name=go_err ty=NO})
  guard(v,name=err)
 
@@ -149,7 +150,7 @@ _drop(use v *View,id,n uint,lhs uint=NO,targets uint=NO) uses alloc:
  else:
   if lhs!=NO&&n>0 {v.expr(lhs);v.put(", ");n--}
   for _..n: v.put("_, ")
- v.put(go_err);v.put(" := ");v.expr(id)
+ out.push(go_err);v.put(" := ");v.expr(id)
  guard(v,true)
 
 pkg statement(use v *View,e Expr) bool uses alloc:
