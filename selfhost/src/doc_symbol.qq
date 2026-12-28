@@ -128,18 +128,29 @@ _report_missing(sm *tys.Sema,q Selector,arg str,mi uint) uses io alloc:
  ctx=sm.ctx
  use entries=doc_exports.entries(sm,mi)
  hint=_DocHint{distance=NO}
+ method=_DocHint{}
  for e in entries:
   dl=ctx.decls[e.decl]
+  if q.recv.len==0&&e.recv.len>0:
+   if q.symbol==dl.name: method._offer_owner(e.recv,dl.name)
+   continue
   hint._offer(q,e.recv,dl.name)
-  if q.recv.len==0: continue
+  if q.recv.len==0&&dl.kind!=DK_IFACE: continue
   first,count=doc_members.span(dl)
   for i in first..first+count:
    name=doc_members.public_name(ctx,dl.kind,i)
-   if name.len>0: hint._offer(q,dl.name,name)
- if hint.symbol.len==0 || hint.tie: return
+   if name.len==0: continue
+   if q.recv.len>0: hint._offer(q,dl.name,name)
+   elif q.symbol==name: method._offer_owner(dl.name,name)
+ if method.symbol.len>0: hint=method
+ if hint.symbol.len==0||hint.tie: return
  modpath,_=str.split_once(arg,".") else return
- if hint.recv.len==0: io.eprintln(f"Did you mean {modpath}.{hint.symbol}?")
- else: io.eprintln(f"Did you mean {modpath}.{hint.recv}.{hint.symbol}?")
+ selector=if hint.recv.len==0: f"{modpath}.{hint.symbol}" else: f"{modpath}.{hint.recv}.{hint.symbol}"
+ if is_query(selector): io.eprintln(f"Did you mean {selector}?")
+
+_DocHint._offer_owner(owner,name str):
+ if symbol.len>0&&recv!=owner: tie=true
+ else {recv=owner;symbol=name}
 
 _symbol_owner(sm *tys.Sema,mi uint,recv,symbol str) uint:
  sm.exports.owner(mi,if recv.len>0: recv else: symbol)
