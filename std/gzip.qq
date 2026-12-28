@@ -127,7 +127,7 @@ _append_match(out *str.Buf,dist,n uint) uses alloc req dist>0&&dist<=out.len:
 const _WIDE_MIN=8192
 const _ROOM=frame.ROOM;const _SLACK=frame.SLACK;const _RESERVE=_ROOM+_SLACK
 
-_inflate_fast<T>(br *BR,ob []byte,olen_p *uint,out_start uint,lfast const []T,dst const *HT) uint:
+_inflate_fast<T>(br *BR,ob []byte,olen_p *uint,out_start uint,lfast const []T,dst const *HT,window uint) uint:
  src=br.s;bend=src.len;obn=ob.len;dfast const []u32=dst.fast
  size=if T.size==4: huff.FSIZE else: huff.PAIR_SIZE+huff.PAD
  if lfast.len<size||dfast.len<huff.DSIZE: return _EBAD
@@ -162,7 +162,8 @@ _inflate_fast<T>(br *BR,ob []byte,olen_p *uint,out_start uint,lfast const []T,ds
    bits=bb;bb>>=de;bn-=de&63
    dist=huff.match_dist(de,bits)
    if dist==0||!huff.valid_length(mlen): return _EBAD
-  if dist>olen-out_start: return _EBAD
+  history=olen-out_start;history min=window
+  if dist>history: return _EBAD
   // A wide literal uses distance zero. Byte six of its little-endian entry is the copy source.
   trust:
    dp=ob.ptr+olen
@@ -191,14 +192,14 @@ _inflate_huff(br *BR,out *str.Buf,start,lim uint,lit,dst const *HT,b const *Bloc
  wide=b.wide&&bend-br.pos>=_WIDE_MIN
  while true:
   olen=out.len
-  if br.bits>=huff.PAIR_BITS&&window==32768&&br.pos<=bend&&bend-br.pos>=8&&olen<=lim&&lim-olen>=_ROOM:
+  if br.bits>=huff.PAIR_BITS&&br.pos<=bend&&bend-br.pos>=8&&olen<=lim&&lim-olen>=_ROOM:
    out.reserve(_RESERVE)
    cap=out.cap;cap min=cap_lim
    if wide&&table.len==0: table=huff.pair_table(lfast,dfast)
    // Copies may use reserved slack. Only the decoded prefix is published.
    rc=trust {
-    if table.len==0: _inflate_fast<u32>(br,out.ptr[..cap],&out.len,start,lfast,dst)
-    else: _inflate_fast<uint>(br,out.ptr[..cap],&out.len,start,table[..],dst)
+    if table.len==0: _inflate_fast<u32>(br,out.ptr[..cap],&out.len,start,lfast,dst,window)
+    else: _inflate_fast<uint>(br,out.ptr[..cap],&out.len,start,table[..],dst,window)
    }
    if rc!=_MORE: return rc
    olen=out.len

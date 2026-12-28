@@ -1,0 +1,60 @@
+import std/bytes
+import std/png
+import std/str
+
+_be32(out *str.Buf,v uint) uses alloc:
+ b byte[4];bytes.write_u32_be(b[..],0,v);out.push(b[..])
+
+_chunk(out *str.Buf,tag str,data const []byte) uses alloc:
+ _be32(out,data.len);out.push(tag);out.push(data)
+ _be32(out,bytes.crc32_bytes(data,bytes.crc32(tag)) as uint)
+
+_image(cmf byte,last str,sum uint,split bool,padding uint=0) str.Buf uses alloc:
+ ihdr byte[13];bytes.write_u32_be(ihdr[..],0,259+padding);bytes.write_u32_be(ihdr[..],4,1)
+ ihdr[8]=8
+ z=str.buf_new();z.push_byte(cmf);z.push_byte(((31-(((cmf as uint)<<8)%31))%31) as byte)
+ // Store 257 bytes, then copy three bytes in a fixed Huffman block.
+ z.push("\x00\x01\x01\xfe\xfe\x00AB")
+ for _..254: z.push_byte('x')
+ z.push(last)
+ if padding>0:
+  // The padding follows a final stored-block header already in last.
+  high=(padding>>8) as byte
+  z.push_byte(0);z.push_byte(high);z.push_byte(255);z.push_byte(high^255)
+  for _..padding: z.push_byte('x')
+ _be32(&z,sum)
+ out=str.buf_from("\x89PNG\r\n\x1a\n");_chunk(&out,"IHDR",ihdr[..])
+ if split:
+  _chunk(&out,"IDAT",z[..1]);_chunk(&out,"IDAT",z[1..])
+ else: _chunk(&out,"IDAT",z[..])
+ _chunk(&out,"IEND","")
+ out
+
+test "PNG accepts a distance of 256 for every zlib window size":
+ for ci..8:
+  data=_image(((ci<<4)|8) as byte,"\x03\xfa\x1f\x00",0x3c45788f,ci%2==0)
+  img=png.decode(data[..])?
+  assert(img.w==259&&img.h==1)
+  px=img.as_bytes()
+  for i..img.w:
+   want=if i<2: "AB"[i] elif i>=256: "ABx"[i-256] else: 'x'
+   at=i*4
+   assert(px[at]==want&&px[at+1]==want&&px[at+2]==want&&px[at+3]==255)
+
+_reject_short_window(padding,sum uint,last str) bool uses alloc:
+ data=_image(0x18,last,sum,true,padding)
+ img=png.decode(data[..]) !_: return false
+ px=img.as_bytes()
+ if px.len!=(259+padding)*4||px[1024]!=0||px[1028]!='A'||px[1032]!='B': return false
+ small=_image(0x08,last,sum,false,padding)
+ _=png.decode(small[..]) !deflate: return true !_: return false
+ false
+
+test "PNG checks a distance of 257 with little output space left":
+ assert(_reject_short_window(0,0x3b4a7817,"\x03\x06\x00\x00"))
+
+test "PNG checks the zlib window in the compact fast loop":
+ assert(_reject_short_window(1024,0xdbb95835,"\x02\x06\x00\x20"))
+
+test "PNG checks the zlib window in the paired fast loop":
+ assert(_reject_short_window(8192,0x8dc178f8,"\x02\x06\x00\x20"))
