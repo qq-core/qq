@@ -9,6 +9,10 @@ import shutil
 import subprocess
 import tempfile
 
+if not __debug__:
+    raise SystemExit("incremental cache tests require Python assertions")
+
+
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = 'name="suite"\nentry="src/main.qq"\nsrc="src"\n'
 LEAF = 'value() uint: 17\n'
