@@ -221,8 +221,12 @@ def bindings(p):
     p.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\nother="1.0.0"\n')
     p.run("sync")
     for first, last, code in (("calc", "other", 7), ("other", "calc", 13)):
-        (p.src / "main.qq").write_text(f"import {first}/lib as a\nimport {first} as b\n"
-                                       f"import {last}/lib as c\nmain() uint: lib.value()\n")
+        source = p.src / "main.qq"
+        client = f"import {first} as b\nimport {last}/lib as c\nmain() uint: lib.value()\n"
+        # Only an unaliased import binds the submodule name in this source.
+        source.write_text(f"import {first}/lib as a\n" + client)
+        p.both("E108", "'lib'")
+        source.write_text(f"import {first}/lib\n" + client)
         p.both()
         for tool in p.qq, p.seed:
             r = subprocess.run([tool, "run", "-t", "interp", "src/main.qq"], cwd=p.app,
