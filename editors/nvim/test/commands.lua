@@ -28,7 +28,10 @@ local function test()
   assert(api.nvim_get_current_win() == other and #api.nvim_list_wins() == 2, 'qq check moved focus')
   assert(vim.deep_equal(search, vim.fn.getloclist(other)), 'qq check replaced a search in another split')
   local item = assert(vim.fn.getloclist(owner)[1])
-  assert(api.nvim_buf_get_name(item.bufnr) == helper and item.lnum == 2 and item.col == 2)
+  local path_opts = { expand_env = false }
+  assert(vim.fs.normalize(api.nvim_buf_get_name(item.bufnr), path_opts) == vim.fs.normalize(helper, path_opts),
+    'wrong qq diagnostic file')
+  assert(item.lnum == 2 and item.col == 2, 'wrong qq diagnostic position')
 
   local message
   vim.notify = function(text) message = text end

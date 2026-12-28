@@ -17,7 +17,9 @@ local function attached(root)
     return client and client.initialized
   end), 'qq lsp did not start')
 
-  assert(client.id == vim.b.qq_lsp_id and client.config.root_dir == root, 'wrong qq workspace')
+  assert(client.id == vim.b.qq_lsp_id, 'wrong qq client')
+  local path_opts = { expand_env = false }
+  assert(vim.fs.normalize(client.config.root_dir, path_opts) == vim.fs.normalize(root, path_opts), 'wrong qq workspace')
   return client
 end
 
