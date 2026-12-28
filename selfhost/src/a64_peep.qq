@@ -53,7 +53,7 @@ try_emit_to(g *AGen,eid,pr,tt uint) bool uses alloc mem:
     if !(op==BO_ADD&&sm.ctx.exprs[eb].kind==EK_BINARY&&sm.ctx.exprs[eb].a==BO_MUL)&&((is_hc&&rr>=19)||
      a64_opt.is_call_free(sm,g.cur_fn,eb)):
      p1=g.a.pos();a64_expr.emit_val(g,eb,0)
-     if op!=BO_SUB&&op!=BO_MUL&&a64_opt4.try_fuse_shift(&g.a,op,pr,rr,p1): return true
+     if op!=BO_SUB&&op!=BO_MUL&&a64_opt4.try_fuse_rhs(&g.a,op,pr,rr,p1): return true
      g.a.rrr(enc,pr,0,rr);return true
  cid=if k==EK_CAST&&tk==tys.K_INT: sm.ctx.exprs[eid].b else: eid
  ck=sm.ctx.exprs[cid].kind;ca=sm.ctx.exprs[cid].a

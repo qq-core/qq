@@ -28,12 +28,12 @@ try_reassoc_add(g *AGen, pr, rhs, tt uint) bool uses alloc mem:
  be = sm.ctx.exprs[ab.c]; if be.kind != EK_BINARY || (be.a != BO_REM && be.a != BO_DIV): return false
  bc = a64_opt.const_u64(sm, be.c); if !bc.ok || bc.v == 0 || !_pure_arith(sm, ab.b, 0) || !_pure_arith(sm, ab.c, 0) || !_pure_arith(sm, re.c, 0): return false
  p1 = g.a.pos(); a64_expr.emit_val(g, re.c, 0); sr = 9 + g.esp; g.esp++
- if !a64_opt4.try_fuse_shift(&g.a, BO_ADD, sr, pr, p1): g.a.add(sr, pr, 0)
+ if !a64_opt4.try_fuse_rhs(&g.a,BO_ADD,sr,pr,p1): g.a.add(sr,pr,0)
  p2 = g.a.pos(); a64_expr.emit_val(g, ab.b, 0)
- if !a64_opt4.try_fuse_shift(&g.a, BO_ADD, sr, sr, p2): g.a.add(sr, sr, 0)
+ if !a64_opt4.try_fuse_rhs(&g.a,BO_ADD,sr,sr,p2): g.a.add(sr,sr,0)
  if a64_div.try_add_rem_const(g, pr, sr, ab.c, tt) { g.esp--; return true }
  p3 = g.a.pos(); a64_expr.emit_val(g, ab.c, 0); g.esp--
- if !a64_opt4.try_fuse_shift(&g.a, BO_ADD, pr, sr, p3): g.a.add(pr, sr, 0)
+ if !a64_opt4.try_fuse_rhs(&g.a,BO_ADD,pr,sr,p3): g.a.add(pr,sr,0)
  true
 
 /// Fallback parameter shuffle through stack temp slots when register-cycle shuffle is ineligible.

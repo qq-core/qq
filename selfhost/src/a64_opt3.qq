@@ -1,4 +1,4 @@
-/// Direct-AArch64 Phase-5 optimizations: in-place `Rd` retargeting, `MADD`/`MSUB` fusion,
+/// Direct-AArch64 Phase-5 optimizations: in-place `Rd` retargeting,
 /// branch-over-branch elimination, coalesced `LDP`/`STP` & sequential copy, pinned raw slicing,
 /// and NEON 64B/iter byte-equality counting vectorization.
 
@@ -47,17 +47,6 @@ st_loc_from_x0(g *AGen, lid, ty, p0 uint) uses alloc mem:
  r = g.loc_reg[lid]
  if r != 0 { if g.sm.tys[ty].kind == tys.K_BOOL { mov_from_x0(&g.a, r, p0) } else { mov_norm_from_x0(g, r, p0, ty) }; return }
  st_fp_scalar(g, 0, g.loc_off[lid], ty)
-
-/// Fuses trailing `MUL X0, Rn, Rm` with `+ sr` / `- sr` into `MADD`/`MSUB X0, Rn, Rm, sr`.
-try_fuse_madd(g *AGen, op, sr, p1, cty uint) bool:
- if (op != BO_ADD && op != BO_SUB) || sr == 0 || sr >= 31: return false
- ct = g.sm.tys[cty]
- if ct.kind != tys.K_INT || ct.a != 64: return false
- if g.a.words.len <= p1 || g.a.no_retarget >= g.a.words.len: return false
- idx = g.a.words.len - 1; w = g.a.words[idx] as uint
- if (w & 0xffe0fc1f) != 0x9b007c00: return false
- g.a.words[idx] = ((w & 0xffff83ff) | (if op == BO_SUB: 0x8000 else: 0) | (sr << 10)) as word
- true
 
 /// Emits `if cond: break` / `if cond: continue` as direct conditional branch(es) without branch-over-branch.
 try_if_direct_jmp(g *AGen, if_id uint) bool uses alloc mem:

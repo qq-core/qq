@@ -198,7 +198,9 @@ try_bin_opt(g *AGen, op, lhs, rhs, cty uint) bool uses alloc mem:
   if enc != 0 { if _can_shift_rhs(g, op, rhs, cty) { lr = lhs_reg(g, lhs); if _try_shift_rhs(g, op, enc, 0, lr, rhs, cty): return true }; if op != BO_SUB && _try_shift_lhs(g, op, enc, 0, lhs, rhs, cty): return true }
   if (op == BO_SHL || op == BO_SHR) && ct.a == 64 { re = g.sm.ctx.exprs[rhs]; if re.kind == EK_BINARY && re.a == BO_AND && g.sm.tys[g.sm.einfo[re.b].ty].a == 64 { mc = const_u64(g.sm, re.c); if mc.ok && mc.v == 63 { rhs = re.b; lr = pinned_read(g, lhs); qr0 = pinned_read(g, rhs); if qr0 != 0 { lr2 = if lr != 0: lr else { a64_expr.emit_val(g, lhs, 0); 0 }; _= emit_int_rr(g, op, cty, lr2, qr0); return true }; if lr != 0 && is_call_free(g.sm, g.cur_fn, rhs) { a64_expr.emit_val(g, rhs, 0); _= emit_int_rr(g, op, cty, lr, 0); return true } } } }
  qr = pinned_read(g, rhs)
- if qr != 0 && _can_int_rr(g.sm, op, cty) { p1 = g.a.pos(); lr2 = lhs_reg(g, lhs); if lr2 == 0 && ct.kind == tys.K_INT && ct.a == 64 && op != BO_SUB && a64_opt4.try_fuse_shift(&g.a, op, 0, qr, p1) { return true }; _= emit_int_rr(g, op, cty, lr2, qr); return true }
+ if qr!=0&&_can_int_rr(g.sm,op,cty):
+  p1=g.a.pos();lr=lhs_reg(g,lhs)
+  return (lr==0&&ct.kind==tys.K_INT&&ct.a==64&&op!=BO_SUB&&a64_opt4.try_fuse_rhs(&g.a,op,0,qr,p1))||emit_int_rr(g,op,cty,lr,qr)
  if ct.kind == tys.K_INT && ct.a == 64 && _alu_enc(op) != 0 { re = g.sm.ctx.exprs[rhs]; if re.kind == EK_CALL && re.ival == 2 && g.sm.einfo[re.a].rk == tys.RK_BUILTIN && g.sm.einfo[re.a].r1 == tys.BI_UMULH { e0 = g.sm.ctx.cargs[re.d].val; e1 = g.sm.ctx.cargs[re.d + 1].val; if g.sm.einfo[e0].ty == tys.T_U64 && g.sm.einfo[e1].ty == tys.T_U64 { u0 = pinned_read(g, e0); u1 = pinned_read(g, e1); if u0 != 0 && u1 != 0 { lr2 = lhs_reg(g, lhs); g.a.umulh(16, u0, u1); _= emit_int_rr(g, op, cty, lr2, 16); return true } } } }
  false
 
@@ -476,7 +478,7 @@ try_pinned_ao(g *AGen, pr, ao, rhs, tt uint) bool uses alloc mem:
     g.a.alu_imm(code,pr,pr,0);return true
    if !is_w { hr = find_hoisted(g, c.v); if hr != 0 { g.a.rrr(enc, pr, pr, hr); return true } }
   if try_emit_simple(g, rhs, 17) { g.a.rrr(wenc, pr, pr, 17); return true }
-  p1 = g.a.pos(); a64_expr.emit_val(g, rhs, 0); if !is_w && a64_opt4.try_fuse_shift(&g.a, bo, pr, pr, p1) { return true }; g.a.rrr(wenc, pr, pr, 0); return true
+  p1=g.a.pos();a64_expr.emit_val(g,rhs,0);if !is_w&&a64_opt4.try_fuse_rhs(&g.a,bo,pr,pr,p1) {return true};g.a.rrr(wenc,pr,pr,0);return true
  if ao == AO_MUL:
   c = const_u64(g.sm, rhs)
   if c.ok && a64_peep.try_mul_const(g, pr, pr, c.v, tt): return true

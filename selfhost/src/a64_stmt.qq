@@ -127,7 +127,6 @@ _emit_stmts(g *AGen, s, n uint, tail_ex uint = 0, allow_uf bool = true):
     if i + 2 < n && g.sm.ctx.exprs[g.sm.ctx.stmts[id0].c].kind == EK_IF: adv = a64_peep.try_emit_cswap(g, s, i, n)
     if adv == 0 && g.loops.len != 0 && (g.sm.ctx.stmts[id0].b in AO_MIN,AO_MAX): adv = a64_for.try_extrema_pair(g, s, i, n)
     if adv == 0: adv = a64_opt3.try_emit_pair_mem(g, s, i, n)
-    if adv == 0: adv = a64_opt4.try_emit_pair_fld(g, s, i, n)
     if adv == 0: adv = a64_opt12.try_emit_store_combine(g, s, i, n)
    elif no_dr && allow_uf && k0 == SK_UNPACK { ov = a64_opt11.try_unpack_fuse_dst(g, s, i, n + tail_ex); if ov != NO && a64_scan.try_fast_unpack(g,id0,ov) { adv = 2 } }
    elif no_dr && k0 == SK_IF && i + 3 < n: adv = a64_opt2.try_emit_seq_if_jtab(g, s, i, n)

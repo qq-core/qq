@@ -1,5 +1,5 @@
 /// Direct-AArch64 Phase-6 optimizations: compact SP-relative frames, shifted-operand ALU fusion,
-/// folded field addressing/loads/stores, pair field `ldp`/`stp`,
+/// folded field addressing/loads/stores,
 /// and zero-temp `str` equality & aggregate assignment.
 
 import a64_gen.*;import a64_asm.*;import a64_opt15;import a64_reg.*;import ast.*;import a64_scalar
@@ -83,13 +83,15 @@ patch_pos_frame_ex(g *AGen, p uint, can_del bool) uses alloc mem:
   else: _patch_sp_adj(g, ep, fsz, false)
  g.ep_patches.clear()
 
-/// Fuses a trailing 64-bit `lsr/asr/lsl/ror X0, Rn, #k` (emitted since `p1`) with `rd = ra <op> X0`
-/// into a single shifted-register ALU instruction `op rd, ra, Rn, sh #k`.
-try_fuse_shift(a *Asm, op, rd, ra, p1 uint) bool:
+/// Fold a shift or product into `rd = ra op X0` when the result in X0 dies here.
+try_fuse_rhs(a *Asm,op,rd,ra,p1 uint) bool:
  enc=a64_scalar.shifted_enc(op)
  if enc == 0 || rd >= 31 || ra == 0 || ra >= 31 || a.words.len <= p1 || a.no_retarget >= a.words.len: return false
  idx = a.words.len - 1
  w = a.words[idx] as uint
+ if (op in BO_ADD,BO_SUB)&&(w&0xffe0fc1f)==0x9b007c00:
+  a.words[idx]=((w&0xffff83ff)|(if op==BO_SUB: 0x8000 else: 0)|(ra<<10)|rd) as word
+  return true
  if (w & 31) != 0: return false
  rn = (w >> 5) & 31
  if rn >= 31: return false
@@ -110,7 +112,7 @@ try_fuse_shift(a *Asm, op, rd, ra, p1 uint) bool:
  a.words[idx] = (enc | (sk << 22) | (rn << 16) | (sh << 10) | (ra << 5) | rd) as word
  true
 
-// --- Folded field-chain addressing, direct `[base, #off]` loads/stores, and `ldp`/`stp` field pairs ---
+// Fold a field chain into a base and byte offset for direct loads and stores.
 // kind: 0 = invalid, 1 = self_base + off, 2 = local stack struct (base=lid, off), 3 = ptr expr (base=ptr_eid, off), 4 = addr/val expr (base=cur_eid, off)
 struct FldChain: kind, base, off uint
 
@@ -269,48 +271,6 @@ _pin_fld_base(g *AGen, fc FldChain) uint:
  if fc.kind == 1: return g.self_reg
  if fc.kind == 2 && is_ptr_param(g, fc.base): return g.loc_reg[g.sp_ptr[fc.base]]
  if fc.kind == 3: return pinned_read(g, fc.base)
- 0
-
-_unwrap_noop(sm *tys.Sema, eid uint) uint:
- cur = eid
- while sm.ctx.exprs[cur].kind == EK_CAST && is_noop_cast(sm, sm.einfo[sm.ctx.exprs[cur].b].ty, sm.einfo[cur].ty): cur = sm.ctx.exprs[cur].b
- cur
-
-/// Coalesces two consecutive 8-byte adjacent field loads (`LDP`) or stores (`STP`) on a pinned base.
-try_emit_pair_fld(g *AGen, s, i, n uint) uint uses alloc mem:
- if i + 1 >= n: return 0
- sm = g.sm
- id0 = sm.ctx.ids[s + i]; id1 = sm.ctx.ids[s + i + 1]
- s0 = sm.ctx.stmts[id0]; s1 = sm.ctx.stmts[id1]
- if s0.kind != SK_ASSIGN || s1.kind != SK_ASSIGN: return 0
- si0 = sm.sinfo[id0]; si1 = sm.sinfo[id1]
- if (!si0.is_new && s0.b != AO_SET) || (!si1.is_new && s1.b != AO_SET): return 0
- // Pattern 1: adjacent 8B field loads into two distinct pinned regs (`LDP`).
- r0 = if si0.is_new: g.loc_reg[si0.var_id] else: pinned_of(g, s0.a)
- r1 = if si1.is_new: g.loc_reg[si1.var_id] else: pinned_of(g, s1.a)
- if r0 != 0 && r1 != 0 && r0 != r1:
-  t0 = if si0.is_new: si0.var_ty else: sm.einfo[s0.a].ty
-  t1 = if si1.is_new: si1.var_ty else: sm.einfo[s1.a].ty
-  if sm.ty_size(t0) == 8 && sm.ty_size(t1) == 8 && sm.einfo[s0.c].ty == t0 && sm.einfo[s1.c].ty == t1:
-   c0 = _unwrap_noop(sm, s0.c); c1 = _unwrap_noop(sm, s1.c)
-   if sm.ty_size(sm.einfo[c0].ty) == 8 && sm.ty_size(sm.einfo[c1].ty) == 8:
-    f0 = fold_field(sm, c0); f1 = fold_field(sm, c1)
-    b0 = _pin_fld_base(g, f0); b1 = _pin_fld_base(g, f1)
-    if b0 != 0 && b0 == b1 && r0 != b0 && r1 != b0:
-     if f1.off == f0.off + 8 && f0.off <= 504 && (f0.off & 7) == 0 { g.a.ldp_off(r0, r1, b0, f0.off as int); return 2 }
-     if f0.off == f1.off + 8 && f1.off <= 504 && (f1.off & 7) == 0 { g.a.ldp_off(r1, r0, b0, f1.off as int); return 2 }
- // Pattern 2: adjacent 8B field stores from pinned regs or zero (`STP`).
- if !si0.is_new && !si1.is_new:
-  t0 = sm.einfo[s0.a].ty; t1 = sm.einfo[s1.a].ty
-  if is_scalar(sm, t0) && is_scalar(sm, t1) && sm.ty_size(t0) == 8 && sm.ty_size(t1) == 8:
-   f0 = fold_field(sm, s0.a); f1 = fold_field(sm, s1.a)
-   b0 = _pin_fld_base(g, f0); b1 = _pin_fld_base(g, f1)
-   if b0 != 0 && b0 == b1:
-    v0 = if small_imm(sm, s0.c) == 0: 31 elif sm.einfo[s0.c].ty == t0: pinned_of(g, s0.c) else: 0
-    v1 = if small_imm(sm, s1.c) == 0: 31 elif sm.einfo[s1.c].ty == t1: pinned_of(g, s1.c) else: 0
-    if v0 != 0 && v1 != 0:
-     if f1.off == f0.off + 8 && f0.off <= 504 && (f0.off & 7) == 0 { g.a.stp_off(v0, v1, b0, f0.off as int); return 2 }
-     if f0.off == f1.off + 8 && f1.off <= 504 && (f1.off & 7) == 0 { g.a.stp_off(v1, v0, b0, f1.off as int); return 2 }
  0
 
 emit_copy_off(a *Asm, dr, doff, sr, soff, n uint) uses alloc:

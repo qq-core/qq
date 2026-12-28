@@ -6,6 +6,16 @@ _dead7(wp *word, tp *uint, tot, idx, r uint, ret_x1 bool) bool: a64_opt9.gpr_dea
 _p2_rw(w,r uint) uint: a64_opt9.pair_rw(w,r)
 _p2_dead(wp *word, tp *uint, tot, start, r, dep uint, ret_x1 bool) bool:
  a64_opt9.dead_in_window(wp,tp,tot,start,r,dep,ret_x1,.pair)
+
+// Restrict each window to two instructions so neither a gap nor a preceding add can fold.
+pkg pair_adjacent(wp *word,tp *uint,tot,body uint) bool:
+ changed=false
+ trust:
+  for i in body..tot-1:
+   w=wp[i] as uint
+   if (w&0xff800000)==0xf9000000&&(tp[i>>6]&(1<<(i&63)))==0&&_p2_pair(wp,tp,i+2,i,0,i,w,false)!=0: changed=true
+ changed
+
 _p2_pair(wp *word, tp *uint, tot, body, moff, i, w1 uint, ret_x1 bool) uint:
  is_ld = (w1 & 0x00400000) != 0; is64 = (w1 >> 30) == 3; sh = if is64: 3 else: 2; b1 = (w1 >> 5) & 31; r1 = w1 & 31; q1 = (w1 >> 10) & 0xfff
  trust:

@@ -293,6 +293,9 @@ _compact(words *Vec<word>,fixups *Vec<Fixup>,ts *Vec<uint>,pb *Vec<byte>,pmp *Ve
        p--
       if hit_t || wp[p] == 0 || !a64_macho.is_ep_insn(wp[p] as uint): break
       ep_el++; j = p
+ elif (flags&2)==0&&(in_arg_m&PEEP_RAW_MEM)==0&&!bt.active:
+  if sf<fixups.len||st_tr<trap_brs.len: _mark_fx(tp,fixups.ptr,trap_brs.ptr,sw,tot,nw,sf,fixups.len,st_tr,trap_brs.len)
+  d2=pair_adjacent(wp,tp,tot,body)
  if ep_el < 6 || ep_el > 255: ep_el = 0
  if (flags & 1) == 0 && !d0 && !dlp && !d1 && !dnz && !d9a && !d9b && !d2 && !d3 && !d4 && !d5 && !d6: return ep_el
  if pmp.cap < tot + 1: pmp.reserve(tot + 1 - pmp.len)
