@@ -215,33 +215,15 @@ compile(pat str) Regex!badregex uses alloc:
  has_bm_match=!cp.has_wb&&!cp.has_ml;has_bm=has_bm_match&&!cp.has_lazy&&!cp.has_alt
  ops.push(re.Op{kind=re.OP_MATCH})
  re.verify_ops(&ops,classes.len>>2) else badregex
- n=ops.len;eps=vec.new<uint>();has_bm_match=has_bm_match&&n<=64;has_bm=has_bm&&n<=64;has_anchor=false
+ n=ops.len;has_bm_match=has_bm_match&&n<=64;has_bm=has_bm&&n<=64
  mbit=if has_bm_match: 1<<(n-1) else: 0
  pfx byte[32];pr=re.extract_pfx(&ops,pfx[..])
  pfx_exact=(pr&0x100)!=0;pfx_len=pr&0x3f;if pfx_len>32: pfx_len=32
- fc byte[3];fc_cnt=0
- tmask=if has_bm_match&&!pfx_exact: vec.with_cap<uint>(268) else: vec.new<uint>()
- if tmask.len==0&&has_bm_match&&!pfx_exact: tmask.grow_zeros(256)
- if tmask.len!=0:
-  tm=tmask.as_slice()
-  cs=classes.as_slice()
-  live=masks.build(tm,ops.as_const_slice(),cs,mbit,&has_anchor)
-  modes=if has_anchor: 4 else: 1
-  eps=vec.zeros<uint>(modes*64);ep=eps.as_slice()
-  for mode..modes:
-   ab=(mode&1)!=0;ae=(mode&2)!=0
-   // Consuming states and OP_MATCH have no outgoing epsilon transitions.
-   for pc..n:
-    bit=1<<pc
-    ep[mode*64+pc]=if (live&bit)!=0: bit else: re.eps_closure(&ops,pc,ab,ae,live)
-  if has_bm&&wide_rep&&re.overlap(tm,ep,mbit): has_bm=false
-  if pfx_len<2&&ep.len>=64:
-   s0=ep[0]
-   if s0!=0&&(s0&mbit)==0&&(!has_anchor||(ep.len>=256&&ep[64]==s0&&((ep[128]|ep[192])&mbit)==0)):
-    fc_cnt=re.first_bytes(ops.as_slice(),cs,s0,fc[..])
- if !has_anchor&&fc_cnt>0&&fc_cnt<=3: _=masks.append_pair_masks(&tmask,eps.as_const_slice(),fc[..fc_cnt],mbit)
- if !has_anchor&&pfx_len>=2&&tmask.len==256:
-  state=rg.prefix_state(pfx[..pfx_len] as str,tmask.as_const_slice(),eps.as_const_slice());tmask.push(state)
+ fc byte[3]
+ tmask,eps,fc_cnt,has_anchor,table_bm=if has_bm_match&&!pfx_exact:
+  masks.compile_tables(&ops,&classes,mbit,pfx[..pfx_len] as str,fc[..],has_bm,wide_rep)
+ else: (vec.new<uint>(),vec.new<uint>(),0,false,has_bm)
+ has_bm=table_bm
  r=Regex{=ops classes tmask eps pfx pfx_len fc_cnt has_bm has_bm_match has_anchor pfx_exact match_bit=mbit ngroups=ng}
  for i..(if fc_cnt==4: 2 else: fc_cnt): r.fc[i]=fc[i]
  r

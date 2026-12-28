@@ -1,5 +1,6 @@
 /// Byte masks for the 64-instruction NFA in std/regex.
 import std/regex_ext as re
+import std/regex_glob as rg
 import std/vec
 
 pkg add_range(cs *vec.Vec<uint>,id,lo,hi uint,ci bool):
@@ -51,19 +52,37 @@ pkg build(tm []uint,os const []re.Op,cs const []uint,live uint,anchor *bool) uin
   tm[10]=nl
  live|wild
 
+// Build the tables together after the compiler has ruled out exact literals.
+pkg compile_tables(ops *vec.Vec<re.Op>,classes *vec.Vec<uint>,mbit uint,prefix str,fc bytes,
+ has_bm,wide_rep bool) (vec.Vec<uint>,vec.Vec<uint>,uint,bool,bool) uses alloc:
+ tmask=vec.with_cap<uint>(268);tmask.grow_zeros(256)
+ tm=tmask.as_slice();cs=classes.as_slice();has_anchor=false
+ live=build(tm,ops.as_const_slice(),cs,mbit,&has_anchor)
+ eps=re.eps_tables(ops,live,has_anchor);ep=eps.as_slice()
+ if has_bm&&wide_rep&&re.overlap(tm,ep,mbit): has_bm=false
+ fc_cnt=0
+ if prefix.len<2&&ep.len>=64:
+  s0=ep[0]
+  if s0!=0&&(s0&mbit)==0&&(!has_anchor||(ep.len>=256&&ep[64]==s0&&((ep[128]|ep[192])&mbit)==0)):
+   fc_cnt=re.first_bytes(ops.as_slice(),cs,s0,fc)
+ if !has_anchor&&fc_cnt>0&&fc_cnt<=3: _=append_pair_masks(&tmask,eps.as_const_slice(),fc[..fc_cnt],mbit)
+ if !has_anchor&&prefix.len>=2&&tmask.len==256:
+  state=rg.prefix_state(prefix,tmask.as_const_slice(),eps.as_const_slice());tmask.push(state)
+ (tmask,eps,fc_cnt,has_anchor,has_bm)
+
 // Builds compact second-byte masks when the first two bytes are mandatory.
 pkg pair_masks(tm const []uint,ep const []uint,fc const []byte,mbit uint,out []uint) bool:
  if tm.len<256||ep.len<64||fc.len==0||fc.len>3||out.len<12||(ep[0]&mbit)!=0: return false
  for i..12: out[i]=0
  total=0
  for i..fc.len:
-  hit=ep[0]&tm[fc[i] as uint]; next=0
+  hit=ep[0]&tm[fc[i] as uint];next=0
   while hit!=0:
-   q=ctz(hit)&63; next|=ep[(q+1)&63]; hit&=hit-1
+   q=ctz(hit)&63;next|=ep[(q+1)&63];hit&=hit-1
   if (next&mbit)!=0: return false
   for b..256:
    if (next&tm[b])!=0:
-    total++; if total>16: return false
+    total++;if total>16: return false
     out[i*4+(b>>6)]|=1<<(b&63)
  total!=0
 

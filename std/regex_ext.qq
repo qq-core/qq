@@ -263,6 +263,31 @@ eps_closure(ops *vec.Vec<Op>,start uint,at_bol,at_eol bool,live uint) uint:
   todo|=add&(~m);m|=add
  m&live
 
+// Walk backward so forward edges can reuse complete closures. Walk the
+// graph only when an edge points to a state whose closure is still unknown.
+pkg eps_tables(ops *vec.Vec<Op>,live uint,anchored bool) vec.Vec<uint> uses alloc:
+ n=ops.len
+ if n>64: return vec.new<uint>()
+ modes=if anchored: 4 else: 1
+ table=vec.zeros<uint>(modes*64)
+ for mode..modes:
+  base=mode*64
+  row=table.as_slice()[base..base+64]
+  ab=(mode&1)!=0;ae=(mode&2)!=0
+  pc=n
+  while pc>0:
+   pc--
+   bit=1<<pc
+   if (live&bit)!=0 {row[pc]=bit;continue}
+   o=ops[pc]
+   if o.kind==OP_JMP:
+    row[pc]=if o.a>pc: row[o.a] else: eps_closure(ops,pc,ab,ae,live)
+   elif o.kind==OP_SPLIT:
+    row[pc]=if o.a>pc&&o.b>pc: row[o.a]|row[o.b] else: eps_closure(ops,pc,ab,ae,live)
+   elif o.kind==OP_SAVE||o.kind==OP_BOL&&ab||o.kind==OP_EOL&&ae:
+    row[pc]=row[pc+1]
+ table
+
 /// Checks bounds on jumps, fallthroughs, literal bytes, class indices and capture slots.
 verify_ops(ops *vec.Vec<Op>,ncls uint) bool:
  sl=ops.as_slice();n=sl.len

@@ -1,0 +1,17 @@
+import std/regex
+import std/regex_ext as re
+import std/vec
+
+test "compiled epsilon tables preserve all anchor modes and backward edges":
+ for pat in ["(ab|a?)c","^([xy]*|a?)$","(?:^|$)*","^a{61}$"]:
+  r=regex.compile(pat)?
+  assert(r.eps.len==64||r.eps.len==256)
+  live=r.match_bit
+  ops=vec.with_cap<re.Op>(r.ops.len)
+  for pc..r.ops.len:
+   o=r.ops[pc]
+   if o.kind in re.OP_CHAR,re.OP_ANY,re.OP_CLASS: live|=1<<pc
+   ops.push(o)
+  for mode..(r.eps.len>>6):
+   for pc..r.ops.len:
+    assert(r.eps[mode*64+pc]==re.eps_closure(&ops,pc,(mode&1)!=0,(mode&2)!=0,live))
