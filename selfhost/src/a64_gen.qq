@@ -27,6 +27,7 @@ struct AGen:
  sroa Vec<SroaLoc>
  brks, cnts, scr, brs, crc_stubs, ep_patches, ep_brs, trap_brs Vec<uint>
  elid Vec<bool>; con verify_contract.ConElid
+ threads linux_pthread.Plan
 
 is_elid(g *AGen, eid uint) bool: eid < g.elid.len && g.elid[eid]
 is_scalar(sm *tys.Sema, ty uint) bool: bk_util.is_scalar(sm, ty)

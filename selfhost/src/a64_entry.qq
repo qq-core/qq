@@ -48,7 +48,8 @@ pkg emit_main(g *AGen, entry uint, is_test bool, argc_off, fmt_pos, init_hwc_pos
  g.a.mov32(0, 0); g.a.mov_reg(19, 0); g.a.mov_reg(20, 1)
  a64_rt.emit_glob_addr(&g.a, 16, argc_off); g.a.stp_off(0, 1, 16, 0)
  if init_hwc_pos != NO: g.a.bl_pos(init_hwc_pos)
- if g.is_linux&&g.need_signal: a64_linux_signal.main_stack(&g.a,argc_off+16)
+ if g.is_linux&&g.need_signal:
+  a64_linux_signal.main_stack(&g.a,argc_off+16,if g.dyn.active(): g.threads.aux else: NO)
  launches = g.need_cap || a64_linux.has_rt(g.rt_used, a64_rt.RT_RUN_PROC)
  // Runtime thunks can write a diagnostic even without explicit user I/O.
  if g.rt_used!=0||g.need_cap||g.need_run_stderr||g.has_trap||is_test||g.sm.fns[entry].fallible:

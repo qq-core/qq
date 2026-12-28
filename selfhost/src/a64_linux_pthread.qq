@@ -6,13 +6,13 @@ _call(a *Asm,id uint) uses alloc:
  at=a.reserve()
  a.add_fix(FX_EXT,at,id,0,false)
 
-_worker(a *Asm,signals bool) uint uses alloc:
+_worker(a *Asm,signals bool,aux uint) uint uses alloc:
  p=a.pos()
  a.stp_pre(FP,LR,SP,-16)
  failed=0
  if signals:
   a.stp_pre(19,20,SP,-16);a.mov_reg(19,0)
-  a.add_imm(0,19,RECORD);a64_linux_signal.set_stack(a)
+  a.add_imm(0,19,RECORD);a64_linux_signal.hosted_stack(a,aux)
   // Publish either success or the negative syscall error. Zero means pending.
   a.movz(20,1,0);a.cmp_imm(0,0);a.csel(20,20,0,CC_EQ)
   a.add_imm(9,19,READY);a.stlr(20,9);a64_linux_sync.ready_futex(a,true)
@@ -35,20 +35,23 @@ _join(a *Asm,plan Plan) uint uses alloc:
  p
 
 _spawn(a *Asm,plan Plan,jpos,mt_off uint) uint uses alloc:
- entry=_worker(a,plan.signals)
+ entry=_worker(a,plan.signals,plan.aux)
  p=a.pos()
- a.stp_pre(FP,LR,SP,-32);a.stp_off(19,20,SP,16)
+ frame=32+(linux_pthread.ATTR_SIZE as int)
+ a.stp_pre(FP,LR,SP,-frame);a.stp_off(19,20,SP,16)
  nil=a.reserve()
  a.mov_reg(19,0);a.mov_reg(20,1)
  a.mov_imm64(0,plan.size());_call(a,plan.alloc_id)
  oom=a.reserve()
  a.stp_off(19,20,0,0);a.mov_reg(19,0)
+ a.add_imm(0,SP,32);_call(a,plan.attr_init);a.mov32(0,0);init_err=a.reserve()
  // libc owns the stack, so use the locked heap without claiming a fixed stack range.
  a64_linux_sync.enable_mt(a,mt_off)
  if plan.signals: a.str_uoff(31,19,8,READY)
- a.add_imm(0,19,TID);a.movz(1,0,0)
+ a.add_imm(0,19,TID);a.add_imm(1,SP,32)
  a.adr(2,-(((a.pos()-entry)*4) as int));a.mov_reg(3,19)
- _call(a,plan.create);a.mov32(0,0);err=a.reserve()
+ _call(a,plan.create);a.mov32(20,0)
+ a.add_imm(0,SP,32);_call(a,plan.attr_destroy);err=a.reserve()
  abort=0
  if plan.signals:
   a.add_imm(9,19,READY)
@@ -58,10 +61,11 @@ _spawn(a *Asm,plan Plan,jpos,mt_off uint) uint uses alloc:
   a.mov_reg(0,19);a.bl_pos(jpos);abort=a.reserve()
   a.patch_cc_here(ok,CC_GT)
  a.mov_reg(0,19);done=a.reserve()
- a.patch_cbnz_here(err,0);a.mov_reg(0,19);_call(a,plan.free_id)
+ a.patch_cbnz_here(init_err,0);a.patch_cbnz_here(err,20)
+ a.mov_reg(0,19);_call(a,plan.free_id)
  if plan.signals: a.patch_b_here(abort)
  a.patch_cbz_here(nil,0);a.patch_cbz_here(oom,0);a.movz(0,0,0)
- a.patch_b_here(done);a.ldp_off(19,20,SP,16);a.ldp_post(FP,LR,SP,32);a.ret()
+ a.patch_b_here(done);a.ldp_off(19,20,SP,16);a.ldp_post(FP,LR,SP,frame);a.ret()
  p
 
 pkg emit(a *Asm,plan Plan,used uint,pos *Vec<uint>,mt_off uint) uint uses alloc:

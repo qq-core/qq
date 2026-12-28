@@ -3,14 +3,13 @@
 """Exercise hosted Linux workers with libc TLS and pthread cleanup."""
 
 import argparse
-from hashlib import sha256
-import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 
-from direct_host import direct_runner
+from direct_host import direct_runner, verified_artifact
 from test_direct_elf_image import LOADERS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +27,44 @@ main() uses io sync mem panic:
  done=false
  h=thread_spawn(worker,(&done) as uint)
  assert(h!=0&&thread_join(h)==0&&done)
+ puts("joined")
+'''
+
+DEFAULTS = '''\
+struct Attr: data uint[8]
+extern pthread_self() uint uses mem
+extern pthread_getattr_np(tid uint,a *Attr) i32 uses mem
+extern pthread_attr_init(a *Attr) i32 uses mem
+extern pthread_attr_setdetachstate(a *Attr,s i32) i32 uses mem
+extern pthread_attr_setguardsize(a *Attr,n uint) i32 uses mem
+extern pthread_attr_getdetachstate(a *Attr,s *i32) i32 uses mem
+extern pthread_attr_getguardsize(a *Attr,n *uint) i32 uses mem
+extern pthread_setattr_default_np(a *Attr) i32 uses mem
+extern pthread_attr_destroy(a *Attr) i32 uses mem
+
+worker(raw uint) uses mem panic sync:
+ a=Attr{}
+ state=0 as i32
+ guard=0 as uint
+ assert(pthread_getattr_np(pthread_self(),&a)==0)
+ assert(pthread_attr_getdetachstate(&a,&state)==0&&state==0)
+ assert(pthread_attr_getguardsize(&a,&guard)==0&&guard!=0)
+ assert(pthread_attr_destroy(&a)==0)
+ atomic_store(raw as *uint,1)
+
+main() uses io mem panic sync:
+ a=Attr{}
+ assert(pthread_attr_init(&a)==0)
+ assert(pthread_attr_setdetachstate(&a,1)==0)
+ assert(pthread_attr_setguardsize(&a,0)==0)
+ assert(pthread_setattr_default_np(&a)==0)
+ assert(pthread_attr_destroy(&a)==0)
+ ready=0 as uint
+ h=thread_spawn(worker,(&ready) as uint)
+ assert(h!=0)
+ // Check the worker is joinable before attempting to join it.
+ while atomic_load(&ready)==0: _=0
+ assert(thread_join(h)==0)
  puts("joined")
 '''
 
@@ -61,7 +98,21 @@ worker(raw uint) uses alloc mem panic:
  assert(slot!=job.parent&&pthread_setspecific(job.key,job)==0)
  *slot=217
 
+mark(raw uint) uses mem:
+ done=raw as *bool
+ *done=true
+
 main() uses io alloc sync mem panic:
+ // Check the main thread and worker agree without delivering a signal.
+ if args_len()>1:
+  ok=signal_install()
+  assert(signal_install()==ok&&signal_take()==0)
+  done=false
+  h=thread_spawn(mark,(&done) as uint)
+  if h!=0: assert(thread_join(h)==0)
+  assert(done==(h!=0)&&done==(ok!=0))
+  print_u(ok)
+  return
  assert(signal_install()!=0)
  job=Job{parent=errno_slot()}
  assert(pthread_key_create(&job.key,finish)==0)
@@ -74,6 +125,106 @@ main() uses io alloc sync mem panic:
 '''
 
 
+# Register stacks in a constructor and the new thread before qq starts.
+# Comparing the pointer catches replacement even when the size happens to match.
+PRIOR = r'''
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/auxv.h>
+#include <unistd.h>
+
+static _Thread_local _Alignas(16) char storage[128 * 1024];
+static size_t size = sizeof storage;
+static unsigned long minimum;
+static int probe;
+static _Thread_local int lookups;
+static void *(*worker)(void *);
+
+unsigned long getauxval(unsigned long key) {
+    if (probe && key == AT_MINSIGSTKSZ) {
+        lookups++;
+#ifdef __x86_64__
+        // Exercise the startup code that saves the loader's finalizer across this call.
+        __asm__ volatile("xor %%r9d, %%r9d" ::: "r9", "cc");
+#endif
+        return minimum;
+    }
+    __typeof__(getauxval) *next = dlsym(RTLD_NEXT, "getauxval");
+    return next(key);
+}
+
+static void install(void) {
+    stack_t s = {.ss_sp = storage, .ss_size = size};
+    if (sigaltstack(&s, NULL)) abort();
+}
+
+__attribute__((constructor)) static void prepare(int argc, char **argv) {
+    if (argc == 3) {
+        sigset_t all;
+        if (sigfillset(&all) || pthread_sigmask(SIG_BLOCK, &all, NULL)) abort();
+        minimum = strtoul(argv[1], NULL, 10);
+        size = strtoul(argv[2], NULL, 10);
+        if (size > sizeof storage) abort();
+        probe = 1;
+    }
+    install();
+}
+
+// Checking the main thread at shutdown also verifies that the loader ran its finalizer.
+__attribute__((destructor)) static void check(void) {
+    stack_t s;
+    if (probe) {
+        sigset_t mask;
+        if (lookups != 1 || pthread_sigmask(SIG_BLOCK, NULL, &mask)) abort();
+        if (!sigismember(&mask, SIGINT) || !sigismember(&mask, SIGTERM) || !sigismember(&mask, SIGHUP)) abort();
+    }
+    if (sigaltstack(NULL, &s) || s.ss_sp != storage || s.ss_size != size || s.ss_flags) abort();
+    if (write(2, "kept\n", 5) != 5) abort();
+}
+
+static void *enter(void *arg) {
+    install();
+    void *result = worker(arg);
+    check();
+    return result;
+}
+
+int pthread_create(pthread_t *tid, const pthread_attr_t *attr, void *(*start)(void *), void *arg) {
+    __typeof__(pthread_create) *create = dlsym(RTLD_NEXT, "pthread_create");
+    if (!create) abort();
+    worker = start;  // The signals fixture creates exactly one worker.
+    return create(tid, attr, enter, arg);
+}
+'''
+
+# A missing minimum requires a full stack. A reported frame needs 32 extra bytes.
+PRIOR_CASES = (
+    ((), b"joined\n"),
+    ((0, 131071), b"0\n"),
+    ((0, 131072), b"1\n"),
+    ((6144, 6175), b"0\n"),
+    ((6144, 6176), b"1\n"),
+    ((6144, 6177), b"1\n"),
+    ((2**64 - 1, 131072), b"0\n"),
+)
+
+
+def prior_stack(target, runner, work, required):
+    # Only the test library needs a C compiler. All qq builds use an empty PATH.
+    cc = shutil.which(target + "-gnu-gcc") or (not runner and shutil.which("cc"))
+    if not cc:
+        if required:
+            raise RuntimeError(f"need {target}-gnu-gcc for the alternate stack fixture")
+        print(f"SKIP {target} prior alternate stack fixture without a C compiler")
+        return None
+    cmd = [cc, "-std=c11", "-O2", "-fPIC", "-shared", "-pthread", "-x", "c", "-", "-ldl", "-o", "libprior.so"]
+    subprocess.run(cmd, cwd=work, input=PRIOR.encode(), timeout=30, check=True)
+    return "./libprior.so"
+
+
 def runner_for(target, sysroot):
     runner = direct_runner(target, ROOT, test_driver=True)
     loader = LOADERS[target].lstrip("/")
@@ -82,12 +233,13 @@ def runner_for(target, sysroot):
     return (*runner, "-L", sysroot) if runner else runner
 
 
-def exercise(qq, target, runner, work):
+def exercise(qq, target, runner, work, required):
     work.mkdir()
     empty = work / "empty"
     empty.mkdir()
     settings = {"PATH": str(empty), "QQ_STD": str(ROOT / "std"), "QQ_NO_CACHE": "1"}
-    for case, text in (("plain", PLAIN), ("signals", SIGNALS)):
+    prior = prior_stack(target, runner, work, required) if runner is not None else None
+    for case, text in (("plain", PLAIN), ("signals", SIGNALS), ("defaults", DEFAULTS)):
         source = work / (case + ".qq")
         source.write_text(text, encoding="utf-8")
         for index, flags in enumerate(((), ("--release",), ("-g",), ("--release", "-g"))):
@@ -95,20 +247,27 @@ def exercise(qq, target, runner, work):
             proof = exe.with_suffix(".json")
             command = [qq, "build", "-t", target, *flags, "--verify-output", "--receipt", proof, "-o", exe, source]
             subprocess.run(command, cwd=work, env=settings, check=True, timeout=45)
-            receipt = json.loads(proof.read_bytes())
+            verified_artifact(proof.read_bytes(), exe, target, "--release" in flags)
             data = exe.read_bytes()
-            assert receipt["backend_verified"] and receipt["target"] == target, receipt
-            assert receipt["release"] == ("--release" in flags) and receipt["artifact_bytes"] == len(data), receipt
-            assert receipt["artifact_sha256"] == sha256(data).hexdigest(), receipt
-            for symbol in (b"libpthread.so.0", b"pthread_create", b"pthread_join"):
+            symbols = (b"libpthread.so.0", b"pthread_create", b"pthread_join",
+                       b"pthread_attr_init", b"pthread_attr_destroy")
+            for symbol in symbols:
                 assert symbol + b"\0" in data, (target, case, flags, symbol)
+            assert (b"getauxval\0" in data) == (case == "signals"), (target, case, flags)
             if runner is not None:
                 run = subprocess.run([*runner, exe], cwd=work, env=settings, capture_output=True, timeout=15)
                 assert (run.returncode, run.stdout, run.stderr) == (0, b"joined\n", b""), (target, case, flags, run)
+                if prior and case == "signals":
+                    cmd, child = ([*runner, "-E", f"LD_PRELOAD={prior}"], settings) if runner else (
+                        [], dict(settings, LD_PRELOAD=prior))
+                    for args, output in PRIOR_CASES:
+                        argv = [*cmd, exe, *map(str, args)]
+                        kept = subprocess.run(argv, cwd=work, env=child, capture_output=True, timeout=15)
+                        assert (kept.returncode, kept.stdout, kept.stderr) == (0, output, b"kept\nkept\n"), kept
     if runner is None:
         print(f"PASS {target} pthread imports and receipts, SKIP execution without a glibc runner")
     else:
-        print(f"PASS {target} worker TLS, errors, signal stack and pthread cleanup in all four modes")
+        print(f"PASS {target} worker TLS, joinability, stack guards, signals and cleanup in all four modes")
 
 
 def main():
@@ -130,7 +289,7 @@ def main():
             runner = runner_for(target, sysroot.resolve())
             if runner is None and args.require_emu:
                 parser.error(f"{target} needs a native glibc loader or QEMU with a glibc sysroot")
-            exercise(args.qq.resolve(), target, runner, Path(directory) / target)
+            exercise(args.qq.resolve(), target, runner, Path(directory) / target, args.require_emu)
 
 
 if __name__ == "__main__":

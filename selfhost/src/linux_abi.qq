@@ -81,8 +81,17 @@ pkg const SIGCHLD = 17
 pkg const SIGACT_SLOT = 32
 // Leave room for the signal frame even with a 64 KiB matrix register save on AArch64.
 // The main thread uses BSS. Workers append their alternate stack after the TCB for join.
+pkg const SS_DISABLE=2
+// The aux vector describes the kernel frame. Reserve another 16 bytes
+// for stack alignment and 16 for the largest handler prologue.
+pkg const AT_MINSIGSTKSZ=51
+pkg const SIG_HANDLER_ROOM=32
+pkg const ENOMEM=12
 pkg const SA_ONSTACK=0x08000000
 pkg const SIG_STACK_SIZE=128*1024
+// A registration minimum can be smaller than the kernel's vector state.
+// Without a reported frame size, require the same capacity as a fresh stack.
+pkg const SIG_FRAME_FALLBACK=SIG_STACK_SIZE-SIG_HANDLER_ROOM
 // Failed setup keeps the poll waker inactive. Install state 3 implies a live pipe.
 pkg const SIG_STACK_ERROR=SIG_STATE_BUCKETS+8*SIG_BUCKET_COUNT
 pkg const SIG_STACK_OFF=SIG_STACK_ERROR+16

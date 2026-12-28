@@ -13,8 +13,26 @@ pkg set_stack(a *Asm) uses alloc:
  a.stp_pre(0,31,SP,-32);a.mov_imm64(1,linux_abi.SIG_STACK_SIZE);a.str_uoff(1,SP,8,16)
  a.mov_sp(0,SP);a.movz(1,0,0);_sys(a,linux_abi.SYS_SIGALTSTACK);a.add_imm(SP,SP,32)
 
-pkg main_stack(a *Asm,state uint) uses alloc:
- _glob(a,0,state+linux_abi.SIG_STACK_OFF);set_stack(a)
+// A library constructor or pthread wrapper can already own this thread's stack.
+// A registered stack has room for the handler prologue. Compare its
+// remaining capacity with the kernel frame, keeping the descriptor intact.
+pkg hosted_stack(a *Asm,aux uint) uses alloc:
+ a.sub_imm(SP,SP,32);a.str_uoff(0,SP,8,24)
+ a.movz(0,0,0);a.mov_sp(1,SP);_sys(a,linux_abi.SYS_SIGALTSTACK)
+ failed=a.reserve();a.ldr_uoff(1,SP,4,8)
+ a.movz(9,linux_abi.SS_DISABLE,0);a.and_(1,1,9);enabled=a.reserve()
+ a.ldr_uoff(0,SP,8,24);set_stack(a)
+ done=a.reserve()
+ a.patch_cbz_here(enabled,1)
+ a.movz(0,linux_abi.AT_MINSIGSTKSZ,0);at=a.reserve();a.add_fix(FX_EXT,at,aux,0,false)
+ a.mov_imm64(9,linux_abi.SIG_FRAME_FALLBACK);a.cmp_imm(0,0);a.csel(0,0,9,CC_NE)
+ a.ldr_uoff(9,SP,8,16);a.sub_imm(9,9,linux_abi.SIG_HANDLER_ROOM)
+ a.cmp(9,0);a.movn(9,linux_abi.ENOMEM-1,0);a.csel(0,31,9,CC_HS)
+ a.patch_b_here(done);a.patch_cbnz_here(failed,0);a.add_imm(SP,SP,32)
+
+pkg main_stack(a *Asm,state uint,aux uint=ast.NO) uses alloc:
+ _glob(a,0,state+linux_abi.SIG_STACK_OFF)
+ if aux==ast.NO: set_stack(a) else: hosted_stack(a,aux)
  _glob(a,9,state+linux_abi.SIG_STACK_ERROR);a.str_uoff(0,9,8,0)
 
 _action(a *Asm, sig, old_off uint, adr *Vec<uint>) uses alloc:

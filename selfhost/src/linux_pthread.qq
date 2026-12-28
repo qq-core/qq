@@ -7,21 +7,28 @@ pkg const TID=16
 pkg const READY=24
 pkg const RECORD=32
 
+// LP64 glibc pthread_attr_t takes 56 bytes on x64 and RV64, 64 on A64.
+pkg const ATTR_SIZE=64
+
 pkg struct Plan:
  spawn,join,signals bool
- create,wait,alloc_id,free_id uint
+ create,wait,alloc_id,free_id,attr_init,attr_destroy,aux uint
 
 pkg Plan.size() uint: RECORD+(if signals: linux_abi.SIG_STACK_SIZE else: 0)
 
 pkg Plan.finish(image *elf_dyn.Image,seen *map.StrMap,libs const []str,arch uint,
  starts,joins,need_signal bool) uint uses alloc:
  if !image.active()&&libs.len==0: return NO
+ if need_signal: aux=image.intern(seen,"getauxval")
  if !starts&&!joins: return image.finish(seen,libs,arch)
  spawn=starts
  signals=spawn&&need_signal
  // A failed sigaltstack needs a join even if the program never calls thread_join.
  join=joins||signals
  if spawn:
+  // Process defaults can disable the guard or detach a worker we must join.
+  attr_init=image.intern(seen,"pthread_attr_init")
+  attr_destroy=image.intern(seen,"pthread_attr_destroy")
   create=image.intern(seen,"pthread_create")
   alloc_id=image.intern(seen,"malloc")
  if join: wait=image.intern(seen,"pthread_join")
