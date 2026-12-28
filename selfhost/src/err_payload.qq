@@ -58,13 +58,12 @@ _typed(items const []Raised,tag str) uint:
 
 pkg member_ty(set const *Set,tag str) uint: _typed(set.items,tag)
 
-pkg write(sm *Sema,sb *Buf,tag str,t uint) uses alloc mem:
- err_payload_diag.write_member(sb,tag,if t==NO: "" else: sm.fmt_ty(t))
-
 pkg write_set(sm *Sema,s,n uint,sb *Buf) uses alloc mem:
  for i..n:
   if i>0: sb.push_byte('|')
-  write(sm,sb,sm.strs[s+i],ty(sm,s+i))
+  slot=s+i;t=ty(sm,slot)
+  label=if t==NO: "" else: sm.fmt_ty(t)
+  err_payload_diag.write_member(sb,sm.strs[slot],label)
 
 pkg remember_callback_error_type(fc *FnCtx,id,actual,expected uint,owned bool) uses alloc:
  if !fc.report||fc.in_probe||actual in T_ERR,T_VOID: return
