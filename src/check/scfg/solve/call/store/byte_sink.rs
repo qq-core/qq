@@ -252,6 +252,10 @@ impl Output<'_> {
                 };
                 ok && self.expr(*value, n)
             }
+            Stmt::ForRange { start, end, filter, invs, body, .. } if self.writer.is_some() && !self.record => {
+                self.expr(*start, n) && self.expr(*end, n) && filter.is_none_or(|e| self.expr(e, n))
+                    && invs.iter().all(|&e| self.expr(e, n)) && self.block(body, n, None)
+            }
             Stmt::If { cond_bind, cond, then_body, elifs, else_body } => elifs.is_empty()
                 && (cond_bind.is_none() || self.writer.is_some())
                 && self.expr(*cond, n) && self.block(then_body, n, None) && self.block(else_body, n, None),

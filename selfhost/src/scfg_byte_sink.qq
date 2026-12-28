@@ -216,6 +216,11 @@ _block(p *Output,s,n,d uint) bool:
     if !_expr(p,e.b,d+1): return false
    elif !_expr(p,st.a,d+1): return false
    if !_expr(p,st.c,d+1): return false
+  elif st.kind==SK_FOR_RANGE&&p.writer!=NO&&!p.record:
+   if !_expr(p,st.a,d+1)||!_expr(p,st.b,d+1): return false
+   if st.filter!=NO&&!_expr(p,st.filter,d+1): return false
+   for j..st.f: if !_expr(p,p.sm.ctx.ids[st.e+j],d+1): return false
+   if !_block(p,st.c,st.d,d+1): return false
   elif st.kind==SK_IF:
    if !_branch(p,st.a,d+1): return false
   else: return false

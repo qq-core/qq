@@ -20,6 +20,24 @@ def expected_sites(source, conflict):
     return [("E132", line, col)] + [(code, line, pos) for code, pos in extra]
 
 
+def _caller_ranges(reader):
+    def loop(text):
+        return reader.replace("\n 0\n", f"\n for {text}\n 0\n")
+
+    yield "range_later", loop("i..1: assert(i==0)"), False
+    yield "range_filtered", loop("i in 0..2 if i<1 inv i<=2: assert(i==0)"), False
+    length = "count(b[..])"
+    for name, text in (
+        ("start", f"i in {length}..3: assert(i<3)"),
+        ("end", f"i..{length}: assert(i<2)"),
+        ("filter", f"i..1 if {length}==2: assert(i==0)"),
+        ("invariant", f"i..2 inv i<={length}: assert(i<2)"),
+        ("nested", f"i..1:\n  for j..2: _={length}"),
+    ):
+        source = loop(text).replace("struct Reader", "count(view bytes) uint: view.len\nstruct Reader")
+        yield f"range_{name}", source, [("E132", 12, 4)]
+
+
 def _cases():
     reader = """import std/bytes
 import std/io
@@ -35,6 +53,7 @@ f() uint uses io:
  0
 """
     yield "fd", reader, False
+    yield from _caller_ranges(reader)
     yield "named", reader.replace("0,dst", "buf=dst,fd=0"), False
     yield "stdin", reader.replace("read_bytes_fd(0,dst)", "read_stdin_bytes(dst)"), False
     keep = reader.replace(" bytes.copy_slice(dst,src)", " src=dst[..] as str\n dst.len")
