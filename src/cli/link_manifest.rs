@@ -81,6 +81,7 @@ fn parse(text: &str) -> Result<Option<Spec>, String> {
             "pkg_config_headers" => (&mut spec.pkg_config_headers, valid_config),
             "c_sources" => (&mut spec.c_sources, |s| valid_bundle_path(s, false)),
             "include_dirs" => (&mut spec.include_dirs, |s| valid_bundle_path(s, true)),
+            other if other.contains('\0') => return Err("bad_escape".into()),
             _ => return Err(format!("link_unknown_key:{key}")),
         };
         let values = pkg_lock::array(&raw).ok_or_else(|| format!("link_bad_{key}"))?;
@@ -337,9 +338,11 @@ helper = ["extern"]
     #[test]
     fn reads_complete_arrays_and_decodes_keys_before_validation() {
         let text = r#"
+            "opaque\u0000".x = 1
             matrix = [
                 ["link"],
             ]
+            ["notes\u0000"]
             ["l\u0069nk"]
             search = [
                 'third party/#lib', # data before the comment
@@ -364,6 +367,8 @@ helper = ["extern"]
             ("[link\nlibs = ['m']", "bad_link_manifest"),
             ("[link]\nlibs = [\"\\q\"]", "bad_link_manifest"),
             ("[link]\nlibs = [3]", "link_bad_libs"),
+            ("[link]\n\"libs\\u0000\" = ['m']", "bad_escape"),
+            ("[link]\nlibs = [\"m\\u0000\"]", "link_bad_libs"),
             ("[link]\nlibs = ['m']\n['link']", "bad_link_manifest"),
             ("[link]\nlibs = ['m', '\\u006d']", "link_bad_libs:\\u006d"),
             ("[link]\nlibs = ['m', \"\\u006d\"]", "link_duplicate_libs:m"),

@@ -67,7 +67,11 @@ pub(in crate::cli) fn component(raw: &str) -> Result<(Cow<'_, str>, &str), Strin
         (raw[..i].trim(), tail)
     } else { (raw.trim(), "") };
     if strings::multiline(head) { return Err("bad_manifest".into()); }
-    if head.starts_with(['"', '\'']) { return Ok((scalar(head)?, tail)); }
+    if head.starts_with(['"', '\'']) {
+        let (key, rest) = strings::manifest_field(head, true).ok_or("bad_escape")?;
+        if !rest.is_empty() { return Err("bad_escape".into()); }
+        return Ok((key, tail));
+    }
     if head.is_empty() || !head.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')) {
         return Err("bad_manifest".into());
     }
@@ -139,8 +143,17 @@ pub(super) fn parse_tables(text: &str, root: bool) -> Result<Tables, String> {
             let body = value(raw, &mut lines, if grant { "bad_allow_unsafe" } else { bad })?;
             (&line[..eq], body)
         };
-        // Grants in a dependency carry no authority. Each table still has unique keys.
         let (mut key, mut tail) = component(path)?;
+        if !header && section != "other" {
+            // Package fields use the decoded leaf. Its parent components are table names.
+            if path.contains('\\') {
+                let mut leaf = path;
+                while let Some(i) = unquoted(leaf, b'.') { leaf = &leaf[i + 1..]; }
+                if component(leaf)?.0.contains('\0') { return Err("bad_escape".into()); }
+            }
+            if body.starts_with('"') && body.contains('\\') { scalar(&body)?; }
+        }
+        // Grants in a dependency carry no authority. Each table still has unique keys.
         if header { skipped.clear(); }
         if !header && (section == "other" || (grant && !root)) {
             if !skipped.insert((key.clone(), tail)) {
@@ -193,8 +206,6 @@ pub(super) fn parse_tables(text: &str, root: bool) -> Result<Tables, String> {
             _ if header => section = "other",
             "entry" | "src" | "src_dir" | "std" if section.is_empty() && !nested && !quoted =>
                 return Err("bad_manifest".into()),
-            // Decoded project metadata cannot contain NUL. Tool-specific fields stay opaque.
-            _ if body.starts_with('"') && body.contains('\\') => { scalar(&body)?; }
             _ => {}
         }
     }

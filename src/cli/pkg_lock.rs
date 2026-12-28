@@ -9,7 +9,7 @@ pub(super) use link::link_inputs;
 use manifest::parse_tables;
 pub(super) use manifest::{child_deps, component, tables, value};
 use strings::outside_strings;
-pub(super) use strings::{fields, manifest_field};
+pub(super) use strings::{fields, manifest_field, quoted_key_hint, quoted_tail, toml_fields};
 
 use super::pkg_tree::{self, Origin, Tree};
 use super::project::Manifest;
@@ -24,17 +24,34 @@ pub(super) const MAX_PACKAGES: usize = 512;
 const MAX_EDGES: usize = 4096;
 
 pub(super) fn metadata(path: &Path) -> Result<Option<String>, String> {
+    metadata_bytes(path, false)?.map(decode_metadata).transpose()
+}
+
+pub(super) fn metadata_bytes(path: &Path, skip_directory: bool) -> Result<Option<Vec<u8>>, String> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Ok(m) if skip_directory && m.is_dir() => return Ok(None),
         Ok(m) if !m.is_file() => return Err(format!("not a regular file: {}", path.display())),
         Err(e) => return Err(e.to_string()),
         _ => {}
     }
-    let mut text = String::new();
+    read_bytes(path).map(Some)
+}
+
+fn read_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
     fs::File::open(path).map_err(|e| e.to_string())?.take(MAX_METADATA + 1)
-        .read_to_string(&mut text).map_err(|e| e.to_string())?;
-    if text.len() as u64 > MAX_METADATA { return Err("resolve_limit_metadata".into()); }
-    Ok(Some(text))
+        .read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_METADATA { return Err("resolve_limit_metadata".into()); }
+    Ok(bytes)
+}
+
+fn decode_metadata(bytes: Vec<u8>) -> Result<String, String> {
+    String::from_utf8(bytes).map_err(|_| "stream did not contain valid UTF-8".into())
+}
+
+pub(super) fn read_metadata(path: &Path) -> Result<String, String> {
+    decode_metadata(read_bytes(path)?)
 }
 
 pub(super) fn valid_name(s: &str) -> bool {
@@ -60,12 +77,15 @@ pub(super) fn scalar(raw: &str) -> Result<Cow<'_, str>, String> {
 }
 
 pub(super) fn array(s: &str) -> Option<Vec<String>> {
+    toml_array(s).filter(|values| values.iter().all(|v| !v.contains('\0')))
+}
+
+pub(super) fn toml_array(s: &str) -> Option<Vec<String>> {
     let mut t = s.strip_prefix('[')?.strip_suffix(']')?.trim();
     let mut values = Vec::new();
     while !t.is_empty() {
         if !t.starts_with(['"', '\'']) { return None; }
         let (item, rest) = manifest_field(t, false)?;
-        if item.contains('\0') { return None; }
         values.push(item.into_owned());
         t = rest.trim_start();
         if !t.is_empty() { t = t.strip_prefix(',')?.trim_start(); }

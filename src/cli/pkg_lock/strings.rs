@@ -29,11 +29,14 @@ fn escape(s: &str, multi: bool) -> Option<(Option<char>, &str)> {
     Some((Some(c), chars.as_str()))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Read { Scan, Decode, Hint }
+
 // Scanning never allocates. Decoding borrows until the first escape or CRLF.
-fn quoted(s: &str, decode: bool) -> Option<(Cow<'_, str>, &str)> {
+fn quoted(s: &str, mode: Read) -> Option<(Cow<'_, str>, &str)> {
     let bytes = s.as_bytes();
     let q = bytes[0];
-    let multi = multiline(s);
+    let multi = mode != Read::Hint && multiline(s);
     let mut i = if multi { 3 } else { 1 };
     if multi {
         if s[i..].starts_with("\r\n") { i += 2; }
@@ -64,11 +67,10 @@ fn quoted(s: &str, decode: bool) -> Option<(Cow<'_, str>, &str)> {
             }
             b'\r' if multi && bytes.get(i + 1) == Some(&b'\n') => (Some('\n'), i + 2),
             b'\n' if multi => { i += 1; continue; }
-            0..=8 | 10..=31 | 127 => return None,
+            0..=8 | 10..=31 | 127 if mode != Read::Hint => return None,
             _ => { i += 1; continue; }
         };
-        if decode {
-            if ch == Some('\0') { return None; }
+        if mode != Read::Scan {
             let value = out.get_or_insert_with(String::new);
             value.push_str(&s[start..i]);
             if let Some(c) = ch { value.push(c); }
@@ -83,10 +85,22 @@ pub(in crate::cli) fn manifest_field(raw: &str, key: bool) -> Option<(Cow<'_, st
     let s = raw.trim_start();
     if s.starts_with(['"', '\'']) {
         if key && multiline(s) { return None; }
-        return quoted(s, true);
+        return quoted(s, Read::Decode);
     }
     let end = s.find(|c| c == '#' || (key && c == '=')).unwrap_or(s.len());
     Some((s[..end].trim_end().into(), &s[end..]))
+}
+
+// Only for detecting workspace declarations after parsing a malformed ancestor failed.
+// Match the package reader's single-line unquoting, including its NUL check.
+pub(in crate::cli) fn quoted_key_hint(s: &str) -> Option<(Cow<'_, str>, &str)> {
+    if !s.starts_with(['"', '\'']) { return None; }
+    quoted(s, Read::Hint).filter(|(key, _)| !key.contains('\0'))
+}
+
+// Opaque TOML values need syntax checks without decoding a path or a package name.
+pub(in crate::cli) fn quoted_tail(s: &str) -> Option<&str> {
+    quoted(s, Read::Scan).map(|(_, tail)| tail)
 }
 
 pub(super) struct Outside<'a> {
@@ -109,7 +123,7 @@ impl Iterator for Outside<'_> {
                 self.at += 1;
                 return Some((i, b));
             }
-            let Some((_, rest)) = quoted(&self.text[i..], false) else {
+            let Some(rest) = quoted_tail(&self.text[i..]) else {
                 self.invalid = true;
                 self.at = self.text.len();
                 return None;
@@ -121,12 +135,27 @@ impl Iterator for Outside<'_> {
 }
 
 // Preserve physical line breaks inside strings. Strip comments only outside them.
-pub(in crate::cli) fn fields(mut text: &str) -> impl Iterator<Item = &str> {
+pub(in crate::cli) fn fields(text: &str) -> impl Iterator<Item = &str> {
+    scan_fields(text, false)
+}
+
+// Validate bytes that would otherwise disappear when stripping comments and whitespace.
+pub(in crate::cli) fn toml_fields(text: &str) -> Option<impl Iterator<Item = &str>> {
+    let bytes = text.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if matches!(b, 0..=8 | 11..=12 | 14..=31 | 127)
+            || (b == b'\r' && bytes.get(i + 1) != Some(&b'\n')) { return None; }
+    }
+    Some(scan_fields(text, true))
+}
+
+fn scan_fields(mut text: &str, strict: bool) -> impl Iterator<Item = &str> {
     std::iter::from_fn(move || {
         while !text.is_empty() {
             let mut tokens = outside_strings(text);
-            let end = tokens.find(|&(_, b)| matches!(b, b'#' | b'\n')).map_or(text.len(), |(i, _)| i);
-            if tokens.invalid {
+            let stop = tokens.find(|&(_, b)| matches!(b, b'#' | b'\n') || (strict && !b.is_ascii()));
+            let end = stop.map_or(text.len(), |(i, _)| i);
+            if tokens.invalid || stop.is_some_and(|(_, b)| !b.is_ascii()) {
                 // An empty field is a syntax error. Stop before reading any later tables.
                 text = "";
                 return Some("");

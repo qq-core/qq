@@ -61,7 +61,8 @@ impl Manifest {
                     return Err(format!("refusing symlinked manifest: {}", cand.display()));
                 }
                 if meta.file_type().is_file() {
-                    let text = fs::read_to_string(&cand).map_err(|e| format!("cannot read {}: {e}", cand.display()))?;
+                    let text = pkg_lock::read_metadata(&cand)
+                        .map_err(|e| format!("cannot read {}: {e}", cand.display()))?;
                     if !text.is_empty() { return parse_manifest(root, &text, project).map(Some); }
                 }
             }
@@ -99,8 +100,6 @@ fn safe_manifest_path(root: &Path, val: &str) -> Option<PathBuf> {
     }
     Some(cur)
 }
-
-pub(super) use super::pkg_lock::manifest_field;
 
 #[derive(Default)]
 pub(super) struct ProjectPaths<'a> {
@@ -140,6 +139,9 @@ fn parse_manifest(root: &Path, text: &str, project: bool) -> Result<Manifest, St
         safe_manifest_path(root, val)
             .ok_or_else(|| format!("unsafe or escaping path in {}/qq.toml: '{val}'", root.display()))
     };
+    if !project {
+        workspace::validate_prefix(text).map_err(|e| format!("{}/qq.toml: {e}", root.display()))?;
+    }
     let paths = project_paths(text).map_err(|e| format!("{}/qq.toml: {e}", root.display()))?;
     let entry = paths.entry.as_deref().unwrap_or("src/main.qq");
     if entry.ends_with('/') || entry.rsplit('/').next() == Some(".") {
@@ -148,7 +150,11 @@ fn parse_manifest(root: &Path, text: &str, project: bool) -> Result<Manifest, St
     let (deps, dev_deps, allow_unsafe) = if project {
         pkg_lock::tables(text).map_err(|e| format!("{}/qq.toml: {e}", root.display()))?
     } else { Default::default() };
-    let (lock_root, siblings) = if project { workspace::lock_root(root)? } else { (root.to_path_buf(), Vec::new()) };
+    let (lock_root, siblings) = if project {
+        workspace::lock_root(root, text)?
+    } else {
+        (root.to_path_buf(), Vec::new())
+    };
     // Check the paths the manifest selected, including any defaults still in use.
     Ok(Manifest {
         root: root.to_path_buf(),
