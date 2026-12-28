@@ -141,6 +141,16 @@ s(a,b,c,d,e int) int: a+b+c+d+e
 main() int: (u(1,2,3,4,5) as int)+s(1,2,3,4,5)
 ",0)
 
+test "MIR selects comparisons at explicit and implicit returns":
+ src=r"compare(a,b uint) bool:
+ if a<127: return b>a
+ b!=a
+main() int uses io:
+ f fn(uint,uint) bool=compare
+ f(arg(1).len,arg(2).len) as int
+"
+ for release in [false,true]: _=_build(src,1,release)
+
 test "keep an index proved at the call site free of runtime checks":
  src="f(s str,a,b uint) uint: a+b+(s[a] as uint)\nmain() int: f(\"abcd\",1,2) as int\n"
  use data=_build(src,0,false)

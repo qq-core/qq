@@ -7,7 +7,7 @@ struct Selector{}
 
 _compare_return(g *mir_native.Function<mir_x64_emit.Cpu>,m const *Mir,p const *mir_alloc.Plan,
  b Block) bool uses alloc:
- if g.cpu.option||g.held!=ABSENT||m.result!=BIT||m.blocks.len!=1||b.term.kind!=RET: return false
+ if g.cpu.option||g.held!=ABSENT||m.result!=BIT||b.term.kind!=RET: return false
  id=b.first+b.params
  if b.end!=id+1||b.term.value!=id: return false
  op=m.code[id].op
