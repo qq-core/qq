@@ -115,13 +115,7 @@ to_json_buf<T>(v const *T) str.Buf uses alloc:
 /// Absent optionals write null. Unsupported values, nonfinite floats and invalid UTF-8 fail with badtype.
 /// More than 64 nested containers fails with baddepth. Either error preserves the original output prefix.
 /// The first error encountered in encoding order is returned.
-to_json_checked<T>(v const *T,out *str.Buf) !serde.SerdeErr uses alloc:
- start=out.len
- issue=serde.JsonWrite.ok
- serde.encode_json_value(v,out,serde.json_check(_MapJsonCodec{},&issue))
- // Check emitted text before reporting a later depth failure.
- if issue==serde.JsonWrite.invalid||!str.is_utf8(out.as_str()[start..]) {out.truncate(start);fail badtype}
- if issue==serde.JsonWrite.too_deep {out.truncate(start);fail baddepth}
+to_json_checked<T>(v const *T,out *str.Buf) !serde.SerdeErr uses alloc: serde.encode_json_checked(v,out,_MapJsonCodec{})?
 
 /// Encodes checked JSON into a new owning buffer.
 to_json_checked_buf<T>(v const *T) str.Buf!serde.SerdeErr uses alloc:

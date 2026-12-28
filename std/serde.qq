@@ -30,8 +30,7 @@ JsonCheck<C>.encode_struct<T>(v const *T,out *str.Buf) uses alloc:
  if C.type_id==_PlainJsonCodec.type_id: encode_json_record(v,out,JsonCheck<C>{issue,remaining})
  else: C{}.encode_checked_struct(v,out,issue,remaining)
 
-_PlainJsonCodec.encode_struct<T>(v const *T,out *str.Buf) uses alloc:
- encode_json_record(v,out,_PlainJsonCodec{})
+_PlainJsonCodec.encode_struct<T>(v const *T,out *str.Buf) uses alloc: encode_json_record(v,out,_PlainJsonCodec{})
 
 _PlainJsonCodec.decode_struct<T,P>(src str,pos *uint,dst *T,policy P,remaining uint) !SerdeErr uses alloc:
  decode_json_record(src,pos,dst,policy,remaining,_PlainJsonCodec{})?
@@ -95,7 +94,6 @@ pkg encode_json_record<T,C>(v const *T,out *str.Buf,codec C) uses alloc:
   for status in C.fields if status.type.type_id==(*JsonWrite).type_id:
    if *status.get(codec)!=JsonWrite.ok: return
  out.push_byte('}')
-
 _to_json_object_or_vec<T,E,C>(v const *T,out *str.Buf,shape ?const *E,codec C) uses alloc:
  if T.type_id==vec.Vec<E>.type_id:
   out.push_byte('[')
@@ -106,7 +104,6 @@ _to_json_object_or_vec<T,E,C>(v const *T,out *str.Buf,shape ?const *E,codec C) u
     if *status.get(codec)!=JsonWrite.ok: return
   out.push_byte(']')
  else: codec.encode_struct(v,out)
-
 pkg encode_json_value<T,C>(v const *T,out *str.Buf,codec C) uses alloc:
  for status in C.fields if status.type.type_id==(*JsonWrite).type_id:
   if (T.kind=="struct"&&T.type_id!=str.Buf.type_id)||T.kind=="tuple"||T.kind=="array":
@@ -153,21 +150,24 @@ pkg encode_json_value<T,C>(v const *T,out *str.Buf,codec C) uses alloc:
 
 /// Appends RFC 8259 JSON encoding of `*v` to `out` using compile-time reflection.
 /// Unsupported values and nonfinite floats write null. Use `to_json_checked` to reject them.
-to_json<T>(v const *T,out *str.Buf) uses alloc:
- encode_json_value(v,out,_PlainJsonCodec{})
+to_json<T>(v const *T,out *str.Buf) uses alloc: encode_json_value(v,out,_PlainJsonCodec{})
 
 /// Encodes `*v` as RFC 8259 JSON into a new owning `str.Buf`.
 to_json_buf<T>(v const *T) str.Buf uses alloc {out=str.buf_with_cap(128);to_json(v,&out);out}
 
-/// Appends JSON while checking the values visited during encoding.
-/// Absent optionals write null. Unsupported values, nonfinite floats and invalid UTF-8 fail with badtype.
-/// More than 64 nested containers fails with baddepth. Either error preserves the original output prefix.
-to_json_checked<T>(v const *T,out *str.Buf) !SerdeErr uses alloc:
+pkg encode_json_checked<T,C>(v const *T,out *str.Buf,codec C) !SerdeErr uses alloc:
  start=out.len
  issue=JsonWrite.ok
- encode_json_value(v,out,JsonCheck<_PlainJsonCodec>{&issue,_MAX_DEPTH})
- if issue==JsonWrite.too_deep {out.truncate(start);fail baddepth}
- if issue!=JsonWrite.ok||!str.is_utf8(out.as_str()[start..]) {out.truncate(start);fail badtype}
+ encode_json_value(v,out,json_check(codec,&issue))
+ invalid=issue==JsonWrite.invalid||!str.is_utf8(out.as_str()[start..])
+ if !invalid&&issue==JsonWrite.ok: return
+ out.truncate(start)
+ if invalid: fail badtype
+ fail baddepth
+/// Appends checked JSON, preserving the original output prefix on failure.
+/// Returns the first error in encoding order. Unsupported values, nonfinite floats and invalid UTF-8 fail with `badtype`.
+/// Absent optionals write null. More than 64 nested containers fails with `baddepth`.
+to_json_checked<T>(v const *T,out *str.Buf) !SerdeErr uses alloc: encode_json_checked(v,out,_PlainJsonCodec{})?
 
 /// Encodes checked JSON into a new owning buffer.
 to_json_checked_buf<T>(v const *T) str.Buf!SerdeErr uses alloc:
