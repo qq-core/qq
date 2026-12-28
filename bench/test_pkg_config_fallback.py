@@ -12,8 +12,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def run(qq: Path, args: list[str], cwd: Path, env: dict[str, str], code: int = 0):
     p = subprocess.run([str(qq), *args], cwd=cwd, env=env, text=True, capture_output=True, timeout=60)
-    assert p.returncode == code, (args, p.returncode, p.stdout, p.stderr)
+    if p.returncode != code:
+        raise AssertionError((args, p.returncode, p.stdout, p.stderr))
     return p
+
+
+def diagnostic(result, reason, hint):
+    if reason not in result.stderr or hint not in result.stderr:
+        raise AssertionError(result.stderr)
 
 
 def check_text_output(qq: Path, compiler: str, linker: str) -> None:
@@ -44,28 +50,30 @@ def check_text_output(qq: Path, compiler: str, linker: str) -> None:
             primary.write_text("#!/bin/sh\n" + (err + out if stderr_first else out + err))
             code = extra_out + extra_err
             p = run(qq, build, root, config, code)
-            if code:
-                assert "link_pkg_config_limit" in p.stderr, p.stderr
-            assert not marker.exists(), "pkgconf masked a pkg-config output limit"
+            if code and "link_pkg_config_limit" not in p.stderr:
+                raise AssertionError(p.stderr)
+            if marker.exists():
+                raise AssertionError("pkgconf masked a pkg-config output limit")
 
         primary.write_text("#!/bin/sh\nprintf '%s\\n' '-Llib-é'\n", encoding="utf-8")
         run(qq, build, root, config)
         primary.write_text("#!/bin/sh\nprintf '%b' '-Llib-\\0377\\n'\n")
         p = run(qq, build, root, config, 1)
-        assert "link_pkg_config_io" in p.stderr and not marker.exists(), p.stderr
-        assert "Check the --libs output for pkg-config package 'probe'." in p.stderr, p.stderr
+        diagnostic(p, "link_pkg_config_io", "Check the --libs output for pkg-config package 'probe'.")
+        if marker.exists():
+            raise AssertionError("pkgconf masked invalid pkg-config output")
 
         primary.unlink()
         manifest.write_text('[link]\nc_sources = ["native.c"]\npkg_config_headers = ["probe"]\n')
         (root / "native.c").write_text("int qq_text_probe(void) { return 0; }\n")
         p = run(qq, build, root, config, 1)
-        assert "link_pkg_config_io" in p.stderr and marker.exists(), p.stderr
-        assert "Check the --cflags-only-I output for pkg-config package 'probe'." in p.stderr, p.stderr
+        diagnostic(p, "link_pkg_config_io", "Check the --cflags-only-I output for pkg-config package 'probe'.")
+        if not marker.exists():
+            raise AssertionError("pkgconf fallback was not queried")
 
         fallback.write_text("#!/bin/sh\nexit 9\n")
         p = run(qq, build, root, config, 1)
-        assert "link_pkg_config_failed:probe" in p.stderr, p.stderr
-        assert "Run `pkgconf --cflags-only-I probe`" in p.stderr, p.stderr
+        diagnostic(p, "link_pkg_config_failed:probe", "Run `pkgconf --cflags-only-I probe`")
 
 
 def check(qq: Path, *, require_native_tools: bool = False) -> None:
@@ -103,7 +111,8 @@ def check(qq: Path, *, require_native_tools: bool = False) -> None:
             pkgconf.chmod(0o755)
             fallback_env = dict(env, PATH=str(fake_bin))
             run(qq, ["build", "-t", "native", "-o", str(root / "fallback")], root, fallback_env)
-            assert marker.exists(), "pkgconf fallback was not queried"
+            if not marker.exists():
+                raise AssertionError("pkgconf fallback was not queried")
 
         with tempfile.TemporaryDirectory(prefix="qq-link-pkg-config-unlaunchable-") as tmp:
             root = Path(tmp)
@@ -124,7 +133,8 @@ def check(qq: Path, *, require_native_tools: bool = False) -> None:
             pkgconf.chmod(0o755)
             fallback_env = dict(env, PATH=str(fake_bin))
             run(qq, ["build", "-t", "native", "-o", str(root / "fallback")], root, fallback_env)
-            assert marker.exists(), "pkgconf did not replace an unlaunchable pkg-config"
+            if not marker.exists():
+                raise AssertionError("pkgconf did not replace an unlaunchable pkg-config")
 
     with tempfile.TemporaryDirectory(prefix="qq-link-pkg-config-failure-") as tmp:
         root = Path(tmp)
@@ -143,9 +153,9 @@ def check(qq: Path, *, require_native_tools: bool = False) -> None:
         pkgconf.chmod(0o755)
         failed_env = dict(env, PATH=str(fake_bin))
         p = run(qq, ["build", "-t", "native", "-o", str(root / "failed")], root, failed_env, 1)
-        assert "link_pkg_config_failed:probe" in p.stderr, p.stderr
-        assert "Run `pkg-config --libs probe`" in p.stderr, p.stderr
-        assert not marker.exists(), "pkgconf masked a launched pkg-config failure"
+        diagnostic(p, "link_pkg_config_failed:probe", "Run `pkg-config --libs probe`")
+        if marker.exists():
+            raise AssertionError("pkgconf masked a launched pkg-config failure")
 
     with tempfile.TemporaryDirectory(prefix="qq-link-pkgconf-failure-") as tmp:
         root = Path(tmp)
@@ -161,19 +171,20 @@ def check(qq: Path, *, require_native_tools: bool = False) -> None:
         pkgconf.chmod(0o755)
         failed_env = dict(env, PATH=str(fake_bin))
         p = run(qq, ["build", "-t", "native", "-o", str(root / "failed")], root, failed_env, 1)
-        assert "link_pkg_config_failed:probe" in p.stderr, p.stderr
-        assert "Run `pkgconf --libs probe`" in p.stderr, p.stderr
-        assert marker.exists(), "pkgconf fallback was not launched"
+        diagnostic(p, "link_pkg_config_failed:probe", "Run `pkgconf --libs probe`")
+        if not marker.exists():
+            raise AssertionError("pkgconf fallback was not launched")
 
     with tempfile.TemporaryDirectory(prefix="qq-link-pkg-tools-missing-") as tmp:
         root = Path(tmp)
-        env = dict(os.environ, QQ_HOME=str(root / "home"), QQ_CACHE=str(root / "cache"), QQ_STD=str(ROOT / "std"), PATH="")
+        env = dict(os.environ, QQ_HOME=str(root / "home"), QQ_CACHE=str(root / "cache"),
+                   QQ_STD=str(ROOT / "std"), PATH="")
         (root / "qq.toml").write_text('[link]\npkg_config = ["probe"]\n')
         (root / "src").mkdir()
         (root / "src" / "main.qq").write_text("main() int: 0\n")
         p = run(qq, ["build", "-t", "native", "-o", str(root / "missing")], root, env, 1)
-        assert "link_pkg_config_unavailable:probe" in p.stderr, p.stderr
-        assert "Install pkg-config or pkgconf and make it available on PATH." in p.stderr, p.stderr
+        diagnostic(p, "link_pkg_config_unavailable:probe",
+                   "Install pkg-config or pkgconf and make it available on PATH.")
 
 
 if __name__ == "__main__":

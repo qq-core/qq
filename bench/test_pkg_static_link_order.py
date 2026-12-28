@@ -17,7 +17,8 @@ MODULE = "qq-archive-fixture"
 
 def run(args, cwd, config, expected=0):
     result = subprocess.run(args, cwd=cwd, env=config, text=True, capture_output=True, timeout=60)
-    assert result.returncode == expected, (args, result.returncode, result.stdout, result.stderr)
+    if result.returncode != expected:
+        raise AssertionError((args, result.returncode, result.stdout, result.stderr))
     return result
 
 
@@ -81,14 +82,17 @@ def check(qq: Path, qqc: Path) -> None:
                 run([compiler, "build", "-t", "native", "main.qq", "-o", out], app, config)
                 args = link.read_text().splitlines()
                 query_log = queries.read_text().splitlines()
-                assert query_log == expected_queries, (phase, stage, query_log)
+                if query_log != expected_queries:
+                    raise AssertionError((phase, stage, query_log))
                 search = [(app / arg[2:]).resolve() for arg in args if arg.startswith("-L")]
-                assert search == paths, (phase, stage, search)
-                assert [arg for arg in args if arg in (f"-l{LEFT}", f"-l{RIGHT}")] == [
-                    f"-l{LEFT}", f"-l{RIGHT}", f"-l{LEFT}"
-                ], (phase, stage, args)
+                if search != paths:
+                    raise AssertionError((phase, stage, search))
+                libraries = [arg for arg in args if arg in (f"-l{LEFT}", f"-l{RIGHT}")]
+                if libraries != [f"-l{LEFT}", f"-l{RIGHT}", f"-l{LEFT}"]:
+                    raise AssertionError((phase, stage, args))
                 result = run([out], app, config, expected=42)
-                assert not result.stdout and not result.stderr, result
+                if result.stdout or result.stderr:
+                    raise AssertionError(result)
 
         manifest.write_text(
             base + f'[link]\nsearch=["native libs"]\nlibs=["{LEFT}", "{RIGHT}", "{LEFT}"]\n'
