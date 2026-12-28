@@ -290,7 +290,7 @@ _parse_into<L>(src str,items *vec.Vec<Item>,pool *str.Buf,max_items uint)!badtom
    if selector.active(): cur_so,cur_sl=selector.finish(pool,&joined,0,0,pool.len,0,plim) else fail limit
    items.push(Item{=kind sec_off=cur_so sec_len=cur_sl line=start_ln has_sec=true})
   else:
-   id=keys._read(src,&pos,pool,section,TK_KV,&selector) else fail badtoml
+   let id=keys._read(src,&pos,pool,section,TK_KV,&selector) else: fail badtoml
    if pos>=sn||src[pos]!='=': fail badtoml
    pos=scalar.skip_hws(src,pos+1);if pos>=sn: fail badtoml
    vc=src[pos];k=*keys._ref(id-1);iso=cur_so;isl=cur_sl
@@ -308,7 +308,8 @@ _parse_into<L>(src str,items *vec.Vec<Item>,pool *str.Buf,max_items uint)!badtom
       joined.push(ps[cur_so..cur_so+cur_sl]);joined.push_byte('.');joined.push(ps[start..k.off-1])
       iso=pool.len;parent.joined=iso;pool.push(joined)
    vo=pool.len;val_col=pos-line_start+1;val_kind=ValKind.str_
-   if vc=='"'||vc=='\'': _=_read_str(src,&pos,pool,_COPY,&ln) else fail badtoml
+   if vc=='"'||vc=='\'':
+    if _read_str(src,&pos,pool,_COPY,&ln)==none: fail badtoml
    elif vc=='[' {val_kind=.array;vs=pos;if !_scan_arr(src,&pos,&ln,pool,0): fail badtoml;pool.push(src[vs..pos])}
    elif vc=='{':
     val_kind=.inline_table
