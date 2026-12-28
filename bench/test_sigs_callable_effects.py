@@ -9,6 +9,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from query_session import session
+
 
 CASES = {
     "outer": ("Fn() (Fn() uint) uses io", "Fn() (Fn() uint) uses io"),
@@ -52,6 +54,51 @@ def verify(compiler, root):
     print(f"{compiler.name}: {len(CASES)} callable types in both signature modes")
 
 
+def check_serve_aliases(qq, root, std):
+    entry = root / "main.qq"
+    entry.write_text("import faults: Read\nread(cb Fn() uint!Read) uint!Read: cb()?\n", encoding="utf-8")
+    alias = root / "faults.qq"
+    alias.write_text("type Read=eof|bad(uint)\n", encoding="utf-8")
+    with session(qq, root, entry.name, std=std) as query:
+        def compare(contract):
+            fresh = query("s", fresh=True)
+            if fresh["out"].count(f"!{contract}") != 2 or "type Read" in fresh["out"]:
+                raise AssertionError(fresh)
+            live = query("s")
+            if live != fresh:
+                raise AssertionError((live, fresh))
+
+        compare("bad(uint)|eof")
+        checked = query("c")
+        if checked.get("ok") is not True:
+            raise AssertionError(checked)
+        compare("bad(uint)|eof")
+        original = alias.stat()
+        alias.write_text("type Read=cut|err(uint)\n", encoding="utf-8")
+        os.utime(alias, ns=(original.st_atime_ns, original.st_mtime_ns))
+        compare("cut|err(uint)")
+        alias.write_text("type Read=)\n", encoding="utf-8")
+        compare("Read")
+        alias.unlink()
+        compare("Read")
+        alias.write_text("type Read=eof|bad(uint)\n", encoding="utf-8")
+        compare("bad(uint)|eof")
+
+    # A check can load callable syntax outside the signature roots.
+    entry.write_text("import faults: Read\ntype Local=eof|bad(uint)\n"
+                     "read() uint!Read: 0\nlocal() uint!Local: 0\n", encoding="utf-8")
+    alias.write_text("type Read=eof|bad(uint)\nwith_cb(cb Fn() uint!Read) uint!Read: cb()?\n",
+                     encoding="utf-8")
+    with session(qq, root, entry.name, std=std) as query:
+        fresh = query("s", fresh=True)
+        checked = query("c")
+        live = query("s")
+        if checked.get("ok") is not True or live != fresh:
+            raise AssertionError((checked, live, fresh))
+        if "read() uint!Read" not in live["out"] or "local() uint!Local" not in live["out"]:
+            raise AssertionError(live)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, required=True)
@@ -63,8 +110,10 @@ def main():
     os.environ["QQ_STD"] = str(args.std.resolve())
     os.environ["QQ_NO_CACHE"] = "1"
     with tempfile.TemporaryDirectory(prefix="qq_sigs_callables_") as tmp:
+        root = Path(tmp)
         for compiler in (args.qqc.resolve(), args.qq.resolve()):
-            verify(compiler, Path(tmp))
+            verify(compiler, root)
+        check_serve_aliases(args.qq.resolve(), root, args.std.resolve())
 
 
 if __name__ == "__main__":

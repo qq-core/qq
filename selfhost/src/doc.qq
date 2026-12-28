@@ -385,13 +385,15 @@ format_sigs_ast(ctx *Ctx, opts SigsOpts, linked ?const *find.ErrAliases=none) Bu
  if opts.json { _fmt_ast_json(ctx, opts, &sb, linked); return sb }
  pref = shared_dir_prefix(ctx, opts)
  if pref.len > 0 { sb.push("# dir: "); sb.push(pref[..pref.len - 1]); sb.push_byte('\n') }
- for mi..opts.limit(ctx.mods.len):
+ roots=opts.limit(ctx.mods.len)
+ callable=doc_sigs_errors.has_callable_roots(ctx,roots)
+ for mi..roots:
   m = ctx.mods[mi]
   if opts.no_std && is_std_mod(m): continue
   push_mod_hdr_p(ctx, m, opts.lines, pref, &sb)
-  use locals=if ctx.has_callable_type: find.resolve_err_aliases(ctx,m) else: find.empty_err_aliases()
+  use locals=if callable: find.resolve_err_aliases(ctx,m) else: find.empty_err_aliases()
   aliases ?const *find.ErrAliases=none
-  if ctx.has_callable_type: aliases=linked ?? &locals
+  if callable: aliases=linked ??&locals
   for di..m.decl_n:
    dl = ctx.decls[m.decl_s + di]
    if dl.kind == DK_FN || dl.kind == DK_TEST || (opts.only_pub && !pub_decl(dl)): continue

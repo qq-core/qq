@@ -249,11 +249,20 @@ Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc m
   out.push(check(op,files,sp))
   return true
  elif op=="s":
+  linked=false
   if sig.len==0:
-   s=doc.format_sigs_ast(ctx,sigs.SigsOpts{lines=true roots=sig_roots})
+   parsed=live.sm.ctx
+   opts=sigs.SigsOpts{lines=true roots=sig_roots}
+   linked=doc_sigs_errors.needs_imports(parsed,opts)
+   use s=if linked:
+    rows,_,_=doc_sigs_errors.format_linked(parsed,files,opts)
+    rows
+   else: doc.format_sigs_ast(parsed,opts)
    _text(&sig,s.as_str())
-   if !str.is_utf8(sig.as_str()) { sig.clear(); _error(out,"invalid UTF-8 result"); return true }
+   if !str.is_utf8(sig.as_str()) {sig.clear();_error(out,"invalid UTF-8 result");return true}
   out.push(sig.as_str())
+  // An imported alias can change while the supplied roots stay the same.
+  if linked: sig.clear()
   return true
  // Cache the request itself. A long-lived session must keep admitting new queries.
  sequence++

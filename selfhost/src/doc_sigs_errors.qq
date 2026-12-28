@@ -22,22 +22,32 @@ _needs_link(ctx const *Ctx,m Mod,s,n uint,typed bool) bool:
   if !local: return true
  false
 
-_needs_imports(ctx const *Ctx,opts SigsOpts) bool:
+pkg has_callable_roots(ctx const *Ctx,roots uint) bool:
+ if !ctx.has_callable_type: return false
+ if roots==ctx.mods.len: return true
  for site in ctx.callable_sites:
-  if site.at.file>=ctx.mods.len: continue
+  if site.at.file<roots: return true
+ false
+
+pkg needs_imports(ctx const *Ctx,opts SigsOpts) bool:
+ roots=opts.limit(ctx.mods.len)
+ if !opts.json&&!has_callable_roots(ctx,roots): return false
+ for site in ctx.callable_sites:
+  if site.at.file>=roots: continue
   m=ctx.mods[site.at.file]
-  if opts.no_std && is_std_mod(m): continue
+  if opts.no_std&&is_std_mod(m): continue
   e=ctx.callable_errors[site.index]
   if _needs_link(ctx,m,e.add_s,e.add_n,true)||_needs_link(ctx,m,e.sub_s,e.sub_n,false): return true
- for m in ctx.mods:
-  if opts.no_std && is_std_mod(m): continue
+ for mi..roots:
+  m=ctx.mods[mi]
+  if opts.no_std&&is_std_mod(m): continue
   for di..m.decl_n:
    dl=ctx.decls[m.decl_s+di]
    if dl.kind==DK_ERRALIAS:
     if _needs_link(ctx,m,dl.a,dl.b,true)||_needs_link(ctx,m,dl.c,dl.d,false): return true
    elif dl.kind==DK_FN:
     f=ctx.fndecls[dl.a]
-    if f.tp_n>0 || f.rtp_n>0 || (opts.only_pub && !doc.pub_fn(ctx,m,f)): continue
+    if f.tp_n>0||f.rtp_n>0||(opts.only_pub&&!doc.pub_fn(ctx,m,f)): continue
     if _needs_link(ctx,m,f.ea_s,f.ea_n,true)||_needs_link(ctx,m,f.es_s,f.es_n,false): return true
  false
 
@@ -79,18 +89,22 @@ _link(ctx *Ctx,roots uint) find.ErrAliases uses alloc mem io:
  find.expand_err_aliases(ctx,&ea)
  ea
 
-format(raw *Ctx,files *Vec<str>,opts SigsOpts,parsed uint) (Buf,uint,uint) uses alloc mem io:
- if !opts.json && !raw.has_callable_type || !_needs_imports(raw,opts): return (doc.format_sigs_ast(raw,opts),parsed,parsed)
- ctx=ctx_new(); defer cli_aux.close_ctx_srcs(&ctx)
+pkg format_linked(raw *Ctx,files *Vec<str>,opts SigsOpts) (Buf,uint,uint) uses alloc mem io:
+ roots=opts.limit(raw.mods.len)
+ ctx=ctx_new();defer cli_aux.close_ctx_srcs(&ctx)
  ctx.quiet=true
- ok=load.load_files(&ctx,files); loaded=os.now_ns()
- if !ok || ctx.mods.len<raw.mods.len: return (doc.format_sigs_ast(raw,opts),loaded,loaded)
- opts.roots=raw.mods.len
+ ok=load.load_files(&ctx,files);loaded=os.now_ns()
+ if !ok||ctx.mods.len<roots: return (doc.format_sigs_ast(raw,opts),loaded,loaded)
+ opts.roots=roots
  use aliases=_link(&ctx,opts.roots)
  // Linked module names can differ from the names shown in syntax-only output.
  for mi..opts.roots: ctx.mods[mi].name=raw.mods[mi].name
  resolved=os.now_ns()
  (doc.format_sigs_ast(&ctx,opts,&aliases),loaded,resolved)
+
+format(raw *Ctx,files *Vec<str>,opts SigsOpts,parsed uint) (Buf,uint,uint) uses alloc mem io:
+ if !needs_imports(raw,opts): return (doc.format_sigs_ast(raw,opts),parsed,parsed)
+ format_linked(raw,files,opts)
 
 // A syntax query can see incomplete or recursive aliases. Fall back to the
 // written contract on a repeated path or when the type budget runs out.
