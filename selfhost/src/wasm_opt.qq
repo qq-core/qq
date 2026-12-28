@@ -198,6 +198,27 @@ _opt_one_body(p const *byte, s, e, np uint, ptypes const *Vec<byte>, pt_s uint, 
  compact_locals_4(ins, np, lvt, rcnt, lmap, keys, out)
  encode_insns(out, ins, bt)
 
+struct _BodyOpt:
+ ins,tmp Vec<WInsn>
+ bt,rcnt,ldef,keys,cnts,hloc,lmap Vec<uint>
+ stk,lvt,flg Vec<byte>
+_BodyOpt.close() uses alloc:
+ ins.close();tmp.close();bt.close();rcnt.close();ldef.close();keys.close();cnts.close()
+ hloc.close();lmap.close();stk.close();lvt.close();flg.close()
+
+_body_opt() _BodyOpt uses alloc:
+ _BodyOpt{ins=vec.with_cap<WInsn>(256) tmp=vec.with_cap<WInsn>(256) bt=vec.with_cap<uint>(32)
+  rcnt=vec.with_cap<uint>(64) ldef=vec.with_cap<uint>(64) keys=vec.with_cap<uint>(64)
+  cnts=vec.with_cap<uint>(64) hloc=vec.with_cap<uint>(64) lmap=vec.with_cap<uint>(64)
+  stk=vec.with_cap<byte>(32) lvt=vec.with_cap<byte>(64) flg=vec.with_cap<byte>(64)}
+
+_BodyOpt.run(p const *byte,s,e,np uint,ptypes const *Vec<byte>,pts uint,out *Buf) uses alloc mem:
+ _opt_one_body(p,s,e,np,ptypes,pts,out,&ins,&tmp,&bt,&rcnt,&ldef,&keys,&cnts,&hloc,&lmap,&stk,&lvt,&flg)
+
+opt_body(raw str,params const *Vec<byte>,out *Buf) uses alloc mem:
+ use work=_body_opt()
+ work.run(raw.ptr,0,raw.len,params.len,params,0,out)
+
 _wfn_hash(p const *byte, s, e, tid uint) uint:
  h = ((0xcbf29ce484222325 ^ tid) * 0x9e3779b97f4a7c15) ^ (e - s)
  trust { for q in s..e: h = (h ^ (p[q] as uint)) * 0x9e3779b97f4a7c15 }
@@ -246,7 +267,43 @@ _run_icf(m *ModIR) uses alloc mem:
 struct CodeLayout: start uint,params,remap Vec<uint>
 CodeLayout.close() uses alloc {params.close();remap.close()}
 
-opt_code_section(out *Buf, code_sec *Buf, layout ?*CodeLayout=none) uses alloc mem:
+// Identify one original function and record its final encoded span when
+// the module passes leave the locally optimized body and signature intact.
+struct CodeBody:
+ fid,section,payload,start,end uint
+ params Vec<byte>
+CodeBody.close() uses alloc: params.close()
+
+// Parameter and result bytes are append-only. Type compaction reorders only
+// their descriptors, so these saved offsets survive the module passes.
+struct _Signature: ps,np,rs,nr uint
+_signature(m const *ModIR,tid uint) _Signature:
+ _Signature{m.type_ps[tid],m.type_np[tid],m.type_rs[tid],m.type_nr[tid]}
+
+_Signature.same(o _Signature,m const *ModIR) bool:
+ if np!=o.np||nr!=o.nr: return false
+ for i..np: if m.ptypes[ps+i]!=m.ptypes[o.ps+i]: return false
+ for i..nr: if m.rtypes[rs+i]!=m.rtypes[o.rs+i]: return false
+ true
+
+_body_index(m const *ModIR,fid uint,raw str,sig _Signature) ?uint uses mem:
+ if raw.len==0||fid>=m.remap.len: return none
+ mapped=m.remap[fid]
+ if mapped<m.n_imp||mapped-m.n_imp>=m.fn_tid.len: return none
+ for i,v in m.remap: if i!=fid&&v==mapped: return none
+ f=mapped-m.n_imp
+ final=_signature(m,m.fn_tid[f])
+ if !sig.same(final,m)||raw!=m.bbuf.as_str()[m.bs[f]..m.be[f]]: return none
+ f
+
+opt_code_section(out *Buf,code_sec *Buf,layout ?*CodeLayout=none) uses alloc mem:
+ _opt_code_section(out,code_sec,layout,none)
+
+opt_code_section_capture(out *Buf,code_sec *Buf,body *CodeBody) uses alloc mem:
+ _opt_code_section(out,code_sec,none,body)
+
+_opt_code_section(out *Buf,code_sec *Buf,layout ?*CodeLayout,body ?*CodeBody) uses alloc mem:
+ if b=body {b.start=0;b.params.clear()}
  op = out.ptr as const *byte; olen = out.len; pos = 8
  m = ModIR{
   imp_tids=vec.new<uint>() type_ps=vec.new<uint>() type_np=vec.new<uint>() type_rs=vec.new<uint>() type_nr=vec.new<uint>()
@@ -295,13 +352,20 @@ opt_code_section(out *Buf, code_sec *Buf, layout ?*CodeLayout=none) uses alloc m
  cp = code_sec.ptr as const *byte; clen = code_sec.len; cpos = 0; nfn = r_uleb(cp, &cpos, clen)
  if m.n_imp == ast.NO || nfn != m.fn_tid.len || fs_e == 0 { drop_val(&m); out.push_byte(SEC_CODE as byte); uleb(out, clen); out.push(code_sec.as_str()); return }
  for i..(m.n_imp + nfn): m.remap.push(i)
- use ins = vec.with_cap<WInsn>(256); use tmp = vec.with_cap<WInsn>(256); use bt = vec.with_cap<uint>(32)
- use rcnt = vec.with_cap<uint>(64); use ldef = vec.with_cap<uint>(64); use keys = vec.with_cap<uint>(64)
- use cnts = vec.with_cap<uint>(64); use hloc = vec.with_cap<uint>(64); use lmap = vec.with_cap<uint>(64); use stk = vec.with_cap<byte>(32); use lvt = vec.with_cap<byte>(64); use flg = vec.with_cap<byte>(64)
+ use work=_body_opt()
  for f..nfn:
-  blen = r_uleb(cp, &cpos, clen); s0 = m.bbuf.len; tid = m.fn_tid[f]; np = if tid < m.type_np.len: m.type_np[tid] else: 0; pts = if tid < m.type_ps.len: m.type_ps[tid] else: 0
-  _opt_one_body(cp, cpos, cpos + blen, np, &m.ptypes, pts, &m.bbuf, &ins, &tmp, &bt, &rcnt, &ldef, &keys, &cnts, &hloc, &lmap, &stk, &lvt, &flg)
-  m.bs.push(s0); m.be.push(m.bbuf.len); cpos += blen
+  blen=r_uleb(cp,&cpos,clen);s0=m.bbuf.len;tid=m.fn_tid[f]
+  np=if tid<m.type_np.len: m.type_np[tid] else: 0
+  pts=if tid<m.type_ps.len: m.type_ps[tid] else: 0
+  work.run(cp,cpos,cpos+blen,np,&m.ptypes,pts,&m.bbuf)
+  m.bs.push(s0);m.be.push(m.bbuf.len);cpos+=blen
+ use watched=str.buf_new()
+ sig=_Signature{}
+ if b=body:
+  if b.fid>=m.n_imp&&b.fid-m.n_imp<nfn:
+   f=b.fid-m.n_imp;tid=m.fn_tid[f]
+   if tid<m.type_np.len:
+    watched.push(m.bbuf.as_str()[m.bs[f]..m.be[f]]);sig=_signature(&m,tid)
  _= prune_dead_fns(&m)
  _run_icf(&m)
  _= narrow_i64_params(&m)
@@ -358,6 +422,20 @@ opt_code_section(out *Buf, code_sec *Buf, layout ?*CodeLayout=none) uses alloc m
   l.remap.extend_slice(m.remap[..])
  use cs = str.buf_with_cap(m.bbuf.len + cur_n * 3 + 8)
  uleb(&cs, cur_n)
- for f..cur_n { s0 = m.bs[f]; e0 = m.be[f]; uleb(&cs, e0 - s0); if e0 > s0: cs.push(m.bbuf.as_str()[s0..e0]) }
- out.push_byte(SEC_CODE as byte); uleb(out, cs.len); out.push(cs.as_str())
+ for f..cur_n:
+  s0=m.bs[f];e0=m.be[f]
+  uleb(&cs,e0-s0)
+  if e0>s0: cs.push(m.bbuf.as_str()[s0..e0])
+ out.push_byte(SEC_CODE as byte);uleb(out,cs.len)
+ if b=body:
+  if f=_body_index(&m,b.fid,watched.as_str(),sig):
+   b.payload=out.len;b.section=b.payload-1-uleb_len(cs.len)
+   offset=b.payload+uleb_len(cur_n)
+   for i..f:
+    n=m.be[i]-m.bs[i]
+    offset+=uleb_len(n)+n
+   n=m.be[f]-m.bs[f]
+   b.start=offset;b.end=offset+uleb_len(n)+n
+   b.params.extend_slice(m.ptypes[sig.ps..sig.ps+sig.np])
+ out.push(cs.as_str())
  drop_val(&m)

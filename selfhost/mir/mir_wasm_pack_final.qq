@@ -1,0 +1,137 @@
+/// Keep the final Wasm control flow and every unaffected body byte-identical.
+import mir_wasm_cost as cost;import mir_wasm_pack as pack;import wasm_enc as w;import wasm_opt
+import wasm_peep: WInsn
+import std/str;import std/vec;import std/bytes
+
+struct Edit: fid,first,last uint,span pack.Span
+
+Edit.record(id uint,found pack.Span,lo,hi uint):
+ if span.width!=0||found.width==0||found.conflict||found.end<=found.start: return
+ fid=id;first=lo;last=hi;span=found
+
+// Both final ranges stay on one straight-line path with unit fuel per
+// operation. No branch can land partway into either range.
+_operands(op uint) ?uint:
+ if op in w.I32_ADD,w.I64_ADD,w.I32_WRAP,w.I64_SHL,w.I64_OR: return 0
+ if op in w.LGET,w.LSET,w.LTEE,w.I32_CONST,w.I64_CONST: return 1
+ if op in w.I32_LD,w.I64_LD,w.I64_LD32_U,w.I64_LD16_U,w.I64_LD8_U: return 2
+ none
+
+_charge(code str) ?uint uses mem:
+ at=0;n=0
+ while at<code.len:
+  args=_operands(code[at]) else return none
+  at++;n++
+  for _arg..args:
+   while at<code.len&&code[at]&0x80!=0: at++
+   if at==code.len: return none
+   at++
+ n
+
+// The emitted edit records instruction boundaries. Exact scalar bytes
+// preserve those boundaries after module optimization. The emitters
+// construct identical bytes on either side, including any return.
+Edit._span(a,b str,part,tail uint) bool uses mem:
+ head=span.start
+ if b.len>=a.len||part<=head||tail>=b.len-head: return false
+ next=_charge(b[head..part]) else return false
+ prior=_charge(a[head..span.end]) else return false
+ next!=0&&prior>next
+
+_same(a,b WInsn) bool: a.op==b.op&&a.a==b.a&&a.b==b.b
+
+_permits(a *Vec<WInsn>,after str,b *Vec<WInsn>,bt *Vec<uint>) bool uses alloc mem:
+ if !cost.decode(after,b,bt)||bt.len!=0: return false
+ i=0
+ while i<a.len&&i<b.len&&_same(a[i],b[i]): i++
+ j=a.len;k=b.len
+ while j>i&&k>i&&_same(a[j-1],b[k-1]) {j--;k--}
+ if j<=k||i==k: return false
+ for v in a[i..j]: if _operands(v.op)==none: return false
+ for v in b[i..k]: if _operands(v.op)==none: return false
+ true
+
+_raw_body(data str) ?str uses mem:
+ r=cost.Reader{src=data}
+ n=r.uleb()
+ if n!=data.len-r.pos: return none
+ data[r.pos..]
+
+_locals(a,b str) bool uses mem:
+ x=cost.Reader{src=a};y=cost.Reader{src=b}
+ n=x.uleb()
+ if n!=y.uleb()||n>a.len||n>b.len: return false
+ for _..n:
+  if x.uleb()!=y.uleb()||x.pos>=a.len||y.pos>=b.len||a[x.pos]!=b[y.pos]: return false
+  x.pos++;y.pos++
+ true
+
+// The ordinary scalar module has already won. Build only the alternate
+// body, then preserve the rest of the selected module byte for byte.
+Edit.refine(scalar *str.Buf,r const *wasm_opt.CodeBody,emitted str) uses alloc mem:
+ if span.width==0||r.start==0: return
+ raw=scalar.as_str()[r.start..r.end]
+ a=_raw_body(raw) else return
+ old=emitted[first..last]
+ prior=_raw_body(old) else return
+ if a.len>cost.MAX_BODY_BYTES||prior.len>cost.MAX_BODY_BYTES||span.end>prior.len: return
+ use wide=str.buf_with_cap(prior.len)
+ wide.push(prior[..span.start]);span.put(&wide);part=wide.len
+ wide.push(prior[span.end..])
+ b=wide.as_str()
+ if raw==old&&_span(a,b,part,prior.len-span.end):
+  _splice(scalar,r,b)
+  return
+ use before=vec.new<WInsn>();use after=vec.new<WInsn>();use bt=vec.new<uint>()
+ if !cost.decode(a,&before,&bt)||bt.len!=0: return
+ if b.len<a.len&&_locals(a,b)&&_permits(&before,b,&after,&bt):
+  _splice(scalar,r,b)
+  return
+ use opt=str.buf_new()
+ wasm_opt.opt_body(b,&r.params,&opt)
+ c=opt.as_str()
+ if c.len<a.len&&_locals(a,c)&&_permits(&before,c,&after,&bt): _splice(scalar,r,c)
+
+// Choice.finish refines the module before the generator appends later
+// sections, so scalar.len is the end of the code section.
+// Both prefixes can shrink. Move their unaffected contents towards the front.
+_splice(scalar *str.Buf,r const *wasm_opt.CodeBody,opt str) uses alloc mem:
+ use heads=str.buf_new()
+ w.uleb(&heads,opt.len);n=heads.len
+ size=scalar.len-r.payload-(r.end-r.start)+n+opt.len
+ w.uleb(&heads,size)
+ payload=r.section+1+heads.len-n
+ start=payload+(r.start-r.payload)
+ body=start+n;end=body+opt.len
+ if payload>r.payload||end>=r.end: return
+ suffix=scalar.len-r.end
+ bytes.copy_within(scalar[..],payload,r.payload,r.start-r.payload)
+ bytes.copy_within(scalar[..],end,r.end,suffix)
+ _=bytes.copy_slice(scalar[r.section+1..payload],heads[n..])
+ _=bytes.copy_slice(scalar[start..body],heads[..n])
+ _=bytes.copy_slice(scalar[body..end],opt)
+ scalar.truncate(end+suffix)
+
+test "Wasm body splice shrinks both length prefixes and preserves neighboring functions":
+ // The watched body shrinks from 128 to 115 bytes and the code payload from 141 to 127.
+ use image=str.buf_new()
+ w.put_header(&image)
+ image.push("\x01\x05\x01\x60\x00\x01\x7f\x03\x04\x03\x00\x00\x00")
+ section=image.len
+ lead="\x03\x04\x00\x41\x11\x0b";tail="\x04\x00\x41\x22\x0b"
+ image.push("\x0a\x8d\x01");payload=image.len
+ image.push(lead);start=image.len
+ image.push("\x80\x01\x00")
+ for _..124: image.push_byte(1)
+ image.push("\x41\x33\x0b");end=image.len
+ image.push(tail)
+ use body=str.buf_new()
+ body.push_byte(0)
+ for _..111: body.push_byte(1)
+ body.push("\x41\x33\x0b")
+ use want=str.buf_new()
+ want.push(image.as_str()[..section]);want.push("\x0a\x7f");want.push(lead)
+ want.push_byte(115);want.push(body.as_str());want.push(tail)
+ use span=wasm_opt.CodeBody{=section =payload =start =end}
+ _splice(&image,&span,body.as_str())
+ assert(image.as_str()==want.as_str())

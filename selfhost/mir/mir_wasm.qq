@@ -3,18 +3,16 @@
 /// is two little-endian u32 words. The result status matches the native ABI.
 import ast;import wasm_enc as w;import wasm_scalar;import mir_flow;import mir_coalesce
 import mir_ir.*;import mir_alloc.*
-import wasm_opt;import mir_wasm_cost;import mir_combine
+import wasm_opt;import mir_wasm_cost;import mir_combine;import mir_wasm_pack as pack
 import std/str;import std/vec;import mir_entry;import tys;import bk_util;import wasm_peep: r_uleb
-
+import mir_wasm_pack_final as final_pack
 OUT=0;ARGS=1;TABLE=2;COUNT=3;MEMORY=4
 // A loop covers its header up to, but not including, limit. Labels
 // count only forward targets which cannot be reached by fallthrough.
 struct Label: first,limit,parent,count,base uint
 Label.depth() uint: base+count+(limit!=0) as uint
-
 struct Loop: active bool,op,delay uint,step Step,literal ?uint
 struct Update: op uint,step Step,literal ?uint
-
 struct Emit:
  b str.Buf
  blocks,current,nested,head uint
@@ -24,8 +22,8 @@ struct Emit:
  dispatch,direct,looped bool
  params,pc,descriptor,first,trap,held,cycle uint
  args Vec<mir_entry.Argument>
+ span pack.Span
 Emit.close() uses alloc {b.close();labels.close();args.close()}
-
 // Sink the final word update past parallel copies when none of them
 // reads its result or changes an input or its destination.
 late_update(m const *Mir,p const *Plan,bi,iv uint) uint:
@@ -105,7 +103,6 @@ Emit.structure(m const *Mir,order const *mir_flow.Layout) bool uses alloc:
   l=labels[i]
   labels[i].base=labels[l.parent].depth()-l.base
  true
-
 Emit.fail_if(status uint) uses alloc:
  w.op(&b,w.IF);w.op(&b,w.VOID)
  if direct:
@@ -113,12 +110,10 @@ Emit.fail_if(status uint) uses alloc:
   w.op(&b,w.UNREACHABLE)
  else {w.i32c_u(&b,status);w.op(&b,w.RET)}
  w.op(&b,w.END)
-
 // Widen addresses before adding lengths so the checks cannot wrap.
 Emit.widen(id uint) uses alloc {w.lget(&b,id);w.op(&b,w.I64_ZEXT32)}
 Emit.range_end() uses alloc:
  w.op(&b,w.I64_ADD);w.lget(&b,MEMORY);w.op(&b,w.I64_GT_U);fail_if(BAD)
-
 // With one argument pass, earlier writes must land below every
 // still-needed input. Mixed spill order requires exact identity.
 Emit.base(p const *Plan) uint:
@@ -360,6 +355,7 @@ Emit.result(src uint) uses alloc:
   flush()
   w.lget(&b,OUT);w.lget(&b,first+src);w.mem_op(&b,w.I64_ST,3,0)
   w.i32c(&b,0)
+ span.complete(b.len)
  // The outermost final result already falls through the function end.
  if dispatch||head!=0||current+1!=blocks: w.op(&b,w.RET)
 Emit.finish() bool uses alloc:
@@ -372,7 +368,6 @@ Emit.finish() bool uses alloc:
 Emit.append(out *str.Buf,fid uint) uses alloc mem: w.put_body(out,&b)
 
 struct Packed{}
-
 Packed.terminal(g *Emit,m const *Mir,p const *Plan,b Block) bool uses alloc:
  if b.term.kind!=RET: return false
  k=mir_combine.read(m,b) else return false
@@ -389,14 +384,18 @@ Packed.terminal(g *Emit,m const *Mir,p const *Plan,b Block) bool uses alloc:
 
 // The production signature uses one i64 per parameter. Records and
 // views arrive by address, with two i64 words per view descriptor.
-_body(sm const *tys.Sema,fid,trap,regs uint,elid ?const *Vec<bool>=none,edge_pack bool=false) ?Emit uses alloc:
+_body(sm const *tys.Sema,fid,trap,regs uint,elid ?const *Vec<bool>=none,
+ edge_pack bool=false,offer bool=false) ?Emit uses alloc:
  // Respect the WebAssembly implementation limits before publishing.
  if trap>ast.NO||fid>=sm.fns.len||sm.fns[fid].par_n>1000: return none
  m,p,args=mir_flow.plan_entry(sm,fid,regs,elid=elid) else return none
  for a in args: if a.off>ast.NO: return none
  if edge_pack&&p.moves.len!=0&&!mir_coalesce.coalesce(&m,&p): return none
  g=Emit{b=str.buf_new() direct=true params=sm.fns[fid].par_n =trap =args}
- ok=if edge_pack: mir_flow.emit_selected(&g,&m,&p,Packed{}) else: mir_flow.emit_entry(&g,&m,&p)
+ ok=false
+ if edge_pack: ok=mir_flow.emit_selected(&g,&m,&p,Packed{})
+ elif offer&&pack.has_view(&m): ok=mir_flow.emit_bound(&g,&m,&p,pack.Selector{},mir_flow.Scalar{})
+ else: ok=mir_flow.emit_entry(&g,&m,&p)
  if !ok {g.close();return none}
  g
 
@@ -408,7 +407,7 @@ typed(sec *str.Buf,sm const *tys.Sema,fid,trap uint,regs uint=64) bool uses allo
 // Preserve the ordinary code section. Replacing even a shorter body
 // can prevent outlining or identical function folding across the module.
 struct LoopEdit: old_start,old_end,new_start,new_end uint
-struct Choice: code str.Buf,copied,count uint,loops Vec<LoopEdit>
+struct Choice: code str.Buf,copied,count uint,loops Vec<LoopEdit>,edit final_pack.Edit
 Choice.close() uses alloc {code.close();loops.close()}
 
 Choice.offer<G>(gen const *G,fid uint,sec const *str.Buf,start,size uint) uses alloc mem:
@@ -417,12 +416,13 @@ Choice.offer<G>(gen const *G,fid uint,sec const *str.Buf,start,size uint) uses a
  pos=start
  if r_uleb(sec.ptr,&pos,sec.len)!=size||pos!=sec.len-size: return
  if !mir_flow.eligible(gen.sm,fid)||gen.sm.fns[fid].is_mono: return
- use g=_body(gen.sm,fid,gen.imp_trap,64,&gen.elid) else return
+ use g=_body(gen.sm,fid,gen.imp_trap,64,&gen.elid,offer=edit.span.width==0&&loops.len==0) else return
  if g.b.len>size||g.b.as_str()==sec.as_str()[sec.len-size..]: return
  code.push(sec.as_str()[copied..start])
  at=code.len
  g.append(&code,fid)
  if g.looped: loops.push(LoopEdit{start,sec.len,at,code.len})
+ elif g.span.width!=0&&fid<gen.fn_slot.len: edit.record(gen.fn_base+gen.fn_slot[fid],g.span,at,code.len)
  copied=sec.len
  count++
 
@@ -434,8 +434,7 @@ Choice.restore_loops(sec str,out *str.Buf) uses alloc:
   at=e.new_end
  out.push(code.as_str()[at..])
 
-_wins(alt,out const *str.Buf) bool:
- alt.len<=out.len&&alt.as_str()!=out.as_str()
+_wins(alt,out const *str.Buf) bool: alt.len<=out.len&&alt.as_str()!=out.as_str()
 
 // Code optimization can rewrite earlier sections too. Give both
 // variants the same prefix and publish only the winning counter.
@@ -444,12 +443,14 @@ Choice.finish(out,sec *str.Buf,mir ?*uint) uses alloc mem:
  code.push(sec.as_str()[copied..])
  looped=loops.len!=0
  mixed=looped&&loops.len<count
+ refine=!looped&&edit.span.width!=0
  use prefix=if mixed: out.take() else: str.Buf{}
  if mixed: out.push(prefix.as_str())
- use alt=str.buf_with_cap(out.len+code.len)
- alt.push(out.as_str())
+ use alt=str.buf_with_cap(out.len+code.len);alt.push(out.as_str())
  use before=wasm_opt.CodeLayout{};use after=wasm_opt.CodeLayout{}
- wasm_opt.opt_code_section(&alt,&code,if looped: &after else: none)
+ use body=wasm_opt.CodeBody{fid=edit.fid}
+ if refine: wasm_opt.opt_code_section_capture(&alt,&code,&body)
+ else: wasm_opt.opt_code_section(&alt,&code,if looped: &after else: none)
  wasm_opt.opt_code_section(out,sec,if looped: &before else: none)
  selected=count
  if !_wins(&alt,out)||looped&&!mir_wasm_cost.permits(out.as_str(),alt.as_str(),&before,&after):
@@ -462,6 +463,7 @@ Choice.finish(out,sec *str.Buf,mir ?*uint) uses alloc mem:
   wasm_opt.opt_code_section(&alt,&straight,&after)
   if !_wins(&alt,out)||!mir_wasm_cost.permits(out.as_str(),alt.as_str(),&before,&after): return
   selected-=loops.len
+ if refine: edit.refine(&alt,&body,code.as_str())
  out.close();*out=alt.take()
  if n=mir: (*n)+=selected
 

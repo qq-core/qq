@@ -1,0 +1,28 @@
+/// Record one alternate Wasm return during unchanged scalar emission.
+import ast;import mir_ir.*;import mir_alloc.*;import mir_combine
+import std/str;import wasm_enc as w
+
+struct Span: start,end,view,index,offset,width uint,conflict bool
+Span.complete(at uint):
+ if width!=0&&end==0: end=at
+
+Span.put(out *str.Buf) uses alloc:
+ w.lget(out,view);w.op(out,w.I32_WRAP);w.mem_op(out,w.I32_LD,2,0)
+ w.lget(out,index);w.op(out,w.I32_WRAP);w.op(out,w.I32_ADD)
+ if offset!=0 {w.i32c_u(out,offset);w.op(out,w.I32_ADD)}
+ w.mem_op(out,if width==2: w.I64_LD16_U elif width==4: w.I64_LD32_U else: w.I64_LD,0,0)
+
+has_view(m const *Mir) bool:
+ for i..m.blocks[0].params: if m.code[i].ty==TEXT: return true
+ false
+
+struct Selector{}
+// The typed Wasm ABI passes each view descriptor by address.
+Selector.terminal<G>(g *G,m const *Mir,p const *Plan,b Block) bool:
+ if g.held!=ABSENT||g.looped||g.dispatch||g.span.conflict: return false
+ k=mir_combine.read(m,b) else return false
+ if k.big||k.offset>ast.NO: return false
+ if g.span.width!=0: g.span.conflict=true
+ else: g.span=Span{start=g.b.len view=g.first+p.steps[k.view].dst index=g.first+p.steps[k.index].dst
+  offset=k.offset width=k.width}
+ false
