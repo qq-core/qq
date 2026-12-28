@@ -9,9 +9,43 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE / "hash"), str(HERE / "http")]
+from apps import flagship
 from apps.hash import hash_build
 from apps.http import build
 
+
+class LinkedReleaseDirectoryTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.physical = root / "physical"
+        self.link = root / "linked"
+        self.physical.mkdir()
+        self.link.symlink_to(self.physical, target_is_directory=True)
+
+    def test_shared_release_build_paths(self):
+        work = self.physical / "build"
+        work.mkdir()
+        source = flagship.HERE / "rg/search.qq"
+        qq = Path("qq")
+        fields = ("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors",
+                  "possible_leaks", "disproved", "extern", "reachable_trust_count", "reachable_extern_count")
+        safety = dict.fromkeys(fields, 0)
+        safety["ok"] = True
+        proof = {key: safety[key] for key in fields[-2:]}
+
+        def run(argv, **kwargs):
+            if argv[:2] == [qq, "build"]:
+                argv[-1].write_bytes(b"release")
+            return SimpleNamespace(stdout="qq test")
+
+        with (patch.dict(os.environ), patch.object(flagship, "run", side_effect=run) as launch,
+              patch.object(flagship, "check_qq", return_value=safety),
+              patch.object(flagship, "receipt", return_value=proof)):
+            programs, _, _ = flagship.build_qq(self.link / "build", qq, source)
+            self.assertEqual(os.environ["TMPDIR"], str(work))
+        self.assertEqual(programs["qq"]["argv"][-1], str(work / "bin/qq"))
+        build_calls = [call.args[0] for call in launch.call_args_list if call.args[0][:2] == [qq, "build"]]
+        self.assertEqual(build_calls[1][-4:], ["--receipt", work / "receipt.json", "-o", work / "release"])
 
 class GoReleaseTest(unittest.TestCase):
     def test_hash_go_build_records_the_pinned_environment(self):

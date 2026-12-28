@@ -82,9 +82,9 @@ def check(args):
     qq = args.qq.resolve()
     check_qq(qq, HERE / "hash.qq", cutover=args.safety_cfg_cutover)
     with tempfile.TemporaryDirectory(prefix="qq-hash-") as directory:
-        work = Path(directory)
+        work = Path(directory).resolve()
         (work / "bin").mkdir()
-        child = dict(os.environ, QQ_STD=str(REPO / "std"), QQ_CACHE=str(work / "cache"), TMPDIR=directory)
+        child = dict(os.environ, QQ_STD=str(REPO / "std"), QQ_CACHE=str(work / "cache"), TMPDIR=str(work))
         execute(qq_command(qq, REPO, work), cwd=HERE, env=child)
         check_release(work, work / "bin" / "qq", MODES)
     print("qq passed manifest checks with 1, 2 and 64 requested workers and path checks in both modes")

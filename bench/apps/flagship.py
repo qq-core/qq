@@ -312,6 +312,7 @@ def vmhwm(argv, *, cwd, env=None, stdout=subprocess.PIPE, timeout=240, umask=-1)
 
 
 def build_qq(work, qq, source):
+    work = work.resolve()
     os.environ["QQ_STD"] = str(ROOT / "std")
     os.environ["TMPDIR"] = str(work)
     (work / "bin").mkdir()

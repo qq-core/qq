@@ -2,9 +2,33 @@
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 
+import run
 from fixtures import reference
+
+
+
+class HashCheckTest(unittest.TestCase):
+    def test_release_build_paths_use_physical_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            physical, link = root / "physical", root / "linked"
+            physical.mkdir()
+            link.symlink_to(physical, target_is_directory=True)
+            args = SimpleNamespace(qq=Path("qq"), safety_cfg_cutover=False)
+            with (patch.object(tempfile, "tempdir", str(link)), patch.object(run, "check_qq"),
+                  patch.object(run, "execute") as execute, patch.object(run, "check_release") as check):
+                run.check(args)
+            child = execute.call_args.kwargs["env"]
+            work = Path(child["TMPDIR"])
+            self.assertEqual(work.parent, physical)
+            self.assertEqual(child["QQ_CACHE"], str(work / "cache"))
+            self.assertEqual(execute.call_args.args[0][-4:], ["--receipt", str(work / "qq.json"),
+                                                            "-o", str(work / "bin/qq")])
+            check.assert_called_once_with(work, work / "bin/qq", run.MODES)
 
 
 class ReferenceTest(unittest.TestCase):
