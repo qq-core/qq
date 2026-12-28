@@ -13,22 +13,7 @@ use operand::Effects;
 use write::nested_mutations;
 mod slot;
 use slot::{distinct_slots, indexed_slot};
-
-#[derive(Clone, Copy)]
-struct AliasPlace {
-    key: u64,
-    group: usize,
-    mutable: bool,
-    expr: Option<ExprId>,
-    slot_address: bool,
-    direct: bool,
-}
-
-impl AliasPlace {
-    fn write(key: u64, group: usize) -> Self {
-        Self { key, group, mutable: true, expr: None, slot_address: false, direct: false }
-    }
-}
+use operand::AliasPlace;
 
 fn ref_ty(c: &Checked, ty: crate::types::TyId) -> bool {
     matches!(c.types.get(ty), Ty::Ptr { .. } | Ty::Slice { .. } | Ty::Str | Ty::Bytes | Ty::Array { .. })

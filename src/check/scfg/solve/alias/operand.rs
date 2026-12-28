@@ -1,5 +1,21 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) struct AliasPlace {
+    pub(super) key: u64,
+    pub(super) group: usize,
+    pub(super) mutable: bool,
+    pub(super) expr: Option<ExprId>,
+    pub(super) slot_address: bool,
+    pub(super) direct: bool,
+}
+
+impl AliasPlace {
+    pub(super) fn write(key: u64, group: usize) -> Self {
+        Self { key, group, mutable: true, expr: None, slot_address: false, direct: false }
+    }
+}
+
 struct Access {
     key: u64,
     slot: Option<u64>,
