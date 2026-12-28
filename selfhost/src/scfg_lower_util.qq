@@ -402,11 +402,12 @@ pkg bind_match_arm(w *LowerWalk,ar MatchArm,scrut uint,input MatchInput) uses al
    pt=w.sm.ctx.pats[ar.p_s+j];alt=w.sm.pinfo[ar.p_s+j]
    for i..alt.b_n:
     if i>=pt.b_n||w.sm.ctx.strs[pt.b_s+i]!="_": continue
-    if !is_owns_ty(w.sm,w.sm.pbinds[alt.b_s+i].ty): continue
+    ty=w.sm.pbinds[alt.b_s+i].ty
+    if !is_owns_ty(w.sm,ty): continue
     place=proj_place(w,scr,SC_PROJ_FIELD,i,scrut)
-    record_op(w,SC_DROP,2,NO,w.source.file,ar.line,ar.col,0,NO,NO,place,NO,0,0,0)
+    record_op(w,SC_DROP,2,NO,w.source.file,ar.line,ar.col,0,NO,NO,place,NO,ty,0,0)
  elif input.temporary:
-  record_op(w,SC_DROP,2,NO,w.source.file,ar.line,ar.col,0,NO,NO,scr,NO,0,0,0)
+  record_op(w,SC_DROP,2,NO,w.source.file,ar.line,ar.col,0,NO,NO,scr,NO,w.sm.einfo[scrut].ty,0,0)
 
 pkg borrowed_payload(w *LowerWalk,place uint) byte:
  if place>=w.cfg.places.len||w.cfg.places[place].root_kind!=SC_ROOT_LOCAL: return 0

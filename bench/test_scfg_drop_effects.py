@@ -25,6 +25,37 @@ def cleanup_loans(shared):
     yield shared["m3b_projection_global_addr"]
     yield shared["m3b_projection_global_addr_close"]
 
+    # Each match arm cleans a temporary before the arm body reads the loan.
+    prefix = """mut g=0
+enum Mark: hot cold
+Mark.close() uses state: g+=1
+make() Mark: Mark.hot
+run() uses state:
+"""
+    for name, setup, value, expected in (
+        ("temporary", "", "make()", "err:E130"),
+        ("named", " use m=make()\n", "m", "pass"),
+    ):
+        body = setup + f" p=&g\n match {value} {{ hot: _=0, cold: _=1 }}\n _=*p\n"
+        yield Case("match_cleanup_" + name, "temporal", "check", expected, prefix + body)
+
+    prefix = """mut g=0
+struct Owner: n uint
+Owner.close() uses state: g+=1
+enum Pair: Two(Owner,Owner), Empty
+make() Pair: Pair.Two(Owner{1},Owner{2})
+run() uses state:
+ p=&g
+ match make():
+"""
+    # An ignored payload is cleaned before the read. A bound payload survives until arm exit.
+    for name, bind, read, expected in (
+        ("ignored", "_", "", "err:E130"),
+        ("bound", "other", "   _=other.n\n", "pass"),
+    ):
+        body = f"  Two({bind},kept):\n   _=*p\n" + read + "   _=kept.n\n  Empty: _=0\n"
+        yield Case("match_cleanup_" + name, "temporal", "check", expected, prefix + body)
+
     prefix = """mut g=0
 mut h=0
 struct M: x uint

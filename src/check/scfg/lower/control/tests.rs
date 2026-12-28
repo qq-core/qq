@@ -47,10 +47,13 @@ fn match_drops_only_owned_parts_of_the_selected_arm() {
     let drops: Vec<_> = cfg.ops.iter().filter(|o| o.kind == SC_DROP).map(|o| {
         let p = cfg.places[o.place as usize];
         let field = (p.projection_len > 0).then(|| cfg.projections[p.projection_start as usize].value);
-        (o.span.line, p.root_kind, field)
+        (o.span.line, p.root_kind, field, o.target)
     }).collect();
+    let (_, _, _, leaf) = drops[1];
+    let (_, _, _, whole) = drops[2];
+    assert!(leaf != 0 && leaf != SC_NO && whole != 0 && whole != SC_NO && leaf != whole);
     assert_eq!(drops, [
-        (7, SC_ROOT_TEMP, Some(0)), (7, SC_ROOT_LOCAL, None), (8, SC_ROOT_TEMP, None),
+        (7, SC_ROOT_TEMP, Some(0), leaf), (7, SC_ROOT_LOCAL, None, leaf), (8, SC_ROOT_TEMP, None, whole),
     ]);
     let value = cfg.ops.iter().find(|o| o.kind == SC_CALL && o.span.line == 6).unwrap().dst;
     assert!(cfg.ops.iter().filter(|o| o.kind == SC_DROP && o.subkind == 2)

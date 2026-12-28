@@ -384,11 +384,13 @@ impl<'a> Walker<'a> {
             ignored(pat, en, |_, i, t| {
                 if self.facts.owns(t) {
                     let place = self.project(value, SC_PROJ_FIELD, i as u32, scrut);
-                    self.point(None, span, op(SC_DROP).sub(2).data(SC_NO, SC_NO, place).aux(SC_NO));
+                    let drop_op = op(SC_DROP).sub(2).data(SC_NO, SC_NO, place).aux(SC_NO).targets(t.0, 0);
+                    self.point(None, span, drop_op);
                 }
             });
         } else if temporary {
-            self.point(None, span, op(SC_DROP).sub(2).data(SC_NO, SC_NO, value).aux(SC_NO));
+            let drop_op = op(SC_DROP).sub(2).data(SC_NO, SC_NO, value).aux(SC_NO).targets(ty.0, 0);
+            self.point(None, span, drop_op);
         }
     }
 
