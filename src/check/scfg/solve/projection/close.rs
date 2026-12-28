@@ -14,6 +14,22 @@ fn mark_closed(cfg: &Scfg, st: &mut State, key: u64, span: ScfgSpan, emit_it: bo
     st.end_lifetime(key, span);
 }
 
+fn report_invalid_close(cfg: &Scfg, key: u64, span: ScfgSpan, previous: ScfgSpan, (read, close): (u8, u8),
+        direct: bool, out: &mut Vec<Diag>) {
+    let row = diag(close, cfg, key, span, ScfgSpan::default(), previous);
+    let site = |s: ScfgSpan| (s.file, s.line, s.col);
+    if direct {
+        // Drop the matching receiver read and group the close at its source site across exits.
+        if out.last().is_some_and(|d| d.kind == read && d.place == key
+            && site(d.primary) == site(span) && d.invalidation == previous) {
+            out.pop();
+        }
+        diagnostic_sites::emit_exact(out, row);
+    } else {
+        emit(out, row);
+    }
+}
+
 fn pointer_depth(c: &Checked, mut ty: crate::types::TyId) -> usize {
     let mut depth = 0;
     while let Ty::Ptr { inner, .. } = *c.types.get(ty) {
@@ -161,17 +177,11 @@ pub(super) fn run(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, mask: 
         if !reported && emit_it && st.trust == 0 {
             let ci = event(&st.closed, tk).or_else(|| (trk != tk).then(|| event(&st.closed, trk)).flatten());
             let previous = ci.map(|i| st.closed[i].span).or_else(|| storage::closed_target(st, tk));
+            let direct = tk == trk && projections.is_empty();
             if let Some(previous) = previous && previous != op.span {
-                // The direct receiver load belongs to this close, including its diagnostic.
-                let site = |s: ScfgSpan| (s.file, s.line, s.col);
-                let row = diag(DIAG_DBL_CLOSE, cfg, trk, op.span, ScfgSpan::default(), previous);
-                if tk == trk && projections.is_empty() && let Some(d) = out.last_mut()
-                    && d.kind == DIAG_CLOSED && d.place == tk && site(d.primary) == site(op.span) && d.invalidation == previous {
-                    *d = row;
-                } else { emit(out, row); }
-            }
-            else if let Some(i) = event(&st.moved, tk).or_else(|| (trk != tk).then(|| event(&st.moved, trk)).flatten()) {
-                emit(out, diag(DIAG_CLOSE_MOVED, cfg, trk, op.span, ScfgSpan::default(), st.moved[i].span));
+                report_invalid_close(cfg, trk, op.span, previous, (DIAG_CLOSED, DIAG_DBL_CLOSE), direct, out);
+            } else if let Some(i) = event(&st.moved, tk).or_else(|| (trk != tk).then(|| event(&st.moved, trk)).flatten()) {
+                report_invalid_close(cfg, trk, op.span, st.moved[i].span, (DIAG_MOVED, DIAG_CLOSE_MOVED), direct, out);
             } else if tk == trk && let Some(e) = st.closed[..prior_closes].iter().find(|e| root_only(e.key) == trk && field_tag(e.key) != 0) {
                 emit(out, diag(DIAG_DBL_CLOSE, cfg, trk, op.span, ScfgSpan::default(), e.span));
             }

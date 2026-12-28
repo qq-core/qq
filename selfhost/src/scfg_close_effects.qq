@@ -237,6 +237,13 @@ pkg managed_pointer(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op
   key=place_key(cfg,op.place)
   _close_alias_chain(sm,cfg,st,key,key,key,key,op.span,emit,out)
 
+_report_invalid_close(cfg const *Scfg,key uint,span,previous ScfgSpan,read,close byte,direct bool,out *Vec<ScfgDiag>) uses alloc:
+ // Drop the matching receiver read and group the close at its source site across exits.
+ if direct&&out.len>0:
+  d=out[out.len-1]
+  if d.kind==read&&d.place==key&&scfg_assign.same_site(d.primary,span)&&d.invalidation==previous: _=out.pop()
+ emit_diag(out,close,cfg.fn_id,key,span,ScfgSpan{},previous,direct)
+
 pkg transfer_close(sm *Sema, cfg const *Scfg, st *ScfgState, mask uint, op ScfgOp, emit bool, out *Vec<ScfgDiag>) uses alloc:
  subject=scfg_captured_close.subject(sm,op)
  if scfg_captured_close.check(sm,cfg,st,op.place,subject,op.span,emit,out): return
@@ -269,19 +276,14 @@ pkg transfer_close(sm *Sema, cfg const *Scfg, st *ScfgState, mask uint, op ScfgO
    prev=ScfgSpan{}; has_p=false
    if ci!=NO { prev=st.closed[ci].span; has_p=true }
    else: has_p=storage_closed_target(st, tk, &prev)
+   direct=tk==trk&&ps_n==0
    if has_p && prev!=op.span:
-    // The direct receiver load belongs to this close, including its diagnostic.
-    replaced=false
-    if tk==trk && ps_n==0 && out.len>0:
-     d=out[out.len-1]
-     if d.kind==SC_DIAG_CLOSED && d.place==tk && scfg_assign.same_site(d.primary,op.span) && d.invalidation==prev:
-      out[out.len-1].kind=SC_DIAG_DBL_CLOSE
-      out[out.len-1].primary=op.span
-      replaced=true
-    if !replaced: emit_diag(out,SC_DIAG_DBL_CLOSE as byte,cfg.fn_id,trk,op.span,ScfgSpan{},prev)
+    _report_invalid_close(cfg,trk,op.span,prev,SC_DIAG_CLOSED,SC_DIAG_DBL_CLOSE,direct,out)
    else:
-    mi=st.find_moved(tk); if mi==NO && trk!=tk: mi=st.find_moved(trk)
-    if mi!=NO: emit_diag(out, SC_DIAG_CLOSE_MOVED as byte, cfg.fn_id, trk, op.span, ScfgSpan{}, st.moved[mi].span)
+    mi=st.find_moved(tk)
+    if mi==NO&&trk!=tk: mi=st.find_moved(trk)
+    if mi!=NO:
+     _report_invalid_close(cfg,trk,op.span,st.moved[mi].span,SC_DIAG_MOVED,SC_DIAG_CLOSE_MOVED,direct,out)
     elif tk==trk:
      for ci0..prior_closes:
       if key_root_only(st.closed[ci0].place)==trk && key_field_tag(st.closed[ci0].place)!=0:

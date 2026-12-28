@@ -197,7 +197,8 @@ f3(c bool) uses alloc:
   _ = v
  v.push(1)
 """,
-        min_count=3,
+        min_count=2,
+        must_contain=("of moved owning value 'v'", "use of closed/freed variable 'v'"),
         selfhost_strict=True,
     ),
     Case(
