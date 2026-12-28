@@ -209,19 +209,30 @@ def benchmark(names, runs=12, rss=False):
 
 
 def main():
+    block_rounds = 12
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runs", type=int, default=12, help="measured runs after one warmup (default 12)")
+    parser.add_argument("--runs", type=int, default=block_rounds,
+                        help=f"measured runs after one warmup (default {block_rounds})")
+    parser.add_argument("--comparison", action="store_true", help="require complete interleaved comparison blocks")
     parser.add_argument("--only", choices=TASKS)
     parser.add_argument("--json", action="store_true", help="include raw nanoseconds and checksums")
     parser.add_argument("--rss", action="store_true", help="also measure peak KiB with GNU time on Linux")
     args = parser.parse_args()
     if args.runs < 1:
         parser.error("--runs must be positive")
+    complete = args.runs % block_rounds == 0
+    if args.comparison and not complete:
+        parser.error(f"--comparison requires complete {block_rounds}-round blocks")
     data = benchmark([args.only] if args.only else TASKS, args.runs, args.rss)
+    data["comparison_schedule"] = dict(complete=complete, block_rounds=block_rounds)
     if args.json:
         print(json.dumps(data, indent=2))
         return
     print(data["platform"], data["target"], data["versions"])
+    if not complete:
+        unit = "round" if args.runs == 1 else "rounds"
+        print(f"Verified {args.runs} {unit} per workload. Comparison requires complete {block_rounds}-round blocks.")
+        return
     print(f"Median of {args.runs} runs after one warmup. Startup, input and output included.")
     for task, info in data["tasks"].items():
         print(f"\n{task} · {info['input_bytes']:,} bytes in · {info['output_bytes']:,} reference bytes verified")
