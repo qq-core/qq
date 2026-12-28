@@ -10,6 +10,7 @@ _WINSOCK=2
 _CRT=3
 _NOT_CALLABLE=ast.NO-2
 _CRT_PROVIDER_REQUIRED=ast.NO-3
+_SQLITE_PROVIDER_REQUIRED=ast.NO-4
 
 struct Dll: stem str,names Vec<str>,tab,off uint
 struct Slot: dll,index uint
@@ -33,13 +34,12 @@ Plan._dll(raw str) uint:
 
 // Exact names in supported system catalogs take precedence over the fallback DLL.
 // An export outside the catalogs needs one unambiguous library name.
-struct Providers: named,custom,sqlite,shell,legacy uint,with_ucrt bool
+struct Providers: named,custom,sqlite,shell,legacy uint,with_ucrt,win_sqlite bool
 
 _one(old,id uint) uint: if old==ast.NO||old==id: id else: ast.NO-1
 
-// Recognize the Windows, upstream and distribution DLL stems, including libsqlite3-0.
+// Recognize upstream and distribution DLL stems, including libsqlite3-0.
 _sqlite(stem str) bool:
- if str.eq_ignore_ascii(stem,"winsqlite3"): return true
  base=stem
  if i=str.last_index_of_byte(stem,'-'):
   if i+1==stem.len: return false
@@ -47,12 +47,22 @@ _sqlite(stem str) bool:
   base=stem[..i]
  str.eq_ignore_ascii(base,"sqlite3")||str.eq_ignore_ascii(base,"libsqlite3")
 
+// Stock WinSQLite3 omits these optional SQLite features.
+_win_sqlite_optional(n str) bool:
+ if str.starts_with(n,"sqlite3_preupdate_")||str.starts_with(n,"sqlite3_carray_"): return true
+ i=str.index_of_byte(n,'_') else return false
+ n[..i] in "sqlite3session","sqlite3changeset","sqlite3changegroup","sqlite3rebaser","sqlite3rbu"
+
 Plan._providers(p *Providers,libs const []str):
  for lib in libs:
   d=_dll(lib)
   if d==ast.NO {err="Windows library name needs a nonempty DLL stem";return}
   stem=dlls[d].stem
-  if _sqlite(stem) {p.sqlite=_one(p.sqlite,d);continue}
+  system_sqlite=str.eq_ignore_ascii(stem,"winsqlite3")
+  if system_sqlite||_sqlite(stem):
+   p.sqlite=_one(p.sqlite,d)
+   p.win_sqlite=p.win_sqlite||system_sqlite
+   continue
   p.named=_one(p.named,d)
   if d==_CRT: p.with_ucrt=true
   elif str.eq_ignore_ascii(stem,"msvcrt"): p.legacy=d
@@ -62,7 +72,9 @@ Plan._providers(p *Providers,libs const []str):
 Providers.resolve(n str) uint:
  if sqlite!=ast.NO:
   if sqlite_imports.is_data(n): return custom
-  if sqlite_imports.owns(n,custom!=ast.NO): return sqlite
+  if sqlite_imports.owns(n,custom!=ast.NO):
+   if sqlite!=ast.NO-1&&win_sqlite&&_win_sqlite_optional(n): return _SQLITE_PROVIDER_REQUIRED
+   return sqlite
  if pe_exports.kernel(n): return _KERNEL
  if pe_exports.bcrypt(n): return _BCRYPT
  if pe_exports.winsock(n): return _WINSOCK
@@ -102,6 +114,8 @@ Plan._bind(a *Asm,sm *tys.Sema,p Providers,slots *Vec<Slot>):
    elif d==_CRT_PROVIDER_REQUIRED:
     suffix=if p.legacy==ast.NO: "' requires -lmsvcrt" else: "' requires -lucrtbase"
     err=pool.join3(&sm.ctx.sp,"Windows C runtime export '",n,suffix)
+   elif d==_SQLITE_PROVIDER_REQUIRED:
+    err=pool.join3(&sm.ctx.sp,"WinSQLite3 does not export '",n,"', select an upstream SQLite DLL with -l")
    else: err=pool.join3(&sm.ctx.sp,"cannot select a Windows DLL for '",n,"', specify one provider with -l")
    return
   slots[i]=Slot{d,dlls[d].names.len}
