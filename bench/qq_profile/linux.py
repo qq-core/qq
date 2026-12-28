@@ -17,8 +17,10 @@ from io import BytesIO
 
 if __package__:
     from . import sampling
+    from .report import UNMAPPED
 else:
     import sampling
+    from report import UNMAPPED
 
 
 # ELF e_machine, Linux syscall number.
@@ -27,7 +29,6 @@ USER = (1 << 64) - 512  # PERF_CONTEXT_USER
 SAMPLE = struct.Struct("<QIIQQ")  # IP, PID/TID, monotonic time, callchain length
 HEADER = struct.Struct("<IHH")
 HEAD, TAIL = 1024, 1032  # perf_event_mmap_page
-UNKNOWN = "[unmapped]"
 
 
 class _Symbols:
@@ -120,8 +121,8 @@ def _lines(binary, pcs):
 
 def _frame(binary, base, ranges, i, frames, owners, entries):
     if i < 0:
-        frames[UNKNOWN] = dict(image="?", symbol=UNKNOWN, name=UNKNOWN)
-        return UNKNOWN
+        frames[UNMAPPED] = dict(image="?", symbol=UNMAPPED, name=UNMAPPED)
+        return UNMAPPED
     lo, hi, names = ranges.starts[i], ranges.ends[i], ranges.labels(i)
     if len(names) > 1:
         name = key = f"[shared+0x{lo-base:x}]"
@@ -148,7 +149,7 @@ def _paths(binary, base, ranges, samples):
             path.append(keys[i])
         path = tuple(path)
         stacks[path] += n
-        if path[-1] != UNKNOWN:
+        if path[-1] != UNMAPPED:
             sites[path, pcs[0]-base] += n
             if path[-1] in entries:
                 leaves.add(pcs[0])

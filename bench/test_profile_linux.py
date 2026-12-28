@@ -63,10 +63,23 @@ class Records(unittest.TestCase):
         key, = result["shared_symbols"]
         self.assertEqual([s["name"] for s in result["shared_symbols"][key]], ["one", "two"])
         self.assertNotIn("file", result["frames"][key])
-        self.assertIn([[linux.UNKNOWN], 5], result["stacks"])
+        self.assertIn([[report.UNMAPPED], 5], result["stacks"])
         self.assertEqual(sum(p[-1] for p in result["leaf_sites"]), 3)
         with self.assertRaises(ValueError):
             symbols(("one", 16, 16), ("two", 24, 16))
+
+    def test_unresolved_native_frames_keep_stack_weight(self):
+        ranges = symbols(("hot", 16, 16),)
+        hot, hole = 0x1014, 0x1030
+        with patch.object(linux, "_lines", return_value={0x1010: ("probe.qq", 1), hot: ("probe.qq", 2)}):
+            mapped = linux._paths(Path("p"), 0x1000, ranges,
+                                  {(hot, hole): 3, (hole, hot): 2, (hole, hole, hot): 1, (hot,): 4})
+        data = dict(mapped, schema=report.SCHEMA, method="linux.perf", unit="cpu_samples",
+                    samples=10, interval_ms=1, threads=1)
+        summary = report.rank(data, 5, "hot")
+        self.assertEqual(summary["unresolved_samples"], 6)
+        self.assertEqual(summary["matched_samples"], 10)
+        self.assertEqual(summary["source_leaf_samples"], 7)
 
     def test_ring_wrap_and_incomplete_events(self):
         size, offset = 131072, 4096

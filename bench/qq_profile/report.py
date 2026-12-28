@@ -92,6 +92,10 @@ def _sites(profile, keys, top):
                        for k, pc in hottest])
 
 
+UNMAPPED = "[unmapped]"
+AMBIGUOUS = "[ambiguous]"
+
+
 def rank(profile, top, focus="", folded=None):
     direct = profile["method"] in ("linux.perf", "linux.sigprof")
     if profile["schema"] != SCHEMA or profile["unit"] != ("cpu_samples" if direct else "thread_samples"):
@@ -104,7 +108,8 @@ def rank(profile, top, focus="", folded=None):
     keys = {key for key, value in labels.items() if focus in value or focus in key}
     mapped = {k for k, frame in frames.items() if frame.get("file")
               and frame.get("line", 0) > 0}
-    unresolved = {k for k in frames if k.startswith("qqf_") and k not in mapped}
+    unresolved = {k for k in frames if k not in mapped and
+                  (k.startswith("qqf_") or direct and k in (UNMAPPED, AMBIGUOUS))}
     shared = {k for k in frames if "alias_count" in frames[k]}
     if set(profile.get("shared_symbols", {})) != shared:
         raise ValueError("inconsistent shared native symbols")
@@ -209,7 +214,7 @@ def display(summary):
           f'{summary["threads"]} {thread_noun}   interval {summary["interval_ms"]} ms')
     child_resources(summary)
     print(f'All samples   QQ source {summary["source_samples"]}   QQ leaves {summary["source_leaf_samples"]}   '
-          f'unresolved QQ {summary["unresolved_samples"]}   empty {summary["empty_samples"]}')
+          f'unresolved {summary["unresolved_samples"]}   empty {summary["empty_samples"]}')
     for warning in summary["warnings"]:
         print(f"Warning   {warning}")
     for heading in ("self", "inclusive", "descendants"):
