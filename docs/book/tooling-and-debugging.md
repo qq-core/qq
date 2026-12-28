@@ -203,8 +203,10 @@ gdb -q -iex "source $printers/qq_gdb.py" ./app
 
 ### With LLDB
 
+Two programs read this command. Your shell fills in `$printers`. Each `\"` passes a quote to LLDB, so it reads the whole path as one argument even if a directory name contains a space.
+
 ```sh
-lldb -o "command script import $printers/qq_lldb.py" ./app
+lldb -o "command script import \"$printers/qq_lldb.py\"" ./app
 ```
 
 1. Type `breakpoint set --file row.qq --line 4 --one-shot true`, then `run`. LLDB removes the breakpoint after the first stop.
@@ -216,7 +218,7 @@ lldb -o "command script import $printers/qq_lldb.py" ./app
 
 Remember the two rows that both gave us `2`? Let's see which one makes `str.count` call `_u64_le`, the function that reads eight bytes. For this experiment we'll use GDB and the `app` we built with Clang.
 
-1. Start `gdb -q ./app`. To help GDB find `std/str.qq`, type `directory ~/.qq/current` for a default Linux installation. For a checkout or an unpacked SDK, use the directory that contains `std`.
+1. Start `gdb -q ./app`. To help GDB find `std/str.qq`, type `directory ~/.qq/current` for a default Linux installation. For a checkout or an unpacked SDK, use the directory that contains `std`. For example, if the library is in `../qq tools/std`, type `directory "../qq tools"`.
 2. Type `rbreak _u64_le`. This sets a breakpoint by matching part of the function name. Type `run`. With `"a,,c"` the program prints `2` and exits without stopping. Type `quit`.
 3. Change only the string on line 7 to `"abcd,,fg"`. Save the file and repeat `qq build -g -O0 -t native -o app row.qq`. Repeat steps 1 and 2 up to `run`. This time GDB stops in `_u64_le`.
 4. Type `bt 3` to see the top three frames. Reading from the top, you should find `_u64_le`, `str.count` and `separators`. Type `continue` to see the same `2`, then `quit`.
