@@ -103,6 +103,16 @@ static void query(sqlite3 *db, const char *sql, const char *expr) {
     CHECK(rc == SQLITE_DONE && sqlite3_finalize(stmt) == SQLITE_OK);
 }
 
+static void changing_constraints(sqlite3 *db) {
+    exec(db, "CREATE TABLE terms(id INTEGER PRIMARY KEY, q, r);"
+         "INSERT INTO terms VALUES(1,'\"RUNNING FAST\" OR missing','run*'),"
+         "(2,'FAST*','runner'),(3,'RUNNING','r*'),(4,'\"RUNNING FAST\" OR missing','run*')");
+    query(db, "SELECT probe_tokens(ft) FROM terms CROSS JOIN ft(terms.q) WHERE ft MATCH terms.r "
+        "ORDER BY terms.id,ft.rowid", NULL);
+    query(db, "SELECT probe_tokens(ft) FROM terms CROSS JOIN ft WHERE ft MATCH terms.q AND ft MATCH terms.r "
+        "ORDER BY terms.id,ft.rowid", NULL);
+}
+
 static void verify(const char *mode) {
     const int full = !strcmp(mode, "full") || !strcmp(mode, "full-contentless");
     const int stored = !strstr(mode, "-contentless");
@@ -132,6 +142,7 @@ static void verify(const char *mode) {
     query(db, match, "\"\" OR running");
     query(db, match, "\"\" \"\" fast*");
     query(db, "SELECT probe_tokens(ft) FROM ft WHERE ft MATCH 'run*' AND ft MATCH 'fast*' ORDER BY rowid", NULL);
+    if (!strcmp(mode, "full")) changing_constraints(db);
     CHECK(sqlite3_close(db) == SQLITE_OK);
 }
 
