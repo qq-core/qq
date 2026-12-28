@@ -73,6 +73,34 @@ class CoverageTest(TestCase):
                 measure(args)
             coverage.assert_not_called()
 
+    def test_saved_cohort_rejects_duplicate_fields(self):
+        from run import read_rounds
+
+        pages = dict(page_size=4096, byte=100, repo=100)
+        (self.work / "prepared.json").write_text(json.dumps(dict(self.info, corpus={"cache_pages": pages})))
+        _, prepared_sha256 = read_prepared(self.work / "prepared.json")
+        host = dict(self.cohort["host"], pagesize=4096)
+        cohort = dict(host=host, prepared_sha256=prepared_sha256, rounds=dict.fromkeys(TIERS, BLOCK), runtime={})
+        rows = self.saved_rounds(cohort, "repo", BLOCK)
+        case = self.work / "runs/repo-literal-warm.jsonl"
+        write_rows(case, rows)
+        original = case.read_text()
+        case.write_text(original.replace('"ns": 1000000', '"ns": 5000000, "ns": 1000000', 1))
+        coverage = {"repo": dict(programs=list(checks.REPO), workers=2)}
+        manifest = self.work / "runs/coverage.json"
+        write_rows(manifest, [dict(cohort=cohort, tiers=coverage)])
+        manifest.write_text(manifest.read_text().replace('"workers": 2', '"workers": 1, "workers": 2'))
+
+        args = Namespace(work=self.work, tier="repo", query="literal", cache="warm")
+        with self.subTest(reader="rounds"), self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+            read_rounds(case, cohort, checks.REPO, pages)
+        with self.subTest(reader="coverage"), self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+            read_coverage(self.work, self.info, cohort)
+        with (self.subTest(reader="report"), patch("run.verify"), patch("run.check_runtime"),
+              patch("run.read_coverage", return_value=coverage), patch("run.read_rounds", return_value=rows),
+              redirect_stdout(StringIO()), self.assertRaisesRegex(ValueError, "duplicate JSON field")):
+            report(args)
+
     def test_report_requires_coverage_for_every_selected_tier(self):
         pages = dict(page_size=4096, byte=100, repo=100)
         prepared = self.work / "prepared.json"

@@ -189,7 +189,7 @@ def read_rounds(path, cohort, programs, cache_pages):
     rows = []
     if path.exists():
         for index, line in enumerate(path.read_text().splitlines()):
-            row = json.loads(line)
+            row = parse_build_json(line)
             names = [s["name"] for s in row["samples"]]
             case = f"{row['mode']}-{row['query']}-{row['cache']}"
             if (case != path.stem or row["index"] != index or row["cohort"] != cohort or
@@ -220,7 +220,7 @@ def read_coverage(work, info, cohort):
     path = work / "runs" / "coverage.json"
     if not path.is_file():
         return {}
-    evidence = json.loads(path.read_bytes())
+    evidence = parse_build_json(path.read_bytes())
     coverage = evidence["tiers"]
     if evidence["cohort"] != cohort or not isinstance(coverage, dict):
         raise ValueError("Full-tree coverage belongs to a different measurement cohort")
@@ -300,7 +300,8 @@ def report(args):
     first = work / "runs" / ("-".join(selected[0]) + ".jsonl")
     if not first.is_file() or first.stat().st_size == 0:
         raise ValueError(f"No measurements for {first.stem}")
-    cohort = json.loads(first.read_text().splitlines()[0])["cohort"]
+    with first.open("rb") as saved:
+        cohort = parse_build_json(saved.readline())["cohort"]
     rounds = cohort["rounds"]["byte"]
     if (cohort["prepared_sha256"] != prepared_sha256 or type(rounds) is not int or rounds < BLOCK or rounds % BLOCK
             or cohort["rounds"] != dict.fromkeys(TIERS, rounds)
