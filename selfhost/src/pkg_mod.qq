@@ -220,19 +220,19 @@ _cmd_list(sp *Pool, root str, as_json bool) int uses io alloc mem:
  data=pkg_forward.Sources{pins=&pkgs cache_root=root allow_missing=true}
  use graph=pkg_forward.index(pkgs.len)
  seen = map.str_new(); cached_rows=vec.zeros<bool>(pkgs.len)
- vendor=pkg_cache.join_raw(sp,root,"vendor")
- named=fs.path_kind(vendor)!=fs.PK_MISSING
+ use scratch=pool_new()
+ named=fs.path_kind(pkg_cache.join_raw(&scratch,root,"vendor"))!=fs.PK_MISSING
+ mark=scratch.mark()
  for i..pkgs.len:
   p = &pkgs[i]
   if !named:
    if prev = seen.get(p.sha):
     if prev == ast.NO: continue
     graph.roots[i]=graph.roots[prev]
-  mark = sp.mark()
-  cached = pkg_lock_audit.checked(sp,&graph,data,i,&err).len>0
-  if err.len > 0: return _print_err(err, as_json)
-  sp.rewind(mark)
-  cached_rows[i]=cached
+  issue=""
+  cached_rows[i]=pkg_lock_audit.checked(&scratch,&graph,data,i,&issue).len>0
+  if issue.len>0: return _print_err(issue,as_json)
+  scratch.rewind(mark)
   if !named: seen.set(p.sha,if graph.roots[i].len>0: i else: ast.NO)
  sb = str.buf_new()
  if as_json:
