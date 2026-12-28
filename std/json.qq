@@ -137,7 +137,7 @@ pkg raw_str_at(src str,pos *uint) ?str:
   if p>=n||ptr[p]!='"': return none
   p++;start=p
   while n-p>=8:
-   w=r_u64_le(ptr,p);m=jx.str_marks(w)|(w&_SWAR_HIGH)
+   w=r_u64_le(ptr,p);m=jx.ascii_marks(w)
    if m!=0:
     p+=ctz(m)>>3
     if ptr[p]=='"' { *pos=p+1;return src[start..p]}
@@ -300,7 +300,7 @@ ObjIter._next_span<R>() R:
  start=p+1;e=0
  if n>=8&&n-start>=3:
   w=if start<=n-8: scan.u64_at(s,start) else: jx.pair_window(s,start)
-  m=(jx.str_marks(w)|w)&_SWAR_HIGH
+  m=jx.ascii_marks(w)
   shift=ctz(m|0x8000_0000_0000_0000)&56
   if ((w>>shift)&0xffff)==0x3a22:
    e=start+(shift>>3)
@@ -310,7 +310,7 @@ ObjIter._next_span<R>() R:
    i=start+8
    while n-i>=3:
     w=jx.pair_window(s,i)
-    m=(jx.str_marks(w)|w)&_SWAR_HIGH
+    m=jx.ascii_marks(w)
     if m==0:
      if n-i>=8 {i+=8;continue}
      break

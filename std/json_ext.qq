@@ -233,8 +233,12 @@ pkg hex4(s str,p uint) ?uint:
  ((v<<8)|(v>>16))&0xffff
 
 // XOR 2 permutes controls 0..31 and maps the quote to 32. Only the first flagged byte is exact.
-pkg str_marks(w uint) uint:
- (((w^0x0202_0202_0202_0202)-0x2121_2121_2121_2121)|((w^0x5c5c_5c5c_5c5c_5c5c)-_SWAR_ONES))&~w&_SWAR_HIGH
+pkg ascii_marks(w uint) uint:
+ (((w^0x0202_0202_0202_0202)-0x2121_2121_2121_2121)|((w^0x5c5c_5c5c_5c5c_5c5c)-_SWAR_ONES))&_SWAR_HIGH
+
+// Even with a borrow, a high byte can clear the first flag only at or below 0xa3
+// and the second only at 0xdc or 0xdd. Wide scans ignore all high bytes.
+pkg str_marks(w uint) uint: ascii_marks(w)&~w
 
 pkg strict_uint(s str) ?uint:
  v=str.parse_u64_strict(s) !_: return none
@@ -281,7 +285,7 @@ pkg pair_plain_end(s str,p uint) uint:
    while i<n&&s[i]-'0'<=9: i++
   return i
  elif c=='"'&&n>=8&&n-p>=2:
-  w=pair_window(s,p+1);m=(str_marks(w)|w)&_SWAR_HIGH
+  w=pair_window(s,p+1);m=ascii_marks(w)
   if m!=0:
    i=p+1+(ctz(m)>>3)
    if i<n&&s[i]=='"': return i+1
@@ -300,7 +304,7 @@ _pair_key_sig(key str) (uint,uint):
  w=0
  for i..n: w|=(key[i] as uint)<<(i<<3)
  mask=0xffff_ffff_ffff_ffff>>((6-n)<<3)
- if ((str_marks(w)|w)&(mask>>16)&_SWAR_HIGH)!=0: return (1,0)
+ if (ascii_marks(w)&(mask>>16))!=0: return (1,0)
  (w|(0x3a22<<(n<<3)),mask)
 
 _key_result<R>(a,b,c,d uint) R: if R.size==16: (a,b) else: (a,b,c,d)
@@ -323,7 +327,7 @@ pkg key_spans<R>(s,a,b str) ?R:
   elif R.size!=16&&(w&bm)==bw:
    vs=ks+b.len+2;hit=2
   else:
-   m=(str_marks(w)|w)&_SWAR_HIGH
+   m=ascii_marks(w)
    shift=ctz(m|0x8000_0000_0000_0000)&56
    if ((w>>shift)&0xffff)!=0x3a22: return none
    vs=ks+(shift>>3)+2

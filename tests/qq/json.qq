@@ -107,6 +107,18 @@ test "json ArrIter and ObjIter pull iteration with alloc, live views, and error 
  d129=str.buf_new(); for _..129 { d129.push_byte('[') }; for _..129 { d129.push_byte(']') }
  i129=arr_iter(d129.as_str()); assert(i129.next()==none&&!i129.ok())
 
+test "json raw strings stop at the first flagged byte in each word":
+ for i..16:
+  pre=str.repeat("a",i)
+  for mid in ["","é","\\n","\x1f","\x80","\xdc"]:
+   s=f" \"{pre}{mid}abcdefgh\""
+   src=f"{s}\x80abcdefg"
+   p=parser(src)
+   if mid in "","é":
+    raw=p.parse_raw_str() else trap()
+    assert(raw==s[2..s.len-1]&&p.pos==s.len)
+   else: assert(p.parse_raw_str()==none&&p.pos==0)
+
 test "json ObjIter keeps raw keys and validates the next separator at word boundaries":
  for n in [0,6,7,8,9,15,16]:
   prefix=str.repeat("a",n)
