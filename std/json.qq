@@ -30,7 +30,8 @@ pkg is_ws(b byte) bool: b<=0x20&&b in ' ','\n','\t','\r'
 _ws(src str,p uint) uint:
  while p<src.len&&is_ws(src[p]): p++
  p
-_skip_str_tail(ptr const *byte,n,p uint) uint:
+_skip_str_tail(src str,p uint) uint:
+ n=src.len;ptr=src.ptr
  while p<n:
   if ptr[p]!='\\':
    p=_scan_str(ptr,n,p,true)
@@ -40,8 +41,8 @@ _skip_str_tail(ptr const *byte,n,p uint) uint:
   if n-p<2: break
   c=ptr[p+1];p+=2
   if c=='u':
-   cp=jx.hex4(ptr,n,p) else break
-   if cp-0xd800<0x800 {_=jb.surrogate_pair(ptr,n,p,cp) else break;p+=6}
+   cp=jx.hex4(src,p) else break
+   if cp-0xd800<0x800 {_=jb.surrogate_pair(src,p,cp) else break;p+=6}
    p+=4
   elif jb.simple_escape(c)==0: break
  0
@@ -79,7 +80,7 @@ pkg skip_at(src str,p0,limit uint) uint!badjson|baddepth:
     if m!=0: p+=ctz(m)>>3
     if p<n&&ptr[p]=='"': p++
     else:
-     high=_SWAR_HIGH;p=_skip_str_tail(ptr,n,p);if p==0: break
+     high=_SWAR_HIGH;p=_skip_str_tail(src,p);if p==0: break
     if (sp&1)!=0:
      while p<n&&is_ws(ptr[p]): p++
      if p>=n||ptr[p]!=':': break
@@ -230,7 +231,7 @@ pkg key_eq(raw,key str) bool:
    if i>=key.len||raw[p]!=key[i]: return false
    p++;i++
   else:
-   cp=trust {jb.escape(raw.ptr,raw.len,p+1)} else return false
+   cp=jb.escape(raw,p+1) else return false
    n=unicode.encode(cp,tmp[..]) !_: return false
    if n>key.len-i||tmp[..n] as str!=key[i..i+n]: return false
    p+=jb.esc_len(raw[p+1],cp);i+=n
@@ -344,7 +345,10 @@ ObjIter._next_span_slow() bool:
   c=ptr[p]
   if c=='"' {kend=p;p++}
   elif c<0x20: return _fail()
-  else {special=true;st=p;p=_skip_str_tail(ptr,n,p);if p==0||!str.is_utf8(_src[st..p]) {return _fail()};kend=p-1}
+  else:
+   special=true;st=p;p=_skip_str_tail(_src,p)
+   if p==0||!str.is_utf8(_src[st..p]): return _fail()
+   kend=p-1
   if p>=n: return _fail()
   if ptr[p]!=':':
    p=_ws(_src,p)

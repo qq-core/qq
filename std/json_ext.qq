@@ -1,6 +1,6 @@
 /// Decimal conversion shared by JSON and qq literals, plus JSON string handling and pretty-printing.
 
-import std/_bit_repr: bitcast,r_u32_le,r_u64_le
+import std/_bit_repr: bitcast,r_u64_le
 import std/str
 import std/str_int as dec
 import std/str_float: Mant,POW10,POW10_HI;import std/str_scan as scan
@@ -219,9 +219,10 @@ const _I64_MAX_U=0x7fff_ffff_ffff_ffff
 
 // Read four ASCII hex digits. A digit XOR '0' is 0..9 and a folded letter XOR 96 is 1..6.
 // A borrow in the lower-bound test can only follow an already invalid byte.
-pkg hex4(ptr const *byte,n,p uint) ?uint uses mem:
+pkg hex4(s str,p uint) ?uint:
+ n=s.len
  if p>n||n-p<4: return none
- w=r_u32_le(ptr,p)
+ w=(s[p] as uint)|((s[p+1] as uint)<<8)|((s[p+2] as uint)<<16)|((s[p+3] as uint)<<24)
  d=(w^0x30*_SWAR_ONES)+0x76*_SWAR_ONES
  a=(w|0x20*_SWAR_ONES)^0x60*_SWAR_ONES
  bad=d&((a+0x79*_SWAR_ONES)|(a-_SWAR_ONES))
