@@ -39,14 +39,6 @@ late_update(m const *Mir,p const *Plan,bi,iv uint) uint:
   if mv.src==s.dst||mv.dst in s.x,s.y,s.dst: return ABSENT
  id
 
-mirror_cmp(op uint) uint:
- match op:
-  ast.BO_LT: ast.BO_GT
-  ast.BO_LE: ast.BO_GE
-  ast.BO_GT: ast.BO_LT
-  ast.BO_GE: ast.BO_LE
-  _: op
-
 // Keep the entry check and the latch conditional for a single-block
 // loop. The checked plan supplies the same operands after either edge.
 Emit.arrange(m const *Mir,p const *Plan,order *mir_flow.Layout) Loop:
@@ -72,7 +64,7 @@ Emit.arrange(m const *Mir,p const *Plan,order *mir_flow.Layout) Loop:
  if r.delay==ABSENT&&literal==none:
   at=late_update(m,p,bi,s.y)
   if at!=ABSENT:
-   r.delay=at;r.op=mirror_cmp(r.op);r.step.x=s.y;r.step.y=s.x
+   r.delay=at;r.op=ast.swap_cmp(r.op);r.step.x=s.y;r.step.y=s.x
  r
 
 // Number the forward labels owned by each loop. A branch into a loop
@@ -309,7 +301,16 @@ Emit.move(src,dst uint) uses alloc:
  if src!=cycle: take(src)
  w.lset(&b,first+dst)
 
-Emit.product(dst uint,s Step,add uint,k ?uint,sub bool) bool: false
+// Keep the accumulator below the product. When a factor needs the
+// same value, save its local even if the final operation replaces it.
+Emit.product(dst uint,s Step,add uint,k ?uint,op uint,dead bool) bool uses alloc:
+ if held!=add: return false
+ if s.x==add||(k==none&&s.y==add): take(add)
+ else: take(add,dst,dead)
+ operation(ast.BO_MUL,s,k,false)
+ w.op(&b,wasm_scalar.i64_opcode(op,false))
+ held=dst
+ true
 Emit.step(inst uint,v Inst,s Step,literal ?uint,dead bool) bool uses alloc:
  if loop.active&&loop.delay==inst&&held!=s.x&&(literal!=none||held!=s.y):
   flush()

@@ -171,14 +171,14 @@ pkg right_literal<T>(g *T,m const *Mir,p const *Plan,order const *Layout,id uint
  if g.imm_ok(w.op,v.x,branch): return v.x
  none
 
-// Let a target consume a single-use product with the following sum.
-// The sum must not save an old register between the two instructions.
-_product<T>(g *T,id uint,op Inst,s,t Step,k ?uint) bool uses alloc:
+// A target may keep the other operand live below a single-use product.
+// An intervening save still needs the ordinary instruction boundary.
+_product<T>(g *T,id uint,op Inst,s,t Step,k ?uint,dead bool) bool uses alloc:
  if t.save!=ABSENT||op.x==op.y: return false
- sub=op.op==ast.BO_SUB
- if op.op!=ast.BO_ADD&&!sub: return false
- if op.y==id: return g.product(t.dst,s,t.x,k,sub)
- if !sub&&op.x==id: return g.product(t.dst,s,t.y,k,false)
+ kind=op.op
+ if !(kind in ast.BO_ADD,ast.BO_SUB,ast.BO_AND,ast.BO_OR,ast.BO_XOR): return false
+ if op.y==id: return g.product(t.dst,s,t.x,k,kind,dead)
+ if kind!=ast.BO_SUB&&op.x==id: return g.product(t.dst,s,t.y,k,kind,dead)
  false
 
 // A target may replace a terminal block after allocation replay.
@@ -263,7 +263,7 @@ _emit<T,S,W>(g *T,m const *Mir,p const *Plan,selector S,words W) bool uses alloc
    if v.op==LIT&&id+1<b.end:
     if n=right_literal(g,m,p,&order,id,direct&&id+2==b.end) {literal=n;continue}
    if v.op==ast.BO_MUL&&id+1<b.end&&order.last[id]==id+1:
-    if _product(g,id,m.code[id+1],s,p.steps[id+1],literal):
+    if _product(g,id,m.code[id+1],s,p.steps[id+1],literal,last==id+1):
      literal=none;last=order.last[id+1];skip=true;continue
    if W.type_id!=Scalar.type_id:
     if effect(v.op):

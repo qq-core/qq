@@ -1,0 +1,38 @@
+import ast;import mir_ir.*;import mir_alloc;import mir_entry;import mir_flow;import mir_wasm
+import std/str;import wasm_enc as w
+
+// A single use leaves the accumulator below both factors. A later read or
+// a factor that uses the accumulator needs a tee before the multiplication.
+_product(op byte,code,alias uint,live,literal bool) uses alloc:
+ use m=Mir{result=NUM}
+ _=m.start()
+ x=m.param(NUM);y=m.param(NUM);z=m.param(NUM)
+ a=m.add(Inst{op=ast.BO_XOR ty=NUM =x =y})
+ l=if alias&1!=0: a else: z
+ r=if alias&2!=0: a elif literal: m.lit(7) else: y
+ p=m.add(Inst{op=ast.BO_MUL ty=NUM x=l y=r})
+ t=if op==ast.BO_SUB: m.add(Inst{=op ty=NUM x=a y=p}) else: m.add(Inst{=op ty=NUM x=p y=a})
+ ret=if live: m.add(Inst{op=ast.BO_XOR ty=NUM x=t y=a}) else: t
+ m.blocks[0].term=Exit{kind=RET value=ret}
+ plan=mir_alloc.allocate(&m,3) else {assert(false);return}
+ use g=mir_wasm.Emit{b=str.buf_new() direct=true params=3}
+ for i..3: g.args.push(mir_entry.Argument{slot=i off=ast.NO})
+ assert(mir_flow.emit(&g,&m,&plan))
+
+ use b=str.buf_new()
+ w.uleb(&b,0);w.lget(&b,0);w.lget(&b,1);w.op(&b,w.I64_XOR)
+ if live||alias!=0: w.ltee(&b,0)
+ w.lget(&b,if alias&1!=0: 0 else: 2)
+ if literal: w.i64c(&b,7)
+ else: w.lget(&b,if alias&2!=0: 0 else: 1)
+ w.op(&b,w.I64_MUL);w.op(&b,code)
+ if live {w.lget(&b,0);w.op(&b,w.I64_XOR)}
+ w.op(&b,w.END)
+ assert(g.b.as_str()==b.as_str())
+
+test "Wasm products preserve later reads without spilling a dead accumulator":
+ for live in [false,true]:
+  for literal in [false,true]:
+   _product(ast.BO_ADD,w.I64_ADD,0,live,literal)
+   _product(ast.BO_XOR,w.I64_XOR,0,live,literal)
+  for alias..4: _product(ast.BO_SUB,w.I64_SUB,alias,live,false)

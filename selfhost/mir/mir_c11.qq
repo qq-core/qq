@@ -43,7 +43,7 @@ Emit.index(y uint,literal ?uint) uses alloc:
  if n=literal: out.push(f"{n}ULL")
  else: out.push(f"r[{y}]")
 
-Emit.product(dst uint,s Step,add uint,k ?uint,sub bool) bool: false
+Emit.product(dst uint,s Step,add uint,k ?uint,op uint,dead bool) bool: false
 Emit.step(inst uint,v Inst,s Step,literal ?uint,dead bool) bool uses alloc:
  if spans.len!=0:
   i=spans.len-1

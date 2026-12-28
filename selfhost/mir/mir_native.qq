@@ -100,15 +100,15 @@ Function<T>.jump(target,next uint) uses alloc:
  fix.push(Patch{=off label=target})
 
 Function<T>.imm_ok(op,n uint,branch bool) bool: cpu.imm_ok(op,n,branch)
-Function<T>.product(dst uint,s Step,add uint,k ?uint,sub bool) bool uses alloc:
- if s.x>=regs||add>=regs: return false
+Function<T>.product(dst uint,s Step,add uint,k ?uint,op uint,dead bool) bool uses alloc:
+ if !(op in ast.BO_ADD,ast.BO_SUB)||s.x>=regs||add>=regs: return false
  y=ABSENT
  if k==none:
   if s.y>=regs: return false
   y=cpu.reg(s.y)
  flush()
  r=if dst<regs: cpu.reg(dst) else: cpu.tmp(0)
- if !cpu.fuse(r,cpu.reg(s.x),y,cpu.reg(add),k,sub): return false
+ if !cpu.fuse(r,cpu.reg(s.x),y,cpu.reg(add),k,op==ast.BO_SUB): return false
  if dst>=regs: held=dst
  true
 
