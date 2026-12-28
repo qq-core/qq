@@ -152,7 +152,7 @@ main() uses io alloc:
 
 *Listing 2.1f. Return the owner and close it in the caller*
 
-The last expression moves the buffer out of `ticket`. In `main`, `stub` owns it until the function ends. A plain local would also close automatically. Write `use` when you want qq to reject a later move or manual close of that binding.
+The last expression moves the buffer out of `ticket`. In `main`, `stub` owns it until the function ends. A plain local would also close automatically. Write `use` when you want qq to reject a later move, replacement or manual close of that binding.
 
 Passing an owner **by value** works the same way as returning it. A parameter of type `str.Buf` takes responsibility for cleanup when the call starts. A `str` parameter borrows the bytes. If the function returns a view into them, the owner must still be available when you use that view.
 
@@ -187,6 +187,8 @@ Let's separate the output of the two calls.
 | `reserve(false)` | `1A`, `done`, `1B` | You close `outer` yourself. Only `inner` still needs to close on return. |
 
 Notice that you see `1A` only once per call. Closing a hold yourself cancels its automatic cleanup.
+
+Can you change the seat on a hold managed by `use`? Add `inner.seat="1C"` just after `use inner=Hold{"1B"}` and run the program again. Both calls now print `1C` where they printed `1B`. You changed a field. The same hold still closes on return.
 
 Tying a resource to an owner this way is called **RAII** (Resource Acquisition Is Initialisation). It makes cleanup deterministic. Ordinary scope exits include falling off the end, `return`, propagating an error with `?`, `break` and `continue`. A trap or a process being killed is a different matter.
 
@@ -239,6 +241,16 @@ In the first call, `vacant(false)?` returns an error. The assignment never takes
 
 On success, qq closes the old value just before storing the new one. You'll see `1A`, `swapped` and `1B`. Closing `current` before asking for a replacement would give up the seat even if the swap failed.
 
+Why did we leave `use` off `current`? Change line 10 to `use current=Hold{"1A"}` and run `qq check main.qq`.
+
+```text
+main.qq:11:2: error[E123]: cannot reassign 'current' while managed by 'use'/'defer'
+```
+
+Line 11 tries to replace the whole hold. We need a plain binding here, just as we did when we replaced `keep` in [Listing 1.6e](closures-and-modules.md#choose-between-two-closures).
+
+Try `qq check --warn-leaks main.qq` too. If you also see a warning about `.close()`, start with `E123`. The `use` binding already schedules the close. Remove `use` and check again. Both diagnostics are gone.
+
 Now try booking two seats in one call. Each hold here is a **temporary**. Neither has a local name.
 
 ```qq run
@@ -266,7 +278,14 @@ Read the call to `book` from left to right. Both holds exist by the time qq eval
 - On failure, `book` never runs. The caller closes the completed temporaries in reverse order. You see `1B`, `1A`, then `cancelled`.
 - On success, the call starts. The parameters `a` and `b` now own the holds. You see the price `12`, then `1B` and `1A` as `book` returns.
 
-A named owner keeps its own scheduled cleanup until the call starts. The same distinction matters when you build a record and one of its later fields fails.
+When does a named hold move into `book`? Let's use a third seat to find out.
+
+1. Add `marker=Hold{"2A"}` just above the call to `book`. Run the program. Before `cancelled` you'll see `1B`, `1A`, then `2A`. The two temporaries close before `reserve` closes `marker`.
+2. Above `marker`, add `first=Hold{"1A"}` and `second=Hold{"1B"}` on separate lines. Change the call to `book(first,second,fare(paid)?)`. Which seat will you see first now?
+
+This time you'll see `2A`, `1B`, then `1A` before `cancelled`. A named owner moves when the call starts. Here `fare` fails first, so `reserve` closes all three locals in reverse binding order. The same rule applies when you build a record and a later field fails.
+
+On success, both versions print `12`, `1B`, `1A`, then `2A`. Now `book` owns the first two holds and closes them before `reserve` closes `marker`.
 
 ## Rules
 
