@@ -143,7 +143,15 @@ check_catch_arm(fc *chk.FnCtx, it, at, bs, bn uint, need_val bool, inner uint, f
   if bn > 0 { ls = sm.ctx.stmts[sm.ctx.ids[bs + bn - 1]]; loc = SourceLoc{ls.file ls.line ls.col} }
   if at == T_VOID: result_diag.missing_catch_value(sm,loc,it)
   elif result_diag.catch_none_tail(sm, bs, bn, it): result_diag.catch_none_result(sm, loc, inner, it)
-  else: check_tail_compat(fc, bs, bn, at, it, loc.file, loc.line, loc.col)
+  else:
+   check_tail_compat(fc,bs,bn,at,it,loc.file,loc.line,loc.col)
+   to=sm.tys[sm.unwrap_opts(it)]
+   if to.kind==K_CLOSURE&&bn!=0:
+    tail=sm.sinfo[sm.ctx.ids[bs+bn - 1]].closure_arm
+    if tail!=0:
+     arm=sm.closure_tails[(tail as uint) - 1]
+     if arm.src.all!=0&&sm.can_widen(arm.ty as uint,it):
+      fc.closure_pairs.push(closure.Rebind{src=arm.src.all,allowed=clos_eff(to) as half})
  af = block_arr_flags(sm, bs, bn, fc.report && need_val && is_sl)
  if is_sl: af & (~ARR_PACKED) else: af
 

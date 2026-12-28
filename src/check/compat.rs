@@ -256,6 +256,7 @@ impl Checker<'_> {
     pub(super) fn check_catch_tail(&mut self, arena: &Arena, ctx: &FnCtx, body: &[StmtId], inner: ExprId, (from, to): (TyId, TyId), site: Span) {
         if !self.catch_none_tail(arena, body, to) {
             self.check_tail_compat(arena, ctx, body, from, to, site);
+            self.closure_store_tail(body, to);
             return;
         }
         let (source, at) = arena.get_expr(inner);

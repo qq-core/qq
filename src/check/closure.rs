@@ -396,4 +396,12 @@ impl Checker<'_> {
             _ => self.resolve_type_impl(arena, module, te, span, Some(subst), false),
         }
     }
+
+    // A handled error must supply a value within the success type's effect bound.
+    pub(super) fn closure_store_tail(&mut self, body: &[StmtId], to: TyId) {
+        let Ty::Closure { effects, .. } = self.types.get(self.types.unwrap_opts(to)) else { return };
+        if let Some(arm) = body.last().and_then(|s| self.closure_bounds.tails.get(s)).copied()
+            && self.types.can_widen(arm.ty, to)
+        { self.closure_bounds.bind(arm.sources, 0, *effects); }
+    }
 }

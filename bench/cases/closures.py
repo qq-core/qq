@@ -656,3 +656,34 @@ main() uses alloc:
         profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
     ),
 ]
+
+
+def _caught_callback(allowed):
+    effects = " uses alloc" if allowed else ""
+    source = f"""import std/str
+struct Receipt: n uint
+Receipt.close() uses alloc:
+ use text=str.buf_from("closed")
+ assert(n==7&&text.len==6)
+quiet() uint: 2
+read(ok bool) (Fn() uint{effects})!bad(uint):
+ if !ok: fail bad(7)
+ quiet
+check(ok bool){effects}:
+ value=7
+ callback=|| {{r=Receipt{{value}};r.n}}
+ stored=read(ok) catch bad(n):
+  local=callback
+  if n==7: local else: quiet
+ assert(stored()==(if ok: 2 else: 7))
+main(){effects}:
+ check(false)
+ check(true)
+"""
+    return Case(f"closure_catch_bound_{allowed}", "cap", "run" if allowed else "check",
+                "pass" if allowed else "err:E105", source,
+                must_contain=() if allowed else ("closure performs undeclared effect(s): alloc",),
+                selfhost_strict=True)
+
+
+CASES += [_caught_callback(False), _caught_callback(True)]
