@@ -241,15 +241,20 @@ hash_trees(sp *Pool,root str,err *str,with_bundle bool,capture ?*ManifestCapture
  ents=vec.new<TreeEnt>()
  if !_collect_tree(sp,root,"",&ents,err): return ("","")
  ents.sort_by(|a,b|str.cmp(a.rel,b.rel))
+ // Both hashes cover the same bytes when all entries are in the bundle.
+ filtered_bundle=false
+ if with_bundle:
+  for e in ents.iter_ref():
+   if !bundle_included(e.rel) {filtered_bundle=true;break}
  st=crypto.sha256_init()
  bundle=crypto.sha256_init()
  st.update_str("qq-tree-v1\n")
- if with_bundle: bundle.update_str("qq-tree-v1\n")
+ if filtered_bundle: bundle.update_str("qq-tree-v1\n")
  lb byte[8]
  buf=str.buf_new()
  for i..ents.len:
   e=ents[i]
-  include_bundle=with_bundle&&bundle_included(e.rel)
+  include_bundle=filtered_bundle&&bundle_included(e.rel)
   _put_le64(lb[..],e.rel.len)
   st.update_bytes(lb[..])
   st.update_str(e.rel)
@@ -269,8 +274,8 @@ hash_trees(sp *Pool,root str,err *str,with_bundle bool,capture ?*ManifestCapture
  sb=str.buf_with_cap(64)
  sb.push_hex_slice(dig[..])
  full=sp.take(&sb)
- bundle_hex=""
- if with_bundle:
+ bundle_hex=if with_bundle: full else: ""
+ if filtered_bundle:
   bundle.finish_into(dig[..])
   sb=str.buf_with_cap(64)
   sb.push_hex_slice(dig[..])
