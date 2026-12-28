@@ -332,12 +332,8 @@ web_node_runner(wasm_path str,is_test bool,features *wasm_web_features.Features)
  sb=str.buf_with_cap(15360)
  sb.push("const fs=require('fs');let ");sb.push(wasm_node.NODE_CRYPTO_BINDING)
  wasm_node.push_runner_module(&sb,wasm_path)
- if is_test:
-  sb.push(r"const testIdx=process.argv.length>2?parseInt(process.argv[2],10):-1;
-const progArgs=[wasmPath,...process.argv.slice(3)];
-")
- else:
-  sb.push("const progArgs=[wasmPath,...process.argv.slice(2)];\n")
+ if is_test: wasm_node.push_test_runner_args(&sb)
+ else: sb.push("const progArgs=[wasmPath,...process.argv.slice(2)];\n")
  sb.push("const _ct=new Uint32Array(256);for(let i=0;i<256;i++){let c=i;")
  sb.push(r"for(let k=0;k<8;k++)c=(c&1)?(0xedb88320^(c>>>1)):(c>>>1);_ct[i]=c>>>0;}
 const crc32=(u)=>{let c=0xffffffff;for(let i=0;i<u.length;i++)c=_ct[(c^u[i])&255]^(c>>>8);return(c^0xffffffff)>>>0;};

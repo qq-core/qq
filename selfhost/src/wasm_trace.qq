@@ -72,10 +72,7 @@ node_runner_traced(wasm_path str,is_test bool) Buf uses alloc mem:
  sb=str.buf_with_cap(4600)
  sb.push("const fs=require('fs'),cp=require('child_process'),crypto=require('crypto');\n")
  wasm_node.push_runner_module(&sb,wasm_path)
- if is_test:
-  sb.push("const testIdx=process.argv.length>2?parseInt(process.argv[2],10):-1;\n")
-  sb.push("const trPath=process.argv.length>3?process.argv[3]:'';\n")
-  sb.push("const progArgs=[wasmPath,...process.argv.slice(4)];\n")
+ if is_test: wasm_node.push_test_runner_args(&sb,true)
  else:
   sb.push("const trPath=process.argv.length>2?process.argv[2]:'';\n")
   sb.push("const progArgs=[wasmPath,...process.argv.slice(3)];\n")

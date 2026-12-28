@@ -21,7 +21,8 @@ main() int uses io:
  io.println(os.argv(0))
  7
 
-test "runner path": assert(6 * 7 == 42)
+test "guest argument count": assert(os.argc()==0)
+test "guest first argument": assert(os.argv(0)=="")
 """
 
 
@@ -41,16 +42,19 @@ def check(qq, root, temp):
         if proc.returncode != 7 or proc.stderr or len(actual) != 1 or LEAF not in actual[0]:
             raise AssertionError(f"{target}: {proc}")
         print(f"PASS {target} module and guest argv path")
-    proc = subprocess.run(
-        [qq, "test", "--no-cache", "--json", "-t", "wasm32", "--trace", source],
-        cwd=root, env=settings, capture_output=True, timeout=60,
-    )
-    if proc.returncode:
-        raise AssertionError(f"traced wasm32: {proc}")
-    result = json.loads(proc.stdout)
-    if result["total"] != 1 or result["passed"] != 1 or result["cases"][0]["name"] != "runner path":
-        raise AssertionError(f"unexpected traced Wasm test result: {result}")
-    print("PASS traced wasm32 module execution")
+    names = {"guest argument count", "guest first argument"}
+    for target, flags in (("wasm32", []), ("web", []), ("wasm32", ["--trace"])):
+        proc = subprocess.run(
+            [qq, "test", "--no-cache", "--json", "-t", target, *flags, source],
+            cwd=root, env=settings, capture_output=True, timeout=60,
+        )
+        label = f"{target} test" + (" with trace" if flags else "")
+        if proc.returncode:
+            raise AssertionError(f"{label}: {proc}")
+        report = json.loads(proc.stdout)
+        if (report["total"], report["passed"], {case["name"] for case in report["cases"]}) != (2, 2, names):
+            raise AssertionError(f"{label}: {report}")
+        print(f"PASS {label} receives no launcher arguments")
 
 
 def main():

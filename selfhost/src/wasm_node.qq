@@ -289,17 +289,22 @@ pkg push_runner_module(sb *Buf,wasm_path str) uses alloc:
  json.push_str(sb,wasm_path)
  sb.push(";\nconst mod=new WebAssembly.Module(fs.readFileSync(wasmPath));\n")
 
+// The launcher supplies a test index and may supply a trace path before guest arguments.
+pkg push_test_runner_args(sb *Buf,traced bool=false) uses alloc:
+ sb.push("const testIdx=process.argv.length>2?parseInt(process.argv[2],10):-1;\n")
+ if traced:
+  sb.push("const trPath=process.argv.length>3?process.argv[3]:'';\n")
+  sb.push("const progArgs=process.argv.slice(4);\n")
+ else: sb.push("const progArgs=process.argv.slice(3);\n")
+
 /// Returns a heap-allocated JS script executing `wasm_path` (caller may `free(s.ptr as *byte)`).
 node_runner(wasm_path str, is_test bool) Buf uses alloc mem:
  sb = str.buf_with_cap(3600)
  // Load host modules on first use. The randomness provider stays the same.
  sb.push("const fs=require('fs');let cp,"); sb.push(NODE_CRYPTO_BINDING)
  push_runner_module(&sb,wasm_path)
- if is_test:
-  sb.push("const testIdx=process.argv.length>2?parseInt(process.argv[2],10):-1;\n")
-  sb.push("const progArgs=[wasmPath,...process.argv.slice(3)];\n")
- else:
-  sb.push("const progArgs=[wasmPath,...process.argv.slice(2)];\n")
+ if is_test: push_test_runner_args(&sb)
+ else: sb.push("const progArgs=[wasmPath,...process.argv.slice(2)];\n")
  sb.push(TEXT_CODECS)
  push_file_state(&sb)
  push_fmt_f64(&sb)
