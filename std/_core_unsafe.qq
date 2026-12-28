@@ -156,3 +156,18 @@ pkg float_keys<T,I>(values []T) []I:
  if !T.is_float||!I.is_int||!I.is_signed||T.size!=I.size||T.align<I.align:
   comptime_error("float sort needs a signed key of the same width and compatible alignment")
  trust {(values.ptr as *I)[..values.len]}
+
+// The caller supplies an exclusive span of count writable T slots at an aligned p.
+// The span stays in one allocation without address wrap and all-zero bytes are valid.
+// C11 builds use -fno-strict-aliasing.
+pkg volatile_zero<T>(p *T,count uint):
+ if T.size==0: return
+ n=count*T.size
+ trust:
+  base=p as uint;i=0
+  if T.align<8:
+   while i<n&&((base+i)&7)!=0 {store((base+i) as *byte,0);i++}
+  // An 8-byte aligned type has an integral number of words per slot.
+  while (if T.align>=8: i<n else: n-i>=8) {store((base+i) as *uint,0);i+=8}
+  if T.align<8:
+   while i<n {store((base+i) as *byte,0);i++}

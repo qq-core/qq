@@ -12,7 +12,7 @@ REQUIRED_CLEAN = {
     "owned_map", "owned_set", "par", "serde", "tls_io", "tls_net", "toml", "toml_scalar", "url", "ws", "ws_io",
     "ws_session", "ws_wire",
 }
-DECLARATIONS_ONLY = {"_sdk", "webaudio_abi", "webgl_abi", "webgl_const"}
+DECLARATIONS_ONLY = {"_crypto_hex", "_sdk", "webaudio_abi", "webgl_abi", "webgl_const"}
 
 
 # Generic-only sources have no entry bodies until a caller instantiates them.

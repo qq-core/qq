@@ -13,7 +13,8 @@ from scfg_cutover_report import check_report
 from seed_fixture import ROOT, seed_copy
 from torture_output import compiler_env, diff_lines, run_cmd, std_path
 
-SOURCE = """import std/vec
+SOURCE = """import std/crypto
+import std/vec
 import _core_unsafe as slot
 import ownership_exchange
 const WIDTH=7
@@ -53,6 +54,7 @@ main() uses io alloc mem panic state sync:
    v.swap(if arg(1)=="enum-right": 0 else: 1,if arg(1)=="enum-left": 0 else: 1)
   return
  ownership_exchange.check()
+ _check_wipe()
  slot.swap_at(z,0,2)
  slot.rotate_right(z)
  slot.reverse(z)
@@ -80,6 +82,25 @@ main() uses io alloc mem panic state sync:
  v.close()
  for i..WIDTH: assert(drops[i]==1)
  puts("closed")
+
+struct WipeRecord: tag byte,value u64,tail byte
+
+_check_wipe() uses panic:
+ bytes byte[43]
+ widths uint[7]=[0,1,7,8,9,17,33]
+ for off..8:
+  for n in widths:
+   for i..bytes.len: bytes[i]=(i+1) as byte
+   crypto.ct_zero_slice(bytes[off..off+n])
+   for i..bytes.len:
+    want=if i>=off&&i<off+n: 0 else: (i+1) as byte
+    assert(bytes[i]==want)
+ rows WipeRecord[2]=[WipeRecord{tag=1 value=2 tail=3},WipeRecord{tag=4 value=5 tail=6}]
+ crypto.ct_zero_val(&rows[0])
+ assert(rows[0].tag==0&&rows[0].value==0&&rows[0].tail==0)
+ assert(rows[1].tag==4&&rows[1].value==5&&rows[1].tail==6)
+ z Zero[2]
+ crypto.ct_zero_slice(z[..]);crypto.ct_zero_val(&z[0])
 """
 CONFLICTS = """import std/mem
 import std/opt
