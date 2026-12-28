@@ -92,9 +92,9 @@ def check_imports(binaries, sdk):
     groups = {
         "scfg": (
             "alias_proof", "alias_slot", "alias_write", "assign", "byte_sink", "call_loans", "call_util",
-            "capture", "captured_close", "close_effects", "drop_effects", "drop_mut", "format", "frame",
+            "capture", "captured_close", "close_effects", "close_table", "drop_effects", "drop_mut", "format", "frame",
             "global", "inputs", "ir", "liveness", "lower", "lower_binding", "lower_call", "lower_loop",
-            "lower_util", "partial",
+            "lower_place", "lower_util", "optional_address", "partial",
             "projection_cleanup", "ptr_copy", "ptr_index", "reach", "read", "rel", "replacement",
             "reservation", "reserved", "row", "send_diagnostic", "slot_load", "slots", "solve", "state",
             "storage", "store_order", "string_fields", "sum_replace", "sum_storage", "table", "table_value",
@@ -149,15 +149,16 @@ def check_imports(binaries, sdk):
         ),
         "wasm": (
             "abi", "bind", "cond", "enc", "entry", "f32", "fold", "interval", "isa", "loop", "modopt", "node",
-            "opt", "outline", "peep", "scalar", "trace", "wasi_args", "wasi_io", "web", "web_actions",
-            "web_events", "web_features", "web_gl", "web_media", "web_surface", "web_worker", "webaudio", "webgl",
+            "opt", "outline", "peep", "proofs", "scalar", "trace", "wasi_args", "wasi_io", "web", "web_actions",
+            "web_events", "web_features", "web_gl", "web_gpu", "web_media", "web_surface", "web_worker",
+            "webaudio", "webgl",
         ),
         "drop": ("compare", "fresh", "global_projection", "must", "snapshot"),
         "err": ("runtime", "syntax"),
         "record": ("loop", "storage"),
         "safety": (
             "advance", "alias_name", "alias_report", "capture", "close", "field_return", "flags", "intra",
-            "retaining", "rows", "split", "split_pairs",
+            "place_flow", "rebind", "retaining", "rows", "split", "split_pairs",
         ),
         "view": (
             "array", "bin_rows", "call_rows", "discard", "fn_result", "layout", "length", "member",
@@ -170,13 +171,16 @@ def check_imports(binaries, sdk):
             "narrow_logic", "opt2", "ret_copy", "rev_scan", "rmw", "rt_linux", "rt_sys", "rt_win", "scalar",
             "scalar_rhs", "sha2", "simd", "simd_enc", "stack_idx", "trap", "vec", "win_args", "win_cap", "win_fs",
             "win_net", "win_proc", "win_signal",
+            "win_path",
         ),
     }
     clean = tuple(source / f"{prefix}_{name}.qq" for prefix, names in groups.items() for name in names)
     frontend = (
         "ast", "ast_control", "builtin_names", "call_graph", "check_cache", "closure_init", "diag_catch_group",
-        "diag_edit", "diag_token", "eff_blame_label", "fstr_effects", "iter_view", "lex_source", "local_use",
-        "match_diag", "mono_closure", "mono_name", "optional_branch", "pcond", "peffects", "phead", "plet", "prs",
+        "diag_edit", "diag_token", "doc_send_sync", "eff_blame_label", "fstr_effects", "iter_view", "lex_source",
+        "local_use",
+        "match_diag", "mono_closure", "mono_name", "optional_branch", "pcond", "peer_field_types", "peffects",
+        "phead", "plet", "prs",
         "receiver_field_diag", "return_flow", "scope_index", "sigs_effects", "sigs_qual", "sigs_reexports", "tok",
         "typed", "validate_facts",
     )
@@ -198,7 +202,8 @@ def check_imports(binaries, sdk):
         "cgen_open_fd", "cgen_stdin", "clock_rt", "debug_elf", "direct_float", "dwarf_line", "eh_frame", "elf64",
         "f32_loop", "infer_lambda_recovery", "linux_abi", "linux_ipv6", "linux_ipv6_asm", "linux_sync", "macho_dyn",
         "macho_symbols", "magic", "mir_bridge_traps", "pe", "pe_crt_exports", "pe_exports", "reg_alloc",
-        "rv_packed_opt", "rv_rhs", "safety_backing", "stack_limit", "trap_table",
+        "rv_packed_opt", "rv_rhs", "safety_backing", "stack_limit", "trap_table", "verify_x64_cmp", "word_icf",
+        "word_ranges",
     )
     clean += tuple(source / f"{name}.qq" for name in tooling + support)
     count, _ = check_pair(binaries, source / "main.qq", sdk, {}, imports_only=True, clean_bodies=clean)
