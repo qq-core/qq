@@ -1,12 +1,47 @@
 """Check lexical SDK search and exact call spelling in both search paths."""
 import json
 import os
+from pathlib import Path
 import subprocess
 
-from query_session import same, session
+from query_session import session
+
+
+def check_hits(query, terms, name, want):
+    request = f"find {terms}"
+    live = query(request)
+    cold = query(request, fresh=True)
+    rows = live["out"]
+    if live != cold or [name(row) for row in rows] != want:
+        raise AssertionError((terms, live, cold, want))
+    return rows
+
+
+def check_batch(exe, wd, sdk, expected):
+    batch = subprocess.run([exe, "find", "--all", "--json", ",".join(expected)], cwd=wd,
+                           env=dict(os.environ, QQ_STD=str(sdk)), capture_output=True, timeout=8)
+    if batch.returncode != 0 or batch.stderr:
+        raise AssertionError(batch)
+    got = json.loads(batch.stdout)
+    if got != [{"query": terms, "hits": hits} for terms, hits in expected.items()]:
+        raise AssertionError((got, expected))
+
+
+def check_module_doc_matches(exe, wd):
+    sdk = Path(__file__).resolve().parents[1] / "std"
+    with session(exe, wd, std=sdk) as query:
+        for terms, limit in (("atomic file", 1), ("file", 20)):
+            request = f"find {terms}"
+            live = query(request)
+            cold = query(request, fresh=True)
+            row = next((r for r in live["out"][:limit]
+                        if (r["mod"], r["name"]) == ("fs", "AtomicFile")), None)
+            if live != cold or row is None or "file" not in row.get("context", "").lower():
+                raise AssertionError((terms, live, cold))
 
 
 def check_words(exe, wd):
+    check_module_doc_matches(exe, wd)
     sdk = wd / "words"
     sdk.mkdir()
     (sdk / "packet.qq").write_text("""/// Read a raw stream.
@@ -24,19 +59,49 @@ borrow() str: ""
 """)
     (sdk / "data_view.qq").write_text('/// Read one string.\nraw_value() str: ""\n')
     (sdk / "packet_io.qq").write_text("/// Stream 雪 with packet_io.write.\nwrite(out *uint) uint: *out\n")
+    (sdk / "archive.qq").write_text("open() uint: 0\n")
+    (sdk / "a_local.qq").write_text("""/// An archive stored locally.
+struct LocalArchive: fd uint
+LocalArchive.load(key str = "hiddenCipher") uint: fd
+LocalArchive.open() uint: fd
+struct RPCClient: fd uint
+RPCClient.fetch() uint: fd
+struct Http2Socket: fd uint
+Http2Socket.receive(socket_flags uint=0) uint: fd+socket_flags
+Http2Socket.send() uint: fd
+struct Fastlocalarchive: fd uint
+Fastlocalarchive.load() uint: fd
+/// Reads a highResolution counter.
+meter() uint: 0
+""")
 
+    cases = {
+        "packet stream": ["read", "write", "raw"],
+        "STRING view": ["borrow", "raw_value", "inspect"],
+        "view string": ["raw_value", "inspect", "borrow"],
+        "std/packet_io.qq write": ["write"],
+        "STD/packet_io.write": ["write"],
+        "iO 雪": ["write"],
+        "destination": ["destination", "send", "write"],
+        "SOURCE destination buffer": ["send"],
+        "destination missing": [],
+        "archive load": ["LocalArchive.load"],
+        "client fetch": ["RPCClient.fetch"],
+        "socket receive": ["Http2Socket.receive"],
+        # Repeating a component in docs or a parameter must preserve declaration order.
+        "archive": ["open", "LocalArchive", "LocalArchive.fd", "LocalArchive.load", "LocalArchive.open"],
+        "archive.op": ["open"],
+        "std/archive.op": ["open"],
+        "socket": ["Http2Socket", "Http2Socket.fd", "Http2Socket.receive", "Http2Socket.send"],
+        "std/a_local.LocalArchive.load()": ["LocalArchive.load"],
+        "std/Archive.load": [],
+        "cipher load": [],
+        "resolution meter": [],
+    }
     with session(exe, wd, std=sdk) as query:
-        def names(terms):
-            return [r["name"] for r in same(query, "find " + terms)["out"]]
-
-        assert names("packet stream") == ["read", "write", "raw"]
-        assert names("STRING view") == ["borrow", "raw_value", "inspect"]
-        assert names("view string") == ["raw_value", "inspect", "borrow"]
-        assert names("std/packet_io.qq write") == names("STD/packet_io.write") == ["write"]
-        assert names("iO 雪") == ["write"]
-        assert names("destination") == ["destination", "send", "write"]
-        assert names("SOURCE destination buffer") == ["send"]
-        assert names("destination missing") == []
+        expected = {terms: check_hits(query, terms, lambda row: row["name"], want)
+                    for terms, want in cases.items()}
+    check_batch(exe, wd, sdk, expected)
 
 
 def check_calls(exe, wd):
@@ -61,8 +126,8 @@ def check_calls(exe, wd):
         "struct Render: n uint\nRender.draw() uint: 4\ndraw() uint: 5\n"
     )
 
-    def names(rows):
-        return [f"{r['mod']}.{r['name']}" for r in rows]
+    def name(row):
+        return f"{row['mod']}.{row['name']}"
 
     methods = ["a.Buf.take", "b.Buf.take"]
     cases = {
@@ -77,16 +142,13 @@ def check_calls(exe, wd):
         "()": ["a.unrelated"],
     }
     with session(exe, wd, std=sdk) as query:
-        expected = {}
-        for term, want in cases.items():
-            rows = same(query, f"find {term}", expected=expected)["out"]
-            assert names(rows) == want, (term, rows)
-        assert same(query, "find .take()", expected=expected)["out"] == expected["find .take()"]["out"]
-        assert {"a.take_more", "a.Take", "a.unrelated"} <= set(names(same(query, "find take")["out"]))
-
-    grouped = subprocess.run([exe, "find", "--all", "--json", ",".join(cases)], cwd=wd,
-                             env=dict(os.environ, QQ_STD=str(sdk)), capture_output=True, timeout=8)
-    assert grouped.returncode == 0 and not grouped.stderr, grouped
-    assert json.loads(grouped.stdout) == [
-        {"query": term, "hits": expected[f"find {term}"]["out"]} for term in cases
-    ]
+        expected = {terms: check_hits(query, terms, name, want) for terms, want in cases.items()}
+        repeated = query("find .take()")
+        if repeated["out"] != expected[".take()"]:
+            raise AssertionError(repeated)
+        literal = query("find take")
+        if literal != query("find take", fresh=True) or not (
+            {"a.take_more", "a.Take", "a.unrelated"} <= {name(row) for row in literal["out"]}
+        ):
+            raise AssertionError(literal)
+    check_batch(exe, wd, sdk, expected)

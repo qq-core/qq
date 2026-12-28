@@ -1,7 +1,7 @@
 /// Standard library listings and lexical search with optional session reuse.
 import cli_find_output: Hit,offer_builtin,render
 import ast.*; import cli_aux.*; import pool.*; import sigs.*
-import cli_find_term: Term,prefixes,search_term
+import cli_find_term: Term,row_prefixes,search_term
 
 const LIMIT=20
 
@@ -203,7 +203,7 @@ pkg struct Results:
 
 pkg Index.add(r Row,result *Results,terms const *Vec<Term>,sp *Pool) uses alloc:
  if result.keep:
-  mask=prefixes(r.full)|prefixes(r.sig)|prefixes(r.docs)
+  mask=row_prefixes(r.full,r.sig,r.docs)
   rows.push(Row{r.line r.mod_n r.fn_leaf_n wp.dup(r.full) wp.dup(r.sig) wp.dup(r.docs) wp.dup(r.errs) mask})
  else: _offer(r,terms,&result.hits,&result.total,result.limit,sp)
 
