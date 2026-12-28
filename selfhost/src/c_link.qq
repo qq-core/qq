@@ -212,7 +212,9 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
   // Keep callers visible at tail positions when collecting source-level stack traces.
   if debug: compiler.push("-fno-optimize-sibling-calls")
  use bundle_objects=vec.with_cap<str>(groups.len)
- reuse=reuse_objects&&!trace&&!debug&&!(is_mac||is_win||is_sh||is_dll||is_st)
+ reuse=!trace&&!debug&&!(is_mac||is_win||is_dll)
+ if reuse:
+  reuse=if is_st||is_sh: release&&groups.len>0&&mod_cache_c.release_objects_enabled() else: reuse_objects
  bundled=_compile_bundle_groups(sp,groups,compiler[..],stage_dir,is_win,is_sh,is_dll,is_st,
   need_pth,debug,reuse,&bundle_objects)
  if bundled==.Retry:
