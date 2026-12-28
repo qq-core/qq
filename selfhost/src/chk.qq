@@ -304,8 +304,8 @@ _check_ens(fc *FnCtx,start,n,ret uint) uses alloc mem io:
  fc.in_ens=false
 
 // Record breaks while checking the body, including guards and expressions.
-check_loop(fc *FnCtx, st Stmt, bs, bn uint) bool uses alloc mem io:
- for ii..st.f: _=check_cond(fc, fc.sm.ctx.ids[st.e + ii])
+check_loop(fc *FnCtx,inv_s,inv_n,bs,bn uint) bool uses alloc mem io:
+ for ii..inv_n: _=check_cond(fc,fc.sm.ctx.ids[inv_s+ii])
  outer = fc.loop_break; fc.loop_break = false
  fc.loop_d++; _=check_block(fc, bs, bn, NO); fc.loop_d--; fc.pop_scope()
  hit = fc.loop_break; fc.loop_break = outer; hit
@@ -415,7 +415,8 @@ check_stmt(fc *FnCtx, sid uint, tail_exp uint, s uint=0, n uint=0) uint uses all
  if k == SK_WHILE:
   ct = check_cond(fc, st.a, st.s); fc.push_scope()
   if st.flag { bt = fc.sm.unwrap_opt(ct); vid = fc.define(st.s, bt); fc.sm.sinfo[sid].var_id = vid; fc.sm.sinfo[sid].var_ty = bt }
-  hit = check_loop(fc, st, st.b, st.c); cond = ctx.exprs[st.a]; fc.sm.sinfo[sid].flag = cond.kind == EK_BOOL && cond.flag && !hit; return T_VOID
+  hit=check_loop(fc,st.e,st.f,st.b,st.c);cond=ctx.exprs[st.a];fc.sm.sinfo[sid].flag=cond.kind==EK_BOOL&&cond.flag&&!hit
+  return T_VOID
  if k == SK_FOR_ITER: return iter_desugar.check_for_iter(fc, sid, tail_exp)
  if k == SK_FOR_RANGE:
   fits_int = numeric.check_range(fc, st.a, st.b)
@@ -423,7 +424,7 @@ check_stmt(fc *FnCtx, sid uint, tail_exp uint, s uint=0, n uint=0) uint uses all
   vid = fc.define(st.s, T_U64, true, fits_int); fc.sm.sinfo[sid].var_id = vid; fc.sm.sinfo[sid].var_ty = T_U64
   flt = st.filter as uint
   if flt != NO: _=check_cond(fc, flt)
-  _=check_loop(fc, st, st.c, st.d); return T_VOID
+  _=check_loop(fc,st.e,st.f,st.c,st.d);return T_VOID
  if k == SK_TRUST: return check_trust(fc, st.a, st.b, tail_exp, st.flag)
  if k == SK_MATCH: return check_match(fc, st.a, st.b, st.c, tail_exp, false)
  if k == SK_DEFER { sl = fc.loop_d; sd = fc.in_defer; fc.loop_d = 0; fc.in_defer = true; fc.push_scope(); _=check_block(fc, st.a, st.b, NO); fc.pop_scope(); fc.loop_d = sl; fc.in_defer = sd; return T_VOID }

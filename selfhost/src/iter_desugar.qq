@@ -390,7 +390,7 @@ check_for_iter(fc *chk.FnCtx, sid, tail_exp uint) uint uses alloc mem io:
   if st.flag { v2 = fc.define(st.s2, T_U64, true); sm.sinfo[sid].var2_id = v2 }
   vid = fc.define(st.s, et, true); sm.sinfo[sid].var_id = vid; sm.sinfo[sid].var_ty = et
   if st.b != NO: _=safety_util.check_cond(fc, st.b)
-  _=chk.check_loop(fc, st, st.c, st.d)
+  _=chk.check_loop(fc,st.e,st.f,st.c,st.d)
   return T_VOID
  pr = _probe(fc, it, st.flag, st.file, st.line, st.col)
  if pr.kind == _IT_READY:
@@ -401,14 +401,14 @@ check_for_iter(fc *chk.FnCtx, sid, tail_exp uint) uint uses alloc mem io:
   if st.flag { v2 = fc.define(st.s2, pr.t0); sm.sinfo[sid].var2_id = v2 }
   vid = fc.define(st.s, pr.t1); sm.sinfo[sid].var_id = vid; sm.sinfo[sid].var_ty = pr.t1
   if st.b != NO: _=safety_util.check_cond(fc, st.b)
-  _=chk.check_loop(fc, st, st.c, st.d)
+  _=chk.check_loop(fc,st.e,st.f,st.c,st.d)
   return T_VOID
  if pr.kind == _IT_PENDING:
   fc.push_scope()
   if st.flag { v2 = fc.define(st.s2, T_VOID); sm.sinfo[sid].var2_id = v2 }
   vid = fc.define(st.s, T_VOID); sm.sinfo[sid].var_id = vid; sm.sinfo[sid].var_ty = T_VOID
   if st.b != NO: _=safety_util.check_cond(fc, st.b)
-  _=chk.check_loop(fc, st, st.c, st.d)
+  _=chk.check_loop(fc,st.e,st.f,st.c,st.d)
   return T_VOID
  if pr.kind == _IT_BAD_PAIR:
   if fc.report && ctx.errs == before:
@@ -418,7 +418,7 @@ check_for_iter(fc *chk.FnCtx, sid, tail_exp uint) uint uses alloc mem io:
   if st.flag { v2 = fc.define(st.s2, T_ERR); sm.sinfo[sid].var2_id = v2 }
   vid = fc.define(st.s, T_ERR); sm.sinfo[sid].var_id = vid; sm.sinfo[sid].var_ty = T_ERR
   if st.b != NO: _=safety_util.check_cond(fc, st.b)
-  _=chk.check_loop(fc, st, st.c, st.d)
+  _=chk.check_loop(fc,st.e,st.f,st.c,st.d)
   return T_VOID
  if fc.report && it != T_ERR && ctx.errs == before:
   e = ctx.exprs[st.a]; suggest.typed(sm, "E116", e.file, e.line, e.col, "cannot iterate over value of type", it)
@@ -427,5 +427,5 @@ check_for_iter(fc *chk.FnCtx, sid, tail_exp uint) uint uses alloc mem io:
  if st.flag { v2 = fc.define(st.s2, T_U64, true); sm.sinfo[sid].var2_id = v2 }
  vid = fc.define(st.s, et, true); sm.sinfo[sid].var_id = vid; sm.sinfo[sid].var_ty = et
  if st.b != NO: _=safety_util.check_cond(fc, st.b)
- _=chk.check_loop(fc, st, st.c, st.d)
+ _=chk.check_loop(fc,st.e,st.f,st.c,st.d)
  T_VOID
