@@ -268,12 +268,27 @@ _alloc_block(b *Buf, trap_fn uint, has_fl, resize bool) uses alloc:
   lget(b, 0); i32c(b, 16); op(b, I32_SUB); gget(b, GLOB_HP)
   lget(b, 0); lget(b, 6); op(b, I32_ADD); gget(b, GLOB_HP); op(b, I32_EQ); op(b, SELECT)
  else: gget(b, GLOB_HP)
+ if has_fl:
+  // After a miss the head may end at the cursor. Grow from its header only
+  // when the live allocation path is not already extending the cursor.
+  lset(b, 2); gget(b, GLOB_FL); ltee(b, 3)
+  if resize { op(b, I32_EQZ); op(b, I32_EQZ); lget(b, 2); gget(b, GLOB_HP); op(b, I32_EQ); op(b, I32_AND) }
+  op(b, IF); op(b, VOID)
+  lget(b, 3); mem_op(b, I32_LD, 0, 0); lget(b, 3); op(b, I32_ADD); i32c(b, 16); op(b, I32_ADD)
+  lget(b, 2); op(b, I32_EQ); op(b, IF); op(b, VOID); lget(b, 3); lset(b, 2)
+  op(b, ELSE); i32c(b, 0); lset(b, 3); op(b, END)
+  op(b, ELSE); i32c(b, 0); lset(b, 3); op(b, END); lget(b, 2)
  ltee(b, 2); lget(b, 1); i32c(b, 16); op(b, I32_ADD); op(b, I32_ADD); ltee(b, 4)
  lget(b, 2); op(b, I32_LT_U); lget(b, 4); i32c(b, -65536); op(b, I32_GT_U); op(b, I32_OR); if_oom(b, trap_fn)
  lget(b, 4); i32c_u(b, 65535); op(b, I32_ADD); i32c(b, 16); op(b, I32_SHR_U); ltee(b, 5)
  mem_size(b); op(b, I32_GT_U); op(b, IF); op(b, VOID)
  lget(b, 5); mem_size(b); op(b, I32_SUB); mem_grow(b); i32c(b, -1); op(b, I32_EQ); if_oom(b, trap_fn)
- op(b, END); lget(b, 2); lget(b, 1); mem_op(b, I32_ST, 0, 0); lget(b, 4); gset(b, GLOB_HP)
+ op(b, END)
+ // A failed grow must leave the free block linked and the cursor unchanged.
+ if has_fl:
+  lget(b, 3); op(b, IF); op(b, VOID)
+  lget(b, 3); mem_op(b, I32_LD, 0, 4); gset(b, GLOB_FL); op(b, END)
+ lget(b, 2); lget(b, 1); mem_op(b, I32_ST, 0, 0); lget(b, 4); gset(b, GLOB_HP)
  lget(b, 2); i32c(b, 16); op(b, I32_ADD)
 
 emit_alloc(sec *Buf, trap_fn uint, has_fl bool) uses alloc mem:

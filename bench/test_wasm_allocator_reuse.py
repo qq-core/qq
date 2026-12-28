@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that Wasm reuses an interior free block during ordinary allocation."""
+"""Check that Wasm reuses interior and trailing free blocks."""
 
 import argparse
 from pathlib import Path
@@ -18,10 +18,14 @@ import {readFileSync} from "node:fs"
 import {pathToFileURL} from "node:url"
 
 const [wasm, bindings, mode] = process.argv.slice(2)
-assert(mode === "reuse" || mode === "hold-fit")
+assert(["reuse", "hold-fit", "frontier", "frontier-resize"].includes(mode))
 const {bindExports} = await import(pathToFileURL(bindings))
 const {instance} = await WebAssembly.instantiate(readFileSync(wasm), {
     env: {trap(code) { throw new Error("qq trap " + code) }},
+    wasi_snapshot_preview1: {
+        fd_write() { throw new Error("unexpected WASI diagnostic") },
+        proc_exit(code) { throw new Error("unexpected WASI exit " + code) },
+    },
 })
 const {memory, __qq_init} = instance.exports
 __qq_init()
@@ -42,34 +46,61 @@ const releaseFit = (pointer) => {
     else release_block(pointer)
 }
 
-const firstSmall = allocate(smallSize)
-const left = allocate(guardSize)
-const firstFit = allocate(fitSize)
-const right = allocate(guardSize)
-bytes(left, guardSize).fill(41)
-bytes(right, guardSize).fill(73)
-
-const before = pages()
-releaseFit(firstFit)
-release_block(firstSmall)
-for (let round = 0; round < 8; round++) {
-    const fit = allocate(fitSize)
-    if (mode === "reuse") assert.equal(fit, firstFit, "interior fit was skipped")
-    const small = allocate(smallSize)
-    bytes(fit, fitSize).fill(91)
-    bytes(small, smallSize).fill(29)
-    assert(bytes(fit, fitSize).every((value) => value === 91), "live blocks overlap")
-    assert(bytes(left, guardSize).every((value) => value === 41), "left guard changed")
-    assert(bytes(right, guardSize).every((value) => value === 73), "right guard changed")
-    releaseFit(fit)
-    release_block(small)
+function checkFrontier() {
+    const guard = allocate(guardSize)
+    bytes(guard, guardSize).fill(41)
+    const old = mode === "frontier-resize" ? allocate(guardSize) : 0n
+    if (old) bytes(old, guardSize).fill(73)
+    const tail = allocate(smallSize)
+    const before = pages()
+    const available = memory.buffer.byteLength - Number(tail)
+    assert(available > smallSize)
+    release_block(tail)
+    // The larger request fits only when it starts in the freed block.
+    const next = resize(old, available)
+    assert.notEqual(next, 0n, "allocation returned null")
+    const after = pages()
+    assert(bytes(guard, guardSize).every(value => value === 41), "live guard changed")
+    if (old) assert(bytes(next, guardSize).every(value => value === 73), "resize lost its prefix")
+    bytes(next, available)[available - 1] = 91
+    release_block(next)
+    release_block(guard)
+    console.log(before, after)
 }
-const after = pages()
 
-for (const pointer of held) release_block(pointer)
-release_block(left)
-release_block(right)
-console.log(before, after)
+function checkInterior() {
+    const firstSmall = allocate(smallSize)
+    const left = allocate(guardSize)
+    const firstFit = allocate(fitSize)
+    const right = allocate(guardSize)
+    bytes(left, guardSize).fill(41)
+    bytes(right, guardSize).fill(73)
+
+    const before = pages()
+    releaseFit(firstFit)
+    release_block(firstSmall)
+    for (let round = 0; round < 8; round++) {
+        const fit = allocate(fitSize)
+        if (mode === "reuse") assert.equal(fit, firstFit, "interior fit was skipped")
+        const small = allocate(smallSize)
+        bytes(fit, fitSize).fill(91)
+        bytes(small, smallSize).fill(29)
+        assert(bytes(fit, fitSize).every((value) => value === 91), "live blocks overlap")
+        assert(bytes(left, guardSize).every((value) => value === 41), "left guard changed")
+        assert(bytes(right, guardSize).every((value) => value === 73), "right guard changed")
+        releaseFit(fit)
+        release_block(small)
+    }
+    const after = pages()
+
+    for (const pointer of held) release_block(pointer)
+    release_block(left)
+    release_block(right)
+    console.log(before, after)
+}
+
+if (mode === "frontier" || mode === "frontier-resize") checkFrontier()
+else checkInterior()
 """
 
 
@@ -104,6 +135,11 @@ def check(qq: Path, node: str, root: Path, script: Path, target: str) -> None:
         raise ValueError(f"{target} lost-fit control returned {held_before} to {held_after} pages")
     print(f"PASS {target} interior reuse keeps {before} pages with guards intact "
           f"(holding fits grows to {held_after})", flush=True)
+    for mode in ("frontier", "frontier-resize"):
+        initial, final = read_pages(node, script, wasm, mode)
+        if final != initial:
+            raise ValueError(f"{target} {mode} grew memory from {initial} to {final} pages")
+        print(f"PASS {target} {mode} keeps {initial} pages with guards intact", flush=True)
 
 
 def main() -> int:
@@ -123,7 +159,7 @@ def main() -> int:
             root = Path(directory)
             script = root / "check.mjs"
             script.write_text(PROBE, encoding="utf-8")
-            for target in ("wasm32", "web"):
+            for target in ("wasm32", "web", "wasm32-wasi"):
                 check(qq, node, root, script, target)
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         print(f"FAIL Wasm allocator reuse {error}", file=sys.stderr)
