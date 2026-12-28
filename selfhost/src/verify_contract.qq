@@ -240,7 +240,7 @@ pkg con_check_call_req(v *Ver,e *Env,call_eid,ea,callee uint,arg_v []Val,arg_sl 
    v.con.req_seen[callee]|=1 <<qi
    if st!=ST_PROVED: v.con.req_bad[callee]|=1 <<qi
   if v.want_obs:
-   ver_rec(v,e,OK_REQ,ln,st,"precondition violated",NO,SmtGoal{})
+   ver_rec(v,e,OK_REQ,ln,st,"precondition violated",NO,SmtGoal{},anchor=call_eid)
 
 /// True iff clause `qi` of `fid`'s `req` is statically proved at ALL reachable call sites (closed-world).
 pkg con_req_is_proved(v *Ver,fid,qi uint) bool:

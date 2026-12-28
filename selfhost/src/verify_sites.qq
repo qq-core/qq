@@ -1,0 +1,48 @@
+/// Root obligation sites with byte ranges where the syntax supplies a reliable anchor.
+import ast.*;import sigs;import verify_smt.*
+
+/// Line and column are one-based. Spans use zero-based UTF-8 byte offsets.
+struct RootSite: file,line,column,kind,expr uint
+
+pkg location(ctx const *Ctx,file,line,kind,id,fallback uint) RootSite:
+ // Prefer the operand or call the obligation checks, including on a later line.
+ if id<ctx.exprs.len:
+  e=&ctx.exprs[id]
+  if e.file==file&&e.line>0&&e.col>0:
+   return RootSite{file=e.file line=e.line column=e.col =kind expr=id}
+ if fallback<ctx.exprs.len&&kind in OK_BOUNDS,OK_DIV,OK_MOD:
+  e=&ctx.exprs[fallback]
+  if e.file==file&&e.line==line: return RootSite{=file =line column=e.col =kind expr=fallback}
+ RootSite{=file =line =kind expr=NO}
+
+_span(ctx const *Ctx,s RootSite,src str,li const *sigs.LineIdx,out *Buf) uses alloc:
+ if s.expr>=ctx.exprs.len||s.column==0||s.line==0||s.line>li.nlines:
+  out.push("null")
+  return
+ start=li.offs[s.line-1]+s.column-1
+ e=&ctx.exprs[s.expr]
+ end=e.end as uint
+ if end==0&&e.kind==EK_IDENT&&start<src.len&&str.starts_with(src[start..],e.s): end=start+e.s.len
+ if end>start&&end<=src.len: out.push(f"[{start},{end}]") else: out.push("null")
+
+pkg write_json(ctx const *Ctx,sites const []RootSite,out *Buf) uses alloc:
+ out.push(",\"root_unresolved_locations\":[")
+ if sites.len>0:
+  use indexed=vec.filled<uint>(ctx.files.len,NO)
+  use lines=vec.new<sigs.LineIdx>()
+  for i,s in sites:
+   if i>0: out.push_byte(',')
+   out.push("{\"file\":")
+   sigs.push_jstr(out,source_path.diagnostic(ctx,s.file,none))
+   out.push(f",\"line\":{s.line},\"column\":")
+   if s.column==0: out.push("null") else: out.push_u64(s.column)
+   out.push(f",\"kind\":\"{kind_name(s.kind)}\",\"span\":")
+   if s.file<ctx.files.len&&s.column>0:
+    src=ctx.files[s.file].src
+    if indexed[s.file]==NO:
+     indexed[s.file]=lines.len
+     lines.push(sigs.build_lines(src))
+    _span(ctx,s,src,&lines[indexed[s.file]],out)
+   else: out.push("null")
+   out.push_byte('}')
+ out.push_byte(']')

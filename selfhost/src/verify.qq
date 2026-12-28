@@ -2,6 +2,7 @@
 import ast.*
 import tys.*
 import verify_smt.*
+import verify_sites
 import verify_report: RepStats
 import verify_rel.*
 import verify_ip.*
@@ -15,11 +16,13 @@ import verify_exec: exec_blk
 struct VerOpts:
  brief,no_tests,json,counts_only bool
  smt_dir str
+ collect_root_sites bool
 
 struct VerRes:
  proved,disproved,unknown,assumed uint
  root_unknown,std_unknown,dependency_unknown uint
  text,smt_failed_path str
+ root_sites Vec<verify_sites.RootSite>
 
 struct JoinAcc:
  env *Env
@@ -60,6 +63,7 @@ struct Ver:
  elid,fn_pure Vec<byte>
  elid_trail Vec<uint>
  obs Vec<Ob>
+ root_sites Vec<verify_sites.RootSite>
  pc,pm,spc Vec<uint>
  pn,pv,spn,spv Vec<bool>
  smt_q Vec<SmtGoal>
@@ -216,7 +220,8 @@ pkg ver_run_defers(v *Ver,e *Env,base uint) uses alloc:
   if d.is_use {ver_havoc_mem(v,e);if d.lid < e.nloc: ver_kill_loc(v,e,d.lid,false)}
   else {w=Walk{want_mut=true};mut_blk(v,d.s,d.n,&w,false);ver_havoc_mut(v,e,w)}
 
-pkg ver_rec(v *Ver,e *Env,kind uint,ln uint,st uint,det str,eid uint,g SmtGoal) uses alloc:
+pkg ver_rec(v *Ver,e *Env,kind uint,ln uint,st uint,det str,eid uint,g SmtGoal,
+ anchor uint=NO) uses alloc:
  if v.peek||e.dead: return
  eff=if st==ST_DISPROVED&&(e.over||e.br): ST_UNKNOWN else: st
  el=eff==ST_PROVED&&kind!=OK_FFI&&(kind!=OK_REQ||eid==1)
@@ -236,10 +241,14 @@ pkg ver_rec(v *Ver,e *Env,kind uint,ln uint,st uint,det str,eid uint,g SmtGoal) 
   if v.fid < v.sm.fns.len&&v.sm.fns[v.fid].module < v.ctx.mods.len:
    mi=v.sm.fns[v.fid].module
    if v.ctx.mods[mi].is_std: v.std_unknown++
-   elif v.root_mods.len>0:
-    if mi<v.root_mods.len&&v.root_mods[mi]: v.root_unknown++
-    else: v.dependency_unknown++
-   else: v.root_unknown++
+   elif v.root_mods.len==0||(mi<v.root_mods.len&&v.root_mods[mi]):
+    v.root_unknown++
+    if v.opts.collect_root_sites:
+     x=if anchor!=NO: anchor elif g.gl==GL_BOOL||kind==OK_BOUNDS: g.e1
+     elif kind in OK_DIV,OK_MOD: g.e2 else: NO
+     site=verify_sites.location(v.ctx,v.sm.fns[v.fid].file,ln,kind,x,eid)
+     v.root_sites.push(site)
+   else: v.dependency_unknown++
   else: v.dependency_unknown++
  else: v.assumed++
  if el: v.elidable++
@@ -377,7 +386,8 @@ run_verify(sm *Sema,opts VerOpts,roots ?const *Vec<bool> =none,
  use live=vec.new<bool>()
  ip_exec(&v,&live,opts.no_tests)
  res=VerRes{proved=v.proved disproved=v.disproved unknown=v.unknown assumed=v.assumed
-  root_unknown=v.root_unknown std_unknown=v.std_unknown dependency_unknown=v.dependency_unknown}
+  root_unknown=v.root_unknown std_unknown=v.std_unknown dependency_unknown=v.dependency_unknown
+  root_sites=v.root_sites.take()}
  if opts.counts_only: return res
  if v.smt_q.len > 0:
   dir=opts.smt_dir

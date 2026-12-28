@@ -17,6 +17,12 @@ def fixtures(root):
         "disproved.qq": "main() uint ens ret == 1: 0\n",
         "unchecked.qq": "main() uint: missing()\n",
         "sdk.qq": "import std/http\nmain() uint: 1\n",
+        "multiline.qq": 'main(v uint[2], i,d uint) uint:\n message="é"\n result=v[\n  i\n ]\n'
+                        ' if message.len>0: return result/d\n 0\n',
+        "division.qq": "main(n,d uint) uint: n/d\n",
+        "precondition.qq": "positive(n uint) uint req n>0: n\nmain(n uint) uint: positive(n)\n",
+        "root.qq": "import limits\nmain(v uint[2], i uint) uint: v[i]+limits.read(v,i)\n",
+        "limits.qq": "pub read(v uint[2], i uint) uint: v[i]\n",
         "assumed.qq": "extern input(n uint) uint ens ret >= n\nmain() uint: 1\n",
         "opaque.qq": "extern struct SampleRecord\nmain() uint: 1\n",
         "app.qq": "import helper\nmain() uint: helper.value()\n",
@@ -39,6 +45,18 @@ def check(compiler, std, root, baseline):
         assert result["ok"] is (status == 0), result
         return result
 
+    def locations(file, report, want):
+        rows = report["root_unresolved_locations"]
+        if len(rows) != len(want) or report["root_unresolved_obligations"] != len(want):
+            raise AssertionError(report)
+        source = (root / file).read_bytes()
+        for row, (kind, prefix, text) in zip(rows, want):
+            at = source.index(prefix + text) + len(prefix)
+            expected = {"kind": kind, "file": file, "line": 1 + source.count(b"\n", 0, at),
+                        "column": at - source.rfind(b"\n", 0, at), "span": [at, at + len(text)]}
+            if row != expected:
+                raise AssertionError((row, expected))
+
     prove = "--require-proved"
     extern = "--deny-extern"
     trust = "--max-trust"
@@ -55,11 +73,21 @@ def check(compiler, std, root, baseline):
     assert "rejects extern functions, including unused declarations" in usage, usage
     clean = report("proved.qq")
     assert clean["proved"] == 1 and "policy_failures" not in clean, clean
+    locations("proved.qq", clean, [])
     passed = report("proved.qq", prove, extern, trust, "0")
     assert passed.pop("policy_failures") == [] and passed == clean, passed
 
     unknown = report("unknown.qq")
     assert unknown["root_unresolved_obligations"] == 1 and "policy_failures" not in unknown, unknown
+    locations("unknown.qq", unknown, [("bounds", b"v[", b"i")])
+    locations("division.qq", report("division.qq"), [("div", b"n/", b"d")])
+    locations("precondition.qq", report("precondition.qq"), [("req", b": ", b"positive(n)")])
+    locations("multiline.qq", report("multiline.qq"),
+              [("bounds", b"[\n  ", b"i"), ("div", b"result/", b"d")])
+    mixed = report("root.qq")
+    if mixed["dependency_unresolved_obligations"] != 1:
+        raise AssertionError(mixed)
+    locations("root.qq", mixed, [("bounds", b"v[", b"i")])
     failed = report("unknown.qq", prove, status=1)
     assert failed["policy_failures"] == [prove], failed
     assert report("unknown.qq", extern, trust, "0")["policy_failures"] == []
@@ -68,6 +96,7 @@ def check(compiler, std, root, baseline):
     sdk = report("sdk.qq", prove, status=1)
     assert sdk["root_unresolved_obligations"] == 0 and sdk["std_unresolved_obligations"] > 0, sdk
     assert sdk["policy_failures"] == [prove], sdk
+    locations("sdk.qq", sdk, [])
     assumed = report("assumed.qq", prove, status=1)
     assert assumed["assumed"] == 1 and assumed["unresolved_obligations"] == 0, assumed
     assert assumed["policy_failures"] == [prove], assumed
@@ -86,6 +115,8 @@ def check(compiler, std, root, baseline):
     assert disproved["disproved"] == 1 and disproved["policy_failures"] == [], disproved
     unchecked = report("unchecked.qq", prove, extern, status=1)
     assert unchecked["policy_failures"] is None and unchecked["errors"], unchecked
+    if unchecked["root_unresolved_locations"] is not None:
+        raise AssertionError(unchecked)
 
     for options in ((trust,), (trust, "--json"), (trust, "-1"), (trust, str(2**64)),
                     (trust, ""), (trust, "1", trust, "2")):
@@ -98,6 +129,8 @@ def check(compiler, std, root, baseline):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Safety policy checks require Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, required=True)
     parser.add_argument("--qqc", type=Path)

@@ -1,5 +1,6 @@
 /// One checked project, including dependencies. Unknown obligations are not proofs.
 import ast.*; import tys.*; import cli_aux.*; import source_path.*
+import verify_sites
 
 struct Ops: calls, raw, casts, globals uint
 
@@ -101,7 +102,8 @@ _report(sm *Sema,files *Vec<str>,json bool,out *Buf,tests bool,
  v=verify.VerRes{}; ops=Ops{}
  if checked:
   ops=_operations(sm)
-  v=verify.run_verify(sm,verify.VerOpts{counts_only=true},&rootmods)
+  opts=verify.VerOpts{counts_only=true collect_root_sites=json}
+  v=verify.run_verify(sm,opts,&rootmods)
  use ax_sp=pool.pool_new()
  use entries=vec.new<uint>()
  if checked && tests:
@@ -124,8 +126,13 @@ _report(sm *Sema,files *Vec<str>,json bool,out *Buf,tests bool,
   if checked:
    out.push(f",\"unchecked_operations\":{total},\"mem_calls\":{ops.calls},\"raw_pointer_ops\":{ops.raw},\"mem_casts\":{ops.casts},\"global_accesses\":{ops.globals}")
    out.push(f",\"proved\":{v.proved},\"disproved\":{v.disproved},\"unresolved_obligations\":{v.unknown},\"root_unresolved_obligations\":{v.root_unknown},\"std_unresolved_obligations\":{v.std_unknown},\"dependency_unresolved_obligations\":{v.dependency_unknown},\"assumed\":{v.assumed}")
+   verify_sites.write_json(ctx,v.root_sites[..],out)
    safety_axioms.write_json(&ax,out)
-  else: out.push(",\"unchecked_operations\":null,\"unresolved_obligations\":null,\"root_unresolved_obligations\":null,\"std_unresolved_obligations\":null,\"dependency_unresolved_obligations\":null,\"reachable_trust_count\":null,\"reachable_extern_count\":null")
+  else:
+   out.push(",\"root_unresolved_locations\":null,\"unchecked_operations\":null,\"unresolved_obligations\":null")
+   out.push(",\"root_unresolved_obligations\":null,\"std_unresolved_obligations\":null")
+   out.push(",\"dependency_unresolved_obligations\":null")
+   out.push(",\"reachable_trust_count\":null,\"reachable_extern_count\":null")
   out.push(links.as_str())
   if policy.enabled(): _write_policy(out,checked,true,failures)
   autofix.diagnostics_json(ctx,!checked,out)
