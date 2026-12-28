@@ -102,7 +102,7 @@ pkg tag_end(s str,i uint) uint:
   q=s[i+1]
   if !(q in '\'','"'): return _raw_quoted(s,start)
   i+=2
-  off=str.index_of_byte(s[i..],q) else return n
+  let off=str.index_of_byte(s[i..],q) else: return n
   i+=off+1;start=i;prev=0
  n
 
@@ -116,7 +116,7 @@ _raw_quoted(s str,i uint) uint:
    while i<n&&_space(s[i]): i++
    if i<n&&s[i] in '\'','"':
     q=s[i]; i++
-    off=str.index_of_byte(s[i..],q) else return n
+    let off=str.index_of_byte(s[i..],q) else: return n
     i+=off+1
    else: while i<n&&s[i]!='>'&&!_space(s[i]): i++
    named=false

@@ -64,7 +64,7 @@ _comment_end(s str,i uint) uint:
  if i+1<n&&s[i]=='-'&&s[i+1]=='>': return i+2
  j=i
  while j<n:
-  off=str.index_of_byte(s[j..],'-') else return n
+  let off=str.index_of_byte(s[j..],'-') else: return n
   j+=off
   if j+1<n&&s[j+1]=='-':
    k=j+2;while k<n&&s[k]=='-': k++
@@ -398,7 +398,7 @@ escape(s str) str.Buf uses alloc {out=str.buf_with_cap(s.len);push_escaped(&out,
 /// Decode common named and decimal/hex character references terminated by a semicolon.
 /// The result borrows the input when unchanged or the caller's reusable scratch buffer.
 decode(s str,scratch *str.Buf) str uses alloc:
- i=str.index_of_byte(s,'&') else return s
+ let i=str.index_of_byte(s,'&') else: return s
  scratch.clear();_decode(s,i,scratch);scratch.as_str()
 
 /// Decode a text span into a buffer, preserving entity boundaries at intervening tags.
