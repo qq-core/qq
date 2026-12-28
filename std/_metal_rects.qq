@@ -1,0 +1,20 @@
+pkg const MAX_RECTS uint=1 <<22
+
+pkg capacity(cur,want uint) uint:
+ if want > MAX_RECTS: return 0
+ ncap=if cur > 0: cur else: 256
+ if ncap > MAX_RECTS: ncap=MAX_RECTS
+ while ncap < want:
+  if ncap>=MAX_RECTS/2: ncap=MAX_RECTS
+  else: ncap*=2
+ ncap
+
+test "metal rect buffer capacity cap avoids overflow and unbounded growth":
+ assert(capacity(0,0)==256)
+ assert(capacity(256,256)==256)
+ assert(capacity(256,280)==512)
+ assert(capacity(256,MAX_RECTS)==MAX_RECTS)
+ assert(capacity(MAX_RECTS - 1,MAX_RECTS)==MAX_RECTS)
+ assert(capacity(256,MAX_RECTS+1)==0)
+ assert(capacity(256,0xffff_ffff_ffff_ffff)==0)
+ assert(capacity(0xffff_ffff_ffff_ffff,16)==MAX_RECTS)
