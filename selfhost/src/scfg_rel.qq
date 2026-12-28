@@ -3,7 +3,7 @@ import ast.*; import tys.*; import scfg_ir.*; import scfg_state.*
 import verify_rel; import verify_smt.*
 
 // A slice excludes its upper endpoint. A point includes it.
-pkg struct Region: root uint,lo,hi ScfgBound,point,offset bool
+pkg struct Region: root uint,lo,hi ScfgBound,point bool,offset uint
 
 struct Proof:
  keys ScfgBound[8]

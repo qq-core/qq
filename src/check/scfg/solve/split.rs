@@ -132,35 +132,35 @@ fn scalar_base(c: &Checked, cfg: &Scfg, base: ExprId, dynamic: bool) -> Option<(
 
 // A point has an inclusive upper endpoint. Keep it separate from Split,
 // where equal endpoints always denote the empty slice.
-struct Region { root: u64, lo: Bound, hi: Bound, point: bool, offset: bool }
+struct Region { root: u64, lo: Bound, hi: Bound, point: bool, offset: u64 }
 
-fn offset(c: &Checked, id: ExprId) -> bool {
-    if c.ty_of(id) != c.types.u64_ { return false; }
+fn offset(c: &Checked, id: ExprId) -> Option<u64> {
+    if c.ty_of(id) != c.types.u64_ { return None; }
     match c.program.arena.get_expr(id).0 {
-        Expr::Int(n) => *n != 0,
-        Expr::Ident(_) => matches!(c.expr_res.get(&id), Some(ExprRes::Const(n)) if *n != 0),
-        _ => false,
+        Expr::Int(n) => Some(*n),
+        Expr::Ident(_) => match c.expr_res.get(&id) { Some(ExprRes::Const(n)) => Some(*n), _ => None },
+        _ => None,
     }
 }
 
 fn region(c: &Checked, cfg: &Scfg, a: ExprId) -> Option<Region> {
     if matches!(c.program.arena.get_expr(a).0, Expr::Slice { .. }) {
         let Split { root, lo, hi, .. } = extract(c, cfg, a, true)?;
-        return Some(Region { root, lo, hi, point: false, offset: false });
+        return Some(Region { root, lo, hi, point: false, offset: 0 });
     }
     let Expr::AddrOf(inner) = *c.program.arena.get_expr(a).0 else { return None };
-    let Expr::Index { base, idx, .. } = *c.program.arena.get_expr(inner).0 else { return None };
+    let Expr::Index { base, idx, checked: false } = *c.program.arena.get_expr(inner).0 else { return None };
     let (root, limit) = scalar_base(c, cfg, base, true)?;
     let (idx, offset) = if let Expr::Binary { op, lhs, rhs } = *c.program.arena.get_expr(idx).0 {
         use crate::ast::BinOp::{Add, Sub};
         if c.ty_of(idx) != c.types.u64_ { return None; }
-        let var = match op {
-            Add | Sub if offset(c, rhs) => lhs,
-            Add if offset(c, lhs) => rhs,
+        match (op, offset(c, rhs)) {
+            (Add, Some(d)) => (lhs, d),
+            (Sub, Some(d)) => (lhs, d.wrapping_neg()),
+            (Add, None) => (rhs, offset(c, lhs)?),
             _ => return None,
-        };
-        (var, true)
-    } else { (idx, false) };
+        }
+    } else { (idx, 0) };
     let i = bound(c, cfg, Some(idx), 0, root, limit, true)?;
     Some(Region { root, lo: i, hi: i, point: true, offset })
 }
@@ -176,11 +176,12 @@ pub(super) fn guarded_pair(c: &Checked, cfg: &Scfg, st: &State, callee: ExprId, 
     let x = region(c, cfg, a.value)?;
     let y = region(c, cfg, b.value)?;
     if x.root != y.root { return None; }
-    // A nonzero offset changes a uint even on wrap, but gives no ordering.
-    if x.offset || y.offset {
-        return (x.offset != y.offset && x.point && y.point && x.lo.variable && x.lo == y.lo
+    // Equal translations preserve distinct points even on wrap, but give no ordering.
+    if x.offset != y.offset {
+        return (x.point && y.point && x.lo.variable && x.lo == y.lo
             && x.lo.val != u64::MAX && !st.is_addressed(x.lo.val)).then_some(x.root);
     }
+    if x.offset != 0 && !(x.lo.variable && y.lo.variable) { return None; }
     rel::prove(c, cfg, st, &x, &y).then_some(x.root)
 }
 

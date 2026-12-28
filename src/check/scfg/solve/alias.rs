@@ -412,7 +412,7 @@ pub(super) fn check_alias(
         }
     }
     let overlap_copy = matches!(resolved, Some(ExprRes::Builtin(Builtin::MemCopy))) && args.len() == 3;
-    let guarded = if contract && cs.glob_mut == 0 && op.place == SC_NO && !implicit_self && op.block != cfg.entry {
+    let guarded = if vals.len() > 1 && contract && cs.glob_mut == 0 && op.place == SC_NO && !implicit_self {
         split::guarded_pair(c, cfg, st, *callee, args)
     } else { None };
     let returns = cs.ret_a | cs.ret_b != 0 || cs.ret_all;

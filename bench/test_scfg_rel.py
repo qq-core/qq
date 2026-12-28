@@ -14,6 +14,9 @@ HEADER = """swap(a,b *uint):
  t=*a
  *a=*b
  *b=t
+clear(a,b *?uint):
+ *a=none
+ *b=none
 merge(a,b []uint):
  if a.len>0: a[0]=7
  if b.len>0: b[0]=9
@@ -107,6 +110,10 @@ ACCEPT = (
     "for t in j..s.len: merge(s[..j],s[t..])",
     "for t in 1..s.len: swap(&s[t-1],&s[t])",
     "if flag: swap(&s[i],&s[1+i])",
+    "swap(&s[i-1],&s[1+i])",
+    "if i<j: front(&s[0+i],s[j..])",
+    "if i!=j: swap(&s[2+i],&s[j+2])",
+    "if i<k<=j: swap(&s[i-1],&s[j+0xffff_ffff_ffff_ffff])",
     "if flag: swap(&s[i+0xffff_ffff_ffff_ffff],&s[i])",
     "for t in 1..s.len: swap(&s[0],&s[t])",
     "for t in j..s.len if i<=j || (i<=k && k<=j): back(s[..i],&s[t])",
@@ -208,6 +215,13 @@ REJECT = (
     "p=&j\n _=*p\n for t in j..s.len: back(s[..j],&s[t])",
     "if flag: swap(&s[i+0],&s[i])",
     "if flag: swap(&s[2-i],&s[i])",
+    "swap(&s[i+1],&s[j+1])",
+    "if i!=j: clear(&s?[i],&s?[j])",
+    "if i!=j: clear(&s?[i+1],&s?[j+1])",
+    "if i<j: swap(&s[i+1],&s[j-1])",
+    "if i<=j: swap(&s[i+2],&s[2+j])",
+    "if i!=j:\n  j=i\n  swap(&s[i-1],&s[j-1])",
+    "if i<s.len: front(&s[i-1],s[i..])",
     "if i<j: swap(&s[i],&s[j-1])",
     "if flag: swap(&s[i-1],&s[i+0xffff_ffff_ffff_ffff])",
     "if i<s.len: back(s[..i],&s[i+0xffff_ffff_ffff_ffff])",
