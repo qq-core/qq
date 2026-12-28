@@ -19,6 +19,11 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def require(condition, detail="SDK diagnostic check failed"):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def check(qq, qqc, work):
     sdk = work / "sdk"
     names = ["std/one/item.qq", "std/two/item.qq"]
@@ -36,23 +41,23 @@ def check(qq, qqc, work):
                            env=dict(QQ_STD=str(sdk), QQ_NO_CACHE="1"), timeout=15)
         if plain:
             output, other = (r.stdout, r.stderr) if "--compact" in args else (r.stderr, r.stdout)
-            assert r.returncode == code and not other, r
+            require(r.returncode == code and not other, r)
             return output
-        assert r.returncode == code and not r.stderr, r
-        assert literal or str(work) not in r.stdout, r
+        require(r.returncode == code and not r.stderr, r)
+        require(literal or str(work) not in r.stdout, r)
         return json.loads(r.stdout)
 
     def locations(data, expected):
-        assert not data["ok"], data
+        require(not data["ok"], data)
         rows = data["errors"]
-        assert sorted(row["file"] for row in rows) == expected, rows
-        assert all(row["code"] == "E105" and row["origin"]["file"] == row["file"] for row in rows), rows
+        require(sorted(row["file"] for row in rows) == expected, rows)
+        require(all(row["code"] == "E105" and row["origin"]["file"] == row["file"] for row in rows), rows)
 
     def display_locations(tool, root, expected):
         for flags, sep in (((), ": error[E105]"), (("--compact",), " E105 ")):
             output = run(tool, "check", *flags, root, plain=True)
             paths = sorted(line.split(sep, 1)[0] for line in output.splitlines() if sep in line)
-            assert paths == sorted(f"{name}:1:1" for name in expected), (tool, root, flags, output)
+            require(paths == sorted(f"{name}:1:1" for name in expected), (tool, root, flags, output))
 
     (sdk / "stale.qq").write_bytes(b"read():\n x=1\n p=&x\n x=3\n _=*p\n")
     (work / "caller.qq").write_bytes(b"import std/stale\nmain(): stale.read()\n")
@@ -91,46 +96,46 @@ def check(qq, qqc, work):
     ]
     for tool in tools:
         rows = run(tool, "check", "--json", "enum.qq")["errors"]
-        assert [(e["line"], e["col"], e["code"], e["msg"]) for e in rows] == expected_enum, rows
-        assert all(e["file"] == "enum.qq" for e in rows), rows
-        assert all("suggest" not in e for e in rows[:-2]), rows
+        require([(e["line"], e["col"], e["code"], e["msg"]) for e in rows] == expected_enum, rows)
+        require(all(e["file"] == "enum.qq" for e in rows), rows)
+        require(all("suggest" not in e for e in rows[:-2]), rows)
         for e, typo, fix in zip(rows[-2:], ("aply", "HalfUpx"), ("apply", "HalfUp"), strict=True):
             at = enum_source.index(typo)
-            assert e["suggest"] == {"p": [at, at + len(typo)], "s": fix}, e
+            require(e["suggest"] == {"p": [at, at + len(typo)], "s": fix}, e)
     if os.name == "posix":
         # Adding .qq would exceed the component limit, but the literal SDK file fits.
         leaf = "x" * 255
         (sdk / leaf).write_bytes(b"literal() int: 42\n")
         for tool in tools:
-            assert run(tool, "check", "--json", "std/" + leaf, code=0)["ok"]
+            require(run(tool, "check", "--json", "std/" + leaf, code=0)["ok"])
     for tool in tools:
         row, = run(tool, "check", "--json", "missing.qq")["errors"]
-        assert (row["file"], row["line"], row["col"], row["code"]) == ("missing.qq", 2, 24, "E109"), row
-        assert row["msg"] == "type 'T' has no method 'missing' (see 'qq std one/thing')", row
-        assert f"missing.qq:2:24: error[E109]: {row['msg']}" in run(tool, "check", "missing.qq", plain=True)
+        require((row["file"], row["line"], row["col"], row["code"]) == ("missing.qq", 2, 24, "E109"), row)
+        require(row["msg"] == "type 'T' has no method 'missing' (see 'qq std one/thing')", row)
+        require(f"missing.qq:2:24: error[E109]: {row['msg']}" in run(tool, "check", "missing.qq", plain=True))
         deep = run(tool, "check", "--json", "std/deep")
         locations(deep, ["std/deep.qq"] * len(expected))
-        assert [(e["origin"]["line"], e["origin"]["col"]) for e in deep["errors"]] == expected, deep
+        require([(e["origin"]["line"], e["origin"]["col"]) for e in deep["errors"]] == expected, deep)
         for path in (first, local):
             locations(run(tool, "check", "--json", path, literal=True), [str(path)])
             dry = run(tool, "check", "--json", "--fix", "--dry-run", path, literal=True)
             locations(dry, [str(path)])
             edit, = dry["edits"]
-            assert (edit["file"], edit["p"], edit["s"]) == (str(path), [6, 6], " uses io"), dry
-            assert path.read_bytes() == source
+            require((edit["file"], edit["p"], edit["s"]) == (str(path), [6, 6], " uses io"), dry)
+            require(path.read_bytes() == source)
         for command in ("check", "sigs"):
             locations(run(tool, command, "--json", "main.qq"), names)
         locations(run(tool, "check", "--json", "std/one/item"), names[:1])
         err, = run(tool, "check", "--json", "caller.qq")["errors"]
-        assert err["code"] == "E130" and err["file"] == "std/stale.qq", err
-        assert err["mutation"]["file"] == err["binding"]["file"] == err["file"], err
+        require(err["code"] == "E130" and err["file"] == "std/stale.qq", err)
+        require(err["mutation"]["file"] == err["binding"]["file"] == err["file"], err)
     locations(run(qq, "serve", "main.qq", code=0, stdin="c\n"), names)
     matches = run(qq, "sym", "emit", "main.qq", "--json", code=0)
-    assert sorted(row["file"] for row in matches) == names, matches
+    require(sorted(row["file"] for row in matches) == names, matches)
 
     literal = run(qq, "c", "--json", first, literal=True)
     served = run(qq, "serve", first, code=0, stdin="c\n", literal=True)
-    assert served == literal, (served, literal)
+    require(served == literal, (served, literal))
 
     # Retain both directories when two local imports have the same name.
     # The first import also reaches a sibling through an implicit reference.
@@ -170,7 +175,7 @@ def check(qq, qqc, work):
             dry = run(tool, "check", "--json", "--fix", "--dry-run", *paths)
             locations(dry, ["./std/local.qq", "std/local.qq"])
             edit, = dry["edits"]
-            assert edit["file"] == "./std/local.qq" and edit["p"] == [6, 6], dry
+            require(edit["file"] == "./std/local.qq" and edit["p"] == [6, 6], dry)
         explicit = run(tool, "check", "--json", "shadow.qq", local, literal=True)
         locations(explicit, sorted([str(local), "std/local.qq"]))
 
@@ -181,7 +186,7 @@ def check(qq, qqc, work):
         (work / "prelude.qq").write_text(
             f"import std/{a} as first\nimport std/{b} as second\nf(x *Buf) uint: x.root\n", encoding="utf-8")
         for tool in tools:
-            assert run(tool, "check", "--json", "prelude.qq", code=0)["ok"]
+            require(run(tool, "check", "--json", "prelude.qq", code=0)["ok"])
 
     # A custom SDK may live under the manifest entry directory. Only an
     # explicit entry may receive fixes there, even in non-JSON mode.
@@ -190,11 +195,11 @@ def check(qq, qqc, work):
     for tool in tools:
         dry = run(tool, "check", "--json", "--fix", "--dry-run")
         locations(dry, names)
-        assert not dry.get("edits"), dry
+        require(not dry.get("edits"), dry)
         for mode in ("--atomic", "--json"):
             r = subprocess.run([tool, "check", "--fix", mode], cwd=work, env=dict(QQ_STD=str(sdk), QQ_NO_CACHE="1"),
                                capture_output=True, timeout=15)
-            assert r.returncode == 1 and first.read_bytes() == (sdk / "two/item.qq").read_bytes() == source, r
+            require(r.returncode == 1 and first.read_bytes() == (sdk / "two/item.qq").read_bytes() == source, r)
 
     # A manifest entry can also be a writable source in a local SDK checkout.
     manifest.write_bytes(b'entry="sdk/one/item.qq"\nsrc="sdk/one"\n')
@@ -202,7 +207,7 @@ def check(qq, qqc, work):
         dry = run(tool, "check", "--json", "--fix", "--dry-run", literal=True)
         edit, = dry["edits"]
         locations(dry, [edit["file"]])
-        assert (work / edit["file"]).resolve() == first and first.read_bytes() == source, dry
+        require((work / edit["file"]).resolve() == first and first.read_bytes() == source, dry)
     manifest.unlink()
 
     if os.name == "posix":
@@ -221,7 +226,7 @@ def check(qq, qqc, work):
             edit, = dry["edits"]
             locations(dry, [edit["file"]])
             target = work / edit["file"]
-            assert target.read_bytes() == source and target.samefile(chain / "end.qq"), dry
+            require(target.read_bytes() == source and target.samefile(chain / "end.qq"), dry)
         manifest.unlink()
 
         # Only the canonical path changes when both modules have the same bytes.
@@ -252,22 +257,23 @@ def check_modules(qq, qqc, work):
     def query(tool, *args, text=False):
         r = subprocess.run([tool, *args], cwd=project, capture_output=True, text=True, timeout=15,
                            env=dict(QQ_STD=str(sdk), QQ_NO_CACHE="1", QQ_CACHE=str(work / "cache")))
-        assert r.returncode == 0 and not r.stderr, r
+        require(r.returncode == 0 and not r.stderr, r)
         return r.stdout if text else json.loads(r.stdout)
 
-    assert query(qq, "sync", "--json")["ok"]
+    sync_result = query(qq, "sync", "--json")
+    require(sync_result["ok"], sync_result)
     for tool in filter(None, (qq, qqc)):
-        assert query(tool, "check", "--json", "app.qq")["ok"]
+        require(query(tool, "check", "--json", "app.qq")["ok"])
         for flags, path, names in (([], "app.qq", ["app", "units", "local", "mathlib"]),
                                    (["--no-std"], "app.qq", ["app", "units", "local"]),
                                    (["--no-std", "--no-deps"], "user/std/local.qq", ["local"]),
                                    (["--no-std", "--no-deps"], "../sdk/mathlib.qq", [])):
             for layout in ([], ["--layout"]):
                 rows = query(tool, "sigs", "--json", *flags, *layout, path)["modules"]
-                assert [m["name"] for m in rows] == names, rows
-    assert [m["m"] for m in query(qq, "map", "--json", "--no-std", "app.qq")["mods"]] == ["app", "units", "local"]
+                require([m["name"] for m in rows] == names, rows)
+    require([m["m"] for m in query(qq, "map", "--json", "--no-std", "app.qq")["mods"]] == ["app", "units", "local"])
     doc = query(qq, "doc", "--no-std", "app.qq", text=True)
-    assert "# units" in doc and "# local" in doc and "# mathlib" not in doc, doc
+    require("# units" in doc and "# local" in doc and "# mathlib" not in doc, doc)
 
 
 def check_serve_reparse(qq, work):
@@ -279,12 +285,12 @@ def check_serve_reparse(qq, work):
     with session(qq, standard, "main.qq", raw=True) as query:
         refs = "refs str.is_space"
         before = json.loads(same(query, refs))["out"]
-        assert before and {r["file"] for r in before} == {"std/str.qq"}, before
+        require(before and {r["file"] for r in before} == {"std/str.qq"}, before)
         entry.write_text(source + " b.missing()\n", encoding="utf-8")
         errors = json.loads(same(query, "c"))["errors"]
         hint, = [e for e in errors if e["code"] == "E109"]
-        assert hint["msg"].endswith("(see 'qq std str')"), hint
-        assert json.loads(same(query, refs))["out"] == before
+        require(hint["msg"].endswith("(see 'qq std str')"), hint)
+        require(json.loads(same(query, refs))["out"] == before)
 
     local = work / "local"
     (local / "std").mkdir(parents=True)
@@ -301,13 +307,13 @@ def check_serve_reparse(qq, work):
         refs = "refs emit"
         before = json.loads(same(query, refs))["out"]
         expected = {"./std/local.qq", "std/local.qq"}
-        assert {r["file"] for r in before} == {"main.qq", "std/choose.qq"}, before
+        require({r["file"] for r in before} == {"main.qq", "std/choose.qq"}, before)
         initial = json.loads(same(query, "c"))
-        assert {e["file"] for e in initial["errors"] if e["code"] == "E105"} == expected, initial
+        require({e["file"] for e in initial["errors"] if e["code"] == "E105"} == expected, initial)
         entry.write_text(imports + "count=1\n" + body, encoding="utf-8")
         changed = json.loads(same(query, "c"))
-        assert {e["file"] for e in changed["errors"] if e["code"] == "E105"} == expected, changed
-        assert {r["file"] for r in json.loads(same(query, refs))["out"]} == {"main.qq", "std/choose.qq"}
+        require({e["file"] for e in changed["errors"] if e["code"] == "E105"} == expected, changed)
+        require({r["file"] for r in json.loads(same(query, refs))["out"]} == {"main.qq", "std/choose.qq"})
 
 
 def check_serve_call_views(qq, work):
