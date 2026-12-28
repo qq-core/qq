@@ -100,16 +100,37 @@ pkg modulus<T>(m,r2 str,inv uint) Mod<T>:
  c.one=_to_mont(one,&c)
  c
 
-_bit<T>(x T,i uint) bool: ((x.limb[i>>6]>>(i&63))&1)!=0
-
-_inverse<T>(x T,c const *Mod<T>) T:
- two T; two.limb[0]=2
- exp=_diff(c.modulus,two).0
- acc=c.one; i=x.limb.len*64
+_shift_one<T>(x T,carry uint=0) T:
+ out T; i=x.limb.len
  while i>0:
-  i--; acc=_mul(acc,acc,c)
-  if _bit(exp,i): acc=_mul(acc,x,c)
- acc
+  i--
+  out.limb[i]=(carry<<63)|(x.limb[i]>>1)
+  carry=x.limb[i]&1
+ out
+
+_half_mod<T>(x T,c const *Mod<T>) T:
+ if (x.limb[0]&1)==0: return _shift_one(x)
+ sum,top=_sum(x,c.modulus)
+ _shift_one(sum,top)
+
+// Binary extended GCD for the public signature scalar. Coefficients stay
+// in Montgomery form. Each step reduces an operand to at most half.
+_inverse_public<T>(s T,c const *Mod<T>) ?T:
+ u=s; v=c.modulus
+ a=c.one; b T
+ one T; one.limb[0]=1
+ for _..(128*u.limb.len):
+  if u==one: return a
+  if v==one: return b
+  if (u.limb[0]&1)==0:
+   u=_shift_one(u); a=_half_mod(a,c)
+  elif (v.limb[0]&1)==0:
+   v=_shift_one(v); b=_half_mod(b,c)
+  elif _ge(u,v):
+   u=_shift_one(_diff(u,v).0); a=_half_mod(_sub(a,b,c),c)
+  else:
+   v=_shift_one(_diff(v,u).0); b=_half_mod(_sub(b,a,c),c)
+ none
 
 _twice<T>(a T,c const *Mod<T>) T: _add(a,a,c)
 _triple<T>(a T,c const *Mod<T>) T: _add(_twice(a,c),a,c)
@@ -153,38 +174,87 @@ _matches<T>(p _Point<T>,r,n T,c const *Mod<T>) bool:
  other,carry=_sum(r,n)
  carry==0&&!_ge(other,c.modulus)&&p.x==_mul(_to_mont(other,c),z2,c)
 
-// Signed binary expansion of a public scalar k. After dropping the low bit,
-// subtracting the bits of k from the bits of 3k gives digits in {-1,0,1}.
-struct _Digits<T>: k,triple,neg T, top uint
+_add_projective<T>(p,q _Point<T>,c const *Mod<T>) _Point<T>:
+ if _zero(p.z): return q
+ if _zero(q.z): return p
+ zp2=_mul(p.z,p.z,c); zq2=_mul(q.z,q.z,c)
+ u=_mul(p.x,zq2,c); v=_mul(q.x,zp2,c)
+ g=_mul(p.y,_mul(q.z,zq2,c),c); k=_mul(q.y,_mul(p.z,zp2,c),c)
+ h=_sub(v,u,c); r=_sub(k,g,c)
+ if _zero(h):
+  if _zero(r): return _double(p,c)
+  return _Point<T>{}
+ hh=_mul(h,h,c); hhh=_mul(h,hh,c); w=_mul(u,hh,c)
+ x=_sub(_sub(_mul(r,r,c),hhh,c),_twice(w,c),c)
+ y=_sub(_mul(r,_sub(w,x,c),c),_mul(g,hhh,c),c)
+ z=_mul(_mul(p.z,q.z,c),h,c)
+ _Point<T>{=x =y =z}
 
-_digits<T>(k,y T,c const *Mod<T>) _Digits<T>:
- d,lo=_sum(k,k); t,hi=_sum(d,k)
- _Digits<T>{=k triple=t top=lo+hi neg=_sub(T{},y,c)}
+_odd_multiples<T>(points []_Point<T>,x,y T,c const *Mod<T>):
+ points[0]=_Point<T>{=x =y z=c.one}
+ twice=_double(points[0],c)
+ points[1]=_add_affine(twice,x,y,c)
+ for i in 2..4: points[i]=_add_projective(points[i-1],twice,c)
 
-_accumulate<T>(p _Point<T>,i uint,d const *_Digits<T>,x,y T,c const *Mod<T>) _Point<T>:
- width=x.limb.len*64
- if i>=width:
-  if ((d.top>>(i-width))&1)==0: return p
-  return _add_affine(p,x,y,c)
- negative=_bit(d.k,i)
- if negative==_bit(d.triple,i): return p
- _add_affine(p,x,if negative: d.neg else: y,c)
+// Turn both rows of odd multiples into affine points with one field inverse.
+_prepare<T>(points []_Point<T>,ax,ay,px,py T,c const *Mod<T>) bool:
+ _odd_multiples(points[..4],ax,ay,c)
+ _odd_multiples(points[4..],px,py,c)
+ products T[8]; total=c.one
+ for i in [1,2,3,5,6,7]:
+  products[i]=total
+  total=_mul(total,points[i].z,c)
+ if _zero(total): return false
+ inverse=_inverse_public(_from_mont(total,c),c) else return false
+ for i in [7,6,5,3,2,1]:
+  z=_mul(inverse,products[i],c)
+  inverse=_mul(inverse,points[i].z,c)
+  z2=_mul(z,z,c)
+  points[i].x=_mul(points[i].x,z2,c)
+  points[i].y=_mul(points[i].y,_mul(z2,z,c),c)
+  points[i].z=c.one
+ true
+
+// Width-four signed digits. Zero skips a point addition. The low bits give
+// a one-based index into {P, 3P, 5P, 7P} and bit three gives the sign.
+_recode<T>(scalar T,digits []byte):
+ width=scalar.limb.len*64
+ pos=0; carry=0
+ while pos<width:
+  at=pos>>6; shift=pos&63
+  word=scalar.limb[at]>>shift
+  if (word&1)==carry {pos++;continue}
+  if shift>60&&at+1<scalar.limb.len: word|=scalar.limb[at+1]<<(64-shift)
+  digit=(word&15)+carry
+  carry=digit>>3
+  if carry==0: digits[pos]=(1+(digit>>1)) as byte
+  else: digits[pos]=(9+((16-digit)>>1)) as byte
+  pos+=4
+ if carry!=0: digits[width]=1
+
+_accumulate_window<T>(acc _Point<T>,digit byte,points const []_Point<T>,c const *Mod<T>) _Point<T>:
+ if digit==0: return acc
+ p=points[((digit&7) as uint)-1]
+ _add_affine(acc,p.x,if digit<8: p.y else: _sub(T{},p.y,c),c)
 
 pkg verify<T>(qx,qy,z,r,s T,field,order const *Mod<T>,b,gx,gy str) bool:
  if _zero(r)||_zero(s)||_ge(r,order.modulus)||_ge(s,order.modulus): return false
  if !valid_point(qx,qy,field,b): return false
  if _ge(z,order.modulus): z=_diff(z,order.modulus).0
- w=_inverse(_to_mont(s,order),order)
+ w=_inverse_public(s,order) else return false
  // Multiplying by a normal residue also converts the inverse out of Montgomery form.
  u1=_mul(z,w,order); u2=_mul(r,w,order)
  ax=_to_mont(from_be<T>(gx) ??T{},field); ay=_to_mont(from_be<T>(gy) ??T{},field)
  px=_to_mont(qx,field); py=_to_mont(qy,field)
- a=_digits(u1,ay,field); q=_digits(u2,py,field)
- acc _Point<T>; i=r.limb.len*64+2
- while i>1:
+ points _Point<T>[8]
+ if !_prepare(points[..],ax,ay,px,py,field): return false
+ a byte[385]; q byte[385]
+ _recode(u1,a[..]); _recode(u2,q[..])
+ acc _Point<T>; i=r.limb.len*64+1
+ while i>0:
   i--; acc=_double(acc,field)
-  acc=_accumulate(acc,i,&a,ax,ay,field)
-  acc=_accumulate(acc,i,&q,px,py,field)
+  acc=_accumulate_window(acc,a[i],points[..4],field)
+  acc=_accumulate_window(acc,q[i],points[4..],field)
  _matches(acc,r,order.modulus,field)
 
 pkg scalar<T>(s str,order T) ?T:
@@ -239,7 +309,26 @@ pkg check_field<T>(c const *Mod<T>,gx,gy,b,order str) bool:
  if !valid_point(x,y,c,b)||valid_point(x,_diff(y,one).0,c,b): return false
  // Exercise carry past the high limb and the second possible x coordinate.
  last=_diff(c.modulus,one).0
+ // Halving the odd Montgomery coefficient requires the carry above the field width.
+ inverse=_inverse_public(last,c) else return false
+ if inverse!=_to_mont(last,c): return false
  if _mul(_to_mont(last,c),last,c)!=one||_add(last,last,c)!=_diff(last,one).0: return false
  n=from_be<T>(order) else return false
  p=_Point<T>{x=_to_mont(_sum(n,one).0,c) z=c.one}
  _matches(p,one,n,c)&&!_matches(p,five,n,c)&&!_matches(p,last,n,c)
+
+_check_recode_carries<T>():
+ k T
+ top=k.limb.len*64
+ k.limb[0]=0x8000_0000_0000_0000
+ k.limb[1]=0x3f
+ k.limb[k.limb.len-1]=0xf000_0000_0000_0000
+ digits byte[385]
+ _recode(k,digits[..])
+ for i..digits.len:
+  expected=if i==63||i==top-4: 9 elif i==70||i==top: 1 else: 0
+  assert(digits[i]==expected)
+
+test "ECDSA signed digits keep the cross-limb and high carries":
+ _check_recode_carries<U256>()
+ _check_recode_carries<U384>()
