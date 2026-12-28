@@ -5,6 +5,7 @@ import x64_linux_signal; import x64_linux_reactor; import linux_ipv6
 import linux_abi: SOMAXCONN, SIG_STATE_INSTALL, SIG_STATE_PENDING, SIG_STATE_READ_FD
 import linux_abi: SIG_STATE_MAP_LOCK, SIG_STATE_FREE_HEAD, SIG_STATE_BUCKETS, SIG_BUCKET_COUNT
 import linux_abi: SIG_NODE_KEY_A, SIG_NODE_KEY_B, SIG_NODE_KIND, SIG_NODE_GATE, SIG_NODE_REFS, SIG_NODE_NEXT, SIG_NODE_SIZE, SIG_SLAB_NODES, SIG_SLAB_SIZE
+import linux_abi: FIONBIO
 
 _CLOSE=3; _POLL=7; _FSTAT=5; _SOCKET=41; _CONNECT=42; _ACCEPT4=288
 _BIND=49; _LISTEN=50; _GETSOCKNAME=51; _SETSOCKOPT=54; _GETSOCKOPT=55
@@ -270,6 +271,11 @@ _nodelay(a *Asm,fd uint):
  a.mov_rr(RDI,fd); a.mov_ri64(RSI,6); a.mov_ri64(RDX,1)
  a.mov_rr(R10,RSP); a.store(R10,0,RDX,4); a.mov_ri64(R8,4); sys(a,_SETSOCKOPT)
 
+_ioctl_nonblock(a *Asm,mode,slot uint):
+ if slot==0: a.mov_rr(RDX,RSP)
+ else: a.lea(RDX,RSP,slot as int)
+ a.store(RDX,0,mode,4);a.mov_ri64(RSI,FIONBIO);sys(a,16) // ioctl
+
 _accept(a *Asm,signal_off,wait,gate_acquire,gate_release uint) uint:
  p=a.pos(); a.cmp_i(RDI,0x7fffffff); fd_ok=a.jcc_rel32(CC_BE); a.mov_ri64(RAX,U64_MAX); a.ret_(); a.patch_here(fd_ok)
  if signal_off==NO:
@@ -282,8 +288,9 @@ _accept(a *Asm,signal_off,wait,gate_acquire,gate_release uint) uint:
  a.mov_rr(RDI,R12); a.call_pos(gate_acquire); a.cmp_i(RAX,-1); no_gate=a.jcc_rel32(CC_E); a.mov_rr(R14,RAX)
  a.store(RSP,16,R12,8)
  a.mov_rr(RDI,R12); a.mov_ri64(RSI,3); sys(a,_FCNTL); a.test_(RAX,RAX); get_bad=a.jcc_rel32(CC_S)
- a.store(RSP,32,RAX,8); a.test32_i(RAX,_NONBLOCK); nonblocking=a.jcc_rel32(CC_NE); a.or_i(RAX,_NONBLOCK); a.mov_rr(RDX,RAX)
- a.mov_rr(RDI,R12); a.mov_ri64(RSI,4); sys(a,_FCNTL); a.test_(RAX,RAX); listener_set_bad=a.jcc_rel32(CC_S)
+ a.test32_i(RAX,_NONBLOCK);nonblocking=a.jcc_rel32(CC_NE)
+ a.mov_rr(RDI,R12);a.mov_ri64(RAX,1);_ioctl_nonblock(a,RAX,32)
+ a.test_(RAX,RAX);listener_set_bad=a.jcc_rel32(CC_S)
  poll=a.pos()
  a.store(RSP,0,R12,4); a.mov_ri64(RAX,1); a.store(RSP,4,RAX,4); a.xor32(RAX,RAX); a.store(RSP,6,RAX,2)
  a.mov_rr(RDI,RSP); a.mov_ri64(RSI,1); a.mov_ri64(RDX,U64_MAX); a.xor32(R9,R9); a.call_pos(wait)
@@ -307,7 +314,7 @@ _accept(a *Asm,signal_off,wait,gate_acquire,gate_release uint) uint:
  a.patch_here(nonblocking); a.mov_rr(RDI,R12); a.mov_ri64(RSI,0); a.mov_ri64(RDX,0); a.mov_ri64(R10,_CLOEXEC); sys(a,_ACCEPT4); norm_sys(a,false)
  a.test_(RAX,RAX); fast_bad=a.jcc_rel32(CC_S); a.mov_rr(R12,RAX); _nodelay(a,R12); a.mov_rr(RAX,R12); a.patch_here(fast_bad)
  a.store(RSP,24,RAX,8); fast_done=a.jmp_rel32()
- a.patch_here(restore_result); a.load(RDI,RSP,16,8); a.mov_ri64(RSI,4); a.load(RDX,RSP,32,8); sys(a,_FCNTL)
+ a.patch_here(restore_result);a.load(RDI,RSP,16,8);a.xor32(RAX,RAX);_ioctl_nonblock(a,RAX,32)
  a.test_(RAX,RAX); restore_bad=a.jcc_rel32(CC_S); a.load(RAX,RSP,24,8); restored=a.jmp_rel32()
  a.patch_here(restore_bad); a.load(RDI,RSP,24,8); a.test_(RDI,RDI); no_client=a.jcc_rel32(CC_S); sys(a,_CLOSE)
  a.patch_here(no_client); a.mov_ri64(RAX,U64_MAX); a.store(RSP,24,RAX,8); restore_failed=a.jmp_rel32()
@@ -327,12 +334,14 @@ _port(a *Asm) uint:
 
 _nonblock(a *Asm) uint:
  p=a.pos(); a.cmp_i(RDI,0x7fffffff); fd_ok=a.jcc_rel32(CC_BE); a.mov_ri64(RAX,U64_MAX); a.ret_(); a.patch_here(fd_ok)
- a.mov_rr(R8,RSI); a.mov_ri64(RSI,3); sys(a,_FCNTL)
- a.test_(RAX,RAX); bad=a.jcc_rel32(CC_S)
- a.mov_rr(RDX,RAX); a.and_i(RDX,(~_NONBLOCK) as int)
- a.test_(R8,R8); off=a.jcc_rel32(CC_E); a.or_i(RDX,_NONBLOCK as int)
- a.patch_here(off); a.mov_ri64(RSI,4); sys(a,_FCNTL)
- a.patch_here(bad); norm_sys(a,false); a.ret_()
+ a.sub_i(RSP,16)
+ a.xor32(RAX,RAX)
+ a.test_(RSI,RSI)
+ a.setcc(CC_NE,RAX)
+ _ioctl_nonblock(a,RAX,0)
+ a.add_i(RSP,16)
+ norm_sys(a,false)
+ a.ret_()
  p
 
 _retry(a *Asm,n uint):

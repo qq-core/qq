@@ -1,0 +1,14 @@
+import std/signal
+
+main() int uses io net sync:
+ if !signal.install(): return 10
+ puts("READY")
+ fd=tcp_accept(0)
+ if fd==-4:
+  if signal.take()!=signal.SIGTERM: return 11
+  puts("CANCELLED")
+  return 0
+ if fd<0: return 12
+ if close_fd(fd as uint)!=0: return 13
+ puts("ACCEPTED")
+ 0

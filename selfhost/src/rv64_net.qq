@@ -201,6 +201,11 @@ pkg gate_release(a *Asm, state uint) uses alloc:
 _gate_restore(a *Asm):
  a.ld(S5, SP, 208); a.ld(S4, SP, 216); a.ld(S3, SP, 224); a.ld(S2, SP, 232); a.ld(S1, SP, 240); a.ld(RA, SP, 248); a.addi(SP, SP, 256)
 
+_ioctl_nonblock(a *Asm,mode,slot uint):
+ if slot==0: a.mv(A2,SP)
+ else: a.addi(A2,SP,slot as int)
+ a.sw(mode,A2,0);a.li(A1,FIONBIO);syscall(a,SYS_IOCTL)
+
 pkg accept(a *Asm, signal_off, wait_pos, gate_acquire, gate_release uint) uses alloc:
  a.mv(S1, A0)
  if signal_off == NO:
@@ -210,31 +215,28 @@ pkg accept(a *Asm, signal_off, wait_pos, gate_acquire, gate_release uint) uses a
  a.addi(SP, SP, -32)
  a.mv(A0, S1); a.call_pos(gate_acquire); no_gate = a.b_fwd(BR_LT, A0, ZERO); a.mv(S2, A0)
  a.mv(A0, S1); a.li(A1, 3); a.li(A2, 0); syscall(a, SYS_FCNTL); get_bad = a.b_fwd(BR_LT, A0, ZERO)
- a.sd(A0, SP, 16); a.li(T0, O_NONBLOCK); a.and_(T1, A0, T0); nonblocking = a.b_fwd(BR_NE, T1, ZERO)
- a.or_(A2, A0, T0); a.mv(A0, S1); a.li(A1, 4); syscall(a, SYS_FCNTL); listener_set_bad = a.b_fwd(BR_LT, A0, ZERO)
+ a.li(T0,O_NONBLOCK);a.and_(T1,A0,T0);nonblocking=a.b_fwd(BR_NE,T1,ZERO)
+ a.mv(A0,S1);a.li(T0,1);_ioctl_nonblock(a,T0,16);listener_set_bad=a.b_fwd(BR_LT,A0,ZERO)
  loop = a.pos(); a.sw(S1, SP, 0); a.li(T0, 1); a.sw(T0, SP, 4); a.sh(ZERO, SP, 6)
  a.mv(A0, SP); a.li(A1, 1); a.li(A2, -1 as uint); a.li(A3, 0); a.call_pos(wait_pos)
  failed1 = a.b_fwd(BR_LT, A0, ZERO); a.lhu(T0, SP, 14); signal_fd = a.b_fwd(BR_NE, T0, ZERO); signal_only = a.b_fwd(BR_EQ, A0, ZERO)
  emit_glob_addr(a, T0, signal_off + SIG_STATE_PENDING); a.ld(T1, T0, 0); fence(a); signal1 = a.b_fwd(BR_NE, T1, ZERO)
  // Terminal poll events also need an accept attempt to report the socket error.
  a.lhu(T0, SP, 6); a.b_pos(BR_EQ, T0, ZERO, loop)
- a.mv(A0, S1); a.li(A1, 0); a.li(A2, 0); a.li(A3, O_CLOEXEC | O_NONBLOCK); syscall(a, SYS_ACCEPT4)
+ a.mv(A0,S1);a.li(A1,0);a.li(A2,0);a.li(A3,O_CLOEXEC);syscall(a,SYS_ACCEPT4)
  a.li(T0, -11 as uint); a.b_pos(BR_EQ, A0, T0, loop); a.li(T0, -4 as uint); a.b_pos(BR_EQ, A0, T0, loop)
  failed2 = a.b_fwd(BR_LT, A0, ZERO); a.mv(T6, A0)
  a.li(A1, 6); a.li(A2, 1); a.mv(A3, SP); a.li(T0, 1); a.sw(T0, SP, 0); a.li(A4, 4); syscall(a, SYS_SETSOCKOPT)
- a.mv(A0, T6); a.li(A1, 3); syscall(a, SYS_FCNTL); close1 = a.b_fwd(BR_LT, A0, ZERO)
- a.li(T0, O_NONBLOCK); a.xor_(A2, A0, T0); a.mv(A0, T6); a.li(A1, 4); syscall(a, SYS_FCNTL); close2 = a.b_fwd(BR_LT, A0, ZERO)
  a.mv(A0, T6); done = a.j_fwd()
  a.patch_j_here(signal_only); emit_glob_addr(a, T0, signal_off + SIG_STATE_PENDING); a.ld(T1, T0, 0); fence(a); signal2 = a.b_fwd(BR_NE, T1, ZERO); a.j_pos(loop)
  signal_pos = a.pos(); a.patch_j_here(signal1); a.patch_j_here(signal2); a.patch_j_here(signal_fd); a.li(A0, -4 as uint); signal_done = a.j_fwd()
- close_pos = a.pos(); a.patch_j_here(close1); a.patch_j_here(close2); a.mv(A0, T6); syscall(a, SYS_CLOSE)
  fail_pos = a.pos(); a.patch_j_here(failed1); a.patch_j_here(failed2); a.li(A0, -1 as uint); fail_done = a.j_fwd()
  end = a.pos(); a.patch_j_here(done); a.patch_j_here(signal_done); a.patch_j_here(fail_done)
  a.sd(A0, SP, 24); restore_flags = a.j_fwd()
  a.patch_j_here(listener_set_bad); a.li(A0, -1 as uint); a.sd(A0, SP, 24); release_listener = a.j_fwd()
  a.patch_j_here(get_bad); a.li(A0, -1 as uint); a.sd(A0, SP, 24); release_get = a.j_fwd()
  a.patch_j_here(restore_flags)
- a.mv(A0, S1); a.li(A1, 4); a.ld(A2, SP, 16); syscall(a, SYS_FCNTL); restore_bad = a.b_fwd(BR_LT, A0, ZERO)
+ a.mv(A0,S1);_ioctl_nonblock(a,ZERO,16);restore_bad=a.b_fwd(BR_LT,A0,ZERO)
  a.ld(A0, SP, 24); restored = a.j_fwd()
  a.patch_j_here(restore_bad); a.ld(T6, SP, 24); no_client = a.b_fwd(BR_LT, T6, ZERO); a.mv(A0, T6); syscall(a, SYS_CLOSE)
  a.patch_j_here(no_client); a.li(A0, -1 as uint); a.sd(A0, SP, 24); restore_failed = a.j_fwd()
@@ -259,10 +261,7 @@ pkg port(a *Asm) uint uses alloc:
 
 pkg nonblock(a *Asm) uses alloc:
  a.srli(T0, A0, 31); a.bcc(BR_EQ, T0, ZERO, 3); a.li(A0, -1 as uint); a.ret()
- a.mv(T1, A0); a.mv(T2, A1); a.li(A1, 3); syscall(a, SYS_FCNTL) // F_GETFL
- bad = a.b_fwd(BR_LT, A0, ZERO)
- a.li(T0, O_NONBLOCK); a.or_(A2, A0, T0); a.bcc(BR_NE, T2, ZERO, 2); a.xor_(A2, A2, T0)
- a.mv(A0, T1); a.li(A1, 4); syscall(a, SYS_FCNTL); a.patch_j_here(bad)
+ a.addi(SP,SP,-16);a.sltu(A1,ZERO,A1);_ioctl_nonblock(a,A1,0);a.addi(SP,SP,16)
 
 // Emit one pollfd table fill, guarding every write on the stack path.
 _poll_records(a *Asm, local, signaled bool) uint uses alloc:

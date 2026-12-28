@@ -6,6 +6,9 @@ pkg const SYS_EPOLL_CTL = 21
 pkg const SYS_EPOLL_PWAIT = 22
 pkg const SYS_DUP3 = 24
 pkg const SYS_FCNTL = 25
+pkg const SYS_IOCTL=29
+// Linux FIONBIO changes only O_NONBLOCK.
+pkg const FIONBIO=0x5421
 pkg const SYS_MKDIRAT = 34
 pkg const SYS_UNLINKAT = 35
 pkg const SYS_FTRUNCATE = 46
