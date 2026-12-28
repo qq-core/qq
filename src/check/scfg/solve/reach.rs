@@ -109,6 +109,64 @@ fn direct_vector(c: &Checked, cfg: &Scfg, deps: &[Dep], key: u64, expr: ExprId) 
     found.then_some(local)
 }
 
+// A receiver can be a field reached through a caller's pointer.
+// Check the pointer loan on the path to the element storage.
+pub(super) fn projected_receiver(
+    c: &Checked, cfg: &Scfg, deps: &[Dep], dst: u32, recv: Option<ExprId>, stored: &[Dep],
+) -> bool {
+    let Some(p) = cfg.places.get(dst as usize) else { return false };
+    if p.projection_len == 0 { return false; }
+    // A stale projection alone cannot identify local storage. A whole owner loan
+    // still names the backing when this call invalidates its address.
+    if !stored.is_empty() && !stored.iter().any(|d| d.lifetime() && local_temp(d.target)
+        && (d.generation == 0 || d.target == root_only(d.target))) { return false; }
+    let pointer = recv.is_some_and(|id| matches!(c.types.get(c.ty_of(id)), Ty::Ptr { .. } | Ty::Slice { .. }));
+    if !pointer && assign::local_store(c, cfg, deps, dst) { return false; }
+    // Nested fields of a by-value record still belong to this frame.
+    let start = p.projection_start as usize;
+    let indirect = cfg.projections[start..start + p.projection_len as usize].iter().any(|pr| {
+        let Some((Expr::Field { base, .. } | Expr::Index { base, .. }, _)) =
+            c.program.arena.exprs.get(pr.origin_expr as usize) else { return true };
+        !matches!(c.types.get(c.ty_of(*base)), Ty::Struct(_) | Ty::Array { .. })
+    });
+    if !pointer && !indirect { return false; }
+    if p.root_kind == SC_ROOT_PARAM { return true; }
+    let key = place_key(cfg, dst);
+    deps.iter().any(|d| d.place != key && d.physical() && overlap(d.place, key)
+        && external(deps, d.place, Some(d.place), false))
+}
+
+// A local vector of strings or string records can retain input bytes in its elements.
+// Keep all content dependencies for later reads and for stores out of this function.
+pub(super) fn direct_text_vector(
+    c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, deps: &[Dep], dst: (u64, Option<ExprId>), stored: &[Dep],
+) -> bool {
+    let (key, Some(expr)) = dst else { return false };
+    let [src] = stored else { return false };
+    if st.saturated || !src.address || src.kind != 1 || src.storage.is_some()
+        || src.conditional || src.carried || src.epoch || root_kind(src.target) != SC_ROOT_LOCAL
+        || src.target != root_only(src.target) || src.generation != 0 && src.reset_op != st.current_op {
+        return false;
+    }
+    let Some(local) = direct_vector(c, cfg, deps, key, expr) else { return false };
+    if src.target == local { return false; }
+    let Some((_, true, elem)) = c.vec_buf_elem(c.ty_of(expr)) else { return false };
+    if !facts.escape(elem) || facts.owns(elem) { return false; }
+    for &d in deps {
+        if root_only(d.place) != key && root_only(d.place) != local { continue; }
+        if d.conditional || d.carried || d.epoch || (d.place != local && d.place != key) { return false; }
+        // This call can invalidate its own output address before processing the store.
+        if d.place == key && d.address && d.target == local {
+            if d.generation != 0 && d.reset_op != st.current_op { return false; }
+            continue;
+        }
+        if d.generation != 0 || d.kind != 0 || !input_string(c, cfg, d) || st.is_addressed(d.target) {
+            return false;
+        }
+    }
+    true
+}
+
 pub(super) fn incoming_string_table(c: &Checked, cfg: &Scfg, st: &State, recv: ExprId, key: u64) -> Option<crate::types::StructId> {
     string_vector(c, cfg, st, recv, key).filter(|_| alias::expr_key(c, cfg, recv, 0) == key
         && copy::incoming_parameter(c, cfg, st, recv, key))

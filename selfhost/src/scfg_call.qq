@@ -117,7 +117,9 @@ _apply_store_edge(sm *Sema,cfg const *Scfg,st *ScfgState,edge ScfgStoreEdge,op S
    esc=key_root_kind(dk)==SC_ROOT_GLOBAL||par_ptr
    direct=(inst&&edge.dst_path==0&&dst_e<sm.einfo.len&&sm.einfo[dst_e].ty<sm.tys.len&&
     sm.tys[sm.einfo[dst_e].ty].kind==K_PTR)
-   if !esc&&!loc_st: esc=scfg_reach.external(&old,dk,NO,direct)
+   if !esc&&!loc_st&&scfg_reach.external(&old,dk,NO,direct):
+    esc=!scfg_reach.direct_text_vector(sm,cfg,st,&old,dk,dst_e,&cont.deps)
+   if !esc&&edge.dst_slot==0: esc=scfg_reach.projected_receiver(sm,cfg,&old,dst_pid,dst_e,&cont.deps)
    if esc: scfg_call_loans.escape(sm,cfg,st,op,src_e,loc_tgt,loc_orig,out)
  if loc_st||inst: return
  if edge.dst_slot!=0:

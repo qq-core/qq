@@ -126,6 +126,56 @@ _direct_vector(sm *Sema,cfg const *Scfg,deps const *Vec<ScfgDep>,key,expr uint) 
    found=true
  if found: local else: NO
 
+// A receiver can be a field reached through a caller's pointer.
+// Check the pointer loan on the path to the element storage.
+pkg projected_receiver(sm *Sema,cfg const *Scfg,deps const *Vec<ScfgDep>,dst,recv uint,
+ stored const *Vec<ScfgDep>) bool uses alloc:
+ if dst>=cfg.places.len||cfg.places[dst].projection_n==0: return false
+ // A stale projection alone cannot identify local storage.
+ local=stored.len==0
+ for d in stored:
+  if dep_lifetime(d)&&key_is_local_or_temp(d.target)&&(d.gen==0||d.target==key_root_only(d.target)):
+   local=true;break
+ if !local: return false
+ pointer=recv<sm.einfo.len&&sm.einfo[recv].ty<sm.tys.len&&(sm.tys[sm.einfo[recv].ty].kind in K_PTR,K_SLICE)
+ if !pointer&&scfg_ops.local_store(sm,cfg,deps,dst): return false
+ // Nested fields of a by-value record still belong to this frame.
+ p=cfg.places[dst];indirect=false
+ for i in p.projection_s..p.projection_s+p.projection_n:
+  e=cfg.projections[i].origin_expr
+  if e>=sm.ctx.exprs.len||!(sm.ctx.exprs[e].kind in EK_FIELD,EK_INDEX) {indirect=true;break}
+  b=sm.ctx.exprs[e].a
+  if b>=sm.einfo.len||sm.einfo[b].ty>=sm.tys.len {indirect=true;break}
+  if !(sm.tys[sm.einfo[b].ty].kind in K_STRUCT,K_ARRAY) {indirect=true;break}
+ if !pointer&&!indirect: return false
+ if p.root_kind==SC_ROOT_PARAM: return true
+ key=place_key(cfg,dst)
+ for d in deps:
+  if d.place!=key&&dep_physical(d)&&keys_overlap(d.place,key)&&external(deps,d.place,d.place,false): return true
+ false
+
+// A local vector of strings or string records can retain input bytes in its elements.
+// Keep all content dependencies for later reads and for stores out of this function.
+pkg direct_text_vector(sm *Sema,cfg const *Scfg,st const *ScfgState,deps const *Vec<ScfgDep>,key,expr uint,
+ stored const *Vec<ScfgDep>) bool:
+ if st.saturated||stored.len!=1: return false
+ src=stored[0]
+ if src.flags!=1||src.kind!=1||src.storage_place!=0||key_root_kind(src.target)!=SC_ROOT_LOCAL: return false
+ if src.target!=key_root_only(src.target)||(src.gen!=0&&src.gen!=st.current_op+1): return false
+ local=_direct_vector(sm,cfg,deps,key,expr)
+ if local==NO||src.target==local: return false
+ elem=sm.vec_buf_elem(sm.einfo[expr].ty)
+ if !scfg_sum_util.is_view_ty(sm,elem)||is_owns_ty(sm,elem): return false
+ for d in deps:
+  if key_root_only(d.place)!=key&&key_root_only(d.place)!=local: continue
+  if (d.flags!=0&&d.flags!=1)||(d.place!=local&&d.place!=key): return false
+  // This call can invalidate its own output address before processing the store.
+  if d.place==key&&d.flags==1&&d.target==local:
+   if d.gen!=0&&d.gen!=st.current_op+1: return false
+   continue
+  if d.gen!=0||d.kind!=0||!input_string(sm,cfg,d)||st.is_addressed(d.target): return false
+ true
+
 pkg incoming_string_table(sm *Sema,cfg const *Scfg,st const *ScfgState,recv,key uint) uint:
  sid=string_vector(sm,cfg,&st.deps,recv,key)
  if sid!=NO && sm.einfo[recv].rk==RK_LOCAL && local_root_key(sm,cfg.fn_id,sm.einfo[recv].r1)==key && scfg_ops.incoming_parameter(sm,cfg,st,recv,key): sid else: NO

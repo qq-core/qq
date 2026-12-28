@@ -86,7 +86,61 @@ read() byte uses alloc:
 '''
 
 
+def local_dual_source():
+    yield "toml_local_output", """import std/toml
+count(raw str) uint uses alloc:
+ use vals=vec.new<str>()
+ use scratch=str.buf_new()
+ toml.parse_str_array(raw,&vals,&scratch) !_ { return 0 }
+ vals.len
+""", []
+    fill = """fill(raw str,out *Vec<str>,scratch *Buf) uses alloc:
+ out.push(raw)
+ out.push(scratch.as_str())
+"""
+    local = fill + """read(raw str) uint uses alloc:
+ use vals=vec.new<str>()
+ use scratch=str.buf_from("text")
+ fill(raw,&vals,&scratch)
+"""
+    yield "local_output", local + " vals[1].len\n", []
+    yield "local_output_stale", local + " scratch.clear()\n vals[1].len\n", [("E130", 9, 2)]
+    yield "external_output", fill + """write(raw str,out *Vec<str>) uses alloc:
+ use scratch=str.buf_from("text")
+ fill(raw,out,&scratch)
+""", [("E122", 6, 2)]
+    yield "publish_output", local.replace("read(raw str) uint", "write(raw str,out *Vec<str>)") + (
+        " out.push(vals[1])\n"
+    ), [("E122", 8, 2)]
+
+    table = """import std/toml
+read(raw str) uint uses alloc:
+ use fields=vec.new<toml.Kv>()
+ use pool=str.buf_new()
+ toml.parse_inline_table(raw,&fields,&pool) !_ { return 0 }
+"""
+    yield "local_string_record", table + " fields[0].val.len\n", []
+    yield "stale_string_record", table + " pool.clear()\n fields[0].val.len\n", [("E130", 7, 2)]
+    prefix = "struct Box: values Vec<str>\n"
+    writer = local.replace("read(raw str) uint", "write(raw str,dst *Box)")
+    yield "publish_field", prefix + writer + " dst.values.push(vals[1])\n", [("E122", 9, 2)]
+    alias = """struct Alias: slot *Vec<str>
+ref(dst *Box) Alias: Alias{slot=&dst.values}
+"""
+    yield "publish_pointer_field", prefix + alias + writer + (
+        " ref_out=ref(dst)\n ref_out.slot.push(vals[1])\n"
+    ), [("E122", 12, 2)]
+    yield "publish_choice", prefix + "struct Part: data Buf\n" + writer + (
+        ' use alt=Part{data=str.buf_from("a")}\n'
+        " first=alt.data.as_str()\n dst.values.push(if raw.len==1: first else: vals[1])\n"
+    ), [("E122", 12, 2)]
+    yield "local_nested_output", prefix + "struct Outer: id str,inner Box\n" + local + (
+        " out=Outer{id=raw}\n out.inner.values.push(vals[1])\n out.inner.values.len\n"
+    ), []
+
+
 def addressed_vectors():
+    yield from local_dual_source()
     prefix = '''import std/vec
 struct Item: data uint[2]
 struct Work: item *Item, out Vec<uint>, spare Vec<uint>

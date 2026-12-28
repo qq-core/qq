@@ -102,7 +102,10 @@ fn store_edge(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, edge: supe
             let param_ptr = root_kind(dk) == SC_ROOT_PARAM && (root_only(dk) == self_root || dst_expr.is_none_or(|id|
                 matches!(c.types.get(c.ty_of(id)), Ty::Ptr { .. } | Ty::Slice { .. })));
             let direct = installed && edge.dst_path == 0 && dst_expr.is_some_and(|id| matches!(c.types.get(c.ty_of(id)), Ty::Ptr { .. }));
-            let escaped = root_kind(dk) == SC_ROOT_GLOBAL || param_ptr || (!local_storage && reach::external(&old, dk, None, direct));
+            let escaped = root_kind(dk) == SC_ROOT_GLOBAL || param_ptr
+                || (!local_storage && reach::external(&old, dk, None, direct)
+                    && !reach::direct_text_vector(c, cfg, st, facts, &old, (dk, dst_expr), &content.deps))
+                || (edge.dst_slot == 0 && reach::projected_receiver(c, cfg, &old, dst, dst_expr, &content.deps));
             if escaped { loans::escape(c, cfg, st, op, src_expr, (target, origin), out); }
         }
     }
