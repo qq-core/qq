@@ -196,8 +196,9 @@ def case_names(path):
     return list(mir_test_labels.names((ROOT / path).read_bytes()))
 
 
-def tests(compiler, target, files):
-    out = run(compiler, "test", "--json", "--release", "--warn-leaks", "-t", target, *files)
+def tests(compiler, target, files, *, verify_output=False):
+    verification = ("--verify-output",) if verify_output else ()
+    out = run(compiler, "test", "--json", "--release", "--warn-leaks", *verification, "-t", target, *files)
     report = json.loads(out)
     expected = Counter((path, name) for path in files for name in case_names(path))
     cases = report["cases"]
@@ -446,12 +447,14 @@ def main():
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--tests-only", nargs="+", metavar="FILE",
                         help="run repo-relative test files without the C11 oracle")
+    parser.add_argument("--verify-output", action="store_true",
+                        help="verify the x86-64 test drivers before running them")
     args = parser.parse_args()
     files = args.tests_only or TESTS
     with tempfile.TemporaryDirectory(prefix="qq_mir_") as td:
         tmp = Path(td)
         tests(seed_copy(tmp, args.qqc.resolve()), "interp", files)
-        tests(args.qq.resolve(), "x86_64-linux", files)
+        tests(args.qq.resolve(), "x86_64-linux", files, verify_output=args.verify_output)
         if args.tests_only:
             return
         driver, src, c, exe = (tmp / name for name in ("driver", "sample.qq", "out.c", "out"))
