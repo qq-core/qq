@@ -22,19 +22,18 @@ func number(field []byte) uint64 {
 	return n
 }
 
-func main() {
-	input, err := os.ReadFile(os.Args[1])
-	if err != nil {
-		panic(err)
-	}
+func collectReports(input []byte) map[string]*report {
 	reports := make(map[string]*report)
 	tab := []byte{'\t'}
 	for len(input) > 0 {
 		route, rest, _ := bytes.Cut(input, tab)
 		status, rest, _ := bytes.Cut(rest, tab)
 		size, rest, _ := bytes.Cut(rest, tab)
-		latency, rest, _ := bytes.Cut(rest, []byte{'\n'})
+		latency, rest, terminated := bytes.Cut(rest, []byte{'\n'})
 		input = rest
+		if terminated {
+			latency = bytes.TrimSuffix(latency, []byte{'\r'})
+		}
 		r := reports[string(route)]
 		if r == nil {
 			r = &report{}
@@ -46,12 +45,21 @@ func main() {
 		r.total += number(size)
 		r.times = append(r.times, number(latency))
 	}
+	return reports
+}
 
+func main() {
+	input, err := os.ReadFile(os.Args[1])
+	if err != nil {
+		panic(err)
+	}
+	reports := collectReports(input)
 	for _, route := range slices.Sorted(maps.Keys(reports)) {
 		r := reports[route]
 		slices.Sort(r.times)
 		n := len(r.times)
 		percentile := func(p int) uint64 { return r.times[(n*p-1)/100] }
-		fmt.Printf("%s\t%d\t%d\t%d\t%d\t%d\t%d\n", route, n, r.errors, r.total, percentile(50), percentile(95), percentile(99))
+		fmt.Printf("%s\t%d\t%d\t%d\t%d\t%d\t%d\n",
+			route, n, r.errors, r.total, percentile(50), percentile(95), percentile(99))
 	}
 }
