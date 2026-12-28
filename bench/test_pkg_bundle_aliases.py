@@ -1,13 +1,51 @@
 #!/usr/bin/env python3
-"""Check which native objects package aliases can share."""
+"""Check which C snapshots and native objects package aliases can share."""
 import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def fixture_parent():
+    # Both compilers skip temporary paths containing '=' when mapping C source paths.
+    if os.name == "posix":
+        for base in (tempfile.gettempdir(), os.getenv("TMP"), os.getenv("TEMP"), "/tmp", "/var/tmp"):
+            if not base or not Path(base).is_dir():
+                continue
+            if "=" not in str(Path(base).resolve()) and os.access(base, os.W_OK | os.X_OK):
+                return base
+        raise RuntimeError("no usable temporary directory for the C staging check")
+    return None
+
+
+def trace_staging(root, config):
+    # Count copies when Clang sees the source, before the compiler removes its temporary trees.
+    tools, temp, log = root / "tools", root / "temp", root / "staged"
+    tools.mkdir()
+    temp.mkdir()
+    clang = shutil.which("clang")
+    if not clang:
+        raise AssertionError("native builds require clang")
+    wrapper = tools / "clang"
+    wrapper.write_text(
+        '#!/bin/sh\n'
+        'for arg do\n'
+        '  if [ "$arg" != "${arg%/bridge.c}" ]\n  then\n'
+        '    find "$QQ_TEST_TEMP" -type f -name bridge.c -print >> "$QQ_TEST_LOG" || exit 1\n'
+        '    break\n'
+        '  fi\n'
+        'done\n'
+        'exec "$QQ_TEST_CLANG" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    config.update(PATH=f"{tools}{os.pathsep}{config.get('PATH', os.defpath)}", TMPDIR=str(temp),
+                  QQ_TEST_TEMP=str(temp), QQ_TEST_LOG=str(log), QQ_TEST_CLANG=os.path.abspath(clang))
+    return log
 
 
 def exercise(root, qq, compiler, stage, case):
@@ -27,21 +65,27 @@ def exercise(root, qq, compiler, stage, case):
     app_base = 'name="app"\n'
     first = '[deps]\nfirst={path="../bridge"}\n'
     second = 'second={path=".././bridge/."}\n'
-    grants = '[allow-unsafe]\nfirst=["extern"]\nsecond=["extern"]\n'
+    first_grant = '[allow-unsafe]\nfirst=["extern"]\n'
+    grants = first_grant + 'second=["extern"]\n'
     manifest = app / "qq.toml"
     manifest.write_text(app_base + first + second + grants)
     source = app / "src/main.qq"
     cache = root / "cache"
-    config = dict(os.environ, QQ_HOME=str(root / "home"), QQ_CACHE=str(cache),
+    config = dict(os.environ, TMPDIR=str(root), QQ_HOME=str(root / "home"), QQ_CACHE=str(cache),
                   QQ_CACHE_DIR=str(root / "checks"), QQ_STD=str(ROOT / "std"))
 
     def run(args, error=None):
         result = subprocess.run(args, cwd=app, env=config, capture_output=True, text=True, timeout=60)
-        if error is None:
-            assert result.returncode == 0, (stage, args, result.stdout, result.stderr)
-        else:
-            assert result.returncode != 0 and error in result.stderr, (stage, args, result)
+        if error is None and result.returncode != 0:
+            raise AssertionError((stage, args, result.stdout, result.stderr))
+        if error is not None and (result.returncode == 0 or error not in result.stderr):
+            raise AssertionError((stage, args, error, result))
         return result
+
+    def package(command):
+        result = json.loads(run([qq, command, "--json"]).stdout)
+        if not result["ok"] or result["n"] != 2:
+            raise AssertionError((stage, command, result))
 
     def build(name, *, extra="", answer=17, error=None):
         declarations = 'extern "qq_alias_constant" alias_value() i32\n'
@@ -57,17 +101,29 @@ def exercise(root, qq, compiler, stage, case):
         run([compiler, "build", "-t", "native", "src/main.qq", "-o", output], error)
         if error is None:
             run([output])
+        if pinfile.read_bytes() != lock:
+            raise AssertionError((stage, name, "build changed qq.lock"))
 
-    assert json.loads(run([qq, "sync", "--json"]).stdout)["n"] == 2
+    package("sync")
     pinfile = app / "qq.lock"
     lock = pinfile.read_bytes()
     if case in ("all", "live"):
+        original = config.copy()
+        log = trace_staging(root, config) if os.name == "posix" else None
+        manifest.write_text(app_base + first + second + first_grant)
+        build("live-missing-grant", error="link_requires_extern:second")
+        manifest.write_text(app_base + first + second + grants)
         build("live")
+        config = original
+        if log is not None:
+            copies = sorted(set(log.read_text().splitlines())) if log.exists() else []
+            if len(copies) != 1:
+                raise AssertionError((stage, "expected one staged bridge.c", copies))
         print(f"PASS {stage} shares C objects across live aliases", flush=True)
         if case == "live":
             return
 
-    assert json.loads(run([qq, "vendor", "--json"]).stdout)["n"] == 2
+    package("vendor")
     if case in ("all", "mixed"):
         manifest.write_text(app_base + first + grants)
         c_source.write_text("int qq_live_constant(void) { return 23; }\n")
@@ -82,7 +138,7 @@ def exercise(root, qq, compiler, stage, case):
     second_copy = app / "vendor/second"
     if case in ("all", "vendor"):
         build("vendor")
-        manifest.write_text(app_base + grants.replace('second=["extern"]\n', ""))
+        manifest.write_text(app_base + first_grant)
         build("missing-grant", error="link_requires_extern:second")
         manifest.write_text(app_base + grants)
         (second_copy / "bridge.c").write_text("int qq_alias_constant(void) { return 19; }\n")
@@ -94,7 +150,6 @@ def exercise(root, qq, compiler, stage, case):
         (second_copy / "branch/leaf").mkdir(parents=True)
         build("layout", extra="layout", answer=46)
         print(f"PASS {stage} keeps different staged directory layouts separate", flush=True)
-    assert pinfile.read_bytes() == lock
 
 
 if __name__ == "__main__":
@@ -104,7 +159,7 @@ if __name__ == "__main__":
     parser.add_argument("--stage", choices=("both", "selfhost", "stage0"), default="both")
     parser.add_argument("--case", choices=("all", "live", "vendor", "mixed", "layout"), default="all")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="qq-bundle-aliases-") as directory:
+    with tempfile.TemporaryDirectory(prefix="qq-bundle-aliases-", dir=fixture_parent()) as directory:
         for stage, compiler in (("selfhost", args.qq), ("stage0", args.qqc)):
             if args.stage in ("both", stage):
                 exercise(Path(directory).resolve() / stage, args.qq.resolve(), compiler.resolve(), stage, args.case)

@@ -7,7 +7,7 @@ mod bundles;
 #[path = "link_manifest/pkg_config.rs"]
 mod pkg_config;
 pub use bundles::BundleStage;
-use bundles::{BundleIdentity, stage_bundles, valid_bundle_path};
+use bundles::{stage_bundles, valid_bundle_path};
 use pkg_config::{Mode, tokens};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -23,7 +23,6 @@ struct Spec {
     c_sources: Vec<String>,
     include_dirs: Vec<String>,
     bundle_root: Option<String>,
-    bundle_identity: Option<BundleIdentity>,
 }
 
 fn valid_config(name: &str) -> bool {
@@ -286,11 +285,8 @@ pub(super) fn collect(mf: &Manifest, packages: &[String], opt: &str, debug: bool
         flags.append(dir, spec, &mut queries)?;
     }
     // Resolve every SDK before handing bundled sources to the C compiler.
-    let mut compiled = BTreeSet::new();
     for (_, spec) in specs {
-        if let (Some(identity), Some(root)) = (spec.bundle_identity, spec.bundle_root.as_deref())
-            && compiled.insert(identity)
-        {
+        if let Some(root) = spec.bundle_root.as_deref() {
             flags.objects.extend(stage.compile_sources(
                 Path::new(root), &spec.c_sources, &spec.include_dirs, opt, debug,
             )?);

@@ -1,4 +1,5 @@
 use super::Spec;
+use std::collections::BTreeSet;
 use std::collections::hash_map::RandomState;
 use std::fs;
 use std::hash::{BuildHasher, Hash, Hasher};
@@ -102,19 +103,16 @@ pub(super) fn valid_bundle_path(path: &str, is_dir: bool) -> bool {
 #[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum BundleOrigin {
     Live(PathBuf),
-    Pinned(String),
+    Pinned {
+        pin: String,
+        digest: String,
+        empty_dirs: Vec<PathBuf>,
+    },
 }
 
 #[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
-struct BundleContents {
+struct BundleIdentity {
     origin: BundleOrigin,
-    digest: String,
-    empty_dirs: Vec<PathBuf>,
-}
-
-#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) struct BundleIdentity {
-    contents: BundleContents,
     sources: Vec<String>,
     includes: Vec<String>,
     header_queries: Vec<String>,
@@ -123,6 +121,7 @@ pub(super) struct BundleIdentity {
 #[derive(Default)]
 pub struct BundleStage {
     roots: Vec<PathBuf>,
+    staged: BTreeSet<BundleIdentity>,
 }
 
 impl Drop for BundleStage {
@@ -134,20 +133,29 @@ impl Drop for BundleStage {
 }
 
 impl BundleStage {
+    fn first(&mut self, origin: BundleOrigin, spec: &Spec) -> bool {
+        self.staged.insert(BundleIdentity {
+            origin,
+            sources: spec.c_sources.clone(),
+            includes: spec.include_dirs.clone(),
+            header_queries: spec.pkg_config_headers.clone(),
+        })
+    }
+
     fn create(
         &mut self,
-        package: &Path,
+        root: PathBuf,
         package_roots: &[PathBuf],
         expected_sha: Option<&str>,
-    ) -> Result<(PathBuf, BundleContents), String> {
-        let root =
-            fs::canonicalize(package).map_err(|_| format!("missing:{}", package.display()))?;
+    ) -> Result<(PathBuf, String, Vec<PathBuf>), String> {
         let (before, bundle_before) = crate::cli::pkg_tree::hash_package_hashes(&root)?;
         if expected_sha.is_some_and(|sha| sha != before) {
             return Err("sha_mismatch".into());
         }
         let mut roots = package_roots.to_vec();
-        if !roots.contains(&root) { roots.push(root.clone()); }
+        if !roots.contains(&root) {
+            roots.push(root.clone());
+        }
         let stage_root = create_stage_root(&roots)?;
         let path = stage_root.join("package");
         if let Err(error) = create_stage_dir(&path) {
@@ -172,13 +180,7 @@ impl BundleStage {
                 "link_bundle_changed".into()
             });
         }
-        let origin = match expected_sha {
-            Some(pin) => BundleOrigin::Pinned(pin.into()),
-            None => BundleOrigin::Live(root),
-        };
-        // File paths and empty leaf directories describe the staged directory tree.
-        empty_dirs.sort_unstable();
-        Ok((path, BundleContents { origin, digest: staged, empty_dirs }))
+        Ok((path, staged, empty_dirs))
     }
 
     pub(super) fn compile_sources(
@@ -341,14 +343,19 @@ pub(super) fn stage_bundles(
     if spec.c_sources.is_empty() && spec.include_dirs.is_empty() {
         return Ok(());
     }
-    let (root, contents) = stage.create(dir, package_roots, expected_sha)?;
-    if !spec.c_sources.is_empty() {
-        spec.bundle_identity = Some(BundleIdentity {
-            contents,
-            sources: spec.c_sources.clone(),
-            includes: spec.include_dirs.clone(),
-            header_queries: spec.pkg_config_headers.clone(),
-        });
+    let source = fs::canonicalize(dir).map_err(|_| format!("missing:{}", dir.display()))?;
+    // All live aliases with the same declarations use one snapshot for this build.
+    if expected_sha.is_none() && !stage.first(BundleOrigin::Live(source.clone()), spec) {
+        return Ok(());
+    }
+    let (root, digest, mut empty_dirs) = stage.create(source, package_roots, expected_sha)?;
+    if let Some(pin) = expected_sha {
+        // Check every pinned copy. File hashes alone omit empty directory layouts.
+        empty_dirs.sort_unstable();
+        let origin = BundleOrigin::Pinned { pin: pin.into(), digest, empty_dirs };
+        if !stage.first(origin, spec) {
+            return Ok(());
+        }
     }
     for path in &mut spec.c_sources {
         *path = checked_path(&root, path, false)?;
