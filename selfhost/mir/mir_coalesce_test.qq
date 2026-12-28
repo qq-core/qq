@@ -6,6 +6,7 @@ import mir_a64
 import mir_rv64
 import mir_flow
 import mir_native
+import mir_entry
 import rv_common
 import mir_locations
 import mir_opt
@@ -385,3 +386,99 @@ test "fanout backups preserve native immediate forms through latch placement":
     before=_words(cpu,&m,&p)
     after=_words(mir_rv64.Emit{a=rv_common.Asm{rv64=true short_br=true}},&m,&q)
    assert(after+(live as uint)<=before)
+
+_place_body<T>(cpu T,m const *Mir,p const *Plan,first,checks uint) uint uses alloc:
+ use g=mir_native.Function<T>{=cpu external=true}
+ g.cpu.entry.active=true;g.cpu.entry.first=first
+ for i..p.regs: g.cpu.entry.home[i]=first+i
+ for i..m.blocks[0].params: g.cpu.entry.args.push(mir_entry.Argument{slot=i off=ast.NO})
+ assert(mir_flow.emit(&g,m,p)&&g.traps.len==checks)
+ if checks!=0: assert(g.traps[0].inst==2&&g.traps[0].label==DIV_ZERO)
+ g.cpu.a.words.len
+
+test "a final write goes straight to the return register after the earlier division":
+ use m=Mir{result=NUM}
+ use p=Plan{regs=2}
+ _=m.start()
+ a=m.param(NUM);b=m.param(NUM)
+ p.steps.push(Step{save=ABSENT});p.steps.push(Step{dst=1 save=ABSENT})
+ q=m.add(Inst{op=ast.BO_DIV ty=NUM x=a y=b})
+ p.steps.push(Step{x=0 y=1 save=ABSENT})
+ r=m.add(Inst{op=ast.BO_SUB ty=NUM x=b y=q})
+ p.steps.push(Step{dst=1 x=1 y=0 save=ABSENT})
+ m.blocks[0].term=Exit{kind=RET value=r}
+ p.tails.push(Tail{value=1})
+ next=_clone_plan(&p)
+ assert(mir_coalesce.place_writes(&m,&next,home=0))
+ combined=_clone_plan(&p)
+ assert(mir_coalesce.coalesce_entry(&m,&combined,0,64))
+ assert(combined.steps[r]==next.steps[r]&&combined.tails[0]==next.tails[0])
+ _check(&m,&p,&next)
+ assert(next.tails[0].value==0&&next.steps[r]==Step{dst=0 x=1 y=0 save=ABSENT})
+ for x in [0,1,1<<63,~0]:
+  for y in [0,1,3,~0]:
+   _compare(&m,&p,&next,[x,y])
+   out=run(&m,&next,[x,y],[],3)
+   if y==0: assert(out.status==DIV_ZERO)
+   else: assert(out.status==DONE&&out.value==y-x/y)
+ assert(_place_body(mir_a64.Emit{},&m,&p,0,1)==_place_body(mir_a64.Emit{},&m,&next,0,1)+1)
+ old=mir_rv64.Emit{a=rv_common.Asm{rv64=true short_br=true}}
+ new=mir_rv64.Emit{a=rv_common.Asm{rv64=true short_br=true}}
+ assert(_place_body(old,&m,&p,10,1)==_place_body(new,&m,&next,10,1)+1)
+
+test "both arms can lose a copy without crossing a requested move floor":
+ use m=Mir{result=NUM}
+ use p=Plan{regs=3}
+ _=m.start()
+ x=m.param(NUM);y=m.param(NUM)
+ bit=m.add(Inst{op=ast.BO_LT ty=BIT =x =y})
+ r=m.add(Inst{op=ast.BO_SUB ty=NUM =x =y})
+ p.steps.extend_slice([Step{save=ABSENT},Step{dst=1 save=ABSENT},Step{dst=2 y=1 save=ABSENT},
+  Step{y=1 save=ABSENT}])
+ yes=m.edge(1,[r]);no=m.edge(2,[r])
+ m.blocks[0].term=Exit{kind=BRANCH value=bit =yes =no}
+ p.moves.extend_slice([Move{dst=1},Move{dst=1}])
+ p.tails.push(Tail{value=2 yes=Route{end=1} no=Route{first=1 end=2}})
+ b=m.start();a=m.param(NUM)
+ p.steps.push(Step{dst=1 save=ABSENT})
+ m.blocks[b].term=Exit{kind=RET value=a}
+ p.tails.push(Tail{value=1})
+ b=m.start();a=m.param(NUM);n=m.lit(7)
+ r=m.add(Inst{op=ast.BO_XOR ty=NUM x=a y=n})
+ p.steps.extend_slice([Step{dst=1 save=ABSENT},Step{save=ABSENT},Step{x=1 save=ABSENT}])
+ m.blocks[b].term=Exit{kind=RET value=r}
+ p.tails.push(Tail{value=0})
+ for mode..3:
+  next=_clone_plan(&p)
+  floor=if mode==1: 1 else: 0
+  fixed=if mode==2: 1<<1 else: 0
+  assert(mir_coalesce.place_writes(&m,&next,move_floor=floor,fixed=fixed))
+  _check(&m,&p,&next,fixed)
+  assert(next.moves.len==if mode==0: 0 else: 2)
+  for a in [0,1,1<<63,~0]:
+   for b in [0,1,3,~0]:
+    _compare(&m,&p,&next,[a,b])
+    out=run(&m,&next,[a,b],[],3)
+    assert(out.status==DONE&&out.value==if a<b: a-b else: (a-b)^7)
+
+test "keep later copies from reusing the old home of a folded literal":
+ use m=Mir{result=NUM}
+ use p=Plan{regs=4}
+ _=m.start()
+ x=m.param(NUM);k=m.lit(0xa55000)
+ r=m.add(Inst{op=ast.BO_ADD ty=NUM =x y=k})
+ p.steps.extend_slice([Step{dst=1 save=ABSENT},Step{save=ABSENT},Step{x=1 save=ABSENT}])
+ yes=m.edge(1,[r,x,x])
+ m.blocks[0].term=Exit{kind=JUMP =yes}
+ p.moves.extend_slice([Move{dst=2},Move{src=1},Move{dst=3}])
+ p.tails.push(Tail{yes=Route{end=3}})
+ b=m.start();a=m.param(NUM);_=m.param(NUM);_=m.param(NUM)
+ p.steps.extend_slice([Step{dst=2 save=ABSENT},Step{save=ABSENT},Step{dst=3 save=ABSENT}])
+ m.blocks[b].term=Exit{kind=RET value=a}
+ p.tails.push(Tail{value=2})
+ next=_clone_plan(&p)
+ assert(mir_coalesce.place_writes(&m,&next))
+ _check(&m,&p,&next)
+ assert(next.moves.len==p.moves.len&&next.steps[r].dst==0)
+ for i,v in next.moves: assert(v==p.moves[i])
+ for a in [0,1,1<<63,~0]: _compare(&m,&p,&next,[a])

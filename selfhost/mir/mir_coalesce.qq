@@ -223,6 +223,10 @@ _identity(m const *Mir,v Inst,s Step) bool:
  y=m.code[v.y]
  y.op==LIT&&y.x==((v.op==ast.BO_MUL) as uint)
 
+_three_address(m const *Mir,v Inst,s Step) bool:
+ (s.save==ABSENT&&v.ty==NUM&&!_identity(m,v,s)&&
+  (v.op in ast.BO_ADD,ast.BO_SUB,ast.BO_MUL,ast.BO_AND,ast.BO_OR,ast.BO_XOR))
+
 // A three-address instruction can write a carried value into a spare
 // register without changing its inputs or adding an instruction. Require
 // a jumping latch so edge arguments are its only possible remaining uses.
@@ -248,8 +252,7 @@ _Graph.latch(m const *Mir,p const *Plan,e _Arc,first,n,fixed uint,cost _Cost) _C
   spare=pool&~suffix
   if spare==0: break
   if attempts==0: break
-  if (s.dst<regs&&s.save==ABSENT&&carried&dst!=0&&(suffix|fixed)&dst==0&&v.ty==NUM&&
-   (v.op in ast.BO_ADD,ast.BO_SUB,ast.BO_MUL,ast.BO_AND,ast.BO_OR,ast.BO_XOR)&&!_identity(m,v,s)):
+  if s.dst<regs&&carried&dst!=0&&(suffix|fixed)&dst==0&&_three_address(m,v,s):
    while spare!=0&&attempts!=0:
     alt=ctz(spare);spare&=spare-1;attempts--
     for j in e.first..e.end:
@@ -288,6 +291,103 @@ _Graph.routes(m const *Mir,p const *Plan,n,fixed uint,better,three_address bool)
   if cost.moves<e.cost.moves||cost.ops<e.cost.ops: better=true
   arcs[i].first=first;arcs[i].end=trial.len
  better
+
+struct _ExitWrite: block,dst,yes,no uint
+
+struct _LastWrites:
+ edits Vec<_ExitWrite>
+ home,mask,floor uint
+ removed bool
+
+_LastWrites.close() uses alloc: edits.close()
+
+_copy_homes(p const *Plan,r Route,src uint) uint:
+ choices=0
+ for i in r.first..r.end:
+  v=p.moves[i]
+  if v.src==src&&v.dst<p.regs: choices|=1<<v.dst
+ choices
+
+// Either delete one direct copy or keep the whole route. A later move
+// reading the old home would also change the emitter's local last uses.
+_erase(m const *Mir,p const *Plan,e Edge,r Route,src,dst uint) ?uint:
+ skip=ABSENT;wrote=false
+ for i in r.first..r.end:
+  v=p.moves[i]
+  if v.src==dst: return none
+  if v.src==src||v.dst==dst:
+   if v.src!=src||v.dst!=dst||wrote||skip!=ABSENT: return none
+   skip=i
+  if v.dst==src: wrote=true
+ first=m.blocks[e.target].first
+ for i in first..first+e.count:
+  loc=p.steps[i].dst
+  if loc==src&&!wrote||loc==dst&&skip==ABSENT: return none
+ skip
+
+_LastWrites.prepare(m const *Mir,p const *Plan,n uint) bool uses alloc:
+ room=if floor<p.moves.len: p.moves.len-floor else: 0
+ for i,b in m.blocks:
+  t=b.term
+  if t.kind==RET:
+   if m.result!=NUM||home>=p.regs||mask&(1<<home)!=0||t.value+1!=b.end: continue
+  elif room==0||edges(t)==0: continue
+  if b.end==b.first+b.params: continue
+  id=b.end-1;s=p.steps[id];src=s.dst
+  if src>=p.regs||mask&(1<<src)!=0||!_three_address(m,m.code[id],s): continue
+  if t.kind==RET:
+   if src!=home: edits.push(_ExitWrite{block=i dst=home yes=ABSENT no=ABSENT})
+   continue
+  tail=p.tails[i]
+  choices=_copy_homes(p,tail.yes,src)
+  if t.kind==BRANCH:
+   choices|=_copy_homes(p,tail.no,src)
+   if tail.value<p.regs: choices&=~(1<<tail.value)
+  choices&=~mask
+  while choices!=0:
+   dst=ctz(choices);choices&=choices-1
+   yes=_erase(m,p,t.yes,tail.yes,src,dst) else continue
+   no=ABSENT
+   if t.kind==BRANCH: no=_erase(m,p,t.no,tail.no,src,dst) else continue
+   count=(yes!=ABSENT) as uint+(no!=ABSENT) as uint
+   if count==0||count>room: continue
+   edits.push(_ExitWrite{block=i =dst =yes =no})
+   removed=true;room-=count
+   break
+ edits.len!=0
+
+_compact_route(p *Plan,r Route,first,skip uint) Route:
+ end=first
+ for i in r.first..r.end:
+  if i!=skip {p.moves[end]=p.moves[i];end++}
+ Route{=first =end}
+
+_LastWrites.rename(m const *Mir,p *Plan,n uint):
+ for e in edits:
+  b=m.blocks[e.block]
+  p.steps[b.end-1].dst=e.dst
+  if b.term.kind==RET: p.tails[e.block].value=e.dst
+ if !removed: return
+ next=0;at=0
+ for i,b in m.blocks:
+  if edges(b.term)==0: continue
+  skip=_ExitWrite{yes=ABSENT no=ABSENT}
+  while next<edits.len&&edits[next].block<i: next++
+  if next<edits.len&&edits[next].block==i: skip=edits[next]
+  t=p.tails[i]
+  t.yes=_compact_route(p,t.yes,at,skip.yes);at=t.yes.end
+  if b.term.kind==BRANCH:
+   t.no=_compact_route(p,t.no,at,skip.no);at=t.no.end
+  p.tails[i]=t
+ p.moves.truncate(at)
+
+// Ask only when the target can write integer arithmetic into any register
+// at the same cost. The optional home is for a plain scalar return. The
+// move floor lets the consumer keep a layout selected by the old count.
+pkg place_writes(m const *Mir,p *Plan,home uint=ABSENT,fixed uint=0,move_floor uint=0) bool uses alloc:
+ if home>=p.regs&&p.moves.len<=move_floor: return mir_locations.valid(m,p)
+ use w=_LastWrites{=home mask=fixed floor=move_floor}
+ mir_locations.adjust(m,p,&w)
 
 _Graph.rename(m const *Mir,p *Plan,n uint) uses alloc:
  p.moves.clear()
@@ -334,3 +434,36 @@ _Graph.prepare(m const *Mir,p const *Plan,n uint) bool uses alloc:
  if !changed&&!cycle: return false
  trial.reserve(p.moves.len)
  routes(m,p,n,mask,changed,arithmetic)
+
+struct _EntryWrites:
+ graph _Graph
+ writes _LastWrites
+ layout_limit uint
+ exchanged bool
+
+_EntryWrites.close() uses alloc {graph.close();writes.close()}
+
+_EntryWrites.final_writes(m const *Mir,p const *Plan,n uint) bool uses alloc:
+ span=m.code.len+m.blocks.len
+ if span<layout_limit:
+  floor=layout_limit-span
+  if p.moves.len>=floor: writes.floor=floor
+ if writes.home>=p.regs&&p.moves.len<=writes.floor: return false
+ writes.prepare(m,p,n)
+
+_EntryWrites.prepare(m const *Mir,p const *Plan,n uint) bool uses alloc:
+ if p.moves.len!=0&&(p.regs>=2||p.slots>=2): exchanged=graph.prepare(m,p,n)
+ exchanged||final_writes(m,p,n)
+
+_EntryWrites.rename(m const *Mir,p *Plan,n uint) uses alloc:
+ if exchanged:
+  graph.rename(m,p,n)
+  if !final_writes(m,p,n): return
+ writes.rename(m,p,n)
+
+// Three-address entry points can share one replay for both edits. Keep the
+// layout selected by graph coalescing before placing final writes.
+pkg coalesce_entry(m const *Mir,p *Plan,home,layout_limit uint,fixed uint=0) bool uses alloc:
+ if p.moves.len==0&&home>=p.regs: return mir_locations.valid(m,p)
+ use e=_EntryWrites{graph=_Graph{mask=fixed ret=home} writes=_LastWrites{=home mask=fixed} =layout_limit}
+ mir_locations.adjust(m,p,&e)
