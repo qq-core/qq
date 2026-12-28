@@ -83,8 +83,11 @@ pub(super) fn targets(cfg: &Scfg, st: &State, key: u64, mut fields: u64, targets
 pub(super) fn explicit(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, op: ScfgOp) -> u64 {
     let effects = call_summary(c, sum, op.origin_expr);
     writes(st, effects.glob_mut);
-    let key = place_key(cfg, op.place);
-    if key == root_only(key) && matches!(root_kind(key), SC_ROOT_LOCAL | SC_ROOT_PARAM) { st.vacate(key); }
+    // A projected close leaves the enclosing slot live.
+    if let Some(place) = cfg.places.get(op.place as usize)
+        && place.projection_len == 0 && matches!(place.root_kind, SC_ROOT_LOCAL | SC_ROOT_PARAM) {
+        st.vacate(root_key(cfg, op.place));
+    }
     effects.close_borrow
 }
 

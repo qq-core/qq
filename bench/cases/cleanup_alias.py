@@ -493,6 +493,25 @@ main() uses alloc state:
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
 ))
 
+_ARRAY_CLOSE = """mut total=0
+struct Entry: n uint
+Entry.close() uses state: total+=n
+read() uint uses state:
+ p=&total
+ if true:
+  entries=[Entry{1},Entry{2}]
+  CLOSE
+  p=&total
+ *p
+"""
+CASES += [
+    Case("indexed_close_cleanup", "temporal", "check", "err:E123",
+         _ARRAY_CLOSE.replace("CLOSE", "entries[0].close()"),
+         allow_extra=("E130",), must_contain=("E130",), selfhost_strict=True),
+    Case("whole_array_close_cleanup", "temporal", "check", "pass",
+         _ARRAY_CLOSE.replace("CLOSE", "drop_val(&entries)"), selfhost_strict=True),
+]
+
 _REPLACE = _DRAFT + """Draft.close() uses state { text.close(); _=book.n }
 struct Shelf: note Draft
 shelf(b *Leaf,n uint) Shelf: Shelf{draft(b,n)}

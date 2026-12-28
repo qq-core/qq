@@ -223,11 +223,13 @@ pkg targets(cfg const *Scfg, st const *ScfgState, key, fields uint, extra *Vec<u
    else: extra.push(d.target)
  conflict
 
-pkg explicit(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op ScfgOp) uint uses alloc mem:
+pkg explicit(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,op ScfgOp) uint uses alloc mem:
  cs=call_summary(sm,sum,op.origin_expr)
  writes(st,cs.glob_mut)
- key=place_key(cfg,op.place)
- if key==key_root_only(key) && (key_root_kind(key) in SC_ROOT_LOCAL,SC_ROOT_PARAM): st.vacate(key)
+ // A projected close leaves the enclosing slot live.
+ if op.place<cfg.places.len:
+  p=cfg.places[op.place]
+  if p.projection_n==0&&(p.root_kind in SC_ROOT_LOCAL,SC_ROOT_PARAM): st.vacate(root_key(cfg,op.place))
  cs.close_borrow
 
 // A named replacement needs a closed parameter or an address of inline storage.
