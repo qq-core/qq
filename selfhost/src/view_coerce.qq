@@ -240,13 +240,14 @@ _check_cmp_view(sc *SCtx, id, lhs, sent uint, prev_cv byte, report, unpin bool, 
   state_clear_edges(&st.borrows, sent); state_clear_edges(&st.arena, sent)
   if sent < sc.const_views.len: sc.const_views[sent] = prev_cv
 
+pkg in_reads_bytes(sm *Sema,vt,it_s,it_n uint) bool:
+ for i..it_n: if is_str_cmp(sm,vt,sm.einfo[sm.ctx.ids[it_s+i]].ty): return true
+ false
+
 /// Evaluate lazy `x in [...]` items, moving pending temporary byte owners into their cleanup slots.
 lazy_in_items(sc *SCtx, id, val, it_s, it_n uint, st *State) uses alloc mem io:
  sm = sc.sm; ctx = sm.ctx; vt = sm.einfo[val].ty
- reads = _has_cmp_view(sm, vt, 0)
- if !reads && is_str_buf_ty(sm, vt):
-  for i..it_n:
-   if is_str_cmp(sm, vt, sm.einfo[ctx.ids[it_s + i]].ty) { reads = true; break }
+ reads=_has_cmp_view(sm,vt,0)||(is_str_buf_ty(sm,vt)&&in_reads_bytes(sm,vt,it_s,it_n))
  sent, pcv = _pin_cmp_view(sc, val, reads, st)
  cm=sc.cleanups.len; left=_byte_cleanup(sc,val,true)
  for i..it_n:
@@ -327,83 +328,22 @@ safety_tail_expr(sc *SCtx, sa uint, st *State, dest byte) bool uses alloc mem io
 
 // --- Post-checking AST lowering for `Buf == str` and `Buf in [...]` ---
 
-_cast_str(sm *Sema, eid uint) uint uses alloc:
- if !is_str_buf_ty(sm, sm.einfo[eid].ty): return eid
- typed.cast(sm, eid, T_STR)
+pkg cast_byte_view(sm *Sema,eid uint) uint uses alloc:
+ if !is_str_buf_ty(sm,sm.einfo[eid].ty): return eid
+ typed.cast(sm,eid,T_STR)
 
-_push_if_blk(sm *Sema, start, n uint, fi, ln, col uint) uint uses alloc:
- yes = typed.boolean(sm, true)
- id = sm.ctx.ifs.len
- sm.ctx.ifs.push(IfData{cond=yes th_s=start th_n=n})
- sm.if_var.push(NO); sm.if_ty.push(T_VOID)
- sm.add_typed_expr(Expr{kind=EK_IF a=id file=fi line=ln col=col}, ExprInfo{ty=T_BOOL iface_impl=NO})
-
-_in_temp_owner(sm *Sema, id uint) (uint, uint):
+pkg membership_temp_owner(sm *Sema,id uint) (uint,uint):
  owner=_byte_owner(sm,id)
  (owner,drop_plan.pending_cf(sm,owner))
 
-_find_pend_fid(sm *Sema, owner uint) uint:
- for pd in sm.drops.pend_drops:
-  if pd.eid == owner: return pd.fid
- NO
-
-/// Lower `str.Buf == str`, `str == str.Buf`, `str.Buf == str.Buf`, and `str.Buf in [...]`
-/// by wrapping `Buf` operands in typed `EK_CAST` to `T_STR`, and scoping any temporary `EK_IN`
-/// byte owners into per-item `if true: { use tmp = it; ... }` short-circuit blocks.
-pkg lower_cmp_views(sm *Sema, sites const *Vec<uint>) uses alloc mem:
+/// Lower Buf comparisons only after type, borrow and drop checking.
+pkg lower_cmp_views(sm *Sema,sites const *Vec<uint>) uses alloc mem:
  for eid in *sites:
-  e = sm.ctx.exprs[eid]
-  if e.kind == EK_BINARY:
-   lt = sm.einfo[e.b].ty; rt = sm.einfo[e.c].ty
-   if is_str_cmp(sm, lt, rt) && (is_str_buf_ty(sm, lt) || is_str_buf_ty(sm, rt)):
-    lb = _cast_str(sm, e.b); rb = _cast_str(sm, e.c)
-    sm.ctx.exprs[eid].b = lb
-    sm.ctx.exprs[eid].c = rb
-  elif e.kind == EK_IN:
-   if e.a >= sm.einfo.len: continue
-   if !is_byte_cmp_ty(sm, sm.einfo[e.a].ty): continue
-   v_own, v_cf = _in_temp_owner(sm, e.a)
-   fid = if v_cf != NO: _find_pend_fid(sm, v_own) else: NO
-   has_temp = v_cf != NO
-   if !has_temp:
-    for j..e.c:
-     io, icf = _in_temp_owner(sm, sm.ctx.ids[e.b + j])
-     if icf != NO { has_temp = true; fid = _find_pend_fid(sm, io); break }
-   if !has_temp:
-    va = _cast_str(sm, e.a); sm.ctx.exprs[eid].a = va
-    for j..e.c { ic = _cast_str(sm, sm.ctx.ids[e.b + j]); sm.ctx.ids[e.b + j] = ic }
-    continue
-   if fid == NO: continue
-   start = sm.ctx.ids.len
-   val_e = e.a
-   if v_cf != NO:
-    val_e = drop_emit.bind_view(sm,fid,e.a,v_own,v_cf)
-    if v_own != e.a: val_e = drop_emit.bind_value(sm,fid,val_e,NO)
-   else:
-    vc = _cast_str(sm, e.a)
-    val_e = drop_emit.bind_value(sm,fid,vc,NO)
-   // Item blocks append their own statements. Reserve the outer tail first
-   // so each item runs once and only if the earlier comparisons failed.
-   tail = sm.ctx.ids.len; sm.ctx.ids.push(NO)
-   v_str = _cast_str(sm, val_e)
-   chain = NO
-   for j..e.c:
-    it = sm.ctx.ids[e.b + j]
-    io, icf = _in_temp_owner(sm, it)
-    cmp = NO
-    if icf != NO:
-     ist = sm.ctx.ids.len
-     bound = drop_emit.bind_view(sm,fid,it,io,icf)
-     ie = _cast_str(sm,bound)
-     eq = typed.binary(sm, BO_EQ, v_str, ie, T_BOOL)
-     es = typed.expr_stmt(sm, eq); sm.ctx.ids.push(es)
-     cmp = _push_if_blk(sm, ist, sm.ctx.ids.len - ist, e.file, e.line, e.col)
-    else:
-     ic = _cast_str(sm, it)
-     cmp = typed.binary(sm, BO_EQ, v_str, ic, T_BOOL)
-    chain = if chain == NO: cmp else: typed.binary(sm, BO_LOR, chain, cmp, T_BOOL)
-   if chain == NO: chain = typed.boolean(sm, false)
-   cs = typed.expr_stmt(sm, chain); sm.ctx.ids[tail] = cs
-   blk = _push_if_blk(sm, start, tail + 1 - start, e.file, e.line, e.col)
-   sm.ctx.exprs[eid] = sm.ctx.exprs[blk]
-   sm.einfo[eid] = sm.einfo[blk]
+  e=sm.ctx.exprs[eid]
+  if e.kind==EK_BINARY:
+   lt=sm.einfo[e.b].ty;rt=sm.einfo[e.c].ty
+   if is_str_cmp(sm,lt,rt)&&(is_str_buf_ty(sm,lt)||is_str_buf_ty(sm,rt)):
+    lb=cast_byte_view(sm,e.b);rb=cast_byte_view(sm,e.c)
+    sm.ctx.exprs[eid].b=lb
+    sm.ctx.exprs[eid].c=rb
+  elif e.kind==EK_IN: view_membership.lower(sm,eid,e)

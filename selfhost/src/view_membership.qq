@@ -1,0 +1,81 @@
+/// Materialize per-item byte or address comparisons and their lazy cleanups.
+import ast.*;import tys.*
+
+// EK_IN.r1 keeps the one-based local ID only when the subject needs both forms.
+pkg reserve_subject(fc *chk.FnCtx,id uint,e Expr):
+ sm=fc.sm
+ sm.einfo[id].r1=0
+ vt=sm.einfo[e.a].ty
+ if !fc.report||!view_coerce.is_str_buf_ty(sm,vt)||!sm.is_ptr(vt): return
+ addr=false;bytes=false
+ for j..e.c:
+  rt=sm.einfo[sm.ctx.ids[e.b+j]].ty
+  if rt!=NO&&sm.is_ptr(rt): addr=true
+  elif view_coerce.is_str_cmp(sm,vt,rt): bytes=true
+  if addr&&bytes:
+   fc.next_lid++
+   sm.einfo[id].r1=fc.next_lid
+   return
+
+_block(sm *Sema,start,n uint,e Expr) uint uses alloc:
+ yes=typed.boolean(sm,true)
+ id=drop_emit.push_if(sm,IfData{cond=yes th_s=start th_n=n})
+ sm.add_typed_expr(Expr{kind=EK_IF a=id file=e.file line=e.line col=e.col},ExprInfo{ty=T_BOOL iface_impl=NO})
+
+_pending_fn(sm *Sema,owner uint) uint:
+ for pd in sm.drops.pend_drops:
+  if pd.eid==owner: return pd.fid
+ NO
+
+pkg lower(sm *Sema,id uint,e Expr) uses alloc mem:
+ if e.a>=sm.einfo.len: return
+ vt=sm.einfo[e.a].ty
+ if !view_coerce.is_byte_cmp_ty(sm,vt): return
+ slot=sm.einfo[id].r1
+ if slot==0&&sm.is_ptr(vt)&&!view_coerce.in_reads_bytes(sm,vt,e.b,e.c): return
+ owner,cf=view_coerce.membership_temp_owner(sm,e.a)
+ has_temp=cf!=NO
+ fid=if has_temp: _pending_fn(sm,owner) else: NO
+ if !has_temp:
+  for j..e.c:
+   io,icf=view_coerce.membership_temp_owner(sm,sm.ctx.ids[e.b+j])
+   if icf!=NO {has_temp=true;fid=_pending_fn(sm,io);break}
+ if slot==0&&!has_temp:
+  subject=view_coerce.cast_byte_view(sm,e.a)
+  sm.ctx.exprs[id].a=subject
+  for j..e.c:
+   i=e.b+j;v=view_coerce.cast_byte_view(sm,sm.ctx.ids[i]);sm.ctx.ids[i]=v
+  return
+ if slot==0&&fid==NO: return
+ start=sm.ctx.ids.len
+ subject=e.a
+ if cf!=NO&&fid!=NO: subject=drop_emit.bind_view(sm,fid,subject,owner,cf)
+ if slot!=0:
+  subject=drop_emit.bind_value(sm,fid,subject,NO,slot-1)
+ elif cf==NO:
+  v=view_coerce.cast_byte_view(sm,subject)
+  subject=drop_emit.bind_value(sm,fid,v,NO)
+ elif owner!=e.a: subject=drop_emit.bind_value(sm,fid,subject,NO)
+ // Keep the block tail contiguous while right-hand owner blocks add statements.
+ tail=sm.ctx.ids.len;sm.ctx.ids.push(NO)
+ byte_view=view_coerce.cast_byte_view(sm,subject)
+ chain=NO
+ for j..e.c:
+  item=sm.ctx.ids[e.b+j]
+  by_addr=slot!=0&&sm.is_ptr(sm.einfo[item].ty)
+  io,icf=view_coerce.membership_temp_owner(sm,item)
+  ist=sm.ctx.ids.len
+  scoped=icf!=NO&&fid!=NO
+  rhs=if scoped: drop_emit.bind_view(sm,fid,item,io,icf) else: item
+  if !by_addr: rhs=view_coerce.cast_byte_view(sm,rhs)
+  lhs=if by_addr: subject else: byte_view
+  cmp=typed.binary(sm,BO_EQ,lhs,rhs,T_BOOL)
+  if scoped:
+   es=typed.expr_stmt(sm,cmp);sm.ctx.ids.push(es)
+   cmp=_block(sm,ist,sm.ctx.ids.len-ist,e)
+  chain=if chain==NO: cmp else: typed.binary(sm,BO_LOR,chain,cmp,T_BOOL)
+ if chain==NO: chain=typed.boolean(sm,false)
+ cs=typed.expr_stmt(sm,chain);sm.ctx.ids[tail]=cs
+ blk=_block(sm,start,tail+1-start,e)
+ sm.ctx.exprs[id]=sm.ctx.exprs[blk]
+ sm.einfo[id]=sm.einfo[blk]

@@ -9,8 +9,10 @@ pkg push_if(sm *Sema,data IfData) uint uses alloc:
  sm.if_var.push(NO); sm.if_ty.push(T_VOID)
  id
 
-pkg bind_value(sm *Sema, fid, eid, cf uint) uint uses alloc:
- lid=sm.fns[fid].nlocals; sm.fns[fid].nlocals++
+pkg bind_value(sm *Sema,fid,eid,cf uint,slot uint=NO) uint uses alloc:
+ lid=slot
+ if lid==NO:
+  lid=sm.fns[fid].nlocals;sm.fns[fid].nlocals++
  ty=sm.einfo[eid].ty
  st=if cf==NO: Stmt{kind=SK_DECL a=NO b=eid} else: Stmt{kind=SK_USE a=eid}
  init=typed.stmt(sm,st,StmtInfo{var_id=lid var2_id=NO var_ty=ty extra=cf})

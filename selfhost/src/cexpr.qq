@@ -163,6 +163,7 @@ check_expr_m(fc *FnCtx, id uint, exp uint, mode uint) uint uses alloc mem io:
  if (mode&6)==4&&fc.sm.einfo[id].fallible: err_payload.discard_all(fc,fc.sm.einfo[id],ex)
  if fc.report && !allow_err && fc.sm.einfo[id].fallible:
   safety_chk.emit_e112(fc, id, (mode & MODE_CAUGHT)!=0)
+ if k==EK_IN: view_membership.reserve_subject(fc,id,ex)
  ty
 
 find_with_field(fc *FnCtx, nm str) uint:
