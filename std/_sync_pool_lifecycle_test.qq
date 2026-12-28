@@ -63,20 +63,58 @@ test "Pool.close releases wait_flag callers":
  assert(detached&&closed_before_flag&&wait_done.load()==1)
 
 
-test "Pool rejects new references while close waits for an admitted caller":
+test "Pool rejects new references and waits until both admitted callers leave":
  p=sync.pool_new(1)?; closed=sync.atomic(0)
  old,ok=p.enter_state(); assert(ok&&old.threads.len==1)
+ _,also=p.enter_state();assert(also)
  a=_PoolCloseArg{p=&p done=&closed}
- ct=sync.spawn(_pool_close_probe_close,(&a) as uint) !_ { p.leave_state(); fail thread }
+ ct=sync.spawn(_pool_close_probe_close,(&a) as uint) !_ {p.leave_state();p.leave_state();fail thread}
  start=time.now()
  while !p.is_closing()&&start.elapsed().ns<1_000_000_000: time.sleep_ms(1)
  sealed=p.is_closing()
  rejected,entered=p.enter_state()
  null_result=(trust { rejected as uint })==0
  if entered: p.leave_state()
+ p.leave_state()
  start=time.now()
  while closed.load()==0&&start.elapsed().ns<20_000_000: time.sleep_ms(1)
  closed_on_lost_ref=closed.load()==1
  waited=!closed_on_lost_ref
  p.leave_state(); _=ct.join()
  assert(sealed&&!entered&&null_result&&waited&&closed.load()==1)
+
+struct _PoolWaitArg: p *sync.Pool,done *sync.Atomic
+_pool_close_probe_wait(raw uint) uses mem sync:
+ a=raw as *_PoolWaitArg;a.p.wait();a.done.store(1)
+
+test "late Pool.wait and close follow their own pool completion":
+ p=sync.pool_new(1)?;q=sync.pool_new(1)?
+ _,held_p=p.enter_state();_,held_q=q.enter_state()
+ assert(held_p&&held_q)
+ close_p=sync.atomic(0)
+ close_q=sync.atomic(0)
+ follow_p=sync.atomic(0)
+ wait_p=sync.atomic(0)
+ wait_q=sync.atomic(0)
+ first=_PoolCloseArg{p=&p done=&close_p};second=_PoolCloseArg{p=&q done=&close_q}
+ follow=_PoolCloseArg{p=&p done=&follow_p};wp=_PoolWaitArg{p=&p done=&wait_p};wq=_PoolWaitArg{p=&q done=&wait_q}
+ a=sync.spawn(_pool_close_probe_close,(&first) as uint) !_ {p.leave_state();q.leave_state();fail thread}
+ b=sync.spawn(_pool_close_probe_close,(&second) as uint) !_ {p.leave_state();q.leave_state();fail thread}
+ while !p.is_closing()||!q.is_closing(): _=0
+ c=sync.spawn(_pool_close_probe_close,(&follow) as uint) !_ {p.leave_state();q.leave_state();fail thread}
+ d=sync.spawn(_pool_close_probe_wait,(&wp) as uint) !_ {p.leave_state();q.leave_state();fail thread}
+ e=sync.spawn(_pool_close_probe_wait,(&wq) as uint) !_ {p.leave_state();q.leave_state();fail thread}
+ while p.parked()==0||q.parked()==0: _=0
+ before=close_p.load()|close_q.load()|follow_p.load()|wait_p.load()|wait_q.load()
+ p.leave_state()
+ _=a.join()
+ _=c.join()
+ _=d.join()
+ other_still_waiting=close_q.load()==0&&wait_q.load()==0
+ q.leave_state();_=b.join();_=e.join()
+ assert(before==0&&other_still_waiting)
+ assert(follow_p.load()==1&&wait_p.load()==1&&wait_q.load()==1)
+ p.wait()
+ p.close()
+ q.wait()
+ q.close()

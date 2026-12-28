@@ -47,7 +47,8 @@ BATCHES = (
     # test_stdlib_qq_fixtures already verifies _http_head on these targets.
     ("std", dict(http=1, _http_te=1, _url_host=1, dns=5, http_frame=6, http_host=3, http_wire=5, ws=2)),
     ("std", dict(rand=1, time=6, uuid=3, log=1, io=1, testing=1, fs=1, _fs_mkdir=1, fs_walk=1)),
-    ("std", {"async": 1, "bufio": 3, "fs_ops": 2, "glob": 2, "kv": 1, "sync": 1}),
+    ("std", {"async": 1, "bufio": 3, "fs_ops": 2, "glob": 2, "kv": 1,
+             "_sync_close": ("the largest open count cannot be mistaken for a drained gate",)}),
     ("tests/qq", dict(csv_core=2, math_ieee=2, regex_semantics=1, template_render=3)),
     ("tests/qq", dict(deque_cap_probe=5, gfx_draw_list=1, owned_map_ordering=4, yaml_document=10)),
     ("tests/qq", dict(MOVED_CASES.values())),

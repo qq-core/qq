@@ -38,8 +38,9 @@ POOL_EXPECTED = Counter({
     (POOL_FILES[2], "Chan closes unread values after slot reuse without closing a received owner"): 1,
     (POOL_INTERNAL_FILES[0], "Pool.close wakes a submit blocked on a full queue"): 1,
     (POOL_INTERNAL_FILES[0], "Pool.close releases wait_flag callers"): 1,
-    (POOL_INTERNAL_FILES[0], "Pool rejects new references while close waits for an admitted caller"): 1,
+    (POOL_INTERNAL_FILES[0], "Pool rejects new references and waits until both admitted callers leave"): 1,
     (POOL_INTERNAL_FILES[1], "Pool.wait covers admitted par_for fast paths"): 1,
+    (POOL_INTERNAL_FILES[0], "late Pool.wait and close follow their own pool completion"): 1,
 })
 HTTP_FILES = ("tests/qq/http_head_transfer_encoding.qq", "std/_http_head.qq")
 HTTP_EXPECTED = Counter({

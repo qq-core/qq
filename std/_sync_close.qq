@@ -1,0 +1,102 @@
+import std/sync: Atomic,Mutex,Cond,mutex,cond
+import std/_core_unsafe as raw
+import std/mem
+
+const _CLOSING=1
+const _DONE=2
+
+struct _Waiter:
+ refs uint
+ next uint
+ ready bool
+ mu Mutex
+ cv Cond
+
+// A follower keeps its registration live until notified. No waiter can unlink itself.
+pkg begin(state const *Atomic) bool uses alloc sync:
+ cur=state.cas(0,_CLOSING)
+ if cur==0: return true
+ if cur!=_DONE: _wait(state,cur)
+ false
+
+_destroy(addr uint) uses alloc sync:
+ w=trust {addr as *_Waiter}
+ raw.retire(&w,0,1)
+
+// Each enrolled record has one reference per caller. No borrow spans the decrement.
+_release(addr uint) uses alloc sync:
+ prev=trust {w=addr as *_Waiter;atomic_sub(&w.refs,1)}
+ if prev==1: _destroy(addr)
+
+_wait(state const *Atomic,cur uint) uses alloc sync:
+ slot=raw.storage<mem.Uninit<_Waiter>>(1)
+ slot.write(_Waiter{refs=2 mu=mutex() cv=cond()})
+ w=trust {slot as *_Waiter}
+ addr=trust {w as uint}
+ while cur!=_DONE:
+  w.next=cur
+  got=state.cas(cur,addr)
+  if got==cur:
+   w.mu.lock()
+   while !w.ready: w.cv.wait(&w.mu)
+   w.mu.unlock()
+   _release(addr)
+   return
+  cur=got
+ // Failed registration never shared the record.
+ _destroy(addr)
+
+// Exchange seals registration and transfers the chain to the teardown owner.
+pkg finish(state const *Atomic) uses alloc sync:
+ addr=state.xchg(_DONE)
+ while addr!=_CLOSING:
+  w=trust {addr as *_Waiter}
+  next=w.next
+  w.mu.lock()
+  w.ready=true
+  w.cv.signal()
+  w.mu.unlock()
+  // Keep the handles live until both sides have finished their runtime calls.
+  _release(addr)
+  addr=next
+
+pkg leave_locked(g const *Atomic,cv *Cond) uses sync:
+ prev=g.sub(1)
+ if prev==raw.CLOSED+1: cv.broadcast()
+pkg leave(g const *Atomic,mu *Mutex,cv *Cond) uses sync:
+ while true:
+  cur=g.load()
+  if (cur&raw.CLOSED)!=0:
+   mu.lock()
+   leave_locked(g,cv)
+   mu.unlock()
+   return
+  if g.cas(cur,cur-1)==cur: return
+
+// Once sealed, no new caller can increment the count. The final
+// participant signals under the same lock used by the waiter.
+pkg drain(ops const *Atomic,mu *Mutex,cv *Cond,mask uint=~raw.CLOSED) uses sync:
+ while (ops.load()&mask)!=0: cv.wait(mu)
+pkg finish_locked(closing const *Atomic,mu *Mutex,cv *Cond) uses alloc sync:
+ mu.unlock()
+ cv.close()
+ mu.close()
+ finish(closing)
+
+pkg wake_and_drain(ops const *Atomic,mu *Mutex,cv *Cond,mask uint) uses sync:
+ mu.lock()
+ cv.broadcast()
+ drain(ops,mu,cv,mask)
+ mu.unlock()
+
+// Only the closer can seal. Before that, admitted callers cannot decrement.
+pkg seal_parking(g const *Atomic,mu *Mutex,cv *Cond) uint uses sync:
+ n=g.add(raw.CLOSED)
+ if n!=0: wake_and_drain(g,mu,cv,~raw.CLOSED)
+ n
+
+test "the largest open count cannot be mistaken for a drained gate":
+ g=raw.word_new(raw.CLOSED-2)
+ assert(raw.enter(&g)&&!raw.enter(&g)&&raw.word_load(&g)==raw.CLOSED-1)
+ raw.seal(&g)
+ assert(!raw.enter(&g)&&raw.word_load(&g)==~uint(0))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Explore a bounded set of gate interleavings in C11 from both compilers."""
+"""Check gate interleavings and competing closes in C11 from both compilers."""
 import argparse
 from pathlib import Path
 import re
@@ -12,12 +12,16 @@ from torture_output import compiler_env, run_cmd, std_path
 # The closer seals the gate. One worker may leave without taking the
 # lock. The other worker always leaves under the lock. Neither worker
 # can rely on a spurious wake, but the closer can receive one.
-# The second scan keeps the first worker and races two real close calls.
+# The close schedule keeps the worker and races real close calls.
 DRIVER = """
 extern gate_scan(run fn(uint),ctx,ops,closing,mh,ch,mu,cv uint) uses mem
 extern gate_actor() uint uses mem
 extern gate_live() uses mem
 extern gate_done() uses mem
+extern gate_pool_scan(closer,waiter,leaver fn(uint),ctx,state,mu,cv,life,exits,closing uint) uses mem
+_gate_pool_close(a uint) uses mem alloc sync {p=a as *Pool;p.close()}
+_gate_pool_wait(a uint) uses mem sync {p=a as *Pool;p.wait()}
+_gate_pool_leave(a uint) uses mem sync {p=a as *Pool;p.leave_state()}
 _gate_actor(a uint) uses mem sync alloc:
  g=a as *Barrier
  who=gate_actor()
@@ -25,15 +29,15 @@ _gate_actor(a uint) uses mem sync alloc:
  elif who==0:
   raw.seal(&g.ops._v)
   g.mu.lock()
-  _drain(&g.ops,&g.mu,&g.cv)
+  gate.drain(&g.ops,&g.mu,&g.cv)
   g.mu.unlock()
   gate_done()
  elif raw.enter(&g.ops._v):
   gate_live()
-  if who==1: _gate_leave(&g.ops,&g.mu,&g.cv)
+  if who==1: gate.leave(&g.ops,&g.mu,&g.cv)
   else:
    g.mu.lock()
-   _gate_leave_locked(&g.ops,&g.cv)
+   gate.leave_locked(&g.ops,&g.cv)
    g.mu.unlock()
 
 // The two-worker scan never fills the counter. Check the last admissible
@@ -52,10 +56,14 @@ _gate_counter_limits() uses sync panic:
   raw.seal(&g)
   assert(!raw.enter(&g)&&raw.word_load(&g)==(live|closed))
 
-gate_driver() uses mem alloc sync panic:
+gate_driver() uses mem alloc io sync panic:
  _gate_counter_limits()
  b=barrier(2)
  gate_scan(_gate_actor,&b as uint,&b.ops as uint,&b.closing as uint,&b.mu.h as uint,&b.cv.h as uint,b.mu.h,b.cv.h)
+ p=pool_new(1) !_ {trap()}
+ st,admitted=p.enter_state();assert(admitted)
+ gate_pool_scan(_gate_pool_close,_gate_pool_wait,_gate_pool_leave,&p as uint,st as uint,
+                st.pmu.h,st.pcv.h,&p._life as uint,&p._wait_exits as uint,&p._close as uint)
 """
 
 # Replace only the runtime operations during the scan. The checks use
@@ -66,31 +74,27 @@ MODEL = r"""#ifdef NDEBUG
 #endif
 #include <assert.h>
 #include <setjmp.h>
+#include <stdbool.h>
 #include <stdio.h>
 
 // Each actor runs the emitted function again from entry. Returning its
 // recorded results reconstructs the local state at its next operation.
 // The function under test writes shared state only through the hooks.
 typedef uint64_t word;
-enum { LOAD, CAS, SUB, LOCK, UNLOCK, PARK, SIGNAL, USE, DRAINED, RETURN,
-       CLAIM, POLL, CHECK, XCHG, TAKE_CV, FREE_CV, TAKE_MU, FREE_MU, PUBLISH };
-static const unsigned teardown[]={TAKE_CV, FREE_CV, TAKE_MU, FREE_MU, PUBLISH};
-enum { ACTORS=3, LIMIT=24, ROWS=1<<18, CLOSERS=(1<<0)|(1<<2),
-       PUBLISHED=sizeof teardown/sizeof *teardown };
+enum { LOAD, CAS, SUB, LOCK, UNLOCK, PARK, SIGNAL, USE, DRAINED, RETURN };
+enum { ACTORS=3, LIMIT=24, ROWS=1<<18 };
 #define CLOSED (UINT64_C(1)<<63)
 typedef struct {
  word count;
  unsigned char reply[ACTORS][LIMIT];
  unsigned n[ACTORS], holder, parked, finished, live, used, drained, spurious;
- unsigned attempts, owner, phase, polled;
 } State;
-_Static_assert(sizeof(State)==sizeof(word)+ACTORS*LIMIT+14*sizeof(unsigned), "unpacked state");
+_Static_assert(sizeof(State)==sizeof(word)+ACTORS*LIMIT+10*sizeof(unsigned), "unpacked state");
 static State *at, seen[ROWS];
 static unsigned char occupied[ROWS];
 static jmp_buf boundary;
 static void (*step)(word);
 static word arg, address, closing, mh, ch, mutex, cond, expected, value;
-static unsigned competing, winners, polls, late;
 static unsigned active, actor, pos, op, states, edges, races, waits, wakes, spurious, ends;
 
 static word event(unsigned kind, word a, word b) {
@@ -103,24 +107,9 @@ static word event(unsigned kind, word a, word b) {
  longjmp(boundary,1);
 }
 static word atomic_event(unsigned kind, word p, word a, word b) {
- if (p==address) {
-  assert(kind==LOAD || kind==CAS || kind==SUB);
-  return event(kind,a,b);
- }
- assert(competing);
- if (p==closing) {
-  assert(kind==LOAD || kind==CAS || kind==PUBLISH);
-  return event(kind==LOAD ? POLL : kind==CAS ? CLAIM : PUBLISH,a,b);
- }
- // Replay exchanges without changing the real handles. Each exchange
- // must take a live handle exactly once, so its reply is predetermined.
- assert((kind==LOAD && p==mh) || (kind==XCHG && (p==mh || p==ch)));
- event(kind==LOAD ? CHECK : p==mh ? TAKE_MU : TAKE_CV,0,b);
- return p==mh ? mutex : cond;
+ assert(p==address);
+ return event(kind,a,b);
 }
-static int closer(unsigned i) { return competing ? (CLOSERS & (1u<<i)) : i==0; }
-word gate_actor(void) { return competing && closer(actor) ? 3 : actor; }
-void gate_live(void) { event(USE,0,0); }
 void gate_done(void) { event(DRAINED,0,0); }
 
 static void request(State *s, unsigned i) {
@@ -154,10 +143,6 @@ static void explore(State *s) {
  assert((s->count&~CLOSED)==(!!(s->live&2)+!!(s->live&4)));
  if (s->finished==(1u<<ACTORS)-1) {
   assert(s->drained && s->count==CLOSED && !s->holder && !s->parked);
-  if (competing) {
-   assert(s->phase==PUBLISHED && s->attempts==CLOSERS);
-   winners|=s->owner;
-  }
   ends++;
   return;
  }
@@ -169,40 +154,11 @@ static void explore(State *s) {
   State t=*s;
   word result=0;
   switch (op) {
-  case CLAIM:
-   assert(closer(i) && expected==0 && value==1 && !(s->attempts&bit));
-   t.attempts|=bit;
-   if (!s->owner) t.owner=bit;
-   else {
-    result=s->phase==PUBLISHED ? 2 : 1;
-    if (result==2) late++;
-   }
-   break;
-  case POLL:
-   assert((s->attempts&bit) && s->owner!=bit);
-   if (s->phase==PUBLISHED) result=2;
-   else {
-    // One failed poll exercises the loop. Repeating it before
-    // publication cannot change the state or enable another actor.
-    if (s->polled) continue;
-    t.polled=1; polls++; result=1;
-   }
-   break;
-  case CHECK:
-   assert(s->owner==bit && !s->phase);
-   break;
-  case TAKE_CV: case FREE_CV: case TAKE_MU: case FREE_MU: case PUBLISH:
-   assert(s->owner==bit && s->count==CLOSED && !s->holder && !s->parked);
-   assert(s->phase<PUBLISHED && teardown[s->phase]==op);
-   assert(value==(op==PUBLISH ? 2 : 0));
-   t.phase++; t.drained=1;
-   break;
   case LOAD: result=s->count; break;
   case CAS:
    result=s->count;
    if (expected!=result) { races++; break; }
-   if (closer(i)) {
-    assert(!competing || s->owner==bit);
+   if (!i) {
     assert(value==(result|CLOSED));
    } else if (value>result) {
     assert(!(result&CLOSED) && !(s->live&bit) && value==result+1);
@@ -220,7 +176,6 @@ static void explore(State *s) {
   case LOCK:
    if (s->holder) continue;
    assert(!s->drained);
-   if (competing && closer(i)) assert(s->owner==bit);
    t.holder=bit;
    break;
   case UNLOCK:
@@ -228,7 +183,7 @@ static void explore(State *s) {
    t.holder=0;
    break;
   case PARK:
-   assert(closer(i) && s->holder==bit && s->count>CLOSED);
+   assert(!i && s->holder==bit && s->count>CLOSED);
    t.holder=0; t.parked=bit; waits++;
    break;
   case SIGNAL:
@@ -246,8 +201,7 @@ static void explore(State *s) {
    break;
   case RETURN:
    assert(!(s->live&bit) && s->holder!=bit);
-   if (competing && closer(i)) assert(s->phase==PUBLISHED);
-   if (!closer(i) && !(s->used&bit)) assert(s->count&CLOSED);
+   if (i && !(s->used&bit)) assert(s->count&CLOSED);
    t.finished|=bit;
    break;
   }
@@ -277,29 +231,58 @@ static void scan(void) {
         states,edges,ends,races,waits,wakes,spurious);
 }
 
+"""
+
+SCHEDULES = tuple(Path(__file__).with_name("fixtures") / name for name in (
+    "sync_close_schedule.c", "sync_pool_schedule.c",
+))
+
+HOOKS = r"""
+word gate_actor(void) { return active ? actor : close_actor==WORKER ? 1 : 3; }
+void gate_live(void) {
+ if (active) event(USE,0,0);
+ else {
+  assert(close_running && close_actor==WORKER);
+  checkpoint(ADMITTED,true);
+ }
+}
 void gate_scan(void (*f)(word),word ctx,word ops,word flag,word ma,word ca,word m,word c) {
  address=ops; closing=flag; mh=ma; ch=ca; mutex=m; cond=c;
  step=f; arg=ctx; active=1;
  scan();
- competing=1;
- scan();
  active=0;
- assert(winners==CLOSERS && polls && late);
- printf("%u waiting polls, %u late claims\n",polls,late);
+ run_close_schedule();
 }
 
-#define qq_at_st(p,v) (active ? (void)atomic_event(PUBLISH,p,0,v) : qq_at_st(p,v))
-#define qq_at_xchg(p,v) (active ? atomic_event(XCHG,p,0,v) : qq_at_xchg(p,v))
-#define qq_cfree(c) (active ? (void)(assert((c)==cond),event(FREE_CV,0,0)) : qq_cfree(c))
-#define qq_mfree(m) (active ? (void)(assert((m)==mutex),event(FREE_MU,0,0)) : qq_mfree(m))
+static word gate_load(word p) {
+ if (active) return atomic_event(LOAD,p,0,0);
+ if (close_running) {
+  assert(p!=closing && "close followers must park without polling");
+  if (p==mh) assert(close_actor==OWNER && close_phase==TAKE_COND);
+ }
+ return pool_load(p);
+}
+
+#define free(p) pool_free((void *)(p))
+#define qq_alloc(n) (assert(pool_actor!=POOL_WAITER),qq_alloc(n))
+#define qq_at_st(p,v) (assert(!active && (!close_running || (p)!=closing)),qq_at_st(p,v))
+#define qq_at_xchg(p,v) (assert(!active),close_running ? close_xchg(p,v) : pool_exchange(p,v))
+#define qq_mnew() (assert(!active && pool_actor!=POOL_WAITER),close_running ? close_new(true) : qq_mnew())
+#define qq_cnew() (assert(!active && pool_actor!=POOL_WAITER),close_running ? close_new(false) : qq_cnew())
+#define qq_mfree(m) (assert(!active),close_running ? close_free(m,true) : pool_mfree(m))
+#define qq_cfree(c) (assert(!active),close_running ? close_free(c,false) : pool_cfree(c))
 #define qq_at_add(p,v) (assert(!active),qq_at_add(p,v))
-#define qq_at_ld(p) (active ? atomic_event(LOAD,p,0,0) : qq_at_ld(p))
-#define qq_cas(p,a,b) (active ? atomic_event(CAS,p,a,b) : qq_cas(p,a,b))
+#define qq_at_ld(p) gate_load(p)
+#define qq_cas(p,a,b) (active ? atomic_event(CAS,p,a,b) : close_running ? close_cas(p,a,b) : qq_cas(p,a,b))
 #define qq_at_sub(p,v) (active ? atomic_event(SUB,p,0,v) : qq_at_sub(p,v))
 #define qq_mlock(m) (active ? (void)(assert((m)==mutex),event(LOCK,0,0)) : qq_mlock(m))
-#define qq_munlock(m) (active ? (void)(assert((m)==mutex),event(UNLOCK,0,0)) : qq_munlock(m))
-#define qq_cwait(c,m) (active ? (void)(assert((c)==cond && (m)==mutex),event(PARK,0,0),event(LOCK,0,0)) : qq_cwait(c,m))
+#define qq_munlock(m) \
+ (active ? (void)(assert((m)==mutex),event(UNLOCK,0,0)) : close_running ? close_unlock(m) : pool_unlock(m))
+#define qq_cwait(c,m) \
+ (active ? (void)(assert((c)==cond && (m)==mutex),event(PARK,0,0),event(LOCK,0,0)) \
+         : close_running ? close_wait(c,m) : pool_wait(c,m))
 #define qq_cbcast(c) (active ? (void)(assert((c)==cond),event(SIGNAL,0,0)) : qq_cbcast(c))
+#define qq_csig(c) (assert(!active),close_running ? close_signal(c) : qq_csig(c))
 """
 
 
@@ -318,18 +301,35 @@ def check(folder, compiler, cc):
     decl = re.findall(r'^extern .*QQ_SYM\("gate_scan"\);$', text, re.M)
     if len(decl) != 1:
         raise ValueError("expected one gate driver declaration")
-    program = text.replace(decl[0], MODEL + "\n" + decl[0])
+    model = MODEL + "".join(path.read_text(encoding="utf-8") for path in SCHEDULES) + HOOKS
+    program = text.replace(decl[0], model + "\n" + decl[0])
     source.write_text(program, encoding="utf-8")
     exe = folder / "replay"
     run(cc, "-O2", "-std=c11", "-pthread", source, "-lm", "-o", exe)
     result = run(exe).strip()
     row = r"\d+ states, \d+ steps, \d+ terminal states, \d+ failed CAS, \d+ waits, \d+ signals, \d+ spurious wakes\n"
-    if not re.fullmatch(row + row + r"\d+ waiting polls, \d+ late claims", result):
+    coverage = "3 followers notified, registration retry and publication race, spurious wake and late close"
+    pool_coverage = "pool drains both unlock tails, close followers wait for disposal"
+    if not re.fullmatch(row + re.escape(coverage + "\n" + pool_coverage), result):
         raise ValueError(f"missing gate coverage for {compiler}")
-    gate, close, coverage = result.splitlines()
+    gate, close, pool = result.splitlines()
     print(f"PASS {compiler.name} gate {gate}")
-    print(f"PASS {compiler.name} competing close {close}, {coverage}")
+    print(f"PASS {compiler.name} competing close {close}")
+    print(f"PASS {compiler.name} {pool}")
     return result
+
+
+def prepare(folder):
+    std = folder / "std"
+    shutil.copytree(std_path(), std)
+    sync = std / "sync.qq"
+    # Run the driver in the same package without exposing any private helpers.
+    code = sync.read_text(encoding="utf-8")
+    code = re.sub(r"^///.*\n", "", code, flags=re.M)
+    sync.write_text(code + DRIVER, encoding="utf-8")
+    (folder / "main.qq").write_text(
+        "import std/sync\nmain() uses mem alloc io sync panic: sync.gate_driver()\n", encoding="utf-8"
+    )
 
 
 def main():
@@ -339,15 +339,8 @@ def main():
     parser.add_argument("--cc", default="clang")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq_gate_") as work:
-        folder = Path(work)
-        std = folder / "std"
-        shutil.copytree(std_path(), std)
-        sync = std / "sync.qq"
-        # Run the driver in the same package without exposing any private helpers.
-        code = sync.read_text(encoding="utf-8")
-        code = re.sub(r"^///.*\n", "", code, flags=re.M)
-        sync.write_text(code + DRIVER, encoding="utf-8")
-        (folder / "main.qq").write_text("import std/sync\nmain() uses mem alloc sync panic: sync.gate_driver()\n", encoding="utf-8")
+        folder = Path(work).resolve()
+        prepare(folder)
         first = check(folder, seed_copy(folder, args.qqc.resolve()), args.cc)
         second = check(folder, args.qq.resolve(), args.cc)
         if first != second:
