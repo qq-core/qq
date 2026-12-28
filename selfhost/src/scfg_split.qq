@@ -134,9 +134,8 @@ pkg thread_capabilities(sm *Sema,ty uint) (bool,bool) uses alloc mem:
  seen.clear()
  (true,check_send_ty(sm,ty,3,&seen)==0)
 
-/// Check whether `eid` is an explicit `EK_SLICE` over a scalar-element array/slice/bytes
-/// with simple side-effect-free bounds.
-pkg extract_split(sm *Sema,fn_id,eid uint,dynamic bool) ?ScfgSplit:
+// Extract an explicit slice over a supported local with simple bounds.
+_extract_split(sm *Sema,fn_id,eid uint,dynamic,guarded bool) ?ScfgSplit:
  if eid==NO||eid>=sm.ctx.exprs.len: return none
  e=sm.ctx.exprs[eid]
  while e.kind==EK_CAST:
@@ -146,7 +145,7 @@ pkg extract_split(sm *Sema,fn_id,eid uint,dynamic bool) ?ScfgSplit:
   eid=e.a;e=sm.ctx.exprs[eid]
  if e.kind!=EK_SLICE||e.a>=sm.einfo.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return none
  bei=sm.einfo[e.a]
- limit=_scalar_limit(sm,bei,dynamic) else return none
+ limit=_local_extent(sm,bei,dynamic,guarded) else return none
  base_key=local_root_key(sm,fn_id,bei.r1)
  lo=_parse_bound(sm,fn_id,e.b,0,bei.r1,limit,dynamic) else return none
  hi=_parse_bound(sm,fn_id,e.c,limit,bei.r1,limit,dynamic) else return none
@@ -154,11 +153,20 @@ pkg extract_split(sm *Sema,fn_id,eid uint,dynamic bool) ?ScfgSplit:
  if (!lo.is_var&&lo.val>limit)||(!hi.is_var&&hi.val>limit): return none
  ScfgSplit{place=NO root=base_key lo=lo hi=hi}
 
-_scalar_limit(sm *Sema,bei ExprInfo,dynamic bool) ?uint:
+_guarded_record(sm *Sema,ty uint) bool:
+ if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT||is_move_ty(sm,ty): return false
+ row=sm.structs[sm.tys[ty].a]
+ // Distinct indices name distinct storage only when the element stride is nonzero.
+ if row.is_opaque||row.size==0: return false
+ for i..row.f_n:
+  if !is_scalar_ty(sm,sm.sfields[row.f_s+i].ty): return false
+ true
+
+_local_extent(sm *Sema,bei ExprInfo,dynamic,guarded bool) ?uint:
  if bei.rk!=RK_LOCAL||bei.ty>=sm.tys.len: return none
  t=sm.tys[bei.ty]
  if t.kind!=K_ARRAY&&!(dynamic&&(t.kind in K_SLICE,K_BYTES)): return none
- if t.kind!=K_BYTES&&!(sm.tys[t.a].kind in K_INT,K_FLOAT,K_BOOL): return none
+ if t.kind!=K_BYTES&&!is_scalar_ty(sm,t.a)&&!(guarded&&_guarded_record(sm,t.a)): return none
  if t.kind==K_ARRAY: t.b else: 0xffff_ffff_ffff_ffff
 
 _parse_bound(sm *Sema,fn_id,id,omitted,root_lid,limit uint,dynamic bool) ?ScfgBound:
@@ -197,7 +205,7 @@ pkg resolve_expr_split(sm *Sema,fn_id uint,st const *ScfgState,eid uint,dynamic 
   lk=local_root_key(sm,fn_id,sm.einfo[e.a].r1)
   si=st.find_split(lk)
   if si!=NO: return st.splits[si]
- sp=extract_split(sm,fn_id,cur,dynamic) else return none
+ sp=_extract_split(sm,fn_id,cur,dynamic,false) else return none
  if (sp.lo.is_var&&st.is_addressed(sp.lo.val))||(sp.hi.is_var&&st.is_addressed(sp.hi.val))||st.is_addressed(sp.root):
   return none
  sp
@@ -218,13 +226,13 @@ _offset(sm *Sema,id uint) ?uint:
 _region(sm *Sema,fid,id uint) ?scfg_rel.Region:
  a=sm.ctx.exprs[id]
  if a.kind==EK_SLICE:
-  s=extract_split(sm,fid,id,true) else return none
+  s=_extract_split(sm,fid,id,true,true) else return none
   return scfg_rel.Region{root=s.root lo=s.lo hi=s.hi}
  if a.kind!=EK_ADDROF||a.a>=sm.ctx.exprs.len: return none
  e=sm.ctx.exprs[a.a]
  if e.kind!=EK_INDEX||e.flag||e.a>=sm.einfo.len||sm.ctx.exprs[e.a].kind!=EK_IDENT: return none
  base=sm.einfo[e.a]
- limit=_scalar_limit(sm,base,true) else return none
+ limit=_local_extent(sm,base,true,true) else return none
  id=e.b
  if id>=sm.ctx.exprs.len||id>=sm.einfo.len: return none
  x=sm.ctx.exprs[id];offset=0
@@ -238,7 +246,7 @@ _region(sm *Sema,fid,id uint) ?scfg_rel.Region:
  i=_parse_bound(sm,fid,id,0,base.r1,limit,true) else return none
  scfg_rel.Region{root=local_root_key(sm,fid,base.r1) lo=i hi=i point=true =offset}
 
-// Only an isolated pair of non-escaping scalar borrows can retry a conflict.
+// Only an isolated pair of direct, non-escaping borrows can retry a conflict.
 // Both arguments read the current descriptor and have no effects of their own.
 pkg guarded_pair(sm *Sema,cfg const *Scfg,st const *ScfgState,ce ExprInfo,arg_start,arg_count uint) uint uses alloc:
  if arg_count!=2||ce.rk!=RK_FN||ce.r1>=sm.fns.len: return NO

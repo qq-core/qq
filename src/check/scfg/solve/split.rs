@@ -1,7 +1,8 @@
-//! Scalar slice interval facts shared by alias checks and dataflow joins.
+//! Slice interval facts shared by alias checks and dataflow joins.
 mod rel;
 use super::*;
 use super::alias::expr_key;
+use crate::types::TyId;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Bound { val: u64, variable: bool }
@@ -104,13 +105,13 @@ fn strip_casts(c: &Checked, mut eid: ExprId) -> ExprId {
     while let Expr::Cast { inner, .. } = c.program.arena.get_expr(eid).0 { eid = *inner; }
     eid
 }
-fn extract(c: &Checked, cfg: &Scfg, eid: ExprId, dynamic: bool) -> Option<Split> {
+fn extract(c: &Checked, cfg: &Scfg, eid: ExprId, dynamic: bool, guarded: Option<&Facts>) -> Option<Split> {
     let mut eid = strip_casts(c, eid);
     while let Expr::Slice { base, start: None, end: None } = c.program.arena.get_expr(eid).0 {
         if matches!(c.program.arena.get_expr(*base).0, Expr::Slice { .. }) { eid = *base; } else { break; }
     }
     let Expr::Slice { base, start, end } = c.program.arena.get_expr(eid).0 else { return None };
-    let (root, limit) = scalar_base(c, cfg, *base, dynamic)?;
+    let (root, limit) = local_extent(c, cfg, *base, dynamic, guarded)?;
     let lo = bound(c, cfg, *start, 0, root, limit, dynamic)?;
     let hi = bound(c, cfg, *end, limit, root, limit, dynamic)?;
     if (!lo.variable && !hi.variable && lo.val > hi.val) || (!lo.variable && lo.val > limit) || (!hi.variable && hi.val > limit) { return None; }
@@ -118,11 +119,24 @@ fn extract(c: &Checked, cfg: &Scfg, eid: ExprId, dynamic: bool) -> Option<Split>
 }
 
 fn scalar_base(c: &Checked, cfg: &Scfg, base: ExprId, dynamic: bool) -> Option<(u64, u64)> {
+    local_extent(c, cfg, base, dynamic, None)
+}
+
+fn guarded_record(c: &Checked, facts: &Facts, ty: TyId) -> bool {
+    let Ty::Struct(sid) = *c.types.get(ty) else { return false };
+    let row = &c.types.structs[sid.0 as usize];
+    // Distinct indices name distinct storage only when the element stride is nonzero.
+    !row.opaque && row.layout.size != 0 && !facts.moves(ty)
+        && row.fields.iter().all(|f| is_scalar_ty(c, f.ty))
+}
+
+fn local_extent(c: &Checked, cfg: &Scfg, base: ExprId, dynamic: bool, guarded: Option<&Facts>) -> Option<(u64, u64)> {
     if !matches!(c.program.arena.get_expr(base).0, Expr::Ident(_))
         || !matches!(c.expr_res.get(&base), Some(ExprRes::Local(_))) { return None; }
+    let fits = |ty| is_scalar_ty(c, ty) || guarded.is_some_and(|facts| guarded_record(c, facts, ty));
     let limit = match *c.types.get(c.ty_of(base)) {
-        Ty::Array { inner, len } if is_scalar_ty(c, inner) => len,
-        Ty::Slice { inner, .. } if dynamic && is_scalar_ty(c, inner) => u64::MAX,
+        Ty::Array { inner, len } if fits(inner) => len,
+        Ty::Slice { inner, .. } if dynamic && fits(inner) => u64::MAX,
         Ty::Bytes if dynamic => u64::MAX,
         _ => return None,
     };
@@ -143,14 +157,14 @@ fn offset(c: &Checked, id: ExprId) -> Option<u64> {
     }
 }
 
-fn region(c: &Checked, cfg: &Scfg, a: ExprId) -> Option<Region> {
+fn region(c: &Checked, cfg: &Scfg, facts: &Facts, a: ExprId) -> Option<Region> {
     if matches!(c.program.arena.get_expr(a).0, Expr::Slice { .. }) {
-        let Split { root, lo, hi, .. } = extract(c, cfg, a, true)?;
+        let Split { root, lo, hi, .. } = extract(c, cfg, a, true, Some(facts))?;
         return Some(Region { root, lo, hi, point: false, offset: 0 });
     }
     let Expr::AddrOf(inner) = *c.program.arena.get_expr(a).0 else { return None };
     let Expr::Index { base, idx, checked: false } = *c.program.arena.get_expr(inner).0 else { return None };
-    let (root, limit) = scalar_base(c, cfg, base, true)?;
+    let (root, limit) = local_extent(c, cfg, base, true, Some(facts))?;
     let (idx, offset) = if let Expr::Binary { op, lhs, rhs } = *c.program.arena.get_expr(idx).0 {
         use crate::ast::BinOp::{Add, Sub};
         if c.ty_of(idx) != c.types.u64_ { return None; }
@@ -165,16 +179,18 @@ fn region(c: &Checked, cfg: &Scfg, a: ExprId) -> Option<Region> {
     Some(Region { root, lo: i, hi: i, point: true, offset })
 }
 
-// Only reconsider an isolated pair of direct, non-escaping scalar borrows.
+// Only reconsider an isolated pair of direct, non-escaping borrows.
 // Both expressions use the current descriptor and have no effects of their own.
-pub(super) fn guarded_pair(c: &Checked, cfg: &Scfg, st: &State, callee: ExprId, args: &[crate::ast::CallArg]) -> Option<u64> {
+pub(super) fn guarded_pair(
+    c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, callee: ExprId, args: &[crate::ast::CallArg],
+) -> Option<u64> {
     let [a, b] = args else { return None };
     let Some(ExprRes::Fn(fid)) = c.expr_res.get(&callee) else { return None };
     let sig = &c.fns[fid.0 as usize];
     if sig.params.len() != 2 || sig.has_trust || sig.has_arena_trust
         || sig.effective_effects().0 & crate::types::Effects::MEM.0 != 0 { return None; }
-    let x = region(c, cfg, a.value)?;
-    let y = region(c, cfg, b.value)?;
+    let x = region(c, cfg, facts, a.value)?;
+    let y = region(c, cfg, facts, b.value)?;
     if x.root != y.root { return None; }
     // Equal translations preserve distinct points even on wrap, but give no ordering.
     if x.offset != y.offset {
@@ -200,7 +216,7 @@ fn resolve(c: &Checked, cfg: &Scfg, st: &State, eid: ExprId, dynamic: bool) -> O
         }
         _ => {}
     }
-    let split = extract(c, cfg, eid, dynamic)?;
+    let split = extract(c, cfg, eid, dynamic, None)?;
     if (split.lo.variable && st.is_addressed(split.lo.val)) || (split.hi.variable && st.is_addressed(split.hi.val)) || st.is_addressed(split.root) { None } else { Some(split) }
 }
 pub(super) fn disjoint_exprs(c: &Checked, cfg: &Scfg, st: &State, a: Option<ExprId>, b: Option<ExprId>, dynamic: bool) -> bool {

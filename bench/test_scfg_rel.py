@@ -264,15 +264,85 @@ REJECT = (
 )
 
 
+RECORD_HEADER = """struct Row: tag byte, key uint
+packed struct Packed: tag byte, key uint
+struct Empty {}
+struct ViewRow: key uint, label str
+struct OwnerRow: key uint
+OwnerRow.close(): key=0
+
+swap_row(a,b *Row):
+ t=*a
+ *a=*b
+ *b=t
+swap_packed(a,b *Packed):
+ t=*a
+ *a=*b
+ *b=t
+swap_empty(a,b *Empty):
+ t=*a
+ *a=*b
+ *b=t
+touch_view(a,b *ViewRow):
+ a.key=1
+ b.key=2
+touch_owner(a,b *OwnerRow):
+ a.key=1
+ b.key=2
+merge_row(a,b []Row):
+ if a.len>0: a[a.len-1].key=7
+ if b.len>0: b[0].key=9
+front_row(a *Row,b []Row):
+ a.key=7
+ if b.len>0: b[0].key=9
+trusted_row(a,b *Row):
+ trust:
+  a.key=7
+  b.key=9
+"""
+
+# Positive cases use two views of the same descriptor and keep bounds checks.
+RECORD_ACCEPT = (
+    ("s []Row", "if i<j<s.len: swap_row(&s[i],&s[j])"),
+    ("s []Row", "if i<=j: merge_row(s[..i],s[j..])"),
+    ("s []Row", "if i<j: front_row(&s[i],s[j..])"),
+    ("s Packed[4]", "if i!=j: swap_packed(&s[i],&s[j])"),
+)
+RECORD_REJECT = (
+    ("s []Row", "if i<=j: swap_row(&s[i],&s[j])"),
+    ("s []Row", "if i<j: merge_row(s[..j],s[i..])"),
+    ("s []Row", "if i<j:\n  j=i\n  swap_row(&s[i],&s[j])"),
+    ("s []Row", "if i<j: front_row(&s[i],s[i..j])"),
+    ("s []Row", "if i<j: trusted_row(&s[i],&s[j])"),
+    ("s []Empty", "if i<j: swap_empty(&s[i],&s[j])"),
+    ("s []ViewRow", "if i<j: touch_view(&s[i],&s[j])"),
+    ("s []OwnerRow", "if i<j: touch_owner(&s[i],&s[j])"),
+)
+
+
+def record_cases(path):
+    source = RECORD_HEADER
+    expected = []
+    for i, (param, body) in enumerate((*RECORD_ACCEPT, *RECORD_REJECT)):
+        source += f"row_probe{i}({param},i,j uint):\n {body}\n"
+        if i >= len(RECORD_ACCEPT):
+            expected.append(("E132", source.count("\n")))
+    path.write_text(source)
+    return expected
+
+
 def check(binary, path, expected):
     proc = subprocess.run([binary, "check", "--json", "--safety-cfg-cutover", path],
                           cwd=ROOT, capture_output=True, text=True, timeout=60)
     rows = check_report(json.loads(proc.stdout), proc.returncode, require_solver_work=True)
     actual = sorted((d["code"], d["line"]) for d in rows)
-    assert actual == expected, (binary, path.name, actual, expected)
+    if actual != expected:
+        raise RuntimeError((binary, path.name, actual, expected))
     # Shadow mode must preserve the old result and report the same CFG decisions.
     report, _ = run(binary, path.relative_to(ROOT), expected_ok=False)
-    assert sorted((d["code"], d["primary"]["line"]) for d in report["findings"]) == expected
+    shadow = sorted((d["code"], d["primary"]["line"]) for d in report["findings"])
+    if shadow != expected:
+        raise RuntimeError((binary, path.name, shadow, expected))
     return report
 
 
@@ -296,7 +366,11 @@ def main():
                     expected.append(("E132", source.count("\n")))
             path.write_text(source)
             compare(*(check(binary, path, expected) for binary in bins))
+        path = Path(folder) / "records.qq"
+        expected = record_cases(path)
+        compare(*(check(binary, path, expected) for binary in bins))
     print(f"SCFG scalar guards passed {len(ACCEPT)} positive and {len(REJECT)} negative paired cases")
+    print(f"SCFG record guards passed {len(RECORD_ACCEPT)} positive and {len(RECORD_REJECT)} negative paired cases")
 
 
 if __name__ == "__main__":

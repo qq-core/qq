@@ -399,7 +399,7 @@ pub(super) fn check_alias(
     }
     let overlap_copy = matches!(resolved, Some(ExprRes::Builtin(Builtin::MemCopy))) && args.len() == 3;
     let guarded = if vals.len() > 1 && contract && cs.glob_mut == 0 && op.place == SC_NO && !implicit_self {
-        split::guarded_pair(c, cfg, st, *callee, args)
+        split::guarded_pair(c, cfg, st, facts, *callee, args)
     } else { None };
     let returns = cs.ret_a | cs.ret_b != 0 || cs.ret_all;
     let writes = if contract && args.len() == 2 && total == 2 && cs.mut_p == 2 && !returns && !cs.glob_all
