@@ -38,5 +38,6 @@ int poll(struct pollfd *fds, nfds_t count, int timeout) {
         elapsed_ms += (unsigned)timeout;
         return 0;
     }
+    if (strstr(mode, "-late")) elapsed_ms += (unsigned)timeout;
     return real_poll(fds, count, 100);
 }

@@ -14,12 +14,14 @@ PROGRAM = """\
 import std/net
 
 read_case(rx *net.TcpStream,tx *net.TcpStream,mode str) int uses io net:
- if mode=="read-ready": _=tx.write_some("x")?
+ late=mode=="read-late"
+ if mode=="read-ready"||late: _=tx.write_some("x")?
  dl=net.deadline_after(15_000)?
  buf byte[1]=['z']
  n=rx.read_once_deadline(buf[..],dl) !timeout {
-  if mode!="read-expiry"||buf[0]!='z'||!rx.open||rx.nonblock: return 41
+  if (!late&&mode!="read-expiry")||buf[0]!='z'||!rx.open||rx.nonblock: return 41
   if net.deadline_remaining(dl)!=0: return 42
+  if late&&(rx.read_into(buf[..])?!=1||buf[0]!='x'): return 46
   return 0
  } !net {
   if mode!="read-early"||buf[0]!='z'||rx.open: return 43
@@ -31,14 +33,15 @@ read_case(rx *net.TcpStream,tx *net.TcpStream,mode str) int uses io net:
 
 write_case(tx *net.TcpStream,rx *net.TcpStream,mode str) int uses io net:
  dl=net.deadline_after(15_000)?
+ buf byte[1]
  n=tx.write_str_deadline("x",dl) !net {
   if mode=="write-ready"||tx.open: return 51
-  if net.deadline_remaining(dl)!=(if mode=="write-expiry":0 else:15000): return 52
+  if net.deadline_remaining(dl)!=(if mode=="write-early":15000 else:0): return 52
+  if mode=="write-late"&&rx.read_into(buf[..])?!=0: return 56
   return 0
  }
  if mode!="write-ready"||n!=1||!tx.open||tx.nonblock: return 53
  if net.deadline_remaining(dl)!=5000: return 54
- buf byte[1]
  if rx.read_into(buf[..])?!=1||buf[0]!='x': return 55
  0
 
@@ -47,7 +50,7 @@ main() int uses io net:
  use ln=net.listen("127.0.0.1",0)?
  tx=net.connect("127.0.0.1",ln.port()?)?
  rx=ln.accept()?
- if mode=="read-ready"||mode=="read-expiry"||mode=="read-early":
+ if mode in "read-ready","read-expiry","read-early","read-late":
   return read_case(&rx,&tx,mode)?
  write_case(&tx,&rx,mode)?
 """
@@ -55,7 +58,7 @@ main() int uses io net:
 
 def check(command, preload, first_window):
     for direction in ("read", "write"):
-        for finish in ("ready", "expiry", "early"):
+        for finish in ("ready", "expiry", "early", "late"):
             mode = f"{direction}-{finish}"
             settings = {
                 "QQ_STD": str(ROOT / "std"),

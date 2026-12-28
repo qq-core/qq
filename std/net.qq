@@ -167,9 +167,10 @@ TcpStream._wait_io_deadline(events,deadline_ns,ready uint) uint!net|timeout uses
   ms>0 else timeout
   if ready!=0: return ready
   rv=poll_events(events,ms)?
-  if rv!=0: return rv
+  // Poll rounds up to milliseconds and can return after the deadline.
   now=clock_ns()
   now<deadline_ns else timeout
+  if rv!=0: return rv
   // Interpreters cap a poll at ten seconds. An earlier empty return can be a signal wake.
   (now>=start&&now-start>=10_000_000_000) else net
   start=now
