@@ -53,7 +53,7 @@ _mono_ok(sm const *Sema, args const []uint) bool:
 try_mangle(sm *Sema, base str, args const []uint, fi, ln, col uint, rep bool) str uses alloc mem:
  mono_name.try_mangle(sm, base, args)
 
-subst_lookup(sm *Sema, ss uint, sn uint, nm str) uint:
+subst_lookup(sm const *Sema, ss uint, sn uint, nm str) uint:
  for i..sn:
   su = sm.substs[ss + i]
   if su.name == nm: return su.ty

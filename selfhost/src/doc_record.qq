@@ -7,12 +7,12 @@ struct Scope:
  parent ?const *Scope
  storage bool
 
-_unknown(sm *tys.Sema,sc const *Scope,name str) bool:
+_unknown(sm const *tys.Sema,sc const *Scope,name str) bool:
  mono.subst_lookup(sm,sc.subs,sc.decl.b,name)==tys.T_ERR
 
 // Keep type-dependent bounds out of notes for an uninstantiated record.
-_closed_bound(sm *tys.Sema,id uint,sc const *Scope,type_operand bool=false) bool:
- ctx=sm.ctx; e=ctx.exprs[id]
+_closed_bound(sm const *tys.Sema,id uint,sc const *Scope,type_operand bool=false) bool:
+ ctx const *Ctx=sm.ctx; e=ctx.exprs[id]
  if e.kind in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR,EK_STR: return true
  if e.kind==EK_IDENT: return !type_operand || !_unknown(sm,sc,e.s)
  if e.kind==EK_FIELD:
@@ -33,14 +33,14 @@ _closed_bound(sm *tys.Sema,id uint,sc const *Scope,type_operand bool=false) bool
   return true
  false
 
-_closed_length(sm *tys.Sema,t TyExpr,sc const *Scope) bool:
+_closed_length(sm const *tys.Sema,t TyExpr,sc const *Scope) bool:
  if !t.flag: return true
  if t.c>0: return _closed_bound(sm,t.c-1,sc)
  !(t.s2 in "size","align" && _unknown(sm,sc,t.s))
 
 // Resolve closed field types without choosing arguments for a generic declaration.
-_closed_type(sm *tys.Sema,ti uint,sc const *Scope) bool:
- ctx=sm.ctx; t=ctx.tys[ti]
+_closed_type(sm const *tys.Sema,ti uint,sc const *Scope) bool:
+ ctx const *Ctx=sm.ctx; t=ctx.tys[ti]
  if t.kind==TE_NAMED: return !_unknown(sm,sc,t.s)
  if t.kind in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY:
   if t.kind==TE_ARRAY&&!_closed_length(sm,t,sc): return false
