@@ -99,6 +99,8 @@ void *__wrap_aligned_alloc(size_t a, size_t n) { ++calls; return __real_aligned_
 
 
 def allocations(compiler: Path, path: Path) -> None:
+    # The compiler expects an output path with no symlink components.
+    path = path.resolve()
     src, out, observer, exe = (path / name for name in ("view.qq", "view.c", "observer.c", "view"))
     src.write_text(PROGRAM)
     observer.write_text(OBSERVER)
