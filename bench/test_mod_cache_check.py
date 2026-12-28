@@ -7,6 +7,10 @@ import shutil
 import subprocess
 import tempfile
 
+if not __debug__:
+    raise SystemExit("module cache tests require Python assertions")
+
+
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = "import core\nimport side\nmain() uint: core.value()+side.extra()\n"
 CORE = "value() uint: 19\n"

@@ -10,6 +10,10 @@ import subprocess
 import sys
 import tempfile
 
+if not __debug__:
+    raise SystemExit("module cache tests require Python assertions")
+
+
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = """name="bundle"
 version="0.1.0"
