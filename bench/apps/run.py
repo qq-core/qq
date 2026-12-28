@@ -26,15 +26,28 @@ TASKS = {"reports": fixtures.reports, "stacks": fixtures.stacks,
          "terrain": fixtures.terrain, "links": fixtures.links}
 LANGS = {"qq": "qq", "Rust": "rs", "Go": "go", "Python": "py"}
 RSS_METHOD = "GNU time %M in KiB, one separate verified process per program after timing"
+GO_BUILD_OVERRIDES = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
 
 
-def build(src, tmp, qq, env, *, go_env):
-    run([qq, "build", "--release", "--receipt", tmp / "qq.json", src["qq"], "-o", tmp / "qq"], env=env)
-    # Keep the checkout location out of source paths embedded in release binaries.
-    run(["rustc", "--edition=2024", "-F", "unsafe-code", "-O", f"--remap-path-prefix={ROOT}=.",
-         src["Rust"], "-o", tmp / "rust"])
-    run(["go", "build", "-trimpath", "-o", tmp / "go", src["Go"]], env=go_env)
-    return {"qq": [tmp / "qq"], "Rust": [tmp / "rust"], "Go": [tmp / "go"], "Python": [sys.executable, src["Python"]]}
+def build(src, tmp, qq, env, *, go_env=None, build_argv=None):
+    # Receipt writes require a path without symlink components.
+    tmp = Path(tmp).resolve()
+    qq_exe, rust_exe, go_exe = (tmp / name for name in ("qq", "rust", "go"))
+    if go_env is None:
+        go_env = dict(os.environ, **GO_BUILD_OVERRIDES)
+    builds = {
+        "qq": [qq, "build", "--release", "--receipt", tmp / "qq.json", src["qq"], "-o", qq_exe],
+        # Keep the checkout location out of source paths embedded in release binaries.
+        "Rust": ["rustc", "--edition=2024", "-C", "opt-level=3", f"--remap-path-prefix={ROOT}=.",
+                 src["Rust"], "-o", rust_exe],
+        "Go": ["go", "build", "-trimpath", "-o", go_exe, src["Go"]],
+    }
+    child_envs = {"qq": env, "Go": go_env}
+    for lang, argv in builds.items():
+        run(argv, env=child_envs.get(lang))
+    if build_argv is not None:
+        build_argv.update({lang: list(map(os.fspath, argv)) for lang, argv in builds.items()})
+    return {"qq": [qq_exe], "Rust": [rust_exe], "Go": [go_exe], "Python": [sys.executable, src["Python"]]}
 
 
 def measure(commands, path, expected, orders):
@@ -148,8 +161,7 @@ def benchmark(names, runs=12, rss=False):
     # The downloadable benchmark archive uses the caller’s SDK.
     std = Path(ROOT) / "std"
     env = dict(os.environ, QQ_STD=str(std)) if std.is_dir() else None
-    go_settings = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
-    go_env = dict(os.environ, **go_settings)
+    go_env = dict(os.environ, **GO_BUILD_OVERRIDES)
     versions = {"qq": run([qq, "--version"], env=env).stdout.strip(),
                 "Rust": run(["rustc", "-V"]).stdout.split(" (")[0],
                 "Go": run(["go", "version"], env=go_env).stdout.split()[2],
@@ -171,7 +183,7 @@ def benchmark(names, runs=12, rss=False):
               "compiler_sha256": compiler_hash, "cpu": cpu,
               "os_version": platform.mac_ver()[0] if RUN_A64 else platform.release(),
               "date": datetime.now(timezone.utc).date().isoformat(), "runs": runs, "warmup": 1,
-              "order_including_warmup": orders, "go_environment": go_settings, "tasks": {}}
+              "order_including_warmup": orders, "go_environment": GO_BUILD_OVERRIDES, "build_argv": {}, "tasks": {}}
     if hasattr(os, "sched_getaffinity"):
         report["cpu_affinity"] = sorted(os.sched_getaffinity(0))
     if rss:
@@ -185,7 +197,8 @@ def benchmark(names, runs=12, rss=False):
         with tempfile.TemporaryDirectory() as directory:
             tmp = Path(directory)
             safety = check_app(qq, paths["qq"], env)
-            commands = build(paths, tmp, qq, env, go_env=go_env)
+            build_argv = report["build_argv"][name] = {}
+            commands = build(paths, tmp, qq, env, go_env=go_env, build_argv=build_argv)
             binaries = {lang: digest(cmd[0]) for lang, cmd in commands.items()}
             source_hash = source_digest(target, commands, binaries, versions["qq"])
             path = tmp / name

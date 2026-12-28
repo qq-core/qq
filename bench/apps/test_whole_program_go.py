@@ -20,7 +20,7 @@ from verify_receipts import COUNTERS
 class GoEnvironmentTest(unittest.TestCase):
     def test_build_and_version_share_reported_overrides(self):
         pins = {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off"}
-        go_calls = {}
+        go_calls, build_calls = {}, {}
 
         def tool(cmd, **kwargs):
             name, action = cmd[:2]
@@ -35,6 +35,7 @@ class GoEnvironmentTest(unittest.TestCase):
             elif action == "fmt":
                 stdout = cmd[-1].read_text(encoding="utf-8")
             elif action == "build" or name == "rustc":
+                build_calls[os.fspath(name)] = list(map(os.fspath, cmd))
                 artifact = cmd[cmd.index("-o") + 1]
                 artifact.write_bytes(b"program")
                 if name == qq:
@@ -85,6 +86,32 @@ class GoEnvironmentTest(unittest.TestCase):
         self.assertEqual(report["runs"], 1)
         self.assertEqual(report["versions"]["Go"], "go1.27.5")
         self.assertEqual(report.get("go_environment"), pins)
+        commands = report["build_argv"]["reports"]
+        self.assertEqual(commands, {lang: build_calls[tool] for lang, tool in
+                                    (("qq", str(qq)), ("Rust", "rustc"), ("Go", "go"))})
+        rust = commands["Rust"]
+        self.assertEqual(rust[1:5], ["--edition=2024", "-C", "opt-level=3", f"--remap-path-prefix={runner.ROOT}=."])
+        self.assertEqual(rust[5:7], [str(runner.source_paths(["reports"])["reports"]["Rust"]), "-o"])
+        self.assertEqual(len(rust), 8)
+
+    def test_direct_build_keeps_the_collector_call_and_pins_go_overrides(self):
+        src = runner.source_paths(["reports"])["reports"]
+        ambient = {"GOENV": "user", "GOFLAGS": "-gcflags=all=-N", "GOWORK": "work", "GOTOOLCHAIN": "local"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            physical = root / "real" / "output"
+            physical.mkdir(parents=True)
+            link = root / "link"
+            link.symlink_to(physical.parent, target_is_directory=True)
+            with patch.object(os, "environ", ambient), patch.object(runner, "run") as tool:
+                commands = runner.build(src, link / "output", "qq", None)
+        self.assertEqual(commands, {"qq": [physical / "qq"], "Rust": [physical / "rust"], "Go": [physical / "go"],
+                                    "Python": [sys.executable, src["Python"]]})
+        qq = tool.call_args_list[0].args[0]
+        self.assertEqual(qq[qq.index("--receipt") + 1], physical / "qq.json")
+        self.assertEqual(tool.call_args.args[0], ["go", "build", "-trimpath", "-o", physical / "go", src["Go"]])
+        self.assertEqual(tool.call_args.kwargs["env"], {"GOENV": "off", "GOFLAGS": "", "GOWORK": "off",
+                                                       "GOTOOLCHAIN": "local"})
 
 
 if __name__ == "__main__":
