@@ -130,7 +130,7 @@ propagate(sm *Sema, owning, has_ar *Vec<byte>) uses alloc:
    uninit = is_uninit_struct(sm, t.a)
    mask=if uninit: NO_DEFAULT & (~OWN) elif vb==NO: ALL else: NO_DEFAULT
    if s.invoke_plus_one!=0 && erased.signature(sm,i)!=NO: mask &= ~ESCAPE
-   elem = if vb != NO: vb elif box_elem(sm, i) != NO: box_elem(sm, i) else: safety_util.chan_elem_ty(sm, i)
+   elem=if vb!=NO: vb elif box_elem(sm,i)!=NO: box_elem(sm,i) else: safety_util.send_container_elem(sm,i)
    if elem!=NO:
     mask &= ~EXTERNAL
     graph.add(elem,i,EXTERNAL)

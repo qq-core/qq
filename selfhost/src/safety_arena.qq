@@ -135,7 +135,7 @@ has_ext_mut_ptr(sm *Sema, ty uint, seen *Vec<uint>) bool uses alloc:
  if k == K_STRUCT:
   vb = sm.vec_buf_elem(ty); if vb == NO: vb = safety_flags.box_elem(sm, ty)
   if vb != NO: return has_ext_mut_ptr(sm, vb, seen)
-  ce = chan_elem_ty(sm, ty)
+  ce=send_container_elem(sm,ty)
   if ce != NO: return has_ext_mut_ptr(sm, ce, seen)
   si = sm.structs[t.a]
   if is_map_mod(sm.ctx, si.module):

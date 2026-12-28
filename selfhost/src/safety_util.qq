@@ -85,13 +85,10 @@ array_too_large(sm *Sema, n, size, fi, ln, col uint, rep bool) bool uses alloc m
  if rep: err_code(sm.ctx,"E117",fi,ln,col,"array type exceeds maximum size of 1 GiB")
  true
 
-chan_elem_ty(sm *Sema, ty uint) uint:
- if ty == NO || ty == T_ERR: return NO
- t = sm.tys[ty]
- if t.kind != K_STRUCT: return NO
- si = sm.structs[t.a]
- if !si.is_mono || si.orig_name != "Chan" || si.orig_n != 1: return NO
- if is_sync_mod(sm.ctx, si.orig_mod): sm.tids[si.orig_s] else: NO
+send_container_elem(sm *Sema,ty uint) uint:
+ if !lambda.is_send_container(sm,ty): return NO
+ si=sm.structs[sm.tys[ty].a]
+ if si.orig_n==1: sm.tids[si.orig_s] else: NO
 
 is_escape_ty(sm *Sema, ty uint, seen *Vec<uint>) bool uses alloc:
  if ty == NO || ty == T_ERR || has_u(seen, ty): return false

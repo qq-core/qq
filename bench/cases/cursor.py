@@ -127,6 +127,33 @@ pack(s str) Row: Row{s}
 """
 
 CASES = [
+    _run("shared_reader_metadata", """import std/par
+import std/str
+import std/vec
+struct Window: src str,pos uint
+Window.step() uint:
+ pos++
+ src.len
+struct Row: off,len uint
+struct Packet: text par.Shared<str.Buf>,rows Vec<Row>
+scan(p Packet) uint uses alloc sync:
+ wref=p.text.as_ref()
+ raw=wref.as_str()
+ total uint=0
+ for i..p.rows.len:
+  row=p.rows.ref(i)
+  body=raw[row.off..row.off+row.len]
+  w=Window{body,0}
+  n=w.step()
+  total+=n
+ total
+main() uses alloc sync:
+ rows=vec.new<Row>()
+ rows.push(Row{0,2})
+ rows.push(Row{2,2})
+ p=Packet{par.shared(str.buf_from("abcd")),rows}
+ assert(scan(p)==4)
+"""),
     _run("output_reuse", _CSV + """ next=csv.row_new()
  ok=reader.next_row(&next) !_: return
  assert(ok&&row.get(0)=="apple"&&next.get(0)=="pear")
