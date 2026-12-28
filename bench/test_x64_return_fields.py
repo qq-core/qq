@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise aggregate returns and unpacking with register, frame and aliased inputs."""
+"""Exercise x86-64 aggregate returns, unpacking and checked assignment."""
 
 import argparse
 from pathlib import Path
@@ -15,6 +15,16 @@ TARGET = "x86_64-linux"
 SOURCE = """\
 struct Quad: a,b,c,d uint
 struct Padded: marker byte,v uint,code u32
+struct Block: data uint[16]
+
+assign_block(dst *Block,src const *Block): *dst=*src
+
+mut source_index uint
+left_index() uint uses state:
+ source_index=2
+ 0
+
+assign_index(rows []Block) uses state: rows[left_index()]=rows[source_index]
 
 pack(a,b,c,d uint) Quad: Quad{=a =b =c =d}
 
@@ -40,7 +50,17 @@ replace(src (uint,uint,uint,uint,?uint),v uint) uint:
 
 quad(q Quad) uint: q.a+3*q.b+5*q.c+7*q.d
 
-main() uses io:
+main() uses io state:
+ dst Block
+ src_block Block
+ for i..16: src_block.data[i]=11*i+3
+ assign_block(&dst,&src_block)
+ for x in dst.data: print_u(x)
+ rows=[dst,dst,dst]
+ rows[1].data[0]=17;rows[2].data[0]=29
+ source_index=1
+ assign_index(rows[..])
+ print_u(rows[0].data[0])
  for i..97:
   a=i*0xa17b3fc9f602b11d
   b=i*5+3
@@ -63,6 +83,8 @@ main() uses io:
 
 
 def expected():
+    yield from (11 * i + 3 for i in range(16))
+    yield 29
     mask = (1 << 64) - 1
     for i in range(97):
         a = i * 0xa17b3fc9f602b11d & mask
@@ -96,7 +118,9 @@ def check(qq, objdump, folder):
     moves = r"\b(?:movsd|movups|movdqu)\b"
     assert not re.search(moves, pack), pack
     assert len(re.findall(moves, unpack)) <= 8, unpack
-    print(f"PASS x86-64 aggregate returns and unpacking, {len(want)} values in each mode")
+    assign = asm.split("<assign_block>:\n", 1)[1].split("\n\n", 1)[0]
+    assert len(re.findall(r"\bcallq?\b", assign)) == 1, assign
+    print(f"PASS x86-64 aggregate returns, unpacking and assignment, {len(want)} values in each mode")
 
 
 if __name__ == "__main__":
