@@ -34,13 +34,26 @@ Emit.literal(dst,n uint) uses alloc:
 Emit.jump() uint uses alloc {at=a.pos();a.b(0);at}
 Emit.if_zero(r uint) uint uses alloc {at=a.pos();a.cbz(r,0);at}
 Emit.when(cc uint) uint uses alloc {at=a.pos();a.b_cc(cc,0);at}
+Emit.bit_test(r,bit uint,nz bool) uint uses alloc:
+ // The standalone emitter has no replay. A typed body can retry
+ // with a longer branch if its first layout exceeds the short range.
+ if !entry.active||entry.retry:
+  a.tst_imm(r,encode_logical_imm(1<<bit))
+  return when(if nz: CC_NE else: CC_EQ)
+ at=a.pos();a.emit(encode_tbz(r,bit,0,nz) as uint);at
 Emit.patch(off,target uint) bool:
  d=(target as int)-(off as int)
  w=a.words[off];u=w as uint
  if w==encode_b(0):
   if !fits26(d): return false
   a.words[off]=encode_b(d)
- elif d< -262144||d>=262144: return false
+  return true
+ if (u&0x7e07ffe0)==0x36000000:
+  if d< -8192||d>=8192 {entry.retry=true;return false}
+  bit=((u>>26)&32)|((u>>19)&31)
+  a.words[off]=encode_tbz(u&31,bit,d,((u>>24)&1)!=0)
+  return true
+ if d< -262144||d>=262144: return false
  elif w==encode_b_cond(u&15,0): a.words[off]=encode_b_cond(u&15,d)
  elif w==encode_cbz(u&31,0): a.words[off]=encode_cbz(u&31,d)
  elif w==encode_cbnz(u&31,0): a.words[off]=encode_cbnz(u&31,d)
@@ -191,7 +204,7 @@ _abi() mir_abi.Target: mir_abi.Target{X0,(1<<X15)-1,32768,15,false}
 
 // Append a checked leaf and its runtime fixups only on success.
 typed<G>(g *G,fid uint,regs uint=15) bool uses alloc:
- mir_abi.leaf_fused(g,fid,regs,Emit{},_abi(),mir_flow.Shifted{})
+ mir_abi.leaf_fused(g,fid,regs,Emit{},_abi(),mir_flow.Aarch64{})
 
 Emit.branch_target(w,i uint) int: br_tgt9(i,w)
 Emit.falls_through(w uint) bool:
@@ -210,9 +223,9 @@ Emit.loop_ok(words const []word,fixes const []Fixup,base uint) bool uses alloc:
 
 select<G>(g *G,fid uint,body mir_abi.Body,traps uint) bool uses alloc:
  if g.has_err||traps>g.trap_brs.len: return false
- if !mir_abi.select_fused(g,fid,Emit{},_abi(),body,FX_FN,FX_TRAP,mir_flow.Shifted{}): return false
+ if !mir_abi.select_fused(g,fid,Emit{},_abi(),body,FX_FN,FX_TRAP,mir_flow.Aarch64{}): return false
  g.trap_brs.truncate(traps)
  g.a.no_retarget=g.a.words.len
  true
 
-main() int uses io alloc mem: mir_native.driver_fused<Emit,mir_flow.Shifted>(12,_new,mir_flow.Shifted{})
+main() int uses io alloc mem: mir_native.driver_fused<Emit,mir_flow.Aarch64>(12,_new,mir_flow.Aarch64{})

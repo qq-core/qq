@@ -233,6 +233,14 @@ Function<T>.compare(op uint,s Step,target uint,literal ?uint,dead bool) uint use
   x=left(s.x,ABSENT,dead)
   y=if s.x==s.y: x else: read(s.y,cpu.tmp(1))
   off=if flip: cpu.unless(op,y,x) else: cpu.unless(op,x,y)
+ branch(off,target)
+
+Function<T>.bit_test(src,target,bit uint,nz,dead bool) uint uses alloc:
+ r=left(src,ABSENT,dead)
+ off=cpu.bit_test(r,bit,nz==(target!=ABSENT))
+ branch(off,target)
+
+Function<T>.branch(off,target uint) uint uses alloc:
  if target==ABSENT: return off
  if next==loop.exit&&target==loop.body {at=cpu.pos();labels[blocks+LOOP_EXIT]=at}
  fix.push(Patch{=off label=target})

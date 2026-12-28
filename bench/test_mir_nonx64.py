@@ -40,6 +40,13 @@ stack_pair(a,b,c,d,e,f,i,j uint,s const []byte,r Record) uint:
  x=s[i] as uint
  y=s[j] as uint
  (n+(x<<8)+y)/r.y
+bit_branches(x,y,z uint) uint:
+ m=8
+ a=y&m
+ q=x>>4
+ if (q&m)==0: return a^x
+ if (x&0x8000000000000000)!=0: return a+x
+ z
 pack(a,b,c uint) uint: a|(b<<8)|(c>>12)
 """
 RECORDS = ((0xdeadc0de01010202, 1, 0), (0, 0, 0x9000000000000004), (0, 1, 79), (7, 0, 0), (19, 0, 3))
@@ -87,8 +94,13 @@ def cases():
                 pair = (DATA[first] << 8) | DATA[second]
                 yield base + 3, args, 0, (MASK // d) ^ pair if ok else ((MASK + pair) & MASK) // d
 
+    for x in (0, 1, 128, 1 << 63, (1 << 63) | 128, MASK):
+        for y in (0, 8):
+            a = y & 8
+            result = a ^ x if not (x & 128) else a + x if x >> 63 else 19
+            yield base + 4, (x, y, 19), 0, result & MASK
     for a, b, c in ((0, 0x7f, 0xff), (MASK, 0, 0), (0x1234, MASK, 1 << 60), (1, 1 << 63, MASK)):
-        yield base + 4, (a, b, c), 0, (a | b << 8 | c >> 12) & MASK
+        yield base + 5, (a, b, c), 0, (a | b << 8 | c >> 12) & MASK
 
 
 def arguments(kinds, args, views, records):
@@ -228,20 +240,68 @@ def verify_leaves(verifier, target, build, asm, exe, body, functions):
     verify(verifier, target, checked, functions + 2)
 
 
+def aarch64_words(code, fid):
+    leaf = code.split(f"\nf{fid}:\n".encode(), 1)[1].split(b"\nf", 1)[0]
+    return [int(w) for line in leaf.splitlines() if line.startswith(b".long ")
+            for w in line.removeprefix(b".long ").split(b",")]
+
+
+def aarch64_bit_branch(word):
+    return word & 0x7E000000 == 0x36000000
+
+
+def check_aarch64_fusions(code, count):
+    words = aarch64_words(code, count - 1)
+    shifts = [(w >> 22 & 3, w >> 10 & 63) for w in words if w & 0xFF200000 == 0xAA000000]
+    if shifts != [(0, 8), (1, 12)]:
+        raise ValueError(f"AArch64 pack must use shifted ORR operands, got shifts {shifts}")
+    words = aarch64_words(code, count - 2)
+    bits = [(w >> 26 & 32) | (w >> 19 & 31) for w in words if aarch64_bit_branch(w)]
+    if bits != [3, 63]:
+        raise ValueError(f"AArch64 bit branches must test bits 3 and 63, got {bits}")
+
+
+def aarch64_range_cases(tmp):
+    # Each dependent update adds two words. The short case adds one final word.
+    parts, rows = [], []
+    for fid, updates, extra in ((0, 4094, True), (1, 4095, False)):
+        tail = "a+y" if extra else "a"
+        parts += [f"bit_range_{fid}(x,y,z uint) uint:\n if (x&1)!=0: return 13\n a=x\n",
+                  " a=(a+y)^z\n" * updates, f" {tail}\n"]
+        for x, y, z in ((0, 3, 5), (1, 3, 5), (4, 0, 9), (7, 15, 1)):
+            value = x
+            for _ in range(updates):
+                value = ((value + y) & MASK) ^ z
+            rows.append((fid, (x, y, z), 0, 13 if x & 1 else (value + extra * y) & MASK))
+    src = tmp / "bit_range.qq"
+    src.write_text("".join(parts))
+    return src, rows
+
+
+def check_aarch64_bit_range(code):
+    short, = aarch64_words(code, 0)[:1]
+    if not aarch64_bit_branch(short) or (short >> 5 & 0x3FFF) != 8191:
+        raise ValueError(f"AArch64 bit branch at +8191 words has encoding {short:#x}")
+    test, branch = aarch64_words(code, 1)[:2]
+    if test & 0xFFFFFC1F != 0xF240001F or branch & 0xFF000010 != 0x54000000 or (branch >> 5 & 0x7FFFF) != 8192:
+        raise ValueError(f"AArch64 bit branch at +8192 words must use TST and B.cond, got {test:#x}, {branch:#x}")
+
+
 def native(tmp, verifier, probe, src, rows, arch, target, budget, caller, flags, runner):
     asm, exe, data = (tmp / name for name in ("typed.s", "typed", "results"))
     records = [f"records+{RECORD.size * i}" for i in range(len(RECORDS))]
     build = ("clang", f"--target={target}-gnu", *flags, "-static", "-nostdlib", "-fuse-ld=lld")
     handler = "b trap_handler" if arch == "a64" else "j trap_handler"
-    for regs in (0, 1, 2, budget):
-        types, code = emit(probe, src, arch, regs, rows)
-        if arch == "a64" and regs == budget:
-            leaf = code.rsplit(f"\nf{len(types)-1}:\n".encode(), 1)[1]
-            words = [int(w) for line in leaf.splitlines() if line.startswith(b".long ")
-                     for w in line.removeprefix(b".long ").split(b",")]
-            shifts = [(w >> 22 & 3, w >> 10 & 63) for w in words if w & 0xFF200000 == 0xAA000000]
-            if shifts != [(0, 8), (1, 12)]:
-                raise ValueError(f"AArch64 pack must use shifted ORR operands, got shifts {shifts}")
+    batches = [(src, rows, regs) for regs in (0, 1, 2, budget)]
+    if arch == "a64":
+        range_src, range_rows = aarch64_range_cases(tmp)
+        batches.append((range_src, range_rows, budget))
+    for source, rows, regs in batches:
+        types, code = emit(probe, source, arch, regs, rows)
+        if source != src:
+            check_aarch64_bit_range(code)
+        elif arch == "a64" and regs == budget:
+            check_aarch64_fusions(code, len(types))
         body = code.decode()
         lines = [caller,
                  f".bss\n.balign 8\nresults: .skip {16 * len(rows)}",

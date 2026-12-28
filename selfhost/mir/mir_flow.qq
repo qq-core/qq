@@ -166,7 +166,33 @@ _shift<T>(g *T,id uint,consumer Inst,s,t Step,k ?uint,right bool) bool uses allo
 
 // A target may replace a terminal block after allocation replay.
 struct Scalar{}
-struct Shifted{}
+struct Aarch64{}
+
+struct BitBranch: first,loc,bit uint,nz,dead bool
+
+// Keep checks, saves and edge uses outside the elided suffix. The raw
+// input uses its planned AND location, even when the AND result spills.
+_bit_branch(m const *Mir,p const *Plan,b Block,last const []uint) ?BitBranch:
+ cmp=b.end-1;c=m.code[cmp]
+ if !(c.op in ast.BO_EQ,ast.BO_NE): return none
+ and=c.x;literal=c.y
+ if m.code[and].op==LIT {and=c.y;literal=c.x}
+ if and<b.first+b.params||m.code[literal].op!=LIT||last[and]!=cmp: return none
+ v=m.code[and]
+ if v.op!=ast.BO_AND: return none
+ x=v.x;k=v.y;loc=p.steps[and].x
+ if m.code[k].op!=LIT {x=v.y;k=v.x;loc=p.steps[and].y}
+ if m.code[k].op!=LIT: return none
+ mask=m.code[k].x;n=m.code[literal].x
+ if popcnt(mask)!=1||(n!=0&&n!=mask): return none
+ first=and
+ if k+1==and&&k>=b.first+b.params&&last[k]<=cmp: first=k
+ if x>=first: return none
+ for i in first..b.end:
+  if p.steps[i].save!=ABSENT: return none
+  if i!=and&&i!=cmp&&(m.code[i].op!=LIT||last[i]>cmp): return none
+ BitBranch{=first =loc bit=ctz(mask) nz=(c.op==ast.BO_EQ)==(n!=0) dead=last[x]==and}
+
 emit<T>(g *T,m const *Mir,p const *Plan) bool uses alloc:
  emit_selected(g,m,p,Scalar{})
 
@@ -244,24 +270,28 @@ _emit<T,S,W,F>(g *T,m const *Mir,p const *Plan,selector S,words W,fusion F,order
      if b.term.kind==JUMP: g.jump(order.rank(b.term.yes.target),pos+1)
      continue
   direct=direct_test(m,p,b,tail)
+  bit ?BitBranch=none
+  if F.type_id==Aarch64.type_id:
+   if direct: bit=_bit_branch(m,p,b,order.last[..])
+  end=if q=bit: q.first else: b.end
   // Track the last use of the previous emitted result. An inline
   // literal leaves that result pending until its consumer runs.
   literal ?uint=none;last=ABSENT;skip=false
-  for id in b.first+b.params..b.end:
+  for id in b.first+b.params..end:
    if skip {skip=false;continue}
    s=p.steps[id]
    if s.save!=ABSENT: g.move(s.dst,s.save)
    if direct&&id+1==b.end: break
    v=m.code[id]
-   if v.op==LIT&&id+1<b.end:
+   if v.op==LIT&&id+1<end:
     if n=right_literal(g,m,p,order,id,direct&&id+2==b.end) {literal=n;continue}
-   if F.type_id==Shifted.type_id:
-    if (v.op in ast.BO_SHL,ast.BO_SHR,SHR_IMM)&&id+1<b.end&&order.last[id]==id+1:
+   if F.type_id==Aarch64.type_id:
+    if (v.op in ast.BO_SHL,ast.BO_SHR,SHR_IMM)&&id+1<end&&order.last[id]==id+1:
      n=literal
      if v.op==SHR_IMM: n=v.y
      if _shift(g,id,m.code[id+1],s,p.steps[id+1],n,v.op!=ast.BO_SHL):
       literal=none;last=order.last[id+1];skip=true;continue
-   if v.op==ast.BO_MUL&&id+1<b.end&&order.last[id]==id+1:
+   if v.op==ast.BO_MUL&&id+1<end&&order.last[id]==id+1:
     if _product(g,id,m.code[id+1],s,p.steps[id+1],literal,last==id+1):
      literal=none;last=order.last[id+1];skip=true;continue
    if W.type_id!=Scalar.type_id:
@@ -278,8 +308,12 @@ _emit<T,S,W,F>(g *T,m const *Mir,p const *Plan,selector S,words W,fusion F,order
    yes=order.rank(t.yes.target)
    target=if tail.yes.first==tail.yes.end: yes else: ABSENT
    mark=0
-   if direct: mark=g.compare(m.code[t.value].op,p.steps[t.value],target,literal,t.value==last)
-   else: mark=g.condition(tail.value,target)
+   fused=false
+   if F.type_id==Aarch64.type_id:
+    if q=bit {mark=g.bit_test(q.loc,target,q.bit,q.nz,q.dead);fused=true}
+   if !fused:
+    if direct: mark=g.compare(m.code[t.value].op,p.steps[t.value],target,literal,t.value==last)
+    else: mark=g.condition(tail.value,target)
    if mark!=ABSENT:
     _route(g,p,tail.yes,yes,ABSENT)
     if !g.otherwise(mark): return false
