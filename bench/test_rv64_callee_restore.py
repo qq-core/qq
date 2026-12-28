@@ -3,14 +3,15 @@
 """Check RV64 frame restoration, float spills, masked offsets and incoming pointers."""
 
 import argparse
-import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 
-from direct_host import direct_runner, unique_fields
-from verify_receipts import build_probe, check_receipt_schema, replay_counts
+from direct_host import direct_runner
+from verify_output import parse_elf64_text
+from verify_receipts import build_probe, build_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGET = "riscv64-linux"
@@ -37,7 +38,7 @@ SPILLS = """\
 mut seen=0
 
 add(x,y {ty}) uses io state:
- a {ty}[2]
+ a {ty}[{count}]
  a[0]=x
  a[0]+=y
  a[1]=x
@@ -84,22 +85,46 @@ main() uses io mem:
 """
 
 
+def computed_float_slots(image, size_code):
+    start, size = parse_elf64_text(image)
+    load, store = 0x07, 0x27
+    accesses = {load: set(), store: set()}
+    previous = 0
+    frame = None
+    for word, in struct.iter_unpack("<I", image[start:start + size]):
+        opcode, rd = word & 0x7f, (word >> 7) & 31
+        base, funct3 = (word >> 15) & 31, (word >> 12) & 7
+        # LUI t6 followed by ADD t6, sp/s0, t6 forms the base of a wide spill.
+        if word in (0x01f1_0fb3, 0x01f4_0fb3) and previous & 0xfff == 0xfb7:
+            upper = previous & 0xffff_f000
+            frame = (base, upper) if upper else None
+        elif opcode in (0x63, 0x67, 0x6f, 0x73) or (rd == 31 and opcode not in (0x23, 0x27)):
+            frame = None
+        if frame is not None and base == 31 and funct3 == size_code and opcode in accesses:
+            imm = word >> 20 if opcode == load else ((word >> 25) << 5) | rd
+            offset = frame[1] + ((imm ^ 0x800) - 0x800)
+            accesses[opcode].add((frame[0], offset))
+        previous = word
+    return accesses[load] & accesses[store]
+
+
 def cases():
-    yield SOURCE, "--release", b"931\n"
+    yield SOURCE, "--release", b"931\n", None
     base = "((p as uint)+8)"
     for expr in (f"{base}|(tag&8)", f"(tag&8)|{base}", f"{base}|8"):
         for mode in ("--debug", "--release"):
-            yield MASKED.format(expr=expr), mode, b"42\n42\n"
-    for ty in ("f32", "f64"):
-        for mode in (None, "--release"):
-            yield SPILLS.format(ty=ty), mode, b"4\n3\n1\n"
+            yield MASKED.format(expr=expr), mode, b"42\n42\n", None
+    for ty, size_code, far_count in (("f32", 2, 1024), ("f64", 3, 512)):
+        for count in (2, far_count):
+            for mode in (None, "--release"):
+                yield SPILLS.format(ty=ty, count=count), mode, b"4\n3\n1\n", (size_code, count == far_count)
     for ty, read, body in (
         ("", "*item.p==5", "item=Record{p=&b}\n value=read(item)"),
         ("", "*item.p==5", "value=read(Record{p=&b})"),
         ("?", "if p=item.p: *p==5 else: false", "value=read(Record{p=&b})"),
     ):
         for mode in (None, "--release"):
-            yield PACKED.format(ty=ty, read=read, body=body), mode, b"1\n"
+            yield PACKED.format(ty=ty, read=read, body=body), mode, b"1\n", None
 
 
 def main() -> int:
@@ -117,34 +142,40 @@ def main() -> int:
     compiler = args.qq.resolve()
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"))
     counts = {"dev": 0, "release": 0}
+    computed = 0
     with tempfile.TemporaryDirectory(prefix="qq_rv64_callee_restore_") as tmp:
-        work = Path(tmp)
+        work = Path(tmp).resolve()
         probe = build_probe(compiler, ROOT, work, settings, direct=direct_runner("x86_64-linux", ROOT) == ())
         source, binary, plain = work / "restore.qq", work / "restore", work / "plain"
-        for index, (program, mode, expected) in enumerate(cases(), 1):
+        for index, (program, mode, expected, spill_layout) in enumerate(cases(), 1):
             source.write_text(program, encoding="utf-8")
-            flags = [mode] if mode else []
-            profile = "release" if mode == "--release" else "dev"
+            release = mode == "--release"
+            profile = "release" if release else "dev"
             label = f"{TARGET} case {index} {profile}"
-            build = [compiler, "build", *flags, "-t", TARGET, source]
-            subprocess.run([*build, "-o", plain], cwd=ROOT, env=settings, check=True, timeout=60)
-            receipt = subprocess.check_output(
-                [*build, "--verify-output", "--receipt", "-", "-o", binary], cwd=ROOT, env=settings, timeout=60,
-            )
-            proof = json.loads(receipt, object_pairs_hook=unique_fields)
-            check_receipt_schema(proof, binary, TARGET, True)
-            if proof["release"] is not (profile == "release"):
+            opts = dict(release=release, debug=mode == "--debug", cwd=ROOT)
+            ordinary = build_receipt(compiler, None, TARGET, source, plain, settings, **opts)
+            verified = build_receipt(compiler, probe, TARGET, source, binary, settings, **opts)
+            if ordinary["release"] is not release or verified["release"] is not release:
                 raise ValueError(f"{label} has the wrong receipt profile")
-            if binary.read_bytes() != plain.read_bytes():
+            if ordinary["source_sha256"] != verified["source_sha256"]:
+                raise ValueError(f"{label} has different receipt source digests")
+            image = binary.read_bytes()
+            if image != plain.read_bytes():
                 raise ValueError(f"{label}: --verify-output changed the RV64 artifact")
-            replay_counts(probe, TARGET, binary, proof)
+            if spill_layout is not None:
+                size_code, far = spill_layout
+                if bool(computed_float_slots(image, size_code)) != far:
+                    want = "expected" if far else "unexpected"
+                    raise ValueError(f"{label}: {want} computed f{8 << size_code} stack spills")
+                computed += int(far)
             result = subprocess.run([*runner, binary], capture_output=True, timeout=15)
             actual = result.returncode, result.stdout, result.stderr
             want = 0, expected, b""
             if actual != want:
                 raise ValueError(f"{label} expected {want!r}, got {actual!r}")
             counts[profile] += 1
-    print(f"PASS RV64 frame restore with {counts['dev']} dev and {counts['release']} release verifier replays")
+    print(f"PASS RV64 frame restore with {counts['dev']} dev and {counts['release']} release verifier replays"
+          f" and {computed} computed float spill cases")
     return 0
 
 
