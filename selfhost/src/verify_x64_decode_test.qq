@@ -1,5 +1,5 @@
 import verify_x64_decode: decode,XK_OTHER,XK_SHR,XMeta,XV_SHR_CL
-import verify_x64_state: mem_invalidate_span,mem_store,range_set
+import verify_x64_state: XMEM_N,XSave,check_store,mem_find,mem_invalidate_span,mem_store,range_set
 import verify_x64_state: XSt,eq_copy,range_add,range_exact,range_floor_one,transfer
 import x64_asm: asm_new,R10,R13
 
@@ -172,3 +172,31 @@ test "indexed immediate stores have their exact operand width":
   assert(a.code.as_str()==want[i])
   d=decode(a.code.ptr,0,a.code.len)
   assert(d.ok&&d.mem_write&&d.mem_width==width&&d.len==a.code.len)
+
+test "x64 zero byte stores keep only the upper bound of an overlapping stack word":
+ for code in ["\xc6\x44\x05\xe8\x00","\xc6\x44\x05\xe8\x01"]:
+  d=decode(code.ptr,0,code.len)
+  assert(d.ok&&d.len==code.len&&d.mem_width==1&&d.mem_indexed)
+  meta=XMeta{
+   index_scale=d.mem_index as byte
+   mem_value_kind=d.mem_value_kind as byte
+   extra=d.mem_value as i32
+  }
+  st=XSt{cmp_kind=7,cmp_left=(-32 as int) as uint}
+  range_set(&st,0,3)
+  range_exact(&st,1,4)
+  mem_store(&st,-32,1,0)
+  mem_store(&st,-24,16,9)
+  use saves=vec.new<XSave>()
+  assert(check_store(&st,&saves,-32,1,16,meta,true,false,true)=="")
+  assert(st.cmp_kind==0)
+  if code[4]==0:
+   slot=mem_find(&st.mem,-32)
+   assert(slot<XMEM_N)
+   bit=1<<slot
+   assert((st.mem.known&bit)!=0&&st.mem.hi[slot]==4)
+   assert((st.mem.exact&bit)==0&&st.mem.alias[slot]==0)
+  else: assert(mem_find(&st.mem,-32)==XMEM_N)
+  other=mem_find(&st.mem,-24)
+  assert(other<XMEM_N)
+  assert((st.mem.exact&(1<<other))!=0&&st.mem.hi[other]==9)

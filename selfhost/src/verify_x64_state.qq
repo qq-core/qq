@@ -206,13 +206,17 @@ pkg mem_load(st *XSt,addr int,dst uint):
  if (st.mem.known&(1<<i))!=0: range_set(st,dst,st.mem.hi[i])
  st.mem.alias[i]|=(1<<dst) as u16
 
-pkg mem_invalidate_span(st *XSt,addr,end int):
+pkg mem_invalidate_span(st *XSt,addr,end int,clears_bytes bool=false):
  if st.cmp_kind==7&&addr<(st.cmp_left as int)+8&&(st.cmp_left as int)<end: st.cmp_kind=0
  slots=st.mem.valid
  while slots!=0:
   i=ctz(slots);slots&=slots-1
   if addr<st.mem.addr[i]+8&&st.mem.addr[i]<end:
-   st.mem.valid&=~(1<<i);st.mem.known&=~(1<<i)
+   bit=1<<i
+   // Clearing any subset of a word's bytes preserves its unsigned upper bound.
+   if clears_bytes&&(st.mem.known&bit)!=0:
+    st.mem.exact&=~bit;st.mem.alias[i]=0
+   else {st.mem.valid&=~bit;st.mem.known&=~bit}
 
 pkg mem_invalidate_below(st *XSt,sp int):
  if st.cmp_kind==7&&(st.cmp_left as int)<sp: st.cmp_kind=0
@@ -305,7 +309,7 @@ pkg check_store(st *XSt,saves *Vec<XSave>,addr int,width,xmm uint,m XMeta,indexe
    st.xsv|=1<<xmm;st.xslot[xmm]=addr
    if addr<st.xfloor: st.xfloor=addr
  if !track: return ""
- mem_invalidate_span(st,addr,end)
+ mem_invalidate_span(st,addr,end,width==1&&m.mem_value_kind==2&&m.extra==0)
  if !indexed&&width==8:
   if m.mem_value_kind==1: mem_store(st,addr,m.mem_value_reg as uint,0)
   elif m.mem_value_kind==2: mem_store(st,addr,16,m.extra as int)

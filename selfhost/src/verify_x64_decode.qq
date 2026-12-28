@@ -462,7 +462,7 @@ pkg decode(p const *byte,off,end uint,is_pe bool=false) XDec:
   m=_dec_mrm(p,cur,end,rx);if !m.ok||(m.reg & 7)!=0||m.next+il > end: return XDec{ok=false}
   width=if op==0xc6: 1 elif rex_w: 8 elif p66: 2 else: 4
   d=_write_rm(&m,off,width,rx,il)
-  if m.md!=3&&op==0xc7&&rex_w {d.mem_value_kind=2;d.mem_value=read_i32(p,m.next)}
+  if d.mem_write&&(width in 1,8) {d.mem_value_kind=2;d.mem_value=if il==1: read_i8(p,m.next) else: read_i32(p,m.next)}
   return d
  if op==0xf6||op==0xf7:
   m=_dec_mrm(p,cur,end,rx);if !m.ok: return XDec{ok=false}
