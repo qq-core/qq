@@ -474,9 +474,7 @@ _check_catch(fc *FnCtx, id uint, ex Expr, exp, mode uint) uint:
   if ca.tag_n == 0 { rem.len = 0; has_wild = true }
   else:
    for j..ca.tag_n: fc.sm.register_tag(fc.sm.ctx.strs[ca.tag_s+j],ex.file,ex.line,ex.col,fc.report)
-   w = 0
-   for j..rem.len { if !fc.sm.ctx.catch_has(ca, rem[j]) { rem[w] = rem[j]; w++ } }
-   rem.len = w
+   rem.retain(|tag|!fc.sm.ctx.catch_has(ca,*tag))
   fc.push_scope()
   if ca.bind.len > 0 { cv = fc.define(ca.bind, bind_ty); fc.sm.carm_var[ai] = if bind_ty == T_ERR: NO else: cv }
   prev_tag = fc.catch_tag
