@@ -205,6 +205,9 @@ _emit_target(sp *Pool,sm *tys.Sema,entry uint,tgt str,opt str,release,is_test,un
  reuse=reuse||mod_cache_c_build.reuse(tgt,release,is_test,runner!=none,groups.len)
  if _is_wasm(tgt) || _is_web(tgt) || _is_wasi(tgt):
   use r = wasm_gen.emit_wasm_ex(sm, entry, release, is_test, unchecked, _is_web(tgt), exports, _is_wasi(tgt), trace, simd)
+  if verify_out&&r.ok:
+   vres=receipt.verify_wasm(r.data.as_str())
+   if !vres.ok {receipt.print_verify_err(vres);return 1}
   if !write_buf_out(out,r.ok,r.err,&r.data,false) || !wasm_bind.write_files(sp,out,&r.bindings): return 1
   if path = runner:
    *path=_write_wasm_runner(sp,out,*path,is_test,_is_web(tgt),trace,&r.web)
@@ -348,8 +351,9 @@ _cmd_test(st,n uint,cmd str) int:
  if cmd=="d": fl.diff=true
  if fl.affected.len>0 && fl.files.len>1 { io.eprintln("qq test --affected: specify one root file"); return 2 }
  if fl.target=="ERR"||!cli_coverage_flags.configure(&fl): return 2
- if fl.verify_out&&(!fl.has_tgt||!receipt.is_native(fl.target)||fl.doc_tests||fl.trace):
-  io.eprintln("qq test: --verify-output requires a direct native -t target without --doc or --trace")
+ test_verify=receipt.is_native(fl.target)||_is_wasm(fl.target)||_is_web(fl.target)
+ if fl.verify_out&&(!fl.has_tgt||!test_verify||fl.doc_tests||fl.trace):
+  io.eprintln("qq test: --verify-output requires a direct native or Wasm -t target without --doc or --trace")
   return 2
  if fl.doc_tests && !cli_doc_test.valid_flags(&fl): return 2
  if fl.trace: fl.target=diff_trace.test_target(fl.target,fl.has_tgt,fl.as_json)

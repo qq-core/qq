@@ -53,7 +53,7 @@ Coverage uses the hosted native C11 driver unless you pass -t interp. A skipped 
 --min-coverage N requires at least N percent of all measured sites (0 to 100).
 --json lists missed sites with source locations. --lcov writes function, branch and line hits.
 --doc runs explicit qq test fences in documentation comments with the interpreter.
---verify-output checks each direct native test driver before running it. Select a target with -t.
+--verify-output checks each direct native or WebAssembly test driver before running it. Select a target with -t.
 Use x86_64-windows on Windows. -L dir and -l lib pass linker flags on -t native.
 --no-cache skips compiled test driver reuse. --diff cross-checks backends.
 --trace compares function entries, returns, errors, traps and exits in interp vs native/wasm32.

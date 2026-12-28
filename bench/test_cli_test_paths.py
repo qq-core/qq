@@ -2,9 +2,11 @@
 """Check standalone directory discovery through both test entrypoints."""
 
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -43,18 +45,21 @@ def check(compiler, root, sdk, *, forwarded=None):
         require((report['total'], report['passed'], report['failed']) == (passed + failed, passed, failed), proc)
         return [(Path(case['file']).name, case['name'], case['ok']) for case in report.get('cases', [])]
 
+    wasm_targets = ('wasm32', 'web') if shutil.which('node') is not None else ()
     expected = [('nested.qq', 'sibling', True), ('alpha.qq', 'nested', True), ('zeta.qq', 'leaf', True)]
     require(cases(run('specs'), passed=3) == expected)
     require(cases(run('specs', target='native'), passed=3) == expected)
     if forwarded is None:
         for target, flags in (('native', ()), ('interp', ()), ('x86_64-linux', ('--doc',)),
-                              ('x86_64-linux', ('--trace',))):
+                              ('x86_64-linux', ('--trace',)), ('wasm32-wasi', ()), ('riscv32-raw', ())):
             rejected = run('specs', '--verify-output', *flags, target=target)
             require(rejected.returncode == 2 and '--verify-output' in rejected.stderr, rejected)
-        for target in ('x86_64-linux', 'aarch64-linux', 'riscv64-linux', 'aarch64', 'x86_64-windows'):
-            if direct_runner(target, sdk.parent, test_driver=True) is not None:
-                actual = run('specs', '-k', 'nested', '--verify-output', '--release', target=target)
-                require(cases(actual, passed=1) == expected[1:2], actual)
+        targets = ('x86_64-linux', 'aarch64-linux', 'riscv64-linux', 'aarch64', 'x86_64-windows', *wasm_targets)
+        for target in targets:
+            if target in wasm_targets or direct_runner(target, sdk.parent, test_driver=True) is not None:
+                name, chosen = ('leaf', expected[2:]) if target in wasm_targets else ('nested', expected[1:2])
+                actual = run('specs', '-k', name, '--verify-output', '--release', target=target)
+                require(cases(actual, passed=1) == chosen, actual)
                 proof = json.loads(actual.stdout)
                 require(proof.get('target') == target and proof.get('release') is True, proof)
                 require(proof.get('backend_verified') is True and proof.get('verified_drivers') == 1, proof)
@@ -71,14 +76,24 @@ def check(compiler, root, sdk, *, forwarded=None):
     if forwarded is None:
         put(root / 'pair.qq', 'test "first": assert(true)\ntest "second": assert(true)\n')
         put(root / 'invalid.qq', 'bad() int: "wrong type"\n')
-        for target in ('x86_64-linux', 'aarch64-linux', 'riscv64-linux'):
-            if direct_runner(target, sdk.parent, test_driver=True) is None:
+        for target in ('x86_64-linux', 'aarch64-linux', 'riscv64-linux', *wasm_targets):
+            if target not in wasm_targets and direct_runner(target, sdk.parent, test_driver=True) is None:
                 continue
-            actual = run('pair.qq', 'specs', '-g', '--verify-output', target=target)
-            require(len(cases(actual, passed=5, failed=1)) == 6, actual)
+            # Keep the native argv check separate from the Wasm driver checks.
+            specs = ('specs/nested.qq', 'specs/zeta.qq', 'specs/beta.qq') if target in wasm_targets else ('specs',)
+            drivers = 4 if target in wasm_targets else 5
+            actual = run('pair.qq', *specs, '-g', '--verify-output', target=target)
+            observed = cases(actual, passed=drivers, failed=1)
+            chosen = [case for case in expected if target not in wasm_targets or case[1] != 'nested']
+            require(Counter(observed) == Counter([
+                ('pair.qq', 'first', True), ('pair.qq', 'second', True),
+                ('beta.qq', 'reported failure', False), *chosen,
+            ]), actual)
             proof = json.loads(actual.stdout)
             require(proof.get('release') is False and proof.get('backend_verified') is True, proof)
-            require(proof.get('verified_drivers') == 5 and 'beta.qq:1' in actual.stderr, actual)
+            require(proof.get('verified_drivers') == drivers, proof)
+            if target not in wasm_targets:
+                require('beta.qq:1' in actual.stderr, actual)
             partial = run('pair.qq', 'invalid.qq', '--verify-output', target=target)
             require(len(cases(partial, passed=2, failed=1)) == 3, partial)
             proof = json.loads(partial.stdout)

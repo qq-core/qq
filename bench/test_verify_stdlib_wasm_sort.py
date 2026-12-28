@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute both profiles of a stdlib sort workload from the verified Wasm bytes."""
+"""Verify and execute both profiles of the Wasm sort workload and inline drivers."""
 import argparse
 import json
 import os
@@ -8,12 +8,15 @@ import shutil
 import subprocess
 import tempfile
 
+from ci_regressions import expected_test_cases
 from direct_host import unique_fields
+from test_stdlib_inline import check
 from verify_receipts import check_receipt_schema, check_wasm_counts
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "bench/fixtures/verify_stdlib_wasm_sort.qq"
 TARGET = "wasm32"
+INLINE_SORT = ("std/sort.qq",)
 # Each key offset changes the row order. The digits identify the owning payloads.
 ROW_RESULTS = (372855641946, 375519466428, 283746556419)
 FLOAT_BITS = (0xFFF8_0000_0000_0002, 0xFFF8_0000_0000_0001, 0xFFF0_0000_0000_0000,
@@ -83,6 +86,9 @@ def main():
     if node is None:
         parser.error("requires Node.js to execute verified wasm32")
     settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
+    expected = expected_test_cases(INLINE_SORT)
+    if len(expected) < 4 or any(count != 1 for count in expected.values()):
+        raise ValueError(f"incomplete inline sort inventory: {expected}")
     with tempfile.TemporaryDirectory(prefix="qq_verified_sort_") as temp:
         reference = None
         for release in (False, True):
@@ -93,6 +99,8 @@ def main():
             reference = digest
             check_runtime(node, wasm, profile)
             print(f"PASS {profile} verified wasm32 stdlib sort ({len(CASES)} observations)")
+            count = check(args.qq, TARGET, False, INLINE_SORT, expected, verify=True, release=release)
+            print(f"PASS {profile} verified wasm32 inline sort ({count} cases)")
 
 
 if __name__ == "__main__":
