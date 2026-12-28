@@ -52,7 +52,12 @@ pub(super) fn effect(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, pid
     let owner_slice = matches!(ty, Some(Ty::Slice { is_const: false, inner }) if facts.owns(*inner));
     if root_kind(rk) != SC_ROOT_TEMP {
         if closes { close_effects::close_slot(cfg, st, pk, span, emit_it, out); }
-        else if mutates && !direct_ptr { st.inval(pk, span, arena); }
+        else if mutates && !direct_ptr {
+            let saved = if root_kind(rk) == SC_ROOT_PARAM && !arena && ek == pk {
+                assign::field_pointer::descendant_pointer_copies(c, cfg, st, pid, pk)
+            } else { Vec::new() };
+            st.inval_preserving(pk, u64::MAX, u64::MAX, span, arena, &saved);
+        }
     }
     if !pointer && !owner_slice && !closes { return; }
     let vector = !closes && expr_ty(c, eid).is_some_and(|ty| receiver::direct_vector_field(c, pk, ty));

@@ -143,6 +143,22 @@ pub(super) fn scalar_siblings(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp, d
     (!saved.is_empty()).then_some(saved)
 }
 
+// An exact descendant write leaves the value loaded from the first pointer field intact.
+pub(in crate::check::scfg::solve) fn descendant_pointer_copies(
+    c: &Checked, cfg: &Scfg, st: &State, pid: u32, key: u64,
+) -> Vec<u64> {
+    if st.saturated || key & (1 << 52) != 0 { return Vec::new(); }
+    let p = cfg.places[pid as usize];
+    let start = p.projection_start as usize;
+    let Some(path) = cfg.projections.get(start..start + p.projection_len as usize) else { return Vec::new(); };
+    if path.len() < 2 || path.iter().any(|p| p.kind != SC_PROJ_FIELD) { return Vec::new(); }
+    let field = path[0];
+    let target = compose_field(root_only(key), u64::from(field.value));
+    if !st.deps.iter().any(|d| d.target == target && root_kind(d.place) == SC_ROOT_LOCAL)
+        || !incoming_field(c, cfg, st, field.origin_expr, target) { return Vec::new(); }
+    expr_ty(c, field.origin_expr).map_or_else(Vec::new, |ty| copied_field_pointers(c, cfg, st, target, ty, false))
+}
+
 // Indexed writes preserve each proven table-pointer copy and may follow a cast.
 fn find(c: &Checked, cfg: &Scfg, st: &State, target: u64, ty: crate::types::TyId,
         saved: &mut Vec<u64>, mode: Load) {

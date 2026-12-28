@@ -135,6 +135,21 @@ _find_field_pointers(sm *Sema,cfg const *Scfg,st const *ScfgState,target,ty,mode
   saved.push(k)
  saved
 
+// An exact descendant write leaves the value loaded from the first pointer field intact.
+pkg descendant_pointer_copies(sm *Sema,cfg const *Scfg,st const *ScfgState,pid,key uint) Vec<uint> uses alloc:
+ if st.saturated||(key & (1<<52))!=0: return vec.new<uint>()
+ p=cfg.places[pid];start=p.projection_s
+ if p.projection_n<2||start+p.projection_n>cfg.projections.len: return vec.new<uint>()
+ for i..p.projection_n:
+  if cfg.projections[start+i].kind!=SC_PROJ_FIELD: return vec.new<uint>()
+ field=cfg.projections[start]
+ target=compose_field_key(key_root_only(key),field.value)
+ copied=false
+ for d in st.deps:
+  if d.target==target&&key_root_kind(d.place)==SC_ROOT_LOCAL {copied=true;break}
+ if !copied||!incoming_field(sm,cfg,st,field.origin_expr,target): return vec.new<uint>()
+ copied_field_pointers(sm,cfg,st,target,sm.einfo[field.origin_expr].ty)
+
 pkg invalidate_store(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,target uint) uses alloc:
  if _slice_rebind(sm,cfg,st,op.dst,target): return
  direct=_saved_pointer(sm,cfg,st,op,target)

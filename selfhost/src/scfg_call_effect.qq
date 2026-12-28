@@ -53,7 +53,11 @@ pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp
  is_ptr=direct_ptr||is_iface||scfg_reach.has_ptr_base(sm,arg_eid)
  if key_root_kind(rk)!=SC_ROOT_TEMP:
   if do_close {scfg_close_effects.close_slot(cfg,st,pk,sp,emit,out)}
-  elif do_mut&&!direct_ptr: st.invalidate_deps_on(pk,sp,inc_ar)
+  elif do_mut&&!direct_ptr:
+   if key_root_kind(rk)==SC_ROOT_PARAM&&!inc_ar&&epk==pk:
+    use saved=scfg_assign.descendant_pointer_copies(sm,cfg,st,pid,pk)
+    st.invalidate_deps_on_except(pk,NO,sp,inc_ar,NO,&saved)
+   else: st.invalidate_deps_on(pk,sp,inc_ar)
  if !is_ptr&&!owner_slice&&!do_close: return
  vector=!do_close&&arg_eid<sm.einfo.len&&direct_vector_field(sm,pk,sm.einfo[arg_eid].ty)
  inline_field=!do_close&&epk==pk&&arg_eid<sm.einfo.len&&inline_vector_field(sm,cfg,st,pid,pk,sm.einfo[arg_eid].ty)

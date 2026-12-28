@@ -202,6 +202,7 @@ f() uint:
 
 
 def cases():
+    yield from copied_pointer_descendants()
     yield from metadata_reads()
     yield from wide_projections()
     yield from mixed_siblings()
@@ -287,6 +288,21 @@ f() uint:
             yield "deep_replace_sibling", head + opposite, [("E123", 12, 2), ("E123", 13, 4)]
             both = opposite.replace(f" {path}other=", f" {path}other.close()\n {path}other=")
             yield "deep_replace_empty_sibling", head + both, [("E123", 14, 4)]
+
+
+def copied_pointer_descendants():
+    types = """import std/vec
+struct Table: stable uint, recent uint, history Vec<uint>
+struct Wrapper: table *Table, count uint
+"""
+    read = "read(w *Wrapper) uint uses alloc panic:\n cached=w.table\n"
+    write = " w.table.history.push(1)\n"
+    yield "copied_pointer_scalar", types + read + write + " cached.stable\n", []
+    view = " saved=cached.history[..]\n"
+    yield "copied_pointer_fresh_view", types + read + write + view + " saved[0]\n", []
+    yield "copied_pointer_stale_view", types + read + view + write + " saved[0]\n", [("E130", 8, 2)]
+    close = "Table.close() uses alloc: history.close()\n"
+    yield "copied_pointer_close", types + close + read + write + " w.table.close()\n cached.stable\n", [("E130", 9, 2)]
 
 
 def check_missing_place(binary):
