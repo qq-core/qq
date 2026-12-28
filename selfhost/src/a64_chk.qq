@@ -75,7 +75,12 @@ _emit_seq_hdr(g *AGen, ex_a, br, lr uint, chk bool) uses alloc mem:
   if fc.kind == 1 { p = self_base(g, 16); if chk { g.a.ldp_off(br, lr, p, fc.off as int) } else { g.a.ldr_uoff(br, p, 8, fc.off) }; return }
   if fc.kind == 2 && !is_sp_param(g, fc.base) && g.loc_reg[fc.base] == 0:
    if is_sroa_loc(g, fc.base):
-    if ea.kind == EK_FIELD && aei.rk == tys.RK_FIELD { fl = a64_sroa.field_local(g, fc.base, aei.r2); if fl != NO { lo = g.loc_off[fl]; if chk && lo <= 504 && (lo & 7) == 0 { g.used_fp = true; g.a.ldp_off(br, lr, 29, lo as int); return }; ld64_fp(g, br, lo); if chk { ld64_fp(g, lr, lo + 8) }; return } }
+    if ea.kind==EK_FIELD&&aei.rk==tys.RK_FIELD:
+     fl=a64_sroa.field_local(g,fc.base,aei.r2)
+     if fl!=NO:
+      lo=g.loc_off[fl]
+      if chk&&lo <=504&&(lo & 7)==0 {g.used_fp=true;g.a.ldp_off(br,lr,29,lo as int);return}
+      ld64_fp(g,br,lo);if chk {ld64_fp(g,lr,lo+8)};return
    else:
     if is_ptr_param(g, fc.base):
      pl = g.sp_ptr[fc.base]; p = g.loc_reg[pl]; if p == 0 { ld64_fp(g, 16, g.loc_off[pl]); p = 16 }
@@ -454,7 +459,7 @@ try_sret_opt_guard(g *AGen, fid uint) uint uses alloc mem:
   rhs = if st.kind == SK_ASSIGN && si.is_new && st.b == AO_SET: st.c elif st.kind == SK_DECL && st.b != NO: st.b else: NO
   if rhs == NO: return 0
   re = sm.ctx.exprs[rhs]; rei = sm.einfo[rhs]
-  if sm.is_str_like(si.var_ty) && re.kind == EK_IDENT && rei.rk == tys.RK_SELF_FIELD && s_lid == NO { s_lid = si.var_id; s_off = sm.sfields[sm.structs[rei.r1].f_s + rei.r2].off; continue }
+  if sm.is_str_like(si.var_ty)&&re.kind==EK_IDENT&&rei.rk==tys.RK_SELF_FIELD&&s_lid==NO {s_lid=si.var_id;s_off=sm.sfields[sm.structs[rei.r1].f_s+rei.r2].off;continue}
   if nb >= 2 || sm.tys[si.var_ty].kind != tys.K_INT || sm.tys[si.var_ty].a != 64 || re.kind != EK_FIELD || rei.rk != tys.RK_SLICE_LEN || rei.r1 != NO: return 0
   ae = sm.ctx.exprs[re.a]; aei = sm.einfo[re.a]
   if ae.kind == EK_IDENT && aei.rk == tys.RK_LOCAL && aei.r1 == s_lid { blid[nb] = si.var_id; breg[nb] = 1; boff[nb] = s_off + 8; nb++ }
@@ -466,8 +471,12 @@ try_sret_opt_guard(g *AGen, fid uint) uint uses alloc mem:
  lr = NO; lo = NO; rr = NO; ro = NO
  for side..2:
   e = if side == 0: ce.b else: ce.c; ex = sm.ctx.exprs[e]; ei = sm.einfo[e]; er = NO; eo = NO
-  if ex.kind == EK_IDENT && ei.rk == tys.RK_LOCAL { if ei.r1 < f.par_n && is_scalar(sm, sm.fparams[f.par_s + ei.r1].ty) { er = 2 + ei.r1 } else { for j..nb { if blid[j] == ei.r1 { er = breg[j]; eo = boff[j]; break } } } }
-  elif ex.kind == EK_FIELD && ei.rk == tys.RK_FIELD && sm.is_ptr(sm.einfo[ex.a].ty) && sm.tys[ei.ty].kind == tys.K_INT && sm.tys[ei.ty].a == 64 { ae = sm.ctx.exprs[ex.a]; aei = sm.einfo[ex.a]; if ae.kind == EK_IDENT && aei.rk == tys.RK_LOCAL && aei.r1 < f.par_n { er = 2 + aei.r1; eo = sm.sfields[sm.structs[ei.r1].f_s + ei.r2].off } }
+  if ex.kind==EK_IDENT&&ei.rk==tys.RK_LOCAL:
+   if ei.r1 < f.par_n&&is_scalar(sm,sm.fparams[f.par_s+ei.r1].ty): er=2+ei.r1
+   else {for j..nb {if blid[j]==ei.r1 {er=breg[j];eo=boff[j];break}}}
+  elif ex.kind==EK_FIELD&&ei.rk==tys.RK_FIELD&&sm.is_ptr(sm.einfo[ex.a].ty)&&sm.tys[ei.ty].kind==tys.K_INT&&sm.tys[ei.ty].a==64:
+   ae=sm.ctx.exprs[ex.a];aei=sm.einfo[ex.a]
+   if ae.kind==EK_IDENT&&aei.rk==tys.RK_LOCAL&&aei.r1 < f.par_n {er=2+aei.r1;eo=sm.sfields[sm.structs[ei.r1].f_s+ei.r2].off}
   if er == NO || (eo != NO && (eo > 32760 || (eo & 7) != 0)): return 0
   if side == 0 { lr = er; lo = eo } else { rr = er; ro = eo }
  if lo != NO { g.a.ldr_uoff(10, lr, 8, lo); lr = 10 }; if ro != NO { g.a.ldr_uoff(11, rr, 8, ro); rr = 11 }
