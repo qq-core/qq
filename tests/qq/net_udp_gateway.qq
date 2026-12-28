@@ -39,6 +39,14 @@ _Bridge._drive() async.Step!TlsErr uses alloc io net sync:
   datagram=false
   return async.ready()
 
+ step=_poll_wire(code[..])?
+ if step.state==async.DONE:
+  assert(session.finished()&&wire.pending()==0&&seq==_ROUNDS)
+  assert(reader.buffered()==0&&wire.buffered()==0)
+  _=done.as_ref().inc()
+ step
+
+_Bridge._poll_wire(code const []byte) async.Step!TlsErr uses alloc io net sync:
  step,next=reader.poll_tls(&session,&wire,until)?
  if event=next:
   if event.opcode==ws.OP_CLOSE:
@@ -47,17 +55,13 @@ _Bridge._drive() async.Step!TlsErr uses alloc io net sync:
    assert(event.opcode==ws.OP_PING)
    datagram=seq<_ROUNDS
   else:
-   assert(event.opcode==ws.OP_PONG&&event.payload.as_str()==code[..] as str)
+   assert(event.opcode==ws.OP_PONG&&event.payload.as_str()==code as str)
    seq++
    if seq==_ROUNDS: session.start_close()?
    else:
     // The client sends the next datagram before flushing its pong.
     datagram=true
     return async.wait_read_until(udp.fd(),until)
- if step.state==async.DONE:
-  assert(session.finished()&&wire.pending()==0&&seq==_ROUNDS)
-  assert(reader.buffered()==0&&wire.buffered()==0)
-  _=done.as_ref().inc()
  step
 
 test "one task alternates UDP reads and WebSocket pongs on different descriptors":
