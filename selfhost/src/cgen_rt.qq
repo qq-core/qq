@@ -111,9 +111,7 @@ emit_sync_net(g *CGen, library bool) uses alloc mem:
   w(g, "static inline uint64_t qq_at_xchg(uint64_t p,uint64_t v){QQ_AT_FAST(p,return __atomic_exchange_n((uint64_t*)(uintptr_t)p,v,__ATOMIC_SEQ_CST))uint64_t old=qq_at_take(p);qq_at_put(p,v);return old;}\n")
   w(g, "static inline uint64_t qq_cas(uint64_t p,uint64_t e,uint64_t d){QQ_AT_FAST(p,__atomic_compare_exchange_n((uint64_t*)(uintptr_t)p,&e,d,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST);return e)uint64_t old=qq_at_take(p);if(old==e)qq_at_put(p,d);else qq_at_leave();return old;}\n")
   w(g, "#undef QQ_AT_FAST\n")
- if has(g, BI_TH_SPAWN):
-  w(g, "typedef struct { uint64_t fn, arg; } qq_ta;\nstatic void *qq_tramp(void *p){qq_ta a=*(qq_ta*)p;free(p);((void(*)(uint64_t))(uintptr_t)a.fn)(a.arg);return NULL;}\n")
-  w(g, "static uint64_t qq_tspawn(uint64_t fn,uint64_t arg){if(!fn)return 0;qq_ta *b=(qq_ta*)malloc(sizeof(qq_ta));if(!b)return 0;b->fn=fn;b->arg=arg;pthread_t t;if(pthread_create(&t,NULL,qq_tramp,b)!=0){free(b);return 0;}return(uint64_t)(uintptr_t)t;}\n")
+ if has(g,BI_TH_SPAWN): cgen_thread.emit(g)
  if has(g, BI_TH_JOIN): w(g, "static int64_t qq_tjoin(uint64_t h){if(!h)return -1;return pthread_join((pthread_t)(uintptr_t)h,NULL)==0?0:-1;}\n")
  if has(g, BI_SLEEP_NS): w(g, "static void qq_sleep_ns(uint64_t ns){struct timespec ts={(time_t)(ns/1000000000ULL),(long)(ns%1000000000ULL)};while(nanosleep(&ts,&ts)<0&&errno==EINTR){}}\n")
  if has(g, BI_CPU_COUNT): w(g, r"#if defined(_WIN32)

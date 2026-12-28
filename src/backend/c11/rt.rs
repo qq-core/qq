@@ -273,7 +273,7 @@ fn emit_sync_net_helpers(s: &mut String, u: &Used, library: bool) {
         ); if u.has(CondWait) { s.push_str("static inline void qq_cwait(uint64_t c,uint64_t m){if(!c||!m)return;qq_mu *p=(qq_mu*)(uintptr_t)m;uint64_t me=qq_tid();if(qq_mu_ld(p)!=me)return;p->sleepers++;qq_mu_st(p,0);pthread_cond_wait((pthread_cond_t*)(uintptr_t)c,&p->m);qq_mu_st(p,me);p->sleepers--;}\n"); }
     }
     let table = [
-        (u.has(ThreadSpawn), "typedef struct { uint64_t fn, arg; } qq_ta;\nstatic void *qq_tramp(void *p) { qq_ta a = *(qq_ta*)p; free(p); ((void(*)(uint64_t))(uintptr_t)a.fn)(a.arg); return NULL; }\nstatic uint64_t qq_tspawn(uint64_t fn, uint64_t arg) { if (!fn) return 0; qq_ta *b = (qq_ta*)malloc(sizeof(qq_ta)); if (!b) return 0; b->fn = fn; b->arg = arg; pthread_t t; if (pthread_create(&t, NULL, qq_tramp, b) != 0) { free(b); return 0; } return (uint64_t)(uintptr_t)t; }\n"),
+        (u.has(ThreadSpawn), super::embedded_runtime(include_str!("../../../selfhost/src/cgen_thread.qq"))),
         (u.has(ThreadJoin), "static uint64_t qq_tjoin(uint64_t h) { return h && pthread_join((pthread_t)(uintptr_t)h, NULL) == 0 ? 0ULL : UINT64_MAX; }\n"),
         (u.has(SleepNs), "static void qq_sleep_ns(uint64_t ns) { struct timespec ts = { (time_t)(ns / 1000000000ULL), (long)(ns % 1000000000ULL) }; while (nanosleep(&ts, &ts) < 0 && errno == EINTR) { /* retry */ } }\n"),
         (u.has(CpuCount), super::rt_proc::C11_CPU_COUNT),

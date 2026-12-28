@@ -1,0 +1,29 @@
+/// Shared C11 worker startup for Stage 0 and selfhost.
+import cgen.*
+
+pkg emit(g *CGen) uses alloc mem:
+ // Fresh attributes keep workers joinable even if a library changed process defaults.
+ w(g,r"typedef struct { uint64_t fn, arg; } qq_ta;
+static void *qq_tramp(void *p) {
+    qq_ta a=*(qq_ta*)p;
+    free(p);
+    ((void(*)(uint64_t))(uintptr_t)a.fn)(a.arg);
+    return NULL;
+}
+static uint64_t qq_tspawn(uint64_t fn, uint64_t arg) {
+    if(!fn) return 0;
+    qq_ta *b=(qq_ta*)malloc(sizeof(*b));
+    if(!b) return 0;
+    b->fn=fn;
+    b->arg=arg;
+    pthread_t t;
+    pthread_attr_t attr;
+    int rc=pthread_attr_init(&attr);
+    if(!rc) {
+        rc=pthread_create(&t,&attr,qq_tramp,b);
+        pthread_attr_destroy(&attr);
+    }
+    if(rc) { free(b); return 0; }
+    return (uint64_t)(uintptr_t)t;
+}
+")
