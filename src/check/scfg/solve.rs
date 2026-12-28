@@ -343,6 +343,9 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
                     if scalar_move { st.clear_deps(dk); } else { st.reborrow(dk, sk); }
                     st.kill_splits(dk);
                 } else {
+                    // A new moved owner replaces the temporary from the previous iteration.
+                    if dk == drk && srk != u64::MAX && srk != drk
+                        && expr_ty(c, op.origin_expr).is_some_and(|ty| facts.owns(ty)) { st.clear_moved_closed(dk); }
                     st.copy_deps(dk, sk);
                     if dk != drk {
                         let copy: Vec<_> = st.deps.iter().copied().filter(|d| d.place == sk).collect();
