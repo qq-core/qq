@@ -377,8 +377,7 @@ impl Parser<'_> {
 
     pub(super) fn emit_braced_indent(&mut self, code: &'static str, colon: Span, branch: bool) {
         let msg = if branch {
-            "expected indented block (indented ':' blocks are not allowed inside '{ ... }'). \
-                Write 'if condition { ... } else { ... }'."
+            "indented ':' blocks are not allowed inside '{ ... }'. Use '{ ... }' for the branch body"
         } else {
             "indented ':' blocks are not allowed inside '{ ... }', use '{ ... }' or move into a helper fn"
         };

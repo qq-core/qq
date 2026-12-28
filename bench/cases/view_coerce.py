@@ -383,7 +383,7 @@ f() int uses alloc:
          must_contain=("found ':'", "indented ':' blocks are not allowed inside '{ ... }'"), selfhost_strict=True),
     Case("if_colon_indent_in_brace_e016", "cap", "check", "err:E016",
          "f(x int) int:\n g = || {\n  if x > 0:\n   return 1\n  0\n }\n g()\n",
-         must_contain=("expected indented block", "indented ':' blocks are not allowed inside '{ ... }'"),
+         must_contain=("indented ':' blocks are not allowed inside '{ ... }'", "Use '{ ... }' for the branch body"),
          selfhost_strict=True),
     Case("catch_arm_indent_in_brace_e016", "cap", "check", "err:E016",
          "g() uint!a|b: fail a\nf() uint:\n g() catch {\n  a:\n   1\n  _: 0\n }\n",

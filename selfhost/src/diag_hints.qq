@@ -424,10 +424,7 @@ empty_wild_arm(p *Parser) bool:
 const _IN_BRACES="indented ':' blocks are not allowed inside '{ ... }', use '{ ... }' or move into a helper fn"
 
 emit_braced_indent(p *Parser,code str,ln,col uint,branch bool) uses alloc mem io:
- msg=if branch:
-  pool.join2(&p.ctx.sp,"expected indented block (indented ':' blocks are not allowed inside '{ ... }'). ",
-   "Write 'if condition { ... } else { ... }'.")
- else: _IN_BRACES
+ msg=if branch: "indented ':' blocks are not allowed inside '{ ... }'. Use '{ ... }' for the branch body" else: _IN_BRACES
  err_code(p.ctx,code,p.file,ln,col,msg)
 
 emit_missing_indent(p *Parser,branch,value bool,ln,col uint) uses alloc mem io:
