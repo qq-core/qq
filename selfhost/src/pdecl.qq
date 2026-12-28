@@ -140,11 +140,13 @@ _parse_import(p *Parser,reexport bool) Import:
      if p.at_id() && (p.peek_kind(1) in TK_NL,TK_SEMI,TK_EOF):
       symbol=p.cur().text
       msg=f"write '{head} {ip}/{module}: {symbol}' to select a module symbol"
-      err_code(p.ctx,"E010",p.file,sep.line,sep.col,p.ctx.sp.take(&msg))
+      text=p.ctx.sp.take(&msg)
+      err_code(p.ctx,"E010",p.file,sep.line,sep.col,text)
       return Import{}
      if p.at(TK_LBRACE):
       msg=f"write '{head} {ip}/{module}: a, b' to select symbols"
-      err_code(p.ctx,"E010",p.file,sep.line,sep.col,p.ctx.sp.take(&msg))
+      text=p.ctx.sp.take(&msg)
+      err_code(p.ctx,"E010",p.file,sep.line,sep.col,text)
       return Import{}
     msg=if reexport: _PUBLIC_IMPORT_HINT else: "write 'import a/b' for a module or 'import a: b' for a symbol"
     err_code(p.ctx,"E010",p.file,sep.line,sep.col,msg)
