@@ -16,14 +16,17 @@ def check(qq, std, root):
             [qq, *args], cwd=root, env=dict(os.environ, QQ_STD=str(sdk)),
             capture_output=True, text=True, timeout=20,
         )
-        assert proc.returncode == code and proc.stdout == stdout, (args, proc)
+        if (proc.returncode, proc.stdout) != (code, stdout):
+            raise AssertionError((args, proc))
         lines = [line for line in proc.stderr.splitlines() if 'Did you mean ' in line]
-        assert lines == ([] if hint is None else [hint]) or (
+        if lines != ([] if hint is None else [hint]) and not (
             args[0] == 'guide' and hint is not None and len(lines) == 1 and hint in lines[0]
-        ), (args, proc.stderr)
+        ):
+            raise AssertionError((args, proc.stderr))
         return proc.stderr
 
     miss('doc', 'std/fs.wrtie_atomic', hint='Did you mean std/fs.write_atomic?')
+    miss('doc', 'std/http.listen', hint='Did you mean std/http.serve_listen?')
     miss('doc', 'std/sync.Chan.sned', hint='Did you mean std/sync.Chan.send?')
     miss('doc', 'std/sync.Cahn.send', hint='Did you mean std/sync.Chan.send?')
     miss('doc', '--compact', 'std/regex.Match.strat', hint='Did you mean std/regex.Match.start?')
@@ -47,6 +50,9 @@ def check(qq, std, root):
     sdk.mkdir()
     (sdk / 'spelling.qq').write_text('''read_file() uint: 1
 read_fill() uint: 2
+open_fast_file() uint: 7
+seal_now() uint: 8
+seals() uint: 9
 pkg label_secret() uint: 3
 _label_private() uint: 4
 struct Device:
@@ -64,6 +70,13 @@ pkg struct PackageOwner: token uint
 struct _PrivateOwner: token uint
 ''', encoding='utf-8')
     miss('doc', 'std/spelling.read_fily', sdk=sdk)
+    miss('doc', 'std/spelling.read', sdk=sdk)
+    miss('doc', 'std/spelling.ast', sdk=sdk)
+    miss('doc', 'std/spelling.secret', sdk=sdk)
+    for wrong, right in (('fast', 'open_fast_file'), ('fast_file', 'open_fast_file'),
+                         ('Device.file', 'Device.read_file'), ('seal', 'seals')):
+        miss('doc', '--compact', 'std/spelling.' + wrong, sdk=sdk,
+             hint=f'Did you mean std/spelling.{right}?')
     miss('doc', 'std/spelling.label_secert', sdk=sdk)
     miss('doc', 'std/spelling.label_priavte', sdk=sdk)
     miss('doc', 'std/spelling.Device.hidden', sdk=sdk)

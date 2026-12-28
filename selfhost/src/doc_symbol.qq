@@ -103,8 +103,19 @@ struct _DocHint:
  distance uint
  tie bool
 
+_symbol_score(want,name str) ?uint uses alloc:
+ if score=cli_sdk_hint.score(want,name): return score
+ if want.len==0||want.len>=name.len: return none
+ for i..name.len-want.len+1:
+  if i>0&&name[i-1]!='_': continue
+  end=i+want.len
+  if end<name.len&&name[end]!='_': continue
+  // A full component ranks below a close spelling match.
+  if str.eq_ignore_ascii(want,name[i..end]): return NO-1
+ none
+
 _DocHint._offer(q Selector,owner,name str) uses alloc:
- score=(if owner==q.recv: cli_sdk_hint.score(q.symbol,name)
+ score=(if owner==q.recv: _symbol_score(q.symbol,name)
  elif owner.len>0 && q.recv.len>0 && name==q.symbol: cli_sdk_hint.score(q.recv,owner)
  else: none) else return
  if score==distance: tie=true
