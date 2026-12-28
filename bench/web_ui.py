@@ -8,6 +8,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from test_verify_web_apps import check_boot
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -46,8 +48,10 @@ finish()!overflow: fail overflow
             env["constructor"] = "own"
             env["\ufeffQQ_INPUT_TEXT"] = "leading"
             p = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, timeout=30)
-            assert p.returncode == 1 and p.stdout == b"a" * 131072 + b"\xff\0\n\n", (cmd, p.returncode, len(p.stdout))
-            assert p.stderr == b"b" * 131072 + "\ufeffΩ🦊\nqq error: overflow\n".encode(), (cmd, len(p.stderr))
+            if p.returncode != 1 or p.stdout != b"a" * 131072 + b"\xff\0\n\n":
+                raise ValueError(f"{cmd!r} produced {len(p.stdout)} stdout bytes and exit {p.returncode}")
+            if p.stderr != b"b" * 131072 + "\ufeffΩ🦊\nqq error: overflow\n".encode():
+                raise ValueError(f"{cmd!r} produced unexpected stderr of {len(p.stderr)} bytes")
 
 
 def check_input(qq: Path, release: bool) -> None:
@@ -67,7 +71,9 @@ main() uses io:
         cmd = [qq, "run", "-t", "web", *(["--release"] if release else []), app]
         env = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_WEB_EVENTS="input:#q=AΩ🦊;input:#q=")
         p = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
-        assert p.returncode == 0 and p.stdout.splitlines() == ["AΩ🦊", "7", "AΩ🦊", "", "0", ""], (p.stdout, p.stderr)
+        expected = ["AΩ🦊", "7", "AΩ🦊", "", "0", ""]
+        if p.returncode or p.stdout.splitlines() != expected:
+            raise ValueError(f"unexpected web text input results: {p.stdout!r} {p.stderr!r}")
         if not release:
             # The browser bindings use different host APIs from the Node runner.
             subprocess.run([qq, "build", "-t", "web", "-o", tmp, app], cwd=ROOT, env=env, check=True, timeout=30)
@@ -92,7 +98,10 @@ const bridge = createWebImports({body}, {mem, exports: {
         return p;
     },
     qq_free(p) { assert.equal(p, live.pop()); },
-    __qq_tbl: {get: () => (cb, p, n) => seen.push(new TextDecoder().decode(new Uint8Array(mem.buffer, Number(p), Number(n))))}
+    __qq_tbl: {get: () => (cb, p, n) => {
+        const data = new Uint8Array(mem.buffer, Number(p), Number(n));
+        return seen.push(new TextDecoder().decode(data));
+    }}
 }}).env;
 bridge.web_on_text(bridge.web_body(), 1, 2);
 const edge = "雪".repeat(65536);
@@ -139,61 +148,8 @@ main() uses io state:
         p = subprocess.run([qq, "check", app], cwd=ROOT,
                            env=dict(os.environ, QQ_STD=str(ROOT / "std")),
                            capture_output=True, text=True, timeout=30)
-        assert p.returncode != 0 and "E122" in p.stderr, p.stderr
-
-
-def check_boot(qq: Path) -> None:
-    # The browser entry point starts once, even if WebGPU is present but unavailable.
-    for app, gpu, marker in (("web_counter", False, "WEB_COUNTER_OK"), ("web_ui", True, "WEB_UI_OK crc1=")):
-        with tempfile.TemporaryDirectory() as tmp:
-            source = ROOT / "examples" / f"{app}.qq"
-            exports = []
-            if app == "web_counter":
-                # The host can call rate with indices never passed by the app.
-                extra = Path(tmp) / source.name
-                extra.write_text(source.read_text() + """
-rate(i uint) f64 uses panic:
- rates f64[2]=[64.0,128.0]
- rates[i]
-update(dt f64) uses io alloc panic state: change((dt*rate(0)) as int)
-""")
-                source = extra
-                exports = ["--export", "update", "--export", "rate"]
-            subprocess.run([qq, "build", "-t", "web", "--release", *exports, "-o", tmp, source],
-                           cwd=ROOT, env=dict(os.environ, QQ_STD=str(ROOT / "std")), check=True, timeout=30)
-            js = (Path(tmp) / "qq_web.js").read_text()
-            assert ("web_gpu_present(" in js) == gpu
-            js = """
-import {readFileSync} from "node:fs";
-const wasm = readFileSync("app.wasm");
-const fetch = async () => ({arrayBuffer: async () => wasm});
-let probes = 0;
-const OffscreenCanvas = class { transferToImageBitmap() {} };
-const navigator = {gpu: {requestAdapter() { probes++; return Promise.resolve(null) }}};
-const ids = new Map();
-function element() {
-    return {style: {}, appendChild() {}, setAttribute(k, v) { if (k === "id") ids.set(v, this) },
-            addEventListener(k, f) { this[k] = f }, getContext(k) { if (k === "2d") return this },
-            putImageData() {}, clearRect() {}, fillRect() {}, fillText() {}};
-}
-const window = {}, document = {body: element(), createElement: element, getElementById: k => ids.get(k)};
-""" + js + """
-const {instance} = await ready;
-console.log("probes", probes);
-"""
-            if exports:
-                js += """
-import assert from "node:assert/strict";
-const api = instance.exports;
-assert(!("change" in api));
-assert.equal(api.update(1 / 64), undefined);
-api.update(1 / 16);
-assert.equal(ids.get("count").textContent, "Count: 5");
-assert.equal(api.rate(1n), 128);
-assert.throws(() => api.rate(2n), e => e.qqTrap === 5);
-"""
-            p = subprocess.run(["node", "--input-type=module"], cwd=tmp, input=js, capture_output=True, text=True, timeout=30)
-            assert p.returncode == 0 and p.stdout.count(marker) == 1 and f"probes {int(gpu)}" in p.stdout.splitlines(), (p.stdout, p.stderr)
+        if p.returncode == 0 or "E122" not in p.stderr:
+            raise ValueError(f"expected web input lifetime diagnostic E122: {p.stderr!r}")
 
 
 def check(qq: Path, release: bool, gpu: bool) -> None:
@@ -219,32 +175,37 @@ def check(qq: Path, release: bool, gpu: bool) -> None:
     env = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_WEB_TRACE="1", QQ_WEB_EVENTS=";".join(events),
                QQ_WEB_GPU="1" if gpu else "0")
     p = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
-    assert p.returncode == 0 and "WEB_UI_OK" in p.stdout, (p.stdout, p.stderr)
+    if p.returncode or "WEB_UI_OK" not in p.stdout:
+        raise ValueError(f"web UI failed with exit {p.returncode}: {p.stdout!r} {p.stderr!r}")
     trace, = [json.loads(line[10:]) for line in p.stderr.splitlines() if line.startswith("WEB_TRACE ")]
+    canvas, = trace
+    draws = canvas["draws"]
+    if canvas["id"] != "ui" or len(draws) != 4 + len(events):
+        raise ValueError(f"unexpected canvas {canvas['id']!r} with {len(draws)} frames")
     if gpu:
-        canvas, = trace
-        draws = canvas["draws"]
-        assert canvas["backend"] == "webgpu"
-        assert canvas["pipelines"] == 1 and canvas["submits"] == len(draws)
-        assert canvas["bitmapsCreated"] == canvas["bitmapsClosed"] == 0
-        assert all(d["op"] == "gpu_draw" and d["verts"] == 4 and d["bytes"] == 64 * d["instances"] for d in draws)
-        assert draws[3]["instances"] == draws[0]["instances"] + 1
-    else:
-        canvas, = trace
-        draws = canvas["draws"]
-        assert all(d["op"] == "blit" and d["len"] == 320 * 240 * 4 for d in draws)
-    assert canvas["id"] == "ui" and len(draws) == 4 + len(events)
+        if canvas["backend"] != "webgpu" or canvas["pipelines"] != 1 or canvas["submits"] != len(draws):
+            raise ValueError("unexpected WebGPU backend, pipeline or submission counts")
+        if canvas["bitmapsCreated"] != 0 or canvas["bitmapsClosed"] != 0:
+            raise ValueError("WebGPU should draw directly without creating bitmaps")
+        if any(d["op"] != "gpu_draw" or d["verts"] != 4 or d["bytes"] != 64 * d["instances"] for d in draws):
+            raise ValueError("unexpected WebGPU draw shape")
+        if draws[3]["instances"] != draws[0]["instances"] + 1:
+            raise ValueError("the final startup frame should draw one more instance")
+    elif any(d["op"] != "blit" or d["len"] != 320 * 240 * 4 for d in draws):
+        raise ValueError("unexpected Canvas2D frame shape")
     # WebGPU hashes the submitted rectangles. Canvas2D hashes pixels.
     crc = [d["crc"] for d in draws]
-    assert crc[0] == crc[1] != crc[3]
+    if crc[0] != crc[1] or crc[1] == crc[3]:
+        raise ValueError(f"unexpected startup frame checksums: {crc[:4]}")
     idle = {"start": crc[3], **{name: crc[i] for name, i in frames.items()}}
     same = {"cross": "channels", "reset": "start", "release": "volume", "apply": "mute", "restore": "apply"}
     prev = "start"
     for key in frames:
         if key in same:
-            assert idle[key] == idle[same[key]], (key, idle)
-        else:
-            assert idle[key] != idle[prev], (key, idle)
+            if idle[key] != idle[same[key]]:
+                raise ValueError(f"{key} should reproduce the {same[key]} frame: {idle!r}")
+        elif idle[key] == idle[prev]:
+            raise ValueError(f"{key} should change the {prev} frame: {idle!r}")
         prev = key
     print("release" if release else "dev", "WebGPU" if gpu else "Canvas2D",
           len(gestures), "gestures,", len(draws), "frames passed")
