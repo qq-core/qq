@@ -89,14 +89,15 @@ Pack.terminal<T>(g *mir_native.Function<T>,m const *Mir,p const *mir_alloc.Plan,
 
 // Share stubs only for checks with the same runtime identity. A compact
 // key also identifies the original source file and line.
-_body<T>(g *mir_native.Function<T>,sm const *tys.Sema,m const *Mir,p *mir_alloc.Plan,first bool) bool uses alloc:
+_body<T,F>(g *mir_native.Function<T>,sm const *tys.Sema,m const *Mir,p *mir_alloc.Plan,
+ first bool,fusion F) bool uses alloc:
  g.cpu.entry.ready=false;g.cpu.entry.record_slot=0
  if !first||p.moves.len==0:
-  if !mir_flow.emit_selected(g,m,p,Pack{}): return false
+  if !mir_flow.emit_fused(g,m,p,Pack{},mir_flow.Scalar{},fusion): return false
  else:
   home=ABSENT
   for i..p.regs: if g.cpu.entry.home[i]==g.cpu.entry.first {home=i;break}
-  if !mir_flow.emit_bound(g,m,p,Pack{},mir_flow.Scalar{},home): return false
+  if !mir_flow.emit_bound_fused(g,m,p,Pack{},mir_flow.Scalar{},fusion,home): return false
  // Keep one stub per reason inline. Repeated inlined calls can
  // interleave several sites with the same reason.
  keys uint[3]
@@ -150,29 +151,35 @@ _result_bits(sm const *tys.Sema,fid uint) uint:
  if payload==0: 0 else: 8*sm.ty_size(payload)
 
 pkg leaf<G,T>(gen *G,fid,regs uint,cpu T,abi Target) bool uses alloc:
+ leaf_fused(gen,fid,regs,cpu,abi,mir_flow.Scalar{})
+
+pkg leaf_fused<G,T,F>(gen *G,fid,regs uint,cpu T,abi Target,fusion F) bool uses alloc:
  if !gen.release||gen.unchecked||gen.a.bt.active||gen.a.bt.symbols||gen.a.overflow||regs>abi.regs: return false
  bits=_result_bits(gen.sm,fid)
  if abi.indirect&&bits!=0: abi.regs--
  if regs<abi.regs: abi.regs=regs
  m,p,args=mir_flow.plan_entry(gen.sm,fid,abi.regs,gen.a.bt.compact,option=bits!=0) else return false
- _emit(gen,cpu,abi,m,p,args,none,bits)
+ _emit(gen,cpu,abi,m,p,args,none,bits,fusion)
 
 pkg select<G,T>(gen *G,fid uint,cpu T,abi Target,b Body,call,trap uint) bool uses alloc:
+ select_fused(gen,fid,cpu,abi,b,call,trap,mir_flow.Scalar{})
+
+pkg select_fused<G,T,F>(gen *G,fid uint,cpu T,abi Target,b Body,call,trap uint,fusion F) bool uses alloc:
  bits=_result_bits(gen.sm,fid)
  old=prior(gen,fid,b,call,trap,option=bits!=0) else return false
  if bits==0:
   m,p,args=mir_flow.plan_entry(gen.sm,fid,abi.regs,gen.a.bt.compact,&gen.elid) else return false
-  return _emit(gen,cpu,abi,m,p,args,old,0)
+  return _emit(gen,cpu,abi,m,p,args,old,0,fusion)
  abi.regs-=(abi.indirect as uint)
  sites=gen.a.bt.compact||gen.elid.len!=0
  m,p,args=mir_flow.plan_entry(gen.sm,fid,abi.regs,sites,option=true) else return false
  for t in m.traps:
   id=t.node>>1
   if (t.node&1)==0&&id<gen.elid.len&&gen.elid[id]&&m.code[t.inst].proof==CHECKED: return false
- _emit(gen,cpu,abi,m,p,args,old,bits)
+ _emit(gen,cpu,abi,m,p,args,old,bits,fusion)
 
-_emit<G,T>(gen *G,cpu T,abi Target,m Mir,p mir_alloc.Plan,args Vec<mir_entry.Argument>,old ?Body,
- bits uint) bool uses alloc:
+_emit<G,T,F>(gen *G,cpu T,abi Target,m Mir,p mir_alloc.Plan,args Vec<mir_entry.Argument>,old ?Body,
+ bits uint,fusion F) bool uses alloc:
  cpu.a.bt.compact=gen.a.bt.compact
  cpu.entry=Entry{active=true first=abi.first result_bits=bits =args}
  // A hidden result pointer must stay live through all branches.
@@ -185,7 +192,7 @@ _emit<G,T>(gen *G,cpu T,abi Target,m Mir,p mir_alloc.Plan,args Vec<mir_entry.Arg
  out=&gen.a
  first=true;long=false
  while true:
-  encoded=_body(&g,gen.sm,&m,&p,first)
+  encoded=_body(&g,gen.sm,&m,&p,first,fusion)
   if encoded:
    if b=old:
     if g.cpu.a.words.len<=out.words.len-b.start&&(!b.calls||mir_flow.inline_ok(&m)):

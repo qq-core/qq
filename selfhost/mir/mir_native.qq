@@ -112,6 +112,13 @@ Function<T>.product(dst uint,s Step,add uint,k ?uint,op uint,dead bool) bool use
  if dst>=regs: held=dst
  true
 
+Function<T>.shifted(op,dst,left,src,n uint,right bool) bool uses alloc:
+ if held!=ABSENT||left>=regs||src>=regs: return false
+ r=if dst<regs: cpu.reg(dst) else: cpu.tmp(0)
+ if !cpu.shifted(op,r,cpu.reg(left),cpu.reg(src),n,right): return false
+ if dst>=regs: held=dst
+ true
+
 Function<T>.step(inst uint,v Inst,s Step,literal ?uint,dead bool) bool uses alloc:
  dst=if s.dst<regs: cpu.reg(s.dst) else: cpu.tmp(0)
  if v.op==LIT:
@@ -272,5 +279,8 @@ Target<T>.header(out *str.Buf,n uint) uses alloc: out.push(".text\n")
 Target<T>.function(fid uint) Function<T> uses alloc: Function<T>{cpu=create()}
 Target<T>.complete(out *str.Buf) uses alloc: out.push(".section .note.GNU-stack,\"\",@progbits\n")
 pkg driver<T>(limit uint,create Fn() T uses alloc) int uses io alloc mem:
+ driver_fused(limit,create,mir_flow.Scalar{})
+
+pkg driver_fused<T,F>(limit uint,create Fn() T uses alloc,fusion F) int uses io alloc mem:
  target=Target<T>{=create}
- mir_flow.driver(&target,limit)
+ mir_flow.driver_fused(&target,limit,fusion)

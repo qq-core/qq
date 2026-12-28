@@ -40,6 +40,7 @@ stack_pair(a,b,c,d,e,f,i,j uint,s const []byte,r Record) uint:
  x=s[i] as uint
  y=s[j] as uint
  (n+(x<<8)+y)/r.y
+pack(a,b,c uint) uint: a|(b<<8)|(c>>12)
 """
 RECORDS = ((0xdeadc0de01010202, 1, 0), (0, 0, 0x9000000000000004), (0, 1, 79), (7, 0, 0), (19, 0, 3))
 # The bool has nonzero padding. Reading it as a word changes the branch.
@@ -85,6 +86,9 @@ def cases():
             else:
                 pair = (DATA[first] << 8) | DATA[second]
                 yield base + 3, args, 0, (MASK // d) ^ pair if ok else ((MASK + pair) & MASK) // d
+
+    for a, b, c in ((0, 0x7f, 0xff), (MASK, 0, 0), (0x1234, MASK, 1 << 60), (1, 1 << 63, MASK)):
+        yield base + 4, (a, b, c), 0, (a | b << 8 | c >> 12) & MASK
 
 
 def arguments(kinds, args, views, records):
@@ -231,6 +235,13 @@ def native(tmp, verifier, probe, src, rows, arch, target, budget, caller, flags,
     handler = "b trap_handler" if arch == "a64" else "j trap_handler"
     for regs in (0, 1, 2, budget):
         types, code = emit(probe, src, arch, regs, rows)
+        if arch == "a64" and regs == budget:
+            leaf = code.rsplit(f"\nf{len(types)-1}:\n".encode(), 1)[1]
+            words = [int(w) for line in leaf.splitlines() if line.startswith(b".long ")
+                     for w in line.removeprefix(b".long ").split(b",")]
+            shifts = [(w >> 22 & 3, w >> 10 & 63) for w in words if w & 0xFF200000 == 0xAA000000]
+            if shifts != [(0, 8), (1, 12)]:
+                raise ValueError(f"AArch64 pack must use shifted ORR operands, got shifts {shifts}")
         body = code.decode()
         lines = [caller,
                  f".bss\n.balign 8\nresults: .skip {16 * len(rows)}",

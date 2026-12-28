@@ -1,7 +1,7 @@
 /// AAPCS64 leaves reserve x16 and x17 for spilled operands. Typed
 /// entries use x15 for residue and bounds checks, standalone entries x1.
 import ast;import a64_asm.*;import a64_scalar;import mir_ir.*;import mir_native;import std/str
-import mir_abi;import mir_combine;import mir_native_cost;import a64_opt9: br_tgt9
+import mir_abi;import mir_combine;import mir_flow;import mir_native_cost;import a64_opt9: br_tgt9
 
 ARGS=1;VIEWS=2;COUNT=3;TMP=16
 RESULT_TAG=1
@@ -103,6 +103,12 @@ Emit.fuse(dst,x,y,add uint,k ?uint,sub bool) bool uses alloc:
  else: a.madd(dst,x,y,add)
  true
 
+Emit.shifted(op,dst,left,src,n uint,right bool) bool uses alloc:
+ enc=a64_scalar.shifted_enc(op)
+ if enc==0: return false
+ a.rrr(enc|((right as uint)<<22)|((n&63)<<10),dst,left,src)
+ true
+
 Emit.binary_op(op,dst,x,y uint) uint uses alloc:
  if a64_scalar.emit_reg_rr(&a,op,dst,x,y,aux(),false,false): dst else: ABSENT
 
@@ -185,7 +191,7 @@ _abi() mir_abi.Target: mir_abi.Target{X0,(1<<X15)-1,32768,15,false}
 
 // Append a checked leaf and its runtime fixups only on success.
 typed<G>(g *G,fid uint,regs uint=15) bool uses alloc:
- mir_abi.leaf(g,fid,regs,Emit{},_abi())
+ mir_abi.leaf_fused(g,fid,regs,Emit{},_abi(),mir_flow.Shifted{})
 
 Emit.branch_target(w,i uint) int: br_tgt9(i,w)
 Emit.falls_through(w uint) bool:
@@ -204,9 +210,9 @@ Emit.loop_ok(words const []word,fixes const []Fixup,base uint) bool uses alloc:
 
 select<G>(g *G,fid uint,body mir_abi.Body,traps uint) bool uses alloc:
  if g.has_err||traps>g.trap_brs.len: return false
- if !mir_abi.select(g,fid,Emit{},_abi(),body,FX_FN,FX_TRAP): return false
+ if !mir_abi.select_fused(g,fid,Emit{},_abi(),body,FX_FN,FX_TRAP,mir_flow.Shifted{}): return false
  g.trap_brs.truncate(traps)
  g.a.no_retarget=g.a.words.len
  true
 
-main() int uses io alloc mem: mir_native.driver<Emit>(12,_new)
+main() int uses io alloc mem: mir_native.driver_fused<Emit,mir_flow.Shifted>(12,_new,mir_flow.Shifted{})

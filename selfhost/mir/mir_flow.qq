@@ -181,8 +181,20 @@ _product<T>(g *T,id uint,op Inst,s,t Step,k ?uint,dead bool) bool uses alloc:
  if kind!=ast.BO_SUB&&op.x==id: return g.product(t.dst,s,t.y,k,kind,dead)
  false
 
+// A shift can feed the next ALU as a shifted register. Its result has
+// no later readers, and the consumer cannot split a live interval.
+_shift<T>(g *T,id uint,consumer Inst,s,t Step,k ?uint,right bool) bool uses alloc:
+ n=k else return false
+ op=consumer.op
+ if !(op in ast.BO_ADD,ast.BO_SUB,ast.BO_AND,ast.BO_OR,ast.BO_XOR): return false
+ if t.save!=ABSENT||consumer.x==consumer.y: return false
+ other=if consumer.y==id: t.x elif op!=ast.BO_SUB&&consumer.x==id: t.y else: ABSENT
+ if other==ABSENT||other==s.dst: return false
+ g.shifted(op,t.dst,other,s.x,n,right)
+
 // A target may replace a terminal block after allocation replay.
 struct Scalar{}
+struct Shifted{}
 emit<T>(g *T,m const *Mir,p const *Plan) bool uses alloc:
  emit_selected(g,m,p,Scalar{})
 
@@ -191,8 +203,11 @@ emit_selected<T,S>(g *T,m const *Mir,p const *Plan,selector S) bool uses alloc:
 
 // A terminal selector alone does not enable ordered word accesses.
 emit_ordered<T,S,W>(g *T,m const *Mir,p const *Plan,selector S,words W) bool uses alloc:
+ emit_fused(g,m,p,selector,words,Scalar{})
+
+emit_fused<T,S,W,F>(g *T,m const *Mir,p const *Plan,selector S,words W,fusion F) bool uses alloc:
  if !mir_locations.valid(m,p): return false
- _emit(g,m,p,selector,words)
+ _emit(g,m,p,selector,words,fusion)
 
 // Entry homes have already been bound. Coalescing keeps them fixed and
 // checks the plan before and after any changes to the parallel copies.
@@ -222,17 +237,21 @@ _cyclic(m const *Mir) bool uses alloc:
    if incoming[dst]==0: ready.push(dst)
  n!=0
 
-emit_bound<T,S,W>(g *T,m const *Mir,p *Plan,selector S,words W,home uint=ABSENT,coalesce_loops bool=true,
- calls bool=false) bool uses alloc:
+emit_bound<T,S,W>(g *T,m const *Mir,p *Plan,selector S,words W,
+ home uint=ABSENT,coalesce_loops bool=true,calls bool=false) bool uses alloc:
+ emit_bound_fused(g,m,p,selector,words,Scalar{},home,coalesce_loops,calls)
+
+emit_bound_fused<T,S,W,F>(g *T,m const *Mir,p *Plan,selector S,words W,fusion F,
+ home uint=ABSENT,coalesce_loops bool=true,calls bool=false) bool uses alloc:
  // Use the same cycle test for inlining and entry copies. A shared exit
  // can precede a predecessor in the lowered block list.
  cyclic=(calls||(!coalesce_loops&&p.moves.len!=0))&&_cyclic(m)
  if calls&&!inline_ok(m,cyclic): return false
- if p.moves.len==0||(!coalesce_loops&&cyclic): return emit_ordered(g,m,p,selector,words)
+ if p.moves.len==0||(!coalesce_loops&&cyclic): return emit_fused(g,m,p,selector,words,fusion)
  if !mir_coalesce.coalesce(m,p,0,home): return false
- _emit(g,m,p,selector,words)
+ _emit(g,m,p,selector,words,fusion)
 
-_emit<T,S,W>(g *T,m const *Mir,p const *Plan,selector S,words W) bool uses alloc:
+_emit<T,S,W,F>(g *T,m const *Mir,p const *Plan,selector S,words W,fusion F) bool uses alloc:
  for i..m.blocks[0].params:
   ty=m.code[i].ty
   if !(ty in NUM,BIT,TEXT)&&!(ty==PORT&&W.type_id!=Scalar.type_id): return false
@@ -262,6 +281,12 @@ _emit<T,S,W>(g *T,m const *Mir,p const *Plan,selector S,words W) bool uses alloc
    v=m.code[id]
    if v.op==LIT&&id+1<b.end:
     if n=right_literal(g,m,p,&order,id,direct&&id+2==b.end) {literal=n;continue}
+   if F.type_id==Shifted.type_id:
+    if (v.op in ast.BO_SHL,ast.BO_SHR,SHR_IMM)&&id+1<b.end&&order.last[id]==id+1:
+     n=literal
+     if v.op==SHR_IMM: n=v.y
+     if _shift(g,id,m.code[id+1],s,p.steps[id+1],n,v.op!=ast.BO_SHL):
+      literal=none;last=order.last[id+1];skip=true;continue
    if v.op==ast.BO_MUL&&id+1<b.end&&order.last[id]==id+1:
     if _product(g,id,m.code[id+1],s,p.steps[id+1],literal,last==id+1):
      literal=none;last=order.last[id+1];skip=true;continue
@@ -290,6 +315,9 @@ _emit<T,S,W>(g *T,m const *Mir,p const *Plan,selector S,words W) bool uses alloc
 // Publish the module only after all functions have passed replay and
 // every displacement, frame size and target-specific limit is known.
 pkg driver<T>(target *T,limit uint) int uses io alloc mem:
+ driver_fused(target,limit,Scalar{})
+
+pkg driver_fused<T,F>(target *T,limit uint,fusion F) int uses io alloc mem:
  if os.argc()!=3: return 2
  regs=str.parse_u64(os.argv(2)) !_: return 2
  if regs>limit: return 2
@@ -300,7 +328,7 @@ pkg driver<T>(target *T,limit uint) int uses io alloc mem:
  for fid..functions.len:
   o,p=mir_opt.optimize_and_allocate(&functions[fid],regs) else return 1
   use g=target.function(fid)
-  if !emit(&g,&o,&p): return 1
+  if !emit_fused(&g,&o,&p,Scalar{},Scalar{},fusion): return 1
   g.append(&out,fid)
  target.complete(&out)
  if !io.write_all_fd(1,out.as_str()): return 2
