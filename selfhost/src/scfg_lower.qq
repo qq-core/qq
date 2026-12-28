@@ -1,6 +1,7 @@
 /// Lower typed AST functions into the 12-op Safety CFG IR.
 import scfg_defer; import ast.*; import tys.*; import scfg_ir.*; import scfg_lower_util.*; import scfg_sum_util.*
 import sigs;import safety_util;import drop_plan;import std/vec;import scfg_lower_loop.*
+import scfg_lower_ast.*
 
 _init_value(w *LowerWalk, origin, dst, target_ty uint, move bool) uses alloc mem io:
  val=_expr(w,origin,move)

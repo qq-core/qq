@@ -1,6 +1,7 @@
 /// Shared lowering state, place helpers, and cleanup utilities for Safety CFG lowering.
 import ast.*;import tys.*;import scfg_ir.*;import sigs;import safety_flags
 import std/vec;import owned;import scfg_sum_util;import scfg_lower_place as access
+import scfg_lower_ast.*
 
 pkg struct DeferEntry: s,n,stmt,start,locals uint
 pkg struct LoopEntry: brk,cont,defer_mark,local_mark,cont_locals uint
