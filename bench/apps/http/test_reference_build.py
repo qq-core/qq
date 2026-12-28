@@ -51,11 +51,14 @@ class ReferenceBuildTest(unittest.TestCase):
                     self.assertEqual(argv[argv.index("-tags") + 1], name)
 
     def test_records_selected_go_toolchain_instead_of_its_launcher(self):
-        driver = self.path / "toolchain/bin/go"
+        root = self.path.resolve() / "toolchain"
+        driver = root / "bin/go"
         driver.parent.mkdir(parents=True)
         driver.write_bytes(b"the selected Go executable")
+        alias = self.path / "toolchain alias"
+        alias.symlink_to(root, target_is_directory=True)
         version = "go version go1.27.5 linux/amd64"
-        choice = dict(GOROOT=str(driver.parent.parent), GOVERSION="go1.27.5")
+        choice = dict(GOROOT=str(alias), GOVERSION="go1.27.5")
         with patch("build.sp.check_output", side_effect=[json.dumps(choice), version]) as run_go:
             self.assertEqual(go_toolchain(self.path), (driver, dict(version=version, sha256=digest(driver))))
         launcher, selected = run_go.call_args_list
