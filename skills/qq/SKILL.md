@@ -25,7 +25,7 @@ Check `qq --version` and use the project SDK. Start at the task file or `qq.toml
 - Plain bindings can close, reassign or move early. For E123, import `std/mem`. `mem.swap(&p.a,&p.b)` swaps distinct fields. `old=mem.replace(&p.field,v)` returns the old value. Neither needs `uses mem`. Use `.take()` to transfer storage.
 - E130 and E132 describe borrow conflicts. Run `qq ownership NAME --full --json FILE` for their binding details.
 - Public callers declare effects such as `uses io alloc`. Raw pointer arithmetic and loads need `mem` or `trust`. `trust` masks only `mem`.
-- Values crossing threads must be `Send`. Values in `par.shared` also need `Sync` (E134). Share a `Chan<T>` with `par.shared(sync.chan<T>(cap))`. Clone the handle per worker and use `.as_ref()` for channel operations. Use `par.shared_lock(v)` with `.mutate()` for updates or `.with_mut()` to return a `Send` value.
+- Use `Send` across threads. `par.shared` also needs `Sync` (E134). Share `Chan<T>` via `par.shared(sync.chan<T>(cap))`. Clone per worker and use `.as_ref()`. `SharedLock.mutate` updates. `.with_mut()` needs a `Send` result. End `.as_mut()` borrows before `.close()` on a named `.lock()` guard.
 - `group.go(run_job, .{title=title body=body})?` moves a job to a worker. In the worker, `job.title.take()` transfers a `Buf`. `use group=par.scope()` joins on scope exit.
 - `url.decode(s)?` from `std/url` decodes percent escapes and keeps `+`. `str.is_utf8(s)` checks UTF-8. `json.obj_iter` yields raw keys. `fs.DirList` names borrow the list.
 
