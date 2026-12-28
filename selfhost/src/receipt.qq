@@ -142,7 +142,12 @@ write_receipt(sp *Pool, sm *tys.Sema, files *Vec<str>, tgt str, release, verifie
 _finish_direct(sp *Pool, sm *tys.Sema, files *Vec<str>, tgt str, release, verify_out bool, rpath, out str, em_ok bool, em_err str, b const *Buf, exe bool, code_len uint=0, roots ?const *Vec<uint> = none) int uses io alloc mem:
  if !em_ok { io.eprint("qq: "); io.eprintln(em_err); return 1 }
  vres = McVerifyRes{}
- if verify_out { vres = verify_bytes(tgt, b.as_str(), code_len); if !vres.ok { print_verify_err(vres); return 1 } }
+ if verify_out: vres=verify_bytes(tgt,b.as_str(),code_len)
+ _write_direct(sp,sm,files,tgt,release,verify_out,rpath,out,vres,b,exe,roots)
+
+_write_direct(sp *Pool,sm *tys.Sema,files *Vec<str>,tgt str,release,verify_out bool,rpath,out str,
+ vres McVerifyRes,b const *Buf,exe bool,roots ?const *Vec<uint> =none) int uses io alloc mem:
+ if verify_out&&!vres.ok {print_verify_err(vres);return 1}
  if !write_buf_out(out, true, "", b, exe): return 1
  if rpath.len > 0 && !write_receipt(sp, sm, files, tgt, release, verify_out, vres, b.as_str(), rpath, roots): return 1
  0
@@ -174,7 +179,17 @@ _emit_native(sp *Pool,sm *tys.Sema,entry uint,tgt str,release,is_test,unchecked 
   use r=a64_gen.emit_linux_elf_ex(sm,entry,release,is_test,unchecked,debug,elf_direct.names(libs,link))
   return _finish_direct(sp,sm,files,tgt,release,verify_out,rpath,out,r.ok,r.err,&r.buf,true)
  if _is_x64_lin(tgt):
-  use r=mir_bridge_layout.emit_linux(sm,entry,release,is_test,unchecked,debug,mir,elf_direct.names(libs,link))
+  names=elf_direct.names(libs,link)
+  before=if n=mir: *n else: 0
+  use r=mir_bridge_layout.emit_linux(sm,entry,release,is_test,unchecked,debug,mir,names)
+  if n=mir:
+   if verify_out&&r.ok&&*n!=before:
+    vres=verify_bytes(tgt,r.data.as_str())
+    if vres.ok: return _write_direct(sp,sm,files,tgt,release,true,rpath,out,vres,&r.data,true)
+    // Verify a fresh direct image before writing either output.
+    *n=before
+    use retry=mir_bridge_layout.emit_linux(sm,entry,release,is_test,unchecked,debug,libs=names)
+    return _finish_direct(sp,sm,files,tgt,release,true,rpath,out,retry.ok,retry.err,&retry.data,true)
   return _finish_direct(sp,sm,files,tgt,release,verify_out,rpath,out,r.ok,r.err,&r.data,true)
  if _is_x64_win(tgt):
   use r=x64_gen.emit_windows_ex(sm,entry,release,is_test,unchecked,link)
