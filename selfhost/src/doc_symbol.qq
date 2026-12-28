@@ -122,6 +122,19 @@ _DocHint._offer(q Selector,owner,name str) uses alloc:
  if score>=distance: return
  recv=owner; symbol=name; distance=score; tie=false
 
+_search_for_missing(modpath,name str) uses io alloc:
+ if !str.starts_with(modpath,"std/"): return
+ if !cli_sdk_hint.is_module_name(modpath[4..])||!tok.source_identifier(name): return
+ if pool.is_priv(name)||str.ends_with(name,"_")||str.contains(name,"__"): return
+ if !str.contains(name,"_"): return
+ use query=Buf{}
+ query.push_byte('"');query.push(modpath);query.push_byte('.')
+ for b in name: query.push_byte(if b=='_': ' ' else: b)
+ query.push_byte('"')
+ use hint=Buf{}
+ cli_sdk_hint.append_search_hint(&hint,query.as_str())
+ io.eprintln(hint.as_str())
+
 _report_missing(sm *tys.Sema,q Selector,arg str,mi uint) uses io alloc:
  io.eprintln(f"qq doc: public symbol not found: {arg}")
  if mi>=sm.ctx.mods.len: return
@@ -143,10 +156,11 @@ _report_missing(sm *tys.Sema,q Selector,arg str,mi uint) uses io alloc:
    if q.recv.len>0: hint._offer(q,dl.name,name)
    elif q.symbol==name: method._offer_owner(dl.name,name)
  if method.symbol.len>0: hint=method
- if hint.symbol.len==0||hint.tie: return
  modpath,_=str.split_once(arg,".") else return
- selector=if hint.recv.len==0: f"{modpath}.{hint.symbol}" else: f"{modpath}.{hint.recv}.{hint.symbol}"
- if is_query(selector): io.eprintln(f"Did you mean {selector}?")
+ if hint.symbol.len>0&&!hint.tie:
+  selector=if hint.recv.len==0: f"{modpath}.{hint.symbol}" else: f"{modpath}.{hint.recv}.{hint.symbol}"
+  if is_query(selector) {io.eprintln(f"Did you mean {selector}?");return}
+ if q.recv.len==0: _search_for_missing(modpath,q.symbol)
 
 _DocHint._offer_owner(owner,name str):
  if symbol.len>0&&recv!=owner: tie=true
