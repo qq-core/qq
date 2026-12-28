@@ -307,6 +307,7 @@ _emit_ind_call(g *AGen, ex ast.Expr, ei ExprInfo, cty_id, dst uint, raw_opt bool
    if !raw_opt && g.sm.fns[fid].body_n > 2 && a64_opt15.inline_call_ok(g.sm, g.cur_fn, fid, ex) && a64_inl.try_inline_call(g, ex, ei, ci, dst): return
    emit_fn_call(g, ex, ei, ci, dst, raw_opt); return
  cty = g.sm.tys[cty_id]; is_cl = cty.kind == K_CLOSURE; rt = if is_cl: clos_ret(cty) else: cty.c
+ if a64_linux_callback.uses_aapcs(g,cty) {a64_ext_call.emit_scalar_indirect(g,ex,cty);return}
  reg_opt = is_ropt(g, rt)
  if a64_opt13.try_emit_fast_ind_call(g,ex,cty_id):
   a64_ext_call.norm_indirect_result(g,cty.kind,rt)

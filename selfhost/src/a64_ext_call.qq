@@ -22,7 +22,7 @@ _hfa_width(sm *Sema,ty uint) uint:
   width=w;end+=sm.ty_size(f.ty)
  if end==sz&&sz <=4 * width: width else: 0
 
-_value(sm *Sema,ty uint) Value:
+pkg value(sm *Sema,ty uint) Value:
  size=sm.ty_size(ty);scalar=is_scalar(sm,ty)
  fp_size=if !scalar||sm.is_float(ty): _hfa_width(sm,ty) else: 0
  Value{=size align=sm.ty_align(ty) =fp_size =scalar indirect=fp_size==0&&size > 16}
@@ -116,23 +116,34 @@ _finish(g *AGen,ty,dst,slot uint,v Value):
  else:
   fp_addr(g,X15,slot);a64_opt4.emit_copy_fp_dst(g,dst,X15,v.size)
 
-pkg emit(g *AGen,ex ast.Expr,ei ExprInfo,xid,dst uint):
- xe=g.sm.externs[xid];layout=Layout{}
- use args=vec.with_cap<Arg>(xe.par_n)
- for pi..xe.par_n:
-  ty=g.sm.tids[xe.par_s+pi];v=_value(g.sm,ty)
+_emit(g *AGen,ex ast.Expr,ei ExprInfo,par_s,par_n,rt,xid,callee,dst uint):
+ layout=Layout{}
+ use args=vec.with_cap<Arg>(par_n)
+ for pi..par_n:
+  ty=g.sm.tids[par_s+pi];v=value(g.sm,ty)
   loc,spill=layout.place(v,g.is_linux);args.push(Arg{=v =ty =loc =spill})
  _stage(g,ei,ex,&args)
- ret=_value(g.sm,xe.ret)
+ ret=value(g.sm,rt)
  // A fresh indirect result slot keeps argument storage live until the call returns.
  slot=if ret.scalar||(ret.size==0&&dst!=0): 0 else: alloc_tmp(g,pool.align_u(ret.size,8))
  stack=pool.align_u(layout.stack,16)
  if stack!=0: reserve_stack(&g.a,stack,g.is_linux)
  for arg in args: _load_arg(g,arg)
  if ret.indirect: fp_addr(g,8,slot)
- i=g.a.reserve();g.a.add_fix(FX_EXT,i,xid,0,false)
+ if xid==ast.NO {ld64_fp(g,X16,callee);g.a.blr(X16)}
+ else {i=g.a.reserve();g.a.add_fix(FX_EXT,i,xid,0,false)}
  if stack!=0: g.a.add_sub_const(SP,SP,stack,X16,false)
- _finish(g,xe.ret,dst,slot,ret)
+ _finish(g,rt,dst,slot,ret)
+
+pkg emit(g *AGen,ex ast.Expr,ei ExprInfo,xid,dst uint):
+ xe=g.sm.externs[xid]
+ _emit(g,ex,ei,xe.par_s,xe.par_n,xe.ret,xid,0,dst)
+
+pkg emit_scalar_indirect(g *AGen,ex ast.Expr,t Ty):
+ a64_expr.emit_val(g,ex.a,0)
+ callee=alloc_tmp(g,8)
+ st64_fp(g,0,callee)
+ _emit(g,ex,ExprInfo{},t.a,t.b,t.c,ast.NO,callee,0)
 
 _test_gen(sm *Sema) AGen:
  AGen{=sm a=asm_with_cap(16) ro_map=map.str_new() frameless=true}

@@ -115,8 +115,12 @@ _header(ro *Buf, key uint) uint uses alloc:
  _text(ro, f"qq trap 0x{code:02x} ({diff_trace.trap_name(code)})\n{tail}")
  off
 
+pkg note_adapter_call(a *Asm,stride uint) uses alloc:
+ a.fixups.push(Fixup{SITE,a.pos(),NO,stride <<8,false})
+
 _frames(g *AGen, id uint, b *Buf) uint uses alloc:
  off = g.ro.len
+ if id==NO {put32(&g.ro,0);return off}
  i = id
  while true:
   loc = g.a.bt.sites[i]

@@ -57,8 +57,8 @@ _start(a *Asm,argc_off,hwc_off,main_pos,start uint) uint uses alloc:
 pkg finish(g *a64_gen.AGen,entry uint,is_test bool,opt trap_table.Options,libs const []str) LinkOut uses alloc mem:
  use exits=if opt.record!=0&&has_rt(g.rt_used,a64_rt.RT_EXIT): _exit_calls(&g.a) else: vec.new<uint>()
  if g.has_err||g.a.overflow: return _error("aarch64: frame/branch out of range")
- if !a64_linux_callback.prepare(g):
-  return _error("aarch64-linux direct externs require plain C values or integer and pointer callbacks")
+ if !a64_linux_callback.prepare(g,opt.detailed()):
+  return _error("aarch64-linux direct externs require plain C values or integer, pointer or float callbacks")
  start=_imports(g,libs)
  need_fmt=is_test||(entry!=NO&&g.sm.fns[entry].fallible)
  use lrt=emit_linux_runtime(&g.a,g.glob_sz,g.rt_used,g.hwc_off,g.a.bt.plain(g.has_trap,opt.detailed()),

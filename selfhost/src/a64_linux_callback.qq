@@ -7,14 +7,79 @@ import tys.*
 // DWARF source and frame records use fixup kinds 10 through 14.
 pkg const FX_TEXTADDR=15
 
-_slot(sm *Sema,ty uint) bool: sm.tys[ty].kind in K_INT,K_PTR
+_slot(sm const *Sema,ty uint) bool: sm.tys[ty].kind in K_INT,K_PTR,K_FLOAT
 
-_entry(g *AGen,fid uint) uint:
+pkg uses_aapcs(g const *AGen,t Ty) bool:
+ if !g.is_linux||g.sm.externs.len==0||t.kind!=K_FNPTR||t.flag: return false
+ if t.c!=T_VOID&&!_slot(g.sm,t.c): return false
+ fp=g.sm.is_float(t.c)
+ for i..t.b:
+  ty=g.sm.tids[t.a+i]
+  if !_slot(g.sm,ty): return false
+  fp|=g.sm.is_float(ty)
+ fp
+
+_direct(g *AGen,types *ffi_ty.Types,ty uint,result bool) bool uses alloc mem:
+ if types.direct(g.sm,ty,result): return true
+ t=g.sm.tys[ty]
+ if !uses_aapcs(g,t)||!types.direct(g.sm,t.c,true): return false
+ for i..t.b:
+  if !types.direct(g.sm,g.sm.tids[t.a+i],false): return false
+ true
+
+struct Incoming: ty,loc uint,spill bool
+
+_receive(g *AGen,rd uint,arg Incoming):
+ if arg.spill:
+  size=g.sm.ty_size(arg.ty)
+  off=16+arg.loc
+  if off<=size*4095: g.a.ldr_uoff(rd,FP,size,off)
+  else:
+   g.a.add_sub_const(X16,FP,off,X16,false)
+   g.a.ldr_uoff(rd,X16,size,0)
+ elif g.sm.is_float(arg.ty): g.a.fmov_from(arg.ty==T_F64,rd,arg.loc)
+ elif rd!=arg.loc: g.a.mov_reg(rd,arg.loc)
+ norm_reg(g,rd,arg.ty)
+
+_fp_entry(g *AGen,fid uint,trace bool) uint:
+ f=g.sm.fns[fid]
+ at=g.a.pos()
+ g.a.stp_pre(FP,LR,SP,-16)
+ g.a.mov_sp(FP,SP)
+ regs=if f.par_n<8: f.par_n else: 8
+ extra=pool.align_u((f.par_n-regs)*8,16)
+ if extra!=0: reserve_stack(&g.a,extra)
+ layout=a64_ext_call.Layout{}
+ use args=vec.with_cap<Incoming>(f.par_n)
+ for i..f.par_n:
+  ty=g.sm.fparams[f.par_s+i].ty
+  loc,spill=layout.place(a64_ext_call.value(g.sm,ty),true)
+  args.push(Incoming{=ty =loc =spill})
+ // Fill the outgoing stack before any incoming register is overwritten.
+ for i in regs..f.par_n:
+  _receive(g,17,args[i])
+  off=(i-regs)*8
+  if off<=32760: g.a.str_uoff(17,SP,8,off)
+  else:
+   g.a.add_sub_const(X16,SP,off,X16,false)
+   g.a.str_uoff(17,X16,8,0)
+ // A C integer register index is at most its argument's qq index.
+ i=regs
+ while i>0:
+  i--
+  _receive(g,i,args[i])
+ // The adapter has no source frame. Its caller may pass AAPCS64 stack arguments.
+ if trace: a64_trap.note_adapter_call(&g.a,16+pool.align_u(layout.stack,16))
+ g.a.bl_pos(g.fn_pos[fid])
+ if g.sm.is_float(f.ret): g.a.fmov_to(f.ret==T_F64,0,0)
+ g.a.mov_sp(SP,FP)
+ g.a.ldp_post(FP,LR,SP,16)
+ g.a.ret()
+ at
+
+_int_entry(g *AGen,fid uint) uint:
  f=g.sm.fns[fid]
  body=g.fn_pos[fid]
- if f.recv!=NO||f.fallible||f.cap_n!=0||(f.ret!=T_VOID&&!_slot(g.sm,f.ret)): return body
- for i..f.par_n:
-  if !_slot(g.sm,g.sm.fparams[f.par_s+i].ty): return body
  at=g.a.pos()
  for i..f.par_n:
   ty=g.sm.fparams[f.par_s+i].ty
@@ -36,8 +101,19 @@ _entry(g *AGen,fid uint) uint:
  g.a.b((body as int)-(g.a.pos() as int))
  at
 
+_entry(g *AGen,fid uint,has_extern,trace bool) uint:
+ f=g.sm.fns[fid]
+ body=g.fn_pos[fid]
+ if f.recv!=NO||f.fallible||f.cap_n!=0||(f.ret!=T_VOID&&!_slot(g.sm,f.ret)): return body
+ fp=g.sm.is_float(f.ret)
+ for i..f.par_n:
+  ty=g.sm.fparams[f.par_s+i].ty
+  if !_slot(g.sm,ty): return body
+  fp|=g.sm.is_float(ty)
+ if fp: _fp_entry(g,fid,trace) elif has_extern: _int_entry(g,fid) else: body
+
 // Run after compaction and before the linker replaces extern IDs with import IDs.
-pkg prepare(g *AGen) bool uses alloc mem:
+pkg prepare(g *AGen,trace bool) bool uses alloc mem:
  if g.sm.externs.len==0: return true
  use types=ffi_ty.Types{}
  use seen=vec.zeros<bool>(g.sm.externs.len)
@@ -48,18 +124,19 @@ pkg prepare(g *AGen) bool uses alloc mem:
   seen[fx.a]=true
   has_extern=true
   xe=g.sm.externs[fx.a]
-  if !types.direct(g.sm,xe.ret,true): return false
+  if !_direct(g,&types,xe.ret,true): return false
   for i..xe.par_n:
-   if !types.direct(g.sm,g.sm.tids[xe.par_s+i],false): return false
- if !has_extern: return true
+   if !_direct(g,&types,g.sm.tids[xe.par_s+i],false): return false
  // A C function can receive a callback through an untyped pointer.
  // Cache one adapter per function so repeated references compare equal.
  use targets=vec.new<uint>()
  for i..g.a.fixups.len:
   fx=g.a.fixups[i]
   if fx.kind!=FX_FNADDR||fx.a>=g.sm.fns.len: continue
+  // X1 carries the closure entry, which has a separate environment argument.
+  if fx.b==1: continue
   if targets.len==0: targets.grow_fill(g.sm.fns.len,NO)
-  if targets[fx.a]==NO: targets[fx.a]=_entry(g,fx.a)
+  if targets[fx.a]==NO: targets[fx.a]=_entry(g,fx.a,has_extern,trace)
   at=targets[fx.a]
   if at!=g.fn_pos[fx.a]:
    g.a.fixups[i].kind=FX_TEXTADDR
