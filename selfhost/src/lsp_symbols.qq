@@ -74,19 +74,11 @@ Source.end(lo,limit,end_at uint) uint:
  if hi>lo&&text[hi-1]==';': hi=str.trim_right(text[..hi-1]).len
  hi
 
-// Parser names borrow their token. Escaped test strings and the keyword .type are exceptions.
-_select(text str,name str,lo,hi uint,test_name bool) (uint,uint):
+// Parser names borrow their token, except for the keyword .type.
+_select(text str,name str,lo,hi uint) (uint,uint):
  p=(name.ptr as uint)-(text.ptr as uint)
  if name.len>0&&p>=lo&&p<hi&&name.len<=hi-p: return (p,p+name.len)
- if test_name:
-  if quote=str.index_of_byte(text[lo..hi],'"'):
-   start=lo+quote+1;i=start
-   while i<hi&&text[i]!='"':
-    if text[i]=='\\': i++
-    i++
-   if start<i&&i<hi: return (start,i)
-  if at=str.find(text[lo..hi],"test"): return (lo+at,lo+at+4)
- elif name=="type":
+ if name=="type":
   header=text[lo..hi]
   if par=str.index_of_byte(header,'('): header=header[..par]
   if at=str.rfind(header,name): return (lo+at,lo+at+name.len)
@@ -124,7 +116,11 @@ outline(sm const *tys.Sema,root uint,uri str,opts Options,lines const *sigs.Line
   if lo>=limit||limit>src.len: continue
   hi=s.end(lo,limit,d.end_at)
   if hi<=lo: continue
-  p,q=_select(src,d.name,lo,hi,d.kind==DK_TEST)
+  // Test selectors use the declaration position, including an optional pub.
+  p,q=if d.kind==DK_TEST:
+   head=if str.starts_with(src[lo..hi],"pub"): "pub" else: "test"
+   (lo,lo+head.len)
+  else: _select(src,d.name,lo,hi)
   recv=if d.kind==DK_FN: c.fndecls[d.a].recv else: ""
   label.clear()
   if recv.len>0 {label.push(recv);label.push_byte('.')}
@@ -149,7 +145,7 @@ outline(sm const *tys.Sema,root uint,uri str,opts Options,lines const *sigs.Line
    child=_member(c,d,j,opts.doc_enum_member)
    at=s.offset(child.line,child.col)
    if child.name.len==0||at<lo||at>=hi: continue
-   a,b=_select(src,child.name,at,hi,false)
+   a,b=_select(src,child.name,at,hi)
    if a==b: continue
    if opts.tree&&!opened: out.push(",\"children\":[")
    else: out.push_byte(',')
@@ -192,7 +188,7 @@ pkg workspace(out *Buf,c *Ctx,src,uri,query str,lines const *sigs.LineIdx,limit 
   if !_contains(name,query): continue
   lo=s.begin(d);hi=s.end(lo,src.len,d.end_at)
   if hi<=lo||hi>src.len: continue
-  p,q=_select(src,d.name,lo,hi,false)
+  p,q=_select(src,d.name,lo,hi)
   if out.len>1: out.push_byte(',')
   out.push("{\"name\":");json.push_str(out,name)
   out.push(",\"kind\":");out.push_u64(_kind(d.kind,recv.len>0,extended))
