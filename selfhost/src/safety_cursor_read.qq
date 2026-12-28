@@ -1,0 +1,68 @@
+import ast.*;import tys.*
+
+_pure_val_blk(sm *Sema,s,n,depth uint) bool:
+ if n!=1: return false
+ st=sm.ctx.stmts[sm.ctx.ids[s]]
+ st.kind==SK_EXPR&&is_pure(sm,st.a,depth)
+
+_readonly_stmts(sm *Sema,s,n,depth uint) bool:
+ ctx=sm.ctx
+ for i..n:
+  st=ctx.stmts[ctx.ids[s+i]];k=st.kind
+  if k==SK_EXPR||(k==SK_RETURN&&st.a!=NO):
+   if !is_pure(sm,st.a,depth): return false
+  elif k==SK_DECL:
+   if st.b==NO||!safety_cursor.number(sm,st.b)||!is_pure(sm,st.b,depth): return false
+  elif k==SK_IF:
+   d=ctx.ifs[st.a]
+   if d.has_bind||!is_pure(sm,d.cond,depth)||!_readonly_stmts(sm,d.th_s,d.th_n,depth)||!_readonly_stmts(
+    sm,d.eb_s,d.eb_n,depth): return false
+   for j..d.el_n:
+    b=ctx.elifs[d.el_s+j]
+    if b.has_bind||!is_pure(sm,b.cond,depth)||!_readonly_stmts(sm,b.b_s,b.b_n,depth): return false
+  elif k!=SK_RETURN: return false
+ true
+
+_readonly_self_call(sm *Sema,ex Expr,fid,depth uint) bool:
+ f=sm.fns[fid]
+ if f.recv==NO||f.recv>=sm.structs.len||f.fallible||f.has_trust||f.has_arena_trust||f.par_n!=ex.ival: return false
+ if (f.decl_eff|f.inf_eff)!=0||f.ret==NO||f.body_n==0||f.req_n!=0||f.ens_n!=0: return false
+ rt=sm.unwrap_opts(f.ret)
+ if rt==NO||!(sm.tys[rt].kind in K_INT,K_BOOL,K_FLOAT): return false
+ for i..ex.ival: if !is_pure(sm,sm.ctx.cargs[ex.d+i].val,depth): return false
+ _readonly_stmts(sm,f.body_s,f.body_n,depth+1)
+
+pkg is_pure(sm *Sema,id,depth uint) bool:
+ if id==NO: return true
+ ctx=sm.ctx;ex=ctx.exprs[id];k=ex.kind
+ if k==EK_CALL:
+  ci=sm.einfo[ex.a]
+  if ci.rk==RK_BUILTIN&&ci.r1==BI_CAST&&ex.ival==1:
+   arg=ctx.cargs[ex.d].val
+   return safety_cursor.number(sm,id)&&safety_cursor.number(sm,arg)&&is_pure(sm,arg,depth)
+  if ci.rk==RK_METHOD&&(ci.r2==1||sm.einfo[ctx.exprs[ex.a].a].rk==RK_SELF):
+   return depth<4&&_readonly_self_call(sm,ex,ci.r1,depth)
+  if ci.rk==RK_FN&&sm.fns[ci.r1].recv!=NO:
+   return depth<4&&_readonly_self_call(sm,ex,ci.r1,depth)
+  if ci.rk!=RK_FN||!fstr.std_view_safe(sm,ci.r1): return false
+  f=sm.fns[ci.r1]
+  if f.recv!=NO||f.fallible||!safety_cursor.scalar_val(sm,id): return false
+  for i..ex.ival: if !is_pure(sm,ctx.cargs[ex.d+i].val,depth): return false
+  return true
+ if k==EK_UNARY||k==EK_CAST: return is_pure(sm,ex.b,depth)
+ if k==EK_FIELD: return is_pure(sm,ex.a,depth)
+ if k==EK_INDEX||k==EK_COALESCE: return is_pure(sm,ex.a,depth)&&is_pure(sm,ex.b,depth)
+ if k==EK_BINARY: return is_pure(sm,ex.b,depth)&&is_pure(sm,ex.c,depth)
+ if k==EK_CHAINED:
+  for i..ex.b: if !is_pure(sm,ctx.ids[ex.a+i],depth): return false
+  return true
+ if k==EK_SLICE: return is_pure(sm,ex.a,depth)&&is_pure(sm,ex.b,depth)&&is_pure(sm,ex.c,depth)
+ if k==EK_IF:
+  d=ctx.ifs[ex.a]
+  if d.has_bind||!is_pure(sm,d.cond,depth)||!_pure_val_blk(sm,d.th_s,d.th_n,depth)||!_pure_val_blk(
+   sm,d.eb_s,d.eb_n,depth): return false
+  for j..d.el_n:
+   b=ctx.elifs[d.el_s+j]
+   if b.has_bind||!is_pure(sm,b.cond,depth)||!_pure_val_blk(sm,b.b_s,b.b_n,depth): return false
+  return true
+ !fstr.expr_may_exit(ctx,id)

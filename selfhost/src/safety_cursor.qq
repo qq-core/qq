@@ -1,151 +1,86 @@
 /// A cursor view can outlive scalar writes. All owners still apply.
-import ast.*; import tys.*; import safety_state.*
+import ast.*;import tys.*;import safety_state.*
 
 // Outside ordinary field slots, parameter rows and whole values.
 VIEW=(1<<63)-1
 ADVANCE=VIEW-1
 
 pkg bytes_view(sm *Sema,ty uint) bool:
- ty==T_STR || (sm.is_const_slice(ty) && sm.tys[ty].a==T_U8)
-
-_bytes(sm *Sema,ty uint) bool: bytes_view(sm,ty)
+ ty==T_STR||(sm.is_const_slice(ty)&&sm.tys[ty].a==T_U8)
 
 self_field(sm const *Sema,id uint) bool:
  k=sm.einfo[id].rk
- k==RK_SELF_FIELD || (k==RK_FIELD && sm.einfo[sm.ctx.exprs[id].a].rk==RK_SELF)
+ k==RK_SELF_FIELD||(k==RK_FIELD&&sm.einfo[sm.ctx.exprs[id].a].rk==RK_SELF)
 
 pkg slice_base(sm *Sema,id uint) uint:
  ctx=sm.ctx
  while ctx.exprs[id].kind==EK_SLICE:
   e=ctx.exprs[id]
-  if fstr.expr_may_exit(ctx,e.b) || fstr.expr_may_exit(ctx,e.c): return NO
+  if fstr.expr_may_exit(ctx,e.b)||fstr.expr_may_exit(ctx,e.c): return NO
   id=e.a
  id
 
 pkg source_slot(sm *Sema,id uint,depth uint=0) uint:
- if !_bytes(sm,sm.einfo[id].ty): return NO
+ if !bytes_view(sm,sm.einfo[id].ty): return NO
  ctx=sm.ctx
  if ctx.exprs[id].kind==EK_CAST: id=ctx.exprs[id].b
  if ctx.exprs[id].kind==EK_TRY: id=ctx.exprs[id].a
- id=slice_base(sm,id); if id==NO: return NO
- if _bytes(sm,sm.einfo[id].ty) && self_field(sm,id): return sm.einfo[id].r2
+ id=slice_base(sm,id);if id==NO: return NO
+ if bytes_view(sm,sm.einfo[id].ty)&&self_field(sm,id): return sm.einfo[id].r2
  ex=ctx.exprs[id]
  if ex.kind!=EK_CALL: return NO
  ci=sm.einfo[ex.a]
- self_call=ci.rk==RK_FN || (ci.rk==RK_METHOD && (ci.r2==1 || sm.einfo[ctx.exprs[ex.a].a].rk==RK_SELF))
- if self_call && depth<4:
+ self_call=ci.rk==RK_FN||(ci.rk==RK_METHOD&&(ci.r2==1||sm.einfo[ctx.exprs[ex.a].a].rk==RK_SELF))
+ if self_call&&depth<4:
   f=sm.fns[ci.r1]
-  if f.recv!=NO && f.recv<sm.structs.len && f.par_n==ex.ival:
+  if f.recv!=NO&&f.recv<sm.structs.len&&f.par_n==ex.ival:
    for i..ex.ival: if !pure_expr(sm,ctx.cargs[ex.d+i].val): return NO
    return _return_field(sm,ci.r1,depth+1)
- if ex.ival!=0 || ci.rk!=RK_METHOD || ci.r2!=0: return NO
- recv=ctx.exprs[ex.a].a; ty=sm.einfo[recv].ty
- if self_field(sm,recv) && safety_field.scalar_storage(sm,ty) && sm.vec_buf_elem(ty)==T_U8 && (sm.fns[ci.r1].name in "as_str","as_slice"): return sm.einfo[recv].r2
+ if ex.ival!=0||ci.rk!=RK_METHOD||ci.r2!=0: return NO
+ recv=ctx.exprs[ex.a].a;ty=sm.einfo[recv].ty
+ if self_field(sm,recv)&&safety_field.scalar_storage(sm,ty)&&sm.vec_buf_elem(ty)==T_U8&&(
+  sm.fns[ci.r1].name in "as_str","as_slice"): return sm.einfo[recv].r2
  NO
 
 pkg number(sm *Sema,id uint) bool:
  ty=sm.einfo[id].ty
- ty!=NO && (sm.tys[ty].kind in K_INT,K_BOOL,K_FLOAT)
+ ty!=NO&&(sm.tys[ty].kind in K_INT,K_BOOL,K_FLOAT)
 
 pkg scalar_val(sm *Sema,id uint) bool:
  ty=sm.einfo[id].ty
- if ty!=NO && sm.tys[ty].kind==K_OPT: ty=sm.tys[ty].a
- ty!=NO && (sm.tys[ty].kind in K_INT,K_BOOL,K_FLOAT)
+ if ty!=NO&&sm.tys[ty].kind==K_OPT: ty=sm.tys[ty].a
+ ty!=NO&&(sm.tys[ty].kind in K_INT,K_BOOL,K_FLOAT)
 
-_pure_val_blk(sm *Sema,s,n,depth uint) bool:
- if n!=1: return false
- st=sm.ctx.stmts[sm.ctx.ids[s]]
- st.kind==SK_EXPR && _pure_expr(sm,st.a,depth)
+pkg pure_expr(sm *Sema,id uint) bool: safety_cursor_read.is_pure(sm,id,0)
 
-_readonly_stmts(sm *Sema,s,n,depth uint) bool:
- ctx=sm.ctx
- for i..n:
-  st=ctx.stmts[ctx.ids[s+i]]; k=st.kind
-  if k==SK_EXPR || (k==SK_RETURN && st.a!=NO):
-   if !_pure_expr(sm,st.a,depth): return false
-  elif k==SK_DECL:
-   if st.b==NO || !number(sm,st.b) || !_pure_expr(sm,st.b,depth): return false
-  elif k==SK_IF:
-   d=ctx.ifs[st.a]
-   if d.has_bind || !_pure_expr(sm,d.cond,depth) || !_readonly_stmts(sm,d.th_s,d.th_n,depth) || !_readonly_stmts(sm,d.eb_s,d.eb_n,depth): return false
-   for j..d.el_n:
-    b=ctx.elifs[d.el_s+j]
-    if b.has_bind || !_pure_expr(sm,b.cond,depth) || !_readonly_stmts(sm,b.b_s,b.b_n,depth): return false
-  elif k!=SK_RETURN: return false
- true
-
-_readonly_self_call(sm *Sema,ex Expr,fid,depth uint) bool:
- f=sm.fns[fid]
- if f.recv==NO || f.recv>=sm.structs.len || f.fallible || f.has_trust || f.has_arena_trust || f.par_n!=ex.ival: return false
- if (f.decl_eff|f.inf_eff)!=0 || f.ret==NO || f.body_n==0 || f.req_n!=0 || f.ens_n!=0: return false
- rt=sm.unwrap_opts(f.ret)
- if rt==NO || !(sm.tys[rt].kind in K_INT,K_BOOL,K_FLOAT): return false
- for i..ex.ival: if !_pure_expr(sm,sm.ctx.cargs[ex.d+i].val,depth): return false
- _readonly_stmts(sm,f.body_s,f.body_n,depth+1)
-
-pkg pure_expr(sm *Sema,id uint) bool: _pure_expr(sm,id,0)
-
-_pure_expr(sm *Sema,id,depth uint) bool:
- if id==NO: return true
- ctx=sm.ctx; ex=ctx.exprs[id]; k=ex.kind
- if k==EK_CALL:
-  ci=sm.einfo[ex.a]
-  if ci.rk==RK_BUILTIN && ci.r1==BI_CAST && ex.ival==1:
-   arg=ctx.cargs[ex.d].val
-   return number(sm,id) && number(sm,arg) && _pure_expr(sm,arg,depth)
-  if ci.rk==RK_METHOD && (ci.r2==1 || sm.einfo[ctx.exprs[ex.a].a].rk==RK_SELF):
-   return depth<4 && _readonly_self_call(sm,ex,ci.r1,depth)
-  if ci.rk==RK_FN && sm.fns[ci.r1].recv!=NO:
-   return depth<4 && _readonly_self_call(sm,ex,ci.r1,depth)
-  if ci.rk!=RK_FN || !fstr.std_view_safe(sm,ci.r1): return false
-  f=sm.fns[ci.r1]
-  if f.recv!=NO || f.fallible || !scalar_val(sm,id): return false
-  for i..ex.ival: if !_pure_expr(sm,ctx.cargs[ex.d+i].val,depth): return false
-  return true
- if k==EK_UNARY || k==EK_CAST: return _pure_expr(sm,ex.b,depth)
- if k==EK_FIELD: return _pure_expr(sm,ex.a,depth)
- if k==EK_INDEX || k==EK_COALESCE: return _pure_expr(sm,ex.a,depth) && _pure_expr(sm,ex.b,depth)
- if k==EK_BINARY: return _pure_expr(sm,ex.b,depth) && _pure_expr(sm,ex.c,depth)
- if k==EK_CHAINED:
-  for i..ex.b: if !_pure_expr(sm,ctx.ids[ex.a+i],depth): return false
-  return true
- if k==EK_SLICE: return _pure_expr(sm,ex.a,depth) && _pure_expr(sm,ex.b,depth) && _pure_expr(sm,ex.c,depth)
- if k==EK_IF:
-  d=ctx.ifs[ex.a]
-  if d.has_bind || !_pure_expr(sm,d.cond,depth) || !_pure_val_blk(sm,d.th_s,d.th_n,depth) || !_pure_val_blk(sm,d.eb_s,d.eb_n,depth): return false
-  for j..d.el_n:
-   b=ctx.elifs[d.el_s+j]
-   if b.has_bind || !_pure_expr(sm,b.cond,depth) || !_pure_val_blk(sm,b.b_s,b.b_n,depth): return false
-  return true
- !fstr.expr_may_exit(ctx,id)
-
-pkg counter(sm *Sema,id uint) bool: number(sm,id) && (sm.einfo[id].rk==RK_LOCAL || self_field(sm,id))
+pkg counter(sm *Sema,id uint) bool: number(sm,id)&&(sm.einfo[id].rk==RK_LOCAL||self_field(sm,id))
 
 pkg ret_stmts(sm *Sema,s,n,ret uint,init *uint) bool:
  ctx=sm.ctx
  for i..n:
-  sid=ctx.ids[s+i]; st=ctx.stmts[sid]
+  sid=ctx.ids[s+i];st=ctx.stmts[sid]
   if ret!=NO:
    v=safety_util.local_init(sm,sid,ret)
    if v!=NO:
     if *init!=NO: return false
-    *init=v; continue
+    *init=v;continue
   if st.kind==SK_GUARD:
-   if st.b!=GK_FAIL || !pure_expr(sm,st.a): return false
+   if st.b!=GK_FAIL||!pure_expr(sm,st.a): return false
   elif st.kind==SK_INCDEC:
    if !counter(sm,st.a): return false
   elif st.kind==SK_ASSIGN:
-   if !counter(sm,st.a) || !pure_expr(sm,st.c): return false
+   if !counter(sm,st.a)||!pure_expr(sm,st.c): return false
   elif st.kind==SK_DECL:
-   if st.b==NO || !number(sm,st.b) || !pure_expr(sm,st.b): return false
-  elif st.kind==SK_RETURN && st.a!=NO && ctx.exprs[st.a].kind==EK_NONE: continue
+   if st.b==NO||!number(sm,st.b)||!pure_expr(sm,st.b): return false
+  elif st.kind==SK_RETURN&&st.a!=NO&&ctx.exprs[st.a].kind==EK_NONE: continue
   elif st.kind==SK_FAIL: continue
   elif st.kind==SK_IF:
    d=ctx.ifs[st.a]
-   if d.has_bind || !pure_expr(sm,d.cond) || !ret_stmts(sm,d.th_s,d.th_n,NO,init) || !ret_stmts(sm,d.eb_s,d.eb_n,NO,init): return false
+   if d.has_bind||!pure_expr(sm,d.cond)||!ret_stmts(sm,d.th_s,d.th_n,NO,init)||!ret_stmts(
+    sm,d.eb_s,d.eb_n,NO,init): return false
    for j..d.el_n:
     b=ctx.elifs[d.el_s+j]
-    if b.has_bind || !pure_expr(sm,b.cond) || !ret_stmts(sm,b.b_s,b.b_n,NO,init): return false
+    if b.has_bind||!pure_expr(sm,b.cond)||!ret_stmts(sm,b.b_s,b.b_n,NO,init): return false
   else: return false
  true
 
@@ -153,41 +88,41 @@ pkg ret_stmts(sm *Sema,s,n,ret uint,init *uint) bool:
 return_field(sm *Sema,fid uint) uint: _return_field(sm,fid,0)
 
 _return_field(sm *Sema,fid,depth uint) uint:
- f=&sm.fns[fid]; ctx=sm.ctx
- if f.body_n==0 || f.req_n!=0 || f.ens_n!=0 || f.has_trust || f.has_arena_trust || (f.decl_eff&EFF_MEM)!=0: return NO
- start=f.body_s; n=f.body_n
+ f=&sm.fns[fid];ctx=sm.ctx
+ if f.body_n==0||f.req_n!=0||f.ens_n!=0||f.has_trust||f.has_arena_trust||(f.decl_eff&EFF_MEM)!=0: return NO
+ start=f.body_s;n=f.body_n
  last=ctx.stmts[ctx.ids[start+n-1]]
- if !(last.kind in SK_RETURN,SK_EXPR) || last.a==NO: return NO
+ if !(last.kind in SK_RETURN,SK_EXPR)||last.a==NO: return NO
  if ctx.exprs[last.a].kind==EK_STRUCT: return safety_advance.struct_return_field(sm,start,n-1,last.a,depth)
  init=NO
  ret_target=last.a
- if _bytes(sm,sm.einfo[ret_target].ty) && ctx.exprs[ret_target].kind==EK_CAST: ret_target=ctx.exprs[ret_target].b
+ if bytes_view(sm,sm.einfo[ret_target].ty)&&ctx.exprs[ret_target].kind==EK_CAST: ret_target=ctx.exprs[ret_target].b
  if !ret_stmts(sm,start,n-1,ret_target,&init): return NO
  source_slot(sm,if init==NO: last.a else: init,depth)
 
 _cursor_record(sm *Sema,sum const *safety_sum.SafetySum,recv_sid,i uint) bool:
  f=sm.fns[i]
- if sum.ret_b[i]!=1 || sum.ret_a[i]!=0 || f.ret==NO || ((f.decl_eff|f.inf_eff)&EFF_MEM)!=0: return false
+ if sum.ret_b[i]!=1||sum.ret_a[i]!=0||f.ret==NO||((f.decl_eff|f.inf_eff)&EFF_MEM)!=0: return false
  if !_scalar_params(sm,i): return false
  if !sum.scalar_receiver(i):
-  if sum.mut_param[i]!=0 || f.body_n==0 || f.req_n!=0 || f.ens_n!=0: return false
-  if f.has_trust || f.has_arena_trust || !preserves_storage(sum,i): return false
+  if sum.mut_param[i]!=0||f.body_n==0||f.req_n!=0||f.ens_n!=0: return false
+  if f.has_trust||f.has_arena_trust||!preserves_storage(sum,i): return false
  result=sm.unwrap_opt(f.ret)
- if recv_sid>=sm.structs.len || sum.owning[recv_sid]!=0 || !safety_field.cursor_struct(sm,recv_sid): return false
- safety_field.cursor_row(sm,result) && !sum.is_owning_ty(sm,result)
+ if recv_sid>=sm.structs.len||sum.owning[recv_sid]!=0||!safety_field.cursor_struct(sm,recv_sid): return false
+ safety_field.cursor_row(sm,result)&&!sum.is_owning_ty(sm,result)
 
 view(sc *SCtx,id,own uint) bool uses alloc:
  sm=sc.sm
  ty=sm.einfo[id].ty
  if ty==NO: return false
- bytes=_bytes(sm,sm.unwrap_opt(ty))
- if !bytes && !(sm.tys[ty].kind in K_STRUCT,K_OPT): return false
+ bytes=bytes_view(sm,sm.unwrap_opt(ty))
+ if !bytes&&!(sm.tys[ty].kind in K_STRUCT,K_OPT): return false
  wrap=sm.ctx.exprs[id]
  inner=patterns.guarded_input(sm,id)
  if inner!=NO:
-  id=inner; wrap=sm.ctx.exprs[id]
- elif wrap.kind==EK_COALESCE && _string_literal(sm,wrap.b):
-  id=wrap.a; wrap=sm.ctx.exprs[id]
+  id=inner;wrap=sm.ctx.exprs[id]
+ elif wrap.kind==EK_COALESCE&&_string_literal(sm,wrap.b):
+  id=wrap.a;wrap=sm.ctx.exprs[id]
  // Propagation binds a view on the success path only.
  if wrap.kind==EK_CATCH:
   for i..wrap.c:
@@ -195,100 +130,105 @@ view(sc *SCtx,id,own uint) bool uses alloc:
    if !safety_util.block_exits(sm,arm.b_s,arm.b_n): return false
  if wrap.kind in EK_TRY,EK_CATCH: id=wrap.a
  if sc.self_vid==own:
-  if bytes && source_slot(sm,id)!=NO: return true
-  if bytes || sm.ctx.exprs[id].kind!=EK_CALL: return false
+  if bytes&&source_slot(sm,id)!=NO: return true
+  if bytes||sm.ctx.exprs[id].kind!=EK_CALL: return false
   ci=sm.einfo[sm.ctx.exprs[id].a]
-  self_call=ci.rk==RK_METHOD && (ci.r2==1 || sm.einfo[sm.ctx.exprs[sm.ctx.exprs[id].a].a].rk==RK_SELF)
-  return self_call && (_cursor_record(sm,sc.sum,sm.fns[ci.r1].recv,ci.r1) || return_field(sm,ci.r1)!=NO)
+  self_call=ci.rk==RK_METHOD&&(ci.r2==1||sm.einfo[sm.ctx.exprs[sm.ctx.exprs[id].a].a].rk==RK_SELF)
+  return self_call&&(_cursor_record(sm,sc.sum,sm.fns[ci.r1].recv,ci.r1)||return_field(sm,ci.r1)!=NO)
  ex=sm.ctx.exprs[id]
  if ex.kind!=EK_CALL: return false
  ci=sm.einfo[ex.a]
- if ci.rk!=RK_METHOD || ci.r2!=0: return false
+ if ci.rk!=RK_METHOD||ci.r2!=0: return false
  base=sm.einfo[sm.ctx.exprs[ex.a].a]
- if base.rk!=RK_LOCAL || base.r1!=own || base.ty==NO || sm.tys[base.ty].kind!=K_STRUCT: return false
- return_field(sm,ci.r1)!=NO || (!bytes && _cursor_record(sm,sc.sum,sm.tys[base.ty].a,ci.r1))
+ if base.rk!=RK_LOCAL||base.r1!=own||base.ty==NO||sm.tys[base.ty].kind!=K_STRUCT: return false
+ return_field(sm,ci.r1)!=NO||(!bytes&&_cursor_record(sm,sc.sum,sm.tys[base.ty].a,ci.r1))
 
 pure_cursor_method(sm *Sema,ty,fid uint) bool:
- if ty==NO || sm.tys[ty].kind!=K_STRUCT: return false
- si=sm.structs[sm.tys[ty].a]; smod=safety_util.std_short_name(sm.ctx,si.module); fnm=sm.fns[fid].name
- if smod=="map" && (((fnm in "clone","entries","into_entries","into_iter") && (si.name=="StrMap" || (si.is_mono && si.orig_name=="Map"))) || (fnm=="get" && si.is_mono && si.orig_name=="Map")): return true
- if smod=="owned_map" && si.is_mono && ((si.orig_name=="OwnedStrMap" && (fnm in "clone","into_entries","into_iter")) || (si.orig_name=="IntoIter" && fnm=="next")): return true
- if smod=="vec" && (((fnm in "into_iter","take","get","last","pop","swap_remove") && si.is_mono && si.orig_name=="Vec") || (fnm=="next" && si.is_mono && si.orig_name=="VecIntoIter")): return true
- if smod=="collections" && si.is_mono && ((si.orig_name=="Deque" && (fnm in "get","front","back","pop_front","pop_back")) || (si.orig_name=="Heap" && (fnm in "peek","pop"))): return true
- if smod=="map_iter" && fnm=="next" && (si.name=="StrMapIter" || (si.is_mono && (si.orig_name in "MapIter","MapRefIter","MapIntoIter"))): return true
- if smod=="json" && fnm=="next" && (si.name in "ObjIter","ArrIter"): return true
- if smod=="cli" && fnm=="next" && si.name=="Values": return true
- if smod=="fs" && fnm=="next" && (si.name in "DirIter","LinesIter"): return true
- if smod=="bytes" && (fnm in "take","take_str") && si.name=="Reader": return true
- smod=="str" && fnm=="next" && (si.name in "Lines","SplitByte","Split")
+ if ty==NO||sm.tys[ty].kind!=K_STRUCT: return false
+ si=sm.structs[sm.tys[ty].a];smod=safety_util.std_short_name(sm.ctx,si.module);fnm=sm.fns[fid].name
+ if smod=="map"&&(((fnm in "clone","entries","into_entries","into_iter")&&
+  (si.name=="StrMap"||(si.is_mono&&si.orig_name=="Map")))||(fnm=="get"&&si.is_mono&&si.orig_name=="Map")): return true
+ if smod=="owned_map"&&si.is_mono&&((si.orig_name=="OwnedStrMap"&&(fnm in "clone","into_entries","into_iter"))||
+  (si.orig_name=="IntoIter"&&fnm=="next")): return true
+ if smod=="vec"&&(((fnm in "into_iter","take","get","last","pop","swap_remove")&&
+  si.is_mono&&si.orig_name=="Vec")||(fnm=="next"&&si.is_mono&&si.orig_name=="VecIntoIter")): return true
+ if smod=="collections"&&si.is_mono&&((si.orig_name=="Deque"&&(fnm in "get","front","back","pop_front","pop_back"))||
+  (si.orig_name=="Heap"&&(fnm in "peek","pop"))): return true
+ if smod=="map_iter"&&fnm=="next"&&(si.name=="StrMapIter"||
+  (si.is_mono&&(si.orig_name in "MapIter","MapRefIter","MapIntoIter"))): return true
+ if smod=="json"&&fnm=="next"&&(si.name in "ObjIter","ArrIter"): return true
+ if smod=="cli"&&fnm=="next"&&si.name=="Values": return true
+ if smod=="fs"&&fnm=="next"&&(si.name in "DirIter","LinesIter"): return true
+ if smod=="bytes"&&(fnm in "take","take_str")&&si.name=="Reader": return true
+ smod=="str"&&fnm=="next"&&(si.name in "Lines","SplitByte","Split")
 
 // Stdlib view iterators and detaching collection ops yield source views without pinning the receiver slot.
 pure_cursor_recv(sc *SCtx,recv,fid uint) bool:
- sm=sc.sm; rvid=local_root_vid(sm,recv)
- if rvid==NO || (rvid<sc.is_param.len && sc.is_param[rvid]==2): return false
+ sm=sc.sm;rvid=local_root_vid(sm,recv)
+ if rvid==NO||(rvid<sc.is_param.len&&sc.is_param[rvid]==2): return false
  pure_cursor_method(sm,sm.einfo[recv].ty,fid)
 
 _clean_view(st *State,v uint) bool:
- if v>=st.flags.len || (st.flags[v]&(FL_ALIAS|FL_RD|FL_STORED))!=0: return false
+ if v>=st.flags.len||(st.flags[v]&(FL_ALIAS|FL_RD|FL_STORED))!=0: return false
  for b in st.arena: if b.src==v: return false
  for b in st.glob_alias: if b.src==v: return false
  true
 
 _input_record(sc *SCtx,st *State,recv,v uint,tagged bool) bool:
- sm=sc.sm; sum=sc.sum
- if !_clean_view(st,v) || (st.flags[v]&FL_PAL)==0: return false
+ sm=sc.sm;sum=sc.sum
+ if !_clean_view(st,v)||(st.flags[v]&FL_PAL)==0: return false
  e=sm.einfo[recv]
- if e.rk!=RK_LOCAL || e.ty==NO || sm.tys[e.ty].kind!=K_STRUCT || sum.is_owning_expr(sm,recv): return false
+ if e.rk!=RK_LOCAL||e.ty==NO||sm.tys[e.ty].kind!=K_STRUCT||sum.is_owning_expr(sm,recv): return false
  found=false
  for b in st.borrows:
   if b.src==v:
    if (b.own&(SLICE_PARAM|ROW_TABLE))!=SLICE_PARAM: return false
    found=true
- !tagged || found
+ !tagged||found
 
 // A str parameter need not have an explicit slice owner. Require the
 // enclosing function to forward immutable input storage to this output.
 view_store(sc *SCtx,st *State,dst,src uint) bool:
- sm=sc.sm; arg=sm.ctx.exprs[src]
- if arg.kind!=EK_ADDROF || !_input_record(sc,st,arg.a,sm.einfo[arg.a].r1,false): return false
+ sm=sc.sm;arg=sm.ctx.exprs[src]
+ if arg.kind!=EK_ADDROF||!_input_record(sc,st,arg.a,sm.einfo[arg.a].r1,false): return false
  i=safety_field.param_root(sc,st,dst)
- if i==NO || sc.fid>=sm.fns.len: return false
- n=sm.fns[sc.fid].par_n; start=sm.fns[sc.fid].par_s; span=sc.sum.stores.spans[sc.fid]
- if n>63 || i>=n || i+1>=span.n: return false
+ if i==NO||sc.fid>=sm.fns.len: return false
+ n=sm.fns[sc.fid].par_n;start=sm.fns[sc.fid].par_s;span=sc.sum.stores.spans[sc.fid]
+ if n>63||i>=n||i+1>=span.n: return false
  row=sc.sum.stores.rows[span.start+i+1]
- if row==0 || (row&1)!=0: return false
+ if row==0||(row&1)!=0: return false
  for j..n:
-  if (row&(2<<j))!=0 && !safety_ptr_view.immutable_view(sm,sm.fparams[start+j].ty): return false
+  if (row&(2<<j))!=0&&!safety_ptr_view.immutable_view(sm,sm.fparams[start+j].ty): return false
  true
 
 // Track every string field, including named and out-of-order initializers.
 // Plain scalars may default to zero and cannot carry a borrow.
 _string_fields(sc *SCtx,ty uint) uint:
  sm=sc.sm
- if ty==NO || sm.tys[ty].kind!=K_STRUCT || sc.sum.is_owning_ty(sm,ty): return 0
- if ty<sm.ty_flags.len && (sm.ty_flags[ty]&safety_flags.ESCAPE)==0: return 0
+ if ty==NO||sm.tys[ty].kind!=K_STRUCT||sc.sum.is_owning_ty(sm,ty): return 0
+ if ty<sm.ty_flags.len&&(sm.ty_flags[ty]&safety_flags.ESCAPE)==0: return 0
  if sc.sum.has_ar[sm.tys[ty].a]!=0: return 0
- safety_field.flat_fields(sm,ty,true,true) ?? 0
+ safety_field.flat_fields(sm,ty,true,true) ??0
 
 _string_literal(sm *Sema,id uint) bool:
- sm.ctx.exprs[id].kind==EK_STR || sm.einfo[id].rk==RK_CONST_STR
+ sm.ctx.exprs[id].kind==EK_STR||sm.einfo[id].rk==RK_CONST_STR
 
 _input_string(sc *SCtx,st *State,id uint) bool:
- sm=sc.sm; e=sm.einfo[id]
+ sm=sc.sm;e=sm.einfo[id]
  if e.ty!=T_STR: return false
  if _string_literal(sm,id): return true
- e.rk==RK_LOCAL && e.r1<sc.is_param.len && sc.is_param[e.r1]==2 && _clean_record(st,e.r1,e.r1)
+ e.rk==RK_LOCAL&&e.r1<sc.is_param.len&&sc.is_param[e.r1]==2&&_clean_record(st,e.r1,e.r1)
 
 _literal_inputs(sc *SCtx,st *State,id,count uint,factory bool) bool:
- sm=sc.sm; e=sm.ctx.exprs[id]; strings=0
- if e.kind!=EK_STRUCT || count==0: return false
+ sm=sc.sm;e=sm.ctx.exprs[id];strings=0
+ if e.kind!=EK_STRUCT||count==0: return false
  for i..e.c:
-  v=sm.ctx.lfields[e.b+i].val; info=sm.einfo[v]
+  v=sm.ctx.lfields[e.b+i].val;info=sm.einfo[v]
   if safety_projection.literal_type(sm,id,i)!=T_STR:
-   if !reserve.scalar_leaf(sm,v) && sm.ctx.exprs[v].kind!=EK_CHAR && info.rk!=RK_ENUM_VAL: return false
+   if !reserve.scalar_leaf(sm,v)&&sm.ctx.exprs[v].kind!=EK_CHAR&&info.rk!=RK_ENUM_VAL: return false
    continue
   if factory:
-   if !_string_literal(sm,v) && !(info.rk==RK_LOCAL && info.r1==0): return false
+   if !_string_literal(sm,v)&&!(info.rk==RK_LOCAL&&info.r1==0): return false
   elif !_input_string(sc,st,v): return false
   strings++
  strings==count
@@ -297,50 +237,50 @@ _scalar_params(sm *Sema,fid uint) bool:
  f=&sm.fns[fid]
  for i..f.par_n:
   ty=sm.fparams[f.par_s+i].ty
-  if ty==NO || !(sm.tys[ty].kind in K_INT,K_BOOL,K_FLOAT): return false
+  if ty==NO||!(sm.tys[ty].kind in K_INT,K_BOOL,K_FLOAT): return false
  true
 
 _returns_strings(sc *SCtx,fid,slot uint,root bool=false) bool:
- sm=sc.sm; sum=sc.sum; f=sm.fns[fid]; bit=1<<slot
- if f.ret==NO || f.has_trust || f.has_arena_trust || ((f.decl_eff|f.inf_eff)&EFF_MEM)!=0: return false
- if sum.ret_b[fid]!=bit || sum.ret_a[fid]!=0: return false
- if sum.mutates_slot(fid,slot) && !(root && slot==0 && _scalar_params(sm,fid) && sum.scalar_receiver(fid)): return false
- if sum.closes_slot(fid,slot) || sum.stores_to_global(fid,slot): return false
- if sum.arena_mutates_slot(fid,slot) || (sum.backing_mut[fid]&bit)!=0: return false
+ sm=sc.sm;sum=sc.sum;f=sm.fns[fid];bit=1<<slot
+ if f.ret==NO||f.has_trust||f.has_arena_trust||((f.decl_eff|f.inf_eff)&EFF_MEM)!=0: return false
+ if sum.ret_b[fid]!=bit||sum.ret_a[fid]!=0: return false
+ if sum.mutates_slot(fid,slot)&&!(root&&slot==0&&_scalar_params(sm,fid)&&sum.scalar_receiver(fid)): return false
+ if sum.closes_slot(fid,slot)||sum.stores_to_global(fid,slot): return false
+ if sum.arena_mutates_slot(fid,slot)||(sum.backing_mut[fid]&bit)!=0: return false
  ty=sm.unwrap_opts(f.ret)
- ty==T_STR || _string_fields(sc,ty)>0
+ ty==T_STR||_string_fields(sc,ty)>0
 
 // A borrow mask combines alternatives. Check that the constructor copies
 // its only input and literals, optionally through one scanner call.
 _factory_input(sc *SCtx,st *State,id uint,scan bool) uint:
- sm=sc.sm; ctx=sm.ctx; e=ctx.exprs[id]
- if e.kind!=EK_CALL || e.ival!=1: return NO
+ sm=sc.sm;ctx=sm.ctx;e=ctx.exprs[id]
+ if e.kind!=EK_CALL||e.ival!=1: return NO
  ci=sm.einfo[e.a]
- if ci.rk!=RK_FN || !_returns_strings(sc,ci.r1,1): return NO
+ if ci.rk!=RK_FN||!_returns_strings(sc,ci.r1,1): return NO
  f=sm.fns[ci.r1]
- if f.recv!=NO || f.par_n!=1 || sm.fparams[f.par_s].ty!=T_STR: return NO
- arg=ctx.cargs[e.d].val; ret=safety_util.getter_result(sm,ci.r1)
+ if f.recv!=NO||f.par_n!=1||sm.fparams[f.par_s].ty!=T_STR: return NO
+ arg=ctx.cargs[e.d].val;ret=safety_util.getter_result(sm,ci.r1)
  if ret!=NO:
   if !_literal_inputs(sc,st,ret,_string_fields(sc,sm.unwrap_opts(f.ret)),true): return NO
   return arg
  // Between construction and the method call allow scalar bindings such
  // as pos=0. No alternate return or mutation of the scanner can intervene.
- if !scan || f.req_n!=0 || f.ens_n!=0 || f.body_n<2: return NO
+ if !scan||f.req_n!=0||f.ens_n!=0||f.body_n<2: return NO
  last=ctx.stmts[ctx.ids[f.body_s+f.body_n-1]]
- if !(last.kind in SK_RETURN,SK_EXPR) || last.a==NO: return NO
- call=ctx.exprs[last.a]; if call.kind!=EK_CALL: return NO
+ if !(last.kind in SK_RETURN,SK_EXPR)||last.a==NO: return NO
+ call=ctx.exprs[last.a];if call.kind!=EK_CALL: return NO
  method=sm.einfo[call.a]
- if method.rk!=RK_METHOD || method.r2!=0 || !_returns_strings(sc,method.r1,0): return NO
+ if method.rk!=RK_METHOD||method.r2!=0||!_returns_strings(sc,method.r1,0): return NO
  for i..call.ival: if fstr.expr_may_exit(ctx,ctx.cargs[call.d+i].val): return NO
  init=safety_util.local_init(sm,ctx.ids[f.body_s],ctx.exprs[call.a].a)
  if init==NO: return NO
  input=_factory_input(sc,st,init,false)
- if input==NO || sm.einfo[input].rk!=RK_LOCAL || sm.einfo[input].r1!=0: return NO
+ if input==NO||sm.einfo[input].rk!=RK_LOCAL||sm.einfo[input].r1!=0: return NO
  for i in 1..f.body_n-1:
   s=ctx.stmts[ctx.ids[f.body_s+i]]
-  if s.kind!=SK_DECL && !(s.kind==SK_ASSIGN && s.b==AO_SET && sm.einfo[s.a].rk==RK_LOCAL): return NO
+  if s.kind!=SK_DECL&&!(s.kind==SK_ASSIGN&&s.b==AO_SET&&sm.einfo[s.a].rk==RK_LOCAL): return NO
   v=if s.kind==SK_DECL: s.b else: s.c
-  if v==NO || !number(sm,v) || fstr.expr_may_exit(ctx,v): return NO
+  if v==NO||!number(sm,v)||fstr.expr_may_exit(ctx,v): return NO
  arg
 
 // A root names its own binding. A row obtained by if/while names that root.
@@ -349,7 +289,8 @@ struct StringRecord: vid,root uint
 // A returning arm cannot change a surviving sibling. Inside a loop an
 // earlier break or continue could still carry writes out of the arm.
 arm(sc *SCtx,s,n uint,st *State,dest byte,cm uint=NO) bool uses alloc mem io:
- if sc.dl.string_records.len==0 || sc.loops.len>0 || n==0 || !(sc.sm.ctx.stmts[sc.sm.ctx.ids[s+n-1]].kind in SK_RETURN,SK_FAIL):
+ if sc.dl.string_records.len==0||sc.loops.len>0||n==0||!(
+  sc.sm.ctx.stmts[sc.sm.ctx.ids[s+n-1]].kind in SK_RETURN,SK_FAIL):
   return safety.safety_block(sc,s,n,st,dest,cm)
  use saved=vec.with_cap<StringRecord>(sc.dl.string_records.len)
  saved.extend_slice(sc.dl.string_records[..])
@@ -360,11 +301,11 @@ arm(sc *SCtx,s,n uint,st *State,dest byte,cm uint=NO) bool uses alloc mem io:
  escaped
 
 forget_record(sc *SCtx,v uint,advance bool=false):
- if advance && _record_root(sc,v)==v: return
- rows=&sc.dl.string_records; i=rows.len
+ if advance&&_record_root(sc,v)==v: return
+ rows=&sc.dl.string_records;i=rows.len
  while i>0:
   i--
-  if rows[i].vid==v || rows[i].root==v: _=rows.swap_remove(i)
+  if rows[i].vid==v||rows[i].root==v: _=rows.swap_remove(i)
 
 _record_root(sc *SCtx,v uint) uint:
  for r in sc.dl.string_records: if r.vid==v: return r.root
@@ -373,10 +314,10 @@ _record_root(sc *SCtx,v uint) uint:
 // Capture only a fresh, direct constructor. An untracked local is not
 // evidence of static storage, even when its borrow set is empty.
 bind_record(sc *SCtx,st *State,v,id uint) uses alloc:
- sm=sc.sm; ty=sm.einfo[id].ty
+ sm=sc.sm;ty=sm.einfo[id].ty
  if sc.dl.string_records.len>0: forget_record(sc,v)
- if sc.in_trust || sc.fn_has_mem || sc.defer_base!=0: return
- count=_string_fields(sc,ty); if count==0: return
+ if sc.in_trust||sc.fn_has_mem||sc.defer_base!=0: return
+ count=_string_fields(sc,ty);if count==0: return
  inner=patterns.guarded_input(sm,id)
  if inner!=NO: id=inner
  e=sm.ctx.exprs[id]
@@ -384,39 +325,39 @@ bind_record(sc *SCtx,st *State,v,id uint) uses alloc:
   if !_literal_inputs(sc,st,id,count,false): return
  elif e.kind==EK_CALL:
   arg=_factory_input(sc,st,id,true)
-  if arg==NO || !_input_string(sc,st,arg): return
+  if arg==NO||!_input_string(sc,st,arg): return
  else: return
  sc.dl.string_records.push(StringRecord{v v})
 
 bind_record_result(sc *SCtx,v,cond uint) uses alloc:
- if sc.in_trust || sc.fn_has_mem || sc.defer_base!=0 || sc.dl.string_records.len==0: return
+ if sc.in_trust||sc.fn_has_mem||sc.defer_base!=0||sc.dl.string_records.len==0: return
  forget_record(sc,v)
- sm=sc.sm; e=sm.ctx.exprs[cond]
+ sm=sc.sm;e=sm.ctx.exprs[cond]
  if e.kind!=EK_CALL: return
  ci=sm.einfo[e.a]
- if ci.rk!=RK_METHOD || ci.r2!=0 || !_returns_strings(sc,ci.r1,0): return
+ if ci.rk!=RK_METHOD||ci.r2!=0||!_returns_strings(sc,ci.r1,0): return
  if _string_fields(sc,sm.unwrap_opts(sm.fns[ci.r1].ret))==0: return
  parent=sm.einfo[sm.ctx.exprs[e.a].a]
- if parent.rk!=RK_LOCAL || _record_root(sc,parent.r1)!=parent.r1: return
+ if parent.rk!=RK_LOCAL||_record_root(sc,parent.r1)!=parent.r1: return
  sc.dl.string_records.push(StringRecord{v parent.r1})
 
 _clean_record(st *State,v,root uint) bool:
- if !_clean_view(st,v) || (v<st.inv_own.len && st.inv_own[v].own!=NO): return false
- if v<st.live.len && st.live[v]!=0: return false
+ if !_clean_view(st,v)||(v<st.inv_own.len&&st.inv_own[v].own!=NO): return false
+ if v<st.live.len&&st.live[v]!=0: return false
  found=false
  for b in st.borrows:
   if b.src!=v: continue
-  if b.own!=root || v==root || found: return false
+  if b.own!=root||v==root||found: return false
   found=true
- v==root || found
+ v==root||found
 
 _string_view(sc *SCtx,st *State,recv,fid,v uint) bool:
- if sc.in_trust || sc.fn_has_mem || sc.defer_base!=0 || sc.dl.string_records.len==0: return false
+ if sc.in_trust||sc.fn_has_mem||sc.defer_base!=0||sc.dl.string_records.len==0: return false
  e=sc.sm.einfo[recv]
- if e.rk!=RK_LOCAL || e.r1!=v: return false
+ if e.rk!=RK_LOCAL||e.r1!=v: return false
  root=_record_root(sc,v)
- if root==NO || !_returns_strings(sc,fid,0,root==v) || !_clean_record(st,v,root): return false
- if root!=v && (_record_root(sc,root)!=root || !_clean_record(st,root,root)): return false
+ if root==NO||!_returns_strings(sc,fid,0,root==v)||!_clean_record(st,v,root): return false
+ if root!=v&&(_record_root(sc,root)!=root||!_clean_record(st,root,root)): return false
  sc.dl.proof_uses++
  true
 
@@ -424,16 +365,16 @@ _string_view(sc *SCtx,st *State,recv,fid,v uint) bool:
 input_view(sc *SCtx,st *State,recv,fid,v uint) bool:
  sm=sc.sm
  if _string_view(sc,st,recv,fid,v): return true
- if sc.sum.ret_b[fid]!=1 || sc.sum.ret_a[fid]!=0 || !_input_record(sc,st,recv,v,true): return false
- si=sm.structs[sm.tys[sm.einfo[recv].ty].a]; view=false
+ if sc.sum.ret_b[fid]!=1||sc.sum.ret_a[fid]!=0||!_input_record(sc,st,recv,v,true): return false
+ si=sm.structs[sm.tys[sm.einfo[recv].ty].a];view=false
  for i..si.f_n:
   ty=sm.sfields[si.f_s+i].ty
   if ty==NO: return false
   if sm.tys[ty].kind in K_BOOL,K_INT,K_FLOAT: continue
-  if ty==T_STR { view=true; continue }
-  if view || !sm.is_const_slice(ty) || sm.tys[ty].a!=T_U8: return false
+  if ty==T_STR {view=true;continue}
+  if view||!sm.is_const_slice(ty)||sm.tys[ty].a!=T_U8: return false
   view=true
- view && return_field(sm,fid)!=NO
+ view&&return_field(sm,fid)!=NO
 
 // Only a direct receiver field or a field of a local record, never a pointer alias.
 scalar_write_slot(sm *Sema,id uint) uint:
@@ -442,44 +383,44 @@ scalar_write_slot(sm *Sema,id uint) uint:
  if self_field(sm,id): return e.r2+1
  if e.rk!=RK_FIELD: return 0
  base=sm.einfo[sm.ctx.exprs[id].a]
- if base.rk==RK_LOCAL && base.ty!=NO && sm.tys[base.ty].kind==K_STRUCT: e.r2+1 else: 0
+ if base.rk==RK_LOCAL&&base.ty!=NO&&sm.tys[base.ty].kind==K_STRUCT: e.r2+1 else: 0
 
 write(sc *SCtx,id,key uint) uint:
- sm=sc.sm; e=sm.einfo[id]; call=key^(1<<30)
- if self_field(sm,id) && safety_field.scalar_storage(sm,e.ty): return e.r2+1
+ sm=sc.sm;e=sm.einfo[id];call=key^(1<<30)
+ if self_field(sm,id)&&safety_field.scalar_storage(sm,e.ty): return e.r2+1
  if call==id: return if scalar_write_slot(sm,id)!=0: ADVANCE else: 0
- recv_ok=(e.rk==RK_LOCAL && e.ty!=NO && sm.tys[e.ty].kind==K_STRUCT) || e.rk==RK_SELF
- if recv_ok && call<sm.ctx.exprs.len:
+ recv_ok=(e.rk==RK_LOCAL&&e.ty!=NO&&sm.tys[e.ty].kind==K_STRUCT)||e.rk==RK_SELF
+ if recv_ok&&call<sm.ctx.exprs.len:
   ex=sm.ctx.exprs[call]
   if ex.kind!=EK_CALL: return 0
   ci=sm.einfo[ex.a]
-  if ci.rk==RK_METHOD && ci.r2==0 && sm.ctx.exprs[ex.a].a==id && sc.sum.scalar_receiver(ci.r1): return ADVANCE
+  if ci.rk==RK_METHOD&&ci.r2==0&&sm.ctx.exprs[ex.a].a==id&&sc.sum.scalar_receiver(ci.r1): return ADVANCE
  0
 
 pkg preserves_storage(sum const *safety_sum.SafetySum,i uint) bool:
- !sum.stores.has(i) && (sum.closes_arg[i]|sum.stores_global[i]|sum.arena_mut[i]|sum.backing_mut[i])==0
+ !sum.stores.has(i)&&(sum.closes_arg[i]|sum.stores_global[i]|sum.arena_mut[i]|sum.backing_mut[i])==0
 
 scalar(sm *Sema,sum const *safety_sum.SafetySum,i uint) bool uses alloc:
  f=&sm.fns[i]
- if sum.mut_param[i]!=1 || f.body_n==0 || f.recv>=sm.structs.len || f.has_trust || f.has_arena_trust: return false
- if f.req_n!=0 || f.ens_n!=0 || (f.decl_eff&EFF_MEM)!=0: return false
+ if sum.mut_param[i]!=1||f.body_n==0||f.recv>=sm.structs.len||f.has_trust||f.has_arena_trust: return false
+ if f.req_n!=0||f.ens_n!=0||(f.decl_eff&EFF_MEM)!=0: return false
  if !preserves_storage(sum,i): return false
  // A scalar in a raw descriptor can be part of its storage metadata.
  si=&sm.structs[f.recv]
  for j..si.f_n:
   ty=sm.sfields[si.f_s+j].ty
-  if ty==NO || ty==T_ERR || sm.is_ptr(ty): return false
+  if ty==NO||ty==T_ERR||sm.is_ptr(ty): return false
  safety_advance.block(sm,sum,f.body_s,f.body_n)
 
 // A direct standard view has exactly one origin and leaves its owner intact.
 pkg storage_view(sm *Sema,sum const *safety_sum.SafetySum,id uint) uint:
- ctx=sm.ctx; e=ctx.exprs[id]
- if e.kind!=EK_CALL || e.ival!=0: return NO
+ ctx=sm.ctx;e=ctx.exprs[id]
+ if e.kind!=EK_CALL||e.ival!=0: return NO
  ci=sm.einfo[e.a]
- if ci.rk!=RK_METHOD || ci.r2!=0: return NO
- i=ci.r1; f=&sm.fns[i]
- if f.par_n!=0 || !(f.name in "as_str","as_slice") || (f.decl_eff|f.inf_eff)!=0: return NO
- if f.recv>=sm.structs.len || sm.structs[f.recv].module!=f.module: return NO
- if sum.ret_b[i]!=1 || sum.ret_a[i]!=0 || sum.mutates_slot(i,0) || !preserves_storage(sum,i): return NO
+ if ci.rk!=RK_METHOD||ci.r2!=0: return NO
+ i=ci.r1;f=&sm.fns[i]
+ if f.par_n!=0||!(f.name in "as_str","as_slice")||(f.decl_eff|f.inf_eff)!=0: return NO
+ if f.recv>=sm.structs.len||sm.structs[f.recv].module!=f.module: return NO
+ if sum.ret_b[i]!=1||sum.ret_a[i]!=0||sum.mutates_slot(i,0)||!preserves_storage(sum,i): return NO
  recv=ctx.exprs[e.a].a
- if safety_field.scalar_storage(sm,sm.einfo[recv].ty) && !fstr.expr_may_exit(ctx,recv): recv else: NO
+ if safety_field.scalar_storage(sm,sm.einfo[recv].ty)&&!fstr.expr_may_exit(ctx,recv): recv else: NO
