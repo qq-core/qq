@@ -414,7 +414,7 @@ push_str_pair(g *WGen, eid uint) uses alloc mem:
  ao = emit_val_i32_off(g, eid); ltee(&g.b, g.ti0); mem_op(&g.b, I32_LD, 0, ao); lget(&g.b, g.ti0); mem_op(&g.b, I32_LD, 0, ao + 8)
 _emit_call(g *WGen, eid uint, ex Expr, dst uint):
  ei = g.sm.einfo[eid]; ci = g.sm.einfo[ex.a]
- if ei.rk == tys.RK_PUSH_FSTR { fstr_push.emit_wasm(g, ex, ei, ci); return }
+ if ei.rk==tys.RK_PUSH_FSTR {fstr_push.emit_push(g,ex.a,&ei,&ci);return}
  if ci.rk == tys.RK_FN || ci.rk == tys.RK_METHOD { _emit_fn_call(g, ex, ei, ci, dst); return }
  if ci.rk == tys.RK_IFACE_CALL { wasm_iface.emit_call(g, ex, ei, ci, dst); return }
  if ci.rk == tys.RK_EXTERN { wasm_abi.emit_ext_call(g, ex, ei, ci.r1); return }

@@ -55,7 +55,7 @@ emit_reg_opt_call(g *AGen, eid uint) bool uses alloc mem:
 
 emit_call(g *AGen, eid uint, ex ast.Expr, dst uint) uses alloc mem:
  cb = g.clean.len; ei = g.sm.einfo[eid]; ci = g.sm.einfo[ex.a]
- if ei.rk == RK_PUSH_FSTR: fstr_push.emit_a64(g, ex, ei, ci)
+ if ei.rk==RK_PUSH_FSTR: fstr_push.emit_push(g,ex.a,&ei,&ci)
  elif ci.rk == RK_FN || ci.rk == RK_METHOD: emit_fn_call(g, ex, ei, ci, dst, false)
  elif ci.rk == RK_IFACE_CALL: _emit_iface_call(g, ex, ei, ci, dst, false)
  elif ci.rk==RK_EXTERN: a64_ext_call.emit(g,ex,ei,ci.r1,dst)
