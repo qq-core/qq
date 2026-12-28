@@ -253,17 +253,16 @@ pkg resolve_imp(sp *Pool, cfg ScopeCfg, sdir, sdir_c str, sc *Scope, cur QMod, c
  if !is_safe_rel_path(imp) || !has_rel_seg(imp):
   sc.reject("qqc: unsafe import path '", imp, "'")
   return _res_err()
- is_dot = str.starts_with(imp, "./")
- is_std = str.starts_with(imp, "std/")
  in_pkg = cur.pkg_idx != NO
  // Locked-package precedence for explicit imports not prefixed with `./` or `std/`.
- if !is_dot && !is_std && !cur.in_std && sc.ps.root.len > 0:
-  pn = imp; rest = ""
-  if sl = str.index_of_byte(imp, '/') { pn = imp[..sl]; rest = imp[sl + 1..] }
-  if _pkg_allows_dep(sc.ps, cur.pkg_idx, pn):
-   rp = resolve_pkg_imp(sp, cfg, sc, pn, rest, !in_pkg, imp)
-   if rp.st != _ST_NONE: return rp
- if is_std:
+ if !str.starts_with(imp,"std/"):
+  if !str.starts_with(imp,"./")&&!cur.in_std&&sc.ps.root.len > 0:
+   pn=imp;rest=""
+   if sl=str.index_of_byte(imp,'/') {pn=imp[..sl];rest=imp[sl+1..]}
+   if _pkg_allows_dep(sc.ps,cur.pkg_idx,pn):
+    rp=resolve_pkg_imp(sp,cfg,sc,pn,rest,!in_pkg,imp)
+    if rp.st!=_ST_NONE: return rp
+ else:
   if !cur.in_std && !in_pkg { ru = _probe_user(sp, cfg, sdir, sdir_c, sc, cdir, imp, imp); if ru.st != _ST_NONE { return ru } }
   if sdir.len == 0: return _res_none()
   sub = imp[4..]
