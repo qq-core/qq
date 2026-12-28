@@ -48,13 +48,19 @@ _align(op byte) uint:
  elif op in 0x2e,0x2f,0x32,0x33,0x3b,0x3d: 1
  else: 0
 
+// In qq's single-memory profile each reserved operand is one literal zero byte.
+_memory_zero(s str,pos *uint) bool:
+ if *pos==s.len||s[*pos]!=0: return false
+ *pos+=1
+ true
+
 _extended(s str,pos *uint,op byte,memory bool) bool:
  sub=_u32(s,pos)
  if op==0xfc:
   if sub<=7: return true
   if !memory: return false
-  if sub==10: return _u32(s,pos)==0&&_u32(s,pos)==0
-  return sub==11&&_u32(s,pos)==0
+  if sub==10: return _memory_zero(s,pos)&&_memory_zero(s,pos)
+  return sub==11&&_memory_zero(s,pos)
  if sub==0||sub==11: return memory&&_u32(s,pos)<=4&&_u32(s,pos)!=_BAD
  sub in 0x13,0xe4,0xe5,0xe6
 
@@ -82,7 +88,7 @@ _operand(s str,pos *uint,op byte,depth uint,limits const *Limits) bool:
   return id<limits.writable.len&&(op==0x23||limits.writable[id]==1)
  if op>=0x28&&op<=0x40&&!limits.memory: return false
  if op>=0x28&&op<=0x3e: return _u32(s,pos)<=_align(op)&&_u32(s,pos)!=_BAD
- if op==0x3f||op==0x40: return _u32(s,pos)==0
+ if op==0x3f||op==0x40: return _memory_zero(s,pos)
  if op==0x41||op==0x42: return _signed(s,pos,op==0x42)
  if op==0x43||op==0x44:
   n=if op==0x43: 4 else: 8
