@@ -264,7 +264,7 @@ const _POW10 uint[_]=[0,10,100,1000,10000,100000,1000000,10000000,100000000,1000
 // The fixed-point estimate matches floor(bits*log10(2)) for widths 0..64.
 /// Counts decimal digits without formatting. Zero has one digit.
 digits10(v uint) uint ens ret<=20 {k=((64-clz(v))*1233)>>12;k+((v>=_POW10[k]) as uint)}
-/// Formats an unsigned integer (`uint`) without allocation.
+/// Formats an unsigned integer (`uint`) without allocation. A 20-byte buffer holds any result.
 /// Writes decimal digits to the tail of `out` and returns a borrowed slice.
 fmt_u64(v uint,out []byte) str req out.len>=digits10(v): str_int.fmt_u64(v,out)
 Buf._push_dec4(v uint) uses alloc:
