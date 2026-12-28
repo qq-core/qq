@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <time.h>
 #include <poll.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 static _Thread_local unsigned step;
@@ -12,6 +13,16 @@ int clock_gettime(clockid_t id, struct timespec *ts) {
     if (id == CLOCK_BOOTTIME) {
         *ts = (struct timespec){0, ++step * 1000000L};
         return 0;
+    }
+    if (getenv("QQ_TEST_NEGATIVE_MONOTONIC")) {
+        if (id == CLOCK_MONOTONIC) {
+            *ts = (struct timespec){step ? -1 : -2, 0};
+            return 0;
+        }
+        if (id == CLOCK_REALTIME && step == 1) {
+            *ts = (struct timespec){-2, 750000000L};
+            return 0;
+        }
     }
     if (id == CLOCK_MONOTONIC) {
         if (step == 1 || step == 3 || step == 8 || step == 10 || step == 12) {

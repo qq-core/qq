@@ -22,6 +22,7 @@ mod host {
         pub(crate) fn now() -> Option<Self> {
             // CLOCK_MONOTONIC on Linux, CLOCK_UPTIME_RAW on Darwin.
             let ts = read(if cfg!(target_os = "linux") { 1 } else { 8 })?;
+            if ts.sec < 0 { return None; }
             Some(Self(i128::from(ts.sec) * 1_000_000_000 + i128::from(ts.nsec)))
         }
 

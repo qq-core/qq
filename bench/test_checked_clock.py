@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check immediate polls and finite waits when a monotonic read fails in the interpreter."""
+"""Check interpreter clock failures, timed waits and pre-epoch wall time on Linux."""
 
 import argparse
 import os
@@ -52,6 +52,13 @@ DIAL = """ // Fail at the start, before poll, then after EINTR. Recovery must re
 """
 
 
+NEGATIVE_MONOTONIC = """main() int uses io:
+ if sys_clock_ms(true)!=1||sys_clock_ms(false)!=-1250: return 61
+ if clock_ns()!=0: return 62
+ 0
+"""
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
@@ -69,11 +76,13 @@ def main():
              ROOT / "bench/fixtures/checked_clock.c", "-o", hook, "-ldl"],
             check=True, timeout=20,
         )
-        subprocess.run(
-            [args.qqc.resolve(), "run", "--release", "-t", "interp", source],
-            env=dict(os.environ, QQ_STD=str(ROOT / "std"), LD_PRELOAD=str(hook)),
-            check=True, timeout=30,
-        )
+        command = [args.qqc.resolve(), "run", "--release", "-t", "interp"]
+        env = dict(os.environ, QQ_STD=str(ROOT / "std"), LD_PRELOAD=str(hook))
+        malformed = scratch / "malformed.qq"
+        malformed.write_text(NEGATIVE_MONOTONIC)
+        subprocess.run(command + [malformed], env=dict(env, QQ_TEST_NEGATIVE_MONOTONIC="1"), check=True, timeout=30)
+        print("PASS interpreter rejects negative monotonic seconds and preserves pre-epoch wall time")
+        subprocess.run(command + [source], env=env, check=True, timeout=30)
         print("PASS immediate and timed polls preserve the remaining 63 ms and stop on clock failure")
         if dial:
             print("PASS timed TCP connects share the same clock and interrupted wait behavior")
