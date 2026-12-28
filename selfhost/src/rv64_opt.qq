@@ -2,7 +2,7 @@
 /// const mul & magic-number div/rem, direct compare-and-branch, and direct-to-reg assignments.
 
 import ast.*; import tys.*; import rv_common.*; import rv64_asm.*; import rv_reg.*; import rv64_mem.*
-import rv_int: cmp_br_f3,emit_int_rr,swap_cmp,imm_code,emit_imm
+import rv_int: cmp_br_f3,emit_int_rr,imm_code,emit_imm
 
 is_trap_free(sm *Sema, id uint) bool: bk_util.is_trap_free(sm, id)
 

@@ -23,7 +23,7 @@ pkg try_emit(g *RGen,op,lhs,rhs uint,rc bk_util.OptU,sg,on_true bool,brs *Vec<ui
  if !rc.ok: c=if g.a.rv64: rv64_mem.const_u64(sm,lhs) else: bk_util.const_u64(sm,lhs)
  if c.ok:
   eid=if rc.ok: lhs else: rhs
-  if !rc.ok: op=rv_int.swap_cmp(op)
+  if !rc.ok: op=swap_cmp(op)
   lr=_reg(g,eid)
   v=if g.a.rv64: c.v else: c.v&0xffffffff
   rr=ZERO

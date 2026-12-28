@@ -238,9 +238,8 @@ _emit_fp_cmp(g *AGen, op, lhs, rhs, cty uint) uint uses alloc mem:
   g.a.emit(if dbl: 0x1e602008 else: 0x1e202008); return cc
  cl = fp_const_bits(sm, lhs, cty)
  if cl.ok && _f_zero(cl.bits, dbl):
-  fop = if op == BO_LT: BO_GT elif op == BO_LE: BO_GE elif op == BO_GT: BO_LT elif op == BO_GE: BO_LE else: op
   if can_fp_tree(g, rhs, cty, 0): emit_fp_to(g, rhs, cty, 0) else { emit_coerce(g, rhs, cty, 0); g.a.fmov_to(dbl, 0, 0) }
-  g.a.emit(if dbl: 0x1e602008 else: 0x1e202008); return a64_opt.fp_cc(fop)
+  g.a.emit(if dbl: 0x1e602008 else: 0x1e202008);return a64_opt.fp_cc(swap_cmp(op))
  if can_fp_tree(g, rhs, cty, 1):
   if can_fp_tree(g, lhs, cty, 0): emit_fp_to(g, lhs, cty, 0) else { emit_coerce(g, lhs, cty, 0); g.a.fmov_to(dbl, 0, 0) }
   emit_fp_to(g, rhs, cty, 1); g.a.fcmp(dbl, 0, 1); return cc

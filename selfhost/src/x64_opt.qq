@@ -18,7 +18,6 @@ is_call_free(sm *Sema, id uint) bool:
  false
 is_trap_free(sm *Sema, id uint) bool: bk_util.is_trap_free(sm, id)
 int_cc(op uint, sg bool) uint: x64_scalar.int_cc(op, sg)
-swap_cmp(op uint) uint: if op == BO_LT: BO_GT elif op == BO_LE: BO_GE elif op == BO_GT: BO_LT elif op == BO_GE: BO_LE else: op
 _lhs_reg(g *XGen, eid uint) uint { pr = pinned_read(g, eid); if pr != 0: return pr; x64_expr.emit_val(g, eid, 0); RAX }
 _emit_vf(g *XGen, eid uint) uses alloc mem { if can_simple(g.sm, eid, g.sm.einfo[eid].ty) { _= try_emit_simple(g, eid, RAX) } else: x64_expr.emit_val(g, eid, 0) }
 _emit_mul_const(g *XGen, eid, c, cty uint):

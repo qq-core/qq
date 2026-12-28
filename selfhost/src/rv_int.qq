@@ -1,13 +1,6 @@
 /// Integer operations on single registers shared by RV32 and RV64.
 import ast.*; import rv_common.*
 
-pkg swap_cmp(op uint) uint:
- if op == BO_LT: BO_GT
- elif op == BO_LE: BO_GE
- elif op == BO_GT: BO_LT
- elif op == BO_GE: BO_LE
- else: op
-
 cmp_br_f3(op uint,sg,on_true bool) (uint,bool):
  sw = op == BO_GT || op == BO_LE
  f3 =
