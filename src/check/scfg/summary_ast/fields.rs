@@ -4,12 +4,23 @@ use super::super::summary::IntraEdge;
 
 impl Walk<'_> {
     pub(super) fn finish_receiver(&mut self) {
-        // A Cell changes its contents through shared references. Restrict this
-        // exception to const validation so the loan solver still sees the write.
-        if self.facts.const_validation && let Some((swap, _)) = cell_write(self.c, self.sig) {
-            let shared = if swap { 3 } else { 1 };
+        if self.facts.const_validation {
+            let sync_call = |result| {
+                crate::check::validate_const::const_sync_call(&self.c.types, &self.c.program.modules, self.sig, result)
+            };
+            let writes_receiver = (self.cur.mut_p | self.cur.scalar_mut) & 1 != 0;
+            let shared = cell_write(self.c, self.sig).map_or_else(
+                || u64::from(writes_receiver && sync_call(false)),
+                |(swap, _)| if swap { 3 } else { 1 },
+            );
+            // Synchronized content writes leave the handle unchanged.
             self.cur.mut_p &= !shared;
             self.cur.scalar_mut &= !shared;
+            // The guard still borrows its handle in the lifetime summary.
+            if (self.cur.ret_b | self.cur.ret_a) & 1 != 0 && sync_call(true) {
+                self.cur.ret_b &= !1;
+                self.cur.ret_a &= !1;
+            }
         }
         // The adapter owns its environment separately. Each conversion checks
         // the concrete method before dispatch can hide the receiver's identity.

@@ -62,7 +62,7 @@ _match_rooted(sm *Sema,first,count uint,facts const *ConstFacts,cx const *ConstC
  false
 
 // Keep lifetime borrows separate from const access to synchronized storage.
-_sync_call(sm *Sema,fid uint,result bool) bool:
+pkg sync_call(sm *Sema,fid uint,result bool) bool:
  if fid>=sm.fns.len: return false
  f const *FnInfo=&sm.fns[fid]
  if f.recv>=sm.structs.len: return false
@@ -100,7 +100,7 @@ rooted(sm *Sema,id uint,facts const *ConstFacts,cx const *ConstCtx) bool uses al
   elif k==EK_CALL:
    ce const *ExprInfo=&sm.einfo[ex.a]
    if ce.rk==RK_METHOD && ce.r2==0 && returns_receiver(facts,ce.r1):
-    if _sync_call(sm,ce.r1,true): return false
+    if sync_call(sm,ce.r1,true): return false
     id=ctx.exprs[ex.a].a
    elif ce.rk==RK_IFACE_CALL:
     iid=ce.r1; mi=ce.r2
@@ -161,7 +161,7 @@ _method_error(sm *Sema,id,fi,ln,col uint,name str) uses alloc mem io:
   err_code(sm.ctx,"E114",fi,ln,col,msg)
 
 pkg receiver_needs_mem(sm *Sema,fid uint,writes,is_close bool) bool:
- writes && (is_close || !_sync_call(sm,fid,false))
+ writes&&(is_close||!sync_call(sm,fid,false))
 
 check_method_call(sm *Sema,id,recv,fid uint,facts const *ConstFacts,cx const *ConstCtx,is_close bool=false) uses alloc mem io:
  if cx.skip_checks: return

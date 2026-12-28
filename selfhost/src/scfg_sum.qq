@@ -4,6 +4,7 @@ import safety_flags; import safety_util; import safety_arena; import drop_plan; 
 import scfg_return_globals; import scfg_sum_close.*; import scfg_drop_mut; import std/vec; import scfg_slots.*; import scfg_nested
 import scfg_sum_match;import scfg_scalar_projection
 import scfg_sum_cleanup;import scfg_indirect
+import validate_const
 _returned(w *SumWalk, m SumMask) uses alloc:
  scfg_nested.record_returns(w,m.lambdas)
  if m.globals.end!=0: scfg_return_globals.record(w,m.globals)
@@ -386,12 +387,17 @@ build_summaries(sm *Sema, const_validation bool=false) ScfgSum uses alloc mem:
    if w.has_calls: has_calls[fid]=1
    if f.ret!=T_VOID && (is_view_ty(sm, f.ret) || is_owns_ty(sm, f.ret)): _returned(&w, tm)
    if w.cur.ret_b==1 && (w.cur.mut_p&1)!=0: detach_buffer(&w)
-   // Allow Cell content changes through a shared receiver in const validation.
-   // The loan solver still needs to see these writes.
-   if const_validation && (f.name in "set","replace","swap") && safety_flags.is_cell_method(sm,fid,f.name):
-    shared=if f.name=="swap": 3 else: 1
-    w.cur.mut_p &= ~shared
-    w.cur.scalar_mut &= ~shared
+   if const_validation:
+    cell=(f.name in "set","replace","swap")&&safety_flags.is_cell_method(sm,fid,f.name)
+    writes_receiver=((w.cur.mut_p|w.cur.scalar_mut)&1)!=0
+    shared=if cell&&f.name=="swap": 3 elif cell||(writes_receiver&&validate_const.sync_call(sm,fid,false)): 1 else: 0
+    // Synchronized content writes leave the handle unchanged.
+    w.cur.mut_p&=~shared
+    w.cur.scalar_mut&=~shared
+    // The guard still borrows its handle in the lifetime summary.
+    if ((w.cur.ret_b|w.cur.ret_a)&1)!=0&&validate_const.sync_call(sm,fid,true):
+     w.cur.ret_b&=~1
+     w.cur.ret_a&=~1
    if f.erased_helper && f.recv!=NO: dispatch_summary(&w)
    finish_param0_mut(&w,sum.fns[fid].mut_p0_fmask)
    sum.fns[fid].wide=w.cur.wide

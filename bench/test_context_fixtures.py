@@ -2,6 +2,7 @@
 """Check context cancellation and deadlines on both compiler generations."""
 import argparse
 from collections import Counter
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -25,6 +26,103 @@ EXPECTED = Counter((SOURCE, name) for name in (
     "background, earliest deadline, and timeout saturation",
     "cancellation notifies only live watch slots after reuse",
 ))
+
+CANCEL = "tests/qq/context_no_alloc.qq"
+CHANNELS = """import std/sync
+struct Watch: queue sync.Chan<byte>, count uint
+Watch.signal() uses sync: _=queue.try_send(1)
+Watch.set_count() uses sync:
+ _=queue.try_send(1)
+ count++
+struct Chan<T>: value T
+Chan<T>.try_send(v T) bool:
+ value=v
+ true
+probe(w const *Watch, local const *Chan<byte>) uses sync:
+ w.signal()
+ w.set_count()
+ _=local.try_send(1)
+"""
+
+
+GUARD = """import std/par
+struct Payload: value uint
+Payload.bump(): value++
+struct Holder: hub par.SharedLock<Payload>
+Holder.notify() uses sync:
+ g=hub.lock()
+ g.close()
+ hub.wake_all()
+Holder.bump() uses sync:
+ g=hub.lock()
+ g.as_mut().bump()
+ g.close()
+notify(w const *Holder) uses sync: w.notify()
+bump(w const *Holder) uses sync: w.bump()
+main() uses alloc sync:
+ w=Holder{hub=par.shared_lock(Payload{1})}
+ notify(&w)
+ bump(&w)
+ assert(w.hub.get().value==2)
+"""
+
+CONST_HANDLE = """import std/par
+struct Holder: lock par.SharedLock<uint>,version uint
+Holder.change() uses sync:
+ g=lock.lock()
+ g.close()
+ version++
+invalid(w const *Holder) uses alloc sync:
+ w.change()
+ w.lock.close()
+"""
+
+GUARD_LOAN = """import std/par
+view_after_close(h par.SharedLock<uint>) uint uses sync alloc:
+ g=h.lock()
+ p=g.as_mut()
+ g.close()
+ *p
+"""
+
+
+def cutover_check(compiler: Path, source: str, cwd: Path,
+                  expected: list[tuple[str, int, int]]) -> dict:
+    result = subprocess.run(
+        [compiler.resolve(), "check", "--no-cache", "--json", "--safety-cfg-cutover", source],
+        cwd=cwd, env=dict(os.environ, QQ_STD=str(ROOT / "std")),
+        capture_output=True, text=True, timeout=30,
+    )
+    report = json.loads(result.stdout)
+    marker = report.get("safety_cfg_cutover", {})
+    found = [(error["code"], error["line"], error["col"]) for error in report.get("errors", [])]
+    accepted = not expected
+    frontend_ok = all(code != "E114" for code, _, _ in expected)
+    if (result.returncode != int(not accepted) or result.stderr or found != expected
+            or report.get("ok") is not accepted or marker.get("frontend_ok") is not frontend_ok
+            or marker.get("legacy_safety_runs") != 0 or not marker.get("complete")
+            or not marker.get("summaries_converged") or (frontend_ok and not marker.get("fns_checked"))):
+        raise ValueError(f"{compiler.name} cutover {source} produced {result.stdout}{result.stderr}")
+    return report
+
+
+def check_cancel_cutover(compilers: tuple[Path, Path]) -> None:
+    controls = (
+        ("channels.qq", CHANNELS, [("E114", 13, 2), ("E114", 14, 4)]),
+        ("guard.qq", GUARD, []),
+        ("const_handle.qq", CONST_HANDLE, [("E114", 8, 2), ("E114", 9, 2)]),
+        ("guard_loan.qq", GUARD_LOAN, [("E130", 6, 3)]),
+    )
+    with tempfile.TemporaryDirectory(prefix="qq_context_const_") as work:
+        folder = Path(work)
+        context = [cutover_check(compiler, CANCEL, ROOT, []) for compiler in compilers]
+        if context[0] != context[1]:
+            raise ValueError(f"Stage 0 and Selfhost cutover reports differ for {CANCEL}")
+        for name, source, expected in controls:
+            (folder / name).write_text(source, encoding="utf-8")
+            paired = [cutover_check(compiler, name, folder, expected) for compiler in compilers]
+            if paired[0] != paired[1]:
+                raise ValueError(f"Stage 0 and Selfhost cutover reports differ for {name}")
 
 
 def check_deep_drop(compiler: Path, target: str, runner: tuple[str, ...] = ()) -> None:
@@ -80,6 +178,8 @@ def main() -> int:
         (args.qq, "Selfhost strict interp", "interp", True),
     )
     try:
+        check_cancel_cutover((args.qqc, args.qq))
+        print("PASS context cancellation, channel const checks and SharedLock guards on both compilers", flush=True)
         for compiler, label, target, strict in runs:
             count = check(compiler, target, strict, (SOURCE,), EXPECTED)
             print(f"PASS context {label} {count} cases", flush=True)
