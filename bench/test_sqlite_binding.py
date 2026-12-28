@@ -242,15 +242,20 @@ def pkg_config_flags(tool, mode, packages, cwd):
     return [arg.encode("utf-8", errors="surrogateescape").decode("utf-8") for arg in args]
 
 
+def expect_rows(db, sql, expected):
+    rows = db.execute(sql).fetchall()
+    if rows != expected:
+        raise AssertionError((sql, rows, expected))
+
+
 def verify_database(project, storage):
     path = (project / "qq.sqlite").as_uri()
     with closing(sqlite3.connect(path + "?mode=ro", uri=True)) as db:
-        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='qq_ref'").fetchone()
-        rows = db.execute("SELECT name, amount FROM qq_item ORDER BY name").fetchall()
-        assert rows == [("", 0), ("Ada", 42)], rows
+        expect_rows(db, "PRAGMA integrity_check", [("ok",)])
+        expect_rows(db, "SELECT 1 FROM sqlite_master WHERE name='qq_ref'", [])
+        expect_rows(db, "SELECT name, amount FROM qq_item ORDER BY name", [("", 0), ("Ada", 42)])
         if storage:
-            assert db.execute("SELECT * FROM qq_data").fetchall() == [(b"\x01\x00\xff\x7f", b"", -3.125, "after")]
+            expect_rows(db, "SELECT * FROM qq_data", [(b"\x01\x00\xff\x7f", b"", -3.125, "after")])
 
 
 def check_private_handles(qq, project, env):
@@ -273,7 +278,8 @@ def check_private_handles(qq, project, env):
         probe.write_text(f"import sqlite\nmain() int uses alloc io mem:\n {body}\n 0\n")
         rejected = run([qq, "check", "--dead", "src/probe.qq"], project, expected=1, env=env)
         output = rejected.stdout + rejected.stderr
-        assert code in output, (body, output)
+        if code not in output:
+            raise AssertionError((body, code, output))
     probe.unlink()
 
 
@@ -292,13 +298,14 @@ def build_native(compiler, project, out, env):
     run([compiler, "build", "-t", "native", "-O2", "-o", out, "src/main.qq"], project, env=env)
 
 
-def check_abi(cc, generated, sources, flags, project):
+def check_abi(cc, generated, sources, flags, project, expected):
     aliases = {symbol: name for name, symbol in re.findall(
         r'\b((?:qqx_|qq_ext)\d+)\([^\n;]*\)\s+QQ_SYM\("(\w+)"\);',
         generated.read_text(encoding="utf-8"),
     ) if symbol.startswith(("sqlite3_", "qq_sqlite_"))}
     required = {"qq_sqlite_open", "qq_sqlite_prepare", "sqlite3_busy_timeout", "sqlite3_step"}
-    assert required <= aliases.keys(), aliases
+    if len(aliases) != expected or not required <= aliases.keys():
+        raise AssertionError((expected, aliases))
     checked = generated.with_suffix(".abi.c")
     checked.write_text(
         f'#include "{generated.name}"\n#include <sqlite3.h>\n'
@@ -310,6 +317,21 @@ def check_abi(cc, generated, sources, flags, project):
         ), encoding="utf-8",
     )
     run([cc, "-std=c11", "-fsyntax-only", *flags, checked], project)
+
+
+def check_template(qq, compilers, root, env):
+    app = root / "visits"
+    (app / "src").mkdir(parents=True)
+    for file in ("qq.toml", "src/main.qq"):
+        shutil.copyfile(ROOT / "examples/sqlite_app" / file, app / file)
+    run([qq, "sync"], app, env=env)
+    for compiler, target in compilers:
+        out = root / f"visits-{target}"
+        build_native(compiler, app, out, env)
+        for expected in ("1", "2"):
+            result = run([out, f"O'Neil {target}"], root, env=env)
+            if result.stdout.strip() != expected:
+                raise AssertionError((target, expected, result.stdout))
 
 
 def check_vendored(qq, compilers, package, version, env):
@@ -332,7 +354,8 @@ def check_vendored(qq, compilers, package, version, env):
         out = root / f"vendored-{target}"
         build_native(compiler, client, out, cold)
         result = run([out], root / target, env=cold)
-        assert result.stdout.strip() == "42", result.stdout
+        if result.stdout.strip() != "42":
+            raise AssertionError(result.stdout)
 
 
 def check_cutover(compilers, env):
@@ -366,21 +389,23 @@ def check(qq: Path, seed: Path | None = None, cc: str | None = None):
         manifest = tomllib.loads((package / "qq.toml").read_text())
         link = manifest["link"]
         packages = link["pkg_config"]
-        assert packages == ["sqlite3"], packages
-        assert link["pkg_config_headers"] == packages, link
+        if packages != ["sqlite3"] or link["pkg_config_headers"] != packages:
+            raise AssertionError(link)
         sources = [package / path for path in link["c_sources"]]
         cflags = pkg_config_flags(pkg_config, "--cflags", packages, package)
         libs = pkg_config_flags(pkg_config, "--libs", packages, package)
         run([qq, "sync"], client, env=env)
         verified = run([qq, "pkg-verify", "--json"], client, env=env)
-        assert json.loads(verified.stdout) == {"ok": True, "n": 1}, verified.stdout
+        if json.loads(verified.stdout) != {"ok": True, "n": 1}:
+            raise AssertionError(verified.stdout)
         run([qq, "check", "--dead", "--warn-leaks", "src/main.qq"], client, env=env)
         safety = json.loads(run([qq, "safety", "--json", "src/main.qq"], client, env=env).stdout)
-        assert safety["ok"] and safety["extern"] == 19, safety
+        clean = ("root_extern", "root_unsafe_blocks", "root_uses_mem", "ownership_errors", "possible_leaks")
+        if not safety["ok"] or safety["extern"] != 19 or any(safety[key] != 0 for key in clean):
+            raise AssertionError(safety)
         native, = safety["native_link"]
-        assert native["package"] == "sqlite" and native["c_sources"] == link["c_sources"], native
-        assert safety["root_extern"] == safety["root_unsafe_blocks"] == safety["root_uses_mem"] == 0, safety
-        assert safety["ownership_errors"] == safety["possible_leaks"] == 0, safety
+        if native["package"] != "sqlite" or native["c_sources"] != link["c_sources"]:
+            raise AssertionError(native)
         san_env = dict(env, ASAN_OPTIONS="detect_leaks=1:halt_on_error=1", UBSAN_OPTIONS="halt_on_error=1")
         compilers = [(qq, "native")]
         if seed:
@@ -397,7 +422,7 @@ def check(qq: Path, seed: Path | None = None, cc: str | None = None):
                 c_src = out.with_suffix(".c")
                 run([compiler, "build", "-t", "c11", "-o", c_src, "src/main.qq"], project, env=env)
                 if name == "boundaries":
-                    check_abi(cc, c_src, sources, cflags, project)
+                    check_abi(cc, c_src, sources, cflags, project, safety["extern"])
                 sanitized = f"{target}-sanitized"
                 san = root / f"{name}-{sanitized}"
                 run([
@@ -413,15 +438,19 @@ def check(qq: Path, seed: Path | None = None, cc: str | None = None):
                 workdir.mkdir(exist_ok=True)
                 result = run([executable], workdir, env=config)
                 if name == "demo":
-                    assert EXPECTED in result.stdout, result.stdout
+                    if EXPECTED not in result.stdout:
+                        raise AssertionError(result.stdout)
                     path = workdir / "qq.sqlite"
                     before = path.read_bytes()
                     run([executable], workdir, expected=7, env=config)
-                    assert path.read_bytes() == before
+                    if path.read_bytes() != before:
+                        raise AssertionError("the second run changed an existing database")
                 else:
-                    assert not (workdir / "attached.sqlite").exists()
+                    if (workdir / "attached.sqlite").exists():
+                        raise AssertionError("unexpected attached database")
                     check_lock_wait(executable, workdir, config)
                 verify_database(workdir, name == "boundaries")
+        check_template(qq, compilers, root, env)
         check_vendored(qq, compilers, package, manifest["version"], env)
     return True
 
@@ -430,10 +459,11 @@ def check_lock_wait(executable, cwd, env):
     def attempt(mode, expected, minimum=0, setting="wait"):
         result = run([executable, mode, setting], cwd, env=env)
         outcome, elapsed = result.stdout.split()
-        assert outcome == expected and int(elapsed) >= minimum, (mode, setting, result.stdout)
+        if outcome != expected or int(elapsed) < minimum:
+            raise AssertionError((mode, setting, result.stdout, expected, minimum))
 
     with closing(sqlite3.connect(cwd / "qq-lock.sqlite")) as db:
-        assert db.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
+        expect_rows(db, "PRAGMA journal_mode=DELETE", [("delete",)])
         db.execute("CREATE TABLE attempts(n INTEGER)")
         db.execute("BEGIN IMMEDIATE")
         attempt("write", "step_failed", setting="zero")
@@ -441,7 +471,8 @@ def check_lock_wait(executable, cwd, env):
         db.rollback()
 
         db.execute("BEGIN")
-        assert db.execute("SELECT count(*) FROM attempts").fetchone() == (0,)
+        # BEGIN is deferred. The first read holds the shared lock that blocks COMMIT.
+        expect_rows(db, "SELECT count(*) FROM attempts", [(0,)])
         attempt("write", "commit_failed", minimum=100)
         db.rollback()
 
@@ -449,13 +480,14 @@ def check_lock_wait(executable, cwd, env):
         attempt("read", "prepare_failed", minimum=100)
         db.rollback()
 
-        assert db.execute("SELECT count(*) FROM attempts").fetchone() == (0,)
+        expect_rows(db, "SELECT count(*) FROM attempts", [(0,)])
         attempt("write", "ok")
         attempt("read", "ok", setting="max")
-        assert db.execute("SELECT n FROM attempts").fetchall() == [(1,)]
+        expect_rows(db, "SELECT n FROM attempts", [(1,)])
         attempt("write", "bad_args", setting="overflow")
         attempt("read", "bad_args", setting="overflow")
-        assert not (cwd / "not-created.sqlite").exists()
+        if (cwd / "not-created.sqlite").exists():
+            raise AssertionError("an invalid timeout created a database")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,9 @@
+name = "visits"
+version = "0.1.0"
+entry = "src/main.qq"
+
+[deps]
+sqlite = { path = "../sqlite" }
+
+[allow-unsafe]
+sqlite = ["trust", "mem", "extern"]

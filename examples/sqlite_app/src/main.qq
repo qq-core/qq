@@ -1,0 +1,33 @@
+/// Count visits by name in a local database.
+
+import sqlite
+import std/io
+
+const _DB="visits.sqlite"
+const _WAIT_MS=1000
+
+main() i32 uses alloc io:
+ if args_len()!=2||arg(1).len==0:
+  io.eprintln("Pass one name, such as Ada.")
+  return 2
+ args=[sqlite.Param.text(arg(1))]
+ ddl="CREATE TABLE IF NOT EXISTS visits(name TEXT PRIMARY KEY, total INTEGER NOT NULL CHECK(typeof(total)='integer'))"
+ writes=[
+  sqlite.Command{sql=ddl},
+  sqlite.Command{sql="INSERT INTO visits(name,total) VALUES (?1,1) ON CONFLICT(name) DO UPDATE SET total=total+1" =args}
+ ]
+ sqlite.transaction_with_timeout(_DB,writes,_WAIT_MS) !_ {
+  io.eprintln("Could not save the visit.")
+  return 1
+ }
+ count=sqlite.Command{sql="SELECT total FROM visits WHERE name=?1" =args}
+ rows=sqlite.query_with_timeout(_DB,count,_WAIT_MS) !_ {
+  io.eprintln("Could not read the visit count.")
+  return 1
+ }
+ n=rows.integer(0,0) else {
+  io.eprintln("Expected a whole number of visits.")
+  return 1
+ }
+ io.println(f"{n}")
+ 0
