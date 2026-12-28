@@ -81,8 +81,8 @@ int main(void) {
             "CREATE TABLE t(a);INSERT INTO t VALUES(3);BEGIN;"
                 "ALTER TABLE t ADD COLUMN first INTEGER DEFAULT 11",
             "SELECT * FROM t", "PRAGMA main.schema_version",
-            "ROLLBACK;BEGIN;ALTER TABLE t ADD COLUMN second INTEGER DEFAULT 12",
-            2, {"a", "first"}, {"a", "second"}, {3, 12}
+            "ROLLBACK;BEGIN; \tALTER TABLE t ADD COLUMN second INTEGER DEFAULT 12345",
+            2, {"a", "first"}, {"a", "second"}, {3, 12345}
         },
         {
             "reattach",
