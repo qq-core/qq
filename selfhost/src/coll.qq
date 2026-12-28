@@ -204,97 +204,130 @@ step_mono_se(sm *Sema, min_s, min_e uint, rep bool) bool uses alloc mem io:
  sm.mono_depth = prev
  chg
 
-reg_vals_fns(sm *Sema, dup const []bool) uses alloc mem io:
+reg_vals_fns(sm *Sema,dup const []bool) uses alloc mem io:
  kb byte[128]
  for mi..sm.ctx.mods.len:
-  m = sm.ctx.mods[mi]
-  for di..m.decl_n:
-   idx = m.decl_s + di
-   if idx < dup.len && dup[idx]: continue
-   dl = sm.ctx.decls[idx]
-   k = dl.kind
-   if k == DK_EXTERN:
-    pv = vec.with_cap<uint>(dl.b)
-    for j..dl.b:
-     pr = sm.ctx.params[dl.a + j]
-     pv.push(mono.resolve_ty(sm, mi, pr.ty, 0, 0, dl.file, pr.line, pr.col, true))
-    ps = sm.push_tids(&pv); pn = pv.len; pv.close()
-    rt = if dl.ty == NO: T_VOID else: mono.resolve_ty(sm, mi, dl.ty, 0, 0, dl.file, dl.line, dl.col, true)
-    ef = mono.parse_effs(sm, dl.c, dl.d, dl.file, dl.line, dl.col, true)
-    rqs = 0; rqn = 0; ens_ = 0; enn = 0
-    if dl.val != NO:
-     ec = sm.ctx.ext_clauses[dl.val]
-     rqs = ec.req_s; rqn = ec.req_n; ens_ = ec.ens_s; enn = ec.ens_n
-    xid = sm.externs.len
-    sm.externs.push(ExtInfo{module=mi file=dl.file line=dl.line col=dl.col name=dl.name link=if dl.flag: dl.link else: dl.name has_link=dl.flag par_s=ps par_n=pn ast_par_s=dl.a ret=rt eff=ef req_s=rqs req_n=rqn ens_s=ens_ ens_n=enn is_priv=pool.is_priv(dl.name)})
-    mk=key_mi(&sm.ctx.sp, mi, dl.name); sm.ext_map.set(mk, xid); imports.record_sym(sm, mi, mk, imports.SYM_FN)
-   elif k == DK_GLOBAL:
-    gt = if dl.val == NO: T_U64 else: T_VOID; ginf = true
-    if dl.ty != NO:
-     gt = mono.resolve_ty(sm, mi, dl.ty, 0, 0, dl.file, dl.line, dl.col, true)
-     ginf = false
-    gid = sm.globals.len
-    sm.globals.push(GlobInfo{module=mi name=dl.name ty=gt ty_inf=ginf val=dl.val is_priv=pool.is_priv(dl.name) file=dl.file line=dl.line col=dl.col})
-    mk=key_mi(&sm.ctx.sp, mi, dl.name); sm.glob_map.set(mk, gid); imports.record_sym(sm, mi, mk, imports.SYM_GLOBAL)
-   elif k == DK_FN:
-    fd = sm.ctx.fndecls[dl.a]
-    if fd.recv.len > 0:
-     // Method type parameters do not make the receiver generic.
-     key = key_mi_buf(kb, mi, fd.recv, &sm.ctx.sp)
-     rid = NO; gen_recv = fd.rtp_n > 0; conflict = ""
-     if sid = sm.struct_map.get(key):
-      rid = sid
-      if sm.field_idx(sid, fd.name) != NO: conflict = "field"
-     elif eid = sm.enum_map.get(key):
-      rid = RECV_ENUM | eid
-      if sm.var_idx(eid, fd.name) != NO: conflict = "variant"
-     elif gsi = sm.gstruct_map.get(key):
-      gen_recv = true
-      gdl = sm.ctx.decls[sm.gstructs[gsi].decl_idx]
-      for fi..gdl.d:
-       if sm.ctx.fields[gdl.c + fi].name == fd.name { conflict = "field"; break }
-     elif gei = sm.genum_map.get(key):
-      gen_recv = true
-      gdl = sm.ctx.decls[sm.genums[gei].decl_idx]
-      for vi..gdl.d:
-       if sm.ctx.variants[gdl.c + vi].name == fd.name { conflict = "variant"; break }
-     is_gm = gen_recv || fd.tp_n > 0
-     _check_param_defaults(sm, fd, is_gm)
-     if conflict.len > 0:
-      msg = f"method '{fd.recv}.{fd.name}' conflicts with a {conflict}. Rename either declaration"
-      err_code(sm.ctx, "E116", fd.file, fd.line, fd.col, sm.ctx.sp.take(&msg))
-      continue
-     if !gen_recv && rid == NO:
-      err_code(sm.ctx, "E100", fd.file, fd.line, fd.col, join3(&sm.ctx.sp, "unknown receiver type '", fd.recv, "'"))
-      continue
-     if is_gm:
-      gid = sm.gmethods.len
-      sm.gmethods.push(GenTmpl{module=mi decl_idx=idx})
-      sm.gmethod_map.set(key_mi2(&sm.ctx.sp, mi, fd.recv, fd.name), gid)
-      if fd.tp_n > 0: sm.add_poly_mname(fd.name)
-     else:
-      fid = mono.build_fn(sm, mi, rid, fd.name, dl.a, 0, 0, false)
-      sm.method_map.set(key_mi(&sm.ctx.sp, rid, fd.name), fid)
-    elif fd.tp_n > 0:
-     _check_param_defaults(sm, fd, true)
-     gid = sm.gfns.len
-     sm.gfns.push(GenTmpl{module=mi decl_idx=idx})
-     mk=key_mi(&sm.ctx.sp, mi, fd.name); sm.gfn_map.set(mk, gid); imports.record_sym(sm, mi, mk, imports.SYM_GFN)
-     sm.add_gfn_name(fd.name)
-    else:
-     _check_param_defaults(sm, fd, false)
-     fid = mono.build_fn(sm, mi, NO, fd.name, dl.a, 0, 0, false)
-     mk=key_mi(&sm.ctx.sp, mi, fd.name); sm.fn_map.set(mk, fid); imports.record_sym(sm, mi, mk, imports.SYM_FN)
-     if fd.name == "main" && (sm.main_fn == NO || mi == 0):
-      sm.main_fn = fid
-   elif k == DK_TEST:
-    sm.fns.push(FnInfo{
-     module=mi file=dl.file line=dl.line col=dl.col recv=NO name=dl.name
-     ret=T_VOID fallible=true decl_eff=0x1ff is_test=true rf_done=dl.test_reflection_free
-     body_s=dl.a body_n=dl.b ret_lid=NO
-    })
+  start=sm.ctx.mods[mi].decl_s;n=sm.ctx.mods[mi].decl_n
+  for di..n:
+   idx=start+di
+   if idx < dup.len&&dup[idx]: continue
+   _reg_val_fn(sm,mi,idx,kb[..])
  sm.sync_tables()
- for fi..sm.fns.len: validate_fn_defaults(sm, fi)
+ for fi..sm.fns.len: validate_fn_defaults(sm,fi)
+
+_reg_val_fn(sm *Sema,mi,idx uint,kb []byte) uses alloc mem io:
+ dl=sm.ctx.decls[idx]
+ k=dl.kind
+ if k==DK_EXTERN:
+  pv=vec.with_cap<uint>(dl.b)
+  for j..dl.b:
+   pr=sm.ctx.params[dl.a+j]
+   pv.push(mono.resolve_ty(sm,mi,pr.ty,0,0,dl.file,pr.line,pr.col,true))
+  ps=sm.push_tids(&pv);pn=pv.len;pv.close()
+  dl=sm.ctx.decls[idx]
+  rt=if dl.ty==NO: T_VOID else: mono.resolve_ty(sm,mi,dl.ty,0,0,dl.file,dl.line,dl.col,true)
+  dl=sm.ctx.decls[idx]
+  ef=mono.parse_effs(sm,dl.c,dl.d,dl.file,dl.line,dl.col,true)
+  dl=sm.ctx.decls[idx]
+  rqs=0;rqn=0;ens_=0;enn=0
+  if dl.val!=NO:
+   ec=sm.ctx.ext_clauses[dl.val]
+   rqs=ec.req_s;rqn=ec.req_n;ens_=ec.ens_s;enn=ec.ens_n
+  xid=sm.externs.len
+  sm.externs.push(ExtInfo{
+   module=mi file=dl.file line=dl.line col=dl.col name=dl.name
+   link=if dl.flag: dl.link else: dl.name has_link=dl.flag
+   par_s=ps par_n=pn ast_par_s=dl.a ret=rt eff=ef
+   req_s=rqs req_n=rqn ens_s=ens_ ens_n=enn is_priv=pool.is_priv(dl.name)
+  })
+  mk=key_mi(&sm.ctx.sp,mi,sm.ctx.decls[idx].name)
+  sm.ext_map.set(mk,xid)
+  imports.record_sym(sm,mi,mk,imports.SYM_FN)
+ elif k==DK_GLOBAL:
+  gt=if dl.val==NO: T_U64 else: T_VOID;ginf=true
+  if dl.ty!=NO:
+   gt=mono.resolve_ty(sm,mi,dl.ty,0,0,dl.file,dl.line,dl.col,true)
+   ginf=false
+  dl=sm.ctx.decls[idx]
+  gid=sm.globals.len
+  sm.globals.push(GlobInfo{
+   module=mi name=dl.name ty=gt ty_inf=ginf val=dl.val
+   is_priv=pool.is_priv(dl.name) file=dl.file line=dl.line col=dl.col
+  })
+  mk=key_mi(&sm.ctx.sp,mi,sm.ctx.decls[idx].name)
+  sm.glob_map.set(mk,gid)
+  imports.record_sym(sm,mi,mk,imports.SYM_GLOBAL)
+ elif k==DK_FN:
+  fi=dl.a
+  fd=sm.ctx.fndecls[fi]
+  if fd.recv.len > 0:
+   // Method type parameters do not make the receiver generic.
+   key=key_mi_buf(kb,mi,fd.recv,&sm.ctx.sp)
+   rid=NO;gen_recv=fd.rtp_n > 0;conflict=""
+   if sid=sm.struct_map.get(key):
+    rid=sid
+    if sm.field_idx(sid,fd.name)!=NO: conflict="field"
+   elif eid=sm.enum_map.get(key):
+    rid=RECV_ENUM|eid
+    if sm.var_idx(eid,fd.name)!=NO: conflict="variant"
+   elif gsi=sm.gstruct_map.get(key):
+    gen_recv=true
+    gdl=sm.ctx.decls[sm.gstructs[gsi].decl_idx]
+    for fi..gdl.d:
+     if sm.ctx.fields[gdl.c+fi].name==fd.name {conflict="field";break}
+   elif gei=sm.genum_map.get(key):
+    gen_recv=true
+    gdl=sm.ctx.decls[sm.genums[gei].decl_idx]
+    for vi..gdl.d:
+     if sm.ctx.variants[gdl.c+vi].name==fd.name {conflict="variant";break}
+   is_gm=gen_recv||fd.tp_n > 0
+   _check_param_defaults(sm,fd,is_gm)
+   fd=sm.ctx.fndecls[fi]
+   if conflict.len > 0:
+    msg=f"method '{fd.recv}.{fd.name}' conflicts with a {conflict}. Rename either declaration"
+    diag_buffer.emit(sm.ctx,"E116",fd.file,fd.line,fd.col,&msg)
+    return
+   if !gen_recv&&rid==NO:
+    err_code(sm.ctx,"E100",fd.file,fd.line,fd.col,join3(&sm.ctx.sp,"unknown receiver type '",fd.recv,"'"))
+    return
+   if is_gm:
+    gid=sm.gmethods.len
+    sm.gmethods.push(GenTmpl{module=mi decl_idx=idx})
+    fd=sm.ctx.fndecls[fi]
+    mk=key_mi2(&sm.ctx.sp,mi,fd.recv,fd.name)
+    sm.gmethod_map.set(mk,gid)
+    fd=sm.ctx.fndecls[fi]
+    if fd.tp_n > 0: sm.add_poly_mname(fd.name)
+   else:
+    fid=_build_decl_fn(sm,mi,rid,fi)
+    mk=key_mi(&sm.ctx.sp,rid,sm.ctx.fndecls[fi].name)
+    sm.method_map.set(mk,fid)
+  elif fd.tp_n > 0:
+   _check_param_defaults(sm,fd,true)
+   gid=sm.gfns.len
+   sm.gfns.push(GenTmpl{module=mi decl_idx=idx})
+   mk=key_mi(&sm.ctx.sp,mi,sm.ctx.fndecls[fi].name)
+   sm.gfn_map.set(mk,gid)
+   imports.record_sym(sm,mi,mk,imports.SYM_GFN)
+   sm.add_gfn_name(sm.ctx.fndecls[fi].name)
+  else:
+   _check_param_defaults(sm,fd,false)
+   is_main=sm.ctx.fndecls[fi].name=="main"
+   fid=_build_decl_fn(sm,mi,NO,fi)
+   mk=key_mi(&sm.ctx.sp,mi,sm.ctx.fndecls[fi].name)
+   sm.fn_map.set(mk,fid)
+   imports.record_sym(sm,mi,mk,imports.SYM_FN)
+   if is_main&&(sm.main_fn==NO||mi==0):
+    sm.main_fn=fid
+ elif k==DK_TEST:
+  sm.fns.push(FnInfo{
+   module=mi file=dl.file line=dl.line col=dl.col recv=NO name=dl.name
+   ret=T_VOID fallible=true decl_eff=0x1ff is_test=true rf_done=dl.test_reflection_free
+   body_s=dl.a body_n=dl.b ret_lid=NO
+  })
+
+_build_decl_fn(sm *Sema,mi,rid,fi uint) uint uses alloc mem io:
+ mono.build_fn(sm,mi,rid,sm.ctx.fndecls[fi].name,fi,0,0,false)
 
 _check_param_defaults(sm *Sema, fd FnDecl, is_gen bool) uses alloc mem io:
  seen_def = false
