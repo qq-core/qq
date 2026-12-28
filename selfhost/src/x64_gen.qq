@@ -30,7 +30,6 @@ struct XGen:
  saved_regs uint[8]
  hc_v uint[4]
  hc_r byte[4]
- xsaved_regs byte[10]
  has_trap,need_chkstk,need_hs,need_cap,need_fs_at,need_crc_str,release,unchecked,debug,compact,bare_trap bool
  is_win,is_raw,frameless,is_lf,uses_r89,has_frame_temp,counters bool
  err str
@@ -350,7 +349,7 @@ _finish_epilog(g *XGen):
  if g.ret_jmps[g.ret_jmps.len - 1] + 4 == g.a.pos() && g.a.last_patch != g.a.pos() { g.a.code.len -= 5; g.ret_jmps.len-- }
  for i..g.ret_jmps.len: g.a.patch_here(g.ret_jmps[i])
  g.ret_jmps.clear()
- if g.n_xsaved > 0: x64_fp.emit_xmm_restore(g)
+ if g.n_xsaved > 0: x64_fp.spill_pinned(g,true)
  if g.n_saved == 0 { g.a.leave_(); g.a.ret_(); return }
  g.a.restore_pos = g.a.pos(); g.a.lea(RSP, RBP, 0 - ((g.n_saved * 8) as int))
  i = g.n_saved; while i > 0 { i--; g.a.pop(g.saved_regs[i]) }
@@ -462,7 +461,7 @@ _emit_fn(g *XGen, fid uint):
   if g.frameless: g.a.begin_fl()
   fp_p = if g.frameless: 0 else: _begin_frame(g)
   if g.counters: prof_x64.count(&g.a,32*fid)
-  if !g.frameless && g.n_xsaved > 0: x64_fp.emit_xmm_save(g)
+  if !g.frameless&&g.n_xsaved > 0: x64_fp.spill_pinned(g,false)
   x64_sroa.emit_fn_params(g, &f, has_sret, any_agg, big_agg, any_sp, nslots, n_arg, sbase)
   x64_opt2.emit_hc_init(g)
   if tco_k != 0 { if g.tco_acc_reg != 0: g.a.mov_ri64(g.tco_acc_reg, 0); g.tco_pos = g.a.pos() }
