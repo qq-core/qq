@@ -196,9 +196,30 @@ _P._flow_key(d *Doc,depth uint) (uint,uint)!bad_yaml uses alloc:
  if kc=='"': return _dq(d,flow_margin)?
  if kc=='\'': return _sq(d,flow_margin)?
  if yi.flow_reserved_start(src,pos): fail bad_yaml
- st=pos;pos=yi.flow_plain_key_end(src,pos)
- ks=str.trim_right(src[st..pos]);if ks.len==0 {fail bad_yaml};d._intern(ks)
-_P._flow_colon_sep(i uint) bool: i+1>=src.len||src[i+1] in ' ','\t',',',']','}','[','{','\r','\n'
+ st=pos;pos=yi.flow_plain_end(src,pos)
+ if pos==st: fail bad_yaml
+ if pos<src.len&&_eol(pos):
+  if folded=_fold_flow_plain(d,st)?: return folded
+ raw=str.trim_right(src[st..pos])
+ if raw.len==0: fail bad_yaml
+ d._intern(raw)
+_P._fold_flow_plain(d *Doc,st uint) ?(uint,uint)!bad_yaml uses alloc:
+ off=d._pool.len
+ while pos<src.len&&_eol(pos):
+  end=pos
+  _eat_nl()
+  if nl=yi.flow_fold(src,&pos,flow_margin,true)?:
+   // A separated colon on a later line is outside the scalar.
+   if src[pos]!=':'||!yi.flow_colon_sep(src,pos):
+    d._pool.push(str.trim_right(src[st..end]))
+    if nl==0: d._pool.push_byte(' ') else: for _..nl: d._pool.push_byte('\n')
+    st=pos;pos=yi.flow_plain_end(src,pos)
+    continue
+  pos=end
+  break
+ if d._pool.len==off: return none
+ d._pool.push(str.trim_right(src[st..pos]))
+ (off,d._pool.len-off)
 _P._flow_pair(d *Doc,depth uint,aidx ?uint,kst,ko,kl uint) uint!bad_yaml uses alloc:
  if max_map_entries==0||pos>=src.len||src[pos]!=':'||yi.flow_key_multiline(src,kst,pos): fail bad_yaml
  pair=d._new_node(Kind.map)?
@@ -206,16 +227,18 @@ _P._flow_pair(d *Doc,depth uint,aidx ?uint,kst,ko,kl uint) uint!bad_yaml uses al
  pos++;_flow_ws()?;v=if pos>=src.len||(src[pos] in ',',']','}'): d._new_node(Kind.null)? else: _flow(d,depth+1)?
  d._append_map(pair,ko,kl,v,max_map_entries)?;pair
 _P._flow_entry(d *Doc,depth uint,explicit bool) (uint,uint,uint)!bad_yaml uses alloc:
- kst=pos;if explicit {pos++};_flow_ws()?;ka=if pos<src.len&&src[pos]=='&': _start_anchor(d,none)? else: none
+ if explicit: pos++
+ _flow_ws()?;ka=if pos<src.len&&src[pos]=='&': _start_anchor(d,none)? else: none
  _flow_ws()?;if ka!=none&&yi.flow_question_indicator(src,pos): fail bad_yaml
  if pos>=src.len||src[pos] in ',',']','}': fail bad_yaml
- empty=src[pos]==':'&&_flow_colon_sep(pos)
+ kst=pos;kc=src[pos]
+ empty=kc==':'&&yi.flow_colon_sep(src,pos)
  if empty&&ka!=none: fail bad_yaml
  ko,kl=if empty: (0,0) else: _flow_key(d,depth)?
  _flow_ws()?
  if idx=ka {key=d._new_node(Kind.str_,ko,kl)?;_end_anchor(ka,key)}
- v=if pos<src.len&&src[pos]==':':
-  if !explicit&&yi.flow_key_multiline(src,kst,pos): fail bad_yaml
+ // Keep adjacent alias values when the colon is on the alias's line.
+ v=if pos<src.len&&src[pos]==':'&&(kc in '"','\''||yi.flow_colon_sep(src,pos)||(kc=='*'&&yi.flow_alias_colon(src,kst))):
   pos++;_flow_ws()?;if pos<src.len&&!(src[pos] in ',',']','}'): _flow(d,depth+1)? else: d._new_node(Kind.null)?
  else: d._new_node(Kind.null)?
  (ko,kl,v)
@@ -257,30 +280,22 @@ _P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false,key_start ui
   if implicit_pair {if colon=yi.flow_quote_colon(src,pos) {pos=colon;return _flow_pair(d,depth,aidx,kst,o,l)?}}
   id=d._new_node(Kind.str_,o,l)?;_end_anchor(aidx,id);return id
  if yi.flow_reserved_start(src,pos): fail bad_yaml
- if c==':'&&_flow_colon_sep(pos):
+ if c==':'&&yi.flow_colon_sep(src,pos):
   if !implicit_pair||aidx!=none: fail bad_yaml
   return _flow_pair(d,depth,none,pos,0,0)?
- st=pos;saved=d._pool.len;multi=false
- while pos < src.len:
-  b=src[pos]
-  if b in ',',']','}','[','{': break
-  if b==':'&&_flow_colon_sep(pos): break
-  if b=='#'&&pos > st&&(src[pos - 1]==' '||src[pos - 1]=='\t'): break
-  if b=='\r'||b=='\n':
-   seg=str.trim_right(src[st..pos]);sv=pos;_eat_nl()
-   nl=yi.flow_fold(src,&pos,flow_margin,true)? else {pos=sv;break}
-   d._pool.push(seg);multi=true
-   if nl==0: d._pool.push_byte(' ') else: for _..nl: d._pool.push_byte('\n')
-   st=pos;continue
-  pos++
- if !multi:
-  if pos==st: fail bad_yaml
-  if implicit_pair&&pos<src.len&&src[pos]==':':
-   ks=str.trim_right(src[st..pos]);if ks.len==0: fail bad_yaml
-   kst=if key_start==0: st else: key_start;ko,kl=d._intern(ks);return _flow_pair(d,depth,aidx,kst,ko,kl)?
-  id=_classify(d,str.trim_right(src[st..pos]))?;_end_anchor(aidx,id);return id
- d._pool.push(str.trim_right(src[st..pos]))
- id=d._new_node(Kind.str_,saved,d._pool.len - saved)?;_end_anchor(aidx,id);id
+ st=pos;pos=yi.flow_plain_end(src,pos)
+ if pos==st: fail bad_yaml
+ if pos<src.len&&_eol(pos):
+  if folded=_fold_flow_plain(d,st)?:
+   off,ln=folded
+   id=d._new_node(Kind.str_,off,ln)?;_end_anchor(aidx,id);return id
+ raw=str.trim_right(src[st..pos])
+ if implicit_pair&&pos<src.len&&src[pos]==':':
+  if raw.len==0: fail bad_yaml
+  kst=if key_start==0: st else: key_start
+  ko,kl=d._intern(raw)
+  return _flow_pair(d,depth,aidx,kst,ko,kl)?
+ id=_classify(d,raw)?;_end_anchor(aidx,id);id
 _P._inline(d *Doc,depth,min_ind uint,aidx ?uint=none,indentless_seq bool=false) uint!bad_yaml uses alloc:
  if depth > max_depth: fail bad_yaml
  _hws()

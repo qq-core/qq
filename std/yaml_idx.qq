@@ -172,12 +172,19 @@ pkg plain_end(s str,i uint) uint:
   k++
  k
 
-pkg flow_plain_key_end(s str,pos uint) uint:
- st=pos
- while pos<s.len:
-  if s[pos] in ',','}',']','[','{','\r','\n': break
-  if s[pos]==':'&&(pos+1>=s.len||s[pos+1] in ' ','\t',',',']','}','[','{','\r','\n'): break
-  if s[pos]=='#'&&pos>st&&(s[pos-1]==' '||s[pos-1]=='\t'): break
+pkg flow_colon_sep(s str,i uint) bool:
+ i+1>=s.len||s[i+1] in ' ','\t',',',']','}','[','{','\r','\n'
+
+// End one line of a plain flow scalar at its separator, comment or line break.
+pkg flow_plain_end(s str,pos uint) uint:
+ // Low six bits of the nine possible delimiters. Check exact bytes after the filter.
+ st=pos;n=s.len;mask=0x2c00_1008_2800_2400
+ while pos<n:
+  c=s[pos]
+  if mask&(1<<(c&63))==0 {pos++;continue}
+  if c in ',','}',']','[','{','\r','\n': break
+  if c==':'&&flow_colon_sep(s,pos): break
+  if c=='#'&&pos>st&&(s[pos-1]==' '||s[pos-1]=='\t'): break
   pos++
  pos
 
