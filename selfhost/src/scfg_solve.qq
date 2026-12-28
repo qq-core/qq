@@ -257,7 +257,9 @@ _transfer_op(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
       n_d=st.deps.len
       for j..n_d {d=st.deps[j];if d.place==sk: _=st.add_dep(drk,d.target,d.gen,d.origin,d.kind,d.flags,
        d.storage_place,d.storage_tail)}
-   if dk==drk&&op.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[op.origin_expr].kind==EK_NONE: st.vacate(dk)
+   // Clearing a projected optional leaves its enclosing cleanup live.
+   if op.origin_expr<sm.ctx.exprs.len&&sm.ctx.exprs[op.origin_expr].kind==EK_NONE:
+    if op.dst<cfg.places.len&&cfg.places[op.dst].projection_n==0: st.vacate(dk)
    if srk!=NO&&srk!=drk&&key_root_kind(srk)!=SC_ROOT_TEMP:
     if dk!=NO&&dk==drk&&key_root_kind(drk)==SC_ROOT_LOCAL&&sk==srk: st.reparent_field_deps(srk,drk)
     if st.trust_depth!=0&&sk==srk&&dk!=drk&&key_root_kind(drk)==SC_ROOT_TEMP: carry_backing(sm,cfg,st,op,sk,dk)

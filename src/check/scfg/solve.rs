@@ -353,8 +353,8 @@ fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, sum: &Summary, returned: &m
                     }
                 }
             }
-            if dk == drk && op.origin_expr != SC_NO
-                && matches!(c.program.arena.get_expr(ExprId(op.origin_expr)).0, Expr::None) { st.vacate(dk); }
+            if op.origin_expr != SC_NO && matches!(c.program.arena.get_expr(ExprId(op.origin_expr)).0, Expr::None)
+                && cfg.places.get(op.dst as usize).is_some_and(|p| p.projection_len == 0) { st.vacate(dk); }
             if srk != u64::MAX && srk != drk && root_kind(srk) != SC_ROOT_TEMP {
                 if dk != u64::MAX && dk == drk && root_kind(drk) == SC_ROOT_LOCAL && sk == srk { st.reparent(srk, drk); }
                 if st.trust != 0 && sk == srk && dk != drk && root_kind(drk) == SC_ROOT_TEMP {

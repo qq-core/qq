@@ -637,6 +637,21 @@ read() uses alloc:
 """, must_contain=("use of 'x' invalidated by mutation of 'b'",), selfhost_strict=True),
 ]
 
+CASES.append(Case(
+    "drop_indexed_optional_clear", "temporal", "check", "err:E130", """mut g uint=0
+struct Leaf: n uint
+Leaf.close() uses state: g+=n
+
+indexed() uint uses state:
+ p=&g
+ if true:
+  leaves=[Leaf{1} as ?Leaf,Leaf{2} as ?Leaf]
+  leaves[0]=none
+  p=&g
+ *p
+""", must_contain=("invalidated by mutation of 'g'",), selfhost_strict=True,
+))
+
 # Callees follow their callers, so 64 passes in source order cannot reach Reader.
 CASES.append(Case(
     "depth_drop_borrow_close", "temporal", "check", "err:E123", """struct Leaf: n uint
