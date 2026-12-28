@@ -36,23 +36,23 @@ _body(src str,wide bool) uses io alloc mem:
 _rv_layout(r const *Rv,wide bool):
  f=r.a.fixups[0]
  assert(f.kind==rv.FX_TRAP&&f.tail&&f.idx+2==r.a.words.len)
- if wide:
-  // Rotation crosses the short latch range. In the earlier layout the
-  // entry division still needs a long branch to its checked exit.
-  far=0
-  for i in 2..f.idx:
-   if (f.idx-i)<1024||r.a.words[i]!=rv.enc_j(rv.ZERO,((f.idx-i)*4) as int) as word: continue
-   assert(r.a.words[i-1]==rv.enc_b(rv.BR_NE,rv.A3,rv.ZERO,8) as word)
-   far++
-  assert(far==1)
- backwards=0
- for w in r.a.words:
-  n=w as uint
-  if (n&127)==0x63&&imm_b(n)<0:
+ // Rotation crosses the short latch range. Both layouts still land
+ // on the same trap stub, using a short branch or a long jump.
+ trap_edges=0;backwards=0
+ for i,instruction in r.a.words:
+  w=instruction as uint
+  if (w&127)==0x63&&imm_b(w)<0:
    assert(!wide);backwards++
-  elif (n&127)==0x6f&&imm_j(n)<0:
+  elif (w&127)==0x6f&&imm_j(w)<0:
    assert(wide);backwards++
- assert(backwards==1)
+  elif i>=2&&i<f.idx:
+   d=((f.idx-i)*4) as int
+   if d<4096&&w==rv.enc_b(rv.BR_EQ,rv.A3,rv.ZERO,d):
+    assert(!wide);trap_edges++
+   elif d>=4096&&w==rv.enc_j(rv.ZERO,d):
+    assert(wide&&r.a.words[i-1]==rv.enc_b(rv.BR_NE,rv.A3,rv.ZERO,8) as word)
+    trap_edges++
+ assert(backwards==1&&trap_edges==1)
 
 test "typed loop rotation respects the native branch ranges":
  for n in [480,530]:
