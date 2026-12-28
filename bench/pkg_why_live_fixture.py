@@ -49,6 +49,14 @@ def check_live_routes(p, command):
                 for tool in tools for cwd in dirs]
 
     assert paths(p.app, ws) == [["bridge", "unit"], ["unit"]] * 2
+    # A new dependency has neither an edge nor a row. Ignore the live package's own test inputs.
+    new_edges = 'leaf = { path = "../leaf" }\nzlib = "^1.0.0"\n[dev-deps]\nlocal_test = "1.0.0"\n'
+    member_doc.write_text(changed + new_edges)
+    for tool in tools:
+        for name in ("leaf", "zlib"):
+            command(p, "why", name, fail=f"not_locked:{name}", tool=tool)
+        command(p, "why", "local_test", fail="not_found:local_test", tool=tool)
+        command(p, "why", "local_test", cwd=member, fail="not_locked:local_test", tool=tool)
     member_doc.write_text(changed)
     alternate = paths(p.app, ws)
     assert alternate == [["backup", "hop", "unit"]] * 4, alternate

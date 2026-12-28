@@ -69,7 +69,15 @@ _seed(sp *Pool,root,dir,target str,pins const *Vec<LockedPkg>,walk *WhyWalk,err 
   if idx=walk.indices.get(dep.name): walk.enqueue(idx,ast.NO,dep.kind==SPEC_PATH)
  true
 
-_find(root str,pins const *Vec<LockedPkg>,walk *WhyWalk,target uint,missing_edge str="") uint uses io alloc mem:
+// A new live dependency may be missing from both the lock's edge list and its rows.
+// Reuse the manifest checked by selected_dir. A dependency's test inputs stay local to its tests.
+_declares(sp *Pool,text,name str) bool uses alloc mem:
+ if text.len==0||name.len==0: return false
+ use deps=vec.new<Dep>()
+ issue=""
+ parse_deps_str(sp,text,&deps,&issue,none)&&find_pkg(&deps,name)!=ast.NO
+
+_find(root str,pins const *Vec<LockedPkg>,walk *WhyWalk,target uint,missing str="") uint uses io alloc mem:
  cursor = 0
  while cursor < walk.nodes.len:
   idx = walk.nodes[cursor].idx
@@ -77,11 +85,12 @@ _find(root str,pins const *Vec<LockedPkg>,walk *WhyWalk,target uint,missing_edge
   live=walk.nodes[cursor].live
   if live:
    use scratch=pool_new()
-   issue=""
-   if pkg_resolve.selected_dir(&scratch,root,pins,idx,true,&issue,path_fallback=.offline).len==0:
+   issue="";text=""
+   capture ?*str=if missing.len>0: &text else: none
+   dir=pkg_resolve.selected_dir(&scratch,root,pins,idx,true,&issue,manifest=capture,path_fallback=.offline)
+   if dir.len==0:
     if !str.starts_with(issue,"missing:"):
-     // The live declaration confirms the recorded edge to a missing row.
-     if missing_edge.len>0&&issue==missing_edge: walk.enqueue(target,cursor)
+     if _declares(&scratch,text,missing): walk.enqueue(target,cursor)
      else: walk.stale.push(idx)
      cursor++
      continue
@@ -109,8 +118,7 @@ pkg why_path(sp *Pool, root, project, name str, pkgs const *Vec<LockedPkg>, out 
   for member in members:
    dir = pkg_cache.join_raw(sp, root, member)
    if !_seed(sp,root,dir,name,pkgs,&walk,err): return false
- missing_edge=if target==pkgs.len: join2(sp,"lock_missing_dep:",name) else: ""
- cursor = _find(root,pkgs,&walk,target,missing_edge)
+ cursor=_find(root,pkgs,&walk,target,if target==pkgs.len: name else: "")
  if target==pkgs.len:
   reason=if cursor==ast.NO: "not_found:" else: "not_locked:"
   *err=join2(sp,reason,name)
