@@ -22,9 +22,14 @@ TARGETS = tuple(LOADERS)
 VERSION_LIBRARY = "libqq_elf_versions.so.1"
 
 
+def _require(condition, detail):
+    if not condition:
+        raise AssertionError(detail)
+
+
 def _run(args, settings, expected=0):
     result = subprocess.run(args, env=settings, capture_output=True, timeout=60)
-    assert result.returncode == expected, (args, result.returncode, result.stdout, result.stderr)
+    _require(result.returncode == expected, (args, result.returncode, result.stdout, result.stderr))
     return result.stdout
 
 
@@ -67,7 +72,7 @@ def _inspect(exe, target, settings, environment=False, versioned=False):
     if readelf := shutil.which("readelf"):
         report = _run([readelf, "-W", "-l", "-d", "-r", "-s", "-S", "-V", exe], settings).decode()
         for name in ("GNU_RELRO", "BIND_NOW", ".dynsym", ".dynstr", ".hash", ".rela.plt", ".got.plt"):
-            assert name in report, (target, name, report)
+            _require(name in report, (target, name, report))
         needed = [row.split("[", 1)[1].split("]", 1)[0] for row in report.splitlines() if "(NEEDED)" in row]
         libraries = ["libc.so.6", "libm.so.6", "libsqlite3.so.0"]
         if versioned:
@@ -76,19 +81,19 @@ def _inspect(exe, target, settings, environment=False, versioned=False):
             versions = ("abs@QQ_2", "qq_elf_version_marker@QQ_1", f"cos@{glibc}", f"exit@{glibc}",
                         f"__libc_start_main@{glibc}", "VERSYM")
             for value in versions:
-                assert value in report, (target, value, report)
+                _require(value in report, (target, value, report))
             groups = next(row.split()[-1] for row in report.splitlines() if "(VERNEEDNUM)" in row)
-            assert groups == "3", (target, groups, report)
-        assert sorted(needed) == sorted(libraries), (target, needed)
+            _require(groups == "3", (target, groups, report))
+        _require(sorted(needed) == sorted(libraries), (target, needed))
         symbols = {row.split()[4].split("@", 1)[0] for row in report.splitlines() if "JUMP_SLOT" in row}
-        assert {"abs", "cos", "sqlite3_libversion_number"} <= symbols, (target, symbols)
+        _require({"abs", "cos", "sqlite3_libversion_number"} <= symbols, (target, symbols))
         bindings = [row.split()[4] for row in report.splitlines() if "GLOB_DAT" in row]
-        assert bindings == (["__environ"] if environment else []), (target, bindings)
+        _require(bindings == (["__environ"] if environment else []), (target, bindings))
     tool = _objdump_cmd()
     if Path(tool).name.startswith("llvm-objdump"):
         dump = _run([tool, "-d", "--section=.plt", exe], settings)
         mnemonic = {"x86_64-linux": b"jmp", "aarch64-linux": b"adrp", "riscv64-linux": b"auipc"}
-        assert mnemonic[target] in dump, (target, dump)
+        _require(mnemonic[target] in dump, (target, dump))
 
 
 def _version_cases(generator, target, work, settings, runner):
@@ -100,7 +105,10 @@ def _version_cases(generator, target, work, settings, runner):
     sym = _section_offset(data, b".gnu.version")
     # The two libc symbols share a version record while libm has its own.
     entry, _, cosine, _, start, _, exit_, environ = struct.unpack_from("<8H", data, sym)
-    assert entry == 0 and environ == 1 and start == exit_ and start >= 2 and start != cosine
+    _require(
+        entry == 0 and environ == 1 and start == exit_ and start >= 2 and start != cosine,
+        (target, entry, environ, start, exit_, cosine),
+    )
     need = _section_offset(data, b".gnu.version_r")
     header = _section_header(data, b".gnu.version_r")
     dynamic, length = struct.unpack_from("<QQ", data, _section_header(data, b".dynamic") + 24)
@@ -115,7 +123,7 @@ def _version_cases(generator, target, work, settings, runner):
     def reject(changed, reason):
         malformed.write_bytes(changed)
         result = subprocess.run([generator, target, malformed, "verify"], env=settings, capture_output=True, timeout=20)
-        assert result.returncode == 1 and reason in result.stderr, (target, result)
+        _require(result.returncode == 1 and reason in result.stderr, (target, result))
 
     for at, mask, reason in cases:
         changed = bytearray(data)
@@ -153,7 +161,7 @@ def _version_cases(generator, target, work, settings, runner):
     execution = settings
     if runner:
         flag, existing = runner[-1].split("=", 1)
-        assert flag == "LD_LIBRARY_PATH", runner
+        _require(flag == "LD_LIBRARY_PATH", runner)
         runner = (*runner[:-1], f"LD_LIBRARY_PATH={directory}:{existing}")
     else:
         execution = dict(settings, LD_LIBRARY_PATH=str(directory))
@@ -175,14 +183,14 @@ def _exercise(generator, target, args, work, settings):
         changed[offset] ^= mask
         malformed.write_bytes(changed)
         result = subprocess.run([generator, target, malformed, "verify"], env=settings, capture_output=True, timeout=20)
-        assert result.returncode == 1 and reason in result.stderr, (target, offset, result)
+        _require(result.returncode == 1 and reason in result.stderr, (target, offset, result))
 
     slot = _section_offset(data, b".rela.plt")
     reject(slot, 8, b"jump slot relocation")
     with_env = None
     if target == "riscv64-linux":
-        assert struct.unpack_from("<I", data, 48)[0] == 4  # EF_RISCV_FLOAT_ABI_DOUBLE
-        assert struct.unpack_from("<I", data, slot + 8)[0] == 5  # R_RISCV_JUMP_SLOT
+        _require(struct.unpack_from("<I", data, 48)[0] == 4, "ELF flags differ from EF_RISCV_FLOAT_ABI_DOUBLE")
+        _require(struct.unpack_from("<I", data, slot + 8)[0] == 5, "expected R_RISCV_JUMP_SLOT")
         reject(48, 4, b"double-float ABI")
         reject(slot + 8, 2, b"jump slot relocation")
         reject(_section_offset(data, b".plt") + 8, 0x80, b"PLT stub")
