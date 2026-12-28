@@ -142,13 +142,25 @@ fn send_field_message(c: &Checked, cfg: &Scfg, d: &Diag) -> Option<String> {
     let check = checks.next()?;
     if checks.next().is_some() || check.aux != check.origin_expr { return None; }
     let (Expr::Call { callee, .. }, _) = c.program.arena.exprs.get(check.aux as usize)? else { return None };
-    let ExprRes::Fn(fid) = c.expr_res.get(callee)? else { return None };
+    let (fid, method) = match c.expr_res.get(callee).or_else(|| c.expr_res.get(&ExprId(check.aux)))? {
+        ExprRes::Fn(fid) => (fid, false),
+        ExprRes::MethodCall { func, .. } => (func, true),
+        _ => return None,
+    };
     let f = c.fns.get(fid.0 as usize)?;
     let modules = &c.program.modules;
     // A materialized default can originate in a different module than its caller.
     if modules.iter().find(|m| m.file.0 == span.file)?.is_std { return None; }
     let substs = c.thread_substs.get(fid)?;
-    let (prefix, suffix, ty) = match (std_short_name(modules, f.module)?, f.name.split('$').next()?, substs.len()) {
+    let module = std_short_name(modules, f.module)?;
+    let mut name = f.name.split('$').next()?;
+    if method {
+        let recv = c.types.structs.get(f.recv?.0 as usize)?;
+        if module != "par" || name != "go" || recv.module != f.module || recv.name != "Scope" { return None; }
+        name = "Scope.go";
+    }
+    let (prefix, suffix, ty) = match (module, name, substs.len()) {
+        ("par", "Scope.go", 1) => ("'par.Scope.go' requires a Send argument, got '", "'", *substs.get("A")?),
         ("par", "go_void", 1) => ("'par.go_void' requires a Send type argument, got '", "'", *substs.values().next()?),
         ("sync", "chan", 1) => ("'Chan<", ">' requires a Send element type", *substs.values().next()?),
         ("par", "shared", 1) => ("'Shared<", ">' requires a Send element type", *substs.get("T")?),

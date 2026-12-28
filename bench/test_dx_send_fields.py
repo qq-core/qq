@@ -110,6 +110,22 @@ work(input Input) Output: Output{n=input.topic.len}
 submit(input Input) uses alloc state sync:
  _=par.go(work,input) !thread: return
 """, (8, 4, GENERIC)
+    yield "cutover_scope_argument", "import std/par as threads\n" + nested + """work(j Job): _=j
+submit(p *threads.Scope,j Job) uses alloc sync:
+ p.go(work,j) !thread: return
+""", (6, 2, "'par.Scope.go' requires a Send argument, got 'Job'. Field 'request.topic' has type 'str'.")
+    yield "cutover_scope_scalar", """import std/par
+work(s str): _=s
+submit(p *par.Scope,s str) uses alloc sync:
+ p.go(work,s) !thread: return
+""", (4, 2, GENERIC)
+    yield "cutover_scope_namesake", nested + """struct Scope: n uint
+Scope.go<T>(f fn(T),job T):
+ _=self.n
+ f(job)
+work(j Job): _=j
+submit(p *Scope,j Job): p.go(work,j)
+""", None
     yield "cutover_future_copy", RESULT.replace("title str", "title uint").replace('Topic{"hello"}', "Topic{0}"), None
     yield "cutover_cleanup", """import std/par
 mut count uint=0
@@ -155,12 +171,17 @@ def check_cutover(clis, directory, env):
             result = check(cli, path, env, "--safety-cfg-cutover", "--json", "--fix", "--dry-run")
             report = json.loads(result.stdout)
             local = [error for error in report.get("errors", []) if error["file"] == path.name]
-            assert result.returncode == int(issue is not None) and local == expected, (
-                cli, name, expected, result.returncode, local, result.stderr)
-            assert report["ok"] == (issue is None) and report["safety_cfg_cutover"]["complete"], report
-            assert report.keys() == ({"ok", "errors", "safety_cfg_cutover"} if issue else {"ok", "safety_cfg_cutover"}), report
+            if result.returncode != int(issue is not None) or local != expected:
+                raise AssertionError((cli, name, expected, result.returncode, local, result.stderr))
+            coverage = report["safety_cfg_cutover"]
+            if report["ok"] != (issue is None) or not coverage["complete"] or coverage["legacy_safety_runs"] != 0:
+                raise AssertionError((name, report))
+            keys = {"ok", "errors", "safety_cfg_cutover"} if issue else {"ok", "safety_cfg_cutover"}
+            if report.keys() != keys:
+                raise AssertionError((name, report))
             reports.append(report)
-        assert reports[0] == reports[1], (name, reports)
+        if reports[0] != reports[1]:
+            raise AssertionError((name, reports))
 
 
 def main():

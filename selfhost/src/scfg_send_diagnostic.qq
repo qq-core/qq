@@ -17,11 +17,18 @@ pkg message(sm *Sema, cfg const *Scfg, d ScfgDiag) str uses alloc mem:
  ex=sm.ctx.exprs[eid]
  if ex.kind!=EK_CALL || ex.a>=sm.einfo.len: return ""
  callee=sm.einfo[ex.a]
- if callee.rk!=RK_FN || callee.r1>=sm.fns.len: return ""
+ if !(callee.rk in RK_FN,RK_METHOD)||callee.r1>=sm.fns.len: return ""
  f=sm.fns[callee.r1]
  module=safety_util.std_short_name(sm.ctx,f.module)
  name=f.name
  if p=str.index_of_byte(name,'$'): name=name[..p]
+ if callee.rk==RK_METHOD:
+  if module!="par"||name!="go"||f.recv>=sm.structs.len||f.sub_n!=1: return ""
+  recv=sm.structs[f.recv]
+  if recv.module!=f.module||recv.name!="Scope": return ""
+  sub=sm.substs[f.sub_s]
+  if sub.name!="A"||sub.ty in NO,T_ERR: return ""
+  return safety_thread.send_field_message(sm,sub.ty,"'par.Scope.go' requires a Send argument, got '","'")
  if module=="par" && name=="go" && f.sub_n==2:
   arg,ret=(NO,NO)
   for i..f.sub_n:
