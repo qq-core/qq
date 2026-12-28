@@ -439,7 +439,7 @@ pkg solve_with_inputs(sm *Sema,cfg const *Scfg,sum const *ScfgSum,
    for k in idx.op_starts[b]..idx.op_starts[b+1]:
     i=idx.op_ids[k];op=cfg.ops[i]
     if op.kind==SC_BORROW&&op.subkind==3&&op.aux==0: inputs.collect(sm,cfg,&st,&returned,i)
-    if op.kind==SC_EXIT&&op.subkind==SC_RETURN: scfg_partial.parameters(sm,cfg,&st,op,&res.diags)
+    if op.kind==SC_EXIT&&op.subkind==SC_RETURN: scfg_partial.parameters(sm,cfg,&st,sum,op,&res.diags)
     _transfer_op(sm,cfg,&st,sum,&returned,i,true,&res.diags)
    if st.saturated: res.saturated=true
    st.close()

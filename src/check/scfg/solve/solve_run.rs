@@ -341,7 +341,7 @@ pub(crate) fn solve_with_inputs(c: &Checked, cfg: &Scfg, sum: &Summary, facts: &
             let op = cfg.ops[i];
             if op.kind == SC_BORROW && op.subkind == 3 && op.aux == 0 { inputs.collect(c, cfg, &st, &returned, i); }
             if st.trust == 0 && op.kind == SC_BORROW && op.subkind == 2 { drop_mut::replacement::with_owner(c, cfg, facts, op, &mut res.diags); }
-            if op.kind == SC_EXIT && op.subkind == SC_RETURN { drop_mut::replacement::parameters(c, cfg, &st, facts, op, &mut res.diags); }
+            if op.kind == SC_EXIT && op.subkind == SC_RETURN { drop_mut::replacement::parameters(c, cfg, &st, facts, sum, op, &mut res.diags); }
             transfer(c, cfg, &mut st, sum, &mut returned, op, i as u32, facts, true, &mut res.diags);
         }
         res.saturated |= st.saturated;

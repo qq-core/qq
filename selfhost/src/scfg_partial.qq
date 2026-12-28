@@ -5,6 +5,8 @@ import scfg_ir.*
 import scfg_state.*
 import scfg_alias
 import scfg_storage
+import scfg_sum_util.*
+import safety_util
 import drop_plan
 import std/vec
 
@@ -74,8 +76,24 @@ _confirmed(cfg const *Scfg,at ScfgSpan) bool:
   if o.kind==SC_CLOSE&&o.span==at: return true
  false
 
+// An exact field address and a definite close summary prove that the helper left the field closed.
+_forwarded_field_close(sm *Sema,cfg const *Scfg,sum const *ScfgSum,key uint,at ScfgSpan) bool:
+ for o in cfg.ops:
+  if o.kind!=SC_CALL||o.span!=at||o.origin_expr>=sm.ctx.exprs.len: continue
+  fid=resolved_callee_fid(sm,o.origin_expr)
+  if fid>=sum.fns.len: continue
+  call=sm.ctx.exprs[o.origin_expr]
+  n=if o.target<call.ival: o.target else: call.ival
+  for i..n:
+   arg=sm.ctx.cargs[call.d+i].val
+   expr=sm.ctx.exprs[arg]
+   if expr.kind!=EK_ADDROF||sm.ctx.exprs[expr.a].kind!=EK_FIELD||scfg_alias.expr_place_key(sm,cfg.fn_id,arg)!=key: continue
+   pi=safety_util.arg_to_param(sm,o.origin_expr,i)
+   if pi!=NO&&slot_must_close(sum,fid,pi+1): return true
+ false
+
 // By-value parameters have an implicit cleanup without a local SC_DROP.
-pkg parameters(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDiag>) uses alloc mem:
+pkg parameters(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,op ScfgOp,out *Vec<ScfgDiag>) uses alloc mem:
  if st.trust_depth!=0||st.closed.len==0||cfg.fn_id>=sm.fns.len: return
  f=sm.fns[cfg.fn_id]
  for e in st.closed:
@@ -85,7 +103,7 @@ pkg parameters(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<S
   i=root&0x00ffffff
   if i==0||i>f.par_n: continue
   ty=sm.fparams[f.par_s+i-1].ty
-  if !_drops_field(sm,ty,e.place)||!_confirmed(cfg,e.span)||_reported(out,root,e.span,op): continue
+  if !_drops_field(sm,ty,e.place)||!(_confirmed(cfg,e.span)||_forwarded_field_close(sm,cfg,sum,e.place,e.span))||_reported(out,root,e.span,op): continue
   scfg_alias.emit_diag(out,SC_DIAG_DBL_CLOSE as byte,cfg.fn_id,root,op.span,op.span,e.span)
 
 pkg check(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,out *Vec<ScfgDiag>) uses alloc mem:

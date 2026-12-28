@@ -29,6 +29,21 @@ def cases():
         ("m3b_field_replace_unpack", 12, 2, 12, 13),
     ):
         yield name, matrix[name], [(line, col, owner, close)]
+    parameter = """struct Handle: n uint
+Handle.close(): _=n
+struct Conn: a,b Handle
+close_handle(h *Handle): h.close()
+worker(arg Conn):
+ close_handle(&arg.a)
+"""
+    yield "forwarded_parameter_close", parameter, [(5, 1, 5, 6)]
+    yield "forwarded_parameter_return", parameter + " return\n", [(7, 2, 7, 6)]
+    named = parameter.replace("close_handle(h *Handle): h.close()", "close_handle(n uint,h *Handle) { _=n; h.close() }")
+    yield "forwarded_parameter_named", named.replace("close_handle(&arg.a)", "close_handle(h=&arg.a,n=1)"), [(5, 1, 5, 6)]
+    yield "forwarded_parameter_pointer", parameter.replace("arg Conn", "arg *Conn"), []
+    yield "forwarded_parameter_read", parameter.replace("h.close()", "_=h.n"), []
+    yield "forwarded_parameter_caller_restores", parameter + " arg.a=Handle{2}\n", []
+    yield "forwarded_parameter_helper_restores", parameter.replace(": h.close()", " { h.close(); *h=Handle{2} }"), []
     # An address supplied to a writer does not by itself arm the caller's cleanup.
     yield "m3b_assignment_disarm", matrix["m3b_assignment_disarm"], []
     head = """struct Leaf: n uint

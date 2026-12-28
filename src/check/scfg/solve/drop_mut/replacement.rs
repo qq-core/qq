@@ -134,8 +134,21 @@ fn owner(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp) -> bool {
     active
 }
 
+// An exact field address and a definite close summary prove that the helper left the field closed.
+fn forwarded_field_close(c: &Checked, cfg: &Scfg, sum: &Summary, event: &Event) -> bool {
+    cfg.ops.iter().filter(|o| o.kind == SC_CALL && o.span == event.span).any(|op| {
+        let Some(fid) = super::super::super::summary::direct_call_id(c, op.origin_expr) else { return false };
+        super::super::super::args::actual_args(c, op.origin_expr).take(op.target as usize).enumerate().any(|(i, arg)| {
+            let Expr::AddrOf(field) = c.program.arena.get_expr(arg.expr).0 else { return false };
+            matches!(c.program.arena.get_expr(*field).0, Expr::Field { .. })
+                && alias::expr_key(c, cfg, arg.expr, 0) == event.key
+                && sum.must_close(fid, arg.param.unwrap_or(i) as u32 + 1)
+        })
+    })
+}
+
 // By-value parameters have an implicit cleanup without a local SC_DROP.
-pub(in crate::check::scfg::solve) fn parameters(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, op: ScfgOp, out: &mut Vec<Diag>) {
+pub(in crate::check::scfg::solve) fn parameters(c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, sum: &Summary, op: ScfgOp, out: &mut Vec<Diag>) {
     if st.trust != 0 || st.closed.is_empty() { return; }
     let Some(sig) = cfg.function(c) else { return };
     for e in &st.closed {
@@ -144,7 +157,7 @@ pub(in crate::check::scfg::solve) fn parameters(c: &Checked, cfg: &Scfg, st: &St
             || event(&st.moved, root).is_some() || event(&st.closed, root).is_some() || root_key(cfg, op.src) == root { continue; }
         let Some(i) = (root & 0x00ff_ffff).checked_sub(1) else { continue };
         let Some((_, ty, _)) = sig.params.get(i as usize) else { continue };
-        if !drops_field(c, facts, *ty, e.key) || !confirmed(cfg, e.span) { continue; }
+        if !drops_field(c, facts, *ty, e.key) || !(confirmed(cfg, e.span) || forwarded_field_close(c, cfg, sum, e)) { continue; }
         if out.iter().any(|d| matches!(d.kind, DIAG_CLOSED | DIAG_DBL_CLOSE) && root_only(d.place) == root && d.invalidation == e.span) { continue; }
         emit(out, diag(DIAG_DBL_CLOSE, cfg, root, op.span, op.span, e.span));
     }
