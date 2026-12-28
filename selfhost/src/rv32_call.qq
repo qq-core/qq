@@ -5,12 +5,12 @@ import tys.*;import ast.*;import rv_common.*;import rv32_asm.*;import rv_inline_
 emit_call(g *RGen, eid uint, ex Expr, dst uint) uses alloc mem:
  cb = g.clean.len; ei = g.sm.einfo[eid]; ci = g.sm.einfo[ex.a]
  if ei.rk == RK_PUSH_FSTR: set_err(g, "riscv32-raw: formatted strings require OS/allocator runtime")
- elif ci.rk == RK_FN || ci.rk == RK_METHOD: _emit_fn_call(g, ex, ei, ci, dst)
- elif ci.rk == RK_IFACE_CALL: _emit_iface_call(g, ex, ei, ci, dst)
+ elif ci.rk==RK_FN||ci.rk==RK_METHOD: _emit_fn_call(g,&ex,&ei,&ci,dst)
+ elif ci.rk==RK_IFACE_CALL: rv_call.emit_iface(g,&ex,&ei,&ci,dst)
  elif ci.rk == RK_EXTERN: set_err(g, "riscv32-raw backend does not support extern calls")
  elif ci.rk == RK_BUILTIN: _emit_bi(g, ex, ei.ty, ci.r1, ci.r2, dst)
  elif ci.rk == RK_ENUM_VAL: _emit_enum_call(g, ex, ei, ci.r1, ci.r2, dst)
- else: _emit_ind_call(g, ex, ci.ty, dst)
+ else: rv_call.emit_ind(g,&ex,ci.ty,dst)
  if g.clean.len > cb && compact_guards(g, cb) && !fstr.keep_view_ret(g.sm, ex):
   tag = if ei.fallible: alloc_tmp(g, 4, 4) else: NO
   if tag != NO: st_w_fp(g, A2, tag)
@@ -18,22 +18,7 @@ emit_call(g *RGen, eid uint, ex Expr, dst uint) uses alloc mem:
   if tag != NO: ld_w_fp(g, A2, tag)
  emit_expr_acts(g, eid)
 
-_eval_arg_into(g *RGen, slots *Vec<uint>, ws, av, pt uint):
- if pt != NO && !is_scalar(g.sm, pt):
-  at = alloc_tmp_ty(g, pt); rv32_expr.emit_coerce(g, av, pt, at)
-  slots[ws] = SLOT_ADDR | at; return
- if pt != NO && (g.sm.is_int(pt) || pt == T_BOOL):
-  c = bk_util.const_u64(g.sm, av)
-  if c.ok:
-   v = bk_util.norm_const(c.v, g.sm.tys[pt])
-   slots[ws] = SLOT_IMM | (v & 0xffffffff)
-   if is_i64(g.sm, pt): slots[ws + 1] = SLOT_IMM | ((v >> 32) & 0xffffffff)
-   return
- rv32_expr.emit_coerce(g, av, pt, 0)
- if is_i64(g.sm, pt) { sl = alloc_tmp(g, 8, 8); st64_fp(g, A0, A1, sl); slots[ws] = sl; slots[ws + 1] = sl - 4 }
- else { sl = alloc_tmp(g, 4, 4); st_w_fp(g, A0, sl); slots[ws] = sl }
-
-_emit_fn_call(g *RGen, ex Expr, ei, ci ExprInfo, dst uint):
+_emit_fn_call(g *RGen,ex const *Expr,ei,ci const *ExprInfo,dst uint):
  fid = ci.r1; f = g.sm.fns[fid]; hs = has_sret(g.sm, f.ret); is_m = ci.rk == RK_METHOD
  if !hs && !is_m && f.par_n == 1 && ex.ival == 1:
   pt = g.sm.fparams[f.par_s].ty; av = g.sm.ctx.cargs[ex.d].val
@@ -51,47 +36,7 @@ _emit_fn_call(g *RGen, ex Expr, ei, ci ExprInfo, dst uint):
     elif a1x.kind == EK_IDENT && a1i.rk == RK_LOCAL && a1i.ty == p1 && a1n == 0: ld_loc_to(g, A1, a1i.r1, p1)
     else { rv32_expr.emit_coerce(g, a1_id, p1, 0); g.a.mv(A1, A0) }
     g.a.li(A0, bk_util.norm_const(c0.v, g.sm.tys[p0]) & 0xffffffff); call_fn(g, fid); return
- sret_d = 0; slots = vec.with_cap<uint>(f.par_n * 2 + 2)
- if hs { sret_d = if dst != 0: dst else: alloc_tmp_ty(g, f.ret); slots.push(SLOT_ADDR | sret_d) }
- if is_m:
-  rs = alloc_tmp(g, 4, 4)
-  if ci.r2 != 0: ld_self(g, A0)
-  else { base = g.sm.ctx.exprs[ex.a].a; if g.sm.is_ptr(g.sm.einfo[base].ty): rv32_expr.emit_val(g, base, 0) else: rv32_expr.emit_addr(g, base) }
-  st_w_fp(g, A0, rs); slots.push(rs)
- poff = vec.with_cap<uint>(f.par_n)
- for p..f.par_n { poff.push(slots.len); slots.push(SLOT_IMM); if is_i64(g.sm, g.sm.fparams[f.par_s + p].ty): slots.push(SLOT_IMM) }
- for ai..ex.ival { pi = g.sm.arg_slot(ei.ord_s, ei.ord_n, ai); _eval_arg_into(g, &slots, poff[pi], g.sm.ctx.cargs[ex.d + ai].val, g.sm.fparams[f.par_s + pi].ty) }
- dispatch_slots(g, slots.as_slice(), false, 0, FX_FN, fid)
- if hs: fp_addr(g, A0, sret_d)
-
-_emit_iface_call(g *RGen, ex Expr, ei, ci ExprInfo, dst uint):
- im = g.sm.imethods[g.sm.ifaces[ci.r1].im_s + ci.r2]; hs = has_sret(g.sm, im.ret)
- sret_d = 0; slots = vec.with_cap<uint>(im.par_n * 2 + 2)
- if hs { sret_d = if dst != 0: dst else: alloc_tmp_ty(g, im.ret); slots.push(SLOT_ADDR | sret_d) }
- rv32_expr.emit_val(g, g.sm.ctx.exprs[ex.a].a, 0)
- g.a.lw(T0, A0, 8); g.a.load_sz(T0, T0, (ci.r2 * 8) as int, 4, false); g.a.lw(A0, A0, 0)
- fns = alloc_tmp(g, 4, 4); st_w_fp(g, T0, fns)
- rs = alloc_tmp(g, 4, 4); st_w_fp(g, A0, rs); slots.push(rs)
- poff = vec.with_cap<uint>(im.par_n)
- for p..im.par_n { poff.push(slots.len); slots.push(SLOT_IMM); if is_i64(g.sm, g.sm.fparams[im.par_s + p].ty): slots.push(SLOT_IMM) }
- for ai..ex.ival { pi = g.sm.arg_slot(ei.ord_s, ei.ord_n, ai); _eval_arg_into(g, &slots, poff[pi], g.sm.ctx.cargs[ex.d + ai].val, g.sm.fparams[im.par_s + pi].ty) }
- dispatch_slots(g, slots.as_slice(), true, fns, 0, 0)
- if hs: fp_addr(g, A0, sret_d)
-
-_emit_ind_call(g *RGen, ex Expr, cty_id, dst uint):
- cty = g.sm.tys[cty_id]; is_cl = cty.kind == K_CLOSURE; rt = if is_cl: clos_ret(cty) else: cty.c
- rv32_expr.emit_val(g, ex.a, 0); envs = 0
- if is_cl { g.a.lw(T0, A0, 8); g.a.lw(A0, A0, 0); envs = alloc_tmp(g, 4, 4); st_w_fp(g, T0, envs) }
- fns = alloc_tmp(g, 4, 4); st_w_fp(g, A0, fns)
- hs = has_sret(g.sm, rt); sret_d = 0; slots = vec.with_cap<uint>(cty.b * 2 + 2)
- if hs { sret_d = if dst != 0: dst else: alloc_tmp_ty(g, rt); slots.push(SLOT_ADDR | sret_d) }
- if is_cl: slots.push(envs)
- for i..ex.ival:
-  pt = if i < cty.b: g.sm.tids[cty.a + i] else: NO
-  ws = slots.len; slots.push(SLOT_IMM); if is_i64(g.sm, pt): slots.push(SLOT_IMM)
-  _eval_arg_into(g, &slots, ws, g.sm.ctx.cargs[ex.d + i].val, pt)
- dispatch_slots(g, slots.as_slice(), true, fns, 0, 0)
- if hs: fp_addr(g, A0, sret_d)
+ rv_call.emit(g,ex,ei,ci,dst,if hs: f.ret else: NO,f.par_s,f.par_n)
 
 _emit_enum_call(g *RGen, ex Expr, ei ExprInfo, eid, vi, dst uint):
  en = g.sm.enums[eid]

@@ -1,0 +1,105 @@
+import ast.*;import tys.*;import rv_common.*
+
+_save(g *RGen,reg uint) uint {slot=alloc_w(g);st_w_fp(g,reg,slot);slot}
+_value(g *RGen,eid uint):
+ if g.a.rv64: rv64_expr.emit_val(g,eid,0) else: rv32_expr.emit_val(g,eid,0)
+
+_large(extra *Vec<uint>,n uint) []uint:
+ extra.grow_zeros(n)
+ extra.as_slice()
+
+_result(g *RGen,slots []uint,at,dst,ret uint) uint:
+ slot=if g.a.rv64: rv64_args.result_slot(g,dst,ret) elif dst!=0: dst else: alloc_tmp_ty(g,ret)
+ slots[at]=SLOT_ADDR|slot
+ slot
+
+_eval32(g *RGen,slots []uint,ws,av,pt uint):
+ if pt!=NO&&!is_scalar(g.sm,pt):
+  at=alloc_tmp_ty(g,pt);rv32_expr.emit_coerce(g,av,pt,at)
+  slots[ws]=SLOT_ADDR|at;return
+ if pt!=NO&&(g.sm.is_int(pt)||pt==T_BOOL):
+  c=bk_util.const_u64(g.sm,av)
+  if c.ok:
+   v=bk_util.norm_const(c.v,g.sm.tys[pt])
+   slots[ws]=SLOT_IMM|(v & 0xffffffff)
+   if is_i64(g.sm,pt): slots[ws+1]=SLOT_IMM|((v>>32) & 0xffffffff)
+   return
+ rv32_expr.emit_coerce(g,av,pt,0)
+ if is_i64(g.sm,pt) {sl=alloc_tmp(g,8,8);st64_fp(g,A0,A1,sl);slots[ws]=sl;slots[ws+1]=sl - 4}
+ else {sl=alloc_tmp(g,4,4);st_w_fp(g,A0,sl);slots[ws]=sl}
+
+pkg emit_iface(g *RGen,ex const *Expr,ei,ci const *ExprInfo,dst uint) uses alloc mem:
+ im=g.sm.imethods[g.sm.ifaces[ci.r1].im_s+ci.r2]
+ emit(g,ex,ei,ci,dst,if has_sret(g.sm,im.ret): im.ret else: NO,im.par_s,im.par_n)
+
+_receiver(g *RGen,ex const *Expr,ci const *ExprInfo) uint:
+ if ci.r2!=0:
+  rs=alloc_w(g);ld_self(g,A0);st_w_fp(g,A0,rs);return rs
+ base=g.sm.ctx.exprs[ex.a].a;ptr=g.sm.is_ptr(g.sm.einfo[base].ty)
+ if g.a.rv64&&!ptr:
+  slot=rv64_args.local_addr(g,base)
+  if slot!=0: return slot
+ rs=alloc_w(g)
+ if ptr: _value(g,base) elif g.a.rv64: rv64_expr.emit_addr(g,base) else: rv32_expr.emit_addr(g,base)
+ st_w_fp(g,A0,rs);rs
+
+pkg emit(g *RGen,ex const *Expr,ei,ci const *ExprInfo,dst,sret,ps,n uint) uses alloc mem:
+ wide=g.a.rv64;ind=ci.rk==RK_IFACE_CALL
+ // RV32 keeps the word offsets before the outgoing slots in the same allocation.
+ local uint[16];extra=vec.new<uint>();slots=local[..]
+ need=(if wide: n else: n*3)+2;words=n
+ if need>slots.len: slots=_large(&extra,need)
+ if !wide:
+  words=0
+  for p..n:
+   slots[p]=words
+   words+=if is_i64(g.sm,g.sm.fparams[ps+p].ty): 2 else: 1
+ start=if wide: 0 else: n
+ result=if sret!=NO: _result(g,slots,start,dst,sret) else: NO
+ ab=start+((sret!=NO) as uint);fn_slot=0
+ if ind:
+  _value(g,g.sm.ctx.exprs[ex.a].a)
+  if wide: g.a.ld(T0,A0,8) else: g.a.lw(T0,A0,8)
+  g.a.load_sz(T0,T0,(ci.r2*8) as int,if wide: 8 else: 4,false)
+  if wide: g.a.ld(A0,A0,0) else: g.a.lw(A0,A0,0)
+  fn_slot=_save(g,T0);slots[ab]=_save(g,A0);ab++
+ elif ci.rk==RK_METHOD {slots[ab]=_receiver(g,ex,ci);ab++}
+ // Reserve in parameter order, then evaluate named arguments in source order.
+ if ex.ival<n:
+  for i..words: slots[ab+i]=SLOT_IMM
+ forward=if wide&&!ind: rv64_args.descriptor_suffix(g,*ex,*ei,g.sm.fns[ci.r1]) else: ex.ival
+ order=ei.ord_s;first=ex.d
+ for ai..ex.ival:
+  pi=if order==0: ai else: g.sm.arg_slot(order,ei.ord_n,ai)
+  av=g.sm.ctx.cargs[first+ai].val;pt=g.sm.fparams[ps+pi].ty
+  if wide:
+   slot=if ai>=forward: rv64_args.descriptor(g,av,pt) else: 0
+   slots[ab+pi]=if slot!=0: slot else: rv64_args.eval_slot(g,av,pt)
+  else: _eval32(g,slots,ab+slots[pi],av,pt)
+ dispatch_slots(g,slots[start..ab+words],ind,fn_slot,FX_FN,ci.r1)
+ if result!=NO: fp_addr(g,A0,result)
+
+pkg emit_ind(g *RGen,ex const *Expr,cty_id,dst uint) uses alloc mem:
+ cty=g.sm.tys[cty_id];closure=cty.kind==K_CLOSURE;ret=if closure: clos_ret(cty) else: cty.c
+ wide=g.a.rv64;env=0
+ // Save the callee and its environment before evaluating any arguments.
+ _value(g,ex.a)
+ if closure:
+  ld_fat_pair(&g.a,A0,T0,A0)
+  env=_save(g,T0)
+ fn_slot=_save(g,A0)
+ local uint[16];extra=vec.new<uint>();slots=local[..]
+ need=(if wide: ex.ival else: ex.ival*2)+2
+ if need>slots.len: slots=_large(&extra,need)
+ result=if has_sret(g.sm,ret): _result(g,slots,0,dst,ret) else: NO
+ at=(result!=NO) as uint
+ if closure {slots[at]=env;at++}
+ first=ex.d
+ for i..ex.ival:
+  pt=if i<cty.b: g.sm.tids[cty.a+i] else: NO
+  av=g.sm.ctx.cargs[first+i].val
+  if wide: slots[at]=rv64_args.eval_slot(g,av,pt)
+  else {_eval32(g,slots,at,av,pt);if is_i64(g.sm,pt): at++}
+  at++
+ dispatch_slots(g,slots[..at],true,fn_slot,0,0)
+ if result!=NO: fp_addr(g,A0,result)
