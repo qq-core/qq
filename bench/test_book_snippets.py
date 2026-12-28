@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run each qq fence in The qq Book as an independent source file."""
+"""Run each qq listing in The qq Book and check its quoted diagnostics."""
 from __future__ import annotations
 
 import argparse
@@ -20,7 +20,7 @@ FENCE = re.compile(r"([ >\t]*(?:(?:[-+*]|[0-9]+[.)])[ \t]+)?)(`{3,}|~{3,})(.*)")
 MODE = re.compile(r"qq\s+(run(?:\s+playground)?|test|check|expect-error:\s+(E[0-9]{3}))")
 
 
-def listings(page: Path):
+def fences(page: Path):
     # Consume other fences too. An example of Markdown can itself contain a qq fence.
     lines = enumerate(page.read_text(encoding="utf-8").split("\n"), 1)
     for number, line in lines:
@@ -48,15 +48,47 @@ def listings(page: Path):
             body.append(line.removeprefix(indent))
         else:
             raise ValueError(f"{where}: unclosed fence")
+        yield where, info, "\n".join(body) + "\n"
+
+
+def listings(page: Path, *, excerpts: dict[str, str] | None = None):
+    blocks = list(fences(page))
+    for i, (where, info, source) in enumerate(blocks):
         if not re.match(r"qq(?:\s|$)", info):
             continue
         match = MODE.fullmatch(info)
         if not match:
             raise ValueError(f"{where}: invalid listing mode {info!r}")
-        source = "\n".join(body) + "\n"
         if not source.strip():
             raise ValueError(f"{where}: empty {info} listing")
+        # Captions and instructions may separate a failing listing from its excerpt.
+        if match[2] and excerpts is not None and i + 1 < len(blocks):
+            _, kind, text = blocks[i + 1]
+            if kind == "text":
+                excerpts[where] = text
         yield where, match[1].split()[0].rstrip(":"), match[2], source
+
+
+def invoke(cmd: list[str], directory: Path, status: int):
+    rc, out, err, expired = run_cmd(cmd, 20, directory, compiler_env())
+    if expired:
+        raise ValueError(f"qq {cmd[1]} timed out")
+    if rc != status:
+        raise ValueError(f"qq {cmd[1]} exited {rc}\n{out}{err}")
+    return out, err
+
+
+def check_excerpt(qq: str, directory: Path, excerpt: str):
+    # Chapters can use a different filename. Keep all source in main.qq.
+    name = excerpt.partition(":")[0]
+    if not re.fullmatch(r"[\w-]+\.qq", name):
+        raise ValueError(f"invalid diagnostic excerpt\n{excerpt}")
+    out, err = invoke([qq, "check", "main.qq"], directory, 1)
+    actual = re.sub(r"^main\.qq:", name + ":", out + err, flags=re.M)
+    # Some excerpts stop before a suggested fix. Compare every quoted line in full.
+    lines = excerpt.splitlines()
+    if actual.splitlines()[:len(lines)] != lines:
+        raise ValueError(f"book quotes\n{excerpt}qq check printed\n{actual}")
 
 
 def verify(qq: str, directory: Path, mode: str, expected: str | None, source: str):
@@ -68,11 +100,7 @@ def verify(qq: str, directory: Path, mode: str, expected: str | None, source: st
     if mode != "run":
         cmd.append("--json")
     cmd.append("main.qq")
-    rc, out, err, expired = run_cmd(cmd, 20, directory, compiler_env())
-    if expired:
-        raise ValueError(f"qq {cmd[1]} timed out")
-    if rc != (1 if expected else 0):
-        raise ValueError(f"qq {cmd[1]} exited {rc}\n{out}{err}")
+    out, err = invoke(cmd, directory, 1 if expected else 0)
     if mode == "run":
         return
     try:
@@ -100,12 +128,16 @@ def main():
     args = parser.parse_args()
     qq = str(args.qq.resolve())
     counts = Counter()
+    excerpts = {}
     # A new chapter must pass even before it appears in the table of contents.
     for page in sorted(BOOK.rglob("*.md")):
-        for where, mode, expected, source in listings(page):
+        for where, mode, expected, source in listings(page, excerpts=excerpts):
             with tempfile.TemporaryDirectory(prefix="qq-book-") as tmp:
+                directory = Path(tmp)
                 try:
-                    verify(qq, Path(tmp), mode, expected, source)
+                    verify(qq, directory, mode, expected, source)
+                    if where in excerpts:
+                        check_excerpt(qq, directory, excerpts[where])
                 except ValueError as exc:
                     label = f"{mode}: {expected}" if expected else mode
                     raise ValueError(f"{where}: qq {label} failed: {exc}") from exc
