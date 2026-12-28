@@ -32,6 +32,21 @@ Quit Zed. Copy the built `editors/zed/dist/qq` directory into Zed's installed ex
 
 Check that `extension.toml` and `extension.wasm` sit directly inside `installed/qq`. Restart Zed. Choose **qq Dark** or **qq Light** in the icon theme picker for file icons.
 
+### If Zed can't find qq
+
+With `"load_direnv": "disabled"`, Zed 1.33 skips the shell environment for your project.
+
+In Zed's settings, give the language server and debugger the full path to `qq`. Replace both paths below.
+
+```json
+{
+  "lsp": { "qq": { "binary": { "path": "/path/to/qq", "arguments": ["lsp"] } } },
+  "dap": { "qq": { "binary": "/path/to/qq" } }
+}
+```
+
+Run, Test and Check still use the `qq` on your task's PATH.
+
 ## Edit and run
 
 Open [examples/latency/main.qq][example]. Hover over a call or jump to its definition. The compiler handles completion, rename, diagnostics and formatting.
