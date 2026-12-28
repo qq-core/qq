@@ -55,6 +55,7 @@ _end(b *Buf,n uint) uses alloc:
 
 _program(rows const []Row,ids const []uint,base,size uint,b *Buf) uses alloc:
  active=false
+ entry=false
  pc=0
  file=1
  line=1
@@ -76,6 +77,12 @@ _program(rows const []Row,ids const []uint,base,size uint,b *Buf) uses alloc:
   if !active:
    b.push("\0\x09\x02");put64(b,base+off) // DW_LNE_set_address
    pc=off;file=1;line=1;active=true
+   entry=true
+  elif entry:
+   // Keep the first statement after the parameter stores even when the
+   // declaration and the body of a short function share one source line.
+   b.push_byte(10) // DW_LNS_set_prologue_end
+   entry=false
   elif id==file&&ln==line: continue
   if id!=file {b.push_byte(4);uleb(b,id);file=id}
   _row(b,off-pc,(ln as int)-(line as int))

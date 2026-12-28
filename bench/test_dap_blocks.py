@@ -13,6 +13,8 @@ from test_dap_values import inspect
 
 PROGRAM = """import std/vec
 
+previous(later uint) uint: later-1
+
 probe(n uint) uint uses alloc:
  total=0
  if n>0:
@@ -42,7 +44,7 @@ shadow(n uint) uint uses io:
  later
 
 main() uses io alloc:
- print_u(shadow(1))
+ print_u(shadow(previous(2)))
  print_u(probe(2))
  print_u(probe(0))
  print_u(probe(42))
@@ -55,6 +57,7 @@ def line(statement):
 
 
 STOPS = [
+    ("previous(later uint) uint: later-1", {"later": 2}),
     ("return x", {"x": 31, "later": 21}),
     ("defer: print_u(x)", {"x": 2}),
     ("use nums=vec.from<uint>([outer,n])", {"outer": 4}),
@@ -110,6 +113,11 @@ def target(qq, source, arch, inspect_only):
     run(qq, "build", "-g", "-O0", "-t", arch, "--verify-output", "-o", exe, source)
     if shutil.which("llvm-dwarfdump"):
         run("llvm-dwarfdump", "--verify", exe)
+        # The declaration and statement share a line. The argument is
+        # available only at the second PC, after the parameter store.
+        rows = run("llvm-dwarfdump", "--debug-line", exe)
+        first = line(STOPS[0][0])
+        assert re.search(rf"(?m)^0x[0-9a-fA-F]+\s+{first}\s.*\bprologue_end\b", rows), rows
     info = run("readelf", "--debug-dump=info", exe)
     probe = info.split(": probe\n", 1)[1].split("DW_TAG_subprogram", 1)[0]
     names = set(re.findall(r"(?m)DW_AT_name\s*:\s*(\w+)$", probe))
@@ -120,10 +128,10 @@ def target(qq, source, arch, inspect_only):
     runner = direct_runner(arch, ROOT)
     assert runner is not None
     assert run(*runner, exe) == "2\n31\n22\n32\n86\n"
-    stops = ("defer: print_u(x)", "total+=inner", "total+=outer", "total+=sibling")
-    breaks = [f"break {source.name}:{line(stmt)}" for stmt in stops]
+    stops = [STOPS[i] for i in (0, 2, 5, 6, 11)]
+    breaks = [f"break {source.name}:{line(stmt)}" for stmt, _ in stops]
     # Change the binding captured by defer, even when an inner x shadows it at return.
-    actions = ["info locals", "set variable x=42", "continue"]
+    actions = ["info args", "continue", "info locals", "set variable x=42", "continue"]
     actions += [
         "info locals",
         "set variable inner=11",
@@ -134,9 +142,9 @@ def target(qq, source, arch, inspect_only):
         "continue",
     ]
     log = run_gdb(exe, runner, breaks, actions, "42\n31\n32\n32\n86\n")
-    for block, expected in zip(
-        re.split(r"(?m)^Breakpoint \d+(?:\.\d+)?, ", log)[1:], (STOPS[i][1] for i in (1, 4, 5, 10)), strict=True
-    ):
+    blocks = re.split(r"(?m)^Breakpoint \d+(?:\.\d+)?, ", log)[1:]
+    assert re.search(r"(?m)^later = 2$", blocks[0]), blocks[0]
+    for block, (_, expected) in zip(blocks, stops, strict=True):
         names = set(re.findall(r"(?m)^(\w+) = ", block))
         assert NAMES.intersection(names) == set(expected), (expected, block)
     print("PASS", arch, "block visibility and live edit")
