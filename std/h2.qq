@@ -455,7 +455,10 @@ H2Conn._proc_hdr(sid word,max_hl uint,method str,f *Frame,hblk *str.Buf,
  // HPACK uses at most 30 bits per byte. Four times the decoded budget also covers length prefixes and table updates.
  ps.len+hblk.len<=4*max_hl else limit
  *in_hdr=(f.flags&FL_END_HEADERS)==0
- if *in_hdr {hblk.push(ps);return}
+ if *in_hdr:
+  hblk.push(ps)
+  _rx.recycle(&f.payload)
+  return
  if hblk.len>0 {hblk.push(ps);ps=hblk.as_str()}
  required ?uint=if _need_table_update: _local_table_floor as uint else: none
  if !h2_hdr.finish_hdrs(&dt,max_hl,ps,*hdr_es,method,got_hdr,got_end,has_cl,cl_val,
