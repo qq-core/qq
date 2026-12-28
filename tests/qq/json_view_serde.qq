@@ -84,9 +84,11 @@ test "a discriminator selects one payload type even when the payload comes first
 
 struct Text: text Field
 
-_borrow(source str) str! uses alloc:
- fields=read<Text>(source)?
- sv.decode<str>(fields.text)?
+_borrow(source str) (str,str)! uses alloc:
+ field=read<Text>(source)?.text
+ decoded=sv.decode<str>(field)?
+ present=sv.present<str>(field)? else missing
+ (decoded,present)
 
 _status(field Field) uint uses alloc:
  _=sv.decode<str>(field) catch {missing: return 1,badtype: return 2,badjson: return 3,_: return 9}
@@ -101,23 +103,32 @@ test "typed text returns the original unescaped bytes across a helper boundary":
   json.push_str(&out,value)
   out.push(" , \"ignored\" : true } \t")
   source=out.as_str()
-  borrow=_borrow(source)?
-  assert(borrow==value)
-  if value.len>0: assert(borrow.ptr==source[start+1..].ptr)
+  decoded,present=_borrow(source)?
+  assert(decoded==value&&present==value)
+  assert(decoded.ptr==source[start+1..].ptr&&present.ptr==decoded.ptr)
 
  compact=str.buf_from("{\"alias\":\"fast\"}")
  source=compact.as_str()
  fields=read_as<Text>(source,["alias"],unique=true)?
  mapped=sv.decode<str>(fields.text)?
  assert(mapped=="fast"&&mapped.ptr==source[10..].ptr)
+ present=sv.present<str>(fields.text)? else trap()
+ assert(present==mapped&&present.ptr==mapped.ptr)
 
 test "the raw string decoder preserves missing, nonstrings and escape errors":
- assert(_status(read<Text>("{}")?.text)==1)
+ absent=read<Text>("{}")?.text
+ assert(_status(absent)==1&&sv.present<str>(absent)?==none)
+ null_field=read<Text>("{\"text\":null}")?.text
+ inner=sv.present<?str>(null_field)? else trap()
+ assert(inner==none&&sv.decode<?str>(null_field)?==none&&sv.optional<str>(null_field)?==none)
  for input in ["null","false","true","0","-2.1e2","{}","[]","[\"x\"]"]:
   out=str.buf_from("{\"text\":")
   out.push(input)
   out.push_byte('}')
-  assert(_status(read<Text>(out.as_str())?.text)==2)
+  field=read<Text>(out.as_str())?.text
+  rejected=false
+  _=sv.present<str>(field) !badtype {rejected=true} !_ {trap()}
+  assert(rejected&&_status(field)==2)
  escapes=[("a\\nb","a\nb"),("a\\\\b","a\\b"),("\\u03bb\\ud83d\\ude03","λ😃"),
   ("aaaaaaaaaaaaaa\\\"b","aaaaaaaaaaaaaa\"b")]
  for pair in escapes:
@@ -126,4 +137,6 @@ test "the raw string decoder preserves missing, nonstrings and escape errors":
   out.push("\"}")
   f=read<Text>(out.as_str())?.text
   assert(_status(f)==3)
-  assert(sv.decode<str.Buf>(f)?.as_str()==pair.1)
+  needs_unescape=false
+  _=sv.present<str>(f) !badjson {needs_unescape=true} !_ {trap()}
+  assert(needs_unescape&&sv.decode<str.Buf>(f)?.as_str()==pair.1)
