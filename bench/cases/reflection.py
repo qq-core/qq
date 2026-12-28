@@ -545,6 +545,22 @@ import std/vec
 main() uses alloc:
  _ = vec.filled<Buf>(2, str.buf_from("a"))
 """, must_contain=("Vec.filled", ".qq:4:6:")),
+    _check("comptime_error_vec_get_owner_e116", "err:E116", """import std/str
+import std/vec
+struct Row: text str.Buf
+main() uses alloc:
+ rows=vec.new<Row>()
+ rows.push(Row{str.buf_from("saved")})
+ _=rows.get(0)
+""", must_contain=("Vec.get cannot copy", "'ref(i)'", "'at(i)'", ".qq:7:4:"),
+           must_not_contain_re=r"error\[E123\]|std/vec\.qq:[0-9]+:[0-9]+: error"),
+    _check("comptime_error_vec_last_owner_e116", "err:E116", """import std/str
+import std/vec
+main() uses alloc:
+ xs=vec.new<?str.Buf>()
+ _=xs.last()
+""", must_contain=("Vec.last cannot copy", "'pop()'", "'len>0'", "'ref(len-1)'", ".qq:5:4:"),
+           must_not_contain_re=r"error\[E123\]|std/vec\.qq:[0-9]+:[0-9]+: error"),
     _check("comptime_error_vec_extend_slice_owner_e116", "err:E116", """import std/str
 import std/vec
 main() uses alloc:
