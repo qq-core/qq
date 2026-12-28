@@ -103,14 +103,14 @@ pkg evidence(m const *Mir,t Exit,arm,arg,proof uint) (uint,uint,word):
      // Keep a bound the argument already carries. A new strict bound
      // depends on the compared value retaining its own strict witness.
      text=_below(m,v)
-     if text!=ABSENT: return (text,arg,0)
+     if text!=ABSENT: return (text,arg,v.offset_limit)
      return (_below(m,b),bound,0)
    // The settled weak bound makes the subtraction nonwrapping.
    if proof==LT_LEN&&v.op==PARAM&&v.proof==LE_LEN&&(v.y==0||v.y-1==v.x):
     if limit=_remaining_offset(m,c,op,arg,v.x): return (v.x,ABSENT,limit)
  if v.op==PARAM:
   if proof==NONZERO&&v.nonzero: return (0,arg,0)
- if proof==LT_LEN: return (_below(m,v),arg,0)
+ if proof==LT_LEN: return (_below(m,v),arg,v.offset_limit)
  (ABSENT,ABSENT,0)
 
 pkg claim(v Inst,kind uint) uint:

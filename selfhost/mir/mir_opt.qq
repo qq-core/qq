@@ -169,6 +169,7 @@ _facts(m *Mir,kind uint) uses alloc:
  use seen=vec.zeros<bool>(m.blocks.len)
  use dest=vec.zeros<uint>(if kind==NONZERO: 0 else: m.code.len)
  use d=Dependencies{}
+ use narrowed=vec.new<uint>()
  use rs=vec.new<Range>()
  for bi..m.blocks.len:
   if rs.len!=0: rs.clear()
@@ -195,9 +196,19 @@ _facts(m *Mir,kind uint) uses alloc:
        m.code[id].proof=if length(m.code[a]): LEN_OF else: LE_LEN
        m.code[id].x=x-1
     elif !carries(m,e,dst,param,proof,text) {d.work.push(id);continue}
-    elif kind==LT_LEN: m.code[id].offset_limit min=limit
+    elif kind==LT_LEN&&limit<param.offset_limit:
+     m.code[id].offset_limit=limit;narrowed.push(id)
     if parent!=ABSENT&&m.code[parent].op==PARAM:
      d.watch(m.code.len,parent,id)
+ // A weaker incoming edge leaves the strict bound valid. Discard any
+ // forwarded offset that was proposed before that edge was visited.
+ while id=narrowed.pop():
+  if d.head.len==0: break
+  link=d.head[id]
+  while link!=0:
+   edge=d.links[link-1];link=edge.next
+   if m.code[edge.id].offset_limit==0: continue
+   m.code[edge.id].offset_limit=0;narrowed.push(edge.id)
  while id=d.work.pop():
   if claim(m.code[id],kind)==CHECKED: continue
   if kind==NONZERO: m.code[id].nonzero=false
