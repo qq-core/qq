@@ -231,7 +231,24 @@ The [check cache](../../selfhost/src/check_cache.qq) includes the compiler ident
 
 What if you change just the body of `pending`? The old result no longer applies. If the declarations still match, the checker can sometimes [restore checked modules](../../selfhost/src/mod_cache_check.qq) and recheck the edit. A long-running `qq serve` process can [keep those declarations in memory](../../selfhost/src/serve_inc.qq) between requests.
 
-Try `qq check --timings jobs.qq`. The [driver](../../selfhost/src/cli_check.qq) turns off reuse of clean checks when you ask for timings. With `qq test -t native jobs.qq`, the compiler can sometimes reuse a compiled test driver. Your tests still run.
+Try `qq check --timings jobs.qq`. The [driver](../../selfhost/src/cli_check.qq) turns off reuse of clean checks when you ask for timings.
+
+### Did the test run again?
+
+If you see `PASS` twice, how do you know the test ran twice? On Linux with `strace` installed, let's watch the second run.
+
+```sh
+qq test -t native jobs.qq
+strace -f -e execve \
+  -o jobs.trace \
+  qq test -t native jobs.qq
+```
+
+Open `jobs.trace`. Each `execve` line shows an attempt to start a program. The `-f` option follows child processes too. Near the end, look for a filename starting with `qq_tst_`. That's our test driver. The `= 0` at the end of the line tells you it started successfully.
+
+Now look above that line for Clang and the linker (`ld` on our machine). On the v0.8.21 SDK and the checkout we used for `flexgrep`, qq can reuse the whole driver. If you don't see either tool, add `--no-cache` just after `test` in the second command and try again. Both should appear.
+
+If your checkout includes [the change to native test linking](https://github.com/qq-core/qq/commit/c1fd4141c8eb6f80620c6c273a3e9224e79171dc), qq links the driver on every run. Why link again if `jobs.qq` hasn't changed? Your system libraries may have changed. The [C backend](../../selfhost/src/c_link.qq) can still reuse object files for bundled C sources.
 
 ## Rules
 
