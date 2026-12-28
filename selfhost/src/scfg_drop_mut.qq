@@ -323,6 +323,21 @@ pkg apply(sm *Sema, cfg const *Scfg, st *ScfgState, sum const *ScfgSum, op ScfgO
    emit_diag(out,SC_DIAG_BORROW_CLEANUP as byte,cfg.fn_id,owner,site,ScfgSpan{},ScfgSpan{})
  writes(st,cs.glob_mut)
 
+// A synthetic external address can repeat a close or move already checked by the copy.
+pkg adjacent_external_read(cfg const *Scfg, st const *ScfgState, key uint, d ScfgDep) bool:
+ if st.trust_depth!=0 || key_root_kind(key)!=SC_ROOT_TEMP || !(key_root_kind(d.target) in SC_ROOT_PARAM,SC_ROOT_GLOBAL): return false
+ if st.current_op<2 || st.current_op>cfg.ops.len: return false
+ prev=cfg.ops[st.current_op-2]; op=cfg.ops[st.current_op-1]
+ if prev.block!=op.block || prev.kind!=SC_COPY || prev.subkind!=0 || prev.flags!=0 || prev.place==NO || prev.src!=prev.place: return false
+ if place_key(cfg,prev.dst)!=key || place_key(cfg,prev.src)!=d.target || prev.src>=cfg.places.len || prev.dst>=cfg.places.len: return false
+ if cfg.places[prev.src].projection_n!=0 || cfg.places[prev.dst].projection_n!=0: return false
+ if d!=ScfgDep{place=key target=d.target origin=prev.span kind=1 flags=1}: return false
+ closed=st.find_closed(d.target)!=NO
+ if prev.dst==op.src: return closed || st.find_moved(d.target)!=NO
+ // Earlier arguments can be invalidated while the remaining arguments are evaluated.
+ (closed && op.kind==SC_CALL && op.subkind==0 && op.target!=0 && op.aux<cfg.values.len &&
+  op.target<=cfg.values.len-op.aux && cfg.values[op.aux+op.target-1]==prev.dst)
+
 // A pending temporary can be flushed by a later operand or statement.
 _cleanup_site(cfg const *Scfg, op ScfgOp) ScfgSpan:
  if op.kind==SC_DROP && op.subkind==2:

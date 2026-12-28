@@ -83,6 +83,7 @@ pkg check_loans(cfg const *Scfg, st const *ScfgState, k uint, sp ScfgSpan, out *
   if d.place!=k && (has_exact || d.place!=rk): continue
   if k!=rk && !has_exact && d.place==rk && d.kind==0: continue
   if _return_drop(cfg,st,d): continue
+  if d.kind==1 && d.flags==1 && d.gen==0 && scfg_drop_mut.adjacent_external_read(cfg,st,k,d): continue
   tk=d.target; trk=key_root_only(tk)
   if dep_lifetime(d):
    tci=st.find_closed(tk); if tci==NO && trk!=tk: tci=st.find_closed(trk)

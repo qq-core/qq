@@ -118,6 +118,41 @@ def samples():
     all_cases = {c.name: c for c in build_cases()}
     yield from owned_callbacks(all_cases)
     fixtures = {k[len(prefix):]: c for k, c in all_cases.items() if k.startswith(prefix)}
+    yield fixtures["branch"], [closed(11, "p")]
+    owner = "use of closed/freed variable 'p'"
+    view = "use of view after owner was closed"
+    yield fixtures["backedge"], [
+        ("E123", (11, 5), None, (11, 3), owner), ("E123", (13, 2), None, (11, 3), owner),
+    ]
+    # Reading p reports the close once. The separate view on the same line still needs its own diagnostic.
+    box = """struct Box: n uint
+Box.close(): n=0
+"""
+    yield Case("external_anchor", "ownership", "check", "err:E123", box + """read(p *Box) uint:
+ v=&p.n
+ p.close()
+ p.n+*v
+""", allow_extra=("E130",)), [
+        closed(6, "p"), ("E130", (6, 7), (4, 4), (5, 2), view),
+    ]
+    # A later argument can close an earlier input after its copy was checked.
+    yield Case("external_later_close", "ownership", "check", "err:E130", box + """probe(p *Box,n uint) uint: p.n+n
+finish(p *Box) uint { p.close(); 1 }
+read(p *Box) uint:
+ probe(p,finish(p))
+""", allow_extra=("E132",)), [
+        ("E130", (6, 2), (6, 8), (6, 10), view),
+        ("E132", (6, 2), None, None, "cannot borrow value as mutable while also borrowed in the same call"),
+    ]
+    # A stale capture belongs to the callee independently of the final argument.
+    yield Case("external_callee", "ownership", "check", "err:E130", box + """read(p *Box) uint:
+ f Fn(*Box) uint=|q| { p.n+q.n }
+ p.close()
+ f(p)
+""", allow_extra=("E123",)), [
+        ("E130", (6, 2), (4, 18), (5, 2), view), ("E123", (6, 4), None, (5, 2), owner),
+    ]
+
     yield fixtures["identity_append"], []
     yield fixtures["identity_finish"], [conditional(14, "b"), closed(15, "b")]
     for kind in ("field", "pointer"):

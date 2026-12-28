@@ -113,14 +113,22 @@ pub(super) fn single_deref(cfg: &Scfg, pid: u32) -> bool {
 
 // The previous copy in this block already checked this exact place, including a projected field.
 pub(super) fn adjacent_anchor(cfg: &Scfg, st: &State, key: u64, d: Dep) -> bool {
-    if root_kind(key) != SC_ROOT_TEMP || root_kind(d.target) == SC_ROOT_TEMP
-        || d != (Dep { place: key, target: d.target, origin: d.origin, ..Dep::default() }) {
-        return false;
-    }
+    if root_kind(key) != SC_ROOT_TEMP || root_kind(d.target) == SC_ROOT_TEMP { return false; }
     let end = st.current_op as usize;
     let Some([copy, user]) = cfg.ops.get(end.saturating_sub(2)..end) else { return false };
-    copy.block == user.block && copy.dst == user.src && copy.kind == SC_COPY && copy.subkind == 0
-        && copy.place != SC_NO && copy.span == d.origin && place_key(cfg, copy.dst) == key && place_key(cfg, copy.place) == d.target
+    if copy.block != user.block || copy.kind != SC_COPY || copy.subkind != 0
+        || copy.place == SC_NO || place_key(cfg, copy.dst) != key || place_key(cfg, copy.place) != d.target { return false; }
+    let anchor = Dep { place: key, target: d.target, origin: copy.span, ..Dep::default() };
+    if d == anchor { return copy.dst == user.src; }
+    // A direct read of an external pointer checks the owner before adding its synthetic address.
+    if st.trust != 0 || copy.flags != 0 || copy.src != copy.place
+        || !matches!(root_kind(d.target), SC_ROOT_PARAM | SC_ROOT_GLOBAL)
+        || cfg.places[copy.src as usize].projection_len != 0 || cfg.places[copy.dst as usize].projection_len != 0
+        || d != (Dep { kind: 1, address: true, ..anchor }) { return false; }
+    // The final argument is replayed before call effects. Earlier arguments can be invalidated by later ones.
+    copy.dst == user.src || (user.kind == SC_CALL && user.subkind == 0 && user.target != 0
+        && user.aux.checked_add(user.target - 1).and_then(|i| cfg.values.get(i as usize)) == Some(&copy.dst)
+        && event(&st.closed, d.target).is_some())
 }
 
 // A string retained in a record or vector borrows the input bytes. Its
