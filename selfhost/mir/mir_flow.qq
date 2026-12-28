@@ -11,40 +11,13 @@ Layout.close() uses alloc {ids.close();ranks.close();last.close()}
 pkg Layout.id(pos uint) uint: if ids.len==0: pos else: ids[pos]
 pkg Layout.rank(bi uint) uint: if ranks.len==0: bi else: ranks[bi]
 
-// Replay permits extra moves that do not supply an edge argument.
-// Preserve their source too. Otherwise an elided literal or spill can
-// leave a later copy reading an unwritten location.
-_copy_uses(m const *Mir,p const *Plan,last *Vec<uint>) uses alloc:
- if p.moves.len==0&&(p.slots==0||p.regs==0): return
- use at=vec.filled<uint>(p.regs+p.slots+1,ABSENT)
- for bi,b in m.blocks:
-  for id in b.first..b.end:
-   s=p.steps[id]
-   if s.save!=ABSENT:
-    last[at[s.dst]] max=id
-    at[s.save]=at[s.dst]
-   at[s.dst]=id
-  t=p.tails[bi]
-  for arm..edges(b.term):
-   r=if arm==0: t.yes else: t.no
-   for i in r.first..r.end:
-    id=at[p.moves[i].src]
-    if id>=b.first&&id<b.end: last[id]=b.end
-
-// A straight-line plan needs only last uses, including edge copies.
-pkg linear_layout(m const *Mir,p const *Plan) Layout uses alloc:
- order=Layout{last=last_uses(m)}
- _copy_uses(m,p,&order.last)
- order
-
 // An iterative reverse postorder puts the false arm on the fallthrough
 // path and avoids mistaking forward joins for loop headers. A complemented
 // block ID on the stack marks the end of its visit.
-_layout(m const *Mir,p const *Plan) Layout uses alloc:
+_layout(m const *Mir,layout *Layout) uses alloc:
  n=m.blocks.len
- layout=linear_layout(m,p)
- if n<3: return layout
- layout.ids=vec.zeros<uint>(n);layout.ranks=vec.filled<uint>(n,ABSENT)
+ if n<3: return
+ layout.ids.reset_zeros(n);layout.ranks.grow_fill(n,ABSENT)
  use stack=vec.with_cap<uint>(n)
  stack.push(0)
  pos=n
@@ -59,7 +32,6 @@ _layout(m const *Mir,p const *Plan) Layout uses alloc:
    t=m.blocks[i].term
    if t.kind==BRANCH: stack.push(t.no.target)
    if t.kind!=RET: stack.push(t.yes.target)
- layout
 
 _route<T>(g *T,p const *Plan,r Route,target,next uint) uses alloc:
  for i in r.first..r.end:
@@ -206,8 +178,9 @@ emit_ordered<T,S,W>(g *T,m const *Mir,p const *Plan,selector S,words W) bool use
  emit_fused(g,m,p,selector,words,Scalar{})
 
 emit_fused<T,S,W,F>(g *T,m const *Mir,p const *Plan,selector S,words W,fusion F) bool uses alloc:
- if !mir_locations.valid(m,p): return false
- _emit(g,m,p,selector,words,fusion)
+ use order=Layout{}
+ if !mir_locations.valid(m,p,last=&order.last): return false
+ _emit(g,m,p,selector,words,fusion,&order)
 
 // Entry homes have already been bound. Coalescing keeps them fixed and
 // checks the plan before and after any changes to the parallel copies.
@@ -248,15 +221,16 @@ emit_bound_fused<T,S,W,F>(g *T,m const *Mir,p *Plan,selector S,words W,fusion F,
  cyclic=(calls||(!coalesce_loops&&p.moves.len!=0))&&_cyclic(m)
  if calls&&!inline_ok(m,cyclic): return false
  if p.moves.len==0||(!coalesce_loops&&cyclic): return emit_fused(g,m,p,selector,words,fusion)
- if !mir_coalesce.coalesce(m,p,0,home): return false
- _emit(g,m,p,selector,words,fusion)
+ use order=Layout{}
+ if !mir_coalesce.coalesce(m,p,0,home,last=&order.last): return false
+ _emit(g,m,p,selector,words,fusion,&order)
 
-_emit<T,S,W,F>(g *T,m const *Mir,p const *Plan,selector S,words W,fusion F) bool uses alloc:
+_emit<T,S,W,F>(g *T,m const *Mir,p const *Plan,selector S,words W,fusion F,order *Layout) bool uses alloc:
  for i..m.blocks[0].params:
   ty=m.code[i].ty
   if !(ty in NUM,BIT,TEXT)&&!(ty==PORT&&W.type_id!=Scalar.type_id): return false
- use order=_layout(m,p)
- if !g.start(m,p,&order): return false
+ _layout(m,order)
+ if !g.start(m,p,order): return false
  if p.slots!=0: _arguments(g,m,p,true)
  if p.regs!=0: _arguments(g,m,p,false)
  g.body()
@@ -280,7 +254,7 @@ _emit<T,S,W,F>(g *T,m const *Mir,p const *Plan,selector S,words W,fusion F) bool
    if direct&&id+1==b.end: break
    v=m.code[id]
    if v.op==LIT&&id+1<b.end:
-    if n=right_literal(g,m,p,&order,id,direct&&id+2==b.end) {literal=n;continue}
+    if n=right_literal(g,m,p,order,id,direct&&id+2==b.end) {literal=n;continue}
    if F.type_id==Shifted.type_id:
     if (v.op in ast.BO_SHL,ast.BO_SHR,SHR_IMM)&&id+1<b.end&&order.last[id]==id+1:
      n=literal

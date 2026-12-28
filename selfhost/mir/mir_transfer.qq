@@ -6,11 +6,13 @@ import mir_ir.*;import mir_alloc;import mir_locations;import mir_flow;import tys
 // copy scheduler reserves one extra location for cycles.
 pkg emit<T>(g *T,sm const *tys.Sema,m const *Mir,p const *mir_alloc.Plan,target,regs uint,extra uint=0,source uint=ast.NO) bool uses alloc:
  if regs>64||extra>64-regs||p.slots!=0||p.regs>regs+extra: return false
- if !mir_locations.valid(m,p,transfer=true): return false
+ use order=mir_flow.Layout{}
+ body=m.blocks.len!=0&&m.blocks[0].end!=m.blocks[0].params
+ last ?*Vec<uint>=if body: &order.last else: none
+ if !mir_locations.valid(m,p,transfer=true,last=last): return false
  if !mir_bridge_tail.matches(sm,m,target,source)||m.blocks[0].params>regs||m.blocks[1].params>regs: return false
  first=m.blocks[0]
- if first.end!=first.params:
-  use order=mir_flow.linear_layout(m,p)
+ if body:
   literal ?uint=none
   for id in first.params..first.end:
    v=m.code[id];s=p.steps[id]

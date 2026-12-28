@@ -1,7 +1,7 @@
-import cgen;import ast;import lex;import prs;import chk;import tys;import std/str
+import cgen;import ast;import lex;import prs;import chk;import tys;import std/str;import std/vec
 import mir_a64;import mir_rv64;import mir_c11;import mir_wasm
 import a64_asm as arm;import rv_common as rv;import a64_gen;import std/map
-import mir_ir;import mir_alloc;import mir_flow;import mir_abi
+import mir_locations;import mir_ir;import mir_alloc;import mir_flow;import mir_abi
 import wasm_enc as w;import wasm_gen
 
 struct Native<T>: sm const *tys.Sema,a T,release,unchecked,has_trap,is_raw bool,err str,elid Vec<bool>
@@ -211,6 +211,10 @@ test "Wasm cycles preserve a second read of the temporary":
    assert(last.src==2)
    p.moves.push(last);p.tails[0].yes.end++
 
+struct Flip{}
+Flip.prepare(m const *mir_ir.Mir,p const *mir_alloc.Plan,n uint) bool: p.moves.len==2
+Flip.rename(m const *mir_ir.Mir,p *mir_alloc.Plan,n uint) {p.moves.reverse()}
+
 test "a folded literal still supplies redundant saves and edge copies":
  use m=mir_ir.Mir{result=mir_ir.NUM}
  _=m.start()
@@ -225,14 +229,25 @@ test "a folded literal still supplies redundant saves and edge copies":
  p=mir_alloc.allocate(&m,2) else {assert(false);return}
  p.slots=1
  c=mir_c11.Target{}
- for pass..3:
+ for pass..4:
   if pass==1:
-   p.moves.push(mir_alloc.Move{src=1 dst=2});p.tails[0].yes.end=1
+   // Read the replacement for the literal, then try the same copies in reverse.
+   p.moves.extend_slice([mir_alloc.Move{src=0 dst=1},mir_alloc.Move{src=1 dst=2}])
+   p.tails[0].yes.end=2
   elif pass==2:
+   p.moves.reverse()
+  elif pass==3:
+   p.moves.truncate(1);p.tails[0].yes.end=1
    p.steps[r]=mir_alloc.Step{dst=1 save=2};p.moves[0].dst=0
   use g=c.function(0)
   assert(mir_flow.emit(&g,&m,&p))
-  assert(str.contains(g.out.as_str(),"r[1]=5ULL")==(pass!=0))
+  assert(str.contains(g.out.as_str(),"r[1]=5ULL")==(pass>=2))
+  if pass==2:
+   // Reversing again removes a read of the literal. Discard the old extension.
+   use last=vec.new<uint>()
+   flip=Flip{}
+   assert(mir_locations.adjust(&m,&p,&flip,last=&last)&&last[k]==z)
+   p.moves.reverse()
 
 test "replacing a leaf restores only the previous runtime requirements":
  src=r"safe(x,d uint) uint: x/(d|1)

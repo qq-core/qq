@@ -385,7 +385,8 @@ test "fanout backups preserve native immediate forms through latch placement":
     cpu=mir_rv64.Emit{a=rv_common.Asm{rv64=true short_br=true}}
     before=_words(cpu,&m,&p)
     after=_words(mir_rv64.Emit{a=rv_common.Asm{rv64=true short_br=true}},&m,&q)
-   assert(after+(live as uint)<=before)
+   assert(q.moves.len+1==p.moves.len)
+   assert(after<before)
 
 _place_body<T>(cpu T,m const *Mir,p const *Plan,first,checks uint) uint uses alloc:
  use g=mir_native.Function<T>{=cpu external=true}

@@ -18,8 +18,15 @@ Plan.close() uses alloc {steps.close();tails.close();moves.close()}
 // Last operand or edge use in each block of a verified body.
 pkg last_uses(m const *Mir) Vec<uint> uses alloc:
  last=vec.with_cap<uint>(m.code.len)
+ mark_uses(m,&last)
+ last
+
+pkg mark_uses(m const *Mir,last *Vec<uint>) uses alloc:
+ last.clear();last.reserve(m.code.len)
  for b in m.blocks:
-  for id in b.first..b.end:
+  site=b.first+b.params
+  for id in b.first..site: last.push(id)
+  for id in site..b.end:
    last.push(id)
    v=m.code[id];n=arity(v.op)
    if n>0: last[v.x]=id
@@ -31,7 +38,6 @@ pkg last_uses(m const *Mir) Vec<uint> uses alloc:
   for arm..edges(t):
    e=edge_at(t,arm)
    for j..e.count: last[m.args[e.first+j]]=b.end
- last
 
 struct Scan:
  active,spare,home,last Vec<uint>

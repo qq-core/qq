@@ -165,11 +165,11 @@ test "a trailing literal can supply a copy before a zero-argument transfer":
  use p=mir_alloc.allocate(&m,6,transfer=true) else {assert(false);return}
  p.moves.push(mir_alloc.Move{src=p.steps[0].dst dst=1})
  p.tails[0].yes.end=1
- assert(mir_locations.valid(&m,&p,transfer=true))
+ use order=mir_flow.Layout{}
+ assert(mir_locations.valid(&m,&p,transfer=true,last=&order.last))
  a=Machine{target=ABSENT}
  assert(mir_transfer.emit(&a,&sm,&m,&p,0,6))
  assert(a.target==0&&a.cells[1]==41)
- use order=mir_flow.linear_layout(&m,&p)
  assert(order.last[0]==1&&mir_flow.right_literal(&a,&m,&p,&order,0,false)==none)
 
 test "a terminal aggregate keeps the result slot separate from explicit pointers and receivers":
