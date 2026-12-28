@@ -189,7 +189,7 @@ pkg Names.mark_rdata(pkt const []byte,rtype,rclass,p,rdlen,limit uint) uses allo
   end=_walk(pkt,p+2,rd_end,none,false) !bad_dns: return
   if end==rd_end: _commit_range(pkt,p+2,end)
  elif rtype==35:
-  off=_naptr_replacement(pkt[p..rd_end]) else return
+  let off=_naptr_replacement(pkt[p..rd_end]) else: return
   cur=p+off
   end=_walk(pkt,cur,rd_end,none,false) !bad_dns: return
   if end==rd_end&&end<=limit: _commit_range(pkt,cur,end)
@@ -270,7 +270,7 @@ _wire_pointer(data const []byte,off uint) bool:
 pkg can_copy_rdata(rtype,rclass uint,data const []byte) bool uses alloc:
  // Legacy NAPTR is opaque except for a recognizable replacement name.
  if rtype==35:
-  off=_naptr_replacement(data) else return true
+  let off=_naptr_replacement(data) else: return true
   return !_wire_pointer(data,off)
  if rtype==16||(rtype==26&&rclass!=CLASS_IN): return true
  n=Names{}
