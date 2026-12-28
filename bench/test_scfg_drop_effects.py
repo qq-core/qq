@@ -56,7 +56,39 @@ change() uses state: _=M{1}.x
     yield Case("cleanup_inline", "temporal", "check", "pass", inline.replace("p.close()", "other.close()"))
 
 
+def catch_payload_cases():
+    prefix = """mut closed=0
+struct Item: n uint
+Item.close() uses state: closed+=n
+load(n uint) uint!bad(Item): fail bad(Item{n})
+take(item Item) uint uses state: item.n
+"""
+    for name, body, expected in (
+        ("catch_payload_drop", "run() uint: load(1) catch bad(item): item.n", "err:E105"),
+        ("catch_payload_propagate", """again() uint!late: fail late
+run() uint!late:
+ load(1) catch bad(item): {
+  defer assert(item.n==1)
+  again()?
+ }""", "err:E105"),
+        ("catch_payload_loop", """run() uses state:
+ for i in 1..4:
+  _=load(i) catch bad(item): take(item)""", "pass"),
+        ("catch_payload_return", """load_item(n uint) Item!bad(Item)|stop:
+ if n==1: return Item{n}
+ if n==2: fail stop
+ fail bad(Item{n})
+run(n uint) Item!stop: load_item(n) !bad(item): item""", "pass"),
+        ("catch_payload_shadow", """run() uses state:
+ item=Item{99}
+ _=load(1) catch bad(item): take(item)
+ assert(item.n==99)""", "pass"),
+    ):
+        yield Case(name, "cap", "check", expected, prefix + body + "\n")
+
+
 def fixtures():
+    yield from catch_payload_cases()
     shared = {c.name: c for c in build_cases()}
     yield from cleanup_loans(shared)
     for name in ("closure_helper_effects", "closure_cleanup_effects", "owned_fn_invoke_inferred_cleanup",
@@ -224,6 +256,22 @@ def compare(binary, case, source):
     return signature(rows, source.parent)
 
 
+def check_catch_escape(binaries, directory):
+    code = """import std/str
+load() str!message(str.Buf) uses alloc: fail message(str.buf_from("note"))
+main() uses alloc:
+ text=load() catch message(b): b.as_str()
+ assert(text=="note")
+"""
+    case = Case("catch_payload_escape", "temporal", "check", "err:E130", code)
+    source = directory / "catch_payload_escape.qq"
+    source.write_text(code)
+    for binary in binaries:
+        rows, marker, status = invoke(binary, case, source, ROOT, ROOT, (), 30, True)
+        check_expectation(case, rows, status)
+        assert marker["frontend_ok"] and marker["legacy_safety_runs"] == 0, (binary, marker)
+
+
 def check_loop_exit(binaries, directory):
     # Pin the cleanup to the producer. Ordinary Selfhost points at the loop keyword.
     code = """struct Owner: n uint
@@ -256,13 +304,14 @@ def main():
     cases = list(fixtures())
     with tempfile.TemporaryDirectory(dir=ROOT / "target") as folder:
         check_loop_exit(binaries, Path(folder))
+        check_catch_escape(binaries, Path(folder))
         for case in cases:
             source = Path(folder) / (case.name + ".qq")
             source.write_text(case.code, encoding="utf-8")
             first, second = (compare(binary, case, source) for binary in binaries)
             if first != second:
                 raise AssertionError((case.name, first - second, second - first))
-    print(f"SCFG cleanup effects passed for {len(cases) + 1} paired fixtures")
+    print(f"SCFG cleanup effects passed for {len(cases) + 2} paired fixtures")
 
 
 if __name__ == "__main__":

@@ -24,17 +24,35 @@ _tail_copy(w *LowerWalk, s, n, dst, eid uint, take bool, returning bool=false) u
   else: _stmt(w,last,dst,eid,take,returning)
  _leave_scope(w,dm,lm)
 
-_catch_expr(w *LowerWalk, eid,res uint, take,returning bool) uses alloc mem io:
+_bind_catch_arm(w *LowerWalk,eid,ai uint) uses alloc:
+ sm=w.sm
+ if ai>=sm.carm_var.len||sm.carm_var[ai]==NO: return
+ p=mk_root(w,SC_ROOT_LOCAL,sm.carm_var[ai],0)
+ ar=sm.ctx.carms[ai];ex=sm.ctx.exprs[eid];inner=sm.einfo[ex.a]
+ ty=if ar.is_payload&&ar.tag_n>0: err_payload.named(sm,inner.err_s,inner.err_n,sm.ctx.strs[ar.tag_s]) else: NO
+ if ty==NO||!is_owns_ty(sm,ty):
+  record_op(w,SC_ASSIGN,0,NO,ex.file,ex.line,ex.col,0,p,NO,NO,0,0,0,0)
+  return
+ // Each handler entry receives a fresh owner independently of the call's success value.
+ record_op(w,SC_UNINIT,0,NO,ex.file,ex.line,ex.col,0,p,NO,p,0,0,0,1)
+ record_op(w,SC_MOVE,0,NO,ex.file,ex.line,ex.col,0,p,NO,p,ty,0,0,SC_BIND_PAYLOAD)
+ w.locals.push(LocalEntry{place=p ty=ty stmt=NO})
+
+_catch_expr(w *LowerWalk,eid,res uint,take,returning bool) uses alloc mem io:
  // A discarded catch may handle an error without writing this iteration's result.
  if w.block!=w.cfg.entry: expr_op(w,SC_UNINIT,0,eid,NO,NO,res,0,0,0,1)
- ex=w.sm.ctx.exprs[eid]; val=_expr(w,ex.a,take); join=new_block(w); probe_blk=w.block
+ ex=w.sm.ctx.exprs[eid];val=_expr(w,ex.a,take);join=new_block(w);probe_blk=w.block
  for i..ex.c:
-  ar=w.sm.ctx.carms[ex.b+i]; body=new_block(w); next=new_block(w)
-  w.block=probe_blk; expr_op(w,SC_EXIT,SC_BRANCH,eid,NO,val,NO,ar.tag_s,body,next,SC_PROPAGATE)
-  w.block=body; _tail_copy(w,ar.b_s,ar.b_n,res,eid,take,returning)
+  ar=w.sm.ctx.carms[ex.b+i];body=new_block(w);next=new_block(w)
+  w.block=probe_blk;expr_op(w,SC_EXIT,SC_BRANCH,eid,NO,val,NO,ar.tag_s,body,next,SC_PROPAGATE)
+  w.block=body;dm=w.defers.len;lm=w.locals.len;_bind_catch_arm(w,eid,ex.b+i)
+  _tail_copy(w,ar.b_s,ar.b_n,res,eid,take,returning);_leave_scope(w,dm,lm,cond=eid)
   if !w.cfg.blocks[w.block].closed: expr_goto(w,join,eid)
   probe_blk=next
- w.block=probe_blk; check_returned_closure(w,eid,val,returning,true); branch_value(w,eid,ex.a,val,res,take); expr_goto(w,join,eid); w.block=join
+ w.block=probe_blk
+ check_returned_closure(w,eid,val,returning,true)
+ branch_value(w,eid,ex.a,val,res,take)
+ expr_goto(w,join,eid);w.block=join
 
 // A cast or the first operand of ? and ?? is evaluated before dispatch.
 _operand(w *LowerWalk, eid uint, take bool, returning bool=false) uint uses alloc mem io:

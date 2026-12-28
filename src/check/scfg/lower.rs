@@ -1,7 +1,7 @@
 //! AST evaluation order and exit edges. Every operation has a source site.
 use super::*;
 use control::Lowered;
-use crate::ast::{FPart, GuardAction, UnOp};
+use crate::ast::{CatchArm, FPart, GuardAction, Pattern, UnOp};
 use crate::check::stmt::IfParts;
 mod call;
 mod control;
@@ -11,6 +11,11 @@ mod loops;
 
 #[derive(Clone, Copy)]
 struct Tail { dst: u32, origin: Option<ExprId>, take: bool, returning: bool }
+
+enum ArmBinding<'a> {
+    Match(&'a Pattern, Span),
+    Catch(ExprId, usize, &'a CatchArm),
+}
 
 impl<'a> Walker<'a> {
     pub(super) fn expr_value(&mut self, id: ExprId) -> u32 { self.input(id, false) }
@@ -135,7 +140,7 @@ impl<'a> Walker<'a> {
                 return Lowered::unknown(dst);
             }
             Expr::Catch { inner, ref arms, .. } => {
-                self.arms(Ok(id), inner, arms.iter().map(|a| (a.body.as_slice(), None)), control::Dispatch::Catch, Some(out));
+                self.catch(id, inner, arms, out);
                 return Lowered::unknown(dst);
             }
             Expr::Try(inner) | Expr::Coalesce { lhs: inner, .. } => {
@@ -237,6 +242,33 @@ impl<'a> Walker<'a> {
             }
         }
         self.leave_scope(mark, self.source_span);
+    }
+
+    fn catch(&mut self, id: ExprId, inner: ExprId, arms: &'a [CatchArm], out: Tail) {
+        // A discarded catch may handle an error without writing this iteration's result.
+        if self.block != self.cfg.entry {
+            self.expr_op(id, op(SC_UNINIT).data(SC_NO, SC_NO, out.dst).flag(true));
+        }
+        let value = self.input(inner, out.take);
+        let arms = arms.iter().enumerate().map(|(i, a)| (a.body.as_slice(), ArmBinding::Catch(id, i, a)));
+        self.arms(Ok(id), inner, arms, control::Dispatch::Catch(value), Some(out));
+    }
+
+    fn bind_catch_arm(&mut self, id: ExprId, ai: usize, arm: &'a CatchArm) {
+        let Some(name) = arm.bind.as_deref() else { return };
+        let place = self.bind(name);
+        let span = self.span(id);
+        let ty = self.c.drops.implicit.catch_types.get(&(id, ai)).copied().unwrap_or(self.c.types.str_);
+        if !self.facts.owns(ty) {
+            self.point(None, span, op(SC_ASSIGN).data(place, SC_NO, SC_NO));
+            return;
+        }
+        // Each handler entry receives a fresh owner independently of the call's success value.
+        self.point(None, span, op(SC_UNINIT).data(place, SC_NO, place).flag(true));
+        let mut bind = op(SC_MOVE).data(place, SC_NO, place).aux(ty.0);
+        bind.flags = SC_BIND_PAYLOAD;
+        self.point(None, span, bind);
+        self.locals.push(Local { place, ty, stmt: StmtId(SC_NO), managed: false });
     }
 
     fn if_else(&mut self, origin: ExprId, parts: IfParts<'a>, output: Option<Tail>) {

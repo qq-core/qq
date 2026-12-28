@@ -5,7 +5,7 @@ use crate::check::safety_util::match_is_exhaustive;
 use crate::check::patterns::{binding_layout, ignored};
 mod defer;
 
-pub(super) enum Dispatch { Catch, Partial, Exhaustive }
+pub(super) enum Dispatch { Catch(u32), Partial, Exhaustive }
 
 #[derive(Clone, Copy)]
 struct MatchInput {
@@ -352,23 +352,20 @@ impl<'a> Walker<'a> {
         let dispatch = if match_is_exhaustive(&self.c.types, self.c.ty_of(scrut), arms) {
             Dispatch::Exhaustive
         } else { Dispatch::Partial };
-        self.arms(site, scrut, arms.iter().map(|a| (a.body.as_slice(), Some((&a.pat, a.span)))), dispatch, output);
+        let arms = arms.iter().map(|a| (a.body.as_slice(), ArmBinding::Match(&a.pat, a.span)));
+        self.arms(site, scrut, arms, dispatch, output);
     }
 
     pub(super) fn arms(&mut self, site: Result<ExprId, StmtId>, scrut: ExprId,
-            mut arms: impl ExactSizeIterator<Item = (&'a [StmtId], Option<(&'a Pattern, Span)>)>, dispatch: Dispatch, output: Option<Tail>) {
-        let catch = matches!(dispatch, Dispatch::Catch);
-        let input = if catch {
-            // A discarded catch may handle an error without writing this iteration's result.
-            if self.block != self.cfg.entry && let (Ok(e), Some(out)) = (site, output) {
-                self.expr_op(e, op(SC_UNINIT).data(SC_NO, SC_NO, out.dst).flag(true));
-            }
-            let value = self.input(scrut, output.is_some_and(|o| o.take));
+            mut arms: impl ExactSizeIterator<Item = (&'a [StmtId], ArmBinding<'a>)>,
+            dispatch: Dispatch, output: Option<Tail>) {
+        let catch = matches!(dispatch, Dispatch::Catch(_));
+        let input = if let Dispatch::Catch(value) = dispatch {
             MatchInput { source: value, value, temporary: false, projection: None }
         } else { self.match_input(scrut, arms.len() != 0) };
         let MatchInput { source, value: val, .. } = input;
         let join = self.cfg.new_block();
-        while let Some((body, pattern)) = arms.next() {
+        while let Some((body, binding)) = arms.next() {
             let mark = self.mark();
             let yes = self.cfg.new_block();
             // Exhaustive matches cannot skip all arms. A catch still needs its success edge.
@@ -380,9 +377,12 @@ impl<'a> Walker<'a> {
                 Err(s) => self.stmt_op(s, branch),
             }
             self.block = yes;
-            if let Some((pat, span)) = pattern { self.bind_match_arm(pat, span, scrut, input); }
+            let span = match binding {
+                ArmBinding::Match(pat, span) => { self.bind_match_arm(pat, span, scrut, input); span }
+                ArmBinding::Catch(id, i, arm) => { self.bind_catch_arm(id, i, arm); self.span(id) }
+            };
             self.tail(body, output);
-            self.leave_scope(mark, pattern.map_or(self.source_span, |(_, span)| span));
+            self.leave_scope(mark, span);
             match site {
                 Ok(e) => self.expr_goto(join, e),
                 Err(s) if !self.closed() => self.goto(join, None, self.stmt_ref(s).1),
