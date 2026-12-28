@@ -300,7 +300,8 @@ main() uses alloc:
     for binary in binaries:
         rows, marker, status = invoke(binary, case, source, ROOT, ROOT, (), 30, True)
         check_expectation(case, rows, status)
-        assert marker["frontend_ok"] and marker["legacy_safety_runs"] == 0, (binary, marker)
+        if not marker["frontend_ok"] or marker["legacy_safety_runs"] != 0:
+            raise AssertionError((binary, marker))
 
 
 def check_loop_exit(binaries, directory):
@@ -319,8 +320,10 @@ run(b bool):
         check_expectation(case, rows, status)
         row, = rows
         origin = row["origin"]
-        assert not marker["frontend_ok"] and (row["line"], row["col"]) == (4, 1), (binary, row)
-        assert (origin["line"], origin["col"]) == (5, 8) and "Owner.close" in origin["reason"], (binary, row)
+        if marker["frontend_ok"] or (row["line"], row["col"]) != (4, 1):
+            raise AssertionError((binary, marker, row))
+        if (origin["line"], origin["col"]) != (5, 8) or "Owner.close" not in origin["reason"]:
+            raise AssertionError((binary, row))
 
 
 def main():
