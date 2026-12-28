@@ -141,3 +141,65 @@ pkg nonreturning_edge() uses alloc mem io:
    r=trace(&o,&p,[17,flag],[],8,&events)
    assert(r.status==(if flag==0: LIMIT else: DONE)&&events.len==flag)
    if flag!=0: assert(events[0].op==DROP&&events[0].value==17)
+
+_permuted() Mir uses alloc:
+ m=Mir{result=NUM}
+ _=m.start()
+ a=m.param(OWN);b=m.param(OWN);keep=m.param(OWN);flag=m.param(BIT)
+ first=m.add(Inst{op=ARM ty=PENDING x=a})
+ second=m.add(Inst{op=ARM ty=PENDING x=b})
+ clear=m.add(Inst{op=DISARMED ty=PENDING})
+ yes=m.edge(1,[second,first,keep,clear]);no=m.edge(1,[clear,second,keep,first])
+ m.blocks[0].term=Exit{kind=BRANCH value=flag =yes =no}
+ _=m.start()
+ x=m.param(PENDING);y=m.param(PENDING);z=m.param(OWN);w=m.param(PENDING)
+ _=m.add(Inst{op=PEND_DROP ty=UNIT x=x})
+ _=m.add(Inst{op=DROP ty=UNIT x=z})
+ _=m.add(Inst{op=PEND_DROP ty=UNIT x=y})
+ _=m.add(Inst{op=PEND_DROP ty=UNIT x=w})
+ result=m.lit(42)
+ m.blocks[1].term=Exit{kind=RET value=result}
+ m
+
+_outcomes(m const *Mir,p const *mir_alloc.Plan) uses alloc:
+ use events=vec.new<Event>()
+ for bit..2:
+  events.clear()
+  r=trace(m,p,[11,0,33,bit],[],2,&events)
+  assert(r.status==DONE&&r.value==42&&events.len==3)
+  for i,s in (if bit==0: [2,1,0] else: [1,2,0]):
+   assert(events[i].op==DROP&&events[i].slot==s&&events[i].value==[11,0,33][s])
+
+// Hold the cycle independent of the register choices made by allocation.
+_permuted_plan() mir_alloc.Plan uses alloc:
+ p=mir_alloc.Plan{regs=5}
+ for i,d in [0,1,2,3,0,1,4,0,1,2,4]:
+  p.steps.push(mir_alloc.Step{dst=d x=(i==5) as uint save=ABSENT})
+ for x in [0,2,1,4,0]: p.steps.push(mir_alloc.Step{dst=3 =x save=ABSENT})
+ // The first edge swaps 0 and 1. The second swaps 0 and 4.
+ for d in [1,4]:
+  p.moves.extend_slice([mir_alloc.Move{src=0 dst=5},mir_alloc.Move{src=d dst=0},mir_alloc.Move{src=5 dst=d}])
+ p.tails.extend_slice([mir_alloc.Tail{value=3 yes=mir_alloc.Route{end=3} no=mir_alloc.Route{first=3 end=6}},mir_alloc.Tail{value=3}])
+ p
+
+pkg permuted_pending_edges() uses alloc mem io:
+ use m=_permuted()
+ use o=mir_opt.optimize(&m) else {assert(false);return}
+ for body in [&m,&o]:
+  for regs in [0,1,8]:
+   use p=mir_alloc.allocate(body,regs) else {assert(false);return}
+   assert(mir_locations.valid(body,&p))
+   _outcomes(body,&p)
+ use p=_permuted_plan()
+ assert(mir_locations.valid(&m,&p))
+ _outcomes(&m,&p)
+ // A bad assignment on the other arm must be rejected before either arm runs.
+ at=p.tails[0].no.end-1;mv=p.moves[at];p.moves[at].dst=mv.src
+ assert(mir_replay.verify(&m)!=none&&!mir_locations.valid(&m,&p))
+ use events=vec.new<Event>()
+ assert(trace(&m,&p,[11,0,33,1],[],2,&events).status==BAD&&events.len==0)
+ p.moves[at]=mv
+ assert(mir_locations.valid(&m,&p))
+ // The second arm has the same typed arity but repeats a live token.
+ arg=m.blocks[0].term.no.first;m.args[arg]=m.args[arg+1]
+ assert(mir_replay.verify(&m)==none&&mir_alloc.allocate(&m,8)==none)

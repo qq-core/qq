@@ -460,6 +460,7 @@ test "a conditional cleanup consumes exactly one owner on both edges": mir_effec
 test "replacement, exclusive and shared loans preserve ordered volatile effects": mir_effects_test.ordered_effects()
 test "an edge cannot duplicate a token or omit a live owner": mir_effects_test.linear_edges()
 test "a nonreturning edge keeps its owner and pending drop flag": mir_effects_test.nonreturning_edge()
+test "pending owner permutations keep drop order and independent location replay": mir_effects_test.permuted_pending_edges()
 test "range replay uses only the current block's validated prefix": mir_replay_ranges_test.block_prefix()
 test "a flagged replacement drops the displaced owner before writing its successor": mir_owner_test.flagged_replace()
 test "branch locals precede outer cleanup and explicit drops clear the source": mir_owner_test.branch_cleanup()
