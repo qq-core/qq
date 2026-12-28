@@ -223,12 +223,15 @@ _names(ctx const *Ctx,entries const []doc_exports.Entry,shown *Vec<bool>,budget 
   body.push_byte('\n')
  omitted
 
+_lookup_example(body *Buf,module,selector str) uses alloc:
+ body.push("qq doc ")
+ body.push(module)
+ body.push_byte('.')
+ body.push(selector)
+
 _lookup_footer(body *Buf,module,selector str,is_std bool) uses alloc:
  if is_std:
-  body.push("qq doc ")
-  body.push(module)
-  body.push_byte('.')
-  body.push(selector)
+  _lookup_example(body,module,selector)
   body.push(" or ")
  body.push("qq doc --compact --all ")
  body.push(module)
@@ -243,6 +246,11 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
  label_end=out.len
  out.push_byte('\n')
  use entries=doc_exports.entries(sm,mi)
+ if entries.len==0:
+  out.push("No public symbols.")
+  if m.is_std: out.push(" Search the SDK with qq find <symbol>.")
+  out.push_byte('\n')
+  return
  use body=Buf{}
  fits,abbreviated=_signatures(sm,entries[..],show_all,&body)
  if fits:
@@ -256,12 +264,15 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
  _preview(sm,entries[..],&shown,&body)
  preview=body.len
  budget=if preview>0: MIXED_BUDGET-preview else: NAME_BUDGET
+ body.push("More names. Signatures via ")
+ if m.is_std:
+  body.push("--all or ")
+  _lookup_example(&body,out.as_str()[label..label_end],"<symbol>")
+  body.push_byte('\n')
+ else: _lookup_footer(&body,"<file>","<symbol>",false)
  omitted=_names(sm.ctx,entries[..],&shown,budget,&body)
- module=if m.is_std: out.as_str()[label..label_end] else: "<file>"
  if omitted>0:
-  body.push_byte('+');body.push_u64(omitted);body.push(" more. ")
- elif !m.is_std: body.push(if preview>0: "All signatures via " else: "Signatures via ")
- _lookup_footer(&body,module,"<symbol>",m.is_std)
+  body.push_byte('+');body.push_u64(omitted);body.push(" more.\n")
  out.push(body.as_str())
 
 option(st,n uint) ?uint uses io:

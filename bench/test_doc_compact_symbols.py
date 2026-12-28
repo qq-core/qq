@@ -18,13 +18,21 @@ def check_lookup_hint(compiler, sdk):
             raise AssertionError(result)
         return result.stdout
 
+    internal = ('std/str_int', 'std/fs_ops')
+    guidance = 'No public symbols. Search the SDK with qq find <symbol>.'
+    expected = '\n'.join(f'{name}\n{guidance}\n' for name in internal)
+    for flags in ((), ('--all',)):
+        cards = doc('--compact', *flags, *internal)
+        if cards != expected:
+            raise AssertionError(cards)
+
     module, symbol = 'std/fs', 'write_atomic'
     card = doc('--compact', module)
-    footer = card.splitlines()[-1]
-    expected = f'qq doc {module}.<symbol> or qq doc --compact --all {module}'
-    if footer != expected or (symbol not in card.split() and f'{symbol}(' not in card):
+    guidance = f'More names. Signatures via --all or qq doc {module}.<symbol>\n'
+    before, separator, after = card.partition(guidance)
+    if not separator or symbol in before.split() or symbol not in after.split():
         raise AssertionError(card)
-    command = footer.partition(' or ')[0].replace('<symbol>', symbol).split()[2:]
+    command = guidance.partition(' or ')[2].replace('<symbol>', symbol).split()[2:]
     exact = doc(*command)
     signature = f'{symbol}(path, data str, durable bool = false)'
     if (not exact.startswith(f'Signature: {signature}') or 'Effects: alloc io' not in exact
@@ -130,7 +138,8 @@ def check(qq, qqc, sdk, root):
     (local / 'route.dotted.qq').write_text('dotted_marker() uint: 4\n')
     queries = ('std/regex.Regex.find_from', 'std/fs.write_atomic', 'std/regex.Regex.find_all')
     help_page = run(qq, sdk, 'help', 'doc')
-    assert help_page.returncode == 0 and 'qq doc [--compact] std/<mod>.<symbol>' in help_page.stdout, help_page
+    if not (help_page.returncode == 0 and 'qq doc [--compact] std/<mod>.<symbol>' in help_page.stdout):
+        raise AssertionError(help_page)
     missing = 'std/regex.Regex.command_does_not_exist'
     for compiler in (qq, seed):
         check_lookup_hint(compiler, sdk)
@@ -140,69 +149,93 @@ def check(qq, qqc, sdk, root):
             plain = run(compiler, sdk, 'doc', *symbols)
             for pos in range(len(symbols) + 1):
                 compact = run(compiler, sdk, 'doc', *symbols[:pos], '--compact', *symbols[pos:])
-                assert plain.returncode == compact.returncode == 0, (compiler, plain, compact)
-                assert plain.stdout == compact.stdout and not compact.stderr and 'Signature:' in compact.stdout, compact
+                if not (plain.returncode == compact.returncode == 0):
+                    raise AssertionError((compiler, plain, compact))
+                if not (plain.stdout == compact.stdout and not compact.stderr and 'Signature:' in compact.stdout):
+                    raise AssertionError(compact)
         builtin = 'builtin/assert'
         malformed = 'std/regex.Regex<>.find_from'
         hits = queries[0], builtin, queries[1], queries[0]
         expected = run(compiler, sdk, 'doc', *hits)
-        assert expected.returncode == 0 and not expected.stderr, expected
+        if not (expected.returncode == 0 and not expected.stderr):
+            raise AssertionError(expected)
         batch = (missing, hits[0], hits[1], malformed, *hits[2:])
         diagnostics = ''.join(f'qq doc: public symbol not found: {name}\n' for name in (missing, malformed))
         for flags in ((), ('--compact',)):
             partial = run(compiler, sdk, 'doc', *flags, *batch)
-            assert (partial.returncode, partial.stdout, partial.stderr) == (2, expected.stdout, diagnostics), partial
+            if not ((partial.returncode, partial.stdout, partial.stderr) == (2, expected.stdout, diagnostics)):
+                raise AssertionError(partial)
             misses = run(compiler, sdk, 'doc', *flags, missing, malformed)
-            assert (misses.returncode, misses.stdout, misses.stderr) == (2, '', diagnostics), misses
+            if not ((misses.returncode, misses.stdout, misses.stderr) == (2, '', diagnostics)):
+                raise AssertionError(misses)
             rootless = run(compiler, sdk, 'doc', *flags, malformed, builtin)
             card = run(compiler, sdk, 'doc', builtin).stdout
-            assert (rootless.returncode, rootless.stdout) == (2, f'{builtin}\n{card}'), rootless
-            assert rootless.stderr == f'qq doc: public symbol not found: {malformed}\n', rootless
+            if not ((rootless.returncode, rootless.stdout) == (2, f'{builtin}\n{card}')):
+                raise AssertionError(rootless)
+            if not (rootless.stderr == f'qq doc: public symbol not found: {malformed}\n'):
+                raise AssertionError(rootless)
         module, symbol = 'std/regex', queries[0]
         dc = run(compiler, sdk, 'doc', symbol)
-        assert dc.returncode == 0 and not dc.stderr, dc
+        if not (dc.returncode == 0 and not dc.stderr):
+            raise AssertionError(dc)
         for flags in ((), ('--compact',)):
             page = run(compiler, sdk, 'doc', *(flags or ('--no-deps',)), module)
-            assert page.returncode == 0 and not page.stderr, page
+            if not (page.returncode == 0 and not page.stderr):
+                raise AssertionError(page)
             rows = {module: page.stdout + '\n', symbol: f'{symbol}\n{dc.stdout}'}
             for args in ((module, symbol), (symbol, module), (module, missing, symbol, module + ".qq")):
                 mixed = run(compiler, sdk, 'doc', *flags, *args)
                 expected = ''.join(rows[a] for a in args if a in rows)
-                assert mixed.returncode == (2 if missing in args else 0), mixed
-                assert mixed.stdout == expected, mixed
+                if not (mixed.returncode == (2 if missing in args else 0)):
+                    raise AssertionError(mixed)
+                if not (mixed.stdout == expected):
+                    raise AssertionError(mixed)
                 err = f'qq doc: public symbol not found: {missing}\n' if missing in args else ''
-                assert mixed.stderr == err, mixed
+                if not (mixed.stderr == err):
+                    raise AssertionError(mixed)
         for args in (('--all', queries[0]), (queries[0], '--all')):
             invalid = run(compiler, sdk, 'doc', '--compact', *args)
-            assert invalid.returncode == 2 and not invalid.stdout and 'expands module cards' in invalid.stderr, invalid
+            if not (invalid.returncode == 2 and not invalid.stdout and 'expands module cards' in invalid.stderr):
+                raise AssertionError(invalid)
         full = run(compiler, sdk, 'doc', '--compact', '--all', 'std/regex')
-        assert full.returncode == 0 and full.stdout.startswith('std/regex\n') and 'Regex.find_from(' in full.stdout, full
+        if not (full.returncode == 0 and full.stdout.startswith('std/regex\n') and 'Regex.find_from(' in full.stdout):
+            raise AssertionError(full)
         moved = run(compiler, sdk, 'doc', 'std/regex', '--all', '--compact')
-        assert (moved.returncode, moved.stdout, moved.stderr) == (0, full.stdout, ''), moved
+        if not ((moved.returncode, moved.stdout, moved.stderr) == (0, full.stdout, '')):
+            raise AssertionError(moved)
         for name, marker in (('route.literal', 'literal_marker'), ('route.dotted.qq', 'dotted_marker')):
             literal = run(compiler, local, 'doc', 'std/' + name, '--compact')
-            assert literal.returncode == 0 and not literal.stderr and marker in literal.stdout, literal
+            if not (literal.returncode == 0 and not literal.stderr and marker in literal.stdout):
+                raise AssertionError(literal)
         exact = run(compiler, local, 'doc', 'std/route.literal')
-        assert exact.returncode == 0 and 'Signature: literal() uint' in exact.stdout, exact
+        if not (exact.returncode == 0 and 'Signature: literal() uint' in exact.stdout):
+            raise AssertionError(exact)
         full_literal = run(compiler, local, 'doc', '--compact', '--all', 'std/route.literal')
-        assert full_literal.returncode == 0 and 'literal_marker' in full_literal.stdout, full_literal
+        if not (full_literal.returncode == 0 and 'literal_marker' in full_literal.stdout):
+            raise AssertionError(full_literal)
         for flags in ((), ('--compact',)):
             mixed = run(compiler, local, 'doc', *flags, 'std/route.literal', 'std/route.another')
-            assert mixed.returncode == 0 and not mixed.stderr, mixed
-            assert mixed.stdout.index('literal_marker(') < mixed.stdout.index('Signature: another() uint'), mixed
+            if not (mixed.returncode == 0 and not mixed.stderr):
+                raise AssertionError(mixed)
+            if not (mixed.stdout.index('literal_marker(') < mixed.stdout.index('Signature: another() uint')):
+                raise AssertionError(mixed)
         output = run(compiler, local, 'doc', 'route.qq', '-o', '--compact', cwd=local)
-        assert output.returncode == 0 and 'literal()' in (local / '--compact').read_text(), output
+        if not (output.returncode == 0 and 'literal()' in (local / '--compact').read_text()):
+            raise AssertionError(output)
         (local / '--compact').unlink()
         conflict = run(compiler, local, 'doc', 'route.qq', '-o', '--compact', '--compact', cwd=local)
-        assert conflict.returncode == 2 and not (local / '--compact').exists(), conflict
+        if not (conflict.returncode == 2 and not (local / '--compact').exists()):
+            raise AssertionError(conflict)
         check_type_cards(compiler, sdk, local)
 
 
 def check_type_cards(compiler, sdk, local):
     for args in ((), ("--all",)):
         module = run(compiler, sdk, "doc", "--compact", *args, "std/alloc")
-        assert module.returncode == 0 and not module.stderr, module
-        assert "  iface Allocator: try_alloc(size, align) ?bytes\n" in module.stdout, module
+        if not (module.returncode == 0 and not module.stderr):
+            raise AssertionError(module)
+        if not ("  iface Allocator: try_alloc(size, align) ?bytes\n" in module.stdout):
+            raise AssertionError(module)
 
     types = local / "compact_types.qq"
     types.write_text("""struct Scalar: n uint
@@ -238,11 +271,15 @@ struct Slot<T>: value T
     selectors = ("std/sync.Atomic", "std/cell.NoSync", "std/os.ThreadBound", "std/cell.Cell<uint>")
     for args in ((), ("--compact",)):
         result = run(compiler, sdk, "doc", *args, *selectors)
-        assert result.returncode == 0 and not result.stderr, result
+        if not (result.returncode == 0 and not result.stderr):
+            raise AssertionError(result)
         snippets = result.stdout.split("\n\n")
-        assert len(snippets) == len(selectors) + 1, result
-        assert "Thread safety: Send, Sync\n" in snippets[0] + "\n", result
-        assert "Thread safety: Send\n" in snippets[1] + "\n", result
+        if not (len(snippets) == len(selectors) + 1):
+            raise AssertionError(result)
+        if not ("Thread safety: Send, Sync\n" in snippets[0] + "\n"):
+            raise AssertionError(result)
+        if not ("Thread safety: Send\n" in snippets[1] + "\n"):
+            raise AssertionError(result)
         if ('Thread safety:' in snippets[2]
                 or 'Thread safety: Send for Cell<uint>' not in snippets[3].splitlines()):
             raise AssertionError(result)

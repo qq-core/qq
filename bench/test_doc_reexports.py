@@ -52,42 +52,60 @@ def check_module_listings(checked, root):
     paths = ("std/left", "./right.qq")
     text = checked("std", "facade")
     for path in paths:
-        assert f'pub import "{path}": {IMPORTS}' in text, text
-    assert "std/leaf" not in text and "spare" not in text, text
+        if not (f'pub import "{path}": {IMPORTS}' in text):
+            raise AssertionError(text)
+    if not ("std/leaf" not in text and "spare" not in text):
+        raise AssertionError(text)
     mod, = json.loads(checked("std", "--json", "facade"))["modules"]
-    assert mod["reexports"] == [{"path": path, "items": IMPORTS.split(", ")} for path in paths], mod
+    if not (mod["reexports"] == [{"path": path, "items": IMPORTS.split(", ")} for path in paths]):
+        raise AssertionError(mod)
     unresolved = checked("std", "unresolved")
-    assert 'pub import "std/_missing": unavailable' in unresolved, unresolved
+    if not ('pub import "std/_missing": unavailable' in unresolved):
+        raise AssertionError(unresolved)
 
     md = checked("doc", "std/facade")
-    assert md == checked("doc", "--no-deps", "std/facade")
-    assert md.startswith("# facade\n") and md.count("\n# ") == 0, md
+    if not (md == checked("doc", "--no-deps", "std/facade")):
+        raise AssertionError()
+    if not (md.startswith("# facade\n") and md.count("\n# ") == 0):
+        raise AssertionError(md)
     read = "### `read(id) uint!bad|missing uses io`\nRestore the next ticket."
     get = "### `Ticket<T>.get() T`\nReturn the retained value."
-    assert md.count(read) == md.count(get) == 1 and "native_count" in md, md
-    assert not any(s in md for s in ("spare", "_private", str(root))), md
+    if not (md.count(read) == md.count(get) == 1 and "native_count" in md):
+        raise AssertionError(md)
+    if not (not any(s in md for s in ("spare", "_private", str(root)))):
+        raise AssertionError(md)
 
     page = checked("doc", "--html", "std/facade")
-    assert page == checked("doc", "--html", "--no-deps", "std/facade")
+    if not (page == checked("doc", "--html", "--no-deps", "std/facade")):
+        raise AssertionError()
     links = Fragments(page)
     section, = links.sections
     for name in ("read", "Ticket.get"):
-        assert links.articles.count(f"{section}.{name}") == 1, links.articles
-        assert f"href='#{section}.{name}'" in page, page
-    assert all(anchor.startswith(section + ".") for anchor in links.articles), links.articles
-    assert "Restore the next ticket." in page and "Return the retained value." in page, page
-    assert not any(s in page for s in ("std/leaf", "spare", "_private", str(root))), page
+        if not (links.articles.count(f"{section}.{name}") == 1):
+            raise AssertionError(links.articles)
+        if not (f"href='#{section}.{name}'" in page):
+            raise AssertionError(page)
+    if not (all(anchor.startswith(section + ".") for anchor in links.articles)):
+        raise AssertionError(links.articles)
+    if not ("Restore the next ticket." in page and "Return the retained value." in page):
+        raise AssertionError(page)
+    if not (not any(s in page for s in ("std/leaf", "spare", "_private", str(root)))):
+        raise AssertionError(page)
 
     full = checked("doc", "--deps", "std/facade")
-    assert full.count(read) == full.count(get) == 1 and "# leaf\n" in full, full
+    if not (full.count(read) == full.count(get) == 1 and "# leaf\n" in full):
+        raise AssertionError(full)
     all_links = Fragments(checked("doc", "--html", "--deps", "std/facade"))
     for suffix in (".read", ".Ticket.get"):
         owner, = (anchor for anchor in all_links.articles if anchor.endswith(suffix))
-        assert owner != section + suffix, all_links.articles
+        if not (owner != section + suffix):
+            raise AssertionError(all_links.articles)
 
     override = checked("doc", "--no-deps", "std/override")
-    assert override.count("### `Ticket<T>.get() bool`") == 1, override
-    assert "### `Ticket<T>.get() T`" not in override, override
+    if not (override.count("### `Ticket<T>.get() bool`") == 1):
+        raise AssertionError(override)
+    if not ("### `Ticket<T>.get() T`" not in override):
+        raise AssertionError(override)
 
 
 def check_hints(exe, sdk):
@@ -107,7 +125,8 @@ def check_hints(exe, sdk):
         if suggestion:
             expected += f"Did you mean std/{suggestion}?\n"
         result = run(exe, sdk, "doc", "--compact", arg)
-        assert (result.returncode, result.stdout, result.stderr) == (2, "", expected), (arg, result)
+        if not ((result.returncode, result.stdout, result.stderr) == (2, "", expected)):
+            raise AssertionError((arg, result))
 
 
 def check(qq, qqc, root):
@@ -141,47 +160,60 @@ def check(qq, qqc, root):
 
     def checked(exe, *args):
         result = run(exe, sdk, *args)
-        assert result.returncode == 0 and not result.stderr, (args, result)
+        if not (result.returncode == 0 and not result.stderr):
+            raise AssertionError((args, result))
         return result.stdout
 
     for exe in (qq, seed):
         checked(exe, "check", str(caller))
         read = checked(exe, "doc", "std/leaf.read")
-        assert "Effects: io\nError triggers: bad, missing\nDocumentation: Restore the next ticket." in read
+        if not ("Effects: io\nError triggers: bad, missing\nDocumentation: Restore the next ticket." in read):
+            raise AssertionError()
         direct = checked(exe, "doc", "std/facade.read")
-        assert read == direct
-        assert checked(exe, "doc", "std/facade.Ticket.facade_only") == "Signature: Ticket<T>.facade_only()\n\n"
+        if not (read == direct):
+            raise AssertionError()
+        if not (checked(exe, "doc", "std/facade.Ticket.facade_only") == "Signature: Ticket<T>.facade_only()\n\n"):
+            raise AssertionError()
 
         tokens = ("Fault", "Ticket", "Ticket<uint>.get", "Ticket.value", "State.Busy", "Sink.write", "count")
         batch = tuple("std/facade." + token for token in tokens)
         cards = tuple(checked(exe, "doc", "std/leaf." + token) for token in tokens)
         for flags in ((), ("--compact",)):
             expected = "".join(f"{query}\n{card}" for query, card in zip(batch, cards))
-            assert checked(exe, "doc", *flags, *batch) == expected
+            if not (checked(exe, "doc", *flags, *batch) == expected):
+                raise AssertionError()
         cards = checked(exe, "doc", "--compact", "std/facade", "std/override", "std/wide").strip().split("\n\n")
         facade, override, wide_card = cards
         full = checked(exe, "doc", "--compact", "--all", "std/facade")
-        assert facade == full.strip(), (facade, full)
+        if not (facade == full.strip()):
+            raise AssertionError((facade, full))
         for sig in ("type Fault=bad|missing", "read(id) uint!bad|missing uses io", "struct Ticket<T>",
                     "enum State", "iface Sink", "Ticket<T>.get() T", "Ticket<T>.facade_only()",
                     'extern "native_count" count() uint uses io'):
-            assert facade.count(sig) == 1, (sig, facade)
-        assert not any(name in facade for name in ("spare", "_private")), facade
+            if not (facade.count(sig) == 1):
+                raise AssertionError((sig, facade))
+        if not (not any(name in facade for name in ("spare", "_private"))):
+            raise AssertionError(facade)
 
-        assert override.count("Ticket<T>.get()") == 1 and "Ticket<T>.get() bool" in override, override
-        assert checked(exe, "doc", "std/override.Ticket.get") == "Signature: Ticket<T>.get() bool\n\n"
+        if not (override.count("Ticket<T>.get()") == 1 and "Ticket<T>.get() bool" in override):
+            raise AssertionError(override)
+        if not (checked(exe, "doc", "std/override.Ticket.get") == "Signature: Ticket<T>.get() bool\n\n"):
+            raise AssertionError()
         if wide_card.splitlines() != [
             "std/wide", "  ping() uint",
-            "+3 more. qq doc std/wide.<symbol> or qq doc --compact --all std/wide",
+            "More names. Signatures via --all or qq doc std/wide.<symbol>", "+3 more.",
         ]:
             raise AssertionError(wide_card)
         wide_full = checked(exe, "doc", "--compact", "--all", "std/wide")
-        assert len(wide_full.splitlines()) == 5 and f"{wide}.read() uint" in wide_full, wide_full
+        if not (len(wide_full.splitlines()) == 5 and f"{wide}.read() uint" in wide_full):
+            raise AssertionError(wide_full)
 
         for name in ("spare", "Ticket._private", "Ticket.unknown"):
             missing = run(exe, sdk, "doc", "std/facade." + name)
-            assert (missing.returncode, missing.stdout) == (2, ""), missing
-            assert f"public symbol not found: std/facade.{name}" in missing.stderr, missing
+            if not ((missing.returncode, missing.stdout) == (2, "")):
+                raise AssertionError(missing)
+            if not (f"public symbol not found: std/facade.{name}" in missing.stderr):
+                raise AssertionError(missing)
         check_module_listings(lambda *args: checked(exe, *args), root)
         check_hints(exe, sdk)
 
