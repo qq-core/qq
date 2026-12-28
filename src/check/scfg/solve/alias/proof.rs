@@ -157,6 +157,42 @@ pub(super) fn byte_windows(c: &Checked, cfg: &Scfg, st: &State, op: ScfgOp) -> b
         && matches!(c.types.get(ty), Ty::Array { inner, .. } if *inner == c.types.u8_)
 }
 
+pub(super) fn reserved_store(c: &Checked, cfg: &Scfg, p: &ScfgPlace, key: u64, writes: &[u64]) -> bool {
+    if writes.is_empty() { return false; }
+    let start = p.projection_start as usize;
+    let Some(index) = cfg.projections[start..start + p.projection_len as usize].iter().find(|pr| pr.kind == SC_PROJ_INDEX) else { return false; };
+    if index.origin_expr == SC_NO { return false; }
+    let Expr::Index { base, .. } = *c.program.arena.get_expr(ExprId(index.origin_expr)).0 else { return false; };
+    reserved_sibling(c, key, base, writes)
+}
+
+// The pending address into a vector pins its owner across the index and
+// the right side of a store. Distinct inline scalar buffers can be split.
+// A pointer or a loaded element can carry a reference into its sibling.
+pub(super) fn reserved_sibling(c: &Checked, key: u64, base: ExprId, writes: &[u64]) -> bool {
+    let tag = field_tag(key);
+    if key == u64::MAX || tag == 0 || parent_tag(tag) != 0 || key & (1 << 52) != 0 { return false; }
+    let Some((_, indirect, elem)) = c.vec_buf_elem(c.ty_of(base)) else { return false };
+    let root = root_only(key);
+    let (sid, direct) = match c.expr_res.get(&base) {
+        Some(ExprRes::SelfField(sid, _)) => (*sid, true),
+        Some(ExprRes::FieldAccess(sid, _)) => {
+            let Expr::Field { base: parent, .. } = *c.program.arena.get_expr(base).0 else { return false };
+            (*sid, root == (SC_ROOT_PARAM as u64) << 56 || matches!(c.types.get(c.ty_of(parent)), Ty::Struct(_)))
+        }
+        _ => return false,
+    };
+    writes.iter().any(|&other| {
+        if root_only(other) != root || overlap(key, other) { return false; }
+        let field = field_tag(other);
+        if field == 0 || parent_tag(field) != 0 { return true; }
+        let fields = &c.types.structs[sid.0 as usize].fields;
+        let Some(f) = fields.get(last_field(field) as usize) else { return true };
+        let Some((_, ptr, item)) = c.vec_buf_elem(f.ty) else { return false };
+        !direct || indirect || ptr || !is_scalar_ty(c, elem) || !is_scalar_ty(c, item)
+    })
+}
+
 // A method that only chooses between string literals carries no loan
 // from its receiver. The evaluated result and nested writes stay in the check.
 pub(super) fn literal_choice(c: &Checked, facts: &Facts, sum: &Summary, op: ScfgOp, call: ExprId) -> bool {

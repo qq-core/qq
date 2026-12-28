@@ -222,6 +222,7 @@ pub(super) fn lhs_alias(c: &Checked, cfg: &Scfg, st: &State, sum: &Summary, dst:
     if lhs.len() == 1 && write::direct_reallocation(c, cfg, p, rhs) { return false; }
     let mut muts = Effects::default();
     nested_mutations(c, cfg, st, sum, rhs, &mut muts, 0);
+    if proof::reserved_store(c, cfg, p, key, &muts.writes) { return true; }
     let hit = |a: &u64| muts.writes.iter().any(|b| overlap(*a, *b));
     lhs.iter().any(hit) && (hit(&key) || !write::inline_slot(c, cfg, st, p, root, key))
         && !(lhs.len() == 1 && muts.writes == [root] && reservation::scalar_store(c, cfg, st, p, root, rhs))
@@ -469,6 +470,7 @@ pub(super) fn index_alias(
     nested_mutations(c, cfg, st, sum, index, &mut muts, 0);
     if muts.writes.is_empty() { return false; }
     let bk = place_key(cfg, base); let brk = root_key(cfg, base); let bpk = expr_key(c, cfg, base_eid, 0);
+    if proof::reserved_sibling(c, bpk, base_eid, &muts.writes) { return true; }
     let mut keys = Vec::new();
     if bk != u64::MAX && root_kind(brk) != SC_ROOT_TEMP { keys.push(bk); }
     if bpk != u64::MAX { keys.push(bpk); }

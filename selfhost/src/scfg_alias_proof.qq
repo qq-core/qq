@@ -53,6 +53,43 @@ _param_field(sm *Sema,id,expected uint) uint:
  if base>=sm.einfo.len||sm.einfo[base].rk!=RK_LOCAL: return NO
  sm.einfo[base].r1
 
+pkg reserved_store(sm *Sema,cfg const *Scfg,p const *ScfgPlace,key uint,writes const *Vec<uint>) bool:
+ for i in p.projection_s..p.projection_s+p.projection_n:
+  pr=cfg.projections[i]
+  if pr.kind!=SC_PROJ_INDEX: continue
+  if pr.origin_expr<sm.ctx.exprs.len:
+   e=sm.ctx.exprs[pr.origin_expr]
+   if e.kind==EK_INDEX&&reserved_sibling(sm,key,e.a,writes): return true
+  break
+ false
+
+// A pending vector address pins its owner across the index and the
+// right side of a store. Only inline scalar buffers can split the loan.
+pkg reserved_sibling(sm *Sema,key,base uint,writes const *Vec<uint>) bool:
+ tag=key_field_tag(key)
+ if key==NO||tag==0||parent_tag(tag)!=0||(key & (1<<52))!=0||base>=sm.einfo.len: return false
+ b=sm.einfo[base]
+ if !(b.rk in RK_FIELD,RK_SELF_FIELD)||b.r1>=sm.structs.len||b.ty>=sm.tys.len: return false
+ elem=sm.vec_buf_elem(b.ty)
+ if elem==NO: return false
+ root=key_root_only(key)
+ direct=b.rk==RK_SELF_FIELD||root==((SC_ROOT_PARAM as uint)<<56)
+ if !direct:
+  e=sm.ctx.exprs[base]
+  if e.kind!=EK_FIELD||e.a>=sm.einfo.len: return false
+  ty=sm.einfo[e.a].ty
+  direct=ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT
+ for other in writes:
+  if key_root_only(other)!=root||keys_overlap(key,other): continue
+  field=key_field_tag(other)
+  if field==0||parent_tag(field)!=0: return true
+  s=sm.structs[b.r1];slot=last_field(field)
+  if slot>=s.f_n: return true
+  t=sm.sfields[s.f_s+slot].ty
+  item=sm.vec_buf_elem(t);if item==NO: continue
+  if !direct||sm.is_ptr(b.ty)||sm.is_ptr(t)||!is_scalar_ty(sm,elem)||!is_scalar_ty(sm,item): return true
+ false
+
 _copies_bytes(sm *Sema,fid uint) bool:
  if fid>=sm.fns.len: return false
  f=sm.fns[fid];ctx=sm.ctx

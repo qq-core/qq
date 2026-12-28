@@ -450,6 +450,8 @@ check_lhs_rhs_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const 
  if lkeys.len==0||(lkeys.len==1&&direct_reallocation(sm,cfg,&p,rhs_eid)): return false
  use rmuts=OperandEffects{}
  collect_nested_muts(sm,cfg,st,sum,rhs_eid,0,&rmuts)
+ if rmuts.writes.len==0: return false
+ if scfg_alias_proof.reserved_store(sm,cfg,&p,lpk,&rmuts.writes): return true
  if lkeys.len==1&&rmuts.writes.len==1&&rmuts.writes[0]==lrk&&scfg_reservation.scalar_store(sm,cfg,st,&p,lrk,rhs_eid):
   return false
  for i..lkeys.len: for key in rmuts.writes:
@@ -466,6 +468,7 @@ check_index_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *S
  bk=place_key(cfg,base_pid);brk=root_key(cfg,base_pid)
  if bk!=NO&&key_root_kind(brk)!=SC_ROOT_TEMP: lkeys.push(bk)
  bpk=expr_place_key(sm,cfg.fn_id,base_eid)
+ if scfg_alias_proof.reserved_sibling(sm,bpk,base_eid,&rmuts.writes): return true
  if bpk!=NO: lkeys.push(bpk)
  start=lkeys.len
  for di..st.deps.len:

@@ -5,6 +5,7 @@ def argument_evaluations():
     yield from completed_scalar()
     yield from scalar_outputs()
     yield from scalar_iterations()
+    yield from indexed_owner()
 
 
 def completed_scalar():
@@ -204,3 +205,23 @@ write(t *Table,r Row) uses alloc:
 """
     for name, value, conflict in (("indexed", "r.n", False), ("indexed_view", "read(r)", True)):
         yield "iteration_" + name, row + f" for x in xs: _=x+{value}\n" + run, conflict
+
+
+def indexed_owner():
+    vector = "import std/vec\n"
+    for name, other, body, conflict in (
+        ("scalar_store", "Vec<uint>", "rows[0]=other.pop() ?? 0", False),
+        ("pointer_store", "*Vec<uint>", "rows[0]=other.pop() ?? 0", True),
+        ("scalar_index", "Vec<uint>", "_=other[rows.pop() ?? 0]", False),
+        ("descriptor_index", "Vec<str>", "_=other[rows.pop() ?? 0]", (4,)),
+        ("record_store", "Vec<Row>", "other[0].n=rows.pop() ?? 0", True),
+    ):
+        yield "indexed_" + name, vector + f"""struct Row: n uint
+struct Pair: rows Vec<uint>,other {other}
+Pair.update():
+ {body}
+""", conflict
+    yield "indexed_parameter", vector + """struct Pair: rows,other Vec<uint>
+update(p *Pair):
+ p.rows[0]=p.other.pop() ?? 0
+""", True
