@@ -49,6 +49,12 @@ recover(n uint) uint uses state:
   trace=trace*10+6
   31
 
+// Only the selected operand owns a temporary. The skipped index would fail or go out of bounds.
+lazy_projection(n,offset uint) bool!missing uses state:
+ left=n==1&&make(6).arr[index(n+offset)?]==11
+ right=n==1||make(7).arr[index(3-n+offset)?]==11
+ left==(n==1)&&right
+
 struct Packet: value ?uint
 
 Packet.close() uses state:
@@ -209,6 +215,13 @@ main() int!missing uses io state panic:
  print_u(sum(xs[n..],|x|x*v+offset))
  print_u(apply("abc",n,n+1,v))
  numbers(n)
+ trace=0
+ assert(lazy_projection(n,0)?)
+ expected=if n==1: 626 else: 727
+ assert(trace==expected)
+ trace=0
+ caught=lazy_projection(n,1) !missing: record(8)==8
+ assert(caught&&trace==expected*10+8)
  trace=0
  item=make(3).arr?[(record(n)-1)<<32] ??record(8)
  print_u(item)
