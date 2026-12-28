@@ -3,7 +3,7 @@ import ast.*; import eff_blame_label.*; import safety_util.*; import tys.*
 
 struct Origin: loc SourceLoc, reason str, cs, cn uint
 struct _Hit: ok bool, loc SourceLoc, reason str, callee ?uint
-struct _Scan: sm *Sema,from_mod,bit,recv_mem uint,eff_name str,plain,follow_calls,global_init bool
+struct _Scan: sm *Sema,from_mod,bit,missing,recv_mem uint,eff_name str,plain,follow_calls,global_init bool
 
 _first_bit(missing uint) uint:
  bits uint[8] = [EFF_MEM, EFF_ALLOC, EFF_IO, EFF_NET, EFF_MMIO, EFF_PANIC, EFF_SYNC, EFF_STATE]
@@ -312,8 +312,9 @@ _drop_hit(sc _Scan, cf uint, in_trust bool, loc SourceLoc, kind str="implicit cl
  if !eff_cleanup_origin.requires(sm,cf,sc.bit,in_trust): return _Hit{}
  ty = drop_plan.helper_ty(sm, cf)
  label=eff_cleanup_origin.label(sm,sc.from_mod,cf,ty)
- msg=if ty!=NO: f"{kind} of '{label}' requires {sc.eff_name}"
- else: f"{kind} calling '{label}' requires {sc.eff_name}"
+ effects=fmt_eff(&sm.ctx.sp,fn_eff(sm.fns[cf]) & sc.missing)
+ msg=if ty!=NO: f"{kind} of '{label}' requires {effects}"
+ else: f"{kind} calling '{label}' requires {effects}"
  _Hit{true, loc, sm.ctx.sp.take(&msg)}
 
 _drop_trigger(sc _Scan, fi uint, cutover bool) _Hit uses alloc mem:
@@ -335,13 +336,13 @@ _scan_body(sc _Scan, f FnInfo) _Hit uses alloc mem:
  for i..f.ens_n { h = _scan_expr(sc, sm.ctx.ids[f.ens_s + i], false); if h.ok: return h }
  _Hit{}
 
-_fn_scan(sm *Sema, fi, bit uint) _Scan uses alloc:
+_fn_scan(sm *Sema,fi,bit,missing uint) _Scan uses alloc:
  f = sm.fns[fi]; rm = sm.std_recv_mem.get(fi) ?? NO
- _Scan{=sm from_mod=f.module =bit recv_mem=rm eff_name=_bit_name(bit) plain=_plain_effect(f, bit)}
+ _Scan{=sm from_mod=f.module =bit =missing recv_mem=rm eff_name=_bit_name(bit) plain=_plain_effect(f,bit)}
 
-_direct_trigger(sm *Sema, fi, bit uint, cutover bool) _Hit uses alloc mem:
+_direct_trigger(sm *Sema,fi,bit,missing uint,cutover bool) _Hit uses alloc mem:
  if drop_plan.is_helper(sm, fi): return _Hit{}
- sc = _fn_scan(sm, fi, bit)
+ sc=_fn_scan(sm,fi,bit,missing)
  h = _scan_body(sc, sm.fns[fi]); if h.ok: return h
  _drop_trigger(sc, fi, cutover)
 
@@ -357,7 +358,7 @@ blame_fn_effect(fc *chk.FnCtx, root, missing uint) Origin uses alloc mem:
  pending.push(root); seen.set(root, 1); head = 0
  while head < pending.len:
   fi = pending[head]; head++; order.push(fi)
-  h = _direct_trigger(sm, fi, bit, fc.collect_views)
+  h=_direct_trigger(sm,fi,bit,missing,fc.collect_views)
   if h.ok { cs, cn = _push_chain(sm, root, fi, &parent); return Origin{h.loc, h.reason, cs, cn} }
   _rev_edges(fc, fi, &edges)
   for ed in edges:
@@ -366,7 +367,7 @@ blame_fn_effect(fc *chk.FnCtx, root, missing uint) Origin uses alloc mem:
  for fi in order:
   f = sm.fns[fi]; helper = drop_plan.is_helper(sm, fi)
   if !helper:
-   sc = _fn_scan(sm, fi, bit); sc.follow_calls = true
+   sc=_fn_scan(sm,fi,bit,missing);sc.follow_calls=true
    h = _scan_body(sc, f)
    if fid = h.callee: return _call_origin(sm, root, fi, fid, h.loc, eff_name, &parent)
   _rev_edges(fc, fi, &edges)
@@ -456,7 +457,7 @@ resolve_glob_origins(fc *chk.FnCtx) uses alloc mem io:
   gi = d.origin_cs; eff = d.origin_cn & 0x7fffffff
   g = sm.globals[gi]; gval = g.val; gmod = g.module
   bit = _first_bit(eff); eff_name = _bit_name(bit)
-  sc=_Scan{=sm from_mod=gmod =bit recv_mem=NO =eff_name global_init=true}
+  sc=_Scan{=sm from_mod=gmod =bit missing=eff recv_mem=NO =eff_name global_init=true}
   orig = Origin{}
   if gval != NO:
    h = _scan_expr(sc, gval, false)
@@ -465,7 +466,7 @@ resolve_glob_origins(fc *chk.FnCtx) uses alloc mem io:
     sc.follow_calls = true
     h = _scan_expr(sc, gval, false)
     if fid = h.callee:
-     orig = blame_fn_effect(fc, fid, bit)
+     orig=blame_fn_effect(fc,fid,eff)
      if orig.loc.line == 0:
       msg2 = f"calling '{callee_label(sm, gmod, fid)}' requires {eff_name}"
       orig = Origin{h.loc, sm.ctx.sp.take(&msg2), 0, 0}
@@ -475,7 +476,7 @@ resolve_glob_origins(fc *chk.FnCtx) uses alloc mem io:
 
 emit_glob_recv_mem(sm *Sema, gi, recv uint) uses alloc mem io:
  g = sm.globals[gi]; gval = g.val; gfile = g.file; gline = g.line; gcol = g.col
- sc = _Scan{=sm from_mod=g.module bit=EFF_MEM recv_mem=recv eff_name="mem"}
+ sc=_Scan{=sm from_mod=g.module bit=EFF_MEM missing=EFF_MEM recv_mem=recv eff_name="mem"}
  h = if gval != NO: _scan_expr(sc, gval, false) else: _Hit{}
  msg = _global_init_msg(&sm.ctx.sp, sm.globals[gi].name, "mem")
  err_fix_at(sm.ctx, "E105", gfile, gline, gcol, msg, FX_NONE, 0, "", origin=h.loc, origin_reason=h.reason)

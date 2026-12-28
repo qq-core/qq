@@ -66,6 +66,38 @@ probe() uint:
 """
 
 
+SHARED_DROP = """import std/par
+import std/str
+
+struct Arg: shared par.Shared<str.Buf>
+
+worker(arg Arg) uint{effects}:
+ arg.shared.as_ref().as_str().len
+"""
+
+
+def global_cleanup_effects(check, flags):
+    types = "struct M: n uint\nM.close() uses alloc sync: _ = n\n"
+    cases = (
+        ("mut g uint = M{1}.n\n", 3, (3, 14), "calling 'M.close'", "alloc sync", []),
+        ("struct Wrap: m M\nmut g uint = Wrap{M{1}}.m.n\n", 4, (4, 14), "of 'Wrap'", "alloc sync", []),
+        ("_value() uint: M{1}.n\nmut g uint = _value()\n", 4, (3, 16), "calling 'M.close'", "alloc sync", ["_value"]),
+        ("struct I: n uint\nI.close() uses io: print_u(n)\nmut g uint = M{1}.n + I{2}.n\n",
+         5, (5, 14), "calling 'M.close'", "alloc io sync", []),
+    )
+    origins = []
+    for body, line, (origin_line, col), reason, effects, chain in cases:
+        msg = (f"global 'g' initializer performs disallowed effect(s): {effects}. "
+               "Initialize the value in a function with the required effects, then pass it where needed")
+        error = check(types + body,
+                      (line, 1, msg, origin_line, col, f"implicit cleanup {reason} requires alloc sync"), flags=flags)
+        if error["origin"]["chain"] != chain:
+            raise AssertionError(error)
+        origins.append(error)
+    check(types + "main() uses alloc sync: assert(M{1}.n == 1)\n", flags=flags)
+    return origins
+
+
 def run(driver, folder):
     def check(source, expected=None, *, flags=(), code="E105", has_fix=None):
         (folder / "main.qq").write_text(source, encoding="utf-8")
@@ -74,22 +106,26 @@ def run(driver, folder):
                                 capture_output=True, timeout=30)
         row = json.loads(result.stdout)
         errors = row.get("errors", [])
-        assert result.returncode == len(errors) == int(expected is not None), (driver, row)
-        assert row["ok"] == (expected is None), (driver, row)
+        wanted = int(expected is not None)
+        if (result.returncode, len(errors), row["ok"]) != (wanted, wanted, expected is None):
+            raise AssertionError((driver, row))
         if expected is None:
             return
         error, = errors
-        assert error["code"] == code, (driver, error)
+        if error["code"] != code:
+            raise AssertionError((driver, error))
         if code != "E105":
-            assert (error["line"], error["col"]) == expected and "origin" not in error, (driver, error)
+            if (error["line"], error["col"]) != expected or "origin" in error:
+                raise AssertionError((driver, error))
             return
         origin = error["origin"]
         detail = (error["line"], error["col"], error["msg"], origin["line"], origin["col"], origin["reason"])
-        assert detail == expected, (driver, error)
-        assert error["file"] == origin["file"] == "main.qq", (driver, error)
+        if detail != expected or (error["file"], origin["file"]) != ("main.qq", "main.qq"):
+            raise AssertionError((driver, error))
         if has_fix is None:
             has_fix = error["msg"].startswith("function ")
-        assert ("fix" in error) == has_fix, (driver, error)
+        if ("fix" in error) != has_fix:
+            raise AssertionError((driver, error))
         return error
 
     check(LIMIT, (4, 6, "closure performs undeclared effect(s): sync (callback permits only alloc)",
@@ -127,6 +163,13 @@ fixed() uint[1]: [5]
     global_msg = ("global 'items' initializer performs disallowed effect(s): alloc. "
                   "Initialize the value in a function with the required effects, then pass it where needed")
     cleanup_msg = "function 'probe' performs undeclared effect(s): io"
+    worker_msg = "function 'worker' performs undeclared effect(s): "
+    arg_cleanup = "implicit cleanup of 'Arg' requires "
+    separate_drop = SHARED_DROP.replace(
+        "worker(arg Arg) uint{effects}:\n",
+        "struct Receipt: n uint\nReceipt.close() uses io: print_u(n)\n\n"
+        "worker(arg Arg, r Receipt) uint{effects}:\n _ = r.n\n",
+    )
     origins = []
     # Ordinary unpack plans can put two different cleanup calls at one span.
     for body in (" _, b = (A{1}, B{2})\n", " _, a = (B{2}, A{1})\n"):
@@ -138,6 +181,18 @@ fixed() uint[1]: [5]
         origins.append(check(PREFIX_TIE.format(a=a, b=b),
                              (1, 1, alloc_msg, 2, 2, f"implicit cleanup of '{short}' requires alloc")))
     for flags in ((), ("--safety-cfg-cutover",)):
+        origins.extend(global_cleanup_effects(check, flags))
+        for source, effects, line, missing, required, fix in (
+            (SHARED_DROP, "", 6, "alloc sync", "alloc sync", " uses alloc sync"),
+            (SHARED_DROP, " uses alloc", 6, "sync", "sync", " sync"),
+            (separate_drop, "", 9, "alloc io sync", "alloc sync", " uses alloc io sync"),
+        ):
+            error = check(source.format(effects=effects), (line, 1, worker_msg + missing,
+                          line, 8, arg_cleanup + required), flags=flags)
+            if error["fix"]["new"] != fix:
+                raise AssertionError((driver, error))
+            origins.append(error)
+        check(SHARED_DROP.format(effects=" uses alloc sync"), flags=flags)
         for body, col, method in (
             (" b = B{2}\n A{1}.n\n", 2, "B.close"),
             (" x = A{1}.n\n b = B{2}\n x\n", 6, "A.close"),
@@ -181,27 +236,29 @@ def check_effect_fix_payload(stage0, selfhost, folder):
                                 capture_output=True, timeout=30)
         row = json.loads(result.stdout)
         errors = row.get("errors", [])
-        assert result.returncode == 1 and len(errors) == 3, (driver, row)
+        if result.returncode != 1 or len(errors) != 3:
+            raise AssertionError((driver, row))
         return [error["fix"] for error in errors]
 
     stage0_fixes = fixes(stage0)
     selfhost_fixes = fixes(selfhost)
-    assert stage0_fixes == selfhost_fixes, (stage0_fixes, selfhost_fixes)
-    assert [fix["new"] for fix in selfhost_fixes] == [" uses io", " io", " uses io"], selfhost_fixes
-    assert [fix["line"] for fix in selfhost_fixes] == [2, 3, 6], selfhost_fixes
-    assert all(fix["old"] == "" and fix["p"][0] == fix["p"][1] for fix in selfhost_fixes), selfhost_fixes
+    if stage0_fixes != selfhost_fixes:
+        raise AssertionError((stage0_fixes, selfhost_fixes))
+    if [(fix["line"], fix["new"]) for fix in selfhost_fixes] != [(2, " uses io"), (3, " io"), (6, " uses io")]:
+        raise AssertionError(selfhost_fixes)
+    if any(fix["old"] != "" or fix["p"][0] != fix["p"][1] for fix in selfhost_fixes):
+        raise AssertionError(selfhost_fixes)
 
 
 def main():
-    if not __debug__:
-        raise SystemExit("Run this test with Python assertions enabled")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-callback-effects-") as td:
         stage0, selfhost = (run(driver.resolve(), Path(td)) for driver in (args.qqc, args.qq))
-        assert stage0 == selfhost, (stage0, selfhost)
+        if stage0 != selfhost:
+            raise AssertionError((stage0, selfhost))
         check_effect_fix_payload(args.qqc.resolve(), args.qq.resolve(), Path(td))
     print("PASS callback effect limits, origins and fix payloads in both compilers")
 

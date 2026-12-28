@@ -27,6 +27,7 @@ struct BlameScan<'a, 'b> {
     arena: &'a Arena,
     from_mod: usize,
     bit: Effects,
+    missing: Effects,
     recv_mem: Option<ExprId>,
     eff_name: &'static str,
     plain: bool,
@@ -86,7 +87,7 @@ impl Checker<'_> {
         seen.insert(root);
         while let Some(fi) = pending.pop_front() {
             let first_call = Cell::default();
-            if let Some((span, reason)) = self.direct_fn_trigger(arena, fi, bit, &first_call) {
+            if let Some((span, reason)) = self.direct_fn_trigger(arena, fi, bit, missing, &first_call) {
                 return Some(EffectOrigin { span, reason, chain: self.build_chain(root, fi, &parent) });
             }
             order.push((fi, first_call.get()));
@@ -123,13 +124,13 @@ impl Checker<'_> {
         let bit = first_missing_bit(eff);
         let eff_name = bit.names().first().copied().unwrap_or("mem");
         let first_call = Cell::default();
-        let scan = BlameScan { ck: self, arena, from_mod, bit, recv_mem: None, eff_name,
+        let scan = BlameScan { ck: self, arena, from_mod, bit, missing: eff, recv_mem: None, eff_name,
             plain: false, global_init: true, first_call: Some(&first_call) };
         if let Some((span, reason)) = scan.expr(init, false) {
             return Some(EffectOrigin { span, reason, chain: Vec::new() });
         }
         let (span, fid) = first_call.get()?;
-        if let Some(mut orig) = self.blame_fn_effect(arena, fid.0 as usize, bit) {
+        if let Some(mut orig) = self.blame_fn_effect(arena, fid.0 as usize, eff) {
             if orig.chain.is_empty() { orig.chain.push(self.clean_fn_label(fid.0 as usize)); }
             return Some(orig);
         }
@@ -137,12 +138,12 @@ impl Checker<'_> {
     }
 
     pub(super) fn blame_std_recv_in_expr(&self, arena: &Arena, from_mod: usize, init: ExprId, recv: ExprId) -> Option<EffectOrigin> {
-        let scan = BlameScan { ck: self, arena, from_mod, bit: Effects::MEM, recv_mem: Some(recv),
-            eff_name: "mem", plain: false, global_init: false, first_call: None };
+        let scan = BlameScan { ck: self, arena, from_mod, bit: Effects::MEM, missing: Effects::MEM,
+            recv_mem: Some(recv), eff_name: "mem", plain: false, global_init: false, first_call: None };
         scan.expr(init, false).map(|(span, reason)| EffectOrigin { span, reason, chain: Vec::new() })
     }
 
-    fn direct_fn_trigger(&self, arena: &Arena, fi: usize, bit: Effects,
+    fn direct_fn_trigger(&self, arena: &Arena, fi: usize, bit: Effects, missing: Effects,
                          first_call: &Cell<Option<(Span, FnId)>>) -> Option<(Span, String)> {
         let fid = FnId(fi as u32);
         // Lowered adapters have no written operation to blame.
@@ -151,7 +152,8 @@ impl Checker<'_> {
             .or_else(|| self.fn_bodies.iter().find(|b| b.0.0 as usize == fi))?;
         let from_mod = self.fns[fi].module;
         let eff_name = bit.names().first().copied().unwrap_or("mem");
-        let scan = BlameScan { ck: self, arena, from_mod, bit, eff_name, recv_mem: self.std_recv_mem_sites.get(&fi).copied(),
+        let scan = BlameScan { ck: self, arena, from_mod, bit, missing, eff_name,
+            recv_mem: self.std_recv_mem_sites.get(&fi).copied(),
             plain: self.plain_effect(fi, bit), global_init: false, first_call: Some(first_call) };
         for &r in &body.2 { if let Some(hit) = scan.expr(r, false) { return Some(hit); } }
         if let Some(hit) = scan.stmts(&body.4, false) { return Some(hit); }
@@ -187,7 +189,8 @@ impl BlameScan<'_, '_> {
     fn cleanup_reason(&self, cf: FnId, kind: &str) -> String {
         let (structural, label) = self.cleanup_label(cf);
         let action = if structural { "of" } else { "calling" };
-        format!("{kind} {action} '{label}' requires {}", self.eff_name)
+        let effects = Effects(self.ck.fns[cf.0 as usize].effective_effects().0 & self.missing.0).format();
+        format!("{kind} {action} '{label}' requires {effects}")
     }
 
     fn foreign_std_field(&self, mut target: ExprId) -> Option<(StructId, String, Span)> {
