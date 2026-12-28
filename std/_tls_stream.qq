@@ -181,21 +181,35 @@ pkg RecordInput.accept(rx *tls13.TrafficState,wire str,
 // One absolute deadline covers header, body, skipped records and any control reply.
 pkg RecordInput.read_into(conn *net.TcpStream,rx,tx *tls13.TrafficState,peer_eof *bool,out *str.Buf,
  dl uint,keep_idle bool) uint!net|timeout|eof|badrec|badtag|badlen|seqovf|badtls uses io alloc net:
+ if *peer_eof: return 0
  rec byte[WIRE_CAP]
  start=out.len
  // Keep the transport only when the reader can start at the next record.
  ok=false
  defer {if !ok: conn.close()}
+ restore_blocking=!conn.nonblock
+ if restore_blocking: conn.set_nonblock(true)?
  while !*peer_eof&&out.len==start:
   // Only an idle wait between records can time out without losing wire bytes.
-  got=conn.read_once_deadline(rec[..5],dl) !timeout {ok=keep_idle;fail timeout}
+  got=conn.read_once_deadline(rec[..5],dl) !timeout {
+   if keep_idle {
+    if restore_blocking {conn.set_nonblock(false)?}
+    ok=true
+   }
+   fail timeout
+  }
   got>0 else eof
   if got<5: conn.read_exact_deadline(rec[got..5],dl)?
   n=wire_size(rec[..5] as str)?
-  conn.read_exact_deadline(rec[5..n],dl)?
+  // The header read lets us try the body once before polling again.
+  conn.read_after_poll(rec[5..n],dl,net.POLL_IN,true)?==n-5 else eof
   if accept(rx,rec[..n] as str,peer_eof,out)?:
    wn=seal_update(tx,rec[..])?
    _=conn.write_str_deadline(rec[..wn] as str,dl)?
+ // A failed mode restore closes the socket without publishing new plaintext or EOF.
+ if restore_blocking {
+  conn.set_nonblock(false) !net {out.truncate(start);*peer_eof=false;fail net}
+ }
  ok=true
  out.len-start
 
