@@ -38,20 +38,7 @@ _emit_fn_call(g *RGen,ex const *Expr,ei,ci const *ExprInfo,dst uint):
     g.a.li(A0, bk_util.norm_const(c0.v, g.sm.tys[p0]) & 0xffffffff); call_fn(g, fid); return
  rv_call.emit(g,ex,ei,ci,dst,if hs: f.ret else: NO,f.par_s,f.par_n)
 
-_emit_enum_call(g *RGen, ex Expr, ei ExprInfo, eid, vi, dst uint):
- en = g.sm.enums[eid]
- if !en.is_tagged { g.a.li(A0, vi); return }
- d = if dst != 0 && !fstr_push.ret_slot(g.sm, g.cur_fn, dst, &g.loc_off): dst else: alloc_tmp_ty(g, ei.ty)
- emit_zero_fp(g, d, en.size); g.a.li(T0, vi); st_fp_sc(g, T0, d, en.tag_ty())
- v = g.sm.evars[en.v_s + vi]
- for i..ex.ival:
-  if i >= v.f_n: break
-  vf = g.sm.vfields[v.f_s + g.sm.arg_slot(ei.ord_s, ei.ord_n, i)]; mf = g.tcur; av = g.sm.ctx.cargs[ex.d + i].val
-  if is_scalar(g.sm, vf.ty) { rv32_expr.emit_coerce(g, av, vf.ty, 0); st_val_fp(g, d - vf.off, vf.ty) }
-  else: rv32_expr.emit_coerce(g, av, vf.ty, d - vf.off)
-  reset_tmp(g, mf)
- if dst != 0 && d != dst { emit_copy_fp(g, dst, d, en.size); d = dst }
- fp_addr(g, A0, d)
+_emit_enum_call(g *RGen,ex Expr,ei ExprInfo,eid,vi,dst uint): rv_call.emit_enum(g,&ex,&ei,eid,vi,dst)
 
 _ev(g *RGen, ex Expr, i, to uint): rv32_expr.emit_coerce(g, g.sm.ctx.cargs[ex.d + i].val, to, 0)
 _ev_slot32(g *RGen, ex Expr, i, to uint) uint { _ev(g, ex, i, to); s = alloc_tmp(g, 4, 4); st_w_fp(g, A0, s); s }
