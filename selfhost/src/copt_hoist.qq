@@ -21,6 +21,7 @@ struct _Hoist:
  aff _Aff
 
 struct _Scan:
+ sites Vec<uint>
  g *CGen
  sm *Sema
  fid, iv, nloc, nstmts, nhoist uint
@@ -124,7 +125,35 @@ _mark_lhs_mut(sc *_Scan, id uint):
  if ex.kind == EK_FIELD && ei.rk == RK_FIELD && ei.r3 == 0 { _mark_lhs_mut(sc, ex.a); return }
  if ex.kind == EK_CAST && ei.ty == sc.sm.einfo[ex.b].ty: _mark_lhs_mut(sc, ex.b)
 
-_scan_body_ex(sc *_Scan, id uint):
+_bind(sc *_Scan,kind,id,lid uint):
+ if drop_plan.branch_act(sc.sm,kind,id)!=NO||_loc_has_drop(sc.sm,sc.fid,lid): sc.ok=false
+ elif lid<sc.nloc: sc.lflags[lid]|=_LF_MUT
+
+_scan_if(sc *_Scan,id uint) uses alloc:
+ sm=sc.sm;d=sm.ctx.ifs[id]
+ if d.has_bind: _bind(sc,drop_plan.BR_IF,id,sm.if_var[id])
+ _scan_body_ex(sc,d.cond);_scan_body_blk(sc,d.th_s,d.th_n)
+ for j..d.el_n:
+  i=d.el_s+j;el=sm.ctx.elifs[i]
+  if el.has_bind: _bind(sc,drop_plan.BR_ELIF,i,sm.elif_var[i])
+  _scan_body_ex(sc,el.cond);_scan_body_blk(sc,el.b_s,el.b_n)
+ _scan_body_blk(sc,d.eb_s,d.eb_n)
+
+_scan_match(sc *_Scan,test_id,start,n uint) uses alloc:
+ sm=sc.sm;_scan_body_ex(sc,test_id)
+ for i..n:
+  ai=start+i;ar=sm.ctx.arms[ai]
+  if drop_plan.branch_act(sm,drop_plan.BR_MATCH,ai)!=NO||drop_plan.match_drops_of(sm,ai).1>0 {sc.ok=false;return}
+  if ar.p_n>0:
+   p=sm.pinfo[ar.p_s]
+   if !p.is_const:
+    for bi..p.b_n:
+     vid=sm.pbinds[p.b_s+bi].var_id
+     if _loc_has_drop(sm,sc.fid,vid) {sc.ok=false;return}
+     if vid<sc.nloc: sc.lflags[vid]|=_LF_MUT
+  _scan_body_blk(sc,ar.b_s,ar.b_n)
+
+_scan_body_ex(sc *_Scan,id uint) uses alloc:
  if !sc.ok || id == NO: return
  sm = sc.sm; ex = sm.ctx.exprs[id]; ei = sm.einfo[id]; k = ex.kind
  if drop_plan.has_temp(sm, id) || drop_plan.expr_acts(sm, id).1 > 0 || ei.fallible || ei.rk == RK_CLOSURE { sc.ok = false; return }
@@ -132,7 +161,8 @@ _scan_body_ex(sc *_Scan, id uint):
  if k <= EK_NONE || k == EK_DOTIDENT || k == EK_IDENT: return
  if k in EK_UNARY, EK_CAST { _scan_body_ex(sc, ex.b); return }
  if k in EK_DEREF, EK_ADDROF, EK_FIELD { _scan_body_ex(sc, ex.a); return }
- if k in EK_BINARY, EK_COALESCE, EK_INDEX:
+ if k in EK_BINARY,EK_COALESCE,EK_INDEX:
+  if k==EK_INDEX&&!ex.flag&&sm.ty_size(ei.ty)!=0&&cgen_rt.idx_needs_chk(sc.g,id,ex): sc.sites.push(id)
   _scan_body_ex(sc, if k == EK_BINARY: ex.b else: ex.a)
   _scan_body_ex(sc, if k == EK_BINARY: ex.c else: ex.b); return
  if k == EK_SLICE { _scan_body_ex(sc, ex.a); _scan_body_ex(sc, ex.b); _scan_body_ex(sc, ex.c); return }
@@ -141,33 +171,15 @@ _scan_body_ex(sc *_Scan, id uint):
  if k == EK_STRUCT { for i..ex.c: _scan_body_ex(sc, sm.ctx.lfields[ex.b + i].val); return }
  if k == EK_CALL:
   ci = sm.einfo[ex.a]; crk = ci.rk
-  if crk == RK_METHOD && sm.ctx.exprs[ex.a].kind == EK_FIELD { _scan_body_ex(sc, sm.ctx.exprs[ex.a].a) }
-  elif crk == RK_IFACE_CALL && sm.ctx.exprs[ex.a].kind == EK_FIELD { _scan_body_ex(sc, sm.ctx.exprs[ex.a].a) }
+  if (crk in RK_METHOD,RK_IFACE_CALL)&&sm.ctx.exprs[ex.a].kind==EK_FIELD: _scan_body_ex(sc,sm.ctx.exprs[ex.a].a)
   elif !(crk in RK_FN, RK_BUILTIN, RK_EXTERN, RK_ENUM_VAL) { _scan_body_ex(sc, ex.a) }
   for i..ex.ival: _scan_body_ex(sc, sm.ctx.cargs[ex.d + i].val)
   return
- if k == EK_IF:
-  d = sm.ctx.ifs[ex.a]
-  if d.has_bind { if drop_plan.branch_act(sm, drop_plan.BR_IF, ex.a) != NO || _loc_has_drop(sm, sc.fid, sm.if_var[ex.a]) { sc.ok = false; return }; vid = sm.if_var[ex.a]; if vid < sc.nloc: sc.lflags[vid] |= _LF_MUT }
-  _scan_body_ex(sc, d.cond); _scan_body_blk(sc, d.th_s, d.th_n)
-  for i..d.el_n:
-   el = sm.ctx.elifs[d.el_s + i]
-   if el.has_bind { if drop_plan.branch_act(sm, drop_plan.BR_ELIF, d.el_s + i) != NO || _loc_has_drop(sm, sc.fid, sm.elif_var[d.el_s + i]) { sc.ok = false; return }; vid = sm.elif_var[d.el_s + i]; if vid < sc.nloc: sc.lflags[vid] |= _LF_MUT }
-   _scan_body_ex(sc, el.cond); _scan_body_blk(sc, el.b_s, el.b_n)
-  _scan_body_blk(sc, d.eb_s, d.eb_n); return
- if k == EK_MATCH:
-  _scan_body_ex(sc, ex.a)
-  for i..ex.c:
-   ai = ex.b + i; ar = sm.ctx.arms[ai]
-   if drop_plan.branch_act(sm, drop_plan.BR_MATCH, ai) != NO || drop_plan.match_drops_of(sm, ai).1 > 0 { sc.ok = false; return }
-   if ar.p_n > 0:
-    pi0 = sm.pinfo[ar.p_s]
-    if !pi0.is_const { for bi..pi0.b_n { vid = sm.pbinds[pi0.b_s + bi].var_id; if _loc_has_drop(sm, sc.fid, vid) { sc.ok = false; return }; if vid < sc.nloc: sc.lflags[vid] |= _LF_MUT } }
-   _scan_body_blk(sc, ar.b_s, ar.b_n)
-  return
- if k == EK_TRUST: _scan_body_blk(sc, ex.a, ex.b)
+ if k==EK_IF: _scan_if(sc,ex.a)
+ elif k==EK_MATCH: _scan_match(sc,ex.a,ex.b,ex.c)
+ elif k==EK_TRUST: _scan_body_blk(sc,ex.a,ex.b)
 
-_scan_body_blk(sc *_Scan, s, n uint):
+_scan_body_blk(sc *_Scan,s,n uint) uses alloc:
  sm = sc.sm
  for i..n:
   if !sc.ok: return
@@ -203,24 +215,8 @@ _scan_body_blk(sc *_Scan, s, n uint):
    _scan_body_ex(sc, st.a)
   elif k in SK_EXPR, SK_RETURN: _scan_body_ex(sc, st.a)
   elif k == SK_GUARD { _scan_body_ex(sc, st.a); if st.b == GK_RETURN: _scan_body_ex(sc, st.c) }
-  elif k == SK_IF:
-   d = sm.ctx.ifs[st.a]
-   if d.has_bind { if drop_plan.branch_act(sm, drop_plan.BR_IF, st.a) != NO || _loc_has_drop(sm, sc.fid, sm.if_var[st.a]) { sc.ok = false; return }; vid = sm.if_var[st.a]; if vid < sc.nloc: sc.lflags[vid] |= _LF_MUT }
-   _scan_body_ex(sc, d.cond); _scan_body_blk(sc, d.th_s, d.th_n)
-   for j..d.el_n:
-    el = sm.ctx.elifs[d.el_s + j]
-    if el.has_bind { if drop_plan.branch_act(sm, drop_plan.BR_ELIF, d.el_s + j) != NO || _loc_has_drop(sm, sc.fid, sm.elif_var[d.el_s + j]) { sc.ok = false; return }; vid = sm.elif_var[d.el_s + j]; if vid < sc.nloc: sc.lflags[vid] |= _LF_MUT }
-    _scan_body_ex(sc, el.cond); _scan_body_blk(sc, el.b_s, el.b_n)
-   _scan_body_blk(sc, d.eb_s, d.eb_n)
-  elif k == SK_MATCH:
-   _scan_body_ex(sc, st.a)
-   for j..st.c:
-    ai = st.b + j; ar = sm.ctx.arms[ai]
-    if drop_plan.branch_act(sm, drop_plan.BR_MATCH, ai) != NO || drop_plan.match_drops_of(sm, ai).1 > 0 { sc.ok = false; return }
-    if ar.p_n > 0:
-     pi0 = sm.pinfo[ar.p_s]
-     if !pi0.is_const { for bi..pi0.b_n { vid = sm.pbinds[pi0.b_s + bi].var_id; if _loc_has_drop(sm, sc.fid, vid) { sc.ok = false; return }; if vid < sc.nloc: sc.lflags[vid] |= _LF_MUT } }
-    _scan_body_blk(sc, ar.b_s, ar.b_n)
+  elif k==SK_IF: _scan_if(sc,st.a)
+  elif k==SK_MATCH: _scan_match(sc,st.a,st.b,st.c)
   elif k == SK_TRUST: _scan_body_blk(sc, st.a, st.b)
 
 _is_inv_u64(sc *_Scan, id, d uint) bool:
@@ -262,9 +258,7 @@ _parse_aff(sc *_Scan, id, neg, d uint, a *_Aff) bool:
  false
 
 _try_collect_idx(sc *_Scan, id uint):
- if sc.nhoist >= _MAX_HOIST: return
- sm = sc.sm; ex = sm.ctx.exprs[id]; ei = sm.einfo[id]
- if ex.flag || sm.ty_size(ei.ty) == 0 || !cgen_rt.idx_needs_chk(sc.g, id, ex): return
+ sm=sc.sm;ex=sm.ctx.exprs[id]
  be = sm.ctx.exprs[ex.a]; bei = sm.einfo[ex.a]
  if be.kind != EK_IDENT || bei.rk != RK_LOCAL || bei.r1 >= sc.nloc || sc.lflags[bei.r1] != 0: return
  bt = bei.ty; bty = sm.tys[bt]; vbe = sm.vec_buf_elem(bt)
@@ -279,50 +273,6 @@ _try_collect_idx(sc *_Scan, id uint):
  if !_parse_aff(sc, ex.b, 0, 0, &aff): return
  sc.items[sc.nhoist] = _Hoist{eid=id base_lid=bei.r1 base_kind=bkind arr_len=alen aff=aff}
  sc.nhoist++
-
-_collect_ex(sc *_Scan, id uint):
- if id == NO || sc.nhoist >= _MAX_HOIST: return
- sm = sc.sm; ex = sm.ctx.exprs[id]; k = ex.kind
- if k <= EK_NONE || k == EK_DOTIDENT || k == EK_IDENT: return
- if k == EK_INDEX:
-  _try_collect_idx(sc, id)
-  _collect_ex(sc, ex.a); _collect_ex(sc, ex.b); return
- if k in EK_UNARY, EK_CAST { _collect_ex(sc, ex.b); return }
- if k in EK_DEREF, EK_ADDROF, EK_FIELD { _collect_ex(sc, ex.a); return }
- if k in EK_BINARY, EK_COALESCE { _collect_ex(sc, if k == EK_BINARY: ex.b else: ex.a); _collect_ex(sc, if k == EK_BINARY: ex.c else: ex.b); return }
- if k == EK_SLICE { _collect_ex(sc, ex.a); _collect_ex(sc, ex.b); _collect_ex(sc, ex.c); return }
- if k in EK_CHAINED, EK_ARRAY { for i..ex.b: _collect_ex(sc, sm.ctx.ids[ex.a + i]); return }
- if k == EK_IN { _collect_ex(sc, ex.a); for i..ex.c: _collect_ex(sc, sm.ctx.ids[ex.b + i]); return }
- if k == EK_STRUCT { for i..ex.c: _collect_ex(sc, sm.ctx.lfields[ex.b + i].val); return }
- if k == EK_CALL:
-  ci = sm.einfo[ex.a]; crk = ci.rk
-  if (crk == RK_METHOD || crk == RK_IFACE_CALL) && sm.ctx.exprs[ex.a].kind == EK_FIELD { _collect_ex(sc, sm.ctx.exprs[ex.a].a) }
-  elif !(crk in RK_FN, RK_BUILTIN, RK_EXTERN, RK_ENUM_VAL) { _collect_ex(sc, ex.a) }
-  for i..ex.ival: _collect_ex(sc, sm.ctx.cargs[ex.d + i].val)
-  return
- if k == EK_IF:
-  d = sm.ctx.ifs[ex.a]; _collect_ex(sc, d.cond); _collect_blk(sc, d.th_s, d.th_n)
-  for i..d.el_n { el = sm.ctx.elifs[d.el_s + i]; _collect_ex(sc, el.cond); _collect_blk(sc, el.b_s, el.b_n) }
-  _collect_blk(sc, d.eb_s, d.eb_n); return
- if k == EK_MATCH { _collect_ex(sc, ex.a); for i..ex.c { ar = sm.ctx.arms[ex.b + i]; _collect_blk(sc, ar.b_s, ar.b_n) }; return }
- if k == EK_TRUST: _collect_blk(sc, ex.a, ex.b)
-
-_collect_blk(sc *_Scan, s, n uint):
- sm = sc.sm
- for i..n:
-  if sc.nhoist >= _MAX_HOIST: return
-  st = sm.ctx.stmts[sm.ctx.ids[s + i]]; k = st.kind
-  if k in SK_EXPR, SK_RETURN, SK_INCDEC, SK_WITH: _collect_ex(sc, st.a)
-  elif k == SK_DECL: _collect_ex(sc, st.b)
-  elif k == SK_ASSIGN { _collect_ex(sc, st.a); _collect_ex(sc, st.c) }
-  elif k == SK_UNPACK: _collect_ex(sc, st.c)
-  elif k == SK_GUARD { _collect_ex(sc, st.a); if st.b == GK_RETURN: _collect_ex(sc, st.c) }
-  elif k == SK_IF:
-   d = sm.ctx.ifs[st.a]; _collect_ex(sc, d.cond); _collect_blk(sc, d.th_s, d.th_n)
-   for j..d.el_n { el = sm.ctx.elifs[d.el_s + j]; _collect_ex(sc, el.cond); _collect_blk(sc, el.b_s, el.b_n) }
-   _collect_blk(sc, d.eb_s, d.eb_n)
-  elif k == SK_MATCH { _collect_ex(sc, st.a); for j..st.c { ar = sm.ctx.arms[st.b + j]; _collect_blk(sc, ar.b_s, ar.b_n) } }
-  elif k == SK_TRUST: _collect_blk(sc, st.a, st.b)
 
 _expr_same(sm *Sema, a, b uint) bool:
  if a == b: return true
@@ -363,14 +313,19 @@ try_hoist_range(g *CGen, st Stmt, si tys.StmtInfo, et uint) bool uses alloc mem:
  sc = _Scan{=g sm fid=g.cur_fn iv nloc=f.nlocals ok=true lflags=vec.zeros<byte>(f.nlocals)}
  _scan_body_blk(&sc, st.c, st.d)
  if !sc.ok || sc.lflags[iv] != 0: return false
- // Address flags only reject candidates, so an empty preliminary set needs no function scan.
- _collect_blk(&sc, st.c, st.d)
- if sc.nhoist == 0: return false
- sc.nhoist = 0
- mark_addrs(&sc.lflags, sm, f)
- if sc.lflags[iv] != 0: return false
- _collect_blk(&sc, st.c, st.d)
- if sc.nhoist == 0: return false
+ // Wait for all mutations before matching. Address flags can only eliminate
+ // candidates, so start the final pass at the first provisional hit.
+ for i..sc.sites.len:
+  _try_collect_idx(&sc,sc.sites[i])
+  if sc.nhoist==0: continue
+  mark_addrs(&sc.lflags,sm,f)
+  if sc.lflags[iv]!=0: return false
+  sc.nhoist=0
+  for j in i..sc.sites.len:
+   _try_collect_idx(&sc,sc.sites[j])
+   if sc.nhoist==_MAX_HOIST: break
+  break
+ if sc.nhoist==0: return false
  // Deduplicate runtime guards while eliding every matching index expression in the fast loop.
  uniq uint[16]; st_tm uint[16]; en_tm uint[16]; nu = 0; need_span = false
  for i..sc.nhoist:
