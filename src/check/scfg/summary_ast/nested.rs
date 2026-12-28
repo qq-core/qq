@@ -1,5 +1,6 @@
 //! Concrete closure values retain their capture bindings through local copies and joins.
 use super::*;
+use super::super::summary::InvokeArg;
 
 impl Walk<'_> {
     pub(super) fn closure_mask(&mut self, id: ExprId) -> Mask {
@@ -145,6 +146,25 @@ impl Walk<'_> {
                 if e.arena_src { src = self.arena_mask(src); }
                 if dst >= base { self.capture_store(thunk.0, e.dst_slot, capture, src); }
                 else { self.add_edges(actual, src); }
+            }
+        }
+    }
+
+    pub(super) fn record_invoke_args(&mut self, callback: Mask, callback_expr: ExprId, callback_arg: u32,
+                          source: Mask, source_expr: ExprId) {
+        let callback_slots: Vec<_> = self.origins.slots(callback.0, callback.1, callback.5).map(|(slot, _)| slot).collect();
+        let source_slots: Vec<_> = self.origins.slots(source.0, source.1, source.5).map(|(slot, _)| slot).collect();
+        for callback_slot in callback_slots {
+            for &source_slot in &source_slots {
+                let invoke = InvokeArg {
+                    callback_slot,
+                    callback_path: self.store_path(callback_expr, callback_slot),
+                    callback_arg,
+                    source_slot,
+                    source_path: self.source_path(source_expr, source_slot, 0),
+                };
+                let row = &mut self.sum.invoke_args[self.fid as usize];
+                if !row.contains(&invoke) { row.push(invoke); row.sort_unstable(); }
             }
         }
     }
