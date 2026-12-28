@@ -45,7 +45,7 @@ pkg next_grapheme(s str,pos *uint) ?str!badutf8:
   i++
   if s[start]=='\r'&&s[i]=='\n': i++
  else:
-  first=unicode.next(s,&i)? else return none
+  let first=unicode.next(s,&i)? else: return none
   if i<s.len: i=_end(s,i,first)
  *pos=i
  s[start..i]

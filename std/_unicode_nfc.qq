@@ -95,7 +95,7 @@ _normalize(s str,i uint) str.Buf!badutf8 uses alloc:
  if i>0 {last=i-1;prev=s[last]}
  while i<s.len:
   offset=i
-  cp=unicode.next(s,&i)? else break
+  let cp=unicode.next(s,&i)? else: break
   v=if cp<0xc0: 0 else: c.value(cp)
   if v==0||v==c.MAPPED:
    last=offset;prev=cp;mapped=v!=0
