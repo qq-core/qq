@@ -14,7 +14,7 @@ from mir_wasm_exports import check as check_wasm_exports
 from test_shared_mir import DATA, MASK, ROOT, SOURCE, expected, run
 from test_verify_programs import source_facts, verify as verify_program
 from verify_output import PROBE_QQ, parse_elf64_text, text_entry_word
-from wasm_parity import function_count, hosted, quoted
+from wasm_parity import HOST, HOST_START, function_count, hosted, quoted, run_wast
 from wasm_wasi import imports
 
 
@@ -254,16 +254,41 @@ def native(tmp, verifier, probe, src, rows, arch, target, budget, caller, flags,
         print(f"{arch} verified {len(types)} leaves and passed {len(rows)} calls with {regs} registers", flush=True)
 
 
+def check_wast_counts(tmp, wasmtime):
+    guest = '(module $guest (func (export "value") (result i32) i32.const 7) (func (export "stop") unreachable))'
+    success = '(assert_return (invoke $guest "value") (i32.const 7))'
+    trapped = '(assert_trap (invoke $guest "stop") "unreachable")'
+    observed = '(assert_return (invoke $host "state") (i32.const 0) (i32.const 0) (i32.const 0))'
+    prefix = (HOST, guest)
+    checks = (success, observed, trapped, observed)
+    run_wast(wasmtime, tmp / "observed.wast", prefix + checks, 2)
+    for name, runner, body, message in (
+        ("silent", "true", checks, "expected 2 completed Wasm checks"),
+        ("missing-call", wasmtime, checks[1:], "expected 2 guest assertions, got 1"),
+        ("extra-call", wasmtime, checks + (success,), "expected 2 guest assertions, got 3"),
+        ("missing-observation", wasmtime, checks[:-1], "expected 2 completed Wasm checks"),
+        ("extra-observation", wasmtime, checks + (observed,), "expected 2 completed Wasm checks"),
+    ):
+        try:
+            run_wast(runner, tmp / f"{name}.wast", prefix + body, 2)
+        except ValueError as error:
+            if message not in str(error):
+                raise
+        else:
+            raise ValueError(f"Wasm runner accepted the {name} control")
+    print("Wasm checked two calls and rejected five incomplete or duplicated checks", flush=True)
+
+
 def wasm(tmp, verifier, probe, src, rows, wasmtime):
     # Misalign the view descriptors and place the last byte at the
     # memory boundary. A missing check must not pass as a runtime trap.
     end = 65536
     views = struct.pack("<QQQQ", end - len(DATA), len(DATA), end, 0)
-    host = f"""(module $host
+    host = HOST_START + f"""
  (memory (export "memory") 1)
  (global $reason (mut i32) (i32.const 0))
  (func (export "trap") (param i32) local.get 0 global.set $reason)
- (func (export "last") (result i32) global.get $reason i32.const 0 global.set $reason)
+ (func (export "last") (result i32) call $observe global.get $reason i32.const 0 global.set $reason)
  (data (i32.const 65) {quoted(views)})
  (data (i32.const 128) {quoted(RECORD_DATA)})
  (data (i32.const {end - len(DATA)}) {quoted(DATA)}))
@@ -284,8 +309,7 @@ def wasm(tmp, verifier, probe, src, rows, wasmtime):
                          f"(assert_return {call} (i64.const {value}))")
             reason = trap if mode == "wasm" else 0
             lines.append(f'(assert_return (invoke $host "last") (i32.const {reason}))')
-        wast.write_text("\n".join(lines) + "\n")
-        run(wasmtime, "wast", wast)
+        run_wast(wasmtime, wast, lines, len(rows))
         print(f"{mode} verified {len(types)} leaves and passed {len(rows)} calls with {regs} registers", flush=True)
 
 
@@ -330,6 +354,7 @@ def main():
         parser.error("the MIR probe requires an x86-64 Linux host")
     with tempfile.TemporaryDirectory(prefix="qq_typed_") as td:
         tmp = Path(td).resolve()
+        check_wast_counts(tmp, args.wasmtime)
         verifier, driver = tmp / "verify", tmp / "check_mir.qq"
         driver.write_text(PROBE_QQ)
         build = (args.qq.resolve(), "build", "--release", "--verify-output", "-t", "x86_64-linux")

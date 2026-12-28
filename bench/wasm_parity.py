@@ -1,5 +1,6 @@
 """Observe integer output, errors and traps in standalone Wasm programs through Wasmtime."""
 import json
+import re
 
 from direct_host import unique_fields
 from wasm_wasi import imports, leb, name, run, sections
@@ -18,9 +19,39 @@ def function_count(data):
     raise ValueError("missing Wasm function section")
 
 
+# Wasmtime can exit silently on a successful script. Count the host checks that
+# followed the calls, including traps, and report the total after all assertions.
+HOST_START = """(module $host
+ (import "spectest" "print_i32" (func $print_count (param i32)))
+ (global $checked (mut i32) (i32.const 0))
+ (func $observe global.get $checked i32.const 1 i32.add global.set $checked)
+ (func (export "finish") global.get $checked call $print_count)"""
+
+
+ASSERT_INVOKE = re.compile(r'^\(assert_(?:return|trap) \(invoke (\$\S+) "([^"]+)"', re.M)
+
+
+def run_wast(wasmtime, wast, lines, cases):
+    if cases <= 0:
+        raise ValueError(f"{wast} requires at least one Wasm call")
+    # A missing successful call can leave the expected zero host state. Check
+    # the generated guest assertions separately from the observed host checks.
+    script = "\n".join(lines)
+    calls = sum(target != "$host" and name not in ("__qq_init", "qq_last_err")
+                for target, name in ASSERT_INVOKE.findall(script))
+    if calls != cases:
+        raise ValueError(f"{wast} expected {cases} guest assertions, got {calls}")
+    wast.write_text(script + '\n(invoke $host "finish")\n', encoding="utf-8")
+    result = run([wasmtime, "wast", wast])
+    expected = f"{cases}: i32\n".encode()
+    if (result.returncode, result.stdout, result.stderr) != (0, expected, b""):
+        raise ValueError(f"{wast} expected {cases} completed Wasm checks, got exit {result.returncode}, "
+                         f"stdout {result.stdout!r}, stderr {result.stderr!r}")
+
+
 # Keep the sign separately. The same i64 bits can print as -1 or 18446744073709551615.
 # A real host stops at the trap. Invalidate the reason if guest code prints after the callback returns.
-HOST = """(module $host
+HOST = HOST_START + """
  (memory 1)
  (global $argc (mut i32) (i32.const 0))
  (global $count (mut i32) (i32.const 0))
@@ -39,7 +70,8 @@ HOST = """(module $host
   global.get $count i32.const 1 i32.add global.set $count)
  (func (export "print_u64") (param i64) local.get 0 i32.const 0 call $print)
  (func (export "print_i64") (param i64) local.get 0 local.get 0 i64.const 0 i64.lt_s call $print)
- (func (export "state") (result i32 i32 i32) global.get $count global.get $reason global.get $traps)
+ (func (export "state") (result i32 i32 i32)
+  call $observe global.get $count global.get $reason global.get $traps)
  (func (export "line") (param i32) (result i64 i32)
   local.get 0 i32.const 4 i32.shl i64.load local.get 0 i32.const 4 i32.shl i32.load offset=8))
 (register "env" $host)"""
@@ -98,8 +130,4 @@ def hosted(path, data, cases, wasmtime):
             number = int(value)
             lines.append(f'(assert_return (invoke $host "line" (i32.const {i})) '
                          f'(i64.const {number}) (i32.const {int(number < 0)}))')
-    wast = path.with_suffix(".wast")
-    wast.write_text("\n".join(lines) + "\n")
-    result = run([wasmtime, "wast", wast])
-    if result.returncode or result.stderr:
-        raise ValueError(f"{path} Wasmtime failed: {result.stdout!r} {result.stderr!r}")
+    run_wast(wasmtime, path.with_suffix(".wast"), lines, len(cases))

@@ -5,7 +5,7 @@ import subprocess
 
 from test_shared_mir import run
 from verify_receipts import check_receipt_schema
-from wasm_parity import HOST, function_count, quoted
+from wasm_parity import HOST, function_count, quoted, run_wast
 from wasm_wasi import imports, name, sections
 
 SOURCE = """pub divide(a,d uint,enabled bool) uint:
@@ -65,9 +65,7 @@ def execute(path, target, wasmtime):
                      f"(assert_return {call} ({ty}.const {result}))")
         lines.append(f'(assert_return (invoke $host "state") (i32.const 0) '
                      f"(i32.const {trap}) (i32.const {int(bool(trap))}))")
-    wast = path.with_suffix(".wast")
-    wast.write_text("\n".join(lines) + "\n")
-    run(wasmtime, "wast", wast)
+    run_wast(wasmtime, path.with_suffix(".wast"), lines, len(CASES))
 
 
 def check(tmp, qq, driver, verify, wasmtime):
