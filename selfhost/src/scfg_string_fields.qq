@@ -48,8 +48,7 @@ pkg sibling_backing(cfg const *Scfg,st const *ScfgState,field uint,moved ?*Sema=
 
 // The evaluated address reaches the field itself. The remaining loans name siblings.
 pkg addressed_scalar_vector(sm *Sema,cfg const *Scfg,st const *ScfgState,eid,key uint) bool:
- tag=key_field_tag(key)
- if st.saturated||key_root_kind(key)!=SC_ROOT_LOCAL||tag==0||tag>31: return false
+ if st.saturated||key_root_kind(key)!=SC_ROOT_LOCAL||key_field_tag(key)==0||saturated_path(key): return false
  if eid>=sm.einfo.len||sm.ctx.exprs[eid].kind!=EK_ADDROF: return false
  field=sm.ctx.exprs[sm.ctx.exprs[eid].a]
  if field.kind!=EK_FIELD||sm.ctx.exprs[field.a].kind!=EK_IDENT: return false

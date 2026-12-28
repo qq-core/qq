@@ -120,6 +120,15 @@ append(out *Vec<uint>) uses alloc: out.push(9)
 ''' + reader
     for field, expected in (("spare", []), ("out", [("E132", 10, 2)])):
         yield "vector_field_call_" + field, call + f" append_read(&work.out,work.{field}.as_const_slice())\n", expected
+    for index in (31, 64):
+        padding = ",".join(f"p{i}" for i in range(index - 1))
+        wide = prefix.replace("out Vec<uint>", f"{padding} uint, out Vec<uint>")
+        wide += "read(item *Item) uint uses alloc:\n"
+        wide += " work=Work{=item out=vec.from<uint>([7]) spare=vec.from<uint>([11])}\n"
+        for field in ("spare", "out"):
+            text = wide + f" loan=work.{field}.as_const_slice()\n" + append + " loan[0]+work.item.data[1]\n"
+            expected = [("E130", 9, 2)] if field == "out" else []
+            yield f"vector_field_{index}_{field}", text, expected
 
 
 def report(binary, source):

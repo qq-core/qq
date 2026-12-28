@@ -128,7 +128,7 @@ fn input_string_field(c: &Checked, cfg: &Scfg, st: &State, sid: StructId, key: u
 
 // The evaluated address reaches the field itself. The remaining loans name siblings.
 fn addressed_scalar_vector(c: &Checked, cfg: &Scfg, st: &State, eid: u32, key: u64) -> bool {
-    if st.saturated || root_kind(key) != SC_ROOT_LOCAL || !(1..=31).contains(&field_tag(key)) { return false; }
+    if st.saturated || root_kind(key) != SC_ROOT_LOCAL || field_tag(key) == 0 || saturated_path(key) { return false; }
     let Some((Expr::AddrOf(field), _)) = c.program.arena.exprs.get(eid as usize) else { return false; };
     let Expr::Field { base, .. } = c.program.arena.get_expr(*field).0 else { return false; };
     if !matches!(c.program.arena.get_expr(*base).0, Expr::Ident(_))
