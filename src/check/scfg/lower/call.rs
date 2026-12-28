@@ -51,6 +51,13 @@ impl Walker<'_> {
         }
     }
 
+    // An explicit close consumes this operand's own cleanup entry in evaluation order.
+    fn take_close_temp(&mut self, id: ExprId) -> Option<u32> {
+        let start = self.temp_base;
+        let index = self.temp_drops.get(start..)?.iter().rposition(|&(expr, _)| expr == id)?;
+        Some(self.temp_drops.remove(start + index).1)
+    }
+
     pub(super) fn call(&mut self, id: ExprId, callee: ExprId, args: &[CallArg]) -> u32 {
         let (name, recv) = match self.expr(callee) {
             Expr::Ident(n) => (n.as_str(), None),
@@ -73,11 +80,12 @@ impl Walker<'_> {
         let mut call = match name {
             _ if summary::closes_value(self.c, id.0) => {
                 let p = if let Some(base) = recv {
-                    self.bind_temp(base, cal)
+                    self.take_close_temp(base).unwrap_or_else(|| self.bind_temp(base, cal))
                 } else if place != SC_NO { place
                 } else if let Some(a) = args::actual_args(self.c, id.0).next() {
                     match self.expr(a.expr) {
-                        Expr::AddrOf(x) => self.bind_temp(*x, self.cfg.values[start as usize]),
+                        Expr::AddrOf(x) => self.take_close_temp(*x)
+                            .unwrap_or_else(|| self.bind_temp(*x, self.cfg.values[start as usize])),
                         _ => self.source_place(a.expr, self.cfg.values[start as usize]),
                     }
                 } else { cal };

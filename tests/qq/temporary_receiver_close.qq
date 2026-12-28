@@ -1,0 +1,28 @@
+mut trace=0
+
+struct Leaf: digit uint
+
+Leaf.close() uses state: trace=trace*10+digit
+make(n uint) Leaf: Leaf{n}
+fresh(ok bool) Leaf!absent:
+ ok else absent
+ Leaf{3}
+finish(ok bool)!absent uses state: fresh(ok)?.close()
+
+test "temporary receivers close once":
+ trace=0
+ make(1).close()
+ Leaf{2}.close()
+ finish(false) !absent: assert(trace==12)
+ finish(true) !absent: assert(false)
+ assert(trace==123)
+ if true:
+  named=make(4)
+  named.close()
+ assert(trace==1234)
+
+test "drop_val closes addressed temporaries once":
+ trace=0
+ drop_val(&make(1))
+ drop_val(&Leaf{2})
+ assert(trace==12)

@@ -57,6 +57,19 @@ Pair.put(a,b const []byte): left=a
 f() uint uses alloc { p=Pair{"",""}; p.put(b=f"B{2}" a=f"A{1}"); p.left.len }
 """,
 }
+EXPLICIT_CLOSE = {"explicit_temporary_close": """mut value uint=0
+struct Owner: digit uint
+Owner.close() uses state: value+=digit
+make(n uint) Owner: Owner{n}
+borrow_value() const *uint uses state: &value
+struct Result: cleanup void, pointer const *uint
+method() uint uses state:
+ r=Result{cleanup=make(1).close() pointer=borrow_value()}
+ *r.pointer
+free() uint uses state:
+ r=Result{cleanup=drop_val(&make(2)) pointer=borrow_value()}
+ *r.pointer
+"""}
 MATRIX_TERMS = ("temp_branch", "temp_recv", "receiver_format", "pending_receiver",
                 "projected_owner", "projected_temp")
 
@@ -106,7 +119,8 @@ def main(argv=None):
         parser.error("Stage 0 and Selfhost must be distinct executables")
     environment = dict(os.environ, QQ_STD=str(ROOT / "std"))
     selected = [(name, source, (), reject) for name, (source, reject) in CASES.items()]
-    selected.extend((name, content, (), None) for name, content in FORMATTED.items())
+    selected.extend((name, content, (), None) for group in (FORMATTED, EXPLICIT_CLOSE)
+                    for name, content in group.items())
     forwarded = {"format_argument_external", "format_argument_forwarded", "format_argument_web"}
     selected.extend((case.name, case.code, case.check_flags, None) for case in build_cases()
                     if case.name in forwarded or any(term in case.name for term in MATRIX_TERMS))
@@ -132,7 +146,11 @@ def main(argv=None):
                             issues.append([label, "ordinary policy", bool(expected), rejects])
                         if not rejects and (not data["ok"] or data["safety_cfg_shadow"]["findings_count"]):
                             issues.append([label, "accepted control"])
-                    if name in FORMATTED or name in forwarded:
+                    if name in EXPLICIT_CLOSE:
+                        cutover[label] = check(binary, source, flags, environment, cutover=True)
+                        if not cutover[label]["ok"]:
+                            issues.append([label, "explicit temporary close", primary(cutover[label], source)])
+                    elif name in FORMATTED or name in forwarded:
                         cutover[label] = check(binary, source, flags, environment, cutover=True)
                         ordinary = primary(data, source)
                         found = primary(cutover[label], source)
@@ -147,7 +165,7 @@ def main(argv=None):
                             issues.append([label, "cutover diagnostics", str(expected), str(sites)])
                 except (AssertionError, KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
                     issues.append([label, str(error)])
-            if rejects is not None and len(results) == 2:
+            if (rejects is not None or name in EXPLICIT_CLOSE) and len(results) == 2:
                 try:
                     compare(*(data["safety_cfg_shadow"] for data in results.values()))
                     if any(data["safety_cfg_shadow"]["fns_widened"] for data in results.values()):

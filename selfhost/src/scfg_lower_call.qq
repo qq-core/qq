@@ -25,6 +25,20 @@ _args(w *LowerWalk,eid uint) uint uses alloc mem io:
   w.cfg.values[st+i]=val
  st
 
+// An explicit close consumes this operand's own cleanup entry in evaluation order.
+_take_close_temp(w *LowerWalk,eid uint) uint:
+ i=w.temp_drops.len
+ while i>w.temp_base:
+  i--
+  if w.temp_drops[i].expr!=eid: continue
+  place=w.temp_drops[i].place
+  while i+1<w.temp_drops.len:
+   w.temp_drops[i]=w.temp_drops[i+1]
+   i++
+  w.temp_drops.truncate(i)
+  return place
+ NO
+
 pkg lower(w *LowerWalk,eid uint) uint uses alloc mem io:
  ex=w.sm.ctx.exprs[eid];ce_id=call_callee_expr(w.sm,eid);ce=w.sm.ctx.exprs[ce_id]
  recv_p=NO;plain=fn_field(w.sm,ex.a)
@@ -42,7 +56,12 @@ pkg lower(w *LowerWalk,eid uint) uint uses alloc mem io:
   if is_tmp_r||is_m_call: recv_p=projected_owner(w,recv,recv_p,cal)
  nm=if plain: "" else: callee_name(w.sm,ce_id)
  if closes_value(w.sm,eid):
-  target=if recv!=NO: bind_temp(w,recv,cal) elif recv_p!=NO: recv_p else: close_target(w,eid,arg_s,cal)
+  target=NO
+  if recv!=NO: target=_take_close_temp(w,recv)
+  elif recv_p==NO&&ex.ival>0:
+   arg=w.sm.ctx.exprs[w.sm.ctx.cargs[ex.d].val]
+   if arg.kind==EK_ADDROF: target=_take_close_temp(w,arg.a)
+  if target==NO: target=if recv!=NO: bind_temp(w,recv,cal) elif recv_p!=NO: recv_p else: close_target(w,eid,arg_s,cal)
   usage=borrowed_payload(w,target)
   expr_op(w,SC_CLOSE,0,eid,dst,target,target,NO,0,0,usage)
  elif nm in "write","take","take_live","drop_in_place","drop_live":
