@@ -50,7 +50,7 @@ struct RaceState:
  rd_vcs Vec<Vc>
  rd_free Vec<uint>
  atomics Vec<AtomicEntry>
- at_cnt uint
+ at_cnt,at_occupied uint
 
 struct SchedCfg:
  seed,rng,sync_ops,burst,burst_lim,quantum,step_rem uint
@@ -191,6 +191,7 @@ _at_rehash(rs *RaceState,ncap uint) uses alloc mem:
   memcpy((&rs.atomics) as *byte,(&old) as const *byte,Vec<AtomicEntry>.size)
   memzero((&old) as *byte,Vec<AtomicEntry>.size)
  prev.close()
+ rs.at_occupied=rs.at_cnt
 
 _at_find(rs *RaceState,addr uint) uint:
  if rs.atomics.len==0: return NO
@@ -204,8 +205,11 @@ _at_find(rs *RaceState,addr uint) uint:
  NO
 
 _at_upsert(rs *RaceState,mem_base,addr uint,vc const *Vc) uses alloc mem:
- if rs.atomics.len==0: _at_rehash(rs,64)
- elif (rs.at_cnt+1) * 5>=rs.atomics.len * 3: _at_rehash(rs,rs.atomics.len * 2)
+ cap=rs.atomics.len
+ if cap==0: _at_rehash(rs,64)
+ elif (rs.at_cnt+1) * 5>=cap * 3: _at_rehash(rs,cap * 2)
+ // Keep vacant buckets even when most occupied buckets are tombstones.
+ elif rs.at_occupied>=cap - (cap>>2): _at_rehash(rs,cap)
  mask=rs.atomics.len - 1
  slot=_at_hash(addr) & mask
  tomb=NO
@@ -219,6 +223,7 @@ _at_upsert(rs *RaceState,mem_base,addr uint,vc const *Vc) uses alloc mem:
  rs.atomics[dst].addr=addr
  vc_copy(&rs.atomics[dst].vc,vc)
  rs.at_cnt++
+ if tomb==NO: rs.at_occupied++
  pg=(addr - mem_base)>>PAGE_SHIFT
  if pg < NUM_PAGES&&rs.at_page_cnt[pg] < 255: rs.at_page_cnt[pg]++
 
@@ -391,6 +396,26 @@ resolve_interleave(cli_n uint) (uint,uint) uses io:
   if ev=_parse_u_strict(es):
    if ev>=1&&ev <=100000: return (ev,NO)
  (1,NO)
+
+test "atomic history survives retired address churn":
+ rs=RaceState{}
+ base=4096
+ vc=Vc{}
+ vc.c[0]=17
+ _at_upsert(&rs,base,base,&vc)
+ for bucket..64:
+  addr=base+8
+  while (_at_hash(addr)&63)!=bucket: addr+=8
+  _at_upsert(&rs,base,addr,&vc)
+  _at_clear_range(&rs,base,addr,addr+8)
+  assert(_at_find(&rs,addr)==NO)
+ vc.c[0]=23
+ _at_upsert(&rs,base,base+8,&vc)
+ assert(rs.atomics.len==64)
+ anchor=_at_find(&rs,base)
+ fresh=_at_find(&rs,base+8)
+ assert(anchor!=NO&&fresh!=NO)
+ assert(rs.atomics[anchor].vc.c[0]==17&&rs.atomics[fresh].vc.c[0]==23)
 
 race_kind_name(k byte) str:
  if k==RACE_WW: "write-write"
