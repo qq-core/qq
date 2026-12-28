@@ -3,7 +3,7 @@
 /// - Pure no-op void inlining helper
 /// - Statement-level branchless `csel` if-conversion for `if`/`elif`/`else` chains
 
-import a64_asm.*;import a64_gen.*;import a64_reg.*;import ast.*;import tys.*;import a64_scalar
+import a64_asm.*;import a64_gen.*;import a64_reg.*;import ast.*;import tys.*;import a64_scalar;import consts
 
 struct DirectStore: ok bool, off, pty, sz uint
 
@@ -483,13 +483,10 @@ pkg const_u64_ext(sm *Sema, eid uint) bk_util.OptU uses mem:
     if ok1 && ok2: return bk_util.OptU{ok=true v=if (s1 == s2) == (op == BO_EQ): 1 else: 0}
     return bk_util.OptU{}
    if !sm.is_opt(lt) && !sm.is_opt(rt):
-    ut = sm.tys[sm.unify(lt, rt)]
+    ty=sm.unify(lt,rt);ut=sm.tys[ty]
     if ut.kind == K_INT || ut.kind == K_BOOL || (ut.kind == K_ENUM && !sm.enums[ut.a].is_tagged):
      ca = a64_opt.const_u64(sm, ex.b); cb = a64_opt.const_u64(sm, ex.c)
-     if ca.ok && cb.ok:
-      sg = ut.kind == K_INT && ut.flag
-      v = if op == BO_EQ: ca.v == cb.v elif op == BO_NE: ca.v != cb.v elif op == BO_LT: (if sg: (ca.v as int) < (cb.v as int) else: ca.v < cb.v) elif op == BO_LE: (if sg: (ca.v as int) <= (cb.v as int) else: ca.v <= cb.v) elif op == BO_GT: (if sg: (ca.v as int) > (cb.v as int) else: ca.v > cb.v) else: (if sg: (ca.v as int) >= (cb.v as int) else: ca.v >= cb.v)
-      return bk_util.OptU{ok=true v=if v: 1 else: 0}
+     if ca.ok&&cb.ok: return bk_util.OptU{ok=true v=consts.eval_int_op(sm,op,ca.v,cb.v,ty)}
  if k == EK_IF && !drop_plan.has_temp(sm, eid) && drop_plan.expr_acts(sm, eid).1 == 0:
   d = sm.ctx.ifs[ex.a]
   if !d.has_bind && d.el_n == 0 && d.th_n == 1 && d.eb_n == 1:
