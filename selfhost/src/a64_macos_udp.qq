@@ -68,7 +68,6 @@ _packet(a *Asm,imps *Vec<str>,bad,done,address uint):
  present=a.reserve();a.cbnz(22,(bad as int)-(a.pos() as int));a.mov_sp(1,SP)
  a.patch_cbnz_here(present,1);a.stp_off(1,22,SP,16)
  a.cmp_imm(19,5);skip=a.reserve();_pack(a,bad);a.patch_cc_here(skip,CC_NE)
- retry=a.pos()
  a.mov_reg(0,20);a.cmp_imm(19,6);recv=a.reserve()
  a.ldp_off(1,2,SP,16);a.movz(3,_DONTWAIT,0)
  a.mov_reg(4,31);a.mov_reg(5,31);a.cmp_imm(19,5);connected=a.reserve()
@@ -76,9 +75,9 @@ _packet(a *Asm,imps *Vec<str>,bad,done,address uint):
  a.patch_cc_here(connected,CC_NE);call_imp(a,imps,"_sendto")
  a.cmp_imm(0,0);_cond(a,CC_GE,done)
  failure=a.pos()
- cmp_eintr(a,imps);_cond(a,CC_EQ,retry)
+ cmp_eintr(a,imps);interrupted=a.reserve()
  a.cmp_imm(0,35);_cond(a,CC_NE,bad) // EAGAIN
- a.movn(0,10,0);_jump(a,done)
+ a.patch_cc_here(interrupted,CC_EQ);a.movn(0,10,0);_jump(a,done)
  a.patch_cc_here(recv,CC_EQ)
  // Keep receiving with zero capacity. A private byte distinguishes nonempty
  // packets from empty ones without writing to the caller's empty slice.

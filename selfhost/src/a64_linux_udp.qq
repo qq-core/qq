@@ -48,13 +48,13 @@ _packet(a *Asm,bad,finish,address uint):
  present=a.reserve();a.cbnz(3,(bad as int)-(a.pos() as int));a.patch_cbnz_here(present,1)
  a.mov_reg(2,3);a.cmp_imm(12,6);send=a.reserve()
  a.movz(3,UDP_RECV_FLAGS,0);a.mov_reg(4,13);a.mov_sp(5,SP)
- retry(a,SYS_RECVFROM)
+ svc(a,SYS_RECVFROM)
  // MSG_TRUNC reports the full packet length. Normalize truncation to n+1.
  a.add_imm(10,2,1);a.cmp(0,2);a.csel(0,10,0,CC_GT);_jump(a,address)
  a.patch_cc_here(send,CC_NE);a.cmp_imm(12,5);peer=a.reserve()
  a.mov_reg(4,31);a.mov_reg(5,31);ready=a.reserve()
  a.patch_cc_here(peer,CC_EQ);_family(a,bad);a.mov_reg(4,13);a.mov_reg(5,11)
- a.patch_b_here(ready);a.movz(3,UDP_SEND_FLAGS,0);retry(a,SYS_SENDTO);_jump(a,finish)
+ a.patch_b_here(ready);a.movz(3,UDP_SEND_FLAGS,0);svc(a,SYS_SENDTO);_jump(a,finish)
 
 _options(a *Asm,bad,done,finish uint):
  a.cmp_imm(12,10);group=a.reserve()
@@ -79,6 +79,7 @@ _options(a *Asm,bad,done,finish uint):
 // in X12 and X13 across Linux syscall retries.
 _emit(a *Asm) uint uses alloc:
  finish=a.pos();a.cmp_imm(0,0);ok=a.reserve()
+ a.adds_imm(31,0,4);a.movn(9,10,0);a.csel(0,9,0,CC_EQ)
  a.adds_imm(31,0,11);again=a.reserve()
  bad=a.pos();a.movn(0,0,0)
  done=a.pos();a.patch_cc_here(ok,CC_GE);a.patch_cc_here(again,CC_EQ);a.add_imm(SP,SP,16);a.ret()

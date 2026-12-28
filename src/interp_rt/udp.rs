@@ -1,10 +1,18 @@
 //! Datagram calls use guest socket IDs. No host pointers cross the VM boundary.
 
-use super::{GuestSock, MAX_SOCKS, SOCK_FD_BASE, Vm, next_free_fd, ok_i64, socket_io_result};
+use super::{GuestSock, MAX_SOCKS, SOCK_FD_BASE, Vm, next_free_fd, ok_i64};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6, UdpSocket};
 
 const ADDR_LEN: u64 = 32;
 const MAX_PACKET: u64 = 65_535;
+
+// Yield after one packet attempt so the caller can recheck cancellation and deadlines.
+fn packet_result(result: std::io::Result<usize>) -> u64 {
+    match result {
+        Err(e) if super::socket_interrupted(&e) => super::WOULD_BLOCK,
+        other => super::socket_result(other),
+    }
+}
 
 // Port and IP octets are in network order. Family and scope ID are little-endian.
 fn decode(a: &[u8]) -> Option<SocketAddr> {
@@ -119,7 +127,7 @@ impl Vm<'_> {
                 let Some(peer) = decode(&self.mem[a.clone()]) else { return Some(u64::MAX); };
                 match op {
                     1 => ok_i64(s.connect(peer).is_ok()),
-                    5 => socket_io_result(|| s.send_to(&self.mem[buf.clone()], peer)),
+                    5 => packet_result(s.send_to(&self.mem[buf], peer)),
                     _ => ok_i64(membership(s, peer, &self.mem[a], op == 11).is_ok()),
                 }
             }
@@ -129,22 +137,31 @@ impl Vm<'_> {
                 encode(&mut self.mem[a], peer);
                 0
             }
-            4 => socket_io_result(|| s.send(&self.mem[buf.clone()])),
+            4 => packet_result(s.send(&self.mem[buf])),
             6 => {
                 // Read an extra byte to distinguish an exact fit from truncation.
                 // Winsock reports an error for short buffers, so give it room for any packet.
                 let need = if cfg!(windows) { MAX_PACKET as usize } else { buf.len() + 1 };
                 if packet.len() < need { packet.resize(need, 0); }
-                socket_io_result(|| {
-                    let (count, peer) = s.recv_from(packet)?;
+                packet_result(s.recv_from(packet).map(|(count, peer)| {
                     let copied = count.min(buf.len());
                     self.mem[buf.start..buf.start + copied].copy_from_slice(&packet[..copied]);
-                    encode(&mut self.mem[a.clone()], peer);
-                    Ok(count.min(buf.len() + 1))
-                })
+                    encode(&mut self.mem[a], peer);
+                    count.min(buf.len() + 1)
+                }))
             }
             7..=10 => buffer_size(s, op, n),
             _ => u64::MAX,
         })
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn winsock_packet_status() {
+    // Rust does not always classify WSAEINTR as Interrupted.
+    let status = |code| packet_result(Err(std::io::Error::from_raw_os_error(code))) as i64;
+    assert_eq!(status(10004), -11);
+    assert_eq!(status(10035), -11);
+    assert_eq!(status(10040), -1);
 }

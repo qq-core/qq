@@ -66,8 +66,9 @@ _packet(a *Asm,ws *Vec<str>,bad,done,address uint):
  call_ws(a,ws,"sendto")
  a.patch_here(sent);a.movsx32(RAX,RAX);a.test_(RAX,RAX);a.jcc_pos(CC_GE,done)
  call_ws(a,ws,"WSAGetLastError");a.mov_rr32(RAX,RAX)
- a.patch_here(other);a.cmp_i(RAX,10035);a.jcc_pos(CC_NE,bad) // WSAEWOULDBLOCK
- a.mov_ri64(RAX,-11 as uint);a.jmp_pos(done)
+ a.patch_here(other);a.cmp_i(RAX,10004);interrupted=a.jcc_rel32(CC_E) // WSAEINTR
+ a.cmp_i(RAX,10035);a.jcc_pos(CC_NE,bad) // WSAEWOULDBLOCK
+ a.patch_here(interrupted);a.mov_ri64(RAX,-11 as uint);a.jmp_pos(done)
 
 _options(a *Asm,ws *Vec<str>,bad,done uint):
  a.cmp_i(RBX,10);group=a.jcc_rel32(CC_A)

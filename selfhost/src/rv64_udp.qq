@@ -42,13 +42,13 @@ _packet(a *Asm,bad,finish,address uint):
  empty=a.b_fwd(BR_EQ,A2,ZERO);a.b_pos(BR_EQ,A1,ZERO,bad);a.patch_j_here(empty)
  a.li(T0,6);send=a.b_fwd(BR_NE,T4,T0)
  a.li(A3,UDP_RECV_FLAGS);a.mv(A4,T3);a.mv(A5,SP)
- _retry(a,SYS_RECVFROM)
+ syscall(a,SYS_RECVFROM)
  // MSG_TRUNC returns the wire length. Report n+1 if any bytes were discarded.
  a.b_pos(BR_GE,A2,A0,address);a.addi(A0,A2,1);a.j_pos(address)
  a.patch_j_here(send);a.li(T0,5);peer=a.b_fwd(BR_EQ,T4,T0)
  a.li(A4,0);a.li(A5,0);ready=a.j_fwd()
  a.patch_j_here(peer);_family(a,bad);a.mv(A4,T3)
- a.patch_j_here(ready);a.li(A3,UDP_SEND_FLAGS);_retry(a,SYS_SENDTO);a.j_pos(finish)
+ a.patch_j_here(ready);a.li(A3,UDP_SEND_FLAGS);syscall(a,SYS_SENDTO);a.j_pos(finish)
 
 _options(a *Asm,bad,done,finish uint):
  a.li(T0,10);group=a.b_fwd(BR_LTU,T0,T4)
@@ -72,6 +72,8 @@ _options(a *Asm,bad,done,finish uint):
 pkg emit(a *Asm) uint uses alloc:
  short=a.short_br;a.short_br=true
  finish=a.pos();ok=a.b_fwd(BR_GE,A0,ZERO)
+ a.li(T0,-4 as uint);other=a.b_fwd(BR_NE,A0,T0)
+ a.li(A0,-11 as uint);a.patch_j_here(other)
  a.li(T0,-11 as uint);again=a.b_fwd(BR_EQ,A0,T0)
  bad=a.pos();a.li(A0,-1 as uint)
  done=a.pos();a.patch_j_here(ok);a.patch_j_here(again);a.addi(SP,SP,16);a.ret()

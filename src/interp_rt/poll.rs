@@ -101,7 +101,6 @@ mod host {
 
     #[cfg(windows)]
     fn raw_poll(fds: &mut [PollFd], timeout: i32) -> io::Result<i32> {
-        const WSAEINTR: i32 = 10004;
         #[link(name = "ws2_32")]
         unsafe extern "system" {
             fn WSAPoll(fds: *mut PollFd, nfds: u32, timeout: i32) -> i32;
@@ -116,9 +115,7 @@ mod host {
         let rc = unsafe { WSAPoll(fds.as_mut_ptr(), fds.len() as u32, timeout) };
         if rc >= 0 { return Ok(rc); }
         // SAFETY: Reads this thread's error from the preceding Winsock call.
-        let code = unsafe { WSAGetLastError() };
-        if code == WSAEINTR { Err(ErrorKind::Interrupted.into()) }
-        else { Err(io::Error::from_raw_os_error(code)) }
+        Err(io::Error::from_raw_os_error(unsafe { WSAGetLastError() }))
     }
 
     fn poll(fds: &mut [PollFd], timeout: i32) -> io::Result<i32> {
@@ -129,7 +126,7 @@ mod host {
     fn poll_budget(fds: &mut [PollFd], mut ms: i32, budget: Option<&Budget>) -> io::Result<i32> {
         loop {
             match raw_poll(fds, ms) {
-                Err(e) if e.kind() == ErrorKind::Interrupted => {
+                Err(e) if crate::interp_rt::socket_interrupted(&e) => {
                     let Some(budget) = budget else { return Ok(0); };
                     ms = budget.remaining().ok_or(ErrorKind::Other)?;
                     if ms == 0 { return Ok(0); }

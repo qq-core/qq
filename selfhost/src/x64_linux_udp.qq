@@ -52,14 +52,14 @@ _packet(a *Asm,bad,finish,address uint):
  a.cmp_i(RAX,6);send=a.jcc_rel32(CC_NE)
  // MSG_TRUNC reports the full datagram size even for a zero-length slice.
  a.mov_ri64(R10,UDP_RECV_FLAGS);a.mov_rr(R9,RSP)
- _retry(a,_RECVFROM)
+ sys(a,_RECVFROM)
  // Other targets only provide a truncation flag. Return n+1 on all.
  a.lea(R9,RDX,1);a.cmp(RAX,RDX);a.cmovcc(CC_G,RAX,R9);a.jmp_pos(address)
  a.patch_here(send);a.cmp_i(RAX,5);peer=a.jcc_rel32(CC_E)
  a.xor32(R8,R8);a.xor32(R9,R9);ready=a.jmp_rel32()
  a.patch_here(peer);_family(a,bad)
  a.patch_here(ready);a.mov_ri64(R10,UDP_SEND_FLAGS)
- _retry(a,_SENDTO);a.jmp_pos(finish)
+ sys(a,_SENDTO);a.jmp_pos(finish)
 
 _options(a *Asm,bad,done,finish uint):
  a.cmp_i(RAX,10);group=a.jcc_rel32(CC_A)
@@ -82,10 +82,10 @@ _options(a *Asm,bad,done,finish uint):
  a.mov_ri64(RSI,41);a.lea(RDX,RAX,9) // IPV6_JOIN_GROUP, IPV6_LEAVE_GROUP
  a.lea(R10,R8,8);a.mov_ri64(R8,20);a.jmp_pos(set)
 
-// SysV inputs are op, data, address, size and fd. Linux preserves all
-// syscall argument registers across syscall, so EINTR can retry in place.
+// SysV inputs are op, data, address, size and fd. Only control calls retry EINTR here.
 pkg emit(a *Asm) uint uses alloc:
  finish=a.pos();a.test_(RAX,RAX);ok=a.jcc_rel32(CC_GE)
+ a.cmp_i(RAX,-4);a.mov_ri64(R11,-11 as uint);a.cmovcc(CC_E,RAX,R11)
  a.cmp_i(RAX,-11);again=a.jcc_rel32(CC_E)
  bad=a.pos();a.mov_ri64(RAX,U64_MAX)
  done=a.pos();a.patch_here(ok);a.patch_here(again);a.add_i(RSP,8);a.ret_()

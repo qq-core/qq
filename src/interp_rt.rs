@@ -34,16 +34,28 @@ pub(crate) fn next_free_fd<T>(map: &HashMap<i64, T>, base: i64, cap: usize) -> O
     (base..base + cap as i64).find(|k| !map.contains_key(k))
 }
 
+// Windows can report WSAEINTR without setting ErrorKind::Interrupted.
+fn socket_interrupted(e: &std::io::Error) -> bool {
+    const WSAEINTR: i32 = 10004;
+    e.kind() == ErrorKind::Interrupted || (cfg!(windows) && e.raw_os_error() == Some(WSAEINTR))
+}
+
 fn socket_io_result(mut op: impl FnMut() -> std::io::Result<usize>) -> u64 {
     loop {
         match op() {
-            Ok(n) => return n as u64,
-            Err(e) => match e.kind() {
-                ErrorKind::Interrupted => {}
-                ErrorKind::WouldBlock => return (-11_i64) as u64,
-                _ => return u64::MAX,
-            },
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            result => return socket_result(result),
         }
+    }
+}
+
+const WOULD_BLOCK: u64 = (-11_i64) as u64;
+
+fn socket_result(result: std::io::Result<usize>) -> u64 {
+    match result {
+        Ok(n) => n as u64,
+        Err(e) if e.kind() == ErrorKind::WouldBlock => WOULD_BLOCK,
+        Err(_) => u64::MAX,
     }
 }
 
