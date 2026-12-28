@@ -127,7 +127,38 @@ Write out the type of `keep` in the first assignment. Try `keep OwnedFn(uint) bo
 
 The parentheses around `OwnedFn(uint) bool` put `uses alloc` on `pick`. Converting to `OwnedFn` allocates storage for the captures. Each call borrows that storage mutably. Replacing `keep` drops the old closure.
 
-Both rules work with the published v0.8.21 SDK. If your `OwnedFn` needs to [return an error](../../STABILITY.md#typed-error-payloads-evolving), use a compiler built from the current source with its matching standard library.
+### When a rule can fail
+
+Remember the humidity sensor in [Listing 1.4f](optionals-and-errors.md#name-the-errors-a-caller-can-handle)? We're counting readings of 80 percent or more. A reading of 101 reaches the limit too. How do we keep it out of the count?
+
+```qq test
+at_least(limit uint) (OwnedFn(uint) bool!high) uses alloc:
+ move |n|:
+  if n>100: fail high
+  n>=limit
+
+test "count valid readings at or above the limit":
+ keep=at_least(80)
+ samples uint[3]=[79,80,101]
+ count uint=0
+ for n in samples if keep(n) catch false: count++
+ assert(count==1)
+```
+
+*Listing 1.6f. Skipping a reading outside the sensor's range*
+
+Notice where `!high` sits. It belongs to the rule. You can call `at_least(80)` without a handler. It's `keep(n)` that can fail.
+
+Run `qq test main.qq`. Only 80 counts. Why did we skip the other two readings?
+
+- For 79, the comparison `n>=limit` gives us `false`.
+- For 101, the rule fails with `high` before it reaches the comparison. The caller supplies `false` with `catch false`.
+
+Change `catch false` to `catch true` and run the test again. The assertion fails because we now count 101 too. The result for 79 stays the same. Restore `catch false` to make the test pass.
+
+The published v0.8.21 SDK runs this example. Here `high` is just a tag. To [carry the reading](../../STABILITY.md#typed-error-payloads-evolving) as we did in Listing 1.4f, change `!high` to `!high(uint)` and `fail high` to `fail high(n)`.
+
+With a compiler built from the current source and its matching standard library, the test still passes because `catch false` ignores the number. On the published SDK, `qq check main.qq` reports `E116` on the `move` line. Keep the plain tag on that version.
 
 ## Import a module
 
@@ -142,7 +173,7 @@ main() uses io:
  print_u(limit)
 ```
 
-*Listing 1.6f. Giving an imported module a local name*
+*Listing 1.6g. Giving an imported module a local name*
 
 This prints `80`. Use `import std/str: trim, parse_u64_strict` to call those functions by their short names. A wildcard like `import std/str.*` brings in the visible names. Two wildcard imports that supply the same name give `E118` when you use it.
 
@@ -255,7 +286,7 @@ main() uses mem io:
  print_f(ceiling(79.25))
 ```
 
-*Listing 1.6g. Calling the C library's ceiling function*
+*Listing 1.6h. Calling the C library's ceiling function*
 
 `ceil` is the C symbol. `ceiling` is the local name. Check the signature against the C header. The call requires `mem` and printing requires `io`. In `rounded`, `qq check` checks the declaration and its use. Run `qq run -t native` to compile, link and print `80`.
 
