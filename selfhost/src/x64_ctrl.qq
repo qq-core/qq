@@ -259,10 +259,12 @@ pkg emit_match_val(g *XGen,scrut,a_s,a_n,rslot,rty uint) uses alloc mem:
     if !bk_util.pat_str(g.sm,pid,&lit)||lit.len>16: pair=false
  tagged=g.sm.tys[sty].kind==tys.K_ENUM&&g.sm.enums[g.sm.tys[sty].a].is_tagged
  in_rax=false;sslot=0;ptr_mode=false
+ has_drop=drop_plan.fn_has_drops(g.sm,g.cur_fn)
+ has_imp=sc&&has_drop&&drop_plan.match_has_imp(g.sm,g.cur_fn,a_s,a_n)
  if pair&&has_clob:
   sslot=NO
   x64_sroa.load_str_pair(g,scrut,R10,R11)
- elif sc&&!has_clob:
+ elif sc&&!has_imp&&!has_clob:
   in_rax=true;x64_expr.emit_val(g,scrut,0)
   if is_pe: ld_scalar(g,RAX,RAX,sty)
  elif (tagged&&!sc&&!has_clob&&drop_plan.expr_acts(g.sm,scrut).1==0&&!drop_plan.has_temp(g.sm,scrut)
@@ -305,7 +307,7 @@ pkg emit_match_val(g *XGen,scrut,a_s,a_n,rslot,rty uint) uses alloc mem:
   if bind:
    bp=g.sm.pinfo[ar.p_s]
    for bi..bp.b_n {pb=g.sm.pbinds[bp.b_s+bi];if pb.var_id!=NO {push_imp(g,pb.var_id,true)}}
-  if tagged&&!ptr_mode: x64_call.emit_match_drops(g,a_s+i,sslot,sty,ar.p_n)
+  if has_drop&&!ptr_mode: x64_call.emit_match_drops(g,a_s+i,sslot,sty,ar.p_n)
   x64_stmt.emit_block_val(g,ar.b_s,ar.b_n,rslot,rty,mb)
   done=if i+1<a_n||(rslot==VAL_RAX&&miss!=NO): g.a.jmp_rel32() else: NO
   x64_opt.patch_brs(g,misses)
