@@ -123,7 +123,8 @@ module.exports = grammar({
     _identifier: $ => choice(alias($.identifier_word, $.identifier), alias('move', $.identifier),
       alias('use', $.identifier), alias('with', $.identifier), alias('let', $.identifier)),
     _member: $ => choice($._identifier, alias('type', $.identifier)),
-    _declaration: $ => choice($.import_declaration, $.enum_declaration, seq(
+    _declaration: $ => choice($.import_declaration, $.enum_declaration,
+      alias($._intrinsic_function, $.function_declaration), seq(
       optional(choice('pub', 'pkg')),
       choice($.function_declaration, $.struct_declaration, $.interface_declaration,
         $.error_declaration, $.constant_declaration, $.global_declaration, $.extern_declaration, $.test_declaration),
@@ -187,8 +188,11 @@ module.exports = grammar({
       $._signature, repeat($.contract)),
     function_declaration: $ => seq(optional('fn'), optional('!'),
       optional(seq(field('receiver', $._identifier), optional($.type_parameters), '.')),
-      named($._member), optional($.type_parameters), $._function_signature, repeat($.contract),
-      field('body', choice($.block, $.match_expression))),
+      named($._member), optional($.type_parameters), $._function_signature, repeat($.contract), $._function_body),
+    _intrinsic_function: $ => seq(alias(/@[ \t]*intrinsic/, $.attribute), '(', $._identifier, ')',
+      repeat($._newline), optional(choice('pub', 'pkg')), optional('fn'), named($._member),
+      $.parameters, optional($._return_type), $._function_body),
+    _function_body: $ => field('body', choice($.block, $.match_expression)),
     _signature: $ => seq($._signature_core, optional($.effects)),
     _function_signature: $ => seq($._signature_core, optional(alias($._function_effects, $.effects))),
     _signature_core: $ => seq($.parameters, optional($._return_type), optional(seq('!', optional($.error_set)))),

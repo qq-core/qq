@@ -1,0 +1,54 @@
+==================
+Intrinsic markers attach to the function declaration
+==================
+
+import std/_bit_repr: bitcast
+
+@intrinsic(bits64) bits(x f64) uint: bitcast<f64,uint>(x)
+@intrinsic(utf8_valid)
+pkg valid(s str) bool: true
+
+---
+
+(source_file
+  (import_declaration
+    (module_path
+      (identifier)
+      (identifier))
+    (identifier))
+  (function_declaration
+    (attribute)
+    (identifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (call_expression
+        (generic_expression
+          (identifier)
+          (type_arguments
+            (named_type
+              (identifier))
+            (named_type
+              (identifier))))
+        (arguments
+          (argument
+            (identifier))))))
+  (function_declaration
+    (attribute)
+    (identifier)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (named_type
+          (identifier))))
+    (named_type
+      (identifier))
+    (block
+      (boolean))))
