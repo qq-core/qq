@@ -68,6 +68,7 @@ Run `qq run main.qq`. You'll see `2` again. We've fixed the declaration. Now let
 Replace the file with this version. Now the function that counts readings doesn't need to print anything.
 
 ```qq test
+/// Count readings at or above the limit.
 at_least(readings const []uint,limit uint) uint:
  count=0
  for n in readings if n>=limit: count++
@@ -98,6 +99,20 @@ qq build --release -o count main.qq
 The test passes. Change `>=` to `>` in `at_least` and run `qq test main.qq` again. Notice which assertion fails. We expected two readings, but the function counted only 21. The empty slice still gives us zero.
 
 Restore `>=` and run the three commands again. The last command writes an executable. On Linux or macOS, run `./count` to see the same `2`.
+
+### Read your function's documentation
+
+Suppose someone wants to call `at_least`. How can they tell whether a reading of exactly 20 counts without reading the loop?
+
+```sh
+qq doc --no-deps main.qq
+```
+
+The `--no-deps` flag leaves out imported modules. Find `at_least` in the output. Under its signature you'll see “Count readings at or above the limit.” The three slashes above the function attach that sentence to its declaration.
+
+Change `///` to `//` and run the command again. The signature stays, but the sentence disappears. An ordinary comment is just for someone reading the source.
+
+Restore the third slash. Now a caller can read the rule with `qq doc` and you can check it with `qq test`.
 
 ## Give the program a home
 

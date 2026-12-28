@@ -103,9 +103,38 @@ main() uses io:
 
 *Listing 1.3d. Handling both sensor states*
 
-The program prints `frost`, `reading` and `offline`. In the first arm, `n` is the `int` carried by `sample`. The second arm has no number to bind. The parameter type tells qq which enum `.sample` belongs to. Write the full name when there's no expected type to guide it.
+The program prints `frost`, `reading` and `offline`. Follow `-2` through the first call. The expression `.sample(-2)` puts the number into a `Report`. The pattern `.sample(n)` gives that number a name inside the arm. We call the number the variant's *payload*. Since `n<0`, the arm gives us `"frost"`. The `.offline` variant carries no payload.
+
+The parameter `r Report` tells qq which enum `.sample` belongs to. You can also spell out `Report.sample(-2)` to make the choice clear.
 
 Both statement and expression matches have to cover the enum. A `_` arm takes whatever's left. Naming each variant makes the compiler point out the places to revisit when you add a case. Outside the defining module, an enum marked `@non_exhaustive` requires `_` even if you've listed all the variants you know.
+
+### Match more than one field
+
+A forecast gives us either a steady temperature or a low and a high. How far apart are the temperatures? Before you run the test, work out which number will reach `a`.
+
+```qq test
+enum Forecast:
+ steady(int)
+ range(low,high int)
+
+spread(f Forecast) int:
+ match f:
+  .steady(_): 0
+  .range(a,b): b-a
+
+test "how far apart are the two temperatures":
+ assert(spread(.range(high=7,low=-2))==9)
+ assert(spread(.steady(7))==0)
+```
+
+*Listing 1.3e. Matching a forecast with two temperatures*
+
+In the call we named `high` first. In the declaration, `low` comes first. The pattern `.range(a,b)` follows the declaration, so `a` gets `-2` and `b` gets `7`. The difference is 9. Swap the two named arguments in the call and run the test again. Each value still goes to the same field.
+
+In `.steady(_)`, the underscore ignores the temperature. We already know the difference is zero. If you only need the low in a `.range` arm, write `.range(a,_)`. Compare that with a whole `_` arm, which accepts any remaining variant.
+
+### Give a plain enum a method
 
 An enum whose variants carry no data is a plain enum. It works well for a choice of units.
 
@@ -122,7 +151,7 @@ test "the unit supplies its own label":
  assert(u.symbol()=="C")
 ```
 
-*Listing 1.3e. Giving a plain enum a method*
+*Listing 1.3f. Giving a plain enum a method*
 
 Remember that `self` is a pointer. The expression `*self` gives the `match` the unit itself. Try adding a third unit. Which method do you need to change?
 
@@ -144,9 +173,9 @@ test "read a status byte":
  assert(status(8) == "unknown")
 ```
 
-*Listing 1.3f. Distinguishing a range from a choice of codes*
+*Listing 1.3g. Distinguishing a range from a choice of codes*
 
-`0..=2` includes both ends. `7|9` accepts either of those two numbers. The gap between them falls through to `_`. Try changing `7|9` to `7..=9`. The last assertion catches the difference.
+`0..=2` includes both ends. Remember the [two calibration points](syntax-and-types.md#test-for-one-of-several-values)? The pattern `7|9` makes the same choice as `if code in 7,9:`. The gap between those two numbers falls through to `_`. Try changing `7|9` to `7..=9`. The last assertion catches the difference.
 
 ## Give two types the same job
 
@@ -176,7 +205,7 @@ test "one loop, two destinations":
  assert(hits.total==2)
 ```
 
-*Listing 1.3g. Sending the same readings to two destinations*
+*Listing 1.3h. Sending the same readings to two destinations*
 
 Start with the first call to `replay`. Each time around the loop, `Display.accept` replaces `last`. The final value is 17. In the second call, `Counter.accept` leaves `total` alone for 18 and 17, and increments it for 21 and 20. That's how the same loop can give us 17 on the display and 2 on the counter.
 
@@ -205,7 +234,7 @@ test "the ends are included":
  assert(span(2,4).includes(3))
 ```
 
-*Listing 1.3h. Using one range type with signed and unsigned values*
+*Listing 1.3i. Using one range type with signed and unsigned values*
 
 `T` is a type parameter. In `span<int>` it stands for `int` all the way through the parameters and the returned record. In the last call qq infers it. The compiler specialises generic code for the concrete types you use. If the type doesn't support ordering, you can't use this `includes` method with it.
 
@@ -231,7 +260,7 @@ main() uses io:
  columns(Snapshot{"kitchen",19,60})
 ```
 
-*Listing 1.3i. Selecting integer fields at compile time*
+*Listing 1.3j. Selecting integer fields at compile time*
 
 You'll see `degrees`, `19`, `humidity` and `60`. The compiler expands the field loop in declaration order. The filter leaves out `room`. For each remaining field, `f.get(row)` reads the corresponding value. The type test keeps the signed print call for `degrees` and the unsigned one for `humidity`.
 
@@ -253,7 +282,7 @@ test "only offline needs no argument":
  assert(empty_cases<Report>()==1)
 ```
 
-*Listing 1.3j. Counting variants without a payload*
+*Listing 1.3k. Counting variants without a payload*
 
 A variant has an index, a name and a field count. You can use `v.value` to construct a variant with no payload. Filter first as we did here. A `sample` still needs an integer.
 
@@ -270,13 +299,13 @@ test "the count follows the channel":
   assert(f.offset==1)
 ```
 
-*Listing 1.3k. Checking the offset of a packed field*
+*Listing 1.3l. Checking the offset of a packed field*
 
 A `packed struct` puts fields together without the usual padding. Here the count begins at offset 1 and the whole record needs only byte alignment. It doesn't choose the byte order for a file format. Use `T.type_id` to compare type identities within one compilation. For example, `word.type_id==u32.type_id` because both names mean the same type. Don't write it into a file as a permanent tag.
 
 ### Give a caller a useful error
 
-A count should be an integer. A floating-point type also has a size, so reading `T.size` alone won't catch a mistake. Let's write down the rule in the function and try to break it. Run `qq check main.qq` on Listing 1.3l.
+A count should be an integer. A floating-point type also has a size, so reading `T.size` alone won't catch a mistake. Let's write down the rule in the function and try to break it. Run `qq check main.qq` on Listing 1.3m.
 
 ```qq expect-error: E116
 count_width<T>() uint:
@@ -286,7 +315,7 @@ count_width<T>() uint:
 main() uses io: print_u(count_width<f64>())
 ```
 
-*Listing 1.3l. Passing a floating-point type for a count*
+*Listing 1.3m. Passing a floating-point type for a count*
 
 ```text
 main.qq:5:25: error[E116]: expected an integer count
@@ -304,14 +333,14 @@ count_width<T>() uint:
 main() uses io: print_u(count_width<word>())
 ```
 
-*Listing 1.3m. Asking for the width of an integer count*
+*Listing 1.3n. Asking for the width of an integer count*
 
 Run this version. The compiler leaves out the error branch and the program prints `4`. Try `byte` next. What will it print?
 
 ## Rules
 
 - Give related values fields in a struct. Put operations on those fields in methods.
-- Use an enum for alternatives. Cover each case in a `match`.
+- Use an enum for alternatives. Cover each case in a `match` and bind payload fields in declaration order.
 - Use an interface when the caller supplies a value with the methods you need. Use a generic when the code needs to know the concrete type.
 - Check a restriction on a type where you can explain it to the caller.
 

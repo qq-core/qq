@@ -23,6 +23,46 @@ This prints `0` and then `50`. The first call returns a present `byte`, so `if n
 
 Use `value == none` to test for absence. Use `value ?? 50` to get a number and leave the optional alone. Use `value ??= 50` to fill an empty slot. Both defaults run only when the value is absent.
 
+## Return early when a reading is missing
+
+Our sensor reads one percentage point too low. We want to add one to each reading we receive. If the packet is empty, we still want the display to show 50. Should we add one to the default too?
+
+A `let` guard gives the reading a name and asks us to say how we'll leave if it's missing. Save this first attempt as `main.qq` and run `qq check main.qq`.
+
+```qq expect-error: E018
+corrected(raw ?uint) uint:
+ let n = raw else: 50
+ n + 1
+```
+
+*Listing 1.4b. Giving a guard a value when it needs an exit*
+
+```text
+main.qq:2:20: error[E018]: the 'else' block of a 'let' binding must exit
+```
+
+The compiler points to `50`. If `raw` is `none`, we have no number to bind to `n`. The `else` block has to leave before we reach `n + 1`. Let's return the default right there.
+
+```qq test
+corrected(raw ?uint) uint:
+ let n = raw else: return 50
+ n + 1
+
+test "correct only readings we received":
+ assert(corrected(0) == 1)
+ assert(corrected(none) == 50)
+```
+
+*Listing 1.4c. Correcting only the readings that arrived*
+
+Run `qq test main.qq`. In the first call the guard binds `n` to zero and we reach `n + 1`. In the second, `return 50` leaves `corrected` before the addition.
+
+Try replacing the `let` line with `n = raw ?? 50`. Which assertion fails now? The default goes through the addition too, so the second call returns 51. Restore the guard and run the test again.
+
+Use `if n = raw:` when you need `n` only inside the branch. The `let` guard introduces a new binding for the rest of the block. For an ordinary local, write `n = 50`.
+
+You may also see `n = raw else return 50`. Here `n` is new, so this gives the same result. Notice where the colon goes. With `let`, write `else: return 50`.
+
 ## Pass absence on or give it a name
 
 To average two bytes, fetch each one separately. Widen them to `uint` before adding. Integer division drops any fraction.
@@ -48,11 +88,11 @@ test "a short packet":
  assert(false)
 ```
 
-*Listing 1.4b. Handling a missing sample in two ways*
+*Listing 1.4d. Handling a missing sample in two ways*
 
 In `samples?[1]?`, the first question mark belongs to the index. The last one unwraps the result. If the byte is missing, `average` returns `none` straight away. Otherwise the final expression supplies a `uint` and qq wraps it as a present value.
 
-`required` has a stricter rule. It needs both samples. The guard `average(samples) else short` unwraps the average or runs `fail short`. The `!short` in the signature tells callers to handle that error. Use `x = opt else return fallback` to leave the function with a normal result instead.
+`required` has a stricter rule. It needs both samples. The guard `average(samples) else short` unwraps the average or runs `fail short`. The `!short` in the signature tells callers to handle that error.
 
 In the second test, `catch short: return` ends the test successfully on that error. If the decoder accepts a short packet, execution reaches `assert(false)`. A bare `?` on a missing optional inside a test also fails the test.
 
@@ -74,7 +114,7 @@ test "a packet can arrive without a reading":
  assert(found? == none)
 ```
 
-*Listing 1.4c. Distinguishing a missing packet from a missing field*
+*Listing 1.4e. Distinguishing a missing packet from a missing field*
 
 Assigning `field` to `found` adds a present outer layer. Comparing with `none` checks just that layer. The test unwraps it with `found?` to check the inner value. The space between the two question marks in `? ?uint` keeps them separate.
 
@@ -82,7 +122,7 @@ Look at the last four lines. A default of 7 fills `missing`. Why doesn't it fill
 
 ## Name the errors a caller can handle
 
-Now suppose the sensor sends decimal text. The display knows that `255` means the sensor is offline. We'd like the parser to keep the actual number when it rejects a value over 100. Follow `"255"` through the two functions in Listing 1.4d.
+Now suppose the sensor sends decimal text. The display knows that `255` means the sensor is offline. We'd like the parser to keep the actual number when it rejects a value over 100. Follow `"255"` through the two functions in Listing 1.4f.
 
 ```qq test
 import std/str
@@ -109,7 +149,7 @@ test "the display recognises the offline code":
  assert(display("255") == "sensor offline")
 ```
 
-*Listing 1.4d. Keeping the number that was out of range*
+*Listing 1.4f. Keeping the number that was out of range*
 
 `uint!Reading` means the function returns a `uint` or fails with an error in `Reading`. The alias names two tags. `badint` carries no value. `high(uint)` carries the number.
 
@@ -136,7 +176,7 @@ reading(s str) uint!badint:
  str.parse_u64_strict(s)
 ```
 
-*Listing 1.4e. Leaving a parser error unhandled*
+*Listing 1.4g. Leaving a parser error unhandled*
 
 ```text
 main.qq:4:2: error[E112]: unhandled error(s) 'badint': propagate with '?' or handle with 'catch'
@@ -158,7 +198,7 @@ test "the caller gets the error":
  assert(false)
 ```
 
-*Listing 1.4f. Forwarding the parser error*
+*Listing 1.4h. Forwarding the parser error*
 
 Run `qq test main.qq`. With `"23"`, both question marks unwrap a successful result. With `"wet"`, `reading` passes `badint` back to the test. The `catch` ends the test there. If we accidentally returned a number for `"wet"`, the test would reach `assert(false)`.
 
@@ -177,7 +217,7 @@ test "invalid text counts as absence":
  assert(number("0") == 0)
 ```
 
-*Listing 1.4g. Treating invalid input as a missing value*
+*Listing 1.4i. Treating invalid input as a missing value*
 
 `catch return none` exits `number` if parsing fails. On success the parser supplies a plain `uint`. The return type of `number` wraps that integer in an optional. We've kept zero, but the caller can no longer tell an empty field from a typo.
 
@@ -215,7 +255,7 @@ type Preview = Input-badint
 peak(s str) ?uint!Input uses alloc:
  r = csv.reader(s, ',')
  scratch = str.buf_new()
- n = r.next_u64(&scratch)? else return none
+ let n = r.next_u64(&scratch)? else: return none
  while x = r.next_u64(&scratch)?:
   n max= x
  n
@@ -236,9 +276,13 @@ test "bad quotes still reach the caller":
  assert(false)
 ```
 
-*Listing 1.4h. Finding the highest number in a CSV file*
+*Listing 1.4j. Finding the highest number in a CSV file*
 
-The return type of `next_u64` is `?uint!badquote|badint`. The first `?` after a call propagates errors and leaves a `?uint`. The guard handles an empty input. Each `while x = ...` unwraps the next number and stops on `none`. The update `n max= x` keeps the larger value.
+Run `qq doc std/csv.Reader.next_u64`. Read the name from left to right. The module is `std/csv`, the type is `Reader` and the method is `next_u64`. Look at the result type, `?uint!badquote|badint`, and follow the first call in `peak`.
+
+1. The `?` after the call passes either error on to the caller. On success we're left with a `?uint`.
+2. If the file is empty, the `let` guard returns `none`. Otherwise `n` holds the first number, even if it's zero.
+3. Each `while x = ...` unwraps the next number and stops on `none`. The update `n max= x` keeps the larger value.
 
 `peak` rejects `"24,"` because the second field is empty. `preview` handles just `badint` by yielding `none`, a valid result for `?uint`. Subtracting `badint` from `Input` leaves `badquote`. The final `?` after the partial `catch` forwards that remaining error.
 
@@ -265,7 +309,7 @@ test "report the rejected text":
  assert(false)
 ```
 
-*Listing 1.4i. Keeping the rejected text after the input changes*
+*Listing 1.4k. Keeping the rejected text after the input changes*
 
 The percent sign makes the parse fail. Inside `catch badint`, we still have the original bytes. `str.buf_from(input)` copies them into a second buffer. Now we can clear `input` and put the next field in it. The two assertions check both sides of that change. We can still read `"7%"` from `text` and parse 34 from `input`.
 
@@ -277,7 +321,7 @@ What if the parser reads the field into a private buffer? The caller can't copy 
 
 Just as `high(value)` gave us a number, `catch rejected(text):` gives us a buffer. The handler owns it. A caller that uses `?` instead passes the tag and its buffer on together. The [stability guide](../../STABILITY.md#typed-error-payloads-evolving) explains when qq closes the buffer.
 
-If you're using v0.8.21, you can run Listings 1.4d and 1.4i as written. That release can check a program with a `str.Buf` payload, but it can't run it. Keep the input in the caller and copy it in the handler as we did in Listing 1.4i.
+The published v0.8.21 SDK runs Listings 1.4f and 1.4k. It can check a program with a `rejected(str.Buf)` error, but it can't run it. On that release, copy the input in the handler as we did in Listing 1.4k. To pass the buffer in the error itself, use a compiler built from the current source with its matching standard library.
 
 ## Accept a limit on the command line
 
@@ -295,7 +339,7 @@ main() !badint uses io:
  print_u(count)
 ```
 
-*Listing 1.4j. Using a default only when the argument is missing*
+*Listing 1.4l. Using a default only when the argument is missing*
 
 `main` takes no parameters. The program name occupies position zero, so `os.arg_at(1)` looks up the first argument after it. Save the listing as `main.qq`. In a shell, put arguments for the program after `--`.
 
@@ -311,7 +355,8 @@ An integer returned by `main` sets the process status, even when qq infers the r
 
 ## Rules
 
-- Use `?T` when the value might be absent. Use `??` for a default and `else` when the missing case should take another path.
+- Use `?T` when the value might be absent. Use `??` to keep going with a default.
+- Use `let n = raw else: return 50` to leave early. Only a present value reaches the next line.
 - Use `T!E` when a caller needs the reason. Handle it with `catch` or propagate it with `?`.
 - With `?T!E`, deal with the error first. A successful call can still give you `none`.
 

@@ -109,7 +109,11 @@ test "switch from high to low readings":
 
 *Listing 1.6e. Storing two kinds of closure in one variable*
 
-The parentheses put `uses alloc` on `pick`. Converting to `OwnedFn` allocates storage for the captures. Each call borrows that storage mutably. Replacing `keep` drops the old closure. The current `OwnedFn` accepts numeric and boolean arguments and returns a number, a boolean or `void`. Handle errors inside the closure before converting it.
+Write out the type of `keep` in the first assignment. Try `keep OwnedFn(uint) bool=pick(true,80)`. Both rules take a `uint` and return a `bool`. The first accepts 80. The second rejects it.
+
+The parentheses around `OwnedFn(uint) bool` put `uses alloc` on `pick`. Converting to `OwnedFn` allocates storage for the captures. Each call borrows that storage mutably. Replacing `keep` drops the old closure.
+
+Both rules work with the published v0.8.21 SDK. If your `OwnedFn` needs to [return an error](../../STABILITY.md#typed-error-payloads-evolving), use a compiler built from the current source with its matching standard library.
 
 ## Import a module
 
@@ -128,7 +132,22 @@ main() uses io:
 
 This prints `80`. Use `import std/str: trim, parse_u64_strict` to call those functions by their short names. A wildcard like `import std/str.*` brings in the visible names. Two wildcard imports that supply the same name give `E118` when you use it.
 
-Top-level functions are public by default. Use `_count_if` for a file helper or `pkg count_if` to share it across the package. The nearest `qq.toml` defines the package's source tree. A nested package has its own boundary.
+### Find a function in the standard library
+
+Why did we call `trim` before parsing the number? Let's see what the parser accepts. If you remember what a function does but forget its name, start with `qq find`.
+
+```sh
+qq find "strict unsigned decimal"
+qq doc std/str.parse_u64_strict
+```
+
+Look for `parse_u64_strict` in the search results. You'll see a filename, `std/str.qq`, and a line number. To ask about one function, take the module path `std/str` and add a dot and the function name. The alias `text` belongs to our program.
+
+The signature is `parse_u64_strict(s str) uint!badint`. The note says the parser rejects whitespace.
+
+Try replacing the assignment to `raw` with `raw=" 80\n"` and run it again. This time there's no output. The space and newline reach the parser. It reports `badint`, so the handler returns from `main` before we print anything. Restore the call to `trim` and you'll see `80` again.
+
+If you already know the module, try `qq doc --compact std/str` to browse its names. On the published v0.8.21 SDK the last line tells you how to list all the signatures. The current compiler also suggests looking up one symbol. Both accept `qq doc std/str.parse_u64_strict`.
 
 ## Share the loop between projects
 
@@ -173,6 +192,8 @@ Follow the arrow from `meter` to `limits`. The app calls the library. Add the de
 limits = { path = "../limits" }
 ```
 
+Top-level functions are public by default. Use `_count_if` for a file helper or `pkg count_if` to share it across the package. The nearest `qq.toml` defines the package's source tree. A nested package has its own boundary.
+
 Split Listing 1.6a at `main()` and replace the generated files.
 
 - Put everything before `main()`, including the test, in `limits/src/lib.qq`. Keep `count_if` public.
@@ -189,7 +210,9 @@ cd meter
 qq run
 ```
 
-The test runs in `limits`. The app still prints `2`. Prefix the library function with `pkg`, then run `qq check` in `meter`. The call fails with `E113` because the app is a separate package. Remove `pkg` before continuing.
+The test runs in `limits`. The app still prints `2`. From `meter`, run `qq doc --compact --all ../limits/src/lib.qq`. Find `count_if` and check which type it expects for `keep`. For a local module, give `qq doc` the path to its source file.
+
+Prefix the library function with `pkg`, then run `qq check` in `meter`. The call fails with `E113` because the app is a separate package. Remove `pkg` before continuing.
 
 ### Check the lockfile
 
@@ -244,6 +267,7 @@ See [the specification](../../SPEC.md#ecosystem--package-manager) for dependency
 
 - Pass a scoped `Fn` when the callback only needs to last for the call. Return a `move` closure when it needs to keep state.
 - Use `OwnedFn` when different closures need a common storage type.
+- Use `qq find` to look for a standard library function and `qq doc` to read its signature and notes.
 - List workspace members in the root manifest. List a dependency in the package that calls it. Review the lockfile when you change either one.
 
 ## Summary

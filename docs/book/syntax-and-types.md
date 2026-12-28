@@ -107,6 +107,43 @@ The program prints `1`, `2` and `4`. The filter skips the first and fourth readi
 
 With a container that supplies an `iter()` method, `for` gets an iterator once and calls its `next()` method until it returns `none`. If the iterator yields pairs, the two loop variables receive the parts of each pair. A map, for example, can give you a key and a value pointer.
 
+### Test for one of several values
+
+We calibrate our sensor at 18 and 20 degrees. To count readings at those two points, we can ask `if n in 18,20:`. What happens if we put that same test inside a call? Save Listing 1.2e as `main.qq` and run `qq check main.qq`.
+
+```qq expect-error: E111
+main():
+ n=20
+ assert(n in 18,20)
+```
+
+*Listing 1.2e. Passing two arguments to `assert` by mistake*
+
+```text
+main.qq:3:2: error[E111]: 'assert' expects 1 argument(s), got 2
+```
+
+We meant to pass one boolean to `assert`. The comma split the call into two arguments, `n in 18` and `20`. Put parentheses around the choices, as in `assert(n in (18,20))`. Now let's try a reading between the two points as well.
+
+```qq test
+test "count the two calibration points":
+ readings=[18,19,20]
+ count=0
+ for n in readings:
+  if n in 18,20: count++
+ assert(count==2)
+ assert(readings[2] in (18,20))
+ assert(!(readings[1] in (18,20)))
+```
+
+*Listing 1.2f. Counting just the calibration points*
+
+Notice the two jobs `in` does here. The loop `for n in readings` visits each element. The condition `if n in 18,20` asks whether that element equals 18 or 20. The last two assertions check 20 and 19. Both are in the array, but only 20 is a calibration point. The `!` in the last assertion reverses the answer.
+
+The membership test takes individual values. If someone hands you an array of calibration points, loop over its elements to look for a match.
+
+Run `qq test main.qq`. Now change just the condition to `if 18<=n<=20:` and test again. Why does `assert(count==2)` fail? The chained comparison includes 19, so the count is three. Restore the membership test to count just the two calibration points.
+
 ## Check a calculation before you use it
 
 Suppose a file gives you a count of readings, each two bytes long, after a four-byte header. A wrapped length could make a huge count look like a small file.
@@ -126,7 +163,7 @@ test "both steps can overflow":
  assert(file_size_for(top/2)==none)
 ```
 
-*Listing 1.2e. Checking both parts of a file length*
+*Listing 1.2g. Checking both parts of a file length*
 
 Integer `+`, `-` and `*` wrap. The checked functions return `none` on overflow. The `?` on the first call returns `none` from `file_size_for` if the multiplication failed. In the last test the multiplication fits. Adding the header would wrap, so the second check matters.
 
@@ -143,12 +180,11 @@ test "two bytes of a reading":
  n uint=0x1234
  assert(low_byte(n)==0x34)
  assert(low_byte(n>>8)==0x12)
- assert(low_byte(n) in (0x12,0x34))
 ```
 
-*Listing 1.2f. Extracting bytes with a mask and a shift*
+*Listing 1.2h. Extracting bytes with a mask and a shift*
 
-The mask leaves at most eight bits, so qq accepts the result as a `byte`. A plain `uint` could be too large. The last line checks membership in a list of values. The parentheses keep the commas inside the argument to `assert`.
+The mask leaves at most eight bits, so qq accepts the result as a `byte`. A plain `uint` could be too large.
 
 ## Start partway through an array
 
@@ -167,7 +203,7 @@ test "keep the first maximum in the search":
  assert(peak_from(start=1 xs=xs)==2)
 ```
 
-*Listing 1.2g. Finding the first maximum from a chosen index*
+*Listing 1.2i. Finding the first maximum from a chosen index*
 
 The first call uses the default `start=0`. The second names the arguments and skips the 9. The two sevens tie. Only a larger value changes `best`, so the result is 2. Named arguments bind by name and evaluate in the order you wrote them.
 
@@ -197,7 +233,7 @@ test "the middle pair is a window into the array":
  assert(readings[..0].len==0)
 ```
 
-*Listing 1.2h. Changing the array through a slice*
+*Listing 1.2j. Changing the array through a slice*
 
 `uint[4]` holds four integers inline. Assigning this array of integers to `copy` copies them. `readings[1..3]` gives `raise_by_one` a slice starting at index 1 and ending just before index 3. The first element of the slice is the second element of the array.
 
@@ -224,14 +260,14 @@ Read the two arrows from the bottom up. When `raise_by_one` writes to `xs[0]`, i
 
 A slice carries a pointer and a length. `[]uint` permits writes. Use `const []uint` when the function only reads. An array can supply either view if the array itself is writable. You can pass the same data to two read-only parameters.
 
-Let's see what happens when we promise to read the numbers and then try to change one. Save Listing 1.2i as `main.qq` and run `qq check main.qq`.
+Let's see what happens when we promise to read the numbers and then try to change one. Save Listing 1.2k as `main.qq` and run `qq check main.qq`.
 
 ```qq expect-error: E114
 reset(readings const []uint):
  readings[0]=0
 ```
 
-*Listing 1.2i. Trying to write through a read-only view*
+*Listing 1.2k. Trying to write through a read-only view*
 
 ```text
 main.qq:2:2: error[E114]: cannot mutate through 'const' pointer or immutable target
@@ -251,7 +287,7 @@ test "only the first reading changes":
  assert(x[0]==0 && x[1]==21)
 ```
 
-*Listing 1.2j. Asking for a writable slice*
+*Listing 1.2l. Asking for a writable slice*
 
 Run `qq test main.qq`. The first call passes a slice of length zero, so the guard skips the assignment. The second call passes both elements. This time the first element changes and the second stays put.
 
@@ -275,7 +311,7 @@ test "a byte offset is not a character count":
  assert("é".len==2 && "é"[0]==0xc3)
 ```
 
-*Listing 1.2k. Reading and changing bytes*
+*Listing 1.2m. Reading and changing bytes*
 
 Use `s?[i]` when an index might be missing. It yields `?byte` here, so an empty input simply fails the comparison with `'A'`. `str` and `const []byte` can supply one another. Neither gives the caller permission to change the bytes.
 
@@ -289,7 +325,7 @@ main() uses alloc io:
  puts(view)
 ```
 
-*Listing 1.2l. Borrowing a formatted line*
+*Listing 1.2n. Borrowing a formatted line*
 
 The output is `limit 0020`. Finish using `view` before you change `line`. Without the `str` annotation, `view=line` would move the buffer. For a growing sequence of other types use `Vec<T>`. Writing `xs Vec<uint>=[1,2]` selects a vector and needs `alloc` for its storage. Without that type, `xs=[1,2]` makes a fixed array.
 
@@ -306,7 +342,7 @@ main() uses io:
  print_u(size_of<?str>())
 ```
 
-*Listing 1.2m. Measuring optional values*
+*Listing 1.2o. Measuring optional values*
 
 With qq 0.8.21 on 64-bit Linux this prints `8`, `16` and `24`. Even the optional pointer takes more space than its payload. These are layout observations for this compiler. Choose an explicit byte format for data you save to disk.
 
@@ -314,6 +350,7 @@ With qq 0.8.21 on 64-bit Linux this prints `8`, `16` and `24`. Even the optional
 
 - Use an array when you know the number of elements. Pass a slice when the length can vary.
 - Use `const []T` for reading and `[]T` when changes should reach the caller.
+- Use `n in (18,20)` for a choice of values and `18<=n<=20` for the whole interval.
 - Check arithmetic that determines a length. Use `?[i]` if a missing element is an ordinary result.
 
 ## Summary
