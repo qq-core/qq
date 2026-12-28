@@ -43,6 +43,7 @@ pair_values(a Pair) int: a.Item.value + 10*a.rest[0].value + 100*a.rest[1].value
 ref_values(a const *Ref) int uses mem: a.Item.value + 10*a.other.value
 text_values(a Text) int: a.qq_str.len as int + 10*a.other.len as int
 byte_values(a ByteView) int: a.qq_slice_u8.len as int + 10*a.qq_bytes.len as int
+QQ_ABI_TYPE(n int) int: n+1
 """
 
 LEGACY_TYPES = """\
@@ -62,6 +63,16 @@ typedef struct {
 } qq_slice_u8;
 typedef qq_slice_u8 qq_bytes;
 #endif
+"""
+
+CALLER_MACRO = "#define QQ_ABI_TYPE(n) ((n) + 41)\n"
+CHECK_CALLER_MACRO = """\
+#ifndef QQ_ABI_TYPE
+#error Generated header removed QQ_ABI_TYPE
+#elif QQ_ABI_TYPE(1) != 42
+#error Generated header replaced QQ_ABI_TYPE
+#endif
+#undef QQ_ABI_TYPE
 """
 
 CONSUMER = """\
@@ -87,7 +98,7 @@ int main(void) {
     if (view.qq_slice_u8.len != 3 || view.qq_bytes.len != 2 || byte_values(view) != 23) return 6;
     ptr element = {29};
     qq_cslice_ptr slice = {&element, 1};
-    return slice.ptr->value != 29 || slice_value(slice) != 29;
+    return slice.ptr->value != 29 || slice_value(slice) != 29 || QQ_ABI_TYPE(41) != 42;
 }
 """
 
@@ -120,11 +131,17 @@ def check(qq: Path, source: Path, out: Path, root: Path, compilers: list[tuple[s
                 f'#include "previous_types.h"\n#include "{header.name}"\n'
                 '}\nusing namespace bindings;\n',
             ))
+        flags = [compiler, f"-std={standard}", "-pedantic-errors", "-Wall", "-Wextra", "-Werror"]
         for scope, preamble in includes:
+            consumer.write_text(CALLER_MACRO + preamble + CHECK_CALLER_MACRO + CONSUMER, encoding="utf-8")
+            syntax = subprocess.run(
+                [*flags, "-fsyntax-only", str(consumer)], cwd=root, text=True, capture_output=True, timeout=30,
+            )
+            if syntax.returncode != 0:
+                raise SystemExit(f"{compiler} did not preserve the caller macro {scope}: {syntax.stderr}")
             consumer.write_text(preamble + CONSUMER, encoding="utf-8")
             linked = subprocess.run(
-                [compiler, f"-std={standard}", "-pedantic-errors", "-Wall", "-Wextra", "-Werror",
-                 str(consumer), str(out), "-lm", "-o", str(executable)],
+                [*flags, str(consumer), str(out), "-lm", "-o", str(executable)],
                 cwd=root, text=True, capture_output=True, timeout=30,
             )
             if linked.returncode != 0:

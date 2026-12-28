@@ -344,7 +344,9 @@ emit_header(sm *Sema, p const *AbiPlan, is_dll bool) str uses alloc mem:
  b.push("#pragma once\n\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n")
  b.push("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
  aliases = p.need_str || p.sl_elems.len != 0
- if aliases: b.push("#ifdef __cplusplus\n#define QQ_ABI_TYPE(t) qq_slice_::t\n#else\n#define QQ_ABI_TYPE(t) t\n#endif\n\n")
+ if aliases:
+  b.push("#pragma push_macro(\"QQ_ABI_TYPE\")\n#undef QQ_ABI_TYPE\n")
+  b.push("#ifdef __cplusplus\n#define QQ_ABI_TYPE(t) qq_slice_::t\n#else\n#define QQ_ABI_TYPE(t) t\n#endif\n\n")
  c_hdr_guard.opaque_macros(&b,sm,p.sids[..],true)
  _emit_abi_types(p, sm, &b, true)
  if aliases: b.push("#undef QQ_ABI_TYPE\n\n")
@@ -355,6 +357,7 @@ emit_header(sm *Sema, p const *AbiPlan, is_dll bool) str uses alloc mem:
   _push_fn_sig(p, sm, p.fids[i], pfx, &b)
   b.push(";\n")
  c_hdr_guard.opaque_macros(&b,sm,p.sids[..],false)
+ if aliases: b.push("#pragma pop_macro(\"QQ_ABI_TYPE\")\n")
  b.push("\n#ifdef __cplusplus\n}\n#endif\n")
  sm.ctx.sp.dup(b.as_str())
 
