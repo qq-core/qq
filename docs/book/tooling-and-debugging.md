@@ -142,7 +142,11 @@ The [server](../../selfhost/src/lsp.qq) keeps a version of the open document in 
 
 On Linux, run `qq dap --help`. If you see `unknown command 'dap'`, go straight to [debugging in a terminal](#follow-the-return-value). The v0.8.21 SDK includes value printers for both GDB and LLDB.
 
-For the editor exercise, you'll need Clang and either `lldb-dap` or GDB 14 or later with Python and Debug Adapter Protocol support. In VS Code with the qq extension, open the folder containing `row.qq` as a trusted workspace. With `row.qq` active, look for **qq: Debug File** and **qq: Debug Test** in the Command Palette. If they're missing, use the terminal steps below or see the [debugging guide](../debugging.md) for setup.
+Why might hovers work even when the debug commands are missing? The VS Code extension from the v0.8.21 release uses `qq lsp` for hovers. The one in our checkout adds **qq: Debug File** and **qq: Debug Test**. Both extensions report version `0.2.6`.
+
+To follow along, use the extension built from the same checkout as your compiler. You'll need Clang and either `lldb-dap` or GDB 14 or later with Python and Debug Adapter Protocol support.
+
+In VS Code, open the folder containing `row.qq` as a trusted workspace. With `row.qq` active, look for both commands in the Command Palette. If they're missing, use the terminal steps below or see the [debugging guide](../debugging.md) for setup.
 
 Look back at Listing 3.5a. Both `main` and the test call `separators`. If you stop inside that function, how can you tell who called it?
 
