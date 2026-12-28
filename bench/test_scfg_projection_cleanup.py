@@ -157,6 +157,31 @@ main() uses alloc state:
 """)
 
 
+def effect_origins():
+    resource = """struct R: s str
+R.close() uses io: print_u(1)
+"""
+    getter = resource + "get(s str) R: R{s}\n"
+    code = getter + 'pick(b bool) str: (if b: get("a") else: get("b")).s\n'
+    yield (Case("joined_if_origin", "temporal", "check", "err:E105", code),
+           (4, 20, "implicit cleanup calling 'R.close' requires io"))
+
+    code = resource + """struct Wrap: r R
+get(s str) Wrap: Wrap{R{s}}
+pick(b bool) str: (match b { true: get("a"), false: get("b") }).r.s
+"""
+    yield (Case("joined_match_origin", "temporal", "check", "err:E105", code),
+           (5, 20, "implicit cleanup of 'Wrap' requires io"))
+
+    code = getter + """gate(b bool) bool uses io:
+ print_u(2)
+ b
+pick(b bool) str: (if gate(b): get("a") else: get("b")).s
+"""
+    yield (Case("joined_written_effect", "temporal", "check", "err:E105", code),
+           (7, 23, "calling 'gate' requires io"))
+
+
 def execute(binary, direct, source):
     # The cutover flag is check-only. Build and run with the caller's default mode.
     def run(*args):
@@ -182,13 +207,21 @@ def main():
     if os.path.samefile(*binaries):
         parser.error("Stage 0 and Selfhost must be distinct executables")
     with tempfile.TemporaryDirectory() as folder:
-        for case in fixtures():
+        cases = [(case, None) for case in fixtures()]
+        cases.extend(effect_origins())
+        for case, expected_origin in cases:
             source = Path(folder) / (case.name + ".qq")
             source.write_text(case.code, encoding="utf-8")
             results = []
             for binary in binaries:
                 rows, _, status = invoke(binary, case, source, source.parent, ROOT, case.check_flags, 30, True)
                 check_expectation(case, rows, status)
+                if expected_origin is not None:
+                    row, = rows
+                    origin = row["origin"]
+                    actual = (origin["line"], origin["col"], origin["reason"])
+                    if actual != expected_origin:
+                        raise AssertionError((case.name, binary, expected_origin, actual))
                 results.append(signature(rows, source.parent))
                 if args.runtime and case.kind == "run":
                     execute(binary, binary == binaries[1], source)

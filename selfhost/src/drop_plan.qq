@@ -148,6 +148,12 @@ helper_ty(sm *Sema, fid uint) uint:
 call_of(d *Drops, ty uint) uint:
  if ty < d.by_ty.len && d.by_ty[ty] == CL_CALL: d.call_fn[ty] else: NO
 
+pkg pending_effect_callee(sm *Sema, pd PendDrop, cutover bool) uint:
+ if raw = sm.drops.pend_map.get(pd.eid): return raw & 0x0fffffff
+ // Projection can remove a runtime cleanup after its effect edge is recorded.
+ if cutover && pd.ty != NO && (sm.ctx.exprs[pd.eid].kind in EK_IF, EK_MATCH): return call_of(&sm.drops, pd.ty)
+ NO
+
 known_close_fn(sm *Sema, ty uint) uint uses alloc mem:
  if ty == NO || ty == T_ERR: return NO
  cf = call_of(&sm.drops, ty)
