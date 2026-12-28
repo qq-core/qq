@@ -248,7 +248,10 @@ _WaitHub._notify(root uint) uses sync:
   id=branches.ref(id - 1).next
 
 _wake_cancel(s const *_ContextState,node const *_CancelLink) uses sync:
+ // A waiter that registers later rechecks the cancellation flag before parking.
+ if node.branch.load()==0: return
  use g=s.hub.lock()
+ // Reload under the lock because a branch slot can be removed or reused.
  g.as_mut()._notify(node.branch.load())
 
 /// Cancel a context created by `with_cancel`. The call that sets the flag
