@@ -51,6 +51,33 @@ def hardware(server, client):
                 somaxconn=int(Path("/proc/sys/net/core/somaxconn").read_text()))
 
 
+def verify_qq_release(build, row, compiler):
+    from apps.flagship import parse_build_json
+    from verify_receipts import check_receipt_schema
+
+    args = row["build"]
+    require(isinstance(args, list) and len(args) == 8 and isinstance(args[0], str)
+            and args[0] not in ("", ".", "..") and Path(args[0]).name == args[0]
+            and args[1:] == ["build", "--release", "--receipt", "OUT/qq.json", "-o", "OUT/qq", "http.qq"],
+            "expected qq build --release")
+    raw = (build / "qq.json").read_bytes()
+    require(sha256(raw).hexdigest() == row["receipt_sha256"], "receipt changed")
+    receipt = parse_build_json(raw)
+    verified = receipt.get("backend_verified") if isinstance(receipt, dict) else None
+    check_receipt_schema(receipt, build / "qq.unstripped", "native", verified)
+    require(receipt["release"] is True and "qq " + receipt["compiler"] == compiler["version"]
+            and receipt["source_sha256"] == compiler["source_sha256"] and set(row["files"]) == {"http.qq"}
+            and type(row["stripped_bytes"]) is int and row["stripped_bytes"] == (build / "qq").stat().st_size,
+            "qq build did not match its receipt")
+    counts = dict.fromkeys(("root_unsafe_blocks", "root_uses_mem", "root_extern", "ownership_errors",
+                            "possible_leaks", "disproved"), 0)
+    for key in ("reachable_trust_count", "reachable_extern_count"):
+        counts[key] = receipt[key]
+    safety = compiler.get("safety")
+    require(isinstance(safety, dict) and all(type(safety.get(k)) is int and safety[k] == v for k, v in counts.items()),
+            "invalid qq safety counts")
+
+
 def verify(build, manifest):
     require(manifest["harness"] == fingerprints(manifest["harness"]), "harness changed after build")
     require(digest(build / "measure") == manifest["launcher_sha256"], "launcher changed after build")
@@ -58,12 +85,7 @@ def verify(build, manifest):
     for name, row in manifest["arms"].items():
         require(name in LABEL and row["label"] == LABEL[name], (name, "server label"))
         if name == "qq":
-            require(digest((build / name).with_suffix(".json")) == row["receipt_sha256"], "receipt changed")
-            receipt = read(build / (name + ".json"))
-            require(row["build"][1:3] == ["build", "--release"] and receipt["release"] is True
-                    and receipt["target"] == "native", "expected qq build --release")
-            require(receipt["source_sha256"] == manifest["tools"]["qq"]["source_sha256"], name)
-            require(receipt["artifact_sha256"] == digest(build / (name + ".unstripped")), name)
+            verify_qq_release(build, row, manifest["tools"]["qq"])
         require(row["files"] == fingerprints(row["files"]), f"{name} source changed after build")
         require(digest(build / name) == row["binary_sha256"], f"{name} executable changed after build")
 
