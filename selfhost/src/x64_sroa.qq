@@ -231,42 +231,53 @@ _lit_word(s str, off, nb uint) uint:
 _cmp_reg_u(g *XGen, reg, v uint) uses alloc:
  if fits_i32(v): g.a.cmp_i(reg, v as int) else { g.a.mov_ri64(RCX, v); g.a.cmp(reg, RCX) }
 
-/// Emits inline equality check of string `(pr, lr)` against literal `lit` (`lit.len <= 8`).
-emit_str_eq_lit_regs(g *XGen, pr, lr uint, lit str, is_ne, is_br, on_true bool) uses alloc:
- eq_want = if is_br: (on_true != is_ne) else: !is_ne
- n = lit.len
- if n == 0:
-  g.a.test_(lr, lr)
-  if is_br: g.brs.push(g.a.jcc_rel32(if eq_want: CC_E else: CC_NE))
-  else { g.a.setcc(if eq_want: CC_E else: CC_NE, RAX); g.a.movzx8(RAX, RAX) }
-  return
- use ms = vec.with_cap<uint>(3)
- g.a.cmp_i(lr, n as int)
- if is_br && !eq_want: g.brs.push(g.a.jcc_rel32(CC_NE)) else: ms.push(g.a.jcc_rel32(CC_NE))
+// Record failed length and prefix checks for the caller. The final comparison leaves equality in ZF.
+_cmp_lit_regs(g *XGen,pr,lr uint,lit str) uses alloc:
+ n=lit.len
+ if n==0 {g.a.test_(lr,lr);return}
+ g.a.cmp_i(lr,n as int)
+ g.brs.push(g.a.jcc_rel32(CC_NE))
  if n == 1:
   g.a.load(RAX, pr, 0, 1); g.a.cmp_i(RAX, lit[0] as int)
  elif n == 2:
   g.a.load(RAX, pr, 0, 2); _cmp_reg_u(g, RAX, _lit_word(lit, 0, 2))
  elif n == 3:
   g.a.load(RAX, pr, 0, 2); _cmp_reg_u(g, RAX, _lit_word(lit, 0, 2))
-  if is_br && !eq_want: g.brs.push(g.a.jcc_rel32(CC_NE)) else: ms.push(g.a.jcc_rel32(CC_NE))
+  g.brs.push(g.a.jcc_rel32(CC_NE))
   g.a.load(RAX, pr, 2, 1); g.a.cmp_i(RAX, lit[2] as int)
  elif n == 4:
   g.a.load(RAX, pr, 0, 4); _cmp_reg_u(g, RAX, _lit_word(lit, 0, 4))
  elif n < 8:
   g.a.load(RAX, pr, 0, 4); _cmp_reg_u(g, RAX, _lit_word(lit, 0, 4))
-  if is_br && !eq_want: g.brs.push(g.a.jcc_rel32(CC_NE)) else: ms.push(g.a.jcc_rel32(CC_NE))
+  g.brs.push(g.a.jcc_rel32(CC_NE))
   g.a.load(RAX, pr, (n - 4) as int, 4); _cmp_reg_u(g, RAX, _lit_word(lit, n - 4, 4))
  else:
-  g.a.load(RAX, pr, 0, 8); g.a.mov_ri64(RCX, _lit_word(lit, 0, 8)); g.a.cmp(RAX, RCX)
+  g.a.load(RAX,pr,0,8);_cmp_reg_u(g,RAX,_lit_word(lit,0,8))
+  if n>8:
+   g.brs.push(g.a.jcc_rel32(CC_NE))
+   width=if n<=12: 4 else: 8
+   g.a.load(RAX,pr,(n-width) as int,width);_cmp_reg_u(g,RAX,_lit_word(lit,n-width,width))
+
+pkg literal_branch(g *XGen,pr,lr uint,lit str,hit bool) uint uses alloc mem:
+ start=g.brs.len
+ _cmp_lit_regs(g,pr,lr,lit)
+ edge=g.a.jcc_rel32(if hit: CC_E else: CC_NE)
+ if hit: patch_brs(g,start)
+ edge
+
+emit_str_eq_lit_regs(g *XGen,pr,lr uint,lit str,is_ne,is_br,on_true bool) uses alloc mem:
  if is_br:
-  g.brs.push(g.a.jcc_rel32(if eq_want: CC_E else: CC_NE))
-  for i..ms.len: g.a.patch_here(ms[i])
+  edge=literal_branch(g,pr,lr,lit,on_true!=is_ne)
+  g.brs.push(edge)
   return
- g.a.setcc(if eq_want: CC_E else: CC_NE, RAX); g.a.movzx8(RAX, RAX)
- j_dn = g.a.jmp_rel32()
- for i..ms.len: g.a.patch_here(ms[i])
- g.a.mov_ri64(RAX, if eq_want: 0 else: 1); g.a.patch_here(j_dn)
+ start=g.brs.len
+ _cmp_lit_regs(g,pr,lr,lit)
+ g.a.setcc(if is_ne: CC_NE else: CC_E,RAX);g.a.movzx8(RAX,RAX)
+ if g.brs.len==start: return
+ done=g.a.jmp_rel32()
+ patch_brs(g,start)
+ g.a.mov_ri64(RAX,is_ne as uint)
+ g.a.patch_here(done)
 
 try_str_eq_lit(g *XGen, op, a, b uint, is_br, on_true bool) bool uses alloc mem:
  if !is_short_str_eq(g.sm, op, a, b): return false

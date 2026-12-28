@@ -218,10 +218,25 @@ pkg emit_coalesce(g *XGen, ex Expr, ty, dst uint) uses alloc mem:
 pkg emit_match_val(g *XGen, scrut, a_s, a_n, rslot, rty uint) uses alloc mem:
  sty0 = g.sm.einfo[scrut].ty; is_pe = g.sm.is_ptr(sty0) && g.sm.tys[g.sm.tys[sty0].a].kind == tys.K_ENUM
  sty = if is_pe: g.sm.tys[sty0].a else: sty0; sc = is_scalar(g.sm, sty); has_clob = false
- for i..a_n { ar = g.sm.ctx.arms[a_s + i]; for j..ar.p_n { pid = ar.p_s + j; pk = g.sm.ctx.pats[pid].kind; if pk == PK_RANGE || pk == PK_STR || g.sm.pinfo[pid].is_str: has_clob = true } }
+ // A local string needs no saved copy when every pattern preserves its pointer and length.
+ pair=g.sm.is_str_like(sty)&&g.sm.ctx.exprs[scrut].kind==EK_IDENT&&g.sm.einfo[scrut].rk==tys.RK_LOCAL
+ if pair&&(drop_plan.expr_acts(g.sm,scrut).1!=0||drop_plan.has_temp(g.sm,scrut)): pair=false
+ for i..a_n:
+  ar=g.sm.ctx.arms[a_s+i]
+  for j..ar.p_n:
+   pid=ar.p_s+j;pk=g.sm.ctx.pats[pid].kind
+   if pk==PK_RANGE||pk==PK_STR||g.sm.pinfo[pid].is_str: has_clob=true
+   if pair&&pk!=PK_WILD:
+    lit=""
+    if !bk_util.pat_str(g.sm,pid,&lit)||lit.len>16: pair=false
  tagged = g.sm.tys[sty].kind == tys.K_ENUM && g.sm.enums[g.sm.tys[sty].a].is_tagged
  in_rax = false; sslot = 0; ptr_mode = false
- if sc && !has_clob { in_rax = true; x64_expr.emit_val(g, scrut, 0); if is_pe: ld_scalar(g, RAX, RAX, sty) }
+ if pair&&has_clob:
+  sslot=NO
+  x64_sroa.load_str_pair(g,scrut,R10,R11)
+ elif sc&&!has_clob:
+  in_rax=true;x64_expr.emit_val(g,scrut,0)
+  if is_pe: ld_scalar(g,RAX,RAX,sty)
  elif tagged && !sc && !has_clob && drop_plan.expr_acts(g.sm, scrut).1 == 0 && !drop_plan.has_temp(g.sm, scrut) && _match_can_borrow(g, scrut, is_pe, a_s, a_n):
   sex = g.sm.ctx.exprs[scrut]; sei = g.sm.einfo[scrut]
   if !is_pe && sex.kind == EK_IDENT && sei.rk == tys.RK_LOCAL { sslot = g.loc_off[sei.r1] }
@@ -236,25 +251,30 @@ pkg emit_match_val(g *XGen, scrut, a_s, a_n, rslot, rty uint) uses alloc mem:
  for i..a_n:
   ar = g.sm.ctx.arms[a_s + i]
   if ar.p_n == 0 { if i + 1 == a_n: last_miss = true; continue }
-  hits = g.brs.len; miss = NO; bind = tagged && g.sm.pinfo[ar.p_s].b_n != 0
+  hits=g.brs.len;misses=hits;miss=NO;bind=tagged&&g.sm.pinfo[ar.p_s].b_n!=0
   for j..ar.p_n:
    pid = ar.p_s + j; more = j + 1 < ar.p_n
    if more && !bind:
     hit = _pat_branch(g, sslot, sty, pid, in_rax, true)
     if hit != NO: g.brs.push(hit)
     continue
+   misses=g.brs.len
    miss = _pat_branch(g, sslot, sty, pid, in_rax, false)
    if bind: _bind_match(g, sslot, sty, ar.p_s, pid, ptr_mode)
    if more:
     g.brs.push(g.a.jmp_rel32())
     if miss != NO: g.a.patch_here(miss)
-  x64_opt.patch_brs(g, hits)
+  // The last alternative can miss on several checks. Keep those edges until after the body.
+  for j in hits..misses: g.a.patch_here(g.brs[j])
   mb = g.clean.len; ba = drop_plan.branch_act(g.sm, drop_plan.BR_MATCH, a_s + i); if ba != NO { set_drop_flag(g, ba, 0) }
   if bind { bp = g.sm.pinfo[ar.p_s]; for bi..bp.b_n { pb = g.sm.pbinds[bp.b_s + bi]; if pb.var_id != NO { push_imp(g, pb.var_id, true) } } }
   if tagged && !ptr_mode: x64_call.emit_match_drops(g, a_s + i, sslot, sty, ar.p_n)
   x64_stmt.emit_block_val(g, ar.b_s, ar.b_n, rslot, rty, mb)
-  if i + 1 < a_n || (rslot == VAL_RAX && miss != NO): g.brs.push(g.a.jmp_rel32())
-  if miss != NO: g.a.patch_here(miss)
+  done=if i+1<a_n||(rslot==VAL_RAX&&miss!=NO): g.a.jmp_rel32() else: NO
+  x64_opt.patch_brs(g,misses)
+  g.brs.len=hits
+  if done!=NO: g.brs.push(done)
+  if miss!=NO: g.a.patch_here(miss)
   if i + 1 == a_n: last_miss = miss != NO
  if rslot == VAL_RAX && last_miss: g.a.mov_ri64(RAX, 0)
  x64_opt.patch_brs(g, ends)
@@ -304,6 +324,7 @@ _pat_branch(g *XGen, sslot, sty, pid uint, in_rax, hit bool) uint:
   if x64_opt.fits_i32(span_u): g.a.cmp_i(RAX, span_u as int) else { g.a.mov_ri64(RCX, span_u); g.a.cmp(RAX, RCX) }
   return g.a.jcc_rel32(if hit: CC_BE else: CC_A)
  ps = ""; if bk_util.pat_str(g.sm, pid, &ps):
+  if sslot==NO: return x64_sroa.literal_branch(g,R10,R11,ps,hit)
   ro = intern_ro(g, ps); w = g.is_win
   ld64_fp(g, x64_rt_linux.arg_reg(w, 0), sslot); ld64_fp(g, x64_rt_linux.arg_reg(w, 1), sslot - 8)
   x64_rt_linux.lea_ro(&g.a, x64_rt_linux.arg_reg(w, 2), ro)
