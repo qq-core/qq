@@ -63,6 +63,15 @@ fn substituted_types_are_not_rebound_by_name() {
     let src = "struct A: x int\nid<T>(x T) T: x\nf<T,A>(x T,y A): _=id<T>(x)\nmain(): f<A,int>(A{5},9)\n";
     dir.accepts("shadow", src);
     dir.rejects("wrong_argument", &src.replace("id<T>(x)", "id<T>(y)"), "E116");
+
+    let optional = concat!(
+        "struct A: val int\n",
+        "id<T>(x T) T: x\n",
+        "forward<T,A>(x T,y A): _=id<T>(x)\n",
+        "main(): forward<?A,?int>(none,none)\n",
+    );
+    dir.accepts("shadow_optional", optional);
+    dir.rejects("wrong_optional_argument", &optional.replace("id<T>(x)", "id<T>(y)"), "E116");
 }
 
 #[test]
