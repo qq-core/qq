@@ -54,8 +54,10 @@ def has_main(compiler, source, child):
 # behind consistent totals. Skip literals and comments, including nested quotes
 # inside interpolated expressions.
 _TOKEN = re.compile(
-    rb'''//[^\n]*|'(?:\\.|[^'\\\n])+'|test(?:[ \t]*"(?P<name>(?:[^"\\\r\n]|\\.)*)"|[ \t]+r"(?P<raw>[^"]*)")'''
-    rb'''|(?P<fmt>f")|r"[^"]*"|"(?:[^"\\\r\n]|\\.)*"'''
+    rb'''//[^\n]*|'(?:\\.|[^'\\\n])+'|test[ \t]*"(?P<name>(?:[^"\\\r\n]|\\.)*)"'''
+    # A raw title or literal ends at the first quote followed by its opening hash count.
+    rb'|(?P<raw_test>test[ \t]+)?r(?P<hashes>#*)"(?P<raw>(?s:.*?))"(?P=hashes)'
+    rb'|(?P<fmt>f")|"(?:[^"\\\r\n]|\\.)*"'
     # Identifiers consume their digits, decimals stop before the next keyword.
     rb'|[A-Za-z_]\w*|[0-9][0-9_]*(?:\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9][0-9_]*)?'
 )
@@ -106,7 +108,7 @@ def declared_tests(source):
         start = match.end()
         if match["fmt"]:
             start = _after_format(text, start)
-        elif match["name"] is not None or match["raw"] is not None:
+        elif match["name"] is not None or match["raw_test"]:
             title = match["raw"]
             if title is None:
                 title = re.sub(rb"\\(x[\da-fA-F]{2}|.)", unescape, match["name"])
