@@ -8,7 +8,8 @@ import std/path
 import std/str
 import std/vec
 
-struct Rule: pattern str.Buf,base,priority uint,path,dir,allow bool
+enum _RuleKind: leaf_glob,path_glob,literal,suffix
+struct Rule: pattern str.Buf,base,priority uint,kind _RuleKind,dir,allow bool
 struct _Group: rules vec.Vec<Rule>,parent ?par.Shared<_Group>,base uint
 pkg struct Rules: head ?par.Shared<_Group>,git_base uint
 
@@ -51,7 +52,11 @@ pkg Rules.ignored(full,leaf str,dir bool) bool:
    r=&group.rules[i]
    if r.priority<=best||r.dir&&!dir: continue
    target=if r.base!=0: full[r.base..] else: leaf
-   hit=if r.path: glob.match_path(r.pattern,target) else: glob.is_match(r.pattern,target)
+   hit=match r.kind:
+    .literal: target==r.pattern
+    .suffix: str.ends_with(target,r.pattern)
+    .path_glob: glob.match_path(r.pattern,target)
+    .leaf_glob: glob.is_match(r.pattern,target)
    if hit:
     best=r.priority;skip=!r.allow
     if best==_RG_IGNORE: return skip
@@ -125,6 +130,13 @@ pkg Rules.load_dir(folder str,entries const *fs.DirList)!io uses io alloc sync:
  if git_base!=0: _load_file(&rules,folder,".gitignore",base,_GIT_IGNORE,git_ignore)?
  _prepend(rules,base)
 
+_rule_kind(pat str,path_rule bool) _RuleKind:
+ suffix=!path_rule&&pat.len>0&&pat[0]=='*'
+ for c in pat[(suffix as uint)..]:
+  if c in '*','?','[','\\','{','}':
+   return if path_rule: .path_glob else: .leaf_glob
+ if suffix: .suffix else: .literal
+
 _load(rules *vec.Vec<Rule>,path str,base,priority uint)!io uses io alloc:
  text=fs.read_all(path) !_: fail io
  for raw in str.lines(str.strip_prefix(text,"\xef\xbb\xbf")):
@@ -152,7 +164,9 @@ _load(rules *vec.Vec<Rule>,path str,base,priority uint)!io uses io alloc:
    // A terminal double star matches descendants of the directory.
    if str.ends_with(line,"/**"): pattern.push("/*")
    offset=if path_rule: base else: 0
-   rules.push(Rule{=pattern base=offset priority dir allow path=path_rule||expand})
+   kind=_rule_kind(pattern,path_rule||expand)
+   if kind==.suffix: pattern.drain_prefix(1)
+   rules.push(Rule{=pattern base=offset priority kind dir allow})
 
 struct IgnoreBrace: open,arm uint
 
