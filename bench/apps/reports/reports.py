@@ -21,11 +21,12 @@ def main():
             report.total += int(size)
             report.times.append(int(latency))
 
+    out = sys.stdout.buffer
     for route, report in sorted(reports.items()):
         report.times.sort()
         n = len(report.times)
         ranks = [report.times[(n * p - 1) // 100] for p in (50, 95, 99)]
-        print(route.decode("ascii"), n, report.errors, report.total, *ranks, sep="\t")
+        out.write(b"%s\t%d\t%d\t%d\t%d\t%d\t%d\n" % (route, n, report.errors, report.total, *ranks))
 
 
 if __name__ == "__main__":
