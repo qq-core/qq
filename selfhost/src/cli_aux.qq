@@ -14,6 +14,17 @@ tmp_path(sp *Pool, tag str, ext str) str uses io alloc mem state:
   if fs.path_kind(cand) == fs.PK_MISSING: return cand
  join3(sp, join3(sp, d, prefix, tag), "_", join2(sp, pkg_cache.random_hex(sp), ext))
 
+// A debug executable and its dSYM must share a private lifetime.
+pkg run_artifact(sp *Pool,ext str,dsym bool) ?(str,str) uses io alloc mem state:
+ if !dsym: return (tmp_path(sp,"run",ext),"")
+ dir=fs.temp_dir_new("qq_run_") !_ {io.eprintln("qq run: cannot create debug directory");return none}
+ root=sp.adopt_buf(&dir)
+ (join2(sp,root,"/qq"),root)
+
+pkg cleanup_run(art,work str) uses io alloc:
+ if work.len > 0: _=fs.remove_all(work)
+ else: _=remove_file(art)
+
 _push_ms(sb *Buf, ns uint):
  cs = (ns + 5000) / 10000
  sb.push_u64(cs / 100); sb.push_byte('.')

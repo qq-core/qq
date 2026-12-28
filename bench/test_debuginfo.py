@@ -6,6 +6,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -315,6 +316,16 @@ main() uint uses alloc io mem sync:
     assert trace == (1, b"", "qq trap 0x12 (oom)\n  in worker (oom_worker.qq:5)\n"), trace
 
 
+def check_dsym(image: Path, source: str) -> str:
+    dwarf = Path(f"{image}.dSYM") / "Contents" / "Resources" / "DWARF" / image.name
+    uuids = run(["xcrun", "dwarfdump", "--uuid", str(image), str(dwarf)])
+    ids = [row.split()[1] for row in uuids.stdout.splitlines() if row.startswith("UUID:")]
+    assert uuids.returncode == 0 and len(ids) == 2 and ids[0] == ids[1], uuids
+    lines = run(["xcrun", "dwarfdump", "--debug-line", str(dwarf)])
+    assert lines.returncode == 0 and source in lines.stdout, lines
+    return ids[0]
+
+
 def test_c11_and_native_debuginfo(qq: str, td: Path):
     # A user directory named std is distinct from the selected SDK.
     p = td / "std" / "dbg.qq"
@@ -348,7 +359,18 @@ def test_c11_and_native_debuginfo(qq: str, td: Path):
     out = run([str(b1)])
     assert out.returncode == 0 and out.stdout.strip() == "42", out
     assert sha256(b1) == sha256(b2), "native -g binary not deterministic"
-    if shutil.which("readelf"):
+    if sys.platform == "darwin":
+        first = check_dsym(b1, "dbg.qq")
+        assert check_dsym(b2, "math.qq") == first
+        note = Path(f"{b2}.dSYM") / "keep"
+        note.write_text("unrelated")
+        replacement = td / "replacement.qq"
+        replacement.write_text("main() uint: 17\n")
+        alias = p.parent / ".." / b2.name
+        rebuilt = run([qq, "build", "-g", "-O0", "-t", "native", "-o", str(alias), str(replacement)])
+        assert rebuilt.returncode == 0 and note.read_text() == "unrelated", rebuilt
+        assert check_dsym(b2, replacement.name) != first and run([str(b2)]).returncode == 17
+    elif shutil.which("readelf"):
         sec = run(["readelf", "-S", str(b1)])
         assert ".debug_info" in sec.stdout and ".debug_line" in sec.stdout, sec.stdout
         lines = run(["readelf", "--debug-dump=rawline", str(b2)])

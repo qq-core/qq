@@ -172,7 +172,7 @@ _link_ready(p str) bool uses io:
  io.eprint("qq: missing or empty linker output: "); io.eprintln(p)
  false
 
-_move_link(src, dst str) bool uses io alloc:
+pkg move_link(src,dst str) bool uses io alloc:
  if !cli_aux.valid_output(dst, fs.path_kind(dst)): return false
  if sys_rename(src, dst) != 0:
   fs.copy_file_ex(src, dst, true, 0o644, true) !_ { io.eprint("qq: move failed: "); io.eprintln(dst); return false }
@@ -284,8 +284,11 @@ compile_c(sp *Pool,c_src,out,opt,tgt str,is_mac,is_win bool,link_dirs,link_libs 
  imp = if is_dll && is_win: c_hdr.replace_ext(sp, link_out, ".lib") else: ""
  // Validate the DLL and its import library before replacing either output.
  ok = rc == 0 && _link_ready(link_out) && (imp.len == 0 || _link_ready(imp))
- if ok: ok = _move_link(link_out, out)
- if ok && imp.len > 0: ok = _move_link(imp, c_hdr.replace_ext(sp, out, ".lib", true))
+ if ok&&debug&&is_mac&&!is_st&&!is_dll:
+  ok=c_link_dsym.publish(sp,link_out,out)
+  if !ok {io.eprint("qq: cannot publish debug symbols for ");io.eprintln(out)}
+ elif ok: ok=move_link(link_out,out)
+ if ok&&imp.len > 0: ok=move_link(imp,c_hdr.replace_ext(sp,out,".lib",true))
  fs.remove_all(stage_dir) !_: _ = 0
  ok
 

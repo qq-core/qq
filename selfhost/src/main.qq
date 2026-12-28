@@ -318,8 +318,9 @@ _cmd_compile(cmd str,st,n uint) int:
   return _compile(&paths,&fl,cmd,out)
  if fl.target=="interp": return _compile(&paths,&fl,cmd,"")
  wasm=_is_wasm(fl.target)||_is_web(fl.target)
- art=tmp_path(&paths,"run",if wasm: ".wasm" elif _win_host(): ".exe" else: "")
- defer: _=remove_file(art)
+ dsym=fl.debug.symbols()&&_mac_host()&&(fl.target=="native"||_auto_c_link(&fl))
+ art,work=run_artifact(&paths,if wasm: ".wasm" elif _win_host(): ".exe" else: "",dsym) else return 1
+ defer: cleanup_run(art,work)
  js_p=""
  rc=_compile(&paths,&fl,cmd,art,&js_p)
  if rc!=0: return rc

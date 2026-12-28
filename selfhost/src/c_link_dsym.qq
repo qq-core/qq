@@ -1,0 +1,48 @@
+/// Publish a Darwin executable or library with its matching source symbols.
+
+import pool.*
+
+_dwarf(sp *Pool,bundle,name str) str uses alloc:
+ join3(sp,bundle,"/Contents/Resources/DWARF/",name)
+
+_existing(sp *Pool,bundle,name str) bool uses io alloc:
+ for suffix in ["","/Contents","/Contents/Resources","/Contents/Resources/DWARF"]:
+  if !fs.is_dir(join2(sp,bundle,suffix)): return false
+ fs.is_file(join2(sp,bundle,"/Contents/Info.plist"))&&fs.is_file(_dwarf(sp,bundle,name))
+
+pkg publish(sp *Pool,linked,out str) bool uses io alloc mem state:
+ parent=pkg_cache.canon(sp,str.path_dir(out))
+ name=path_base(out)
+ if parent.len==0||name in "",".","..": return false
+ dst=join2(sp,out,".dSYM")
+ replace=fs.path_kind(dst)!=fs.PK_MISSING
+ if replace&&!_existing(sp,dst,name): return false
+ src=join2(sp,linked,".dSYM")
+ debug=_dwarf(sp,src,"qq")
+ if !_existing(sp,src,"qq")||(fs.size(debug) !_: 0)==0: return false
+ // LLDB with external lookup disabled needs the executable basename inside the dSYM.
+ fs.rename(debug,_dwarf(sp,src,name)) !_: return false
+ // Clang's debug map and relocation log refer to temporary object files.
+ if os.exec(["/usr/bin/strip","-S",linked])!=0: return false
+ log=join2(sp,src,"/Contents/Resources/Relocations")
+ if fs.is_dir(log): fs.remove_all(log) !_: return false
+
+ // Prepare on the destination volume. Never replace an existing bundle's unrelated entries.
+ err=""
+ work=pkg_cache.make_unique_dir(sp,parent,"qq_symbols",&err)
+ if work.len==0: return false
+ keep=false
+ defer:
+  if !keep: _=fs.remove_all(work)
+ staged=join2(sp,work,"/bundle")
+ if sys_rename(src,staged)!=0: fs.copy_dir(src,staged) !_: return false
+ next=if replace: _dwarf(sp,staged,name) else: staged
+ live=if replace: _dwarf(sp,dst,name) else: dst
+ backup=join2(sp,work,"/previous")
+ if replace&&sys_rename(live,backup)!=0: return false
+ installed=sys_rename(next,live)==0
+ if installed&&c_link.move_link(linked,out): return true
+ if replace: keep=sys_rename(backup,live)!=0
+ elif installed: keep=sys_rename(live,next)!=0
+ if keep {io.eprint("qq: debug symbol rollback failed, staging directory ");io.eprintln(work)}
+ false

@@ -92,6 +92,10 @@ def check(qq: Path, root: Path, std: Path) -> None:
     own = root / "own"
     (own / "support.c").write_bytes((bridge / "support.c").read_bytes())
     run("run", cwd=own)
+    if sys.platform == "darwin":
+        for flags in (["-g", "-t", "native"], ["-g"], ["--profile"]):
+            run("run", *flags, cwd=own)
+            assert not list(temp.glob("qq_run*")), (flags, list(temp.iterdir()))
     for target in ([], ["-t", "native"]):
         tests = json.loads(run("test", *target, "--diff", "--json", "src/main.qq", cwd=linked).stdout)
         assert tests["passed"] == 1 and tests["cases"][0]["name"] == "linked", tests
