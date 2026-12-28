@@ -11,3 +11,9 @@ On Linux, qq-gzip requires a destination directory reached without symbolic link
 Run `python3 -B bench/apps/gzip/test_cli.py --qq-bin /path/to/qq` to check alias rejection, compression levels, atomic extraction and stream verification. The benchmark runner builds the app with the default `qq build --release` configuration before timing. It checks decoded output length and SHA-256 and requires one complete gzip member.
 
 Run `taskset -c 28-29 python3 -B bench/apps/gzip/run.py --size-mib 200 --profile mixed --level 6 --runs 3 --qq-bin /path/to/qq` for a pinned smoke check. It verifies every output and prints round timings, but no comparison medians. Omit `--runs` for the default balanced comparison, which covers at least nine rounds. Repeat for `mixed` and `history` at levels 1, 6 and 9. Add `--decode` to compare extraction from the same GNU gzip stream. The runner itself does not set CPU affinity. See the [pilot results](PILOT.md) for archived measurements and corpus digests.
+
+### Add the reference wrappers
+
+To include flate2, build the [Rust wrapper](rust/Cargo.toml) with `cargo build --release --locked --manifest-path bench/apps/gzip/rust/Cargo.toml`. Pass its `gzip-flate2` executable with `--flate2-rust-bin PATH`.
+
+To use zlib-ng in place of the Python codecs, build the [C wrapper](zlib_ng.c) against zlib-ng configured with `ZLIB_COMPAT=OFF`. Pass the executable with `--zlib-ng-native-bin PATH`. You can use both flags together for compression or with `--decode` for extraction. With both flags, the default comparison runs twelve rounds across qq, GNU gzip, zlib-ng and flate2.

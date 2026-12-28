@@ -36,7 +36,7 @@ The `mixed` corpus is 209,715,200 bytes with SHA-256 `558fe466ce67c64ad1f70b70b1
 
 The level 1 qq output is smaller than both references on each corpus. At levels 6 and 9 it is larger on these inputs. These measurements cover one host and two generated corpora. They do not establish a general compression ranking.
 
-The runner can accept optional flate2 reference executables. Their wrapper source is not included here, so those local control results are left out of the tables.
+The pilot tables omit the optional flate2 controls. The pilot checkout could run the wrapper but did not include its source. The [current benchmark guide](README.md#add-the-reference-wrappers) shows how to build and run the wrappers shipped with this checkout.
 
 The [archived runner](https://github.com/qq-core/qq/tree/364e63f1fa9921b9df11e9b7faea1795f213fd30) prints three-round medians. In that checkout, run `taskset -c 28-29 python3 -B bench/apps/gzip/run.py --size-mib 200 --profile mixed --level 6 --runs 3 --qq-bin /path/to/qq`. Repeat with `--profile history` and levels 1 and 9. The runner builds the app with `qq build --release` before timing.
 
