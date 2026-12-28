@@ -169,11 +169,24 @@ _load(rules *vec.Vec<Rule>,path str,base,priority uint)!io uses io alloc:
    rules.push(Rule{=pattern base=offset priority kind dir allow})
 
 _ignore_pattern(s str) ?(str.Buf,bool) uses alloc:
- quoted=_quote_unclosed_classes(s)
- pat=if q=opt.as_ref(&quoted): q.as_str() else: s
- if str.index_of_byte(pat,'{')!=none||str.index_of_byte(pat,'}')!=none: return _ignore_braces(pat)
- if q=opt.take(&quoted): return (q,false)
- (str.buf_from(s),false)
+ closed=true
+ while true:
+  rewrite=_quote_ignore_classes(s,closed) !unsupported {closed=false;continue} !invalid: return none
+  pat=s;paired=false
+  if q=opt.as_ref(&rewrite):
+   pat=q.0.as_str()
+   paired=q.1
+  if str.index_of_byte(pat,'{')!=none||str.index_of_byte(pat,'}')!=none:
+   arms=_ignore_braces(pat,paired) !unsupported {
+    if paired {closed=false;continue}
+    return (str.buf_from(pat),false)
+   }
+   return arms
+  if q=opt.take(&rewrite):
+   pattern,_=q
+   return (pattern,false)
+  return (str.buf_from(s),false)
+ none
 
 // The last range start is needed only if a dash follows this atom.
 _ignore_named_atom(s str,start uint) ?(uint,uint):
@@ -216,35 +229,61 @@ _ignore_class_end(s str,i uint) ?uint:
   first=false
  0
 
-// After reaching EOF inside a class, ripgrep treats later openers as literal too.
-_quote_unclosed_classes(s str) ?str.Buf uses alloc:
+_quote_ignore_byte(out *str.Buf,s str,start,i uint) uint uses alloc:
+ out.push(s[start..i])
+ out.push_byte('\\')
+ i
+
+// Ripgrep takes backslashes literally in closed classes. Quote them only
+// when every closed class can use the same glob grammar as the rewritten one.
+_quote_ignore_classes(s str,closed bool) ?(str.Buf,bool) !invalid|unsupported uses alloc:
  if str.index_of_byte(s,'[')==none: return none
+ simple=closed&&str.index_of_byte(s,'\\')!=none
+ out=str.buf_new()
+ start=0
  i=0
+ unclosed=false
+ paired=false
  while i<s.len:
   c=s[i]
-  if c=='\\': i+=2
-  elif c=='[':
-   end=_ignore_class_end(s,i) else return none
-   if end==0: break
-   i=end
-  else: i++
- if i>=s.len: return none
- out=str.buf_with_cap(s.len+1)
- start=0
- while i<s.len:
-  if s[i]=='\\' {i+=2;continue}
-  if s[i]=='[':
-   out.push(s[start..i])
-   out.push_byte('\\')
-   start=i
+  if c=='\\' {i+=2;continue}
+  if c!='[' {i++;continue}
+  if !unclosed:
+   end=_ignore_class_end(s,i) else invalid
+   if end!=0:
+    if simple&&_simple_ignore_class_end(s,i,.literal)!=end:
+     if paired: fail unsupported
+     simple=false
+    if simple:
+     while off=str.index_of_byte(s[i..end],'\\'):
+      i+=off
+      start=_quote_ignore_byte(&out,s,start,i)
+      paired=true
+      i++
+    i=end
+    continue
+   // Ripgrep treats this opener and all later unescaped openers as literal.
+   unclosed=true
+  start=_quote_ignore_byte(&out,s,start,i)
   i++
+ if out.len==0: return none
  out.push(s[start..])
- out
+ (out,paired)
 
 struct IgnoreBrace: open,arm uint
+enum _IgnoreClassQuotes: none_,literal,paired
+
+_simple_ignore_class_atom(s str,i uint,quotes _IgnoreClassQuotes) ?(byte,uint):
+ c=s[i]
+ if c=='\\':
+  if quotes==.literal: return (c,i+1)
+  if quotes!=.paired||i+1==s.len||s[i+1]!='\\': return none
+  return (c,i+2)
+ if c>=128||(c=='['&&(i+1==s.len||s[i+1]!=']')): return none
+ (c,i+1)
 
 // Keep the basename matcher for class syntax that the path glob interprets differently.
-_simple_ignore_class_end(s str,i uint) uint:
+_simple_ignore_class_end(s str,i uint,quotes _IgnoreClassQuotes) uint:
  j=i+1
  if j<s.len&&(s[j] in '!','^'): j++
  first=true
@@ -252,22 +291,33 @@ _simple_ignore_class_end(s str,i uint) uint:
   c=s[j]
   if c==']'&&!first: return j+1
   if c=='['&&j+1<s.len&&s[j+1]==':':
-   start=j+2
-   size=str.index_of_byte(s[start..],']') else return 0
-   if size==0||s[start+size-1]!=':': return 0
-   j=start+size+1;first=false;continue
-  if c=='\\'||c>=128||(c=='['&&(j+1>=s.len||s[j+1]!=']')): return 0
-  first=false
-  if s.len-j>=3&&s[j+1]=='-'&&s[j+2]!=']':
-   hi=s[j+2]
-   if hi<c||hi in '\\','['||hi>=128: return 0
-   j+=3
+   if quotes==.none_:
+    start=j+2
+    size=str.index_of_byte(s[start..],']') else return 0
+    if size==0||s[start+size-1]!=':': return 0
+    j=start+size+1
+   else:
+    atom=_ignore_named_atom(s,j) else return 0
+    end,lo=atom
+    if lo=='[' as uint: return 0
+    j=end
+    // Ripgrep extends the final named range, while glob reads the dash literally.
+    if s.len-j>=2&&s[j]=='-'&&s[j+1]!=']': return 0
+   first=false
+   continue
+  atom=_simple_ignore_class_atom(s,j,quotes) else return 0
+  lo,next=atom
+  j=next;first=false
+  if s.len-j>=2&&s[j]=='-'&&s[j+1]!=']':
+   high=_simple_ignore_class_atom(s,j+1,quotes) else return 0
+   hi,end=high
+   if hi<lo||hi=='[': return 0
+   j=end
    if s.len-j>=2&&s[j]=='-'&&s[j+1]!=']': return 0
-  else: j++
  0
 
 // Ripgrep drops empty arms of a mixed group and elides an entirely empty group.
-_ignore_braces(s str) ?(str.Buf,bool) uses alloc:
+_ignore_braces(s str,paired bool) ?(str.Buf,bool) !unsupported uses alloc:
  groups=vec.new<IgnoreBrace>()
  out=str.buf_with_cap(s.len)
  kept=0
@@ -278,8 +328,8 @@ _ignore_braces(s str) ?(str.Buf,bool) uses alloc:
    if j==s.len: return none
    j++
   elif c=='[':
-   j=_simple_ignore_class_end(s,i)
-   if j==0: return (str.buf_from(s),false)
+   j=_simple_ignore_class_end(s,i,if paired: .paired else: .none_)
+   if j==0: fail unsupported
   elif c=='{':
    groups.push(IgnoreBrace{open=out.len arm=out.len+1})
   elif c=='}':
@@ -296,5 +346,5 @@ _ignore_braces(s str) ?(str.Buf,bool) uses alloc:
   i=j
  if groups.len>0: return none
  // Preserve patterns that exceed the path glob rewrite limits.
- if kept>4||out.len>512 {out.clear();out.push(s);return (out,false)}
+ if kept>4||out.len>512: fail unsupported
  (out,kept>0)

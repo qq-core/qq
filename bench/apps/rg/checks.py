@@ -197,6 +197,10 @@ def check_ignore_rules(folder, programs):
         "pair-b[.in": 0, "pair-x[.in": 0, "pair-c[.in": 1,
         "pick[.c": 0, "pick.b": 0, "pick.c": 1,
         "keep[note.txt": 1, "drop[note.txt": 0, "bad[z-.txt": 1,
+        "range-b.c": 0, "range-1.c": 1, "src/path-b.c": 0, "other/path-b.c": 1,
+        "branch-x.log": 0, "branch-y.log": 1, "branch-all.log": 0,
+        "blend-x[.c": 0, "blend-y[.c": 1, "invalid-b.dat": 1,
+        "named-.dat": 1, "chained-.dat": 1,
     }
     with TemporaryDirectory(dir=folder) as scratch:
         root = Path(scratch)
@@ -208,6 +212,9 @@ def check_ignore_rules(folder, programs):
             b"src/path-empty{{},yes}.c\nsrc/path-all{{,}{,},}.c\n"
             b"/lex[.txt\nsrc/open[*.log\n/cache[dir/\npair-[bx][.in\npick{[.c,.b}\n"
             b"*note*.txt\n!keep[note.txt\nbad[z-.txt\n"
+            b"range-[a\\-c].c\n/src/path-[a\\-c].c\nbranch-{[x\\],all}.log\n"
+            b"blend-[x\\][{.c,.h}\ninvalid-[^z-a].dat\n"
+            b"named-[[:digit:]-\\].dat\nchained-[A-\\-z].dat\n"
         )
         long_tail = b"{a,b}.txt"
         with (root / ".gitignore").open("ab") as ignore:
