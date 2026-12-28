@@ -160,6 +160,34 @@ owner(c Group=Group{ticket=Ticket{}}): return
         selfhost_strict=True,
     ),
     Case(
+        "optional_record_default", "cap", "run", "pass",
+        """struct Limit: count uint
+struct Plan: limit ?Limit, fallback ?uint
+choose(p Plan=Plan{limit=Limit{count=5}, fallback=none}) uint:
+ if l=p.limit: return l.count
+ p.fallback ?? 7
+select(p ?Limit=Limit{count=9}) uint: if l=p: l.count else: 2
+main():
+ assert(choose()==5 && choose(Plan{})==7 && choose(Plan{fallback=3})==3)
+ assert(select()==9 && select(none)==2)
+""",
+        profiles=ALL_RT_INTERP_PROFILES,
+        selfhost_strict=True,
+    ),
+    Case(
+        "optional_record_default_rejects_resources", "cap", "check", "err:E108",
+        """struct Slot: value ?*uint
+pointer(s Slot=Slot{value=none}): return
+struct Ticket: id uint
+Ticket.close(): return
+struct Holder: value ?Ticket
+owner(s Holder=Holder{value=none}): return
+""",
+        min_count=2,
+        must_contain=(":2:16: error[E108]", ":6:16: error[E108]"),
+        selfhost_strict=True,
+    ),
+    Case(
         "record_default_declaration", "cap", "check", "err:E108",
         """import api
 struct Config: n uint

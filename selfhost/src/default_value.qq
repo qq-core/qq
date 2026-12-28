@@ -4,17 +4,18 @@ import ast.*; import tys.*
 _literal(k uint) bool: k in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR,EK_STR,EK_NONE
 
 _record_type(fc *chk.FnCtx, ty uint) bool uses alloc mem io:
+ if ty==NO: return false
  sm=fc.sm
  work=vec.new<uint>();seen=map.u64_new_fast()
- current=ty
+ current=sm.unwrap_opts(ty)
  while true:
-  if current==NO||sm.tys[current].kind!=K_STRUCT: return false
+  if sm.tys[current].kind!=K_STRUCT: return false
   sid=sm.source_record(current)
   if sid==NO: return false
   si=sm.structs[sid]
   if si.is_opaque||si.is_mono: return false
   for i..si.f_n:
-   ft=sm.sfields[si.f_s+i].ty
+   ft=sm.unwrap_opts(sm.sfields[si.f_s+i].ty)
    if !(sm.tys[ft].kind in K_INT,K_FLOAT,K_BOOL,K_STR)&&!seen.has(ft):
     seen.set(ft,1);work.push(ft)
   current=work.pop() else break

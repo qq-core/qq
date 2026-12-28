@@ -78,16 +78,17 @@ impl Checker<'_> {
     fn record_default_type(&mut self, ty: TyId) -> bool {
         let mut work = Vec::new();
         let mut seen = FxSet::default();
-        let mut pending = Some(ty);
+        let mut pending = Some(self.types.unwrap_opts(ty));
         while let Some(current) = pending {
             let Some((sid, false)) = self.types.source_record(current) else { return false };
             let si = &self.types.structs[sid.0 as usize];
             if si.opaque || si.generic_origin.is_some() { return false; }
             for f in &si.fields {
-                if !matches!(self.types.get(f.ty), Ty::Int { .. } | Ty::Float { .. } | Ty::Bool | Ty::Str)
-                    && seen.insert(f.ty)
+                let inner = self.types.unwrap_opts(f.ty);
+                if !matches!(self.types.get(inner), Ty::Int { .. } | Ty::Float { .. } | Ty::Bool | Ty::Str)
+                    && seen.insert(inner)
                 {
-                    work.push(f.ty);
+                    work.push(inner);
                 }
             }
             pending = work.pop();
