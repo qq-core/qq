@@ -117,7 +117,7 @@ _w_ord(g *CGen, ei ExprInfo, par_n, ab, n_ev uint, any0 bool, ext uint = ast.NO)
 
 _iface_params(g *CGen, im ImInfo, names bool):
  for p..im.par_n:
-  wb(g, ','); w(g, cgen.cty(g, g.sm.fparams[im.par_s + p].ty))
+  wb(g,',');cgen_cty.write(g,g.sm.fparams[im.par_s+p].ty)
   if names { wb(g, ' '); w_lv(g, p) }
 
 _thunk_name(g *CGen, i, j uint) { w(g, "qqit_"); wu(g, i); wb(g, '_'); wu(g, j) }
@@ -126,7 +126,7 @@ _thunk_name(g *CGen, i, j uint) { w(g, "qqit_"); wu(g, i); wb(g, '_'); wu(g, j) 
 emit_itable(g *CGen, i uint, ii IfaceImpl) uses alloc mem:
  for j..ii.fids_n:
   im = g.sm.imethods[g.sm.ifaces[ii.iid].im_s + j]
-  w(g, "static "); w(g, cgen.cty(g, im.ret)); wb(g, ' '); _thunk_name(g, i, j)
+  w(g,"static ");cgen_cty.write(g,im.ret);wb(g,' ');_thunk_name(g,i,j)
   w(g, "(void *d"); _iface_params(g, im, true); w(g, "){")
   if im.ret != T_VOID: w(g, "return ")
   w(g, "qqf_"); wu(g, g.sm.tids[ii.fids_s + j]); w(g, "(d")
@@ -148,8 +148,8 @@ _emit_iface_call(g *CGen, ex ast.Expr, ei, ci ExprInfo):
  w(g, ";\n")
  ab = _eval_ord(g, ex, ei, im.par_s, false)
  rtm = ast.NO
- if im.ret != T_VOID { rtm = next_tmp(g); w(g, cgen.cty(g, im.ret)); wb(g, ' '); w_tm(g, rtm); wb(g, '=') }
- w(g, "(("); w(g, cgen.cty(g, im.ret)); w(g, "(*)(void*")
+ if im.ret!=T_VOID {rtm=next_tmp(g);cgen_cty.write(g,im.ret);wb(g,' ');w_tm(g,rtm);wb(g,'=')}
+ w(g,"((");cgen_cty.write(g,im.ret);w(g,"(*)(void*")
  _iface_params(g, im, false)
  w(g, "))"); w_tm(g, rt); w(g, ".v["); wu(g, ci.r2); w(g, "])("); w_tm(g, rt); w(g, ".d")
  _w_ord(g, ei, im.par_n, ab, ex.ival, true)
