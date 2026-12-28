@@ -84,7 +84,7 @@ _ambiguous(ctx const *Ctx,module str) bool:
 _location(sp *pool.Pool,path,selector str,symbol *Buf,direct,lldb bool) (str,uint):
  use files=vec.new<str>()
  files.push(path)
- use pick=dap_test.Selection{}
+ use pick=dap_test.empty_selection()
  if selector.len!=0&&!pick.read(selector): return ("",0)
  for attempt..2:
   ctx=ast.ctx_new();defer cli_aux.close_ctx_srcs(&ctx)

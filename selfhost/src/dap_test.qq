@@ -6,6 +6,8 @@ pkg struct Selection:
  name Buf
  line,col uint
 
+pkg empty_selection() Selection: Selection{name=str.buf_new()}
+
 pkg Selection.close() uses alloc: name.close()
 
 pkg Selection.read(raw str) bool:
@@ -24,7 +26,7 @@ pkg Selection.matches(label str,row,column uint) bool:
  line==row&&(col==0||col==column)
 
 _select(sm *tys.Sema,selector str) ?uint:
- use pick=Selection{}
+ use pick=empty_selection()
  if !pick.read(selector): return none
  found=ast.NO
  for i..sm.fns.len:

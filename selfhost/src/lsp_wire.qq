@@ -7,6 +7,8 @@ _IO_RETRIES=8
 
 struct Reader: buf Buf,pos,body,fd uint
 
+reader(fd uint=0) Reader: Reader{buf=str.buf_new() =fd}
+
 Reader.close() uses alloc: buf.close()
 
 Reader.compact():

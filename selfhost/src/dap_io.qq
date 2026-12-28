@@ -6,6 +6,8 @@ struct _Output:
  data Buf
  sent uint
 
+_empty_output() _Output: _Output{data=str.buf_new()}
+
 _Output.close() uses alloc: data.close()
 
 _Output.push(body str) uses alloc:
@@ -39,11 +41,11 @@ _seq(raw str,key str="seq") ?uint:
 
 pkg unavailable(reason str) int:
  io.eprint("qq dap: ");io.eprintln(reason)
- use rd=lsp_wire.Reader{}
+ use rd=lsp_wire.reader()
  use body=Buf{}
  if rd.read_msg(&body):
   if seq=_seq(body.as_str()):
-   use out=_Output{}
+   use out=_empty_output()
    out.reply(seq,"initialize",reason)
    _=io.write_all_fd(1,out.data.as_str())
  1
@@ -211,9 +213,12 @@ _Session._drain() int:
  0
 
 pkg forward(bin,backend,printer str) int:
- use session=_Session{=bin =backend =printer}
- use editor=lsp_wire.Reader{}
- use debugger=lsp_wire.Reader{fd=4}
+ use session=_Session{
+  =bin =backend =printer launch=str.buf_new() config=str.buf_new()
+  entry={setup=str.buf_new()} client=_empty_output() tool=_empty_output()
+ }
+ use editor=lsp_wire.reader()
+ use debugger=lsp_wire.reader(4)
  use msg=Buf{}
  use pending=net.poller()
  for _..4: pending.add(-1,0)
