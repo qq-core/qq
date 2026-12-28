@@ -4,6 +4,38 @@ import ast.*; import pexpr.*; import prs.*; import tok.*
 
 struct CondBind: bind str, has bool, cond uint
 
+struct ForSeparator: start,eq,errors uint,indexed bool
+
+_for_separator_expected(indexed bool) str: if indexed: "`in`" else: "`in`, `,`, or `..`"
+
+pkg for_separator(p *Parser,start uint,indexed,complete_binders bool) ?ForSeparator:
+ if p.eat(TK_IN): return none
+ at=p.pos
+ if complete_binders&&at<p.toks.len&&p.toks[at].kind==TK_EQ&&p.eat(TK_EQ)&&p.pos>at:
+  return ForSeparator{=start eq=at errors=p.ctx.errs =indexed}
+ _=p.expect(TK_IN,_for_separator_expected(indexed))
+ none
+
+_clean_for_header(p *Parser,sep ForSeparator) bool:
+ if p.ctx.errs!=sep.errors||!(p.at(TK_COLON)||p.at(TK_LBRACE)): return false
+ first=p.toks[sep.start];body=p.cur()
+ // Lexer errors are already in the diagnostics when the loop is parsed.
+ for d in p.ctx.diags:
+  if d.file!=p.file: continue
+  if d.line<first.line||(d.line==first.line&&d.col<first.col): continue
+  if d.line<body.line||(d.line==body.line&&d.col<body.col): return false
+ true
+
+pkg report_for_separator(p *Parser,sep ForSeparator):
+ eq=p.toks[sep.eq]
+ if _clean_for_header(p,sep):
+  rhs=p.toks[sep.eq+1];rhs_ws=rhs.ws||!eq.ends_on_line(rhs)
+  replacement=if eq.ws {if rhs_ws {"in"} else {"in "}} else {if rhs_ws {" in"} else {" in "}}
+  err_fix_at(p.ctx,"E010",p.file,eq.line,eq.col,"write 'in' instead of '=' in a for loop",FX_REPLACE,eq.start,replacement,eq.start+1)
+ else:
+  msg=pool.join3(&p.ctx.sp,"expected ",_for_separator_expected(sep.indexed),", found '='")
+  err_code(p.ctx,"E010",p.file,eq.line,eq.col,msg)
+
 at_cond_as_bind(p *Parser) bool:
  if !p.at(TK_AS): return false
  t1 = p.peek(1)

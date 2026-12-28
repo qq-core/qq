@@ -15,7 +15,9 @@ pub(super) struct IfParts {
     pub(super) else_body: Vec<StmtId>,
 }
 
+mod for_header;
 mod match_diag;
+use for_header::ForSeparator;
 
 impl Parser<'_> {
     pub(super) fn parse_block(&mut self) -> Vec<StmtId> { self.parse_block_in(false, false) }
@@ -265,12 +267,13 @@ impl Parser<'_> {
         self.stmt(Stmt::If { cond_bind: p.cond_bind, cond: p.cond, then_body: p.then_body, elifs: p.elifs, else_body: p.else_body }, start)
     }
 
-    fn parse_loop_body(&mut self) -> (Vec<ExprId>, Vec<StmtId>) {
+    fn parse_loop_body(&mut self, separator: Option<ForSeparator>) -> (Vec<ExprId>, Vec<StmtId>) {
         let mut invs = Vec::new();
         while self.at_clause_kw("inv", false) {
             self.bump();
             invs.push(self.parse_before_block());
         }
+        if let Some(separator) = separator { self.report_for_separator(separator); }
         if self.at(&TokKind::Colon) && self.peek(1).kind == TokKind::LBrace { self.bump(); }
         let mut started = false;
         let body = self.parse_body(BLOCK_OPTS, |p| {
@@ -288,13 +291,13 @@ impl Parser<'_> {
     fn parse_while(&mut self, start: Span) -> StmtId {
         self.bump();
         let (bind, cond) = self.with_spaced_record(false, Self::parse_cond_maybe_bind);
-        let (invs, body) = self.parse_loop_body();
+        let (invs, body) = self.parse_loop_body(None);
         self.stmt(Stmt::While { bind, cond, invs, body }, start)
     }
 
-    fn parse_for_body(&mut self) -> (Option<ExprId>, Vec<ExprId>, Vec<StmtId>) {
+    fn parse_for_body(&mut self, separator: Option<ForSeparator>) -> (Option<ExprId>, Vec<ExprId>, Vec<StmtId>) {
         let filter = self.eat(&TokKind::If).then(|| self.parse_before_block());
-        let (invs, body) = self.parse_loop_body();
+        let (invs, body) = self.parse_loop_body(separator);
         (filter, invs, body)
     }
 
@@ -305,7 +308,7 @@ impl Parser<'_> {
         if inc0 || self.eat(&TokKind::DotDot) {
             let zero = self.arena.expr(Expr::Int(0), fsp);
             let end = self.parse_before_block();
-            let (filter, invs, body) = self.parse_for_body();
+            let (filter, invs, body) = self.parse_for_body(None);
             return self.stmt(Stmt::ForRange { var: first, start: zero, end, inclusive: inc0, filter, invs, body }, start);
         }
         let (idx_var, var) = if self.eat(&TokKind::Comma) {
@@ -313,17 +316,17 @@ impl Parser<'_> {
         } else {
             (None, first)
         };
-        self.expect(&TokKind::In, if idx_var.is_some() { "`in`" } else { "`in`, `,`, or `..`" });
+        let separator = self.parse_for_separator(start, idx_var.as_deref(), &var);
         let iter = self.parse_before_block();
         if idx_var.is_none() {
             let inc = self.eat(&TokKind::DotDotEq);
             if inc || self.eat(&TokKind::DotDot) {
                 let end = self.parse_before_block();
-                let (filter, invs, body) = self.parse_for_body();
+                let (filter, invs, body) = self.parse_for_body(separator);
                 return self.stmt(Stmt::ForRange { var, start: iter, end, inclusive: inc, filter, invs, body }, start);
             }
         }
-        let (filter, invs, body) = self.parse_for_body();
+        let (filter, invs, body) = self.parse_for_body(separator);
         self.stmt(Stmt::ForIter { idx_var, var, iter, filter, invs, body }, start)
     }
 

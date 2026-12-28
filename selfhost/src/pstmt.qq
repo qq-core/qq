@@ -35,9 +35,10 @@ parse_fn_body(p *Parser, vb,typed bool) Span uses alloc mem io: _parse_body(p,1,
 
 struct LoopBody: s, n, inv_s, inv_n uint
 
-_parse_loop_body(p *Parser) LoopBody:
+_parse_loop_body(p *Parser,sep ?ForSeparator=none) LoopBody:
  im = p.sc.ids2.len
  while p.at_clause_kw("inv",false) {p.bump();ie=pcond.parse_header_expr(p);p.sc.ids2.push(ie)}
+ if fix=sep: pcond.report_for_separator(p,fix)
  phead.control_block_colon(p,certain=true)
  bd = _parse_body(p, 2, false, false)
  isp = commit<uint>(&p.ctx.ids, &p.sc.ids2, im)
@@ -365,15 +366,15 @@ _parse_while(p *Parser, ln, col uint) uint:
 
 _for_filter(p *Parser) uint: if p.eat(TK_IF): pcond.parse_header_expr(p) else: NO
 
-_parse_for_range(p *Parser, ln, col uint, vn str, lo uint, is_inc bool) uint:
+_parse_for_range(p *Parser,ln,col uint,vn str,lo uint,is_inc bool,sep ?ForSeparator=none) uint:
  hi=pcond.parse_header_expr(p)
  flt = _for_filter(p)
- bd = _parse_loop_body(p)
+ bd=_parse_loop_body(p,sep)
  add_s(p.ctx, Stmt{kind=SK_FOR_RANGE file=p.file line=ln =col s=vn a=lo b=hi
   c=bd.s d=bd.n e=bd.inv_s f=bd.inv_n flag=is_inc filter=flt as word})
 
 _parse_for(p *Parser, ln, col uint) uint:
- p.bump()
+ start=p.pos;p.bump()
  fl = p.cur_line(); fc = p.cur_col()
  first = p.expect_id("loop variable")
  is_inc = p.eat(TK_DOTDOTEQ)
@@ -382,14 +383,14 @@ _parse_for(p *Parser, ln, col uint) uint:
   return _parse_for_range(p, ln, col, first, z, is_inc)
  has_i = false; iv = ""; vn = first
  if p.eat(TK_COMMA) { has_i = true; iv = first; vn = p.expect_id("loop variable") }
- _=p.expect(TK_IN, if has_i: "`in`" else: "`in`, `,`, or `..`")
+ sep=pcond.for_separator(p,start,has_i,first.len>0&&vn.len>0)
  it=pcond.parse_header_expr(p)
  if !has_i:
   is_inc2 = p.eat(TK_DOTDOTEQ)
   if is_inc2 || p.eat(TK_DOTDOT):
-   return _parse_for_range(p, ln, col, vn, it, is_inc2)
+   return _parse_for_range(p,ln,col,vn,it,is_inc2,sep)
  flt = _for_filter(p)
- bd = _parse_loop_body(p)
+ bd=_parse_loop_body(p,sep)
  st = mk_s(SK_FOR_ITER, p.file, ln, col)
  st.s = vn; st.s2 = iv; st.flag = has_i; st.a = it; st.b = flt; st.c = bd.s; st.d = bd.n; st.e = bd.inv_s; st.f = bd.inv_n
  add_s(p.ctx, st)
