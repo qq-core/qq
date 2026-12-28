@@ -118,7 +118,8 @@ impl Lowerer<'_> {
             }
         }
         self.switch_to(next_bb);
-        if had_wild {
+        // Fieldless enums also support numeric representations with no named variant.
+        if had_wild || matches!(scrut, Scrut::Tagged { .. }) {
             self.terminate(Term::Unreachable);
         } else {
             if let TailDest::Store(rv) = dest {

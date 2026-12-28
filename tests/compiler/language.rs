@@ -2,7 +2,7 @@ use crate::common::{TempDir, compile_src, load_dir_main, run_all_backends};
 use qq::backend::c11;
 use qq::cli::load_and_check;
 use qq::interp;
-use qq::mir::{TRAP_ASSERT, TRAP_BOUNDS};
+use qq::mir::{TRAP_ASSERT, TRAP_BOUNDS, Term};
 use std::path::PathBuf;
 
 #[test]
@@ -446,9 +446,9 @@ main() uint uses mem panic:
 fn aggregate_fallback_assertions() {
     let src = r#"
 struct Item: n uint
-enum Side: Left, Right
+enum Side: Left(uint), Right
 pick(s Side) Item:
- (match s { Side.Left: return Item{7}, Side.Right: return Item{8} })
+ (match s { Side.Left(n): return Item{n}, Side.Right: return Item{8} })
 pair(ok bool) ?(uint, uint): if ok: (1, 2) else: none
 item(ok bool) Item!bad:
  if !ok: fail bad
@@ -462,9 +462,17 @@ exercise(a_ok, b_ok bool) uint uses panic:
  x=item(b_ok) !_ { assert(false) }
  y=item(false) !_ { Item{5} }
  assert(early(true)==3 && early(false)==9)
- assert(pick(.Right).n==8)
+ assert(pick(.Left(7)).n==7 && pick(.Right).n==8)
  a+b+x.n+y.n
 "#;
+    let (_, checked, _) = compile_src(src).expect("compile tagged enum match");
+    let raw = qq::mir::lower(&checked, false);
+    let pick = raw.fns.iter().find(|f| f.name == "test_pick").unwrap();
+    let miss = pick.blocks.iter().rev().find_map(|block| match block.term {
+        Term::Branch { else_bb, .. } => Some(else_bb),
+        _ => None,
+    }).unwrap();
+    assert!(matches!(pick.blocks[miss.0 as usize].term, Term::Unreachable));
     for (pair_ok, item_ok, trap) in [
         (true, true, None),
         (false, true, Some(TRAP_ASSERT)),
