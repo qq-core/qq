@@ -141,7 +141,9 @@ random_hex(sp *Pool) str uses io alloc mem state:
 make_unique_dir(sp *Pool,parent str,prefix str,err *str) str uses io alloc mem state:
  if fs.path_kind(parent)!=fs.PK_DIR { *err=join2(sp,"not_dir:",parent);return ""}
  for _..64:
-  cand=join_raw(sp,parent,join3(sp,prefix,".",random_hex(sp)))
+  nonce=random_hex(sp)
+  name=if prefix.len>0: join3(sp,prefix,".",nonce) else: nonce[..24]
+  cand=join_raw(sp,parent,name)
   if fs.path_kind(cand)!=fs.PK_MISSING: continue
   ok=true
   fs.make_dir(cand) !_: ok=false
@@ -364,7 +366,8 @@ store_dir(sp *Pool,src str,expected_sha str,err *str,replace str="",after str=""
  if !editing&&fs.path_kind(dest)!=fs.PK_MISSING:
   if !verify_cached(sp,hex,err): return ""
   return hex
- tmp=make_unique_dir(sp,base,join2(sp,hex,".tmp"),err)
+ // A 24-byte stage and 38-byte copy sibling fit within the published 64-byte pin and filename.
+ tmp=make_unique_dir(sp,base,"",err)
  if tmp.len==0: return ""
  moved=false
  defer {if !moved: _=fs.remove_all(tmp)}
