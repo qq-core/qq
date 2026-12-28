@@ -60,22 +60,6 @@ _check_cycles(pkgs const *Vec<LockedPkg>,pm *map.StrMap,err *str) bool uses allo
     col[child]=1;nodes.push(child);edges.push(0)
  true
 
-// Path children are relative to their parent, while pins are relative to the
-// project. Lock-only checkouts need not exist when using the cached snapshot.
-pkg path_pin_matches(sp *Pool,root,base,relative,source str,live bool,
- resolve_missing bool=false) bool uses io alloc mem:
- if !str.starts_with(source,"path:"): return false
- expected=pkg_paths.join(sp,base,relative)
- locked=pkg_paths.join(sp,root,source[5..])
- if live&&fs.path_kind(expected)==fs.PK_DIR&&fs.path_kind(locked)==fs.PK_DIR:
-  actual=pkg_cache.canon(sp,expected)
-  return actual.len>0&&actual==pkg_cache.canon(sp,locked)
- win=source_path.volume(root)>0
- if resolve_missing: return pkg_paths.snapshot_path_matches(sp,expected,locked,win)
- if source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win): return true
- // A vendored manifest can retain an alias that the lock recorded canonically.
- !live&&pkg_paths.snapshot_path_matches(sp,expected,locked,win)
-
 // The first path in breadth-first name order supplies one shortest chain.
 // No checkout is opened until an import actually needs it.
 pkg path_routes(pins const *Vec<LockedPkg>,deps const *Vec<Dep>,routes *Vec<load.PkgInfo>) uses alloc:
@@ -128,7 +112,8 @@ pkg live_ancestor(sp *Pool,root,project str,pins const *Vec<LockedPkg>,deps cons
 
 // Source loading and link collection read the same verified directory.
 pkg selected_dir(sp *Pool,root str,pins const *Vec<LockedPkg>,li uint,live bool,err *str,
- routes ?*Vec<load.PkgInfo>=none,manifest ?*str=none,snapshots ?const *pkg_vendor.Manifests=none) str uses io alloc mem:
+ routes ?*Vec<load.PkgInfo>=none,manifest ?*str=none,snapshots ?const *pkg_vendor.Manifests=none,
+ path_fallback pkg_paths.PinFallback=.lexical) str uses io alloc mem:
  p=&pins[li];base=""
  if str.starts_with(p.source,"path:"): base=pkg_paths.join(sp,root,p.source[5..])
  if live&&!pkg_cache.require_real_dir(sp,base,err): return ""
@@ -136,11 +121,12 @@ pkg selected_dir(sp *Pool,root str,pins const *Vec<LockedPkg>,li uint,live bool,
  if !live:
   if cache=snapshots: dir,captured=cache.find(sp,root,p.name,p.sha)
   if captured==none: dir=pkg_vendor.verified(sp,root,p.name,p.sha,err)
- if dir.len==0||!_check_manifest(sp,root,base,dir,pins,p,live,routes,err,manifest,captured): return ""
+ if dir.len==0||!_check_manifest(sp,root,base,dir,pins,p,live,routes,err,manifest,captured,path_fallback): return ""
  dir
 
 _check_manifest(sp *Pool,root,base,dir str,pins const *Vec<LockedPkg>,parent const *LockedPkg,
- live bool,routes ?*Vec<load.PkgInfo>,err *str,manifest ?*str,captured ?str) bool uses io alloc mem:
+ live bool,routes ?*Vec<load.PkgInfo>,err *str,manifest ?*str,captured ?str,
+ path_fallback pkg_paths.PinFallback) bool uses io alloc mem:
  scratch=pool_new();issue="";text=""
  children=vec.new<Dep>()
  ok=if raw=captured: parse_deps_str(&scratch,raw,&children,&issue,none)
@@ -157,7 +143,7 @@ _check_manifest(sp *Pool,root,base,dir str,pins const *Vec<LockedPkg>,parent con
   source=pins[n].source
   if d.kind==SPEC_PATH:
    if base.len==0 { *err="remote_path";return false}
-   if path_pin_matches(&scratch,root,base,d.val,source,live): continue
+   if pkg_paths.pin_matches(&scratch,root,base,d.val,source,live,path_fallback): continue
   elif pkg_source.matches(&scratch,root,d,source,""): continue
   *err=join2(sp,if d.kind==SPEC_VER: "lock_mvs_conflict:" else: "drift:",d.name)
   return false

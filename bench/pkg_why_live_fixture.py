@@ -1,10 +1,18 @@
 """Exercise live and recorded routes to the same pinned dependencies."""
 
+import os
+
 from seed_fixture import seed_copy
 from test_pkg_mvs import V, manifest, package
 
 
+def _require_assertions():
+    if not __debug__:
+        raise RuntimeError("package route checks require Python assertions")
+
+
 def check_live_routes(p, command):
+    _require_assertions()
     package(p.registry, "unit")
     package(p.registry, "unit", "2.0.0")
     package(p.registry, "hop", unit=V)
@@ -59,3 +67,63 @@ def check_live_routes(p, command):
     member_doc.write_text(live)
     assert paths(p.app, ws) == [["bridge", "unit"], ["unit"]] * 2
     assert not p.cache.exists()
+
+
+def check_offline_path_alias(p, command):
+    _require_assertions()
+    if os.name == "nt":
+        return
+    p.select("ws/app")
+    ws = p.app.parent
+    p.lock = ws / "qq.lock"
+    other = ws / "other"
+    bridge = p.base / "bridge"
+    leaf = p.base / "real/leaf"
+    alias = p.base / "alias"
+    for folder in other, bridge, leaf:
+        folder.mkdir(parents=True)
+    alias.symlink_to(leaf.parent, target_is_directory=True)
+    (ws / "qq.toml").write_text('[workspace]\nmembers = ["app", "other"]\n')
+    p.doc.write_text(p.doc.read_text() + '[dev-deps]\nbridge = { path = "../../bridge" }\n')
+    (other / "qq.toml").write_text('[deps]\nleaf = { path = "../../real/leaf" }\n')
+    edge = '[deps]\nleaf = { path = "../alias/leaf" }\n'
+    (bridge / "qq.toml").write_text(manifest("bridge", V, {}, edge))
+    (leaf / "qq.toml").write_text(manifest("leaf", V, {}))
+    for checkout in bridge, leaf:
+        (checkout / "lib.qq").write_text("value() int: 1\n")
+    p.sync(bridge=V, leaf=V)
+    lock = p.lock.read_text()
+    if 'source = "path:../real/leaf"' not in lock:
+        raise AssertionError(("missing canonical leaf pin", lock))
+    paired = seed_copy(p.base / "offline-pair", p.qqc, forward_to=p.qq)
+    tools = p.qq, paired
+    expected = {"ok": True, "path": ["bridge", "leaf"]}
+    for tool in tools:
+        row = command(p, "why", "leaf", tool=tool)
+        if row != expected:
+            raise AssertionError(("online member route", tool, row))
+    p.cache.rename(p.base / "offline-cache")
+    leaf.rename(p.base / "offline-leaf")
+    for tool in tools:
+        row = command(p, "why", "leaf", tool=tool)
+        if row != expected:
+            raise AssertionError(("offline member route", tool, row))
+        row = command(p, "why", "leaf", cwd=ws, tool=tool)
+        if row["path"] != ["leaf"]:
+            raise AssertionError(("offline workspace route", tool, row))
+
+    changed = p.base / "other-location"
+    changed.mkdir()
+    alias.unlink()
+    alias.symlink_to(changed, target_is_directory=True)
+    for tool in tools:
+        command(p, "why", "leaf", fail="drift:bridge", tool=tool)
+
+    (p.base / "offline-leaf").rename(leaf)
+    terminal = p.base / "terminal"
+    terminal.symlink_to(leaf, target_is_directory=True)
+    (bridge / "qq.toml").write_text(manifest("bridge", V, {}, edge.replace("alias/leaf", "terminal")))
+    for tool in tools:
+        command(p, "why", "leaf", fail="drift:bridge", tool=tool)
+    if p.cache.exists():
+        raise AssertionError(("why recreated the offline cache", p.cache))

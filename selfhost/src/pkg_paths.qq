@@ -79,3 +79,20 @@ pkg snapshot_path_matches(sp *Pool, expected, locked str, win bool) bool uses io
  b=resolve_with_missing_tail(sp,locked,win)
  if a.len>0 && b.len>0: return a==b
  source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win)
+
+pkg enum PinFallback: lexical,snapshot,offline
+
+// Child paths are relative to their parent. Pins are relative to the lock root.
+pkg pin_matches(sp *Pool,root,base,relative,source str,live bool,fallback PinFallback=.lexical) bool uses io alloc mem:
+ if !str.starts_with(source,"path:"): return false
+ expected=join(sp,base,relative)
+ locked=join(sp,root,source[5..])
+ if live&&fs.path_kind(expected)==fs.PK_DIR&&fs.path_kind(locked)==fs.PK_DIR:
+  actual=pkg_cache.canon(sp,expected)
+  return actual.len>0&&actual==pkg_cache.canon(sp,locked)
+ win=source_path.volume(root)>0
+ if fallback==.snapshot: return snapshot_path_matches(sp,expected,locked,win)
+ if source_path.logical(sp,expected,win)==source_path.logical(sp,locked,win): return true
+ // Recorded edges can retain aliases. Live explanations resolve missing child paths only.
+ offline=fallback==.offline&&fs.path_kind(expected)==fs.PK_MISSING&&fs.path_kind(locked)==fs.PK_MISSING
+ (!live||offline)&&snapshot_path_matches(sp,expected,locked,win)

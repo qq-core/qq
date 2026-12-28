@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from pkg_why_live_fixture import check_live_routes
+from pkg_why_live_fixture import check_live_routes, check_offline_path_alias
 from seed_fixture import seed_copy
 from test_pkg_mvs import ROOT, V, Project, manifest, package, run
 
@@ -23,12 +23,13 @@ def config(p, cold):
 def command(p, *args, cwd=None, cold=False, fail="", tool=None):
     before = p.snapshot()
     result = run(tool or p.qq, args, cwd or p.app, config(p, cold))
-    assert result.returncode == int(bool(fail)) and not result.stderr, result
+    if result.returncode != int(bool(fail)) or result.stderr:
+        raise AssertionError(result)
     row = json.loads(result.stdout)
-    assert row["ok"] == (not fail), row
-    if fail:
-        assert row["err"] == fail, row
-    assert before == p.snapshot(), (args, "rewrote manifest or lock")
+    if row["ok"] != (not fail) or (fail and row["err"] != fail):
+        raise AssertionError((args, fail, row))
+    if before != p.snapshot():
+        raise AssertionError((args, "rewrote manifest or lock"))
     return row
 
 
@@ -302,7 +303,9 @@ def vendor(p):
     command(p, "vendor", fail="not_locked:newname")
     p.doc.write_text(original)
     expected = {"ok": True, "n": 3}
-    assert command(p, "vendor") == expected
+    row = command(p, "vendor")
+    if row != expected:
+        raise AssertionError(row)
     dest = ws / "vendor"
     assert {entry.name for entry in dest.iterdir()} == {"mid", "common", "sibling"}
     assert not (p.app / "vendor").exists()
@@ -359,7 +362,9 @@ def aliases(p):
     source = f'{{path="../registry/pkgs/common-{V}"}}'
     p.doc.write_text(f'[deps]\nfirst={source}\nsecond={source}\n')
     p.sync(first=V, second=V)
-    assert command(p, "vendor")["n"] == 2
+    row = command(p, "vendor")
+    if row["n"] != 2:
+        raise AssertionError(row)
     (p.app / "vendor/second/lib.qq").write_text("value() int: 9\n")
     command(p, "list", fail="vendor_drift:second")
     command(p, "info", "second", fail="vendor_drift:second")
@@ -473,22 +478,22 @@ def cache_pinned(p):
         command(p, "sync", fail=f"symlink:{alias}")
 
 
-def why_live_routes(p):
-    check_live_routes(p, command)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
+    if not __debug__:
+        parser.error("package vendor checks require Python assertions")
     cases = (empty_vendor, why, why_unlocked_target, why_transitive_unlocked_target, why_stale_dev_route,
-             why_stale_local_route, why_live_routes, vendor, shared_pin, aliases,
+             why_stale_local_route, check_live_routes, check_offline_path_alias, vendor, shared_pin, aliases,
              workspace_output, cache_output, cache_pinned)
     for case in cases:
         with tempfile.TemporaryDirectory(prefix="qq-vendor-") as d:
-            case(Project(Path(d).resolve(), args.qq.resolve(), args.qqc.resolve()))
-        print(case.__name__, "PASS")
+            project = Project(Path(d).resolve(), args.qq.resolve(), args.qqc.resolve())
+            args_for_case = (command,) if case in (check_live_routes, check_offline_path_alias) else ()
+            case(project, *args_for_case)
+        print(case.__name__.removeprefix("check_"), "PASS")
 
 
 if __name__ == "__main__":

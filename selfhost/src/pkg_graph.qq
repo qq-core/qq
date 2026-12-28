@@ -1,6 +1,13 @@
 /// Dependency graph queries over the shared lockfile.
 
-import pkg_cache; import pkg_lock.*; import pkg_manifest.*; import pkg_resolve; import pkg_workspace; import pool.*; import std/map
+import pkg_cache
+import pkg_lock.*
+import pkg_manifest.*
+import pkg_paths
+import pkg_resolve
+import pkg_workspace
+import pool.*
+import std/map
 
 struct WhyNode: idx, parent uint; live bool
 
@@ -22,7 +29,7 @@ WhyWalk.enqueue(idx,parent uint,live bool=false) uses alloc:
 
 pkg snapshot_matches(sp *Pool, root, dir str, pin const *LockedPkg, dep Dep) bool uses io alloc mem:
  if dep.kind == SPEC_PATH:
-  return pkg_resolve.path_pin_matches(sp, root, dir, dep.val, pin.source, true, resolve_missing=true)
+  return pkg_paths.pin_matches(sp,root,dir,dep.val,pin.source,true,fallback=.snapshot)
  ignored = ""
  pkg_resolve.check_direct(sp, root, dir, dep, pin, &ignored)
 
@@ -71,7 +78,7 @@ _find(root str,pins const *Vec<LockedPkg>,walk *WhyWalk,target uint,missing_edge
   if live:
    use scratch=pool_new()
    issue=""
-   if pkg_resolve.selected_dir(&scratch,root,pins,idx,true,&issue).len==0:
+   if pkg_resolve.selected_dir(&scratch,root,pins,idx,true,&issue,path_fallback=.offline).len==0:
     if !str.starts_with(issue,"missing:"):
      // The live declaration confirms the recorded edge to a missing row.
      if missing_edge.len>0&&issue==missing_edge: walk.enqueue(target,cursor)
