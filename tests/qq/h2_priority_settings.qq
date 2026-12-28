@@ -1,0 +1,43 @@
+import h2_peer
+import std/h2
+import std/hpack
+import std/net
+import std/par
+import std/str
+import std/vec
+
+!_reply(args (net.TcpStream,bool,uint)) uses alloc io net:
+ srv,want_legacy,dl=args
+ a=h2.read_frame_deadline(&srv,16384,dl)?
+ b=h2.read_frame_deadline(&srv,16384,dl)?
+ if h2_peer.settings_ack(&b): a,b=(b,a)
+ assert(h2_peer.settings_ack(&a)&&b.ftype==h2.FT_HEADERS&&b.sid==3)
+ assert(((b.flags&h2.FL_PRIORITY)!=0)==want_legacy)
+ n=if want_legacy: 5 else: 0
+ if want_legacy: assert(b.payload.as_str()[..5]=="\x00\x00\x00\x00\x0b")
+ pool=str.buf_new();fields=vec.new<hpack.Hdr>()
+ hpack.decode_block(b.payload.as_str()[n..],8,&pool,&fields)?
+ assert(fields.len==5&&h2.validate_req_headers(pool.as_str(),&fields))
+ assert(hpack.hdr_name(pool.as_str(),fields[4])=="priority"&&hpack.hdr_val(pool.as_str(),fields[4])=="u=2")
+ h2.write_frame_deadline(&srv,h2.FT_HEADERS,h2.FL_END_HEADERS|h2.FL_END_STREAM,3,"\x88",dl)?
+ true
+
+_reply_checked(args (net.TcpStream,bool,uint)) bool uses alloc io net: _reply(args) !_: false
+
+!_priority_after_settings(settings str,want_legacy bool) uses alloc io net sync panic:
+ cfg=h2.default_config();cfg.set_hdr_priority(0,false,11)
+ dl=net.deadline_after(4000)?
+ cli,srv=h2_peer.after_first(&cfg,settings,dl)?
+ req=h2.request("GET","one.test","http","/catalog")
+ req.header("priority","u=2")
+ h2.write_frame_deadline(&srv,h2.FT_SETTINGS,0,0,"\x00\x05\x00\x00\x80\x00",dl)?
+ peer=par.go(_reply_checked,(srv,want_legacy,dl)) !thread: trap()
+ resp=cli.send_timeout(&cfg,&req,0,net.deadline_remaining(dl))?
+ assert(resp.status==200&&cli.peer_max_frame==32768&&peer.join())
+
+test "H2 stops sending legacy priority after the peer opts out":
+ _priority_after_settings("\x00\x09\x00\x00\x00\x01",false)?
+
+test "H2 retains legacy priority when the peer leaves it enabled":
+ _priority_after_settings("",true)?
+ _priority_after_settings("\x00\x09\x00\x00\x00\x00",true)?

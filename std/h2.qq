@@ -163,6 +163,7 @@ struct H2Conn:
  local_max_hdr_list,local_conn_win,local_init_win word
  _local_table,_local_table_floor,_peer_table,goaway_last word,_peer_max_hdr_list uint,dt hpack.DynTable
  _peer_has_hdr_limit,_need_table_update,dead,_peer_started,_acked,_paused,_resize,got_goaway bool
+ _peer_ignores_priority bool
  _rx _h2_recv.Reader
 /// Connects to `host:port` and sends preface, ordered `SETTINGS`, optional `WINDOW_UPDATE` and `PRIORITY`.
 connect_h2c(host str,port uint,cfg *H2Config) H2Conn!net|badh2 uses alloc io net:
@@ -259,6 +260,10 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
   if restore: c.set_nonblock(false) !net {io_failed=true}
   dead=io_failed
   fail limit
+ // RFC 9218 §2.1.1 omits legacy priority once the peer says it ignores it.
+ if (fl&FL_PRIORITY)!=0&&_peer_ignores_priority:
+  fl&=~FL_PRIORITY
+  pay.truncate(9)
  if _resize {hpack.enc_int(&pay,5,0x20,_peer_table as uint);_resize=false}
  _emit_headers(&pay,cfg,r)
  mfu=peer_max_frame as uint;plen=pay.len-9
@@ -407,6 +412,7 @@ H2Conn._control(sid word,conn_win,stream_win *int,track_stream_window bool,
       *stream_win+=delta
      peer_init_win=val as word
     elif id==SET_MAX_STREAMS: _paused=val==0
+    elif id==SET_NO_RFC7540&&!_peer_started: _peer_ignores_priority=val==1
     // This static encoder only needs to signal the smallest pending reduction.
     elif id==SET_HDR_TBL&&val<_peer_table {_peer_table=val as word;_resize=true}
     elif id==SET_MAX_FRAME:
