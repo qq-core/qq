@@ -51,8 +51,12 @@ _read(c *net.TcpStream,dst bytes,dl uint) ?uint!net uses io net:
  } !net: fail net
  n
 
+_read_payload(c *net.TcpStream,dst bytes,dl uint) uint!net uses io net:
+ // The header is complete. Try the payload before polling and wait if it would block.
+ c.read_after_poll(dst,dl,net.POLL_IN,true)?
+
 _read_mode(c *net.TcpStream,dst bytes,dl uint,wait bool) ?uint!net uses io net:
- if wait: return c.read_after_poll(dst,dl,0,true)?
+ if wait: return _read_payload(c,dst,dl)?
  _read(c,dst,dl)?
 
 Reader._ready_header(c *net.TcpStream,dl uint) bool!net|eof uses io net:
@@ -123,7 +127,7 @@ pkg Reader.next(c *net.TcpStream,max_frame,dl uint) (byte,byte,word,str.Buf)!net
  else:
   _small(n)
   if received<n:
-   received+=c.read_after_poll(payload[received..],dl,0,true)?
+   received+=_read_payload(c,payload[received..],dl)?
    received==n else eof
  _take()
 
@@ -260,3 +264,17 @@ test "H2 Reader keeps received bytes on a short large frame":
  _=reader.next(&rx,32768,dl) !eof {ended=true;(0 as byte,0 as byte,0 as word,str.Buf{})}
  assert(ended&&reader.partial()&&reader.received==3)
  assert(reader.payload.as_str()=="end"&&reader.payload.cap<=64)
+
+test "H2 Reader waits for a staged payload under the original deadline":
+ tx,rx=_pair()?
+ reader=Reader{}
+ dl=net.deadline_after(2000)?
+ _=tx.write_str_deadline(_ping[..9],dl)?
+ assert(rx.poll_read(net.deadline_remaining(dl)))
+ ty,id=reader.try_head(&rx,16384,dl)? else trap()
+ assert(ty==6&&id==0&&reader.partial())
+ end=net.deadline_after(20)?
+ expired=false
+ _,_,_,pay=reader.next(&rx,16384,end) !net {expired=true;(0 as byte,0 as byte,0 as word,str.Buf{})}
+ assert(expired&&clock_ns()>=end&&!rx.open&&reader.partial())
+ pay.close();tx.close();rx.close()
