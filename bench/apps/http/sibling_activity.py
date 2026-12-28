@@ -3,16 +3,15 @@
 from collections import defaultdict
 from contextlib import contextmanager
 from math import floor
-from pathlib import Path
 from time import monotonic_ns
 
 from apps.rg.isolation import (COUNTER_NOTE, MAX_TOPOLOGY_CPUS, PROGRAM_PERCENT, SAMPLE_PERCENT, cpu_group,
                                deltas, is_u64, over_limit, valid_measured_cpus)
+from apps.sibling_snapshot import snapshot, window
 from .check import require
 
 CLOCK_TICKS = "sibling_clock_ticks"
 EVIDENCE = "sibling_counters"
-BUSY_FIELDS = (0, 1, 2, 5, 6, 7)
 
 
 def topology(hw):
@@ -40,48 +39,13 @@ def monitored(groups, server, load):
     return sorted(frozenset().union(*(groups[cpu] for cpu in active)) - active)
 
 
-def counters(text, cpus, indices):
-    names = {f"cpu{cpu}": cpu for cpu in cpus}
-    values = {}
-    for line in text.splitlines():
-        parts = line.split(maxsplit=max(indices) + 2)
-        if not parts or parts[0] not in names:
-            continue
-        name, *fields = parts
-        cpu = names[name]
-        require(cpu not in values and len(fields) > max(indices), f"invalid Linux counters for CPU {cpu}")
-        row = [fields[i] for i in indices]
-        require(all(s.isascii() and s.isdecimal() and len(s) <= 20 for s in row),
-                f"invalid Linux counters for CPU {cpu}")
-        counts = list(map(int, row))
-        value = sum(counts)
-        require(is_u64(value), f"Linux counters exceed uint64 for CPU {cpu}")
-        values[cpu] = value
-    require(values.keys() == set(cpus), "missing Linux sibling counters")
-    return values
-
-
-def snapshot(cpus):
-    begin = monotonic_ns()
-    cpu_stat = Path("/proc/stat").read_text(encoding="ascii")
-    scheduler = Path("/proc/schedstat").read_text(encoding="ascii")
-    end = monotonic_ns()
-    require(scheduler.partition("\n")[0] in {"version 15", "version 16", "version 17"},
-            "unsupported Linux schedstat version for sibling observations")
-    busy = counters(cpu_stat, cpus, BUSY_FIELDS)
-    runtime = counters(scheduler, cpus, (6,))
-    return begin, end, {cpu: [busy[cpu], runtime[cpu]] for cpu in cpus}
-
-
 @contextmanager
 def observe(result, *, cpus):
-    before, before_done, start = snapshot(cpus)
+    before = snapshot(cpus)
     started = monotonic_ns()
     yield
     finished = monotonic_ns()
-    after, after_done, stop = snapshot(cpus)
-    result[EVIDENCE] = dict(window_ns=[before, before_done, started, finished, after, after_done],
-                            counters={str(cpu): start[cpu] + stop[cpu] for cpu in cpus})
+    result[EVIDENCE] = window(before, started, finished, snapshot(cpus))
 
 
 def configuration(cfg):

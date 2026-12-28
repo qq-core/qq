@@ -1,0 +1,197 @@
+"""Check gzip timing brackets and replay admission from saved observations."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import shutil
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from test_report import NATIVE_AND_FLATE2, recorded
+from apps.gzip import isolation, measurements, run
+from apps.gzip.report import replay
+
+NS = 1_000_000_000
+
+
+def attach(report, activity=None, siblings=True):
+    activity = {} if activity is None else activity
+    topology = dict(cpus=[12], siblings=["12,28" if siblings else "12"], clock_ticks=100)
+    report["host"] = dict(affinity=[12], sibling_topology=topology)
+    report["sha256"].update(dict.fromkeys(isolation.SOURCE_FILES, "a" * 64))
+    point, busy, runtime = 0, 0, 0
+    for number, row in enumerate(report["rounds"]):
+        for sample in row:
+            sample["wall_ns"] = NS
+            name = sample["program"]
+            if siblings:
+                extra_busy, extra_runtime = activity.get((number, name), (0, 0))
+                counts = [busy, runtime, busy + extra_busy, runtime + extra_runtime]
+                points = [point, point + 1, point + 2, point + NS + 2, point + NS + 3, point + NS + 4]
+                sample[isolation.EVIDENCE] = dict(window_ns=points, counters={"28": counts})
+                point = points[-1]
+                busy, runtime = counts[2:]
+    save_verdict(report)
+
+
+def save_verdict(report):
+    verdict = isolation.assess(report, report["host"])
+    report[isolation.VERDICT] = verdict
+    report["summary"] = None
+    if isolation.qualified(verdict) and report["balanced"]:
+        report["summary"] = measurements.summary_rows(report, report["programs"], report["input"]["bytes"])
+
+
+def fixture():
+    return recorded(schema=2, arms=NATIVE_AND_FLATE2)
+
+
+class GzipIsolation(unittest.TestCase):
+    def test_exact_limits_and_actual_per_program_admission(self):
+        report = fixture()
+        activity = {(0, "qq"): (5, 50_000_000), **{(n, "qq"): (1, 10_000_000) for n in range(1, 8)}}
+        attach(report, activity)
+        result = replay(report, require_isolation=True)
+        self.assertEqual(result[isolation.VERDICT]["status"], "qualified")
+        self.assertEqual(result["summary"], report["summary"])
+        for activity in ({(0, "qq"): (6, 0)}, {(0, "qq"): (0, 50_000_001)},
+                         {(n, "qq"): (2, 0) for n in range(12)},
+                         {(n, "qq"): (0, 20_000_000) for n in range(12)}):
+            with self.subTest(activity=activity):
+                attach(report, activity)
+                diagnostic = replay(report)
+                self.assertIsNone(diagnostic["summary"])
+                failure = diagnostic[isolation.VERDICT]
+                self.assertTrue(failure["samples_over_limit"] or failure["programs_over_limit"])
+                if len(activity) == 12:
+                    self.assertEqual(failure["programs_over_limit"], {"qq": [28]})
+                    self.assertFalse(failure["samples_over_limit"])
+                with self.assertRaisesRegex(ValueError, "sibling CPU counter checks"):
+                    replay(report, require_isolation=True)
+                report["summary"] = measurements.summary_rows(report, report["programs"], report["input"]["bytes"])
+                with self.assertRaisesRegex(ValueError, "summary differs"):
+                    replay(report)
+
+    def test_legacy_and_no_sibling_paths_are_distinct_from_missing_observations(self):
+        report = fixture()
+        self.assertIsNotNone(replay(report)["summary"])
+        with self.assertRaisesRegex(ValueError, "No saved gzip sibling observations"):
+            replay(report, require_isolation=True)
+        attach(report)
+        sample = report["rounds"][1][0]
+        sample[isolation.EVIDENCE] = None
+        save_verdict(report)
+        self.assertEqual(replay(report)[isolation.VERDICT]["unavailable_samples"],
+                         [dict(round=2, program=sample["program"])])
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            replay(report, require_isolation=True)
+        del sample[isolation.EVIDENCE]
+        with self.assertRaisesRegex(ValueError, "coverage"):
+            replay(report)
+        report = fixture()
+        attach(report, siblings=False)
+        self.assertEqual(replay(report, require_isolation=True)[isolation.VERDICT]["siblings"], [])
+        report["warmup"][0][isolation.EVIDENCE] = None
+        with self.assertRaisesRegex(ValueError, "memory samples"):
+            replay(report)
+
+    def test_saved_observations_validate_boundaries_and_topology(self):
+        for change, message in (
+            ("elapsed", "bracket the sample"), ("window", "overlap between samples"),
+            ("busy", "decreased between samples"), ("runtime", "decreased between samples"),
+            ("topology", "Invalid saved gzip sibling topology"), ("verdict", "verdict or source identity"),
+        ):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, message):
+                report = fixture()
+                attach(report, {(0, name): (1, 1) for name in report["programs"]})
+                report["rounds"][0][-1][isolation.EVIDENCE] = None
+                next_sample = report["rounds"][1][0]
+                evidence = next_sample[isolation.EVIDENCE]
+                if change == "elapsed":
+                    next_sample["wall_ns"] -= 1
+                elif change == "window":
+                    end = report["rounds"][0][-2][isolation.EVIDENCE]["window_ns"][-1]
+                    evidence["window_ns"][0] = end - 1
+                elif change in ("busy", "runtime"):
+                    evidence["counters"]["28"][int(change == "runtime")] = 0
+                elif change == "topology":
+                    report["host"]["affinity"] = [13]
+                else:
+                    save_verdict(report)
+                    report[isolation.VERDICT]["status"] = "qualified"
+                replay(report)
+
+    def test_counter_io_is_outside_timing_and_after_stdout_publication(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "gzip.gz"
+            seen = []
+
+            def snapshot(cpus):
+                self.assertEqual(cpus, [28])
+                published = output.is_file()
+                seen.append(published)
+                return (21, 22, {28: [5, 6]}) if published else (1, 2, {28: [3, 4]})
+
+            def child(cmd, *, stdout, **kwargs):
+                stdout.write(b"sample bytes")
+                self.assertFalse(output.exists())
+                return type("Result", (), {"returncode": 0})()
+
+            job = (["gzip"], output, True)
+            with (patch.object(measurements.subprocess, "run", side_effect=child),
+                  patch.object(isolation.sibling_snapshot, "snapshot", side_effect=snapshot),
+                  patch.object(isolation, "monotonic_ns", side_effect=[5, 20])):
+                size, record, peak = measurements.run_job("gzip", job, {}, atomic_stdout=True, siblings=[28])
+            self.assertEqual(seen, [False, True])
+            self.assertEqual((size, peak), (len(b"sample bytes"), None))
+            self.assertEqual(record, dict(wall_ns=15, sibling_counters=dict(
+                window_ns=[1, 2, 5, 20, 21, 22], counters={"28": [3, 4, 5, 6]})))
+            with (patch.object(measurements.subprocess, "run", side_effect=child),
+                  patch.object(isolation.sibling_snapshot, "snapshot", side_effect=[(1, 2, {}), OSError()]),
+                  patch.object(isolation, "monotonic_ns", side_effect=[5, 20])):
+                _, record, _ = measurements.run_job("gzip", job, {}, atomic_stdout=True, siblings=[28])
+            self.assertEqual(record, dict(wall_ns=15, sibling_counters=None))
+
+    @unittest.skipUnless(shutil.which("gzip"), "requires GNU gzip")
+    def test_strict_runner_saves_dirty_raw_samples_without_printing_a_comparison(self):
+        donor = recorded(operation="compress", schema=2, arms=NATIVE_AND_FLATE2)
+        attach(donor, {(0, "qq"): (6, 0)})
+        topology = donor["host"][isolation.TOPOLOGY]
+        samples = {key: donor[key] for key in ("warmup", "rounds")}
+
+        def build(compiler, binary, child_env):
+            binary.write_bytes(b"mock candidate")
+            return dict(compiler_sha256=run.digest(compiler), receipt=dict(artifact_sha256=run.digest(binary)))
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            scratch, report = root / "scratch", root / "result.json"
+            scratch.mkdir()
+            args = ["run.py", "--require-isolation", "--comparison", "--qq-bin", sys.executable,
+                    "--zlib-ng-native-bin", sys.executable, "--flate2-rust-bin", sys.executable, "--json", str(report)]
+            with (patch.object(sys, "argv", args), patch.object(isolation, "affinity", return_value=[12]),
+                  patch.object(isolation, "read_topology", return_value=(topology, [28])),
+                  patch.object(run.tempfile, "mkdtemp", return_value=str(scratch)),
+                  patch.object(run, "build_qq", side_effect=build),
+                  patch.object(run, "capture_runtime", return_value={}),
+                  patch.object(run, "make_corpus", side_effect=lambda path, *_: path.write_bytes(b"plain")),
+                  patch.object(run, "compare", return_value=samples) as compare,
+                  patch.object(run, "summarize") as summarize, redirect_stdout(StringIO()) as output,
+                  redirect_stderr(StringIO()) as errors):
+                self.assertEqual(run.main(), 1)
+            self.assertEqual(compare.call_args.kwargs["siblings"], [28])
+            summarize.assert_not_called()
+            self.assertNotIn("median ", output.getvalue())
+            self.assertIn("sibling CPU counter checks", errors.getvalue())
+            self.assertIn(f"artifacts={scratch}", errors.getvalue())
+            saved = json.loads(report.read_bytes())
+            self.assertIsNone(saved["summary"])
+            self.assertEqual(saved["rounds"], samples["rounds"])
+            self.assertEqual(saved[isolation.VERDICT], donor[isolation.VERDICT])
+
+
+if __name__ == "__main__":
+    unittest.main()

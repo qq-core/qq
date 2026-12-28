@@ -348,7 +348,8 @@ def main():
     commit = source_revision()
     files = fingerprints(["../flagship.py", "../release.py", "../runtime.py", "../../direct_host.py",
                           "../../verify_receipts.py", "check.py", "build.py", "measure.c", "load.py",
-                          "../rg/isolation.py", "qq_release.py", "run.py", "sibling_activity.py"])
+                          "../rg/isolation.py", "../sibling_snapshot.py", "qq_release.py", "run.py",
+                          "sibling_activity.py"])
     manifest = dict(base_commit=commit, tools=tools, arms=rows, build_cpus=args.cpus, harness=files,
                     launcher_sha256=digest(launcher))
     if references:

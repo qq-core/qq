@@ -7,7 +7,6 @@ import argparse
 import json
 import os
 import pathlib
-import platform
 import random
 import shutil
 import subprocess
@@ -23,11 +22,13 @@ CHUNK = MIB
 
 sys.path.insert(0, str(ROOT / "bench"))
 from apps.flagship import check_qq, digest, mount_identity, parse_build_json, source_revision
+from apps.gzip import isolation
 from apps.gzip.commands import LEVELS, REFERENCE_ENCODERS, gnu_args, inline_stage, native_args, python_codec
 from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, ROUND_TRANSITIONS, MeasurementPaused,
                                     balance_block, checkpoint, compare, comparison_ready, schedule_kind, summarize,
                                     verify, write_report)
 from apps.release import check_release_receipt
+from apps.rg.isolation import COUNTER_NOTE
 from apps.runtime import capture_runtime
 
 
@@ -199,25 +200,6 @@ def zlib_ng_cli_job(cli, level, source, temp, jobs, modules, child_env):
     return identity
 
 
-def cpu_model():
-    try:
-        with open("/proc/cpuinfo", encoding="utf8") as cpuinfo:
-            for line in cpuinfo:
-                if line.startswith("model name"):
-                    return line.partition(":")[2].strip()
-    except OSError:
-        pass
-    return platform.processor() or None
-
-
-def governor(cpu):
-    path = pathlib.Path(f"/sys/devices/system/cpu/cpu{cpu}/cpufreq/scaling_governor")
-    try:
-        return path.read_text().strip()
-    except OSError:
-        return None
-
-
 def measurement_storage(corpus, source, output):
     storage = {}
     for name, path in (("input", corpus), ("timed_input", source), ("output", output)):
@@ -239,6 +221,8 @@ def main() -> int:
     ap.add_argument("--input", type=pathlib.Path, help="use an existing file of at least 200 MiB")
     ap.add_argument("--runs", type=int, help="default to full balanced blocks covering at least nine rounds")
     ap.add_argument("--comparison", action="store_true", help="require at least nine rounds and no partial blocks")
+    ap.add_argument("--require-isolation", action="store_true",
+                    help="require Linux single-CPU affinity and pass the sibling CPU counter checks")
     ap.add_argument("--level", type=int, choices=LEVELS, default=6)
     ap.add_argument("--qq-bin", default=str(ROOT / "bin" / "qq"))
     decode_reference = "flate2-rust"
@@ -306,6 +290,11 @@ def main() -> int:
     temp = None
     try:
         checkpoint(args.pause_file)
+        affinity = isolation.affinity()
+        host = isolation.host_info(affinity)
+        topology, siblings = isolation.read_topology(affinity) if args.require_isolation else (None, ())
+        if topology is not None:
+            host[isolation.TOPOLOGY] = topology
         qq = pathlib.Path(args.qq_bin).resolve()
         if not qq.is_file():
             ap.error(f"qq compiler not found at {qq}")
@@ -324,7 +313,7 @@ def main() -> int:
                    "release-check": ROOT / "bench/apps/release.py",
                    "receipt-validator": ROOT / "bench/verify_receipts.py", "direct-host": ROOT / "bench/direct_host.py",
                    "commands": APP.with_name("commands.py"), "measurements": APP.with_name("measurements.py"),
-                   "measure": ROOT / "bench/measure.py"}
+                   "measure": ROOT / "bench/measure.py", **isolation.SOURCE_FILES}
         if native:
             harness["included-adapter-source"] = APP.with_name("zlib_ng.c")
         if python_cli:
@@ -350,8 +339,7 @@ def main() -> int:
                         gzip=subprocess.check_output([gzip, "--version"], text=True,
                                                      cwd=temp, env=child_env).splitlines()[0])
         print(" ".join(f"{tool}={version}" for tool, version in versions.items()))
-        host = platform.platform()
-        print(f"host={host}", *(f"{name}_sha256={sha}" for name, sha in pinned.items()))
+        print(f"host={host['platform']}", *(f"{name}_sha256={sha}" for name, sha in pinned.items()))
         source = corpus
         source_sha, source_size = expected_sha, expected_size
         gnu = [gzip, *gnu_args(corpus, level)]
@@ -397,7 +385,6 @@ def main() -> int:
         if len(jobs) != count:
             raise RuntimeError("benchmark programs differ from the round plan")
         operation = "decompress" if args.decode else "compress"
-        affinity = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None
         print(f"operation={operation} rounds={runs} warmups=1 rss=separate-sampled-VmHWM "
               f"schedule={kind} order={'partial' if runs % block else 'balanced'} affinity={affinity or 'unknown'}")
         predecessor_scope = "within and across rounds" if kind == ROUND_TRANSITIONS else "within each round"
@@ -428,7 +415,7 @@ def main() -> int:
         runtime = capture_runtime(runtime_paths, cwd=temp, env=child_env) if inspect_runtime else None
         started = datetime.now(timezone.utc).isoformat()
         results = compare(jobs, runs, child_env, expected_sha, expected_size, args.decode,
-                          atomic_stdout=True, pause_file=args.pause_file)
+                          atomic_stdout=True, pause_file=args.pause_file, siblings=siblings)
         finished = datetime.now(timezone.utc).isoformat()
         inputs.update(harness)
         hashes.update(pinned)
@@ -437,8 +424,14 @@ def main() -> int:
                 or digest(source) != source_sha or (args.decode and digest(corpus) != expected_sha)):
             raise RuntimeError("benchmark input, executable, harness or codec module changed during the run")
         checkpoint(args.pause_file)
-        summary = summarize(results, jobs, expected_size, args.decode) if ready else None
-        if not ready:
+        verdict = isolation.assess(results, host) if topology is not None else None
+        if topology is not None and (topology, siblings) != isolation.read_topology(isolation.affinity()):
+            raise RuntimeError("CPU topology or affinity changed during the run")
+        eligible = verdict is None or isolation.qualified(verdict)
+        if verdict is not None:
+            print(COUNTER_NOTE + " These counters do not verify exclusive CPU placement.")
+        summary = summarize(results, jobs, expected_size, args.decode) if ready and eligible else None
+        if not ready and eligible:
             print(f"Smoke check passed. Use at least {MIN_COMPARISON_ROUNDS} rounds in complete blocks of {block} "
                   "for a comparison.")
         if args.json:
@@ -446,9 +439,7 @@ def main() -> int:
                 raise RuntimeError("benchmark mounts changed during the run")
             report = dict(schema=2, schedule=kind, base_revision=revision, operation=operation, profile=profile,
                           level=None if args.decode_archive else args.level,
-                          host=dict(platform=host, cpu_model=cpu_model(), affinity=affinity,
-                                    governors=[governor(cpu) for cpu in affinity] if affinity else None),
-                          started_utc=started, finished_utc=finished,
+                          host=host, started_utc=started, finished_utc=finished,
                           block_size=block, balanced=runs % block == 0, runner_fsync=False,
                           atomic_gnu=True, storage=storage,
                           input=dict(path=str(corpus), bytes=expected_size, sha256=expected_sha),
@@ -457,6 +448,8 @@ def main() -> int:
                           programs={name: dict(argv=list(map(str, cmd)), output=str(output), stdout=stdout)
                                     for name, (cmd, output, stdout) in jobs.items()},
                           **results, summary=summary)
+            if verdict is not None:
+                report[isolation.VERDICT] = verdict
             if inline_codecs:
                 report["atomic_inline"] = True
             if runtime is not None:
@@ -466,6 +459,8 @@ def main() -> int:
             checkpoint(args.pause_file)
             write_report(args.json, report)
             print(f"report={args.json}")
+        if not eligible:
+            raise ValueError(f"Gzip failed the sibling CPU counter checks. {isolation.reason(verdict)}")
         if args.keep:
             print(f"artifacts={temp}")
         else:

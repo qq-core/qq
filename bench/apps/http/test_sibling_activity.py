@@ -10,6 +10,7 @@ from unittest.mock import patch
 import load
 import run
 from apps.http import sibling_activity as activity
+from apps import sibling_snapshot
 
 NS = 1_000_000_000
 HW = dict(server_cpus=[12, 14], load_cpus=[13, 29], siblings=["12,28", "14,30", "13,29", "13,29"])
@@ -49,7 +50,7 @@ class SiblingActivityTest(unittest.TestCase):
                     self.assertLessEqual(start, end)
                     self.assertEqual(values, {28: [21, 71]})
         with self.assertRaisesRegex(ValueError, "missing Linux sibling counters"):
-            activity.counters(proc, [28, 30], activity.BUSY_FIELDS)
+            sibling_snapshot.counters(proc, [28, 30], sibling_snapshot.BUSY_FIELDS)
 
     def test_batch_limits_use_reply_span_and_ties_are_admitted(self):
         exact = activity.assess(CFG, [sample(busy=5, runtime=50_000_000)])

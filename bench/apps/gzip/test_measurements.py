@@ -36,12 +36,12 @@ class Measurements(unittest.TestCase):
                 path.chmod(0o600)
             attempts = Counter()
 
-            def execute(name, job, child_env, *, observe, atomic_stdout):
+            def execute(name, job, child_env, *, observe, atomic_stdout, siblings):
                 attempts[name] += 1
                 if observe:
                     self.assertEqual(attempts[name], 1)
-                    return len(archive), None, 1024
-                return len(archive), attempts[name] * 100, None
+                    return len(archive), {}, 1024
+                return len(archive), dict(wall_ns=attempts[name] * 100), None
 
             with patch("apps.gzip.measurements.run_job", side_effect=execute):
                 results = compare(jobs, 12, {}, sha256(plain).hexdigest(), len(plain), False)
@@ -120,12 +120,12 @@ class Measurements(unittest.TestCase):
                 if after == 0:
                     pause.touch()
 
-                def execute(name, job, child_env, *, observe, atomic_stdout):
+                def execute(name, job, child_env, *, observe, atomic_stdout, siblings):
                     attempts.append(name)
                     job[1].write_bytes(archive)
                     if len(attempts) == after:
                         pause.touch()
-                    return len(archive), None if observe else 100, 1024 if observe else None
+                    return len(archive), {} if observe else dict(wall_ns=100), 1024 if observe else None
 
                 mask = os.umask(0o022)
                 try:
@@ -147,7 +147,7 @@ class Measurements(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "archive.gz"
             path.write_bytes(archive)
-            with patch("apps.gzip.measurements.run_job", return_value=(len(archive), None, 1024)):
+            with patch("apps.gzip.measurements.run_job", return_value=(len(archive), {}, 1024)):
                 with self.assertRaisesRegex(RuntimeError, "trailing gzip data"):
                     compare({"qq": (["qq"], path, False)}, 1, {}, sha256(plain).hexdigest(), len(plain), False)
 
@@ -197,9 +197,9 @@ class Measurements(unittest.TestCase):
                             with self.assertRaisesRegex(RuntimeError, "python-zlib failed"):
                                 run_job(name, job, None)
                         else:
-                            size, elapsed, peak = run_job(name, job, None)
+                            size, timing, peak = run_job(name, job, None)
                             self.assertEqual(size, 7)
-                            self.assertGreater(elapsed, 0)
+                            self.assertGreater(timing["wall_ns"], 0)
                             self.assertIsNone(peak)
                     self.assertEqual(observed, [(False, root)])
                     self.assertEqual(set(root.iterdir()), {source} if rc else {source, output})

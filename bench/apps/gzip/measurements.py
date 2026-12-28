@@ -8,11 +8,11 @@ import stat
 import statistics
 import subprocess
 import tempfile
-import time
 import zlib
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 from apps.flagship import digest, order, vmhwm
+from apps.gzip import isolation
 from apps.gzip.commands import inline_stage
 from measure import round_orders
 
@@ -75,32 +75,32 @@ def staged_output(output, *, replace=True):
             stage.unlink(missing_ok=True)
 
 
-def run_job(name, job, child_env, *, observe=False, atomic_stdout=False):
+def run_job(name, job, child_env, *, observe=False, atomic_stdout=False, siblings=()):
     cmd, output, to_stdout = job
     stage = inline_stage(output) if tuple(cmd[1:3]) == ("-B", "-c") else None
     if stage is not None and (to_stdout or pathlib.Path(cmd[-1]) != stage or os.path.lexists(stage)):
         raise ValueError(f"{name} has an invalid or occupied staging path")
     output.unlink(missing_ok=True)
     stream = output if to_stdout else pathlib.Path(os.devnull)
-    start = None if observe else time.perf_counter_ns()
+    timing = {}
     try:
-        with (staged_output(output) if to_stdout and atomic_stdout else stream.open("wb")) as f:
-            if observe:
-                done, peak = vmhwm(cmd, cwd=output.parent, stdout=f, env=child_env, timeout=600)
-            else:
-                done = subprocess.run(cmd, cwd=output.parent, stdout=f, stderr=subprocess.PIPE, env=child_env,
-                                      timeout=600)
-                peak = None
-            if done.returncode:
-                raise RuntimeError(f"{name} failed with {done.returncode}: {done.stderr.decode(errors='replace')}")
-        if stage is not None:
-            stage.replace(output)
+        with nullcontext() if observe else isolation.timing(timing, siblings):
+            with (staged_output(output) if to_stdout and atomic_stdout else stream.open("wb")) as f:
+                if observe:
+                    done, peak = vmhwm(cmd, cwd=output.parent, stdout=f, env=child_env, timeout=600)
+                else:
+                    done = subprocess.run(cmd, cwd=output.parent, stdout=f, stderr=subprocess.PIPE, env=child_env,
+                                          timeout=600)
+                    peak = None
+                if done.returncode:
+                    raise RuntimeError(f"{name} failed with {done.returncode}: {done.stderr.decode(errors='replace')}")
+            if stage is not None:
+                stage.replace(output)
     except BaseException:
         if stage is not None:
             stage.unlink(missing_ok=True)
         raise
-    elapsed = None if start is None else time.perf_counter_ns() - start
-    return output.stat().st_size, elapsed, peak
+    return output.stat().st_size, timing, peak
 
 
 def verify(path: pathlib.Path, expected_sha: str, expected_size: int, *, concatenated: bool = False) -> str:
@@ -129,18 +129,20 @@ def verify(path: pathlib.Path, expected_sha: str, expected_size: int, *, concate
     return archive.hexdigest()
 
 
-def compare(jobs, runs, child_env, expected_sha, expected_size, decode, *, atomic_stdout=False, pause_file=None):
+def compare(jobs, runs, child_env, expected_sha, expected_size, decode, *, atomic_stdout=False, pause_file=None,
+            siblings=()):
     # The driver also opens output files for stdout adapters.
     prior = os.umask(OUTPUT_UMASK) if os.name == "posix" else None
     try:
         return _compare(jobs, runs, child_env, expected_sha, expected_size, decode,
-                        atomic_stdout, prior is not None, pause_file)
+                        atomic_stdout, prior is not None, pause_file, siblings)
     finally:
         if prior is not None:
             os.umask(prior)
 
 
-def _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_stdout, posix_modes, pause_file):
+def _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_stdout, posix_modes, pause_file,
+             siblings):
     warmup, rounds, sizes = [], [], {}
     for number, names in enumerate(schedule(tuple(jobs), runs, schedule_kind(len(jobs)))):
         row = []
@@ -148,8 +150,8 @@ def _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_
         for name in names:
             checkpoint(pause_file)
             output = jobs[name][1]
-            size, elapsed, peak = run_job(name, jobs[name], child_env, observe=number == 0,
-                                          atomic_stdout=atomic_stdout)
+            size, timing, peak = run_job(name, jobs[name], child_env, observe=number == 0,
+                                         atomic_stdout=atomic_stdout, siblings=siblings)
             if decode:
                 if size != expected_size or (sha := digest(output)) != expected_sha:
                     raise RuntimeError(f"{name} decoded different bytes")
@@ -167,8 +169,8 @@ def _compare(jobs, runs, child_env, expected_sha, expected_size, decode, atomic_
                 warmup.append(dict(**sample, vmhwm_kib=peak))
                 print(f"warmup {name} sampled_VmHWM_KiB={peak or 'unavailable'} verified=yes", flush=True)
             else:
-                row.append(dict(**sample, wall_ns=elapsed))
-                print(f"round={number} {name} output_bytes={size} wall_ns={elapsed} verified=yes", flush=True)
+                row.append(dict(**sample, **timing))
+                print(f"round={number} {name} output_bytes={size} wall_ns={timing['wall_ns']} verified=yes", flush=True)
         if number:
             rounds.append(row)
     checkpoint(pause_file)

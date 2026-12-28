@@ -10,6 +10,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from apps.flagship import parse_build_json
+from apps.gzip import isolation
 from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, gnu_args, inline_stage,
                                 native_args, python_codec)
 from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, OUTPUT_UMASK, WILLIAMS, balance_block,
@@ -126,7 +127,7 @@ def check_commands(report):
         require(argv in expected, f"benchmark command mismatch for {name}")
 
 
-def replay(report):
+def replay(report, *, require_isolation=False):
     schema = report["schema"]
     require(type(schema) is int and schema in (1, 2), "unknown report schema")
     operation = report["operation"]
@@ -188,14 +189,28 @@ def replay(report):
                 require("wall_ns" not in sample and (peak is None or positive(peak)), f"{label} {name} invalid VmHWM")
 
     ready = comparison_ready(len(rounds), block)
+    verdict = isolation.assess(report, report.get("host"))
+    if verdict is None:
+        require(isolation.VERDICT not in report, "unexpected gzip isolation verdict")
+    else:
+        require(schema == 2 and report.get(isolation.VERDICT) == verdict
+                and all(is_sha256(hashes.get(name)) for name in isolation.SOURCE_FILES),
+                "gzip isolation verdict or source identity differs")
+    if require_isolation and not isolation.qualified(verdict):
+        raise ValueError(f"Gzip failed the sibling CPU counter checks. {isolation.reason(verdict)}")
     # Earlier standalone reports can contain verified medians for an incomplete block.
     saved = report["summary"]
-    present = ready or (saved is not None and len(rounds) >= MIN_COMPARISON_ROUNDS)
+    if verdict is None:
+        present = ready or (saved is not None and len(rounds) >= MIN_COMPARISON_ROUNDS)
+    else:
+        present = ready and isolation.qualified(verdict)
     summary = summary_rows(report, names, source["bytes"]) if present else None
     require(summary == saved, "summary differs from saved samples")
     result = dict(operation=operation, rounds=len(rounds), balanced=report["balanced"],
                   summary=summary if ready else None)
-    if ready and operation == "compress":
+    if verdict is not None:
+        result[isolation.VERDICT] = verdict
+    if result["summary"] is not None and operation == "compress":
         result["size_comparison"] = compression_size_comparison(summary)
     return result
 
@@ -204,9 +219,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      epilog="Replay uses the saved JSON. Artifact digests are recorded values.")
     parser.add_argument("report", type=Path)
+    parser.add_argument("--require-isolation", action="store_true", help="require saved sibling CPU observations")
     args = parser.parse_args()
     try:
-        result = replay(parse_build_json(args.report.read_bytes()))
+        result = replay(parse_build_json(args.report.read_bytes()), require_isolation=args.require_isolation)
     except (IndexError, KeyError, OSError, TypeError, ValueError) as exc:
         parser.exit(1, f"gzip report failed ({exc})\n")
     print(json.dumps(result, indent=2, allow_nan=False))
