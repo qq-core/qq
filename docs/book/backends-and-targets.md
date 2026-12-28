@@ -4,7 +4,7 @@ Suppose a worker reports that it has finished 19 out of 25 jobs. You want to dis
 
 ## Start with a calculation and a test
 
-Save Listing 3.3a as `jobs.qq`. Notice that the test supplies a different pair of numbers from the ones in `main`.
+Save Listing 3.3a as `jobs.qq` in an empty directory. Before you run it, work out what `pending` should return for each of the two calls. Why do you think the test uses different numbers from `main`?
 
 ```qq test
 pending(total,done word) word:
@@ -20,12 +20,14 @@ test "late updates":
 
 *Listing 3.3a. Count unfinished jobs even when an update arrives late.*
 
+Run the test first, then the program. On Linux these two commands use Clang by default.
+
 ```sh
 qq test jobs.qq
 qq run jobs.qq
 ```
 
-The test passes and the program prints `6`. Why bother testing a subtraction? Imagine a late update arrives after the total has changed. Now the worker says it has finished 26 out of 25 jobs.
+The test passes and the program prints `6`. Now imagine the total changes while an update is on its way. The worker says it has finished 26 out of 25 jobs. Let's see what the test catches.
 
 1. Save a copy of `jobs.qq` as `late.qq`. In the copy, remove the line that starts with `if done>=total`.
 2. Run `qq run late.qq`. You still get `6`. Both versions subtract 19 from 25.
@@ -42,6 +44,8 @@ A `word` is an unsigned 32-bit integer. Subtracting 26 from 25 wraps to 4,294,96
 
 A **target** tells the compiler what kind of output you need. A **backend** is the part of the compiler that produces it. For instance, the same x86-64 processor can run Linux or Windows. The two systems use different executable formats and calling conventions.
 
+Here are the targets we'll use and a few others you might recognise. Run `qq help build` for the full list on your compiler.
+
 | Target after `-t` | What you get |
 | --- | --- |
 | `x86_64-linux`, `aarch64-linux`, `riscv64-linux` | A Linux ELF executable for the named processor |
@@ -53,29 +57,53 @@ A **target** tells the compiler what kind of output you need. A **backend** is t
 | `c11` | C source |
 | `native` | A host executable built from C with Clang |
 
-On Linux, `qq build --release` defaults to `native`. On macOS the default is direct `aarch64` and the driver can switch to the C toolchain for package link inputs. Specify the target when the distinction matters.
+Notice the difference between `aarch64` and `aarch64-linux`. They use the same instruction set, but the Linux loader expects an ELF file. An Arm server running Linux needs the second target.
+
+On Linux, `qq build --release` defaults to `native`. On macOS the default is direct `aarch64`. The driver can switch to the C toolchain when a package needs to compile C sources. You can follow the examples below with the v0.8.21 SDK or a compiler built from source.
 
 ## Cross-compile without a cross-linker
 
 Suppose you're working on an x86-64 Linux laptop. You can build the program for an Arm server and a RISC-V board without moving the source to either machine. This is called **cross-compilation**.
 
 ```sh
-qq build --release -t aarch64-linux -o jobs.arm64 jobs.qq
-qq build --release -t riscv64-linux -o jobs.rv64 jobs.qq
+qq build --release -t aarch64-linux --verify-output -o jobs.arm64 jobs.qq
+qq build --release -t riscv64-linux --verify-output -o jobs.rv64 jobs.qq
 ```
 
-Both files start with an ELF header. A loader can read the machine field to tell which instructions follow. On a Linux host with the corresponding QEMU user emulators installed, you can also try the two programs.
+Both builds finish quietly. With `--verify-output`, qq checks the machine code before writing each executable. You can inspect the files without running either one. If you have GNU Binutils, try this.
+
+```sh
+readelf -h jobs.arm64
+readelf -h jobs.rv64
+```
+
+Look for `Machine` in each ELF header. The first says `AArch64` and the second says `RISC-V`. That's how the loader can tell which instructions to expect.
+
+On x86-64 Linux you can use QEMU to emulate both processors. If you have `qemu-aarch64` and `qemu-riscv64` on your path, try these commands.
 
 ```sh
 qq run -t aarch64-linux jobs.qq
 qq run -t riscv64-linux jobs.qq
 ```
 
-Each prints `6`. The `run` commands build their own temporary executables. To run the exact files you kept on an x86-64 Linux machine, use `qemu-aarch64 jobs.arm64` and `qemu-riscv64 jobs.rv64`.
+Each prints `6`. The `run` commands build their own temporary executables. To run the exact files you kept, use `qemu-aarch64 jobs.arm64` and `qemu-riscv64 jobs.rv64`.
 
 How did we link two programs without installing a linker for either machine? The direct backends encode instructions themselves. For the calculation in Listing 3.3a, a backend needs an unsigned comparison, a choice of result and a subtraction. For `puts` it needs a way to write to standard output.
 
-The backend lays out the reachable functions, the runtime routines they call and the data they refer to. It fixes up addresses and writes the executable. Neither build above invokes LLVM or a system linker.
+The backend lays out the reachable functions, the runtime routines they call and the data they refer to. It fixes up addresses and writes the executable. These direct builds need neither LLVM nor a system linker.
+
+## Check the code and test the result
+
+If the machine code passes verification, do we still need our test? On x86-64 Linux, try both versions of the program. Keep the guard out of `late.qq` for this experiment.
+
+```sh
+qq test -t x86_64-linux --verify-output jobs.qq
+qq test -t x86_64-linux --verify-output late.qq
+```
+
+The compiler builds a little program called a *test driver* to call your test. Both drivers pass verification. Only the first test passes. The second driver runs the subtraction exactly as we wrote it, and the assertion catches the wrong answer.
+
+For `qq test --verify-output`, use `-t` to choose one of the direct Linux, macOS or Windows targets in `qq help test`. Leave off `--doc` and `--trace`. Why can't we use `-t native` here? That target selects the C toolchain, whose output qq can't verify.
 
 ## Look at the C output
 
@@ -85,7 +113,7 @@ You can see the same calculation one step before it becomes machine code by aski
 qq build --release -t c11 -o jobs.c jobs.qq
 ```
 
-Open `jobs.c` and look for a function that takes two `uint32_t` arguments and returns a `uint32_t`. The names have changed, but you can still recognise the comparison, the return of zero and the subtraction. This is a handy place to look if you want to see what the [C backend](../../selfhost/src/cgen.qq) handed to the C compiler.
+Open `jobs.c` and look for a function that takes two `uint32_t` arguments and returns a `uint32_t`. In our build the [C backend](../../selfhost/src/cgen.qq) called it `qqf_0`. Follow the arguments in order. The first stands for `total` and the second for `done`. Can you find the comparison that keeps us from subtracting 26 from 25?
 
 With `-t native`, the [driver](../../selfhost/src/c_link.qq) takes the next step for you. It asks Clang to compile and link the generated C. This route also lets a package include C sources and link against installed libraries.
 
@@ -95,19 +123,21 @@ A Wasm instruction can subtract two integers. It can't print to your terminal on
 
 ```sh
 qq run -t wasm32 jobs.qq
-qq build --release -t wasm32-wasi -o jobs.wasm jobs.qq
+qq build --release -t wasm32-wasi --verify-output -o jobs.wasm jobs.qq
 wasmtime jobs.wasm
 ```
 
-The first command uses a Node.js runner. The last command uses Wasmtime. Both print `6`. The WASI module imports functions from `wasi_snapshot_preview1`. If you use a runtime operation the WASI backend doesn't support, the build fails.
+The first command uses a Node.js runner and prints `6`. For `wasm32-wasi`, build the file first and give it to a WASI host such as Wasmtime. It prints `6` too. This module imports functions from `wasi_snapshot_preview1`. If you use a runtime operation the WASI backend doesn't support, the build fails.
+
+For Wasm, `--verify-output` checks the [structure of the module](../../selfhost/src/receipt.qq), including the order and lengths of its sections. The host still validates the module when it loads it.
 
 Now let's call the calculation from a browser.
 
 ```sh
-qq build --release -t web --export pending -o browser jobs.qq
+qq build --release -t web --export pending --verify-output -o browser jobs.qq
 ```
 
-Serve the directory over HTTP. If you have Python 3, you can start a local server in the same terminal.
+Look inside `browser`. The file qq checked is `app.wasm`. The bundle also contains the JavaScript that loads it. Let's try them together. If you have Python 3, start a local HTTP server from the directory containing `jobs.qq`.
 
 ```sh
 python3 -m http.server 8000 --bind localhost --directory browser
@@ -126,7 +156,7 @@ jobs.pending(25, 26)
 
 *Listing 3.3b. Call the same function on the instance the page already started.*
 
-The first two lines load the page's runtime and the functions that connect JavaScript to the module. The third line waits for the instance the page started. The last line calls `pending` with the numbers from our test. You get `0`, just as the test predicted.
+The first two lines load the page's runtime and the functions that connect JavaScript to the module. The third line waits for the instance the page started. The last line calls `pending` with the numbers from our test. You get `0`, just as the test predicted. Now try `jobs.pending(25, 19)` in the same console. There's our `6` again.
 
 Stop the server with Ctrl+C. Open `browser/app.abi.json` to see how the arguments cross the boundary. Here each `word` travels as a Wasm `i32` and a JavaScript `number`.
 
@@ -175,7 +205,7 @@ qq build --release -t x86_64-linux -o flexgrep examples/flexgrep/main.qq
 wc -c flexgrep
 ```
 
-On x86-64 Linux, `wc` printed `100112 flexgrep`. We used [the same revision](https://github.com/qq-core/qq/tree/ce1136c771e338f5000e4327839405b54d107419/examples/flexgrep) for the compiler, standard library and example. That's one standalone executable in the 100–150 KB range. If your count differs, check which sources you built and whether you kept debug information.
+On x86-64 Linux, `wc` printed `100072 flexgrep`. We used [the same revision](https://github.com/qq-core/qq/tree/960694cbc79b58e93d2a0a7a5c1af8512313bcbb/examples/flexgrep) for the compiler, standard library and example. That's about 100 KB for this standalone executable. If your count differs, check the target, the versions of all three inputs and whether you kept debug information.
 
 ## Know what the next run reuses
 
@@ -187,21 +217,22 @@ qq check jobs.qq
 qq check --no-cache jobs.qq
 ```
 
-All three checks succeed quietly. What's different about the second one? The loader still reads the files, but the checker can reuse a previous clean result. The third command asks it to do the work again.
+All three checks succeed quietly. The output alone can't tell you whether the second check reused anything. The loader still reads the files. If the checker finds a matching clean result, it can stop there. The third command asks it to do the work again.
 
 The [check cache](../../selfhost/src/check_cache.qq) includes the compiler identity, checking options, root files, import graph and source contents in its key. Changing an imported file can turn a hit into a miss even if the file that imports it hasn't changed. For small programs, the compiler can skip caching when reading the compiler executable would cost more than checking the program.
 
-If you're curious about timing, try `qq check --timings jobs.qq`. The [driver](../../selfhost/src/cli_check.qq) disables this reuse when you ask for a timing report. A cached native test driver can save compilation work too. The tests still run.
+What if you change just the body of `pending`? The old result no longer applies. If the declarations still match, the checker can sometimes [restore checked modules](../../selfhost/src/mod_cache_check.qq) and recheck the edit. A long-running `qq serve` process can [keep those declarations in memory](../../selfhost/src/serve_inc.qq) between requests.
 
-An editor can keep `qq serve` running between requests. It can [recheck an edit to a function body](../../selfhost/src/serve_inc.qq) while keeping information about unchanged declarations in memory. That's a different saving from reusing a result on disk.
+Try `qq check --timings jobs.qq`. The [driver](../../selfhost/src/cli_check.qq) turns off reuse of clean checks when you ask for timings. With `qq test -t native jobs.qq`, the compiler can sometimes reuse a compiled test driver. Your tests still run.
 
 ## Rules
 
 - Pick the processor and the operating system together for a direct executable.
+- Verify the emitted code and test the answers your callers expect.
 - For Wasm, pick the host that will supply the imports.
 - Check the range before narrowing a count to fit an interface.
 - When you measure build time, say what the compiler could reuse. When you measure file size, name the program and target.
 
 ## Summary
 
-You ran one calculation on different processors and called it from JavaScript. The test told you whether it handled a late update. Next we'll see what the compiler can check about the instructions themselves and what the program still has to check while it runs.
+You ran the same `pending` function on different processors and called it from JavaScript. You also saw why we still need a test. Even the version with the wrong answer passed output verification. Next we'll [look inside the verifier](verification-and-runtime.md#verify-a-build) and see which checks the program still makes as it runs.

@@ -9,9 +9,13 @@ qq find "count occurrences"
 qq doc std/str.count
 ```
 
-[The search](../../selfhost/src/find.qq) matches words in public standard library names, signatures and documentation. Look for the entry in `std/str.qq`. Its signature tells you which string goes first. The documentation tells you what counts as a match.
+[The search](../../selfhost/src/find.qq) matches words in public standard library names, signatures and documentation. You may see more than one `count`. Look for the entry in `std/str.qq`. The second command asks about that function by name. Here's the first line of the reply.
 
-`count(hay, needle str) uint` counts non-overlapping occurrences of `needle` in `hay`. Two adjacent commas don't overlap. Let's put that observation in a test. Save Listing 3.5a as `row.qq`.
+```text
+Signature: count(hay, needle str) uint [trust]
+```
+
+The first argument is the string to search. The second is the string to look for. The documentation says `count` finds non-overlapping matches. Two adjacent commas share no bytes. Let's put that observation in a test. Save Listing 3.5a as `row.qq` in an empty directory.
 
 ```qq test
 import std/str
@@ -39,18 +43,21 @@ The test passes and the program prints `2`. The last command shows the signature
 
 ## Preview a formatting change
 
-Try putting two spaces on either side of the `=` on line 7. Save the file. Which of these commands do you think will remove the spaces from your file?
+Try putting two spaces on either side of the `=` on line 7, the line that assigns to `n`. Save the file. Which command will change it on disk? Try these one at a time.
 
 ```sh
 qq fmt --check row.qq
 qq fmt row.qq
+qq fmt --write row.qq
+qq fmt --check row.qq
 ```
 
 1. `qq fmt --check row.qq` prints the filename and exits with status 1. You can use that status to stop a build when a file needs formatting.
 2. `qq fmt row.qq` prints the formatted program. Open the file again. Your extra spaces are still there.
-3. Run `qq fmt --write row.qq` to save the formatted version. Repeat the check. It succeeds quietly.
+3. `qq fmt --write row.qq` saves the formatted version. Open the file once more. The extra spaces are gone.
+4. The last check succeeds quietly.
 
-All three commands use the same [formatter](../../selfhost/src/cli_fmt.qq). You get to choose what to do with the result.
+Each command uses the same [formatter](../../selfhost/src/cli_fmt.qq). You get to choose what to do with the result.
 
 ## Read the same file three ways
 
@@ -94,7 +101,7 @@ main() uses io:
 
 *Listing 3.5c. Call the function we found in the library.*
 
-With this change, `qq check typo.qq` succeeds and `qq run typo.qq` prints `2`. Let's return to `row.qq` and look inside that call.
+Replace `typo.qq` with Listing 3.5c. Now `qq check typo.qq` succeeds and `qq run typo.qq` prints `2`. Let's return to `row.qq` and look inside that call.
 
 ## See which code a call can reach
 
@@ -111,9 +118,17 @@ Follow that entry to the source. For a single-byte needle, `count` uses a `trust
 - With `"a,,c"`, there are only four bytes. We skip the loop and count one byte at a time.
 - With `"abcd,,fg"`, there are exactly eight bytes. We go through the loop once.
 
-Try the longer row on line 7 of `row.qq`. Run `qq run row.qq` and `qq safety --json row.qq` again. You get the same count and the same entry for `str.count`. The report tells you which code you can reach. The input determines which code you run. Put `"a,,c"` back and save the file.
+Change just the string on line 7 of `row.qq` to `"abcd,,fg"`. Run `qq run row.qq` and `qq safety --json row.qq` again. You get the same count and the same entry for `str.count`. The report tells you which code you can reach. The input determines which code you run.
 
-In a project with a `qq.toml`, you can also ask which capabilities your dependencies need. Try `qq pkg-audit --help`. If your compiler recognises the command, run `qq pkg-audit --json` from the project directory. A fresh project can have an empty package report and still call trusted code in the standard library.
+Did we exercise the eight-byte loop in our test? Look at line 11. It still passes `"a,,c"`. Try the longer row there too and run `qq test row.qq`. The same assertion now checks the other path. Restore Listing 3.5a before continuing so our line numbers and inputs agree.
+
+### Check which tools you have
+
+The published v0.8.21 SDK and [the checkout used here](https://github.com/qq-core/qq/tree/960694cbc79b58e93d2a0a7a5c1af8512313bcbb) both print `qq 0.8.21` for `qq --version`. The checkout adds `qq pkg-audit` and `qq dap`. The help for each command tells you what your copy supports.
+
+A *coverage* report tells you which parts of the code ran during a test. Check `qq help test` for `--coverage`. On both versions above, `qq test --coverage row.qq` stops with `qq test: unknown flag --coverage`. In a moment we'll [watch the eight-byte read](#watch-the-eight-byte-read) in the debugger.
+
+If `qq pkg-audit --help` succeeds, you can [check a dependency's permissions](trust-and-auditing.md#check-a-dependency-before-granting-access) with `qq pkg-audit --json` in a project with a `qq.toml`. A project with no package dependencies can print `[]` and still reach the trusted code in `str.count`.
 
 ## Hover before you save
 
@@ -125,15 +140,20 @@ The [server](../../selfhost/src/lsp.qq) keeps a version of the open document in 
 
 ## Stop at the same line twice
 
-On Linux, install Clang and GDB 14 or later with Python and Debug Adapter Protocol support. Run `qq dap --help`. If you see `unknown command`, you can [use GDB directly](#follow-the-return-value). The [debugging guide](../debugging.md) covers editor setup and LLDB too.
+On Linux, run `qq dap --help`. If you see `unknown command 'dap'`, go straight to [debugging in a terminal](#follow-the-return-value). The v0.8.21 SDK includes value printers for both GDB and LLDB.
+
+For the editor exercise, you'll need Clang and either `lldb-dap` or GDB 14 or later with Python and Debug Adapter Protocol support. In VS Code with the qq extension, open the folder containing `row.qq` as a trusted workspace. With `row.qq` active, look for **qq: Debug File** and **qq: Debug Test** in the Command Palette. If they're missing, use the terminal steps below or see the [debugging guide](../debugging.md) for setup.
 
 Look back at Listing 3.5a. Both `main` and the test call `separators`. If you stop inside that function, how can you tell who called it?
 
-1. In VS Code with the qq extension, open your own folder containing `row.qq` as a trusted workspace. Click beside line 4 to set a breakpoint.
-2. With `row.qq` active, press F5. When the debugger stops, look at the argument to `separators`. It's `"a,,c"`.
-3. In the call stack, select the frame just below `separators`. A frame represents one call that's still in progress. This one takes you back to `main` on line 7. Continue to the end of the program.
+1. Click beside line 4 to set a breakpoint. Run **qq: Debug File**. When the debugger stops, look at the argument to `separators`. It's `"a,,c"`.
+2. In the call stack, select the frame just below `separators`. A frame represents one call that's still in progress. This one takes you back to `main` on line 7.
+3. Clear the breakpoint and continue to the end of the program. A single source line can correspond to several places to stop.
+4. Set the breakpoint on line 4 again. Put the cursor inside the test and run **qq: Debug Test**. Select the caller's frame. This time you're at the assertion on line 11. Clear the breakpoint and continue.
 
-Now let's run just the test. If you don't have a `.vscode/launch.json` file, open the Run and Debug view and choose **create a launch.json file**. Add this entry to the `configurations` array and launch it with the same breakpoint.
+The argument was the same both times. When a test and a program give you different counts, compare the strings they actually passed.
+
+By default, `qq dap` picks an available debugger. Some builds of LLDB 18 abort when you disconnect. If you see this, use a newer LLDB or select GDB. For example, add this entry to the `configurations` array in `.vscode/launch.json` to run the test with GDB. Use the full test name, including the spaces.
 
 ```json
 {
@@ -146,13 +166,11 @@ Now let's run just the test. If you don't have a `.vscode/launch.json` file, ope
 }
 ```
 
-The argument is the same. Select the caller's frame again. This time you're at the assertion on line 11. If a test and a program give you different counts, this is a good place to compare the strings they actually passed.
-
-With GDB selected, the [extension](../../editors/vscode/debug.js) starts `qq dap --adapter gdb` and passes the path to its value printers. The [debug adapter](../../selfhost/src/dap_build.qq) builds a temporary program or a driver for the named test. It leaves execution to the debugger so you can set breakpoints before the first call.
+With this configuration, the [extension](../../editors/vscode/debug.js) starts `qq dap --adapter gdb` and passes the path to its value printers with `--formatters`. The [debug adapter](../../selfhost/src/dap_build.qq) builds a temporary program or a driver for the named test. It leaves execution to the debugger so you can set breakpoints before the first call.
 
 ## Follow the return value
 
-What did `separators` return? Let's find out with GDB in a terminal. First, build the program on Linux.
+What did `separators` return? Let's find out in a terminal. On Linux, build the saved `row.qq` with Clang and debug information.
 
 ```sh
 qq build -g -O0 -t native -o app row.qq
@@ -160,11 +178,50 @@ qq build -g -O0 -t native -o app row.qq
 
 This path goes through C11 and Clang. The [C emitter](../../selfhost/src/cgen.qq) writes `#line` directives to identify the original file and line. That's how you can stop at `row.qq:4` even though Clang compiled a C file.
 
-Start GDB with `gdb -q ./app`. At its prompt, type `break row.qq:4`, then `run`. When GDB stops in `separators`, type `finish`. GDB runs until the function returns. Look for `Value returned is $1 = 2`. Type `continue`, then `quit`.
+A *value printer* turns the address and length of a string into a value you can read, such as `"a,,c"`. Choose GDB or LLDB with Python support. If you used the Linux installer with its default settings, this is where you'll find the printers.
+
+```sh
+printers="$HOME/.qq/current/share/qq/debug"
+```
+
+If you unpacked the SDK yourself, set `printers` to the absolute path of `share/qq/debug` inside it. In a source checkout, use `editors/vscode` instead. Keep `qq_debug.py` beside `qq_gdb.py` and `qq_lldb.py`.
+
+### With GDB
+
+```sh
+gdb -q -iex "source $printers/qq_gdb.py" ./app
+```
+
+1. Type `break row.qq:4`, then `run`.
+2. Type `info args`. Look for `row = "a,,c"`. With the v0.8.21 SDK the name is `qqv_0`. The value is the same.
+3. Type `finish`. GDB runs until `separators` returns to line 7. Look for `Value returned is $1 = 2`.
+4. Type `continue` to let the program print `2`, then `quit`.
+
+### With LLDB
+
+```sh
+lldb -o "command script import $printers/qq_lldb.py" ./app
+```
+
+1. Type `breakpoint set --file row.qq --line 4 --one-shot true`, then `run`. LLDB removes the breakpoint after the first stop.
+2. Type `frame variable` and find `"a,,c"` in the argument list.
+3. Type `thread step-out`. Look for a return value of `2` and the call on line 7.
+4. Type `continue`, then `quit`.
+
+## Watch the eight-byte read
+
+Remember the two rows that both gave us `2`? Let's see which one makes `str.count` call `_u64_le`, the function that reads eight bytes. For this experiment we'll use GDB and the `app` we built with Clang.
+
+1. Start `gdb -q ./app`. To help GDB find `std/str.qq`, type `directory ~/.qq/current` for a default Linux installation. For a checkout or an unpacked SDK, use the directory that contains `std`.
+2. Type `rbreak _u64_le`. This sets a breakpoint by matching part of the function name. Type `run`. With `"a,,c"` the program prints `2` and exits without stopping. Type `quit`.
+3. Change only the string on line 7 to `"abcd,,fg"`. Save the file and repeat `qq build -g -O0 -t native -o app row.qq`. Repeat steps 1 and 2 up to `run`. This time GDB stops in `_u64_le`.
+4. Type `bt 3` to see the top three frames. Reading from the top, you should find `_u64_le`, `str.count` and `separators`. Type `continue` to see the same `2`, then `quit`.
+
+Restore `"a,,c"` on line 7 and save `row.qq`. We'll use the short row for the rest of the chapter.
 
 ## Inspect a local variable
 
-Can we see the same value in the caller? On x86-64 Linux we can ask the direct backend to record where it stores `n`. If you're using the 0.8.21 release, stay with `finish` above. Its direct backend records line numbers but leaves out local variable locations.
+Can we see the same value in the caller? On x86-64 Linux the direct backend in the checkout can record where it stores `n`. The v0.8.21 SDK records line numbers here but leaves out local variable locations. If you're using that SDK, skip to [looking up a source line](#find-a-source-line-from-an-address).
 
 ```sh
 qq build -g -O0 -t x86_64-linux -o row.direct row.qq
@@ -177,7 +234,7 @@ At the GDB prompt, try these steps.
 2. Type `print n`. You should see `$1 = 2`. GDB gives the result a number so you can refer to it again.
 3. Type `continue`. The program prints `2` and exits. Type `quit` to leave GDB.
 
-For this build the [debug information](../../selfhost/src/dap_dwarf.qq) tells GDB where to find `n`. Use the Clang build above when you want to inspect a string such as `row` or a collection.
+The direct backend [reserves a place on the stack](../../selfhost/src/dap_slots.qq) for `n`. The [DWARF debug information](../../selfhost/src/dap_dwarf.qq) tells GDB where to find it once the assignment has stored the value. That's why we set the breakpoint after line 7. Use the Clang build above to inspect a string such as `row` or a collection.
 
 ## Find a source line from an address
 
@@ -189,7 +246,9 @@ nm row.prof
 readelf --debug-dump=decodedline row.prof
 ```
 
-`--profile` enables release mode and keeps symbols and frame pointers on this target. It prepares the executable for a profiler. You still have to collect the profile.
+`qq build --profile` enables release mode and keeps symbols and frame pointers on this target. It prepares the executable for a profiler. We haven't run `row.prof` yet, so we haven't measured anything.
+
+Does `qq profile` collect the measurements? On the v0.8.21 SDK and the checkout above, `qq help profile` reports `qq help: unknown command 'profile'`. We'll use Callgrind to collect the counts.
 
 Find `separators` in the output of `nm`. On one build it started at `0x4000f0`. Use the address from your own file in the next command.
 
@@ -209,9 +268,9 @@ callgrind_annotate --auto=no --inclusive=no --threshold=100 row.calls
 callgrind_annotate --auto=no --inclusive=yes --threshold=100 row.calls
 ```
 
-Look up `separators` in both reports. If you see only addresses, match the address you found with `nm`. The first report counts instructions in the function itself. The second includes work done by the functions it called.
+Look for the column labelled `Ir` in each report. It counts instructions executed. If the rows show only addresses, match the address of `separators` from `nm`. For example, `0x00000000004000f0` is the same address as `0x4000f0`. Read the count before the percentage. The first report counts instructions in the function itself. The second includes work done by the functions it called.
 
-With qq 0.8.21 and Valgrind 3.22 on x86-64 Linux, `separators` accounted for 15 instructions of its own and 95 including the call to `str.count`.
+With the v0.8.21 SDK and Valgrind 3.22 on x86-64 Linux, `separators` accounted for 15 instructions of its own and 95 including the call to `str.count`.
 
 ```svg diagram
 <svg viewBox="0 0 426 122">
@@ -235,10 +294,11 @@ Instruction counts don't tell you how long each instruction took. For a speed co
 ## Rules
 
 - Use `qq view` to read unfamiliar syntax and `qq check` to check the calls.
+- A reachable call can take different paths. Test the inputs that select each one.
 - Save the version you want to debug. A hover can see unsaved text.
 - Match addresses to the exact executable you profiled.
 - Check whether a profile includes callees before adding up counts.
 
 ## Summary
 
-You reached line 4 of `row.qq` three ways, from `main`, from a test and from an instruction address. Each told you something different about the same call. In Part IV we'll put these tools to work in larger programs.
+You found the call that counts the two commas, checked its argument and followed the result back to the caller. You also worked backwards from an instruction address to line 4 of `row.qq`. In [Systems idioms](systems-idioms.md) we'll read messages from a reusable buffer and test what happens when the last byte goes missing.
