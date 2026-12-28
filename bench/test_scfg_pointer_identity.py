@@ -12,7 +12,34 @@ HEADER = """import std/vec
 struct Outer: v *Vec<uint>
 """
 
+DESCRIPTOR = """struct Backing: data uint[2]
+Backing.close(): data = [0, 0]
+Backing.view() []uint: data[:]
+struct Slot: value []uint
+Slot.addr() *[]uint: &value
+Slot.view() []uint: value
+"""
+
 CASES = (
+    ("returned-descriptor-slot", DESCRIPTOR + """f() uint:
+ b = Backing{[1, 2]}
+ s = Slot{b.view()}
+ *s.addr() = s.view()
+ s.view()[0]
+""", [], 5),
+    ("returned-descriptor-payload", DESCRIPTOR + """f() uint:
+ b = Backing{[1, 2]}
+ s = Slot{[]}
+ *s.addr() = b.view()
+ b.close()
+ s.view()[0]
+""", [("E130", (14, 2), (13, 2), (12, 14))], 5),
+    ("returned-descriptor-escape", """struct Slot: value []uint
+Slot.addr() *[]uint: &value
+f() *[]uint:
+ s = Slot{[]}
+ s.addr()
+""", [("E122", (5, 1), (5, 1), (7, 2))], 2),
     ("pointer-header", """read(o *Outer) uint uses alloc mem:
  p=o.v
  o.v.push(1)

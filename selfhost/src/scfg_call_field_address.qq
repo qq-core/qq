@@ -1,0 +1,35 @@
+/// Resolve the storage of a view descriptor returned by address.
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
+import scfg_ops.*;import scfg_assign;import std/vec
+
+// The descriptor lives in the selected field. Its bytes or elements can live elsewhere.
+pkg returned(sm *Sema,cfg const *Scfg,st *ScfgState,op ScfgOp,
+ cs const *ScfgFnSum,fid,recv uint) bool uses alloc:
+ if st.saturated||st.trust_depth!=0||cs.ret_b!=1||cs.ret_a!=0||cs.ret_all||cs.wide!=0: return false
+ if fid>=sm.fns.len||recv>=sm.einfo.len||op.place>=cfg.places.len: return false
+ f=sm.fns[fid]
+ if f.recv==NO||f.par_n!=0||f.body_n!=1||f.req_n!=0||f.ens_n!=0: return false
+ if op.origin_expr>=sm.einfo.len||sm.einfo[op.origin_expr].ty!=f.ret: return false
+ if f.fallible||f.err_n!=0||f.has_trust||f.has_arena_trust: return false
+ s=sm.ctx.stmts[sm.ctx.ids[f.body_s]]
+ if !(s.kind in SK_EXPR,SK_RETURN)||s.a>=sm.einfo.len||sm.einfo[s.a].ty!=f.ret: return false
+ value=sm.ctx.exprs[s.a]
+ if value.kind!=EK_ADDROF||value.a>=sm.einfo.len||!sm.is_ptr(f.ret): return false
+ field=sm.ctx.exprs[value.a];info=sm.einfo[value.a];ty=info.ty
+ if ty>=sm.tys.len||!(sm.tys[ty].kind in K_STR,K_BYTES,K_SLICE)||sm.tys[f.ret].a!=ty: return false
+ if info.r1!=f.recv: return false
+ implicit=field.kind==EK_IDENT&&info.rk==RK_SELF_FIELD
+ explicit=field.kind==EK_FIELD&&info.rk==RK_FIELD&&field.a<sm.einfo.len&&sm.einfo[field.a].rk==RK_SELF
+ if !(implicit||explicit): return false
+ use keys=vec.new<uint>();definite=false
+ first=scfg_assign.selection(sm,cfg,&st.deps,op.place,&keys,&definite,false,sm.is_ptr(sm.einfo[recv].ty))
+ if !definite||first==NO||keys.len!=first+1: return false
+ target=compose_field_key(keys[first],info.r2)
+ if key_root_kind(target)!=SC_ROOT_LOCAL||(target & (1<<52))!=0: return false
+ dst=place_key(cfg,op.dst)
+ use deps=vec.new<ScfgDep>();collect_source_deps(&st.deps,target,&deps)
+ st.mark_addressed(target)
+ _=st.add_dep(dst,target,0,op.span,1,1)
+ for d in deps:
+  if d.kind==3: _=st.add_dep(dst,d.target,d.gen,d.origin,d.kind,d.flags,d.storage_place,d.storage_tail)
+ true

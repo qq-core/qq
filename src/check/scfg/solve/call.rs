@@ -3,6 +3,7 @@ use super::*;
 pub(super) use receiver::cell_reads;
 mod receiver;
 mod receiver_write;
+mod field_address;
 use receiver::{receiver_keys, slot_keys};
 mod reserved;
 pub(super) mod loans;
@@ -288,7 +289,9 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
         st.clear_moved_closed(dk);
         st.clear_deps(dk);
         let record = (view_return || owns_return) && parameter::returned_record(c, cfg, st, facts, op, &cs, dk);
-        if (view_return || owns_return) && !record {
+        let field_address = view_return && !owns_return && !record
+            && field_address::returned(c, cfg, st, op, &cs, callee, recv);
+        if (view_return || owns_return) && !record && !field_address {
             if op.place != SC_NO && !recv.is_some_and(|id| namespace_expr(c, id)) && (cs.ret_b & 1 != 0 || cs.ret_a & 1 != 0) {
                 let allow_temp = recv.is_some_and(|id| facts.owns(c.ty_of(id)));
                 let kind = if (cs.ret_a & 1 != 0 || cs.is_arena) && cs.ret_b & 1 == 0 { 3 } else { 0 };
@@ -364,7 +367,7 @@ pub(super) fn transfer_call(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Fac
             }
         }
         // Return masks identify argument slots without proving an exact address.
-        if !record && !preserve_pointer_return(c, op.origin_expr) {
+        if !record && !field_address && !preserve_pointer_return(c, op.origin_expr) {
             for d in &mut st.deps { if d.place == dk { d.address = false; } }
         }
     }

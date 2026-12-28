@@ -1,4 +1,5 @@
 /// Call-op transfer rules (provenance, mutations, self-borrows, global/out-param escapes) for Safety CFG.
+import scfg_call_field_address
 import scfg_reach;import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*
 import scfg_close_effects;import scfg_call_loans;import scfg_byte_sink
 import scfg_alias.*;import scfg_ops.*;import scfg_call_util.*
@@ -350,7 +351,8 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
  if dk!=NO:
   st.clear_moved_closed(dk);st.clear_deps_of(dk)
   record=(vw_ret||owns_ret)&&scfg_call_loans.returned_record(sm,cfg,st,op,&cs,dk)
-  if (vw_ret||owns_ret)&&!record:
+  field_addr=vw_ret&&!owns_ret&&!record&&scfg_call_field_address.returned(sm,cfg,st,op,&cs,efid,recv_e)
+  if (vw_ret||owns_ret)&&!record&&!field_addr:
    if op.place!=NO&&!(recv_e!=NO&&_is_namespace_expr(sm,recv_e))&&((cs.ret_b & 1)!=0||(cs.ret_a & 1)!=0):
     allow_t=recv_e!=NO&&_is_owning_expr(sm,recv_e)
     d_k=if ((cs.ret_a & 1)!=0||cs.is_arena)&&(cs.ret_b & 1)==0: 3 as byte else: 0 as byte
@@ -403,7 +405,7 @@ pkg transfer_call(sm *Sema,cfg const *Scfg,st *ScfgState,sum const *ScfgSum,
        key=view_slot(sm,st,place_key(cfg,cfg.values[arg_s+i]),ae)
        if key!=NO: copy_elements(st,dk,key,false)
   ptr_ret=_preserve_pointer_return(sm,eid)
-  if !ptr_ret&&!record:
+  if !ptr_ret&&!record&&!field_addr:
    for di..st.deps.len {if st.deps[di].place==dk: st.deps[di].flags&=~1}
  // 3. Self-borrow, global escape and remaining argument effects
  if has_call:
