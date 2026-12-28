@@ -207,9 +207,13 @@ _emit_minmax(g *AGen,dst,old,tt,ao uint):
  else:
   is_max=ao==AO_MAX;g.a.cmp(0,old)
   g.a.csel(dst,0,old,if g.sm.is_signed(tt): (if is_max: a64_asm.CC_GT else: a64_asm.CC_LT) else: (if is_max: a64_asm.CC_HI else: a64_asm.CC_LO))
-
 _store_coerced_at(g *AGen,eid,tt,aslot uint):
  if is_scalar(g.sm,tt) {emit_coerce(g,eid,tt,0);ld64_fp(g,14,aslot);st_scalar(g,0,14,tt)}
+ elif is_ropt(g,tt)&&g.sm.einfo[eid].ty==g.sm.unwrap_opt(tt)&&ty_size_c(g,g.sm.einfo[eid].ty)==8:
+  emit_val(g,eid,0)
+  ld64_fp(g,14,aslot)
+  g.a.movz(1,1,0)
+  g.a.stp_off(0,1,14,0)
  else {ts=alloc_tmp_ty(g,tt);emit_coerce(g,eid,tt,ts);ld64_fp(g,14,aslot);a64_opt4.emit_copy_fp_src(g,14,ts,g.sm.ty_size(tt))}
 
 _init_scalar(g *AGen,si tys.StmtInfo,eid uint):
