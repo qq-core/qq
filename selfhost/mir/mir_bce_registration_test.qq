@@ -12,8 +12,8 @@ _branch_read() Mir uses alloc:
  j=m.param(NUM)
  d=m.param(NUM)
  length=m.add(Inst{op=LENGTH ty=NUM x=s})
- two=m.lit(2)
- guard=m.add(Inst{op=BO_GE ty=BIT x=length y=two})
+ empty=m.lit(0)
+ guard=m.add(Inst{op=BO_NE ty=BIT x=length y=empty})
  yes=m.edge(1,[s,j,d])
  no=m.edge(2,[])
  m.blocks[0].term=Exit{kind=BRANCH value=guard =yes =no}
@@ -21,8 +21,8 @@ _branch_read() Mir uses alloc:
  view=m.param(TEXT)
  index=m.param(NUM)
  divisor=m.param(NUM)
- one=m.lit(1)
- proved=m.add(Inst{op=INDEX ty=NUM x=view y=one})
+ first=m.lit(0)
+ proved=m.add(Inst{op=INDEX ty=NUM x=view y=first})
  m.record_trap(proved,10)
  check=m.add(Inst{op=INDEX ty=NUM x=view y=index})
  m.record_trap(check,20)
@@ -47,10 +47,11 @@ test "final allocation replays a prefix proof and retains trap order":
    tag=body.code[origin.inst].proof
    assert(tag==(if origin.node==10: mir_bce_prefix.PREFIX_CHECK else: CHECKED))
   val=mir_run.run(&body,&plan,[0,0,2],["ad"],8)
-  assert(val.status==DONE&&val.value==147)
+  assert(val.status==DONE&&val.value==145)
   assert(mir_run.run(&body,&plan,[0,2,0],["ad"],8).status==BOUNDS)
   assert(mir_run.run(&body,&plan,[0,0,0],["ad"],8).status==DIV_ZERO)
-  assert(mir_run.run(&body,&plan,[0,2,0],["a"],8).status==DONE)
+  empty=mir_run.run(&body,&plan,[0,2,0],[""],8)
+  assert(empty.status==DONE&&empty.value==0)
 
 test "prefix replay needs the exact incoming claim and an index operation":
  use m=Mir{result=NUM}
