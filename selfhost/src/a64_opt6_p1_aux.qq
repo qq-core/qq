@@ -206,7 +206,22 @@ pkg p1_maint_state(
     if r1 == 29 || r2 == 29: p1_clr_all(st, ax)
     else { if r1 < 31: p1_kill_reg(st, sb, sc, ax, r1, true); if r2 < 31: p1_kill_reg(st, sb, sc, ax, r2, true) }
    elif k == 4:
-    if st.vany != 0 { if *mn_p == 0xffffffff { *mn_p = min_esc_fp(wp, body0, tot) }; p1_clr_sv_from(sb, st.sv.ptr, &st.vany, &st.rmask, (*mn_p) >> 3) }
+    if st.vany!=0:
+     // A direct store can overlap private slots below the first escaped address.
+     access=fp_acc9_pack(w)
+     if (access&3)==2:
+      off=(access>>8)&0xffff
+      for s in (off>>3)..((off+(access>>24)+7)>>3):
+       if s>=256: break
+       wi=s>>6
+       st.sv[wi]&=~(1<<(s&63))
+       if st.sv[wi]==0: st.vany&=~(1<<wi)
+     else:
+      cut=0
+      if ((w>>5)&31)!=29:
+       if *mn_p==0xffffffff: *mn_p=min_esc_fp(wp,body0,tot)
+       cut=(*mn_p)>>3
+      p1_clr_sv_from(sb,st.sv.ptr,&st.vany,&st.rmask,cut)
     ax.nl_n = 0; ax.xl_n = 0
    elif k == 3: p1_clr_all(st, ax)
   elif ((0x0704 >> (hi & 15)) & 1) != 0:
@@ -228,6 +243,34 @@ pkg p1_maint_state(
     q = if ax.xl_n < 4: ax.xl_n else: 3
     ax.xl_w[q] = w & 0xffffffe0; ax.xl_r[q] = rt as byte
     if ax.xl_n < 4: ax.xl_n++
+
+test "A64 invalidates saved pairs on direct frame stores":
+ // Save x14 and x15 in the frame, store again, then copy both words to [x2].
+ for variant..9:
+  code word[5]=[0xa9013fae,0xfd000ba0,0xa94147b0,0xa9004450,0xd65f03c0]
+  if variant==1: code[1]=0xbd001fa0 // str s0, [fp, #28]
+  if variant==2: code[1]=0x290213a3 // stp w3, w4, [fp, #16]
+  if variant==3: code[1]=0xfc236ba0 // str d0, [fp, x3]
+  if variant==4||variant==5: code[1]=0xad0107a0 // stp q0, q1, [fp, #32]
+  if variant==4||variant==6:
+   code[0]=0xa9033fae // At fp+48 only the high half of the vector pair overlaps.
+   code[2]=0xa94347b0
+  if variant==7: code[1]=0xfd000860 // str d0, [x3, #16] with no escaping frame address
+  if variant==8: code[1]=0xfd0403a0 // str d0, [fp, #2048] beyond the tracked slots
+  store=code[1]
+  reload=code[2]
+  marks uint[6]
+  _=a64_for.peep_mark(code.ptr,marks.ptr,code.len)
+  scratch byte[4096]
+  fx Fixup[1]
+  traps uint[1]
+  esc=0xffffffff
+  _=a64_opt6_p1.peep_p1(code.ptr,marks.ptr,scratch.ptr,fx.ptr,traps.ptr,0,0,code.len,0,&esc,false)
+  assert(code[1]==store)
+  if variant<5:
+   assert(code[2]==reload&&code[3]==0xa9004450)
+  else:
+   assert(code[2]==0&&code[3]==0xa9003c4e)
 
 test "A64 folds rotate and logical on either source at both widths":
  for sf in [0,0x80000000]:
