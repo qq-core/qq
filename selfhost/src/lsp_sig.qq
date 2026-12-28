@@ -13,18 +13,20 @@ _after_group(src str,at,off uint) uint:
   else: break
  at
 
+struct _Site: id,name_at,open_at uint
+
 // Select the innermost call whose argument list contains the cursor.
-_call(ctx const *Ctx,m Mod,off uint) ?uint:
+_call(ctx const *Ctx,m Mod,off uint) ?_Site:
  src=ctx.files[m.file].src
  if off>src.len: return none
- best=NO;start=0
+ best=_Site{id=NO}
  for i..ctx.exprs.len:
   e=&ctx.exprs[i]
   if e.file!=m.file||e.kind!=EK_CALL||(e.end!=0&&off>=e.end)||e.a>=ctx.exprs.len: continue
   cal=&ctx.exprs[e.a]
   if !(cal.kind in EK_IDENT,EK_FIELD,EK_DOTIDENT)||cal.s.len==0: continue
   pos=suggest.name_start(ctx,*cal) else continue
-  if pos>=off||pos<start||cal.s.len>=off-pos: continue
+  if pos>=off||pos<best.name_at||cal.s.len>=off-pos: continue
   open=pos+cal.s.len
   if src[open]!='(': open=_after_group(src,open,off)
   if e.c>0&&open<off&&src[open]=='<':
@@ -35,8 +37,8 @@ _call(ctx const *Ctx,m Mod,off uint) ?uint:
    // An unfinished call can absorb the next top-level declaration during recovery.
    if nl=str.last_index_of_byte(src[open..off],'\n'):
     if open+nl+1<off&&str.is_alpha(src[open+nl+1]): continue
-  start=pos;best=i
- if best==NO: return none
+  best=_Site{id=i name_at=pos open_at=open}
+ if best.id==NO: return none
  best
 
 // The checker appends defaults, but the parser's order is the user's order.
@@ -115,13 +117,9 @@ _callable(sm *Sema,cal Expr,ci ExprInfo,label,params *Buf) ?uint:
  if (effects&EFF_ENF)!=0 {label.push(" uses ");sigs.push_eff(label,effects,' ')}
  n
 
-_signature(sm *Sema,root,off uint,lines const *sigs.LineIdx,comments *doc_comments.Cache,out *Buf) bool uses alloc mem io:
- ctx=sm.ctx
- if root>=ctx.mods.len: return false
- m=ctx.mods[root]
- id=_call(ctx,m,off) else return false
+_signature(sm *Sema,root,off uint,site _Site,lines const *sigs.LineIdx,comments *doc_comments.Cache,out *Buf) bool uses alloc mem io:
+ ctx=sm.ctx;m=ctx.mods[root];id=site.id
  call=ctx.exprs[id];cal=ctx.exprs[call.a]
- pos=suggest.name_start(ctx,cal) else return false
  label=Buf{};params=Buf{};note=Buf{}
  n=0;ps=NO
  ci=if call.a<sm.einfo.len: sm.einfo[call.a] else: ExprInfo{}
@@ -137,7 +135,7 @@ _signature(sm *Sema,root,off uint,lines const *sigs.LineIdx,comments *doc_commen
    if stop==rest.len: break
    rest=str.trim_left(rest[stop+1..])
  elif ci.rk in RK_NONE,RK_FN,RK_METHOD,RK_EXTERN,RK_FNVAL:
-  fid=NO; di=lsp_hover.target(sm,root,pos,cal.s,&fid)
+  fid=NO;di=lsp_hover.target(sm,root,site.name_at,cal.s,&fid)
   if di==NO: return false
   d=ctx.decls[di]
   if !(d.kind in DK_FN,DK_EXTERN): return false
@@ -164,7 +162,80 @@ _signature(sm *Sema,root,off uint,lines const *sigs.LineIdx,comments *doc_commen
  out.push_byte('}')
  true
 
-help(sm *Sema,root,off uint,lines const *sigs.LineIdx,comments *doc_comments.Cache) Buf uses alloc mem io:
+// Nested calls and groups can report several missing closers at the same token.
+_stop(ctx const *Ctx,lines const *sigs.LineIdx,size uint) ?uint:
+ if ctx.diags.len==0: return none
+ first=ctx.diags[0]
+ if first.line==0||first.line>lines.offs.len||first.col==0: return none
+ start=lines.offs[first.line-1]
+ if first.col-1>size-start: return none
+ for d in ctx.diags:
+  if d.file!=0||d.code!="E010"||d.line!=first.line||d.col!=first.col: return none
+  if !str.starts_with(d.msg,"expected `)`, found "): return none
+ start+first.col-1
+
+// Insert before trailing trivia so the new token stays visible to the parser.
+_cut(ctx *Ctx,src str,off,stop,open uint) ?uint uses alloc mem io:
+ use toks=lex.lex_vec(ctx,0,src)
+ if ctx.errs>0: return none
+ cut=0;before=0
+ depth=0;related=0
+ for t in toks:
+  if t.start>=stop: break
+  if t.kind in tok.TK_DOC,tok.TK_NL,tok.TK_INDENT,tok.TK_DEDENT,tok.TK_EOF: continue
+  if t.kind==tok.TK_LPAREN:
+   depth++
+   if t.start==open: related=depth
+  elif t.kind==tok.TK_RPAREN&&depth>0:
+   depth--
+   if related>depth: related=depth
+  cut=t.start+t.len
+  if cut>stop: return none
+  if t.start<=off: before=if cut<off: cut else: off
+ // At least the selected call or one of its enclosing parentheses needs to close.
+ if related==0: return none
+ gap=src[before..off]
+ if nl=str.last_index_of_byte(gap,'\n'): gap=gap[nl+1..]
+ if str.trim(gap).len>0: return none
+ cut
+
+_retry(docs const *lsp.Docs,off uint,site _Site) ?Buf uses alloc mem io:
+ active=docs.sm.ctx;src=active.files[0].src
+ stop=_stop(active,&docs.li,src.len) else return none
+ extra=active.diags.len
+ if off>stop||src.len>=load_overlay.EDITOR_MAX_FILE_BYTES: return none
+ if extra>load_overlay.EDITOR_MAX_FILE_BYTES-src.len: return none
+ ctx=ctx_new();ctx.quiet=true
+ defer lsp_workspace.close_recovery(&ctx)
+ cut=_cut(&ctx,src,off,stop,site.open_at) else return none
+ use probe=str.buf_with_cap(src.len+extra)
+ probe.push(src[..cut])
+ for i..extra: probe.push_byte(')')
+ probe.push(src[cut..])
+ if !lsp_workspace.load_recovery(&ctx,&docs.entries,docs.current,probe.as_str(),active.editor_single_file):
+  return none
+ cursor=if off<cut: off else: cut
+ recovered=_call(&ctx,ctx.mods[0],cursor) else return none
+ if recovered.name_at!=site.name_at||recovered.open_at!=site.open_at: return none
+ if ctx.exprs[recovered.id].ival!=active.exprs[site.id].ival: return none
+ _checked(&ctx,cursor,recovered)
+
+_checked(ctx *Ctx,off uint,site _Site) ?Buf uses alloc mem io:
+ use lines=sigs.build_lines(ctx.files[0].src)
+ use comments=doc_comments.Cache{}
+ ctx.begin_rewrites()
+ sm=chk.check(ctx)
+ sm.ctx.end_rewrites()
+ sm.ctx.swap_rewrites(true)
  out=Buf{}
- if !_signature(sm,root,off,lines,comments,&out): out.push("null")
+ if !_signature(&sm,0,off,site,&lines,&comments,&out): return none
+ out
+
+help(docs *lsp.Docs,off uint) Buf uses alloc mem io:
+ out=Buf{}
+ ctx=docs.sm.ctx
+ if site=_call(ctx,ctx.mods[0],off):
+  if _signature(&docs.sm,0,off,site,&docs.li,&docs.analysis.comments,&out): return out
+  if !docs.analyzed: if recovered=_retry(docs,off,site): return recovered
+ out.push("null")
  out

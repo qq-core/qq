@@ -14,11 +14,6 @@ _missing(ctx const *Ctx,src str,li const *sigs.LineIdx,at uint) bool:
   if trivia.len==0||str.starts_with(trivia,"//"): return true
  false
 
-_close(ctx *Ctx) uses alloc mem:
- // Virtual text belongs to the parser pool. Files loaded from disk or overlays own their text.
- if ctx.editor_single_file: ctx.files.clear()
- cli_aux.close_ctx_srcs(ctx)
-
 _items(ctx *Ctx,at uint,kinds lsp_complete.Kinds) Buf uses alloc mem io:
  use li=sigs.build_lines(ctx.files[0].src)
  use comments=doc_comments.Cache{}
@@ -32,7 +27,7 @@ pkg retry(docs const *lsp.Docs,at uint) ?Buf uses alloc mem io:
  // Insert a member token without moving the cursor. The checker records the receiver type.
  use probe=str.buf_with_cap(src.len+1)
  probe.push(src[..at]);probe.push_byte('_');probe.push(src[at..])
- ctx=ctx_new();defer _close(&ctx)
- lsp_workspace.load_completion(&ctx,&docs.entries,docs.current,probe.as_str(),active.editor_single_file)
- if ctx.errs>0||ctx.mods.len==0||(ctx.editor_single_file&&ctx.mods[0].imp_n>0): return none
+ ctx=ctx_new();defer lsp_workspace.close_recovery(&ctx)
+ if !lsp_workspace.load_recovery(&ctx,&docs.entries,docs.current,probe.as_str(),active.editor_single_file):
+  return none
  _items(&ctx,at,docs.completion_kinds)

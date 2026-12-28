@@ -343,7 +343,7 @@ Docs.navigate(id_raw,params,method str) uses io alloc mem:
   if out.len==2: if items=lsp_complete_dot.retry(self,at): out=items
   lsp_wire.send_res(id_raw,out.as_str())
  elif method=="textDocument/signatureHelp":
-  out=lsp_sig.help(&sm,0,at,&li,&analysis.comments)
+  out=lsp_sig.help(self,at)
   lsp_wire.send_res(id_raw,out.as_str())
  elif method in "textDocument/definition","textDocument/references","textDocument/documentHighlight":
   loc=lsp_def.resolve(&sm,0,at) else {lsp_wire.send_res(id_raw,miss);return}

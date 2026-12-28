@@ -86,10 +86,16 @@ load_root(ctx *Ctx,entries const *Vec<Document>,p str,i uint=NO,peers ?*Vec<str>
  sources=_sources(entries,p,i,override)
  _=load.editor(ctx,&files,sources[..],peers,plan,snap)
 
-pkg load_completion(ctx *Ctx,entries const *Vec<Document>,i uint,src str,virtual bool) uses alloc mem io:
+pkg load_recovery(ctx *Ctx,entries const *Vec<Document>,i uint,src str,virtual bool) bool uses alloc mem io:
  ctx.quiet=true
  if virtual: _virtual(ctx,entries[i].uri,src)
  else: load_root(ctx,entries,entries[i].path,i,override=src)
+ ctx.errs==0&&ctx.mods.len>0&&(!ctx.editor_single_file||ctx.mods[0].imp_n==0)
+
+pkg close_recovery(ctx *Ctx) uses alloc mem:
+ // Virtual text belongs to the parser pool. Other loaded files own their text.
+ if ctx.editor_single_file: ctx.files.clear()
+ cli_aux.close_ctx_srcs(ctx)
 
 pkg same_open(ctx *Ctx,entries const *Vec<Document>,i uint,plan *query_cache.Plan,snap *load_overlay.Snapshot) bool uses io alloc mem:
  if ctx.files.len==0||entries[i].deps.len<ctx.files.len-1: return false
