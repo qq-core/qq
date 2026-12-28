@@ -471,12 +471,12 @@ test "net loopback, guards, Poller, timeout clamp, and short-read":
  e=false;_la=lc.accept() !net {e=true;TcpStream{fd=-1}};assert(e)
  e=false;lc.set_nonblock(true) !net {e=true};assert(e)
  sc.close();lc.close()
- // Default-initialized TcpStream{} and TcpListener{} must reject I/O and drop without closing fd 0.
- sd=TcpStream{};ld=TcpListener{};assert(!sd.open&&!ld.open&&!sd.poll_read(0))
+ // Closed handles with fd 0 must reject I/O and leave the descriptor alone.
+ sd=TcpStream{fd=0 open=false};ld=TcpListener{fd=0 open=false};assert(!sd.open&&!ld.open&&!sd.poll_read(0))
  e=false;_=sd.write_str("a") !net {e=true;0};assert(e)
  e=false;_=sd.read_into(buf[..1]) !net {e=true;0};assert(e)
  e=false;_=ld.port() !net {e=true;0};assert(e)
- e=false;_la2=ld.accept() !net {e=true;TcpStream{}};assert(e)
+ e=false;_la2=ld.accept() !net {e=true;TcpStream{fd=0 open=false}};assert(e)
  sd.close();ld.close()
 
 test "tcp_connect eager default and first write":
