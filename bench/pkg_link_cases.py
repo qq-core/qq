@@ -1,10 +1,13 @@
 """Check declarative link input paths and package permissions."""
 import json
 import os
+import select
 import subprocess
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
+
+from query_client import stdio_process
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,6 +28,79 @@ def run(qq: Path, args: list[str], cwd: Path, env: dict[str, str], code: int = 0
     if p.returncode != code or (code == 0 and p.stderr):
         raise AssertionError((args, p.returncode, p.stdout, p.stderr))
     return p
+
+
+@contextmanager
+def matching_session(qq, cwd, env, entry):
+    with stdio_process([qq, "serve", entry], cwd=cwd, env=env) as proc:
+        def query(op, code=0):
+            proc.stdin.write((op + "\n").encode())
+            proc.stdin.flush()
+            if not select.select([proc.stdout], [], [], 15)[0]:
+                raise AssertionError(("serve timeout", op))
+            live = json.loads(proc.stdout.readline())
+            fresh = run(qq, [op, "--json", entry], cwd, env, code)
+            expected = json.loads(fresh.stdout)
+            if fresh.stderr or live != expected or expected["ok"] != (code == 0):
+                raise AssertionError((op, live, expected, fresh.stderr))
+            return live
+
+        yield query
+
+
+def workspace_session(qq, root, app, env):
+    manifest = root / "qq.toml"
+    original = manifest.read_text()
+    removed = '[workspace]\nmembers = ["tools/fixture"]\n'
+    with matching_session(qq, app, env, "main.qq") as query:
+        for body, code in ((original, 0), (removed, 1), (original, 0)):
+            manifest.write_text(body)
+            for op in ("c", "cost", "safety"):
+                row = query(op, code)
+                if code and "workspace_package_missing" not in row["errors"][0]["msg"]:
+                    raise AssertionError((op, row))
+
+
+def config_session(qq, root, env, safety):
+    manifest = root / "qq.toml"
+    original = manifest.read_text()
+    bundle = root / "native" / "util" / "value.c"
+    bundle.parent.mkdir(parents=True)
+    source = "int value(void) { return 1; }\n"
+    bundle.write_text(source)
+    with matching_session(qq, root, env, "src/main.qq") as query:
+        for lib in ("m", "z"):
+            manifest.write_text(original + f'libs=["{lib}"]\nc_sources=["native/util/value.c"]\n')
+            query("cost")
+            linked = query("safety")
+            if linked["native_link"][0]["libs"] != [lib]:
+                raise AssertionError(linked)
+        bundle.unlink()
+        if not query("safety", 1).get("link_error", "").startswith("missing:"):
+            raise AssertionError("missing C source was not reported")
+        bundle.write_text(source)
+        if query("safety") != linked:
+            raise AssertionError("restored C source did not recover the link report")
+        manifest.write_text('name = "app"\n')
+        query("c")
+        if "native_link" in query("safety"):
+            raise AssertionError("removed link declaration still present")
+        manifest.write_text(original)
+        if query("safety") != safety:
+            raise AssertionError("restored link declaration did not recover the link report")
+        # Changing a parent leaves the entry kind and the project listing intact.
+        (bundle.parent / "entry.qq").write_text("main() int: 0\n")
+        manifest.write_text('entry="native/util/entry.qq"\n' + original)
+        query("c")
+        moved = bundle.parent.rename(bundle.parent.with_name("saved"))
+        bundle.parent.symlink_to(moved, target_is_directory=True)
+        rejected = query("c", 1)
+        if "symlinked entry" not in rejected["errors"][0]["msg"]:
+            raise AssertionError(rejected)
+        bundle.parent.unlink()
+        moved.rename(bundle.parent)
+        query("c")
+        manifest.write_text(original)
 
 
 def check_manifests(qq):
@@ -170,3 +246,15 @@ def check_dependency_grants(qq):
         )
         if not json.loads(run(qq, ["sync", "--json"], app, env).stdout)["ok"]:
             raise AssertionError("sync failed after granting extern")
+        if os.name != "nt":
+            # A declared dependency contributes link inputs even without an import.
+            (app / "main.qq").write_text("main() int: 0\n")
+            manifest = dep / "qq.toml"
+            original = manifest.read_text()
+            with matching_session(qq, app, env, "main.qq") as query:
+                for libs in ([], ["m"], []):
+                    manifest.write_text(original + f"libs = {json.dumps(libs)}\n")
+                    query("cost")
+                    row = query("safety")
+                    if row["native_link"][0]["libs"] != libs:
+                        raise AssertionError(row)

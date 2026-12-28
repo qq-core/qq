@@ -8,7 +8,8 @@ import subprocess
 from pathlib import Path
 
 from pkg_link_cases import (
-    ROOT, check_bundled_paths, check_dependency_grants, check_manifests, link_directory, link_env, run,
+    ROOT, check_bundled_paths, check_dependency_grants, check_manifests, config_session, link_directory, link_env, run,
+    workspace_session,
 )
 from pkg_test_cases import require_cases
 
@@ -325,10 +326,27 @@ def check_dev_link(qq):
         if 'reachable_extern=1 ' not in plain.stdout or '"package":"fixture"' not in plain.stdout:
             raise AssertionError(plain.stdout)
         other = str(fixture / "src" / "lib.qq")
-        for sources in (["probe.qq", other], [other, "probe.qq"]):
-            mixed = run(qq, ["safety", "--tests", "--json", *sources], app, build_env, 2)
-            if "one project" not in json.loads(mixed.stdout)["errors"][0]["msg"]:
-                raise AssertionError(mixed)
+        helper = app / "src" / "helper.qq"
+        helper.parent.mkdir()
+        helper.write_text("value() int: 7\n")
+        for flags, entry in (([], "main.qq"), (["--tests"], "probe.qq")):
+            audit = ["safety", "--json", *flags]
+            same = json.loads(run(qq, [*audit, entry, str(helper)], app, build_env).stdout)
+            if same.get("native_link") != (report if flags else default).get("native_link"):
+                raise AssertionError(same)
+            for sources in ([entry, other], [other, entry]):
+                mixed = run(qq, [*audit, *sources], app, build_env, 2)
+                rejected = json.loads(mixed.stdout)
+                if "one project" not in rejected["errors"][0]["msg"]:
+                    raise AssertionError(mixed)
+                if not flags:
+                    live = subprocess.run([qq, "serve", *sources], input="safety\nc\nsafety\n", cwd=app, env=build_env,
+                                          text=True, capture_output=True, timeout=20, check=True)
+                    first, checked, last = map(json.loads, live.stdout.splitlines())
+                    if live.stderr or not checked["ok"] or first != rejected or last != rejected:
+                        raise AssertionError(live)
+        if os.name != "nt":
+            workspace_session(qq, root, app, build_env)
         manifest = app / "qq.toml"
         manifest.write_text(manifest.read_text().split("[allow-unsafe]")[0])
         denied = json.loads(run(qq, args, app, build_env, 1).stdout)
@@ -359,6 +377,8 @@ def check_config_flags(qq):
             raise AssertionError(safety)
         if safety["native_link"][0]["c_sources"] != [] or safety["native_link"][0]["include_dirs"] != []:
             raise AssertionError(safety)
+        if os.name != "nt":
+            config_session(qq, root, bad_env, safety)
         if marker.exists():
             raise AssertionError("a static audit executed pkg-config")
         p = run(qq, ["build", "-t", "native", "-o", str(root / "bad")], root, bad_env, 1)

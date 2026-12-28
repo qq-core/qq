@@ -160,12 +160,11 @@ Watch.capture(ctx const *Ctx,files *Vec<str>,sp *pool.Pool) uses alloc mem io:
  for f in *files: req_files.push(source_path.input(&wp,f,win))
  project=load.discover_manifest(&wp,source_path.directory(sp,files[0],win),win)
  if project.err.len>0: return
- if project.found && fs.path_kind(pkg_cache.join_raw(sp,project.root,"qq.lock"))!=fs.PK_MISSING: return
  if project.found:
+  if !_standalone(sp,pkg_cache.canon(sp,project.root)): return
   manifest_entry_kind=fs.path_kind(project.entry)
   manifest_src_kind=fs.path_kind(project.src_dir)
   manifest_std_kind=if project.std_dir.len>0: fs.path_kind(project.std_dir) else: fs.PK_MISSING
- if project.found:
   md=source_path.directory(sp,files[0],win); mwin=win
   while true:
    _add_manifest_dir(md)
@@ -213,12 +212,13 @@ Watch._watch_same(sp *pool.Pool) bool uses alloc mem io:
   if !same: return false
  true
 
-Watch._manifests_same(sp *pool.Pool,bytes bool) bool uses alloc mem io:
+Watch._manifests_same(sp *pool.Pool) bool uses alloc mem io:
  for dir in manifest_dirs:
-  if pkg_cache.canon(sp,dir.path)!=dir.resolved: return false
+  // _watch_same already resolved directories shared with the source search.
+  if _resolved(dir.path)!=dir.resolved&&pkg_cache.canon(sp,dir.path)!=dir.resolved: return false
   mp=pkg_cache.join_raw(sp,dir.path,"qq.toml")
   if fs.path_kind(mp)!=dir.kind: return false
-  if bytes && dir.kind==fs.PK_FILE:
+  if dir.kind==fs.PK_FILE:
    raw=pkg_cache.read_src(mp) !_ { return false }
    same=raw==dir.src; pkg_cache.free_str(raw)
    if !same: return false
@@ -226,9 +226,22 @@ Watch._manifests_same(sp *pool.Pool,bytes bool) bool uses alloc mem io:
 
 Watch._manifest_targets_same() bool:
  if !project.found: return true
+ // Ask the loader to recheck path components outside the verified directories.
+ for path in [project.entry,project.std_dir]:
+  if path.len>0&&_resolved(source_path.parent(path,source_path.volume(path)!=0)).len==0: return false
  if fs.path_kind(project.entry)!=manifest_entry_kind || fs.path_kind(project.src_dir)!=manifest_src_kind: return false
  if project.std_dir.len>0 && fs.path_kind(project.std_dir)!=manifest_std_kind: return false
  true
+
+// A workspace can change membership or select a shared lock above this project.
+Watch._standalone(sp *pool.Pool,root str) bool uses alloc mem io:
+ if fs.path_kind(pkg_cache.join_raw(sp,project.root,"qq.lock"))!=fs.PK_MISSING: return false
+ if root.len==0||pkg_workspace.has_workspace(project.text): return false
+ parent=source_path.parent(root,source_path.volume(root)!=0)
+ if parent==root: return true
+ err=""
+ _=pkg_workspace.discover_workspace(sp,parent,&err)
+ err=="no_workspace"
 
 // Compare all watched files in parallel. Returns WATCH_SAME, a single changed file index, or WATCH_RELOAD.
 Watch.diff(ctx *Ctx,files *Vec<str>,sp *pool.Pool,vp *VerifyPool,fresh const *load.Manifest,scoped bool) uint uses alloc mem io sync:
@@ -244,12 +257,12 @@ Watch.diff(ctx *Ctx,files *Vec<str>,sp *pool.Pool,vp *VerifyPool,fresh const *lo
   win=source_path.volume(start)!=0
  dirs_checked=project.found
  dirs_same=if project.found: _watch_same(sp) else: true
- manifests_same=project.found && dirs_same && _manifests_same(sp,true) && _manifest_targets_same()
+ manifests_same=project.found&&dirs_same&&_manifests_same(sp)&&_manifest_targets_same()
  mf=load.Manifest{}
  if project.found && dirs_same && manifests_same: mf=project
  else: mf=load.discover_manifest(sp,start,win,fresh=fresh)
  ok=dirs_same && mf.err.len==0 && mf.root==project.root && mf.src_dir==project.src_dir && mf.text==project.text
- if ok && mf.found && fs.path_kind(pkg_cache.join_raw(sp,mf.root,"qq.lock"))!=fs.PK_MISSING: ok=false
+ if ok&&mf.found: ok=_standalone(sp,_resolved(project.root))
  if ok && load.find_trusted_std_dir(sp)!=trusted: ok=false
  if ok && trusted.len==0 && load.find_std_dir(sp,mf)!=sdir: ok=false
  if ok && !dirs_checked:

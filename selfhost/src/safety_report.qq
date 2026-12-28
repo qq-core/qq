@@ -89,8 +89,27 @@ pkg only_post_type_errors(ctx const *Ctx) bool:
 pkg snapshot(ctx const *Ctx,files *Vec<str>) (audit.Counts,audit.Counts) uses alloc mem io:
  audit.count(ctx,files)
 
+// Source checks do not cover edits to a dependency manifest or a bundled file.
+// Keep offsets into the owned report so no string outlives its buffer.
+pkg struct LinkCache: start,end uint,dirty,bundle bool
+
+pkg same_links(cache *LinkCache,body str,ctx const *Ctx,files const *Vec<str>,project load.Manifest) bool uses alloc mem io:
+ if cache.end>body.len: return false
+ if cache.start==0: return true
+ if !cache.dirty:
+  if !cache.bundle: return true
+  // The watcher verified this standalone manifest, but not its bundled paths.
+  use sp=pool.pool_new()
+  use spec=pkg_link.new_spec()
+  root=pkg_cache.canon(&sp,project.root)
+  err=""
+  return root.len>0&&pkg_link.parse(&sp,project.text,&spec,&err)&&pkg_link_stage.verify(&sp,root,&spec,&err)
+ use now=str.buf_new()
+ cache.dirty=!pkg_link.report(files,true,&now,false,ctx.grants[..])
+ now.as_str()==body[cache.start..cache.end]
+
 _report(sm *Sema,files *Vec<str>,json bool,out *Buf,tests bool,
- a audit.Counts,rt audit.Counts,policy _Policy) bool uses alloc mem io:
+ a audit.Counts,rt audit.Counts,policy _Policy,cache ?*LinkCache=none) bool uses alloc mem io:
  ctx=sm.ctx
  owners=ownership_errors(ctx)
  checked=ctx.errs==0
@@ -112,7 +131,8 @@ _report(sm *Sema,files *Vec<str>,json bool,out *Buf,tests bool,
    if f.is_test&&f.module<rootmods.len&&rootmods[f.module]: entries.push(i)
  use ax=if checked: safety_axioms.collect(&ax_sp,sm,files,&entries) else: safety_axioms.empty()
  use links=str.buf_new()
- link_ok=!checked||pkg_link.report(files,json,&links,tests,ctx.grants[..])
+ bundle=false
+ link_ok=!checked||pkg_link.report(files,json,&links,tests,ctx.grants[..],&bundle)
  failures=if checked: policy.failures(&v,a) else: ["","",""]
  ok=checked&&v.disproved==0&&link_ok
  for flag in failures:
@@ -139,6 +159,10 @@ _report(sm *Sema,files *Vec<str>,json bool,out *Buf,tests bool,
    out.push(",\"root_unresolved_obligations\":null,\"std_unresolved_obligations\":null")
    out.push(",\"dependency_unresolved_obligations\":null")
    out.push(",\"reachable_trust_count\":null,\"reachable_extern_count\":null")
+  if saved=cache:
+   *saved=if checked:
+    LinkCache{start=out.len end=out.len+links.len dirty=!link_ok =bundle}
+   else: LinkCache{}
   out.push(links.as_str())
   if policy.enabled(): _write_policy(out,checked,true,failures)
   autofix.diagnostics_json(ctx,!checked,out)
@@ -157,11 +181,21 @@ _report(sm *Sema,files *Vec<str>,json bool,out *Buf,tests bool,
   if checked&&policy.enabled(): _write_policy(out,true,false,failures)
  ok
 
-report(sm *Sema,json bool,out *Buf,files *Vec<str>) bool uses alloc mem io:
+report(sm *Sema,out *Buf,files *Vec<str>,cache *LinkCache) bool uses alloc mem io:
  sm.ctx.swap_rewrites(true)
  a,rt=snapshot(sm.ctx,files)
  sm.ctx.swap_rewrites(false)
- _report(sm,files,json,out,false,a,rt,_Policy{})
+ _report(sm,files,true,out,false,a,rt,_Policy{},cache)
+
+// Check each request before reusing a report. A new manifest can split its inputs.
+pkg input_issue(sp *pool.Pool,files const *Vec<str>,json bool,out *Buf) bool uses alloc mem io:
+ issue=pkg_link.audit_issue(sp,files)
+ if issue.len==0: return false
+ ctx=ctx_new();defer close_ctx_srcs(&ctx)
+ ctx.quiet=json
+ _=load.load_error(&ctx,issue)
+ if json: autofix.check_json(&ctx,true,0,"","",out)
+ true
 
 /// Share argument parsing, input resolution and diagnostics for checked reports.
 run(st,n uint,estimate bool=false) int uses io alloc mem:
@@ -193,10 +227,12 @@ run(st,n uint,estimate bool=false) int uses io alloc mem:
    msg=pool.join2(&sp,prefix,a)
   else: files.push(a)
  if msg.len==0: msg=resolve_inputs(&sp,&files)
- if msg.len==0&&tests: msg=pkg_link.test_issue(&sp,&files)
+ use out=str.buf_new()
+ if msg.len==0&&!estimate&&input_issue(&sp,&files,json,&out):
+  if json: io.print(out.as_str())
+  return 2
  ctx=ctx_new();defer close_ctx_srcs(&ctx)
  ctx.quiet=json
- use out=str.buf_new()
  if msg.len>0: _=load.load_error(&ctx,msg)
  if msg.len>0||!load.load_files(&ctx,&files,tests):
   if json {autofix.check_json(&ctx,true,0,"","",&out);io.print(out.as_str())}

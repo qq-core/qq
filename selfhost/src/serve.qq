@@ -21,6 +21,7 @@ struct Session:
  std_index find.Index
  std_exports find_reexports.Watch
  check_out,safety_out,cost_out,sig,x_buf Buf
+ safety_links safety_report.LinkCache
  sig_roots uint
  replies Vec<Reply>
  sequence uint
@@ -90,7 +91,9 @@ Session.refresh(files *Vec<str>,sp *pool.Pool,roots bool,fresh const *load.Manif
   valid=load.load_plan(ctx,files,[],&plan,fresh)
   if valid && plan.edges.len==ctx.files.len:
    if !plan.locked: watch.capture(ctx,files,sp)
-   if !plan.changed: return true
+   if !plan.changed:
+    safety_links.dirty=true
+    return true
  _clear_caches()
  valid
 
@@ -129,11 +132,14 @@ _check_groups(sp *pool.Pool,groups const *Vec<Vec<str>>,given const *Vec<str>,ou
   _error(out,"invalid UTF-8 result")
 
 Session.check(op str,files *Vec<str>,sp *pool.Pool) str uses alloc mem io:
- if op=="safety" && safety_out.len>0: return safety_out.as_str()
+ if op=="safety"&&safety_out.len>0:
+  if safety_report.same_links(&safety_links,safety_out.as_str(),live.sm.ctx,files,watch.project):
+   return safety_out.as_str()
+  safety_out.clear()
  if op=="cost" && cost_out.len>0: return cost_out.as_str()
  if op=="c" && check_out.len>0: return check_out.as_str()
  ctx=live.sm.ctx; _begin_typed()
- if op=="safety": _=safety_report.report(&live.sm,true,&safety_out,files)
+ if op=="safety": _=safety_report.report(&live.sm,&safety_out,files,&safety_links)
  elif op=="cost": _=cost.report(&live.sm,files,&costs,true,&cost_out)
  else:
   use literal=source_path.literals(sp,ctx,&given,files)
@@ -233,6 +239,7 @@ Session.query(line str,files *Vec<str>,sp *pool.Pool,out *Buf) bool uses alloc m
  fresh=load.Manifest{}
  msg=resolve_inputs(sp,files,&fresh)
  if msg.len>0 { _error(out,msg); return false }
+ if op=="safety"&&safety_report.input_issue(sp,files,true,out): return false
  if op=="c":
   use groups=pkg_check_groups.plan(sp,files)
   if groups.len > 0:
