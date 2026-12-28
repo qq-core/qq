@@ -94,14 +94,16 @@ _published(log,shm *fs.File,h wal.Snapshot,writer bool) Vec<byte>!ix.Err uses io
 
 // A crash can leave the old WAL after publication of the empty index.
 // Its surviving commits must already be in the database before truncation.
-_empty(db,log *fs.File)!ix.Err uses io alloc:
+_empty(db,log *fs.File,matching_index bool=false)!ix.Err uses io alloc:
  base=_base(db)?
  base.frames==0 else unsupported
  n=log.size()?
  if n<=32: return
  data=_prefix(log,n)?
  raw=data[..] as str
- h=wal.scan(raw)?
+ // SQLite may already have rebuilt an empty index after a torn WAL restart.
+ // With two different index headers, require an intact WAL before resuming.
+ h=if matching_index: wal.recover(raw)? else: wal.scan(raw)?
  if h.frames==0: return
  db.size()?==h.pages*h.size else corrupt
  latest=h.latest(db.size()?,raw)?
@@ -181,18 +183,16 @@ _live(db,log,shm *fs.File,mode Mode) Progress!ix.Err uses io alloc:
   } !io: fail io
   if done>0&&done==info.done: _apply(db,log,shm,info,done,true)?
   if mode==.truncate:
-   if info.h.frames==0: _empty(db,log)?
+   if info.h.frames==0: _empty(db,log,true)?
    _truncate(log,shm)?
    return Progress{}
  out
 
 _replay(db,log *fs.File,n uint) Progress!ix.Err uses io alloc:
- // SQLite ignores incomplete or invalid headers when rebuilding an abandoned index.
- // An intact header for a newer format still returns unsupported.
  if n<=32: return _base(db,true)?
  data=_prefix(log,n)?
  raw=data[..] as str
- h=wal.scan(raw) catch {corrupt: return _base(db,true)?}?
+ h=wal.recover(raw)?
  if h.frames==0: return _base(db,true)?
  latest=h.latest(db.size()?,raw)?
  _check(db,raw,h,latest[..])?

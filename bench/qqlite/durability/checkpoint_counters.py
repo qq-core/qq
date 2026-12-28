@@ -1,12 +1,49 @@
-"""Exercise a completed backfill and an interrupted checkpoint counter write."""
+"""Exercise checkpoint counters and recovery after interrupted writes."""
 
+from contextlib import closing, ExitStack
 import fcntl
 import os
 import struct
 
 
-def exercise(fixture, progress, check, update):
-    events = []
+def recovered_index(fixture, progress, check, update, connect):
+    with fixture() as (path, writer, _, _, source, log, _):
+        writer.execute(update)
+        if writer.execute("PRAGMA wal_checkpoint(RESTART)").fetchone() != (0, 1, 1):
+            raise ValueError("could not sync the old WAL generation")
+        base, old = source.read(), log.read()
+        writer.execute(update)
+        prefix = os.pread(log.fileno(), 16, 0)
+        if len(prefix) != 16 or len(old) <= 32 or prefix[:12] != old[:12] or prefix[12:] == old[12:16]:
+            raise ValueError("expected a new WAL checkpoint sequence")
+
+        # Only the sequence reached disk. The checksum still covers the previous header.
+        target = path.with_name("restart.db")
+        wal = path.with_name("restart.db-wal")
+        target.write_bytes(base)
+        wal.write_bytes(prefix + old[16:])
+        with ExitStack() as files, closing(connect(target)) as peer:
+            check(peer, 1)
+            index = files.enter_context(path.with_name("restart.db-shm").open("rb"))
+            header = index.read(100)
+            if len(header) != 100 or header[:48] != header[48:96] or header[12] != 1:
+                raise ValueError("expected two matching WAL index headers")
+            if any(header[16:20]) or any(header[96:100]) or wal.stat().st_size != len(old):
+                raise ValueError("expected a recovered empty index with the old WAL still present")
+            result = progress(target, peer, "truncate")
+            image = files.enter_context(target.open("rb")).read()
+            if result != (0, 0, 0) or image != base or wal.stat().st_size:
+                raise ValueError(f"TRUNCATE after a torn WAL restart returned {result}")
+            check(peer, 1)
+            peer.execute(update)
+            check(peer, 2)
+        with closing(connect(target)) as reopened:
+            check(reopened, 2)
+        return "truncate", result, image, 0
+
+
+def exercise(fixture, progress, check, update, connect):
+    events = [recovered_index(fixture, progress, check, update, connect)]
     with fixture() as (path, writer, _, peer, source, log, index):
         writer.execute(update)
         if writer.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone() != (0, 1, 1):

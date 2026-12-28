@@ -123,8 +123,12 @@ pkg page_size(first str) uint!corrupt:
  _size_ok(size) else corrupt
  size
 
-// SQLite ignores an incomplete or damaged WAL header during recovery.
-// This path only returns a copy. It cannot overwrite or unlink the damaged log.
+// An incomplete or invalid header yields no commits when rebuilding an index.
+// With data beyond the header, a valid newer WAL format still returns unsupported.
+pkg recover(raw str,limit uint=_MAX) Snapshot!unsupported:
+ if raw.len<=32: return Snapshot{}
+ scan(raw,limit) catch {corrupt: return Snapshot{}}?
+
 _base(base str) Buf!corrupt|toolarge uses alloc:
  size=page_size(base)?
  base.len<=1<<30 else toolarge
@@ -136,8 +140,7 @@ _base(base str) Buf!corrupt|toolarge uses alloc:
 
 /// Replay a pinned base file and its matching WAL through the last commit at or before limit.
 pkg replay(base,raw str,limit uint=_MAX) Buf!Err uses alloc:
- if raw.len<=32: return _base(base)?
- h=scan(raw,limit) catch {corrupt: return _base(base)?}?
+ h=recover(raw,limit)?
  if h.frames==0: return _base(base)?
  size=h.size
  latest=h.latest(base.len,raw)?

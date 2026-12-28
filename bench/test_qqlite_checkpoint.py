@@ -211,7 +211,7 @@ def compare(exe, folder, run, *args):
 
 
 def counters(exe, folder):
-    return checkpoint_counters.exercise(partial(live, folder), partial(progress, exe), check, UPDATE)
+    return checkpoint_counters.exercise(partial(live, folder), partial(progress, exe), check, UPDATE, connection)
 
 
 def offline(exe, folder, size):
