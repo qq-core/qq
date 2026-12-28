@@ -214,6 +214,31 @@ main() uses mem panic alloc:
  i=nondet_uint()&({width}-1)
  assert(contents[1+i]==(value>>(8*i)) as byte)
 """
+# Seed every allocated byte before setting the live length. An independent
+# index covers the live prefix, the new zero bytes and the untouched spare tail.
+ZERO_APPEND = """import std/bytes
+extern nondet_uint() uint uses mem
+
+sentinel(i,marks uint) byte: ((marks>>(8*i)) as byte)|1
+
+main() uses mem panic alloc:
+ cap=if (nondet_uint()&1)==0: 0 else: 4
+ used=nondet_uint()&7
+ if used>cap: return
+ n=nondet_uint()&7; marks=nondet_uint()
+ use w=bytes.writer_with_cap(cap)
+ for i..cap: w.buf.ptr[i]=sentinel(i,marks)
+ w.buf.len=used
+ original=w.buf.ptr as uint
+ w.zeros(n)
+ end=used+n
+ assert(w.len()==end&&w.buf.cap>=end)
+ if end<=cap: assert(w.buf.cap==cap&&(w.buf.ptr as uint)==original)
+ i=nondet_uint()&15
+ if i<end:
+  assert(w.as_str()[i]==(if i<used: sentinel(i,marks) else: 0))
+ elif i<cap: assert(w.buf.ptr[i]==sentinel(i,marks))
+"""
 # The interleaving scan uses a small count. Check the full admission limit
 # and preserve every live bit under sealing in the uncontended case.
 GATE_WORD = """import _core_unsafe as raw
@@ -341,6 +366,7 @@ def main():
             check(folder, compiler, flags, "owner_rotate", OWNER_ROTATE)
             check(folder, compiler, flags, "arena", ARENA)
             check(folder, compiler, flags, "gate_word", GATE_WORD)
+            check(folder, compiler, flags, "append_zeroes", ZERO_APPEND)
             for width in (2, 4, 8):
                 bits = width * 8
                 for cap, capacity_check in (
