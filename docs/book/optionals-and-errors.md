@@ -269,7 +269,7 @@ preview(s str) ?uint!Preview uses alloc:
 
 test "an empty field invalidates the preview":
  assert(peak("")? == none)
- assert(peak("0")? == 0)
+ assert(preview("0")? == 0)
  assert(peak("24,75,31")? == 75)
  assert(preview("24,")? == none)
  _ = peak("24,") catch {badint: return}?
@@ -290,9 +290,21 @@ Run `qq doc std/csv.Reader.next_u64`. Read the name from left to right. The modu
 
 `peak` rejects `"24,"` because the second field is empty. `preview` handles just `badint` by yielding `none`, a valid result for `?uint`. Subtracting `badint` from `Input` leaves `badquote`. The final `?` after the partial `catch` forwards that remaining error.
 
-Try replacing the body of `preview` with `peak(s) !badint: none`. This inline handler passes unmatched errors on automatically. Run the tests again. The broken quote still has to reach the caller.
+Save Listing 1.4j as `main.qq` and run `qq test main.qq`. Now replace the body of `preview` with `peak(s) !badint: none` and test again. Both tests still pass. This inline handler passes `badquote` on automatically.
 
-If both errors should clear the preview, `peak(s) catch {badquote|badint: none}` groups them in one arm. Change the result type of `preview` to `?uint` and remove the unused `Preview` alias. Remove the `?` from the call to `preview("24,")` and replace the last test body with `assert(preview("\"24") == none)`.
+### Handle both errors in one arm
+
+What if a broken quote should clear the preview too? Replace the body of `preview` with `peak(s) catch {badquote|badint: none}`. The `|` lets the two errors share one arm. Change the result type of `preview` to `?uint` and remove the `Preview` alias.
+
+Run `qq check main.qq` before you change the tests. The compiler reports `error[E116]: 'none' requires an optional operand`. Why did `preview("24,")? == none` work a moment ago?
+
+When the result was `?uint!Preview`, the `?` after the call passed `badquote` on and left us a `?uint`. Now `preview` handles both errors. The same `?` unwraps the optional, leaving a `uint` to compare with `none`.
+
+Remove the `?` after both calls to `preview` in the first test. Now we can compare the optional directly with `0` or `none`. Leave the calls to `peak` alone.
+
+Run `qq test main.qq`. The first test passes. The last test still expects `badquote`. This time `preview` returns `none`, so we skip the handler and reach `assert(false)`.
+
+Rename the last test to `bad quotes clear the preview` and replace its body with `assert(preview("\"24") == none)`. Run `qq test main.qq` again. Both tests should pass.
 
 ## Keep a rejected field
 
