@@ -3,7 +3,7 @@
 import codecs
 import json
 
-TYPES = r"^qq(t_str|(sl?|o|e)_[0-9]+|et_[0-9]+_[a-zA-Z0-9_]+)$"
+TYPES = r"^qq(t_(str|bytes)|(sl?|o|e)_[0-9]+|et_[0-9]+_[a-zA-Z0-9_]+)$"
 # An interrupted assignment may leave any of these lengths uninitialised.
 MAX_BYTES = 1024
 MAX_CHILDREN = 256
@@ -22,6 +22,7 @@ SCALARS = {
     "_Bool": "bool",
     "bool": "bool",
     "qqt_str": "str",
+    "qqt_bytes": "bytes",
 }
 
 
@@ -36,7 +37,7 @@ class Display:
 def _text(value, limit=MAX_BYTES):
     length = int(value["len"])
     data = value["ptr"].read(min(length, limit)) if length else b""
-    # str and byte slices have the same DWARF type. Keep binary data intact.
+    # The C11 backend shares the str type with byte slices. Keep binary data intact.
     try:
         text = codecs.getincrementaldecoder("utf-8")().decode(data, final=length <= limit)
         result = json.dumps(text, ensure_ascii=False)
@@ -49,7 +50,7 @@ def _preview(value):
     if value.type.startswith("qqet_"):
         return _enum_name(value)
     kind = SCALARS.get(value.type)
-    if kind == "str":
+    if kind in ("str", "bytes"):
         return _text(value, 96)
     if kind == "bool":
         return "true" if int(value) else "false"
@@ -148,7 +149,7 @@ def _enum(value):
 
 
 def display(value):
-    if value.type == "qqt_str":
+    if value.type in ("qqt_str", "qqt_bytes"):
         return Display(_text(value))
     if value.type.startswith("qqsl_"):
         return _sequence(value["ptr"], int(value["len"]))

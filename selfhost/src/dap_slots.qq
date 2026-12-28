@@ -1,9 +1,12 @@
-/// Use a stable frame slot for scalar parameters and outermost local bindings.
+/// Use a stable frame slot for parameters and outermost local bindings.
 /// An instruction marker records the first PC after each value has been stored.
 import ast.*
 import tys.*
 
-_scalar(ty uint) bool: T_BOOL<=ty<T_STR
+_visible(sm const *Sema,ty uint) bool:
+ if ty<T_BOOL||ty>=sm.tys.len: return false
+ k=sm.tys[ty].kind
+ !(k in K_IFACE,K_CLOSURE,K_FNPTR)&&sm.ty_size(ty)>0
 
 _binding(sm const *Sema,sid uint) (uint,uint,str):
  st=sm.ctx.stmts[sid]
@@ -14,35 +17,35 @@ _binding(sm const *Sema,sid uint) (uint,uint,str):
   if lhs.kind==EK_IDENT: return (si.var_id,si.var_ty,lhs.s)
  (NO,NO,"")
 
-_keep(nopin []byte,lid,ty uint,name str):
- if lid<nopin.len&&_scalar(ty)&&name.len!=0&&name!="_": nopin[lid]|=1
+_keep(sm const *Sema,nopin []byte,lid,ty uint,name str):
+ if lid<nopin.len&&_visible(sm,ty)&&name.len!=0&&name!="_": nopin[lid]|=1
 
 pkg reserve(sm const *Sema,fid uint,nopin []byte):
  f=sm.fns[fid]
  for pi..f.par_n:
   p=sm.fparams[f.par_s+pi]
-  _keep(nopin,pi,p.ty,p.name)
+  _keep(sm,nopin,pi,p.ty,p.name)
  for i..f.body_n:
   lid,ty,name=_binding(sm,sm.ctx.ids[f.body_s+i])
-  _keep(nopin,lid,ty,name)
+  _keep(sm,nopin,lid,ty,name)
 
 // The high word identifies the checked declaration. Frame displacements are
 // signed 32-bit values, so the high bit of the distance can identify a parameter.
 _PARAM=0x8000_0000
 
-_key(id,lid,ty,tag uint,offsets,regs const []uint) uint:
- if !_scalar(ty)||lid>=offsets.len||lid>=regs.len||regs[lid]!=0: return 0
+_key(sm const *Sema,id,lid,ty,tag uint,offsets,regs const []uint) uint:
+ if !_visible(sm,ty)||lid>=offsets.len||lid>=regs.len||regs[lid]!=0: return 0
  slot=offsets[lid]
  if slot==0||slot>=_PARAM||id>0xffff_ffff: return 0
  (id<<32)|tag|slot
 
 pkg parameter(sm const *Sema,par_s,pi uint,offsets,regs const []uint) uint:
  id=par_s+pi
- _key(id,pi,sm.fparams[id].ty,_PARAM,offsets,regs)
+ _key(sm,id,pi,sm.fparams[id].ty,_PARAM,offsets,regs)
 
 pkg binding(sm const *Sema,sid uint,offsets,regs const []uint) uint:
  lid,ty,_=_binding(sm,sid)
- _key(sid,lid,ty,0,offsets,regs)
+ _key(sm,sid,lid,ty,0,offsets,regs)
 
 pkg name(sm const *Sema,id uint,param bool) str:
  if param: return sm.fparams[id].name

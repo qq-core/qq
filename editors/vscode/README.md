@@ -53,7 +53,7 @@ At the breakpoint, find the `[]uint` slice in Variables. Its length is `4096` fo
 
 The extension saves the file and starts `qq dap`. See [debugger setup](https://github.com/qq-core/qq/blob/main/docs/debugging.md) for launch options.
 
-On Linux, add `"direct": true` to a qq launch configuration to build without Clang. You can inspect scalar parameters and outer locals on x86-64, AArch64 and RISC-V 64.
+On Linux x86-64, AArch64 or RISC-V 64, add `"direct": true` to build without Clang. Inspect parameters and outer locals, including strings, vectors, optionals and enums.
 
 ## Read beside the source
 

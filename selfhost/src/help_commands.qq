@@ -137,6 +137,7 @@ JSON includes policy_failures when policies are set and source checking runs.
   r"
 Run the Debug Adapter Protocol over stdio with lldb-dap or GDB.
 Set launch.program to a .qq source file. Optional args, cwd, stopOnEntry and test select how it runs.
+Set direct to true to build without Clang on Linux x86-64, AArch64 or RISC-V 64.
   ex: qq dap --adapter lldb
 ",prefix=cli_dap.USAGE}
  elif cmd=="lsp": Entry{_lsp,

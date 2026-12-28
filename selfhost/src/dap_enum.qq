@@ -2,7 +2,10 @@
 import cgen.*
 
 pkg storage(g *CGen,eid uint) str uses alloc mem:
- e=g.sm.enums[eid];sp=&g.sm.ctx.sp
+ tag_name(g.sm,eid)
+
+pkg tag_name(sm *tys.Sema,eid uint) str uses alloc mem:
+ e=sm.enums[eid];sp=&sm.ctx.sp
  pool.join3(sp,pool.join_u(sp,"qqet_",eid),"_",if e.is_mono: e.orig_name else: e.name)
 
 pkg declare(g *CGen,eid uint) uses alloc mem:

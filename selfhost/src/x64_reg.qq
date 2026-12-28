@@ -310,8 +310,8 @@ plan_fn(g *XGen, fid uint) uses alloc mem:
  if g.con.has_ens(fid, f.ens_n, g.release, g.unchecked): sc.has_cl = true
  _scan_stmts(g, &sc, f.body_s, f.body_n, 0)
  if g.con.has_ens(fid, f.ens_n, g.release, g.unchecked) { sc.pt++; for i..f.ens_n { if g.con.need_ens(fid, i, g.release, g.unchecked): _scan_e(g, &sc, g.sm.ctx.ids[f.ens_s + i], 0) } }
- g.has_frame_temp=sc.has_frame_temp;x64_sroa.finalize_sroa_pre(g,f.par_n)
  if g.debug&&!g.release: dap_slots.reserve(g.sm,fid,g.loc_nopin[..])
+ g.has_frame_temp=sc.has_frame_temp;x64_sroa.finalize_sroa_pre(g,f.par_n)
  for i..g.loc_ty.len:
   g.loc_reg.push(0); ty = g.loc_ty[i]
   if g.loc_nopin[i] == 0 && (!is_scalar(g.sm, ty) || g.sm.ty_size(ty) == 0 || g.sm.ty_size(ty) > 8): g.loc_nopin[i] = 3

@@ -1,0 +1,184 @@
+/// DWARF types for direct ELF targets. Reuse C11 debugger names so the
+/// value printers see the same layouts regardless of the selected backend.
+import tys.*
+import std/bytes
+import a64_asm: put32
+import wasm_enc: uleb
+
+struct _Ref: at,ty uint
+
+pkg struct Table:
+ offsets,work Vec<uint>
+ pending Vec<_Ref>
+ scalar uint[T_STR]
+
+pkg Table.close() uses alloc:
+ offsets.close()
+ work.close()
+ pending.close()
+
+pkg Table.require(ty uint) uses alloc:
+ if offsets[ty]!=0: return
+ offsets[ty]=ast.NO
+ work.push(ty)
+
+// Code 10 is the last abbreviation used by dap_dwarf.
+pkg abbreviations(b *Buf) uses alloc:
+ b.push("\x0b\x13\x01\x03\x08\x0b\x0f\0\0") // Structure with byte size and members.
+ b.push("\x0c\x0d\0\x03\x08\x49\x13\x38\x0f\0\0") // Member with byte offset.
+ b.push("\x0d\x0f\0\x0b\x0b\x49\x13\0\0") // Pointer with target type.
+ b.push("\x0e\x04\x01\x03\x08\x0b\x0b\x49\x13\0\0") // Enumeration and unsigned tag type.
+ b.push("\x0f\x28\0\x03\x08\x1c\x0f\0\0") // Enumerator with unsigned constant.
+ b.push("\x10\x17\x01\x03\x08\x0b\x0f\0\0") // Union with byte size.
+ b.push("\x11\x01\x01\x49\x13\0\0") // Array with element type.
+ b.push("\x12\x21\0\x37\x0f\0\0") // Subrange with element count.
+ b.push("\x13\x0f\0\x0b\x0b\0\0") // Untyped pointer.
+ b.push("\x14\x26\0\x49\x13\0\0") // Const qualifier.
+ b.push("\x15\x13\0\x03\x08\x0b\x0f\0\0") // Opaque structure.
+
+// Type references can point forward, including through recursive structures.
+// Emit each reachable type once and patch forward references at the end.
+Table._ref(b *Buf,ty uint) uses alloc:
+ require(ty)
+ if offsets[ty]==ast.NO: pending.push(_Ref{b.len,ty})
+ put32(b,offsets[ty])
+
+_string(b *Buf,s str) uses alloc {b.push(s);b.push_byte(0)}
+
+_member(b *Buf,name str,ref,off uint) uses alloc:
+ b.push_byte(12)
+ _string(b,name)
+ put32(b,ref)
+ uleb(b,off)
+
+Table._field(b *Buf,name str,ty,off uint) uses alloc:
+ b.push_byte(12)
+ _string(b,name)
+ _ref(b,ty)
+ uleb(b,off)
+
+_record(b *Buf,name str,size uint,tag byte=11) uint uses alloc:
+ pos=b.len
+ b.push_byte(tag)
+ _string(b,name)
+ uleb(b,size)
+ pos
+
+_base(ty uint) str:
+ match ty {
+  T_BOOL: "_Bool",T_U8: "unsigned char",T_U16: "unsigned short",T_U32: "unsigned int",T_U64: "unsigned long",
+  T_I8: "signed char",T_I16: "short",T_I32: "int",T_I64: "long",T_F32: "float",_: "double"
+ }
+
+_alias(b *Buf,name str,ref uint) uint uses alloc:
+ pos=b.len
+ b.push_byte(7)
+ _string(b,name)
+ put32(b,ref)
+ pos
+
+Table._number(sm *Sema,b *Buf,ty uint) uses alloc mem:
+ // Members use the fixed-width names expected by the two debugger scripts.
+ // Local variables use the qq spelling, even when LLDB canonicalizes a base.
+ base=b.len
+ b.push_byte(6)
+ _string(b,_base(ty))
+ b.push_byte(if ty==T_BOOL: 2 elif ty<=T_U64: 7 elif ty<=T_I64: 5 else: 4)
+ size=sm.ty_size(ty)
+ b.push_byte(size as byte)
+ offsets[ty]=base
+ if offsets.len>T_STR&&ty>=T_U8&&ty<T_F32:
+  prefix=if ty<=T_U64: "uint" else: "int"
+  offsets[ty]=_alias(b,f"{prefix}{size*8}_t",base)
+ scalar[ty]=_alias(b,sm.fmt_ty(ty),base)
+
+Table._pointer(b *Buf,to uint,constant bool) uint uses alloc:
+ pos=b.len
+ if to<=T_VOID {b.push("\x13\x08");return pos}
+ if constant:
+  qualifier=pos
+  b.push_byte(20)
+  _ref(b,to)
+  pos=b.len
+  b.push("\x0d\x08")
+  put32(b,qualifier)
+ else:
+  b.push("\x0d\x08")
+  _ref(b,to)
+ pos
+
+Table._enum(sm *Sema,b *Buf,ty,eid uint) uses alloc mem:
+ en=sm.enums[eid]
+ tag=b.len
+ b.push_byte(14)
+ _string(b,dap_enum.tag_name(sm,eid))
+ b.push_byte(en.tag_size() as byte)
+ _ref(b,en.tag_ty())
+ for i..en.v_n:
+  b.push_byte(15)
+  _string(b,f"qqev_{eid}_{sm.evars[en.v_s+i].name}")
+  uleb(b,i)
+ b.push_byte(0)
+ if !en.is_tagged {offsets[ty]=tag;return}
+ use payloads=vec.zeros<uint>(en.v_n)
+ for i..en.v_n:
+  v=sm.evars[en.v_s+i]
+  for j..v.f_n:
+   f=sm.vfields[v.f_s+j]
+   if sm.ty_size(f.ty)==0: continue
+   if payloads[i]==0: payloads[i]=_record(b,f"qqp_{eid}_{i}",en.size)
+   _field(b,f"f{j}",f.ty,f.off)
+  if payloads[i]!=0: b.push_byte(0)
+ offsets[ty]=_record(b,f"qqe_{eid}",en.size,16)
+ _member(b,"tag",tag,0)
+ for i..en.v_n:
+  if payloads[i]!=0: _member(b,f"v{i}",payloads[i],0)
+ b.push_byte(0)
+
+Table._emit(sm *Sema,b *Buf,id uint) uses alloc mem:
+ if id<T_STR {_number(sm,b,id);return}
+ t=sm.tys[id]
+ if t.kind==K_PTR {ptr=_pointer(b,t.a,t.flag);offsets[id]=ptr;return}
+ if t.kind==K_ENUM {_enum(sm,b,id,t.a);return}
+ if t.kind==K_FNPTR {ptr=_pointer(b,T_VOID,false);offsets[id]=ptr;return}
+ if t.kind in K_IFACE,K_CLOSURE:
+  offsets[id]=_record(b,if t.kind==K_IFACE: "interface" else: "closure",sm.ty_size(id),21)
+  return
+ if t.kind==K_ARRAY:
+  offsets[id]=b.len
+  b.push_byte(17)
+  _ref(b,t.a)
+  b.push_byte(18)
+  uleb(b,t.b)
+  b.push_byte(0)
+  return
+ ptr=0
+ if t.kind in K_STR,K_BYTES,K_SLICE:
+  ptr=_pointer(b,if t.kind==K_SLICE: t.a else: T_U8,t.kind==K_STR||t.flag)
+ // LLDB merges records with identical names. Keep const and mutable views
+ // distinct, including byte views whose summaries render as text.
+ text=if t.kind==K_STR||t.flag: "qqt_str" else: "qqt_bytes"
+ name=if sm.is_str_like(id): text elif ptr!=0: f"qqsl_{id}" elif t.kind==K_OPT: f"qqo_{id}" else: f"qqs_{t.a}"
+ offsets[id]=_record(b,name,sm.ty_size(id))
+ if ptr!=0:
+  _member(b,"ptr",ptr,0)
+  _field(b,"len",T_U64,8)
+ elif t.kind==K_OPT:
+  size=sm.ty_size(t.a)
+  if size>0: _field(b,"v",t.a,0)
+  _field(b,"ok",T_U8,size)
+ elif t.kind==K_STRUCT:
+  s=sm.structs[t.a]
+  for i..s.f_n:
+   f=sm.sfields[s.f_s+i]
+   if sm.ty_size(f.ty)>0: _field(b,f"qqm_{f.name}",f.ty,f.off)
+ b.push_byte(0)
+
+pkg Table.emit(sm *Sema,b *Buf) uses alloc mem:
+ i=0
+ while i<work.len:
+  ty=work[i];i++
+  _emit(sm,b,ty)
+ for link in pending: bytes.write_u32_le(b[..],link.at,offsets[link.ty])
+ for ty in T_BOOL..T_STR:
+  if scalar[ty]!=0: offsets[ty]=scalar[ty]

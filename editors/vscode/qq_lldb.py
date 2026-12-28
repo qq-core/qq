@@ -99,6 +99,6 @@ class Children:
 
 def __lldb_init_module(debugger, _internal_dict):
     opts = f"-w qq -p -x '{qq_debug.TYPES}'"
-    debugger.HandleCommand(f"type summary add -F {__name__}.summary {opts}")
+    debugger.HandleCommand(f"type summary add -v -F {__name__}.summary {opts}")
     debugger.HandleCommand(f"type synthetic add -l {__name__}.Children {opts}")
     debugger.HandleCommand("type category enable qq")
