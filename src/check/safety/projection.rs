@@ -1,9 +1,12 @@
 //! A pointer copied into a fresh record still denotes the same parameter.
 use super::*;
 pub(in super::super) mod retaining_args;
+mod targets;
 
 fn atom(arena: &Arena, id: ExprId) -> bool {
-    matches!(arena.get_expr(id).0, Expr::Ident(_) | Expr::Int(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Str(_) | Expr::Float(_) | Expr::None)
+    matches!(arena.get_expr(id).0,
+        Expr::Ident(_) | Expr::Int(_) | Expr::Bool(_)
+            | Expr::Char(_) | Expr::Str(_) | Expr::Float(_) | Expr::None)
 }
 
 fn path(arena: &Arena, mut id: ExprId) -> bool {
@@ -40,7 +43,8 @@ impl Checker<'_> {
             Stmt::Assign { target, value, .. } => path(arena, *target) && path(arena, *value),
             Stmt::DeclVar { value: Some(v), .. } => path(arena, *v),
             Stmt::Return(Some(v)) | Stmt::Expr(v) => match arena.get_expr(*v).0 {
-                Expr::Call { callee, args, .. } => matches!(self.expr_res.get(v), Some(ExprRes::MethodCall { .. } | ExprRes::Fn(_)))
+                Expr::Call { callee, args, .. } =>
+                    matches!(self.expr_res.get(v), Some(ExprRes::MethodCall { .. } | ExprRes::Fn(_)))
                     && path(arena, *callee) && args.iter().all(|a| path(arena, a.value)),
                 _ => path(arena, *v),
             },
@@ -54,7 +58,8 @@ impl Checker<'_> {
         let ExprRes::Local(key) = self.expr_res.get(&base)? else { return None };
         match arena.get_stmt(def).0 {
             Stmt::DeclVar { name, value, .. } if name == key => *value,
-            Stmt::Assign { target, value, .. } if matches!(self.expr_res.get(target), Some(ExprRes::Local(n)) if n == key) => Some(*value),
+            Stmt::Assign { target, value, .. }
+                if matches!(self.expr_res.get(target), Some(ExprRes::Local(n)) if n == key) => Some(*value),
             _ => None,
         }
     }
@@ -82,7 +87,8 @@ impl Checker<'_> {
     pub(in super::super) fn wrapper_slot(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &SCtx)
         -> Option<(usize, VarId)>
     {
-        if !matches!(arena.get_expr(id).0, Expr::StructLit { .. }) || sc.in_trust || sc.fn_has_mem || sc.defer_base != 0 {
+        if !matches!(arena.get_expr(id).0, Expr::StructLit { .. })
+            || sc.in_trust || sc.fn_has_mem || sc.defer_base != 0 {
             return None;
         }
         let ty = self.expr_ty[id.0 as usize];
@@ -95,7 +101,9 @@ impl Checker<'_> {
         let Ty::Ptr { inner, is_const: false } = *self.types.get(f.ty) else { return None };
         if inner == NO_TY { return None; }
         let Ty::Ptr { inner: elem, is_const: false } = *self.types.get(inner) else { return None };
-        if !self.numeric_element(elem, false) || slots.next().is_some() || sum.is_owning_ty(&self.types, ty) { return None; }
+        if !self.numeric_element(elem, false) || slots.next().is_some() || sum.is_owning_ty(&self.types, ty) {
+            return None;
+        }
         let arg = self.pointer_argument(arena, id, slot, true)?;
         let Expr::AddrOf(p) = *arena.get_expr(arg).0 else { return None };
         let v = self.descriptor_local(p, sc)?;
@@ -126,7 +134,9 @@ impl Checker<'_> {
             let w = sc.lookup(name)?;
             (Some(w), *sc.auto.wrapper_slots.get(&w)?)
         } else { (None, self.wrapper_slot(arena, arg, sum, sc)?) };
-        if let Some(w) = wrapper && (!st.borrows.get(&w)?.contains(&p) || st.inherited.contains(&(w, p))) { return None; }
+        if let Some(w) = wrapper && (!st.borrows.get(&w)?.contains(&p) || st.inherited.contains(&(w, p))) {
+            return None;
+        }
         let ty = self.expr_ty[target.0 as usize];
         if slot != expected || !self.is_ty(arg, |t| matches!(t, Ty::Struct(s) if *s == sid))
             || self.expr_ty[base.0 as usize] != self.expr_ty[arg.0 as usize]
@@ -136,7 +146,10 @@ impl Checker<'_> {
         let q = sc.lookup(n)?;
         if q == p || [p, q].into_iter().chain(wrapper).any(|v| st.invalidated.contains_key(&v) || st.moved.contains(&v)
             || st.freed.contains(&v) || st.is_path_closed(v, "") || st.is_path_deferred(v, "") || st.raii.contains(&v)
-            || st.retained.contains(&v) || st.glob_alias.contains_key(&v) || st.arena_borrows.contains_key(&v)) { return None; }
+            || st.retained.contains(&v) || st.glob_alias.contains_key(&v) || st.arena_borrows.contains_key(&v))
+        {
+            return None;
+        }
         let Expr::Call { args, .. } = arena.get_expr(id).0 else { return None };
         let index = args.iter().position(|a| a.value == source)?;
         let (roots, arena_roots) = &owners[index];
@@ -164,14 +177,24 @@ impl Checker<'_> {
         -> Option<(ExprId, Option<ExprId>)>
     {
         let sig = &self.fns[f.0 as usize];
-        if sig.recv.is_none() || n != sig.params.len() || n > 1 || sig.ret != self.types.void || sig.has_trust || sig.has_arena_trust { return None; }
+        if sig.recv.is_none() || n != sig.params.len() || n > 1 || sig.ret != self.types.void
+            || sig.has_trust || sig.has_arena_trust
+        {
+            return None;
+        }
         let Stmt::Assign { target, op: AssignOp::Set, value } = self.single_body(arena, f)? else { return None };
         let ty = self.expr_ty[target.0 as usize];
-        if ty == NO_TY || ty != self.expr_ty[value.0 as usize] || !(self.types.is_slice_like(ty) || matches!(self.types.get(ty), Ty::Ptr { .. })) { return None; }
+        if ty == NO_TY || ty != self.expr_ty[value.0 as usize]
+            || !(self.types.is_slice_like(ty) || matches!(self.types.get(ty), Ty::Ptr { .. }))
+        {
+            return None;
+        }
         let lit = self.record_literal(arena, recv, fl)?;
         let dst = self.indirect_arg(arena, lit, *target)?;
         if n == 0 { return Some((dst, Some(self.indirect_arg(arena, lit, *value)?))); }
-        (matches!(self.expr_res.get(value), Some(ExprRes::Local(name)) if name == &sig.params[0].0) && sig.params[0].1 == ty).then_some((dst, None))
+        (matches!(self.expr_res.get(value), Some(ExprRes::Local(name)) if name == &sig.params[0].0)
+            && sig.params[0].1 == ty)
+            .then_some((dst, None))
     }
 
     pub(in super::super) fn is_writable_field(&self, ty: TyId) -> bool {
@@ -196,7 +219,9 @@ impl Checker<'_> {
         self.local_root_vid(a, id, sc).is_some_and(|v| v != root && st.inherited.contains(&(v, root)))
     }
 
-    pub(super) fn inherited_owner(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State, root: VarId) -> bool {
+    pub(super) fn inherited_owner(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries,
+        sc: &SCtx, st: &State, root: VarId) -> bool
+    {
         let tail = |body: &[StmtId]| {
             let Some(&s) = body.last() else { return false };
             let Stmt::Expr(e) = arena.get_stmt(s).0 else { return false };
@@ -232,7 +257,9 @@ impl Checker<'_> {
         }
     }
 
-    pub(in super::super) fn mark_inherited(&self, arena: &Arena, v: VarId, val: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &mut State) {
+    pub(in super::super) fn mark_inherited(&self, arena: &Arena, v: VarId, val: ExprId,
+        sum: &SafetySummaries, sc: &SCtx, st: &mut State)
+    {
         let Some(owners) = st.borrows.get(&v) else { return };
         if owners.is_empty() { return; }
         let receiver = self.returned_storage(arena, sum, val, sc)
@@ -243,7 +270,8 @@ impl Checker<'_> {
                 let inner = (vt != NO_TY).then(|| self.types.unwrap_opt(vt).unwrap_or(vt))?;
                 let ok = super::thread::is_writable_ptr(&self.types, self.mod_meta(), self.types.get(inner))
                     || matches!(self.types.get(inner), Ty::Slice { .. });
-                let inline = rt != NO_TY && !super::super::safety_arena::has_ext_mut_ptr(&self.types, self.mod_meta(), rt, &mut Vec::new());
+                let inline = rt != NO_TY
+                    && !super::super::safety_arena::has_ext_mut_ptr(&self.types, self.mod_meta(), rt, &mut Vec::new());
                 (ok && inline && sum.fn_ret_borrows[i] == 1 && sum.fn_ret_arena[i] == 0)
                     .then(|| self.place_root(arena, recv, sc, true))?
             })
@@ -255,134 +283,12 @@ impl Checker<'_> {
         }
     }
 
-    fn push_target(out: &mut Vec<VarId>, v: VarId) {
-        if v & (SLICE_PARAM | ROW_TABLE) == 0 && !super::globals::is_global_owner(v) && !out.contains(&v) { out.push(v); }
-    }
-
-    fn push_direct_borrows(st: &State, v: VarId, out: &mut Vec<VarId>) {
-        if let Some(bs) = st.borrows.get(&v) {
-            for &o in bs {
-                if o != v && !st.inherited.contains(&(v, o)) { Self::push_target(out, o); }
-            }
-        }
-    }
-
     #[allow(clippy::too_many_arguments)]
-    fn collect_wrapper_targets(&self, arena: &Arena, id: ExprId, sum: &SafetySummaries, sc: &SCtx, st: &State, through: &mut Vec<VarId>, roots: &mut Vec<VarId>) {
-        let tail = |body: &[StmtId], through: &mut Vec<VarId>, roots: &mut Vec<VarId>| {
-            if let Some(&s) = body.last() && let Stmt::Expr(e) = arena.get_stmt(s).0 {
-                self.collect_wrapper_targets(arena, *e, sum, sc, st, through, roots);
-            }
-        };
-        match arena.get_expr(id).0 {
-            Expr::AddrOf(p) => if let Some(v) = self.local_root_vid(arena, *p, sc) {
-                Self::push_target(through, v);
-                if self.is_writable_field(self.expr_ty[p.0 as usize]) { Self::push_direct_borrows(st, v, through); }
-            } else {
-                self.collect_wrapper_targets(arena, *p, sum, sc, st, through, roots);
-            },
-            Expr::Cast { inner: p, .. } | Expr::Try(p) => self.collect_wrapper_targets(arena, *p, sum, sc, st, through, roots),
-            Expr::StructLit { fields, .. } => for f in fields {
-                if self.is_writable_field(self.expr_ty[f.value.0 as usize]) {
-                    self.collect_wrapper_targets(arena, f.value, sum, sc, st, through, roots);
-                }
-            },
-            Expr::ArrayLit(es) => for &e in es {
-                if self.is_writable_field(self.expr_ty[e.0 as usize]) {
-                    self.collect_wrapper_targets(arena, e, sum, sc, st, through, roots);
-                }
-            },
-            Expr::Call { args, .. } if matches!(self.expr_res.get(&id), Some(ExprRes::EnumConstruct(..))) => for a in args {
-                if self.is_writable_field(self.expr_ty[a.value.0 as usize]) {
-                    self.collect_wrapper_targets(arena, a.value, sum, sc, st, through, roots);
-                }
-            },
-            Expr::Slice { base, .. } => {
-                let b = Self::store_base(arena, *base);
-                if let Some(v) = self.local_root_vid(arena, b, sc) {
-                    if self.is_ty(b, |t| matches!(t, Ty::Slice { .. })) {
-                        Self::push_direct_borrows(st, v, through);
-                        Self::push_target(roots, v);
-                    } else { Self::push_target(through, v); }
-                } else { self.collect_wrapper_targets(arena, b, sum, sc, st, through, roots); }
-            }
-            Expr::IfExpr { then_body, elifs, else_body, .. } => {
-                tail(then_body, through, roots); tail(else_body, through, roots);
-                for (_, _, b) in elifs { tail(b, through, roots); }
-            }
-            Expr::MatchExpr { arms, .. } => for a in arms { tail(&a.body, through, roots); },
-            Expr::Coalesce { lhs, rhs } => {
-                self.collect_wrapper_targets(arena, *lhs, sum, sc, st, through, roots);
-                self.collect_wrapper_targets(arena, *rhs, sum, sc, st, through, roots);
-            }
-            Expr::Trust { body, .. } => tail(body, through, roots),
-            Expr::Catch { inner, arms, .. } => {
-                self.collect_wrapper_targets(arena, *inner, sum, sc, st, through, roots);
-                for a in arms { tail(&a.body, through, roots); }
-            }
-            Expr::Lambda { .. } => { self.collect_lambda_wrapper(id, sum, sc, st, through); }
-            _ => if let Some(r) = self.local_root_vid(arena, id, sc) { Self::push_direct_borrows(st, r, through); Self::push_target(roots, r); }
-            else {
-                let (tgts, _) = self.indirect_store_targets(arena, id, sum, sc, st);
-                if !tgts.is_empty() {
-                    for v in tgts { Self::push_target(through, v); Self::push_direct_borrows(st, v, through); }
-                } else {
-                    for v in self.expr_owners(arena, id, sum, sc, st).0 { Self::push_target(through, v); }
-                }
-            },
-        }
-    }
-
-    pub(super) fn add_owners_other(st: &mut State, v: VarId, own: &OwnerPair, skip: Option<VarId>) {
-        let keep = |o| o != v && Some(o) != skip;
-        let has_b = own.0.iter().any(|&o| keep(o));
-        let has_a = own.1.iter().any(|&o| o != v);
-        if !has_b && !has_a { return; }
-        st.independent.remove(&v);
-        if has_b {
-            if !st.inherited.is_empty() { for &o in &own.0 { if keep(o) { st.inherited.remove(&(v, o)); } } }
-            if !st.fields.is_empty() { for &o in &own.0 { if keep(o) { st.fields.remove(&(v, o)); } } }
-            let entry = st.borrows.entry(v).or_default();
-            for &o in &own.0 { if keep(o) { entry.insert(o); } }
-        }
-        if has_a {
-            let entry = st.arena_borrows.entry(v).or_default();
-            for &o in &own.1 { if o != v { entry.insert(o); } }
-        }
-    }
-
-    pub(in super::super) fn retain_wrapper(&self, arena: &Arena, target: ExprId, own: &OwnerPair, sum: &SafetySummaries, sc: &SCtx, st: &mut State) {
-        if own.0.is_empty() && own.1.is_empty() { return; }
-        let (mut through, mut roots) = (Vec::new(), Vec::new());
-        self.collect_wrapper_targets(arena, target, sum, sc, st, &mut through, &mut roots);
-        // Follow stored pointer fields and multi-level addresses, never payload lifetime edges.
-        // Collect before retaining so the new source cannot become a destination.
-        let mut i = 0;
-        while i < through.len() {
-            let v = through[i];
-            let vty = sc.var_ty(v);
-            if vty == NO_TY || self.is_writable_field(vty) {
-                let mut had_ptr = false;
-                for &(src, _, owner, _) in &st.pointers {
-                    if src == v && !st.inherited.contains(&(v, owner)) { Self::push_target(&mut through, owner); had_ptr = true; }
-                }
-                if !had_ptr && vty != NO_TY && matches!(self.types.get(vty), Ty::Ptr { inner, is_const: false } if matches!(self.types.get(*inner), Ty::Ptr { .. })) {
-                    Self::push_direct_borrows(st, v, &mut through);
-                }
-            }
-            i += 1;
-        }
-        for &v in &through { Self::add_owners_other(st, v, own, None); }
-        for &r in &roots {
-            Self::add_owners_other(st, r, own, None);
-            for &o in &own.0 {
-                if o != r && !through.contains(&o) { st.inherited.insert((r, o)); }
-            }
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(in super::super) fn taint_mut_ptr_args(&mut self, arena: &Arena, id: ExprId, func: FnId, recv: Option<(ExprId, bool)>, args: &[CallArg], ord: Option<&[usize]>, arg_escs: &[bool], arg_owns: &[OwnerPair], span: Span, sum: &SafetySummaries, sc: &mut SCtx, st: &mut State) {
+    pub(in super::super) fn taint_mut_ptr_args(&mut self, arena: &Arena, id: ExprId,
+        func: FnId, recv: Option<(ExprId, bool)>, args: &[CallArg], ord: Option<&[usize]>,
+        arg_escs: &[bool], arg_owns: &[OwnerPair], span: Span,
+        sum: &SafetySummaries, sc: &mut SCtx, st: &mut State)
+    {
         for (ai, a) in args.iter().enumerate() {
             let pi = ord.and_then(|o| o.get(ai).copied()).unwrap_or(ai);
             let Some(&(_, pt, _)) = self.fns[func.0 as usize].params.get(pi) else { continue };
@@ -394,7 +300,8 @@ impl Checker<'_> {
                 let pvid = self.local_root_vid(arena, pl, sc);
                 let through = self.store_pointees(arena, a.value, pvid, sum, sc, st);
                 let wrap_pl = self.is_wrapper_target(self.expr_ty[pl.0 as usize])
-                    || matches!(self.types.get(pt), Ty::Ptr { inner, .. } | Ty::Slice { inner, .. } if self.is_writable_field(*inner));
+                    || matches!(self.types.get(pt), Ty::Ptr { inner, .. } | Ty::Slice { inner, .. }
+                        if self.is_writable_field(*inner));
                 if let Some((rv, rv_esc)) = recv && sum.stores_into(func, pi + 1, 0) {
                     if rv_esc { self.taint_retaining_arg(arena, pl, rv, span, sum, sc, st); }
                     let own = sum.stored_owners(func, pi + 1, 0, &arg_owns[args.len()]);
@@ -441,60 +348,4 @@ impl Checker<'_> {
             }
         }
     }
-
-    // A join can select multiple records. A field selects only the addresses
-    // stored at its own offset, never the other borrows of its container.
-    pub(in super::super) fn store_pointees(&self, arena: &Arena, actual: ExprId, root: Option<VarId>, sum: &SafetySummaries, sc: &SCtx, st: &State) -> Vec<VarId> {
-        let ptr = peel_casts(arena, actual);
-        let writable = self.is_ty(ptr, |t| super::thread::is_writable_ptr(&self.types, self.mod_meta(), t));
-        let mut out = Vec::new();
-        if writable && (self.is_local_expr(ptr) || matches!(arena.get_expr(ptr).0, Expr::Deref(_) | Expr::Index { .. })
-            || root.is_none() && matches!(arena.get_expr(ptr).0, Expr::AddrOf(_))) {
-            for p in self.pointer_values(arena, ptr, sum, sc, st, false) {
-                if root.is_some() || !sc.params.contains_key(&p.0) { Self::push_target(&mut out, p.0); }
-            }
-            if out.is_empty() {
-                if let Some(v) = root {
-                    if self.is_local_expr(ptr) { Self::push_direct_borrows(st, v, &mut out); }
-                    else if let Expr::Index { base, .. } = *arena.get_expr(ptr).0
-                        && self.is_ty(base, |t| matches!(t, Ty::Slice { .. })) {
-                        for o in self.indirect_store_targets(arena, ptr, sum, sc, st).0 { if o != v { Self::push_target(&mut out, o); } }
-                    }
-                } else {
-                    for o in self.expr_owners(arena, ptr, sum, sc, st).0 { Self::push_target(&mut out, o); }
-                }
-            }
-            return out;
-        }
-        if let Some(v) = root {
-            if matches!(self.expr_res.get(&ptr), Some(ExprRes::FieldAccess(..)))
-                && (self.view_record_ptr(sum, ptr) || writable) {
-                let (base, off) = self.pointer_path(arena, ptr);
-                if self.is_local_expr(base) && self.is_ty(base, |t| matches!(t, Ty::Struct(_))) {
-                    for &(src, k, owner, ref via) in &st.pointers {
-                        if src == v && k == off && owner != v && (via.is_none() || writable) { Self::push_target(&mut out, owner); }
-                    }
-                    if !out.is_empty() || !writable { return out; }
-                }
-                if writable {
-                    for o in self.expr_owners(arena, ptr, sum, sc, st).0 {
-                        if o != v && !st.inherited.contains(&(v, o)) { Self::push_target(&mut out, o); }
-                    }
-                    return out;
-                }
-            }
-            if let Expr::Index { base, .. } = *arena.get_expr(ptr).0
-                && self.is_ty(base, |t| matches!(t, Ty::Slice { .. })) {
-                for o in self.indirect_store_targets(arena, ptr, sum, sc, st).0 { if o != v { Self::push_target(&mut out, o); } }
-            } else if self.is_ty(ptr, |t| matches!(t, Ty::Slice { is_const: false, .. })) && self.is_ty(Self::store_base(arena, ptr), |t| matches!(t, Ty::Slice { .. })) {
-                Self::push_direct_borrows(st, v, &mut out);
-            }
-            return out;
-        }
-        if writable || matches!(arena.get_expr(ptr).0, Expr::Index { .. } | Expr::Deref(_)) || self.is_ty(ptr, |t| matches!(t, Ty::Slice { is_const: false, .. })) {
-            for o in self.expr_owners(arena, ptr, sum, sc, st).0 { Self::push_target(&mut out, o); }
-        }
-        out
-    }
-
 }
