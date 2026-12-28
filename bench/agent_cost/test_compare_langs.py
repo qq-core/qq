@@ -17,8 +17,11 @@ timed_run = compare.timed_run
 
 
 def report(tokens=True, tools=()):
-    meta = dict(platform="Linux aarch64", qq="qq 1.2", qq_build="qq build --release", suite_source_revision="a" * 40, qq_sha256="abc123", clang=None, rustc=None, go=None, python3=None,
-                tokenizer="js-tiktoken" if tokens else "unavailable", compile_runs=1, exec_runs=1, warmup=0)
+    meta = dict(
+        platform="Linux aarch64", qq="qq 1.2", qq_build="qq build --release", suite_source_revision="a" * 40,
+        qq_sha256="abc123", clang=None, rustc=None, go=None, python3=None,
+        tokenizer="js-tiktoken" if tokens else "unavailable", compile_runs=1, exec_runs=1, warmup=0,
+    )
     source = dict(chars=45, loc=3, o200k=13 if tokens else None, cl100k=14 if tokens else None)
     build = dict(source, compile_ms=9, run_ms=2, bin_bytes=256)
     langs = dict(qq=build)
@@ -120,7 +123,9 @@ class ReportTests(unittest.TestCase):
             builds.clear()
             events.clear()
             with self.subTest(tool=tool), patch.object(compare, "check_qq_task", return_value=safety), \
-                    patch.object(compare, "file_sha256", side_effect=lambda p: "abc123" if p == "qq" else file_sha256(p)), \
+                    patch.object(
+                        compare, "file_sha256", side_effect=lambda p: "abc123" if p == "qq" else file_sha256(p)
+                    ), \
                     patch.object(compare, "stripped_size", side_effect=strip), \
                     patch("shutil.which", return_value=None), patch("subprocess.run", side_effect=invoke) as runner:
                 data = compare.run_suite("qq", compile_runs=1, exec_runs=1, warmup=0, strip_tool=tool)
