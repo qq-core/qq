@@ -429,6 +429,9 @@ pkg copy_temp_deps(sm *Sema, cfg const *Scfg, st *ScfgState, op ScfgOp, dk, sk, 
  if oex.kind==EK_DEREF:
   scfg_ptr_copy.deref_load(sm,st,op,dk,sk);return
  if oex.kind==EK_INDEX:
+  if scfg_ptr_copy.record_vector_copy(sm,cfg,st,op,oex.a)&&table_anchor(sm,cfg,st,sk,oex.a):
+   key=expr_place_key(sm,cfg.fn_id,oex.a)
+   if incoming_parameter(sm,cfg,st,oex.a,key) {st.clear_deps_of(dk);return}
   if _is_view_ty(sm,oei.ty)&&_named_vector_copy(sm,cfg,st,op,sk,oex.a):
    st.clear_deps_of(dk);return
   bty=if oex.a<sm.einfo.len: sm.einfo[oex.a].ty else: NO

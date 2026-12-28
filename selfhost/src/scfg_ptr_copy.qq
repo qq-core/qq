@@ -113,3 +113,31 @@ pkg sibling_read(sm *Sema,cfg const *Scfg,st const *ScfgState,pid uint) bool:
  if ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
  if projected!=compose_field_key(key_root_only(projected),ei.r2): return false
  loans_on_siblings(st,compose_field_key(root_key(cfg,pid),ei.r2))&&!_is_view_ty(sm,ei.ty)
+
+// Only a single string initializer followed by a whole local binding can finish the table read here.
+pkg record_vector_copy(sm *Sema,cfg const *Scfg,st const *ScfgState,op ScfgOp,base uint) bool:
+ if st.saturated||op.flags!=0||op.kind!=SC_COPY||op.dst>=cfg.places.len: return false
+ if cfg.places[op.dst].projection_n!=0||base>=sm.einfo.len||sm.einfo[op.origin_expr].ty!=T_STR: return false
+ if sm.ctx.exprs[op.origin_expr].flag: return false
+ i=st.current_op
+ if i+2>=cfg.ops.len: return false
+ field=cfg.ops[i];record=cfg.ops[i+1];bind=cfg.ops[i+2]
+ if field.kind!=SC_COPY||field.subkind!=0||field.place!=NO||field.flags!=0: return false
+ if field.block!=op.block||field.src!=op.dst||field.origin_expr!=op.origin_expr: return false
+ if record.kind!=SC_ASSIGN||record.src!=NO||record.block!=op.block: return false
+ if field.dst>=cfg.places.len||root_key(cfg,field.dst)!=place_key(cfg,record.dst): return false
+ p=cfg.places[field.dst]
+ if p.root_kind!=SC_ROOT_TEMP||p.projection_n!=1||p.projection_s>=cfg.projections.len: return false
+ pr=cfg.projections[p.projection_s]
+ if pr.kind!=SC_PROJ_FIELD||pr.origin_expr!=record.origin_expr: return false
+ if pr.origin_expr>=sm.ctx.exprs.len||pr.origin_expr>=sm.einfo.len: return false
+ lit=sm.ctx.exprs[pr.origin_expr];rt=sm.einfo[pr.origin_expr].ty
+ if lit.kind!=EK_STRUCT||lit.c!=1||sm.ctx.lfields[lit.b].val!=op.origin_expr: return false
+ if rt>=sm.tys.len||sm.tys[rt].kind!=K_STRUCT: return false
+ info=sm.structs[sm.tys[rt].a]
+ if pr.value>=info.f_n||sm.sfields[info.f_s+pr.value].ty!=T_STR: return false
+ local=bind.kind==SC_ASSIGN&&bind.subkind==AO_SET||bind.kind==SC_COPY&&bind.subkind==0&&bind.place==NO
+ if !local||bind.block!=op.block||bind.flags!=0||bind.src!=record.dst: return false
+ if bind.origin_expr!=record.origin_expr||bind.dst>=cfg.places.len: return false
+ dst=cfg.places[bind.dst];ty=sm.einfo[base].ty
+ dst.root_kind==SC_ROOT_LOCAL&&dst.projection_n==0&&ty<sm.tys.len&&sm.is_ptr(ty)&&sm.vec_buf_elem(ty)==T_STR

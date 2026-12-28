@@ -52,7 +52,46 @@ struct Pair: left,right str
         yield "stored_vector_" + name, prefix + save + caller + body, kind
 
 
+def record_vector_copy():
+    table = """import std/vec
+struct Snap: word str
+grow(v *Vec<str>) uses alloc: v.reserve(4096)
+"""
+    read = "read(v *Vec<str>,i uint) uses alloc mem:\n"
+    use = " grow(v)\n _=saved.word.len\n"
+    for name, binding in (("named", "saved=Snap{word=v[i&1]}"), ("typed", "saved Snap=Snap{v[0]}")):
+        yield "record_copy_" + name, table + read + f" {binding}\n" + use, "pass"
+    put = table + "put(v *Vec<str>,s Snap) uses alloc: v.push(s.word)\n" + read
+    yield "record_copy_finished", put + " saved=Snap{v[0]}\n put(v,saved)\n", "pass"
+    yield "record_copy_operand", put + " put(v,Snap{v[0]})\n", "cutover_alias"
+    yield "record_copy_nested", table + """amount(v *Vec<str>) uint uses alloc { grow(v);1 }
+use_word(s Snap,n uint): _=s.word.len
+""" + read + " use_word(Snap{v[0]},amount(v))\n", "alias"
+    yield "record_copy_slot", table.replace("word str", "word *str") + read + (
+        " saved=Snap{word=&v[0]}\n grow(v)\n _=saved.word\n"
+    ), "write"
+    yield "record_copy_backing", "import std/str\n" + table + """read(v *Vec<str>,b *str.Buf) uses alloc mem:
+ v.push(b.as_str())
+ saved=Snap{v[0]}
+ grow(v)
+ b.clear()
+ _=saved.word.len
+""", "write"
+    yield "record_copy_return", "import std/str\n" + table + """get(v *Vec<str>) Snap uses mem:
+ saved=Snap{v[0]}
+ saved
+read() uses alloc mem:
+ b=str.buf_from("owner")
+ v=vec.new<str>()
+ v.push(b.as_str())
+ saved=get(&v)
+ b.clear()
+ _=saved.word.len
+""", "write"
+
+
 def cases():
+    yield from record_vector_copy()
     yield from payload_cases()
     guarded = """import std/vec
 f(b bool) uses alloc:

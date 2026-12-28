@@ -297,6 +297,8 @@ fn optional_loans(c: &Checked, cfg: &Scfg, st: &mut State, op: ScfgOp, dst: u64)
     }
 }
 
+mod record;
+
 pub(super) fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, op: ScfgOp) {
     let dst = place_key(cfg, op.dst); let src = place_key(cfg, op.src);
     if dst == u64::MAX { return; }
@@ -304,7 +306,8 @@ pub(super) fn transfer(c: &Checked, cfg: &Scfg, st: &mut State, facts: &Facts, o
     // A borrowed payload retains its slot even when its value contains only a scalar handle.
     let payload = matches!(op.flags, SC_BIND_PAYLOAD | SC_BIND_INTERIOR);
     let view = payload || ty.is_some_and(|t| is_view_ty(c, t));
-    if view && root_kind(dst) == SC_ROOT_TEMP && named_vector_copy(c, cfg, st, facts, op, src) {
+    if view && root_kind(dst) == SC_ROOT_TEMP
+        && (named_vector_copy(c, cfg, st, facts, op, src) || record::completed(c, cfg, st, op, src)) {
         st.clear_deps(dst);
         return;
     }
