@@ -10,7 +10,7 @@ Download the `.vsix` for your version of qq from [Releases](https://github.com/q
 
 Repeat to update. Cursor and [Windsurf](https://windsurf.com/download) use the same VSIX.
 
-The qq 0.8.21 VSIX has no debugger. For F5, [build the extension](#build-from-source) from the same checkout as a compiler with `qq dap`.
+Debugger support starts in qq 0.8.22. If you installed the 0.8.21 VSIX, update both the compiler and the VSIX to use F5.
 
 On Linux, replace `qq.vsix` with the path to the file you downloaded.
 

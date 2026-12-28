@@ -87,7 +87,7 @@ Each public module in `std/` has an API stability tier. These tiers describe API
 
 To [debug the request report](docs/debugging.md) on Linux, run `qq build -g -O0 -t native -o app examples/latency/main.qq` from the repository root. The compiler marks the generated C with `#line` directives. Clang uses them to write DWARF debug information that maps instructions back to your qq source. Use `-t c11` to inspect the C itself.
 
-Run `qq help dap` to check for the editor debug adapter. If you see `unknown command 'dap'`, as you will with the v0.8.21 SDK, open `app` directly in GDB. At a breakpoint, `info args` shows the parameter names you can use even when they differ from the source.
+Run `qq help dap` to check for the editor debug adapter. On older SDKs such as v0.8.21 without `dap`, open `app` directly in GDB. At a breakpoint, `info args` shows the parameter names you can use even when they differ from the source.
 
 With `-g`, the direct Linux targets (`x86_64-linux`, `aarch64-linux` and `riscv64-linux`) write ELF function symbols and DWARF line tables. Debug traps on these targets show up to 64 frames with function names, files and lines. The interpreter also prints a stack trace on a trap.
 
@@ -220,8 +220,6 @@ main(): assert(recover()==3)
 ```
 
 `qq sigs --json offset.qq` lists the tags and their payload types. Here `Read` has `"tags":["bad","eof"]` and `read` has `"errs":["bad","eof"]`. Both include `"err_payloads":{"bad":"uint"}`. This optional object maps only tags with payloads to their displayed types. Checked generic signatures can keep alias names and type parameters. An unspecified error set can appear as `["*"]`.
-
-The v0.8.21 SDK runs the example above. For payloads that own a buffer and for fallible callbacks, use a compiler built from this checkout with its matching `std/`.
 
 A payload can be a number, a record, an enum or an owner such as `str.Buf` or `Vec<T>`. Use a self-contained value or static text. Copy borrowed data into an owner before raising the error.
 
