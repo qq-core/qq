@@ -41,9 +41,14 @@ struct Scan:
  sm const *Sema,par_s,ret uint
  states *Vec<byte>,heads *Vec<uint>,calls *Vec<Forward>,unsupported bool
 
+_formal_index(sm const *Sema,start,n uint,name str) uint:
+ for i..n:
+  if sm.fparams[start+i].name==name: return i
+ NO
+
 _block_name(w *Scan,name str):
- for i..w.states.len:
-  if w.sm.fparams[w.par_s+i].name==name: w.states[i]=_BLOCKED
+ i=_formal_index(w.sm,w.par_s,w.states.len,name)
+ if i!=NO: w.states[i]=_BLOCKED
 
 _projection(w *Scan,eid uint) uint:
  sm=w.sm;id=eid
@@ -88,7 +93,9 @@ _expr(w *Scan,eid uint,observe bool,depth uint) uses alloc:
    return
  if k==EK_IDENT:
   if ei.rk==RK_LOCAL&&ei.r1<w.states.len: w.states[ei.r1]=_BLOCKED
-  elif ei.rk in RK_WITH_FIELD,RK_NONE: _block_name(w,e.s)
+  elif ei.rk in RK_WITH_FIELD,RK_NONE:
+   i=_formal_index(sm,w.par_s,w.states.len,e.s)
+   if i!=NO: w.states[i]=_BLOCKED
  elif k in EK_INT,EK_FLOAT,EK_CHAR,EK_BOOL,EK_STR,EK_NONE,EK_DOTIDENT: return
  elif k in EK_UNARY,EK_CAST: _expr(w,e.b,observed,next)
  elif k==EK_BINARY:
@@ -166,7 +173,8 @@ _block(w *Scan,s,n uint,observe_tail bool,depth uint) uses alloc:
   elif k in SK_DECL,SK_USE:
    copied=k==SK_DECL&&sid<sm.sinfo.len&&_scalar(sm,sm.sinfo[sid].var_ty)
    _expr(w,if k==SK_DECL: st.b else: st.a,copied,next)
-   _block_name(w,st.s)
+   idx=_formal_index(sm,w.par_s,w.states.len,st.s)
+   if idx!=NO: w.states[idx]=_BLOCKED
   elif k==SK_RETURN: _expr(w,st.a,_scalar(sm,w.ret),next)
   elif k==SK_FAIL: _expr(w,st.a,false,next)
   elif k==SK_GUARD:
