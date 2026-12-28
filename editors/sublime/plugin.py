@@ -57,14 +57,8 @@ def plugin_loaded():
 
         @property
         def configuration_schema(self):
-            fields = {
-                "program": {"type": "string"},
-                "args": {"type": "array", "items": {"type": "string"}},
-                "cwd": {"type": "string"},
-                "test": {"type": "string"},
-                "direct": {"type": "boolean", "default": False, "description": "Build without Clang on Linux."},
-            }
-            return {"launch": {"required": ["program"], "properties": fields}}
+            source = sublime.load_resource("Packages/LSP-qq/qq-debug.json")
+            return sublime.decode_value(source)
 
         async def start(self, console, configuration):
             source = configuration.get("program", "")

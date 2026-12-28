@@ -2,13 +2,25 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "required": ["request", "program"],
+  "not": { "required": ["test", "testLine"] },
+  "dependencies": { "testColumn": ["testLine"] },
   "properties": {
     "request": { "const": "launch" },
     "program": { "type": "string", "description": "Absolute path to the saved .qq source file." },
     "cwd": { "type": "string", "description": "Working directory for the program." },
     "args": { "type": "array", "items": { "type": "string" } },
     "test": { "type": "string", "description": "Run a single test by its exact name." },
+    "testLine": { "type": "integer", "minimum": 1, "description": "Line of the test declaration, starting at 1." },
+    "testColumn": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "UTF-8 byte position of the test keyword on testLine, starting at 1."
+    },
     "direct": { "type": "boolean", "default": false, "description": "Build without Clang on Linux." },
-    "stopOnEntry": { "type": "boolean" }
+    "stopOnEntry": {
+      "type": "boolean",
+      "default": false,
+      "description": "Pause when main or the selected test begins."
+    }
   }
 }

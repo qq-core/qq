@@ -47,11 +47,21 @@ Use `Ctrl-X Ctrl-O` in insert mode for completion and `:lua vim.lsp.buf.definiti
 
 Save before running a command. With `qq lsp` attached, `:QqFmt` also formats unsaved edits. If the file doesn’t parse, the server leaves it unchanged.
 
+Use `:saveas path/to/main.qq` to switch projects. If you rename the buffer with `:file`, follow it with `:write`.
+
 ## Debugging
 
 Install [nvim-dap](https://github.com/mfussenegger/nvim-dap) and [set up `qq dap`][debug]. Your existing adapter and launch settings take precedence.
 
 Set a breakpoint with `:lua require('dap').toggle_breakpoint()`, then run `:lua require('dap').continue()`.
+
+To pause at the start of a test, save the file and move the cursor to the first `t` in its `test` declaration.
+
+```vim
+:lua require('dap').run(vim.tbl_extend('force', require('dap').configurations.qq[1], { testLine = vim.fn.line('.'), testColumn = vim.fn.col('.'), stopOnEntry = true }))
+```
+
+`vim.fn.col('.')` counts bytes from 1, so this also selects the right test when two start on the same line.
 
 To [build without Clang on Linux][debug], copy the first qq launch configuration. This keeps the project directory and leaves your defaults unchanged.
 
@@ -96,6 +106,7 @@ From the repository root, run these with `qq` on PATH. The indentation test also
 ```sh
 nvim --headless --clean -l editors/nvim/test/indent.lua
 nvim --headless --clean -l editors/nvim/test/lsp.lua
+nvim --headless --clean -l editors/nvim/test/commands.lua
 ```
 
 [debug]: https://github.com/qq-core/qq/blob/main/editors/README.md#debug-a-program

@@ -32,7 +32,9 @@ Step past a declaration to inspect a local. If a breakpoint doesn’t bind, star
 
 ## Update the packages
 
-Edit the [shared queries](tree-sitter-qq/queries/) once. The compiler defines keywords in `lex.qq`, builtin names in `builtin_names.qq` and scalar types and effects in `tys.qq`.
+Edit the [shared queries](tree-sitter-qq/queries/) once. The sync script reads names from `selfhost/src`.
+
+See `lex.qq` and `tok.qq` for keywords, `builtin_names.qq` for builtins and `tys.qq` for scalar types and effects.
 
 The [VS Code manifest](vscode/package.json) sets the editor version. From the repository root, refresh the generated files and check them.
 

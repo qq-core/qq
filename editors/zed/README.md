@@ -65,7 +65,15 @@ Add this entry to `.zed/debug.json` in your project.
 ]
 ```
 
-Open the saved source, set a breakpoint and choose **Debug qq** in the debugger. Use `args` to pass arguments or `test` to debug a single test by its exact name.
+Open the saved source, set a breakpoint and choose **Debug qq** in the debugger. Use `args` to pass arguments.
+
+To debug one test, set `test` to its exact name or `testLine` to the line where it starts. Line numbers start at 1.
+
+If two tests start on the same line, add `testColumn`. Count UTF-8 bytes from 1 to the first letter of `test`.
+
+Set `"stopOnEntry": true` to pause when `main` or the selected test begins.
+
+Zed 1.33 can miss a breakpoint just after that pause. If the frame list stays empty, remove `stopOnEntry` and restart.
 
 To [build without Clang on Linux][debug], add `"direct": true` to the same entry.
 

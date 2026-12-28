@@ -17,10 +17,29 @@ sys.path.insert(0, str(ROOT))
 from tools import sync_editors as sync
 
 
+def check_launch_options(package):
+    # Sublime inherits the Zed launch schema. Zed uses adapter to select the extension.
+    # VS Code also lets the user select the underlying debugger with that key.
+    debuggers = [d for d in package["contributes"]["debuggers"] if d["type"] == "qq"]
+    sync.require(len(debuggers) == 1, "Expected one qq debugger in VS Code")
+    code = debuggers[0]["configurationAttributes"]["launch"]["properties"]
+    shared = json.loads(sync.read(ROOT / sync.SUBLIME_DEBUG))["launch"]["properties"]
+    diff = shared.keys() ^ (code.keys() - {"adapter"})
+    sync.require(not diff, f"Debugger launch options differ: {', '.join(sorted(diff))}")
+
+    def constraints(option):
+        # Hosts supply their own prompts and defaults, such as ${file} in VS Code.
+        return {key: value for key, value in option.items() if key not in ("description", "default")}
+
+    for name, schema in shared.items():
+        sync.require(constraints(code[name]) == constraints(schema), f"Debugger launch constraints differ for {name}")
+
+
 def check_sources():
     changed = sync.drift(ROOT)
     sync.require(not changed, f"Run python3 -B tools/sync_editors.py --sync for {', '.join(changed)}")
     package = json.loads(sync.read(ROOT / sync.CODE / "package.json"))
+    check_launch_options(package)
     hook = package["scripts"].get("postpackage", "")
     sync.require("bench/test_editor_drift.py --vsix qq.vsix" in hook, "Missing VSIX release check")
 
@@ -44,7 +63,7 @@ def expect_rejection(check, reason):
 def fixture(root):
     # Copy the inputs only. A generated parser, node_modules and a compiler are unnecessary.
     paths = set(sync.generated(ROOT))
-    paths.update((f"{sync.CODE}/package.json", f"{sync.TREE}/grammar.js"))
+    paths.update((f"{sync.CODE}/package.json", f"{sync.TREE}/grammar.js", sync.DEBUG_SCHEMA))
     paths.update(f"selfhost/src/{name}.qq" for name in ("lex", "tok", "tys", "builtin_names"))
     paths.update(p.relative_to(ROOT) for p in (ROOT / sync.TREE / "queries").glob("*.scm"))
     for name in paths:
@@ -65,6 +84,7 @@ def check_repairs(root):
     tree = sync.TREE
     highlight = f"{tree}/queries/highlights.scm"
     tags = f"{tree}/queries/tags.scm"
+    change(root, sync.SUBLIME_DEBUG, '"testLine"', '"oldLine"')
     change(root, tags, '"u16"', '"other"')
     change(root, highlight, '"assert"', '"absent"')
     change(root, sync.TM, "if|elif|else", "if|else")
@@ -74,7 +94,7 @@ def check_repairs(root):
     zed = "editors/zed/languages/qq/runnables.scm"
     (root / nvim).write_bytes(original[nvim].replace(b"\n", b"\r\n"))
     (root / zed).unlink()
-    expected = {nvim, zed, sync.TM, sync.SUBLIME, highlight, tags}
+    expected = {nvim, zed, sync.TM, sync.SUBLIME, sync.SUBLIME_DEBUG, highlight, tags}
     for _ in range(2):
         sync.require(set(sync.drift(root)) == expected, "Incomplete or mutating editor drift check")
     sync.require(set(sync.drift(root, sync=True)) == expected, "Unexpected editor files rewritten")

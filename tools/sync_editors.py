@@ -19,6 +19,8 @@ TREE = "editors/tree-sitter-qq"
 CODE = "editors/vscode"
 TM = f"{CODE}/syntaxes/qq.tmLanguage.json"
 SUBLIME = "editors/sublime/qq.sublime-syntax"
+DEBUG_SCHEMA = "editors/zed/debug_adapter_schemas/qq.json"
+SUBLIME_DEBUG = "editors/sublime/qq-debug.json"
 QUERIES = {
     "editors/zed/languages/qq": "highlights indents brackets outline runnables",
     "editors/nvim/queries/qq": "highlights indents folds locals textobjects",
@@ -236,9 +238,19 @@ def textmate(text, groups):
     return text
 
 
+def sublime_debug(root):
+    # Sublime's Debugger selects the schema by request and supplies its own request field.
+    schema = json.loads(read(root / DEBUG_SCHEMA))
+    schema.pop("$schema", None)
+    request = schema["properties"].pop("request")["const"]
+    require(request == "launch" and "program" in schema["required"], "Expected a qq launch schema")
+    schema["required"].remove("request")
+    return (json.dumps({request: schema}, indent=2) + "\n").encode()
+
+
 def generated(root):
     reserved, groups = vocabulary(root)
-    expected = {}
+    expected = {SUBLIME_DEBUG: sublime_debug(root)}
     highlights, tags = tree_sitter(root, reserved, groups)
     expected[f"{TREE}/queries/tags.scm"] = tags.encode()
     expected[f"{TREE}/queries/highlights.scm"] = highlights.encode()
@@ -405,7 +417,8 @@ def drift(root, sync=False):
             require(name == other, f"Replace the hard link between {name} and {other} with separate copies")
         return info
 
-    # Check canonical queries too. A source linked back to a copy would hide drift.
+    # A source linked back to its generated file would hide drift.
+    check_path(root / DEBUG_SCHEMA)
     for path in (root / TREE / "queries").glob("*.scm"):
         check_path(path)
     expected = generated(root)
