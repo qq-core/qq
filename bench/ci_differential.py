@@ -10,7 +10,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-FOCUS = ["tests/qq/features.qq", "tests/qq/closures.qq", "tests/qq/aggregate_fields.qq"]
+FOCUS = ["tests/qq/features.qq", "tests/qq/closures.qq", "tests/qq/aggregate_fields.qq",
+         "tests/qq/contract_array_len.qq"]
 
 
 def jobs(qq, target):

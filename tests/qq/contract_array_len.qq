@@ -1,0 +1,27 @@
+mut trace=0
+
+struct Row: values uint[2]
+
+record_array(tag uint) uint[2] uses state:
+ trace=trace * 10+tag
+ [tag,tag]
+
+record_row(tag uint) Row uses state: Row{record_array(tag)}
+
+record_req(tag uint) uint uses state req record_row(tag).values.len==2:
+ trace=trace * 10+3
+ tag
+
+record_ens(tag uint) uint uses state ens record_array(ret).len==2:
+ trace=trace * 10+4
+ tag
+
+test "a proved precondition evaluates the fixed array receiver before the body":
+ trace=0
+ assert(record_req(1)==1)
+ assert(trace==13)
+
+test "a proved postcondition evaluates the fixed array receiver after the body":
+ trace=0
+ assert(record_ens(2)==2)
+ assert(trace==42)

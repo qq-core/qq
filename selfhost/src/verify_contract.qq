@@ -63,7 +63,8 @@ pkg is_trapfree_pure(ctx *Ctx,sm *Sema,id uint) bool:
    cur=eb;continue
   if k==EK_FIELD:
    ei=&sm.einfo[cur]
-   if ei.rk==RK_ARRAY_LEN: return true
+   // A fixed length still evaluates its resolved receiver.
+   if ei.rk==RK_ARRAY_LEN {cur=ei.r2;continue}
    if ei.rk==RK_SLICE_LEN||(ei.rk==RK_FIELD&&(ei.r3==0||(ex.s=="len"&&sm.vec_buf_elem(sm.einfo[ea].ty)!=NO))):
     cur=ea;continue
    return false
