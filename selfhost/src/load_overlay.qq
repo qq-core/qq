@@ -3,7 +3,8 @@ import pool.*
 
 EDITOR_MAX_FILE_BYTES = 1024 * 1024
 EDITOR_MAX_TOTAL_BYTES = 8 * 1024 * 1024
-EDITOR_MAX_MODULES = 256
+// Count each unique source in the loaded import graph, including the root.
+EDITOR_MAX_MODULES=4096
 
 struct Budget: files,used uint
 

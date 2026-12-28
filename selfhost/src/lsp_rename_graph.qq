@@ -57,6 +57,9 @@ change_roots(params str,out *Vec<Buf>,win bool) bool uses alloc mem:
  if added.len==0&&removed.len==0: return false
  _update_roots(out,added[..],removed[..],&sp)
 
+// Bound workspace enumeration independently of the analysis of one import graph.
+pkg const MAX_DISCOVERY_PATHS=4096
+
 struct Dir: path Buf,depth uint
 
 // A reference search can screen more bytes than it submits for analysis.
@@ -113,7 +116,7 @@ Scan.files(ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,
   if seen.has(path): continue
   seen.set(names.dup(path),1)
   visited++
-  if visited>load_overlay.EDITOR_MAX_MODULES*16:
+  if visited>MAX_DISCOVERY_PATHS:
    *problem="workspace discovery exceeds the editor analysis limit";return false
   if fs.path_kind(path)!=fs.PK_DIR:
    *problem="workspace root is not a local directory";return false
@@ -127,12 +130,12 @@ Scan.files(ctx const *Ctx,entries const *Vec<lsp_workspace.Document>,
    file.push(leaf)
    kind=fs.path_kind(file.as_str())
    if kind==fs.PK_DIR:
-    if item.depth>=128||visited+dirs.len>=load_overlay.EDITOR_MAX_MODULES*16:
+    if item.depth>=128||visited+dirs.len>=MAX_DISCOVERY_PATHS:
      *problem="workspace discovery exceeds the editor analysis limit";return false
     dirs.push(Dir{str.buf_from(file.as_str()) item.depth+1})
    elif kind==fs.PK_FILE&&str.ends_with(leaf,".qq"):
     count++
-    if count>load_overlay.EDITOR_MAX_MODULES*16:
+    if count>MAX_DISCOVERY_PATHS:
      *problem="workspace discovery exceeds the editor analysis limit";return false
     if !paths_only:
      keep=_candidate(file.as_str(),entries,problem) else {

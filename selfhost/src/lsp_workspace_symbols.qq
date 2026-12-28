@@ -80,7 +80,7 @@ pkg search(ctx const *Ctx,entries const *Vec<Document>,roots const *Vec<Buf>,
   for pi..paths.len:
    if paths[pi].as_str()==d.path {found=true;break}
   if found: continue
-  if paths.len>=load_overlay.EDITOR_MAX_MODULES*16:
+  if paths.len>=lsp_rename_graph.MAX_DISCOVERY_PATHS:
    *problem="workspace discovery exceeds the editor analysis limit"
    return Buf{}
   paths.push(str.buf_from(d.path))
