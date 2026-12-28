@@ -25,10 +25,7 @@ _emit_fn_body(g *RGen, fid uint) uses alloc mem:
  if g.con.has_req(fid, f.req_n, g.release, g.unchecked):
   for i..f.req_n { if !g.con.need_req(fid, i, g.release, g.unchecked): continue; _contract(g, g.sm.ctx.ids[f.req_s + i], 2) }
  if f.body_n==0 {_emit_default_ret(g);return}
- for i..f.body_n-1:
-  sid=g.sm.ctx.ids[f.body_s+i]
-  emit_stmt(g,sid)
-  if g.a.bt.active&&!g.release: rv64_cfi.binding(g,sid)
+ _emit_stmts(g,f.body_s,f.body_n-1)
  lsid=g.sm.ctx.ids[f.body_s+f.body_n-1]
  lst=g.sm.ctx.stmts[lsid]
  if g.a.bt.locations(): rv64_cfi.statement(g,lst)
@@ -109,9 +106,16 @@ emit_cleanups(g *RGen, base uint, skip_lid uint = NO) uses alloc mem:
    g.clean.len = i; emit_block(g, cl.s, cl.n); g.clean.len = i
    for cl2 in tail: g.clean.push(cl2)
 
-emit_block(g *RGen, s, n uint, bbase uint = NO) uses alloc mem:
+_emit_stmts(g *RGen,s,n uint) uses alloc mem:
+ for i..n:
+  sid=g.sm.ctx.ids[s+i]
+  emit_stmt(g,sid)
+  if g.a.bt.active&&!g.release: rv64_cfi.binding(g,sid)
+
+emit_block(g *RGen,s,n uint,bbase uint=NO) uses alloc mem:
+ rv64_cfi.scope(g,true,s);defer rv64_cfi.scope(g,false)
  base = if bbase != NO: bbase else: g.clean.len
- for i..n: emit_stmt(g, g.sm.ctx.ids[s + i])
+ _emit_stmts(g,s,n)
  emit_cleanups(g, base); g.clean.len = base
 
 emit_block_val(g *RGen, s, n, rslot, rty uint, bbase uint = NO) uses alloc mem:
@@ -121,9 +125,10 @@ emit_block_val(g *RGen, s, n, rslot, rty uint, bbase uint = NO) uses alloc mem:
  g.a.bt.here = saved
 
 _emit_block_val(g *RGen, s, n, rslot, rty uint, bbase uint = NO) uses alloc mem:
+ rv64_cfi.scope(g,true);defer rv64_cfi.scope(g,false)
  base = if bbase != NO: bbase else: g.clean.len; sk = NO
  if n > 0:
-  for i..n - 1: emit_stmt(g, g.sm.ctx.ids[s + i])
+  _emit_stmts(g,s,n-1)
   lsid = g.sm.ctx.ids[s + n - 1]; lst = g.sm.ctx.stmts[lsid]
   if g.a.bt.locations(): rv64_cfi.statement(g,lst)
   if rty != T_VOID && rslot != 0:

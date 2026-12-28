@@ -28,8 +28,8 @@ _emit_void_tail(g *AGen, s, n uint) uses alloc mem:
   if lst.kind == SK_EXPR && !drop_plan.has_temp(g.sm, lst.a) && a64_tco.try_emit_sib_tail(g, lst.a) { return }
   if lst.kind == SK_IF && _emit_if_tail(g, g.cur_fn, lst.a) { g.clean.len = base; return }
  emit_stmt(g, lsid); emit_default_ret(g); g.clean.len = base
-
-emit_fn_tail(g *AGen, fid, bs0, bn0 uint) uses alloc mem:
+emit_fn_tail(g *AGen,fid,bs0,bn0 uint) uses alloc mem:
+ a64_cfi.scope(g,true);defer a64_cfi.scope(g,false)
  f = g.sm.fns[fid]
  if f.ret == tys.T_VOID { _emit_void_tail(g, bs0, bn0); return }
  if bn0 > 0:
@@ -133,25 +133,26 @@ _emit_stmts(g *AGen, s, n uint, tail_ex uint = 0, allow_uf bool = true):
    elif no_dr && k0 == SK_IF && i + 3 < n: adv = a64_opt2.try_emit_seq_if_jtab(g, s, i, n)
   if adv>0 {i+=adv;continue}
   emit_stmt(g,id0)
-  if g.is_linux&&g.a.bt.active&&!g.release&&g.cur_fn!=NO&&g.sm.fns[g.cur_fn].body_s==s: a64_cfi.binding(g,id0)
+  if g.is_linux&&g.a.bt.active&&!g.release&&g.cur_fn!=NO: a64_cfi.binding(g,id0)
   i++
 
-emit_block(g *AGen, s, n uint, bbase uint = NO) uses alloc mem { base = if bbase != NO: bbase else: g.clean.len; _emit_stmts(g, s, n); emit_cleanups(g, base); g.clean.len = base }
+emit_block(g *AGen,s,n uint,bbase uint=NO) uses alloc mem: emit_block_val(g,s,n,0,tys.T_VOID,bbase)
 
-emit_block_val(g *AGen, s, n, rslot, rty uint, bbase uint = NO) uses alloc mem:
- if rty == tys.T_VOID { emit_block(g, s, n, bbase); return }
- base = if bbase != NO: bbase else: g.clean.len; sk = NO
+emit_block_val(g *AGen,s,n,rslot,rty uint,bbase uint=NO) uses alloc mem:
+ a64_cfi.scope(g,true,s);defer a64_cfi.scope(g,false)
+ base=if bbase!=NO: bbase else: g.clean.len;sk=NO
+ if rty==tys.T_VOID {_emit_stmts(g,s,n);emit_cleanups(g,base);g.clean.len=base;return}
  if n > 0:
   _emit_stmts(g, s, n - 1, 1); lsid = g.sm.ctx.ids[s + n - 1]; lst = g.sm.ctx.stmts[lsid]
   if g.a.bt.locations()||g.a.bt.symbols: a64_trap.statement(g,lst)
-  if rty != tys.T_VOID && rslot != 0:
+  if rslot!=0:
    if lst.kind == SK_EXPR { sk = drop_plan.ret_skip_lid(g.sm, g.cur_fn, lst.a); m = g.tcur; _emit_store_to(g, lst.a, rty, rslot); reset_tmp(g, m) }
    elif lst.kind == SK_IF: emit_if_val(g, lst.a, rslot, rty)
    elif lst.kind == SK_MATCH: emit_match_val(g, lst.a, lst.b, lst.c, rslot, rty)
    elif lst.kind == SK_TRUST: emit_block_val(g, lst.a, lst.b, rslot, rty)
    else { emit_stmt(g, lsid); if rslot == NO: g.a.movz(0, 0, 0) }
   else: emit_stmt(g, lsid)
- elif rty != tys.T_VOID && rslot == NO: g.a.movz(0, 0, 0)
+ elif rslot==NO: g.a.movz(0,0,0)
  if g.clean.len > base:
   if rslot == NO { cs = alloc_tmp(g, 8); st64_fp(g, 0, cs); emit_cleanups(g, base, sk); ld64_fp(g, 0, cs) } else { emit_cleanups(g, base, sk) }
   g.clean.len = base

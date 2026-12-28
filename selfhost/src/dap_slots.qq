@@ -1,4 +1,4 @@
-/// Use a stable frame slot for parameters and outermost local bindings.
+/// Use a stable frame slot for parameters and local bindings.
 /// An instruction marker records the first PC after each value has been stored.
 import ast.*
 import tys.*
@@ -11,7 +11,7 @@ _visible(sm const *Sema,ty uint) bool:
 _binding(sm const *Sema,sid uint) (uint,uint,str):
  st=sm.ctx.stmts[sid]
  si=sm.sinfo[sid]
- if st.kind==SK_DECL: return (si.var_id,si.var_ty,st.s)
+ if st.kind in SK_DECL,SK_USE: return (si.var_id,si.var_ty,st.s)
  if st.kind==SK_ASSIGN&&si.is_new:
   lhs=sm.ctx.exprs[st.a]
   if lhs.kind==EK_IDENT: return (si.var_id,si.var_ty,lhs.s)
@@ -25,37 +25,69 @@ pkg reserve(sm const *Sema,fid uint,nopin []byte):
  for pi..f.par_n:
   p=sm.fparams[f.par_s+pi]
   _keep(sm,nopin,pi,p.ty,p.name)
- for i..f.body_n:
-  lid,ty,name=_binding(sm,sm.ctx.ids[f.body_s+i])
+
+// Follow the planner into nested blocks. A loop counter or compiler
+// temporary without a variable entry can still use a register.
+pkg reserve_block(sm const *Sema,s,n uint,nopin []byte):
+ for i..n:
+  lid,ty,name=_binding(sm,sm.ctx.ids[s+i])
   _keep(sm,nopin,lid,ty,name)
 
 // The high word identifies the checked declaration. Frame displacements are
-// signed 32-bit values, so the high bit of the distance can identify a parameter.
+// signed 32-bit values. The low word flags parameters and the high word
+// flags a method receiver, identified by its function instead of a parameter.
 _PARAM=0x8000_0000
 
 _key(sm const *Sema,id,lid,ty,tag uint,offsets,regs const []uint) uint:
  if !_visible(sm,ty)||lid>=offsets.len||lid>=regs.len||regs[lid]!=0: return 0
  slot=offsets[lid]
- if slot==0||slot>=_PARAM||id>0xffff_ffff: return 0
+ if slot==0||slot>=_PARAM||id>=_PARAM: return 0
  (id<<32)|tag|slot
+
+pkg receiver(sm const *Sema,fid,slot,reg uint) uint:
+ f=sm.fns[fid]
+ if f.recv==NO||fid>=_PARAM||reg!=0||slot==0||slot>=_PARAM: return 0
+ // Parameter lookup takes precedence over the implicit receiver. Two formals
+ // named self make LLDB resolve the pointer instead of the source parameter.
+ for pi..f.par_n: if sm.fparams[f.par_s+pi].name=="self": return 0
+ ((fid|_PARAM)<<32)|_PARAM|slot
 
 pkg parameter(sm const *Sema,par_s,pi uint,offsets,regs const []uint) uint:
  id=par_s+pi
  _key(sm,id,pi,sm.fparams[id].ty,_PARAM,offsets,regs)
 
 pkg binding(sm const *Sema,sid uint,offsets,regs const []uint) uint:
+ st=sm.ctx.stmts[sid]
+ if st.kind==SK_DEFER&&st.b!=0: return ((st.a+1)<<32)|_PARAM
  lid,ty,_=_binding(sm,sid)
  _key(sm,sid,lid,ty,0,offsets,regs)
 
 pkg name(sm const *Sema,id uint,param bool) str:
+ if param&&id>=_PARAM: return "self"
  if param: return sm.fparams[id].name
  _,_,s=_binding(sm,id)
  s
+
+pkg receiver_type(sm *Sema,id uint) uint uses alloc mem:
+ recv=sm.recv_ty(sm.fns[id-_PARAM].recv)
+ sm.mk_ptr(false,recv)
+
+// A zero frame displacement identifies a marker. An open block carries its
+// statement list. The high word of a defer marker holds that list plus one.
+pkg scope(open bool,s uint) uint: if open: s<<32 else: _PARAM
 
 pkg record(vars *dap_dwarf.Vars,sm const *Sema,start,pc,key uint) uses alloc:
  id=key>>32
  slot=key&(_PARAM-1)
  param=(key&_PARAM)!=0
+ if slot==0:
+  if !param: vars.enter(pc,id)
+  elif id==0: vars.leave(pc)
+  else: vars.declared(id-1)
+  return
+ if param&&id>=_PARAM:
+  vars.add(start,pc,slot,NO,id,true)
+  return
  label=name(sm,id,param)
  if label.len==0||label=="_": return
  ty=if param: sm.fparams[id].ty else: sm.sinfo[id].var_ty

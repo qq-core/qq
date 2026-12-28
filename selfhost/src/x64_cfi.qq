@@ -8,9 +8,16 @@ VAR=14
 
 pkg parameters(g *x64_gen.XGen,fid uint) uses alloc:
  f=g.sm.fns[fid]
+ self_key=dap_slots.receiver(g.sm,fid,g.self_off,g.self_reg)
+ if self_key!=0: g.a.add_fix(VAR,g.a.pos(),self_key)
  for i..f.par_n:
   key=dap_slots.parameter(g.sm,f.par_s,i,g.loc_off[..],g.loc_reg[..])
   if key!=0: g.a.add_fix(VAR,g.a.pos(),key)
+
+pkg scope(g *x64_gen.XGen,open bool,s uint=ast.NO) uses alloc:
+ if g.debug&&!g.release:
+  key=dap_slots.scope(open,s)
+  g.a.add_fix(VAR,g.a.pos(),key)
 
 pkg binding(g *x64_gen.XGen,sid uint) uses alloc:
  key=dap_slots.binding(g.sm,sid,g.loc_off[..],g.loc_reg[..])

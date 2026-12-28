@@ -9,9 +9,16 @@ VAR=12
 
 pkg parameters(g *RGen,fid uint) uses alloc:
  f=g.sm.fns[fid]
+ self_key=dap_slots.receiver(g.sm,fid,g.self_off,g.self_reg)
+ if self_key!=0: g.a.add_fix(VAR,g.a.words.len,self_key,0,false)
  for i..f.par_n:
   key=dap_slots.parameter(g.sm,f.par_s,i,g.loc_off[..],g.loc_reg[..])
   if key!=0: g.a.add_fix(VAR,g.a.words.len,key,0,false)
+
+pkg scope(g *RGen,open bool,s uint=ast.NO) uses alloc:
+ if g.a.bt.active&&!g.release:
+  key=dap_slots.scope(open,s)
+  g.a.add_fix(VAR,g.a.words.len,key,0,false)
 
 pkg binding(g *RGen,sid uint) uses alloc:
  key=dap_slots.binding(g.sm,sid,g.loc_off[..],g.loc_reg[..])

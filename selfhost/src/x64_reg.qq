@@ -146,10 +146,10 @@ _scan_loop(g *XGen, sc *Scan, st Stmt, s, n, depth uint):
  sc.loops--
 
 _scan_stmts(g *XGen, sc *Scan, s, n, depth uint):
- sm = g.sm; w = _w_of(depth); wi = _w_of(depth + 1)
+ sm=g.sm;w=_w_of(depth);wi=_w_of(depth+1)
+ if g.debug&&!g.release: dap_slots.reserve_block(sm,s,n,g.loc_nopin[..])
  for i..n:
-  sc.pt++
-  sid = sm.ctx.ids[s + i]; k = sm.ctx.stmts[sid].kind
+  sc.pt++;sid=sm.ctx.ids[s+i];k=sm.ctx.stmts[sid].kind
   sa = sm.ctx.stmts[sid].a; sb = sm.ctx.stmts[sid].b; sc_ = sm.ctx.stmts[sid].c; sd = sm.ctx.stmts[sid].d
   if k == SK_EXPR: _scan_e(g, sc, sa, depth)
   elif k == SK_DECL:
@@ -310,7 +310,7 @@ plan_fn(g *XGen, fid uint) uses alloc mem:
  if g.con.has_ens(fid, f.ens_n, g.release, g.unchecked): sc.has_cl = true
  _scan_stmts(g, &sc, f.body_s, f.body_n, 0)
  if g.con.has_ens(fid, f.ens_n, g.release, g.unchecked) { sc.pt++; for i..f.ens_n { if g.con.need_ens(fid, i, g.release, g.unchecked): _scan_e(g, &sc, g.sm.ctx.ids[f.ens_s + i], 0) } }
- if g.debug&&!g.release: dap_slots.reserve(g.sm,fid,g.loc_nopin[..])
+ if g.debug&&!g.release {sc.self_nopin=true;dap_slots.reserve(g.sm,fid,g.loc_nopin[..])}
  g.has_frame_temp=sc.has_frame_temp;x64_sroa.finalize_sroa_pre(g,f.par_n)
  for i..g.loc_ty.len:
   g.loc_reg.push(0); ty = g.loc_ty[i]

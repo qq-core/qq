@@ -5,10 +5,12 @@ import wasm_enc: sleb
 import tys.*
 
 struct _Slot:
- start,lo,slot,ty,location,id uint
+ start,lo,hi,slot,ty,location,id uint
  param bool
 
 struct _Exit: lo,after uint
+struct _Block: first,hidden,defers uint
+struct _Defer: body,first uint
 
 pkg struct Vars:
  machine uint
@@ -17,11 +19,16 @@ pkg struct Vars:
  slots Vec<_Slot>
  cursor,first uint
  exits Vec<_Exit>
+ active,hidden Vec<uint>
+ blocks Vec<_Block>
+ defers Vec<_Defer>
 
 pkg Vars.close() uses alloc:
  loc.close()
  slots.close()
  exits.close()
+ active.close();hidden.close()
+ blocks.close();defers.close()
 
 // The caller records symbols in address order, parameters first, then locals
 // in increasing order of their first initialized instruction.
@@ -30,7 +37,38 @@ pkg Vars.add(start,lo,slot,ty,id uint,param bool) uses alloc:
  if ty<T_BOOL||slot==0||slot>0x7fff_ffff: return
  if lo<=start: return
  if ty>=T_STR: compound=true
- slots.push(_Slot{start,lo,slot,ty,0,id,param})
+ if !param: active.push(slots.len)
+ slots.push(_Slot{start,lo,ast.NO,slot,ty,0,id,param})
+
+// A defer can execute inside an early return in a nested scope. Its body
+// sees the bindings at registration, even when the caller shadows a name.
+pkg Vars.declared(body uint) uses alloc: defers.push(_Defer{body,active.len})
+
+pkg Vars.enter(pc,body uint) uses alloc:
+ saved=hidden.len
+ for j..defers.len:
+  d=defers[j]
+  if d.body!=body: continue
+  while active.len>d.first:
+   i=active.pop() else break
+   slots[i].hi=pc
+   hidden.push(i)
+  break
+ blocks.push(_Block{active.len,saved,defers.len})
+
+pkg Vars.leave(pc uint) uses alloc:
+ block=blocks.pop() else return
+ defers.len=block.defers
+ while active.len>block.first:
+  i=active.pop() else break
+  slots[i].hi=pc
+ // The same cleanup may be emitted again on a different exit. Start a new
+ // lexical range for the caller's locals when its instructions resume.
+ while hidden.len>block.hidden:
+  i=hidden.pop() else break
+  v=slots[i];v.lo=pc;v.hi=ast.NO
+  active.push(slots.len)
+  slots.push(v)
 
 // Codes 1 to 3 belong to the CU and childless subprograms in dwarf_line.
 // Leave the original abbreviation table intact without any frame slots.
@@ -51,6 +89,9 @@ pkg Vars.abbreviations(b *Buf) uses alloc:
 
 pkg Vars.types(sm *Sema,b *Buf) uses alloc mem:
  if slots.len==0: return
+ // Intern receiver pointers after code layout and before sizing the type table.
+ for i..slots.len:
+  if slots[i].ty==ast.NO: slots[i].ty=dap_slots.receiver_type(sm,slots[i].id)
  count=if compound: sm.tys.len else: T_STR
  use table=dap_types.Table{offsets=vec.zeros<uint>(count)}
  for slot in slots: table.require(slot.ty)
@@ -74,16 +115,22 @@ _range(b *Buf,lo,hi uint,delta int) uses alloc:
  b[length]=(b.len-length-2) as byte
 
 pkg Vars.end(end uint) uses alloc:
+ active.clear();hidden.clear()
+ blocks.clear();defers.clear()
  if slots.len==first: return
  keep=first
  for i in first..slots.len:
   offset=loc.len
   lo=slots[i].lo
+  if slots[i].hi>end: slots[i].hi=end
+  hi=slots[i].hi
+  if lo>=hi: continue
   slot=slots[i].slot
   delta=if machine==elf64.EM_AARCH64: slot as int else: 0-(slot as int)
   for exit in exits:
    if exit.lo>end: break
-   if lo<exit.lo: _range(&loc,lo,exit.lo,delta)
+   if lo<exit.lo: _range(&loc,lo,if exit.lo<hi: exit.lo else: hi,delta)
+   if exit.after>=hi: break
    if lo<exit.after: lo=exit.after
   // A missing epilogue is insufficient evidence for a location.
   if loc.len==offset: continue
@@ -102,21 +149,25 @@ pkg Vars.children(sm const *Sema,b *Buf,pos,base,start,size uint) uses alloc:
  b.push_byte(1)
  b.push_byte(if machine==elf64.EM_X86_64: 0x56 elif machine==elf64.EM_AARCH64: 0x6d else: 0x58)
  prev=0
- depth=0
+ // Collection is complete. Reuse the stack for end PCs of open lexical blocks.
+ active.clear()
  while cursor<slots.len&&slots[cursor].start==start:
   v=slots[cursor]
   cursor++
   if v.lo>=start+size||v.lo<prev: continue
-  if !v.param&&v.lo!=prev:
+  while active.len!=0&&v.lo>=active[active.len-1]:
+   b.push_byte(0)
+   active.len--
+  if !v.param&&(v.lo!=prev||active.len==0||active[active.len-1]!=v.hi):
    // A lexical block keeps not-yet-initialized locals out of the variable list.
    b.push_byte(9)
    put64(b,base+v.lo)
-   put32(b,start+size-v.lo)
-   depth++
+   put32(b,v.hi-v.lo)
+   active.push(v.hi)
    prev=v.lo
   b.push_byte(if v.param: 8 else: 10)
   b.push(dap_slots.name(sm,v.id,v.param))
   b.push_byte(0)
   put32(b,v.ty)
   put32(b,v.location)
- for _..depth+1: b.push_byte(0)
+ for _..active.len+1: b.push_byte(0)

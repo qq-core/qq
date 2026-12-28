@@ -4,5 +4,6 @@ import shutil
 def suites(c):
     checks = [("test_dap_adapters", [*c.sh, "--fixtures-only"])]
     if shutil.which("readelf"):
-        checks.append(("test_dap_dwarf", [*c.sh, "--inspect-only"]))
+        for suite in ("test_dap_dwarf", "test_dap_receiver", "test_dap_blocks"):
+            checks.append((suite, [*c.sh, "--inspect-only"]))
     return checks

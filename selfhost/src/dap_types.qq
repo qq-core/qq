@@ -168,10 +168,13 @@ Table._emit(sm *Sema,b *Buf,id uint) uses alloc mem:
   if size>0: _field(b,"v",t.a,0)
   _field(b,"ok",T_U8,size)
  elif t.kind==K_STRUCT:
+  fields=b.len
   s=sm.structs[t.a]
   for i..s.f_n:
    f=sm.sfields[s.f_s+i]
    if sm.ty_size(f.ty)>0: _field(b,f"qqm_{f.name}",f.ty,f.off)
+  // A pointer can refer to a record with no stored fields.
+  if fields==b.len {b[offsets[id]]=21;return}
  b.push_byte(0)
 
 pkg Table.emit(sm *Sema,b *Buf) uses alloc mem:
