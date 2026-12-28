@@ -339,17 +339,22 @@ _indexed(fc *chk.FnCtx,sid uint) bool uses alloc mem io:
  _wrap(sm,sid,bs,sources.len+1)
  true
 
-_desugar(fc *chk.FnCtx, sid uint, via_iter bool) uses alloc mem io:
- sm = fc.sm; ctx = sm.ctx; st = ctx.stmts[sid]
- fi = st.file; ln = st.line; col = st.col
- source = NO; iter_e = st.a
+_desugar(fc *chk.FnCtx,sid uint,via_iter bool) uses alloc mem io:
+ needs_owner=false
  if via_iter:
-  ie = ctx.exprs[st.a]; ty = sm.einfo[st.a].ty; base = st.a
-  if _is_temp_container(ctx, st.a) && ty != NO && drop_plan.has_close(fc, ty):
-   sname = pool.join_u(&ctx.sp, "__source$", sid)
-   source, base = _bind(ctx, sname, st.a, ie.file, ie.line, ie.col)
-  ic = add_e(ctx, Expr{kind=EK_FIELD file=ie.file line=ie.line col=ie.col a=base s="iter"})
-  iter_e = add_e(ctx, Expr{kind=EK_CALL file=ie.file line=ie.line col=ie.col a=ic})
+  src=fc.sm.ctx.stmts[sid].a
+  ty=fc.sm.einfo[src].ty
+  needs_owner=_is_temp_container(fc.sm.ctx,src)&&ty!=NO&&drop_plan.has_close(fc,ty)
+ sm=fc.sm;ctx=sm.ctx;st=ctx.stmts[sid]
+ fi=st.file;ln=st.line;col=st.col
+ source=NO;iter_e=st.a
+ if via_iter:
+  ie=ctx.exprs[st.a];base=st.a
+  if needs_owner:
+   sname=pool.join_u(&ctx.sp,"__source$",sid)
+   source,base=_bind(ctx,sname,st.a,ie.file,ie.line,ie.col)
+  ic=add_e(ctx,Expr{kind=EK_FIELD file=ie.file line=ie.line col=ie.col a=base s="iter"})
+  iter_e=add_e(ctx,Expr{kind=EK_CALL file=ie.file line=ie.line col=ie.col a=ic})
  else:
   source = _source(sm, st.a, sid)
  it_nm = pool.join_u(&ctx.sp, "__iter$", sid)
