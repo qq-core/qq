@@ -2,89 +2,93 @@
 
 import std/sort
 
-CHUNK_SZ = 65536
+CHUNK_SZ=65536
 
 struct Pool:
  chunks Vec<*byte>
  cur *byte
+ bump_chunk uint
  used uint
  cap uint
 
 pool_new() Pool:
- trust { Pool{chunks=vec.new<*byte>() cur=0 as *byte} }
+ trust {Pool{chunks=vec.new<*byte>() cur=0 as *byte}}
 
 Pool.alloc_bytes(n uint) *byte uses alloc:
  trust arena:
-  need = if n == 0: 1 else: n
+  need=if n==0: 1 else: n
   if need > cap-used:
-   sz = if need > CHUNK_SZ: need else: CHUNK_SZ
-   p = alloc(sz)
+   sz=if need > CHUNK_SZ: need else: CHUNK_SZ
+   p=alloc(sz)
    chunks.push(p)
-   cur = p
-   used = 0
-   cap = sz
-  out = (cur as uint + used) as *byte
-  used += need
+   bump_chunk=chunks.len
+   cur=p
+   used=0
+   cap=sz
+  out=(cur as uint+used) as *byte
+  used+=need
   out
 
 Pool.dup(s str) str uses alloc:
- if s.len == 0: return ""
- p = alloc_bytes(s.len)
+ if s.len==0: return ""
+ p=alloc_bytes(s.len)
  trust:
-  memcpy(p, s.ptr, s.len)
+  memcpy(p,s.ptr,s.len)
   p[0..s.len] as str
 
 Pool.take(b *Buf) str uses alloc:
- s = dup(b.as_str())
+ s=dup(b.as_str())
  b.close()
  s
 
 /// Transfers `b`'s heap buffer into `self` without copying, returning its slice and disarming `b`.
 Pool.adopt_buf(b *str.Buf) str uses alloc mem:
- if b.len == 0:
-  if (b.ptr as uint) != 0 { free(b.ptr); b.ptr = 0 as *byte; b.cap = 0 }
+ if b.len==0:
+  if (b.ptr as uint)!=0 {free(b.ptr);b.ptr=0 as *byte;b.cap=0}
   return ""
  trust arena:
-  p = 0 as *byte; n = b.len
-  memcpy((&p) as *byte, (&b.ptr) as const *byte, 8)
-  b.ptr = 0 as *byte; b.len = 0; b.cap = 0
-  idx = chunks.len
+  p=0 as *byte;n=b.len
+  memcpy((&p) as *byte,(&b.ptr) as const *byte,8)
+  b.ptr=0 as *byte;b.len=0;b.cap=0
+  idx=chunks.len
   chunks.push(p)
   chunks[idx][0..n] as str
 
-struct PoolMark: n,used,cap uint
-Pool.mark() PoolMark: PoolMark{chunks.len used cap}
+// Adopted buffers share the chunk list without becoming the active bump chunk.
+struct PoolMark: n,bump_chunk,used,cap uint
+Pool.mark() PoolMark: PoolMark{chunks.len bump_chunk used cap}
 
 // Only rewind to a live mark of this pool after discarding all later views.
 Pool.rewind(m PoolMark) uses alloc:
- assert(m.n<=chunks.len && m.used<=m.cap)
+ assert(m.n<=chunks.len&&m.bump_chunk<=m.n&&m.used<=m.cap&&(m.bump_chunk==0)==(m.cap==0))
  for i in m.n..chunks.len:
-  p=chunks[i]; trust { free(p) }
+  p=chunks[i];trust {free(p)}
  chunks.truncate(m.n)
- cur=if m.n==0: trust { 0 as *byte } else: chunks[m.n-1]
- used=m.used; cap=m.cap
+ bump_chunk=m.bump_chunk
+ cur=if bump_chunk==0: trust {0 as *byte} else: chunks[bump_chunk-1]
+ used=m.used;cap=m.cap
 
-Pool.close() uses alloc { rewind(PoolMark{}); chunks.close() }
+Pool.close() uses alloc {rewind(PoolMark{});chunks.close()}
 
-_copy(dst *byte, off uint, s str) uint:
- if s.len > 0: memcpy((dst as uint + off) as *byte, s.ptr, s.len)
- off + s.len
+_copy(dst *byte,off uint,s str) uint:
+ if s.len > 0: memcpy((dst as uint+off) as *byte,s.ptr,s.len)
+ off+s.len
 
-join2(sp *Pool, a str, b str) str uses alloc mem:
- n = a.len + b.len; assert(n>=a.len)
- if n == 0: return ""
- p = sp.alloc_bytes(n)
- off = _copy(p, 0, a)
- _=_copy(p, off, b)
+join2(sp *Pool,a str,b str) str uses alloc mem:
+ n=a.len+b.len;assert(n>=a.len)
+ if n==0: return ""
+ p=sp.alloc_bytes(n)
+ off=_copy(p,0,a)
+ _=_copy(p,off,b)
  p[0..n] as str
 
-join3(sp *Pool, a str, b str, d str) str uses alloc mem:
- ab=a.len+b.len; n=ab+d.len; assert(ab>=a.len&&n>=ab)
- if n == 0: return ""
- p = sp.alloc_bytes(n)
- off = _copy(p, 0, a)
- off = _copy(p, off, b)
- _=_copy(p, off, d)
+join3(sp *Pool,a str,b str,d str) str uses alloc mem:
+ ab=a.len+b.len;n=ab+d.len;assert(ab>=a.len&&n>=ab)
+ if n==0: return ""
+ p=sp.alloc_bytes(n)
+ off=_copy(p,0,a)
+ off=_copy(p,off,b)
+ _=_copy(p,off,d)
  p[0..n] as str
 
 fmt_u(sp *Pool,n uint) str uses alloc mem:
@@ -93,90 +97,90 @@ fmt_u(sp *Pool,n uint) str uses alloc mem:
 
 join_u(sp *Pool,a str,n uint) str uses alloc mem: join_su(sp,a,n,"")
 join_su(sp *Pool,a str,n uint,b str) str uses alloc mem:
- end=a.len+str.digits10(n); tot=end+b.len; assert(end>=a.len&&tot>=end)
+ end=a.len+str.digits10(n);tot=end+b.len;assert(end>=a.len&&tot>=end)
  p=sp.alloc_bytes(tot)
- _=_copy(p,0,a); _=str.fmt_u64(n,p[a.len..end]); _=_copy(p,end,b)
+ _=_copy(p,0,a);_=str.fmt_u64(n,p[a.len..end]);_=_copy(p,end,b)
  p[..tot] as str
 
 fnv1a_32(s str) uint:
- h = 0x811c9dc5
+ h=0x811c9dc5
  for b in s:
-  h = ((h ^ (b as uint)) * 0x01000193) & 0xffffffff
- if h == 0: 1 else: h
+  h=((h^(b as uint)) * 0x01000193) & 0xffffffff
+ if h==0: 1 else: h
 
-align_u(v uint, a uint) uint:
- if a <= 1: return v
- align_up(v, a)
+align_u(v uint,a uint) uint:
+ if a <=1: return v
+ align_up(v,a)
 
 is_upper(s str) bool:
- (s.len > 0 && 'A' <= s[0] <= 'Z') || (s.len > 1 && s[0] == '_' && 'A' <= s[1] <= 'Z')
+ (s.len > 0&&'A' <=s[0] <='Z')||(s.len > 1&&s[0]=='_'&&'A' <=s[1] <='Z')
 
 is_priv(s str) bool:
- s.len > 0 && s[0] == '_'
+ s.len > 0&&s[0]=='_'
 
 is_scalar_name(s str) bool:
- n = s.len
- if n < 2 || n > 5: return false
- b = s[0]
- if n == 2: s[1] == '8' && (b == 'u' || b == 'i')
- elif n == 3:
-  if b == 'u': s == "u64" || s == "u32" || s == "u16"
-  elif b == 'i': s == "int" || s == "i64" || s == "i32" || s == "i16"
-  elif b == 'f': s == "f64" || s == "f32"
-  else: s == "str"
- elif n == 4:
-  if b == 'u': s == "uint" elif b == 'b': s == "bool" || s == "byte" elif b == 'w': s == "word" elif b == 'v': s == "void" else: s == "half"
- elif b == 'b': s == "bytes"
- elif b == 'u': s == "usize"
- else: s == "isize"
+ n=s.len
+ if n < 2||n > 5: return false
+ b=s[0]
+ if n==2: s[1]=='8'&&(b=='u'||b=='i')
+ elif n==3:
+  if b=='u': s=="u64"||s=="u32"||s=="u16"
+  elif b=='i': s=="int"||s=="i64"||s=="i32"||s=="i16"
+  elif b=='f': s=="f64"||s=="f32"
+  else: s=="str"
+ elif n==4:
+  if b=='u': s=="uint" elif b=='b': s=="bool"||s=="byte" elif b=='w': s=="word" elif b=='v': s=="void" else: s=="half"
+ elif b=='b': s=="bytes"
+ elif b=='u': s=="usize"
+ else: s=="isize"
 
-str_lt(a str, b str) bool: str.cmp(a, b) < 0
+str_lt(a str,b str) bool: str.cmp(a,b) < 0
 
 sort_strs(v *Vec<str>): sort.sort_str(v[..])
 
 dedup_strs(v *Vec<str>):
- if v.len <= 1: return
- w = 1
+ if v.len <=1: return
+ w=1
  for i in 1..v.len:
-  if v[i] != v[w - 1]:
-   v[w] = v[i]
+  if v[i]!=v[w - 1]:
+   v[w]=v[i]
    w++
  v.truncate(w)
 
 _is_clean_path(p str) bool:
- if p.len == 0: return false
- if p.len == 1: return true
- if p[p.len - 1] == '/': return false
- i = if p[0] == '/': 1 else: 0
+ if p.len==0: return false
+ if p.len==1: return true
+ if p[p.len - 1]=='/': return false
+ i=if p[0]=='/': 1 else: 0
  while i < p.len:
-  c = p[i]
-  if c == '/': return false
-  if c == '.' && (i + 1 == p.len || p[i + 1] == '/' || (p[i + 1] == '.' && (i + 2 == p.len || p[i + 2] == '/'))): return false
-  while i < p.len && p[i] != '/': i++
+  c=p[i]
+  if c=='/': return false
+  if c=='.'&&(i+1==p.len||p[i+1]=='/'||(p[i+1]=='.'&&(i+2==p.len||p[i+2]=='/'))): return false
+  while i < p.len&&p[i]!='/': i++
   if i < p.len: i++
  true
 
-norm_path(sp *Pool, p str) str uses alloc:
+norm_path(sp *Pool,p str) str uses alloc:
  if _is_clean_path(p): return sp.dup(p)
- b = path.norm(p)
+ b=path.norm(p)
  sp.take(&b)
 
-path_base(p str) str: if p.len > 0 && p[p.len - 1] == '/': "" else: path.base(p)
+path_base(p str) str: if p.len > 0&&p[p.len - 1]=='/': "" else: path.base(p)
 
-_write_mi(p *byte, mi uint, name str) str uses mem:
- v = mi
- memcpy(p, (&v) as const *byte, 8)
- n = name.len
- if n > 0: memcpy((p as uint + 8) as *byte, name.ptr, n)
- p[0..(8 + n)] as str
+_write_mi(p *byte,mi uint,name str) str uses mem:
+ v=mi
+ memcpy(p,(&v) as const *byte,8)
+ n=name.len
+ if n > 0: memcpy((p as uint+8) as *byte,name.ptr,n)
+ p[0..(8+n)] as str
 
-key_mi(sp *Pool, mi uint, name str) str uses alloc mem:
- _write_mi(sp.alloc_bytes(8 + name.len), mi, name)
+key_mi(sp *Pool,mi uint,name str) str uses alloc mem:
+ _write_mi(sp.alloc_bytes(8+name.len),mi,name)
 
-key_mi_buf(buf []byte, mi uint, name str, sp *Pool) str uses alloc mem:
- if buf.len >= 8 && name.len <= buf.len - 8:
-  return _write_mi(buf.ptr, mi, name)
- _write_mi(sp.alloc_bytes(8 + name.len), mi, name)
+key_mi_buf(buf []byte,mi uint,name str,sp *Pool) str uses alloc mem:
+ if buf.len>=8&&name.len <=buf.len - 8:
+  return _write_mi(buf.ptr,mi,name)
+ _write_mi(sp.alloc_bytes(8+name.len),mi,name)
 
 // A lookup borrows a module key only until the next lookup.
 pkg struct LookupKey: buf byte[128],spill Buf
@@ -188,34 +192,36 @@ pkg LookupKey.make(mi uint,name str) str uses alloc mem:
  spill.reserve(n)
  _write_mi(spill.ptr,mi,name)
 
-key_mi2(sp *Pool, mi uint, a str, b str) str uses alloc mem:
- first=9+a.len; tot=first+b.len; assert(first>=a.len&&tot>=first)
+key_mi2(sp *Pool,mi uint,a str,b str) str uses alloc mem:
+ first=9+a.len;tot=first+b.len;assert(first>=a.len&&tot>=first)
  p=sp.alloc_bytes(tot)
- off=_write_mi(p,mi,a).len; p[off]='.'
+ off=_write_mi(p,mi,a).len;p[off]='.'
  _=_copy(p,off+1,b)
  p[..tot] as str
 
 // Escape ASCII/C1 control bytes and Unicode bidi overrides before writing diagnostics to a terminal.
-push_term_esc(sb *str.Buf, s str) uses alloc:
- hex="0123456789abcdef"; i=0; st=0
+push_term_esc(sb *str.Buf,s str) uses alloc:
+ hex="0123456789abcdef";i=0;st=0
  while i<s.len:
   c=s[i]
-  if c>=0x20 && c<0x7f { i++; continue }
-  if c>=0xc2 && c<0xf5:
+  if c>=0x20&&c<0x7f {i++;continue}
+  if c>=0xc2&&c<0xf5:
    n=if c<0xe0: 2 elif c<0xf0: 3 else: 4
-   if i+n<=s.len && (s[i+1]&0xc0)==0x80 && (n<3 || (s[i+2]&0xc0)==0x80) && (n<4 || (s[i+3]&0xc0)==0x80):
-    cp=if n==2: ((c as uint&31)<<6)|(s[i+1] as uint&63) elif n==3: ((c as uint&15)<<12)|((s[i+1] as uint&63)<<6)|(s[i+2] as uint&63) else: ((c as uint&7)<<18)|((s[i+1] as uint&63)<<12)|((s[i+2] as uint&63)<<6)|(s[i+3] as uint&63)
-    valid=if n==2: true elif n==3: cp>=0x800 && !(0xd800<=cp<=0xdfff) else: 0x10000<=cp<=0x10ffff
+   if i+n<=s.len&&(s[i+1]&0xc0)==0x80&&(n<3||(s[i+2]&0xc0)==0x80)&&(n<4||(s[i+3]&0xc0)==0x80):
+    cp=if n==2: ((c as uint&31)<<6)|(s[i+1] as uint&63)
+    elif n==3: ((c as uint&15)<<12)|((s[i+1] as uint&63)<<6)|(s[i+2] as uint&63)
+    else: ((c as uint&7)<<18)|((s[i+1] as uint&63)<<12)|((s[i+2] as uint&63)<<6)|(s[i+3] as uint&63)
+    valid=if n==2: true elif n==3: cp>=0x800&&!(0xd800<=cp<=0xdfff) else: 0x10000<=cp<=0x10ffff
     if valid:
-     esc=(n==2 && (cp<=0x9f || cp==0x61c)) || (n==3 && (cp in 0x200e,0x200f || 0x202a<=cp<=0x202e || 0x2066<=cp<=0x2069))
-     if !esc { i+=n; continue }
+     esc=(n==2&&(cp<=0x9f||cp==0x61c))||(n==3&&(cp in 0x200e,0x200f||0x202a<=cp<=0x202e||0x2066<=cp<=0x2069))
+     if !esc {i+=n;continue}
      if i>st: sb.push(s[st..i])
-     if cp<=0x9f { sb.push("\\x"); sb.push_byte(hex[cp>>4]); sb.push_byte(hex[cp&15]) }
-     else { sb.push("\\u{"); sb.push_hex(cp); sb.push_byte('}') }
-     i+=n; st=i; continue
+     if cp<=0x9f {sb.push("\\x");sb.push_byte(hex[cp>>4]);sb.push_byte(hex[cp&15])}
+     else {sb.push("\\u{");sb.push_hex(cp);sb.push_byte('}')}
+     i+=n;st=i;continue
   if i>st: sb.push(s[st..i])
   if c=='\n': sb.push("\\n") elif c=='\r': sb.push("\\r") elif c=='\t': sb.push("\\t")
-  elif c<0x20 || c==0x7f || (0x80<=c<=0x9f) { sb.push("\\x"); sb.push_byte(hex[c>>4]); sb.push_byte(hex[c&15]) }
+  elif c<0x20||c==0x7f||(0x80<=c<=0x9f) {sb.push("\\x");sb.push_byte(hex[c>>4]);sb.push_byte(hex[c&15])}
   else: sb.push_byte(c)
-  i++; st=i
+  i++;st=i
  if st<s.len: sb.push(s[st..])

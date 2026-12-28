@@ -1,0 +1,22 @@
+import pool: CHUNK_SZ,pool_new
+
+test "pool rewind restores the bump chunk after adopting a buffer":
+ use sp=pool_new()
+ first=sp.alloc_bytes(1) as uint
+ use buf=str.buf_new()
+ buf.push("kept")
+ _=sp.adopt_buf(&buf)
+ point=sp.mark()
+ _=sp.alloc_bytes(CHUNK_SZ)
+ sp.rewind(point)
+ assert((sp.alloc_bytes(1) as uint)==first+1)
+
+test "pool rewind preserves the absence of a bump chunk":
+ use sp=pool_new()
+ use buf=str.buf_new()
+ buf.push("kept")
+ _=sp.adopt_buf(&buf)
+ point=sp.mark()
+ _=sp.alloc_bytes(1)
+ sp.rewind(point)
+ assert((sp.cur as uint)==0&&sp.used==0&&sp.cap==0)
