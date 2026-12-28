@@ -11,15 +11,23 @@ _generics(use v *View,start,n uint,receiver bool=false) uses alloc:
  for i..n {if i>0: v.put(", ");v.put(tree.strs[start+i])}
  v.put(if lang==JS: ">" elif lang==GO&&!receiver: " any]" else: "]")
 
-_go_free_generics(use v *View,f FnDecl) uses alloc:
- v.put("[");first=true
- for i..f.rtp_n:
-  if !first: v.put(", ")
-  v.put(tree.strs[f.rtp_s+i]);v.put(" any");first=false
+_shared_type_param(ctx const *Ctx,f FnDecl) bool:
+ with ctx
  for i..f.tp_n:
-  if !first: v.put(", ")
-  v.put(tree.strs[f.tp_s+i]);v.put(" any");first=false
- v.put("]")
+  for j..f.rtp_n:
+   if strs[f.tp_s+i]==strs[f.rtp_s+j]: return true
+ false
+
+// Go infers the receiver's arguments after any explicit method arguments.
+_go_free_generics(use v *View,f FnDecl) uses alloc:
+ with tree
+ v.put("[")
+ for i..f.tp_n:
+  if i>0: v.put(", ")
+  v.put(strs[f.tp_s+i])
+ for i..f.rtp_n:
+  v.put(", ");view_scope.synthetic(v,strs[f.rtp_s+i])
+ v.put(" any]")
 
 _effects(use v *View,start,count uint) uses alloc:
  v.put("uses ")
@@ -37,6 +45,17 @@ _decl_effects(use v *View,start,count uint,after_comment bool=false) uses alloc:
  else: v.put(if after_comment: " · " else: " // ")
  _effects(v,start,count)
 
+// The receiver annotation already owns its written type parameter links.
+_js_method_generics(use v *View,f FnDecl) uses alloc:
+ with tree
+ v.put("<")
+ for i..f.rtp_n:
+  if i>0: v.put(", ")
+  view_scope.synthetic(v,strs[f.rtp_s+i])
+ for i..f.tp_n:
+  v.put(", ");v.put(strs[f.tp_s+i])
+ v.put(">")
+
 _fn(use v *View,f FnDecl,fi uint,tokens const *Vec<tok.Tok>):
  with tree
  return_ty=f.ret
@@ -47,6 +66,7 @@ _fn(use v *View,f FnDecl,fi uint,tokens const *Vec<tok.Tok>):
   for i..f.par_n: if params[f.par_s+i].name=="self":
    method_self=view_names.local(v,tokens,"self")
    break
+ if lang!=PY&&f.rtp_n>0&&_shared_type_param(tree,f) {raw=true;return}
  free_method=lang==GO&&receiver.len>0&&f.tp_n>0
  optional_result=f.ret!=NO&&tys[f.ret].kind==TE_OPT
  v.put(v.style("def ","function ","func "))
@@ -57,7 +77,8 @@ _fn(use v *View,f FnDecl,fi uint,tokens const *Vec<tok.Tok>):
    v.put(") ")
   if lang==JS&&f.recv.len>0&&f.name=="close": view_js_cleanup.declaration_name(v,f,fi)
   else: v.put(f.name)
-  _generics(v,f.tp_s,f.tp_n)
+  if lang==JS&&f.rtp_n>0: _js_method_generics(v,f)
+  else: _generics(v,f.tp_s,f.tp_n)
  v.put("(")
  if !free_method: v.hint(view_layout.ARGS)
  leading=free_method||receiver.len>0&&lang!=GO

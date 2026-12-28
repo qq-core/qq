@@ -1,6 +1,70 @@
 const assert = require('node:assert/strict')
 
+function genericReceiver(read, preview, style) {
+  const fixture = `// Receiver and method type parameters 🧩
+struct Pair<L,R>:
+ left L
+ right R
+Pair<L,R>.first() L: left
+Pair<L,R>.take<U>(fallback U) U: fallback
+identity<T>(value T) T: value
+struct Flag<class>: active class
+Flag<class>.visible() bool: true
+main() uses io:
+ pair=Pair<int,bool>{left=17,right=true}
+ print_i(pair.first())
+ print_u(pair.take<uint>(23))
+`
+  const sharedName = 'struct Box<T>: value T\nBox<T>.take<T>(value T) T: value\n'
+  for (const eol of ['\n', '\r\n']) {
+    const sourceWithSharedName = sharedName.replaceAll('\n', eol)
+    const { sites: sharedSites, ...sharedView } = read(sourceWithSharedName, style)
+    assert.ok(sharedView.mixed && !sharedView.paused, sharedView.text)
+    assert.deepEqual(preview(sourceWithSharedName, style), sharedView)
+    const original = '// qq | Box<T>.take<T>(value T) T: value'
+    const row = sharedView.text.split('\n').indexOf(original)
+    assert.equal(sharedView.lines[row], 2)
+    const sharedMethod = sharedSites.find(site => site.start === sourceWithSharedName.indexOf('take'))
+    assert.ok(sharedMethod, sharedView.text)
+    assert.equal(sharedMethod.value, 'take')
+    assert.equal(sharedMethod.at, sharedView.text.indexOf('take'))
+    const source = fixture.replaceAll('\n', eol)
+    const { sites, ...view } = read(source, style)
+    assert.ok(!view.mixed && !view.paused, view.text)
+    assert.deepEqual(preview(source, style), view)
+    const { text, lines } = view
+    if (style === 3) {
+      assert.match(text, /func qq_Pair_take\[U, L, R any\]\(self \*Pair\[L, R\]/)
+      assert.match(text, /qq_Pair_take\[uint\]\(&pair, 23\)/)
+      const start = source.indexOf('Pair<L,R>.take')
+      const at = text.indexOf('Pair[L, R]', text.indexOf('func qq_Pair_take'))
+      for (const [offset, column] of [[5, 5], [7, 8]]) {
+        const hits = sites.filter(site => site.start === start + offset)
+        assert.deepEqual(hits.map(site => site.at), [at + column])
+        assert.equal(lines[text.slice(0, at).split('\n').length - 1], source.slice(0, start).split('\n').length)
+      }
+      continue
+    }
+    for (const [method, typeNames] of [['first', '<L, R>'], ['take', '<L, R, U>']]) {
+      const receiver = text.indexOf('function ' + method + typeNames + '(this: Pair<L, R>')
+      assert.ok(receiver >= 0, text)
+      const typeStart = receiver + ('function ' + method + '<').length
+      const at = text.indexOf('Pair<L, R>', receiver)
+      const start = source.lastIndexOf('Pair<L,R>', source.indexOf('.' + method))
+      for (const [offset, column] of [[5, 5], [7, 8]]) {
+        const hits = sites.filter(site => site.start === start + offset)
+        assert.deepEqual(hits.map(site => site.at), [at + column])
+        assert.equal(lines[text.slice(0, at).split('\n').length - 1], source.slice(0, start).split('\n').length)
+      }
+      assert.equal(sites.some(site => site.at >= typeStart && site.at < typeStart + 4), false)
+    }
+    assert.match(text, /function identity<T>\(value: T\): T/)
+    assert.ok(text.includes("function visible<$class>(this: Flag<$class>): boolean"), text)
+  }
+}
+
 module.exports = function (read, preview, style) {
+  if (style !== 1) genericReceiver(read, preview, style)
   const source = `score( // options )
  left,right uint, // pair
 
