@@ -42,11 +42,16 @@ pkg getter_allows_cleanup(facts const *Facts,fid uint) bool:
    return ((f.close_p|f.glob_p)&1)==0&&!f.glob_all
  false
 
+_unwrap_opt(sm const *Sema,ty uint) uint:
+ c=ty
+ while c!=NO&&c<sm.tys.len&&sm.tys[c].kind==K_OPT: c=sm.tys[c].a
+ c
+
 // A public standard builder returns its buffer by value, even across branches.
 _buf_result(sm *Sema,fid,ty uint,receiver uint=NO) bool:
  if ty==NO||sm.tys[ty].kind!=K_STRUCT||sm.structs[sm.tys[ty].a].name!="Buf"||sm.vec_buf_elem(ty)!=T_U8: return false
  f=&sm.fns[fid]
- if f.ret!=ty||f.recv!=receiver||f.is_priv||!sm.ctx.mods[f.module].is_std: return false
+ if _unwrap_opt(sm,f.ret)!=ty||f.recv!=receiver||f.is_priv||!sm.ctx.mods[f.module].is_std: return false
  start=f.par_s;n=f.par_n
  for i..n:
   p=sm.fparams[start+i].ty
@@ -129,8 +134,9 @@ _local_constructor(sm *Sema,fid uint) uint:
 // Fresh storage producers use standard constructors and non-owning inputs.
 _fresh_storage_fn(sm *Sema,facts const *Facts,fid uint,seen *Vec<uint>) bool uses alloc:
  f=sm.fns[fid]
- if f.ret==NO||sm.is_ptr(f.ret)||sm.vec_buf_elem(f.ret)==NO: return false
- if _buf_result(sm,fid,f.ret)||safety_field.storage_constructor(sm,f.ret,fid): return true
+ ret_ty=_unwrap_opt(sm,f.ret)
+ if ret_ty==NO||sm.is_ptr(ret_ty)||sm.vec_buf_elem(ret_ty)==NO: return false
+ if _buf_result(sm,fid,ret_ty)||safety_field.storage_constructor(sm,ret_ty,fid): return true
  if seen.len>=16||safety_util.has_u(seen,fid): return false
  if f.has_trust||f.has_arena_trust||f.calls_extern||((f.decl_eff|f.inf_eff) & (EFF_MEM|EFF_STATE))!=0: return false
  rf=0
@@ -147,7 +153,7 @@ _fresh_storage_fn(sm *Sema,facts const *Facts,fid uint,seen *Vec<uint>) bool use
   while edge!=NO:
    e=facts.edges[edge];edge=e.next
    if e.by_type: continue
-   if sm.fns[e.callee].ret==f.ret:
+   if _unwrap_opt(sm,sm.fns[e.callee].ret)==ret_ty:
     if !_fresh_storage_fn(sm,facts,e.callee,seen) {_=seen.pop();return false}
     found=true
  _=seen.pop();found
@@ -231,7 +237,9 @@ pkg fresh_base(sm *Sema,facts const *Facts,base uint,storage bool,length bool=fa
   f=&sm.fns[cr1]
   if f.recv!=NO: return false
   n=f.body_n;start=f.body_s;fid=cr1
-  if storage&&(_buf_result(sm,fid,sm.einfo[base].ty)||safety_field.fresh_storage(sm,fid,sm.einfo[base].ty)): return true
+  if storage:
+   base_ty=_unwrap_opt(sm,sm.einfo[base].ty)
+   if _buf_result(sm,fid,base_ty)||safety_field.fresh_storage(sm,fid,base_ty): return true
   if n==1:
    only=sm.ctx.stmts[sm.ctx.ids[start]]
    if only.kind==SK_FAIL: return drop_snapshot.simple_failure(sm,only.a)

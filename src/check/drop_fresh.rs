@@ -131,11 +131,18 @@ impl Checker<'_> {
             if !super::fstr::may_exit(arena, *callee) && !args.iter().any(|a| super::fstr::may_exit(arena, a.value)))
     }
 
+    fn unwrap_opt(&self, mut ty: TyId) -> TyId {
+        while ty != NO_TY && let Ty::Opt(inner) = *self.types.get(ty) { ty = inner; }
+        ty
+    }
+
     // Require a standard constructor, returned directly or via a local with
     // only standard pushes. An early return in an argument can bypass it.
     fn fresh_storage(&self, arena: &Arena, f: FnId) -> bool {
         let fi = f.0 as usize;
-        let Some((sid, false, _)) = self.vec_buf_elem(self.fns[fi].ret) else { return false };
+        let ret_ty = self.unwrap_opt(self.fns[fi].ret);
+        if ret_ty == NO_TY { return false; }
+        let Some((sid, false, _)) = self.vec_buf_elem(ret_ty) else { return false };
         if self.buf_result(f, sid, None) || self.storage_constructor(sid, f) { return true; }
         let [prefix @ .., last] = self.fn_bodies[fi].4.as_slice() else { return false };
         let (Stmt::Expr(ret) | Stmt::Return(Some(ret))) = *arena.get_stmt(*last).0 else { return false };
@@ -145,7 +152,7 @@ impl Checker<'_> {
         };
         let Some(init) = init else { return false };
         let Some(ctor) = self.free_call(init) else { return false };
-        if self.fns[ctor.0 as usize].ret != self.fns[fi].ret
+        if self.fns[ctor.0 as usize].ret != ret_ty
             || !self.storage_constructor(sid, ctor) || !Self::simple_call(arena, init) {
             return false;
         }
@@ -188,7 +195,9 @@ impl Checker<'_> {
     fn fresh_storage_fn(&self, f: FnId, sum: &impl FreshOwnerFacts, seen: &mut Vec<FnId>) -> bool {
         let fi = f.0 as usize;
         let sig = &self.fns[fi];
-        let Some((sid, false, _)) = self.vec_buf_elem(sig.ret) else { return false };
+        let ret_ty = self.unwrap_opt(sig.ret);
+        if ret_ty == NO_TY { return false; }
+        let Some((sid, false, _)) = self.vec_buf_elem(ret_ty) else { return false };
         if self.buf_result(f, sid, None) || self.storage_constructor(sid, f) { return true; }
         if seen.len() >= 16 || seen.contains(&f) { return false; }
         let effects = sig.declared_effects.0 | sig.inferred_effects.0;
@@ -215,7 +224,7 @@ impl Checker<'_> {
         let mut found = false;
         for &(ci, _, kind) in &self.eff_callees[fi] {
             if matches!(kind, super::effects::EdgeKind::TypeDependent) { continue; }
-            if self.fns[ci].ret == sig.ret {
+            if self.unwrap_opt(self.fns[ci].ret) == ret_ty {
                 if !self.fresh_storage_fn(FnId(ci as u32), sum, seen) { seen.pop(); return false; }
                 found = true;
             }

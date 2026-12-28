@@ -432,18 +432,20 @@ simple_call(sm *Sema,id uint) bool:
 // Return a standard allocation directly or via a local with simple pushes.
 // An early return in any argument could otherwise bypass construction.
 fresh_storage(sm *Sema,fid,ty uint) bool:
- f=&sm.fns[fid];start=f.body_s;n=f.body_n
- if f.ret!=ty: return false
- if storage_constructor(sm,ty,fid): return true
+ f=&sm.fns[fid];start=f.body_s;n=f.body_n;fret=f.ret
+ want=if ty==NO: NO else: sm.unwrap_opts(ty)
+ ret_ty=if fret==NO: NO else: sm.unwrap_opts(fret)
+ if want==NO||sm.tys[want].kind!=K_STRUCT||sm.vec_buf_elem(want)==NO||ret_ty!=want: return false
+ if storage_constructor(sm,want,fid): return true
  if n==0: return false
  last=sm.ctx.stmts[sm.ctx.ids[start+n - 1]]
  if !(last.kind in SK_EXPR,SK_RETURN)||last.a==NO: return false
  init=if n==1: safety_util.getter_result(sm,fid) else: safety_util.local_init(sm,sm.ctx.ids[start],last.a)
- if init==NO||sm.einfo[init].ty!=ty||!simple_call(sm,init): return false
+ if init==NO||sm.einfo[init].ty!=want||!simple_call(sm,init): return false
  ctor=sm.einfo[sm.ctx.exprs[init].a]
- if ctor.rk!=RK_FN||!storage_constructor(sm,ty,ctor.r1): return false
+ if ctor.rk!=RK_FN||!storage_constructor(sm,want,ctor.r1): return false
  if n==1: return true
- sid=sm.tys[ty].a
+ sid=sm.tys[want].a
  for i in 1..n - 1:
   st=sm.ctx.stmts[sm.ctx.ids[start+i]]
   if st.kind!=SK_EXPR||!simple_call(sm,st.a): return false
