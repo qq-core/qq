@@ -1,11 +1,14 @@
-/// Display thread capabilities for concrete public type declarations.
-import ast.*;import tys.*
+/// Display thread capabilities for public types.
+import ast.*;import pool.*;import tok.*;import tys.*
+
+_labels(sm *Sema,ty uint) str uses alloc mem:
+ send,shared=scfg_split.thread_capabilities(sm,ty)
+ if shared: "Send, Sync" elif send: "Send" else: ""
 
 pkg labels(sm *Sema,mi uint,dl Decl) str uses alloc mem:
  if !(dl.kind in DK_STRUCT,DK_ENUM)||dl.b!=0||dl.is_opaque: return ""
  ty=sm.lookup_user_ty(mi,dl.name)
- send,shared=scfg_split.thread_capabilities(sm,ty)
- if shared: "Send, Sync" elif send: "Send" else: ""
+ _labels(sm,ty)
 
 pkg append(sm *Sema,mi uint,dl Decl,out *Buf) uses alloc mem:
  badge=labels(sm,mi,dl)
@@ -13,3 +16,110 @@ pkg append(sm *Sema,mi uint,dl Decl,out *Buf) uses alloc mem:
   out.push(" [")
   out.push(badge)
   out.push_byte(']')
+
+pkg add_type_roots(ctx *Ctx,sp *Pool,raw,sdk str,seen *map.StrMap,files *Vec<str>) uses io alloc mem:
+ if sdk.len==0: return
+ silent=ctx.silent;errors=ctx.errs
+ ctx.silent=true
+ defer {ctx.silent=silent;ctx.errs=errors}
+ use tokens=lex.lex_vec(ctx,NO,raw)
+ if ctx.errs!=errors: return
+ for i,t in tokens:
+  if t.kind!=TK_IDENT: continue
+  name=(if i+1<tokens.len&&tokens[i+1].kind==TK_DOT: t.text
+   elif t.text=="Vec": "vec" elif t.text=="Buf": "str" else: "")
+  if !source_identifier(name)||is_priv(name)||seen.has(name): continue
+  seen.set(sp.dup(name),1)
+  file=join2(sp,pkg_cache.join_raw(sp,sdk,name),".qq")
+  if fs.is_file(file): files.push(file)
+
+// Resolve selectors from outside the SDK so private types and constants stay private.
+pkg type_scope(ctx *Ctx,sp *Pool) uint uses alloc mem:
+ first=ctx.imports.len
+ scope=ctx.mods.len
+ // Shadow the loader's fallback aliases before adding real SDK imports.
+ for i..scope:
+  name=sp.dup(ctx.mods[i].name)
+  if source_identifier(name): ctx.imports.push(Import{alias=name target=scope})
+ for i..scope:
+  m=ctx.mods[i]
+  if !m.is_std: continue
+  path=sp.dup(ctx.files[m.file].sdk_name)
+  if !str.starts_with(path,"std/")||str.contains(path[4..],"/"): continue
+  name=str.path_stem(path)
+  if !source_identifier(name)||is_priv(name): continue
+  ctx.imports.push(Import{=path alias=name target=i})
+ fi=ctx.files.len
+ name="<doc:types>"
+ ctx.files.push(File{path=name})
+ ctx.mods.push(Mod{=name file=fi imp_s=first imp_n=ctx.imports.len-first decl_s=ctx.decls.len})
+ scope
+
+// Lazy generic layout can retain an error type after the resolver returns.
+_resolved(sm *Sema,ty uint,seen *Vec<uint>) bool uses alloc:
+ if ty==NO||ty==T_ERR: return false
+ if safety_util.has_u(seen,ty): return true
+ seen.push(ty)
+ t=sm.tys[ty]
+ if t.kind in K_PTR,K_SLICE,K_OPT,K_ARRAY: return _resolved(sm,t.a,seen)
+ if t.kind in K_FNPTR,K_CLOSURE:
+  if c=borrowed_call.contract(sm,ty):
+   for i..c.n: if !_resolved(sm,err_payload.ty(sm,c.start+i),seen): return false
+  rt=if t.kind==K_CLOSURE: clos_ret(t) else: t.c
+  if !_resolved(sm,rt,seen): return false
+  for i..t.b: if !_resolved(sm,sm.tids[t.a+i],seen): return false
+ if t.kind==K_STRUCT:
+  sig=erased.signature(sm,ty)
+  if sig!=NO&&!_resolved(sm,sig,seen): return false
+  if c=erased.contract(sm,ty):
+   for i..c.n: if !_resolved(sm,err_payload.ty(sm,c.start+i),seen): return false
+  s=sm.structs[t.a]
+  for i in s.orig_s..s.orig_s+s.orig_n: if !_resolved(sm,sm.tids[i],seen): return false
+  for i in s.f_s..s.f_s+s.f_n: if !_resolved(sm,sm.sfields[i].ty,seen): return false
+ elif t.kind==K_ENUM:
+  e=sm.enums[t.a]
+  for i in e.orig_s..e.orig_s+e.orig_n: if !_resolved(sm,sm.tids[i],seen): return false
+  for i in e.v_s..e.v_s+e.v_n:
+   v=sm.evars[i]
+   for j in v.f_s..v.f_s+v.f_n: if !_resolved(sm,sm.vfields[j].ty,seen): return false
+ true
+
+_concrete_type(sm *Sema,mi,scope uint,dl Decl,raw str) uint uses io alloc mem:
+ errors=sm.ctx.errs;silent=sm.ctx.silent
+ sm.ctx.silent=true
+ defer {sm.ctx.errs=errors;sm.ctx.silent=silent}
+ use tokens=lex.lex_vec(sm.ctx,dl.file,raw)
+ if sm.ctx.errs!=errors: return NO
+ use scratch=prs.scratch_new()
+ p=prs.Parser{ctx=sm.ctx sc=&scratch file=dl.file toks=tokens[..]}
+ expr=p.parse_ty()
+ if !p.eat(tok.TK_NL)||!p.at(tok.TK_EOF)||sm.ctx.errs!=errors: return NO
+ t=sm.ctx.tys[expr]
+ if t.kind!=TE_GENERIC||t.s.len>0||t.s2!=dl.name||t.b!=dl.b: return NO
+ // The parser cannot produce this alias. Only the selected head can use it.
+ alias="<doc:target>"
+ sm.alias_map.set(key_mi(&sm.ctx.sp,scope,alias),mi)
+ sm.ctx.tys[expr].s=alias
+ ty=mono.resolve_ty(sm,scope,expr,0,0,dl.file,dl.line,dl.col,true)
+ if sm.ctx.errs!=errors: return NO
+ use seen=vec.new<uint>()
+ if _resolved(sm,ty,&seen): ty else: NO
+
+pkg append_symbol(sm *Sema,mi,scope,di uint,selector str,out *Buf) uses io alloc mem:
+ src=sm.ctx.decls[di]
+ if !(src.kind in DK_STRUCT,DK_ENUM)||src.is_opaque: return
+ use sp=pool_new()
+ dl=Decl{kind=src.kind b=src.b name=sp.dup(src.name) file=src.file line=src.line col=src.col}
+ if dl.b==0:
+  badge=labels(sm,mi,dl)
+  if badge.len>0: out.push(f"Thread safety: {badge}\n")
+  return
+ _,raw=str.split_once(selector,".") else return
+ if raw==dl.name: return
+ ty=if scope==NO: NO else: _concrete_type(sm,mi,scope,dl,raw)
+ if ty==NO:
+  out.push("Could not resolve the type arguments for thread safety. Verify the type with qq check.\n")
+  return
+ badge=_labels(sm,ty)
+ if badge.len>0: out.push(f"Thread safety: {badge} for {raw}\n")
+ else: out.push(f"Verify thread safety for {raw} with qq check.\n")

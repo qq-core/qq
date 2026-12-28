@@ -191,15 +191,25 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
   return status
  if !resolve_cli_files(sp,&files): return 2
  ctx=ctx_new();defer close_ctx_srcs(&ctx)
+ scoped=false;sdk=""
+ use type_roots=map.str_new()
+ requested=files.len
+ for i,q in queries:
+  if q.page||q.root==NO||q.recv.len>0: continue
+  _,raw=str.split_once(args[i],".") else continue
+  if !str.contains(raw,"<"): continue
+  if !scoped {sdk=find_cli_std_dir(sp);scoped=true}
+  doc_send_sync.add_type_roots(&ctx,sp,raw,sdk,&type_roots,&files)
  if !cli_sdk_hint.load_docs(sp,&ctx,&files): return 1
+ scope=if scoped: doc_send_sync.type_scope(&ctx,sp) else: NO
  sm=tys.sema_new(&ctx)
  base=chk.Baseline{sum=safety_flow.empty_sum()}
  if wants_receivers: chk.check_into(&sm,false,false,false,0,base=&base)
  else: chk.check_into(&sm,false,false,false,0)
  if ctx.errs>0: return 1
  win=source_path.windows(&files)
- use modules=vec.with_cap<uint>(files.len)
- for f in files: modules.push(_module(&sm,sp,source_path.input(sp,f,win)))
+ use modules=vec.with_cap<uint>(requested)
+ for i..requested: modules.push(_module(&sm,sp,source_path.input(sp,files[i],win)))
  use comments=doc_comments.Cache{};use page=Buf{};use shown=map.u64_new()
  use facts=if base.valid: validate_facts.from_legacy(&sm,&base.sum) else: validate_facts.ValidationFacts{}
  for i,arg in args:
@@ -221,7 +231,7 @@ _run_batch(sp *Pool,args const []str,exact const []bool,compact bool) int uses i
   if mi<sm.ctx.mods.len&&!sm.ctx.mods[mi].is_std: mi=NO
   hit=_select(&sm,q,arg,mi) else {status=2;continue}
   if heading: io.println(arg)
-  if hit.member==NO: _render(&sm,mi,hit.decl,&facts,&comments,str.contains(arg,"<"))
+  if hit.member==NO: _render(&sm,mi,hit.decl,scope,&facts,&comments,sp,arg)
   else: _render_member(sm.ctx,hit,&comments)
  status
 
@@ -321,8 +331,8 @@ _render_member(ctx const *Ctx,hit Selected,comments *doc_comments.Cache) uses io
   _push_docs(ctx,dl.file,im.line,im.col,&out,comments)
  io.println(out.as_str())
 
-_render(sm *tys.Sema,mi,di uint,facts const *validate_facts.ValidationFacts,
- comments *doc_comments.Cache,has_type_args bool) uses io alloc mem:
+_render(sm *tys.Sema,mi,di,scope uint,facts const *validate_facts.ValidationFacts,
+ comments *doc_comments.Cache,sp *Pool,selector str) uses io alloc mem:
  dl=sm.ctx.decls[di]
  if dl.file!=sm.ctx.mods[mi].file:
   recv=if dl.kind==DK_FN: sm.ctx.fndecls[dl.a].recv else: ""
@@ -330,7 +340,7 @@ _render(sm *tys.Sema,mi,di uint,facts const *validate_facts.ValidationFacts,
  sig=Buf{}; out=Buf{}; effects=Buf{}; errs=Buf{}; generic=false
  if dl.kind==DK_FN:
   fd=sm.ctx.fndecls[dl.a]
-  generic=has_type_args&&(fd.rtp_n>0||fd.tp_n>0)
+  generic=(fd.rtp_n>0||fd.tp_n>0)&&str.contains(selector,"<")
   _signature(sm,mi,dl.a,&sig)
   // The signature can be generic while a checked instance has effects from its type arguments.
   declared=0
@@ -341,15 +351,17 @@ _render(sm *tys.Sema,mi,di uint,facts const *validate_facts.ValidationFacts,
  elif dl.kind in DK_CONST,DK_GLOBAL: _=sigs.fmt_decl_sig_to(sm,mi,dl,true,true,&sig)
  else: _=doc.fmt_ast_decl_to(sm.ctx,dl,true,&sig)
  out.push(f"Signature: {sig.as_str()}\n")
- badge=doc_send_sync.labels(sm,mi,dl)
- if badge.len>0: out.push(f"Thread safety: {badge}\n")
+ doc_send_sync.append_symbol(sm,mi,scope,di,selector,&out)
+ dl=sm.ctx.decls[di]
  if effects.len>0: out.push(f"Effects: {effects.as_str()}\n")
  if generic: out.push("This card shows the generic declaration. Verify call effects with qq check.\n")
  if errs.len>0: out.push(f"Error triggers: {errs.as_str()}\n")
  if dl.kind==DK_FN: doc_receiver.push(sm,mi,sm.ctx.fndecls[dl.a],&facts.constants,&out)
  if dl.kind==DK_STRUCT: _record_notes(sm,mi,dl,&out)
  _push_docs(sm.ctx,dl.file,dl.line,dl.col,&out,comments)
- if dl.kind in DK_STRUCT,DK_ENUM: _push_methods(sm,mi,dl.name,&out)
+ if dl.kind in DK_STRUCT,DK_ENUM:
+  recv=sp.dup(sm.ctx.decls[di].name)
+  _push_methods(sm,mi,recv,&out)
  io.println(out.as_str())
 
 /// An absent result leaves file options and output destinations with the file parser.

@@ -3,6 +3,7 @@
 """Check compact documentation routing for SDK symbols and literal sources."""
 
 import argparse
+import json
 from pathlib import Path
 import tempfile
 
@@ -34,6 +35,92 @@ def check_lookup_hint(compiler, sdk):
             or '<symbol>' in full or 'qq doc --compact --all' in full):
         raise AssertionError(full)
 
+
+def check_generic_thread_safety(compiler, sdk, local):
+    base = 'std/owned_map.OwnedStrMap'
+    capabilities = {'uint': 'Send, Sync', 'cell.NoSync': 'Send', 'str': '',
+                    'Vec<uint>': 'Send, Sync', 'fs.File': 'Send, Sync', 'uint[2+1]': 'Send, Sync'}
+    unresolved = ('vec.Vec<Missing>', 'uint,uint', '_Group', 'owned_map._Group',
+                  'uint[_INLINE_MAX]', 'uint[map_hash.MAX_CAP % 3]',
+                  'Fn(Missing) uint', 'Fn(uint) Missing', 'OwnedFn(Missing) uint')
+    selectors = (base, *(f'{base}<{arg}>' for arg in (*capabilities, *unresolved)))
+    for flags in ((), ('--compact',)):
+        result = run(compiler, sdk, 'doc', *flags, *selectors)
+        if result.returncode or result.stderr:
+            raise AssertionError(result)
+        cards = result.stdout.strip().split('\n\n')
+        if len(cards) != len(selectors):
+            raise AssertionError(result)
+        if 'Pass concrete type arguments' in cards[0] or 'Thread safety:' in cards[0]:
+            raise AssertionError(cards[0])
+        for arg, card in zip((*capabilities, *unresolved), cards[1:]):
+            label = capabilities.get(arg)
+            wanted = [f'Thread safety: {label} for OwnedStrMap<{arg}>'] if label else []
+            actual = [line for line in card.splitlines() if line.startswith('Thread safety:')]
+            if actual != wanted:
+                raise AssertionError((arg, wanted, card))
+            if ('Could not resolve the type arguments' in card) != (arg in unresolved):
+                raise AssertionError((arg, card))
+
+    file_type = f'{base}<fs.File>'
+    alone = run(compiler, sdk, 'doc', '--compact', file_type)
+    batch = run(compiler, sdk, 'doc', '--compact', 'std/fs.File', file_type)
+    if (alone.returncode or alone.stderr or batch.returncode or batch.stderr
+            or batch.stdout.rsplit(f'{file_type}\n', 1)[-1] != alone.stdout
+            or 'Thread safety: Send, Sync for OwnedStrMap<fs.File>' not in alone.stdout):
+        raise AssertionError((alone, batch))
+
+    # Ask the checker which of the same payloads may move or be read across threads.
+    source = local / 'thread_safety_probe.qq'
+    for arg in ('uint', 'cell.NoSync', 'str', 'fs.File'):
+        for ctor, required in (('shared_lock', 'Send'), ('shared', 'Sync')):
+            source.write_text('import std/owned_map\nimport std/par\nimport std/cell\nimport std/fs\n'
+                              'main() int uses io alloc sync:\n'
+                              f' use handle=par.{ctor}(owned_map.new<{arg}>())\n 0\n')
+            result = run(compiler, sdk, 'check', '--json', str(source))
+            supported = required in capabilities[arg].split(', ')
+            codes = [error['code'] for error in json.loads(result.stdout).get('errors', [])]
+            if result.stderr or (result.returncode, codes) != ((0, []) if supported else (1, ['E134'])):
+                raise AssertionError((arg, ctor, result))
+
+
+def check_generic_module_identity(compiler, sdk):
+    north, south = sdk / 'north', sdk / 'south'
+    for directory in (north, south):
+        directory.mkdir(exist_ok=True)
+    (north / 'dup.qq').write_text('struct Wrap<T>: value T, label str\nstruct Part: label str\n')
+    (south / 'dup.qq').write_text('struct Wrap<T>: value T\nenum Packet<T>: Empty, Item(T)\n')
+    (sdk / 'dup.qq').write_text('struct Part: value uint\n')
+    (north / 'ghost.qq').write_text('struct NestedOnly: value uint\n')
+    (sdk / 'forward.qq').write_text('pub import std/north/dup: Wrap\n')
+
+    cases = {
+        'std/north/dup.Wrap<uint>': ('', False),
+        'std/south/dup.Wrap<uint>': ('Send, Sync for Wrap<uint>', False),
+        'std/south/dup.Wrap<dup.Part>': ('Send, Sync for Wrap<dup.Part>', False),
+        'std/south/dup.Packet<uint>': ('Send, Sync for Packet<uint>', False),
+        'std/south/dup.Wrap<ghost.NestedOnly>': ('', True),
+        'std/north/ghost.NestedOnly': ('Send, Sync', False),
+        'std/forward.Wrap<uint>': ('', False),
+    }
+    selectors = tuple(cases)
+    for flags in ((), ('--compact',)):
+        cards = {}
+        for query, (badge, unresolved) in cases.items():
+            result = run(compiler, sdk, 'doc', *flags, query)
+            labels = [line for line in result.stdout.splitlines() if line.startswith('Thread safety:')]
+            expected = [f'Thread safety: {badge}'] if badge else []
+            if ((result.returncode, result.stderr, labels) != (0, '', expected)
+                    or ('Could not resolve the type arguments' in result.stdout) != unresolved):
+                raise AssertionError((query, result))
+            cards[query] = result.stdout
+        for order in (selectors, selectors[::-1]):
+            result = run(compiler, sdk, 'doc', *flags, *order)
+            expected = ''.join(f'{query}\n{cards[query]}' for query in order)
+            if (result.returncode, result.stderr, result.stdout) != (0, '', expected):
+                raise AssertionError((order, result))
+
+
 def check(qq, qqc, sdk, root):
     seed = seed_copy(root, qqc, forward_to=qq)
     local = root / 'local'
@@ -47,6 +134,8 @@ def check(qq, qqc, sdk, root):
     missing = 'std/regex.Regex.command_does_not_exist'
     for compiler in (qq, seed):
         check_lookup_hint(compiler, sdk)
+        check_generic_thread_safety(compiler, sdk, local)
+        check_generic_module_identity(compiler, local)
         for symbols in ((queries[0],), queries):
             plain = run(compiler, sdk, 'doc', *symbols)
             for pos in range(len(symbols) + 1):
@@ -154,7 +243,9 @@ struct Slot<T>: value T
         assert len(snippets) == len(selectors) + 1, result
         assert "Thread safety: Send, Sync\n" in snippets[0] + "\n", result
         assert "Thread safety: Send\n" in snippets[1] + "\n", result
-        assert all("Thread safety:" not in snippet for snippet in snippets[2:]), result
+        if ('Thread safety:' in snippets[2]
+                or 'Thread safety: Send for Cell<uint>' not in snippets[3].splitlines()):
+            raise AssertionError(result)
 
     params = ", ".join(f"argument_{i}" for i in range(70)) + " str"
     signature = f"iface Wide: send({params}) bool uses io sync"
