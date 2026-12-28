@@ -1,8 +1,9 @@
-"""Filesystem and receipt checks for qq-hash result records."""
+"""Publication, receipt checks and summaries for qq-hash results."""
 import hashlib
 import json
 import os
 import stat
+import statistics
 import struct
 import sys
 from pathlib import Path
@@ -202,3 +203,38 @@ def read_reports(work):
         return records
     finally:
         os.close(dir_fd)
+
+
+def validate_vmhwm(value, variant):
+    if value is None and variant == "edge":
+        return
+    if type(value) is not int or not 0 < value < 65_536:
+        raise ValueError("invalid VmHWM reading or 64 MiB limit exceeded")
+
+
+def print_summary(data, programs, modes):
+    print("language  " + "  ".join(f"{mode:>52}" for mode in modes))
+    print("          " + "  ".join(["   median ms      IQR ms  wait4 KiB    VmHWM KiB"] * len(modes)))
+    for name in programs:
+        cells = []
+        for mode in modes:
+            samples = [s for s in data["samples"] if s["binary"] == name and s["mode"] == mode]
+            q1, med, q3 = statistics.quantiles([s["ns"] / 1e6 for s in samples], n=4, method="inclusive")
+            peak = max(s["rss_kib"] for s in samples)
+            observed = data["vmhwm_kib"][name][mode]
+            cells.append(f"{med:12.3f}{q3-q1:12.3f}{peak:11}{observed or 'n/a':>13}")
+        print(f"{name:8}  " + "  ".join(cells))
+
+
+def print_preparation(prepared):
+    print(f"prepared_host={prepared['host']['cpu_model']} {prepared['host']['system']}")
+    print(f"compiler={prepared['qq_compiler']['version']} base={prepared['base']} "
+          f"compiler_sha256={prepared['qq_compiler']['sha256']}")
+    print(f"prod_o200k={prepared['prod_o200k']} test_o200k={prepared['test_o200k']}")
+    print(f"qq_pretty_prod_o200k={prepared['qq_pretty_prod_o200k']}")
+    print(f"o200k_tokenizer={prepared['tokenizer_version']}")
+    for name, row in prepared["binaries"].items():
+        if reference := row.get("reference_build"):
+            origin = reference["origin"]
+            build = origin["prepared_sha256"] if origin is not None else "unavailable"
+            print(f"{name} reused reference donor={reference['donor_sha256']} original_build={build}")

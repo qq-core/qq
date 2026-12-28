@@ -6,8 +6,8 @@ import json
 import os
 import re
 import random
-import statistics
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -234,7 +234,15 @@ def storage(root, output):
     return {"input_root": mount_identity(root), "output": mount_identity(output)}
 
 
+def checkpoint(pause):
+    if pause is not None and pause.exists():
+        print(f"qq-hash measurement paused by {pause}", file=sys.stderr)
+        raise SystemExit(os.EX_TEMPFAIL)
+
+
 def measure(args):
+    pause = getattr(args, "pause_file", None)
+    checkpoint(pause)
     work = args.work.resolve()
     if (not 1 <= args.workers <= 64 or len(args.cpus) != args.workers or
             len(set(args.cpus)) != len(args.cpus) or not set(args.cpus) <= os.sched_getaffinity(0)):
@@ -278,6 +286,7 @@ def measure(args):
         dst = Path(td) / "manifest"
         report["storage"] = storage(root, dst.parent)
         for name, mode in cases:
+            checkpoint(pause)
             dst.write_bytes(b"warmup")
             cmd = [work / "bin" / name, root, dst, str(args.workers), mode]
             # Match the timer’s inherited directory for relative runtime configuration.
@@ -285,10 +294,11 @@ def measure(args):
             if (done.returncode or done.stdout or done.stderr or not manifest_matches(dst, expected) or
                     list(Path(td).iterdir()) != [dst]):
                 raise AssertionError((name, mode, "warmup failed", done.stderr))
-            validate_vmhwm(peak, variant)
+            hash_report.validate_vmhwm(peak, variant)
             report["vmhwm_kib"].setdefault(name, {})[mode] = peak
         for round_no, row in enumerate(rows):
             for position, index in enumerate(row):
+                checkpoint(pause)
                 name, mode = cases[index]
                 dst.write_bytes(b"previous")
                 ns, rss, faults, evidence = run_binary(work, work / "bin" / name, root, dst, args.workers, mode,
@@ -301,6 +311,7 @@ def measure(args):
                 if siblings:
                     sample["sibling_counters"] = evidence
                 report["samples"].append(sample)
+        checkpoint(pause)
         if hash_isolation.read_topology(effective_cpus) != topology:
             raise ValueError("CPU topology changed during measurement")
         if storage(root, dst.parent) != report["storage"]:
@@ -313,31 +324,11 @@ def measure(args):
     verified_reference(work, info, variant)
     if args.require_isolation:
         hash_isolation.require_qualified(verdict, f"{variant}-w{args.workers}")
+    checkpoint(pause)
     result_name = hash_report.write_report(work, report)
     print(work / "results" / result_name)
     if hash_isolation.announce(verdict):
-        print_summary(report)
-
-
-def print_summary(data):
-    print("language  " + "  ".join(f"{mode:>52}" for mode in MODES))
-    print("          " + "  ".join(["   median ms      IQR ms  wait4 KiB    VmHWM KiB"] * len(MODES)))
-    for name in GROUPS[data["group"]]:
-        cells = []
-        for mode in MODES:
-            samples = [s for s in data["samples"] if s["binary"] == name and s["mode"] == mode]
-            q1, med, q3 = statistics.quantiles([s["ns"] / 1e6 for s in samples], n=4, method="inclusive")
-            peak = max(s["rss_kib"] for s in samples)
-            observed = data["vmhwm_kib"][name][mode]
-            cells.append(f"{med:12.3f}{q3-q1:12.3f}{peak:11}{observed or 'n/a':>13}")
-        print(f"{name:8}  " + "  ".join(cells))
-
-
-def validate_vmhwm(value, variant):
-    if value is None and variant == "edge":
-        return
-    if type(value) is not int or not 0 < value < 65_536:
-        raise ValueError("invalid VmHWM reading or 64 MiB limit exceeded")
+        hash_report.print_summary(report, programs, MODES)
 
 
 def validate_sample_coverage(data):
@@ -370,7 +361,7 @@ def validate_sample_coverage(data):
         if not isinstance(readings, dict) or set(readings) != set(MODES):
             raise ValueError("missing VmHWM measurements")
         for value in readings.values():
-            validate_vmhwm(value, data["variant"])
+            hash_report.validate_vmhwm(value, data["variant"])
     if (not isinstance(cpus, list) or len(cpus) != workers or
             any(type(cpu) is not int or cpu < 0 for cpu in cpus) or cpus != sorted(set(cpus))):
         raise ValueError("invalid CPU metadata")
@@ -452,18 +443,8 @@ def report(args):
               f"host={host['cpu_model']} {host['system']} input_fs={mounts['input_root']['filesystem']} "
               f"output_fs={mounts['output']['filesystem']}")
         if hash_isolation.announce(verdict):
-            print_summary(data)
-    print(f"prepared_host={prepared['host']['cpu_model']} {prepared['host']['system']}")
-    print(f"compiler={prepared['qq_compiler']['version']} base={prepared['base']} "
-          f"compiler_sha256={prepared['qq_compiler']['sha256']}")
-    print(f"prod_o200k={prepared['prod_o200k']} test_o200k={prepared['test_o200k']}")
-    print(f"qq_pretty_prod_o200k={prepared['qq_pretty_prod_o200k']}")
-    print(f"o200k_tokenizer={prepared['tokenizer_version']}")
-    for name, row in prepared["binaries"].items():
-        if reference := row.get("reference_build"):
-            origin = reference["origin"]
-            build = origin["prepared_sha256"] if origin is not None else "unavailable"
-            print(f"{name} reused reference donor={reference['donor_sha256']} original_build={build}")
+            hash_report.print_summary(data, GROUPS[data["group"]], MODES)
+    hash_report.print_preparation(prepared)
 
 
 def main():
@@ -487,6 +468,8 @@ def main():
     timed.add_argument("--workers", type=int, choices=range(1, 65), default=1)
     timed.add_argument("--cpus", type=lambda s: [int(x) for x in s.split(",")], default=[28])
     timed.add_argument("--rounds", type=int, help="at least nine and a multiple of twice the number of programs")
+    timed.add_argument("--pause-file", type=Path,
+                       help="exit 75 between verified jobs while this file is present")
     replay = sub.add_parser("report")
     replay.add_argument("work", type=Path)
     for command in (timed, replay):
