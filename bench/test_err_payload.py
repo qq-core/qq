@@ -133,6 +133,42 @@ def bare_aliases(case, compilers):
     inspect(compilers[-1], private=True)
 
 
+def payload_binding_names(case, compilers):
+    binding = "write only the payload type here. Bind the name in the catch arm"
+    cases = (
+        ("read() uint!bad(value uint): fail bad(7)\nhandled() uint: read() catch bad(value): value\n",
+         1, 17, binding, "value "),
+        ("type Fault=bad(data: (uint, byte))|missing\nread() uint!Fault: fail bad((7, 2 as byte))\n",
+         1, 16, binding, "data: "),
+        ("type Fault=bad(value (uint, byte))|missing\n", 1, 16, binding, "value "),
+        ("type Fault=bad(value [2]uint)|missing\n", 1, 16, binding, "value "),
+        ("type A=bad(uint)|missing\ntype B=A-bad(other uint)\n",
+         2, 13, "subtract the bare error tag without its payload type", None),
+        ("type E=peer.Fault(other uint)\n",
+         1, 18, "qualified error aliases do not take a payload type", None),
+    )
+    for program, line, col, message, remove in cases:
+        case.write_text(program)
+        for compiler in compilers:
+            report = run(compiler, "check", "--json", case, status=1)
+            error, = json.loads(report)["errors"]
+            assert (error["code"], error["line"], error["col"], error["msg"]) == ("E010", line, col, message), error
+        if remove:
+            case.write_text(program.replace(remove, "", 1))
+            for compiler in compilers:
+                run(compiler, "check", case)
+    case.write_text("type Fault=read(Fn () uint)|own(OwnedFn () uint)|many(uint[2])\n")
+    for compiler in compilers:
+        run(compiler, "check", case)
+    case.write_text("type Fault=bad(value\n$ uint)\n")
+    for compiler in compilers:
+        report = run(compiler, "check", "--json", case, status=1)
+        errors = json.loads(report)["errors"]
+        positions = [(e["code"], e["line"], e["col"]) for e in errors[:2]]
+        assert positions == [("E006", 2, 1), ("E010", 2, 3)], errors
+        assert all(e["msg"] != binding for e in errors), errors
+
+
 def unique_keys(pairs):
     result = dict(pairs)
     assert len(result) == len(pairs), pairs
@@ -264,9 +300,12 @@ main() uses alloc state:
 
 
 def check(*compilers):
+    if not __debug__:
+        raise SystemExit("test_err_payload.py requires Python assertions")
     with tempfile.TemporaryDirectory(prefix="qq_errors_") as root:
         case = Path(root) / "main.qq"
         bare_aliases(case, compilers)
+        payload_binding_names(case, compilers)
         stack_edges(case, compilers)
         (case.parent / "dep.qq").write_text(DEP)
         case.write_text(VALID)

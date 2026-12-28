@@ -251,7 +251,8 @@ impl Lexer<'_> {
             let ch = self.src[start..].chars().next().unwrap_or(b as char);
             self.i += ch.len_utf8();
             self.err("E006", start, format!("unexpected character '{ch}'"));
-            self.saw_ws = false; self.saw_nl = false;
+            // The next emitted token still follows any line break.
+            self.saw_ws = false;
             return;
         };
         match kind {

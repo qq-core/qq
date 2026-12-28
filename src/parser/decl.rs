@@ -237,11 +237,14 @@ impl Parser<'_> {
             if tag.is_empty() { break; }
             if self.at(&TokKind::Dot) && matches!(self.peek(1).kind, TokKind::Ident(_)) { self.bump(); let (member, _) = self.expect_ident("error alias name"); tag.push('.'); tag.push_str(&member); }
             if self.at(&TokKind::LParen) {
-                let paren = self.bump().span; if tag.contains('.') { self.diags.error("E010", paren, "qualified error aliases do not take a payload type"); }
-                else if remove {
+                let paren = self.bump().span;
+                let qualified = tag.contains('.');
+                if qualified {
+                    self.diags.error("E010", paren, "qualified error aliases do not take a payload type");
+                } else if remove {
                     self.diags.error("E010", paren, "subtract the bare error tag without its payload type");
                 }
-                let ty = self.parse_type();
+                let ty = self.parse_err_payload_type(!qualified && !remove);
                 self.end_payload();
                 self.arena.has_payload_type = true;
                 if !remove { set.payloads.push((set.add.len(), ty, self.span_from(start))); }
@@ -256,6 +259,27 @@ impl Parser<'_> {
             }
         }
         set
+    }
+
+    fn parse_err_payload_type(&mut self, allowed: bool) -> TypeExpr {
+        if self.at_ident() {
+            let next = self.peek(1);
+            let colon = next.kind == TokKind::Colon;
+            let ty = self.peek(1 + usize::from(colon));
+            // Preserve parenthesized callable heads and tight array suffixes.
+            let starts = matches!(ty.kind, TokKind::Ident(_) | TokKind::Const | TokKind::Star
+                | TokKind::Question | TokKind::LBrack | TokKind::QLBrack | TokKind::Fn)
+                || (ty.kind == TokKind::LParen && (colon || !matches!(&self.cur().kind,
+                    TokKind::Ident(name) if matches!(name.as_str(), "Fn" | "OwnedFn"))));
+            if !next.nl_before && !ty.nl_before && (colon || ty.ws_before) && starts {
+                let name = self.bump().span;
+                if colon { self.bump(); }
+                if allowed {
+                    self.diags.error("E010", name, "write only the payload type here. Bind the name in the catch arm");
+                }
+            }
+        }
+        self.parse_type()
     }
 
     fn parse_opt_decl_type(&mut self) -> Option<TypeExpr> {

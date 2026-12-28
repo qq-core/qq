@@ -19,6 +19,21 @@ pkg lookup(ctx const *Ctx,slot uint) ?ErrorType:
 pkg ty(ctx const *Ctx,slot uint) uint:
  if item=lookup(ctx,slot): item.ty else: NO
 
+_parse_payload_type(p *Parser,allowed bool) uint uses alloc mem io:
+ if p.at_id():
+  colon=p.peek_kind(1)==TK_COLON
+  ty=p.peek(if colon: 2 else: 1)
+  // Preserve parenthesized callable heads and tight array suffixes.
+  starts=ty.kind in TK_IDENT,TK_CONST,TK_STAR,TK_QUESTION,TK_LBRACK,TK_QLBRACK,TK_FN
+  paren=ty.kind==TK_LPAREN&&(colon||!(p.cur().text in "Fn","OwnedFn"))
+  if ty.line==p.cur_line()&&(colon||ty.ws)&&(starts||paren):
+   name=p.bump()
+   if colon: _=p.bump()
+   if allowed:
+    msg="write only the payload type here. Bind the name in the catch arm"
+    err_code(p.ctx,"E010",p.file,name.line,name.col,msg)
+ p.parse_ty()
+
 // Keep payload slots local until their tag span is committed. A nested
 // callable can commit its own tags while the parent payload is parsed.
 pkg parse_set(p *Parser,stop_before_closure_block bool=false) CallableErrors uses alloc mem io:
@@ -34,7 +49,7 @@ pkg parse_set(p *Parser,stop_before_closure_block bool=false) CallableErrors use
    open=p.bump()
    if qual.len>0: err_code(p.ctx,"E010",p.file,open.line,open.col,"qualified error aliases do not take a payload type")
    elif remove: err_code(p.ctx,"E010",p.file,open.line,open.col,"subtract the bare error tag without its payload type")
-   ty=p.parse_ty()
+   ty=_parse_payload_type(p,qual.len==0&&!remove)
    phead.end_payload(p)
    if !remove: payloads.push(ErrorType{p.sc.strs.len-base ty t.line t.col})
   elif p.ctx.capture_error_aliases: p.ctx.error_alias_sites.push(AliasSite{p.file qual name})
