@@ -7,7 +7,8 @@ import mir2/signatures
 import mirv2_bridge: Builder
 import mirv2_bridge_expr: scalar
 
-_eligible(sm *Sema,fid uint,f FnInfo) bool:
+_eligible(sm *Sema,fid uint) bool:
+ f=sm.fns[fid]
  if f.recv!=NO||f.fallible||f.req_n!=0||f.ens_n!=0||f.is_test: return false
  if f.cap_n!=0||f.has_trust||f.has_arena_trust||f.intrinsic!=.ordinary: return false
  !drop_plan.fn_has_drops(sm,fid)&&!test_hooks.is_thread(&f)
@@ -17,8 +18,8 @@ pkg declare(sm *Sema,live const []bool) signatures.Signatures uses alloc:
  use params=vec.new<uint>()
  for fid,needed in live:
   if !needed: continue
+  if !_eligible(sm,fid): continue
   f=sm.fns[fid]
-  if !_eligible(sm,fid,f): continue
   ret=scalar(f.ret)
   if ret==types.VOID&&f.ret!=T_VOID: continue
   params.clear()
@@ -36,19 +37,22 @@ pkg entry(table const *signatures.Signatures,fid uint) ?signatures.Signature:
  sig=table.entries[fid]
  if sig.present: sig else: none
 
-pkg lower(b *Builder,ex Expr,ei ExprInfo,loc ir.SourceLoc) ?uint uses alloc mem:
- sm=b.sm
- callee=sm.einfo[ex.a]
+pkg lower(b *Builder,call_id uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ ex=b.sm.ctx.exprs[call_id]
+ ei=b.sm.einfo[call_id]
+ callee=b.sm.einfo[ex.a]
  if callee.rk!=RK_FN: return none
- sig=entry(b.declarations,callee.r1) else return none
- if ex.ival!=sig.params.count||ei.ord_n!=ex.ival: return none
+ fid,count,first,order_first,order_count=(callee.r1,ex.ival,ex.d,ei.ord_s,ei.ord_n)
+ sig=entry(b.declarations,fid) else return none
+ if count!=sig.params.count||order_count!=count: return none
  if scalar(ei.ty)!=sig.result||(sig.result==types.VOID&&ei.ty!=T_VOID): return none
- use order=vec.filled<uint>(ex.ival,NO)
+ use order=vec.filled<uint>(count,NO)
  top=b.held.len
- for ai in 0..ex.ival:
-  pi=sm.arg_slot(ei.ord_s,ei.ord_n,ai)
-  if pi>=ex.ival||order[pi]!=NO: return none
-  arg=mirv2_bridge_expr.lower(b,sm.ctx.cargs[ex.d+ai].val) else return none
+ for ai in 0..count:
+  pi=b.sm.arg_slot(order_first,order_count,ai)
+  if pi>=count||order[pi]!=NO: return none
+  eid=b.sm.ctx.cargs[first+ai].val
+  arg=mirv2_bridge_expr.lower(b,eid) else return none
   ty=b.declarations.param_types[sig.params.first+pi]
   if b.m.code[arg].ty!=ty: return none
   order[pi]=b.held.len
@@ -57,4 +61,4 @@ pkg lower(b *Builder,ex Expr,ei ExprInfo,loc ir.SourceLoc) ?uint uses alloc mem:
   if order[pi]==NO: return none
   order[pi]=mirv2_bridge_logic.read(b,order[pi],loc)
  mirv2_bridge_logic.release(b,top)
- b.m.call(callee.r1,sig.result,order[..],loc)
+ b.m.call(fid,sig.result,order[..],loc)

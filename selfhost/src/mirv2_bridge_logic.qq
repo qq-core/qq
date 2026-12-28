@@ -31,16 +31,16 @@ _save(b *Builder,loc ir.SourceLoc) uses alloc:
   b.initialized.push(slot)
   b.held[i].slot=slot
 
-pkg short_circuit(b *Builder,ex Expr,loc ir.SourceLoc) ?uint uses alloc mem:
- lhs=b.condition(ex.b) else return none
+pkg short_circuit(b *Builder,op,left,right uint,loc ir.SourceLoc) ?uint uses alloc mem:
+ lhs=b.condition(left) else return none
  src=b.block
  _save(b,loc)
  rhs_block=b.begin()
- rhs=b.condition(ex.c) else return none
+ rhs=b.condition(right) else return none
  rhs_end=b.block
  join=b.begin([types.BOOL])
  b.jump(rhs_end,join,loc,[rhs])
- if ex.a==BO_LAND: b.branch(src,lhs,rhs_block,join,loc,no_args=[lhs])
+ if op==BO_LAND: b.branch(src,lhs,rhs_block,join,loc,no_args=[lhs])
  else: b.branch(src,lhs,join,rhs_block,loc,yes_args=[lhs])
  b.m.blocks[join].first
 

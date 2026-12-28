@@ -74,7 +74,7 @@ pkg lower(b *Builder,eid uint) ?uint uses alloc mem:
  ty=scalar(ei.ty)
  if ei.fallible||drop_plan.has_temp(sm,eid)||drop_plan.expr_acts(sm,eid).1!=0: return none
  loc=location(ex.file,ex.line,ex.col)
- if ex.kind==EK_CALL&&ei.rk==RK_NONE: return mirv2_bridge_calls.lower(b,ex,ei,loc)
+ if ex.kind==EK_CALL&&ei.rk==RK_NONE: return mirv2_bridge_calls.lower(b,eid,loc)
  if ty==types.VOID: return none
  if ei.rk==RK_CONST&&ei.r2==0: return _literal(b,ty,ei.r1,loc)
  if ei.rk==RK_LOCAL&&ex.kind==EK_IDENT:
@@ -87,14 +87,15 @@ pkg lower(b *Builder,eid uint) ?uint uses alloc mem:
   EK_INT: if types.integer(ty): _literal(b,ty,ex.ival,loc) else: none
   EK_BOOL: if ty==types.BOOL: _literal(b,ty,ex.flag as uint,loc) else: none
   EK_BINARY:
-   if ex.a in BO_LAND,BO_LOR: return mirv2_bridge_logic.short_circuit(b,ex,loc)
-   first=lower(b,ex.b) else return none
+   op,left,right=(ex.a,ex.b,ex.c)
+   if op in BO_LAND,BO_LOR: return mirv2_bridge_logic.short_circuit(b,op,left,right,loc)
+   first=lower(b,left) else return none
    top=b.held.len
    mirv2_bridge_logic.hold(b,first)
-   y=lower(b,ex.c) else return none
+   y=lower(b,right) else return none
    x=mirv2_bridge_logic.read(b,top,loc)
    mirv2_bridge_logic.release(b,top)
-   binary(b,ex.a,ty,x,y,loc)
+   binary(b,op,ty,x,y,loc)
   EK_CAST:
    x=lower(b,ex.b) else return none
    if !_integer_or_bool(ty)||!_integer_or_bool(b.m.code[x].ty): return none
