@@ -303,6 +303,7 @@ _dse_pass(cp const *byte, ip *XInsn, m, tu uint, lout const *uint) bool uses mem
 _next_in_block(ip const *XInsn, m, i uint, is_tgt const *byte) uint:
  k = i + 1; while k < m && is_tgt[k] == 0 { if ip[k].kind != XI_DEAD: return k; k++ }
  m
+pkg next_in_block(ip const *XInsn,m,i uint,is_tgt const *byte) uint: _next_in_block(ip,m,i,is_tgt)
 _peep_pass(ip *XInsn, m, tu uint, lin const *uint, lout *uint) bool uses mem:
  is_tgt = tu as const *byte; chg = false
  for i..m:

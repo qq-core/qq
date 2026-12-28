@@ -120,10 +120,6 @@ emit_rmw_imm(a *Asm,g,base,idx,sc uint,has_idx bool,disp,imm int,nb uint) uses a
   sz=(_nb_code(nb)|((op as uint) <<2)) as byte mod=1 aux=if op <=1: disp else: imm}
  rmw_emit(&a.code,&x)
 
-_next_blk(ip const *XInsn,m,i uint,is_tgt const *byte) uint:
- k=i+1;while k < m&&is_tgt[k]==0 {if ip[k].kind!=XI_DEAD: return k;k++}
- m
-
 _prev_blk(ip const *XInsn,i uint,is_tgt const *byte) uint:
  if i==0||is_tgt[i]!=0: return 0xffffffffffffffff
  k=i
@@ -161,7 +157,7 @@ peep_rmw(cp const *byte,ip *XInsn,m,tu uint,lout const *uint) uses mem:
   if k!=XI_LOAD&&k!=XI_LOAD_S: continue
   rv=p.r1;ra=p.r2;nb=p.sz as uint;disp=p.aux
   if rv==ra||!(nb==1||nb==2||nb==4||nb==8): continue
-  n1=_next_blk(ip,m,i,is_tgt);if n1>=m: continue
+  n1=x64_icf.next_in_block(ip,m,i,is_tgt);if n1>=m: continue
   a=&ip[n1];ak=a.kind
   if ak==XI_ALU_RR&&a.r2==rv:
    // The frame read stays at the same point. Preserve operand order and every flag, including carry.
@@ -180,9 +176,9 @@ peep_rmw(cp const *byte,ip *XInsn,m,tu uint,lout const *uint) uses mem:
   if ak==XI_ALU_RI:
    if (a.sz as uint==ALU_ADD&&a.aux==1)||(a.sz as uint==ALU_SUB&&a.aux==-1) {op=RMW_INC}
    elif (a.sz as uint==ALU_SUB&&a.aux==1)||(a.sz as uint==ALU_ADD&&a.aux==-1) {op=RMW_DEC}
-  n2=_next_blk(ip,m,n1,is_tgt);if n2>=m: continue
+  n2=x64_icf.next_in_block(ip,m,n1,is_tgt);if n2>=m: continue
   norm_i=m;n3=n2
-  if _is_norm_for(&ip[n2],rv,nb) {norm_i=n2;n3=_next_blk(ip,m,n2,is_tgt);if n3>=m: continue}
+  if _is_norm_for(&ip[n2],rv,nb) {norm_i=n2;n3=x64_icf.next_in_block(ip,m,n2,is_tgt);if n3>=m: continue}
   st=&ip[n3]
   if st.kind!=XI_STORE||st.r1!=ra||st.r2!=rv||(st.sz as uint)!=nb||st.aux!=disp: continue
   if (lout[n3] & ((1 <<(rv as uint))|fl_bit))!=0: continue
