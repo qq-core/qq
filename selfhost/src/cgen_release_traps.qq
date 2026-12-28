@@ -78,20 +78,44 @@ _type(width uint) str:
 
 _file_offset(files []uint,file uint) uint: files[if file<files.len: file else: files.len-1]
 
-// The high bits of a run hold the first site ID in that run.
+struct Run: end,pair,base uint
+
+_pair(s Site,files []uint,reason_bits uint) uint: s.code|(_file_offset(files,s.file)<<reason_bits)
+
+// Keep adding sites while the file and reason match and the line offsets fit in one byte.
+_run(sites []Site,files []uint,first,reason_bits uint,offsets bool) Run:
+ s=sites[first]
+ pair=_pair(s,files,reason_bits)
+ low=s.line
+ high=low
+ end=first+1
+ while end<sites.len:
+  next=sites[end]
+  if _pair(next,files,reason_bits)!=pair: break
+  if offsets:
+   lo=low
+   hi=high
+   lo min=next.line
+   hi max=next.line
+   if hi-lo>255: break
+   low=lo
+   high=hi
+  end++
+ Run{end,pair,base=if offsets: low else: 0}
+
+// The high bits hold the first site ID, followed by the optional base line, file and reason.
 // A zero width counts runs without emitting C.
-_runs(g *CGen,files []uint,reason_bits,pair_bits,width uint) uint:
+_runs(g *CGen,files []uint,reason_bits,pair_bits,base_bits,width uint) uint:
  if width!=0 {w(g,"static const ");w(g,_type(width));w(g," qq_runs[]={\n")}
  suffix=if width==8: "ULL,\n" else: "U,\n"
- prev=ast.NO
+ payload_bits=pair_bits+base_bits
+ i=0
  count=0
- for i..g.traps.sites.len:
-  s=g.traps.sites[i]
-  pair=s.code|(_file_offset(files,s.file)<<reason_bits)
-  if pair==prev: continue
-  prev=pair
+ while i<g.traps.sites.len:
+  r=_run(g.traps.sites[..],files,i,reason_bits,base_bits!=0)
+  if width!=0 {wu(g,r.pair|(r.base<<pair_bits)|(i<<payload_bits));w(g,suffix)}
+  i=r.end
   count++
-  if width!=0 {wu(g,pair|(i<<pair_bits));w(g,suffix)}
  if width!=0: w(g,"};\n")
  count
 
@@ -106,17 +130,31 @@ _rows(g *CGen,files []uint,reason_high,file_high,line_high uint):
  width=_width(bits)
  line_width=_width(line_bits)
  n=g.traps.sites.len
- run_bits=pair_bits+64-clz((n-1)|1)
+ site_bits=64-clz((n-1)|1)
  run_count=0
- if narrow&&line_width<width&&n<=0xffffffff:
-  run_width=_width(run_bits)
+ run_width=0
+ base_bits=0
+ if narrow&&n<=0xffffffff:
+  size=n*width
   // Leave room for the cold search code and alignment.
-  gain=n*(width-line_width)
-  if gain>128:
-   count=_runs(g,files,reason_bits,pair_bits,0)
-   if gain>count*run_width+128:
-    run_count=_runs(g,files,reason_bits,pair_bits,run_width)
+  if line_width<width&&size>n*line_width+128:
+   rw=_width(pair_bits+site_bits)
+   count=_runs(g,files,reason_bits,pair_bits,0,0)
+   bytes=n*line_width+count*rw
+   if size>bytes+128:
+    run_count=count
+    run_width=rw
     width=line_width
+    size=bytes
+  if line_width>1&&size>n+128:
+   rw=_width(bits+site_bits)
+   count=_runs(g,files,reason_bits,pair_bits,line_bits,0)
+   if size>n+count*rw+128:
+    run_count=count
+    run_width=rw
+    width=1
+    base_bits=line_bits
+ if run_count!=0: _runs(g,files,reason_bits,pair_bits,base_bits,run_width)
 
  w(g,"static const ")
  if narrow: w(g,_type(width))
@@ -127,27 +165,34 @@ _rows(g *CGen,files []uint,reason_high,file_high,line_high uint):
   w(g,if line_high<=65535: "uint16_t" else: "uint32_t")
   w(g," line;}")
  w(g," qq_sites[]={\n")
+ end=0
+ base=0
  for i..n:
   s=g.traps.sites[i]
-  file=_file_offset(files,s.file)
   if run_count!=0:
-   wu(g,s.line);w(g,"U,\n")
+   if base_bits!=0&&i==end:
+    r=_run(g.traps.sites[..],files,i,reason_bits,true)
+    end=r.end
+    base=r.base
+   wu(g,s.line-base);w(g,"U,\n")
   elif narrow:
-   wu(g,s.code|(file<<reason_bits)|(s.line<<pair_bits));w(g,"U,\n")
+   wu(g,_pair(s,files,reason_bits)|(s.line<<pair_bits));w(g,"U,\n")
   else:
-   wb(g,'{');wu(g,s.code);wb(g,',');wu(g,file);wb(g,',');wu(g,s.line);w(g,"},\n")
+   wb(g,'{');wu(g,s.code);wb(g,',');wu(g,_file_offset(files,s.file));wb(g,',');wu(g,s.line);w(g,"},\n")
  w(g,"};\nconst char *text=(const char*)labels;\n")
  if run_count!=0:
   w(g,"uint32_t lo=0,hi=");wu(g,run_count);w(g,"U;\n")
   w(g,"while(hi-lo>1U){const uint32_t mid=lo+((hi-lo)>>1);\n")
-  w(g,"if(((uint64_t)qq_runs[mid]>>");wu(g,pair_bits);w(g,")<=id)lo=mid;else hi=mid;}\n")
+  w(g,"if(((uint64_t)qq_runs[mid]>>");wu(g,pair_bits+base_bits);w(g,")<=id)lo=mid;else hi=mid;}\n")
   w(g,"const uint32_t row=(uint32_t)qq_runs[lo];\n")
  elif narrow: w(g,"const uint32_t row=qq_sites[id];\n")
  w(g,"fflush(stdout);fprintf(stderr,\"%s%s:%u\\n\",")
  if narrow:
   w(g,"text+reasons[row&");wu(g,(1<<reason_bits)-1);w(g,"U],text+((row>>")
   wu(g,reason_bits);w(g,")&");wu(g,(1<<file_bits)-1);w(g,"U),(unsigned)")
-  if run_count!=0: w(g,"qq_sites[id]")
+  if base_bits!=0:
+   w(g,"(qq_sites[id]+((row>>");wu(g,pair_bits);w(g,")&");wu(g,(1<<base_bits)-1);w(g,"U))")
+  elif run_count!=0: w(g,"qq_sites[id]")
   else {w(g,"(row>>");wu(g,pair_bits);wb(g,')')}
  else:
   w(g,"text+reasons[qq_sites[id].reason],text+qq_sites[id].file,(unsigned)qq_sites[id].line")
