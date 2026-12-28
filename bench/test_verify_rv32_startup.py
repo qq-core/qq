@@ -9,7 +9,9 @@ import subprocess
 import tempfile
 
 from direct_host import direct_runner, unique_fields
-from test_rv32_raw_entry import CHECKED_ADD, INPUT, LOAD, MAX, ROOT, STARTUP, WFI, observe, raw_emulator
+from test_rv32_raw_entry import (
+    CHECKED_ADD, EBREAK, INPUT, LOAD, MAX, OVERFLOW, ROOT, STARTUP, WFI, observe, raw_emulator,
+)
 from verify_receipts import COUNTERS, KEYS, build_probe, check_receipt_schema, replay_counts
 
 TARGET = "riscv32-raw"
@@ -27,6 +29,22 @@ main() uint uses mem state:
  n=load({INPUT:#x} as const *uint)
  _pick(n) ??fallback
 """
+
+FALLIBLE = CHECKED_ADD + f"""
+mut fallback=0x897654321
+
+main() uint!overflow uses mem state:
+ n=load({INPUT:#x} as const *uint)
+ next=_checked_add(n,1) !overflow: return fallback
+ _checked_add(next,1)?
+"""
+
+# Preserve a present zero and carry into the high word of an optional result.
+WIDE_CASES = ((0, 0x897654321), (MAX, 0),
+              (0x1234567800000001, 0x1234567800000002), (0x12345678FFFFFFFF, 0x1234567900000000))
+
+# The first addition catches overflow. The second can return the error tag as data in a1 or propagate it in a2.
+FALLIBLE_CASES = ((MAX, 0x897654321), ((OVERFLOW << 32) - 2, OVERFLOW << 32), (MAX - 1, None))
 
 
 def initializer_data(raw: bytes) -> bytes:
@@ -66,18 +84,24 @@ def checked_image(compiler, probe, work, profile, program):
     return image
 
 
-def check_wide(emulator, image):
-    # Distinguish a caught error from a present zero, and carry into the high result register.
-    cases = ((0, 0x897654321), (MAX, 0),
-             (0x1234567800000001, 0x1234567800000002), (0x12345678FFFFFFFF, 0x1234567900000000))
+def check_wide(emulator, image, cases, *, fallible):
+    raw = image.read_bytes()
+    code_end = LOAD + len(raw) - len(initializer_data(raw))
     for value, expected in cases:
         for called in (False, True):
             pc, opcode, regs = observe(emulator, image, image.parent, value, called)
+            detail = f"{image.parent.name} input {value:#x} called={called} pc={pc:#x} opcode={opcode:#x} {regs}"
+            reached = pc == LOAD + 12 if called else LOAD <= pc < code_end
+            if not reached or (regs["sp"], regs["ra"]) != (0x80100000, LOAD + 12 if called else 0):
+                raise ValueError(f"unexpected RV32 return state for {detail}")
+            if expected is None:
+                terminal = opcode == WFI if called else (opcode, regs["a0"]) == (EBREAK, 0x11)
+                if not terminal or regs["a2"] != OVERFLOW:
+                    raise ValueError(f"expected propagated overflow for {detail}")
+                continue
             result = regs["a0"] | (regs["a1"] << 32)
-            if (opcode, result, regs["sp"], regs["ra"]) != (WFI, expected, 0x80100000, LOAD + 12 if called else 0):
-                raise ValueError(f"{image.parent.name} input {value:#x} called={called}: {opcode:#x} {regs}")
-            if called and pc != LOAD + 12:
-                raise ValueError(f"{image.parent.name} returned to {pc:#x} instead of the caller")
+            if opcode != WFI or result != expected or (fallible and regs["a2"] != 0):
+                raise ValueError(f"expected successful result {expected:#x} for {detail}")
 
 
 def main():
@@ -97,11 +121,13 @@ def main():
             for value in (41, 0, MAX):
                 program = CHECKED_ADD + "\n" + STARTUP.format(value=value)
                 checked_image(qq, probe, tmp / f"{profile}-{value}", profile, program)
-            image = checked_image(qq, probe, tmp / f"{profile}-wide", profile, WIDE)
-            print(f"PASS {profile} replayed four RV32 initializer receipts and matched ordinary builds")
+            wide = checked_image(qq, probe, tmp / f"{profile}-wide", profile, WIDE)
+            fallible = checked_image(qq, probe, tmp / f"{profile}-fallible", profile, FALLIBLE)
+            print(f"PASS {profile} replayed five RV32 initializer receipts and matched ordinary builds")
             if emulator:
-                check_wide(emulator, image)
-                print(f"PASS {profile} QEMU wide optional results at reset and on return")
+                check_wide(emulator, wide, WIDE_CASES, fallible=False)
+                check_wide(emulator, fallible, FALLIBLE_CASES, fallible=True)
+                print(f"PASS {profile} QEMU wide optional and fallible results at reset and on return")
 
 
 if __name__ == "__main__":
