@@ -97,20 +97,24 @@ _simplify_if(ec *reflect.ExpCtx,if_id uint) SimpIf uses alloc mem io:
 
 _build_if_data(ec *reflect.ExpCtx,lim *_RfLim,si SimpIf) uint uses alloc mem io:
  defer si.close()
- b0=si.first
- c0=_expand_expr(ec,lim,b0.cond)
- th_s,th_n=_expand_bound_block(ec,lim,b0.has_bind,b0.bind,b0.b_s,b0.b_n)
+ c0=_expand_expr(ec,lim,si.first.cond)
+ th_s,th_n=_expand_bound_block(ec,lim,si.first.has_bind,si.first.bind,si.first.b_s,si.first.b_n)
  nel_s=0;nel_n=si.more.len
  if nel_n > 0:
   for i..nel_n:
-   bi=si.more[i];ci=_expand_expr(ec,lim,bi.cond)
+   ci=_expand_expr(ec,lim,si.more[i].cond)
+   bi=si.more[i]
    bs,bn=_expand_bound_block(ec,lim,bi.has_bind,bi.bind,bi.b_s,bi.b_n)
-   si.more[i]=Elif{bind=bi.bind has_bind=bi.has_bind cond=ci b_s=bs b_n=bn}
-  ctx=ec.fc.sm.ctx;nel_s=ctx.elifs.len
-  for i..nel_n: ctx.elifs.push(si.more[i])
+   si.more[i].cond=ci
+   si.more[i].b_s=bs
+   si.more[i].b_n=bn
+  nel_s=ec.fc.sm.ctx.elifs.len
+  ec.fc.sm.ctx.elifs.grow_fill(nel_s+nel_n,Elif{})
+  for i..nel_n:
+   ec.fc.sm.ctx.elifs[nel_s+i]=si.more[i]
  eb_s,eb_n=_expand_stmts(ec,lim,si.fb_s,si.fb_n)
  ctx=ec.fc.sm.ctx;nid=ctx.ifs.len
- ctx.ifs.push(IfData{bind=b0.bind has_bind=b0.has_bind cond=c0 th_s=th_s th_n=th_n
+ ctx.ifs.push(IfData{bind=si.first.bind has_bind=si.first.has_bind cond=c0 th_s=th_s th_n=th_n
   el_s=nel_s el_n=nel_n =eb_s eb_n})
  nid
 
