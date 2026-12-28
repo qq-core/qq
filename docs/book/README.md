@@ -44,6 +44,6 @@ You can look up a code with `qq explain E130`. For an error in your own program,
 
 ## Looking up a rule
 
-To see whether your compiler has a command, try `qq help` followed by its name. In [the package exercise](trust-and-auditing.md#check-a-dependency-before-granting-access), `qq help pkg-audit` shows you how to use the command in a build from the current source. The published v0.8.21 SDK reports `unknown command 'pkg-audit'`. Both can print `qq 0.8.21` when you run `qq --version`.
+Try `qq help` followed by a command name to see what your compiler supports. In [the package exercise](trust-and-auditing.md#check-a-dependency-before-granting-access), start with `qq help pkg-audit`. If the command is unavailable, you can still follow the steps for `qq check` and `qq pkg-verify`.
 
 The [language specification](../../SPEC.md) defines the rules. The [stability guide](../../STABILITY.md) tells you which parts you can count on between releases. Keep those two handy when you're deciding what to expose in a library.
