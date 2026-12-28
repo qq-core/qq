@@ -224,7 +224,7 @@ _snap_idx(g *CGen,etc str,pt,ln uint,is_sl bool,ex Expr,chk,zst bool) uses alloc
  if chk:
   it=next_tmp(g);if g.has_lines(): cgen_trap.mark(g,ex.file,ex.line)
   g.need_idx = true
-  w(g,"uint64_t ");w_tm(g,it);w(g,"=qq_idx(");cgen_trap.bounds(g,ex)
+  w(g,"uint64_t ");w_tm(g,it);w(g,"=qq_idx(");cgen_trap.bounds(g,ex.file,ex.line)
   _w_u64_idx(g,ieid,mi);wb(g,',')
   w_tm(g, ln); if is_sl: w(g, ".len")
   w(g, ");\n")
@@ -265,7 +265,7 @@ emit_index(g *CGen, eid uint, ex ast.Expr, keep, pin bool) uses alloc mem:
    mi = g.eb.len; emit_expr(g, ex.b); it = next_tmp(g)
    if g.has_lines(): cgen_trap.mark(g,ex.file,ex.line)
    g.need_idx = true
-   w(g,"uint64_t ");w_tm(g,it);w(g,"=qq_idx(");cgen_trap.bounds(g,ex)
+   w(g,"uint64_t ");w_tm(g,it);w(g,"=qq_idx(");cgen_trap.bounds(g,ex.file,ex.line)
    _w_u64_idx(g,ex.b,mi);wb(g,',');wu(g,bty.b);w(g,"ULL);\n");ew_tm(g,it)
   else: cframe.emit_operand(g, ex.b, pin)
   ewb(g, ']'); return
@@ -284,7 +284,7 @@ emit_zst_idx(g *CGen, eid uint, ex ast.Expr, ty uint) uses alloc mem:
  if chk:
   if g.has_lines(): cgen_trap.mark(g,ex.file,ex.line)
   g.need_idx=true
-  w(g,"(void)qq_idx(");cgen_trap.bounds(g,ex)
+  w(g,"(void)qq_idx(");cgen_trap.bounds(g,ex.file,ex.line)
   _w_u64_idx(g,ex.b,mi);wb(g,',')
   if vbe!=ast.NO {w_tm(g,btm);w(g,if bty.kind==K_PTR: "->qqm_len" else: ".qqm_len")}
   elif bty.kind==K_ARRAY {wu(g,bty.b);w(g,"ULL")}
@@ -361,7 +361,7 @@ emit_slice(g *CGen, eid uint, ex ast.Expr, ty uint) uses alloc mem:
  if !g.unchecked && !is_elid(g, eid) && (is_seq_kind(bty.kind) || vbe != ast.NO):
   ltm=next_tmp(g);if g.has_lines(): cgen_trap.mark(g,ex.file,ex.line)
   g.need_slice = true
-  w(g,"uint64_t ");w_tm(g,ltm);w(g,"=qq_sl_len(");cgen_trap.bounds(g,ex)
+  w(g,"uint64_t ");w_tm(g,ltm);w(g,"=qq_sl_len(");cgen_trap.bounds(g,ex.file,ex.line)
   w_tm(g,stm);wb(g,',');w_tm(g,etm);wb(g,',')
   if bkind == 1: w_tm(g, ln)
   elif bkind == 2: w(g, "0ULL")

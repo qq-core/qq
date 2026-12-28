@@ -57,9 +57,9 @@ pkg raise_trap(g *CGen,code,file,line uint) uses alloc mem:
  w(g,");\n")
 
 // Delayed expressions carry the constant through short circuiting and operand evaluation.
-pkg bounds(g *CGen,ex ast.Expr,delayed bool=false) uses alloc mem:
+pkg bounds(g *CGen,file,line uint,delayed bool=false) uses alloc mem:
  if !g.traps.on: return
- v=cgen_release_traps.add(&g.traps,5,ex.file,ex.line)
+ v=cgen_release_traps.add(&g.traps,5,file,line)
  if delayed {ewu(g,v);ewb(g,',')}
  else {wu(g,v);wb(g,',')}
 
