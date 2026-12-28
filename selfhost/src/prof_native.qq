@@ -25,12 +25,3 @@ pkg write_labels(sp *pool.Pool,sm *tys.Sema,exe str) bool uses io alloc mem:
    json.push_str(out,files[f.file])
    out.push(f",\"line\":{f.line},\"column\":{f.col}}}\n")
  cli_aux.write_file_out(pkg_cache.join_raw(sp,str.path_dir(exe),"labels"),buf.as_str(),false)
-
-pkg build(path,target,exe,meta str,counters bool) int uses io alloc mem sync net state:
- use paths=pool.pool_new()
- fl=main.Flags{target=paths.dup(target) has_tgt=true release=true receipt=paths.dup(meta)}
- defer: fl.close()
- fl.debug.profile=true
- fl.debug.record=if counters: 2 else: 1
- fl.files.push(paths.dup(path))
- main.profile_build(&paths,&fl,paths.dup(exe))

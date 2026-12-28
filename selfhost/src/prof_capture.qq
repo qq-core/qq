@@ -30,6 +30,15 @@ _header(out *Buf,meta,arch,target,compiler str,counters bool) bool uses alloc:
  out.push("]}")
  true
 
+_build(path,target,exe,meta str,counters bool) int uses io alloc mem sync net state:
+ use paths=pool.pool_new()
+ fl=main.Flags{target=paths.dup(target) has_tgt=true release=true receipt=paths.dup(meta)}
+ defer: fl.close()
+ fl.debug.profile=true
+ fl.debug.record=if counters: 2 else: 1
+ fl.files.push(paths.dup(path))
+ main.profile_build(&paths,&fl,paths.dup(exe))
+
 pkg capture(path str,first,n uint,counters bool,out *Buf) str uses io alloc mem sync net state:
  use sp=pool.pool_new()
  machine=source_path.linux_machine()
@@ -44,7 +53,7 @@ pkg capture(path str,first,n uint,counters bool,out *Buf) str uses io alloc mem 
  exe=pkg_cache.join_raw(&sp,dir.as_str(),"qq-profiled")
  log=pkg_cache.join_raw(&sp,dir.as_str(),"records")
  meta=pkg_cache.join_raw(&sp,dir.as_str(),"build.json")
- if prof_native.build(path,target,exe,meta,counters)!=0: return "could not build the target"
+ if _build(path,target,exe,meta,counters)!=0: return "could not build the target"
  use info=fs.read_all(meta) !_: return "cannot read the build receipt"
  if !_header(out,info.as_str(),arch,target,compiler,counters): return "invalid build receipt"
  use labels=if counters:
