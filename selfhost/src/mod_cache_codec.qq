@@ -219,7 +219,7 @@ pkg table<T>(s *Stream,sp *pool.Pool,v *T) !short uses alloc:
 
 pkg checked(s *Stream,sp *pool.Pool,sm *tys.Sema,base *chk.Baseline) !short uses alloc:
  for f in tys.Sema.fields:
-  if f.name!="ctx"&&f.name!="einfo"&&f.name!="sinfo":
+  if !(f.name in "ctx","einfo","sinfo","reach_state"):
    table(s,sp,f.ptr(sm))?
  for f in chk.Baseline.fields: table(s,sp,f.ptr(base))?
 

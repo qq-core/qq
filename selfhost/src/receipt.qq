@@ -181,6 +181,8 @@ _emit_native(sp *Pool,sm *tys.Sema,entry uint,tgt str,release,is_test,unchecked 
  if _is_x64_lin(tgt):
   names=elf_direct.names(libs,link)
   before=if n=mir: *n else: 0
+  reuse=release&&!is_test&&!verify_out&&rpath.len==0&&mir==none&&!debug.symbols()&&!debug.strip&&debug.record==0
+  if reuse: mod_cache_reach.prepare(sp,sm,entry)
   use r=mir_bridge_layout.emit_linux(sm,entry,release,is_test,unchecked,debug,mir,names)
   if n=mir:
    if verify_out&&r.ok&&*n!=before:

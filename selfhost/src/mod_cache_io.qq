@@ -45,7 +45,11 @@ _tag(key,kind,data str) byte[32]:
  h.update_str(data)
  h.finish_bytes()
 
-pkg read(sp *Pool,key,kind str,limit uint,batch ?const *check_cache.Entry=none) Buf uses io alloc mem:
+// Identify the verified contents of a record together with its key.
+pkg struct Stamp: digest byte[32],valid bool
+
+pkg read(sp *Pool,key,kind str,limit uint,batch ?const *check_cache.Entry=none,
+ stamp ?*Stamp=none) Buf uses io alloc mem:
  use slot=_slot(sp,key,kind,batch)
  if slot.name.len==0||limit>0x7fff_ffff: return str.buf_new()
  raw=slot.read_limit(limit+32) !_: return str.buf_new()
@@ -53,17 +57,19 @@ pkg read(sp *Pool,key,kind str,limit uint,batch ?const *check_cache.Entry=none) 
   n=raw.len-32
   tag=_tag(key,kind,raw.as_str()[..n])
   if raw.as_str()[n..]==tag[..] as str:
+   if result=stamp: *result=Stamp{digest=tag valid=true}
    raw.truncate(n)
    return raw
  raw.close()
  str.buf_new()
 
-pkg write(sp *Pool,key,kind,data str,batch ?const *check_cache.Entry=none) uses io alloc mem:
+pkg write(sp *Pool,key,kind,data str,batch ?const *check_cache.Entry=none,stamp ?*Stamp=none) uses io alloc mem:
  if data.len==0||data.len>0x7fff_ffff: return
  use slot=_slot(sp,key,kind,batch)
  if slot.name.len==0: return
  tag=_tag(key,kind,data)
  slot.publish(data,tag[..] as str)
+ if result=stamp: *result=Stamp{digest=tag valid=true}
 
 // Each graph keeps one file per module. The validated graph index holds the
 // full digest of the expected payload, including the graph and module index.

@@ -62,7 +62,7 @@ _shared(s *codec.Stream,sp *Pool,sm *tys.Sema,base *chk.Baseline,lo query_cache.
  codec.checked(s,sp,sm,base)?
 
 _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
- plan const *query_cache.Plan) uses io alloc mem:
+ plan const *query_cache.Plan,native bool) uses io alloc mem:
  ctx=sm.ctx
  use dir=check_cache.directory(sp)
  if dir.name.len==0: return
@@ -92,7 +92,9 @@ _publish(sp *Pool,key str,sm *tys.Sema,base *chk.Baseline,parsed const *ast.Ctx,
  codec.vector(&unit,sp,&rows) !_: return
  _shared(&unit,sp,sm,base,lo) !_: return
  if unit.out.len<=_MAX_GRAPH:
-  disk.write(sp,key,"graph",unit.out.as_str(),&dir)
+  stamp=disk.Stamp{}
+  disk.write(sp,key,"graph",unit.out.as_str(),&dir,if native: &stamp else: none)
+  if native: sm.reach_state.origin=mod_cache_reach.Origin{=stamp functions=sm.fns.len call_edges=base.cg_edges.len}
 
 _load_rows(sp *Pool,rows const *Vec<Row>,sm *tys.Sema,parser *mod_cache_restore.Parser,
  plan const *query_cache.Plan,fi uint,text,payload,key str,dir const *check_cache.Entry) bool uses io alloc mem:
@@ -139,7 +141,8 @@ Checked._replay(plan const *query_cache.Plan,sp *Pool,key str,native bool) bool 
  ctx=live.sm.ctx
  use dir=check_cache.directory(sp)
  if dir.name.len==0: return false
- use raw=disk.read(sp,key,"graph",_MAX_GRAPH,&dir)
+ stamp=disk.Stamp{}
+ use raw=disk.read(sp,key,"graph",_MAX_GRAPH,&dir,if native: &stamp else: none)
  if raw.len==0: return false
  use s=codec.reader(raw.as_str())
  use rows=vec.new<Row>()
@@ -165,6 +168,10 @@ Checked._replay(plan const *query_cache.Plan,sp *Pool,key str,native bool) bool 
  _shared(&s,sp,&live.sm,&base,query_cache.Counts{}) !_: return false
  if s.input.remaining()!=0||!base.valid||live.sm.ctx.mods.len!=rows.len: return false
  live.sm.ctx.quiet=parser.quiet
+ // A failed overlay discards this Sema before full checking.
+ if native:
+  live.sm.reach_state.origin=mod_cache_reach.Origin{
+   =stamp functions=live.sm.fns.len call_edges=base.cg_edges.len edited=fi!=ast.NO}
  if fi==ast.NO: return true
  live.sm.ctx.quiet=true
  live.capture(&base,rows.len,prepared=true)
@@ -205,4 +212,4 @@ pkg Checked.check(sp *Pool,plan const *query_cache.Plan,
  live.sm.ctx.end_rewrites()
  if base.valid&&live.sm.ctx.errs==0&&live.sm.ctx.warnings.len==0:
   serve_inc.prepare(&live.sm,&base)
-  _publish(sp,key,&live.sm,&base,&live.tmp,plan)
+  _publish(sp,key,&live.sm,&base,&live.tmp,plan,native)

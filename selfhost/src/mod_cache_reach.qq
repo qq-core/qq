@@ -1,0 +1,88 @@
+/// Reuse tree shaking for an ordinary x86-64 Linux release build.
+import std/bytes
+import mod_cache_io as disk
+
+_MAX=4<<20
+_KIND="xreach"
+_MIN_CALL_EDGES=768
+_MIN_ENTRY_STMTS=512
+
+// Transient state from the checked record. Keep it out of the graph codec.
+pkg struct Origin:
+ stamp disk.Stamp
+ functions,call_edges uint
+ edited bool
+
+// The mask belongs to a single emission and is never serialized with Sema.
+pkg struct State: origin Origin,mask reach.Reach
+
+pkg State.clear():
+ origin=Origin{}
+ mask.fn_live.clear()
+ mask.glob_live.clear()
+ mask.ca_live.clear()
+
+_key(sp *pool.Pool,sm const *tys.Sema,entry uint,origin const *Origin) str uses alloc:
+ h=crypto.sha256_init()
+ disk.field(&h,"qq-x64-reach-v1")
+ h.update_bytes(origin.stamp.digest[..])
+ disk.num(&h,entry)
+ disk.num(&h,origin.functions)
+ disk.num(&h,sm.fns.len)
+ disk.num(&h,sm.globals.len)
+ disk.num(&h,sm.const_arrs.len)
+ // The checker fixes the original IDs. Lowering may append helpers at
+ // different IDs, so bind their ordered identities before using the masks.
+ for fid in origin.functions..sm.fns.len: disk.field(&h,sm.fns[fid].name)
+ disk.digest(sp,&h)
+
+_bits(raw str) Vec<bool> uses alloc:
+ v=vec.with_cap<bool>(raw.len)
+ for b in raw: v.push(b!=0)
+ v
+
+_unpack(sm const *tys.Sema,entry uint,raw str) ?reach.Reach!short uses alloc:
+ use r=bytes.reader(raw)
+ if r.u64_le()?!=entry||r.u64_le()?!=sm.fns.len||r.u64_le()?!=sm.globals.len||r.u64_le()?!=sm.const_arrs.len:
+  return none
+ if r.remaining()!=sm.fns.len+sm.globals.len+sm.const_arrs.len: return none
+ for b in raw[r.pos..]: if b>1: return none
+ if raw[r.pos+entry]==0: return none
+ g=r.pos+sm.fns.len
+ c=g+sm.globals.len
+ reach.Reach{fn_live=_bits(raw[r.pos..g]) glob_live=_bits(raw[g..c]) ca_live=_bits(raw[c..])}
+
+_pack(r const *reach.Reach,entry,size uint) Buf uses alloc:
+ use w=bytes.writer_with_cap(size)
+ w.u64_le(entry)
+ w.u64_le(r.fn_live.len)
+ w.u64_le(r.glob_live.len)
+ w.u64_le(r.ca_live.len)
+ for on in r.fn_live: w.u8(on as byte)
+ for on in r.glob_live: w.u8(on as byte)
+ for on in r.ca_live: w.u8(on as byte)
+ w.into_buf()
+
+// Run after error and drop lowering. The edited body admission compared
+// typed dependency sites and rejected structural changes to cleanup.
+_prepare(sp *pool.Pool,sm *tys.Sema,entry uint) reach.Reach uses io alloc mem:
+ origin=sm.reach_state.origin
+ if !origin.stamp.valid||origin.functions>sm.fns.len||entry>=sm.fns.len: return reach.Reach{}
+ // Use the checked graph and entry size as cheap estimates of walk cost.
+ if origin.call_edges<_MIN_CALL_EDGES&&sm.fns[entry].body_n<_MIN_ENTRY_STMTS: return reach.Reach{}
+ size=32+sm.fns.len+sm.globals.len+sm.const_arrs.len
+ if size>_MAX: return reach.Reach{}
+ key=_key(sp,sm,entry,&origin)
+ use raw=disk.read(sp,key,_KIND,size)
+ if raw.len!=0:
+  if live=_unpack(sm,entry,raw.as_str()) !_: none: return live
+ // Preserve the checked baseline when a lowered edit needs a fresh walk.
+ if origin.edited: return reach.Reach{}
+ live=reach.compute(sm,entry,false)
+ use data=_pack(&live,entry,size)
+ disk.write(sp,key,_KIND,data.as_str())
+ live
+
+pkg prepare(sp *pool.Pool,sm *tys.Sema,entry uint) uses io alloc mem:
+ mask=_prepare(sp,sm,entry)
+ use previous=mem.replace(&sm.reach_state.mask,mask)

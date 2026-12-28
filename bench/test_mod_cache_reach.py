@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Compare cached reachability with fresh machine-verified Linux builds."""
+
+import argparse
+import ctypes
+import os
+from pathlib import Path
+import platform
+import select
+import shutil
+import tempfile
+
+from test_mod_cache_build import Build
+from test_mod_cache_bundle import require
+from test_mod_cache_check import ROOT, change
+
+
+ENTRY = """import helpers
+import core
+import work
+main() uint uses alloc mem io state: helpers.answer(work.advance(os.argc()))+core.offset()
+"""
+HELPERS = """struct Pair: lo,hi uint
+const _TABLE uint[2]=[0,1]
+_seed() uint: 2
+mut _base uint=_seed()
+answer(n uint) uint uses alloc mem state:
+ use slots=vec.new<uint>()
+ slots.push(n)
+ a=Pair{lo=n hi=2}
+ b=Pair{lo=1 hi=2}
+ if a==b: return slots.len+7+_base+_TABLE[n&1]
+ 100
+"""
+CORE = """_left() uint: 2
+_right() uint: 5
+offset() uint:
+ n=_left()
+ if "on"=="on": n=n+1
+ n
+"""
+
+
+def advance(active):
+    helpers = "".join(f"_step{i}(n uint) uint: n^{1 + ((i // 2) % 7)}\n" for i in range(512))
+    calls = "".join(f" v=_step{i}(v)\n" for i in range(512)) if active else ""
+    return helpers + "advance(n uint) uint:\n v=n\n" + calls + " v\n"
+
+
+def reference(trial, answer, *flags):
+    fresh = trial.build(False, "--verify-output", *flags)
+    require(fresh[0][0] == 0 and fresh[2] == (answer, b"", b""), fresh[0::2])
+    return fresh
+
+
+def watched(trial, path, expected, *flags):
+    # Read events also work on mounts which do not update access times.
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = libc.inotify_init1(os.O_CLOEXEC)
+    if fd < 0:
+        raise OSError(ctypes.get_errno(), "inotify_init1")
+    try:
+        if libc.inotify_add_watch(fd, os.fsencode(path), 1) < 0:  # IN_ACCESS
+            raise OSError(ctypes.get_errno(), "inotify_add_watch")
+        result = trial.build(True, *flags)
+        seen = bool(select.select([fd], [], [], 0)[0])
+        require(seen == expected, (path.name, seen, expected))
+        return result
+    finally:
+        os.close(fd)
+
+
+def replay(trial):
+    change(trial.main, ENTRY)
+    change(trial.root / "helpers.qq", HELPERS)
+    change(trial.core, CORE)
+    change(trial.root / "work.qq", advance(active=True))
+    fresh = reference(trial, 14)
+    require(trial.build(True) == fresh, "cold artifact differs from the verified build")
+    records = trial.records(pin=True)
+    files = list(trial.cache.rglob("*.xreach"))
+    require(len(files) == 1, "cold build did not publish one reachability sidecar")
+    sidecar = files[0]
+    data = sidecar.read_bytes()
+    stamp = sidecar.stat()
+    require(watched(trial, sidecar, True) == fresh, "exact replay differs from the verified build")
+    require(watched(trial, sidecar, False, "--verify-output") == fresh,
+            "verified build differs from the verified reference")
+
+    # The edited function lives in a different module from aggregate lowering and cleanup.
+    edited = CORE.replace('"on"=="on"', '"no"=="on"')
+    change(trial.core, edited)
+    changed = reference(trial, 13)
+    require(watched(trial, sidecar, True) == changed, "edited replay differs from the verified build")
+    require(trial.records() == records, "edited replay rewrote checked records")
+    current = sidecar.stat()
+    require((current.st_ino, current.st_mtime_ns) == (stamp.st_ino, stamp.st_mtime_ns),
+            "edited replay rewrote the baseline sidecar")
+
+    sidecar.unlink()
+    require(trial.build(True) == changed, "missing sidecar changed the edited artifact")
+    require(not sidecar.exists() and trial.records() == records, "edited miss published a new baseline")
+    truncated = data[:-1]
+    sidecar.write_bytes(truncated)
+    require(trial.build(True) == changed, "truncated sidecar changed the edited artifact")
+    require(sidecar.read_bytes() == truncated and trial.records() == records,
+            "edited miss replaced a truncated sidecar")
+
+    change(trial.core, CORE)
+    require(trial.build(True) == fresh, "exact repair differs from the verified build")
+    require(sidecar.read_bytes() == data and trial.records() == records,
+            "exact repair did not restore the original sidecar")
+
+    # A different resolved call must emit the newly reachable function.
+    change(trial.core, CORE.replace("n=_left()", "n=_right()"))
+    moved = reference(trial, 17)
+    require(watched(trial, sidecar, False) == moved, "changed roots differ from the verified build")
+    new, = set(trial.cache.rglob("*.xreach")) - {sidecar}
+    require(trial.records() != records, "changed call did not refresh the checked generation")
+    new_data = new.read_bytes()
+    new.write_bytes(data)
+    require(trial.build(True) == moved, "sidecar from an older generation changed the artifact")
+    require(new.read_bytes() == new_data, "repair did not reproduce the new generation")
+
+    before = set(trial.cache.rglob("*.xreach"))
+    unchecked = reference(trial, 17, "--unchecked")
+    require(watched(trial, new, False, "--unchecked") == unchecked,
+            "unchecked build reused checked reachability")
+    unchecked_sidecar, = set(trial.cache.rglob("*.xreach")) - before
+    require(watched(trial, unchecked_sidecar, True, "--unchecked") == unchecked,
+            "unchecked build did not use its own sidecar")
+
+    compiler = trial.root / "qq-other"
+    shutil.copy2(trial.compiler, compiler)
+    with compiler.open("ab") as image:
+        image.write(b"x")
+    trial.compiler = compiler
+    require(reference(trial, 17) == moved, "changed compiler image changed the verified artifact")
+    before = set(trial.cache.rglob("*.xreach"))
+    require(watched(trial, new, False) == moved, "changed compiler image read the old sidecar")
+    changed_image, = set(trial.cache.rglob("*.xreach")) - before
+    require(watched(trial, changed_image, True) == moved, "changed compiler did not use its own sidecar")
+
+    change(trial.root / "helpers.qq", HELPERS.replace("[0,1]", "[0,2]"))
+    constant = reference(trial, 18)
+    require(watched(trial, changed_image, False) == constant, "changed constant used the old reachability")
+
+
+def walk_without_sidecar(trial):
+    change(trial.main, "import work\nmain() uint: work.advance(1)\n")
+    change(trial.root / "work.qq", advance(active=False))
+    require(trial.build(True) == reference(trial, 1), "sparse graph changed the verified artifact")
+    require(trial.records() and not list(trial.cache.rglob("*.xreach")),
+            "a short walk with many unreachable functions stored a sidecar")
+
+
+def long_entry(trial):
+    program = "main() uint uses io:\n v=os.argc()\n" + " v=v+1\n" * 512 + " v&255\n"
+    change(trial.main, program)
+    fresh = reference(trial, 1)
+    require(trial.build(True) == fresh, "long entry changed the verified artifact")
+    sidecar, = trial.cache.rglob("*.xreach")
+    require(watched(trial, sidecar, True) == fresh, "long entry did not reuse its sidecar")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    args = parser.parse_args()
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        print("SKIP reachability cache test requires x86-64 Linux")
+        return
+    with tempfile.TemporaryDirectory(prefix="qq_reach_cache_") as directory:
+        root = Path(directory).resolve()
+        for case in (replay, walk_without_sidecar, long_entry):
+            folder = root / case.__name__
+            folder.mkdir()
+            case(Build(folder, args.qq.resolve()))
+            print(f"PASS reachability {case.__name__}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

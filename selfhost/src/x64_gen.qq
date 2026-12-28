@@ -73,7 +73,10 @@ _emit_reach_fns(g *XGen,entry uint,is_test bool,mir ?*uint=none):
 
 _emit_reach_body(g *XGen,entry uint,is_test bool,mir ?*uint):
  if !is_test && entry >= g.sm.fns.len { set_err(g, "x86_64 entry function not found"); return }
- use r = reach.compute(g.sm, entry, is_test)
+ use r=
+  if !g.is_win&&!g.is_raw&&!is_test&&mir==none&&g.sm.reach_state.mask.fn_live.len!=0:
+   mem.replace(&g.sm.reach_state.mask,reach.Reach{})
+  else: reach.compute(g.sm,entry,is_test)
  if !g.unchecked && (bk_util.has_seq_idx(g.sm) || (g.release && verify_contract.has_any_con(g.sm, &r.fn_live))) { verify.compute_elidable_ex(g.sm.ctx, g.sm, &r.fn_live, false, false, &g.elid, &g.con) }
  goff=prof_native.counter_bytes(g.counters,g.sm.fns.len)
  for gi..g.sm.globals.len:
