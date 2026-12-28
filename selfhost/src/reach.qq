@@ -260,6 +260,12 @@ walk_fn(w *Walk, fid uint) uses alloc:
  for i..f.ens_n: _walk_e(w, ctx.ids[f.ens_s + i])
  _walk_ss(w, f.body_s, f.body_n)
  if fid < sm.drops.fn_cf_n.len { for k..sm.drops.fn_cf_n[fid]: _mark_fn(w, sm.drops.fn_cfs[sm.drops.fn_cf_s[fid] + k]) }
+ // Before a structural cleanup body exists, follow its recorded child calls.
+ if f.body_n == 0:
+  hi = drop_plan.helper_idx(sm, fid)
+  if hi != NO:
+   cs = sm.drops.h_cs[hi]
+   for i..sm.drops.h_cn[hi]: _mark_fn(w, sm.drops.h_cp[cs + i])
 
 // An edit may drop the last use of a specialization or move its creation before another one.
 pkg calls_before(sm *Sema, fid, limit uint) bool uses alloc:

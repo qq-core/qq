@@ -71,10 +71,18 @@ def check(qq, seed=None):
         assert [row["name"] for row in query("impact", "swap", str(clash))] == ["clash.use_swap", "swap"]
         assert "ambiguous" in query("ownership", "pick", str(clash), code=1)["err"]
         assert "ambiguous" in query("impact", "pick", str(clash), code=1)["err"]
+        cleanup = Path(temp) / "cleanup.qq"
+        cleanup.write_text("struct _Item: n uint\n_Item._release(): n=0\n_Item.close(): _release()\n"
+                           "struct Wrap: item ?_Item\nstruct _Spare: n uint\n_Spare.close(): n=0\n"
+                           "_unused():\n s ?_Spare=_Spare{n=1}\n _=s!=none\n"
+                           "main():\n w=Wrap{item=_Item{n=1}}\n _=w.item!=none\n", encoding="utf-8")
+        live_cleanup = "dead(2): cleanup._Spare.close cleanup._unused"
         # Directory spelling never decides which modules count as the SDK.
         for tool in (qq, seed) if seed else (qq,):
-            for path, dead in ((file, "dead(1): local._dead"), (ROOT / "std/math.qq", None)):
-                r = subprocess.run([tool, "check", "--dead", "--json", path], cwd=temp,
+            for path, dead, *flags in ((file, "dead(1): local._dead"), (ROOT / "std/math.qq", None),
+                                      (cleanup, live_cleanup),
+                                      (cleanup, live_cleanup, "--safety-cfg-cutover")):
+                r = subprocess.run([tool, "check", "--dead", "--json", *flags, path], cwd=temp,
                                    env=dict(os.environ, QQ_STD=str(ROOT / "std")),
                                    capture_output=True, text=True, timeout=30)
                 assert r.returncode == 0 and not r.stderr, r
