@@ -62,9 +62,8 @@ _def_out(sp *Pool, t, src str) str:
  elif _is_x64_win(t) || (t == "native" && _win_host()): "a.exe"
  else: "a.out"
 
-_check_link_flags(sub,target str,fl const *Flags) bool uses io:
- direct=receipt.has_direct_link(target)||elf_direct.target(target)
- _is_clink(target)||elf_direct.check_flags(sub,fl.link_dirs.len,fl.link_libs.len,direct)
+_check_link_flags(sub,tgt str,fl const *Flags) bool uses io:
+ _is_clink(tgt)||elf_direct.check_flags(sub,tgt,fl.link_dirs.len,fl.link_libs.len,receipt.has_direct_link(tgt))
 
 _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
  fl = Flags{target=default_build_target(), link_groups=vec.new<SourceGroup>()}
@@ -281,7 +280,8 @@ _compile(paths *Pool,fl *Flags,cmd,out str,runner ?*str=none) int:
    source_only=_dll_source(fl.target,out)
    if !plan.collect(paths,fl.files[0],&fl.link_dirs,&fl.link_libs,&fl.link_groups,&fl.link_stage_root,
     resolve_flags=_is_clink(fl.target)&&!source_only,resolve_headers=!source_only): return 1
-  elif linux&&!elf_direct.link_libs(paths,&plan,&fl.link_libs,fl.files[0]): return 1
+  elif linux&&!elf_direct.link_libs(paths,&plan,fl.link_libs[..],fl.link_dirs[..],&direct,fl.files[0],fl.target):
+   return 1
  nmir=0
  rc=if cmd=="build"&&(fl.mir||fl.verify_out||fl.receipt.len>0)&&receipt.can_verify(fl.target):
   receipt.build_direct(paths,&sm,fl.files[..],fl.target,fl.release,fl.unchecked,fl.verify_out,fl.receipt,out,
@@ -433,9 +433,10 @@ _cmd_test(st,n uint,cmd str) int:
    ready=plan.read(&sp,fpath,true,ctx.grants[..],allow_direct=(direct_target||linux)&&!c_linked)
    if ready&&direct_target: plan.direct(&sp,fl.link_libs[..],&direct,compare.len!=0,fl.link_dirs.len!=0)
    if ready&&(auto_link||compare=="aarch64")&&macho_dyn.needs_c_driver(&direct) {target="native";compare=""}
-   if ready&&linux: ready=elf_direct.link_libs(&sp,&plan,&libs,fpath,!c_linked)
-   if ready&&(_is_clink(link_target)||_is_clink(target)):
+   if ready&&linux: ready=elf_direct.link_libs(&sp,&plan,fl.link_libs[..],dirs[..],&direct,fpath,target)
+   if ready&&(c_linked||_is_clink(target)):
     ready=plan.collect(&sp,fpath,&dirs,&libs,&groups,&stage_root)
+    if ready&&linux: elf_direct.prepare_compare_libs(&sp,&libs)
    if !ready:
     total++; failed++
     if fl.as_json: cli_test_output.push_case(&jb,&jcnt,fpath,"<link>",false,false)

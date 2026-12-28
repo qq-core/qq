@@ -156,9 +156,6 @@ def test_linker_flags(qq: Path, env: dict[str, str], tmp: Path) -> None:
         p = run([qq, *bad], tmp, env, expect=2)
         _require(p.stderr, bad)
 
-    p = run([qq, "build", "-t", "x86_64-linux", "-L", lib_dir, prog], tmp, env, expect=2)
-    _require(b"-L" in p.stderr, p.stderr)
-
 
 def test_safe_stdin(qq: Path, env: dict[str, str], tmp: Path) -> None:
     # Zero-trust, zero-uses-mem stdin program covering read_stdin, read_stdin_into, read_line, read_stdin_bytes.

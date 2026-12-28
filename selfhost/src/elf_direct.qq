@@ -1,9 +1,10 @@
 /// Linux executable link inputs shared by the build and test drivers.
+import std/fs
 
 pkg target(t str) bool: t in "x86_64-linux","x64-linux","aarch64-linux"
 
-pkg check_flags(sub str,dirs,libs uint,direct bool) bool uses io:
- if dirs==0&&(libs==0||direct): return true
+pkg check_flags(sub,tgt str,dirs,libs uint,direct bool) bool uses io:
+ if target(tgt)||(dirs==0&&(libs==0||direct)): return true
  io.eprint("qq ");io.eprint(sub)
  if direct: io.eprintln(": -L requires a C-linked target")
  else: io.eprintln(": -l/-L requires a C-linked target (-t native, dylib, so, or dll)")
@@ -12,13 +13,91 @@ pkg check_flags(sub str,dirs,libs uint,direct bool) bool uses io:
 pkg text_va(page uint,dynamic bool) uint:
  elf64.compute_layout(elf64.BASE_VA,page,0,0,0,if dynamic: elf_dyn.PHNUM else: 3).text_va
 
-// The ELF loader resolves sonames. Package source and search inputs require the C driver.
-pkg link_libs(sp *pool.Pool,plan const *pkg_link.Plan,libs *Vec<str>,file str,add bool=true) bool uses io alloc mem:
+struct SearchDir: path str,pinned bool
+
+_probe(sp *pool.Pool,d SearchDir,path,leaf str,machine uint,known str) elf_dso.Info uses io alloc mem:
+ if d.pinned&&fs.dir_ops_supported():
+  if fs.path_kind(d.path)==fs.PK_MISSING: return elf_dso.Info{}
+  use parent=fs.open_dir(d.path) !_: return elf_dso.Info{err="cannot open package library directory"}
+  kind=parent.kind(leaf) !_: return elf_dso.Info{err="cannot inspect package library"}
+  if kind==fs.PK_MISSING: return elf_dso.Info{}
+  if kind!=fs.PK_FILE: return elf_dso.Info{err="expected a regular file in the package library directory"}
+  use file=parent.open_read(leaf) !_: return elf_dso.Info{err="cannot open package library"}
+  return elf_dso.inspect(sp,&file,machine,leaf,known)
+ kind=fs.path_kind(path)
+ if kind==fs.PK_MISSING: return elf_dso.Info{}
+ if d.pinned&&kind!=fs.PK_FILE: return elf_dso.Info{err="expected a regular package library file"}
+ _=fs.size(path) !_: return elf_dso.Info{err="expected a readable regular shared library"}
+ use file=fs.open(path) !_: return elf_dso.Info{err="cannot open shared library"}
+ elf_dso.inspect(sp,&file,machine,leaf,known)
+
+_resolve(sp *pool.Pool,dirs const []SearchDir,lib,tgt str,err *str) str uses io alloc mem:
+ if dirs.len==0: return elf_dyn.library_name(sp,lib)
+ leaf=if elf_dyn.literal_dso_name(lib): sp.dup(lib) else: pool.join3(sp,"lib",lib,".so")
+ machine=if tgt=="aarch64-linux": elf64.EM_AARCH64 else: elf64.EM_X86_64
+ alias=match leaf:
+  "libc.so": elf_dyn.library_name(sp,"c")
+  "libm.so": elf_dyn.library_name(sp,"m")
+  _: ""
+ wrong=""
+ for d in dirs:
+  path=pkg_cache.join_raw(sp,d.path,leaf)
+  item=_probe(sp,d,path,leaf,machine,alias)
+  if item.glibc_alias:
+   path=pkg_cache.join_raw(sp,d.path,alias)
+   item=_probe(sp,d,path,alias,machine,"")
+  if item.name.len>0: return item.name
+  if item.machine!=0:
+   if wrong.len==0:
+    msg=f"{path}: ELF machine {item.machine}, expected {machine} for {tgt}"
+    wrong=sp.take(&msg)
+  elif item.wrong_abi:
+   if wrong.len==0: wrong=pool.join3(sp,path,": ",item.err)
+  elif item.err.len>0:
+   *err=pool.join3(sp,path,": ",item.err)
+   return ""
+ if elf_dyn.literal_dso_name(lib): return leaf
+ known=elf_dyn.library_name(sp,lib)
+ if known!=leaf: return known
+ if wrong.len>0 {*err=wrong;return ""}
+ *err=pool.join2(sp,"shared library not found in link search directories: ",leaf)
+ ""
+
+_error(file,msg str) bool uses io:
+ io.eprint("qq link: ");io.eprint(file);io.eprint(": ");io.eprintln(msg)
+ false
+
+// Keep the resolved loader names separate from the C driver flags.
+pkg link_libs(sp *pool.Pool,plan const *pkg_link.Plan,cli_libs,cli_dirs const []str,out *pkg_link.Direct,
+ file,tgt str) bool uses io alloc mem:
+ libs=&out.libs
+ for lib in cli_libs: libs.push(sp.dup(lib))
+ use dirs=vec.new<SearchDir>()
+ for dir in cli_dirs: dirs.push(SearchDir{path=sp.dup(dir)})
  for spec in plan.specs.iter_ref():
-  if spec.search.len!=0||spec.pkg_config.len!=0||spec.c_sources.len!=0:
-   io.eprint("qq link: ");io.eprint(file)
-   io.eprintln(": direct Linux supports [link] libs. Use -t native for other C link inputs")
-   return false
-  if add:
-   for lib in spec.libs: libs.push(sp.dup(lib))
+  if spec.pkg_config.len!=0||spec.c_sources.len!=0:
+   return _error(file,"direct Linux supports [link] libs and search. Use -t native for pkg-config or C sources")
+  for dir in spec.search:
+   path=pkg_paths.join(sp,spec.dir,dir)
+   dirs.push(SearchDir{path=sp.dup(path) pinned=spec.name!="."})
+  for lib in spec.libs: libs.push(sp.dup(lib))
+ for i..libs.len:
+  err=""
+  name=_resolve(sp,dirs[..],libs[i],tgt,&err)
+  if err.len>0: return _error(file,err)
+  // An exact loader name can omit the usual lib prefix or .so suffix.
+  libs[i]=pool.join2(sp,":",name)
  true
+
+// Lower-level emitter callers can supply the library names directly.
+pkg names(libs ?const []str,link ?const *pkg_link.Direct) ?const []str:
+ if inputs=link:
+  if inputs.libs.len>0: return inputs.libs[..]
+ libs
+
+// The Linux C driver needs exact-file syntax for literal names.
+pkg prepare_compare_libs(sp *pool.Pool,libs *Vec<str>) uses io alloc mem:
+ if libs.len==0||source_path.linux_machine()==0: return
+ for i..libs.len:
+  lib=libs[i]
+  if elf_dyn.literal_dso_name(lib): libs[i]=pool.join2(sp,":",lib)

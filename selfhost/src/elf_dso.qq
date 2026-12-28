@@ -1,0 +1,132 @@
+/// Read the target and loader name of an ELF64 shared library without using its section table.
+import pool: Pool
+import std/bytes: read_u16_le,read_u32_le,read_u64_le,read_u16_be,read_u32_be
+import std/fs
+
+pkg struct Info:
+ name,err str
+ machine uint
+ wrong_abi,glibc_alias bool
+
+struct Span: va,off,size uint
+
+_fits(limit,off,size uint) bool: off<=limit&&size<=limit-off
+
+_map(loads const []Span,va,size uint) ?uint:
+ for span in loads:
+  if va>=span.va&&_fits(span.size,va-span.va,size): return span.off+(va-span.va)
+ none
+
+_bad(msg str) Info: Info{err=msg}
+
+_not_dso() Info: _bad("expected a little-endian ELF64 shared library. Use the compiled DSO or -t native")
+
+_name(sp *Pool,f const *fs.File,loads const []Span,dyn Span,file_name str) Info uses io alloc mem:
+ raw byte[256]
+ table=0;size=0;idx=0
+ have_table=false;have_size=false;have_name=false;pie=false;terminated=false
+ for i..(dyn.size/16):
+  p=i*16%raw.len
+  if p==0:
+   left=dyn.size-16*i
+   n=if left<raw.len: left else: raw.len
+   f.pread_exact(raw[..n],dyn.off+16*i) !_: return _bad("cannot read ELF dynamic table")
+  tag=read_u64_le(raw[..],p)
+  v=read_u64_le(raw[..],p+8)
+  if tag==0 {terminated=true;break}
+  match tag:
+   5: {if have_table: return _bad("multiple ELF string tables");have_table=true;table=v}
+   10: {if have_size: return _bad("multiple ELF string table sizes");have_size=true;size=v}
+   14: {if have_name: return _bad("multiple ELF library names");have_name=true;idx=v}
+   0x6ffffffb: pie=pie||(v&0x08000000)!=0
+   _: {}
+ if !terminated: return _bad("unterminated ELF dynamic table")
+ if pie: return _bad("expected a shared library")
+ if !have_table||!have_size||size==0: return _bad("missing ELF string table")
+ off=_map(loads,table,size) ??return _bad("ELF string table is outside the load segments")
+ if !have_name: return Info{name=file_name}
+ if idx>=size: return _bad("invalid ELF library name offset")
+ n=if size-idx<raw.len: size-idx else: raw.len
+ f.pread_exact(raw[..n],off+idx) !_: return _bad("cannot read ELF library name")
+ name=raw[..(str.find(raw[..n] as str,"\0") ??return _bad("invalid ELF library name length"))] as str
+ if name in ".",".."||!c_link.valid_link_lib(name): return _bad("invalid ELF library name")
+ Info{name=sp.dup(name)}
+
+// Recognize the first GROUP member of a libc or libm wrapper. The sibling ELF determines the ABI.
+_glibc_alias(f const *fs.File,size uint,head,known str) bool uses io mem:
+ if known.len==0||!str.starts_with(head,"/* GNU ld script"): return false
+ raw byte[512]
+ if size>raw.len: return false
+ f.pread_exact(raw[..size],0) !_: return false
+ text=raw[..size] as str
+ comment=str.find(text,"*/") ??return false
+ rest=str.trim_left(text[comment+2..])
+ if str.starts_with(rest,"OUTPUT_FORMAT"):
+  format=str.trim_left(rest[13..])
+  if !str.starts_with(format,"("): return false
+  end=str.find(format,")") ??return false
+  rest=str.trim_left(format[end+1..])
+ if !str.starts_with(rest,"GROUP"): return false
+ group=str.trim_left(rest[5..])
+ if !str.starts_with(group,"("): return false
+ first=str.trim_left(group[1..])
+ end=0
+ while end<first.len&&!str.is_space(first[end])&&first[end]!=')': end++
+ entry=first[..end]
+ if slash=str.rfind(entry,"/"): entry=entry[slash+1..]
+ if entry!=known: return false
+ depth=1
+ for i..first.len:
+  c=first[i]
+  if c=='(': depth++
+  elif c==')':
+   depth--
+   if depth==0: return str.trim_left(first[i+1..]).len==0
+ false
+
+pkg inspect(sp *Pool,f const *fs.File,want uint,file_name,known str) Info uses io alloc mem:
+ meta=f.stat() !_: return _bad("cannot read shared library metadata")
+ if (meta.mode&0o170000)!=0o100000: return _bad("expected a regular shared library file")
+ hdr byte[64]
+ head_len=if meta.size<hdr.len: meta.size else: hdr.len
+ if head_len<4: return _not_dso()
+ f.pread_exact(hdr[..head_len],0) !_: return _bad("cannot read shared library header")
+ if hdr[..4] as str!="\x7fELF":
+  if _glibc_alias(f,meta.size,hdr[..head_len] as str,known): return Info{glibc_alias=true}
+  return _not_dso()
+ if head_len!=hdr.len: return _not_dso()
+ cls=hdr[4];order=hdr[5]
+ if !(cls in 1,2)||!(order in 1,2)||hdr[6]!=1: return _not_dso()
+ little=order==1
+ kind=if little: read_u16_le(hdr[..],16) else: read_u16_be(hdr[..],16)
+ if kind!=3: return _not_dso()
+ if cls!=2||!little:
+  width=if cls==1: 52 else: 64
+  ver=if little: read_u32_le(hdr[..],20) else: read_u32_be(hdr[..],20)
+  size=if little: read_u16_le(hdr[..],width-12) else: read_u16_be(hdr[..],width-12)
+  if ver!=1||size!=width: return _not_dso()
+  return Info{wrong_abi=true err="ELF class or byte order does not match the target"}
+ machine=read_u16_le(hdr[..],18)
+ if machine!=want: return Info{machine=machine err="ELF architecture does not match the target"}
+ ph=read_u64_le(hdr[..],32)
+ n=read_u16_le(hdr[..],56)
+ if (read_u32_le(hdr[..],20)!=1||read_u16_le(hdr[..],52)!=64||read_u16_le(hdr[..],54)!=56||
+  ph<hdr.len||n==0||n==0xffff||!_fits(meta.size,ph,n*56)):
+  return _bad("invalid ELF program header table")
+ dyn=Span{}
+ use loads=vec.new<Span>()
+ row byte[56]
+ for i..n:
+  f.pread_exact(row[..],ph+56*i) !_: return _bad("cannot read ELF program header")
+  kind=read_u32_le(row[..],0)
+  if !(kind in 1,2): continue
+  va=read_u64_le(row[..],16);off=read_u64_le(row[..],8);size=read_u64_le(row[..],32);memsz=read_u64_le(row[..],40)
+  if !_fits(meta.size,off,size)||size>memsz||memsz>0xffff_ffff_ffff_ffff-va:
+   return _bad("invalid ELF segment range")
+  if kind==1: loads.push(Span{=va =off =size})
+  elif dyn.size==0&&size!=0&&size%16==0: dyn=Span{=va =off =size}
+  else: return _bad("invalid ELF dynamic segment")
+ if dyn.size==0: return _bad("missing ELF dynamic segment")
+ mapped=_map(loads[..],dyn.va,dyn.size) ??return _bad("unmapped ELF dynamic segment")
+ if mapped!=dyn.off: return _bad("inconsistent ELF dynamic segment offset")
+ _name(sp,f,loads[..],dyn,file_name)

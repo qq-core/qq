@@ -54,7 +54,13 @@ _soname(sp *pool.Pool,lib str) str uses alloc:
   "sqlite3": "libsqlite3.so.0"
   "z": "libz.so.1"
   "stdc++": "libstdc++.so.6"
-  _: if str.contains(lib,".so.")||str.ends_with(lib,".so"): lib else: pool.join3(sp,"lib",lib,".so")
+  _: if literal_dso_name(lib): lib else: pool.join3(sp,"lib",lib,".so")
+
+pkg literal_dso_name(lib str) bool: str.contains(lib,".so.")||str.ends_with(lib,".so")
+
+pkg library_name(sp *pool.Pool,lib str) str uses alloc:
+ if str.starts_with(lib,":"): return lib[1..]
+ _soname(sp,lib)
 
 Image._need(seen *map.StrMap,name str) uses alloc:
  if seen.has(name): return
@@ -68,7 +74,7 @@ pkg Image.finish(seen *map.StrMap,libs const []str,arch uint) uint uses alloc:
  start=intern(seen,"__libc_start_main")
  use sp=pool.pool_new()
  use dsos=map.str_new()
- for lib in libs: _need(&dsos,_soname(&sp,lib))
+ for lib in libs: _need(&dsos,library_name(&sp,lib))
  // These libraries are implicit in the hosted C driver too.
  _need(&dsos,"libm.so.6")
  _need(&dsos,"libc.so.6")
