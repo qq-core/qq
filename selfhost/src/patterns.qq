@@ -161,17 +161,17 @@ check_coverage(fc *chk.FnCtx, scrut, st, a_s, a_n, rt uint, required bool) uses 
  elif nonnull: suggest.typed(sm,"E116",ex.file,ex.line,ex.col,"non-exhaustive match producing non-null type",rt)
  else: suggest.typed(sm,"E116",ex.file,ex.line,ex.col,"non-exhaustive match on enum",st," (cover all variants or add '_')")
 
-_const(fc *chk.FnCtx, name str, fi, ln, col uint) uint:
- sm = fc.sm
- if dot = str.index_of_byte(name, '.'):
-  mi = sm.lookup_member_mod(fc.module, name[..dot], name[dot+1..])
-  if mi == NO: return NO
-  nm = name[dot + 1..]; kb byte[128]
-  if cid = sm.const_map.get(pool.key_mi_buf(kb, mi, nm, &sm.ctx.sp)):
+_const(fc *chk.FnCtx,pid,fi,ln,col uint) uint:
+ sm=fc.sm;name=sm.ctx.pats[pid].s
+ if dot=str.index_of_byte(name,'.'):
+  mi=sm.lookup_member_mod(fc.module,name[..dot],name[dot+1..])
+  if mi==NO: return NO
+  nm=name[dot+1..];kb byte[128]
+  if cid=sm.const_map.get(pool.key_mi_buf(kb,mi,nm,&sm.ctx.sp)):
    mono.check_priv(sm,fc.module,mi,nm,fi,ln,col,fc.report)
    return cid
   return NO
- imports.lookup_const(sm, fc.module, name, fi, ln, col, fc.report)
+ imports.lookup_const(sm,fc.module,name,fi,ln,col,fc.report)
 
 // Bind the arm once. Each tag selects its own payload field by name.
 bind_index(sm *Sema, first, pid, bi uint) uint:
@@ -223,83 +223,98 @@ check_arm(fc *chk.FnCtx, st uint, ar MatchArm, fi uint) uses alloc mem io:
    err_code(sm.ctx, "E116", fi, ar.line, ar.col, "match alternatives must bind the same names with the same types")
    return
 
-_check(fc *chk.FnCtx, st uint, pid, fi, ln, col uint, bind bool) uses alloc mem io:
- if st == NO || st == T_ERR: return
- sm = fc.sm; pt = sm.ctx.pats[pid]
+_define_pattern_binding(fc *chk.FnCtx,index,ty uint) uint uses alloc:
+ name=fc.sm.ctx.strs[index]
+ if name=="_": return NO
+ fc.define(name,ty)
+
+_check(fc *chk.FnCtx,st uint,pid,fi,ln,col uint,bind bool) uses alloc mem io:
+ if st==NO||st==T_ERR: return
+ pt=fc.sm.ctx.pats[pid]
+ kind,dot,binds,n=(pt.kind,pt.dot,pt.b_s,pt.b_n)
  if pt.is_bool:
-  if fc.report && st != T_BOOL: err_code(sm.ctx, "E116", fi, ln, col, "boolean pattern requires bool scrutinee")
+  if fc.report&&st!=T_BOOL: err_code(fc.sm.ctx,"E116",fi,ln,col,"boolean pattern requires bool scrutinee")
   return
- if pt.kind == PK_RANGE:
-  if fc.report && !sm.is_int(st): err_code(sm.ctx, "E116", fi, ln, col, "range pattern requires integer or byte scrutinee")
+ if kind==PK_RANGE:
+  if fc.report&&!fc.sm.is_int(st):
+   err_code(fc.sm.ctx,"E116",fi,ln,col,"range pattern requires integer or byte scrutinee")
   return
- sty = sm.tys[st]
- if pt.kind != PK_VAR:
-  if fc.report && sty.kind == K_ENUM && pt.kind != PK_WILD && (pt.kind == PK_STR || sm.enums[sty.a].is_tagged):
-   err_code(sm.ctx, "E116", fi, ln, col, "literal pattern cannot match this enum")
+ sty=fc.sm.tys[st];tk,ta=(sty.kind,sty.a)
+ if kind!=PK_VAR:
+  if fc.report&&tk==K_ENUM&&kind!=PK_WILD&&(kind==PK_STR||fc.sm.enums[ta].is_tagged):
+   err_code(fc.sm.ctx,"E116",fi,ln,col,"literal pattern cannot match this enum")
   return
- if sty.kind == K_ENUM:
-  vi = variant(sm, sty.a, pt.s)
-  if vi != NO:
-   sm.pinfo[pid].vid = vi; sm.pinfo[pid].is_const = false; sm.pinfo[pid].is_str = false
-   if pt.b_n == 0: return
-   v = sm.evars[sm.enums[sty.a].v_s + vi]
-   if fc.report && pt.b_n != v.f_n:
-    msg = f"variant '{pt.s}' has {v.f_n} field(s), pattern binds {pt.b_n}"
-    err_code(sm.ctx, "E111", fi, ln, col, sm.ctx.sp.take(&msg))
-   bs = sm.pbinds.len
-   for j..pt.b_n:
-    bn = sm.ctx.strs[pt.b_s + j]
-    if fc.report && bn != "_":
-     for k..j:
-      if sm.ctx.strs[pt.b_s + k] == bn:
-       err_code(sm.ctx, "E116", fi, ln, col, pool.join3(&sm.ctx.sp, "duplicate pattern binding '", bn, "'"))
-       break
-    ft = if j < v.f_n: sm.vfields[v.f_s + j].ty else: T_ERR
-    lid = if !bind || bn == "_": NO else: fc.define(bn, ft)
-    sm.pbinds.push(PatBind{var_id=lid ty=ft})
-   sm.pinfo[pid].b_s = bs; sm.pinfo[pid].b_n = pt.b_n
+ if tk==K_ENUM:
+  vi=variant(fc.sm,ta,fc.sm.ctx.pats[pid].s)
+  if vi!=NO:
+   fc.sm.pinfo[pid].vid=vi;fc.sm.pinfo[pid].is_const=false;fc.sm.pinfo[pid].is_str=false
+   if n==0: return
+   v=fc.sm.evars[fc.sm.enums[ta].v_s+vi]
+   fields,nf=(v.f_s,v.f_n)
+   if fc.report&&n!=nf:
+    msg=f"variant '{fc.sm.ctx.pats[pid].s}' has {nf} field(s), pattern binds {n}"
+    text=fc.sm.ctx.sp.take(&msg)
+    err_code(fc.sm.ctx,"E111",fi,ln,col,text)
+   bs=fc.sm.pbinds.len
+   for j..n:
+    if fc.report:
+     bn=fc.sm.ctx.strs[binds+j]
+     if bn!="_":
+      for k..j:
+       if fc.sm.ctx.strs[binds+k]==bn:
+        text=pool.join3(&fc.sm.ctx.sp,"duplicate pattern binding '",bn,"'")
+        err_code(fc.sm.ctx,"E116",fi,ln,col,text)
+        break
+    ft=if j < nf: fc.sm.vfields[fields+j].ty else: T_ERR
+    lid=if bind: _define_pattern_binding(fc,binds+j,ft) else: NO
+    fc.sm.pbinds.push(PatBind{var_id=lid ty=ft})
+   fc.sm.pinfo[pid].b_s=bs;fc.sm.pinfo[pid].b_n=n
    return
- if sty.kind == K_OPT && pt.b_n != 0:
+ if tk==K_OPT&&n!=0:
   if fc.report:
-   msg = f"cannot match optional '{sm.fmt_ty(st)}' with a variant pattern (use 'if value = optional:' and handle 'none' with 'else:')"
-   err_code(sm.ctx, "E107", fi, ln, col, sm.ctx.sp.take(&msg))
+   hint="(use 'if value = optional:' and handle 'none' with 'else:')"
+   msg=f"cannot match optional '{fc.sm.fmt_ty(st)}' with a variant pattern {hint}"
+   text=fc.sm.ctx.sp.take(&msg)
+   err_code(fc.sm.ctx,"E107",fi,ln,col,text)
   // An optional has one payload regardless of the invalid variant name.
   if bind:
-   ty = if pt.b_n == 1: sty.a else: T_ERR
-   for j..pt.b_n:
-    bn = sm.ctx.strs[pt.b_s + j]
-    if bn != "_": _ = fc.define(bn, ty)
+   ty=if n==1: ta else: T_ERR
+   for j..n: _=_define_pattern_binding(fc,binds+j,ty)
   return
- if !pt.dot && pt.b_n == 0:
-  errs = sm.ctx.errs
-  cid = _const(fc, pt.s, fi, ln, col)
-  if sm.ctx.errs != errs: return // Import ambiguity or private constant.
-  if cid != NO:
-   c = sm.consts[cid]
-   if sty.kind == K_ENUM:
-    if fc.report && (sm.enums[sty.a].is_tagged || (c.ty != st && !sm.is_int(c.ty))):
-     err_code(sm.ctx, "E116", fi, ln, col, pool.join3(&sm.ctx.sp, "constant '", pt.s, "' cannot match this enum"))
-   elif c.ty == T_STR:
-    ok = sty.kind == K_STR || sty.kind == K_BYTES || ((sty.kind == K_SLICE || sty.kind == K_ARRAY) && sty.a == T_U8)
-    if fc.report && !ok:
-     msg=f"string constant '{pt.s}' cannot match '{sm.fmt_ty(st)}'"
-     err_code(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg))
-    sm.pinfo[pid].vid = c.val; sm.pinfo[pid].is_const = true; sm.pinfo[pid].is_str = true
+ if !dot&&n==0:
+  errs=fc.sm.ctx.errs
+  cid=_const(fc,pid,fi,ln,col)
+  if fc.sm.ctx.errs!=errs: return // Import ambiguity or private constant.
+  if cid!=NO:
+   c=fc.sm.consts[cid]
+   if tk==K_ENUM:
+    if fc.report&&(fc.sm.enums[ta].is_tagged||(c.ty!=st&&!fc.sm.is_int(c.ty))):
+     name=fc.sm.ctx.pats[pid].s
+     text=pool.join3(&fc.sm.ctx.sp,"constant '",name,"' cannot match this enum")
+     err_code(fc.sm.ctx,"E116",fi,ln,col,text)
+   elif c.ty==T_STR:
+    ok=tk==K_STR||tk==K_BYTES||((tk==K_SLICE||tk==K_ARRAY)&&ta==T_U8)
+    if fc.report&&!ok:
+     msg=f"string constant '{fc.sm.ctx.pats[pid].s}' cannot match '{fc.sm.fmt_ty(st)}'"
+     text=fc.sm.ctx.sp.take(&msg)
+     err_code(fc.sm.ctx,"E116",fi,ln,col,text)
+    fc.sm.pinfo[pid].vid=c.val;fc.sm.pinfo[pid].is_const=true;fc.sm.pinfo[pid].is_str=true
     return
-   elif sty.kind == K_STR || sty.kind == K_BYTES:
+   elif tk==K_STR||tk==K_BYTES:
     if fc.report:
-     msg=f"non-string constant '{pt.s}' cannot match '{sm.fmt_ty(st)}'"
-     err_code(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg))
-   sm.pinfo[pid].vid = c.val; sm.pinfo[pid].is_const = true; sm.pinfo[pid].is_str = false
+     msg=f"non-string constant '{fc.sm.ctx.pats[pid].s}' cannot match '{fc.sm.fmt_ty(st)}'"
+     text=fc.sm.ctx.sp.take(&msg)
+     err_code(fc.sm.ctx,"E116",fi,ln,col,text)
+   fc.sm.pinfo[pid].vid=c.val;fc.sm.pinfo[pid].is_const=true;fc.sm.pinfo[pid].is_str=false
    return
  if fc.report:
-  msg = if sty.kind == K_ENUM: pool.join3(&sm.ctx.sp, "unknown enum variant '", pt.s, "'")
-  elif !pt.dot && pt.b_n == 0 && !str.contains(pt.s, "."):
-   pool.join3(&sm.ctx.sp, "unknown constant '", pt.s, "' in match pattern")
+  msg=if tk==K_ENUM: pool.join3(&fc.sm.ctx.sp,"unknown enum variant '",fc.sm.ctx.pats[pid].s,"'")
+  elif !dot&&n==0&&!str.contains(fc.sm.ctx.pats[pid].s,"."):
+   pool.join3(&fc.sm.ctx.sp,"unknown constant '",fc.sm.ctx.pats[pid].s,"' in match pattern")
   else:
-   text = f"variant pattern '{pt.s}' cannot match '{sm.fmt_ty(st)}'"
-   sm.ctx.sp.take(&text)
-  err_code(sm.ctx, "E107", fi, ln, col, msg)
+   text=f"variant pattern '{fc.sm.ctx.pats[pid].s}' cannot match '{fc.sm.fmt_ty(st)}'"
+   fc.sm.ctx.sp.take(&text)
+  err_code(fc.sm.ctx,"E107",fi,ln,col,msg)
 
 // An enum argument can hold a borrowed pointer to a caller-owned resource.
 // Its aliases must refer to the same owner when a payload closes it.
