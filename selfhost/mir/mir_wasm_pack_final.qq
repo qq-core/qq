@@ -92,6 +92,9 @@ Edit.refine(scalar *str.Buf,r const *wasm_opt.CodeBody,emitted str) uses alloc m
  c=opt.as_str()
  if c.len<a.len&&_locals(a,c)&&_permits(&before,c,&after,&bt): _splice(scalar,r,c)
 
+_copy(dst bytes,src str) uses mem:
+ for i..src.len: dst[i]=src[i]
+
 // Choice.finish refines the module before the generator appends later
 // sections, so scalar.len is the end of the code section.
 // Both prefixes can shrink. Move their unaffected contents towards the front.
@@ -107,9 +110,9 @@ _splice(scalar *str.Buf,r const *wasm_opt.CodeBody,opt str) uses alloc mem:
  suffix=scalar.len-r.end
  bytes.copy_within(scalar[..],payload,r.payload,r.start-r.payload)
  bytes.copy_within(scalar[..],end,r.end,suffix)
- _=bytes.copy_slice(scalar[r.section+1..payload],heads[n..])
- _=bytes.copy_slice(scalar[start..body],heads[..n])
- _=bytes.copy_slice(scalar[body..end],opt)
+ _copy(scalar[r.section+1..payload],heads.as_str()[n..])
+ _copy(scalar[start..body],heads.as_str()[..n])
+ _copy(scalar[body..end],opt)
  scalar.truncate(end+suffix)
 
 test "Wasm body splice shrinks both length prefixes and preserves neighboring functions":
