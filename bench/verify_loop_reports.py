@@ -116,6 +116,27 @@ def check_loop_reports(qq: str, directory: Path) -> None:
             raise ValueError(f"{name} safety and verification reports disagree {safety}")
 
 
+    sdk = directory / "receiver"
+    sdk.mkdir()
+    (sdk / "vec.qq").write_text("""struct Vec<T>: ptr *T,len,cap uint
+Vec<T>.stable(i uint) T {assert(i<len);self[i]}
+Vec<T>.shorten(i uint) T {assert(i<len);for j..i {len--};self[i]}
+""")
+    settings["QQ_STD"] = str(sdk)
+    path = directory / "receiver.qq"
+    path.write_text("""import std/vec
+main() uint uses io:
+ a uint[4]
+ v=trust {vec.Vec<uint>{a.ptr 2 4}}
+ i=arg(1).len
+ v.stable(i)+v.shorten(i)
+""")
+    rows = json.loads(run(path, "verify", "--json", "--no-tests"))["obligations"]
+    states = {o["fn"].split(".")[-1]: o["status"] for o in rows if o["kind"] == "bounds"}
+    if states != {"stable": "proved", "shorten": "unknown"}:
+        raise ValueError(f"Unexpected receiver checks {states}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")

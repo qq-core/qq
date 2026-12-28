@@ -32,7 +32,8 @@ pkg chk_ex(v *Ver, id uint) bool:
     if bk == K_ARRAY || is_sl_ty(v.sm, bt):
      bek = v.ctx.exprs[ea].kind
      bi = &v.sm.einfo[ea]
-     has_b = bk == K_ARRAY || bek == EK_STR || bek == EK_ARRAY || (bek == EK_IDENT && ((bi.rk == RK_LOCAL && bi.r1 < MAX_LOC) || bi.rk == RK_SELF_FIELD)) || (bek == EK_FIELD && bi.rk == RK_FIELD)
+     root=bek==EK_IDENT&&((bi.rk==RK_LOCAL&&bi.r1<MAX_LOC)||(bi.rk in RK_SELF_FIELD,RK_SELF))
+     has_b=bk==K_ARRAY||bek==EK_STR||bek==EK_ARRAY||root||(bek==EK_FIELD&&bi.rk==RK_FIELD)
      if has_b:
       ix = &v.ctx.exprs[eb]
       if !(bk == K_ARRAY && ix.kind == EK_INT && ix.ival < bsz && !v.sm.is_signed(v.sm.einfo[eb].ty)): return true

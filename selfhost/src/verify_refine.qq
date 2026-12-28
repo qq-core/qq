@@ -77,6 +77,15 @@ pkg check_bounds(v *Ver, e *Env, eid uint, base uint, bt uint, idx uint, ie Ev, 
  bk = v.sm.tys[bt].kind
  if bk != K_ARRAY && !is_sl_ty(v.sm, bt): return
  le = len_of(v, e, base, bt)
+ // Indexing a receiver reads the same length as the second field of its view.
+ // An effectful index can change that field after the backend captures the view.
+ if v.fs_self&&v.sm.einfo[base].rk==RK_SELF&&v.ctx.exprs[base].kind==EK_IDENT&&v.sm.vec_buf_elem(bt)!=NO:
+  it=v.ctx.exprs[idx].kind
+  if (it==EK_INT||(it==EK_IDENT&&v.sm.einfo[idx].rk==RK_LOCAL))&&v.sm.sfields[v.sm.structs[v.sm.struct_of(bt)].f_s+1].ty==T_U64:
+   for i..v.fslots.len:
+    f=v.fslots[i]
+    if f.kind==FK_SELF&&f.f1==1&&!f.is_len:
+     slot=e.nloc*2+i;le=Ev{v=e.vals[slot] =slot};break
  sg = v.sm.is_signed(v.sm.einfo[idx].ty)
  st = ST_UNKNOWN; det = ""
  if sg && ie.v.slo < I0:
