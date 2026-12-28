@@ -8,7 +8,7 @@ import std/metal
 import std/os
 import std/str
 import std/ui
-import std/unicode
+import std/_unicode_codec as unicode
 import std/vec
 import std/window_macos
 

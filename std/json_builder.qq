@@ -2,7 +2,7 @@
 import std/_bit_repr: bitcast,r_u64_le
 import std/json_ext as jx
 import std/str
-import std/unicode
+import std/_unicode_codec as unicode
 
 const _SWAR_HIGH=0x8080_8080_8080_8080
 

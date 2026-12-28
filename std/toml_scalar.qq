@@ -3,7 +3,7 @@ import std/str
 import std/str_hex
 import std/str_scan
 import std/toml
-import std/unicode
+import std/_unicode_codec as unicode
 
 // Zero means there was no valid decimal run. Other terminators remain for the caller.
 _dec_end(s str,p uint,lead_zero bool) uint:

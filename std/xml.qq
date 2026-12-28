@@ -4,7 +4,7 @@
 
 import std/map
 import std/str
-import std/unicode
+import std/_unicode_codec as unicode
 import std/xml_decl as xd
 import std/xml_name as xn
 

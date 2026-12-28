@@ -3,7 +3,7 @@
 /// encoder helpers, and `pretty`.
 import std/_bit_repr: bitcast,r_u32_le,r_u64_le
 import std/str_int as dec;import std/str_scan as scan
-import std/unicode;import std/str;import std/json_ext as jx;import std/json_builder as jb
+import std/_unicode_codec as unicode;import std/str;import std/json_ext as jx;import std/json_builder as jb
 const _MAX_DEPTH=128;const _U64_MAX_DIV10=1844674407370955161
 const _I64_MAX_U=0x7fff_ffff_ffff_ffff;const _I64_MIN_MAG=0x8000_0000_0000_0000
 

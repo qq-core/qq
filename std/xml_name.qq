@@ -2,7 +2,7 @@
 import std/map_hash as mh
 import std/str
 import std/str_scan as ss
-import std/unicode
+import std/_unicode_codec as unicode
 
 pkg is_ws(c byte) bool: c in ' ','\t','\n','\r'
 

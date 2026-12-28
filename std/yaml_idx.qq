@@ -5,7 +5,7 @@ import std/map
 import std/math
 import std/str
 import std/str_scan
-import std/unicode
+import std/_unicode_codec as unicode
 
 pkg map_slot(seed,id uint,key str,n uint) uint:
  salt=seed^((id+1)*0xbf58_476d_1ce4_e5b9)^0x646f_7261_6e64_6f6d
