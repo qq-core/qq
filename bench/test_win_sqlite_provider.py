@@ -110,5 +110,5 @@ if __name__ == "__main__":
     parser.add_argument("--qq", type=Path, required=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-win-sqlite-") as temp:
-        check(args.qq.resolve(), Path(temp))
+        check(args.qq.resolve(), Path(temp).resolve())
     print("WinSQLite3 provider selection passed.")
