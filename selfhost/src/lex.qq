@@ -36,7 +36,7 @@ struct Lexer:
  out *Vec<Tok>
  indents *Vec<uint>
  cuts ?const []uint
- at_start, saw_ws bool
+ at_start,saw_ws,interpolation bool
 
 /// Scan a registered source file into caller-owned token and indent buffers.
 Lexer.scan() uses alloc mem io:
@@ -61,15 +61,15 @@ Lexer._scan(ln,col uint) uses alloc mem io:
    return
  _run()
 
-lex_vec(ctx *ast.Ctx, fi uint, src str, ln uint=1, col uint=1) Vec<Tok> uses alloc mem io:
+lex_vec(ctx *ast.Ctx,fi uint,src str,ln uint=1,col uint=1,interpolation bool=false) Vec<Tok> uses alloc mem io:
  toks = vec.new<Tok>(); ind = vec.new<uint>()
- lx=Lexer{=ctx file=fi =src out=&toks indents=&ind}
+ lx=Lexer{=ctx file=fi =src out=&toks indents=&ind =interpolation}
  lx._scan(ln,col)
  toks
 
 pkg lex_quoted(ctx *ast.Ctx,fi uint,src,original str,ln,col uint,cuts Vec<uint>) Vec<Tok> uses alloc mem io:
  toks=vec.new<Tok>(); ind=vec.new<uint>()
- lx=Lexer{=ctx file=fi =src out=&toks indents=&ind cuts=cuts[..]}
+ lx=Lexer{=ctx file=fi =src out=&toks indents=&ind cuts=cuts[..] interpolation=true}
  lx._scan(ln,col)
  fstr_source.restore(&toks,original,cuts[..])
  toks
@@ -92,7 +92,7 @@ Lexer.emit_nl(st uint, en uint) uses alloc:
  push_raw(TK_NL, st, en, 0, "", false)
 
 Lexer._skip_comment(hash, whole_line bool) uses alloc mem io:
- if hash: err_at(i, "E006", lex_source.hash_hint(src,i))
+ if hash: err_at(i,"E006",lex_source.hash_hint(src,i,interpolation))
  if off = str.index_of_byte(src[i..], '\n') { i += off; if whole_line { i++; line++; lstart = i } } else: i = src.len
 
 Lexer._line_start_loop() uses alloc mem io:
@@ -167,7 +167,11 @@ Lexer._run_fast(sp const *byte, n, lim uint) uint uses mem:
        tp_u+=Tok.size;fl=tk0;continue
     trust { rt = tp_u as *_RawTok; rt.hdr = TK_IDENT | (fl & 256); rt.start = st; rt.len = wl; rt.ival = 0; rt.line = ln; rt.col = st - ls1; rt.tptr = (sp as uint) + st; rt.tlen = wl }
     tp_u += Tok.size; fl = TK_IDENT; continue
-   if ci < n && sp[ci] == '"' && (ch == 'f' || ch == 'r') { ci = st; res = 2; break }
+   if ci<n&&(ch in 'f','r'):
+    b=sp[ci]
+    if b=='"' {ci=st;res=2;break}
+    if ch=='r'&&b=='#'&&!interpolation&&lex_source.raw_body(src,st)!=none:
+     ci=st;res=2;break
    trust { rt = tp_u as *_RawTok; rt.hdr = TK_IDENT | (fl & 256); rt.start = st; rt.len = 1; rt.ival = 0; rt.line = ln; rt.col = st - ls1; rt.tptr = (sp as uint) + st; rt.tlen = 1 }
    tp_u += Tok.size; fl = TK_IDENT; continue
   elif (cc & _CC_P1) != 0:
@@ -290,7 +294,8 @@ Lexer._run_fast(sp const *byte, n, lim uint) uint uses mem:
 
 Lexer._slow_tok(decoded *Buf) uses alloc mem io:
  s = src; sp = s.ptr; n = s.len; st = i; ch = sp[st]
- if ch == 'r' && st + 1 < n && sp[st + 1] == '"' { lex_raw_str(); return }
+ if ch=='r':
+  if raw=lex_source.scan_raw(s,st) {lex_raw_str(raw);return}
  if ch == 'f' && st + 1 < n && sp[st + 1] == '"' { lex_fstr(); return }
  if ch == '"':
   j = st + 1; while j < n && (_CC.ptr[sp[j] as uint] & _CC_SQ) == 0: j++
@@ -406,12 +411,16 @@ Lexer.lex_fstr() uses alloc mem io:
   push(TK_FSTR,st,i,0,"")
  line=ln; lstart=ls
 
-Lexer.lex_raw_str() uses alloc mem io:
- s = src; n = s.len; st = i; j = st + 2; bst = j; ln=line; ls=lstart
- while j < n && s[j] != '"' { if s[j] == '\n' { j++; ln++; ls = j } else: j++ }
- ben = j
- if j < n: j++ else: err_at(st, "E003", "unterminated raw string literal")
- i = j; push(TK_STR, st, j, 0, s[bst..ben]); line=ln; lstart=ls
+Lexer.lex_raw_str(raw lex_source.RawLiteral) uses alloc mem io:
+ s=src;st=i;i=raw.end
+ if raw.close==raw.end:
+  msg="unterminated raw string literal"
+  if raw.body-st>2: msg="unterminated raw string literal. Close with a quote and the same number of '#' characters."
+  err_at(st,"E003",msg)
+ push(TK_STR,st,i,0,s[raw.body..raw.close])
+ cursor=raw.body
+ while off=str.index_of_byte(s[cursor..raw.close],'\n'):
+  cursor+=off+1;line++;lstart=cursor
 
 // The fast scan stopped at the first escape, line break or EOF.
 Lexer.lex_str(j uint, sb *Buf) uses alloc mem io:

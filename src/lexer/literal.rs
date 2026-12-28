@@ -54,18 +54,36 @@ impl Lexer<'_> {
         self.push_tok(TokKind::FStr(raw), start, self.i);
     }
 
-    pub(super) fn lex_raw_string(&mut self) {
-        let start = self.i;
-        self.i += 2; // skip `r"`
-        let body_start = self.i;
-        while self.i < self.bytes.len() && self.bytes[self.i] != b'"' { self.i += 1; }
-        let buf = self.bytes[body_start..self.i].to_vec();
-        if self.i < self.bytes.len() {
-            self.i += 1;
+    pub(super) fn lex_hash_raw_string(&mut self) {
+        let mut quote = self.i + 2;
+        while self.byte(quote) == b'#' { quote += 1; }
+        if self.byte(quote) == b'"' {
+            self.lex_raw_string(quote + 1, quote - self.i - 1);
         } else {
-            self.err("E003", start, "unterminated raw string literal");
+            self.lex_ident();
         }
-        self.push_tok(TokKind::Str(buf), start, self.i);
+    }
+
+    pub(super) fn lex_raw_string(&mut self, body: usize, hashes: usize) {
+        let start = self.i;
+        let mut next = body;
+        while let Some(off) = self.src[next..].find('"') {
+            let quote = next + off;
+            next = quote + 1;
+            while next - quote - 1 < hashes && self.byte(next) == b'#' { next += 1; }
+            if next - quote - 1 == hashes {
+                self.i = next;
+                return self.push_tok(TokKind::Str(self.bytes[body..quote].to_vec()), start, next);
+            }
+        }
+        self.i = self.bytes.len();
+        let message = if hashes == 0 {
+            "unterminated raw string literal"
+        } else {
+            "unterminated raw string literal. Close with a quote and the same number of '#' characters."
+        };
+        self.err("E003", start, message);
+        self.push_tok(TokKind::Str(self.bytes[body..].to_vec()), start, self.i);
     }
 
     pub(super) fn lex_string(&mut self) {

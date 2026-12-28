@@ -9,7 +9,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-RAW_HASH = "hash-delimited raw strings are unsupported. Use an ordinary string with escaped double quotes."
+RAW_INTERP = "Bind the hash-delimited raw string to a local before using it in an f-string interpolation."
+RAW_CLOSE = "unterminated raw string literal. Close with a quote and the same number of '#' characters."
 HASH_COMMENT = "replace '#' with '//' to start a line comment"
 
 
@@ -48,6 +49,22 @@ FSTR_BYTES = r'''main() uses alloc:
 '''
 
 
+RAW_TEXT = r'r#"pattern: "[A-Za-z]+\s+post""#'
+RAW_BLOCK = r'''r##"line "quote" // raw
+    second "# }\
+ end"##'''
+RAW_BYTES = r'''first(one,two str) str { _=two; one }
+main() uses alloc io {
+ puts(f"{f\"{"a\"==first("x" "==r#") || \"b"=="x"}\"}".as_str())
+ puts(f"{f\"{"a\"==first("==r#" two="x") || \"b"=="x"}\"}".as_str())
+ text=__TEXT__
+ puts(f"{text}".as_str())
+ puts(__BLOCK__) // trailing comment
+ puts("after raw")
+}
+'''.replace("__TEXT__", RAW_TEXT).replace("__BLOCK__", RAW_BLOCK)
+
+
 CASES = {
     "two_byte_escape": unknown_escape(r"value() byte: @'\é'", "é"),
     "three_byte_escape": unknown_escape(r"value() byte: @'\界'", "界"),
@@ -77,14 +94,45 @@ raw_value() str: r"\é"''', []),
     "fstr_nested_unicode": diagnostic(r'value(): _=f"{f\"café@\U00000073\"}"', "E003", FSTR_UNICODE),
     "fstr_multiline": fstr_escape('value(n uint): _=f"café{\n n\n }界@\\q{n}"', "q"),
     "fstr_nested": fstr_escape(r'value(n uint): _=f"é@\q{f\"{(\"界\").len}@\🐚\"}@\q"', "q", "🐚", "q"),
-    "raw_hash": diagnostic('value() str: r@#"{"key":1}"#', "E006", RAW_HASH),
-    "raw_hashes": diagnostic('value() str: r@###"text"###', "E006", RAW_HASH),
+    "raw_hash_unclosed": diagnostic('value() str: @r##"partial"#', "E003", RAW_CLOSE),
+    "raw_hash_extra": diagnostic('value() str: r#"a"#@#', "E006", HASH_COMMENT),
+    "raw_hash_in_fstr": diagnostic('value(): _=f"{r@#"x"#}"', "E006", RAW_INTERP),
+    "raw_hash_in_escaped_fstr": diagnostic(r'value(): _=f"{r@#\"x\"#}"', "E006", RAW_INTERP),
     "hash_after_ident": diagnostic('value() str: word_r@#"text"', "E006", HASH_COMMENT),
     "hash_after_selector": diagnostic('value() str: obj.r@#"text"', "E006", HASH_COMMENT),
     "hash_with_space": diagnostic('value() str: r@## "text"', "E006", HASH_COMMENT),
     "hash_comment": diagnostic('@#"note"\nmain(): {}', "E006", HASH_COMMENT),
-    "raw_hash_repair": (r'value() str: "{\"key\":1}"', []),
 }
+
+
+def invoke(cwd, env, tool, *args):
+    return subprocess.run([tool, *args], cwd=cwd, env=env, capture_output=True, timeout=20)
+
+
+def check_runtime(cwd, env, tools, path, expected):
+    for tool in tools:
+        run = invoke(cwd, env, tool, "run", "-t", "interp", path.name)
+        if (run.returncode, run.stdout, run.stderr) != (0, expected, b""):
+            raise AssertionError((tool, path.name, expected, run))
+
+
+def check_raw_bytes(cwd, env, tools, ending):
+    suffix = "lf" if ending == "\n" else "crlf"
+    path = cwd / f"raw_{suffix}.qq"
+    path.write_bytes(RAW_BYTES.replace("\n", ending).encode())
+    literals = tuple(raw.replace("\n", ending).encode() for raw in (RAW_TEXT, RAW_BLOCK))
+    want = (b"false\nfalse\n" + literals[0][3:-2] + b"\n" + literals[1][4:-3] + b"\nafter raw\n")
+    check_runtime(cwd, env, tools, path, want)
+    for mode in ("--canon", "--pretty", "--dense"):
+        fmt = invoke(cwd, env, tools[1], "fmt", mode, path.name)
+        if fmt.returncode or fmt.stderr or not all(raw in fmt.stdout for raw in literals):
+            raise AssertionError((path.name, mode, fmt))
+        formatted = cwd / f"{path.stem}_{mode[2:]}.qq"
+        formatted.write_bytes(fmt.stdout)
+        again = invoke(cwd, env, tools[1], "fmt", mode, formatted.name)
+        if (again.returncode, again.stdout, again.stderr) != (0, fmt.stdout, b""):
+            raise AssertionError((formatted.name, "formatter is not idempotent", again))
+        check_runtime(cwd, env, tools, formatted, want)
 
 
 def main():
@@ -100,21 +148,23 @@ def main():
             path = cwd / f"{name}.qq"
             path.write_text(text + "\n", encoding="utf-8")
             for tool in tools:
-                cmd = [tool, "check", "--json", "--no-cache", path.name]
-                result = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=20)
-                assert result.stdout and not result.stderr, (tool, name, result)
-                row = json.loads(result.stdout)
-                errors = row.get("errors", [])
-                actual = [(e["code"], e["line"], e["col"], e["msg"]) for e in errors]
-                assert result.returncode == bool(expected) and row["ok"] == (not expected), (tool, name, row)
-                assert actual == expected and all(e["file"] == path.name for e in errors), (tool, name, row)
+                for profile in ((), ("--safety-cfg-cutover",)):
+                    result = invoke(cwd, env, tool, "check", "--json", "--no-cache", *profile, path.name)
+                    if not result.stdout or result.stderr:
+                        raise AssertionError((tool, name, profile, result))
+                    row = json.loads(result.stdout)
+                    errors = row.get("errors", [])
+                    actual = [(e["code"], e["line"], e["col"], e["msg"]) for e in errors]
+                    if result.returncode != bool(expected) or row["ok"] != (not expected):
+                        raise AssertionError((tool, name, profile, result.returncode, row))
+                    if actual != expected or any(e["file"] != path.name for e in errors):
+                        raise AssertionError((tool, name, profile, expected, row))
         path = cwd / "fstr_bytes.qq"
         path.write_text(FSTR_BYTES, encoding="utf-8")
-        for tool in tools:
-            result = subprocess.run([tool, "run", "-t", "interp", path.name], cwd=cwd, env=env,
-                                    capture_output=True, timeout=20)
-            assert result.returncode == 0 and not result.stdout and not result.stderr, (tool, result)
-    print(f"PASS {len(CASES)} lexer cases and f-string byte output in Stage 0 and Selfhost")
+        check_runtime(cwd, env, tools, path, b"")
+        for ending in ("\n", "\r\n"):
+            check_raw_bytes(cwd, env, tools, ending)
+    print(f"PASS {len(CASES)} lexer cases plus formatted raw and f-string byte output in Stage 0 and Selfhost")
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ struct Lexer<'a> {
     at_line_start: bool,
     saw_ws: bool,
     saw_nl: bool,
+    interpolation: bool,
     diags: &'a mut DiagBag,
 }
 
@@ -28,12 +29,17 @@ pub fn lex(file: FileId, src: &str, diags: &mut DiagBag) -> Vec<Token> {
     } else if let Some((i, _)) = src.match_indices('\r').find(|(i, _)| src.as_bytes().get(i + 1) != Some(&b'\n')) {
         diags.error("E006", Span::new(file, i, i + 1), "bare carriage return (CR), use LF or CRLF");
     } else {
-        return lex_at(file, src, 0, diags);
+        return lex_input(file, src, 0, false, diags);
     }
-    lex_at(file, "", src.len(), diags)
+    lex_input(file, "", src.len(), false, diags)
 }
 
+/// F-string expressions and their format tails use the legacy literal rules.
 pub(crate) fn lex_at(file: FileId, src: &str, base: usize, diags: &mut DiagBag) -> Vec<Token> {
+    lex_input(file, src, base, true, diags)
+}
+
+fn lex_input(file: FileId, src: &str, base: usize, interpolation: bool, diags: &mut DiagBag) -> Vec<Token> {
     let mut lx = Lexer {
         file,
         base,
@@ -47,6 +53,7 @@ pub(crate) fn lex_at(file: FileId, src: &str, base: usize, diags: &mut DiagBag) 
         at_line_start: true,
         saw_ws: false,
         saw_nl: false,
+        interpolation,
         diags,
     };
     lx.run();
@@ -120,7 +127,9 @@ impl Lexer<'_> {
                 }
                 b'/' if self.byte(self.i + 1) == b'/' => self.skip_comment(false),
                 b'#' => self.skip_comment(true),
-                b'r' if self.byte(self.i + 1) == b'"' => self.lex_raw_string(),
+                b'r' if self.byte(self.i + 1) == b'"' => self.lex_raw_string(self.i + 2, 0),
+                b'r' if !self.interpolation && self.byte(self.i + 1) == b'#'
+                    && self.raw_hash_boundary(self.i) => self.lex_hash_raw_string(),
                 b'f' if self.byte(self.i + 1) == b'"' => self.lex_fstr(),
                 b'"' => self.lex_string(),
                 b'\'' => self.lex_char(),
@@ -201,15 +210,18 @@ impl Lexer<'_> {
         false
     }
 
+    fn raw_hash_boundary(&self, at: usize) -> bool {
+        at == 0 || !(self.bytes[at - 1].is_ascii_alphanumeric()
+            || matches!(self.bytes[at - 1], b'_' | b'.'))
+    }
+
     fn skip_comment(&mut self, hash: bool) {
         if hash {
             let at = self.i;
-            let raw = at > 0 && self.bytes[at - 1] == b'r'
-                && (at < 2 || !(self.bytes[at - 2].is_ascii_alphanumeric()
-                    || matches!(self.bytes[at - 2], b'_' | b'.')))
-                && self.src[at..].trim_start_matches('#').starts_with('"');
+            let raw = self.interpolation && at > 0 && self.bytes[at - 1] == b'r'
+                && self.raw_hash_boundary(at - 1) && self.src[at..].trim_start_matches('#').starts_with('"');
             let hint = if raw {
-                "hash-delimited raw strings are unsupported. Use an ordinary string with escaped double quotes."
+                "Bind the hash-delimited raw string to a local before using it in an f-string interpolation."
             } else {
                 "replace '#' with '//' to start a line comment"
             };

@@ -22,12 +22,12 @@ _TC_TIGHT = 12   // . .. ?. ?[ ++ -- -> => @ ~ ! ? * & - < >
 _is_ws(b byte) bool: b in ' ', '\t', '\r'
 
 /// Scan a quoted literal. Only ordinary strings and characters process escapes.
-_scan_quote(s str, i uint, q byte, raw bool) uint:
+_scan_quote(s str,i uint,q byte) uint:
  j = i + 1
  while j < s.len:
   b = s[j]
-  if !raw && b == '\n': break
-  if !raw && b == '\\' && j + 1 < s.len { j += 2; continue }
+  if b=='\n': break
+  if b=='\\'&&j+1<s.len {j+=2;continue}
   j++
   if b == q: break
  j
@@ -42,14 +42,16 @@ _scan_line_comment(s str) (uint,bool):
  while i < s.len:
   b = s[i]
   if b=='\n': return (i,false)
-  if b=='"'&&i > 0&&(s[i - 1] in 'f','r')&&(i==1||!str.is_alnum(s[i - 2])):
-   if s[i - 1]=='f': i=_scan_fstr(s,i - 1)
-   else:
-    off=str.index_of_byte(s[i+1..],'"') else return (s.len,true)
-    i+=off+2
+  if b=='r'&&i+1<s.len&&(s[i+1] in '"','#')&&(i==0||!str.is_alnum(s[i-1])):
+   if raw=lex_source.scan_raw(s,i):
+    if raw.close==raw.end: return (s.len,true)
+    i=raw.end
+    continue
+  if b=='"'&&i>0&&s[i-1]=='f'&&(i==1||!str.is_alnum(s[i-2])):
+   i=_scan_fstr(s,i-1)
    continue
   if b == '"' || b == '\'':
-   i = _scan_quote(s, i, b, false)
+   i=_scan_quote(s,i,b)
    continue
   if b == '/' && i + 1 < s.len && s[i + 1] == '/':
    return (i, false)
@@ -198,14 +200,15 @@ _fmt_code_line(line str, mode uint, sb *Buf, depth, braces uint) (uint, uint):
   st = i
   tc = _TC_TIGHT
   max_name = false
-  if b == 'r' && i + 1 < line.len && line[i + 1] == '"':
-   i = _scan_quote(line, i + 1, '"', true)
-   tc = _TC_LIT
+  raw=if b=='r'&&i+1<line.len&&(line[i+1] in '"','#'): lex_source.scan_raw(line,i) else: none
+  if literal=raw:
+   i=literal.end
+   tc=_TC_LIT
   elif b == 'f' && i + 1 < line.len && line[i + 1] == '"':
    i = _scan_fstr(line, i)
    tc = _TC_LIT
   elif b == '"' || b == '\'':
-   i = _scan_quote(line, i, b, false)
+   i=_scan_quote(line,i,b)
    tc = _TC_LIT
   elif str.is_alpha(b):
    while i < line.len && str.is_alnum(line[i]): i++

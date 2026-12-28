@@ -15,12 +15,31 @@ pkg scalar_end(s str, at uint) uint:
  while i<s.len && (s[i]&192)==128: i++
  i
 
-pkg hash_hint(s str, at uint) str:
- if at>0 && s[at-1]=='r' && (at<2 || !(str.is_alnum(s[at-2]) || (s[at-2] in '_','.'))):
-  end=at+1
-  while end<s.len && s[end]=='#': end++
-  if end<s.len && s[end]=='"':
-   return "hash-delimited raw strings are unsupported. Use an ordinary string with escaped double quotes."
+pkg raw_body(s str,at uint) ?uint:
+ if at>=s.len||s[at]!='r': return none
+ i=at+1
+ if i<s.len&&s[i]=='#'&&at>0&&(str.is_alnum(s[at-1])||s[at-1]=='.'): return none
+ while i<s.len&&s[i]=='#': i++
+ if i<s.len&&s[i]=='"': i+1 else: none
+
+// An unterminated literal has close and end both at EOF.
+pkg struct RawLiteral:
+ body,close,end uint
+
+pkg scan_raw(s str,at uint) ?RawLiteral:
+ body=raw_body(s,at) else return none
+ hashes=body-at-2
+ next=body
+ while off=str.index_of_byte(s[next..],'"'):
+  close=next+off
+  next=close+1
+  while next-close-1<hashes&&next<s.len&&s[next]=='#': next++
+  if next-close-1==hashes: return RawLiteral{=body =close end=next}
+ RawLiteral{=body close=s.len end=s.len}
+
+pkg hash_hint(s str,at uint,interpolation bool) str:
+ if interpolation&&at>0&&raw_body(s,at-1)!=none:
+  return "Bind the hash-delimited raw string to a local before using it in an f-string interpolation."
  "replace '#' with '//' to start a line comment"
 
 // Decimal and radix selector tokens follow a dot or trivia and end in a name byte.

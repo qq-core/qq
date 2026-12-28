@@ -120,7 +120,9 @@ parse_fstr(p *prs.Parser,ln,col uint) uint uses alloc mem io:
    el,ec=_literal_pos(original,at,es,el,ec)
    at=es
    end=esrc.len+cuts.len
-   stoks=if cuts.len>0: lex.lex_quoted(p.ctx,p.file,esrc,source,el,ec,cuts.take()) else: lex.lex_vec(p.ctx,p.file,esrc,el,ec)
+   stoks=if cuts.len>0:
+    lex.lex_quoted(p.ctx,p.file,esrc,source,el,ec,cuts.take())
+   else: lex.lex_vec(p.ctx,p.file,esrc,el,ec,true)
    // Keep :x outside indentation. A real postfix !a|b can claim the suffix.
    tail = if spec.len > 0: source[end..] else: ""
    fmt_at = 0
@@ -167,7 +169,7 @@ parse_fstr(p *prs.Parser,ln,col uint) uint uses alloc mem io:
 parse_tail(p *prs.Parser) prs.Span uses alloc mem io:
  end = p.cur(); tail = str.trim(p.fmt_tail)
  pad = p.fmt_tail.len - tail.len; p.fmt_tail = ""
- toks = lex.lex_vec(p.ctx,p.file,tail,end.line,end.col + pad)
+ toks=lex.lex_vec(p.ctx,p.file,tail,end.line,end.col+pad,true)
  for j..toks.len: toks[j].start += end.start + pad
  sub=prs.Parser{ctx=p.ctx sc=p.sc file=p.file toks=toks.as_slice() depth=p.depth+1 spaced_record=true}
  body = pstmt.parse_block(&sub)
