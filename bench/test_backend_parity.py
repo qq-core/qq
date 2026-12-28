@@ -14,7 +14,7 @@ import tempfile
 from direct_host import direct_runner, unique_fields
 from direct_linux import TARGETS
 from scfg_cutover_report import check_report, function_coverage, global_coverage
-from test_verify_programs import check_mir, source_facts, verify
+from test_verify_programs import check_mir, elf_text, source_facts, verify
 from verify_receipts import build_probe
 from wasm_parity import function_count, hosted
 
@@ -123,13 +123,13 @@ def commands(stage0, selfhost, wasmtime, tmp, reference, probe, *, source, relea
         if target == "x86_64-linux":
             output = tmp / f"{target}-mir"
             selected, changed = check_mir(selfhost, source, target, proof, output=output, probe=probe)
-            # Require distinct code on the primary program. Check exact fallback whenever selection is empty.
-            if source == SOURCE and (not selected or not changed):
+            # A change in ELF metadata alone does not exercise different instructions.
+            if source == SOURCE and (not selected or not changed or elf_text(binary) == elf_text(output)):
                 raise ValueError("parity program did not exercise distinct MIR code")
             yield output.name, [*runner, output]
 
 
-def diagnostics(target, argc, code, lines):
+def diagnostics(target, argc, code, lines, release):
     if code is None or target == "wasm32":
         return b""
 
@@ -164,8 +164,10 @@ def diagnostics(target, argc, code, lines):
         return f"qq trap {code} ({reason}) at {loc}\n{helper}  in main ({SOURCE}:{caller})\n".encode()
     if target == "wasm32-wasi":
         return f"qq trap 0x{code:08x}\n".encode()
-    if target == "stage0-c11":
+    if target == "stage0-c11" or (target == "selfhost-c11" and not release):
         return f"qq trap 0x{code:x}\n".encode()
+    if not release:
+        return f"qq trap 0x{code:02x}\n".encode()
     return f"qq trap 0x{code:02x} ({reason}) at {Path(SOURCE).name}:{site}\n".encode()
 
 
@@ -177,20 +179,20 @@ class Outcome:
     error: int | str | None = None
 
 
-def outcomes(target, lines=None):
+def outcomes(target, lines=None, *, release=True):
     if lines is None:
         lines = (ROOT / SOURCE).read_text(encoding="utf-8").splitlines()
     return [
-        Outcome(47 if error is None else 1, output, diagnostics(target, i, error, lines), error)
+        Outcome(47 if error is None else 1, output, diagnostics(target, i, error, lines, release), error)
         for i, (_, output, error) in enumerate(CASES, 1)
     ]
 
 
-def release_cases(target):
-    return list(zip((case[0] for case in CASES), outcomes(target)))
+def primary_cases(target, release):
+    return list(zip((case[0] for case in CASES), outcomes(target, release=release)))
 
 
-def typed_optional_cases(_target):
+def typed_optional_cases(_target, _release=True):
     # The wide error carries (28, 2**32, 4). Recovery adds 284 to the middle word.
     # Call the selected closure on the outer words, then check both captures.
     return [
@@ -201,7 +203,7 @@ def typed_optional_cases(_target):
     ]
 
 
-def fallible_move_cases(_target):
+def fallible_move_cases(_target, _release=True):
     # The first failure advances the capture from 6 to 7. Clearing the payload high bit gives 12.
     # The retry advances it to 9 on success or resets it to 0 on failure.
     # Both locals and the capture must have closed before the caller handles the propagated error.
@@ -218,13 +220,25 @@ def exercise_matrix(stage0, selfhost, wasmtime, tmp, probe, source, cases, *, re
     data = wasm.read_bytes()
     if function_count(data) != proof["verified_functions"]:
         raise ValueError("standalone Wasm function count disagrees with receipt")
-    standalone = [outcome for _, outcome in cases("wasm32")]
-    hosted(wasm, data, standalone, wasmtime)
+    standalone = cases("wasm32", release)
+    labels = [label for label, _ in standalone]
+    if not labels or len(set(labels)) != len(labels):
+        raise ValueError(f"{source} requires distinct parity cases")
+    hosted(wasm, data, [outcome for _, outcome in standalone], wasmtime)
     runs, failures = len(standalone), 0
     reference = source_facts(proof, None, source, "wasm32")
     paths = commands(stage0, selfhost, wasmtime, tmp, reference, probe, source=source, release=release)
+    # Check the required paths independently of the target list used to build them.
+    remaining = {"stage0-interp", "interp", "stage0-c11", "selfhost-c11", "x86_64-linux", "x86_64-linux-mir",
+                 "aarch64-linux", "riscv64-linux", "wasm32-wasi"}
     for target, command in paths:
-        for count, (label, outcome) in enumerate(cases(target)):
+        if target not in remaining:
+            raise ValueError(f"{source} unexpected or repeated parity target {target}")
+        remaining.remove(target)
+        rows = cases(target, release)
+        if [label for label, _ in rows] != labels:
+            raise ValueError(f"{source} mismatched parity cases for {target}")
+        for count, (label, outcome) in enumerate(rows):
             result = subprocess.run([*command, *(["x"] * count)], cwd=ROOT, capture_output=True, timeout=15)
             actual = result.returncode, result.stdout, result.stderr
             expected = outcome.status, outcome.output, outcome.diagnostic
@@ -233,6 +247,8 @@ def exercise_matrix(stage0, selfhost, wasmtime, tmp, probe, source, cases, *, re
                 failures += 1
                 print(f"FAIL {tmp.name} {target} {label} (argc={count + 1}) expected {expected!r}, got {actual!r}",
                       file=sys.stderr)
+    if remaining:
+        raise ValueError(f"{source} missing parity targets {sorted(remaining)}")
     return runs - failures, runs
 
 
@@ -254,14 +270,14 @@ def main():
         direct = direct_runner("x86_64-linux", ROOT) == ()
         probe = build_probe(selfhost, ROOT, tmp, os.environ, direct=direct)
         for label, source, cases, functions, globals_ in (
-            ("primary", SOURCE, release_cases, 27, 2),
+            ("primary", SOURCE, primary_cases, 27, 2),
             ("typed", TYPED_OPTIONAL, typed_optional_cases, 7, 0),
             ("fallible-move", FALLIBLE_MOVE, fallible_move_cases, 3, 1),
         ):
             coverage = cutover(stage0, source, functions, globals_)
             if coverage != cutover(selfhost, source, functions, globals_):
                 raise ValueError(f"compilers disagree on SCFG coverage of {source} and its imports")
-            for release in ((True,) if source == SOURCE else (False, True)):
+            for release in (False, True):
                 profile = label + ("-release" if release else "-dev")
                 ok, runs = exercise_matrix(stage0, selfhost, args.wasmtime, tmp / profile, probe, source, cases,
                                            release=release)

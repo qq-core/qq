@@ -90,10 +90,14 @@ def app_samples(tmp, source):
         (tree / "a").write_bytes(b"")
         return (Sample(("tree", "output", "1", "--no-fsync"), cwd=tmp, output=OutputFile(hash_manifest(tree)[0])),)
     if source == "bench/apps/rg/search.qq":
-        (tmp / "f").write_bytes(b"hit hit\nskip\nhit")
-        (tmp / "bin").write_bytes(b"hit\0\n")
-        return (Sample(("1", "fixed", "hit"), b"./f\x002\n", cwd=tmp),
-                Sample(("1", "regex", "^hit$"), b"./f\x001\n", cwd=tmp))
+        # Anchor the regex in the first read and split "hit" across the next two. Resume at the next line,
+        # count the unterminated final match and discard binary files even on a late NUL.
+        prefix = b"z" + b"x" * (2 * 65536 - 2)
+        (tmp / "f").write_bytes(prefix + b"hit\nzhit zhit\nskip\nzhit")
+        (tmp / "bin").write_bytes(b"zhit\n\0")
+        (tmp / "late").write_bytes(prefix + b"hit\nzhit\n\0")
+        return (Sample(("1", "fixed", "hit"), b"./f\x003\n", cwd=tmp),
+                Sample(("1", "regex", "^zx*hit$"), b"./f\x002\n", cwd=tmp))
     if source == "bench/apps/http/http.qq":
         return (Sample(("1",), cwd=tmp, server=True),)
     if source == "bench/apps/reports/reports.qq":
