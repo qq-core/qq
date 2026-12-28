@@ -240,6 +240,27 @@ fn scalar_backing(c: &Checked, cfg: &Scfg, key: u64) -> bool {
     }
 }
 
+// Only a live descriptor edge may reach an immutable input through this address.
+fn retained_input(c: &Checked, cfg: &Scfg, st: &State, owner: u64, key: u64) -> bool {
+    if st.saturated || root_kind(key) != SC_ROOT_PARAM || key != root_only(key) || st.is_addressed(key) {
+        return false;
+    }
+    let Some(f) = cfg.function(c) else { return false };
+    if f.has_trust || f.has_arena_trust || f.effective_effects().0 & crate::types::Effects::MEM.0 != 0 {
+        return false;
+    }
+    let mut found = false;
+    for &d in st.deps.iter().filter(|d| d.physical()) {
+        if root_only(d.place) == key { return false; }
+        if root_only(d.target) != key { continue; }
+        if d.kind != 0 || d.generation != 0 || d.conditional || d.carried || !input_string(c, cfg, d) {
+            return false;
+        }
+        found |= d.place == owner;
+    }
+    found
+}
+
 pub(super) fn check_alias(
     c: &Checked, cfg: &Scfg, st: &State, facts: &Facts, sum: &Summary, op: ScfgOp, cs: super::super::summary::FnSummary,
 ) -> bool {
@@ -258,6 +279,10 @@ pub(super) fn check_alias(
     let mut nested = Effects::operands();
     let bytes = !st.deps.is_empty() && args.iter().any(|a| byte_operand(c, c.ty_of(a.value)));
     let mut vals = Vec::with_capacity(total * 3);
+    let retained_call = sum.converged && !cs.glob_all && (cs.close_p | cs.close_borrow | cs.reset_p | cs.invoke_p) == 0
+        && matches!(c.expr_res.get(callee), Some(ExprRes::Fn(_) | ExprRes::MethodCall { .. }))
+        && call_sig(c, *callee).is_some_and(|f| !f.has_trust && !f.has_arena_trust
+            && f.effective_effects().0 & crate::types::Effects::MEM.0 == 0);
     let mut group = 0;
     let mutable = (cs.mut_p | cs.scalar_mut | cs.close_p) & 1 != 0;
     if implicit_self || op.place != SC_NO {
@@ -375,10 +400,13 @@ pub(super) fn check_alias(
                 vals.push(AliasPlace { key: d.target, group, mutable: write, expr: Some(arg.expr),
                     slot_address, direct: same_slot || indexed });
                 let table = dep_mut && !slot.close_p && reach::string_address(c, cfg, st, arg.expr, *d);
+                let record_address = retained_call && record && d.kind == 1 && d.address
+                    && !d.conditional && !d.carried && d.generation == 0 && d.storage.is_none();
                 for key in reach::targets(&st.deps, d.target, reach::Edges::Fields) {
                     let retained = table
                         && st.deps.iter().any(|s| s.place == d.target && s.target == key && s.physical());
                     let indirect = selected && !d.address && !(record && scalar_backing(c, cfg, key));
+                    let retained = retained || record_address && dep_mut && retained_input(c, cfg, st, d.target, key);
                     let mutable = indirect || dep_mut && !retained && !(strings && d.target == direct);
                     vals.push(AliasPlace { key, group, mutable, expr: Some(arg.expr),
                         slot_address: false, direct: false });

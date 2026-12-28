@@ -269,6 +269,21 @@ _receiver_fields(sm *Sema,cfg const *Scfg,st const *ScfgState,sid,call uint,p _P
   if prove {write=!_record_store(sm,call,NO);prove=false}
   vals.push(_Place{d.target,p.group,p.expr,write&&(access & scfg_table.EXTERNAL)!=0,false,p.expr==NO})
 
+// Only a live descriptor edge may reach an immutable input through this address.
+_retained_input(sm *Sema,cfg const *Scfg,st const *ScfgState,owner,key uint) bool:
+ if st.saturated||key_root_kind(key)!=SC_ROOT_PARAM||key!=key_root_only(key)||st.is_addressed(key): return false
+ if cfg.fn_id>=sm.fns.len: return false
+ f=sm.fns[cfg.fn_id]
+ if f.has_trust||f.has_arena_trust||(safety_util.fn_eff(f) & EFF_MEM)!=0: return false
+ found=false
+ for d in st.deps:
+  if !dep_physical(d): continue
+  if key_root_only(d.place)==key: return false
+  if key_root_only(d.target)!=key: continue
+  if d.kind!=0||d.gen!=0||d.flags!=0||!input_string(sm,cfg,d): return false
+  if d.place==owner: found=true
+ found
+
 check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  op ScfgOp,cs ScfgFnSum) bool uses alloc:
  eid=op.origin_expr
@@ -290,6 +305,11 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
  bytes_arg=st.deps.len>0&&_byte_operand(sm,ex)
  use vals=vec.with_cap<_Place>(total*3)
  use nested=OperandEffects{indexed=true}
+ retained_call=false
+ if sum.converged&&!cs.glob_all&&(cs.close_p|cs.close_borrow|cs.reset_p|cs.invoke_p)==0&&cei.rk in RK_FN,RK_METHOD:
+  fid=cei.r1
+  if fid<sm.fns.len:
+   f=sm.fns[fid];retained_call=!f.has_trust&&!f.has_arena_trust&&(safety_util.fn_eff(f) & EFF_MEM)==0
  g=0
  if impl_self||op.place!=NO:
   rm=((cs.mut_p|cs.scalar_mut|cs.close_p) & 1)!=0
@@ -378,11 +398,13 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
      vals.push(_Place{d.target,g,ae,write,slot,slot_dep||indexed})
      use more=scfg_reach.targets(&st.deps,d.target,scfg_reach.FIELDS)
      table=dm!=0&&!effect.close_p&&scfg_reach.string_address(sm,cfg,st,ae,d)
+     record_address=retained_call&&record&&d.kind==1&&d.flags==1&&d.gen==0&&d.storage_place==0
      for key in more:
-      indirect=selected&&(d.flags & 1)==0&&!(sm.tys[sm.tys[at].a].kind==K_STRUCT&&_scalar_backing(sm,cfg,key))
+      indirect=selected&&(d.flags & 1)==0&&!(record&&_scalar_backing(sm,cfg,key))
       write_key=indirect||(dm!=0&&!(strings&&d.target==apk))
       if table:
        for s in st.deps {if s.place==d.target&&s.target==key&&dep_physical(s) {write_key=false;break}}
+      if write_key&&record_address&&dm!=0&&_retained_input(sm,cfg,st,d.target,key): write_key=false
       vals.push(_Place{key,g,ae,write_key,false,false})
   if (arg.kind in EK_ARRAY,EK_STRUCT,EK_CALL)&&(has_glob_mut||!scfg_alias_proof.literal_choice(sm,sum,op,ae)):
    _push_expr_borrows(sm,cfg.fn_id,st,g,ae,am,&vals,0)
