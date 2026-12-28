@@ -13,7 +13,56 @@ else:
     from test_scfg_cutover_gate import ROOT, check
 
 
+def receiver_fields():
+    code = """import std/vec
+struct State: items Vec<uint>,n uint
+State.later() uint uses alloc:
+ n++
+ n
+see(x *uint,n uint): *x+=n
+run(p *State) uses alloc:
+"""
+    for name, extra, action, borrow, conflict in (
+        ("sibling", "", "n++", "&p.items[0]", False),
+        ("same", "", "n++", "&p.n", True),
+        ("grow", "", "items.push(1)", "&p.items[0]", True),
+        ("both", "", "n++; items.push(1)", "&p.items[0]", True),
+        ("mixed", "", "n++; defer { items.push(1) }", "&p.items[0]", True),
+        ("pointer", ",other *uint", "n++", "&p.items[0]", True),
+        ("slice", ",xs []uint", "n++", "&p.items[0]", True),
+        ("trusted", "", "trust { n++ }", "&p.items[0]", True),
+    ):
+        head = code.replace("n uint\nState.later", f"n uint{extra}\nState.later").replace("n++", action)
+        call = f" see({borrow},p.later())\n"
+        yield "field_" + name, head + call, [(8, 2)] if conflict else []
+        method = head.replace("run(p *State)", "State.run()")
+        yield "implicit_" + name, method + call.replace("p.", ""), [(8, 2)] if conflict else []
+    yield "saved_sibling", code + " q=&p.items[0]\n see(q,p.later())\n", []
+
+    rows = """struct Item: tag str, n uint
+struct Table: rows Item[2],pos uint
+Table.mark(i uint) uint { pos++; i }
+Table.find(i uint,n str) bool:
+ row=&rows[self.mark(i)]
+ row.tag==n
+"""
+    for name, before, after, conflict in (
+        ("eager", "", "", False),
+        ("mixed", "pos++", "pos++; defer { rows[i].n++ }", True),
+        ("member", "pos++", "rows[i].n++", True),
+        ("text", "pos++", 'rows[i].tag="c"', True),
+        ("parent", "pos++", "rows=[Item{},Item{}]", True),
+        ("byte", "pos uint", "pos byte", True),
+        ("word", "pos uint", "pos word", True),
+        ("pointer", "n uint", "n *uint", True),
+        ("slice", "n uint", "n []uint", True),
+        ("trust", "pos++", "trust { pos++ }", True),
+    ):
+        yield "rows_" + name, rows.replace(before, after), [(5, 7)] if conflict else []
+
+
 def cases():
+    yield from receiver_fields()
     matrix = {c.name: c.code for c in build_cases()}
     projected = matrix["e132_projected_index_nested_write"]
     yield "projected", projected, [(5, 36), (6, 34), (9, 2)]

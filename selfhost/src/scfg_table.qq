@@ -311,14 +311,10 @@ pkg copied_elements(sm *Sema,eid uint,out_excl *bool) bool uses alloc:
  if !is_view_ty(sm,elem): return false
  *out_excl=safety_arena.has_ext_mut_ptr0(sm,elem);true
 
-/// A shallow field mask is exact only if the receiver cannot alias another field.
-pkg receiver_fields(sm *Sema,ce ExprInfo,mask uint) uint:
- if mask==0||(mask & (1<<63))!=0||ce.rk!=RK_METHOD||ce.r1>=sm.fns.len: return 0
- sid=sm.fns[ce.r1].recv
- if sid>=sm.structs.len: return 0
- s=sm.structs[sid]
- for i..s.f_n: if !is_scalar_ty(sm,sm.sfields[s.f_s+i].ty): return 0
- mask
+// Strings in inline rows can borrow bytes or words from the receiver.
+pkg independent_rows(sm *Sema,ty uint,text_write bool) bool:
+ bits=_storage_type(sm,ty)
+ bits==0||(!text_write&&bits==STRINGS)
 
 _string_vector(sm *Sema,base uint) bool:
  if base>=sm.einfo.len: return false

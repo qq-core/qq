@@ -270,8 +270,8 @@ fn record_target(c: &Checked, cfg: &Scfg, st: &State, mut id: ExprId, out: &mut 
         id = base;
     }
 }
-// The summary records only a shallow receiver field. It is exact for a
-// scalar-only receiver, which cannot alias a sibling through a pointer.
+// Strings in inline rows can borrow bytes or words from the receiver.
+// Pointers and slices can also reach other fields.
 pub(super) fn receiver_fields(c: &Checked, sig: &crate::check::FnSig, fields: u64) -> u64 {
     if fields == 0 || fields & (1 << 63) != 0 || sig.recv_enum.is_some() {
         return 0;
@@ -279,8 +279,25 @@ pub(super) fn receiver_fields(c: &Checked, sig: &crate::check::FnSig, fields: u6
     let Some(receiver) = sig.recv.and_then(|sid| c.types.structs.get(sid.0 as usize)) else {
         return 0;
     };
-    if receiver.fields.iter().any(|f| !is_scalar_ty(c, f.ty)) {
-        return 0;
+    let mut text_write = false;
+    let mut written = fields;
+    while written != 0 {
+        let Some(f) = receiver.fields.get(written.trailing_zeros() as usize) else { return 0 };
+        text_write |= f.ty == c.types.u8_ || f.ty == c.types.u32_;
+        written &= written - 1;
+    }
+    for (i, f) in receiver.fields.iter().enumerate() {
+        if is_scalar_ty(c, f.ty) { continue; }
+        if i >= 63 || fields & (1 << i) != 0 || sig.has_trust || sig.has_arena_trust
+            || (sig.declared_effects.0 | sig.inferred_effects.0)
+                & (crate::types::Effects::MEM.0 | crate::types::Effects::STATE.0) != 0 { return 0; }
+        if matches!(c.types.get(f.ty), Ty::Array { .. }) {
+            let bits = storage(c, f.ty);
+            if bits == 0 || (!text_write && bits == STRING) { continue; }
+            return 0;
+        }
+        let Some((_, false, elem)) = c.vec_buf_elem(f.ty) else { return 0 };
+        if !is_scalar_ty(c, elem) { return 0; }
     }
     fields
 }
@@ -357,16 +374,18 @@ pub(super) fn nested_mutations(
     match expr {
         Expr::Call { callee, .. } => {
             let cs = call_summary(c, sum, eid.0);
-            let mut_mask = cs.mut_p | cs.scalar_mut | cs.close_p;
-            let fields = call_sig(c, *callee).map_or(0, |sig| receiver_fields(c, sig, cs.scalar_self_fmask));
-            if implicit_receiver(c, *callee) && !cs.is_arena && mut_mask & 1 != 0 {
+            let full = (cs.mut_p | cs.close_p | cs.reset_p) & 1 != 0;
+            let mutates_receiver = full || cs.scalar_mut & 1 != 0;
+            let fields = if full || cs.has_defer { 0 } else {
+                call_sig(c, *callee).map_or(0, |sig| receiver_fields(c, sig, cs.scalar_self_fmask))
+            };
+            if implicit_receiver(c, *callee) && !cs.is_arena && mutates_receiver {
                 record(&mut out.writes, (SC_ROOT_PARAM as u64) << 56, fields);
             }
             if let Expr::Field { base, .. } = c.program.arena.get_expr(*callee).0 {
                 nested_mutations(c, cfg, st, sum, *base, out, depth + 1);
-                if !cs.is_arena && (cs.ret_a & 1 == 0 || cs.ret_b & 1 != 0) && mut_mask & 1 != 0 {
-                    let full = (cs.mut_p | cs.close_p) & 1 != 0;
-                    argument(c, cfg, st, *base, full, if full { 0 } else { fields }, &mut out.writes);
+                if !cs.is_arena && (cs.ret_a & 1 == 0 || cs.ret_b & 1 != 0) && mutates_receiver {
+                    argument(c, cfg, st, *base, full, fields, &mut out.writes);
                 }
             }
             for (i, arg) in actual_args(c, eid.0).enumerate() {

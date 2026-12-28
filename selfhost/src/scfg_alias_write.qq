@@ -79,6 +79,27 @@ _collect_stmt_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgS
    collect_nested_muts(sm,cfg,st,sum,stmt.a,depth+1,out)
    for j..stmt.c {ar=sm.ctx.arms[stmt.b+j];_collect_stmt_muts(sm,cfg,st,sum,ar.b_s,ar.b_n,depth+1,out)}
 
+/// A shallow field mask is exact only if the receiver cannot alias another field.
+_receiver_fields(sm *Sema,ce ExprInfo,mask uint) uint:
+ if mask==0||(mask & (1<<63))!=0||ce.rk!=RK_METHOD||ce.r1>=sm.fns.len: return 0
+ f const *FnInfo=&sm.fns[ce.r1]
+ if f.recv>=sm.structs.len: return 0
+ s=sm.structs[f.recv]
+ opaque=f.has_trust||f.has_arena_trust||((f.decl_eff|f.inf_eff)&(EFF_MEM|EFF_STATE))!=0
+ text_write=false;written=mask
+ while written!=0:
+  i=ctz(written)
+  if i>=s.f_n: return 0
+  if sm.sfields[s.f_s+i].ty in T_U8,T_U32: text_write=true
+  written&=written-1
+ for i..s.f_n:
+  ty=sm.sfields[s.f_s+i].ty
+  if is_scalar_ty(sm,ty): continue
+  if opaque||i>=63||(mask & (1<<i))!=0||ty>=sm.tys.len: return 0
+  if sm.tys[ty].kind==K_ARRAY&&scfg_table.independent_rows(sm,ty,text_write): continue
+  if sm.tys[ty].kind!=K_STRUCT||!is_scalar_ty(sm,sm.vec_buf_elem(ty)): return 0
+ mask
+
 pkg collect_nested_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *ScfgSum,
  eid,depth uint,out *OperandEffects) uses alloc:
  if eid==NO||eid>=sm.ctx.exprs.len||depth>=16: return
@@ -131,8 +152,8 @@ pkg collect_nested_muts(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *
   return
  if k==EK_CALL:
   ce_id=call_callee_expr(sm,eid);ce=sm.ctx.exprs[ce_id];cs=call_summary(sm,sum,eid);cei=sm.einfo[ex.a]
-  full=cs.mut_p|cs.close_p;mm=full|cs.scalar_mut
-  fields=scfg_table.receiver_fields(sm,cei,cs.scalar_self_fmask)
+  full=cs.mut_p|cs.close_p|cs.reset_p;mm=full|cs.scalar_mut
+  fields=if (full&1)!=0||cs.has_defer: 0 else: _receiver_fields(sm,cei,cs.scalar_self_fmask)
   if scfg_alias_proof.implicit_receiver(sm,cei)&&!cs.is_arena&&(mm & 1)!=0:
    _record_write(&out.writes,(SC_ROOT_PARAM as uint)<<56,fields)
   if ce.kind==EK_FIELD&&ce.a<sm.einfo.len:
