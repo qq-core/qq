@@ -220,13 +220,18 @@ def bindings(p):
     p.package("other", "value() uint: 13\n")
     p.doc.write_text('name="client"\n[deps]\ncalc="1.0.0"\nother="1.0.0"\n')
     p.run("sync")
-    for first, last, code in (("calc", "other", 7), ("other", "calc", 13)):
+    for first, last, code, peer in (("calc", "other", 7, 13), ("other", "calc", 13, 7)):
         source = p.src / "main.qq"
-        client = f"import {first} as b\nimport {last}/lib as c\nmain() uint: lib.value()\n"
+        imports = f"import {first} as b\nimport {last}/lib as c\n"
         # Only an unaliased import binds the submodule name in this source.
-        source.write_text(f"import {first}/lib as a\n" + client)
+        source.write_text(f"import {first}/lib as a\n{imports}main() uint: lib.value()\n")
         p.both("E108", "'lib'")
-        source.write_text(f"import {first}/lib\n" + client)
+        source.write_text(
+            f"import {first}/lib\n{imports}main() uint:\n"
+            f" if b.value()!={code}: return 1\n"
+            f" if c.value()!={peer}: return 2\n"
+            " lib.value()\n"
+        )
         p.both()
         for tool in p.qq, p.seed:
             r = subprocess.run([tool, "run", "-t", "interp", "src/main.qq"], cwd=p.app,
@@ -475,7 +480,7 @@ def main():
               snapshots, aliases, source_tree, bindings, memory, shadowed, boundaries, sessions, shrink)
     for group in groups:
         with tempfile.TemporaryDirectory() as d:
-            group(Project(Path(d), args.qq.resolve(), args.qqc.resolve()))
+            group(Project(Path(d).resolve(), args.qq.resolve(), args.qqc.resolve()))
         print(group.__name__, "PASS")
 
 
