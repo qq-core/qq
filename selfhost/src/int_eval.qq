@@ -1,0 +1,25 @@
+import ast.*
+
+/// Evaluate a word operation. Callers check zero divisors and normalize widths.
+word(op,x,y uint,sg bool) uint:
+ match op:
+  BO_EQ: (x==y) as uint
+  BO_NE: (x!=y) as uint
+  BO_LT: (if sg: (x as int)<(y as int) else: x<y) as uint
+  BO_LE: (if sg: (x as int)<=(y as int) else: x<=y) as uint
+  BO_GT: (if sg: (x as int)>(y as int) else: x>y) as uint
+  BO_GE: (if sg: (x as int)>=(y as int) else: x>=y) as uint
+  BO_OR: x|y
+  BO_XOR: x^y
+  BO_AND: x&y
+  BO_SHL: x<<(y&63)
+  BO_SHR: if sg: ((x as int)>>((y&63) as int)) as uint else: x>>(y&63)
+  BO_ADD: x+y
+  BO_SUB: x-y
+  BO_MUL: x*y
+  BO_DIV,BO_REM:
+   if !sg: if op==BO_DIV: x/y else: x%y
+   elif x==0x8000000000000000&&y==~0: if op==BO_DIV: x else: 0
+   elif op==BO_DIV: ((x as int)/(y as int)) as uint
+   else: ((x as int)%(y as int)) as uint
+  _: 0

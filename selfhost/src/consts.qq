@@ -133,29 +133,10 @@ _eval_const_field(sm *Sema, mi uint, ex Expr, rep bool, ss uint=0, sn uint=0) CV
     if ci.ready: return cval_from_info(ci)
  _cbad()
 
-/// Shared integer semantics. Callers reject zero divisors before evaluation.
-eval_int_op(sm *Sema, op, lv, rv, ty uint) uint:
- sg = sm.is_signed(ty)
- if op == BO_EQ: return if lv == rv: 1 else: 0
- if op == BO_NE: return if lv != rv: 1 else: 0
- if op == BO_LT: return if (if sg: (lv as int) < (rv as int) else: lv < rv): 1 else: 0
- if op == BO_LE: return if (if sg: (lv as int) <= (rv as int) else: lv <= rv): 1 else: 0
- if op == BO_GT: return if (if sg: (lv as int) > (rv as int) else: lv > rv): 1 else: 0
- if op == BO_GE: return if (if sg: (lv as int) >= (rv as int) else: lv >= rv): 1 else: 0
- r = 0
- if op == BO_ADD: r = lv + rv
- elif op == BO_SUB: r = lv - rv
- elif op == BO_MUL: r = lv * rv
- elif op == BO_AND: r = lv & rv
- elif op == BO_OR: r = lv | rv
- elif op == BO_XOR: r = lv ^ rv
- elif op == BO_SHL: r = lv << (rv & 63)
- elif op == BO_SHR: r = if sg: ((lv as int) >> ((rv & 63) as int)) as uint else: lv >> (rv & 63)
- elif op == BO_DIV || op == BO_REM:
-  if sg && lv == 0x8000000000000000 && rv == (0 - 1): r = if op == BO_DIV: 0x8000000000000000 else: 0
-  elif sg: r = if op == BO_DIV: ((lv as int) / (rv as int)) as uint else: ((lv as int) % (rv as int)) as uint
-  else: r = if op == BO_DIV: lv / rv else: lv % rv
- interp_rt.norm_val(sm, r, ty)
+/// Evaluate a typed integer operation after any zero-divisor check.
+eval_int_op(sm *Sema,op,lv,rv,ty uint) uint:
+ r=int_eval.word(op,lv,rv,sm.is_signed(ty))
+ if is_cmp(op): r else: interp_rt.norm_val(sm,r,ty)
 
 _cast_const(sm *Sema, cv CVal, ty uint) CVal:
  // Preserve the spelling for sigs, but fold and emit the rounded value.

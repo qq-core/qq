@@ -105,23 +105,9 @@ eval(op,x,y uint) ?uint:
   SHR_IMM: x>>y
   LOW_BITS: x&((1<<y)-1)
   CTZ: ctz(x)
-  BO_EQ: (x==y) as uint
-  BO_NE: (x!=y) as uint
-  BO_LT: (x<y) as uint
-  BO_LE: (x<=y) as uint
-  BO_GT: (x>y) as uint
-  BO_GE: (x>=y) as uint
-  BO_OR: x|y
-  BO_XOR: x^y
-  BO_AND: x&y
-  BO_SHL: x<<(y&63)
-  BO_SHR: x>>(y&63)
-  BO_ADD: x+y
-  BO_SUB: x-y
-  BO_MUL: x*y
-  BO_DIV: if y==0: none else: x/y
-  BO_REM: if y==0: none else: x%y
-  _: none
+  _:
+   if !binary(op)||(op in BO_DIV,BO_REM)&&y==0: return none
+   int_eval.word(op,x,y,false)
 
 pkg Mir.copy_body() Mir uses alloc:
  Mir{result=self.result code=vec.from(code[..]) blocks=vec.from(blocks[..])
