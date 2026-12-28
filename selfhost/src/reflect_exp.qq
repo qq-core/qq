@@ -9,10 +9,11 @@ struct _RfLim: left uint, hit bool, out Vec<uint>
 // Commit only this block's suffix, preserving its parent's pending IDs.
 _RfLim.commit(ctx *Ctx, base uint) prs.Span uses alloc: prs.commit<uint>(&ctx.ids, &out, base)
 
-_rf_tick(ec *reflect.ExpCtx, lim *_RfLim, fi, ln, col uint) bool uses alloc mem io:
- if lim.hit: return false
- if lim.left == 0 { lim.hit = true; _rf_err(ec, "E020", fi, ln, col, "compile-time reflection expansion limit exceeded"); return false }
- lim.left--; true
+_rf_tick(lim *_RfLim) bool:
+ if lim.hit||lim.left==0: return false
+ lim.left--;true
+_rf_limit_error(ec *reflect.ExpCtx,lim *_RfLim,fi,ln,col uint) uses alloc mem io:
+ if !lim.hit {lim.hit=true;_rf_err(ec,"E020",fi,ln,col,"compile-time reflection expansion limit exceeded")}
 
 struct SimpIf: has_first bool, first Elif, more Vec<Elif>, fb_s, fb_n uint
 SimpIf.close() uses alloc { more.close() }
@@ -228,7 +229,7 @@ _unroll_members(ec *reflect.ExpCtx, lim *_RfLim, st Stmt, tty uint, variants boo
  ec.has_brk_flag = has_bn; ec.brk_flag = bn
  base = out.len
  for fi..count:
-  if !_rf_tick(ec, lim, st.file, st.line, st.col): break
+  if !_rf_tick(lim) {_rf_limit_error(ec,lim,st.file,st.line,st.col);break}
   fb = reflect.FieldBind{var=st.s idx_var=st.s2 has_idx=st.flag fidx=fi scope_len=ec.scope.len}
   if variants:
    v = ec.fc.sm.evars[members_s+fi]
@@ -280,7 +281,7 @@ _unroll_members(ec *reflect.ExpCtx, lim *_RfLim, st Stmt, tty uint, variants boo
 _expand_stmt(ec *reflect.ExpCtx, lim *_RfLim, sid uint) bool uses alloc mem io:
  with lim
  st = ec.fc.sm.ctx.stmts[sid]; k = st.kind
- if !_rf_tick(ec, lim, st.file, st.line, st.col): return true
+ if !_rf_tick(lim) {_rf_limit_error(ec,lim,st.file,st.line,st.col);return true}
  if k == SK_FOR_ITER:
   iex = ec.fc.sm.ctx.exprs[st.a]
   if iex.kind == EK_FIELD && reflect.is_member_list(iex.s):
@@ -387,7 +388,9 @@ _expand_stmt(ec *reflect.ExpCtx, lim *_RfLim, sid uint) bool uses alloc mem io:
 
 _expand_expr(ec *reflect.ExpCtx, lim *_RfLim, id uint) uint uses alloc mem io:
  ex = ec.fc.sm.ctx.exprs[id]; k = ex.kind
- if !_rf_tick(ec, lim, ex.file, ex.line, ex.col): return add_e(ec.fc.sm.ctx, Expr{kind=EK_INT file=ex.file line=ex.line col=ex.col ival=0})
+ if !_rf_tick(lim):
+  _rf_limit_error(ec,lim,ex.file,ex.line,ex.col)
+  return add_e(ec.fc.sm.ctx,Expr{kind=EK_INT file=ex.file line=ex.line col=ex.col ival=0})
  if k == EK_IDENT:
   idx = ec.find_idx(ex.s)
   if idx != NO: return add_e(ec.fc.sm.ctx, Expr{kind=EK_INT file=ex.file line=ex.line col=ex.col ival=idx})
@@ -421,7 +424,7 @@ _expand_expr(ec *reflect.ExpCtx, lim *_RfLim, id uint) uint uses alloc mem io:
     msg = join3(&ctx.sp, prefix, ex.s, "'")
     _rf_err(ec, "E109", ex.file, ex.line, ex.col, msg)
     return add_e(ec.fc.sm.ctx, Expr{kind=EK_INT file=ex.file line=ex.line col=ex.col ival=0})
-  ne = ex; ne.a = _expand_expr(ec, lim, ex.a); return add_e(ec.fc.sm.ctx, ne)
+  child=_expand_expr(ec,lim,ex.a);ne=ec.fc.sm.ctx.exprs[id];ne.a=child;return add_e(ec.fc.sm.ctx,ne)
  if k == EK_CALL:
   cal = ec.fc.sm.ctx.exprs[ex.a]
   if cal.kind == EK_FIELD && (cal.s == "get" || cal.s == "ptr"):
