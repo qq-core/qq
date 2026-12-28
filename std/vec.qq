@@ -106,7 +106,9 @@ Vec<T>.push(val T) uses alloc:
 Vec<T>.pop() ?T {i=len;if i==0: return none;i--;len=i;_take_slot(i)}
 /// For non-owning `T`, copy the last element or return `none` if empty. Use `at` for owners.
 Vec<T>.last() ?T:
- if T.has_close: comptime_error("Vec.last cannot copy an owning element. Use 'pop()' to take it or check 'len>0' and borrow with 'ref(len-1)'")
+ if T.has_close:
+  comptime_error(
+   "Vec.last cannot copy an owning element. Use 'pop()' to take it or check 'len>0' and borrow with 'ref(len-1)'")
  if len==0: return none
  self[len-1]
 /// Borrow element `i` for reading, or return `none` if out of bounds.
@@ -125,7 +127,9 @@ Vec<T>.ref_mut(i uint) *T:
 /// Copy non-owning element `i`, asserting `i<len`. Use `at(i)` to borrow an owner.
 /// For non-owning elements, optional indexing with `v?[i]` returns a copy or `none` if `i` is out of bounds.
 Vec<T>.get(i uint) T:
- if T.has_close: comptime_error("Vec.get cannot copy an owning element. Use 'ref(i)' to borrow or 'at(i)' for an optional borrow")
+ if T.has_close:
+  comptime_error(
+   "Vec.get cannot copy an owning element. Use 'ref(i)' to borrow or 'at(i)' for an optional borrow")
  assert(i<len)
  self[i]
 
