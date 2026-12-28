@@ -149,7 +149,7 @@ check_expr_m(fc *FnCtx, id uint, exp uint, mode uint) uint uses alloc mem io:
    msg = if fallible: "'?' cannot exit a 'defer' block" else:
     "optional '?' cannot return 'none' from a 'defer' block (use '??' for a local fallback)"
    err_code(ctx, "E116", ex.file, ex.line, ex.col, msg)
-  if !fallible && fc.sm.is_opt(ty): ty = tuple_chk.check_opt_try(fc, id, ex, ty)
+  if !fallible && fc.sm.is_opt(ty): ty = tuple_chk.check_opt_try(fc, id, SourceLoc{ex.file ex.line ex.col}, ty)
   else: err_payload.propagate(fc,fc.sm.einfo[ex.a],ex)
  elif k == EK_COALESCE:
   ty=coalesce_chk.check(fc,ex,exp,mode & MODE_CAUGHT,_peer(mode))

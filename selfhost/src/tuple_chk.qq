@@ -128,11 +128,11 @@ pkg post_return(fc *FnCtx,at SourceLoc,msg str) bool uses alloc mem io:
  if fc.report: err_code(fc.sm.ctx,"E116",at.file,at.line,at.col,msg)
  true
 
-pkg check_opt_try(fc *FnCtx, id uint, ex Expr, it uint) uint uses alloc mem io:
+pkg check_opt_try(fc *FnCtx, id uint, at SourceLoc, it uint) uint uses alloc mem io:
  sm = fc.sm
- if post_return(fc,SourceLoc{ex.file ex.line ex.col},"optional '?' would return 'none' inside 'ens'. Use '??' for a local fallback"): return sm.unwrap_opt(it)
+ if post_return(fc,at,"optional '?' would return 'none' inside 'ens'. Use '??' for a local fallback"): return sm.unwrap_opt(it)
  is_test = fc.fn_id != NO && sm.fns[fc.fn_id].is_test
- if is_test { sm.register_tag("none", ex.file, ex.line, ex.col, fc.report); fc.add_err("none") }
+ if is_test { sm.register_tag("none", at.file, at.line, at.col, fc.report); fc.add_err("none") }
  elif fc.report && !fc.in_defer:
   ret = if fc.fn_id == NO: T_VOID else: sm.fns[fc.fn_id].ret
   if !sm.is_opt(ret) && ret != T_ERR:
@@ -140,7 +140,7 @@ pkg check_opt_try(fc *FnCtx, id uint, ex Expr, it uint) uint uses alloc mem io:
     f"'?' on '{sm.fmt_ty(it)}' needs an enclosing function that can return 'none'. Use '(opt ?? fallback)'"
    else:
     f"'?' on '{sm.fmt_ty(it)}' can return 'none', but this function returns '{sm.fmt_ty(ret)}'. Use '(opt ?? fallback)'"
-   err_code(sm.ctx, "E116", ex.file, ex.line, ex.col, sm.ctx.sp.take(&msg))
+   err_code(sm.ctx, "E116", at.file, at.line, at.col, sm.ctx.sp.take(&msg))
  sm.einfo[id].rk = RK_OPT_TRY; sm.einfo[id].r1 = it
  sm.unwrap_opt(it)
 
