@@ -122,12 +122,11 @@ _string_arm(sm *Sema,facts const *Facts,s,n,depth uint) bool uses alloc mem:
  st.kind==SK_EXPR&&_fresh_constructor(sm,facts,st.a,depth)
 
 _string_select(sm *Sema,facts const *Facts,id,depth uint) bool uses alloc mem:
- ctx=sm.ctx
- d=ctx.ifs[id]
- if fstr.expr_may_exit(ctx,d.cond)||!_string_arm(sm,facts,d.th_s,d.th_n,depth): return false
+ d=sm.ctx.ifs[id]
+ if fstr.expr_may_exit(sm.ctx,d.cond)||!_string_arm(sm,facts,d.th_s,d.th_n,depth): return false
  for i..d.el_n:
-  e=ctx.elifs[d.el_s+i]
-  if fstr.expr_may_exit(ctx,e.cond)||!_string_arm(sm,facts,e.b_s,e.b_n,depth): return false
+  e=sm.ctx.elifs[d.el_s+i]
+  if fstr.expr_may_exit(sm.ctx,e.cond)||!_string_arm(sm,facts,e.b_s,e.b_n,depth): return false
  _string_arm(sm,facts,d.eb_s,d.eb_n,depth)
 
 // Only scalar field writes can intervene between construction and return.
