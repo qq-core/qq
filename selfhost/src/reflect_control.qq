@@ -1,0 +1,48 @@
+import ast.*
+
+pkg zero_expr(ctx *Ctx,fi,ln,col uint) uint uses alloc:
+ add_e(ctx,Expr{kind=EK_INT file=fi line=ln col=col ival=0})
+
+pkg set_bool(ctx *Ctx,name str,val bool,fi,ln,col uint) uint uses alloc:
+ t=add_e(ctx,Expr{kind=EK_IDENT file=fi line=ln col=col s=name})
+ v=add_e(ctx,Expr{kind=EK_BOOL file=fi line=ln col=col flag=val})
+ add_s(ctx,Stmt{kind=SK_ASSIGN file=fi line=ln col=col a=t b=AO_SET c=v})
+
+pkg wrap_scope(ctx *Ctx,bs,bn,fi,ln,col uint,guard_ln uint=0,guard_col uint=0) uint uses alloc:
+ z=zero_expr(ctx,fi,ln,col)
+ ps=ctx.pats.len;ctx.pats.push(Pat{kind=PK_WILD})
+ as_=ctx.arms.len;ctx.arms.push(MatchArm{p_s=ps p_n=1 b_s=bs b_n=bn line=ln col=col})
+ add_s(ctx,Stmt{kind=SK_MATCH file=fi line=ln col=col a=z b=as_ c=1 d=guard_ln e=guard_col})
+
+pkg if_stmt(ctx *Ctx,cond,th_s,th_n,fi,ln,col uint) uint uses alloc:
+ ifid=ctx.ifs.len;ctx.ifs.push(IfData{=cond th_s th_n})
+ add_s(ctx,Stmt{kind=SK_IF file=fi line=ln col=col a=ifid})
+
+pkg diverges(ctx *Ctx,s,n uint) bool:
+ if n==0: return false
+ k=ctx.stmts[ctx.ids[s+n - 1]].kind
+ k==SK_BREAK||k==SK_CONT||k==SK_RETURN||k==SK_FAIL
+
+pkg is_comptime_err_stmt(ec *reflect.ExpCtx,sid uint) bool:
+ if ec.ce_shadowed||ec.in_scope("comptime_error"): return false
+ if ec.find_field("comptime_error")!=NO||ec.find_idx("comptime_error")!=NO: return false
+ ctx=ec.fc.sm.ctx;st=ctx.stmts[sid]
+ if st.kind==SK_EXPR:
+  ex=ctx.exprs[st.a]
+  return ex.kind==EK_CALL&&ex.c==0&&ctx.exprs[ex.a].kind==EK_IDENT&&ctx.exprs[ex.a].s=="comptime_error"
+ if st.kind==SK_MATCH&&st.c==1:
+  ar=ctx.arms[st.b]
+  if ar.p_n==1&&ctx.pats[ar.p_s].kind==PK_WILD&&ar.b_n > 0:
+   return is_comptime_err_stmt(ec,ctx.ids[ar.b_s+ar.b_n - 1])
+ false
+
+pkg stops_comptime(ec *reflect.ExpCtx,s,n uint) bool:
+ n > 0&&is_comptime_err_stmt(ec,ec.fc.sm.ctx.ids[s+n - 1])
+
+pkg bind_pattern(ec *reflect.ExpCtx,ar MatchArm) uses alloc:
+ if ar.p_n==0: return
+ ctx=ec.fc.sm.ctx;pt=ctx.pats[ar.p_s]
+ if pt.kind==PK_VAR:
+  for j..pt.b_n:
+   bn=ctx.strs[pt.b_s+j]
+   if bn!="_": ec.scope.push(bn)
