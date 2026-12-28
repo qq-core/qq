@@ -40,6 +40,9 @@ Resp.into_body() str.Buf uses alloc:
  http_frame.shift_buf(&raw,body_off,body_len);out=raw.take();close();out
 /// Borrows the first response header value matching `name`, ignoring case.
 Resp.header(name str) ?str: msg.header(&raw,&headers,hdr_buckets[..],hdr_seed,name)
+/// Borrows the wire header at zero-based index `i`, or returns `none`.
+/// Preserves order, repeated fields and name spelling. Values omit surrounding spaces and tabs.
+Resp.raw_header_at(i uint) ?(str,str): msg.header_at(&raw,&headers,i)
 /// Reports whether this response allows reusing the connection under RFC 9112 §9.3.
 Resp.should_keep_alive() bool: !is_tunnel&&http_host.eval_keep_alive(&raw,&headers,false,status,is_head)
 /// Returns the byte length consumed by the HTTP/1.1 response head (status line, headers, and CRLF).

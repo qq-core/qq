@@ -33,3 +33,20 @@ test "a request framing error can carry an application JSON response before clos
  resp=cli.read_resp(body.len,timeout_ms=2000)?
  assert(resp.status==400&&resp.header("Content-Type")=="application/json")
  assert(resp.body()==body&&!resp.should_keep_alive())
+
+test "response field enumeration preserves repeated names and wire order":
+ for pads in [0,64]:
+  raw=str.buf_from("HTTP/1.1 200 OK\r\nSet-Cookie: \tfirst=1 \t\r\n")
+  for _..pads: raw.push("X-Pad: middle\r\n")
+  raw.push("sEt-CoOkIe: second=2\r\nX-Empty: \t\r\nContent-Length: 0\r\n\r\n")
+  resp=http.parse_resp_buf(raw,0)?
+  assert(resp.header("set-cookie")=="first=1")
+  i=0
+  while resp.raw_header_at(i) as field:
+   if i==0: assert(field.0=="Set-Cookie"&&field.1=="first=1")
+   elif i<=pads: assert(field.0=="X-Pad"&&field.1=="middle")
+   elif i==pads+1: assert(field.0=="sEt-CoOkIe"&&field.1=="second=2")
+   elif i==pads+2: assert(field.0=="X-Empty"&&field.1=="")
+   else: assert(field.0=="Content-Length"&&field.1=="0")
+   i++
+  assert(i==pads+4&&resp.raw_header_at(i+1)==none)
