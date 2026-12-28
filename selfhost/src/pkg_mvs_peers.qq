@@ -156,7 +156,8 @@ ParentOrder.index(plan const *pkg_mvs.Plan,memo const *Vec<pkg_resolve.Prepared>
   if row.it.kind!=SPEC_VER: continue
   i=plan.ids.get(row.it.name) else return false
   for d in row.children:
-   if d.kind!=SPEC_VER: return false
+   // Check fixed sources after identifying which registry components can move.
+   if d.kind!=SPEC_VER: continue
    j=plan.ids.get(d.name) else return false
    near[i].push(j);near[j].push(i)
  slots.grow_fill(n,0)

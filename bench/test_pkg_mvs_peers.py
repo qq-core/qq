@@ -1,4 +1,7 @@
 """Cases where a temporary parent or cycle hides a valid minimum assignment."""
+import os
+import shlex
+import tarfile
 import tomllib
 
 from pkg_mvs_fixture import V, manifest, package
@@ -92,6 +95,57 @@ def joined_components(p):
     bridge.write_text(manifest("forward", MID, {"pivot": MID}))
     p.select("joined", **roots)
     p.sync(common=V, **releases, **trees)
+
+
+def fixed_source_components(p):
+    # Relay's selected branch raises anchor and retires anchor's original branch bound.
+    populate(p, {"anchor": ({"branch": V}, {}), "branch": ({}, {"anchor": MID}),
+                 "relay": ({}, {"branch": MID}), "zaddon": ({},)})
+    roots = {"anchor": "^1.0.0", "relay": MID}
+    expected = {"anchor": MID, "branch": MID, "relay": MID}
+    p.select("pure", **roots)
+    p.sync_checked(**expected)
+    if os.name != "posix":
+        return
+
+    # This registry package adds an unrelated, already resolved URL dependency.
+    name = "snapshot"
+    src = p.base / name
+    src.mkdir()
+    (src / "qq.toml").write_text(manifest(name, V, {}))
+    (src / "lib.qq").write_text("value() int: 1\n")
+    archive = p.base / "package.tar.gz"
+    with tarfile.open(archive, "w:gz", format=tarfile.USTAR_FORMAT) as tar:
+        tar.add(src, arcname=name)
+    url = "https://fixture.invalid/snapshot.tar.gz"
+    addon = p.registry / f"pkgs/zaddon-{V}/qq.toml"
+    addon.write_text(manifest("zaddon", V, {}) + f'[deps]\nsnapshot={{url="{url}"}}\n')
+    tools = p.base / "tools with spaces"
+    tools.mkdir()
+    curl = tools / "curl"
+    curl.write_text(fr"""#!/bin/sh
+if [ "$*" = '-q --version' ]
+then
+    printf '%s\n' 'curl 8.4.0'
+    exit
+fi
+while [ "$#" -gt 4 ]
+do
+    shift
+done
+[ "$1" = '-o' ] && [ "$3" = '--' ] && [ "$4" = '{url}' ] || exit 2
+exec /bin/cp -- {shlex.quote(str(archive))} "$2"
+""")
+    curl.chmod(0o700)
+
+    for client, bound in (("with-addon", roots["anchor"]), ("unsatisfiable", V)):
+        p.select(client, anchor=bound, relay=MID, zaddon=V)
+        p.config["PATH"] = str(tools)
+        if bound == V:
+            p.cmd("sync", fail="no_range:branch")
+        else:
+            p.sync_checked(**expected, zaddon=V, snapshot=V)
+            p.stable_tidy(fresh=True)
 
 
 def terminal_choices(p):

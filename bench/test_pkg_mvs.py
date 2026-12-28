@@ -12,6 +12,7 @@ from test_pkg_mvs_peers import (
     deferred_indexes,
     deferred_pins,
     failed_edge_budget,
+    fixed_source_components,
     joined_components,
     prepared_choices,
     terminal_choices,
@@ -466,7 +467,8 @@ def main():
     args = parser.parse_args()
     suites = (intersections, retired, provisional, retired_source, sparse, workspace_order, ceiling, mixed, latest,
               pins, add, versions, locked, metadata, mounted, origins, active_paths,
-              prepared_choices, joined_components, terminal_choices, deferred_indexes, deferred_pins,
+              prepared_choices, joined_components, fixed_source_components, terminal_choices,
+              deferred_indexes, deferred_pins,
               failed_edge_budget, conflicts)
     for case in suites:
         with tempfile.TemporaryDirectory(prefix="qq-mvs-") as d:
