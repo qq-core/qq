@@ -44,7 +44,7 @@ impl FieldBind {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) enum CtVal {
     Bool(bool),
     Int(u64),
@@ -386,21 +386,25 @@ impl Checker<'_> {
                 (CtVal::Bool(b), rf) => Some((CtVal::Bool(!b), rf)),
                 _ => None,
             },
+            Expr::InList { val, items } => {
+                let (lv, mut rf) = self.rf_eval_ct(arena, val, ec)?;
+                let mut matched = false;
+                // Check every item before erasing the condition.
+                for id in items {
+                    let (rv, rrf) = self.rf_eval_ct(arena, id, ec)?;
+                    if std::mem::discriminant(&lv) != std::mem::discriminant(&rv) { return None; }
+                    rf |= !matched && rrf;
+                    matched = matched || lv == rv;
+                }
+                Some((CtVal::Bool(matched), rf))
+            }
             Expr::Binary { op, lhs, rhs } => {
                 let (lv, lrf) = self.rf_eval_ct(arena, lhs, ec)?;
-                if op == BinOp::LogAnd {
-                    return match lv {
-                        CtVal::Bool(false) => Some((CtVal::Bool(false), lrf)),
-                        CtVal::Bool(true) => self.rf_eval_ct(arena, rhs, ec).map(|(rv, rrf)| (rv, lrf || rrf)),
-                        _ => None,
-                    };
-                }
-                if op == BinOp::LogOr {
-                    return match lv {
-                        CtVal::Bool(true) => Some((CtVal::Bool(true), lrf)),
-                        CtVal::Bool(false) => self.rf_eval_ct(arena, rhs, ec).map(|(rv, rrf)| (rv, lrf || rrf)),
-                        _ => None,
-                    };
+                if matches!(op, BinOp::LogAnd | BinOp::LogOr) {
+                    let CtVal::Bool(lv) = lv else { return None };
+                    if lv == (op == BinOp::LogOr) { return Some((CtVal::Bool(lv), lrf)); }
+                    let (rv, rrf) = self.rf_eval_ct(arena, rhs, ec)?;
+                    return matches!(rv, CtVal::Bool(_)).then_some((rv, lrf || rrf));
                 }
                 let (rv, rrf) = self.rf_eval_ct(arena, rhs, ec)?;
                 let rf = lrf || rrf;

@@ -232,11 +232,27 @@ _rf_const_to_ct(sm *Sema, ci ConstInfo) CtVal:
  if ci.ty == T_U64: return CtVal{kind=CT_INT u=ci.val}
  CtVal{}
 
+_rf_eval_in(ec *ExpCtx,ex Expr) CtVal uses alloc mem io:
+ lv=rf_eval_ct(ec,ex.a)
+ kind=lv.kind
+ if kind==CT_NONE: return CtVal{}
+ lb=lv.b;lu=lv.u
+ matched=false;rf=lv.rf
+ // Check every item before erasing the condition.
+ for i..ex.c:
+  rv=rf_eval_ct(ec,ec.fc.sm.ctx.ids[ex.b+i])
+  if rv.kind!=kind: return CtVal{}
+  if !matched:
+   rf=rf||rv.rf
+   matched=if kind==CT_STR: lv.s==rv.s elif kind==CT_BOOL: lb==rv.b else: lu==rv.u
+ CtVal{kind=CT_BOOL b=matched rf=rf}
+
 rf_eval_ct(ec *ExpCtx, id uint) CtVal uses alloc mem io:
  sm = ec.fc.sm; ctx = sm.ctx; ex = ctx.exprs[id]; k = ex.kind
  if k == EK_BOOL: return CtVal{kind=CT_BOOL b=ex.flag}
  if k == EK_INT: return CtVal{kind=CT_INT u=ex.ival}
  if k == EK_STR: return CtVal{kind=CT_STR s=ex.s}
+ if k==EK_IN: return _rf_eval_in(ec,ex)
  if k == EK_IDENT:
   idx = ec.find_idx(ex.s); if idx != NO: return CtVal{kind=CT_INT u=idx rf=true}
   if ec.in_scope(ex.s) || ec.find_field(ex.s) != NO: return CtVal{}

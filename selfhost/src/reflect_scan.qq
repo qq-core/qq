@@ -58,6 +58,10 @@ _RfScan._cond(id uint, bind bool = false) bool:
   if e.kind == EK_BINARY:
    if _cond(e.b): return true
    id = e.c
+  elif e.kind==EK_IN:
+   if _cond(e.a): return true
+   for i..e.c: if _cond(ctx.ids[e.b+i]): return true
+   return false
   elif e.kind == EK_UNARY && e.a == UO_NOT: id = e.b
   else: return _expr(id)
  false

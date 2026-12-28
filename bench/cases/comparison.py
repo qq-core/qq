@@ -68,6 +68,34 @@ main():
  x i8=-128
  assert((-128 in x)&&(x in -128,127))
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("compare_member_reflected_kind", "arith", "run", "pass", """accept<T>(x T) bool:
+ if T.kind in "str","float": return true
+ elif T.kind in "uint","int": return false
+ else: comptime_error("unsupported reflected kind")
+main():
+ assert(accept("hello")&&accept(1.5)&&!accept<uint>(1))
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("compare_member_reflected_item", "arith", "run", "pass", """pick<T>() uint:
+ n = if "str" in "bytes",T.kind: 7 else: comptime_error("text kind expected")
+ n
+main(): assert(pick<str>()==7)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    _reject("member_reflected_incompatible", """probe<T>():
+ if T.kind in "str",5: return
+main(): probe<str>()
+""", 1, "byte comparison requires"),
+    _reject("member_reflected_logic_operand", """probe<T>():
+ if T.kind in "str",(false || "float"): return
+main(): probe<str>()
+""", 1, "logical operators require scalar operands"),
+    Case("compare_member_reflected_unknown", "arith", "check", "err:E108", """probe<T>():
+ if T.kind in "str",missing: return
+main(): probe<str>()
+""", must_contain=("missing",), selfhost_strict=True),
+    _reject("member_reflected_live_error", """probe<T>():
+ if T.kind in "float","str": comptime_error("selected reflected kind")
+main(): probe<str>()
+""", 1, "selected reflected kind"),
     _reject("member_sign", """const U uint=1
 a(u uint,i int) bool: u in i
 b(i int) bool: i in 0,U
