@@ -17,7 +17,7 @@ timed_run = compare.timed_run
 
 
 def report(tokens=True, tools=()):
-    meta = dict(platform="Linux aarch64", qq="qq 1.2", qq_build="qq build --release", qq_source_revision="" + "a" * 40, qq_sha256="abc123", clang=None, rustc=None, go=None, python3=None,
+    meta = dict(platform="Linux aarch64", qq="qq 1.2", qq_build="qq build --release", suite_source_revision="a" * 40, qq_sha256="abc123", clang=None, rustc=None, go=None, python3=None,
                 tokenizer="js-tiktoken" if tokens else "unavailable", compile_runs=1, exec_runs=1, warmup=0)
     source = dict(chars=45, loc=3, o200k=13 if tokens else None, cl100k=14 if tokens else None)
     build = dict(source, compile_ms=9, run_ms=2, bin_bytes=256)
@@ -33,6 +33,19 @@ def report(tokens=True, tools=()):
 
 
 class ReportTests(unittest.TestCase):
+    def test_calibration_uses_checked_in_functions(self):
+        for suffix, marker in (("qq", "tot("), ("py", "def tot("), ("rs", "fn tot("),
+                               ("go", "func tot("), ("c", "static double tot(")):
+            with self.subTest(suffix=suffix):
+                path = compare.TASKS_DIR / "01_tot" / f"prog.{suffix}"
+                source = path.read_text(encoding="utf-8")
+                expected = marker + source.split(marker, 1)[1].split("\n\n", 1)[0]
+                self.assertEqual(compare.tot_source(source), expected)
+        for source in ("def total():\n    return 1", "def tot():\ndef run():\n    return 1",
+                       "fn tot() {\n    1\nfn run() {\n    2\n}"):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "complete top-level tot"):
+                compare.tot_source(source)
+
     def test_inconsistent_output(self):
         for outputs, warmup in (((b"1", b"2"), 0), ((b"42\n", b" 42\t"), 0), ((b"42\n", b"42\r\n"), 1)):
             runs = [subprocess.CompletedProcess([], 0, out) for out in outputs]
@@ -72,6 +85,7 @@ class ReportTests(unittest.TestCase):
 
     def test_default_release_build(self):
         builds = []
+        events = []
         file_sha256 = compare.file_sha256
 
         def invoke(cmd, **kwargs):
@@ -84,27 +98,71 @@ class ReportTests(unittest.TestCase):
                 path.write_bytes(b"executable")
                 builds.append(cmd)
                 if len(cmd) == 8:
+                    events.append("receipt")
                     receipt = dict(release=True, target="x86_64-linux", artifact_sha256=file_sha256(path))
                     return subprocess.CompletedProcess(cmd, 0, json.dumps(receipt))
                 self.assertEqual(len(cmd), 6)
+                events.append("build")
+            else:
+                events.append("run")
             return subprocess.CompletedProcess(cmd, 0, b"ok\n")
 
+        def strip(tool, path, args, stdout):
+            self.assertEqual(tool, "llvm-strip")
+            self.assertEqual(path.read_bytes(), b"executable")
+            self.assertEqual(args, compare.TASK_ARGS.get(path.name.removesuffix("_qq"), []))
+            self.assertEqual(stdout, b"ok\n")
+            events.append("strip")
+            return 3
+
         safety = report()["tasks"][0]["qq_safety"]
-        with patch.object(compare, "check_qq_task", return_value=safety), \
-                patch.object(compare, "file_sha256", side_effect=lambda p: "abc123" if p == "qq" else file_sha256(p)), \
-                patch("shutil.which", return_value=None), patch("subprocess.run", side_effect=invoke) as runner:
-            data = compare.run_suite("qq", compile_runs=1, exec_runs=1, warmup=0)
-        self.assertTrue(data["tasks"])
-        self.assertEqual(data["meta"]["qq_source_revision"], "a" * 40)
-        count = len(data["tasks"])
-        self.assertEqual(runner.call_count, 3 * count + 1)
-        self.assertEqual(builds[count:], [cmd + ["--receipt", "-"] for cmd in builds[:count]])
-        last_builds = runner.call_args_list[-count-1:-1]
-        self.assertTrue(all(call.args[0][-2:] == ["--receipt", "-"] for call in last_builds))
-        for task in data["tasks"]:
-            self.assertEqual(list(task["langs"]), ["qq"])
-            self.assertEqual(task["qq_build_receipt"]["target"], "x86_64-linux")
-            self.assertEqual(task["stdout"], "ok")
+        for tool in (None, "llvm-strip"):
+            builds.clear()
+            events.clear()
+            with self.subTest(tool=tool), patch.object(compare, "check_qq_task", return_value=safety), \
+                    patch.object(compare, "file_sha256", side_effect=lambda p: "abc123" if p == "qq" else file_sha256(p)), \
+                    patch.object(compare, "stripped_size", side_effect=strip), \
+                    patch("shutil.which", return_value=None), patch("subprocess.run", side_effect=invoke) as runner:
+                data = compare.run_suite("qq", compile_runs=1, exec_runs=1, warmup=0, strip_tool=tool)
+                self.assertTrue(data["tasks"])
+                self.assertEqual(data["meta"]["suite_source_revision"], "a" * 40)
+                count = len(data["tasks"])
+                self.assertEqual(runner.call_count, 3 * count + 1)
+                self.assertEqual(builds[count:], [cmd + ["--receipt", "-"] for cmd in builds[:count]])
+                expected = ["build", "run"] * count + ["receipt"] * count
+                self.assertEqual(events, expected + (["strip"] * count if tool else []))
+                self.assertEqual(data["meta"].get("strip_tool"), tool)
+                for task in data["tasks"]:
+                    self.assertEqual(list(task["langs"]), ["qq"])
+                    self.assertEqual(task["langs"]["qq"]["bin_bytes"], len(b"executable"))
+                    self.assertEqual(task["langs"]["qq"].get("stripped_bin_bytes"), 3 if tool else None)
+                    self.assertEqual(task["qq_build_receipt"]["target"], "x86_64-linux")
+                    self.assertEqual(task["stdout"], "ok")
+
+    def test_stripped_copy_keeps_exact_stdout_and_original(self):
+        with tempfile.TemporaryDirectory() as directory:
+            exe = Path(directory) / "app"
+            exe.write_bytes(b"original")
+            copy = exe.with_name("stripped-app")
+
+            def invoke(cmd, **kwargs):
+                self.assertTrue(kwargs["check"])
+                if cmd[0] == "llvm-strip":
+                    self.assertEqual(cmd[1:], ["--strip-all", "-o", str(copy), str(exe)])
+                    self.assertEqual(exe.read_bytes(), b"original")
+                    copy.write_bytes(b"copy")
+                    return subprocess.CompletedProcess(cmd, 0)
+                self.assertEqual(cmd, [str(copy), "WARN", "25000"])
+                return subprocess.CompletedProcess(cmd, 0, actual)
+
+            for actual in (b"ok\n", b"ok\r\n"):
+                with self.subTest(actual=actual), patch("subprocess.run", side_effect=invoke):
+                    if actual == b"ok\n":
+                        self.assertEqual(compare.stripped_size("llvm-strip", exe, ["WARN", "25000"], b"ok\n"), 4)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "changed stdout"):
+                            compare.stripped_size("llvm-strip", exe, ["WARN", "25000"], b"ok\n")
+                    self.assertEqual(exe.read_bytes(), b"original")
 
     def test_build_receipt_must_match_the_timed_executable(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -144,7 +202,7 @@ class ReportTests(unittest.TestCase):
     def test_one_qq_build_configuration(self):
         text = render_markdown(report())
         self.assertEqual(text.count("`qq build --release`"), 5)
-        self.assertIn("The qq source revision is `" + "a" * 40 + "` and binary SHA-256 is `abc123`", text)
+        self.assertIn("Benchmark checkout HEAD is `" + "a" * 40 + "`. The qq binary SHA-256 is `abc123`", text)
         self.assertNotIn("qq aarch64", text)
         self.assertNotIn("qq native -O3", text)
         rows = text.splitlines()
@@ -178,10 +236,22 @@ class ReportTests(unittest.TestCase):
     def test_slower_qq(self):
         text = render_markdown(report(tools=[("c", "clang"), ("go", "go"), ("rust", "rustc"), ("python", "python3")]))
         self.assertIn("| **Median** | **9.0** | **3.0** | **3.0**", text)
-        self.assertIn("median binary size was `256 B`", text)
+        self.assertIn("median executable size as built was `256 B`", text)
         self.assertIn("Across 1 Task", text)
         for claim in ("Mach-O", "faster", "beating", "byte-identical", "Cold Compile"):
             self.assertNotIn(claim, text)
+
+    def test_size_report_keeps_stripped_and_as_built_separate(self):
+        data = report(tools=[("c", "clang")])
+        data["meta"]["strip_tool"] = "LLVM version 18"
+        langs = data["tasks"][0]["langs"]
+        langs["qq"]["stripped_bin_bytes"] = 127
+        langs["c"]["stripped_bin_bytes"] = 99
+        original, stripped = render_markdown(data).split("### Stripped Copies (Bytes)")
+        self.assertIn("| `fixture` | 256 | 128 | — | — |", original)
+        self.assertIn("| `fixture` | 127 | 99 | — | — |", stripped)
+        self.assertIn("LLVM version 18", stripped)
+        self.assertNotIn("Stripped Copies", render_markdown(report()))
 
 
 if __name__ == "__main__":

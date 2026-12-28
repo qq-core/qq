@@ -10,6 +10,14 @@ def fmt_num(v, decimals=0):
     return f"{v:,.{decimals}f}"
 
 
+def _size_table(rows, langs, size_key):
+    yield "| Task | " + " | ".join(label for _, label in langs) + " |"
+    yield "| ---" + " | ---:" * len(langs) + " |"
+    for row in rows:
+        cells = [fmt_num(row["langs"].get(k, {}).get(size_key)) for k, _ in langs]
+        yield f"| `{row['task']}` | " + " | ".join(cells) + " |"
+
+
 def render_markdown(report):
     m = report["meta"]
     lines = []
@@ -19,7 +27,7 @@ def render_markdown(report):
     tools = ", ".join(f"`{m[k]}`" for k in ("qq", "clang", "rustc", "go", "python3") if m[k])
     affinity = m.get("cpu_affinity")
     cpu_text = f" CPUs `{','.join(map(str, affinity))}`." if affinity else ""
-    lines.append(f"Measured on `{m['platform']}` with {tools}.{cpu_text} The qq source revision is `{m.get('qq_source_revision') or 'unavailable'}` and binary SHA-256 is `{m['qq_sha256']}`. Tokenizer `{m['tokenizer']}`. Each task uses {m['compile_runs']} compile samples and {m['exec_runs']} timed samples after a {m['warmup']}-run warm-up.")
+    lines.append(f"Measured on `{m['platform']}` with {tools}.{cpu_text} Benchmark checkout HEAD is `{m.get('suite_source_revision') or 'unavailable'}`. The qq binary SHA-256 is `{m['qq_sha256']}`. Tokenizer `{m['tokenizer']}`. Each task uses {m['compile_runs']} compile samples and {m['exec_runs']} timed samples after a {m['warmup']}-run warm-up.")
     lines.append("")
     lines.append(
         "Tables 1 and 2 count full `.qq` files and code excluding top-level `test` blocks. "
@@ -117,20 +125,23 @@ def render_markdown(report):
         lines.append(f"| `{r['task']}` | " + " | ".join(cells) + " |")
     lines.append("")
 
-    # Table 5: Binary size (bytes)
-    lines.append("## 5. Output Binary Size (Bytes)")
+    lines.append("## 5. Executable File Sizes as Built (Bytes)")
     lines.append("")
-    lines.append("| Task | `qq build --release` | `clang -O3` | `rustc -O` | `go build` |")
-    lines.append("| --- | ---: | ---: | ---: | ---: |")
-    for r in report["tasks"]:
-        cells = [fmt_num(r["langs"][k]["bin_bytes"]) if k in r["langs"] else "—" for k, _ in langs_cmp]
-        lines.append(f"| `{r['task']}` | " + " | ".join(cells) + " |")
+    lines.append("These sizes include any symbols and debug sections left by the build. Shared libraries and external runtime files are outside these totals.")
     lines.append("")
+    lines.extend(_size_table(report["tasks"], langs_cmp, "bin_bytes"))
+    lines.append("")
+    if m.get("strip_tool"):
+        lines.append("### Stripped Copies (Bytes)")
+        lines.append("")
+        lines.append(f"Scratch copies made with `llvm-strip --strip-all` (`{m['strip_tool']}`). Each copy matched the timed executable's stdout byte for byte. These sizes still include any statically linked runtime code.")
+        lines.append("")
+        lines.extend(_size_table(report["tasks"], langs_cmp, "stripped_bin_bytes"))
+        lines.append("")
 
-    # Table 6: Single-function tot calibration including ilo (source-token-only)
-    lines.append("## 6. Introductory `tot` Function Calibration (Source-Token-Only for `ilo`)")
+    lines.append("## 6. Introductory `tot` Function Calibration")
     lines.append("")
-    lines.append("The `ilo` spelling comes from the `ilo-lang/ilo` README. This calibration compares source text only.")
+    lines.append("This table counts source text only. The five benchmark rows use the checked-in task programs. The `ilo` row uses its README sample for reference.")
     lines.append("")
     lines.append("| Source | Characters | `o200k_base` | `cl100k_base` |")
     lines.append("| --- | ---: | ---: | ---: |")
@@ -153,7 +164,7 @@ def render_markdown(report):
     qq = [r["langs"]["qq"] for r in report["tasks"]]
     compile_ms = statistics.median(d["compile_ms"] for d in qq)
     size = statistics.median(d["bin_bytes"] for d in qq)
-    lines.append(f"Across tasks, `qq build --release` median compile time was `{compile_ms:.1f} ms` and median binary size was `{size:,} B`.")
+    lines.append(f"Across tasks, `qq build --release` median compile time was `{compile_ms:.1f} ms` and median executable size as built was `{size:,} B`.")
     lines.append("")
     lines.append("The `04_kv_json` task uses `std/json` in qq, the Go and Python standard JSON decoders, and task-specific scanners in Rust and C that extract only `ok` and `cost` from this fixed fixture.")
     lines.append("")

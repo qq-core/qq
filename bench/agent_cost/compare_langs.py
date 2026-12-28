@@ -25,17 +25,33 @@ TASK_ARGS = {
     "06_cli_filter": ["WARN", "25000"],
 }
 
-# Standalone single-function `tot` snippets for source-token calibration.
-TOT_CALIBRATION = [
-    ("qq (inferred ret)", "tot(p,q,r f64){s=p*q;t=s*r;s+t}"),
-    ("qq (explicit ret)", "tot(p,q,r f64) f64{s=p*q;t=s*r;s+t}"),
-    ("ilo (README verbatim, src-only)", None),  # loaded from tasks/01_tot/ilo_calibration.txt
-    ("Python (short names)", "def tot(p,q,r):s=p*q;t=s*r;return s+t"),
-    ("Python (typed)", "def tot(p: float, q: float, r: float) -> float:\n    s = p * q\n    t = s * r\n    return s + t"),
-    ("Rust", "fn tot(p: f64, q: f64, r: f64) -> f64 { let s = p * q; let t = s * r; s + t }"),
-    ("Go", "func tot(p, q, r float64) float64 { s := p * q; t := s * r; return s + t }"),
-    ("C", "double tot(double p, double q, double r) { double s = p * q; double t = s * r; return s + t; }"),
-]
+TOT_LANGS = [("qq", "qq"), ("py", "Python"), ("rs", "Rust"), ("go", "Go"), ("c", "C")]
+
+
+def tot_source(source):
+    """Read the top-level tot definition in the task's checked-in layout."""
+    lines = iter(source.splitlines())
+    for line in lines:
+        prefix, paren, _ = line.partition("(")
+        if not line[:1].isspace() and paren and prefix.split()[-1:] == ["tot"]:
+            header = line.rstrip()
+            braced = header.endswith("{")
+            if not braced and not header.endswith(":"):
+                break
+            body = [line]
+            for line in lines:
+                if braced and line.rstrip() == "}":
+                    return "\n".join([*body, line])
+                if line and not line[0].isspace():
+                    break
+                body.append(line)
+            if not braced:
+                while len(body) > 1 and not body[-1].strip():
+                    body.pop()
+                if len(body) > 1:
+                    return "\n".join(body)
+            break
+    raise ValueError("could not read the complete top-level tot definition from 01_tot")
 
 
 def resolve_tiktoken():
@@ -101,12 +117,12 @@ def timed_compile(build_fn, runs=3):
     return statistics.median(times_ms), size_bytes, out_path
 
 
-def tool_version(cmd):
+def tool_version(cmd, lines=1):
     if not shutil.which(cmd[0]) and not Path(cmd[0]).is_file():
         return None
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
     txt = (r.stdout or r.stderr).strip().splitlines()
-    return txt[0] if txt else "unknown"
+    return " ".join(line.strip() for line in txt[:lines]) if txt else "unknown"
 
 
 def file_sha256(path):
@@ -131,6 +147,16 @@ def qq_build_receipt(cmd, out, env):
             or receipt.get("artifact_sha256") != measured or file_sha256(out) != measured):
         raise ValueError(f"qq build receipt does not match the timed executable for {out.name}")
     return receipt
+
+
+def stripped_size(strip_tool, exe, args, stdout):
+    stripped = exe.with_name(f"stripped-{exe.name}")
+    subprocess.run([strip_tool, "--strip-all", "-o", str(stripped), str(exe)],
+                   check=True, timeout=60)
+    result = subprocess.run([str(stripped), *args], capture_output=True, check=True, timeout=60)
+    if result.stdout != stdout:
+        raise ValueError(f"stripping {exe.name} changed stdout from {stdout!r} to {result.stdout!r}")
+    return stripped.stat().st_size
 
 
 def source_revision():
@@ -180,7 +206,7 @@ def check_qq_task(qq_bin, src_path, env):
     return safe
 
 
-def run_suite(qq_bin, compile_runs, exec_runs, warmup):
+def run_suite(qq_bin, compile_runs, exec_runs, warmup, strip_tool=None):
     env = dict(os.environ, QQ_STD=str(ROOT / "std"))
     tasks = sorted(p.name for p in TASKS_DIR.iterdir() if p.is_dir() and (p / "prog.qq").is_file())
     has_clang = bool(shutil.which("clang"))
@@ -205,13 +231,14 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup):
                     tok_inputs[f"{t}:qq_code"] = code_only
                     src_stats[t]["qq_code"] = {"chars": len(code_only), "loc": len(code_only.splitlines())}
 
+    snippets = [(label, tot_source(tok_inputs[f"01_tot:{lang}"])) for lang, label in TOT_LANGS]
     ilo_tot = (TASKS_DIR / "01_tot" / "ilo_calibration.txt").read_text(encoding="utf-8").strip()
+    snippets.append(("ilo (README sample)", ilo_tot))
     cal_rows = []
-    for label, snippet in TOT_CALIBRATION:
-        s = ilo_tot if snippet is None else snippet
+    for label, snippet in snippets:
         key = f"cal:{label}"
-        tok_inputs[key] = s
-        cal_rows.append({"label": label, "source": s, "chars": len(s), "key": key})
+        tok_inputs[key] = snippet
+        cal_rows.append({"label": label, "source": snippet, "chars": len(snippet), "key": key})
 
     toks = tokenize_batch(tok_inputs)
     for row in cal_rows:
@@ -222,6 +249,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup):
 
     results = []
     receipt_builds = []
+    strip_checks = []
     with tempfile.TemporaryDirectory(prefix="qq_cmp_") as tmp:
         tmp_dir = Path(tmp)
         for t in tasks:
@@ -251,7 +279,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup):
             }
             expected_out = None
 
-            def record(key, src_lang, compile_ms, run_ms, bin_bytes, stdout):
+            def record(key, src_lang, compile_ms, run_ms, bin_bytes, stdout, executable=None):
                 nonlocal expected_out
                 if expected_out is None:
                     expected_out = stdout
@@ -259,7 +287,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup):
                     raise ValueError(f"{t} {key} printed {stdout!r}, expected {expected_out!r}")
                 st = src_stats[t][src_lang]
                 tk = toks[f"{t}:{src_lang}"] if toks else {"o200k": None, "cl100k": None}
-                row["langs"][key] = {
+                lang = {
                     "o200k": tk["o200k"],
                     "cl100k": tk["cl100k"],
                     "chars": st["chars"],
@@ -268,6 +296,9 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup):
                     "run_ms": round(run_ms, 2),
                     "bin_bytes": bin_bytes,
                 }
+                row["langs"][key] = lang
+                if strip_tool and executable is not None:
+                    strip_checks.append((lang, executable, args, stdout))
 
             out_qq = tmp_dir / f"{t}_qq"
             qq_cmd = [str(qq_bin), "build", "--release", str(tdir / "prog.qq"), "-o", str(out_qq)]
@@ -279,7 +310,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup):
                 return out_qq
             cms, bsz, exe = timed_compile(build_qq, runs=compile_runs)
             rms, stdout = timed_run([str(exe), *args], runs=exec_runs, warmup=warmup)
-            record("qq", "qq", cms, rms, bsz, stdout)
+            record("qq", "qq", cms, rms, bsz, stdout, exe)
 
             # 3. C (clang -O3)
             if has_clang:
@@ -292,7 +323,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup):
                     return out_c
                 cms, bsz, exe = timed_compile(build_c, runs=compile_runs)
                 rms, stdout = timed_run([str(exe), *args], runs=exec_runs, warmup=warmup)
-                record("c", "c", cms, rms, bsz, stdout)
+                record("c", "c", cms, rms, bsz, stdout, exe)
 
             # 4. Rust (rustc -O)
             if has_rustc:
@@ -305,7 +336,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup):
                     return out_rs
                 cms, bsz, exe = timed_compile(build_rs, runs=compile_runs)
                 rms, stdout = timed_run([str(exe), *args], runs=exec_runs, warmup=warmup)
-                record("rust", "rs", cms, rms, bsz, stdout)
+                record("rust", "rs", cms, rms, bsz, stdout, exe)
 
             # 5. Go (go build)
             if has_go:
@@ -318,7 +349,7 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup):
                     return out_go
                 cms, bsz, exe = timed_compile(build_go, runs=compile_runs)
                 rms, stdout = timed_run([str(exe), *args], runs=exec_runs, warmup=warmup)
-                record("go", "go", cms, rms, bsz, stdout)
+                record("go", "go", cms, rms, bsz, stdout, exe)
 
             # 6. Python 3
             if has_py:
@@ -329,15 +360,17 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup):
             results.append(row)
             receipt_builds.append((row, qq_cmd, out_qq))
 
-        # Rebuild only after all timed samples so receipt work leaves their timings alone.
+        # Keep receipt builds and stripped-copy checks outside the measured runs.
         for row, cmd, out in receipt_builds:
             row["qq_build_receipt"] = qq_build_receipt(cmd, out, env)
+        for lang, exe, args, stdout in strip_checks:
+            lang["stripped_bin_bytes"] = stripped_size(strip_tool, exe, args, stdout)
 
     meta = {
         "platform": f"{platform.system()} {platform.machine()}",
         "cpu_affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
         "qq": tool_version([str(qq_bin), "--version"]),
-        "qq_source_revision": source_revision(),
+        "suite_source_revision": source_revision(),
         "qq_sha256": file_sha256(qq_bin),
         "qq_build": "qq build --release",
         "clang": tool_version(["clang", "--version"]),
@@ -349,6 +382,8 @@ def run_suite(qq_bin, compile_runs, exec_runs, warmup):
         "exec_runs": exec_runs,
         "warmup": warmup,
     }
+    if strip_tool:
+        meta["strip_tool"] = tool_version([strip_tool, "--version"], lines=2) or Path(strip_tool).name
     return {"meta": meta, "tot_calibration": cal_rows, "tasks": results}
 
 
@@ -361,11 +396,16 @@ def main():
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--markdown", action="store_true")
     ap.add_argument("--write-md", type=Path)
+    ap.add_argument("--stripped-sizes", action="store_true",
+                    help="verify and measure scratch copies made with llvm-strip --strip-all")
     args = ap.parse_args()
     if min(args.compile_runs, args.runs) < 1 or args.warmup < 0:
         ap.error("compile and execution runs must be positive and warmup must be nonnegative")
 
-    report = run_suite(args.qq.resolve(), args.compile_runs, args.runs, args.warmup)
+    strip_tool = shutil.which("llvm-strip") if args.stripped_sizes else None
+    if args.stripped_sizes and not strip_tool:
+        ap.error("--stripped-sizes requires llvm-strip on PATH")
+    report = run_suite(args.qq.resolve(), args.compile_runs, args.runs, args.warmup, strip_tool)
     markdown = render_markdown(report) if args.write_md or not args.json else None
     if args.write_md:
         args.write_md.write_text(markdown, encoding="utf-8")
