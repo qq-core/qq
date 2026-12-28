@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import platform
-import re
 import shutil
 import statistics
 import subprocess
@@ -19,7 +18,9 @@ import fixtures
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from agent_cost.compare_langs import split_qq_tests, tokenize_batch
+from direct_host import unique_fields
 from measure import ROOT, RUN_A64, require_tools, round_orders, run
+from verify_receipts import check_receipt_schema
 
 TASKS = {"reports": fixtures.reports, "stacks": fixtures.stacks,
          "terrain": fixtures.terrain, "links": fixtures.links}
@@ -69,11 +70,11 @@ def digest(exe):
 
 
 def source_digest(target, commands, binaries, version):
-    receipt = json.loads(commands["qq"][0].with_suffix(".json").read_bytes())
+    executable = commands["qq"][0]
+    receipt = json.loads(executable.with_suffix(".json").read_bytes(), object_pairs_hook=unique_fields)
+    check_receipt_schema(receipt, executable, target, False)
     binary = binaries["qq"]
-    if (receipt["schema"] != 1 or "qq " + receipt["compiler"] != version
-            or receipt["target"] != target or receipt["release"] is not True
-            or not re.fullmatch("[0-9a-f]{64}", receipt["source_sha256"])
+    if ("qq " + receipt["compiler"] != version or receipt["release"] is not True
             or receipt["artifact_sha256"] != binary["exe_sha256"]
             or receipt["artifact_bytes"] != binary["exe_bytes"]):
         raise RuntimeError("Inconsistent qq build receipt")
@@ -81,7 +82,9 @@ def source_digest(target, commands, binaries, version):
 
 
 def check_app(qq, path, env):
-    data = json.loads(run([qq, "safety", "--json", path], env=env).stdout)
+    data = json.loads(run([qq, "safety", "--json", path], env=env).stdout, object_pairs_hook=unique_fields)
+    if not isinstance(data, dict):
+        raise ValueError(f"Invalid benchmark safety report: {path}")
     # Older qq reports have only a whole-graph extern count. Zero is sufficient.
     keys = ("root_unsafe_blocks", "root_uses_mem", "root_extern" if "root_extern" in data else "extern",
             "ownership_errors", "possible_leaks")
@@ -165,7 +168,8 @@ def benchmark(names, runs=12, rss=False):
                 break
     orders = list(round_orders(LANGS, runs, warmup=1))
     report = {"platform": system + " " + platform.machine(), "target": target, "versions": versions,
-              "compiler_sha256": compiler_hash, "cpu": cpu, "os_version": platform.mac_ver()[0] if RUN_A64 else platform.release(),
+              "compiler_sha256": compiler_hash, "cpu": cpu,
+              "os_version": platform.mac_ver()[0] if RUN_A64 else platform.release(),
               "date": datetime.now(timezone.utc).date().isoformat(), "runs": runs, "warmup": 1,
               "order_including_warmup": orders, "go_environment": go_settings, "tasks": {}}
     if hasattr(os, "sched_getaffinity"):

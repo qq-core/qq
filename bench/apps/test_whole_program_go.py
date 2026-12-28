@@ -14,6 +14,7 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
 from apps import run as runner
+from verify_receipts import COUNTERS
 
 
 class GoEnvironmentTest(unittest.TestCase):
@@ -40,7 +41,9 @@ class GoEnvironmentTest(unittest.TestCase):
                     binary = runner.digest(artifact)
                     receipt = dict(schema=1, compiler="0.test", target="native", release=True,
                                    source_sha256="0" * 64, artifact_sha256=binary["exe_sha256"],
-                                   artifact_bytes=binary["exe_bytes"])
+                                   artifact_bytes=binary["exe_bytes"], backend_verified=False,
+                                   bounds_proved=0, bounds_retained=0, reachable_trust_count=0,
+                                   reachable_extern_count=0, **dict.fromkeys(COUNTERS, 0))
                     cmd[cmd.index("--receipt") + 1].write_text(json.dumps(receipt), encoding="utf-8")
                 stdout = ""
             else:
