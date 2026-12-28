@@ -20,7 +20,9 @@ test "make_dir rejects symlink traversal, missing parents, and collisions":
  td=fs.temp_dir_new("qq_fs_mkdir_sec_")?
  defer _=fs.remove_all(td.as_str())
  root=td.as_str()
- fd_before=_count_open_fds()
+ win=sys_fs_at(-1,0,"","")==2
+ // Wine can expose host descriptors through /proc.
+ fd_before=if win: 0 else: _count_open_fds()
 
  outside=f"{root}/outside"
  fs.make_dir(outside.as_str())?
@@ -82,7 +84,7 @@ test "make_dir rejects symlink traversal, missing parents, and collisions":
  // Symlink traversal and final-symlink collision checks (POSIX hosts with `ln`).
  dir_link=f"{root}/dir_link"
  ln=if fs.exists("/bin/ln"): "/bin/ln" else: "ln"
- if os.exec([ln,"-s",outside.as_str(),dir_link.as_str()])==0:
+ if !win&&os.exec([ln,"-s",outside.as_str(),dir_link.as_str()])==0:
   assert(fs.is_symlink(dir_link.as_str()))
   // Creating a child through a symlinked parent must be rejected.
   via_link=f"{root}/dir_link/escaped_child"
