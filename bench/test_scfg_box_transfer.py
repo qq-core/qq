@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check Box ownership transfer and receiver invalidation in both solvers."""
+"""Check Box ownership transfer and borrowed payloads in both solvers."""
 import argparse
 from pathlib import Path
 import tempfile
@@ -18,7 +18,13 @@ extract(b *box.Box<str.Buf>) str.Buf uses alloc:
  b.close()
  out
 """)
-    yield next(case for case in VIEW_CASES if case.name == "box_ref_after_take_e130")
+    by_name = {case.name: case for case in VIEW_CASES}
+    for name in (
+        "box_str_ret_e122",
+        "box_str_inval_e130",
+        "box_ref_after_take_e130",
+    ):
+        yield by_name[name]
 
 
 def check(binary, case, path):
@@ -27,7 +33,7 @@ def check(binary, case, path):
     check_expectation(case, rows, status)
     if case.expected != "pass":
         if not rows or any((path.parent / row["file"]).resolve() != path for row in rows):
-            raise GateError("expected a diagnostic at the borrowed view use")
+            raise GateError("expected the diagnostic in the Box fixture")
     return signature(rows, path.parent)
 
 
@@ -42,8 +48,9 @@ def main():
     failures = 0
     total = 0
     with tempfile.TemporaryDirectory(prefix="scfg_box_") as directory:
+        fixture_root = Path(directory).resolve()
         for case in cases():
-            path = Path(directory) / case.src_rel
+            path = fixture_root / case.src_rel
             path.write_text(case.code, encoding="utf-8")
             reports = []
             for label, binary in binaries:
