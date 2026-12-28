@@ -1,0 +1,15 @@
+import std/net
+import std/tls13
+import std/tls_net
+
+test "a TCP client handshake cannot finish twice after its private key is cleared":
+ use ln=net.listen("127.0.0.1",0)?
+ use conn=net.connect("127.0.0.1",ln.port()?)?
+ use peer=ln.accept()?
+ hs=tls_net.client_start(&conn,"localhost",tls13.GROUP_X25519)?
+ pk byte[32]
+ first=false;again=false
+ _=tls_net.client_finish(net.TcpStream{fd=-1},&hs,pk[..] as str) !net: first=true
+ for b in hs.dk: assert(b==0)
+ _=tls_net.client_finish(net.TcpStream{fd=-1},&hs,pk[..] as str) !badtls: again=true
+ assert(first&&again)

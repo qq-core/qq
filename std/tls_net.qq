@@ -33,9 +33,11 @@ const DEFAULT_RECORD_TIMEOUT_MS=30_000
 /// The input is 98 bytes plus the suite transcript hash length.
 cert_verify_input(tr_hash str,out []byte)!badlen: pinned.cert_verify_input(tr_hash,out)?
 
-/// Client-side in-flight TLS 1.3 handshake state (owned). Scope exit auto-destroys `tr`.
+/// Owned client handshake state for one finish attempt. Closing it clears unused private key material.
 struct ClientHandshake:
  group half;sid_len byte;sid byte[32];dk byte[2432];tr tls13.Transcript;leaf_spki str.Buf
+ClientHandshake.close() uses alloc:
+ sid_len=0;crypto.ct_zero_slice(dk[..]);tr.close();leaf_spki.close()
 
 struct _ClientAuth<R>: webpki bool,pinned str,roots R
 
@@ -143,16 +145,14 @@ _client_start_deadline(conn *net.TcpStream,sni str,group half,dl uint,
  webpki bool=false) ClientHandshake!net|badtls|badlen|rand uses io alloc net:
  if group!=tls13.GROUP_X25519_MLKEM768&&group!=tls13.GROUP_X25519: fail badtls
  hs=ClientHandshake{=group sid_len=32 tr=tls13.transcript_new() leaf_spki=str.buf_new()}
- dk byte[2432];defer crypto.ct_zero_slice(dk[..])
  rnd byte[32];rand.fill_random(rnd[..])?;rand.fill_random(hs.sid[..])?
  cfg=_tls_client.client_hello_config(sni,group,webpki)
  ks_buf byte[1216];ks_len=0
- if group==tls13.GROUP_X25519_MLKEM768 {x25519.hybrid_keygen(ks_buf[..],dk[..])?;ks_len=x25519.HYBRID_EK_BYTES}
- else {x25519.x25519_keygen(dk[..32],ks_buf[..32])?;ks_len=x25519.KEY_BYTES}
+ if group==tls13.GROUP_X25519_MLKEM768 {x25519.hybrid_keygen(ks_buf[..],hs.dk[..])?;ks_len=x25519.HYBRID_EK_BYTES}
+ else {x25519.x25519_keygen(hs.dk[..32],ks_buf[..32])?;ks_len=x25519.KEY_BYTES}
  wire=tls.encode_client_hello(&cfg,rnd[..],hs.sid[..],ks_buf[..ks_len])?
  if wire.len<9: fail badtls
  hs.tr.update(wire.as_str()[5..]);_=conn.write_str_deadline(wire.as_str(),dl)?
- for i..dk.len: hs.dk[i]=dk[i]
  hs
 /// Sends a TLS 1.3 `ClientHello` under the default 10-second handshake-phase deadline.
 client_start(conn *net.TcpStream,sni str,group half) ClientHandshake!net|badtls|badlen|rand uses io alloc net:
@@ -164,10 +164,11 @@ client_start_timeout(conn *net.TcpStream,sni str,group half,
 
 _client_finish_deadline<R>(conn net.TcpStream,hs *ClientHandshake,auth _ClientAuth<R>,dl uint,
  allow_retry bool=false) TlsStream!net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand uses io alloc net:
+ sid_len=hs.sid_len as uint;hs.sid_len=0
  defer crypto.ct_zero_slice(hs.dk[..])
  if auth.webpki&&!auth.roots.valid(): fail badlen
- sh_buf=str.buf_new();sid_copy byte[32];sid_len=hs.sid_len as uint
- if sid_len>32: fail badtls
+ if sid_len==0||sid_len>32: fail badtls
+ sh_buf=str.buf_new();sid_copy byte[32]
  for i..sid_len: sid_copy[i]=hs.sid[i]
  cipher,group,retried=_tls_client.read_server_hello(&conn,&sh_buf,&hs.tr,dl,hs.group,
   sid_copy[..sid_len] as str,&hs.dk,allow_retry)?
@@ -270,7 +271,7 @@ _server_start_deadline(conn *net.TcpStream,server_seed,server_pk str,want_group 
  hs_w tls13.TrafficState;defer hs_w.clear()
  hs.tr.update(ch_hs);hs.tr.update(sh_rec.as_str()[5..])
  tr_ch_sh byte[32];hs.tr.hash(tr_ch_sh[..])?;_server_derive_handshake(&hs,ss[..ss_len] as str,tr_ch_sh[..] as str)?
- for i..64: ss[i]=0
+ crypto.ct_zero_slice(ss[..])
  hs_w=tls13.traffic_state(hs.ks.server_hs_secret[..] as str)?
  hs.hs_r=tls13.traffic_state(hs.ks.client_hs_secret[..] as str)?
  flight=str.buf_with_cap(sh_rec.len+262);flight.push(sh_rec.as_str())
