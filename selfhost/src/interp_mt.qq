@@ -60,8 +60,9 @@ _mt_ensure(vm *Vm) *MtState uses alloc mem sync:
 _record_abort(mt *MtState,flow,code uint):
  if !mt.aborted {mt.aborted=true;mt.abort_flow=flow;mt.abort_code=code}
 
-_report_race(vm *Vm,mt *MtState,hit RaceHit) uses alloc:
+_report_race(vm *Vm,hit RaceHit) uses alloc mem:
  if vm.stderr.len+256 <=MAX_OUT:
+  mt=_mt(vm)
   vm.stderr.push("[interp] DATA RACE (");vm.stderr.push(race_kind_name(hit.kind))
   vm.stderr.push(") on ");push_hex(&vm.stderr,hit.addr)
   vm.stderr.push(" between T");vm.stderr.push_u64(hit.other_tid)
@@ -69,7 +70,7 @@ _report_race(vm *Vm,mt *MtState,hit RaceHit) uses alloc:
   vm.stderr.push(" (schedule seed=");vm.stderr.push_u64(mt.sched.seed)
   vm.stderr.push(", sync_ops=");vm.stderr.push_u64(mt.sched.sync_ops);vm.stderr.push(")\n")
  trap(vm,TRAP_RACE)
- _record_abort(mt,FL_TRAP,TRAP_RACE)
+ _record_abort(_mt(vm),FL_TRAP,TRAP_RACE)
 
 _report_deadlock(vm *Vm,mt *MtState,reason str) uses alloc:
  if vm.stderr.len+512 <=MAX_OUT:
@@ -92,13 +93,13 @@ on_read(vm *Vm,addr,n uint) uses alloc mem:
  if vm.ro_end > vm.ro_start&&addr>=vm.ro_start&&addr+n <=vm.ro_end: return
  mt=_mt(vm)
  hit=race_check_read(&mt.race,MEM_BASE,addr,n,vm.tid,&mt.threads[vm.tid].vc)
- if hit.kind!=RACE_NONE: _report_race(vm,mt,hit)
+ if hit.kind!=RACE_NONE: _report_race(vm,hit)
 
 on_write(vm *Vm,addr,n uint) uses alloc mem:
  if vm.mt==0||n==0||vm.flow!=FL_NONE: return
  mt=_mt(vm)
  hit=race_check_write(&mt.race,MEM_BASE,addr,n,vm.tid,&mt.threads[vm.tid].vc,mt.nthreads)
- if hit.kind!=RACE_NONE: _report_race(vm,mt,hit)
+ if hit.kind!=RACE_NONE: _report_race(vm,hit)
 
 clear_race(vm *Vm,addr,n uint) uses alloc mem:
  if vm.mt==0||n==0: return
@@ -407,7 +408,7 @@ bi_atomic(vm *Vm,bid,a0,a1,a2,prov uint) uint uses alloc mem io sync:
  if vm.mt!=0:
   mt=_mt(vm)
   hit=race_atomic(&mt.race,MEM_BASE,a0,vm.tid,&mt.threads[vm.tid].vc,mt.nthreads,bid!=BI_AT_STORE,did_wr)
-  if hit.kind!=RACE_NONE {_report_race(vm,mt,hit);return 0}
+  if hit.kind!=RACE_NONE {_report_race(vm,hit);return 0}
  if did_wr:
   x=nv
   trust {memcpy(p,&x as *byte,8)}
