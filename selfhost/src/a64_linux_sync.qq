@@ -22,11 +22,13 @@ _futex_sys(a *Asm, uaddr_r, op, val_r uint, val_imm bool) uses alloc:
  a.movz(3, 0, 0); a.movz(4, 0, 0); a.movz(5, 0, 0)
  svc(a, SYS_FUTEX)
 
-struct _Sync: a *Asm
+struct _Sync: out *Asm
+_Sync.base() uint: RT_MU_NEW
+_Sync.timeout() uint: RT_CV_WAIT_TIMEOUT
 
 /// Allocates a 16-byte zero-initialized mutex or condvar state word (traps OOM via `alloc_pos`).
 _Sync.create(alloc_pos uint) uint uses alloc:
- p = a.pos()
+ a=out;p=a.pos()
  a.stp_pre(FP, LR, SP, -16)
  a.movz(0, 16, 0); a.bl_pos(alloc_pos)
  a.str_uoff(31, 0, 8, 0)
@@ -35,7 +37,7 @@ _Sync.create(alloc_pos uint) uint uses alloc:
 
 /// 3-state futex mutex lock (0=unlocked, 1=locked uncontended, 2=locked contended) using ARMv8.0 LL/SC.
 _Sync.lock() uint uses alloc:
- p = a.pos()
+ a=out;p=a.pos()
  j_null = a.reserve()
  a.mov_reg(9, 0); a.movz(10, 1, 0)
  cas_lp = a.pos()
@@ -56,7 +58,7 @@ _Sync.lock() uint uses alloc:
 
 /// 3-state futex mutex unlock: atomic release exchange to 0; wakes 1 waiter iff previous state was 2.
 _Sync.unlock() uint uses alloc:
- p = a.pos()
+ a=out;p=a.pos()
  j_null = a.reserve()
  a.mov_reg(9, 0)
  lp = a.pos()
@@ -68,7 +70,7 @@ _Sync.unlock() uint uses alloc:
 
 /// Generation-counter condvar wait: acquire-loads `*cv`, unlocks `mu`, `FUTEX_WAIT_PRIVATE`, re-locks `mu`.
 _Sync.wait(mu_lock_pos,mu_unlock_pos uint) uint uses alloc:
- p = a.pos()
+ a=out;p=a.pos()
  j_n0 = a.reserve(); j_n1 = a.reserve()
  a.stp_pre(FP, LR, SP, -48); a.stp_off(19, 20, SP, 16); a.stp_off(21, 22, SP, 32)
  a.mov_reg(19, 0); a.mov_reg(20, 1)
@@ -82,7 +84,7 @@ _Sync.wait(mu_lock_pos,mu_unlock_pos uint) uint uses alloc:
 
 /// Timed generation-counter wait. The timeout is relative milliseconds and false means ETIMEDOUT.
 _Sync.wait_timeout(mu_lock_pos,mu_unlock_pos,trap_pos uint) uint uses alloc:
- p = a.pos()
+ a=out;p=a.pos()
  j_n0 = a.reserve(); j_n1 = a.reserve()
  a.stp_pre(FP, LR, SP, -96); a.stp_off(19, 20, SP, 16); a.stp_off(21, 22, SP, 32); a.stp_off(23, 24, SP, 48)
  a.mov_reg(19, 0); a.mov_reg(20, 1); a.mov_reg(23, 2); _ldar32(a, 21, 19)
@@ -106,7 +108,7 @@ _Sync.wait_timeout(mu_lock_pos,mu_unlock_pos,trap_pos uint) uint uses alloc:
 
 /// Condvar wake (`cnt = 1` for signal, `0x7fffffff` for broadcast): atomic `add 1` + `FUTEX_WAKE_PRIVATE`.
 _Sync.wake(cnt uint) uint uses alloc:
- p = a.pos()
+ a=out;p=a.pos()
  j_null = a.reserve()
  a.mov_reg(9, 0)
  lp = a.pos()
@@ -233,8 +235,14 @@ _emit_cpu_count(a *Asm) uint uses alloc:
 /// Emits used zero-libc Linux AArch64 threading & sync runtime thunks into `rpos`.
 emit_sync(a *Asm,used uint,rpos *Vec<uint>,alloc_pos,free_pos,mt_off,trap_pos uint,
  need_cv_wait_timeout,signals bool) uses alloc mem:
- ids=linux_sync.Slots{RT_MU_NEW,RT_MU_FREE,RT_MU_LOCK,RT_MU_UNLOCK,RT_CV_NEW,RT_CV_FREE,RT_CV_WAIT,RT_CV_SIG,RT_CV_BCAST,RT_CV_WAIT_TIMEOUT}
- linux_sync.emit(&_Sync{a},used,rpos,alloc_pos,free_pos,trap_pos,need_cv_wait_timeout,&ids)
+ if (RT_CV_BCAST>=uint.size*8||RT_CV_WAIT_TIMEOUT<uint.size*8||RT_CV_WAIT_TIMEOUT>=RT_COUNT||
+  RT_MU_FREE!=RT_MU_NEW+1||RT_MU_LOCK!=RT_MU_NEW+2||RT_MU_UNLOCK!=RT_MU_NEW+3||
+  RT_CV_NEW!=RT_MU_NEW+4||RT_CV_FREE!=RT_MU_NEW+5||RT_CV_WAIT!=RT_MU_NEW+6||
+  RT_CV_SIG!=RT_MU_NEW+7||RT_CV_BCAST!=RT_MU_NEW+8):
+  comptime_error("invalid Linux synchronization runtime ID layout")
+ bits=(used>>RT_MU_NEW)&linux_sync.MASK
+ if need_cv_wait_timeout: bits|=linux_sync.TIMED
+ if bits!=0: linux_sync.emit(&_Sync{a},bits,rpos,alloc_pos,free_pos,trap_pos)
  if has_rt(used,RT_TH_SPAWN): rpos[RT_TH_SPAWN]=_emit_th_spawn(a,mt_off,free_pos,signals)
  if has_rt(used, RT_TH_JOIN): rpos[RT_TH_JOIN] = _emit_th_join(a)
  if has_rt(used, RT_SLEEP_NS): rpos[RT_SLEEP_NS] = _emit_sleep_ns(a)

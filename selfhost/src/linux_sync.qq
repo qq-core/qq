@@ -1,21 +1,26 @@
-/// Shared Linux mutex and condition variable runtime selection.
-pkg struct Slots: mu_new,mu_free,lock,unlock,cv_new,cv_free,wait,signal,broadcast,timeout byte
+/// Bits 0 through 8 follow RT_MU_NEW through RT_CV_BCAST. TIMED carries the separate high slot.
+_MU_NEW=1<<0;_MU_FREE=1<<1;_LOCK=1<<2;_UNLOCK=1<<3
+_CV_NEW=1<<4;_CV_FREE=1<<5;_WAIT=1<<6;_SIGNAL=1<<7;_BROADCAST=1<<8
+pkg const TIMED=1<<9
+pkg const MASK=TIMED-1
+_CREATE=_MU_NEW|_CV_NEW;_NEED_LOCK=_LOCK|_WAIT|TIMED;_NEED_UNLOCK=_UNLOCK|_WAIT|TIMED
 
-_publish(use id const *Slots,used uint,rpos *Vec<uint>,p,free_pos,lp,up uint):
- if (used&(1<<mu_new))!=0: rpos[mu_new]=p
- if (used&(1<<cv_new))!=0: rpos[cv_new]=p
- if (used&(1<<mu_free))!=0: rpos[mu_free]=free_pos
- if (used&(1<<cv_free))!=0: rpos[cv_free]=free_pos
- if (used&(1<<lock))!=0: rpos[lock]=lp
- if (used&(1<<unlock))!=0: rpos[unlock]=up
-
-pkg emit<T>(e *T,used uint,rpos *Vec<uint>,alloc_pos,free_pos,trap_pos uint,timed bool,use id const *Slots) uses alloc:
- p=if (used&((1<<mu_new)|(1<<cv_new)))!=0: e.create(alloc_pos) else: 0
- waiting=(used&(1<<wait))!=0
- lp=if (used&(1<<lock))!=0||waiting||timed: e.lock() else: 0
- up=if (used&(1<<unlock))!=0||waiting||timed: e.unlock() else: 0
- _publish(id,used,rpos,p,free_pos,lp,up)
- if waiting: rpos[wait]=e.wait(lp,up)
- if timed: rpos[timeout]=e.wait_timeout(lp,up,trap_pos)
- if (used&(1<<signal))!=0: rpos[signal]=e.wake(1)
- if (used&(1<<broadcast))!=0: rpos[broadcast]=e.wake(0x7fffffff)
+pkg emit<T>(e *T,bits uint,rpos *Vec<uint>,alloc_pos,free_pos,trap_pos uint) uses alloc:
+ base=e.base()
+ if (bits&_CREATE)!=0:
+  p=e.create(alloc_pos)
+  if (bits&_MU_NEW)!=0: rpos[base]=p
+  if (bits&_CV_NEW)!=0: rpos[base+4]=p
+ if (bits&_MU_FREE)!=0: rpos[base+1]=free_pos
+ if (bits&_CV_FREE)!=0: rpos[base+5]=free_pos
+ lp=if (bits&_NEED_LOCK)!=0: e.lock() else: 0
+ up=if (bits&_NEED_UNLOCK)!=0: e.unlock() else: 0
+ if (bits&_LOCK)!=0: rpos[base+2]=lp
+ if (bits&_UNLOCK)!=0: rpos[base+3]=up
+ if (bits&_WAIT)!=0 {p=e.wait(lp,up);rpos[base+6]=p}
+ if (bits&TIMED)!=0:
+  p=e.wait_timeout(lp,up,trap_pos)
+  id=e.timeout()
+  rpos[id]=p
+ if (bits&_SIGNAL)!=0 {p=e.wake(1);rpos[base+7]=p}
+ if (bits&_BROADCAST)!=0 {p=e.wake(0x7fffffff);rpos[base+8]=p}

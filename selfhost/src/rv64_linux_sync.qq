@@ -24,11 +24,13 @@ _futex_sys(a *Asm, uaddr_r, op, val_r uint, val_imm bool) uses alloc:
  a.li(A3, 0); a.li(A4, 0); a.li(A5, 0)
  _ecall(a, _SYS_FUTEX)
 
-struct _Sync: a *Asm
+struct _Sync: out *Asm
+_Sync.base() uint: RT_MU_NEW
+_Sync.timeout() uint: RT_CV_WAIT_TIMEOUT
 
 /// Allocates a 16-byte zero-initialized mutex or condvar state word (traps OOM via `alloc_pos`).
 _Sync.create(alloc_pos uint) uint uses alloc:
- p = a.pos()
+ a=out;p=a.pos()
  a.addi(SP, SP, -16); a.sd(RA, SP, 8)
  a.li(A0, 16); a.call_pos(alloc_pos)
  a.sd(ZERO, A0, 0)
@@ -37,7 +39,7 @@ _Sync.create(alloc_pos uint) uint uses alloc:
 
 /// 3-state futex mutex lock (0=unlocked, 1=locked uncontended, 2=locked contended) using RV64A.
 _Sync.lock() uint uses alloc:
- p = a.pos()
+ a=out;p=a.pos()
  j_null = a.b_fwd(BR_EQ, A0, ZERO)
  a.mv(T1, A0); a.li(T0, 1)
  // Constrained LR/SC fast path: CAS 0 -> 1 with .aqrl (single forward bcc, zero jumps inside).
@@ -56,7 +58,7 @@ _Sync.lock() uint uses alloc:
 
 /// 3-state futex mutex unlock: atomic `amoswap.w.aqrl 0`; wakes 1 waiter iff previous state was 2.
 _Sync.unlock() uint uses alloc:
- p = a.pos()
+ a=out;p=a.pos()
  j_null = a.b_fwd(BR_EQ, A0, ZERO)
  a.mv(T1, A0)
  _amoswap_w(a, T2, ZERO, T1)
@@ -67,7 +69,7 @@ _Sync.unlock() uint uses alloc:
 
 /// Generation-counter condvar wait: acquire-loads `*cv`, unlocks `mu`, `FUTEX_WAIT_PRIVATE`, re-locks `mu`.
 _Sync.wait(mu_lock_pos,mu_unlock_pos uint) uint uses alloc:
- p = a.pos()
+ a=out;p=a.pos()
  j_n0 = a.b_fwd(BR_EQ, A0, ZERO); j_n1 = a.b_fwd(BR_EQ, A1, ZERO)
  a.addi(SP, SP, -32); a.sd(RA, SP, 24); a.sd(S1, SP, 16); a.sd(S2, SP, 8); a.sd(S3, SP, 0)
  a.mv(S1, A0); a.mv(S2, A1)
@@ -81,7 +83,7 @@ _Sync.wait(mu_lock_pos,mu_unlock_pos uint) uint uses alloc:
 
 /// Timed generation-counter wait. The timeout is relative milliseconds and false means ETIMEDOUT.
 _Sync.wait_timeout(mu_lock_pos,mu_unlock_pos,trap_pos uint) uint uses alloc:
- p = a.pos()
+ a=out;p=a.pos()
  a.addi(SP, SP, -64); a.sd(RA, SP, 56); a.sd(S1, SP, 48); a.sd(S2, SP, 40); a.sd(S3, SP, 32); a.sd(S4, SP, 24)
  a.mv(S1, A0); a.mv(S2, A1); a.mv(S4, A2); j_n0 = a.b_fwd(BR_EQ, S1, ZERO); j_n1 = a.b_fwd(BR_EQ, S2, ZERO)
  fence(a); lwu(a, S3, S1, 0); fence(a)
@@ -102,7 +104,7 @@ _Sync.wait_timeout(mu_lock_pos,mu_unlock_pos,trap_pos uint) uint uses alloc:
 
 /// Condvar wake (`cnt = 1` for signal, `0x7fffffff` for broadcast): atomic `amoadd.w.aqrl 1` + `FUTEX_WAKE_PRIVATE`.
 _Sync.wake(cnt uint) uint uses alloc:
- p = a.pos()
+ a=out;p=a.pos()
  j_null = a.b_fwd(BR_EQ, A0, ZERO)
  a.mv(T1, A0); a.li(T0, 1)
  _amoadd_w(a, ZERO, T0, T1)
@@ -193,8 +195,14 @@ _emit_sleep_ns(a *Asm) uint uses alloc:
 /// Emits used zero-libc Linux RISC-V 64 threading & sync runtime thunks into `rpos`.
 emit_sync(a *Asm,used uint,rpos *Vec<uint>,alloc_pos,free_pos,trap_pos uint,
  need_cv_wait_timeout,signals bool) uses alloc mem:
- ids=linux_sync.Slots{RT_MU_NEW,RT_MU_FREE,RT_MU_LOCK,RT_MU_UNLOCK,RT_CV_NEW,RT_CV_FREE,RT_CV_WAIT,RT_CV_SIG,RT_CV_BCAST,RT_CV_WAIT_TIMEOUT}
- linux_sync.emit(&_Sync{a},used,rpos,alloc_pos,free_pos,trap_pos,need_cv_wait_timeout,&ids)
+ if (RT_CV_BCAST>=uint.size*8||RT_CV_WAIT_TIMEOUT<uint.size*8||RT_CV_WAIT_TIMEOUT>=RT_COUNT||
+  RT_MU_FREE!=RT_MU_NEW+1||RT_MU_LOCK!=RT_MU_NEW+2||RT_MU_UNLOCK!=RT_MU_NEW+3||
+  RT_CV_NEW!=RT_MU_NEW+4||RT_CV_FREE!=RT_MU_NEW+5||RT_CV_WAIT!=RT_MU_NEW+6||
+  RT_CV_SIG!=RT_MU_NEW+7||RT_CV_BCAST!=RT_MU_NEW+8):
+  comptime_error("invalid Linux synchronization runtime ID layout")
+ bits=(used>>RT_MU_NEW)&linux_sync.MASK
+ if need_cv_wait_timeout: bits|=linux_sync.TIMED
+ if bits!=0: linux_sync.emit(&_Sync{a},bits,rpos,alloc_pos,free_pos,trap_pos)
  if has_rt(used,RT_TH_SPAWN): rpos[RT_TH_SPAWN]=_emit_th_spawn(a,signals)
  if has_rt(used, RT_TH_JOIN): rpos[RT_TH_JOIN] = _emit_th_join(a)
  if has_rt(used, RT_SLEEP_NS): rpos[RT_SLEEP_NS] = _emit_sleep_ns(a)
