@@ -9,6 +9,10 @@
 /// Other slabs are linked into the bin while they have room to allocate.
 /// A slab's live count includes cached slots. Only the class lock changes it.
 /// A free slot holds its next pointer and, in a worker cache, its list depth.
+// Hosted libraries may start a C thread before qq uses its own worker API.
+pkg enum Threading: single,workers,hosted
+pkg threading(hosted,workers bool) Threading: if hosted: .hosted elif workers: .workers else: .single
+
 pkg const CLASSES = 13
 pkg const BINS = CLASSES * 64
 pkg const HOT = 8

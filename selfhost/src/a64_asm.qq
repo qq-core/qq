@@ -18,7 +18,7 @@ struct Asm:
  words Vec<word>
  fixups Vec<Fixup>; runtime_imports Vec<str>
  no_retarget uint
- overflow,has_inline bool
+ overflow,has_inline,hosted_linux bool
  bt a64_trap.Debug
 
 asm_with_cap(wcap uint) Asm uses alloc:

@@ -82,34 +82,38 @@ _cache(a *Asm, heap_off uint, take bool) uses alloc:
  a.patch_here(miss)
 
 // R8 is the bin, R9 is the multithread flag. Preserve the class or pointer
-// in the slow path. Non-threaded programs omit the lock and worker cache.
-_bin(a *Asm, heap_off, lock_slow uint, take, has_threads bool) uses alloc:
- if has_threads: _cache(a, heap_off, take)
+// in the slow path. Only fixed-stack qq workers use the cache.
+_bin(a *Asm,heap_off,lock_slow uint,take bool,threading Threading) uses alloc:
+ if threading==.workers: _cache(a,heap_off,take)
  lea_glob(a, R8, heap_off)
  if take: a.mov_rr(RAX, RCX)
  r = if take: RAX else: RCX
  a.shl_i(r, 6); a.add(R8, r)
- if !has_threads: return
- lea_glob(a, R9, heap_off + MT_OFF_REL); a.load(R9, R9, 0, 4)
- a.test_(R9, R9); single = a.jcc_rel32(CC_E)
+ if threading==.single: return
+ single=if threading==.workers {
+  lea_glob(a,R9,heap_off+MT_OFF_REL);a.load(R9,R9,0,4)
+  a.test_(R9,R9);a.jcc_rel32(CC_E)
+ } else: ast.NO
  a.xor32(RAX, RAX); a.mov_ri64(RDX, 1); a.lock_cmpxchg32(R8, RDX)
  fast = a.jcc_rel32(CC_E)
  keep = if take: RCX else: RDI
  a.push(keep); a.push(R8); a.push(R9)
  a.mov_rr(RDI, R8); a.call_pos(lock_slow)
  a.pop(R9); a.pop(R8); a.pop(keep)
- a.patch_here(fast); a.patch_here(single)
+ a.patch_here(fast)
+ if single!=ast.NO: a.patch_here(single)
 
-_unlock(a *Asm, has_threads bool) uses alloc:
- if has_threads:
-  a.test_(R9, R9); single = a.jcc_rel32(CC_E)
+_unlock(a *Asm,threading Threading) uses alloc:
+ if threading!=.single:
+  single=if threading==.workers {a.test_(R9,R9);a.jcc_rel32(CC_E)} else: ast.NO
   a.xor32(RCX, RCX); a.xchg_m32(R8, RCX)
   a.cmp_i(RCX, 2); fast = a.jcc_rel32(CC_NE)
   a.push(RAX)
   a.mov_rr(RDI, R8); a.mov_ri64(RSI, _FUTEX_WAKE_PRIV); a.mov_ri64(RDX, 1)
   a.xor32(R10, R10); a.xor32(R8, R8); a.xor32(R9, R9); sys(a, _SYS_FUTEX)
   a.pop(RAX)
-  a.patch_here(single); a.patch_here(fast)
+  if single!=ast.NO: a.patch_here(single)
+  a.patch_here(fast)
  a.ret_()
 
 // Remove slab RDI from the list of slabs with space. PREV_LINK points
@@ -129,16 +133,16 @@ _unlink(a *Asm, unlock uint=ast.NO) uses alloc:
  a.patch_here(last)
 
 /// Allocate a 16-byte aligned block, rounding zero up to one byte.
-emit_alloc(a *Asm, heap_off, trap_pos, lock_slow uint, has_threads, trace_oom bool) uint uses alloc:
+emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading,trace_oom bool) uint uses alloc:
  p = a.pos()
  a.cmp_i(RDI, _MAX_SMALL); j_large = a.jcc_rel32(CC_A)
  a.mov_ri64(RAX, 16); a.cmp(RDI, RAX); a.cmovcc(CC_A, RAX, RDI)
  a.sub_i(RAX, 1); a.bsr(RCX, RAX); a.sub_i(RCX, 3)
- _bin(a, heap_off, lock_slow, true, has_threads)
+ _bin(a,heap_off,lock_slow,true,threading)
  a.load(RAX, R8, HOT, 8); a.test_(RAX, RAX); j_slab = a.jcc_rel32(CC_E)
  a.load(RDX, RAX, 0, 8); a.store(R8, HOT, RDX, 8)
  unlock = a.pos()
- _unlock(a, has_threads)
+ _unlock(a,threading)
  a.patch_here(j_slab)
  a.mov_ri64(R10, 16); a.shl(R10); a.lea(R11, R10, 16)
  scan = a.pos()
@@ -163,14 +167,14 @@ emit_alloc(a *Asm, heap_off, trap_pos, lock_slow uint, has_threads, trace_oom bo
  a.mov_rr(RSI, R10); a.shl_i(RSI, 3)
  a.mov_ri64(RAX, 65536); a.cmp(RSI, RAX); a.cmovcc(CC_B, RSI, RAX)
  a.push(RCX); a.push(R8)
- if has_threads: a.push(R9)
+ if threading==.workers: a.push(R9)
  a.push(R11)
  a.xor32(RDI, RDI); a.mov_ri64(RDX, 3); a.mov_ri64(R10, 0x22)
  a.mov_ri64(R8, U64_MAX); a.xor32(R9, R9); sys(a, _SYS_MMAP)
  a.cmp_i(RAX, -4095)
  oom = if trace_oom: a.jcc_rel32(CC_AE) else { a.jcc_pos(CC_AE, trap_pos); ast.NO }
  a.pop(R11)
- if has_threads: a.pop(R9)
+ if threading==.workers: a.pop(R9)
  a.pop(R8); a.pop(RCX)
  a.mov_rr(RDI, RAX)
  // Retain one new slab per repeated burst, within the class budget.
@@ -188,7 +192,7 @@ emit_alloc(a *Asm, heap_off, trap_pos, lock_slow uint, has_threads, trace_oom bo
  if trace_oom:
   // Expose the caller's return PC after the failing syscall.
   a.patch_here(oom)
-  a.add_i(RSP, if has_threads: 32 else: 24)
+  a.add_i(RSP,if threading==.workers: 32 else: 24)
   a.jmp_pos(trap_pos)
  // Large direct mmap (`size > 65536`) or OOM (`size >= 2^63`)
  a.patch_here(j_large)
@@ -202,15 +206,15 @@ emit_alloc(a *Asm, heap_off, trap_pos, lock_slow uint, has_threads, trace_oom bo
 
 /// Keep retained slabs hot and return other blocks to their own slab.
 /// Hold the class lock through reclamation and list updates.
-emit_free(a *Asm, heap_off, lock_slow uint, has_threads bool) uint uses alloc:
+emit_free(a *Asm,heap_off,lock_slow uint,threading Threading) uint uses alloc:
  p = a.pos()
  a.test_(RDI, RDI); j_null = a.jcc_rel32(CC_E)
  a.load(RCX, RDI, -16, 8); a.cmp_i(RCX, CLASSES); j_large = a.jcc_rel32(CC_AE)
- _bin(a, heap_off, lock_slow, false, has_threads)
+ _bin(a,heap_off,lock_slow,false,threading)
  a.load(RSI, RDI, -8, 8); a.test_(RSI, RSI); j_slab = a.jcc_rel32(CC_NE)
  a.load(RDX, R8, HOT, 8); a.store(RDI, 0, RDX, 8); a.store(R8, HOT, RDI, 8)
  unlock = a.pos()
- _unlock(a, has_threads)
+ _unlock(a,threading)
  a.patch_here(j_null); a.ret_()
  a.patch_here(j_slab)
  a.mov_rr(RAX, RDI); a.mov_rr(RDI, RSI)

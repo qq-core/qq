@@ -102,12 +102,14 @@ _cache(a *Asm, heap_off uint, take bool) uses alloc:
  a.patch_cc_here(miss, CC_HI)
 
 // X10 is the bin and X11 is the multithread flag. X9 carries the class or pointer.
-_bin(a *Asm, heap_off, lock_slow uint, take, has_threads bool) uses alloc:
- if has_threads: _cache(a, heap_off, take)
+_bin(a *Asm,heap_off,lock_slow uint,take bool,threading Threading) uses alloc:
+ if threading==.workers: _cache(a,heap_off,take)
  emit_glob_addr(a, 10, heap_off); a.add_lsl(10, 10, if take: 9 else: 12, 6)
- if !has_threads: return
- emit_glob_addr(a, 11, heap_off + MT_OFF_REL); a.ldr_uoff(11, 11, 4, 0)
- single = a.reserve()
+ if threading==.single: return
+ single=if threading==.workers {
+  emit_glob_addr(a,11,heap_off+MT_OFF_REL);a.ldr_uoff(11,11,4,0)
+  a.reserve()
+ } else: ast.NO
  a.movz(14, 1, 0)
  cas_lp = a.pos()
  _ldaxr32(a, 12, 10); slow = a.reserve()
@@ -115,16 +117,18 @@ _bin(a *Asm, heap_off, lock_slow uint, take, has_threads bool) uses alloc:
  fast = a.reserve()
  a.patch_cbnz_here(slow, 12)
  a.stp_pre(FP, LR, SP, -16); a.bl_pos(lock_slow); a.ldp_post(FP, LR, SP, 16)
- a.patch_cbz_here(single, 11); a.patch_b_here(fast)
+ if single!=ast.NO: a.patch_cbz_here(single,11)
+ a.patch_b_here(fast)
 
-_unlock(a *Asm, has_threads bool) uses alloc:
- if has_threads:
-  single = a.reserve()
+_unlock(a *Asm,threading Threading) uses alloc:
+ if threading!=.single:
+  single=if threading==.workers: a.reserve() else: ast.NO
   u_lp = a.pos()
   _ldaxr32(a, 12, 10); _stlxr32(a, 13, 31, 10); a.cbnz(13, (u_lp as int) - (a.pos() as int))
   a.cmp_imm(12, 2); fast = a.reserve()
   a.mov_reg(9, 0); _futex_sys(a, 10, _FUTEX_WAKE_PRIV, 1); a.mov_reg(0, 9)
-  a.patch_cbz_here(single, 11); a.patch_cc_here(fast, CC_NE)
+  if single!=ast.NO: a.patch_cbz_here(single,11)
+  a.patch_cc_here(fast,CC_NE)
  a.ret()
 
 // Remove slab X14. PREV_LINK addresses the bin's head or the previous slab's link.
@@ -141,16 +145,16 @@ _unlink(a *Asm, unlock uint=ast.NO) uses alloc:
  a.cbz(2, 2); a.str_uoff(3, 2, 8, PREV_LINK)
 
 /// Allocate a 16-byte aligned block, rounding zero up to one byte.
-emit_alloc(a *Asm, heap_off, trap_pos, lock_slow uint, has_threads bool) uint uses alloc:
+emit_alloc(a *Asm,heap_off,trap_pos,lock_slow uint,threading Threading) uint uses alloc:
  p = a.pos()
  a.movz(9, 1, 1); a.cmp(0, 9); j_large = a.reserve() // size > 65536
  a.movz(12, 16, 0); a.cmp(0, 12); a.csel(12, 0, 12, CC_HI)
  a.sub_imm(12, 12, 1); a.clz(12, 12); a.movz(9, 60, 0); a.sub(9, 9, 12)
- _bin(a, heap_off, lock_slow, true, has_threads)
+ _bin(a,heap_off,lock_slow,true,threading)
  a.ldr_uoff(0, 10, 8, HOT); j_slab = a.reserve()
  a.ldr_uoff(12, 0, 8, 0); a.str_uoff(12, 10, 8, HOT)
  unlock = a.pos()
- _unlock(a, has_threads)
+ _unlock(a,threading)
  a.patch_cbz_here(j_slab, 0)
  a.movz(12, 16, 0); a.lslv(12, 12, 9); a.add_imm(13, 12, 16)
  scan = a.pos()
@@ -205,16 +209,16 @@ emit_alloc(a *Asm, heap_off, trap_pos, lock_slow uint, has_threads bool) uint us
 
 /// Keep retained slabs hot and return other blocks to their own slab.
 /// Hold the class lock through reclamation and list updates.
-emit_free(a *Asm, heap_off, lock_slow uint, has_threads bool) uint uses alloc:
+emit_free(a *Asm,heap_off,lock_slow uint,threading Threading) uint uses alloc:
  p = a.pos()
  j_null = a.reserve()
  a.ldur(12, 0, -16); a.cmp_imm(12, CLASSES); j_large = a.reserve()
  a.mov_reg(9, 0)
- _bin(a, heap_off, lock_slow, false, has_threads)
+ _bin(a,heap_off,lock_slow,false,threading)
  a.ldur(14, 9, -8); j_slab = a.reserve()
  a.ldr_uoff(12, 10, 8, HOT); a.str_uoff(12, 9, 8, 0); a.str_uoff(9, 10, 8, HOT)
  unlock = a.pos()
- _unlock(a, has_threads)
+ _unlock(a,threading)
  a.patch_cbz_here(j_null, 0); a.ret()
  a.patch_cbnz_here(j_slab, 14)
  a.ldr_uoff(12, 14, 8, LIVE); a.subs_imm(12, 12, 1); empty = a.reserve()

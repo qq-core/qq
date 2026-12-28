@@ -327,7 +327,7 @@ pkg emit_linux_runtime(g *XGen) RtOut uses alloc mem:
  oom_jmp = if trace_oom: _oom_stub(&g.a, &g.ro) else: 0
  bare=if g.compact: g.bare_trap else: g.has_trap&&!g.debug
  rt=emit_runtime(&g.a,g.glob_sz,g.rt_used & (~x64_vec.FAST_RT_MASK),bare,g.need_hs,g.need_cap,g.need_crc_str,
-  &g.ro,fmt,g.a.need_cv_wait_timeout,oom_pos)
+  &g.ro,fmt,g.a.need_cv_wait_timeout,oom_pos,g.dyn.active())
  if g.compact&&g.has_trap: _compact(&g.a,g.sm,&g.ro)
  if has_bt: _emit(g, fmt, oom_jmp)
  rt

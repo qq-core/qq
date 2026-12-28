@@ -20,6 +20,7 @@ _imports(g *a64_gen.AGen,libs const []str) uint uses alloc:
     g.a.fixups[i].kind=FX_EXT
     g.a.fixups[i].a=exit_id
   g.rt_used&=~(1<<a64_rt.RT_EXIT)
+ g.a.hosted_linux=start!=NO
  start
 
 _start(a *Asm,argc_off,hwc_off,main_pos,start uint) uint uses alloc:

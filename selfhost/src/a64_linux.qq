@@ -39,7 +39,7 @@ emit_linux_runtime(a *Asm, glob_sz, used, hwc_off uint, has_trap, need_fmt_extra
  need_alloc = need_heap_ops || has_rt(used, RT_ALLOC) || need_realloc || has_rt(used, RT_MU_NEW) || has_rt(used, RT_CV_NEW)
  need_free = need_heap_ops || has_rt(used, RT_FREE) || need_realloc || has_rt(used, RT_MU_FREE) || has_rt(used, RT_CV_FREE)
  need_heap = need_alloc || need_free
- has_threads = has_rt(used, RT_TH_SPAWN)
+ threading=linux_slab.threading(a.hosted_linux,has_rt(used,RT_TH_SPAWN));has_threads=threading==.workers
  heap_off = if need_heap: align_up(heap_base, 64) else: 0
  mt_off = if need_heap && has_threads: heap_off + a64_linux_alloc.MT_OFF_REL else: NO
  need_trap = has_trap || need_alloc || need_hs || need_cv_wait_timeout
@@ -47,9 +47,9 @@ emit_linux_runtime(a *Asm, glob_sz, used, hwc_off uint, has_trap, need_fmt_extra
  fmt_pos = if need_fmt: emit_fmt_u64(a) else: NO
  trap_pos = if need_trap: _emit_trap(a) else: NO
  mm_pos = if need_mm: _emit_memmove(a) else: NO
- lock_slow = if need_heap && has_threads: a64_linux_alloc.emit_lock_slow(a) else: NO
- alloc_pos = if need_alloc: a64_linux_alloc.emit_alloc(a, heap_off, trap_pos, lock_slow, has_threads) else: NO
- free_pos = if need_free: a64_linux_alloc.emit_free(a, heap_off, lock_slow, has_threads) else: NO
+ lock_slow=if need_heap&&threading!=.single: a64_linux_alloc.emit_lock_slow(a) else: NO
+ alloc_pos=if need_alloc: a64_linux_alloc.emit_alloc(a,heap_off,trap_pos,lock_slow,threading) else: NO
+ free_pos=if need_free: a64_linux_alloc.emit_free(a,heap_off,lock_slow,threading) else: NO
  empty_imps = vec.new<str>()
  cstr_pos = if need_cstr: emit_cstr(a, trap_pos, false, &empty_imps, alloc_pos, mm_pos) else: NO
  empty_imps.close()
