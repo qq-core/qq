@@ -370,12 +370,10 @@ _param_group(p *Parser, first, ty uint) uint:
  p.ctx.params.len
 
 _parse_def_e(p *Parser) uint:
- start=p.cur()
  pc = p.in_arg; pa = p.stop_as
  p.in_arg = true; p.stop_as = false
  e = pexpr.parse_expr(p)
  p.in_arg = pc; p.stop_as = pa
- p.ctx.exprs[e].line=start.line;p.ctx.exprs[e].col=start.col
  e
 
 // A spaced bracket starts the type of the preceding names. A suffix array
@@ -447,8 +445,12 @@ _parse_params(p *Parser, allow_def bool) Span:
    ty = if typed: p.parse_ty(true) else: p.def_uint()
    pm = _param_group(p, pm, ty)
    if p.at(TK_EQ):
-    et = p.cur(); p.bump(); de = _parse_def_e(p)
-    if allow_def: p.ctx.params[pm-1].def_e = de
+    et=p.cur();p.bump();start=p.cur();de=_parse_def_e(p)
+    if allow_def:
+     p.ctx.params[pm-1].def_e=de
+     if de!=NO&&(p.ctx.exprs[de].line!=start.line||p.ctx.exprs[de].col!=start.col):
+      p.ctx.default_sites.push(SourceLoc{p.file start.line start.col})
+      p.ctx.params[pm-1].default_site=p.ctx.default_sites.len as word
     else: err_code(p.ctx, "E014", p.file, et.line, et.col, "default parameter values are not allowed here")
   _=p.eat(TK_COMMA)
  if p.ctx.params.len > pm { dt = p.def_uint(); _=_param_group(p, pm, dt) }

@@ -10,7 +10,7 @@ struct FnDeclUndo: idx,line,col uint,err_at,eff_at word,name,recv str,body_s,bod
 struct TestBodyUndo: idx,a,b uint,test_reflection_free bool
 struct ExprLocUndo: idx,line,col uint,s str,end word
 struct StmtLocUndo: idx,line,col uint
-struct PosUndo: kind byte,idx,line,col uint
+struct PosUndo: kind byte,default_site word,idx,line,col uint
 struct ArgNextUndo: idx uint,next word
 struct FnPosUndo: fid,line,col uint
 struct GlobPosUndo: kind byte,idx,line,col uint
@@ -64,7 +64,11 @@ LocUndo.restore(ctx *Ctx,sm *Sema):
    POS_IMPORT {ctx.imports[u.idx].line=u.line;ctx.imports[u.idx].col=u.col}
    POS_IMP_ITEM {ctx.imp_items[u.idx].line=u.line;ctx.imp_items[u.idx].col=u.col}
    POS_FIELD {ctx.fields[u.idx].line=u.line;ctx.fields[u.idx].col=u.col}
-   POS_PARAM {ctx.params[u.idx].line=u.line;ctx.params[u.idx].col=u.col}
+   POS_PARAM:
+    param=&ctx.params[u.idx]
+    param.line=u.line
+    param.col=u.col
+    param.default_site=u.default_site
    POS_VARIANT {ctx.variants[u.idx].line=u.line;ctx.variants[u.idx].col=u.col}
    POS_IMETHOD {ctx.imethods[u.idx].line=u.line;ctx.imethods[u.idx].col=u.col}
    POS_ARM {ctx.arms[u.idx].line=u.line;ctx.arms[u.idx].col=u.col}
@@ -194,12 +198,27 @@ patch_stmts(live *serve_inc.Live,sa,sb,n uint) uses alloc mem:
    SK_UNPACK: patch_expr(live,x.c,y.c)
    _: _=0
 
+// Keep the original table for undo. Revert truncates the overlay entries.
+_default_site(live *serve_inc.Live,old,fresh word) word uses alloc:
+ if fresh==0: return 0
+ at=live.tmp.default_sites[fresh-1]
+ if old!=0:
+  before=live.sm.ctx.default_sites[old-1]
+  if before.line==at.line&&before.col==at.col: return old
+ at.file=live.file
+ live.sm.ctx.default_sites.push(at)
+ live.sm.ctx.default_sites.len as word
+
 _patch_params(live *serve_inc.Live,sa,sb,n uint) uses alloc mem:
  for i..n:
   pa=live.sm.ctx.params[sa+i];pb=live.tmp.params[sb+i]
-  if _set_pos(&live.loc_undo,POS_PARAM,sa+i,pa.line,pa.col,pb.line,pb.col):
-   live.sm.ctx.params[sa+i].line=pb.line
-   live.sm.ctx.params[sa+i].col=pb.col
+  site=_default_site(live,pa.default_site,pb.default_site)
+  if pa.line!=pb.line||pa.col!=pb.col||pa.default_site!=site:
+   live.loc_undo.pos.push(PosUndo{kind=POS_PARAM idx=sa+i line=pa.line col=pa.col default_site=pa.default_site})
+   param=&live.sm.ctx.params[sa+i]
+   param.line=pb.line
+   param.col=pb.col
+   param.default_site=site
   patch_expr(live,pa.def_e,pb.def_e)
 
 _patch_fields(live *serve_inc.Live,sa,sb,n uint) uses alloc:

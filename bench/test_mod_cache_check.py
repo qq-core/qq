@@ -117,6 +117,32 @@ class Trial:
 
         with tempfile.TemporaryDirectory(prefix="qq_check_inferred_") as tmp:
             Trial(Path(tmp).resolve(), self.qq).inferred_body_preflight()
+        with tempfile.TemporaryDirectory(prefix="qq_check_defaults_") as tmp:
+            Trial(Path(tmp).resolve(), self.qq).parameter_defaults()
+
+    def parameter_defaults(self):
+        change(self.main, "import core\nimport side\nmain() uint: core.value(0)+side.extra(23)\n")
+        change(self.core, "value(base,delta uint=((19))) uint: base+delta\n")
+        change(self.side, "extra(value uint=23) uint: value\n")
+        clean = self.check("--no-cache")
+        if clean[0] != 0 or self.check() != clean:
+            raise RuntimeError("grouped defaults disagree between ordinary and cached checks")
+        graph, rows = self.records("graph"), self.records("qmi")
+        if len(graph) != 1 or len(rows) != 3:
+            raise RuntimeError("expected one graph and three checked module records for parameter defaults")
+
+        # Force graph replay, including edits that add or remove a default's separate location.
+        for source in (None, "extra(value uint=((23))) uint: value\n",
+                       "// move the default to another line\nextra(value uint=((23))) uint: value\n",
+                       "extra(value uint=23) uint: value\n"):
+            for marker in self.records("ok"):
+                marker.unlink()
+            if source is not None:
+                change(self.side, source)
+            if self.check() != clean:
+                raise RuntimeError("grouped defaults changed the cache replay verdict")
+            if (self.records("graph"), self.records("qmi")) != (graph, rows):
+                raise RuntimeError("cache replay replaced the checked records after a default location edit")
 
     def inferred_body_preflight(self):
         change(self.main, "import core\nimport side\nmain() uint uses io:\n side.note()\n"

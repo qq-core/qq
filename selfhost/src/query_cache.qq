@@ -6,7 +6,7 @@ struct Counts:
  imports,imp_items,decls,fndecls,fields,params,variants uint
  imethods,ext_clauses,strs,ids,tys,exprs,stmts,ifs,elifs uint
  pats,arms,carms,err_tys,cargs,lfields,lam_params uint
- callable_errors,callable_sites,error_alias_sites uint
+ callable_errors,callable_sites,error_alias_sites,default_sites uint
 
 // The parser sets these flags while appending the corresponding syntax.
 pkg struct ErrorSyntax: payload,typed,callable bool

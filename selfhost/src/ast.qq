@@ -173,7 +173,7 @@ Field.is_public() bool: !is_pkg && !pool.is_priv(name)
 struct Param:
  name str
  ty, def_e uint
- use_fields bool
+ use_fields bool,default_site word // one-based diagnostic location
  line, col uint
 
 struct Variant:
@@ -361,7 +361,7 @@ struct Ctx:
  fix_index map.U64Map
  terminal_columns diag_columns.Cache
  saved_exprs Vec<SavedExpr>
- saved_stmts Vec<SavedStmt>
+ saved_stmts Vec<SavedStmt>,default_sites Vec<SourceLoc>
  parsed_exprs,parsed_stmts,errs uint
  silent, quiet, sdk_hint, editor_single_file, has_fail_payload, has_payload_type, has_callable_type, capture_error_aliases bool
  editor_roots Vec<EditorRoot>, error_alias_sites Vec<err_syntax.AliasSite>
@@ -447,6 +447,7 @@ Ctx.close() uses alloc:
  tys.close(); callable_errors.close(); callable_sites.close(); exprs.close(); stmts.close(); ifs.close(); elifs.close()
  pats.close(); arms.close(); carms.close(); err_tys.close(); cargs.close(); lfields.close(); lam_params.close(); diags.close(); warnings.close(); fix_index.close()
  saved_exprs.close(); saved_stmts.close(); sp.close(); edited.close()
+ default_sites.close()
 
 // A missing prelude can precede thousands of errors in the SDK itself.
 _fallback_error(ctx const *Ctx,d Diag) bool:

@@ -102,10 +102,36 @@ Unit.weight(
     assert.equal(view.text.slice(site.at, site.at + site.value.length), site.value)
   }
   checkGroupedParameters(read, preview, style)
+  checkDefaultParameters(read, preview, style)
   if (style === 3) {
     assert.match(view.text, /scale uint, \/\/ multiplier\n\s*\/\/ default scale = 1/)
     assert.match(view.text, /bias uint, \/\/ default bias = 3/)
     assert.match(view.text, /\/\/ default scale =\n\s*\/\/ 2 \+ 1/)
+  }
+}
+
+const defaults = `score(
+ left,right uint=((2)),
+ scale uint=((
+  13+7
+ )),
+) uint:
+ left+right+scale
+`
+
+function checkDefaultParameters(read, preview, style) {
+  for (const eol of ['\n', '\r\n']) {
+    const source = defaults.replaceAll('\n', eol)
+    const { sites, ...view } = read(source, style)
+    assert.ok(!view.paused && !view.mixed, view.text)
+    assert.deepEqual(preview(source, style), view)
+    for (const value of ['2', '13', '7']) {
+      const start = source.indexOf(value)
+      const matches = sites.filter(site => site.start === start)
+      assert.deepEqual(matches.map(site => site.value), [value], view.text)
+      const row = view.text.slice(0, matches[0].at).split('\n').length - 1
+      assert.equal(view.lines[row], source.slice(0, start).split('\n').length, value)
+    }
   }
 }
 

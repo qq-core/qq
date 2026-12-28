@@ -332,6 +332,10 @@ _reg_val_fn(sm *Sema,mi,idx uint,kb []byte) uses alloc mem io:
 _build_decl_fn(sm *Sema,mi,rid,fi uint) uint uses alloc mem io:
  mono.build_fn(sm,mi,rid,sm.ctx.fndecls[fi].name,fi,0,0,false)
 
+_default_constant_error(ctx *Ctx,site uint,expr_site SourceLoc) uses alloc mem io:
+ at=if site==0: expr_site else: ctx.default_sites[site-1]
+ err_code(ctx,"E108",at.file,at.line,at.col,"default parameter value must be a compile-time constant")
+
 _check_param_defaults(sm *Sema, fd FnDecl, is_gen bool) uses alloc mem io:
  seen_def = false
  for i..fd.par_n:
@@ -340,7 +344,7 @@ _check_param_defaults(sm *Sema, fd FnDecl, is_gen bool) uses alloc mem io:
    seen_def = true
    if is_gen && !default_value.ast_constant(sm.ctx,p.def_e,true):
     de = sm.ctx.exprs[p.def_e]
-    err_code(sm.ctx, "E108", de.file, de.line, de.col, "default parameter value must be a compile-time constant")
+    _default_constant_error(sm.ctx,p.default_site,SourceLoc{de.file de.line de.col})
   elif seen_def:
    err_code(sm.ctx, "E108", fd.file, p.line, p.col, join3(&sm.ctx.sp, "parameter '", p.name, "' without default cannot follow parameter with default"))
 
@@ -359,6 +363,7 @@ validate_fn_defaults(sm *Sema, fid uint, report bool=false) uses alloc mem io:
   fp = sm.fparams[f.par_s + i]
   if !fp.has_def || (report && !fp.default_error): continue
   de = sm.ctx.exprs[fp.def_e]; before = sm.ctx.errs; ok = false; silent = sm.ctx.silent
+  expr_site=SourceLoc{de.file de.line de.col}
   if !report: sm.ctx.silent = true
   if default_value.ast_constant(sm.ctx,fp.def_e,true):
    dfc = _mk_def_fctx(sm, f, false)
@@ -370,7 +375,12 @@ validate_fn_defaults(sm *Sema, fid uint, report bool=false) uses alloc mem io:
     dfc.report = true; dfc.eff = 0
     dt = cexpr.check_expr(&dfc, fp.def_e, fp.ty)
     _=ccall.check_iface_box(&dfc, fp.def_e, dt, fp.ty, de.file, de.line, de.col)
-  if !ok: err_code(sm.ctx, "E108", de.file, de.line, de.col, "default parameter value must be a compile-time constant")
+  if !ok:
+   site=0 as word
+   if f.decl!=0:
+    fd=sm.ctx.fndecls[f.decl-1]
+    if i<fd.par_n: site=sm.ctx.params[fd.par_s+i].default_site
+   _default_constant_error(sm.ctx,site,expr_site)
   // Classify errors before calls clone the default and report them in function order.
   if !report { sm.ctx.silent = silent; sm.fparams[f.par_s + i].default_error = sm.ctx.errs > before; sm.ctx.errs = before }
 
