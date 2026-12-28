@@ -181,8 +181,27 @@ def summary_rows(results, programs, expected_size):
     return rows
 
 
+def compression_size_comparison(summary):
+    """Use each reference's archive size as the denominator for the 1% size limit."""
+    limit = 1
+    encoded = summary["qq"]["output_bytes"]
+    references = {}
+    for name, row in summary.items():
+        if name == "qq":
+            continue
+        size = row["output_bytes"]
+        diff = encoded - size
+        references[name] = dict(qq_minus_reference_bytes=diff, qq_relative_pct=100 * diff / size,
+                                within_limit=100 * abs(diff) <= limit * size)
+    if not references:
+        raise ValueError("Compression size comparison needs a reference")
+    return dict(limit_percent=limit, references=references,
+                all_references_within_limit=all(row["within_limit"] for row in references.values()))
+
+
 def summarize(results, programs, expected_size, decode):
     summary = summary_rows(results, programs, expected_size)
+    references = {} if decode else compression_size_comparison(summary)["references"]
     for name, row in summary.items():
         size, peak = row["output_bytes"], row["vmhwm_kib"]
         median, speed = row["median_wall_ns"], row["bytes_per_second"]
@@ -190,10 +209,10 @@ def summarize(results, programs, expected_size, decode):
         print(f"median {name} output_bytes={size}{ratio} wall_s={median / 1e9:.6f} "
               f"MB_s={speed / 1e6:.2f} MiB_s={speed / MIB:.2f} "
               f"sampled_VmHWM_KiB={peak or 'unavailable'} verified=all")
-        if name != "qq" and not decode:
-            diff = summary["qq"]["output_bytes"] - size
-            print(f"reference={name} qq_minus_reference_bytes={diff:+d} qq_relative_pct={100 * diff / size:+.6f} "
-                  f"qq_within_1pct={100 * abs(diff) <= size}")
+        if name in references:
+            ref = references[name]
+            print(f"reference={name} qq_minus_reference_bytes={ref['qq_minus_reference_bytes']:+d} "
+                  f"qq_relative_pct={ref['qq_relative_pct']:+.6f} qq_within_1pct={ref['within_limit']}")
     return summary
 
 

@@ -13,7 +13,8 @@ from apps.flagship import parse_build_json
 from apps.gzip.commands import (INLINE_CODECS, LEVELS, NATIVE_DECODERS, NATIVE_PROGRAMS, gnu_args, inline_stage,
                                 native_args, python_codec)
 from apps.gzip.measurements import (MIN_COMPARISON_ROUNDS, OUTPUT_MODE, OUTPUT_UMASK, WILLIAMS, balance_block,
-                                    comparison_ready, schedule, schedule_kind, summary_rows)
+                                    comparison_ready, compression_size_comparison, schedule, schedule_kind,
+                                    summary_rows)
 from apps.release import RELEASE_TARGETS
 from apps.runtime import validate_runtime
 
@@ -24,7 +25,8 @@ def require(condition, message):
 
 
 def positive(n):
-    return type(n) is int and n > 0
+    # File sizes and clock readings come from signed 64-bit types.
+    return type(n) is int and 0 < n < (1 << 63)
 
 
 def is_sha256(value):
@@ -183,8 +185,11 @@ def replay(report):
     present = ready or (saved is not None and len(rounds) >= MIN_COMPARISON_ROUNDS)
     summary = summary_rows(report, names, source["bytes"]) if present else None
     require(summary == saved, "summary differs from saved samples")
-    return dict(operation=operation, rounds=len(rounds), balanced=report["balanced"],
-                summary=summary if ready else None)
+    result = dict(operation=operation, rounds=len(rounds), balanced=report["balanced"],
+                  summary=summary if ready else None)
+    if ready and operation == "compress":
+        result["size_comparison"] = compression_size_comparison(summary)
+    return result
 
 
 def main():

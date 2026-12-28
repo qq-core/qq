@@ -92,6 +92,55 @@ class GzipReportTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "warmup order mismatch"):
             replay(report)
 
+    def test_replay_separates_the_size_gate_from_compression_timing(self):
+        sizes = {"qq": 9999, "gzip": 9900, "flate2-rust-backend": 10100, "zlib-ng-native": 9899}
+        report = recorded("compress", schema=2, four_arms=True)
+
+        def set_sizes():
+            for row in (report["warmup"], *report["rounds"]):
+                for sample in row:
+                    sample["output_bytes"] = sizes[sample["program"]]
+            for name, size in sizes.items():
+                report["summary"][name]["output_bytes"] = size
+
+        set_sizes()
+        result = replay(report)
+        self.assertEqual(result["summary"], report["summary"])
+        gate = result["size_comparison"]
+        self.assertEqual(gate["limit_percent"], 1)
+        self.assertFalse(gate["all_references_within_limit"])
+        expected = {
+            "gzip": dict(qq_minus_reference_bytes=99, qq_relative_pct=1.0, within_limit=True),
+            "flate2-rust-backend": dict(qq_minus_reference_bytes=-101, qq_relative_pct=-1.0, within_limit=True),
+            "zlib-ng-native": dict(qq_minus_reference_bytes=100, qq_relative_pct=10000 / 9899, within_limit=False),
+        }
+        self.assertEqual(gate["references"], expected)
+        sizes["zlib-ng-native"] = 9999
+        set_sizes()
+        self.assertTrue(replay(report)["size_comparison"]["all_references_within_limit"])
+        self.assertNotIn("size_comparison", replay(recorded("compress", rounds=8, schema=2, four_arms=True)))
+
+    def test_replay_rejects_counts_outside_i64(self):
+        largest = (1 << 63) - 1
+        for size in (largest, largest + 1, 10**400):
+            with self.subTest(output_bytes=size):
+                report = recorded("compress", schema=2, four_arms=True)
+                for row in (report["warmup"], *report["rounds"]):
+                    for sample in row:
+                        if sample["program"] == "qq":
+                            sample["output_bytes"] = size
+                report["summary"]["qq"]["output_bytes"] = size
+                if size == largest:
+                    self.assertEqual(replay(report)["summary"]["qq"]["output_bytes"], largest)
+                else:
+                    with self.assertRaisesRegex(ValueError, "output identity mismatch"):
+                        replay(report)
+
+        report = recorded(schema=2, four_arms=True)
+        report["rounds"][0][0]["wall_ns"] = largest + 1
+        with self.assertRaisesRegex(ValueError, "invalid timing sample"):
+            replay(report)
+
     def test_partial_block_replays_without_showing_comparison_medians(self):
         report = recorded(rounds=9, schema=2, four_arms=True)
         expected = dict(operation="decompress", rounds=9, balanced=False, summary=None)
