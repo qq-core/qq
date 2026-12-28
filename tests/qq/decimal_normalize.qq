@@ -1,0 +1,13 @@
+import std/decimal
+
+test "decimal normalization across magnitude and scale boundaries":
+ // A zero low word does not imply divisibility by ten.
+ wide_value=decimal.Decimal{hi=1 scale=3}
+ assert(wide_value.normalize()==wide_value)
+ value=decimal.Decimal{hi=1 lo=84 scale=3 negative=true}
+ assert(value.normalize()==decimal.Decimal{lo=184467440737095517 scale=1 negative=true})
+ value.scale=1
+ assert(value.normalize()==decimal.Decimal{lo=1844674407370955170 negative=true})
+ value.scale=0
+ assert(value.normalize()==value)
+ assert(decimal.Decimal{scale=38 negative=true}.normalize()==decimal.zero())

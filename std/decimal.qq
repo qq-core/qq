@@ -84,13 +84,20 @@ _rounded(q _U128,target byte,neg,has_rem bool,cmp_half int,mode Round) ?Decimal:
 _make(m _U128,scale byte,neg bool) Decimal: Decimal{hi=m.hi lo=m.lo =scale negative=neg&&!_u_zero(m)}
 
 _strip_zeros(m _U128,sc byte) (_U128,byte):
+ if sc==0: return (m,0)
  cur=m;s=sc
- if _u_zero(cur): return (_U128{},0)
- while s > 0:
+ while cur.hi!=0:
   qh,ql,r=wide.div_u32(cur.hi,cur.lo,10)
-  if r!=0: break
+  if r!=0: return (cur,s)
   cur=_U128{hi=qh lo=ql};s--
- (cur,s)
+  if s==0: return (cur,0)
+ lo=cur.lo
+ if lo==0: return (cur,0)
+ while s > 0:
+  q=lo/10
+  if lo!=q*10: break
+  lo=q;s--
+ (_U128{=lo},s)
 
 /// Returns exact zero (`0`).
 zero() Decimal: Decimal{}
