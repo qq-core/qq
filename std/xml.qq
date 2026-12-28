@@ -29,14 +29,16 @@ struct AttrIter: src str,pos,count uint,validated bool
 struct Scanner:
  src str
  pos,depth,max_depth uint
+ doctype_end u32
  validated,seen_doctype bool
  phase byte
+
+_bom_len(s str) uint: if s.len>=3&&s[..3]=="\xef\xbb\xbf": 3 else: 0
 
 /// Creates a streaming XML 1.0 parser/scanner over `src` with maximum tag depth `max_depth` (capped at 128).
 scanner(src str,max_depth uint=128) Scanner:
  md=if max_depth>_MAX_DEPTH: _MAX_DEPTH else: max_depth
- p=if src.len>=3&&src[..3]=="\xef\xbb\xbf": 3 else: 0
- Scanner{=src pos=p max_depth=md}
+ Scanner{=src pos=_bom_len(src) max_depth=md}
 
 /// Creates a zero-copy attribute iterator over a raw `Tok.attrs` slice.
 attrs(s str) AttrIter: AttrIter{src=s}
@@ -59,8 +61,12 @@ _attr_step_span(s str,pos *uint,in_tag bool=false) ?(uint,uint,uint,uint)!bad_xm
   i=xn.skip_ws(s,i+1)
   if i>=s.len||!(s[i] in '"','\''): fail bad_xml
  q=s[i];i++;vs=i
- i=xn.value_end(s,i,q,'<')?
- if i>=s.len: fail bad_xml
+ if in_tag:
+  off=str.index_of_byte(s[i..],q) else bad_xml
+  i+=off
+ else:
+  i=xn.value_end(s,i,q,'<')?
+  if i>=s.len: fail bad_xml
  ve=i;i++
  if i < s.len&&!xn.is_ws(s[i])&&!(in_tag&&_at_tag_end(s,i)): fail bad_xml
  *pos=i
@@ -120,34 +126,51 @@ _validate_many(s str,in_tag bool) uint!bad_xml:
   count++
  pos
 
-_tag_end(s str,i uint) uint!bad_xml:
+_tag_end(s str,i uint,scope ?*xd.Entities) uint!bad_xml:
  if i<s.len&&s[i]!='>'&&s[i]!='/'&&!xn.is_ws(s[i]): fail bad_xml
  while i<s.len:
   c=s[i]
   if c=='>': return i
   if c=='<': fail bad_xml
   if c=='"'||c=='\'':
-   i++
-   while i<s.len:
-    ch=s[i]
-    if ch==c: break
-    if ch=='<': fail bad_xml
-    i++
-   if i==s.len: fail bad_xml
+   i=xn.value_stop(s,i+1,c,'<')
+   while i<s.len&&s[i]=='&':
+    i=xd.check_ref(s,i+1,s.len,scope,true)?
+    if i<s.len&&s[i]!=c: i=xn.value_stop(s,i,c,'<')
+   if i==s.len||s[i]!=c: fail bad_xml
   i++
  fail bad_xml
 
-_validate_tags(s str,max_depth uint)!bad_xml:
- // Single-pass O(N) upfront check: valid XML 1.0 chars, tag-matching stack, and depth bound.
+_validate_tags(s str,max_depth uint) uint!bad_xml:
  xn.check_chars(s) else bad_xml
+ bom=_bom_len(s)
+ start=_validate_from(s,bom,max_depth,none)?
+ if start==0: return 0
+ _validate_doctype(s,bom,start,max_depth)?
+
+_validate_doctype(s str,bom,i,max_depth uint) uint!bad_xml:
+ standalone=false
+ if s.len-bom>5&&s[bom..bom+5]=="<?xml"&&xn.is_ws(s[bom+5]):
+  end=str.find(s[bom+5..],"?>") else bad_xml
+  standalone=xd.validate(s[bom+5..bom+5+end])?
+ scope=xd.entities(s,standalone)
+ start=xd.skip_doctype(s,i,&scope)?
+ _=_validate_from(s,start,max_depth,&scope)?
+ scope.check_pending(s)?
+ start
+
+_validate_from(s str,i,max_depth uint,scope ?*xd.Entities) uint!bad_xml:
  ts uint[128];te uint[128]
- n=s.len;i=0;d=0
+ n=s.len
+ d=0
+ root_seen=false
  while i < n:
-  if s[i]!='<' {
-   off=str.index_of_byte(s[i..],'<') ??(n-i)
-   xn.validate_refs(s[i..i+off])?
-   i+=off;if i==n: break
-  }
+  while s[i]!='<':
+   i=xn.text_stop(s,i)
+   if i==n||s[i]=='<': break
+   i=xd.check_ref(s,i+1,n,scope,false)?
+   if i==n: break
+  if i==n: break
   if i+1>=n: fail bad_xml
   c1=s[i+1]
   if c1=='?':
@@ -162,7 +185,8 @@ _validate_tags(s str,max_depth uint)!bad_xml:
     end=str.find(s[i+9..],"]]>") else bad_xml
     i+=9+end+3
    elif n-i>=10&&s[i..i+9]=="<!DOCTYPE"&&xn.is_ws(s[i+9]):
-    i=xd.skip_doctype(s,i+10)?
+    if scope!=none||root_seen: fail bad_xml
+    return i+10
    else: fail bad_xml
   elif c1=='/':
    if d==0: fail bad_xml
@@ -172,18 +196,23 @@ _validate_tags(s str,max_depth uint)!bad_xml:
    i=j+1
   else:
    ns=i+1;ne=xn.scan_name(s,ns);if ne==ns: fail bad_xml
-   j=_tag_end(s,ne)?
+   j=_tag_end(s,ne,scope)?
+   if d==0: root_seen=true
    is_empty=j > ne&&s[j - 1]=='/'
    if d>=max_depth: fail bad_xml
    if !is_empty {ts[d]=ns;te[d]=ne;d++}
    i=j+1
  if d!=0: fail bad_xml
+ 0
 
 /// Scans and returns the next zero-copy XML token, or `TokKind.eof` at end of input.
 /// Validates root, tags, XML characters, phases, nesting and DOCTYPE grammar without expanding entities.
+/// Checks entity names in text, attributes and attribute defaults against available declarations.
+/// Does not load external declarations or expand entity replacement text.
 Scanner.next() Tok!bad_xml:
  if !validated:
-  _validate_tags(src,max_depth)?
+  end=_validate_tags(src,max_depth)?
+  if end<=0xffff_ffff: doctype_end=end as u32
   validated=true
  s=src;n=s.len
  while true:
@@ -211,10 +240,8 @@ Scanner.next() Tok!bad_xml:
    if body.len > 0&&!xn.is_ws(body[0]): fail bad_xml
    pname=s[ns..ne]
    if str.eq_ignore_ascii(pname,"xml"):
-    bom=0
-    if s.len>=3&&s[..3]=="\xef\xbb\xbf": bom=3
-    if start!=bom||pname!="xml"||body.len==0: fail bad_xml
-    xd.validate(body)?
+    if start!=_bom_len(s)||pname!="xml"||body.len==0: fail bad_xml
+    _=xd.validate(body)?
    bs=xn.skip_ws(body,0)
    pos=ne+end+2
    return Tok{kind=TokKind.pi name=pname raw=s[start..pos] attrs=body[bs..]}
@@ -236,7 +263,9 @@ Scanner.next() Tok!bad_xml:
    if n - pos>=10&&s[pos..pos+9]=="<!DOCTYPE"&&xn.is_ws(s[pos+9]):
     if phase!=0||seen_doctype: fail bad_xml
     seen_doctype=true
-    pos=xd.skip_doctype(s,pos+10)?
+    // Use the validated boundary when it fits in the cursor.
+    if doctype_end!=0: pos=doctype_end as uint
+    else: pos=xd.skip_doctype(s,pos+10)?
     continue
    fail bad_xml
   if c1=='/':
@@ -281,18 +310,9 @@ _decode_into(s str,out *Buf,norm_eol,attr bool)!bad_xml uses alloc:
    if norm_eol: xd.push_norm_chunk(s[i..i+amp_off],out,attr) else: out.push(s[i..i+amp_off])
   amp=i+amp_off
   end,cp=xn.reference(s,amp+1) !bad_xml {out.truncate(saved);fail bad_xml}
-  if cp!=0:
-   unicode.push(out,cp) !_: {out.truncate(saved);fail bad_xml}
-  else:
-   ent=s[amp+1..end-1]
-   b=match ent:
-    "lt": '<'
-    "gt": '>'
-    "amp": '&'
-    "quot": '"'
-    "apos": '\''
-    _: {out.truncate(saved);fail bad_xml}
-   out.push_byte(b)
+  if cp==0 {out.truncate(saved);fail bad_xml}
+  if cp<0x80: out.push_byte(cp as byte)
+  else: unicode.push(out,cp) !_: {out.truncate(saved);fail bad_xml}
   i=end
 
 /// XML entity decode: decodes XML 1.0 entities and character references into a fresh `Buf`.

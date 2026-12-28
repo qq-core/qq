@@ -1,3 +1,4 @@
+import std/map
 import std/str
 import std/xml_name as xn
 
@@ -36,8 +37,9 @@ _eq(s str,pos *uint)!bad_xml:
  *pos=xn.skip_ws(s,i+1)
 
 /// Validates the body of an XML declaration after the `xml` target.
-/// The caller has already removed `<?xml` and `?>`.
-pkg validate(body str)!bad_xml:
+/// Returns true for standalone="yes". The caller has removed `<?xml` and `?>`.
+pkg validate(body str) bool!bad_xml:
+ standalone=false
  if body.len==0||!xn.is_ws(body[0]): fail bad_xml
  i=xn.skip_ws(body,0)
  if !_word(body,i,"version"): fail bad_xml
@@ -63,10 +65,12 @@ pkg validate(body str)!bad_xml:
     i+=10;_eq(body,&i)?
     st=_quoted(body,&i)?
     if !(st=="yes"||st=="no"): fail bad_xml
+    standalone=st=="yes"
    elif i<body.len: fail bad_xml
  if i<body.len&&!xn.is_ws(body[i]): fail bad_xml
  if i<body.len: i=xn.skip_ws(body,i)
  if i!=body.len: fail bad_xml
+ standalone
 
 _is_pubid_char(c byte,q byte) bool:
  if c==q: return false
@@ -141,12 +145,13 @@ _nmtoken(s str,pos *uint)!bad_xml:
  *pos=i
 
 // Entity values in the internal subset exclude '%'. Attribute defaults exclude '<'.
-_dtd_value(s str,pos *uint,forbidden byte)!bad_xml:
+_dtd_value(s str,pos *uint,forbidden byte,scope ?*Entities=none,decl uint=0)!bad_xml:
  i=*pos
  if i>=s.len||!(s[i] in '"','\''): fail bad_xml
  q=s[i];i++
  end=xn.value_end(s,i,q,forbidden)?
- if end==s.len||!xn.check_chars(s[i..end]): fail bad_xml
+ if end==s.len: fail bad_xml
+ if e=scope: e._check_defaults(s,i,end,decl)?
  *pos=end+1
 
 _elem_spec(s str,pos *uint,depth uint)!bad_xml:
@@ -207,7 +212,7 @@ _enum_list(s str,pos *uint,names_only bool)!bad_xml:
   i=xn.skip_ws(s,i+1)
  *pos=i+1
 
-_attlist_decl(s str,pos *uint)!bad_xml:
+_attlist_decl(s str,pos *uint,scope ?*Entities,decl uint)!bad_xml:
  _req_ws(s,pos)?;_name(s,pos)?
  i=*pos
  while true:
@@ -232,25 +237,82 @@ _attlist_decl(s str,pos *uint)!bad_xml:
   if _kw(s,i,"#REQUIRED"): i+=9
   elif _kw(s,i,"#IMPLIED"): i+=8
   elif _kw(s,i,"#FIXED"):
-   i+=6;_req_ws(s,&i)?;_dtd_value(s,&i,'<')?
-  else: _dtd_value(s,&i,'<')?
+   i+=6;_req_ws(s,&i)?;_dtd_value(s,&i,'<',scope,decl)?
+  else: _dtd_value(s,&i,'<',scope,decl)?
 
-_entity_decl(s str,pos *uint)!bad_xml:
+enum EntityKind: unresolved,internal,external,unparsed,pending_text,pending_attr
+
+struct EntitySlot: lo,hi uint,kind EntityKind
+
+// The declaration index uses source offsets and resolves later names in batches.
+pkg struct Entities:
+ standalone,unread,ignored bool
+ seed0,seed1,count,overflow,pending,extra_count uint
+ slots EntitySlot[512]
+ extra u16[128]
+ recent_keys uint[64]
+ recent u16[64]
+
+pkg entities(src str,standalone bool) Entities:
+ seed=map.mix_seed(src)
+ Entities{=standalone seed0=seed^0x736f_6d65_7073_6575 seed1=seed^0x646f_7261_6e64_6f6d}
+
+Entities._slot(src,name str) uint:
+ mask=slots.len-1
+ slot=map.siphash13(seed0,seed1,name)&mask
+ while slots[slot].hi!=0:
+  entry=slots[slot]
+  if src[entry.lo..entry.hi]==name: break
+  slot=(slot+1)&mask
+ slot
+
+Entities._add(src str,at,lo,hi uint,kind EntityKind):
+ if ignored||overflow!=0: return
+ slot=_slot(src,src[lo..hi])
+ if slots[slot].hi!=0: return
+ if count==slots.len/2 {overflow=at;return}
+ slots[slot]=EntitySlot{=lo =hi =kind};count++
+
+_pending(kind EntityKind) bool: kind in EntityKind.pending_text,EntityKind.pending_attr
+
+_check_kind(kind EntityKind,attr,unread bool)!bad_xml:
+ if kind==EntityKind.unparsed||(attr&&kind==EntityKind.external): fail bad_xml
+ if kind==EntityKind.unresolved&&!unread: fail bad_xml
+
+Entities._bind(src str,lo,hi uint,kind EntityKind)!bad_xml:
+ slot=_slot(src,src[lo..hi])
+ if !_pending(slots[slot].kind): return
+ _check_kind(kind,slots[slot].kind==EntityKind.pending_attr,unread)?
+ slots[slot].kind=kind
+ pending--
+
+_entity_decl(s str,pos *uint) (uint,uint,?EntityKind)!bad_xml:
  _req_ws(s,pos)?
  i=*pos;is_pe=false
  if i<s.len&&s[i]=='%':
   is_pe=true;i++;_req_ws(s,&i)?
- _name(s,&i)?;_req_ws(s,&i)?
+ lo=i
+ _name(s,&i)?
+ hi=i
+ _req_ws(s,&i)?
+ kind=EntityKind.internal
  if i<s.len&&(s[i] in '"','\''): _dtd_value(s,&i,'%')?
  else:
   if !_ext_id(s,&i,false)?: fail bad_xml
+  kind=EntityKind.external
   if !is_pe&&i<s.len&&xn.is_ws(s[i]):
    j=xn.skip_ws(s,i)
    if _kw(s,j,"NDATA"):
-    j+=5;_req_ws(s,&j)?;_name(s,&j)?;i=j
+    j+=5
+    _req_ws(s,&j)?
+    _name(s,&j)?
+    i=j
+    kind=EntityKind.unparsed
  i=xn.skip_ws(s,i)
  if i>=s.len||s[i]!='>': fail bad_xml
  *pos=i+1
+ if is_pe: return (lo,hi,none)
+ (lo,hi,kind)
 
 _notation_decl(s str,pos *uint)!bad_xml:
  _req_ws(s,pos)?;_name(s,pos)?;_req_ws(s,pos)?
@@ -259,47 +321,139 @@ _notation_decl(s str,pos *uint)!bad_xml:
  if i>=s.len||s[i]!='>': fail bad_xml
  *pos=i+1
 
-_skip_int_subset(s str,pos *uint)!bad_xml:
+_skip_int_subset(s str,pos *uint,scope ?*Entities,standalone bool,bind bool=false,find str="",stop uint=0) EntityKind!bad_xml:
  i=*pos;n=s.len
  while i<n:
   i=xn.skip_ws(s,i)
+  if stop!=0&&i>=stop: return EntityKind.unresolved
   if i>=n: fail bad_xml
   c=s[i]
-  if c==']' { *pos=i+1;return}
+  if c==']' { *pos=i+1;return EntityKind.unresolved}
   if c=='%':
    i++
    ne=xn.scan_name(s,i)
    if ne==i||ne>=n||s[ne]!=';': fail bad_xml
+   if !standalone:
+    if find.len!=0||bind: return EntityKind.unresolved
+    if e=scope {e.unread=true;e.ignored=true}
    i=ne+1;continue
   if c!='<'||i+1>=n: fail bad_xml
   if s[i+1]=='?':
-   pi=i;i=pi_end(s,i)?
-   xn.check_chars(s[pi..i]) else bad_xml
+   i=pi_end(s,i)?
    continue
   if s[i+1]!='!': fail bad_xml
   if n-i>=4&&s[i+2]=='-'&&s[i+3]=='-':
    end=str.find(s[i+4..],"-->") else bad_xml
    body=s[i+4..i+4+end]
    if str.contains(body,"--")||(body.len>0&&body[body.len-1]=='-'): fail bad_xml
-   xn.check_chars(body) else bad_xml
    i+=4+end+3;continue
   if _word(s,i+2,"ELEMENT") {i+=9;_element_decl(s,&i)? }
-  elif _word(s,i+2,"ATTLIST") {i+=9;_attlist_decl(s,&i)? }
-  elif _word(s,i+2,"ENTITY") {i+=8;_entity_decl(s,&i)? }
+  elif _word(s,i+2,"ATTLIST"):
+   at=i;i+=9
+   known ?*Entities=none
+   if !bind {if e=scope {if !e.ignored: known=e}}
+   _attlist_decl(s,&i,known,at)?
+  elif _word(s,i+2,"ENTITY"):
+   at=i;i+=8;lo,hi,kind=_entity_decl(s,&i)?
+   if k=kind:
+    if find.len!=0&&s[lo..hi]==find: return k
+    if e=scope:
+     if bind:
+      e._bind(s,lo,hi,k)?
+      if e.pending==0: return EntityKind.unresolved
+     else: e._add(s,at,lo,hi,k)
   elif _word(s,i+2,"NOTATION") {i+=10;_notation_decl(s,&i)? }
   else: fail bad_xml
  fail bad_xml
 
 /// Validates XML 1.0 `doctypedecl` starting after `<!DOCTYPE` and returns the byte after `>`.
-/// Performs zero entity expansion and rejects conditional sections inside the internal subset.
-pkg skip_doctype(s str,start uint) uint!bad_xml:
+/// The caller has checked XML characters. Rejects conditional sections in the internal subset.
+pkg skip_doctype(s str,start uint,scope ?*Entities=none) uint!bad_xml:
+ standalone=if e=scope: e.standalone else: false
  i=xn.skip_ws(s,start)
  _name(s,&i)?
  if i<s.len&&xn.is_ws(s[i]):
   i=xn.skip_ws(s,i)
-  if _ext_id(s,&i,false)?: i=xn.skip_ws(s,i)
+  if _ext_id(s,&i,false)?:
+   if !standalone {if e=scope: e.unread=true}
+   i=xn.skip_ws(s,i)
  if i<s.len&&s[i]=='[':
-  i++;_skip_int_subset(s,&i)?
+  i++;_=_skip_int_subset(s,&i,scope,standalone)?
   i=xn.skip_ws(s,i)
  if i>=s.len||s[i]!='>': fail bad_xml
  i+1
+
+// Resolve a group of names in one pass over declarations beyond the initial index.
+pkg Entities.check_pending(src str)!bad_xml:
+ if pending==0: return
+ i=overflow
+ _=_skip_int_subset(src,&i,self,standalone,true)?
+ if pending!=0&&!unread: fail bad_xml
+
+Entities._reset_batch(src str)!bad_xml:
+ check_pending(src)?
+ // Every extra slot was inserted after the declarations, so clearing them leaves the index intact.
+ for j..extra_count: slots[extra[j] as uint]=EntitySlot{}
+ for j..recent_keys.len: recent_keys[j]=0
+ extra_count=0;pending=0
+
+Entities._check_defaults(src str,i,end,decl uint)!bad_xml:
+ text=src[..end]
+ while i<end:
+  off=str.index_of_byte(text[i..],'&') else return
+  lo=i+off+1
+  next,cp=xn.reference(text,lo)?
+  i=next
+  if cp!=0: continue
+  name=src[lo..next-1]
+  kind=slots[_slot(src,name)].kind
+  if kind==EntityKind.unresolved&&overflow!=0:
+   at=overflow
+   kind=_skip_int_subset(src,&at,none,standalone,false,name,decl)?
+  _check_kind(kind,true,unread)?
+
+Entities._check_slot(slot uint,attr bool)!bad_xml:
+ kind=slots[slot].kind
+ if kind==EntityKind.internal: return
+ if _pending(kind):
+  if attr: slots[slot].kind=EntityKind.pending_attr
+ else: _check_kind(kind,attr,unread)?
+
+_recent_slot(key uint) uint: (key*0x9e37_79b9_7f4a_7c15)>>58
+
+Entities._check(src str,lo,hi,key uint,attr bool)!bad_xml:
+ name=src[lo..hi]
+ slot=_slot(src,name)
+ if slots[slot].hi==0:
+  kind=EntityKind.unresolved
+  if overflow!=0:
+   kind=if attr: EntityKind.pending_attr else: EntityKind.pending_text
+  elif !unread: fail bad_xml
+  if extra_count==extra.len:
+   _reset_batch(src)?
+   slot=_slot(src,name)
+  slots[slot]=EntitySlot{=lo =hi =kind}
+  extra[extra_count]=slot as u16
+  extra_count++
+  if _pending(kind): pending++
+ _check_slot(slot,attr)?
+ if key!=0:
+  cache=_recent_slot(key)
+  recent_keys[cache]=key
+  recent[cache]=(slot+1) as u16
+
+pkg check_ref(s str,i,limit uint,scope ?*Entities,attr bool) uint!bad_xml:
+ key=0
+ if e=scope:
+  k,next=xn.short_ref(s,i,limit)
+  key=k
+  if key!=0:
+   cache=_recent_slot(key)
+   if e.recent_keys[cache]==key:
+    e._check_slot((e.recent[cache] as uint)-1,attr)?
+    return next
+ end,cp=xn.reference(s[..limit],i)?
+ if cp!=0: return end
+ e=scope else bad_xml
+ e._check(s,i,end-1,key,attr)?
+ end

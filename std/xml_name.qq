@@ -59,12 +59,28 @@ pkg is_xml_ascii(c byte) bool: c>=0x20||(c in '\t','\n','\r')
 pkg is_xml_char(cp uint) bool:
  (0x20<=cp<=0xd7ff)||(0xe000<=cp<=0xfffd)||(0x10000<=cp<=0x10ffff)||cp==9||cp==10||cp==13
 
-// Scan after '&'. Return the byte after ';' and the scalar, or zero for a name.
-// Names stay unresolved until the caller explicitly asks to unescape them.
+// Include the semicolon in the key so differently sized names cannot alias.
+pkg short_ref(s str,i,limit uint) (uint,uint):
+ if limit-i<8: return (0,0)
+ w=ss.u64_at(s,i)
+ hits=mh.swar_eq(w,0x3b3b_3b3b_3b3b_3b3b)
+ if hits==0: return (0,0)
+ n=ctz(hits)>>3
+ (w&(0xffff_ffff_ffff_ffff>>(56-n*8)),i+n+1)
+
+// Scan after '&'. Return the byte after the semicolon and the scalar, or zero for an unresolved name.
 pkg reference(s str,i uint) (uint,uint)!bad_xml:
  if i>=s.len: fail bad_xml
  if s[i]!='#':
-  if s[i]=='a'&&s.len-i>=4&&s[i..i+4]=="amp;": return (i+4,0)
+  n=s.len-i
+  if n>=3&&s[i+1]=='t'&&s[i+2]==';':
+   if s[i]=='l': return (i+3,'<')
+   if s[i]=='g': return (i+3,'>')
+  if n>=4&&s[i..i+4]=="amp;": return (i+4,'&')
+  if n>=5&&s[i+4]==';':
+   name=s[i..i+4]
+   if name=="quot": return (i+5,'"')
+   if name=="apos": return (i+5,'\'')
   end=scan_name(s,i)
   if end==i||end==s.len||s[end]!=';': fail bad_xml
   return (end+1,0)
@@ -99,25 +115,35 @@ pkg check_chars(s str,amp_at ?*uint=none) bool:
   if !is_xml_char(cp ??0): return false
  true
 
-// Scan up to the closing quote, checking references and the excluded literal byte.
-pkg value_end(s str,i uint,q byte,forbidden byte) uint!bad_xml:
- pat=q as uint*mh.SWAR_ONES;bad=forbidden as uint*mh.SWAR_ONES
+pkg text_stop(s str,i uint) uint:
+ while s.len-i>=8:
+  w=ss.u64_at(s,i)
+  hits=mh.swar_eq(w,0x3c3c_3c3c_3c3c_3c3c)|mh.swar_eq(w,0x2626_2626_2626_2626)
+  if hits!=0: return i+(ctz(hits)>>3)
+  i+=8
+ while i<s.len&&!(s[i] in '<','&'): i++
+ i
+
+// Stop at a quote, reference, excluded literal byte, or end of input.
+pkg value_stop(s str,i uint,q byte,forbidden byte) uint:
+ pat=q as uint*mh.SWAR_ONES
+ bad=forbidden as uint*mh.SWAR_ONES
  while s.len-i>=8:
   w=ss.u64_at(s,i)
   hits=mh.swar_eq(w,pat)|mh.swar_eq(w,0x2626_2626_2626_2626)|mh.swar_eq(w,bad)
-  if hits!=0 {i+=ctz(hits)>>3;break}
+  if hits!=0: return i+(ctz(hits)>>3)
   i+=8
- while i<s.len&&s[i]!=q:
-  if s[i]==forbidden: fail bad_xml
-  if s[i]=='&': i,_=reference(s,i+1)?
-  else: i++
+ while i<s.len&&!(s[i] in q,'&',forbidden): i++
  i
 
-pkg validate_refs(s str)!bad_xml:
- i=0
- while i<s.len:
-  off=str.index_of_byte(s[i..],'&') else return
-  i+=off;i,_=reference(s,i+1)?
+// Scan up to the closing quote, checking only reference syntax.
+pkg value_end(s str,i uint,q byte,forbidden byte) uint!bad_xml:
+ while true:
+  i=value_stop(s,i,q,forbidden)
+  if i==s.len||s[i]==q: return i
+  if s[i]==forbidden: fail bad_xml
+  i,_=reference(s,i+1)?
+ i
 
 // Advance through word-sized runs that can be copied without escaping.
 pkg skip_escape_ascii(s str,i uint) uint:

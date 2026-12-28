@@ -1,0 +1,158 @@
+import std/str
+import std/xml
+
+_accepts(s str) bool:
+ sc=xml.scanner(s)
+ while true:
+  t=sc.next() !bad_xml: return false
+  if t.kind==xml.TokKind.eof: return true
+ false
+
+test "XML documents without a DTD only allow predefined names and character references":
+ for s in [
+  "<r>&amp;&lt;&gt;&apos;&quot;&#65;&#x1f600;</r>",
+  "<r a='&amp;&lt;&gt;&apos;&quot;&#65;&#x1f600;'/>",
+  "<r><!-- &missing; --><?pi &missing;?><![CDATA[&missing;]]></r>"
+ ]: assert(_accepts(s))
+ for s in [
+  "<r>&missing;</r>","<r a='&missing;'/>",
+  "<?xml version='1.0' standalone='no'?><r>&missing;</r>",
+  "<r a='&ampx;'/>","<r>&AMP;</r>"
+ ]: assert(!_accepts(s))
+
+test "XML internal declarations are exact and raw reference text is retained":
+ doc="<!DOCTYPE r [<!ENTITY a 'A'><!ENTITY ab 'B'><!ENTITY 文 'C'><!ENTITY someLongName 'x'>]><r a='&ab;'>&a;&文;&someLongName;</r>"
+ sc=xml.scanner(doc)
+ t=sc.next()?
+ assert(t.attrs==" a='&ab;'")
+ it=t.attr_iter()
+ a=it.next()? else trap()
+ assert(a.val=="&ab;")
+ body=sc.next()?
+ assert(body.raw=="&a;&文;&someLongName;")
+ assert(sc.next()?.kind==xml.TokKind.end&&sc.next()?.kind==xml.TokKind.eof)
+ for s in [
+  "<!DOCTYPE r><r>&missing;</r>",
+  "<!DOCTYPE r []><r a='&missing;'/>",
+  "<!DOCTYPE r [<!ENTITY ab 'B'>]><r>&a;</r>",
+  "<!DOCTYPE r [<!ENTITY % p 'unused'>]><r a='&p;'/>",
+  "<!DOCTYPE r [<!-- %p; --><!ENTITY a 'x'>]><r>&missing;</r>"
+ ]: assert(!_accepts(s))
+
+test "XML standalone forbids unresolved names even when some declarations are unread":
+ for s in [
+  "<!DOCTYPE r SYSTEM 'unused.dtd'><r>&elsewhere;</r>",
+  "<?xml version='1.0' standalone='no'?><!DOCTYPE r PUBLIC 'id' 'unused.dtd'><r a='&elsewhere;'/>",
+  "<!DOCTYPE r [<!ENTITY % p 'unused'>%p;]><r>&elsewhere;</r>",
+  "<?xml version='1.0' standalone='yes'?><!DOCTYPE r [<!ENTITY % p 'unused'>%p;<!ENTITY a 'A'>]><r>&a;</r>"
+ ]: assert(_accepts(s))
+ for s in [
+  "<?xml version='1.0' standalone='yes'?><!DOCTYPE r SYSTEM 'unused.dtd'><r>&elsewhere;</r>",
+  "\xef\xbb\xbf<?xml version='1.0' encoding='UTF-8' standalone='yes' ?><!DOCTYPE r PUBLIC 'id' 'unused.dtd'><r a='&elsewhere;'/>",
+  "<?xml version='1.0' standalone='yes'?><!DOCTYPE r [<!ENTITY % p 'unused'>%p;]><r>&elsewhere;</r>"
+ ]: assert(!_accepts(s))
+ it=xml.attrs(" a='&elsewhere;'")
+ a=it.next()? else trap()
+ assert(a.val=="&elsewhere;")
+
+test "XML checks the first known binding without reading external entities":
+ for s in [
+  "<!DOCTYPE r [<!ENTITY a SYSTEM 'unused.ent'>]><r>&a;</r>",
+  "<!DOCTYPE r [<!ENTITY a 'A'><!ENTITY a SYSTEM 'unused.ent' NDATA n>]><r a='&a;'>&a;</r>",
+  "<!DOCTYPE r [<!ENTITY % p 'unused'>%p;<!ENTITY a SYSTEM 'unused.ent' NDATA n>]><r>&a;</r>",
+  "<!DOCTYPE r [<!ENTITY a '&b;'><!ENTITY b 'B'>]><r>&a;</r>"
+ ]: assert(_accepts(s))
+ for s in [
+  "<!DOCTYPE r [<!ENTITY a SYSTEM 'unused.ent'>]><r a='&a;'/>",
+  "<!DOCTYPE r [<!ENTITY a SYSTEM 'unused.ent' NDATA n>]><r>&a;</r>",
+  "<!DOCTYPE r [<!ENTITY a SYSTEM 'unused.ent' NDATA n><!ENTITY a 'A'>]><r>&a;</r>",
+  "<!DOCTYPE r [<!ENTITY a SYSTEM 'unused.ent' NDATA n><!ENTITY % p 'unused'>%p;]><r>&a;</r>",
+  "<?xml version='1.0' standalone='yes'?><!DOCTYPE r [<!ENTITY % p 'unused'>%p;<!ENTITY a SYSTEM 'unused.ent' NDATA n>]><r>&a;</r>"
+ ]: assert(!_accepts(s))
+
+test "XML still checks declarations after the local index fills":
+ doc=str.buf_from("<!DOCTYPE r [")
+ for i..268:
+  decl=f"<!ENTITY n{i} 'x'>"
+  doc.push(decl.as_str())
+ doc.push("<!ENTITY n268 SYSTEM 'unused.ent' NDATA n><!ENTITY n268 'shadow'>")
+ doc.push("<!ENTITY n269 SYSTEM 'unused.ent'>]>")
+ mark=doc.len
+ doc.push("<r a='&n254;&n256;'>&n0;&n267;</r>")
+ assert(_accepts(doc.as_str()))
+ for root in [
+  "<r>&n268;</r>",
+  "<r>&n269;<x a='&n269;'/></r>",
+  "<r a='&n270;'/>",
+  "<r>&n270;</r>"
+ ]:
+  doc.truncate(mark);doc.push(root)
+  assert(!_accepts(doc.as_str()))
+
+test "XML checking a full lookup index preserves the first binding and strict scope":
+ doc=str.buf_from("<!DOCTYPE r [")
+ for i..420:
+  decl=f"<!ENTITY n{i} 'x'>"
+  doc.push(decl.as_str())
+ doc.push("<!ENTITY n420 SYSTEM 'unused.ent' NDATA n>]><r>")
+ for i..420:
+  ref=f"&n{i};"
+  doc.push(ref.as_str())
+ mark=doc.len
+ doc.push("</r>")
+ assert(_accepts(doc.as_str()))
+ for tail in ["&n420;</r>","<x a='&n421;'/></r>"]:
+  doc.truncate(mark)
+  doc.push(tail)
+  assert(!_accepts(doc.as_str()))
+
+test "XML retains an unresolved name when an unread declaration can supply it":
+ doc=str.buf_from("<!DOCTYPE r [")
+ for i..269:
+  decl=f"<!ENTITY n{i} 'x'>"
+  doc.push(decl.as_str())
+ doc.push("<!ENTITY % p 'unused'>%p;<!ENTITY ignored SYSTEM 'unused.ent' NDATA n>]>")
+ mark=doc.len
+ doc.push("<r a='&ignored;'>&unknown;&n267;</r>")
+ assert(_accepts(doc.as_str()))
+ doc.truncate(mark)
+ doc.push("<r>&unknown;&unknown;&n268;</r>")
+ assert(_accepts(doc.as_str()))
+
+test "XML attribute defaults see only bindings declared before the attribute list":
+ for s in [
+  "<!DOCTYPE r [<!ENTITY a 'x'><!ATTLIST r x CDATA #FIXED '&a;'>]><r/>",
+  "<!DOCTYPE r SYSTEM 'unused.dtd' [<!ATTLIST r x CDATA '&missing;'>]><r/>",
+  "<!DOCTYPE r [<!ENTITY % p 'unused'>%p;<!ATTLIST r x CDATA '&missing;'>]><r/>"
+ ]: assert(_accepts(s))
+ for s in [
+  "<!DOCTYPE r [<!ATTLIST r x CDATA '&missing;'>]><r/>",
+  "<!DOCTYPE r [<!ATTLIST r x CDATA '&a;'><!ENTITY a 'x'>]><r/>",
+  "<!DOCTYPE r [<!ATTLIST r x CDATA '&a;'><!ENTITY % p 'unused'>%p;]><r/>",
+  "<!DOCTYPE r [<!ENTITY a SYSTEM 'unused.ent'><!ATTLIST r x CDATA '&a;'>]><r/>",
+  "<?xml version='1.0' standalone='yes'?><!DOCTYPE r SYSTEM 'unused.dtd' [<!ATTLIST r x CDATA '&a;'>]><r/>"
+ ]: assert(!_accepts(s))
+ doc=str.buf_from("<!DOCTYPE r [")
+ for i..265:
+  decl=f"<!ENTITY n{i} 'x'>"
+  doc.push(decl.as_str())
+ mark=doc.len
+ doc.push("<!ATTLIST r x CDATA '&n264;'>]><r/>")
+ assert(_accepts(doc.as_str()))
+ doc.truncate(mark)
+ doc.push("<!ATTLIST r x CDATA '&n265;'><!ENTITY n265 'x'>]><r/>")
+ assert(!_accepts(doc.as_str()))
+
+test "XML resolves complete names at text and quoted-value boundaries":
+ doc=str.buf_from("<!DOCTYPE r [<!ENTITY a 'x'><!ENTITY abcdefg 'x'><!ENTITY abcdefgh 'x'>]><r>")
+ mark=doc.len
+ for n..17:
+  pad="0123456789ABCDEF"[..n]
+  doc.truncate(mark)
+  body=f"<s a='{pad}&a;&abcdefgh;'>&abcdefg;{pad}&a;&abcdefg;</s></r>"
+  doc.push(body.as_str())
+  assert(_accepts(doc.as_str()))
+  doc.truncate(mark)
+  body=f"<s a='{pad}&a;&a'>&abcdefg;</s></r>"
+  doc.push(body.as_str())
+  assert(!_accepts(doc.as_str()))
