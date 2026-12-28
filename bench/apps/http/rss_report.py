@@ -59,7 +59,8 @@ def replay_row(out, index, row, cfg, tasks):
     return summary
 
 
-def replay(build, out, *, sampler=None):
+def replay(build, out, *, sampler=None, pause=None):
+    run.checkpoint(pause)
     cfg = run.read(out / "rss-settings.json")
     sampler = out / SAMPLER_SOURCE if sampler is None else sampler
     require(sampler.is_file() and run.digest(sampler) == cfg["sampler_sha256"],
@@ -85,12 +86,14 @@ def replay(build, out, *, sampler=None):
     results = {name: [] for name in names}
     previous_read_end = 0
     for i, ((r, _, _, name), line) in enumerate(zip(jobs, lines, strict=True)):
+        run.checkpoint(pause)
         row = run.parse_build_json(line)
         require(type(row["index"]) is int and row["index"] == i and type(row["round"]) is int
                 and row["round"] == r and row["program"] == name, "RSS observation sequence changed")
         results[name].append(replay_row(out, i, row, cfg, tasks[r]))
         require(row["points"][0][0] >= previous_read_end, "RSS jobs overlap")
         previous_read_end = row["points"][-1][1]
+    run.checkpoint(pause)
     summary = summarize(cfg, results)
     require(summary == run.read(out / "rss-summary.json"), "RSS run summary changed")
     return summary
@@ -101,8 +104,9 @@ def main():
     parser.add_argument("build", type=Path, help="original build directory, with its matching HTTP benchmark sources")
     parser.add_argument("out", type=Path, help="completed rss.py output directory")
     parser.add_argument("--sampler", type=Path, help="exact sampler source for an older capture without a copy")
+    parser.add_argument("--pause-file", type=Path, help="exit 75 between batches while this file is present")
     args = parser.parse_args()
-    print_summary(replay(args.build, args.out, sampler=args.sampler))
+    print_summary(replay(args.build, args.out, sampler=args.sampler, pause=args.pause_file))
 
 
 if __name__ == "__main__":

@@ -103,6 +103,7 @@ def summarize_trace(trace):
 
 
 def capture(args):
+    run.checkpoint(args.pause_file)
     build, out = args.build.resolve(), args.out.resolve()
     require(not out.exists(), "use a new RSS output directory")
     require(type(args.interval_ms) is int and args.interval_ms > 0, "RSS interval must be positive")
@@ -146,13 +147,17 @@ def capture(args):
     settings["inputs"] = [run.digest(run.inputs(out, i)) for i in range(rounds)]
     run.save(out / "rss-settings.json", settings)
     measure = build / "measure"
-    controls = {name: load.validate(measure, build / name, args.server_cpus, cases) for name in names}
+    controls = {}
+    for name in names:
+        run.checkpoint(args.pause_file)
+        controls[name] = load.validate(measure, build / name, args.server_cpus, cases)
     require(len(set(controls.values())) == 1, "server control responses differ")
     run.save(out / "rss-controls.json", controls)
     results = {name: [] for name in names}
     jobs = run.schedule(names, [args.connections], [workers], rounds)
     with (out / "rss-observations.ndjson").open("x") as stream:
         for index, (i, connections, _, name) in enumerate(jobs):
+            run.checkpoint(args.pause_file)
             tasks, _ = cases[i]
             body = run.inputs(out, i)
             trace = {}
@@ -171,6 +176,7 @@ def capture(args):
             checks = {k: sample[k] for k in ("hits", "requests", "response_bytes", "raw_sha256", *load.RSS)}
             print(json.dumps(dict(index=index, round=i, program=name, **checks, **trace, **summary)),
                   file=stream, flush=True)
+    run.checkpoint(args.pause_file)
     run.verify(build, manifest)
     require(run.digest(manifest_path) == settings["build_sha256"]
             and all(run.digest(path) == settings["sampler_sha256"] for path in (Path(__file__), out / SAMPLER_SOURCE)),
@@ -217,6 +223,7 @@ def main():
     parser.add_argument("--profile", choices=PROFILES, default="spread")
     parser.add_argument("--requests", type=int, default=100_000)
     parser.add_argument("--interval-ms", type=int, default=5)
+    parser.add_argument("--pause-file", type=Path, help="exit 75 between batches while this file is present")
     parser.add_argument("--smoke", action="store_true", help="sample one short validation round")
     capture(parser.parse_args())
 

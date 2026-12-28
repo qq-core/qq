@@ -1,8 +1,10 @@
 """Check the saved observations used to report sampled server memory."""
 
+from argparse import Namespace
 import gzip
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -10,7 +12,8 @@ from unittest.mock import patch
 
 from check import bodies, totals, workload
 from load import HEADER
-from rss import SAMPLER_SOURCE, summarize, summarize_trace
+import load
+from rss import SAMPLER_SOURCE, capture, summarize, summarize_trace
 import rss_report
 import run
 
@@ -39,7 +42,7 @@ class RSSObservationTest(unittest.TestCase):
                 summarize_trace(dict(batch_start_ns=20, batch_end_ns=75, points=points))
 
 
-class RSSReplayTest(unittest.TestCase):
+class RSSRunTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.build, self.out = (self.root / name for name in ("build", "out"))
@@ -94,6 +97,66 @@ class RSSReplayTest(unittest.TestCase):
 
     def write_log(self, rows):
         (self.out / "rss-observations.ndjson").write_text("".join(json.dumps(row) + "\n" for row in rows))
+
+    def test_capture_yields_after_recording_the_current_batch(self):
+        pause, out, oha = (self.root / name for name in ("quiet", "capture", "oha"))
+        oha.write_bytes(b"load generator")
+        args = Namespace(build=self.build, out=out, pause_file=pause, interval_ms=5, server_cpus=[1], load_cpus=[2],
+                         observer_cpu=3, load_workers=1, connections=64, oha=str(oha), smoke=True, profile="hot")
+        row = self.rows[0]
+
+        def finish_batch(*args, observe):
+            args[-1].write_bytes(b"recorded CSV")
+            observe.keywords["trace"].update({key: row[key] for key in ("batch_start_ns", "batch_end_ns", "points")})
+            pause.touch()
+            return dict(row, raw_sha256=run.digest(args[-1]))
+
+        self.enterContext(patch.object(os, "sched_getaffinity", return_value={1, 2, 3}, create=True))
+        self.enterContext(patch.object(run, "hardware", return_value=dict(self.cfg["hardware"])))
+        self.enterContext(patch.object(run, "physical", return_value="1,3"))
+        self.enterContext(patch.object(run, "capture_runtime", return_value=self.cfg["runtime"]))
+        self.enterContext(patch.object(run, "check_batch_runtime"))
+        self.enterContext(patch.object(run, "tool", return_value=dict(sha256=run.digest(oha))))
+        validate = self.enterContext(patch.object(load, "validate", return_value="7" * 64))
+        sample = self.enterContext(patch.object(load, "sample", side_effect=finish_batch))
+        pause.touch()
+        with self.assertRaises(SystemExit) as blocked:
+            capture(args)
+        self.assertEqual(blocked.exception.code, 75)
+        self.assertFalse(out.exists())
+        validate.assert_not_called()
+        sample.assert_not_called()
+        pause.unlink()
+        with self.assertRaises(SystemExit) as blocked:
+            capture(args)
+        self.assertEqual(blocked.exception.code, 75)
+        self.assertEqual(validate.call_count, 2)
+        sample.assert_called_once()
+        records = (out / "rss-observations.ndjson").read_text().splitlines()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(json.loads(records[0])["raw_sha256"], run.digest(run.raw_file(out, 0)))
+        self.assertFalse(run.raw_file(out, 1).exists())
+        self.assertFalse((out / "rss-summary.json").exists())
+
+    def test_replay_yields_between_csv_checks_without_changing_the_saved_run(self):
+        pause = self.root / "quiet"
+        summary = self.out / "rss-summary.json"
+        original = summary.read_bytes()
+        replay_row = rss_report.replay_row
+
+        def finish_row(*args):
+            result = replay_row(*args)
+            pause.touch()
+            return result
+
+        with patch.object(rss_report, "replay_row", side_effect=finish_row) as check:
+            with self.assertRaises(SystemExit) as blocked:
+                rss_report.replay(self.build, self.out, pause=pause)
+            self.assertEqual(blocked.exception.code, 75)
+            check.assert_called_once()
+        self.assertEqual(original, summary.read_bytes())
+        pause.unlink()
+        self.assertEqual(rss_report.replay(self.build, self.out, pause=pause), self.summary)
 
     def test_replay_checks_the_saved_round_and_recalculates_results(self):
         self.assertEqual(rss_report.replay(self.build, self.out), self.summary)
