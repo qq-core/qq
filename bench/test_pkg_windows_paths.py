@@ -39,22 +39,42 @@ def package(root: Path, name: str, source: str, dep=None, *, app=False) -> Path:
     return path
 
 
+def unchanged(path: Path, before: bytes, action: str) -> None:
+    if path.read_bytes() != before:
+        raise AssertionError(f"{action} changed {path}")
+
+
+def absent(*paths: Path) -> None:
+    for path in paths:
+        if path.exists():
+            raise AssertionError(f"unexpected output at {path}")
+
+
+def only_workspace_lock(root: Path, lock: Path) -> None:
+    found = list(root.rglob("qq.lock"))
+    if found != [lock]:
+        raise AssertionError(("expected only the workspace lock", lock, found))
+
+
 def checked_json(run, cwd: Path, *args: str, count: int) -> None:
     report = json.loads(run(cwd, *args, "--json"))
-    assert report.get("ok") is True and report.get("n") == count, (args, report)
+    if report.get("ok") is not True or report.get("n") != count:
+        raise AssertionError((args, "expected success with package count", count, report))
 
 
 def rejected_json(run, cwd: Path, *args: str, error: str) -> None:
     report = json.loads(run(cwd, *args, "--json", code=1))
-    assert report == {"ok": False, "err": error}, (args, report)
+    if report != {"ok": False, "err": error}:
+        raise AssertionError((args, "expected rejection", error, report))
 
 
 def verify_lock(run, cwd: Path, lock: Path, count: int) -> bytes:
-    assert lock.is_file(), lock
+    if not lock.is_file():
+        raise AssertionError(f"missing lock at {lock}")
     initial = lock.read_bytes()
     checked_json(run, cwd, "sync", "--locked", count=count)
     checked_json(run, cwd, "pkg-verify", count=count)
-    assert lock.read_bytes() == initial, "verification rewrote the lock"
+    unchanged(lock, initial, "verification")
     return initial
 
 
@@ -77,36 +97,43 @@ def file_registry_drive_root(run, root: Path, drive_c: Path, mounts: Path) -> No
     sources = ("file://" + drive, "file:///" + drive, "file://localhost/" + drive)
     try:
         clients = []
-        for label, source in zip(("raw", "uri", "localhost"), sources):
+        for label, source in zip(("raw", "uri", "localhost"), sources, strict=True):
             app = root / label
             package(app, "app", "import units\nmain() int: units.value()\n", app=True)
             with (app / "qq.toml").open("a", encoding="utf-8") as manifest:
                 manifest.write('[deps]\nunits="1.0.0"\n')
             settings = {"QQ_REGISTRY": source, "QQ_CACHE": c_path(root / f"cache-{label}", drive_c)}
             report = json.loads(run(app, "sync", "--json", settings=settings))
-            assert report["ok"] and report["fetched"] == 1, report
+            if not report["ok"] or report["fetched"] != 1:
+                raise AssertionError((source, "expected one registry fetch", report))
             clients.append((app, settings, (app / "qq.lock").read_bytes()))
-        assert clients[0][2] == clients[1][2], "drive root spellings produced different locks"
+        if clients[0][2] != clients[1][2]:
+            raise AssertionError("drive root spellings produced different locks")
         pin = tomllib.loads(clients[2][2].decode())["pkg"][0]["source"]
-        assert pin == f"registry:{sources[2].rstrip('/')}#units@1.0.0", pin
+        expected = f"registry:{sources[2].rstrip('/')}#units@1.0.0"
+        if pin != expected:
+            raise AssertionError(("wrong registry pin", expected, pin))
 
         offline = registry.rename(root / "offline")
         for app, settings, before in clients:
             for source in sources:
                 settings["QQ_REGISTRY"] = source
                 replay = json.loads(run(app, "sync", "--locked", "--json", settings=settings))
-                assert replay["ok"] and replay["cached"] == 1 and replay["fetched"] == 0, replay
+                if not replay["ok"] or replay["cached"] != 1 or replay["fetched"] != 0:
+                    raise AssertionError((source, "expected one cache hit and no fetches", replay))
                 run(app, "run", "-t", "interp", code=17, settings=settings)
             settings["QQ_REGISTRY"] = sources[2] + "other"
             drift = json.loads(run(app, "sync", "--locked", "--json", code=1, settings=settings))
-            assert drift == {"ok": False, "err": "drift:units"}, drift
-            assert (app / "qq.lock").read_bytes() == before, "replay rewrote the lock"
+            if drift != {"ok": False, "err": "drift:units"}:
+                raise AssertionError((app, "expected drift:units", drift))
+            unchanged(app / "qq.lock", before, "replay")
         offline.rename(registry)
         app, _, before = clients[2]
         repair = {"QQ_REGISTRY": sources[1], "QQ_CACHE": c_path(root / "repair", drive_c)}
         report = json.loads(run(app, "sync", "--json", settings=repair))
-        assert report == {"ok": True, "n": 1, "cached": 0, "fetched": 1}, report
-        assert (app / "qq.lock").read_bytes() == before, "repair changed the pinned origin"
+        if report != {"ok": True, "n": 1, "cached": 0, "fetched": 1}:
+            raise AssertionError(("expected one fresh fetch during repair", report))
+        unchanged(app / "qq.lock", before, "repair")
     finally:
         mount.unlink()
 
@@ -121,17 +148,19 @@ def workspace_add(run, root: Path, units: Path, location: str) -> None:
     manifest.write_bytes(workspace)
     arg = os.path.relpath(units, nested).replace(os.sep, "/") if location == "relative" else location
     added = json.loads(run(nested, "add", arg, "--json"))
-    assert added.get("ok") is True and [pin["name"] for pin in added["pkgs"]] == ["units"], added
-    assert manifest.read_bytes() == workspace, "add changed the workspace manifest"
+    if added.get("ok") is not True or [pin["name"] for pin in added["pkgs"]] != ["units"]:
+        raise AssertionError(("expected only units after add", added))
+    unchanged(manifest, workspace, "add")
     member = tomllib.loads((app / "qq.toml").read_text(encoding="utf-8"))
     source = member["deps"]["units"]["path"]
     expected = z_path(units) if location == "relative" else location
-    assert path_key(ntpath.join(z_path(app), source)) == path_key(expected), source
+    if path_key(ntpath.join(z_path(app), source)) != path_key(expected):
+        raise AssertionError(("wrong workspace dependency path", app, source, expected))
     lock = root / "qq.lock"
     before = verify_lock(run, nested, lock, 1)
-    assert list(root.rglob("qq.lock")) == [lock], "add wrote a lock outside the workspace root"
+    only_workspace_lock(root, lock)
     run(app, "run", "-t", "interp", code=17)
-    assert lock.read_bytes() == before, "run rewrote the workspace lock"
+    unchanged(lock, before, "run")
 
 
 def direct_absolute(run, app: Path, location: str) -> None:
@@ -140,7 +169,7 @@ def direct_absolute(run, app: Path, location: str) -> None:
     lock = app / "qq.lock"
     before = verify_lock(run, app, lock, 1)
     run(app, "run", "-t", "interp", code=17)
-    assert lock.read_bytes() == before, "run rewrote the lock"
+    unchanged(lock, before, "run")
 
 
 def registry_units(registry: Path) -> Path:
@@ -171,11 +200,14 @@ def vendored_source_root_case(run, root: Path, drive_c: Path) -> None:
     before = lock.read_bytes()
     run(app, "run", "-t", "interp", code=17, settings=settings)
     checked_json(lambda *args: run(*args, settings=settings), app, "vendor", count=1)
-    assert (workspace / "vendor/units/Code/Nested/lib.qq").is_file()
+    vendored = workspace / "vendor/units/Code/Nested/lib.qq"
+    if not vendored.is_file():
+        raise AssertionError(f"missing vendored source at {vendored}")
     registry.rename(root / "offline")
     settings["QQ_CACHE"] = c_path(root / "cold", drive_c)
     run(app, "run", "-t", "interp", code=17, settings=settings)
-    assert lock.read_bytes() == before and not (app / "qq.lock").exists()
+    unchanged(lock, before, "offline run")
+    absent(app / "qq.lock")
 
 
 def rooted_cache(run, check_error, root: Path, drive_c: Path) -> None:
@@ -190,12 +222,15 @@ def rooted_cache(run, check_error, root: Path, drive_c: Path) -> None:
     expected = f"not_dir:{base}/missing"
     config = {"QQ_REGISTRY": f"file://{c_path(registry, drive_c)}", "QQ_CACHE": missing}
     report = json.loads(run(app, "sync", "--json", code=1, settings=config))
-    assert report == {"ok": False, "err": expected}, report
+    if report != {"ok": False, "err": expected}:
+        raise AssertionError(("expected cache path rejection", expected, report))
     lock = app / "qq.lock"
-    assert all(not path.exists() for path in (root / "missing", root / "cache", lock))
+    absent(root / "missing", root / "cache", lock)
     config["QQ_CACHE"] = f"C:/windows//../{base[3:]}/cache"
     report = json.loads(run(app, "sync", "--json", settings=config))
-    assert report["ok"] and report["n"] == 1 and (root / "cache/sha256").is_dir(), report
+    cache = root / "cache/sha256"
+    if not report["ok"] or report["n"] != 1 or not cache.is_dir():
+        raise AssertionError(("expected one package in cache", cache, report))
     before = lock.read_bytes()
     registry.rename(root / "offline")
     rooted = f"{base[2:]}/cache"
@@ -204,7 +239,8 @@ def rooted_cache(run, check_error, root: Path, drive_c: Path) -> None:
         run(app, "run", "-t", "interp", "src/main.qq", code=17, settings=config)
     config["QQ_CACHE"] = missing
     check_error(app, "not_dir:", settings=config)
-    assert not (root / "missing").exists() and lock.read_bytes() == before
+    absent(root / "missing")
+    unchanged(lock, before, "cache path rejection")
 
 
 def transitive_cross_drive(run, root: Path, drive_c: Path, c_tmp: Path) -> None:
@@ -220,18 +256,23 @@ def transitive_cross_drive(run, root: Path, drive_c: Path, c_tmp: Path) -> None:
     lock = app / "qq.lock"
     before = verify_lock(run, app, lock, 2)
     pins = {pin["name"]: pin for pin in tomllib.loads(before.decode("utf-8"))["pkg"]}
-    assert set(pins) == {"bridge", "units"} and pins["bridge"]["deps"] == ["units"], pins
+    if set(pins) != {"bridge", "units"} or pins["bridge"]["deps"] != ["units"]:
+        raise AssertionError(("expected bridge to depend on units", pins))
     source = pins["units"]["source"]
-    assert source.startswith("path:") and path_key(source[5:]) == path_key(absolute), source
+    if not source.startswith("path:") or path_key(source[5:]) != path_key(absolute):
+        raise AssertionError(("wrong transitive source", absolute, source))
     run(app, "run", "-t", "interp", code=17)
     leaf.write_text("value() int: 23\n", encoding="utf-8")
     run(app, "run", "-t", "interp", code=23)
     rejected_json(run, app, "sync", "--locked", error="drift:units")
-    assert lock.read_bytes() == before, "run or locked sync rewrote the lock"
+    unchanged(lock, before, "run or locked sync")
     checked_json(run, app, "sync", count=2)
-    assert verify_lock(run, app, lock, 2) != before, "sync did not update the live digest"
+    if verify_lock(run, app, lock, 2) == before:
+        raise AssertionError("sync did not update the live digest")
     checked_json(run, app, "vendor", count=2)
-    assert (app / "vendor" / "units" / "src" / "lib.qq").read_bytes() == leaf.read_bytes()
+    vendored = app / "vendor" / "units" / "src" / "lib.qq"
+    if vendored.read_bytes() != leaf.read_bytes():
+        raise AssertionError(("vendored source differs from live file", vendored, leaf))
     verify_lock(run, app, lock, 2)
 
 
@@ -244,8 +285,9 @@ def vendor_inside_source(run, root: Path) -> None:
     lock = app / "qq.lock"
     before = lock.read_bytes()
     rejected_json(run, app, "vendor", error="vendor_inside_source:units")
-    assert not (app / "vendor").exists(), "vendor created an output inside the live source"
-    assert verify_lock(run, app, lock, 1) == before, "vendor rewrote the lock"
+    absent(app / "vendor")
+    if verify_lock(run, app, lock, 1) != before:
+        raise AssertionError("vendor rewrote the lock")
 
 
 def reject_drive_relative_add(run, app: Path) -> None:
@@ -254,10 +296,11 @@ def reject_drive_relative_add(run, app: Path) -> None:
     manifest, lock = app / "qq.toml", app / "qq.lock"
     checked_json(run, app, "sync", count=0)
     before = manifest.read_bytes()
-    assert not lock.exists(), "empty sync created a lock"
+    absent(lock)
     for location in ("C:units", "path:C:units"):
         rejected_json(run, app, "add", location, error="path_drive_relative")
-        assert manifest.read_bytes() == before and not lock.exists(), "add changed package files"
+        unchanged(manifest, before, "rejected add")
+        absent(lock)
 
 
 def reject_drive_relative_manifest(run, check_error, app: Path) -> None:
@@ -267,7 +310,8 @@ def reject_drive_relative_manifest(run, check_error, app: Path) -> None:
     before = manifest.read_bytes()
     rejected_json(run, app, "sync", error="bad_spec:units")
     check_error(app, "bad_spec:units")
-    assert manifest.read_bytes() == before and not (app / "qq.lock").exists()
+    unchanged(manifest, before, "rejected manifest")
+    absent(app / "qq.lock")
 
 
 def reject_drive_relative_pin(run, check_error, root: Path) -> None:
@@ -278,11 +322,12 @@ def reject_drive_relative_pin(run, check_error, root: Path) -> None:
     lock = app / "qq.lock"
     original = lock.read_bytes()
     invalid = original.replace(b'"path:../units"', b'"path:C:units"')
-    assert invalid != original, original
+    if invalid == original:
+        raise AssertionError(("expected relative path pin in lock", original))
     lock.write_bytes(invalid)
     rejected_json(run, app, "sync", "--locked", error="lock_bad_path:units")
     check_error(app, "lock_bad_path:units")
-    assert lock.read_bytes() == invalid, "locked sync rewrote the pin"
+    unchanged(lock, invalid, "locked sync")
 
 
 def workspace_member_identity(run, check_error, root: Path, duplicate: bool) -> None:
@@ -299,16 +344,18 @@ def workspace_member_identity(run, check_error, root: Path, duplicate: bool) -> 
     before = verify_lock(run, root, lock, 1)
     run(app, "run", "-t", "interp", code=17)
     report = json.loads(run(root, "test", "--workspace", "-t", "interp", "--json"))
-    assert report["total"] == report["passed"] == 1, report
-    assert manifest.read_bytes() == contents
+    if not (report["total"] == report["passed"] == 1):
+        raise AssertionError(("expected one passing workspace test", report))
+    unchanged(manifest, contents, "workspace test")
     if duplicate:
         contents = b'[workspace]\nmembers = ["Apps/App", "apps/app"]\n'
         manifest.write_bytes(contents)
         error = "workspace_duplicate_member:apps/app"
         rejected_json(run, root, "sync", "--locked", error=error)
         check_error(app, error)
-        assert manifest.read_bytes() == contents
-    assert lock.read_bytes() == before and list(root.rglob("qq.lock")) == [lock]
+        unchanged(manifest, contents, "duplicate member rejection")
+    unchanged(lock, before, "workspace checks")
+    only_workspace_lock(root, lock)
 
 
 def check(qq: Path, qqc: Path | None, wine: str, prefix: Path, sdk: Path, root: Path, c_tmp: Path) -> bool:
@@ -326,11 +373,11 @@ def check(qq: Path, qqc: Path | None, wine: str, prefix: Path, sdk: Path, root: 
         stderr = [line for line in result.stderr.splitlines() if not re.fullmatch(
             r"wine client error:[0-9a-f]+: sendmsg: Socket operation on non-socket", line
         )]
-        assert result.returncode == code and (error or not stderr), (
-            exe.name, args, result.returncode, result.stdout.strip(), result.stderr.strip()
-        )
-        if error:
-            assert error in result.stdout or any(error in line for line in stderr), (exe.name, result)
+        if result.returncode != code or (not error and stderr):
+            raise AssertionError((exe.name, args, "expected exit", code, result.returncode,
+                                  result.stdout.strip(), result.stderr.strip()))
+        if error and error not in result.stdout and not any(error in line for line in stderr):
+            raise AssertionError((exe.name, "missing expected error", error, result))
         return result.stdout
 
     def run(cwd: Path, *args: str, code: int = 0, settings: dict[str, str] | None = None) -> str:

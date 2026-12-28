@@ -119,7 +119,8 @@ INVALID_TAGS = (
 
 def invoke(command, cwd, settings, status=0):
     result = subprocess.run(command, cwd=cwd, env=settings, capture_output=True, text=True, timeout=60)
-    assert result.returncode == status, (command, status, result.returncode, result.stdout, result.stderr)
+    if result.returncode != status:
+        raise AssertionError((command, status, result.returncode, result.stdout, result.stderr))
     return result.stdout
 
 
@@ -145,14 +146,16 @@ def check_layout(compiler, root, settings):
         path.write_text(f"extern struct Handle\n{source}main(): _=0\n", encoding="utf-8")
         report = json.loads(invoke([compiler, "check", "--json", path], root, settings, status=1))
         errors = report["errors"]
-        assert any(err["code"] == "E116" and "opaque" in err["msg"] and err["line"] >= 2
-                   for err in errors), (name, errors)
-        assert all(err["code"][1:2] != "0" for err in errors), (name, errors)
+        if not any(err["code"] == "E116" and "opaque" in err["msg"] and err["line"] >= 2 for err in errors):
+            raise AssertionError((name, "missing opaque layout error", errors))
+        if any(err["code"][1:2] == "0" for err in errors):
+            raise AssertionError((name, "unexpected syntax error", errors))
     for tag in INVALID_TAGS:
         path = root / f"reject-tag-{tag}.qq"
         path.write_text(f"extern struct {tag}\nmain(): _=0\n", encoding="utf-8")
         errors = json.loads(invoke([compiler, "check", "--json", path], root, settings, status=1))["errors"]
-        assert any(err["code"] == "E116" and "available C tag" in err["msg"] for err in errors), (tag, errors)
+        if not any(err["code"] == "E116" and "available C tag" in err["msg"] for err in errors):
+            raise AssertionError((tag, "missing C tag error", errors))
 
 
 def aliases_in(source):
@@ -221,7 +224,8 @@ def check_headers(compiler, root, settings, cc_list, cxx_list, cflags, libs):
     invoke([compiler, "build", "-t", "staticlib", "--emit-header", "-o", archive, source], root, settings)
     header = archive.with_suffix(".h").read_text(encoding="utf-8")
     for tag in ("sqlite3", "sqlite3_stmt"):
-        assert f"struct {tag};" in header and f"struct {tag} {{" not in header, header
+        if f"struct {tag};" not in header or f"struct {tag} {{" in header:
+            raise AssertionError((tag, "expected an opaque declaration", header))
     header_first = '#include "libopaque.h"\n#include <sqlite3.h>\n'
     header_last = '''\
 #include <sqlite3.h>
@@ -259,7 +263,7 @@ def main():
         parser.error("--require-cxx requires G++ or Clang++")
 
     with tempfile.TemporaryDirectory(prefix="qq-opaque-records-") as temp:
-        root = Path(temp)
+        root = Path(temp).resolve()
         settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_HOME=str(root / "home"),
                         QQ_CACHE=str(root / "cache"), QQ_CACHE_DIR=str(root / "checks"))
         cflags, libs = (

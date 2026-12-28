@@ -90,11 +90,13 @@ def check(args, prefix, root, cross):
                 (app / "qq.toml").write_text(config, encoding="ascii")
                 trace.unlink(missing_ok=True)
                 result = run(tool, workdir, directory)
-                assert result.returncode == 1 and trace.is_file(), (route, source, label, result)
+                if result.returncode != 1 or not trace.is_file():
+                    raise AssertionError((route, source, label, result))
                 cwd, *flags = trace.read_text(encoding="ascii").splitlines()
                 search = [flag[2:] if flag != "-L" else flags[i + 1]
                           for i, flag in enumerate(flags) if flag.startswith("-L")]
-                assert flags.count("-lwindows_fixture") == 1 and len(search) == 1, (route, source, label, flags)
+                if flags.count("-lwindows_fixture") != 1 or len(search) != 1:
+                    raise AssertionError((route, source, label, flags))
                 actual = path_key(cwd, search[0])
                 matched = actual == path_key(cwd, expected)
                 ok = ok and matched

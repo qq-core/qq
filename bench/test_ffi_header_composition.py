@@ -120,7 +120,8 @@ def dll_consumers(root: Path, settings: dict[str, str], headers: tuple[Path, Pat
         declarations = [line for line in ir.splitlines() if line.startswith("declare ")]
         for symbol in symbols:
             decl = next((line for line in declarations if f" @{symbol}(" in line), "")
-            assert decl and ("dllimport" in decl.split()) == imported, (source, symbol, extra, declarations)
+            if not decl or ("dllimport" in decl.split()) != imported:
+                raise AssertionError((source, symbol, extra, "expected dllimport", imported, declarations))
 
     symbols = ("QQ_API", "plain_value", "other_value")
     for pair in (headers, headers[::-1]):
@@ -185,7 +186,9 @@ def main() -> None:
             build_dll_header(qq, root, settings, "other", "other_value() int: 9\n"),
         )
         exports = dll_headers[0].with_suffix(".def").read_text(encoding="utf-8").splitlines()
-        assert exports == ["LIBRARY collision.dll", "EXPORTS", "    plain_value", '    "QQ_API"'], exports
+        expected = ["LIBRARY collision.dll", "EXPORTS", "    plain_value", '    "QQ_API"']
+        if exports != expected:
+            raise AssertionError(("DLL exports", expected, exports))
         for standard, readers in (("c11", cc), ("c++11", cxx)):
             for tool in readers:
                 consumers(root, settings, archives, tool, standard)
