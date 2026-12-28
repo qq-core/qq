@@ -1,5 +1,6 @@
 /// Project measured sites onto LCOV functions, branches and lines.
 import cli_cov.*
+import std/sort
 
 _name(out *Buf,name str) uses alloc:
  for ch in name:
@@ -17,46 +18,47 @@ _count(out *Buf,key str,value uint) uses alloc:
 _line(s const *Site) uint: if s.decision_line==0: s.line else: s.decision_line
 _col(s const *Site) uint: if s.decision_line==0: s.col else: s.decision_col
 
-_decision(a,b const *Site) int:
- if _line(a)!=_line(b): return (_line(a) as int)-(_line(b) as int)
- if _col(a)!=_col(b): return (_col(a) as int)-(_col(b) as int)
- if a.function!=b.function: return str.cmp(a.function,b.function)
- str.cmp(a.kind,b.kind)
-
 struct DecisionLine: line uint,hit bool
+struct DecisionEdge: idx,line,col uint,function,outcome str,branch bool
+
+_decision(a,b DecisionEdge) int:
+ if a.line!=b.line: return (a.line as int)-(b.line as int)
+ if a.col!=b.col: return (a.col as int)-(b.col as int)
+ if a.function!=b.function: return str.cmp(a.function,b.function)
+ (b.branch as int)-(a.branch as int)
+
+_cmp_edge(a,b DecisionEdge) int:
+ cmp=_decision(a,b)
+ if cmp!=0: cmp
+ elif a.branch: str.cmp(a.outcome,b.outcome)
+ else: (a.idx as int)-(b.idx as int)
 
 _branches(out *Buf,rows const []Site,tested *Vec<DecisionLine>) uses alloc mem:
- use edges=vec.new<uint>()
+ use edges=vec.new<DecisionEdge>()
  reorder=false
  for i,s in rows:
   if !(s.kind in "match_arm","branch"): continue
   if s.decision_line!=0: reorder=true
-  edges.push(i)
+  edges.push(DecisionEdge{idx=i,line=_line(&rows[i]),col=_col(&rows[i]),function=s.function,outcome=s.outcome,branch=s.kind=="branch"})
  // Restore decision order for nested matches and multiline operands.
- if reorder:
-  edges.sort_by(|a,b| {
-   cmp=_decision(&rows[*a],&rows[*b])
-   if cmp!=0: cmp
-   elif rows[*a].kind=="branch": str.cmp(rows[*a].outcome,rows[*b].outcome)
-   else: (*a as int)-(*b as int)
-  })
+ if reorder: sort.sort_by(edges[..],_cmp_edge)
  i=0;block=0;hit=0
  while i<edges.len:
   start=i
-  first=&rows[edges[i]]
+  first=edges[i]
   seen=false;separate=false
-  while i<edges.len&&_decision(first,&rows[edges[i]])==0:
-   edge=&rows[edges[i]]
+  while i<edges.len&&_decision(first,edges[i])==0:
+   edge=&rows[edges[i].idx]
    seen|=edge.hit
    separate|=edge.decision_line!=0&&edge.decision_line!=edge.line
    i++
   // A multiline match expression can have no other probe on the decision line.
-  if separate: tested.push(DecisionLine{_line(first) seen})
+  if separate: tested.push(DecisionLine{first.line seen})
   for j in start..i:
-   edge=&rows[edges[j]]
+   edge=&rows[edges[j].idx]
    taken=edge.hit
    if taken: hit++
-   out.push("BRDA:");out.push_u64(_line(first));out.push_byte(',')
+   out.push("BRDA:");out.push_u64(first.line);out.push_byte(',')
    out.push_u64(block);out.push_byte(',');out.push_u64(j-start)
    out.push(if taken: ",1\n" elif seen: ",0\n" else: ",-\n")
   block++

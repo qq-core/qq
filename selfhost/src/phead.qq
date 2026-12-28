@@ -364,7 +364,8 @@ pkg wrap_opt_else(p *Parser,cond uint,eb Span,marker uint) uint uses alloc:
  v=mk_e(EK_IDENT,p.file,ln,col);v.s="$v"
  op=p.toks[marker]
  st=mk_s(SK_EXPR,p.file,op.line,op.col);st.implicit=true;st.a=add_e(p.ctx,v)
- th=p.one_id(add_s(p.ctx,st))
+ sid=add_s(p.ctx,st)
+ th=p.one_id(sid)
  ex=mk_e(EK_IF,p.file,ln,col);ex.a=p.ctx.ifs.len
  p.ctx.ifs.push(IfData{bind="$v" has_bind=true cond th_s=th.s th_n=1 eb_s=eb.s eb_n=eb.n})
  add_e(p.ctx,ex)
