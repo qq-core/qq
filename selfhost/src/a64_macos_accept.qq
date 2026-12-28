@@ -7,9 +7,14 @@ pkg gate(a *Asm,imps *Vec<str>,state uint,acquire bool) uses alloc:
  emit_glob_addr(a,0,state+a64_macos_signal.ACCEPT_LOCK)
  call_imp(a,imps,if acquire: "_os_unfair_lock_lock" else: "_os_unfair_lock_unlock")
 
-_set_flags(a *Asm,imps *Vec<str>,flags uint) uses alloc:
- a.str_uoff(flags,SP,8,0);a.mov_reg(0,19);a.movz(1,4,0)
- call_imp(a,imps,"_fcntl");a.cmp32(0,31)
+// Darwin variadic args go on the stack. FIONBIO updates only O_NONBLOCK.
+pkg ioctl_nonblock(a *Asm,imps *Vec<str>):
+ a.str_uoff(1,SP,4,8);a.add_imm(2,SP,8);a.str_uoff(2,SP,8,0)
+ a.mov_imm64(1,0x8004667e);call_imp(a,imps,"_ioctl")
+
+_listener_nonblock(a *Asm,imps *Vec<str>,enabled bool) uses alloc:
+ a.mov_reg(0,19);a.movz(1,enabled as uint,0)
+ ioctl_nonblock(a,imps);a.cmp32(0,31)
 
 _leave(a *Asm) uses alloc:
  a.ldp_off(19,20,SP,16);a.ldp_off(21,22,SP,32);a.ldp_off(23,24,SP,48)
@@ -42,7 +47,7 @@ pkg emit(a *Asm,imps *Vec<str>,state uint) uint uses alloc:
  a.mov32(20,0);direct=a.reserve();checked=a.reserve()
  gate(a,imps,state,false);a.b((wait as int)-(a.pos() as int))
  a.patch_cbnz_here(checked,23)
- a.movz(9,4,0);a.orr(9,20,9);_set_flags(a,imps,9)
+ _listener_nonblock(a,imps,true)
  a.b_cc(CC_NE,(unlock_failed as int)-(a.pos() as int))
  a.patch_tbnz_here(direct,20,2)
  attempt=a.pos()
@@ -51,7 +56,7 @@ pkg emit(a *Asm,imps *Vec<str>,state uint) uint uses alloc:
  cmp_eintr(a,imps);a.mov_reg(22,0)
  a.patch_tbz_here(accepted,21,63)
  unchanged=a.reserve()
- _set_flags(a,imps,20);restored=a.reserve()
+ _listener_nonblock(a,imps,false);restored=a.reserve()
  a.tbz(21,63,2);a.b((unlock_failed as int)-(a.pos() as int))
  a.mov_reg(0,21);call_imp(a,imps,"_close");a.b((unlock_failed as int)-(a.pos() as int))
  a.patch_cc_here(restored,CC_EQ)
