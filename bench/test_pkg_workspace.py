@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from pkg_workspace_cases import expect, no_locks, output, passed
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -43,28 +45,32 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
 
     env = dict(os.environ, QQ_HOME=str(root / "home"), QQ_CACHE=str(root / "cache"), QQ_STD=str(ROOT / "std"))
 
-    def run(*args: str, cwd: Path = root, ok: bool = True) -> subprocess.CompletedProcess[str]:
-        p = subprocess.run([str(qq), *args], cwd=cwd, env=env, text=True, capture_output=True, timeout=60)
-        assert (p.returncode == 0) == ok and not p.stderr, (args, p.returncode, p.stdout, p.stderr)
-        return p
+    def run(*args: str, cwd: Path = root, code: int = 0) -> str:
+        return output(qq, cwd, env, *args, code=code, timeout=60)
 
-    result = json.loads(run("sync", "--json").stdout)
-    assert result == {"ok": True, "n": 3, "cached": 0, "fetched": 3}, result
+    def report(*args: str, cwd: Path = root, code: int = 0):
+        return json.loads(run(*args, cwd=cwd, code=code))
+
+    result = report("sync", "--json")
+    expect(result, {"ok": True, "n": 3, "cached": 0, "fetched": 3})
     lock = (root / "qq.lock").read_text()
-    assert 'name = "core"' in lock and 'name = "fixture"' in lock and 'name = "leaf"' in lock
+    for dependency in ("core", "fixture", "leaf"):
+        if f'name = "{dependency}"' not in lock:
+            raise AssertionError((dependency, lock))
     (app / "qq.lock").write_text("# qq.lock v1\n")
-    all_tests = json.loads(run("test", "--workspace", "--json").stdout)
-    assert all_tests["total"] == all_tests["passed"] == 5, all_tests
+    all_tests = report("test", "--workspace", "--json")
+    passed(all_tests, 5)
     dev_main = app / "src" / "dev_only_main.qq"
     dev_main.write_text("import fixture\nmain() int: fixture.fixture_value()\n")
     rejected = subprocess.run(
         [str(qq), "build", "-t", "native", "-o", str(app / "dev-only"), "src/dev_only_main.qq"],
         cwd=app, env=env, text=True, capture_output=True, timeout=60
     )
-    output = rejected.stdout + rejected.stderr
-    assert rejected.returncode != 0 and "fixture" in output, (rejected.returncode, output)
+    message = rejected.stdout + rejected.stderr
+    if rejected.returncode == 0 or "fixture" not in message:
+        raise AssertionError(rejected)
     with tempfile.TemporaryDirectory(prefix="qq-shared-dev-") as tmp:
-        case = Path(tmp)
+        case = Path(tmp).resolve()
         project = case / "app"
         dep = case / "core"
         (project / "src").mkdir(parents=True)
@@ -81,56 +87,52 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
             'import core\ntest "regular and dev edges share a package": assert(core.value() == 7)\n'
         )
         run("sync", "--json", cwd=project)
-        produced = subprocess.run(
-            [str(qq), "run", "-t", "interp", "src/main.qq"], cwd=project, env=env,
-            text=True, capture_output=True, timeout=60
-        )
-        assert produced.returncode == 7 and not produced.stderr, (
-            produced.returncode, produced.stdout, produced.stderr
-        )
-        tests = json.loads(run("test", "-t", "interp", "--json", "src/test_case.qq", cwd=project).stdout)
-        assert tests["passed"] == tests["total"] == 1, tests
-    chain = json.loads(run("why", "fixture", "--json").stdout)
-    assert chain == {"ok": True, "path": ["fixture"]}, chain
-    chain = json.loads(run("why", "leaf", "--json").stdout)
-    assert chain == {"ok": True, "path": ["leaf"]}, chain
+        run("run", "-t", "interp", "src/main.qq", cwd=project, code=7)
+        tests = report("test", "-t", "interp", "--json", "src/test_case.qq", cwd=project)
+        passed(tests, 1)
+    for name in ("fixture", "leaf"):
+        expect(report("why", name, "--json"), {"ok": True, "path": [name]})
     run("pkg-verify", "--json")
     run("vendor")
-    assert (root / "vendor" / "core" / "src" / "lib.qq").is_file()
-    assert (root / "vendor" / "leaf" / "src" / "main.qq").is_file()
-    assert (root / "vendor" / "fixture" / "src" / "lib.qq").is_file()
+    for source in ("core/src/lib.qq", "leaf/src/main.qq", "fixture/src/lib.qq"):
+        if not (root / "vendor" / source).is_file():
+            raise AssertionError(("missing vendored source", source))
     run("vendor")
-    assert json.loads(run("sync", "--locked", "--json").stdout) == {
+    expect(report("sync", "--locked", "--json"), {
         "ok": True, "n": 3, "cached": 3, "fetched": 0
-    }
-    assert json.loads(run("test", "--workspace", "--json", cwd=app).stdout) == all_tests
+    })
+    expect(report("test", "--workspace", "--json", cwd=app), all_tests)
     extra = root / "extra"
     (extra / "src").mkdir(parents=True)
     (extra / "qq.toml").write_text('name = "extra"\nversion = "1.0.0"\n')
     run("add", "../../extra", cwd=app)
-    assert 'extra = { path = "../../extra" }' in (app / "qq.toml").read_text()
-    assert 'name = "extra"' in (root / "qq.lock").read_text()
-    assert json.loads(run("why", "extra", "--json", cwd=app).stdout) == {
+    if 'extra = { path = "../../extra" }' not in (app / "qq.toml").read_text():
+        raise AssertionError("missing extra dependency")
+    if 'name = "extra"' not in (root / "qq.lock").read_text():
+        raise AssertionError("missing extra pin")
+    expect(report("why", "extra", "--json", cwd=app), {
         "ok": True, "path": ["extra"]
-    }
+    })
     run("add", "./extra", "--as", "root_extra")
     previous_lock = (root / "qq.lock").read_bytes()
     run("sync")
-    assert (root / "qq.lock").read_bytes() == previous_lock
+    expect((root / "qq.lock").read_bytes(), previous_lock)
     # A path argument starts at the caller. The saved declaration starts at the project.
     manifest = (app / "qq.toml").read_text() + '[tool.build]\noptions = ["keep"]'
     before = manifest.replace("\n", "\r\n").encode()
     (app / "qq.toml").write_bytes(before)
     run("add", "../../../extra", "--as", "nested_extra", cwd=app / "src")
-    assert 'nested_extra = { path = "../../extra" }' in (app / "qq.toml").read_text()
+    if 'nested_extra = { path = "../../extra" }' not in (app / "qq.toml").read_text():
+        raise AssertionError("nested add used the wrong path")
     run("rm", "nested_extra", cwd=app / "src")
-    assert (app / "qq.toml").read_bytes() == before
-    assert (root / "qq.lock").read_bytes() == previous_lock
+    expect((app / "qq.toml").read_bytes(), before)
+    expect((root / "qq.lock").read_bytes(), previous_lock)
     bad = subprocess.run(
         [str(qq), "test", "--workspace", "src/main.qq"], cwd=app, env=env,
         text=True, capture_output=True, timeout=60
     )
-    assert bad.returncode == 2 and "do not pass explicit files" in bad.stderr, (bad.returncode, bad.stderr)
+    if bad.returncode != 2 or "do not pass explicit files" not in bad.stderr:
+        raise AssertionError(bad)
 
     workspace_test = ("test", "--workspace", "-t", "interp", "--json")
 
@@ -139,34 +141,24 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
             [str(qq), *workspace_test],
             cwd=cwd, env=env, text=True, capture_output=True, timeout=60,
         )
-        assert result.returncode == 2 and not result.stdout and reason in result.stderr, result
+        if result.returncode != 2 or result.stdout or reason not in result.stderr:
+            raise AssertionError(result)
 
     def reject_workspace(body: str, expected: str | None, make_member: bool = False) -> None:
         with tempfile.TemporaryDirectory(prefix="qq-workspace-invalid-", dir=root) as tmp:
-            case = Path(tmp)
+            case = Path(tmp).resolve()
             (case / "qq.toml").write_text(body)
             if make_member:
                 (case / "apps" / "api").mkdir(parents=True)
-            p = subprocess.run(
-                [str(qq), "sync", "--json"], cwd=case, env=env,
-                text=True, capture_output=True, timeout=60
-            )
-            result = json.loads(p.stdout)
+            result = report("sync", "--json", cwd=case, code=1)
             if expected is None:
                 expected = f"missing:{case / 'apps' / 'api' / 'qq.toml'}"
-            assert p.returncode == 1 and not p.stderr, (p.returncode, p.stdout, p.stderr)
-            assert result == {"ok": False, "err": expected}, result
+
+            expect(result, {"ok": False, "err": expected})
             if expected == "workspace_missing_members":
                 (case / "qq.lock").write_text("# qq.lock v1\n")
                 for args in (("why", "fixture", "--json"), ("vendor", "--json")):
-                    rejected = subprocess.run(
-                        [str(qq), *args], cwd=case, env=env,
-                        text=True, capture_output=True, timeout=60
-                    )
-                    assert rejected.returncode == 1 and not rejected.stderr, (
-                        args, rejected.returncode, rejected.stdout, rejected.stderr
-                    )
-                    assert json.loads(rejected.stdout) == {"ok": False, "err": expected}, rejected.stdout
+                    expect(report(*args, cwd=case, code=1), {"ok": False, "err": expected})
 
     reject_workspace('[workspace]\nmembers = ["../outside"]\n', "workspace_unsafe_member:../outside")
     reject_workspace(
@@ -183,29 +175,29 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
 
     # More than 512 requirements can resolve to just two distinct packages.
     with tempfile.TemporaryDirectory(prefix="qq-workspace-wide-", dir=root) as tmp:
-        case = Path(tmp)
+        case = Path(tmp).resolve()
         members = [f"member{i}" for i in range(257)]
         (case / "qq.toml").write_text(f"[workspace]\nmembers = {json.dumps(members)}\n")
         for name in members:
             (case / name).mkdir()
             (case / name / "qq.toml").write_text(
                 '[deps]\ncore={path="../../libs/core"}\nleaf={path="../../libs/leaf"}\n')
-        assert json.loads(run("sync", "--json", cwd=case).stdout)["n"] == 2
-        assert json.loads(run("sync", "--locked", "--json", cwd=case).stdout)["cached"] == 2
+        expect(report("sync", "--json", cwd=case)["n"], 2)
+        expect(report("sync", "--locked", "--json", cwd=case)["cached"], 2)
 
     # The single-line dependency editor must never leave a value continuation behind.
     for quote in ('"' * 3, "'" * 3):
         with tempfile.TemporaryDirectory(prefix="qq-workspace-value-") as tmp:
-            case = Path(tmp)
+            case = Path(tmp).resolve()
             manifest = f'[deps]\r\ncore={quote}\r\n1.0.0{quote}\r\n[metadata]\r\ntag="keep"'
             (case / "qq.toml").write_bytes(manifest.encode())
             lock_bytes = b"# qq.lock v1\n"
             (case / "qq.lock").write_bytes(lock_bytes)
             for args in (("add", "core@1.1.0"), ("rm", "core")):
-                result = json.loads(run(*args, "--json", cwd=case, ok=False).stdout)
-                assert result == {"ok": False, "err": "bad_spec:core"}, result
-                assert (case / "qq.toml").read_bytes() == manifest.encode()
-                assert (case / "qq.lock").read_bytes() == lock_bytes
+                result = report(*args, "--json", cwd=case, code=1)
+                expect(result, {"ok": False, "err": "bad_spec:core"})
+                expect((case / "qq.toml").read_bytes(), manifest.encode())
+                expect((case / "qq.lock").read_bytes(), lock_bytes)
 
     for manifest in (
         "[ workspace\nmembers = [\"apps/api\"]\n",
@@ -218,30 +210,26 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
         "\"\\u0077orkspace\".members = [\"apps/api\"\n",
     ):
         with tempfile.TemporaryDirectory(prefix="qq-workspace-malformed-parent-", dir=root) as tmp:
-            case = Path(tmp)
+            case = Path(tmp).resolve()
             member = case / "apps" / "api"
             member.mkdir(parents=True)
             (case / "qq.toml").write_text(manifest)
             (member / "qq.toml").write_text('name = "api"\nversion = "1.0.0"\n')
-            p = subprocess.run(
-                [str(qq), "sync", "--json"], cwd=member, env=env,
-                text=True, capture_output=True, timeout=60
-            )
-            assert p.returncode == 1 and not p.stderr, (p.returncode, p.stdout, p.stderr)
-            assert json.loads(p.stdout) == {"ok": False, "err": "bad_workspace_manifest"}, p.stdout
+            expect(report("sync", "--json", cwd=member, code=1), {"ok": False, "err": "bad_workspace_manifest"})
 
     with tempfile.TemporaryDirectory(prefix="qq-workspace-malformed-unrelated-") as tmp:
-        case = Path(tmp)
+        case = Path(tmp).resolve()
         child = case / "apps" / "standalone"
         child.mkdir(parents=True)
         (case / "qq.toml").write_text("name = [oops\n")
         (child / "qq.toml").write_text('name = "standalone"\nversion = "0.1.0"\n')
-        result = json.loads(run("sync", "--json", cwd=child).stdout)
-        assert result["ok"] and result["n"] == 0, result
-        assert not (child / "qq.lock").exists() and not (case / "qq.lock").exists()
+        result = report("sync", "--json", cwd=child)
+        if not result["ok"] or result["n"] != 0:
+            raise AssertionError(result)
+        no_locks(child, case)
 
     with tempfile.TemporaryDirectory(prefix="qq-workspace-nonmember-", dir=root) as tmp:
-        case = Path(tmp)
+        case = Path(tmp).resolve()
         member = case / "apps" / "app"
         unlisted = case / "tools" / "unlisted"
         member.mkdir(parents=True)
@@ -251,24 +239,20 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
         (unlisted / "qq.toml").write_text('name = "unlisted"\nversion = "0.1.0"\n')
         (unlisted / "src").mkdir()
         (unlisted / "src" / "main.qq").write_text("main() int: 0\n")
-        p = subprocess.run(
-            [str(qq), "sync", "--json"], cwd=unlisted, env=env,
-            text=True, capture_output=True, timeout=60
-        )
-        assert p.returncode == 1 and not p.stderr, (p.returncode, p.stdout, p.stderr)
-        assert json.loads(p.stdout) == {"ok": False, "err": "workspace_package_missing"}, p.stdout
-        assert not (unlisted / "qq.lock").exists() and not (case / "qq.lock").exists()
+        expect(report("sync", "--json", cwd=unlisted, code=1), {"ok": False, "err": "workspace_package_missing"})
+        no_locks(unlisted, case)
         p = subprocess.run(
             [str(qq), "check", "--dead", "src/main.qq"], cwd=unlisted, env=env,
             text=True, capture_output=True, timeout=60
         )
-        assert p.returncode == 1 and "workspace_package_missing" in p.stderr, (p.returncode, p.stderr)
+        if p.returncode != 1 or "workspace_package_missing" not in p.stderr:
+            raise AssertionError(p)
         (member / "src").mkdir()
         (member / "src/main.qq").write_text('test "listed": assert(true)\n')
         reject_test(unlisted / "src", "workspace_package_missing")
 
     with tempfile.TemporaryDirectory(prefix="qq-workspace-symlink-manifest-", dir=root) as tmp:
-        case = Path(tmp)
+        case = Path(tmp).resolve()
         workspace = case / "workspace"
         member = workspace / "apps" / "app"
         member.mkdir(parents=True)
@@ -276,17 +260,13 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
         target.write_text('[workspace]\nmembers = ["apps/app"]\n')
         (workspace / "qq.toml").symlink_to(target)
         (member / "qq.toml").write_text('name = "app"\nversion = "0.1.0"\n')
-        p = subprocess.run(
-            [str(qq), "sync", "--json"], cwd=member, env=env,
-            text=True, capture_output=True, timeout=60
-        )
-        assert p.returncode == 1 and not p.stderr, (p.returncode, p.stdout, p.stderr)
-        result = json.loads(p.stdout)
-        assert result["ok"] is False and result["err"].startswith("symlink:"), result
-        assert not (member / "qq.lock").exists()
+        result = report("sync", "--json", cwd=member, code=1)
+        if not (result["ok"] is False and result["err"].startswith("symlink:")):
+            raise AssertionError(result)
+        no_locks(member)
 
     with tempfile.TemporaryDirectory(prefix="qq-workspace-root-package-", dir=root) as tmp:
-        case = Path(tmp)
+        case = Path(tmp).resolve()
         member = case / "apps" / "app"
         (case / "src").mkdir(parents=True)
         (member / "src").mkdir(parents=True)
@@ -296,30 +276,31 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
         (case / "src" / "main.qq").write_text('test "root package is discovered": assert(true)\n')
         (member / "src" / "app_test.qq").write_text('test "workspace member is discovered": assert(true)\n')
         for cwd in (case, member):
-            tests = json.loads(run(*workspace_test, cwd=cwd).stdout)
-            assert tests["total"] == tests["passed"] == 2, tests
-            assert {row["name"] for row in tests["cases"]} == {
+            tests = report(*workspace_test, cwd=cwd)
+            passed(tests, 2)
+            expect({row["name"] for row in tests["cases"]}, {
                 "root package is discovered", "workspace member is discovered",
-            }, tests
+            })
         (case / "src" / "qq.toml").write_text('name = "standalone"\nversion = "0.1.0"\n')
-        tests = json.loads(run(*workspace_test, cwd=case).stdout)
-        assert tests["total"] == tests["passed"] == 1, tests
-        assert tests["cases"][0]["name"] == "workspace member is discovered", tests
+        tests = report(*workspace_test, cwd=case)
+        passed(tests, 1)
+        expect(tests["cases"][0]["name"], "workspace member is discovered")
 
         manifest = (member / "qq.toml").resolve()
         manifest.write_text("")
         reject_test(member, f"missing:{manifest.as_posix()}")
-        assert json.loads(run("sync", "--json", cwd=member, ok=False).stdout)["err"] == f"missing:{manifest.as_posix()}"
+        expect(report("sync", "--json", cwd=member, code=1)["err"], f"missing:{manifest.as_posix()}")
         for body in ("", "# No package metadata\n"):
             manifest.write_text(body)
             if qqc:
                 p = subprocess.run([qqc, "check", "src/main.qq"], cwd=member, env=env,
                                    capture_output=True, text=True, timeout=60)
-                assert p.returncode == int(not body) and ("workspace_missing_member:apps/app" in p.stderr) == (not body), p
-        assert json.loads(run(*workspace_test, cwd=case).stdout)["passed"] == 1
+                expect(p.returncode, int(not body))
+                expect("workspace_missing_member:apps/app" in p.stderr, not body)
+        passed(report(*workspace_test, cwd=case), 1)
 
     with tempfile.TemporaryDirectory(prefix="qq-workspace-library-", dir=root) as tmp:
-        case = Path(tmp)
+        case = Path(tmp).resolve()
         lib = case / "lib"
         src = lib / "code"
         src.mkdir(parents=True)
@@ -329,8 +310,8 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
         (lib / "qq.toml").write_text(package)
         (src / "lib.qq").write_text('answer() int: 7\ntest "library": assert(answer()==7)\n')
         (src / "sibling.qq").write_text('test "sibling": assert(true)\n')
-        tests = json.loads(run(*workspace_test, "--affected", "answer", cwd=src).stdout)
-        assert tests["cases"] == [{"file": str(src.resolve() / "lib.qq"), "name": "library", "ok": True}], tests
+        tests = report(*workspace_test, "--affected", "answer", cwd=src)
+        expect(tests["cases"], [{"file": str(src.resolve() / "lib.qq"), "name": "library", "ok": True}])
         # Even an explicitly selected default path must exist.
         (lib / "qq.toml").write_text(package + '"entry" = "src/main.qq"\n')
         reject_test(case, "missing project entry")
@@ -340,12 +321,12 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
         (case / "qq.toml").write_text('name="suite"\n' + workspace)
         (case / "src").mkdir()
         (case / "src/lib.qq").write_text('test "root library": assert(true)\n')
-        tests = json.loads(run(*workspace_test, cwd=lib).stdout)
-        assert [row["name"] for row in tests["cases"]] == ["library", "sibling", "root library"], tests
+        tests = report(*workspace_test, cwd=lib)
+        expect([row["name"] for row in tests["cases"]], ["library", "sibling", "root library"])
 
     # A flat library can use either of the entry names accepted by imports.
     with tempfile.TemporaryDirectory(prefix="qq-workspace-flat-", dir=root) as tmp:
-        case = Path(tmp)
+        case = Path(tmp).resolve()
         lib = case / "package"
         lib.mkdir()
         (case / "qq.toml").write_text('[workspace]\nmembers=["package"]\n')
@@ -358,10 +339,10 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
         for entry in ("lib.qq", "units.qq"):
             (lib / "qq.toml").write_text(manifest)
             (lib / entry).write_text('test "library": assert(true)\n')
-            tests = json.loads(run(*workspace_test, cwd=case).stdout)
-            assert sorted(row["name"] for row in tests["cases"]) == ["library", "sibling"], tests
+            tests = report(*workspace_test, cwd=case)
+            expect(sorted(row["name"] for row in tests["cases"]), ["library", "sibling"])
             (lib / "qq.toml").write_text(manifest + f'entry="{entry}"\n')
-            assert json.loads(run(*workspace_test, cwd=case).stdout) == tests
+            expect(report(*workspace_test, cwd=case), tests)
             (lib / "qq.toml").write_text(manifest + 'entry="absent.qq"\n')
             reject_test(case, "absent.qq")
             (lib / entry).unlink()
@@ -387,18 +368,20 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
         # An unrelated private module can have the same name as the member.
         (case / "other/src/units.qq").write_text('scale() int: 9\ntest "private": assert(false)\n')
         for selector in ("u.scale", "units.scale", "lib.scale"):
-            tests = json.loads(run(*workspace_test, "--affected", selector, cwd=case).stdout)
-            assert tests["total"] == tests["passed"] == len(expected), tests
-            assert sorted((row["file"], row["name"]) for row in tests["cases"]) == sorted(expected), tests
+            tests = report(*workspace_test, "--affected", selector, cwd=case)
+            passed(tests, len(expected))
+            expect(sorted((row["file"], row["name"]) for row in tests["cases"]), sorted(expected))
         (case / "other/src/units.qq").unlink()
-        assert json.loads(run(*workspace_test, "--affected", "scale", cwd=case).stdout)["passed"] == 3
+        passed(report(*workspace_test, "--affected", "scale", cwd=case), 3)
         missing = subprocess.run(
             [qq, *workspace_test, "--affected", "absent"], cwd=case, env=env,
             text=True, capture_output=True, timeout=60,
         )
-        assert missing.returncode == 1 and missing.stderr.count("function not found: absent") == 1, missing
+        if not (missing.returncode == 1 and missing.stderr.count("function not found: absent") == 1):
+            raise AssertionError(missing)
         tests = json.loads(missing.stdout)
-        assert tests["total"] == tests["failed"] == 1 and tests["cases"][0]["name"] == "<affected>", tests
+        if not (tests["total"] == tests["failed"] == 1 and tests["cases"][0]["name"] == "<affected>"):
+            raise AssertionError(tests)
 
     # Member, alias, receiver and nested-module names can collide independently.
     with tempfile.TemporaryDirectory(prefix="qq-workspace-affected-collisions-", dir=root) as tmp:
@@ -437,23 +420,25 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
                 [str(qq), *workspace_test, "--affected", selector],
                 cwd=case, env=env, text=True, capture_output=True, timeout=60,
             )
-            assert result.returncode == 1 and "ambiguous function" in result.stderr, result
+            if not (result.returncode == 1 and "ambiguous function" in result.stderr):
+                raise AssertionError(result)
         missing = subprocess.run(
             [str(qq), *workspace_test, "--affected", "Widget.ghost"],
             cwd=case, env=env, text=True, capture_output=True, timeout=60,
         )
-        assert missing.returncode == 1 and "function not found" in missing.stderr, missing
+        if not (missing.returncode == 1 and "function not found" in missing.stderr):
+            raise AssertionError(missing)
         for selector, wanted in (
             ("Widget.ping", ["client-ping", "method-ping"]),
             ("unit.Widget.open", ["client-open", "method-open"]),
             ("unit.Widget.finish", ["client-finish", "method-finish"]),
         ):
-            tests = json.loads(run(*workspace_test, "--affected", selector, cwd=case).stdout)
-            assert tests["total"] == tests["passed"] == len(wanted), tests
-            assert sorted(row["name"] for row in tests["cases"]) == wanted, tests
+            tests = report(*workspace_test, "--affected", selector, cwd=case)
+            passed(tests, len(wanted))
+            expect(sorted(row["name"] for row in tests["cases"]), wanted)
 
     with tempfile.TemporaryDirectory(prefix="qq-workspace-missing-lock-", dir=root) as tmp:
-        case = Path(tmp)
+        case = Path(tmp).resolve()
         member = case / "apps" / "app"
         member.mkdir(parents=True)
         local = case / "libs" / "core"
@@ -464,15 +449,10 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
         )
         (local / "qq.toml").write_text('name = "core"\nversion = "1.0.0"\n')
         (member / "qq.lock").write_text("# qq.lock v1\n")
-        p = subprocess.run(
-            [str(qq), "pkg-verify", "--json"], cwd=member, env=env,
-            text=True, capture_output=True, timeout=60
-        )
-        assert p.returncode == 1 and not p.stderr, (p.returncode, p.stdout, p.stderr)
-        assert json.loads(p.stdout) == {"ok": False, "err": "missing_lock"}, p.stdout
+        expect(report("pkg-verify", "--json", cwd=member, code=1), {"ok": False, "err": "missing_lock"})
 
     with tempfile.TemporaryDirectory(prefix="qq-workspace-symlink-member-", dir=root) as tmp:
-        case = Path(tmp)
+        case = Path(tmp).resolve()
         workspace = case / "workspace"
         workspace.mkdir()
         outside = case / "outside"
@@ -481,13 +461,9 @@ def check(qq: Path, root: Path, qqc: Path | None = None) -> None:
         (workspace / "linked").symlink_to(outside, target_is_directory=True)
         (workspace / "qq.toml").write_text('[workspace]\nmembers = ["linked/api"]\n')
         (member / "qq.toml").write_text('name = "escaped"\nversion = "1.0.0"\n')
-        p = subprocess.run(
-            [str(qq), "sync", "--json"], cwd=workspace, env=env,
-            text=True, capture_output=True, timeout=60
-        )
-        assert p.returncode == 1 and not p.stderr, (p.returncode, p.stdout, p.stderr)
-        result = json.loads(p.stdout)
-        assert result["ok"] is False and result["err"].startswith("symlink:"), result
+        result = report("sync", "--json", cwd=workspace, code=1)
+        if not (result["ok"] is False and result["err"].startswith("symlink:")):
+            raise AssertionError(result)
 
 
 if __name__ == "__main__":
@@ -496,5 +472,5 @@ if __name__ == "__main__":
     parser.add_argument("--qqc", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-workspace-") as tmp:
-        check(args.qq.resolve(), Path(tmp), args.qqc.resolve() if args.qqc else None)
+        check(args.qq.resolve(), Path(tmp).resolve(), args.qqc.resolve() if args.qqc else None)
     print("PASS workspace discovery, shared lock, why, and vendor materialization")

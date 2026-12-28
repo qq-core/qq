@@ -9,6 +9,7 @@ import tempfile
 import tomllib
 
 from pkg_test_cases import require_cases
+from pkg_workspace_cases import expect, no_locks, output
 from seed_fixture import seed_copy
 from test_pkg_mvs import package
 
@@ -61,10 +62,11 @@ def check(qq, qqc, root):
     def sync(*args, failure=None):
         result = run(qq, app, "sync", "--json", *args)
         report = json.loads(result.stdout)
-        assert result.returncode == int(failure is not None) and not result.stderr, result
-        assert report["ok"] == (failure is None), report
+        if result.returncode != int(failure is not None) or result.stderr:
+            raise AssertionError(result)
+        expect(report["ok"], failure is None)
         if failure:
-            assert report["err"] == failure, report
+            expect(report["err"], failure)
         return report
 
     def load(project, name, value=0, *, test=False, failure=None, explicit=True):
@@ -77,14 +79,16 @@ def check(qq, qqc, root):
         for tool in qq, qqc:
             result = run(tool, project, *args)
             if failure:
-                assert result.returncode == 1 and failure in result.stderr + result.stdout, result
+                if result.returncode != 1 or failure not in result.stderr + result.stdout:
+                    raise AssertionError(result)
             elif test:
                 require_cases(result, [source], "package route")
             else:
-                assert result.returncode == value and not result.stdout and not result.stderr, result
+                if result.returncode != value or result.stdout or result.stderr:
+                    raise AssertionError(result)
 
     app_deps(anchor=True, spare=True)
-    assert sync()["n"] == 4
+    expect(sync()["n"], 4)
     old_lock = lock.read_bytes()
     app_deps(bridge=TIGHTER)
     sync("--locked", failure="lock_mvs_conflict:bridge")
@@ -101,10 +105,12 @@ def check(qq, qqc, root):
     app_deps(dev=TIGHTER)
     load(app, "leaf", 12)
     load(app, "leaf", test=True, failure="E108")
-    assert lock.read_bytes() == old_lock and not (app / "qq.lock").exists()
+    expect(lock.read_bytes(), old_lock)
+    no_locks(app)
 
     app_deps(bridge=TIGHTER)
-    assert sync()["n"] == 1 and sync("--locked")["fetched"] == 0
+    expect(sync()["n"], 1)
+    expect(sync("--locked")["fetched"], 0)
     load(app, "bridge", 11)
     load(app, "leaf", failure="E108")
 
@@ -132,56 +138,57 @@ def check_local_changes(qq, qqc, root):
                   QQ_STD=str(ROOT / "std"), QQ_REGISTRY=registry.as_uri())
 
     def run(tool, cwd, *args, code=0):
-        result = subprocess.run([tool, *args], cwd=cwd, env=config, capture_output=True,
-                                text=True, timeout=30)
-        assert result.returncode == code and not result.stderr, result
-        return result.stdout
+        return output(tool, cwd, config, *args, code=code)
 
     def sync(cwd, *args, failure=""):
         report = json.loads(run(qq, cwd, "sync", "--json", *args, code=int(bool(failure))))
-        assert report["ok"] == (not failure) and report.get("err", "") == failure, report
+        expect(report["ok"], not failure)
+        expect(report.get("err", ""), failure)
         return report
 
     def load(value):
         for tool in qq, qqc:
-            assert not run(tool, app, "run", "-t", "interp", code=value)
+            expect(run(tool, app, "run", "-t", "interp", code=value), "")
 
     def pins():
         return {row["name"]: row for row in tomllib.loads(lock.read_text())["pkg"]}
 
-    assert sync(app)["n"] == 2
-    assert json.loads(run(qq, workspace, "vendor", "--json"))["n"] == 2
+    expect(sync(app)["n"], 2)
+    expect(json.loads(run(qq, workspace, "vendor", "--json"))["n"], 2)
     original_lock, extra = lock.read_bytes(), pins()["extra"]
-    assert extra["version"] == "v1.0.0"
+    expect(extra["version"], "v1.0.0")
     registry.rename(root / "offline-registry")
     cache.rename(root / "offline-cache")
-    assert sync(workspace, "--locked")["cached"] == 2
+    expect(sync(workspace, "--locked")["cached"], 2)
     load(42)
 
     manifest.write_text(original_manifest + '[deps]\nunits={path="../units"}\n')
     lib.write_text('import units\nvalue() i32: units.value()\n')
     sync(bridge / "src", "--locked", failure="drift:bridge")
-    assert lock.read_bytes() == original_lock
-    assert sync(bridge / "src") == {"ok": True, "n": 3, "cached": 1, "fetched": 2}
-    assert pins()["bridge"]["deps"] == ["units"] and pins()["extra"] == extra
+    expect(lock.read_bytes(), original_lock)
+    expect(sync(bridge / "src"), {"ok": True, "n": 3, "cached": 1, "fetched": 2})
+    current = pins()
+    expect(current["bridge"]["deps"], ["units"])
+    expect(current["extra"], extra)
     load(73)
 
     # An unchanged local snapshot still has to match the recorded edge list.
     refreshed = lock.read_text()
     inconsistent = refreshed.replace('deps = ["units"]', 'deps = []', 1)
-    assert inconsistent != refreshed
+    if inconsistent == refreshed:
+        raise AssertionError("missing units edge in refreshed lock")
     lock.write_text(inconsistent)
     sync(workspace, failure="lock_deps_mismatch:bridge")
-    assert lock.read_text() == inconsistent
+    expect(lock.read_text(), inconsistent)
     lock.write_text(refreshed)
     (workspace / "vendor/bridge").rename(root / "old-bridge")
-    assert sync(workspace, "--locked")["cached"] == 3
+    expect(sync(workspace, "--locked")["cached"], 3)
 
     manifest.write_text(original_manifest)
     lib.write_text(original_lib)
-    assert sync(workspace) == {"ok": True, "n": 2, "cached": 1, "fetched": 1}
-    assert lock.read_bytes() == original_lock
-    assert not (app / "qq.lock").exists() and not (bridge / "qq.lock").exists()
+    expect(sync(workspace), {"ok": True, "n": 2, "cached": 1, "fetched": 1})
+    expect(lock.read_bytes(), original_lock)
+    no_locks(app, bridge)
     load(42)
 
     # Repeating an exact requirement keeps its vendor pin while adding a new dependency.
@@ -191,25 +198,33 @@ def check_local_changes(qq, qqc, root):
     args = ("add", "extra@1.0.0", "../../../libs/units", "--json")
     reg_url = config.pop("QQ_REGISTRY")
     planned = json.loads(run(qq, nested, *args, "--dry-run"))
-    assert planned["dry"] and [p["name"] for p in planned["pkgs"]] == ["extra", "units"]
-    assert planned["pkgs"][0]["sha256"] == extra["sha256"]
-    assert member.read_bytes() == before and lock.read_bytes() == original_lock
+    if not planned["dry"] or [p["name"] for p in planned["pkgs"]] != ["extra", "units"]:
+        raise AssertionError(planned)
+    expect(planned["pkgs"][0]["sha256"], extra["sha256"])
+    expect((member.read_bytes(), lock.read_bytes()), (before, original_lock))
     changed = json.loads(run(qq, nested, "add", "extra@1.0.1", "--json", code=1))
-    assert changed == {"ok": False, "err": "no_registry"}
-    assert member.read_bytes() == before and lock.read_bytes() == original_lock
+    expect(changed, {"ok": False, "err": "no_registry"})
+    expect((member.read_bytes(), lock.read_bytes()), (before, original_lock))
     ranged = before.replace(b'extra="1.0.0"', b'extra="^1.0.0"')
-    assert ranged != before
+    if ranged == before:
+        raise AssertionError("missing exact requirement")
     member.write_bytes(ranged)
     refreshed = json.loads(run(qq, nested, "add", "extra@^1.0.0", "--json", code=1))
-    assert refreshed == {"ok": False, "err": "no_registry"}
-    assert member.read_bytes() == ranged and lock.read_bytes() == original_lock
+    expect(refreshed, {"ok": False, "err": "no_registry"})
+    expect((member.read_bytes(), lock.read_bytes()), (ranged, original_lock))
     member.write_bytes(before)
     config["QQ_REGISTRY"] = reg_url + "/"
-    assert json.loads(run(qq, nested, *args))["ok"]
-    assert pins()["extra"] == extra and "units" in pins()
+    result = json.loads(run(qq, nested, *args))
+    if not result["ok"]:
+        raise AssertionError(result)
+    current = pins()
+    expect(current["extra"], extra)
+    if "units" not in current:
+        raise AssertionError(current)
     deps = tomllib.loads(member.read_text())["deps"]
-    assert deps["extra"] == "1.0.0" and deps["units"] == {"path": "../../libs/units"}
-    assert not (app / "qq.lock").exists()
+    expect(deps["extra"], "1.0.0")
+    expect(deps["units"], {"path": "../../libs/units"})
+    no_locks(app)
     load(42)
 
     # An explicitly different registry still resolves the repeated version afresh.
@@ -220,8 +235,9 @@ def check_local_changes(qq, qqc, root):
     config["QQ_REGISTRY"] = alternate.as_uri()
     before, old_lock = member.read_bytes(), lock.read_bytes()
     planned = json.loads(run(qq, nested, "add", "extra@1.0.0", "--dry-run", "--json"))
-    assert planned["dry"] and planned["pkgs"][0]["sha256"] != extra["sha256"]
-    assert member.read_bytes() == before and lock.read_bytes() == old_lock
+    if not planned["dry"] or planned["pkgs"][0]["sha256"] == extra["sha256"]:
+        raise AssertionError(planned)
+    expect((member.read_bytes(), lock.read_bytes()), (before, old_lock))
 
 
 def check_registry_aliases(qq, qqc, root):
@@ -237,10 +253,8 @@ def check_registry_aliases(qq, qqc, root):
                   QQ_CACHE_DIR=str(root / "checks"), QQ_STD=str(ROOT / "std"))
 
     def run(tool, cwd, origin, cache, *args, code=0):
-        result = subprocess.run([tool, *args, "--json"], cwd=cwd, capture_output=True, text=True,
-                                env=dict(config, QQ_REGISTRY=origin, QQ_CACHE=str(cache)), timeout=30)
-        assert result.returncode == code and not result.stderr, result
-        return json.loads(result.stdout)
+        settings = dict(config, QQ_REGISTRY=origin, QQ_CACHE=str(cache))
+        return json.loads(output(tool, cwd, settings, *args, "--json", code=code))
 
     def snapshot(workspace):
         lock = workspace / "qq.lock"
@@ -252,30 +266,32 @@ def check_registry_aliases(qq, qqc, root):
         app.mkdir(parents=True)
         (workspace / "qq.toml").write_text('[workspace]\nmembers = ["app"]\n')
         (app / "qq.toml").write_text('name = "app"\n[deps]\nunit = "1.0.0"\n')
-        assert run(qq, app, origin, cache, "sync") == dict(ok=True, n=1, cached=0, fetched=1)
-        assert run(qq, workspace, origin, cache, "vendor") == dict(ok=True, n=1)
+        expect(run(qq, app, origin, cache, "sync"), dict(ok=True, n=1, cached=0, fetched=1))
+        expect(run(qq, workspace, origin, cache, "vendor"), dict(ok=True, n=1))
         cache.rename(workspace / "previous-cache")
         before = snapshot(workspace)
-        assert tomllib.loads(before[0].decode())["pkg"][0]["source"] == f"registry:{origin}#unit@1.0.0"
+        expect(tomllib.loads(before[0].decode())["pkg"][0]["source"], f"registry:{origin}#unit@1.0.0")
         stamps.append(before)
 
     offline = registry.rename(root / "offline")
-    for (workspace, _, alias), before in zip(routes, stamps):
+    for (workspace, _, alias), before in zip(routes, stamps, strict=True):
         app, cache = workspace / "app", workspace / "cold-cache"
         for tool, cwd in ((qq, workspace), (forward, app)):
-            assert run(tool, cwd, alias, cache, "sync", "--locked") == dict(ok=True, n=1, cached=1, fetched=0)
-            assert run(tool, cwd, alias, cache, "pkg-verify") == dict(ok=True, n=1)
-            assert run(tool, cwd, alias, cache, "vendor") == dict(ok=True, n=1)
+            expect(run(tool, cwd, alias, cache, "sync", "--locked"), dict(ok=True, n=1, cached=1, fetched=0))
+            expect(run(tool, cwd, alias, cache, "pkg-verify"), dict(ok=True, n=1))
+            expect(run(tool, cwd, alias, cache, "vendor"), dict(ok=True, n=1))
         other = (root / "different-registry").as_uri()
-        assert run(qq, app, other, cache, "sync", "--locked", code=1) == dict(ok=False, err="drift:unit")
-        assert snapshot(workspace) == before and not cache.exists()
+        expect(run(qq, app, other, cache, "sync", "--locked", code=1), dict(ok=False, err="drift:unit"))
+        expect(snapshot(workspace), before)
+        if cache.exists():
+            raise AssertionError(("unexpected package cache", cache))
 
     # Restore from the pinned origin when only the equivalent URI is configured.
     offline.rename(registry)
     workspace, _, alias = routes[0]
     (workspace / "vendor").rename(workspace / "previous-vendor")
-    assert run(qq, workspace, alias, workspace / "cold-cache", "sync") == dict(ok=True, n=1, cached=0, fetched=1)
-    assert snapshot(workspace)[0] == stamps[0][0]
+    expect(run(qq, workspace, alias, workspace / "cold-cache", "sync"), dict(ok=True, n=1, cached=0, fetched=1))
+    expect(snapshot(workspace)[0], stamps[0][0])
 
 
 def main():

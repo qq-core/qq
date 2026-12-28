@@ -2,17 +2,11 @@
 
 import os
 
+from pkg_mvs_fixture import V, manifest, package
 from seed_fixture import seed_copy
-from test_pkg_mvs import V, manifest, package
-
-
-def _require_assertions():
-    if not __debug__:
-        raise RuntimeError("package route checks require Python assertions")
 
 
 def check_live_routes(p, command):
-    _require_assertions()
     package(p.registry, "unit")
     package(p.registry, "unit", "2.0.0")
     package(p.registry, "hop", unit=V)
@@ -38,17 +32,22 @@ def check_live_routes(p, command):
     backup = f'backup = "{V}"\n'
     p.doc.write_text(app + bridge + through_relay + backup)
     p.sync(bridge=V, relay=V, backup=V, hop=V, unit=V)
-    assert command(p, "vendor") == {"ok": True, "n": 5}
+    row = command(p, "vendor")
+    if row != {"ok": True, "n": 5}:
+        raise AssertionError(("live route vendor", row))
     p.registry.rename(p.base / "offline-registry")
     p.cache.rename(p.base / "offline-cache")
     paired = seed_copy(p.base / "live-pair", p.qqc, forward_to=p.qq)
     tools = p.qq, paired
 
-    def paths(*dirs):
-        return [command(p, "why", "unit", cwd=cwd, tool=tool)["path"]
-                for tool in tools for cwd in dirs]
+    def expect_paths(app_path, workspace_path):
+        for tool in tools:
+            for cwd, expected in ((p.app, app_path), (ws, workspace_path)):
+                row = command(p, "why", "unit", cwd=cwd, tool=tool)
+                if row.get("path") != expected:
+                    raise AssertionError(("why unit", tool, cwd, expected, row))
 
-    assert paths(p.app, ws) == [["bridge", "unit"], ["unit"]] * 2
+    expect_paths(["bridge", "unit"], ["unit"])
     # A new dependency has neither an edge nor a row. Ignore the live package's own test inputs.
     new_edges = 'leaf = { path = "../leaf" }\nzlib = "^1.0.0"\n[dev-deps]\nlocal_test = "1.0.0"\n'
     member_doc.write_text(changed + new_edges)
@@ -58,8 +57,8 @@ def check_live_routes(p, command):
         command(p, "why", "local_test", fail="not_found:local_test", tool=tool)
         command(p, "why", "local_test", cwd=member, fail="not_locked:local_test", tool=tool)
     member_doc.write_text(changed)
-    alternate = paths(p.app, ws)
-    assert alternate == [["backup", "hop", "unit"]] * 4, alternate
+    alternate = ["backup", "hop", "unit"]
+    expect_paths(alternate, alternate)
     for tool in tools:
         command(p, "why", "unit", cwd=member, fail="drift:unit", tool=tool)
 
@@ -69,16 +68,17 @@ def check_live_routes(p, command):
         command(p, "why", "unit", fail="drift:bridge", tool=tool)
     relay.rename(p.base / "offline-relay")
     # The recorded route remains usable if the same pin also has a stale live route.
+    recorded = ["relay", "bridge", "unit"]
     for deps in through_relay, bridge + through_relay:
         p.doc.write_text(app + deps)
-        assert paths(p.app, ws) == [["relay", "bridge", "unit"]] * 4
+        expect_paths(recorded, recorded)
     member_doc.write_text(live)
-    assert paths(p.app, ws) == [["bridge", "unit"], ["unit"]] * 2
-    assert not p.cache.exists()
+    expect_paths(["bridge", "unit"], ["unit"])
+    if p.cache.exists():
+        raise AssertionError(("why recreated the offline cache", p.cache))
 
 
 def check_offline_path_alias(p, command):
-    _require_assertions()
     if os.name == "nt":
         return
     p.select("ws/app")

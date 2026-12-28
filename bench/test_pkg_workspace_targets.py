@@ -10,16 +10,39 @@ import tempfile
 from threading import Barrier
 
 from direct_host import direct_runner
-from test_pkg_mvs import Project, V
-from test_pkg_vendor import command, workspace
+from pkg_mvs_fixture import ROOT, Project, V
+from pkg_vendor_cases import command
+from test_pkg_vendor import workspace
 
-ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ("x86_64-linux", "aarch64-linux", "riscv64-linux")
 
 
-def run(compiler: Path, args: list[str], cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([str(compiler), *args], cwd=cwd, env=env, text=True,
-                          capture_output=True, timeout=60)
+def run(compiler, args, cwd, env, code=0, error=""):
+    result = subprocess.run([compiler, *args], cwd=cwd, env=env, text=True, capture_output=True, timeout=60)
+    if result.returncode != code or (error not in result.stderr if error else result.stderr):
+        raise AssertionError(result)
+    return result
+
+
+def execute(out, cwd, env, expected, runner=()):
+    result = subprocess.run([*runner, out], cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
+    if (result.returncode, result.stdout, result.stderr) != (expected, "", ""):
+        raise AssertionError((expected, result))
+
+
+def check_lock(root, expected, *members):
+    if (root / "qq.lock").read_bytes() != expected:
+        raise AssertionError(("shared lock changed", root))
+    for member in members:
+        if (member / "qq.lock").exists():
+            raise AssertionError(("unexpected member lock", member))
+
+
+def check_drift(compiler, app, env, root, expected, *members):
+    rejected = run(compiler, ["sync", "--locked", "--json"], app, env, code=1)
+    if rejected.stdout.strip() != '{"ok":false,"err":"drift:units"}':
+        raise AssertionError(rejected)
+    check_lock(root, expected, app, *members)
 
 
 def check(compiler: Path, root: Path) -> bool:
@@ -50,17 +73,11 @@ def check(compiler: Path, root: Path) -> bool:
                QQ_CACHE_DIR=str(root / "checks"), QQ_STD=str(ROOT / "std"))
     workspace_lock = root / "qq.lock"
 
-    def checked(compiler: Path, args: list[str], cwd: Path = app, code: int = 0):
-        result = run(compiler, args, cwd, env)
-        assert result.returncode == code and not result.stderr, (
-            compiler.name, args, result.returncode, result.stdout, result.stderr
-        )
-        return result
-
-    checked(compiler, ["sync", "--json"])
+    run(compiler, ["sync", "--json"], app, env)
     lock = workspace_lock.read_bytes()
-    assert b'name = "bridge"' in lock and b'name = "units"' in lock, lock
-    assert not (app / "qq.lock").exists() and not (bridge / "qq.lock").exists()
+    if b'name = "bridge"' not in lock or b'name = "units"' not in lock:
+        raise AssertionError(lock)
+    check_lock(root, lock, app, bridge, units)
 
     targets = [(target, direct_runner(target, root)) for target in TARGETS]
     targets = [(target, runner) for target, runner in targets if runner is not None]
@@ -70,33 +87,25 @@ def check(compiler: Path, root: Path) -> bool:
 
     def build_targets(value: int, lock: bytes, phase: str, locked: bool = True) -> None:
         if locked:
-            checked(compiler, ["sync", "--locked", "--json"])
+            run(compiler, ["sync", "--locked", "--json"], app, env)
         for target, runner in targets:
             output = root / f"{phase}-{compiler.name}-{target}-{value}"
-            checked(compiler, ["build", "-t", target, "--release", "--verify-output",
-                               "src/main.qq", "-o", str(output)])
-            result = subprocess.run([*runner, str(output)], cwd=app, env=env,
-                                    capture_output=True, text=True, timeout=30)
-            assert (result.returncode, result.stdout, result.stderr) == (value, "", ""), (
-                target, value, result.returncode, result.stdout, result.stderr
-            )
-            assert workspace_lock.read_bytes() == lock, (target, "lock changed")
-            assert not (app / "qq.lock").exists() and not (bridge / "qq.lock").exists()
+            run(compiler, ["build", "-t", target, "--release", "--verify-output",
+                           "src/main.qq", "-o", str(output)], app, env)
+            execute(output, app, env, value, runner)
+            check_lock(root, lock, app, bridge, units)
 
     build_targets(17, lock, "initial")
     leaf_source.write_text("value() int: 23\n")
     build_targets(23, lock, "live", locked=False)
-    rejected = run(compiler, ["sync", "--locked", "--json"], app, env)
-    assert rejected.returncode == 1 and not rejected.stderr, rejected
-    assert rejected.stdout.strip() == '{"ok":false,"err":"drift:units"}', rejected.stdout
-    assert workspace_lock.read_bytes() == lock, "locked failure modified the shared lock"
-    checked(compiler, ["sync", "--json"])
+    check_drift(compiler, app, env, root, lock, bridge, units)
+    run(compiler, ["sync", "--json"], app, env)
     refreshed_lock = workspace_lock.read_bytes()
-    assert refreshed_lock != lock, "local path source edit did not refresh its lock hash"
+    if refreshed_lock == lock:
+        raise AssertionError("local path source edit did not refresh its lock hash")
     build_targets(23, refreshed_lock, "refreshed")
     check_registry_vendor(compiler, root / "registry-replay", *targets[0])
     return True
-
 
 
 def check_registry_vendor(compiler: Path, root: Path, target: str, runner: tuple[str, ...]) -> None:
@@ -116,24 +125,21 @@ def check_registry_vendor(compiler: Path, root: Path, target: str, runner: tuple
     cold = dict(project.config, QQ_CACHE=str(empty), QQ_CACHE_DIR=str(root / "cold-checks"))
     entry = project.app / "src/main.qq"
 
-    def build(phase, cwd, env):
+    def build(phase, cwd, env, missing=False):
         out = root / phase
-        result = run(compiler, ["build", "-t", target, "--release", "--verify-output",
-                               str(entry.relative_to(cwd)), "-o", str(out)], cwd, env)
-        assert before == project.snapshot(), (phase, "workspace manifest or lock changed")
-        return result, out
+        args = ["build", "-t", target, "--release", "--verify-output", str(entry.relative_to(cwd)), "-o", str(out)]
+        if missing:
+            run(compiler, args, cwd, env, code=1, error="cache_missing")
+            if out.exists() or empty.exists():
+                raise AssertionError(("missing cache created an output or cache", out, empty))
+        else:
+            run(compiler, args, cwd, env)
+            execute(out, cwd, env, 7, runner)
+        if before != project.snapshot():
+            raise AssertionError((phase, "workspace manifest or lock changed"))
 
-    def execute(phase, cwd, env):
-        result, out = build(phase, cwd, env)
-        assert result.returncode == 0 and not result.stderr, (phase, result)
-        executed = subprocess.run([*runner, str(out)], cwd=cwd, env=env, capture_output=True,
-                                  text=True, timeout=30)
-        assert (executed.returncode, executed.stdout, executed.stderr) == (7, "", ""), executed
-
-    execute("warm", project.app, project.config)
-    missing, out = build("missing", ws, cold)
-    assert missing.returncode == 1 and "cache_missing" in missing.stderr, missing
-    assert not out.exists() and not empty.exists()
+    build("warm", project.app, project.config)
+    build("missing", ws, cold, missing=True)
     vendor = ws / "vendor"
     expected = {"ok": True, "n": 3}
     for precreate in (False, True):
@@ -141,25 +147,32 @@ def check_registry_vendor(compiler: Path, root: Path, target: str, runner: tuple
             vendor.mkdir()
         ready = Barrier(2)
 
-        def publish(cwd):
+        def publish(cwd, ready=ready):
             ready.wait(timeout=10)
             return command(project, "vendor", cwd=cwd)
 
         with ThreadPoolExecutor(max_workers=2) as workers:
-            assert list(workers.map(publish, (ws, project.app))) == [expected, expected]
-        assert {entry.name for entry in vendor.iterdir()} == {"mid", "common", "sibling"}
+            results = list(workers.map(publish, (ws, project.app)))
+        if results != [expected, expected]:
+            raise AssertionError(("concurrent vendor results", results))
+        entries = {entry.name for entry in vendor.iterdir()}
+        if entries != {"mid", "common", "sibling"}:
+            raise AssertionError(("concurrent vendor contents", entries))
         for cwd in (ws, project.app):
-            assert command(project, "pkg-verify", cwd=cwd, cold=True) == expected
+            row = command(project, "pkg-verify", cwd=cwd, cold=True)
+            if row != expected:
+                raise AssertionError(("offline verification", cwd, row))
         if not precreate:
             vendor.rename(root / "first-vendor")
-    execute("vendored", ws, cold)
-    assert not empty.exists() and not (project.app / "qq.lock").exists()
+    build("vendored", ws, cold)
+    if empty.exists() or (project.app / "qq.lock").exists():
+        raise AssertionError("offline build created a cache or member lock")
     print(f"PASS {target} workspace registry pins build from relocated cache and offline vendor")
 
 
 def check_bundle_lock(compiler: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="qq-workspace-bundle-lock-") as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         app, units = root / "apps/app", root / "libs/units"
         (app / "src").mkdir(parents=True)
         (units / "src").mkdir(parents=True)
@@ -185,40 +198,30 @@ def check_bundle_lock(compiler: Path) -> None:
                    QQ_STD=str(ROOT / "std"))
         lock_path = root / "qq.lock"
 
-        def checked(args: list[str], cwd: Path = app, code: int = 0):
-            result = run(compiler, args, cwd, env)
-            assert result.returncode == code and not result.stderr, (
-                args, result.returncode, result.stdout, result.stderr
-            )
-            return result
-
-        checked(["sync", "--json"])
+        run(compiler, ["sync", "--json"], app, env)
         lock = lock_path.read_bytes()
-        assert not (app / "qq.lock").exists() and lock_path.is_file()
+        check_lock(root, lock, app, units)
 
-        def built(value: int, phase: str) -> None:
+        def built(value, phase, expected):
             output = root / phase
-            checked(["build", "-t", "native", "--release", "src/main.qq", "-o", str(output)])
-            result = subprocess.run([str(output)], cwd=app, env=env, text=True,
-                                    capture_output=True, timeout=30)
-            assert (result.returncode, result.stdout, result.stderr) == (value, "", ""), result
+            run(compiler, ["build", "-t", "native", "--release", "src/main.qq", "-o", str(output)], app, env)
+            execute(output, app, env, value)
+            check_lock(root, expected, app, units)
 
-        built(17, "initial")
+        built(17, "initial", lock)
         source.write_text("int units_value(void) { return 23; }\n")
-        rejected = checked(["sync", "--locked", "--json"], code=1)
-        assert rejected.stdout.strip() == '{"ok":false,"err":"drift:units"}', rejected.stdout
-        assert lock_path.read_bytes() == lock, "locked bundle drift changed the shared lock"
-        built(23, "live")
-        assert lock_path.read_bytes() == lock, "build changed the shared lock"
-        checked(["sync", "--json"])
+        check_drift(compiler, app, env, root, lock, units)
+        built(23, "live", lock)
+        run(compiler, ["sync", "--json"], app, env)
         refreshed = lock_path.read_bytes()
-        assert refreshed != lock, "bundled C source edit did not refresh its package hash"
-        built(23, "refreshed")
+        if refreshed == lock:
+            raise AssertionError("bundled C source edit did not refresh its package hash")
+        built(23, "refreshed", refreshed)
 
 
 def check_path_identity(compiler: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="qq-workspace-path-identity-") as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         app, bridge, units = root / "apps/app", root / "libs/bridge", root / "libs/units"
         alt = root / "alt/units"
         for package in (app, bridge, units, alt):
@@ -239,8 +242,7 @@ def check_path_identity(compiler: Path) -> None:
             (package / "src/lib.qq").write_text(units_source)
         env = dict(os.environ, QQ_HOME=str(root / "home"), QQ_CACHE=str(root / "cache"),
                    QQ_STD=str(ROOT / "std"))
-        result = run(compiler, ["sync", "--json"], app, env)
-        assert result.returncode == 0 and not result.stderr, result
+        run(compiler, ["sync", "--json"], app, env)
         lock_path = root / "qq.lock"
         lock_text = lock_path.read_text()
         start = lock_text.index('name = "units"')
@@ -250,15 +252,14 @@ def check_path_identity(compiler: Path) -> None:
         locked_path = locked_source.removeprefix("path:")
         base = next((candidate for candidate in (root, app, bridge)
                      if (candidate / locked_path).resolve() == units.resolve()), None)
-        assert base is not None, (locked_source, units)
+        if base is None:
+            raise AssertionError((locked_source, units))
         alt_path = os.path.relpath(alt, base).replace(os.sep, "/")
         tampered = lock_text[:source_start] + f'source = "path:{alt_path}"' + lock_text[source_end + 1:]
-        assert tampered != lock_text
+        if tampered == lock_text:
+            raise AssertionError("expected a different path to an identical package")
         lock_path.write_text(tampered)
-        rejected = run(compiler, ["sync", "--locked", "--json"], app, env)
-        assert rejected.returncode == 1 and not rejected.stderr, rejected
-        assert rejected.stdout.strip() == '{"ok":false,"err":"drift:units"}', rejected.stdout
-        assert lock_path.read_text() == tampered, "locked path retarget changed the lock"
+        check_drift(compiler, app, env, root, lock_path.read_bytes(), bridge, units)
 
 
 def main() -> None:
@@ -266,7 +267,7 @@ def main() -> None:
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-workspace-targets-") as tmp:
-        ran = check(args.qq.resolve(), Path(tmp))
+        ran = check(args.qq.resolve(), Path(tmp).resolve())
     check_bundle_lock(args.qq.resolve())
     check_path_identity(args.qq.resolve())
     if ran:

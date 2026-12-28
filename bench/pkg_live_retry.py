@@ -48,27 +48,36 @@ def check_deferred_routes(qq: Path, seed: Path, root: Path, std: Path):
     (zeta_local / "missing.qq").write_text("value() int: 5\n")
     (src / "wrapper.qq").write_text("import zeta\nvalue() int: zeta.value()\n")
     good = run(qq, "sync", "--json")
-    assert good.returncode == 0 and json.loads(good.stdout)["n"] == 6, good
+    if good.returncode or json.loads(good.stdout)["n"] != 6:
+        raise AssertionError(good)
     alpha.rename(root / "alpha-offline")
     cache.rename(root / "cold")
     lock = workspace / "qq.lock"
     pins = lock.read_bytes()
     entry = src / "order_test.qq"
 
+    def unchanged():
+        if lock.read_bytes() != pins or (app / "qq.lock").exists() or cache.exists():
+            raise AssertionError("live test changed the lock or cache")
+
     def verify(imports, body, errors=(), absent=()):
         entry.write_text("".join(f"import {name}\n" for name in imports) +
                          f'test "shared leaf": assert({body})\n')
         for tool in qq, seed:
             result = run(tool, "test", "-t", "interp", "--json", "src/order_test.qq")
-            assert result.returncode == bool(errors), (imports, result)
+            if result.returncode != bool(errors):
+                raise AssertionError((imports, result))
             if errors:
                 positions = [result.stderr.find(error) for error in errors]
-                assert all(offset >= 0 for offset in positions) and positions == sorted(positions), result
-                assert not any(error in result.stderr for error in absent), result
+                if min(positions) < 0 or positions != sorted(positions):
+                    raise AssertionError(result)
+                if any(error in result.stderr for error in absent):
+                    raise AssertionError(result)
             else:
                 report = json.loads(result.stdout)
-                assert report["total"] == report["passed"] == 1 and not result.stderr, result
-            assert lock.read_bytes() == pins and not (app / "qq.lock").exists() and not cache.exists()
+                if report["total"] != 1 or report["passed"] != 1 or result.stderr:
+                    raise AssertionError(result)
+            unchanged()
 
     for helper in ("import leaf as locked_leaf\nvalue() int: locked_leaf.value()\n",
                    "value() int: leaf.value()\n"):
@@ -124,12 +133,16 @@ def check_deferred_routes(qq: Path, seed: Path, root: Path, std: Path):
     entry.write_text('import prefix_parse\nimport helper\nimport pending_parse\ntest "prefix": assert(true)\n')
     for tool in qq, seed:
         result = run(tool, "test", "-t", "interp", "--json", "src/order_test.qq")
-        assert result.returncode == 1, result
+        if result.returncode != 1:
+            raise AssertionError(result)
         prefix = result.stderr.find("prefix_parse.qq")
         drift = result.stderr.find("drift:alpha")
-        assert (0 <= prefix < drift if tool == qq else 0 <= drift < prefix), result
-        assert "pending_parse.qq" not in result.stderr, result
-        assert lock.read_bytes() == pins and not (app / "qq.lock").exists() and not cache.exists()
+        first, second = (prefix, drift) if tool == qq else (drift, prefix)
+        if not 0 <= first < second:
+            raise AssertionError(result)
+        if "pending_parse.qq" in result.stderr:
+            raise AssertionError(result)
+        unchanged()
 
     (leaf / "src/lib.qq").write_text('import "./inside"\nvalue() int: inside.shared_value()\n')
     (leaf / "src/inside.qq").write_text("pkg shared_value() int: 7\n")

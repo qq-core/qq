@@ -7,30 +7,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from pkg_mvs_fixture import ROOT, V, Project, manifest, package, run
+from pkg_vendor_cases import cache_output, cache_pinned, command, config, workspace_output
 from pkg_why_live_fixture import check_live_routes, check_offline_path_alias
 from seed_fixture import seed_copy
-from test_pkg_mvs import ROOT, V, Project, manifest, package, run
-
-
-def config(p, cold):
-    if not cold:
-        return p.config
-    # Each command starts independently, even if another one populated a cache.
-    base = Path(tempfile.mkdtemp(dir=p.base))
-    return dict(p.config, QQ_CACHE=str(base / "cache"), QQ_CACHE_DIR=str(base / "checks"))
-
-
-def command(p, *args, cwd=None, cold=False, fail="", tool=None):
-    before = p.snapshot()
-    result = run(tool or p.qq, args, cwd or p.app, config(p, cold))
-    if result.returncode != int(bool(fail)) or result.stderr:
-        raise AssertionError(result)
-    row = json.loads(result.stdout)
-    if row["ok"] != (not fail) or (fail and row["err"] != fail):
-        raise AssertionError((args, fail, row))
-    if before != p.snapshot():
-        raise AssertionError((args, "rewrote manifest or lock"))
-    return row
 
 
 def workspace(p):
@@ -49,6 +29,12 @@ def workspace(p):
     return ws
 
 
+def expect_path(p, path, **options):
+    row = command(p, "why", path[-1], **options)
+    if row != {"ok": True, "path": path}:
+        raise AssertionError(("dependency path", options, path, row))
+
+
 def why(p):
     ws = workspace(p)
     # Checkouts can disappear after sync. Explanations use only declarations and pins.
@@ -56,17 +42,18 @@ def why(p):
     p.sync(mid=V, common=V, sibling=V)
     p.registry.rename(p.base / "offline")
     p.cache.rename(p.base / "previous")
-    expected = {"ok": True, "path": ["mid", "common"]}
-    assert command(p, "why", "common", cwd=p.app / "src") == expected
-    assert command(p, "why", "common", cwd=ws) == {"ok": True, "path": ["common"]}
-    assert command(p, "why", "sibling", cwd=ws / "other") == {"ok": True, "path": ["sibling"]}
+    expected = ["mid", "common"]
+    expect_path(p, expected, cwd=p.app / "src")
+    expect_path(p, ["common"], cwd=ws)
+    expect_path(p, ["sibling"], cwd=ws / "other")
     command(p, "why", "sibling", fail="unreachable:sibling")
     command(p, "why", "absent", fail="not_found:absent")
     (ws / "other/qq.toml").write_text('name = "other"\n[dev-deps]\ngone = { path = "../gone" }\n')
-    assert command(p, "why", "common") == expected
+    expect_path(p, expected)
     result = subprocess.run([p.qq, "why", "common"], cwd=p.app, env=p.config,
                             capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0 and result.stdout == "mid -> common\n" and not result.stderr, result
+    if result.returncode or result.stdout != "mid -> common\n" or result.stderr:
+        raise AssertionError(("plain why output", result))
 
 
 def why_unlocked_target(p):
@@ -93,14 +80,14 @@ def why_unlocked_target(p):
             command(p, "why", name, cwd=member, fail=f"not_locked:{name}", tool=tool)
             command(p, "why", name, fail=f"not_found:{name}", tool=tool)
         command(p, "why", "absent", cwd=ws, fail="not_found:absent", tool=tool)
-        assert command(p, "why", "common", cwd=ws, tool=tool)["path"] == ["common"]
+        expect_path(p, ["common"], cwd=ws, tool=tool)
     offline_registry.rename(p.registry)
     offline_cache.rename(p.cache)
     offline_local.rename(local)
     p.sync(mid=V, common=V, sibling=V, local=V, extra_dev=V)
     for tool in tools:
-        assert command(p, "why", "local", cwd=ws, tool=tool)["path"] == ["local"]
-        assert command(p, "why", "extra_dev", cwd=member, tool=tool)["path"] == ["extra_dev"]
+        expect_path(p, ["local"], cwd=ws, tool=tool)
+        expect_path(p, ["extra_dev"], cwd=member, tool=tool)
 
 
 def why_transitive_unlocked_target(p):
@@ -124,7 +111,7 @@ def why_transitive_unlocked_target(p):
     tools = p.qq, forward
     for tool in tools:
         for cwd in member, ws:
-            assert command(p, "why", "local_leaf", cwd=cwd, tool=tool)["path"] == ["bridge", "local_leaf"]
+            expect_path(p, ["bridge", "local_leaf"], cwd=cwd, tool=tool)
         command(p, "why", "local_leaf", fail="unreachable:local_leaf", tool=tool)
 
     sections = p.lock.read_text().split("[[pkg]]\n")
@@ -140,7 +127,7 @@ def why_transitive_unlocked_target(p):
     for tool in tools:
         for cwd in member, ws:
             command(p, "why", "local_leaf", cwd=cwd, cold=True, fail="not_locked:local_leaf", tool=tool)
-            assert command(p, "why", "bridge", cwd=cwd, cold=True, tool=tool)["path"] == ["bridge"]
+            expect_path(p, ["bridge"], cwd=cwd, cold=True, tool=tool)
         command(p, "why", "local_leaf", cold=True, fail="not_found:local_leaf", tool=tool)
 
     member_doc.write_text(declaration.replace("../../bridge", "../../different"))
@@ -168,25 +155,26 @@ def why_stale_dev_route(p):
     p.registry.rename(p.base / "offline")
     p.cache.rename(p.base / "previous")
 
-    short = {"ok": True, "path": ["dev_anchor", "common"]}
-    alternate = {"ok": True, "path": ["runtime", "runtime_mid", "common"]}
-    assert command(p, "why", "common") == short
+    short = ["dev_anchor", "common"]
+    alternate = ["runtime", "runtime_mid", "common"]
+    expect_path(p, short)
     stale = dev.replace(f'"{V}"', '"^2.0.0"')
     p.doc.write_text(base + stale)
-    assert command(p, "why", "common") == alternate
-    assert command(p, "why", "common", cwd=ws) == short
+    expect_path(p, alternate)
+    expect_path(p, short, cwd=ws)
     command(p, "why", "dev_anchor", fail="drift:dev_anchor")
-    assert command(p, "why", "dev_anchor", cwd=ws)["path"] == ["dev_anchor"]
+    expect_path(p, ["dev_anchor"], cwd=ws)
 
     (other / "qq.toml").write_text(member + stale)
-    assert command(p, "why", "common", cwd=ws) == alternate
+    expect_path(p, alternate, cwd=ws)
     command(p, "why", "dev_anchor", cwd=ws, fail="drift:dev_anchor")
     command(p, "why", "common", cwd=other, fail="drift:dev_anchor")
     command(p, "why", "runtime_mid", cwd=other, fail="unreachable:runtime_mid")
 
     (other / "qq.toml").write_text(member + f'[deps]\nruntime = "{V}"\n')
-    assert command(p, "why", "dev_anchor", cwd=ws)["path"] == ["runtime", "runtime_mid", "dev_anchor"]
-    assert not (other / "qq.lock").exists()
+    expect_path(p, ["runtime", "runtime_mid", "dev_anchor"], cwd=ws)
+    if (other / "qq.lock").exists():
+        raise AssertionError(("unexpected member lock", other))
 
 
 def why_stale_local_route(p):
@@ -215,21 +203,23 @@ def why_stale_local_route(p):
     pinned = p.lock.read_text()
     (p.base / "checkout" / "driver").rename(p.base / "offline")
     p.cache.rename(p.base / "previous")
-    expected = {"ok": True, "path": ["driver", "leaf"]}
+    expected = ["driver", "leaf"]
     for cwd in (p.app, ws):
-        assert command(p, "why", "leaf", cwd=cwd, cold=True) == expected
+        expect_path(p, expected, cwd=cwd, cold=True)
     declare('path = "../.././checkout/driver"')
-    assert command(p, "why", "leaf", cold=True) == expected
+    expect_path(p, expected, cold=True)
 
     declare('path = "../../new"')
     command(p, "sync", "--locked", fail="drift:driver")
     for cwd in (p.app, ws):
         command(p, "why", "leaf", cwd=cwd, cold=True, fail="drift:driver")
-    assert p.lock.read_text() == pinned
+    if p.lock.read_text() != pinned:
+        raise AssertionError(("changed local route rewrote the lock", p.lock))
 
     # Origin comparisons need no network or cached checkout.
     source = 'source = "path:../checkout/driver"'
-    assert pinned.count(source) == 1, pinned
+    if pinned.count(source) != 1:
+        raise AssertionError(("expected one driver pin", source, pinned))
     for origin, valid, changed in (
         ('url:https://example.invalid/old.tgz', 'url = "https://example.invalid/old.tgz"',
          'url = "https://example.invalid/new.tgz"'),
@@ -238,7 +228,7 @@ def why_stale_local_route(p):
     ):
         p.lock.write_text(pinned.replace(source, f'source = "{origin}"'))
         declare(valid)
-        assert command(p, "why", "leaf", cold=True) == expected
+        expect_path(p, expected, cold=True)
         declare(changed)
         command(p, "why", "leaf", cold=True, fail="drift:driver")
 
@@ -249,11 +239,15 @@ def execute(p, cold=False, drift=False):
         result = subprocess.run([tool, "run", "-t", "interp", "src/main.qq"], cwd=p.app,
                                 env=config(p, cold), text=True, capture_output=True, timeout=30)
         if drift:
-            assert result.returncode == 1 and "common" in result.stderr, result
-            assert "vendor_drift:common" in result.stderr or "sha_mismatch" in result.stderr, result
+            if result.returncode != 1 or "common" not in result.stderr:
+                raise AssertionError(("expected a common package error", result))
+            if "vendor_drift:common" not in result.stderr and "sha_mismatch" not in result.stderr:
+                raise AssertionError(("expected a vendor checksum error", result))
         else:
-            assert result.returncode == 7 and not result.stdout and not result.stderr, result
-    assert before == p.snapshot()
+            if result.returncode != 7 or result.stdout or result.stderr:
+                raise AssertionError(("vendored program", result))
+    if before != p.snapshot():
+        raise AssertionError("running the program rewrote the manifest or lock")
 
 
 def empty_vendor(p):
@@ -261,12 +255,17 @@ def empty_vendor(p):
     paired = seed_copy(p.base / "empty-pair", p.qqc, forward_to=p.qq)
     for tool in p.qq, paired:
         result = command(p, "sync", tool=tool)
-        assert result == {"ok": True, "n": 0, "cached": 0, "fetched": 0}, result
-        assert not p.lock.exists()
+        if result != {"ok": True, "n": 0, "cached": 0, "fetched": 0}:
+            raise AssertionError(("empty sync", tool, result))
+        if p.lock.exists():
+            raise AssertionError(("empty sync created a lock", tool, p.lock))
         command(p, "why", "unit", fail="not_found:unit", tool=tool)
-        assert command(p, "vendor", tool=tool) == {"ok": True, "n": 0}
+        row = command(p, "vendor", tool=tool)
+        if row != {"ok": True, "n": 0}:
+            raise AssertionError(("empty vendor", tool, row))
         dest = p.app / "vendor"
-        assert not p.lock.exists() and dest.is_dir() and list(dest.iterdir()) == []
+        if p.lock.exists() or not dest.is_dir() or any(dest.iterdir()):
+            raise AssertionError(("expected only an empty vendor directory", tool, dest))
 
     for tool in p.qq, paired:
         for section in ("deps", "dev-deps"):
@@ -307,8 +306,11 @@ def vendor(p):
     if row != expected:
         raise AssertionError(row)
     dest = ws / "vendor"
-    assert {entry.name for entry in dest.iterdir()} == {"mid", "common", "sibling"}
-    assert not (p.app / "vendor").exists()
+    entries = {entry.name for entry in dest.iterdir()}
+    if entries != {"mid", "common", "sibling"}:
+        raise AssertionError(("workspace vendor contents", entries))
+    if (p.app / "vendor").exists():
+        raise AssertionError(("unexpected member vendor directory", p.app))
 
     def snapshot():
         return {path.relative_to(dest): (path.stat().st_mtime_ns, path.read_bytes())
@@ -318,15 +320,53 @@ def vendor(p):
     p.registry.rename(p.base / "offline")
     p.cache.rename(p.base / "previous")
     execute(p, cold=True)
-    assert command(p, "sync", "--locked", cold=True) == dict(expected, cached=3, fetched=0)
-    assert command(p, "pkg-verify", cold=True) == expected
-    assert command(p, "vendor", cwd=ws, cold=True) == expected
-    assert files == snapshot()
+    row = command(p, "sync", "--locked", cold=True)
+    if row != dict(expected, cached=3, fetched=0):
+        raise AssertionError(("offline locked sync", row))
+    row = command(p, "pkg-verify", cold=True)
+    if row != expected:
+        raise AssertionError(("offline verification", row))
+    row = command(p, "vendor", cwd=ws, cold=True)
+    if row != expected:
+        raise AssertionError(("repeated vendor", row))
+    if files != snapshot():
+        raise AssertionError("offline replay changed the vendor tree")
     (dest / "common/lib.qq").write_text("value() int: 9\n")
     changed = snapshot()
     execute(p, cold=True, drift=True)
     command(p, "vendor", cold=True, fail="vendor_drift:common")
-    assert changed == snapshot()
+    if changed != snapshot():
+        raise AssertionError("rejected vendor command changed the vendor tree")
+
+
+def recovered_pin(p):
+    # Only the surviving peer's leaf requires a replacement for the missing pin.
+    p.select(common=V)
+    p.sync(common=V)
+    p.cache.rename(p.base / "old-cache")
+    pkgs = p.registry / "pkgs"
+    (pkgs / f"common-{V}").rename(p.base / "old-common")
+    mid, bounds = "1.1.0", "^1.0.0"
+    package(p.registry, "east", west=mid, bridge=V, leaf=mid)
+    package(p.registry, "west", east=mid, bridge=V)
+    package(p.registry, "bridge", common=bounds, leaf=bounds)
+    package(p.registry, "leaf", common="1.5.0")
+    for name in ("east", "west", "leaf"):
+        package(p.registry, name, mid)
+    for name, child in (("west", "bridge"), ("bridge", "common")):
+        (pkgs / f"{name}-{V}/lib.qq").write_text(f"import {child}\nvalue() int: {child}.value()\n")
+    (pkgs / "common-1.5.0/lib.qq").write_text("value() int: 7\n")
+    p.select(east=bounds, west=bounds)
+    (p.app / "src/main.qq").write_text("import west\nmain() int: west.value()\n")
+    p.sync(east=mid, west=V, bridge=V, leaf=V, common="1.5.0")
+    command(p, "vendor")
+    p.registry.rename(p.base / "offline")
+    p.cache.rename(p.base / "previous")
+    expect_path(p, ["west", "bridge", "common"], cold=True)
+    row = command(p, "sync", "--locked", cold=True)
+    if row != {"ok": True, "n": 5, "cached": 5, "fetched": 0}:
+        raise AssertionError(("offline sync after replacing the missing pin", row))
+    execute(p, cold=True)
 
 
 def shared_pin(p):
@@ -341,18 +381,22 @@ def shared_pin(p):
     before = p.snapshot()
     for prefix in ("", "common="):
         result = run(p.qq, ["add", prefix + "common@>=1.5.0 <2.0.0"], p.app, p.config)
-        assert result.returncode == 1 and json.loads(result.stdout)["err"] == "no_range:common", result
-        assert before == p.snapshot()
+        if result.returncode != 1 or result.stderr or json.loads(result.stdout).get("err") != "no_range:common":
+            raise AssertionError(("unsatisfied shared pin", result))
+        if before != p.snapshot():
+            raise AssertionError("rejected add rewrote the manifest or lock")
     command(p, "vendor")
     p.registry.rename(p.base / "offline")
     p.cache.rename(p.base / "previous")
     # Exposing an already reachable package does not require a registry fetch.
     for args in (["--dry-run"], []):
         added = run(p.qq, ["add", f"common@>={V} <2.0.0", *args], p.app, config(p, True))
-        assert added.returncode == 0 and not added.stderr, added
-        assert json.loads(added.stdout)["pkgs"][0]["ver"] == V, added
-        if args:
-            assert before == p.snapshot()
+        if added.returncode or added.stderr:
+            raise AssertionError(("offline add", added))
+        if json.loads(added.stdout)["pkgs"][0]["ver"] != V:
+            raise AssertionError(("offline add changed the shared pin", V, added))
+        if args and before != p.snapshot():
+            raise AssertionError("dry run rewrote the manifest or lock")
     p.expect_lock(mid=V, common=V)
 
 
@@ -370,124 +414,14 @@ def aliases(p):
     command(p, "info", "second", fail="vendor_drift:second")
 
 
-def workspace_output(p):
-    # Build from a member whose local dependency contains the workspace.
-    for relative, allowed in (("suite", False), ("ignored/target/suite", True)):
-        p.select(f"{relative}/app")
-        ws = p.app.parent
-        library = ws.parent.parent if allowed else ws
-        source = p.app.relative_to(library)
-        p.lock = ws / "qq.lock"
-        p.config.update(QQ_CACHE=str(p.base / "outside-cache"), QQ_CACHE_DIR=str(p.base / "outside-checks"))
-        workspace = '[workspace]\nmembers=["app"]\n'
-        if library != ws:
-            ws.joinpath("qq.toml").write_text(workspace)
-        library.joinpath("qq.toml").write_text(manifest("suite", V, {}, workspace if library == ws else ""))
-        (p.app / "src/main.qq").write_text("main() int: 0\n")
-        dep = "/".join([".."] * len(source.parts))
-        p.doc.write_text(manifest("app", V, {"common": V}) + f'suite={{path="{dep}"}}\n')
-        p.sync(common=V, suite=V)
-        if not allowed:
-            command(p, "vendor", cwd=p.app / "src", fail="vendor_inside_source:suite")
-            assert not (ws / "vendor").exists()
-        else:
-            for _ in range(2):
-                assert command(p, "vendor", cwd=p.app / "src") == {"ok": True, "n": 2}
-            assert {entry.name for entry in (ws / "vendor").iterdir()} == {"common", "suite"}
-        command(p, "sync", "--locked", cwd=p.app / "src")
-
-
-def cache_output(p):
-    p.select()
-    p.doc.write_text('[deps]\nunits={path="../units"}\n')
-    (p.app / "src/main.qq").write_text("import units\nmain() int: units.value()\n")
-    units = p.base / "units"
-    units.mkdir()
-    (units / "qq.toml").write_text(manifest("units", V, {}))
-    (units / "lib.qq").write_text("value() int: 9\n")
-    for cache, error in (
-        (str(units / ".cache"), "cache_inside_source"),
-        (f"{units}/target//../leak", f"not_dir:{(units / 'target').as_posix()}"),
-        (f"{units}/.git///./../leak", f"not_dir:{(units / '.git').as_posix()}"),
-        ("../units/targeted/cache", "cache_inside_source"),
-    ):
-        p.config["QQ_CACHE"] = cache
-        p.cmd("sync", fail=error)
-        assert not (p.app / cache).exists()
-    for name in ("target", ".git", "targeted", "leak"):
-        assert not (units / name).exists()
-    sibling = p.base / "units-sibling"
-    p.config["QQ_CACHE"] = f"{sibling}/missing/../cache"
-    error = f"not_dir:{(sibling / 'missing').as_posix()}"
-    command(p, "cache", "dir", fail=error)
-    p.cmd("sync", fail=error)
-    assert not sibling.exists()
-    (sibling / "anchor").mkdir(parents=True)
-    p.config["QQ_CACHE"] = f"{sibling}/anchor//../cache"
-    p.sync(units=V)
-    assert (sibling / "cache/sha256").is_dir()
-    old = p.lock.read_bytes()
-    p.config["QQ_CACHE"] = str(units / "target/cache")
-    p.sync(units=V)
-    assert p.lock.read_bytes() == old
-    assert (units / "target/cache/sha256").is_dir()
-    p.config["QQ_CACHE"] = f"{units}/target//../leak"
-    p.cmd("sync", fail="cache_inside_source")
-    assert not (units / "leak").exists()
-
-
-def cache_pinned(p):
-    p.select(common=V)
-    p.sync(common=V)
-    p.registry.rename(p.base / "offline")
-    p.config["QQ_CACHE"] = f"{p.app}/src//../cache"
-    p.sync(common=V)
-    p.check()
-    p.config["QQ_CACHE"] = "cache"
-    p.check()
-    src = p.app / "src"
-    before = p.snapshot()
-    pin, = (p.cache / "sha256").iterdir()
-    for empty_base in (False, True):
-        cache = src / "cache"
-        if empty_base:
-            (cache / "sha256").mkdir(parents=True)
-        expected = f"missing:{(cache / 'sha256' / pin.name).as_posix()}" if empty_base else "cache_missing"
-        command(p, "sync", "--locked", cwd=src, fail=expected)
-        for tool in p.qq, p.qqc:
-            result = run(tool, ("check", "main.qq"), src, p.config)
-            assert result.returncode == 1 and not result.stderr, result
-            message = json.loads(result.stdout)["errors"][0]["msg"]
-            prefix, _, path_and_hint = message.partition("Searched package cache ")
-            assert "cache_missing" in prefix and path_and_hint, result
-            reported, length = json.JSONDecoder().raw_decode(path_and_hint)
-            if os.name == "nt":
-                reported = reported.removeprefix("\\\\?\\")
-            assert Path(reported) == cache, result
-            assert path_and_hint[length:] == ". Use an absolute QQ_CACHE when switching directories.", result
-        assert cache.exists() == empty_base
-    p.config["QQ_CACHE"] = str(p.cache)
-    for tool in p.qq, p.qqc:
-        result = run(tool, ("check", "main.qq"), src, p.config)
-        assert result.returncode == 0 and not result.stderr, result
-    assert p.snapshot() == before
-    if os.name != "nt":
-        alias = p.base / "linked-cache"
-        alias.symlink_to(p.cache, target_is_directory=True)
-        p.config["QQ_CACHE"] = str(alias)
-        command(p, "sync", fail=f"symlink:{alias}")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     parser.add_argument("--qqc", type=Path, default=ROOT / "target/release/qqc")
     args = parser.parse_args()
-    if not __debug__:
-        parser.error("package vendor checks require Python assertions")
     cases = (empty_vendor, why, why_unlocked_target, why_transitive_unlocked_target, why_stale_dev_route,
-             why_stale_local_route, check_live_routes, check_offline_path_alias, vendor, shared_pin, aliases,
-             workspace_output, cache_output, cache_pinned)
+             why_stale_local_route, check_live_routes, check_offline_path_alias, vendor, recovered_pin,
+             shared_pin, aliases, workspace_output, cache_output, cache_pinned)
     for case in cases:
         with tempfile.TemporaryDirectory(prefix="qq-vendor-") as d:
             project = Project(Path(d).resolve(), args.qq.resolve(), args.qqc.resolve())
