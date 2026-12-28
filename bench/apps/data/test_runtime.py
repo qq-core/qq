@@ -1,6 +1,6 @@
 """Bind the data preparation controls and all samples to one runtime."""
 from argparse import Namespace
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
@@ -80,6 +80,31 @@ class RuntimeTest(unittest.TestCase):
                 paths = [call.args[0] for call in libraries.call_args_list]
                 self.assertEqual(paths[:len(run.PROGRAMS) + 1],
                                  [work / "sample", *(work / "bin" / name for name in run.PROGRAMS)])
+
+
+class CheckHostTest(unittest.TestCase):
+    def test_linux_arm64_runs_smoke_checks_and_keeps_comparison_gate(self):
+        for machine in ("aarch64", "arm64"):
+            with (self.subTest(machine=machine),
+                  patch("run.platform.system", return_value="Linux"),
+                  patch("run.platform.machine", return_value=machine),
+                  patch.dict("run.os.environ", {}),
+                  patch.multiple(run, qq_build=DEFAULT, check=DEFAULT, prepare=DEFAULT, measure=DEFAULT) as stubs,
+                  redirect_stderr(StringIO()) as err):
+                programs = {"qq": {}}
+                stubs["qq_build"].return_value = programs, {}, {}
+                with patch("sys.argv", ["run.py", "check", "--qq", "/compiler/qq"]):
+                    run.main()
+                work, compiler = stubs["qq_build"].call_args.args
+                self.assertEqual(compiler, Path("/compiler/qq"))
+                stubs["check"].assert_called_once_with(work, programs)
+                for command in (["prepare", "work"], ["measure", "work", "--cpu", "12"]):
+                    with patch("sys.argv", ["run.py", *command]), self.assertRaises(SystemExit) as stop:
+                        run.main()
+                    self.assertEqual(stop.exception.code, 2)
+                self.assertEqual(err.getvalue().count("The pilot currently measures Linux x86-64"), 2)
+                stubs["prepare"].assert_not_called()
+                stubs["measure"].assert_not_called()
 
 
 if __name__ == "__main__":

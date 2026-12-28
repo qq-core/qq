@@ -219,7 +219,12 @@ def main():
     timing.add_argument("--rounds", type=int, default=BLOCK, help=f"positive multiple of {BLOCK} (default {BLOCK})")
     timing.add_argument("--json", type=Path, help="new output path, defaults to DIRECTORY/results.json")
     args = p.parse_args()
-    if platform.system() != "Linux" or platform.machine() != "x86_64":
+    linux = platform.system() == "Linux"
+    machine = platform.machine()
+    if args.command == "check":
+        if not linux or machine not in ("x86_64", "aarch64", "arm64"):
+            p.error("Checking qq-data requires Linux x86-64 or ARM64")
+    elif not linux or machine != "x86_64":
         p.error("The pilot currently measures Linux x86-64")
     os.environ["GOMAXPROCS"] = "1"
     if args.command == "measure":
