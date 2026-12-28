@@ -215,9 +215,13 @@ def fallible_move_cases(_target, _release=True):
     return [
         # Record callback creation (1) and argument evaluation (2). The call records (4) on success.
         # The closure closes (3) before defer (5) and any caller recovery (6).
-        ("caught error followed by success", Outcome(47, b"2\n23\n229\n11\n12435\n")),
+        # The deferred catch sums its own three words, then the owner closes (3).
+        # Caller recovery sees the three pending words unchanged and records (6).
+        ("caught error followed by success",
+         Outcome(47, b"2\n23\n229\n11\n12435\n4294967308\n44\n53\n")),
         ("caught error followed by propagation",
-         Outcome(47, b"2\n220\n9223372036854775815\n19\n220\n4294967303\n99\n12356\n")),
+         Outcome(47, b"2\n220\n9223372036854775815\n19\n220\n4294967303\n99\n12356\n"
+                     b"4294967308\n7\n9223372036854775819\n13\n99\n536\n")),
     ]
 
 
@@ -280,7 +284,7 @@ def main():
         for label, source, cases, functions, globals_ in (
             ("primary", SOURCE, primary_cases, 28, 2),
             ("typed", TYPED_OPTIONAL, typed_optional_cases, 7, 0),
-            ("fallible-move", FALLIBLE_MOVE, fallible_move_cases, 8, 1),
+            ("fallible-move", FALLIBLE_MOVE, fallible_move_cases, 11, 1),
         ):
             coverage = cutover(stage0, source, functions, globals_)
             if coverage != cutover(selfhost, source, functions, globals_):

@@ -1,5 +1,6 @@
 mut trace=0
 struct Mark: digit uint
+struct Row: left,middle,right uint
 Mark.close() uses state: trace=trace*10+digit
 
 advance(value,n uint) uint: if value+n>=9: 0 else: value+n+1
@@ -30,6 +31,20 @@ run_callback(n uint) uint!skip(uint) uses alloc state:
  defer: record(5)
  call_callback(make_callback(),callback_value(n)?)
 
+emit_row(n uint) uint!wide(Row):
+ if n!=1: fail wide(Row{7,0x8000_0000_0000_000b,13})
+ 41
+
+deferred_row() uint!side(Row): fail side(Row{1,0x1_0000_0009,2})
+
+relay_deferred(n uint) uint!wide(Row) uses io state:
+ mark=Mark{3}
+ defer:
+  record(5)
+  sum=deferred_row() !side(row): row.left+row.middle+row.right
+  print_u(sum)
+ emit_row(n)?+mark.digit
+
 main() int uses io alloc state:
  cap=Mark{6}
  f=move|n uint| {
@@ -50,5 +65,14 @@ main() int uses io alloc state:
   record(6)
   99
  print_u(out)
+ print_u(trace)
+ trace=0
+ row_out=relay_deferred(args_len()) !wide(row):
+  print_u(row.left)
+  print_u(row.middle)
+  print_u(row.right)
+  record(6)
+  99
+ print_u(row_out)
  print_u(trace)
  47
