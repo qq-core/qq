@@ -4,41 +4,38 @@
 import a64_gen.*; import a64_inl; import ast.*; import tys.*
 struct ScalarStore: ok, is_par bool, dst_e, val_e, sz, vty uint
 
-_unwrap_bi_memcpy(sm *Sema, sid uint) ?uint:
- st = &sm.ctx.stmts[sid]; if st.kind == SK_TRUST && st.b == 1: st = &sm.ctx.stmts[sm.ctx.ids[st.a]]
- if st.kind != SK_EXPR: return none
- ex = &sm.ctx.exprs[st.a]
- if ex.kind == EK_TRUST && ex.b == 1 { ts = &sm.ctx.stmts[sm.ctx.ids[ex.a]]; if ts.kind != SK_EXPR: return none; ex = &sm.ctx.exprs[ts.a] }
- if ex.kind != EK_CALL || ex.ival != 3: return none
- ci = &sm.einfo[ex.a]; if ci.rk != RK_BUILTIN || ci.r1 != BI_MEMCPY: return none
- ex.d
+pkg scalar_copy(sm *Sema,sid uint) ?uint:
+ st=&sm.ctx.stmts[sid];if st.kind==SK_TRUST&&st.b==1: st=&sm.ctx.stmts[sm.ctx.ids[st.a]]
+ if st.kind!=SK_EXPR: return none
+ ex=&sm.ctx.exprs[st.a]
+ if ex.kind==EK_TRUST&&ex.b==1 {st=&sm.ctx.stmts[sm.ctx.ids[ex.a]];if st.kind!=SK_EXPR: return none;ex=&sm.ctx.exprs[st.a]}
+ if ex.kind!=EK_CALL||ex.ival!=3: return none
+ ci=&sm.einfo[ex.a];if ci.rk!=RK_BUILTIN||ci.r1!=BI_MEMCPY: return none
+ st.a
 
 /// Matches a 1..2-stmt void fn doing `[w = val_e;] memcpy(dst_e, &w|&param, 1|2|4|8)`.
-match_scalar_store_fn(sm *Sema, fid uint) ScalarStore uses mem:
- f = sm.fns[fid]
- if f.recv != NO || f.ret != T_VOID || f.fallible || f.req_n != 0 || f.ens_n != 0 || f.par_n > 4 || drop_plan.fn_has_drops(sm, fid): return ScalarStore{}
- for pi..f.par_n { if !is_scalar(sm, sm.fparams[f.par_s + pi].ty): return ScalarStore{} }
- nodes = 0
- if f.body_n == 1 && f.nlocals == f.par_n:
-  args = _unwrap_bi_memcpy(sm, sm.ctx.ids[f.body_s]) else return ScalarStore{}
-  c = a64_opt.const_u64(sm, sm.ctx.cargs[args + 2].val); if !c.ok || !(c.v in 1,2,4,8): return ScalarStore{}
-  a0 = sm.ctx.cargs[args].val; a1 = sm.ctx.cargs[args + 1].val
-  slid = a64_inl.unwrap_loc_addr(sm, a1); if slid >= f.par_n: return ScalarStore{}
-  vty = sm.fparams[f.par_s + slid].ty; if sm.ty_size(vty) != c.v: return ScalarStore{}
-  if !a64_leaf.expr_ok(sm, a0, 0, 28, &nodes, false) || !a64_opt.is_call_free(sm, fid, a0): return ScalarStore{}
-  return ScalarStore{ok=true is_par=true dst_e=a0 val_e=slid sz=c.v vty=vty}
- if f.body_n == 2 && f.nlocals == f.par_n + 1:
-  sid0 = sm.ctx.ids[f.body_s]; s0 = sm.ctx.stmts[sid0]; si0 = sm.sinfo[sid0]
-  if s0.kind == SK_TRUST && s0.b == 1 { sid0 = sm.ctx.ids[s0.a]; s0 = sm.ctx.stmts[sid0]; si0 = sm.sinfo[sid0] }
-  if s0.kind != SK_ASSIGN || !si0.is_new || s0.b != AO_SET || si0.var_id != f.par_n || !is_scalar(sm, si0.var_ty): return ScalarStore{}
-  if !a64_leaf.expr_ok(sm, s0.c, 0, 28, &nodes, false) || !a64_opt.is_call_free(sm, fid, s0.c): return ScalarStore{}
-  args = _unwrap_bi_memcpy(sm, sm.ctx.ids[f.body_s + 1]) else return ScalarStore{}
-  c = a64_opt.const_u64(sm, sm.ctx.cargs[args + 2].val); if !c.ok || !(c.v in 1,2,4,8) || sm.ty_size(si0.var_ty) != c.v: return ScalarStore{}
-  a0 = sm.ctx.cargs[args].val; a1 = sm.ctx.cargs[args + 1].val
-  if a64_inl.unwrap_loc_addr(sm, a1) != f.par_n: return ScalarStore{}
-  if !a64_leaf.expr_ok(sm, a0, 0, 28, &nodes, false) || !a64_opt.is_call_free(sm, fid, a0): return ScalarStore{}
-  return ScalarStore{ok=true is_par=false dst_e=a0 val_e=s0.c sz=c.v vty=si0.var_ty}
- ScalarStore{}
+match_scalar_store_fn(sm *Sema,fid uint) ScalarStore uses mem:
+ f=sm.fns[fid]
+ if f.recv!=NO||f.ret!=T_VOID||f.fallible||f.req_n!=0||f.ens_n!=0||f.par_n>4||drop_plan.fn_has_drops(sm,fid): return ScalarStore{}
+ if !(f.body_n in 1,2)||f.nlocals!=f.par_n+f.body_n-1: return ScalarStore{}
+ for pi..f.par_n {if !is_scalar(sm,sm.fparams[f.par_s+pi].ty): return ScalarStore{}}
+ id=scalar_copy(sm,sm.ctx.ids[f.body_s+f.body_n-1]) else return ScalarStore{}
+ args=sm.ctx.exprs[id].d;c=a64_opt.const_u64(sm,sm.ctx.cargs[args+2].val)
+ if !c.ok||!(c.v in 1,2,4,8): return ScalarStore{}
+ src=a64_inl.unwrap_loc_addr(sm,sm.ctx.cargs[args+1].val) else return ScalarStore{}
+ if src.0>=f.nlocals||sm.ty_size(src.1)!=c.v: return ScalarStore{}
+ nodes=0;value=src.0
+ if f.body_n==2:
+  sid=sm.ctx.ids[f.body_s];st=sm.ctx.stmts[sid]
+  if st.kind==SK_TRUST&&st.b==1 {sid=sm.ctx.ids[st.a];st=sm.ctx.stmts[sid]}
+  si=sm.sinfo[sid]
+  if st.kind!=SK_ASSIGN||!si.is_new||st.b!=AO_SET||si.var_id!=f.par_n||src.0!=f.par_n||src.1!=si.var_ty||!is_scalar(sm,src.1): return ScalarStore{}
+  value=st.c
+  if !a64_leaf.expr_ok(sm,value,0,28,&nodes,false)||!a64_opt.is_call_free(sm,fid,value): return ScalarStore{}
+ elif src.1!=sm.fparams[f.par_s+src.0].ty: return ScalarStore{}
+ dst=sm.ctx.cargs[args].val
+ if !a64_leaf.expr_ok(sm,dst,0,28,&nodes,false)||!a64_opt.is_call_free(sm,fid,dst): return ScalarStore{}
+ ScalarStore{ok=true is_par=f.body_n==1 dst_e=dst val_e=value sz=c.v vty=src.1}
 
 /// Inlines a 1..2-stmt scalar-store `memcpy` leaf fn directly as a single `strb`/`strh`/`str w`/`str x`.
 try_inline_scalar_store(g *AGen, ex Expr, ei, ci ExprInfo) bool uses alloc mem:
@@ -48,58 +45,44 @@ try_inline_scalar_store(g *AGen, ex Expr, ei, ci ExprInfo) bool uses alloc mem:
  ss = match_scalar_store_fn(sm, fid); if !ss.ok: return false
  sv_tcur = g.tcur; sv_esp = g.esp; b_reg uint[4]; b_off uint[4]
  a64_inl.bind_inl_args(g, f, ex, ei, true, false, &b_reg, &b_off)
- sv = a64_inl.inl_push(g, fid, f.par_n, 0, 0, sv_esp, sv_tcur, &b_off, &b_reg)
- vr = 0; vsl = 0
- if ss.is_par:
-  vr = g.loc_reg[ss.val_e]; if vr == 0: vsl = g.loc_off[ss.val_e]
- else:
-  ve = sm.ctx.exprs[ss.val_e]
-  if sm.tys[ss.vty].kind == K_INT && ve.kind == EK_CAST && sm.tys[sm.einfo[ve.b].ty].kind == K_INT && sm.ty_size(sm.einfo[ve.b].ty) >= ss.sz:
-   vr = a64_reg.pinned_of(g, ve.b)
-  if vr == 0 && sm.einfo[ss.val_e].ty == ss.vty: vr = a64_reg.pinned_of(g, ss.val_e)
-  if vr == 0:
-   p0 = g.a.pos(); a64_expr.emit_coerce(g, ss.val_e, ss.vty, 0)
-   if g.esp < g.esp_lim { vr = 9 + g.esp; g.esp++; a64_opt3.mov_from_x0(&g.a, vr, p0) }
-   else { vsl = alloc_tmp(g, 8); st_fp_scalar(g, 0, vsl, ss.vty) }
- de = sm.ctx.exprs[ss.dst_e]; done = false
- if de.kind == EK_BINARY && de.a == BO_ADD && sm.tys[sm.einfo[de.b].ty].kind == K_PTR && sm.tys[sm.einfo[de.c].ty].kind == K_INT && sm.tys[sm.einfo[de.c].ty].a == 64:
-  pr = a64_reg.pinned_read(g, de.b); or_ = a64_reg.pinned_read(g, de.c)
-  if pr != 0 && or_ != 0:
-   if vr == 0 { ld_fp_scalar(g, 16, vsl, ss.vty); vr = 16 }
-   sc = if ss.sz == 8: 3 elif ss.sz == 4: 2 elif ss.sz == 2: 1 else: 0
-   g.a.emit((sc << 30) | 0x38206800 | (or_ << 16) | (pr << 5) | vr); done = true
- if !done:
-  a64_expr.emit_val(g, ss.dst_e, 0)
-  if vr == 0 { ld_fp_scalar(g, 16, vsl, ss.vty); vr = 16 }
-  st_scalar(g, vr, 0, ss.vty)
+ sv=a64_inl.inl_push(g,fid,f.nlocals,0,0,sv_esp,sv_tcur,&b_off,&b_reg)
+ // Only a fully bound address can skip materializing the copied local.
+ de=sm.ctx.exprs[ss.dst_e];base=0;index=0
+ if de.kind==EK_BINARY&&de.a==BO_ADD&&sm.tys[sm.einfo[de.b].ty].kind==K_PTR&&sm.tys[sm.einfo[de.c].ty].kind==K_INT&&sm.tys[sm.einfo[de.c].ty].a==64:
+  base=a64_reg.pinned_read(g,de.b);index=a64_reg.pinned_read(g,de.c)
+ lid=if ss.is_par: ss.val_e else: f.par_n
+ vr=g.loc_reg[lid]
+ if !ss.is_par:
+  v=sm.ctx.exprs[ss.val_e]
+  if base!=0&&index!=0&&v.kind==EK_CAST&&sm.einfo[ss.val_e].ty==ss.vty&&sm.tys[ss.vty].kind==K_INT:
+   ty=sm.einfo[v.b].ty;if sm.tys[ty].kind==K_INT&&sm.ty_size(ty)>=ss.sz: vr=a64_reg.pinned_of(g,v.b)
+  if vr==0 {a64_inl.emit_inl_loc(g,lid,ss.val_e,ss.vty,true);vr=g.loc_reg[lid]}
+ if base==0||index==0: a64_expr.emit_val(g,ss.dst_e,0)
+ if vr==0 {vr=16;ld_fp_scalar(g,vr,g.loc_off[lid],ss.vty)}
+ if base!=0&&index!=0: g.a.str_reg(vr,base,index,ss.sz,false)
+ else: st_scalar(g,vr,0,ss.vty)
  a64_inl.inl_pop(g, &sv); true
 
-_is_cold_call_s(sm *Sema, cur_fn, fid, sid uint, nodes *uint) bool:
- st = sm.ctx.stmts[sid]; if st.kind != SK_EXPR: return false
- ex = sm.ctx.exprs[st.a]; ei = sm.einfo[st.a]
- if ex.kind != EK_CALL || ei.fallible || ei.ty != T_VOID || ei.rk == RK_PUSH_FSTR || drop_plan.has_temp(sm, st.a) || drop_plan.expr_acts(sm, st.a).1 != 0 || fstr.has_view(sm, ex): return false
- ci = sm.einfo[ex.a]; if (ci.rk != RK_FN && ci.rk != RK_METHOD) || ci.r1 == fid || ci.r1 == cur_fn: return false
- cf = sm.fns[ci.r1]; if cf.fallible || cf.ret != T_VOID: return false
- if ci.rk == RK_METHOD && ci.r2 == 0:
-  rb = sm.ctx.exprs[ex.a].a
-  if !a64_leaf.expr_ok(sm, rb, 0, 36, nodes, false) || !a64_opt.is_call_free(sm, fid, rb): return false
+_inline_call(sm *Sema,cur_fn,fid,sid uint,nodes *uint,cold bool) bool:
+ st=&sm.ctx.stmts[sid];if st.kind!=SK_EXPR: return false
+ id=st.a;ex=sm.ctx.exprs[id];ei=&sm.einfo[id]
+ if ex.kind!=EK_CALL||ei.fallible||ei.ty!=T_VOID||(cold&&ei.rk==RK_PUSH_FSTR): return false
+ if drop_plan.has_temp(sm,id)||drop_plan.expr_acts(sm,id).1!=0||fstr.has_view(sm,ex): return false
+ ci=sm.einfo[ex.a]
+ if !cold&&ci.rk==RK_BUILTIN&&ci.r1==BI_MEMCPY&&ex.ival==3:
+  c=a64_opt.const_u64(sm,sm.ctx.cargs[ex.d+2].val)
+  return c.ok&&(c.v in 1,2,4,8)&&a64_opt.is_call_free(sm,fid,sm.ctx.cargs[ex.d].val)&&a64_opt.is_call_free(sm,fid,sm.ctx.cargs[ex.d+1].val)
+ if ci.r1==fid||ci.r1==cur_fn||!(ci.rk in RK_FN,RK_METHOD): return false
+ if cold:
+  cf=&sm.fns[ci.r1];if cf.fallible||cf.ret!=T_VOID: return false
+  if ci.rk==RK_METHOD&&ci.r2==0:
+   rb=sm.ctx.exprs[ex.a].a
+   if !a64_leaf.expr_ok(sm,rb,0,36,nodes,false)||!a64_opt.is_call_free(sm,fid,rb): return false
+ elif ci.rk!=RK_FN||ex.ival!=sm.fns[ci.r1].par_n||!match_scalar_store_fn(sm,ci.r1).ok: return false
  for i..ex.ival:
-  av = sm.ctx.cargs[ex.d + i].val
-  if !a64_leaf.expr_ok(sm, av, 0, 36, nodes, false) || !a64_opt.is_call_free(sm, fid, av): return false
+  av=sm.ctx.cargs[ex.d+i].val
+  if !a64_leaf.expr_ok(sm,av,0,36,nodes,false)||!a64_opt.is_call_free(sm,fid,av): return false
  true
-
-_is_hot_store_s(sm *Sema, cur_fn, fid, sid uint, nodes *uint) bool:
- st = sm.ctx.stmts[sid]; if st.kind != SK_EXPR: return false
- ex = sm.ctx.exprs[st.a]; ei = sm.einfo[st.a]
- if ex.kind != EK_CALL || ei.fallible || ei.ty != T_VOID || drop_plan.has_temp(sm, st.a) || drop_plan.expr_acts(sm, st.a).1 != 0 || fstr.has_view(sm, ex): return false
- ci = sm.einfo[ex.a]
- if ci.rk == RK_FN && ci.r1 != fid && ci.r1 != cur_fn && ex.ival == sm.fns[ci.r1].par_n && match_scalar_store_fn(sm, ci.r1).ok:
-  for i..ex.ival { av = sm.ctx.cargs[ex.d + i].val; if !a64_leaf.expr_ok(sm, av, 0, 36, nodes, false) || !a64_opt.is_call_free(sm, fid, av): return false }
-  return true
- if ci.rk == RK_BUILTIN && ci.r1 == BI_MEMCPY && ex.ival == 3:
-  c = a64_opt.const_u64(sm, sm.ctx.cargs[ex.d + 2].val); if !c.ok || !(c.v in 1,2,4,8): return false
-  return a64_opt.is_call_free(sm, fid, sm.ctx.cargs[ex.d].val) && a64_opt.is_call_free(sm, fid, sm.ctx.cargs[ex.d + 1].val)
- false
 
 _scan_cold_blk(sm *Sema, cur_fn, fid, s, n, par_n, dep uint, nl, nodes, cold_cnt, scnt *uint) bool:
  for k..n:
@@ -114,10 +97,10 @@ _scan_cold_blk(sm *Sema, cur_fn, fid, s, n, par_n, dep uint, nl, nodes, cold_cnt
    d = sm.ctx.ifs[st.a]
    if d.has_bind || d.el_n != 0 || d.eb_n != 0 || d.th_n != 1: return false
    if !a64_leaf.expr_ok(sm, d.cond, 0, 36, nodes, false) || !a64_opt.is_call_free(sm, fid, d.cond): return false
-   if !_is_cold_call_s(sm, cur_fn, fid, sm.ctx.ids[d.th_s], nodes): return false
+   if !_inline_call(sm,cur_fn,fid,sm.ctx.ids[d.th_s],nodes,true): return false
    *cold_cnt += 1
   elif a64_leaf.mut_stmt(sm, fid, sid, par_n, nl, nodes): continue
-  elif _is_hot_store_s(sm, cur_fn, fid, sid, nodes): continue
+  elif _inline_call(sm,cur_fn,fid,sid,nodes,false): continue
   else: return false
  true
 

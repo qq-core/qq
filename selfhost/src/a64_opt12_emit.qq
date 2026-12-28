@@ -84,7 +84,7 @@ pkg try_emit_store_combine12(g *AGen, s, i, n uint) uint uses alloc mem:
   vr=0
  eff_d=if idx_adj: 0 else: min_d
  if ir!=0&&eff_d==0:
-  g.a.emit(((if width==8: 3 elif width==4: 2 else: 1) <<30)|0x38206800|(ir <<16)|(br <<5)|vr)
+  g.a.str_reg(vr,br,ir,width,false)
  else:
   if ir!=0 {g.a.add(14,br,ir);br=14}
   if eff_d <=width * 4095&&(eff_d & (width - 1))==0: g.a.str_uoff(vr,br,width,eff_d)

@@ -1,0 +1,16 @@
+_copy(p *byte,off uint) uses mem:
+ w=off+1
+ memcpy(p+w,&w,8)
+
+_narrow(p *byte,off uint) uses mem:
+ w=off as u16
+ memcpy(p+((w as uint)&7)+(((w as uint)>>16)&7),&w,2)
+
+_caller(p *byte,off,other uint) uses mem:
+ _copy(p,off)
+ _narrow(p+16,off+(other<<16))
+
+test "a scalar copy uses its own local for both operands":
+ data byte[32]
+ trust {_caller(&data[0],2,6)}
+ assert(data[3]==3&&data[6]==0&&data[18]==2&&data[22]==0&&data[24]==0)

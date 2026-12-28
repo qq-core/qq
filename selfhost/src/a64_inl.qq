@@ -3,21 +3,22 @@ import a64_gen.*; import a64_inl_cold; import a64_opt15; import a64_opt16; impor
 struct BitCopy: ok bool, dlid, slid, dty, sz uint
 struct InlSave: len, fn_id, self_off, self_reg, sp_n, tco, acc, keep, esp, tcur uint, ty, off, reg uint[8], np byte[8]
 
-unwrap_loc_addr(sm *Sema, eid uint) uint:
- cur = eid; for _s..2 { ex = sm.ctx.exprs[cur]; if ex.kind == EK_CAST { cur = ex.b } else { break } }
- ex = sm.ctx.exprs[cur]; if ex.kind != EK_ADDROF: return NO
- ae = sm.ctx.exprs[ex.a]; aei = sm.einfo[ex.a]; if ae.kind == EK_IDENT && aei.rk == RK_LOCAL: aei.r1 else: NO
-match_scalar_memcpy(sm *Sema, ex Expr) BitCopy:
- if ex.kind != EK_CALL || ex.ival != 3: return BitCopy{}
- ci = sm.einfo[ex.a]; if ci.rk != RK_BUILTIN || ci.r1 != BI_MEMCPY: return BitCopy{}
- c = a64_opt.const_u64(sm, sm.ctx.cargs[ex.d + 2].val); if !c.ok || (c.v != 4 && c.v != 8): return BitCopy{}
- a0 = sm.ctx.cargs[ex.d].val; a1 = sm.ctx.cargs[ex.d + 1].val
- dlid = unwrap_loc_addr(sm, a0); slid = unwrap_loc_addr(sm, a1); if dlid == NO || slid == NO || dlid == slid: return BitCopy{}
- d0 = a0; for _s..2 { if sm.ctx.exprs[d0].kind == EK_CAST { d0 = sm.ctx.exprs[d0].b } else { break } }
- s0 = a1; for _s..2 { if sm.ctx.exprs[s0].kind == EK_CAST { s0 = sm.ctx.exprs[s0].b } else { break } }
- dty = sm.einfo[sm.ctx.exprs[d0].a].ty; sty = sm.einfo[sm.ctx.exprs[s0].a].ty; dk = sm.tys[dty].kind; sk = sm.tys[sty].kind
- if (dk != K_INT && dk != K_FLOAT) || (sk != K_INT && sk != K_FLOAT) || sm.ty_size(dty) != c.v || sm.ty_size(sty) != c.v: return BitCopy{}
- BitCopy{ok=true dlid=dlid slid=slid dty=dty sz=c.v}
+unwrap_loc_addr(sm *Sema,eid uint) ?(uint,uint):
+ cur=eid
+ for _s..2:
+  ex=sm.ctx.exprs[cur];if ex.kind!=EK_CAST: break
+  if !a64_reg.is_noop_cast(sm,sm.einfo[ex.b].ty,sm.einfo[cur].ty): return none
+  cur=ex.b
+ ex=&sm.ctx.exprs[cur];if ex.kind!=EK_ADDROF: return none
+ v=&sm.einfo[ex.a];if sm.ctx.exprs[ex.a].kind!=EK_IDENT||v.rk!=RK_LOCAL: return none
+ (v.r1,v.ty)
+match_scalar_memcpy(sm *Sema,ex Expr) BitCopy:
+ c=a64_opt.const_u64(sm,sm.ctx.cargs[ex.d+2].val);if !c.ok||!(c.v in 4,8): return BitCopy{}
+ dst=unwrap_loc_addr(sm,sm.ctx.cargs[ex.d].val) else return BitCopy{}
+ src=unwrap_loc_addr(sm,sm.ctx.cargs[ex.d+1].val) else return BitCopy{}
+ if dst.0==src.0||!(sm.tys[dst.1].kind in K_INT,K_FLOAT)||!(sm.tys[src.1].kind in K_INT,K_FLOAT): return BitCopy{}
+ if sm.ty_size(dst.1)!=c.v||sm.ty_size(src.1)!=c.v: return BitCopy{}
+ BitCopy{ok=true dlid=dst.0 slid=src.0 dty=dst.1 sz=c.v}
 is_bitcast_fn(sm *Sema, fid uint) bool:
  f = sm.fns[fid]; if f.recv != NO || f.par_n != 1 || f.body_n != 3 || f.fallible || f.req_n != 0 || f.ens_n != 0 || f.ret_lid != NO: return false
  pt = sm.fparams[f.par_s].ty; rt = f.ret; pk = sm.tys[pt].kind; rk = sm.tys[rt].kind; sz = sm.ty_size(pt)
@@ -25,15 +26,15 @@ is_bitcast_fn(sm *Sema, fid uint) bool:
  sid0 = sm.ctx.ids[f.body_s]; s0 = sm.ctx.stmts[sid0]; if s0.kind != SK_ASSIGN || !sm.sinfo[sid0].is_new || s0.b != AO_SET: return false
  ae0 = sm.ctx.exprs[s0.a]; aei0 = sm.einfo[s0.a]; rk0 = sm.ctx.exprs[s0.c].kind
  if ae0.kind != EK_IDENT || aei0.rk != RK_LOCAL || aei0.r1 == 0 || aei0.ty != rt || !(rk0 in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR): return false
- dlid = aei0.r1; s1 = sm.ctx.stmts[sm.ctx.ids[f.body_s + 1]]; if s1.kind == SK_TRUST && s1.b == 1: s1 = sm.ctx.stmts[sm.ctx.ids[s1.a]]
- if s1.kind != SK_EXPR: return false
- e1 = sm.ctx.exprs[s1.a]; if e1.kind == EK_TRUST && e1.b == 1 { ts = sm.ctx.stmts[sm.ctx.ids[e1.a]]; if ts.kind != SK_EXPR: return false; e1 = sm.ctx.exprs[ts.a] }
- bc = match_scalar_memcpy(sm, e1); if !bc.ok || bc.dlid != dlid || bc.slid != 0 || bc.sz != sz: return false
+ copy=a64_inl_cold.scalar_copy(sm,sm.ctx.ids[f.body_s+1]) else return false
+ bc=match_scalar_memcpy(sm,sm.ctx.exprs[copy])
+ if !bc.ok||bc.dlid!=aei0.r1||bc.slid!=0||bc.sz!=sz: return false
  s2 = sm.ctx.stmts[sm.ctx.ids[f.body_s + 2]]; if s2.kind != SK_EXPR && (s2.kind != SK_RETURN || s2.a == NO): return false
- sm.ctx.exprs[s2.a].kind == EK_IDENT && sm.einfo[s2.a].rk == RK_LOCAL && sm.einfo[s2.a].r1 == dlid
+ bk_util.is_local(sm,s2.a,aei0.r1)
 
 try_emit_bitcopy(g *AGen, ex Expr) bool uses alloc mem:
- bc = match_scalar_memcpy(g.sm, ex); if !bc.ok || is_sp_param(g, bc.dlid) || is_sp_param(g, bc.slid) || is_ptr_param(g, bc.dlid) || is_ptr_param(g, bc.slid): return false
+ bc=match_scalar_memcpy(g.sm,ex)
+ if !bc.ok||is_sp_param(g,bc.dlid)||is_sp_param(g,bc.slid)||is_ptr_param(g,bc.dlid)||is_ptr_param(g,bc.slid): return false
  r = g.loc_reg[bc.dlid]; tr = if r != 0: r else: 16; ld_loc(g, tr, bc.slid, if bc.sz == 8: T_U64 else: T_U32)
  if r != 0 { if bc.sz == 4 { if g.sm.is_signed(bc.dty): g.a.sxtw(r, r) else: g.a.mov32(r, r) } } else { st_fp_scalar(g, 16, g.loc_off[bc.dlid], bc.dty) }; true
 inl_push(g *AGen, fid, nloc, new_self, new_sreg, sv_esp, sv_tcur uint, b_off, b_reg *uint[4]) InlSave uses alloc mem:

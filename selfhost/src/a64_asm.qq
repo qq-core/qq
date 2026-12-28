@@ -275,17 +275,12 @@ Asm.ldr_uoff(rt, rn, w, off uint) uses alloc:
 Asm.str_uoff(rt, rn, w, off uint) uses alloc:
  s = if w == 8: 3 elif w == 4: 2 elif w == 2: 1 else: 0
  emit((s << 30) | 0x39000000 | (((off >> s) & 0xfff) << 10) | (rn << 5) | rt)
-Asm.ldr_reg(rt, rn, rm, w uint) uses alloc:
- s = if w == 8: 3 elif w == 4: 2 elif w == 2: 1 else: 0
- sc = if s > 0: 1 else: 0
- emit((s << 30) | 0x38606800 | (rm << 16) | (sc << 12) | (rn << 5) | rt)
-Asm.ldr_reg_u(rt, rn, rm, w uint) uses alloc:
- s = if w == 8: 3 elif w == 4: 2 elif w == 2: 1 else: 0
- emit((s << 30) | 0x38606800 | (rm << 16) | (rn << 5) | rt)
-Asm.str_reg(rt, rn, rm, w uint) uses alloc:
- s = if w == 8: 3 elif w == 4: 2 elif w == 2: 1 else: 0
- sc = if s > 0: 1 else: 0
- emit((s << 30) | 0x38206800 | (rm << 16) | (sc << 12) | (rn << 5) | rt)
+Asm._indexed(op,rt,rn,rm,w uint,scaled bool) uses alloc:
+ s=if w==8: 3 elif w==4: 2 elif w==2: 1 else: 0
+ emit(op|(s<<30)|(rm<<16)|((scaled&&s!=0) as uint<<12)|(rn<<5)|rt)
+Asm.ldr_reg(rt,rn,rm,w uint) uses alloc: _indexed(0x38606800,rt,rn,rm,w,true)
+Asm.ldr_reg_u(rt,rn,rm,w uint) uses alloc: _indexed(0x38606800,rt,rn,rm,w,false)
+Asm.str_reg(rt,rn,rm,w uint,scaled bool=true) uses alloc: _indexed(0x38206800,rt,rn,rm,w,scaled)
 Asm.ldr_reg_lsl3(rt, rn, rm uint) uses alloc: emit(0xf8607800 | (rm << 16) | (rn << 5) | rt)
 Asm.str_reg_lsl3(rt, rn, rm uint) uses alloc: emit(0xf8207800 | (rm << 16) | (rn << 5) | rt)
 Asm.ldur(rt, rn uint, off int) uses alloc: emit(0xf8400000 | (((off as uint) & 0x1ff) << 12) | (rn << 5) | rt)
