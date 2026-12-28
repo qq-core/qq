@@ -114,7 +114,7 @@ _emit_body(sm *tys.Sema,entry uint,release,is_test,is_raw,unchecked,is_linux boo
  a64_intrinsic.emit_helpers(&g)
  if g.a.has_inline&&!g.has_err&&!g.a.overflow: a64_opt6.resolve_inline(&g.a)
  r.close()
- if init_fix != NO: g.a.words[init_fix] = encode_bl((g.init_pos as int) - (init_fix as int))
+ if init_fix!=NO: g.a.patch_branch(init_fix,(g.init_pos as int)-(init_fix as int),false)
  g
 
 emit_macho_ex(sm *tys.Sema,entry uint,release,is_test,unchecked bool,

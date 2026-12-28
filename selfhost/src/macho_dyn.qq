@@ -8,8 +8,7 @@ _FLAT=0xfffe
 
 _branch(a *Asm,idx,target uint,tail bool):
  diff=(target as int)-(idx as int)
- a.chk26(diff)
- a.words[idx]=if tail: encode_b(diff) else: encode_bl(diff)
+ a.patch_branch(idx,diff,tail)
 
 _stub(a *Asm,idx,stubs uint,slot ?uint,tail bool):
  si=slot else {a.overflow=true;return}
