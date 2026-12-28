@@ -239,7 +239,7 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
   fl|=FL_PRIORITY;push_u32_be(&pay,dep|(if hp.excl: 0x8000_0000 else: 0));pay.push_byte(hp.weight)
  restore=!c.nonblock
  if restore: c.set_nonblock(true)?
- io_failed=false;defer {_finish_io(&c,restore,io_failed)}
+ io_failed=false;defer {_rx.release_idle();_finish_io(&c,restore,io_failed)}
  dead=true
  conn_win int=peer_conn_win as int;stream_win int=peer_init_win as int
  nf=0;goaway=_MAX_WIN+1 // The maximum 31-bit ID is a valid graceful shutdown limit.
@@ -333,7 +333,9 @@ H2Conn.send_timeout(cfg *H2Config,r *H2Req,max_body uint,timeout_ms int) H2Resp!
    dp.len<=max_body-resp.body.len else limit
    if has_cl&&resp.body.len+dp.len>cl_val: fail badh2
    if resp.body.cap==0&&(f.flags&FL_PADDED)==0: resp.body=f.payload.take()
-   else: resp.body.push(dp)
+   else:
+    resp.body.push(dp)
+    _rx.recycle(&f.payload)
    got_end=(f.flags&FL_END_STREAM)!=0
   elif f.ftype in FT_HEADERS,FT_CONT:
    if f.ftype==FT_HEADERS&&got_hdr&&resp.status in 204,304: fail badh2

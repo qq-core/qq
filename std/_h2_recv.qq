@@ -31,9 +31,23 @@ Reader._length(max_frame uint) uint!badh2:
  n
 
 Reader._small(n uint) uses alloc:
- if payload.len!=n:
+ if payload.len==n: return
+ if n>0&&n<=payload.cap:
+  payload.truncate(n)
+  append_zeroes(&payload,n-payload.len)
+ else:
   payload.close()
   payload=str.repeat("\x00",n)
+
+// _take leaves the slot empty. Retain only default-size frame storage.
+pkg Reader.recycle(b *str.Buf) uses alloc:
+ if b.cap>0&&b.cap<=_CHUNK:
+  payload.close()
+  payload=b.take()
+
+// Only storage with bytes from the pending frame needs to live past a request.
+pkg Reader.release_idle() uses alloc:
+ if received==0: payload.close()
 
 Reader._take() (byte,byte,word,str.Buf):
  sid=_stream_id(header[..])
@@ -69,6 +83,7 @@ Reader._ready_header(c *net.TcpStream,dl uint) bool!net|eof uses io net:
 
 // Wait for payload bytes before reserving the first large read window.
 Reader._prime(c *net.TcpStream,n,dl uint,wait bool) bool!net|eof uses alloc io net:
+ if received==0: payload.clear()
  chunk byte[_CHUNK]
  while received<_CHUNK:
   want=_CHUNK-received
@@ -278,3 +293,69 @@ test "H2 Reader waits for a staged payload under the original deadline":
  _,_,_,pay=reader.next(&rx,16384,end) !net {expired=true;(0 as byte,0 as byte,0 as word,str.Buf{})}
  assert(expired&&clock_ns()>=end&&!rx.open&&reader.partial())
  pay.close();tx.close();rx.close()
+
+test "H2 Reader releases idle storage and preserves a partial payload":
+ tx,rx=_pair()?
+ reader=Reader{}
+ dl=net.deadline_after(2000)?
+ _=tx.write_str_deadline(_ping,dl)?
+ _,_,_,pay=reader.next(&rx,16384,dl)?
+ reader.recycle(&pay)
+ assert(pay.cap==0&&reader.payload.len==8&&!reader.partial())
+ _=tx.write_str_deadline("\x00\x00\x08\x06\x00\x00\x00\x00\x00new",dl)?
+ while reader.received<3:
+  assert(rx.poll_read(net.deadline_remaining(dl)))
+  assert(reader.try_next(&rx,16384,dl)?==none&&reader.partial())
+ reader.release_idle()
+ assert(reader.payload.len==8&&reader.received==3)
+ _=tx.write_str_deadline("frame",dl)?
+ kind,_,_,complete=reader.next(&rx,16384,dl)?
+ assert(kind==6&&complete.as_str()=="newframe"&&!reader.partial())
+ reader.recycle(&complete)
+ _=tx.write_str_deadline(_ping[..9],dl)?
+ assert(rx.poll_read(net.deadline_remaining(dl)))
+ ty,id=reader.try_head(&rx,_CHUNK,dl)? else {trap()}
+ assert(ty==6&&id==0&&reader.partial()&&reader.received==0)
+ reader.release_idle()
+ assert(reader.payload.cap==0)
+ _=tx.write_str_deadline(_ping[9..],dl)?
+ _,_,_,after=reader.next(&rx,_CHUNK,dl)?
+ assert(after.as_str()=="pingbody"&&!reader.partial())
+
+test "H2 Reader keeps a large frame separate from recycled storage":
+ tx,rx=_pair()?
+ reader=Reader{}
+ dl=net.deadline_after(2000)?
+ _=tx.write_str_deadline(_ping,dl)?
+ _,_,_,prev=reader.next(&rx,_CHUNK,dl)?
+ reader.recycle(&prev)
+ assert(reader.payload.as_str()=="pingbody")
+ _=tx.write_str_deadline("\x00\x40\x01\x00\x01\x00\x00\x00\x01new",dl)?
+ while reader.received<3:
+  assert(rx.poll_read(net.deadline_remaining(dl)))
+  assert(reader.try_next(&rx,32768,dl)?==none)
+ reader.release_idle()
+ assert(reader.payload.as_str()=="new"&&reader.received==3)
+ rest=str.repeat("z",_CHUNK-2)
+ _=tx.write_str_deadline(rest.as_str(),dl)?
+ ty,fl,id,body=reader.next(&rx,32768,dl)?
+ assert(ty==0&&fl==1&&id==1&&body.len==_CHUNK+1)
+ assert(body.as_str()[..3]=="new"&&body.as_str()[3..]==rest.as_str())
+
+test "H2 Reader reuses capacity across different small frame sizes":
+ tx,rx=_pair()?
+ reader=Reader{}
+ dl=net.deadline_after(2000)?
+ for n in [64,8,32]:
+  body=str.repeat("S",n)
+  hdr byte[9]
+  hdr[2]=n as byte
+  hdr[8]=1
+  _=tx.write_str_deadline(hdr[..] as str,dl)?
+  _=tx.write_str_deadline(body.as_str(),dl)?
+  ty,_,id,pay=reader.next(&rx,16384,dl)?
+  assert(ty==0&&id==1&&pay.as_str()==body.as_str()&&pay.cap==64)
+  reader.recycle(&pay)
+ _=tx.write_str_deadline("\x00\x00\x00\x00\x01\x00\x00\x00\x01",dl)?
+ _,_,_,empty=reader.next(&rx,16384,dl)?
+ assert(empty.len==0&&empty.cap==0)
