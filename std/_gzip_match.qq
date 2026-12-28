@@ -55,11 +55,16 @@ pkg best<H,R,P>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain,sto
   shift=ml-2
   v=_shift_head<H,R,P>(s,base,pos,shift,head,prev,stop)
   chain=_LOOK_SUFFIX
+ // Bound the one-based link before decoding the shifted position.
+ origin=base+shift+1
+ oldest=if pos>WINDOW_SIZE: origin+pos-WINDOW_SIZE else: origin
  end=if ml==0: 0 else: bytes.read_u32_le(s,pos+ml-3)
- while v>shift&&chain>0:
+ while chain>0:
+  if (if (P.size==2): v<oldest else: v<=shift): break
   cand=v-1-shift
-  if absolute-cand>WINDOW_SIZE: break
-  local=cand-base
+  if P.size!=2&&absolute-cand>WINDOW_SIZE: break
+  local=if (P.size==2): v-origin else: cand-base
+  next_link=if (P.size==2): prev[(v-1)&(R.size/4-1)] as uint else: 0
   // cand precedes pos, so its prefix has a fourth byte available.
   if (ml==0||bytes.read_u32_le(s,local+ml-3)==end)&&(bytes.read_u32_le(s,local)&0xffffff)==key:
    // Only the final zero to seven bytes need individual comparisons.
@@ -73,10 +78,11 @@ pkg best<H,R,P>(s str,base,pos,lim,v,ml,key uint,head,prev const []u32,chain,sto
     elif s[local+k]==s[pos+k]: k++
     else: break
    if k>ml:
-    ml=k;dist=absolute-cand
+    ml=k;dist=if (P.size==2): pos-local else: absolute-cand
     if k==lim: break
     end=bytes.read_u32_le(s,pos+ml-3)
-  v=prev[(cand+shift)&(R.size/4-1)] as uint;chain--
+  v=if (P.size==2): next_link else: prev[(cand+shift)&(R.size/4-1)] as uint
+  chain--
  (ml,dist)
 
 // Translate the saved suffix links back to candidate starts.
@@ -177,6 +183,34 @@ test "gzip prescan recovers the shifted head at its frontier":
   prescan<u32[1],u32[64]>(s,0,stop,base,table[..])
   seen=_shift_head<u32[1],u32[64],byte[2]>(s,base,pos,shift,table[..1],table[1..],stop)
   assert(seen==base+pos)
+
+test "gzip scanned chains keep the exact window predecessor across ring wrap":
+ pos=WINDOW_SIZE+1
+ near=WINDOW_SIZE-8
+ for old in [0,1]:
+  use raw=vec.zeros<byte>(pos+6)
+  for i..6:
+   raw[old+i]="AAABCD"[i]
+   raw[near+i]="AAABXY"[i]
+   raw[pos+i]="AAABCD"[i]
+  head u32[1]
+  s=raw[..] as str
+  key=hash_key(s,pos)
+  for shift in [0,1]:
+   // Put the near link in the last ring slot for either search.
+   base=SCAN_SIZE-1-near-shift
+   use prev=vec.zeros<u32>(SCAN_SIZE)
+   prev[SCAN_SIZE-1]=(base+old+shift+1) as u32
+   v=base+near+shift+1
+   n=0;d=0
+   if shift==0:
+    n,d=best<u32[1],u32[SCAN_SIZE],byte[2]>(s,base,pos,6,v,0,key,head[..],prev[..],FAST_CHAIN)
+   else:
+    // The three equal leading bytes shift the saved search by one.
+    prev[(base+pos+1)&(SCAN_SIZE-1)]=v as u32
+    n,d=best<u32[1],u32[SCAN_SIZE],byte[2]>(s,base,pos,6,v-1,0,key,head[..],prev[..],MID_CHAIN,pos+2)
+   if old==1: assert(n==6&&d==WINDOW_SIZE)
+   else: assert(n==4&&d==pos-near)
 
 test "gzip saved lookahead verifies overlapping match sources":
  s="01230123012301230123"
