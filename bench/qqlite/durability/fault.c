@@ -1,11 +1,13 @@
 // Test-only Linux I/O faults for a single C11 driver invocation.
 // QQLITE_FAULT selects a syscall, a one-based invocation number and an action.
+// QQLITE_FAULT_FILE optionally checks which file received that call.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -20,8 +22,14 @@ __attribute__((constructor)) static void configure(void) {
     if (sscanf(spec, "%15[a-z]:%u:%15[a-z]%c", operation, &at, action, &extra) != 3 || !at) _exit(87);
 }
 
-static int inject(const char *name) {
+static int inject(int fd, const char *name) {
     if (strcmp(name, operation) || atomic_fetch_add(&calls, 1) + 1 != at) return 0;
+    const char *path = getenv("QQLITE_FAULT_FILE");
+    if (path) {
+        struct stat target, actual;
+        if (stat(path, &target) || fstat(fd, &actual) ||
+            target.st_dev != actual.st_dev || target.st_ino != actual.st_ino) _exit(88);
+    }
     if (!strcmp(action, "kill")) _exit(86);
     if (!strcmp(action, "fail")) {
         errno = EIO;
@@ -35,7 +43,7 @@ static int inject(const char *name) {
 }
 
 ssize_t pwrite(int fd, const void *buf, size_t n, off_t offset) {
-    int op = inject("pwrite");
+    int op = inject(fd, "pwrite");
     if (op < 0) return -1;
     ssize_t result = syscall(SYS_pwrite64, fd, buf, op ? n / 2 : n, offset);
     if (op == 2) _exit(result > 0 && (size_t)result < n ? 86 : 87);
@@ -43,9 +51,9 @@ ssize_t pwrite(int fd, const void *buf, size_t n, off_t offset) {
 }
 
 int fsync(int fd) {
-    return inject("fsync") < 0 ? -1 : (int)syscall(SYS_fsync, fd);
+    return inject(fd, "fsync") < 0 ? -1 : (int)syscall(SYS_fsync, fd);
 }
 
 int ftruncate(int fd, off_t size) {
-    return inject("ftruncate") < 0 ? -1 : (int)syscall(SYS_ftruncate, fd, size);
+    return inject(fd, "ftruncate") < 0 ? -1 : (int)syscall(SYS_ftruncate, fd, size);
 }

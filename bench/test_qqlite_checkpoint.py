@@ -13,16 +13,20 @@ import sys
 import tempfile
 
 import test_qqlite_durability as wal
-from qqlite.durability import checkpoint_counters
+from qqlite.durability import checkpoint_counters, checkpoint_faults
 from qqlite.durability.driver import HERE, ROOT
 
 VALUE = "SELECT value FROM t WHERE id=1"
 UPDATE = "UPDATE t SET value=value+1 WHERE id=1"
 
 
-def invoke(exe, path, mode, fault=None, spec=None, code=0):
+def invoke(exe, path, mode, fault=None, spec=None, code=0, target=None):
     settings = dict(os.environ, LD_PRELOAD=str(fault), QQLITE_FAULT=spec) if fault else None
+    if target is not None:
+        settings["QQLITE_FAULT_FILE"] = str(target)
     run = subprocess.run([exe, path, mode], env=settings, stdout=subprocess.PIPE, timeout=20)
+    if target is not None and run.returncode == 88:
+        raise ValueError(f"{spec} did not target {target.name}")
     if run.returncode not in ((code,) if isinstance(code, int) else code) or (run.returncode and run.stdout):
         raise ValueError(f"{mode} {spec} returned {run.returncode} and {run.stdout[:64]!r}, expected {code}")
     if not run.returncode:
@@ -43,7 +47,7 @@ def connection(path):
 
 
 @contextmanager
-def live(folder, size=512):
+def live(folder, size=512, *, shrink=False):
     with tempfile.TemporaryDirectory(dir=folder) as tmp, ExitStack() as files, ExitStack() as stack:
         path = Path(tmp) / "test.db"
         writer = stack.enter_context(closing(connection(path)))
@@ -59,6 +63,11 @@ def live(folder, size=512):
         # Inspect both through one set of descriptors kept open until all clients exit.
         source, log, index = (files.enter_context(open(str(path) + suffix, "r+b", buffering=0))
                               for suffix in ("", "-wal", "-shm"))
+        if shrink:
+            writer.execute("INSERT INTO t VALUES(2,zeroblob(18000))")
+            writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+            writer.execute("DELETE FROM t WHERE id=2")
+            writer.execute("VACUUM")
         yield path, writer, reader, peer, source, log, index
 
 
@@ -138,11 +147,7 @@ def scenario(exe, folder, size):
 
 def shrink(exe, folder):
     events = []
-    with live(folder) as (path, writer, reader, peer, source, log, index):
-        writer.execute("INSERT INTO t VALUES(2,zeroblob(18000))")
-        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
-        writer.execute("DELETE FROM t WHERE id=2")
-        writer.execute("VACUUM")
+    with live(folder, shrink=True) as (path, writer, reader, peer, source, log, index):
         pin(reader, 0)
         writer.execute("INSERT INTO t VALUES(3,zeroblob(4000))")
         for mode in ("passive", "full"):
@@ -432,27 +437,6 @@ def publishing(exe, folder, fault, action):
     raise ValueError("too many writes in one-page checkpoint")
 
 
-def interrupts(exe, folder, fault):
-    # Interrupt the first database page, sync boundaries and final WAL truncation.
-    base, raw, _ = wal.fixture(folder / "source.db", 512)
-    expected = wal.checkpoint(folder / "committed.db", base, raw)
-    path = folder / "interrupted.db"
-    log = Path(str(path) + "-wal")
-    count = 0
-    for op in ("pwrite:1", "fsync:1", "fsync:2", "fsync:3", "ftruncate:1", "ftruncate:2"):
-        cases = [("kill", 86), ("fail", 5)]
-        if op.startswith("pwrite"):
-            cases.extend([("short", 0), ("tear", 86)])
-        for action, code in cases:
-            path.write_bytes(base)
-            log.write_bytes(raw)
-            invoke(exe, path, "truncate", fault, f"{op}:{action}", code)
-            if wal.checkpoint(folder / "retry.db", path.read_bytes(), log.read_bytes()) != expected:
-                raise ValueError(f"incomplete recovery after {op}:{action}")
-            count += 1
-    return count
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", default=str(ROOT / "bin/qq"))
@@ -489,7 +473,9 @@ def main():
             fault = folder / "fault.so"
             subprocess.run([args.cc, "-std=c11", "-shared", "-fPIC", "-O2", HERE / "fault.c", "-o", fault],
                            check=True, timeout=60)
-            faults = interrupts(exe, folder, fault)
+            probe = partial(invoke, exe, mode="truncate", fault=fault)
+            faults = checkpoint_faults.offline(probe, folder)
+            faults += checkpoint_faults.live(probe, partial(live, folder), UPDATE, check, contents)
             for action in ("kill", "tear"):
                 faults += publishing(exe, folder, fault, action)
         print(f"PASS {exe.name}, SQLite {sqlite3.sqlite_version}, {total} live checks, "

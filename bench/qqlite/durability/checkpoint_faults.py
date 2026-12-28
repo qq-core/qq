@@ -1,0 +1,90 @@
+"""Check each sync before SQLite can finish an interrupted checkpoint."""
+
+import os
+from pathlib import Path
+
+import test_qqlite_durability as wal
+
+
+def boundaries(path, base, raw, expected):
+    # Check the target descriptor as well as both images. Syncing the wrong
+    # file can leave the correct bytes in the kernel cache.
+    log = Path(str(path) + "-wal")
+    return {"fsync:1": (log, base, raw),
+            "fsync:2": (path, expected, raw),
+            "ftruncate:2": (log, expected, raw),
+            "fsync:3": (log, expected, b"")}
+
+
+def offline(probe, folder):
+    # Interrupt the first database page, sync boundaries and final WAL truncation.
+    base, raw, _ = wal.fixture(folder / "source.db", 512)
+    expected = wal.checkpoint(folder / "committed.db", base, raw)
+    path = folder / "interrupted.db"
+    log = Path(str(path) + "-wal")
+    points = boundaries(path, base, raw, expected)
+    count = 0
+    for op in ("pwrite:1", "ftruncate:1", *points):
+        cases = [("kill", 86), ("fail", 5)]
+        if op.startswith("pwrite"):
+            cases.extend([("short", 0), ("tear", 86)])
+        for action, code in cases:
+            path.write_bytes(base)
+            log.write_bytes(raw)
+            target = points[op][0] if op in points else path
+            probe(path, spec=f"{op}:{action}", code=code, target=target)
+            images = path.read_bytes(), log.read_bytes()
+            if op in points and images != points[op][1:]:
+                raise ValueError(f"wrong offline images at {op}:{action}")
+            if wal.checkpoint(folder / "retry.db", *images) != expected:
+                raise ValueError(f"incomplete recovery after {op}:{action}")
+            count += 1
+    return count
+
+
+def live(probe, fixture, update, check, contents):
+    count = 0
+    for op in ("fsync:1", "fsync:2", "ftruncate:2", "fsync:3"):
+        for action, code in (("kill", 86), ("fail", 5)):
+            with fixture(shrink=True) as (path, writer, _, peer, source, log, index):
+                # NORMAL can leave both pages of this transaction unsynced.
+                writer.execute("PRAGMA synchronous=NORMAL")
+                writer.execute("BEGIN")
+                writer.execute("PRAGMA user_version=37")
+                writer.execute(update)
+                writer.commit()
+                base, raw = contents(source), contents(log)
+                header = os.pread(index.fileno(), 100, 0)
+                expected = wal.checkpoint(path.with_name("expected.db"), base, raw)
+                if len(base) <= len(expected) or base[:512] == expected[:512] or base[512:1024] == expected[512:1024]:
+                    raise ValueError("expected a shrink and changes on both surviving pages")
+                target, image, remaining = boundaries(path, base, raw, expected)[op]
+                probe(path, spec=f"{op}:{action}", code=code, target=target)
+                if contents(source) != image or contents(log) != remaining:
+                    raise ValueError(f"wrong live images at {op}:{action}")
+                after = os.pread(index.fileno(), 100, 0)
+                if op in ("fsync:1", "fsync:2"):
+                    if after != header:
+                        raise ValueError(f"published progress before database sync at {op}:{action}")
+                elif len(after) != 100 or after[:48] != after[48:96] or any(after[16:20] + after[96:]):
+                    raise ValueError(f"index reset incomplete at {op}:{action}")
+                check(peer, 1)
+                if peer.execute("PRAGMA user_version").fetchone() != (37,):
+                    raise ValueError(f"missing page one after {op}:{action}")
+                count += 1
+
+    # Another checkpointer can publish DONE without syncing the database.
+    # Retiring its WAL must still wait for a successful database sync.
+    with fixture() as (path, writer, _, peer, source, log, index):
+        writer.execute(update)
+        writer.execute("PRAGMA synchronous=OFF")
+        if writer.execute("PRAGMA wal_checkpoint(FULL)").fetchone() != (0, 1, 1):
+            raise ValueError("expected a completed backfill")
+        before = contents(source), contents(log), os.pread(index.fileno(), 100, 0)
+        probe(path, spec="fsync:1:fail", code=5, target=path)
+        if before != (contents(source), contents(log), os.pread(index.fileno(), 100, 0)):
+            raise ValueError("retired a completed backfill after database sync failed")
+        if peer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() != (0, 0, 0):
+            raise ValueError("could not retry a completed backfill")
+        check(peer, 1)
+    return count + 1
