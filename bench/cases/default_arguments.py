@@ -202,6 +202,49 @@ unused_positional<T>(tag T, value WrappedOpt=WrappedOpt{.{2,7}}): return
         selfhost_strict=True,
     ),
     Case(
+        "fieldless_enum_record_default", "cap", "run", "pass",
+        """import modes
+enum Local: closed, active(uint)
+CHOSEN modes.Mode=modes.Mode.closed
+enum Flag<T>: off, on
+struct Leaf: mode ?modes.Mode, fallback modes.Mode, flag Flag<byte>
+struct Plan: primary modes.Mode, leaf Leaf, enabled bool
+choose(p Plan=.{enabled=modes.Mode.active==.active,leaf=.{mode=.active},primary=CHOSEN}) modes.Mode:
+ if p.enabled: return p.leaf.mode ?? p.primary
+ p.primary
+empty(p Plan=Plan{}) modes.Mode: p.leaf.fallback
+read_flag(leaf Leaf=.{flag=.on}) Flag<byte>: leaf.flag
+main():
+ assert(choose()==modes.Mode.active && empty()==modes.Mode.closed)
+ assert(read_flag()==Flag<byte>.on)
+ assert(choose(Plan{primary=modes.Mode.closed})==modes.Mode.closed)
+""",
+        extra_files=(("modes.qq", "enum Mode: closed, active\n"),),
+        profiles=ALL_RT_INTERP_PROFILES,
+        selfhost_strict=True,
+    ),
+    Case(
+        "fieldless_enum_record_default_rejects_runtime_and_payloads", "cap", "check", "err:E108",
+        """enum Mode: idle, active
+struct Plain: mode Mode
+next() Mode: .active
+unknown(p Plain=Plain{mode=.missing}): return
+computed(p Plain=Plain{mode=next()}): return
+enum Tagged: idle, active(uint)
+struct WithPayload: mode Tagged
+payload(p WithPayload=WithPayload{mode=.active(5)}): return
+empty(p WithPayload=WithPayload{mode=.idle}): return
+enum Closing: idle, active
+Closing.close(): return
+struct Owns: mode Closing
+owner(p Owns=Owns{mode=.active}): return
+""",
+        min_count=5,
+        must_contain=(":4:17: error[E108]", ":5:18: error[E108]", ":8:23: error[E108]",
+                      ":9:21: error[E108]", ":13:14: error[E108]"),
+        selfhost_strict=True,
+    ),
+    Case(
         "invalid_default_diagnostic_named", "cap", "check", "err:E108",
         """f(x str="default") uint!bad: fail bad
 take(x uint) uint: x

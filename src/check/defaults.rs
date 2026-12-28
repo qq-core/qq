@@ -131,9 +131,7 @@ impl Checker<'_> {
             if si.opaque || si.generic_origin.is_some() { return false; }
             for f in &si.fields {
                 let inner = self.types.unwrap_opts(f.ty);
-                if !matches!(self.types.get(inner), Ty::Int { .. } | Ty::Float { .. } | Ty::Bool | Ty::Str)
-                    && seen.insert(inner)
-                {
+                if self.const_disallowed_ty(inner) && seen.insert(inner) {
                     work.push(inner);
                 }
             }
@@ -151,29 +149,33 @@ impl Checker<'_> {
             dctx.type_subst.clone_from(s);
         }
         let mut inferred = Vec::new();
+        let mut variants = Vec::new();
         for pi in 0..n {
             let Some(def_id) = self.fns[fi].defaults[pi] else { continue };
             let pt = self.fns[fi].params[pi].1;
             let sp = arena.get_expr(def_id).1;
             dctx.used_effects = Effects::EMPTY;
             inferred.clear();
+            variants.clear();
             let constant = match arena.get_expr(def_id).0 {
                 Expr::ArrayLit(items) => items.is_empty()
                     && matches!(self.types.get(self.types.unwrap_opts(pt)), Ty::Bytes | Ty::Slice { .. }),
                 Expr::StructLit { .. } => self.record_default_type(pt)
                     && default_parts(
-                        arena, def_id, &mut |e| self.is_const_default_expr(arena, &dctx, e, NO_TY),
+                        arena, def_id, &mut |e| self.is_const_default_expr(arena, &dctx, e, &mut variants),
                         &mut |e| inferred.push(e),
                     ),
-                _ => self.is_const_default_expr(arena, &dctx, def_id, pt),
+                _ => self.is_const_default_expr(arena, &dctx, def_id, &mut variants),
             };
-            // A tuple can use the same layout as a record without using record syntax.
+            // Check inferred records and shorthand variants using the resolved expression types.
             let before = self.diags.items.len();
             let dt = constant.then(|| self.check_expr(arena, &mut dctx, def_id, Some(pt)));
-            let Some(dt) = dt.filter(|_| inferred.iter().all(|e| {
-                let ty = self.expr_ty[e.0 as usize];
-                ty == NO_TY || self.tuple_sid(ty).is_none()
-            })) else {
+            let Some(dt) = dt.filter(|_| {
+                inferred.iter().all(|e| {
+                    let ty = self.expr_ty[e.0 as usize];
+                    ty == NO_TY || self.tuple_sid(ty).is_none()
+                }) && variants.iter().all(|&e| self.resolved_default_variant(arena, e))
+            }) else {
                 if report {
                     self.diags.items.truncate(before);
                     self.diags.error("E108", sp, "default parameter value must be a compile-time constant");
@@ -220,34 +222,33 @@ impl Checker<'_> {
     }
 
     // A named constant array may supply its shape without being a by-value default.
-    fn const_shape_value(&self, arena: &Arena, ctx: &FnCtx, id: ExprId) -> bool {
-        self.is_const_default_expr(arena, ctx, id, NO_TY) || self.is_const_array_expr(arena, ctx, id)
+    fn const_shape_value(&self, arena: &Arena, ctx: &FnCtx, id: ExprId, variants: &mut Vec<ExprId>) -> bool {
+        self.is_const_default_expr(arena, ctx, id, variants) || self.is_const_array_expr(arena, ctx, id)
     }
 
-    fn is_const_default_expr(&self, arena: &Arena, ctx: &FnCtx, id: ExprId, exp_ty: TyId) -> bool {
+    fn is_const_default_expr(&self, arena: &Arena, ctx: &FnCtx, id: ExprId, variants: &mut Vec<ExprId>) -> bool {
         let mi = ctx.module;
         match arena.get_expr(id).0 {
             Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Char(_) | Expr::Str(_) | Expr::None => true,
             Expr::Unary { op: UnOp::Neg | UnOp::Not | UnOp::BitNot, inner } => {
-                self.is_const_default_expr(arena, ctx, *inner, exp_ty)
+                self.is_const_default_expr(arena, ctx, *inner, variants)
             }
             Expr::Binary { lhs, rhs, .. } => {
-                self.is_const_default_expr(arena, ctx, *lhs, NO_TY)
-                    && self.is_const_default_expr(arena, ctx, *rhs, NO_TY)
+                self.is_const_default_expr(arena, ctx, *lhs, variants)
+                    && self.is_const_default_expr(arena, ctx, *rhs, variants)
             }
-            Expr::Cast { inner, .. } => self.is_const_default_expr(arena, ctx, *inner, NO_TY),
+            Expr::Cast { inner, .. } => self.is_const_default_expr(arena, ctx, *inner, variants),
             Expr::Ident(n) => self.consts[mi].contains_key(n)
                 || matches!(self.find_imported_mod_ro(mi, n, Self::has_const), Ok(Some(_))),
-            Expr::DotIdent(vname) => {
-                let exp_in = (exp_ty != NO_TY).then(|| self.types.unwrap_opts(exp_ty));
-                self.resolve_dot_variant(mi, vname, exp_in)
-                    .is_some_and(|(eid, vi)| self.types.enums[eid.0 as usize].variants[vi].fields.is_empty())
+            Expr::DotIdent(_) => {
+                variants.push(id);
+                true
             }
-            Expr::Field { base, name } => self.is_const_default_field(arena, ctx, *base, name),
+            Expr::Field { base, name } => self.is_const_default_field(arena, ctx, *base, name, variants),
             Expr::Call { callee, args, .. } if args.len() == 1 => {
                 matches!(arena.get_expr(*callee).0, Expr::Ident(n) if n == "sizeof" || n == "alignof")
                     && (self.is_const_type_node(arena, mi, args[0].value, &ctx.type_subst)
-                        || self.const_shape_value(arena, ctx, args[0].value))
+                        || self.const_shape_value(arena, ctx, args[0].value, variants))
             }
             _ => false,
         }
@@ -280,18 +281,24 @@ impl Checker<'_> {
         })
     }
 
+    fn resolved_default_variant(&self, arena: &Arena, id: ExprId) -> bool {
+        let Expr::DotIdent(name) = arena.get_expr(id).0 else { return false };
+        let ty = self.expr_ty[id.0 as usize];
+        ty != NO_TY && matches!(*self.types.get(ty), Ty::Enum(eid) if self.enum_unit_variant(eid, name))
+    }
+
     fn enum_unit_variant(&self, eid: EnumId, name: &str) -> bool {
         self.types.enums[eid.0 as usize]
             .variant_index(name)
             .is_some_and(|vi| self.types.enums[eid.0 as usize].variants[vi].fields.is_empty())
     }
 
-    fn is_const_default_field(&self, arena: &Arena, ctx: &FnCtx, base: ExprId, name: &str) -> bool {
+    fn is_const_default_field(&self, arena: &Arena, ctx: &FnCtx, base: ExprId, name: &str, variants: &mut Vec<ExprId>) -> bool {
         let mi = ctx.module;
         if super::reflect::is_any_type_prop(name) && self.is_const_type_node(arena, mi, base, &ctx.type_subst) {
             return true;
         }
-        if matches!(name, "len" | "size" | "align") && self.const_shape_value(arena, ctx, base) {
+        if matches!(name, "len" | "size" | "align") && self.const_shape_value(arena, ctx, base, variants) {
             return true;
         }
         match arena.get_expr(base).0 {

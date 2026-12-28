@@ -183,7 +183,7 @@ impl Checker<'_> {
         false
     }
 
-    fn const_disallowed_ty(&self, ty: TyId) -> bool {
+    pub(super) fn const_disallowed_ty(&self, ty: TyId) -> bool {
         if ty == NO_TY {
             return true;
         }

@@ -16,7 +16,7 @@ _record_type(fc *chk.FnCtx, ty uint) bool uses alloc mem io:
   if si.is_opaque||si.is_mono: return false
   for i..si.f_n:
    ft=sm.unwrap_opts(sm.sfields[si.f_s+i].ty)
-   if !(sm.tys[ft].kind in K_INT,K_FLOAT,K_BOOL,K_STR)&&!seen.has(ft):
+   if safety_chk.const_disallowed_ty(sm,ft)&&!seen.has(ft):
     seen.set(ft,1);work.push(ft)
   current=work.pop() else break
  !drop_plan.has_close(fc,ty)
