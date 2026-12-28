@@ -126,17 +126,34 @@ PROPERTIES = {
 }
 
 
+def install_copy_model(text, copy):
+    builtin = list(re.finditer(
+        r"^#define memcpy __builtin_memcpy\n#define memmove __builtin_memmove$", text, re.M
+    ))
+    # The fallback header block inside the builtin preamble ends at #endif.
+    hosted = list(re.finditer(
+        r"^#include <stdint.h>\n#include <stdbool.h>\n#include <stddef.h>\n"
+        r"#include <string.h>\n#include <stdio.h>\n#include <stdlib.h>\n(?!#endif\b)", text, re.M
+    ))
+    if len(builtin) == 1 and not hosted:
+        start, end = builtin[0].span()
+        return text[:start] + copy + text[end:]
+    if len(hosted) == 1 and not builtin:
+        end = hosted[0].end()
+        return text[:end] + copy + "\n" + text[end:]
+    raise ValueError("unrecognized C11 copy preamble")
+
+
 def model(text, copy):
     for name, operation in (("qq_at_ld", "load"), ("qq_cas", "compare_exchange")):
         want = "__ATOMIC_SEQ_CST" if operation == "load" else "__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST"
         pattern = rf"^static inline uint64_t {name}\([^\n]+__atomic_{operation}_n\([^\n]+{want}[^\n]+$"
         if len(re.findall(pattern, text, flags=re.M)) != 1 or text.count(name + "(") != 2:
             raise ValueError(f"unrecognized C11 gate {operation}")
-    text, copies = re.subn(r"^#define memcpy __builtin_memcpy\n#define memmove __builtin_memmove$",
-                           lambda _: copy, text, flags=re.M)
+    text = install_copy_model(text, copy)
     text, hooks = re.subn(r'^extern [^\n]*QQ_SYM\("gate_schedule"\);$',
                          lambda m: MODEL + "\n" + m[0], text, flags=re.M)
-    if (copies, hooks) != (1, 1) or text.count('QQ_SYM("nondet_uint")') != 1:
+    if hooks != 1 or text.count('QQ_SYM("nondet_uint")') != 1:
         raise ValueError("unrecognized C11 gate fixture")
     return re.sub(r"signal\(SIGPIPE, ?SIG_IGN\);", "", text)
 

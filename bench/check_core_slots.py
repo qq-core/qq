@@ -8,6 +8,7 @@ import shutil
 import tempfile
 
 from check_sync_gate_interleavings import check as check_gate_pair
+from check_sync_gate_interleavings import install_copy_model
 from seed_fixture import ROOT, seed_copy
 from torture_output import run_cmd, std_path
 
@@ -376,11 +377,10 @@ static uint64_t word_compare(uint64_t address, uint64_t expected, uint64_t desir
 
 
 def model(text, gate=False):
-    text, copies = re.subn(r"^#define memcpy __builtin_memcpy\n#define memmove __builtin_memmove$",
-                           COPY, text, flags=re.M)
+    text = install_copy_model(text, COPY)
     text, traps = re.subn(r"^QQ_COLD static _Noreturn void qq_trap\(uint32_t c\) ?\{.*\}$",
                           TRAP, text, flags=re.M)
-    if (copies, traps) != (1, 1) or "qq_trap(1)" not in text or text.count('QQ_SYM("nondet_uint")') != 1:
+    if traps != 1 or "qq_trap(1)" not in text or text.count('QQ_SYM("nondet_uint")') != 1:
         raise ValueError("unrecognized C11 runtime or missing assertion")
     if gate:
         text, atomic = re.subn(r'^extern .*QQ_SYM\("nondet_uint"\);$',
