@@ -1,0 +1,52 @@
+import std/str
+
+mut _catch_retired uint
+
+struct _CatchItem: id uint,text str.Buf
+
+_CatchItem.close() uses alloc state:
+ _catch_retired=_catch_retired*10+id
+ text.close()
+
+type _ReadPayload=eof|bad(_CatchItem)|stale(_CatchItem)|later(_CatchItem)
+
+_read_payload(mode uint) uint!_ReadPayload uses alloc:
+ if mode==0: return 81
+ if mode==1: fail bad(_CatchItem{1,str.buf_from("one")})
+ if mode==2: fail stale(_CatchItem{2,str.buf_from("two")})
+ if mode==3: fail later(_CatchItem{3,str.buf_from("three")})
+ fail eof
+
+_split_payload(mode uint) uint!eof|later(_CatchItem)|moved(_CatchItem) uses alloc state:
+ _read_payload(mode) catch {bad(item)|stale(item): {
+  if mode==2: fail moved(item)
+  defer: _catch_retired=_catch_retired*10+9
+  item.text.len
+ }}?
+
+_recover_payload(mode uint) uint uses alloc state:
+ _split_payload(mode) catch {
+  moved(item): {
+   assert(_catch_retired==91&&item.id==2)
+   item.text.len
+  }
+  later(item): {
+   assert(_catch_retired==912&&item.id==3)
+   item.text.len
+  }
+  eof: 0
+ }
+
+_discard_payload(mode uint) uint!eof|later(_CatchItem) uses alloc state:
+ _read_payload(mode) catch {bad|stale: _catch_retired}?
+
+test "grouped catches retain or retire an owning payload":
+ _catch_retired=0
+ assert(_recover_payload(0)==81&&_catch_retired==0)
+ assert(_recover_payload(1)==3&&_catch_retired==91)
+ assert(_recover_payload(2)==3&&_catch_retired==912)
+ assert(_recover_payload(3)==5&&_catch_retired==9123)
+ assert(_recover_payload(4)==0&&_catch_retired==9123)
+ first=_discard_payload(1) catch _: 0
+ second=_discard_payload(2) catch _: 0
+ assert(first==91231&&second==912312&&_catch_retired==912312)
