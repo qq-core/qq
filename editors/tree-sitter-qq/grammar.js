@@ -83,6 +83,8 @@ module.exports = grammar({
     [$._member, $.pattern],
     [$.parameter, $.pattern],
     [$._identifier, $.parameter],
+    [$._identifier, $._declaration],
+    [$._identifier, $.function_type],
     [$._identifier, $.local_declaration],
     [$._identifier, $.use_statement],
     [$._identifier, $.with_statement],
@@ -110,7 +112,7 @@ module.exports = grammar({
     [$.local_declaration, $._operand],
     [$._operand, $.argument],
     [$._member, $.function_declaration],
-    [$._member, $.constant_declaration],
+    [$._member, $._constant],
   ],
   rules: {
     source_file: $ => seq(optional($._sep), optional(body($, $._declaration))),
@@ -121,14 +123,14 @@ module.exports = grammar({
     comment: _ => token(seq('//', /[^\r\n]*/)),
     identifier_word: _ => token(prec(-1, /[A-Za-z_][A-Za-z0-9_]*/)),
     _identifier: $ => choice(alias($.identifier_word, $.identifier), alias('move', $.identifier),
-      alias('use', $.identifier), alias('with', $.identifier), alias('let', $.identifier)),
+      alias('use', $.identifier), alias('with', $.identifier), alias('let', $.identifier),
+      alias('pkg', $.identifier), alias('Fn', $.identifier), alias('OwnedFn', $.identifier)),
     _member: $ => choice($._identifier, alias('type', $.identifier)),
     _declaration: $ => choice($.import_declaration, $.enum_declaration,
-      alias($._intrinsic_function, $.function_declaration), seq(
-      optional(choice('pub', 'pkg')),
-      choice($.function_declaration, $.struct_declaration, $.interface_declaration,
-        $.error_declaration, $.constant_declaration, $.global_declaration, $.extern_declaration, $.test_declaration),
-    )),
+      alias($._intrinsic_function, $.function_declaration),
+      seq(optional(choice('pub', 'pkg')), choice($.function_declaration, $.struct_declaration, $.constant_declaration)),
+      seq(optional('pub'), choice(alias($._constant, $.constant_declaration), $.interface_declaration,
+        $.error_declaration, $.global_declaration, $.extern_declaration, $.test_declaration))),
     import_declaration: $ => {
       const path = field('path', choice($.string, $.module_path))
       const items = seq(':', separated($._identifier), optional(','))
@@ -139,7 +141,9 @@ module.exports = grammar({
     },
     module_path: $ => separated($._identifier, '/'),
     test_declaration: $ => seq('test', named(choice($.string, $.raw_string)), $.block),
-    constant_declaration: $ => seq(optional('const'), named($._identifier), optional($._annotation), '=', bound($._expr)),
+    // In pkg uint=8 the name is pkg. Visibility on constants requires the const keyword.
+    constant_declaration: $ => seq('const', $._constant),
+    _constant: $ => seq(named($._identifier), optional($._annotation), '=', bound($._expr)),
     global_declaration: $ => seq('mut', named($._identifier), optional($._annotation), optional(seq('=', bound($._expr)))),
     _annotation: $ => seq(optional(':'), typed($._type)),
     struct_declaration: $ => choice(

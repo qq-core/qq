@@ -1,0 +1,109 @@
+==================
+A constant named pkg between package declarations
+==================
+
+pkg const limit=8
+pkg uint=limit
+pkg read() uint: pkg
+
+---
+
+(source_file
+  (constant_declaration
+    name: (identifier)
+    value: (integer))
+  (constant_declaration
+    name: (identifier)
+    type: (named_type
+      name: (identifier))
+    value: (identifier))
+  (function_declaration
+    name: (identifier)
+    (parameters)
+    result: (named_type
+      name: (identifier))
+    body: (block
+      (identifier))))
+
+==================
+A method on a type named pkg
+==================
+
+struct pkg: n uint
+pkg.get() uint: n
+
+---
+
+(source_file
+  (struct_declaration
+    name: (identifier)
+    (inline_fields
+      (field_declaration
+        name: (identifier)
+        type: (named_type
+          name: (identifier)))))
+  (function_declaration
+    receiver: (identifier)
+    name: (identifier)
+    (parameters)
+    result: (named_type
+      name: (identifier))
+    body: (block
+      (identifier))))
+
+==================
+A generic function named pkg
+==================
+
+pkg<T>(n T) T: n
+
+---
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    (type_parameters
+      (identifier))
+    (parameters
+      (parameter
+        name: (identifier)
+        type: (named_type
+          name: (identifier))))
+    result: (named_type
+      name: (identifier))
+    body: (block
+      (identifier))))
+
+==================
+Functions named like callback types
+==================
+
+pkg Fn() uint: 8
+struct OwnedFn: n uint
+pkg OwnedFn.get() uint: n
+
+---
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    (parameters)
+    result: (named_type
+      name: (identifier))
+    body: (block
+      (integer)))
+  (struct_declaration
+    name: (identifier)
+    (inline_fields
+      (field_declaration
+        name: (identifier)
+        type: (named_type
+          name: (identifier)))))
+  (function_declaration
+    receiver: (identifier)
+    name: (identifier)
+    (parameters)
+    result: (named_type
+      name: (identifier))
+    body: (block
+      (identifier))))
