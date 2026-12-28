@@ -143,7 +143,7 @@ _exec_for(v *Ver,e *Env,tail,ir,sfl bool,sa,sb,sc,sd,se,sf,svid,sv2,svty,sflt ui
  if iv < 64: w.mask|=1 <<iv
  skip_pre=tail&&v.tail_ok&&stf==0&&v.ind_nc==0&&v.inv_ctx.n==0&&e.rels.len==0&&!(
   ir&&sb!=NO&&v.ctx.exprs[sb].kind==EK_BINARY)
- pre=if skip_pre: Env{} else: ver_env_clone(v,e);spv=ver_smt_head(v);t0=v.elid_trail.len
+ pre=if skip_pre: empty_env() else: ver_env_clone(v,e);spv=ver_smt_head(v);t0=v.elid_trail.len
  ver_havoc_mut(v,e,w);e.br=true;e.over=true
  // Each iteration loads a fresh element before the filter and body.
  if !ir&&svid < e.nloc: env_assign(e,svid,v_for_ty(v.sm,svty))

@@ -103,7 +103,7 @@ pkg ver_env_put(v *Ver,e Env) uses alloc:
  v.epool.push(e)
 
 pkg ver_env_take(v *Ver,dst *Env,src Env) uses alloc:
- old=Env{}
+ old=empty_env()
  trust {memcpy((&old) as *byte,dst as const *byte,Env.size);*dst=src}
  ver_env_put(v,old)
 

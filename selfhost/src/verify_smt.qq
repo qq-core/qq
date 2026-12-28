@@ -22,6 +22,7 @@ struct SumRel: a,b,c uint
 struct FSlot: kind,root,f1,f2 uint,is_len,is_mem bool
 struct Walk: has_obs,mem,brk,want_mut,vmem,collect_fs bool,addr,mask,self_mask,vmask uint
 struct Env: nloc uint,vals Vec<Val>,rels Vec<Rel>,offs Vec<OffRel>,sums Vec<SumRel>,bloom uint,dead,over,br bool
+empty_env() Env: Env{vals=vec.new<Val>() rels=vec.new<Rel>() offs=vec.new<OffRel>() sums=vec.new<SumRel>()}
 Env.close() uses alloc {vals.close();rels.close();offs.close();sums.close()}
 struct Ob: name_id,file,line,kind,status uint,detail str
 struct SmtGoal: fid,kind,idx,gl,e1,e2,clen,ret_lid,ret_expr uint,sg,has_clen bool
