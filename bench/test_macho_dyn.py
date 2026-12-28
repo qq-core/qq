@@ -79,14 +79,57 @@ main() int uses io alloc mem:
 """
 
 
+def inspect_indirect(data, commands, sections, libs, imports, corrupt):
+    """Check that each stub and GOT entry names its exact chained import."""
+    stub, got = (sections[name][3] for name in (b"__stubs", b"__got"))
+    sym, dysym = commands[2], commands[11]
+    start, total, strings, size = struct.unpack_from("<4I", data, sym + 8)
+    ranges = struct.unpack_from("<6I", data, dysym + 8)
+    indirect, entries = struct.unpack_from("<2I", data, dysym + 56)
+    signature, = struct.unpack_from("<I", data, commands[0x1D] + 8)
+    flags, = struct.unpack_from("<I", data, 24)
+    local = ranges[1]
+    fallback = len(libs) > 253
+    count = 0 if fallback else len(imports)
+    assert bool(flags & 0x04000000) == fallback
+    assert struct.unpack_from("<4I", data, stub + 64) == (
+        0x80000400 if fallback else 0x80000408, 0, 0 if fallback else 12, 0)
+    assert struct.unpack_from("<4I", data, got + 64) == (0 if fallback else 6, count, 0, 0)
+    assert ranges == (0, local, local, 0, local, count)
+    assert total == local + count and entries == 2 * count
+    assert strings + size <= signature
+    corrupt.update({"nlist-flag": (27, 4), "stub-stride": (stub + 72, 4), "got-symbol-start": (got + 68, 1),
+                    "undefined-range": (dysym + 24, 1), "indirect-count": (dysym + 60, 1),
+                    "classic-relocations": (dysym + 68, 1), "signature-span": (commands[0x1D] + 15, 128)})
+    if fallback:
+        assert indirect == 0 and strings == start + 16 * local
+        return
+    assert start % 8 == 0 and indirect == start + 16 * total and strings == indirect + 8 * count
+    for i, (name, ordinal) in enumerate(imports.items()):
+        index = local + i
+        row = start + 16 * index
+        offset, kind, section, desc, value = struct.unpack_from("<IBBHQ", data, row)
+        nlist_ordinal = 0xFE if ordinal == 0xFFFE else ordinal
+        assert (kind, section, desc, value) == (1, 0, nlist_ordinal << 8, 0)
+        assert 0 < offset < size
+        at = strings + offset
+        assert data[at:data.index(0, at, strings + size)] == name.encode()
+        for first in (0, count):
+            assert struct.unpack_from("<I", data, indirect + 4 * (first + i)) == (index,)
+        if i == 0:
+            corrupt.update({"stub-indirect-index": (indirect, 1), "got-indirect-index": (indirect + 4 * count, 1),
+                            "nlist-ordinal": (row + 7, 1), "nlist-name": (strings + offset, 1)})
+
+
 def inspect(data):
     """Follow each load command, stub, chained pointer and import to its provider."""
     magic, cpu, _, _, ncmds, size = struct.unpack_from("<6I", data)
     assert (magic, cpu) == (0xFEEDFACF, 0x0100000C)
-    libs, sections, corrupt = [], {}, {}
+    libs, sections, corrupt, commands = [], {}, {}, {}
     pos = 32
     for _ in range(ncmds):
         cmd, length = struct.unpack_from("<II", data, pos)
+        commands[cmd] = pos
         assert length % 8 == 0 and length >= 8 and pos + length <= 32 + size
         if cmd == 0xC:  # LC_LOAD_DYLIB
             off, = struct.unpack_from("<I", data, pos + 8)
@@ -101,12 +144,13 @@ def inspect(data):
         elif cmd == 0x19:  # LC_SEGMENT_64
             nsects, = struct.unpack_from("<I", data, pos + 64)
             for i in range(nsects):
-                section, _, addr, size_bytes, off = struct.unpack_from("<16s16sQQI", data, pos + 72 + 80 * i)
-                sections[section.rstrip(b"\0")] = addr, data[off:off + size_bytes], off
+                header = pos + 72 + 80 * i
+                section, _, addr, size_bytes, off = struct.unpack_from("<16s16sQQI", data, header)
+                sections[section.rstrip(b"\0")] = addr, data[off:off + size_bytes], off, header
         pos += length
     assert pos == 32 + size
-    va, stubs, stub_off = sections[b"__stubs"]
-    got_va, got, got_off = sections[b"__got"]
+    va, stubs, stub_off, _ = sections[b"__stubs"]
+    got_va, got, got_off, _ = sections[b"__got"]
     # Preserve valid stub opcodes while changing the target address.
     corrupt.update({"stub-page": (stub_off + 3, 32), "stub-slot": (stub_off + 5, 4),
                     "got-index": (got_off, 1), "got-next": (got_off + 6, 16),
@@ -152,6 +196,7 @@ def inspect(data):
         assert name not in imports
         imports[name] = ordinal
     assert list(imports) == sorted(imports)
+    inspect_indirect(data, commands, sections, libs, imports, corrupt)
     return libs, imports, corrupt
 
 
@@ -233,12 +278,13 @@ def check(qq, cwd):
     assert libs == [SYSTEM, "@executable_path/libspellfix.dylib", SQLITE, "@executable_path/libaux.dylib"]
     assert imports["_sqlite3_spellfix_init"] == imports["_sqlite3_sibling_version"] == 0xFE
     assert imports["_sqlite3_open"] == 3 and imports["_write"] == 1
-    # The compact import encoding reserves ordinal 241 and above for special lookups.
-    data = build(*(f"-ll{i}" for i in range(239)), "-lsqlite3")
-    libs, imports, corrupt = inspect(data)
-    controls(probe, cwd, data, corrupt)
-    assert libs[240] == SQLITE and imports["_sqlite3_exec"] == 241
-    assert imports["_sqlite3_spellfix_init"] == imports["_sqlite3_sibling_version"] == 0xFFFE
+    # Chained imports widen at ordinal 241. Nlists can describe ordinals through 253.
+    for ordinal, mode in ((241, []), (253, []), (254, []), (254, ["--profile"])):
+        data = build(*mode, *(f"-ll{i}" for i in range(ordinal - 2)), "-lsqlite3")
+        libs, imports, corrupt = inspect(data)
+        controls(probe, cwd, data, corrupt)
+        assert len(libs) == ordinal and libs[-1] == SQLITE and imports["_sqlite3_exec"] == ordinal
+        assert imports["_sqlite3_spellfix_init"] == imports["_sqlite3_sibling_version"] == 0xFFFE
     # A SQLite data export must use the sibling function regardless of load order.
     source.write_text('extern sqlite3_libversion_number() i32\nextern "sqlite3_version" companion_version() i32\n'
                       'main() int uses mem: (sqlite3_libversion_number()+companion_version()) as int\n')
@@ -316,4 +362,4 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin" / "qq")
     with tempfile.TemporaryDirectory(prefix="qq-macho-dyn-") as td:
-        check(parser.parse_args().qq.resolve(), Path(td))
+        check(parser.parse_args().qq.resolve(), Path(td).resolve())

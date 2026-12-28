@@ -15,7 +15,10 @@ _sibling(path str) bool:
  true
 
 struct _Layout:
- dc,le,fx,sqlite,libs,sibling uint
+ dc,le,fx,sqlite,libs,sibling,stub,sym,dysym,sig uint
+
+struct _ImportSymbols:
+ first,locals,indirect,strings,limit uint
 
 // The caller has checked command and section bounds and the three stub opcodes.
 pkg check(d str,stubs_off,stubs_sz,stubs_va uint) McVerifyRes uses alloc:
@@ -45,9 +48,24 @@ pkg check(d str,stubs_off,stubs_sz,stubs_va uint) McVerifyRes uses alloc:
   elif cmd==0x80000034:
    if l.fx!=0||size!=16: return _bad("invalid Mach-O chained fixups command",pos)
    l.fx=pos
+  elif cmd==0x2:
+   if l.sym!=0||size!=24: return _bad("invalid Mach-O symbol table command",pos)
+   l.sym=pos
+  elif cmd==0xb:
+   if l.dysym!=0||size!=80: return _bad("invalid Mach-O dynamic symbol table command",pos)
+   l.dysym=pos
+  elif cmd==0x1d:
+   if l.sig!=0||size!=16: return _bad("invalid Mach-O signature command",pos)
+   l.sig=pos
   elif cmd==0x19:
    seg=d[pos+8..pos+24]
-   if str.starts_with(seg,"__DATA_CONST\0"):
+   if str.starts_with(seg,"__TEXT\0"):
+    for i..read_u32_le(d,pos+64):
+     s=pos+72+i*80
+     if str.starts_with(d[s..],"__stubs\0")&&str.starts_with(d[s+16..],"__TEXT\0"):
+      if l.stub!=0||read_u32_le(d,s+48)!=stubs_off: return _bad("invalid Mach-O stubs section",s)
+      l.stub=s
+   elif str.starts_with(seg,"__DATA_CONST\0"):
     if size!=152||segments!=2||read_u32_le(d,pos+64)!=1: return _bad("invalid __DATA_CONST segment",pos)
     l.dc=pos
    elif str.starts_with(seg,"__LINKEDIT\0"): l.le=pos
@@ -57,7 +75,7 @@ pkg check(d str,stubs_off,stubs_sz,stubs_va uint) McVerifyRes uses alloc:
  if stubs_sz==0:
   if l.dc!=0||l.fx!=0: return _bad("unreferenced Mach-O import data",pos)
   return McVerifyRes{ok=true}
- if l.dc==0||l.le==0||l.fx==0||segments!=5: return _bad("missing Mach-O import data",pos)
+ if l.dc==0||l.le==0||l.fx==0||l.stub==0||segments!=5: return _bad("missing Mach-O import data",pos)
  n=stubs_sz/12
  got=l.dc+72
  off=read_u32_le(d,got+48)
@@ -67,7 +85,18 @@ pkg check(d str,stubs_off,stubs_sz,stubs_va uint) McVerifyRes uses alloc:
   return _bad("invalid Mach-O GOT section",got)
  if off%16384!=0||off<stubs_off+stubs_sz||off+span>d.len||n>=0xffffff||stubs_va!=0x100000000+stubs_off:
   return _bad("invalid Mach-O stub or GOT range",got)
- if read_u64_le(d,got+32)!=0x100000000+off||read_u64_le(d,got+40)!=8*n||read_u32_le(d,got+64)!=6:
+ // The fallback omits nlist imports but retains and verifies every chained binding.
+ fallback=l.libs>macho_symbols.MAX_LIBRARY_ORDINAL
+ out_of_sync=(read_u32_le(d,24)&macho_symbols.MH_NLIST_OUTOFSYNC_WITH_DYLDINFO)!=0
+ if fallback!=out_of_sync: return _bad("wrong Mach-O nlist synchronization flag",24)
+ named=if fallback: 0 else: n
+ got_flags=if fallback: 0 else: 6
+ stub_flags=if fallback: 0x80000400 else: 0x80000408
+ if (read_u32_le(d,l.stub+64)!=stub_flags||read_u32_le(d,l.stub+68)!=0||
+  read_u32_le(d,l.stub+72)!=(if fallback: 0 else: 12)||read_u32_le(d,l.stub+76)!=0):
+  return _bad("invalid Mach-O stub symbol mapping",l.stub)
+ if (read_u64_le(d,got+32)!=0x100000000+off||read_u64_le(d,got+40)!=8*n||
+  read_u32_le(d,got+64)!=got_flags||read_u32_le(d,got+68)!=named||read_u64_le(d,got+72)!=0):
   return _bad("invalid Mach-O GOT mapping",got)
  if (read_u64_le(d,l.dc+24)!=0x100000000+off||read_u64_le(d,l.dc+32)!=span||
   read_u64_le(d,l.dc+40)!=off||read_u64_le(d,l.dc+48)!=span):
@@ -76,9 +105,51 @@ pkg check(d str,stubs_off,stubs_sz,stubs_va uint) McVerifyRes uses alloc:
  sz=read_u32_le(d,l.fx+12)
  if f!=off+span||f+sz>d.len||read_u64_le(d,l.le+40)!=f||sz>read_u64_le(d,l.le+48):
   return _bad("Mach-O chained fixups outside __LINKEDIT",l.fx)
- _chains(d,stubs_off,off,pages,n,f,sz,&l)
+ sym=_ImportSymbols{}
+ meta=_import_symbols(d,&l,named,f,f+sz,&sym)
+ if !meta.ok: return meta
+ _chains(d,stubs_off,off,pages,n,f,sz,&l,&sym)
 
-_chains(d str,stubs,got,pages,n,f,sz uint,l const *_Layout) McVerifyRes:
+_import_symbols(d str,l const *_Layout,n,linkedit,after_fixups uint,out *_ImportSymbols) McVerifyRes:
+ if l.sym==0||l.dysym==0||l.sig==0: return _bad("missing Mach-O import symbol commands",linkedit)
+ locals=read_u32_le(d,l.dysym+12)
+ if (read_u32_le(d,l.dysym+8)!=0||read_u32_le(d,l.dysym+16)!=locals||read_u32_le(d,l.dysym+20)!=0||
+  read_u32_le(d,l.dysym+24)!=locals||read_u32_le(d,l.dysym+28)!=n||read_u32_le(d,l.dysym+60)!=n*2):
+  return _bad("invalid Mach-O dynamic symbol ranges",l.dysym)
+ for field in [32,40,48,64,72]:
+  if read_u64_le(d,l.dysym+field)!=0: return _bad("unexpected Mach-O auxiliary symbol data",l.dysym+field)
+ start=read_u32_le(d,l.sym+8)
+ count=read_u32_le(d,l.sym+12)
+ names=read_u32_le(d,l.sym+16)
+ size=read_u32_le(d,l.sym+20)
+ indirect=read_u32_le(d,l.dysym+56)
+ sig=read_u32_le(d,l.sig+8)
+ sig_end=sig+read_u32_le(d,l.sig+12)
+ aligned=align_up(after_fixups,16)
+ if (count!=locals+n||sig<aligned||sig_end<=sig||sig_end>d.len||
+  sig_end-linkedit>read_u64_le(d,l.le+48)):
+  return _bad("invalid Mach-O symbol table bounds",l.sym)
+ if count==0:
+  if start!=0||names!=0||size!=0||indirect!=0||sig!=aligned: return _bad("unexpected Mach-O symbol data",l.sym)
+  return McVerifyRes{ok=true}
+ next=start+16*count
+ end=names+size
+ if (start!=aligned||indirect!=(if n>0: next else: 0)||names!=next+8*n||
+  size==0||end>sig||align_up(end,16)!=sig||d[names]!=0):
+  return _bad("invalid Mach-O import symbol layout",l.sym)
+ *out=_ImportSymbols{first=start+16*locals =locals =indirect strings=names limit=end}
+ McVerifyRes{ok=true}
+
+_symbol_matches(d str,m const *_ImportSymbols,i,n,ord uint,name str) bool:
+ index=m.locals+i
+ if read_u32_le(d,m.indirect+4*i)!=index||read_u32_le(d,m.indirect+4*(n+i))!=index: return false
+ row=m.first+16*i
+ if read_u32_le(d,row+4)!=(1|((ord&255)<<24))||read_u64_le(d,row+8)!=0: return false
+ off=read_u32_le(d,row)
+ start=m.strings+off
+ off!=0&&start<m.limit&&name.len<m.limit-start&&d[start..start+name.len]==name&&d[start+name.len]==0
+
+_chains(d str,stubs,got,pages,n,f,sz uint,l const *_Layout,m const *_ImportSymbols) McVerifyRes:
  if sz<80||read_u32_le(d,f)!=0||read_u32_le(d,f+4)!=32||read_u32_le(d,f+24)!=0:
   return _bad("invalid Mach-O chained fixups header",f)
  table=f+read_u32_le(d,f+8)
@@ -133,6 +204,8 @@ _chains(d str,stubs,got,pages,n,f,sz uint,l const *_Layout) McVerifyRes:
   elif siblings&&str.starts_with(sym,"_sqlite3"):
    if ord!=special: return _bad("wrong Mach-O SQLite extension ordinal",row)
   elif ord!=1&&!(siblings&&ord==special): return _bad("invalid Mach-O library ordinal",row)
+  if m.indirect!=0&&!_symbol_matches(d,m,i,n,ord,sym):
+   return _bad("Mach-O import symbol disagrees with chained binding",row)
   last=sym
   cursor+=len+1
  if align_up(cursor-pool,8)!=f+sz-pool: return _bad("invalid Mach-O import pool length",cursor)

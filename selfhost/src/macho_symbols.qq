@@ -1,6 +1,8 @@
-/// Local ARM64 function symbols for LLDB and Instruments. Keep the public
-/// export namespace and dyld's import ordinals independent of profiling.
+/// Mach-O local function symbols and indirect imports for debuggers and profilers.
 import a64_asm: put32,put64
+
+MAX_LIBRARY_ORDINAL=0xfd
+MH_NLIST_OUTOFSYNC_WITH_DYLDINFO=0x04000000
 
 // Preserve the original import indices used by runtime and stub fixups.
 pkg sorted_imports(runtime,names const []str) Vec<str> uses alloc:
@@ -22,12 +24,15 @@ pkg link(g *a64_gen.AGen,l *a64_macho.MachoLayout,imps *Vec<str>,data_sz,entry u
  code=g.a.words.ptr as const *byte
  a64_macho.build_macho(l,code,end*4,&g.ro,imps,data_sz,l.code_off+entry*4,syms[..])
 
-pkg struct Table: symoff,count,stroff,size uint
+pkg struct Table: symoff,locals,imports,indirect,stroff,size uint
 
 // Write nlist_64 entries and a file-relative string table before signing.
 // The first section of __TEXT is always __text.
-pkg append(b *Buf,l *a64_macho.MachoLayout,syms const []elf64.Sym) Table uses alloc:
- if syms.len==0: return Table{}
+pkg append(b *Buf,l *a64_macho.MachoLayout,imps const []str,syms const []elf64.Sym) Table uses alloc:
+ // Legacy readers can interpret the flat lookup ordinal as dylib 254.
+ // Keep all bindings in the chained table when the nlist ordinals could be ambiguous.
+ n=if l.dylibs.count<=MAX_LIBRARY_ORDINAL: imps.len else: 0
+ if syms.len+n==0: return Table{}
  p=l.le_fileoff+b.len
  base=a64_macho.TEXT_VMADDR+l.code_off
  use names=str.buf_new()
@@ -39,18 +44,31 @@ pkg append(b *Buf,l *a64_macho.MachoLayout,syms const []elf64.Sym) Table uses al
   names.push_byte('_')
   trap_table.append_clean(&names,s.name)
   names.push_byte(0)
+ for i..n:
+  put32(b,names.len)
+  ordinal=l.dylibs.ordinal(i)&0xff
+  put32(b,1|(ordinal<<24)) // N_UNDF | N_EXT, section 0, library ordinal in n_desc
+  put64(b,0)
+  names.push(imps[i])
+  names.push_byte(0)
+ ind=if n>0: l.le_fileoff+b.len else: 0
+ // Each section starts at its own run of indices into the undefined nlists.
+ for _..2:
+  for i..n: put32(b,syms.len+i)
  q=l.le_fileoff+b.len
  b.push(names.as_str())
  while (b.len&15)!=0: b.push_byte(0)
- Table{p,syms.len,q,names.len}
+ Table{p,syms.len,n,ind,q,names.len}
 
 pkg Table.symtab(cmds *Buf) uses alloc:
- put32(cmds,symoff);put32(cmds,count)
+ put32(cmds,symoff);put32(cmds,locals+imports)
  put32(cmds,stroff);put32(cmds,size)
 
 pkg Table.dysymtab(cmds *Buf) uses alloc:
- // Locals come first. There are no external definitions or undefined nlists.
- put32(cmds,0);put32(cmds,count)
- put32(cmds,count);put32(cmds,0)
- put32(cmds,count);put32(cmds,0)
- for _..12: put32(cmds,0)
+ // Locals come first, followed by undefined imports. No symbols are exported.
+ put32(cmds,0);put32(cmds,locals)
+ put32(cmds,locals);put32(cmds,0)
+ put32(cmds,locals);put32(cmds,imports)
+ for _..6: put32(cmds,0)
+ put32(cmds,indirect);put32(cmds,imports*2)
+ for _..4: put32(cmds,0)

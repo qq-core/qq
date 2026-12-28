@@ -51,11 +51,15 @@ def symbols(data):
     assert p == 32 + length
     start, count, names, size = struct.unpack_from("<4I", data, commands[2] + 8)
     dynamic = struct.unpack_from("<6I", data, commands[11] + 8)
-    assert dynamic == (0, count, count, 0, count, 0), dynamic
+    local, imported = dynamic[1], dynamic[5]
+    assert dynamic == (0, local, local, 0, local, imported) and count == local + imported, dynamic
+    indirect, entries = struct.unpack_from("<2I", data, commands[11] + 56)
+    after_nlists = start + count * 16
+    assert (indirect, entries) == (after_nlists if imported else 0, 2 * imported)
     signature, = struct.unpack_from("<I", data, commands[0x1D] + 8)
-    assert start + count * 16 == names and names + size <= signature
+    assert after_nlists + entries * 4 == names and names + size <= signature
     found = {}
-    for i in range(count):
+    for i in range(local):
         idx, kind, section, desc, pc = struct.unpack_from("<IBBHQ", data, start + i * 16)
         assert (kind, section, desc) == (14, 1, 0) and address <= pc < address + limit
         name = data[names + idx:data.index(b"\0", names + idx, names + size)].decode()
@@ -65,12 +69,15 @@ def symbols(data):
 
 
 def main():
+    if not __debug__:
+        raise SystemExit("Mach-O profile checks require Python assertions")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
     args = parser.parse_args()
     os.environ["QQ_STD"] = str(ROOT / "std")
     with tempfile.TemporaryDirectory(prefix="qq_macho_profile_") as td:
-        src, exe = Path(td) / "main.qq", Path(td) / "probe"
+        cwd = Path(td).resolve()
+        src, exe = cwd / "main.qq", cwd / "probe"
         src.write_text(PROBE)
         src.with_name("Worker.qq").write_text("build(n uint) uint: n+2\n")
         for module in ("first.qq", "other.qq"):

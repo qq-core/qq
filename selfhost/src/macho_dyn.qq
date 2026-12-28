@@ -22,6 +22,8 @@ struct Dylibs:
 
 Dylibs.close() uses alloc {cmds.close();ordinals.close()}
 
+pkg Dylibs.ordinal(i uint) uint: if ordinals.len==0: 1 else: ordinals[i]
+
 Dylibs._load(name str,sibling bool):
  prefix=if sibling: "@executable_path/lib" else: ""
  suffix=if sibling: ".dylib" else: ""
@@ -115,7 +117,7 @@ pkg fixups(n_pages,seg_off uint,imps const []str,libs const *Dylibs) Buf uses al
  for i..imps.len:
   off=spool.len
   spool.push(imps[i]);spool.push_byte(0)
-  ordinal=if libs.ordinals.len==0: 1 else: libs.ordinals[i]
+  ordinal=libs.ordinal(i)
   if wide:
    put64(&itab,ordinal|(off<<32));put64(&itab,0)
   else: put32(&itab,(ordinal&255)|(off<<9))
