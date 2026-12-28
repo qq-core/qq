@@ -185,6 +185,25 @@ pkg register(fc *FnCtx, id uint, ex Expr, name str, ptys const []uint, er uint=N
  if sm.cur_inst_line != 0: sm.set_inst(fid, 0, 0, 0)
  fid
 
+// Reused lambdas can receive new inputs when an enclosing generic call settles.
+pkg refresh_inputs(fc *FnCtx,fid uint,ptys const []uint,ret,off uint=0,caps uint=NO,count uint=0) uses alloc:
+ if fc.in_probe: return
+ sm=fc.sm;f=sm.fns[fid];changed=false
+ for i..ptys.len:
+  if i+off>=f.par_n: break
+  p=&sm.fparams[f.par_s+i+off]
+  if p.ty!=ptys[i] {p.ty=ptys[i];changed=true}
+ if ret!=NO&&(f.ret_inf||f.ret!=ret):
+  sm.fns[fid].ret=ret;sm.fns[fid].ret_inf=false;changed=true
+ if caps!=NO:
+  if f.cap_n!=count: changed=true
+  else:
+   for i..count:
+    a=&sm.caps[f.cap_s+i];b=&sm.caps[caps+i]
+    if a.ty!=b.ty||a.name!=b.name||a.is_const!=b.is_const||a.is_self!=b.is_self: changed=true
+  sm.fns[fid].cap_s=caps;sm.fns[fid].cap_n=count
+ if changed&&fc.in_fp: fc.lambda_inputs.push(fid)
+
 check_lambda(fc *FnCtx, id uint, ex Expr, exp uint) uint uses alloc mem io:
  sm = fc.sm; ep_s = 0; ep_n = 0; er = NO; has_clos = false; ee = 0; is_fp_exp = false
  hint=if ex.flag && exp!=NO && !(fc.in_probe && sm.tys[exp].kind==K_CLOSURE): erased.signature(sm,sm.unwrap_opts(exp)) else: exp
@@ -231,8 +250,7 @@ check_lambda(fc *FnCtx, id uint, ex Expr, exp uint) uint uses alloc mem io:
    return sm.mk_fnptr(ps, pn, rty)
  fid = NO
  if ex_f = sm.lam_map.get(id):
-  fid = ex_f; f0 = sm.fns[fid]
-  for i..ex.b { if i < f0.par_n && sm.fparams[f0.par_s + i].ty != ptys[i] { sm.fparams[f0.par_s + i].ty = ptys[i] } }
+  fid=ex_f;refresh_inputs(fc,fid,ptys[..],er)
  else:
   nm = pool.join_u(&sm.ctx.sp, "__lam_", sm.fns.len)
   fid = register(fc, id, ex, nm, ptys[..], er)

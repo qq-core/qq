@@ -13,6 +13,51 @@ struct Count: n uint
 Count.close() uses state: seen+=n
 """
 _IO_ERROR = ("closure performs undeclared effect(s): io",)
+_WIDENED_PICK = """pick(mode uint):
+ if mode==1: return wide()
+ small byte=7
+ small
+"""
+
+
+def _inferred_callback_inputs(kind, ret, *, capture=False):
+    effects = " uses alloc" if kind == "OwnedFn" else ""
+    formal, arg, name = ("", "", "value") if capture else ("T", "value", "nested")
+    body = name if ret == "T" else f"uint({name})"
+    params = "" if capture else name
+    callback = f"move|{params}| {{{body}}}" if effects else f"|{params}|{body}"
+    form = "capture" if capture else {"Fn": "scoped", "fn": "pointer", "OwnedFn": "owned"}[kind]
+    return Case(f"closure_inferred_inputs_{form}_{ret.lower()}", "cap", "run", "pass", f"""\
+apply<T>(value T,callback Fn(T) {ret}{effects}) {ret}{effects}: callback(value)
+consume<T>(value T,callback {kind}({formal}) {ret}) {ret}{effects}: callback({arg})
+
+{_WIDENED_PICK}
+check() uint{effects}:
+ apply(pick(1),|value| {{consume(value,{callback})}})
+
+wide(): 257
+main() uint{effects}: if check()==257: 0 else: 9
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True)
+
+
+def _inferred_fallible_callback_inputs(kind, payload):
+    errors = "bad(T)" if payload == "T" else "ParseErr"
+    value = "value" if payload == "T" else "uint(value)"
+    form = "scoped" if kind == "Fn" else "pointer"
+    return Case(f"closure_inferred_fallible_inputs_{form}_{payload.lower()}", "cap", "run", "pass", f"""\
+type ParseErr=eof|bad(uint)
+invoke<T>(value T,cb {kind}(T) uint!{errors}) uint!{errors}: cb(value)?
+
+{_WIDENED_PICK}
+route() uint!ParseErr:
+ invoke(pick(1),|value| {{fail bad({value})}})?
+
+wide(): 257
+main() uint:
+ code=route() catch {{eof:0,bad(item):item}}
+ if code==257: 0 else: 9
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True)
+
 
 # Keep Arena provenance precise when a closure has more than the 62-bit flow
 # mask can represent. The Arena owner is deliberately the final capture.
@@ -341,6 +386,11 @@ main() uses state:
  assert(take(alias,other)==7 && allow(alias)==4 && seen==7)
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
     ),
+    *(_inferred_callback_inputs(kind, ret) for kind, ret in (
+        ("Fn", "uint"), ("fn", "uint"), ("fn", "T"), ("OwnedFn", "uint"),
+    )),
+    _inferred_callback_inputs("Fn", "uint", capture=True),
+    *(_inferred_fallible_callback_inputs(kind, payload) for kind in ("Fn", "fn") for payload in ("uint", "T")),
     Case(
         "closure_underscore_capture", "cap", "run", "pass",
         """apply(f Fn() uint) uint: f()

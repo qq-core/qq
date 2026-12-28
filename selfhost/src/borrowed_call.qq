@@ -1,7 +1,7 @@
 /// A fallible Fn borrows its environment exactly as an infallible Fn does.
 import ast.*;import tys.*
 
-struct Adapter: id,target,thunk uint
+struct Adapter: id,target,thunk,ty uint
 struct Pack: thunk,target,call,ty uint
 struct Reader: ty,raw,read uint
 struct Site: id,reader uint
@@ -9,6 +9,7 @@ struct Registry:
  errors Vec<erased.Contract>
  contracts,results map.U64Map
  adapters Vec<Adapter>
+ adapter_by_site map.U64Map
  packs Vec<Pack>
  readers Vec<Reader>
  sites Vec<Site>
@@ -16,7 +17,7 @@ struct Registry:
  built uint
 
 Registry.clear():
- errors.clear();contracts.clear();results.clear();adapters.clear();packs.clear()
+ errors.clear();contracts.clear();results.clear();adapters.clear();adapter_by_site.clear();packs.clear()
  readers.clear();sites.clear();by_site.clear();built=0
 
 pkg contract(sm const *Sema,ty uint) ?erased.Contract:
@@ -80,9 +81,8 @@ pkg pointer(fc *chk.FnCtx,id,fid,expected uint) uint uses alloc mem:
  for i..t.b:
   if !closure.fn_param_accepts(sm,sm.fparams[f.par_s+i].ty,sm.tids[t.a+i]): return NO
  if fc.report&&!fc.in_probe:
-  tid=thunk(fc,fid,ty,sm.ctx.exprs[id])
   sm.set_callback(id,RK_FNVAL,fid)
-  sm.erased.borrowed.adapters.push(Adapter{id target=fid thunk=tid})
+  note_adapter(fc,id,fid,ty,sm.ctx.exprs[id])
  ty
 
 pkg thunk(fc *chk.FnCtx,target,ty uint,ex Expr) uint uses alloc mem:
@@ -98,6 +98,33 @@ pkg thunk(fc *chk.FnCtx,target,ty uint,ex Expr) uint uses alloc mem:
  call_graph.record_edge(fc,fid,target,false,false)
  sm.erased.fn_thunks.push(erased.FnThunk{target ty fid})
  fid
+
+// The same source expression may acquire a new signature during inference.
+pkg note_adapter(fc *chk.FnCtx,id,fid,ty uint,ex Expr) uses alloc mem:
+ tid=thunk(fc,fid,ty,ex);b=&fc.sm.erased.borrowed
+ a=Adapter{id target=fid thunk=tid ty}
+ if i=b.adapter_by_site.get(id): b.adapters[i]=a
+ else {b.adapter_by_site.set(id,b.adapters.len);b.adapters.push(a)}
+
+pkg Adapter.matches(sm const *Sema) bool:
+ e=&sm.einfo[id]
+ (e.rk in RK_CLOSURE,RK_FNVAL)&&e.r1==target&&e.ty!=NO&&sm.unwrap_opts(e.ty)==ty
+
+// Only the final signatures contribute adapter bodies and diagnostics.
+pkg retain_packs(sm *Sema) uses alloc:
+ b=&sm.erased.borrowed
+ if b.packs.len==0: return
+ use live=map.u64_new()
+ for a in b.adapters: if a.matches(sm): live.set(a.thunk,1)
+ for site in sm.erased.fn_sites:
+  e=&sm.einfo[site.id]
+  if e.rk==RK_CLOSURE&&e.r1==site.thunk: live.set(site.thunk,1)
+ n=0
+ for i..sm.erased.borrowed.packs.len:
+  p=sm.erased.borrowed.packs[i]
+  if live.get(p.thunk)==none: sm.fns[p.thunk].body_n=0
+  else {sm.erased.borrowed.packs[n]=p;n++}
+ sm.erased.borrowed.packs.truncate(n)
 
 // Keep the logical return for checking. A stored pointer returns the same pair as its adapter.
 pkg outcome(sm *Sema,ty uint,c erased.Contract) uint uses alloc mem:

@@ -45,6 +45,7 @@ struct FnCtx:
  fn_pointer_misses Vec<uint>; note_fn_pointer_misses bool
  collect_views bool; format_views Vec<fstr_effects.View>
  format_todo Vec<uint>;note_type_limits bool
+ lambda_inputs Vec<uint>
 FnCtx.push_scope(): depth++
 FnCtx.pop_scope():
  names.pop(&scopes, depth)

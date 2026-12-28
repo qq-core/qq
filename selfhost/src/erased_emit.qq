@@ -264,8 +264,7 @@ pkg finish_callbacks(sm *Sema) uses alloc mem:
    _pack_call(sm,p.thunk,target,p.call,c)
  for i..sm.erased.borrowed.adapters.len:
   a=sm.erased.borrowed.adapters[i]
-  e=&sm.einfo[a.id]
-  if (e.rk in RK_CLOSURE,RK_FNVAL) && e.r1==a.target: e.r1=a.thunk
+  if a.matches(sm): sm.einfo[a.id].r1=a.thunk
  for i..sm.erased.borrowed.sites.len:
   s=sm.erased.borrowed.sites[i]
   r=sm.erased.borrowed.readers[s.reader]

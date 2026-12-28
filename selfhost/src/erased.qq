@@ -353,6 +353,7 @@ pkg check_bounds(fc *chk.FnCtx) uses alloc mem io:
   msg=drop_plan.invalid_close(sm,a.cleanup)
   if msg.len!=0: err_code(sm.ctx,"E116",ex.file,ex.line,ex.col,msg)
   _effects(fc,site.id,a.cleanup,clos_eff(sig)|EFF_ALLOC,"OwnedFn cleanup")
+ borrowed_call.retain_packs(sm)
  for i..sm.erased.borrowed.packs.len:
   p=sm.erased.borrowed.packs[i]
   if c=borrowed_call.contract(sm,p.ty):

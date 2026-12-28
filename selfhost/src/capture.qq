@@ -188,9 +188,7 @@ check_closure_lambda(fc *FnCtx,id uint,ex Expr,ptys_in Vec<uint>,caps_in Vec<Cap
    return if slot!=NO: slot else: sm.mk_closure(ps,pn,rty,ef)
  fid=NO
  if ex_f=sm.lam_map.get(id):
-  fid=ex_f;f0=sm.fns[fid]
-  for i..ex.b {if i+1 < f0.par_n&&sm.fparams[f0.par_s+i+1].ty!=ptys[i] {sm.fparams[f0.par_s+i+1].ty=ptys[i]}}
-  sm.fns[fid].cap_s=cs;sm.fns[fid].cap_n=cn
+  fid=ex_f;lambda.refresh_inputs(fc,fid,ptys[..],er,1,cs,cn)
  else:
   nm=pool.join_u(&sm.ctx.sp,"__clos_",sm.fns.len)
   fid=lambda.register(fc,id,ex,nm,ptys[..],er,env=env_pty)
@@ -214,7 +212,5 @@ check_closure_lambda(fc *FnCtx,id uint,ex Expr,ptys_in Vec<uint>,caps_in Vec<Cap
  ps2=sm.push_tids(&ptys);pn2=ptys.len;ptys.close()
  if infer.defer_callback(fc,fid): return T_VOID
  if slot==NO: return sm.mk_closure(ps2,pn2,f.ret,if has_ee: ee else: feff)
- if fc.report&&!fc.in_probe:
-  tid=borrowed_call.thunk(fc,fid,slot,ex)
-  sm.erased.borrowed.adapters.push(borrowed_call.Adapter{id target=fid thunk=tid})
+ if fc.report&&!fc.in_probe: borrowed_call.note_adapter(fc,id,fid,slot,ex)
  slot

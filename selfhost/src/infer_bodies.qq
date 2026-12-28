@@ -1,6 +1,8 @@
 /// Revisit bodies affected by new return types, specializations and callbacks.
 import chk.*
 
+_INPUTS_CHANGED=2
+
 // A silent pass can request a final check without emitting an error (e.g. interface boxing).
 pkg infer_fn(fc *FnCtx,fi uint) bool:
  sm=fc.sm;pe=sm.ctx.errs;d0=sm.ctx.diags.len;types=sm.tys.len
@@ -26,11 +28,19 @@ pkg run(fc *FnCtx,saw_diag *Vec<byte>,from uint=0,base ?*Baseline=none) bool use
   chg=false
   if roots: chg=chk.infer_roots(fc,&revs,has_ext) else return false
   if chg&&next!=0 {for di..dirty.len: dirty[di]=1;pending.len=0;next=0}
-  while next < sm.fns.len||phead < pending.len:
+  while true:
+   // Unvisited bodies already read the new inputs on their first visit.
+   if fc.lambda_inputs.len!=0:
+    for fid in fc.lambda_inputs:
+     if fid<from||fid>=next: continue
+     if dirty[fid]==0: pending.push(fid)
+     dirty[fid]=_INPUTS_CHANGED
+    fc.lambda_inputs.clear()
+   if next>=sm.fns.len&&phead>=pending.len: break
    while dirty.len < sm.fns.len: dirty.push(1)
    while saw_diag.len < sm.fns.len: saw_diag.push(0)
    fi=if next < sm.fns.len {next++;next - 1} else {phead++;pending[phead - 1]}
-   dirty[fi]=0
+   inputs=dirty[fi]==_INPUTS_CHANGED;dirty[fi]=0
    if drop_plan.is_helper(sm,fi): continue
    before=sm.fns.len
    changed=infer_fn(fc,fi)
@@ -38,7 +48,7 @@ pkg run(fc *FnCtx,saw_diag *Vec<byte>,from uint=0,base ?*Baseline=none) bool use
     // Only reuse specializations available before this body's first inference pass.
     b.fn_limit.grow_fill(fi+1,before as word)
     if sm.fns.len!=before: b.fn_limit[fi]=0
-   if changed:
+   if changed||inputs:
     f0=sm.fns[fi]
     if !call_graph.record_revision(sm,&revs,ng+fi,f0.file,f0.line,f0.col,fc.old_sil): return false
     chg=true;call_graph.enqueue_callers(fc,fi,&dirty,&pending)

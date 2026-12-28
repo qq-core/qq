@@ -131,8 +131,9 @@ check_literal(fc *chk.FnCtx,id uint,ex Expr,ptys const []uint,ret uint) uint use
   if cp.ty==NO || infer.contains_void(sm,cp.ty): return infer.value_error(fc,id)
  fid=sm.lam_map.get(id) ?? NO
  if fid==NO: fid=_register(fc,id,ex,ptys,caps[..],ret)
- elif !_refresh(sm,fid,caps[..]):
-  return _error(fc,ex,"owned closure captures changed during inference")
+ else:
+  if !_refresh(sm,fid,caps[..]): return _error(fc,ex,"owned closure captures changed during inference")
+  lambda.refresh_inputs(fc,fid,ptys,ret)
  sid=sm.fns[fid].recv
  tuple_chk.layout_record(sm,sid)
  fc.record_caller(fid)
