@@ -2,10 +2,11 @@ import std/ed25519
 import std/net
 import std/str
 import std/tls13
-import std/tls_net: TlsStream,accept_timeout,client_start,client_start_timeout,server_start,server_start_timeout
+import std/tls_net: ClientHandshake,TlsStream,accept_timeout,client_start,client_start_timeout,server_start,server_start_timeout
+import std/tls_net: dial_group_timeout,dial_pq_timeout,dial_x25519_timeout
 import std/tls_net: client_finish,client_finish_timeout,server_finish,server_finish_timeout,ALERT_CLOSE_NOTIFY
 
-test "tls_net loopback TCP X25519 auth, badcert rejection, downgrade, unauth, and EOF":
+test "tls_net loopback TCP X25519 authentication, badcert rejection, and EOF":
  ln=net.listen("127.0.0.1",0)?;port=ln.port()?
  seed byte[32];pk byte[32];ed25519.keygen(seed[..],pk[..])?
  c1=net.connect("127.0.0.1",port)?;s1=ln.accept()?
@@ -33,7 +34,7 @@ test "tls_net loopback TCP X25519 auth, badcert rejection, downgrade, unauth, an
   _: TlsStream{conn=net.TcpStream{fd=-1} closed=true}
  }
  assert(rej_pk)
- // Downgrade (unauth server vs auth client) fails `badcert`, mutual unauth + abrupt EOF returns `eof`.
+ // A server flight without a certificate must fail with `badcert`.
  c3=net.connect("127.0.0.1",port)?;s3=ln.accept()?
  ch3=client_start(&c3,"down.local",tls13.GROUP_X25519)?
  _sh3=server_start(&s3,"","",0)?;rej_down=false
@@ -43,12 +44,13 @@ test "tls_net loopback TCP X25519 auth, badcert rejection, downgrade, unauth, an
  }
  assert(rej_down)
  c4=net.connect("127.0.0.1",port)?;s4=ln.accept()?
- ch4=client_start(&c4,"unauth.local",tls13.GROUP_X25519)?
- sh4=server_start(&s4,"","",0)?
- ucli=client_finish(c4,&ch4,"")?;usrv=server_finish(s4,&sh4)?
- usrv.write_all("unauth ok")?;ub=str.buf_new();assert(ucli.read_record(&ub)?==9&&ub.as_str()=="unauth ok")
- usrv.close();got_eof=false
- _=ucli.read_record(&ub) catch {eof: {got_eof=true;0} _: 0}
+ ch4=client_start(&c4,"eof.local",tls13.GROUP_X25519)?
+ sh4=server_start(&s4,seed[..] as str,pk[..] as str,0)?
+ cli4=client_finish(c4,&ch4,pk[..] as str)?;srv4=server_finish(s4,&sh4)?
+ srv4.write_all("abrupt EOF")?;ub=str.buf_new()
+ assert(cli4.read_record(&ub)?==10&&ub.as_str()=="abrupt EOF")
+ srv4.close();got_eof=false
+ _=cli4.read_record(&ub) catch {eof: {got_eof=true;0} _: 0}
  closed_st=TlsStream{conn=net.TcpStream{fd=-1} closed=true};got_cl=false
  closed_st.write_all("x") catch {closed: got_cl=true _: {}}
  got_cr=false;_=closed_st.read_record(&ub) catch {closed: {got_cr=true;0} _: 0}
@@ -60,5 +62,22 @@ test "tls_net user_canceled before ServerHello":
  ch=client_start(&c,"cancel.local",tls13.GROUP_X25519)?
  a byte[7]=[tls13.CT_ALERT,3,3,0,2,1,90];_=s.write_str(a[..] as str)?
  a[6]=ALERT_CLOSE_NOTIFY;_=s.write_str(a[..] as str)?;got=false
- _=client_finish(c,&ch,"") !eof: got=true
+ seed byte[32];pk byte[32];ed25519.pk_from_seed(seed[..],pk[..])?
+ _=client_finish(c,&ch,pk[..] as str) !eof: got=true
  s.close();ln.close();assert(got)
+
+test "TLS pinned clients reject invalid pin lengths before peer I/O":
+ use ln=net.listen("127.0.0.1",0)?
+ port=ln.port()?
+ pks byte[33]
+ for pk in ["",pks[..31] as str,pks[..] as str]:
+  // The closed transport must never be needed to reject the pin.
+  ch=ClientHandshake{}
+  finish=false
+  _=client_finish_timeout(net.TcpStream{fd=-1},&ch,pk,50) !badlen: finish=true
+  assert(finish)
+  group=false;pq=false;x25519=false
+  _=dial_group_timeout("127.0.0.1",port,pk,"localhost",tls13.GROUP_X25519,50) !badlen: group=true
+  _=dial_pq_timeout("127.0.0.1",port,pk,"localhost",50) !badlen: pq=true
+  _=dial_x25519_timeout("127.0.0.1",port,pk,"localhost",50) !badlen: x25519=true
+  assert(group&&pq&&x25519&&!ln.poll_read(0))

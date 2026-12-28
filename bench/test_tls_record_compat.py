@@ -23,6 +23,7 @@ BAD_HANDSHAKE_RECORD = 41
 BAD_APPLICATION_RECORD = 42
 
 CLIENT = r'''
+import std/ed25519
 import std/os
 import std/str
 import std/tls_net
@@ -30,7 +31,8 @@ import std/tls_net
 main() int uses io alloc net:
  port=str.parse_u64(os.argv(1))?; ca=os.argv(2)
  stream=if ca.len==0:
-  tls_net.dial_x25519_timeout("127.0.0.1",port,"","localhost",5000) !badrec: return 41
+  seed byte[32];pk byte[32];ed25519.pk_from_seed(seed[..],pk[..])?
+  tls_net.dial_x25519_timeout("127.0.0.1",port,pk[..] as str,"localhost",5000) !badrec: return 41
  else:
   tls_net.dial_webpki_timeout("localhost",port,ca,5000,"127.0.0.1") !badrec: return 41
  stream.write_all_timeout("hi",5000)?
@@ -41,6 +43,7 @@ main() int uses io alloc net:
 '''
 
 SERVER = r'''
+import std/ed25519
 import std/io
 import std/net
 import std/str
@@ -50,7 +53,8 @@ main() int uses io alloc net:
  listener=net.listen("127.0.0.1",0)?
  port=str.buf_new(); port.push_u64(listener.port()?); io.println(port.as_str())
  conn=listener.accept()?
- stream=tls_net.accept_x25519_timeout(conn,"","",5000) !badrec: return 41
+ seed byte[32];pk byte[32];ed25519.pk_from_seed(seed[..],pk[..])?
+ stream=tls_net.accept_x25519_timeout(conn,seed[..] as str,pk[..] as str,5000) !badrec: return 41
  buf byte[2]
  if stream.read_timeout(buf[..],5000)?!=2||buf[..] as str!="hi": return 1
  stream.write_all_timeout("ok",5000)?

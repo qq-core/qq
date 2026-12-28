@@ -11,6 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 PROGRAM = r"""import std/async
+import std/ed25519
 import std/net
 import std/str
 import std/tls_io
@@ -72,13 +73,17 @@ _Control.note(step async.Step,next ?sessions.Event) uses alloc panic:
   seen++
  done=step.state==async.DONE
 
+type _TlsOpen=net|eof|badtls|badrec|badtag|badcert|badfin|badlen|seqovf|rand
+_tls_pair(left,right net.TcpStream) (tls_net.TlsStream,tls_net.TlsStream)!_TlsOpen uses alloc io net:
+ seed byte[32];pk byte[32];ed25519.pk_from_seed(seed[..],pk[..])?
+ ch=tls_net.client_start(&left,"localhost",tls13.GROUP_X25519)?
+ sh=tls_net.server_start(&right,seed[..] as str,pk[..] as str,tls13.GROUP_X25519)?
+ (tls_net.client_finish(left,&ch,pk[..] as str)?,tls_net.server_finish(right,&sh)?)
+
 _pong_close(left,right net.TcpStream,tls bool) int!net|eof uses alloc io net panic:
  order _Control
  if tls:
-  ch=tls_net.client_start(&left,"localhost",tls13.GROUP_X25519) !_: trap()
-  sh=tls_net.server_start(&right,"","",tls13.GROUP_X25519) !_: trap()
-  use client=tls_net.client_finish(left,&ch,"") !_: trap()
-  server=tls_net.server_finish(right,&sh) !_: trap()
+  client,server=_tls_pair(left,right) !_: trap()
   use session=sessions.session(ws.ROLE_SERVER) !_: trap()
   reader ws_io.Reader
   // Leave a complete ping buffered behind an empty text frame from the peer.
@@ -129,10 +134,7 @@ main() int uses alloc io net panic:
  mode=arg(1)
  if mode=="duplex": return _duplex(left,right)?
  if mode in "tls","poll","tls_ping","tls_wait":
-  ch=tls_net.client_start(&left,"localhost",tls13.GROUP_X25519)?
-  sh=tls_net.server_start(&right,"","",tls13.GROUP_X25519)?
-  use client=tls_net.client_finish(left,&ch,"")?
-  server=tls_net.server_finish(right,&sh)?
+  client,server=_tls_pair(left,right)?
   is_ping=mode in "tls_ping","tls_wait"
   reader.prime(if is_ping: "\x89\x81\x00\x00\x00\x00q" else: "\x88\x85\x00\x00\x00\x00\x03\xe9bye")?
   assert(sys_clock_ms(true)==1)

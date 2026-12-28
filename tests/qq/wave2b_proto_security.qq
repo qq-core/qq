@@ -24,6 +24,21 @@ _split_hs_records(hs str, split_at uint) str.Buf uses alloc:
  out.push(hs[split_at..])
  out
 
+_relay_record(src,dst *net.TcpStream,cut uint=0) byte!net|eof|badlen uses alloc io net:
+ dl=net.deadline_after(5000)?;hdr byte[5]
+ src.read_exact_deadline(hdr[..],dl)?
+ n=read_u16_be(hdr[..] as str,3)
+ body byte[512]
+ if cut>=n||n>body.len: fail badlen
+ src.read_exact_deadline(body[..n],dl)?
+ if cut>0:
+  split=_split_hs_records(body[..n] as str,cut)
+  _=dst.write_str_deadline(split.as_str(),dl)?
+ else:
+  _=dst.write_str_deadline(hdr[..] as str,dl)?
+  _=dst.write_str_deadline(body[..n] as str,dl)?
+ hdr[0]
+
 test "TLS 1.3 #67 multi-record and >16380B fragmented handshake parsing and handshakes":
  // 1. Multi-record ClientHello (2 records) parses cleanly.
  cfg = tls.default_config("frag.example")
@@ -84,36 +99,21 @@ test "TLS 1.3 #67 multi-record and >16380B fragmented handshake parsing and hand
  // Fragmented ServerHello into tls_net.client_finish.
  c4_tcp = net.connect("127.0.0.1", port)?; s4_tcp = ln.accept()?
  c4_hs = tls_net.client_start(&c4_tcp, "shfrag2.local", tls13.GROUP_X25519)?
- // Read ClientHello from s4_tcp, synthesize server flight with 2-record ServerHello + encrypted flight.
- ch4_hdr byte[5]; s4_tcp.read_exact(ch4_hdr[..])?
- ch4_rl = read_u16_be(ch4_hdr[..] as str, 3)
- ch4_rec = str.buf_with_cap(5 + ch4_rl); ch4_rec.push(ch4_hdr[..] as str)
- ch4_body byte[2048]; s4_tcp.read_exact(ch4_body[..ch4_rl])?
- ch4_rec.push(ch4_body[..ch4_rl] as str)
- s4 = tls13.server_new()
- fl4 = s4.accept(ch4_rec.as_str())?
- fl4_rl = read_u16_be(fl4.as_str(), 3)
- fsh4 = _split_hs_records(fl4.as_str()[5..5 + fl4_rl], 18)
- fsh4.push(fl4.as_str()[5 + fl4_rl..])
- _ = s4_tcp.write_str(fsh4.as_str())?
- cli4 = tls_net.client_finish(c4_tcp, &c4_hs, "")?
- cf4_hdr byte[5];cf4_body byte[128];s4_tcp.read_exact(cf4_hdr[..])?
- cf4_rec=str.buf_with_cap(6+cf4_hdr.len+cf4_body.len)
- // The client can send compatibility CCS before its encrypted Finished.
- if cf4_hdr[0]==tls13.CT_CHANGE_CIPHER:
-  assert(cf4_hdr[..] as str=="\x14\x03\x03\x00\x01")
-  ccs byte[1];s4_tcp.read_exact(ccs[..])?
-  assert(ccs[0]==1)
-  cf4_rec.push(cf4_hdr[..] as str);cf4_rec.push(ccs[..] as str)
-  s4_tcp.read_exact(cf4_hdr[..])?
- assert(cf4_hdr[0]==tls13.CT_APP_DATA)
- cf4_rl = read_u16_be(cf4_hdr[..] as str, 3)
- assert(cf4_rl <=cf4_body.len)
- cf4_rec.push(cf4_hdr[..] as str);s4_tcp.read_exact(cf4_body[..cf4_rl])?
- cf4_rec.push(cf4_body[..cf4_rl] as str)
- s4.finish(cf4_rec.as_str())?
- assert(s4.state == 2 && cli4.group == tls13.GROUP_X25519)
- cli4.close(); s4_tcp.close(); ln.close()
+ // Relay between two loopback pairs and split only the server's first record.
+ use bridge=net.connect("127.0.0.1",port)?
+ peer=ln.accept()?
+ assert(_relay_record(&s4_tcp,&bridge)?==tls13.CT_HANDSHAKE)
+ sh4=tls_net.server_start(&peer,seed[..] as str,pk[..] as str,tls13.GROUP_X25519)?
+ assert(_relay_record(&bridge,&s4_tcp,18)?==tls13.CT_HANDSHAKE)
+ assert(_relay_record(&bridge,&s4_tcp)?==tls13.CT_CHANGE_CIPHER)
+ for i..3: assert(_relay_record(&bridge,&s4_tcp)?==tls13.CT_APP_DATA)
+ cli4=tls_net.client_finish(c4_tcp,&c4_hs,pk[..] as str)?
+ ct=_relay_record(&s4_tcp,&bridge)?
+ if ct==tls13.CT_CHANGE_CIPHER: ct=_relay_record(&s4_tcp,&bridge)?
+ assert(ct==tls13.CT_APP_DATA)
+ srv4=tls_net.server_finish(peer,&sh4)?
+ assert(cli4.group==tls13.GROUP_X25519&&srv4.group==cli4.group)
+ cli4.close();s4_tcp.close();ln.close()
  // 6. tls13.ClientHand.finish rejects fragmented ServerHello with unoffered ALPN inside EncryptedExtensions (#68)
  // and accepts fragmented encrypted Finished across 2 records (#67).
  c5 = tls13.client_new("fragfin.example", tls13.GROUP_X25519)

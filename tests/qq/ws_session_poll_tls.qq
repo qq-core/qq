@@ -1,5 +1,6 @@
 import std/async
 import std/http
+import std/ed25519
 import std/net
 import std/par
 import std/str
@@ -19,8 +20,9 @@ _pair() (tls_net.TlsStream,tls_net.TlsStream)!_OpenErr uses alloc io net:
  c=net.connect("127.0.0.1",ln.port()?)?
  s=ln.accept()?
  ch=tls_net.client_start(&c,"localhost",tls13.GROUP_X25519)?
- sh=tls_net.server_start(&s,"","",tls13.GROUP_X25519)?
- (tls_net.client_finish(c,&ch,"")?,tls_net.server_finish(s,&sh)?)
+ seed byte[32];pk byte[32];ed25519.pk_from_seed(seed[..],pk[..])?
+ sh=tls_net.server_start(&s,seed[..] as str,pk[..] as str,tls13.GROUP_X25519)?
+ (tls_net.client_finish(c,&ch,pk[..] as str)?,tls_net.server_finish(s,&sh)?)
 
 test "WebSocket timeouts preserve a split TLS ticket when reads switch to polling":
  client,server=_pair()?

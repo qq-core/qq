@@ -135,7 +135,10 @@ _plain_alert_err(lvl, desc byte) uint!net|badtls|badlen|rand uses alloc io net:
   a2 byte[7] = [tls13.CT_ALERT, 3, 3, 0, 2, tls_net.ALERT_WARNING, tls_net.ALERT_CLOSE_NOTIFY]
   _ = s.write_str(a2[..] as str)?
  code uint = 0
- cli = tls_net.client_finish(c, &ch, "") catch {
+ seed byte[32]
+ pk byte[32]
+ ed25519.pk_from_seed(seed[..], pk[..])?
+ cli = tls_net.client_finish(c, &ch, pk[..] as str) catch {
   badrec: { code = 1; tls_net.TlsStream{conn = net.TcpStream{fd = -1}, closed = true} }
   badtls: { code = 2; tls_net.TlsStream{conn = net.TcpStream{fd = -1}, closed = true} }
   eof: { code = 3; tls_net.TlsStream{conn = net.TcpStream{fd = -1}, closed = true} }
@@ -182,7 +185,10 @@ _enc_hs_alert_err(lvl, desc byte) uint!net|eof|badtls|badrec|badtag|badlen|seqov
   wn2 = tls13.encrypt_record(&hs_w, tls13.CT_ALERT, al2[..], wire[..])?
   _ = s.write_str(wire[..wn2] as str)?
  code uint = 0
- cli = tls_net.client_finish(c, &ch, "") catch {
+ seed byte[32]
+ pk byte[32]
+ ed25519.pk_from_seed(seed[..], pk[..])?
+ cli = tls_net.client_finish(c, &ch, pk[..] as str) catch {
   badrec: { code = 1; tls_net.TlsStream{conn = net.TcpStream{fd = -1}, closed = true} }
   badtls: { code = 2; tls_net.TlsStream{conn = net.TcpStream{fd = -1}, closed = true} }
   eof: { code = 3; tls_net.TlsStream{conn = net.TcpStream{fd = -1}, closed = true} }
@@ -199,8 +205,11 @@ _app_alert_err(lvl, desc byte) uint!net|eof|badtls|badrec|badtag|badcert|badfin|
  c = net.connect("127.0.0.1", port)?
  s = ln.accept()?
  ch = tls_net.client_start(&c, "app-alert.local", tls13.GROUP_X25519)?
- sh = tls_net.server_start(&s, "", "", tls13.GROUP_X25519)?
- cli = tls_net.client_finish(c, &ch, "")?
+ seed byte[32]
+ pk byte[32]
+ ed25519.pk_from_seed(seed[..], pk[..])?
+ sh = tls_net.server_start(&s, seed[..] as str, pk[..] as str, tls13.GROUP_X25519)?
+ cli = tls_net.client_finish(c, &ch, pk[..] as str)?
  srv = tls_net.server_finish(s, &sh)?
  al byte[2] = [lvl, desc]
  wire byte[32]
