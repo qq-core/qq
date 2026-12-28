@@ -360,9 +360,70 @@ test "a full channel drops the rejected handle":
 
 The first clone fills the only slot. At that point there are two handles, yours and the queued one. The second clone is dropped before `try_send` returns. The same happens to the clone sent after shutdown. Receiving the queued handle and closing it leaves you with just the original.
 
+## What does the closure capture?
+
+Three passengers have boarded. You want a worker to print that count whilst you scan the next ticket. The scanner has to stay on the thread that runs the desk.
+
+In Listing 2.5j we passed a function and a channel handle to `group.go`. This time let's pass a closure to `group.spawn`. There's nothing between the bars in `move ||`, so the worker calls the closure without arguments. Remember how the closure in [Listing 1.6d](closures-and-modules.md#keep-a-rule-after-the-call) kept a copy of `limit`? What will this one keep?
+
+```qq expect-error: E134
+import std/os
+import std/par
+
+struct Scanner:
+ _thread os.ThreadBound
+ boarded uint
+
+main()!thread uses alloc sync io:
+ scanner=Scanner{boarded=3}
+ group=par.scope()
+ group.spawn(move || { print_u(scanner.boarded) })?
+ scanner.boarded++
+ group.wait()
+ print_u(scanner.boarded)
+```
+
+*Listing 2.5l. Reading the count inside the closure*
+
+```text
+main.qq:11:2: error[E134]: 'par.spawn' requires a Send closure, capture 'scanner' has type 'Scanner'
+```
+
+The message says `par.spawn` and points to our call to `group.spawn` on line 11. Notice the name after `capture`. We only read one field, but the closure captures the whole `scanner`. Its `os.ThreadBound` field means that `Scanner` isn't `Send`.
+
+In [Listing 2.4l](diagnostics-walkthrough.md#e134-what-crosses-the-thread-boundary) we read `desk.tickets` at the desk and passed the number to `par.go`. Here we can read `scanner.boarded` at the desk too. Let's do that before we create the closure.
+
+```qq run
+import std/os
+import std/par
+
+struct Scanner:
+ _thread os.ThreadBound
+ boarded uint
+
+main()!thread uses alloc sync io:
+ scanner=Scanner{boarded=3}
+ count=scanner.boarded
+ group=par.scope()
+ group.spawn(move || { print_u(count) })?
+ scanner.boarded++
+ group.wait()
+ print_u(scanner.boarded)
+```
+
+*Listing 2.5m. Copying the count before creating the closure*
+
+You'll see `3` and then `4`. Two lines explain why.
+
+1. `count=scanner.boarded` copies the number. The closure captures that `uint`. Even if the next passenger boards before the worker starts printing, the worker still has `3`.
+2. `group.wait()` waits for the worker to finish printing. Only then does the desk print the new count.
+
+Try moving `scanner.boarded++` just above `group.spawn`. What will the worker print? Now move it above `count=scanner.boarded`. The first change still gives you `3` then `4`. The second gives you `4` twice.
+
 ## Rules
 
 - Check the argument and the result for `Send`. If `E134` gives a field path, follow it to the type that failed.
+- Check what a worker closure captures. If it only needs a number from a thread-bound handle, copy the number first.
 - A public caller declares the worker's effects too. If `E134` mentions `state`, look for access to a mutable global in the worker or its cleanup.
 - Use `Shared<T>` for shared reads of a `Sync` value. Clone a handle before handing it to another worker.
 - Keep a check and its update under one `SharedLock<T>` guard. Copy out any numbers you need afterwards.
