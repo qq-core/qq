@@ -2,4 +2,4 @@
 
 
 def suites(c):
-    return [("test_mod_cache_build", c.sh)]
+    return [(name, c.sh) for name in ("test_mod_cache_build", "test_mod_cache_build_xdg")]

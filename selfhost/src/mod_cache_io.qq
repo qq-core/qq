@@ -2,6 +2,9 @@
 import pool.*
 import std/bytes
 
+pkg configured() bool uses io:
+ os.env_or("QQ_CACHE_DIR","")!=""||os.env_or("XDG_CACHE_HOME","")!=""
+
 pkg num(h *crypto.Sha256,v uint):
  b byte[8]
  bytes.write_u64_le(b[..],0,v)

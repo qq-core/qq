@@ -5,7 +5,7 @@ pkg admit(fl const *main.Flags,cmd str) bool uses io:
  (cmd=="build"&&fl.release&&(fl.target in "x86_64-linux","x64-linux")&&
   !fl.warn_leaks&&!fl.freestanding&&!fl.has_sl&&!fl.debug.symbols()&&!fl.debug.strip&&
   !fl.mir&&!fl.verify_out&&fl.receipt.len==0&&
-  os.env_or("QQ_CACHE_DIR","").len!=0&&!check_cache.disabled(fl.no_cache))
+  mod_cache_io.configured()&&!check_cache.disabled(fl.no_cache))
 
 pkg prepare(sp *Pool,fl const *main.Flags,checked *mod_cache_check.Checked,cache,lib bool) ?uint uses io alloc mem:
  ctx=checked.live.sm.ctx
