@@ -12,10 +12,11 @@ import struct
 import subprocess
 import tempfile
 import zlib
+from functools import partial
 from pathlib import Path
 
 from direct_host import direct_runner, matches_target, unique_fields
-from direct_linux import TARGETS, started
+from direct_linux import TARGETS, started, wait_ready
 from test_sys_stdlib import run
 from test_verify_programs import source_facts
 from verify_receipts import check_receipt_schema
@@ -23,13 +24,57 @@ from verify_receipts import check_receipt_schema
 ROOT = Path(__file__).resolve().parent.parent
 WAL_HEADER = b"QQKV0001"
 PARTIAL_LIMIT = 50
+STREAM_FRAMES = (
+    (b"first", b"abc"),
+    (b"exact", b"\xff\x00" * 32_759),
+    (b"large", b"\x01\x80\x00" * 21_839 + b"\xfd\x00"),
+    (b"last", b"xyz"),
+)
 MODE_PROG = '''import std/fs
+import std/io
 import std/kv
+import std/str
 
 batch_ok(db const *kv.Db) bool: (db.get("x")??"")=="new"&&(db.get("y")??"absent")==""
 
+streamed_compact(path str) int uses io alloc:
+ p=f"{path}.streamed"
+ d=kv.open(p.as_str()) !_: return 30
+ exact=str.repeat("\\xff\\x00",32759)
+ large=str.repeat("\\x01\\x80\\x00",21839)
+ large.push("\\xfd\\x00")
+ d.put("first","abc") !_: return 31
+ d.put("exact",exact.as_str()) !_: return 32
+ d.put("gone","discard") !_: return 33
+ d.put("large",large.as_str()) !_: return 34
+ d.put("last","xyz") !_: return 35
+ removed=d.del("gone") !_: return 36
+ if !removed: return 37
+ d.compact() !_: return 38
+ d.put("tail","after") !_: return 39
+ d.close()
+ r=kv.open_strict(p.as_str()) !_: return 40
+ if r.len()!=5||r.stats().recovered_frames!=5: return 41
+ if (r.get("exact")??"")!=exact.as_str()||(r.get("large")??"")!=large.as_str(): return 42
+ 0
+
+limited_compact(path str) int uses io alloc:
+ d=kv.open(path) !_: return 43
+ failed=false
+ d.compact() !io {failed=true} !_: return 44
+ if !failed||d.len()!=4||d.stats().dead_bytes!=0: return 45
+ io.print("READY\\n")
+ gate byte[1]
+ _=io.read_stdin_bytes(gate[..]) !_: return 46
+ d.put("tail","after") !_: return 47
+ io.print("APPENDED\\n")
+ _=io.read_stdin_bytes(gate[..]) !_: return 48
+ d.compact() !_: return 49
+ 0
+
 main() int uses io alloc:
  p=arg(1)
+ if args_len()>2&&arg(2)=="compact-limit": return limited_compact(p)
  d=kv.open(p) !_: return 11
  d.put("k","v") !_: return 12
  if args_len()>2:
@@ -54,7 +99,7 @@ main() int uses io alloc:
  both=kv.open(dual.as_str()) !_: return 22
  if !both.has("k1")||!both.has("k2"): return 23
  if both.len()!=4||both.stats().recovered_frames!=5||!batch_ok(&both): return 26
- return 0
+ streamed_compact(p)
 '''
 PARTIAL_PROG = '''import std/io
 import std/kv
@@ -124,6 +169,7 @@ def check_contents(path: Path) -> None:
         "": WAL_HEADER + put_frame(b"k", b"v"),
         ".new": WAL_HEADER,
         ".dual": WAL_HEADER + b"".join(put_frame(k, v) for k, v in frames),
+        ".streamed": WAL_HEADER + b"".join(put_frame(k, v) for k, v in (*STREAM_FRAMES, (b"tail", b"after"))),
     }
     for suffix, contents in expected.items():
         check_bytes(path.with_name(path.name + suffix), contents)
@@ -166,6 +212,8 @@ def check_targets(qq: Path, source: Path, tmp: Path, env: dict) -> None:
             run([*prefix, binary, zero, "zero-mode"], tmp, env)
             check_mode(zero, 0)
             check_bytes(zero, WAL_HEADER + put_frame(b"k", b"v"))
+        if platform.system() == "Linux" and not prefix:
+            check_compact_failure(binary, tmp, env)
         print(f"PASS WAL contents and mode preservation {target}" + (f" via {prefix[0]}" if prefix else ""))
     for target in ("interp", "wasm32"):
         if target == "wasm32" and not shutil.which("node"):
@@ -211,11 +259,36 @@ def check_wine(qq: Path, source: Path, tmp: Path, env: dict) -> None:
     print("PASS Windows recovery, compaction and append preservation via Wine on Linux")
 
 
-def limited_file_size() -> None:
+def limited_file_size(limit: int = PARTIAL_LIMIT) -> None:
     import resource
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
     _, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
-    resource.setrlimit(resource.RLIMIT_FSIZE, (PARTIAL_LIMIT, hard))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (limit, hard))
+
+
+def check_compact_failure(binary: Path, tmp: Path, env: dict) -> None:
+    import resource
+    path = tmp / f"compact_limit_{binary.name}.wal"
+    original = WAL_HEADER + b"".join(put_frame(k, v) for k, v in STREAM_FRAMES)
+    updated = original + put_frame(b"tail", b"after")
+    path.write_bytes(original)
+    with started([binary, path, "compact-limit"], cwd=tmp, env=env,
+                 stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+                 preexec_fn=partial(limited_file_size, 96 * 1024)) as proc:
+        check_bytes(path, original)
+        if list(tmp.glob(".qqkv.*")) or list(tmp.glob(".qq.tmp.*")):
+            raise ValueError("partial compaction left a sibling file")
+        _, hard = resource.prlimit(proc.pid, resource.RLIMIT_FSIZE)
+        resource.prlimit(proc.pid, resource.RLIMIT_FSIZE, (hard, hard))
+        proc.stdin.write(b"a")
+        proc.stdin.flush()
+        wait_ready(proc.stdout, b"APPENDED\n")
+        check_bytes(path, updated)
+        stdout, stderr = proc.communicate(b"c", timeout=30)
+        if proc.returncode:
+            raise ValueError(f"failed-compaction child exited {proc.returncode}: {stdout!r} {stderr!r}")
+        check_bytes(path, updated)
+    print(f"PASS partial compaction preserves the WAL and open handle {binary.name}")
 
 
 def check_partial_writes(qq: Path, tmp: Path, env: dict) -> None:

@@ -1,3 +1,4 @@
+import std/bytes
 import std/fs;import std/fs_at;import std/io;import std/rand
 
 const _HEX="0123456789abcdef"
@@ -40,26 +41,44 @@ _discard_stage(pfd,fd int,stage str,same int) uses io:
  fs_at.close(fd)
  if same==1||(same!=0&&fs_at.kind_at(pfd,stage)==fs.PK_FILE): _=fs_at.unlink_at(pfd,stage)
 
-pkg compact_at(pfd int,name,data str,mode uint) int!io uses io:
+pkg const COMPACT_NAME_LEN=38
+
+pkg begin_compact_at(pfd int,name str,mode uint,tbuf bytes) int!io uses io:
  if !regular_or_missing(fs_at.kind_at(pfd,name)): fail io
- tbuf byte[38]
  for i,c in ".qqkv.": tbuf[i]=c
- rnd byte[16];sfd=-1
+ rnd byte[16]
  for _..16:
   rand.fill_random(rnd[..]) !rand: fail io
-  for i,b in rnd {tbuf[6+2 * i]=_HEX[b>>4];tbuf[7+2 * i]=_HEX[b & 15]}
-  sfd=fs_at.create_at(pfd,tbuf[..] as str,mode)
-  if sfd>=0: break
-  if fs_at.kind_at(pfd,tbuf[..] as str)==fs.PK_MISSING: fail io
- if sfd < 0: fail io
- stage=tbuf[..] as str
- ok=io.write_all_fd(sfd,data)
+  for i,b in rnd:
+   tbuf[6+2 * i]=_HEX[b>>4]
+   tbuf[7+2 * i]=_HEX[b & 15]
+  stage=tbuf as str
+  sfd=fs_at.create_at(pfd,stage,mode)
+  if sfd>=0: return sfd
+  if fs_at.kind_at(pfd,stage)==fs.PK_MISSING: fail io
+ fail io
+
+pkg finish_compact_at(pfd,sfd int,stage,name str,written bool)!io uses io:
  same=fs_at.same_file(sfd,stage,pfd)
- if !ok||same!=1:
+ if !written||same!=1:
   _discard_stage(pfd,sfd,stage,same)
+  if !written: return
   fail io
  if !regular_or_missing(fs_at.kind_at(pfd,name))||fs_at.rename_at(pfd,stage,pfd,name)!=0:
   same2=fs_at.same_file(sfd,stage,pfd)
   _discard_stage(pfd,sfd,stage,same2)
   fail io
- sfd
+
+pkg const HEADER_LEN uint=9
+pkg const FRAME_OVERHEAD uint=HEADER_LEN+4
+
+// A frame larger than the batch buffer streams directly from its owned key and value.
+pkg write_frame(fd int,op byte,k,v str) bool uses io:
+ hdr byte[HEADER_LEN]
+ hdr[0]=op
+ bytes.write_u32_le(hdr[..],1,k.len)
+ bytes.write_u32_le(hdr[..],5,v.len)
+ crc=bytes.crc32(v,bytes.crc32(k,bytes.crc32_bytes(hdr[..])))
+ trl byte[4]
+ bytes.write_u32_le(trl[..],0,crc as uint)
+ io.write_all_fd(fd,hdr[..] as str)&&io.write_all_fd(fd,k)&&io.write_all_fd(fd,v)&&io.write_all_fd(fd,trl[..] as str)
