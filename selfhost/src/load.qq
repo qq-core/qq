@@ -290,22 +290,22 @@ _resolve_ref(sp *Pool, cfg ScopeCfg, sdir, sdir_c str, sc *Scope, cur QMod, cdir
  if ru.st != _ST_NONE: return ru
  if sc.ps.root.len > 0: return resolve_pkg_imp(sp, cfg, sc, r, "", false, r,true)
  _res_none()
-_mark_missing(rmap,miss *map.StrMap,key str,gen uint) uses alloc { rmap.set(key,gen); miss.set(key,1) }
 // A cached plan must remember missing peers as files can appear later.
-_check_fields(cfg ScopeCfg, sc *Scope, ra *query_cache.RefAcc, m Mod, first peer_refs.Start, sdk_slot uint) uses alloc mem io:
- active=false
- no_lock = ra.fm && !_pkg_has_lock(sc.ps) && sc.ps.err.len==0
- for i..ra.out.len:
-  r=ra.out[i]
-  if (ra.rmap.get(r) ?? 0)<=ra.gen+1: continue
+_scan_fields(cfg ScopeCfg,sc *Scope,refs const *Vec<str>,rmap,miss *map.StrMap,
+ gen uint,fm bool,sdk_slot uint) bool uses alloc mem io:
+ active=false;no_lock=fm&&!_pkg_has_lock(sc.ps)&&sc.ps.err.len==0
+ for i..refs.len:
+  r=refs[i]
   // An SDK module in the SDK root searches just that directory.
-  if sdk_slot>=2 && !sc.dc.maps[sdk_slot-2].has(r): continue
+  if (rmap.get(r) ??0)<=gen+1||(sdk_slot>=2&&!sc.dc.maps[sdk_slot-2].has(r)): continue
   if no_lock:
    found=false
    for dir in *cfg.dirs {if load_dirs.has_qq(sc.dc,dir,r)>0 {found=true;break}}
-   if !found {_mark_missing(ra.rmap,ra.miss,r,ra.gen);continue}
+   if !found {rmap.set(r,gen);miss.set(r,1);continue}
   active=true
- if active: peer_refs.prune(ra,m,first)
+ active
+_check_fields(cfg ScopeCfg,sc *Scope,ra *query_cache.RefAcc,m Mod,first peer_refs.Start,slot uint) uses alloc mem io:
+ if _scan_fields(cfg,sc,ra.out,ra.rmap,ra.miss,ra.gen,ra.fm,slot): peer_refs.prune(ra,m,first)
 
 struct Edit: path,before,after Buf
 Edit.close() uses alloc { path.close(); before.close(); after.close() }
