@@ -1,0 +1,56 @@
+/// Emit closures and bare enum values into a supplied slot or a fresh temporary.
+import ast.*;import tys.*;import rv_common.*;import x64_asm: RAX,RCX,R8,R10
+
+pkg emit<G>(g *G,ei const *ExprInfo,d uint) uses alloc:
+ if ei.rk==RK_ENUM_VAL:
+  en=&g.sm.enums[ei.r1];size=en.size
+  if G.type_id==a64_gen.AGen.type_id:
+   if !en.is_tagged {g.a.mov_imm64(0,ei.r2);return}
+   tag=en.tag_size();if d==0: d=a64_gen.alloc_tmp(g,size)
+   a64_gen.fp_addr(g,14,d);a64_gen.emit_zero(g,14,size)
+   a64_gen.fp_addr(g,0,d);g.a.mov_imm64(1,ei.r2);g.a.str_uoff(1,0,tag,0)
+  elif G.type_id==x64_gen.XGen.type_id:
+   if !en.is_tagged {g.a.mov_ri64(RAX,ei.r2);return}
+   tag=en.tag_ty();if d==0: d=x64_gen.alloc_tmp(g,size,en.align)
+   x64_gen.emit_zero_fp(g,d,size);g.a.mov_ri64(RCX,ei.r2);x64_gen.st_fp_scalar(g,RCX,d,tag);x64_gen.fp_addr(g,RAX,d)
+  else:
+   if !en.is_tagged {g.a.li(A0,ei.r2);return}
+   tag=en.tag_ty();if d==0: d=alloc_tmp(g,size,en.align)
+   emit_zero_fp(g,d,size);g.a.li(T0,ei.r2);st_fp_sc(g,T0,d,tag);fp_addr(g,A0,d)
+  return
+ if d==0:
+  if G.type_id==a64_gen.AGen.type_id: d=a64_gen.alloc_tmp(g,16)
+  elif G.type_id==x64_gen.XGen.type_id: d=x64_gen.alloc_tmp(g,16,8)
+  else: d=alloc_tmp(g,16,8)
+ ev=if ei.r4>0: g.loc_off[ei.r2] else: 0
+ for i..ei.r4:
+  cp=&g.sm.caps[ei.r3+i];outer=cp.outer_cap
+  if G.type_id==a64_gen.AGen.type_id:
+   if outer!=NO {a64_gen.ld_loc(g,1,0,T_U64);g.a.ldr_uoff(1,1,8,outer*8)}
+   elif cp.is_self: a64_gen.ld_self(g,1)
+   else: a64_gen.fp_addr(g,1,g.loc_off[cp.outer_lid])
+   a64_gen.fp_addr(g,14,ev);g.a.str_uoff(1,14,8,i*8)
+  elif G.type_id==x64_gen.XGen.type_id:
+   if outer!=NO {x64_gen.ld_loc(g,RCX,0,T_U64);g.a.load(RCX,RCX,(outer*8) as int,8)}
+   elif cp.is_self: x64_gen.ld_self(g,RCX)
+   else: x64_gen.fp_addr(g,RCX,g.loc_off[cp.outer_lid])
+   x64_gen.fp_addr(g,R10,ev);g.a.store(R10,(i*8) as int,RCX,8)
+  else:
+   if outer!=NO:
+    ld_loc_to(g,T0,0,if g.a.rv64: T_U64 else: T_U32)
+    g.a.load_sz(T0,T0,(outer*8) as int,if g.a.rv64: 8 else: 4,false)
+   elif cp.is_self: ld_self(g,T0)
+   else: fp_addr(g,T0,g.loc_off[cp.outer_lid])
+   fp_addr(g,T1,ev)
+   if g.a.rv64: g.a.store_sz(T0,T1,(i*8) as int,8) else: g.a.store64(T0,ZERO,T1,(i*8) as int)
+ if G.type_id==a64_gen.AGen.type_id:
+  if ei.r4>0: a64_gen.fp_addr(g,15,ev) else: g.a.movz(15,0,0)
+  p=g.a.reserve_pair();g.a.add_fix(a64_asm.FX_FNADDR,p,ei.r1,1,false)
+  a64_gen.fp_addr(g,0,d);g.a.str_uoff(1,0,8,0);g.a.str_uoff(15,0,8,8)
+ elif G.type_id==x64_gen.XGen.type_id:
+  if ei.r4>0: x64_gen.fp_addr(g,R8,ev) else: g.a.mov_ri64(R8,0)
+  p=g.a.lea_rip(RCX);g.a.add_fix(x64_asm.FX_FNADDR,p,ei.r1)
+  x64_gen.fp_addr(g,RAX,d);g.a.store(RAX,0,RCX,8);g.a.store(RAX,8,R8,8)
+ else:
+  if ei.r4>0: fp_addr(g,T1,ev) else: g.a.li(T1,0)
+  emit_fn_addr(&g.a,T0,ei.r1);fp_addr(g,A0,d);st_fat_pair(&g.a,A0,T0,T1)

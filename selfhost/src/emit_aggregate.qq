@@ -1,0 +1,96 @@
+/// Native record and array literals. Evaluate initializers in source order.
+import ast.*;import tys.*;import rv_common.*;import x64_asm: RAX
+import x64_gen;import a64_gen;import a64_opt4;import fstr_push
+
+// A destination that may still be read needs a temporary and a final copy.
+_slot<G>(g *G,ty,dst,n,size uint) (uint,bool) uses alloc:
+ if G.type_id==a64_gen.AGen.type_id:
+  if dst!=0&&(n==0||dst>=g.tmp_base||(dst>=g.fresh_lo&&dst+size <=g.fresh_hi)): return (dst,false)
+  (a64_gen.alloc_tmp_ty(g,ty),dst!=0)
+ else:
+  if dst!=0&&!fstr_push.ret_slot(g.sm,g.cur_fn,dst,&g.loc_off): return (dst,false)
+  d=if G.type_id==x64_gen.XGen.type_id: x64_gen.alloc_tmp_ty(g,ty) else: rv_common.alloc_tmp_ty(g,ty)
+  (d,dst!=0&&d!=dst)
+
+_finish<G>(g *G,d,dst,size uint,copy bool) uses alloc:
+ if G.type_id==a64_gen.AGen.type_id:
+  if dst==0: a64_gen.fp_addr(g,0,d)
+  elif copy: a64_opt4.emit_copy_fp_fp(g,dst,d,size)
+ elif G.type_id==x64_gen.XGen.type_id:
+  if copy {x64_gen.emit_copy_fp(g,dst,d,size);d=dst}
+  x64_gen.fp_addr(g,RAX,d)
+ else:
+  if copy {rv_common.emit_copy_fp(g,dst,d,size);d=dst}
+  if g.a.rv64||dst==0: rv_common.fp_addr(g,A0,d)
+
+struct Members: order,first uint
+struct Elements: ty,stride uint
+
+_fill<G,F>(g *G,ex const *Expr,d uint,zeroed bool,fields F) uses alloc mem:
+ n=if F.type_id==Members.type_id: ex.c else: ex.b
+ for i..n:
+  ty=NO;off=0;ve=NO
+  if F.type_id==Members.type_id:
+   fi=g.sm.tids[fields.order+i];if fi==NO: continue
+   sf=&g.sm.sfields[fields.first+fi];ty=sf.ty;off=sf.off;ve=g.sm.ctx.lfields[ex.b+i].val
+  else:
+   ty=fields.ty;off=i*fields.stride;ve=g.sm.ctx.ids[ex.a+i]
+  mark=g.tcur;scalar=ty<=T_F64||bk_util.is_scalar(g.sm,ty)
+  if G.type_id==a64_gen.AGen.type_id:
+   if !scalar: a64_expr.emit_coerce(g,ve,ty,d+off)
+   elif a64_reg.small_imm(g.sm,ve)==0:
+    if !zeroed: a64_gen.st_fp_scalar(g,31,d+off,ty)
+   else:
+    r=a64_reg.pinned_read(g,ve)
+    if r!=0&&g.sm.einfo[ve].ty==ty: a64_gen.st_fp_scalar(g,r,d+off,ty)
+    else {a64_expr.emit_coerce(g,ve,ty,0);a64_gen.st_fp_scalar(g,0,d+off,ty)}
+   a64_gen.reset_tmp(g,mark)
+  elif G.type_id==x64_gen.XGen.type_id:
+   if !scalar: x64_expr.emit_coerce(g,ve,ty,d - off)
+   else:
+    vc=bk_util.const_u64(g.sm,ve)
+    if !(vc.ok&&vc.v==0&&!g.sm.is_float(ty)&&x64_opt.is_trap_free(g.sm,ve)):
+     r=if g.sm.einfo[ve].ty==ty: x64_reg.pinned_read(g,ve) else: 0
+     if r==0 {x64_expr.emit_coerce(g,ve,ty,0);r=RAX}
+     x64_gen.st_fp_scalar(g,r,d - off,ty)
+   x64_gen.reset_tmp(g,mark)
+  else:
+   slot=if scalar: 0 else: d - off
+   same=g.sm.einfo[ve].ty==ty
+   if g.a.rv64:
+    if same: rv64_expr.emit_val(g,ve,slot) else: rv64_expr.emit_coerce(g,ve,ty,slot)
+   else:
+    if same: rv32_expr.emit_val(g,ve,slot) else: rv32_expr.emit_coerce(g,ve,ty,slot)
+   if scalar: rv_common.st_val_fp(g,d - off,ty)
+   rv_common.reset_tmp(g,mark)
+
+pkg record<G>(g *G,ex const *Expr,ei const *ExprInfo,dst uint) uses alloc mem:
+ si=g.sm.structs[g.sm.tys[ei.ty].a]
+ d,copy=_slot(g,ei.ty,dst,ex.c,si.size);zeroed=false
+ if G.type_id==x64_gen.XGen.type_id: x64_gen.emit_zero_fp(g,d,si.size)
+ elif G.type_id==a64_gen.AGen.type_id:
+  n=0
+  for i..ex.c {if g.sm.tids[ei.ord_s+i]!=NO: n++}
+  zeroed=n < si.f_n
+  if zeroed: a64_opt4.emit_zero_fp(g,d,si.size)
+ else:
+  cov=0
+  if ex.c==si.f_n {for k..si.f_n: cov+=g.sm.ty_size(g.sm.sfields[si.f_s+k].ty)}
+  if cov!=si.size&&(!g.a.rv64||!rv64_expr.zero_gaps(g,&si,d,ei.ord_s,ex.c)): rv_common.emit_zero_fp(g,d,si.size)
+ cb=g.clean.len;paired=false
+ if ex.c==2&&si.f_n==2:
+  if G.type_id==x64_gen.XGen.type_id: paired=x64_arith_pair.try_emit(g,*ex,*ei,d)
+  elif G.type_id==a64_gen.AGen.type_id: paired=a64_div_pair.try_emit(g,*ex,*ei,d)
+ if !paired: _fill(g,ex,d,zeroed,Members{ei.ord_s si.f_s})
+ g.clean.len=cb;_finish(g,d,dst,si.size,copy)
+
+pkg array<G>(g *G,eid uint,ex const *Expr,ty,dst uint) uses alloc mem:
+ a=g.sm.tys[ty];stride=g.sm.ty_size(a.a);size=stride * a.b
+ d,copy=_slot(g,ty,dst,ex.b,size);zeroed=ex.b < a.b
+ if zeroed:
+  if G.type_id==a64_gen.AGen.type_id: a64_opt4.emit_zero_fp(g,d,size)
+  else: rv_common.emit_zero_fp(g,d,size)
+ cb=g.clean.len
+ _fill(g,ex,d,zeroed,Elements{a.a stride})
+ if g.clean.len > cb: drop_array.finish(g.sm,eid,&g.clean,cb)
+ _finish(g,d,dst,size,copy)

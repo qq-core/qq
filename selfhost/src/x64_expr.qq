@@ -255,25 +255,7 @@ _emit_val(g *XGen, eid, dst uint) uses alloc mem:
  ex = g.sm.ctx.exprs[eid]; ei = g.sm.einfo[eid]; k = ex.kind
  if ei.rk == tys.RK_CONST { g.a.mov_ri64(RAX, ei.r1); norm_reg(g, RAX, ei.ty); return }
  if ei.rk == tys.RK_FNVAL { p = g.a.lea_rip(RAX); g.a.add_fix(FX_FNADDR, p, ei.r1); return }
- if ei.rk == tys.RK_CLOSURE:
-  d = if dst != 0: dst else: alloc_tmp(g, 16, 8)
-  if ei.r4 > 0:
-   ev = g.loc_off[ei.r2]
-   for ci..ei.r4:
-    cp = g.sm.caps[ei.r3 + ci]
-    if cp.outer_cap != NO { ld_loc(g, RCX, 0, tys.T_U64); g.a.load(RCX, RCX, (cp.outer_cap * 8) as int, 8) }
-    elif cp.is_self { ld_self(g, RCX) }
-    else { fp_addr(g, RCX, g.loc_off[cp.outer_lid]) }
-    fp_addr(g, R10, ev); g.a.store(R10, (ci * 8) as int, RCX, 8)
-   fp_addr(g, R8, ev)
-  else: g.a.mov_ri64(R8, 0)
-  p = g.a.lea_rip(RCX); g.a.add_fix(FX_FNADDR, p, ei.r1)
-  fp_addr(g, RAX, d); g.a.store(RAX, 0, RCX, 8); g.a.store(RAX, 8, R8, 8); return
- if ei.rk == tys.RK_ENUM_VAL:
-  en = g.sm.enums[ei.r1]
-  if !en.is_tagged { g.a.mov_ri64(RAX, ei.r2); return }
-  d = if dst != 0: dst else: alloc_tmp_ty(g, ei.ty)
-  emit_zero_fp(g, d, en.size); g.a.mov_ri64(RCX, ei.r2); st_fp_scalar(g, RCX, d, en.tag_ty()); fp_addr(g, RAX, d); return
+ if ei.rk in tys.RK_CLOSURE,tys.RK_ENUM_VAL {emit_closure.emit(g,&ei,dst);return}
  if k == EK_INT { g.a.mov_ri64(RAX, ex.ival); norm_reg(g, RAX, ei.ty); return }
  if k == EK_FLOAT { _emit_float_lit(g, ex.s, ei.ty); return }
  if k == EK_BOOL { g.a.mov_ri64(RAX, if ex.flag: 1 else: 0); return }
@@ -359,22 +341,7 @@ _emit_val(g *XGen, eid, dst uint) uses alloc mem:
  if k == EK_CATCH { x64_ctrl.emit_catch(g, ex, ei, dst); return }
  if k == EK_COALESCE { x64_ctrl.emit_coalesce(g, ex, ei.ty, dst); return }
 
-_emit_struct(g *XGen, ex Expr, ei tys.ExprInfo, dst uint):
- si = g.sm.structs[g.sm.tys[ei.ty].a]
- d = if dst != 0 && !fstr_push.ret_slot(g.sm, g.cur_fn, dst, &g.loc_off): dst else: alloc_tmp_ty(g, ei.ty)
- emit_zero_fp(g, d, si.size); cb = g.clean.len
- if !x64_arith_pair.try_emit(g, ex, ei, d):
-  for i..ex.c:
-   fi = g.sm.tids[ei.ord_s + i]; if fi == NO: continue
-   sf = g.sm.sfields[si.f_s + fi]; mf = g.tcur; ve = g.sm.ctx.lfields[ex.b + i].val
-   if is_scalar(g.sm, sf.ty):
-    vc = x64_opt.const_u64(g.sm, ve)
-    if !(vc.ok && vc.v == 0 && !g.sm.is_float(sf.ty) && x64_opt.is_trap_free(g.sm, ve)):
-     pr = if g.sm.einfo[ve].ty == sf.ty: x64_reg.pinned_read(g, ve) else: 0
-     if pr != 0: st_fp_scalar(g, pr, d - sf.off, sf.ty) else { emit_coerce(g, ve, sf.ty, 0); st_fp_scalar(g, RAX, d - sf.off, sf.ty) }
-   else: emit_coerce(g, ve, sf.ty, d - sf.off)
-   reset_tmp(g, mf)
- g.clean.len = cb; if dst != 0 && d != dst { emit_copy_fp(g, dst, d, si.size); d = dst }; fp_addr(g, RAX, d)
+_emit_struct(g *XGen,ex Expr,ei tys.ExprInfo,dst uint): emit_aggregate.record(g,&ex,&ei,dst)
 
 _emit_array(g *XGen,eid uint,ex Expr,ty,dst uint):
  aty = g.sm.tys[ty]; esz = g.sm.ty_size(aty.a)

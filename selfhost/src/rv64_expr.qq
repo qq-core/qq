@@ -124,23 +124,7 @@ _emit_val(g *RGen, eid, dst uint):
  ex = g.sm.ctx.exprs[eid]; ei = g.sm.einfo[eid]; k = ex.kind
  if ei.rk == RK_CONST { g.a.li(A0, ei.r1); norm_reg(g, A0, ei.ty); return }
  if ei.rk == RK_FNVAL { emit_fn_addr(&g.a, A0, ei.r1); return }
- if ei.rk == RK_CLOSURE:
-  d = if dst != 0: dst else: alloc_tmp(g, 16, 8)
-  if ei.r4 > 0:
-   ev = g.loc_off[ei.r2]
-   for ci..ei.r4:
-    cp = g.sm.caps[ei.r3 + ci]
-    if cp.outer_cap != NO { ld_loc_to(g, T0, 0, T_U64); g.a.load_sz(T0, T0, (cp.outer_cap * 8) as int, 8, false) }
-    elif cp.is_self: ld_self(g, T0)
-    else: fp_addr(g, T0, g.loc_off[cp.outer_lid])
-    fp_addr(g, T1, ev); g.a.store_sz(T0, T1, (ci * 8) as int, 8)
-   fp_addr(g, T1, ev)
-  else: g.a.li(T1, 0)
-  emit_fn_addr(&g.a, T0, ei.r1); fp_addr(g, A0, d); st_fat_pair(&g.a, A0, T0, T1); return
- if ei.rk == RK_ENUM_VAL:
-  en = g.sm.enums[ei.r1]; if !en.is_tagged { g.a.li(A0, ei.r2); return }
-  d = if dst != 0: dst else: alloc_tmp_ty(g, ei.ty)
-  emit_zero_fp(g, d, en.size); g.a.li(T0, ei.r2); st_fp_sc(g, T0, d, en.tag_ty()); fp_addr(g, A0, d); return
+ if ei.rk in RK_CLOSURE,RK_ENUM_VAL {emit_closure.emit(g,&ei,dst);return}
  if k == EK_INT { g.a.li(A0, ex.ival); norm_reg(g, A0, ei.ty); return }
  if k == EK_FLOAT { _emit_float_lit(g, ex.s, ei.ty); return }
  if k == EK_BOOL { g.a.li(A0, if ex.flag: 1 else: 0); return }
@@ -177,8 +161,8 @@ _emit_val(g *RGen, eid, dst uint):
   return
  if k == EK_SLICE { rv_slice.emit(g, eid, ex, ei.ty, dst); return }
  if k==EK_CALL {emit_opt_call(g,eid,ex,dst);return}
- if k == EK_STRUCT { _emit_struct(g, ex, ei, dst); emit_expr_acts(g, eid); return }
- if k==EK_ARRAY {_emit_array(g,eid,ex,ei.ty,dst);emit_expr_acts(g,eid);return}
+ if k==EK_STRUCT {emit_aggregate.record(g,&ex,&ei,dst);emit_expr_acts(g,eid);return}
+ if k==EK_ARRAY {emit_aggregate.array(g,eid,&ex,ei.ty,dst);emit_expr_acts(g,eid);return}
  if k in EK_IF,EK_MATCH,EK_TRUST:
   is_agg = ei.ty != T_VOID && !is_scalar(g.sm, ei.ty)
   rs = if ei.ty == T_VOID: 0 elif !is_agg: VAL_A0 elif dst != 0: dst else: alloc_tmp_ty(g, ei.ty)
@@ -213,7 +197,7 @@ _emit_val(g *RGen, eid, dst uint):
 
 // Clear whole words before writing narrow fields so padding stays zero.
 // Six frame stores fit in the space of a memset setup and call.
-_zero_gaps(g *RGen, si const *SInfo, d, order, n uint) bool uses alloc:
+pkg zero_gaps(g *RGen,si const *SInfo,d,order,n uint) bool uses alloc:
  if d>2048 || ((si.size|d)&7)!=0 || si.size>=512: return false
  words=(1<<(si.size>>3))-1
  for i..n:
@@ -226,37 +210,6 @@ _zero_gaps(g *RGen, si const *SInfo, d, order, n uint) bool uses alloc:
   st_w_fp(g,ZERO,d-(ctz(words)<<3))
   words&=words-1
  true
-
-_emit_struct(g *RGen, ex Expr, ei ExprInfo, dst uint):
- si = g.sm.structs[g.sm.tys[ei.ty].a]
- d = if dst != 0 && !fstr_push.ret_slot(g.sm, g.cur_fn, dst, &g.loc_off): dst else: alloc_tmp_ty(g, ei.ty)
- cov = 0
- if ex.c == si.f_n { for k..si.f_n: cov += g.sm.ty_size(g.sm.sfields[si.f_s + k].ty) }
- if cov != si.size && !_zero_gaps(g,&si,d,ei.ord_s,ex.c): emit_zero_fp(g, d, si.size)
- cb = g.clean.len
- for i..ex.c:
-  fi = g.sm.tids[ei.ord_s + i]; if fi == NO: continue
-  sf = g.sm.sfields[si.f_s + fi]; mf = g.tcur; ve = g.sm.ctx.lfields[ex.b + i].val
-  if is_scalar(g.sm, sf.ty) { emit_coerce(g, ve, sf.ty, 0); st_fp_sc(g, A0, d - sf.off, sf.ty) }
-  else: emit_coerce(g, ve, sf.ty, d - sf.off)
-  reset_tmp(g, mf)
- g.clean.len = cb
- if dst != 0 && d != dst { emit_copy_fp(g, dst, d, si.size); d = dst }
- fp_addr(g, A0, d)
-
-_emit_array(g *RGen,eid uint,ex Expr,ty,dst uint):
- aty = g.sm.tys[ty]; esz = g.sm.ty_size(aty.a)
- d = if dst != 0 && !fstr_push.ret_slot(g.sm, g.cur_fn, dst, &g.loc_off): dst else: alloc_tmp_ty(g, ty)
- if ex.b < aty.b: emit_zero_fp(g, d, esz * aty.b)
- cb = g.clean.len
- for i..ex.b:
-  mf = g.tcur; ve = g.sm.ctx.ids[ex.a + i]
-  if is_scalar(g.sm, aty.a) { emit_coerce(g, ve, aty.a, 0); st_fp_sc(g, A0, d - i * esz, aty.a) }
-  else: emit_coerce(g, ve, aty.a, d - i * esz)
-  reset_tmp(g, mf)
- if g.clean.len>cb: drop_array.finish(g.sm,eid,&g.clean,cb)
- if dst != 0 && d != dst { emit_copy_fp(g, dst, d, esz * aty.b); d = dst }
- fp_addr(g, A0, d)
 
 /// Inputs: lhs in `A0`, rhs in `T0`. Output: `A0`.
 emit_bin_op(g *RGen, op, ty uint) uses alloc:
