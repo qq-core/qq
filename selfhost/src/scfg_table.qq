@@ -1,6 +1,6 @@
 /// Direct field paths and indexed table reads at operand evaluation.
 import scfg_read;import safety_arena;import safety_util;import scfg_table_value
-import scfg_table_path
+import scfg_table_path;import scfg_reach
 import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_sum_util.*;import std/vec
 
 // The scalar slot lives in a local copy even when a sibling borrows a table.
@@ -84,6 +84,33 @@ _storage(sm *Sema,ty uint,scan *StorageScan) uint:
    for fi..v.f_n: bits|=_storage(sm,sm.vfields[v.f_s+fi].ty,scan)
   return bits
  EXTERNAL
+
+// An address can replace fields in the local copy. Its terminal string
+// dependencies still describe shared bytes in the source.
+pkg retained_text_backing(sm *Sema,st const *ScfgState,id,slot,temp uint) bool:
+ if st.saturated||key_root_kind(slot)!=SC_ROOT_LOCAL||slot!=key_root_only(slot): return false
+ if key_root_kind(temp)!=SC_ROOT_TEMP||temp!=key_root_only(temp)||id>=sm.ctx.exprs.len: return false
+ addr=sm.ctx.exprs[id];inner=addr.a
+ if addr.kind!=EK_ADDROF||inner>=sm.einfo.len||sm.ctx.exprs[inner].kind!=EK_IDENT: return false
+ info=sm.einfo[inner];ty=info.ty
+ if info.rk!=RK_LOCAL||ty>=sm.tys.len||sm.tys[ty].kind!=K_STRUCT: return false
+ si=sm.structs[sm.tys[ty].a]
+ if si.is_opaque||is_owns_ty(sm,ty)||is_move_ty(sm,ty): return false
+ text=false
+ for j..si.f_n:
+  field=sm.sfields[si.f_s+j].ty
+  if field==T_STR {text=true;continue}
+  if is_scalar_ty(sm,field): continue
+  if field>=sm.tys.len||sm.tys[field].kind!=K_ENUM||sm.enums[sm.tys[field].a].is_tagged: return false
+ if !text: return false
+ for d in st.deps:
+  if !dep_physical(d)||key_root_only(d.place)!=slot: continue
+  if d.place!=slot||d.kind!=0||d.gen!=0||d.flags!=0||d.storage_place!=0: return false
+  if !(key_root_kind(d.target) in SC_ROOT_LOCAL,SC_ROOT_PARAM): return false
+  if key_root_only(d.target)==slot||saturated_path(d.target): return false
+  for n in st.deps:
+   if dep_physical(n)&&scfg_reach.matches(n.place,d.target): return false
+ true
 
 // A copied text record can supply a writable address only after it is borrowed.
 // A fresh address evaluated for the final call cannot be in an earlier store.

@@ -206,6 +206,30 @@ fn shared_target(c: &Checked, left: ExprId, right: ExprId, writes: u64, fields: 
     }
 }
 
+// An address can replace fields in the local copy. Its terminal string
+// dependencies still describe shared bytes in the source.
+pub(super) fn retained_text_backing(
+    c: &Checked, st: &State, facts: &Facts, id: ExprId, slot: u64, temp: u64,
+) -> bool {
+    if st.saturated || root_kind(slot) != SC_ROOT_LOCAL || slot != root_only(slot)
+        || root_kind(temp) != SC_ROOT_TEMP || temp != root_only(temp) { return false; }
+    let arena = &c.program.arena;
+    let Expr::AddrOf(inner) = *arena.get_expr(id).0 else { return false; };
+    let ty = c.ty_of(inner);
+    let Ty::Struct(sid) = *c.types.get(ty) else { return false; };
+    let info = &c.types.structs[sid.0 as usize];
+    if !matches!(arena.get_expr(inner).0, Expr::Ident(_))
+        || !matches!(c.expr_res.get(&inner), Some(ExprRes::Local(_)))
+        || info.opaque || info.fields.is_empty() || facts.owns(ty) || facts.moves(ty)
+        || !reach::string_element(c, ty, true) { return false; }
+    st.deps.iter().filter(|d| d.physical() && root_only(d.place) == slot).all(|d| {
+        d.place == slot && d.kind == 0 && d.generation == 0 && !d.address && !d.conditional && !d.carried
+            && d.storage.is_none() && matches!(root_kind(d.target), SC_ROOT_LOCAL | SC_ROOT_PARAM)
+            && root_only(d.target) != slot && !saturated_path(d.target)
+            && !st.deps.iter().any(|next| next.physical() && reach::matches(next.place, d.target))
+    })
+}
+
 // Operands can carry a pointer to a sibling. Only explicit projections
 // supply a field path here. The receiver, a nested initializer and a
 // projected operand's backing are checked separately.

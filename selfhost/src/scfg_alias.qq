@@ -308,6 +308,8 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
    indexed=scfg_table.indexed_strings(sm,cfg,st,ae,ak,apk)
    record=kind==K_PTR&&sm.tys[sm.tys[at].a].kind==K_STRUCT
    slot_only=false;prove=record&&am&&!st.saturated
+   copied_text=retained_call&&record&&dep_m!=0&&!cs.has_defer&&!cs.has_cleanup_or_dispatch
+   copied_text=copied_text&&scfg_table.retained_text_backing(sm,st,ae,apk,ak)
    for d in st.deps:
     if !dep_physical(d): continue
     // A slice expression can also resolve directly to its backing array.
@@ -342,7 +344,8 @@ check_call_alias_e132(sm *Sema,cfg const *Scfg,st const *ScfgState,sum const *Sc
       write_key=indirect||(dm!=0&&!(strings&&d.target==apk))
       if table:
        for s in st.deps {if s.place==d.target&&s.target==key&&dep_physical(s) {write_key=false;break}}
-      if write_key&&record_address&&dm!=0&&_retained_input(sm,cfg,st,d.target,key): write_key=false
+      if write_key&&record_address&&dm!=0:
+       if copied_text&&same||_retained_input(sm,cfg,st,d.target,key): write_key=false
       vals.push(_Place{key,g,ae,write_key,false,false})
   if (arg.kind in EK_ARRAY,EK_STRUCT,EK_CALL)&&(has_glob_mut||!scfg_alias_proof.literal_choice(sm,sum,op,ae)):
    _push_expr_borrows(sm,cfg.fn_id,st,g,ae,am,&vals,0)

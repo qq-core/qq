@@ -365,6 +365,10 @@ pub(super) fn check_alias(
                 let through = mutable && field & write::EXTERNAL != 0
                     && !*store.get_or_insert_with(|| !st.saturated && write::record_store(c, facts, eid, Some(pi)));
                 let write = dep_mut || selected || through;
+                let dep_mut = dep_mut && !(retained_call && record && same_slot && d.address
+                    && !cs.has_defer && !cs.has_cleanup_or_dispatch && !d.conditional && !d.carried
+                    && d.generation == 0 && d.storage.is_none()
+                    && table::retained_text_backing(c, st, facts, arg.expr, direct, temp));
                 vals.push(AliasPlace { key: d.target, group, mutable: write, expr: Some(arg.expr),
                     slot_address, direct: same_slot || indexed });
                 if plain && bytes_only == Some(d.target) { continue; }

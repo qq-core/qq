@@ -106,6 +106,11 @@ f(t *Table,v Row) uint uses alloc:
 
 
 def scalar_reads():
+    if __package__:
+        from .test_scfg_e132_retained_text import retained_text_backings
+    else:
+        from test_scfg_e132_retained_text import retained_text_backings
+    yield from retained_text_backings()
     yield from string_lengths()
     yield from indexed_scalar_rows()
     prelude = """struct View: data str,n uint
