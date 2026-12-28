@@ -140,7 +140,10 @@ _load(rules *vec.Vec<Rule>,path str,base,priority uint)!io uses io alloc:
   allow=line[0]=='!'
   if allow: line=line[1..]
   dir=line.len!=0&&line[line.len-1]=='/'
-  if dir: line=line[..line.len-1]
+  if dir:
+   line=line[..line.len-1]
+   // Ripgrep also removes a backslash immediately before the directory marker.
+   if line.len!=0&&line[line.len-1]=='\\': line=line[..line.len-1]
   path_rule=str.index_of_byte(line,'/')!=none
   if line.len!=0&&line[0]=='/': line=line[1..]
   if line.len!=0:

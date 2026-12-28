@@ -190,6 +190,8 @@ def check_ignore_rules(folder, programs):
         "src/{class.c": 0, "src/}class.c": 0, "src/class.c": 1,
         "root.tmp": 1, "src/sub/keep.tmp": 1, "src/drop.bak": 0, "src/keep.bak": 1,
         "src/sub/drop.gen": 0, "src/keep.gen": 1, "src/sub/keep.gen": 1, "keep.gen": 0,
+        "src/dir-marker/hide.c": 0, "other/dir-marker": 1,
+        "src/dir-path/hide.c": 0, "other/src/dir-path/keep.c": 1,
     }
     with TemporaryDirectory(dir=folder) as scratch:
         root = Path(scratch)
@@ -204,6 +206,7 @@ def check_ignore_rules(folder, programs):
         with (root / ".gitignore").open("ab") as ignore:
             ignore.write(b"empty{{},yes}.c\nall{{,}{,},}.c\nq[A-Z0-4]{1,2}.log\n[a-b-d]x{a,b}.c\n")
             ignore.write(b"*" * (512 - len(long_tail)) + long_tail + b"\n")
+            ignore.write(b"dir-marker\\/\nsrc/dir-path\\/\n")
         (root / "src").mkdir()
         (root / ".ignore").write_bytes(
             b"!*.tmp\n*.bak\ntrace-[[:digit:]]{.log,.txt}\nlevel-[![:digit:]]{{a,b},c}\n"
