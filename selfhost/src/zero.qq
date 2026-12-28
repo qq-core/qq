@@ -4,11 +4,14 @@ import ast.*; import tys.*
 
 pkg refinement_op(op uint) bool: op in AO_SET,AO_ADD,AO_SUB,AO_MUL,AO_DIV
 
-pkg refine_negative_literal(fc *chk.FnCtx,st *Stmt,s,n uint) uint uses alloc mem io:
- ctx=fc.sm.ctx; e=&ctx.exprs[st.c]
- if e.kind!=EK_UNARY||e.a!=UO_NEG||!refinement_op(st.b): return T_U64
+_negative_integer_literal(ctx *Ctx,id uint) bool:
+ e=&ctx.exprs[id]
+ if e.kind!=EK_UNARY||e.a!=UO_NEG: return false
  lit=&ctx.exprs[e.b]
- if lit.kind!=EK_INT||lit.ival==0||lit.ival>(1<<63): return T_U64
+ lit.kind==EK_INT&&lit.ival!=0&&lit.ival<=(1<<63)
+
+pkg refine_negative_literal(fc *chk.FnCtx,st *Stmt,s,n uint) uint uses alloc mem io:
+ if !_negative_integer_literal(fc.sm.ctx,st.c): return T_U64
  if refine(fc,st,s,n,T_I64): T_I64 else: T_U64
 
 _is_zero(ctx const *Ctx,id uint) bool:
@@ -27,10 +30,58 @@ pkg declaration(fc *chk.FnCtx,target uint) ?SourceLoc:
  at=&ctx.exprs[(local.zero_decl as uint)-1]
  if at.line==0: none else: SourceLoc{at.file at.line at.col}
 
-pkg refine(fc *chk.FnCtx, st *Stmt, s,n,goal uint) bool uses alloc mem io:
- sm=fc.sm
- if !sm.is_signed(goal) && !sm.is_float(goal): return false
- if sm.einfo[st.a].rk!=RK_LOCAL: return false
+struct Binding: decl,idx,sid,init uint
+struct Peers: literal,typed bool
+
+_assignment_ty(sm *Sema,ty uint) bool: ty!=NO&&(sm.is_signed(ty)||sm.is_float(ty))
+
+Peers.atom(fc *chk.FnCtx,id uint) bool:
+ ctx=fc.sm.ctx; e=&ctx.exprs[id]
+ if e.kind==EK_IDENT:
+  idx=fc.lookup(e.s)
+  if idx==NO||!_assignment_ty(fc.sm,fc.scopes[idx].ty): return false
+  typed=true
+ elif (e.kind in EK_INT,EK_FLOAT)||_negative_integer_literal(ctx,id): literal=true
+ else: return false
+ true
+
+Peers.body(fc *chk.FnCtx,s,n uint) bool:
+ if n!=1: return false
+ ctx=fc.sm.ctx; st=&ctx.stmts[ctx.ids[s]]
+ st.kind==SK_EXPR&&self.atom(fc,st.a)
+
+_has_rhs_peer(fc *chk.FnCtx,rhs uint) bool:
+ ctx=fc.sm.ctx; e=ctx.exprs[rhs]; peers=Peers{}
+ if e.kind==EK_BINARY&&e.a in BO_ADD,BO_SUB,BO_MUL,BO_DIV:
+  if !peers.atom(fc,e.b)||!peers.atom(fc,e.c): return false
+ elif e.kind==EK_IF:
+  d=ctx.ifs[e.a]
+  if d.has_bind||!peers.body(fc,d.th_s,d.th_n)||!peers.body(fc,d.eb_s,d.eb_n): return false
+  for i..d.el_n:
+   el=ctx.elifs[d.el_s+i]
+   if el.has_bind||!peers.body(fc,el.b_s,el.b_n): return false
+ elif e.kind==EK_MATCH:
+  for i..e.c:
+   ar=ctx.arms[e.b+i]
+   if numeric.arm_binds(ctx,ar)||!peers.body(fc,ar.b_s,ar.b_n): return false
+ else: return false
+ peers.literal&&peers.typed
+
+pkg check_rhs(fc *chk.FnCtx,st *Stmt,s,n uint) (uint,uint) uses alloc mem io:
+ // Numeric peers can choose a type for an unused zero without replaying the RHS.
+ // Other expressions retain their destination context.
+ peer=_has_rhs_peer(fc,st.c)
+ candidate=if peer: _binding(fc,st.a,st.c,s,n) else: none
+ vt=cexpr.check_expr(fc,st.c,if candidate!=none: NO else: T_U64)
+ if _assignment_ty(fc.sm,vt):
+  if !peer: candidate=_binding(fc,st.a,st.c,s,n)
+  if binding=candidate:
+   _apply_binding(fc,st.a,binding,vt)
+   return (vt,vt)
+ (vt,T_U64)
+
+refine(fc *chk.FnCtx, st *Stmt, s,n,goal uint) bool uses alloc mem io:
+ if !_assignment_ty(fc.sm,goal)||fc.sm.einfo[st.a].rk!=RK_LOCAL: return false
  _refine_binding(fc,st.a,st.c,s,n,goal)
 
 pkg refine_local(fc *chk.FnCtx, init,s,n,goal uint) uses alloc mem io:
@@ -39,22 +90,30 @@ pkg refine_local(fc *chk.FnCtx, init,s,n,goal uint) uses alloc mem io:
   _=_refine_binding(fc,init,NO,s,n,goal)
 
 _refine_binding(fc *chk.FnCtx, target,rhs,s,n,goal uint) bool uses alloc mem io:
+ b=_binding(fc,target,rhs,s,n) else return false
+ _apply_binding(fc,target,b,goal)
+ true
+
+_binding(fc *chk.FnCtx, target,rhs,s,n uint) ?Binding uses alloc mem:
  sm=fc.sm; ctx=sm.ctx
- if ctx.exprs[target].kind!=EK_IDENT: return false
+ if ctx.exprs[target].kind!=EK_IDENT: return none
  name=ctx.exprs[target].s; idx=fc.lookup(name)
- if idx==NO || fc.scopes[idx].depth!=fc.depth: return false
+ if idx==NO || fc.scopes[idx].depth!=fc.depth: return none
  lid=fc.scopes[idx].lid; bound=fc.scopes[idx].zero_decl
- if bound==0: return false
+ if bound==0: return none
  // A nested statement cannot choose a type for a sibling branch or an outer loop.
  i=n
  while i>0:
   i--; sid=ctx.ids[s+i]
   if !sm.sinfo[sid].is_new || sm.sinfo[sid].var_id!=lid: continue
   decl=ctx.stmts[sid]
-  if decl.kind!=SK_ASSIGN || decl.a!=(bound as uint)-1: return false
-  if capture.mentions(fc,s+i+1,n-i-1,name,rhs) || safety_util.block_exits(sm,s,n): return false
-  _=cexpr.check_expr(fc,decl.c,goal)
-  sm.sinfo[sid].var_ty=goal; sm.einfo[decl.a].ty=goal
-  sm.einfo[target].ty=goal; fc.scopes[idx].ty=goal; fc.scopes[idx].zero_decl=0
-  return true
- false
+  if decl.kind!=SK_ASSIGN || decl.a!=(bound as uint)-1: return none
+  if capture.mentions(fc,s+i+1,n-i-1,name,rhs) || safety_util.block_exits(sm,s,n): return none
+  return Binding{decl.a idx sid decl.c}
+ none
+
+_apply_binding(fc *chk.FnCtx,target uint,b Binding,goal uint) uses alloc mem io:
+ sm=fc.sm
+ _=cexpr.check_expr(fc,b.init,goal)
+ sm.sinfo[b.sid].var_ty=goal; sm.einfo[b.decl].ty=goal
+ sm.einfo[target].ty=goal; fc.scopes[b.idx].ty=goal; fc.scopes[b.idx].zero_decl=0

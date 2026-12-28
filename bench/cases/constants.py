@@ -419,6 +419,33 @@ main() uses panic:
         ("unreachable", "f() { n=0; return; x i8=n }", "expected 'i8', got 'uint'"),
         ("conflict", "f() { n=0; x i8=n; u uint=n }", "expected 'uint', got 'i8'"),
     )],
+    Case("deferred_zero_rhs_peer", "arith", "run", "pass", """width<T>(x T) uint: sizeof(T)
+pick<T>() T: 7
+sample(x i8,b bool) i8:
+ n=0
+ n=if b: 0 else: x
+ n
+main() uses panic:
+ x i8=-7
+ n=0
+ n+=0+x
+ assert(n== -7 && width(n)==1)
+ n2=0
+ n2=match false {true: x, false: 0}
+ assert(n2==0 && width(n2)==1)
+ assert(sample(x,false)== -7 && sample(x,true)==0)
+ plain=0
+ plain=1+pick()
+ assert(plain==8 && width(plain)==8)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    *[_check("deferred_zero_rhs_peer_"+name, "f(x i8,b bool) i8 { "+body+" }", "err:E116",
+             must_contain=("expected 'i8', got 'uint'",)) for name, body in (
+        ("observed", "n=0; p=&n; _=p; n=0+x; n"),
+        ("rhs_read", "n=0; n=if n==0: 0 else: x; n"),
+        ("nested", "n=0; if b { n=0+x }; n"),
+        ("explicit", "n uint=0; n=0+x; n"),
+        ("unreachable", "n=0; return 0; n=0+x; n"),
+    )],
     Case(
         "generic_literal_context", "arith", "run", "pass",
         """const K=7

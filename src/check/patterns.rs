@@ -8,7 +8,7 @@ use super::stmt::IfParts;
 use super::*;
 use crate::span::Level;
 
-fn pat_binds(pat: &Pattern) -> bool {
+pub(super) fn pat_binds(pat: &Pattern) -> bool {
     match pat {
         Pattern::Or(ps) => ps.iter().any(pat_binds),
         Pattern::Variant { binds, .. } => binds.iter().any(|b| b != "_"),

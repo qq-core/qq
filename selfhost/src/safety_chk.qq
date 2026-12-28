@@ -343,13 +343,13 @@ pkg check_assign(fc *chk.FnCtx, sid uint, st Stmt, s,n uint):
  fc.sm.sinfo[sid].is_new = false
  if st.b == AO_DIV || st.b == AO_REM: fc.eff |= EFF_DIV
  te = fc.sm.ctx.exprs[st.a]
- tt = NO
+ tt = NO; zero_local=false
  if te.kind == EK_IDENT:
   if te.s == "_" { if st.b != AO_SET && fc.report { report_non_place(fc, st.a) }; _=cexpr.check_expr_m(fc, st.c, NO, 4); return }
   idx = fc.lookup(te.s)
   ci = if idx == NO && fc.cap_n > 0: closure.lookup_capture(fc, te.s) else: NO
   if idx != NO:
-   sv = closure.written_or_aliased(fc,idx); tt = sv.ty
+   sv = closure.written_or_aliased(fc,idx); tt = sv.ty; zero_local=sv.zero_decl!=0
    if fc.report && sv.is_const: report_const_write(fc, st, RK_LOCAL)
    fc.sm.einfo[st.a].rk = RK_LOCAL; fc.sm.einfo[st.a].r1 = sv.lid
   elif fc.recv != NO && te.s == "self":
@@ -410,7 +410,7 @@ pkg check_assign(fc *chk.FnCtx, sid uint, st Stmt, s,n uint):
   elif is_const_lval(fc, st.a): report_const_write(fc, st, fc.sm.einfo[st.a].rk)
   elif !is_assignable_place(fc, st.a): report_non_place(fc, st.a)
  if st.b == AO_QQ && fc.report && tt != NO && tt != T_ERR && !fc.sm.is_opt(tt): err_code(fc.sm.ctx, "E116", st.file, st.line, st.col, "coalescing assignment '??=' requires an optional target")
- tt = check_assign_rhs(fc, tt, &st, s, n)
+ tt = check_assign_rhs(fc, tt, &st, s, n, zero_local)
  allow_bool_bit = tt == T_BOOL && (st.b in AO_AND,AO_OR,AO_XOR)
  if st.b != AO_SET && st.b != AO_QQ && !allow_bool_bit:
   _ = numeric.invalid_operands(fc, before, st.file, st.line, st.col, tt)
@@ -426,17 +426,17 @@ pkg check_incdec(fc *chk.FnCtx, st Stmt):
  elif fc.report && is_const_lval(fc, st.a): report_const_write(fc, st, fc.sm.einfo[st.a].rk)
  _ = numeric.invalid_operands(fc, before, st.file, st.line, st.col, tt)
 
-check_assign_rhs(fc *chk.FnCtx, tt uint, st *Stmt, s,n uint) uint uses alloc mem io:
- op=st.b; tt=if tt==T_U64&&fc.sm.ctx.exprs[st.c].kind==EK_UNARY: zero.refine_negative_literal(fc,st,s,n) else: tt
+check_assign_rhs(fc *chk.FnCtx, tt uint, st *Stmt, s,n uint, zero_local bool) uint uses alloc mem io:
+ op=st.b; may_refine=zero_local&&tt==T_U64&&zero.refinement_op(op)
+ tt=if may_refine: zero.refine_negative_literal(fc,st,s,n) else: tt
  is_pa = fc.sm.is_ptr(tt) && (op == AO_ADD || op == AO_SUB)
  rexp = if is_pa: T_U64 elif op == AO_QQ: fc.sm.unwrap_opt(tt) else: tt
- vt = cexpr.check_expr(fc, st.c, rexp)
+ vt,rhs_ty = if may_refine && tt==T_U64: zero.check_rhs(fc,st,s,n) else: (cexpr.check_expr(fc,st.c,rexp),tt)
+ if rhs_ty!=tt { tt=rhs_ty; rexp=rhs_ty }
  if is_pa || op==AO_SHL || op==AO_SHR:
   what=if is_pa: "pointer offset" else: "shift count"
   _=numeric.integer_rhs(fc.sm,tt,vt,st.file,st.line,st.col,fc.report,what)
  else:
-  if vt!=tt && tt==T_U64 && zero.refinement_op(op) && zero.refine(fc,st,s,n,vt):
-   tt=vt; rexp=vt
   if fc.sm.tys[vt].kind==K_CLOSURE: closure.check_use(fc,st.c,vt,rexp,st.a)
   first=fc.sm.ctx.diags.len
   _=ccall.check_iface_box(fc,st.c,vt,rexp,st.file,st.line,st.col,assignment=if op==AO_SET&&vt==T_I64&&rexp==T_U64: st.a else: NO)

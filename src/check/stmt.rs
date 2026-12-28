@@ -322,6 +322,7 @@ impl Checker<'_> {
     fn check_assign(&mut self, arena: &Arena, ctx: &mut FnCtx, target: ExprId, op: AssignOp, value: ExprId, (span, prior): (Span, &[StmtId])) {
         if matches!(op, AssignOp::Div | AssignOp::Rem) { ctx.used_effects = ctx.used_effects.union(Effects::DIV); }
         let before = self.diags.items.len();
+        let mut zero_local = false;
         let existing_ty = if let (Expr::Ident(name), _) = arena.get_expr(target) {
             if name == "_" {
                 if op != AssignOp::Set && ctx.report {
@@ -330,9 +331,10 @@ impl Checker<'_> {
                 self.check_expr_inner(arena, ctx, value, None, MODE_DISCARD);
                 return;
             }
-            if let Some(t) = ctx.lookup(name) {
+            if let Some((_, ty, kind)) = ctx.local(name) {
+                zero_local = matches!(kind, BindingKind::Zero(_));
                 if ctx.report { self.expr_res.insert(target, ExprRes::Local(name.clone())); }
-                Some(t)
+                Some(*ty)
             } else if let Some((ci, t, is_s)) = ctx.lookup_capture(name) {
                 if ctx.report { self.expr_res.insert(target, ExprRes::Capture(ci, is_s)); }
                 Some(t)
@@ -390,17 +392,19 @@ impl Checker<'_> {
             self.diags.error("E116", span, "coalescing assignment '??=' requires an optional target");
         }
         let is_ptr_addsub = matches!(self.types.get(tt), Ty::Ptr { .. }) && matches!(op, AssignOp::Add | AssignOp::Sub);
-        let may_refine = tt == self.types.u64_ && matches!(op, AssignOp::Set | AssignOp::Add | AssignOp::Sub | AssignOp::Mul | AssignOp::Div);
+        let may_refine = zero_local && tt == self.types.u64_ && matches!(op, AssignOp::Set | AssignOp::Add | AssignOp::Sub | AssignOp::Mul | AssignOp::Div);
         if may_refine && zero::negative_integer_literal(arena, value)
             && self.refine_zero(arena, ctx, prior, target, value, self.types.i64_) { tt = self.types.i64_; }
         let mut rhs_exp = if is_ptr_addsub { self.types.u64_ } else if op == AssignOp::QQ { self.types.unwrap_opt(tt).unwrap_or(tt) } else { tt };
-        let vt = self.check_expr(arena, ctx, value, Some(rhs_exp));
+        let vt = if may_refine && tt == self.types.u64_ {
+            let (vt, refined) = self.check_zero_rhs(arena, ctx, prior, target, value);
+            (tt, rhs_exp) = (refined, refined);
+            vt
+        } else { self.check_expr(arena, ctx, value, Some(rhs_exp)) };
         if matches!(op, AssignOp::Shl | AssignOp::Shr) || is_ptr_addsub {
             let what = if is_ptr_addsub { "pointer offset" } else { "shift count" };
             self.integer_rhs(tt, vt, span, ctx.report, what);
         } else {
-            if may_refine && vt != tt && tt == self.types.u64_
-                && self.refine_zero(arena, ctx, prior, target, value, vt) { tt = vt; rhs_exp = vt; }
             self.closure_assignment(arena, ctx, Some(target), value, vt, rhs_exp);
             let first = self.diags.items.len();
             self.check_assignment_compat(arena, ctx, (op == AssignOp::Set).then_some(target), value, (vt, rhs_exp), span);
