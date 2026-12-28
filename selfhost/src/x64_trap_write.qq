@@ -1,0 +1,47 @@
+import x64_asm.*
+import x64_rt_linux: sys
+
+SYS_WRITEV=20
+
+// Write both spans together so a pipe can preserve the entire diagnostic.
+// RSP points to two iovec entries. A short write advances the unwritten spans.
+pkg emit(a *Asm,writer uint) uses alloc:
+ a.mov_ri64(RDI,2)
+ a.mov_rr(RSI,RSP)
+ a.mov_ri64(RDX,2)
+ retry=a.pos()
+ sys(a,SYS_WRITEV)
+ a.cmp_i(RAX,-4)
+ a.jcc_pos(CC_E,retry)
+ a.test_(RAX,RAX)
+ stop=a.jcc_rel32(CC_E)
+ fallback=a.jcc_rel32(CC_L)
+ consume=a.pos()
+ a.load(R8,RSI,8,8)
+ a.cmp(RAX,R8)
+ partial=a.jcc_rel32(CC_B)
+ a.sub(RAX,R8)
+ a.add_i(RSI,16)
+ a.sub_i(RDX,1)
+ a.jcc_pos(CC_NE,consume)
+ done=a.jmp_rel32()
+ a.patch_here(partial)
+ a.load(R9,RSI,0,8)
+ a.add(R9,RAX)
+ a.sub(R8,RAX)
+ a.store(RSI,0,R9,8)
+ a.store(RSI,8,R8,8)
+ a.jmp_pos(retry)
+ a.patch_here(fallback)
+ // The existing writer still works when a platform rejects writev.
+ a.mov_rr(R8,RSI)
+ a.mov_rr(R9,RDX)
+ next=a.pos()
+ a.load(RSI,R8,0,8)
+ a.load(RDX,R8,8,8)
+ a.call_pos(writer)
+ a.add_i(R8,16)
+ a.sub_i(R9,1)
+ a.jcc_pos(CC_NE,next)
+ a.patch_here(done)
+ a.patch_here(stop)

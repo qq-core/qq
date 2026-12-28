@@ -353,28 +353,48 @@ _compact(a *Asm,sm *tys.Sema,ro *Buf) uses alloc:
  n=a.fixes.len
  for i..n:
   fx=a.fixes[i]
+  if fx.kind==FX_TRAP&&table.plan_line(fx.a): break
+ shared=table.begin_records()
+ for i..n:
+  fx=a.fixes[i]
   if fx.kind!=FX_TRAP||fx.a>>32==0: continue
   if p=table.targets.get(fx.a) {a.fixes[i].a=p;continue}
   if handler==0:
    wr=_writer(a)
    handler=a.pos()
    a.and_i(RSP,-16)
-   a.mov_rr(R14,RSI)
-   a.load(RSI,R14,0,4)
+   a.sub_i(RSP,32)
    lea_ro(a,R10,0)
+   a.lea_idx(R14,R10,RSI,0,0)
+   a.load(RSI,R14,0,4)
+   if shared: a.and_i(RSI,-2)
    a.add(RSI,R10)
    a.load(RDX,RSI,0,4)
    a.add_i(RSI,4)
-   a.call_pos(wr)
-   a.load(RDX,R14,4,1)
-   a.lea(RSI,R14,5)
-   a.call_pos(wr)
+   a.store(RSP,0,RSI,8)
+   a.store(RSP,8,RDX,8)
+   if shared:
+    a.lea(RSI,R14,4)
+    a.load(RDX,R14,0,1)
+    a.test32_i(RDX,trap_table.LINE_SHARED)
+    inline=a.jcc_rel32(CC_E)
+    a.load(RDX,RSI,0,4)
+    a.sub(RSI,RDX)
+    a.patch_here(inline)
+    a.load(RDX,RSI,0,1)
+    a.add_i(RSI,1)
+   else:
+    a.load(RDX,R14,4,1)
+    a.lea(RSI,R14,5)
+   a.store(RSP,16,RSI,8)
+   a.store(RSP,24,RDX,8)
+   x64_trap_write.emit(a,wr)
    a.mov_ri64(RDI,1)
    sys(a,SYS_EXIT_GROUP)
    a.ud2()
   pc=a.pos()
   a.fixes[i].a=pc
   off=table.record(sm,ro,fx.a,pc)
-  lea_ro(a,RSI,off)
+  a.mov_ri64(RSI,off)
   a.jmp_pos(handler)
  if ro.len>0xffffffff: a.overflow=true

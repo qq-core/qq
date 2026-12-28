@@ -217,15 +217,37 @@ pkg emit_compact(a *Asm,sm *tys.Sema,ro *Buf) uses alloc:
  handler=0
  for i..n:
   fx=a.fixups[i]
+  if fx.kind==FX_TRAP&&table.plan_line(fx.a): break
+ shared=table.begin_records()
+ for i..n:
+  fx=a.fixups[i]
   if fx.kind!=FX_TRAP||fx.a>>32==0: continue
   if p=table.targets.get(fx.a) {a.fixups[i].b=p;continue}
   if handler==0:
    wr=_writer(a)
    handler=a.pos()
    emit_ro_addr(a,S2,0)
-   _write(a,0,wr)
-   a.lbu(A2,S4,4)
-   a.addi(A1,S4,5)
+   if shared:
+    lwu(a,A1,S4,0)
+    a.andi(A1,A1,-2)
+    a.add(A1,S2,A1)
+    lwu(a,A2,A1,0)
+    a.addi(A1,A1,4)
+    a.call_pos(wr)
+   else: _write(a,0,wr)
+   if shared:
+    a.addi(A1,S4,4)
+    a.lbu(A2,S4,0)
+    a.andi(A2,A2,trap_table.LINE_SHARED)
+    inline=a.b_fwd(BR_EQ,A2,ZERO)
+    lwu(a,A2,A1,0)
+    a.sub(A1,A1,A2)
+    a.patch_j_here(inline)
+    a.lbu(A2,A1,0)
+    a.addi(A1,A1,1)
+   else:
+    a.lbu(A2,S4,4)
+    a.addi(A1,S4,5)
    a.call_pos(wr)
    a.li(A0,1)
    emit_exit(a)

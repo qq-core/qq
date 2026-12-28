@@ -37,19 +37,23 @@ key(code,file,line uint,bare *bool) uint:
  if line==0||file > 0xffffff||line > 0xffffffff {*bare=true;return code}
  (line <<32)|(file <<8)|code
 
-// Share cold thunks per source check and length-prefixed text per file and reason.
-// Each record holds a 32-bit text offset and a counted, preformatted line number.
-// All references are relative to .rodata. No relocations or writable state.
+// An aligned prefix offset leaves bit zero available for a line reference.
+// Shared rows replace the inline line with a 32-bit backward byte offset.
+pkg const LINE_SHARED=1
+// Cover the larger cold reporter and ELF padding before choosing line sharing.
+LINE_SHARE_MIN=64
+
 pkg struct Table:
- headers,targets map.U64Map
+ text,targets map.U64Map
+ line_savings uint
  tmp Buf
  labels trap_labels.Labels
 
 pkg table() Table uses alloc:
- Table{headers=map.u64_new_fast() targets=map.u64_new_fast() tmp=str.buf_new() labels=trap_labels.new()}
+ Table{text=map.u64_new_fast() targets=map.u64_new_fast() tmp=str.buf_new() labels=trap_labels.new()}
 
 pkg Table.close() uses alloc:
- headers.close()
+ text.close()
  targets.close()
  tmp.close()
  labels.close()
@@ -57,11 +61,27 @@ pkg Table.close() uses alloc:
 _align(ro *Buf) uses alloc:
  while (ro.len & 3)!=0: ro.push_byte(0)
 
+// Count distinct source checks. Several branch fixups may use one record.
+pkg Table.plan_line(id uint) bool uses alloc:
+ line=id>>32
+ if line<100||targets.has(id): return false
+ targets.set(id,0)
+ k=(1<<32)|line
+ if !text.has(k) {text.set(k,0);return false}
+ // Inline lines with 3 to 6 digits need two words. Longer lines need three.
+ line_savings+=if line>=1000000: 8 else: 4
+ line_savings>=LINE_SHARE_MIN
+
+pkg Table.begin_records() bool:
+ text.clear()
+ targets.clear()
+ line_savings>=LINE_SHARE_MIN
+
 pkg Table.record(sm const *tys.Sema,ro *Buf,id,pc uint) uint uses alloc:
  targets.set(id,pc)
  k=id & 0xffffffff
  prefix=0
- if p=headers.get(k): prefix=p
+ if p=text.get(k): prefix=p
  else:
   tmp.clear()
   header(k & 255,&tmp)
@@ -69,14 +89,22 @@ pkg Table.record(sm const *tys.Sema,ro *Buf,id,pc uint) uint uses alloc:
   tmp.push_byte(':')
   _align(ro)
   prefix=ro.len
-  headers.set(k,prefix)
+  text.set(k,prefix)
   a64_asm.put32(ro,tmp.len)
   ro.push(tmp.as_str())
  _align(ro)
  off=ro.len
+ line=id>>32
+ if line_savings>=LINE_SHARE_MIN&&line>=100:
+  line_key=(1<<32)|line
+  if prev=text.get(line_key):
+   a64_asm.put32(ro,prefix|LINE_SHARED)
+   a64_asm.put32(ro,off-prev)
+   return off
+  text.set(line_key,off)
  a64_asm.put32(ro,prefix)
  tmp.clear()
- tmp.push_u64(id>>32)
+ tmp.push_u64(line)
  tmp.push_byte('\n')
  ro.push_byte(tmp.len as byte)
  ro.push(tmp.as_str())
