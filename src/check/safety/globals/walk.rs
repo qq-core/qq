@@ -387,12 +387,6 @@ impl Checker<'_> {
     ) -> GlobalSummaries {
         if self.globals.is_empty() { return GlobalSummaries::default(); }
         let nf = self.fns.len();
-        let mut gs = GlobalSummaries {
-            fn_mut: vec![0; nf],
-            fn_ret: vec![0; nf],
-            fn_out: vec![(0, 0); nf],
-            ..Default::default()
-        };
         let (mut taken, mut closures) = (Vec::<FnId>::new(), Vec::<FnId>::new());
         for r in self.expr_res.values() {
             match *r {
@@ -410,44 +404,57 @@ impl Checker<'_> {
         for o in &self.drops.implicit.owners {
             if let Some(method) = o.method { drops.entry(o.caller).or_default().push(method); }
         }
-        let mut conv = false;
-        for _ in 0..32 {
-            self.refresh_indirect_globals(&mut gs, &taken, &closures);
-            let mut ch = false;
-            for (fid, _, _, _, body) in &self.fn_bodies {
-                let fi = fid.0 as usize;
-                let (mut_g, ret_g, out_g) = if self.drops.helpers.contains_key(fid) {
-                    (self.eff_callees[fi].iter().fold(0u64, |a, &(c, _, _)| a | gs.fn_mut[c]), 0, (0, 0))
-                } else {
-                    let pslot =
-                        self.fns[fi].params.iter().enumerate().map(|(pi, (pn, _, _))| (pn.clone(), pi + 1)).collect();
-                    let mut w = GlobWalk {
-                        ck: self,
-                        arena,
-                        sum,
-                        gs: &gs,
-                        loc: FxMap::default(),
-                        param_slot: pslot,
-                        esc_ret: esc_ret[fi],
-                        mut_g: 0,
-                        ret_g: 0,
-                        out_slots: 0,
-                        out_globs: 0,
+        const MAX_PASSES: usize = 32;
+        let solve = |order: &[usize]| {
+            let mut gs = GlobalSummaries {
+                fn_mut: vec![0; nf],
+                fn_ret: vec![0; nf],
+                fn_out: vec![(0, 0); nf],
+                ..Default::default()
+            };
+            for _ in 0..MAX_PASSES {
+                self.refresh_indirect_globals(&mut gs, &taken, &closures);
+                let mut ch = false;
+                for (fid, .., body) in self.summary_bodies(order) {
+                    let fi = fid.0 as usize;
+                    let (mut_g, ret_g, out_g) = if self.drops.helpers.contains_key(fid) {
+                        (self.eff_callees[fi].iter().fold(0u64, |a, &(c, _, _)| a | gs.fn_mut[c]), 0, (0, 0))
+                    } else {
+                        let pslot = self.fns[fi].params.iter().enumerate()
+                            .map(|(pi, (pn, _, _))| (pn.clone(), pi + 1)).collect();
+                        let mut w = GlobWalk {
+                            ck: self,
+                            arena,
+                            sum,
+                            gs: &gs,
+                            loc: FxMap::default(),
+                            param_slot: pslot,
+                            esc_ret: esc_ret[fi],
+                            mut_g: 0,
+                            ret_g: 0,
+                            out_slots: 0,
+                            out_globs: 0,
+                        };
+                        if let Some(closes) = drops.get(fid) { for &cf in closes { w.mut_g |= gs.fn_mut_mask(cf); } }
+                        let _ = w.stmts(body, true);
+                        (w.mut_g, if esc_ret[fi] { w.ret_g } else { 0 }, (w.out_slots, w.out_globs))
                     };
-                    if let Some(closes) = drops.get(fid) { for &cf in closes { w.mut_g |= gs.fn_mut_mask(cf); } }
-                    let _ = w.stmts(body, true);
-                    (w.mut_g, if esc_ret[fi] { w.ret_g } else { 0 }, (w.out_slots, w.out_globs))
-                };
-                if mut_g != gs.fn_mut[fi] || ret_g != gs.fn_ret[fi] || out_g != gs.fn_out[fi] {
-                    (gs.fn_mut[fi], gs.fn_ret[fi], gs.fn_out[fi], ch) = (mut_g, ret_g, out_g, true);
+                    if mut_g != gs.fn_mut[fi] || ret_g != gs.fn_ret[fi] || out_g != gs.fn_out[fi] {
+                        (gs.fn_mut[fi], gs.fn_ret[fi], gs.fn_out[fi], ch) = (mut_g, ret_g, out_g, true);
+                    }
                 }
+                if !ch { return (gs, true); }
             }
-            if !ch { conv = true; break; }
+            (gs, false)
+        };
+        let (mut gs, converged) = solve(&[]);
+        if converged { return gs; }
+        if let Some(order) = self.summary_order(MAX_PASSES) && let (next, true) = solve(&order) {
+            return next;
         }
-        if !conv {
-            gs.fn_mut.fill(GLOB_ANY_BIT);
-            for (fi, &e) in esc_ret.iter().enumerate() { if e { gs.fn_ret[fi] = GLOB_ANY_BIT; } }
-        }
+        // If neither order converged, preserve the original output aliases.
+        gs.fn_mut.fill(GLOB_ANY_BIT);
+        for (fi, &e) in esc_ret.iter().enumerate() { if e { gs.fn_ret[fi] = GLOB_ANY_BIT; } }
         self.refresh_indirect_globals(&mut gs, &taken, &closures);
         gs
     }

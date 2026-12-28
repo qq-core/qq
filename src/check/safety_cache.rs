@@ -177,8 +177,12 @@ impl Checker<'_> {
 
     // Selfhost walks the callee-to-callers graph in reverse postorder. This is
     // a scheduling hint. FlowCache still records indirect and recursive reads.
-    fn summary_order(&self) -> Vec<usize> {
-        let n = self.fn_bodies.len();
+    pub(super) fn summary_order(&self, limit: usize) -> Option<Vec<usize>> {
+        let n = self.fns.len();
+        if n < limit || self.callers.len() != n || self.fn_bodies.len() != n
+            || self.fn_bodies.iter().enumerate().any(|(i, (fid, ..))| fid.0 as usize != i) {
+            return None;
+        }
         let mut seen = vec![false; n];
         let mut order = Vec::with_capacity(n);
         let mut stack = Vec::new();
@@ -198,18 +202,24 @@ impl Checker<'_> {
             }
         }
         order.reverse();
-        order
+        Some(order)
+    }
+
+    pub(super) fn summary_bodies<'a>(&'a self, order: &'a [usize]) -> impl Iterator<Item = &'a FnBody> {
+        self.fn_bodies.iter().enumerate().map(move |(i, body)| {
+            order.get(i).map_or(body, |&j| &self.fn_bodies[j])
+        })
     }
 
     pub(super) fn compute_summaries(&self, arena: &Arena) -> SafetySummaries {
         // Long caller-first chains can use one pass per edge. Retry only on
         // exhaustion so a cycle that converges in declaration order stays valid.
-        self.summarize_in_order(arena, &[]).unwrap_or_else(|| {
-            self.summarize_in_order(arena, &self.summary_order()).expect("second sweep retains conservative summaries")
+        self.summarize_in_order(arena, &[]).unwrap_or_else(|order| {
+            self.summarize_in_order(arena, &order).expect("second sweep retains conservative summaries")
         })
     }
 
-    fn summarize_in_order(&self, arena: &Arena, order: &[usize]) -> Option<SafetySummaries> {
+    fn summarize_in_order(&self, arena: &Arena, order: &[usize]) -> Result<SafetySummaries, Vec<usize>> {
         let mut owning = self.direct_owners();
         let (non_copy, is_ar, has_ar) = self.propagate_type_flags(&mut owning);
         let nf = self.fns.len();
@@ -249,8 +259,7 @@ impl Checker<'_> {
                 cache.update_globals(&mut fe_map, next_fe);
             }
             let mut ch = false;
-            for (i, original) in self.fn_bodies.iter().enumerate() {
-                let (fid, .., body) = order.get(i).map_or(original, |&j| &self.fn_bodies[j]);
+            for (fid, .., body) in self.summary_bodies(order) {
                 let fi = fid.0 as usize;
                 let Some(rb) = cache.begin(fi, &ret_b, &owning, pass == 0) else { continue };
                 let (m, ma, mut sm, mut sma, mut sg, cl, cp, mp, am, bm) =
@@ -286,10 +295,8 @@ impl Checker<'_> {
             }
             if !ch { conv_f = true; break; }
         }
-        if !conv_f && order.is_empty() && nf >= MAX_PASSES && self.callers.len() == nf
-            && self.fn_bodies.len() == nf
-            && self.fn_bodies.iter().enumerate().all(|(i, (fid, ..))| fid.0 as usize == i) {
-            return None;
+        if !conv_f && order.is_empty() && let Some(retry) = self.summary_order(MAX_PASSES) {
+            return Err(retry);
         }
         let closure_cap_flows = if conv_f {
             self.compute_closure_cap_flows(arena, &owning, &ret_b, &ret_a, &st_m, &st_ma, &st_g, &cl_a,
@@ -342,7 +349,7 @@ impl Checker<'_> {
         sum.globals = self.compute_global_summaries(arena, &sum, &esc_ret);
         sum.self_stores = self.compute_self_store_summaries(arena, &sum);
         sum.intra = self.compute_intra_summaries(arena, &sum);
-        Some(sum)
+        Ok(sum)
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]

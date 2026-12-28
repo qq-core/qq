@@ -89,6 +89,12 @@ mut Y=if true {r=R{1}; r} else {R{2}}
     calls.append("mut G=if true {x=2; f0(&x); x} else {0}")
     yield Probe("summary_chain", "\n".join(calls) + "\n", 1, functions=n)
 
+    # After 32 sweeps f0 still lacks the write to X. Only a complete retry distinguishes X from Y.
+    calls = [f"f{i}() uses state: f{i+1}()" for i in range(32)]
+    source = ["mut X uint", "mut Y uint", *calls, "f32() uses state: X++",
+              "other() uses state { p=&Y; f0(); _=*p }", "same() uses state { p=&X; f0(); _=*p }"]
+    yield Probe("mutation_chain", "\n".join(source) + "\n", 2, (("E130", 37, 37, 37),), functions=35)
+
     # The shadow report samples at most 1024 findings. Cutover must emit every one.
     count = 1025
     source = "".join(f"mut G{i} ?*uint=if true {{x=1; &x}} else {{none}}\n" for i in range(count))
@@ -103,7 +109,7 @@ def run(binary, entry, mode):
 
 
 def check(binary, entry, case):
-    if case.name in ("closure_x", "closure_y", "summary_chain"):
+    if case.name in ("closure_x", "closure_y", "summary_chain", "mutation_chain"):
         status, ordinary = run(binary, entry, "--no-cache")
         primary = [(row["code"], row["line"]) for row in ordinary.get("errors", [])]
         wanted = [(code, line) for code, line, _, _ in case.errors]
