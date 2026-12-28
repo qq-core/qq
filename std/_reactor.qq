@@ -64,7 +64,7 @@ Queue._lookup(fd int) uint uses alloc:
  if _index.get(fd as uint) as g: return g
  id=_groups.len
  if _free!=0:
-  id=_free-1; _free=_groups[id].next
+  id=_free-1;_free=_groups[id].next
   _groups[id]=_Group{=fd}
  else: _groups.push(_Group{=fd})
  _index.set(fd as uint,id)
@@ -72,22 +72,22 @@ Queue._lookup(fd int) uint uses alloc:
 
 pkg Queue.remove(i uint):
  if i>=_fds.len||_fds[i]<0: return
- link=_links[i]; g=link.group
+ link=_links[i];g=link.group
  if link.prev==0: _groups[g].first=link.next
  else: _links[link.prev-1].next=link.next
  if link.next!=0: _links[link.next-1].prev=link.prev
  if (_masks[i]&_IN)!=0: _groups[g].reads--
  if (_masks[i]&_OUT)!=0: _groups[g].writes--
- _fds[i]=-1; _masks[i]=0; _results[i]=0
+ _fds[i]=-1;_masks[i]=0;_results[i]=0
  _change(g)
 
 pkg Queue.set(i uint,fd int,events uint) uses alloc:
  while _fds.len<=i:
-  _fds.push(-1); _masks.push(0); _results.push(0); _ready.push(0); _links.push(_Link{})
+  _fds.push(-1);_masks.push(0);_results.push(0);_ready.push(0);_links.push(_Link{})
  remove(i)
  if fd<0: return
- g=_lookup(fd); h=_groups[g].first
- _fds[i]=fd; _masks[i]=events; _links[i]=_Link{next=h group=g}
+ g=_lookup(fd);h=_groups[g].first
+ _fds[i]=fd;_masks[i]=events;_links[i]=_Link{next=h group=g}
  if h!=0: _links[h-1].prev=i+1
  _groups[g].first=i+1
  if (events&_IN)!=0: _groups[g].reads++
@@ -97,8 +97,8 @@ pkg Queue.set(i uint,fd int,events uint) uses alloc:
  _change(g)
 
 pkg Queue.clear():
- _fds.clear(); _masks.clear(); _results.clear(); _ready.clear()
- _links.clear(); _groups.clear(); _index.clear()
+ _fds.clear();_masks.clear();_results.clear();_ready.clear()
+ _links.clear();_groups.clear();_index.clear()
  _pending=0;_free=0;_count=0;_serial=0;_signal_fd=-1;_interrupted=false;_woken=false;_reset=true;_fallback=false
 
 Queue._release() uses io:
@@ -107,63 +107,63 @@ Queue._release() uses io:
 
 pkg Queue.close() uses io alloc:
  _release()
- _fds.close(); _masks.close(); _results.close(); _ready.close()
- _links.close(); _groups.close(); _index.close()
+ _fds.close();_masks.close();_results.close();_ready.close()
+ _links.close();_groups.close();_index.close()
  _pending=0;_free=0;_count=0;_serial=0;_wake_fd=-1;_interrupted=false;_woken=false;_reset=false;_fallback=false
 
 // A duplicated descriptor can keep a kernel watch alive after close. If it fires,
 // drop the old queue and register only current descriptors on the next wait.
 Queue._repair() uses io:
- _release(); _serial=0
+ _release();_serial=0
  for g.._groups.len:
-  _groups[g].armed=false; _groups[g].tag=0
+  _groups[g].armed=false;_groups[g].tag=0
   if _groups[g].first!=0: _change(g)
 
-// Setup does not read or write scratch. Keep the caller's one-word buffer live across the host call.
-_control(op uint,q int,tmp *uint[1],flags uint,fd int) int uses net:
- assert(op==_OPEN||op==_SET||op==_SIGNAL)
- trust {sys_reactor(op,q,&(*tmp)[0],flags,fd)}
+// Open, set, delete and signal lookup never touch the output buffer.
+_control(op uint,q int,flags uint,fd int) int uses net req op<=_DEL||op==_SIGNAL:
+ trust {sys_reactor(op,q,0 as *uint,flags,fd)}
 
-pkg signal_wait_fd() int uses net:
- scratch uint[1]
- _control(_SIGNAL,-1,&scratch,0,0)
+pkg signal_wait_fd() int uses net: _control(_SIGNAL,-1,0,0)
 
 // If a kernel rejects a descriptor, keep poll semantics for the entire set.
 Queue._sync(need_poll bool) bool uses net io:
- if _reset { _release(); _reset=false }
+ if _reset {_release();_reset=false}
  if _serial+_groups.len>0x0fff_ffff: _repair()
- scratch uint[1]
  if _signal_fd<0:
   fd=signal_wait_fd()
   if fd>=0: _signal_fd=fd
  if !need_poll&&_signal_fd<0: return false
  if _handle==0&&!_fallback:
-  fd=_control(_OPEN,-1,&scratch,0,0)
+  fd=_control(_OPEN,-1,0,0)
   if fd<0: _fallback=true
   else: _handle=fd+1
  q=_handle-1
  if _signal_fd>=0&&_handle>0&&!_signal:
-  _signal=_control(_SET,q,&scratch,_IN,_signal_fd)==0
+  _signal=_control(_SET,q,_IN,_signal_fd)==0
   if !_signal: _fallback=true
  if _wake_fd>=0&&_handle>0&&!_wake_registered&&!_fallback:
-  _wake_registered=_control(_SET,q,&scratch,(_WAKE_TAG<<4)|_IN,_wake_fd)==0
+  _wake_registered=_control(_SET,q,(_WAKE_TAG<<4)|_IN,_wake_fd)==0
   if !_wake_registered: _fallback=true
  while _pending!=0:
-  g=_pending-1; item=_groups[g]
-  _pending=item.next; _groups[g].dirty=false
+  g=_pending-1;item=_groups[g]
+  _pending=item.next;_groups[g].dirty=false
   if item.first==0:
    if item.armed&&!_fallback:
-    r=trust { sys_reactor(_DEL,q,scratch.ptr,0,item.fd) }
+    r=_control(_DEL,q,0,item.fd)
     if r<0: _fallback=true
    _=_index.remove(item.fd as uint)
-   _groups[g].armed=false; _groups[g].next=_free; _free=g+1
+   group=&_groups[g]
+   group.armed=false;group.next=_free
+   _free=g+1
   elif !_fallback:
    // Low tags are for internal events. A recycled group gets a fresh serial.
    _serial++
-   tag=(_serial<<32)|(g+1); _groups[g].tag=tag
-   r=trust {sys_reactor(_SET,q,scratch.ptr,(tag<<4)|item.events(),item.fd)}
+   tag=(_serial<<32)|(g+1)
+   group=&_groups[g]
+   group.tag=tag
+   r=_control(_SET,q,(tag<<4)|item.events(),item.fd)
    if r<0: _fallback=true
-   else: _groups[g].armed=true
+   else: group.armed=true
  if _fallback: _release()
  true
 
@@ -176,16 +176,16 @@ Queue._record(i,mask uint):
 // Return 0 for a stale tag, 1 for a replay and 2 for additional readiness.
 Queue._dispatch(word uint) uint:
  tag=word>>4
- if tag==0 { _interrupted=true; return 1 }
+ if tag==0 {_interrupted=true;return 1}
  if tag==_WAKE_TAG&&_wake_registered {_woken=true;return 1}
  id=tag&0xffff_ffff
  if id==0||id>_groups.len: return 0
  group=_groups[id-1]
  if !group.armed||group.tag!=tag: return 0
- p=group.first; status=1
+ p=group.first;status=1
  while p!=0:
-  i=p-1; mask=word&(_masks[i]|_FAIL)&15
-  if (mask&~_results[i])!=0 { _record(i,mask); status=2 }
+  i=p-1;mask=word&(_masks[i]|_FAIL)&15
+  if (mask&~_results[i])!=0 {_record(i,mask);status=2}
   p=_links[i].next
  status
 
@@ -214,7 +214,7 @@ Queue._poll(ms int) uint!net uses net io:
  users=_fds.len
  start uint=0
  if _index.len!=users:
-  entries=users+(if _signal_fd>=0:1 else:0)+(if _wake_fd>=0:1 else:0)
+  entries=users+(if _signal_fd>=0: 1 else: 0)+(if _wake_fd>=0: 1 else: 0)
   if entries>_INTERP_POLL_CAP:
    start=users
    _pack_poll()
@@ -234,14 +234,14 @@ Queue._poll(ms int) uint!net uses net io:
  if _woken: drain_wake(_wake_fd,_wake_once)
  if r>0:
   for i..users:
-   if _results[i]!=0 { _ready[_count]=i; _count++ }
+   if _results[i]!=0 {_ready[_count]=i;_count++}
  _count
 
 // The clock operation writes seconds and nanoseconds on success.
 _clock_ns() uint!net uses io net:
  t uint[2]
- status=trust { sys_reactor(_CLOCK,-1,t.ptr,0,0) }
- if status== -1: return clock_ns() // Older compiler runtime.
+ status=trust {sys_reactor(_CLOCK,-1,t.ptr,0,0)}
+ if status==-1: return clock_ns() // Older compiler runtime.
  status==0 else net
  t[0]*1_000_000_000+t[1]
 
@@ -249,7 +249,7 @@ _remaining_ms(start uint,timeout int) int!net uses io net:
  now=_clock_ns()?
  now>=start else net
  took=(now-start)/1_000_000
- if took>=timeout as uint:0 else:timeout-(took as int)
+ if took>=timeout as uint: 0 else: timeout-(took as int)
 
 pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
  for i.._count: _results[_ready[i]]=0
@@ -260,8 +260,8 @@ pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
  ms=timeout
  start=if ms>0: _clock_ns()? else: 0
  while true:
-  n=trust { sys_reactor(_WAIT,_handle-1,buf.ptr,_BATCH,ms) }
-  if n== -2:
+  n=trust {sys_reactor(_WAIT,_handle-1,buf.ptr,_BATCH,ms)}
+  if n==-2:
    if ms>0:
     ms=_remaining_ms(start,timeout)?
     if ms==0: break
@@ -276,7 +276,7 @@ pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
    if status==2: progress=true
    elif status==0:
     for i.._count: _results[_ready[i]]=0
-    _repair(); _count=0
+    _repair();_count=0
     if ms>0: ms=_remaining_ms(start,timeout)?
     return _poll(ms)?
   if batch||n as uint<_BATCH||!progress: break
@@ -286,7 +286,7 @@ pkg Queue.wait(timeout int,batch bool) uint!net uses net io:
 
 pkg pair() (int,int) uses net:
  buf uint[1]
- r=trust { sys_reactor(_PAIR,-1,buf.ptr,0,0) }
+ r=trust {sys_reactor(_PAIR,-1,buf.ptr,0,0)}
  if r<0: return (r,-1)
  (r,buf[0] as int)
 
