@@ -129,7 +129,7 @@ impl Checker<'_> {
                     self.failed_projection(ctx, bt)
                 });
                 if !self.require_value_layout(et, span, ctx.report) { self.types.error }
-                else if *checked && et != self.types.void { self.types.opt(et) } else { et }
+                else if *checked && et != self.types.void && et != self.types.error { self.types.opt(et) } else { et }
             }
             Expr::Slice { base, start, end } => {
                 let bt = self.check_expr(arena, ctx, *base, None);

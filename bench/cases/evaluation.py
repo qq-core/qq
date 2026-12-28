@@ -78,6 +78,11 @@ main(): _=wrap(none,0)
         must_contain=("checked indexing requires a length",), selfhost_strict=True,
     ),
     Case(
+        "checked_index_undefined_base", "spatial", "check", "err:E108",
+        "read() byte: missing?[0]\n",
+        must_contain=("undefined identifier 'missing'",), selfhost_strict=True,
+    ),
+    Case(
         "view_evaluation_order", "spatial", "run", "pass", VIEW_ORDER,
         profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
     ),
