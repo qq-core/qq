@@ -43,6 +43,14 @@ def check_lookup_hint(compiler, sdk):
             or '<symbol>' in full or 'qq doc --compact --all' in full):
         raise AssertionError(full)
 
+    toml = doc('--compact', 'std/toml').splitlines()
+    methods = ('Doc.section(i) str', 'Doc.val(i) str', 'Doc.as_int(i) ?int', 'Doc.as_bool(i) ?bool',
+               'Doc.get(sec, k str) ?str', 'Doc.find(sec, k str) ?uint', 'Doc.close() uses alloc')
+    if (any(toml.count(f'  {sig}') != 1 for sig in methods)
+            or not any(row.startswith('  parse(') for row in toml)
+            or any(row.startswith('  Doc: ') for row in toml)):
+        raise AssertionError(toml)
+
 
 def check_generic_thread_safety(compiler, sdk, local):
     base = 'std/owned_map.OwnedStrMap'

@@ -127,6 +127,8 @@ _name_cost(s str) uint:
   elif (b>='A'&&b<='Z')||b>=0x80: cost++
  cost
 
+_method_group_cost(recv str) uint: 4+_name_cost(recv)
+
 _indexed_result(ctx const *Ctx,e doc_exports.Entry) bool:
  if e.recv.len==0: return false
  f=ctx.fndecls[ctx.decls[e.decl].a]
@@ -164,9 +166,47 @@ _preview(sm *Sema,entries const []doc_exports.Entry,shown *Vec<bool>,body *Buf) 
    _push_line(body,line.as_str())
    shown[i]=true
 
+_reserve_names(ctx const *Ctx,entries const []doc_exports.Entry,shown const []bool,groups *map.StrMap,limit uint) uint uses alloc:
+ // Include the leading space and newline of the ungrouped row.
+ cost=2
+ for i..entries.len:
+  if shown[i]: continue
+  e=entries[i]
+  cost+=1+_name_cost(ctx.decls[e.decl].name)
+  if e.recv.len>0:
+   count=groups.get(e.recv) ??0
+   if count==0: cost+=_method_group_cost(e.recv)
+   groups.set(e.recv,count+1)
+  if cost>=limit: return limit
+ cost
+
+_extra_previews(sm *Sema,entries const []doc_exports.Entry,shown *Vec<bool>,body *Buf) uses alloc mem:
+ // Small mixed cards can use the signature budget after reserving every name.
+ budget=SIGNATURE_BYTES-_name_cost(body.as_str())
+ use groups=map.str_new()
+ reserve=_reserve_names(sm.ctx,entries,(*shown)[..],&groups,budget)
+ if reserve>=budget: return
+ spare=budget-reserve
+ use line=Buf{}
+ for i..entries.len:
+  if (*shown)[i]: continue
+  e=entries[i]
+  if _phase(sm.ctx,e)==0: continue
+  line.clear()
+  if !_signature(sm,e,&line): continue
+  cost=_name_cost(line.as_str())+3
+  credit=1+_name_cost(sm.ctx.decls[e.decl].name)
+  count=if e.recv.len>0: groups.get(e.recv) ??0 else: 0
+  if count==1: credit+=_method_group_cost(e.recv)
+  if cost>spare+credit: continue
+  spare=spare+credit-cost
+  if count>0: groups.set(e.recv,count-1)
+  _push_line(body,line.as_str())
+  shown[i]=true
+
 _Group._add(name str,budget uint,used *uint) bool uses alloc:
  cost=1+_name_cost(name)
- if row.len==0: cost+=4+_name_cost(recv)
+ if row.len==0: cost+=_method_group_cost(recv)
  if *used+cost>budget: return false
  if row.len==0:
   row.push("  ")
@@ -262,6 +302,7 @@ pkg card(sm *Sema,mi uint,show_all bool,out *Buf) uses alloc mem:
  body.clear()
  use shown=vec.filled<bool>(entries.len,false)
  _preview(sm,entries[..],&shown,&body)
+ _extra_previews(sm,entries[..],&shown,&body)
  preview=body.len
  budget=if preview>0: MIXED_BUDGET-preview else: NAME_BUDGET
  body.push("More names. Signatures via ")
