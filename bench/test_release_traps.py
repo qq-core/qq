@@ -317,29 +317,50 @@ main() uses io:
                 check(exe, runner)
 
 
+def check_c11_row_widths(qq, src, compilers):
+    src = src.with_name("a.qq")
+    out, exe = src.with_suffix(".c"), src.with_name("row_width")
+    # The assertion reason and filename offset together need six bits.
+    for line, width in ((3, 8), (4, 16), (1023, 16), (1024, 32)):
+        src.write_text("main() uses io panic:\n" + "\n" * (line - 2) + " assert(args_len()==2)\n")
+        run(qq, "build", "--release", "-t", "c11", "-o", out, src)
+        assert f"static const uint{width}_t qq_sites[]".encode() in out.read_bytes(), (line, width)
+        expected = f"qq trap 0x01 (assert) at a.qq:{line}\n".encode()
+        for cc in compilers:
+            run(cc, "-std=c11", "-O3", "-pedantic-errors", out, "-o", exe)
+            result = run(exe, check=False)
+            assert (result.returncode, result.stdout, result.stderr) == (1, b"", expected), (cc, result)
+
+
 def check_wide_c11_labels(qq, src, compilers):
-    # Keep each path below common path limits while placing a label beyond 64 KiB.
+    # The final location needs 17 bits of file offset and 3 bits of reason.
     suffix = "/".join([letter * 120 for letter in "abcd"] + ["worker"])
     paths = [f"m{i:03d}/{suffix}" for i in range(136)]
     imports = []
     body = ["main() uses io:", " i=args_len()-1"]
+    read = "read(s str,i uint) uint:\n s[i] as uint\n"
     for i, path in enumerate(paths):
         imports.append(f"import {path} as m{i}")
         body.append(f' if i=={i + 1}: print_u(m{i}.read("a",i))')
         module = src.parent / (path + ".qq")
         module.parent.mkdir(parents=True)
-        module.write_text("read(s str,i uint) uint:\n s[i] as uint\n")
+        module.write_text(read)
     src.write_text("\n".join(imports + body) + "\n")
     out, exe = src.with_suffix(".c"), src.with_name("wide_labels")
-    run(qq, "build", "--release", "-t", "c11", "-o", out, src)
-    data = out.read_bytes()
-    assert b"static const unsigned char labels[]={" in data
-    assert b"uint32_t reason,file;" in data
-    expected = f"qq trap 0x05 (bounds) at {paths[-1]}.qq:2\n".encode()
-    for cc in compilers:
-        run(cc, "-std=c11", "-O3", "-pedantic-errors", out, "-o", exe)
-        result = run(exe, *(["x"] * len(paths)), check=False)
-        assert (result.returncode, result.stdout, result.stderr) == (1, b"", expected), (cc, result)
+    for line in (4095, 4096):
+        module.write_text("\n" * (line - 2) + read)
+        run(qq, "build", "--release", "-t", "c11", "-o", out, src)
+        data = out.read_bytes()
+        assert b"static const unsigned char labels[]={" in data
+        if line == 4095:
+            assert b"static const uint32_t qq_sites[]" in data
+        else:
+            assert b"uint32_t reason,file;" in data
+        expected = f"qq trap 0x05 (bounds) at {paths[-1]}.qq:{line}\n".encode()
+        for cc in compilers:
+            run(cc, "-std=c11", "-O3", "-pedantic-errors", out, "-o", exe)
+            result = run(exe, *(["x"] * len(paths)), check=False)
+            assert (result.returncode, result.stdout, result.stderr) == (1, b"", expected), (cc, result)
 
 
 def direct_rodata(data):
@@ -414,6 +435,7 @@ def main():
         check_no_traps(args.qq.resolve(), src)
         check_qualified_locations(args.qq.resolve(), src, compilers)
         check_multi_root_locations(args.qq.resolve(), src, compilers)
+        check_c11_row_widths(args.qq.resolve(), src, compilers)
         check_wide_c11_labels(args.qq.resolve(), src, compilers)
 
 
