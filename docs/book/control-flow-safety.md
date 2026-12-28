@@ -148,7 +148,33 @@ On the swap path, the assignment to `name` replaces its old connection to `first
 
 ## Who cleans up after a join?
 
-You can finish reading a buffer and still be responsible for closing it. Let's send a ticket only when the printer is online. Which function closes the buffer on each path?
+The printer might be offline. Send the ticket if the printer is online and show the held ticket at the desk otherwise. Can we put the desk's read after the `if`?
+
+```qq expect-error: E123
+import std/str
+
+send(ticket str.Buf) uses io alloc: puts(ticket)
+
+dispatch(online bool) uses io alloc:
+ ticket=str.buf_from("1A Cocoa")
+ if online: send(ticket)
+ else: puts("held")
+ puts(ticket)
+
+main() uses io alloc:
+ dispatch(true)
+ dispatch(false)
+```
+
+*Listing 2.3e. Read the ticket after only one branch sends it*
+
+```text
+main.qq:9:7: error[E123]: use of moved owning value 'ticket'
+```
+
+Look at line 7. When `online` is true, the call moves the buffer into `send`. When `online` is false, line 8 prints `held` and `dispatch` still owns the buffer. Line 9 runs on both paths. The checker has to account for the path where the ticket is already gone.
+
+Put the read on the path that keeps the ticket.
 
 ```qq run
 import std/str
@@ -158,18 +184,20 @@ send(ticket str.Buf) uses io alloc: puts(ticket)
 dispatch(online bool) uses io alloc:
  ticket=str.buf_from("1A Cocoa")
  if online: send(ticket)
- else: puts("held")
+ else:
+  puts("held")
+  puts(ticket)
 
 main() uses io alloc:
  dispatch(true)
  dispatch(false)
 ```
 
-*Listing 2.3e. Transfer cleanup on just one branch*
+*Listing 2.3f. Read the ticket on the branch that keeps it*
 
-Start with `dispatch(true)`. The parameter to `send` takes the buffer by value. After printing `1A Cocoa`, `send` closes the buffer. Now trace `dispatch(false)`. It prints `held` and returns without passing the buffer on. This time `dispatch` closes it.
+The first call prints `1A Cocoa` and `send` closes the buffer. The second prints `held` and then `1A Cocoa`. This time `dispatch` closes the buffer when it returns.
 
-At the end of the `if`, you can't read `ticket` unconditionally. One path has already given it away. Yet cleanup can still be correct on both paths. qq can emit a close where the owner is known to be live, or keep a flag to decide whether a close is still due. The flag only tracks cleanup. It can't keep borrowed data alive.
+Cleanup can be correct on both paths. qq can emit a close where the owner is known to be live, or keep a flag to decide whether a close is still due. The flag only tracks cleanup. It can't keep borrowed data alive.
 
 ### Follow the storage through a move
 
@@ -188,7 +216,7 @@ main() uses alloc io:
  puts(pending)
 ```
 
-*Listing 2.3f. Reuse the old variable after transferring its allocation*
+*Listing 2.3g. Reuse the old variable after transferring its allocation*
 
 You'll get `Cocoa`, `1A Cocoa` and `1B Pip`. The view `name` starts three bytes into the first allocation. When you move the buffer directly into `ready`, the owner changes and the bytes stay put. Reusing `pending` for a different buffer leaves those bytes alone.
 
@@ -218,7 +246,7 @@ main() uses io alloc:
  print_u(desk.copies)
 ```
 
-*Listing 2.3g. Keep a view of one field whilst updating another*
+*Listing 2.3h. Keep a view of one field whilst updating another*
 
 The output is `Cocoa` and `1`. The two methods use the same receiver. To see why the write is allowed, save this listing as `main.qq` and ask about each method.
 
@@ -253,7 +281,7 @@ main() uses io alloc:
  puts(name)
 ```
 
-*Listing 2.3h. Use the name from the reprint*
+*Listing 2.3i. Use the name from the reprint*
 
 This prints `Pip`. You can clear `first` because the returned name borrows only from `last`. Replace `main.qq` with this listing and check both functions.
 
@@ -286,7 +314,7 @@ main() uses io alloc:
  puts(name)
 ```
 
-*Listing 2.3i. Fall back to the original ticket*
+*Listing 2.3j. Fall back to the original ticket*
 
 ```text
 main.qq:13:7: error[E130]: use of 'name' invalidated by mutation of 'first'
@@ -312,7 +340,7 @@ main() uses io alloc:
  first.clear()
 ```
 
-*Listing 2.3j. Finish reading before clearing either source*
+*Listing 2.3k. Finish reading before clearing either source*
 
 This prints `Pip`. Save the fixed version and run `qq ownership passenger main.qq` again. You'll now see `return_from=[a,b]`, even though you never edited `passenger`. Try replacing `"1A Pip"` with `""`. Which name do you expect? You'll see `Cocoa`. That's the other source in the report.
 
@@ -328,7 +356,7 @@ main() uses io:
  puts(seat)
 ```
 
-*Listing 2.3k. Borrow once for two changes of passenger*
+*Listing 2.3l. Borrow once for two changes of passenger*
 
 ```text
 main.qq:5:9: error[E130]: use of 'name' invalidated by mutation of 'seat'
@@ -378,13 +406,13 @@ main() uses io:
  puts(seat)
 ```
 
-*Listing 2.3l. Borrow once per iteration*
+*Listing 2.3m. Borrow once per iteration*
 
 Now you'll see `Cocoa`, `Pip` and finally `Dot`. The name you read on one trip has no use on the next. Save this version, try `qq view --flow main main.qq` and look for the arrow that goes back to the branch.
 
 ## Can the borrow leave the function?
 
-In Listing 2.3h, `passenger` could return a view because the caller supplied the ticket. What if the function builds the ticket itself?
+In Listing 2.3i, `passenger` could return a view because the caller supplied the ticket. What if the function builds the ticket itself?
 
 ```qq expect-error: E122
 import std/str
@@ -398,7 +426,7 @@ main() uses io alloc:
  puts(make_ticket("Cocoa"))
 ```
 
-*Listing 2.3m. Return a view of a local buffer*
+*Listing 2.3n. Return a view of a local buffer*
 
 ```text
 main.qq:6:2: error[E122]: returned value refers to local or temporary storage (return str.Buf and take the view in the caller)
@@ -422,7 +450,7 @@ main() uses io alloc:
  puts(ticket.as_str())
 ```
 
-*Listing 2.3n. Let the caller take the buffer*
+*Listing 2.3o. Let the caller take the buffer*
 
 This prints `1A Cocoa`. Run `qq ownership make_ticket --json main.qq`. You'll see `"return_owning":true` and `"return_from":[]`. The caller gets its own buffer. There's no borrow of `name` to keep track of after the call.
 
@@ -445,7 +473,7 @@ main() uses io alloc:
  puts(screen.line)
 ```
 
-*Listing 2.3o. Clear the ticket whilst the screen still needs it*
+*Listing 2.3p. Clear the ticket whilst the screen still needs it*
 
 ```text
 main.qq:12:7: error[E130]: use of 'screen' invalidated by mutation of 'ticket'
@@ -474,7 +502,7 @@ main() uses io alloc:
  puts(screen.line)
 ```
 
-*Listing 2.3p. Change the message before clearing the ticket*
+*Listing 2.3q. Change the message before clearing the ticket*
 
 You get `1A Cocoa` and then `Boarding`. The second read uses the new record. Its message comes from a literal, so clearing the buffer leaves it alone.
 
@@ -507,7 +535,7 @@ main() uses alloc io:
  puts(desk.stub)
 ```
 
-*Listing 2.3q. Append a name to a ticket stub*
+*Listing 2.3r. Append a name to a ticket stub*
 
 ```text
 main.qq:12:21: error[E132]: cannot borrow 'desk' as mutable while also borrowed in the same call
@@ -535,7 +563,7 @@ main() uses alloc io:
  puts(desk.stub)
 ```
 
-*Listing 2.3r. Read from the ticket and write to the stub*
+*Listing 2.3s. Read from the ticket and write to the stub*
 
 Save this version and try `qq run main.qq`. You'll see `Copy for Cocoa`. Run `qq ownership label --json main.qq` and look for `"may_mutate":["dst"]`. Now `dst` points to `desk.stub`. Each buffer owns its own bytes. Once `label` has copied the name, we can clear the ticket.
 
@@ -558,7 +586,7 @@ main() uses alloc io:
  puts(ticket)
 ```
 
-*Listing 2.3s. Pass a view back to the buffer it came from*
+*Listing 2.3t. Pass a view back to the buffer it came from*
 
 ```text
 main.qq:9:14: error[E132]: cannot borrow 'ticket' as mutable while also borrowed in the same call
@@ -582,9 +610,9 @@ main() uses alloc io:
  puts(ticket)
 ```
 
-*Listing 2.3t. Pass two byte offsets to the same buffer*
+*Listing 2.3u. Pass two byte offsets to the same buffer*
 
-Save Listing 2.3t as `main.qq` and run `qq ownership seat main.qq`. You'll see `return_from=[ticket]`. The helper still returns a view. What's changed is how long we need it.
+Save Listing 2.3u as `main.qq` and run `qq ownership seat main.qq`. You'll see `return_from=[ticket]`. The helper still returns a view. What's changed is how long we need it.
 
 1. qq reserves the address of the `ticket` variable whilst it checks the arguments.
 2. We read `.len` from the view that `seat` returns. That's the last use of the view.
@@ -599,6 +627,7 @@ The checker can keep paths your program never takes. It can lose detail when a c
 ## Rules
 
 - At a join, check every incoming path that can reach the use. A path that returns earlier never reaches the join.
+- If one branch moves an owner, keep reads of that value on paths that still own it.
 - Follow a pointer to its possible targets and a view to its backing storage. Look at the fields a method reads and writes.
 - Count the next iteration and deferred work when you look for the last use.
 - For `E132`, compare the receiver and arguments when the call starts. For `E130`, trace the borrow from the change to the later use.
