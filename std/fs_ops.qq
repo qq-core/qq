@@ -8,6 +8,7 @@ import std/os
 import std/path as paths
 import std/rand
 import std/str
+import std/vec
 
 pkg ok_path(s str) bool: s.len>0&&str.index_of_byte(s,0)==none
 pkg ok_child_name(name str) bool:
@@ -49,7 +50,7 @@ pkg read_file_limit(f *fs.File,max_bytes,hint uint) str.Buf!read|limit uses io a
  io.read_limit_fd(f.fd as uint,max_bytes,&b)?
  b
 
-pkg read_file_limit_sized(f *fs.File,max_bytes uint,sz int) str.Buf!read|limit uses io alloc:
+_read_size_hint(f *fs.File,max_bytes uint,sz int) uint!limit uses io:
  // Virtual files can report a page-sized length for just a few bytes.
  if sz>0&&(sz as uint)>max_bytes:
   probe byte[1]
@@ -57,24 +58,51 @@ pkg read_file_limit_sized(f *fs.File,max_bytes uint,sz int) str.Buf!read|limit u
   if n!=0: fail limit
   sz=0
  // Leave room for EOF detection without another stack-buffer read, within the byte cap.
- hint=if sz>0: (if (sz as uint)<67_108_864: (sz as uint)+(((sz as uint)<max_bytes) as uint) else: 67_108_864) else: 0
- read_file_limit(f,max_bytes,hint)?
+ if sz>0: (if (sz as uint)<67_108_864: (sz as uint)+(((sz as uint)<max_bytes) as uint) else: 67_108_864) else: 0
 
-// A stream can already exceed the line cap while its writer stays open.
-pkg read_line_bytes(f *fs.File,max_bytes,lines_left uint) str.Buf!read|limit uses io alloc:
+pkg read_file_limit_sized(f *fs.File,max_bytes uint,sz int) str.Buf!read|limit uses io alloc:
+ read_file_limit(f,max_bytes,_read_size_hint(f,max_bytes,sz)?)?
+
+// Allow one byte per remaining line and a byte to detect excess input.
+// Batch small reads and grow the window when a long line spans several reads.
+_line_window(remain,lines_left uint,partial uint=0) uint:
+ if lines_left>=remain: return remain
+ partial min=65_536
+ want=lines_left+1
+ want max=4096
+ want max=partial
+ want min=remain
+ want
+
+pkg struct LineSpan: off,len uint
+
+pkg read_file_lines(f *fs.File,max_bytes,max_lines uint,sz int) (str.Buf,vec.Vec<LineSpan>)!read|limit uses io alloc:
  f.open&&f.fd>=0 else read
- fd=f.fd as uint;out=str.buf_new()
- while out.len<max_bytes&&lines_left>0:
-  start=out.len
-  if io.fill_step_fd(fd,&out,max_bytes-start)?==0: return out
-  chunk=out.as_str()[start..];i=0
-  while i<chunk.len:
-   if lines_left==0: fail limit
-   off=str.index_of_byte(chunk[i..],'\n') else: break
-   lines_left--;i+=off+1
+ fd=f.fd as uint
+ hint=_read_size_hint(f,max_bytes,sz)?
+ // Limit eager allocation for tight line budgets. Common files keep their size hint.
+ if max_lines<(hint+7)/8:
+  bound=max_lines*8;bound max=4096;hint min=bound
+ out=str.buf_with_cap(if max_lines==0: 0 else: hint)
+ spans=vec.new<LineSpan>()
+ line_start=0
+ while out.len<max_bytes&&spans.len<max_lines:
+  i=out.len
+  if io.fill_step_fd(fd,&out,_line_window(max_bytes-i,max_lines-spans.len,i-line_start))?==0: break
+  s=out.as_str()
+  // Scan only new bytes. The start of a line may be in an earlier window.
+  while i<s.len:
+   if spans.len==max_lines: fail limit
+   off=str.index_of_byte(s[i..],'\n') else: break
+   end=i+off
+   length=end-line_start
+   if length>0&&s[end-1]=='\r': length--
+   spans.push(LineSpan{off=line_start len=length})
+   line_start=end+1;i=line_start
  // Either cap is reached exactly. Any additional byte exceeds it.
- io.expect_eof_fd(fd)?
- out
+ if out.len==max_bytes||spans.len==max_lines: io.expect_eof_fd(fd)?
+ if line_start<out.len: spans.push(LineSpan{off=line_start len=out.len-line_start})
+ (out,spans)
 
 // Bare Windows drives resolve names relative to that drive's working directory.
 pkg push_child_prefix(b *str.Buf,dir str,win bool,sep byte) uses io alloc:

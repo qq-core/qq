@@ -65,9 +65,8 @@ DirIter.next() ?(str, int):
 /// Releases the directory listing and invalidates all borrowed names.
 DirList.close() uses alloc { _raw.close(); _entries.close() }
 
-struct _LineSpan: off, len uint
 /// File lines backed by one owned buffer and `(off, len)` spans.
-struct Lines: _raw str.Buf, _spans vec.Vec<_LineSpan>
+struct Lines: _raw str.Buf,_spans vec.Vec<fs_ops.LineSpan>
 /// Borrowing iterator over lines in a `Lines` collection.
 struct LinesIter: _l const *Lines, _i uint
 
@@ -333,19 +332,7 @@ _listing(_raw str.Buf,fd int=-1) DirList uses alloc io:
 /// Reads up to `max_bytes` bytes and `max_lines` lines, failing `limit` before exceeding either cap. Strips `\r\n` or `\n` and omits a trailing empty line.
 read_lines(path str,max_bytes uint=16_777_216,max_lines uint=1_000_000) Lines!open|read|limit uses io alloc:
  f=open(path)?
- sz=file_size(f.fd as uint)
- _raw=if sz<=0&&max_lines<max_bytes:
-  fs_ops.read_line_bytes(&f,max_bytes,max_lines)?
- else: fs_ops.read_file_limit_sized(&f,max_bytes,sz)?
- f.close()
- s=_raw.as_str(); _spans=vec.new<_LineSpan>(); i=0
- while i<s.len:
-  if _spans.len>=max_lines: fail limit
-  off=str.index_of_byte(s[i..],'\n') else { _spans.push(_LineSpan{off=i len=s.len-i}); break }
-  end=i+off
-  n=if off>0&&s[end-1]=='\r': off-1 else: off
-  _spans.push(_LineSpan{off=i len=n})
-  i=end+1
+ _raw,_spans=fs_ops.read_file_lines(&f,max_bytes,max_lines,file_size(f.fd as uint))?
  Lines{=_raw _spans}
 _write_file(path,data str,flags uint)!open|write uses io:
  f=_open_mode(path,flags,0o644)?

@@ -69,3 +69,18 @@ test "read_lines preserves mixed empty records and bytes across offset boundarie
   rejected=false
   _=fs.read_lines(p,caps.0,caps.1) !limit { rejected=true; fs.Lines{} } !_ { assert(false); fs.Lines{} }
   assert(rejected)
+
+test "read_lines probes past a line cap reached at the end of a window":
+ f,p=fs.temp_file_new("qq_line_window_")?
+ f.close();defer _=fs.remove(p)
+ data=str.repeat("x",4095)
+ data.push("\n")
+ fs.write_all(p,data.as_str())?
+ exact=fs.read_lines(p,4097,1)?
+ assert(exact.len()==1&&exact.get(0)==data.as_str()[..4095])
+ fs.append_all(p,"z")?
+ limited=false
+ _=fs.read_lines(p,4097,1) !limit {limited=true;fs.Lines{}} !_ {assert(false);fs.Lines{}}
+ assert(limited)
+ tail=fs.read_lines(p,4097,2)?
+ assert(tail.len()==2&&tail.get(1)=="z")
