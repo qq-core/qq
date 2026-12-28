@@ -343,40 +343,6 @@ try_emit_match_cinc(g *AGen,scrut,a_s,a_n uint) bool uses alloc mem:
  else {a64_expr.emit_val(g,scrut,0);if is_pe: ld_scalar(g,0,0,sty)}
  for k..p.n {if xrs[k]!=0: _emit_rng_cinc(g,sr,xrs[k],p.lo[k],p.hi[k]-p.lo[k])}
  true
-_emit_str_pat_br(g *AGen,sslot,pid,pr,lr uint,is_sl,on_hit bool) uses alloc:
- ps="";if !bk_util.pat_str(g.sm,pid,&ps) {if !on_hit: g.brs.push((g.a.reserve() <<10)|(18 <<5));return}
- if is_sl&&(pr!=0||ps.len <=8):
-  if pr==0 {a64_opt2.load_str_slot(g,sslot);pr=14;lr=15}
-  a64_opt5.emit_short_str_cmp(g,pr,lr,ps,on_hit)
-  return
- ro=intern_ro(g,ps);fp_addr(g,14,sslot);g.a.ldr_uoff(0,14,8,0);g.a.ldr_uoff(1,14,8,8)
- a64_rt.emit_ro_addr(&g.a,2,ro);g.a.mov_imm64(3,ps.len);call_rt(g,a64_rt.RT_STR_EQ);
- g.brs.push((g.a.reserve() <<10)|((if on_hit: 17 else: 16) <<5))
-/// Emits non-scalar/string `match` arms with inline short-string compare, direct `cbz`/`cbnz`, and wildcard elision.
-emit_match_str(g *AGen,scrut,sty,a_s,a_n,rslot,rty uint) uses alloc mem:
- need_def=rty!=tys.T_VOID&&rslot==NO;is_sl=g.sm.is_str_like(sty)
- all_sh=is_sl&&a64_opt2.short_match(g.sm,a_s,a_n);pr=0;lr=0;sslot=0
- se=g.sm.ctx.exprs[scrut];sei=g.sm.einfo[scrut]
- if all_sh&&se.kind==EK_IDENT&&sei.rk==tys.RK_LOCAL:
-  pr,lr=a64_opt2.str_regs(g,sei.r1)
- else:
-  sslot=alloc_tmp_ty(g,sty);a64_expr.emit_val(g,scrut,if is_scalar(g.sm,sty): 0 else: sslot);
-  if is_scalar(g.sm,sty): st_fp_scalar(g,0,sslot,sty)
-  if all_sh {a64_opt2.load_str_slot(g,sslot);pr=14;lr=15}
- eb=g.scr.len;hit_w=false
- for i..a_n:
-  ar=g.sm.ctx.arms[a_s+i]
-  if a64_opt2.arm_is_wild(g.sm,ar,false) {a64_stmt.emit_block_val(g,ar.b_s,ar.b_n,rslot,rty);hit_w=true;break}
-  if ar.p_n==0: continue
-  hb=g.brs.len;for j..(ar.p_n - 1): _emit_str_pat_br(g,sslot,ar.p_s+j,pr,lr,is_sl,true)
-  mb=g.brs.len;_emit_str_pat_br(g,sslot,ar.p_s+ar.p_n - 1,pr,lr,is_sl,false)
-  nm=g.brs.len - mb;m0=if nm>=1: g.brs[mb] else: 0;m1=if nm>=2: g.brs[mb+1] else: 0;g.brs.len=mb
-  a64_opt.patch_br_list_here(g,hb);a64_stmt.emit_block_val(g,ar.b_s,ar.b_n,rslot,rty)
-  if i+1 < a_n||need_def: g.scr.push(g.a.reserve())
-  if nm>=1 {a64_opt.patch_br_word(&g.a,m0,g.a.words.len)};if nm>=2 {a64_opt.patch_br_word(&g.a,m1,g.a.words.len)}
- if !hit_w&&need_def: g.a.movz(0,0,0)
- for i in eb..g.scr.len: g.a.patch_b_here(g.scr[i])
- g.scr.len=eb
 // --- Frameless 1-expr tiny leaf method (e.g. `Add.apply(x): x + k` -> `ldr; add; ret`) ---
 _tiny_op(sm *tys.Sema,eid,rty uint) uint:
  ex=sm.ctx.exprs[eid];ei=sm.einfo[eid]

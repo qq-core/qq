@@ -1,0 +1,26 @@
+mut trace=0
+struct Leaf: n uint
+enum Mark: A,B
+Leaf.close() uses state: trace=trace*10+n
+Mark.close() uses state:
+ match *self:
+  Mark.A: trace=trace*10+8
+  Mark.B: trace=trace*10+9
+make(n uint) Leaf: Leaf{n}
+mark(left bool) Mark: if left: Mark.A else: Mark.B
+observe(left bool) uint uses state:
+ defer: trace=trace*10+4
+ return match (if left: make(3) else: make(5)):
+  _: trace
+main() uses state io:
+ left=arg(1)=="left"
+ print_u(observe(left))
+ print_u(trace)
+ named=make(7)
+ match named:
+  _: print_u(trace)
+ print_u(named.n)
+ match mark(left):
+  Mark.B: print_u(trace+1000)
+  _: print_u(trace)
+ print_u(trace)
