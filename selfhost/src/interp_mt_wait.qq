@@ -1,6 +1,6 @@
 // Timed waits use the host monotonic clock while the guest scheduler owns the VM.
 
-import interp_dpor.*
+import interp_races.*
 import interp_mt.*
 
 pkg deadline_after(ns uint) uint uses io:

@@ -22,7 +22,7 @@ _annotate_fail(r *RunRes, seed, total uint) uses alloc:
 _run_interleave(sm *tys.Sema,entry uint,argv const []str,release,redirect bool,interleave uint,strict_borrows bool=false,
  stream bool=false,bitmap ?*cell.Cell<Vec<byte>> =none,
  coverage ?const *cell.Cell<interp_cov.Session> =none,live ?const []bool=none) RunRes uses alloc mem io sync net:
- n_sched, pin = interp_dpor.resolve_interleave(interleave)
+ n_sched,pin=interp_races.resolve_interleave(interleave)
  if pin!=NO: return _run_fn(sm,entry,argv,release,redirect,pin,strict_borrows,stream=stream,bitmap=bitmap,coverage=coverage,live=live)
  r0=_run_fn(sm,entry,argv,release,redirect,0,strict_borrows,stream=stream&&n_sched<=1,bitmap=bitmap,coverage=coverage,live=live)
  if n_sched <= 1 || r0.unsupported || !r0.ok || r0.code != 0 || !r0.used_mt:

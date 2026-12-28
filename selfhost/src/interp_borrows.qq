@@ -1,4 +1,4 @@
-/// Tree-Borrows-Lite per-pointer aliasing, protector, and spatial provenance checker for `interp`.
+/// Runtime checks for pointer aliasing, protected borrows, and allocation bounds in `interp`.
 
 import ast.*;import interp_rt.*;import tys.*
 import interp_shadow: new_alloc,new_tag,ensure_stack_alloc,get_slab
@@ -187,7 +187,7 @@ _report_alias(vm *Vm,reason str,addr uint,conflict_tag uint=0) uses alloc:
  if vm.stderr.len+256 <=MAX_OUT:
   out=vm.stderr.take()
   out.push("[interp] ALIAS VIOLATION (");out.push(reason)
-  out.push(") at ");interp_dpor.push_hex(&out,addr)
+  out.push(") at ");interp_races.push_hex(&out,addr)
   if vm.cur_fn!=NO&&vm.cur_fn < vm.sm.fns.len:
    out.push(" in ");out.push(vm.sm.fns[vm.cur_fn].name)
   if conflict_tag!=0&&vm.borrows!=0:

@@ -26,7 +26,8 @@ Targets
 riscv64-linux also accepts rv64-linux. x86_64-windows also accepts x64-windows and pe and requires Windows.
 On Linux, cross-architecture runs can use QEMU from PATH. wasm32 and web use Node.js.
 -L dir and -l lib pass linker flags on native.
---interleave[=N] explores thread interleavings. --strict-borrows checks pointer aliasing on interp.
+On interp, --interleave[=N] samples up to N seeded schedules. The bare flag samples up to 16.
+--strict-borrows checks pointer aliasing and provenance during each run.
 --profile supports native, x86_64-linux, aarch64-linux, riscv64-linux and aarch64 (ARM64 macOS).
   qq run -t interp --strict-borrows src/main.qq -- arg1
 "

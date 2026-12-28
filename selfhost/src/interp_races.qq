@@ -1,4 +1,4 @@
-/// Vector-clock FastTrack data-race detector & preemption-bounded schedule generator for `interp`.
+/// FastTrack-style vector-clock race detection and seeded thread schedules for `interp`.
 
 import ast.*
 

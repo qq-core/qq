@@ -1,6 +1,6 @@
 /// Cooperative virtual-thread runtime & deterministic lockstep scheduler for `interp`.
 
-import ast.*;import interp_dpor.*;import interp_rt.*;import tys.*
+import ast.*;import interp_races.*;import interp_rt.*;import tys.*
 import interp_mt_wait
 import interp_mt_ctx as ctx
 

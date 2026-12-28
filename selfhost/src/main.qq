@@ -129,7 +129,11 @@ _parse_flags(sub str, st, n uint, allow_out, is_test bool) Flags:
   elif is_test&&a=="--verify-output": fl.verify_out=true
   elif is_test && a == "--workspace": fl.workspace = true
   elif is_test && a == "--doc": fl.doc_tests = true
-  elif interp_dpor.parse_interleave(a, &fl.interleave): if fl.interleave == ast.NO { io.eprintln("qq: invalid --interleave value"); fl.target = "ERR"; return fl }
+  elif interp_races.parse_interleave(a,&fl.interleave):
+   if fl.interleave==ast.NO:
+    io.eprintln("qq: invalid --interleave value")
+    fl.target="ERR"
+    return fl
   elif a == "--strict-borrows": fl.strict_borrows = true
   elif is_test && a == "--fail-only": fl.fail_only = true
   elif is_test && a == "--json": fl.as_json = true
