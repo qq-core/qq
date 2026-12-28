@@ -2,22 +2,36 @@
 from collections import Counter
 import hashlib
 import json
+from os import walk
+from pathlib import Path
 import re
 import subprocess
 
 
 def inventory(root, sdk):
-    """Fingerprint the source suites independently of checkout and SDK locations."""
+    """Fingerprint suites and runner inputs independently of checkout and SDK locations."""
     digest = hashlib.sha256()
+
+    def add(key, path):
+        digest.update(key.encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+
     for name, folder, suffixes in (
-        ("std", sdk, {".qq"}), ("tests", root / "tests", {".qq"}), ("selfhost", root / "selfhost", {".qq"}),
-        ("bench/apps", root / "bench/apps", {".qq", ".py"}), ("bench/cases", root / "bench/cases", {".py"}),
+        ("std", sdk, (".qq",)), ("tests", root / "tests", (".qq",)),
+        ("selfhost", root / "selfhost", (".qq",)),
+        # Runner modules import shared helpers and test data from across bench.
+        ("bench", root / "bench", (".qq", ".py")),
     ):
-        for path in sorted(folder.rglob("*"), key=lambda item: item.as_posix()):
-            if path.suffix in suffixes or path.name == "qq.toml":
-                key = name + "/" + path.relative_to(folder).as_posix()
-                digest.update(key.encode("utf-8") + b"\0")
-                digest.update(hashlib.sha256(path.read_bytes()).digest())
+        for directory, dirs, files in walk(folder):
+            dirs.sort()
+            parent = Path(directory)
+            relative = parent.relative_to(folder).as_posix()
+            prefix = f"{name}/" if relative == "." else f"{name}/{relative}/"
+            for entry in sorted(files):
+                if entry.endswith(suffixes) or entry == "qq.toml":
+                    add(prefix + entry, parent / entry)
+    for path in sorted((root / "tools").glob("direct_*.py")):
+        add(path.relative_to(root).as_posix(), path)
     return digest.hexdigest()
 
 
