@@ -1,7 +1,7 @@
 /// Darwin two-level imports for the runtime and system SQLite.
 /// Unqualified C names in sibling dylibs use dyld's flat lookup.
 
-import a64_asm.*;import a64_gen: AGen,is_scalar,norm_reg
+import a64_asm.*;import a64_gen: AGen
 
 _LOAD_DYLIB=0x0c
 _FLAT=0xfffe
@@ -129,53 +129,29 @@ pkg fixups(n_pages,seg_off uint,imps const []str,libs const *Dylibs) Buf uses al
  out.push(sii.as_str());out.push(itab.as_str());out.push(spool.as_str())
  out
 
-// Darwin uses packed narrow stack arguments. The direct callback path uses
-// integer slots, so accept narrow arguments in the first eight slots only.
-_callback_type(sm *tys.Sema,t tys.Ty) bool:
- if !(sm.tys[t.c].kind in tys.K_VOID,tys.K_INT,tys.K_PTR): return false
- for i..t.b:
-  p=sm.tys[sm.tids[t.a+i]]
-  if !(p.kind in tys.K_INT,tys.K_PTR)||(i>=8&&p.kind==tys.K_INT&&p.a<64): return false
- true
-
-// C callers need only set the low bits. Keep one adapter per callback address.
-_callback(g *AGen,fid uint) uint:
- f=g.sm.fns[fid]
- orig=g.fn_pos[fid]
- if f.recv!=ast.NO||f.fallible||f.cap_n!=0||!is_scalar(g.sm,f.ret): return orig
- for i..f.par_n:
-  if !(g.sm.tys[g.sm.fparams[f.par_s+i].ty].kind in tys.K_INT,tys.K_PTR): return orig
- at=g.a.pos()
- for i..f.par_n:
-  if i>=8: break
-  norm_reg(g,i,g.sm.fparams[f.par_s+i].ty)
- if g.a.pos()==at: return orig
- g.a.b((orig as int)-(g.a.pos() as int))
- at
-
-pkg const CALLBACK_ERROR="aarch64 extern callbacks require integer or pointer slots compatible with the target ABI"
+pkg const CALLBACK_ERROR="aarch64 extern callbacks require scalar integer, pointer or floating-point slots"
 
 pkg callbacks(g *AGen,adapters *Vec<uint>) bool uses alloc mem:
  sm=g.sm
  if sm.externs.len==0: return true
  use types=ffi_ty.types(sm,false)
+ normalize=false
  for fx in g.a.fixups:
   if fx.kind!=FX_EXT: continue
+  normalize=true
   x=sm.externs[fx.a]
   if !types.ok(sm,x.ret,true): return false
   for i..x.par_n:
    if !types.ok(sm,sm.tids[x.par_s+i],false): return false
- has=false
  for i..types.seen.len:
   if types.seen[i]==0||sm.tys[i].kind!=tys.K_FNPTR: continue
-  if !_callback_type(sm,sm.tys[i]): return false
-  has=true
- if !has: return true
- // Function positions also hold fixed runtime slots. Keep callback addresses separate.
- adapters.grow_fill(sm.fns.len,ast.NO)
+  if !a64_cabi_callback.supports(sm,sm.tys[i]): return false
+ // Keep one adapter per function even when C receives an erased pointer.
  for i..g.a.fixups.len:
   fx=g.a.fixups[i]
-  if fx.kind==FX_FNADDR&&fx.a<adapters.len&&adapters[fx.a]==ast.NO: adapters[fx.a]=_callback(g,fx.a)
+  if fx.kind!=FX_FNADDR||fx.b==1||fx.a>=sm.fns.len: continue
+  if adapters.len==0: adapters.grow_fill(sm.fns.len,ast.NO)
+  if adapters[fx.a]==ast.NO: adapters[fx.a]=a64_cabi_callback.entry(g,fx.a,normalize,false)
  true
 
 _symbol(sm *tys.Sema,xid uint) str:
@@ -224,5 +200,5 @@ _patch_fixups(g *AGen,rt *a64_rt.RtOut,lay *a64_macho.MachoLayout,
    if fx.kind==FX_RO: g.a.patch_adrp_add(idx,fx.b,pc,ro_vm+fx.a)
    elif fx.kind==FX_GLOB: g.a.patch_adrp_add(idx,fx.b,pc,lay.data_vm+fx.a)
    elif fx.kind==FX_FNADDR:
-    at=if fx.a<adapters.len&&adapters[fx.a]!=ast.NO: adapters[fx.a] else: g.fn_pos[fx.a]
+    at=if fx.b!=1&&fx.a<adapters.len&&adapters[fx.a]!=ast.NO: adapters[fx.a] else: g.fn_pos[fx.a]
     g.a.patch_adrp_add(idx,fx.b,pc,code_vm+at*4)

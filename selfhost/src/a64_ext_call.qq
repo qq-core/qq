@@ -93,7 +93,7 @@ _norm_scalar_result(g *AGen,ty uint):
 
 // A pointer cast can hide a C callee that leaves the upper result bits unspecified.
 pkg norm_indirect_result(g *AGen,callee_kind,ty uint):
- if g.is_linux&&callee_kind==K_FNPTR&&g.sm.externs.len!=0: _norm_scalar_result(g,ty)
+ if !g.is_raw&&callee_kind==K_FNPTR&&g.sm.externs.len!=0: _norm_scalar_result(g,ty)
 
 _finish(g *AGen,ty,dst,slot uint,v Value):
  if v.scalar:

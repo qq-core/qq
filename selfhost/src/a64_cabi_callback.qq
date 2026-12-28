@@ -1,0 +1,109 @@
+/// Marshal scalar C callbacks to the internal Arm64 calling convention.
+import a64_asm.*
+import a64_gen.*
+import ast: NO
+import tys.*
+
+_slot(sm const *Sema,ty uint) bool: sm.tys[ty].kind in K_INT,K_PTR,K_FLOAT
+
+pkg supports(sm const *Sema,t Ty) bool:
+ if t.flag||(t.c!=T_VOID&&!_slot(sm,t.c)): return false
+ for i..t.b:
+  if !_slot(sm,sm.tids[t.a+i]): return false
+ true
+
+_arg_bridge(t Ty,pos uint,linux bool) bool:
+ // Darwin places spilled narrow arguments in packed slots.
+ t.kind==K_FLOAT||(!linux&&pos>=8&&t.kind==K_INT&&t.a<64)
+
+pkg uses_c_abi(g const *AGen,t Ty) bool:
+ if g.is_raw||g.sm.externs.len==0||t.kind!=K_FNPTR||!supports(g.sm,t): return false
+ if g.sm.is_float(t.c): return true
+ for i..t.b:
+  if _arg_bridge(g.sm.tys[g.sm.tids[t.a+i]],i,g.is_linux): return true
+ false
+
+struct Incoming: ty,loc uint,spill bool
+
+_receive(g *AGen,rd uint,arg Incoming):
+ if arg.spill:
+  size=g.sm.ty_size(arg.ty)
+  off=16+arg.loc
+  if off<=size*4095: g.a.ldr_uoff(rd,FP,size,off)
+  else:
+   g.a.add_sub_const(X16,FP,off,X16,false)
+   g.a.ldr_uoff(rd,X16,size,0)
+ elif g.sm.is_float(arg.ty): g.a.fmov_from(arg.ty==T_F64,rd,arg.loc)
+ elif rd!=arg.loc: g.a.mov_reg(rd,arg.loc)
+ norm_reg(g,rd,arg.ty)
+
+_bridge_entry(g *AGen,fid uint,trace bool) uint:
+ f=g.sm.fns[fid]
+ at=g.a.pos()
+ g.a.stp_pre(FP,LR,SP,-16)
+ g.a.mov_sp(FP,SP)
+ regs=if f.par_n<8: f.par_n else: 8
+ extra=pool.align_u((f.par_n-regs)*8,16)
+ if extra!=0: reserve_stack(&g.a,extra,g.is_linux)
+ layout=a64_ext_call.Layout{}
+ use args=vec.with_cap<Incoming>(f.par_n)
+ for i..f.par_n:
+  ty=g.sm.fparams[f.par_s+i].ty
+  loc,spill=layout.place(a64_ext_call.value(g.sm,ty),g.is_linux)
+  args.push(Incoming{=ty =loc =spill})
+ // Fill the outgoing stack before any incoming register is overwritten.
+ for i in regs..f.par_n:
+  _receive(g,17,args[i])
+  off=(i-regs)*8
+  if off<=32760: g.a.str_uoff(17,SP,8,off)
+  else:
+   g.a.add_sub_const(X16,SP,off,X16,false)
+   g.a.str_uoff(17,X16,8,0)
+ // A C integer register index is at most its argument's qq index.
+ i=regs
+ while i>0:
+  i--
+  _receive(g,i,args[i])
+ // The adapter has no source frame. Stack arguments belong to the caller.
+ if trace: a64_trap.note_adapter_call(&g.a,16+pool.align_u(layout.stack,16))
+ g.a.bl_pos(g.fn_pos[fid])
+ if g.sm.is_float(f.ret): g.a.fmov_to(f.ret==T_F64,0,0)
+ g.a.mov_sp(SP,FP)
+ g.a.ldp_post(FP,LR,SP,16)
+ g.a.ret()
+ at
+
+_int_entry(g *AGen,fid uint) uint:
+ f=g.sm.fns[fid]
+ body=g.fn_pos[fid]
+ at=g.a.pos()
+ for i..f.par_n:
+  ty=g.sm.fparams[f.par_s+i].ty
+  t=g.sm.tys[ty]
+  if t.kind!=K_INT||t.a>=64: continue
+  if i<8: norm_reg(g,i,ty)
+  else:
+   off=(i-8)*8
+   base=SP
+   if off>32760:
+    g.a.add_sub_const(X15,SP,off,X16,false)
+    base=X15
+    off=0
+   // AAPCS64 permits the callee to update its incoming stack arguments.
+   g.a.ldr_uoff(X16,base,8,off)
+   norm_reg(g,X16,ty)
+   g.a.str_uoff(X16,base,8,off)
+ if g.a.pos()==at: return body
+ g.a.b((body as int)-(g.a.pos() as int))
+ at
+
+pkg entry(g *AGen,fid uint,normalize,trace bool) uint:
+ f=g.sm.fns[fid]
+ body=g.fn_pos[fid]
+ if f.recv!=NO||f.fallible||f.cap_n!=0||(f.ret!=T_VOID&&!_slot(g.sm,f.ret)): return body
+ bridge=g.sm.is_float(f.ret)
+ for i..f.par_n:
+  ty=g.sm.fparams[f.par_s+i].ty
+  if !_slot(g.sm,ty): return body
+  bridge|=_arg_bridge(g.sm.tys[ty],i,g.is_linux)
+ if bridge: _bridge_entry(g,fid,trace) elif normalize: _int_entry(g,fid) else: body
