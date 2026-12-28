@@ -485,3 +485,16 @@ fn c11_build_overwrites_regular_output() {
         assert_eq!(std::fs::metadata(output).unwrap().permissions().mode() & 0o777, 0o640);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn seed_forwards_coverage_flags() {
+    let dir = TempDir::with_std();
+    let qq = dir.write("bin/qq", "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexit 19\n");
+    std::fs::set_permissions(qq, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let seed = dir.0.join("bin/qqc");
+    std::fs::copy(env!("CARGO_BIN_EXE_qqc"), &seed).unwrap();
+    let args = ["test", "-t", "native", "main.qq", "--coverage", "--min-coverage=83", "--lcov", "report one.info"];
+    let result = Command::new(seed).current_dir(&dir.0).args(args).output().unwrap();
+    assert_eq!((result.status.code(), result.stdout), (Some(19), (args.join("\n") + "\n").into_bytes()));
+}

@@ -124,15 +124,17 @@ fn test_failure(mir: &MirProgram, r: &interp::RunResult) -> Option<String> {
     (status != 0).then(|| format!("exit={status}"))
 }
 
-// A test filter may itself look like a flag.
+// A test filter or linker operand may look like a flag.
 pub(super) fn should_delegate(args: &[String]) -> bool {
     let mut flags = args.iter().map(String::as_str);
     while let Some(arg) = flags.next() {
         match arg {
             "--workspace" | "--affected" | "--trace" | "--strict-borrows" | "--interleave" | "--doc" => return true,
+            "--coverage" | "--min-coverage" | "--lcov" => return true,
             s if s.starts_with("--interleave=") => return true,
+            s if s.starts_with("--min-coverage=") || s.starts_with("--lcov=") => return true,
             "--" => break,
-            "-k" | "--filter" => {
+            "-k" | "--filter" | "-L" | "-l" => {
                 flags.next();
             }
             "-t" | "--target" => {
@@ -155,6 +157,16 @@ pub(super) fn should_delegate(args: &[String]) -> bool {
         }
     }
     false
+}
+
+#[test]
+fn delegate_coverage_options() {
+    for option in ["--coverage", "--min-coverage", "--min-coverage=0", "--lcov", "--lcov=a.info"] {
+        assert!(should_delegate(&["main.qq".into(), option.into()]));
+        for operand in ["-k", "--filter", "-L", "-l", "-t", "--target", "--"] {
+            assert!(!should_delegate(&[operand.into(), option.into()]), "{operand} {option}");
+        }
+    }
 }
 
 #[test]
