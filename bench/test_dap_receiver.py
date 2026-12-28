@@ -1,4 +1,4 @@
-"""Inspect mutable record and enum receivers in direct Linux builds."""
+"""Inspect mutable record and enum receivers in qq debug builds."""
 
 import argparse
 import re
@@ -45,10 +45,10 @@ READY = PROGRAM.splitlines().index(" ready=(*self)==State.Ready") + 1
 DELTA = PROGRAM.splitlines().index(" balance+self") + 1
 
 
-def editor(opts, source):
+def editor(opts, source, direct):
     for line in (CREDIT, READY, DELTA):
         with session(opts, source.parent) as client:
-            thread, top = client.stop_at(str(source), source, line, direct=True)
+            thread, top = client.stop_at(str(source), source, line, direct=direct)
             found, _ = inspect(client, top)
             assert "self" in found, (top, found)
             if line == CREDIT:
@@ -107,7 +107,8 @@ def main():
         source = Path(td) / "main.qq"
         source.write_text(PROGRAM, encoding="utf-8")
         if not opts.inspect_only:
-            editor(opts, source)
+            editor(opts, source, direct=True)
+            editor(opts, source, direct=False)
             print("PASS", opts.adapter, "record and enum receiver watches")
         if opts.qemu_gdb or opts.inspect_only:
             for arch in FRAMES:

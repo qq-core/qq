@@ -7,7 +7,7 @@ _identifier(s str) bool:
  for c in s: if !str.is_alnum(c): return false
  true
 
-_safe(s str) bool:
+pkg plain_name(s str) bool:
  if s[0]=='_'||str.starts_with(s,"qq")||str.starts_with(s,"QQ"): return false
  !c_hdr.c_keyword(s)&&!c_hdr_guard.header_typedef(s)&&s!="defined"
 
@@ -46,7 +46,8 @@ _occupied(used *map.StrMap,src str,body *str.Buf) bool uses alloc:
 
 // Resolve names once per function. Macro guards cover platform header names.
 // Repeated source bindings get distinct names even when storage is hoisted.
-_aliases(sm *Sema,f FnInfo,src str,before,body,after *str.Buf) uses alloc mem:
+_aliases(sm *Sema,fid uint,src str,before,body,after *str.Buf) uses alloc mem:
+ f=sm.fns[fid]
  use sc=safety_state.SCtx{sm=sm lid_name=vec.filled<safety_state.LocalName>(f.nlocals,safety_state.LocalName{})}
  for pi..f.par_n: if pi<f.nlocals: sc.lid_name[pi].name=sm.fparams[f.par_s+pi].name
  safety_names.build(&sc,f)
@@ -55,14 +56,15 @@ _aliases(sm *Sema,f FnInfo,src str,before,body,after *str.Buf) uses alloc mem:
  if _occupied(&used,src,body):
   before.push("#if defined(__clang__)\n#define QQ_TEMP __attribute__((__nodebug__))\n#else\n#define QQ_TEMP\n#endif\n")
   after.push("#undef QQ_TEMP\n")
- if f.recv!=NO:
-  used.set("self",0)
+ // A parameter named self hides the implicit receiver. Keep the
+ // receiver's generated name so Watch resolves the source binding.
+ if f.recv!=NO&&!used.has("self"):
   before.push("#ifndef self\n#define qqv_self self\n#endif\n")
   after.push("#undef qqv_self\n")
  for lid..sc.lid_name.len:
   s=sc.lid_name[lid].name
   if !_identifier(s): continue
-  plain=_safe(s)&&(used.get(s)??0)==1
+  plain=plain_name(s)&&(used.get(s)??0)==1
   if plain: before.push(f"#ifndef {s}\n#define qqv_{lid} {s}\n#else\n")
   before.push(f"#define qqv_{lid} qqd_{lid}_{s}\n")
   if plain: before.push("#endif\n")
@@ -82,9 +84,8 @@ _rows(code []byte):
 // Keep source names independent of the other references held by the C generator.
 pkg finish(sm *Sema,out *str.Buf,fid,start uint) uses alloc mem:
  _rows((*out)[start..])
- f=sm.fns[fid]
  use before=str.buf_new();use body=str.buf_new();use after=str.buf_new()
- _aliases(sm,f,out.as_str()[start..],&before,&body,&after)
+ _aliases(sm,fid,out.as_str()[start..],&before,&body,&after)
  out.len=start
  out.reserve(before.len+body.len+after.len)
  out.push_buf(&before);out.push_buf(&body);out.push_buf(&after)
