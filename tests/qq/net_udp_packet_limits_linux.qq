@@ -1,0 +1,37 @@
+import std/net
+import std/vec
+
+_check(host str,size uint)!net|deadline|wouldblock uses alloc io net:
+ use tx=net.udp_bind(host,0)?
+ use rx=net.udp_bind(host,0)?
+ src=tx.local_addr()?
+ dst=rx.local_addr()?
+ tx.set_send_buffer_size(131_072)?
+ rx.set_receive_buffer_size(131_072)?
+ use data=vec.zeros<byte>(65_536)
+ use received=vec.zeros<byte>(65_537)
+ for i..size: data[i]=(i%251) as byte
+
+ for invalid in [size+1,data.len]:
+  rejected=false
+  _=tx.try_send_to(data[..invalid],dst) !net {rejected=true;0} !wouldblock: fail wouldblock
+  assert(rejected)
+ assert(rx.poll_events(net.POLL_IN,0)?==0)
+
+ end=net.deadline_after(3000)?
+ for capacity in [size-1,size]:
+  received[0]=111;received[capacity+1]=222
+  assert(tx.send_to(data[..size],dst,end)?==size)
+  packet=rx.receive_from(received[1..capacity+1],end)?
+  assert(packet.n==capacity&&packet.truncated==(capacity<size)&&packet.peer==src)
+  assert(received[0]==111&&received[capacity+1]==222)
+  assert(received[1..capacity+1] as str==data[..capacity] as str)
+
+ assert(tx.send_to(data[..0],dst,end)?==0)
+ empty=rx.receive_from(received[1..size+1],end)?
+ assert(empty.n==0&&!empty.truncated&&empty.peer==src)
+ assert(received[0]==111&&received[size+1]==222)
+
+main()!net|deadline|wouldblock uses alloc io net:
+ _check("127.0.0.1",65_507)?
+ _check("::1",65_527)?
