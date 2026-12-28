@@ -60,5 +60,22 @@ class CacheState(unittest.TestCase):
                               "excluded.dts": (9, False)})
 
 
+    def test_projection_rejects_equal_bytes_with_shared_cache_pages(self):
+        with TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            (tree / "drivers/net").mkdir(parents=True)
+            run.fixtures.add_rules(tree)
+            first = tree / "a.c"
+            second = tree / "b.c"
+            for path in (first, second):
+                path.write_bytes(b"spin_lock\n")
+            run.fixtures.scan_projection(tree, 4096)
+
+            second.unlink()
+            second.hardlink_to(first)
+            with self.assertRaisesRegex(ValueError, r"Unexpected hardlink a\.c"):
+                run.fixtures.scan_projection(tree, 4096)
+
+
 if __name__ == "__main__":
     unittest.main()

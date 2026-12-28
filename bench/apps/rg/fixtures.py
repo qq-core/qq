@@ -5,6 +5,7 @@ import re
 import shutil
 import tarfile
 from pathlib import Path
+from stat import S_ISREG
 from urllib.request import urlopen
 
 from apps.flagship import digest
@@ -83,8 +84,11 @@ def files(tree, tree_hash):
         for name in sorted(names):
             path = Path(folder) / name
             rel = path.relative_to(tree).as_posix()
-            if not path.is_file() or (name.startswith(".") and rel not in RULES):
+            info = path.lstat()
+            if not S_ISREG(info.st_mode) or (name.startswith(".") and rel not in RULES):
                 raise ValueError(f"Unexpected file {rel}")
+            if info.st_nlink != 1:
+                raise ValueError(f"Unexpected hardlink {rel} in the private corpus")
             data = path.read_bytes()
             tree_hash.update(b"F" + os.fsencode(rel) + b"\0" + hashlib.sha256(data).digest())
             yield rel, data
