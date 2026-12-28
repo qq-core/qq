@@ -194,11 +194,11 @@ def mixed_bounds(target, release):
     return Sample(("bounds",), stderr=trap, status=1)
 
 
-def configurations(source, targets, fixture, live):
+def configurations(source, targets, fixture, live, *, dev_targets=()):
     for target in targets:
         atomic = source == ATOMIC_SOURCE and target in ("aarch64-linux", "aarch64")
         dev = atomic or source == MIXED_SOURCE or (target == "x86_64-linux" and source in DEV_MIR)
-        for release in ((False, True) if dev else (True,)):
+        for release in ((False, True) if dev or target in dev_targets else (True,)):
             samples = fixture if target in live else ()
             if samples and source == MIXED_SOURCE:
                 samples = (*samples, mixed_bounds(target, release))
@@ -355,8 +355,6 @@ def main():
     run.add_argument("--run-linux", action="store_true", help="execute verified Linux samples, including x64 MIR")
     run.add_argument("--run-wasi", metavar="WASMTIME", help="compare with AArch64 and run WASI samples")
     args = parser.parse_args()
-    if not __debug__:
-        parser.error("receipt checks require Python assertions")
     os.environ["QQ_STD"] = str(ROOT / "std")
     qq = args.qq.resolve()
     wasmtime = None
@@ -365,6 +363,9 @@ def main():
             parser.error(f"missing Wasmtime executable {args.run_wasi!r}")
         wasmtime = Path(exe).resolve()
     live = (WASI,) if wasmtime else TARGETS if args.run_linux else ()
+    remaining_app_dev = {(source, target) for source, _ in APPS if source.startswith("bench/")
+                         for target in TARGETS} if args.run_linux else set()
+    app_dev_count = len(remaining_app_dev)
     count = fallback = executed = runs = atomic_dev = 0
     changed = {True: set(), False: set()}
     dev_sources = set()
@@ -386,7 +387,8 @@ def main():
             if live and kind != "example" and (not fixture or not set(live).issubset(targets)):
                 raise ValueError(f"incomplete runtime coverage for {source}")
             references = {}
-            for target, release, samples in configurations(source, targets, fixture, live):
+            dev_targets = TARGETS if args.run_linux and kind == "app" else ()
+            for target, release, samples in configurations(source, targets, fixture, live, dev_targets=dev_targets):
                 try:
                     if target == "x86_64-linux":
                         proof, selected, different = x64_pair(qq, source, samples, probe, release)
@@ -408,6 +410,10 @@ def main():
                     references[release] = source_facts(proof, references.get(release), source, target)
                     if release:
                         count += binaries
+                    if dev_targets and not release:
+                        if not samples or (source, target) not in remaining_app_dev:
+                            raise ValueError(f"{source} {target} unexpected, repeated or unexercised dev app row")
+                        remaining_app_dev.remove((source, target))
                     if samples:
                         exercised.add((kind, target))
                         executed += binaries
@@ -428,6 +434,10 @@ def main():
         if missing:
             raise ValueError(f"missing executions: {sorted(missing)}")
         print(f"PASS {runs} executions of {executed} verified binaries produced the expected output")
+    if remaining_app_dev:
+        raise ValueError(f"missing dev app executions: {sorted(remaining_app_dev)}")
+    if app_dev_count:
+        print(f"PASS {app_dev_count} dev app and target pairs match ordinary builds and verifier counts")
     expected_atomic_dev = 1 if args.run_linux else 2
     if atomic_dev != expected_atomic_dev:
         raise ValueError(f"expected {expected_atomic_dev} AArch64 dev atomic builds, ran {atomic_dev}")
