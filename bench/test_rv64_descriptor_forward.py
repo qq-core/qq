@@ -147,9 +147,16 @@ def main() -> int:
             binary = root / profile
             build_verified(compiler, probe, source, binary, flags, settings)
             check_runtime(runner, binary, profile == "release")
+            order = subprocess.run(
+                [compiler, "test", "--fail-only", "--no-cache", "-t", TARGET, "--verify-output", *(["--release"] if profile == "release" else []),
+                 "selfhost/mir2/order_call_test.qq", "selfhost/mir2/order_test.qq"],
+                cwd=ROOT, env=settings, capture_output=True, text=True, timeout=60,
+            )
+            if order.returncode != 0 or order.stdout.strip() != "ok 8":
+                raise ValueError(f"{profile} MIR2 order tests failed\n{order.stdout}{order.stderr}")
         asm = subprocess.check_output([objdump, "-d", "--no-show-raw-insn", binary], text=True, timeout=15)
         check_forwarding(asm)
-    print("PASS RV64 descriptor forwarding, evaluation order, retained checks and two verifier replays")
+    print("PASS RV64 descriptor forwarding, evaluation order, MIR2 frame initialization, retained checks and verifier replays")
     return 0
 
 

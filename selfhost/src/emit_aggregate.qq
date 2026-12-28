@@ -87,9 +87,12 @@ pkg record<G>(g *G,ex const *Expr,ei const *ExprInfo,dst uint) uses alloc mem:
 pkg array<G>(g *G,eid uint,ex const *Expr,ty,dst uint) uses alloc mem:
  a=g.sm.tys[ty];stride=g.sm.ty_size(a.a);size=stride * a.b
  d,copy=_slot(g,ty,dst,ex.b,size);zeroed=ex.b < a.b
- if zeroed:
-  if G.type_id==a64_gen.AGen.type_id: a64_opt4.emit_zero_fp(g,d,size)
-  else: rv_common.emit_zero_fp(g,d,size)
+ if G.type_id==a64_gen.AGen.type_id:
+  if zeroed: a64_opt4.emit_zero_fp(g,d,size)
+ elif g.a.rv64&&stride < 8&&size!=0&&size <=8&&(dst==0||copy):
+  // The temporary owns a full word even when the array occupies fewer bytes.
+  rv_common.st_w_fp(g,ZERO,d)
+ elif zeroed: rv_common.emit_zero_fp(g,d,size)
  cb=g.clean.len
  _fill(g,ex,d,zeroed,Elements{a.a stride})
  if g.clean.len > cb: drop_array.finish(g.sm,eid,&g.clean,cb)
