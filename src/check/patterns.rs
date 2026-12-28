@@ -94,17 +94,35 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn check_if(&mut self, arena: &Arena, ctx: &mut FnCtx, p: &IfParts<'_>, tail_exp: Option<TyId>, stmt_id: Option<StmtId>) -> TyId {
+    pub(super) fn check_if(
+        &mut self,
+        arena: &Arena,
+        ctx: &mut FnCtx,
+        p: &IfParts<'_>,
+        tail_exp: Option<TyId>,
+        stmt_id: Option<StmtId>,
+    ) -> TyId {
         let ct = self.check_cond(arena, ctx, p.cond, p.cond_bind.as_deref(), tail_exp);
         let req_c = stmt_id.is_none() || tail_exp.is_some_and(|t| t != self.types.void) || ctx.in_inf_ret_tail;
         let strict_void = stmt_id.is_none() || tail_exp.is_some_and(|t| t != self.types.void);
-        let best = if tail_exp.is_none() && req_c && !p.else_body.is_empty() { self.best_if_branch(arena, ctx, p) } else { 0 };
+        let best = if tail_exp.is_none() && req_c && !p.else_body.is_empty() {
+            self.best_if_branch(arena, ctx, p)
+        } else {
+            0
+        };
         if best > 0 {
-            let ects: Vec<_> = p.elifs.iter().map(|(eb, ec, _)| self.check_cond(arena, ctx, *ec, eb.as_deref(), None)).collect();
-            let bspan = if best <= p.elifs.len() { arena.get_expr(p.elifs[best - 1].1).1 } else { arena.get_expr(p.cond).1 };
+            let ects: Vec<_> =
+                p.elifs.iter().map(|(eb, ec, _)| self.check_cond(arena, ctx, *ec, eb.as_deref(), None)).collect();
+            let bspan = if best <= p.elifs.len() {
+                arena.get_expr(p.elifs[best - 1].1).1
+            } else {
+                arena.get_expr(p.cond).1
+            };
             let bbody = if best <= p.elifs.len() { p.elifs[best - 1].2.as_slice() } else { p.else_body };
             ctx.push_scope();
-            if best <= p.elifs.len() && let Some(bn) = &p.elifs[best - 1].0 { ctx.define(bn, self.types.unwrap_opt(ects[best - 1]).unwrap_or(ects[best - 1])); }
+            if best <= p.elifs.len() && let Some(bn) = &p.elifs[best - 1].0 {
+                ctx.define(bn, self.types.unwrap_opt(ects[best - 1]).unwrap_or(ects[best - 1]));
+            }
             let bt0 = self.check_block(arena, ctx, bbody, None);
             let mut res = optional_branch::Join::new(self, arena, bt0, bbody, true);
             ctx.pop_scope();
@@ -153,7 +171,8 @@ impl Checker<'_> {
             let ect = self.check_cond(arena, ctx, *ec, eb.as_deref(), None);
             let exp = tail_exp.or_else(|| self.branch_inferred_hint(ctx, req_c, res.ty));
             let exp = if exp.is_none() && req_c && leading_exits && !p.else_body.is_empty() {
-                let peers = p.elifs[i + 1..].iter().filter_map(|(bind, _, body)| bind.is_none().then_some(body.as_slice()));
+                let peers =
+                    p.elifs[i + 1..].iter().filter_map(|(bind, _, body)| bind.is_none().then_some(body.as_slice()));
                 self.enum_branch_hint(arena, ctx, ebody, peers.chain(std::iter::once(p.else_body)))
             } else { exp };
             ctx.push_scope();
@@ -187,15 +206,27 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn check_match(&mut self, arena: &Arena, ctx: &mut FnCtx, scrut: ExprId, arms: &[MatchArm], tail_exp: Option<TyId>, is_expr: bool) -> TyId {
+    pub(super) fn check_match(
+        &mut self,
+        arena: &Arena,
+        ctx: &mut FnCtx,
+        scrut: ExprId,
+        arms: &[MatchArm],
+        tail_exp: Option<TyId>,
+        is_expr: bool,
+    ) -> TyId {
         let before = self.diags.items.len();
         let st0 = self.check_expr(arena, ctx, scrut, None);
-        let st = match *self.types.get(st0) { Ty::Ptr { inner, .. } if matches!(self.types.get(inner), Ty::Enum(_)) => inner, _ => st0 };
+        let st = match *self.types.get(st0) {
+            Ty::Ptr { inner, .. } if matches!(self.types.get(inner), Ty::Enum(_)) => inner,
+            _ => st0,
+        };
         let req_c = is_expr || tail_exp.is_some_and(|t| t != self.types.void) || ctx.in_inf_ret_tail;
         let strict_void = is_expr || tail_exp.is_some_and(|t| t != self.types.void);
         let mut best = 0;
         if tail_exp.is_none() && req_c && arms.len() > 1
-            && let Some(mut br) = self.block_rank(arena, ctx, &arms[0].body, pat_binds(&arms[0].pat)) && br < Rank::Fixed
+            && let Some(mut br) = self.block_rank(arena, ctx, &arms[0].body, pat_binds(&arms[0].pat))
+            && br < Rank::Fixed
         {
             for (i, arm) in arms.iter().enumerate().skip(1) {
                 if let Some(r) = self.block_rank(arena, ctx, &arm.body, pat_binds(&arm.pat)) && r > br {
@@ -251,7 +282,10 @@ impl Checker<'_> {
             let en = &self.types.enums[eid.0 as usize];
             if en.non_exhaustive && en.module != ctx.module {
                 if !arms.iter().any(|a| super::safety_util::covers(&a.pat, None)) {
-                    let msg = format!("match on '@non_exhaustive' enum '{}' requires '_' outside its defining module", self.types.display(st));
+                    let msg = format!(
+                        "match on '@non_exhaustive' enum '{}' requires '_' outside its defining module",
+                        self.types.display(st)
+                    );
                     self.diags.error("E116", arena.get_expr(scrut).1, msg);
                 }
                 return res;
@@ -259,7 +293,9 @@ impl Checker<'_> {
         }
         let rt = if infer && self.types.is_opt(res) { res } else { tail_exp.unwrap_or(res) };
         let nonnull = req_c && self.check_nonnull_ty(rt);
-        if (nonnull || matches!(self.types.get(st), Ty::Enum(_))) && !super::safety_util::match_is_exhaustive(&self.types, st, arms) {
+        if (nonnull || matches!(self.types.get(st), Ty::Enum(_)))
+            && !super::safety_util::match_is_exhaustive(&self.types, st, arms)
+        {
             let msg = if nonnull {
                 format!("non-exhaustive match producing non-null type '{}'", self.types.display(rt))
             } else {
@@ -284,115 +320,6 @@ impl Checker<'_> {
         }
     }
 
-    // Only a plain constant can stand in for a missing variant. A leading dot
-    // or payload binding is always an explicit variant pattern.
-    fn pattern_const(&mut self, ctx: &FnCtx, st: TyId, name: &str, span: Span) -> bool {
-        let ty = if let Some((prefix, nm)) = name.split_once('.') {
-            let Some(mi) = self.lookup_member_mod(ctx.module, prefix, nm) else { return false };
-            let Some(&(ty, _, _)) = self.consts[mi].get(nm) else { return false };
-            if !self.check_privacy(ctx.module, mi, nm, span, ctx.report) { return true; }
-            ty
-        } else {
-            match self.lookup_const_val(ctx.module, name, span, ctx.report) {
-                Ok(Some((ty, _, _))) => ty,
-                Ok(None) => return false,
-                Err(()) => return true, // Already diagnosed ambiguity.
-            }
-        };
-        if let Ty::Enum(eid) = *self.types.get(st) {
-            if self.types.enums[eid.0 as usize].is_tagged || (ty != st && !self.types.is_int(ty)) {
-                self.diags.error("E116", span, format!("constant '{name}' cannot match this enum"));
-            }
-        } else if ty == self.types.str_ {
-            let ok = matches!(*self.types.get(st), Ty::Str | Ty::Bytes)
-                || matches!(*self.types.get(st), Ty::Slice { inner: e, .. } | Ty::Array { inner: e, .. } if e == self.types.u8_);
-            if !ok { self.diags.error("E116", span, format!("string constant '{name}' cannot match '{}'", self.types.display(st))); }
-        } else if matches!(*self.types.get(st), Ty::Str | Ty::Bytes) {
-            self.diags.error("E116", span, format!("non-string constant '{name}' cannot match '{}'", self.types.display(st)));
-        }
-        true
-    }
-
-    fn check_pattern(&mut self, ctx: &mut FnCtx, scrut_ty: TyId, pat: &Pattern, span: Span, bind: bool) {
-        match pat {
-            Pattern::Or(ps) => {
-                let before = self.diags.items.len();
-                let optional = self.types.is_opt(scrut_ty);
-                let mut seen_optional = false;
-                for (i, p) in ps.iter().enumerate() {
-                    let optional_variant = optional && matches!(p, Pattern::Variant { binds, .. } if !binds.is_empty());
-                    if optional_variant {
-                        if seen_optional { continue; }
-                        seen_optional = true;
-                    }
-                    self.check_pattern(ctx, scrut_ty, p, span, bind && (i == 0 || optional_variant));
-                }
-                if ctx.report && self.diags.items.len() == before && let Ty::Enum(eid) = *self.types.get(scrut_ty) {
-                    let en = &self.types.enums[eid.0 as usize];
-                    if ps.windows(2).any(|w| !same_bindings(&w[0], &w[1], en)) {
-                        self.diags.error("E116", span, "match alternatives must bind the same names with the same types");
-                    }
-                }
-            }
-            Pattern::Variant { name, dot, binds } => {
-                if let Ty::Enum(eid) = *self.types.get(scrut_ty) {
-                    if let Some(vidx) = self.types.enums[eid.0 as usize].variant_index(name) {
-                        let fields = &self.types.enums[eid.0 as usize].variants[vidx].fields;
-                        let nf = fields.len();
-                        if ctx.report && !binds.is_empty() && binds.len() != nf {
-                            self.diags.error("E111", span, format!("variant '{name}' has {nf} field(s), pattern binds {}", binds.len()));
-                        }
-                        for (i, b) in binds.iter().enumerate() {
-                            if b == "_" { continue; }
-                            if ctx.report && binds[..i].contains(b) {
-                                self.diags.error("E116", span, format!("duplicate pattern binding '{b}'"));
-                            }
-                            if bind { ctx.define(b, fields.get(i).map_or(self.types.error, |f| f.1)); }
-                        }
-                    } else if ctx.report && (*dot || !binds.is_empty() || !self.pattern_const(ctx, scrut_ty, name, span)) {
-                        self.diags.error("E107", span, format!("unknown enum variant '{name}'"));
-                    }
-                } else if !binds.is_empty() && let Ty::Opt(payload) = *self.types.get(scrut_ty) {
-                    if ctx.report {
-                        self.diags.error("E107", span, format!(
-                            "cannot match optional '{}' with a variant pattern (use 'if value = optional:' and handle 'none' with 'else:')",
-                            self.types.display(scrut_ty),
-                        ));
-                    }
-                    // An optional has one payload regardless of the invalid variant name.
-                    if bind {
-                        let ty = if binds.len() == 1 { payload } else { self.types.error };
-                        for b in binds.iter().filter(|b| *b != "_") { ctx.define(b, ty); }
-                    }
-                } else if ctx.report && scrut_ty != self.types.error {
-                    let explicit_variant = *dot || !binds.is_empty();
-                    if explicit_variant || !self.pattern_const(ctx, scrut_ty, name, span) {
-                        let msg = if explicit_variant || name.contains('.') {
-                            format!("variant pattern '{name}' cannot match '{}'", self.types.display(scrut_ty))
-                        } else { format!("unknown constant '{name}' in match pattern") };
-                        self.diags.error("E107", span, msg);
-                    }
-                }
-            }
-            Pattern::Range { .. } => if ctx.report && scrut_ty != self.types.error && !self.types.is_int(scrut_ty) {
-                self.diags.error("E116", span, "range pattern requires integer or byte scrutinee");
-            },
-            Pattern::Bool(_) => {
-                if ctx.report && scrut_ty != self.types.error && scrut_ty != self.types.bool_ {
-                    self.diags.error("E116", span, "boolean pattern requires bool scrutinee");
-                }
-            }
-            Pattern::Int(_) | Pattern::Char(_) | Pattern::Str(_) => {
-                if ctx.report && let Ty::Enum(eid) = *self.types.get(scrut_ty)
-                    && (matches!(pat, Pattern::Str(_)) || self.types.enums[eid.0 as usize].is_tagged)
-                {
-                    self.diags.error("E116", span, "literal pattern cannot match this enum");
-                }
-            }
-            Pattern::Wild => {}
-        }
-    }
-
     // Keep the caller's identity across copies of borrowed enum payload pointers.
     pub(super) fn track_enum_param(&self, sum: &SafetySummaries, st: &mut State, vid: VarId, ty: TyId) {
         let et = match *self.types.get(ty) { Ty::Ptr { inner, .. } => inner, _ => ty };
@@ -404,8 +331,20 @@ impl Checker<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn bind_pat(&mut self, arena: &Arena, arm: super::implicit::Arm, a: &MatchArm, sty: TyId, sum: &SafetySummaries,
-                            sc: &mut SCtx, st: &mut State, esc: bool, pa: bool, own: &OwnerPair, root: Option<VarId>) {
+    pub(super) fn bind_pat(
+        &mut self,
+        arena: &Arena,
+        arm: super::implicit::Arm,
+        a: &MatchArm,
+        sty: TyId,
+        sum: &SafetySummaries,
+        sc: &mut SCtx,
+        st: &mut State,
+        esc: bool,
+        pa: bool,
+        own: &OwnerPair,
+        root: Option<VarId>,
+    ) {
         use super::implicit::Binding;
         if sty == NO_TY { return; }
         let Some((eid, borrowed)) = self.types.enum_id_of(sty) else {
@@ -430,7 +369,9 @@ impl Checker<'_> {
             sc.splits.set_depth(bv, sc.splits.depth + 1);
             if sum.is_move_ty(&self.types, ty) {
                 if borrowed {
-                    if !sc.in_trust && !sc.fn_has_mem && super::safety::thread::has_interior_mut(&self.types, self.mod_meta(), ty, &mut Vec::new()) {
+                    if !sc.in_trust && !sc.fn_has_mem
+                        && super::safety::thread::has_interior_mut(&self.types, self.mod_meta(), ty, &mut Vec::new())
+                    {
                         bad_interior = true;
                     }
                     sc.match_owners.push((bv, readonly));
@@ -445,7 +386,9 @@ impl Checker<'_> {
             st.bind(bv, esc, pa, owners);
             self.note_const_view(bv, ty, st);
         });
-        if bad_interior { self.emit_e123(sc, arm.0, a.span, "cannot borrow interior-mutable payload by value through pointer".into()); }
+        if bad_interior {
+            self.emit_e123(sc, arm.0, a.span, "cannot borrow interior-mutable payload by value through pointer".into());
+        }
         if !takes { return self.drop_match_scrutinee(arena, sc, st, sum, arm, a.span, own); }
         let en = &self.types.enums[eid.0 as usize];
         let mut skipped = Vec::new();
@@ -456,7 +399,9 @@ impl Checker<'_> {
             if self.closes_borrow(sum, ty) { self.check_live_borrow(sc, st, arm.0, a.span, own.0.iter().copied()); }
             self.drop_ignored(arena, sc, st, sum, Binding::Ignored(arm, j, i), ty, a.span);
         }
-        for (i, v, ty) in owners_to_bind { self.track_local(sc, st, sum, Binding::Payload(arm, i), v, ty, a.span, true); }
+        for (i, v, ty) in owners_to_bind {
+            self.track_local(sc, st, sum, Binding::Payload(arm, i), v, ty, a.span, true);
+        }
     }
 }
 
@@ -493,6 +438,7 @@ pub(super) fn bindings(p: &Pattern, en: &EnumInfo, f: &mut impl FnMut(usize, &st
 mod match_body;
 mod optional_branch;
 mod peer;
+mod validation;
 
 fn if_bodies<'a>(p: &IfParts<'a>) -> impl Iterator<Item = &'a [StmtId]> {
     std::iter::once(p.then_body).chain(p.elifs.iter().map(|(_, _, body)| body.as_slice()))
