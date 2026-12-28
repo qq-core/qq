@@ -14,6 +14,8 @@ _has_claims(v Inst) bool: v.proof!=CHECKED||v.nonzero||v.y!=0
 
 _inst(m const *Mir,b Block,id uint) bool:
  v=m.code[id]
+ if v.op==PARAM&&v.ty==TEXT&&v.x!=0:
+  return id-b.first<b.params&&id>=m.blocks[0].params&&!_has_claims(v)&&v.offset_limit==0
  if id-b.first<b.params:
   if v.op!=PARAM: return false
   if v.offset_limit!=0&&v.y==0: return false
@@ -54,6 +56,22 @@ _compare(c Inst,arm uint) uint:
  op=c.op as uint
  if arm==0: return op
  if op<=BO_NE: BO_EQ+BO_NE-op else: BO_LT+BO_GE-op
+
+// A lower bound belongs to the exact view on this edge. Entry views
+// have no bound. An equality to a literal also supplies a lower bound.
+pkg text_min_evidence(m const *Mir,t Exit,arm,view uint) uint:
+ floor=m.code[view].x
+ if t.kind!=BRANCH: return floor
+ c=m.code[t.value];op=_compare(c,arm)
+ if op==0: return floor
+ a=m.code[c.x];b=m.code[c.y]
+ if a.op==LIT&&b.op==LENGTH:
+  tmp=a;a=b;b=tmp
+  if op>=BO_LT: op=if op<=BO_LE: op+2 else: op-2
+ if a.op!=LENGTH||a.x!=view||b.op!=LIT: return floor
+ if op in BO_EQ,BO_GE: return if floor>=b.x: floor else: b.x
+ if op==BO_GT&&b.x!=~0&&floor<=b.x: return b.x+1
+ floor
 
 _remaining_offset(m const *Mir,c Inst,op,index,view uint) ?word:
  if !(op in BO_LT,BO_LE,BO_GT,BO_GE): return none
@@ -155,6 +173,7 @@ _incoming(m const *Mir) bool uses alloc:
    for i..e.count:
     param=m.code[dst.first+i];arg=m.args[next+i]
     if !_value(m,b,arg,b.end,param.ty): return false
+    if param.ty==TEXT&&param.x!=0&&param.x>text_min_evidence(m,b.term,arm,arg): return false
     if param.ty==NUM&&_has_claims(param):
      for kind in [LE_LEN,LT_LEN,NONZERO]:
       proof=claim(param,kind)
@@ -340,6 +359,7 @@ pkg replay(m const *Mir,v Inst,rs const []Range,first uint=0) bool:
   if !can_trap(v.op): return false
   y=m.code[v.y]
   if v.op==INDEX:
+   if y.op==LIT&&y.x<m.code[v.x].x: return true
    if _below(m,y)==v.x: return true
    if y.op!=BO_ADD: return false
    base=m.code[y.x];offset=m.code[y.y]

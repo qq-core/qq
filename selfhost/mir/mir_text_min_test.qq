@@ -1,0 +1,73 @@
+import mir_ir.*;import mir_source;import mir_opt;import mir_alloc;import mir_replay;import mir_run
+
+const SOURCE=r"exact(a,b str) uint:
+ if 2!=a.len: return 900
+ (a[1] as uint)+(b[0] as uint)
+
+join(a str,choose bool) uint:
+ if choose:
+  if a.len<2: return 901
+ else:
+  if 2>=a.len: return 902
+ (a[1] as uint)+3*(a[2] as uint)
+
+cycle(a,b str,n uint) uint:
+ if a.len<2: return 903
+ view=a
+ i=0
+ while i<n:
+  x=view[1] as uint
+  if x==0: return 904
+  view=b
+  i++
+ 905
+"
+
+_guarded(m const *Mir) uint:
+ n=0
+ for v in m.code:
+  if v.op==INDEX&&v.proof==GUARD: n++
+ n
+
+test "a replayed text bound belongs to its incoming view":
+ use bodies=mir_source.parse(SOURCE) else {assert(false);return}
+ use o=mir_opt.optimize(&bodies[0]) else {assert(false);return}
+ assert(_guarded(&o)==1)
+ for regs in [0,1,8]:
+  use plan=mir_alloc.allocate(&o,regs) else {assert(false);return}
+  r=mir_run.run(&o,&plan,[0,1],["ab","x"],128)
+  assert(r.status==DONE&&r.value==('b' as uint)+('x' as uint))
+  assert(mir_run.run(&o,&plan,[0,1],["a",""],128).value==900)
+  assert(mir_run.run(&o,&plan,[0,1],["ab",""],128).status==BOUNDS)
+ o.code[0].x=1
+ assert(mir_replay.verify(&o)==none)
+ o.code[0].x=0
+ for bi..o.blocks.len:
+  b=o.blocks[bi]
+  for i in b.first+b.params..b.end:
+   if o.code[i].op!=INDEX||o.code[i].proof!=GUARD: continue
+   v=o.code[i]
+   for j in b.first..b.first+b.params:
+    if o.code[j].ty!=TEXT||j==v.x: continue
+    o.code[i].x=j
+    assert(mir_replay.verify(&o)==none)
+    o.code[i].x=v.x
+    o.code[j].x=2
+    assert(mir_replay.verify(&o)==none)
+    return
+ assert(false)
+
+test "text floors meet at joins and clear on a rebound back edge":
+ use bodies=mir_source.parse(SOURCE) else {assert(false);return}
+ use meet=mir_opt.optimize(&bodies[1]) else {assert(false);return}
+ use loop=mir_opt.optimize(&bodies[2]) else {assert(false);return}
+ assert(_guarded(&meet)==1&&_guarded(&loop)==0)
+ for regs in [0,1,8]:
+  use p=mir_alloc.allocate(&meet,regs) else {assert(false);return}
+  use q=mir_alloc.allocate(&loop,regs) else {assert(false);return}
+  r=mir_run.run(&meet,&p,[0,0],["abc"],128)
+  assert(r.status==DONE&&r.value==('b' as uint)+3*('c' as uint))
+  assert(mir_run.run(&meet,&p,[0,0],["ab"],128).value==902)
+  assert(mir_run.run(&meet,&p,[0,1],["ab"],128).status==BOUNDS)
+  assert(mir_run.run(&loop,&q,[0,1,1],["ab",""],128).value==905)
+  assert(mir_run.run(&loop,&q,[0,1,2],["ab",""],128).status==BOUNDS)

@@ -216,14 +216,41 @@ _facts(m *Mir,kind uint) uses alloc:
   else {m.code[id].proof=CHECKED;m.code[id].x=0}
   d.revoke(id)
 
+// Revoking an inherited floor clears dependent proposals. An edge's
+// own length comparison remains sufficient even if its source loses a floor.
+_text_min(m *Mir) uses alloc:
+ use seen=vec.zeros<bool>(m.blocks.len)
+ use d=Dependencies{}
+ n=m.code.len
+ for bi..m.blocks.len:
+  b=m.blocks[bi]
+  for arm..edges(b.term):
+   e=edge_at(b.term,arm);dst=m.blocks[e.target]
+   first=!seen[e.target];seen[e.target]=true
+   for i..e.count:
+    id=dst.first+i
+    if m.code[id].ty!=TEXT: continue
+    arg=m.args[e.first+i]
+    floor=text_min_evidence(m,b.term,arm,arg)
+    if first||floor<m.code[id].x:
+     m.code[id].x=floor
+     if !first: d.revoke(id)
+    if m.code[id].x!=0&&floor==m.code[arg].x: d.watch(n,arg,id)
+ while id=d.work.pop():
+  if m.code[id].x==0: continue
+  m.code[id].x=0;d.revoke(id)
+
 _prove(m *Mir) uses alloc:
  if m.args.len!=0:
-  indices=false;divisors=false
+  indices=false;divisors=false;text_min=false
   for v in m.code:
-   if v.op==INDEX: indices=true
+   if v.op==INDEX:
+    indices=true
+    if m.code[v.y].op==LIT: text_min=true
    if v.op in BO_DIV,BO_REM: divisors=true
   // A transported length must settle before strict comparisons use it.
   if indices {_facts(m,LE_LEN);_facts(m,LT_LEN)}
+  if text_min: _text_min(m)
   if divisors: _facts(m,NONZERO)
  use rs=vec.new<Range>()
  for bi..m.blocks.len:
