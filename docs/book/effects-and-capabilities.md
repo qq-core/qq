@@ -246,7 +246,7 @@ test "a packet needs a second byte":
 
 *Listing 1.5m. Checking the index through a slice*
 
-We can now check the entire operation without a raw pointer. If you do need a `trust` block, it masks only `mem`. Other effects, including allocation and output, still reach the caller. The [specification](../../SPEC.md#declarations) lists the operations that require `mem`.
+We can now check the entire operation without a raw pointer. If you do need a `trust` block, it masks only `mem`. Other effects, including allocation and output, still reach the caller. The [memory access rules](../../SPEC.md#memory-access-and-trust) in the specification list the operations that require `mem`.
 
 ## Who closes the buffer?
 
