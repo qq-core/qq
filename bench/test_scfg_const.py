@@ -455,6 +455,19 @@ main() int uses alloc sync:
 """
 
 
+def use_field_qualifiers():
+    source = """struct Row: n uint
+check(use row {parameter}*Row,other {local}*Row):
+ row {local}*Row=other
+ n+=1
+ _=row.n
+"""
+    yield "use_mutable_parameter", source.format(parameter="", local="const "), []
+    yield "use_const_parameter", source.format(parameter="const ", local=""), [("E114", 4, 2)]
+    explicit = source.format(parameter="", local="const ").replace(" n+=1", " with row\n n+=1")
+    yield "with_const_local", explicit, [("E114", 5, 2)]
+
+
 def validate(binary, path):
     result = subprocess.run([binary, "check", "--json", "--safety-cfg-cutover", path],
                             env=dict(os.environ, QQ_STD=str(ROOT / "std")), cwd=ROOT,
@@ -478,7 +491,8 @@ def main():
     (ROOT / "target").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="scfg_const_", dir=ROOT / "target") as folder:
         paths = [(Path("std/cell.qq"), [])]
-        for name, source, positions in (*cell_cases(), *extraction_cases(), *copy_cases(), *buffer_copies()):
+        cases = (*cell_cases(), *extraction_cases(), *copy_cases(), *buffer_copies(), *use_field_qualifiers())
+        for name, source, positions in cases:
             path = Path(folder) / (name + ".qq")
             path.write_text(source)
             paths.append((path.relative_to(ROOT), positions))

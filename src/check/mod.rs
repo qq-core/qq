@@ -305,6 +305,17 @@ impl FnSig {
             self.declared_effects.union(self.inferred_effects)
         }
     }
+
+    pub(crate) fn with_param_index(&self, name: &str, record: StructId, types: &TypeArena) -> Option<usize> {
+        self.params.iter().rposition(|(param, ty, fields)| {
+            *fields && param == name && types.source_record(*ty).is_some_and(|(id, _)| id == record)
+        })
+    }
+}
+
+pub(crate) fn with_binding_key(record: StructId, stmt: StmtId) -> String {
+    // Source identifiers cannot spell an explicit with binding's key.
+    format!("$with${}${}", record.0, stmt.0)
 }
 
 pub type FnBody = (FnId, usize, Vec<ExprId>, Vec<ExprId>, Vec<StmtId>);

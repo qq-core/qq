@@ -381,9 +381,11 @@ impl Checker<'_> {
                         }
                         Some(ImplicitField::WithField(w, s, _)) => {
                             packed |= inline && self.types.structs[s.0 as usize].packed;
-                            break ctx.binding(&ctx.withs[w].0).is_some_and(|b| match self.types.get(b.1) {
-                                Ty::Ptr { is_const, .. } => *is_const, _ => inline && b.2.immutable(),
-                            });
+                            let binding = &ctx.withs[w];
+                            break match self.types.get(binding.ty) {
+                                Ty::Ptr { is_const, .. } => *is_const,
+                                _ => inline && binding.immutable,
+                            };
                         }
                         None => break false,
                     }

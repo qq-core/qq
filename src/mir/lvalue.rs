@@ -3,9 +3,18 @@ use crate::ast::{Expr, ExprId};
 use crate::check::ExprRes;
 use crate::mir::lower::{Lowerer, Val};
 use crate::mir::{Inst, Local};
-use crate::types::Ty;
+use crate::types::{StructId, Ty};
 
 impl Lowerer<'_> {
+    pub(super) fn with_field_addr(&mut self, name: &str, record: StructId, index: usize) -> Option<Local> {
+        let loc = if self.sig.with_param_index(name, record, &self.c.types).is_some() {
+            // Use the parameter's storage so an assignment can still change its value.
+            self.scopes.first()?.get(name).copied()
+        } else { self.lookup_var(name) }?;
+        let base = self.struct_base_ptr(loc);
+        Some(self.field_addr(base, record, index))
+    }
+
     pub(super) fn lower_lvalue(&mut self, id: ExprId) -> Local {
         let c = self.c;
         if let Some(res) = c.expr_res.get(&id) {
@@ -24,10 +33,7 @@ impl Lowerer<'_> {
                 }
                 ExprRes::SelfField(sid, idx) => return self.field_addr(self.self_local.expect("self in method"), *sid, *idx),
                 ExprRes::WithField(wn, sid, idx) => {
-                    if let Some(loc) = self.lookup_var(wn) {
-                        let bp = self.struct_base_ptr(loc);
-                        return self.field_addr(bp, *sid, *idx);
-                    }
+                    if let Some(addr) = self.with_field_addr(wn, *sid, *idx) { return addr; }
                 }
                 ExprRes::FieldAccess(sid, idx) => {
                     if let (Expr::Field { base, .. }, _) = c.program.arena.get_expr(id) {

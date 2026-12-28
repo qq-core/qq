@@ -140,7 +140,7 @@ impl Lowerer<'_> {
                 let et = c.ty_of(*e);
                 let Some(v) = self.lower_expr_ok(*e) else { return };
                 let key = c.stmt_with_key.get(&sid).map(|(k, _)| k.clone())
-                    .or_else(|| c.types.struct_id_of(et).map(|(s, _)| format!("__with_{}", s.0)));
+                    .or_else(|| c.types.struct_id_of(et).map(|(s, _)| crate::check::with_binding_key(s, sid)));
                 if let Some(key) = key {
                     let loc = self.bind_var_shadow(&key, et);
                     self.write_var(loc, v, et);

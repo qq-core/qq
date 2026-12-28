@@ -78,7 +78,8 @@ impl Walk<'_> {
             // Capture slots follow the thunk's environment and visible arguments.
             Some(ExprRes::Capture(i, _)) => self.param_mask(self.sig.params.len() + i + 1),
             Some(ExprRes::SelfField(_, i)) => self.field_mask(SELF, *i),
-            Some(ExprRes::WithField(name, ..)) => self.named(name),
+            Some(ExprRes::WithField(name, record, _)) => self.sig.with_param_index(name, *record, &self.c.types)
+                .map_or_else(|| self.named(name), |index| self.locals.mask(index)),
             Some(ExprRes::Global(g)) => self.global_mask(g.0, self.c.ty_of(id)),
             Some(ExprRes::Local(_)) if self.receiver_ident(id) => SELF,
             Some(ExprRes::Local(name)) => self.named(name),

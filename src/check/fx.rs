@@ -82,6 +82,19 @@ impl BindingKind {
 }
 pub(super) type ScopeBinding = (Box<str>, TyId, BindingKind);
 
+pub(super) struct WithBinding {
+    pub key: String,
+    pub record: StructId,
+    pub ty: TyId,
+    pub immutable: bool,
+}
+
+impl WithBinding {
+    pub fn new(key: String, record: StructId, ty: TyId, kind: BindingKind) -> Self {
+        Self { key, record, ty, immutable: kind.immutable() }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct FnCtx {
     pub fn_id: Option<FnId>,
@@ -92,7 +105,7 @@ pub(super) struct FnCtx {
     // Inference also needs read-only places, before the final ExprRes table exists.
     pub read_only: FxSet<ExprId>,
     pub captures: Vec<ScopeBinding>,
-    pub withs: Vec<(String, StructId)>,
+    pub withs: Vec<WithBinding>,
     pub type_subst: FxMap<String, TyId>,
     pub used_effects: Effects,
     pub type_effects: Effects,
@@ -154,9 +167,9 @@ impl FnCtx {
 impl Checker<'_> {
     #[inline]
     pub(super) fn lookup_implicit_field(&self, ctx: &FnCtx, name: &str) -> Option<ImplicitField> {
-        for (wi, (_, sid)) in ctx.withs.iter().enumerate().rev() {
-            if let Some(idx) = self.types.structs[sid.0 as usize].field_index(name) {
-                return Some(ImplicitField::WithField(wi, *sid, idx));
+        for (wi, binding) in ctx.withs.iter().enumerate().rev() {
+            if let Some(idx) = self.types.structs[binding.record.0 as usize].field_index(name) {
+                return Some(ImplicitField::WithField(wi, binding.record, idx));
             }
         }
         ctx.recv.and_then(|sid| self.types.structs[sid.0 as usize].field_index(name).map(|i| ImplicitField::SelfField(sid, i)))
@@ -172,7 +185,7 @@ impl Checker<'_> {
     pub(super) fn implicit_to_res(&self, ctx: &FnCtx, im: ImplicitField) -> ExprRes {
         match im {
             ImplicitField::SelfField(sid, idx) => ExprRes::SelfField(sid, idx),
-            ImplicitField::WithField(wi, sid, idx) => ExprRes::WithField(ctx.withs[wi].0.clone(), sid, idx),
+            ImplicitField::WithField(wi, sid, idx) => ExprRes::WithField(ctx.withs[wi].key.clone(), sid, idx),
         }
     }
 

@@ -129,8 +129,7 @@ impl Lowerer<'_> {
                 self.read_addr(a, ty)
             }
             ExprRes::WithField(wn, sid, idx) => {
-                let bp = self.struct_base_ptr(self.lookup_var(wn)?);
-                let a = self.field_addr(bp, *sid, *idx);
+                let a = self.with_field_addr(wn, *sid, *idx)?;
                 self.read_addr(a, ty)
             }
             ExprRes::FieldAccess(sid, idx) => {

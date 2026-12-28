@@ -86,7 +86,7 @@ impl Checker<'_> {
             let kind = self.closure_bounds.inferred.get(&(fid, pi)).copied().map_or(BindingKind::Local, |src| BindingKind::Closure(src, None));
             ctx.bind(&self.fns[fi].params[pi].0, pt, kind);
             if uf && let Some((s, _)) = self.types.source_record(pt) {
-                ctx.withs.push((self.fns[fi].params[pi].0.clone(), s));
+                ctx.withs.push(WithBinding::new(self.fns[fi].params[pi].0.clone(), s, pt, kind));
             }
         }
         if !self.fn_type_subst.is_empty() && let Some(s) = self.fn_type_subst.get(&fid) {
@@ -291,10 +291,11 @@ impl Checker<'_> {
                 let et = self.check_expr(arena, ctx, *e, None);
                 self.retire_local_fn(arena, ctx, *e);
                 if let Some((s, is_ptr)) = self.types.source_record(et) {
-                    let key = format!("__with_{}_{}", s.0, sid.0);
-                    ctx.bind(&key, et, if is_ptr { BindingKind::Local } else { BindingKind::WithVal });
+                    let key = super::with_binding_key(s, sid);
+                    let kind = if is_ptr { BindingKind::Local } else { BindingKind::WithVal };
+                    ctx.bind(&key, et, kind);
                     if ctx.report { self.stmt_with_key.insert(sid, (key.clone(), s)); }
-                    ctx.withs.push((key, s));
+                    ctx.withs.push(WithBinding::new(key, s, et, kind));
                 } else if ctx.report && et != self.types.error {
                     self.diags.error("E110", span, format!("'with' expects a struct or pointer to struct, got '{}'", self.types.display(et)));
                 }

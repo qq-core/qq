@@ -1,0 +1,30 @@
+struct Counter: n uint
+
+_read(use data *Counter,other *Counter) uint:
+ data *Counter=other
+ from_parameter=n
+ with data
+ from_parameter*10+n
+
+_write(use data *Counter,other *Counter):
+ data *Counter=other
+ n=7
+ _=data.n
+
+_rebind(use data *Counter,other *Counter) uint:
+ slot=&data
+ _=*slot
+ data=other
+ n
+
+test "implicit field reads keep the use parameter until an explicit with":
+ a=Counter{1}
+ b=Counter{2}
+ assert(_read(&a,&b)==12)
+
+test "implicit field writes keep the use parameter in a void body":
+ a=Counter{1}
+ b=Counter{2}
+ _write(&a,&b)
+ assert(a.n==7&&b.n==2)
+ assert(_rebind(&a,&b)==2)

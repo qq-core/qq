@@ -399,9 +399,9 @@ fn lower_fn(ctx: &LowerCtx<'_>, sig: &FnSig, reqs: &[ExprId], ens: &[ExprId], bo
 
     let want_ret = sig.ret != checked.types.void;
     if !l.terminated {
-        if want_ret {
-            l.lower_tail(body, TailDest::Return(sig.ret));
-        } else {
+        if want_ret { l.lower_tail(body, TailDest::Return(sig.ret)); }
+        else {
+            if sig.params.iter().any(|p| p.2) { l.scopes.push(HashMap::new()); }
             l.lower_stmts(body);
         }
     }

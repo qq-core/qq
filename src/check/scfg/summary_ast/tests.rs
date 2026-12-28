@@ -235,6 +235,28 @@ pure_filter(xs []uint):
 }
 
 #[test]
+fn implicit_field_mutations_follow_the_resolved_binding() {
+    let (c, sum) = summaries(r#"struct Row: values uint[2]
+struct Other: extra uint[2]
+input(use row *Row, other *Row, branch bool):
+ if branch:
+  row *Row=other
+  values=[1,2]
+  _=row
+local(use row *Row, other *Row, branch bool):
+ if branch:
+  row *Row=other
+  with row
+  values=[1,2]
+ignored(use _ *Row, use _ *Other): values=[1,2]
+"#);
+    for (name, mask) in [("input", 2), ("local", 4), ("ignored", 2)] {
+        let effect = sum.fns[fid(&c, name) as usize];
+        assert_eq!(effect.mut_p, mask, "{name}");
+    }
+}
+
+#[test]
 fn callback_scopes_keep_distinct_bindings() {
     let (c, sum) = summaries(r#"struct Item: n uint
 Item.bump(): n+=1

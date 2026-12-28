@@ -254,7 +254,7 @@ impl Checker<'_> {
                 if !call || matches!(self.types.get(*t), Ty::FnPtr { .. } | Ty::Closure { .. }) { choice.add(n); }
             }
             if let Some(s) = ctx.recv { choice.fields(self, ctx, s, call); }
-            if !call { for (_, s) in &ctx.withs { choice.fields(self, ctx, *s, false); } }
+            if !call { for binding in &ctx.withs { choice.fields(self, ctx, binding.record, false); } }
         }
         let mut add = |n: &String| if !self.hidden(ctx.module, mi, n) { choice.add(n); };
         self.fn_map[mi].keys().for_each(&mut add);
