@@ -205,16 +205,18 @@ fn emit_preamble(s: &mut String, prog: &MirProgram, u: &Used, report_mode: bool,
         ThreadSpawn, ThreadJoin, MutexNew, MutexFree, MutexLock, MutexUnlock,
         CondNew, CondFree, CondWait, CondWaitTimeout, CondSignal, CondBroadcast,
     ]);
+    let need_unistd = u.any(&[
+        ReadDir, FsAt, WriteFd, ReadFd, TruncateFd, FileSync, SeekFd, PreadFd, PwriteFd, Stat, FileExists,
+        RemoveFile, RemoveDir, ChmodExec, GetPid, CpuCount, TcpListen, TcpAccept, TcpConnect,
+    ]);
     let posix = [
         // Keep the runtime headers in the first KiB for both link paths.
         (u.any(&[SysRandom, HashSeed]), "#ifdef _WIN32\n#include <windows.h>\n#include <bcrypt.h>\n#endif\n"),
         (need_pthread, "#include <pthread.h>\n"),
         (!need_pthread && driver != Driver::Library && u.has(PollFds), "#ifndef _WIN32\n#include <pthread.h>\n#endif\n"),
         (u.any(&[OpenFd, ReadDir, FsAt, ChmodExec, FdSetNonblock, TcpListen, TcpAccept, TcpConnect]), "#include <fcntl.h>\n"),
-        (u.any(&[
-            ReadDir, FsAt, WriteFd, ReadFd, TruncateFd, CloseFd, FileSync, SeekFd, PreadFd, PwriteFd, Stat, FileExists,
-            RemoveFile, RemoveDir, ChmodExec, GetPid, CpuCount, TcpListen, TcpAccept, TcpConnect,
-        ]), "#include <unistd.h>\n"),
+        (need_unistd, "#include <unistd.h>\n"),
+        (!need_unistd && u.has(CloseFd), "#ifndef QQ_WINSOCK\n#include <unistd.h>\n#endif\n"),
         ((driver != Driver::Library && u.has(WriteFd)) || u.any(&[FsAt, Mkdir, ChmodExec, PathKind, FileSize, Stat]), "#include <sys/stat.h>\n"),
         (u.any(&[PreadFd, PwriteFd]), "#include <limits.h>\n"),
         (u.any(&[FileSync, TruncateFd]), "#ifdef _WIN32\n#include <io.h>\n#endif\n"),

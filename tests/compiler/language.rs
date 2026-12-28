@@ -483,3 +483,18 @@ exercise(a_ok, b_ok bool) uint uses panic:
         run_all_backends("aggregate_fallback", &prog, 12, trap);
     }
 }
+
+#[test]
+fn c11_udp_close_header() {
+    let bind = "main() int uses io net:\n words uint[4]\n fd=trust {sys_udp(0,0 as *byte,words.ptr,0,-1)}\n";
+    let read = " scratch byte[1]\n _=trust {read_fd(0,&scratch[0],1)}\n";
+    let guarded = "#ifndef QQ_WINSOCK\n#include <unistd.h>\n#endif\n";
+    for (extra, close_only) in [("", true), (read, false)] {
+        let source = format!("{bind}{extra} close_fd(fd as uint)\n");
+        let (_, _, prog) = compile_src(&source).expect("compile UDP close case");
+        let c = c11::emit_c(&prog, prog.main_fn, false);
+        let preamble = c.split_once("#define QQ_COLD").unwrap().0;
+        assert_eq!(preamble.matches("#include <unistd.h>").count(), 1);
+        assert_eq!(preamble.contains(guarded), close_only);
+    }
+}
