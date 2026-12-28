@@ -1,78 +1,78 @@
 /// Compact `qq sigs` formatter (checked + fast AST-only text/JSON) and shared formatting helpers.
 
-import ast.*; import pool.*; import tys.*
+import ast.*;import pool.*;import tys.*
 import std/unicode
-struct SigsOpts: no_std, layout, lines, json, only_pub bool, roots uint
-SigsOpts.limit(n uint) uint: if roots>0 && roots<n: roots else: n
-struct LineIdx: offs Vec<uint>, nlines uint
+struct SigsOpts: no_std,layout,lines,json,only_pub bool,roots uint
+SigsOpts.limit(n uint) uint: if roots>0&&roots<n: roots else: n
+struct LineIdx: offs Vec<uint>,nlines uint
 LineIdx.close() uses alloc: offs.close()
 
 /// Populates 0-based byte-start offsets for every line in `src`, reusing `li.offs`.
-build_lines_into(src str, li *LineIdx) uses alloc:
+build_lines_into(src str,li *LineIdx) uses alloc:
  li.offs.clear()
- li.offs.reserve(src.len / 32 + 4)
+ li.offs.reserve(src.len/32+4)
  li.offs.push(0)
- pos = 0
+ pos=0
  while pos < src.len:
-  off = str.index_of_byte(src[pos..], '\n') else break
-  pos += off + 1
+  off=str.index_of_byte(src[pos..],'\n') else break
+  pos+=off+1
   li.offs.push(pos)
- li.nlines = if src.len == 0: 0 elif src[src.len - 1] == '\n': li.offs.len - 1 else: li.offs.len
+ li.nlines=if src.len==0: 0 elif src[src.len - 1]=='\n': li.offs.len - 1 else: li.offs.len
 
 /// Builds 0-based byte-start offsets for every line in `src` (single O(N) pass).
 build_lines(src str) LineIdx uses alloc:
- li = LineIdx{offs=vec.with_cap<uint>(src.len / 32 + 4)}
- build_lines_into(src, &li)
+ li=LineIdx{offs=vec.with_cap<uint>(src.len/32+4)}
+ build_lines_into(src,&li)
  li
 
 /// Returns the 1-based line `ln` without its trailing `\n` or `\r\n`.
-get_line(src str, li const *LineIdx, ln uint) str:
- if ln == 0 || ln > li.nlines: return ""
- st = li.offs[ln - 1]; en = if ln < li.offs.len: li.offs[ln] else: src.len
- if en > st && src[en - 1] == '\n': en--
- if en > st && src[en - 1] == '\r': en--
+get_line(src str,li const *LineIdx,ln uint) str:
+ if ln==0||ln > li.nlines: return ""
+ st=li.offs[ln - 1];en=if ln < li.offs.len: li.offs[ln] else: src.len
+ if en > st&&src[en - 1]=='\n': en--
+ if en > st&&src[en - 1]=='\r': en--
  src[st..en]
 
 /// Returns lines `l1..=l2` (1-based, inclusive) as a slice.
-slice_lines(src str, li *LineIdx, l1, l2 uint) str:
- if li.nlines == 0 || l1 == 0 || l1 > li.nlines: return ""
- e = if l2 > li.nlines: li.nlines elif l2 < l1: l1 else: l2
- st = li.offs[l1 - 1]; en = if e < li.offs.len: li.offs[e] else: src.len
+slice_lines(src str,li *LineIdx,l1,l2 uint) str:
+ if li.nlines==0||l1==0||l1 > li.nlines: return ""
+ e=if l2 > li.nlines: li.nlines elif l2 < l1: l1 else: l2
+ st=li.offs[l1 - 1];en=if e < li.offs.len: li.offs[e] else: src.len
  src[st..en]
 
 // Diagnostic bytes that aren't UTF-8 map individually to \u00xx.
-_push_bytes(sb *Buf, s str) uses alloc:
- start = 0; i = 0
+_push_bytes(sb *Buf,s str) uses alloc:
+ start=0;i=0
  while i < s.len:
-  _ = unicode.next(s, &i) !badutf8 {
-   if i > start: json.push_escaped(sb, s[start..i])
-   hex = "0123456789abcdef"; b = s[i]
-   sb.push("\\u00"); sb.push_byte(hex[b >> 4]); sb.push_byte(hex[b & 15])
-   i++; start = i
+  _=unicode.next(s,&i) !badutf8 {
+   if i > start: json.push_escaped(sb,s[start..i])
+   hex="0123456789abcdef";b=s[i]
+   sb.push("\\u00");sb.push_byte(hex[b>>4]);sb.push_byte(hex[b & 15])
+   i++;start=i
   }
- if start < s.len: json.push_escaped(sb, s[start..])
+ if start < s.len: json.push_escaped(sb,s[start..])
 
 /// Appends `s` escaped for a JSON double-quoted string (without surrounding quotes).
-push_json_esc(sb *Buf, s str) uses alloc:
+push_json_esc(sb *Buf,s str) uses alloc:
  if s.len < 8:
-  for c in s { if c < 0x20 || c >= 0x80 || c in '"','\\': return _push_bytes(sb, s) }
+  for c in s {if c < 0x20||c>=0x80||c in '"','\\': return _push_bytes(sb,s)}
   sb.push(s)
- elif str.is_utf8(s): json.push_escaped(sb, s)
- else: _push_bytes(sb, s)
+ elif str.is_utf8(s): json.push_escaped(sb,s)
+ else: _push_bytes(sb,s)
 
-push_jstr(sb *Buf, s str) uses alloc:
- if str.is_utf8(s): json.push_str(sb, s)
- else { sb.push_byte('"'); _push_bytes(sb, s); sb.push_byte('"') }
+push_jstr(sb *Buf,s str) uses alloc:
+ if str.is_utf8(s): json.push_str(sb,s)
+ else {sb.push_byte('"');_push_bytes(sb,s);sb.push_byte('"')}
 
 /// Inferred effects include the informational division flag.
-push_eff_json(sb *Buf, eff uint) uses alloc:
- sb.push_byte('['); sigs_effects.push(sb, eff, ',', true)
- if (eff & EFF_DIV) != 0: sb.push(if (eff & EFF_ENF) != 0: ",\"div\"" else: "\"div\"")
+push_eff_json(sb *Buf,eff uint) uses alloc:
+ sb.push_byte('[');sigs_effects.push(sb,eff,',',true)
+ if (eff & EFF_DIV)!=0: sb.push(if (eff & EFF_ENF)!=0: ",\"div\"" else: "\"div\"")
  sb.push_byte(']')
 
-push_eff(sb *Buf, eff uint, sep byte) uses alloc: sigs_effects.push(sb, eff, sep, false)
-is_std_path(p str) bool: str.starts_with(p, "std/") || str.contains(p, "/std/")
-is_std_mod(m Mod) bool: m.is_std || m.sdk_fallback
+push_eff(sb *Buf,eff uint,sep byte) uses alloc: sigs_effects.push(sb,eff,sep,false)
+is_std_path(p str) bool: str.starts_with(p,"std/")||str.contains(p,"/std/")
+is_std_mod(m Mod) bool: m.is_std||m.sdk_fallback
 
 // The parse-only path skips the loader. All its files are explicit roots.
 pkg mark_sdk_roots(ctx *Ctx,sp *Pool) uses io alloc mem:
@@ -84,39 +84,39 @@ pkg mark_sdk_roots(ctx *Ctx,sp *Pool) uses io alloc mem:
   ctx.mods[i].sdk_fallback=pkg_cache.path_within(pkg_cache.canon(sp,path),root)
 
 _dir_end(p str) uint:
- i = p.len
- while i > 0 { i--; if p[i] == '/': return i + 1 }
+ i=p.len
+ while i > 0 {i--;if p[i]=='/': return i+1}
  0
 
-shared_dir_prefix(ctx *Ctx, opts SigsOpts) str:
+shared_dir_prefix(ctx *Ctx,opts SigsOpts) str:
  if !opts.lines: return ""
- pref = ""; cnt = 0
+ pref="";cnt=0
  for mi..opts.limit(ctx.mods.len):
-  m = ctx.mods[mi]
-  if opts.no_std && is_std_mod(m): continue
-  if m.file >= ctx.files.len: return ""
-  p = ctx.files[m.file].path
-  if cnt == 0: pref = p[.._dir_end(p)]
+  m=ctx.mods[mi]
+  if opts.no_std&&is_std_mod(m): continue
+  if m.file>=ctx.files.len: return ""
+  p=ctx.files[m.file].path
+  if cnt==0: pref=p[.._dir_end(p)]
   else:
-   while pref.len > 0 && !str.starts_with(p, pref):
-    pref = pref[.._dir_end(pref[..pref.len - 1])]
+   while pref.len > 0&&!str.starts_with(p,pref):
+    pref=pref[.._dir_end(pref[..pref.len - 1])]
   cnt++
- if cnt < 2 || pref.len <= 1: "" else: pref
+ if cnt < 2||pref.len <=1: "" else: pref
 
-push_loc_p(ctx *Ctx, sb *Buf, fi, mod_fi, ln uint, show bool, pref str) uses alloc:
- if !show || ln == 0 || fi >= ctx.files.len: return
- if fi != mod_fi:
-  p = ctx.files[fi].path
-  if pref.len > 0 && str.starts_with(p, pref): p = p[pref.len..]
-  sb.push_byte(' '); sb.push(p)
- sb.push_byte(':'); sb.push_u64(ln)
+push_loc_p(ctx const *Ctx,sb *Buf,fi,mod_fi,ln uint,show bool,pref str) uses alloc:
+ if !show||ln==0||fi>=ctx.files.len: return
+ if fi!=mod_fi:
+  p=ctx.files[fi].path
+  if pref.len > 0&&str.starts_with(p,pref): p=p[pref.len..]
+  sb.push_byte(' ');sb.push(p)
+ sb.push_byte(':');sb.push_u64(ln)
 
-push_mod_hdr_p(ctx *Ctx,m Mod,lines bool,pref str,sb *Buf,show_reexports bool=true) uses alloc:
- if lines && m.file < ctx.files.len:
-  p = ctx.files[m.file].path
-  if pref.len > 0 && str.starts_with(p, pref): p = p[pref.len..]
-  sb.push(p); sb.push_byte('\n')
- else { sb.push(m.name); sb.push(".qq\n") }
+push_mod_hdr_p(ctx const *Ctx,m Mod,lines bool,pref str,sb *Buf,show_reexports bool=true) uses alloc:
+ if lines&&m.file < ctx.files.len:
+  p=ctx.files[m.file].path
+  if pref.len > 0&&str.starts_with(p,pref): p=p[pref.len..]
+  sb.push(p);sb.push_byte('\n')
+ else {sb.push(m.name);sb.push(".qq\n")}
  if show_reexports: sigs_reexports.push(ctx,m,SigsOpts{=lines},sb)
 
 lookup_fn_id(sm const *Sema,mi uint,fd FnDecl,skip_generic bool=false) uint uses alloc mem:
@@ -124,57 +124,57 @@ lookup_fn_id(sm const *Sema,mi uint,fd FnDecl,skip_generic bool=false) uint uses
  imports.lookup_fn(sm,mi,fd.recv,fd.name,skip_generic) ??NO
 
 /// Formatted signatures with `--no-deps`, `--no-std`, `--pub`, `--layout`, `--lines`, and `--json`.
-format_sigs_opts(sm *Sema, opts SigsOpts) Buf uses alloc mem:
- sb = str.buf_with_cap(sm.fns.len * 48 + sm.structs.len * 64 + 256)
- if opts.json { sigs_json.fmt_json(sm, opts, &sb); return sb }
- pref = shared_dir_prefix(sm.ctx, opts)
- if pref.len > 0 { sb.push("# dir: "); sb.push(pref[..pref.len - 1]); sb.push_byte('\n') }
+format_sigs_opts(sm *Sema,opts SigsOpts) Buf uses alloc mem:
+ sb=str.buf_with_cap(sm.fns.len * 48+sm.structs.len * 64+256)
+ if opts.json {sigs_json.fmt_json(sm,opts,&sb);return sb}
+ pref=shared_dir_prefix(sm.ctx,opts)
+ if pref.len > 0 {sb.push("# dir: ");sb.push(pref[..pref.len - 1]);sb.push_byte('\n')}
  for mi..opts.limit(sm.ctx.mods.len):
-  if opts.no_std && is_std_mod(sm.ctx.mods[mi]): continue
-  m = sm.ctx.mods[mi]; push_mod_hdr_p(sm.ctx, m, opts.lines, pref, &sb)
+  if opts.no_std&&is_std_mod(sm.ctx.mods[mi]): continue
+  m=sm.ctx.mods[mi];push_mod_hdr_p(sm.ctx,m,opts.lines,pref,&sb)
   for di..m.decl_n:
-   dl = sm.ctx.decls[m.decl_s + di]
-   if dl.kind == DK_FN || dl.kind == DK_TEST || !doc.pub_decl(dl): continue
-   if _fmt_decl_ex(sm, mi, dl, opts.layout, true, opts.only_pub, &sb):
-    push_loc_p(sm.ctx, &sb, dl.file, m.file, dl.line, opts.lines, pref); sb.push_byte('\n')
+   dl=sm.ctx.decls[m.decl_s+di]
+   if dl.kind==DK_FN||dl.kind==DK_TEST||!doc.pub_decl(dl): continue
+   if _fmt_decl_ex(sm,mi,dl,opts.layout,true,opts.only_pub,&sb):
+    push_loc_p(sm.ctx,&sb,dl.file,m.file,dl.line,opts.lines,pref);sb.push_byte('\n')
   for di..m.decl_n:
    dl=sm.ctx.decls[m.decl_s+di]
    if dl.kind==DK_FN&&doc.fmt_fn_decl(sm,mi,dl,&sb,opts.only_pub):
-    push_loc_p(sm.ctx,&sb,dl.file,m.file,dl.line,opts.lines,pref); sb.push_byte('\n')
+    push_loc_p(sm.ctx,&sb,dl.file,m.file,dl.line,opts.lines,pref);sb.push_byte('\n')
  sb
 
-is_uint_te(ctx const *Ctx, tid uint) bool: tid != NO && ctx.tys[tid].kind == TE_NAMED && ctx.tys[tid].s == "uint"
-is_void_te(ctx const *Ctx, tid uint) bool: tid == NO || ctx.tys[tid].kind == TE_VOID
+is_uint_te(ctx const *Ctx,tid uint) bool: tid!=NO&&ctx.tys[tid].kind==TE_NAMED&&ctx.tys[tid].s=="uint"
+is_void_te(ctx const *Ctx,tid uint) bool: tid==NO||ctx.tys[tid].kind==TE_VOID
 
-_prefix_array(ctx const *Ctx, id uint) bool:
- if id == NO || ctx.tys[id].kind != TE_ARRAY: return false
- while id!=NO && ctx.tys[id].kind == TE_ARRAY: id = ctx.tys[id].a
- id!=NO && !(ctx.tys[id].kind in TE_NAMED, TE_QUAL, TE_GENERIC)
-fmt_te_ex(ctx const *Ctx, tid uint, sep, no_str str, sb *Buf,view ?*doc_sigs_errors.Cursor=none) uses alloc:
- if tid == NO { sb.push(no_str); return }
- te = ctx.tys[tid]; k = te.kind
- if k == TE_VOID: sb.push("void")
- elif k == TE_NAMED: sb.push(te.s)
- elif k == TE_QUAL { sb.push(te.s); sb.push_byte('.'); sb.push(te.s2) }
- elif k == TE_GENERIC:
-  if te.s.len > 0 { sb.push(te.s); sb.push_byte('.') }
-  sb.push(te.s2); sb.push_byte('<')
-  for i..te.b { if i > 0: sb.push(sep); fmt_te_ex(ctx, ctx.ids[te.a + i], sep, no_str, sb,view) }
+_prefix_array(ctx const *Ctx,id uint) bool:
+ if id==NO||ctx.tys[id].kind!=TE_ARRAY: return false
+ while id!=NO&&ctx.tys[id].kind==TE_ARRAY: id=ctx.tys[id].a
+ id!=NO&&!(ctx.tys[id].kind in TE_NAMED,TE_QUAL,TE_GENERIC)
+fmt_te_ex(ctx const *Ctx,tid uint,sep,no_str str,sb *Buf,view ?*doc_sigs_errors.Cursor=none) uses alloc:
+ if tid==NO {sb.push(no_str);return}
+ te=ctx.tys[tid];k=te.kind
+ if k==TE_VOID: sb.push("void")
+ elif k==TE_NAMED: sb.push(te.s)
+ elif k==TE_QUAL {sb.push(te.s);sb.push_byte('.');sb.push(te.s2)}
+ elif k==TE_GENERIC:
+  if te.s.len > 0 {sb.push(te.s);sb.push_byte('.')}
+  sb.push(te.s2);sb.push_byte('<')
+  for i..te.b {if i > 0: sb.push(sep);fmt_te_ex(ctx,ctx.ids[te.a+i],sep,no_str,sb,view)}
   sb.push_byte('>')
- elif k == TE_PTR { sb.push(if te.flag: "const *" else: "*"); fmt_te_ex(ctx, te.a, sep, no_str, sb,view) }
- elif k == TE_SLICE { sb.push(if te.flag: "const []" else: "[]"); fmt_te_ex(ctx, te.a, sep, no_str, sb,view) }
- elif k == TE_OPT { sb.push_byte('?'); fmt_te_ex(ctx, te.a, sep, no_str, sb,view) }
- elif k == TE_ARRAY:
-  pre = _prefix_array(ctx, tid)
-  if !pre: fmt_te_ex(ctx, te.a, sep, no_str, sb,view)
+ elif k==TE_PTR {sb.push(if te.flag: "const *" else: "*");fmt_te_ex(ctx,te.a,sep,no_str,sb,view)}
+ elif k==TE_SLICE {sb.push(if te.flag: "const []" else: "[]");fmt_te_ex(ctx,te.a,sep,no_str,sb,view)}
+ elif k==TE_OPT {sb.push_byte('?');fmt_te_ex(ctx,te.a,sep,no_str,sb,view)}
+ elif k==TE_ARRAY:
+  pre=_prefix_array(ctx,tid)
+  if !pre: fmt_te_ex(ctx,te.a,sep,no_str,sb,view)
   sb.push_byte('[')
-  if te.c > 0: doc_expr.write(ctx, te.c - 1, 0, sb)
-  elif te.flag { sb.push(te.s); if te.s2.len > 0 { sb.push_byte('.'); sb.push(te.s2) } }
+  if te.c > 0: doc_expr.write(ctx,te.c - 1,0,sb)
+  elif te.flag {sb.push(te.s);if te.s2.len > 0 {sb.push_byte('.');sb.push(te.s2)}}
   else: sb.push_u64(te.b)
-  sb.push_byte(']'); if pre: fmt_te_ex(ctx, te.a, sep, no_str, sb,view)
- elif k == TE_FNPTR || k == TE_CLOSURE:
-  sb.push(if k == TE_FNPTR: "fn(" elif te.flag: "OwnedFn(" else: "Fn(")
-  for i..te.b { if i > 0: sb.push(sep); fmt_te_ex(ctx, ctx.ids[te.a + i], sep, no_str, sb,view) }
+  sb.push_byte(']');if pre: fmt_te_ex(ctx,te.a,sep,no_str,sb,view)
+ elif k==TE_FNPTR||k==TE_CLOSURE:
+  sb.push(if k==TE_FNPTR: "fn(" elif te.flag: "OwnedFn(" else: "Fn(")
+  for i..te.b {if i > 0: sb.push(sep);fmt_te_ex(ctx,ctx.ids[te.a+i],sep,no_str,sb,view)}
   sb.push_byte(')')
   if te.c!=NO:
    group=_ast_callable_ret(ctx,te.c,te.error_contract!=0||(k==TE_CLOSURE&&te.s.len>0))
@@ -183,8 +183,11 @@ fmt_te_ex(ctx const *Ctx, tid uint, sep, no_str str, sb *Buf,view ?*doc_sigs_err
    fmt_te_ex(ctx,te.c,sep,no_str,sb,view)
    if group: sb.push_byte(')')
   if te.error_contract!=0: _fmt_callable_errors(ctx,te.error_contract,sep,no_str,sb,view)
-  if k == TE_CLOSURE && te.s.len > 0 { sb.push(" uses "); sb.push(te.s) }
- elif k == TE_TUPLE { sb.push_byte('('); for i..te.b { if i > 0: sb.push(sep); fmt_te_ex(ctx, ctx.ids[te.a + i], sep, no_str, sb,view) }; sb.push_byte(')') }
+  if k==TE_CLOSURE&&te.s.len > 0 {sb.push(" uses ");sb.push(te.s)}
+ elif k==TE_TUPLE:
+  sb.push_byte('(')
+  for i..te.b {if i>0: sb.push(sep);fmt_te_ex(ctx,ctx.ids[te.a+i],sep,no_str,sb,view)}
+  sb.push_byte(')')
 
 _ast_callable_ret(ctx const *Ctx,id uint,outer_suffix bool) bool:
  cur=id
@@ -198,13 +201,13 @@ _fmt_callable_errors(ctx const *Ctx,source word,sep,no_str str,sb *Buf,view ?*do
  if !ec.closed: return
  if c=view:
   if doc_sigs_errors.resolved(ctx,c,ec.add_s,ec.add_n,ec.sub_s,ec.sub_n,sb): return
- if ec.add_n==0 && ec.sub_n==0: sb.push("{}")
+ if ec.add_n==0&&ec.sub_n==0: sb.push("{}")
  for i..ec.add_n:
   if i>0: sb.push_byte('|')
-  slot=ec.add_s+i; sb.push(ctx.strs[slot]); t=err_syntax.ty(ctx,slot)
+  slot=ec.add_s+i;sb.push(ctx.strs[slot]);t=err_syntax.ty(ctx,slot)
   if t!=NO:
-   sb.push_byte('('); fmt_te_ex(ctx,t,sep,no_str,sb,view); sb.push_byte(')')
- for i..ec.sub_n { sb.push_byte('-'); sb.push(ctx.strs[ec.sub_s+i]) }
+   sb.push_byte('(');fmt_te_ex(ctx,t,sep,no_str,sb,view);sb.push_byte(')')
+ for i..ec.sub_n {sb.push_byte('-');sb.push(ctx.strs[ec.sub_s+i])}
 
 fmt_te_to(ctx const *Ctx,tid uint,sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
  if ctx.has_callable_type:
@@ -213,56 +216,58 @@ fmt_te_to(ctx const *Ctx,tid uint,sb *Buf,al ?const *find.ErrAliases=none) uses 
    return fmt_te_ex(ctx,tid,", ","void",sb,&c)
  fmt_te_ex(ctx,tid,", ","void",sb)
 
-pkg push_cval(sm *Sema, ci ConstInfo, sb *Buf) uses alloc:
- if ci.ty == T_STR: doc.push_str_lit(sm.strs[ci.val], sb)
+pkg push_cval(sm *Sema,ci ConstInfo,sb *Buf) uses alloc:
+ if ci.ty==T_STR: doc.push_str_lit(sm.strs[ci.val],sb)
  elif ci.is_float: sb.push(ci.ftxt)
- elif ci.ty == T_BOOL: sb.push(if ci.val != 0: "true" else: "false")
+ elif ci.ty==T_BOOL: sb.push(if ci.val!=0: "true" else: "false")
  elif sm.is_signed(ci.ty): sb.push_i64(ci.val as int)
  else: sb.push_u64(ci.val)
 
-fmt_decl_sig_to(sm *Sema, mi uint, dl Decl, layout, incl_gen bool, sb *Buf) bool uses alloc mem:
- _fmt_decl_ex(sm, mi, dl, layout, incl_gen, false, sb)
+fmt_decl_sig_to(sm *Sema,mi uint,dl Decl,layout,incl_gen bool,sb *Buf) bool uses alloc mem:
+ _fmt_decl_ex(sm,mi,dl,layout,incl_gen,false,sb)
 
 // A bare effect name after a callback's `uses` extends its effect list.
-_bare_effect(sb *Buf, name str) bool:
- if eff_bit(name) == 0: return false
- s = sb.as_str()
+_bare_effect(sb *Buf,name str) bool:
+ if eff_bit(name)==0: return false
+ s=sb.as_str()
  while true:
-  head, word = str.rsplit_once(s, " ") else return false
-  if eff_bit(word) == 0: return word == "uses"
-  s = head
+  head,word=str.rsplit_once(s," ") else return false
+  if eff_bit(word)==0: return word=="uses"
+  s=head
 
 // A bare [ after a field name can start an anonymous type or end a name group early.
-_field_type(sb *Buf, ty str, colon bool=false) uses alloc:
- if colon || str.starts_with(ty, "["): sb.push_byte(':')
- sb.push_byte(' '); sb.push(ty)
+_field_type(sb *Buf,ty str,colon bool=false) uses alloc:
+ if colon||str.starts_with(ty,"["): sb.push_byte(':')
+ sb.push_byte(' ');sb.push(ty)
 
-ast_field_type(ctx const *Ctx, ty uint, sb *Buf, colon bool=false,al ?const *find.ErrAliases=none) uses alloc:
- if colon || _prefix_array(ctx, ty) || ty!=NO && ctx.tys[ty].kind==TE_SLICE && !ctx.tys[ty].flag: sb.push_byte(':')
- sb.push_byte(' '); fmt_te_to(ctx, ty, sb,al)
+ast_field_type(ctx const *Ctx,ty uint,sb *Buf,colon bool=false,al ?const *find.ErrAliases=none) uses alloc:
+ if colon||_prefix_array(ctx,ty)||ty!=NO&&ctx.tys[ty].kind==TE_SLICE&&!ctx.tys[ty].flag: sb.push_byte(':')
+ sb.push_byte(' ');fmt_te_to(ctx,ty,sb,al)
 
-_param_type_sep(sb *Buf, name str, marker, prefix bool) uses alloc:
- if prefix || name == "use" && !marker: sb.push_byte(':')
+_param_type_sep(sb *Buf,name str,marker,prefix bool) uses alloc:
+ if prefix||name=="use"&&!marker: sb.push_byte(':')
  sb.push_byte(' ')
 
 // Externs keep names in the AST and checked types in tids.
-_sig_param(sm *Sema, ps, ast_start, i uint) FnParam:
+_sig_param(sm *Sema,ps,ast_start,i uint) FnParam:
  if ast_start==NO: return sm.fparams[ps+i]
  FnParam{name=sm.ctx.params[ast_start+i].name ty=sm.tids[ps+i] def_e=NO}
 
-_fmt_fparams(sm *Sema, ps, pn uint, show_use bool, sb *Buf, ast_start uint=NO) uses alloc mem:
+_fmt_fparams(sm *Sema,ps,pn uint,show_use bool,sb *Buf,ast_start uint=NO) uses alloc mem:
  sb.push_byte('(')
  for i..pn:
-  p = _sig_param(sm, ps, ast_start, i)
-  keep = i > 0 && !p.has_def && !p.use_fields && _bare_effect(sb, p.name)
+  p=_sig_param(sm,ps,ast_start,i)
+  keep=i > 0&&!p.has_def&&!p.use_fields&&_bare_effect(sb,p.name)
   if i > 0: sb.push(", ")
-  if show_use && p.use_fields: sb.push("use ")
+  if show_use&&p.use_fields: sb.push("use ")
   sb.push(p.name)
-  has_nx = i + 1 < pn
-  nx = if has_nx: _sig_param(sm, ps, ast_start, i+1) else: FnParam{}
-  same_nx = has_nx && !p.has_def && (!nx.has_def || p.ty == T_U64) && !(show_use && (p.use_fields || nx.use_fields)) && nx.ty == p.ty
-  if keep || !same_nx && (p.ty != T_U64 || (has_nx && !p.has_def)) { _param_type_sep(sb, p.name, show_use && p.use_fields, sm.prefix_array(p.ty)); sb.push(sm.fmt_ty(p.ty)) }
-  if p.has_def { sb.push(" = "); doc_expr.write(sm.ctx, p.def_e, 0, sb) }
+  has_nx=i+1 < pn
+  nx=if has_nx: _sig_param(sm,ps,ast_start,i+1) else: FnParam{}
+  same_nx=has_nx&&!p.has_def&&(!nx.has_def||p.ty==T_U64)&&!(show_use&&(p.use_fields||nx.use_fields))&&nx.ty==p.ty
+  if keep||!same_nx&&(p.ty!=T_U64||(has_nx&&!p.has_def)):
+   _param_type_sep(sb,p.name,show_use&&p.use_fields,sm.prefix_array(p.ty))
+   sb.push(sm.fmt_ty(p.ty))
+  if p.has_def {sb.push(" = ");doc_expr.write(sm.ctx,p.def_e,0,sb)}
  sb.push_byte(')')
 
 _qualified(ctx const *Ctx,id uint) bool:
@@ -272,7 +277,7 @@ _qualified(ctx const *Ctx,id uint) bool:
  if t.kind in TE_PTR,TE_SLICE,TE_OPT,TE_ARRAY: return _qualified(ctx,t.a)
  if t.kind in TE_VOID,TE_NAMED: return false
  if t.kind in TE_FNPTR,TE_CLOSURE: if _qualified(ctx,t.c): return true
- for i..t.b { if _qualified(ctx,ctx.ids[t.a+i]): return true }
+ for i..t.b {if _qualified(ctx,ctx.ids[t.a+i]): return true}
  false
 
 pkg field_type(sm *Sema,id,ty uint) str uses alloc mem:
@@ -281,166 +286,173 @@ pkg field_type(sm *Sema,id,ty uint) str uses alloc mem:
  fmt_te_to(sm.ctx,id,&b)
  sm.ctx.sp.take(&b)
 
-_te_eq(ctx const *Ctx, a, b uint) bool:
- if a == b: return true
- if a == NO || b == NO: return false
- ta = ctx.tys[a]; tb = ctx.tys[b]
- if ta.kind != tb.kind || ta.flag != tb.flag || ta.s != tb.s || ta.s2 != tb.s2: return false
- k = ta.kind
- if k in TE_VOID, TE_NAMED, TE_QUAL: return true
- if k in TE_PTR, TE_SLICE, TE_OPT: return _te_eq(ctx, ta.a, tb.a)
- if k == TE_ARRAY: return ta.b == tb.b && (ta.c == 0) == (tb.c == 0) && (ta.c == 0 || serve_inc_ast.same_expr(ctx, ctx, ta.c - 1, tb.c - 1)) && _te_eq(ctx, ta.a, tb.a)
- if ta.b != tb.b: return false
- if (k == TE_FNPTR || k == TE_CLOSURE) && !_te_eq(ctx, ta.c, tb.c): return false
- if ta.error_contract!=tb.error_contract && !_same_callable_errors(ctx,ta.error_contract,tb.error_contract): return false
- for i..ta.b { if !_te_eq(ctx, ctx.ids[ta.a + i], ctx.ids[tb.a + i]): return false }
+_te_eq(ctx const *Ctx,a,b uint) bool:
+ if a==b: return true
+ if a==NO||b==NO: return false
+ ta=ctx.tys[a];tb=ctx.tys[b]
+ if ta.kind!=tb.kind||ta.flag!=tb.flag||ta.s!=tb.s||ta.s2!=tb.s2: return false
+ k=ta.kind
+ if k in TE_VOID,TE_NAMED,TE_QUAL: return true
+ if k in TE_PTR,TE_SLICE,TE_OPT: return _te_eq(ctx,ta.a,tb.a)
+ if k==TE_ARRAY:
+  return (ta.b==tb.b&&(ta.c==0)==(tb.c==0)&&
+   (ta.c==0||serve_inc_ast.same_expr(ctx,ctx,ta.c-1,tb.c-1))&&_te_eq(ctx,ta.a,tb.a))
+ if ta.b!=tb.b: return false
+ if (k==TE_FNPTR||k==TE_CLOSURE)&&!_te_eq(ctx,ta.c,tb.c): return false
+ if ta.error_contract!=tb.error_contract&&!_same_callable_errors(ctx,ta.error_contract,tb.error_contract): return false
+ for i..ta.b {if !_te_eq(ctx,ctx.ids[ta.a+i],ctx.ids[tb.a+i]): return false}
  true
 
 _same_callable_errors(ctx const *Ctx,x,y word) bool:
- if x==0 || y==0: return false
- a=ctx.callable_errors[(x as uint)-1]; b=ctx.callable_errors[(y as uint)-1]
- if a.closed!=b.closed || a.add_n!=b.add_n || a.sub_n!=b.sub_n: return false
+ if x==0||y==0: return false
+ a=ctx.callable_errors[(x as uint)-1];b=ctx.callable_errors[(y as uint)-1]
+ if a.closed!=b.closed||a.add_n!=b.add_n||a.sub_n!=b.sub_n: return false
  for i..a.add_n:
-  s=a.add_s+i; t=b.add_s+i
-  if ctx.strs[s]!=ctx.strs[t] || !_te_eq(ctx,err_syntax.ty(ctx,s),err_syntax.ty(ctx,t)): return false
+  s=a.add_s+i;t=b.add_s+i
+  if ctx.strs[s]!=ctx.strs[t]||!_te_eq(ctx,err_syntax.ty(ctx,s),err_syntax.ty(ctx,t)): return false
  for i..a.sub_n: if ctx.strs[a.sub_s+i]!=ctx.strs[b.sub_s+i]: return false
  true
 
-_fmt_decl_ex(sm *Sema, mi uint, dl Decl, layout, incl_gen, only_pub bool, sb *Buf) bool uses alloc mem:
- k = dl.kind
- if k == DK_CONST:
-  if cid = sm.const_map.get(key_mi(&sm.ctx.sp, mi, dl.name)):
-   ci = sm.consts[cid]; sb.push("const "); sb.push(dl.name)
-   if ci.ty != T_U64 { sb.push_byte(':'); sb.push(sm.fmt_ty(ci.ty)) }
-   sb.push_byte('='); push_cval(sm, ci, sb); return true
-  if caid = sm.const_arr_map.get(key_mi(&sm.ctx.sp, mi, dl.name)):
-   sb.push("const "); sb.push(dl.name); sb.push_byte(' '); sb.push(sm.fmt_ty(sm.const_arrs[caid].ty)); return true
- elif k == DK_GLOBAL:
-  if gid = sm.glob_map.get(key_mi(&sm.ctx.sp, mi, dl.name)):
-   gt = sm.globals[gid].ty; sb.push("mut "); sb.push(dl.name)
-   if layout || gt != T_U64 { sb.push_byte(' '); sb.push(owned.fmt_result(sm,gt)) }
+_fmt_decl_ex(sm *Sema,mi uint,dl Decl,layout,incl_gen,only_pub bool,sb *Buf) bool uses alloc mem:
+ k=dl.kind
+ if k==DK_CONST:
+  if cid=sm.const_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
+   ci=sm.consts[cid];sb.push("const ");sb.push(dl.name)
+   if ci.ty!=T_U64 {sb.push_byte(':');sb.push(sm.fmt_ty(ci.ty))}
+   sb.push_byte('=');push_cval(sm,ci,sb);return true
+  if caid=sm.const_arr_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
+   sb.push("const ");sb.push(dl.name);sb.push_byte(' ');sb.push(sm.fmt_ty(sm.const_arrs[caid].ty));return true
+ elif k==DK_GLOBAL:
+  if gid=sm.glob_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
+   gt=sm.globals[gid].ty;sb.push("mut ");sb.push(dl.name)
+   if layout||gt!=T_U64 {sb.push_byte(' ');sb.push(owned.fmt_result(sm,gt))}
    return true
- elif k == DK_ERRALIAS:
-  if aid = sm.ealias_map.get(key_mi(&sm.ctx.sp, mi, dl.name)):
-   al = sm.ealiases[aid]; sb.push("type "); sb.push(dl.name); sb.push_byte('=')
+ elif k==DK_ERRALIAS:
+  if aid=sm.ealias_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
+   al=sm.ealiases[aid];sb.push("type ");sb.push(dl.name);sb.push_byte('=')
    err_payload.write_set(sm,al.s,al.n,sb)
    return true
- elif k == DK_EXTERN && incl_gen:
-  if xid = sm.ext_map.get(key_mi(&sm.ctx.sp, mi, dl.name)):
-   ex = sm.externs[xid]; sb.push("extern ")
-   if ex.link != ex.name { sb.push_byte('"'); sb.push(ex.link); sb.push("\" ") }
-   sb.push(ex.name); _fmt_fparams(sm, ex.par_s, ex.par_n, false, sb, ex.ast_par_s)
-   if ex.ret != T_VOID { sb.push_byte(' '); owned.result_to(sb,sm.fmt_ty(ex.ret)) }
-   if (ex.eff & EFF_ENF) != 0 { sb.push(" uses "); push_eff(sb, ex.eff, ' ') }
+ elif k==DK_EXTERN&&incl_gen:
+  if xid=sm.ext_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
+   ex=sm.externs[xid];sb.push("extern ")
+   if ex.link!=ex.name {sb.push_byte('"');sb.push(ex.link);sb.push("\" ")}
+   sb.push(ex.name);_fmt_fparams(sm,ex.par_s,ex.par_n,false,sb,ex.ast_par_s)
+   if ex.ret!=T_VOID {sb.push_byte(' ');owned.result_to(sb,sm.fmt_ty(ex.ret))}
+   if (ex.eff & EFF_ENF)!=0 {sb.push(" uses ");push_eff(sb,ex.eff,' ')}
    return true
- elif k == DK_STRUCT && dl.b == 0:
-  if sid = sm.struct_map.get(key_mi(&sm.ctx.sp, mi, dl.name)):
-   si = sm.structs[sid]
+ elif k==DK_STRUCT&&dl.b==0:
+  if sid=sm.struct_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
+   si=sm.structs[sid]
    if si.is_packed: sb.push("packed ")
-   sb.push("struct "); sb.push(si.name)
-   if layout { sb.push_byte('('); sb.push_u64(si.size); sb.push_byte('/'); sb.push_u64(si.align); sb.push_byte(')') }
-   sb.push(" {"); first = true; grouped_field=false
+   sb.push("struct ");sb.push(si.name)
+   if layout {sb.push_byte('(');sb.push_u64(si.size);sb.push_byte('/');sb.push_u64(si.align);sb.push_byte(')')}
+   sb.push(" {");first=true;grouped_field=false
    for i..si.f_n:
-    f = sm.sfields[si.f_s + i]; d=sm.ctx.fields[dl.c+i]
-    if only_pub && !d.is_public(): continue
+    f=sm.sfields[si.f_s+i];d=sm.ctx.fields[dl.c+i]
+    if only_pub&&!d.is_public(): continue
     colon=field_colon(d)
-    keep = colon || !first && !layout && _bare_effect(sb, f.name)
+    keep=colon||!first&&!layout&&_bare_effect(sb,f.name)
     if !first: sb.push(", ")
     if !grouped_field: _field_prefix(d,sb)
-    first = false; sb.push(f.name)
-    if layout { sb.push_byte('@'); sb.push_u64(f.off); sb.push_byte(' '); sb.push(field_type(sm,d.ty,f.ty)) }
+    first=false;sb.push(f.name)
+    if layout {sb.push_byte('@');sb.push_u64(f.off);sb.push_byte(' ');sb.push(field_type(sm,d.ty,f.ty))}
     else:
      ni=_next_field(sm.ctx,dl,i,only_pub)
-     grouped=ni<si.f_n && same_field_scope(sm.ctx.fields[dl.c+ni],d) && sm.sfields[si.f_s+ni].ty==f.ty
+     grouped=ni<si.f_n&&same_field_scope(sm.ctx.fields[dl.c+ni],d)&&sm.sfields[si.f_s+ni].ty==f.ty
      if grouped:
       next=sm.ctx.fields[dl.c+ni].ty
-      if d.ty!=next && (_qualified(sm.ctx,d.ty) || _qualified(sm.ctx,next)): grouped=_te_eq(sm.ctx,d.ty,next)
-     grouped_field=grouped && !keep
-     if keep || !grouped && (f.ty!=T_U64 || ni<si.f_n): _field_type(sb,field_type(sm,d.ty,f.ty),colon)
-   sb.push_byte('}'); return true
- elif k == DK_STRUCT && dl.b > 0 && incl_gen:
-  return fmt_ast_struct(sm.ctx, dl, only_pub, layout, sb)
+      if d.ty!=next&&(_qualified(sm.ctx,d.ty)||_qualified(sm.ctx,next)): grouped=_te_eq(sm.ctx,d.ty,next)
+     grouped_field=grouped&&!keep
+     if keep||!grouped&&(f.ty!=T_U64||ni<si.f_n): _field_type(sb,field_type(sm,d.ty,f.ty),colon)
+   sb.push_byte('}');return true
+ elif k==DK_STRUCT&&dl.b > 0&&incl_gen:
+  return fmt_ast_struct(sm.ctx,dl,only_pub,layout,sb)
  elif k==DK_ENUM&&dl.b>0&&incl_gen: return doc.fmt_ast_decl_to(sm.ctx,dl,only_pub,sb)
- elif k == DK_ENUM && dl.b == 0:
-  if eid = sm.enum_map.get(key_mi(&sm.ctx.sp, mi, dl.name)):
+ elif k==DK_ENUM&&dl.b==0:
+  if eid=sm.enum_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
    if dl.flag: sb.push("@non_exhaustive ")
-   ei = sm.enums[eid]; sb.push("enum "); sb.push(ei.name)
-   if ei.is_tagged && layout { sb.push_byte('('); sb.push_u64(ei.size); sb.push_byte('/'); sb.push_u64(ei.align); sb.push_byte(')') }
+   ei=sm.enums[eid];sb.push("enum ");sb.push(ei.name)
+   if ei.is_tagged&&layout:
+    sb.push_byte('(');sb.push_u64(ei.size);sb.push_byte('/')
+    sb.push_u64(ei.align);sb.push_byte(')')
    sb.push(": ")
    for i..ei.v_n:
     if i > 0: sb.push_byte(' ')
-    v = sm.evars[ei.v_s + i]; sb.push(v.name)
+    v=sm.evars[ei.v_s+i];sb.push(v.name)
     if v.f_n > 0:
      sb.push_byte('(')
      for j..v.f_n:
-      vf = sm.vfields[v.f_s + j]
-      keep = j > 0 && _bare_effect(sb, vf.name)
+      vf=sm.vfields[v.f_s+j]
+      keep=j > 0&&_bare_effect(sb,vf.name)
       if j > 0: sb.push(", ")
       sb.push(vf.name)
-      if keep || j + 1 == v.f_n || sm.vfields[v.f_s + j + 1].ty != vf.ty: _field_type(sb, sm.fmt_ty(vf.ty))
+      if keep||j+1==v.f_n||sm.vfields[v.f_s+j+1].ty!=vf.ty: _field_type(sb,sm.fmt_ty(vf.ty))
      sb.push_byte(')')
    return true
- elif k == DK_IFACE:
-  if iid = sm.iface_map.get(key_mi(&sm.ctx.sp, mi, dl.name)):
-   inf = sm.ifaces[iid]; sb.push("iface "); sb.push(inf.name)
+ elif k==DK_IFACE:
+  if iid=sm.iface_map.get(key_mi(&sm.ctx.sp,mi,dl.name)):
+   inf=sm.ifaces[iid];sb.push("iface ");sb.push(inf.name)
    if inf.im_n > 0:
     sb.push(": ")
     for i..inf.im_n:
      if i > 0: sb.push("; ")
-     im = sm.imethods[inf.im_s + i]; sb.push(im.name); _fmt_fparams(sm, im.par_s, im.par_n, false, sb)
-     if im.ret != T_VOID { sb.push_byte(' '); owned.result_to(sb,sm.fmt_ty(im.ret)) }
-     if (im.eff & EFF_ENF) != 0 { sb.push(" uses "); push_eff(sb, im.eff, ' ') }
+     im=sm.imethods[inf.im_s+i];sb.push(im.name);_fmt_fparams(sm,im.par_s,im.par_n,false,sb)
+     if im.ret!=T_VOID {sb.push_byte(' ');owned.result_to(sb,sm.fmt_ty(im.ret))}
+     if (im.eff & EFF_ENF)!=0 {sb.push(" uses ");push_eff(sb,im.eff,' ')}
    return true
  false
 
-push_targs(ctx const *Ctx, s, n uint, sb *Buf) uses alloc:
- if n == 0: return
+push_targs(ctx const *Ctx,s,n uint,sb *Buf) uses alloc:
+ if n==0: return
  sb.push_byte('<')
- for i..n { if i > 0: sb.push(", "); sb.push(ctx.strs[s + i]) }
+ for i..n {if i > 0: sb.push(", ");sb.push(ctx.strs[s+i])}
  sb.push_byte('>')
 
-push_trust_tag(tm uint, sb *Buf) uses alloc:
- if (tm & 2) != 0: sb.push(" [trust arena]")
- elif (tm & 1) != 0: sb.push(" [trust]")
+push_trust_tag(tm uint,sb *Buf) uses alloc:
+ if (tm & 2)!=0: sb.push(" [trust arena]")
+ elif (tm & 1)!=0: sb.push(" [trust]")
 
-fmt_fn_sig_to(sm *Sema, f FnInfo, sb *Buf, contracts bool=false) uses alloc mem:
- if f.recv != NO { sb.push(sm.recv_name(f.recv)); sb.push_byte('.') }
- sb.push(f.name); _fmt_fparams(sm, f.par_s, f.par_n, true, sb)
+fmt_fn_sig_to(sm *Sema,f FnInfo,sb *Buf,contracts bool=false) uses alloc mem:
+ if f.recv!=NO {sb.push(sm.recv_name(f.recv));sb.push_byte('.')}
+ sb.push(f.name);_fmt_fparams(sm,f.par_s,f.par_n,true,sb)
  push_result(sm,f,if f.is_priv: f.inf_eff else: f.decl_eff,sb)
  if contracts: doc.push_contracts(sm.ctx,f.req_s,f.req_n,f.ens_s,f.ens_n,sb)
- if f.has_trust: push_trust_tag(if f.has_arena_trust: 3 else: 1, sb)
+ if f.has_trust: push_trust_tag(if f.has_arena_trust: 3 else: 1,sb)
 
-pkg push_result(sm *Sema, f FnInfo, eff uint, sb *Buf) uses alloc mem:
- if f.ret != T_VOID { sb.push_byte(' '); owned.result_to(sb,owned.fmt_result(sm,f.ret)) }
- if f.err_n > 0 { sb.push_byte('!'); err_payload.write_set(sm,f.err_s,f.err_n,sb) }
+pkg push_result(sm *Sema,f FnInfo,eff uint,sb *Buf) uses alloc mem:
+ if f.ret!=T_VOID {sb.push_byte(' ');owned.result_to(sb,owned.fmt_result(sm,f.ret))}
+ if f.err_n > 0 {sb.push_byte('!');err_payload.write_set(sm,f.err_s,f.err_n,sb)}
  elif f.fallible: sb.push_byte('!')
- if (eff & EFF_ENF) != 0 { sb.push(" uses "); push_eff(sb, eff, ' ') }
+ if (eff & EFF_ENF)!=0 {sb.push(" uses ");push_eff(sb,eff,' ')}
 
-fmt_ast_params_ex(ctx const *Ctx, ps, pn uint, keep_uint, show_use, skip_no bool, sep, no_str str, sb *Buf) uses alloc:
+fmt_ast_params_ex(ctx const *Ctx,ps,pn uint,keep_uint,show_use,skip_no bool,sep,no_str str,sb *Buf) uses alloc:
  sb.push_byte('(')
  for i..pn:
   if i > 0: sb.push(", ")
-  p = ctx.params[ps + i]
-  if show_use && p.use_fields: sb.push("use ")
+  p=ctx.params[ps+i]
+  if show_use&&p.use_fields: sb.push("use ")
   sb.push(p.name)
-  if (!skip_no || p.ty != NO) && (keep_uint || !is_uint_te(ctx, p.ty)) { _param_type_sep(sb, p.name, show_use && p.use_fields, _prefix_array(ctx, p.ty)); fmt_te_ex(ctx, p.ty, sep, no_str, sb) }
-  if p.def_e != NO { sb.push(" = "); doc_expr.write(ctx, p.def_e, 0, sb) }
+  if (!skip_no||p.ty!=NO)&&(keep_uint||!is_uint_te(ctx,p.ty)):
+   _param_type_sep(sb,p.name,show_use&&p.use_fields,_prefix_array(ctx,p.ty))
+   fmt_te_ex(ctx,p.ty,sep,no_str,sb)
+  if p.def_e!=NO {sb.push(" = ");doc_expr.write(ctx,p.def_e,0,sb)}
  sb.push_byte(')')
 
-fmt_ast_params(ctx const *Ctx, ps, pn uint, keep_uint bool, sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
+fmt_ast_params(ctx const *Ctx,ps,pn uint,keep_uint bool,sb *Buf,al ?const *find.ErrAliases=none) uses alloc:
  sb.push_byte('(')
  for i..pn:
-  p = ctx.params[ps + i]
-  keep = i > 0 && p.def_e == NO && !p.use_fields && _bare_effect(sb, p.name)
+  p=ctx.params[ps+i]
+  keep=i > 0&&p.def_e==NO&&!p.use_fields&&_bare_effect(sb,p.name)
   if i > 0: sb.push(", ")
   if p.use_fields: sb.push("use ")
   sb.push(p.name)
-  has_nx = i + 1 < pn
-  nx_def = has_nx && ctx.params[ps + i + 1].def_e != NO
-  same_nx = has_nx && p.def_e == NO && (!nx_def || is_uint_te(ctx, p.ty)) && !p.use_fields && !ctx.params[ps + i + 1].use_fields && _te_eq(ctx, p.ty, ctx.params[ps + i + 1].ty)
-  if keep || !same_nx && (keep_uint || !is_uint_te(ctx, p.ty) || (has_nx && p.def_e == NO)):
-   _param_type_sep(sb,p.name,p.use_fields,_prefix_array(ctx,p.ty)); fmt_te_to(ctx,p.ty,sb,al)
-  if p.def_e != NO { sb.push(" = "); doc_expr.write(ctx, p.def_e, 0, sb) }
+  has_nx=i+1 < pn
+  nx_def=has_nx&&ctx.params[ps+i+1].def_e!=NO
+  same_nx=(has_nx&&p.def_e==NO&&(!nx_def||is_uint_te(ctx,p.ty))&&
+   !p.use_fields&&!ctx.params[ps+i+1].use_fields&&_te_eq(ctx,p.ty,ctx.params[ps+i+1].ty))
+  if keep||!same_nx&&(keep_uint||!is_uint_te(ctx,p.ty)||(has_nx&&p.def_e==NO)):
+   _param_type_sep(sb,p.name,p.use_fields,_prefix_array(ctx,p.ty));fmt_te_to(ctx,p.ty,sb,al)
+  if p.def_e!=NO {sb.push(" = ");doc_expr.write(ctx,p.def_e,0,sb)}
  sb.push_byte(')')
 
 pkg field_json_scope(f Field,sb *Buf):
@@ -452,33 +464,36 @@ _field_prefix(f Field,sb *Buf) uses alloc:
  if f.readonly: sb.push("readonly ")
 
 // Disambiguate a modified field from a field named `pkg` or `readonly`.
-pkg field_colon(f Field) bool: (f.is_pkg || f.readonly) && (is_upper(f.name) || is_scalar_name(f.name))
-pkg same_field_scope(nx,f Field) bool: nx.is_pkg==f.is_pkg && nx.readonly==f.readonly && !field_colon(nx)
+pkg field_colon(f Field) bool: (f.is_pkg||f.readonly)&&(is_upper(f.name)||is_scalar_name(f.name))
+pkg same_field_scope(nx,f Field) bool: nx.is_pkg==f.is_pkg&&nx.readonly==f.readonly&&!field_colon(nx)
 
 _next_field(ctx const *Ctx,dl Decl,i uint,only_pub bool) uint:
  i++
- while i<dl.d && only_pub && !ctx.fields[dl.c+i].is_public(): i++
+ while i<dl.d&&only_pub&&!ctx.fields[dl.c+i].is_public(): i++
  i
 
-fmt_ast_struct(ctx const *Ctx, dl Decl, only_pub, keep_uint bool, sb *Buf,al ?const *find.ErrAliases=none) bool uses alloc:
+fmt_ast_struct(ctx const *Ctx,dl Decl,only_pub,keep_uint bool,sb *Buf,al ?const *find.ErrAliases=none) bool uses alloc:
  if dl.flag: sb.push("packed ")
- sb.push("struct "); sb.push(dl.name); push_targs(ctx, dl.a, dl.b, sb); sb.push(" {"); first = true; grouped_field=false
+ sb.push("struct ");sb.push(dl.name);push_targs(ctx,dl.a,dl.b,sb);sb.push(" {");first=true;grouped_field=false
  for i..dl.d:
-  fl = ctx.fields[dl.c + i]
-  if only_pub && !fl.is_public(): continue
+  fl=ctx.fields[dl.c+i]
+  if only_pub&&!fl.is_public(): continue
   colon=field_colon(fl)
-  keep = colon || !first && _bare_effect(sb, fl.name)
+  keep=colon||!first&&_bare_effect(sb,fl.name)
   if !first: sb.push(", ")
   if !grouped_field: _field_prefix(fl,sb)
-  first = false; sb.push(fl.name)
+  first=false;sb.push(fl.name)
   ni=_next_field(ctx,dl,i,only_pub)
-  grouped=ni<dl.d && same_field_scope(ctx.fields[dl.c+ni],fl) && _te_eq(ctx,fl.ty,ctx.fields[dl.c+ni].ty)
-  grouped_field=grouped && !keep
-  if keep || !grouped && (keep_uint || !is_uint_te(ctx,fl.ty) || ni<dl.d): ast_field_type(ctx,fl.ty,sb,colon,al)
- sb.push_byte('}'); true
+  grouped=ni<dl.d&&same_field_scope(ctx.fields[dl.c+ni],fl)&&_te_eq(ctx,fl.ty,ctx.fields[dl.c+ni].ty)
+  grouped_field=grouped&&!keep
+  if keep||!grouped&&(keep_uint||!is_uint_te(ctx,fl.ty)||ni<dl.d): ast_field_type(ctx,fl.ty,sb,colon,al)
+ sb.push_byte('}');true
 
 // --- JSON formatters (checked) ---
 
-jline(sb *Buf, ln uint, show bool) uses alloc { if show && ln > 0 { sb.push(",\"line\":"); sb.push_u64(ln) } }
-j_uses(sb *Buf, eff uint) uses alloc { if (eff & EFF_ENF) != 0 { sb.push(",\"uses\":["); sigs_effects.push(sb, eff, ',', true); sb.push_byte(']') } }
-j_open(sb *Buf, st *bool, key str) uses alloc { if !(*st) { sb.push(",\""); sb.push(key); sb.push("\":["); *st = true } else: sb.push_byte(',') }
+jline(sb *Buf,ln uint,show bool) uses alloc {if show&&ln > 0 {sb.push(",\"line\":");sb.push_u64(ln)}}
+j_uses(sb *Buf,eff uint) uses alloc:
+ if (eff & EFF_ENF)!=0 {sb.push(",\"uses\":[");sigs_effects.push(sb,eff,',',true);sb.push_byte(']')}
+j_open(sb *Buf,st *bool,key str) uses alloc:
+ if !(*st) {sb.push(",\"");sb.push(key);sb.push("\":[");*st=true}
+ else: sb.push_byte(',')

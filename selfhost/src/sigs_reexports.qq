@@ -2,7 +2,7 @@
 
 import ast.*
 
-pkg push(ctx *Ctx,m Mod,opts sigs.SigsOpts,sb *Buf) uses alloc:
+pkg push(ctx const *Ctx,m Mod,opts sigs.SigsOpts,sb *Buf) uses alloc:
  opened=false
  for i in m.imp_s..m.imp_s+m.imp_n:
   imp=ctx.imports[i]
