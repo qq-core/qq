@@ -59,7 +59,9 @@ _needs_quote(s str) bool:
  if s.len==0||s[0]==' '||s[s.len - 1]==' '||s=="..."||str.starts_with(s,"... "): return true
  if s in "~","null","Null","NULL","true","True","TRUE","false","False","FALSE": return true
  first=s[0]
- if yi.numeric_start(first)&&(yi.parse_int(s,10,true)!=none||yi.parse_f64(s)!=none): return true
+ if yi.numeric_start(first):
+  integer=yi.parse_int(s) !overflow: return true
+  if integer!=none||yi.float_token(s)!=none: return true
  if s.len>=3&&first=='0'&&(s[1]=='x'||s[1]=='o'): return true
  if yi.reserved_start(first)||first in '-','[','{','#','&','*','|','>','\'','"','?',':': return true
  for i,c in s:

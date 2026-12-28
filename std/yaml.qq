@@ -182,12 +182,11 @@ _classify(d *Doc,s str) uint!bad_yaml uses alloc:
  if s in "true","True","TRUE": return d._new_node(Kind.bool_,1)?
  if s in "false","False","FALSE": return d._new_node(Kind.bool_,0)?
  if yi.numeric_start(s[0]):
-  if s.len>=3&&s[0]=='0'&&s[1]=='x':
-   if iv=yi.parse_int(s[2..],16,false): return d._new_node(Kind.int_,iv as uint)?
-  if s.len>=3&&s[0]=='0'&&s[1]=='o':
-   if iv=yi.parse_int(s[2..],8,false): return d._new_node(Kind.int_,iv as uint)?
-  if iv=yi.parse_int(s,10,true): return d._new_node(Kind.int_,iv as uint)?
-  if fv=yi.parse_f64(s): return d._new_node(Kind.float_,math.f64_bits(fv))?
+  iv=yi.parse_int(s) !overflow: fail bad_yaml
+  if v=iv: return d._new_node(Kind.int_,v as uint)?
+  if token=yi.float_token(s):
+   fv=yi.float_value(s,token) else fail bad_yaml
+   return d._new_node(Kind.float_,math.f64_bits(fv))?
  off,ln=d._intern(s);d._new_node(Kind.str_,off,ln)?
 _P._flow_ws()!bad_yaml: yi.flow_ws(src,&pos,flow_margin)?
 _P._flow_key(d *Doc,depth uint) (uint,uint)!bad_yaml uses alloc:
@@ -428,6 +427,7 @@ _P._document(d *Doc) uint!bad_yaml uses alloc:
  d._new_node(Kind.null)?
 /// Parses one YAML 1.2 Core Schema document. A `%YAML 1.2` directive requires a `---` document start.
 /// Omitted block map keys before a colon are represented by empty strings.
+/// Plain integers must fit `int`. Plain finite floats round to `f64` and reject overflow.
 /// Rejects tabs in indentation, bad dedent, duplicate keys, cyclic/bomb aliases, and depth > `max_depth`.
 parse(src str,max_depth uint=64,max_map_entries uint=_MAX_NODES) Doc!bad_yaml uses alloc:
  if src.len>_MAX_INPUT_BYTES: fail bad_yaml

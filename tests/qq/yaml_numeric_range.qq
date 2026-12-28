@@ -1,0 +1,65 @@
+import std/math
+import std/str
+import std/yaml
+
+_parse_bits(src str) uint!bad_yaml uses alloc:
+ d=yaml.parse(src)?
+ v=d.as_f64(d.root()) else fail bad_yaml
+ math.f64_bits(v)
+
+_check_quoted(src str)!bad_yaml|limit uses alloc:
+ expected=f"\"{src}\""
+ d=yaml.parse(expected.as_str())?
+ text=d.to_yaml()?
+ assert(text.as_str()==expected.as_str())
+ again=yaml.parse(text.as_str())?
+ assert(again.as_str(again.root())==src)
+
+test "YAML rejects plain numeric values outside the native range":
+ for src in [
+  "9223372036854775808","+9223372036854775808","-9223372036854775809",
+  "0x8000000000000000","0o1000000000000000000000","1.7976931348623159e308","-1e99999999999999999999",
+  "[true, 1e309]","threshold: 100000000000000000000"
+ ]:
+  _=yaml.parse(src) !bad_yaml: continue
+  assert(false)
+
+test "YAML resolves the full spelling before checking numeric range":
+ for src in ["9223372036854775807","0x7fffffffffffffff","0o777777777777777777777"]:
+  d=yaml.parse(src)?
+  assert(d.as_int(d.root())==9223372036854775807)
+ d=yaml.parse("-9223372036854775808")?
+ assert(d.as_int(d.root())==-9223372036854775808)
+ assert(_parse_bits("9223372036854775808e0")?==0x43e0_0000_0000_0000)
+ assert(_parse_bits("1.7976931348623157e308")?==0x7fef_ffff_ffff_ffff)
+ assert(_parse_bits("-1e-99999")?==0x8000_0000_0000_0000)
+ assert(_parse_bits("+.INF")?==0x7ff0_0000_0000_0000)
+ assert(_parse_bits("-.Inf")?==0xfff0_0000_0000_0000)
+ nan=yaml.parse(".NaN")?
+ assert(math.is_nan(nan.as_f64(nan.root()) ??0.0))
+ for src in ["0x8000000000000000g","9223372036854775808e+","-9223372036854775809suffix","+0x10","+.nan",".InF","1e-"]:
+  label=yaml.parse(src)?
+  assert(label.as_str(label.root())==src)
+
+test "YAML long decimals use the same rounding as short decimals":
+ lead=str.buf_new();lead.push("-.5")
+ trail=str.buf_new();trail.push("+12.e+")
+ cancel=str.buf_new();cancel.push_byte('1')
+ for _..512:
+  lead.push_byte('0');trail.push_byte('0');cancel.push_byte('0')
+ trail.push_byte('2');cancel.push("e-512")
+ assert(_parse_bits(lead.as_str())?==0xbfe0_0000_0000_0000)
+ assert(_parse_bits(trail.as_str())?==math.f64_bits(1200.0))
+ assert(_parse_bits(cancel.as_str())?==0x3ff0_0000_0000_0000)
+ assert(_parse_bits("-0.")?==0x8000_0000_0000_0000)
+ midpoint=str.buf_new();midpoint.push("1.00000000000000011102230246251565404236316680908203125")
+ for _..770: midpoint.push_byte('0')
+ assert(_parse_bits(midpoint.as_str())?==0x3ff0_0000_0000_0000)
+ midpoint.push_byte('1')
+ assert(_parse_bits(midpoint.as_str())?==0x3ff0_0000_0000_0001)
+
+test "YAML writes quoted numeric strings without changing their type":
+ for src in ["9223372036854775808","0x8000000000000000","1e309","+.INF",".NaN"]: _check_quoted(src)?
+ long=str.buf_new();long.push(".5")
+ for _..128: long.push_byte('0')
+ _check_quoted(long.as_str())?

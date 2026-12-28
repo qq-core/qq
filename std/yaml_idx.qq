@@ -27,40 +27,85 @@ pkg hex_digit(c byte) ?uint:
  elif 'A' <=c <='F': (c - 'A'+10) as uint
  else: none
 
-pkg parse_int(s str,base uint,signed bool) ?int:
- if s.len==0: return none
- neg=signed&&s[0]=='-';i=if signed&&(neg||s[0]=='+'): 1 else: 0
- if i>=s.len: return none
- lim=if neg: 0x8000_0000_0000_0000 else: 0x7fff_ffff_ffff_ffff
- lq=lim/base;lr=lim%base;u=0
- while i < s.len:
-  d=hex_digit(s[i])?;if d>=base||u > lq||(u==lq&&d > lr): return none
-  u=u * base+d;i++
- (if neg: 0 - u else: u) as int
+pkg numeric_start(c byte) bool: str.is_digit(c)||c in '+','-','.'
 
-pkg parse_f64(s str) ?f64:
- if s in ".inf",".Inf",".INF","+.inf","+.Inf","+.INF": return math.inf()
- if s in "-.inf","-.Inf","-.INF": return -math.inf()
- if s in ".nan",".NaN",".NAN": return math.nan()
- if s.len==0||s.len > 120: return none
- neg=s[0]=='-';i=if neg||s[0]=='+': 1 else: 0
- if i>=s.len: return none
- tmp byte[128];k=0;has_de=false;idig=0;fdig=0
- if neg {tmp[k]='-';k++}
- if s[i]=='.' {tmp[k]='0';k++}
- while i < s.len&&'0' <=s[i] <='9' {tmp[k]=s[i];k++;i++;idig++}
- if i < s.len&&s[i]=='.':
-  has_de=true;tmp[k]='.';k++;i++
-  while i < s.len&&'0' <=s[i] <='9' {tmp[k]=s[i];k++;i++;fdig++}
-  if fdig==0 {tmp[k]='0';k++}
- if idig==0&&fdig==0: return none
- if i < s.len&&(s[i]=='e'||s[i]=='E'):
-  has_de=true;tmp[k]=s[i];k++;i++
-  if i < s.len&&(s[i]=='+'||s[i]=='-') {tmp[k]=s[i];k++;i++}
-  ed=0;while i < s.len&&'0' <=s[i] <='9' {tmp[k]=s[i];k++;i++;ed++}
-  if ed==0: return none
- if i!=s.len||!has_de: return none
- jx.parse_f64_str(tmp[..k])
+const _MAX_INT uint=0x7fff_ffff_ffff_ffff
+
+_parse_radix(s str,shift uint) ?int!overflow:
+ if s.len==0: return none
+ q=_MAX_INT>>shift;base=1<<shift;u=0
+ for i..s.len:
+  d=hex_digit(s[i])?;if d>=base: return none
+  if u>q:
+   for c in s[i+1..]:
+    tail=hex_digit(c)?;if tail>=base: return none
+   fail overflow
+  u=(u<<shift)|d
+ u as int
+
+// Report overflow only after the entire scalar matches an integer spelling.
+pkg parse_int(s str) ?int!overflow:
+ if s.len==0: return none
+ if s.len>=2&&s[0]=='0':
+  if s[1]=='x': return _parse_radix(s[2..],4)?
+  if s[1]=='o': return _parse_radix(s[2..],3)?
+ neg=s[0]=='-';start=(neg||s[0]=='+') as uint;digits=s[start..]
+ u=str.parse_u64_strict(digits) !badint:
+  if digits.len>=20&&_digits_end(digits,0)==digits.len: fail overflow
+  return none
+ if u>_MAX_INT+(neg as uint): fail overflow
+ (if neg: 0-u else: u) as int
+
+pkg enum FloatForm: decimal,insert_zero,pos_inf,neg_inf,nan
+pkg struct FloatToken: form FloatForm,zero_at uint
+
+_digits_end(s str,i uint) uint:
+ while i<s.len&&(s[i]-'0')<=9: i++
+ i
+
+// Classify syntax without rounding or applying the native range.
+pkg float_token(s str) ?FloatToken:
+ if s.len==0: return none
+ start=if s[0] in '+','-': 1 else: 0
+ if s.len-start==4&&s[start]=='.':
+  tail=s[start..]
+  if tail in ".inf",".Inf",".INF": return FloatToken{form=if s[0]=='-': FloatForm.neg_inf else: FloatForm.pos_inf}
+  if start==0&&tail in ".nan",".NaN",".NAN": return FloatToken{form=FloatForm.nan}
+ i=_digits_end(s,start);whole=i>start;zero_at=0
+ form=FloatForm.decimal
+ if i<s.len&&s[i]=='.':
+  point=i;i=_digits_end(s,i+1)
+  if !whole:
+   if i==point+1: return none
+   form=FloatForm.insert_zero;zero_at=point
+  elif i==point+1 {form=FloatForm.insert_zero;zero_at=i}
+ elif !whole||i==s.len: return none
+ if i<s.len&&(s[i]|0x20)=='e':
+  i++;if i<s.len&&s[i] in '+','-': i++
+  exp=i;i=_digits_end(s,i);if i==exp: return none
+ if i==s.len: FloatToken{=form zero_at} else: none
+
+_float_with_zero(s str,at uint) ?f64 uses alloc:
+ if at==s.len: return jx.parse_f64_str(s[..at-1])
+ tmp byte[128]
+ if s.len<tmp.len:
+  for i..at: tmp[i]=s[i]
+  tmp[at]='0'
+  for i in at..s.len: tmp[i+1]=s[i]
+  return jx.parse_f64_str(tmp[..s.len+1])
+ norm=str.buf_with_cap(s.len+1)
+ norm.push(s[..at]);norm.push_byte('0');norm.push(s[at..])
+ jx.parse_f64_str(norm.as_str())
+
+pkg float_value(s str,token FloatToken) ?f64 uses alloc:
+ match token.form:
+  .pos_inf: math.inf()
+  .neg_inf: -math.inf()
+  .nan: math.nan()
+  .decimal: jx.parse_f64_str(if s[0]=='+': s[1..] else: s)
+  .insert_zero:
+   plus=(s[0]=='+') as uint
+   _float_with_zero(s[plus..],token.zero_at-plus)
 
 /// Validates UTF-8 and YAML 1.2 printable character set (rejects raw NUL/C0/DEL/C1 except NEL, and U+FFFE/U+FFFF).
 pkg check_yaml_chars(s str) bool:
@@ -359,8 +404,6 @@ pkg parse_sq(s str,pos *uint,pool *Buf,min_ind uint) (uint,uint)!bad_yaml uses a
    if nl==0: pool.push_byte(' ') else: for _..nl: pool.push_byte('\n')
    lim=pool.len
  fail bad_yaml
-
-pkg numeric_start(c byte) bool: '0' <=c <='9'||c in '+','-','.'
 
 // A compact child begins on the dash's line after only indentation spaces.
 pkg compact_col(s str,dash,pos,col uint) uint!bad_yaml:
