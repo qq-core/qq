@@ -1,98 +1,7 @@
 /// Shared generic argument inference for functions, methods and enum constructors.
 
-import ast.*; import chk.*; import tys.*
-_unify_tp(sm *Sema, te_id, at, tp_s, tp_n uint, out *Vec<uint>):
- if at == NO || at == T_ERR: return
- te = sm.ctx.tys[te_id]; ty = sm.tys[at]
- if te.kind == TE_CLOSURE && te.flag:
-  sig = erased.signature(sm, at)
-  if sig==NO:
-   if ty.kind!=K_STRUCT: return
-   fid=owned.invoke(sm,ty.a)
-   if fid==NO: return
-   f=sm.fns[fid]
-   for i..te.b:
-    if i>=f.par_n: break
-    _unify_tp(sm,sm.ctx.ids[te.a+i],sm.fparams[f.par_s+i].ty,tp_s,tp_n,out)
-   if te.c!=NO && f.ret!=T_VOID: _unify_tp(sm,te.c,f.ret,tp_s,tp_n,out)
-   return
-  ty=sm.tys[sig]
- if te.kind == TE_NAMED:
-  for i..tp_n { if sm.ctx.strs[tp_s + i] == te.s && out[i] == NO { out[i] = at } }
- elif te.kind == TE_PTR && ty.kind == K_PTR: _unify_tp(sm, te.a, ty.a, tp_s, tp_n, out)
- elif te.kind==TE_SLICE:
-  if ty.kind in K_SLICE,K_ARRAY: _unify_tp(sm,te.a,ty.a,tp_s,tp_n,out)
-  elif at in T_STR,T_BYTES: _unify_tp(sm,te.a,T_U8,tp_s,tp_n,out)
-  elif te.flag { vb=sm.vec_buf_elem(at); if vb!=NO: _unify_tp(sm,te.a,vb,tp_s,tp_n,out) }
- elif te.kind == TE_OPT && ty.kind == K_OPT: _unify_tp(sm, te.a, ty.a, tp_s, tp_n, out)
- elif te.kind == TE_ARRAY && ty.kind == K_ARRAY: _unify_tp(sm, te.a, ty.a, tp_s, tp_n, out)
- elif (te.kind == TE_FNPTR && ty.kind == K_FNPTR) || (te.kind == TE_CLOSURE && (ty.kind == K_CLOSURE || (!te.flag && ty.kind == K_FNPTR))):
-  n = if te.b < ty.b: te.b else: ty.b
-  for i..n: _unify_tp(sm, sm.ctx.ids[te.a + i], sm.tids[ty.a + i], tp_s, tp_n, out)
-  if te.c != NO: _unify_tp(sm, te.c, if ty.kind == K_CLOSURE: clos_ret(ty) else: ty.c, tp_s, tp_n, out)
-  if te.error_contract!=0: _unify_callable_errors(sm,te.error_contract,at,tp_s,tp_n,out)
- elif te.kind == TE_GENERIC && ty.kind == K_STRUCT:
-  si = sm.structs[ty.a]
-  if si.is_mono && si.orig_name == te.s2:
-   n = if te.b < si.orig_n: te.b else: si.orig_n
-   for i..n: _unify_tp(sm, sm.ctx.ids[te.a + i], sm.tids[si.orig_s + i], tp_s, tp_n, out)
- elif te.kind == TE_GENERIC && ty.kind == K_ENUM:
-  ei = sm.enums[ty.a]
-  if ei.is_mono && ei.orig_name == te.s2:
-   n = if te.b < ei.orig_n: te.b else: ei.orig_n
-   for i..n: _unify_tp(sm, sm.ctx.ids[te.a + i], sm.tids[ei.orig_s + i], tp_s, tp_n, out)
- elif te.kind == TE_TUPLE && ty.kind == K_STRUCT:
-  si = sm.structs[ty.a]
-  if str.starts_with(si.name, "__tup$") && te.b == si.f_n:
-   for i..te.b: _unify_tp(sm, sm.ctx.ids[te.a + i], sm.sfields[si.f_s + i].ty, tp_s, tp_n, out)
-
-_unify_callable_errors(sm *Sema,source word,at,tp_s,tp_n uint,out *Vec<uint>):
- schema=if sm.tys[at].kind==K_STRUCT: erased.contract(sm,at) else: borrowed_call.contract(sm,at)
- actual=schema else return
- if !actual.closed: return
- ctx=sm.ctx; pattern=ctx.callable_errors[(source as uint)-1]
- for i..pattern.add_n:
-  slot=pattern.add_s+i
-  te=err_syntax.ty(ctx,slot)
-  if te==NO: continue
-  ty=err_payload.named(sm,actual.start,actual.n,ctx.strs[slot])
-  _unify_tp(sm,te,ty,tp_s,tp_n,out)
-
-_try_subst_hint(fc *FnCtx, te_id, tp_s, tp_n uint, targs *Vec<uint>, fi, ln, col uint) uint uses alloc mem io:
- sm = fc.sm; te = sm.ctx.tys[te_id]
- if te.kind == TE_NAMED:
-  for i..tp_n:
-   if sm.ctx.strs[tp_s + i] == te.s: return if targs[i] != NO: targs[i] else: T_ERR
-  return mono.resolve_ty(sm, fc.module, te_id, fc.sub_s, fc.sub_n, fi, ln, col, false)
- if te.kind == TE_PTR:
-  it = _try_subst_hint(fc, te.a, tp_s, tp_n, targs, fi, ln, col)
-  return if it == T_ERR: T_ERR else: sm.mk_ptr(te.flag, it)
- if te.kind == TE_SLICE:
-  it = _try_subst_hint(fc, te.a, tp_s, tp_n, targs, fi, ln, col)
-  return if it == T_ERR: T_ERR else: sm.mk_slice(it, te.flag)
- if te.kind == TE_OPT:
-  it = _try_subst_hint(fc, te.a, tp_s, tp_n, targs, fi, ln, col)
-  return if it == T_ERR: T_ERR else: sm.mk_opt(it)
- if te.kind == TE_TUPLE:
-  es = vec.with_cap<uint>(te.b)
-  for i..te.b:
-   et = _try_subst_hint(fc, sm.ctx.ids[te.a + i], tp_s, tp_n, targs, fi, ln, col)
-   if et == T_ERR { es.close(); return T_ERR }
-   es.push(et)
-  r = tuple_chk.intern_tuple(sm, es); return r
- mono.resolve_ty(sm, fc.module, te_id, fc.sub_s, fc.sub_n, fi, ln, col, false)
-
-_resolve_fnptr_hint(fc *FnCtx, te_id, tp_s, tp_n uint, targs *Vec<uint>, fi, ln, col uint) uint uses alloc mem io:
- sm = fc.sm; te = sm.ctx.tys[te_id]
- if te.kind != TE_FNPTR && te.kind != TE_CLOSURE: return NO
- ps = vec.with_cap<uint>(te.b)
- for i..te.b: ps.push(_try_subst_hint(fc, sm.ctx.ids[te.a + i], tp_s, tp_n, targs, fi, ln, col))
- p_s = sm.push_tids(&ps); p_n = ps.len; ps.close()
- rt = if te.c == NO: T_VOID else: _try_subst_hint(fc, te.c, tp_s, tp_n, targs, fi, ln, col)
- if te.kind == TE_FNPTR: return sm.mk_fnptr(p_s, p_n, rt)
- ef = closure.parse_eff_str(te.s, sm.ctx, fi, ln, col, false)
- // The result can still be unknown when it depends on the callback itself.
- sm.mk_closure(p_s, p_n, rt, ef)
+import ast.*;import chk.*;import tys.*
+import infer_unify: unify_type,callable_hint
 
 _param(ctx *Ctx,fd *FnDecl,ca CallArg,i uint,variant bool) uint:
  start=fd.par_s
@@ -106,10 +15,10 @@ _param(ctx *Ctx,fd *FnDecl,ca CallArg,i uint,variant bool) uint:
 
 // A discarded call can introduce a cycle even when the caller cannot
 // return a value. The statement checker separately tracks explicit returns.
-void_tail(ctx *Ctx, s, n uint) bool:
+void_tail(ctx *Ctx,s,n uint) bool:
  while n>0:
   st=ctx.stmts[ctx.ids[s+n-1]]
-  if st.kind==SK_TRUST { s=st.a; n=st.b; continue }
+  if st.kind==SK_TRUST {s=st.a;n=st.b;continue}
   if st.kind!=SK_IF: return !(st.kind in SK_EXPR,SK_MATCH)
   d=ctx.ifs[st.a]
   if d.eb_n==0: return true
@@ -117,104 +26,105 @@ void_tail(ctx *Ctx, s, n uint) bool:
   for i..d.el_n:
    el=ctx.elifs[d.el_s+i]
    if !void_tail(ctx,el.b_s,el.b_n): return false
-  s=d.eb_s; n=d.eb_n
+  s=d.eb_s;n=d.eb_n
  true
 
 // Delay an inferred function value until its producer settles. The unresolved
 // result is not enough information to specialize a generic for fn() void.
-defer_callback(fc *FnCtx, fid uint) bool uses alloc:
+defer_callback(fc *FnCtx,fid uint) bool uses alloc:
  f=&fc.sm.fns[fid]
  // Earlier batches have settled, including functions first taken as callbacks here.
- if fid<fc.infer_from || !fc.in_fp || !f.ret_inf || f.settled_void || !contains_void(fc.sm,f.ret): return false
- fc.sm.fns[fid].deferred_callback=true; fc.has_callbacks=true
+ if fid<fc.infer_from||!fc.in_fp||!f.ret_inf||f.settled_void||!contains_void(fc.sm,f.ret): return false
+ fc.sm.fns[fid].deferred_callback=true;fc.has_callbacks=true
  true
 
-fn_ptr_ty(fc *FnCtx, fid uint) uint uses alloc mem:
+fn_ptr_ty(fc *FnCtx,fid uint) uint uses alloc mem:
  if defer_callback(fc,fid): return T_VOID
- sm=fc.sm; f=&sm.fns[fid]
- base=f.par_s; n=f.par_n; ret=f.ret; ps=sm.tids.len
+ sm=fc.sm;f=&sm.fns[fid]
+ base=f.par_s;n=f.par_n;ret=f.ret;ps=sm.tids.len
  for i..n: sm.tids.push(sm.fparams[base+i].ty)
  sm.mk_fnptr(ps,n,ret)
 
-global_type(fc *FnCtx, gid uint) uint uses alloc:
- g=&fc.sm.globals[gid]; ty=g.ty
- if fc.in_fp && fc.fn_id!=NO && g.ty_inf && contains_void(fc.sm,ty):
+global_type(fc *FnCtx,gid uint) uint uses alloc:
+ g=&fc.sm.globals[gid];ty=g.ty
+ if fc.in_fp&&fc.fn_id!=NO&&g.ty_inf&&contains_void(fc.sm,ty):
   fc.sm.fns[fc.fn_id].pending_global=true
  ty
 
 // Use the drained queue as scratch for the transitive walk. Only direct
 // callers need a retry after a producer actually settles.
-_callers(fc *FnCtx, fid uint, dirty *Vec<byte>, pending *Vec<uint>, walk bool):
+_callers(fc *FnCtx,fid uint,dirty *Vec<byte>,pending *Vec<uint>,walk bool):
  head=pending.len
  while true:
   if fid<fc.cg_head.len:
    ei=fc.cg_head[fid]
    while ei!=NO:
-    e=fc.cg_edges[ei]; ei=e.next
-    if dirty[e.caller]==0 { dirty[e.caller]=1; pending.push(e.caller) }
-  if !walk || head==pending.len: return
-  fid=pending[head]; head++
+    e=fc.cg_edges[ei];ei=e.next
+    if dirty[e.caller]==0 {dirty[e.caller]=1;pending.push(e.caller)}
+  if !walk||head==pending.len: return
+  fid=pending[head];head++
 
-resume_callbacks(fc *FnCtx, dirty *Vec<byte>, pending *Vec<uint>) bool uses alloc:
+resume_callbacks(fc *FnCtx,dirty *Vec<byte>,pending *Vec<uint>) bool uses alloc:
  if !fc.has_callbacks: return false
- sm=fc.sm; use wait=vec.new<uint>()
+ sm=fc.sm;use wait=vec.new<uint>()
  for i in fc.infer_from..sm.fns.len:
-  if sm.fns[i].deferred_callback && contains_void(sm,sm.fns[i].ret): wait.push(i)
+  if sm.fns[i].deferred_callback&&contains_void(sm,sm.fns[i].ret): wait.push(i)
  if wait.len==0: return false
  if wait.len>1:
   for i in fc.infer_from..sm.fns.len:
-   if sm.fns[i].pending_global && dirty[i]==0:
-    dirty[i]=1; pending.push(i); _callers(fc,i,dirty,pending,true)
+   if sm.fns[i].pending_global&&dirty[i]==0:
+    dirty[i]=1;pending.push(i);_callers(fc,i,dirty,pending,true)
   last=wait[0]
   for i..wait.len:
    fid=wait[i]
-   if dirty[fid]==0 { last=fid; _callers(fc,fid,dirty,pending,true) }
+   if dirty[fid]==0 {last=fid;_callers(fc,fid,dirty,pending,true)}
   // Prefer providers independent of unresolved globals or other callbacks.
   // For cycles the last fresh traversal started in a source component.
   n=0
   for i..wait.len:
-   if dirty[wait[i]]==0 || sm.fns[wait[i]].settled_void { wait[n]=wait[i]; n++ }
-  if n==0 { wait[0]=last; n=1 }
+   if dirty[wait[i]]==0||sm.fns[wait[i]].settled_void {wait[n]=wait[i];n++}
+  if n==0 {wait[0]=last;n=1}
   wait.truncate(n)
   for i..pending.len: dirty[pending[i]]=0
   pending.clear()
  for i..wait.len:
   fid=wait[i]
-  sm.fns[fid].settled_void=true; sm.fns[fid].deferred_callback=false
+  sm.fns[fid].settled_void=true;sm.fns[fid].deferred_callback=false
   _callers(fc,fid,dirty,pending,false)
  true
 
 // A provisional void can be nested in an array or tuple literal. Callback
 // results and pointees are separate types and do not make an argument void.
-contains_void(sm *Sema, t uint) bool uses alloc:
+contains_void(sm *Sema,t uint) bool uses alloc:
  if !(sm.tys[t].kind in K_ARRAY,K_STRUCT): return t==T_VOID
  use seen=vec.new<uint>()
  _void_part(sm,t,&seen)
 
-_void_part(sm *Sema, t uint, seen *Vec<uint>) bool:
+_void_part(sm *Sema,t uint,seen *Vec<uint>) bool:
  while sm.tys[t].kind==K_ARRAY: t=sm.tys[t].a
  if sm.tys[t].kind!=K_STRUCT: return t==T_VOID
  s=sm.structs[sm.tys[t].a]
  if !str.starts_with(s.name,"__tup$"): return false
- for i..seen.len { if seen[i]==t: return false }
+ for i..seen.len {if seen[i]==t: return false}
  seen.push(t)
- for i..s.f_n { if _void_part(sm,sm.sfields[s.f_s+i].ty,seen): return true }
+ for i..s.f_n {if _void_part(sm,sm.sfields[s.f_s+i].ty,seen): return true}
  false
 
-record_recursive_return(fc *FnCtx, id, fid, ty uint) uint:
- if ty==T_VOID && fid==fc.fn_id && fc.in_fp && !fc.in_probe && fc.in_inf_ret_tail && fc.sm.fns[fid].ret_inf: fc.pending_recursive_call=id
+record_recursive_return(fc *FnCtx,id,fid,ty uint) uint:
+ if ty==T_VOID&&fid==fc.fn_id&&fc.in_fp&&!fc.in_probe&&fc.in_inf_ret_tail&&fc.sm.fns[fid].ret_inf:
+  fc.pending_recursive_call=id
  ty
 
-projection(fc *FnCtx, t uint) uint:
- if t==T_VOID && (fc.in_fp || !fc.report): T_VOID else: T_ERR
+projection(fc *FnCtx,t uint) uint:
+ if t==T_VOID&&(fc.in_fp||!fc.report): T_VOID else: T_ERR
 
-value_error(fc *FnCtx, id uint) uint uses alloc mem io:
+value_error(fc *FnCtx,id uint) uint uses alloc mem io:
  if !fc.report: return T_VOID
- if fc.in_fp { fc.need_rep=true; return T_VOID }
+ if fc.in_fp {fc.need_rep=true;return T_VOID}
  result_diag.void_value(fc.sm,id)
  T_ERR
 
-_pending(fc *FnCtx, ex *Expr) uint:
+_pending(fc *FnCtx,ex *Expr) uint:
  // The speculative probe suppresses caller edges. Restore them for the
  // arguments that can change, postponing lambdas until a hint is available.
  fc.sm.einfo[ex.a].rk=RK_NONE
@@ -229,27 +139,28 @@ _pending(fc *FnCtx, ex *Expr) uint:
 
 // Keep compatible defaults. Defer a changed hint until typed arguments bind.
 _infer_hint(sm *Sema,fd *FnDecl,pt,at,exp uint,args *Vec<uint>,apply bool) bool uses alloc mem:
- ctx=sm.ctx; ret=fd.ret; raw=at
- if ctx.tys[pt].kind==TE_OPT && sm.is_opt(at) { pt=ctx.tys[pt].a; raw=sm.unwrap_opt(at) }
+ ctx=sm.ctx;ret=fd.ret;raw=at
+ if ctx.tys[pt].kind==TE_OPT&&sm.is_opt(at) {pt=ctx.tys[pt].a;raw=sm.unwrap_opt(at)}
  if ctx.tys[pt].kind!=TE_NAMED: return false
  for i..fd.tp_n:
-  if args[i]!=NO || ctx.strs[fd.tp_s+i]!=ctx.tys[pt].s: continue
-  while ctx.tys[ret].kind==TE_OPT && sm.is_opt(exp) { ret=ctx.tys[ret].a; exp=sm.unwrap_opt(exp) }
+  if args[i]!=NO||ctx.strs[fd.tp_s+i]!=ctx.tys[pt].s: continue
+  while ctx.tys[ret].kind==TE_OPT&&sm.is_opt(exp) {ret=ctx.tys[ret].a;exp=sm.unwrap_opt(exp)}
   hint=NO
   if ctx.tys[ret].kind==TE_NAMED:
-   if ctx.tys[ret].s!=ctx.tys[pt].s || sm.can_widen(raw,exp): return false
+   if ctx.tys[ret].s!=ctx.tys[pt].s||sm.can_widen(raw,exp): return false
    hint=if sm.is_opt(at): exp else: sm.unwrap_opts(exp)
   else:
    hints=vec.filled<uint>(fd.tp_n,NO)
-   _unify_tp(sm,ret,sm.unwrap_opts(exp),fd.tp_s,fd.tp_n,&hints)
+   unify_type(sm,ret,sm.unwrap_opts(exp),fd.tp_s,fd.tp_n,&hints)
    hint=hints[i]
    if hint==NO: return false
   t=sm.unwrap_opts(hint)
   fits=false
-  if sm.tys[raw].kind==K_CLOSURE: fits=ctx.tys[ret].kind==TE_GENERIC && sm.tys[hint].kind==K_CLOSURE && sm.can_widen(raw,hint)
-  elif sm.is_opt(at): fits=!sm.is_opt(raw) || sm.is_opt(hint)
-  else: fits=sm.is_float(t) || (sm.is_int(t) && sm.is_int(raw))
-  if !fits || hint==raw || hint==T_VOID || hint==T_ERR: return false
+  if sm.tys[raw].kind==K_CLOSURE:
+   fits=ctx.tys[ret].kind==TE_GENERIC&&sm.tys[hint].kind==K_CLOSURE&&sm.can_widen(raw,hint)
+  elif sm.is_opt(at): fits=!sm.is_opt(raw)||sm.is_opt(hint)
+  else: fits=sm.is_float(t)||(sm.is_int(t)&&sm.is_int(raw))
+  if !fits||hint==raw||hint==T_VOID||hint==T_ERR: return false
   if apply: args[i]=hint
   return true
  false
@@ -261,10 +172,10 @@ _default_atom(sm *Sema,mi,id uint) uint uses alloc mem io:
  if e.kind==EK_STR: return T_STR
  if e.kind==EK_BOOL: return T_BOOL
  if e.kind==EK_FLOAT: return T_F64
- if e.kind==EK_UNARY && e.a==UO_NEG:
+ if e.kind==EK_UNARY&&e.a==UO_NEG:
   x=sm.ctx.exprs[e.b]
   if x.kind==EK_FLOAT: return T_F64
-  if x.kind==EK_INT && x.ival!=0: return T_I64
+  if x.kind==EK_INT&&x.ival!=0: return T_I64
   return NO
  from=mi
  if e.kind==EK_IDENT:
@@ -272,17 +183,17 @@ _default_atom(sm *Sema,mi,id uint) uint uses alloc mem io:
    from=imports.imported(sm,mi,e.s,imports.PK_VALUE)
  elif e.kind==EK_FIELD:
   // A type property or .len can shadow a module of the same name.
-  if e.s=="len" || reflect.is_any_ty_prop(e.s): return NO
+  if e.s=="len"||reflect.is_any_ty_prop(e.s): return NO
   b=sm.ctx.exprs[e.a]
   if b.kind!=EK_IDENT: return NO
-  from=sm.lookup_member_mod(mi,b.s, e.s)
+  from=sm.lookup_member_mod(mi,b.s,e.s)
  else: return NO
  if from>=imports.IMP_AMBIG: return NO
  kb byte[128]
  cid=sm.const_map.get(pool.key_mi_buf(kb,from,e.s,&sm.ctx.sp)) else return NO
  c=sm.consts[cid]
- if !c.ready || imports.hidden(sm.ctx,mi,from,e.s) || sm.can_widen(c.ty,T_U64): return NO
- if c.untyped && !c.is_float && consts.exact_fits(c.mag,c.is_neg,c.ovf,64,false): return NO
+ if !c.ready||imports.hidden(sm.ctx,mi,from,e.s)||sm.can_widen(c.ty,T_U64): return NO
+ if c.untyped&&!c.is_float&&consts.exact_fits(c.mag,c.is_neg,c.ovf,64,false): return NO
  c.ty
 
 // An omitted argument is a last resort, after supplied arguments and results.
@@ -293,11 +204,11 @@ _slot_default(sm *Sema,ex *Expr,fd *FnDecl,mi,slot,narg uint) uint uses alloc me
   if p.def_e==NO: continue
   t=ctx.tys[p.ty]
   while t.kind==TE_OPT: t=ctx.tys[t.a]
-  if t.kind!=TE_NAMED || t.s!=ctx.strs[fd.tp_s+slot]: continue
+  if t.kind!=TE_NAMED||t.s!=ctx.strs[fd.tp_s+slot]: continue
   given=false
   for j..narg:
    a=ctx.cargs[ex.d+j]
-   if (a.has_name && a.name==p.name) || (!a.has_name && j==i) { given=true; break }
+   if (a.has_name&&a.name==p.name)||(!a.has_name&&j==i) {given=true;break}
   if given: continue
   ty=_default_atom(sm,mi,p.def_e)
   if ty!=NO: return ty
@@ -306,7 +217,7 @@ _slot_default(sm *Sema,ex *Expr,fd *FnDecl,mi,slot,narg uint) uint uses alloc me
 _defer_lambda(ctx const *Ctx,id uint) bool:
  e=&ctx.exprs[id]
  if e.kind!=EK_LAMBDA: return false
- if !e.flag || e.b==0: return true
+ if !e.flag||e.b==0: return true
  for i..e.b: if ctx.lam_params[e.a+i].ty==NO: return true
  false
 
@@ -314,152 +225,154 @@ _defer_lambda(ctx const *Ctx,id uint) bool:
 // enclosing call returns void. Retry once the move method has settled.
 _pending_owned(fc *FnCtx,pt,at uint) bool uses alloc:
  sm=fc.sm
- if pt==NO || !owned.is_closure(sm,at): return false
+ if pt==NO||!owned.is_closure(sm,at): return false
  te=sm.ctx.tys[pt]
- if te.kind!=TE_CLOSURE || !te.flag || te.c==NO: return false
+ if te.kind!=TE_CLOSURE||!te.flag||te.c==NO: return false
  fid=owned.invoke(sm,sm.tys[at].a)
  if !defer_callback(fc,fid): return false
  if fc.fn_id!=NO: call_graph.record_edge(fc,fc.fn_id,fid,false,false,true)
  true
 
-_infer_targs(fc *FnCtx,ex *Expr,fd *FnDecl,exp,mi uint,literal_hint bool=true,recover_lambda bool=false) ?Vec<uint> uses alloc mem io:
- sm = fc.sm; ctx = sm.ctx; ts = fd.tp_s; tn = fd.tp_n; variant=mi==NO
+_infer_targs(fc *FnCtx,ex *Expr,fd *FnDecl,exp,mi uint,
+ literal_hint bool=true,recover_lambda bool=false) ?Vec<uint> uses alloc mem io:
+ sm=fc.sm;ctx=sm.ctx;ts=fd.tp_s;tn=fd.tp_n;variant=mi==NO
  narg=ctx.explicit_args(ex)
- targs = vec.filled<uint>(tn, NO)
- sr = fc.report; sp = fc.in_probe; se = fc.eff; srl = fc.raised.len
- seh = if fc.fn_id != NO && fc.fn_id < fc.eff_head.len: fc.eff_head[fc.fn_id] else: NO
- context=literal_hint && exp!=NO && fd.ret!=NO
- fc.report=false; fc.in_probe=true; has_lam=false; delayed=false; pending=false
+ targs=vec.filled<uint>(tn,NO)
+ sr=fc.report;sp=fc.in_probe;se=fc.eff;srl=fc.raised.len
+ seh=if fc.fn_id!=NO&&fc.fn_id < fc.eff_head.len: fc.eff_head[fc.fn_id] else: NO
+ context=literal_hint&&exp!=NO&&fd.ret!=NO
+ fc.report=false;fc.in_probe=true;has_lam=false;delayed=false;pending=false
  for pass..2:
   lit_pass=pass==1
-  if lit_pass && !delayed: break
+  if lit_pass&&!delayed: break
   for i..narg:
-   ca=ctx.cargs[ex.d+i]; k=ctx.exprs[ca.val].kind
-   if k==EK_LAMBDA && _defer_lambda(ctx,ca.val) { has_lam=true; continue }
+   ca=ctx.cargs[ex.d+i];k=ctx.exprs[ca.val].kind
+   if k==EK_LAMBDA&&_defer_lambda(ctx,ca.val) {has_lam=true;continue}
    lit=k in EK_INT,EK_FLOAT,EK_NONE
-   if lit && !lit_pass { delayed=true; continue }
-   rk=if context && (k in EK_IDENT,EK_FIELD,EK_UNARY,EK_BINARY): numeric.rank(fc,ca.val) else: numeric.FIXED
-   hintable=context && ((k in EK_IDENT,EK_FIELD,EK_UNARY) && (rk in numeric.POS,numeric.NEG,numeric.FLOAT) || (k==EK_BINARY && rk==numeric.FLOAT))
+   if lit&&!lit_pass {delayed=true;continue}
+   rk=if context&&(k in EK_IDENT,EK_FIELD,EK_UNARY,EK_BINARY): numeric.rank(fc,ca.val) else: numeric.FIXED
+   hintable=context&&((k in EK_IDENT,EK_FIELD,EK_UNARY)&&(rk in numeric.POS,numeric.NEG,numeric.FLOAT)||
+    (k==EK_BINARY&&rk==numeric.FLOAT))
    at=NO
    if !lit_pass:
     at=cexpr.check_expr(fc,ca.val,NO)
-    if contains_void(sm,at) { pending=true; continue }
+    if contains_void(sm,at) {pending=true;continue}
    else: at=if k==EK_INT: T_U64 elif k==EK_FLOAT: T_F64 elif k==EK_NONE: sm.mk_opt(T_U64) else: sm.einfo[ca.val].ty
-   if context && at!=NO && sm.tys[at].kind==K_CLOSURE: hintable=true
-   if lit_pass && !lit && !hintable: continue
+   if context&&at!=NO&&sm.tys[at].kind==K_CLOSURE: hintable=true
+   if lit_pass&&!lit&&!hintable: continue
    pt=_param(ctx,fd,ca,i,variant)
    if pt==NO: continue
-   if !lit_pass && _pending_owned(fc,pt,at) { pending=true; continue }
-   if context && (lit || hintable) && _infer_hint(sm,fd,pt,at,exp,&targs,lit_pass): delayed=true
-   elif lit==lit_pass: _unify_tp(sm,pt,at,ts,tn,&targs)
- if fd.ret != NO && exp != NO: _unify_tp(sm, fd.ret, exp, ts, tn, &targs)
- if has_lam && !pending:
+   if !lit_pass&&_pending_owned(fc,pt,at) {pending=true;continue}
+   if context&&(lit||hintable)&&_infer_hint(sm,fd,pt,at,exp,&targs,lit_pass): delayed=true
+   elif lit==lit_pass: unify_type(sm,pt,at,ts,tn,&targs)
+ if fd.ret!=NO&&exp!=NO: unify_type(sm,fd.ret,exp,ts,tn,&targs)
+ if has_lam&&!pending:
   for i..narg:
-   ca = ctx.cargs[ex.d + i]
+   ca=ctx.cargs[ex.d+i]
    if !_defer_lambda(ctx,ca.val): continue
    pt=_param(ctx,fd,ca,i,variant)
-   hint=if pt!=NO: _resolve_fnptr_hint(fc,pt,ts,tn,&targs,ex.file,ex.line,ex.col) else: NO
+   hint=if pt!=NO: callable_hint(fc,pt,ts,tn,&targs,ex.file,ex.line,ex.col) else: NO
    at=cexpr.check_expr(fc,ca.val,hint)
-   if at==T_VOID || _pending_owned(fc,pt,at) { pending=true; continue }
-   if pt!=NO: _unify_tp(sm,pt,at,ts,tn,&targs)
- fc.report = sr; fc.in_probe = sp; fc.eff = se; fc.raised.len = srl
- if fc.fn_id != NO && fc.fn_id < fc.eff_head.len: fc.eff_head[fc.fn_id] = seh
- if pending { targs.close(); return none }
- if recover_lambda && has_lam && narg==1 && fd.par_n==1: infer_lambda_recovery.preserve_error(sm,ctx,ex,fd,&targs)
+   if at==T_VOID||_pending_owned(fc,pt,at) {pending=true;continue}
+   if pt!=NO: unify_type(sm,pt,at,ts,tn,&targs)
+ fc.report=sr;fc.in_probe=sp;fc.eff=se;fc.raised.len=srl
+ if fc.fn_id!=NO&&fc.fn_id < fc.eff_head.len: fc.eff_head[fc.fn_id]=seh
+ if pending {targs.close();return none}
+ if recover_lambda&&has_lam&&narg==1&&fd.par_n==1: infer_lambda_recovery.preserve_error(sm,ctx,ex,fd,&targs)
  for i..tn:
   if targs[i]==NO:
-   targs[i]=if variant || narg>=fd.par_n: T_U64 else: _slot_default(sm,ex,fd,mi,i,narg)
+   targs[i]=if variant||narg>=fd.par_n: T_U64 else: _slot_default(sm,ex,fd,mi,i,narg)
  targs
 
 // In a callback cycle a generic can discard its result before its
 // type arguments settle. Exclude blocks that could hide early returns.
-_straight(ctx *Ctx, id uint) bool:
+_straight(ctx *Ctx,id uint) bool:
  ex=ctx.exprs[id]
  if ex.kind==EK_FIELD: return _straight(ctx,ex.a)
  if ex.kind!=EK_CALL: return ex.kind in EK_IDENT,EK_INT,EK_FLOAT,EK_BOOL,EK_STR,EK_CHAR,EK_NONE,EK_DOTIDENT
  if !_straight(ctx,ex.a): return false
- for i..ex.ival { if !_straight(ctx,ctx.cargs[ex.d+i].val): return false }
+ for i..ex.ival {if !_straight(ctx,ctx.cargs[ex.d+i].val): return false}
  true
 
-_void_template(ctx *Ctx, fd *FnDecl) bool:
+_void_template(ctx *Ctx,fd *FnDecl) bool:
  if fd.ret!=NO: return ctx.tys[fd.ret].kind==TE_VOID
- if fd.req_n!=0 || fd.ens_n!=0: return false
+ if fd.req_n!=0||fd.ens_n!=0: return false
  for i..fd.body_n:
   st=ctx.stmts[ctx.ids[fd.body_s+i]]
   if st.kind==SK_ASSIGN:
-   if !_straight(ctx,st.a) || !_straight(ctx,st.c): return false
+   if !_straight(ctx,st.a)||!_straight(ctx,st.c): return false
   elif st.kind==SK_DECL:
-   if st.b!=NO && !_straight(ctx,st.b): return false
-  elif st.kind==SK_EXPR && i+1<fd.body_n:
+   if st.b!=NO&&!_straight(ctx,st.b): return false
+  elif st.kind==SK_EXPR&&i+1<fd.body_n:
    if !_straight(ctx,st.a): return false
-  elif st.kind!=SK_RETURN || st.a!=NO: return false
+  elif st.kind!=SK_RETURN||st.a!=NO: return false
  true
 
-_pending_gen(fc *FnCtx, id uint, ex *Expr, fd *FnDecl) uint:
+_pending_gen(fc *FnCtx,id uint,ex *Expr,fd *FnDecl) uint:
  ty=_pending(fc,ex)
- if !fc.in_fp || fc.in_probe || fc.fn_id==NO: return ty
- ctx=fc.sm.ctx; f=&fc.sm.fns[fc.fn_id]
- if !f.ret_inf || f.body_n!=1 || f.req_n!=0 || f.ens_n!=0: return ty
+ if !fc.in_fp||fc.in_probe||fc.fn_id==NO: return ty
+ ctx=fc.sm.ctx;f=&fc.sm.fns[fc.fn_id]
+ if !f.ret_inf||f.body_n!=1||f.req_n!=0||f.ens_n!=0: return ty
  st=ctx.stmts[ctx.ids[f.body_s]]
- if st.a==id && (st.kind in SK_EXPR,SK_RETURN) && _straight(ctx,id) && _void_template(ctx,fd):
+ if st.a==id&&(st.kind in SK_EXPR,SK_RETURN)&&_straight(ctx,id)&&_void_template(ctx,fd):
   fc.sm.fns[fc.fn_id].settled_void=true
  ty
 
-infer_gen_call(fc *FnCtx, id uint, ex Expr, tmi uint, nm str, exp uint, literal_hint bool) uint uses alloc mem io:
- sm = fc.sm; ctx = sm.ctx; kb byte[128]
- tidx = sm.gfn_map.get(pool.key_mi_buf(kb, tmi, nm, &ctx.sp)) ?? 0
- fd = ctx.fndecls[ctx.decls[sm.gfns[tidx].decl_idx].a]
- targs = _infer_targs(fc, &ex, &fd, exp, tmi, literal_hint, true) else return _pending_gen(fc,id,&ex,&fd)
- fid = ccall.inst_fn_c(fc, tmi, nm, targs, ex.file, ex.line, ex.col)
+infer_gen_call(fc *FnCtx,id uint,ex Expr,tmi uint,nm str,exp uint,literal_hint bool) uint uses alloc mem io:
+ sm=fc.sm;ctx=sm.ctx;kb byte[128]
+ tidx=sm.gfn_map.get(pool.key_mi_buf(kb,tmi,nm,&ctx.sp)) ??0
+ fd=ctx.fndecls[ctx.decls[sm.gfns[tidx].decl_idx].a]
+ targs=_infer_targs(fc,&ex,&fd,exp,tmi,literal_hint,true) else return _pending_gen(fc,id,&ex,&fd)
+ fid=ccall.inst_fn_c(fc,tmi,nm,targs,ex.file,ex.line,ex.col)
  if fid==NO: return ccall.check_args_err(fc,ex)
- sm.einfo[ex.a].rk = RK_FN; sm.einfo[ex.a].r1 = fid
- ccall.finish_fn_call(fc, id, ex, fid, exp)
+ sm.einfo[ex.a].rk=RK_FN;sm.einfo[ex.a].r1=fid
+ ccall.finish_fn_call(fc,id,ex,fid,exp)
 
-try_infer_method_call(fc *FnCtx, id uint, ex Expr, rid uint, is_self bool, nm str, exp uint, literal_hint bool) uint uses alloc mem io:
- sm = fc.sm; ctx = sm.ctx
+try_infer_method_call(fc *FnCtx,id uint,ex Expr,rid uint,is_self bool,
+ nm str,exp uint,literal_hint bool) uint uses alloc mem io:
+ sm=fc.sm;ctx=sm.ctx
  tidx=mono.method_template(sm,rid,nm)
  if tidx==NO: return NO
- tmpl=sm.gmethods[tidx]; tmi=tmpl.module
+ tmpl=sm.gmethods[tidx];tmi=tmpl.module
  fd=ctx.fndecls[ctx.decls[tmpl.decl_idx].a]
  if fd.tp_n==0: return NO
  if !is_self: _=cexpr.check_expr(fc,ctx.exprs[ex.a].a,NO)
  is_e=rid>=RECV_ENUM
- os = fc.sub_s; on = fc.sub_n
- fc.sub_s = sm.substs.len; fc.sub_n = 0
- is_m = if is_e: sm.enums[rid - RECV_ENUM].is_mono else: sm.structs[rid].is_mono
- if is_m && fd.rtp_n > 0:
-  orig_s = if is_e: sm.enums[rid - RECV_ENUM].orig_s else: sm.structs[rid].orig_s
-  orig_n = if is_e: sm.enums[rid - RECV_ENUM].orig_n else: sm.structs[rid].orig_n
-  for i..fd.rtp_n { sm.substs.push(Subst{name=ctx.strs[fd.rtp_s + i] ty=if i < orig_n: sm.tids[orig_s + i] else: T_ERR}) }
-  fc.sub_n = fd.rtp_n
+ os=fc.sub_s;on=fc.sub_n
+ fc.sub_s=sm.substs.len;fc.sub_n=0
+ is_m=if is_e: sm.enums[rid - RECV_ENUM].is_mono else: sm.structs[rid].is_mono
+ if is_m&&fd.rtp_n > 0:
+  orig_s=if is_e: sm.enums[rid - RECV_ENUM].orig_s else: sm.structs[rid].orig_s
+  orig_n=if is_e: sm.enums[rid - RECV_ENUM].orig_n else: sm.structs[rid].orig_n
+  for i..fd.rtp_n {sm.substs.push(Subst{name=ctx.strs[fd.rtp_s+i] ty=if i < orig_n: sm.tids[orig_s+i] else: T_ERR})}
+  fc.sub_n=fd.rtp_n
  elif is_m:
-  di = if is_e: sm.enums[rid - RECV_ENUM].decl_idx else: sm.structs[rid].decl_idx
-  fc.sub_s = if is_e: sm.enums[rid - RECV_ENUM].sub_s else: sm.structs[rid].sub_s
-  fc.sub_n = ctx.decls[di].b
- inferred = _infer_targs(fc, &ex, &fd, exp, tmi, literal_hint)
- fc.sub_s = os; fc.sub_n = on
- targs = inferred else return _pending(fc,&ex)
- mfid = ccall.lookup_method_c(fc,rid,nm,targs,ex.file,ex.line,ex.col,tidx)
+  di=if is_e: sm.enums[rid - RECV_ENUM].decl_idx else: sm.structs[rid].decl_idx
+  fc.sub_s=if is_e: sm.enums[rid - RECV_ENUM].sub_s else: sm.structs[rid].sub_s
+  fc.sub_n=ctx.decls[di].b
+ inferred=_infer_targs(fc,&ex,&fd,exp,tmi,literal_hint)
+ fc.sub_s=os;fc.sub_n=on
+ targs=inferred else return _pending(fc,&ex)
+ mfid=ccall.lookup_method_c(fc,rid,nm,targs,ex.file,ex.line,ex.col,tidx)
  if mfid==NO: return ccall.check_args_err(fc,ex)
  ccall.check_method(fc,mfid,nm,ex)
- sm.einfo[ex.a].rk = RK_METHOD; sm.einfo[ex.a].r1 = mfid; sm.einfo[ex.a].r2 = if is_self: 1 else: 0
- ccall.finish_fn_call(fc, id, ex, mfid, exp)
-
+ sm.einfo[ex.a].rk=RK_METHOD;sm.einfo[ex.a].r1=mfid;sm.einfo[ex.a].r2=if is_self: 1 else: 0
+ ccall.finish_fn_call(fc,id,ex,mfid,exp)
 
 // A value with the same name takes precedence over a type or module.
 enum_base(fc *FnCtx,base uint) uint uses alloc mem io:
- sm=fc.sm; be=sm.ctx.exprs[base]; tmi=fc.module; kb byte[128]
+ sm=fc.sm;be=sm.ctx.exprs[base];tmi=fc.module;kb byte[128]
  if be.kind==EK_IDENT:
   if fc.lookup(be.s)!=NO||cexpr.shadows_type(fc,be.s): return NO
   if g=sm.genum_map.get(pool.key_mi_buf(kb,tmi,be.s,&sm.ctx.sp)): return g
   tmi=imports.resolve_imported(sm,fc.module,be.s,imports.PK_GENUM,be.file,be.line,be.col,fc.report,fc)
   if tmi>=imports.IMP_AMBIG: return tmi
  elif be.kind==EK_FIELD:
-  tmi=reexport.prefix(fc,be.a, be.s)
+  tmi=reexport.prefix(fc,be.a,be.s)
   if tmi==NO: return NO
  else: return NO
- g=sm.genum_map.get(pool.key_mi_buf(kb,tmi,be.s,&sm.ctx.sp)) ?? NO
- if g!=NO && imports.hidden(sm.ctx,fc.module,tmi,be.s):
+ g=sm.genum_map.get(pool.key_mi_buf(kb,tmi,be.s,&sm.ctx.sp)) ??NO
+ if g!=NO&&imports.hidden(sm.ctx,fc.module,tmi,be.s):
   mono.check_priv(sm,fc.module,tmi,be.s,be.file,be.line,be.col,fc.report)
   return imports.IMP_AMBIG
  g
@@ -467,15 +380,17 @@ enum_base(fc *FnCtx,base uint) uint uses alloc mem io:
 explicit_enum(fc *FnCtx,ex Expr) uint uses alloc mem io:
  g=enum_base(fc,ex.a)
  if g>=imports.IMP_AMBIG: return g
- sm=fc.sm; t=sm.genums[g]; args=vec.with_cap<uint>(ex.c)
- for i..ex.c: args.push(mono.resolve_ty(sm,fc.module,sm.ctx.ids[ex.b+i],fc.sub_s,fc.sub_n,ex.file,ex.line,ex.col,fc.report,opaque_ok=true))
+ sm=fc.sm;t=sm.genums[g];args=vec.with_cap<uint>(ex.c)
+ for i..ex.c:
+  args.push(mono.resolve_ty(sm,fc.module,sm.ctx.ids[ex.b+i],fc.sub_s,fc.sub_n,
+   ex.file,ex.line,ex.col,fc.report,opaque_ok=true))
  eid=mono.inst_enum(sm,t.module,sm.ctx.decls[t.decl_idx].name,args,ex.file,ex.line,ex.col,fc.report)
  if eid==NO: imports.IMP_AMBIG else: eid
 
 enum_call(fc *FnCtx,id uint,ex,ce Expr,g,exp uint,args Vec<uint>) uint uses alloc mem io:
- sm=fc.sm; a=args
- if g==imports.IMP_AMBIG { a.close(); return ccall.check_args_err(fc,ex) }
- t=sm.genums[g]; dl=sm.ctx.decls[t.decl_idx]
+ sm=fc.sm;a=args
+ if g==imports.IMP_AMBIG {a.close();return ccall.check_args_err(fc,ex)}
+ t=sm.genums[g];dl=sm.ctx.decls[t.decl_idx]
  vi=0
  while vi<dl.d&&sm.ctx.variants[dl.c+vi].name!=ce.s: vi++
  if vi==dl.d:

@@ -1,0 +1,94 @@
+import ast.*;import chk.*;import tys.*
+
+pkg unify_type(sm *Sema,te_id,at,tp_s,tp_n uint,out *Vec<uint>):
+ if at==NO||at==T_ERR: return
+ te=sm.ctx.tys[te_id];ty=sm.tys[at]
+ if te.kind==TE_CLOSURE&&te.flag:
+  sig=erased.signature(sm,at)
+  if sig==NO:
+   if ty.kind!=K_STRUCT: return
+   fid=owned.invoke(sm,ty.a)
+   if fid==NO: return
+   f=sm.fns[fid]
+   for i..te.b:
+    if i>=f.par_n: break
+    unify_type(sm,sm.ctx.ids[te.a+i],sm.fparams[f.par_s+i].ty,tp_s,tp_n,out)
+   if te.c!=NO&&f.ret!=T_VOID: unify_type(sm,te.c,f.ret,tp_s,tp_n,out)
+   return
+  ty=sm.tys[sig]
+ if te.kind==TE_NAMED:
+  for i..tp_n {if sm.ctx.strs[tp_s+i]==te.s&&out[i]==NO {out[i]=at}}
+ elif te.kind==TE_PTR&&ty.kind==K_PTR: unify_type(sm,te.a,ty.a,tp_s,tp_n,out)
+ elif te.kind==TE_SLICE:
+  if ty.kind in K_SLICE,K_ARRAY: unify_type(sm,te.a,ty.a,tp_s,tp_n,out)
+  elif at in T_STR,T_BYTES: unify_type(sm,te.a,T_U8,tp_s,tp_n,out)
+  elif te.flag {vb=sm.vec_buf_elem(at);if vb!=NO: unify_type(sm,te.a,vb,tp_s,tp_n,out)}
+ elif te.kind==TE_OPT&&ty.kind==K_OPT: unify_type(sm,te.a,ty.a,tp_s,tp_n,out)
+ elif te.kind==TE_ARRAY&&ty.kind==K_ARRAY: unify_type(sm,te.a,ty.a,tp_s,tp_n,out)
+ elif (te.kind==TE_FNPTR&&ty.kind==K_FNPTR)||(te.kind==TE_CLOSURE&&(ty.kind==K_CLOSURE||(!te.flag&&ty.kind==K_FNPTR))):
+  n=if te.b < ty.b: te.b else: ty.b
+  for i..n: unify_type(sm,sm.ctx.ids[te.a+i],sm.tids[ty.a+i],tp_s,tp_n,out)
+  if te.c!=NO: unify_type(sm,te.c,if ty.kind==K_CLOSURE: clos_ret(ty) else: ty.c,tp_s,tp_n,out)
+  if te.error_contract!=0: _unify_callable_errors(sm,te.error_contract,at,tp_s,tp_n,out)
+ elif te.kind==TE_GENERIC&&ty.kind==K_STRUCT:
+  si=sm.structs[ty.a]
+  if si.is_mono&&si.orig_name==te.s2:
+   n=if te.b < si.orig_n: te.b else: si.orig_n
+   for i..n: unify_type(sm,sm.ctx.ids[te.a+i],sm.tids[si.orig_s+i],tp_s,tp_n,out)
+ elif te.kind==TE_GENERIC&&ty.kind==K_ENUM:
+  ei=sm.enums[ty.a]
+  if ei.is_mono&&ei.orig_name==te.s2:
+   n=if te.b < ei.orig_n: te.b else: ei.orig_n
+   for i..n: unify_type(sm,sm.ctx.ids[te.a+i],sm.tids[ei.orig_s+i],tp_s,tp_n,out)
+ elif te.kind==TE_TUPLE&&ty.kind==K_STRUCT:
+  si=sm.structs[ty.a]
+  if str.starts_with(si.name,"__tup$")&&te.b==si.f_n:
+   for i..te.b: unify_type(sm,sm.ctx.ids[te.a+i],sm.sfields[si.f_s+i].ty,tp_s,tp_n,out)
+
+_unify_callable_errors(sm *Sema,source word,at,tp_s,tp_n uint,out *Vec<uint>):
+ schema=if sm.tys[at].kind==K_STRUCT: erased.contract(sm,at) else: borrowed_call.contract(sm,at)
+ actual=schema else return
+ if !actual.closed: return
+ ctx=sm.ctx;pattern=ctx.callable_errors[(source as uint)-1]
+ for i..pattern.add_n:
+  slot=pattern.add_s+i
+  te=err_syntax.ty(ctx,slot)
+  if te==NO: continue
+  ty=err_payload.named(sm,actual.start,actual.n,ctx.strs[slot])
+  unify_type(sm,te,ty,tp_s,tp_n,out)
+
+_try_subst_hint(fc *FnCtx,te_id,tp_s,tp_n uint,targs *Vec<uint>,fi,ln,col uint) uint uses alloc mem io:
+ sm=fc.sm;te=sm.ctx.tys[te_id]
+ if te.kind==TE_NAMED:
+  for i..tp_n:
+   if sm.ctx.strs[tp_s+i]==te.s: return if targs[i]!=NO: targs[i] else: T_ERR
+  return mono.resolve_ty(sm,fc.module,te_id,fc.sub_s,fc.sub_n,fi,ln,col,false)
+ if te.kind==TE_PTR:
+  it=_try_subst_hint(fc,te.a,tp_s,tp_n,targs,fi,ln,col)
+  return if it==T_ERR: T_ERR else: sm.mk_ptr(te.flag,it)
+ if te.kind==TE_SLICE:
+  it=_try_subst_hint(fc,te.a,tp_s,tp_n,targs,fi,ln,col)
+  return if it==T_ERR: T_ERR else: sm.mk_slice(it,te.flag)
+ if te.kind==TE_OPT:
+  it=_try_subst_hint(fc,te.a,tp_s,tp_n,targs,fi,ln,col)
+  return if it==T_ERR: T_ERR else: sm.mk_opt(it)
+ if te.kind==TE_TUPLE:
+  es=vec.with_cap<uint>(te.b)
+  for i..te.b:
+   et=_try_subst_hint(fc,sm.ctx.ids[te.a+i],tp_s,tp_n,targs,fi,ln,col)
+   if et==T_ERR {es.close();return T_ERR}
+   es.push(et)
+  r=tuple_chk.intern_tuple(sm,es);return r
+ mono.resolve_ty(sm,fc.module,te_id,fc.sub_s,fc.sub_n,fi,ln,col,false)
+
+pkg callable_hint(fc *FnCtx,te_id,tp_s,tp_n uint,targs *Vec<uint>,fi,ln,col uint) uint uses alloc mem io:
+ sm=fc.sm;te=sm.ctx.tys[te_id]
+ if te.kind!=TE_FNPTR&&te.kind!=TE_CLOSURE: return NO
+ ps=vec.with_cap<uint>(te.b)
+ for i..te.b: ps.push(_try_subst_hint(fc,sm.ctx.ids[te.a+i],tp_s,tp_n,targs,fi,ln,col))
+ p_s=sm.push_tids(&ps);p_n=ps.len;ps.close()
+ rt=if te.c==NO: T_VOID else: _try_subst_hint(fc,te.c,tp_s,tp_n,targs,fi,ln,col)
+ if te.kind==TE_FNPTR: return sm.mk_fnptr(p_s,p_n,rt)
+ ef=closure.parse_eff_str(te.s,sm.ctx,fi,ln,col,false)
+ // The result can still be unknown when it depends on the callback itself.
+ sm.mk_closure(p_s,p_n,rt,ef)
