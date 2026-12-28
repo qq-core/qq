@@ -21,10 +21,16 @@ def _check_sibling(c, root, uri):
     _edit_clean(c, "Open", "/// Add one.\ninc(x uint) uint: x+1\ndec(x uint) uint: x-1\n", 1, math)
     prefix = ' puts(f"🦦 {math.'
     _edit_clean(c, "Open", 'main() uses io alloc:\n' + prefix + 'inc(41)}")\n', 1, uri)
-    require(c.definition(1, units(prefix) + 1, uri) == {"uri": math, "range": span(1, 0, 3)}, "qualified call definition")
+    require(
+        c.definition(1, units(prefix) + 1, uri) == {"uri": math, "range": span(1, 0, 3)},
+        "qualified call definition",
+    )
     require("Add one." in c.hover(1, units(prefix), uri), "qualified call hover docs")
     item, = [x for x in c.at("completion", 1, units(prefix) + 2, uri) if x["label"] in {"inc", "dec"}]
-    require(item["label"] == "inc" and item["detail"] == "inc(x uint) uint" and item["documentation"] == "Add one.", item)
+    require(
+        item["label"] == "inc" and item["detail"] == "inc(x uint) uint" and item["documentation"] == "Add one.",
+        item,
+    )
     # A trailing dot and the keyword prefix "in" can both produce parse errors.
     for v, (suffix, want) in enumerate((("", {"inc", "dec"}), ("in", {"inc"})), 2):
         line = "main(): _=math." + suffix
@@ -35,7 +41,10 @@ def _check_sibling(c, root, uri):
     c.edit("Change", line, 4, uri)
     item = c.at("signatureHelp", 0, len(line), uri)
     require(item and item["signatures"][0]["label"] == "inc(x uint) uint", item)
-    require(c.definition(0, line.index("inc"), uri) == {"uri": math, "range": span(1, 0, 3)}, "unfinished call definition")
+    require(
+        c.definition(0, line.index("inc"), uri) == {"uri": math, "range": span(1, 0, 3)},
+        "unfinished call definition",
+    )
     require("Add one." in c.hover(0, line.index("inc"), uri), "unfinished call hover docs")
     line = "probe(math uint): _=math.inc("
     c.edit("Change", "import math\n" + line, 5, uri)
@@ -126,8 +135,14 @@ def _check_visibility(c, root, uri):
                 require([e["code"] for e in errors] == ([] if visible else ["E113"]), errors)
             at = len(start)
             require((name in c.labels(1, at, uri)) == visible, (mod, name, visible, "completion"))
-            require(bool(c.definition(1, at, uri)) == bool(c.hover(1, at, uri)) == visible, (mod, name, visible, "definition and hover"))
-            require(bool(c.at("signatureHelp", 1, at + len(name) + 1, uri)) == visible, (mod, name, visible, "signature help"))
+            require(
+                bool(c.definition(1, at, uri)) == bool(c.hover(1, at, uri)) == visible,
+                (mod, name, visible, "definition and hover"),
+            )
+            require(
+                bool(c.at("signatureHelp", 1, at + len(name) + 1, uri)) == visible,
+                (mod, name, visible, "signature help"),
+            )
         _edit_clean(c, "Change", src.replace("pkg shared", "shared"), 2, helper)
         require(c.definition(1, at, uri)["uri"] == helper, "public declaration after edit")
         _edit_clean(c, "Close", uri=uri)
@@ -191,7 +206,10 @@ def _check_locked(c, root, qq, env):
     errors = c.edit("Change", fresh + "\n", 6, uri)
     require(errors and errors[0]["code"] == "E108" and "a/helper" in errors[0]["message"], errors)
     require(not c.definition(1, 17, uri), "definition for an unreachable local module")
-    require(first.read_text() == cached.read_text() == src and not helper.exists(), "workspace analysis changed the package sources")
+    require(
+        first.read_text() == cached.read_text() == src and not helper.exists(),
+        "workspace analysis changed the package sources",
+    )
     for doc in (uri, first.as_uri(), second.as_uri(), helper.as_uri()):
         _edit_clean(c, "Close", uri=doc)
 
@@ -391,7 +409,10 @@ def check_function_analysis(c, qq, env):
         before = expect(source, 'keep("live")', "keep")
         updated = source.replace("keep(x str) str:x", "keep(x str) str:\n pad byte[64]\n _=pad[0]\n x")
         _edit_clean(c, "Change", updated, 2, uri)
-        require(expect(updated, 'keep("live")', "keep")["frame_est_bytes"] > before["frame_est_bytes"], "edited function frame did not grow")
+        require(
+            expect(updated, 'keep("live")', "keep")["frame_est_bytes"] > before["frame_est_bytes"],
+            "edited function frame did not grow",
+        )
         require(entry.read_text(encoding="utf-8") == source, "workspace analysis changed the on-disk document")
         invalid = updated.replace(" _=pad[0]", " _=missing")
         require(c.edit("Change", invalid, 3, uri), "missing diagnostic for an unknown name")
@@ -406,7 +427,10 @@ def check_function_analysis(c, qq, env):
         dependency = "read(x uint) uint:\n pad byte[64]\n _=pad[0]\n x\n"
         (oracle / "helper.qq").write_text(dependency, encoding="utf-8")
         _edit_clean(c, "Change", dependency, 2, helper_uri)
-        require(expect(source, "read(1)", "helper.read")["frame_est_bytes"] > imported["frame_est_bytes"], "edited dependency frame did not grow")
+        require(
+            expect(source, "read(1)", "helper.read")["frame_est_bytes"] > imported["frame_est_bytes"],
+            "edited dependency frame did not grow",
+        )
         _edit_clean(c, "Close", uri=helper_uri)
         (oracle / "helper.qq").write_text("read(x uint) uint:x\n", encoding="utf-8")
         require(expect(source, "read(1)", "helper.read") == imported, "closed dependency analysis did not recover")
@@ -426,7 +450,10 @@ def _check_closed_workspace_references(qq, cache, expected_stderr=b""):
         with stdio_process([str(qq), "lsp"], cwd=root, env=env,
                            expected_stderr=expected_stderr) as proc:
             c = Client(proc)
-            require(c.call("initialize", params)["capabilities"]["referencesProvider"], "missing workspace references capability")
+            require(
+                c.call("initialize", params)["capabilities"]["referencesProvider"],
+                "missing workspace references capability",
+            )
             c.send("initialized", {})
             uri = helper.as_uri()
             _edit_clean(c, "Open", helper.read_text(encoding="utf-8"), 1, uri)
