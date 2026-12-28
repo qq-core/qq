@@ -1,0 +1,266 @@
+/// Closed block SSA with typed local slots and explicit parallel edge arguments.
+import std/vec
+import types: scalar_type,ERROR_TAG,VOID
+
+const PARAM byte=1
+const LIT byte=2
+const ADD byte=3
+const SUB byte=4
+const MUL byte=5
+const EQ byte=6
+const NE byte=7
+const LT byte=8
+const LE byte=9
+const GT byte=10
+const GE byte=11
+/// Load or store a scalar through a checked local place.
+const LOAD byte=12
+const STORE byte=13
+/// Integer division and remainder trap at a zero divisor. Float division follows IEEE-754.
+const DIV byte=14
+const REM byte=15
+const CALL byte=16
+const BIT_AND byte=17
+const BIT_OR byte=18
+const BIT_XOR byte=19
+/// A shift uses the low six bits of its integer count. SHR follows the left type's signedness.
+const SHL byte=20
+const SHR byte=21
+/// Convert an integer or boolean, truncating integer results to their declared width.
+/// Widening respects the input signedness. A boolean result is true for any nonzero input.
+const INT_CAST byte=22
+
+const PLACE_ROOT byte=23
+const PLACE_FIELD byte=24
+/// Check the index at this instruction, before any later operation can run.
+const PLACE_INDEX byte=25
+const ZERO byte=26
+const COPY byte=27
+
+/// Negate a float without replacing it with subtraction from zero.
+const FNEG byte=28
+/// Convert between numeric scalars when either side is floating-point.
+const FLOAT_CAST byte=29
+/// Copy an incoming aggregate parameter to a mutable local root.
+const ARG_COPY byte=30
+/// Capture an initialized aggregate value at its source evaluation position.
+const CAPTURE byte=31
+/// Access a borrowed formal parameter without making its address a value.
+const PLACE_ARG byte=34
+const OPT_NONE byte=32
+const OPT_SOME byte=33
+const VIEW_ARG byte=35
+/// Check lo <= hi <= base length before making the descriptor.
+const VIEW_RANGE byte=36
+const VIEW_LEN byte=37
+const FN_REF byte=38
+const CALL_INDIRECT byte=39
+
+const RET byte=1
+const JUMP byte=2
+const BRANCH byte=3
+const TRAP byte=4
+const SWITCH byte=5
+const INVOKE byte=6
+const RET_ERROR byte=7
+const OPT_BRANCH byte=8
+
+const TRAP_ASSERT uint=0x01
+const TRAP_EXPLICIT uint=0x04
+const TRAP_BOUNDS uint=0x05
+const TRAP_DIV_ZERO uint=0x10
+const TRAP_UNHANDLED_ERR uint=0x11
+
+struct SourceLoc: file,line,col uint
+struct Span: first,count uint
+struct Edge: target,first,count uint
+struct SwitchCase: bits uint,edge Edge
+/// The callee is a declaration ID for direct calls or a value ID for indirect calls.
+struct Call: callee uint,args,borrows Span,borrow_fact ?uint
+/// A place names a local slot or a borrowed formal. Projections inherit that origin.
+/// `item` is a field ordinal or the value ID of a U64 index.
+struct Place: root,ty,base,item uint,formal,read_only bool
+/// A block-local slice descriptor. The range endpoints are U64 value IDs.
+struct View: root,element,base,lo,hi uint,formal,read_only bool
+struct Term: kind byte,value uint,yes,no Edge,cases Span,loc SourceLoc,result_slot ?uint
+struct Inst: op,ty byte,x,y uint,loc SourceLoc
+struct Block: first,end,params uint,init Span,term Term
+
+struct Mir:
+ result uint
+ fallible bool
+ code Vec<Inst>
+ blocks Vec<Block>
+ args Vec<uint>
+ switch_cases Vec<SwitchCase>
+ slots Vec<uint>
+ places Vec<Place>
+ views Vec<View>
+ calls Vec<Call>
+ init_slots Vec<uint>
+
+Mir.close() uses alloc:
+ code.close()
+ blocks.close()
+ args.close()
+ switch_cases.close()
+ slots.close()
+ places.close()
+ views.close()
+ calls.close()
+ init_slots.close()
+
+/// Append a block and its ordered scalar parameters.
+/// In block 0 these are the scalar ABI inputs, with aggregate inputs skipped.
+Mir.start(params const []byte) uint uses alloc:
+ first=code.len
+ for ty in params: code.push(Inst{op=PARAM =ty})
+ blocks.push(Block{=first end=code.len params=params.len})
+ blocks.len-1
+
+/// Append an instruction to the last block and return its value ID.
+Mir.add(v Inst) uint uses alloc:
+ id=code.len
+ code.push(v)
+ blocks[blocks.len-1].end=code.len
+ id
+
+/// Declare a new function-local mutable slot.
+Mir.slot(ty uint) uint uses alloc:
+ id=slots.len
+ slots.push(ty)
+ id
+
+/// Append a root or projected place. Place definitions yield no scalar value.
+Mir.place(op byte,p Place,loc SourceLoc) uint uses alloc:
+ id=places.len
+ places.push(p)
+ add(Inst{=op ty=0 x=id =loc})
+
+Mir.root(slot uint) uint uses alloc: place(PLACE_ROOT,Place{root=slot ty=slots[slot]},SourceLoc{})
+
+Mir.arg_place(ordinal,ty uint) uint uses alloc:
+ place(PLACE_ARG,Place{root=ordinal =ty formal=true},SourceLoc{})
+
+/// Append a borrowed descriptor or a range checked at its evaluation position.
+Mir.view(op byte,v View,loc SourceLoc=SourceLoc{}) uint uses alloc:
+ id=views.len
+ views.push(v)
+ add(Inst{=op x=id =loc})
+
+pkg earlier(b Block,id,limit uint) bool: id>=b.first&&id < limit
+
+pkg prior_place(m const *Mir,b Block,id,limit uint) ?Place:
+ if !earlier(b,id,limit): return none
+ v=m.code[id]
+ if !(v.op in PLACE_ROOT,PLACE_FIELD,PLACE_INDEX,PLACE_ARG)||v.x>=m.places.len: return none
+ m.places[v.x]
+
+pkg prior_view(m const *Mir,b Block,id,limit uint) ?View:
+ if !earlier(b,id,limit): return none
+ v=m.code[id]
+ if !(v.op in VIEW_ARG,VIEW_RANGE)||v.x>=m.views.len: return none
+ m.views[v.x]
+
+pkg prior_type(m const *Mir,b Block,id,limit uint) byte:
+ if earlier(b,id,limit): m.code[id].ty else: VOID
+
+/// A previously verified scalar, capture or aggregate call result usable as an ABI value.
+pkg prior_abi_type(m const *Mir,b Block,id,limit uint) uint:
+ if !earlier(b,id,limit): return VOID
+ v=m.code[id]
+ if v.ty==ERROR_TAG: return VOID
+ if v.ty!=VOID: return v.ty
+ if v.op==CAPTURE:
+  p=prior_place(m,b,v.x,id) else: return VOID
+  return p.ty
+ if v.op==CALL: return v.y
+ if v.op in OPT_NONE,OPT_SOME,FN_REF: return v.x
+ VOID
+
+pkg span_within(first,count,len uint) bool: first <=len&&count <=len-first
+
+Mir._arguments(values const []uint) Span uses alloc:
+ first=args.len
+ args.extend_slice(values)
+ Span{=first count=values.len}
+
+Mir.edge(target uint,values const []uint) Edge uses alloc:
+ span=_arguments(values)
+ Edge{=target first=span.first count=span.count}
+
+/// Build an integer switch with ascending fixed-width case bits and a default edge.
+Mir.switch_term(value uint,cases const []SwitchCase,default_edge Edge,loc SourceLoc=SourceLoc{}) Term uses alloc:
+ first=switch_cases.len
+ switch_cases.extend_slice(cases)
+ Term{kind=SWITCH =value yes=default_edge cases=Span{=first count=cases.len} =loc}
+
+/// Count successors of a checked terminator, including the default of a switch.
+successor_count(t Term) uint:
+ match t.kind:
+  SWITCH: t.cases.count+1
+  BRANCH,INVOKE,OPT_BRANCH: 2
+  JUMP: 1
+  _: 0
+
+/// Read an edge of a checked terminator. Switch cases precede the default.
+Mir.successor(t Term,arm uint) Edge:
+ if t.kind==SWITCH:
+  if arm < t.cases.count: return switch_cases[t.cases.first+arm].edge
+  return t.yes
+ if arm==0: t.yes else: t.no
+
+Mir._record_call(callee uint,values,borrow_order const []uint,borrow_fact ?uint) uint uses alloc:
+ record=calls.len
+ span=_arguments(values)
+ borrows=_arguments(borrow_order)
+ calls.push(Call{=callee args=span =borrows =borrow_fact})
+ record
+
+/// Append a direct call with evaluated scalar or captured operands in ABI order.
+/// Borrowed operands name places or slice descriptors. Sort by origin, root ID and ABI ordinal.
+/// Local slots precede borrowed formals.
+Mir.call(callee,result uint,values const []uint,loc SourceLoc,
+ borrow_order const []uint=[],borrow_fact ?uint=none) uint uses alloc:
+ record=_record_call(callee,values,borrow_order,borrow_fact)
+ ty=scalar_type(result)
+ agg=if ty==VOID: result else: 0
+ add(Inst{op=CALL =ty x=record y=agg =loc})
+
+/// Refer to an internal declaration with its checked function type.
+Mir.function_ref(ty,callee uint,loc SourceLoc=SourceLoc{}) uint uses alloc:
+ add(Inst{op=FN_REF x=ty y=callee =loc})
+
+/// Call a previously evaluated function value.
+Mir.call_indirect(callee uint,result byte,values const []uint,loc SourceLoc) uint uses alloc:
+ record=_record_call(callee,values,[],none)
+ add(Inst{op=CALL_INDIRECT ty=result x=record =loc})
+
+/// Call a fallible declaration. The success value or error tag precedes explicit edge arguments.
+/// Void and aggregate outputs bind no implicit success argument.
+/// An aggregate output initializes the exact-type result slot only on success.
+Mir.invoke(callee uint,values const []uint,success,error Edge,loc SourceLoc,
+ result_slot ?uint=none,borrow_order const []uint=[],borrow_fact ?uint=none) Term uses alloc:
+ record=_record_call(callee,values,borrow_order,borrow_fact)
+ Term{kind=INVOKE value=record yes=success no=error =loc =result_slot}
+
+Mir.option_none(ty uint) uint uses alloc: add(Inst{op=OPT_NONE x=ty})
+
+/// Construct a present optional from an evaluated payload. A void payload has no operand.
+Mir.option_some(ty uint,payload uint=0) uint uses alloc: add(Inst{op=OPT_SOME x=ty y=payload})
+
+/// Bind a present payload before explicit arguments. The empty edge binds no implicit value.
+Mir.option_branch(value uint,present,empty Edge,loc SourceLoc=SourceLoc{},result_slot ?uint=none) Term:
+ Term{kind=OPT_BRANCH =value yes=present no=empty =loc =result_slot}
+
+Mir.copy_arg(place,ordinal uint) uses alloc: _=add(Inst{op=ARG_COPY x=place y=ordinal})
+
+Mir.capture(place uint) uint uses alloc: add(Inst{op=CAPTURE x=place})
+
+/// Record sorted slot IDs that are initialized on all incoming edges.
+Mir.set_init(block uint,initialized const []uint) uses alloc:
+ first=init_slots.len
+ init_slots.extend_slice(initialized)
+ blocks[block].init=Span{=first count=initialized.len}
+
+Mir.finish(block uint,term Term): blocks[block].term=term

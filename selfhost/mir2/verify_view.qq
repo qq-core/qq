@@ -1,0 +1,38 @@
+/// Check scoped view descriptors without treating them as ordinary values.
+import ir.*
+import types: VOID,U64
+import storage: Storage,ARRAY
+import signatures: view_mode,can_write
+import verify_graph: Issue
+
+pkg handles(op byte) bool: op in VIEW_ARG,VIEW_RANGE,VIEW_LEN
+
+_range(m const *Mir,b Block,d View,id uint,modes const []byte,layouts ?const *Storage,
+ initialized const []uint,stamp uint) ?Issue:
+ if prior_type(m,b,d.lo,id)!=U64||prior_type(m,b,d.hi,id)!=U64: return Issue.instruction
+ if src=prior_view(m,b,d.base,id):
+  if d.root!=src.root||d.formal!=src.formal||d.element!=src.element: return Issue.instruction
+  if src.read_only&&!d.read_only: return Issue.instruction
+  return none
+ src=prior_place(m,b,d.base,id) else: return Issue.instruction
+ if d.root!=src.root||d.formal!=src.formal: return Issue.instruction
+ table=layouts else: return Issue.instruction
+ layout=table.lookup(src.ty) else: return Issue.instruction
+ if layout.kind!=ARRAY||d.element!=layout.element: return Issue.instruction
+ if (src.read_only||(src.formal&&!can_write(modes[src.root])))&&!d.read_only: return Issue.instruction
+ if !src.formal&&initialized[src.root]!=stamp: return Issue.uninitialized_load
+ none
+
+pkg replay(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const []byte,
+ layouts ?const *Storage,initialized const []uint,stamp uint) ?Issue:
+ if v.y!=0: return Issue.instruction
+ if v.op==VIEW_LEN:
+  if v.ty!=U64||prior_view(m,b,v.x,id)==none: return Issue.instruction
+  return none
+ if v.ty!=VOID||v.x>=m.views.len: return Issue.instruction
+ d=m.views[v.x]
+ if v.op==VIEW_RANGE: return _range(m,b,d,id,modes,layouts,initialized,stamp)
+ if !d.formal||d.root>=modes.len||d.base!=0||d.lo!=0||d.hi!=0: return Issue.instruction
+ mode=modes[d.root]
+ if !view_mode(mode)||d.element!=params[d.root]||d.read_only==can_write(mode): return Issue.instruction
+ none

@@ -1,0 +1,215 @@
+import ir.*
+import types: BOOL,I64,U64
+import storage: Storage
+import verify
+import verify_order.*
+
+_why(m const *Mir,c const *Orders,issue OrderIssue,block,arm,fact uint):
+ failure=c.replay(m) else:
+  assert(false)
+  return
+ assert(failure.issue==issue&&failure.block==block&&failure.arm==arm&&failure.fact==fact)
+
+test "each arm must justify its own unsigned order after parallel argument moves":
+ use m=Mir{}
+ entry=m.start([U64,U64,BOOL])
+ cmp=m.add(Inst{op=LT ty=BOOL x=0 y=1})
+ yes=m.edge(1,[0,1])
+ no=m.edge(1,[1,0])
+ m.finish(entry,Term{kind=BRANCH value=cmp =yes =no})
+ join=m.start([U64,U64])
+ m.finish(join,Term{kind=RET})
+ assert(verify.check(&m)==none)
+ use c=Orders{}
+ c.add_block([],2)
+ c.add_block([Order{left=0 right=1 relation=Relation.le}],0)
+ guard=Step{evidence=Evidence.guard}
+ c.add_edge(entry,0,[guard])
+ c.add_edge(entry,1,[guard])
+ assert(c.replay(&m)==none)
+ first=m.blocks[join].first
+ assert(c.matches_fact(&m,join,0,Order{left=first right=first+1 relation=Relation.le}))
+ assert(!c.matches_fact(&m,join,0,Order{left=first right=first+1 relation=Relation.lt}))
+ c.facts[0].relation=Relation.lt
+ _why(&m,&c,OrderIssue.step,entry,1,0)
+ c.facts[0].relation=Relation.le
+ m.blocks[entry].term.value=2
+ assert(verify.check(&m)==none)
+ _why(&m,&c,OrderIssue.step,entry,0,0)
+ m.blocks[entry].term.value=cmp
+ c.edges[1].count=0
+ _why(&m,&c,OrderIssue.edge,entry,1,0)
+
+test "a loop inherits a seeded relation only for unchanged SSA operands":
+ use m=Mir{}
+ entry=m.start([U64,U64,BOOL])
+ cmp=m.add(Inst{op=LT ty=BOOL x=0 y=1})
+ seed=m.edge(1,[0,1,2])
+ skip=m.edge(2,[])
+ m.finish(entry,Term{kind=BRANCH value=cmp yes=seed no=skip})
+ loop=m.start([U64,U64,BOOL])
+ i=m.blocks[loop].first
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ fresh=m.add(Inst{op=ADD ty=U64 x=i y=one})
+ back=m.edge(loop,[i,i+1,i+2])
+ done=m.edge(2,[])
+ m.finish(loop,Term{kind=BRANCH value=i+2 yes=back no=done})
+ exit=m.start([])
+ m.finish(exit,Term{kind=RET})
+ assert(verify.check(&m)==none)
+ use c=Orders{}
+ c.add_block([],2)
+ c.add_block([Order{left=0 right=1 relation=Relation.lt}],2)
+ c.add_block([],0)
+ c.add_edge(entry,0,[Step{evidence=Evidence.guard}])
+ c.add_edge(entry,1,[])
+ c.add_edge(loop,0,[Step{evidence=Evidence.prior}])
+ c.add_edge(loop,1,[])
+ assert(c.replay(&m)==none)
+ assert(c.matches_fact(&m,loop,0,Order{left=i+1 right=i relation=Relation.ne}))
+ assert(!c.matches_fact(&m,loop,0,Order{left=fresh right=i+1 relation=Relation.ne}))
+ assert(!c.matches_fact(&m,loop,1,Order{left=i right=i+1 relation=Relation.lt}))
+ m.args[back.first]=fresh
+ assert(verify.check(&m)==none)
+ _why(&m,&c,OrderIssue.step,loop,0,0)
+ m.args[back.first]=i
+ c.steps[0]=Step{evidence=Evidence.prior}
+ _why(&m,&c,OrderIssue.step,entry,0,0)
+
+test "a signed guard cannot witness the order of converted unsigned indices":
+ use m=Mir{}
+ entry=m.start([I64,I64])
+ i=m.add(Inst{op=INT_CAST ty=U64 x=0})
+ j=m.add(Inst{op=INT_CAST ty=U64 x=1})
+ cond=m.add(Inst{op=LT ty=BOOL x=0 y=1})
+ yes=m.edge(1,[i,j])
+ no=m.edge(2,[])
+ m.finish(entry,Term{kind=BRANCH value=cond =yes =no})
+ body=m.start([U64,U64])
+ m.finish(body,Term{kind=RET})
+ exit=m.start([])
+ m.finish(exit,Term{kind=RET})
+ assert(verify.check(&m)==none)
+ use c=Orders{}
+ c.add_block([],2)
+ c.add_block([Order{left=0 right=1 relation=Relation.lt}],0)
+ c.add_block([],0)
+ c.add_edge(entry,0,[Step{evidence=Evidence.guard}])
+ c.add_edge(entry,1,[])
+ _why(&m,&c,OrderIssue.step,entry,0,0)
+ m.code[cond].x=i
+ m.code[cond].y=j
+ assert(verify.check(&m)==none&&c.replay(&m)==none)
+
+test "an implicit optional result does not shift a fact onto a different operand":
+ use table=Storage{}
+ option=table.optional(U64) else:
+  assert(false)
+  return
+ use m=Mir{}
+ entry=m.start([U64,U64])
+ cond=m.add(Inst{op=LE ty=BOOL x=0 y=1})
+ yes=m.edge(1,[0,1])
+ no=m.edge(3,[])
+ m.finish(entry,Term{kind=BRANCH value=cond =yes =no})
+ guarded=m.start([U64,U64])
+ i=m.blocks[guarded].first
+ value=m.option_some(option,i+1)
+ present=m.edge(2,[i,i+1])
+ empty=m.edge(3,[])
+ m.finish(guarded,m.option_branch(value,present,empty))
+ body=m.start([U64,U64,U64])
+ m.finish(body,Term{kind=RET})
+ exit=m.start([])
+ m.finish(exit,Term{kind=RET})
+ assert(verify.check(&m,&table)==none)
+ use c=Orders{}
+ c.add_block([],2)
+ c.add_block([Order{left=0 right=1 relation=Relation.le}],2)
+ c.add_block([Order{left=1 right=2 relation=Relation.le}],0)
+ c.add_block([],0)
+ c.add_edge(entry,0,[Step{evidence=Evidence.guard}])
+ c.add_edge(entry,1,[])
+ c.add_edge(guarded,0,[Step{evidence=Evidence.prior}])
+ c.add_edge(guarded,1,[])
+ assert(c.replay(&m)==none)
+ c.facts[1].left=0
+ _why(&m,&c,OrderIssue.step,guarded,0,0)
+
+test "identity can justify a nonstrict boundary but cannot separate two points":
+ use m=Mir{}
+ entry=m.start([U64,U64])
+ next=m.edge(1,[0,0])
+ m.finish(entry,Term{kind=JUMP yes=next})
+ body=m.start([U64,U64])
+ m.finish(body,Term{kind=RET})
+ assert(verify.check(&m)==none)
+ use c=Orders{}
+ c.add_block([],1)
+ c.add_block([Order{left=0 right=1 relation=Relation.le}],0)
+ c.add_edge(entry,0,[Step{evidence=Evidence.identity}])
+ assert(c.replay(&m)==none)
+ c.facts[0].relation=Relation.ne
+ _why(&m,&c,OrderIssue.step,entry,0,0)
+ c.facts[0].relation=Relation.le
+ m.args[next.first+1]=1
+ assert(verify.check(&m)==none)
+ _why(&m,&c,OrderIssue.step,entry,0,0)
+
+_cmp(op byte,a,b uint) bool:
+ match op:
+  EQ: a==b
+  NE: a!=b
+  LT: a < b
+  LE: a <=b
+  GT: a > b
+  GE: a>=b
+  _: false
+
+_satisfies(kind Relation,a,b uint) bool:
+ match kind:
+  le: a <=b
+  lt: a < b
+  ne: a!=b
+  _: false
+
+_truth(op byte,arm uint,kind Relation,reverse bool) bool:
+ domain=[0,1,0x7fff_ffff_ffff_ffff,0x8000_0000_0000_0000,0xffff_ffff_ffff_ffff] as uint[5]
+ for a in domain:
+  for b in domain:
+   if _cmp(op,a,b)!=(arm==0): continue
+   if reverse:
+    if !_satisfies(kind,b,a): return false
+   elif !_satisfies(kind,a,b): return false
+ true
+
+test "all comparison senses agree with unsigned order and equality at the extrema":
+ for arm in 0..2:
+  use m=Mir{}
+  entry=m.start([U64,U64])
+  cond=m.add(Inst{op=LT ty=BOOL x=0 y=1})
+  paired=m.edge(1,[0,1])
+  empty=m.edge(2,[])
+  yes=if arm==0: paired else: empty
+  no=if arm==1: paired else: empty
+  m.finish(entry,Term{kind=BRANCH value=cond =yes =no})
+  exit=m.start([U64,U64])
+  m.finish(exit,Term{kind=RET})
+  skip=m.start([])
+  m.finish(skip,Term{kind=RET})
+  use c=Orders{}
+  c.add_block([],2)
+  c.add_block([Order{left=0 right=1 relation=Relation.le}],0)
+  c.add_block([],0)
+  for edge in 0..2:
+   if edge==arm: c.add_edge(entry,edge,[Step{evidence=Evidence.guard}])
+   else: c.add_edge(entry,edge,[])
+  ops=[EQ,NE,LT,LE,GT,GE] as byte[6]
+  kinds=[Relation.le,Relation.lt,Relation.ne] as Relation[3]
+  for op in ops:
+   m.code[cond].op=op
+   assert(verify.check(&m)==none)
+   for rel in kinds:
+    for left in 0..2:
+     c.facts[0]=Order{=left right=1-left relation=rel}
+     assert((c.replay(&m)==none)==_truth(op,arm,rel,left!=0))

@@ -1,0 +1,98 @@
+/// ABI declarations indexed by the same function IDs used by the C11 shell.
+import ir: Span,span_within
+import types: VOID,numeric_or_bool_type
+import std/vec
+
+const BY_VALUE byte=0
+const SHARED byte=1
+const MUTABLE byte=2
+const VIEW_SHARED byte=3
+const VIEW_MUTABLE byte=4
+
+pkg view_mode(mode byte) bool: mode in VIEW_SHARED,VIEW_MUTABLE
+pkg can_write(mode byte) bool: mode in MUTABLE,VIEW_MUTABLE
+
+struct Signature: present,fallible bool,result,reference_type uint,params Span
+
+struct Signatures:
+ entries Vec<Signature>
+ extern_entries Vec<Signature>
+ param_types Vec<uint>
+ param_modes Vec<byte>
+
+new(count uint,extern_count uint=0) Signatures uses alloc:
+ Signatures{entries=vec.filled(count,Signature{}) extern_entries=vec.filled(extern_count,Signature{})}
+
+Signatures.close() uses alloc:
+ entries.close()
+ extern_entries.close()
+ param_types.close()
+ param_modes.close()
+
+/// Register the types of a checked declaration. Other IDs remain absent.
+/// A nonzero reference type is the checked function type of an addressable declaration.
+Signatures.define(id uint,params const []uint,result uint,fallible bool=false,reference_type uint=0) uses alloc:
+ _define(id,params,[],result,fallible,reference_type)
+
+/// Register one access mode per ABI parameter. View parameters name their element type.
+Signatures.define_borrows(id uint,params const []uint,modes const []byte,
+ result uint,fallible bool=false) bool uses alloc:
+ if modes.len!=params.len: return false
+ for mode in modes:
+  if mode>VIEW_MUTABLE: return false
+ _define(id,params,modes,result,fallible)
+ true
+
+/// Register a fixed-arity C extern at its checked declaration index.
+Signatures.define_extern(id uint,params const []uint,result uint) bool uses alloc:
+ if id>=extern_entries.len||extern_entries[id].present: return false
+ if result!=VOID&&!numeric_or_bool_type(result): return false
+ for ty in params:
+  if !numeric_or_bool_type(ty): return false
+ row=_record(params,[],result,false)
+ extern_entries[id]=row
+ true
+
+/// Encode a supported extern as a CALL target beyond the internal function IDs.
+Signatures.extern_callee(id uint) ?uint:
+ if id>=extern_entries.len||!extern_entries[id].present||id>~0-entries.len: return none
+ entries.len+id
+
+/// Decode an extern CALL target to the original declaration index.
+Signatures.extern_id(callee uint) ?uint:
+ if callee < entries.len: return none
+ id=callee-entries.len
+ if id < extern_entries.len: id else: none
+
+Signatures._define(id uint,params const []uint,modes const []byte,result uint,fallible bool,
+ reference_type uint=0) uses alloc:
+ row=_record(params,modes,result,fallible)
+ row.reference_type=reference_type
+ entries[id]=row
+
+Signatures._record(params const []uint,modes const []byte,result uint,fallible bool) Signature uses alloc:
+ first=param_types.len
+ param_types.extend_slice(params)
+ if modes.len==0:
+  for _ in params: param_modes.push(BY_VALUE)
+ else: param_modes.extend_slice(modes)
+ Signature{present=true =fallible =result params=Span{=first count=params.len}}
+
+pkg Signatures.lookup(id uint) ?Signature:
+ if id>=entries.len: return none
+ _checked(entries[id])
+
+pkg Signatures.lookup_call(callee uint) ?Signature:
+ if id=extern_id(callee):
+  s=_checked(extern_entries[id]) else: return none
+  if s.fallible||(s.result!=VOID&&!numeric_or_bool_type(s.result)): return none
+  first=s.params.first
+  for i in first..first+s.params.count:
+   if param_modes[i]!=BY_VALUE||!numeric_or_bool_type(param_types[i]): return none
+  return s
+ lookup(callee)
+
+Signatures._checked(s Signature) ?Signature:
+ if !s.present: return none
+ if param_modes.len!=param_types.len||!span_within(s.params.first,s.params.count,param_types.len): return none
+ s

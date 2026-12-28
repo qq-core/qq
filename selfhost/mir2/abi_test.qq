@@ -1,0 +1,128 @@
+import ir.*
+import types.*
+import signatures
+import storage: Storage
+import verify
+import verify_graph: Issue
+
+_structs(layout *Storage) (uint,uint) uses alloc:
+ record=layout.record([U64]) else: return (0,0)
+ twin=layout.record([U64]) else: return (0,0)
+ return (record,twin)
+
+_callee(record uint) Mir uses alloc:
+ m=Mir{result=record}
+ entry=m.start([U64,I64])
+ slot=m.slot(record)
+ root=m.root(slot)
+ m.copy_arg(root,1)
+ member=m.place(PLACE_FIELD,Place{root=slot ty=U64 base=root},SourceLoc{})
+ _=m.add(Inst{op=STORE x=member y=0})
+ out=m.capture(root)
+ m.finish(entry,Term{kind=RET value=out})
+ m
+
+_caller(record uint) Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64,I64])
+ slot=m.slot(record)
+ root=m.root(slot)
+ _=m.add(Inst{op=ZERO x=root})
+ member=m.place(PLACE_FIELD,Place{root=slot ty=U64 base=root},SourceLoc{})
+ before=m.capture(root)
+ _=m.add(Inst{op=STORE x=member y=0})
+ after=m.capture(root)
+ out=m.call(1,record,[0,before,1,after],SourceLoc{file=1 line=8 col=6})
+ ret_slot=m.slot(record)
+ returned=m.root(ret_slot)
+ _=m.add(Inst{op=COPY x=returned y=out})
+ ret_member=m.place(PLACE_FIELD,Place{root=ret_slot ty=U64 base=returned},SourceLoc{})
+ scalar=m.add(Inst{op=LOAD ty=U64 x=ret_member})
+ m.finish(entry,Term{kind=RET value=scalar})
+ m
+
+_reject_abi(
+ m const *Mir,layout const *Storage,table const *signatures.Signatures,
+ fid uint,issue Issue,block,at uint
+) uses alloc:
+ err=verify.check_body(m,table,fid,layout) else:
+  assert(false)
+  return
+ assert(err.issue==issue&&err.block==block&&err.at==at)
+
+test "aggregate parameter copies and returns use ABI order and exact declaration types":
+ use layout=Storage{}
+ record,twin=_structs(&layout)
+ use table=signatures.new(1)
+ table.define(0,[U64,record,I64,twin],record)
+ use m=_callee(record)
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ arg=m.code[3]
+ m.code[3].y=3
+ _reject_abi(&m,&layout,&table,0,Issue.instruction,0,3)
+ m.code[3].y=~0
+ _reject_abi(&m,&layout,&table,0,Issue.instruction,0,3)
+ m.code[3]=Inst{op=LIT ty=U64}
+ _reject_abi(&m,&layout,&table,0,Issue.uninitialized_store,0,5)
+ m.code[3]=arg
+ m.blocks[0].term.value=2
+ _reject_abi(&m,&layout,&table,0,Issue.terminator,0,0)
+ m.blocks[0].term.value=6
+ m.code[1].ty=U64
+ _reject_abi(&m,&layout,&table,0,Issue.signature,0,2)
+
+test "aggregate calls accept captured values and initialize a place only when copied into it":
+ use layout=Storage{}
+ record,twin=_structs(&layout)
+ use table=signatures.new(2)
+ table.define(0,[U64,I64],U64)
+ table.define(1,[U64,record,I64,record],record)
+ use m=_caller(record)
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ arg=m.calls[0].args.first+1
+ before=m.args[arg]
+ m.args[arg]=2
+ _reject_abi(&m,&layout,&table,0,Issue.instruction,0,8)
+ m.args[arg]=before
+ m.code[8].y=twin
+ _reject_abi(&m,&layout,&table,0,Issue.instruction,0,8)
+ m.code[8].y=record
+ table.define(1,[U64,twin,I64,record],record)
+ _reject_abi(&m,&layout,&table,0,Issue.instruction,0,8)
+ table.define(1,[U64,record,I64,record],record)
+ zero=m.code[3]
+ m.code[3]=Inst{op=LIT ty=U64}
+ _reject_abi(&m,&layout,&table,0,Issue.uninitialized_load,0,before)
+ m.code[3]=zero
+ copy=m.code[10]
+ m.code[10].y=0
+ _reject_abi(&m,&layout,&table,0,Issue.instruction,0,10)
+ m.code[10]=Inst{op=LIT ty=U64}
+ _reject_abi(&m,&layout,&table,0,Issue.uninitialized_load,0,12)
+ m.code[10]=copy
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+
+test "aggregate capture stays local to its block and cannot satisfy a scalar edge":
+ use layout=Storage{}
+ record,_=_structs(&layout)
+ use m=Mir{result=record}
+ entry=m.start([U64])
+ src_slot=m.slot(record)
+ src=m.root(src_slot)
+ _=m.add(Inst{op=ZERO x=src})
+ captured=m.capture(src)
+ next=m.edge(1,[0])
+ m.finish(entry,Term{kind=JUMP yes=next})
+ join=m.start([U64])
+ dst_slot=m.slot(record)
+ dst=m.root(dst_slot)
+ assign=m.add(Inst{op=COPY x=dst y=captured})
+ out=m.capture(dst)
+ m.finish(join,Term{kind=RET value=out})
+ use table=signatures.new(1)
+ table.define(0,[U64],record)
+ _reject_abi(&m,&layout,&table,0,Issue.instruction,join,assign)
+ m.code[assign]=Inst{op=ZERO x=dst}
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ m.args[next.first]=captured
+ _reject_abi(&m,&layout,&table,0,Issue.edge,0,0)

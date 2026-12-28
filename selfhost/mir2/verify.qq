@@ -1,0 +1,131 @@
+/// Independent checks for closed SSA and local slot initialization.
+import ir.*
+import types.*
+import verify_graph.*
+import signatures: Signatures,BY_VALUE,VIEW_MUTABLE
+import storage: Storage,known_type,OPTIONAL
+import verify_place
+import verify_view
+import verify_call
+import verify_order: Orders,OrderIssue
+import std/vec
+
+_binary(m const *Mir,b Block,v Inst,id uint) bool:
+ left=prior_type(m,b,v.x,id)
+ right=prior_type(m,b,v.y,id)
+ if v.op in SHL,SHR: return integer(left)&&integer(right)&&v.ty==left
+ if left!=right: return false
+ match v.op:
+  ADD,SUB,MUL,DIV: number(left)&&v.ty==left
+  REM: integer(left)&&v.ty==left
+  BIT_AND,BIT_OR,BIT_XOR: integer_or_bool(left)&&v.ty==left
+  EQ,NE: (number(left)||left==BOOL)&&v.ty==BOOL
+  LT,LE,GT,GE: number(left)&&v.ty==BOOL
+  _: false
+
+_call(m const *Mir,b Block,v Inst,id uint,table const *Signatures,layouts ?const *Storage,
+ initialized const []uint,modes const []byte,block uint,orders ?const *Orders) bool:
+ result=verify_call.result(m,b,v.x,id,table,layouts,false,initialized,modes,block,orders) else: return false
+ scalar=scalar_type(result)
+ v.ty==scalar&&v.y==(if scalar==VOID: result else: 0)
+
+_float_cast(from,to byte) bool:
+ if floating(from): return floating(to)||integer_or_bool(to)
+ integer_or_bool(from)&&floating(to)
+
+_option(m const *Mir,b Block,v Inst,id uint,layouts ?const *Storage) bool:
+ if v.ty!=VOID: return false
+ table=layouts else: return false
+ layout=table.lookup(v.x) else: return false
+ if layout.kind!=OPTIONAL: return false
+ if v.op==OPT_NONE||layout.element==VOID: return v.y==0
+ prior_abi_type(m,b,v.y,id)==layout.element
+
+_instruction(m const *Mir,b Block,v Inst,id uint,table ?const *Signatures,layouts ?const *Storage,
+ block uint,initialized const []uint,modes const []byte,orders ?const *Orders) bool:
+ if id-b.first < b.params:
+  return v.op==PARAM&&(value_type(v.ty)||(block!=0&&v.ty==ERROR_TAG))&&v.x==0&&v.y==0
+ match v.op:
+  LIT: literal_bits(v.ty,v.x)&&v.y==0
+  INT_CAST: v.y==0&&integer_or_bool(v.ty)&&integer_or_bool(prior_type(m,b,v.x,id))
+  FNEG: v.y==0&&floating(v.ty)&&prior_type(m,b,v.x,id)==v.ty
+  FLOAT_CAST: v.y==0&&_float_cast(prior_type(m,b,v.x,id),v.ty)
+  OPT_NONE,OPT_SOME: _option(m,b,v,id,layouts)
+  CALL:
+   if signatures=table: _call(m,b,v,id,signatures,layouts,initialized,modes,block,orders) else: false
+  FN_REF: verify_call.reference(v,table,layouts)
+  CALL_INDIRECT: verify_call.indirect(m,b,v,id,layouts)
+  _: _binary(m,b,v,id)
+
+_needs_location(v Inst) bool: v.op in REM,CALL,CALL_INDIRECT,PLACE_INDEX,VIEW_RANGE||(v.op==DIV&&!floating(v.ty))
+
+// Entry starts with no initialized slots. Stores extend the facts and every
+// edge justifies the target's witnesses. Replay needs no fixed point.
+_blocks(m const *Mir,params const []uint=[],modes const []byte=[],
+ table ?const *Signatures=none,layouts ?const *Storage=none,orders ?const *Orders=none) ?Failure uses alloc:
+ use initialized=vec.zeros<uint>(m.slots.len)
+ for id,b in m.blocks:
+  stamp=id+1
+  for j in 0..b.init.count: initialized[m.init_slots[b.init.first+j]]=stamp
+  for k in b.first..b.end:
+   v=m.code[k]
+   if !location_valid(v.loc)||(_needs_location(v)&&v.loc.line==0):
+    return Failure{issue=Issue.location block=id at=k}
+   if k-b.first>=b.params&&verify_place.handles(v.op):
+    if issue=verify_place.replay(m,b,v,k,params,modes,layouts,initialized[..],stamp):
+     return Failure{=issue block=id at=k}
+   elif k-b.first>=b.params&&verify_view.handles(v.op):
+    if issue=verify_view.replay(m,b,v,k,params,modes,layouts,initialized[..],stamp):
+     return Failure{=issue block=id at=k}
+   elif !_instruction(m,b,v,k,table,layouts,id,initialized[..],modes,orders):
+    return Failure{issue=Issue.instruction block=id at=k}
+  if error=term(m,b,id,initialized[..],modes,table,layouts,orders): return error
+ reachable(m)
+
+/// Check an immutable body immediately before code generation.
+check(m const *Mir,layouts ?const *Storage=none) ?Failure uses alloc:
+ if error=shape(m,layouts): return error
+ _blocks(m,layouts=layouts)
+
+_declaration(m const *Mir,params const []uint,result uint,layouts ?const *Storage,
+ fallible bool=false,modes const []byte=[]) ?Failure:
+ if m.result!=result||m.fallible!=fallible: return Failure{issue=Issue.signature block=~0}
+ entry=m.blocks[0]
+ scalar_count=0
+ for i,ty in params:
+  if i < modes.len&&modes[i]!=BY_VALUE:
+   if modes[i]>VIEW_MUTABLE||ty==PTR||!known_type(ty,layouts):
+    return Failure{issue=Issue.signature block=0 at=i}
+   continue
+  scalar=scalar_type(ty)
+  if scalar==VOID:
+   if !known_type(ty,layouts): return Failure{issue=Issue.signature block=0 at=i}
+   continue
+  if scalar_count>=entry.params||m.code[entry.first+scalar_count].ty!=scalar:
+   return Failure{issue=Issue.signature block=0 at=i}
+  scalar_count+=1
+ if scalar_count!=entry.params: return Failure{issue=Issue.signature block=~0}
+ none
+
+/// Check a body without calls against the ABI types of its declaration.
+check_for(m const *Mir,params const []uint,result uint,layouts ?const *Storage=none) ?Failure uses alloc:
+ if error=shape(m,layouts): return error
+ if error=_declaration(m,params,result,layouts): return error
+ _blocks(m,params,layouts=layouts)
+
+/// Check the body and its calls against the same checked declaration table.
+check_body(m const *Mir,table const *Signatures,fid uint,layouts ?const *Storage=none,
+ orders ?const *Orders=none) ?Failure uses alloc:
+ if error=shape(m,layouts): return error
+ decl=table.lookup(fid) else: return Failure{issue=Issue.signature block=~0}
+ a=decl.params.first
+ params=table.param_types[a..a+decl.params.count]
+ modes=table.param_modes[a..a+decl.params.count]
+ if error=_declaration(m,params,decl.result,layouts,decl.fallible,modes): return error
+ // Call checks match exact indices to cited rows. Accept only after replaying those rows on every edge.
+ if failure=_blocks(m,params,modes,table,layouts,orders): return failure
+ if proof=orders:
+  if failure=proof.replay(m):
+   at=if failure.issue in OrderIssue.edge,OrderIssue.step: failure.arm else: failure.fact
+   return Failure{issue=Issue.order block=failure.block =at}
+ none

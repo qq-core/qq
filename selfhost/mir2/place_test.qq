@@ -1,0 +1,143 @@
+import ir.*
+import storage: Storage
+import types.*
+import verify
+import verify_graph: Issue
+
+struct Locations: missing,join,projection,field,store uint
+
+_diamond(record,array uint) (Mir,Locations) uses alloc:
+ m=Mir{result=I64}
+ a=m.slot(array)
+ b=m.slot(array)
+ entry=m.start([BOOL,U64,I64])
+ yes=m.edge(1,[1,2])
+ no=m.edge(2,[1,2])
+ m.finish(entry,Term{kind=BRANCH value=0 =yes =no})
+ missing=0
+ for _ in 0..2:
+  arm=m.start([U64,I64])
+  root=m.root(a)
+  missing=m.add(Inst{op=ZERO x=root})
+  first=m.blocks[arm].first
+  edge=m.edge(3,[first,first+1])
+  m.finish(arm,Term{kind=JUMP yes=edge})
+ join=m.start([U64,I64])
+ m.set_init(join,[a])
+ from=m.root(a)
+ to=m.root(b)
+ _=m.add(Inst{op=COPY x=to y=from})
+ first=m.blocks[join].first
+ loc=SourceLoc{file=2 line=5 col=11}
+ projection=m.place(PLACE_INDEX,Place{root=b ty=record base=to item=first},loc)
+ field=m.place(PLACE_FIELD,Place{root=b ty=I64 base=projection item=1},SourceLoc{})
+ store=m.add(Inst{op=STORE x=field y=first+1})
+ load=m.add(Inst{op=LOAD ty=I64 x=field})
+ m.finish(join,Term{kind=RET value=load})
+ (m,Locations{=missing =join =projection =field =store})
+
+_reject(m const *Mir,types const *Storage,want Issue,block,at uint) uses alloc:
+ err=verify.check(m,types) else:
+  assert(false)
+  return
+ assert(err.issue==want&&err.block==block&&err.at==at)
+
+test "projected array members keep initialized storage from every predecessor":
+ use types=Storage{}
+ record=types.record([U8 as uint,I64]) else:
+  assert(false)
+  return
+ array=types.array(record,2) else:
+  assert(false)
+  return
+ m,where=_diamond(record,array)
+ defer m.close()
+ assert(verify.check(&m,&types)==none)
+ saved=m.code[where.missing]
+ m.code[where.missing]=Inst{op=LIT ty=U64}
+ _reject(&m,&types,Issue.edge_init,2,0)
+ m.code[where.missing]=saved
+ m.blocks[where.join].init=Span{}
+ _reject(&m,&types,Issue.uninitialized_load,where.join,m.blocks[where.join].first+4)
+
+test "place witnesses retain the root, checked index and declared field type":
+ use types=Storage{}
+ record=types.record([U8 as uint,I64]) else:
+  assert(false)
+  return
+ array=types.array(record,2) else:
+  assert(false)
+  return
+ m,where=_diamond(record,array)
+ defer m.close()
+ assert(verify.check(&m,&types)==none)
+ index=m.code[where.projection].x
+ member=m.code[where.field].x
+ saved=m.places[index]
+ m.places[index].item=where.store
+ _reject(&m,&types,Issue.instruction,where.join,where.projection)
+ m.places[index]=saved
+ m.places[index].item++
+ _reject(&m,&types,Issue.instruction,where.join,where.projection)
+ m.places[index]=saved
+ loc=m.code[where.projection].loc
+ m.code[where.projection].loc=SourceLoc{}
+ _reject(&m,&types,Issue.location,where.join,where.projection)
+ m.code[where.projection].loc=loc
+ m.places[member].root=0
+ _reject(&m,&types,Issue.instruction,where.join,where.field)
+ m.places[member].root=1
+ m.places[member].item=2
+ _reject(&m,&types,Issue.instruction,where.join,where.field)
+ m.places[member].item=0
+ _reject(&m,&types,Issue.instruction,where.join,where.field)
+ m.places[member].item=1
+ m.blocks[where.join].term.value=where.field
+ _reject(&m,&types,Issue.terminator,where.join,0)
+
+test "a field store cannot initialize a whole slot and self-copy first checks its source":
+ use types=Storage{}
+ record=types.record([I64 as uint]) else:
+  assert(false)
+  return
+ use m=Mir{}
+ slot=m.slot(record)
+ block=m.start([I64])
+ root=m.root(slot)
+ zero=m.add(Inst{op=ZERO x=root})
+ field=m.place(PLACE_FIELD,Place{root=slot ty=I64 base=root},SourceLoc{})
+ write=m.add(Inst{op=STORE x=field y=0})
+ copy=m.add(Inst{op=COPY x=root y=root})
+ m.finish(block,Term{kind=RET})
+ assert(verify.check(&m,&types)==none)
+ m.code[zero]=Inst{op=LIT ty=U64}
+ _reject(&m,&types,Issue.uninitialized_store,block,write)
+ m.code[write]=Inst{op=LIT ty=U64}
+ _reject(&m,&types,Issue.uninitialized_load,block,copy)
+
+test "local copies require identical nominal types and known storage layouts":
+ use types=Storage{}
+ a=types.record([I64 as uint]) else:
+  assert(false)
+  return
+ b=types.record([I64 as uint]) else:
+  assert(false)
+  return
+ assert(types.array(a,0)==none)
+ assert(types.record([b+1])==none)
+ assert(types.record([PTR as uint])==none)
+ use m=Mir{}
+ lhs=m.slot(a)
+ rhs=m.slot(b)
+ block=m.start([])
+ from=m.root(lhs)
+ to=m.root(rhs)
+ _=m.add(Inst{op=ZERO x=from})
+ copy=m.add(Inst{op=COPY x=to y=from})
+ m.finish(block,Term{kind=RET})
+ _reject(&m,&types,Issue.instruction,block,copy)
+ m.slots[rhs]=a
+ m.places[m.code[to].x].ty=a
+ assert(verify.check(&m,&types)==none)
+ m.slots[rhs]=~0
+ _reject(&m,&types,Issue.slot_type,~0,rhs)

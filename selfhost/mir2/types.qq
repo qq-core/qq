@@ -1,0 +1,49 @@
+/// Scalar types shared by lowering, verification and code generation.
+const VOID byte=0
+const I8 byte=1
+const I16 byte=2
+const I32 byte=3
+const I64 byte=4
+const U8 byte=5
+const U16 byte=6
+const U32 byte=7
+const U64 byte=8
+const BOOL byte=9
+const F32 byte=10
+const F64 byte=11
+const PTR byte=12
+/// An internal nonzero error code. It is never an ordinary ABI argument.
+const ERROR_TAG byte=13
+
+value_type(ty byte) bool: ty>=I8&&ty <=PTR
+integer(ty byte) bool: ty>=I8&&ty <=U64
+pkg numeric_or_bool_type(ty uint) bool: ty>=I8&&ty <=F64
+floating(ty byte) bool: ty in F32,F64
+pkg number(ty byte) bool: integer(ty)||floating(ty)
+pkg integer_or_bool(ty byte) bool: integer(ty)||ty==BOOL
+pkg scalar_type(ty uint) byte: if ty>=I8&&ty <=PTR: ty as byte else: VOID
+signed(ty byte) bool: ty>=I8&&ty <=I64
+
+width(ty byte) uint:
+ match ty:
+  BOOL: 1
+  I8,U8: 8
+  I16,U16: 16
+  I32,U32,F32,ERROR_TAG: 32
+  I64,U64,F64: 64
+  _: 0
+
+pkg literal_bits(ty byte,bits uint) bool:
+ n=width(ty)
+ n!=0&&(n==64||bits < (1 <<n))&&(ty!=ERROR_TAG||bits!=0)
+
+/// Recover fixed-width bits only when the extended integer can equal a value of this type.
+integer_key(ty byte,extended uint) ?uint:
+ if !integer(ty): return none
+ n=width(ty)
+ if n==64: return extended
+ one=1 as uint
+ mask=(one<<n)-1
+ bits=extended&mask
+ restored=if signed(ty)&&bits>=(one<<(n-1)): bits|~mask else: bits
+ if restored==extended: bits else: none

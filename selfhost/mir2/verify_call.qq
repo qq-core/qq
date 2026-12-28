@@ -1,0 +1,126 @@
+/// Replay call operands against the checked declaration or function value type.
+import ir.*
+import types: VOID,PTR
+import signatures: Signatures,Signature,BY_VALUE,SHARED,MUTABLE,view_mode,can_write
+import storage: Storage,known_type,FUNCTION
+import verify_order: Orders,Order,Relation
+
+_distinct_indices(m const *Mir,block,a,b uint,orders ?const *Orders,fact ?uint) bool:
+ proof=orders else: return false
+ i=fact else: return false
+ if m.code[a].op!=PLACE_INDEX||m.code[b].op!=PLACE_INDEX: return false
+ left=m.places[m.code[a].x]
+ right=m.places[m.code[b].x]
+ if left.base!=right.base: return false
+ proof.matches_fact(m,block,i,Order{left=left.item right=right.item relation=Relation.ne})
+
+_adjacent_ranges(m const *Mir,a,b uint) bool:
+ if m.code[a].op!=VIEW_RANGE||m.code[b].op!=VIEW_RANGE: return false
+ left=m.views[m.code[a].x]
+ right=m.views[m.code[b].x]
+ left.base==right.base&&(left.hi==right.lo||right.hi==left.lo)
+
+struct BorrowRoot: root uint,formal bool
+
+_borrow_root(m const *Mir,b Block,id,limit,ty uint,mode byte) ?BorrowRoot:
+ if ty==PTR: return none
+ if view_mode(mode):
+  v=prior_view(m,b,id,limit) else: return none
+  if v.element!=ty||(v.read_only&&can_write(mode)): return none
+  return BorrowRoot{root=v.root formal=v.formal}
+ if !(mode in SHARED,MUTABLE): return none
+ p=prior_place(m,b,id,limit) else: return none
+ if p.ty!=ty||(p.read_only&&can_write(mode)): return none
+ BorrowRoot{root=p.root formal=p.formal}
+
+// A sorted permutation of borrowed operands proves coverage and root disjointness in one pass.
+_borrows(m const *Mir,b Block,c Call,limit uint,table const *Signatures,s Signature,
+ initialized const []uint,caller_modes const []byte,block,count uint,orders ?const *Orders) bool:
+ w=c.borrows
+ if w.count!=count||!span_within(w.first,w.count,m.args.len): return false
+ prev_root=0
+ prev_input=0
+ prev_place=0
+ prev_mode=BY_VALUE
+ prev_formal=false
+ continued=false
+ paired=false
+ used_fact=false
+ for j in 0..w.count:
+  input=m.args[w.first+j]
+  if input>=c.args.count: return false
+  mode=table.param_modes[s.params.first+input]
+  ty=table.param_types[s.params.first+input]
+  id=m.args[c.args.first+input]
+  p=_borrow_root(m,b,id,limit,ty,mode) else: return false
+  if p.formal:
+   parent=caller_modes[p.root]
+   if parent==BY_VALUE||(can_write(mode)&&!can_write(parent)): return false
+  elif initialized[p.root]!=block+1: return false
+  same=j!=0&&p.formal==prev_formal&&p.root==prev_root
+  if j!=0&&(prev_formal&&!p.formal||(p.formal==prev_formal&&p.root < prev_root)): return false
+  if same:
+   if input <=prev_input||paired: return false
+   if can_write(mode)||can_write(prev_mode):
+    if continued: return false
+    // Checked ranges sharing one endpoint need no comparison witness.
+    if !_adjacent_ranges(m,prev_place,id):
+     if used_fact||!_distinct_indices(m,block,prev_place,id,orders,c.borrow_fact): return false
+     used_fact=true
+    paired=true
+  else: paired=false
+  continued=same
+  prev_formal=p.formal
+  prev_root=p.root
+  prev_input=input
+  prev_place=id
+  prev_mode=mode
+ used_fact==(c.borrow_fact!=none)
+
+pkg result(m const *Mir,b Block,record,limit uint,table const *Signatures,layouts ?const *Storage,
+ fallible bool,initialized const []uint,caller_modes const []byte,block uint,orders ?const *Orders) ?uint:
+ if record>=m.calls.len: return none
+ c=m.calls[record]
+ s=table.lookup_call(c.callee) else: return none
+ if s.fallible!=fallible||(s.result!=VOID&&!known_type(s.result,layouts)): return none
+ a=c.args
+ if a.count!=s.params.count||!span_within(a.first,a.count,m.args.len): return none
+ borrowed=0
+ for i in 0..a.count:
+  formal=s.params.first+i
+  if table.param_modes[formal]==BY_VALUE:
+   ty=prior_abi_type(m,b,m.args[a.first+i],limit)
+   if ty==VOID||ty!=table.param_types[formal]: return none
+  else: borrowed+=1
+ if !_borrows(m,b,c,limit,table,s,initialized,caller_modes,block,borrowed,orders): return none
+ s.result
+
+pkg reference(v Inst,table ?const *Signatures,layouts ?const *Storage) bool:
+ if v.ty!=VOID: return false
+ declarations=table else: return false
+ types=layouts else: return false
+ shape=types.lookup(v.x) else: return false
+ if shape.kind!=FUNCTION: return false
+ s=declarations.lookup(v.y) else: return false
+ if s.reference_type!=v.x||s.fallible||s.result!=shape.element: return false
+ if s.params.count!=shape.fields.count: return false
+ for i in 0..s.params.count:
+  ty=types.function_param(v.x,i) else: return false
+  formal=s.params.first+i
+  if declarations.param_modes[formal]!=BY_VALUE||declarations.param_types[formal]!=ty: return false
+ true
+
+pkg indirect(m const *Mir,b Block,v Inst,id uint,layouts ?const *Storage) bool:
+ if v.y!=0||v.x>=m.calls.len: return false
+ c=m.calls[v.x]
+ if c.borrow_fact!=none||c.borrows.count!=0||c.borrows.first>m.args.len: return false
+ types=layouts else: return false
+ callee=prior_abi_type(m,b,c.callee,id)
+ shape=types.lookup(callee) else: return false
+ if shape.kind!=FUNCTION||shape.element!=v.ty: return false
+ a=c.args
+ if a.count!=shape.fields.count||!span_within(a.first,a.count,m.args.len): return false
+ for i in 0..a.count:
+  ty=types.function_param(callee,i) else: return false
+  if prior_abi_type(m,b,m.args[a.first+i],id)!=ty: return false
+ true

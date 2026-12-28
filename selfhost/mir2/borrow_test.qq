@@ -1,0 +1,230 @@
+import ir.*
+import types.*
+import signatures: Signatures,SHARED,MUTABLE,BY_VALUE
+import storage: Storage
+import verify
+import verify_graph: Issue
+
+_at() SourceLoc: SourceLoc{file=1 line=7 col=4}
+
+_reject(m const *Mir,table const *Signatures,layout ?const *Storage,issue Issue,at uint) uses alloc:
+ failure=verify.check_body(m,table,0,layout) else:
+  assert(false)
+  return
+ assert(failure.issue==issue)
+ assert(failure.block==0)
+ assert(failure.at==at)
+
+test "borrow witnesses cover each borrowed ABI operand and permit shared aliases":
+ use table=signatures.new(2)
+ table.define(0,[],VOID)
+ assert(table.define_borrows(1,[U64,U64,U64,U64],[MUTABLE,BY_VALUE,SHARED,SHARED],VOID))
+ use m=Mir{}
+ b=m.start([])
+ left_slot=m.slot(U64)
+ right_slot=m.slot(U64)
+ left=m.root(left_slot)
+ right=m.root(right_slot)
+ value=m.add(Inst{op=LIT ty=U64 x=19})
+ _=m.add(Inst{op=STORE x=left y=value})
+ _=m.add(Inst{op=STORE x=right y=value})
+ call=m.call(1,VOID,[right,value,left,left],_at(),borrow_order=[2,3,0])
+ m.finish(b,Term{kind=RET})
+ assert(verify.check_body(&m,&table,0)==none)
+ w=m.calls[0].borrows
+ m.args[w.first+1]=2
+ _reject(&m,&table,none,Issue.instruction,call)
+ m.args[w.first+1]=1
+ _reject(&m,&table,none,Issue.instruction,call)
+ m.args[w.first+1]=3
+ m.args[w.first]=3
+ m.args[w.first+1]=2
+ _reject(&m,&table,none,Issue.instruction,call)
+ m.args[w.first]=2
+ m.args[w.first+1]=3
+ m.calls[0].borrows.count=2
+ _reject(&m,&table,none,Issue.instruction,call)
+ m.calls[0].borrows.count=3
+ m.args[w.first+2]=~0
+ _reject(&m,&table,none,Issue.instruction,call)
+
+test "a mutable local borrow excludes every other borrow of the same root":
+ use layout=Storage{}
+ pair=layout.record([U64,U64]) else: return
+ use table=signatures.new(2)
+ table.define(0,[],VOID)
+ assert(table.define_borrows(1,[U64,U64],[SHARED,MUTABLE],VOID))
+ use m=Mir{}
+ b=m.start([])
+ slot=m.slot(pair)
+ root=m.root(slot)
+ initialized=m.add(Inst{op=ZERO x=root})
+ a=m.place(PLACE_FIELD,Place{root=slot ty=U64 base=root item=0},_at())
+ br=m.place(PLACE_FIELD,Place{root=slot ty=U64 base=root item=1},_at())
+ call=m.call(1,VOID,[a,br],_at(),borrow_order=[0,1])
+ m.finish(b,Term{kind=RET})
+ _reject(&m,&table,&layout,Issue.instruction,call)
+ assert(table.define_borrows(1,[U64,U64],[MUTABLE,SHARED],VOID))
+ _reject(&m,&table,&layout,Issue.instruction,call)
+ assert(table.define_borrows(1,[U64,U64],[SHARED,SHARED],VOID))
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ m.code[initialized]=Inst{op=LIT ty=U64}
+ _reject(&m,&table,&layout,Issue.instruction,call)
+
+test "borrowed projections preserve nominal type, origin and write permission":
+ use layout=Storage{}
+ record=layout.record([U64]) else: return
+ twin=layout.record([U64]) else: return
+ use table=signatures.new(1)
+ assert(table.define_borrows(0,[record,U64,record],[SHARED,BY_VALUE,MUTABLE],U64))
+ use m=Mir{result=U64}
+ b=m.start([U64])
+ src=m.arg_place(0,record)
+ dst=m.arg_place(2,record)
+ field=m.place(PLACE_FIELD,Place{root=0 ty=U64 base=src formal=true},SourceLoc{})
+ result=m.add(Inst{op=LOAD ty=U64 x=field})
+ update=m.add(Inst{op=COPY x=dst y=src})
+ m.finish(b,Term{kind=RET value=result})
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ m.code[update]=Inst{op=STORE x=field y=0}
+ _reject(&m,&table,&layout,Issue.instruction,update)
+ m.code[update]=Inst{op=COPY x=dst y=src}
+ field_entry=m.code[field].x
+ m.places[field_entry].formal=false
+ _reject(&m,&table,&layout,Issue.instruction,field)
+ m.places[field_entry].formal=true
+ m.places[m.code[src].x].ty=twin
+ _reject(&m,&table,&layout,Issue.instruction,src)
+ m.places[m.code[src].x].ty=record
+ m.places[m.code[src].x].root=1
+ _reject(&m,&table,&layout,Issue.instruction,src)
+
+test "a forwarded formal cannot gain write permission or cross an edge as a pointer":
+ use table=signatures.new(2)
+ assert(table.define_borrows(0,[U64],[SHARED],VOID))
+ assert(table.define_borrows(1,[U64],[SHARED],VOID))
+ use m=Mir{}
+ b=m.start([])
+ place=m.arg_place(0,U64)
+ call=m.call(1,VOID,[place],_at(),borrow_order=[0])
+ m.finish(b,Term{kind=RET})
+ assert(verify.check_body(&m,&table,0)==none)
+ assert(table.define_borrows(1,[U64],[MUTABLE],VOID))
+ _reject(&m,&table,none,Issue.instruction,call)
+ m.code[call]=Inst{op=LIT ty=U64}
+ e=m.edge(1,[place])
+ m.finish(b,Term{kind=JUMP yes=e})
+ dst=m.start([PTR])
+ m.finish(dst,Term{kind=RET})
+ _reject(&m,&table,none,Issue.edge,0)
+
+test "fallible borrowed calls check the same initialized places before either outcome":
+ use table=signatures.new(2)
+ table.define(0,[],U64)
+ assert(table.define_borrows(1,[U64],[MUTABLE],VOID,fallible=true))
+ use m=Mir{result=U64}
+ entry=m.start([])
+ slot=m.slot(U64)
+ p=m.root(slot)
+ arg=m.add(Inst{op=LIT ty=U64 x=21})
+ _=m.add(Inst{op=STORE x=p y=arg})
+ success=m.edge(1,[])
+ err=m.edge(2,[])
+ invoke=m.invoke(1,[p],success,err,_at(),borrow_order=[0])
+ m.finish(entry,invoke)
+ for arm in 0..2:
+  block=if arm==0: m.start([]) else: m.start([ERROR_TAG])
+  m.set_init(block,[slot])
+  root=m.root(slot)
+  value=m.add(Inst{op=LOAD ty=U64 x=root})
+  m.finish(block,Term{kind=RET value=value})
+ assert(verify.check_body(&m,&table,0)==none)
+ m.calls[0].borrows.count=0
+ _reject(&m,&table,none,Issue.terminator,0)
+
+test "a fresh local and a forwarded mutable formal are distinct borrow roots":
+ use table=signatures.new(2)
+ assert(table.define_borrows(0,[U64,U64],[MUTABLE,SHARED],VOID))
+ assert(table.define_borrows(1,[U64,U64,U64],[MUTABLE,SHARED,MUTABLE],VOID))
+ use m=Mir{}
+ b=m.start([])
+ slot=m.slot(U64)
+ local=m.root(slot)
+ value=m.add(Inst{op=LIT ty=U64 x=21})
+ _=m.add(Inst{op=STORE x=local y=value})
+ edit=m.arg_place(0,U64)
+ read=m.arg_place(1,U64)
+ call=m.call(1,VOID,[edit,read,local],_at(),borrow_order=[2,0,1])
+ m.finish(b,Term{kind=RET})
+ assert(verify.check_body(&m,&table,0)==none)
+ w=m.calls[0].borrows.first
+ m.args[w]=0
+ m.args[w+1]=1
+ m.args[w+2]=2
+ _reject(&m,&table,none,Issue.instruction,call)
+ m.args[w]=2
+ m.args[w+1]=0
+ m.args[w+2]=1
+ m.args[m.calls[0].args.first+1]=edit
+ _reject(&m,&table,none,Issue.instruction,call)
+
+test "fallible forwarding can narrow a mutable formal to shared":
+ use table=signatures.new(2)
+ assert(table.define_borrows(0,[U64],[MUTABLE],VOID))
+ assert(table.define_borrows(1,[U64],[SHARED],U64,fallible=true))
+ use m=Mir{}
+ b=m.start([])
+ place=m.arg_place(0,U64)
+ yes=m.edge(1,[])
+ no=m.edge(2,[])
+ invoke=m.invoke(1,[place],yes,no,_at(),borrow_order=[0])
+ m.finish(b,invoke)
+ ok=m.start([U64])
+ m.finish(ok,Term{kind=RET})
+ err=m.start([ERROR_TAG])
+ m.finish(err,Term{kind=RET})
+ assert(verify.check_body(&m,&table,0)==none)
+ assert(table.define_borrows(0,[U64],[SHARED],VOID))
+ assert(table.define_borrows(1,[U64],[MUTABLE],U64,fallible=true))
+ _reject(&m,&table,none,Issue.terminator,0)
+
+test "a borrowed invoke keeps established locals on error but initializes the optional output only on success":
+ use layout=Storage{}
+ opt=layout.optional(U64) else:
+  assert(false)
+  return
+ use table=signatures.new(2)
+ table.define(0,[],U64)
+ assert(table.define_borrows(1,[U64],[MUTABLE],opt,fallible=true))
+ use m=Mir{result=U64}
+ b=m.start([])
+ slot=m.slot(U64)
+ output=m.slot(opt)
+ root=m.root(slot)
+ value=m.add(Inst{op=LIT ty=U64 x=12})
+ _=m.add(Inst{op=STORE x=root y=value})
+ received=m.edge(1,[])
+ failed=m.edge(2,[])
+ invoke=m.invoke(1,[root],received,failed,_at(),result_slot=output,borrow_order=[0])
+ m.finish(b,invoke)
+ ok=m.start([])
+ m.set_init(ok,[slot,output])
+ payload=m.root(output)
+ optional=m.capture(payload)
+ yes=m.edge(3,[])
+ no=m.edge(4,[])
+ pick=m.option_branch(optional,yes,no)
+ m.finish(ok,pick)
+ error=m.start([ERROR_TAG])
+ m.set_init(error,[slot])
+ original=m.root(slot)
+ fallback=m.add(Inst{op=LOAD ty=U64 x=original})
+ m.finish(error,Term{kind=RET value=fallback})
+ present=m.start([U64])
+ m.finish(present,Term{kind=RET value=m.blocks[present].first})
+ empty=m.start([])
+ zero=m.add(Inst{op=LIT ty=U64})
+ m.finish(empty,Term{kind=RET value=zero})
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ m.set_init(error,[slot,output])
+ _reject(&m,&table,&layout,Issue.edge_init,1)

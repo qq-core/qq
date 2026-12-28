@@ -1,0 +1,145 @@
+/// Graph checks shared by the block verifier and its diagnostics.
+import ir.*
+import types.*
+import storage: Storage,known_type,AGGREGATE_BASE,OPTIONAL
+import signatures: Signatures
+import verify_call
+import verify_order: Orders
+import std/vec
+
+enum Issue:
+ signature,slot_type,block_layout,init_witness,location,instruction,
+ uninitialized_load,uninitialized_store,terminator,edge,edge_init,unreachable,switch_case,order
+/// The failing block and either an instruction ID or the position in a local list.
+/// For failures without a block, block is `~0`.
+struct Failure: issue Issue,block,at uint
+
+pkg location_valid(loc SourceLoc) bool:
+ if loc.line==0: loc.col==0&&loc.file==0
+ else: loc.col!=0
+
+pkg shape(m const *Mir,layouts ?const *Storage) ?Failure:
+ if m.blocks.len==0||(m.result!=VOID&&!known_type(m.result,layouts)):
+  return Failure{issue=Issue.signature block=~0}
+ for i,ty in m.slots:
+  if !known_type(ty,layouts): return Failure{issue=Issue.slot_type block=~0 at=i}
+ next=0
+ for i,b in m.blocks:
+  if b.first!=next||b.end < b.first||b.end > m.code.len||b.params > b.end-b.first:
+   return Failure{issue=Issue.block_layout block=i}
+  next=b.end
+  w=b.init
+  if !span_within(w.first,w.count,m.init_slots.len)||(i==0&&w.count!=0):
+   return Failure{issue=Issue.init_witness block=i}
+  prev=0
+  for j in 0..w.count:
+   slot=m.init_slots[w.first+j]
+   if slot>=m.slots.len||(j!=0&&slot <=prev):
+    return Failure{issue=Issue.init_witness block=i at=j}
+   prev=slot
+ if next!=m.code.len: return Failure{issue=Issue.block_layout block=~0}
+ none
+
+_empty(e Edge) bool: e.target==0&&e.first==0&&e.count==0
+
+_term_fields(m const *Mir,b Block) bool:
+ t=b.term
+ if t.kind!=SWITCH&&(t.cases.first!=0||t.cases.count!=0): return false
+ match t.kind:
+  RET:
+   if !_empty(t.yes)||!_empty(t.no): return false
+   if m.result==VOID: t.value==0 else: prior_abi_type(m,b,t.value,b.end)==m.result
+  RET_ERROR: m.fallible&&_empty(t.yes)&&_empty(t.no)&&prior_type(m,b,t.value,b.end)==ERROR_TAG
+  INVOKE,OPT_BRANCH: true
+  JUMP: t.value==0&&_empty(t.no)
+  BRANCH: prior_type(m,b,t.value,b.end)==BOOL
+  SWITCH:
+   ty=prior_type(m,b,t.value,b.end)
+   (integer(ty)||ty==ERROR_TAG)&&_empty(t.no)
+  TRAP: _empty(t.yes)&&_empty(t.no)&&(t.value in TRAP_ASSERT,TRAP_EXPLICIT,TRAP_DIV_ZERO,TRAP_UNHANDLED_ERR)
+  _: false
+
+_switch_cases(m const *Mir,b Block,id uint) ?Failure:
+ t=b.term
+ s=t.cases
+ if s.count==0||!span_within(s.first,s.count,m.switch_cases.len):
+  return Failure{issue=Issue.terminator block=id}
+ ty=prior_type(m,b,t.value,b.end)
+ prev=0
+ for i in 0..s.count:
+  bits=m.switch_cases[s.first+i].bits
+  if !literal_bits(ty,bits)||(i!=0&&bits <=prev):
+   return Failure{issue=Issue.switch_case block=id at=i}
+  prev=bits
+ none
+
+_edge_fields(m const *Mir,b Block,e Edge,binding byte) bool:
+ if e.target==0||e.target>=m.blocks.len||!span_within(e.first,e.count,m.args.len): return false
+ dst=m.blocks[e.target]
+ start=0
+ if binding!=VOID:
+  if dst.params==0||m.code[dst.first].ty!=binding: return false
+  start=1
+ if e.count!=dst.params-start: return false
+ for k in 0..e.count:
+  ty=prior_type(m,b,m.args[e.first+k],b.end)
+  if ty==VOID||ty!=m.code[dst.first+start+k].ty: return false
+ true
+
+_success_type(m const *Mir,b Block,table ?const *Signatures,layouts ?const *Storage,
+ initialized const []uint,modes const []byte,id uint,orders ?const *Orders) ?uint:
+ t=b.term
+ if t.kind==INVOKE:
+  signatures=table else: return none
+  return verify_call.result(m,b,t.value,b.end,signatures,layouts,true,initialized,modes,id,orders)
+ if t.kind==OPT_BRANCH:
+  storage=layouts else: return none
+  option=storage.lookup(prior_abi_type(m,b,t.value,b.end)) else: return none
+  if option.kind!=OPTIONAL: return none
+  return option.element
+ VOID
+
+pkg term(m const *Mir,b Block,id uint,initialized const []uint,modes const []byte,
+ table ?const *Signatures,layouts ?const *Storage,orders ?const *Orders) ?Failure:
+ t=b.term
+ if !location_valid(t.loc)||((t.kind in TRAP,INVOKE)&&t.loc.line==0):
+  return Failure{issue=Issue.location block=id at=b.end}
+ if !_term_fields(m,b): return Failure{issue=Issue.terminator block=id}
+ if t.kind==SWITCH:
+  if error=_switch_cases(m,b,id): return error
+ result=_success_type(m,b,table,layouts,initialized,modes,id,orders) else:
+  return Failure{issue=Issue.terminator block=id}
+ bound=scalar_type(result)
+ result_slot=~0
+ if slot=t.result_slot:
+  if result < AGGREGATE_BASE||slot>=m.slots.len||m.slots[slot]!=result:
+   return Failure{issue=Issue.terminator block=id}
+  result_slot=slot
+ elif result>=AGGREGATE_BASE: return Failure{issue=Issue.terminator block=id}
+ for arm in 0..successor_count(t):
+  e=m.successor(t,arm)
+  binding=if arm==0: bound elif t.kind==INVOKE: ERROR_TAG else: VOID
+  if !_edge_fields(m,b,e,binding): return Failure{issue=Issue.edge block=id at=arm}
+  w=m.blocks[e.target].init
+  for j in 0..w.count:
+   slot=m.init_slots[w.first+j]
+   if initialized[slot]!=id+1&&!(arm==0&&slot==result_slot):
+    return Failure{issue=Issue.edge_init block=id at=arm}
+ none
+
+// Traversal only follows edges already checked above.
+pkg reachable(m const *Mir) ?Failure uses alloc:
+ use seen=vec.zeros<bool>(m.blocks.len)
+ use todo=vec.new<uint>()
+ todo.push(0)
+ seen[0]=true
+ while id=todo.pop():
+  t=m.blocks[id].term
+  for arm in 0..successor_count(t):
+   dst=m.successor(t,arm).target
+   if !seen[dst]:
+    seen[dst]=true
+    todo.push(dst)
+ for i,live in seen:
+  if !live: return Failure{issue=Issue.unreachable block=i}
+ none

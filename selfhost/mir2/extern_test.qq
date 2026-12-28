@@ -1,0 +1,159 @@
+import ir.*
+import types.*
+import signatures: Signatures,new,SHARED,BY_VALUE
+import verify
+import verify_graph: Issue
+
+_extern_site() SourceLoc: SourceLoc{file=1 line=12 col=4}
+
+_extern_reject(m const *Mir,table const *Signatures,fid uint,issue Issue,block,at uint) uses alloc:
+ err=verify.check_body(m,table,fid) else:
+  assert(false)
+  return
+ assert(err.issue==issue&&err.block==block&&err.at==at)
+
+test "extern calls and internal calls use distinct checked declaration IDs":
+ use table=new(2,3)
+ table.define(0,[],I16)
+ table.define(1,[I8,F32],I16)
+ assert(table.define_extern(0,[I8,F32],I16))
+ assert(table.define_extern(2,[],VOID))
+ assert(!table.define_extern(0,[U8,F64],U16))
+ assert(!table.define_extern(1,[VOID],I16))
+ assert(!table.define_extern(1,[],ERROR_TAG))
+ assert(!table.define_extern(1,[PTR],I16))
+ assert(!table.define_extern(1,[],PTR))
+ assert(!table.define_extern(~0,[],I16))
+ assert(table.extern_callee(1)==none)
+ target=table.extern_callee(0) else:
+  assert(false)
+  return
+ void_target=table.extern_callee(2) else:
+  assert(false)
+  return
+ id=table.extern_id(target) else:
+  assert(false)
+  return
+ assert(id==0&&target!=1&&table.extern_id(1)==none)
+ use m=Mir{result=I16}
+ b=m.start([])
+ a=m.add(Inst{op=LIT ty=I8 x=0xfc})
+ f=m.add(Inst{op=LIT ty=F32 x=0x3fc00000})
+ _=m.call(1,I16,[a,f],_extern_site())
+ out=m.call(target,I16,[a,f],_extern_site())
+ _=m.call(void_target,VOID,[],_extern_site())
+ m.finish(b,Term{kind=RET value=out})
+ assert(verify.check_body(&m,&table,0)==none)
+ m.calls[1].callee=target+1
+ _extern_reject(&m,&table,0,Issue.instruction,b,out)
+ m.calls[1].callee=~0
+ _extern_reject(&m,&table,0,Issue.instruction,b,out)
+ m.calls[1].callee=target
+ m.code[out].x=~0
+ _extern_reject(&m,&table,0,Issue.instruction,b,out)
+ m.code[out].x=1
+ table.extern_entries[0].params.first=~0
+ _extern_reject(&m,&table,0,Issue.instruction,b,out)
+
+test "extern replay requires located earlier scalar values and exact ABI types":
+ use table=new(1,1)
+ table.define(0,[],I16)
+ assert(table.define_extern(0,[I8,F32],I16))
+ target=table.extern_callee(0) else:
+  assert(false)
+  return
+ use m=Mir{result=I16}
+ b=m.start([])
+ a=m.add(Inst{op=LIT ty=I8 x=0xfc})
+ f=m.add(Inst{op=LIT ty=F32 x=0x3fc00000})
+ out=m.call(target,I16,[a,f],_extern_site())
+ late=m.add(Inst{op=LIT ty=I8 x=1})
+ m.finish(b,Term{kind=RET value=out})
+ assert(verify.check_body(&m,&table,0)==none)
+ m.code[a].ty=U8
+ _extern_reject(&m,&table,0,Issue.instruction,b,out)
+ m.code[a].ty=I8
+ m.code[f].ty=F64
+ _extern_reject(&m,&table,0,Issue.instruction,b,out)
+ m.code[f].ty=F32
+ m.code[out].ty=U16
+ _extern_reject(&m,&table,0,Issue.instruction,b,out)
+ m.code[out].ty=I16
+ m.code[out].y=I16
+ _extern_reject(&m,&table,0,Issue.instruction,b,out)
+ m.code[out].y=0
+ m.code[out].loc=SourceLoc{}
+ _extern_reject(&m,&table,0,Issue.location,b,out)
+ m.code[out].loc=_extern_site()
+ start=m.calls[0].args.first
+ m.calls[0].args.first=~0
+ _extern_reject(&m,&table,0,Issue.instruction,b,out)
+ m.calls[0].args.first=start
+ m.args[start]=late
+ _extern_reject(&m,&table,0,Issue.instruction,b,out)
+ m.args[start]=a
+ m.calls[0].borrow_fact=0
+ _extern_reject(&m,&table,0,Issue.instruction,b,out)
+ m.calls[0].borrow_fact=none
+ m.calls[0].borrows.first=~0
+ _extern_reject(&m,&table,0,Issue.instruction,b,out)
+
+test "extern parameters exclude ordinary MIR borrows and pointers":
+ use table=new(2,1)
+ table.define(0,[],VOID)
+ assert(table.define_borrows(1,[U64],[SHARED],VOID))
+ assert(table.define_extern(0,[U64],VOID))
+ target=table.extern_callee(0) else:
+  assert(false)
+  return
+ use m=Mir{}
+ b=m.start([])
+ slot=m.slot(U64)
+ ptr=m.root(slot)
+ value=m.add(Inst{op=LIT ty=U64 x=1})
+ _=m.add(Inst{op=STORE x=ptr y=value})
+ out=m.call(1,VOID,[ptr],_extern_site(),borrow_order=[0])
+ m.finish(b,Term{kind=RET})
+ assert(verify.check_body(&m,&table,0)==none)
+ s=table.extern_entries[0]
+ table.param_modes[s.params.first]=SHARED
+ m.calls[0].callee=target
+ _extern_reject(&m,&table,0,Issue.instruction,b,out)
+
+ table.define(0,[PTR],VOID)
+ table.define(1,[PTR],VOID)
+ use p=Mir{}
+ entry=p.start([PTR])
+ call=p.call(1,VOID,[0],_extern_site())
+ p.finish(entry,Term{kind=RET})
+ assert(verify.check_body(&p,&table,0)==none)
+ table.param_modes[s.params.first]=BY_VALUE
+ table.param_types[s.params.first]=PTR
+ p.calls[0].callee=target
+ _extern_reject(&p,&table,0,Issue.instruction,entry,call)
+
+test "an extern cannot be a fallible call target or a body owner":
+ use table=new(2,1)
+ table.define(0,[],U64,fallible=true)
+ table.define(1,[],U64,fallible=true)
+ assert(table.define_extern(0,[],U64))
+ target=table.extern_callee(0) else:
+  assert(false)
+  return
+ use m=Mir{result=U64 fallible=true}
+ b=m.start([])
+ pass=m.edge(1,[])
+ error=m.edge(2,[])
+ invoke=m.invoke(1,[],pass,error,_extern_site())
+ m.finish(b,invoke)
+ yes=m.start([U64])
+ m.finish(yes,Term{kind=RET value=m.blocks[yes].first})
+ no=m.start([ERROR_TAG])
+ m.finish(no,Term{kind=RET_ERROR value=m.blocks[no].first})
+ assert(verify.check_body(&m,&table,0)==none)
+ m.calls[0].callee=target
+ _extern_reject(&m,&table,0,Issue.terminator,b,0)
+ table.extern_entries[0].fallible=true
+ _extern_reject(&m,&table,0,Issue.terminator,b,0)
+ m.calls[0].callee=1
+ _extern_reject(&m,&table,target,Issue.signature,~0,0)

@@ -1,0 +1,105 @@
+import ir.*
+import types.*
+import verify
+import verify_graph: Issue
+
+_dispatch() Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([I8,U64,U64])
+ slot=m.slot(U64)
+ root=m.root(slot)
+ _=m.add(Inst{op=STORE x=root y=1})
+ normal=m.edge(1,[1,2])
+ swapped=m.edge(1,[2,1])
+ single=m.edge(2,[1])
+ default_edge=m.edge(3,[])
+ dispatch=m.switch_term(0,[SwitchCase{bits=0 edge=normal},
+  SwitchCase{bits=0x80 edge=swapped},SwitchCase{bits=0xff edge=single}],default_edge)
+ m.finish(entry,dispatch)
+ pair=m.start([U64,U64])
+ first=m.blocks[pair].first
+ diff=m.add(Inst{op=SUB ty=U64 x=first y=first+1})
+ m.finish(pair,Term{kind=RET value=diff})
+ last=m.start([U64])
+ m.finish(last,Term{kind=RET value=m.blocks[last].first})
+ other=m.start([])
+ m.set_init(other,[slot])
+ p=m.root(slot)
+ result=m.add(Inst{op=LOAD ty=U64 x=p})
+ m.finish(other,Term{kind=RET value=result})
+ m
+
+_reject_switch(m const *Mir,issue Issue,block,at uint) uses alloc:
+ result=verify.check(m) else:
+  assert(false)
+  return
+ assert(result.issue==issue&&result.block==block&&result.at==at)
+
+test "integer switch keeps distinct parallel arguments on edges with the same target":
+ use m=_dispatch()
+ assert(verify.check_for(&m,[I8,U64,U64],U64)==none)
+ t=m.blocks[0].term
+ assert(successor_count(t)==4)
+ a=m.successor(t,0)
+ b=m.successor(t,1)
+ assert(a.target==b.target&&m.args[a.first]==1&&m.args[b.first]==2)
+ assert(m.successor(t,2).target==2&&m.successor(t,3).target==3)
+ m.args[b.first]=0
+ _reject_switch(&m,Issue.edge,0,1)
+ m.args[b.first]=m.blocks[1].first
+ _reject_switch(&m,Issue.edge,0,1)
+ m.args[b.first]=2
+ m.blocks[0].term.yes=m.switch_cases[2].edge
+ _reject_switch(&m,Issue.unreachable,3,0)
+
+test "switch keys are unique unsigned bit patterns at the declared integer width":
+ use m=_dispatch()
+ m.switch_cases[2].bits=0x100
+ _reject_switch(&m,Issue.switch_case,0,2)
+ m.switch_cases[2].bits=0x80
+ _reject_switch(&m,Issue.switch_case,0,2)
+ m.switch_cases[2].bits=0x7f
+ _reject_switch(&m,Issue.switch_case,0,2)
+ m.switch_cases[2].bits=0xff
+ m.code[0].ty=BOOL
+ _reject_switch(&m,Issue.terminator,0,0)
+ m.code[0].ty=I64
+ m.switch_cases[1].bits=0x8000000000000000
+ m.switch_cases[2].bits=~0
+ assert(verify.check_for(&m,[I64,U64,U64],U64)==none)
+ m.code[0].ty=U64
+ assert(verify.check_for(&m,[U64,U64,U64],U64)==none)
+
+test "switch case spans and the default obey the same initialization witness as branches":
+ use m=_dispatch()
+ span=m.blocks[0].term.cases
+ m.blocks[0].term.cases=Span{first=~0 count=2}
+ _reject_switch(&m,Issue.terminator,0,0)
+ m.blocks[0].term.cases=Span{first=1 count=~0}
+ _reject_switch(&m,Issue.terminator,0,0)
+ m.blocks[0].term.cases=Span{}
+ _reject_switch(&m,Issue.terminator,0,0)
+ m.blocks[0].term.cases=span
+ m.blocks[0].term.yes.target=0
+ _reject_switch(&m,Issue.edge,0,3)
+ m.blocks[0].term.yes.target=3
+ m.set_init(2,[0])
+ assert(verify.check(&m)==none)
+ m.code[4]=Inst{op=LIT ty=U64}
+ _reject_switch(&m,Issue.edge_init,0,2)
+ m.set_init(2,[])
+ _reject_switch(&m,Issue.edge_init,0,3)
+ m.blocks[3].term.cases=span
+ _reject_switch(&m,Issue.edge_init,0,3)
+ m.code[4]=Inst{op=STORE x=3 y=1}
+ _reject_switch(&m,Issue.terminator,3,0)
+
+test "point patterns must round trip through the full lane before forming a switch key":
+ assert(integer_key(I8,127)==127&&integer_key(I8,128)==none)
+ assert(integer_key(I8,255)==none&&integer_key(I8,~0)==255)
+ assert(integer_key(I8,0xffffffffffffff80)==128&&integer_key(I8,0xffffffffffffff7f)==none)
+ assert(integer_key(U8,255)==255&&integer_key(U8,256)==none&&integer_key(U8,~0)==none)
+ assert(integer_key(I16,0xffffffffffff8000)==0x8000&&integer_key(I16,0x8000)==none)
+ assert(integer_key(I32,0xffffffff80000000)==0x80000000&&integer_key(I32,0x80000000)==none)
+ assert(integer_key(U64,~0)==~0&&integer_key(I64,0x8000000000000000)==0x8000000000000000)
+ assert(integer_key(BOOL,0)==none&&integer_key(F32,0)==none)

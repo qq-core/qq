@@ -1,0 +1,340 @@
+import ir.*
+import types.*
+import verify
+import signatures
+import verify_graph: Issue
+
+_diamond() Mir uses alloc:
+ m=Mir{result=I64}
+ entry=m.start([I64,I64,BOOL])
+ yes=m.edge(1,[0,1])
+ no=m.edge(2,[0,1])
+ m.finish(entry,Term{kind=BRANCH value=2 =yes =no})
+ for op in [ADD,SUB]:
+  arm=m.start([I64,I64])
+  p=m.blocks[arm].first
+  result=m.add(Inst{=op ty=I64 x=p y=p+1 loc=SourceLoc{file=3 line=2 col=17}})
+  join=m.edge(3,[result])
+  m.finish(arm,Term{kind=JUMP yes=join})
+ end=m.start([I64])
+ m.finish(end,Term{kind=RET value=m.blocks[end].first})
+ m
+
+_load(m *Mir,slot uint) uint uses alloc:
+ place=m.root(slot)
+ m.add(Inst{op=LOAD ty=U64 x=place})
+
+_store(m *Mir,slot,value uint) uses alloc:
+ place=m.root(slot)
+ _=m.add(Inst{op=STORE ty=VOID x=place y=value})
+
+slot_loop_graph() Mir uses alloc:
+ m=Mir{result=U64}
+ entry=m.start([U64,U64,U64])
+ a=m.slot(U64)
+ b=m.slot(U64)
+ n=m.slot(U64)
+ _store(&m,a,0)
+ _store(&m,b,1)
+ _store(&m,n,2)
+ start=m.edge(1,[])
+ m.finish(entry,Term{kind=JUMP yes=start})
+
+ head=m.start([])
+ m.set_init(head,[a,b,n])
+ remaining=_load(&m,n)
+ zero=m.add(Inst{op=LIT ty=U64})
+ more=m.add(Inst{op=NE ty=BOOL x=remaining y=zero})
+ inspect=m.edge(2,[])
+ done=m.edge(6,[])
+ m.finish(head,Term{kind=BRANCH value=more yes=inspect no=done})
+
+ choose=m.start([])
+ m.set_init(choose,[a,b,n])
+ left=_load(&m,a)
+ right=_load(&m,b)
+ less=m.add(Inst{op=LT ty=BOOL x=left y=right})
+ yes=m.edge(3,[left,right])
+ no=m.edge(4,[left,right])
+ m.finish(choose,Term{kind=BRANCH value=less =yes =no})
+
+ for first_slot in [a,b]:
+  arm=m.start([U64,U64])
+  m.set_init(arm,[n])
+  second_slot=if first_slot==a: b else: a
+  p=m.blocks[arm].first
+  sum=m.add(Inst{op=ADD ty=U64 x=p y=p+1})
+  _store(&m,first_slot,sum)
+  updated=_load(&m,first_slot)
+  op=if first_slot==a: SUB else: ADD
+  other=if first_slot==a: p+1 else: p
+  value=m.add(Inst{=op ty=U64 x=updated y=other})
+  _store(&m,second_slot,value)
+  next=m.edge(5,[])
+  m.finish(arm,Term{kind=JUMP yes=next})
+
+ latch=m.start([])
+ m.set_init(latch,[a,b,n])
+ count=_load(&m,n)
+ one=m.add(Inst{op=LIT ty=U64 x=1})
+ dec=m.add(Inst{op=SUB ty=U64 x=count y=one})
+ _store(&m,n,dec)
+ again=m.edge(head,[])
+ m.finish(latch,Term{kind=JUMP yes=again})
+ end=m.start([])
+ m.set_init(end,[a,b])
+ first=_load(&m,a)
+ second=_load(&m,b)
+ total=m.add(Inst{op=ADD ty=U64 x=first y=second})
+ m.finish(end,Term{kind=RET value=total})
+ m
+
+_reject(m const *Mir,issue Issue,block,at uint) uses alloc:
+ result=verify.check(m) else:
+  assert(false)
+  return
+ assert(result.issue==issue&&result.block==block&&result.at==at)
+
+test "closed SSA rejects a sibling result, an early use and mistyped edge arguments":
+ use m=_diamond()
+ assert(verify.check(&m)==none)
+ id=m.blocks[2].end-1
+ save=m.code[id].x
+ m.code[id].x=m.blocks[1].end-1
+ _reject(&m,Issue.instruction,2,id)
+ m.code[id].x=id
+ _reject(&m,Issue.instruction,2,id)
+ m.code[id].x=save
+ first=m.blocks[0].term.no.first
+ m.args[first]=2
+ _reject(&m,Issue.edge,0,1)
+
+test "slot loads require instruction order and all predecessors must replay initialization":
+ use m=slot_loop_graph()
+ assert(verify.check(&m)==none)
+ local=m.blocks[3].first+4
+ saved=m.code[local]
+ m.code[local]=Inst{op=LIT ty=U64}
+ _reject(&m,Issue.uninitialized_load,3,local+2)
+ m.code[local]=saved
+ last=m.blocks[4].end-1
+ m.code[last]=Inst{op=LIT ty=U64}
+ _reject(&m,Issue.edge_init,4,0)
+
+test "a back edge cannot establish initialization before the first iteration":
+ use m=slot_loop_graph()
+ m.code[8]=Inst{op=LIT ty=U64}
+ _reject(&m,Issue.edge_init,0,0)
+
+test "packed ranges reject wraparound and do not allow entry back edges":
+ use m=_diamond()
+ yes=m.blocks[0].term.yes
+ m.blocks[0].term.yes.first=~0
+ _reject(&m,Issue.edge,0,0)
+ m.blocks[0].term.yes=yes
+ m.blocks[0].term.yes.target=0
+ _reject(&m,Issue.edge,0,0)
+ m.blocks[0].term.yes=yes
+ m.blocks[1].first=0
+ _reject(&m,Issue.block_layout,1,0)
+
+test "a detached cycle cannot certify itself":
+ use m=slot_loop_graph()
+ tail=m.start([])
+ m.set_init(tail,[0])
+ _=_load(&m,0)
+ back=m.edge(tail,[])
+ m.finish(tail,Term{kind=JUMP yes=back})
+ _reject(&m,Issue.unreachable,tail,0)
+
+test "void stores cannot be used as values and slot types do not coerce":
+ use m=slot_loop_graph()
+ load=m.blocks[1].first+1
+ m.code[8].y=4
+ _reject(&m,Issue.instruction,0,8)
+ m.code[8].y=2
+ m.slots[2]=I64
+ m.places[m.code[7].x].ty=I64
+ _reject(&m,Issue.instruction,0,8)
+ m.slots[2]=U64
+ m.places[m.code[7].x].ty=U64
+ m.code[load].ty=I64
+ _reject(&m,Issue.instruction,1,load)
+
+test "slot entry witnesses are sorted and partial source locations are rejected":
+ use m=slot_loop_graph()
+ index=m.blocks[1].init.first
+ m.init_slots[index]=m.init_slots[index+1]
+ _reject(&m,Issue.init_witness,1,1)
+ m.init_slots[index]=0
+ m.blocks[0].init=m.blocks[1].init
+ _reject(&m,Issue.init_witness,0,0)
+ m.blocks[0].init=Span{}
+ m.code[4].loc=SourceLoc{line=1}
+ _reject(&m,Issue.location,0,4)
+
+test "checked division retains locations and independently checks the declaration":
+ use m=Mir{result=I64}
+ b=m.start([I64,I64])
+ _=m.add(Inst{op=DIV ty=I64 x=0 y=1 loc=SourceLoc{file=2 line=2 col=8}})
+ rem=m.add(Inst{op=REM ty=I64 x=0 y=1 loc=SourceLoc{file=2 line=3 col=4}})
+ m.finish(b,Term{kind=RET value=rem})
+ assert(verify.check_for(&m,[I64,I64],I64)==none)
+ issue=verify.check_for(&m,[I64,U64],I64) else:
+  assert(false)
+  return
+ assert(issue.issue==Issue.signature&&issue.block==0&&issue.at==1)
+ m.code[2].ty=U64
+ _reject(&m,Issue.instruction,b,2)
+ m.code[2].ty=I64
+ m.code[2].loc=SourceLoc{}
+ _reject(&m,Issue.location,b,2)
+
+test "trap termination carries a known code and a source location":
+ use m=Mir{result=I64}
+ b=m.start([])
+ loc=SourceLoc{file=1 line=2 col=8}
+ m.finish(b,Term{kind=TRAP value=TRAP_EXPLICIT =loc})
+ assert(verify.check(&m)==none)
+ m.blocks[b].term.value=0x100
+ _reject(&m,Issue.terminator,b,0)
+ m.blocks[b].term.value=TRAP_EXPLICIT
+ m.blocks[b].term.loc=SourceLoc{}
+ _reject(&m,Issue.location,b,0)
+
+test "narrow literal bits must fit their declared width":
+ use m=Mir{result=I8}
+ b=m.start([])
+ value=m.add(Inst{op=LIT ty=I8 x=128})
+ m.finish(b,Term{kind=RET =value})
+ assert(verify.check(&m)==none)
+ m.code[value].x=0xffff_ffff_ffff_ff80
+ _reject(&m,Issue.instruction,b,value)
+
+_call_rejected(m const *Mir,table const *signatures.Signatures,id,fid uint) uses alloc:
+ error=verify.check_body(m,table,fid) else:
+  assert(false)
+  return
+ assert(error.issue==Issue.instruction&&error.block==0&&error.at==id)
+
+test "direct calls use declaration IDs and ABI-ordered operand types":
+ use table=signatures.new(4)
+ table.define(1,[U64,I64],I64)
+ table.define(3,[I64,U64],I64)
+ use m=Mir{result=I64}
+ b=m.start([U64,I64])
+ loc=SourceLoc{file=1 line=5 col=7}
+ value=m.call(3,I64,[1,0],loc)
+ m.finish(b,Term{kind=RET =value})
+ assert(verify.check_body(&m,&table,1)==none)
+ _reject(&m,Issue.instruction,b,value)
+ m.calls[0].callee=2
+ _call_rejected(&m,&table,value,1)
+ m.calls[0].callee=3
+ m.args[0]=0
+ _call_rejected(&m,&table,value,1)
+ m.args[0]=1
+ m.args[1]=value
+ _call_rejected(&m,&table,value,1)
+ m.args[1]=0
+ m.calls[0].args.count=~0
+ _call_rejected(&m,&table,value,1)
+ m.calls[0].args.count=2
+ table.entries[3].params.first=~0
+ _call_rejected(&m,&table,value,1)
+
+test "a void call is retained without yielding an operand":
+ use table=signatures.new(2)
+ table.define(0,[],U64)
+ table.define(1,[],VOID)
+ use m=Mir{result=U64}
+ b=m.start([])
+ call=m.call(1,VOID,[],SourceLoc{line=2 col=2})
+ value=m.add(Inst{op=LIT ty=U64 x=7})
+ m.finish(b,Term{kind=RET =value})
+ assert(verify.check_body(&m,&table,0)==none)
+ m.blocks[b].term.value=call
+ error=verify.check_body(&m,&table,0) else:
+  assert(false)
+  return
+ assert(error.issue==Issue.terminator&&error.block==b)
+
+test "shifts keep the left type and accept a separately typed integer count":
+ use m=Mir{result=I8}
+ b=m.start([I8,U64,BOOL])
+ left=m.add(Inst{op=SHL ty=I8 x=0 y=1})
+ right=m.add(Inst{op=SHR ty=I8 x=left y=1})
+ m.finish(b,Term{kind=RET value=right})
+ assert(verify.check(&m)==none)
+ m.code[right].y=2
+ _reject(&m,Issue.instruction,b,right)
+ m.code[right].y=1
+ m.code[right].ty=U64
+ _reject(&m,Issue.instruction,b,right)
+
+test "eager bitwise operands agree and integer casts only accept integer and boolean values":
+ use m=Mir{result=U64}
+ b=m.start([I8,BOOL,BOOL,F32])
+ combined=m.add(Inst{op=BIT_AND ty=BOOL x=1 y=2})
+ select=m.add(Inst{op=INT_CAST ty=I8 x=combined})
+ bits=m.add(Inst{op=BIT_XOR ty=I8 x=0 y=select})
+ truth=m.add(Inst{op=INT_CAST ty=BOOL x=bits})
+ masked=m.add(Inst{op=BIT_OR ty=BOOL x=truth y=combined})
+ result=m.add(Inst{op=INT_CAST ty=U64 x=masked})
+ m.finish(b,Term{kind=RET value=result})
+ assert(verify.check(&m)==none)
+ m.code[combined].y=0
+ _reject(&m,Issue.instruction,b,combined)
+ m.code[combined].y=2
+ m.code[truth].x=3
+ _reject(&m,Issue.instruction,b,truth)
+ m.code[truth].x=bits
+ m.code[truth].y=combined
+ _reject(&m,Issue.instruction,b,truth)
+ m.code[truth].y=0
+ m.code[masked].op=255
+ _reject(&m,Issue.instruction,b,masked)
+
+test "float arithmetic preserves precision and only integer division is a located trap":
+ use m=Mir{result=F32}
+ b=m.start([F32,F32,F64])
+ quotient=m.add(Inst{op=DIV ty=F32 x=0 y=1})
+ product=m.add(Inst{op=MUL ty=F32 x=0 y=quotient})
+ sum=m.add(Inst{op=ADD ty=F32 x=product y=1})
+ neg=m.add(Inst{op=FNEG ty=F32 x=sum})
+ m.finish(b,Term{kind=RET value=neg})
+ assert(verify.check(&m)==none)
+ m.code[quotient].y=2
+ _reject(&m,Issue.instruction,b,quotient)
+ m.code[quotient].y=1
+ m.code[quotient].op=REM
+ m.code[quotient].loc=SourceLoc{line=2 col=8}
+ _reject(&m,Issue.instruction,b,quotient)
+ m.code[quotient].op=DIV
+ m.code[neg].ty=F64
+ _reject(&m,Issue.instruction,b,neg)
+
+test "floating casts and IEEE comparisons keep a distinct scalar type boundary":
+ use m=Mir{result=BOOL}
+ b=m.start([I8,F64,BOOL])
+ narrow=m.add(Inst{op=FLOAT_CAST ty=F32 x=1})
+ converted=m.add(Inst{op=FLOAT_CAST ty=F32 x=0})
+ ordered=m.add(Inst{op=LT ty=BOOL x=narrow y=converted})
+ truth=m.add(Inst{op=FLOAT_CAST ty=BOOL x=1})
+ trunc=m.add(Inst{op=FLOAT_CAST ty=U16 x=1})
+ bits=m.add(Inst{op=INT_CAST ty=BOOL x=trunc})
+ agreement=m.add(Inst{op=BIT_XOR ty=BOOL x=ordered y=truth})
+ result=m.add(Inst{op=NE ty=BOOL x=bits y=agreement})
+ m.finish(b,Term{kind=RET value=result})
+ assert(verify.check(&m)==none)
+ m.code[ordered].x=1
+ _reject(&m,Issue.instruction,b,ordered)
+ m.code[ordered].x=narrow
+ m.code[truth].op=INT_CAST
+ _reject(&m,Issue.instruction,b,truth)
+ m.code[truth].op=FLOAT_CAST
+ m.code[trunc].x=2
+ _reject(&m,Issue.instruction,b,trunc)
+ m.code[trunc].x=1
+ m.code[truth].ty=PTR
+ _reject(&m,Issue.instruction,b,truth)

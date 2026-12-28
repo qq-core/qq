@@ -1,0 +1,133 @@
+import ir.*
+import types.*
+import signatures
+import storage: Storage
+import verify
+import verify_graph: Issue
+
+_bad(m const *Mir,layout const *Storage,issue Issue,block,at uint) uses alloc:
+ error=verify.check(m,layout) else:
+  assert(false)
+  return
+ assert(error.issue==issue&&error.block==block&&error.at==at)
+
+test "optional scalar payload precedes explicit arguments only on the present edge":
+ use layout=Storage{}
+ opt=layout.optional(U64) else: return
+ use m=Mir{result=U64}
+ entry=m.start([U64,U8])
+ wrapped=m.option_some(opt,0)
+ yes=m.edge(1,[1])
+ no=m.edge(2,[1])
+ m.finish(entry,m.option_branch(wrapped,yes,no))
+ pass=m.start([U64,U8])
+ m.finish(pass,Term{kind=RET value=m.blocks[pass].first})
+ missing=m.start([U8])
+ fallback=m.add(Inst{op=INT_CAST ty=U64 x=m.blocks[missing].first})
+ m.finish(missing,Term{kind=RET value=fallback})
+ assert(verify.check(&m,&layout)==none)
+ m.code[wrapped].y=1
+ _bad(&m,&layout,Issue.instruction,0,wrapped)
+ m.code[wrapped]=Inst{op=OPT_NONE x=opt}
+ assert(verify.check(&m,&layout)==none)
+ m.code[wrapped].y=1
+ _bad(&m,&layout,Issue.instruction,0,wrapped)
+ m.code[wrapped].y=0
+ m.blocks[0].term.value=0
+ _bad(&m,&layout,Issue.terminator,0,0)
+ m.blocks[0].term.value=wrapped
+ m.code[m.blocks[pass].first].ty=U8
+ _bad(&m,&layout,Issue.edge,0,0)
+
+test "void optionals carry only presence and cannot name a payload operand":
+ use layout=Storage{}
+ opt=layout.optional(VOID) else: return
+ use m=Mir{}
+ entry=m.start([])
+ wrapped=m.option_some(opt)
+ present=m.edge(1,[])
+ empty=m.edge(2,[])
+ m.finish(entry,m.option_branch(wrapped,present,empty))
+ yes=m.start([])
+ m.finish(yes,Term{kind=RET})
+ no=m.start([])
+ m.finish(no,Term{kind=RET})
+ assert(verify.check(&m,&layout)==none)
+ m.code[wrapped].y=1
+ _bad(&m,&layout,Issue.instruction,entry,wrapped)
+ m.code[wrapped]=Inst{op=OPT_NONE x=opt}
+ assert(verify.check(&m,&layout)==none)
+
+test "present outer optional initializes a slot even when its inner optional is empty":
+ use layout=Storage{}
+ inner=layout.optional(U64) else: return
+ outer=layout.optional(inner) else: return
+ twin=layout.optional(U64) else: return
+ use m=Mir{result=U64}
+ entry=m.start([])
+ output=m.slot(inner)
+ _=m.slot(twin)
+ none_value=m.option_none(inner)
+ outer_value=m.option_some(outer,none_value)
+ present=m.edge(1,[])
+ empty=m.edge(2,[])
+ t=m.option_branch(outer_value,present,empty,result_slot=output)
+ m.finish(entry,t)
+ yes=m.start([])
+ m.set_init(yes,[output])
+ original=m.root(output)
+ retained=m.capture(original)
+ inner_present=m.edge(3,[])
+ inner_empty=m.edge(2,[])
+ m.finish(yes,m.option_branch(retained,inner_present,inner_empty))
+ no=m.start([])
+ fallback=m.add(Inst{op=LIT ty=U64 x=7})
+ m.finish(no,Term{kind=RET value=fallback})
+ number=m.start([U64])
+ m.finish(number,Term{kind=RET value=m.blocks[number].first})
+ assert(verify.check(&m,&layout)==none)
+ m.set_init(no,[output])
+ _bad(&m,&layout,Issue.edge_init,entry,1)
+ m.blocks[no].init=Span{}
+ m.blocks[entry].term.result_slot=1
+ _bad(&m,&layout,Issue.terminator,entry,0)
+ m.blocks[entry].term.result_slot=none
+ _bad(&m,&layout,Issue.terminator,entry,0)
+ m.blocks[entry].term.result_slot=output
+ m.code[none_value].x=twin
+ _bad(&m,&layout,Issue.instruction,entry,outer_value)
+
+test "a fallible optional preserves distinct value, absence and error continuations":
+ use layout=Storage{}
+ opt=layout.optional(U64) else: return
+ use table=signatures.new(2)
+ table.define(0,[U8],U64)
+ table.define(1,[U8],opt,fallible=true)
+ use m=Mir{result=U64}
+ entry=m.start([U8])
+ result=m.slot(opt)
+ success=m.edge(1,[])
+ failed=m.edge(2,[])
+ call=m.invoke(1,[0],success,failed,SourceLoc{line=8 col=4},result_slot=result)
+ m.finish(entry,call)
+ received=m.start([])
+ m.set_init(received,[result])
+ root=m.root(result)
+ optional=m.capture(root)
+ yes=m.edge(3,[])
+ no=m.edge(4,[])
+ m.finish(received,m.option_branch(optional,yes,no))
+ error=m.start([ERROR_TAG])
+ recovery=m.add(Inst{op=LIT ty=U64 x=99})
+ m.finish(error,Term{kind=RET value=recovery})
+ present=m.start([U64])
+ m.finish(present,Term{kind=RET value=m.blocks[present].first})
+ empty=m.start([])
+ fallback=m.add(Inst{op=LIT ty=U64 x=47})
+ m.finish(empty,Term{kind=RET value=fallback})
+ assert(verify.check_body(&m,&table,0,&layout)==none)
+ m.blocks[received].term.result_slot=result
+ bad=verify.check_body(&m,&table,0,&layout) else:
+  assert(false)
+  return
+ assert(bad.issue==Issue.terminator&&bad.block==received)

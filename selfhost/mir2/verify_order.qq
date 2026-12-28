@@ -1,0 +1,144 @@
+/// Replay unsigned relations over the exact operands carried by each SSA edge.
+import ir.*
+import types: U64
+import std/vec
+
+enum Relation: le,lt,ne
+struct Order: left,right uint,relation Relation
+
+enum Evidence: guard,prior,identity
+struct Step: evidence Evidence,fact uint
+struct OrderBlock: facts,edges Span
+struct Orders:
+ blocks Vec<OrderBlock>
+ facts Vec<Order>
+ edges Vec<Span>
+ steps Vec<Step>
+
+enum OrderIssue: layout,fact,edge,step
+struct OrderFailure: issue OrderIssue,block,arm,fact uint
+
+Orders.close() uses alloc:
+ blocks.close()
+ facts.close()
+ edges.close()
+ steps.close()
+
+/// Add rows in block order. Relations name entry parameter ordinals.
+Orders.add_block(facts0 const []Order,count uint) uses alloc:
+ facts_at=facts.len
+ edge_at=edges.len
+ facts.extend_slice(facts0)
+ for _ in 0..count: edges.push(Span{})
+ blocks.push(OrderBlock{facts=Span{first=facts_at count=facts0.len} edges=Span{first=edge_at =count}})
+
+/// Add edge steps in block and successor order, one step per destination fact.
+Orders.add_edge(block,arm uint,proof const []Step) uses alloc:
+ at=steps.len
+ steps.extend_slice(proof)
+ edges[blocks[block].edges.first+arm]=Span{first=at count=proof.len}
+
+_at(f Order,first uint) Order: Order{left=first+f.left right=first+f.right relation=f.relation}
+
+_entails(have,need Order) bool:
+ same=have.left==need.left&&have.right==need.right
+ if need.relation==Relation.ne:
+  reverse=have.left==need.right&&have.right==need.left
+  return (same||reverse)&&(have.relation in Relation.ne,Relation.lt)
+ same&&(have.relation==need.relation||(have.relation==Relation.lt&&need.relation==Relation.le))
+
+_invert(op byte) byte:
+ match op:
+  LT: GE
+  LE: GT
+  GT: LE
+  GE: LT
+  EQ: NE
+  NE: EQ
+  _: 0
+
+_guard(m const *Mir,b Block,arm uint,need Order) bool:
+ if b.term.kind!=BRANCH||!earlier(b,b.term.value,b.end): return false
+ c=m.code[b.term.value]
+ if prior_type(m,b,c.x,b.term.value)!=U64||prior_type(m,b,c.y,b.term.value)!=U64: return false
+ op=if arm==0: c.op else: _invert(c.op)
+ match op:
+  LT: _entails(Order{left=c.x right=c.y relation=Relation.lt},need)
+  LE: _entails(Order{left=c.x right=c.y relation=Relation.le},need)
+  GT: _entails(Order{left=c.y right=c.x relation=Relation.lt},need)
+  GE: _entails(Order{left=c.y right=c.x relation=Relation.le},need)
+  NE: _entails(Order{left=c.x right=c.y relation=Relation.ne},need)
+  EQ: need.relation==Relation.le&&((c.x==need.left&&c.y==need.right)||(c.x==need.right&&c.y==need.left))
+  _: false
+
+_shape(m const *Mir,c const *Orders) ?OrderFailure:
+ if c.blocks.len!=m.blocks.len: return OrderFailure{issue=OrderIssue.layout block=~0}
+ next_fact=0
+ next_edge=0
+ for id,row in c.blocks:
+  b=m.blocks[id]
+  f=row.facts
+  e=row.edges
+  if f.first!=next_fact||!span_within(f.first,f.count,c.facts.len)||(id==0&&f.count!=0):
+   return OrderFailure{issue=OrderIssue.layout block=id}
+  if e.first!=next_edge||!span_within(e.first,e.count,c.edges.len)||e.count!=successor_count(b.term):
+   return OrderFailure{issue=OrderIssue.layout block=id}
+  for i in 0..f.count:
+   claim=c.facts[f.first+i]
+   if claim.left>=b.params||claim.right>=b.params||!(claim.relation in Relation.le,Relation.lt,Relation.ne):
+    return OrderFailure{issue=OrderIssue.fact block=id fact=i}
+   if m.code[b.first+claim.left].ty!=U64||m.code[b.first+claim.right].ty!=U64:
+    return OrderFailure{issue=OrderIssue.fact block=id fact=i}
+  next_fact+=f.count
+  next_edge+=e.count
+ if next_fact!=c.facts.len||next_edge!=c.edges.len: return OrderFailure{issue=OrderIssue.layout block=~0}
+ none
+
+_explain(m const *Mir,c const *Orders,b Block,src Span,arm uint,need Order,s Step) bool:
+ match s.evidence:
+  guard: s.fact==0&&_guard(m,b,arm,need)
+  prior: s.fact < src.count&&_entails(_at(c.facts[src.first+s.fact],b.first),need)
+  identity: s.fact==0&&need.left==need.right&&need.relation==Relation.le
+  _: false
+
+_edge(m const *Mir,c const *Orders,id,arm,next uint) ?OrderFailure:
+ row=c.blocks[id]
+ b=m.blocks[id]
+ edge=m.successor(b.term,arm)
+ dst=m.blocks[edge.target]
+ target=c.blocks[edge.target].facts
+ steps=c.edges[row.edges.first+arm]
+ if steps.first!=next||steps.count!=target.count||!span_within(steps.first,steps.count,c.steps.len):
+  return OrderFailure{issue=OrderIssue.edge block=id =arm}
+ implicit=dst.params-edge.count
+ for i in 0..target.count:
+  f=c.facts[target.first+i]
+  // A result binding is produced by the terminator and has no source SSA ID.
+  if f.left < implicit||f.right < implicit: return OrderFailure{issue=OrderIssue.step block=id =arm fact=i}
+  left=m.args[edge.first+(f.left-implicit)]
+  right=m.args[edge.first+(f.right-implicit)]
+  need=Order{=left =right relation=f.relation}
+  if !_explain(m,c,b,row.facts,arm,need,c.steps[steps.first+i]):
+   return OrderFailure{issue=OrderIssue.step block=id =arm fact=i}
+ none
+
+/// Run after the ordinary body verifier on the same immutable MIR.
+pkg Orders.replay(m const *Mir) ?OrderFailure:
+ if failure=_shape(m,self): return failure
+ next=0
+ for id,row in blocks:
+  for arm in 0..row.edges.count:
+   if failure=_edge(m,self,id,arm,next): return failure
+   next+=edges[row.edges.first+arm].count
+ if next!=steps.len: return OrderFailure{issue=OrderIssue.layout block=~0}
+ none
+
+/// Match the cited row against exact SSA operands. Only replay establishes the row.
+pkg Orders.matches_fact(m const *Mir,block,fact uint,need Order) bool:
+ if block>=blocks.len||block>=m.blocks.len: return false
+ f=blocks[block].facts
+ if fact>=f.count||!span_within(f.first,f.count,facts.len): return false
+ ord=facts[f.first+fact]
+ b=m.blocks[block]
+ if ord.left>=b.params||ord.right>=b.params: return false
+ _entails(_at(ord,b.first),need)

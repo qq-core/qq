@@ -1,0 +1,196 @@
+import ir.*
+import types.*
+import signatures: Signatures,new,SHARED,BY_VALUE
+import storage: Storage
+import verify
+import verify_graph: Issue
+
+_site() SourceLoc: SourceLoc{file=1 line=8 col=5}
+
+_reject(m const *Mir,table const *Signatures,layouts const *Storage,fid uint,want Issue,block,at uint) uses alloc:
+ err=verify.check_body(m,table,fid,layouts) else:
+  assert(false)
+  return
+ assert(err.issue==want&&err.block==block&&err.at==at)
+
+test "indirect calls use earlier function values and exact scalar ABI types":
+ use layouts=Storage{}
+ ft=layouts.function_type([I8,F32],I16) else:
+  assert(false)
+  return
+ compatible=layouts.function_type([I8,F32],I16) else:
+  assert(false)
+  return
+ use table=new(8,1)
+ table.define(0,[],I16)
+ table.define(1,[I8,F32],I16,reference_type=ft)
+ table.define(2,[U8,F32],I16,reference_type=ft)
+ assert(table.define_borrows(3,[I8,F32],[SHARED,BY_VALUE],I16))
+ table.entries[3].reference_type=ft
+ table.define(4,[I8,F32],I16,fallible=true,reference_type=ft)
+ table.define(5,[I8,F32],I16,reference_type=compatible)
+ table.define(6,[I8,F32],I16)
+ assert(table.define_extern(0,[I8,F32],I16))
+ ext=table.extern_callee(0) else:
+  assert(false)
+  return
+ use m=Mir{result=I16}
+ b=m.start([])
+ f=m.function_ref(ft,1)
+ right=m.add(Inst{op=LIT ty=F32 x=0x3fc00000})
+ left=m.add(Inst{op=LIT ty=I8 x=0x80})
+ out=m.call_indirect(f,I16,[left,right],_site())
+ later=m.function_ref(ft,1)
+ m.finish(b,Term{kind=RET value=out})
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ for target in [2 as uint,3,4,5,6,7,ext,~0]:
+  m.code[f].y=target
+  _reject(&m,&table,&layouts,0,Issue.instruction,b,f)
+ m.code[f].y=2
+ table.define(2,[I8,F32],U16,reference_type=ft)
+ _reject(&m,&table,&layouts,0,Issue.instruction,b,f)
+ table.define(2,[I8],I16,reference_type=ft)
+ _reject(&m,&table,&layouts,0,Issue.instruction,b,f)
+ m.code[f].y=1
+ m.calls[0].callee=later
+ _reject(&m,&table,&layouts,0,Issue.instruction,b,out)
+ m.calls[0].callee=left
+ _reject(&m,&table,&layouts,0,Issue.instruction,b,out)
+ m.calls[0].callee=f
+ m.code[left].ty=U8
+ _reject(&m,&table,&layouts,0,Issue.instruction,b,out)
+ m.code[left].ty=I8
+ m.code[right].ty=F64
+ _reject(&m,&table,&layouts,0,Issue.instruction,b,out)
+ m.code[right].ty=F32
+ m.code[out].ty=U16
+ _reject(&m,&table,&layouts,0,Issue.instruction,b,out)
+ m.code[out].ty=I16
+ m.code[out].loc=SourceLoc{}
+ _reject(&m,&table,&layouts,0,Issue.location,b,out)
+ m.code[out].loc=_site()
+ m.calls[0].args.count=1
+ _reject(&m,&table,&layouts,0,Issue.instruction,b,out)
+ m.calls[0].args.count=2
+ m.calls[0].args.first=~0
+ _reject(&m,&table,&layouts,0,Issue.instruction,b,out)
+
+test "a selected function crosses a join in an initialized exact-type slot":
+ use layouts=Storage{}
+ ft=layouts.function_type([U8,U8],I8) else:
+  assert(false)
+  return
+ other=layouts.function_type([I8,I8],U8) else:
+  assert(false)
+  return
+ use table=new(4)
+ table.define(0,[BOOL,ft],I8)
+ table.define(1,[U8,U8],I8,reference_type=ft)
+ table.define(2,[other],other)
+ table.define(3,[ft],ft)
+ use m=Mir{result=I8}
+ join_slot=m.slot(ft)
+ b=m.start([BOOL])
+ cond=m.blocks[b].first
+ yes=m.edge(1,[])
+ no=m.edge(2,[])
+ m.finish(b,Term{kind=BRANCH value=cond =yes =no})
+ from_decl=m.start([])
+ p=m.root(join_slot)
+ f=m.function_ref(ft,1)
+ store=m.add(Inst{op=COPY x=p y=f})
+ jump=m.edge(3,[])
+ m.finish(from_decl,Term{kind=JUMP yes=jump})
+ from_arg=m.start([])
+ q=m.root(join_slot)
+ m.copy_arg(q,1)
+ m.finish(from_arg,Term{kind=JUMP yes=jump})
+ join=m.start([])
+ m.set_init(join,[join_slot])
+ chosen_place=m.root(join_slot)
+ chosen=m.capture(chosen_place)
+ forwarded=m.call(3,ft,[chosen],_site())
+ a=m.add(Inst{op=LIT ty=U8 x=0x80})
+ b0=m.add(Inst{op=LIT ty=U8 x=0xff})
+ out=m.call_indirect(forwarded,I8,[a,b0],_site())
+ m.finish(join,Term{kind=RET value=out})
+
+ use identity=Mir{result=ft}
+ slot=identity.slot(ft)
+ entry=identity.start([])
+ dst=identity.root(slot)
+ identity.copy_arg(dst,0)
+ saved=identity.capture(dst)
+ identity.finish(entry,Term{kind=RET value=saved})
+ assert(verify.check_body(&identity,&table,3,&layouts)==none)
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ m.calls[0].callee=2
+ _reject(&m,&table,&layouts,0,Issue.instruction,join,forwarded)
+ m.calls[0].callee=3
+ m.calls[1].callee=f
+ _reject(&m,&table,&layouts,0,Issue.instruction,join,out)
+ m.calls[1].callee=forwarded
+ m.code[store]=Inst{op=LIT ty=I8}
+ _reject(&m,&table,&layouts,0,Issue.edge_init,from_decl,0)
+
+test "a void function value cannot bind a result or borrow witness":
+ use layouts=Storage{}
+ ft=layouts.function_type([BOOL],VOID) else:
+  assert(false)
+  return
+ assert(layouts.function_type([PTR],VOID)==none)
+ assert(layouts.function_type([ft],VOID)==none)
+ assert(layouts.function_type([BOOL],PTR)==none)
+ assert(layouts.function_type([VOID],VOID)==none)
+ use table=new(2)
+ table.define(0,[],VOID)
+ table.define(1,[BOOL],VOID,reference_type=ft)
+ use m=Mir{}
+ b=m.start([])
+ f=m.function_ref(ft,1)
+ a=m.add(Inst{op=LIT ty=BOOL x=1})
+ effect=m.call_indirect(f,VOID,[a],_site())
+ m.finish(b,Term{kind=RET})
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ m.code[effect].ty=BOOL
+ _reject(&m,&table,&layouts,0,Issue.instruction,b,effect)
+ m.code[effect].ty=VOID
+ m.code[effect].y=ft
+ _reject(&m,&table,&layouts,0,Issue.instruction,b,effect)
+ m.code[effect].y=0
+ m.calls[0].borrow_fact=0
+ _reject(&m,&table,&layouts,0,Issue.instruction,b,effect)
+ m.calls[0].borrow_fact=none
+ m.calls[0].borrows=Span{count=1}
+ _reject(&m,&table,&layouts,0,Issue.instruction,b,effect)
+
+test "zero initialization cannot create a present typed function value":
+ use layouts=Storage{}
+ ft=layouts.function_type([],VOID) else:
+  assert(false)
+  return
+ opt=layouts.optional(ft) else:
+  assert(false)
+  return
+ good=layouts.record([U64,opt]) else:
+  assert(false)
+  return
+ arr=layouts.array(ft,2) else:
+  assert(false)
+  return
+ nested=layouts.record([U64,arr]) else:
+  assert(false)
+  return
+ use table=new(1)
+ table.define(0,[],VOID)
+ use m=Mir{}
+ slot=m.slot(good)
+ b=m.start([])
+ p=m.root(slot)
+ zero=m.add(Inst{op=ZERO x=p})
+ m.finish(b,Term{kind=RET})
+ assert(verify.check_body(&m,&table,0,&layouts)==none)
+ for ty in [ft,arr,nested]:
+  m.slots[slot]=ty
+  m.places[0].ty=ty
+  _reject(&m,&table,&layouts,0,Issue.instruction,b,zero)

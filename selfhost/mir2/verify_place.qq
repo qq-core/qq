@@ -1,0 +1,70 @@
+/// Replay local place witnesses. Each checked place retains an exact slot and type.
+import ir.*
+import types.*
+import storage: Storage,ARRAY,AGGREGATE_BASE
+import verify_graph: Issue
+import signatures: BY_VALUE,view_mode,can_write
+
+pkg handles(op byte) bool: op in PLACE_ROOT,PLACE_FIELD,PLACE_INDEX,PLACE_ARG,LOAD,STORE,ZERO,COPY,ARG_COPY,CAPTURE
+
+_definition(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const []byte,layouts ?const *Storage) bool:
+ if v.ty!=VOID||v.y!=0||v.x>=m.places.len: return false
+ p=m.places[v.x]
+ if v.op==PLACE_ROOT:
+  return !p.formal&&!p.read_only&&p.root < m.slots.len&&p.ty==m.slots[p.root]&&p.base==0&&p.item==0
+ if v.op==PLACE_ARG:
+  if !p.formal||p.read_only||p.root>=modes.len||p.base!=0||p.item!=0: return false
+  mode=modes[p.root]
+  return mode!=BY_VALUE&&!view_mode(mode)&&params[p.root]==p.ty
+ if v.op==PLACE_INDEX:
+  if view=prior_view(m,b,p.base,id):
+   if p.root!=view.root||p.formal!=view.formal||p.read_only!=view.read_only: return false
+   return p.ty==view.element&&prior_type(m,b,p.item,id)==U64
+ base=prior_place(m,b,p.base,id) else: return false
+ if p.root!=base.root||p.formal!=base.formal||p.read_only!=base.read_only: return false
+ table=layouts else: return false
+ if v.op==PLACE_FIELD:
+  ty=table.field(base.ty,p.item) else: return false
+  return p.ty==ty
+ l=table.lookup(base.ty) else: return false
+ l.kind==ARRAY&&p.ty==l.element&&prior_type(m,b,p.item,id)==U64
+
+_initialized(p Place,initialized const []uint,stamp uint) bool: p.formal||initialized[p.root]==stamp
+
+pkg replay(m const *Mir,b Block,v Inst,id uint,params const []uint,modes const []byte,
+ layouts ?const *Storage,initialized []uint,stamp uint) ?Issue:
+ if v.op in PLACE_ROOT,PLACE_FIELD,PLACE_INDEX,PLACE_ARG:
+  if _definition(m,b,v,id,params,modes,layouts): return none
+  return Issue.instruction
+ dst=prior_place(m,b,v.x,id) else: return Issue.instruction
+ whole=m.code[v.x].op==PLACE_ROOT
+ scalar=scalar_type(dst.ty)
+ if v.op in LOAD,CAPTURE:
+  if v.y!=0: return Issue.instruction
+  if v.op==LOAD:
+   if scalar==VOID||v.ty!=scalar: return Issue.instruction
+  elif v.ty!=VOID||dst.ty < AGGREGATE_BASE: return Issue.instruction
+  if !_initialized(dst,initialized,stamp): return Issue.uninitialized_load
+  return none
+ if v.ty!=VOID: return Issue.instruction
+ if dst.read_only||(dst.formal&&!can_write(modes[dst.root])): return Issue.instruction
+ match v.op:
+  STORE:
+   if scalar==VOID||prior_type(m,b,v.y,id)!=scalar: return Issue.instruction
+  ZERO:
+   if !whole||dst.ty < AGGREGATE_BASE||v.y!=0: return Issue.instruction
+   table=layouts else: return Issue.instruction
+   if !table.zeroable(dst.ty): return Issue.instruction
+  ARG_COPY:
+   if !whole||dst.ty < AGGREGATE_BASE||v.y>=params.len||params[v.y]!=dst.ty: return Issue.instruction
+   if v.y < modes.len&&modes[v.y]!=BY_VALUE: return Issue.instruction
+  COPY:
+   if dst.ty < AGGREGATE_BASE: return Issue.instruction
+   if src=prior_place(m,b,v.y,id):
+    if src.ty!=dst.ty: return Issue.instruction
+    if !_initialized(src,initialized,stamp): return Issue.uninitialized_load
+   elif prior_abi_type(m,b,v.y,id)!=dst.ty: return Issue.instruction
+  _: return Issue.instruction
+ if whole: initialized[dst.root]=stamp
+ elif !_initialized(dst,initialized,stamp): return Issue.uninitialized_store
+ none
