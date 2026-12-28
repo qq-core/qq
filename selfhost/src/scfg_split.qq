@@ -200,6 +200,12 @@ pkg split_contract(sm *Sema, sum const *ScfgSum, cei ExprInfo, cs ScfgFnSum) boo
  if (cs.ret_b | cs.ret_a | cs.glob_p)!=0: return false
  sum.converged && fid<sum.fns.len && fid<sum.store_n.len && sum.store_n[fid]==0
 
+_offset(sm *Sema,id uint) bool:
+ if id>=sm.einfo.len||id>=sm.ctx.exprs.len||sm.einfo[id].ty!=T_U64: return false
+ e=sm.ctx.exprs[id]
+ if e.kind==EK_INT: return e.ival!=0
+ e.kind==EK_IDENT&&sm.einfo[id].rk==RK_CONST&&sm.einfo[id].r1!=0
+
 _region(sm *Sema, fid, id uint) ?scfg_rel.Region:
  a=sm.ctx.exprs[id]
  if a.kind==EK_SLICE:
@@ -210,8 +216,16 @@ _region(sm *Sema, fid, id uint) ?scfg_rel.Region:
  if e.kind!=EK_INDEX || e.a>=sm.einfo.len || sm.ctx.exprs[e.a].kind!=EK_IDENT: return none
  base=sm.einfo[e.a]
  limit=_scalar_limit(sm,base,true) else return none
- i=_parse_bound(sm,fid,e.b,0,base.r1,limit,true) else return none
- scfg_rel.Region{root=local_root_key(sm,fid,base.r1) lo=i hi=i point=true}
+ id=e.b
+ if id>=sm.ctx.exprs.len||id>=sm.einfo.len: return none
+ x=sm.ctx.exprs[id];offset=x.kind==EK_BINARY
+ if offset:
+  if sm.einfo[id].ty!=T_U64: return none
+  if (x.a in BO_ADD,BO_SUB)&&_offset(sm,x.c): id=x.b
+  elif x.a==BO_ADD&&_offset(sm,x.b): id=x.c
+  else: return none
+ i=_parse_bound(sm,fid,id,0,base.r1,limit,true) else return none
+ scfg_rel.Region{root=local_root_key(sm,fid,base.r1) lo=i hi=i point=true =offset}
 
 // Only an isolated pair of non-escaping scalar borrows can retry a conflict.
 // Both arguments read the current descriptor and have no effects of their own.
@@ -223,4 +237,9 @@ pkg guarded_pair(sm *Sema, cfg const *Scfg, st const *ScfgState, ce ExprInfo, ca
  x=_region(sm,cfg.fn_id,a) else return NO
  y=_region(sm,cfg.fn_id,b) else return NO
  if x.root!=y.root: return NO
+ // A nonzero offset changes a uint even on wrap, but gives no ordering.
+ if x.offset||y.offset:
+  if x.offset==y.offset||!x.point||!y.point||!x.lo.is_var||!y.lo.is_var: return NO
+  k=x.lo.val
+  return if k!=NO&&k==y.lo.val&&!st.is_addressed(k): x.root else: NO
  if scfg_rel.prove(sm,cfg,st,x,y): x.root else: NO
