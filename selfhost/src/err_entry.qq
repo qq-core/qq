@@ -2,28 +2,38 @@
 import ast.*
 import tys.*
 
-// A normal catch performs cleanup after all defers in the called body.
-// Re-raise the same tag for the existing program and test drivers.
-_wrapper(sm *Sema,f FnInfo,target uint) FnInfo uses alloc:
+_host_callee(sm *Sema,f FnInfo,target uint) uint uses alloc:
  cal=sm.add_typed_expr(Expr{kind=EK_IDENT file=f.file line=f.line col=f.col},
   ExprInfo{ty=f.ret rk=RK_FN r1=target iface_impl=NO})
  ctx=sm.ctx
  ctx.exprs[cal].s=sm.fns[target].name
- call=typed.call(sm,cal,ctx.cargs.len,f.ret)
+ cal
+
+_append_host_arm(sm *Sema,exit,slot uint) uses alloc:
+ ctx=sm.ctx
+ arm=CatchArm{tag_s=ctx.strs.len tag_n=1 b_s=ctx.ids.len b_n=1}
+ ctx.strs.push(sm.strs[slot])
+ sm.ctx.ids.push(exit)
+ sm.ctx.carms.push(arm)
+ ctx=sm.ctx
+ ctx.stmts[exit].s=sm.strs[slot]
+
+// A normal catch performs cleanup after all defers in the called body.
+// Re-raise the same tag for the existing program and test drivers.
+_wrapper(sm *Sema,f FnInfo,target uint) FnInfo uses alloc:
+ cal=_host_callee(sm,f,target)
+ arg_s=sm.ctx.cargs.len
+ call=typed.call(sm,cal,arg_s,f.ret)
  sm.einfo[call].fallible=true
  sm.einfo[call].err_s=f.err_s
  sm.einfo[call].err_n=f.err_n
  // The host prints the tag name and takes no destinations of its own.
- first=ctx.carms.len
+ first=sm.ctx.carms.len
  tags=sm.strs.len
+ sm.strs.extend_from_within(f.err_s,f.err_s+f.err_n)
  for i..f.err_n:
-  tag=sm.strs[f.err_s+i]
-  sm.strs.push(tag)
-  exit=_fail(sm,tag,f.file,f.line,f.col)
-  arm=CatchArm{tag_s=ctx.strs.len tag_n=1 b_s=ctx.ids.len b_n=1}
-  ctx.strs.push(tag)
-  ctx.ids.push(exit)
-  ctx.carms.push(arm)
+  exit=_fail(sm,"",f.file,f.line,f.col)
+  _append_host_arm(sm,exit,tags+i)
   sm.carm_var.push(NO)
   sm.carm_es.push(0)
   sm.carm_en.push(0)
@@ -31,6 +41,7 @@ _wrapper(sm *Sema,f FnInfo,target uint) FnInfo uses alloc:
  handlers=Expr{kind=EK_CATCH a=call b=first c=f.err_n file=f.file}
  value=sm.add_typed_expr(handlers,ExprInfo{ty=f.ret iface_impl=NO r4=if f.ret==T_VOID: 1 else: 0})
  sid=typed.expr_stmt(sm,value)
+ ctx=sm.ctx
  ctx.ids.push(sid)
  FnInfo{module=f.module file=f.file line=f.line col=f.col recv=NO name=f.name ret=f.ret
   err_s=tags err_n=f.err_n fallible=true is_test=f.is_test is_priv=true ret_lid=NO body_s=ctx.ids.len-1 body_n=1
