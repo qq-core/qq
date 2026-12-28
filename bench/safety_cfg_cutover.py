@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check SCFG-only diagnostics against the full shared matrix and both compilers.
 
-Run through serial.py. This gate checks the sources of runtime fixtures without
+This gate checks the sources of runtime fixtures without
 executing their programs. Runtime sanitizers and fuzz_soundness remain separate gates.
 Filtered runs report partial coverage and cannot establish cutover readiness.
 """
