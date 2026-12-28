@@ -5,9 +5,11 @@ from pathlib import Path
 import tempfile
 
 if __package__:
-    from .test_lsp_incremental import ROOT, server, units
+    from .lsp_harness import ROOT, units
+    from .lsp_test_server import server
 else:
-    from test_lsp_incremental import ROOT, server, units
+    from lsp_harness import ROOT, units
+    from lsp_test_server import server
 
 
 LEAF = '''/// Count the input.
@@ -58,10 +60,12 @@ def check(qq, root):
             main.write_text(src)
             ds = client.edit('Open' if i == 1 else 'Change', src, i, uri)
             code = 'E010' if tail.endswith('(') else 'E108'
-            assert any(diag['code'] == code for diag in ds), (imports, tail, ds)
+            if not any(diag['code'] == code for diag in ds):
+                raise AssertionError((imports, tail, ds))
             items = client.at('completion', len(imports.splitlines()), units(row.rstrip('(')), uri)
             actual = {item['label']: item.get('documentation') for item in items}
-            assert actual == wanted and len(items) == len(wanted), (imports, tail, actual, wanted, items)
+            if actual != wanted or len(items) != len(wanted):
+                raise AssertionError((imports, tail, actual, wanted, items))
 
 
 def check_completion_kinds(qq, root):
@@ -89,7 +93,7 @@ def main():
     parser.add_argument('--qq', type=Path, default=ROOT / 'bin/qq')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='qq-lsp-partial-') as directory:
-        root = Path(directory)
+        root = Path(directory).resolve()
         binary = args.qq.resolve()
         check(binary, root)
         check_completion_kinds(binary, root)

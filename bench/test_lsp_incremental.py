@@ -1,32 +1,17 @@
 #!/usr/bin/env python3
 """Exercise incremental editing and semantic editor queries over framed JSON-RPC."""
 import argparse
-import os
 import tempfile
-from contextlib import contextmanager
 from pathlib import Path
 
 if not __debug__:
     raise SystemExit("LSP tests require Python assertions")
 elif __package__:
-    from .lsp_session import Client, ROOT, span, stdio_process, units
+    from .lsp_harness import ROOT, span, units
+    from .lsp_test_server import server
 else:
-    from lsp_session import Client, ROOT, span, stdio_process, units
-
-
-@contextmanager
-def server(qq, root, **params):
-    settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_CACHE=str(root / "cache"))
-    with stdio_process([qq, "lsp"], cwd=root, env=settings) as proc:
-        c = Client(proc)
-        caps = c.call("initialize", params)["capabilities"]
-        sync = caps["textDocumentSync"]
-        assert sync == {"openClose": True, "change": 2, "save": True} and caps["positionEncoding"] == "utf-16", caps
-        c.capabilities = caps
-        c.send("initialized", {})
-        yield c
-        assert c.call("shutdown", None) is None
-        c.send("exit", None)
+    from lsp_harness import ROOT, span, units
+    from lsp_test_server import server
 
 
 def change(c, uri, version, *changes, expect=True):
