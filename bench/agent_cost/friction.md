@@ -4,7 +4,9 @@ Inspired by ilo’s `JOURNEY.md`, the v0.7.4 survey covered 142 compiler files, 
 
 ## JSON Lines pilot
 
-The [source record](pilots/20261222_jsonl.jsonl) covers seven runs of the same [JSON Lines task](jsonl/task.txt). We replayed the six output cases with qq 0.8.11 at 35c7c98, Rust and Cargo 1.100.1, Go 1.22.2 and Python 3.12.3. Six runs passed. One qq run failed to compile on all three attempts.
+The [source record](pilots/20261222_jsonl.jsonl) covers seven runs of the same [JSON Lines task](jsonl/task.txt). The original replay used qq 0.8.11 at 35c7c98, Rust and Cargo 1.100.1, Go 1.22.2 and Python 3.12.3. Six runs passed all six cases.
+
+We replayed the nine saved qq submissions with qq 0.8.23 and `--release -O3`. The outcomes stayed the same. The preserved run and the repeat each passed all six cases on the third attempt. None of the three attempts in the first fresh run compiled. Both pilot tables count the original submissions.
 
 Only the Rust runs also had to pass `cargo fmt --check`. In the repeat, the first submission passed all six output cases at 229 tokens. The second was the same program after `rustfmt`. It added 228 tokens, bringing the recorded total to 457 in both tokenisers.
 
@@ -26,7 +28,7 @@ The [record](pilots/20261222_jsonl_blind_fresh.jsonl) identifies four language-s
 
 The recorded pilot environment used qq 0.8.11 at 35c7c98, Rust and Cargo 1.100.1, Go 1.22.2 and Python 3.12.3. qq used `--release -O3`, Rust used `--release --offline`, Go used `go build` and Python used `python3 -B`. The first qq source failed with E112 and E116. Its one repair passed all six cases. The other three first submissions passed all six cases. Run `python3 bench/agent_cost/jsonl/replay_record.py --fresh` to check the four submissions and the qq repair.
 
-With qq 0.8.13 and 0.8.16, the same first attempt gets one error, E116. It explains why `else` can’t handle a failed `fs.read_buf` call. The repair still passes all six cases. The input column still counts the feedback saved with the 0.8.11 run.
+On the same first attempt, qq 0.8.23 reports only E116, as did 0.8.13 and 0.8.16. `else` handles an absent optional. `fs.read_buf` can fail with `open` or `read`. The saved repair uses `catch { open|read: return }` and passes all six cases on 0.8.23. The input totals include the original feedback from 0.8.11.
 
 | Language | Source attempts through first pass | Verified cases | Source tokens (o200k / cl100k) | Recorded-input and source tokens (o200k / cl100k) |
 | --- | ---: | ---: | ---: | ---: |
