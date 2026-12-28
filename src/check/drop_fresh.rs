@@ -1,4 +1,6 @@
 //! Prove that a temporary owns fresh inline or allocated storage.
+mod scalar;
+
 use super::{collect::Checker, fx::NO_TY, safety_sum::SafetySummaries, *};
 
 pub(super) trait FreshOwnerFacts {
@@ -103,7 +105,7 @@ impl Checker<'_> {
                 fields.iter().all(|f| self.fresh_constructor(arena, f.value, sum, depth + 1)),
             Expr::Call { .. } => self.free_call(id).is_some_and(|f| {
                 (value != NO_TY && self.is_owned_closure(value))
-                    || Self::simple_call(arena, id) && (self.independent_scalar(value) || self.copy_record(sum, id)
+                    || self.constructor_call(arena, id) && (self.independent_scalar(value) || self.copy_record(sum, id)
                         || self.scalar_storage(id) && self.fresh_storage(arena, f)
                         || self.getter_result(arena, f).is_some_and(|v| self.returns_owner(arena, f, v, sum)
                             || (sum.is_owning_ty(&self.types, value)
@@ -320,35 +322,6 @@ impl Checker<'_> {
         arena.fail_payloads.get(&sid).is_none_or(|&id| simple(arena, id))
     }
 
-    // A scalar prefix cannot transfer ownership or return a different aggregate.
-    fn setup_value(&self, arena: &Arena, id: ExprId) -> bool {
-        if !self.number(id) { return false; }
-        match *arena.get_expr(id).0 {
-            Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Char(_) => true,
-            Expr::Ident(_) | Expr::Field { .. } => matches!(self.expr_res.get(&id),
-                Some(ExprRes::Local(_) | ExprRes::Global(_) | ExprRes::Const(_) | ExprRes::FloatConst(_)
-                    | ExprRes::TypeSize(_) | ExprRes::TypeAlign(_))),
-            Expr::Call { ref args, .. } if matches!(self.expr_res.get(&id), Some(ExprRes::Builtin(Builtin::Cast(_)))) =>
-                matches!(args.as_slice(), [arg] if self.setup_value(arena, arg.value)),
-            Expr::Unary { inner, .. } | Expr::Cast { inner, .. } => self.setup_value(arena, inner),
-            Expr::Binary { lhs, rhs, .. } => self.setup_value(arena, lhs) && self.setup_value(arena, rhs),
-            _ => false,
-        }
-    }
-
-    fn scalar_setup(&self, arena: &Arena, sid: StmtId) -> bool {
-        let target = match *arena.get_stmt(sid).0 {
-            Stmt::DeclVar { value, .. } => return self.stmt_var_ty.get(&sid).is_some_and(|&ty| {
-                ty != NO_TY && matches!(self.types.get(ty), Ty::Bool | Ty::Int { .. } | Ty::Float { .. })
-            }) && value.is_none_or(|v| self.setup_value(arena, v)),
-            Stmt::Assign { target, value, .. } if self.setup_value(arena, value) => target,
-            Stmt::IncDec { target, .. } => target,
-            _ => return false,
-        };
-        self.number(target) && matches!(arena.get_expr(target).0, Expr::Ident(_))
-            && matches!(self.expr_res.get(&target), Some(ExprRes::Local(_) | ExprRes::Global(_)))
-    }
-
     fn failure_guard(arena: &Arena, sid: StmtId) -> bool {
         match arena.get_stmt(sid).0 {
             Stmt::Guard { cond, action: GuardAction::Fail(_) } =>
@@ -410,7 +383,7 @@ impl Checker<'_> {
                     if forwards < 8 && let Some(f) = self.free_call(id) && self.fns[f.0 as usize].fallible
                         && let Some(v) = self.getter_result(arena, f)
                         && let Expr::Try(inner) = *arena.get_expr(v).0
-                        && self.expr_ty[inner.0 as usize] == value && Self::simple_call(arena, inner) {
+                        && self.expr_ty[inner.0 as usize] == value && self.constructor_call(arena, inner) {
                         id = inner;
                         forwards += 1;
                         continue;
@@ -438,7 +411,7 @@ impl Checker<'_> {
             let (&last, prefix) = body.split_last()?;
             let (Stmt::Expr(v) | Stmt::Return(Some(v))) = *arena.get_stmt(last).0 else { return None };
             let aggregate = req.is_empty() && ens.is_empty()
-                && matches!(arena.get_expr(v).0, Expr::StructLit { .. } | Expr::ArrayLit(_));
+                && (matches!(arena.get_expr(v).0, Expr::StructLit { .. } | Expr::ArrayLit(_)) || self.scalar_constructor_args(arena, v));
             (!prefix.is_empty() && prefix.iter().all(|&sid| {
                 Self::failure_guard(arena, sid) || aggregate && self.scalar_setup(arena, sid)
             })).then_some(v)

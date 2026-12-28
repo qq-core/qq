@@ -3,6 +3,42 @@
 from . import ALL_RT_INTERP_PROFILES, Case, INTERP_ONLY_PROFILE
 
 
+_SCALAR_OWNER = """mut trace=0
+struct Owner: tag uint
+Owner.close() uses state:
+ trace=trace*10+tag
+ tag=0
+mark(tag uint) uint uses state:
+ trace=trace*10+tag
+ tag
+make(tag uint) Owner uses state: Owner{mark(tag)}
+index(stop bool) uint!missing uses state:
+ _=mark(2)
+ if stop: fail missing
+ 1
+"""
+
+_SCALAR_INPUTS = _SCALAR_OWNER + """produce(stop bool) Owner!missing uses state: make(index(stop)?+3)
+local(n uint) Owner uses state:
+ x=n+3
+ make(x)
+project(stop bool) uint!missing uses state: produce(stop)?.tag
+take(a Owner,b uint) uint uses state: a.tag+b
+sibling(stop bool) uint!missing uses state: take(make(1),project(stop)?)
+main() int uses state:
+ a=project(false) !missing: return 1
+ if a!=4||trace!=244: return 2
+ trace=0
+ if local(2).tag!=5||trace!=55: return 3
+ trace=0
+ b=sibling(true) !missing: 9
+ if b!=9||trace!=121: return 4
+ trace=0
+ c=sibling(false) !missing: return 5
+ if c!=5||trace!=12441: return 6
+ 0
+"""
+
 _ARRAY = """mut log=0
 struct Item: n uint, opt ?uint
 Item.close() uses state:
@@ -271,6 +307,13 @@ main() int uses alloc state:
          profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
     Case("array_projection_sync_view", "temporal", "run", "pass", _ARRAY_SYNC_VIEW,
          profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("scalar_constructor_inputs_success", "temporal", "run", "pass", _SCALAR_INPUTS,
+         profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
+    Case("scalar_constructor_inputs_early_return", "temporal", "check", "warn:E131", _SCALAR_OWNER + """select(x,y uint) uint: x+y
+produce(src *Owner,ok bool) Owner!missing uses state:
+ make(select(index(false)?,if ok: 1 else: return trust {load(src)}))
+probe(src *Owner) uint!missing uses state: produce(src,false)?.tag
+""", check_flags=("--warn-leaks",), selfhost_strict=True),
     Case("array_projection_two_views", "temporal", "run", "pass", _ARRAY_TWO_VIEWS,
          profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True),
     Case("array_projection_compare_saved_left_frame", "temporal", "check", "err:E117", _ARRAY_COMPARE_SAVED_LEFT,

@@ -1,0 +1,46 @@
+/// Scalar setup and inputs to fresh constructors.
+import ast.*;import tys.*
+
+// Prove the operands separately. The producer must still return fresh storage.
+pkg constructor_args(sm *Sema,id uint) bool:
+ ex=sm.ctx.exprs[id]
+ if ex.kind!=EK_CALL||sm.ctx.exprs[ex.a].kind!=EK_IDENT: return false
+ ci=sm.einfo[ex.a]
+ if ci.rk!=RK_FN||ci.r1>=sm.fns.len: return false
+ f=&sm.fns[ci.r1]
+ if f.recv!=NO||f.body_n==0||f.req_n!=0||f.ens_n!=0||f.has_trust||f.has_arena_trust||f.calls_extern: return false
+ if ((f.decl_eff|f.inf_eff)&EFF_MEM)!=0||ex.ival!=f.par_n: return false
+ start=f.par_s
+ for i..ex.ival:
+  p=sm.fparams[start+i];a=sm.ctx.cargs[ex.d+i]
+  if p.use_fields||p.has_def||p.ty==NO||!(sm.tys[p.ty].kind in K_INT,K_BOOL,K_FLOAT): return false
+  if a.is_def||!_setup_value(sm,a.val,true): return false
+ true
+
+pkg constructor_call(sm *Sema,id uint) bool: safety_field.simple_call(sm,id)||constructor_args(sm,id)
+
+// A scalar argument can propagate failure without returning a different owner.
+_setup_value(sm *Sema,id uint,calls bool=false) bool:
+ if !safety_cursor.number(sm,id): return false
+ e=sm.ctx.exprs[id]
+ if e.kind in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR: return true
+ if e.kind in EK_IDENT,EK_FIELD: return sm.einfo[id].rk in RK_LOCAL,RK_GLOBAL,RK_CONST
+ if e.kind==EK_CALL:
+  ci=sm.einfo[e.a]
+  if ci.rk==RK_BUILTIN&&ci.r1==BI_CAST&&e.ival==1: return _setup_value(sm,sm.ctx.cargs[e.d].val,calls)
+  return calls&&constructor_args(sm,id)
+ if calls&&e.kind==EK_TRY:
+  info=sm.einfo[e.a]
+  return info.fallible&&info.ty==sm.einfo[id].ty&&sm.einfo[id].rk!=RK_OPT_TRY&&constructor_args(sm,e.a)
+ if e.kind in EK_UNARY,EK_CAST: return _setup_value(sm,e.b,calls)
+ e.kind==EK_BINARY&&_setup_value(sm,e.b,calls)&&_setup_value(sm,e.c,calls)
+
+pkg scalar_setup(sm *Sema,sid uint) bool:
+ s=sm.ctx.stmts[sid]
+ if s.kind==SK_DECL:
+  ty=sm.sinfo[sid].var_ty
+  return ty!=NO&&(sm.tys[ty].kind in K_INT,K_BOOL,K_FLOAT)&&(s.b==NO||_setup_value(sm,s.b))
+ if s.kind==SK_ASSIGN:
+  if !_setup_value(sm,s.c): return false
+ elif s.kind!=SK_INCDEC: return false
+ return sm.ctx.exprs[s.a].kind==EK_IDENT&&(sm.einfo[s.a].rk in RK_LOCAL,RK_GLOBAL)&&safety_cursor.number(sm,s.a)

@@ -92,7 +92,7 @@ _fresh_constructor(sm *Sema,facts const *Facts,id uint,depth uint=0) bool uses a
   return true
  if ex.kind==EK_CALL:
   ci=sm.einfo[ex.a];ty=sm.einfo[id].ty
-  if ci.rk!=RK_FN||sm.fns[ci.r1].recv!=NO||!safety_field.simple_call(sm,id): return false
+  if ci.rk!=RK_FN||sm.fns[ci.r1].recv!=NO||!drop_scalar.constructor_call(sm,id): return false
   if drop_snapshot.independent_scalar(sm,value)||drop_snapshot.copy_record_with(sm,facts,id): return true
   if owned.is_closure(sm,value): return true
   if safety_field.scalar_storage(sm,ty):
@@ -125,28 +125,6 @@ _local_constructor(sm *Sema,fid uint) uint:
   base=sm.einfo[place.a]
   if base.rk!=RK_LOCAL||base.r1!=sm.einfo[last.a].r1: return NO
  init
-
-// A scalar prefix cannot transfer ownership or return a different aggregate.
-_setup_value(sm *Sema,id uint) bool:
- if !safety_cursor.number(sm,id): return false
- e=sm.ctx.exprs[id]
- if e.kind in EK_INT,EK_FLOAT,EK_BOOL,EK_CHAR: return true
- if e.kind in EK_IDENT,EK_FIELD: return sm.einfo[id].rk in RK_LOCAL,RK_GLOBAL,RK_CONST
- if e.kind==EK_CALL&&e.ival==1:
-  ci=sm.einfo[e.a]
-  return ci.rk==RK_BUILTIN&&ci.r1==BI_CAST&&_setup_value(sm,sm.ctx.cargs[e.d].val)
- if e.kind in EK_UNARY,EK_CAST: return _setup_value(sm,e.b)
- e.kind==EK_BINARY&&_setup_value(sm,e.b)&&_setup_value(sm,e.c)
-
-_scalar_setup(sm *Sema,sid uint) bool:
- s=sm.ctx.stmts[sid]
- if s.kind==SK_DECL:
-  ty=sm.sinfo[sid].var_ty
-  return ty!=NO&&(sm.tys[ty].kind in K_INT,K_BOOL,K_FLOAT)&&(s.b==NO||_setup_value(sm,s.b))
- if s.kind==SK_ASSIGN:
-  if !_setup_value(sm,s.c): return false
- elif s.kind!=SK_INCDEC: return false
- return sm.ctx.exprs[s.a].kind==EK_IDENT&&(sm.einfo[s.a].rk in RK_LOCAL,RK_GLOBAL)&&safety_cursor.number(sm,s.a)
 
 // Fresh storage producers use standard constructors and non-owning inputs.
 _fresh_storage_fn(sm *Sema,facts const *Facts,fid uint,seen *Vec<uint>) bool uses alloc:
@@ -261,7 +239,7 @@ pkg fresh_base(sm *Sema,facts const *Facts,base uint,storage bool,length bool=fa
   // A direct fallible forwarder preserves the successful producer.
   if sm.fns[fid].fallible&&forwards<8&&v!=NO&&sm.ctx.exprs[v].kind==EK_TRY:
    inner=sm.ctx.exprs[v].a
-   if sm.einfo[inner].ty==sm.einfo[base].ty&&safety_field.simple_call(sm,inner):
+   if sm.einfo[inner].ty==sm.einfo[base].ty&&drop_scalar.constructor_call(sm,inner):
     id=inner
     forwards++
     continue
@@ -269,11 +247,12 @@ pkg fresh_base(sm *Sema,facts const *Facts,base uint,storage bool,length bool=fa
   if v==NO&&n>=2:
    last=sm.ctx.stmts[sm.ctx.ids[start+n-1]]
    if (last.kind in SK_EXPR,SK_RETURN)&&last.a!=NO:
-    aggregate=sm.fns[fid].req_n==0&&sm.fns[fid].ens_n==0&&(sm.ctx.exprs[last.a].kind in EK_STRUCT,EK_ARRAY)
+    aggregate=(sm.ctx.exprs[last.a].kind in EK_STRUCT,EK_ARRAY)||drop_scalar.constructor_args(sm,last.a)
+    aggregate=aggregate&&sm.fns[fid].req_n==0&&sm.fns[fid].ens_n==0
     for j in start..start+n-1:
      sid=sm.ctx.ids[j]
      if drop_snapshot.failure_guard(sm,sm.ctx.stmts[sid]): continue
-     if !aggregate||!_scalar_setup(sm,sid): return false
+     if !aggregate||!drop_scalar.scalar_setup(sm,sid): return false
     v=last.a
   return v!=NO&&(_fresh_constructor(sm,facts,v)||_returns_owner(sm,facts,fid,v))
  false
