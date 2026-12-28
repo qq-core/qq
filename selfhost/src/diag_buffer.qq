@@ -1,0 +1,6 @@
+/// Move formatted diagnostic text into the context pool before recording it.
+import ast.*
+
+pkg emit(ctx *Ctx,code str,file,line,col uint,buffer *Buf) uses alloc mem io:
+ text=ctx.sp.take(buffer)
+ err_code(ctx,code,file,line,col,text)

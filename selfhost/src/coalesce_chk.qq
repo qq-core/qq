@@ -1,4 +1,5 @@
 import ast.*;import chk.*;import tys.*
+import diag_buffer
 
 _vec_get_hint(sm *Sema,e Expr,ty uint) str:
  if e.kind!=EK_CALL: return ""
@@ -44,7 +45,7 @@ pkg check(fc *FnCtx,ex Expr,exp,mode,peer uint) uint uses alloc mem io:
    e=ctx.exprs[ex.a]
    suffix=_vec_get_hint(sm,e,left)
    msg=f"left operand of '??' must be optional, got '{sm.fmt_ty(left)}'{suffix}"
-   err_code(ctx,"E116",e.file,e.line,e.col,ctx.sp.take(&msg))
+   diag_buffer.emit(ctx,"E116",e.file,e.line,e.col,&msg)
   // Keep type evidence during silent inference for the reporting pass.
   return if fc.in_fp: inner else: T_ERR
  if fallback!=T_VOID||!has_payload||!return_flow.coalesce_operand_exits(sm,ex.b):

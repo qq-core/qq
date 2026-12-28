@@ -1,5 +1,6 @@
 /// The C ABI for extern declarations and generated library headers.
 import ast.*;import tys.*
+import diag_buffer
 
 pkg is_opaque(sm const *Sema,ty uint) bool:
  ty<sm.tys.len&&sm.tys[ty].kind==K_STRUCT&&sm.structs[sm.tys[ty].a].is_opaque
@@ -23,7 +24,7 @@ pkg value_type(sm *Sema,ty,fi,ln,col uint,rep bool,opaque_ok bool=false) uint us
  if opaque_ok||!is_opaque(sm,ty): return ty
  if rep:
   msg=f"opaque C record '{sm.structs[sm.tys[ty].a].name}' has no value layout"
-  err_code(sm.ctx,"E116",fi,ln,col,sm.ctx.sp.take(&msg))
+  diag_buffer.emit(sm.ctx,"E116",fi,ln,col,&msg)
  T_ERR
 
 pkg struct Types:
