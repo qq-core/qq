@@ -231,6 +231,7 @@ _has_new_fstr(ctx const *Ctx, from uint) bool:
  false
 
 _recheck_body(sm *Sema, base *chk.Baseline, mk SemaMark, old_fns const *Vec<_OldFn>, old_rf const *Vec<uint>, old_vu, called const *Vec<byte>, fids const *Vec<uint>, tmp_du *DropUndo) bool uses alloc mem io:
+ if sm.drops.call_views.len!=0: return false
  // 3. Silent fixpoint typecheck pass (records local eff_edges for fids).
  fc = chk.FnCtx{=sm fn_id=NO recv=NO scopes=vec.with_cap<chk.ScopeVar>(32) inf_ret=T_VOID ret_lid=NO edge_seen=map.u64_new() warn_leaks=true indirect_close=base.indirect_close}
  old_sil = fc.sm.ctx.silent; fc.old_sil = true; fc.sm.ctx.silent = true; fc.in_fp = true
@@ -297,6 +298,10 @@ _recheck_body(sm *Sema, base *chk.Baseline, mk SemaMark, old_fns const *Vec<_Old
   safety_intra.intra_end_inc(&base.sum.intra, &iu)
  for i..fids.len: base.eff_head[fids[i]] = old_eh[i]
  base.eff_head.truncate(eh_len0); base.eff_edges.truncate(ee_len0)
+ if fc.sm.drops.call_views.len!=0:
+  fc.sm.drops.call_views.clear()
+  fc.sm.drops.view_index.clear()
+  return false
  if !vu_ok: return false
  // 7. Resolve implicit drops for changed fns & propagate drop effects.
  ui = mk.d_unp_drops; pi = mk.d_pend_drops; rep0 = mk.d_rep_acts

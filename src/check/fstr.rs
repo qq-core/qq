@@ -426,4 +426,13 @@ impl<'a> Checker<'a> {
         }
         (pfns, need_alias_check)
     }
+
+    pub(super) fn finish_call_views(&mut self) {
+        if self.diags.has_errors() || self.drops.call_views.is_empty() { return; }
+        let mut views = std::mem::take(&mut self.drops.call_views);
+        for v in views.values_mut() {
+            if v.fid.is_some_and(|f| self.raw_view_escape(f)) { v.fid = None; }
+        }
+        self.drops.call_views = views;
+    }
 }

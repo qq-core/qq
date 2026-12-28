@@ -229,6 +229,7 @@ pub(crate) fn run(c: &Checked, sm: &SourceMap, diags: &mut DiagBag) -> CutoverRe
         diags.error("E122", Span::default(), "Safety CFG summaries did not converge");
         return rep;
     }
+    super::super::safety_expr::call_view::verify(c, &sums, diags, true);
     for d in super::summary::erased_findings(c, sm, &sums) {
         promote_diag(sm, diags, &d, Span::default(), None);
     }

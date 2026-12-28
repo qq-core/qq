@@ -1,0 +1,194 @@
+/// Final proof for an immediate array argument whose elements borrow temporary owners.
+import ast.*
+import tys.*
+import scfg_sum_util.*
+import scfg_slots.*
+import drop_plan
+import owned
+import view_coerce
+
+// Check the source names and both directions of the resolved permutation.
+_direct(sm *Sema,call,argument,fid,slot uint) bool:
+ ctx=sm.ctx
+ if fid>=sm.fns.len||call>=ctx.exprs.len||call>=sm.einfo.len: return false
+ ex=ctx.exprs[call];info=sm.einfo[call];f=sm.fns[fid]
+ if ex.kind!=EK_CALL||ex.a>=sm.einfo.len||ex.a>=ctx.exprs.len||info.rk==RK_PUSH_FSTR: return false
+ if ex.ival!=f.par_n||info.ord_n!=ex.ival||ex.ival>=63||slot>ex.ival: return false
+ ci=sm.einfo[ex.a]
+ if ci.r1!=fid||owned.is_invoke(sm,fid): return false
+ if ci.rk==RK_FN:
+  if f.recv!=NO: return false
+ elif ci.rk!=RK_METHOD||ci.r2!=0||f.recv==NO||ctx.exprs[ex.a].kind!=EK_FIELD: return false
+ else:
+  base=ctx.exprs[ex.a].a
+  if base>=sm.einfo.len||ctx.exprs[base].kind!=EK_IDENT||!(sm.einfo[base].rk in RK_LOCAL,RK_SELF_FIELD): return false
+ if ex.d+ex.ival>ctx.cargs.len||f.par_s+f.par_n>sm.fparams.len: return false
+ if info.ord_s!=0&&info.ord_s+2*ex.ival>sm.tids.len: return false
+ for i..ex.ival:
+  a=ctx.cargs[ex.d+i];pi=sm.arg_slot(info.ord_s,info.ord_n,i)
+  if pi>=f.par_n||a.is_def||(a.val==argument)!=(pi+1==slot): return false
+  if sm.fparams[f.par_s+pi].has_def||sm.fparams[f.par_s+pi].use_fields: return false
+  if info.ord_s!=0&&sm.tids[info.ord_s+pi]!=i: return false
+  if a.has_name:
+   if info.ord_s==0||sm.fparams[f.par_s+pi].name!=a.name: return false
+  elif pi!=i: return false
+ true
+
+// A converged table can contain empty entries for functions with no body.
+_scanned(sm *Sema,fid uint) bool:
+ f=&sm.fns[fid]
+ f.body_n!=0&&f.req_n==0&&f.ens_n==0&&!f.is_test&&!f.erased_helper&&!drop_plan.is_helper(sm,fid)
+
+_input(sm *Sema,sum const *ScfgSum,call,argument,fid,slot uint) bool:
+ if slot==0||!_direct(sm,call,argument,fid,slot)||!_scanned(sm,fid): return false
+ if fid>=sum.invoke_args.len||fid>=sum.close_paths.len||fid>=sum.capture_writes.len: return false
+ s=sum.fns[fid];flags=slot_facts(sum,s,slot)
+ if s.ret_all||s.glob_all||s.wide!=0||flags.ret_b||flags.ret_a||flags.glob_p||flags.invoke_p: return false
+ if flags.write_flags()!=0||slot_must_close(sum,fid,slot)||(slot==1&&(s.ret_p0_fmask|s.mut_p0_fmask)!=0): return false
+ if fid>=sum.store_s.len||fid>=sum.store_n.len: return false
+ start=sum.store_s[fid];n=sum.store_n[fid]
+ if start+n>sum.stores.len: return false
+ for i in start..start+n:
+  e=sum.stores[i]
+  if e.fid!=fid||e.src_slot==slot||e.dst_slot==slot: return false
+ for a in sum.invoke_args[fid]: if a.source_slot==slot||a.callback_slot==slot: return false
+ for path in sum.close_paths[fid]: if path.slot==slot||path.callback==slot: return false
+ for write in sum.capture_writes[fid]: if write.slot==slot: return false
+ true
+
+_typed(f const *FnInfo) bool:
+ !f.has_trust&&!f.has_arena_trust&&((f.decl_eff|f.inf_eff)&EFF_MEM)==0
+
+_plain(f const *FnInfo) bool: _typed(f)&&((f.decl_eff|f.inf_eff)&EFF_STATE)==0
+
+_sdk_buffer(sm *Sema,f const *FnInfo) bool:
+ f.recv==NO&&!f.fallible&&f.err_n==0&&view_coerce.is_str_buf_ty(sm,f.ret)&&sm.tys[f.ret].kind==K_STRUCT&&sm.structs[sm.tys[f.ret].a].module==f.module
+
+_constructor(sm *Sema,f const *FnInfo) bool:
+ if !_sdk_buffer(sm,f): return false
+ (f.name=="buf_new"&&f.par_n==0)||(f.name=="buf_with_cap"&&f.par_n==1&&sm.fparams[f.par_s].ty==T_U64)
+
+_buffer_push(sm *Sema,f const *FnInfo,base uint) bool:
+ if f.name!="push"||f.fallible||f.err_n!=0||f.ret!=T_VOID||f.par_n!=1||sm.fparams[f.par_s].ty!=T_STR: return false
+ ty=sm.einfo[base].ty
+ view_coerce.is_str_buf_ty(sm,ty)&&sm.tys[ty].kind==K_STRUCT&&sm.tys[ty].a==f.recv&&sm.structs[f.recv].module==f.module
+
+_readable(sm *Sema,ty uint) bool:
+ (sm.tys[ty].kind in K_STR,K_BOOL,K_INT,K_FLOAT)||(sm.is_const_slice(ty)&&sm.tys[ty].a==T_STR)
+
+// Deferred bodies, iterator bindings and failure payloads need independent provenance.
+struct Coverage: sm *Sema,sum const *ScfgSum,budget uint
+
+_block(p *Coverage,start,n uint) bool:
+ ctx=p.sm.ctx
+ for i..n:
+  if p.budget==0: return false
+  p.budget--
+  st=ctx.stmts[ctx.ids[start+i]];k=st.kind
+  if k==SK_EXPR||(k==SK_RETURN&&st.a!=NO):
+   if !_value(p,st.a): return false
+  elif k in SK_RETURN,SK_FAIL:
+   if st.a!=NO: return false
+  elif k==SK_DECL:
+   if !_value(p,st.b): return false
+  elif k==SK_ASSIGN:
+   if ctx.exprs[st.a].kind!=EK_IDENT||p.sm.einfo[st.a].rk!=RK_LOCAL: return false
+   if !_value(p,st.c): return false
+  elif k==SK_IF:
+   d=ctx.ifs[st.a]
+   if d.has_bind||!_value(p,d.cond)||!_block(p,d.th_s,d.th_n): return false
+   for j..d.el_n:
+    el=ctx.elifs[d.el_s+j]
+    if el.has_bind||!_value(p,el.cond)||!_block(p,el.b_s,el.b_n): return false
+   if !_block(p,d.eb_s,d.eb_n): return false
+  else: return false
+ true
+
+_value(p *Coverage,id uint) bool:
+ sm=p.sm
+ if p.budget==0||id>=sm.ctx.exprs.len||id>=sm.einfo.len: return false
+ p.budget--
+ ex=sm.ctx.exprs[id];k=ex.kind;rk=sm.einfo[id].rk
+ if k>=EK_INT&&k<EK_NONE: return true
+ if k==EK_IDENT&&view_coerce.is_str_buf_ty(sm,sm.einfo[id].ty): return rk==RK_LOCAL
+ if k==EK_IDENT: return rk in RK_LOCAL,RK_SELF_FIELD,RK_CONST,RK_CONST_STR
+ if k==EK_FIELD: return rk==RK_SLICE_LEN&&_value(p,ex.a)
+ if k==EK_UNARY: return _value(p,ex.b)
+ if k==EK_BINARY: return _value(p,ex.b)&&_value(p,ex.c)
+ if k==EK_INDEX: return _value(p,ex.a)&&_value(p,ex.b)
+ if k==EK_CALL&&ex.ival==0:
+  ci=sm.einfo[ex.a];fid=ci.r1
+  if ci.rk!=RK_FN||!_direct(sm,id,id,fid,0)||!_scanned(sm,fid): return false
+  f=sm.fns[fid]
+  return _constructor(sm,&f)
+ if k==EK_CALL&&ex.ival==1:
+  arg=sm.ctx.cargs[ex.d].val
+  return _value(p,arg)&&_call(p,id,ex.a,arg)
+ false
+
+// Only a temporary buffer needs its own pending close at the inner call.
+_argument(sm *Sema,arg,pt uint) bool:
+ info=sm.einfo[arg];ty=info.ty
+ if ty==pt: return true
+ k=sm.ctx.exprs[arg].kind
+ local=k==EK_IDENT&&info.rk==RK_LOCAL
+ if sm.is_const_slice(pt)&&sm.tys[pt].a==T_STR: return local&&sm.tys[ty].kind==K_ARRAY&&sm.tys[ty].a==T_STR
+ if pt!=T_STR||!view_coerce.is_str_buf_ty(sm,ty)||sm.tys[ty].kind!=K_STRUCT: return false
+ local||(k==EK_CALL&&(sm.drops.cutover||drop_plan.temp_action(sm,arg)<sm.fns.len))
+
+_call(p *Coverage,id,callee,arg uint) bool:
+ sm=p.sm;ci=sm.einfo[callee]
+ if ci.rk==RK_BUILTIN: return ci.r1==BI_ASSERT
+ fid=ci.r1
+ if !_input(sm,p.sum,id,arg,fid,1): return false
+ f=sm.fns[fid];param=sm.fparams[f.par_s].ty
+ if f.fallible||f.err_n!=0||!_argument(sm,arg,param): return false
+ // The only raw operation on a forwarded string is a resolved SDK copy.
+ if ci.rk==RK_METHOD: return _buffer_push(sm,&f,sm.ctx.exprs[callee].a)
+ if _constructor(sm,&f): return true
+ if !_plain(&f)||!_readable(sm,param): return false
+ result=f.ret==T_VOID||(sm.tys[f.ret].kind in K_BOOL,K_INT,K_FLOAT)||(_sdk_buffer(sm,&f)&&f.name=="buf_from")
+ result&&_block(p,f.body_s,f.body_n)
+
+pkg accepts(sm *Sema,sum const *ScfgSum,call,argument,fid,slot uint) bool:
+ if !sum.converged||sum.fns.len!=sm.fns.len||argument>=sm.ctx.exprs.len||argument>=sm.einfo.len: return false
+ if !_input(sm,sum,call,argument,fid,slot): return false
+ f=sm.fns[fid];pt=sm.fparams[f.par_s+slot-1].ty
+ if !_typed(&f)||!sm.is_const_slice(pt)||sm.tys[pt].a!=T_STR: return false
+ ex=sm.ctx.exprs[argument];ty=sm.einfo[argument].ty
+ if ex.kind!=EK_ARRAY||ex.b==0||ty>=sm.tys.len: return false
+ t=sm.tys[ty]
+ if t.kind!=K_ARRAY||t.a!=T_STR||t.b!=ex.b: return false
+ p=Coverage{=sm sum budget=128}
+ _block(&p,f.body_s,f.body_n)
+
+// A returned parameter, receiver or global is not independent storage.
+pkg producer(sm *Sema,sum const *ScfgSum,item uint) bool:
+ ty=sm.einfo[item].ty
+ if !view_coerce.is_str_buf_ty(sm,ty)||sm.tys[ty].kind!=K_STRUCT: return false
+ ex=sm.ctx.exprs[item]
+ id=if ex.kind==EK_TRY: ex.a else: item
+ call=sm.ctx.exprs[id]
+ if call.kind!=EK_CALL: return false
+ fid=sm.einfo[call.a].r1
+ if fid>=sum.fns.len||!_direct(sm,id,id,fid,0)||!_scanned(sm,fid): return false
+ f=sm.fns[fid];s=sum.fns[fid]
+ if f.ret!=ty||s.ret_all||(s.ret_a|s.ret_b)!=0||s.wide!=0: return false
+ if fid<sum.return_globals.len&&sum.return_globals[fid].len!=0: return false
+ p=Coverage{=sm sum budget=128}
+ // An inner buffer needs its own pending close. Nested literals have their own consumers.
+ info=sm.einfo[id]
+ for i..call.ival:
+  arg=sm.ctx.cargs[call.d+i].val;pt=sm.fparams[f.par_s+sm.arg_slot(info.ord_s,info.ord_n,i)].ty
+  a=sm.ctx.exprs[arg]
+  if a.kind==EK_ARRAY:
+   if !sm.is_const_slice(pt)||sm.tys[pt].a!=T_STR: return false
+   if !sm.drops.view_index.has(arg):
+    for j..a.b: if sm.ctx.exprs[sm.ctx.ids[a.a+j]].kind!=EK_STR: return false
+   continue
+  if !_argument(sm,arg,pt)||!_value(&p,arg): return false
+ if _constructor(sm,&f): return true
+ if !_plain(&f): return false
+ for i..f.par_n:
+  if !_readable(sm,sm.fparams[f.par_s+i].ty): return false
+ _block(&p,f.body_s,f.body_n)

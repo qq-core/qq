@@ -49,6 +49,8 @@ impl ConstFacts {
 #[derive(Default)]
 pub(super) struct ConstCtx {
     pub skip_checks: bool,
+    pub in_defer: bool,
+    pub enclosing_call: Option<ExprId>,
     pub fn_has_mem: bool,
     pub caller: Option<FnId>,
     pub global: Option<usize>,

@@ -275,7 +275,8 @@ _emit_expr(g *CGen,eid uint,wrap bool) uses alloc mem:
   for i..ex.b:
    m = g.eb.len; emit_coerce(g, g.sm.ctx.ids[ex.a + i], aty.a)
    w_tm(g, tm); w(g, ".d["); wu(g, i); w(g, "]="); eb_flush(g, m); w(g, ";\n")
-  g.clean.len = cb; emit_expr_acts(g, eid); ew_tm(g, tm); return
+  if g.clean.len>cb: drop_array.finish(g.sm,eid,&g.clean,cb)
+  emit_expr_acts(g,eid);ew_tm(g,tm);return
  if k == EK_IF && ei.ty != T_VOID:
   d = g.sm.ctx.ifs[ex.a]
   if !d.has_bind && d.el_n == 0 && d.th_n == 1 && d.eb_n == 1 && _is_scalar_ty(g, ei.ty):

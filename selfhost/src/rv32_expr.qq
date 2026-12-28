@@ -179,7 +179,7 @@ _emit_val(g *RGen, eid, dst uint):
  if k == EK_SLICE { rv_slice.emit(g, eid, ex, ei.ty, dst); return }
  if k == EK_CALL { rv32_call.emit_call(g, eid, ex, dst); return }
  if k == EK_STRUCT { _emit_struct(g, ex, ei, dst); emit_expr_acts(g, eid); return }
- if k == EK_ARRAY { _emit_array(g, ex, ei.ty, dst); emit_expr_acts(g, eid); return }
+ if k==EK_ARRAY {_emit_array(g,eid,ex,ei.ty,dst);emit_expr_acts(g,eid);return}
  if k in EK_IF,EK_MATCH,EK_TRUST:
   is_agg = ei.ty != T_VOID && !is_scalar(g.sm, ei.ty)
   rs = if ei.ty == T_VOID: 0 elif !is_agg: VAL_A0 elif dst != 0: dst else: alloc_tmp_ty(g, ei.ty)
@@ -228,7 +228,7 @@ _emit_struct(g *RGen, ex Expr, ei ExprInfo, dst uint):
  if dst != 0 && d != dst { emit_copy_fp(g, dst, d, si.size); d = dst }
  if dst == 0: fp_addr(g, A0, d)
 
-_emit_array(g *RGen, ex Expr, ty, dst uint):
+_emit_array(g *RGen,eid uint,ex Expr,ty,dst uint):
  aty = g.sm.tys[ty]; esz = g.sm.ty_size(aty.a)
  d = if dst != 0 && !fstr_push.ret_slot(g.sm, g.cur_fn, dst, &g.loc_off): dst else: alloc_tmp_ty(g, ty)
  if ex.b < aty.b: emit_zero_fp(g, d, esz * aty.b)
@@ -238,7 +238,7 @@ _emit_array(g *RGen, ex Expr, ty, dst uint):
   if is_scalar(g.sm, aty.a) { emit_coerce(g, ve, aty.a, 0); st_val_fp(g, d - i * esz, aty.a) }
   else: emit_coerce(g, ve, aty.a, d - i * esz)
   reset_tmp(g, mf)
- g.clean.len = cb
+ if g.clean.len>cb: drop_array.finish(g.sm,eid,&g.clean,cb)
  if dst != 0 && d != dst { emit_copy_fp(g, dst, d, esz * aty.b); d = dst }
  if dst == 0: fp_addr(g, A0, d)
 

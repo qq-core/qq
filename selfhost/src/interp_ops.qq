@@ -129,9 +129,14 @@ pkg eval_array_lit(vm *Vm, eid uint, ex const *Expr, ei const *ExprInfo, dst uin
   fsp = vm.sp; eval_into(vm, sm.ctx.ids[ex.a + i], aty.a, ts + i * esz)
   if vm.clean.len == cb: vm.sp = fsp
   if vm.flow != FL_NONE: break
- if vm.clean.len != cb: interp.finish_args(vm, cb)
+ if vm.clean.len!=cb:
+  if vm.flow!=FL_NONE: interp.finish_args(vm,cb)
+  else: drop_array.finish(sm,eid,&vm.clean,cb)
  if vm.flow != FL_NONE { vm.sp = msp; return 0 }
- mem_copy(vm, d, ts, tot); vm.sp = msp; apply_expr_acts(vm, eid); vm.slot_result(d)
+ mem_copy(vm,d,ts,tot)
+ // A pending close still needs the buffer descriptor on this stack.
+ if vm.clean.len==cb: vm.sp=msp
+ apply_expr_acts(vm,eid);vm.slot_result(d)
 
 pkg keep_view_ret(vm *Vm, ex const *Expr) bool uses mem: fstr.keep_view_ret(vm.sm, *ex)
 pkg eval_push_fstr(vm *Vm, ex const *Expr, ei, ci const *ExprInfo) uses alloc mem io sync net: fstr_push.eval_interp(vm, *ex, *ei, *ci)

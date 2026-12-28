@@ -298,10 +298,12 @@ impl Checker<'_> {
         // cuts off earlier cleanups on its path, but leaves earlier exits intact.
         for (body, locals, earlier) in defers.into_iter().rev() {
             vc.policy.locals.truncate(locals);
+            let old = std::mem::replace(&mut vc.policy.in_defer, true);
             if (live || vc.exits != 0) && !self.validation_block(arena, body, vc, None) {
                 live = false;
                 vc.exits = 0;
             }
+            vc.policy.in_defer = old;
             vc.exits |= earlier;
         }
         vc.policy.locals.truncate(mark);

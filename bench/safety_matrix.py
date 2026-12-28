@@ -474,6 +474,8 @@ def run_owner_drop_regressions(stage0_bin: str, selfhost_bin: str) -> int:
     wanted = (
         "iteration_indexed_owner",
         "for_method_temp_owner_f134",
+        "d1_array_owners_nested",
+        "d1_array_owners_unwind",
         "array_projection_cleanup",
         "array_projection_cleanup_no_warning",
         "array_projection_fallible_call",

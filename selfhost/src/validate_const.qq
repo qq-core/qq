@@ -20,11 +20,11 @@ slot_readonly(facts const *ConstFacts,fid,slot uint) bool:
  ((f.returns|f.writes|f.exports)&(1<<slot))==0
 
 struct ConstCtx:
- skip_checks, fn_has_mem bool
- caller, global uint
+ skip_checks,fn_has_mem,in_defer bool
+ caller,global,enclosing_call uint
  with_const, locals Vec<uint>
 
-ctx_new() ConstCtx: ConstCtx{caller=NO global=NO}
+ctx_new() ConstCtx: ConstCtx{caller=NO global=NO enclosing_call=NO}
 
 ConstCtx.close() uses alloc { with_const.close(); locals.close() }
 ConstCtx.bind(lid uint, readonly bool) uses alloc:

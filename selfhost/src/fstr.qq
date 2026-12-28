@@ -390,6 +390,7 @@ _arg_view(sm *Sema, ex Expr) bool uses mem:
   id = sm.ctx.cargs[ex.d+i].val
   arg = sm.ctx.exprs[id]
   if drop_plan.pending_cf(sm, id) != NO: return true
+  if arg.kind==EK_ARRAY&&sm.drops.view_index.has(id): return true
   if arg.kind==EK_SLICE:
    src=view_coerce.slice_source(sm,id)
    if drop_plan.pending_cf(sm,view_coerce.field_root(sm,src))!=NO: return true

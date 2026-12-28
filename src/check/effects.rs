@@ -198,6 +198,7 @@ impl Checker<'_> {
             self.propagate_effects();
         }
         self.resolve_callback_arguments(arena);
+        self.finish_call_views();
         let limits = self.lambda_fns.values().copied().filter(|(id, mask)| {
             !mask.is_empty() && !self.closure_bounds.redirected.contains(id)
         }).collect();

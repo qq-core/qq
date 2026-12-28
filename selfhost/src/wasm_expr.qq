@@ -303,7 +303,8 @@ _emit_val(g *WGen, eid, dst uint) uses alloc mem:
   aty = g.sm.tys[ei.ty]; esz = g.sm.ty_size(aty.a); direct = _dst_ok(g, dst); ts = if direct: dst else: alloc_tmp_ty(g, ei.ty); cb = g.clean.len
   if ex.b < aty.b: emit_zero_fp(g, ts, esz * aty.b)
   for i..ex.b { mf = g.tcur; mw = g.wcur; _store_field(g, ts + i * esz, g.sm.ctx.ids[ex.a + i], aty.a); reset_tmp(g, mf); g.wcur = mw }
-  g.clean.len = cb; _finish_agg(g, ts, if direct: NO else: dst, esz * aty.b); emit_expr_acts(g, eid); return
+  if g.clean.len>cb: drop_array.finish(g.sm,eid,&g.clean,cb)
+  _finish_agg(g,ts,if direct: NO else: dst,esz * aty.b);emit_expr_acts(g,eid);return
  if k == EK_IF || k == EK_MATCH || k == EK_TRUST:
   if ei.ty == tys.T_VOID:
    if k == EK_IF: wasm_stmt.emit_if_val(g, ex.a, NO, tys.T_VOID) elif k == EK_TRUST: wasm_stmt.emit_block(g, ex.a, ex.b) else: wasm_stmt.emit_match_val(g, ex.a, ex.b, ex.c, NO, tys.T_VOID)

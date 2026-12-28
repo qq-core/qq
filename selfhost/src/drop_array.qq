@@ -34,3 +34,8 @@ pkg pending_receiver(sm *Sema, recv uint) bool uses mem:
  if drop_plan.pending_cf(sm,root)!=NO: return true
  owner=indexed_root(sm,root)
  owner!=NO && drop_plan.pending_cf(sm,owner)!=NO
+
+// Transfer guards end at literal completion. Borrowed elements remain live through dispatch.
+pkg finish<T>(sm *Sema,eid uint,clean *Vec<T>,base uint):
+ if !sm.drops.view_index.has(eid) {clean.len=base;return}
+ _=drop_temp.compact_guards(clean,base)

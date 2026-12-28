@@ -51,6 +51,160 @@ main() uses alloc:
  assert(lines == 3)
 """, profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
     ),
+    Case(
+        "d1_array_owners_nested", "temporal", "run", "pass",
+        _HDR + """struct Card: value str
+Card.finish() str.Buf uses alloc: str.buf_from(value)
+struct Msg: text str.Buf
+Msg.add_raw(name str,value str) uses alloc {text.push(name);text.push(value)}
+measure(s str) uint: s.len
+width(parts const []str) uint: measure(parts[0])
+Msg.count(parts const []str) uint: width(parts)
+copied(parts const []str) uint uses alloc:
+ b=str.buf_from(parts[0])
+ measure(b)+measure(str.buf_from(parts[0]))
+make(s str) str.Buf uses alloc:
+ b=str.buf_new()
+ b.push(s)
+ b
+
+embeds(parts const []str) str.Buf!empty uses alloc:
+ if parts.len==0: fail empty
+ str.buf_from(parts[0])
+
+pick(keep const []str,read const []str) str:
+ assert(read[0]=="new"&&read[1]=="fixed"&&read[2]=="last")
+ keep[0]
+
+main()!empty uses alloc:
+ card=Card{"hello"}
+ names str[1]=["keep"]
+ for i..16:
+  msg=Msg{str.buf_new()}
+  msg.add_raw("embeds",embeds([card.finish()])?)
+  assert(msg.text=="embedshello")
+  assert(msg.count([card.finish()])==5)
+  named=str.buf_from("local")
+  assert(copied([make(named)])==10&&named=="local")
+  assert(width([embeds(names)?])==4&&width([embeds(["text"])?])==4)
+  assert(width([embeds([make("nested")])?])==6)
+  result=pick(read=[str.buf_from("new"),"fixed",make("last")],keep=names)
+  assert(result=="keep")
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case(
+        "d1_array_owners_unwind", "temporal", "run", "pass",
+        _HDR + """piece(s str,stop bool) str.Buf!bad uses alloc:
+ if stop: fail bad
+ str.buf_from(s)
+last(stop bool) uint!bad:
+ if stop: fail bad
+ 7
+read(a const []str,b const []str,n uint,stop bool) uint!bad:
+ assert(a[0]=="a"&&b[0]=="bb"&&b[1]=="ccc"&&n==7)
+ if stop: fail bad
+ a[0].len+b[1].len+n
+run(step uint) uint!bad uses alloc:
+ read([piece("a",step==1)?],[piece("bb",step==2)?,piece("ccc",step==3)?],last(step==4)?,step==5)?
+main() uses alloc:
+ for step..6:
+  got=run(step) catch {bad: 0}
+  expected=if step==0: 11 else: 0
+  assert(got==expected)
+""", profiles=ALL_RT_INTERP_PROFILES, selfhost_strict=True,
+    ),
+    Case("d1_array_owners_named_keep", "temporal", "check", "err:E122",
+         _HDR + """pick(keep const []str,read const []str) str: keep[0]
+main() uses alloc:
+ names str[1]=["stable"]
+ s=pick(read=names,keep=[str.buf_from("short")])
+ assert(s=="short")
+""", selfhost_strict=True),
+    Case("d1_array_owners_receiver", "temporal", "check", "err:E122",
+         _HDR + """struct Box: saved str
+Box.save(parts const []str): saved=parts[0]
+main() uses alloc:
+ b=Box{""}
+ b.save([str.buf_from("new")])
+""", selfhost_strict=True),
+    Case("d1_array_owners_global", "temporal", "check", "err:E122",
+         _HDR + """mut saved=""
+save(parts const []str) uses state:
+ alias=parts[0]
+ saved=alias
+main() uses alloc state: save([str.buf_from("new")])
+""", selfhost_strict=True),
+    Case("d1_array_owners_forward", "temporal", "check", "err:E122",
+         _HDR + """identity(s str) str: s
+first(parts const []str) str: identity(parts[0])
+main() uses alloc:
+ s=first([str.buf_from("new")])
+ assert(s=="new")
+""", selfhost_strict=True),
+    Case("d1_array_owners_indirect", "temporal", "check", "err:E122",
+         _HDR + """read(parts const []str) uint: parts[0].len
+main() uses alloc:
+ cb fn(const []str) uint=read
+ assert(cb([str.buf_from("abc")])==3)
+""", selfhost_strict=True),
+    Case("d1_array_owners_callback", "temporal", "check", "err:E122",
+         _HDR + """count(s str) uint: s.len
+process(parts const []str,cb fn(str) uint) uint: cb(parts[0])
+main() uses alloc: assert(process([str.buf_from("abc")],count)==3)
+""", selfhost_strict=True),
+    Case("d1_array_owners_deferred", "temporal", "check", "err:E122",
+         _HDR + """read(parts const []str): assert(parts[0]=="abc")
+main() uses alloc:
+ defer read([str.buf_from("abc")])
+""", selfhost_strict=True),
+    Case("d1_array_owners_nonfresh", "temporal", "check", "err:E122",
+         _HDR + """take(x str.Buf) str.Buf: x
+read(parts const []str) uint: parts[0].len
+main() uses alloc: assert(read([take(str.buf_from("abc"))])==3)
+""", selfhost_strict=True),
+    Case("d1_array_owners_mixed_cast", "temporal", "check", "err:E122",
+         _HDR + """read(parts const []str) uint: parts[0].len
+main() uses alloc: assert(read([str.buf_from("one") as str,str.buf_from("two")])==3)
+""", selfhost_strict=True),
+    Case("d1_array_owners_producer_receiver", "temporal", "check", "err:E122",
+         _HDR + """struct Source: data str.Buf
+Source.copy() str.Buf uses alloc: str.buf_from("fresh")
+read(parts const []str) uint: parts[0].len
+main() uses alloc: assert(read([Source{str.buf_from("temp")}.copy()])==5)
+""", selfhost_strict=True),
+    Case("d1_array_owners_consumer_receiver", "temporal", "check", "err:E122",
+         _HDR + """struct Sink: data str.Buf
+Sink.read(parts const []str) str.Buf uses alloc: str.buf_from(parts[0])
+main() uses alloc:
+ b=Sink{str.buf_from("temp")}.read([str.buf_from("short")])
+ assert(b=="short")
+""", selfhost_strict=True),
+    Case("d1_array_owners_cast_input", "temporal", "check", "err:E122",
+         _HDR + """copy(s str) str.Buf uses alloc: str.buf_from(s)
+read(parts const []str) uint: parts[0].len
+main() uses alloc: assert(read([copy(str.buf_from("abc") as str)])==3)
+""", selfhost_strict=True),
+    Case("d1_array_owners_alias", "temporal", "check", "err:E122",
+         _HDR + """read(parts const []str) uint: parts[0].len
+main() uses alloc:
+ value=str.buf_from("live")
+ view=value.as_str()
+ assert(read([view,str.buf_from("temp")])==4)
+""", selfhost_strict=True),
+    Case("d1_array_owners_out", "temporal", "check", "err:E122",
+         _HDR + """store(out *str,s str): *out=s
+save(parts const []str,out *str): store(out,parts[0])
+main() uses alloc:
+ saved=""
+ save([str.buf_from("abc")],&saved)
+ assert(saved=="abc")
+""", selfhost_strict=True),
+    Case("d1_array_owners_deferred_store", "temporal", "check", "err:E122",
+         _HDR + """mut saved=""
+save(parts const []str) uses state:
+ defer { saved=parts[0] }
+main() uses alloc state: save([str.buf_from("abc")])
+""", selfhost_strict=True),
     # E122: dangling return of coerced local or temporary Buf/Vec
     Case("d1_ret_local_buf_e122", "temporal", "check", "err:E122",
          _HDR + "f() str uses alloc { b = str.buf_from(\"hi\"); b }\n", selfhost_strict=True),

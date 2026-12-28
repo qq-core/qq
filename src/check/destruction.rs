@@ -1,7 +1,5 @@
 //! Resolve cleanup over inline storage. Queries need no code or monomorphization.
-use super::collect::Checker;
-use super::fx::FxSet;
-use super::safety_sum::SafetySummaries;
+use super::{collect::Checker, fx::{FxMap, FxSet}, safety_sum::SafetySummaries};
 use super::safety_state::{ClosedPath, SCtx, State, VarId, paths_overlap};
 use super::*;
 mod bindings;
@@ -14,6 +12,7 @@ pub(crate) struct Destructors {
     by_type: HashMap<TyId, Cleanup>,
     pub(crate) helpers: HashMap<FnId, TyId>,
     pub(crate) implicit: super::implicit::Plans,
+    pub(super) call_views: FxMap<ExprId, super::safety_expr::call_view::Candidate>,
 }
 
 impl Destructors {

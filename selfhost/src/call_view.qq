@@ -1,0 +1,98 @@
+/// Record an immediate string array's consumer. Prove the borrow once effects settle.
+import ast.*
+import tys.*
+import safety_state.*
+import scfg_sum_util.*
+import scfg_temp_view
+
+pkg struct Candidate: call,argument,owner,fid,slot uint
+
+_buffer_call(sm *Sema,id uint) bool:
+ ty=sm.einfo[id].ty
+ if ty==NO||!view_coerce.is_str_buf_ty(sm,ty)||sm.tys[ty].kind!=K_STRUCT: return false
+ ex=sm.ctx.exprs[id]
+ ex.kind==EK_CALL||(ex.kind==EK_TRY&&sm.ctx.exprs[ex.a].kind==EK_CALL)
+
+_owner(sm *Sema,argument uint) uint:
+ arr=sm.ctx.exprs[argument]
+ for i..arr.b:
+  id=sm.ctx.ids[arr.a+i]
+  if _buffer_call(sm,id): return id
+ NO
+
+_fid(sm *Sema,call uint) uint:
+ if call==NO: return NO
+ ci=sm.einfo[sm.ctx.exprs[call].a]
+ if ci.rk==RK_FN||(ci.rk==RK_METHOD&&ci.r2==0): ci.r1 else: NO
+
+// An array stored on its own or passed indirectly has no proven consumer.
+pkg note(sm *Sema,argument uint,policy const *validate_const.ConstCtx) uses alloc:
+ owner=_owner(sm,argument)
+ if owner==NO: return
+ call=policy.enclosing_call;slot=0
+ if call!=NO&&policy.caller!=NO&&!policy.in_defer:
+  ex=sm.ctx.exprs[call]
+  for ai..ex.ival:
+   if sm.ctx.cargs[ex.d+ai].val==argument {slot=1+safety_util.arg_to_param(sm,call,ai);break}
+ if idx=sm.drops.view_index.get(argument):
+  v=sm.drops.call_views[idx]
+  if v.call!=call||v.slot!=slot: sm.drops.call_views[idx].fid=NO
+  return
+ fid=if slot==0: NO else: _fid(sm,call)
+ sm.drops.view_index.set(argument,sm.drops.call_views.len)
+ sm.drops.call_views.push(Candidate{=call argument owner fid slot})
+
+pkg plan(sc *SCtx,argument uint) bool uses alloc mem io:
+ sm=sc.sm
+ if sm.drops.call_views.len==0||sc.dl.fid==NO||sc.defer_base!=0: return false
+ idx=sm.drops.view_index.get(argument)??NO
+ if idx==NO: return false
+ v=sm.drops.call_views[idx];fid=v.fid;slot=v.slot
+ if fid>=sm.fns.len||slot==0||slot>sm.fns[fid].par_n: return false
+ pt=sm.fparams[sm.fns[fid].par_s+slot-1].ty
+ if !sm.is_const_slice(pt)||sm.tys[pt].a!=T_STR: return false
+ if !fstr.accepts_views(sc.fc,fid)||fstr.may_keep_view(sc,fid,slot): return false
+ arr=sm.ctx.exprs[argument]
+ for i..arr.b:
+  id=sm.ctx.ids[arr.a+i]
+  if sm.einfo[id].ty==T_STR: continue
+  if !_buffer_call(sm,id)||!sc.sum.is_owning_expr(sm,id)||drop_live.close_mask(sc,sm.einfo[id].ty)!=0: return false
+  if !drop_projection.fresh_base(sc,id,true)&&!drop_projection.fresh_buf_method(sc,id): return false
+ for i..arr.b:
+  id=sm.ctx.ids[arr.a+i]
+  if sm.einfo[id].ty!=T_STR: drop_live.note_temp(sc,id,sc.in_trust,false)
+ true
+
+pkg item(sc *SCtx,id,et uint,st *State,later,planned bool) bool uses alloc mem io:
+ if !planned||sc.sm.einfo[id].ty==T_STR: return view_coerce.safety_view_item(sc,id,et,st,later)
+ esc=safety_expr.safety_expr(sc,id,st,drop_live.DEST_READ)
+ safety_projection.stored_escape(sc,id,et,esc,st)
+
+_valid(sm *Sema,sum const *ScfgSum,v Candidate) bool:
+ if v.fid==NO||!scfg_temp_view.accepts(sm,sum,v.call,v.argument,v.fid,v.slot): return false
+ arr=sm.ctx.exprs[v.argument]
+ for i..arr.b:
+  id=sm.ctx.ids[arr.a+i]
+  if sm.einfo[id].ty==T_STR:
+   if sm.ctx.exprs[id].kind!=EK_STR: return false
+   continue
+  if !scfg_temp_view.producer(sm,sum,id): return false
+  if !sm.drops.cutover&&drop_plan.temp_action(sm,id)>=sm.fns.len: return false
+ true
+
+pkg verify(sm *Sema,sum const *ScfgSum) uses alloc mem io:
+ for i..sm.drops.call_views.len:
+  v=sm.drops.call_views[i]
+  if !_valid(sm,sum,v):
+   e=sm.ctx.exprs[v.owner]
+   err_code(sm.ctx,"E122",e.file,e.line,e.col,safety_view.TEMP_VIEW)
+
+pkg finish(fc *chk.FnCtx) uses alloc mem io:
+ sm=fc.sm
+ if sm.ctx.errs!=0||sm.drops.call_views.len==0: return
+ for i..sm.drops.call_views.len:
+  fid=sm.drops.call_views[i].fid
+  if fid!=NO&&fstr_effects.may_retain(fc,fid): sm.drops.call_views[i].fid=NO
+ if !sm.drops.cutover:
+  use sum=scfg_sum.build_summaries(sm)
+  verify(sm,&sum)

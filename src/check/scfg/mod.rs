@@ -1,6 +1,7 @@
 //! Typed inputs, places and call operands for the shadow Safety CFG.
 mod ir;
 mod args;
+pub(super) mod temp_view;
 mod lower;
 mod global;
 #[cfg(test)]

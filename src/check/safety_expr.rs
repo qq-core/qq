@@ -4,6 +4,7 @@ use super::safety_state::*;
 use super::safety_sum::*;
 use super::safety_util::*;
 use super::*;
+pub(super) mod call_view;
 
 impl Checker<'_> {
     pub(super) fn invalidation_msg(owner: &str, subject: Option<std::fmt::Arguments<'_>>) -> String {
@@ -81,9 +82,10 @@ impl Checker<'_> {
             Expr::ArrayLit(es) => {
                 self.check_elements((arena, sum, st), sc, id, es.iter().copied(), span);
                 let et = self.array_element_type(id);
+                let planned = self.plan_array_view(arena, sc, sum, id, es);
                 let mut a = false;
                 for (i, &x) in es.iter().enumerate() {
-                    self.check_temp_owner_view(arena, x, et, sum, sc);
+                    if !planned || self.expr_ty[x.0 as usize] == self.types.str_ { self.check_temp_owner_view(arena, x, et, sum, sc); }
                     let e = if self.is_borrowed_view(x, et) { self.safety_expr(arena, x, sum, sc, st, Dest::Read) } else { self.operand(arena, x, sum, sc, st, i + 1 < es.len()) };
                     a |= self.stored_escape(arena, x, et, e, sum, sc, st);
                 }

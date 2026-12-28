@@ -179,10 +179,10 @@ _safety_expr(sc *SCtx,id uint,st *State,dest byte,projected,transient,storage_pr
  elif k == EK_ARRAY:
   if eb >= 2: safety_alias.check_sibling_list_aliasing(sc, id, false, st)
   cm = sc.cleanups.len; pm = sc.dl.pend_vid.len
-  et=safety_projection.literal_type(sm,id,0)
+  et=safety_projection.literal_type(sm,id,0);planned=call_view.plan(sc,id)
   for i..eb:
    ev = ctx.ids[ea + i]
-   if view_coerce.safety_view_item(sc, ev, et, st, i + 1 < eb): esc = true
+   if call_view.item(sc,ev,et,st,i+1<eb,planned): esc=true
   drop_live.end_late(sc, id, pm, cm, st)
   if (ret_pos && sc.esc_ret && !safety_projection.returns_array(sc,id)) || sm.is_slice_like(sm.einfo[id].ty): esc = true
  elif k == EK_COALESCE:

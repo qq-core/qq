@@ -225,7 +225,8 @@ block(sm *Sema,s,n uint,vc *Ctx,target uint=NO,storing bool=false) bool uses all
  while vc.defers.len>dm:
   last=vc.defers.len-1; item=vc.defers[last]; vc.defers.len=last
   vc.policy.locals.len=item.locals
+  old=vc.policy.in_defer;vc.policy.in_defer=true
   if (live || vc.exits!=0) && !block(sm,item.s,item.n,vc) { live=false; vc.exits=0 }
-  vc.exits|=item.earlier
+  vc.policy.in_defer=old;vc.exits|=item.earlier
  vc.policy.locals.len=mark
  live

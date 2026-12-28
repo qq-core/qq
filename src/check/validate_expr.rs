@@ -80,6 +80,9 @@ impl Checker<'_> {
             }
             Expr::ArrayLit(ids) => {
                 let ty = self.array_element_type(id); let mut live = true;
+                if ty == self.types.str_ && !vc.dead && !vc.policy.skip_checks && !vc.policy.fn_has_mem {
+                    self.note_array_view(arena, id, ids, &vc.policy);
+                }
                 for &e in ids { live = self.validation_operand(arena, e, vc, Some(ty), live); } live
             }
             Expr::ChainedCmp { vals, .. } => {
@@ -140,6 +143,13 @@ impl Checker<'_> {
     }
 
     fn validation_call(&mut self, arena: &Arena, id: ExprId, callee: ExprId, args: &[CallArg], vc: &mut ValidationCtx<'_>) -> bool {
+        let outer = vc.policy.enclosing_call.replace(id);
+        let live = self.validation_call_inputs(arena, id, callee, args, vc);
+        vc.policy.enclosing_call = outer;
+        live
+    }
+
+    fn validation_call_inputs(&mut self, arena: &Arena, id: ExprId, callee: ExprId, args: &[CallArg], vc: &mut ValidationCtx<'_>) -> bool {
         let res = self.expr_res.get(&id).cloned();
         if matches!(res, Some(ExprRes::TypeSize(_) | ExprRes::TypeAlign(_))) { return true; }
         let is_close = self.is_receiver_cleanup(arena.get_expr(callee).0, args, res.as_ref());

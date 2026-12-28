@@ -449,7 +449,10 @@ fn vec_buf_record<'a>(
     None
 }
 
-pub use collect::check_with_opts;
+pub fn check_with_opts(program: Program, sm: &SourceMap, diags: &mut DiagBag, opts: CheckOpts) -> Checked {
+    let c = collect::check_with_opts(program, sm, diags, opts);
+    safety_expr::call_view::finish(c, sm, diags, opts.safety_cfg_cutover)
+}
 
 pub fn check(program: Program, sm: &SourceMap, diags: &mut DiagBag) -> Checked {
     check_with_opts(program, sm, diags, CheckOpts::default())

@@ -325,7 +325,7 @@ _emit_val(g *XGen, eid, dst uint) uses alloc mem:
  if k == EK_SLICE { x64_ctrl.emit_slice(g, eid, ex, ei.ty, dst); return }
  if k==EK_CALL {x64_ext_call.dispatch(g,eid,ex,ei,dst);return}
  if k == EK_STRUCT { _emit_struct(g, ex, ei, dst); emit_expr_acts(g, eid); return }
- if k == EK_ARRAY { _emit_array(g, ex, ei.ty, dst); emit_expr_acts(g, eid); return }
+ if k==EK_ARRAY {_emit_array(g,eid,ex,ei.ty,dst);emit_expr_acts(g,eid);return}
  if k == EK_IF:
   if ei.ty == tys.T_VOID { x64_stmt.emit_if_val(g, ex.a, 0, tys.T_VOID); return }
   if is_scalar(g.sm, ei.ty) { x64_stmt.emit_if_val(g, ex.a, VAL_RAX, ei.ty); return }
@@ -376,7 +376,7 @@ _emit_struct(g *XGen, ex Expr, ei tys.ExprInfo, dst uint):
    reset_tmp(g, mf)
  g.clean.len = cb; if dst != 0 && d != dst { emit_copy_fp(g, dst, d, si.size); d = dst }; fp_addr(g, RAX, d)
 
-_emit_array(g *XGen, ex Expr, ty, dst uint):
+_emit_array(g *XGen,eid uint,ex Expr,ty,dst uint):
  aty = g.sm.tys[ty]; esz = g.sm.ty_size(aty.a)
  d = if dst != 0 && !fstr_push.ret_slot(g.sm, g.cur_fn, dst, &g.loc_off): dst else: alloc_tmp_ty(g, ty)
  emit_zero_fp(g, d, esz * aty.b); cb = g.clean.len
@@ -384,7 +384,8 @@ _emit_array(g *XGen, ex Expr, ty, dst uint):
   mf = g.tcur; ve = g.sm.ctx.ids[ex.a + i]
   if is_scalar(g.sm, aty.a) { emit_coerce(g, ve, aty.a, 0); st_fp_scalar(g, RAX, d - i * esz, aty.a) } else: emit_coerce(g, ve, aty.a, d - i * esz)
   reset_tmp(g, mf)
- g.clean.len = cb; if dst != 0 && d != dst { emit_copy_fp(g, dst, d, esz * aty.b); d = dst }; fp_addr(g, RAX, d)
+ if g.clean.len>cb: drop_array.finish(g.sm,eid,&g.clean,cb)
+ if dst!=0&&d!=dst {emit_copy_fp(g,dst,d,esz * aty.b);d=dst};fp_addr(g,RAX,d)
 
 /// Inputs: lhs in `RAX`, rhs in `RCX`. Output: `RAX`.
 emit_bin_op(g *XGen,op,ty uint,node uint=NO) uses alloc:

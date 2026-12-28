@@ -23,8 +23,7 @@ impl Lowerer<'_> {
         if self.cleanups.len() > base { self.run_cleanups_from(base, true); }
     }
 
-    pub(super) fn finish_call(&mut self, id: ExprId, base: usize) {
-        if self.deref_receiver(id) { return; }
+    pub(super) fn discard_guards(&mut self, base: usize) {
         let mut w = base;
         for i in base..self.cleanups.len() {
             if !matches!(self.cleanups[i], Cleanup::Close { is_guard: true, .. }) {
@@ -33,6 +32,11 @@ impl Lowerer<'_> {
             }
         }
         self.cleanups.truncate(w);
+    }
+
+    pub(super) fn finish_call(&mut self, id: ExprId, base: usize) {
+        if self.deref_receiver(id) { return; }
+        self.discard_guards(base);
         let c = self.c;
         // Preserve a borrowed buffer through a getter, including a sliced field.
         if c.types.is_slice_like(c.ty_of(id)) && let Some(&ExprRes::MethodCall { mut recv, .. }) = c.expr_res.get(&id) {

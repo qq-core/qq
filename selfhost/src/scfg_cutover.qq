@@ -242,6 +242,7 @@ run(sm *Sema) CutoverReport uses alloc mem io:
  if !sum.converged:
   err_code(sm.ctx, "E122", 0, 1, 1, "Safety CFG summaries did not converge")
   return rep
+ call_view.verify(sm,&sum)
  if sm.erased.sites.len!=0:
   use findings=vec.new<ScfgDiag>()
   erased_findings(sm,&sum,&findings,NO)

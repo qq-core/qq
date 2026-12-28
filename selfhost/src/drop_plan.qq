@@ -24,6 +24,8 @@ rep_member(sm const *Sema, target uint) SField:
 _ACTION_WORDS = 16
 struct Drops:
  pend_mask, expr_mask uint[_ACTION_WORDS]
+ call_views Vec<call_view.Candidate>
+ view_index map.U64Map
  by_ty Vec<byte>
  call_fn Vec<uint>
  h_fids, h_tys, h_cs, h_cn, h_cp Vec<uint>
@@ -57,7 +59,7 @@ pkg Drops.set_pending(eid, act uint) uses alloc:
 
 drops_new() Drops uses alloc mem:
  Drops{
-  h_map=map.u64_new()
+  h_map=map.u64_new() view_index=map.u64_new()
   expr_act_map=map.u64_new() stmt_act_map=map.u64_new() branch_act_map=map.u64_new()
   rep_map=map.u64_new() unp_map=map.u64_new() pend_map=map.u64_new()
  }

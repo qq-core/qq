@@ -69,6 +69,7 @@ _expr(sm *Sema,id,k uint,vc *validate.Ctx,target uint,storing,inferred bool) boo
   first=ex.a; count=ex.b
   ty=sm.einfo[id].ty
   et=if ty!=NO && (sm.tys[ty].kind in K_ARRAY,K_SLICE): sm.tys[ty].a else: NO
+  if et==T_STR&&!vc.dead&&!vc.policy.skip_checks&&!vc.policy.fn_has_mem: call_view.note(sm,id,&vc.policy)
   live=true
   for i..count: live=operand(sm,sm.ctx.ids[first+i],vc,et,true,live)
   return live
@@ -117,6 +118,12 @@ operand(sm *Sema,id uint,vc *validate.Ctx,target uint,storing,live bool) bool us
  result
 
 _call(sm *Sema,id uint,vc *validate.Ctx) bool uses alloc mem io:
+ outer=vc.policy.enclosing_call;vc.policy.enclosing_call=id
+ live=_call_inputs(sm,id,vc)
+ vc.policy.enclosing_call=outer
+ live
+
+_call_inputs(sm *Sema,id uint,vc *validate.Ctx) bool uses alloc mem io:
  ex const *Expr=&sm.ctx.exprs[id]; ce const *ExprInfo=&sm.einfo[ex.a]; callee const *Expr=&sm.ctx.exprs[ex.a]
  rk=ce.rk; fid=ce.r1; ct=ce.ty
  if rk==RK_BUILTIN && (fid in BI_SIZEOF,BI_ALIGNOF): return true
