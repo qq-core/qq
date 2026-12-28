@@ -35,6 +35,8 @@ ROOT = Path(__file__).resolve().parents[1]
 NATIVE = (*TARGETS, "x86_64-windows", "aarch64")
 PORTABLE = (*NATIVE, "wasm32")
 WASI = "wasm32-wasi"
+AARCH64_TARGETS = ("aarch64-linux", "aarch64")
+WASI_TARGETS = (*AARCH64_TARGETS, WASI)
 ATOMIC_SOURCE = "bench/sync_atomic.qq"
 DATA_SOURCE = "bench/apps/data/data.qq"
 # Exercise success, failure, wide offsets and the atomic fallback in the dev profile too.
@@ -196,13 +198,31 @@ def mixed_bounds(target, release):
 
 def configurations(source, targets, fixture, live, *, dev_targets=()):
     for target in targets:
-        atomic = source == ATOMIC_SOURCE and target in ("aarch64-linux", "aarch64")
+        atomic = source == ATOMIC_SOURCE and target in AARCH64_TARGETS
         dev = atomic or source == MIXED_SOURCE or (target == "x86_64-linux" and source in DEV_MIR)
         for release in ((False, True) if dev or target in dev_targets else (True,)):
             samples = fixture if target in live else ()
             if samples and source == MIXED_SOURCE:
                 samples = (*samples, mixed_bounds(target, release))
             yield target, release, samples
+
+
+def wasi_configurations(source, fixture):
+    # Pair each executable Wasm profile with a Linux artifact for the same source facts.
+    reference = "aarch64-linux"
+    live = (WASI,) if fixture else ()
+    dev = (reference, WASI) if fixture else ()
+    rows = tuple(configurations(source, WASI_TARGETS, fixture, live, dev_targets=dev))
+    missing = {(target, release) for target in dev for release in (False, True)}
+    for target, release, samples in rows:
+        if not fixture or target == "aarch64":
+            continue
+        if (target, release) not in missing or bool(samples) != (target == WASI):
+            raise ValueError(f"{source} has an unexpected or unexercised {target} profile (release={release})")
+        missing.remove((target, release))
+    if missing:
+        raise ValueError(f"{source} is missing WASI or AArch64 Linux profiles {sorted(missing)}")
+    return rows
 
 
 def check_server(command, cwd):
@@ -366,7 +386,8 @@ def main():
     remaining_app_dev = {(source, target) for source, _ in APPS if source.startswith("bench/")
                          for target in TARGETS} if args.run_linux else set()
     app_dev_count = len(remaining_app_dev)
-    count = fallback = executed = runs = atomic_dev = 0
+    count = fallback = executed = runs = 0
+    atomic_dev = wasi_dev = 0
     changed = {True: set(), False: set()}
     dev_sources = set()
     exercised = set()
@@ -375,12 +396,9 @@ def main():
         work = Path(td).resolve()
         probe = build_probe(qq, ROOT, work, os.environ, direct=direct)
         for kind, source, targets, fixture in programs(work):
-            if wasmtime:
-                if WASI not in targets:
-                    continue
-                # A Linux reference keeps the same cross-target comparison in both jobs.
-                targets = ("aarch64-linux", "aarch64", WASI)
-            elif args.run_linux:
+            if wasmtime and WASI not in targets:
+                continue
+            if args.run_linux:
                 # Move Mach-O checks for WASI programs to the pinned Wasmtime job.
                 if WASI in targets:
                     targets = tuple(target for target in targets if target not in ("aarch64", WASI))
@@ -388,7 +406,9 @@ def main():
                 raise ValueError(f"incomplete runtime coverage for {source}")
             references = {}
             dev_targets = TARGETS if args.run_linux and kind == "app" else ()
-            for target, release, samples in configurations(source, targets, fixture, live, dev_targets=dev_targets):
+            rows = (wasi_configurations(source, fixture) if wasmtime else
+                    configurations(source, targets, fixture, live, dev_targets=dev_targets))
+            for target, release, samples in rows:
                 try:
                     if target == "x86_64-linux":
                         proof, selected, different = x64_pair(qq, source, samples, probe, release)
@@ -403,7 +423,7 @@ def main():
                         proof, _ = verify(qq, source, target, samples=samples, wasmtime=wasmtime,
                                           probe=probe, release=release)
                         binaries = 1
-                        if not release and source == ATOMIC_SOURCE:
+                        if not release and source == ATOMIC_SOURCE and target in AARCH64_TARGETS:
                             atomic_dev += 1
                     if source == MIXED_SOURCE and not proof["bounds_retained"]:
                         raise ValueError("missing bounds check on the overflow argument")
@@ -418,6 +438,8 @@ def main():
                         exercised.add((kind, target))
                         executed += binaries
                         runs += binaries * len(samples)
+                        if target == WASI and not release:
+                            wasi_dev += binaries
                 except (AssertionError, OSError, ValueError, struct.error, subprocess.SubprocessError) as exc:
                     profile = "release" if release else "dev"
                     raise RuntimeError(f"{source} {target} {profile} verification failed") from exc
@@ -434,6 +456,8 @@ def main():
         if missing:
             raise ValueError(f"missing executions: {sorted(missing)}")
         print(f"PASS {runs} executions of {executed} verified binaries produced the expected output")
+    if wasmtime:
+        print(f"PASS {wasi_dev} WASI development artifacts match ordinary builds and verifier counts")
     if remaining_app_dev:
         raise ValueError(f"missing dev app executions: {sorted(remaining_app_dev)}")
     if app_dev_count:
