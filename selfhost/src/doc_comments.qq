@@ -68,5 +68,5 @@ Cache.close() uses alloc: slots.close()
 pkg Cache.needs_seed(file uint) bool: file>=slots.len||!slots[file].ready
 
 pkg Cache.at(file uint) *Index uses alloc:
- while slots.len<=file: slots.push(Index{})
+ while slots.len<=file: slots.push(Index{spans=vec.new<Span>()})
  &slots[file]

@@ -5,6 +5,8 @@ import std/unicode;import sigs_qual: qualified,same_type
 struct SigsOpts: no_std,layout,lines,json,only_pub bool,roots uint
 SigsOpts.limit(n uint) uint: if roots>0&&roots<n: roots else: n
 struct LineIdx: offs Vec<uint>,nlines uint
+empty_lines() LineIdx: LineIdx{offs=vec.new<uint>()}
+
 LineIdx.close() uses alloc: offs.close()
 
 /// Populates 0-based byte-start offsets for every line in `src`, reusing `li.offs`.

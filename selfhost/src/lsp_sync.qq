@@ -65,7 +65,7 @@ pkg changes(arr str,d *lsp_workspace.Document,active const *sigs.LineIdx,current
  it=json.arr_iter(arr)
  pending=it.next()
  first=true
- work=sigs.LineIdx{}
+ work=sigs.empty_lines()
  saved=Buf{}
  tail=Buf{}
  lone_cr=false

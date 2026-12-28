@@ -167,7 +167,7 @@ pkg insert(use v *View,data *Buf,rows *Vec<uint>):
   for i..modules.len:
    m=modules[i];if m.first_use==0: continue
    imp=tree.imports[m.slot]
-   extra=View{=tree =lang =py_suffix seen=imp.line go_expected=NO}
+   extra=View{=tree =lang =py_suffix idx=sigs.empty_lines() seen=imp.line go_expected=NO}
    _import(&extra,Import{path=imp.path line=imp.line})
    data.push(out.as_str()[pos..m.pos]);data.push(extra.out.as_str());data.push_byte('\n')
    rows.extend_slice(lines[row..m.row]);rows.push(imp.line)

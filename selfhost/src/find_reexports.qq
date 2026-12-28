@@ -63,10 +63,10 @@ _note(ctx const *Ctx,conflicts *reexport.Index,pending *Vec<_Conflict>,mi,item u
 
 // A selected name with conflicting owners is ambiguous through every forwarding module.
 _conflicts(ctx const *Ctx,owners const *reexport.Index) reexport.Index uses alloc:
- bad=reexport.Index{}
+ bad=reexport.empty_index()
  n=owners.mods.len
  if n==0: return bad
- use heads=reexport.Index{}
+ use heads=reexport.empty_index()
  heads.prepare(n);bad.prepare(n)
  use edges=vec.new<_Edge>();use pending=vec.new<_Conflict>()
  for mi in 0..n:

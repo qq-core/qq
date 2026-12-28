@@ -92,7 +92,7 @@ pkg select_sym(ctx *Ctx,query str,dense,json bool,budget uint,found *Vec<DeclId>
  if query.len == 0: return true
  // The parser stores the unqualified function name on both Decl and FnDecl.
  short = if dot = str.last_index_of_byte(query,'.'): query[dot+1..] else: query
- li = LineIdx{}
+ li=empty_lines()
  for mi..ctx.mods.len:
   m = ctx.mods[mi]
   if m.file >= ctx.files.len: continue
@@ -201,7 +201,7 @@ pkg line_pos(lines const *LineIdx,at uint) (uint,uint):
 RefScope.name_pos(ex Expr) (uint,uint) uses alloc:
  if ex.kind==EK_IDENT: return (ex.line,ex.col)
  at=suggest.name_start(ctx,ex) else return (ex.line,ex.col)
- use lines=LineIdx{}
+ use lines=empty_lines()
  build_lines_into(ctx.files[ex.file].src,&lines)
  line_pos(&lines,at)
 

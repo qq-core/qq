@@ -1,6 +1,7 @@
 /// Resolve a qualified name to its original declaration.
 // Store owners separately from the kind masks for declared symbols.
 struct Index: mods Vec<map.StrMap>
+empty_index() Index: Index{mods=vec.new<map.StrMap>()}
 Index.clear():
  for i..mods.len: mods[i].clear()
 Index.close() uses alloc: mods.close()

@@ -19,7 +19,7 @@ _ascii(src str) bool:
  true
 
 _index(src str) FileIndex uses alloc:
- if _ascii(src) || !str.is_utf8(src): return FileIndex{}
+ if _ascii(src)||!str.is_utf8(src): return FileIndex{lines=sigs.empty_lines() extra=vec.new<uint>()}
  idx=FileIndex{lines=sigs.build_lines(src) extra=vec.with_cap<uint>(src.len/_BLOCK+1)}
  idx.extra.push(0); n=0
  for i,b in src:

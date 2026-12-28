@@ -212,7 +212,7 @@ _compare(rank const *Vec<uint>,a,b const *RefHit) int:
 
 // A zero line keeps the source offset in col until the walk is done.
 _resolve_sites(ctx const *Ctx,v *Vec<RefHit>) uses alloc:
- fi=NO;use li=LineIdx{}
+ fi=NO;use li=empty_lines()
  for i..v.len:
   if v[i].line!=0: continue
   if fi!=v[i].fi:
@@ -308,7 +308,7 @@ _rw_params(w *RW,s,n uint) uses alloc:
  for i..n {p=w.ctx.params[s+i];_rw_ty(w,p.ty,p.line,p.col)}
 
 _render_refs(ctx const *Ctx,hits const *Vec<RefHit>,limit,budget uint,as_json bool,sb *Buf) uses alloc:
- fi=NO;li=LineIdx{}
+ fi=NO;li=empty_lines()
  shown=hits.len;if limit>0: shown min=limit
  if as_json: sb.push_byte('[')
  for i..shown:

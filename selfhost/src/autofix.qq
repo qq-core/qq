@@ -203,7 +203,7 @@ _diagnostic(ctx const *Ctx,d Diag,warning bool,sb *Buf,literal ?const *map.StrMa
  sb.push_byte('}')
 
 _json_rows(ctx const *Ctx,rows const []Diag,warning bool,sb *Buf,literal ?const *map.StrMap,preceding bool=false) uses alloc:
- use li=sigs.LineIdx{}
+ use li=sigs.empty_lines()
  file=NO
  for i,d in rows:
   if i > 0||preceding: sb.push_byte(',')

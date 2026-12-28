@@ -390,7 +390,7 @@ _specialized_enum_member(sm const *Sema,root,key,n uint,nm str,called bool=false
  elif reflect.has_non_fn_val(sm,root,ctx.exprs[ty.a].s,true): return none
  owner=sm.exports.owner(owner,ty.s)
  if owner>=ctx.mods.len||imports.hidden(ctx,root,owner,ty.s): return none
- use lookup=pool.LookupKey{}
+ use lookup=pool.LookupKey{spill=str.buf_new()}
  g=sm.genum_map.get(lookup.make(owner,ty.s)) else return none
  d=ctx.decls[sm.genums[g].decl_idx]
  if n!=d.b: return none
