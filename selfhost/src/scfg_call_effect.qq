@@ -1,0 +1,48 @@
+/// Apply mutation and close effects to a call operand and its backing.
+import ast.*;import tys.*;import scfg_ir.*;import scfg_state.*;import scfg_alias.*
+import scfg_reach;import scfg_close_effects;import scfg_call_util.*;import scfg_sum_util.*;import scfg_string_fields
+import safety_flags;import safety_util;import std/vec
+
+pkg owns_type(sm *Sema,ty uint) bool: ty!=NO&&ty<sm.ty_flags.len&&(sm.ty_flags[ty] & safety_flags.OWN)!=0
+
+pkg apply_slot_effect(sm *Sema,cfg const *Scfg,st *ScfgState,pid,arg_eid uint,sp ScfgSpan,
+ do_mut,do_close,inc_ar bool,direct_write bool,emit bool,out *Vec<ScfgDiag>,record uint=NO) uses alloc:
+ if pid==NO||pid>=cfg.places.len: return
+ if !do_close&&arg_eid!=NO&&arg_eid<sm.einfo.len:
+  ty=sm.einfo[arg_eid].ty
+  if ty<sm.tys.len&&(is_scalar_ty(sm,ty)||(sm.tys[ty].kind==K_PTR&&is_scalar_ty(sm,sm.tys[ty].a))): return
+ pk=place_key(cfg,pid);rk=root_key(cfg,pid)
+ epk=if arg_eid!=NO: expr_place_key(sm,cfg.fn_id,arg_eid) else: NO
+ exc=if epk!=NO: epk else: pk
+ direct_ptr=false;owner_slice=false;iface_ptr=false
+ if arg_eid<sm.einfo.len&&sm.einfo[arg_eid].ty<sm.tys.len:
+  t=sm.tys[sm.einfo[arg_eid].ty];direct_ptr=t.kind==K_PTR
+  iface_ptr=direct_ptr&&sm.is_iface(t.a)
+  owner_slice=t.kind==K_SLICE&&!t.flag&&owns_type(sm,t.a)
+ is_iface=!direct_ptr&&arg_eid < sm.einfo.len&&sm.is_iface(sm.einfo[arg_eid].ty)
+ is_ptr=direct_ptr||is_iface||scfg_reach.has_ptr_base(sm,arg_eid)
+ if key_root_kind(rk)!=SC_ROOT_TEMP:
+  if do_close {scfg_close_effects.close_slot(cfg,st,pk,sp,emit,out)}
+  elif do_mut&&!direct_ptr: st.invalidate_deps_on(pk,sp,inc_ar)
+ if !is_ptr&&!owner_slice&&!do_close: return
+ vector=!do_close&&arg_eid<sm.einfo.len&&direct_vector_field(sm,pk,sm.einfo[arg_eid].ty)
+ inline_field=!do_close&&epk==pk&&arg_eid<sm.einfo.len&&inline_vector_field(sm,cfg,st,pid,pk,sm.einfo[arg_eid].ty)
+ use frontier=vec.new<uint>();frontier.push(pk);if rk!=pk&&!inline_field: frontier.push(rk)
+ initial=frontier.len;fi=0
+ while fi<frontier.len:
+  if do_close&&direct_ptr&&!iface_ptr&&fi>=initial: break
+  current=frontier[fi];fi++
+  if !do_close&&current==epk:
+   if scfg_reach.string_array(sm,epk,arg_eid): continue
+   if scfg_string_fields.addressed_scalar_vector(sm,cfg,st,arg_eid,epk): continue
+  base=slot_base(&st.deps,current)
+  for j..st.deps.len:
+   d=st.deps[j]
+   if record!=NO&&current==epk&&scfg_reach.input_string_field(sm,cfg,st,record,current,d): continue
+   if d.target==current||d.target==pk||d.target==rk||(!is_ptr&&!owner_slice&&d.kind==0): continue
+   if vector&&fi<=initial&&key_root_only(d.place)==rk&&string_field(sm,cfg,d): continue
+   tgt=slot_target(current,d,base)
+   if tgt==NO||safety_util.has_u(&frontier,tgt): continue
+   frontier.push(tgt)
+   if do_close {scfg_close_effects.close_slot(cfg,st,tgt,sp,emit,out)}
+   elif do_mut: st.invalidate_deps_on_except(tgt,exc,sp,inc_ar,if direct_write: pk else: NO)
