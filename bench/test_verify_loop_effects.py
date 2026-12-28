@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Check that loop invariant evaluation preserves independent bounds proofs."""
+
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from direct_host import unique_fields
+from verify_receipts import build_probe, build_receipt
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = """\
+while_effect(data const []uint) uint:
+ if data.len < 2: return 0
+ cursor=0
+ turn=0
+ total=0
+ while turn < 2 inv (if turn==1 {cursor=1;true} else {true}):
+  total+=data[cursor] // retain
+  turn++
+ total+data[cursor] // retain
+
+range_effect(data const []uint) uint:
+ if data.len < 2: return 0
+ cursor=0
+ total=0
+ for turn..2 inv (if turn==1 {cursor=1;true} else {true}):
+  total+=data[cursor] // retain
+ total+data[cursor] // retain
+
+filtered_effect(data const []uint) uint:
+ if data.len < 2: return 0
+ cursor=0
+ total=0
+ for turn..3 if turn!=0 inv (if turn==2 {cursor=1;true} else {true}):
+  total+=data[cursor] // retain
+ total+data[cursor] // retain
+
+iter_effect(data const []uint) uint:
+ if data.len < 2: return 0
+ cursor=0
+ total=0
+ for value in data inv (if value==5 {cursor=1;true} else {true}):
+  total+=data[cursor] // retain
+ total+data[cursor] // retain
+
+next_turn(count *uint) ?uint uses mem:
+ turn=*count
+ if turn>=2: return none
+ *count=turn+1
+ turn
+
+binding_effect(data const []uint) uint uses mem:
+ if data.len < 2: return 0
+ cursor=0
+ count=0
+ total=0
+ while turn=next_turn(&count) inv (if turn==1 {cursor=1;true} else {true}):
+  total+=data[cursor] // retain
+ total+data[cursor] // retain
+
+empty_range(data const []uint) uint:
+ if data.len < 2: return 0
+ cursor=0
+ for _..0 inv (if true {cursor++;true} else {true}) inv data[cursor]!=0: // prove
+  _=0
+ data[cursor] // retain
+
+rejected_filter(data const []uint) uint:
+ if data.len < 2: return 0
+ cursor=0
+ accept=false
+ for _..2 if accept inv (if true {accept=true;cursor=1;true} else {true}):
+  cursor=1
+ data[cursor] // prove
+
+read_invariant(data const []uint,advance bool) uint:
+ if data.len < 2: return 0
+ cursor=0
+ turn=0
+ while turn < 2 inv data[cursor]!=0: // retain
+  if advance: cursor=1
+  turn++
+ data[0] // prove
+
+paired_read(data const []uint) uint:
+ if data.len < 2: return 0
+ total=0
+ for turn..=1 inv data[turn]!=0: // prove
+  total+=data[0] // prove
+ total
+
+terminal_range() uint:
+ total=0
+ last=0xffff_ffff_ffff_ffff
+ for turn in last..=last inv turn==last: // inv prove
+  total++
+ total
+
+pure_control(data const []uint) uint:
+ if data.len < 2: return 0
+ cursor=0
+ total=0
+ for _..2 inv cursor < data.len:
+  total+=data[cursor] // prove
+ total+data[cursor]+data[0] // prove twice
+
+main() uint uses io mem:
+ data uint[2]=[2,5]
+ print_u(while_effect(data[..]))
+ print_u(range_effect(data[..]))
+ print_u(filtered_effect(data[..]))
+ print_u(iter_effect(data[..]))
+ print_u(binding_effect(data[..]))
+ print_u(empty_range(data[..]))
+ print_u(rejected_filter(data[..]))
+ print_u(read_invariant(data[..],true))
+ print_u(paired_read(data[..]))
+ print_u(terminal_range())
+ print_u(pure_control(data[..]))
+ 0
+"""
+# Development evaluates invariants. Release leaves each cursor at zero.
+EXPECTED = {
+    False: b"12\n12\n12\n12\n12\n5\n2\n2\n4\n1\n8\n",
+    True: b"6\n6\n6\n6\n6\n2\n2\n2\n4\n1\n8\n",
+}
+
+
+def invoke(*command, work, settings):
+    completed = subprocess.run(command, cwd=work, env=settings, capture_output=True, timeout=30)
+    if completed.returncode or completed.stderr:
+        raise ValueError(f"{command} returned {completed.returncode}\n{completed.stdout!r}\n{completed.stderr!r}")
+    return completed.stdout
+
+
+def check_report(qq, source, work, settings):
+    report = json.loads(invoke(qq, "verify", "--json", "--no-tests", source, work=work, settings=settings),
+                        object_pairs_hook=unique_fields)
+    markers = {
+        "retain": ("bounds", "unknown", 1),
+        "prove": ("bounds", "proved", 1),
+        "prove twice": ("bounds", "proved", 2),
+        "inv prove": ("inv", "proved", 1),
+    }
+    expected = Counter()
+    for line, text in enumerate(SOURCE.splitlines(), 1):
+        if marker := text.partition(" // ")[2]:
+            kind, status, count = markers[marker]
+            expected[line, kind, status] = count
+    annotated = {(line, kind) for line, kind, _ in expected if kind != "bounds"}
+    actual = Counter((row["line"], row["kind"], row["status"]) for row in report["obligations"]
+                     if Path(row["file"]) == source and
+                     (row["kind"] == "bounds" or (row["line"], row["kind"]) in annotated))
+    if actual != expected or report["disproved"] or report["assumed"]:
+        raise ValueError(f"Unexpected loop obligations {dict(actual - expected)}, missing {dict(expected - actual)}")
+    return sum(actual.values())
+
+
+def check_runtime(qq, source, work, settings):
+    probe = build_probe(qq, ROOT, work, settings, direct=True)
+    output = work / "loop-effects"
+    for release, expected in EXPECTED.items():
+        proof = build_receipt(qq, probe, "x86_64-linux", source, output, settings, release=release, cwd=work)
+        if not (proof["bounds_proved"] and proof["bounds_retained"]):
+            raise ValueError(f"Both bounds dispositions must reach the receipt in release={release}")
+        stdout = invoke(output, work=work, settings=settings)
+        if stdout != expected:
+            raise ValueError(f"Incorrect in-bounds loop output in release={release}: {stdout!r}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--qq", type=Path, default=ROOT / "bin/qq")
+    qq = parser.parse_args().qq.resolve()
+    settings = dict(os.environ, QQ_STD=str(ROOT / "std"), QQ_NO_CACHE="1")
+    with tempfile.TemporaryDirectory(prefix="qq-verify-loop-effects-") as temporary:
+        work = Path(temporary).resolve()
+        source = work / "loop_effects.qq"
+        source.write_text(SOURCE, encoding="utf-8")
+        count = check_report(qq, source, work, settings)
+        check_runtime(qq, source, work, settings)
+    print(f"PASS {count} loop obligations and two verified execution profiles")
+
+
+if __name__ == "__main__":
+    main()

@@ -9,7 +9,7 @@ import verify_scan.*
 import verify_refine.*
 import verify_eval: eval_cond
 import verify: Ver,InvCtx,ver_rec,ver_eval,ver_exec_blk,ver_mk_goal,ver_trunc,ver_cmp_sg
-import verify: ver_env_clone,ver_env_put,ver_forget_loc_fs
+import verify: ver_env_clone,ver_env_put,ver_forget_loc_fs,ver_havoc_mut,ver_kill_loc
 import verify: ver_smt_head,ver_smt_merge,ver_smt_assign,ver_smt_assume,ver_smt_restore,ver_smt_kill
 
 pkg step_iv(e *Env,iv uint,v *Ver) uses alloc:
@@ -167,13 +167,52 @@ _eval_inv(v *Ver,e *Env,eid uint) uint uses alloc:
  elif cv.v.hi==0&&!e.over&&!e.br: ST_DISPROVED
  else: ST_UNKNOWN
 
-pkg begin_invs(v *Ver,e *Env,is uint,in_ uint) uint uses alloc:
+pkg inv_writes(v *Ver,s,n uint) Walk:
+ w=Walk{want_mut=true}
+ // A transfer from an invariant targets the enclosing loop.
+ for q..n: mut_ex(v,v.ctx.ids[s+q],&w,false)
+ w
+
+pkg inv_mutates(w Walk) bool: w.mask!=0||w.self_mask!=0||w.mem
+
+pkg inv_merge_writes(w *Walk,iw Walk):
+ w.mask|=iw.mask;w.self_mask|=iw.self_mask;w.mem=w.mem||iw.mem
+
+pkg begin_invs(v *Ver,e *Env,s,n uint,before Walk=Walk{}) uint uses alloc:
  base=v.inv_st.len
- for q..in_:
-  iv=_eval_inv(v,e,v.ctx.ids[is+q])
-  v.inv_st.push(iv)
- for _..in_: v.inv_st.push(0)
+ ow=v.want_obs;ot=v.track_elid;oi=v.in_ind
+ // A proof on the first visit cannot discharge a check on later visits.
+ v.want_obs=false;v.track_elid=false;v.in_ind=true
+ ver_havoc_mut(v,e,before)
+ for q..n:
+  status=_eval_inv(v,e,v.ctx.ids[s+q])
+  v.inv_st.push(status)
+ v.want_obs=ow;v.track_elid=ot;v.in_ind=oi
+ for _..n: v.inv_st.push(0)
  base
+
+pkg inv_filter_rejects(v *Ver,e *Env,id uint,w Walk) bool uses alloc:
+ if !expr_pure(v.ctx,id): return false
+ ee=ver_env_clone(v,e);oi=v.in_ind;om=v.par_mut_mask
+ // Check whether a visit can pass before including writes from any accepted body.
+ v.in_ind=true
+ ver_havoc_mut(v,&ee,w);refine(v,&ee,id,true)
+ rejected=ee.dead
+ v.in_ind=oi;v.par_mut_mask=om
+ ver_env_put(v,ee)
+ rejected
+
+pkg observe_invs(v *Ver,e *Env,s,n uint,varying uint=NO) uses alloc:
+ if n==0||v.peek||v.in_ind||(!v.want_obs&&!v.track_elid): return
+ // Observe the clause expressions on the widened state for all visits.
+ ee=ver_env_clone(v,e);spv=ver_smt_head(v)
+ rb=v.read_base;rn=v.reads.len
+ v.read_base=rn
+ if varying < ee.nloc: ver_kill_loc(v,&ee,varying,false)
+ for q..n: _=ver_eval(v,&ee,v.ctx.ids[s+q])
+ if v.has_smt {v.reads.truncate(rn);ver_smt_restore(v,spv)}
+ v.read_base=rb
+ ver_env_put(v,ee)
 
 pkg refine_invs(v *Ver,e *Env,is,in_ uint) uses alloc:
  for q..in_:
@@ -188,16 +227,29 @@ _check_ind_cur(v *Ver,e *Env):
    c=v.ind_cands[j]
    if env_check_rel(e,c.a,c.op,c.b)!=CM_TRUE: v.ind_mask&=~(1 <<j)
 
+_merge_cont_invs(v *Ver,e *Env,inv InvCtx) uses alloc:
+ for q..inv.n:
+  s=if inv.can_refine: _eval_inv(v,e,v.ctx.ids[inv.s+q]) else: ST_UNKNOWN
+  v.inv_st[inv.base+q]=_merge_inv(v.inv_st[inv.base+q],s)
+
 pkg check_cont_invs(v *Ver,e *Env) uses alloc:
  if v.ind_nc!=0: _check_ind_cur(v,e)
- if v.inv_ctx.n==0||e.dead: return
+ inv=v.inv_ctx
+ if inv.n==0||e.dead: return
+ if !inv.can_refine {_merge_cont_invs(v,e,inv);return}
  pe=ver_env_clone(v,e)
  op=v.peek;v.peek=true
- if v.inv_ctx.iv!=NO: step_iv(&pe,v.inv_ctx.iv,v)
- if v.inv_ctx.elem < pe.nloc: env_forget(&pe,v.inv_ctx.elem)
- for q..v.inv_ctx.n:
-  s=_eval_inv(v,&pe,v.ctx.ids[v.inv_ctx.s+q])
-  v.inv_st[v.inv_ctx.base+q]=_merge_inv(v.inv_st[v.inv_ctx.base+q],s)
+ // The post-body check still sees the current binding.
+ if inv.paired: _merge_cont_invs(v,&pe,inv)
+ next=!inv.paired||inv.iv < pe.nloc||inv.elem < pe.nloc
+ if inv.paired&&inv.iv < pe.nloc:
+  // The captured bound controls whether a paired loop visits another index.
+  next=pe.vals[inv.iv].lo < inv.upper
+  if next: env_set(&pe,inv.iv,v_meet(pe.vals[inv.iv],v_u(0,inv.upper - 1)))
+ if next:
+  if inv.iv!=NO: step_iv(&pe,inv.iv,v)
+  if inv.elem < pe.nloc: ver_kill_loc(v,&pe,inv.elem,false)
+  _merge_cont_invs(v,&pe,inv)
  v.peek=op
  ver_env_put(v,pe)
 
@@ -223,15 +275,16 @@ _loop_body(v *Ver,e *Env,inv InvCtx,bs,bn,cond uint,assume bool) uses alloc:
  if v.has_smt: ver_smt_merge(v,spv)
 
 pkg exec_loop(v *Ver,e *Env,inv InvCtx,bs,bn,cond uint) uses alloc:
- assume=inv.n!=0
+ // A sequence of effectful clauses need not hold simultaneously.
+ assume=inv.n!=0&&inv.can_refine
  if assume&&v.want_obs:
   // Check preservation on a copy before recording observations, counts or SMT goals.
   // An unproved entry needs no trial. Nested loops already in induction never replay.
   if _proved(v,inv):
-   trial=ver_env_clone(v,e)
-   v.want_obs=false;v.in_ind=true
+   trial=ver_env_clone(v,e);ot=v.track_elid
+   v.want_obs=false;v.track_elid=false;v.in_ind=true
    _loop_body(v,&trial,inv,bs,bn,cond,true)
-   v.in_ind=false;v.want_obs=true
+   v.in_ind=false;v.track_elid=ot;v.want_obs=true
    ver_env_put(v,trial)
   assume=_proved(v,inv)
  // Recheck the condition and body from the unrefined header if any clause failed.
@@ -255,18 +308,21 @@ pkg finish_invs(v *Ver,pre *Env,spv uint,inv InvCtx,t0 uint) bool uses alloc:
  v.inv_st.truncate(base)
  ok
 
-_add_cand(v *Ver,r Rel):
+_add_cand(v *Ver,r Rel,nloc uint,iw Walk):
  if v.ind_nc>=8: return
+ // Induction replays the body and condition, so facts changed by invariants cannot seed it.
+ if inv_mutates(iw)&&(
+  slot_mut(v,r.a,nloc,iw,v.addr_mask)||slot_mut(v,r.b,nloc,iw,v.addr_mask)): return
  for i..v.ind_nc:
   c=v.ind_cands[i]
   if c.a==r.a&&c.op==r.op&&c.b==r.b: return
  v.ind_cands[v.ind_nc]=r
  v.ind_nc++
 
-_seed_cond_cand(v *Ver,pre *Env,cond uint,w Walk) uses alloc:
+_seed_cond_cand(v *Ver,pre *Env,cond uint,w,iw Walk) uses alloc:
  if cond==NO: return
  ex=&v.ctx.exprs[cond];ek=ex.kind;ea=ex.a;eb=ex.b;ec=ex.c
- if ek==EK_BINARY&&ea==BO_LAND {_seed_cond_cand(v,pre,eb,w);_seed_cond_cand(v,pre,ec,w);return}
+ if ek==EK_BINARY&&ea==BO_LAND {_seed_cond_cand(v,pre,eb,w,iw);_seed_cond_cand(v,pre,ec,w,iw);return}
  if ek==EK_BINARY&&(ea in BO_LT,BO_LE,BO_GT,BO_GE)&&ver_cmp_sg(v.sm,v.sm.einfo[eb].ty,v.sm.einfo[ec].ty)==0:
   op=v.peek;v.peek=true
   ae=ver_eval(v,pre,eb);be=ver_eval(v,pre,ec)
@@ -275,7 +331,7 @@ _seed_cond_cand(v *Ver,pre *Env,cond uint,w Walk) uses alloc:
   x=if sw: be else: ae;y=if sw: ae else: be;xe=if sw: ec else: eb
   if (x.slot!=NO&&y.slot!=NO&&slot_mut(v,x.slot,pre.nloc,w,v.addr_mask)&&
    !slot_mut(v,y.slot,pre.nloc,w,v.addr_mask)&&env_check_rel(pre,x.slot,R_LEU,y.slot)==CM_TRUE):
-   _add_cand(v,Rel{a=x.slot op=R_LEU b=y.slot})
+   _add_cand(v,Rel{a=x.slot op=R_LEU b=y.slot},pre.nloc,iw)
   elif (x.slot==NO&&y.slot!=NO&&(ea in BO_LT,BO_GT)&&v.ctx.exprs[xe].kind==EK_BINARY&&
    v.ctx.exprs[xe].a==BO_ADD&&v.sm.tys[v.sm.einfo[xe].ty].a==64):
    xx=v.ctx.exprs[xe];op2=v.peek;v.peek=true
@@ -284,9 +340,9 @@ _seed_cond_cand(v *Ver,pre *Env,cond uint,w Walk) uses alloc:
    ds=if x1.slot!=NO&&x2.v.lo>=1: x1.slot elif x2.slot!=NO&&x1.v.lo>=1: x2.slot else: NO
    if (ds!=NO&&slot_mut(v,ds,pre.nloc,w,v.addr_mask)&&
     !slot_mut(v,y.slot,pre.nloc,w,v.addr_mask)&&env_check_rel(pre,ds,R_LTU,y.slot)==CM_TRUE):
-    _add_cand(v,Rel{a=ds op=R_LTU b=y.slot})
+    _add_cand(v,Rel{a=ds op=R_LTU b=y.slot},pre.nloc,iw)
 
-pkg loop_ind(v *Ver,pre,hdr *Env,cond,bs,bn uint,w Walk,out []Rel,nc *uint) uint uses alloc:
+pkg loop_ind(v *Ver,pre,hdr *Env,cond,bs,bn uint,w,iw Walk,out []Rel,nc *uint) uint uses alloc:
  *nc=0
  // Only an active induction search owns the shared candidate slots.
  if v.peek||v.ind_nc!=0: return 0
@@ -294,9 +350,11 @@ pkg loop_ind(v *Ver,pre,hdr *Env,cond,bs,bn uint,w Walk,out []Rel,nc *uint) uint
   ma=slot_mut(v,r.a,pre.nloc,w,v.addr_mask)
   mb=slot_mut(v,r.b,pre.nloc,w,v.addr_mask)
   if ma==mb: continue
-  if r.op in R_LTU,R_LEU,R_LTS,R_LES: _add_cand(v,r)
-  elif r.op==R_EQ {_add_cand(v,Rel{a=r.a op=R_LEU b=r.b});_add_cand(v,Rel{a=r.b op=R_LEU b=r.a})}
- _seed_cond_cand(v,pre,cond,w)
+  if r.op in R_LTU,R_LEU,R_LTS,R_LES: _add_cand(v,r,pre.nloc,iw)
+  elif r.op==R_EQ:
+   _add_cand(v,Rel{a=r.a op=R_LEU b=r.b},pre.nloc,iw)
+   _add_cand(v,Rel{a=r.b op=R_LEU b=r.a},pre.nloc,iw)
+ _seed_cond_cand(v,pre,cond,w,iw)
  if v.ind_nc==0: return 0
  n=v.ind_nc;mask=(1 <<n) - 1
  ow=v.want_obs;ot=v.track_elid;oi=v.in_ind

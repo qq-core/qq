@@ -32,6 +32,8 @@ struct JoinAcc:
  live bool
 
 struct InvCtx:
+ upper uint
+ paired,can_refine bool
  s,n,iv,elem,base uint
 
 struct DeferItem:
