@@ -12,10 +12,20 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from run import BLOCK, TIERS, order, read_rounds, report, runtime_identity, write_rows
+from isolation import MAX_COUNTER
+from run import BLOCK, TIERS, order, read_rounds, report, runtime_identity, validate_sample, write_rows
 
 
 class RuntimeTest(unittest.TestCase):
+    def test_saved_sample_metrics_match_the_launcher_range(self):
+        sample = dict(name="qq", ns=MAX_COUNTER, peak_kib=1, involuntary_switches=0,
+                      input_blocks=0, pages=100, resident=100)
+        validate_sample(sample, "byte", "warm", {"byte": 100})
+        for field, value in (("ns", MAX_COUNTER + 1), ("peak_kib", False), ("input_blocks", None)):
+            with self.subTest(field=field, value=value):
+                with self.assertRaisesRegex(ValueError, "Invalid timing, memory or page counts"):
+                    validate_sample(dict(sample, **{field: value}), "byte", "warm", {"byte": 100})
+
     def test_resume_rejects_changed_library_and_runtime_settings(self):
         with tempfile.TemporaryDirectory() as temp:
             work = Path(temp).resolve()
@@ -47,7 +57,7 @@ class RuntimeTest(unittest.TestCase):
                 pages = {"byte": 100}
                 samples = [dict(name=name, ns=1, peak_kib=None, involuntary_switches=0,
                                 input_blocks=0, pages=100, resident=100) for name in programs]
-                cohort = {"runtime": runtime, "rounds": {"byte": BLOCK}}
+                cohort = {"runtime": runtime, "rounds": {"byte": BLOCK}, "host": {"cpus": [12, 13]}}
                 row = dict(cohort=cohort, index=0, mode="byte", query="literal", cache="warm",
                            samples=samples, vmhwm_kib=dict.fromkeys(programs))
                 case.write_text(json.dumps(row) + "\n")
@@ -80,7 +90,8 @@ class RuntimeTest(unittest.TestCase):
             library = dict(name="libexample.so", path="/original-host/libexample.so", sha256="a" * 64, bytes=80)
             runtime = dict(settings_sha256="b" * 64, libraries={"qq": [library], "rg": [], "sample": []})
             cohort = dict(runtime=runtime, prepared_sha256=sha256(prepared).hexdigest(),
-                          host={"pagesize": 4096, "cpus": [12, 13]}, rounds=dict.fromkeys(TIERS, BLOCK))
+                          host=dict(pagesize=4096, cpus=[12, 13], siblings=["12,28", "13,29"], clock_ticks=100),
+                          rounds=dict.fromkeys(TIERS, BLOCK))
             rows = []
             for index in range(BLOCK):
                 samples = [dict(name=name, ns=1000000, peak_kib=800, involuntary_switches=0,
@@ -93,13 +104,39 @@ class RuntimeTest(unittest.TestCase):
             write_rows(work / "runs/coverage.json", [dict(cohort=cohort, tiers=coverage)])
             args = SimpleNamespace(work=work, tier="byte", query="literal", cache="warm")
             with patch("run.verify") as verify, patch("run.runtime_identity", side_effect=AssertionError(
-                    "offline report queried the live loader")), redirect_stdout(io.StringIO()):
+                    "offline report queried the live loader")), redirect_stdout(io.StringIO()) as stdout:
                 report(args)
+            self.assertIn("Diagnostic timing. Sibling counters are unavailable", stdout.getvalue())
             verify.assert_called_once_with(work, info, check_link_inputs=False)
             summary = json.loads((work / "summary-byte-literal-warm.json").read_bytes())
             self.assertEqual(summary["cohort"]["runtime"], runtime)
             self.assertEqual({row["name"]: row["median_ms"] for row in summary["results"]},
                              dict.fromkeys(programs, 1.0))
+            self.assertEqual(summary["cpu_isolation"]["byte-literal-warm"]["status"], "diagnostic")
+            with patch("run.verify"), redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(ValueError, "checks failed for byte-literal-warm"):
+                    report(args, require_isolation=True)
+
+            observed = [json.loads(row) for row in rows]
+            for row in observed:
+                for i, entry in enumerate(row["samples"]):
+                    points = [i * 2_000_000 + t for t in (0, 1, 2, 1_000_002, 1_000_003, 1_000_004)]
+                    entry["sibling_counters"] = dict(window_ns=points,
+                                                     counters=dict.fromkeys(("28", "29"), [100, 200, 100, 200]))
+            write_rows(work / "runs/byte-literal-warm.jsonl", observed)
+            with patch("run.verify"), redirect_stdout(io.StringIO()) as stdout:
+                report(args, require_isolation=True)
+            self.assertIn("Passed the sibling CPU counter checks", stdout.getvalue())
+
+            first = observed[0]
+            with patch("run.verify"):
+                for invalid in ([], dict(first, cohort=[]), dict(first, cohort=dict(cohort, host=[cohort["host"]]))):
+                    write_rows(work / "runs/byte-literal-warm.jsonl", [invalid, *observed[1:]])
+                    with self.assertRaisesRegex(ValueError, "Incompatible measurements"):
+                        report(args)
+                write_rows(work / "runs/byte-literal-warm.jsonl", [dict(first, samples=[None]), *observed[1:]])
+                with self.assertRaisesRegex(ValueError, "Inconsistent measurement"):
+                    report(args)
 
 
 if __name__ == "__main__":

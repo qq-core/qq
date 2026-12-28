@@ -16,6 +16,7 @@ from apps.flagship import order, parse_build_json, verify_prepared_qq
 from apps.runtime import capture_runtime, validate_runtime
 import checks
 import fixtures
+import isolation
 
 TIERS = {"byte": checks.BYTE, "repo": checks.REPO}
 CACHES = ("warm", "cold")
@@ -94,13 +95,14 @@ def verify(work, info, *, check_link_inputs=True):
 def host(cpus, work):
     cpuinfo = Path("/proc/cpuinfo").read_text().splitlines()
     model = next(s.split(":", 1)[1].strip() for s in cpuinfo if s.startswith("model name"))
-    siblings = [Path(f"/sys/devices/system/cpu/cpu{i}/topology/thread_siblings_list").read_text().strip()
-                for i in cpus]
+    topology = [Path(f"/sys/devices/system/cpu/cpu{i}/topology/thread_siblings_list") for i in cpus]
+    siblings = [path.read_text().strip() if path.is_file() else None for path in topology]
     policy = [Path(f"/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_governor") for i in cpus]
     governor = [path.read_text().strip() if path.is_file() else None for path in policy]
     volume = subprocess.check_output(["findmnt", "-n", "-o", "SOURCE,FSTYPE", "-T", work], text=True)
     return dict(cpus=cpus, model=model, governor=governor, volume=volume.strip(), kernel=platform.release(),
-                machine=platform.machine(), siblings=siblings, pagesize=os.sysconf("SC_PAGE_SIZE"))
+                machine=platform.machine(), siblings=siblings, pagesize=os.sysconf("SC_PAGE_SIZE"),
+                clock_ticks=os.sysconf("SC_CLK_TCK"))
 
 
 def check_runtime(runtime, info):
@@ -121,30 +123,42 @@ def runtime_identity(work, info):
     return runtime
 
 
-def sample(work, name, mode, query, cache, cpus, expected, file_count, cache_pages):
+def sample(work, name, mode, query, cache, cpus, expected, file_count, cache_pages, *, siblings):
     exe = work / "bin" / name
     command = checks.command(exe, name, len(cpus), mode, fixtures.QUERIES[query])
-    args = ["taskset", "-c", ",".join(map(str, cpus)), work / "sample", cache, *command]
+    counter_args = ["--siblings", *map(str, siblings), "--"] if siblings else []
+    args = ["taskset", "-c", ",".join(map(str, cpus)), work / "sample", cache, *counter_args, *command]
     p = subprocess.run(args, cwd=work / "linux", capture_output=True, timeout=240)
     if p.returncode:
         raise ValueError(f"{name} exit {p.returncode} in {cache} {mode}/{query}, {p.stderr[:240]!r}")
     checks.compare(p.stdout, expected, f"{cache} {mode}/{query} {name}")
-    ns, kib, switches, blocks, files, pages, resident = map(int, p.stderr.split())
+    metrics, *counters = p.stderr.splitlines()
+    ns, kib, switches, blocks, files, pages, resident = map(int, metrics.split())
     if files != file_count:
         raise ValueError("Unexpected corpus size")
     data = dict(name=name, ns=ns, peak_kib=kib or None, involuntary_switches=switches,
                 input_blocks=blocks, resident=resident, pages=pages)
+    if siblings:
+        if not counters:
+            raise ValueError("The timing launcher did not report sibling counter availability")
+        data["sibling_counters"] = isolation.decode(counters, siblings)
+        if data["sibling_counters"] is not None:
+            isolation.deltas(data["sibling_counters"], siblings, ns)
+    elif counters:
+        raise ValueError("Unexpected timing launcher output")
     validate_sample(data, mode, cache, cache_pages)
     return data
 
 
 def validate_sample(data, mode, cache, cache_pages):
-    resident, pages = data["resident"], data["pages"]
+    if not isinstance(data, dict) or "peak_kib" not in data:
+        raise ValueError("Missing timing, memory or page counts")
+    resident, pages = data.get("resident"), data.get("pages")
     metrics = ("ns", "pages", "resident", "involuntary_switches", "input_blocks")
     peak = data["peak_kib"]
-    if (any(type(data[k]) is not int or data[k] < 0 for k in metrics)
+    if (any(not isolation.is_u64(data.get(k)) for k in metrics)
             or data["ns"] == 0 or pages == 0 or resident > pages
-            or peak is not None and (type(peak) is not int or peak <= 0)):
+            or peak is not None and (not isolation.is_u64(peak) or peak == 0)):
         raise ValueError("Invalid timing, memory or page counts")
     if pages != cache_pages["byte"]:
         raise ValueError(f"Unexpected full-tree page count, got {pages}, expected {cache_pages['byte']}")
@@ -166,10 +180,12 @@ def record(work, info, cohort, mode, query, cache, rounds, batch):
     done = read_rounds(dest, cohort, programs, cache_pages)
     stop = min(rounds, len(done) + batch)
     pending = []
+    siblings = isolation.siblings(cohort["host"])
     for i in range(len(done), stop):
         names = order(programs, i)
         stamp = datetime.now(timezone.utc).isoformat()
-        data = [sample(work, name, mode, query, cache, cohort["host"]["cpus"], expected, files, cache_pages)
+        data = [sample(work, name, mode, query, cache, cohort["host"]["cpus"], expected, files, cache_pages,
+                       siblings=siblings)
                 for name in names]
         row = dict(cohort=cohort, index=i, start=stamp, mode=mode, query=query, cache=cache, samples=data)
         if i == 0:
@@ -188,25 +204,40 @@ def record(work, info, cohort, mode, query, cache, rounds, batch):
 def read_rounds(path, cohort, programs, cache_pages):
     rows = []
     if path.exists():
-        for index, line in enumerate(path.read_text().splitlines()):
-            row = parse_build_json(line)
-            names = [s["name"] for s in row["samples"]]
-            case = f"{row['mode']}-{row['query']}-{row['cache']}"
-            if (case != path.stem or row["index"] != index or row["cohort"] != cohort or
-                    names != order(programs, index)):
-                raise ValueError(f"Inconsistent measurement at {path} round {index}")
-            limit = cohort["rounds"][row["mode"]]
-            if index >= limit:
-                raise ValueError(f"Too many saved rounds in {path}. Expected at most {limit}.")
-            if index == 0:
-                memory = row.get("vmhwm_kib")
-                if (not isinstance(memory, dict) or set(memory) != set(programs)
-                        or any(n is not None and (type(n) is not int or n <= 0) for n in memory.values())):
-                    raise ValueError(f"Invalid isolated VmHWM readings at {path}")
-            for entry in row["samples"]:
-                validate_sample(entry, row["mode"], row["cache"], cache_pages)
-            rows.append(row)
+        siblings = isolation.siblings(cohort["host"])
+        with path.open("rb") as saved:
+            for index, line in enumerate(saved):
+                row = read_round(line, path, index, cohort, programs)
+                for entry in row["samples"]:
+                    validate_sample(entry, row["mode"], row["cache"], cache_pages)
+                list(isolation.round_windows(row["samples"], siblings))
+                rows.append(row)
     return rows
+
+
+def read_round(line, path, index, cohort, programs):
+    row = parse_build_json(line)
+    problem = f"Inconsistent measurement at {path} round {index}"
+    if not isinstance(row, dict):
+        raise ValueError(problem)
+    mode, query, cache = (row.get(key) for key in ("mode", "query", "cache"))
+    samples = row.get("samples")
+    if (not all(isinstance(value, str) for value in (mode, query, cache))
+            or f"{mode}-{query}-{cache}" != path.stem or mode not in cohort["rounds"]
+            or type(row.get("index")) is not int or row["index"] != index or row.get("cohort") != cohort
+            or not isinstance(samples, list) or len(samples) != len(programs)
+            or any(not isinstance(entry, dict) for entry in samples)
+            or [s.get("name") for s in samples] != order(programs, index)):
+        raise ValueError(problem)
+    limit = cohort["rounds"][mode]
+    if index >= limit:
+        raise ValueError(f"Too many saved rounds in {path}. Expected at most {limit}.")
+    if index == 0:
+        memory = row.get("vmhwm_kib")
+        if (not isinstance(memory, dict) or memory.keys() != set(programs)
+                or any(n is not None and (not isolation.is_u64(n) or n == 0) for n in memory.values())):
+            raise ValueError(f"Invalid isolated VmHWM readings at {path}")
+    return row
 
 
 def cases(args):
@@ -221,14 +252,14 @@ def read_coverage(work, info, cohort):
     if not path.is_file():
         return {}
     evidence = parse_build_json(path.read_bytes())
-    coverage = evidence["tiers"]
-    if evidence["cohort"] != cohort or not isinstance(coverage, dict):
+    coverage = evidence.get("tiers") if isinstance(evidence, dict) else None
+    if not isinstance(coverage, dict) or evidence.get("cohort") != cohort:
         raise ValueError("Full-tree coverage belongs to a different measurement cohort")
     programs = tiers(info)
     workers = len(cohort["host"]["cpus"])
     for mode, result in coverage.items():
-        if (mode not in programs or result["programs"] != list(programs[mode])
-                or type(result["workers"]) is not int or result["workers"] != workers):
+        if (mode not in programs or not isinstance(result, dict) or result.get("programs") != list(programs[mode])
+                or type(result.get("workers")) is not int or result["workers"] != workers):
             raise ValueError(f"Invalid measured coverage for {mode}")
     return coverage
 
@@ -256,8 +287,8 @@ def ensure_coverage(work, info, cohort, selected):
 def measure(args):
     work = args.work.resolve()
     cpus = list(map(int, args.cpus.split(",")))
-    if not 1 <= len(cpus) <= 64 or len(set(cpus)) != len(cpus) or not set(cpus) <= os.sched_getaffinity(0):
-        raise ValueError("Choose 1 to 64 distinct CPUs in the process affinity mask")
+    if not isolation.valid_measured_cpus(cpus) or not set(cpus) <= os.sched_getaffinity(0):
+        raise ValueError(f"Choose 1 to {isolation.MAX_MEASURED_CPUS} distinct CPUs in the process affinity mask")
     # Keep the output reader in the same CPU budget as the timed process.
     os.sched_setaffinity(0, cpus)
     if args.blocks < 1 or args.batch <= 0:
@@ -284,13 +315,15 @@ def measure(args):
         raise ValueError("Prepared manifest changed during measurement")
     if runtime_identity(work, info) != cohort["runtime"]:
         raise ValueError("Runtime libraries or loader settings changed during measurement")
+    if host(cpus, work) != cohort["host"]:
+        raise ValueError("Recorded host settings changed during measurement")
     for dest, done, pending in records:
         if not pending:
             continue
         write_rows(dest, done + pending)
 
 
-def report(args):
+def report(args, *, require_isolation=False):
     work = args.work.resolve()
     prepared = work / "prepared.json"
     info, prepared_sha256 = read_prepared(prepared)
@@ -301,11 +334,15 @@ def report(args):
     if not first.is_file() or first.stat().st_size == 0:
         raise ValueError(f"No measurements for {first.stem}")
     with first.open("rb") as saved:
-        cohort = parse_build_json(saved.readline())["cohort"]
-    rounds = cohort["rounds"]["byte"]
-    if (cohort["prepared_sha256"] != prepared_sha256 or type(rounds) is not int or rounds < BLOCK or rounds % BLOCK
-            or cohort["rounds"] != dict.fromkeys(TIERS, rounds)
-            or cohort["host"]["pagesize"] != cache_pages["page_size"]):
+        first_row = parse_build_json(saved.readline())
+    cohort = first_row.get("cohort") if isinstance(first_row, dict) else None
+    host = cohort.get("host") if isinstance(cohort, dict) else None
+    round_counts = cohort.get("rounds") if isinstance(cohort, dict) else None
+    rounds = round_counts.get("byte") if isinstance(round_counts, dict) else None
+    if (not isinstance(host, dict) or not isolation.valid_measured_cpus(host.get("cpus"))
+            or host.get("pagesize") != cache_pages["page_size"] or cohort.get("prepared_sha256") != prepared_sha256
+            or type(rounds) is not int or rounds < BLOCK or rounds % BLOCK
+            or round_counts != dict.fromkeys(TIERS, rounds)):
         raise ValueError("Incompatible measurements")
     check_runtime(cohort.get("runtime"), info)
     coverage = read_coverage(work, info, cohort)
@@ -315,12 +352,14 @@ def report(args):
         raise ValueError(f"Missing measured full-tree coverage for {', '.join(missing)}. Run measure for those tiers.")
     results = []
     lines = []
+    cpu_isolation = {}
     for mode, k, cache in selected:
         programs = tiers(info)[mode]
         path = work / f"runs/{mode}-{k}-{cache}.jsonl"
         rows = read_rounds(path, cohort, programs, cache_pages)
         if len(rows) != cohort["rounds"][mode]:
             raise ValueError(f"Expected {cohort['rounds'][mode]} complete rounds in {path}")
+        cpu_isolation[path.stem] = isolation.assess(rows, cohort["host"])
         for name in programs:
             data = [s for r in rows for s in r["samples"] if s["name"] == name]
             times = [s["ns"] / 1e6 for s in data]
@@ -339,6 +378,7 @@ def report(args):
     comparisons = {mode: "ripgrep" if names == checks.REPO else "local-references"
                    for mode, names in tiers(info).items() if mode in selected_tiers}
     out = dict(cohort=cohort, cases=labels, comparisons=comparisons, results=results, cache_pages=cache_pages,
+               cpu_isolation=cpu_isolation, sibling_counter_note=isolation.COUNTER_NOTE,
                full_tree_coverage={mode: coverage[mode] for mode in selected_tiers},
                residency="Fractions cover the full tree. Each tier sets its own cache limit.",
                vmhwm="One untimed run per case without cache control")
@@ -347,6 +387,14 @@ def report(args):
         suffix = f"-{args.tier or 'all'}-{args.query or 'all'}-{args.cache or 'all'}"
         print(f"Selected cases only ({rounds} rounds each): {', '.join(labels)}")
     (work / f"summary{suffix}.json").write_text(json.dumps(out, indent=2) + "\n")
+    for label, decision in cpu_isolation.items():
+        if decision["status"] == "diagnostic":
+            print(f"{label}  Diagnostic timing. {decision['reason']}.")
+        else:
+            print(f"{label}  Passed the sibling CPU counter checks.")
+    failed = [label for label, decision in cpu_isolation.items() if decision["status"] != "qualified"]
+    if require_isolation and failed:
+        raise ValueError(f"Sibling CPU counter checks failed for {', '.join(failed)}")
     if "local-references" in comparisons.values():
         print("The byte tier is diagnostic. The local implementations use different regex prefilters.")
     print("\n".join(lines))
@@ -381,6 +429,9 @@ def main():
             p.add_argument("--cpus", required=True, help="Comma-separated Linux CPU numbers")
             p.add_argument("--blocks", type=int, default=1, help=f"{BLOCK} rounds per tier in each block")
             p.add_argument("--batch", type=int, default=1000, help="Maximum new rounds per selected case")
+        if action == "report":
+            p.add_argument("--require-isolation", action="store_true",
+                           help="Fail if any selected case fails the sibling CPU counter checks")
     args = parser.parse_args()
     if args.action == "check":
         with tempfile.TemporaryDirectory() as tmp:
@@ -389,8 +440,10 @@ def main():
             if args.vs_rg:
                 install_rg(work, programs)
             checks.check(work / "controls", executables(work, programs))
+    elif args.action == "report":
+        report(args, require_isolation=args.require_isolation)
     else:
-        {"prepare": prepare, "measure": measure, "report": report}[args.action](args)
+        {"prepare": prepare, "measure": measure}[args.action](args)
 
 
 if __name__ == "__main__":

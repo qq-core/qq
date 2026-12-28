@@ -1,0 +1,75 @@
+"""Check the launcher's process and counter buffer lifetime on Linux."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+CLANG = shutil.which("clang")
+SOURCE = Path(__file__).with_name("sample.c")
+
+
+def build(launcher, *extra):
+    subprocess.run([CLANG, "-std=c17", "-O1", "-g", "-fsanitize=address,undefined",
+                    SOURCE, *extra, "-o", launcher], check=True, timeout=30)
+
+
+def run_sample(launcher, directory, *args):
+    child_env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1:exitcode=79", UBSAN_OPTIONS="halt_on_error=1")
+    return subprocess.run([launcher, "warm", *args], cwd=directory, env=child_env, capture_output=True, timeout=10)
+
+
+@unittest.skipUnless(sys.platform == "linux" and CLANG, "Requires Linux and Clang")
+class LauncherTest(unittest.TestCase):
+    def test_counter_buffer_is_released_on_failed_samples(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            launcher = root / "sample"
+            build(launcher)
+            corpus, empty = root / "input", root / "empty"
+            corpus.mkdir()
+            empty.mkdir()
+            (corpus / "fixture").write_bytes(b"sample\n")
+            valid = ["--siblings", "0", "--"]
+            bad = ["--siblings", "0", "0", "--"]
+            reply = [sys.executable, "-I", "-c", "print('ok', end='')"]
+            fail = [sys.executable, "-I", "-c", "raise SystemExit(1)"]
+            cases = ((corpus, bad + reply, 125), (empty, valid + reply, 125),
+                     (corpus, valid + fail, 1), (corpus, valid + [root / "missing"], 1),
+                     (corpus, valid + reply, 0))
+            for directory, args, code in cases:
+                with self.subTest(directory=directory.name, args=args):
+                    result = run_sample(launcher, directory, *args)
+                    self.assertEqual(result.returncode, code, result.stderr.decode(errors="replace"))
+                    if code:
+                        self.assertEqual((result.stdout, result.stderr), (b"", b""))
+                    else:
+                        self.assertEqual(result.stdout, b"ok")
+                        fields = result.stderr.splitlines()[0].split()
+                        self.assertEqual(len(fields), 7)
+                        self.assertEqual(fields[-3:], [b"1", b"1", b"1"])
+
+    def test_residency_buffer_is_released_when_mincore_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            launcher, stub, corpus = root / "sample", root / "stub.c", root / "input"
+            corpus.mkdir()
+            (corpus / "fixture").write_bytes(b"sample\n")
+            stub.write_text("""#include <stddef.h>
+int __wrap_mincore(void *addr, size_t len, unsigned char *vec) {
+    (void)addr;
+    (void)len;
+    (void)vec;
+    return -1;
+}
+""", encoding="ascii")
+            build(launcher, stub, "-Wl,--wrap=mincore")
+            result = run_sample(launcher, corpus, sys.executable, "-I", "-c", "print('unexpected')")
+            self.assertEqual(result.returncode, 125, result.stderr.decode(errors="replace"))
+            self.assertEqual((result.stdout, result.stderr), (b"", b""))
+
+
+if __name__ == "__main__":
+    unittest.main()
