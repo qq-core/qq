@@ -134,7 +134,7 @@ pkg flow_fold(s str,pos *uint,min_ind uint,plain bool=false) ?uint!bad_yaml:
  none
 
 pkg map_colon(s str,pos uint) ?uint:
- n=s.len;i=pos;if i>=n: return none
+ n=s.len;i=pos;if i>=n||s[i]=='\t': return none
  if s[i]=='"'||s[i]=='\'':
   q=s[i];i++
   while i < n:

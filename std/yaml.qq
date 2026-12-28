@@ -140,7 +140,10 @@ _P._skip_blanks()!bad_yaml:
   pos=i
   if pos < n&&s[pos]=='\t':
    while pos < n&&(s[pos]==' '||s[pos]=='\t'): pos++
-   if pos < n&&!_eol(pos)&&s[pos]!='#': fail bad_yaml
+   if pos < n&&!_eol(pos)&&s[pos]!='#':
+    // Leave separation for the inline parser and preserve the space-only column.
+    pos=i
+    return
   if pos>=n: return
   if _eol(pos) {_eat_nl();continue}
   if s[pos]=='#' {pos=yi.line_end(s,pos+1);_eat_nl();continue}

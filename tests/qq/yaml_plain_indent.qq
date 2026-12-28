@@ -25,3 +25,20 @@ test "YAML markers after a tab stay inside a root plain scalar":
   assert((d.as_str(d.root()) ??"")==f"true {end}")
  ended=yaml.parse("true\n...\n")?
  assert(ended.as_bool(ended.root())==true)
+
+test "YAML tabs may separate a flow node from its space indentation":
+ for row in [("\t{}\n",yaml.Kind.map),("\t[\n\t]\n",yaml.Kind.seq)]:
+  d=yaml.parse(row.0)?
+  assert(d.kind(d.root())==row.1&&d.len(d.root())==0)
+ d=yaml.parse("plain:\n \tbar\nseq:\n \t[\n \tfirst,\n \tsecond]\n")?
+ assert(d.as_str(d.get_path("plain") ??999)=="bar")
+ assert(d.as_str(d.get_path("seq.1") ??999)=="second")
+ anchored=yaml.parse("key:\n \t&a\n nested: true\ncopy: *a\n")?
+ assert(anchored.as_bool(anchored.get_path("key.nested") ??999)==true)
+ assert(anchored.as_bool(anchored.get_path("copy.nested") ??999)==true)
+
+test "YAML tabs do not indent block entries or replace a required space":
+ for src in ["\t- item","one: 1\n\ttwo: 2","key:\n\tbar","key:\n\t [1]",
+  "key:\n \t[\n\t1]","key:\n \t- item","key:\n \t'inner': 1","%YAML 1.2\n\t---\n"]:
+  _=yaml.parse(src) !bad_yaml: continue
+  trap()
