@@ -49,6 +49,16 @@ We counted production code with `o200k_base`, excluding tests and libraries. We 
 
 [Raw samples](https://qq-lang.com/results.json) · [Run it yourself](bench/apps/README.md)
 
+### Coding agent effort
+
+The [seven shared-task results](bench/agent_cost/RESULTS.md) count source and measure compile times and program runtimes. Across those tasks, qq used 1,352 source tokens without tests and 1,547 with tests. Python used 1,375. Those counts use `o200k_base`.
+
+The [three earlier agent trials](https://qq-lang.com/benchmarks/#agents) used qq v0.8.17 and also recorded input and output tokens. The qq sessions starting with `ai.txt` took 140 build turns in total. Rust took 76, Go took 43 and Blood took 203. The three qq sessions starting with `SKILL.md` took 154 and are shown separately. There was one session per task and setup. The reports omit the model and effort settings, and the token counts alone cannot establish cost.
+
+In the [15-application comparison](bench/agent_cost/friction.md#building-15-applications), qq used fewer production source tokens than Rust and Go on 11 tasks each. Rust and Go each took fewer build turns than qq on all 15. The table uses one session per task and language. See the [per-task counts](bench/agent_cost/paired-application-records.csv) for model output tokens and the build turns from the separate standalone-guide sessions.
+
+### More benchmarks
+
 The [qq-data benchmark](bench/apps/data/) streams seven million synthetic requests from CSV and NDJSON, then checks every output byte against a reference. Try it alongside [qq-http](bench/apps/http/) over loopback, [qq-rg](bench/apps/rg/) on a Linux source tree, [qq-gzip](bench/apps/gzip/) on a 200 MiB file or [qq-hash](bench/apps/hash/) across 1 GiB of file data.
 
 On x86-64 or ARM64 Linux, `qq profile app.qq` shows where a run spends CPU time. [Save a run, draw a flame graph or compare two builds](bench/qq_profile/).
