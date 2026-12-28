@@ -1,0 +1,45 @@
+import std/fs
+import std/kv
+
+_assert_index(db const *kv.Db):
+ filled=0
+ live=0
+ seen bool[24]
+ for i..db.buckets.len:
+  ent=db.buckets[i]
+  if ent==0: continue
+  filled++
+  if ent==1: continue
+  si=ent - 2
+  assert(si < db.slots.len&&si < seen.len&&db.slots[si].alive&&!seen[si])
+  seen[si]=true
+  live++
+ assert(live==db.len()&&filled==db.bucket_fill)
+
+test "kv indexes a new slot once when the bucket table grows":
+ tmp=fs.temp_dir_new("qq_kv_index_")?
+ defer _=fs.remove_all(tmp.as_str())
+ path=f"{tmp}/index.wal"
+ db=kv.open(path.as_str())?
+ for i..24:
+  key=f"key{i}"
+  db.put(key.as_str(),"old")?
+  _assert_index(&db)
+ for i..12:
+  key=f"key{i}"
+  assert(db.del(key.as_str())?)
+  _assert_index(&db)
+ for i..12:
+  key=f"new{i}"
+  db.put(key.as_str(),"new")?
+  _assert_index(&db)
+ db.close()
+ reopened=kv.open_strict(path.as_str())?
+ assert(reopened.len()==24&&reopened.stats().recovered_frames==48)
+ _assert_index(&reopened)
+ for i..24:
+  old=f"key{i}"
+  if i<12:
+   new_key=f"new{i}"
+   assert(reopened.get(old.as_str())==none&&reopened.get(new_key.as_str())=="new")
+  else: assert(reopened.get(old.as_str())=="old")

@@ -119,7 +119,6 @@ Db._rehash(min_cap uint) uses alloc:
  buckets.close();buckets=nb;bucket_fill=live_count
 
 Db._insert_bucket(h,si uint) uses alloc:
- if buckets.len==0||(bucket_fill+1) * 4>=buckets.len * 3: _rehash(16)
  n=buckets.len
  if n==0: return
  mask=n - 1;i=h & mask
@@ -159,6 +158,8 @@ Db._apply_put(k,v str,frame_sz uint) uses alloc:
    p.val.push(v)
    dead_bytes+=old_sz
   return
+ // Rebuild the index before making the new slot visible.
+ if buckets.len==0||(bucket_fill+1) * 4>=buckets.len * 3: _rehash(16)
  if si=free_slots.pop():
   if si < slots.len:
    p=&slots[si]
