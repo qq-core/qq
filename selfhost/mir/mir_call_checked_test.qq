@@ -1,0 +1,32 @@
+import ast;import mir_ir.*;import mir_opt;import mir_replay;import mir_sequence;import mir_locations
+
+test "compacting a call preserves both an unused bounds check and a later division":
+ m=Mir{result=NUM}
+ _=m.start()
+ s=m.param(TEXT);i=m.param(NUM);d=m.param(NUM)
+ _=m.lit(17)
+ at=m.add(Inst{op=INDEX ty=NUM x=s y=i})
+ m.record_trap(at,18)
+ edge=m.edge(1,[i,d])
+ m.blocks[0].term=Exit{kind=JUMP yes=edge}
+ _=m.start()
+ _=m.param(NUM);den=m.param(NUM)
+ value=m.add(Inst{op=CALL ty=NUM x=23 y=1})
+ div=m.add(Inst{op=ast.BO_DIV ty=NUM x=value y=den})
+ m.record_trap(div,39)
+ m.blocks[1].term=Exit{kind=RET value=div}
+ use out=mir_opt.compact_calls(m,3) else {assert(false);return}
+ assert(out.code.len==div&&out.code[at-1].op==INDEX&&out.code[div-1].op==ast.BO_DIV)
+ assert(out.traps.len==2&&out.trap_node(at-1)==18&&out.trap_node(div-1)==39)
+ use p=mir_sequence.plan(&out,3,1) else {assert(false);return}
+ assert(mir_locations.valid(&out,&p,abi=3))
+ out.code[at-1].proof=GUARD
+ assert(!mir_locations.valid(&out,&p,abi=3))
+ out.code[at-1].proof=CHECKED
+ out.traps[1].inst=at-1
+ assert(mir_replay.calls(&out,3)==none)
+ out.traps[1].inst=div-1
+ out.traps[1].node=ast.NO<<1
+ assert(mir_replay.calls(&out,3)==none)
+ out.traps.truncate(1)
+ assert(mir_sequence.plan(&out,3,1)==none)

@@ -243,22 +243,29 @@ _branch(m const *Mir,b Block) bool:
 // Its argument prefix is consumed before the result becomes available.
 // This path admits neither ownership operations nor proof annotations.
 pkg calls(m const *Mir,abi uint) ?VerifiedMir uses alloc:
- if abi==0||abi>64||m.blocks.len==0||m.traps.len!=0||!(m.result in NUM,BIT,UNIT): return none
- next=0
+ if abi==0||abi>64||m.blocks.len==0||!(m.result in NUM,BIT,UNIT): return none
+ next=0;check=0
  for bi,b in m.blocks:
   if b.first!=next||b.end<next||b.end>m.code.len||b.params>b.end-next: return none
   for id in next..b.end:
    v=m.code[id]
-   if v.proof!=CHECKED||v.nonzero||v.offset_limit!=0||can_trap(v.op): return none
+   if v.proof!=CHECKED||v.nonzero||v.offset_limit!=0: return none
+   // Every potentially failing operation keeps exactly one source node.
+   // Rewriting can renumber the instruction but cannot lose its check.
+   if can_trap(v.op):
+    if check>=m.traps.len: return none
+    origin=m.traps[check]
+    if origin.inst!=id||origin.node>>1>=NO: return none
+    check++
    if v.op==CALL:
     if bi==0||id!=b.first+b.params||v.y>b.params||v.y>abi||v.x==ABSENT||!(v.ty in NUM,BIT,UNIT): return none
     continue
-   if effect(v.op)||!(v.ty in NUM,BIT,PORT)||v.op==PARAM&&v.y!=0||!_inst(m,b,id): return none
+   if effect(v.op)||!(v.ty in NUM,BIT,PORT,TEXT)||v.op==PARAM&&v.y!=0||!_inst(m,b,id): return none
   if b.term.kind==RET:
    if !_returned(m,b): return none
   elif !_branch(m,b): return none
   next=b.end
- if next!=m.code.len||!_incoming(m): return none
+ if check!=m.traps.len||next!=m.code.len||!_incoming(m): return none
  VerifiedMir{body=m}
 
 // The interval and the known bits are simultaneous constraints. Keep the
