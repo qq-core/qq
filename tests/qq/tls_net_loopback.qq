@@ -75,7 +75,7 @@ test "TLS pinned clients reject invalid pin lengths before peer I/O":
  pks byte[33]
  for pk in ["",pks[..31] as str,pks[..] as str]:
   // The closed transport must never be needed to reject the pin.
-  ch=ClientHandshake{}
+  ch=ClientHandshake{tr=tls13.transcript_new() leaf_spki=str.buf_new()}
   finish=false
   _=client_finish_timeout(net.TcpStream{fd=-1},&ch,pk,50) !badlen: finish=true
   assert(finish)

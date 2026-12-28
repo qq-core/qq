@@ -29,7 +29,7 @@ struct TlsConfig:
 is_grease(v half) bool: (v&0x0f0f)==0x0a0a&&((v>>8)==(v&0xff))
 _grease_at(seed word,slot uint) half: ((((((seed as uint)+slot*3)&0x0f)<<4)|0x0a)*0x0101) as half
 _sub_g(v half,on bool,seed word,slot *uint) half { if on&&is_grease(v) { g=_grease_at(seed,*slot); *slot=*slot+1; return g }; v }
-_empty_cfg(sni str) TlsConfig: TlsConfig{=sni record_ver=0x0301 client_ver=0x0303 session_id_len=32}
+_empty_cfg(sni str) TlsConfig: TlsConfig{=sni record_ver=0x0301 client_ver=0x0303 session_id_len=32 raw_idx=tls_hs.raw_idx_empty()}
 /// Returns a sane TLS 1.3 + 1.2 `ClientHello` config with standard AEAD suites.
 default_config(sni str) TlsConfig uses alloc:
  c=_empty_cfg(sni)

@@ -18,9 +18,9 @@ new(cipher half) SuiteState!badlen uses alloc:
  if !(cipher in CS_AES_128_GCM_SHA256,CS_AES_256_GCM_SHA384,CS_CHACHA20_POLY1305_SHA256): fail badlen
  if cipher==CS_AES_256_GCM_SHA384:
   ks=_tls13_384.key_schedule_init("")?
-  return SuiteState{=cipher sha384=ks}
+  return SuiteState{=cipher sha256=tls13.key_schedule_empty() sha384=ks}
  ks=tls13.key_schedule_init("")?
- SuiteState{=cipher sha256=ks}
+ SuiteState{=cipher sha256=ks sha384=_tls13_384.key_schedule_empty()}
 
 /// Returns the transcript hash length selected by the cipher suite.
 SuiteState.hash_bytes() uint: if cipher==CS_AES_256_GCM_SHA384: HASH_SHA384 else: HASH_SHA256
@@ -89,7 +89,7 @@ SuiteState.close() uses alloc: clear()
 test "TLS 1.3 suite state selects SHA-256 and SHA-384 lengths":
  a=new(CS_AES_128_GCM_SHA256)?; b=new(CS_AES_256_GCM_SHA384)?; c=new(CS_CHACHA20_POLY1305_SHA256)?
  assert(a.hash_bytes()==32&&b.hash_bytes()==48&&c.hash_bytes()==32)
- bad=false; _=new(0xffff) !badlen { bad=true; SuiteState{} }; assert(bad)
+ bad=false;_=new(0xffff) !badlen {bad=true};assert(bad)
  iv byte[12]; key16 byte[16]; key32 byte[32]
  bad=false; _=tls13.traffic_state_raw(key16[..],iv[..],CS_AES_256_GCM_SHA384) !badlen { bad=true; tls13.TrafficState{} }; assert(bad)
  bad=false; _=tls13.traffic_state_raw(key16[..],iv[..],CS_CHACHA20_POLY1305_SHA256) !badlen { bad=true; tls13.TrafficState{} }; assert(bad)

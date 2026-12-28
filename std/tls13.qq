@@ -97,8 +97,9 @@ KeySchedule.clear():
  crypto.ct_zero_slice(client_hs_secret[..]); crypto.ct_zero_slice(server_hs_secret[..])
  crypto.ct_zero_slice(client_app_secret[..]); crypto.ct_zero_slice(server_app_secret[..])
 KeySchedule.close(): clear()
+pkg key_schedule_empty() KeySchedule: KeySchedule{early_secret=_ZERO32}
 /// Initializes the TLS 1.3 Key Schedule (`psk` empty uses 32 zero bytes per RFC 8446 §7.1).
-key_schedule_init(psk str) KeySchedule!badlen uses alloc { ks=KeySchedule{}; ikm=if psk.len==0: _ZERO32[..] as str else: psk; hkdf_extract("",ikm,ks.early_secret[..])?; ks }
+key_schedule_init(psk str) KeySchedule!badlen uses alloc {ks=key_schedule_empty();ikm=if psk.len==0: _ZERO32[..] as str else: psk;hkdf_extract("",ikm,ks.early_secret[..])?;ks}
 
 /// Advances `KeySchedule` from `early_secret` to `handshake_secret` and handshake traffic secrets.
 KeySchedule.derive_handshake(shared_secret,tr_ch_sh str)!badlen uses alloc:
@@ -215,7 +216,7 @@ struct ClientHand:
 ClientHand.close() uses alloc:
  crypto.ct_zero_slice(dk[..]); _close_handshake(&tr,&ks,&hs_r,&hs_w,&app_r,&app_w); state=STATE_FAILED
 /// Creates a new TLS 1.3 client handshake for `group` (`GROUP_X25519_MLKEM768` or `GROUP_X25519`).
-client_new(sni str,group half) ClientHand: ClientHand{=sni group tr=transcript_new()}
+client_new(sni str,group half) ClientHand: ClientHand{=sni group tr=transcript_new() ks=key_schedule_empty()}
 /// Generates ephemeral keys and returns the TLS 1.3 `ClientHello` record (updating transcript).
 ClientHand.start() str.Buf!badtls|badstate|badlen|rand uses alloc io:
  if state!=0: fail badstate
@@ -339,7 +340,7 @@ struct ServerHand:
 ServerHand.close() uses alloc:
  _close_handshake(&tr,&ks,&hs_r,&hs_w,&app_r,&app_w); state=STATE_FAILED
 /// Creates a server handshake ready to accept a ClientHello.
-server_new() ServerHand: ServerHand{tr=transcript_new()}
+server_new() ServerHand: ServerHand{tr=transcript_new() ks=key_schedule_empty()}
 /// Processes `ClientHello`, runs key exchange (`X25519MLKEM768` preferred, else `X25519`),
 /// Returns a TLS 1.3 server flight authenticated with an Ed25519 seed and matching public key.
 ServerHand.accept(client_hello str,seed str="",pk str="") str.Buf!badtls|badrec|badlen|seqovf|badstate|rand uses alloc io:

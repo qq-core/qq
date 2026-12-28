@@ -104,10 +104,11 @@ clear_into(ks *KeySchedule):
 KeySchedule.clear(): clear_into(self)
 KeySchedule.close(): clear()
 
+pkg key_schedule_empty() KeySchedule: KeySchedule{early_secret=_ZERO48}
 /// Initializes an empty-PSK SHA-384 TLS 1.3 schedule.
 key_schedule_init(psk str) KeySchedule!badlen:
  if psk.len==0: return KeySchedule{early_secret=_EMPTY_PSK_SECRET}
- ks=KeySchedule{}; hkdf_extract("",psk,ks.early_secret[..])?; ks
+ ks=key_schedule_empty();hkdf_extract("",psk,ks.early_secret[..])?;ks
 
 /// Derives the handshake secret and both handshake traffic secrets.
 KeySchedule.derive_handshake(shared_secret,transcript_hash str)!badlen:

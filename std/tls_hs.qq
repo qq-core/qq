@@ -16,6 +16,8 @@ pkg struct RawIdx:
  dir vec.Vec<half>
  pages vec.Vec<word>
 
+pkg raw_idx_empty() RawIdx: RawIdx{dir=vec.new<half>() pages=vec.new<word>()}
+
 pkg RawIdx.active() bool: dir.len > 0
 
 pkg RawIdx.close() uses alloc:
