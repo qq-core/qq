@@ -6,45 +6,45 @@ pkg struct Plan: nodes Vec<Node>,order Vec<uint>,cyclic Vec<byte>
 
 Plan.close() uses alloc {nodes.close();order.close();cyclic.close()}
 
-_edge(sm *Sema,mi uint,tag str,at SourceLoc,deps *Vec<uint>) uses alloc mem io:
- id=imports.lookup_err_alias(sm,mi,tag,at.file,at.line,at.col,false)
+_edge(sm const *Sema,mi uint,tag str,deps *Vec<uint>) uses alloc mem:
+ id=imports.lookup_err_alias(sm,mi,tag)
  if id!=NO&&id!=imports.ERR_ALIAS_INVALID: deps.push(id)
 
-_type_edges(sm *Sema,mi,tid uint,at SourceLoc,deps *Vec<uint>) uses alloc mem io:
+_type_edges(sm const *Sema,mi,tid uint,deps *Vec<uint>) uses alloc mem:
  if tid==NO: return
  te=sm.ctx.tys[tid]
- if te.kind in TE_PTR,TE_SLICE,TE_ARRAY,TE_OPT: _type_edges(sm,mi,te.a,at,deps)
+ if te.kind in TE_PTR,TE_SLICE,TE_ARRAY,TE_OPT: _type_edges(sm,mi,te.a,deps)
  if te.kind in TE_GENERIC,TE_TUPLE,TE_FNPTR,TE_CLOSURE:
-  for i..te.b: _type_edges(sm,mi,sm.ctx.ids[te.a+i],at,deps)
- if te.kind in TE_FNPTR,TE_CLOSURE: _type_edges(sm,mi,te.c,at,deps)
+  for i..te.b: _type_edges(sm,mi,sm.ctx.ids[te.a+i],deps)
+ if te.kind in TE_FNPTR,TE_CLOSURE: _type_edges(sm,mi,te.c,deps)
  if te.error_contract!=0:
   e=sm.ctx.callable_errors[(te.error_contract as uint)-1]
-  _set_edges(sm,mi,e.add_s,e.add_n,e.sub_s,e.sub_n,at,deps)
+  _set_edges(sm,mi,e.add_s,e.add_n,e.sub_s,e.sub_n,deps)
 
-_set_edges(sm *Sema,mi,ea,en,es,sn uint,at SourceLoc,deps *Vec<uint>) uses alloc mem io:
+_set_edges(sm const *Sema,mi,ea,en,es,sn uint,deps *Vec<uint>) uses alloc mem:
  for i..en:
-  if err_syntax.ty(sm.ctx,ea+i)==NO: _edge(sm,mi,sm.ctx.strs[ea+i],at,deps)
- for i..sn: _edge(sm,mi,sm.ctx.strs[es+i],at,deps)
+  if err_syntax.ty(sm.ctx,ea+i)==NO: _edge(sm,mi,sm.ctx.strs[ea+i],deps)
+ for i..sn: _edge(sm,mi,sm.ctx.strs[es+i],deps)
  if sm.ctx.has_callable_type:
-  for i..en: _type_edges(sm,mi,err_syntax.ty(sm.ctx,ea+i),at,deps)
+  for i..en: _type_edges(sm,mi,err_syntax.ty(sm.ctx,ea+i),deps)
 
-pkg prepare(sm *Sema) Plan uses alloc mem io:
+pkg prepare(sm const *Sema) Plan uses alloc mem:
  na=sm.ealiases.len
  if na==0: return Plan{}
  plan=Plan{nodes=vec.filled(na,Node{decl=NO}) order=vec.with_cap<uint>(na) cyclic=vec.zeros<byte>(na)}
- kb byte[128]
+ use key=LookupKey{}
  for mi..sm.ctx.mods.len:
   m=sm.ctx.mods[mi]
   for di..m.decl_n:
    idx=m.decl_s+di;d=sm.ctx.decls[idx]
    if d.kind!=DK_ERRALIAS: continue
-   aid=sm.ealias_map.get(key_mi_buf(kb,mi,d.name,&sm.ctx.sp)) ??NO
+   aid=sm.ealias_map.get(key.make(mi,d.name)) ??NO
    if aid!=NO&&plan.nodes[aid].decl==NO: plan.nodes[aid]=Node{mi decl=idx}
  use deps=Vec<uint>{}
  for aid..na:
   node=plan.nodes[aid];d=sm.ctx.decls[node.decl]
   start=deps.len
-  _set_edges(sm,node.mi,d.a,d.b,d.c,d.d,SourceLoc{d.file d.line d.col},&deps)
+  _set_edges(sm,node.mi,d.a,d.b,d.c,d.d,&deps)
   plan.nodes[aid].start=start;plan.nodes[aid].n=deps.len-start
  _order(&plan,deps[..])
  plan

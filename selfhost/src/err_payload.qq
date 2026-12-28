@@ -142,11 +142,11 @@ pkg validate_aliases(sm *Sema,mi,ea,en,es,sn uint,at SourceLoc) uses alloc mem i
   if err_syntax.ty(sm.ctx,ea+i)==NO:
    found=false
    for j..seen.len: if seen[j]==tag {found=true;break}
-   if !found {seen.push(tag);_=imports.lookup_err_alias(sm,mi,tag,at.file,at.line,at.col,true)}
+   if !found {seen.push(tag);imports.validate_err_alias(sm,mi,tag,at)}
  for i..sn:
   tag=sm.ctx.strs[es+i];found=false
   for j..seen.len: if seen[j]==tag {found=true;break}
-  if !found {seen.push(tag);_=imports.lookup_err_alias(sm,mi,tag,at.file,at.line,at.col,true)}
+  if !found {seen.push(tag);imports.validate_err_alias(sm,mi,tag,at)}
 
 // Strict resolution leaves the result empty if any alias cannot be resolved.
 pkg resolve_tags(sm *Sema,mi,ea_s,ea_n,es_s,es_n uint,fdid uint=NO,
@@ -154,7 +154,7 @@ pkg resolve_tags(sm *Sema,mi,ea_s,ea_n,es_s,es_n uint,fdid uint=NO,
  out=vec.new<str>()
  for i..ea_n:
   tg=sm.ctx.strs[ea_s+i]
-  aid=if err_syntax.ty(sm.ctx,ea_s+i)!=NO: NO else: imports.lookup_err_alias(sm,mi,tg,0,0,0,false)
+  aid=if err_syntax.ty(sm.ctx,ea_s+i)!=NO: NO else: imports.lookup_err_alias(sm,mi,tg)
   if aid==imports.ERR_ALIAS_INVALID:
    if require_resolved {out.clear();return out}
    continue
@@ -173,7 +173,7 @@ pkg resolve_tags(sm *Sema,mi,ea_s,ea_n,es_s,es_n uint,fdid uint=NO,
   use rem=vec.new<str>()
   for i..es_n:
    tg=sm.ctx.strs[es_s+i]
-   aid=imports.lookup_err_alias(sm,mi,tg,0,0,0,false)
+   aid=imports.lookup_err_alias(sm,mi,tg)
    if aid==imports.ERR_ALIAS_INVALID:
     if require_resolved {out.clear();return out}
     continue
@@ -215,7 +215,7 @@ pkg gather(sm *Sema,mi,ea,en,es,sn uint,at SourceLoc,
     t=T_ERR
    _merge(sm,&items,tag,t,loc,report)
   else:
-   aid=imports.lookup_err_alias(sm,mi,tag,at.file,at.line,at.col,false)
+   aid=imports.lookup_err_alias(sm,mi,tag)
    if aid==NO {_merge(sm,&items,tag,NO,at,report);continue}
    if aid==imports.ERR_ALIAS_INVALID: continue
    a=sm.ealiases[aid]

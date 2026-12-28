@@ -205,21 +205,24 @@ _owners(sm const *Sema,mi uint,nm str,pk uint) (uint,uint) uses alloc mem:
 resolve_imported(sm *Sema,mi uint,nm str,pk,fi,ln,col uint,rep bool,scope ?*chk.FnCtx=none) uint uses alloc mem io:
  hit0,hit1=_owners(sm,mi,nm,pk)
  if hit1 != NO:
-  if rep:
-   a = _ambiguity_qualifier(sm, mi, hit0, nm, scope)
-   b = _ambiguity_qualifier(sm, mi, hit1, nm, scope)
-   sp = &sm.ctx.sp
-   if a.len == 0 || b.len == 0:
-    p = join3(sp, "ambiguous symbol '", nm, "', use separate import aliases to qualify it")
-    err_code(sm.ctx, "E118", fi, ln, col, p)
-   else:
-    if str_lt(b, a) { tmp = a; a = b; b = tmp }
-    p1 = join3(sp, "ambiguous symbol '", nm, "', qualify as '")
-    p2 = join3(sp, a, ".", nm)
-    p3 = join3(sp, "' or '", b, join3(sp, ".", nm, "'"))
-    err_code(sm.ctx, "E118", fi, ln, col, join3(sp, p1, p2, p3))
+  if rep: _report_ambiguity(sm,mi,nm,hit0,hit1,SourceLoc{fi ln col},scope)
   return IMP_AMBIG
  hit0
+
+_report_ambiguity(sm *Sema,mi uint,nm str,hit0,hit1 uint,at SourceLoc,
+ scope ?*chk.FnCtx=none) uses alloc mem io:
+ a=_ambiguity_qualifier(sm,mi,hit0,nm,scope)
+ b=_ambiguity_qualifier(sm,mi,hit1,nm,scope)
+ sp=&sm.ctx.sp
+ if a.len==0||b.len==0:
+  p=join3(sp,"ambiguous symbol '",nm,"', use separate import aliases to qualify it")
+  err_code(sm.ctx,"E118",at.file,at.line,at.col,p)
+ else:
+  if str_lt(b,a) {tmp=a;a=b;b=tmp}
+  p1=join3(sp,"ambiguous symbol '",nm,"', qualify as '")
+  p2=join3(sp,a,".",nm)
+  p3=join3(sp,"' or '",b,join3(sp,".",nm,"'"))
+  err_code(sm.ctx,"E118",at.file,at.line,at.col,join3(sp,p1,p2,p3))
 
 /// Resolves lazy prelude `Vec` -> `std/vec` and `Buf` -> `std/str` if loaded.
 resolve_prelude(sm const *Sema, mi uint, nm str, pk uint) uint uses alloc mem:
@@ -352,33 +355,51 @@ pkg bare_error_tag(sm const *Sema,mi uint,tag str) bool uses alloc mem:
  use key=LookupKey{}
  sm.ealias_map.get(key.make(mi,tag))==none&&imported(sm,mi,tag,PK_ERRALIAS)==NO
 
-lookup_err_alias(sm *Sema, mi uint, nm str, fi, ln, col uint, rep bool) uint uses alloc mem io:
- kbuf byte[128]
+enum _AliasError: unknown_module,missing_alias,private_alias,ambiguous
+struct _AliasIssue: kind _AliasError,owner,other uint
+
+_bad_alias(issue ?*_AliasIssue,kind _AliasError,owner uint=NO,other uint=NO) uint:
+ if out=issue: *out=_AliasIssue{kind owner other}
+ ERR_ALIAS_INVALID
+
+_find_err_alias(sm const *Sema,mi uint,nm str,issue ?*_AliasIssue) uint uses alloc mem:
  if pair=str.split_once(nm,"."):
-  if pair.0.len == 0 || pair.1.len == 0 || str.contains(pair.1,"."): return NO
-  tmi=sm.lookup_member_mod(mi,pair.0, pair.1)
-  if tmi==NO:
-   if rep: err_code(sm.ctx,"E108",fi,ln,col,join3(&sm.ctx.sp,"unknown module '",pair.0,"' in error set"))
-   return ERR_ALIAS_INVALID
-  k1=key_mi_buf(kbuf,tmi,pair.1,&sm.ctx.sp)
-  aid=sm.ealias_map.get(k1) ?? NO
-  if aid==NO:
-   if rep:
-    msg=join3(&sm.ctx.sp,"module '",sm.ctx.mods[tmi].name,"' has no error alias '")
-    err_code(sm.ctx,"E108",fi,ln,col,join3(&sm.ctx.sp,msg,pair.1,"'"))
-   return ERR_ALIAS_INVALID
-  if hidden(sm.ctx,mi,tmi,pair.1):
-   if rep: err_code(sm.ctx,"E113",fi,ln,col,privacy_message(sm.ctx,tmi,pair.1))
-   return ERR_ALIAS_INVALID
+  if pair.0.len==0||pair.1.len==0||str.contains(pair.1,"."): return NO
+  owner=sm.lookup_member_mod(mi,pair.0,pair.1)
+  if owner==NO: return _bad_alias(issue,_AliasError.unknown_module)
+  use key=LookupKey{}
+  aid=sm.ealias_map.get(key.make(owner,pair.1)) ??NO
+  if aid==NO: return _bad_alias(issue,_AliasError.missing_alias,owner)
+  if hidden(sm.ctx,mi,owner,pair.1): return _bad_alias(issue,_AliasError.private_alias,owner)
   return aid
  if sm.ealias_map.len == 0: return NO
- k0 = key_mi_buf(kbuf, mi, nm, &sm.ctx.sp)
- if aid = sm.ealias_map.get(k0): return aid
- itmi=resolve_imported(sm,mi,nm,PK_ERRALIAS,fi,ln,col,rep)
- if itmi==IMP_AMBIG: return ERR_ALIAS_INVALID
- if itmi==NO: return NO
- k1 = key_mi_buf(kbuf, itmi, nm, &sm.ctx.sp)
- sm.ealias_map.get(k1) ?? NO
+ use key=LookupKey{}
+ if aid=sm.ealias_map.get(key.make(mi,nm)): return aid
+ owner,other=_owners(sm,mi,nm,PK_ERRALIAS)
+ if other!=NO: return _bad_alias(issue,_AliasError.ambiguous,owner,other)
+ if owner==NO: return NO
+ sm.ealias_map.get(key.make(owner,nm)) ??NO
+
+lookup_err_alias(sm const *Sema,mi uint,nm str) uint uses alloc mem:
+ _find_err_alias(sm,mi,nm,none)
+
+validate_err_alias(sm *Sema,mi uint,nm str,at SourceLoc) uses alloc mem io:
+ issue=_AliasIssue{}
+ if _find_err_alias(sm,mi,nm,&issue)!=ERR_ALIAS_INVALID: return
+ if issue.kind==_AliasError.ambiguous:
+  _report_ambiguity(sm,mi,nm,issue.owner,issue.other,at)
+  return
+ if pair=str.split_once(nm,"."):
+  ctx=sm.ctx
+  if issue.kind==_AliasError.unknown_module:
+   msg=join3(&ctx.sp,"unknown module '",pair.0,"' in error set")
+   err_code(ctx,"E108",at.file,at.line,at.col,msg)
+  elif issue.kind==_AliasError.missing_alias:
+   lead=join3(&ctx.sp,"module '",ctx.mods[issue.owner].name,"' has no error alias '")
+   msg=join3(&ctx.sp,lead,pair.1,"'")
+   err_code(ctx,"E108",at.file,at.line,at.col,msg)
+  else:
+   err_code(ctx,"E113",at.file,at.line,at.col,privacy_message(ctx,issue.owner,pair.1))
 
 /// Returns true if `nm` is a local or imported global/const (handling `st.a` & `E114`/`E118`).
 /// Sets `*out_ty` to target type if assignable global, else `tys.T_ERR` if handled as error.

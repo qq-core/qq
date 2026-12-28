@@ -51,10 +51,10 @@ pkg needs_imports(ctx const *Ctx,opts SigsOpts) bool:
     if _needs_link(ctx,m,f.ea_s,f.ea_n,true)||_needs_link(ctx,m,f.es_s,f.es_n,false): return true
  false
 
-_link_set(sm *tys.Sema,ea *find.ErrAliases,mi,s,n uint,typed bool) uses alloc mem io:
+_link_set(sm const *tys.Sema,ea *find.ErrAliases,mi,s,n uint,typed bool) uses alloc mem:
  for i in s..s+n:
   if typed && err_syntax.ty(sm.ctx,i)!=NO: continue
-  id=imports.lookup_err_alias(sm,mi,sm.ctx.strs[i],0,0,0,false)
+  id=imports.lookup_err_alias(sm,mi,sm.ctx.strs[i])
   if id<ea.decls.len: ea.slots.set(i,id)
 
 _link(ctx *Ctx,roots uint) find.ErrAliases uses alloc mem io:
