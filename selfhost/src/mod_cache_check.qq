@@ -155,11 +155,12 @@ Checked._replay(plan const *query_cache.Plan,sp *Pool,key str,native bool) bool 
    fi=i
  use changed=if fi==ast.NO: str.buf_new() else:
   disk.ModuleSlot{graph=key index=fi}.read(sp,rows[fi].record,_MAX_UNIT,&dir)
+ use edits=mod_cache_scalar_edit.Edits{file=fi}
  if fi!=ast.NO:
   src=bytes.reader(changed.as_str())
   n=codec.get(&src) !_: return false
   text=src.take_str(n) !_: return false
-  if !mod_cache_restore.same_declarations(ctx,fi,text,native): return false
+  if !mod_cache_restore.same_declarations(ctx,fi,text,if native: &edits else: none): return false
  if !_load_rows(sp,&rows,&live.sm,&parser,plan,fi,changed.as_str(),key,&dir): return false
  _shared(&s,sp,&live.sm,&base,query_cache.Counts{}) !_: return false
  if s.input.remaining()!=0||!base.valid||live.sm.ctx.mods.len!=rows.len: return false
@@ -172,7 +173,8 @@ Checked._replay(plan const *query_cache.Plan,sp *Pool,key str,native bool) bool 
  if !ok||!serve_inc_loc.stable_copies(&live,rows[rows.len-1].end): return false
  live.sm.ctx.swap_rewrites(false)
  // Emission and indirect calls require the same typed code shape.
- if (native||live.sm.erased.fn_sites.len!=0)&&!mod_cache_verify_body.same(&live): return false
+ if native||live.sm.erased.fn_sites.len!=0:
+  if !mod_cache_verify_body.same(&live,if edits.changed(): &edits else: none): return false
  live.sm.ctx.quiet=parser.quiet
  live.sm.ctx.errs==0&&live.sm.ctx.warnings.len==0
 

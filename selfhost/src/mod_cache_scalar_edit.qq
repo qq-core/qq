@@ -1,0 +1,30 @@
+/// Match each changed parser literal to one checked scalar expression.
+import ast: Expr
+
+struct Site: before,after uint,end word,seen bool
+pkg struct Edits: file,matched uint,sites Vec<Site>,positions map.U64Map
+
+_pos(e Expr) uint: (e.line<<32)|e.col
+
+pkg Edits.close() uses alloc:
+ sites.close()
+ positions.close()
+
+pkg Edits.note(before,after Expr) bool uses alloc:
+ pos=_pos(before)
+ if before.line==0||before.line>=1<<32||before.col>=1<<32||positions.has(pos): return false
+ positions.set(pos,sites.len)
+ sites.push(Site{before=before.ival after=after.ival end=before.end})
+ true
+
+pkg Edits.consume(before,after Expr) bool:
+ if before.file!=file||after.file!=file||_pos(before)!=_pos(after)||before.end!=after.end: return false
+ i=positions.get(_pos(before)) else return false
+ x=sites[i]
+ if x.seen||x.before!=before.ival||x.after!=after.ival||x.end!=before.end: return false
+ sites[i].seen=true
+ matched++
+ true
+
+pkg Edits.changed() bool: sites.len!=0
+pkg Edits.complete() bool: matched==sites.len

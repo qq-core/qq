@@ -1,81 +1,97 @@
-/// Verifier inputs for a body-only overlay. The checker keeps the original
-/// typed trees alongside the replacement until code generation completes.
+/// Compare typed bodies before reusing checked state. Code generation
+/// and its proof analysis still run on the edited program.
 import ast.*
 import tys.*
 import std/serde
 
-// The verifier observes a string literal's byte length. Other names and
-// values must agree. Keep range checks, division and generated expressions
-// out of replacement bodies so no elision decision needs a new checked ID.
-_expr(sm const *Sema,a,b uint) bool:
+_scalar(ty uint) bool: T_BOOL<=ty&&ty<=T_I64
+
+// A numeric edit needs a one-to-one match with parser sites and a body
+// limited to local scalar operations. Other overlays keep the existing rules.
+_expr(sm const *Sema,a,b uint,scalar ?*mod_cache_scalar_edit.Edits) bool:
  if a==NO||b==NO: return a==b
  ctx const *Ctx=sm.ctx
  x=&ctx.exprs[a]
  y=&ctx.exprs[b]
- if x.kind!=y.kind||x.flag!=y.flag||x.ival!=y.ival: return false
+ if x.kind!=y.kind||x.flag!=y.flag: return false
  if !serde.eq(&sm.einfo[a],&sm.einfo[b]): return false
- if sm.einfo[a].rk in RK_PUSH_FSTR,RK_CLOSURE,RK_FNVAL: return false
+ info=&sm.einfo[a]
+ if info.rk in RK_PUSH_FSTR,RK_CLOSURE,RK_FNVAL: return false
+ if edits=scalar:
+  if !_scalar(info.ty): return false
+  if !(x.kind in EK_INT,EK_BOOL,EK_IDENT,EK_UNARY,EK_BINARY,EK_IN): return false
+  if info.rk!=(if x.kind==EK_IDENT: RK_LOCAL else: RK_NONE): return false
+  if x.ival!=y.ival&&(x.kind!=EK_INT||!edits.consume(*x,*y)): return false
+ elif x.ival!=y.ival: return false
  if x.kind==EK_STR: return x.s.len==y.s.len
  if x.s!=y.s: return false
  match x.kind:
   EK_INT|EK_BOOL|EK_CHAR|EK_NONE|EK_IDENT|EK_DOTIDENT: true
-  EK_FIELD: _expr(sm,x.a,y.a)
-  EK_UNARY: x.a==y.a&&_expr(sm,x.b,y.b)
+  EK_FIELD: _expr(sm,x.a,y.a,scalar)
+  EK_UNARY: x.a==y.a&&_expr(sm,x.b,y.b,scalar)
   EK_BINARY:
    if x.a!=y.a||x.a in BO_DIV,BO_REM: return false
    if x.a in BO_EQ,BO_NE:
     if sm.einfo[x.b].ty>T_BYTES||sm.einfo[x.c].ty>T_BYTES: return false
-   _expr(sm,x.b,y.b)&&_expr(sm,x.c,y.c)
+   _expr(sm,x.b,y.b,scalar)&&_expr(sm,x.c,y.c,scalar)
   EK_IN:
-   if x.c!=y.c||sm.einfo[x.a].ty>T_BYTES||!_expr(sm,x.a,y.a): return false
+   if x.c!=y.c||sm.einfo[x.a].ty>T_BYTES||!_expr(sm,x.a,y.a,scalar): return false
    for i..x.c:
     u=ctx.ids[x.b+i]
-    if sm.einfo[u].ty>T_BYTES||!_expr(sm,u,ctx.ids[y.b+i]): return false
+    if sm.einfo[u].ty>T_BYTES||!_expr(sm,u,ctx.ids[y.b+i],scalar): return false
    true
   EK_CALL:
-   if x.c!=0||y.c!=0||sm.einfo[a].ord_s!=0||!_expr(sm,x.a,y.a): return false
+   if x.c!=0||y.c!=0||sm.einfo[a].ord_s!=0||!_expr(sm,x.a,y.a,scalar): return false
    for i..x.ival:
     u=&ctx.cargs[x.d+i]
     v=&ctx.cargs[y.d+i]
-    if u.has_name!=v.has_name||u.name!=v.name||u.is_def!=v.is_def||!_expr(sm,u.val,v.val): return false
+    if u.has_name!=v.has_name||u.name!=v.name||u.is_def!=v.is_def||!_expr(sm,u.val,v.val,scalar): return false
    true
   _: false
 
-_if(sm const *Sema,a,b uint) bool:
+_if(sm const *Sema,a,b uint,scalar ?*mod_cache_scalar_edit.Edits) bool:
  x=&sm.ctx.ifs[a]
  y=&sm.ctx.ifs[b]
  if x.el_n!=0||y.el_n!=0||x.has_bind!=y.has_bind||x.bind!=y.bind: return false
- if x.has_bind&&(sm.if_var[a]!=sm.if_var[b]||sm.if_ty[a]!=sm.if_ty[b]): return false
- if !_expr(sm,x.cond,y.cond)||!_block(sm,x.th_s,x.th_n,y.th_s,y.th_n): return false
- _block(sm,x.eb_s,x.eb_n,y.eb_s,y.eb_n)
+ if x.has_bind&&(scalar!=none||sm.if_var[a]!=sm.if_var[b]||sm.if_ty[a]!=sm.if_ty[b]): return false
+ if !_expr(sm,x.cond,y.cond,scalar)||!_block(sm,x.th_s,x.th_n,y.th_s,y.th_n,scalar): return false
+ _block(sm,x.eb_s,x.eb_n,y.eb_s,y.eb_n,scalar)
 
-_stmt(sm const *Sema,a,b uint) bool:
+_stmt(sm const *Sema,a,b uint,scalar ?*mod_cache_scalar_edit.Edits) bool:
  x=&sm.ctx.stmts[a]
  y=&sm.ctx.stmts[b]
  if x.kind!=y.kind||x.flag!=y.flag||x.s!=y.s||x.s2!=y.s2: return false
  if !serde.eq(&sm.sinfo[a],&sm.sinfo[b]): return false
  match x.kind:
-  SK_RETURN|SK_EXPR: _expr(sm,x.a,y.a)
-  SK_DECL: x.a==NO&&y.a==NO&&_expr(sm,x.b,y.b)
+  SK_RETURN|SK_EXPR: _expr(sm,x.a,y.a,scalar)
+  SK_DECL: x.a==NO&&y.a==NO&&_expr(sm,x.b,y.b,scalar)
   SK_ASSIGN:
-   if x.b!=AO_SET||y.b!=AO_SET||sm.ctx.exprs[x.a].kind!=EK_IDENT: return false
-   _expr(sm,x.a,y.a)&&_expr(sm,x.c,y.c)
-  SK_BREAK|SK_CONT: true
-  SK_IF: _if(sm,x.a,y.a)
+   if x.b!=y.b||sm.ctx.exprs[x.a].kind!=EK_IDENT: return false
+   if x.b!=AO_SET&&(scalar==none||!(x.b in AO_ADD,AO_SUB,AO_MUL,AO_AND,AO_OR,AO_XOR,AO_SHL,AO_SHR)): return false
+   _expr(sm,x.a,y.a,scalar)&&_expr(sm,x.c,y.c,scalar)
+  SK_BREAK|SK_CONT: scalar==none
+  SK_IF: (scalar==none||x.d==0)&&_if(sm,x.a,y.a,scalar)
   SK_FOR_RANGE:
-   if x.f!=0||y.f!=0||x.filter!=NO||y.filter!=NO: return false
-   _expr(sm,x.a,y.a)&&_expr(sm,x.b,y.b)&&_block(sm,x.c,x.d,y.c,y.d)
+   if scalar!=none||x.f!=0||y.f!=0||x.filter!=NO||y.filter!=NO: return false
+   _expr(sm,x.a,y.a,scalar)&&_expr(sm,x.b,y.b,scalar)&&_block(sm,x.c,x.d,y.c,y.d,scalar)
   _: false
 
-_block(sm const *Sema,a,n,b,m uint) bool:
+_block(sm const *Sema,a,n,b,m uint,scalar ?*mod_cache_scalar_edit.Edits) bool:
  if n!=m: return false
  for i..n:
-  if !_stmt(sm,sm.ctx.ids[a+i],sm.ctx.ids[b+i]): return false
+  if !_stmt(sm,sm.ctx.ids[a+i],sm.ctx.ids[b+i],scalar): return false
+ true
+
+_scalar_signature(sm const *Sema,f const *FnInfo) bool:
+ if f.recv!=NO||f.fallible||f.ret_inf||f.cap_n!=0||!_scalar(f.ret): return false
+ if (f.decl_eff|f.inf_eff|f.type_eff)!=0: return false
+ for i in f.par_s..f.par_s+f.par_n:
+  if !_scalar(sm.fparams[i].ty): return false
  true
 
 // The checker already matched signatures, imports and unedited declarations.
 // Compare the old and new typed bodies before any backend lowers them.
-pkg same(live const *serve_inc.Live) bool:
+pkg same(live const *serve_inc.Live,edits ?*mod_cache_scalar_edit.Edits=none) bool:
  sm=&live.sm
  if !live.active||sm.ctx.errs!=0||sm.ctx.warnings.len!=0: return false
  for u in live.drop_undo.fns:
@@ -86,10 +102,13 @@ pkg same(live const *serve_inc.Live) bool:
   if b.req_n!=0||b.ens_n!=0||b.is_test||b.is_mono: return false
   if u.fid<sm.drops.fn_has_drop.len&&sm.drops.fn_has_drop[u.fid]!=0: return false
   if u.fid<sm.drops.fn_cf_n.len&&sm.drops.fn_cf_n[u.fid]!=0: return false
-  if !_block(sm,a.body_s,a.body_n,b.body_s,b.body_n): return false
+  if !_block(sm,a.body_s,a.body_n,b.body_s,b.body_n,none):
+   scalar=edits else return false
+   if !_scalar_signature(sm,&b)||!_block(sm,a.body_s,a.body_n,b.body_s,b.body_n,scalar): return false
   a.body_s=b.body_s
   a.line=b.line
   a.col=b.col
   a.rf_done=b.rf_done
   if !serde.eq(&a,&b): return false
+ if scalar=edits: return scalar.complete()
  true
