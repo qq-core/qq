@@ -3,9 +3,7 @@
 
 import argparse
 from collections import deque
-from hashlib import sha256
 from ipaddress import IPv6Address
-import json
 import os
 from pathlib import Path
 import struct
@@ -15,6 +13,7 @@ import tempfile
 from unicorn import UC_ARCH_ARM64, UC_HOOK_CODE, UC_MODE_ARM, Uc
 from unicorn import arm64_const as arm64
 
+from direct_host import verified_artifact
 from test_a64_darwin_extern_abi import read_macho
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,6 +64,10 @@ def emulate(image):
     vm.mem_map(STACK, 0x10000)
     vm.mem_map(ERRNO, 0x1000)
     vm.mem_write(ERRNO, struct.pack("<i", 4))  # Darwin EINTR
+
+    def signal(args):
+        require(args[0] == 13 and vm.mem_read(args[1], 4) == RET, "expected a return-only SIGPIPE handler")
+        return 0  # SIG_DFL
 
     def socket(args):
         require(args[:3] == (2, 2, 0), "expected an IPv4 datagram socket")
@@ -128,6 +131,9 @@ def emulate(image):
         (b"_recvmsg", receive(1, 0, peer=IPV4)),
         (b"_recvmsg", receive(1, 1, peer=IPV6, payload=b"x")),
     ))
+    # Development builds can print trap diagnostics and install a handler before main.
+    if b"_signal" in imports.values():
+        calls.appendleft((b"_signal", signal))
 
     def invoke(emu, addr, _size, _data):
         name = imports[addr]
@@ -146,7 +152,7 @@ def emulate(image):
     require(vm.reg_read(arm64.UC_ARM64_REG_PC) == stop, "Darwin UDP fixture did not return")
     status = vm.reg_read(ARGS[0])
     require(status == 0, f"Darwin UDP fixture exited {status}")
-    require(not calls, f"{len(calls)} Darwin socket calls did not run")
+    require(not calls, f"{len(calls)} Darwin calls did not run")
     require(vm.reg_read(arm64.UC_ARM64_REG_SP) == STACK_TOP, "Darwin UDP fixture did not restore the stack")
 
 
@@ -155,17 +161,15 @@ def main():
     parser.add_argument("--qq", type=Path, required=True)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="qq-darwin-udp-") as tmp:
-        binary = Path(tmp) / "udp"
-        receipt = Path(tmp) / "receipt.json"
-        subprocess.run(
-            [args.qq.resolve(), "build", "--release", "-t", "aarch64", "--verify-output",
-             "--receipt", receipt, "-o", binary, SOURCE],
-            cwd=ROOT, env=dict(os.environ, QQ_NO_CACHE="1"), check=True, timeout=60,
-        )
-        image = binary.read_bytes()
-        report = json.loads(receipt.read_bytes())
-        require(report["backend_verified"] and report["artifact_sha256"] == sha256(image).hexdigest(), "unverified Mach-O")
-        emulate(image)
+        for flags in ((), ("--release",)):
+            binary = Path(tmp) / ("release" if flags else "dev")
+            build = subprocess.run(
+                [args.qq.resolve(), "build", *flags, "-t", "aarch64", "--verify-output",
+                 "--receipt", "-", "-o", binary, SOURCE],
+                cwd=ROOT, env=dict(os.environ, QQ_NO_CACHE="1"), stdout=subprocess.PIPE, check=True, timeout=60,
+            )
+            verified_artifact(build.stdout, binary, "aarch64", bool(flags))
+            emulate(binary.read_bytes())
     print("PASS verified Darwin UDP socket ABI and datagram boundaries")
 
 
