@@ -1,0 +1,96 @@
+/// DER algorithm identifiers for TLS RSA certificate signatures and public keys.
+
+import std/_tls_der
+
+const _OID_PKCS1="\x2a\x86\x48\x86\xf7\x0d\x01\x01"
+const _OID_RSA="\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01"
+const _OID_RSA_PSS="\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a"
+const _OID_MGF1="\x2a\x86\x48\x86\xf7\x0d\x01\x01\x08"
+const _OID_SHA256="\x60\x86\x48\x01\x65\x03\x04\x02\x01"
+const _OID_SHA384="\x60\x86\x48\x01\x65\x03\x04\x02\x02"
+const _OID_SHA512="\x60\x86\x48\x01\x65\x03\x04\x02\x03"
+
+pkg enum KeyUse: rsae,pss_handshake,pss_certificate
+struct _PssProfile: size,salt uint
+
+_null_or_absent(s str,pos,end uint) bool:
+ if pos==end: return true
+ if t=_tls_der.read_tlv(s,pos,end): return t.tag==5&&t.head==t.end&&t.end==end
+ false
+
+_nullable_alg_oid(s str,t _tls_der.Tlv) ?str:
+ if t.tag!=0x30: return none
+ oid=_tls_der.read_tlv(s,t.head,t.end)?
+ if !_tls_der.valid_oid(s,oid)||!_null_or_absent(s,oid.end,t.end): return none
+ s[oid.head..oid.end]
+
+// RFC 4055 hash identifiers permit absent or NULL parameters.
+_hash_size(s str,t _tls_der.Tlv) ?uint:
+ id=_nullable_alg_oid(s,t)?
+ if id==_OID_SHA256: return 32
+ if id==_OID_SHA384: return 48
+ if id==_OID_SHA512: return 64
+ none
+
+// RFC 4055 §5 requires verifiers to accept both encodings of these identifiers.
+pkg pkcs1_size(alg str) ?uint:
+ if alg.len!=13&&alg.len!=15: return none
+ root=_tls_der.read_tlv(alg,0,alg.len)?
+ if root.end!=alg.len: return none
+ id=_nullable_alg_oid(alg,root)?
+ if id.len!=9||id[..8]!=_OID_PKCS1: return none
+ if id[8]==11: return 32
+ if id[8]==12: return 48
+ if id[8]==13: return 64
+ none
+
+_explicit(s str,pos,end uint,tag byte) ?_tls_der.Tlv:
+ field=_tls_der.read_tlv(s,pos,end)?
+ if field.tag!=tag: return none
+ value=_tls_der.read_tlv(s,field.head,field.end)?
+ if value.end!=field.end: return none
+ value
+
+// TLS SHA-2 requires both the hash and MGF1 fields. DER omits default fields.
+_pss_profile(s str,pos,end uint) ?_PssProfile:
+ params=_tls_der.read_tlv(s,pos,end)?
+ if params.tag!=0x30||params.end!=end: return none
+ hash=_explicit(s,params.head,params.end,0xa0)?
+ size=_hash_size(s,hash)?
+ mgf=_explicit(s,hash.end,params.end,0xa1)?
+ if mgf.tag!=0x30: return none
+ id=_tls_der.read_tlv(s,mgf.head,mgf.end)?
+ if !_tls_der.valid_oid(s,id)||s[id.head..id.end]!=_OID_MGF1: return none
+ inner=_tls_der.read_tlv(s,id.end,mgf.end)?
+ if inner.end!=mgf.end||_hash_size(s,inner)?!=size: return none
+ salt=20
+ if mgf.end<params.end:
+  n=_explicit(s,mgf.end,params.end,0xa2)?
+  if n.end!=params.end: return none
+  salt=_tls_der.positive_small(s,n,512)?
+  if salt==20: return none
+ _PssProfile{=size =salt}
+
+pkg pss_signature_size(s str) ?uint:
+ alg=_tls_der.read_tlv(s,0,s.len)?
+ if alg.tag!=0x30||alg.end!=s.len: return none
+ oid=_tls_der.read_tlv(s,alg.head,alg.end)?
+ if !_tls_der.valid_oid(s,oid)||s[oid.head..oid.end]!=_OID_RSA_PSS: return none
+ p=_pss_profile(s,oid.end,alg.end)?
+ if p.salt!=p.size: return none
+ p.size
+
+// RFC 9846 §4.3.3 distinguishes RSAE and PSS handshake keys. RFC 4055
+// §3.3 treats the salt in a key restriction as a lower bound.
+pkg key_matches(s str,alg _tls_der.Tlv,mode KeyUse,size uint) bool:
+ oid=_tls_der.read_tlv(s,alg.head,alg.end) else return false
+ if !_tls_der.valid_oid(s,oid): return false
+ id=s[oid.head..oid.end]
+ if id==_OID_RSA: return mode!=KeyUse.pss_handshake&&_null_or_absent(s,oid.end,alg.end)
+ if id!=_OID_RSA_PSS||mode==KeyUse.rsae: return false
+ if oid.end==alg.end: return true
+ p=_pss_profile(s,oid.end,alg.end) else return false
+ if p.size!=size: return false
+ // TLS requires identical parameter values for PSS certificate signatures.
+ if mode==KeyUse.pss_certificate: return p.salt==size
+ p.salt<=size

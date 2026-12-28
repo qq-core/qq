@@ -364,8 +364,7 @@ pkg dial_webpki_deadline(host str,port uint,bundle_path str,deadline_ns uint,
   else: fail badcert
  rm=net.deadline_remaining(deadline_ns);rm>0 else fail net
  conn=net.connect_timeout(if connect_ip.len>0: connect_ip else: host,port,rm)?
- sni=if _tls_x509.is_ip_host(host): "" else: host
- hs=_client_start_deadline(&conn,sni,tls13.GROUP_X25519,deadline_ns,true)?
+ hs=_client_start_deadline(&conn,host,tls13.GROUP_X25519,deadline_ns,true)?
  now_ms=time.unix_ms() !badtime {crypto.ct_zero_slice(hs.dk[..]);fail badcert}
  pem=_tls_client.pem_roots(host,bundle,(now_ms/1000) as int)
  auth=_ClientAuth<_tls_client.SystemRoots>{webpki=true roots=_tls_client.system_roots(pem,system_store)}

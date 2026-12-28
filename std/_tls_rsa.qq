@@ -3,16 +3,20 @@
 /// No secret operation is performed because RSA verification inputs are public.
 
 import std/sha512
-import std/crypto; import std/encoding; import std/str; import std/_tls_der; import std/_tls_x509
+import std/_tls_rsa_alg as algs
+import std/crypto
+import std/encoding
+import std/str
+import std/_tls_der
+import std/_tls_x509
 
-const _LIMBS = 128
-const _MASK32 uint = 0xffff_ffff
-const _BASE uint = 0x1_0000_0000
-const _RSA_OID = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01"
-const _DI_SHA256 = "\x30\x31\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x05\x00\x04\x20"
+const _LIMBS=128
+const _MASK32 uint=0xffff_ffff
+const _BASE uint=0x1_0000_0000
+const _DI_SHA256="\x30\x31\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x01\x05\x00\x04\x20"
 
-const _DI_SHA384 = "\x30\x41\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x02\x05\x00\x04\x30"
-const _DI_SHA512 = "\x30\x51\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x03\x05\x00\x04\x40"
+const _DI_SHA384="\x30\x41\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x02\x05\x00\x04\x30"
+const _DI_SHA512="\x30\x51\x30\x0d\x06\x09\x60\x86\x48\x01\x65\x03\x04\x02\x03\x05\x00\x04\x40"
 
 struct RsaKey:
  n uint[128]
@@ -28,19 +32,19 @@ _ge(a *uint[128],b *uint[128],n uint) bool:
 _sub(a *uint[128],b *uint[128],n uint):
  borrow=0
  for i..n:
-  sub=(*b)[i]+borrow; v=(*a)[i]
-  if v>=sub { (*a)[i]=v-sub; borrow=0 }
-  else { (*a)[i]=_BASE+v-sub; borrow=1 }
+  sub=(*b)[i]+borrow;v=(*a)[i]
+  if v>=sub { (*a)[i]=v-sub;borrow=0}
+  else { (*a)[i]=_BASE+v-sub;borrow=1}
 
 _read_be(src str,out *uint[128],n uint):
  for i..n: (*out)[i]=0
  for i..src.len:
-  rev=src.len-1-i; limb=rev>>2; shift=(rev&3)<<3
+  rev=src.len-1-i;limb=rev>>2;shift=(rev&3)<<3
   if limb<n: (*out)[limb]|=(src[i] as uint)<<shift
 
 _write_be(src *uint[128],out []byte,n uint):
  for i..n:
-  rev=n-1-i; limb=rev>>2; shift=(rev&3)<<3
+  rev=n-1-i;limb=rev>>2;shift=(rev&3)<<3
   if limb<128: out[i]=((*src)[limb]>>shift) as byte
 
 _inv32(a uint) uint:
@@ -53,7 +57,7 @@ _inv32(a uint) uint:
 _double_mod(a *uint[128],k *RsaKey):
  carry=0
  for i..k.limbs:
-  v=((*a)[i]<<1)|carry; (*a)[i]=v&_MASK32; carry=v>>32
+  v=((*a)[i]<<1)|carry;(*a)[i]=v&_MASK32;carry=v>>32
  if carry>0||_ge(a,&k.n,k.limbs): _sub(a,&k.n,k.limbs)
 
 // Reduce a shifted by one whole radix with normalized long division. The
@@ -62,20 +66,20 @@ _to_mont_words(a *uint[128],k *RsaKey):
  n=k.limbs
  digits uint[256]
  for i..n: digits[n+i]=(*a)[i]
- high=k.n[n-1]; next=k.n[n-2]; pos=n
+ high=k.n[n-1];next=k.n[n-2];pos=n
  while pos>0:
   pos-=1
   top=digits[pos+n]
   numerator=(top<<32)|digits[pos+n-1]
-  q=numerator/high; q min=_MASK32
+  q=numerator/high;q min=_MASK32
   if q==0: continue
   rem=numerator-q*high
   while rem<_BASE&&q*next>((rem<<32)|digits[pos+n-2]):
-   q-=1; rem+=high
+   q-=1;rem+=high
   carry=0
   for i..n:
    product=q*k.n[i]+carry
-   low=product&_MASK32; digit=digits[pos+i]
+   low=product&_MASK32;digit=digits[pos+i]
    digits[pos+i]=(_BASE+digit-low)&_MASK32
    carry=(product>>32)+(if digit<low: 1 else: 0)
   // The two leading divisor limbs bound any remaining overestimate to one.
@@ -83,7 +87,7 @@ _to_mont_words(a *uint[128],k *RsaKey):
    carry=0
    for i..n:
     sum=digits[pos+i]+k.n[i]+carry
-    digits[pos+i]=sum&_MASK32; carry=sum>>32
+    digits[pos+i]=sum&_MASK32;carry=sum>>32
  for i..n: (*a)[i]=digits[i]
 
 _to_mont(a *uint[128],k *RsaKey):
@@ -93,18 +97,18 @@ _to_mont(a *uint[128],k *RsaKey):
  for _..(32*k.limbs): _double_mod(a,k)
 
 _mont_mul(a *uint[128],b *uint[128],k *RsaKey) uint[128]:
- t uint[129]; n=k.limbs
+ t uint[129];n=k.limbs
  for i..n:
   carry=0
   for j..n:
    z=(*a)[j]*(*b)[i]+t[j]+carry
-   t[j]=z&_MASK32; carry=z>>32
-  t[n]+=carry; m=(t[0]*k.n0inv)&_MASK32
-  z=t[0]+m*k.n[0]; carry=z>>32
+   t[j]=z&_MASK32;carry=z>>32
+  t[n]+=carry;m=(t[0]*k.n0inv)&_MASK32
+  z=t[0]+m*k.n[0];carry=z>>32
   for j in 1..n:
    z=t[j]+m*k.n[j]+carry
-   t[j-1]=z&_MASK32; carry=z>>32
-  z=t[n]+carry; t[n-1]=z&_MASK32; t[n]=z>>32
+   t[j-1]=z&_MASK32;carry=z>>32
+  z=t[n]+carry;t[n-1]=z&_MASK32;t[n]=z>>32
  out uint[128]
  for i..n: out[i]=t[i]
  if t[n]>0||_ge(&out,&k.n,n): _sub(&out,&k.n,n)
@@ -112,28 +116,27 @@ _mont_mul(a *uint[128],b *uint[128],k *RsaKey) uint[128]:
 
 _modpow(base *uint[128],key *RsaKey) uint[128]:
  // The exponent is a public odd integer >= 3. Start at its leading one.
- _to_mont(base,key); acc=*base; p=31
+ _to_mont(base,key);acc=*base;p=31
  while p>0&&((key.exp>>p)&1)==0: p-=1
  while p>0:
-  p-=1; prev=acc; copy=acc; acc=_mont_mul(&prev,&copy,key)
-  if ((key.exp>>p)&1)!=0 { prev=acc; acc=_mont_mul(&prev,base,key) }
- ordinary uint[128]; ordinary[0]=1
+  p-=1
+  prev=acc
+  copy=acc
+  acc=_mont_mul(&prev,&copy,key)
+  if ((key.exp>>p)&1)!=0 {prev=acc;acc=_mont_mul(&prev,base,key)}
+ ordinary uint[128];ordinary[0]=1
  _mont_mul(&acc,&ordinary,key)
 
-_public_key(spki str) ?RsaKey:
+_public_key(spki str,mode algs.KeyUse=algs.KeyUse.rsae,size uint=0) ?RsaKey:
  root=_tls_der.read_tlv(spki,0,spki.len)?
  if root.tag!=0x30||root.end!=spki.len: return none
  alg=_tls_der.read_tlv(spki,root.head,root.end)?
  bits=_tls_der.read_tlv(spki,alg.end,root.end)?
  if alg.tag!=0x30||bits.tag!=3||bits.head==bits.end||spki[bits.head]!=0||bits.end!=root.end: return none
- oid=_tls_der.read_tlv(spki,alg.head,alg.end)?
- if !_tls_der.valid_oid(spki,oid)||spki[oid.head..oid.end]!=_RSA_OID: return none
- if oid.end<alg.end:
-  null=_tls_der.read_tlv(spki,oid.end,alg.end)?
-  if null.tag!=5||null.head!=null.end||null.end!=alg.end: return none
- inner=spki[bits.head+1..bits.end]; seq=_tls_der.read_tlv(inner,0,inner.len)?
+ if !algs.key_matches(spki,alg,mode,size): return none
+ inner=spki[bits.head+1..bits.end];seq=_tls_der.read_tlv(inner,0,inner.len)?
  if seq.tag!=0x30||seq.end!=inner.len: return none
- nt=_tls_der.read_tlv(inner,seq.head,seq.end)?; et=_tls_der.read_tlv(inner,nt.end,seq.end)?
+ nt=_tls_der.read_tlv(inner,seq.head,seq.end)?;et=_tls_der.read_tlv(inner,nt.end,seq.end)?
  if et.end!=seq.end: return none
  e=_tls_der.positive_small(inner,et,0xffff_ffff)?
  if e<3||e%2==0: return none
@@ -145,25 +148,25 @@ _public_key(spki str) ?RsaKey:
   start++
  nbytes=nt.end-start
  if nbytes<256||nbytes>512: return none
- limbs=(nbytes+3)>>2; k=RsaKey{limbs=limbs nbytes=nbytes exp=e}
+ limbs=(nbytes+3)>>2;k=RsaKey{limbs=limbs nbytes=nbytes exp=e}
  _read_be(inner[start..nt.end],&k.n,limbs)
  if (k.n[0]&1)==0: return none
- top=inner[start] as uint; topbits=0
- while top>0 { topbits+=1; top>>=1 }
+ top=inner[start] as uint;topbits=0
+ while top>0 {topbits+=1;top>>=1}
  k.bits=(nbytes-1)*8+topbits
  if k.bits<2048||k.bits>4096: return none
- k.n0inv=_inv32(k.n[0]); k
+ k.n0inv=_inv32(k.n[0]);k
 
 _sig_value(sig str,key *RsaKey) ?uint[128]:
  if sig.len!=key.nbytes: return none
- x uint[128]; _read_be(sig,&x,key.limbs)
+ x uint[128];_read_be(sig,&x,key.limbs)
  if _ge(&x,&key.n,key.limbs): return none
  _modpow(&x,key)
 
 _em(sig str,key *RsaKey,out []byte) bool:
  if out.len!=key.nbytes: return false
  if x=_sig_value(sig,key):
-  _write_be(&x,out,key.nbytes); true
+  _write_be(&x,out,key.nbytes);true
  else: false
 
 /// Verifies an X.509 `sha256WithRSAEncryption` certificate signature.
@@ -173,77 +176,77 @@ verify_sha256_pkcs1(tbs,signature,spki str) bool:
 
 /// Verifies an X.509 `sha384WithRSAEncryption` certificate signature.
 verify_sha384_pkcs1(tbs,signature,spki str) bool:
- digest byte[48]; h=sha512.init384(); h.update_str(tbs)
+ digest byte[48];h=sha512.init384();h.update_str(tbs)
  h.finish384(digest[..]) !badlen: return false
  _pkcs1(spki,signature,_DI_SHA384,digest[..] as str)
 
 /// Verifies an X.509 `sha512WithRSAEncryption` certificate signature.
 verify_sha512_pkcs1(tbs,signature,spki str) bool:
- digest byte[64]; h=sha512.init(); h.update_str(tbs)
+ digest byte[64];h=sha512.init();h.update_str(tbs)
  h.finish(digest[..]) !badlen: return false
  _pkcs1(spki,signature,_DI_SHA512,digest[..] as str)
 
 _pkcs1(spki,sig,prefix,digest str) bool:
  key=_public_key(spki) else return false
- em byte[512]; if !_em(sig,&key,em[..key.nbytes]): return false
+ em byte[512];if !_em(sig,&key,em[..key.nbytes]): return false
  if key.nbytes<11+prefix.len+digest.len||em[0]!=0||em[1]!=1: return false
  // RFC 8017 §9.2. The selected algorithm fixes the entire DigestInfo and padding length.
  stop=key.nbytes-prefix.len-digest.len-1
  for i in 2..stop: if em[i]!=0xff: return false
  if em[stop]!=0: return false
- p=stop+1; end=p+prefix.len
+ p=stop+1;end=p+prefix.len
  em[p..end] as str==prefix&&crypto.ct_eq_str(em[end..key.nbytes] as str,digest)
 
 // The negotiated digest width fixes both MGF1 and the required salt length.
 _sha2(msg str,out []byte) bool:
  if out.len==32:
-  h=crypto.sha256_init(); h.update_str(msg); h.finish_into(out)
+  h=crypto.sha256_init();h.update_str(msg);h.finish_into(out)
  elif out.len==48:
-  h=sha512.init384(); h.update_str(msg); h.finish384(out) !badlen: return false
+  h=sha512.init384();h.update_str(msg);h.finish384(out) !badlen: return false
  elif out.len==64:
-  h=sha512.init(); h.update_str(msg); h.finish(out) !badlen: return false
+  h=sha512.init();h.update_str(msg);h.finish(out) !badlen: return false
  else: return false
  true
 
 _mgf1(seed str,out []byte) bool:
  size=seed.len
  if size!=32&&size!=48&&size!=64: return false
- input byte[68]; digest byte[64]
+ input byte[68];digest byte[64]
  for i..size: input[i]=seed[i]
- off=0; ctr=0
+ off=0;ctr=0
  while off<out.len:
-  input[size]=(ctr>>24) as byte; input[size+1]=(ctr>>16) as byte
-  input[size+2]=(ctr>>8) as byte; input[size+3]=ctr as byte
+  input[size]=(ctr>>24) as byte;input[size+1]=(ctr>>16) as byte
+  input[size+2]=(ctr>>8) as byte;input[size+3]=ctr as byte
   if !_sha2(input[..size+4] as str,digest[..size]): return false
-  n=out.len-off; if n>size: n=size
+  n=out.len-off;if n>size: n=size
   for i..n: out[off+i]=digest[i]
-  off+=n; ctr++
+  off+=n;ctr++
  true
 
 /// Verifies TLS "rsa_pss_rsae_sha256" with a 32-byte salt.
 verify_pss_sha256(spki,msg,signature str) bool: verify_pss(spki,msg,signature,32)
 
 /// Verifies RSA-PSS using the RFC 8446 SHA-2, MGF1 and matching salt profile.
-pkg verify_pss(spki,msg,signature str,size uint) bool:
+pkg verify_pss(spki,msg,signature str,size uint,mode algs.KeyUse=algs.KeyUse.rsae) bool:
  if size!=32&&size!=48&&size!=64: return false
- key=_public_key(spki) else return false
- em byte[512]; if !_em(signature,&key,em[..key.nbytes]): return false
- em_bits=key.bits-1; em_len=(em_bits+7)>>3
+ key=_public_key(spki,mode,size) else return false
+ em byte[512];if !_em(signature,&key,em[..key.nbytes]): return false
+ em_bits=key.bits-1;em_len=(em_bits+7)>>3
  if em_len<2*size+2||em_len>key.nbytes: return false
- off=key.nbytes-em_len; db_len=em_len-size-1
+ off=key.nbytes-em_len;db_len=em_len-size-1
  for i..off: if em[i]!=0: return false
  if em[key.nbytes-1]!=0xbc: return false
  unused=(8*em_len)-em_bits
  if unused>0&&(em[off]>>(8-unused))!=0: return false
- h=em[off+db_len..key.nbytes-1]; db=em[off..off+db_len]
- mask byte[480]; if db_len>mask.len: return false
+ h=em[off+db_len..key.nbytes-1];db=em[off..off+db_len]
+ mask byte[480];if db_len>mask.len: return false
  if !_mgf1(h as str,mask[..db_len]): return false
  if unused>0: mask[0]&=(0xff>>unused)
  for i..db_len: mask[i]^=db[i]
  delimiter=db_len-size-1
  for i..delimiter: if mask[i]!=0: return false
  if mask[delimiter]!=1: return false
- input byte[136]; want byte[64]
+ input byte[136];want byte[64]
  if !_sha2(msg,input[8..8+size]): return false
  for i..size: input[8+size+i]=mask[delimiter+1+i]
  if !_sha2(input[..8+2*size] as str,want[..size]): return false
@@ -257,10 +260,9 @@ test "RSA PKCS1 certificate signature verification":
   assert(verify_sha256_pkcs1(cert.tbs,cert.signature,cert.spki))
   assert(!verify_sha256_pkcs1(cert.tbs,"\x00" as str,cert.spki))
   at=str.find(cert.spki,"\x02\x82\x01\x01\x00") else fail badcert
-  bad=str.buf_new(); bad.push(cert.spki); bad[at+4]=0x80
+  bad=str.buf_new();bad.push(cert.spki);bad[at+4]=0x80
   assert(_public_key(bad.as_str())==none)
  else: fail badcert
-
 
 test "RSA-PSS SHA-256 32-byte salt matches cryptography reference":
  spki=encoding.hex_decode("30820122300d06092a864886f70d01010105000382010f003082010a0282010100b3b792ec8725a4ee3b060bfe37854e91f784e604f9ec7bef39ca8e3416cf6ca39eaacef6425c64e5736e072226af52e061a4eb437b04625c0d275403e3c7f9238835215e7829d8bcbb04e36d92c4b0dc531b1faff4af3d5380d895509133bd110d44ec36efa3066380e66af55baaac7fb7a5c8d7207aa5058d30191cdfb23d857b856df8fa99f33cf8bfc1b399b0a3762e1fb5ce23c1164bc067bbc05d4a0845159ff8ef765deed97eadc333f4f367b64b349123d29571f5ea0f1bb0b1afac79c9a5f2798a4aec0afa88366d6dd155de34ad754990dd1f195af807f40e00eb9e9c442de3639f75d0de84015ef223a20c4e59a1b27e02437411b39e27b4912d0d0203010001")?
@@ -274,7 +276,7 @@ test "RSA-PSS SHA-256 32-byte salt matches cryptography reference":
 test "RSA-PSS public recovery matches OpenSSL for a second key":
  spki=encoding.hex_decode("30820122300d06092a864886f70d01010105000382010f003082010a0282010100eba5b78939607e223535a5f9278c33f9cd45e4120e294e254fd3128e978fc86ff9de2460d5edc3a80c55c483bb0944fe796e74d60d5ffcccdf998c1b7d4d49feddc46ceec4c16d91b4594208202e5f82bde40a7679b7ea54e26b8a3d50b67bc6ae82803fc3709da5ab4fa35ff41568c3affb16dddae589adbf070e4d374a6ec2de84d83bc990bba92eea6724a005eb50d3f9a76226332f91d0210421969f7826cabfdbe41266e754447a4308ddfd2468f4fdccb33c0f63e6d3585599574deff16e1eaad4fdeaac676776682a386bddccef8dd2c6d256e2aa042a09038e8f33087ee703371ea08e9163817021b581a3b21f925dcfdc7d9d015e777fe2abbd49790203010001")?
  sig=encoding.hex_decode("4b84e4f3fe3206f6e860e03a251a2ecc496d584fc43ae9429961f44717c9651d408057a7d0f81ed455b65aac6374730f99ad37d198e3bb341eb28690ebd3d1e50e871dfee6aa2f025f9015b551abad6ca95f0f686bd0977e93b70ba6902426cc7711dca9dd389f9d42d57237bc9e3dc3b21fd201bbeccc2262836e5bc0c7e22083725b5c019ec27f3cba9991f1b3b689bb439c16fdf0e2400a8b4849f440f21885eb5d7bddac73b06e9272fadc53b5cb1176822576b329db3bd8a057fb7a20bfd36e5a959c3104a0eb0864f702bcd61f78f297550d21d7bb47fce4502e172a2dd1c56a203e6ee3d3aff1a7b442491dc005e6e1d58da287599e7f73f588d7aee1")?
- em byte[256]; key=_public_key(spki.as_str())?; assert(_em(sig.as_str(),&key,em[..]))
+ em byte[256];key=_public_key(spki.as_str())?;assert(_em(sig.as_str(),&key,em[..]))
  want=encoding.hex_decode("07b80d9309f4fccd9023803064f121c044ada9baea74a8de116f9cfcb284d6749dd796e72a48c02730c272c118c670891e9e9775756f6b0930b0fb0c55a433efd86e1cdd2ef6cb5d74419e2ffacafb779a6c410488f22f3fc57065c97f031716b2ada4f33299bb5efc297c590cf6abcc0c9181524203475b046af11df835b8ba7650f928c472bcec38cf467188adffa87d07a9747d931dfe27da6bb6169e3dc90ca7ec74495b8eefa629637da8411ef6cd2a523b6d48c4d943e34ca7d492177a57b9a26599486e7cd707e0ba97522db2cce05aa271e8fefc292e5ceb622260d60ff0bc7b24c54a72c6c00e44c8f613f11d9fafcf1cf3c90dbfb810489a5fffbc")?
  assert(em[..] as str==want.as_str())
 

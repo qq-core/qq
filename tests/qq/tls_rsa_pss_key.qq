@@ -1,0 +1,74 @@
+import std/_tls_verify
+import std/encoding
+import std/str
+
+_public_bits() str.Buf!bad_hex uses alloc:
+ hx=str.buf_new()
+ hx.push("0382010f003082010a0282010100b7f2eeaf807ffe0ce038fdc4704d5a54af881651fdf4bf69d1cc369daeca93500eb629d3")
+ hx.push("c652922e9ddee0bbff1aba0ff6d225e5e44f048b801ad084ee68b5034b21d106c71c25d05bfb5ff08594f94740739ebd8e39")
+ hx.push("e07045a6664c9843ebfa3c0682be080416a5b078df785ae2de8b62c12fee6565e63e01e23c028345dfc0bb658d89ac634147")
+ hx.push("53fc344cb8fdb65c9c4defefb21ebe918caa3466e14eca87870197533ae99238e00870770ef1ace9052837be9fec87572a0d")
+ hx.push("c5d851d73d33c339b7c98930b5145acc5460ac415fe13977298bfda7f22503a4868036543a78bc2c5b8c4c8c083434d975a5")
+ hx.push("cb2a396a0827b1020dcdc1df3e895aadf8cdd0cb0203010001")
+ encoding.hex_decode(hx.as_str())?
+
+_signature() str.Buf!bad_hex uses alloc:
+ hx=str.buf_new()
+ hx.push("3dbe6a21666125c975e4afcaa101d028dff1230d2446a9ab8ba20e5fd7631f2ea3f2c6dc03a3230603f56a051045d5ed7a0f")
+ hx.push("58374b569d3f5e0e3029443e54c4fabbafd56363cd0ac17b7e311d8354136bbe5417c693395261637ad338b0696be2815bd7")
+ hx.push("0bd9d33ca1777ace088152b15de60fa39d55125a368be296575394cb0992e5a6e946ddcb1e37b596fb5a5db42124de6fe369")
+ hx.push("628ea5407c34e49450c348e38d28f0611420225402c979c588441f696cf3cf73ef8ff9e46f026a3b86f775f2869a85a8b3f3")
+ hx.push("555b7eef7bd01c07f8589d2150ccf62f193a2150d00dee7b01f30be1a570595dfea6ac12044c469482c435801416dd81a6eb")
+ hx.push("e8060447ad83")
+ encoding.hex_decode(hx.as_str())?
+
+_verify(prefix []str,bits,msg,digest str) bool!bad_hex uses alloc:
+ hex=str.join(prefix,"")
+ key=encoding.hex_decode(hex.as_str())?
+ key.push(bits)
+ _tls_verify.verify_certificate_verify_spki(key.as_str(),msg,digest)
+
+test "TLS CertificateVerify matches the RSA key type and PSS profile":
+ // These algorithm identifiers precede the same OpenSSL RSA public key.
+ rsae str[2]=["30820122300d06092a864886f70d0101010500",""]
+ unrestricted str[2]=["30820120300b06092a864886f70d01010a",""]
+ sha256_min20 str[2]=[
+  "30820151303c06092a864886f70d01010a302fa00f300d06096086480165030402010500a11c301a06092a864886f70d0101",
+  "08300d06096086480165030402010500",
+ ]
+ sha256_min32 str[2]=[
+  "30820156304106092a864886f70d01010a3034a00f300d06096086480165030402010500a11c301a06092a864886f70d0101",
+  "08300d06096086480165030402010500a203020120",
+ ]
+ sha256_min33 str[2]=[
+  "30820156304106092a864886f70d01010a3034a00f300d06096086480165030402010500a11c301a06092a864886f70d0101",
+  "08300d06096086480165030402010500a203020121",
+ ]
+ sha384 str[2]=[
+  "30820151303c06092a864886f70d01010a302fa00f300d06096086480165030402020500a11c301a06092a864886f70d0101",
+  "08300d06096086480165030402020500",
+ ]
+ mismatched_mgf str[2]=[
+  "30820151303c06092a864886f70d01010a302fa00f300d06096086480165030402010500a11c301a06092a864886f70d0101",
+  "08300d06096086480165030402020500",
+ ]
+ explicit_default str[2]=[
+  "30820156304106092a864886f70d01010a3034a00f300d06096086480165030402010500a11c301a06092a864886f70d0101",
+  "08300d06096086480165030402010500a203020114",
+ ]
+ sha1_defaults str[2]=["30820122300d06092a864886f70d01010a3000",""]
+ use bits=_public_bits()?
+ use sig=_signature()?
+ hash byte[48]
+ for i..48: hash[i]=i as byte
+ digest=hash[..] as str
+ use msg=str.buf_from("\x0f\x00\x01\x04\x08\x09\x01\x00")
+ msg.push(sig.as_str())
+ // The same signature is valid for both profile encodings with the matching key type.
+ for p in [unrestricted,sha256_min20,sha256_min32]:
+  assert(_verify(p[..],bits.as_str(),msg.as_str(),digest)?)
+ for p in [rsae,sha256_min33,sha384,mismatched_mgf,explicit_default,sha1_defaults]:
+  assert(!_verify(p[..],bits.as_str(),msg.as_str(),digest)?)
+ msg[5]=4
+ assert(_verify(rsae[..],bits.as_str(),msg.as_str(),digest)?)
+ assert(!_verify(sha256_min20[..],bits.as_str(),msg.as_str(),digest)?)
