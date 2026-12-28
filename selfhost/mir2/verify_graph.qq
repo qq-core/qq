@@ -91,7 +91,7 @@ _success_type(m const *Mir,b Block,table ?const *Signatures,layouts ?const *Stor
  t=b.term
  if t.kind==INVOKE:
   signatures=table else: return none
-  return verify_call.result(m,b,t.value,b.end,signatures,layouts,true,initialized,modes,id,orders)
+  return verify_call.result(m,b,t.value,b.end,signatures,layouts,true,initialized,modes,id,orders,t.result_slot)
  if t.kind==OPT_BRANCH:
   storage=layouts else: return none
   option=storage.lookup(prior_abi_type(m,b,t.value,b.end)) else: return none
@@ -123,7 +123,9 @@ pkg term(m const *Mir,b Block,id uint,initialized const []uint,modes const []byt
   w=m.blocks[e.target].init
   for j in 0..w.count:
    slot=m.init_slots[w.first+j]
-   if initialized[slot]!=id+1&&!(arm==0&&slot==result_slot):
+   if slot==result_slot&&arm==0: continue
+   // The call may write its output before returning an error.
+   if initialized[slot]!=id+1||(slot==result_slot&&t.kind==INVOKE):
     return Failure{issue=Issue.edge_init block=id at=arm}
  none
 

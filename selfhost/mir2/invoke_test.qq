@@ -190,6 +190,8 @@ test "fallible aggregate results initialize only an exact local slot on the succ
  table.define(1,[],record,fallible=true)
  use initialized=_aggregate_route(record,twin,true)
  initialized.set_init(2,[0])
+ _aggregate_failure(&initialized,&table,&layout,Issue.edge_init,0,1)
+ initialized.blocks[2].init=Span{}
  assert(verify.check_body(&initialized,&table,0,&layout)==none)
 
 test "a fallible aggregate body returns an exact captured object or a checked tag":

@@ -1,6 +1,6 @@
 import ir.*
 import types.*
-import signatures: Signatures,SHARED,MUTABLE,BY_VALUE
+import signatures: Signatures,SHARED,MUTABLE,BY_VALUE,VIEW_SHARED,VIEW_MUTABLE
 import storage: Storage
 import verify
 import verify_graph: Issue
@@ -228,3 +228,52 @@ test "a borrowed invoke keeps established locals on error but initializes the op
  assert(verify.check_body(&m,&table,0,&layout)==none)
  m.set_init(error,[slot,output])
  _reject(&m,&table,&layout,Issue.edge_init,1)
+
+test "an invoke output is disjoint from borrowed local places and views":
+ use layout=Storage{}
+ items=layout.array(U64,4) else:
+  assert(false)
+  return
+ record=layout.record([items]) else:
+  assert(false)
+  return
+ use table=signatures.new(2)
+ assert(table.define_borrows(0,[record],[MUTABLE],VOID))
+ use m=Mir{}
+ entry=m.start([])
+ output=m.slot(record)
+ other=m.slot(record)
+ out=m.root(output)
+ separate=m.root(other)
+ formal=m.arg_place(0,record)
+ _=m.add(Inst{op=ZERO x=out})
+ _=m.add(Inst{op=ZERO x=separate})
+ out_items=m.place(PLACE_FIELD,Place{root=output ty=items base=out},SourceLoc{})
+ other_items=m.place(PLACE_FIELD,Place{root=other ty=items base=separate},SourceLoc{})
+ lo=m.add(Inst{op=LIT ty=U64})
+ hi=m.add(Inst{op=LIT ty=U64 x=4})
+ out_view=m.view(VIEW_RANGE,View{root=output element=U64 base=out_items =lo =hi},_at())
+ other_view=m.view(VIEW_RANGE,View{root=other element=U64 base=other_items =lo =hi},_at())
+ yes=m.edge(1,[])
+ no=m.edge(2,[])
+ invoke=m.invoke(1,[separate],yes,no,_at(),result_slot=output,borrow_order=[0])
+ m.finish(entry,invoke)
+ ok=m.start([])
+ m.set_init(ok,[output])
+ m.finish(ok,Term{kind=RET})
+ fail_block=m.start([ERROR_TAG])
+ m.finish(fail_block,Term{kind=RET})
+ arg=m.calls[0].args.first
+ allowed=[separate,other_items,other_view]
+ overlap=[out,out_items,out_view]
+ for kind,ty in [record,items,U64]:
+  modes=if kind==2: [VIEW_SHARED,VIEW_MUTABLE] else: [SHARED,MUTABLE]
+  for mode in modes:
+   assert(table.define_borrows(1,[ty],[mode],record,fallible=true))
+   m.args[arg]=allowed[kind]
+   assert(verify.check_body(&m,&table,0,&layout)==none)
+   if kind==0:
+    m.args[arg]=formal
+    assert(verify.check_body(&m,&table,0,&layout)==none)
+   m.args[arg]=overlap[kind]
+   _reject(&m,&table,&layout,Issue.terminator,0)

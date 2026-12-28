@@ -35,7 +35,8 @@ _borrow_root(m const *Mir,b Block,id,limit,ty uint,mode byte) ?BorrowRoot:
 
 // A sorted permutation of borrowed operands proves coverage and root disjointness in one pass.
 _borrows(m const *Mir,b Block,c Call,limit uint,table const *Signatures,s Signature,
- initialized const []uint,caller_modes const []byte,block,count uint,orders ?const *Orders) bool:
+ initialized const []uint,caller_modes const []byte,block,count uint,orders ?const *Orders,output_slot ?uint) bool:
+ output=if slot=output_slot: slot else: ~0
  w=c.borrows
  if w.count!=count||!span_within(w.first,w.count,m.args.len): return false
  prev_root=0
@@ -56,7 +57,7 @@ _borrows(m const *Mir,b Block,c Call,limit uint,table const *Signatures,s Signat
   if p.formal:
    parent=caller_modes[p.root]
    if parent==BY_VALUE||(can_write(mode)&&!can_write(parent)): return false
-  elif initialized[p.root]!=block+1: return false
+  elif p.root==output||initialized[p.root]!=block+1: return false
   same=j!=0&&p.formal==prev_formal&&p.root==prev_root
   if j!=0&&(prev_formal&&!p.formal||(p.formal==prev_formal&&p.root < prev_root)): return false
   if same:
@@ -78,7 +79,7 @@ _borrows(m const *Mir,b Block,c Call,limit uint,table const *Signatures,s Signat
  used_fact==(c.borrow_fact!=none)
 
 pkg result(m const *Mir,b Block,record,limit uint,table const *Signatures,layouts ?const *Storage,
- fallible bool,initialized const []uint,caller_modes const []byte,block uint,orders ?const *Orders) ?uint:
+ fallible bool,initialized const []uint,caller_modes const []byte,block uint,orders ?const *Orders,output_slot ?uint=none) ?uint:
  if record>=m.calls.len: return none
  c=m.calls[record]
  s=table.lookup_call(c.callee) else: return none
@@ -92,7 +93,7 @@ pkg result(m const *Mir,b Block,record,limit uint,table const *Signatures,layout
    ty=prior_abi_type(m,b,m.args[a.first+i],limit)
    if ty==VOID||ty!=table.param_types[formal]: return none
   else: borrowed+=1
- if !_borrows(m,b,c,limit,table,s,initialized,caller_modes,block,borrowed,orders): return none
+ if !_borrows(m,b,c,limit,table,s,initialized,caller_modes,block,borrowed,orders,output_slot): return none
  s.result
 
 pkg reference(v Inst,table ?const *Signatures,layouts ?const *Storage) bool:
