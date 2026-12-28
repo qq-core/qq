@@ -207,6 +207,14 @@ _lock_attempt() i32 uses alloc io:
  io.println(f"{outcome} {(os.now_ns()-start)/1_000_000}")
  0
 
+_maintenance() bool uses alloc io:
+ path="qq-maintenance.sqlite"
+ writes=[sqlite.Command{sql="PRAGMA incremental_vacuum(3)"},sqlite.Command{sql="INSERT INTO marker VALUES(1)"}]
+ sqlite.transaction(path,writes) !_: return false
+ // The duplicate insert must roll back the second vacuum.
+ sqlite.transaction(path,writes) !step_failed: return true !_: return false
+ false
+
 main() i32 uses alloc io:
  if os.argc()>1: return _lock_attempt()
  args=[sqlite.Param.text("café\x00tea"),sqlite.Param.integer(-4294967297),sqlite.Param.null]
@@ -230,6 +238,7 @@ main() i32 uses alloc io:
  if !_storage(): return 10
  if !_rebind(): return 54
  if !_integer_read(): return 57
+ if !_maintenance(): return 58
  if !_repeat_failure("CREATE TABLE qq_dup(n)",true): return 55
  if !_repeat_failure("INSERT INTO qq_item VALUES ('Eve', 1)",false): return 56
  if !_empty_results(): return 46

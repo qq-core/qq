@@ -53,6 +53,32 @@ def verify_database(project, storage):
             expect_rows(db, "SELECT * FROM qq_data", [(b"\x01\x00\xff\x7f", b"", -3.125, "after")])
 
 
+def seed_maintenance(project):
+    with closing(sqlite3.connect(project / "qq-maintenance.sqlite", isolation_level=None)) as db:
+        for sql in (
+            "PRAGMA page_size=4096",
+            "PRAGMA auto_vacuum=INCREMENTAL",
+            "CREATE TABLE marker(n INTEGER PRIMARY KEY)",
+            "CREATE TABLE payload(data BLOB)",
+            "INSERT INTO payload VALUES(zeroblob(65536))",
+            "DELETE FROM payload",
+        ):
+            db.execute(sql)
+        expect_rows(db, "PRAGMA auto_vacuum", [(2,)])
+        pages, = db.execute("PRAGMA freelist_count").fetchone()
+        if pages < 6:
+            raise AssertionError(("too few free pages for two vacuum attempts", pages))
+        return pages
+
+
+def check_maintenance(project, pages):
+    path = (project / "qq-maintenance.sqlite").as_uri()
+    with closing(sqlite3.connect(path + "?mode=ro", uri=True)) as db:
+        expect_rows(db, "PRAGMA integrity_check", [("ok",)])
+        expect_rows(db, "PRAGMA freelist_count", [(pages - 3,)])
+        expect_rows(db, "SELECT n FROM marker", [(1,)])
+
+
 def check_private_handles(qq, project, env):
     probe = project / "src" / "probe.qq"
     blob = ('rows=sqlite.query(":memory:",sqlite.Command{sql="SELECT zeroblob(1)"}) !_: return 1\n'
@@ -251,6 +277,8 @@ def check(qq: Path, seed: Path | None = None, cc: str | None = None):
             for target, (executable, config) in builds.items():
                 workdir = root / target
                 workdir.mkdir(exist_ok=True)
+                if name == "boundaries":
+                    free_pages = seed_maintenance(workdir)
                 result = run([executable], workdir, env=config)
                 if name == "demo":
                     if EXPECTED not in result.stdout:
@@ -263,6 +291,7 @@ def check(qq: Path, seed: Path | None = None, cc: str | None = None):
                 else:
                     if (workdir / "attached.sqlite").exists():
                         raise AssertionError("unexpected attached database")
+                    check_maintenance(workdir, free_pages)
                     check_lock_wait(executable, workdir, config)
                 verify_database(workdir, name == "boundaries")
         check_template(qq, compilers, root, env)

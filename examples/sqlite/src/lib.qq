@@ -203,7 +203,9 @@ _writes(db *sqlite3,writes const []Command) !Error uses io mem:
   // SQLite classifies COMMIT, ROLLBACK and SAVEPOINT as read-only.
   if _readonly(stmt)!=0||_columns(stmt)!=0: fail wrong_mode
   while true:
-   if _step(stmt)!=_DONE: fail step_failed
+   // A maintenance write can yield progress without exposing a result column.
+   while _next(stmt)?:
+    if _columns(stmt)!=0: fail wrong_mode
    i++
    if i==writes.len||writes[i].sql!=sql: break
    if i==start+1&&!_repeatable(sql): break
