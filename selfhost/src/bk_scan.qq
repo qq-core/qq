@@ -81,11 +81,14 @@ pkg widen(sm *Sema,fid uint,enabled,align bool) ?ScanMark uses alloc mem:
  zero=typed.integer(sm,0,T_U64);step=typed.integer(sm,8,T_U64)
  one=typed.integer(sm,0x0101010101010101,T_U64);init_one=_word_local(sm,6,one);ones=typed.local(sm,6,T_U64,"")
  shift=typed.integer(sm,7,T_U64);high=typed.binary(sm,BO_SHL,ones,shift,T_U64)
- init=sm.ctx.ids[start];room=idx;lp=sm.ctx.stmts[tail]
+ init=sm.ctx.ids[start];room=idx
+ loop_at=sm.ctx.stmts[tail].b;loop_body=sm.ctx.stmts[tail].c
  if !rev:
   init=_word_local(sm,2,zero)
-  room=typed.binary(sm,BO_SUB,lp.b,idx,T_U64)
-  lp.a=idx;tail=typed.stmt(sm,lp,sm.sinfo[tail])
+  room=typed.binary(sm,BO_SUB,loop_at,idx,T_U64)
+  file=sm.ctx.stmts[tail].file;line=sm.ctx.stmts[tail].line;col=sm.ctx.stmts[tail].col
+  info=sm.sinfo[tail]
+  tail=typed.stmt(sm,Stmt{kind=SK_FOR_RANGE filter=NO a=idx b=loop_at c=loop_body d=1 =file =line =col},info)
  c=typed.cast(sm,ch,T_U64);pattern=typed.binary(sm,BO_MUL,c,ones,T_U64);pat=_word_local(sm,3,pattern)
  ptr=sm.add_typed_expr(Expr{kind=EK_FIELD a=src s="ptr"},ExprInfo{ty=mark.types rk=RK_SLICE_PTR iface_impl=NO})
  p=typed.cast(sm,ptr,T_U64);base=_word_local(sm,5,p);base_id=typed.local(sm,5,T_U64,"")
@@ -109,9 +112,9 @@ pkg widen(sm *Sema,fid uint,enabled,align bool) ?ScanMark uses alloc mem:
   edge=typed.binary(sm,BO_ADD,base_id,idx,T_U64)
   mask=typed.binary(sm,BO_AND,edge,shift,T_U64)
   mis=typed.binary(sm,BO_NE,mask,zero,T_BOOL);peel=typed.binary(sm,BO_LAND,enough,mis,T_BOOL)
-  pair=lp.b
+  pair=loop_at
   if !rev:
-   pair=sm.ctx.ids.len;hit=sm.ctx.ids[lp.c];sm.ctx.ids.push(hit)
+   pair=sm.ctx.ids.len;hit=sm.ctx.ids[loop_body];sm.ctx.ids.push(hit)
    inc=typed.stmt(sm,Stmt{kind=SK_INCDEC a=idx flag=true},empty);sm.ctx.ids.push(inc)
   prefix=typed.stmt(sm,Stmt{kind=SK_WHILE a=peel b=pair c=2},empty)
  sm.fns[fid].body_s=sm.ctx.ids.len;sm.fns[fid].body_n=if align: 8 else: 7;sm.fns[fid].nlocals=7
