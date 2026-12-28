@@ -198,6 +198,8 @@ def record(work, info, cohort, mode, query, cache, rounds, batch):
             }
         pending.append(row)
         print(f"{mode} {query} {cache} {i + 1}/{rounds}", flush=True)
+    if pending:
+        isolation.validate_windows(done + pending, siblings)
     return dest, done, pending
 
 
@@ -210,8 +212,8 @@ def read_rounds(path, cohort, programs, cache_pages):
                 row = read_round(line, path, index, cohort, programs)
                 for entry in row["samples"]:
                     validate_sample(entry, row["mode"], row["cache"], cache_pages)
-                list(isolation.round_windows(row["samples"], siblings))
                 rows.append(row)
+        isolation.validate_windows(rows, siblings)
     return rows
 
 

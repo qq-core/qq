@@ -47,21 +47,7 @@ def assess(data):
         raise ValueError("Unexpected counters without saved sibling CPUs")
     rows = [dict(index=number, samples=[dict(s, name=f"{s['binary']} {s['mode']}") for s in batch])
             for number, batch in groupby(samples, key=lambda sample: sample["round"])]
-    verdict = isolation.assess(rows, host)
-    previous_end, previous = 0, {}
-    for sample in samples:
-        evidence = sample.get("sibling_counters")
-        if evidence is None:
-            continue
-        start, *_, end = evidence["window_ns"]
-        if start < previous_end:
-            raise ValueError("Sibling counter snapshots overlap across hash samples")
-        previous_end = end
-        for cpu, (busy0, runtime0, busy1, runtime1) in evidence["counters"].items():
-            if cpu in previous and (busy0 < previous[cpu][0] or runtime0 < previous[cpu][1]):
-                raise ValueError(f"Sibling counters decreased between hash samples on CPU {cpu}")
-            previous[cpu] = busy1, runtime1
-    return verdict
+    return isolation.assess(rows, host)
 
 
 def require_qualified(verdict, label):

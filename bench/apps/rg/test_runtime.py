@@ -128,7 +128,8 @@ class RuntimeTest(unittest.TestCase):
             observed = [json.loads(row) for row in rows]
             for row in observed:
                 for i, entry in enumerate(row["samples"]):
-                    points = [i * 2_000_000 + t for t in (0, 1, 2, 1_000_002, 1_000_003, 1_000_004)]
+                    offset = (row["index"] * len(programs) + i) * 2_000_000
+                    points = [offset + t for t in (0, 1, 2, 1_000_002, 1_000_003, 1_000_004)]
                     entry["sibling_counters"] = dict(window_ns=points,
                                                      counters=dict.fromkeys(("28", "29"), [100, 200, 100, 200]))
             write_rows(work / "runs/byte-literal-warm.jsonl", observed)
@@ -137,6 +138,22 @@ class RuntimeTest(unittest.TestCase):
             self.assertIn("Passed the sibling CPU counter checks", stdout.getvalue())
             summary = json.loads(summary_path.read_bytes())
             self.assertEqual(summary["cpu_isolation"]["byte-literal-warm"]["status"], "qualified")
+
+            samples = work / "runs/byte-literal-warm.jsonl"
+            end_of_first = observed[0]["samples"][-1]["sibling_counters"]
+            start_of_second = observed[1]["samples"][0]["sibling_counters"]
+            first_points = start_of_second["window_ns"]
+            start_of_second["window_ns"] = end_of_first["window_ns"]
+            write_rows(samples, observed)
+            saved_summary = summary_path.read_bytes()
+            with self.assertRaisesRegex(ValueError, "overlap between samples"):
+                read_rounds(samples, cohort, programs, pages)
+            with patch("run.verify"), redirect_stdout(io.StringIO()) as stdout:
+                with self.assertRaisesRegex(ValueError, "overlap between samples"):
+                    report(args, require_isolation=True)
+            self.assertEqual(summary_path.read_bytes(), saved_summary)
+            self.assertEqual(stdout.getvalue(), "")
+            start_of_second["window_ns"] = first_points
 
             first = observed[0]
             with patch("run.verify"):

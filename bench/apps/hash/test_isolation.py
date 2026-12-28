@@ -51,11 +51,11 @@ class CountersTest(unittest.TestCase):
     def test_saved_counter_windows_cannot_overlap_or_restart_between_rounds(self):
         rows = self.make_rows()
         rows[2]["sibling_counters"] = window(1)
-        with self.assertRaisesRegex(ValueError, "overlap across hash samples"):
+        with self.assertRaisesRegex(ValueError, "overlap between samples"):
             self.verdict(rows)
         rows[1]["sibling_counters"] = window(1, runtime=1)
         rows[2]["sibling_counters"] = window(2)
-        with self.assertRaisesRegex(ValueError, "decreased between hash samples"):
+        with self.assertRaisesRegex(ValueError, "decreased between samples on CPU 16"):
             self.verdict(rows)
 
     def test_single_window_and_missing_counters_disqualify(self):

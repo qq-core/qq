@@ -110,19 +110,30 @@ def deltas(evidence, cpus, ns):
     return out
 
 
-def round_windows(samples, cpus):
-    previous_end = 0
-    for sample in samples:
-        evidence = sample.get("sibling_counters")
-        if evidence is None:
-            yield sample, None
-            continue
-        window = deltas(evidence, cpus, sample["ns"])
-        points = evidence["window_ns"]
-        if points[0] < previous_end:
-            raise ValueError("Sibling counter snapshots overlap within a round")
-        previous_end = points[-1]
-        yield sample, window
+def sample_windows(rows, cpus):
+    previous_end, previous_counters = 0, None
+    for row in rows:
+        for sample in row["samples"]:
+            evidence = sample.get("sibling_counters")
+            if evidence is None:
+                yield row, sample, None
+                continue
+            window = deltas(evidence, cpus, sample["ns"])
+            points, counters = evidence["window_ns"], evidence["counters"]
+            if points[0] < previous_end:
+                raise ValueError("Sibling counter snapshots overlap between samples")
+            if previous_counters is not None:
+                for cpu, values in counters.items():
+                    before = previous_counters[cpu]
+                    if values[0] < before[2] or values[1] < before[3]:
+                        raise ValueError(f"Sibling counters decreased between samples on CPU {cpu}")
+            previous_end, previous_counters = points[-1], counters
+            yield row, sample, window
+
+
+def validate_windows(rows, cpus):
+    for _ in sample_windows(rows, cpus):
+        pass
 
 
 def over_limit(counters, ns, ticks, percent):
@@ -145,21 +156,20 @@ def assess(rows, host):
         return dict(result, status="qualified", reason="The saved topology reports no other threads on these cores")
     ticks = host["clock_ticks"]
     missing, samples_over, totals, elapsed = [], [], {}, {}
-    for row in rows:
-        for sample, window in round_windows(row["samples"], cpus):
-            name, ns = sample["name"], sample["ns"]
-            locator = dict(round=row["index"] + 1, program=name)
-            if window is None:
-                missing.append(locator)
-                continue
-            bad = over_limit(window, ns, ticks, SAMPLE_PERCENT)
-            if bad:
-                samples_over.append(dict(locator, cpus=bad))
-            elapsed[name] = elapsed.get(name, 0) + ns
-            total = totals.setdefault(name, dict.fromkeys(cpus, (0, 0)))
-            for cpu, (busy, runtime) in window.items():
-                old_busy, old_runtime = total[cpu]
-                total[cpu] = (old_busy + busy, old_runtime + runtime)
+    for row, sample, window in sample_windows(rows, cpus):
+        name, ns = sample["name"], sample["ns"]
+        locator = dict(round=row["index"] + 1, program=name)
+        if window is None:
+            missing.append(locator)
+            continue
+        bad = over_limit(window, ns, ticks, SAMPLE_PERCENT)
+        if bad:
+            samples_over.append(dict(locator, cpus=bad))
+        elapsed[name] = elapsed.get(name, 0) + ns
+        total = totals.setdefault(name, dict.fromkeys(cpus, (0, 0)))
+        for cpu, (busy, runtime) in window.items():
+            old_busy, old_runtime = total[cpu]
+            total[cpu] = (old_busy + busy, old_runtime + runtime)
     if missing:
         return dict(result, status="diagnostic", reason="Sibling counters are unavailable for some samples",
                     unavailable_samples=missing, samples_over_limit=samples_over)
