@@ -3,10 +3,11 @@
 import a64_gen.*; import ast.*; import tys.*
 
 /// Returns `0` (none), `1` (direct TCO), or `2` (additive-accumulator TCO).
-plan_tco(g *AGen, fid uint) uint:
+plan_tco(g *AGen,fid uint,frame_temp bool) uint:
  f = g.sm.fns[fid]
  if f.recv != NO || f.fallible || f.req_n != 0 || f.ens_n != 0 || f.ret_lid != NO || f.par_n > 8: return 0
- if f.ret==T_VOID||(g.leaf_mask&4096)!=0: return 0
+ // Indirect calls can need a frame without keeping a temporary live across a tail call.
+ if f.ret==T_VOID||frame_temp: return 0
  bk_tco.plan(g.sm,fid,&g.loc_nopin,f.nlocals,g.n_saved<10)
 
 _store_call_args_loop(g *AGen, call_eid uint):
