@@ -479,8 +479,10 @@ def main():
         for regs in (0, 1, 2, 8):
             output = run(driver, src, regs)
             checks = output.count("return 1;"), output.count("return 2;")
-            if checks != (34, 21):
-                raise ValueError(f"expected 34 bounds checks and 21 division checks, got {checks}")
+            # With eight registers byte_scan reuses the preceding checked load.
+            expected_checks = (33 if regs == 8 else 34, 21)
+            if checks != expected_checks:
+                raise ValueError(f"{regs} registers expected bounds and division checks {expected_checks}, got {checks}")
             c.write_text(output + body)
             run("clang", "-O2", "-std=c11", "-fsanitize=undefined", "-fno-sanitize-recover=all",
                 c, "-o", exe)
