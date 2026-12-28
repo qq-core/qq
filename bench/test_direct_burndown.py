@@ -156,8 +156,9 @@ def reports(work):
         raise AssertionError
 
     source.write_text('test "actual": assert(f"{"test"}"=="test")\n'
+                      'test "byte": assert(f"{\\"\x01\\"}"=="\x01")\n'
                       '// test "comment"\ntest r"two\nraw": assert(true)\n', encoding="utf-8")
-    if tracker.declared_tests(source) != {"actual": 1, "two\nraw": 1}:
+    if tracker.declared_tests(source) != {"actual": 1, "byte": 1, "two\nraw": 1}:
         raise AssertionError
 
 

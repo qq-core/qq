@@ -73,7 +73,8 @@ def _after_format(text, i):
                 quote = 0
             i += 1
         elif quote:
-            if c == quote:
+            # As in the lexer, 1 denotes an escaped delimiter. Only \" closes it.
+            if quote != 1 and c == quote:
                 quote = 0
         elif not depth:
             if c in b'"\r\n':
