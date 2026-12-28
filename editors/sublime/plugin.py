@@ -9,6 +9,19 @@ _client = None
 _adapter = None
 
 
+def _refresh_schema():
+    # Debugger can build the project schema before other packages register.
+    try:
+        from Debugger.modules.dap.schema import generate_lsp_json_schema
+    except ImportError:
+        return
+    try:
+        generate_lsp_json_schema()
+    except Exception as error:
+        # Other adapters also contribute snippets to this schema.
+        print("qq could not refresh the Debugger schema", error)
+
+
 def plugin_loaded():
     global _client, _adapter
 
@@ -68,6 +81,7 @@ def plugin_loaded():
 
     # Debugger registers subclasses at definition time.
     _adapter = QqAdapter.get("qq")
+    _refresh_schema()
 
 
 def plugin_unloaded():
@@ -79,3 +93,4 @@ def plugin_unloaded():
             del registry.registered_types["qq"]
         if _adapter in registry.registered:
             registry.registered.remove(_adapter)
+            _refresh_schema()
