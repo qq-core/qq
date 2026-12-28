@@ -124,12 +124,28 @@ pkg Names.read(pkt const []byte,off uint,name *Buf,question str="") uint!bad_dns
  remaining-=name.len
  p
 
+// The wire name tells us how far into the packet we must reconstruct label starts.
+_pointer_target(pkt const []byte,off uint) ?uint:
+ if off>=pkt.len: return none
+ span=pkt.len-off;span min=MAX_NAME_LEN
+ end=off+span
+ while off<end:
+  n=pkt[off] as uint
+  if n>=0xc0:
+   if pkt.len-off<2: return none
+   return ((n&0x3f)<<8)|(pkt[off+1] as uint)
+  if n==0||n>MAX_LABEL_LEN||n>=end-off: return none
+  off+=1+n
+ none
+
 pkg decode_name(pkt const []byte,off uint,out *Buf) uint!bad_dns uses alloc:
- local byte[LOCAL_BYTES];extra=vec.new<byte>()
- n=names(if off>12: off else: 0,0,local[..],&extra)
- if off>12: n._scan(pkt,off)
+ local byte[LOCAL_BYTES];extra=vec.new<byte>();n=Names{}
+ if off>12:
+  if target=_pointer_target(pkt,off):
+   n=names(off,0,local[..],&extra)
+   n._scan(pkt,off,target)
  saved=out.len
- n._walk(pkt,off,pkt.len,out) !bad_dns {out.truncate(saved);fail bad_dns}
+ n._walk(pkt,off,pkt.len,out,false) !bad_dns {out.truncate(saved);fail bad_dns}
 
 pkg decode_name_uncompressed(pkt const []byte,off,limit uint,out *Buf) uint!bad_dns uses alloc:
  if off>limit||limit>pkt.len: fail bad_dns
@@ -278,19 +294,22 @@ pkg can_copy_rdata(rtype,rclass uint,data const []byte) bool uses alloc:
  true
 
 // Reconstruct the label starts for a standalone name lookup in a full packet.
-Names._scan(pkt const []byte,limit uint) uses alloc:
+Names._scan(pkt const []byte,limit,target uint) uses alloc:
  if pkt.len < 12||limit > pkt.len: return
  qd=read_u16_be(pkt,4)
  rem=read_u16_be(pkt,6)+read_u16_be(pkt,8)+read_u16_be(pkt,10)
  if qd+rem>MAX_RECORDS: return
+ // Include the whole question or record that holds the target. Its name can
+ // depend on other label starts from that same record.
+ stop=target+1;stop min=limit
  off=12
  for _..qd:
-  if off>=limit||off>=0x4000: return
+  if off>=stop: return
   p=_walk(pkt,off,limit) !bad_dns: return
   if p > pkt.len||pkt.len - p < 4: return
   off=p+4
  for _..rem:
-  if off>=limit||off>=0x4000: return
+  if off>=stop: return
   p=_walk(pkt,off,limit) !bad_dns: return
   if p > pkt.len||pkt.len - p < 10: return
   rtype=read_u16_be(pkt,p)

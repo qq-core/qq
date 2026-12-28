@@ -138,6 +138,10 @@ test "DNS label boundaries survive the local bitmap cutoff and the last 14-bit o
   w.u16_be(0xc000|off);w.u16_be(1);w.u16_be(1);w.u32_be(60);w.u16_be(4);w.u32_be(0)
   m=dns.decode(w.as_str())?
   assert(m.answers[2].name_str()=="\\001z\\000")
+  standalone=str.buf_new()
+  assert(dns.decode_name(w.as_str(),off,&standalone)?==off+5&&standalone.as_str()==m.answers[1].name_str())
+  standalone.clear()
+  assert(dns.decode_name(w.as_str(),off+19,&standalone)?==off+21&&standalone.as_str()==m.answers[2].name_str())
   if off < 16383:
    bad=str.buf_from(w.as_str())
    bytes.write_u16_be(bad[..],off+19,0xc001+off)
