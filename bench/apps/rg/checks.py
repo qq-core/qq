@@ -92,7 +92,10 @@ def check_coverage(work, programs, tiers, *, workers=None):
 
 def check_ignore_case(root, programs, name, sample, modes=("byte", "repo")):
     for mode in modes:
-        expected = fixtures.canonical({path.encode(): 1 if mode == "byte" else hit for path, hit in sample.items()})
+        counts = sample if mode == "repo" else {
+            path: 1 for path in sample if not any(part.startswith(".") for part in Path(path).parts)
+        }
+        expected = fixtures.canonical({path.encode(): hit for path, hit in counts.items()})
         for program in REPO:
             if program in programs:
                 for workers in (1, 4):
@@ -236,10 +239,33 @@ def check_ignore_rules(folder, programs):
         return check_ignore_case(root, programs, "ignore_rules", sample, modes=("repo",))
 
 
+def check_hidden_rules(folder, programs):
+    # Hidden entries need explicit allowances, including children of an allowed directory.
+    sample = {
+        "visible": 1, "plain-denied": 0, ".allow": 1, ".untouched": 0, ".higher-denied": 0,
+        ".allow-dir/main.c": 1, ".allow-dir/.hidden": 0,
+        ".allow-dir/.allow-nested": 1, ".deny-dir/main.c": 0,
+        ".deny-dir/.reachable-if-open": 0, ".prio-dir/main.c": 1,
+    }
+    with TemporaryDirectory(dir=folder) as scratch:
+        root = Path(scratch)
+        (root / ".git").mkdir()
+        (root / ".gitignore").write_bytes(
+            b"plain-denied\n!.allow\n!.allow-dir/\n!.higher-denied\n!.deny-dir/.reachable-if-open\n.prio-dir/\n"
+        )
+        (root / ".ignore").write_bytes(b".higher-denied\n!.prio-dir/\n")
+        for name in sample:
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"spin_lock\n")
+        (root / ".allow-dir/.gitignore").write_bytes(b"!.allow-nested\n")
+        return check_ignore_case(root, programs, "hidden_rules", sample)
+
+
 def check(folder, programs):
     sample = fixtures.controls(folder)
     ignore_controls = check_git_exclude(folder, programs) + check_git_boundaries(folder, programs)
-    ignore_controls += check_ignore_rules(folder, programs)
+    ignore_controls += check_ignore_rules(folder, programs) + check_hidden_rules(folder, programs)
     # Upstream rg can print results before seeing a late NUL. The local apps
     # withhold a file's count until they know that all its blocks are text.
     late = folder / "wide/late"

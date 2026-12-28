@@ -39,10 +39,10 @@ Rules._prepend(rules vec.Vec<Rule>,base uint) uses alloc sync:
  group=par.shared(_Group{=rules parent base})
  old=opt.replace(&head,group)
 
-pkg Rules.ignored(full,leaf str,dir bool) bool:
+pkg Rules.visible(full,leaf str,dir,hidden bool) bool:
  // Scan nearest rules first. Higher-priority sources can override them.
  link=opt.as_ref(&head)
- best=0;skip=false
+ best=0;show=!hidden
  while handle=link:
   group=handle.as_ref()
   // Git rules stop at the nearest repository. Plain ignore rules keep walking.
@@ -59,10 +59,10 @@ pkg Rules.ignored(full,leaf str,dir bool) bool:
     .path_glob: glob.match_path(r.pattern,target)
     .leaf_glob: glob.is_match(r.pattern,target)
    if hit:
-    best=r.priority;skip=!r.allow
-    if best==_RG_IGNORE: return skip
+    best=r.priority;show=r.allow
+    if best==_RG_IGNORE: return show
   link=opt.as_ref(&group.parent)
- skip
+ show
 
 // Read only the first metadata line, accepting either LF or CRLF.
 _git_line(file str) ?str.Buf uses io alloc:

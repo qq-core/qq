@@ -333,11 +333,13 @@ Worker.directory(folder Folder,block bytes,pike *WideMatch,q const *Query)!io us
  files=str.buf_new()
  count=0
  for name,kind in entries:
-  if name.len==0||name[0]=='.': continue
+  if name.len==0: continue
+  hidden=name[0]=='.'
+  if hidden&&!repo: continue
   path.truncate(base)
   path.push(name)
   k=if kind==fs.PK_OTHER: fs.path_kind(path) else: kind
-  if repo&&folder.rules.ignored(path,name,k==fs.PK_DIR): continue
+  if repo&&!folder.rules.visible(path,name,k==fs.PK_DIR,hidden): continue
   if k==fs.PK_DIR:
    children.push(Job.Directory(Folder{name=str.buf_from(path) rules=folder.rules.clone()}))
    if children.len>=8: publish(&children)
