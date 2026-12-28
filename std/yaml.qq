@@ -154,8 +154,11 @@ _P._anchor_span(flow_key bool=false) (uint,uint)!bad_yaml:
  st=pos;pos=yi.anchor_end(src,st,flow_key)
  if pos==st {fail bad_yaml};(st,pos - st)
 _P._start_anchor(d *Doc,aidx ?uint) uint!bad_yaml uses alloc:
- if aidx!=none {fail bad_yaml};pos++;st,ln=_anchor_span()?;off,nlen=d._intern(src[st..st+ln])
- h=map.siphash13(anchor_seed,anchor_seed^0x646f_7261_6e64_6f6d,src[st..st+ln])|1
+ if aidx!=none: fail bad_yaml
+ pos++;st,ln=_anchor_span()?
+ if pos<src.len&&src[pos] in '[','{': fail bad_yaml
+ name=src[st..st+ln];off,nlen=d._intern(name)
+ h=map.siphash13(anchor_seed,anchor_seed^0x646f_7261_6e64_6f6d,name)|1
  head=anchor_heads.get(h) ??0;idx=anchors.len;anchors.push(_Anchor{=off len=nlen next=head})
  anchor_heads.set(h,idx+1);idx
 _P._end_anchor(aidx ?uint,nid uint) {if idx=aidx {anchors[idx].node=nid;anchors[idx].done=true}}
@@ -250,7 +253,10 @@ _P._flow(d *Doc,depth uint,aidx ?uint=none,implicit_pair bool=false,key_start ui
  c=src[pos]
  if c=='&':
   kst=if key_start==0: pos else: key_start;idx=_start_anchor(d,aidx)?
-  _flow_ws()?;return _flow(d,depth,idx,implicit_pair,kst)?
+  _flow_ws()?
+  if pos<src.len&&src[pos] in ',',']','}':
+   id=d._new_node(Kind.null)?;_end_anchor(idx,id);return id
+  return _flow(d,depth,idx,implicit_pair,kst)?
  if c=='*':
   if implicit_pair&&yi.flow_alias_colon(src,pos):
    kst=if key_start==0: pos else: key_start;id=_resolve_alias(d,none,depth,.flow_key)?;n=d._nodes[id]

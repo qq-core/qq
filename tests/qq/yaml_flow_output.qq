@@ -322,3 +322,35 @@ test "YAML explicit empty flow entries preserve the key and value":
  for invalid in ["{?}","[?]","{? ]","[? }","{,}","[, x]","{? , \"\": x}","[? &key ]"]:
   rejected=false;_=yaml.parse(invalid) !bad_yaml {rejected=true}
   assert(rejected)
+
+test "YAML flow anchors bind omitted values and preserve their delimiters":
+ d=yaml.parse("[&n 7, &n, *n, {x: &v, y: *v, z: &end}, a: &p, b: *p, &closing]")?
+ assert(d.len(d.root())==7&&d.as_int(d.get_path("0") ??999)==7)
+ for path in ["1","2","3.x","3.y","3.z","4.a","5.b","6"]:
+  id=d.get_path(path) else trap()
+  assert(d.kind(id)==yaml.Kind.null)
+ nested=yaml.parse("x: [&n # empty\r\n  , *n, &m # nested\r\n  [keep], *m]")?
+ for path in ["x.0","x.1"]:
+  id=nested.get_path(path) else trap()
+  assert(nested.kind(id)==yaml.Kind.null)
+ assert(nested.as_str(nested.get_path("x.2.0") ??999)=="keep")
+ assert(nested.as_str(nested.get_path("x.3.0") ??999)=="keep")
+ for src in ["[&n # at EOF","[&n}","{x: &n]","[&, *n]","[&a &b, *a]",
+  "[&a 1, &b *a]","[*a, &a]","x: [&n # empty\n\t  , *n]"]:
+  rejected=false;_=yaml.parse(src) !bad_yaml {rejected=true}
+  assert(rejected)
+
+test "YAML anchors require separation before flow collections":
+ for src in ["&a[]","k: &a[]","- &a{}","[&a[]]","[&a{}]","{k: &a[1], r: *a}"]:
+  _=yaml.parse(src) !bad_yaml: continue
+  trap()
+
+test "YAML anchor separation preserves content and literal names":
+ root=yaml.parse("&a []")?
+ assert(root.kind(root.root())==.seq)
+ d=yaml.parse("k: [&a\t[1], *a, &b # comment\r\n \t{n: 2}, *b]\nempty: &c#\"q\"\ncopy: *c#\"q\"")?
+ assert(d.as_int(d.get_path("k.1.0")??999)==1)
+ assert(d.as_int(d.get_path("k.3.n")??999)==2)
+ for k in ["empty","copy"]:
+  n=d.get_path(k) else: trap()
+  assert(d.kind(n)==.null)
