@@ -2,7 +2,7 @@
 /// 1) Alias-safe 4B/8B LE/BE `StoreCombine` (`try_emit_store_combine`)
 /// 2) Zero-spill `str`/`bytes`/`slice` pair extraction for `EK_SLICE` & same-view `EK_CAST` (`load_str_pair_fast`)
 /// 3) Forward and reverse SSE2 byte search (`try_inline_idx_byte`)
-/// 4) Zero-spill scalar `EK_CATCH` fast path (`try_fast_catch`)
+/// 4) Narrow scalar stores from pinned integer registers (`store_source`)
 /// 5) Fused SIB `EK_INDEX` / `EK_FIELD(EK_INDEX)` scalar loads (`try_emit_idx_load_off`)
 /// 6) 3-address `LEA` fusion (`try_lea_bin`, `try_emit_bin_to_reg`) & direct field `inc/dec` (`try_field_incdec`)
 
@@ -127,18 +127,7 @@ try_inline_idx_byte(g *XGen, eid, dst uint, br_none bool) bool uses alloc mem:
  emit_zero_fp(g, r_dst, 16); g.a.patch_here(j_dn)
  fp_addr(g, RAX, r_dst); emit_expr_acts(g, eid); true
 
-// --- 4. Zero-spill scalar `EK_CATCH` (`expr !_: fallback`) ---
-try_fast_catch(g *XGen, ex Expr, ei ExprInfo) bool uses alloc mem:
- if g.clean.len != 0 || ei.fallible || ei.r4 != 0 || ex.c != 1: return false
- rty = g.sm.einfo[ex.a].ty
- if rty == T_VOID || !is_scalar(g.sm, rty): return false
- ca = g.sm.ctx.carms[ex.b]
- if ca.tag_n != 0 || ca.bind.len > 0: return false
- x64_expr.emit_val(g, ex.a, 0)
- g.a.mov_rr32(RDX, RDX); g.a.test_(RDX, RDX); j_ok = g.a.jcc_rel32(CC_E)
- x64_stmt.emit_block_val(g, ca.b_s, ca.b_n, VAL_RAX, rty)
- g.a.patch_here(j_ok); true
-
+// --- 4. Narrow scalar stores ---
 // A store consumes only the low bits. Keep narrowing in the store itself
 // unless an intermediate cast has already discarded some of those bits.
 pkg store_source(g *XGen, eid, tt uint) uint:

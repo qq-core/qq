@@ -81,11 +81,11 @@ emit_default_ret(g *XGen) uses alloc mem:
   else { ld_sret(g, R10); emit_zero(g, g.sm.ty_size(f.ret)); ld_sret(g, RAX) }
  if f.fallible { g.a.mov_ri64(RDX, 0) }; emit_epilog(g)
 
+// Callers zero-extend the error tag. Only its low word must survive cleanup.
 emit_fail_rdx(g *XGen) uses alloc mem:
- if g.clean.len == 0 { g.a.mov_rr32(RDX, RDX); emit_epilog(g); return }
- es = alloc_tmp(g, 8, 8); st64_fp(g, RDX, es)
- emit_cleanups(g, 0)
- ld64_fp(g, RDX, es); g.a.mov_rr32(RDX, RDX)
+ if g.clean.len!=0:
+  es=alloc_tmp(g,4,4);st_fp_scalar(g,RDX,es,tys.T_U32)
+  emit_cleanups(g,0);ld_fp_scalar(g,RDX,es,tys.T_U32)
  emit_epilog(g)
 
 emit_cleanups(g *XGen, base uint, skip_lid uint = NO) uses alloc mem:
@@ -454,7 +454,7 @@ _emit_for_iter(g *XGen, st Stmt, si tys.StmtInfo):
 
 emit_if_val(g *XGen, id, rslot, rty uint) uses alloc mem:
  if rslot == 0 && rty == tys.T_VOID && (x64_cmov.try_emit_cmov_stmt(g, id) || x64_simd_enc.try_fp_clamp_if(g, id)): return
- if rslot == VAL_RAX && x64_cmov.try_emit_cmov(g, id, rty, RAX): return
+ if !g.a.symbols&&rslot==VAL_RAX&&x64_cmov.try_emit_cmov(g,id,rty,RAX): return
  d = g.sm.ctx.ifs[id]; use ends = vec.new<uint>(); m = g.tcur; has_tail = d.el_n > 0 || d.eb_n > 0 || rslot == VAL_RAX
  if !d.has_bind:
   b0 = g.brs.len; x64_opt.emit_br_list(g, d.cond, false)

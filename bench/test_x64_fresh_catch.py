@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check x86-64 aggregate catches that exit before the new local is initialized."""
+"""Check x86-64 catch results, aggregate initialization and cleanup."""
 
 from __future__ import annotations
 
@@ -82,7 +82,29 @@ cleanup(ok bool) uint uses state:
  p = open_handle(ok) !_: return 7
  p.n
 
+probe(m uint) uint!late|short|missing:
+ if m==1: fail short
+ if m==2: fail late
+ if m==3: fail missing
+ 37
+
+select_code(m uint) uint:
+ probe(m) catch {short|late: 41 missing: 53}
+
+clear(n *uint):
+ *n+=1
+ _=probe(3)
+
+grouped(m uint,n *uint) uint!missing:
+ defer clear(n)
+ probe(m) catch {short|late as tag: {defer clear(n);tag.len}}?
+
 main() int uses io state:
+ for m,want in [37,5,4,71]:
+  n=0
+  assert(select_code(m)==(if m==0: 37 elif m==3: 53 else: 41))
+  result=grouped(m,&n) catch {missing: 71}
+  assert(result==want&&n==(if m==1||m==2: 2 else: 1))
  assert(repeat() == 148)
  assert(reassign(false) == 83 && reassign(true) == 85)
  a = rescue(0) !_: Packet{head=97}
@@ -106,6 +128,10 @@ def check_shape(objdump: str, exe: Path) -> None:
                                   text=True, timeout=10)
     parts = re.split(r"^[0-9a-f]+ <([^>]+)>:\s*$", asm, flags=re.M)
     functions = dict(zip(parts[1::2], parts[2::2]))
+    # A scalar catch needs neither a saved error tag nor a saved result across its tag comparisons.
+    stores = re.findall(r"\bmov\w*\s+%[er][ad]x,\s*[-\w]*\(%r[bs]p\)", functions["select_code"])
+    if stores:
+        raise AssertionError(("select_code frame stores", stores))
     # Cleared record widths are loaded into ECX for the runtime clear.
     for caller, callee, size, want in (
         ("repeat", "make", 80, 0),
@@ -116,9 +142,11 @@ def check_shape(objdump: str, exe: Path) -> None:
         ("cleanup", "open_handle", 72, 1),
     ):
         start, found, _ = functions[caller].partition(f"<{callee}>")
-        assert found, caller
+        if not found:
+            raise AssertionError((caller, callee, "call missing"))
         count = len(re.findall(rf"\bmovl?\s+\$(?:{size}|{size:#x}),\s*%ecx\b", start))
-        assert count == want, (caller, count, want)
+        if count != want:
+            raise AssertionError((caller, count, want))
 
 
 def main() -> int:
@@ -141,8 +169,11 @@ def main() -> int:
             subprocess.run([args.qq.resolve(), "build", "-t", "x86_64-linux", "-g",
                             "--strict-borrows", "--verify-output", "--receipt", receipt,
                             *flags, "-o", exe, src], cwd=ROOT, env=env, check=True, timeout=60)
-            assert json.loads(receipt.read_text())["backend_verified"]
-            assert subprocess.check_output([exe], timeout=10) == EXPECTED
+            if not json.loads(receipt.read_text())["backend_verified"]:
+                raise AssertionError("missing verified-output result")
+            output = subprocess.check_output([exe], timeout=10)
+            if output != EXPECTED:
+                raise AssertionError(output)
             check_shape(objdump, exe)
     print("PASS x86-64 fresh catch results, cleanup and code shape")
     return 0

@@ -160,7 +160,7 @@ pkg emit_slice(g *XGen,eid uint,ex Expr,ty,dst uint) uses alloc mem:
   elif esz!=0: g.a.add(RDX,RCX)
  fp_addr(g,RAX,d);g.a.store(RAX,0,RDX,8);g.a.store(RAX,8,R8,8)
 
-_emit_catch_bind(g *XGen,ai,es uint) uses alloc mem:
+_emit_catch_bind(g *XGen,ai uint) uses alloc mem:
  if g.sm.ctx.carms[ai].bind.len==0||ai>=g.sm.carm_var.len||g.sm.carm_var[ai]==NO: return
  off=g.loc_off[g.sm.carm_var[ai]];cs=g.sm.carm_es[ai];cn=g.sm.carm_en[ai]
  if cn==1:
@@ -170,7 +170,7 @@ _emit_catch_bind(g *XGen,ai,es uint) uses alloc mem:
  unk=intern_ro(g,"unknown");fp_addr(g,RAX,off);x64_rt_linux.lea_ro(&g.a,RCX,unk);g.a.mov_ri64(R8,7)
  g.a.store(RAX,0,RCX,8);g.a.store(RAX,8,R8,8)
  if cn==0: return
- ld64_fp(g,RDX,es);end_b=g.brs.len
+ end_b=g.brs.len
  for j..cn:
   s=g.sm.strs[cs+j];g.a.mov_ri64(RCX,pool.fnv1a_32(s));g.a.cmp(RDX,RCX);j_no=g.a.jcc_rel32(CC_NE)
   ro=intern_ro(g,s);fp_addr(g,RAX,off);x64_rt_linux.lea_ro(&g.a,RCX,ro);g.a.mov_ri64(R8,s.len)
@@ -202,33 +202,32 @@ pkg try_emit_fresh_catch(g *XGen,eid,lid uint) bool uses alloc mem:
 
 pkg emit_catch(g *XGen,ex Expr,ei tys.ExprInfo,dst uint,preclear bool=true) uses alloc mem:
  ii=g.sm.einfo[ex.a];if !ii.fallible {x64_expr.emit_val(g,ex.a,dst);return}
- if x64_inl.try_inline_catch(g,ex,ei)||x64_opt3.try_fast_catch(g,ex,ei): return
+ if x64_inl.try_inline_catch(g,ex,ei): return
  rty=ii.ty;sc=is_scalar(g.sm,rty)
- vs=if rty==tys.T_VOID: 0 elif !sc&&dst!=0: dst else: alloc_tmp_ty(g,rty)
- if preclear&&vs!=0: emit_zero_fp(g,vs,g.sm.ty_size(rty))
+ vs=if rty==tys.T_VOID: 0 elif sc: VAL_RAX elif dst!=0: dst else: alloc_tmp_ty(g,rty)
+ if preclear&&!sc&&vs!=0: emit_zero_fp(g,vs,g.sm.ty_size(rty))
  x64_expr.emit_val(g,ex.a,if sc: 0 else: vs);g.a.mov_rr32(RDX,RDX)
- es=alloc_tmp(g,8,8);st64_fp(g,RDX,es)
- if rty!=tys.T_VOID&&sc: st_fp_scalar(g,RAX,vs,rty)
+ // Dispatch preserves the tag in EDX until an arm matches. Clear it after the arm and its cleanups.
  g.a.test_(RDX,RDX);j_ok=g.a.jcc_rel32(CC_E)
  dones=vec.new<uint>();has_w=false;avs=if ei.r4==0: vs else: 0;arty=if ei.r4==0: rty else: tys.T_VOID
  for i..ex.c:
   ai=ex.b+i;ca=g.sm.ctx.carms[ai];has_w=ca.tag_n==0;j_nx=NO
   if !has_w:
-   ld64_fp(g,RDX,es);hb=dones.len
+   hb=dones.len
    for j..ca.tag_n:
     g.a.mov_ri64(RCX,g.sm.ctx.catch_hash(ca,j));g.a.cmp(RDX,RCX)
     if j+1 < ca.tag_n: dones.push(g.a.jcc_rel32(CC_E)) else: j_nx=g.a.jcc_rel32(CC_NE)
    for j in hb..dones.len {g.a.patch_here(dones[j])};dones.len=hb
-  _emit_catch_bind(g,ai,es)
-  g.a.mov_ri64(RAX,0);st64_fp(g,RAX,es)
-  x64_stmt.emit_block_val(g,ca.b_s,ca.b_n,avs,arty);dones.push(g.a.jmp_rel32())
-  if has_w {break};g.a.patch_here(j_nx)
+  _emit_catch_bind(g,ai)
+  x64_stmt.emit_block_val(g,ca.b_s,ca.b_n,avs,arty)
+  if ei.fallible&&!ex.flag: g.a.mov_ri64(RDX,0)
+  if has_w: break
+  dones.push(g.a.jmp_rel32());g.a.patch_here(j_nx)
  if !has_w:
-  if ex.flag&&g.cur_fn!=NO&&g.sm.fns[g.cur_fn].fallible {ld64_fp(g,RDX,es);x64_stmt.emit_fail_rdx(g)}
+  if ex.flag&&g.cur_fn!=NO&&g.sm.fns[g.cur_fn].fallible: x64_stmt.emit_fail_rdx(g)
   elif !ei.fallible: call_trap(g,0x11)
  g.a.patch_here(j_ok);for i..dones.len {g.a.patch_here(dones[i])};dones.close()
- if rty!=tys.T_VOID {if sc: ld_fp_scalar(g,RAX,vs,rty) else: fp_addr(g,RAX,vs)}
- if ei.fallible&&!ex.flag: ld64_fp(g,RDX,es)
+ if rty!=tys.T_VOID&&!sc: fp_addr(g,RAX,vs)
 
 pkg emit_coalesce(g *XGen,ex Expr,ty,dst uint) uses alloc mem:
  if !g.sm.is_opt(g.sm.einfo[ex.a].ty) {x64_expr.emit_val(g,ex.a,dst);return}
