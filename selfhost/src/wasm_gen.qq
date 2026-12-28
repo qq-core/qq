@@ -44,8 +44,10 @@ begin_loop(g *WGen) uses alloc { op(&g.b, LOOP); op(&g.b, VOID); g.depth++ }
 begin_if(g *WGen, bt uint) uses alloc { op(&g.b, IF); op(&g.b, bt); g.depth++ }
 end_blk(g *WGen) uses alloc { op(&g.b, END); g.depth-- }
 call_trap(g *WGen, code uint) uses alloc { if g.imp_trap != NO { i32c_u(&g.b, code); call(&g.b, g.imp_trap) }; op(&g.b, UNREACHABLE) }
-call_rt(g *WGen, rt uint) uses alloc { g.has_call = true; call(&g.b, g.rt_imp[rt]) }
-call_fn(g *WGen, fid uint) uses alloc { g.has_call = true; call(&g.b, g.fn_base + g.fn_slot[fid]) }
+// A callee that uses the linear-memory stack needs a published caller frame.
+call_framed(g *WGen,idx uint) uses alloc {g.has_call=true;call(&g.b,idx)}
+call_rt(g *WGen,rt uint) uses alloc {call_framed(g,g.rt_imp[rt])}
+call_fn(g *WGen,fid uint) uses alloc {call_framed(g,g.fn_base+g.fn_slot[fid])}
 emit_epilog_ret(g *WGen) uses alloc { rs = g.b.len; lget(&g.b, g.psp_loc); gset(&g.b, GLOB_SP); g.ret_s.push(rs); g.ret_e.push(g.b.len); g.ret_d.push(g.depth); op(&g.b, RET); g.last_ret_pos = g.b.len }
 emit_copy_n(g *WGen, n uint) uses alloc:
  if n == 0 { op(&g.b, DROP); op(&g.b, DROP) }

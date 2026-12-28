@@ -1,7 +1,16 @@
 import std/crypto
 import std/signal
 
+_known_answer() bool:
+ state u32[8]=[0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]
+ block byte[64]
+ block[0]='a';block[1]='b';block[2]='c';block[3]=0x80;block[63]=24
+ trust: sha256_block(state.ptr,block.ptr)
+ (state[0]==0xba7816bf&&state[1]==0x8f01cfea&&state[2]==0x414140de&&state[3]==0x5dae2223&&
+  state[4]==0xb00361a3&&state[5]==0x96177a9c&&state[6]==0xb410ff61&&state[7]==0xf20015ad)
+
 main() int uses io mem sync:
- digest = crypto.sha256_bytes("abc")
- if signal.take() != 0: return 1
- digest[0] as int
+ digest=crypto.sha256_bytes("abc")
+ if signal.take()!=0: return 1
+ if !_known_answer(): return 2
+ if digest[0]==0xba: 0 else: 3

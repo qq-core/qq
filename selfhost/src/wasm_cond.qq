@@ -420,7 +420,9 @@ pkg emit_bi(g *WGen, ex Expr, rty, bid, cty, dst uint) uses alloc mem:
   call_trap(g,0x1f)
   return
  if emit_sync_bi(g, ex, bid): return
- if bid == BI_SHA256_BLOCK { _ev(g, ex, 0, NO); emit_wrap(g); _ev(g, ex, 1, NO); emit_wrap(g); call(&g.b, g.sha256_fn); return }
+ if bid==BI_SHA256_BLOCK:
+  _ev(g,ex,0,NO);emit_wrap(g);_ev(g,ex,1,NO);emit_wrap(g)
+  call_framed(g,g.sha256_fn);return
  if bid == BI_UMULH { _ev(g, ex, 0, T_U64); _ev(g, ex, 1, T_U64); call(&g.b, g.umulh_fn); return }
  if bid == BI_DROP_VAL:
   if cty != NO { cf = g.sm.fns[cty]; if has_sret_ty(g.sm, cf.ret) { td = alloc_tmp_ty(g, cf.ret); fp_addr(g, td) }; _ev(g, ex, 0, NO); call_fn(g, cty); if is_scalar(g.sm, cf.ret) && cf.ret != T_VOID: wasm_enc.op(&g.b, DROP) }

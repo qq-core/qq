@@ -218,21 +218,20 @@ def check_partial_signals(temp: str, compiler: Path, cc: str) -> None:
 def check_wasm_signal(selfhost: Path, tmp: Path) -> None:
     source = ROOT / "tests/qq/signal_sha256_wasm.qq"
     execute = shutil.which("node") is not None
-    command = [str(selfhost), "run" if execute else "build", "-t", "wasm32"]
+    for profile, flags in (("dev", []), ("release", ["--release"])):
+        command = [str(selfhost), "run" if execute else "build", *flags, "-t", "wasm32"]
+        if not execute:
+            command += ["--verify-output", "-o", str(tmp / f"signal_sha256_{profile}.wasm")]
+        result = subprocess.run([*command, str(source)], cwd=ROOT,
+                                env={**os.environ, "QQ_STD": str(ROOT / "std")},
+                                capture_output=True, text=True, timeout=30)
+        if result.returncode or (execute and (result.stdout or result.stderr)):
+            raise RuntimeError(f"Wasm {profile} signal and digest fixture expected exit 0, "
+                               f"got {result.returncode}\n{result.stdout}{result.stderr}")
+        if execute:
+            print(f"PASS Wasm {profile} signal state and SHA-256 runtime result")
     if not execute:
-        command += ["-o", str(tmp / "signal_sha256_wasm.wasm")]
-    result = subprocess.run([*command, str(source)], cwd=ROOT,
-                            env={**os.environ, "QQ_STD": str(ROOT / "std")},
-                            capture_output=True, text=True, timeout=30)
-    # The fixture returns the first digest byte for abc after checking the empty signal state.
-    expected = 186 if execute else 0
-    if result.returncode != expected or (execute and (result.stdout or result.stderr)):
-        raise RuntimeError(f"Wasm signal fixture expected exit {expected}, got {result.returncode}\n"
-                           f"{result.stdout}{result.stderr}")
-    if execute:
-        print("PASS Wasm signal state and SHA-256 runtime result")
-    else:
-        print("SKIP Wasm signal execution requires Node. Build passed.")
+        print("SKIP Wasm signal execution requires Node. Both verified builds passed.")
 
 
 def main() -> int:
