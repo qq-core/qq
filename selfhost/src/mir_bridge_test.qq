@@ -3,7 +3,7 @@ import verify_x64_decode.*
 
 // Address-taken functions survive ordinary source inlining. Each check
 // distinguishes successful bridge emission from a silent direct fallback.
-_build(src str,count ?uint,release bool=true) str.Buf uses alloc mem io:
+_build(src str,count ?uint,release bool=true,same_image bool=false) str.Buf uses alloc mem io:
  use ctx=ast.ctx_new()
  ctx.files.push(ast.File{path="bridge.qq" =src})
  tokens=lex.lex_vec(&ctx,0,src)
@@ -14,14 +14,14 @@ _build(src str,count ?uint,release bool=true) str.Buf uses alloc mem io:
  use saved=str.buf_new()
  n=0
  fallback=(count??0)==0
- if fallback:
+ if fallback||same_image:
   use direct=x64_gen.emit_linux_ex(&sm,sm.main_fn,release,false,false)
   assert(direct.ok)
   saved.push(direct.data.as_str())
  use selected=mir_bridge_layout.emit_linux(&sm,sm.main_fn,release,false,false,mc=&n)
  assert(selected.ok&&n==(count??n))
  assert(receipt.verify_bytes("x86_64-linux",selected.data.as_str()).ok)
- if fallback&&n==0: assert(saved.as_str()==selected.data.as_str())
+ if same_image||(fallback&&n==0): assert(saved.as_str()==selected.data.as_str())
  selected.data.take()
 
 _check(src str,count uint,traps bool=false) uses alloc mem io:
@@ -263,6 +263,32 @@ main() int uses io:
  f fn(str,*uint) ?byte=read
  pos=0
  (f(arg(1),&pos)??0) as int
+",0)
+
+test "MIR selects all six unsigned register comparisons with identical output":
+ use data=_build(r"cmp_eq(a,b uint) bool: a==b
+cmp_ne(a,b uint) bool: a!=b
+cmp_lt(a,b uint) bool: a<b
+cmp_le(a,b uint) bool: a<=b
+cmp_gt(a,b uint) bool: a>b
+cmp_ge(a,b uint) bool: a>=b
+main() int uses io:
+ eq fn(uint,uint) bool=cmp_eq
+ ne fn(uint,uint) bool=cmp_ne
+ lt fn(uint,uint) bool=cmp_lt
+ le fn(uint,uint) bool=cmp_le
+ gt fn(uint,uint) bool=cmp_gt
+ ge fn(uint,uint) bool=cmp_ge
+ a=0-arg(1).len
+ b=arg(2).len
+ x=(eq(a,b) as int)+(ne(a,b) as int)+(lt(a,b) as int)
+ y=(le(a,b) as int)+(gt(a,b) as int)+(ge(a,b) as int)
+ x+y
+",6,same_image=true)
+ _check(r"cmp_lt(a,b int) bool: a<b
+main() int uses io:
+ lt fn(int,int) bool=cmp_lt
+ lt(0-(arg(1).len as int),arg(2).len as int) as int
 ",0)
 
 test "MIR keeps incoming registers through a short-circuit comparison chain":
