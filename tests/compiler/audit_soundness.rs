@@ -220,6 +220,13 @@ f() uses alloc:
 #[test]
 fn c4_container_view_and_noncopy_soundness() {
     let dir = TempDir::new("audit_c4");
+    accepts(&dir, "user_map_entry_one_type_argument", "
+struct Map<T>: value T
+Map<T>.entry() T: value
+read() uint:
+ b=Map<uint>{7}
+ b.entry()
+");
     rejects_any(&dir, "map_clone_composite_view_uaf", "
 import std/map
 import std/str

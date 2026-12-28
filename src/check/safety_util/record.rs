@@ -9,7 +9,8 @@ impl Checker<'_> {
         let si = &self.types.structs[sig.recv?.0 as usize];
         if si.module != sig.module { return None; }
         let (orig_m, orig_name, args) = si.generic_origin.as_ref()?;
-        (orig_name == "Map" && args.len() == 2 && std_short_name(self.mod_meta(), *orig_m) == Some("map")).then_some(args[1])
+        let [_, value] = args.as_slice() else { return None };
+        (orig_name == "Map" && std_short_name(self.mod_meta(), *orig_m) == Some("map")).then_some(*value)
     }
 }
 
@@ -55,7 +56,10 @@ pub(super) fn contains_ptr(types: &TypeArena, ty: TyId, seen: &mut Vec<TyId>, sd
         }
         Ty::Enum(e) => {
             seen.push(ty);
-            sdk.is_some_and(|ck| ck.explicit_close(ty)) || types.enums[e.0 as usize].variants.iter().any(|v| v.fields.iter().any(|(_, ft, _)| contains_ptr(types, *ft, seen, sdk)))
+            sdk.is_some_and(|ck| ck.explicit_close(ty))
+                || types.enums[e.0 as usize].variants.iter().any(|v| {
+                    v.fields.iter().any(|(_, ft, _)| contains_ptr(types, *ft, seen, sdk))
+                })
         }
         _ => false,
     }
