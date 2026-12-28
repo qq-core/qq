@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime, timezone
+from functools import partial
 import gzip
 from hashlib import sha256
 import json
@@ -16,6 +17,7 @@ from tempfile import mkdtemp
 
 from build import LABEL, ROOT, digest, fingerprints, tool, verify_reference_receipts
 from apps.flagship import check_compiler, order, parse_build_json
+from apps.http import sibling_activity
 from apps.http.qq_release import verify_build_receipt
 from apps.runtime import capture_runtime
 from check import PROFILES, bodies, require, response_bytes, workload
@@ -223,6 +225,8 @@ def verify_rows(out, cfg, manifest, jobs, *, full, pause=None):
         require(("established_window" in row) == ("window_ms" in cfg), "measurement window setting changed")
         for k, v in calculated.items():
             require(row[k] == v, (index, k, row[k], v))
+    for _ in sibling_activity.verify_windows(cfg, records):
+        pass
     return records
 
 
@@ -250,6 +254,8 @@ def main():
     parser.add_argument("--requests", type=int, default=100_000)
     parser.add_argument("--window-ms", type=int, nargs=2, metavar=("START", "END"),
                         help="also verify and report an established-connection interval in milliseconds")
+    parser.add_argument("--record-sibling-counters", action="store_true",
+                        help="record unused hardware thread activity around each Linux load command")
     parser.add_argument("--rounds", type=int, help="default to complete balanced blocks of at least nine rounds")
     parser.add_argument("--smoke", action="store_true", help="one short validation round")
     parser.add_argument("--comparison", action="store_true",
@@ -263,6 +269,7 @@ def main():
     active_window = out / "window-active.json"
     require(not active_window.exists(), "interrupted measurement window, keep this run and start a new cohort")
     saved = read_settings(out) if args.resume else None
+    record_siblings = args.record_sibling_counters or (saved is not None and sibling_activity.CLOCK_TICKS in saved)
     window_ms = args.window_ms if args.window_ms is not None or saved is None else saved.get("window_ms")
     window_args = {}
     if window_ms is not None:
@@ -306,12 +313,19 @@ def main():
     payloads = [bodies(round_tasks, args.profile) for round_tasks in tasks]
     cases = list(zip(tasks, payloads, strict=True))
     runtime = capture_runtime(runtime_programs(build, names, oha), extra_variables=RUNTIME_VARIABLES)
-    settings = dict(hardware=hardware(args.server_cpus, args.load_cpus), build=digest(build / "build.json"),
+    hw = hardware(args.server_cpus, args.load_cpus)
+    settings = dict(hardware=hw, build=digest(build / "build.json"),
                     oha=tool(oha), runtime=runtime, client_usage=True, load_workers=load_workers,
                     rounds=args.rounds, requests=args.requests, connections=connections,
                     workers=workers, smoke=args.smoke, profile=args.profile,
                     control_requests=sum(map(len, tasks)),
                     inputs=[sha256(data).hexdigest() for data in payloads], **window_args)
+    sibling_cpus = {}
+    if record_siblings:
+        settings[sibling_activity.CLOCK_TICKS] = os.sysconf("SC_CLK_TCK")
+        _, groups = sibling_activity.configuration(settings)
+        sibling_cpus = {n: sibling_activity.monitored(groups, args.server_cpus[:n], args.load_cpus) for n in workers}
+    guarded = bool(window_args) or record_siblings
     if window_args:
         require(settings["oha"]["version"] == WINDOW_CLIENT, f"measurement windows require {WINDOW_CLIENT}")
     if args.resume:
@@ -324,6 +338,8 @@ def main():
         save(out / "settings.json", settings)
         for i, data in enumerate(payloads):
             inputs(out, i).write_bytes(data)
+    if record_siblings:
+        os.sched_setaffinity(0, set(args.server_cpus + args.load_cpus))
     jobs = list(schedule(names, connections, workers, args.rounds))
     done = verify_rows(out, settings, manifest, jobs, full=False, pause=args.pause_file)
     measure = build / "measure"
@@ -350,22 +366,25 @@ def main():
             check_batch_runtime(programs, runtime, hashes)
             raw = raw_file(out, index)
             pending = raw.with_suffix(".pending")
-            if args.resume and not window_args:
+            if args.resume and not guarded:
                 # A stop before the journal append can leave a published CSV for this slot.
                 retain_unrecorded(raw)
             start = datetime.now(timezone.utc).isoformat()
-            if window_args:
-                # A failed admission must not be retried as part of this cohort.
+            if guarded:
+                # A failed observed batch must not be retried in this cohort.
                 with active_window.open("x") as active:
                     print(json.dumps(dict(id=job, index=index, started=start)), file=active)
+            capture_args = dict(window_args)
+            if idle := sibling_cpus.get(n):
+                capture_args["observe_client"] = partial(sibling_activity.observe, cpus=idle)
             try:
                 row = sample(measure, build / name, args.server_cpus[:n], oha, args.load_cpus, load_workers,
-                             tasks[r], body, c, args.requests, pending, **window_args)
+                             tasks[r], body, c, args.requests, pending, **capture_args)
                 check_batch_runtime(programs, runtime, hashes)
                 require(digest(body) == settings["inputs"][r], "load inputs changed")
                 pending.replace(raw)
             except BaseException as exc:
-                if not window_args:
+                if not guarded:
                     try:
                         retain_unrecorded(raw)
                     except OSError as retain_error:
@@ -374,7 +393,7 @@ def main():
             row.update(id=job, started=start, binary_sha256=hashes[name], input_sha256=settings["inputs"][r])
             stream.write(json.dumps(row) + "\n")
             stream.flush()
-            if window_args:
+            if guarded:
                 active_window.unlink()
             print(index+1, job, f'{row["rps"]:.0f} req/s', flush=True)
     print("Replaying every CSV before finalization", flush=True)

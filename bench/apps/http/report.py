@@ -12,6 +12,7 @@ from check import require
 from load import PERCENTILES, RSS, WINDOW_MIN_STARTS
 from run import (block_size, checkpoint, load_worker_count, raw_file, read, read_settings, schedule, seal, verify,
                  verify_controls, verify_rows)
+from apps.http import sibling_activity
 from apps.runtime import validate_runtime
 
 PEAK_RSS = ("vmhwm_kib", "peak_kib")
@@ -308,6 +309,8 @@ def main():
     parser.add_argument("--after-first-replies", action="store_true",
                         help="show p99.9 of full latencies for requests starting at or after the latest completion "
                              "of a request with recorded connection setup, including replies during batch drain")
+    parser.add_argument("--require-isolation", action="store_true",
+                        help="require a balanced full comparison with verified sibling observations")
     parser.add_argument("--pause-file", type=Path)
     args = parser.parse_args()
     build, out = args.build, args.out
@@ -322,6 +325,10 @@ def main():
                 "HTTP comparisons require at least nine rounds of 100,000 requests")
     verify(build, manifest)
     names = list(manifest["arms"])
+    if args.require_isolation:
+        require(not cfg["smoke"] and len(names) > 1 and cfg["rounds"] % block_size(names) == 0,
+                "sibling admission requires a balanced full HTTP comparison")
+        require(sibling_activity.configuration(cfg) is not None, "run has no HTTP sibling observations")
     if "runtime" in cfg:
         validate_runtime(cfg["runtime"], (*names, "measure", "oha"))
     jobs = list(schedule(names, cfg["connections"], cfg["workers"], cfg["rounds"]))
@@ -329,6 +336,15 @@ def main():
     require(final == seal(out, len(jobs)), "completion record mismatch")
     controls = verify_controls(out, names, cfg["workers"])
     rows = verify_rows(out, cfg, manifest, jobs, full=True, pause=args.pause_file)
+    isolation = sibling_activity.assess(cfg, rows)
+    note = ""
+    if isolation is not None:
+        note = sibling_activity.description(isolation)
+        bad = {key: isolation[key] for key in ("samples_over_limit", "groups_over_limit")}
+        if any(bad.values()):
+            if not cfg["smoke"]:
+                parser.exit(2, f"HTTP sibling activity exceeded a limit. {json.dumps(bad, sort_keys=True)}\n")
+            note += " This smoke exceeded a limit and is for verification only."
     if args.after_first_replies:
         add_after_first_replies(out, rows, args.pause_file)
     require(final == seal(out, len(jobs)), "sample log changed during replay")
@@ -336,7 +352,7 @@ def main():
     if args.json:
         print(json.dumps(results, sort_keys=True))
     else:
-        print(markdown(manifest, cfg, rows, results, next(iter(controls.values())), final["samples"],
+        print(markdown(manifest, cfg, rows, results, next(iter(controls.values())), final["samples"], note,
                        after_first_replies=args.after_first_replies), end="")
 
 

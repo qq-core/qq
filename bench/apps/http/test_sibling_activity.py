@@ -1,0 +1,121 @@
+"""Check HTTP sibling admission against the request span and saved topology."""
+
+from functools import partial
+import gzip
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import load
+import run
+from apps.http import sibling_activity as activity
+
+NS = 1_000_000_000
+HW = dict(server_cpus=[12, 14], load_cpus=[13, 29], siblings=["12,28", "14,30", "13,29", "13,29"])
+CFG = {**dict(hardware=HW, client_usage=True), activity.CLOCK_TICKS: 100}
+
+
+def sample(index=0, *, span=1.0, busy=0, runtime=0, cpu=28, arm="qq", connections=64):
+    offset = 3 * NS * index
+    window = [offset + n for n in (1, 2, 3, 3 + 2 * NS, 4 + 2 * NS, 5 + 2 * NS)]
+    initial = 100 * index
+    counters = {str(cpu): [initial, offset, initial + busy, offset + runtime]}
+    return dict(id=[index, connections, 1, arm], server_cpus=[12], load_cpus=[13, 29],
+                span_s=span, client_usage=dict(wall_ns=2 * NS), **{
+                    activity.EVIDENCE: dict(window_ns=window, counters=counters)})
+
+
+class SiblingActivityTest(unittest.TestCase):
+    def test_shared_load_core_is_active_and_server_worker_prefix_selects_the_monitors(self):
+        groups = activity.topology(HW)
+        self.assertEqual(activity.monitored(groups, [12], [13, 29]), [28])
+        self.assertEqual(activity.monitored(groups, [12, 14], [13, 29]), [28, 30])
+        self.assertEqual(activity.monitored(groups, [12], [13]), [28, 29])
+        for masks in (["12,28", "14,30", "13,29", "29"], ["12,14,28", "12,14,28", "13,29", "13,29"]):
+            with self.subTest(masks=masks), self.assertRaisesRegex(ValueError, "sibling topology|shared physical core"):
+                activity.topology(dict(HW, siblings=masks))
+
+    def test_linux_counters_skip_idle_iowait_and_guest(self):
+        proc = "\ncpu 20 20 20 20 20 20 20 20\ncpu28 1 2 3 500 400 4 5 6 99 100\n"
+        for version in (15, 16, 17, 18):
+            sched = f"version {version}\ntimestamp 30\ncpu28 0 0 0 0 0 0 71 700 300\n"
+            with self.subTest(version=version), patch.object(Path, "read_text", side_effect=[proc, sched]):
+                if version == 18:
+                    with self.assertRaisesRegex(ValueError, "unsupported Linux schedstat"):
+                        activity.snapshot([28])
+                else:
+                    start, end, values = activity.snapshot([28])
+                    self.assertLessEqual(start, end)
+                    self.assertEqual(values, {28: [21, 71]})
+        with self.assertRaisesRegex(ValueError, "missing Linux sibling counters"):
+            activity.counters(proc, [28, 30], activity.BUSY_FIELDS)
+
+    def test_batch_limits_use_reply_span_and_ties_are_admitted(self):
+        exact = activity.assess(CFG, [sample(busy=5, runtime=50_000_000)])
+        self.assertEqual(exact["samples_over_limit"], [])
+        self.assertEqual(set(exact["groups_over_limit"]), {"all", "server qq", "64 connections"})
+        for busy, runtime in ((6, 0), (0, 50_000_001)):
+            with self.subTest(busy=busy, runtime=runtime):
+                result = activity.assess(CFG, [sample(busy=busy, runtime=runtime)])
+                self.assertEqual(result["samples_over_limit"], [dict(index=0, cpus=[28])])
+
+    def test_aggregate_connection_and_server_limits_survive_pooling(self):
+        rows = [sample(busy=1, runtime=11_000_000), sample(1, runtime=9_000_000, arm="hyper", connections=512)]
+        result = activity.assess(CFG, rows)
+        self.assertEqual(result["samples_over_limit"], [])
+        self.assertEqual(result["groups_over_limit"], {"server qq": [28], "64 connections": [28]})
+        for row in rows:
+            row[activity.EVIDENCE]["counters"]["28"][-1] -= 1
+        rows[0][activity.EVIDENCE]["counters"]["28"][-1] -= 999_999
+        self.assertEqual(activity.assess(CFG, rows)["groups_over_limit"], {})
+
+    def test_missing_wrong_cpu_overlapping_and_decreasing_observations_are_refused(self):
+        missing = sample()
+        missing.pop(activity.EVIDENCE)
+        wrong_cpu = sample(1, cpu=29)
+        overlap = sample(1)
+        overlap[activity.EVIDENCE]["window_ns"] = sample()[activity.EVIDENCE]["window_ns"]
+        decreases = sample(1)
+        decreases[activity.EVIDENCE]["counters"]["28"] = [10, 10, 10, 10]
+        for row, error in ((missing, "missing HTTP sibling"), (wrong_cpu, "Wrong sibling CPUs"),
+                           (overlap, "nonoverlapping load command"), (decreases, "decreased between batches")):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                activity.assess(CFG, [sample(runtime=100), row])
+        self.assertIsNone(activity.assess({}, [missing]))
+        with self.assertRaisesRegex(ValueError, "unexpected HTTP sibling observations"):
+            activity.assess({}, [sample()])
+
+    def test_post_load_counter_failure_preserves_returned_csv(self):
+        from contextlib import nullcontext
+        rows = load.HEADER + b"\n0,0,0.01,0.02,0.03,8,200\n"
+        units = dict(wall_ns=2 * NS, user_us=100_000, system_us=1_000)
+        with TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "0000.csv.pending"
+            probe = partial(activity.observe, cpus=[28])
+            with (patch.object(load, "server", return_value=nullcontext(8080)),
+                  patch.object(load, "probe", return_value=[]),
+                  patch.object(load, "run_client", return_value=(rows, units)),
+                  patch.object(activity, "snapshot", side_effect=[(0, 1, {28: [0, 0]}), OSError("late counters")])):
+                with self.assertRaisesRegex(OSError, "late counters"):
+                    load.sample("measure", "qq", [12], "oha", [13, 29], 2, ((), ()), raw, 1, 4, raw,
+                                observe_client=probe)
+            self.assertEqual(gzip.decompress(raw.read_bytes()), rows)
+
+    def test_interrupted_guarded_capture_cannot_resume(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker = root / "window-active.json"
+            marker.write_text("{}\n")
+            raw = root / "0000.csv.pending"
+            raw.write_bytes(b"completed load output")
+            args = ["run.py", str(root / "build"), str(root), "--server-cpus", "12",
+                    "--load-cpus", "13", "29", "--resume"]
+            with patch("sys.argv", args), self.assertRaisesRegex(ValueError, "interrupted measurement window"):
+                run.main()
+            self.assertTrue(marker.exists())
+            self.assertEqual(raw.read_bytes(), b"completed load output")
+
+
+if __name__ == "__main__":
+    unittest.main()

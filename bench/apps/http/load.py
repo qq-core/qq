@@ -1,6 +1,6 @@
 """Run a closed-loop HTTP/1.1 batch, including connection establishment."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import gzip
 from hashlib import sha256
 from heapq import heappush, heapreplace
@@ -199,7 +199,7 @@ def verify_client_usage(row):
 
 
 def sample(measure, exe, cpus, oha, load_cpus, load_workers, tasks, inputs, connections, requests, raw,
-           *, window_ms=None, observe=None):
+           *, window_ms=None, observe=None, observe_client=None):
     result = dict(server_cpus=cpus, load_cpus=load_cpus)
     server_args = {} if observe is None else {"observe": observe}
     body = ["-Z", inputs] if len(tasks) > 1 else ["-d", usage(*tasks[0]).decode("ascii")]
@@ -211,7 +211,8 @@ def sample(measure, exe, cpus, oha, load_cpus, load_workers, tasks, inputs, conn
                    "--no-tui", "--no-color", "--http-version", "1.1", "--redirect", "0", "--output-format", "csv",
                    "-c", str(connections), "-n", str(requests), "-m", "POST", "-T", "application/json",
                    *body, f"http://127.0.0.1:{port}/usage"]
-            output, result["client_usage"] = run_client(cmd)
+            with (nullcontext() if observe_client is None else observe_client(result)):
+                output, result["client_usage"] = run_client(cmd)
             hits = probe(port, tasks, requests)
     except BaseException as exc:
         failure = exc
