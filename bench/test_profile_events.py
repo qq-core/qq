@@ -90,15 +90,21 @@ class Compiled(unittest.TestCase):
                     path.parent.mkdir(parents=True)
                     # The checked division emits named C11 stack frames.
                     path.write_text(f"pub count(n uint) uint: {dividend}/n\n")
-                entry, save = Path("src/main.qq"), cwd / "profile.json"
+                # A nested link to the project belongs to the source spelling.
+                (cwd / "mirror").symlink_to(cwd, target_is_directory=True)
+                entry, save = Path("mirror/src/main.qq"), cwd / "profile.json"
                 (cwd / entry).write_text(program)
-                subprocess.run([*command, "--save", save, cwd / entry if absolute else entry], cwd=cwd,
+                if absolute:
+                    alias = root / "linked"
+                    alias.symlink_to(cwd, target_is_directory=True)
+                    entry = alias / entry
+                subprocess.run([*command, "--save", save, entry], cwd=cwd,
                                check=True, capture_output=True)
                 profiles.append(json.loads(save.read_bytes()))
             result = compare.compare(*profiles, 10, "count")
             self.assertEqual(result["stdout_sha256"], hashlib.sha256(b"18\n").hexdigest())
             self.assertEqual({r["file"]: (r["calls"]["before"], r["calls"]["after"]) for r in result["hotspots"]},
-                             {"src/first/calc.qq": (1, 1), "src/second/calc.qq": (1, 1)})
+                             {"mirror/src/first/calc.qq": (1, 1), "mirror/src/second/calc.qq": (1, 1)})
 
     def test_scoped_calls_allocations_and_exit(self):
         with tempfile.TemporaryDirectory() as root:

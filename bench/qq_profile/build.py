@@ -225,10 +225,22 @@ def symbols(debug, optimized, *, cwd=None):
 
 
 def map_build(qq, source, dest):
-    cwd = str(Path.cwd())
+    cwd = Path.cwd()
+    # The compiler preserves a symlinked root in absolute inputs (e.g. /var on macOS).
+    path = Path(source)
+    if path.is_absolute() and cwd not in path.parents and cwd != cwd.parent and ".." not in path.parts:
+        # Keep project-internal links in the relative label, even when
+        # a nested link reaches the working directory a second time.
+        try:
+            for parent in reversed(path.parents):
+                if parent.samefile(cwd):
+                    cwd = parent
+                    break
+        except OSError:
+            pass  # Leave source diagnostics to the compiler.
     debug, plain = dest / "frames.c", dest / "plain.c"
     first = build(qq, source, debug, "c11", True)
     second = build(qq, source, plain, "c11")
     same_source(first, second)
     with debug.open(encoding="utf-8") as lines, plain.open(encoding="utf-8") as optimized:
-        return (first, second), symbols(lines, optimized, cwd=cwd)
+        return (first, second), symbols(lines, optimized, cwd=str(cwd))
