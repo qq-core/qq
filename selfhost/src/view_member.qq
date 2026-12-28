@@ -32,7 +32,8 @@ _arity(use v *View,id,ty uint) uint:
   value=exprs[b.initial]
  if value.kind==EK_STRUCT&&value.a==NO&&value.flag: value.c else: 0
 
-pkg tuple_destination(use v *View,e Expr) bool:
+pkg tuple_destination(use v *View,id uint) bool:
+ e=tree.exprs[id]
  if _index(e.s)==none: return false
  _arity(v,e.a,view_names.expr_type(v,e.a))>0
 
@@ -44,7 +45,8 @@ pkg render(use v *View,e Expr) bool uses alloc:
  numeric=e.end!=0
  if arity==0&&!numeric: return false
  t=_unptr(tree,ty)
- known_record=arity==0&&t<tys.len&&!(tys[t].kind==TE_NAMED&&view_names.type_parameter(v,tys[t].s))&&view_names.local_field(tree,ty,e.s)!=none
+ can_resolve=arity==0&&t<tys.len&&!(tys[t].kind==TE_NAMED&&view_names.type_parameter(v,tys[t].s))
+ known_record=can_resolve&&view_names.local_field(tree,ty,e.s)!=none
  // Go function returns are separate values. A selector needs a stored tuple.
  tuple_value=arity>0&&i<arity&&(lang!=GO||exprs[e.a].kind in EK_IDENT,EK_FIELD,EK_STRUCT,EK_INDEX,EK_DEREF)
  // Keep an unproved selector in qq even when the rest of the expression projects.
