@@ -210,6 +210,14 @@ jobs:
         if: matrix.selfhost
         run: python bench/ci_cross.py --verify-windows-selfhost ci-bins/win-x64/selfhost/qq.exe
 
+      - name: Run UDP tests with the Windows Selfhost
+        if: matrix.selfhost
+        env:
+          QQ_STD: std
+        run: >-
+          .\ci-bins\win-x64\selfhost\qq.exe test --release --verify-output -t x86_64-windows
+          tests/qq/net_udp.qq tests/qq/net_udp_async.qq
+
   windows-x64:
     name: Windows x64 (Rust Checker & Unit Tests)
     runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-4vcpu-windows-2025' || 'windows-latest' }}
